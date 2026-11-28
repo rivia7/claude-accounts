@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.0-beta.5", title: "iPhone 上的折合金额和 Mac 上的一样全", points: [
+            .init(symbol: "iphone",
+                  text: "iPhone 上的 cca App 的折合金额也能选看哪台设备，用过多台设备的账号每台设备一行、各有一张小图；合计里多了缓存命中率和按模型的金额。"),
+            .init(symbol: "list.number",
+                  text: "按模型的每一行写出请求数和缓存命中率，没有公开价格的模型也列出来；认不出是哪个账号的用量单独列在最下面，不计入合计。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "这台 Mac 上的 cca 和 iPhone 上的 App 要一起更新：cca 更新以后，还没更新的手机 App 读不到这台 Mac 的账号；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.0-beta.4", title: "Claude Code 做完了、在等你时，这台 Mac 上也弹通知", points: [
             .init(symbol: "bell.badge",
                   text: "cca 启动的 Claude Code 会话做完一轮、要你确认或者在问你时，这台 Mac 上弹系统通知，和 Codex、Antigravity 的一样，不用开远程会话。"),
