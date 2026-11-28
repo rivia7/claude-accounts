@@ -283,11 +283,21 @@ enum Texts {
         return parts.joined(separator: " · ")
     }
 
-    /// 管理员的「信任的转发中转」那一行：这个 Team 给的 Claude 账号在各台设备上信任哪些（`team devices --json` 的 `mail_forwarders`）
-    static func teamForwarders(_ domains: [String]) -> String {
-        guard !domains.isEmpty else { return "不信任：这个 Team 给的 Claude 账号只认带 Anthropic 签名的登录邮件" }
+    /// 管理员的「信任的转发中转」那一行：这个 Team 给的 Claude 账号在各台设备上信任哪些（`team devices --json` 的 `mail_forwarders`）；
+    /// others：下面还有单独给账号的（`account_forwarders`）：一个都不信时不说「只认 Anthropic 的签名」
+    static func teamForwarders(_ domains: [String], others: Bool = false) -> String {
+        guard !domains.isEmpty else {
+            return others ? "给每个账号的：不信任（只有下面单独设了的账号信任转发中转）" : "不信任：这个 Team 给的 Claude 账号只认带 Anthropic 签名的登录邮件"
+        }
         let it = domains.count > 1 ? "它们" : "它"
         return "信任 \(domains.joined(separator: "、"))（不安全）：经\(it)转来、标着来自 Anthropic 的登录邮件也会打开。各台设备上都关不掉"
+    }
+
+    /// 「信任的转发中转」里单独给一个账号的那一行（cca 3.8.0 起，`team devices --json` 的 `account_forwarders`）：这个账号信任的是上面给
+    /// 每个账号的加上这几个
+    static func teamAccountForwarders(_ a: TeamAccount, _ domains: [String]) -> String {
+        let who = nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? "\(a.email) "
+        return "\(who)单独信任 \(domains.joined(separator: "、"))（不安全）"
     }
 
     /// 账号页「邮箱」一节，Team 给的账号（cca 3.7.11 起，`mail.team_forwarders`）：信任哪些转发中转照 Team 的配置，这台 Mac 上改不了

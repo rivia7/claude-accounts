@@ -442,7 +442,8 @@ pub fn mail_cfg(c: &Dict, key: Option<&str>) -> Option<Dict> {
 /// 账号页的邮箱助手状态（_gui state；只读 config.json，不碰钥匙串）：{configured, user, source, auto, forwarder, team_forwarders}。
 /// source：account（这个账号单独配的 Gmail）| default（用默认那个）| None（没配置）。
 /// forwarder：这个账号登记的「信任转发中转」域名（不安全开关，默认 null）。team：这个账号是哪个 Team 给的（gui 已经算好的编号）：
-/// 它信任哪些转发中转照那个 Team 的（team_forwarders：{team, team_name, domains, local}，local 是这台设备登记过的、现在不算数的那个），
+/// 它信任哪些转发中转照那个 Team 的（team_forwarders：{team, team_name, domains, local}，domains 是 Team 给每个账号的加上单独给它的，
+/// local 是这台设备登记过的、现在不算数的那个），
 /// forwarder 是 null；不是 Team 给的账号 team_forwarders 是 null
 pub fn mail_view(c: &Dict, key: &str, team: Option<&str>) -> Dict {
     let d = match mail_cfg(c, Some(key)) {
@@ -451,7 +452,7 @@ pub fn mail_view(c: &Dict, key: &str, team: Option<&str>) -> Dict {
         }
         None => dict! { "configured" => false, "user" => V::None, "source" => V::None, "auto" => true, "forwarder" => V::None },
     };
-    match team.and_then(team_fwd) {
+    match team.and_then(|tid| team_fwd(tid, &parse_key(key).1)) {
         Some(f) => {
             let local = d.at("forwarder");
             d.set("forwarder", V::None);
@@ -512,24 +513,121 @@ pub fn doc_forwarders(d: &Dict) -> Vec<String> {
     fwd_norm(items.iter().filter_map(|x| team_fwd_check(x.as_str()?).ok()))
 }
 
+/// 一份 Team 的配置（Team 给这台设备的配置、admin.json 的 config）里单独给某几个 Claude 账号的转发中转（account_forwarders：
+/// {邮箱: [域名…]}，3.8.0 起）：每一份照 doc_forwarders 一样逐项过 team_fwd_check、fwd_norm，不合格的跳过；只要这份配置里的 Claude 账号的
+/// （去掉了的账号留下的不算），空的不要，照邮箱排好
+pub fn doc_acct_forwarders(d: &Dict) -> Vec<(String, Vec<String>)> {
+    let Some(m) = d.dict("account_forwarders") else { return Vec::new() };
+    let mine = d.dict("accounts").and_then(|a| a.dict(claude().name)).unwrap_or_default();
+    let mut out: Vec<(String, Vec<String>)> = m
+        .items()
+        .into_iter()
+        .filter(|(e, _)| mine.has(e))
+        .filter_map(|(e, l)| {
+            let list = fwd_norm(l.as_list()?.items().iter().filter_map(|x| team_fwd_check(x.as_str()?).ok()));
+            if list.is_empty() {
+                None
+            } else {
+                Some((e.to_string(), list))
+            }
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// 一个 Team 信任的转发中转的整份：给它的每个 Claude 账号的（mail_forwarders）和单独给某几个账号的（account_forwarders）。一个账号实际
+/// 信任的是两份合起来的（for_account）；以前的 cca 只认得前一份（单独给的在那里照一个都不信：往不信的那边错）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FwdSet {
+    /// 给每个 Claude 账号的
+    pub team: Vec<String>,
+    /// 单独给账号的 [(邮箱, 名单)]：照邮箱排好，名单都不是空的
+    pub accts: Vec<(String, Vec<String>)>,
+}
+
+impl FwdSet {
+    /// 一份 Team 的配置里的（doc_forwarders、doc_acct_forwarders）
+    pub fn of(d: &Dict) -> FwdSet {
+        FwdSet { team: doc_forwarders(d), accts: doc_acct_forwarders(d) }
+    }
+
+    /// 单独给这个账号的（没有是空的）
+    pub fn own(&self, email: &str) -> &[String] {
+        match self.accts.iter().find(|(e, _)| e == email) {
+            Some((_, l)) => l,
+            None => &[],
+        }
+    }
+
+    /// 这个账号实际信任的：给每个账号的加上单独给它的
+    pub fn for_account(&self, email: &str) -> Vec<String> {
+        fwd_norm(self.team.iter().chain(self.own(email)).cloned())
+    }
+
+    /// 单独给这个账号的换成 list（空的是去掉），别的照旧
+    pub fn with_own(&self, email: &str, list: Vec<String>) -> FwdSet {
+        let mut accts: Vec<(String, Vec<String>)> = self.accts.iter().filter(|(e, _)| e != email).cloned().collect();
+        if !list.is_empty() {
+            accts.push((email.to_string(), list));
+            accts.sort();
+        }
+        FwdSet { team: self.team.clone(), accts }
+    }
+
+    /// new 比这一份宽：给每个账号的多了原来盖不住的域名，或者哪个账号单独的多了它原来单独的盖不住的（管理员改的时候要先问同意）。
+    /// 两份各比各的：单独给的哪怕已经在给每个账号的里面，多了也算宽
+    pub fn widens(&self, new: &FwdSet) -> bool {
+        fwd_widens(&self.team, &new.team) || new.accts.iter().any(|(e, l)| fwd_widens(self.own(e), l))
+    }
+
+    /// 问同意时说的，接在「确定让「Team 的名字」给的 Claude 账号」后面：new 里比这一份宽的那几份，给每个账号的说「信任转发中转 a、b」，
+    /// 单独给账号的说「邮箱 信任转发中转 a、b」，几份之间用「；」；只有单独给账号的那几份时前面空一格
+    pub fn widen_phrase(&self, new: &FwdSet) -> String {
+        let team = fwd_widens(&self.team, &new.team);
+        let mut parts: Vec<String> = Vec::new();
+        if team {
+            parts.push(format!("信任转发中转 {}", new.team.join("、")));
+        }
+        for (e, l) in new.accts.iter().filter(|(e, l)| fwd_widens(self.own(e), l)) {
+            parts.push(format!("{e} 信任转发中转 {}", l.join("、")));
+        }
+        let s = parts.join("；");
+        if team {
+            s
+        } else {
+            format!(" {s}")
+        }
+    }
+
+    /// 问同意时的范围：这一份的摘要。给每个账号的一行一个域名，再接上单独给账号的「邮箱 域名」一行一个（都排好了），最后不带换行，
+    /// SHA-256 的前 16 位；没有单独给账号的时候和 3.7.11 起的一样（Team 的名单一行一个）
+    pub fn token(&self) -> String {
+        let acct = self.accts.iter().flat_map(|(e, l)| l.iter().map(move |d| format!("{e} {d}")));
+        let lines: Vec<String> = self.team.iter().cloned().chain(acct).collect();
+        crate::py::hash::sha256_hex(lines.join("\n"))[..16].to_string()
+    }
+}
+
 /// 一个 Team 给的 Claude 账号信任哪些转发中转
 pub struct TeamFwd {
     pub tid: String,
     pub team: String,
-    /// 可以是空的：一个都不信任
+    /// 这个账号实际信任的：Team 给每个账号的加上单独给它的（可以是空的：一个都不信任）
     pub domains: Vec<String>,
 }
 
-/// 编号是 tid 的 Team 的名单（它给这台设备的配置里的；这台设备不在它里面、还没同步到配置是 None）
-pub fn team_fwd(tid: &str) -> Option<TeamFwd> {
+/// 编号是 tid 的 Team 给这个邮箱的 Claude 账号的名单（照它给这台设备的配置；这台设备不在它里面、还没同步到配置是 None）
+pub fn team_fwd(tid: &str, email: &str) -> Option<TeamFwd> {
     let gs = grants();
     let g = gs.iter().find(|g| g.id == tid)?;
-    Some(TeamFwd { tid: g.id.clone(), team: g.name.clone(), domains: doc_forwarders(&g.doc) })
+    let (set, email) = (FwdSet::of(&g.doc), email.to_lowercase());
+    Some(TeamFwd { tid: g.id.clone(), team: g.name.clone(), domains: set.for_account(&email) })
 }
 
 /// 这个邮箱的 Claude 账号是 Team 给的：它信任哪些转发中转由那个 Team 定（同一个账号在两个 Team 里，先加入的算数：policy_sources）
 pub fn team_fwd_of(email: &str) -> Option<TeamFwd> {
-    team_fwd(&policy_sources(claude()).str(&email.to_lowercase())?)
+    team_fwd(&policy_sources(claude()).str(&email.to_lowercase())?, email)
 }
 
 /// 这个账号信任的转发中转（判定登录邮件时用）：Team 给的 Claude 账号照 Team 的名单（这台设备登记的不算），别的照这台设备登记的（0 或 1 个）。
@@ -873,5 +971,45 @@ mod tests {
         );
         assert!(doc_forwarders(&doc(r#"{"mail_forwarders": "relay.example.com"}"#)).is_empty(), "不是列表：一个都不信任");
         assert!(doc_forwarders(&doc("{}")).is_empty());
+        // 单独给账号的（account_forwarders）：只要这份配置里的 Claude 账号的，每一份照样过一遍、规整；合起来是这个账号实际信任的
+        let d = doc(
+            r#"{"accounts": {"claude": {"a@example.com": "US-A", "b@example.com": "US-A"}, "codex": {"c@example.com": "US-A"}},
+            "mail_forwarders": ["relay.example.com"],
+            "account_forwarders": {"a@example.com": ["B.example.net", "gmail.com", "a.relay.example.com"], "b@example.com": ["gmail.com"],
+                                   "c@example.com": ["c.example.org"], "gone@example.com": ["d.example.org"], "A@example.com": "e.example.org"}}"#,
+        );
+        let set = FwdSet::of(&d);
+        assert_eq!(
+            set.accts,
+            [("a@example.com".to_string(), v(&["a.relay.example.com", "b.example.net"]))],
+            "不合格的跳过、空的不要、不是这份配置里的 Claude 账号的不算"
+        );
+        assert_eq!(set.for_account("a@example.com"), v(&["b.example.net", "relay.example.com"]), "合起来、去掉被盖住的");
+        assert_eq!((set.for_account("b@example.com"), set.own("b@example.com").len()), (v(&["relay.example.com"]), 0));
+        assert!(
+            FwdSet::of(&doc(r#"{"account_forwarders": {"a@example.com": ["b.example.net"]}}"#)).accts.is_empty(),
+            "没有账号的配置"
+        );
+        // 宽不宽：两份各比各的；问同意时说比原来宽的那几份；摘要：没有单独给账号的时候和 3.7.11 起的一样
+        let team_only = FwdSet { team: v(&["relay.example.com"]), accts: Vec::new() };
+        assert_eq!(team_only.token(), crate::py::hash::sha256_hex("relay.example.com")[..16]);
+        assert!(team_only.widens(&set), "a 单独多了 b.example.net");
+        assert!(!set.widens(&team_only), "去掉单独给的：窄了");
+        assert!(!set.widens(&set.with_own("a@example.com", v(&["b.example.net"]))), "a 单独的少了一个：窄了");
+        let more = set.with_own("b@example.com", v(&["c.example.org"]));
+        assert!(set.widens(&more) && !more.widens(&set));
+        assert_eq!(more.own("b@example.com"), v(&["c.example.org"]));
+        assert_eq!(set.widen_phrase(&more), " b@example.com 信任转发中转 c.example.org");
+        assert_eq!(
+            FwdSet::default().widen_phrase(&set),
+            "信任转发中转 relay.example.com；a@example.com 信任转发中转 a.relay.example.com、b.example.net"
+        );
+        assert_eq!(
+            more.token(),
+            crate::py::hash::sha256_hex(
+                "relay.example.com\na@example.com a.relay.example.com\na@example.com b.example.net\nb@example.com c.example.org"
+            )[..16]
+        );
+        assert_eq!(more.with_own("b@example.com", Vec::new()), set, "空的是去掉");
     }
 }

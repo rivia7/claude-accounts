@@ -78,6 +78,12 @@ import Foundation
         check("Team 的管理员那一行：信任的转发中转（几个用顿号连起来）、一个都不信",
               Texts.teamForwarders(["b.example.net", "relay.example.com"]).hasPrefix("信任 b.example.net、relay.example.com（不安全）：经它们转来")
               && Texts.teamForwarders([]).hasPrefix("不信任："))
+        check("下面还有单独给账号的：给每个账号的一个都不信时不说只认 Anthropic 的签名；单独给的那一行带着别名和邮箱",
+              Texts.teamForwarders([], others: true).hasPrefix("给每个账号的：不信任")
+              && Texts.teamAccountForwarders(TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: "team-1"), ["b.example.net", "c.example.org"])
+                == "team-1（grace@example.com）单独信任 b.example.net、c.example.org（不安全）"
+              && Texts.teamAccountForwarders(TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: nil), ["b.example.net"])
+                == "grace@example.com 单独信任 b.example.net（不安全）")
     }
 
     // MARK: 模型：按需拉、打开、gate

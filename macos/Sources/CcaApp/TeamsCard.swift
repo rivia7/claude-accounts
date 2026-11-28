@@ -204,7 +204,7 @@ private struct TeamAdminSection: View {
                     // 信任的转发中转（cca 3.7.11 起才给 mail_forwarders）：只管 Claude 账号，这个 Team 一个 Claude 账号都没有、也没设过时不放
                     if let fwd = doc.mailForwarders, !fwd.isEmpty || accounts.contains(where: { $0.tool == .claude }) {
                         Divider()
-                        TeamForwardersBlock(team: team, domains: fwd)
+                        TeamForwardersBlock(team: team, domains: fwd, own: doc.accountForwarders, claude: accounts.filter { $0.tool == .claude })
                     }
                 } else if !loading, snap?.error == nil {
                     Text("尚未查询服务器").font(.callout).foregroundStyle(.secondary)
@@ -409,44 +409,95 @@ private struct TeamAccountLine: View {
 }
 
 /// 这个 Team 给的 Claude 账号在各台设备上信任哪些转发中转（`cca team forwarder`）：各台设备照这里的，设备上关不掉、自己登记的不算数。
-/// 「修改…」在下面开一个输入框（`AppModel.teamForwarders`），比现在宽了 cca 先问同意；「不再信任」去掉（不用同意）
+/// 「修改…」在那一行下面开一个输入框（`AppModel.teamForwarders`），比现在宽了 cca 先问同意；「不再信任」去掉（不用同意）。cca 3.8.0 起
+/// （有 `account_forwarders`）还能单独给一个账号（它信任的是给每个账号的加上单独给它的）：单独设了的账号一个一行，「单独给一个账号…」
+/// 在最后开一个前面带账号选单的输入框
 private struct TeamForwardersBlock: View {
     @Environment(AppModel.self) private var model
     let team: TeamEntry
     let domains: [String]
+    /// 单独给账号的：邮箱 → 名单（nil：cca 太旧，没有这一块）
+    let own: [String: [String]]?
+    /// 这个 Team 的 Claude 账号（排好的）
+    let claude: [TeamAccount]
 
-    private var editing: Bool { model.teamForwarders?.team == team.id }
+    private var draft: TeamForwardersDraft? { model.teamForwarders.flatMap { $0.team == team.id ? $0 : nil } }
+    /// 单独设了的账号，照账号的先后（Team 里已经没有的不列）
+    private var ownRows: [(account: TeamAccount, domains: [String])] {
+        claude.compactMap { a in own?[a.email].flatMap { $0.isEmpty ? nil : (a, $0) } }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("信任的转发中转").font(.headline)
-            InfoRow(Text(Texts.teamForwarders(domains)), systemImage: domains.isEmpty ? "checkmark.shield" : "exclamationmark.shield",
-                    tint: domains.isEmpty ? nil : .orange) {
+            HStack(spacing: 10) {
+                Text("信任的转发中转").font(.headline)
+                Spacer(minLength: 8)
+                if own != nil, let first = claude.first(where: { (own?[$0.email] ?? []).isEmpty }) ?? claude.first {
+                    SectionAction("单独给一个账号…", systemImage: "person.badge.shield.checkmark") {
+                        model.startTeamForwarders(team, account: first.email, current: own?[first.email] ?? [], picking: true)
+                    }
+                    .disabled(draft != nil || model.teamBusy || model.flow != nil)
+                    .help("只让这个 Team 的一个 Claude 账号信任转发中转（不安全）：它信任的是给每个账号的加上单独给它的")
+                }
+            }
+            InfoRow(Text(Texts.teamForwarders(domains, others: !ownRows.isEmpty)),
+                    systemImage: domains.isEmpty ? "checkmark.shield" : "exclamationmark.shield", tint: domains.isEmpty ? nil : .orange) {
                 RowAction("修改…", systemImage: "pencil") { model.startTeamForwarders(team, current: domains) }
-                    .disabled(editing)
+                    .disabled(draft != nil)
                     .help("登录邮件经隐私邮箱、转发服务重签以后才要信任它（不安全）：写上它的域名")
                 if !domains.isEmpty {
                     RowAction("不再信任", systemImage: "xmark.circle") { model.clearTeamForwarders(team) }
-                        .help("这个 Team 给的 Claude 账号改回只认带 Anthropic 签名的登录邮件")
+                        .help(ownRows.isEmpty ? "这个 Team 给的 Claude 账号改回只认带 Anthropic 签名的登录邮件"
+                                              : "这个 Team 给的 Claude 账号改回只认带 Anthropic 签名的登录邮件（单独设了的账号还信任单独给它的）")
                 }
             }
             .disabled(model.teamBusy || model.flow != nil)
-            if editing {
-                HStack(spacing: 10) {
-                    TextField("中转的域名，几个用空格或逗号隔开（比如 relay.example.com）",
-                              text: Binding(get: { model.teamForwarders?.text ?? "" }, set: { model.teamForwarders?.text = $0 }))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 360)
-                        .onSubmit { model.setTeamForwarders(team, current: domains) }
-                    SectionAction("改好", systemImage: "checkmark", prominent: true) { model.setTeamForwarders(team, current: domains) }
-                        .disabled(AppModel.forwarderDomains(model.teamForwarders?.text ?? "").isEmpty)
-                    SectionAction("取消", systemImage: "xmark") { model.teamForwarders = nil }
+            if let d = draft, d.account == nil { editor(current: domains) }
+            ForEach(ownRows, id: \.account.id) { row in
+                InfoRow(Text(Texts.teamAccountForwarders(row.account, row.domains)), systemImage: "exclamationmark.shield", tint: .orange) {
+                    RowAction("修改…", systemImage: "pencil") { model.startTeamForwarders(team, account: row.account.email, current: row.domains) }
+                        .disabled(draft != nil)
+                        .help("改单独给这个账号的转发中转")
+                    RowAction("不再信任", systemImage: "xmark.circle") { model.clearTeamForwarders(team, account: row.account.email) }
+                        .help("去掉单独给这个账号的（它还信任给每个账号的）")
                 }
                 .disabled(model.teamBusy || model.flow != nil)
+                if let d = draft, !d.picking, d.account == row.account.email { editor(current: row.domains) }
             }
-            Text("只在登录邮件经隐私邮箱、转发服务重签、你清楚这个中转可信时才加：经它转来的登录邮件 cca 没法再验 Anthropic 的签名。改了马上发布，各台设备下次同步配置时照它，设备上自己登记的不再算数。")
+            if let d = draft, d.picking, let email = d.account { editor(current: own?[email] ?? []) }
+            Text("只在登录邮件经隐私邮箱、转发服务重签、你清楚这个中转可信时才加：经它转来的登录邮件 cca 没法再验 Anthropic 的签名。改了马上发布，各台设备下次同步配置时照它，设备上自己登记的不再算数。"
+                 + (own == nil ? "" : "单独给一个账号的只对这个账号算数；还没更新的旧版本 cca 不认得单独给的（那里只照给每个账号的）。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// 输入框（current：改的那一份现在的名单）；「单独给一个账号…」开的上面另有一行账号的选单，换了账号输入框换成它现在单独信任的
+    private func editor(current: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if draft?.picking == true {
+                HStack(spacing: 8) {
+                    Text("单独给").foregroundStyle(.secondary)
+                    Picker("账号", selection: Binding(get: { draft?.account ?? "" },
+                                                    set: { model.pickTeamForwarderAccount(team, $0, own: own ?? [:]) })) {
+                        ForEach(claude) { a in Text(nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email).tag(a.email) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("单独给哪个 Claude 账号")
+                }
+            }
+            HStack(spacing: 10) {
+                TextField("中转的域名，几个用空格或逗号隔开（比如 relay.example.com）",
+                          text: Binding(get: { model.teamForwarders?.text ?? "" }, set: { model.teamForwarders?.text = $0 }))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 360)
+                    .onSubmit { model.setTeamForwarders(team, current: current) }
+                SectionAction("改好", systemImage: "checkmark", prominent: true) { model.setTeamForwarders(team, current: current) }
+                    .disabled(AppModel.forwarderDomains(model.teamForwarders?.text ?? "").isEmpty)
+                SectionAction("取消", systemImage: "xmark") { model.teamForwarders = nil }
+            }
+        }
+        .disabled(model.teamBusy || model.flow != nil)
     }
 }

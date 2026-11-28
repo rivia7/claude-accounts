@@ -109,6 +109,9 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
     var aliasLock: Bool?
     /// 这个 Team 给的 Claude 账号信任的转发中转（不安全；空的是一个都不信；cca 3.7.11 起，以前的 cca 没有这一项：nil，App 不给这一行）
     var mailForwarders: [String]?
+    /// 单独给某几个 Claude 账号的转发中转：邮箱 → 名单（这个账号信任的是 mailForwarders 加上它的；cca 3.8.0 起，以前的 cca 没有这一项：
+    /// nil，App 不给「单独给一个账号…」）
+    var accountForwarders: [String: [String]]?
     /// 配置里带着定义的节点的名字
     var nodes: [String]
     var devices: [TeamDevice]
@@ -118,6 +121,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         case toolAliases = "tool_aliases"
         case aliasLock = "alias_lock"
         case mailForwarders = "mail_forwarders"
+        case accountForwarders = "account_forwarders"
     }
 
     init(from decoder: Decoder) throws {
@@ -131,6 +135,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         toolAliases = c.lossyDictionary([String: String].self, .toolAliases)
         aliasLock = c.bool(.aliasLock)
         mailForwarders = c.lossyArray(String.self, .mailForwarders)
+        accountForwarders = c.lossyDictionary([String].self, .accountForwarders)
         nodes = c.lossyArray(String.self, .nodes) ?? []
         devices = c.lossyArray(TeamDevice.self, .devices) ?? []
     }
@@ -288,10 +293,13 @@ struct TeamAliasDraft: Equatable, Sendable {
     var alias: String
 }
 
-/// 管理员在改的「信任的转发中转」（「修改…」打开的输入框）：哪个 Team、框里的字（几个域名，空格或逗号隔开）
+/// 管理员在改的「信任的转发中转」（「修改…」「单独给一个账号…」打开的输入框）：哪个 Team、改的是单独给哪个 Claude 账号的（邮箱；nil 是给
+/// 每个账号的）、框里的字（几个域名，空格或逗号隔开）、是不是「单独给一个账号…」开的（输入框前面有账号的选单）
 struct TeamForwardersDraft: Equatable, Sendable {
     var team: String
+    var account: String? = nil
     var text: String
+    var picking = false
 }
 
 /// 按 Team 筛选账号（侧栏、总览、菜单栏面板共用一个选择；只管显示）

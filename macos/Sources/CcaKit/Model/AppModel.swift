@@ -1835,13 +1835,21 @@ final class AppModel {
                 refresh: t)
     }
 
-    /// 「信任的转发中转」的「修改…」：输入框里先填着现在的名单
-    func startTeamForwarders(_ t: TeamEntry, current: [String]) {
-        teamForwarders = TeamForwardersDraft(team: t.id, text: current.joined(separator: ", "))
+    /// 「信任的转发中转」的「修改…」：输入框里先填着现在的名单。account：单独给这个账号的那一行（邮箱；nil 是给每个账号的）；
+    /// picking：「单独给一个账号…」开的（输入框前面有账号的选单）
+    func startTeamForwarders(_ t: TeamEntry, account: String? = nil, current: [String], picking: Bool = false) {
+        teamForwarders = TeamForwardersDraft(team: t.id, account: account, text: current.joined(separator: ", "), picking: picking)
     }
 
-    /// 改好：这个 Team 给的 Claude 账号照输入框里的域名信任转发中转（`cca team forwarder`；对不对、怎么规整由 cca 查）。比现在宽了
-    /// cca 先问同意（`consent.team_forwarders`，对话框里的话是 cca 给的），同意了重跑。名单没变不发命令；没改成时输入框留着，原因在提示里
+    /// 「单独给一个账号…」的选单里换了账号：输入框换成这个账号现在单独信任的（own：`team devices --json` 的 `account_forwarders`）
+    func pickTeamForwarderAccount(_ t: TeamEntry, _ email: String, own: [String: [String]]) {
+        guard let draft = teamForwarders, draft.team == t.id, draft.picking, draft.account != email else { return }
+        teamForwarders = TeamForwardersDraft(team: t.id, account: email, text: (own[email] ?? []).joined(separator: ", "), picking: true)
+    }
+
+    /// 改好：这个 Team 给的 Claude 账号（输入框是单独给一个账号的：只是这个账号）照输入框里的域名信任转发中转（`cca team forwarder`；
+    /// 对不对、怎么规整由 cca 查）。current 是输入框改的那一份现在的名单。比现在宽了 cca 先问同意（`consent.team_forwarders`，对话框里的话
+    /// 是 cca 给的），同意了重跑。名单没变不发命令；没改成时输入框留着，原因在提示里
     func setTeamForwarders(_ t: TeamEntry, current: [String]) {
         guard let draft = teamForwarders, draft.team == t.id else { return }
         let domains = Self.forwarderDomains(draft.text)
@@ -1850,17 +1858,23 @@ final class AppModel {
             teamForwarders = nil
             return
         }
-        runTeam(.teamForwarders(team: t.id, domains: domains), failureTitle: "修改「\(t.name)」信任的转发中转失败", success: "已修改", refresh: t) { [weak self] ok in
+        runTeam(.teamForwarders(team: t.id, account: draft.account, domains: domains), failureTitle: Self.forwardersFailure(t, draft.account),
+                success: "已修改", refresh: t) { [weak self] ok in
             if ok, self?.teamForwarders == draft { self?.teamForwarders = nil }
         }
     }
 
-    /// 「不再信任」：这个 Team 给的 Claude 账号改回只认带 Anthropic 签名的登录邮件（`cca team forwarder <Team> off`，不用同意）
-    func clearTeamForwarders(_ t: TeamEntry) {
-        runTeam(.teamForwarders(team: t.id, domains: []), failureTitle: "修改「\(t.name)」信任的转发中转失败", success: "已不再信任转发中转",
-                refresh: t) { [weak self] ok in
-            if ok, self?.teamForwarders?.team == t.id { self?.teamForwarders = nil }
+    /// 「不再信任」：这个 Team 给的 Claude 账号改回只认带 Anthropic 签名的登录邮件（`cca team forwarder <Team> off`，不用同意）；account：
+    /// 只去掉单独给这个账号的（它还信任给每个账号的）
+    func clearTeamForwarders(_ t: TeamEntry, account: String? = nil) {
+        runTeam(.teamForwarders(team: t.id, account: account, domains: []), failureTitle: Self.forwardersFailure(t, account),
+                success: "已不再信任转发中转", refresh: t) { [weak self] ok in
+            if ok, let d = self?.teamForwarders, d.team == t.id, d.account == account { self?.teamForwarders = nil }
         }
+    }
+
+    private static func forwardersFailure(_ t: TeamEntry, _ account: String?) -> String {
+        "修改「\(t.name)」" + (account.map { "给 \($0) 单独" } ?? "") + "信任的转发中转失败"
     }
 
     /// 输入框里的字拆成一个个域名：空格、换行、逗号、顿号、分号（全角半角都算）隔开，去掉空的；是不是域名由 cca 查

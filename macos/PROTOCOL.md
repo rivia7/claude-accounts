@@ -266,7 +266,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `source`：`account`（这个账号单独配了 Gmail）| `default`（用的是默认那个，所有账号共用）| `null`（没配置）；`auto`：登录时自不自动打开登录邮件里的链接；
   `forwarder`：这个账号登记的「信任转发中转」域名（4.11，不安全的开关，默认 null）；Team 给的账号总是 null（照 Team 的配置，见下一项）。
   `team_forwarders`（3.7.11 起；以前的 cca 没有，当作 null）：这个账号是 Team 给的时候是 `{"team": Team 的编号, "team_name": 名字, "domains": [域名…], "local": 域名 | null}`——
-  信任哪些转发中转由这个 Team 的配置定（`domains`；`[]` 是一个都不信；每一项也认它的子域名），这台设备上改不了；`local` 是这台设备以前给它登记过、
+  信任哪些转发中转由这个 Team 的配置定（`domains`：给每个账号的加上单独给这个账号的（3.8.0 起，4.14「信任的转发中转」），合起来的一份；`[]` 是一个都不信；每一项也认它的子域名），这台设备上改不了；`local` 是这台设备以前给它登记过、
   现在不算数的那一个（没有是 null）。不是 Team 给的是 null。
   旧版 cca 没有 `mail` 这一项：当作 null（不显示「邮箱」一节）。应用专用密码存不存在、能不能连上，要调 `cca _gui mail-list`（2.4）才知道。
 - `usage`：最近一次的用量（缓存，不联网）。只给 `login == logged_in` 的官方账号；没有缓存为 null。
@@ -901,7 +901,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `team_admin_remove` | 设备在 Team 里的编号 | `cca team admin remove`（3.6.15 起）：收回它的管理员身份：服务器不再认它，管理员共用的密钥换一把、各台设备的配置重新发布；它已经看过的节点密码收不回来，要紧的话换掉 | no |
 | `team_revoke` | 设备在 Team 里的编号（16 个十六进制字符） | `cca team revoke`：管理员移除一台设备（或者撤回还没用掉的邀请）：服务器就此不认它的密钥，给它的配置、它同步过的折合金额删掉（3.6.6 起），管理员这边也不再列它；它已经拿到的节点凭证收不回来 | no |
 | `team_config` | Team 的编号和这份文件的摘要（`<编号>:<文件的 SHA-256 前 16 位>`） | `cca team import <Team> <文件>`、`cca team edit`（3.6.14 起）：照文件整份换掉这个 Team 的配置（账号走哪个节点、别名、锁定别名、安装客户端用的节点、信任的转发中转、节点的定义），再发布给各台设备。`detail` 是会改的几项，一项一句（「。」结尾），有提醒时最后是「注意：」和提醒（走的节点这份配置里没有定义、这台设备上也没有，新的定义和这台设备上已有的节点同名，`cca team edit` 打开以后配置在别处改过）。终端里问之前先一行一项打出来。同意以后、带着同意重跑之前文件又改过的话范围对不上，cca 照新的内容再发一次 consent（App 再问一次） | yes；要去掉账号时 no |
-| `team_forwarders` | Team 的编号和新名单的摘要（`<编号>:<排好序的域名一行一个、最后不带换行，它的 SHA-256 前 16 位>`） | `cca team forwarder <Team> <域名…>`、`cca team import`（3.7.11 起，管理员）：让这个 Team 给的 Claude 账号在每台拿到它们的设备上信任这些转发中转（4.11）——经它们转来、标注来自 Anthropic 的登录邮件也会认，没有密码学依据；别名一旦泄露，知道的人能经中转发来伪造的登录邮件。各台设备上关不掉。只在新名单比现在宽（多了现在的盖不住的域名）时问；`import` 先问 `team_config`，同意了再问它（App 把两次的授权一起带上重跑） | no |
+| `team_forwarders` | Team 的编号和改完以后整份名单的摘要（`<编号>:<摘要>`：给每个账号的域名排好序一行一个，3.8.0 起再接上单独给账号的「邮箱 域名」一行一个（照邮箱、域名排好），最后不带换行，它的 SHA-256 前 16 位；没有单独给账号的时候就是给每个账号的那几行） | `cca team forwarder <Team> [<账号>] <域名…>`、`cca team import`（3.7.11 起，管理员）：让这个 Team 给的 Claude 账号（写了账号的只是这一个，3.8.0 起）在每台拿到它们的设备上信任这些转发中转（4.11）——经它们转来、标注来自 Anthropic 的登录邮件也会认，没有密码学依据；别名一旦泄露，知道的人能经中转发来伪造的登录邮件。各台设备上关不掉。只在比现在宽（给每个账号的、单独给哪个账号的多了它原来盖不住的域名）时问，`question` 说的是宽了的那几份（像「确定让「书房组」给的 Claude 账号 alice@example.com 信任转发中转 c.example.org？（不安全，见说明）」）；`import` 先问 `team_config`，同意了再问它（App 把两次的授权一起带上重跑） | no |
 | `cost_hook` | 空 | `cca cost hook on`（3.5）：在共享的 `~/.claude/settings.json` 里加一条 SessionStart hook，Claude App 里的 Code 会话开始时运行 cca，记下会话 id 和 App 登录的账号（不读对话的内容），折合金额按它算；命令行里的会话不受影响。`detail` 里说怎么去掉 | yes |
 | `settings_fix` | 这次要改的摘要（16 位十六进制：文件、原文的摘要和要去掉的几项，文件变了就对不上） | `cca settings fix`：先把共享的 `~/.claude/settings.json`（`settings.local.json`）整份备份在旁边，再只去掉会盖掉各账号设置的几项（第三方 API、代理、云厂商开关、账号目录这类，连同官方账号用不了的模型名）；`cca agy settings fix`：同样先备份共享的 `~/.gemini/antigravity-cli/settings.json`，再只去掉 Google Cloud 项目那几项（`gcp`）。App 不运行这条命令，在终端里问 | yes |
 
@@ -1100,7 +1100,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `team new`、`team join`、`team deploy <Team>`、`team leave <Team>`（管理员） | 「共享与同步」页 Team 那一块的「新建 Team…」「粘贴邀请链接…」，管理员的「部署到我的服务器…」（还没接上服务器时）、「更多」里的「更新服务器、搬到别的服务器…」「删掉这个 Team…」（要 `hello.team`） | 提问会话（`team.new`；`team.join`；`hub.deploy`、`hub.password`、`hub.pubkey`；`consent.team_delete`、`hub.password`、`hub.pubkey`、`team.keep_server`，4.14）；做完 `result` 的 `team_created` / `team_joined` / `team_deployed` / `team_left` |
 | `team export <Team> <文件> --force`、`team import <Team> <文件>`、`team edit <Team>` | 管理员的「更多」里的「导出配置…」（保存面板选文件：面板问过覆盖，所以带 `--force`）、「导入配置…」（打开面板选文件）、「在终端里修改配置…」（要 `hello.team_config`） | `export` 是无交互命令（`result` 的 `team_exported`）；`import` 是无交互命令 + 同意重跑（`consent.team_config`），做完 `result` 的 `team_imported`；`edit` 交给终端（6；提问会话里是 `terminal` 事件的 `team_edit`） |
 | `team sync`、`team devices <Team> --json`、`team invite`、`team grant`、`team rename`、`team map`、`team alias`（含 `--lock` / `--unlock`）、`team revoke`、`team admin`（3.6.15 起）、`team leave`（成员） | 同一块的「同步配置」；管理员展开的设备、账号（「复制邀请链接」、每台设备能用哪些账号、「改名…」、各个账号走哪个节点、「改别名…」、「锁定别名」、「移除…」、建 Team 的设备的「设为管理员…」「收回管理员…」）；「更多」里的「退出这个 Team…」 | 无交互命令（`revoke`、`admin`、`leave` 先同意：`consent.team_revoke`、`consent.team_admin_add` / `team_admin_remove`、`consent.team_leave`；`invite` 的 stdout 只经内存里的管道读，4.14） |
-| `team forwarder <Team> <域名…>`、`team forwarder <Team> off` | 管理员的「信任的转发中转（不安全）」一行：「修改…」「不再信任」（`team devices --json` 有 `mail_forwarders` 时才有，3.7.11 起） | 无交互命令 + 同意重跑（`consent.team_forwarders`，名单变宽时才问）；跑完为止（4.14） |
+| `team forwarder <Team> [<账号>] <域名…>`、`team forwarder <Team> [<账号>] off` | 管理员的「信任的转发中转（不安全）」一块：给每个账号的那一行「修改…」「不再信任」（`team devices --json` 有 `mail_forwarders` 时才有，3.7.11 起）；标题上的「单独给一个账号…」、单独设了的账号各一行「修改…」「不再信任」（有 `account_forwarders` 时才有，3.8.0 起） | 无交互命令 + 同意重跑（`consent.team_forwarders`，名单变宽时才问）；跑完为止（4.14） |
 | `[codex] edit` | 工具栏「＋」、账号表校验不过的提示 | 提问会话（表单）；表单改不了时走终端 |
 | `router setup`、`local setup` | 工具栏「＋」、分流页（含端口池旧了时的「现在更新」）、失败页的补救按钮、`terminal` 事件 | 提问会话（要 `hello.forms`；旧版 cca 走终端） |
 | `[codex] usage`、`check`、`app`、`web`、`billing`、`limit-resets`、`codex reset`、`router sync`、`update`、`clients`、`gui update` | 各自的按钮 | 无交互命令 + 同意重跑 |
@@ -1151,7 +1151,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
   **这是安全降级**：信任从「只信 Anthropic 直签」降到「信这个中转 + 你的别名不泄露」——别名一旦泄露，知道的人可经 F 给你发伪造的登录邮件，打开后你会登进攻击者的账号。
   所以 App 的开关默认关、打开前弹**明确的不安全警告**（cca 先在 `mail.forwarder` 的页面 `message` 里说明、再发 `consent.mail_trust_forwarder` 确认；两处都讲清风险）。
   状态在 `account.mail.forwarder`（2.2，null = 没开）；经这个中转认的列表行带 `via: "forwarder"`（2.4），App 上标明「经可信中转（不安全）」。关闭是 `… off`。成功发 `result` 的 `mail_ready`。
-- **Team 给的账号：Team 说了算**（3.7.11 起）：Team 给这台设备的 Claude 账号信任哪些转发中转由那个 Team 的配置定（管理员 `cca team forwarder`，4.14；没写是一个都不信），
+- **Team 给的账号：Team 说了算**（3.7.11 起）：Team 给这台设备的 Claude 账号信任哪些转发中转由那个 Team 的配置定（管理员 `cca team forwarder`，4.14：给每个账号的，3.8.0 起加上单独给这个账号的；没写是一个都不信），
   这台设备上登记的不算数、也登记不了：`cca mail trust-forwarder <账号> <域名>` 不问、直接 `fail` 的 `mail_team`；`… off` 照样能清掉以前登记的（成功发 `result` 的 `mail_ready`）。
   状态在 `account.mail.team_forwarders`（2.2；有它时 `forwarder` 是 null）：App 不给开关，照它说「Team「名字」信任的转发中转 a、b（不安全）」（`domains` 是空的就说这个 Team
   不信任转发中转），`local` 不是 null 时另说一句这台设备登记的那个不算数。经这些中转认的列表行同样带 `via: "forwarder"`。Team 的名单第一次拿到、变了时 cca 在终端里说一声
@@ -1189,7 +1189,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 - **只读**：`cca team ls --json` → `{"version": 1, "kind": "team_list", "teams": [{id, name, role: "admin" | "member", coadmin（3.6.15 起：这台设备是成员、建 Team 的设备给了它管理员身份；以前的 cca 没有这一项：false）, url, host, device,
   state: "local"（管理员还没接上服务器）| "pending"（还没同步过配置）| "ok" | "removed"（被管理员移除了）| "lost"（服务器的记录没了，等管理员登记回去）| "error",
   error, seq, accounts, joined_epoch, server_level, server_update}]}`，只看本机记着的、不联网。`server_level`（3.7.1 起，以前的 cca 没有）：上次同步配置时问到的服务端级别（服务器的 `GET /v1/version`；没有这个地址的旧服务器照 `/v1/health`：认手机的 3.7.0 是 1，更早的是 0），没问到过是 null；`server_update`（3.7.1 起）：这个级别比这一版 cca 要的低时是 `{level, need, why}`（`why` 是 cca 给的一句话：旧服务器少了什么），不用更新、不知道是 null。App 在「共享与同步」的 Team 下面提示：建 Team 的设备给「更新服务器…」（同「更新服务器、搬到别的服务器…」），别的设备只说请管理员更新；更新后 cca 同步一次就没了。管理员的 `cca team devices <Team> --json` → `{"version": 1, "kind": "team_devices",
-  "team", "name", "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名}, "tool_aliases": {工具: {邮箱: 别名}}, "alias_lock": 别名锁定着没有, "mail_forwarders": [域名…],
+  "team", "name", "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名}, "tool_aliases": {工具: {邮箱: 别名}}, "alias_lock": 别名锁定着没有, "mail_forwarders": [域名…], "account_forwarders": {邮箱: [域名…]},
   "nodes": [配置里带着定义的节点的名字…],
   "devices": [{dev, label, name, state: "local" | "invited" | "joined" | "expired" | "left" | "revoked"（`left`、`revoked` 3.6.6 起不再有：
   退出了的、移除了的不再记，3.6.5 及以前的 cca 还给，App 不列它们）, me, grants: "all" | {工具: [邮箱…]},
@@ -1197,7 +1197,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   没有是 null；`name`、`accounts`、`aliases`、`nodes` 是这个 Team 的配置，管理页一次要到的就是这一份，旧一点的 cca 没有这四项）。
   别名按工具记（`tool_aliases`，3.5.3-beta.6 起：各工具各编各的号，同一个邮箱在 Claude、Codex 里可以叫得不一样），有它时照它；
   `aliases` 是按邮箱的那一份（每个邮箱用它最前面那个工具里的），3.5.3-beta.5 只有它。`alias_lock`（3.5.3-beta.7 起；没有这一项时 App 不给锁定的开关）
-  见下面「锁定别名」；`mail_forwarders`（3.7.11 起；没有这一项时 App 不给这一行）见下面「信任的转发中转」。设备只有一个名字：`label`（管理员起的，界面上只用它）；`name` 是它在服务器上的名字，3.5.3-beta.7 起和服务器对一遍时照
+  见下面「锁定别名」；`mail_forwarders`（3.7.11 起；没有这一项时 App 不给这一行）、`account_forwarders`（3.8.0 起：单独给哪几个 Claude 账号的，`{}` 是没有；没有这一项时 App 不给「单独给一个账号…」）见下面「信任的转发中转」。设备只有一个名字：`label`（管理员起的，界面上只用它）；`name` 是它在服务器上的名字，3.5.3-beta.7 起和服务器对一遍时照
   `label` 改成一样的（以前的设备加入时报的是主机名），App 不显示。`seq`、`have` 只用来比新旧：App 只说「配置是最新的」「还没同步到最新的配置」，不说第几版。
 - **新建**（`cca team new [名字] [--accounts all|none|工具:邮箱,…]`）：App 里不写名字，提问会话里问（`team.new`），再问这台设备上哪些账号放进去
   （`team.accounts`，3.5.5 起）；成了 `result` 的 `team_created`（这时 `config.teams` 里它的
@@ -1245,19 +1245,22 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   管理员自己这台的账号表照旧不动。管理员照样能改别名（`cca team alias`），各台设备跟着换。解开以后又能自己改，现在用着的不变。
   旧版本的 cca 不认得锁定：照没锁定的用，更新以后才换。
 - **导出、导入、修改配置**（`hello.team_config`，3.6.14 起；管理员）：`cca team export <Team> <文件> [--force]` 把这个 Team 的配置（账号走哪个节点、
-  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义带着密钥），
+  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给 Claude 账号的写在那个账号里，也叫 `mail_forwarders`）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义带着密钥），
   成了 `result` 的 `team_exported`；文件已经有了、没写 `--force` 是 `fail` 的 `team_file`（App 的保存面板问过覆盖，所以总是带 `--force`）。
   `cca team import <Team> <文件>` 照这样一个文件（导出的、改过的）整份换掉这个 Team 的配置：文件不对（不是导出的、写错了、有不认得的项、
   节点的定义内核认不出）是 `fail` 的 `team_file`（`message` 一处处说）；和现在的一样时直接 `result` 的 `team_imported`、不问；不一样时要同意
   （`team_config`，范围是 Team 的编号和这份文件的摘要，`detail` 一项一句，要去掉账号时默认否），换好、发布以后 `result` 的 `team_imported`（`message` 说几台设备的
   配置发布了新的一版）。问过同意以后文件又改过了不换：重跑时范围对不上，照新的内容再问（终端里同一次运行中改了是 `team_file`）。`cca team edit <Team>` 只在终端里（编辑器）：提问会话里发 `terminal` 事件
   （`code` 是 `team_edit`），App 直接交给终端（6）。
-- **信任的转发中转**（`cca team forwarder <Team> [域名… | off]`，3.7.11 起；管理员）：这个 Team 给的 Claude 账号在各台设备上信任哪些转发中转（4.11，不安全）。
+- **信任的转发中转**（`cca team forwarder <Team> [<账号>] [域名… | off]`，3.7.11 起；管理员）：这个 Team 给的 Claude 账号在各台设备上信任哪些转发中转（4.11，不安全）。
   不写域名是看现在的（只说一句话；App 读 `team devices --json` 的 `mail_forwarders`，`[]` 是一个都不信）；写了是换成这些（几个域名用空格或逗号隔开，大写照小写认，
   每一项也认它的子域名；`off` 是一个都不信）：不是域名、是公共邮箱的域名（gmail.com、qq.com 这类）或者公共的后缀（co.uk 这类）是 `team_domain`；比现在宽（多了现在的
   盖不住的域名）要同意（`team_forwarders`，4.2，默认否），窄了、去掉不问；改完给拿到 Claude 账号的设备发布，跑完为止（和 `alias` 一样）。导入的文件让名单变宽时先问
   `team_config`、再问 `team_forwarders`。带着的同意不是这一份名单的是 `team_consent`。设备上照它（4.11）：以前的 cca 不认得这一项，照一个都不信用；
   以前的 cca 当管理员发布配置时会把它丢掉（各台设备上就一个都不信了），几位管理员要一起更新。
+  3.8.0 起还能单独给一个 Claude 账号（`<账号>` 写它的邮箱；App 有 `team devices --json` 的 `account_forwarders` 才给）：这个账号信任的是给每个账号的
+  加上单独给它的，`off` 只去掉单独给它的；比它原来单独的宽（哪怕已经在给每个账号的里面）同样要同意，只发布给拿到这个账号的设备。这个 Team 里没有这个
+  Claude 账号是 `team_no_account`，写的是别的工具的账号是 `team_usage`。以前的 cca 不认得单独给的：那里这个账号只照给每个账号的。
 - 失败的原因（`fail` 事件的 `code`）是 `team_` 加上辅助程序的原因码：`team_link`、`team_name`、`team_joined`（已经在这个 Team 里）、`team_denied`、
   `team_expired`、`team_used`、`team_taken`、`team_full`、`team_pin`、`team_cert`、`team_unreachable`、`team_old`（不是 Team 的服务器）、`team_clock`、
   `team_busy`、`team_sign`、`team_key`（根密钥不见了）、`team_server`、`team_no_team`、`team_not_admin`、`team_not_attached`、`team_no_device`、`team_self`、

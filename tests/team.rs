@@ -43,6 +43,7 @@ pub const MODULE: Module = Module {
         case!(alias_migrate),
         case!(alias_lock),
         case!(mail_forwarders),
+        case!(account_forwarders),
         case!(nodes),
         case!(spec_admin),
         case!(records_lost_and_move),
@@ -1519,7 +1520,7 @@ fn mail_forwarders(t: &mut Ctx) {
     sub(&mut j, &[]).insert("mail_forwarders", list!["relay.example.com", "b.example.net"]);
     put(&f, &j);
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
-    assert_eq!((ck[2].as_str(), ck[6].len(), ck[7].as_str()), ("1", 16, "b.example.net,relay.example.com"), "{ck:?}");
+    assert_eq!((ck[2].as_str(), ck[6].len(), ck[7].as_str()), ("1", 16, "信任转发中转 b.example.net、relay.example.com"), "{ck:?}");
     assert_in(
         "Team 给的 Claude 账号信任的转发中转：relay.example.com（不安全） → b.example.net、relay.example.com（不安全）",
         &ck[8..].join("\n"),
@@ -1555,6 +1556,171 @@ fn mail_forwarders(t: &mut Ctx) {
         std::fs::write(&f, keep).expect("写得进去");
         assert_in("relay.example.com（不安全；这台设备登记的）", &status());
     }
+}
+
+/// 单独给一个 Claude 账号的转发中转（cca team forwarder Team 账号 …，3.8.0 起是配置里的 account_forwarders）：只认这个 Team 里的
+/// Claude 账号；单独给的和给每个账号的各比各的，宽了要同意（摘要是改完以后整份的）；只发给拿到这个账号的设备；设备上这个账号信任的是
+/// 两份合起来的，同一个 Team 给的别的账号不受影响；第一次拿到、去掉了说一声；导出的文件里写在账号里，导入的一样要同意；Team 里去掉
+/// 这个账号时单独给它的跟着去掉
+fn account_forwarders(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    // m 拿到 Claude 的 alice，n 只拿到 bob
+    let m = fx.device("m");
+    with_nodes(&m);
+    lines_in(&m, &["team-join"], &invite(&admin, tid, "m-mini", &["--accounts", "claude:alice@example.com"]).0);
+    let n = fx.device("n");
+    with_nodes(&n);
+    lines_in(&n, &["team-join"], &invite(&admin, tid, "n-mini", &["--accounts", "claude:bob@example.com"]).0);
+    team_apply(&m);
+    team_apply(&n);
+    let n_seq = doc(&n, tid).0;
+    let mac = cfg!(target_os = "macos");
+    let tok = |lines: &str| crypto::sha256_hex(lines.as_bytes())[..16].to_string();
+    // 只认这个 Team 里的 Claude 账号（大写照小写认，可以写 claude:）；域名照样查
+    let fwd = |who: &str, more: &[&str]| -> Vec<String> {
+        let mut argv = vec!["team-forwarder", tid, "--account", who];
+        argv.extend_from_slice(more);
+        argv.into_iter().map(str::to_string).collect()
+    };
+    let run_code = |argv: Vec<String>| code(&admin, &argv.iter().map(String::as_str).collect::<Vec<_>>());
+    let run_lines = |argv: Vec<String>| lines(&admin, &argv.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(run_code(fwd("nobody@example.com", &["check", "relay.example.com"])), "no_account");
+    assert_eq!(run_code(fwd("carol@example.com", &["check", "relay.example.com"])), "no_account", "carol 只是 Codex 的账号");
+    assert_eq!(run_code(fwd("codex:carol@example.com", &["check", "relay.example.com"])), "usage", "只有 Claude 的账号有登录邮件");
+    assert_eq!(run_code(fwd("alice@example.com", &["check", "gmail.com"])), "domain");
+    assert_eq!(run_lines(fwd("Alice@Example.com", &[])), [tid, "测试组", "", "alice@example.com\t"]);
+    assert_eq!(devices(&admin, tid)["account_forwarders"], obj! {});
+    // 单独给 alice：比现在宽，要同意；摘要是改完以后整份的（没有给每个账号的：只有「alice@example.com relay.example.com」一行）
+    let ck = run_lines(fwd("claude:Alice@example.com", &["check", "Relay.Example.com", "a.relay.example.com"]));
+    let ok = tok("alice@example.com relay.example.com");
+    assert_eq!(
+        ck,
+        [
+            tid,
+            "测试组",
+            "",
+            "relay.example.com",
+            "1",
+            ok.as_str(),
+            " alice@example.com 信任转发中转 relay.example.com",
+            "alice@example.com"
+        ]
+    );
+    assert_eq!(run_code(fwd("alice@example.com", &["set", "relay.example.com"])), "consent");
+    assert_eq!(
+        run_code(fwd("alice@example.com", &["set", "relay.example.com", "--ok", &tok("relay.example.com")])),
+        "consent",
+        "同意的是给每个账号的那一份"
+    );
+    assert_eq!(
+        run_lines(fwd("alice@example.com", &["set", "relay.example.com", "--ok", &ok])),
+        ["测试组", "2"],
+        "只发给拿到 alice 的两台"
+    );
+    assert_eq!(lines(&admin, &["team-forwarder", tid]), [tid, "测试组", "", "alice@example.com\trelay.example.com"]);
+    assert_eq!(devices(&admin, tid)["account_forwarders"], obj! { "alice@example.com" => list!["relay.example.com"] });
+    assert_eq!(devices(&admin, tid)["mail_forwarders"], list![]);
+    m.ok(&["team-sync"]);
+    n.ok(&["team-sync"]);
+    let md = doc(&m, tid).1;
+    assert_eq!(md["account_forwarders"], obj! { "alice@example.com" => list!["relay.example.com"] });
+    assert!(!md.obj().contains_key("mail_forwarders"), "给每个账号的没设：没有这一项");
+    assert_eq!(doc(&n, tid).0, n_seq, "没拿到 alice 的设备：配置不变");
+    // 设备上：alice 信任的是两份合起来的（这台设备上登记不了）；同一个 Team 给的 bob 照旧一个都不信
+    let key = key_list(&table(&m)).into_iter().find(|k| k.contains("alice@example.com")).expect("alice 加进来了").to_string();
+    let bkey = key_list(&table(&n)).into_iter().find(|k| k.contains("bob@example.com")).expect("bob 加进来了").to_string();
+    let check = |d: &Device, k: &str| {
+        let r = d.run(&["mail-trust-forwarder", k, "--check"]);
+        assert_eq!(r.code, 3, "{}", r.err);
+        r.out
+    };
+    assert_eq!(check(&m, &key), format!("{tid}\t测试组\trelay.example.com\n"));
+    assert_eq!(check(&n, &bkey), format!("{tid}\t测试组\t\n"));
+    let said = team_apply(&m);
+    if mac {
+        assert_in("按「测试组」的配置，它给的 Claude 账号 alice@example.com 单独信任转发中转 relay.example.com（不安全", &said);
+        assert_eq!(team_apply(&m), "", "说过了不再说");
+    }
+    // 给每个账号的另外设：两份各比各的，摘要是整份的；alice 信任的是两份合起来的，bob 只有给每个账号的
+    let ok2 = tok("b.example.net\nalice@example.com relay.example.com");
+    let ck = lines(&admin, &["team-forwarder", tid, "check", "b.example.net"]);
+    assert_eq!(ck, [tid, "测试组", "", "b.example.net", "1", ok2.as_str(), "信任转发中转 b.example.net", "-"]);
+    assert_eq!(lines(&admin, &["team-forwarder", tid, "set", "b.example.net", "--ok", &ok2]), ["测试组", "3"]);
+    m.ok(&["team-sync"]);
+    n.ok(&["team-sync"]);
+    assert_eq!(check(&m, &key), format!("{tid}\t测试组\tb.example.net,relay.example.com\n"));
+    assert_eq!(check(&n, &bkey), format!("{tid}\t测试组\tb.example.net\n"));
+    // 单独给的哪怕给每个账号的已经有了，多了也算宽（各比各的）；窄了、去掉不用同意，设备上说一声
+    assert_eq!(run_lines(fwd("alice@example.com", &["check", "relay.example.com", "b.example.net"]))[4], "1");
+    assert_eq!(run_lines(fwd("alice@example.com", &["check", "off"]))[4], "0");
+    assert_eq!(run_lines(fwd("alice@example.com", &["set", "off"])), ["测试组", "2"]);
+    assert_eq!(devices(&admin, tid)["account_forwarders"], obj! {});
+    m.ok(&["team-sync"]);
+    assert!(!doc(&m, tid).1.obj().contains_key("account_forwarders"));
+    assert_eq!(check(&m, &key), format!("{tid}\t测试组\tb.example.net\n"));
+    if mac {
+        assert_in(
+            "「测试组」给的 Claude 账号 alice@example.com 不再单独信任转发中转（Team 给每个账号的 b.example.net 照旧）",
+            &team_apply(&m),
+        );
+    }
+    // 导出：单独给的写在账号里；导入一份单独给 bob 的：宽了，check 给出整份的摘要和问同意时说的，apply 不带它不换
+    assert_eq!(run_lines(fwd("alice@example.com", &["set", "relay.example.com", "--ok", &ok2])), ["测试组", "2"]);
+    let f = fx.d.join("team.json");
+    let fs_ = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, fs_]);
+    let mut j = fsx::read_json(&f);
+    assert_eq!(j["accounts"]["claude"]["alice@example.com"]["mail_forwarders"], list!["relay.example.com"]);
+    assert!(!j["accounts"]["claude"]["bob@example.com"].obj().contains_key("mail_forwarders"), "没设的不写");
+    sub(&mut j, &["accounts", "claude", "bob@example.com"]).insert("mail_forwarders", list!["c.example.org"]);
+    put(&f, &j);
+    let ck = lines(&admin, &["team-config", "check", tid, fs_]);
+    let ok3 = tok("b.example.net\nalice@example.com relay.example.com\nbob@example.com c.example.org");
+    assert_eq!(
+        (ck[2].as_str(), ck[6].as_str(), ck[7].as_str()),
+        ("1", ok3.as_str(), " bob@example.com 信任转发中转 c.example.org"),
+        "{ck:?}"
+    );
+    assert_in("单独给 Claude 账号 bob@example.com 信任的转发中转：没有 → c.example.org（不安全）", &ck[8..].join("\n"));
+    assert_eq!(code(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]), "consent");
+    assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4], "--fwd", &ck[6]]), ["2"]);
+    assert_eq!(
+        devices(&admin, tid)["account_forwarders"],
+        obj! { "alice@example.com" => list!["relay.example.com"], "bob@example.com" => list!["c.example.org"] }
+    );
+    n.ok(&["team-sync"]);
+    assert_eq!(check(&n, &bkey), format!("{tid}\t测试组\tb.example.net,c.example.org\n"));
+    if mac {
+        assert_eq!(
+            n.run(&["mail-trust-forwarder", "zed@example.com", "relay.example.com"]).code,
+            0,
+            "有邮箱助手的配置，mail status 才说"
+        );
+        let r = n.run(&["mail-status"]);
+        assert_eq!(r.code, 0, "{}", r.err);
+        assert_in("「测试组」给的 bob@example.com：还有 c.example.org（单独给这个账号的；不安全，这台设备上改不了）", &r.out);
+    }
+    // Team 里去掉 alice：单独给它的跟着去掉（以后再加回来的同一个账号不会悄悄又信任它们）
+    lines(&admin, &["team-map", tid, "claude", "alice@example.com", "-"]);
+    assert_eq!(devices(&admin, tid)["account_forwarders"], obj! { "bob@example.com" => list!["c.example.org"] });
+    assert_eq!(lines(&admin, &["team-map", tid, "claude", "alice@example.com", "US-A"]).len(), 1);
+    assert_eq!(lines(&admin, &["team-forwarder", tid, "--account", "alice@example.com"])[3], "alice@example.com\t");
+    // 3.8.0 以前的 cca 当管理员去掉账号时不清单独给它的：留下的不算，这个账号加回来也不带（管理员的命令读配置时先去掉，存盘时一起写回）
+    lines(&admin, &["team-map", tid, "claude", "alice@example.com", "-"]);
+    let path = tdir(&admin, tid).join("admin.json");
+    let mut a = fsx::read_json(&path);
+    let stale = obj! { "alice@example.com" => list!["d.example.org"], "bob@example.com" => list!["c.example.org"] };
+    sub(&mut a, &["config"]).insert("account_forwarders", stale);
+    put(&path, &a);
+    let bob_only = obj! { "bob@example.com" => list!["c.example.org"] };
+    assert_eq!(devices(&admin, tid)["account_forwarders"], bob_only, "不在 Team 里的账号的不算");
+    assert_eq!(lines(&admin, &["team-map", tid, "claude", "alice@example.com", "US-A"]).len(), 1);
+    assert_eq!(devices(&admin, tid)["account_forwarders"], bob_only, "加回来的 alice 不带旧版本留下的");
+    let saved = fsx::read_json(&path)["config"]["account_forwarders"].clone();
+    assert_eq!(saved, bob_only, "存盘时一起去掉了");
 }
 
 /// Team 的节点（cca team node）：列出来不带密钥；加、复制（整份复制，密钥不出这台设备）、去掉；还有账号、别的节点、安装客户端
@@ -2305,7 +2471,7 @@ fn config_file(t: &mut Ctx) {
     // 原样导入：没有要改的
     let same = lines(&admin, &["team-config", "check", tid, file]);
     assert_eq!((same[2].as_str(), same[3].as_str(), same[5].as_str(), same.len()), ("0", "0", "0", 8));
-    assert_eq!(same[6..], ["-", ""], "信任的转发中转没变宽（没设）：不用另外问");
+    assert_eq!(same[6..], ["-", "-"], "信任的转发中转没变宽（没设）：不用另外问");
     // 改：去掉 alice、bob 换到 US-E、Codex 的 carol 改名、加 dave（只写节点：编成 测试组-2）、锁定别名
     let mut e2 = e.clone();
     sub(&mut e2, &["accounts", "claude"]).remove("alice@example.com");
@@ -2318,7 +2484,7 @@ fn config_file(t: &mut Ctx) {
     let chk = lines(&admin, &["team-config", "check", tid, path_str(&f2)]);
     assert_eq!(chk[..4], [tid, "测试组", "5", "1"]);
     assert_eq!((chk[4].len(), chk[5].as_str()), (64, "0"), "文件的 SHA-256、没有新的节点定义");
-    assert_eq!(chk[6..8], ["-", ""]);
+    assert_eq!(chk[6..8], ["-", "-"], "信任的转发中转没变宽：不用另外问");
     assert_eq!(
         chk[8..],
         [

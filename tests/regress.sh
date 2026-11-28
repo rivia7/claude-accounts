@@ -435,7 +435,7 @@ mfn() { run "${MENV[@]}" cca _gui mail-list --account "$akey" 2>/dev/null | "$TE
 MFT=$(mfteam ""); has6t=$(mfn); stm=$(gj state)
 ok "Team 给的账号、Team 的配置里没写 mail_forwarders：一个中转都不信，这台设备登记过的也不算数（_gui state 的 mail.forwarder 是 null，team_forwarders 说是哪个 Team 定的、带着不算数的那一项）；别的账号照旧" '[ "$has6t" = 0 ] && printf "%s" "$stm" | jok "(lambda m: m[\"forwarder\"] is None and m[\"team_forwarders\"] == {\"team\": \"$MFT\", \"team_name\": \"邮箱组\", \"domains\": [], \"local\": \"relay.example.com\"})(acct(0, \"${akey}\")[\"mail\"]) and all(a[\"mail\"][\"team_forwarders\"] is None for a in d[\"tools\"][0][\"accounts\"] if a[\"key\"] != \"${akey}\" and a.get(\"mail\"))"'
 out=$(runev cca mail trust-forwarder alice relay.example.com 2>&1); rc=$?
-ok "mail trust-forwarder：Team 给的账号在这台设备上登记不了（fail 事件 mail_team）：说是哪个 Team 定的、现在是什么、谁能改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"mail_team\"" && printf "%s" "$out" | grep -q "是「邮箱组」给的账号：信任哪些转发中转照 Team 的配置（现在一个都不信任），这台设备上改不了" && printf "%s" "$out" | grep -q "cca team forwarder ${MFT:0:8} 域名"'
+ok "mail trust-forwarder：Team 给的账号在这台设备上登记不了（fail 事件 mail_team）：说是哪个 Team 定的、现在是什么、谁能改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"mail_team\"" && printf "%s" "$out" | grep -q "是「邮箱组」给的账号：信任哪些转发中转照 Team 的配置（现在一个都不信任），这台设备上改不了" && printf "%s" "$out" | grep -q "cca team forwarder ${MFT:0:8} alice@example.com 域名"'
 mfteam ', "mail_forwarders": ["relay.example.com"]' >/dev/null
 out=$(run "${MENV[@]}" cca _gui mail-list --account "$akey" 2>/dev/null)
 f1ok=$(printf '%s' "$out" | "$TESTBIN" val -f d=- 'r=[x for x in d["rows"] if x["msg"] and x["msg"]["uid"]==6];1 if (r and r[0]["openable"] and r[0]["via"]=="forwarder" and r[0]["verdict"]["ok"]) else 0' 2>/dev/null)
@@ -447,6 +447,13 @@ ok "mail trust-forwarder off：Team 给的账号也能清掉这台设备以前�
 mfteam "" >/dev/null
 out=$(run cca mail trust-forwarder alice off 2>&1)
 ok "Team 的配置里去掉了：说一声「不再信任」，中转转来的又认不出了" 'printf "%s" "$out" | grep -q "「邮箱组」不再信任转发中转：它给的 Claude 账号改回只认 Anthropic 直签的登录邮件" && [ "$(mfn)" = 0 ]'
+# 单独给 alice 的（account_forwarders，3.8.0 起）：没有给每个账号的也照它认；_gui state 的 team_forwarders.domains 是合起来的
+mfteam ', "account_forwarders": {"alice@example.com": ["relay.example.com"]}' >/dev/null
+out=$(run cca mail trust-forwarder alice off 2>&1); stm=$(gj state)
+ok "Team 的配置里单独给 alice 的转发中转：照它认中转转来的那一封；_gui state 的 team_forwarders.domains 是合起来的；说一声是单独给它的" '[ "$(mfn)" != 0 ] && printf "%s" "$stm" | jok "acct(0, \"${akey}\")[\"mail\"][\"team_forwarders\"][\"domains\"] == [\"relay.example.com\"]" && printf "%s" "$out" | grep -q "按「邮箱组」的配置，它给的 Claude 账号 alice@example.com 单独信任转发中转 relay.example.com（不安全"'
+mfteam "" >/dev/null
+out=$(run cca mail trust-forwarder alice off 2>&1)
+ok "单独给的也去掉了：说一声，中转转来的又认不出了" 'printf "%s" "$out" | grep -q "「邮箱组」给的 Claude 账号 alice@example.com 不再单独信任转发中转：改回只认 Anthropic 直签的登录邮件" && [ "$(mfn)" = 0 ]'
 rm -rf "$H/.cca/teams"; mv "$T/mf-accounts.bak" "$H/.cca/accounts.json"; mv "$T/mf-config.bak" "$H/.cca/config.json"
 rm -f "$MB/box/all/6.eml" "$MB/box/all/7.eml"
 printf '{"user":"bob-inbox@example.com","password":"abcdefghijklmnop"}' > "$MB/ctl.json"   # 让假 Gmail 认 bob-inbox（单一用户）：测这个账号单独配的 Gmail
@@ -3825,6 +3832,17 @@ out=$(runev CCA_GRANT="team_config:$TMID:$TMFSHA,team_forwarders:$TMID:$TMFS2" c
 ok "两样都同意了：换好了（结果事件 team_imported）、发布" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_imported\"" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == [\"b.example.net\", \"relay.example.com\"]" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  12" ]'
 out=$(runev cca team forwarder 书房组 off 2>&1); rc=$?
 ok "cca team forwarder Team off：去掉不用问同意，发布；配置里没有这一项了" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号不再信任转发中转（只认 Anthropic 直签的登录邮件）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == []" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  13" ]'
+# 单独给一个账号的（cca team forwarder Team 账号 域名…，3.8.0 起：配置的 account_forwarders）：账号写邮箱（带 @ 的那一个）；同意的范围是改完以后整份的
+# 摘要（给每个账号的一行一个域名，再接「邮箱 域名」一行一个）；只发给拿到这个账号的设备。细测在 tests/team.rs 的 account_forwarders
+TMFS3=$(printf 'alice@example.com c.example.org' | shasum -a 256 | cut -c1-16)
+out=$(runev cca team forwarder 书房组 Alice@Example.com c.example.org 2>&1); rc=$?
+ok "cca team forwarder Team 账号 域名（App 里）：单独给这个账号的比现在宽：consent 事件（范围是改完以后整份的摘要，问的是这个账号），没同意之前不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_forwarders\" and e[\"scope\"] == \"$TMID:$TMFS3\" and e[\"question\"] == \"确定让「书房组」给的 Claude 账号 alice@example.com 信任转发中转 c.example.org？（不安全，见说明）\"" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {}"'
+out=$(runev CCA_GRANT="team_forwarders:$TMID:$TMFS3" cca team forwarder 书房组 alice@example.com c.example.org 2>&1); rc=$?
+ok "带着同意：存上了、发布给拿到 alice 的 dan-air；cca team forwarder 列出单独给它的，team devices --json 的 account_forwarders 是它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号 alice@example.com 现在单独信任转发中转 c.example.org（不安全）；1 台设备的配置发布了新的一版" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  14" ] && run cca team forwarder 书房组 2>&1 | grep -q "alice@example.com 单独信任：c.example.org（不安全）" && run cca team forwarder 书房组 alice@example.com 2>&1 | grep -q "「书房组」给的 Claude 账号 alice@example.com 单独信任的转发中转：c.example.org（不安全）" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {\"alice@example.com\": [\"c.example.org\"]}"'
+out=$(runev cca team forwarder 书房组 nobody@example.com c.example.org 2>&1); rc=$?
+ok "cca team forwarder：Team 里没有的 Claude 账号不行（fail 事件 team_no_account），不问同意" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_account\"" && ! evq "e[\"ev\"] == \"consent\""'
+out=$(runev cca team forwarder 书房组 alice@example.com off 2>&1); rc=$?
+ok "cca team forwarder Team 账号 off：去掉单独给它的不用问同意，发布" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号 alice@example.com 不再单独信任转发中转；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {}" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  15" ]'
 rm -f "$T/tm-fwd.json"
 # cca team admin（3.6.15 起）：建 Team 的设备给一台加入了的设备管理员身份、收回；先问同意（范围是设备编号）
 out=$(runev cca team admin 书房组 add dan-air 2>&1); rc=$?

@@ -3,20 +3,21 @@
 //! （先说清楚改了什么，bash 那边问过同意再换、发布）。文件的样子：
 //! ```text
 //! {"kind": "cca-team-config", "version": 1, "team": 导出时 Team 的名字（只给人看：导入时不管，名字照 cca team name 改）,
-//!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；没写别名的：原来就在的照原来的，新加的编成「Team 的名字-N」）,
+//!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；没写别名的：原来就在的照原来的，新加的编成「Team 的名字-N」；
+//!   Claude 的账号还可以写 "mail_forwarders": [域名…]：单独给这个账号信任的转发中转，3.8.0 起，没设时没有这一项）,
 //!  "alias_lock": true | false, "install_node": 节点（没指定是 ""）,
-//!  "mail_forwarders": [域名…]（Team 给的 Claude 账号信任的转发中转，不安全：没设时没有这一项；导入时没写就是不信任）,
+//!  "mail_forwarders": [域名…]（Team 给的每个 Claude 账号都信任的转发中转，不安全：没设时没有这一项；导入时没写就是不信任）,
 //!  "nodes": {"group": 策略组, "proxies": [节点定义…]} | null}
 //! ```
 //! 节点的定义带着密钥（密码、uuid）：文件只给自己读写（600），和根密钥一样当密码保管。设备、每台设备能用哪些账号不在里面（它们是这个
 //! Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），免得改动悄悄丢了
 
-use super::{admin_of, admin_save, alias_plan, default_aliases, fail, fwd_token, settle};
-use crate::cmd::mail::{doc_forwarders, fwd_norm, fwd_widens, team_fwd_check, FWD_MAX};
+use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, settle};
+use crate::cmd::mail::{fwd_norm, team_fwd_check, FwdSet, FWD_MAX};
 use crate::core::model::cfg_load;
 use crate::core::policy::{alias_ok, fill_problems, in_nodes};
 use crate::core::team::{team_path, Team};
-use crate::core::tool::tools;
+use crate::core::tool::{claude, tools};
 use crate::py::fs::{read_text, save_json};
 use crate::py::hash::sha256_hex;
 use crate::py::obj::{str_list, Dict, List, V};
@@ -44,8 +45,10 @@ struct Parsed {
     aliases: Dict,
     alias_lock: bool,
     install_node: String,
-    /// 信任的转发中转（规整过的；没写是空的）
+    /// 给每个 Claude 账号信任的转发中转（规整过的；没写是空的）
     mail_forwarders: Vec<String>,
+    /// 单独给 Claude 账号的 [(邮箱, 名单)]（规整过的，名单不是空的）
+    account_forwarders: Vec<(String, Vec<String>)>,
     /// {"group", "proxies"} | null
     nodes: V,
 }
@@ -101,9 +104,9 @@ fn export(args: &[String]) -> R<()> {
 }
 
 /// check：照文件换掉的话会改什么（不改）。stdout 一行一项：Team 的编号、名字、改了几项（0 是一样）、去掉几个账号、文件的 SHA-256（apply 的
-/// --sha）、新加和改了的节点定义有几个（不是 0 时 bash 先拿内核校验 testconfig 给的配置）、信任的转发中转比现在宽了时新名单的摘要（apply 的
-/// --fwd：bash 先问 team_forwarders 的同意；没宽是 -）和新名单（逗号连起来），再往下是给人看的说明，一行一种改动；「! 」开头的是
-/// 提醒（不算改动）。--base：export 时的摘要，这中间配置在别处改过的话提醒一句（cca team edit 用）
+/// --sha）、新加和改了的节点定义有几个（不是 0 时 bash 先拿内核校验 testconfig 给的配置）、信任的转发中转比现在宽了时换上以后整份的摘要
+/// （apply 的 --fwd：bash 先问 team_forwarders 的同意，范围是它；没宽是 -）和问同意时说的（FwdSet::widen_phrase；没宽是 -），再往下是
+/// 给人看的说明，一行一种改动；「! 」开头的是提醒（不算改动）。--base：export 时的摘要，这中间配置在别处改过的话提醒一句（cca team edit 用）
 fn check(args: &[String]) -> R<()> {
     let (sel, file, base) = match args {
         [s, f] => (s, f, None),
@@ -118,9 +121,9 @@ fn check(args: &[String]) -> R<()> {
     if base.is_some_and(|d| d != config_digest(&a)) {
         ch.lines.push(format!("! 打开以后「{}」的配置在别处改过（App 里、别的命令）：照这份换掉的话，那些改动就没了", t.name));
     }
-    let (old_fw, new_fw) = (doc_forwarders(&a.dict("config").unwrap_or_default()), p.mail_forwarders.clone());
-    let fwd = if fwd_widens(&old_fw, &new_fw) { fwd_token(&new_fw) } else { "-".to_string() };
-    out!("{}\n{}\n{}\n{}\n{sha}\n{}\n{fwd}\n{}", t.id, t.name, ch.count, ch.removed, ch.defs, new_fw.join(","));
+    let (old_fw, new_fw) = (forwarders(&a), forwarders(&b));
+    let (fwd, say) = if old_fw.widens(&new_fw) { (new_fw.token(), old_fw.widen_phrase(&new_fw)) } else { ("-".into(), "-".into()) };
+    out!("{}\n{}\n{}\n{}\n{sha}\n{}\n{fwd}\n{say}", t.id, t.name, ch.count, ch.removed, ch.defs);
     for l in &ch.lines {
         out!("{l}");
     }
@@ -149,7 +152,7 @@ fn testconfig(args: &[String]) -> R<()> {
 }
 
 /// apply：照文件整份换掉这个 Team 的配置，再发布（接上了服务器才发）。--sha：check 时文件的 SHA-256（问过同意的是那一份：中间改过了不换）。
-/// --fwd：信任的转发中转比现在宽了时，同意过的新名单的摘要（在锁里照现在的名单再算一遍：宽了而对不上就不换）。stdout：存上了几台的配置
+/// --fwd：信任的转发中转比现在宽了时，同意过的换上以后整份的摘要（在锁里照现在的再算一遍：宽了而对不上就不换）。stdout：存上了几台的配置
 fn apply(args: &[String]) -> R<()> {
     let [sel, file, flags @ ..] = args else { return fail("usage", "用法: cca team import Team 文件") };
     let (mut want, mut fwd_ok) = (None, None);
@@ -165,11 +168,11 @@ fn apply(args: &[String]) -> R<()> {
     if want.is_some_and(|h| h != sha) {
         return fail("file", &format!("「{}」在确认以后又改过了：没有换，重新导入一次", path::abspath(&path::expanduser(file))));
     }
-    let old_fw = doc_forwarders(&a.dict("config").unwrap_or_default());
-    if fwd_widens(&old_fw, &p.mail_forwarders) && fwd_ok != Some(fwd_token(&p.mail_forwarders).as_str()) {
+    let b = candidate(&a, &p, &t.name);
+    let new_fw = forwarders(&b);
+    if forwarders(&a).widens(&new_fw) && fwd_ok != Some(new_fw.token().as_str()) {
         return fail("consent", "这份配置让信任的转发中转比现在宽了，要先同意（也可能刚在别处改过）：重新导入一次，会先问你");
     }
-    let b = candidate(&a, &p, &t.name);
     a.set("config", b.at("config"));
     a.set("alias_n", b.at("alias_n"));
     admin_save(&t.id, &a)?;
@@ -183,11 +186,17 @@ fn config_digest(a: &Dict) -> String {
     sha256_hex(json::dumps(&a.at("config"), json::Fmt::new().compact().sort_keys()))[..16].to_string()
 }
 
+/// 这份 admin.json（原来的，或者 candidate 算的）的配置信任的转发中转
+fn forwarders(a: &Dict) -> FwdSet {
+    FwdSet::of(&a.dict("config").unwrap_or_default())
+}
+
 /// 导出的内容：各工具都列出来（没有账号的是 {}，照着加就行），每个账号带着别名（没起过的是默认编的「Team 的名字-N」）
 fn export_doc(t: &Team, a: &Dict) -> Dict {
     let config = a.dict("config").unwrap_or_default();
     let names = alias_plan(a, &t.name).by_tool;
     let all = config.dict("accounts").unwrap_or_default();
+    let fw = FwdSet::of(&config);
     let accounts = Dict::new();
     for tool in tools().iter() {
         let (m, n, rows) = (all.dict(tool.name).unwrap_or_default(), names.dict(tool.name).unwrap_or_default(), Dict::new());
@@ -195,6 +204,10 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
             let row = dict! { "node" => node };
             if let Some(x) = n.get(&e) {
                 row.set("alias", x);
+            }
+            // 单独给这个 Claude 账号的转发中转：设了才写（和下面的 mail_forwarders 一样：没设的 Team 导出的文件，旧版本照样能导入）
+            if tool.name == claude().name && !fw.own(&e).is_empty() {
+                row.set("mail_forwarders", str_list(fw.own(&e)));
             }
             rows.set(&*e, row);
         }
@@ -206,9 +219,8 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
         "install_node" => config.str("install_node").map_or(String::new(), |n| n.to_string()),
     };
     // 设了才写：没设的 Team 导出的文件，旧版本的 cca 照样能导入
-    let fw = doc_forwarders(&config);
-    if !fw.is_empty() {
-        doc.set("mail_forwarders", str_list(&fw));
+    if !fw.team.is_empty() {
+        doc.set("mail_forwarders", str_list(&fw.team));
     }
     doc.set("nodes", config.get("nodes").filter(|n| n.as_dict().is_some()).unwrap_or(V::None));
     doc
@@ -259,6 +271,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
         }
     }
     let (accounts, aliases) = (Dict::new(), Dict::new());
+    let mut account_forwarders: Vec<(String, Vec<String>)> = Vec::new();
     match d.get("accounts") {
         Some(V::Dict(m)) => {
             for (tool, v) in m.items() {
@@ -283,13 +296,21 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                         errs.push(format!("{place}：写了两次"));
                         continue;
                     }
-                    let (node, alias) = match &x {
-                        V::Str(s) => (s.trim().to_string(), None),
+                    let is_claude = t.name == claude().name;
+                    let (node, alias, fwd) = match &x {
+                        V::Str(s) => (s.trim().to_string(), None, None),
                         V::Dict(o) => {
-                            for k in o.keys().iter().filter(|k| !["node", "alias"].contains(&&***k)) {
-                                errs.push(format!("{place}：不认得「{k}」（能写的是 node、alias）"));
+                            for k in o.keys().iter().filter(|k| !["node", "alias", "mail_forwarders"].contains(&&***k)) {
+                                let more = if is_claude { "、mail_forwarders" } else { "" };
+                                errs.push(format!("{place}：不认得「{k}」（能写的是 node、alias{more}）"));
                             }
-                            (o.str("node").map_or(String::new(), |n| n.trim().to_string()), o.get("alias").filter(|a| !a.is_none()))
+                            // 单独给这个账号信任的转发中转：只有 Claude 的账号有登录邮件
+                            let fwd = o.get("mail_forwarders").filter(|f| !f.is_none());
+                            if fwd.is_some() && !is_claude {
+                                errs.push(format!("{place}：只有 Claude 的账号能写 mail_forwarders（信任转发中转只管登录邮件）"));
+                            }
+                            let node = o.str("node").map_or(String::new(), |n| n.trim().to_string());
+                            (node, o.get("alias").filter(|a| !a.is_none()), fwd.filter(|_| is_claude))
                         }
                         _ => {
                             errs.push(format!("{place}：应该写节点的名字，或者 {{\"node\": 节点, \"alias\": 别名}}"));
@@ -315,6 +336,14 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                             continue;
                         }
                         names.set(email.as_str(), a.as_str());
+                    }
+                    match fwd.map(|f| fwd_list(&f)) {
+                        Some(Err(es)) => {
+                            errs.extend(es.into_iter().map(|e| format!("{place}：{e}")));
+                            continue;
+                        }
+                        Some(Ok(l)) if !l.is_empty() => account_forwarders.push((email.clone(), l)),
+                        _ => {}
                     }
                     nodes.set(email.as_str(), node.as_str());
                 }
@@ -372,10 +401,28 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     if !install_node.is_empty() && !proxy_defs(&nodes).iter().any(|(n, _)| *n == install_node) {
         errs.push(format!("install_node「{install_node}」不是 nodes 里定义的节点（安装客户端用的只能是 Team 的节点）"));
     }
-    let mut fw = Vec::new();
-    match d.get("mail_forwarders") {
-        None | Some(V::None) => {}
-        Some(V::List(l)) => {
+    let mail_forwarders = match d.get("mail_forwarders") {
+        None => Vec::new(),
+        Some(v) => fwd_list(&v).unwrap_or_else(|es| {
+            errs.extend(es);
+            Vec::new()
+        }),
+    };
+    account_forwarders.sort();
+    if errs.is_empty() {
+        Ok(Parsed { accounts, aliases, alias_lock, install_node, mail_forwarders, account_forwarders, nodes })
+    } else {
+        Err(errs)
+    }
+}
+
+/// 文件里的一份转发中转（最外层的 mail_forwarders、Claude 账号里的 mail_forwarders：域名的列表；null 是没写）→ 规整好的名单（最多 FWD_MAX 个）；
+/// 不对的地方一处一句
+fn fwd_list(v: &V) -> Result<Vec<String>, Vec<String>> {
+    let (mut fw, mut errs) = (Vec::new(), Vec::new());
+    match v {
+        V::None => {}
+        V::List(l) => {
             for x in l.items() {
                 match x.as_str().map(team_fwd_check) {
                     Some(Ok(dom)) => fw.push(dom),
@@ -384,16 +431,14 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                 }
             }
         }
-        Some(_) => {
-            errs.push("mail_forwarders 应该是域名的列表（像 [\"relay.example.com\"]；不信任转发中转就不写，或者写 []）".into())
-        }
+        _ => errs.push("mail_forwarders 应该是域名的列表（像 [\"relay.example.com\"]；不信任转发中转就不写，或者写 []）".into()),
     }
-    let mail_forwarders = fwd_norm(fw);
-    if mail_forwarders.len() > FWD_MAX {
-        errs.push(format!("mail_forwarders 最多 {FWD_MAX} 个（写了 {} 个）", mail_forwarders.len()));
+    let fw = fwd_norm(fw);
+    if fw.len() > FWD_MAX {
+        errs.push(format!("mail_forwarders 最多 {FWD_MAX} 个（写了 {} 个）", fw.len()));
     }
     if errs.is_empty() {
-        Ok(Parsed { accounts, aliases, alias_lock, install_node, mail_forwarders, nodes })
+        Ok(fw)
     } else {
         Err(errs)
     }
@@ -439,11 +484,7 @@ fn candidate(a: &Dict, p: &Parsed, team: &str) -> Dict {
     if !p.install_node.is_empty() || config.has("install_node") {
         config.set("install_node", p.install_node.as_str());
     }
-    if p.mail_forwarders.is_empty() {
-        config.pop("mail_forwarders");
-    } else {
-        config.set("mail_forwarders", str_list(&p.mail_forwarders));
-    }
+    put_forwarders(&config, &FwdSet { team: p.mail_forwarders.clone(), accts: p.account_forwarders.clone() });
     config.set("nodes", p.nodes.clone());
     b.set("config", config);
     default_aliases(&b, team);
@@ -557,18 +598,30 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
         let say = |n: String| if n.is_empty() { "不指定".to_string() } else { n };
         lines.push(format!("安装客户端用的节点：{} → {}", say(install(&oc)), say(install(&nc))));
     }
-    let (of, nf) = (doc_forwarders(&oc), doc_forwarders(&nc));
-    let refwd = of != nf;
+    let (of, nf) = (FwdSet::of(&oc), FwdSet::of(&nc));
+    let refwd = of.team != nf.team;
     if refwd {
         let say = |v: &[String]| if v.is_empty() { "不信任".to_string() } else { format!("{}（不安全）", v.join("、")) };
-        lines.push(format!("Team 给的 Claude 账号信任的转发中转：{} → {}", say(&of), say(&nf)));
+        lines.push(format!("Team 给的 Claude 账号信任的转发中转：{} → {}", say(&of.team), say(&nf.team)));
+    }
+    // 单独给账号的：一个账号一行、算一项（去掉了的账号上面说过了，不再说它的）
+    let kept = na.dict(claude().name).unwrap_or_default();
+    let mut emails: Vec<&String> = of.accts.iter().chain(&nf.accts).map(|(e, _)| e).filter(|e| kept.has(e)).collect();
+    emails.sort();
+    emails.dedup();
+    let mut reown = 0;
+    for e in emails.into_iter().filter(|e| of.own(e) != nf.own(e)) {
+        let say = |v: &[String]| if v.is_empty() { "没有".to_string() } else { format!("{}（不安全）", v.join("、")) };
+        lines.push(format!("单独给 Claude 账号 {e} 信任的转发中转：{} → {}", say(of.own(e)), say(nf.own(e))));
+        reown += 1;
     }
     let count =
         [added.len(), removed.len(), moved.len(), renamed.len(), n_add.len(), n_mod.len(), n_rm.len()].iter().sum::<usize>()
             + usize::from(regroup)
             + usize::from(relock)
             + usize::from(reinstall)
-            + usize::from(refwd);
+            + usize::from(refwd)
+            + reown;
     if here.is_some() {
         let mut said: Vec<&str> = Vec::new();
         for n in &wanted {
@@ -638,7 +691,7 @@ mod tests {
                 "不认得「nodez」（能写的是 accounts、alias_lock、install_node、mail_forwarders、nodes）",
                 "accounts 里的「gemini」不是工具（能写的是 claude、codex、agy）",
                 "Claude 的 nope：不是邮箱",
-                "Claude 的 a@x.com：不认得「alais」（能写的是 node、alias）",
+                "Claude 的 a@x.com：不认得「alais」（能写的是 node、alias、mail_forwarders）",
                 "Claude 的 b@x.com：没写走哪个节点（node）",
                 "Claude 的 c@x.com：别名 'a b' 不行（别名不能是空的，不能有空格、引号、括号、反斜杠或 @，最多 12 个汉字或 24 个字母）",
                 "Claude 里 d@x.com 和 e@x.com 都叫「同名」",
@@ -803,5 +856,57 @@ mod tests {
             ["Team 给的 Claude 账号信任的转发中转：b.example.net、relay.example.com（不安全） → 不信任"]
         );
         assert_eq!(changes(&b, &candidate(&b, &p, "Lab"), &None, "Lab").count, 0, "一样的名单：不算改动");
+    }
+
+    #[test]
+    fn account_forwarders_in_the_file() {
+        // Claude 账号里的 mail_forwarders：单独给这个账号的；别的工具的账号不能写
+        let e = errs(
+            r#"{"kind": "cca-team-config", "version": 1,
+            "accounts": {"claude": {"a@x.com": {"node": "US-A", "mail_forwarders": ["gmail.com"]},
+                                    "b@x.com": {"node": "US-A", "mail_forwarders": "relay.example.com"}},
+                         "codex": {"c@x.com": {"node": "US-A", "mail_forwarders": ["relay.example.com"]}, "d@x.com": {"node": "US-A", "mail_fwd": 1}}}}"#,
+        );
+        assert_eq!(e.len(), 4, "{e:?}");
+        assert!(e[0].starts_with("Claude 的 a@x.com：mail_forwarders：「gmail.com」是公共邮箱的域名"), "{e:?}");
+        assert_eq!(
+            e[1],
+            "Claude 的 b@x.com：mail_forwarders 应该是域名的列表（像 [\"relay.example.com\"]；不信任转发中转就不写，或者写 []）"
+        );
+        assert_eq!(e[2], "Codex 的 c@x.com：只有 Claude 的账号能写 mail_forwarders（信任转发中转只管登录邮件）");
+        assert_eq!(e[3], "Codex 的 d@x.com：不认得「mail_fwd」（能写的是 node、alias）");
+        let a = d(r#"{"alias_n": {"claude": 2}, "config": {"accounts": {"claude": {"a@x.com": "US-A", "b@x.com": "US-A"}},
+            "tool_aliases": {"claude": {"a@x.com": "Lab-1", "b@x.com": "Lab-2"}}, "aliases": {}, "mail_forwarders": ["relay.example.com"],
+            "account_forwarders": {"b@x.com": ["c.example.org"]}, "nodes": null}}"#)
+        .as_dict()
+        .expect("对象");
+        // 单独给 a 的规整（小写、去掉被盖住的）；b 写了 [] 是去掉；给每个账号的照旧
+        let p = parsed(
+            r#"{"kind": "cca-team-config", "version": 1, "mail_forwarders": ["relay.example.com"],
+            "accounts": {"claude": {"a@x.com": {"node": "US-A", "mail_forwarders": [" B.example.net ", "a.b.example.net"]},
+                                    "b@x.com": {"node": "US-A", "mail_forwarders": []}}}}"#,
+        );
+        assert_eq!(p.account_forwarders, [("a@x.com".to_string(), vec!["b.example.net".to_string()])]);
+        let b = candidate(&a, &p, "Lab");
+        assert_eq!(js(&b.dict("config").expect("有").at("account_forwarders")), r#"{"a@x.com": ["b.example.net"]}"#);
+        let ch = changes(&a, &b, &None, "Lab");
+        assert_eq!(
+            ch.lines,
+            [
+                "单独给 Claude 账号 a@x.com 信任的转发中转：没有 → b.example.net（不安全）",
+                "单独给 Claude 账号 b@x.com 信任的转发中转：c.example.org（不安全） → 没有",
+            ]
+        );
+        assert_eq!(ch.count, 2);
+        assert!(forwarders(&a).widens(&forwarders(&b)), "a 单独多了 b.example.net：宽了");
+        assert!(forwarders(&b).widens(&forwarders(&a)), "反过来 b 单独的又多了 c.example.org：也宽");
+        // 去掉了的账号：单独给它的跟着去掉，只说去掉了这个账号
+        let p2 = parsed(
+            r#"{"kind": "cca-team-config", "version": 1, "mail_forwarders": ["relay.example.com"],
+            "accounts": {"claude": {"a@x.com": {"node": "US-A", "alias": "Lab-1"}}}}"#,
+        );
+        let b2 = candidate(&a, &p2, "Lab");
+        assert!(!b2.dict("config").expect("有").has("account_forwarders"));
+        assert_eq!(changes(&a, &b2, &None, "Lab").lines, ["去掉 1 个账号：Claude b@x.com（各台设备上收起来，登录留着）"]);
     }
 }

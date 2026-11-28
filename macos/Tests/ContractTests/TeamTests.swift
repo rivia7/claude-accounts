@@ -53,6 +53,9 @@ func teamFixtureTests() {
     let noFwd = try? JSONDecoder().decode(TeamDevicesDoc.self, from: Data((twoTools + #","mail_forwarders":[]}"#).utf8))
     check("team devices：信任的转发中转（3.7.11 起 mail_forwarders）：空的是一个都不信；旧版 cca 没有这一项是 nil（App 不给这一行）",
           flatOnly?.mailForwarders == nil && noFwd?.mailForwarders == [] && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.mailForwarders == ["relay.example.com"])
+    check("team devices：单独给账号的转发中转（3.8.0 起 account_forwarders）：邮箱 → 名单；旧版 cca 没有这一项是 nil（App 不给「单独给一个账号…」）",
+          flatOnly?.accountForwarders == nil && noFwd?.accountForwarders == nil
+          && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.accountForwarders == ["grace@example.com": ["b.example.net"]])
     check("命令码：同意项 team_forwarders、失败原因 mail_team 是认得的", ConsentItem.allKnown.contains(.teamForwarders) && FailCode.allKnown.contains(.mailTeam))
     check("team devices：别名按工具（同一个邮箱在 Claude、Codex 里叫得不一样）；旧版 cca 没有 tool_aliases 时用按邮箱的",
           perTool?.accountList.map(\.alias) == ["team-3", "team-1"] && flatOnly?.accountList.map(\.alias) == ["team-3", "team-3"])
@@ -124,6 +127,11 @@ func teamFixtureTests() {
           && AppModel.forwarderDomains(" relay.example.com, b.example.net，c.example.org、d.example.org；\n e.example.org ")
             == ["relay.example.com", "b.example.net", "c.example.org", "d.example.org", "e.example.org"]
           && AppModel.forwarderDomains(" ，、 ").isEmpty)
+    let fwdOwn = CcaCommand.teamForwarders(team: teamA, account: "grace@example.com", domains: ["b.example.net"])
+    check("命令：team forwarder 带账号（单独给这个账号的）：邮箱接在 Team 后面，off 也一样；跑完为止、和同步路由器排队",
+          fwdOwn.arguments == ["team", "forwarder", teamA, "grace@example.com", "b.example.net"]
+          && CcaCommand.teamForwarders(team: teamA, account: "grace@example.com", domains: []).arguments == ["team", "forwarder", teamA, "grace@example.com", "off"]
+          && fwdOwn.runsToCompletion && fwdOwn.gate == CcaCommand.routerSync.gate)
     check("命令：邀请的输出只经内存里的管道（不是跑完为止的那种）；改账号表的几条跑完为止、和同步路由器排队",
           !CcaCommand.teamInvite(team: teamA, label: "x", accounts: "all").runsToCompletion && CcaCommand.teamSync.runsToCompletion
           && CcaCommand.teamLeave(team: teamA).runsToCompletion && CcaCommand.teamSync.gate == CcaCommand.routerSync.gate
@@ -320,6 +328,30 @@ func teamFixtureTests() {
           await waitUntil { !m.teamBusy && m.teamForwarders == nil } && teamRuns(t).contains(["team", "forwarder", teamA, "relay.example.com", "b.example.net"]))
     m.clearTeamForwarders(a)
     check("「不再信任」：cca team forwarder … off", await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "forwarder", teamA, "off"]) })
+    // 单独给一个账号的（cca 3.8.0 起 account_forwarders）：「单独给一个账号…」带着账号的选单，换了账号输入框换成它现在单独信任的；改了带着
+    // 邮箱发；那一行的「不再信任」是 邮箱 off
+    let own = doc.accountForwarders ?? [:]
+    m.startTeamForwarders(a, account: "carol@example.com", current: own["carol@example.com"] ?? [], picking: true)
+    check("「单独给一个账号…」：输入框里是这个账号现在单独信任的（没有是空的）",
+          m.teamForwarders == TeamForwardersDraft(team: teamA, account: "carol@example.com", text: "", picking: true))
+    m.pickTeamForwarderAccount(m.teams[1], "grace@example.com", own: own)
+    check("别的 Team 的选单：不动", m.teamForwarders?.account == "carol@example.com")
+    m.pickTeamForwarderAccount(a, "grace@example.com", own: own)
+    check("选单换成 grace：输入框换成它现在单独信任的",
+          m.teamForwarders == TeamForwardersDraft(team: teamA, account: "grace@example.com", text: "b.example.net", picking: true))
+    m.setTeamForwarders(a, current: own["grace@example.com"] ?? [])
+    try? await Task.sleep(nanoseconds: 60_000_000)
+    check("单独给的名单没变：不发命令，输入框收起",
+          !teamRuns(t).contains { $0.prefix(4) == ["team", "forwarder", teamA, "grace@example.com"] } && m.teamForwarders == nil)
+    m.startTeamForwarders(a, account: "grace@example.com", current: own["grace@example.com"] ?? [])
+    m.teamForwarders?.text = "b.example.net c.example.org"
+    m.setTeamForwarders(a, current: own["grace@example.com"] ?? [])
+    check("改单独给 grace 的：邮箱接在 Team 后面；改成了收起输入框",
+          await waitUntil { !m.teamBusy && m.teamForwarders == nil }
+          && teamRuns(t).contains(["team", "forwarder", teamA, "grace@example.com", "b.example.net", "c.example.org"]))
+    m.clearTeamForwarders(a, account: "grace@example.com")
+    check("单独给 grace 的「不再信任」：cca team forwarder … grace@example.com off",
+          await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "forwarder", teamA, "grace@example.com", "off"]) })
     // 导出、导入（hello.team_config）：先弹面板，取消了不发命令；不是管理员的 Team 都不做
     check("cca 有 team_config", m.teamConfigAvailable)
     m.exportTeamConfig(a)

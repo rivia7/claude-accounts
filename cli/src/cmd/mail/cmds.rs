@@ -7,8 +7,8 @@ use super::judge::{mail_ar, mail_digest, mail_from_alias, mail_fwd_ok, mail_judg
 use super::message::{mail_parse, Message};
 use super::route::{mail_route, mail_route_note};
 use super::{
-    catch_sigint, doc_forwarders, mail_all_addrs, mail_cfg, mail_clean, mail_error, mail_fatal, mail_forwarders, mail_last,
-    mail_one, mail_pw_problem, mail_ready, mail_rules, mail_why, py_int, team_fwd_of, MailRule, MAIL_ADDR_RE, MAIL_DIR,
+    catch_sigint, mail_all_addrs, mail_cfg, mail_clean, mail_error, mail_fatal, mail_forwarders, mail_last, mail_one,
+    mail_pw_problem, mail_ready, mail_rules, mail_why, py_int, team_fwd_of, FwdSet, MailRule, MAIL_ADDR_RE, MAIL_DIR,
     MAIL_DOMAIN_RE, MAIL_HOST, MAIL_PROXY_HINT, MAIL_RECENT, MAIL_SVC, MAIL_WATCH_MAX,
 };
 use crate::cmd::secrets::{keyfile_store, keystore_name, ks_del, ks_read, ks_write};
@@ -298,12 +298,20 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
     // 信任的转发中转（不安全）是谁定的：Team 给的 Claude 账号照 Team 的名单（一个 Team 一行），这台设备给它们登记的不算数；别的照这台设备登记的
     // （有 Team 的配置读不出来时也先不算：mail_forwarders）
     let mut fwd_rows: Vec<(String, String)> = Vec::new();
+    let sources = policy_sources(t());
     for g in grants().iter() {
-        let list = doc_forwarders(&g.doc);
-        if !list.is_empty() && policy_sources(t()).values().iter().any(|v| v.as_str() == Some(g.id.as_str())) {
+        let set = FwdSet::of(&g.doc);
+        if !set.team.is_empty() && sources.values().iter().any(|v| v.as_str() == Some(g.id.as_str())) {
             fwd_rows.push((
                 "信任中转".into(),
-                format!("「{}」给的账号：{}（不安全；照 Team 的配置，这台设备上改不了）", g.name, list.join("、")),
+                format!("「{}」给的账号：{}（不安全；照 Team 的配置，这台设备上改不了）", g.name, set.team.join("、")),
+            ));
+        }
+        // 单独给某个账号的（同一个账号在两个 Team 里，先加入的算数）
+        for (e, l) in set.accts.iter().filter(|(e, _)| sources.str(e).as_deref() == Some(g.id.as_str())) {
+            fwd_rows.push((
+                "信任中转".into(),
+                format!("「{}」给的 {e}：还有 {}（单独给这个账号的；不安全，这台设备上改不了）", g.name, l.join("、")),
             ));
         }
     }
@@ -408,8 +416,9 @@ pub fn cmd_mail_forget(args: &[String]) -> R<()> {
 }
 
 /// cca mail trust-forwarder 账号 域名|off：给这个账号登记（或关闭）「信任转发中转」（不安全、默认不登记）。
-/// 存 config.json 的 mail.accounts[acct_id].forwarder。Team 给的 Claude 账号信任哪些中转照 Team 的（mail_forwarders），这里登记不了：
-/// stdout 一行「Team 的编号\tTeam 的名字\t名单（逗号连起来，可以是空的）」、退出码 3（off 照样能清掉这台设备上以前登记的）。
+/// 存 config.json 的 mail.accounts[acct_id].forwarder。Team 给的 Claude 账号信任哪些中转照 Team 的（mail_forwarders 加上单独给它的
+/// account_forwarders），这里登记不了：stdout 一行「Team 的编号\tTeam 的名字\t这个账号实际信任的名单（逗号连起来，可以是空的）」、
+/// 退出码 3（off 照样能清掉这台设备上以前登记的）。
 /// 账号 --check：只看是不是这样（是：同上；不是：什么都不打、退出码 0）。退出码：0 好了；2 域名不对；3 Team 给的账号
 pub fn cmd_mail_trust_forwarder(args: &[String]) -> R<()> {
     arity("mail-trust-forwarder", args, 2, 2)?;

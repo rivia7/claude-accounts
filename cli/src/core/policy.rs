@@ -463,24 +463,28 @@ pub fn team_alias_follow(c: &Dict, table: &Dict, tool: &Tool, st: &Dict) -> Vec<
 }
 
 /// Team 给的 Claude 账号信任的转发中转变了（第一次拿到、换了名单、不再信任）：在 stderr 上说一声（notice 的 team_forwarders）。说过的记在 st 的
-/// team_forwarders_said（{Team 的编号: 名单}，只记非空的），不再说。stderr 接的是 /dev/null 时（后台同步配置、sync-state quiet）、App 起的命令
+/// team_forwarders_said（{Team 的编号: 名单}，只记非空的），不再说；单独给某个账号的（account_forwarders）一个账号说一句，说过的记在
+/// team_own_forwarders_said（{Team 的编号: {邮箱: 名单}}；只看这个 Team 给的那几个账号：同一个账号在两个 Team 里，先加入的算数）。stderr 接的是 /dev/null 时（后台同步配置、sync-state quiet）、App 起的命令
 /// （CCA_GUI：stderr 交给 App，只在出错时给人看）说了也没人看得到：这一轮不说、记录照旧，留给下一条在终端里的命令说。只看给了这台设备
 /// Claude 账号、这台设备又不是建它的那台的 Team（建 Team 的那台自己定的）；记过的 Team 这一轮没看到时，说得准（grant_settled：退出了、
 /// 被移除了）就删掉记录，说不准的留着
 pub fn team_forwarders_say(st: &Dict, tool: &Tool) {
-    use crate::cmd::mail::doc_forwarders;
+    use crate::cmd::mail::FwdSet;
     use crate::py::obj::str_list;
     let said = st.dict("team_forwarders_said").unwrap_or_default();
+    let own_said = st.dict("team_own_forwarders_said").unwrap_or_default();
     let gs = super::team::grants();
-    if gs.is_empty() && said.is_empty() {
+    if gs.is_empty() && said.is_empty() && own_said.is_empty() {
         return; // 没用 Team 的机器：什么都不用读
     }
-    let given: HashSet<String> = policy_sources(tool).values().iter().map(|v| v.py_str()).collect();
+    let sources = policy_sources(tool);
+    let given: HashSet<String> = sources.values().iter().map(|v| v.py_str()).collect();
     // 只读（_gui state）也不说：notices 是「下次运行 cca 时会做的改动」，这一句不是；App 照 mail.team_forwarders 在「邮箱」一节里显示
     let unheard = *RO || crate::py::io::stderr_is_null() || crate::py::proc::getenv("CCA_GUI").is_some_and(|v| !v.is_empty());
-    let now = Dict::new();
+    let (now, own_now) = (Dict::new(), Dict::new());
     for g in gs.iter().filter(|g| !g.admin && given.contains(&g.id)) {
-        let list = doc_forwarders(&g.doc);
+        let set = FwdSet::of(&g.doc);
+        let list = set.team.clone();
         let before: Vec<String> = said.list(&g.id).map(|l| l.strs().iter().map(|s| s.to_string()).collect()).unwrap_or_default();
         let keep = if list == before {
             list
@@ -503,16 +507,65 @@ pub fn team_forwarders_say(st: &Dict, tool: &Tool) {
         if !keep.is_empty() {
             now.set(g.id.as_str(), str_list(&keep));
         }
-    }
-    for (tid, v) in said.items() {
-        if !now.has(&tid) && !gs.iter().any(|g| *g.id == *tid) && !super::team::grant_settled(&tid) {
-            now.set(&*tid, v);
+        // 单独给账号的：这个 Team 给的账号（不再是它给的了：记录不声不响地去掉，账号收起来的时候另有说法）
+        let before = own_said.dict(&g.id).unwrap_or_default();
+        let mine = |e: &String| sources.str(e).as_deref() == Some(g.id.as_str());
+        let mut emails: Vec<String> =
+            set.accts.iter().map(|(e, _)| e.clone()).chain(before.keys().iter().map(|e| e.to_string())).filter(mine).collect();
+        emails.sort();
+        emails.dedup();
+        let kept = Dict::new();
+        for e in emails {
+            let (l, b) = (set.own(&e).to_vec(), before.list(&e).map(|l| l.strs().iter().map(|s| s.to_string()).collect()));
+            let b: Vec<String> = b.unwrap_or_default();
+            let keep = if l == b {
+                l
+            } else if unheard {
+                b
+            } else {
+                let kv = dict! {
+                    "team" => g.id.as_str(), "team_name" => g.name.as_str(), "account" => e.as_str(), "domains" => str_list(&l),
+                };
+                let text = if !l.is_empty() {
+                    format!(
+                        "! 按「{}」的配置，它给的 Claude 账号 {e} 单独信任转发中转 {}（不安全：经它转来、标注来自 Anthropic 的登录邮件也会认；这台设备上改不了）",
+                        g.name,
+                        l.join("、")
+                    )
+                } else if set.team.is_empty() {
+                    format!("• 「{}」给的 Claude 账号 {e} 不再单独信任转发中转：改回只认 Anthropic 直签的登录邮件", g.name)
+                } else {
+                    format!(
+                        "• 「{}」给的 Claude 账号 {e} 不再单独信任转发中转（Team 给每个账号的 {} 照旧）",
+                        g.name,
+                        set.team.join("、")
+                    )
+                };
+                notice("team_forwarders", &text, kv);
+                l
+            };
+            if !keep.is_empty() {
+                kept.set(e.as_str(), str_list(&keep));
+            }
+        }
+        if !kept.is_empty() {
+            own_now.set(g.id.as_str(), kept);
         }
     }
-    if now.is_empty() {
-        st.pop("team_forwarders_said");
-    } else {
-        st.set("team_forwarders_said", now);
+    // 记过的 Team 这一轮没看到：说得准（退出了、被移除了）就删掉记录，说不准的留着
+    for (said, now) in [(&said, &now), (&own_said, &own_now)] {
+        for (tid, v) in said.items() {
+            if !now.has(&tid) && !gs.iter().any(|g| *g.id == *tid) && !super::team::grant_settled(&tid) {
+                now.set(&*tid, v);
+            }
+        }
+    }
+    for (k, now) in [("team_forwarders_said", now), ("team_own_forwarders_said", own_now)] {
+        if now.is_empty() {
+            st.pop(k);
+        } else {
+            st.set(k, now);
+        }
     }
 }
 

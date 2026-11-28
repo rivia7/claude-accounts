@@ -126,10 +126,11 @@ enum CcaCommand: Sendable, Hashable {
     case teamAlias(team: String, account: String, alias: String)
     /// 锁定（解开）这个 Team 里账号的别名，再发布（`cca team alias Team --lock|--unlock`）
     case teamAliasLock(team: String, on: Bool)
-    /// Team 给的 Claude 账号信任哪些转发中转（`cca team forwarder <Team> <域名…>`，一个域名都没有时是 `off`：不再信任；cca 3.7.11 起，
-    /// `team devices --json` 有 `mail_forwarders` 时才有）：比现在宽了要同意（team_forwarders，范围是 Team 的编号和新名单的摘要，默认不同意），
+    /// Team 给的 Claude 账号信任哪些转发中转（`cca team forwarder <Team> [<账号>] <域名…>`，一个域名都没有时是 `off`：不再信任；cca 3.7.11 起，
+    /// `team devices --json` 有 `mail_forwarders` 时才有）。account：单独给这个账号的（邮箱；cca 3.8.0 起，有 `account_forwarders` 时才有），
+    /// 它信任的是给每个账号的加上单独给它的。比现在宽了要同意（team_forwarders，范围是 Team 的编号和改完以后整份的摘要，默认不同意），
     /// 改完发布、这台设备马上同步一次、照它对一遍账号表
-    case teamForwarders(team: String, domains: [String])
+    case teamForwarders(team: String, account: String? = nil, domains: [String])
     /// 把这个 Team 的配置导出成 JSON 文件（`cca team export <Team> <文件> --force`，要 `hello.team_config`）：保存面板问过要不要换掉已有的，
     /// 所以总是带 --force；文件里有节点的密钥（cca 写成只有自己能读）
     case teamExport(team: String, path: String)
@@ -240,7 +241,8 @@ enum CcaCommand: Sendable, Hashable {
         case .teamMap(let team, let tool, let email, let node): return ["team", "map", team, tool.rawValue, email, node]
         case .teamAlias(let team, let account, let alias): return ["team", "alias", team, account, alias]
         case .teamAliasLock(let team, let on): return ["team", "alias", team, on ? "--lock" : "--unlock"]
-        case .teamForwarders(let team, let domains): return ["team", "forwarder", team] + (domains.isEmpty ? ["off"] : domains)
+        case .teamForwarders(let team, let account, let domains):
+            return ["team", "forwarder", team] + (account.map { [$0] } ?? []) + (domains.isEmpty ? ["off"] : domains)
         case .teamExport(let team, let path): return ["team", "export", team, path, "--force"]
         case .teamImport(let team, let path): return ["team", "import", team, path]
         }
