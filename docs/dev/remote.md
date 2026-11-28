@@ -91,7 +91,7 @@
     命令里像路径的那几段（照 sh 去掉引号，`~`、`$HOME`、`$CLAUDE_PROJECT_DIR`、`$CLAUDE_CONFIG_DIR` 换成真的；只读普通文件的前 256 KB，有 NUL 的程序文件
     不看：/bin/bash 里就有 notify 这个词）。维护者的 `cca-notify-*.sh` 名字里就有：它们在的时候 cca 不弹，删掉以后 cca 弹。系统级的 managed-settings.json、
     插件带的钩子不看：那样弹了两次的，把 `popup` 设成 false。不在宿主里、用户自己的钩子会弹在等你时，PermissionRequest 不记那一句
-  - Claude Code 自己往终端里写的提醒（它的通知设置，iTerm2、Ghostty 这些认得的终端会弹）和 cca 弹的会不会一起来：没在真的终端里核对
+  - Claude Code 自己往终端里写的提醒（它的通知设置，iTerm2、Ghostty 这些认得的终端会弹）和 cca 弹的会不会一起来：Termius 里核对过（3.8.0-beta.4，拿掉用户自己会弹的钩子以后新开的会话：只弹 cca 的一条）；iTerm2、Ghostty 里还没核对
   - 个人钩子还在调 `cca remote notify` 的话，同一件事会来两条一模一样的：宿主 10 秒以内只推一次（`NOTE_SAME`）。装了带这些钩子的版本以后，个人钩子里调它的那一行可以去掉
 - Codex、Antigravity 的通知（「做完了 / 在等你」，和上面 Claude Code 的是同一种 `NOTIFY`，字照那几种写；和它一样在这台 Mac 上也弹一个）：
   - Codex：交互的会话（`codex.rs` 的 `codex_interactive`：用户参数里头一个不是选项的不是 `CODEX_BATCH` 里的子命令，前面没有 --version、--help；
