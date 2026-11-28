@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.0-beta.6", title: "Codex 的凭证防护挡得更全了", points: [
+            .init(symbol: "lock.shield",
+                  text: "cca 启动的 Codex 会话可以改文件时，它运行的命令也改不了 ~/.cca 了：往 Team 的密钥目录里新建文件、改设置、改各账号的目录都会被拒，登录凭证照样读不到；Mac、Linux 上都一样。"),
+            .init(symbol: "folder",
+                  text: "真要在 ~/.cca 里改东西，把工作目录设成 ~/.cca，或者用 --add-dir 加上它，就改得了；登录凭证还是读不到。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "cca 更新后，新开的 Codex 会话就有；iPhone 上的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.0-beta.5", title: "iPhone 上的折合金额和 Mac 上的一样全", points: [
             .init(symbol: "iphone",
                   text: "iPhone 上的 cca App 的折合金额也能选看哪台设备，用过多台设备的账号每台设备一行、各有一张小图；合计里多了缓存命中率和按模型的金额。"),
