@@ -1281,9 +1281,16 @@ mod tests {
         assert!(s(&["resume", "--last"]) && s(&["fork"]) && s(&["agents"]), "进交互界面的子命令");
         assert!(s(&["-c", "exec=1"]) && s(&["--config=x=1", "-p", "exec"]), "带值的选项跳过它的值");
         assert!(s(&["--", "exec"]), "-- 后面是开场白");
-        for no in
-            [&["exec", "hi"][..], &["e"], &["-m", "x", "review"], &["mcp", "list"], &["features", "list"], &["--version"], &["-h"]]
-        {
+        for no in [
+            &["exec", "hi"][..],
+            &["e"],
+            &["-m", "x", "review"],
+            &["--add-dir", "/x", "exec", "hi"],
+            &["mcp", "list"],
+            &["features", "list"],
+            &["--version"],
+            &["-h"],
+        ] {
             assert!(!s(no), "{no:?}");
         }
     }

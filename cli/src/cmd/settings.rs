@@ -614,6 +614,7 @@ pub(super) const CODEX_VALUES: &[&str] = &[
     "--profile",
     "-C",
     "--cd",
+    "--add-dir",
     "--enable",
     "--disable",
     "-m",
@@ -630,6 +631,9 @@ pub(super) const CODEX_VALUES: &[&str] = &[
     "--output-schema",
     "-o",
     "--output-last-message",
+    "--thread-source",
+    "--cyber-access-program",
+    "--color",
 ];
 
 /// 启动参数、共享的设置、这个目录和上层目录的项目设置里的问题

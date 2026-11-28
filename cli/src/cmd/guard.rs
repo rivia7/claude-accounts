@@ -1,7 +1,7 @@
 //! Codex、Antigravity 的登录凭证防护（`py launch-args` 加在用户参数前面，accounts.rs 的 `cmd_launch_args`）：和 Claude 的
 //! `cca_dir_args` 一样，挡住 ~/.cca 里的登录凭证和浏览器资料（`CCA_DIR_PRIVATE`）——
 //! - Codex（`codex_guard_args`）：经 -c 定义一份权限配置（permissions）`cca`，扩展 Codex 这一次本来会用的沙箱（`codex_base`），
-//!   文件系统里加上这几项 deny，再 -c default_permissions="cca" 选它。沙箱管的是 Codex 起的命令（cat、rg、sed 这些），Codex 自己
+//!   文件系统里加上这几项 deny（扩展 :workspace 的再把 ~/.cca 本身写成只读，`locks_root`），再 -c default_permissions="cca" 选它。沙箱管的是 Codex 起的命令（cat、rg、sed 这些），Codex 自己
 //!   读 auth.json 不受影响。同一个进程里经 Agent command center 开的别的会话也用这一份：它的沙箱照启动时的文件夹算
 //! - agy（`agy_permissions`，agy.rs 的 `agy_launch_args` 用）：--settings 里的 permissions 照共享的 settings.json 那一份，deny 加上
 //!   read_file(路径)
@@ -55,6 +55,8 @@ struct Opts {
     profile: Option<String>,
     /// -C / --cd：会话的工作目录（相对的从当前目录算）
     cd: Option<String>,
+    /// --add-dir：Codex 另外给写的目录（相对的从当前目录算）。是 ~/.cca 本身的话不把它写成只读（`locks_root`）
+    add_dirs: Vec<String>,
 }
 
 /// 照 clap 认用户参数（0.172.0）：--x 值、--x=值、-x 值、-x值；带值的（settings.rs 的 CODEX_VALUES）跳过它的值，-- 后面的不看
@@ -90,6 +92,7 @@ fn codex_opts(args: &[String]) -> Opts {
             "--ignore-user-config" => o.ignore_cfg = true,
             "-p" | "--profile" => o.profile = val.map(str::to_string),
             "-C" | "--cd" => o.cd = val.map(str::to_string),
+            "--add-dir" => o.add_dirs.extend(val.map(str::to_string)),
             "-c" | "--config" => {
                 let key = val.unwrap_or("").split('=').next().unwrap_or("").trim();
                 let top = key.split('.').next().unwrap_or("").trim().trim_matches(['"', '\'']);
@@ -298,15 +301,57 @@ fn deny_paths(root: &str, collapse: bool) -> Vec<String> {
     out
 }
 
+/// ~/.cca 本身也写成只读（`"<~/.cca 的真实路径>" = "read"`）：只看扩展 :workspace 的，只有它会让 ~/.cca 落在能写的地方（工作目录
+/// 是 ~ 这些、--add-dir 或者 writable_roots 盖住了它、HOME 在 /tmp 下）。光有 deny 的话，往 deny 的目录里新建文件（Linux 上）、
+/// 建出还没有的目录、改 config.json 和账号的目录都挡不住。Codex 照最具体的那一条算：deny 的照样挡，~/.cca 里面的工作目录照样
+/// 能写（0.172.0 实测，isolation.md）。工作目录、--add-dir、照搬的 writable_roots 就是 ~/.cca 本身（照真实路径比）时不加：用户
+/// 自己要在那里写（writable_roots 的那一条和它是同一个键，TOML 也不许写两次）。Linux 上（collapse）它们有一个在 ~/.cca 里面、
+/// 那里面又有还没有的 deny（`missing_denies`）时也不加：只读时这几条不写（codex_profile_args），那个目录能写，就会被建出来
+fn locks_root(root: &str, base: &Base, cwd: &str, add_dirs: &[String], collapse: bool) -> bool {
+    let Base::Workspace { writable, .. } = base else { return false };
+    let dirs: Vec<String> =
+        std::iter::once(cwd).chain(add_dirs.iter().chain(writable).map(String::as_str)).map(path::realpath).collect();
+    if dirs.iter().any(|d| d == root) {
+        return false;
+    }
+    let inner: Vec<&String> = dirs.iter().filter(|d| within(d, root)).collect();
+    !(collapse && !inner.is_empty() && missing_denies(root).iter().any(|p| inner.iter().any(|d| within(p, d))))
+}
+
+/// p 就是 dir 或者在它里面（照字面比，两边都是真实路径）
+fn within(p: &str, dir: &str) -> bool {
+    dir == "/" || p.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// Linux 上（collapse）还没有的、不带通配符的 deny（完整路径）：照写的话 Codex 要先在那里建一个挂载点再盖住（bubblewrap）
+fn missing_denies(root: &str) -> Vec<String> {
+    deny_paths(root, true)
+        .into_iter()
+        .map(|p| format!("{root}/{p}"))
+        .filter(|p| !p.contains(GLOB_CHARS) && !path::exists(p))
+        .collect()
+}
+
 /// cca 的权限配置：扩展本来的沙箱，CCA_DIR_PRIVATE 都是 deny（* 只管一层、结尾的 /** 管整个目录，和 Claude 的规则一样；collapse
-/// 见 deny_paths），workspace-write 的再写上本来只读的子目录（CODEX_WS_READ）、照搬的可写目录和网络。-c 的值是 TOML：filesystem
-/// 只能写成行内表（带引号的路径做不了点号分开的键）
-fn codex_profile_args(root: &str, base: &Base, collapse: bool) -> Vec<String> {
-    let mut fs: Vec<String> =
-        deny_paths(root, collapse).iter().map(|p| format!("{} = \"deny\"", toml_str(&format!("{root}/{p}")))).collect();
+/// 见 deny_paths），workspace-write 的再写上 ~/.cca 本身只读（lock，见 `locks_root`）、本来只读的子目录（CODEX_WS_READ）、照搬的
+/// 可写目录和网络。-c 的值是 TOML：filesystem 只能写成行内表（带引号的路径做不了点号分开的键）。Linux 上 ~/.cca 只读时不写还没有的
+/// 那几条（missing_denies）：bubblewrap 要先在那里建挂载点，~/.cca 已经只读、建不了，整个沙箱起不来、什么命令都跑不了（0.172.0
+/// 在测试机上实测）；~/.cca 只读，它们本来也建不出来（~/.cca 里面能写的目录里有它们时不锁，locks_root）
+fn codex_profile_args(root: &str, base: &Base, collapse: bool, lock: bool) -> Vec<String> {
+    let lock = lock && matches!(base, Base::Workspace { .. });
+    let skip = if collapse && lock { missing_denies(root) } else { Vec::new() };
+    let mut fs: Vec<String> = deny_paths(root, collapse)
+        .into_iter()
+        .map(|p| format!("{root}/{p}"))
+        .filter(|p| !skip.contains(p))
+        .map(|p| format!("{} = \"deny\"", toml_str(&p)))
+        .collect();
     let (extends, network) = match base {
         Base::Extend(name) => (name.as_str(), false),
         Base::Workspace { writable, network } => {
+            if lock {
+                fs.push(format!("{} = \"read\"", toml_str(root)));
+            }
             fs.extend(writable.iter().map(|w| format!("{} = \"write\"", toml_str(w))));
             let ro: Vec<String> = CODEX_WS_READ.iter().map(|d| format!("{} = \"read\"", toml_str(d))).collect();
             fs.push(format!("\":workspace_roots\" = {{{}}}", ro.join(", ")));
@@ -328,7 +373,7 @@ fn codex_profile_args(root: &str, base: &Base, collapse: bool) -> Vec<String> {
 }
 
 /// 探测用的（codex.rs 的 `codex_probe`，接着 features list）：defined 是 cca 那样定义、选中的一份（启动时的写法都带上：通配符的
-/// deny、可写的目录、:workspace_roots、网络），读配置时要认；不然是选一份没定义的，要报错（不认 default_permissions 的旧版本
+/// deny、~/.cca 本身的只读、可写的目录、:workspace_roots、网络），读配置时要认；不然是选一份没定义的，要报错（不认 default_permissions 的旧版本
 /// 照样能跑，就是没有这一项）
 pub(crate) fn codex_probe_args(defined: bool) -> Vec<String> {
     if !defined {
@@ -338,13 +383,15 @@ pub(crate) fn codex_probe_args(defined: bool) -> Vec<String> {
         "/nonexistent-cca-probe",
         &Base::Workspace { writable: vec!["/nonexistent-cca-probe-w".into()], network: true },
         false,
+        true,
     )
 }
 
 /// Codex 这一次加在用户参数前面的，和启动时说的一句（加不上的原因）。只加给干活的会话（交互的会话、exec、review：codex.rs 的
 /// `codex_agent`）；这个版本的 codex 不认权限配置（`codex_probe` 的 perm）时不加也不说。Linux 上 Codex 的沙箱（bubblewrap）照样
-/// 挡（0.172.0 在测试机上核对过：精确的路径、* 和 /**，已有的文件读、改、删都挡；往 deny 的目录里新建文件挡不住，parity.md），
-/// 还没有的目录下的几条要合成一条（deny_paths 的 collapse）
+/// 挡（0.172.0 在测试机上核对过：精确的路径、* 和 /**，已有的文件读、改、删都挡；deny 只盖住已有的文件，往 deny 的目录里新建文件
+/// 靠 ~/.cca 本身只读挡，locks_root），还没有的目录下的几条要合成一条（deny_paths 的 collapse），~/.cca 只读时不写还没有的那几条
+/// （codex_profile_args）
 pub fn codex_guard_args(key: &str, user: &[String]) -> (Vec<String>, Option<String>) {
     let Some(interactive) = codex_agent(user) else { return (Vec::new(), None) };
     if !codex_probe(&env_or_empty("CCA_BIN")).get("perm").is_some_and(|v| v.truthy()) {
@@ -363,7 +410,12 @@ pub fn codex_guard_args(key: &str, user: &[String]) -> (Vec<String>, Option<Stri
         }
     };
     match base {
-        Ok(base) => (codex_profile_args(&root, &base, cfg!(target_os = "linux")), None),
+        Ok(base) => {
+            let add: Vec<String> = o.add_dirs.iter().map(|d| path::abspath(&path::join(&here, &path::expanduser(d)))).collect();
+            let linux = cfg!(target_os = "linux");
+            let lock = locks_root(&root, &base, &cwd, &add, linux);
+            (codex_profile_args(&root, &base, linux, lock), None)
+        }
         Err(why) => (Vec::new(), why.map(|w| format!("~/.cca 里的登录凭证这次没给 Codex 挡住：{w}"))),
     }
 }
@@ -483,6 +535,7 @@ mod tests {
         let o = codex_opts(&s(&["exec", "--trust", "--ignore-user-config", "hi"]));
         assert!(o.trust && o.ignore_cfg && o.own.is_none());
         assert_eq!(codex_opts(&s(&["-C", "sub", "exec", "-C/x"])).cd.as_deref(), Some("/x"));
+        assert_eq!(codex_opts(&s(&["--add-dir", "/a", "exec", "--add-dir=/b", "hi"])).add_dirs, s(&["/a", "/b"]));
     }
 
     #[test]
@@ -579,21 +632,61 @@ mod tests {
 
     #[test]
     fn profile_args_deny_private_paths() {
-        let a = codex_profile_args("/h/.cca", &Base::Extend(":read-only".into()), false);
+        let a = codex_profile_args("/h/.cca", &Base::Extend(":read-only".into()), false, false);
+        assert!(!a[3].contains("\"/h/.cca\" = \"read\""), "{}", a[3]);
         assert_eq!(a[..2], s(&["-c", "permissions.cca.extends=\":read-only\""])[..]);
         assert!(a[3].starts_with("permissions.cca.filesystem={\"/h/.cca/policy/id_ed25519\" = \"deny\", "), "{}", a[3]);
         assert!(a[3].contains(", \"/h/.cca/accounts/*/chrome/**\" = \"deny\", "));
         assert!(a[3].ends_with("\"/h/.cca/agy/accounts/*/chrome/**\" = \"deny\"}"), "{}", a[3]);
         assert_eq!(a[4..], s(&["-c", "default_permissions=\"cca\""])[..]);
-        let w = codex_profile_args("/h/.cca", &Base::Workspace { writable: s(&["/opt/x"]), network: true }, false);
+        let w = codex_profile_args("/h/.cca", &Base::Workspace { writable: s(&["/opt/x"]), network: true }, false, true);
         assert_eq!(w[1], "permissions.cca.extends=\":workspace\"");
         let ro =
             "\":workspace_roots\" = {\".git\" = \"read\", \".agents\" = \"read\", \".codex\" = \"read\", \".aws\" = \"read\"}}";
-        assert!(w[3].ends_with(&format!(", \"/opt/x\" = \"write\", {ro}")), "{}", w[3]);
+        assert!(w[3].ends_with(&format!("\"deny\", \"/h/.cca\" = \"read\", \"/opt/x\" = \"write\", {ro}")), "{}", w[3]);
+        // 工作目录、--add-dir、writable_roots 就是 ~/.cca 的（lock 是 false）：不写它的只读
+        let u = codex_profile_args("/h/.cca", &Base::Workspace { writable: Vec::new(), network: false }, false, false);
+        assert!(u[3].ends_with(&format!("\"deny\", {ro}")), "{}", u[3]);
         assert_eq!(w[4..], s(&["-c", "permissions.cca.network={enabled = true}", "-c", "default_permissions=\"cca\""])[..]);
         // 探测用的两份：定义了、选中的一份（启动时的写法都在里面），选一份没定义的
         assert!(codex_probe_args(true).iter().any(|x| x.contains("\"/nonexistent-cca-probe-w\" = \"write\"")));
+        assert!(codex_probe_args(true).iter().any(|x| x.contains("\"/nonexistent-cca-probe\" = \"read\"")));
         assert_eq!(codex_probe_args(false), s(&["-c", "default_permissions=\"cca-probe-undefined\""]));
+    }
+
+    #[test]
+    fn workspace_locks_cca_dir() {
+        // ~/.cca 本身只读只给扩展 :workspace 的；工作目录、--add-dir、writable_roots 就是 ~/.cca（照真实路径比）时不加，在它里面、
+        // 盖住它的照加。Linux 上（collapse）在它里面、那里面又有还没有的 deny 的也不加
+        let t = Tmp::new("lock");
+        let root = t.mk(".cca");
+        let sub = t.mk(".cca/sub");
+        let link = path::join(&t.0, "link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let ws = |w: &[&str]| Base::Workspace { writable: s(w), network: false };
+        for linux in [false, true] {
+            assert!(locks_root(&root, &ws(&[]), &t.0, &[], linux));
+            assert!(locks_root(&root, &ws(&[]), &sub, &[], linux));
+            assert!(locks_root(&root, &ws(&[t.0.as_str()]), &t.0, &s(&[sub.as_str()]), linux));
+            assert!(!locks_root(&root, &ws(&[]), &root, &[], linux));
+            assert!(!locks_root(&root, &ws(&[]), &link, &[], linux));
+            assert!(!locks_root(&root, &ws(&[]), &t.0, &s(&[link.as_str()]), linux));
+            assert!(!locks_root(&root, &ws(&[root.as_str()]), &t.0, &[], linux));
+            assert!(!locks_root(&root, &Base::Extend(":read-only".into()), &t.0, &[], linux));
+            assert!(!locks_root(&root, &Base::Extend("mine".into()), &t.0, &[], linux));
+        }
+        // hub/ 在、里面的 hub.json 还没有：macOS 上照加；Linux 上工作目录、--add-dir、writable_roots 是 hub/ 时不加（只读时不写
+        // hub.json 的 deny，hub/ 又能写），都有了就加
+        let hub = t.mk(".cca/hub");
+        assert!(locks_root(&root, &ws(&[]), &hub, &[], false));
+        assert!(!locks_root(&root, &ws(&[]), &hub, &[], true));
+        assert!(!locks_root(&root, &ws(&[]), &t.0, &s(&[hub.as_str()]), true));
+        assert!(!locks_root(&root, &ws(&[hub.as_str()]), &t.0, &[], true));
+        assert!(locks_root(&root, &ws(&[]), &t.0, &[], true));
+        for f in ["hub.json", "id_ed25519"] {
+            std::fs::write(path::join(&hub, f), "").unwrap();
+        }
+        assert!(locks_root(&root, &ws(&[]), &hub, &[], true));
     }
 
     #[test]
@@ -628,8 +721,22 @@ mod tests {
             t.mk(d);
         }
         assert_eq!(deny_paths(&t.0, true), s(CCA_DIR_PRIVATE));
-        let a = codex_profile_args(&t.0, &Base::Extend(":read-only".into()), true);
+        let a = codex_profile_args(&t.0, &Base::Extend(":read-only".into()), true, false);
         assert!(a[3].contains(&format!("\"{}/codex/accounts/*/codex/auth.json\" = \"deny\"", t.0)), "{}", a[3]);
+        let w = codex_profile_args(&t.0, &Base::Workspace { writable: Vec::new(), network: false }, true, true);
+        assert!(w[3].contains(&format!("\" = \"deny\", \"{}\" = \"read\", \":workspace_roots\"", t.0)), "{}", w[3]);
+        // ~/.cca 只读（lock）时不写还没有的、不带通配符的那几条（bubblewrap 要在那里建挂载点，只读的建不了）；有了的、通配符的照写
+        assert!(a[3].contains(&format!("\"{}/hub-hosted.json\" = \"deny\"", t.0)), "{}", a[3]);
+        for gone in ["hub-hosted.json", "policy/id_ed25519", "core/nodes.json"] {
+            assert!(!w[3].contains(&format!("\"{}/{gone}\"", t.0)), "{}", w[3]);
+        }
+        assert!(w[3].contains(&format!("\"{}/teams/**\" = \"deny\"", t.0)), "{}", w[3]);
+        std::fs::write(path::join(&t.0, "hub-hosted.json"), "").unwrap();
+        let w2 = codex_profile_args(&t.0, &Base::Workspace { writable: Vec::new(), network: false }, true, true);
+        assert!(w2[3].contains(&format!("\"{}/hub-hosted.json\" = \"deny\"", t.0)), "{}", w2[3]);
+        // macOS 上（不合）照写
+        let m = codex_profile_args(&t.0, &Base::Workspace { writable: Vec::new(), network: false }, false, true);
+        assert!(m[3].contains(&format!("\"{}/policy/id_ed25519\" = \"deny\"", t.0)), "{}", m[3]);
     }
 
     #[test]

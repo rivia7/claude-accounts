@@ -562,6 +562,13 @@ if printf '%s' "$l" | grep -qF -- '-c default_permissions="cca"' && printf '%s' 
 	! grep -q '^PERM-REJECT cca$' "$D/codex.log" && ! printf '%s' "$out" | grep -q '这次没给'; then
 	ok "Codex 的凭证防护：Linux 上也在用户参数前面带上 cca 的权限配置（~/.cca 里的凭证 deny，还没有的 hub/ 合成 hub/**）"
 else no "Codex 的凭证防护：${l:-没启动}"; fi
+out=$(CCA_SKIP_CHECK=1 CCA_TTY=$(ans) "$C" codex @carol --approve-for-me exec hi 2>&1); rc=$?
+lw=$(grep '^SESSION ' "$D/codex.log" 2>/dev/null | tail -n 1)
+if [ $rc -eq 0 ] && printf '%s' "$lw" | grep -qF -- 'permissions.cca.extends=":workspace"' && printf '%s' "$lw" | grep -qF -- "\"$RC\" = \"read\"" &&
+	printf '%s' "$lw" | grep -qF -- "\"$RC/hub/**\" = \"deny\"" && ! printf '%s' "$l" | grep -qF -- "\"$RC\" = \"read\"" &&
+	{ [ -e "$RC/hub-hosted.json" ] || { ! printf '%s' "$lw" | grep -qF -- "\"$RC/hub-hosted.json\"" && printf '%s' "$l" | grep -qF -- "\"$RC/hub-hosted.json\" = \"deny\""; }; }; then
+	ok "Codex 的凭证防护：扩展 :workspace 时（--approve-for-me）再把 ~/.cca 本身写成只读（HOME 在 /tmp 下时它落在能写的地方），这时不写还没有的 hub-hosted.json 这类（只读时 bubblewrap 建不了它的挂载点、整个沙箱起不来）；:read-only 时不写只读、照写它们"
+else no "Codex 的凭证防护（:workspace，退出码 ${rc}）：${lw:-没启动}"; fi
 out=$(CCA_SKIP_CHECK=1 COLUMNS=160 "$C" codex usage 2>&1); rc=$?
 if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qE 'carol.* 13% .* 41% ' && grep -q "USAGE email=carol@example.com https_proxy=http://127.0.0.1:$CP" "$D/codex.log"; then
 	ok "cca codex usage：经账号的端口让 app-server 查，表里有 5 小时、本周"
