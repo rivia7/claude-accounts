@@ -3879,11 +3879,11 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	gui_result opened "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）${note}"
 }
 
-cmd_billing() {   # cca [codex|agy] billing [账号]：控制台的账单页（agy 是 Google 开发者计划的权益页）。订阅附带的每月 API 额度和余额只在这里
+cmd_billing() {   # cca [codex|agy] billing [账号]：控制台的账单页（agy 是 Google Builders Hub 的福利页）。订阅附带的每月 API 额度和余额只在这里
 	# 显示（三家都没有用 API Key 查余额的接口），走网页版的全部检查，用账号自己的浏览器实例和出口打开
 	local what=控制台的账单页
 	[ -n "$BILLING_URL" ] || FAIL_CODE=unsupported die "${TOOL_LABEL} 账号没有控制台的账单页"
-	[ "$TOOL" != agy ] || what='Google 开发者计划的权益页'
+	[ "$TOOL" != agy ] || what='Google Builders Hub 的福利页'
 	cmd_web "${1:-}" "$BILLING_URL" "$what" mail
 }
 
@@ -5149,8 +5149,9 @@ cmd_local_udp() {   # cca local udp [on [节点] | 节点 | pick | off | uninsta
 # 装完就停，它的配置（有节点密钥）放在只有自己能读的临时目录里、用完删掉。安装用的节点由 Team 的配置指定（install_node），
 # 定义是内置代理拿得到的那些（在家时从路由器拷的、Team 的配置带的、自定义节点）；没指定、这台机器没有它的定义时在终端里现选
 # 一个（不记下）。安装脚本在空环境里运行（不带账号、代理设置和 API key）：claude install 用一次性的配置目录（不往账号和 ~/.claude 的
-# 配置里写，不带设备标识；安装脚本只把下载的文件临时放在 ~/.claude/downloads），codex 不问问题；PATH 里有 ~/.local/bin，安装脚本不去
-# 改 shell 的配置文件。实测（2026-11-12，经临时内核和一个 REALITY 节点）：codex 0.167.2、Claude Code 2.1.322 都装上了
+# 配置里写，不带设备标识；安装脚本只把下载的文件临时放在 ~/.claude/downloads），codex 不问问题；PATH 里有 ~/.local/bin，claude、codex
+# 的安装脚本不去改 shell 的配置文件（agy 的照样往 ~/.zshrc 加一行 PATH：它最后运行 agy install，不带 --skip-path）。
+# 实测（2026-11-12，经临时内核和一个 REALITY 节点）：codex 0.167.2、Claude Code 2.1.322 都装上了；agy 1.5.19（2026-11-29，直连）也装上了
 # ---------------------------------------------------------------------------
 install_get() {   # install_get 目标文件 [代理]：下载当前工具的官方安装脚本（只走 https，跳转也是）；拿到的不是脚本（比如出错的网页）算没拿到
 	local -a via=(--proxy '' --noproxy '*')
@@ -8620,8 +8621,8 @@ Antigravity（Google 的 agy 命令行；账号表 ~/.cca/agy.json，和 Claude�
                              一起建在 ~/.local/bin；添加 Antigravity 账号时没有的话也会补上）
   cca agy add                新增 Antigravity 账号（用 Google 账号登录，${aglogin}）
   cca agy ls | edit | rm | key | login${mac:+ | web | billing} | check | usage
-                             和上面同名的命令一样，作用于 Antigravity 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google 开发者计划的
-                             权益页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）}；
+                             和上面同名的命令一样，作用于 Antigravity 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
+                             福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）}；
                              usage 经各账号的端口让 agy 自己查额度（一组组的额度，用了多少、什么时候重置）。
                              没有第三方 API 账号和桌面 App
   cca agy settings [fix]     查共享的 ~/.gemini/antigravity-cli/settings.json 里的 Google Cloud 项目（各账号会记到同一个项目上）；

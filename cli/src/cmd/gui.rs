@@ -514,7 +514,7 @@ fn gui_account(
     for x in ["app", "web", "usage", "check", "cli"] {
         can.set(x, !why.has(x));
     }
-    can.set("billing", !why.has("web") && !tool.billing_url.is_empty()); // 控制台的账单页（agy 是开发者计划的权益页）和网页版走同一条路（cmd_web）
+    can.set("billing", !why.has("web") && !tool.billing_url.is_empty()); // 控制台的账单页（agy 是 Google Builders Hub 的福利页）和网页版走同一条路（cmd_web）
     can.set("limit_resets", tool.kind == Kind::Claude && !why.has("web")); // claude.ai 的用量页，只有 Claude 账号有
     can.set("policy_lock", false); // 以前是请维护者把节点锁进映射（cca policy request）：3.6.0 起没有映射了，总是 false（接口只加不删）
     can.set("devices", hub.is_some()); // 账号页的「设备」（PROTOCOL 3.4）

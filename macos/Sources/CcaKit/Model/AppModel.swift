@@ -885,7 +885,7 @@ final class AppModel {
         launch(ref, kind: .web, command: .web(ref.tool, key: ref.key), title: "无法打开网页版")
     }
 
-    /// 查看 API 额度：在账号自己的浏览器里打开控制台的账单页（Antigravity 是开发者计划的权益页；网址是 cca 的事）。
+    /// 查看 API 额度：在账号自己的浏览器里打开控制台的账单页（Antigravity 是 Google Builders Hub 的福利页；网址是 cca 的事）。
     func openBilling(_ ref: AccountRef) {
         launch(ref, kind: .billing, command: .billing(ref.tool, key: ref.key), title: "无法打开账单页")
     }
@@ -905,7 +905,7 @@ final class AppModel {
             })
             guard let self else { return }
             self.activities[ref] = nil
-            let billing = ref.tool == .agy ? "已打开开发者计划的权益页" : "已打开账单页"
+            let billing = ref.tool == .agy ? "已打开 Builders Hub 的福利页" : "已打开账单页"
             let opened = kind == .web ? "已打开网页版" : kind == .billing ? billing : kind == .limitResets ? "已打开用量页"
                 : kind == .mail ? "已在浏览器里打开登录邮件里的链接" : "已打开 \(self.appLabel(ref.tool))"
             self.finish(r, failureTitle: title, success: r.resultEvent?.message ?? opened)

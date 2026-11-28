@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 libc = "0.2"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }   # zlib：折合金额和别的设备交换的那一份是压缩的
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }   # zstd，只解压：Codex 把 7 天前的会话记录压成 .jsonl.zst，折合金额要读
 regex ={ version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case", "unicode-gencat"] }
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }

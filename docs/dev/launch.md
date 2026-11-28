@@ -25,7 +25,8 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   `-i` / `--prompt-interactive` 或者标准输入给）：开场白是一项 `--prompt-interactive=开场白`（以 `-` 开头的也不会被当成选项）；参数里已经有
   `-i` / `--prompt-interactive`、有不是选项的参数或者 `--` 的不给带（`agy.rs` 的 `agy_line_ok`）。2026-11-28 离线核对过（临时 HOME、代理指向关着的端口）：
   伪终端里 `--prompt-interactive=-看看 README` 照常进到界面（没登录：登录页），参数不报错；登录了的 agy 把它当头一句发出去（`agy --help`：「Run an
-  initial prompt interactively and continue the session」）还没在真的账号上看过
+  initial prompt interactively and continue the session」）：2026-11-29 维护者在登录着的账号上核实了（agy 1.5.19，`cca agy @别名 --prompt-interactive="请只回复 CCA"`：
+  这一句当第一句发了出去，回的是 CCA；远程启动给的是同一项参数）
 - 服务器不为它改：启动器在每台走得到的 Team 服务器上登记成一个“会话”（`relay_host`，占这台设备的一个会话名额：3.7.10 起的服务器 101 个，以前的 8 个）；
   那一头和它握手、说要起哪个，跟接入会话一样
 - 模板的摘要（`h`）：那一头列出来以后这台机器上改了模板，拿旧的摘要来起是 `changed`，不照改过的起

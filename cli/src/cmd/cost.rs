@@ -9,7 +9,8 @@
 //! token_count 事件。更早的 Claude Code 里不经 cca 启动的会话算不进来，Claude 桌面 App 里的会话要开着 cca cost hook（见
 //! cmd_cost_hook）；Codex 续接别的账号建的会话时，用量记在建它的账号上。
 //! 增量地读：每个文件记着读到哪（只读完整的行；文件被截短、换了、读过的末尾对不上就从头读），回复按消息 id 去重，Codex 的
-//! 按时间和累计的用量去重。
+//! 按时间和累计的用量去重。Codex 把 7 天没动过的会话记录压成同名加 .zst 的一份、删掉原来的：压过的不会再往后写，读就整份
+//! 解开从头读（Unzst），读过的照样靠去重不重复计。
 //! Team 给的官方账号、开着设备统计时，各台设备算的经那个 Team 的同步服务器交换（op ledger，见 server/README.md）：一台设备
 //! 一份、只写自己的那一份，服务器只存密文。密钥整个 Team 共用（3.6.6 起只由 Team 的盐派生，不用登录：Team 给了这个账号的设备
 //! 都看得到各台设备的；服务器没有盐，解不开）；3.6.5 及以前的还带着登录身份（和共享 API key 一样），这台设备登录着时照样解得开。
@@ -66,9 +67,10 @@ pub const COST_PRICES_DATE: &str = "2026-11-25";
 /// 价格表、读会话记录的规则变了要改：scan.json 的 build 对不上就从头重算（COST_PRICES_DATE + "/第几版"；2026-11-13/2：按会话开始的
 /// 记录认账号、记下诊断；2026-11-24/1：补上 GPT-6.2 的标价，以前记成没有标价的请求按新价重算；2026-11-24/2：会话开始的记录比
 /// session-owner 新时按记录认（换了账号续接），认 Claude App 的记录；2026-11-24/3：价格表里还没有的新版本按同系列的标价估算
-/// （priced_by），以前记成没有标价的请求重算；2026-11-25/1：算上 Antigravity 的会话库（agy.rs）和 Gemini 的标价）。
+/// （priced_by），以前记成没有标价的请求重算；2026-11-25/1：算上 Antigravity 的会话库（agy.rs）和 Gemini 的标价；2026-11-25/2：
+/// 也读 Codex 压缩过的会话记录（.jsonl.zst），以前没读到的补上）。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则变了它就不过
-pub const COST_BUILD: &str = "2026-11-25/1";
+pub const COST_BUILD: &str = "2026-11-25/2";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -1699,14 +1701,20 @@ impl CostScan {
         if let Some(e) = failed {
             return Err(e.into());
         }
-        // 新的、换了、改写过：从头读（读过的靠去重不重复计）
-        let cur = cur.unwrap_or_else(|| dict! { "ino" => ino, "dev" => dev, "off" => 0 });
+        // 新的、换了、改写过：从头读（读过的靠去重不重复计）。压缩过的（.jsonl.zst）只能从头解：读过以后又变了也从头读
+        let zst = path_.ends_with(".zst");
+        let cur = cur
+            .filter(|c| !zst || c.at("off").as_int() == Some(size))
+            .unwrap_or_else(|| dict! { "ino" => ino, "dev" => dev, "off" => 0 });
         files.set(path_, &cur);
         let start = cur.at("off").as_int().unwrap_or(0);
         if start == size {
             return Ok(());
         }
         self.marks_fresh = false;
+        if zst {
+            return self.read_zst(f, &cur, mtime, size);
+        }
         f.seek(SeekFrom::Start(start as u64))?;
         let mut pos = start;
         let mut reader = std::io::BufReader::with_capacity(256 * 1024, &mut *f);
@@ -1729,6 +1737,35 @@ impl CostScan {
         self.bytes += pos - start;
         cur.set("off", pos);
         cur.set("fp", cost_tail(f, pos)?);
+        Ok(())
+    }
+
+    /// 压缩过的会话记录（.jsonl.zst）：不会再往后写，整份解开从头读（最后一行没有换行也照读），读完记成读到了文件末尾（off、fp
+    /// 照压缩后的算：没变就不再解）；read_bytes 算解开以后的。解不开的（坏了、没写完）读到哪儿算哪儿，也记成读完了：文件再变了
+    /// 才重读；系统读不了（OSError）照旧下次再说。不是第一次全读时，修改时间早于 cut 的不解：里面的回复都不比修改时间晚，都不算
+    fn read_zst(&mut self, f: &mut std::fs::File, cur: &Dict, mtime: f64, size: i64) -> R<()> {
+        if self.first || mtime >= self.cut {
+            f.seek(SeekFrom::Start(0))?;
+            let src = std::io::BufReader::with_capacity(256 * 1024, &mut *f);
+            let mut reader = std::io::BufReader::with_capacity(256 * 1024, Unzst::new(src));
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader.read_until(b'\n', &mut raw) {
+                    Ok(0) => break,
+                    Ok(n) => self.bytes += n as i64,
+                    Err(e) if e.raw_os_error().is_some() => return Err(e.into()),
+                    Err(_) => break, // 解不开了：读到这儿为止
+                }
+                match self.codex_line(cur, &raw) {
+                    // 坏的一行：跳过
+                    Err(e) if e.is_value() => {}
+                    other => other?,
+                }
+            }
+        }
+        cur.set("off", size);
+        cur.set("fp", cost_tail(f, size)?);
         Ok(())
     }
 
@@ -1893,6 +1930,55 @@ impl CostScan {
     }
 }
 
+/// Codex 压缩过的会话记录（.jsonl.zst）解开以后的内容（ruzstd，只解压）。zstd 允许几帧接在一起（Codex 写的是一帧）：一帧解完
+/// 接着解下一帧，能跳过的帧（skippable frame）跳过；帧里带的校验和读掉、不核对（Codex 压的不带）
+struct Unzst<S: BufRead> {
+    src: S,
+    frame: ruzstd::decoding::FrameDecoder,
+    /// 正在解一帧
+    live: bool,
+}
+
+impl<S: BufRead> Unzst<S> {
+    fn new(src: S) -> Unzst<S> {
+        Unzst { src, frame: ruzstd::decoding::FrameDecoder::new(), live: false }
+    }
+}
+
+impl<S: BufRead> Read for Unzst<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+        loop {
+            if self.live {
+                // 照 ruzstd 的 StreamingDecoder：一块一块地解，解到取得出东西、或者这一帧解完
+                while self.frame.can_collect() == 0 && !self.frame.is_finished() {
+                    self.frame
+                        .decode_blocks(&mut self.src, ruzstd::decoding::BlockDecodingStrategy::UptoBlocks(1))
+                        .map_err(std::io::Error::other)?;
+                }
+                let n = self.frame.read(buf)?;
+                if n > 0 || buf.is_empty() {
+                    return Ok(n);
+                }
+                self.live = false;
+            }
+            if self.src.fill_buf()?.is_empty() {
+                return Ok(0); // 后面没有帧了
+            }
+            match self.frame.init(&mut self.src) {
+                Ok(()) => self.live = true,
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame { length, .. })) => {
+                    let want = u64::from(length);
+                    if std::io::copy(&mut (&mut self.src).take(want), &mut std::io::sink())? < want {
+                        return Err(std::io::ErrorKind::UnexpectedEof.into());
+                    }
+                }
+                Err(e) => return Err(std::io::Error::other(e)),
+            }
+        }
+    }
+}
+
 /// `glob` 的 `*`：目录里不以点开头的名字（名字不是 UTF-8 的跳过）；读不了是空的
 fn visible(dir: &str) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -1904,16 +1990,16 @@ fn is_jsonl(name: &str) -> bool {
     name.ends_with(".jsonl")
 }
 
-/// `glob.glob(root/**/*.jsonl, recursive=True)`：root 和它下面各层（不以点开头的）目录里的 *.jsonl。跟着链接进目录；
-/// 链接绕成圈的时候原来一直绕到路径太长为止，这里最多 64 层
-fn rglob_jsonl(dir: &str, depth: usize, out: &mut Vec<String>) {
+/// `glob.glob(root/**/*.jsonl, recursive=True)`：root 和它下面各层（不以点开头的）目录里的 *.jsonl，再加上 Codex 压缩过的
+/// *.jsonl.zst。跟着链接进目录；链接绕成圈的时候原来一直绕到路径太长为止，这里最多 64 层
+fn rglob_rollouts(dir: &str, depth: usize, out: &mut Vec<String>) {
     for name in visible(dir) {
         let p = path::join(dir, &name);
-        if is_jsonl(&name) {
+        if is_jsonl(&name) || name.ends_with(".jsonl.zst") {
             out.push(p.clone());
         }
         if depth < 64 && path::isdir(&p) {
-            rglob_jsonl(&p, depth + 1, out);
+            rglob_rollouts(&p, depth + 1, out);
         }
     }
 }
@@ -1971,10 +2057,10 @@ fn cost_files() -> Vec<(FileKind, String, String)> {
         let sid = path::basename(&path::dirname(&path::dirname(&p))).to_string();
         out.push((FileKind::Sub, p, sid));
     }
-    // 归档是把文件挪过去：路径变了，重读的靠去重不重复计
+    // 归档是把文件挪过去、压缩是另写一份（.jsonl.zst）再删掉原来的：路径变了，重读的靠去重不重复计
     for d in ["sessions", "archived_sessions"] {
         let mut found = Vec::new();
-        rglob_jsonl(&path::join(&codex().master, d), 0, &mut found);
+        rglob_rollouts(&path::join(&codex().master, d), 0, &mut found);
         found.sort();
         out.extend(found.into_iter().map(|p| (FileKind::Rollout, p, String::new())));
     }
@@ -4033,9 +4119,86 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-11-25/1", "d683ff6f15725229"),
+            ("2026-11-25/2", "d683ff6f15725229"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
+    }
+
+    // zstd 命令（v1.5）压的两份：A 是 `zstd -3 --no-check`（和 Codex 压的一样不带校验和；压过的块，Huffman、FSE 都用上），
+    // B 是 `zstd -19 --check`（带校验和）
+    const ZST_A: &str = concat!(
+        "KLUv/WD6QZ0jABajThtQT4o5o0LGxyGhEPDMzLft7u7ecsDB3UwjAQZlAEIAPgBEvZm791keM8kQk+5szKpVNlHOUPsDZGRI",
+        "43g4AqRxQBwBBwVERQSCAYRCQwQFRuNIOIhwuDiQOAKOhYkHAwoIBQuFo3EoSFxQHAFHgYgMNEQIZIEXsEqPxiHxcEAxofDA",
+        "QHFgBDQ0hJdKnWkiISGznBxDHJy/uamxsdlqahJpaNqZGapOB/F5rjIyls0iotQdmU3VREQzlu3UvV0qlcucQay8M7OpCpmZ",
+        "ZlV5nuc54Yh48cOJcBzH7/u+78t77rxvu2x727Zt287EwqKrKyurqioqqhls87pKSmoyB/Hu8swKqyYpABkZ273191v3e/Pe",
+        "+e69dL/3zr2302neNvP23nvzDt17v65/frv+U0ZZlksmeWSSl0Wmgc6o4byt/kcH8QVESAghRKH2EgjCLEPw/1cMUhQYJOgP",
+        "/GleylC6qL+f0vFIJa09SjG7Ac5PpUrJzi6AhZ+2hzK/LertU2+DUtAqS/VpDJThM8Qld9bok60/Kf3PQ+cTcJMMi0V58im6",
+        "J3FexCc2T4oCnwonydQW78lnwGct3ZMyTsKyItr2xL5JmVVUs56aa1JGewszTco0J430VO5MSoysMz0pzyQcnUFDT2SZlDEm",
+        "auepOSZlIGNghkl5UtRQnqpfUuL9eeSp2iUlB593PNXzyPLAuJRhR9Ka1fI6MqcSeLJWSdPxvxP/GwmjVtEqpEcucCfYc02S",
+        "uSRjaqKGdiomSXnkYqydKpOkx6jl2anzSALdsBOySHpmXyfrkJR5UIh1qgZJ2dGEVKfij5TBSQh1KvZI1IfppAQVhpF0KpUj",
+        "hV8/NDpV3kjnF9CJq0ZqsscW5/TGyIyE5mQY+CPHzAmd8xJzCmuRsB4XWjnVtiKFBBiEKUUKytSEKaB8YbcT+XDizGdgK5H3",
+        "XLJqGpGPMtsxhchDGYKMj9hCpw15IoDVUw/JAoqUIXshC/kanjpkTe7DoQ/JV1jf2C0HJdgFXRmzRIZIKRgskSuoSBWWSBZ/",
+        "QxVLJApVoWBFdCyRwwAhLQUxayDfCjQdIkskIdWmMhNiw3kiOwBwL0+kB5Xt5Yn0QKW9PJEe/LKXJ9IDKvbyRHqQvl6eSA/8",
+        "1ssT6cHEenkiPUBV37XZBIIVkRqSE0tkE35EW01VDOCIzPGKQRgin+N9aAzaD/lD1OOMQe+QvzJ3PAblhvzBnuMwKDPkDyAc",
+        "h0FZIX9Q2jgMygj5A53GYVA2yB88Mw6DMkH+gIw+dsJXi95igolqZOBudrgSusk2adjNuvFjnBUkgHSWS2c504BJrmffeYJJ",
+        "GWfSrJNIXdW0Gs/N2/HkZrxE99nZdJifhmbTYX4amk2H+WloNh3mp6HZdJifpMKxGtSYrgVSoGnApOJBFee0YVLG5aPJbDI2",
+        "WiFQxpmEzt5nEQct2ElbAD4gk2su3AloHxOyuIRUTyEhp18wGOZknEdlbHLWaq7TUCHuQ57mYQ5pcitnQelvqL9CgKIG",
+    );
+    const ZST_B: &str = concat!(
+        "KLUv/WQ2Cj0FAKIFExeATwf8dkwGiSzoxUiHG9iSFJOnDhbREO7///+3bdu2MzMzM9MdRkEMdwJZH6dhlqgkCOyrAqm2RlMS",
+        "RIiK4BX7alVT0ya8RsmBigUsqIHs6/8dUDNCQQ8R3BD8DuEdwh0jMNa6D89BXKOQXBoJhHVSaCCUl0RBwmnXpSFFKwTN8OxC",
+        "Z8ibJTEz0bIXZbpqTsKTzRDgCR9AoWMozhsB9tobu7Iq3pGR3w==",
+    );
+
+    /// ZST_A 解开以后的：160 行
+    fn zst_text_a() -> String {
+        (0..160)
+            .map(|i| {
+                format!(
+                    "{{\"timestamp\":\"2026-11-10T00:{:02}:{:02}.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"n\":{i},\"m\":{}}}}}\n",
+                    i / 60,
+                    i % 60,
+                    i * i % 97
+                )
+            })
+            .collect()
+    }
+
+    /// ZST_B 解开以后的：40 行
+    fn zst_text_b() -> String {
+        (0..40)
+            .map(|i| format!("{{\"line\":{i},\"host\":\"example.com\",\"pad\":\"{}\"}}\n", "abcdefghij".repeat(i % 5 + 1)))
+            .collect()
+    }
+
+    /// 解开 data：(解出来的, 有没有出错)
+    fn unzst_all(data: &[u8]) -> (Vec<u8>, bool) {
+        let mut out = Vec::new();
+        let ok = Unzst::new(data).read_to_end(&mut out).is_ok();
+        (out, ok)
+    }
+
+    #[test]
+    fn unzst_reads_what_zstd_wrote() {
+        let a = crate::py::base64::b64decode(ZST_A, true).expect("ZST_A");
+        let b = crate::py::base64::b64decode(ZST_B, true).expect("ZST_B");
+        assert_eq!(unzst_all(&a), (zst_text_a().into_bytes(), true), "压过的块，不带校验和");
+        assert_eq!(unzst_all(&b), (zst_text_b().into_bytes(), true), "带校验和");
+        // 几帧接在一起，中间夹着一个能跳过的帧（魔数 0x184D2A50，内容 3 个字节）
+        let mut joined = a.clone();
+        joined.extend_from_slice(&[0x50, 0x2A, 0x4D, 0x18, 3, 0, 0, 0, 7, 7, 7]);
+        joined.extend_from_slice(&b);
+        assert_eq!(unzst_all(&joined), ((zst_text_a() + &zst_text_b()).into_bytes(), true));
+        assert_eq!(unzst_all(b""), (Vec::new(), true), "空的");
+        // 没写完：解得出来的照给，然后出错
+        let (part, ok) = unzst_all(&a[..a.len() - 8]);
+        assert!(!ok && zst_text_a().as_bytes().starts_with(&part));
+        // 后面跟着不是 zstd 的东西、能跳过的帧没写完：前面的照给，然后出错
+        for tail in [&b"not zstd"[..], &[0x50, 0x2A, 0x4D, 0x18, 9, 0, 0, 0, 1]] {
+            let mut junk = b.clone();
+            junk.extend_from_slice(tail);
+            assert_eq!(unzst_all(&junk), (zst_text_b().into_bytes(), false));
+        }
     }
 
     #[test]

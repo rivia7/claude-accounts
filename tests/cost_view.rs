@@ -26,6 +26,7 @@ pub const MODULE: Module = Module {
     tests: &[
         // Scan：读会话记录、统计、发布
         case!(scan_and_increments),
+        case!(codex_compressed),
         case!(new_model_versions),
         case!(run_and_publish),
         case!(rebuild_keeps_history),
@@ -759,6 +760,73 @@ fn scan_and_increments(t: &mut Ctx) {
     assert!(left.is_empty(), "删掉的文件不再记着：{left:?}");
     append(&s1, &format!("{{\"type\":\"assistant\",\"usage\":{{broken\n{}", jl(&[r(t0 + 9700, "m10")])));
     assert_eq!(fx.scan().records, 1, "坏的一行跳过，后面的照读");
+}
+
+/// zstd 的一帧（RFC 8878），内容放在不压缩的块里（Raw_Block，一块最多 128 KB）：现造 .jsonl.zst 用，不靠 zstd 命令。真压缩过的块
+/// （Huffman、FSE）解得对不对在辅助程序的单元测试里（拿 zstd 命令压的对照：cli/src/cmd/cost.rs 的 unzst_reads_what_zstd_wrote）
+fn zst(text: &str) -> Vec<u8> {
+    let data = text.as_bytes();
+    assert!(!data.is_empty());
+    // 魔数；帧头：内容的长度占 8 个字节、只有一段（不另写窗口）、不带校验和
+    let mut out = vec![0x28, 0xB5, 0x2F, 0xFD, 0xE0];
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    let blocks: Vec<&[u8]> = data.chunks(128 * 1024).collect();
+    for (i, block) in blocks.iter().enumerate() {
+        // 块头（3 个字节）：是不是最后一块、Raw_Block（0）、长度
+        let head = u32::from(i + 1 == blocks.len()) | (block.len() as u32) << 3;
+        out.extend_from_slice(&head.to_le_bytes()[..3]);
+        out.extend_from_slice(block);
+    }
+    out
+}
+
+/// Codex 压缩过的会话记录（.jsonl.zst：Codex 把 7 天没动过的压成这样、删掉原来的）：第一次全读时照读；.jsonl 压成 .jsonl.zst
+/// 以后不重复计、压之前没读到的补上；没变的不再解；坏的不出错、不再重读；不是第一次全读时修改时间早于 35 天的不解
+fn codex_compressed(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+
+    // 一个会话的前 n 次请求（从 at 起每分钟一次，每次 100 个输入 token）
+    let rollout = |fx: &Scan, id: &str, at: i64, n: i64| -> String {
+        let used = |k: i64| {
+            obj! { "input_tokens" => k, "cached_input_tokens" => 0, "output_tokens" => 0, "reasoning_output_tokens" => 0, "total_tokens" => k }
+        };
+        let mut rows =
+            vec![fx.codex(at, "session_meta", obj! { "id" => id, "creator_user_id" => U3, "model_provider" => "openai" })];
+        rows.extend((0..n).map(|i| fx.tokens(at + 60 * i, &used(100 * (i + 1)), &used(100))));
+        jl(&rows)
+    };
+    let (z, y) = (rollout(&fx, "th-z", t0, 4), rollout(&fx, "th-y", t0 + 3600, 3));
+    fsx::write(fx.rollouts.join("rollout-z.jsonl.zst"), zst(&z));
+    fsx::write(fx.rollouts.join("rollout-y.jsonl"), &y);
+    let s = fx.scan();
+    assert_eq!(
+        (s.files, s.records, s.bytes),
+        (2, 7, (z.len() + y.len()) as i64),
+        "第一次全读：压缩过的照读（读了多少按解开以后的算）"
+    );
+    assert_eq!(fx.total(Some(&codex(U3)))[1], 7);
+    let s = fx.scan();
+    assert_eq!((s.records, s.bytes), (0, 0), "没变的不再解");
+    // Codex 把 rollout-y.jsonl 压了（压之前又有两次请求，还没读到）：两份都在的时候、删掉 .jsonl 以后都不重复计
+    fsx::write(fx.rollouts.join("rollout-y.jsonl.zst"), zst(&rollout(&fx, "th-y", t0 + 3600, 5)));
+    assert_eq!(fx.scan().records, 2, "压之前没读到的两次补上，读过的去重");
+    unlink(&fx.rollouts.join("rollout-y.jsonl"));
+    assert_eq!(fx.scan().records, 0);
+    assert_eq!(fx.total(Some(&codex(U3)))[1], 9);
+    // 坏的：不出错，记成读完了（文件再变了才重读）
+    fsx::write(fx.rollouts.join("rollout-bad.jsonl.zst"), "not zstd at all");
+    assert_eq!(fx.scan().records, 0);
+    let bad = iter_of(&fx.j["files"]).into_iter().find(|p| p.str().ends_with("rollout-bad.jsonl.zst")).expect("记着坏的那一份");
+    assert_eq!(fx.j["files"][bad.str()]["off"].i64(), 15);
+    // 不是第一次全读时，修改时间早于 35 天的不解（里面的回复都不比修改时间晚，都不算）
+    let old = fx.rollouts.join("rollout-old.jsonl.zst");
+    fsx::write(&old, zst(&rollout(&fx, "th-old", t0 + 7200, 2)));
+    utime(&old, now_secs() as i64 - 40 * 86400, true);
+    let s = fx.scan();
+    assert_eq!((s.records, s.bytes), (0, 0));
+    assert_eq!(fx.total(Some(&codex(U3)))[1], 9);
 }
 
 /// 统计一次：读会话记录、认出各个身份是谁（cca 的账号目录、~/.claude.json、~/.codex/auth.json）、发布 local.json

@@ -1800,7 +1800,7 @@ ok "aga @alice：启动的是 alice 的 agy（等于 cca agy @alice）" '[ $rc -
 out2=$(run CCA_TTY="$(ans)" cca agy add api 2>&1); rc2=$?; out3=$(run cca agy app alice 2>&1 </dev/null); rc3=$?
 ok "agy 没有第三方 API 账号、桌面 App：说清楚，什么都不动" '[ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "没有第三方 API 账号" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -q "没有桌面 App"'
 : > open.log; out4=$(run CCA_TTY="$(ans)" cca agy billing alice 2>&1); rc4=$?
-ok "cca agy billing：用账号专属的浏览器和出口打开 Google 开发者计划的权益页（AI Pro / Ultra 附带的每月 Google Cloud 额度），邮箱放进剪贴板" '[ $rc4 -eq 0 ] && [ "$(cat "$T/clipboard")" = alice@example.com ] && grep -F "https://me.developers.google.com/benefits" open.log | grep -F -- "--user-data-dir=$AGD/chrome" | grep -qF -- "--proxy-server=http://" && printf "%s" "$out4" | grep -q "打开 Google 开发者计划的权益页"'
+ok "cca agy billing：用账号专属的浏览器和出口打开 Google Builders Hub 的福利页（AI Pro / Ultra 附带的每月 Google Cloud 额度），邮箱放进剪贴板" '[ $rc4 -eq 0 ] && [ "$(cat "$T/clipboard")" = alice@example.com ] && grep -F "https://me.developers.google.com/benefits" open.log | grep -F -- "--user-data-dir=$AGD/chrome" | grep -qF -- "--proxy-server=http://" && printf "%s" "$out4" | grep -q "打开 Google Builders Hub 的福利页"'
 n_p=$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log)
 out=$(run COLUMNS=120 cca agy usage 2>&1); rc=$?
 agy_ucwd=$(sed -n 's/^AGY-USAGE tty=.* cwd=\(.*\) @ .*$/\1/p' agy.log | tail -n 1)

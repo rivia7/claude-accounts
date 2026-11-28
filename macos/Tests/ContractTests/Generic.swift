@@ -631,7 +631,7 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
         check("\(n) can_why.\(k) 对应一个不可用的按钮", off)
     }
     if let can = ra["can"] as? [String: Any], can["billing"] != nil {
-        // Antigravity 的（开发者计划的权益页）3.8.0-beta.3 起才有：以前的 cca 给的总是 false
+        // Antigravity 的（Google Builders Hub 的福利页）3.8.0-beta.3 起才有：以前的 cca 给的总是 false
         check("\(n) 账单页的条件和网页版一样", a.can.billing == a.can.web || (t.id == .agy && !a.can.billing))
     }
     if let can = ra["can"] as? [String: Any], can["limit_resets"] != nil {

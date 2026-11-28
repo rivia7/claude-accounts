@@ -56,7 +56,7 @@ cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编�
 
 ## 依赖
 
-只用这几个常见的纯 Rust 库，加新的之前先问维护者：`libc`、`regex`（关掉了用不着的特性）、`sha1`、`sha2`、`miniz_oxide`（zlib、gzip：折合金额和别的设备交换的那一份是压缩的，发布的 `cca` 后面接着的辅助程序是 gzip 压过的）、`unicode-normalization`；`rustls` + `ring`（TLS 和签名，四种机器的构建都带：Team 的同步服务器、证书助手跑在 Linux 上，要 TLS、验设备的签名、给证书机构的请求签名；邮箱助手连 Gmail 的 IMAP 只在 macOS 上有，证书照系统的 `/etc/ssl/cert.pem` 验。ring 里有 C 和汇编：从 macOS 交叉编译 Linux 的两个目标前先 source `cli/musl-env.sh`）。HTTP 一律经 `curl`（和原来一样），不带 HTTP 库。JSON、属性列表、TOML、YAML 的一小部分、base64、URL、IP 地址都是 `cli/src/py/` 里自己照 CPython 写的（有对照数据）。
+只用这几个常见的纯 Rust 库，加新的之前先问维护者：`libc`、`regex`（关掉了用不着的特性）、`sha1`、`sha2`、`miniz_oxide`（zlib、gzip：折合金额和别的设备交换的那一份是压缩的，发布的 `cca` 后面接着的辅助程序是 gzip 压过的）、`unicode-normalization`、`ruzstd`（zstd，只解压，关掉默认特性、不带别的库：Codex 把 7 天前的会话记录压成 `.jsonl.zst`，折合金额要读，cost.md；2026-11-29 维护者同意加的）；`rustls` + `ring`（TLS 和签名，四种机器的构建都带：Team 的同步服务器、证书助手跑在 Linux 上，要 TLS、验设备的签名、给证书机构的请求签名；邮箱助手连 Gmail 的 IMAP 只在 macOS 上有，证书照系统的 `/etc/ssl/cert.pem` 验。ring 里有 C 和汇编：从 macOS 交叉编译 Linux 的两个目标前先 source `cli/musl-env.sh`）。HTTP 一律经 `curl`（和原来一样），不带 HTTP 库。JSON、属性列表、TOML、YAML 的一小部分、base64、URL、IP 地址都是 `cli/src/py/` 里自己照 CPython 写的（有对照数据）。
 
 发布的四份辅助程序（2026-11-25，Team 的同步服务器和证书助手编进去以后）：`aarch64-apple-darwin` 6.4 MB、`x86_64-apple-darwin` 7.6 MB、`x86_64-unknown-linux-musl` 8.5 MB、`aarch64-unknown-linux-musl` 6.8 MB（`opt-level = 2`、整体 LTO、`panic = "abort"`、去掉符号；四份都带 TLS）；接上以后发布的 `cca` 约 20 MB（内嵌 Python 的时候 0.9 MB），Team 的同步服务器的安装脚本约 10 MB（带着 Linux 的那两份），大小由 `release.sh` 打出来。服务端编进去之前是 4.7、5.6、5.3、4.1 MB，`cca` 约 13 MB。试过的减小体积的办法（没采用，要先整套验证）：依赖库按体积优化（`[profile.release.package.<库>] opt-level = "s"`）再去掉 `regex` 的 `perf` 特性，一份少 11%（4680 → 4179 KB），一次调用的用时没有变化；连自己的代码也按体积优化是少 24%。`release.sh` 编的时候带 `--remap-path-prefix`，程序里不留编译机器的路径。
 

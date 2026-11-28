@@ -25,7 +25,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   Team 给这台设备的 Codex 账号随即被自动加进来、分走端口。`cca agy …`（Antigravity）同理，只在 `hello.tools.agy.enabled` 为真时调用。
 - 下文写成 `cca [codex] …` 的命令，Antigravity 账号的前缀是 `agy`（`_gui state` 的 `cli_prefix`）。Antigravity 没有桌面 App 和第三方 API
   账号（`tools[].features`，2.2）：`app`、`limit-resets`、`reset`、`add api` 这些它都没有，App 不调（调了 cca 也只回 `fail` 的 `unsupported`）；
-  它的 `billing` 打开 Google 开发者计划的权益页（3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
+  它的 `billing` 打开 Google Builders Hub 的福利页（原来叫 Google 开发者计划的权益页；3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
@@ -236,7 +236,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   第三方 API 账号也可以）；旧版 cca 没有这一项，当作不能。`policy_lock` 3.6.0 起总是 false（以前是能不能请求维护者把节点锁进映射，
   那时的 4.8；接口只加不删，cca 照旧给），App 不读。
   `billing` 是能不能打开控制台的账单页（`cca [codex] billing 账号`，用账号自己的浏览器实例和出口；订阅附带的每月 API 额度和余额只在那里显示，官方没有查询接口，
-  所以 App 只给入口、不显示数字；Antigravity 账号打开的是 Google 开发者计划的权益页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）：
+  所以 App 只给入口、不显示数字；Antigravity 账号打开的是 Google Builders Hub 的福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）：
   条件和 `web` 一样（3.8.0-beta.3 以前的 cca 给 Antigravity 账号的总是 false），也走同样的步骤、事件和同意。打开后 cca 把账号的邮箱放进剪贴板（这些登录页不认网址里的邮箱参数），
   `result` 的说明里会讲；`limit-resets` 也一样，网页版（`web`）不动剪贴板。同样没有对应的 `can_why`：不能就不显示这个入口；旧版 cca 没有这一项，当作不能。
   `limit_resets` 是能不能打开 claude.ai 的用量页（`cca limit-resets 账号`，Claude 账号的重置次数和到期日只在那里显示）：只有 Claude 的账号有，其余条件和 `web` 一样，也没有对应的 `can_why`；旧版 cca 没有这一项，当作不能。
@@ -811,7 +811,7 @@ cca 问这个账号走的那台服务器（账号的 `hub`：给它的那个 Tea
 }
 ```
 
-- `scan`：`files` 看了几个会话记录文件，`read_bytes` 这次读了多少字节，`records` 这次新算进来几条用量，`first` 这次是不是第一次全读。
+- `scan`：`files` 看了几个会话记录文件，`read_bytes` 这次读了多少字节（Codex 压缩过的会话记录按解开以后的算），`records` 这次新算进来几条用量，`first` 这次是不是第一次全读。
 - `sync.state`：`ok` | `skipped`（不用同步：没有经服务器同步的账号、这台设备用不了哪台服务器）|
   `error`（`message` 是原因）| `waiting`（上次失败了，还没到重试的时候；`--now` 不等）。3.6.0 以前的 cca 还会给 `old_server`（维护者的服务器太旧），
   App 当不认识的值。`sync.hubs[]` 是各台服务器的（多一项 `kind`；`kind` 是 `team` 的再多一项 `team`：Team 的编号），

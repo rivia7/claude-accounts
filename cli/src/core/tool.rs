@@ -375,7 +375,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             restricted: AGY_RESTRICTED,
             trace_host: "www.cloudflare.com",
             web_url: "https://gemini.google.com/",
-            // Google AI Pro / Ultra 附带的 Google Developer Program 权益（每月的 Google Cloud 额度）在这里领、看余额
+            // Google AI Pro / Ultra 附带的 Google Developer Program 权益（每月的 Google Cloud 额度）在这里领、看余额（页面现在叫 Google Builders Hub 的福利页）
             billing_url: "https://me.developers.google.com/benefits",
             login_hosts: &["accounts.google.com"],
             login_paths: &["/o/oauth2/auth", "/o/oauth2/v2/auth"],
