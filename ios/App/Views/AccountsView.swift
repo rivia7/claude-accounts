@@ -193,7 +193,12 @@ private struct MachineAccounts: View {
         let rows = listing?.status.map { shelf.rows($0.accounts) } ?? []
         if !Self.skipped(listing, rows: rows, tool: shelf.tool) {
             VStack(alignment: .leading, spacing: 10) {
-                MachineHeader(peer: peer)
+                HStack(spacing: 8) {
+                    MachineHeader(peer: peer)
+                    Spacer(minLength: 6)
+                    // 那台电脑让这台手机远程管理时：刷新用量、统计折合金额、调整这个工具的账号的顺序、开关远程会话
+                    if model.manageable(peer) { MachineMenu(peer: peer, reorderTool: shelf.tool) }
+                }
                 if let l = listing {
                     if l.gone {
                         note("对方已取消配对，需要重新配对才能继续使用。", systemImage: "info.circle")

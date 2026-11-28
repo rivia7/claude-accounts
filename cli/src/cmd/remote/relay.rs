@@ -482,6 +482,7 @@ mod tests {
             web: false,
             hub: test_hub(),
             launch: false,
+            manage: false,
         };
         let peer_of_viewer = Peer {
             pid: pid.clone(),
@@ -493,6 +494,7 @@ mod tests {
             web: false,
             hub: test_hub(),
             launch: false,
+            manage: false,
         };
 
         let host = std::thread::spawn(move || {
@@ -560,6 +562,7 @@ mod tests {
             web: false,
             hub: test_hub(),
             launch: false,
+            manage: false,
         };
         // 宿主那边没有这个配对：说一声“不认识”就关，接入方知道原因
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

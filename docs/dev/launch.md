@@ -169,17 +169,55 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   （`CcaCommand.remoteStart`），起好了照 PROTOCOL 9.3 接入（能操作）；没成把 cca 说的原因写在弹层里、再查一次列表；`session` 是 null 时说一句、不接。
   要 `hello.remote_launch_machines`：3.7.6 的 cca 没有，App 照旧只给手机那一行「允许远程启动」，没有「新建会话…」
 
+## 远程管理（`cca remote allow 手机的名字 manage on|off`）
+
+手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、改账号的别名、排账号的先后、重置 ChatGPT 账号的额度。
+2026-11-28 维护者让做（「这几项继续做」，对着 ios.md「还没补的」里的〔操作〕：先是查用量、统计折合金额、开关远程会话，再往后是重置额度、改别名、排序）；
+下面的做法是 Claude 提的，维护者还没看过。辅助程序、cca、Mac 上的 App 这一半有测试（下面「测试」），手机那一半（iOS 上的 App：哪里有这几个按钮、等回话、重置额度前在手机上问）见 ios.md「远程管理」。
+
+这一份定的（维护者没看过）：
+- 每台手机单独打开（配对表的 `manage`；同意项 `remote_manage`，范围是配对编号，默认不同意），只给能看和操作的手机（`web`、`incoming` 是 `control`：`peers.rs` 的 `can_manage`）；
+  改成只看、不让接入时跟着清掉，改回来不跟着回来。配对过的电脑不给：电脑上的 cca App 只管它自己那一台
+- 走远程启动的那条路：同一个后台进程（启动器）、同一份说明（多一项 `m`）、同样的接法（握手以后头一帧是 MANAGE），服务器不用改
+- 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、
+  `cca [codex|agy] rename 账号 新别名|-`、`cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
+- 账号只认这台手机看得到的（会话走这台服务器的，和「账号的状态」里的一样），用按配对算的编号：手机拿不到账号表的键、邮箱。排序只排这几个，看不到的（别的 Team 给的）在账号表里的位置不动；
+  查用量不查第三方 API 账号（没有订阅的用量）
+- 重置额度要同意（会用掉一次机会）：cca 不交互时记一条 consent 事件、不做；启动器把问的几句交给手机（`code` 是 `consent`），手机上同意了再来一次（`g`），
+  启动器替它带上 `CCA_GRANT`——范围（账号）是启动器自己算的。别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`
+- 回给手机的字（cca 说的原因、问的几句）照账号的状态的明文那样去掉邮箱（只留 @ 前面那一截）、地址、端口号（`ops.rs` 的 `tidy`）
+
+怎么做的（`cli/src/cmd/remote/ops.rs`）：
+- 打开：bash 的 `remote_allow_manage`（`py remote-allow --show` 的第 7 列是 `manage`）：不是手机、不能操作的直接停；先说清楚（能做的几样、能管哪些账号、重置额度每次先在手机上问、
+  要装后台进程），再 `consent remote_manage 配对编号 … n`；改好以后 `remote_launcher_sync`（`py remote-launcher wanted`：有允许远程启动或者远程管理的配对；
+  `wanted launch`、`wanted manage` 只看一样，给人看的说明用）。`cca remote launcher` 多一句「远程管理开着」
+- 启动器：接着哪几台、连哪几台服务器看 `served_peers`（`launches() || manages()`）；说明是 `LaunchDoc::for_peer(密钥, launch, manage)`；配对表里只改了 `launch`、`manage`
+  （`incoming` 没变）时 `Link::refresh` 也换上新的配对，`served_shape` 变了就重发说明
+- 子进程：`wait_ask` 等头一帧（LAUNCH 或者 MANAGE，20 秒）；MANAGE 交给 `ops::serve`：现读配对表看还让不让（`denied`）、接得太勤（`rate`：`JOIN_GAP`；一分钟起成 4 个会话的上限只管 LAUNCH）、
+  `Op::parse`（`bad`）、`plan`（要运行的命令、要带的同意；`no_account`、`unsupported`、`changed`）、`run`；回完 MANAGED 断开
+- `run`：起 `remote-manage-run 事件文件 '[[命令…]…]' [同意]`（自己一个会话；环境只带 `KEEP_ENV` 加 `CCA_SELF`），等它最多 15 秒（`WAIT`，测试里用 `CCA_MANAGE_WAIT` 改短）：
+  再久先回 `pending`，命令照样跑完；手机断开了、转接进程不在了也不等
+- `remote-manage-run`：拿着 `~/.cca/remote/manage.lock`（同一时间只做一样；拿不到退出码 75，回 `running`）一条条运行，每条一个事件文件（`cca usage` 结束时照它记这一次查的结果，
+  几条混在一起就记错了），跑完接到总的那一份后面；`CCA_GRANT` 只给这几条命令；做完放一轮账号的状态（`status_kick`：手机照它看结果）。起它的子进程不在了就删掉事件文件，
+  放了一小时还没人删的下一次管理时删掉
+- `answer`：退出码 75 → `running`；事件里有 consent：没同意过的重置额度 → `consent`（问的几句），别的 → `host_consent`；查用量不管退出码都是做了（各个账号查没查成在账号的状态里）；
+  退出码 0 → 做了；有 fail 事件、原因码是小写字母和下划线 → 那个码和那句话；别的 → `failed`
+- `launch.log` 记一行 `时间  配对的名字  远程管理：刷新用量  做了`（`开始做了`、`没做（code）`；不记别名、账号）
+
 ## 线上的格式
 
 见 server/README.md「启动器」：说明的密钥 `Kl = HMAC(P, "cca-remote/v1/launch")`、标签 `cca-remote-launch`（会话的说明的密钥解不开它：旧的 App 当它不存在），
-帧 LAUNCH `0x09`（那一头 → 启动器）、LAUNCHED `0x18`（启动器 → 那一头）。四份实现里有三份要认它：辅助程序（`crypto.rs` 的 `launch_seal` / `launch_open`、`template.rs` 的 `launch_doc`、
+帧 LAUNCH `0x09`（那一头 → 启动器）、LAUNCHED `0x18`（启动器 → 那一头），远程管理的 MANAGE `0x0a`、MANAGED `0x19`。四份实现里有三份要认它：辅助程序（`crypto.rs` 的 `launch_seal` / `launch_open`、`template.rs` 的 `launch_doc`、
 `launch.rs` 的 `Ask`；那一头是 `far.rs` 的 `launcher_of`、`start.rs`）、`tests/kit/spec.rs`、CcaRemoteKit 的 `Launch.swift`；网页端（`server/web/core.js`）不做远程启动。
 
 ## 手机、界面 App
 
 - iPhone：会话列表里有启动器的电脑下面多一行「新建会话」，选模板、选账号、开场白、起来了马上接进去；见 ios.md「新建会话（远程启动）」
+- iPhone：电脑让这台手机远程管理时，总览、远程会话两页那台电脑一组的「⋯」（刷新用量、统计折合金额、调整顺序、开关远程会话），账号页的改别名、刷新用量、重置额度，折合金额的「刷新」；
+  只让远程管理的启动器（说明里 `launch` 是 false）不放「新建会话」；见 ios.md「远程管理」
 - Mac 的界面 App：「远程会话」页最下面一节管模板（新建、改、删；参数是一行字：cca 给 `args_line`、存的时候 `--args-line` 原样交给 cca 拆，App 不自己拆），手机那一行有「允许远程启动」开关（先弹同意；
   cca 有 `hello.remote_launch_machines` 时电脑那一行也有）；要 `hello.remote_launch`。用别的机器上的模板起：上面「在别的机器上起」。见 PROTOCOL 9.4、9.5、macos/README.md
+- Mac 的界面 App：手机那一行还有「允许远程管理」开关（先弹同意，`consent.remote_manage`；电脑那一行没有）；要 `hello.remote_manage`。见 PROTOCOL 9.2
 
 ## 测试
 
@@ -199,9 +237,19 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   能挑的账号（`peer_launchers[].accounts`）、`--account` 写了没有的账号是 65、`--json --size --line --digest --account` 起一个（文档、会话那一项、没有事件；日志里不记开场白）再接进去（大小、参数）、终端里起一个马上接进去（能挑的只有一个：不写 `--account`；退出码）、
   摘要不对 67 和 `fail` 事件、关掉以后启动器退出、`peer_launchers` 空了、再起是 65。单元：`start.rs` 的 `answers_from_the_launcher`、`sizes_and_lines`，
   `far.rs` 的 `launcher_docs_from_the_other_side`
+- `tests/remote_launch.rs` 的 `a_phone_manages_the_host`（远程管理；假的 cca 是 `MANAGE_CCA`：记下参数、带没带同意、用的哪个事件文件，按参数记 consent / fail 事件、慢一点）：
+  只看的打不开、`--show` 的第 7 列、`wanted` 三种、`list --json` 的 `manage`（`launcher.peers` 不算它）；只让远程管理的说明（没有模板、账号，`launch` 是 false、`m`）、
+  再打开远程启动的说明（和原来一样，多一个 `m`）；查用量（一个工具一条、各用各的事件文件，放一轮账号的状态）、改别名、去掉别名、排序、开远程会话；cca 的原因码和去掉邮箱的那句话
+  （`alias_locked`）、要别的同意的（`host_consent`）；重置额度先回 `consent`（问的几句去掉邮箱、地址），带 `g` 再来时启动器自己算的范围、同意只给那一条；
+  `unsupported`、`no_account`、`changed`、`bad`、`rate`（被拒的不运行命令）；跑得久的先回 `pending`、跑着的时候别的是 `running`、跑完事件文件删掉；`launch.log`；
+  只让远程管理的手机起会话是 `denied`、关掉远程管理以后说明里没有 `m`、MANAGE 是 `denied`；改成只看两样都关、启动器退出。单元：`ops.rs` 的 `asks`、`answers`、`events_and_texts`
 - `tests/remote_host.rs` 的 `headless_sessions`：无头的宿主（参数不对、接入、没人接入时留多久、多久结束）
 - `tests/ios_kit.rs`：`against_the_spec` 的 `launch`（启动器的说明解开、清理——能挑的账号也是，旧版的说明没有 `accounts`——，拼 LAUNCH（带 `a`）、读 LAUNCHED，和 `kit::spec` 对）；`a_phone_launches_a_session`：ccaguest
-  对着真的启动器列模板和能挑的账号、挑 alice 起会话、`--fresh` 接进去
+  对着真的启动器列模板和能挑的账号、挑 alice 起会话、`--fresh` 接进去；`a_phone_manages_the_host`：ccaguest 对着真的启动器远程管理（假的 cca 是 `MANAGE_CCA`）：只让远程管理的说明
+  （`launch` 是 false、`m`）、再开远程启动、查用量、改别名、重置额度先 `consent` 再带同意（启动器算的范围）、`alias_locked`、关掉以后 `denied`
+- 回归 11b3c 里远程管理的开关：电脑打不开（不问同意）、App 打开先发 `consent.remote_manage`、同意以后打开（后台进程已经在跑：不重装、不重起）、
+  `remote_list_manage.json`、hello 的 `remote_manage`、关掉远程启动时后台进程留着、改成只看一起关掉并卸掉、只开远程管理也装上、关掉不用同意；
+  App：`macos/Tests/ContractTests/RemoteManageTests.swift`
 - 回归：3e（`CCA_REMOTE_HOSTED` 不再套一层）；11b3c 在和手机配好以后（阁楼组的服务器）：模板的增删改（只在阁楼组里：不问、归属它；`--team` 写了这台机器不在的 Team）、`--args-line`、`--json`（给 App 的测试数据 `remote_templates.json`、
   `remote_list_launch.json`）、打开要同意（终端、App；配对过的电脑也问，同意的范围是它的配对编号）、LaunchAgent 的内容和装卸（假的 launchctl 的用户域：照 `ProgramArguments` 真的起后台进程，`bootout` 停掉）、
   改别的配对时不重写 LaunchAgent（keep）、打开时内容变了才换、改成只看 / 取消配对时卸掉；12：`cca restore` 卸掉 LaunchAgent（确认清单里说一句）。
@@ -217,3 +265,4 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 手机上结束会话：真机上点「结束会话」（模拟器里演示模式走过、ccaguest 对着真的 cca 走过）；网页端不给结束（`server/web/core.js` 不认 `end`）
 - 归属的 Team：终端里在好几个 Team 里时问归属哪个（回归里这台 Mac 同时只在一个 Team 里）只手动在临时的 HOME 里走过；App 弹层里的「Team」只在契约测试里走过，没人点过
 - Linux 上的 crontab 两行、开机以后起来
+- 远程管理：真的 cca（不是 `MANAGE_CCA`）经启动器跑这几条命令（LaunchAgent 的环境里查用量要起 claude / codex / agy、读钥匙串）、真机上点；手机上同意重置额度以后真的用掉一次机会

@@ -211,7 +211,18 @@ fn entry(
         .find(|n| !n.is_empty())
         .unwrap_or_else(|| format!("{} {}", if web { "手机" } else { "机器" }, &pid[..6]));
     let incoming = if shown { Incoming::Control } else { before.unwrap_or(Incoming::None) };
-    let peer = Peer { pid: pid.to_string(), fp: fp.to_string(), name, incoming, shown, at: time(), web, hub, launch: false };
+    let peer = Peer {
+        pid: pid.to_string(),
+        fp: fp.to_string(),
+        name,
+        incoming,
+        shown,
+        at: time(),
+        web,
+        hub,
+        launch: false,
+        manage: false,
+    };
     all.push(peer.clone());
     (peer, old)
 }
@@ -342,15 +353,17 @@ pub fn cmd_remote_pair_join(args: &[String]) -> R<()> {
 fn row(p: &Peer, note: &str) -> String {
     let kind = if p.web { "（手机）" } else { "" };
     let launch = if p.launch { "、能用模板新建会话" } else { "" };
+    let manage = if p.manage { "、能在手机上管理这台机器" } else { "" };
     // 记在哪个 Team 的服务器上（经它看得到的是这个 Team 的账号的会话）
     let via = format!("  经{}", relay::label(p.hub));
     format!(
-        "{}  {}{}  对方{}{}  {} 配对{}{}",
+        "{}  {}{}  对方{}{}{}  {} 配对{}{}",
         &p.pid[..8],
         p.name,
         kind,
         p.incoming.text(),
         launch,
+        manage,
         strftime_local("%Y-%m-%d", p.at),
         via,
         note
@@ -477,12 +490,14 @@ fn pick<'a>(all: &'a [Peer], who: &str) -> R<&'a Peer> {
     }
 }
 
-const ALLOW_USAGE: &str = "用法：remote-allow 名字 control|view|none | remote-allow 名字 launch on|off | remote-allow --show 名字";
+const ALLOW_USAGE: &str =
+    "用法：remote-allow 名字 control|view|none | remote-allow 名字 launch on|off | remote-allow 名字 manage on|off | remote-allow --show 名字";
 
 /// `remote-allow 名字 control|view|none`：对方能对这台机器的会话做什么。开着的会话几秒钟内照新的来
 /// （不让了的、改成只看的，正接着的那一处会被断开；不再是看和操作都让的，远程启动也一起关上）。stdout 一行：对方的名字。
 /// `remote-allow 名字 launch on|off`：能不能用这台机器上的模板新建会话（launch.rs）：只给看和操作都让的，手机、配对过的电脑都行（同意 bash 问过）。
-/// `remote-allow --show 名字`：只是找出是哪一个（bash 照它问同意）：一行 `配对编号<TAB>名字<TAB>手机 1|0<TAB>control|view|none<TAB>远程启动 1|0<TAB>在哪个 Team 的服务器上配的（Team 的编号）`
+/// `remote-allow 名字 manage on|off`：能不能在手机上管理这台机器（ops.rs）：只给看和操作都让的手机（同意 bash 问过）。
+/// `remote-allow --show 名字`：只是找出是哪一个（bash 照它问同意）：一行 `配对编号<TAB>名字<TAB>手机 1|0<TAB>control|view|none<TAB>远程启动 1|0<TAB>在哪个 Team 的服务器上配的（Team 的编号）<TAB>远程管理 1|0`
 pub fn cmd_remote_allow(args: &[String]) -> R<()> {
     arity("cmd_remote_allow", args, 2, 3)?;
     if args[0] == "--show" {
@@ -491,7 +506,8 @@ pub fn cmd_remote_allow(args: &[String]) -> R<()> {
         }
         let all = peers::load();
         let p = pick(&all, &args[1])?;
-        crate::out!("{}\t{}\t{}\t{}\t{}\t{}", p.pid, p.name, u8::from(p.web), p.incoming.word(), u8::from(p.launch), p.hub.team());
+        let (web, launch, manage) = (u8::from(p.web), u8::from(p.launch), u8::from(p.manage));
+        crate::out!("{}\t{}\t{web}\t{}\t{launch}\t{}\t{manage}", p.pid, p.name, p.incoming.word(), p.hub.team());
         return Ok(());
     }
     let _lock = Lock::acquire()?;
@@ -506,11 +522,22 @@ pub fn cmd_remote_allow(args: &[String]) -> R<()> {
             }
             p.launch = on;
         }
+        ("manage", Some(word @ ("on" | "off"))) => {
+            let on = word == "on";
+            if on && !p.web {
+                return die(format!("「{}」不是手机：远程管理只给手机上的 cca App（电脑上的 cca App 只管它自己那一台）", p.name));
+            }
+            if on && p.incoming != Incoming::Control {
+                return die(format!("「{}」现在{}：先让它能看和操作（cca remote allow 名字 control）", p.name, p.incoming.text()));
+            }
+            p.manage = on;
+        }
         (word, None) => {
             let Some(incoming) = Incoming::parse(word) else { return die(ALLOW_USAGE) };
             p.incoming = incoming;
             if incoming != Incoming::Control {
                 p.launch = false;
+                p.manage = false;
             }
         }
         _ => return die(ALLOW_USAGE),

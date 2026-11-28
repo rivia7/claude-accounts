@@ -9,7 +9,7 @@
 //! - accounts_reach_the_phone：手机上的「账号」页和额度的通知：列会话时带回 box 上的账号（box 的辅助程序 remote-status 放的），额度用完、
 //!   恢复的通知经服务器推到，字在手机上写；登记推送时不带 usage 就不推
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键、通知、滚动，
-//!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开
+//!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到
 //!
 //! 没有 swiftc（不是 macOS）时跳过。编出来的程序放在 ios/build/test/（源码没变时用上次的）。夹具（Base、服务器）在 kit::relay 里。
 //! 原来是 tests/ios_kit.py：数据由 spec_wire.py 出，这里换成 kit::spec，核对的一样。
@@ -43,6 +43,7 @@ pub const MODULE: Module = Module {
         case!(wrong_pin_and_used_code).needs(SWIFT).timeout(600),
         case!(session_ends).needs(SWIFT).timeout(600),
         case!(a_phone_launches_a_session).needs(SWIFT).timeout(600),
+        case!(a_phone_manages_the_host).needs(SWIFT).timeout(600),
         case!(pushes_reach_the_phone).needs(SWIFT).timeout(600),
         case!(accounts_reach_the_phone).needs(SWIFT).timeout(600),
         case!(in_the_simulator).needs(&[Need::MacOs]).timeout(600),
@@ -608,6 +609,9 @@ fn against_the_spec(t: &mut Ctx) {
             "forged" => spec::launch_seal(&crypto::random(32), &lpid, &lsid, &ldoc),
             "dir" => spec::dir_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "tool" => "claude", "name" => "n", "cwd" => "~", "since" => 1 }),
             "old_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![tpl("0a0b0c0d", "0123456789abcdef", "旧的", "claude")] }),
+            // 远程管理（3.8.0 起）：只让远程管理的那一份（launch 是 false、没有模板）、两样都让的那一份（多一个 m）
+            "manage_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![], "accounts" => list![], "launch" => false, "m" => true }),
+            "both_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![tpl("0a0b0c0d", "0123456789abcdef", "旧的", "claude")], "accounts" => list![], "m" => true }),
             "want" => obj! {
                 "machine" => "box", "more" => 3,
                 "t" => list![
@@ -1019,6 +1023,84 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     wait_for("手机上启动器没了", secs(30), || g.rows().iter().all(|r| r["launcher"].is_null()));
 }
 
+/// 远程管理（docs/dev/launch.md「远程管理」）：手机（ccaguest，和 App 同一份 CcaRemoteKit）看得懂只让远程管理的启动器（不能起会话、
+/// 能管理），进它的启动器让那台机器查用量、改别名（去掉首尾的空白）、重置额度（先回要同意，手机上同意了再来：启动器自己算同意的范围），
+/// cca 说的原因原样交给手机；关掉远程管理以后不做。启动器替手机运行的「cca」是 kit::relay 的 MANAGE_CCA（tests/remote_launch.rs 测得更全）
+fn a_phone_manages_the_host(t: &mut Ctx) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, "我的 iPhone");
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    fsx::write(a.cca.join("codex.json"), r#"{"bob@example.com": "US-A"}"#);
+    let mlog = a.home.join("manage.log");
+    let said = || fsx::try_read_text(&mlog).unwrap_or_default();
+    // 同一台手机两次接进启动器要隔 3 秒（launch.rs 的 JOIN_GAP）
+    let gap = || std::thread::sleep(Duration::from_millis(3200));
+    a.ok(&["remote-allow", &pid, "manage", "on"]);
+    let mut l = relay::manager(&a);
+    let row = wait_for("手机看到启动器", secs(30), || g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some()));
+    let launcher = &row["launcher"];
+    assert_eq!((launcher["launch"].as_bool(), launcher["m"].as_bool()), (Some(false), Some(true)), "{launcher}");
+    assert!(launcher["t"].list().is_empty() && launcher["accounts"].list().is_empty(), "{launcher}");
+    // 账号的编号：App 从账号的状态里拿（和说明里能挑的账号同一个编号）；这里打开远程启动、加两个模板，从说明里拿
+    let work = relay::work(&a);
+    let dir = work.to_str().expect("临时目录的路径是 UTF-8");
+    a.ok(&["remote-template", "add", "c", "claude", dir, "--"]);
+    a.ok(&["remote-template", "add", "x", "codex", dir, "--"]);
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    let row = wait_for("能远程启动以后的启动器", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["accounts"].list().len() == 2)
+    });
+    let launcher = &row["launcher"];
+    assert_eq!((launcher["launch"].as_bool(), launcher["m"].as_bool()), (Some(true), Some(true)), "{launcher}");
+    let id_of = |n: &str| {
+        let found = launcher["accounts"].list().iter().find(|x| x["n"].str() == n).map(|x| x["i"].str().to_string());
+        found.unwrap_or_else(|| panic!("没有 {n}：{launcher}"))
+    };
+    let (alice, bob) = (id_of("alice"), id_of("bob"));
+    // 查用量：这台手机看得到的官方账号，一个工具一条
+    let r = g.run(&["manage", &pid, "usage"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    let log = said();
+    assert!(
+        log.contains("usage alice(alice@example.com) --json |grant= |")
+            && log.contains("codex usage bob@example.com --json |grant= |"),
+        "{log}"
+    );
+    gap();
+    let r = g.run(&["manage", &pid, "rename", &alice, " 主力 "]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("rename alice(alice@example.com) 主力 |grant= |"), "{}", said());
+    gap();
+    // 重置额度：先问（那台机器上的 cca 问的几句，邮箱、地址去掉），手机上同意了再来：启动器自己带上这个账号的同意
+    let r = g.run(&["manage", &pid, "reset", &bob]);
+    assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+    assert_eq!(
+        r.out.trim(),
+        "consent reset_credit\t重置 bob 的额度\t现在用掉一次重置机会吗？\t会用掉一次（现在还剩 2 次），经 … 查的"
+    );
+    assert!(!said().contains("|grant=reset_credit"), "没同意不带同意：{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "reset", &bob, "--granted"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    let grant = format!("codex reset bob@example.com --json |grant=reset_credit:{} |", kit::sandbox::ident("bob@example.com"));
+    assert!(said().contains(&grant), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
+    assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
+    gap();
+    // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
+    a.ok(&["remote-allow", &pid, "manage", "off"]);
+    let _ = wait_for("说明里没有 m 了", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["m"].as_bool() == Some(false))
+    });
+    let r = g.run(&["manage", &pid, "cost"]);
+    assert!(r.code == 1 && r.out.starts_with("refused denied "), "{} {}", r.out, r.err);
+    assert!(!said().contains("cost sync"), "{}", said());
+    a.ok(&["remote-allow", &pid, "launch", "off"]);
+    assert_eq!(l.wait(secs(20)), 0);
+}
+
 /// 推送：手机（ccaguest，和 App、通知扩展同一份 CcaRemoteKit）在服务器上登记推送令牌；box、mini 两台都和它配了对，mini 上的会话
 /// 说一条通知，经服务器、推送网关（假的，kit::apnsfake）到推送服务（假的）；推送服务收到的那一份，手机拿每个配对的通知密钥试着解：
 /// 解开的是 mini 的、说话的是那个会话。登记里说了只推哪几个会话（「已关闭的会话也推送」关着）：别的会话的不推，说了的照推。
@@ -1316,6 +1398,7 @@ fn in_the_simulator(t: &mut Ctx) {
         "-test-wheel",
         "-test-sizes",
         "-test-push-only",
+        "-test-glance",
     ]);
     cmd.args(["-test-push-token", &token]);
     cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
@@ -1348,11 +1431,15 @@ fn in_the_simulator(t: &mut Ctx) {
     };
     let pid = said("pair ok ").trim_start_matches("pair ok ").to_string();
     assert_eq!(p.wait(secs(60)), 0);
+    // box 放上来账号的状态（alice：5 小时用了 40%、本周 41%）：App 取到以后写给小组件（ios/Glance），像小组件那样读得到
+    relay::signed_in(&a, 40, fleet::now().floor() + 3600.0);
+    relay::publish(&a);
     let peers = relay::peers(&a);
     let rows: Vec<Value> = peers.obj().values().map(|r| relay::cols(r, &["name", "web"])).collect();
     assert_eq!(rows, [list!["我的 iPhone", true]]);
     // 通知扩展那样读（只在共用的钥匙串分组里找）：正好这个配对的一把通知密钥
     assert_eq!(said("keys "), format!("keys 1 {pid}"));
+    assert_eq!(said("glance "), "glance 1 claude:alice:5h=40,周=41");
     // 在服务器上登记了推送：测试给的令牌，模拟器用的是开发环境的推送服务；「已关闭的会话也推送」关着（-test-push-only）：只推开着的
     let reg = said("push ");
     // 额度的通知默认开着：新的服务器认（usage）

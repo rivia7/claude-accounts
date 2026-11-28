@@ -14,6 +14,7 @@
 		CA0000000000000000000104 /* CcaRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = CA0000000000000000000902 /* CcaRemoteKit */; };
 		CA0000000000000000000106 /* CcaRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = CA0000000000000000000903 /* CcaRemoteKit */; };
 		CA0000000000000000000107 /* notify.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CA0000000000000000000303 /* notify.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CA0000000000000000000108 /* widgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CA0000000000000000000304 /* widgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -31,6 +32,13 @@
 			remoteGlobalIDString = CA0000000000000000000503;
 			remoteInfo = notify;
 		};
+		CA0000000000000000000A03 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CA0000000000000000000504;
+			remoteInfo = widgets;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -41,6 +49,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				CA0000000000000000000107 /* notify.appex in Embed Foundation Extensions */,
+				CA0000000000000000000108 /* widgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -54,6 +63,7 @@
 		CA0000000000000000000301 /* cca.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = cca.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CA0000000000000000000302 /* SwiftTerm.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SwiftTerm.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		CA0000000000000000000303 /* notify.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = notify.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CA0000000000000000000304 /* widgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = widgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -83,6 +93,13 @@
 			);
 			target = CA0000000000000000000503 /* notify */;
 		};
+		CA0000000000000000000B04 /* Exceptions for "Widgets" folder in "widgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = CA0000000000000000000504 /* widgets */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -91,6 +108,8 @@
 		CA0000000000000000000403 /* SwiftTerm-iOS */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "SwiftTerm-iOS"; path = "Vendor/SwiftTerm-iOS/iOS"; sourceTree = SOURCE_ROOT; };
 		CA0000000000000000000404 /* Notify */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (CA0000000000000000000B03 /* Exceptions for "Notify" folder in "notify" target */, ); path = Notify; sourceTree = "<group>"; };
 		CA0000000000000000000405 /* Sounds */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sounds; sourceTree = "<group>"; };
+		CA0000000000000000000406 /* Widgets */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (CA0000000000000000000B04 /* Exceptions for "Widgets" folder in "widgets" target */, ); path = Widgets; sourceTree = "<group>"; };
+		CA0000000000000000000407 /* Glance */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Glance; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -118,6 +137,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA0000000000000000000604 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -125,8 +151,10 @@
 			isa = PBXGroup;
 			children = (
 				CA0000000000000000000401 /* App */,
+				CA0000000000000000000407 /* Glance */,
 				CA0000000000000000000404 /* Notify */,
 				CA0000000000000000000405 /* Sounds */,
+				CA0000000000000000000406 /* Widgets */,
 				CA0000000000000000000701 /* Shared */,
 				CA0000000000000000000702 /* Vendor */,
 				CA0000000000000000000703 /* Products */,
@@ -158,6 +186,7 @@
 				CA0000000000000000000301 /* cca.app */,
 				CA0000000000000000000302 /* SwiftTerm.framework */,
 				CA0000000000000000000303 /* notify.appex */,
+				CA0000000000000000000304 /* widgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -179,10 +208,12 @@
 			dependencies = (
 				CA0000000000000000000D01 /* PBXTargetDependency */,
 				CA0000000000000000000D02 /* PBXTargetDependency */,
+				CA0000000000000000000D03 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				CA0000000000000000000401 /* App */,
 				CA0000000000000000000405 /* Sounds */,
+				CA0000000000000000000407 /* Glance */,
 			);
 			name = cca;
 			packageProductDependencies = (
@@ -237,6 +268,27 @@
 			productReference = CA0000000000000000000303 /* notify.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		CA0000000000000000000504 /* widgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CA0000000000000000000C05 /* Build configuration list for PBXNativeTarget "widgets" */;
+			buildPhases = (
+				CA0000000000000000000806 /* Sources */,
+				CA0000000000000000000604 /* Frameworks */,
+				CA0000000000000000000807 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CA0000000000000000000406 /* Widgets */,
+				CA0000000000000000000407 /* Glance */,
+			);
+			name = widgets;
+			productName = widgets;
+			productReference = CA0000000000000000000304 /* widgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -267,6 +319,7 @@
 				CA0000000000000000000501 /* cca */,
 				CA0000000000000000000502 /* SwiftTerm */,
 				CA0000000000000000000503 /* notify */,
+				CA0000000000000000000504 /* widgets */,
 			);
 		};
 /* End PBXProject section */
@@ -280,6 +333,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		CA0000000000000000000805 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CA0000000000000000000807 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -335,6 +395,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA0000000000000000000806 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -347,6 +414,11 @@
 			isa = PBXTargetDependency;
 			target = CA0000000000000000000503 /* notify */;
 			targetProxy = CA0000000000000000000A02 /* PBXContainerItemProxy */;
+		};
+		CA0000000000000000000D03 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CA0000000000000000000504 /* widgets */;
+			targetProxy = CA0000000000000000000A03 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -518,6 +590,42 @@
 			};
 			name = Release;
 		};
+		CA0000000000000000000F09 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Entitlements/widgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = cca;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cca.remote.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Debug;
+		};
+		CA0000000000000000000F0A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Entitlements/widgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = cca;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cca.remote.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -544,6 +652,15 @@
 			buildConfigurations = (
 				CA0000000000000000000F07 /* Debug */,
 				CA0000000000000000000F08 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CA0000000000000000000C05 /* Build configuration list for PBXNativeTarget "widgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA0000000000000000000F09 /* Debug */,
+				CA0000000000000000000F0A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

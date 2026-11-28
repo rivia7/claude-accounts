@@ -5,12 +5,7 @@ import SwiftUI
 // 那一个文件）；颜色只表达状态（系统的绿 / 橙 / 红，正常时尽量不出现）；内容层是实的色块（Surface），玻璃只给控件（按钮、浮着的条）；
 // 不为装饰上色、画框。这里的几样是 Mac App 里同名的那几样搬过来的（Mac 的在 Format.swift、Glass.swift），只留手机上用得到的。
 
-extension Color {
-    init(hex: UInt32) {
-        self = Color(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
-                     blue: Double(hex & 0xFF) / 255, opacity: 1)
-    }
-}
+// Color(hex:)、Color(hexString:) 在 ios/Glance/GlanceViews.swift（小组件也用）
 
 /// Logo 的颜色（取 LogoGlyph 的，App 图标也是这一份）
 enum Brand {
@@ -23,14 +18,6 @@ enum Brand {
     static let spectrum = [blue, violet, rose, amber]
 }
 
-extension Color {
-    /// 「#RRGGBB」（账号头像的颜色，那台电脑给的）
-    init?(hexString s: String) {
-        guard s.utf8.count == 7, s.hasPrefix("#"), let v = UInt32(s.dropFirst(), radix: 16) else { return nil }
-        self.init(hex: v)
-    }
-}
-
 /// 内容层的色块（不是玻璃）：深浅色下都比背景深一点 / 亮一点
 enum Surface {
     static let tile = Color.primary.opacity(0.045)
@@ -41,9 +28,7 @@ enum Surface {
 
 /// 用量的颜色档（和 Mac App 的 Palette.usage 一样：固定的语义色）：70% 以下绿、70–89% 橙、90% 以上红
 enum Palette {
-    static func usage(percent: Double) -> Color {
-        percent >= 90 ? .red : percent >= 70 ? .orange : .green
-    }
+    static func usage(percent: Double) -> Color { UsageTint.color(percent) }
 
     /// 出口检测的结果（Mac App 的 Palette.health）：正常是绿的，纯净度偏低、没有评分是橙的，用不了的是红的，认不出的是灰的
     static func health(_ r: String) -> Color {

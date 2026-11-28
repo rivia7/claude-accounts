@@ -18,6 +18,8 @@ import Foundation
 ///   `push 服务器 ok|原因`（只推开着的会话时 ok 后面是 only：服务器认了，all：旧的服务器不认；要额度的通知时最后是 usage：服务器认了，
 ///   no-usage：旧的服务器推不了），通知扩展读得到的通知密钥 → `keys 几把 配对编号…`；最后等 App 的临时目录里出现 pushed.json（测试放进来的
 ///   推送服务收到的那一份），像通知扩展那样解开 → `pushed 标题|副标题|正文|会话编号`（解不开是 `pushed fail`）
+/// - `-test-glance`：配好以后（或者本来就配过）每秒取一次，等写给小组件的那一份里有账号，像小组件那样读（GlanceStore：只在共用的
+///   分组里找）→ `glance 几个账号 工具:名字:标签=百分比,…`（头一个账号；60 秒还没有是 `glance none`）
 /// 正式版没有这些（`#if DEBUG`）
 @MainActor
 enum TestDriver {
@@ -64,6 +66,9 @@ enum TestDriver {
                 let keys = NoteKeychain.read(group: NoteKeychain.group)
                 say("keys \(keys.count) " + keys.map(\.pid).sorted().joined(separator: " "))
             }
+        }
+        if args.contains("-test-glance") {
+            Task { await glance(model) }
         }
         let t: TerminalSession
         if let id = value("-test-launch") {
@@ -119,6 +124,19 @@ enum TestDriver {
         if value("-test-push-token") != nil {
             await openPushed()
         }
+    }
+
+    /// 写给小组件的那一份（AppModel.updateGlance）：自己每秒取一次（接上终端以后 App 不再隔一阵取），直到里面有账号
+    private static func glance(_ model: AppModel) async {
+        for _ in 0..<60 {
+            await model.fetch()
+            if let s = GlanceStore.read(), let a = s.accounts.first {
+                let meters = a.meters.map { m in "\(m.label)=" + (m.percent.map { String(Int($0.rounded())) } ?? "-") }
+                return say("glance \(s.accounts.count) \(a.tool):\(a.name):" + meters.joined(separator: ","))
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        say("glance none")
     }
 
     /// 等启动器列出这个模板，照「新建会话」那一页那样启动（AppModel.launch），起来了是新会话的终端

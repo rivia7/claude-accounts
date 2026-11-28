@@ -5,7 +5,7 @@ import Foundation
 /// 一处接入：一条 TCP 连接进数据端口。事件在 queue 上出来。关掉的原因是一个词：
 /// detached（自己断开的）、ended（会话结束了）、lost（连接断了）、unreachable（连不上数据端口）、refused（宿主不认这个配对）、
 /// version、auth（对面证明不了它有密钥：什么都没发给它）、nohost（那台机器这会儿没连着服务器）、busy、ticket、error；
-/// 进启动器的（远程启动，Launch.swift）收到回话以后是 launched
+/// 进启动器的（远程启动，Launch.swift；远程管理，Manage.swift）收到回话以后是 launched、managed
 final class Link: @unchecked Sendable {
     struct Events {
         var open: () -> Void = {}
@@ -16,6 +16,8 @@ final class Link: @unchecked Sendable {
         var note: (Note) -> Void = { _ in }
         /// 启动器的回话（LAUNCHED 帧的内容；只在进启动器的连接上）
         var launched: (Bytes) -> Void = { _ in }
+        /// 启动器的回话（MANAGED 帧的内容；只在进启动器的连接上）
+        var managed: (Bytes) -> Void = { _ in }
         var close: (String) -> Void = { _ in }
     }
 
@@ -183,6 +185,9 @@ final class Link: @unchecked Sendable {
                 // 启动器的回话：它回完就断开，这一头也收了
                 events.launched(payload)
                 finish("launched")
+            } else if kind == Frame.managed, first != nil {
+                events.managed(payload)
+                finish("managed")
             }
             // 别的帧（宿主那头已经滤掉了）不理
         }

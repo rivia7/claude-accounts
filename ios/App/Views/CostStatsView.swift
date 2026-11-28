@@ -34,6 +34,17 @@ struct CostStatsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         if !rows.isEmpty {
                             HStack(spacing: 12) {
+                                // 让这台手机远程管理的电脑：请它们立即统计（Mac App 的「刷新」：并与各账号的其他设备同步）
+                                let managed = model.peers.filter { model.manageable($0) && model.status($0)?.cost != nil }
+                                if !managed.isEmpty {
+                                    let ready = managed.filter { model.manageBlocked($0) == nil }
+                                    ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
+                                                 busy: managed.contains { model.managingOp(on: $0) == .cost },
+                                                 blocked: ready.isEmpty ? managed.compactMap { model.manageBlocked($0) }.first : nil,
+                                                 hint: "请电脑立即统计，并与各账号的其他设备同步") {
+                                        for p in ready { model.manage(.cost, on: p) }
+                                    }
+                                }
                                 Spacer(minLength: 0)
                                 if devices.count >= 2 { CostScopePicker(options: devices.map(\.option), shown: scope) }
                                 CostGranularityPicker()

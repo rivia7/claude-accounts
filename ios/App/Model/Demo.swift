@@ -11,6 +11,8 @@ final class DemoBackend: Backend {
     private var launched: [(pid: String, session: RemoteSession, line: String?)] = []
     /// 在终端页点了「结束会话」的：不再列出来
     private var ended: Set<String> = []
+    /// 远程管理改过的（改别名、排序、重置额度、远程会话的开关）：列出来的账号状态照它改
+    private var tweaks = DemoTweaks()
 
     init() {
         let server = ServerRef(url: "https://demo.example.com", pins: [])!
@@ -61,7 +63,7 @@ final class DemoBackend: Backend {
             }
             let listed = sessions + launched.filter { $0.pid == p.pid }.map(\.session)
             return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }, failure: nil,
-                               status: DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970), statusServed: true,
+                               status: DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970, tweaks: tweaks), statusServed: true,
                                launcher: DemoLaunch.launcher(p))
         }
     }
@@ -75,6 +77,35 @@ final class DemoBackend: Backend {
                                since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? template.aid, canEnd: true)
         launched.append((peer.pid, RemoteSession(sid: sid, info: info, online: true, viewers: 0), line))
         return .launched(sid: sid)
+    }
+
+    /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、排序、
+    /// 远程会话的开关照着改；重置额度先问一句（和真的 cca 问的一样），同意了把那个账号的用量清零、次数减一
+    func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
+        try? await Task.sleep(for: .milliseconds(800))
+        guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
+        guard launcher.info.canManage else { return .refused(code: "denied", text: "") }
+        guard op.payload != nil else { return .failed(RemoteFailure("bad_ask")) }
+        switch op {
+        case .usage, .cost:
+            break
+        case .remote(let on):
+            tweaks.remote[peer.pid] = on
+        case .rename(let a, let alias):
+            let t = ManageOp.trimmed(alias)
+            tweaks.names[a] = t.isEmpty ? nil : t
+        case .reorder(let tool, let order):
+            tweaks.order[peer.pid + "|" + tool] = order
+        case .reset(let a, let granted):
+            guard a == DemoAccounts.id(2) else { return .refused(code: "unsupported", text: "") }
+            guard tweaks.resets[a] == nil else { return .refused(code: "no_reset_credit", text: "个人 没有能用的重置机会") }
+            guard granted else {
+                return .consent(item: "reset_credit", title: "重置 个人 的额度", question: "现在用掉一次重置机会吗？",
+                                detail: "会用掉一次（现在还剩 2 次），把 5 小时和每周的用量清零。用量还不需要重置时不扣次数。")
+            }
+            tweaks.resets[a] = Date().timeIntervalSince1970
+        }
+        return .done
     }
 
     func pair(_ invite: PairInvite, progress: @escaping @Sendable (PairStep) -> Void) async throws -> Peer {
@@ -134,8 +165,8 @@ enum DemoLaunch {
                 LaunchAccount(id: DemoAccounts.id(7), tool: "claude", name: "API"),
                 LaunchAccount(id: DemoAccounts.id(2), tool: "codex", name: "个人", aid: DemoAccounts.aid(2)),
             ]
-            return HostLauncher(sid: String(repeating: "f1", count: 16), info: LauncherInfo(machine: p.name, templates: t, accounts: a),
-                                online: true)
+            return HostLauncher(sid: String(repeating: "f1", count: 16),
+                                info: LauncherInfo(machine: p.name, templates: t, accounts: a, canManage: true), online: true)
         case "b2":
             let t = [
                 LaunchTemplate(id: "3d4e5f60", digest: "3456789abcdef012", name: "写周报", tool: "claude", account: "账号 2",
@@ -160,13 +191,14 @@ enum DemoAccounts {
     static func id(_ n: Int) -> String { String(repeating: String(format: "%x", n), count: 16) }
     static func aid(_ n: Int) -> String { String(repeating: String(format: "c%x", n), count: 16) }
 
-    static func status(_ pid: String, machine: String, now: Double) -> HostStatus? {
-        let accounts: [[String: Any]]
+    static func status(_ pid: String, machine: String, now: Double, tweaks: DemoTweaks = DemoTweaks()) -> HostStatus? {
+        var accounts: [[String: Any]]
         switch pid.prefix(2) {
         case "a1": accounts = [work(now), personal(now), spare(now), api(now)]
         case "b2": accounts = [second(now), go(now), gemini(now)]
         default: return nil
         }
+        accounts = tweaks.apply(accounts, pid: pid, now: now)
         // 和真的一样经 JSON 读一遍（数、true / false 的样子和服务器给的一样）
         var doc: [String: Any] = ["v": 1, "machine": machine, "accounts": accounts, "at": now - 180]
         let host = "team.example.com:18445"
@@ -178,10 +210,11 @@ enum DemoAccounts {
                            "me": studio, "orphan": o]
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
                            "joined": (now - 40 * 86400).rounded()]
-            // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作
+            // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
             doc["cca"] = "3.8.1"
-            doc["remote"] = true
+            doc["remote"] = tweaks.remote[pid] ?? true
             doc["allow"] = "control"
+            doc["manage"] = true
         default:
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
@@ -190,7 +223,7 @@ enum DemoAccounts {
             // 接口、后台刷新 ChatGPT 的用量失败了（各在那个工具的总览上一条提示）
             doc["cca"] = "3.8.0"
             doc["update"] = "3.8.1"
-            doc["remote"] = false
+            doc["remote"] = tweaks.remote[pid] ?? false
             doc["allow"] = "control"
             doc["problems"] = [["code": "settings_problems", "tool": "claude", "items": ["settings.json:ANTHROPIC_BASE_URL"]],
                                ["code": "usage_failed", "tool": "codex"]]
@@ -453,6 +486,47 @@ enum DemoAccounts {
                     weeks([20, 35, 90, 61], current: 64, end: (now + 5 * 86400).rounded(), partial: [0])
                         .merging(["id": "3p-weekly", "name": "Claude and GPT models"]) { $1 },
                 ]]
+    }
+}
+
+/// 演示里远程管理改过的：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 → 编号的先后）、重置过额度的
+/// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关（电脑 → 开没开）
+struct DemoTweaks {
+    var names: [String: String] = [:]
+    var order: [String: [String]] = [:]
+    var resets: [String: Double] = [:]
+    var remote: [String: Bool] = [:]
+
+    func apply(_ accounts: [[String: Any]], pid: String, now: Double) -> [[String: Any]] {
+        var out = accounts.map { a -> [String: Any] in
+            var a = a
+            let id = a["id"] as? String ?? ""
+            if let n = names[id] { a["name"] = n }
+            if let at = resets[id], var u = a["usage"] as? [String: Any] {
+                for k in ["five_hour", "seven_day"] {
+                    if var w = u[k] as? [String: Any] {
+                        w["utilization"] = 0
+                        u[k] = w
+                    }
+                }
+                if var rc = u["reset_credits"] as? [String: Any] {
+                    rc["availableCount"] = max((rc["availableCount"] as? Int ?? 1) - 1, 0)
+                    u["reset_credits"] = rc
+                }
+                u["fetched_epoch"] = at
+                a["usage"] = u
+            }
+            return a
+        }
+        // 排过的工具：照排好的先后，没排到的接在后面（和 cca reorder 一样）
+        for (key, ids) in order where key.hasPrefix(pid + "|") {
+            let tool = String(key.dropFirst(pid.count + 1))
+            let mine = out.filter { $0["tool"] as? String == tool }
+            let sorted = ids.compactMap { i in mine.first { $0["id"] as? String == i } } + mine.filter { !ids.contains($0["id"] as? String ?? "") }
+            var it = sorted.makeIterator()
+            out = out.map { $0["tool"] as? String == tool ? (it.next() ?? $0) : $0 }
+        }
+        return out
     }
 }
 

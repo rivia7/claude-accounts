@@ -102,6 +102,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `remote_launch_machines`：远程启动不只给手机（9.4、9.5）：配对过的电脑也能打开「允许远程启动」（`cca remote allow <配对的 id> launch on`
   不再只认 `peers[].web`），这台 Mac 也能用配对过的另一台机器上的模板在那台机器上新建会话（`remote list --json` 的 `peer_launchers`、
   `cca remote launch … --json`）。没有这个字段（3.7.6 及更早）时 App 只给手机那一行「允许远程启动」，不给「新建会话…」。
+- `remote_manage`：有远程管理（9.2）：手机上的 cca App 能让这台 Mac 马上查一次用量、统计折合金额、开关远程会话、改账号的别名和顺序、重置额度
+  （`cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`；同一个启动器替它运行同样的 cca 命令）。没有这个字段
+  （3.8.0-beta.6 及更早）时 App 不给「允许远程管理」。
 - `hub`：3.5.2 的 cca 有（自己的同步服务器 `cca hub …`，那时的 4.13）；3.5.3 起去掉了，不再给（自己的几台设备之间同步改用 Team）。
   那时的 App 看不到它就不显示「自己的同步服务器」、不调 `cca hub`；现在的 App 不读它。
 - `team`：有 Team（`cca team …`，4.14；`_gui state` 的 `config.teams`、账号的 `team`）。现在是 1。没有这个字段（旧版 cca）、不是 App 认识的
@@ -891,6 +894,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `remote_pair` | 空；和手机配对（`cca remote pair --web`）时是 `web` | `cca remote pair`：这台机器显示一个配对码；在另一台机器上输入它以后，那台机器可以经中转的服务器（加入的某个 Team 的，9.2）看和操作这台机器上开着远程会话的会话（两头之间加密；之后能改成只看、不让，或者取消配对）。这台设备用得了不止一台中转服务器时，`detail` 末尾说这次配对记在哪一台上（对方看得到的只是走这台服务器的会话）。App 里是提问会话（「远程会话」页的「显示配对码…」，9.2），当场问；终端里问之前先把这段说明打出来 范围是 `web` 时说的是手机：手机在浏览器里输入配对码以后可以看和操作这台机器的会话；那一页是中转的服务器给的，内容照样在两头之间加密，但管着服务器的人能换掉那一页的代码（`detail` 里写着） | yes |
 | `remote_end` | 会话的 id（`remote list --json` 的 `sessions[].id`，32 个十六进制字符） | `cca remote end`：结束这台机器上的一个会话，等于关掉它的终端——里面的程序收到通知（SIGHUP）后自己退出，几秒钟还不退出就被强行结束；它正在做的那一步会中断，接着的各处都断开。`detail` 开头是列表里这个会话的那一行（编号、工具、账号、文件夹）。同意只对这一个会话有效 | no |
 | `remote_launch` | 配对的 id（`remote list --json` 的 `peers[].id`，32 个十六进制字符） | `cca remote allow <配对的 id> launch on`（9.4）：让这台配对的设备（手机；有 `hello.remote_launch_machines` 时配对过的电脑也行）能用这台机器上的模板新建会话，不用人在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经同一台中转服务器的账号都能挑；3.7.9 及以前的 cca 是模板定的账号）、在模板的文件夹里运行、带着模板的参数（模板里有 `--dangerously-skip-permissions` 这类参数的话，它起的会话也不问就执行命令）；这台机器上会装一个登录以后自己起来的后台进程等它来。`detail` 说现在有几个模板、怎么关掉（终端里问之前先打出来）。只给能看和操作这台机器的（`incoming` 是 `control`；3.7.6 的 cca 还只给手机：`peers[].web`），不是的 cca 不问、直接 `fail`。同意只对这一台有效；关掉（`launch off`）不用同意 | no |
+| `remote_manage` | 配对的 id（`peers[].id`） | `cca remote allow <配对的 id> manage on`（9.2）：让这台手机能在手机上管理这台机器，不用人在这台机器前面：马上查一次用量、统计折合金额、开关远程会话、改账号的别名和顺序、用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问）。能管的账号和它在手机上看得到的一样（会话经同一台中转服务器的）；这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个）。只给能看和操作这台机器的手机（`incoming` 是 `control`、`peers[].web`），不是的 cca 不问、直接 `fail`。同意只对这一台有效；关掉（`manage off`）不用同意 | no |
 | `team_leave` | Team 的编号（32 个十六进制字符） | `cca team leave`（这台设备是成员）：服务器上移除这台设备，这台设备上这个 Team 的配置都删掉；以后要再加入要管理员重新发邀请 | no |
 | `team_delete` | Team 的编号 | `cca team leave`（这台设备是管理员）：删除这个 Team——部署过同步服务器的先经 SSH 卸掉它（`detail` 说登录哪台（端口、部署时写的私钥：App 里删除照它登录）、删掉哪个目录；没记下部署到哪的照部署的默认猜，也说怎么写清楚），这台设备上就没有这个 Team 的根密钥了，这个 Team 再没有谁能邀请、移除设备、改配置（别的设备照旧用着手里的配置）。App 里是提问会话（「删掉这个 Team…」，4.14），当场问 | no |
 | `team_admin_add` | 设备在 Team 里的编号 | `cca team admin add`（3.6.15 起，只有建 Team 的设备能）：让这台设备也当管理员：它拿到这个 Team 的全部设置（各台设备的配置的密钥、节点的密码），能邀请、移除设备、改账号和节点；收回以后它已经看过的收不回来 | no |
@@ -1112,6 +1116,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `remote template list --json` | 「远程会话」页的「远程启动」一节（这一页打开时、「刷新」、改过东西以后；要 `hello.remote_launch`，9.4） | 无交互命令 |
 | `remote template add … [--replace <编号>] -- 参数…`、`remote template rm <编号>` | 「远程启动」一节的「新建模板…」、每个模板的「修改…」「删除…」（要 `hello.remote_launch`） | 无交互命令（参数都给全，cca 不问；9.4） |
 | `remote allow <配对的 id> launch on\|off` | 「已配对的机器」里手机那一行的「允许远程启动」（要 `hello.remote_launch`；有 `hello.remote_launch_machines` 时电脑那一行也有） | 无交互命令，打开时先 `consent.remote_launch`（4.2、9.4） |
+| `remote allow <配对的 id> manage on\|off` | 「已配对的机器」里手机那一行的「允许远程管理」（要 `hello.remote_manage`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_manage`（4.2、9.2） |
 | `remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--line <开场白>] --json` | 「可以接入的会话」里允许这台 Mac 远程启动的那台机器那一组的「新建会话…」（要 `hello.remote_launch_machines`，9.5） | 无交互命令；起好了 App 接着 `remote attach`（9.3） |
 | `remote`（`status`、`peers`、不带 `--json` 的 `list`、不带 `--json` 的 `template`、`launcher`、不带 `--json` 的 `launch`） | 没有入口 | 终端里自己运行 |
 | `cost hook on` | 没有入口（3.7.5 起；3.7.4 及以前是折合金额页「认不出账号」那一句旁边的「记下账号…」） | 无交互命令，先 `consent.cost_hook`（4.2）；`on`、`off` 和不带参数的 `cost hook`（看开没开）都在终端里自己运行 |
@@ -1448,7 +1453,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   ],
   "peers": [
     {"id": "b1b1…", "short": "b1b1b1b1", "name": "office-linux", "incoming": "none", "shown": false,
-     "paired_epoch": 1792314000.0, "state": "ok", "web": false, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "launch": false}
+     "paired_epoch": 1792314000.0, "state": "ok", "web": false, "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "launch": false, "manage": false}
   ],
   "errors": [],
   "launcher": {"running": false, "templates": 0, "peers": 0},
@@ -1501,8 +1506,10 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   `launch`（新加的，要 `hello.remote_launch`；旧版 cca 没有这个字段，当成 false）：它能用这台 Mac 上的模板新建会话（远程启动，9.4）。
   `incoming` 是 `control` 的才会是 true（改成只看、不让接入时 cca 一起关掉）；3.7.6 的 cca 只给手机（`web`），有 `hello.remote_launch_machines`
   的 cca 配对过的电脑也行。
+  `manage`（新加的，要 `hello.remote_manage`；旧版 cca 没有这个字段，当成 false）：它能在手机上管理这台 Mac（远程管理，9.2）。只有手机（`web`）、
+  `incoming` 是 `control` 的才会是 true（改成只看、不让接入时 cca 一起关掉）。
 - `launcher`（新加的，要 `hello.remote_launch`；旧版 cca 没有）：远程启动的启动器，`{running, templates, peers}`：在不在跑、有几个模板、
-  有几台配对的设备能远程启动（9.4）。
+  有几台配对的设备能远程启动（9.4；远程管理的手机不算在 `peers` 里，启动器也替它们开着）。
 - `peer_launchers[]`（新加的，要 `hello.remote_launch_machines`；旧版 cca 没有）：配对过的机器上允许**这台 Mac** 远程启动的（那台机器上
   `cca remote allow <这台 Mac> launch on`），一个配对最多一项（9.5）。启动器不是会话：不在 `sessions` 里。`--local` 时是空的。
   - `id`：那台机器的启动器在服务器上的编号（32 个十六进制字符）；`peer`：是哪个配对的（`peers[].id`，`remote launch` 的第一个参数）；
@@ -1534,6 +1541,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 | `cca remote unpair <配对的 id>` | 取消配对：两边都不能再接入对方，正接着的断开。App 先自己问一句（cca 不发 `consent`） | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote end <会话的 id>` | 结束这台 Mac 上的一个会话（`where` 是 `local` 的）：等于关掉它的终端，里面的程序收到通知后退出，约 5 秒还不退出就被强行结束。会话真的结束了命令才返回。要 `hello.remote_end` | 无交互命令：第一次运行发 `consent.remote_end`（范围是会话的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> launch on\|off` | 这台配对的设备能不能用这台 Mac 上的模板新建会话（远程启动，9.4；要 `hello.remote_launch`）：改 `peers[].launch`，打开时装上、起来启动器，一台都没有了卸掉。只给 `incoming` 是 `control` 的，不是的 `fail`；没有 `hello.remote_launch_machines` 的 cca 还只给手机（`web`） | 无交互命令：打开时第一次运行发 `consent.remote_launch`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
+| `cca remote allow <配对的 id> manage on\|off` | 这台手机能不能在手机上管理这台 Mac（远程管理；要 `hello.remote_manage`）：改 `peers[].manage`，打开时装上、起来启动器（和远程启动是同一个），一台都没有了卸掉。手机那头的「刷新用量」「统计折合金额」「开关远程会话」「改别名」「排序」「重置额度」由启动器在这台 Mac 上运行同样的 cca 命令（不交互；要同意的只有重置额度：cca 的问题交给手机问，手机上同意了再来），结果照常进 `_gui state` 和账号的状态。只给 `incoming` 是 `control` 的手机，不是的 `fail` | 无交互命令：打开时第一次运行发 `consent.remote_manage`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
 
 - 配对是有方向的：显示配对码的那台机器上的会话，可以被输入配对码的那台接入。要双向，再 `allow … control`，不用配第二次。
 - `allow`、`unpair` 的第一个参数也认名字（终端里用的），App 一律给 `peers[].id`：名字可能重。

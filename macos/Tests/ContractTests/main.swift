@@ -55,6 +55,8 @@ if fullMode {
     remoteLaunchProtocolTests()
     await remoteLaunchModelTests()
     await remoteLaunchGuestTests()
+    remoteManageProtocolTests()
+    await remoteManageModelTests()
     remoteOrderTests()
     await remoteOrderModelTests()
     await ptyProcessTests()

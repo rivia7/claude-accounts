@@ -285,7 +285,7 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
         paired.push(dict! {
             "id" => p.pid.as_str(), "short" => &p.pid[..8], "name" => p.name.as_str(), "incoming" => p.incoming.word(),
             "shown" => p.shown, "paired_epoch" => p.at, "state" => state, "web" => p.web,
-            "team" => p.hub.team(), "launch" => p.launch
+            "team" => p.hub.team(), "launch" => p.launch, "manage" => p.manage
         });
     }
     // 用得了哪几台中转服务器（配对时要选在哪一台上）：各个 Team 的。一台都用不了时 message 是原因（不在哪个 Team 里，或者

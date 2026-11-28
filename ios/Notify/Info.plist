@@ -10,7 +10,7 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).NotificationService</string>
 	</dict>
-	<!-- 通知密钥在哪个钥匙串分组里（CcaRemoteKit 的 NoteKeychain）：和两份 .entitlements 的 keychain-access-groups 里那一项一样，App 的 Info.plist 里也有 -->
+	<!-- 通知密钥在哪个钥匙串分组里（CcaRemoteKit 的 NoteKeychain）：和三份 .entitlements 的 keychain-access-groups 里那一项一样，App、小组件的 Info.plist 里也有 -->
 	<key>CcaKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)com.cca.remote.shared</string>
 </dict>

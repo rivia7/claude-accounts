@@ -31,6 +31,8 @@ pub const END: u8 = 0x07;
 pub const NOTIFY_REQ: u8 = 0x08;
 /// 用一个模板起一个会话（JSON，launch.rs 的 `Ask`）：只在手机和启动器之间的通道上说（转接会话的那头不转这一种）
 pub const LAUNCH: u8 = 0x09;
+/// 要这台机器做一样事（远程管理：JSON，ops.rs 的 `Op`）：也只在手机和启动器之间的通道上说
+pub const MANAGE: u8 = 0x0a;
 /// 宿主 → 接入方
 pub const WELCOME: u8 = 0x11;
 pub const OUTPUT: u8 = 0x12;
@@ -42,6 +44,8 @@ pub const NOTIFY: u8 = 0x16;
 pub const SIZE: u8 = 0x17;
 /// 启动器 → 手机：起了没有（JSON：新会话的编号，或者原因的代码和说明），说完就断开
 pub const LAUNCHED: u8 = 0x18;
+/// 启动器 → 手机：做了没有（JSON：ops.rs 的 `answer`），说完就断开
+pub const MANAGED: u8 = 0x19;
 
 /// 这一版的帧格式
 pub const PROTO: u8 = 1;

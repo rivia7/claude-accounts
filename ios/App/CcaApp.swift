@@ -2,10 +2,13 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|widgets|widgets-more` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页；
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`：看哪个工具的、只看哪种套餐、按 Team 筛；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
-/// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉）。
+/// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
+/// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
+/// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘）；
+/// widgets、widgets-more 是照小组件的尺寸画的几个小组件（GlanceGallery，只在调试版里））。
 /// 截图、界面测试（`-test-…`，TestDriver）时不自己弹新手教程、更新了什么
 @main
 struct CcaApp: App {
@@ -28,6 +31,11 @@ struct CcaApp: App {
                 .environment(model)
                 .preferredColorScheme(model.appearance.scheme)
                 .onOpenURL { model.open($0) }
+                #if DEBUG
+                .overlay {
+                    if let g = model.glanceGallery { GlanceGallery(page: g).environment(model) }
+                }
+                #endif
                 .task {
                     #if DEBUG
                     TestDriver.prepare()
@@ -46,7 +54,50 @@ struct CcaApp: App {
             default: break
             }
         }
+        // 接着键盘时的快捷键（iPad 的菜单栏里、按住 ⌘ 时列出来）：照 Mac App 的菜单——⌘R 刷新（手机上是重新取一次放上来的，和下拉一样）、
+        // 外观、⇧⌘] / ⇧⌘[ 换远程会话、⇧⌘/ 新手教程、⌘, 设置；另有 ⌘1～⌘5 换页（照底下那几页的先后）。终端接着键盘时带 ⌘ 的按键
+        // SwiftTerm 不收（pressesBegan 里跳过），照样到这里
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { model.showSettings = true }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(after: .toolbar) {
+                Button("刷新") { model.refresh() }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(model.peers.isEmpty)
+                Picker("外观", selection: Binding(get: { model.appearance }, set: { model.appearance = $0 })) {
+                    ForEach(AppearanceMode.allCases) { m in
+                        Text(m.title).tag(m)
+                    }
+                }
+                Divider()
+                Button("下一个远程会话") { model.cycleTerminals(by: 1) }
+                    .keyboardShortcut("]", modifiers: [.command, .shift])
+                    .disabled(model.terminals.isEmpty)
+                Button("上一个远程会话") { model.cycleTerminals(by: -1) }
+                    .keyboardShortcut("[", modifiers: [.command, .shift])
+                    .disabled(model.terminals.isEmpty)
+                Divider()
+                ForEach(Array(Self.pages.enumerated()), id: \.offset) { i, page in
+                    Button(page.title) { model.tab = page.tab }
+                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
+                        .disabled(model.peers.isEmpty)
+                }
+            }
+            CommandGroup(replacing: .help) {
+                Button("新手教程") { model.guide.openTutorial() }
+                    .keyboardShortcut("/", modifiers: [.command, .shift])
+                Button("更新说明") { model.guide.openWhatsNew() }
+                Button("重新显示提示卡片") { model.guide.resetTips() }
+            }
+        }
     }
+
+    /// ⌘1～⌘5 换到的那几页（和底下那一排、Mac App 侧栏的先后一样）
+    private static let pages: [(tab: AppTab, title: String)] = [
+        (.overview, "总览"), (.stats, "用量统计"), (.cost, "折合金额"), (.sessions, "远程会话"), (.sharing, "共享与同步"),
+    ]
 
     /// `-screen 名字`：截图用，直接打开某一页（只在演示模式里）
     @MainActor
@@ -97,6 +148,40 @@ struct CcaApp: App {
             if let p = model.peers.first, let s = model.listing(p)?.sessions.first {
                 model.showToast("没能结束「\(Texts.sessionTitle(s))」：电脑没有响应，请稍后再试", .warning)
             }
+        case "reorder":
+            // 远程管理：调整头一台能管理的电脑上这个工具（-tool）的账号的顺序
+            if let p = model.peers.first(where: { model.manageable($0) }) {
+                model.reorderFor = ReorderTarget(peer: p, tool: model.accountTool)
+            }
+        case "manage-ask":
+            // 远程管理：重置额度前电脑上的 cca 问的那几句（头一台能管理的电脑上还能重置的 ChatGPT 账号，在它的账号页上问）
+            if let p = model.peers.first(where: { model.manageable($0) }),
+               let a = model.status(p)?.accounts.first(where: { $0.tool == "codex" && ($0.usage?.resetCredits?.availableCount ?? 0) > 0 }) {
+                model.tab = .overview
+                model.accountPath = [AccountRef(pid: p.pid, id: a.id)]
+                model.manage(.reset(account: a.id, granted: false), on: p)
+            }
+        case "deck":
+            // iPad 分栏：右边并排显示两个终端（演示里能接入的头两个会话；iPhone 上是推进去的整页终端）
+            model.deckCells = 2
+            var n = 0
+            for p in model.peers {
+                for s in model.listing(p)?.sessions ?? [] where s.attachable && n < 2 {
+                    model.attach(s, on: p, readOnly: false)
+                    n += 1
+                }
+            }
+        #if DEBUG
+        case "widgets", "widgets-more":
+            model.glanceGallery = screen == "widgets" ? 0 : 1
+        #endif
+        case "list-manage":
+            // 远程管理：请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」
+            if let p = model.peers.first(where: { model.manageable($0) }) {
+                model.manage(.remote(on: false), on: p)
+                try? await Task.sleep(for: .milliseconds(1200))
+                await model.fetch()
+            }
         default: break
         }
     }
@@ -104,7 +189,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account": return .overview
+        case "accounts", "account", "manage-ask": return .overview
         case "stats": return .stats
         case "cost", "account-cost": return .cost
         case "sharing": return .sharing

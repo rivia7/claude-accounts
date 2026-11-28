@@ -93,6 +93,9 @@ enum CcaCommand: Sendable, Hashable {
     /// 这台手机能不能用这台 Mac 上的模板新建会话（`cca remote allow <配对的 id> launch on|off`）：打开时 cca 先发 `consent.remote_launch`
     /// （范围是配对的 id），同意了重跑。
     case remoteLaunch(peer: String, on: Bool)
+    /// 这台手机能不能在手机上管理这台 Mac（`cca remote allow <配对的 id> manage on|off`）：打开时 cca 先发 `consent.remote_manage`
+    /// （范围是配对的 id），同意了重跑。要 `hello.remote_manage`。
+    case remoteManage(peer: String, on: Bool)
     /// 用配对过的另一台机器上的模板在那台机器上新建会话（`cca remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行>
     /// [--account <账号的编号>] [--line <开场白>] --json`，PROTOCOL 9.5）：cca 进那台机器的启动器、等它起好、等新会话在服务器上登记好，
     /// stdout 是 `RemoteLaunchStartDoc`；那台机器不起时 `fail` 说原因。account：挑的账号（`peer_launchers[].accounts[].id`；那台机器上的
@@ -139,7 +142,7 @@ enum CcaCommand: Sendable, Hashable {
         case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _): return t
         case .routerSync, .guiUpdate, .update, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
              .costSync, .costHook, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd,
-             .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteStart,
+             .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamExport, .teamImport: return nil
         }
@@ -152,7 +155,7 @@ enum CcaCommand: Sendable, Hashable {
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .routerSync, .guiUpdate, .update, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd,
-             .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteStart,
+             .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamExport, .teamImport: return nil
         }
@@ -222,6 +225,7 @@ enum CcaCommand: Sendable, Hashable {
                 + (team.map { ["--team", $0] } ?? []) + (replace.map { ["--replace", $0] } ?? []) + ["--args-line", argsLine]
         case .remoteTemplateRemove(let id): return ["remote", "template", "rm", id]
         case .remoteLaunch(let peer, let on): return ["remote", "allow", peer, "launch", on ? "on" : "off"]
+        case .remoteManage(let peer, let on): return ["remote", "allow", peer, "manage", on ? "on" : "off"]
         case .remoteStart(let peer, let template, let digest, let cols, let rows, let line, let account):
             return ["remote", "launch", peer, template, "--digest", digest, "--size", "\(cols)x\(rows)"] + (account.map { ["--account", $0] } ?? [])
                 + (line.map { ["--line", $0] } ?? []) + ["--json"]
@@ -264,7 +268,7 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteSwitch: return 30
         case .remoteEnd: return 40   // 里面的程序不理会时 cca 等宿主强行结束它（5 秒），再等它收场
         case .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove: return 30   // 只读写这台 Mac 上的文件
-        case .remoteLaunch: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）
+        case .remoteLaunch, .remoteManage: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）
         case .remoteStart: return 100   // 问服务器、进启动器、等它回话（最多 25 秒），再等新会话登记好（最多 45 秒）
         case .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename: return 60   // 问 Team 的服务器，发布配置（设备多时分几次存）
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders: return 180   // 改完账号表马上照它对一遍，可能同步路由器
@@ -281,7 +285,7 @@ enum CcaCommand: Sendable, Hashable {
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .reorder, .update, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .mailForget, .mailTrustForwarderOff,
-             .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch,
+             .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return false
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamImport: return true   // 改账号表、同步路由器：半路杀掉会留下一半
         }
@@ -306,7 +310,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costHook: return "cost-hook"
         case .remoteList, .remoteTemplates: return nil   // AppModel 保证一次一个
         case .remoteStart: return "remote-start"   // 在别的机器上起会话：一个接一个（那台机器的启动器 3 秒内只认同一台的一次），不和改配对表的排队
-        case .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteLaunch, .remoteTemplateSave, .remoteTemplateRemove:
+        case .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove:
             return "remote"   // 改配对表、开关、模板、结束会话：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个

@@ -102,7 +102,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
     let problems: [[String: Any]] = s.problems.map { ["code": $0.code, "tool": $0.tool ?? NSNull(), "items": $0.items] }
     return ["machine": s.machine, "off": s.off, "more": s.more, "at": s.at, "age": s.age, "accounts": accounts, "weeks_left_out": s.weeksLeftOut,
             "cost": cost, "cost_left_out": s.costLeftOut, "team": team, "cca": s.ccaVersion ?? NSNull(), "remote": s.remoteOn ?? NSNull(),
-            "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull()]
+            "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage]
 }
 
 /// 一个账号的出口检测：解开、清理以后的样子，再加上 App 照它算的那几样（current、exit_bad、leak：AccountMood 用的）
@@ -120,7 +120,7 @@ while args.count >= 2, args[0].hasPrefix("--") {
     args.removeFirst(2)
 }
 guard !store.isEmpty, let cmd = args.first else {
-    say("用法：ccaguest --store 目录 [--name 名字] pair|list|attach|launch|unpair|push-set|push-open …")
+    say("用法：ccaguest --store 目录 [--name 名字] pair|list|attach|launch|manage|unpair|push-set|push-open …")
     exit(64)
 }
 let client = RemoteClient(store: DirStore(URL(fileURLWithPath: store)), deviceName: name)
@@ -133,7 +133,8 @@ func launcherJSON(_ l: HostLauncher) -> [String: Any] {
     let accounts: Any = l.info.accounts.map { list in
         list.map { a -> [String: Any] in ["i": a.id, "k": a.tool, "n": a.name, "aid": a.aid] }
     } ?? NSNull()
-    return ["sid": l.sid, "online": l.online, "busy": l.busy, "machine": l.info.machine, "more": l.info.more, "t": t, "accounts": accounts]
+    return ["sid": l.sid, "online": l.online, "busy": l.busy, "machine": l.info.machine, "more": l.info.more, "t": t, "accounts": accounts,
+            "launch": l.info.canLaunch, "m": l.info.canManage]
 }
 
 /// --size 列x行（没有、不对是 80x24）
@@ -296,6 +297,53 @@ case "launch":
         case .launched(let sid):
             print("launched \(sid)")
             finish(0)
+        case .refused(let code, let text):
+            print("refused \(code) \(text)")
+            finish(1)
+        case .failed(let f):
+            print("fail \(f.code)")
+            finish(1)
+        }
+    }
+case "manage":
+    // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | rename 编号 别名 | reorder 工具 编号… | reset 编号 [--granted]
+    // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done、pending、consent 项<TAB>标题<TAB>问题<TAB>说明（退出码 2）、
+    // refused 原因码 原因、fail 原因
+    guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
+        print("fail no_peer")
+        finish(1)
+    }
+    let rest = Array(args[3...])
+    let opt = { (k: String) -> String? in rest.firstIndex(of: k).flatMap { $0 + 1 < rest.count ? rest[$0 + 1] : nil } }
+    var op: ManageOp?
+    switch args[2] {
+    case "usage": op = .usage(tool: opt("--tool"), account: opt("--account"))
+    case "cost": op = .cost
+    case "remote": op = rest.first.map { .remote(on: $0 == "on") }
+    case "rename": op = rest.count >= 2 ? .rename(account: rest[0], alias: rest[1]) : nil
+    case "reorder": op = rest.count >= 2 ? .reorder(tool: rest[0], order: Array(rest[1...])) : nil
+    case "reset": op = rest.first.map { .reset(account: $0, granted: rest.contains("--granted")) }
+    default: op = nil
+    }
+    guard let op else {
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|rename|reorder|reset …")
+        exit(64)
+    }
+    Task {
+        guard let l = await client.list().first(where: { $0.peer.pid == peer.pid })?.launcher else {
+            print("fail no_launcher")
+            finish(1)
+        }
+        switch await client.manage(peer, launcher: l.sid, op: op) {
+        case .done:
+            print("done")
+            finish(0)
+        case .pending:
+            print("pending")
+            finish(0)
+        case .consent(let item, let title, let question, let detail):
+            print("consent \(item)\t\(title)\t\(question)\t\(detail)")
+            finish(2)
         case .refused(let code, let text):
             print("refused \(code) \(text)")
             finish(1)

@@ -22,6 +22,14 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 5, date: "11 月 29 日", title: "远程管理电脑、iPad 分栏、主屏幕小组件", points: [
+            .init(symbol: "lock.open", text: "电脑上的 cca App 在「远程会话」里为这台手机打开「允许远程管理」后，手机上就能请那台电脑做下面这几样。"),
+            .init(symbol: "ellipsis.circle", text: "总览和远程会话里那台电脑名字右边的「⋯」：刷新用量、统计折合金额、调整账号的顺序、打开或关闭远程会话。"),
+            .init(symbol: "pencil", text: "账号页里能改别名、刷新这个账号的用量；ChatGPT 的账号还能重置额度，重置前先问你，和电脑上问的一样。"),
+            .init(symbol: "arrow.down.circle", text: "电脑上的 cca 要更新到 3.8.0-beta.7 以后才有；做完了底下会浮出一句，用量和账号过几秒更新。"),
+            .init(symbol: "rectangle.split.2x1", text: "iPad 上「远程会话」分成两栏：左边是会话列表，右边同时显示一到四个终端；接上键盘可以用 ⌘R 刷新、⇧⌘] / ⇧⌘[ 换终端、⌘1～⌘5 换页。"),
+            .init(symbol: "widget.small", text: "新的小组件「账号额度」：主屏幕和锁屏上一眼看到各个账号在用、空闲还是额度用完，5 小时和本周用了多少；显示的是 App 上次取到的，点一下打开那个账号。"),
+        ], art: "office"),
         ReleaseNote(n: 4, date: "11 月 28 日", title: "折合金额和 Mac 上的一样全", points: [
             .init(symbol: "desktopcomputer", text: "折合金额页和账号页都能选看哪台设备：所有设备加起来，或者只看其中一台用掉的。"),
             .init(symbol: "chart.bar.xaxis", text: "用过多台设备的账号，每台设备一行，各有一张小图；合计那一块多了缓存命中率和按模型的金额。"),

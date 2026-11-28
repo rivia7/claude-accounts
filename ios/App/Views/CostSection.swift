@@ -11,6 +11,8 @@ struct CostSection: View {
     let account: AccountStatus
     let host: HostStatus?
     let now: Double
+    /// 账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步）
+    var peer: Peer?
     @State private var picked: Double?
 
     /// 这个账号的那一页有没有这一节：有数据；或者那台电脑开着折合金额（官方账号），只是没放上来、还没有记录
@@ -29,11 +31,10 @@ struct CostSection: View {
         let scope = model.costScopeShown(for: c)
         let options = c.map(Self.options) ?? []
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Text("折合金额").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                if options.count >= 2 { CostScopePicker(options: options, shown: scope) }
-                if c != nil { CostGranularityPicker() }
+            // 一行放不下时「刷新」只画图标
+            ViewThatFits(in: .horizontal) {
+                header(c, scope: scope, options: options, compact: false)
+                header(c, scope: scope, options: options, compact: true)
             }
             if let c {
                 chartTile(c, scope: scope, days: days)
@@ -55,6 +56,21 @@ struct CostSection: View {
         }
         .onChange(of: days) { picked = nil }
         .onChange(of: scope) { picked = nil }
+    }
+
+    private func header(_ c: AccountCost?, scope: CostScope, options: [CostScopeOption], compact: Bool) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("折合金额").font(.headline).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if options.count >= 2 { CostScopePicker(options: options, shown: scope) }
+            if c != nil { CostGranularityPicker() }
+            if let peer, !account.isAPI, model.manageable(peer) {
+                ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise", busy: model.managingOp(on: peer) == .cost,
+                             blocked: model.manageBlocked(peer), hint: "请电脑立即统计，并与这个账号的其他设备同步", compact: compact) {
+                    model.manage(.cost, on: peer)
+                }
+            }
+        }
     }
 
     /// full 是整个账号的；看一台设备时画那一台的（各项的起止、颜色浅不浅照账号的）。请求数、没有公开价格的模型 cca 只给整个账号的

@@ -29,6 +29,22 @@ impl Peer {
     pub fn can_launch(&self) -> bool {
         self.incoming == Incoming::Control
     }
+
+    /// 能不能让它远程管理（ops.rs：在手机上让这台机器马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度）：看和操作都让的手机
+    /// （只有手机上有这些页：电脑上的 cca App 只管它自己那一台）
+    pub fn can_manage(&self) -> bool {
+        self.web && self.incoming == Incoming::Control
+    }
+
+    /// 允许了远程启动、现在也能（launch.rs 的启动器照它接着、说明里放模板）
+    pub fn launches(&self) -> bool {
+        self.launch && self.can_launch()
+    }
+
+    /// 允许了远程管理、现在也能（同上，说明里带 `m`）
+    pub fn manages(&self) -> bool {
+        self.manage && self.can_manage()
+    }
 }
 
 impl Incoming {
@@ -77,6 +93,9 @@ pub struct Peer {
     /// 对方能用这台机器上的模板新建会话（远程启动，launch.rs；`cca remote allow 名字 launch on`）。看和操作都让的
     /// 才算（读的时候不是这样的当它没开）；配对表里只在开着时写这一项
     pub launch: bool,
+    /// 对方能在手机上管理这台机器（远程管理，ops.rs；`cca remote allow 名字 manage on`）。看和操作都让的手机才算（`can_manage`），
+    /// 配对表里同样只在开着时写
+    pub manage: bool,
 }
 
 /// 配对表里 hub 这一项（Team 的编号）是哪台服务器。没有这一项的是以前在维护者那一台上配的：3.6.0 起那台服务器没了，
@@ -140,9 +159,11 @@ fn row_of(pid: &str, d: &Dict) -> Option<Peer> {
         // 没有这一项（维护者那一台上的旧配对）、写了却看不懂的（以后的版本加的别的种类）：这一项不算
         hub: hub_of(d.get("hub").filter(|v| !v.is_none()).map(|v| v.py_str()).as_deref())?,
         launch: false,
+        manage: false,
     })
     .map(|mut p| {
         p.launch = d.get("launch").and_then(|v| v.as_bool()) == Some(true) && p.can_launch();
+        p.manage = d.get("manage").and_then(|v| v.as_bool()) == Some(true) && p.can_manage();
         p
     })
 }
@@ -172,6 +193,9 @@ pub fn save(peers: &[Peer]) -> R<()> {
         }
         if p.launch {
             row.set("launch", true); // 同样只在开着时写（旧版的 cca 写回配对表时丢掉它：等于关上）
+        }
+        if p.manage {
+            row.set("manage", true); // 同上
         }
         row.set("hub", p.hub.team());
         all.set(p.pid.as_str(), row);
@@ -271,7 +295,18 @@ mod tests {
         assert!(!row_of(&pid, &full).unwrap().launch, "不是 true 的都不算");
         full.pop("launch");
         assert!(!row_of(&pid, &full).unwrap().launch);
+        // 远程管理：看和操作都让的手机才算开着（电脑上的 cca App 只管它自己那一台）
+        full.set("web", false);
+        full.set("manage", true);
+        assert!(!row_of(&pid, &full).unwrap().manage, "不是手机");
+        full.set("web", true);
+        assert!(row_of(&pid, &full).unwrap().manage);
+        full.set("manage", "yes");
+        assert!(!row_of(&pid, &full).unwrap().manage, "不是 true 的都不算");
+        full.set("manage", true);
         full.set("incoming", "view");
+        assert!(!row_of(&pid, &full).unwrap().manage, "只让看");
+        full.pop("manage");
         full.set("web", "yes");
         // 缺了该有的、样子不对：这一项不算，不崩
         for (k, bad) in [("fp", V::None), ("incoming", "all".into()), ("shown", "x".into()), ("at", "x".into())] {
@@ -307,6 +342,7 @@ mod tests {
             web: false,
             hub: HubKind::Team(TeamTag::new(&"01".repeat(16)).expect("是个 Team 的编号")),
             launch: false,
+            manage: false,
         };
         let peers = vec![peer("ab", "服务器"), peer("cd", "服务器"), peer("ef", "笔记本")];
         assert_eq!(find(&peers, "笔记本").unwrap().pid, "ef".repeat(16));

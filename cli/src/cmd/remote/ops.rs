@@ -1,0 +1,608 @@
+//! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
+//! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
+//! 改别名、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样），
+//! 回 MANAGED。
+//!
+//! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱
+//! - 要同意的（重置额度会用掉一次机会：`reset_credit`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
+//!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号）由启动器自己算，手机说不了别的账号、别的同意项。
+//!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做
+//! - 回给手机的字（cca 说的原因、问的那句话）里的邮箱只留 @ 前面那一截（和手机上的账号名字一样）
+//! - 跑得久的（查用量、统计折合金额）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）
+
+use super::far::clean;
+use super::launch::{log_line, KEEP_ENV};
+use super::link::Allowed;
+use super::local::{self, Decoder};
+use super::peers;
+use super::relay::Tunnel;
+use super::template::{self, tool_named, Pick};
+use crate::cmd::arity;
+use crate::cmd::hub::HubKind;
+use crate::cmd::presence::flock;
+use crate::core::base::SELF_PATH;
+use crate::core::model::{acct_id, is_api};
+use crate::core::team::forget_grants;
+use crate::core::tool::{tools, Tool};
+use crate::dict;
+use crate::py::fs;
+use crate::py::json;
+use crate::py::obj::{Dict, V};
+use crate::py::path;
+use crate::py::proc::{self, getenv, In, Out};
+use crate::py::rand::token_hex;
+use crate::py::time::monotonic;
+use crate::py::{die, exit, R};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+
+/// MANAGE 的内容最长多少
+const ASK_MAX: usize = 4096;
+/// 别名最多几个字（cca 自己还会查一遍：`py rename`）
+const ALIAS_MAX: usize = 64;
+/// 排序时最多几个账号
+const ORDER_MAX: usize = 64;
+/// 等 cca 的命令跑完最多等这么久（秒）：再久先回 `pending`（手机等 MANAGED 的时候比它长：CcaRemoteKit 的 `ManageWait`）。
+/// 测试里用 CCA_MANAGE_WAIT 改短（1～60）
+const WAIT: f64 = 15.0;
+/// `remote-manage-run`：已经有一样在做（manage.lock 拿不到）
+const EXIT_BUSY: i32 = 75;
+/// 事件文件留多久还没人删（启动器的子进程等不到命令跑完、命令那头又没删掉的）：之后的管理顺手删掉
+const STALE: f64 = 3600.0;
+
+/// 手机要做的（MANAGE 的内容，server/README.md「启动器」）
+#[derive(Debug, PartialEq)]
+enum Op {
+    /// 马上查一次用量：tool 是 None 时三种工具都查；account 是一个账号的编号（只查它）
+    Usage { tool: Option<String>, account: Option<String> },
+    /// 马上统计折合金额（`cca cost sync --now`）
+    Cost,
+    /// 开关远程会话（`cca remote on|off`）
+    Remote(bool),
+    /// 改别名：账号的编号、新别名（空的是去掉别名、只留邮箱）
+    Rename { account: String, alias: String },
+    /// 排序：工具、这个配对看得到的那几个账号的新先后（编号）；看不到的留在原来的位置上
+    Reorder { tool: String, order: Vec<String> },
+    /// 重置额度（Codex）：账号的编号；granted：手机上同意了 cca 问的 reset_credit
+    Reset { account: String, granted: bool },
+}
+
+impl Op {
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"o":[编号…],"on":true|false,"g":"reset_credit"}`：各样只带它要的；缺了、样子不对是 None（回 `bad`）
+    fn parse(p: &[u8]) -> Option<Op> {
+        if p.len() > ASK_MAX {
+            return None;
+        }
+        let d = json::loads(std::str::from_utf8(p).ok()?).ok()?.as_dict()?;
+        if d.get("v").and_then(|v| v.as_int()) != Some(1) {
+            return None;
+        }
+        let tag = |v: &V| v.as_str().filter(|a| peers::lower_hex(a, 16)).map(|a| a.to_string());
+        // 没带（或者是 null）的是 None；带了的样子不对时外面那一层是 None（看不懂）
+        let val = |k: &str| d.get(k).filter(|v| !matches!(v, V::None));
+        let account = || match val("a") {
+            None => Some(None),
+            Some(v) => tag(&v).map(Some),
+        };
+        let tool = || match val("k") {
+            None => Some(None),
+            Some(v) => v.as_str().filter(|k| tool_named(k).is_some()).map(|k| Some(k.to_string())),
+        };
+        Some(match &*d.str("op")? {
+            "usage" => Op::Usage { tool: tool()?, account: account()? },
+            "cost" => Op::Cost,
+            "remote" => Op::Remote(d.get("on")?.as_bool()?),
+            "rename" => {
+                let alias = d.str("n")?.trim().to_string();
+                // 「-」开头的不收：cca rename 拿「-」当去掉别名
+                if alias.chars().count() > ALIAS_MAX || alias.chars().any(char::is_control) || alias.starts_with('-') {
+                    return None;
+                }
+                Op::Rename { account: account()??, alias }
+            }
+            "reorder" => {
+                let order = d.list("o")?.items().iter().map(tag).collect::<Option<Vec<String>>>()?;
+                if order.is_empty() || order.len() > ORDER_MAX {
+                    return None;
+                }
+                Op::Reorder { tool: tool()??, order }
+            }
+            "reset" => {
+                let granted = match val("g") {
+                    None => false,
+                    Some(v) if v.as_str() == Some("reset_credit") => true,
+                    Some(_) => return None,
+                };
+                Op::Reset { account: account()??, granted }
+            }
+            _ => return None,
+        })
+    }
+
+    /// 记进 launch.log 的那几个字
+    fn what(&self) -> &'static str {
+        match self {
+            Op::Usage { .. } => "刷新用量",
+            Op::Cost => "统计折合金额",
+            Op::Remote(true) => "打开远程会话",
+            Op::Remote(false) => "关掉远程会话",
+            Op::Rename { .. } => "改别名",
+            Op::Reorder { .. } => "排序",
+            Op::Reset { .. } => "重置额度",
+        }
+    }
+}
+
+/// 这个配对看得到的账号（会话走 hub 的），照账号表的先后；tool：只要这个工具的
+fn visible(hub: HubKind, tool: Option<&str>) -> Vec<Pick> {
+    tools().iter().filter(|t| tool.is_none_or(|k| t.name == k)).flat_map(template::picks).filter(|p| p.hub == Some(hub)).collect()
+}
+
+/// 编号是 a 的那个账号（这个配对看得到的里面）
+fn find(hub: HubKind, p: &[u8], a: &str) -> Option<Pick> {
+    visible(hub, None).into_iter().find(|x| x.tag(p) == a)
+}
+
+/// 这个工具的账号表里哪些是第三方 API 账号（没有订阅用量可查、额度可重置）
+fn api_keys(tool: &Tool) -> Vec<String> {
+    let Some(table) = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()) else { return Vec::new() };
+    table.items().into_iter().filter(|(_, v)| is_api(v)).map(|(k, _)| k.to_string()).collect()
+}
+
+/// `cca [codex|agy] 参数…`
+fn cca(tool: &str, args: &[&str]) -> Vec<String> {
+    let mut v = vec![SELF_PATH.to_string()];
+    if tool != "claude" {
+        v.push(tool.to_string());
+    }
+    v.extend(args.iter().map(|a| a.to_string()));
+    v
+}
+
+/// 要运行的 cca 命令（一条或几条：查用量是一个工具一条）和要带的同意（CCA_GRANT）；不能做是回给手机的代码
+fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<String>), &'static str> {
+    let one = |a: &str| find(hub, p, a).ok_or("no_account");
+    Ok(match op {
+        Op::Usage { tool, account: Some(a) } => {
+            let x = one(a)?;
+            if tool.as_deref().is_some_and(|k| k != x.tool.name) {
+                return Err("no_account");
+            }
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            (vec![cca(x.tool.name, &["usage", &x.key, "--json"])], None)
+        }
+        Op::Usage { tool, account: None } => {
+            let mut cmds = Vec::new();
+            for t in tools().iter().filter(|t| tool.as_deref().is_none_or(|k| t.name == k)) {
+                let api = api_keys(t);
+                let keys: Vec<String> =
+                    visible(hub, Some(t.name)).into_iter().map(|x| x.key).filter(|k| !api.contains(k)).collect();
+                if !keys.is_empty() {
+                    let mut args: Vec<&str> = vec!["usage"];
+                    args.extend(keys.iter().map(String::as_str));
+                    args.push("--json");
+                    cmds.push(cca(t.name, &args));
+                }
+            }
+            if cmds.is_empty() {
+                return Err("no_account");
+            }
+            (cmds, None)
+        }
+        Op::Cost => (vec![cca("claude", &["cost", "sync", "--now", "--json"])], None),
+        Op::Remote(on) => (vec![cca("claude", &["remote", if *on { "on" } else { "off" }])], None),
+        Op::Rename { account, alias } => {
+            let x = one(account)?;
+            let new = if alias.is_empty() { "-" } else { alias.as_str() };
+            (vec![cca(x.tool.name, &["rename", &x.key, new])], None)
+        }
+        Op::Reorder { tool, order } => {
+            let here = visible(hub, Some(tool));
+            let mut tags: Vec<String> = here.iter().map(|x| x.tag(p)).collect();
+            let mut asked = order.clone();
+            tags.sort();
+            asked.sort();
+            asked.dedup();
+            if tags != asked || asked.len() != order.len() {
+                return Err("changed"); // 手机上看到的不是现在这几个：刷新一下再排
+            }
+            let Some(t) = tool_named(tool) else { return Err("bad") };
+            // 账号表的先后里，这个配对看得到的那几个位置照手机排的放，看不到的（别的 Team 给的）不动
+            let mut next = order.iter().map(|a| here.iter().find(|x| x.tag(p) == *a).expect("刚核对过").key.clone());
+            let keys: Vec<String> = template::picks(t)
+                .into_iter()
+                .map(|x| if x.hub == Some(hub) { next.next().expect("个数一样") } else { x.key })
+                .collect();
+            let mut args: Vec<&str> = vec!["reorder"];
+            args.extend(keys.iter().map(String::as_str));
+            (vec![cca(tool, &args)], None)
+        }
+        Op::Reset { account, granted } => {
+            let x = one(account)?;
+            if x.tool.name != "codex" || api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported"); // 只有 ChatGPT 账号重置得了（Claude 在 claude.ai 上，Antigravity 没有）
+            }
+            // 和 bash 的 consent 一样：项:范围（范围里的逗号换成下划线），范围是账号（acct_id）
+            let grant = granted.then(|| format!("reset_credit:{}", acct_id(&x.key, x.tool).replace(',', "_")));
+            (vec![cca("codex", &["reset", &x.key, "--json"])], grant)
+        }
+    })
+}
+
+/// 回给手机的字：邮箱只留 @ 前面那一截（手机上的账号名字就是这样：far.rs 的 short_name），网址、IP 地址、带端口的地址、端口号换成「…」
+/// （和账号的状态的明文一个规矩：不带邮箱、服务器地址、带端口号的说明；钟点那样的「14:30」不动），控制字符去掉、截短
+fn tidy(s: &str, n: usize) -> String {
+    let at = crate::re!(r"([A-Za-z0-9._%+-]+)@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+");
+    let url = crate::re!(r"[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9._~:/?#@!$&'*+,;=%\[\]-]+");
+    let addr = crate::re!(
+        r"\[[0-9A-Fa-f:]*:[0-9A-Fa-f:]*\](?::\d{1,5})?|\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?|(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):\d{1,5}"
+    );
+    let port = crate::re!(r"(端口|[Pp]ort)\s*\d+");
+    let s = at.sub(r"\1", s);
+    let s = url.sub("…", &s);
+    let s = addr.sub("…", &s);
+    let s = port.sub(r"\1 …", &s);
+    clean(&s, n)
+}
+
+/// 命令跑完以后事件文件里的：最后一条 fail（code、说明）、最后一条 consent（项、标题、问题、说明）
+#[derive(Default, Debug)]
+struct Said {
+    fail: Option<(String, String)>,
+    consent: Option<(String, String, String, String)>,
+}
+
+fn read_events(f: &str) -> Said {
+    let mut said = Said::default();
+    for line in std::fs::read_to_string(f).unwrap_or_default().lines() {
+        let Some(e) = json::loads(line).ok().and_then(|v| v.as_dict()) else { continue };
+        let s = |k: &str| e.str(k).map(|v| v.to_string()).unwrap_or_default();
+        match &*s("ev") {
+            "fail" => said.fail = Some((s("code"), s("message"))),
+            "consent" => said.consent = Some((s("item"), s("title"), s("question"), s("detail"))),
+            _ => {}
+        }
+    }
+    said
+}
+
+/// cca 给的原因码：小写字母和下划线，最多 32 个（不是这样的不转给手机）
+fn code_ok(c: &str) -> bool {
+    (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
+/// 给手机看的原因（MANAGED 的 text；App 照 code 自己说，这句给不认识这个 code 的）
+fn fail_text(code: &str) -> &'static str {
+    match code {
+        "denied" => "这台手机现在不能管理那台电脑（在那台电脑上运行 cca remote allow 它的名字 manage on）",
+        "rate" => "点得太勤了：过一会儿再试",
+        "running" => "那台电脑上正在做另一样：等它做完再试",
+        "no_account" => "那台电脑上没有这个账号了：刷新一下",
+        "changed" => "账号在那台电脑上变过了：刷新一下再排",
+        "unsupported" => "这个账号不能重置额度",
+        "host_consent" => "这一步要在那台电脑上同意",
+        "spawn" => "那台电脑上没能开始（在那台电脑上运行 cca remote launcher log 看看）",
+        _ => "请求看不懂：更新一下 App",
+    }
+}
+
+fn refused(code: &str) -> Dict {
+    dict! { "v" => 1, "ok" => false, "code" => code, "text" => fail_text(code) }
+}
+
+/// 删掉放了很久的事件文件（等不到命令跑完的子进程留下、命令那头又没删掉的）
+fn sweep(dir: &str) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("manage-") && name.ends_with(".events")) {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|d| d.as_secs_f64() > STALE);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// 启动器的子进程里：手机发来了 MANAGE（raw）。查、做、交出回给它的 MANAGED（tun：等命令跑完的时候照样保着连接；parent：
+/// 分出这个子进程的转接进程，它不在了就不等了）。soon：同一台手机接进来得太勤
+pub fn serve(tun: &mut Tunnel, parent: libc::pid_t, hub: HubKind, a: &Allowed, soon: bool, raw: &[u8]) -> Dict {
+    forget_grants(); // 启动器一直开着：账号可能刚改归别的 Team（会话走那台服务器）
+    let allowed = peers::load().into_iter().any(|p| p.pid == a.peer.pid && p.hub == hub && p.manage);
+    let op = Op::parse(raw);
+    let what = op.as_ref().map_or("（看不懂的请求）", Op::what);
+    let reply = if !allowed {
+        refused("denied")
+    } else if soon {
+        refused("rate")
+    } else {
+        match &op {
+            None => refused("bad"),
+            Some(op) => match plan(op, hub, &a.secret) {
+                Err(code) => refused(code),
+                Ok((cmds, grant)) => run(tun, parent, op, &cmds, grant),
+            },
+        }
+    };
+    let tail = match (reply.get("ok").and_then(|v| v.as_bool()), reply.get("pending").is_some()) {
+        (Some(true), false) => "做了".to_string(),
+        (Some(true), true) => "开始做了".to_string(),
+        _ => format!("没做（{}）", reply.str("code").map(|c| c.to_string()).unwrap_or_default()),
+    };
+    log_line(&a.peer.name, &format!("远程管理：{what}  {tail}"));
+    reply
+}
+
+/// 起 `remote-manage-run`（自己一个会话：这个子进程先走了它照样跑完）、等它，照它的退出码和事件文件回话
+fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], grant: Option<String>) -> Dict {
+    let Ok(dir) = local::ensure_dir() else { return refused("spawn") };
+    sweep(&dir);
+    let events = path::join(&dir, &format!("manage-{}.events", token_hex(8)));
+    let made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&events);
+    let (Ok(_), Ok(exe)) = (made, std::env::current_exe()) else { return refused("spawn") };
+    let list: Vec<V> = cmds.iter().map(|c| V::from(c.iter().map(|a| V::from(a.as_str())).collect::<Vec<V>>())).collect();
+    // 事件文件不经环境交给它（每条命令另给一个：cca usage 结束时照它记这一次的结果，几条混在一起就记错了）
+    let mut argv = vec![
+        exe.to_string_lossy().into_owned(),
+        "remote-manage-run".into(),
+        events.clone(),
+        json::dumps(&V::from(list), json::Fmt::new().utf8().compact()),
+    ];
+    // 同意不放进它自己的环境：只交给那几条 cca 命令（它放账号的状态时起的 cca 不该带着）
+    argv.extend(grant);
+    let mut env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| KEEP_ENV.contains(&k.as_str())).collect();
+    env.push(("CCA_SELF".into(), SELF_PATH.to_string())); // 放一轮账号的状态时照它找 cca
+    let cmd = proc::Cmd::new(&argv).env(env).stdin(In::Null).stdout(Out::Null).stderr(Out::Null);
+    let Ok(mut child) = cmd.new_session().spawn() else {
+        let _ = std::fs::remove_file(&events);
+        return refused("spawn");
+    };
+    let wait = getenv("CCA_MANAGE_WAIT").and_then(|s| s.parse::<f64>().ok()).filter(|w| (1.0..=60.0).contains(w)).unwrap_or(WAIT);
+    let end = monotonic() + wait;
+    let mut dec = Decoder::default();
+    let rc = loop {
+        if let Ok(Some(st)) = child.try_wait() {
+            break st.code();
+        }
+        // SAFETY: getppid 没有参数、不会失败
+        let gone = unsafe { libc::getppid() } != parent || !tun.tick() || tun.flush().is_err();
+        if gone || monotonic() >= end {
+            // 等不了了：命令照样跑完（它看到这个子进程不在了会自己删掉事件文件）
+            return dict! { "v" => 1, "ok" => true, "pending" => true };
+        }
+        let mut p = libc::pollfd { fd: tun.fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: p 是有效的一项
+        unsafe { libc::poll(&mut p, 1, 200) };
+        if p.revents != 0 {
+            match tun.recv() {
+                Ok(Some(data)) => dec.push(&data), // 手机不该再说什么：收下、不理
+                _ => return dict! { "v" => 1, "ok" => true, "pending" => true },
+            }
+            while let Ok(Some(_)) = dec.next() {}
+        }
+    };
+    let said = read_events(&events);
+    let _ = std::fs::remove_file(&events);
+    answer(op, rc, &said)
+}
+
+/// 命令跑完了：照退出码和它记的事件回话
+fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
+    if rc == Some(EXIT_BUSY) {
+        return refused("running");
+    }
+    if let Some((item, title, question, detail)) = &said.consent {
+        if matches!(op, Op::Reset { granted: false, .. }) && item == "reset_credit" {
+            return dict! {
+                "v" => 1, "ok" => false, "code" => "consent", "item" => item.as_str(), "title" => tidy(title, 80),
+                "question" => tidy(question, 120), "detail" => tidy(detail, 400), "text" => tidy(question, 120)
+            };
+        }
+        return refused("host_consent");
+    }
+    // 查用量：各个账号查没查成在账号的状态里（手机照它说），不算这一次没做成
+    if rc == Some(0) || matches!(op, Op::Usage { .. }) {
+        return dict! { "v" => 1, "ok" => true };
+    }
+    match &said.fail {
+        Some((code, msg)) if code_ok(code) => {
+            let text = if msg.trim().is_empty() { "没有做成".to_string() } else { tidy(msg, 200) };
+            dict! { "v" => 1, "ok" => false, "code" => code.as_str(), "text" => text }
+        }
+        _ => dict! { "v" => 1, "ok" => false, "code" => "failed", "text" => "没有做成（在那台电脑上看看 cca 说了什么）" },
+    }
+}
+
+/// `remote-manage-run 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码 EXIT_BUSY）
+/// 一条条运行这几条 cca 命令（标准输入输出都没有：cca 不交互；几条的只有查用量，一个工具一条，一条没成照样查下一个），带着 CCA_GRANT=同意
+/// （有的话）；完了放一轮账号的状态。退出码是最后一条没成的那条的（都成了是 0）。起它的子进程已经不在了（等不及先回了话）的话事件文件
+/// 没人读：删掉
+pub fn cmd_remote_manage_run(args: &[String]) -> R<()> {
+    arity("remote-manage-run", args, 2, 3)?;
+    let usage = "用法：remote-manage-run 事件文件 '[[\"cca\",…],…]' [同意]";
+    let Some(cmds) = json::loads(&args[1]).ok().and_then(|v| v.as_list()) else { return die(usage) };
+    let mut list: Vec<Vec<String>> = Vec::new();
+    for c in cmds.items() {
+        let Some(c) = c.as_list() else { return die(usage) };
+        let argv: Option<Vec<String>> = c.items().iter().map(|a| a.as_str().map(|s| s.to_string())).collect();
+        match argv {
+            Some(a) if !a.is_empty() => list.push(a),
+            _ => return die(usage),
+        }
+    }
+    // SAFETY: getppid 没有参数、不会失败
+    let parent = unsafe { libc::getppid() };
+    let dir = local::ensure_dir()?;
+    let lock = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path::join(&dir, "manage.lock"))?;
+    if !flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
+        return exit(EXIT_BUSY);
+    }
+    let mut rc = 0;
+    for (i, argv) in list.iter().enumerate() {
+        // 这一条自己的事件文件：跑完接到总的那一份后面（起它的子进程读那一份）
+        let mine = format!("{}.{i}", args[0]);
+        let _ = std::fs::remove_file(&mine);
+        let mut env = proc::environ();
+        proc::env_set(&mut env, "CCA_EVENTS", &mine);
+        match args.get(2) {
+            Some(g) => proc::env_set(&mut env, "CCA_GRANT", g),
+            None => env.retain(|(k, _)| k != "CCA_GRANT"),
+        }
+        let cmd = proc::Cmd::new(argv).env(env).stdin(In::Null).stdout(Out::Null).stderr(Out::Null);
+        let st = cmd.spawn().and_then(|mut c| c.wait().map_err(proc::ProcError::Os));
+        let code = st.ok().and_then(|s| s.code()).unwrap_or(1);
+        if let Ok(text) = std::fs::read(&mine) {
+            if let Ok(mut all) = std::fs::OpenOptions::new().append(true).open(&args[0]) {
+                let _ = all.write_all(&text);
+            }
+        }
+        let _ = std::fs::remove_file(&mine);
+        if code != 0 {
+            rc = code;
+        }
+    }
+    super::status::status_kick();
+    drop(lock);
+    // SAFETY: 同上
+    if unsafe { libc::getppid() } != parent {
+        let _ = std::fs::remove_file(&args[0]);
+    }
+    if rc != 0 {
+        return exit(rc);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(j: &str) -> Option<Op> {
+        Op::parse(j.as_bytes())
+    }
+
+    #[test]
+    fn asks() {
+        let a = "0123456789abcdef";
+        assert_eq!(op(r#"{"v":1,"op":"usage"}"#), Some(Op::Usage { tool: None, account: None }));
+        assert_eq!(op(r#"{"v":1,"op":"usage","k":"codex"}"#), Some(Op::Usage { tool: Some("codex".into()), account: None }));
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"usage","a":"{a}"}}"#)), Some(Op::Usage { tool: None, account: Some(a.into()) }));
+        assert_eq!(op(r#"{"v":1,"op":"cost"}"#), Some(Op::Cost));
+        assert_eq!(op(r#"{"v":1,"op":"remote","on":false}"#), Some(Op::Remote(false)));
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"rename","a":"{a}","n":" 新名字 "}}"#)),
+            Some(Op::Rename { account: a.into(), alias: "新名字".into() })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"rename","a":"{a}","n":""}}"#)),
+            Some(Op::Rename { account: a.into(), alias: "".into() })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"reorder","k":"claude","o":["{a}"]}}"#)),
+            Some(Op::Reorder { tool: "claude".into(), order: vec![a.into()] })
+        );
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),
+            Some(Op::Reset { account: a.into(), granted: true })
+        );
+        // 看不懂的：回 bad
+        for bad in [
+            r#"{"v":2,"op":"cost"}"#.to_string(),
+            r#"{"v":1}"#.into(),
+            r#"{"v":1,"op":"login"}"#.into(),
+            r#"{"v":1,"op":"usage","k":"gemini"}"#.into(),
+            r#"{"v":1,"op":"usage","a":"0123"}"#.into(),
+            r#"{"v":1,"op":"remote"}"#.into(),
+            r#"{"v":1,"op":"remote","on":"yes"}"#.into(),
+            format!(r#"{{"v":1,"op":"rename","a":"{a}"}}"#),
+            r#"{"v":1,"op":"rename","n":"x"}"#.into(),
+            format!(r#"{{"v":1,"op":"rename","a":"{a}","n":"a\nb"}}"#),
+            format!(r#"{{"v":1,"op":"rename","a":"{a}","n":"{}"}}"#, "长".repeat(65)),
+            format!(r#"{{"v":1,"op":"reorder","o":["{a}"]}}"#),
+            r#"{"v":1,"op":"reorder","k":"claude","o":[]}"#.into(),
+            r#"{"v":1,"op":"reorder","k":"claude","o":["ABCDEF0123456789"]}"#.into(),
+            format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"router_reload"}}"#),
+            r#"{"v":1,"op":"reset"}"#.into(),
+            "不是 JSON".into(),
+            format!(r#"{{"v":1,"op":"cost","x":"{}"}}"#, "x".repeat(ASK_MAX)),
+        ] {
+            assert_eq!(op(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn answers() {
+        let said = |fail: Option<(&str, &str)>, consent: Option<&str>| Said {
+            fail: fail.map(|(c, m)| (c.to_string(), m.to_string())),
+            consent: consent.map(|i| {
+                (i.to_string(), "重置 bob@example.com 的额度".into(), "现在用掉一次重置机会吗？".into(), "还剩 2 次".into())
+            }),
+        };
+        let reset = |granted| Op::Reset { account: "0".repeat(16), granted };
+        let d = answer(&reset(false), Some(1), &said(None, Some("reset_credit")));
+        assert_eq!(d.str("code").as_deref(), Some("consent"));
+        assert_eq!(d.str("title").as_deref(), Some("重置 bob 的额度"), "邮箱只留 @ 前面那一截");
+        assert_eq!(d.str("detail").as_deref(), Some("还剩 2 次"));
+        // 同意过了还问、问的是别的：要在电脑上做
+        assert_eq!(answer(&reset(true), Some(1), &said(None, Some("reset_credit"))).str("code").as_deref(), Some("host_consent"));
+        assert_eq!(answer(&Op::Cost, Some(1), &said(None, Some("router_reload"))).str("code").as_deref(), Some("host_consent"));
+        assert_eq!(answer(&Op::Cost, Some(EXIT_BUSY), &said(None, None)).str("code").as_deref(), Some("running"));
+        assert_eq!(answer(&Op::Cost, Some(0), &said(None, None)).get("ok").and_then(|v| v.as_bool()), Some(true));
+        let usage = Op::Usage { tool: None, account: None };
+        assert_eq!(
+            answer(&usage, Some(3), &said(Some(("x", "y")), None)).get("ok").and_then(|v| v.as_bool()),
+            Some(true),
+            "查用量的结果在账号的状态里"
+        );
+        let ren = Op::Rename { account: "0".repeat(16), alias: "x".into() };
+        let d = answer(&ren, Some(1), &said(Some(("alias_locked", "工作(alice@example.com) 的别名是 Team 定的")), None));
+        assert_eq!(
+            (d.str("code").as_deref(), d.str("text").as_deref()),
+            (Some("alias_locked"), Some("工作(alice) 的别名是 Team 定的"))
+        );
+        let d = answer(&ren, Some(1), &said(Some(("Bad Code", "x")), None));
+        assert_eq!(d.str("code").as_deref(), Some("failed"));
+        assert_eq!(answer(&ren, None, &said(None, None)).str("code").as_deref(), Some("failed"), "被信号结束的");
+    }
+
+    #[test]
+    fn events_and_texts() {
+        let dir = std::env::temp_dir().join(format!("cca-ops-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("e").to_string_lossy().into_owned();
+        std::fs::write(
+            &f,
+            "{\"v\":1,\"ev\":\"step\",\"code\":\"x\"}\n不是 JSON\n{\"v\":1,\"ev\":\"fail\",\"code\":\"a\",\"message\":\"m1\"}\n{\"v\":1,\"ev\":\"fail\",\"code\":\"b\",\"message\":\"m2\"}\n",
+        )
+        .unwrap();
+        let s = read_events(&f);
+        assert_eq!(s.fail, Some(("b".into(), "m2".into())), "最后一条");
+        assert!(s.consent.is_none());
+        assert!(read_events("/nonexistent/x").fail.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(tidy("a.b+c@mail.example.com 和 x@example.org\u{7}", 100), "a.b+c 和 x");
+        assert_eq!(
+            tidy(
+                "连不上127.0.0.1:7901（https://relay.example.com/x?a=1），hub.example.com:18445、[::1]:7902、端口 7903；14:30 恢复",
+                200
+            ),
+            "连不上…（…），…、…、端口 …；14:30 恢复"
+        );
+        assert_eq!(tidy("工作(alice@example.com) 的别名是 Team 定的", 200), "工作(alice) 的别名是 Team 定的");
+        assert!(tidy(&"长".repeat(300), 10).chars().count() <= 10);
+        assert!(code_ok("alias_locked") && !code_ok("") && !code_ok("A") && !code_ok(&"a".repeat(33)));
+        for c in ["denied", "rate", "running", "no_account", "changed", "unsupported", "host_consent", "spawn", "bad"] {
+            assert!(!fail_text(c).is_empty());
+        }
+    }
+}

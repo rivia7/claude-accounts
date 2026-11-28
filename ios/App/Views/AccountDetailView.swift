@@ -21,9 +21,9 @@ struct AccountDetailView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 26) {
-                            TipCard(id: .account, message: Self.tip(found.account))
+                            TipCard(id: .account, message: Self.tip(found.account, manage: model.manageable(found.peer)))
                             AccountHeader(peer: found.peer, account: found.account, now: now)
-                            UsageSection(account: found.account, now: now)
+                            UsageSection(account: found.account, now: now, peer: found.peer)
                             // Antigravity 的额度分几组：每组一节（电脑上的 cca 每组各记一份，和 Mac App 一样）
                             if !found.account.isAPI {
                                 if let groups = found.account.weeksGroups, !groups.isEmpty {
@@ -35,7 +35,7 @@ struct AccountDetailView: View {
                                 }
                             }
                             if CostSection.shows(found.account, host: host) {
-                                CostSection(account: found.account, host: host, now: now).id(Focus.cost)
+                                CostSection(account: found.account, host: host, now: now, peer: found.peer).id(Focus.cost)
                             }
                             // 出口检测（Mac App 账号页的「网络出口」；旧版的 cca 不放上来，没有这一节）
                             if let net = found.account.net {
@@ -69,10 +69,12 @@ struct AccountDetailView: View {
         .refreshable { await model.fetch() }
     }
 
-    /// 顶上的提示卡片（Mac App 账号页的「这一页怎么看」）：手机上只能看，登录这类要在电脑上做
-    static func tip(_ a: AccountStatus) -> String {
+    /// 顶上的提示卡片（Mac App 账号页的「这一页怎么看」）：登录这类要在电脑上做；电脑让这台手机远程管理时（manage），刷新用量、改别名、
+    /// 重置额度能在这一页请电脑做
+    static func tip(_ a: AccountStatus, manage: Bool = false) -> String {
         let net = a.net != nil
-        return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做）。"
+        return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做"
+            + (manage ? "；刷新用量、改别名" + (a.tool == "codex" ? "、重置额度" : "") + "可以在这一页请电脑做" : "") + "）。"
             + (a.isAPI ? (net ? "下方是接口的连接检测；" : "") + "最下面是这个账号在电脑上的会话，点击一个接入。"
                : "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）" + (net ? "和网络出口" : "")
                  + "；最下面是这个账号在电脑上的会话，点击一个接入。")
@@ -80,32 +82,53 @@ struct AccountDetailView: View {
 }
 
 /// 头像、名字、标签（工具、套餐，登录有问题时是登录状态：和 Mac App 账号页名字下面那一行一样）、哪台电脑；在用时下面一行说在用什么；
-/// 再下面是「下一步」那句话（Advice）
+/// 再下面是「下一步」那句话（Advice）。那台电脑让这台手机远程管理时右边是改别名的笔（Mac App 上点名字改：交给 cca rename，规则由 cca
+/// 判断，Team 锁定了别名这类不行的照 cca 说的那句话说）
 private struct AccountHeader: View {
+    @Environment(AppModel.self) private var model
     let peer: Peer
     let account: AccountStatus
     let now: Double
+    @State private var renaming = false
+    @State private var draft = ""
 
     var body: some View {
         let a = account
         let m = AccountMood(a, now: now)
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                AccountAvatar(account: a, size: 58)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(Texts.nonEmpty(a.name) ?? "账号").font(.title2.weight(.semibold)).lineLimit(1)
-                    HStack(spacing: 6) { tags(a, m) }
-                    // 哪台电脑；Team 给的账号后面是哪个 Team（总览按 Team 筛照它）
-                    HStack(spacing: 10) {
-                        Label(peer.name, systemImage: "desktopcomputer")
-                        if let team = a.team { Label(team, systemImage: "person.3") }
+            HStack(spacing: 10) {
+                HStack(spacing: 14) {
+                    AccountAvatar(account: a, size: 58)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(Texts.nonEmpty(a.name) ?? "账号").font(.title2.weight(.semibold)).lineLimit(1)
+                        HStack(spacing: 6) { tags(a, m) }
+                        // 哪台电脑；Team 给的账号后面是哪个 Team（总览按 Team 筛照它）
+                        HStack(spacing: 10) {
+                            Label(peer.name, systemImage: "desktopcomputer")
+                            if let team = a.team { Label(team, systemImage: "person.3") }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+                if model.manageable(peer) {
+                    Spacer(minLength: 0)
+                    let blocked = model.manageBlocked(peer)
+                    Button {
+                        draft = a.name
+                        renaming = true
+                    } label: {
+                        Image(systemName: "pencil").font(.body.weight(.medium)).frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .disabled(blocked != nil)
+                    .accessibilityLabel("改别名")
+                    .accessibilityHint(blocked ?? "请电脑修改这个账号的别名")
                 }
             }
-            .accessibilityElement(children: .combine)
             if m.busy {
                 // 绿只表示在用（和 Mac App 的「在用」标签一样）
                 Label(Texts.working(a, now: now), systemImage: "bolt.circle.fill")
@@ -114,6 +137,13 @@ private struct AccountHeader: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             AdviceLine(advice: Advice.make(a, mood: m, now: now))
+        }
+        .alert("改别名", isPresented: $renaming) {
+            TextField("别名", text: $draft)
+            Button("保存") { model.manage(.rename(account: a.id, alias: draft), on: peer) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("请「\(peer.name)」修改这个账号的别名：登录、资料和端口都不变。留空则去掉别名。")
         }
     }
 

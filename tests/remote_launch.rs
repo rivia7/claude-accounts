@@ -12,7 +12,7 @@ use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module};
 use kit::json::Value;
 use kit::relay::{
-    self, cols, frame, has, parsed, secs, Base, Popen, Reader, SpecPeer, DETACH, END, EXIT, HELLO, INPUT, LAUNCH, OUTPUT,
+    self, cols, frame, has, parsed, secs, Base, Popen, Reader, SpecPeer, DETACH, END, EXIT, HELLO, INPUT, LAUNCH, MANAGE, OUTPUT,
 };
 use kit::{case, list, obj};
 use std::collections::BTreeSet;
@@ -28,6 +28,7 @@ pub const MODULE: Module = Module {
         case!(what_changed_on_the_host),
         case!(an_agy_template_takes_the_line_as_an_option),
         case!(a_machine_launches_a_session),
+        case!(a_phone_manages_the_host),
     ],
 };
 
@@ -146,7 +147,7 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 0);
     // 最后一列：在哪个 Team 的服务器上配的（bash 打开远程启动前照它数这台手机能用几个模板）
     let show = a.ok(&["remote-allow", "--show", "phone"]);
-    assert_eq!(show, format!("{pid}\tphone\t1\tcontrol\t1\t{}\n", fx.team.id));
+    assert_eq!(show, format!("{pid}\tphone\t1\tcontrol\t1\t{}\t0\n", fx.team.id));
 
     let mut l = launcher(&a);
     let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher());
@@ -204,9 +205,10 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
         assert!(!env.contains(word), "{word} 不该带进会话：{env}");
     }
     assert_eq!(fsx::read_text(work.join("pwd.txt")).trim_end(), work.to_str().expect("UTF-8"));
-    // 会话的通道上发 LAUNCH：转接进程不转（只有启动器认它），什么都不起
+    // 会话的通道上发 LAUNCH、MANAGE：转接进程不转（只有启动器认它们），什么都不起、不做
     let before = log_of(&a);
     r.send(&frame(LAUNCH, ask(&id, &digest, None).compact().as_bytes()));
+    r.send(&frame(MANAGE, br#"{"v":1,"op":"cost"}"#));
     r.send(&frame(INPUT, b"say still-here\n"));
     r.until(|out| has(out, "<still-here>"));
     assert_eq!(r.kinds, BTreeSet::from([OUTPUT]));
@@ -553,7 +555,10 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     let (id, digest) = template(&a, "修 bug", work.to_str().expect("UTF-8"), &["--model", "opus"]);
     // 不是手机也能打开（要能看和操作：显示配对码的这一头默认就是）
     assert_eq!(a.ok(&["remote-allow", &pid, "launch", "on"]), "mac\n");
-    assert_eq!(a.ok(&["remote-allow", "--show", "mac"]), format!("{pid}\tmac\t0\tcontrol\t1\t{}\n", fx.team.id));
+    assert_eq!(a.ok(&["remote-allow", "--show", "mac"]), format!("{pid}\tmac\t0\tcontrol\t1\t{}\t0\n", fx.team.id));
+    // 远程管理只给手机
+    let r = a.run(&["remote-allow", &pid, "manage", "on"]);
+    assert!(r.code != 0 && r.err.contains("不是手机"), "{r:?}");
     let mut l = launcher(&a);
 
     // mac 上列出来的：box 的启动器（不算会话）和它的模板；账号是 mac 上的名字
@@ -665,4 +670,168 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     wait_for("mac 上没有 box 的启动器了", secs(30), || far_doc(&b, |d| d["peer_launchers"].list().is_empty()));
     let r = b.run(&["remote-launch", "box", "修 bug", "--json"]);
     assert!(r.code == 65 && r.err.contains("「box」现在没让这台机器远程启动会话"), "{r:?}");
+}
+
+/// 远程管理用的假 cca（[`a_phone_manages_the_host`]）：参数、CCA_GRANT、这一条的事件文件（只记后缀：一条命令一个）记进 ~/manage.log；
+/// 照参数写事件、退出码（和 bash 的 consent、gui_fail 写的一个样子）
+/// 远程管理（docs/dev/launch.md「远程管理」）：只给看和操作都让的手机；启动器替它在这台机器上运行 cca 的命令（查用量、统计折合金额、
+/// 开关远程会话、改别名、排序、重置额度），账号只认它看得到的、用按配对算的编号；要同意的照 consent 事件把那句话交给手机（邮箱、地址
+/// 去掉），手机同意了再来一次时启动器自己算出 CCA_GRANT 的范围；同一时间只做一样，跑得久的先回 pending；只让远程管理的手机起不了会话
+fn a_phone_manages_the_host(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b) = (fx.device("box"), fx.device("phone"));
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    let pid = peer.pid.clone();
+    fsx::write(a.cca.join("codex.json"), r#"{"bob@example.com": "US-A"}"#);
+    let mlog = a.home.join("manage.log");
+    let said = || fsx::try_read_text(&mlog).unwrap_or_default();
+
+    // 只给看和操作都让的手机（电脑：a_machine_launches_a_session 里说不行）
+    a.ok(&["remote-allow", &pid, "view"]);
+    let r = a.run(&["remote-allow", &pid, "manage", "on"]);
+    assert!(r.code != 0 && r.err.contains("先让它能看和操作"), "{r:?}");
+    a.ok(&["remote-allow", &pid, "control"]);
+    assert_eq!(a.ok(&["remote-allow", &pid, "manage", "on"]), "phone\n");
+    assert_eq!(a.ok(&["remote-allow", "--show", "phone"]), format!("{pid}\tphone\t1\tcontrol\t0\t{}\t1\n", fx.team.id));
+    // 启动器要接着它（远程启动没开也要）；bash 分开说两样
+    assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 0);
+    assert_eq!(a.run(&["remote-launcher", "wanted", "launch"]).code, 1);
+    assert_eq!(a.run(&["remote-launcher", "wanted", "manage"]).code, 0);
+    let list_doc = parsed(&a.ok(&["remote-list", "--local", "--json"]));
+    let row = &list_doc["peers"].list()[0];
+    assert_eq!((row["manage"].as_bool(), row["launch"].as_bool()), (Some(true), Some(false)), "{row}");
+    assert_eq!(list_doc["launcher"]["peers"].i64(), 0, "launcher.peers 只数能远程启动的");
+    assert!(a.ok(&["remote-peers"]).contains("能在手机上管理这台机器"));
+    assert!(a.ok(&["remote-launcher"]).contains("远程管理开着：1 台手机"));
+
+    // 说明：只让远程管理的那一份不带模板、账号，说不能远程启动、能远程管理
+    let mut l = relay::manager(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher());
+    assert!(doc["t"].list().is_empty() && doc["accounts"].list().is_empty(), "{doc}");
+    assert_eq!((doc["launch"].as_bool(), doc["m"].as_bool(), doc["more"].i64()), (Some(false), Some(true), 0), "{doc}");
+    // 账号的编号：手机从账号的状态里拿（和说明里能挑的账号同一个编号）；这里打开远程启动、加两个模板，从说明里拿
+    let work = relay::work(&a);
+    let (id, digest) = template_for(&a, "claude", "c", work.to_str().expect("UTF-8"), &[]);
+    template_for(&a, "codex", "x", work.to_str().expect("UTF-8"), &[]);
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    let (_, doc) =
+        wait_for("能远程启动以后的说明", secs(30), || peer.launcher().filter(|(_, d)| d["accounts"].list().len() == 2));
+    assert!(doc.get("launch").is_none() && doc["m"].as_bool() == Some(true), "能远程启动的那一份和原来一样，多一个 m：{doc}");
+    let (alice, bob) = (account_id(&doc, "alice"), account_id(&doc, "bob"));
+    let ask = |op: Value| {
+        let got = peer.manage(&lsid, &op);
+        std::thread::sleep(GAP);
+        got
+    };
+    let ok = |got: &Value| got["v"].i64() == 1 && got["ok"].as_bool() == Some(true) && got.get("pending").is_none();
+
+    // 查用量：这台手机看得到的官方账号，一个工具一条命令、各用各的事件文件；完了放一轮账号的状态
+    let got = ask(obj! { "v" => 1, "op" => "usage" });
+    assert!(ok(&got), "{got}");
+    let log = said();
+    assert!(log.contains("usage alice(alice@example.com) --json |grant= |events=0\n"), "{log}");
+    assert!(log.contains("codex usage bob@example.com --json |grant= |events=1\n"), "{log}");
+    assert!(!log.contains("agy "), "没有 Antigravity 账号：不查");
+    wait_for("放了一轮账号的状态", secs(20), || said().contains("_remote-status").then_some(()));
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "usage", "a" => alice.as_str() })));
+    assert!(said().contains("\nusage alice(alice@example.com) --json |grant= |events=0\n"));
+    // 改别名（空的是去掉别名）、排序（看得到的那几个的新先后）、开关远程会话
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "主力" })));
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "" })));
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "reorder", "k" => "claude", "o" => vec![alice.as_str()] })));
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "remote", "on" => true })));
+    let log = said();
+    for want in [
+        "rename alice(alice@example.com) 主力 |",
+        "rename alice(alice@example.com) - |",
+        "reorder alice(alice@example.com) |",
+        "remote on |",
+    ] {
+        assert!(log.contains(want), "{want}：{log}");
+    }
+    // cca 说的原因原样交给手机（code 和邮箱去掉以后的那句话）；要别的同意的（不是重置额度的）手机替不了
+    let got = ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "locked" });
+    assert_eq!(refused(&got), ("alias_locked".to_string(), true));
+    assert_eq!(got["text"].str(), "alice(alice) 的别名是 Team 定的");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "remote", "on" => false })).0, "host_consent");
+    // 重置额度：先问（cca 的那句话交给手机，邮箱、地址去掉），手机上同意了再来：启动器自己算出同意的范围（这个账号），手机说不了
+    let got = ask(obj! { "v" => 1, "op" => "reset", "a" => bob.as_str() });
+    assert_eq!(refused(&got).0, "consent", "{got}");
+    assert_eq!((got["item"].str(), got["title"].str()), ("reset_credit", "重置 bob 的额度"));
+    assert_eq!(got["question"].str(), "现在用掉一次重置机会吗？");
+    assert_eq!(got["detail"].str(), "会用掉一次（现在还剩 2 次），经 … 查的");
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "reset", "a" => bob.as_str(), "g" => "reset_credit" })));
+    let grant =
+        format!("codex reset bob@example.com --json |grant=reset_credit:{} |events=0", kit::sandbox::ident("bob@example.com"));
+    assert!(said().contains(&grant), "{}", said());
+    assert!(!said().contains("usage alice(alice@example.com) --json |grant=reset"), "同意只给那一条");
+    // 不做的：Claude 账号重置不了；不是这几个账号（排序的不是现在看得到的那几个）；看不懂的；同一台手机太勤
+    let before = said();
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => alice.as_str() })), ("unsupported".to_string(), true));
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => "0123456789abcdef" })).0, "no_account");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reorder", "k" => "claude", "o" => vec![bob.as_str()] })).0, "changed");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "login" })).0, "bad");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "-x" })).0, "bad");
+    peer.manage(&lsid, &obj! { "v" => 1, "op" => "cost" });
+    assert_eq!(refused(&peer.manage(&lsid, &obj! { "v" => 1, "op" => "cost" })).0, "rate");
+    std::thread::sleep(GAP);
+    assert_eq!(
+        said().lines().filter(|l| !l.starts_with("_remote-status")).count(),
+        before.lines().filter(|l| !l.starts_with("_remote-status")).count() + 1,
+        "只有那一次 cost 运行了：{}",
+        said()
+    );
+    // 跑得久的：先回 pending，命令照样跑完；跑着的时候别的不做（running）
+    fsx::write(a.home.join("slow"), "");
+    let got = ask(obj! { "v" => 1, "op" => "cost" });
+    assert_eq!((got["ok"].as_bool(), got["pending"].as_bool()), (Some(true), Some(true)), "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "remote", "on" => true })).0, "running");
+    std::fs::remove_file(a.home.join("slow")).expect("删掉");
+    wait_for("跑久的那一条做完了", secs(30), || {
+        (said().matches("cost sync --now --json").count() == 2
+            && !a
+                .cca
+                .join("remote")
+                .read_dir()
+                .expect("目录")
+                .any(|e| e.expect("目录项").file_name().to_string_lossy().ends_with(".events")))
+        .then_some(())
+    });
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "remote", "on" => true })), "做完了就又能做");
+    // 记在 launch.log 里：哪台手机、做了什么、做没做（不记别名、账号）
+    let log = log_of(&a);
+    for want in [
+        "远程管理：刷新用量  做了",
+        "远程管理：改别名  没做（alias_locked）",
+        "远程管理：重置额度  没做（consent）",
+        "远程管理：统计折合金额  开始做了",
+        "没做（rate）",
+        "没做（running）",
+    ] {
+        assert!(log.contains(want), "{want}：{log}");
+    }
+    assert!(!log.contains("主力") && !log.contains("example.com"), "{log}");
+
+    // 只让远程管理（关掉远程启动）的手机起不了会话；关掉远程管理以后说明里没有 m、MANAGE 不做
+    a.ok(&["remote-allow", &pid, "launch", "off"]);
+    wait_for("只让远程管理的说明", secs(30), || {
+        peer.launcher().filter(|(_, d)| d.get("launch").and_then(Value::as_bool) == Some(false))
+    });
+    assert_eq!(refused(&peer.launch(&lsid, &ask_as(&id, &digest, None, &alice))).0, "denied");
+    std::thread::sleep(GAP);
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    a.ok(&["remote-allow", &pid, "manage", "off"]);
+    let (_, doc) = wait_for("不让远程管理的说明", secs(30), || {
+        peer.launcher().filter(|(_, d)| d.get("m").is_none() && d.get("launch").is_none())
+    });
+    assert_eq!(doc["t"].list().len(), 2);
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "cost" })).0, "denied");
+    // 改成只看：两样都关掉；一台都不剩，启动器自己退出
+    a.ok(&["remote-allow", &pid, "manage", "on"]);
+    a.ok(&["remote-allow", &pid, "view"]);
+    let row = &parsed(&a.ok(&["remote-list", "--local", "--json"]))["peers"].list()[0].clone();
+    assert_eq!((row["manage"].as_bool(), row["launch"].as_bool()), (Some(false), Some(false)), "{row}");
+    assert_eq!(l.wait(secs(20)), 0);
+    assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 1);
 }

@@ -435,6 +435,59 @@ for bad in [#"{"v":2,"ok":true,"sid":"\#(newSid)"}"#, #"{"v":1,"ok":1,"sid":"\#(
     check(LaunchResult.parse(Bytes(utf8: bad)) == nil, "LAUNCHED 不认：\(bad)")
 }
 
+// 远程管理（Manage.swift）：只让远程管理的那一份说明（kit::spec 封的：launch 是 false、m）、两样都让的；MANAGE 帧这边出（键的先后、
+// 转义、范围，和辅助程序 ops.rs 的 Op::parse 认的一样；真的启动器认不认在 tests/ios_kit.rs 的 a_phone_manages_the_host），MANAGED 这边读
+if let ln = v["launch"] as? [String: Any] {
+    let p = hx(ln["p"]), pid = ln["pid"] as? String ?? "", sid = ln["sid"] as? String ?? ""
+    let keys = launchKeys(p)
+    let full = launchOpen(keys, pid: pid, sid: sid, ln["blob"])
+    check(full?.canLaunch == true && full?.canManage == false, "能远程启动、没让远程管理的说明：能起会话、不能管理")
+    let m = launchOpen(keys, pid: pid, sid: sid, ln["manage_blob"])
+    let manageOnly = m?.canLaunch == false && m?.canManage == true
+    check(manageOnly && m?.templates.isEmpty == true && m?.accounts?.isEmpty == true, "只让远程管理的说明：不能起会话、能管理")
+    let both = launchOpen(keys, pid: pid, sid: sid, ln["both_blob"])
+    check(both?.canLaunch == true && both?.canManage == true && both?.templates.count == 1, "两样都让的说明")
+}
+let macc = "0011223344556677", macc2 = "8899aabbccddeeff"
+func mp(_ op: ManageOp) -> String? { op.payload.map { String(decoding: $0, as: UTF8.self) } }
+check(mp(.usage(tool: nil, account: nil)) == #"{"v":1,"op":"usage"}"#, "MANAGE：查用量（不说哪个）")
+check(mp(.usage(tool: "codex", account: macc)) == #"{"v":1,"op":"usage","k":"codex","a":"0011223344556677"}"#, "MANAGE：查一个账号的用量")
+check(mp(.cost) == #"{"v":1,"op":"cost"}"# && mp(.remote(on: false)) == #"{"v":1,"op":"remote","on":false}"#
+      && mp(.remote(on: true)) == #"{"v":1,"op":"remote","on":true}"#, "MANAGE：统计折合金额、开关远程会话")
+check(mp(.rename(account: macc, alias: " 主力 \"a\\b\"\u{3000}")) == #"{"v":1,"op":"rename","a":"0011223344556677","n":"主力 \"a\\b\""}"#,
+      "MANAGE：改别名（去掉首尾的空白、转义）")
+check(mp(.rename(account: macc, alias: "  ")) == #"{"v":1,"op":"rename","a":"0011223344556677","n":""}"#, "MANAGE：空的别名是去掉别名")
+check(mp(.reorder(tool: "claude", order: [macc2, macc])) == #"{"v":1,"op":"reorder","k":"claude","o":["8899aabbccddeeff","0011223344556677"]}"#,
+      "MANAGE：排序")
+check(mp(.reset(account: macc, granted: false)) == #"{"v":1,"op":"reset","a":"0011223344556677"}"#
+      && mp(.reset(account: macc, granted: true)) == #"{"v":1,"op":"reset","a":"0011223344556677","g":"reset_credit"}"#,
+      "MANAGE：重置额度（同意了带 g）")
+check(ManageOp.cost.frame == ManageOp.cost.payload.map { [Frame.manage] + u32be($0.count) + $0 }, "MANAGE 帧")
+check(Frame.manage == 0x0a && Frame.managed == 0x19, "MANAGE、MANAGED 的类型")
+let badOps: [ManageOp] = [
+    .usage(tool: "vim", account: nil), .usage(tool: nil, account: "ABCDEF0123456789"), .rename(account: macc, alias: "-x"),
+    .rename(account: macc, alias: "a\nb"), .rename(account: macc, alias: String(repeating: "长", count: 65)), .rename(account: "0011", alias: "x"),
+    .reorder(tool: "claude", order: []), .reorder(tool: "claude", order: [macc, macc]), .reorder(tool: "vim", order: [macc]),
+    .reorder(tool: "claude", order: Array(repeating: macc, count: 65)), .reset(account: "x", granted: true),
+]
+for (i, op) in badOps.enumerated() {
+    check(op.payload == nil, "MANAGE：工具、编号、别名、个数不对的不发（第 \(i) 个）")
+}
+check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
+check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true}"#)) == .done, "MANAGED：做了")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true,"pending":true}"#)) == .pending, "MANAGED：开始做了")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":false,"code":"alias_locked","text":" 别名\u001b是 Team 定的 "}"#))
+        == .refused(code: "alias_locked", text: "别名是 Team 定的"), "MANAGED：没做（原因清理过）")
+let consentReply = #"{"v":1,"ok":false,"code":"consent","item":"reset_credit","title":"重置 bob 的额度","question":"现在用掉一次重置机会吗？","detail":"还剩 2 次","text":"x"}"#
+check(ManageResult.parse(Bytes(utf8: consentReply)) == .consent(item: "reset_credit", title: "重置 bob 的额度", question: "现在用掉一次重置机会吗？", detail: "还剩 2 次"),
+      "MANAGED：要先同意")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":false,"code":"consent","text":"x"}"#)) == .refused(code: "consent", text: "x"),
+      "MANAGED：要同意却没说同意什么的当作没做")
+for bad in [#"{"v":2,"ok":true}"#, #"{"v":1,"ok":"yes"}"#, #"{"v":1,"ok":false}"#, #"{"v":1,"ok":false,"code":"Bad"}"#, "做了"] {
+    check(ManageResult.parse(Bytes(utf8: bad)) == nil, "MANAGED 不认：\(bad)")
+}
+
 // 签名：Rust 那头拿 ssh-keygen -Y verify 核对
 if let s = v["sign"] as? [String: Any], let id = Identity(raw: hx(s["raw"])) {
     out["sign"] = ["pub": id.pub, "fp": id.fp, "sig": id.sign(hx(s["data"]))]

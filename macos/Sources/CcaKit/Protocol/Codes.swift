@@ -437,6 +437,9 @@ struct ConsentItem: KnownValues {
     static let remoteEnd = ConsentItem(rawValue: "remote_end")
     /// `cca remote allow <配对的 id> launch on`：让这台手机能用这台机器上的模板新建会话（远程启动，范围是配对的 id，默认不同意；PROTOCOL 9.4）。
     static let remoteLaunch = ConsentItem(rawValue: "remote_launch")
+    /// `cca remote allow <配对的 id> manage on`：让这台手机能在手机上管理这台机器（查用量、统计折合金额、开关远程会话、改别名、排序、重置额度；
+    /// 范围是配对的 id，默认不同意；PROTOCOL 9.2）。
+    static let remoteManage = ConsentItem(rawValue: "remote_manage")
     /// `cca team leave`（这台设备是成员）：退出一个 Team（范围是 Team 的编号，默认不同意；PROTOCOL 4.14）。
     static let teamLeave = ConsentItem(rawValue: "team_leave")
     /// `cca team leave`（这台设备是管理员）：这台设备上就没有这个 Team 的根密钥了（范围是 Team 的编号，默认不同意）。
@@ -457,7 +460,7 @@ struct ConsentItem: KnownValues {
     static let costHook = ConsentItem(rawValue: "cost_hook")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
-                                          .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook]
+                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

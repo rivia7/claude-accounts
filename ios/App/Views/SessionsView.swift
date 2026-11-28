@@ -93,7 +93,8 @@ private struct MachineSection: View {
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     if l.sessions.isEmpty {
-                        Text(Self.empty(launch: l.launcher != nil, remoteOff: l.status?.remoteOn == false))
+                        Text(Self.empty(launch: model.launcher(peer) != nil, remoteOff: l.status?.remoteOn == false,
+                                        manage: model.manageable(peer)))
                             .font(.callout).foregroundStyle(.secondary)
                     } else {
                         // 照这台手机记着的先后（拖动排过的，SessionOrder）；读屏的用「上移」「下移」
@@ -112,8 +113,21 @@ private struct MachineSection: View {
                         }
                         .onMove { model.moveSessions(of: l, from: $0, to: $1) }
                     }
-                    if let launcher = l.launcher {
+                    if let launcher = model.launcher(peer) {
                         LaunchRow(peer: peer, launcher: launcher)
+                    }
+                    // 「远程会话」的开关关着、电脑让这台手机远程管理：在这里就能请它打开（终端里启动的会话才接得上）
+                    if l.status?.remoteOn == false, model.manageable(peer) {
+                        let blocked = model.manageBlocked(peer)
+                        Button { model.manage(.remote(on: true), on: peer) } label: {
+                            HStack(spacing: 12) {
+                                Label(model.managingOp(on: peer) == .remote(on: true) ? "正在打开远程会话…" : "打开远程会话", systemImage: "play.circle")
+                                Spacer(minLength: 6)
+                                if let blocked, model.managingOp(on: peer) == nil { Text(blocked).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            }
+                        }
+                        .disabled(blocked != nil)
+                        .accessibilityHint(blocked ?? "请电脑打开「远程会话」：之后在终端里启动的会话可以接入")
                     }
                 }
             } else {
@@ -126,15 +140,18 @@ private struct MachineSection: View {
                 if let team = peer.team { Tag(text: team) }
                 // 那台电脑只让这台手机看、不让操作（Mac App「远程会话」页的「它接入这台 Mac 时」选了「只看」）
                 if listing?.status?.allow == "view" { Tag(text: "只看", systemImage: "eye").textCase(nil) }
+                Spacer(minLength: 6)
+                if model.manageable(peer) { MachineMenu(peer: peer).textCase(nil) }
             }
         }
     }
 
     /// 没有会话时那句话（Mac App「远程会话」页的说法）：电脑上「远程会话」的开关关着时，终端里启动的会话接不上（远程启动的照样接得上）
-    static func empty(launch: Bool, remoteOff: Bool) -> String {
+    static func empty(launch: Bool, remoteOff: Bool, manage: Bool = false) -> String {
         if remoteOff {
             return "暂无可接入的会话。" + (launch ? "点「新建会话」在电脑上启动一个；" : "")
-                + "电脑上「远程会话」的开关关着，在终端里启动的会话接不上：先在电脑上打开它（或运行 cca remote on）。"
+                + "电脑上「远程会话」的开关关着，在终端里启动的会话接不上："
+                + (manage ? "点下面的「打开远程会话」（或在电脑上运行 cca remote on）。" : "先在电脑上打开它（或运行 cca remote on）。")
         }
         return launch ? "暂无可接入的会话。点「新建会话」在电脑上启动一个，或在电脑的终端里用 cca 启动。"
             : "暂无可接入的会话。在电脑的终端里用 cca 启动一个（例如 cca @账号），就会显示在这里。"
@@ -297,7 +314,9 @@ private struct OpenTerminalRow: View {
                         Text(Texts.sessionTitle(t.session)).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
                         if t.readOnly { Tag(text: "只看", systemImage: "eye") }
                     }
-                    Text(t.peer.name + " · " + (Texts.linkState(t.state) ?? "已接入"))
+                    // iPad 分栏时右边显示着的写「显示中」
+                    Text(t.peer.name + " · " + (Texts.linkState(t.state) ?? "已接入")
+                         + (model.wide && model.deck.contains { $0 === t } ? " · 显示中" : ""))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 6)

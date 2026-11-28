@@ -3,7 +3,7 @@
 #   bash ios/test.sh               编（模拟器、调试版）、查 SwiftTerm 编进去的是去掉了图形协议的那一份、在模拟器里跑 SwiftTerm 的自检、
 #                                  演示模式各页浅色 / 深色截图（ios/build/shots/）
 #   bash ios/test.sh --build       只编（模拟器的调试版 + 真机的正式版，不签名），不开模拟器
-#   bash ios/test.sh --check 派生数据目录 cca.app   不编，只查编好的正式版（SwiftTerm、TestDriver、ATS、通知扩展、提示音那五项）：testflight.sh 拿它查归档
+#   bash ios/test.sh --check 派生数据目录 cca.app   不编，只查编好的正式版（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件那六项）：testflight.sh 拿它查归档
 # 端到端（真的服务器、真的 cca、模拟器里的 App 配对、接入、敲键）在 tests/ios_kit.rs 的 in_the_simulator：它先跑这里的编译那一步
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -15,7 +15,7 @@ BUNDLE=com.cca.remote
 fail() { echo "✗ $*" >&2; exit 1; }
 ok() { echo "✓ $*"; }
 
-# 查正式版的五项，testflight.sh 拿它们（--check）再查一遍归档：
+# 查正式版的六项，testflight.sh 拿它们（--check）再查一遍归档：
 # SwiftTerm 编进去的是 swiftterm-parser.sh 换过那两行的那一份，不是上游原样的（macos/Vendor/SwiftTerm/README.md「不要的功能」）
 swiftterm_patched() {   # 派生数据目录
 	local lists list
@@ -49,6 +49,18 @@ notify_embedded() {   # cca.app
 	done
 	case "$v" in *com.cca.remote.shared) ;; *) fail "CcaKeychainGroup 不是 …com.cca.remote.shared：${v}" ;; esac
 }
+# 小组件（ios/Widgets）编进去了；版本号、构建号和 App 的一样；Info.plist 写着同一个共用的钥匙串分组（App 写给它的那一份在那里，
+# docs/dev/ios.md「小组件」）
+widgets_embedded() {   # cca.app
+	local x="$1/PlugIns/widgets.appex" k v
+	[ -f "$x/Info.plist" ] || fail "App 里没有小组件（${x}）"
+	[ "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw -o - "$x/Info.plist" 2>/dev/null)" = com.apple.widgetkit-extension ] ||
+		fail "小组件的 NSExtensionPointIdentifier 不是 com.apple.widgetkit-extension（${x}）"
+	for k in CFBundleShortVersionString CFBundleVersion CcaKeychainGroup; do
+		v=$(plutil -extract "$k" raw -o - "$1/Info.plist" 2>/dev/null) || fail "App 的 Info.plist 里没有 ${k}"
+		[ "$(plutil -extract "$k" raw -o - "$x/Info.plist" 2>/dev/null)" = "$v" ] || fail "小组件的 ${k} 和 App 的不一样"
+	done
+}
 # 通知的两声提示音（ios/Sounds/，docs/dev/ios.md「App」的 Sounds/）：App 和通知扩展里各带着一份，和仓库里的一样
 sounds_embedded() {   # cca.app
 	local s
@@ -57,7 +69,7 @@ sounds_embedded() {   # cca.app
 		cmp -s "$HERE/Sounds/$s" "$1/PlugIns/notify.appex/$s" || fail "通知扩展里没有提示音 ${s}，或者和 ios/Sounds/ 里的不一样（${1}）"
 	done
 }
-if [ "${1:-}" = --check ]; then swiftterm_patched "$2"; no_test_driver "$3"; ats_lets_us_pin "$3"; notify_embedded "$3"; sounds_embedded "$3"; exit 0; fi
+if [ "${1:-}" = --check ]; then swiftterm_patched "$2"; no_test_driver "$3"; ats_lets_us_pin "$3"; notify_embedded "$3"; sounds_embedded "$3"; widgets_embedded "$3"; exit 0; fi
 
 command -v xcodebuild >/dev/null && xcodebuild -version >/dev/null 2>&1 || fail "要 Xcode（只有命令行工具编不了 iOS App）"
 mkdir -p "$OUT"
@@ -88,6 +100,9 @@ ok "两个版本的 Info.plist 都关了 ATS（钉住自签证书要它）"
 notify_embedded "$DD/Build/Products/Debug-iphonesimulator/cca.app"
 notify_embedded "$DD/Build/Products/Release-iphoneos/cca.app"
 ok "两个版本里都有通知扩展，版本号、钥匙串分组和 App 的一样"
+widgets_embedded "$DD/Build/Products/Debug-iphonesimulator/cca.app"
+widgets_embedded "$DD/Build/Products/Release-iphoneos/cca.app"
+ok "两个版本里都有小组件，版本号、钥匙串分组和 App 的一样"
 # 提示音就是 ios/tools/make-sounds 合成的那两声（改了声音忘了重新生成、手改了文件都查得出来）
 xcrun swiftc -O "$HERE/tools/make-sounds/main.swift" -o "$OUT/make-sounds" >"$OUT/make-sounds.log" 2>&1 ||
 	{ cat "$OUT/make-sounds.log" >&2; fail "make-sounds 没编过"; }
@@ -122,14 +137,25 @@ ok "SwiftTerm 的自检（在模拟器里）：图形协议确实不处理"
 # 截图：演示模式的几页，浅色、深色
 APP="$PRODUCTS/cca.app"
 xcrun simctl install "$UDID" "$APP"
+# 小组件登记上了（系统认得它，主屏幕加小组件的列表里有它；加到主屏幕上要手动，截不了：下面截的是照小组件的尺寸画的）
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	xcrun simctl spawn "$UDID" pluginkit -m -p com.apple.widgetkit-extension 2>/dev/null | grep -q "$BUNDLE\.widgets" && break
+	sleep 1
+done
+xcrun simctl spawn "$UDID" pluginkit -m -p com.apple.widgetkit-extension 2>/dev/null | grep -q "$BUNDLE\.widgets" ||
+	fail "模拟器里没登记上小组件（${BUNDLE}.widgets）"
+ok "小组件在模拟器里登记上了"
 SHOTS="$OUT/shots"
 rm -rf "$SHOTS"
 mkdir -p "$SHOTS"
-shot() {   # 文件名 启动参数…（都在演示模式里）
-	xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
-	xcrun simctl launch "$UDID" "$BUNDLE" -demo "${@:2}" >/dev/null
-	sleep "$([ "$1" = terminal ] && echo 7 || echo 3)"
-	xcrun simctl io "$UDID" screenshot "$SHOTS/$1-$mode.png" >/dev/null 2>&1
+SIM="$UDID"
+shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台模拟器上；有终端的等它接上、画出来）
+	local wait=3
+	case "$1" in terminal | ipad-deck) wait=7 ;; esac
+	xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
+	xcrun simctl launch "$SIM" "$BUNDLE" -demo "${@:2}" >/dev/null
+	sleep "$wait"
+	xcrun simctl io "$SIM" screenshot "$SHOTS/$1-$mode.png" >/dev/null 2>&1
 }
 # 装好后头一次启动慢（3 秒时还在淡入）：先空跑一次
 xcrun simctl launch "$UDID" "$BUNDLE" -demo >/dev/null
@@ -157,7 +183,41 @@ for mode in light dark; do
 	# 总览换到 Antigravity（MacBook Air 一组最上面的「cca 有新版本」、路由器选错了节点的「Gemini」），那个账号的那一页
 	shot accounts-agy -screen accounts -tool agy -tips off
 	shot account-node -screen account -account 6 -tips off
+	# 远程管理（工作室的 Mac mini 让这台手机管理它）：ChatGPT 账号「个人」那一页（改别名的笔、刷新用量、重置额度…）、重置前问的那几句、
+	# 调整 Claude 账号的顺序、请它关掉「远程会话」以后的会话列表（底下说做好了，多一行「打开远程会话」）
+	shot account-manage -screen account -account 1 -tips off
+	shot manage-ask -screen manage-ask -tips off
+	shot reorder -screen reorder
+	shot list-manage -screen list-manage
+	# 小组件（照小组件的尺寸画的，GlanceGallery）：Claude 的小、中、大和锁屏上的；ChatGPT、Antigravity 的，还没配对过时的
+	shot widgets -screen widgets
+	shot widgets-more -screen widgets-more
 done
 xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl ui "$UDID" appearance light
 ok "截图：$SHOTS"
+
+# iPad（另一台模拟器，13 英寸）：横着、竖着都够宽，是分栏的样子——那几页可以放进侧栏，「远程会话」左边是会话列表、右边同时显示几个终端
+# （deck：接入两个，竖着时上下排；模拟器没有转屏的命令，横过来左右并排的样子截不了）。截完关掉它（iPhone 那台留着，别的测试也用）
+IPAD_NAME="cca-test iPad"
+IPAD=$(xcrun simctl list devices available | sed -n "s/^ *${IPAD_NAME} (\([0-9A-F-]\{36\}\)) .*/\1/p" | sed -n 1p)
+if [ -z "$IPAD" ]; then
+	RT=$(xcrun simctl list runtimes available | sed -n 's/^iOS .* - \(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[^ ]*\) *$/\1/p' | tail -1)
+	TYPE=$(xcrun simctl list devicetypes | sed -n 's/^iPad Pro 13-inch.* (\(com\.apple\.CoreSimulator\.SimDeviceType\.[^)]*\)) *$/\1/p' | sed -n 1p)
+	[ -n "$RT" ] && [ -n "$TYPE" ] || fail "找不到 iOS 模拟器的运行时或者 13 英寸 iPad Pro 的机型（xcrun simctl list）"
+	IPAD=$(xcrun simctl create "$IPAD_NAME" "$TYPE" "$RT")
+fi
+xcrun simctl bootstatus "$IPAD" -b >/dev/null
+xcrun simctl install "$IPAD" "$APP"
+SIM="$IPAD"
+xcrun simctl launch "$SIM" "$BUNDLE" -demo >/dev/null
+sleep 6
+for mode in light dark; do
+	xcrun simctl ui "$SIM" appearance "$mode"
+	shot ipad-list -screen list
+	shot ipad-deck -screen deck
+	shot ipad-accounts -screen accounts -tips off
+done
+xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
+xcrun simctl shutdown "$SIM" >/dev/null 2>&1 || true
+ok "截图（iPad）：${SHOTS} 里 ipad- 开头的"

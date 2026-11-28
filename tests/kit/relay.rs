@@ -74,8 +74,12 @@ pub const EXIT: u8 = 0x13;
 pub const SIZE: u8 = 0x17;
 /// 接入方 → 启动器：照模板起一个会话（JSON，3.7.6 起）
 pub const LAUNCH: u8 = 0x09;
+/// 接入方 → 启动器：要那台机器做一样事（远程管理，JSON）
+pub const MANAGE: u8 = 0x0a;
 /// 启动器 → 接入方：起成了没有（JSON）
 pub const LAUNCHED: u8 = 0x18;
+/// 启动器 → 接入方：做了没有（JSON）
+pub const MANAGED: u8 = 0x19;
 
 /// [`dial`] 的连接等多久算超时（原来 create_connection 的 timeout=20）
 pub const DIAL_WAIT: Duration = Duration::from_secs(20);
@@ -948,6 +952,36 @@ pub fn helper(dev: &Device) -> PathBuf {
     link
 }
 
+/// 远程管理的测试里启动器替手机运行的「cca」（tests/remote_launch.rs、tests/ios_kit.rs 的 a_phone_manages_the_host）：参数、带没带同意、
+/// 用的哪个事件文件记进 ~/manage.log；重置 bob 的额度没同意时记一条 consent 事件，别名是 locked 时说 alias_locked，remote off 要别的同意，
+/// ~/slow 在时统计折合金额要 8 秒
+pub const MANAGE_CCA: &str = r#"printf '%s |grant=%s |events=%s\n' "$*" "${CCA_GRANT:-}" "${CCA_EVENTS##*.}" >> "$HOME/manage.log"
+ev() { printf '%s\n' "$1" >> "$CCA_EVENTS"; }
+case "$*" in
+	"codex reset bob@example.com --json")
+		[ -n "${CCA_GRANT:-}" ] && exit 0
+		ev '{"v":1,"ev":"consent","item":"reset_credit","scope":"s","grant":"g","title":"重置 bob@example.com 的额度","question":"现在用掉一次重置机会吗？","detail":"会用掉一次（现在还剩 2 次），经 127.0.0.1:7901 查的","severity":"warn","default":"no"}'
+		ev '{"v":1,"ev":"fail","code":"consent","message":"要先同意"}'
+		exit 1 ;;
+	*" locked")
+		ev '{"v":1,"ev":"fail","code":"alias_locked","message":"alice(alice@example.com) 的别名是 Team 定的"}'
+		exit 4 ;;
+	"remote off")
+		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"x","grant":"x","title":"t","question":"q","detail":"d","severity":"warn","default":"yes"}'
+		exit 1 ;;
+	"cost sync --now --json") [ -f "$HOME/slow" ] && sleep 8 ;;
+esac
+exit 0
+"#;
+
+/// a 上起启动器，它替手机运行的 cca 是 [`MANAGE_CCA`]；等命令跑完最多 3 秒（再久先回 pending）
+pub fn manager(a: &Device) -> Popen {
+    a.fake("manage-cca", MANAGE_CCA);
+    let mut cmd = helper_cmd(a, &["remote-launcher", "serve"]);
+    cmd.env("CCA_SELF", a.home.join("bin").join("manage-cca")).env("CCA_MANAGE_WAIT", "3");
+    Popen::spawn(&mut cmd)
+}
+
 /// 在 dev 上跑辅助程序的一条命令（还没起）：经 [`helper`] 那个链接，环境是这一刻的 dev.env，当前目录是 [`work`]。
 /// 交给 [`Popen::spawn`]（`remote-pair-show`）或者自己接着点下去
 pub fn helper_cmd(dev: &Device, argv: &[&str]) -> Cmd {
@@ -1098,6 +1132,15 @@ impl<'a> SpecPeer<'a> {
         r.send(&frame(LAUNCH, ask.compact().as_bytes()));
         let got = r.frame_of(LAUNCHED);
         parsed(std::str::from_utf8(&got).expect("LAUNCHED 是 UTF-8"))
+    }
+
+    /// 请启动器 sid 做一样事（op：MANAGE 的内容）：同 [`SpecPeer::launch`]，发 MANAGE、等 MANAGED。返回它的内容（JSON）
+    pub fn manage(&self, sid: &str, op: &Value) -> Value {
+        let (s, ch) = self.attach(sid);
+        let mut r = Reader::new(s, ch.expect("握手：启动器的证明对得上"));
+        r.send(&frame(MANAGE, op.compact().as_bytes()));
+        let got = r.frame_of(MANAGED);
+        parsed(std::str::from_utf8(&got).expect("MANAGED 是 UTF-8"))
     }
 
     /// 接到会话上，握手。返回 (连接, 通道)；宿主的证明不对时通道是 None

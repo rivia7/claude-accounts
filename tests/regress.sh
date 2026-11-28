@@ -3604,6 +3604,31 @@ ok "改回看和操作：远程启动不跟着回来；不在终端里、又没�
 out=$(run CCA_TTY="$(ans y)" cca remote allow phone launch on 2>&1); rc=$?
 la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
 ok "终端里答是：打开，LaunchAgent 又装上、后台进程起来" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」可以用这台机器上的模板新建会话了" && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ]'
+# 远程管理（docs/dev/launch.md「远程管理」）：手机让这台机器马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度，同一个后台进程替它
+# 运行同样的 cca 命令（手机那头怎么让它做、启动器怎么答在 tests/remote_launch.rs）；这里测开关：只给能看和操作的手机，先同意，和远程启动共用后台进程
+out=$(runev cca remote allow "$DPID" manage on 2>&1); rc=$?
+ok "cca remote allow … manage on：只给手机（dan-air 是电脑：说原因，不问同意、不打开）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "「dan-air」不是手机" && ! evq "e[\"ev\"] == \"consent\"" && lal | jok "[p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False]"'
+out=$(runev cca remote allow "$WPID" manage on 2>&1); rc=$?
+ok "界面 App 打开远程管理：先不打开，发一条同意事件（对着这台手机的配对编号，默认不同意；说明里是能做什么、重置额度每次先在手机上问、和远程启动是同一个后台进程）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"remote_manage\" and e[\"scope\"] == \"$WPID\" and e[\"grant\"] == \"remote_manage:$WPID\" and e[\"default\"] == \"no\" and \"马上查一次用量\" in e[\"detail\"] and \"每次重置都先在手机上问\" in e[\"detail\"] and \"和远程启动是同一个\" in e[\"detail\"]" && lal | jok "[p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]"'
+: > "$T/launchctl.log"
+out=$(runev CCA_GRANT="remote_manage:$WPID" cca remote allow "$WPID" manage on 2>&1); rc=$?
+out2=$(run cca remote launcher 2>&1)
+ok "同意以后：打开了（result 事件 remote_updated）；后台进程已经在跑（远程启动的那一个）：不重装、不重起；cca remote launcher 说远程管理开着" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and \"「phone」可以在手机上管理这台机器了\" in e[\"message\"]" && ! grep -q bootout "$T/launchctl.log" && ! grep -q "^START" "$T/launchctl.log" && [ "$(cat "$LAP")" = "$la_pid" ] && kill -0 "$la_pid" && printf "%s" "$out2" | grep -q "远程管理开着：1 台手机.*（phone）"'
+out=$(lal); printf '%s' "$out" > "$T/guifx3/remote_list_manage.json"
+ok "cca remote list --json：手机那一行 manage 是 true（dan-air 的是 false），launcher 的 peers 只算远程启动的；hello 说有远程管理（没有这个字段的旧版 cca，App 不给「允许远程管理」）" 'printf "%s" "$out" | jok "[p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [True] and [p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False] and d[\"launcher\"][\"peers\"] == 1" && gj hello | jok "d[\"remote_manage\"] == 1"'
+out=$(run cca remote allow phone launch off 2>&1); rc=$?
+ok "关掉远程启动、远程管理还开着：后台进程留着（不卸 LaunchAgent、不停）" '[ $rc -eq 0 ] && [ -f "$LAF" ] && kill -0 "$la_pid" && lal | jok "[[p[\"launch\"], p[\"manage\"]] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [[False, True]] and d[\"launcher\"] == {\"running\": True, \"templates\": 2, \"peers\": 0}"'
+out=$(run cca remote allow phone view 2>&1); rc=$?
+ok "改成只让看：远程管理也跟着关掉；一台要等的都没有了：LaunchAgent 卸掉、后台进程停了" '[ $rc -eq 0 ] && lal | jok "[p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$WPID\"] == [False]" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
+run cca remote allow phone control >/dev/null 2>&1
+out=$(runev CCA_GRANT="remote_manage:$WPID" cca remote allow "$WPID" manage on 2>&1); rc=$?
+la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
+ok "只开远程管理（没有远程启动）：也装上 LaunchAgent、起来后台进程" '[ $rc -eq 0 ] && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ] && lal | jok "d[\"launcher\"][\"peers\"] == 0 and d[\"launcher\"][\"running\"] is True"'
+out=$(run cca remote allow phone manage off 2>&1 </dev/null); rc=$?
+ok "关掉远程管理不用同意；一台要等的都没有了：卸掉、停了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」不能再在手机上管理这台机器了" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null'
+out=$(runev CCA_GRANT="remote_launch:$WPID" cca remote allow "$WPID" launch on 2>&1); rc=$?
+la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
+ok "再打开远程启动（下面接着测取消配对）" '[ $rc -eq 0 ] && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ]'
 out=$(runev cca remote unpair "${wj%% *}" 2>&1); rc=$?
 ok "取消和手机的配对：服务器上那个访客跟着删掉（它一个配对都不剩了）；它是唯一能远程启动的手机：LaunchAgent 跟着卸掉、后台进程停了" '[ $rc -eq 0 ] && [ ! -e "$T/keychain/cca-remote-${wj%% *}" ] && "$TESTBIN" check -f "j=$GLD/remote.json" "j.get(\"guests\") == {}" && [ ! -e "$LAF" ] && ! kill -0 "$la_pid" 2>/dev/null && [ "$(lal | "$TESTBIN" val -f d=- "d[\"launcher\"][\"running\"]")" = False ]'
 out=$(run cca remote template rm "修 bug" 2>&1); rc=$?

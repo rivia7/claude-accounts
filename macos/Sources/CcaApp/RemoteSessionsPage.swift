@@ -498,6 +498,7 @@ private struct RemotePeerLine: View {
         VStack(alignment: .leading, spacing: 4) {
             line
             if model.remoteLaunchOffered(peer) { launchRow }
+            if model.remoteManageOffered(peer) { manageRow }
         }
     }
 
@@ -540,6 +541,22 @@ private struct RemotePeerLine: View {
         .font(.callout)
         .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
         .help(blocked ?? "打开以后，它能挑一个模板在这台 Mac 上新建会话，再接入它：账号、文件夹、参数都照模板")
+    }
+
+    /// 能不能在手机上管理这台 Mac（只有手机；打开时 cca 先问一句）。它得能看和操作这台 Mac 的会话：不然开关停用、说原因
+    private var manageRow: some View {
+        let blocked = model.remoteManageBlocked(peer)
+        return HStack(spacing: 8) {
+            Toggle("允许远程管理", isOn: Binding(get: { peer.manage }, set: { model.setRemoteManage(peer, $0) }))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .disabled(model.remoteBusy || blocked != nil)
+            Text(blocked ?? (peer.manage ? "它能在手机上让这台 Mac 查用量、统计折合金额、改别名和顺序、重置额度" : "打开后它能在手机上让这台 Mac 查用量、统计折合金额、改别名和顺序、重置额度"))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+        }
+        .font(.callout)
+        .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
+        .help(blocked ?? "打开以后，它能在手机上让这台 Mac 马上查一次用量、统计折合金额、开关远程会话、改账号的别名和顺序、重置 ChatGPT 账号的额度（每次重置都先在手机上问）")
     }
 }
 

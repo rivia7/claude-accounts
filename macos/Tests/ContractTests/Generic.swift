@@ -1130,6 +1130,10 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
             // 远程启动（9.4）：能看和操作的才开得了（3.7.6 只给手机，之后配对过的电脑也行）
             check("\(name) \(p.short) 的 launch 是布尔，开着的能看和操作", isBool(l) && (!p.launch || p.incoming == .control))
         }
+        if let g = r["manage"] {
+            // 远程管理（9.2）：只给手机，能看和操作的才开得了
+            check("\(name) \(p.short) 的 manage 是布尔，开着的是能看和操作的手机", isBool(g) && (!p.manage || (p.incoming == .control && p.web)))
+        }
     }
     if let l = raw["launcher"] as? [String: Any] {
         check("\(name) launcher：running 是布尔，模板个数是数字，能远程启动的就是 launch 开着的那几台",
@@ -1370,7 +1374,7 @@ func wrongTypes(_ x: Any) -> Any {
                                 "sessions", "since_epoch", "last_used_epoch", "seen_epoch", "left_percent", "from_epoch", "until_epoch",
                                 "usd", "requests", "unpriced_requests", "weeks_usd", "days_usd", "synced_epoch", "average_usd", "files"]
     let boolean: Set<String> = ["stale", "pinned", "is_last", "running", "applies", "reset", "reachable", "hook", "cron", "listening", "saved",
-                                "me", "revoked", "partial", "current", "first", "alias_locked", "alias_lock", "launch"]
+                                "me", "revoked", "partial", "current", "first", "alias_locked", "alias_lock", "launch", "manage"]
     let text: Set<String> = ["plan", "plan_tier", "label", "message", "org", "trust_label", "balance", "error", "local_node", "selected",
                              "currency", "prices_date", "date"]
     if var d = x as? [String: Any] {

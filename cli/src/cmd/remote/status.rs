@@ -1051,7 +1051,8 @@ enum CostFit {
 }
 
 /// 给一个配对的那一份里不是哪个账号的：这个 Team 的盐（算 aid）、机器名、这台电脑的折合金额那几样（cost_meta）、这个配对所在的 Team（team_of）、
-/// 这台电脑的版本和开关、提示（host_of）、这台手机在这台电脑上能做什么（`control` 看和操作、`view` 只看：peers.json 的 `incoming`）
+/// 这台电脑的版本和开关、提示（host_of）、这台手机在这台电脑上能做什么（`control` 看和操作、`view` 只看：peers.json 的 `incoming`；
+/// manage：允许了远程管理，ops.rs）
 struct Ctx<'a> {
     salt: Option<&'a str>,
     machine: &'a str,
@@ -1059,6 +1060,7 @@ struct Ctx<'a> {
     team: Option<&'a Dict>,
     host: Option<&'a Dict>,
     allow: &'a str,
+    manage: bool,
 }
 
 /// 给一个配对的那一份（PROTOCOL 见 docs/dev/remote.md「手机上的账号」）：走这台服务器的账号（`accts`）。`id`：按配对算的账号编号；
@@ -1109,6 +1111,9 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     }
     if !cx.allow.is_empty() {
         d.set("allow", cx.allow);
+    }
+    if cx.manage {
+        d.set("manage", true);
     }
     if fit.n < accts.len() {
         d.set("more", accts.len() - fit.n);
@@ -1408,6 +1413,7 @@ fn publish(now: f64) -> R<()> {
                     team: team.as_ref(),
                     host: host.as_ref(),
                     allow: peer.incoming.word(),
+                    manage: peer.manages(),
                 };
                 let st = pids.dict(&peer.pid).unwrap_or_default();
                 publish_peer(&srv, peer, &secret, &mine, &cx, now, &st)?;
@@ -1571,7 +1577,7 @@ mod tests {
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {
-        Ctx { salt, machine: "box", cost: None, team: None, host: None, allow: "" }
+        Ctx { salt, machine: "box", cost: None, team: None, host: None, allow: "", manage: false }
     }
 
     fn full(n: usize) -> Fit {
@@ -1962,7 +1968,7 @@ mod tests {
         let accts = accts_of(&[a]);
         let refs: Vec<&Acct> = accts.iter().collect();
         let meta = cost_meta(&snap).unwrap();
-        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: Some(&t), host: None, allow: "" };
+        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: Some(&t), host: None, allow: "", manage: false };
         let doc = doc_for(&P, &refs, &c, full(1));
         let row = doc.list("accounts").unwrap().get(0).unwrap().as_dict().unwrap();
         assert_eq!(row.dict("cost").unwrap().list("models").unwrap().len(), 4);
@@ -1992,7 +1998,7 @@ mod tests {
         assert_eq!((ints(&o, "weeks"), ints(&o, "week_hours"), ints(&o, "sum")), (vec![0, 50], vec![168, 168], vec![1235, 150]));
         assert_eq!((ints(&o, "days").len(), compact(&o.get("cache_hit").unwrap())), (30, "[0.9,null]".to_string()));
         assert!(o.get("models").is_none() && o.get("devices").is_none() && o.get("hit_tokens").is_none(), "只要那一台的几个数");
-        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: Some(&t), host: None, allow: "" };
+        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: Some(&t), host: None, allow: "", manage: false };
         assert!(doc_for(&P, &refs, &c, full(1)).dict("cost").unwrap().dict("orphan").is_some());
         let brief = doc_for(&P, &refs, &c, Fit { weeks: true, cost: CostFit::Brief, n: 1 });
         assert!(brief.dict("cost").unwrap().get("orphan").is_none(), "太长时和按设备的一起去掉");
@@ -2022,7 +2028,7 @@ mod tests {
             .collect();
         a.set("usage_weeks", dict! { "since_epoch" => 1.0, "weeks" => weeks, "summary" => dict! { "weeks" => 12, "average_percent" => 50, "maxed" => 0, "under_half" => 0 } });
         let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
-        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: None, host: None, allow: "" };
+        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: None, host: None, allow: "", manage: false };
         let pid = "ab".repeat(16);
         const LIMIT: usize = 8000;
         let fits = |n: usize| -> (Option<bool>, bool, bool, usize) {
@@ -2073,7 +2079,7 @@ mod tests {
         let accts = accts_of(&many);
         let refs: Vec<&Acct> = accts.iter().collect();
         let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
-        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: None, host: None, allow: "" };
+        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: None, host: None, allow: "", manage: false };
         let pid = "ab".repeat(16);
         let (blob, _) = seal_doc(&P, &pid, &refs, &c, NOW).unwrap().unwrap();
         let open = crypto::status_open(&P, &pid, &V::Dict(blob)).unwrap();
@@ -2252,7 +2258,7 @@ mod tests {
             )
         );
         assert_eq!(json_of(&host_of(&Dict::new(), false, &[], None)), r#"{"remote":false}"#, "没有版本、提示时只有开关");
-        let c = Ctx { salt: None, machine: "box", cost: None, team: None, host: Some(&h), allow: "view" };
+        let c = Ctx { salt: None, machine: "box", cost: None, team: None, host: Some(&h), allow: "view", manage: false };
         let doc = doc_for(&P, &refs, &c, full(3));
         assert_eq!((doc.str("cca").as_deref(), doc.get("remote").unwrap().as_bool()), (Some("3.8.0-beta.2"), Some(true)));
         assert_eq!((doc.str("allow").as_deref(), doc.list("problems").unwrap().len()), (Some("view"), 6));
@@ -2260,6 +2266,9 @@ mod tests {
         let lean = doc_for(&P, &refs, &c, Fit { weeks: false, cost: CostFit::Off, n: 0 });
         assert!(lean.list("problems").is_some() && lean.str("allow").is_some() && lean.str("cca").is_some(), "少放账号时照样带着");
         assert!(doc_for(&P, &refs, &cx(None), full(3)).get("allow").is_none(), "不知道（测试里）时不写");
+        assert!(doc.get("manage").is_none(), "没允许远程管理时不写");
+        let m = Ctx { allow: "control", manage: true, ..c };
+        assert_eq!(doc_for(&P, &refs, &m, full(3)).get("manage").and_then(|v| v.as_bool()), Some(true));
     }
 
     #[test]

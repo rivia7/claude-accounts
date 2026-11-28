@@ -70,12 +70,19 @@ public struct LauncherInfo: Sendable, Equatable {
     public let more: Int
     /// 能挑的账号（3.7.10 起）；那台电脑上的 cca 是旧版时是 nil：模板用它自己的账号，起的时候不说用哪个
     public let accounts: [LaunchAccount]?
+    /// 这台手机能照模板起会话：只让远程管理、没让远程启动的那一份说明（3.8.0 起）里写着 `"launch":false`、没有模板
+    public let canLaunch: Bool
+    /// 这台手机能管理那台电脑（说明里的 `m`，3.8.0 起；Manage.swift）
+    public let canManage: Bool
 
-    public init(machine: String, templates: [LaunchTemplate], more: Int = 0, accounts: [LaunchAccount]? = nil) {
+    public init(machine: String, templates: [LaunchTemplate], more: Int = 0, accounts: [LaunchAccount]? = nil, canLaunch: Bool = true,
+                canManage: Bool = false) {
         self.machine = machine
         self.templates = templates
         self.more = more
         self.accounts = accounts
+        self.canLaunch = canLaunch
+        self.canManage = canManage
     }
 
     /// 用这个模板起会话时能挑的账号（模板的那个工具的）；那台电脑上的 cca 是旧版时是 nil
@@ -113,7 +120,7 @@ func launchKeys(_ p: Bytes) -> SealKeys {
 /// 解开启动器的说明：认证带着配对编号、启动器的编号（别的配对的、别的密钥封的、会话的说明都解不开）；不是 v1 的是 nil。
 /// 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。
 /// 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 nil，不是列表的当作空的
-/// （和辅助程序 far.rs 的 launcher_of 一样）
+/// （和辅助程序 far.rs 的 launcher_of 一样）。`launch` 是 false 的不能起会话（只让远程管理），`m` 是 true 的能管理那台电脑
 func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> LauncherInfo? {
     guard let pt = unseal("cca-remote-launch", keys, [pid, sid], blob), let j = parsed(pt), jsonInt(j["v"]) == 1 else { return nil }
     var seen = Set<String>()
@@ -139,7 +146,8 @@ func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Lau
         }
         accounts = list
     }
-    return LauncherInfo(machine: clean(j["machine"], 48), templates: rows, more: max(jsonInt(j["more"]) ?? 0, 0), accounts: accounts)
+    return LauncherInfo(machine: clean(j["machine"], 48), templates: rows, more: max(jsonInt(j["more"]) ?? 0, 0), accounts: accounts,
+                        canLaunch: jsonBool(j["launch"]) != false, canManage: jsonBool(j["m"]) == true)
 }
 
 /// 要起哪个（LAUNCH 帧的内容）：`{"v":1,"t":编号,"h":摘要,"c":列,"r":行,"l":开场白,"a":账号}`，紧凑的 JSON、非 ASCII 原样、键照这个
@@ -186,8 +194,8 @@ public enum LaunchAsk {
         payload(id: id, digest: digest, cols: c, rows: r, line: line, account: account).map { Frame.make(Frame.launch, $0) }
     }
 
-    /// JSON 的字符串：引号、反斜杠转义，控制字符写成 \u00XX（开场白里本来就不许有），别的原样
-    private static func quoted(_ s: String) -> String {
+    /// JSON 的字符串：引号、反斜杠转义，控制字符写成 \u00XX（开场白里本来就不许有），别的原样（MANAGE 的别名也用它）
+    static func quoted(_ s: String) -> String {
         var out = String.UnicodeScalarView()
         out.append("\"")
         for u in s.unicodeScalars {
@@ -223,25 +231,38 @@ public enum LaunchResult: Equatable, Sendable {
             guard let sid = j["sid"] as? String, lowerHex(sid, 32) else { return nil }
             return .launched(sid: sid)
         }
-        guard let code = j["code"] as? String, (1...32).contains(code.utf8.count),
-              code.utf8.allSatisfy({ (0x61...0x7A).contains($0) || $0 == 0x5F })
-        else { return nil }
+        guard let code = j["code"] as? String, codeWord(code) else { return nil }
         return .refused(code: code, text: clean(j["text"], 200))
     }
 }
 
-/// 起一条进启动器的连接（open：要票据、起 Link，头一帧是 LAUNCH），等它回话：先到的那一个算数——它的回话、连接关了、timeout 秒到了
-/// （从调用算起）、调用方的 Task 取消了（cancelled）
-func awaitLaunch(timeout: Double = LaunchWait.timeout, _ open: @escaping (Link.Events) async throws -> Link) async -> LaunchResult {
-    let wait = LaunchWait()
+extension LaunchResult: LauncherReply {}
+
+/// 启动器的原因码的样子：小写字母和下划线，1～32 个
+func codeWord(_ s: String) -> Bool {
+    (1...32).contains(s.utf8.count) && s.utf8.allSatisfy { (0x61...0x7A).contains($0) || $0 == 0x5F }
+}
+
+/// 进启动器的连接上等的回话（LaunchResult、ManageResult）：没等到时是哪一种
+protocol LauncherReply: Sendable {
+    static func failed(_ f: RemoteFailure) -> Self
+}
+
+/// 起一条进启动器的连接（open：要票据、起 Link，头一帧是 LAUNCH 或者 MANAGE），等它回话：先到的那一个算数——它的回话（read 读成的，
+/// 读不懂是 error）、连接关了、timeout 秒到了（从调用算起）、调用方的 Task 取消了（cancelled）
+func awaitReply<R: LauncherReply>(timeout: Double, read: @escaping (Bytes) -> R?,
+                                  _ open: @escaping (Link.Events) async throws -> Link) async -> R {
+    let wait = ReplyWait<R>()
     let events = {
         var e = Link.Events()
-        e.launched = { b in wait.end(LaunchResult.parse(b) ?? .failed(RemoteFailure("error"))) }
+        let got: (Bytes) -> Void = { b in wait.end(read(b) ?? .failed(RemoteFailure("error"))) }
+        e.launched = got
+        e.managed = got
         e.close = { why in wait.end(.failed(RemoteFailure(why))) }
         return e
     }()
     return await withTaskCancellationHandler {
-        await withCheckedContinuation { (cont: CheckedContinuation<LaunchResult, Never>) in
+        await withCheckedContinuation { (cont: CheckedContinuation<R, Never>) in
             wait.begin(cont, timeout: timeout)
             Task {
                 do {
@@ -256,19 +277,26 @@ func awaitLaunch(timeout: Double = LaunchWait.timeout, _ open: @escaping (Link.E
     }
 }
 
-/// 等启动器回话（awaitLaunch）：只认头一个结果，之后来的不理；到了就关掉连接、不再计时
-final class LaunchWait: @unchecked Sendable {
-    /// 从要票据算起，最多等这么久（秒）
-    static let timeout = 20.0
+/// 远程启动：等 LAUNCHED（awaitReply）
+func awaitLaunch(timeout: Double = LaunchWait.timeout, _ open: @escaping (Link.Events) async throws -> Link) async -> LaunchResult {
+    await awaitReply(timeout: timeout, read: LaunchResult.parse, open)
+}
 
+enum LaunchWait {
+    /// 起会话：从要票据算起，最多等这么久（秒）
+    static let timeout = 20.0
+}
+
+/// 等启动器回话（awaitReply）：只认头一个结果，之后来的不理；到了就关掉连接、不再计时
+final class ReplyWait<R: LauncherReply>: @unchecked Sendable {
     private let lock = NSLock()
-    private var cont: CheckedContinuation<LaunchResult, Never>?
-    private var result: LaunchResult?
+    private var cont: CheckedContinuation<R, Never>?
+    private var result: R?
     private var link: Link?
     private var timer: DispatchWorkItem?
 
-    func begin(_ c: CheckedContinuation<LaunchResult, Never>, timeout: Double = LaunchWait.timeout) {
-        let early: LaunchResult? = lock.withLock {
+    func begin(_ c: CheckedContinuation<R, Never>, timeout: Double) {
+        let early: R? = lock.withLock {
             if result == nil { cont = c }
             return result
         }
@@ -287,8 +315,8 @@ final class LaunchWait: @unchecked Sendable {
         if over { l.lost() }
     }
 
-    func end(_ r: LaunchResult) {
-        let taken: (CheckedContinuation<LaunchResult, Never>?, Link?, DispatchWorkItem?)? = lock.withLock {
+    func end(_ r: R) {
+        let taken: (CheckedContinuation<R, Never>?, Link?, DispatchWorkItem?)? = lock.withLock {
             guard result == nil else { return nil }
             result = r
             defer { (cont, link, timer) = (nil, nil, nil) }

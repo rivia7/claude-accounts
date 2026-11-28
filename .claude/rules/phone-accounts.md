@@ -10,6 +10,7 @@ paths:
   - "ios/CcaRemoteKit/Sources/CcaRemoteKit/Push.swift"
   - "ios/CcaRemoteKit/Sources/CcaRemoteKit/Client.swift"
   - "ios/App/**"
+  - "ios/Glance/**"
   - "ios/Notify/**"
   - "ios/tools/ccaguest/**"
   - "macos/Sources/CcaKit/Model/UsageAlerts.swift"
@@ -36,3 +37,4 @@ paths:
 - 额度的通知：明文（`status.rs` 的 `usage_note`：`kind` 是 usage、`event`、`window`、`resets_epoch`……）↔ CcaRemoteKit `Push.swift` 的 `openPushed`、`UsageNote`、`NoteCard` ↔ `ios/Notify/NotificationService.swift`（`threadIdentifier`、userInfo 的 `peer`、`account`）↔ iOS 的 `Notifier`（点了 `openAccount`）↔ `ccaguest` 的 `push-open`；字（窗口、工具的叫法，几点恢复：今天的只写钟点、明天、周几）：CcaRemoteKit 的 `UsageText` ↔ Mac 的 `Texts.usageNote` ↔ `status.rs` 的 `usage_note` 写给旧手机看的那几句；开关「额度用完、恢复时通知」：iOS 的 `Pusher.usageNotes` ↔ Mac 的 `UsageNotifier.enabled`（同一个说法）
 - 和 Mac App 一样的画法、说法：iOS 的 `DeskArt.swift`（`DeskPainter`、`OfficePalette` 原样搬的；`DeskLook` 对着 Mac 的 `Employee.pose` / `screen`）↔ `macos/Sources/CcaApp/DeskArt.swift`；iOS `Charts.swift` 的 `CostChart`（`topSteps`、`headroom`、`niceTop`、`ticks`、`domain`、`slot`、`statsTicks`、`dayLabelStride`）↔ `macos/Sources/CcaKit/Model/CostView.swift` 的 `CostChart`；iOS `CostTexts.swift` 的 `teamState`、`teamServerUpdate`、`teamSummary`、`costFreshness` ↔ Mac 的 `Texts`、`CostTexts.swift` 的同名几个。Mac 改了画法、刻度的规矩、这几句话时 iOS 跟着改
 - 总览按工具分开、按套餐筛：工具（cca 的 `TOOLS`：claude、codex、agy）、档位（`plan_tier`：entry、standard、advanced、premium，PROTOCOL 2.2）的取值 ↔ iOS 的 `AccountShelf.knownTools` / `knownTiers`、`Texts.toolName`、`Texts.planName`、`TierMark` ↔ Mac 的 `ToolID`、`PlanTier`、`Texts.product`、`Texts.planName`（叫法一样：套餐照 cca 给的原名，档位不起中文的叫法）；cca 加了工具、档位时一起补（认不出的工具、档位排在最后，认不出的档位不画徽记）
+- 小组件（docs/dev/ios.md「小组件」）：App 照总览的口径算好写进共用钥匙串分组的那一份（`App/Model/Glance+App.swift`：`AccountMood`、总览卡片 `moodMark` 的记号、`Texts.mood`、`MiniUsage.rows`）↔ `ios/Glance` 的 `GlanceSnapshot`、`GlanceView`（和总览卡片的小条一样的画法、说法）；总览卡片的那句话、记号、小条改了这几处跟着改。`GlanceSnapshot` 加字段时给默认值：钥匙串里留着的是更新以前的 App 写的，解不开小组件就当没配对过

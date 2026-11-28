@@ -300,6 +300,15 @@ final class SizedTerminalView: TerminalView {
         !readOnly
     }
 
+    /// 接了键盘（点了它、App 让它接）时说一声：iPad 分栏里这一格算正在用的（AppModel.focus）
+    var onFocus: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?() }
+        return ok
+    }
+
     override func mouseModeChanged(source: Terminal) {
         // 不调 super（见上）。会话关了鼠标上报：还在滑的停下
         if source.mouseMode == .off { stopGlide() }
@@ -473,14 +482,21 @@ private final class TerminalBridge: TerminalViewDelegate {
 /// 放进 SwiftUI：视图是 TerminalSession 自己留着的那一个
 struct TerminalHost: UIViewRepresentable {
     let session: TerminalSession
+    /// 一出来就接键盘（不是只看的话）：整页的终端总是；iPad 分栏里只有正在用的那一格
+    var autofocus = true
+    /// 接了键盘（点了它）时告诉谁：iPad 分栏里那一格算正在用的
+    var onFocus: (() -> Void)?
 
     func makeUIView(context: Context) -> UIView {
         let s = TerminalSurface.of(session)
-        DispatchQueue.main.async { s.focus() }
+        s.view.onFocus = onFocus
+        if autofocus { DispatchQueue.main.async { s.focus() } }
         return s.box
     }
 
-    func updateUIView(_ view: UIView, context: Context) {}
+    func updateUIView(_ view: UIView, context: Context) {
+        TerminalSurface.of(session).view.onFocus = onFocus
+    }
 }
 
 extension TerminalSession {

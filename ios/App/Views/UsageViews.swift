@@ -69,10 +69,14 @@ struct TileRows<Item, Tile: View>: View {
     }
 }
 
-/// 账号页的「用量」：5 小时、本周、分模型的每周额度（Antigravity 是几组额度），下面是还能重置几次、这次没查成的原因
+/// 账号页的「用量」：5 小时、本周、分模型的每周额度（Antigravity 是几组额度），下面是还能重置几次、这次没查成的原因。那台电脑让这台手机
+/// 远程管理时（peer），标题右边是「刷新用量」（Mac App 账号页的同一个：经这个账号的出口查一次），还能重置的 ChatGPT 账号那一行右边是
+/// 「重置额度…」（电脑上的 cca 先问：会用掉一次，默认不重置）
 struct UsageSection: View {
+    @Environment(AppModel.self) private var model
     let account: AccountStatus
     let now: Double
+    var peer: Peer?
 
     private struct Item {
         let title: String
@@ -97,7 +101,16 @@ struct UsageSection: View {
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(-1)   // 放不下时先让它省略，按钮不挤
                     .accessibilityElement(children: .combine)
+                }
+                if let peer, !account.isAPI, model.manageable(peer) {
+                    ManageAction(title: "刷新用量", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
+                                 busy: Self.refreshing(model.managingOp(on: peer), account), blocked: model.manageBlocked(peer),
+                                 hint: "请电脑经这个账号的出口查一次最新的用量") {
+                        model.manage(.usage(tool: nil, account: account.id), on: peer)
+                    }
                 }
             }
             content
@@ -124,14 +137,36 @@ struct UsageSection: View {
 
     @ViewBuilder
     private var rows: some View {
-        if let u = account.usage, u.source != "none", let rc = u.resetCredits, rc.availableCount != nil {
-            Label(Texts.resetCredits(rc, now: now), systemImage: "ticket").font(.footnote).foregroundStyle(.secondary)
+        if let u = account.usage, u.source != "none", let rc = u.resetCredits, let count = rc.availableCount {
+            HStack(alignment: .center, spacing: 8) {
+                Label(Texts.resetCredits(rc, now: now), systemImage: "ticket").font(.footnote).foregroundStyle(.secondary)
+                if let peer, count > 0, account.tool == "codex", !account.isAPI, model.manageable(peer) {
+                    Spacer(minLength: 6)
+                    ManageAction(title: "重置额度…", busyTitle: "重置中…", systemImage: "arrow.counterclockwise",
+                                 busy: Self.resetting(model.managingOp(on: peer), account), blocked: model.manageBlocked(peer),
+                                 hint: "用掉 1 次重置，把 5 小时和本周的用量清零。会先问你；用量本来就是 0 时不扣次数。") {
+                        model.manage(.reset(account: account.id, granted: false), on: peer)
+                    }
+                }
+            }
         }
         if let code = account.usage?.errorCode {
             Label(Texts.usageError(code), systemImage: "exclamationmark.triangle.fill")
                 .font(.footnote)
                 .foregroundStyle(.orange)
         }
+    }
+
+    /// 电脑正在刷新这个账号的用量（只查它的，或者查这台电脑上的全部）
+    static func refreshing(_ op: ManageOp?, _ a: AccountStatus) -> Bool {
+        if case .usage(_, let x)? = op { return x == nil || x == a.id }
+        return false
+    }
+
+    /// 电脑正在重置这个账号的额度
+    static func resetting(_ op: ManageOp?, _ a: AccountStatus) -> Bool {
+        if case .reset(let x, _)? = op { return x == a.id }
+        return false
     }
 
     /// 数据旧了（过时了，或者这次没查到、用的是缓存）用灰色画

@@ -5,8 +5,9 @@
 	<!-- 推送（APNs）：Xcode 照描述文件签，导出给 App Store / TestFlight 时换成 production -->
 	<key>aps-environment</key>
 	<string>development</string>
-	<!-- 第一项是 App 自己的分组（没有这一项时的默认那个：身份、配对的密钥照旧存在这里，通知扩展读不到）；
-	     第二项是和通知扩展共用的，只放通知密钥（CcaRemoteKit 的 NoteKeychain，名字也写在 Info.plist 的 CcaKeychainGroup） -->
+	<!-- 第一项是 App 自己的分组（没有这一项时的默认那个：身份、配对的密钥照旧存在这里，通知扩展、小组件读不到）；
+	     第二项是和通知扩展、小组件共用的，只放通知密钥（CcaRemoteKit 的 NoteKeychain）和写给小组件的那一份（ios/Glance 的 GlanceStore：
+	     要显示的字和数，没有密钥）；名字也写在 Info.plist 的 CcaKeychainGroup -->
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.cca.remote</string>

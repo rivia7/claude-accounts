@@ -41,6 +41,14 @@ enum Texts {
         sessionTitle(s) + " · " + p.name
     }
 
+    /// 终端标题下面那一行（和 Mac App 终端上面那一行一样）：哪台电脑、哪个 Team、文件夹、会话的标题；演示模式时最前面写着「演示模式」
+    /// （终端那一页的标题是自己画的，demoSubtitle 不管用）
+    @MainActor
+    static func terminalPlace(_ t: TerminalSession, demo: Bool) -> String {
+        [demo ? "演示模式" : nil, t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.title)]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// 开满了终端（AppModel.terminalLimit）：接不了新的，新建的会话也打不开它的终端
     static func terminalsFull(launch: Bool) -> String {
         "最多同时打开 \(AppModel.terminalLimit) 个终端：请先断开一个再" + (launch ? "新建会话" : "接入")
@@ -81,6 +89,7 @@ enum Texts {
             parts.append("cca " + v + (st.update.map { $0.contains("-beta.") ? "（有新的测试版 \($0)）" : "（有新版本 \($0)）" } ?? ""))
         }
         if st.allow == "view" { parts.append("只看") } else if st.allow == "control" { parts.append("可以操作") }
+        if st.manage { parts.append("可以远程管理") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -91,9 +100,7 @@ enum Texts {
 
     // MARK: 账号（说法照 Mac App 的总览、账号页：macos/Sources/CcaKit/Model/Texts.swift，照实说、不用比喻）
 
-    static func percent(_ p: Double) -> String {
-        "\(Int(p.rounded()))%"
-    }
+    static func percent(_ p: Double) -> String { GlanceText.percent(p) }
 
     /// 重置时间：一天以内写还有多久（2 小时 13 分后重置），再远写星期几、几点（周二 09:00 重置）
     static func resetText(epoch: Double, now: Double) -> String {
@@ -288,14 +295,8 @@ enum Texts {
     }
 
     /// 账号是哪个工具的：「账号」页上面的工具切换、页头那一句（和 Mac App 侧栏的工具切换一样叫法：Claude、ChatGPT、Antigravity）
-    static func toolName(_ tool: String) -> String {
-        switch tool {
-        case "claude": return "Claude"
-        case "codex": return "ChatGPT"
-        case "agy": return "Antigravity"
-        default: return tool
-        }
-    }
+    /// 工具的叫法（小组件也用：在 ios/Glance 的 GlanceText 里）
+    static func toolName(_ tool: String) -> String { GlanceText.toolName(tool) }
 
     /// 「账号」页顶上那一行（Mac App 的 officeSummary）：列着的这些账号（这个工具的，筛着套餐时只算这个套餐的）
     /// 「4 个 Claude 账号 · 1 个在用 · 2 个空闲 · 1 个登录失效」（0 的不写）
@@ -488,4 +489,76 @@ enum Texts {
         default: return closed(code)
         }
     }
+
+    // MARK: 远程管理（手机上让电脑做：在电脑上运行 cca 的同一条命令，说法照 Mac App 里那几个按钮）
+
+    /// 一样操作叫什么（按钮、「…失败」）
+    static func manageWhat(_ op: ManageOp) -> String {
+        switch op {
+        case .usage: return "刷新用量"
+        case .cost: return "统计折合金额"
+        case .remote(let on): return on ? "打开远程会话" : "关闭远程会话"
+        case .rename: return "改别名"
+        case .reorder: return "调整顺序"
+        case .reset: return "重置额度"
+        }
+    }
+
+    /// 电脑做完了（底下的提示）：结果要等电脑放上来的下一轮账号的状态（几秒）
+    static func manageDone(_ op: ManageOp, machine: String, account: String?) -> String {
+        let who = "「\(account ?? "这个账号")」"
+        switch op {
+        case .usage(_, let a): return (a == nil ? "「\(machine)」" : who) + "已刷新用量，稍后更新"
+        case .cost: return "「\(machine)」已统计折合金额，稍后更新"
+        case .remote(let on):
+            return on ? "已打开「\(machine)」的远程会话：之后在终端里启动的会话可以接入" : "已关闭「\(machine)」的远程会话：已经开着的会话不受影响"
+        case .rename(_, let alias):
+            let t = ManageOp.trimmed(alias)
+            return t.isEmpty ? "已去掉\(who)的别名" : "已把\(who)改名为「\(t)」"
+        case .reorder: return "已调整「\(machine)」上账号的顺序"
+        case .reset: return "已重置\(who)的额度（用量本来不需要重置时不扣次数），稍后更新"
+        }
+    }
+
+    /// 电脑开始做了、一时没做完（MANAGED 的 pending）：它照样做完，结果在之后的账号状态里
+    static func managePending(_ op: ManageOp, machine: String) -> String {
+        "「\(machine)」正在\(manageWhat(op))，完成后会自动更新"
+    }
+
+    /// 电脑说不做（MANAGED 的 code，server/README.md「启动器」）；cca 自己的原因（像 alias_locked）用电脑写的那句话
+    static func manageFailure(_ op: ManageOp, code: String, text: String) -> String {
+        let what = manageWhat(op)
+        switch code {
+        case "denied":
+            return "电脑不允许这台手机远程管理。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许远程管理」（或在终端运行 cca remote allow 手机名称 manage on）"
+        case "rate": return "操作太频繁，请稍后再试"
+        case "running": return "电脑上还有一项操作没有完成，请稍后再试"
+        case "no_account": return "电脑上已没有这个账号，列表已刷新"
+        case "changed": return "电脑上的账号有变化，列表已刷新，请重新调整"
+        case "unsupported":
+            if case .reset = op { return "这个账号不能重置额度（只有 ChatGPT 账号可以）" }
+            return "这个账号不能\(what)"
+        case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
+        case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
+        case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
+        default: return nonEmpty(text).map { "\(what)失败：\($0)" } ?? "\(what)失败（\(code)）"
+        }
+    }
+
+    /// 没等到电脑回话：原因码（RemoteFailure 的、连接关掉的那几个词，另有 timeout、bad_ask）→ 一句话。请求发出去以后没等到回话的，
+    /// 电脑可能已经做了
+    static func manageUnreached(_ code: String) -> String {
+        switch code {
+        case "no_session", "nohost": return "电脑暂时收不到请求：可能已休眠、断网，或远程启动的后台进程没有运行"
+        case "timeout", "lost": return "电脑没有响应。操作可能已经完成，请稍后刷新查看"
+        case "bad_ask": return "这个请求无法发送：别名最多 64 个字、不能有换行、不能以「-」开头"
+        case "cancelled": return "已取消等待"
+        case "refused": return "电脑不允许这台手机远程管理"
+        case "pin", "unreachable", "denied", "unknown_device", "no_key", "rate", "busy", "clock": return listFailure(code)
+        default: return closed(code)
+        }
+    }
+
+    /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、重置额度、开关远程会话（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

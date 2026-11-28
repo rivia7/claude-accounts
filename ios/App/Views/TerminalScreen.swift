@@ -3,7 +3,8 @@ import SwiftUI
 
 /// 一个会话的终端：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，可以重新接入。
 /// 返回时终端照样接着（会话列表里的「已打开的终端」，和 Mac App 页顶那一排一样）；右上角的菜单里换到别的开着的终端、换一种接法
-/// （只看 / 操作：重新接入）、断开（会话在电脑上照常运行）。远程启动的会话另有「结束会话」（先问一句）
+/// （只看 / 操作：重新接入）、断开（会话在电脑上照常运行）。远程启动的会话另有「结束会话」（先问一句）。
+/// iPad 分栏时不用这一页：终端在「远程会话」右边的格子里（TerminalDeck 的 TerminalPane，用这里的 TerminalStatusBar、TerminalMenu）
 struct TerminalScreen: View {
     @Environment(AppModel.self) private var model
     let session: TerminalSession
@@ -11,7 +12,7 @@ struct TerminalScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            status
+            TerminalStatusBar(session: session)
             TerminalHost(session: session)
                 .background(Color(uiColor: TerminalSurface.background))
                 .accessibilityLabel("终端：" + Texts.sessionTitle(session.session))
@@ -32,7 +33,8 @@ struct TerminalScreen: View {
                         Text(Texts.sessionTitle(session.session)).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if session.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
                     }
-                    Text(place).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text(Texts.terminalPlace(session, demo: model.isDemo)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -50,25 +52,29 @@ struct TerminalScreen: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                menu
+                TerminalMenu(session: session)
             }
         }
-        .confirmationDialog("结束这个会话？", isPresented: $confirmingEnd, titleVisibility: .visible) {
-            Button("结束会话", role: .destructive) { session.end() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(Texts.endSessionWarning(session.session))
-        }
+        .endSessionDialog(session, isPresented: $confirmingEnd)
     }
+}
 
-    /// 右上角的菜单：换到别的开着的终端、换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」）
-    private var menu: some View {
+/// 终端的菜单（整页终端的右上角；iPad 分栏里每一格的右上角，inDeck）：换到别的开着的终端（分栏里是这一格换成它）、换一种接法
+/// （那台电脑只让看的没有这一项）、（分栏里）不在这里显示、断开（结束了、断了的是「关闭」）
+struct TerminalMenu: View {
+    @Environment(AppModel.self) private var model
+    let session: TerminalSession
+    var inDeck = false
+
+    var body: some View {
         Menu {
             let others = model.terminals.filter { $0 !== session }
             if !others.isEmpty {
-                Section("切换到") {
+                Section(inDeck ? "这一格换成" : "切换到") {
                     ForEach(others) { t in
-                        Button { model.show(t) } label: {
+                        Button {
+                            if inDeck { model.replace(session, with: t) } else { model.show(t) }
+                        } label: {
                             Label(Texts.terminalTitle(t.session, on: t.peer), systemImage: t.readOnly ? "eye" : "terminal")
                         }
                     }
@@ -78,6 +84,11 @@ struct TerminalScreen: View {
                 if !session.session.info.viewOnly, !session.isClosed {
                     Button { model.attach(session.session, on: session.peer, readOnly: !session.readOnly) } label: {
                         Label(session.readOnly ? "改成可以操作（重新接入）" : "改成只看（重新接入）", systemImage: session.readOnly ? "keyboard" : "eye")
+                    }
+                }
+                if inDeck {
+                    Button { model.takeOut(session) } label: {
+                        Label { Text("不在这里显示"); Text("仍然接着，在左边「已打开的终端」里") } icon: { Image(systemName: "rectangle.badge.minus") }
                     }
                 }
                 Button { model.closeTerminal(session) } label: {
@@ -92,19 +103,15 @@ struct TerminalScreen: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint("切换到其他终端、改成只看或可以操作、断开")
+        .accessibilityHint(inDeck ? "这一格换成别的终端、改成只看或可以操作、不在这里显示、断开" : "切换到其他终端、改成只看或可以操作、断开")
     }
+}
 
-    /// 哪台电脑、哪个 Team、哪个文件夹、终端的标题（和 Mac App 终端上面那一行一样）
-    /// 标题下面那一行：哪台电脑、哪个 Team、文件夹、会话的标题；演示模式时最前面写着「演示模式」（这一页的标题是自己画的，demoSubtitle 不管用）
-    private var place: String {
-        [model.isDemo ? "演示模式" : nil, session.peer.name, session.peer.team.map { "「\($0)」" }, Texts.nonEmpty(session.session.info.cwd),
-         Texts.nonEmpty(session.title)]
-            .compactMap { $0 }.joined(separator: " · ")
-    }
+/// 终端上面那一句：正在接入、断了在重新连接、结束了（会话自己退出、退出码不是 0 的说退出码）；断了的可以「重新接入」。接着时没有这一行
+struct TerminalStatusBar: View {
+    let session: TerminalSession
 
-    @ViewBuilder
-    private var status: some View {
+    var body: some View {
         if let text = Texts.linkState(session.state) {
             HStack(spacing: 10) {
                 if session.state == .connecting || session.state == .retrying {
@@ -141,6 +148,18 @@ struct TerminalScreen: View {
     private var canReconnect: Bool {
         guard case .closed(let why) = session.state else { return false }
         return !["ended", "gone", "unpaired", "refused", "version", "auth"].contains(why)
+    }
+}
+
+extension View {
+    /// 「结束会话」前问的那一句（远程启动的会话：电脑上的程序会被关掉）
+    func endSessionDialog(_ session: TerminalSession, isPresented: Binding<Bool>) -> some View {
+        confirmationDialog("结束这个会话？", isPresented: isPresented, titleVisibility: .visible) {
+            Button("结束会话", role: .destructive) { session.end() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(Texts.endSessionWarning(session.session))
+        }
     }
 }
 

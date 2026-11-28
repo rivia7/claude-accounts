@@ -4,10 +4,15 @@ import SwiftUI
 /// 最外面一层：没配对过时是欢迎页；配对过是底下五页，和 Mac App 侧栏的先后、叫法一样：总览（各台电脑上的账号，一个一张卡片）、
 /// 用量统计、折合金额、远程会话（可以接入的会话）、共享与同步（电脑所在的 Team）。前三页点一个账号推进它的那一页；
 /// 终端推进当时那一页的导航里（看着终端时底下那一排收起来；返回时终端照样接着），配对、设置、新建会话是弹出的一页。
+/// iPad 横着够宽时那几页可以放在侧栏里，「远程会话」左边是列表、右边同时显示几个终端（TerminalDeck）。
 /// 第一次进来（配对好、进了演示）弹新手教程，更新以后弹更新了什么（Guide）；底下浮着的提示（Toast）在标签栏上面；演示模式时每一页的
 /// 标题下面写着「演示模式」（demoSubtitle）
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// iPad、横着够宽：分栏（侧栏里是那几页，「远程会话」左边列表、右边几个终端：SessionsSplit）。iPhone 横过来也可能是 regular，不算
+    private var wide: Bool { UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular }
 
     var body: some View {
         @Bindable var model = model
@@ -46,10 +51,14 @@ struct RootView: View {
                         }
                     }
                     Tab("远程会话", systemImage: "terminal", value: AppTab.sessions) {
-                        NavigationStack {
-                            SessionsView()
-                                .modifier(TerminalDestination(tab: .sessions))
-                                .demoSubtitle()
+                        if wide {
+                            SessionsSplit()
+                        } else {
+                            NavigationStack {
+                                SessionsView()
+                                    .modifier(TerminalDestination(tab: .sessions))
+                                    .demoSubtitle()
+                            }
                         }
                     }
                     .badge(model.attachedCount)
@@ -62,8 +71,11 @@ struct RootView: View {
                     }
                     .badge(model.teamsNeedingAttention)
                 }
+                // iPad 上可以换成侧栏（和 Mac App 的侧栏一样的几页、一样的先后）；iPhone 上照旧是底下那一排
+                .tabViewStyle(.sidebarAdaptable)
             }
         }
+        .onChange(of: wide, initial: true) { _, w in model.wide = w }
         .onAppear { model.updatePolling() }
         .sheet(isPresented: Binding(get: { model.pairing != nil }, set: { if !$0 { model.cancelPairing() } })) {
             PairSheet()
@@ -73,6 +85,17 @@ struct RootView: View {
         }
         .sheet(item: $model.launchFor) { t in
             LaunchSheet(peer: t.peer, preferred: t.account)
+        }
+        .sheet(item: $model.reorderFor) { t in
+            ReorderSheet(target: t)
+        }
+        // 远程管理时电脑上的 cca 要先问的（重置额度）：照它问的那几句问，默认不做（和 cca 的一样）
+        .alert(model.manageAsk?.title ?? "", isPresented: Binding(get: { model.manageAsk != nil }, set: { if !$0 { model.manageAsk = nil } }),
+               presenting: model.manageAsk) { ask in
+            Button("重置", role: .destructive) { model.answer(ask, yes: true) }
+            Button("取消", role: .cancel) { model.answer(ask, yes: false) }
+        } message: { ask in
+            Text([ask.question, ask.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
         }
         // 新手教程、更新了什么：设置开着时从设置那一页上弹（SettingsView），这里不弹
         .sheet(item: Binding(get: { model.showSettings ? nil : model.guide.sheet }, set: { if $0 == nil { model.guide.dismissSheet() } })) { _ in
@@ -91,18 +114,19 @@ struct RootView: View {
 
     /// 能自己弹新手教程、更新了什么了：底下那几页出来了，没有配对、设置、新建会话那几页，没在看终端（点了通知进来的先看会话）
     private var guideReady: Bool {
-        !model.peers.isEmpty && model.pairing == nil && !model.showSettings && model.launchFor == nil && model.terminal == nil
+        !model.peers.isEmpty && model.pairing == nil && !model.showSettings && model.launchFor == nil && model.reorderFor == nil
+            && !model.viewingTerminal
     }
 }
 
 /// 显示着的终端推在哪一页的导航里：从哪一页接入的就在哪一页（返回时回到那里，终端照样接着）。换到另一个开着的终端时整页换掉
-/// （id：终端的视图跟着各自的 TerminalSession）
+/// （id：终端的视图跟着各自的 TerminalSession）。iPad 分栏时不推：终端在「远程会话」右边的格子里
 private struct TerminalDestination: ViewModifier {
     @Environment(AppModel.self) private var model
     let tab: AppTab
 
     func body(content: Content) -> some View {
-        content.navigationDestination(item: Binding(get: { model.terminalTab == tab ? model.terminal : nil },
+        content.navigationDestination(item: Binding(get: { !model.wide && model.terminalTab == tab ? model.terminal : nil },
                                                      set: { if $0 == nil, model.terminalTab == tab { model.hideTerminal() } })) { t in
             TerminalScreen(session: t).id(t.id)
         }

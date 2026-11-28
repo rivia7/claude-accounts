@@ -133,7 +133,7 @@ fn save(all: &[Template]) -> R<()> {
     Ok(())
 }
 
-fn tool_named(name: &str) -> Option<&'static Tool> {
+pub(super) fn tool_named(name: &str) -> Option<&'static Tool> {
     tools().iter().find(|t| t.name == name)
 }
 
@@ -364,25 +364,38 @@ impl LaunchDoc {
         doc
     }
 
-    /// 封给一台手机的那一份（p：和它配对的密钥）：`{"v":1,"machine","t":[模板…],"more","accounts":[{"i","k","n","aid"}…]}`
-    pub fn for_peer(&self, p: &[u8]) -> Dict {
-        let accounts: Vec<V> = self
-            .picks
-            .iter()
-            .map(|(a, aid)| {
-                let d = dict! { "i" => a.tag(p), "k" => a.tool.name, "n" => clean(short_name(&a.name), 64) };
-                if let Some(aid) = aid {
-                    d.set("aid", aid.as_str());
-                }
-                V::Dict(d)
-            })
-            .collect();
-        dict! { "v" => 1, "machine" => self.machine.as_str(), "t" => self.rows.clone(), "more" => self.more, "accounts" => accounts }
+    /// 封给一台手机的那一份（p：和它配对的密钥）：`{"v":1,"machine","t":[模板…],"more","accounts":[{"i","k","n","aid"}…]}`。
+    /// launch：它能不能远程启动（不能的话不放模板、账号，带上 `"launch":false`：只让远程管理的手机）；manage：能远程管理的带上 `"m":true`
+    pub fn for_peer(&self, p: &[u8], launch: bool, manage: bool) -> Dict {
+        let accounts: Vec<V> = if launch {
+            self.picks
+                .iter()
+                .map(|(a, aid)| {
+                    let d = dict! { "i" => a.tag(p), "k" => a.tool.name, "n" => clean(short_name(&a.name), 64) };
+                    if let Some(aid) = aid {
+                        d.set("aid", aid.as_str());
+                    }
+                    V::Dict(d)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (rows, more) = if launch { (self.rows.clone(), self.more) } else { (Vec::new(), 0) };
+        let d = dict! { "v" => 1, "machine" => self.machine.as_str(), "t" => rows, "more" => more, "accounts" => accounts };
+        if !launch {
+            d.set("launch", false);
+        }
+        if manage {
+            d.set("m", true);
+        }
+        d
     }
 
-    /// 和配对无关的样子（变了才重发、量多长）：账号的编号用一把全是 0 的密钥算，账号变了它也跟着变，长度和真的一样
+    /// 和配对无关的样子（变了才重发、量多长）：账号的编号用一把全是 0 的密钥算，账号变了它也跟着变，长度和真的一样（按最长的那一种：
+    /// 能远程启动、也能远程管理）
     pub fn text(&self) -> String {
-        json::dumps(&V::Dict(self.for_peer(&[0u8; 32])), json::Fmt::new().utf8().compact())
+        json::dumps(&V::Dict(self.for_peer(&[0u8; 32], true, true)), json::Fmt::new().utf8().compact())
     }
 }
 
@@ -803,13 +816,16 @@ mod tests {
             ],
         };
         let (p1, p2) = ([1u8; 32], [2u8; 32]);
-        let mine = doc.for_peer(&p1);
+        let mine = doc.for_peer(&p1, true, false);
         let accts: Vec<Dict> = mine.list("accounts").unwrap().items().iter().map(|v| v.as_dict().unwrap()).collect();
         // 编号和手机上「账号」页里的同一个账号一样（status.rs：按配对、工具、账号目录名算），别的配对算出来的不一样
         let want = account_tag(&p1, "claude", &acct_id("工作(alice@example.com)", claude));
         assert_eq!(accts[0].str("i").as_deref(), Some(want.as_str()));
         assert!(peers::lower_hex(&want, 16));
-        assert_ne!(doc.for_peer(&p2).list("accounts").unwrap().items()[0].as_dict().unwrap().str("i"), accts[0].str("i"));
+        assert_ne!(
+            doc.for_peer(&p2, true, false).list("accounts").unwrap().items()[0].as_dict().unwrap().str("i"),
+            accts[0].str("i")
+        );
         assert_eq!(pick("主力(alice@example.com)", "主力").tag(&p1), want, "按邮箱认：改别名不算");
         // 名字只给短的（没起别名的给邮箱 @ 前面那一截），摘要有才给
         assert_eq!((accts[0].str("n").as_deref(), accts[0].str("k").as_deref()), (Some("工作"), Some("claude")));
@@ -817,5 +833,15 @@ mod tests {
         assert_eq!((accts[1].str("n").as_deref(), accts[1].get("aid").is_none()), (Some("bob"), true));
         let text = doc.text();
         assert!(!text.contains("example.com") && text.contains(r#""more":0"#), "{text}");
+        // 能远程启动的那一份和原来一样（不带 launch、m）；只让远程管理的不带模板、账号
+        assert!(mine.get("launch").is_none() && mine.get("m").is_none());
+        let both = doc.for_peer(&p1, true, true);
+        assert_eq!((both.get("m").and_then(|v| v.as_bool()), both.list("accounts").unwrap().len()), (Some(true), 2));
+        let only = doc.for_peer(&p1, false, true);
+        assert_eq!(
+            json::dumps(&V::Dict(only), json::Fmt::new().utf8().compact()),
+            r#"{"v":1,"machine":"box","t":[],"more":0,"accounts":[],"launch":false,"m":true}"#
+        );
+        assert!(text.len() >= json::dumps(&V::Dict(both), json::Fmt::new().utf8().compact()).len(), "量长短按最长的那一种");
     }
 }

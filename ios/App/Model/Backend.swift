@@ -16,6 +16,9 @@ protocol Backend: AnyObject {
     /// 之一）；旧版的 cca 的说明里没有能挑的账号，是 nil（用模板自己定的账号）
     func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
                 line: String?) async -> LaunchResult
+    /// 远程管理（CcaRemoteKit 的 Manage.swift）：请那台电脑的启动器做一样（马上查用量、统计折合金额、开关远程会话、改别名、排序、
+    /// 重置额度：在电脑上运行 cca 的同一条命令），等它回话
+    func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult
     /// 这台手机在这台服务器上的指纹（电脑那头 `cca remote peers` 看得到同一个）
     func fingerprint(on server: ServerRef) -> String?
     /// 配对的电脑所在的服务器（每台一次）
@@ -75,6 +78,10 @@ final class LiveBackend: Backend {
         await client.launch(peer, launcher: launcher.sid, template: template, cols: cols, rows: rows, line: line, account: account?.id)
     }
 
+    func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
+        await client.manage(peer, launcher: launcher.sid, op: op)
+    }
+
     func fingerprint(on server: ServerRef) -> String? { client.fingerprint(on: server) }
 
     func servers() -> [ServerRef] { client.servers() }
@@ -91,7 +98,8 @@ final class LiveBackend: Backend {
 
 /// 密钥（这台手机在每台服务器上的身份、每个配对的密钥）存钥匙串：只在这台设备上（不进 iCloud 钥匙串、不跟着备份到别的设备），
 /// 开机后第一次解锁以后才读得到。配对表（不是秘密：机器名、服务器地址和指纹）存在 App 自己的目录里。这些都在 App 自己的钥匙串分组里
-/// （默认的那个：.entitlements 里 keychain-access-groups 的第一个）；通知扩展读的通知密钥另在两边共用的分组里（NoteKeychain）。
+/// （默认的那个：.entitlements 里 keychain-access-groups 的第一个）；通知扩展读的通知密钥另在和它、小组件共用的分组里（NoteKeychain），
+/// 写给小组件的那一份也在那里（GlanceStore）。
 /// 钥匙串里的东西删掉 App 以后还在：重新装的第一次打开时清掉（配对表已经没了，留着的密钥用不上）
 final class KeychainStore: RemoteStore, @unchecked Sendable {
     static let shared = KeychainStore()
@@ -109,6 +117,7 @@ final class KeychainStore: RemoteStore, @unchecked Sendable {
         if !d.bool(forKey: "installed") {
             SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service] as CFDictionary)
             SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: NoteKeychain.service] as CFDictionary)
+            SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: GlanceStore.service] as CFDictionary)
             d.set(true, forKey: "installed")
         }
     }

@@ -2100,6 +2100,29 @@ final class AppModel {
         remoteLaunchAvailable && (peer.web || remoteLaunchMachinesAvailable)
     }
 
+    // MARK: 远程管理（PROTOCOL 9.2）
+
+    /// cca 有远程管理（`hello.remote_manage`）：手机能让这台 Mac 马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度。
+    /// 旧版 cca 没有：不给「允许远程管理」
+    var remoteManageAvailable: Bool { remoteAvailable && hello?.remoteManage == 1 }
+
+    /// 这台配对的设备有没有「允许远程管理」这一项：只有手机（电脑上的 cca App 只管它自己那一台）
+    func remoteManageOffered(_ peer: RemotePeer) -> Bool { remoteManageAvailable && peer.web }
+
+    /// 这台手机现在为什么不能打开「允许远程管理」（cca 也这么查：要它能看和操作这台 Mac 的会话）；能开、已经开着时是 nil
+    func remoteManageBlocked(_ peer: RemotePeer) -> String? {
+        if peer.manage { return nil }
+        if peer.incoming != .control { return "请先把「它接入这台 Mac 时」改为「查看和操作」" }
+        return nil
+    }
+
+    /// 这台手机能不能在手机上管理这台 Mac（`cca remote allow <配对的 id> manage on|off`）。打开时 cca 先要同意（`consent.remote_manage`，
+    /// 对话框里说的都是 cca 给的），同意了重跑；做完再查一次列表
+    func setRemoteManage(_ peer: RemotePeer, _ on: Bool) {
+        guard remoteManageOffered(peer), peer.manage != on, !on || remoteManageBlocked(peer) == nil else { return }
+        runRemote(.remoteManage(peer: peer.id, on: on), failureTitle: on ? "允许「\(peer.name)」远程管理失败" : "关闭「\(peer.name)」的远程管理失败")
+    }
+
     /// 这台配对的设备能不能用这台 Mac 上的模板新建会话（`cca remote allow <配对的 id> launch on|off`）。打开时 cca 先要同意
     /// （`consent.remote_launch`，对话框里说的都是 cca 给的），同意了重跑；做完再查一次列表和模板
     func setRemoteLaunch(_ peer: RemotePeer, _ on: Bool) {

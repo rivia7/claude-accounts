@@ -456,6 +456,9 @@ public struct HostStatus: Sendable, Equatable {
     public let remoteOn: Bool?
     /// 这台手机在那台电脑上能做什么：control（看和操作）、view（只看）；旧版的宿主不给是 nil
     public let allow: String?
+    /// 那台电脑让这台手机管理它（远程管理：在手机上让它马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度，Manage.swift）；
+    /// 没让、旧版的宿主不给是 false
+    public let manage: Bool
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
     public let problems: [HostProblem]
     /// 那台电脑封它的时间（那台电脑的钟）
@@ -478,6 +481,7 @@ public struct HostStatus: Sendable, Equatable {
         update = Texts0.nonEmpty(clean(j["update"], 32))
         remoteOn = jsonBool(j["remote"])
         allow = Texts0.nonEmpty(clean(j["allow"], 16))
+        manage = jsonBool(j["manage"]) == true
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
         accounts = (j["accounts"] as? [Any] ?? []).prefix(Self.maxAccounts).compactMap { AccountStatus(json: $0) }.filter { seen.insert($0.id).inserted }

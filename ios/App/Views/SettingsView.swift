@@ -58,8 +58,11 @@ struct SettingsView: View {
                 } header: {
                     Text("已配对的电脑")
                 } footer: {
-                    if let p = model.peers.first, let fp = model.backend.fingerprint(on: p.server) {
-                        Text("这台手机的指纹：\(fp.prefix(19))…（可在电脑上运行 cca remote peers 核对）")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let p = model.peers.first, let fp = model.backend.fingerprint(on: p.server) {
+                            Text("这台手机的指纹：\(fp.prefix(19))…（可在电脑上运行 cca remote peers 核对）")
+                        }
+                        if !model.peers.isEmpty { Text(Texts.manageHint) }
                     }
                 }
                 Section {

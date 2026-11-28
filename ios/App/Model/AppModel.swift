@@ -1,6 +1,7 @@
 import CcaRemoteKit
 import Observation
 import SwiftUI
+import WidgetKit
 
 /// 外观：跟随系统、浅色、深色（和 Mac App 一样三种）
 enum AppearanceMode: String, CaseIterable, Identifiable {
@@ -62,6 +63,25 @@ struct LaunchTarget: Identifiable, Equatable {
     var id: String { peer.pid + "|" + (account ?? "") }
 }
 
+/// 电脑上的 cca 要先问的（远程管理的重置额度：会用掉一次重置机会）：它问的几句原样在手机上问，同意了带上 granted 再请一次
+struct ManageAsk: Identifiable {
+    let id = UUID()
+    let peer: Peer
+    /// 同意了要发的那一样（granted 是 true 的）
+    let op: ManageOp
+    let title: String
+    let question: String
+    let detail: String
+}
+
+/// 「调整顺序」那一页开着的：哪台电脑上哪个工具的账号
+struct ReorderTarget: Identifiable, Equatable {
+    let peer: Peer
+    let tool: String
+
+    var id: String { peer.pid + "|" + tool }
+}
+
 /// 浮在底下的一句提示（Mac App 的 Toast）：几秒后自己消失，读屏念出来（AppModel.showToast）
 struct Toast: Identifiable, Equatable {
     enum Style: Equatable { case info, success, warning }
@@ -103,6 +123,33 @@ final class AppModel {
     nonisolated static let terminalLimit = 8
     /// 终端是从哪一页推进去的（账号页里点了这个账号的会话的，返回时回到账号页）
     private(set) var terminalTab: AppTab = .sessions
+    /// iPad、横着够宽（horizontalSizeClass 是 regular：RootView 照窗口设）：「远程会话」一页分栏，左边是会话列表，右边同时显示几个终端
+    /// （deck）；从别的页接入的终端也放到这里（和 Mac App 一样，终端都在「远程会话」那一页里），列表照样定时查
+    var wide = false {
+        didSet {
+            guard oldValue != wide else { return }
+            if wide, let t = terminal {
+                // 变宽之前推在哪一页里看着的那个：放进分栏，换到「远程会话」
+                place(t)
+                terminalTab = .sessions
+                tab = .sessions
+            } else if !wide, terminal != nil, tab != terminalTab {
+                // 变窄时人在别的页：正在用的那一格不推进去（还接着，在「已打开的终端」里），这一页的列表照样定时查
+                terminal = nil
+            }
+            updatePolling()
+        }
+    }
+    /// 分栏里显示着的终端（先后就是位置：两个是左、右，四个是左上、右上、左下、右下），都在 terminals 里；正在用的那一格是 terminal
+    private(set) var deck: [TerminalSession] = []
+    /// 分栏里最多同时显示几个终端（1、2、4：右上角选，记在这台手机上）
+    var deckCells: Int {
+        didSet {
+            UserDefaults.standard.set(deckCells, forKey: "deckCells")
+            fitDeck()
+        }
+    }
+    nonisolated static let deckChoices = [1, 2, 4]
     var showSettings = false
     /// 「新建会话」那一页开着的：在哪台电脑上起、先选上哪个账号（nil 是没开）
     var launchFor: LaunchTarget?
@@ -112,6 +159,15 @@ final class AppModel {
     private(set) var launchFailure: [String: String] = [:]
     /// 正在后台结束的会话（列表里点了「结束会话」、没开着它能操作的终端的，见 end）
     private(set) var endingSessions: Set<String> = []
+    /// 正在请哪几台电脑做什么（远程管理，配对的 pid → 那一样）：一台一次一样（电脑上也是一次只做一样）
+    private(set) var managingOps: [String: ManageOp] = [:]
+    /// 电脑上的 cca 要先问的（重置额度）：弹出来问（RootView）
+    var manageAsk: ManageAsk?
+    /// 「调整顺序」那一页（nil 是没开）
+    var reorderFor: ReorderTarget?
+    /// 上次进这台电脑的启动器的时候（远程启动、远程管理）：同一台手机两次进同一个启动器要隔 3 秒（launch.rs 的 JOIN_GAP），不然它回 rate
+    @ObservationIgnored private var launcherJoined: [String: Date] = [:]
+    nonisolated static let joinGap: TimeInterval = 3.2
     /// 浮在底下的一句提示（Mac App 窗口底下的那一条）：开满了终端接不了、关了「新建会话」那一页以后没起成、结束会话成没成、取消了配对、
     /// 重新显示了提示卡片。5 秒后自己消失（点一下也消失），出来时读屏念一遍
     private(set) var toast: Toast?
@@ -167,6 +223,12 @@ final class AppModel {
     @ObservationIgnored private var pairTask: Task<Void, Never>?
     /// App 在前台（回到后台时不查）
     @ObservationIgnored private var foreground = true
+    /// 这次打开 App 以来最后写给小组件的那一份（updateGlance）
+    @ObservationIgnored private var glanceWritten: GlanceSnapshot?
+    #if DEBUG
+    /// 截图用的小组件那一页（GlanceGallery，`-screen widgets`）：第几页
+    var glanceGallery: Int?
+    #endif
 
     init(demo: Bool = false) {
         let d = UserDefaults.standard
@@ -177,6 +239,7 @@ final class AppModel {
         accountPlan = d.string(forKey: "accountPlan") ?? ""
         accountTeam = AccountShelf.TeamPick(stored: d.string(forKey: "accountTeam") ?? "")
         costDays = d.bool(forKey: "costDays")
+        deckCells = Self.deckChoices.contains(d.integer(forKey: "deckCells")) ? d.integer(forKey: "deckCells") : 2
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
         let name = Texts.nonEmpty(d.string(forKey: "deviceName")) ?? Self.defaultName
         deviceName = name
@@ -213,6 +276,10 @@ final class AppModel {
         launching = []
         launchFailure = [:]
         endingSessions = []
+        managingOps = [:]
+        manageAsk = nil
+        reorderFor = nil
+        launcherJoined = [:]
         dismissToast()
         guide.reset(demo: b.isDemo)
         backend = b
@@ -254,7 +321,7 @@ final class AppModel {
 
     /// App 在前台、没在看终端时查列表（会话和账号的状态是同一次查到的；开着的终端在后面接着也查）：马上查一次，之后每 15 秒一次
     func updatePolling() {
-        if foreground && terminal == nil {
+        if foreground && (terminal == nil || wide) {
             startPolling()
         } else {
             stopPolling()
@@ -290,6 +357,7 @@ final class AppModel {
         loading = false
         listings = Dictionary(rows.map { ($0.peer.pid, $0) }, uniquingKeysWith: { a, _ in a })
         fetchedAt = Date()
+        updateGlance()
         // 开着的终端照新查到的说明更新（像能不能结束：刚远程启动的会话起的时候还不知道）
         for t in terminals {
             if let s = listings[t.peer.pid]?.sessions.first(where: { $0.sid == t.session.sid }) { t.adopt(s) }
@@ -297,6 +365,24 @@ final class AppModel {
     }
 
     func listing(_ p: Peer) -> PeerListing? { listings[p.pid] }
+
+    /// 小组件的那一份照现在查到的重写，写了让小组件重画（ios/Glance，docs/dev/ios.md「小组件」）：和上次写的一样、上次写的不到 5 分钟时
+    /// 不写（小组件写着「几分钟前更新」，差几分钟不要紧；不然每 15 秒重画一次）；一台都没问到（没网）时不写，留着上次的和它的时间；
+    /// 没有配对的电脑了就删掉。演示模式不碰
+    private func updateGlance() {
+        guard !isDemo else { return }
+        if peers.isEmpty {
+            guard GlanceStore.write(nil) else { return }
+            glanceWritten = nil
+        } else {
+            guard peers.contains(where: { listings[$0.pid].map { $0.failure == nil } ?? false }) else { return }
+            let s = GlanceSnapshot(hostedAccounts(), taken: fetchedAt ?? Date())
+            if let old = glanceWritten, old.accounts == s.accounts, s.taken.timeIntervalSince(old.taken) < 300 { return }
+            guard GlanceStore.write(s) else { return }
+            glanceWritten = s
+        }
+        WidgetCenter.shared.reloadAllTimelines()
+    }
 
     // MARK: 会话的先后
 
@@ -369,8 +455,27 @@ final class AppModel {
         pairing = .choosing
     }
 
-    /// 经链接打开 App（系统相机扫了二维码、点了链接）
+    /// 打开总览（点了小组件上账号以外的地方）：从显示着的终端退回来（开着的照样接着），换到小组件的那个工具
+    func openOverview(tool: String?) {
+        hideTerminal()
+        tab = .overview
+        accountPath = []
+        if let tool, AccountShelf.knownTools.contains(tool) { accountTool = tool }
+        refresh()
+    }
+
+    /// 经链接打开 App（系统相机扫了二维码、点了链接、点了小组件）
     func open(_ url: URL) {
+        // 小组件的（ios/Glance 的 GlanceLink）：cca-remote://account?p=配对&a=账号、cca-remote://overview?t=工具
+        if url.scheme == "cca-remote", let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.host == "account" || c.host == "overview" {
+            let q = Dictionary((c.queryItems ?? []).compactMap { i in i.value.map { (i.name, $0) } }, uniquingKeysWith: { a, _ in a })
+            if c.host == "account", let p = q["p"], let a = q["a"] {
+                openAccount(peer: p, account: a)
+            } else {
+                openOverview(tool: q["t"])
+            }
+            return
+        }
         guard let inv = PairInvite(url.absoluteString) else {
             pairing = .failed(nil, "这不是 cca 的配对链接。请在电脑上点「和手机配对…」，然后用本 App 扫描二维码。")
             return
@@ -427,6 +532,7 @@ final class AppModel {
             guard b === backend else { return }
             peers = b.peers()
             listings[p.pid] = nil
+            updateGlance()
             Pusher.shared.peersChanged(on: p.server)
             showToast("已取消和「\(p.name)」的配对", .success)
         }
@@ -434,8 +540,12 @@ final class AppModel {
 
     // MARK: 新建会话（远程启动）
 
-    /// 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有
-    func launcher(_ p: Peer) -> HostLauncher? { listings[p.pid]?.launcher }
+    /// 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有（只让远程管理的那一份不算：它没有模板、
+    /// 起不了会话，见 manageable）
+    func launcher(_ p: Peer) -> HostLauncher? {
+        guard let l = listings[p.pid]?.launcher, l.info.canLaunch else { return nil }
+        return l
+    }
 
     /// 用得了这个账号的模板（账号页的「新建会话」）：3.7.10 起的 cca 看模板能挑的账号，旧版的看模板自己定的账号
     func launchTemplates(on p: Peer, for account: AccountStatus) -> [LaunchTemplate] {
@@ -480,6 +590,7 @@ final class AppModel {
         guard terminals.count < Self.terminalLimit else { return ("terminals", Texts.terminalsFull(launch: true)) }
         let size = TerminalGrid.forLaunch
         let b = backend
+        await joinGap(peer)
         let r = await b.launch(peer: peer, launcher: l, template: t, account: account, cols: size.cols, rows: size.rows, line: line)
         guard b === backend else { return nil }   // 中途切了演示
         switch r {
@@ -509,6 +620,105 @@ final class AppModel {
         }
     }
 
+    // MARK: 远程管理
+
+    /// 那台电脑让这台手机管理它（电脑上的 cca App「远程会话」页的「允许远程管理」，或者 cca remote allow 手机 manage on）：账号的状态里的
+    /// manage（启动器暂时不在线时也知道），或者启动器的说明里的 m。没让的电脑上不放这几样操作（设置里说怎么打开）
+    func manageable(_ p: Peer) -> Bool {
+        status(p)?.manage == true || listings[p.pid]?.launcher?.info.canManage == true
+    }
+
+    /// 现在请不了的原因（按钮灰着，旁边、读屏说这一句）：启动器不在线、没回应，正在等它做上一样；nil 是请得了
+    func manageBlocked(_ p: Peer) -> String? {
+        guard let l = listings[p.pid]?.launcher, l.info.canManage else { return Texts.manageUnreached("no_session") }
+        if !l.usable { return l.busy ? "电脑没有回应（可能已休眠）" : "电脑暂时没有连接服务器" }
+        if managingOps[p.pid] != nil { return "正在等电脑完成上一项操作" }
+        return nil
+    }
+
+    /// 这台电脑正在做的那一样（按钮上写「刷新中…」这类）
+    func managingOp(on p: Peer) -> ManageOp? { managingOps[p.pid] }
+
+    /// 请那台电脑做一样（远程管理）：在 App 这里等回话（那一页关了也照样等），结果在底下的提示里说；要先同意的（重置额度）弹出来问。
+    /// 做完了、开始做了的过一会儿多查几次列表：电脑做完会马上放一轮账号的状态（放上来要几秒）。和 Mac App 里点的是同一条 cca 命令
+    func manage(_ op: ManageOp, on peer: Peer) {
+        if let why = manageBlocked(peer) {
+            showToast(why, .warning)
+            return
+        }
+        guard let l = listings[peer.pid]?.launcher else { return }
+        managingOps[peer.pid] = op
+        let b = backend
+        let account = manageAccountName(op, on: peer)
+        Task {
+            await joinGap(peer)
+            let r = await b.manage(peer: peer, launcher: l, op: op)
+            guard b === backend else { return }   // 中途切了演示
+            managingOps[peer.pid] = nil
+            switch r {
+            case .done:
+                showToast(Texts.manageDone(op, machine: peer.name, account: account), .success)
+                followUp(after: [2, 8])
+            case .pending:
+                showToast(Texts.managePending(op, machine: peer.name), .info)
+                followUp(after: [15, 40])
+            case .consent(let item, let title, let question, let detail):
+                if item == "reset_credit", case .reset(let a, false) = op {
+                    manageAsk = ManageAsk(peer: peer, op: .reset(account: a, granted: true), title: title, question: question, detail: detail)
+                } else {
+                    showToast(Texts.manageFailure(op, code: "host_consent", text: ""), .warning)
+                }
+            case .refused(let code, let text):
+                // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
+                if ["changed", "no_account", "denied", "unsupported"].contains(code) { refresh() }
+                showToast(Texts.manageFailure(op, code: code, text: text), .warning)
+            case .failed(let f):
+                if f.code == "no_session" || f.code == "nohost" { refresh() }
+                showToast(Texts.manageUnreached(f.code), .warning)
+            }
+        }
+    }
+
+    /// 电脑上问的那一句答了：同意了照它问的再请一次（这一次带着同意：启动器自己算这个账号的范围），不同意就算了
+    func answer(_ ask: ManageAsk, yes: Bool) {
+        manageAsk = nil
+        if yes { manage(ask.op, on: ask.peer) }
+    }
+
+    /// 提示里说的账号名字（改别名、重置额度、查一个账号的用量）：手机上看到的那个
+    private func manageAccountName(_ op: ManageOp, on p: Peer) -> String? {
+        let id: String?
+        switch op {
+        case .usage(_, let a): id = a
+        case .rename(let a, _), .reset(let a, _): id = a
+        case .cost, .remote, .reorder: id = nil
+        }
+        return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
+    }
+
+    /// 隔几秒多查几次列表（delays：从现在算起的秒数）
+    private func followUp(after delays: [Double]) {
+        let b = backend
+        Task {
+            var waited = 0.0
+            for d in delays {
+                try? await Task.sleep(for: .seconds(d - waited))
+                waited = d
+                guard b === backend else { return }
+                await fetch()
+            }
+        }
+    }
+
+    /// 同一台手机两次进同一个启动器要隔 3 秒：不够就先等一会儿（远程启动、远程管理都经它）
+    private func joinGap(_ p: Peer) async {
+        if let last = launcherJoined[p.pid] {
+            let wait = Self.joinGap - Date().timeIntervalSince(last)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        }
+        launcherJoined[p.pid] = Date()
+    }
+
     // MARK: 终端
 
     /// 接入一个会话，显示它的终端（推到现在这一页的导航里；账号页里点的，返回时回到账号页），别的终端照样接着。和 Mac App 的
@@ -530,6 +740,7 @@ final class AppModel {
         if let old, let i = terminals.firstIndex(where: { $0 === old }) {
             old.close()
             terminals[i] = t
+            if let j = deck.firstIndex(where: { $0 === old }) { deck[j] = t }   // 分栏里原地换上
         } else {
             terminals.append(t)
         }
@@ -541,17 +752,97 @@ final class AppModel {
         terminals.first { $0.peer.pid == pid && $0.session.sid == sid }
     }
 
-    /// 显示一个开着的终端：推到现在这一页的导航里（显示着别的终端时换成它）
+    /// 显示一个开着的终端：推到现在这一页的导航里（显示着别的终端时换成它）。iPad 分栏时放进「远程会话」右边（已经在那儿的就用那一格；
+    /// 没满接在后面，满了换掉正在用的那一格），换到那一页
     func show(_ t: TerminalSession) {
         guard terminals.contains(where: { $0 === t }) else { return }
-        terminalTab = tab
+        if wide {
+            place(t)
+            terminalTab = .sessions
+            tab = .sessions
+        } else {
+            terminalTab = tab
+        }
+        terminal = t
+        t.nudge()
+        if wide { t.showKeyboard() }   // 已经显示着的那一格接键盘（刚放进去的那一格出来时自己接）
+    }
+
+    /// 从终端返回：回到列表，终端照样接着（iPad 分栏时终端一直在右边，不用返回）
+    func hideTerminal() {
+        guard !wide else { return }
+        terminal = nil
+    }
+
+    /// 正看着终端（不自己弹新手教程这些）：iPad 分栏时是在「远程会话」页、右边有终端
+    var viewingTerminal: Bool { wide ? (tab == .sessions && !deck.isEmpty) : terminal != nil }
+
+    /// iPad 分栏里点了一格（或者它接了键盘）：键盘打的字进它，算正在用的那一格
+    func focus(_ t: TerminalSession) {
+        guard wide, terminal !== t, deck.contains(where: { $0 === t }) else { return }
+        terminal = t
+    }
+
+    /// 分栏里的一格换成另一个开着的终端（它已经显示在另一格里的，两格对调）
+    func replace(_ old: TerminalSession, with t: TerminalSession) {
+        guard let i = deck.firstIndex(where: { $0 === old }), terminals.contains(where: { $0 === t }) else { return }
+        if let j = deck.firstIndex(where: { $0 === t }) {
+            deck.swapAt(i, j)
+        } else {
+            deck[i] = t
+        }
         terminal = t
         t.nudge()
     }
 
-    /// 从终端返回：回到列表，终端照样接着
-    func hideTerminal() {
-        terminal = nil
+    /// 不在分栏里显示这个终端（还接着：在左边「已打开的终端」里，点它再显示）
+    func takeOut(_ t: TerminalSession) {
+        deck.removeAll { $0 === t }
+        if terminal === t { terminal = deck.first }
+    }
+
+    /// ⇧⌘] / ⇧⌘[（Mac App 的「下一个 / 上一个远程会话」）：在开着的终端之间换，连同会话列表那一格（到头了转回来）；没在看终端、
+    /// 又不在「远程会话」页时先换到那一页。iPad 分栏时列表一直在旁边，只在终端之间换
+    func cycleTerminals(by step: Int) {
+        guard !terminals.isEmpty else { return }
+        let now = terminal.flatMap { t in terminals.firstIndex { $0 === t } }
+        if wide {
+            guard tab == .sessions else {
+                tab = .sessions
+                return
+            }
+            let n = terminals.count
+            show(terminals[now.map { (($0 + step) % n + n) % n } ?? (step > 0 ? 0 : n - 1)])
+            return
+        }
+        if terminal == nil, tab != .sessions {
+            tab = .sessions
+            return
+        }
+        let n = terminals.count + 1   // 第 0 个是会话列表
+        let cur = now.map { $0 + 1 } ?? 0
+        let next = ((cur + step) % n + n) % n
+        if next == 0 { hideTerminal() } else { show(terminals[next - 1]) }
+    }
+
+    /// 放进分栏（已经在里面的不动）：没满接在后面，满了换掉正在用的那一格
+    private func place(_ t: TerminalSession) {
+        guard !deck.contains(where: { $0 === t }) else { return }
+        if deck.count < deckCells {
+            deck.append(t)
+        } else if let f = terminal, let i = deck.firstIndex(where: { $0 === f }) {
+            deck[i] = t
+        } else if !deck.isEmpty {
+            deck[deck.count - 1] = t
+        }
+    }
+
+    /// 分栏的格子少了：留下正在用的那一格和前面的几格
+    private func fitDeck() {
+        guard deck.count > deckCells else { return }
+        var keep = Array(deck.prefix(deckCells))
+        if let f = terminal, deck.contains(where: { $0 === f }), !keep.contains(where: { $0 === f }) { keep[keep.count - 1] = f }
+        deck = keep
     }
 
     /// 断开并关掉一个终端（不说是哪个就是显示着的那个；会话在电脑上照常运行），显示着的退回列表。会话已经结束了的，关掉时查一次列表
@@ -560,13 +851,15 @@ final class AppModel {
         let ended = t.isClosed
         t.close()
         terminals.remove(at: i)
-        if terminal === t { terminal = nil }
+        deck.removeAll { $0 === t }
+        if terminal === t { terminal = wide ? deck.first : nil }
         if ended { refresh() }
     }
 
     private func closeAllTerminals() {
         for t in terminals { t.close() }
         terminals = []
+        deck = []
         terminal = nil
     }
 

@@ -22,7 +22,7 @@ use super::peers::{self, Peer};
 use super::pty::{self, Size};
 use super::relay::{self, ctl_frame, Tunnel};
 use super::template::{self, LaunchDoc, Pick, Template};
-use super::{crypto, sig};
+use super::{crypto, ops, sig};
 use crate::cmd::arity;
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::flock;
@@ -45,7 +45,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-const USAGE: &str = "用法：remote-launcher [status] | serve [--if-down] | stop | plist cca的路径 | wanted | log";
+const USAGE: &str = "用法：remote-launcher [status] | serve [--if-down] | stop | plist cca的路径 | wanted [launch|manage] | log";
 /// LaunchAgent 的名字（bash 的 remote_launcher_install 也用它）
 const LABEL: &str = "local.cca.remote-launcher";
 /// 一台服务器上最多给几台手机放说明：一台一份、最长 4 KB 多，控制连接上一帧最多 32 KB
@@ -82,7 +82,7 @@ const OFF_RETRY: f64 = 600.0;
 const LOG_MAX: u64 = 64 * 1024;
 /// 起的会话只带这些环境变量（再加 TERM、CCA_REMOTE、CCA_REMOTE_HOSTED）：后台进程的环境是 launchd / cron 给的，别的不该带进会话。
 /// CCA_KEYSTORE（密钥存成文件，只给测试）要和启动器自己一样：会话的转接进程照它找配对的密钥
-const KEEP_ENV: &[&str] = &[
+pub(super) const KEEP_ENV: &[&str] = &[
     "HOME",
     "USER",
     "LOGNAME",
@@ -108,7 +108,26 @@ fn file(name: &str) -> String {
 
 /// 允许远程启动的手机、电脑（看和操作都让的才开得了：peers.rs 读的时候核对过，这里再守一道）；hub：只要在这台服务器上配的
 pub fn launch_peers(hub: Option<HubKind>) -> Vec<Peer> {
-    peers::load().into_iter().filter(|p| p.launch && p.can_launch() && hub.is_none_or(|h| p.hub == h)).collect()
+    peers::load().into_iter().filter(|p| p.launches() && hub.is_none_or(|h| p.hub == h)).collect()
+}
+
+/// 允许远程管理的手机（ops.rs：看和操作都让的手机才开得了，同上）
+pub fn manage_peers(hub: Option<HubKind>) -> Vec<Peer> {
+    peers::load().into_iter().filter(|p| p.manages() && hub.is_none_or(|h| p.hub == h)).collect()
+}
+
+/// 启动器要接着的：允许远程启动的、允许远程管理的
+fn served_peers(hub: Option<HubKind>) -> Vec<Peer> {
+    peers::load().into_iter().filter(|p| (p.launches() || p.manages()) && hub.is_none_or(|h| p.hub == h)).collect()
+}
+
+/// `remote-launcher wanted …`：有的话退出码 0，没有 1
+fn wanted(v: &[Peer]) -> R<()> {
+    if v.is_empty() {
+        exit(1)
+    } else {
+        Ok(())
+    }
 }
 
 /// 后台进程在不在跑：它一直拿着 launcher.lock 的锁。只读着打开、试一下（不建文件：CCA_RO 下也能问）
@@ -133,14 +152,10 @@ pub fn cmd_remote_launcher(args: &[String]) -> R<()> {
             crate::out!("{}", plist_text(cca)?);
             Ok(())
         }
-        // 有没有允许远程启动的手机：bash 的 remote_launcher_sync 照它装上 / 卸掉后台进程
-        [a] if a == "wanted" => {
-            if launch_peers(None).is_empty() {
-                exit(1)
-            } else {
-                Ok(())
-            }
-        }
+        // 有没有允许远程启动、远程管理的手机：bash 的 remote_launcher_sync 照它装上 / 卸掉后台进程；launch、manage：只看这一样（给人看的说明）
+        [a] if a == "wanted" => wanted(&served_peers(None)),
+        [a, w] if a == "wanted" && w == "launch" => wanted(&launch_peers(None)),
+        [a, w] if a == "wanted" && w == "manage" => wanted(&manage_peers(None)),
         [a] if a == "log" => print_log(),
         _ => die(USAGE),
     }
@@ -232,7 +247,7 @@ fn serve(if_down: bool) -> R<()> {
         }
         return Ok(());
     }
-    if launch_peers(None).is_empty() {
+    if served_peers(None).is_empty() {
         return Ok(());
     }
     // SAFETY: getpid 没有参数、不会失败
@@ -259,7 +274,7 @@ fn serve(if_down: bool) -> R<()> {
             if stamp != Some(s) {
                 stamp = Some(s);
                 let mut want: Vec<HubKind> = Vec::new();
-                for p in launch_peers(None) {
+                for p in served_peers(None) {
                     if !want.contains(&p.hub) {
                         want.push(p.hub);
                     }
@@ -382,10 +397,19 @@ fn status() -> R<()> {
         let names: Vec<String> = phones.iter().map(|p| clean(&p.name, 40)).collect();
         crate::out!("远程启动开着：{} 台配对的设备能用模板新建会话（{}）", phones.len(), names.join("、"));
     }
+    let managers = manage_peers(None);
+    if !managers.is_empty() {
+        let names: Vec<String> = managers.iter().map(|p| clean(&p.name, 40)).collect();
+        crate::out!(
+            "远程管理开着：{} 台手机能让这台电脑马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度（{}）",
+            managers.len(),
+            names.join("、")
+        );
+    }
     if running() {
         let pid = state_int(&state(), "pid");
         crate::out!("后台进程：在运行（进程号 {pid}）");
-    } else if !phones.is_empty() {
+    } else if !phones.is_empty() || !managers.is_empty() {
         crate::out!("后台进程：没在运行（cca remote launcher serve 起它；装上了的话登录以后自己起来）");
     }
     crate::out!("模板：{} 个（cca remote template 看）", template::load().len());
@@ -415,16 +439,22 @@ fn print_log() -> R<()> {
 // 转接进程（一台服务器一个）
 // ---------------------------------------------------------------------------
 
-/// 这台服务器上允许远程启动的手机，各带配对的密钥；读不出密钥的另外交出来
+/// 这台服务器上允许远程启动、远程管理的手机，各带配对的密钥；读不出密钥的另外交出来
 fn allowed_now(hub: HubKind) -> (Vec<Allowed>, Vec<Peer>) {
-    link::with_secrets(launch_peers(Some(hub)), PEERS_MAX)
+    link::with_secrets(served_peers(Some(hub)), PEERS_MAX)
 }
 
-/// ANNOUNCE：同一份说明给每台手机各封一份（账号的编号按各自的配对算：`LaunchDoc::for_peer`；还没算出说明时是空的）
+/// 各台手机能做哪几样（远程启动、远程管理）：变了要重新说一遍说明（`Link::refresh` 只看配对和看 / 操作变没变）
+fn served_shape(allowed: &[Allowed]) -> Vec<(String, bool, bool)> {
+    allowed.iter().map(|a| (a.peer.pid.clone(), a.peer.launches(), a.peer.manages())).collect()
+}
+
+/// ANNOUNCE：同一份说明给每台手机各封一份（账号的编号按各自的配对算：`LaunchDoc::for_peer`；只让远程管理的手机那一份不带模板、账号；
+/// 还没算出说明时是空的）
 fn announce(sid: &str, allowed: &[Allowed], doc: Option<&LaunchDoc>) -> Vec<u8> {
     let blobs = Dict::new();
     for a in allowed {
-        let plain = doc.map_or_else(Dict::new, |d| d.for_peer(&a.secret));
+        let plain = doc.map_or_else(Dict::new, |d| d.for_peer(&a.secret, a.peer.launches(), a.peer.manages()));
         if let Ok(b) = crypto::launch_seal(&a.secret, &a.peer.pid, sid, &plain) {
             blobs.set(a.peer.pid.as_str(), b);
         }
@@ -440,20 +470,27 @@ struct Gate {
 }
 
 impl Gate {
-    /// 一台手机接进来（分得出子进程的都接）：交出这一次是不是起得太勤了——同一台手机两次接进来隔得不够 JOIN_GAP 秒，或者一分钟里
-    /// 起成的会话已经有 LAUNCHES_PER_MIN 个——是的话接上以后回它 `rate`（不理它的话，手机等到服务器说这边没来，说的原因就错了）。
-    /// 隔得够的记下这一次的时候
-    fn admit(&mut self, pid: &str) -> bool {
+    /// 一台手机接进来（分得出子进程的都接）：交出这一次是不是太勤了——同一台手机两次接进来隔得不够 JOIN_GAP 秒（soon），一分钟里
+    /// 起成的会话已经有 LAUNCHES_PER_MIN 个（full：只管起会话，远程管理不算）——是的话接上以后回它 `rate`（不理它的话，手机等到服务器
+    /// 说这边没来，说的原因就错了）。隔得够的记下这一次的时候
+    fn admit(&mut self, pid: &str) -> Busy {
         let now = monotonic();
         while self.launched.front().is_some_and(|t| now - t > 60.0) {
             self.launched.pop_front();
         }
-        let again = self.joined.get(pid).is_some_and(|t| now - t < JOIN_GAP);
-        if !again {
+        let soon = self.joined.get(pid).is_some_and(|t| now - t < JOIN_GAP);
+        if !soon {
             self.joined.insert(pid.to_string(), now);
         }
-        again || self.launched.len() >= LAUNCHES_PER_MIN
+        Busy { soon, full: self.launched.len() >= LAUNCHES_PER_MIN }
     }
+}
+
+/// `Gate::admit` 的结果
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Busy {
+    soon: bool,
+    full: bool,
 }
 
 /// `remote-link --launcher Team编号 会话编号`（后台进程起的；link.rs 的 cmd_remote_link 转过来）
@@ -470,6 +507,7 @@ pub fn cmd_launcher_link(args: &[String]) -> R<()> {
     let mut unread: Vec<String> = Vec::new(); // 记过「读不出密钥」的手机：读出来以前不再记
     let (mut tstamp, mut built) = (None, f64::NEG_INFINITY);
     let (mut doc, mut doc_text): (Option<LaunchDoc>, String) = (None, String::new());
+    let mut shape = served_shape(&link.allowed);
     let mut buf = [0u8; 256];
     loop {
         let now = monotonic();
@@ -485,8 +523,10 @@ pub fn cmd_launcher_link(args: &[String]) -> R<()> {
                 log_line(&p.name, "读不出这个配对的密钥（钥匙串），过一会儿再试：读出来以前它上面没有「新建会话」");
             }
             unread = link.missing.iter().map(|p| p.pid.clone()).collect();
-            // 模板、账号表、各个 Team 的配置变了（隔一阵也重新算一遍）：说明不一样了就在原来的控制连接上再说一遍（服务器整份换掉）
+            // 模板、账号表、各个 Team 的配置变了（隔一阵也重新算一遍）：说明不一样了就在原来的控制连接上再说一遍（服务器整份换掉）；
+            // 手机能做的变了（开关了远程启动、远程管理）也是
             let t = template::stamp();
+            let mut again = false;
             if tstamp.as_ref() != Some(&t) || now - built >= DOC_EVERY {
                 (tstamp, built) = (Some(t), now);
                 forget_grants(); // 这个进程一直开着：各个 Team 的配置（账号归谁、走哪台服务器）每次算说明前重读
@@ -494,9 +534,17 @@ pub fn cmd_launcher_link(args: &[String]) -> R<()> {
                 let text = fresh.text();
                 if text != doc_text {
                     (doc, doc_text) = (Some(fresh), text);
-                    if let Some(c) = link.ctl.as_mut() {
-                        c.out.extend(announce(sid, &link.allowed, doc.as_ref()));
-                    }
+                    again = true;
+                }
+            }
+            let now_shape = served_shape(&link.allowed);
+            if now_shape != shape {
+                shape = now_shape;
+                again = true;
+            }
+            if again {
+                if let Some(c) = link.ctl.as_mut() {
+                    c.out.extend(announce(sid, &link.allowed, doc.as_ref()));
                 }
             }
         }
@@ -513,22 +561,30 @@ pub fn cmd_launcher_link(args: &[String]) -> R<()> {
             }
         }
         for p in &woke.joins {
-            link.join(p, |a| gate.admit(&a.peer.pid), |j, limited| kid_serve(j, hub, limited));
+            link.join(p, |a| gate.admit(&a.peer.pid), |j, busy| kid_serve(j, hub, busy));
         }
     }
     link.finish();
     Ok(())
 }
 
-/// 子进程里：一台手机接进来要起会话。握手、等它说起哪个、查、起、回话、记一笔。退出码：起成了是 EXIT_LAUNCHED
-fn kid_serve(j: &Join, hub: HubKind, limited: bool) -> i32 {
+/// 子进程里：一台手机接进来要起会话（LAUNCH）、要这台电脑做一样事（MANAGE：ops.rs）。握手、等它说要什么、查、做、回话、记一笔。
+/// 退出码：起成了会话是 EXIT_LAUNCHED
+fn kid_serve(j: &Join, hub: HubKind, busy: Busy) -> i32 {
     let Ok(mut tun) = j.tunnel() else { return 1 };
-    let Some(raw) = wait_ask(&mut tun, j.parent) else { return 1 };
+    let Some((kind, raw)) = wait_ask(&mut tun, j.parent) else { return 1 };
+    if kind == local::MANAGE {
+        let reply = ops::serve(&mut tun, j.parent, hub, j.a, busy.soon, &raw);
+        tun.send(&local::frame(local::MANAGED, json::dumps(&V::Dict(reply), json::Fmt::new().utf8().compact()).as_bytes()));
+        tun.drain(2.0);
+        tun.close();
+        return 0;
+    }
     let mut what = String::new();
     let result = match Ask::parse(&raw) {
         Some(ask) => {
             what = ask.id.clone();
-            launch(hub, j.a, &ask, limited, &mut what)
+            launch(hub, j.a, &ask, busy.soon || busy.full, &mut what)
         }
         None => Err("bad"),
     };
@@ -608,14 +664,15 @@ fn sessions_max(hub: HubKind) -> usize {
     }
 }
 
-/// 等手机说要起哪个（LAUNCH 帧；别的帧不理：启动器不是会话），最多 ASK_WAIT 秒；断了、分出它的进程不在了是 None
-fn wait_ask(tun: &mut Tunnel, parent: libc::pid_t) -> Option<Vec<u8>> {
+/// 等手机说要什么（LAUNCH、MANAGE 帧，交出是哪一种和内容；别的帧不理：启动器不是会话），最多 ASK_WAIT 秒；断了、分出它的进程
+/// 不在了是 None
+fn wait_ask(tun: &mut Tunnel, parent: libc::pid_t) -> Option<(u8, Vec<u8>)> {
     let end = monotonic() + ASK_WAIT;
     let mut dec = Decoder::default();
     loop {
         loop {
             match dec.next() {
-                Ok(Some((local::LAUNCH, p))) => return Some(p),
+                Ok(Some((kind @ (local::LAUNCH | local::MANAGE), p))) => return Some((kind, p)),
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(()) => return None,
@@ -749,7 +806,7 @@ fn log(peer: &str, what: &str, result: &Result<String, &'static str>) {
 }
 
 /// launch.log 记一行 `时间  手机  text`。到 LOG_MAX 换一个文件（launch.log.1）
-fn log_line(peer: &str, text: &str) {
+pub(super) fn log_line(peer: &str, text: &str) {
     let f = file("launch.log");
     if std::fs::metadata(&f).is_ok_and(|m| m.len() > LOG_MAX) {
         let _ = std::fs::rename(&f, format!("{f}.1"));
@@ -815,18 +872,19 @@ mod tests {
     #[test]
     fn rapid_joins_get_rate() {
         let mut g = Gate::default();
-        assert!(!g.admit("p1"), "头一次");
-        assert!(g.admit("p1"), "同一台 3 秒内又来：接上以后回 rate");
-        assert!(!g.admit("p2"), "别的手机不受影响");
+        let calm = Busy { soon: false, full: false };
+        assert_eq!(g.admit("p1"), calm, "头一次");
+        assert_eq!(g.admit("p1"), Busy { soon: true, full: false }, "同一台 3 秒内又来：接上以后回 rate");
+        assert_eq!(g.admit("p2"), calm, "别的手机不受影响");
         // 隔得不够的那一次不算：从上一次接上的时候算
         g.joined.insert("p1".into(), monotonic() - JOIN_GAP - 0.1);
-        assert!(!g.admit("p1"), "隔够了");
+        assert_eq!(g.admit("p1"), calm, "隔够了");
         for _ in 0..LAUNCHES_PER_MIN {
             g.launched.push_back(monotonic());
         }
-        assert!(g.admit("p3"), "一分钟里起成的已经够多了");
+        assert_eq!(g.admit("p3"), Busy { soon: false, full: true }, "一分钟里起成的已经够多了：只管起会话（远程管理照样做）");
         g.launched.iter_mut().for_each(|t| *t -= 61.0);
-        assert!(!g.admit("p4") && g.launched.is_empty(), "一分钟以前的不算");
+        assert!(g.admit("p4") == calm && g.launched.is_empty(), "一分钟以前的不算");
     }
 
     #[test]

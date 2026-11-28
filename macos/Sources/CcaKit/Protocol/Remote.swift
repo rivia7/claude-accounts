@@ -186,9 +186,12 @@ struct RemotePeer: Decodable, Sendable, Equatable, Identifiable {
     /// 它能用这台 Mac 上的模板新建会话（远程启动，`cca remote allow <配对的 id> launch on`，PROTOCOL 9.4）。能看和操作的才会是 true
     /// （改成只看、不让时 cca 一起关掉）；3.7.6 只给手机，有 `hello.remote_launch_machines` 的 cca 配对过的电脑也行。旧版 cca 没有这个字段，当成 false
     var launch: Bool
+    /// 它能在手机上管理这台 Mac（远程管理，`cca remote allow <配对的 id> manage on`，PROTOCOL 9.2）：只给能看和操作的手机（`web`）
+    /// （改成只看、不让时 cca 一起关掉）。旧版 cca 没有这个字段，当成 false
+    var manage: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, short, name, incoming, shown, state, web, team, launch
+        case id, short, name, incoming, shown, state, web, team, launch, manage
         case pairedEpoch = "paired_epoch"
     }
 
@@ -207,6 +210,7 @@ struct RemotePeer: Decodable, Sendable, Equatable, Identifiable {
         web = c.bool(.web) ?? false
         team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
         launch = c.bool(.launch) ?? false
+        manage = c.bool(.manage) ?? false
     }
 }
 

@@ -1,0 +1,172 @@
+import CcaRemoteKit
+import SwiftUI
+
+// 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（电脑上的 cca App「远程会话」页的「允许远程管理」），手机上
+// 请电脑马上刷新用量、统计折合金额、开关远程会话、改别名、调整顺序、重置额度。都在电脑上运行 cca 的同一条命令（Mac App 里点的那几样），
+// 要先同意的（重置额度）照电脑上的 cca 问的那几句在手机上问；结果在底下的提示里说（AppModel.manage）
+
+/// 一节标题右边的一个操作（Mac App 的 SectionAction：刷新用量、刷新折合金额；一行信息右边的「重置额度…」也是它）：电脑正在做这一样时
+/// 写「…中」、转圈；请不了（电脑离线、没回应、正在做上一样）时灰着，读屏说为什么。compact：只画图标（标题那一行放不下时）
+struct ManageAction: View {
+    let title: String
+    let busyTitle: String
+    let systemImage: String
+    let busy: Bool
+    let blocked: String?
+    var hint: String?
+    var compact = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if busy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: systemImage)
+                }
+                if !compact { Text(busy ? busyTitle : title).lineLimit(1) }
+            }
+            .font(.caption.weight(.medium))
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .disabled(busy || blocked != nil)
+        .accessibilityLabel(busy ? busyTitle : title)
+        .accessibilityHint(blocked ?? hint ?? "")
+    }
+}
+
+/// 一台电脑的标题右边的「⋯」（那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到的账号）、
+/// 统计折合金额、调整顺序（总览上正在看的这个工具的账号）、打开 / 关闭远程会话。现在请不了时各项灰着，最上面一行说为什么；电脑正在做
+/// 一样时「⋯」换成转圈
+struct MachineMenu: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    /// 调整哪个工具的账号的顺序（总览上正在看的那个）；nil 是不放这一项
+    var reorderTool: String?
+
+    var body: some View {
+        let blocked = model.manageBlocked(peer)
+        let st = model.status(peer)
+        let running = model.managingOp(on: peer)
+        Menu {
+            if let blocked { Text(blocked) }
+            Section {
+                Button { model.manage(.usage(tool: nil, account: nil), on: peer) } label: {
+                    Label("刷新用量", systemImage: "arrow.clockwise")
+                }
+                Button { model.manage(.cost, on: peer) } label: {
+                    Label("统计折合金额", systemImage: "dollarsign.circle")
+                }
+                if let tool = reorderTool, Self.canReorder(st, tool: tool) {
+                    Button { model.reorderFor = ReorderTarget(peer: peer, tool: tool) } label: {
+                        Label("调整 \(Texts.toolName(tool)) 账号的顺序…", systemImage: "arrow.up.arrow.down")
+                    }
+                }
+                if let on = st?.remoteOn {
+                    Button { model.manage(.remote(on: !on), on: peer) } label: {
+                        Label(on ? "关闭远程会话" : "打开远程会话", systemImage: on ? "pause.circle" : "play.circle")
+                    }
+                }
+            }
+            .disabled(blocked != nil)
+        } label: {
+            Group {
+                if running != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+            .font(.body)
+            .frame(minWidth: 32, minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("管理「\(peer.name)」")
+        .accessibilityValue(running.map { "正在" + Texts.manageWhat($0) } ?? "")
+    }
+
+    /// 能不能调整顺序：这个工具在这台电脑上有两个以上的账号，账号都放上来了（有没放上来的，排出来的不是全部：电脑会说账号变过了）
+    static func canReorder(_ st: HostStatus?, tool: String) -> Bool {
+        guard let st, !st.off, st.more == 0 else { return false }
+        return st.accounts.filter { $0.tool == tool }.count >= 2
+    }
+}
+
+/// 「调整顺序」（Mac App 侧栏里上下拖动账号，cca reorder）：一台电脑上一个工具的账号（这台手机看得到的那几个；订阅的账号在前、第三方 API
+/// 在后，和 Mac App 一样各组里拖），点「完成」请电脑照这个先后写进账号表（这台手机看不到的账号不动）。总览和各页的先后都照账号表；
+/// 端口、路由器、头像的颜色不变
+struct ReorderSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let target: ReorderTarget
+    @State private var official: [AccountStatus] = []
+    @State private var api: [AccountStatus] = []
+    @State private var original: [String] = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !official.isEmpty {
+                    Section {
+                        ForEach(official) { row($0) }
+                            .onMove { official.move(fromOffsets: $0, toOffset: $1) }
+                    } header: {
+                        Text(Texts.toolName(target.tool))
+                    }
+                }
+                if !api.isEmpty {
+                    Section {
+                        ForEach(api) { row($0) }
+                            .onMove { api.move(fromOffsets: $0, toOffset: $1) }
+                    } header: {
+                        Text("第三方 API")
+                    }
+                }
+                Section {
+                } footer: {
+                    Text("拖动右边的把手调整先后，点「完成」后「\(target.peer.name)」上的 cca 按这个顺序保存（和在电脑上拖动一样；端口、路由器、头像的颜色都不变）。"
+                         + (model.manageBlocked(target.peer).map { "\n" + $0 } ?? ""))
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("调整顺序")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        model.manage(.reorder(tool: target.tool, order: (official + api).map(\.id)), on: target.peer)
+                        dismiss()
+                    }
+                    .disabled((official + api).map(\.id) == original || model.manageBlocked(target.peer) != nil)
+                }
+            }
+        }
+        .onAppear {
+            guard original.isEmpty else { return }
+            let mine = model.status(target.peer)?.accounts.filter { $0.tool == target.tool } ?? []
+            official = mine.filter { !$0.isAPI }
+            api = mine.filter(\.isAPI)
+            original = mine.map(\.id)
+        }
+    }
+
+    private func row(_ a: AccountStatus) -> some View {
+        HStack(spacing: 12) {
+            AccountAvatar(account: a, size: 30)
+            Text(Texts.nonEmpty(a.name) ?? "账号").lineLimit(1)
+            Spacer(minLength: 6)
+            if a.isAPI {
+                if let m = a.model { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            } else if !a.plan.isEmpty {
+                PlanBadge(plan: a.plan, tier: a.tier)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

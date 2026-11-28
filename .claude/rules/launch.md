@@ -59,5 +59,9 @@ paths:
   不认 `accounts` 的旧 App、cca 看模板那一行的 `a`、`aid`（`ANY_ACCOUNT`）；`--account`：`start.rs` 的 `pick_for` ↔ PROTOCOL 9.5 ↔ Mac App 的 `RemoteLaunchDraft`
 - 会话的上限：`launch.rs` 的 `sessions_max`（服务器的级别到 3 是 100 个，不到是 7 个）↔ 服务端 `limits.rs` 的 `sessions_dev`（101）↔ `server::LEVEL`、
   `team::SERVER_NEED`；Mac App 的 `remoteTerminalLimit`（100）
+- 远程管理（docs/dev/launch.md「远程管理」）：MANAGE `0x0a` / MANAGED `0x19`（`op`、字段、`code`）、说明的 `m`、`launch`：server/README.md「启动器」↔ `ops.rs`（`Op::parse`、`answer`）、
+  `template.rs` 的 `for_peer` ↔ `kit/relay.rs` ↔ CcaRemoteKit 的 `Manage.swift`（`ios/Tests/KitTests`、`ccaguest manage`、`tests/ios_kit.rs`）、iOS 的 `Texts`；
+  `ops.rs` 的 `WAIT` 比 `ManageWait` 短，`launch.rs` 的 `JOIN_GAP` 比 iOS 的 `AppModel.joinGap` 短；开关 `manage`、`--show` 第 7 列、
+  同意项 `remote_manage`、hello 的 `remote_manage`：`cca` ↔ PROTOCOL 2.1、4.2、9.1 ↔ Swift 的 `HelloDoc`、`RemotePeer`、`ConsentItem` ↔ `macos/Tests/Fixtures`
 - 后台进程：bash 的 `REMOTE_LAUNCHER_LABEL` ↔ `launch.rs` 的 `LABEL`；`plist_text` ↔ 回归 11b3c 核对 LaunchAgent 的那一条 ↔ `tests/setup.sh` 假的 launchctl 的用户域（`gui/<uid>`）；
   Linux 的记号 `REMOTE_LAUNCHER_TAG`（crontab 那两行，改了的话旧的那两行也要认得、删得掉）；`cca restore` 先 `remote_launcher_remove`（docs/dev/uninstall.md）
