@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.0-beta.8", title: "Team 能给每个账号单独定收登录邮件的 Gmail", points: [
+            .init(symbol: "envelope.badge.person.crop",
+                  text: "Team 的管理员可以给 Team 里的 Claude 账号各设一个收登录邮件的 Gmail 和它的应用专用密码（App 里在「设备和账号」，命令是 cca team mail），拿到这个账号的设备照它收，不用各自配置。"),
+            .init(symbol: "key",
+                  text: "应用专用密码只发给拿到这个账号的设备；移除设备收不回它已经拿到的，要去 Google 那边撤销。信任的转发中转也能单独给一个账号（cca team forwarder）。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "几位管理员要一起更新：旧版本的 cca 发布配置时会丢掉这两项，还没更新的设备照它们自己配的；iPhone 上的 App、Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.0-beta.7", title: "在 iPhone 上远程管理这台 Mac", points: [
             .init(symbol: "iphone",
                   text: "在「远程会话」页给配对的 iPhone 打开「允许远程管理」后，手机上就能让这台 Mac 马上查一次用量、统计折合金额、打开或关闭远程会话。"),
