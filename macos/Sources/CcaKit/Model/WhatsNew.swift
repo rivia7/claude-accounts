@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.0-beta.7", title: "在 iPhone 上远程管理这台 Mac", points: [
+            .init(symbol: "iphone",
+                  text: "在「远程会话」页给配对的 iPhone 打开「允许远程管理」后，手机上就能让这台 Mac 马上查一次用量、统计折合金额、打开或关闭远程会话。"),
+            .init(symbol: "pencil",
+                  text: "手机上还能改账号的别名、调整账号的顺序、重置 ChatGPT 账号的额度；每次重置前先在手机上问你，和这里问的一样。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "要配合 TestFlight 上新的 iPhone App，它另有 iPad 分栏和主屏幕的小组件「账号额度」；Team 的服务器不用更新。"),
+            .init(symbol: "dollarsign.circle",
+                  text: "ChatGPT 账号的折合金额也算上 Codex 压缩过的旧会话记录，更新后从头重算一遍；Antigravity 的福利页改叫 Google Builders Hub。"),
+        ]),
         ReleaseNote(version: "3.8.0-beta.6", title: "Codex 的凭证防护挡得更全了", points: [
             .init(symbol: "lock.shield",
                   text: "cca 启动的 Codex 会话可以改文件时，它运行的命令也改不了 ~/.cca 了：往 Team 的密钥目录里新建文件、改设置、改各账号的目录都会被拒，登录凭证照样读不到；Mac、Linux 上都一样。"),
