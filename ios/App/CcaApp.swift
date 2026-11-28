@@ -66,6 +66,8 @@ struct CcaApp: App {
         // 按 Team 筛（-team outside、-team team:示例 Team）：没写的是全部账号
         model.accountTeam = AccountShelf.TeamPick(stored: value("-team") ?? "")
         model.costDays = args.contains("-days")
+        // 折合金额看哪台设备（-scope d:设备编号，演示数据的编号在 DemoAccounts）：没写的是所有设备
+        model.costScope = value("-scope").flatMap(CostScope.init(rawValue:)) ?? .all
         // 提示卡片都关掉（像点过「知道了」；演示模式只记在内存里）
         if value("-tips") == "off" {
             for t in TipCard.ID.allCases { model.guide.dismiss(t) }

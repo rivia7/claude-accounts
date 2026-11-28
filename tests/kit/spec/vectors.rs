@@ -276,9 +276,14 @@ fn account_status() {
     assert_eq!(hex(&k.0), "6a55edc52165b0754462b3e85e129d733c16c26d366132b3576a94c2f6a8e24a");
     assert_eq!(hex(&k.1), "8ec54fb9ca191f90fb8fec987036170e2aa6f75ca8c5c74bea47ec85c8fc6906");
     let doc = obj! { "v" => 1, "machine" => "书房", "accounts" => Value::List(Vec::new()), "at" => 1794000000 };
-    assert_eq!(status_plain(&doc).len(), 256);
+    let plain = status_plain(&doc);
+    assert_eq!((plain.len(), plain[0]), (256, 0x78), "zlib 压过、补齐到 256");
     let blob = status_seal(&p, pid, &doc);
     assert_eq!(status_open(&p, pid, &blob).as_ref(), Some(&doc));
+    let old = seal(STATUS, &status_keys(&p), &[pid], &pad(doc.compact().into_bytes(), 256, b' '));
+    assert_eq!(status_open(&p, pid, &old).as_ref(), Some(&doc), "以前的 cca 放的、没压过的也认");
+    let bomb = seal(STATUS, &status_keys(&p), &[pid], &miniz_oxide::deflate::compress_to_vec_zlib(&vec![b' '; 5 << 20], 9));
+    assert_eq!(status_open(&p, pid, &bomb), None, "解出来超过 4 MiB 的不要");
     assert_eq!(status_open(&p, &"f".repeat(32), &blob), None, "别的配对的");
     assert_eq!(note_open(&p, pid, &blob), None, "通知的密钥解不开它");
     assert_eq!(status_open(&p, pid, &note_seal(&p, pid, &doc)), None, "它的密钥也解不开通知");

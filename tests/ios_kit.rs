@@ -273,21 +273,37 @@ fn against_the_spec(t: &mut Ctx) {
         }
     };
     // 折合金额（status.rs 的 cost_of 给的样子）：按周的有一项是 120 小时（中间换过切法），开始有记录的时间在第二项里面；按模型、
-    // 按设备的各有一项特别的（没名字的是没按模型记下的那一部分，暂按别的模型的价格估算的带第四项；少几项的设备不要）
+    // 按设备的各有一项特别的（没名字的是没按模型记下的那一部分；以前的 cca 给的只有三四样；少几项的设备不要）。3.8.0 起：每一项的请求数、
+    // 其中没有公开价格的（比金额少几项的从后往前对齐）、今天是那台电脑上的哪天、读缓存的和输入的 token、没有公开价格的模型、没算进来的设备的
+    // 名字；按模型的每一行带请求数、缓存命中率、token；每台设备带编号（不是 16 个小写十六进制字符的不要），两台以上时带它自己的那一份
     let (week_end, day_end) = (now + 3.0 * 86400.0, now + 2.0 * 3600.0);
     let cost = obj! {
         "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 1250, 4800, 483], "week_end" => week_end,
         "week_hours" => list![168, 168, 120, 168], "days" => list![120, 0, 377], "day_end" => day_end, "sum" => list![6533, 497],
         "average" => list![4800, Value::Null], "average_n" => list![1, 0], "cache_hit" => list![0.973, Value::Null], "sync" => "error",
-        "missing" => 2,
+        "missing" => 2, "missing_names" => list!["mini\u{202e}", "", "air"],
+        "req" => list![list![1, 2, 3, 4], list![5, 6]], "unpriced" => list![list![0, 0, 1, 0], list![0, 0, 0]], "day_date" => "2026-11-01",
+        "hit_tokens" => list![list![973, 1000], Value::Null], "unpriced_models" => list!["codex-auto-review", ""], "unpriced_n" => 1,
         "models" => list![
-            list!["claude-opus-5-5", 5000, 400],
+            list!["claude-opus-5-5", 5000, 400, Value::Null, list![30, 4], list![0, 0], list![0.97, 0.5], list![list![97, 100], list![1, 2]]],
             list![Value::Null, 1533, 97],
-            list!["claude-haiku-5-6", 0, 0, "claude-haiku-5-5"]
+            list!["claude-haiku-5-6", 0, 0, "claude-haiku-5-5", list![3, 0], list![3, 0], list![Value::Null, Value::Null]]
         ],
         "devices" => list![
-            list!["studio-mac", 1, 5000, 400, 0, now - 60.0],
-            list!["office-imac\u{202e}", 0, 1533, 97, 1, Value::Null],
+            list![
+                "studio-mac",
+                1,
+                5000,
+                400,
+                0,
+                now - 60.0,
+                obj! {
+                    "k" => "0123456789abcdef", "weeks" => list![1250, 3750], "days" => list![0, 0, 400], "sum" => list![5000, 400],
+                    "average" => list![3750, Value::Null], "average_n" => list![1, 0], "cache_hit" => list![0.9, Value::Null],
+                    "models" => list![list!["claude-opus-5-5", 5000, 400, Value::Null, list![20, 3], list![0, 0], list![0.9, Value::Null]]]
+                }
+            ],
+            list!["office-imac\u{202e}", 0, 1533, 97, 1, Value::Null, obj! { "k" => "BAD" }],
             list!["short", 1]
         ]
     };
@@ -380,7 +396,15 @@ fn against_the_spec(t: &mut Ctx) {
     let sdoc = obj! {
         "v" => 1, "machine" => "box\u{202e}", "more" => 3, "at" => now - 30.0,
         "accounts" => list![alice, bob, carol, dave, gem, bad, fay, gus, hal, ivy],
-        "cost" => obj! { "prices_date" => "2026-11-01", "updated" => now - 240.0, "unattributed" => 312, "brief" => true },
+        // 3.8.0 起还有这台电脑在设备列表里的编号、它自己认不出账号的用量（cca 在 brief 时不带 orphan：这里只看手机认不认）
+        "cost" => obj! {
+            "prices_date" => "2026-11-01", "updated" => now - 240.0, "unattributed" => 312, "brief" => true, "me" => "fedcba9876543210",
+            "orphan" => obj! {
+                "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 0, 0, 312], "week_end" => week_end, "week_hours" => list![168, 168, 168, 168],
+                "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
+                "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "name" => "studio-mac\u{202e}"
+            }
+        },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
         "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "remote" => true, "allow" => "view",
         "problems" => list![
@@ -411,6 +435,13 @@ fn against_the_spec(t: &mut Ctx) {
             "note" => spec::note_seal(&p, &pid, &sdoc),
             "v2" => spec::status_seal(&p, &pid, &patched(sdoc.clone(), &[("v", Value::from(2))])),
             "lean" => spec::status_seal(&p, &pid, &lean),
+            // 以前的 cca 放的没压过的 JSON（照样认）；解出来超过 4 MiB 的（不要）
+            "plain" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &{
+                let mut b = sdoc.compact().into_bytes();
+                b.resize(b.len().div_ceil(256) * 256, b' ');
+                b
+            }),
+            "bomb" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &miniz_oxide::deflate::compress_to_vec_zlib(&vec![b' '; 5 << 20], 9)),
             // 新加的那几样清理过的样子（KitTests 里核对；放不下时那台电脑那几样照样带着）
             "want_more" => obj! {
                 "region" => "某地", "team" => "示例 Team", "outdated" => "Max", "model" => "model-x", "cca" => "3.8.0", "update" => "3.8.1",

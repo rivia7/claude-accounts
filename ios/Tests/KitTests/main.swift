@@ -249,11 +249,28 @@ if let st = v["status"] as? [String: Any] {
         check(c.weeksTotal == 6533 && c.daysTotal == 497 && c.averageWeek == 4800 && c.averageDay == nil && c.averageWeeks == 1 && c.averageDays == 0
               && c.cacheHitWeeks == 0.973 && c.cacheHitDays == nil && c.current(days: false) == 483 && c.current(days: true) == 377,
               "合计、平均、缓存命中：\(c)")
-        check(c.sync == "error" && c.missing == 2, "同步的状态、没算进来的设备")
+        check(c.sync == "error" && c.missing == 2 && c.missingNames == ["mini", "air"], "同步的状态、没算进来的设备（名字清理过，空的不要）")
+        check(c.weeks.map(\.requests) == [1, 2, 3, 4] && c.weeks.map(\.unpricedRequests) == [0, 0, 1, 0] && c.days.map(\.requests) == [0, 5, 6]
+              && c.days.map(\.date) == ["2026-10-30", "2026-10-31", "2026-11-01"] && c.weeks.allSatisfy({ $0.date == nil }),
+              "每一项的请求数（从后往前对齐）、按天的日期（照今天往前数）：\(c.days)")
+        check(c.hitBaseWeeks == CostHitBase(read: 973, input: 1000) && c.hitBaseDays == nil && c.hitBase(days: false)?.ratio == 0.973
+              && c.unpricedModels == ["codex-auto-review"] && c.unpricedRequests == 1, "token 的底数、没有公开价格的模型")
+        let m0 = c.models?.first, m2 = c.models?.last
         check(c.models?.map(\.name) == ["claude-opus-5-5", nil, "claude-haiku-5-6"] && c.models?.map(\.pricedAs) == [nil, nil, "claude-haiku-5-5"]
-              && c.models?.first?.weeks == 5000 && c.models?.first?.days == 400, "按模型的：\(String(describing: c.models))")
+              && m0?.weeks == CostModelRange(cents: 5000, requests: 30, cacheHit: 0.97, hitBase: CostHitBase(read: 97, input: 100))
+              && m0?.days == CostModelRange(cents: 400, requests: 4, cacheHit: 0.5, hitBase: CostHitBase(read: 1, input: 2))
+              && c.models?[1].weeks == CostModelRange(cents: 1533) && m2?.weeks.allUnpriced == true && m2?.days.isEmpty == true,
+              "按模型的（以前的 cca 给的三样也认）：\(String(describing: c.models))")
         check(c.devices.map(\.name) == ["studio-mac", "office-imac"] && c.devices.map(\.me) == [true, false] && c.devices.map(\.stale) == [false, true]
-              && c.devices.first?.syncedEpoch == now - 60 && c.devices.last?.syncedEpoch == nil, "按设备的（少几项的不要，名字清理过）：\(c.devices)")
+              && c.devices.first?.syncedEpoch == now - 60 && c.devices.last?.syncedEpoch == nil && c.devices.map(\.key) == ["0123456789abcdef", ""],
+              "按设备的（少几项的不要，名字清理过，编号不对的不要）：\(c.devices)")
+        let dd = c.devices.first?.detail
+        check(dd?.weeks.map(\.cents) == [0, 0, 1250, 3750] && dd?.weeks.map(\.startEpoch) == c.weeks.map(\.startEpoch) && dd?.days.map(\.cents) == [0, 0, 400]
+              && dd?.days.map(\.date) == c.days.map(\.date) && dd?.weeksTotal == 5000 && dd?.averageWeek == 3750 && dd?.cacheHitWeeks == 0.9
+              && dd?.hitBaseWeeks == nil && dd?.models?.first?.weeks.requests == 20 && dd?.weeks.allSatisfy({ $0.requests == 0 }) == true
+              && c.devices.last?.detail == nil, "一台设备上的那一份（起止照账号的，金额从后往前对齐）：\(String(describing: dd))")
+        check(c.scoped(nil) == c && c.scoped("0123456789abcdef") == dd && c.scoped("ffffffffffffffff") == nil && c.used(by: "0123456789abcdef")
+              && !c.used(by: ""), "看一台设备")
     } else {
         check(false, "第一个账号带着折合金额")
     }
@@ -284,6 +301,14 @@ if let st = v["status"] as? [String: Any] {
     // 那台电脑的折合金额那几样（cost_meta）、这个配对所在的 Team（team_of）；放不下时不带的
     check(s?.cost?.pricesDate == "2026-11-01" && s?.cost?.updatedEpoch == now - 240 && s?.cost?.unattributed == 312 && s?.cost?.brief == true
           && s?.cost?.scanning == false && s?.costLeftOut == false && s?.weeksLeftOut == false, "折合金额那几样：\(String(describing: s?.cost))")
+    let orphan = s?.cost?.orphan
+    check(s?.cost?.me == "fedcba9876543210" && s?.cost?.orphanName == "studio-mac" && orphan?.weeks.map(\.cents) == [0, 0, 0, 312]
+          && orphan?.days.map(\.cents) == [0, 12, 300] && orphan?.days.last?.date == "2026-11-01" && orphan?.averageDay == 6
+          && orphan?.devices.isEmpty == true, "这台电脑的编号、它自己认不出账号的用量：\(String(describing: s?.cost))")
+    // 以前的 cca 放的没压过的照样认；解出来超过 4 MiB 的不要
+    let plain = statusOpen(statusKeys(p), pid: pid, st["plain"], age: 0, received: now)
+    check(plain != nil && plain?.accounts.map(\.name) == s?.accounts.map(\.name) && plain?.cost == s?.cost, "没压过的：\(String(describing: plain?.machine))")
+    check(statusOpen(statusKeys(p), pid: pid, st["bomb"], age: 0, received: now) == nil, "解出来太长的不要")
     let team = s?.team
     check(team?.name == "示例 Team" && team?.isAdmin == true && team?.isOwner == false && team?.state == "error" && team?.error == "连不上服务器"
           && team?.seq == 12 && team?.accounts == 3 && team?.device == "studio-mac" && team?.host == "team.example.com:18445"

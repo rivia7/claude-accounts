@@ -22,6 +22,13 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 4, date: "11 月 28 日", title: "折合金额和 Mac 上的一样全", points: [
+            .init(symbol: "desktopcomputer", text: "折合金额页和账号页都能选看哪台设备：所有设备加起来，或者只看其中一台用掉的。"),
+            .init(symbol: "chart.bar.xaxis", text: "用过多台设备的账号，每台设备一行，各有一张小图；合计那一块多了缓存命中率和按模型的金额。"),
+            .init(symbol: "list.number", text: "按模型的每一行写出请求数和缓存命中率，点一根柱子能看到那一项的请求数；没有公开价格的模型也列出来。"),
+            .init(symbol: "questionmark.circle", text: "认不出是哪个账号的用量单独列在最下面「无法识别账号」，不计入合计。"),
+            .init(symbol: "arrow.down.circle", text: "电脑上的 cca 也要更新到 3.8.0-beta.5 以后才有这些；电脑更新以后，还没更新的手机 App 读不到它的账号。"),
+        ], art: "stats"),
         ReleaseNote(n: 3, date: "11 月 28 日", title: "Antigravity 也有每周用量", points: [
             .init(symbol: "chart.bar.xaxis", text: "Antigravity 的账号页每组额度一张「每周用量」的图（比如「每周用量 · Gemini 模型」），和 Mac 上的一样。"),
             .init(symbol: "list.bullet.rectangle", text: "「用量统计」里也列 Antigravity 的账号：每组额度一行，名字下面写着是哪一组。"),

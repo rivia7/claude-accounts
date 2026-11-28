@@ -18,6 +18,7 @@ use crate::py::hash::{compare_digest, from_hex, hmac_sha256, pbkdf2_sha256, to_h
 use crate::py::json;
 use crate::py::obj::{Dict, V};
 use crate::py::rand::urandom;
+use crate::py::zlib;
 use crate::py::R;
 
 /// Crockford base32：没有 I、L、O、U
@@ -166,14 +167,31 @@ fn status_keys(p: &[u8]) -> Keys {
     (hmac_sha256(&k, b"enc"), hmac_sha256(&k, b"mac"))
 }
 
-/// 这台机器上账号的状态（手机的「账号」页，status.rs 的 `status_doc`）：封给这个配对的手机，服务器存着转交、看不到里面
-pub fn status_seal(p: &[u8], pid: &str, doc: &Dict) -> R<Dict> {
-    Ok(blob_seal(&status_keys(p), &blob_ad(&["cca-remote-status", pid])?, &padded(doc)))
+/// 账号的状态的明文：紧凑的 JSON 用 zlib 压过（2026-11-28 起：账号多了以后 JSON 本身放不进服务器收的上限 STATUS_BLOB，压过的小五六倍），
+/// 再和别的一样用空格补齐到 256 的整数倍（密文的长短只透露大概多长）。读的一方照解开后的第一个字节认：`{` 是以前的 cca 放的、没压过的 JSON
+fn status_plain(doc: &Dict) -> Vec<u8> {
+    let text = json::dumps(&V::Dict(doc.clone()), json::Fmt::new().utf8().compact());
+    let mut pt = zlib::compress(text.as_bytes(), 9);
+    pt.resize(pt.len().div_ceil(256) * 256, b' ');
+    pt
 }
 
+/// 这台机器上账号的状态（手机的「账号」页，status.rs 的 `status_doc`）：封给这个配对的手机，服务器存着转交、看不到里面
+pub fn status_seal(p: &[u8], pid: &str, doc: &Dict) -> R<Dict> {
+    Ok(blob_seal(&status_keys(p), &blob_ad(&["cca-remote-status", pid])?, &status_plain(doc)))
+}
+
+/// 解开一份账号的状态（测试用；手机那一头是 CcaRemoteKit 的 statusOpen）：压过的、没压过的（以前的 cca）都认，解出来最多 4 MiB
 #[cfg(test)]
 pub fn status_open(p: &[u8], pid: &str, blob: &V) -> Option<Dict> {
-    parse(&blob_open(&status_keys(p), &blob_ad(&["cca-remote-status", pid]).ok()?, blob)?)
+    let pt = blob_open(&status_keys(p), &blob_ad(&["cca-remote-status", pid]).ok()?, blob)?;
+    if pt.first() == Some(&b'{') {
+        return parse(&pt);
+    }
+    match zlib::decompress_limited(&pt, 4 << 20)? {
+        (raw, false) => parse(&raw),
+        _ => None,
+    }
 }
 
 /// 额度的通知、到点再推的那一条在服务器上的编号（16 个十六进制字符）：用 P 算，同一件事（哪个账号、哪个窗口、哪一轮）每次算出来
@@ -602,7 +620,12 @@ mod tests {
         assert_eq!(status_open(&p, &pid, &V::Dict(sealed_st.clone())).unwrap().str("machine").unwrap().to_string(), "服务器");
         assert!(status_open(&p, "ffffffffffffffffffffffffffffffff", &V::Dict(sealed_st.clone())).is_none(), "别的配对的");
         assert!(status_open(&p, &pid, &V::Dict(sealed)).is_none(), "通知不是账号的状态");
-        assert!(note_open(&p, &pid, &V::Dict(sealed_st)).is_none());
+        assert!(note_open(&p, &pid, &V::Dict(sealed_st.clone())).is_none());
+        // 明文是压过的（第一个字节不是 {），补齐到 256；以前的 cca 放的没压过的照样认
+        let pt = blob_open(&status_keys(&p), &blob_ad(&["cca-remote-status", &pid]).unwrap(), &V::Dict(sealed_st)).unwrap();
+        assert!(pt.len() == 256 && pt[0] == 0x78, "{:?}", &pt[..4]);
+        let old = blob_seal(&status_keys(&p), &blob_ad(&["cca-remote-status", &pid]).unwrap(), &padded(&st));
+        assert_eq!(status_open(&p, &pid, &V::Dict(old)).unwrap().str("machine").unwrap().to_string(), "服务器");
         // 启动器的说明：只认这个配对、这个启动器的；和会话的说明的密钥不一样（旧的 App 解不开，跳过它）
         let tl = crate::dict! { "v" => 1, "machine" => "服务器", "t" => crate::py::obj::List::new(), "more" => 0 };
         let sealed_tl = launch_seal(&p, &pid, SID, &tl).unwrap();

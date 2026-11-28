@@ -57,15 +57,22 @@ func say(_ s: String) {
     FileHandle.standardError.write(Data((s + "\n").utf8))
 }
 
-/// 一个账号的折合金额：读成模型以后的样子（按周、按天的每一项是 [开始, 结束, 美分, 是不是这一项, 开始时还没有记录]）
+/// 一个账号的折合金额：读成模型以后的样子（按周、按天的每一项是 [开始, 结束, 美分, 是不是这一项, 开始时还没有记录, 请求数,
+/// 其中没有公开价格的, 日期]；按模型的一段是 [美分, 请求数, 其中没有公开价格的, 缓存命中率, [读缓存的, 输入的]]；设备最后是编号和它自己的那一份）
 func costJSON(_ c: AccountCost?) -> Any {
     guard let c else { return NSNull() }
-    func periods(_ l: [CostPeriod]) -> [[Any]] { l.map { [$0.startEpoch, $0.endEpoch, $0.cents, $0.current, $0.partial] } }
-    let models: Any = c.models.map { $0.map { m -> [Any] in [m.name ?? NSNull(), m.weeks, m.days, m.pricedAs ?? NSNull()] } } ?? NSNull()
+    func periods(_ l: [CostPeriod]) -> [[Any]] {
+        l.map { [$0.startEpoch, $0.endEpoch, $0.cents, $0.current, $0.partial, $0.requests, $0.unpricedRequests, $0.date ?? NSNull()] }
+    }
+    func base(_ b: CostHitBase?) -> Any { b.map { [$0.read, $0.input] } ?? NSNull() }
+    func range(_ r: CostModelRange) -> [Any] { [r.cents, r.requests, r.unpricedRequests, r.cacheHit ?? NSNull(), base(r.hitBase)] }
+    let models: Any = c.models.map { $0.map { m -> [Any] in [m.name ?? NSNull(), m.pricedAs ?? NSNull(), range(m.weeks), range(m.days)] } } ?? NSNull()
     return ["since": c.sinceEpoch ?? NSNull(), "weeks": periods(c.weeks), "days": periods(c.days), "sum": [c.weeksTotal, c.daysTotal],
             "average": [c.averageWeek ?? NSNull(), c.averageDay ?? NSNull()] as [Any], "average_n": [c.averageWeeks, c.averageDays],
-            "cache_hit": [c.cacheHitWeeks ?? NSNull(), c.cacheHitDays ?? NSNull()] as [Any], "sync": c.sync, "missing": c.missing,
-            "models": models, "devices": c.devices.map { d -> [Any] in [d.name, d.me, d.weeks, d.days, d.stale, d.syncedEpoch ?? NSNull()] }]
+            "cache_hit": [c.cacheHitWeeks ?? NSNull(), c.cacheHitDays ?? NSNull()] as [Any], "hit_base": [base(c.hitBaseWeeks), base(c.hitBaseDays)],
+            "sync": c.sync, "missing": c.missing, "missing_names": c.missingNames, "unpriced_models": c.unpricedModels,
+            "unpriced_n": c.unpricedRequests, "models": models,
+            "devices": c.devices.map { d -> [Any] in [d.name, d.me, d.weeks, d.days, d.stale, d.syncedEpoch ?? NSNull(), d.key, costJSON(d.detail)] }]
         as [String: Any]
 }
 
@@ -85,7 +92,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull()]
     }
     let cost: Any = s.cost.map { c -> [String: Any] in
-        ["prices_date": c.pricesDate, "updated": c.updatedEpoch ?? NSNull(), "scanning": c.scanning, "unattributed": c.unattributed, "brief": c.brief]
+        ["prices_date": c.pricesDate, "updated": c.updatedEpoch ?? NSNull(), "scanning": c.scanning, "unattributed": c.unattributed, "brief": c.brief,
+         "me": c.me, "orphan": costJSON(c.orphan), "orphan_name": c.orphanName]
     } ?? NSNull()
     let team: Any = s.team.map { t -> [String: Any] in
         ["name": t.name, "role": t.role, "coadmin": t.coadmin, "state": t.state, "error": t.error, "seq": t.seq, "accounts": t.accounts,

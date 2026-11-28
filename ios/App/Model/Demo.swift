@@ -153,7 +153,8 @@ enum DemoLaunch {
 /// 演示的账号（总览、用量统计、折合金额、共享与同步）：两台电脑上的几个账号，用量、重置时间、折合金额照现在算。在用的、额度用完了的、
 /// 建议先用的、登录失效的、Antigravity 的几组额度、Codex 还能重置额度、第三方 API 的，各有一个；四个档位的套餐都有（按套餐筛：Claude 有
 /// Pro、Max、Ultra），ChatGPT 的两台电脑上都有。两台电脑在同一个 Team 里（工作室的 Mac mini 是建 Team 的管理员，MacBook Air 的配置
-/// 还没同步）；用过两台设备的账号列出各台设备（有一台很久没同步上来）
+/// 还没同步）；折合金额：每个账号带着用过它的设备（编号是 studio、lab、air、office），用过两台设备的两个账号各台分开（有一台很久没同步上来），
+/// 个人（ChatGPT）有一个没有公开价格的模型，工作室的 Mac mini 有一些认不出是哪个账号的用量（「无法识别账号」）
 enum DemoAccounts {
     /// 第 n 个账号的编号、会话说明里的账号摘要
     static func id(_ n: Int) -> String { String(repeating: String(format: "%x", n), count: 16) }
@@ -171,7 +172,10 @@ enum DemoAccounts {
         let host = "team.example.com:18445"
         switch pid.prefix(2) {
         case "a1":
-            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": 312]
+            // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
+            let o = orphan(now, name: "studio-mac")
+            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": (o["sum"] as? [Int])?.last ?? 0,
+                           "me": studio, "orphan": o]
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
                            "joined": (now - 40 * 86400).rounded()]
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作
@@ -179,7 +183,7 @@ enum DemoAccounts {
             doc["remote"] = true
             doc["allow"] = "control"
         default:
-            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded()]
+            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
                            "host": host, "joined": (now - 9 * 86400).rounded()]
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
@@ -230,7 +234,7 @@ enum DemoAccounts {
                 "net": ["result": "ok", "trust": 97, "trust_label": "极度纯净", "dns": "ok", "webrtc": "ok", "at": (now - 25 * 60).rounded(), "source": "launch"],
                 "cost": cost(160, weeks: 11, weekEnd: weekly, now: now, seed: 0.3, hit: [0.9741, 0.9752],
                              models: [("claude-opus-5-5", 0.66, nil), ("claude-sonnet-5-5", 0.30, nil), ("claude-haiku-5-6", 0.04, "claude-haiku-5-5")],
-                             devices: [("studio-mac", true, 0.82, false, now - 240), ("lab-studio", false, 0.18, false, now - 1800)]),
+                             devices: [("studio-mac", studio, true, 0.82, false, now - 240), ("lab-studio", lab, false, 0.18, false, now - 1800)]),
                 "usage": usage(now, ["five_hour": window(42, in: 2 * 3600 + 13 * 60, now), "seven_day": window(63, in: weekly - now, now),
                                      "model_scoped": [window(18, in: weekly - now, now).merging(["name": "Fable", "allowance_percent_of_weekly": 50,
                                                                                                  "used_percent_of_weekly": 9]) { $1 }],
@@ -245,7 +249,8 @@ enum DemoAccounts {
                 "tier": "standard", "busy": false, "color": "#30A46C", "badge": "个", "team": "示例 Team",
                 "net": ["result": "ok", "trust": 88, "trust_label": "纯净", "dns": "ok", "webrtc": "ok", "at": (now - 3 * 3600 - 600).rounded(), "source": "check"],
                 "cost": cost(22, weeks: 6, weekEnd: weekly, now: now, seed: 1.1, hit: [0.9093, 0.9107],
-                             models: [("gpt-6.2-astra", 0.74, nil), ("gpt-6.1-sol", 0.26, nil)]),
+                             models: [("gpt-6.2-astra", 0.74, nil), ("gpt-6.1-sol", 0.26, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)],
+                             unpriced: ("codex-auto-review", [9, 14, 11], [2, 0, 3, 1])),
                 "usage": usage(now, ["five_hour": window(100, in: 65 * 60, now), "seven_day": window(71, in: weekly - now, now),
                                      "reset_credits": ["availableCount": 2, "next_expires_epoch": (now + 9 * 86400).rounded()]]),
                 "weeks": weeks([45, 62, 80, 57, 91], current: 71, end: weekly.rounded())]
@@ -257,7 +262,7 @@ enum DemoAccounts {
         return ["id": id(3), "aid": aid(3), "tool": "claude", "name": "备用", "kind": "oauth", "login": "logged_in", "plan": "Pro",
                 "tier": "standard", "busy": false, "color": "#0A84FF", "badge": "备", "net": [String: Any](),
                 "cost": cost(7.5, weeks: 3, weekEnd: weekly, now: now, seed: 2.0, hit: [0.968, 0.9702],
-                             models: [("claude-sonnet-5-5", 0.81, nil), ("claude-opus-5-5", 0.19, nil)]),
+                             models: [("claude-sonnet-5-5", 0.81, nil), ("claude-opus-5-5", 0.19, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)]),
                 "usage": usage(now, ["five_hour": window(8, in: 4 * 3600 + 20 * 60, now), "seven_day": window(41, in: weekly - now, now),
                                      "use_first": ["left_percent": 59, "from_epoch": now - 3600, "until_epoch": weekly.rounded()]]),
                 "weeks": weeks([33, 52], current: 41, end: weekly.rounded())]
@@ -271,19 +276,28 @@ enum DemoAccounts {
                 "net": ["result": "ok", "trust": 90, "trust_label": "纯净", "dns": "ok", "webrtc": "ok", "stale": true, "at": (now - 2 * 86400).rounded()],
                 "cost": cost(48, weeks: 4, weekEnd: weekly, now: now, seed: 2.7, hit: [0.9712, 0.9718],
                              models: [("claude-opus-5-5", 0.58, nil), ("claude-sonnet-5-5", 0.42, nil)],
-                             devices: [("macbook-air", true, 0.64, false, now - 600), ("office-imac", false, 0.36, true, now - 3 * 86400 - 5 * 3600)]),
+                             devices: [("macbook-air", air, true, 0.64, false, now - 600),
+                                       ("office-imac", office, false, 0.36, true, now - 3 * 86400 - 5 * 3600)]),
                 "usage": ["source": "cache", "fetched_epoch": now - 5 * 3600, "stale": true, "error_code": "auth",
                           "five_hour": window(12, in: -3600, now), "seven_day": window(35, in: weekly - now, now)],
                 "weeks": weeks([60, 44, 71], current: 35, end: weekly.rounded())]
     }
 
-    /// 折合金额（美元换成美分，和 cca 放上来的一样）：按周 13 项（最后一项是这一周，到 weekEnd 为止）、按天 30 项（最后一项是今天）。
-    /// base 是工作日平均每天多少美元（周末少一些），有记录的是最近 n 周（头一周只记了后几天：颜色浅的那一项）；合计、平均照 cca 的算法
-    /// （平均算过完的、开始有记录以后的那几项）。models、devices 是各占多少（模型、占多少、暂按哪个模型的价格；设备、是不是这台、占多少、
-    /// 很久没同步上来、上次同步上来的时间）
+    /// 演示里的几台设备的编号（cca 给的设备 id 的摘要：16 个十六进制字符；截图时 `-scope d:编号` 看其中一台）。工作室的 Mac mini 是
+    /// studio-mac，MacBook Air 是 macbook-air；lab-studio、office-imac 是同一个 Team 里没和这台手机配对的设备
+    static let studio = "5e1f0a2b3c4d6e7f", lab = "6f2a1b3c4d5e7f80", air = "7a3b2c4d5e6f8091", office = "8b4c3d5e6f7a91a2"
+
+    /// 一台设备：名字、编号、是不是放上来的那台电脑、占多少、很久没同步上来、上次同步上来的时间
+    typealias DemoDevice = (name: String, key: String, me: Bool, share: Double, stale: Bool, synced: Double?)
+
+    /// 折合金额（美元换成美分，和 cca 放上来的一样；docs/dev/remote.md「手机上的账号」）：按周 13 项（最后一项是这一周，到 weekEnd 为止）、
+    /// 按天 30 项（最后一项是今天）。base 是工作日平均每天多少美元（周末少一些），有记录的是最近 n 周（头一周只记了后几天：颜色浅的那一项）；
+    /// 合计、平均照 cca 的算法（平均算过完的、开始有记录以后的那几项）。请求数差不多 4 美分一次，读缓存的 token 照 hit。models 是各占多少
+    /// （模型、占多少、暂按哪个模型的价格）；unpriced 是没有公开价格的模型（只计请求数：按周、按天最后几项各几次）；devices 是用过它的设备
+    /// （3.8.0 起总是带着：只有一台时没有它自己的那一份，两台以上时每台带它的金额、平均、缓存命中率、按模型的，各项围着给的比例上下摆一点）
     private static func cost(_ base: Double, weeks n: Int, weekEnd: Double, now: Double, seed: Double, hit: [Double],
-                             models: [(String?, Double, String?)] = [],
-                             devices: [(String, Bool, Double, Bool, Double?)] = []) -> [String: Any] {
+                             models: [(String?, Double, String?)] = [], devices: [DemoDevice] = [],
+                             unpriced: (name: String, weeks: [Int], days: [Int])? = nil) -> [String: Any] {
         let week = 7 * 86400.0
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date(timeIntervalSince1970: now))
@@ -314,26 +328,81 @@ enum DemoAccounts {
             guard !done.isEmpty else { return (NSNull(), 0) }
             return (Int((Double(done.map { v[$0] }.reduce(0, +)) / Double(done.count)).rounded()), done.count)
         }
+        /// 每一项的请求数；没有公开价格的那几次接在最后几项上
+        func requests(_ v: [Int], _ tail: [Int]) -> [Int] {
+            v.enumerated().map { i, c in
+                let j = i - (v.count - tail.count)
+                return Int((Double(c) / 4).rounded()) + (j >= 0 ? tail[j] : 0)
+            }
+        }
+        func onlyTail(_ count: Int, _ tail: [Int]) -> [Int] { requests(Array(repeating: 0, count: count), tail) }
+        /// 读缓存的、输入的 token（一美分差不多 2,000 个输入的 token）
+        func tokens(_ c: Int, _ h: Double) -> [Int] { [Int((Double(c * 2000) * h).rounded()), c * 2000] }
         let (wAvg, wN) = average(weeks, weekStarts), (dAvg, dN) = average(days, dayStarts)
         let wSum = weeks.reduce(0, +), dSum = days.reduce(0, +)
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: today)
+        let uw = unpriced?.weeks ?? [], ud = unpriced?.days ?? []
         var out: [String: Any] = [
             "since": since.rounded(), "weeks": weeks, "week_end": weekEnd.rounded(), "week_hours": Array(repeating: 168, count: 13),
             "days": days, "day_end": dayEnd.rounded(), "sum": [wSum, dSum], "average": [wAvg, dAvg], "average_n": [wN, dN], "cache_hit": hit,
+            "day_date": String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0),
+            "req": [requests(weeks, uw), requests(days, ud)], "hit_tokens": [tokens(wSum, hit[0]), tokens(dSum, hit[1])],
         ]
-        if !models.isEmpty {
-            out["models"] = models.map { m -> [Any] in
-                let (name, share, base) = m
-                return [name ?? NSNull(), Int((Double(wSum) * share).rounded()), Int((Double(dSum) * share).rounded())] + (base.map { [$0] } ?? [])
+        /// 一个模型一行（占这个账号的 share、这台设备占 part）：金额、请求数、缓存命中率（围着账号的上下摆一点），整个账号的带 token
+        func modelRow(_ i: Int, _ m: (String?, Double, String?), part: (Double, Double) = (1, 1), tokens withTokens: Bool = true) -> [Any] {
+            let (name, share, priced) = m
+            let wc = Int((Double(wSum) * share * part.0).rounded()), dc = Int((Double(dSum) * share * part.1).rounded())
+            let h = [min(hit[0] + (i % 2 == 0 ? 0.004 : -0.011), 1), min(hit[1] + (i % 2 == 0 ? 0.003 : -0.009), 1)]
+            var row: [Any] = [name ?? NSNull(), wc, dc, priced ?? NSNull(), [Int((Double(wc) / 4).rounded()), Int((Double(dc) / 4).rounded())],
+                              [0, 0], h]
+            if withTokens { row.append([tokens(wc, h[0]), tokens(dc, h[1])]) }
+            return row
+        }
+        if !models.isEmpty || unpriced != nil {
+            var rows = models.enumerated().map { modelRow($0, $1) }
+            if let u = unpriced {
+                let w = u.weeks.reduce(0, +), d = u.days.reduce(0, +)
+                rows.append([u.name, 0, 0, NSNull(), [w, d], [w, d], [NSNull(), NSNull()]])
+                out["unpriced"] = [onlyTail(13, uw), onlyTail(30, ud)]
+                out["unpriced_models"] = [u.name]
+                out["unpriced_n"] = w
             }
+            out["models"] = rows
         }
         if !devices.isEmpty {
-            out["devices"] = devices.map { d -> [Any] in
-                let (name, me, share, stale, synced) = d
-                return [name, me ? 1 : 0, Int((Double(wSum) * share).rounded()), Int((Double(dSum) * share).rounded()), stale ? 1 : 0,
-                        synced.map { $0.rounded() } ?? NSNull()]
+            // 各台设备在每一项里各占多少：围着给的比例上下摆一点（各台的图不一样），加起来是这一项的
+            func split(_ v: [Int], _ k: Double) -> [[Int]] {
+                v.enumerated().map { i, total in
+                    let w = devices.enumerated().map { j, d in d.share * (1 + 0.35 * sin(Double(i) * k + seed + Double(j) * 2.1)) }
+                    let sum = w.reduce(0, +)
+                    return w.map { sum > 0 ? Int((Double(total) * $0 / sum).rounded()) : 0 }
+                }
+            }
+            let ws = split(weeks, 1.7), ds = split(days, 0.9)
+            out["devices"] = devices.enumerated().map { j, d -> [Any] in
+                let w = ws.map { $0[j] }, dd = ds.map { $0[j] }
+                let (sw, sd) = (w.reduce(0, +), dd.reduce(0, +))
+                var more: [String: Any] = ["k": d.key]
+                if devices.count >= 2 {
+                    let (wa, wn) = average(w, weekStarts), (da, dn) = average(dd, dayStarts)
+                    let part = (wSum > 0 ? Double(sw) / Double(wSum) : 0, dSum > 0 ? Double(sd) / Double(dSum) : 0)
+                    more.merge(["weeks": w, "days": dd, "sum": [sw, sd], "average": [wa, da], "average_n": [wn, dn],
+                                "cache_hit": [hit[0] - 0.006 * Double(j), hit[1] - 0.006 * Double(j)],
+                                "models": models.enumerated().map { modelRow($0, $1, part: part, tokens: false) }]) { $1 }
+                }
+                return [d.name, d.me ? 1 : 0, sw, sd, d.stale ? 1 : 0, d.synced.map { $0.rounded() } ?? NSNull(), more]
             }
         }
         return out
+    }
+
+    /// 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、token）
+    private static func orphan(_ now: Double, name: String) -> [String: Any] {
+        var o = cost(1.4, weeks: 7, weekEnd: calendarWeekEnd(now), now: now, seed: 5.3, hit: [0.71, 0.69])
+        o["req"] = nil
+        o["hit_tokens"] = nil
+        o["name"] = name
+        return o
     }
 
     /// 按日历切的周（周一 0 点开始）这一周的结束：Antigravity 没有本周的额度，折合金额按日历的周算
@@ -357,7 +426,8 @@ enum DemoAccounts {
                 "tier": "entry", "busy": false, "color": "#12A594", "badge": "副",
                 "net": ["result": "restricted", "region": "中国大陆", "trust": 12, "trust_label": "受限", "dns": "ok", "webrtc": "leak",
                         "at": (now - 40 * 60).rounded(), "source": "launch"],
-                "cost": cost(2.4, weeks: 3, weekEnd: weekly, now: now, seed: 3.5, hit: [0.9001, 0.9023], models: [("gpt-6.1-sol", 1, nil)]),
+                "cost": cost(2.4, weeks: 3, weekEnd: weekly, now: now, seed: 3.5, hit: [0.9001, 0.9023], models: [("gpt-6.1-sol", 1, nil)],
+                             devices: [("macbook-air", air, true, 1, false, now - 600)]),
                 "usage": usage(now, ["five_hour": window(23, in: 3 * 3600 + 40 * 60, now), "seven_day": window(18, in: weekly - now, now)]),
                 "weeks": weeks([26, 41], current: 18, end: weekly.rounded())]
     }
@@ -371,7 +441,7 @@ enum DemoAccounts {
                 "tier": "standard", "busy": false, "color": "#F76B15", "badge": "G", "team": "示例 Team", "port": "drift",
                 "net": ["result": "low_purity", "trust": 45, "trust_label": "一般", "dns": "ok", "webrtc": "ok", "at": (now - 5 * 3600).rounded(), "source": "check"],
                 "cost": cost(9, weeks: 6, weekEnd: calendarWeekEnd(now), now: now, seed: 4.2, hit: [0.95, 0.9521],
-                             models: [("gemini-3-pro", 0.78, nil), ("gemini-3-flash", 0.22, nil)]),
+                             models: [("gemini-3-pro", 0.78, nil), ("gemini-3-flash", 0.22, nil)], devices: [("macbook-air", air, true, 1, false, now - 600)]),
                 "usage": usage(now, ["quota_groups": [
                     ["name": "Gemini models", "buckets": [bucket(35, 3 * 3600, "five_hour"), bucket(52, 5 * 86400, "seven_day")]],
                     ["name": "Claude and GPT models", "buckets": [bucket(86, 90 * 60, "five_hour"), bucket(64, 5 * 86400, "seven_day")]],

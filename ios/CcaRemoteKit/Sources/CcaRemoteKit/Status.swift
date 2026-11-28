@@ -2,6 +2,7 @@
 // 状态（登录、套餐、用量、每周用量、折合金额、在不在用）和这个配对所在的 Team（Cost.swift）封给这个配对，放到配对所在的服务器上（status_put）；这里查会话列表时一起拿（relay_list 的 have / status，Client.swift）。
 // 格式见 docs/dev/remote.md「手机上的账号」。密文和会话的说明一样（标签 cca-remote-status，密钥 HMAC(P, "cca-remote/v1/status")），
 // 和 crypto.rs 的 status_seal、tests/kit/spec.rs 的 status_seal 是同一套。用量的几样和 Mac App 的 Protocol/Usage.swift 同名、同样的规矩
+import Compression
 import Foundation
 
 /// JSON 里的 true / false（数不算：JSONSerialization 把它们也给成 NSNumber）
@@ -572,8 +573,33 @@ func statusKeys(_ p: Bytes) -> SealKeys {
 
 /// 解开一份：认证带着配对编号（别的配对的、别的密钥封的、会话的说明、通知都解不开）；不是 v1 的、样子不对的是 nil
 func statusOpen(_ keys: SealKeys, pid: String, _ blob: Any?, age: Double, received: Double) -> HostStatus? {
-    guard let pt = unseal("cca-remote-status", keys, [pid], blob), let j = parsed(pt) else { return nil }
+    guard let pt = unseal("cca-remote-status", keys, [pid], blob), let raw = statusPlain(pt), let j = parsed(raw) else { return nil }
     return HostStatus(json: j, age: age, received: received)
+}
+
+/// 解开的明文（server/README.md「账号的状态」）：3.8.0 起是用 zlib（RFC 1950）压过的 JSON，以前的 cca 放的是没压过的（第一个字节是 `{`）；
+/// 后面补的空格不管。解出来最多 limit 个字节，再长的、坏了的是 nil
+func statusPlain(_ pt: Bytes, limit: Int = 4 << 20) -> Bytes? {
+    guard let first = pt.first else { return nil }
+    if first == UInt8(ascii: "{") { return pt }
+    // zlib 的头：deflate（CM 是 8）、窗口不大于 32K、两个字节合起来是 31 的倍数、没有预设的字典
+    guard pt.count > 2, first & 0x0f == 8, first >> 4 <= 7, (Int(first) << 8 | Int(pt[1])) % 31 == 0, pt[1] & 0x20 == 0 else { return nil }
+    let body = Bytes(pt[2...])
+    // compression_decode_buffer 解的是 raw deflate：解到最后一块结束就停，后面的校验和、补的空格不管。缓冲区写满了说明可能没解完：
+    // 加大了再解一遍，到 limit 还满着就是太长
+    var size = min(max(body.count * 8, 64 << 10), limit + 1)
+    while true {
+        var out = Bytes(repeating: 0, count: size)
+        let n = body.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                compression_decode_buffer(dst.baseAddress!, dst.count, src.baseAddress!, src.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard n > 0 else { return nil }
+        if n < size { return Array(out[..<n]) }
+        guard size <= limit else { return nil }
+        size = min(size * 4, limit + 1)
+    }
 }
 
 /// 额度的通知（宿主的 status.rs 推的，Push.swift 解开）：哪个账号的哪个窗口用完了、恢复了

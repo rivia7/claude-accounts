@@ -134,6 +134,10 @@ final class AppModel {
     var costDays: Bool {
         didSet { UserDefaults.standard.set(costDays, forKey: "costDays") }
     }
+    /// 折合金额看哪台设备（所有设备，或者其中一台：CostScope）：账号页的「折合金额」、折合金额页共用（Mac App 的 costScope），记着
+    var costScope: CostScope {
+        didSet { UserDefaults.standard.set(costScope.rawValue, forKey: "costScope") }
+    }
     /// 「账号」页看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）：记着，
     /// 下次打开还是它们。记着的已经没有账号了时照默认的看（AccountShelf）
     var accountTool: String {
@@ -173,6 +177,7 @@ final class AppModel {
         accountPlan = d.string(forKey: "accountPlan") ?? ""
         accountTeam = AccountShelf.TeamPick(stored: d.string(forKey: "accountTeam") ?? "")
         costDays = d.bool(forKey: "costDays")
+        costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
         let name = Texts.nonEmpty(d.string(forKey: "deviceName")) ?? Self.defaultName
         deviceName = name
         let b: Backend = demo ? DemoBackend() : LiveBackend(deviceName: name)

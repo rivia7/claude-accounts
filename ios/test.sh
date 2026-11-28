@@ -143,6 +143,10 @@ for mode in light dark; do
 	shot accounts-codex -screen accounts -tool codex
 	shot accounts-pro -screen accounts -plan Pro
 	shot cost-days -screen cost -days
+	# 折合金额只看一台设备（演示数据的编号在 Demo.swift 的 DemoAccounts）：工作室的 Mac mini（studio-mac：它用过的账号和它的「无法识别账号」）；
+	# 「工作」那个账号只看 lab-studio 的那一份
+	shot cost-device -screen cost -scope d:5e1f0a2b3c4d6e7f
+	shot account-cost-device -screen account-cost -scope d:6f2a1b3c4d5e7f80
 	# 新手教程的最后一步；账号页不带提示卡片（每周用量、折合金额两张图对齐的样子）
 	shot tutorial-last -screen tutorial -step 4
 	shot account-notips -screen account -tips off

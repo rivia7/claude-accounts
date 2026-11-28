@@ -48,7 +48,7 @@ struct AccountDetailView: View {
                         .padding(.bottom, 30)
                         .pageColumn()
                         // 每周用量的图右边留出和下面折合金额的纵轴一样宽的一栏：同一周的柱子上下对齐（和 Mac App 一样）
-                        .environment(\.weeklyGutter, CostChart.gutterLabels(found.account.cost, days: model.costDays))
+                        .environment(\.weeklyGutter, CostChart.gutterLabels(model.costShown(found.account.cost), days: model.costDays))
                     }
                     .task {
                         guard focus == .cost, !focused, CostSection.shows(found.account, host: host) else { return }

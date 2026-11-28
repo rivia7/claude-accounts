@@ -292,25 +292,55 @@ fn groups_of(l: &List) -> List {
 }
 
 /// 按模型的最多给几个（cca 排好的先后：手机上其余的照合计减出来，算「其他」）、按设备的最多给几台
-const COST_MODELS: usize = 3;
-const COST_DEVICES: usize = 6;
+const COST_MODELS: usize = 12;
+const COST_DEVICES: usize = 8;
+/// 没有公开价格的模型最多放几个名字；还没算进来的设备最多放几台的名字（手机上「a、b、c 等」只写三个）
+const COST_UNPRICED: usize = 6;
+const COST_MISSING: usize = 3;
 
-/// 账号的折合金额（PROTOCOL 2.2 的 `cost`）里手机的「折合金额」页要的，写得紧凑（docs/dev/remote.md「手机上的账号」）：金额都是美分的整数；
-/// 按周的各项（最多 13 项，最后一项是这一周）、按天的 30 天只给金额，起止照首尾相接推出来（`week_end`：最后一项结束的时间，`week_hours`：
-/// 各项有几个小时，换了切法的那一项不是 7 天；按天的一项一天，`day_end`：今天结束的时间）；`since`：开始有记录的时间（手机照它认哪几项
-/// 开始时还没有记录）；`sum`（合计：列出的各周、30 天）、`average`（平均）、`average_n`（平均了几周、几天）、`cache_hit`（缓存命中率）都是
-/// 按周、按天两个（合计照 cca 算好的给：各项四舍五入到分以后再加会差一两分）；同步没成时 `sync` 是 cca 给的状态，还没算进来的设备有几台是 `missing`。
-/// brief：不带按模型的（`models`：前 COST_MODELS 个，`[模型名（没按模型记下的是 null）, 近 12 周, 近 30 天, 估算用的同系列模型（cca 的价格表里
-/// 还没有它时才有）]`）和按设备的
-/// （`devices`：用过它的设备有两台以上、或者有很久没同步上来的时才有，`[名字, 这台设备是 1, 近 12 周, 近 30 天, 很久没同步上来是 1, 上次同步的时间]`）：
-/// 太长时先去掉它们。没有按周、按天的（还没有记录）是 None
-fn cost_of(c: &Dict, brief: bool) -> Option<Dict> {
-    let items =
-        |k: &str| -> Vec<Dict> { c.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(|x| x.as_dict()).collect() };
-    let (weeks, days) = (items("weeks"), items("days"));
+/// 一台设备在手机上的编号（16 个十六进制字符）：cca 给的设备 id（那台设备的公钥的指纹）的摘要。几台电脑、几个 Team 放上来的同一台设备
+/// 算出来都一样，手机照它把同一台设备的放到一起（Mac App 的设备菜单照 id）
+fn dev_tag(id: &str) -> String {
+    sha256_hex(format!("cca-remote/v1/device\0{id}"))[..16].to_string()
+}
+
+/// 次数：没有的算 0
+fn count0(d: &Dict, k: &str) -> V {
+    match count(d, k) {
+        V::None => V::Int(0),
+        v => v,
+    }
+}
+
+/// 一列美元（设备的 `weeks_usd`、`days_usd`：和账号的 weeks、days 一一对应）写成美分
+fn cents_list(d: &Dict, k: &str) -> Vec<V> {
+    let usd = |v: &V| v.as_num().filter(|x| x.is_finite() && !v.is_bool());
+    d.list(k)
+        .map(|l| l.items())
+        .unwrap_or_default()
+        .iter()
+        .map(|v| V::Int(usd(v).map_or(0, |x| (x * 100.0).round() as i64)))
+        .collect()
+}
+
+/// 一段（按周的、按天的）读缓存的 token 和输入的 token（没走缓存的输入 + 缓存读 + 缓存写：cca 算缓存命中率的分母，cost.rs 的 cache_hit）：
+/// 几个账号的缓存命中率手机照它们先加起来再算（和 cca 一个算法，不是把比率平均）
+fn hit_tokens(ts: impl Iterator<Item = Dict>) -> V {
+    let (mut read, mut all) = (0i64, 0i64);
+    for t in ts {
+        let n = |k: &str| number(&t, k).map_or(0, |x| x.max(0.0) as i64);
+        read += n("cache_read");
+        all += n("input") + n("cache_read") + n("cache_write");
+    }
+    V::from(vec![V::Int(read), V::Int(all)])
+}
+
+/// 按周、按天各项的起止（手机照它们首尾相接往前推）：最后一项结束的时间（`week_end`、`day_end`）、按周各项有几个小时（`week_hours`：换了切法的
+/// 那一项不是 168）、开始有记录的时间（`since`：手机照它认哪几项开始时还没有记录，和 cca 的 `partial` 一样）、今天在那台电脑上是哪天
+/// （`day_date`，cca 给的本地日期：手机照它往前数，写的是那台电脑上的日子）。没有按周、按天的（还没有记录）是 None
+fn spans(c: &Dict, weeks: &[Dict], days: &[Dict]) -> Option<Dict> {
     let week_end = weeks.last().and_then(|w| number(w, "end_epoch"))?;
     let day_end = days.last().and_then(|w| number(w, "end_epoch"))?;
-    let usd = |l: &[Dict]| -> Vec<V> { l.iter().map(|x| cents0(x, "usd")).collect() };
     let hours: Vec<V> = weeks
         .iter()
         .map(|w| {
@@ -318,50 +348,133 @@ fn cost_of(c: &Dict, brief: bool) -> Option<Dict> {
             V::Int((span / 3600.0).round().max(0.0) as i64)
         })
         .collect();
-    let s = c.dict("summary").unwrap_or_default();
     let d = dict! {
-        "since" => epoch(c, "since_epoch"), "weeks" => usd(&weeks), "week_end" => week_end.floor() as i64, "week_hours" => hours,
-        "days" => usd(&days), "day_end" => day_end.floor() as i64,
-        "sum" => vec![cents0(&s, "weeks_usd"), cents0(&s, "days_usd")],
-        "average" => vec![cents(&s, "average_usd"), cents(&s, "average_day_usd")],
-        "average_n" => vec![count(&s, "average_weeks"), count(&s, "average_days")],
-        "cache_hit" => vec![ratio(&s, "weeks_cache_hit"), ratio(&s, "days_cache_hit")],
+        "since" => epoch(c, "since_epoch"), "week_end" => week_end.floor() as i64, "week_hours" => hours, "day_end" => day_end.floor() as i64,
     };
+    let date = days.last().map(|x| text(x, "date", 10)).unwrap_or_default();
+    let digits = |b: &[u8]| b.iter().all(u8::is_ascii_digit);
+    let b = date.as_bytes();
+    if b.len() == 10 && b[4] == b'-' && b[7] == b'-' && digits(&b[..4]) && digits(&b[5..7]) && digits(&b[8..]) {
+        d.set("day_date", date);
+    }
+    Some(d)
+}
+
+/// 一方（整个账号、一台设备）的几项：按周、按天各项的金额（美分）、合计（列出的各周、30 天）、平均、平均了几周几天、缓存命中率，
+/// 后四样都是按周、按天两个（summary 是 cca 给的；合计照 cca 算好的给：各项四舍五入到分以后再加会差一两分）
+fn figures(weeks: Vec<V>, days: Vec<V>, s: &Dict) -> Dict {
+    dict! {
+        "weeks" => weeks, "days" => days,
+        "sum" => vec![cents0(s, "weeks_usd"), cents0(s, "days_usd")],
+        "average" => vec![cents(s, "average_usd"), cents(s, "average_day_usd")],
+        "average_n" => vec![count(s, "average_weeks"), count(s, "average_days")],
+        "cache_hit" => vec![ratio(s, "weeks_cache_hit"), ratio(s, "days_cache_hit")],
+    }
+}
+
+/// 按模型的一行：`[模型名或 null（没按模型记下的那一部分）, 近 12 周（美分）, 近 30 天, 暂按哪个同系列模型的价格（cca 的价格表里还没有它时）或 null,
+/// [请求数], [其中没有公开价格的], [缓存命中率], [[读缓存的, 输入的] token]]`，后四样都是按周、按天两个；token 只有整个账号的那几行有（cca 给设备的不带）
+fn model_row(m: &Dict) -> V {
+    let name = m.get("model").filter(|v| v.is_str()).map_or(V::None, |_| V::from(text(m, "model", 48)));
+    let (w, d) = (m.dict("weeks").unwrap_or_default(), m.dict("days").unwrap_or_default());
+    let pair = |f: &dyn Fn(&Dict) -> V| V::from(vec![f(&w), f(&d)]);
+    let base = text(m, "priced_as", 48);
+    let mut row = vec![
+        name,
+        cents0(&w, "usd"),
+        cents0(&d, "usd"),
+        if base.is_empty() { V::None } else { V::from(base) },
+        pair(&|x| count0(x, "requests")),
+        pair(&|x| count0(x, "unpriced_requests")),
+        pair(&|x| ratio(x, "cache_hit")),
+    ];
+    if w.dict("tokens").is_some() || d.dict("tokens").is_some() {
+        row.push(pair(&|x| hit_tokens(x.dict("tokens").into_iter())));
+    }
+    V::from(row)
+}
+
+/// 账号的折合金额（PROTOCOL 2.2 的 `cost`）里手机的「折合金额」页要的，写得紧凑（docs/dev/remote.md「手机上的账号」）：金额都是美分的整数；
+/// 起止照首尾相接推出来（spans）；合计、平均、缓存命中率（figures）；读缓存的和输入的 token（`hit_tokens`：手机把几个账号的缓存命中率加起来算）；
+/// 同步没成时 `sync` 是 cca 给的状态，还没算进来的设备有几台是 `missing`（`missing_names`：前几台的名字）。
+/// brief：不带每一项的请求数（`req`、其中没有公开价格的 `unpriced`）、没有公开价格的模型（`unpriced_models`、近 12 周的请求数 `unpriced_n`）、
+/// 按模型的（`models`：前 COST_MODELS 个，model_row）和按设备的（`devices`：用过它的设备，最多 COST_DEVICES 台，`[名字, 这台设备是 1, 近 12 周,
+/// 近 30 天, 很久没同步上来是 1, 上次同步的时间, {"k": 设备编号（dev_tag）, 两台以上时还有那台设备的 figures 和它的 models}]`）：太长时先去掉它们。
+/// 没有按周、按天的（还没有记录）是 None
+fn cost_of(c: &Dict, brief: bool) -> Option<Dict> {
+    let items =
+        |k: &str| -> Vec<Dict> { c.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(|x| x.as_dict()).collect() };
+    let (weeks, days) = (items("weeks"), items("days"));
+    let d = spans(c, &weeks, &days)?;
+    let usd = |l: &[Dict]| -> Vec<V> { l.iter().map(|x| cents0(x, "usd")).collect() };
+    let s = c.dict("summary").unwrap_or_default();
+    d.update(&figures(usd(&weeks), usd(&days), &s));
+    let tokens = |l: &[Dict]| hit_tokens(l.iter().filter_map(|x| x.dict("tokens")));
+    d.set("hit_tokens", vec![tokens(&weeks), tokens(&days)]);
     if let Some(sync) = c.dict("sync") {
         let state = text(&sync, "state", 24);
         if !state.is_empty() && state != "ok" {
             d.set("sync", state);
         }
-        let missing = sync.list("missing").map_or(0, |l| l.len());
-        if missing > 0 {
-            d.set("missing", missing);
+        let missing: Vec<Dict> =
+            sync.list("missing").map(|l| l.items()).unwrap_or_default().iter().filter_map(|x| x.as_dict()).collect();
+        if !missing.is_empty() {
+            d.set("missing", missing.len());
+            d.set("missing_names", missing.iter().take(COST_MISSING).map(|x| V::from(text(x, "name", 48))).collect::<Vec<V>>());
         }
     }
     if brief {
         return Some(d);
     }
-    let models: Vec<V> = items("models")
+    let per = |l: &[Dict], k: &str| -> Vec<V> { l.iter().map(|x| count0(x, k)).collect() };
+    d.set("req", vec![V::from(per(&weeks, "requests")), V::from(per(&days, "requests"))]);
+    let unpriced = [per(&weeks, "unpriced_requests"), per(&days, "unpriced_requests")];
+    if unpriced.iter().flatten().any(|v| v.as_int().is_some_and(|n| n > 0)) {
+        d.set("unpriced", unpriced.into_iter().map(V::from).collect::<Vec<V>>());
+    }
+    let names: Vec<V> = c
+        .list("unpriced_models")
+        .map(|l| l.items())
+        .unwrap_or_default()
         .iter()
-        .take(COST_MODELS)
-        .map(|m| {
-            let name = m.get("model").filter(|v| v.is_str()).map_or(V::None, |_| V::from(text(m, "model", 48)));
-            let at = |k: &str| m.dict(k).map_or(V::Int(0), |x| cents0(&x, "usd"));
-            let mut row = vec![name, at("weeks"), at("days")];
-            let base = text(m, "priced_as", 48);
-            if !base.is_empty() {
-                row.push(V::from(base));
-            }
-            V::from(row)
-        })
+        .filter_map(|v| v.as_str().map(|s| far::clean(s, 48)))
+        .filter(|s| !s.is_empty())
+        .take(COST_UNPRICED)
+        .map(V::from)
         .collect();
-    d.set("models", models);
+    if !names.is_empty() {
+        d.set("unpriced_models", names);
+        d.set("unpriced_n", count0(&s, "unpriced_requests"));
+    }
+    d.set("models", items("models").iter().take(COST_MODELS).map(model_row).collect::<Vec<V>>());
     let used: Vec<Dict> = items("devices").into_iter().filter(|x| flag(x, "used")).collect();
-    if used.len() >= 2 || used.iter().any(|x| flag(x, "stale") && !flag(x, "me")) {
+    if !used.is_empty() {
+        // 只有一台用过它时那一台就是整个账号：只给编号（手机看那台设备时用整个账号的）
+        let detail = used.len() >= 2;
         let rows: Vec<V> = used
             .iter()
             .take(COST_DEVICES)
             .map(|x| {
                 let ps = x.dict("summary").unwrap_or_default();
+                let more = if detail {
+                    let f = figures(cents_list(x, "weeks_usd"), cents_list(x, "days_usd"), &ps);
+                    let models: Vec<V> = x
+                        .list("models")
+                        .map(|l| l.items())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|m| m.as_dict())
+                        .take(COST_MODELS)
+                        .map(|m| model_row(&m))
+                        .collect();
+                    f.set("models", models);
+                    f
+                } else {
+                    Dict::new()
+                };
+                if let Some(id) = x.str("id").filter(|s| !s.is_empty()) {
+                    more.set("k", dev_tag(&id));
+                }
                 V::from(vec![
                     V::from(text(x, "name", 48)),
                     V::Int(flag(x, "me") as i64),
@@ -369,6 +482,7 @@ fn cost_of(c: &Dict, brief: bool) -> Option<Dict> {
                     cents0(&ps, "days_usd"),
                     V::Int(flag(x, "stale") as i64),
                     epoch(x, "synced_epoch"),
+                    V::Dict(more),
                 ])
             })
             .collect();
@@ -378,8 +492,9 @@ fn cost_of(c: &Dict, brief: bool) -> Option<Dict> {
 }
 
 /// 这台电脑的折合金额里手机要的那几样（PROTOCOL 2.2 的 `cost_total`）：价格表的日期、上次统计的时间（还在做第一次统计时 `scanning`）、
-/// 这台设备近 30 天认不出是哪个账号的（美分，`unattributed`：只算这台设备自己的，几台电脑的加起来不会重复）。折合金额关着、没有官方账号
-/// （`cost_total` 是 null）时是 None
+/// 这台设备近 30 天认不出是哪个账号的（美分，`unattributed`：只算这台设备自己的，几台电脑的加起来不会重复）、这台电脑在设备列表里的编号
+/// （`me`：手机看一台设备时照它认出「无法识别账号」那一行是哪台的）、这台电脑自己认不出账号的用量（`orphan`，orphan_of；太长时和账号的
+/// 按设备的一起去掉）。折合金额关着、没有官方账号（`cost_total` 是 null）时是 None
 fn cost_meta(snap: &Dict) -> Option<Dict> {
     let t = snap.dict("cost_total")?;
     let scan = t.dict("scan").unwrap_or_default();
@@ -392,6 +507,27 @@ fn cost_meta(snap: &Dict) -> Option<Dict> {
             d.set("unattributed", n);
         }
     }
+    // cost_total.devices 的第一项总是这台设备（PROTOCOL 2.2）
+    let me = t.list("devices").map(|l| l.items()).unwrap_or_default().iter().filter_map(|x| x.as_dict()).find(|x| flag(x, "me"));
+    if let Some(id) = me.and_then(|x| x.str("id")).filter(|s| !s.is_empty()) {
+        d.set("me", dev_tag(&id));
+    }
+    if let Some(o) = t.dict("unattributed").and_then(|u| u.dict("cost")).and_then(|c| orphan_of(&c)) {
+        d.set("orphan", o);
+    }
+    Some(d)
+}
+
+/// 这台电脑自己认不出是哪个账号的用量（`cost_total.unattributed.cost` 的 devices 里这台的那一项，PROTOCOL 2.2）：和账号的 cost 一样的样子
+/// （spans、figures；按日历周切），加上这台设备在设备列表里的名字（`name`）。手机的「无法识别账号」那一组一台电脑一行；别的设备的不放
+/// （那是经 Team 同步来的，几个 Team 的都在一起：只放这台自己的，这个配对的手机不会看到别的 Team 的设备）。这台没有这种用量时是 None
+fn orphan_of(c: &Dict) -> Option<Dict> {
+    let items =
+        |k: &str| -> Vec<Dict> { c.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(|x| x.as_dict()).collect() };
+    let me = items("devices").into_iter().find(|x| flag(x, "me"))?;
+    let d = spans(c, &items("weeks"), &items("days"))?;
+    d.update(&figures(cents_list(&me, "weeks_usd"), cents_list(&me, "days_usd"), &me.dict("summary").unwrap_or_default()));
+    d.set("name", text(&me, "name", 48));
     Some(d)
 }
 
@@ -960,6 +1096,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             let c = c.copy();
             if fit.cost == CostFit::Brief {
                 c.set("brief", true);
+                c.pop("orphan");
             }
             d.set("cost", c);
         }
@@ -980,22 +1117,40 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
 }
 
 /// 封好的那一份和它的摘要（不算放的时间：没变就不用再放）。太长（服务器不收）时一级一级少放：先不带折合金额里按模型、按设备的，
-/// 再不带每周用量，再不带折合金额，最后一个个少放账号；一个都放不下是 None
+/// 再不带每周用量，再不带折合金额，最后少放账号（放得下的最多几个：压过的长短跟着账号的个数涨，二分着找）；一个都放不下是 None
 fn seal_doc(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64) -> R<Option<(Dict, String)>> {
+    seal_within(p, pid, accts, cx, now, STATUS_BLOB)
+}
+
+/// seal_doc，密文最多 limit 个字符（测试用小一点的上限：压过的长短跟着内容走，要很多压不小的数据才到得了 STATUS_BLOB）
+fn seal_within(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64, limit: usize) -> R<Option<(Dict, String)>> {
     let all = accts.len();
     let fit = |weeks, cost, n| Fit { weeks, cost, n };
-    let mut tries = vec![fit(true, CostFit::Full, all), fit(true, CostFit::Brief, all), fit(false, CostFit::Brief, all)];
-    tries.extend((0..=all).rev().map(|n| fit(false, CostFit::Off, n)));
-    for f in tries {
+    let seal = |f: Fit| -> R<Option<(Dict, String)>> {
         let doc = doc_for(p, accts, cx, f);
         let sum = sha256_hex(json::dumps(&V::Dict(doc.copy()), json::Fmt::new().compact()));
         doc.set("at", now.floor() as i64);
         let blob = crypto::status_seal(p, pid, &doc)?;
-        if blob.str("c").is_some_and(|c| c.len() <= STATUS_BLOB) {
-            return Ok(Some((blob, sum)));
+        Ok(blob.str("c").is_some_and(|c| c.len() <= limit).then_some((blob, sum)))
+    };
+    for f in [fit(true, CostFit::Full, all), fit(true, CostFit::Brief, all), fit(false, CostFit::Brief, all)] {
+        if let Some(x) = seal(f)? {
+            return Ok(Some(x));
         }
     }
-    Ok(None)
+    let (mut lo, mut hi, mut best) = (0, all, None);
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        match seal(fit(false, CostFit::Off, mid))? {
+            Some(x) => {
+                best = Some(x);
+                lo = mid + 1;
+            }
+            None if mid == 0 => break,
+            None => hi = mid - 1,
+        }
+    }
+    Ok(best)
 }
 
 fn window_text(slot: &str) -> &'static str {
@@ -1519,29 +1674,32 @@ mod tests {
         assert_eq!(open.get("at").unwrap().as_int(), Some(NOW as i64));
         let big = acct(V::None, V::None);
         big.set("name", "很".repeat(64));
-        let many: Vec<Dict> = (0..400).map(|_| big.copy()).collect();
+        let many = noisy(&big, 400);
         let accts = accts_of(&many);
         let refs: Vec<&Acct> = accts.iter().collect();
-        let (blob, _) = seal_doc(&P, &"ab".repeat(16), &refs, &cx(None), NOW).unwrap().unwrap();
-        assert!(blob.str("c").unwrap().len() <= STATUS_BLOB);
+        let (blob, _) = seal_within(&P, &"ab".repeat(16), &refs, &cx(None), NOW, 4000).unwrap().unwrap();
+        assert!(blob.str("c").unwrap().len() <= 4000);
         let open = crypto::status_open(&P, &"ab".repeat(16), &V::Dict(blob)).unwrap();
         let n = open.list("accounts").unwrap().len();
         assert!(n > 0 && n < 400 && open.get("more").unwrap().as_int() == Some(400 - n as i64), "{n}");
     }
 
-    /// 账号的折合金额（PROTOCOL 2.2 的样子）：weeks 项按周的（最后一项是这一周，倒数第三项换过切法、只有 3 天）、30 天按天的、
-    /// 4 个模型（第二个是按同系列估算的）、devices 台用过它的设备（第二台很久没同步上来）和一台只为诊断列出来的
+    /// 账号的折合金额（PROTOCOL 2.2 的样子）：weeks 项按周的（最后一项是这一周，倒数第三项换过切法、只有 3 天；第二项有 2 次没有公开价格的请求）、
+    /// 30 天按天的（各项都带 token）、4 个模型（第二个是按同系列估算的）、devices 台用过它的设备（第二台很久没同步上来；各台带着按周、按天的金额和
+    /// 按模型的）和一台只为诊断列出来的
     fn cost_fx(weeks: usize, devices: usize) -> Dict {
         let week = 7.0 * 86400.0;
         let lens: Vec<f64> = (0..weeks).map(|i| if i + 3 == weeks { 3.0 * 86400.0 } else { week }).collect();
         let mut t = NOW + 2.0 * 86400.0 - lens.iter().sum::<f64>();
+        let tokens = |input: i64, read: i64, write: i64| dict! { "input" => input, "output" => 5, "cache_read" => read, "cache_write" => write };
         let ws: Vec<V> = lens
             .iter()
             .enumerate()
             .map(|(i, len)| {
                 let d = dict! {
                     "start_epoch" => t, "end_epoch" => t + len, "current" => i + 1 == weeks, "partial" => i == 0,
-                    "usd" => i as f64 * 1.254 + 0.004, "requests" => 3, "unpriced_requests" => 0, "basis" => "quota",
+                    "usd" => i as f64 * 1.254 + 0.004, "requests" => 3, "unpriced_requests" => if i == 1 { 2 } else { 0 }, "basis" => "quota",
+                    "tokens" => tokens(10, 90, 0),
                 };
                 t += len;
                 V::Dict(d)
@@ -1549,19 +1707,28 @@ mod tests {
             .collect();
         let day_end = NOW + 3600.0;
         let ds: Vec<V> = (0..30)
-            .map(|i| {
+            .map(|i: i64| {
                 V::Dict(dict! {
                     "start_epoch" => day_end - (30 - i) as f64 * 86400.0, "end_epoch" => day_end - (29 - i) as f64 * 86400.0,
                     "date" => format!("2026-11-{:02}", i % 28 + 1), "current" => i == 29, "partial" => false,
-                    "usd" => if i % 2 == 0 { 0.5 } else { 0.0 },
+                    "usd" => if i % 2 == 0 { 0.5 } else { 0.0 }, "requests" => i % 3, "unpriced_requests" => 0, "tokens" => tokens(1, 3, 1),
                 })
             })
             .collect();
         let dev = |name: &str, me: bool, used: bool, stale: bool| {
             V::Dict(dict! {
                 "id" => name, "name" => name, "me" => me, "used" => used, "stale" => stale, "synced_epoch" => NOW - 7200.0,
-                "weeks_usd" => V::List(List::new()), "days_usd" => V::List(List::new()),
-                "summary" => dict! { "weeks_usd" => 12.345, "days_usd" => 1.5 },
+                "weeks_usd" => (0..weeks).map(|i| V::Float(i as f64 * 0.5)).collect::<Vec<V>>(),
+                "days_usd" => (0..30).map(|i| V::Float(if i == 29 { 0.25 } else { 0.0 })).collect::<Vec<V>>(),
+                "summary" => dict! {
+                    "weeks_usd" => 12.345, "days_usd" => 1.5, "average_usd" => 1.004, "average_weeks" => 11, "average_day_usd" => 0.05,
+                    "average_days" => 29, "weeks_cache_hit" => 0.9, "days_cache_hit" => V::None,
+                },
+                "models" => vec![V::Dict(dict! {
+                    "model" => "claude-opus-5-5",
+                    "weeks" => dict! { "usd" => 10.0, "requests" => 2, "unpriced_requests" => 0, "cache_hit" => 0.95 },
+                    "days" => dict! { "usd" => 1.0, "requests" => 1, "unpriced_requests" => 0, "cache_hit" => 0.9 },
+                })],
             })
         };
         let mut devs = vec![dev("studio", true, true, false)];
@@ -1570,7 +1737,11 @@ mod tests {
         }
         devs.push(dev("old", false, false, false));
         let model = |m: V, usd: f64, est: bool| {
-            let d = dict! { "model" => m, "weeks" => dict! { "usd" => usd, "requests" => 1 }, "days" => dict! { "usd" => usd / 2.0, "requests" => 1 } };
+            let d = dict! {
+                "model" => m,
+                "weeks" => dict! { "usd" => usd, "requests" => 1, "unpriced_requests" => 0, "cache_hit" => 0.8, "tokens" => tokens(20, 80, 0) },
+                "days" => dict! { "usd" => usd / 2.0, "requests" => 1, "unpriced_requests" => 0, "cache_hit" => 0.5, "tokens" => tokens(5, 5, 0) },
+            };
             if est {
                 d.set("priced_as", "claude-sonnet-5");
             }
@@ -1586,12 +1757,17 @@ mod tests {
             "devices" => devs,
             "models" => vec![model(V::from("claude-opus-5-5"), 50.0, false), model(V::from("claude-sonnet-5-5"), 20.0, true), model(V::None, 5.0, false), model(V::from("x"), 1.0, false)],
             "sync" => dict! { "state" => "error", "message" => "服务器 192.0.2.10 不通", "missing" => vec![V::Dict(dict! { "id" => "m", "name" => "mini" })] },
-            "unpriced_models" => V::List(List::new()),
+            "unpriced_models" => vec![V::from("codex-auto-review"), V::from("")],
         }
     }
 
     fn ints(d: &Dict, k: &str) -> Vec<i64> {
         d.list(k).unwrap().items().iter().map(|v| v.as_int().unwrap()).collect()
+    }
+
+    /// 一个值写成紧凑的 JSON（比较一整行时好读）
+    fn compact(v: &V) -> String {
+        json::dumps(v, json::Fmt::new().utf8().compact())
     }
 
     #[test]
@@ -1606,6 +1782,7 @@ mod tests {
         let days = ints(&c, "days");
         assert_eq!((days.len(), days[0], days[1]), (30, 50, 0));
         assert_eq!(c.get("day_end").unwrap().as_int(), Some((NOW + 3600.0) as i64));
+        assert_eq!(c.str("day_date").as_deref(), Some("2026-11-02"), "今天在那台电脑上是哪天");
         assert_eq!(c.get("since").unwrap().as_int(), Some((NOW - 80.0 * 86400.0) as i64));
         assert_eq!(ints(&c, "average"), vec![746, 25]);
         assert_eq!(ints(&c, "average_n"), vec![11, 29]);
@@ -1613,44 +1790,131 @@ mod tests {
         let hit = c.list("cache_hit").unwrap();
         assert_eq!(hit.get(0).unwrap().as_num(), Some(0.973));
         assert!(matches!(hit.get(1), Some(V::None)), "cca 没给的照样是 null");
+        assert_eq!(
+            compact(&c.get("hit_tokens").unwrap()),
+            "[[1170,1300],[90,150]]",
+            "读缓存的、输入的 token：按周的 13 项、按天的 30 天加起来"
+        );
         assert_eq!(c.str("sync").as_deref(), Some("error"));
         assert_eq!(c.get("missing").unwrap().as_int(), Some(1));
-        let models = c.list("models").unwrap();
-        assert_eq!(models.len(), COST_MODELS, "只给前几个");
-        let m0 = models.get(0).unwrap().as_list().unwrap();
+        assert_eq!(compact(&c.get("missing_names").unwrap()), r#"["mini"]"#);
+        // 每一项的请求数、其中没有公开价格的；没有公开价格的模型（空的名字不要）和近 12 周的请求数
+        let req = c.list("req").unwrap();
+        assert_eq!(compact(&req.get(0).unwrap()), format!("[{}]", vec!["3"; 13].join(",")));
         assert_eq!(
-            (m0.get(0).unwrap().as_str().map(String::from), m0.get(1).unwrap().as_int(), m0.get(2).unwrap().as_int()),
-            (Some("claude-opus-5-5".into()), Some(5000), Some(2500))
+            compact(&req.get(1).unwrap()),
+            format!("[{}]", (0..30).map(|i| (i % 3).to_string()).collect::<Vec<_>>().join(","))
+        );
+        let unpriced = c.list("unpriced").unwrap();
+        assert_eq!(compact(&unpriced.get(0).unwrap()), format!("[0,2,{}]", ["0"; 11].join(",")));
+        assert_eq!(compact(&c.get("unpriced_models").unwrap()), r#"["codex-auto-review"]"#);
+        assert_eq!(c.get("unpriced_n").unwrap().as_int(), Some(2));
+        // 按模型的：12 个以内都给，每行带着请求数、没有公开价格的、缓存命中率、token（账号的那几行才有）
+        let models = c.list("models").unwrap();
+        assert_eq!(models.len(), 4);
+        assert_eq!(
+            compact(&models.get(0).unwrap()),
+            r#"["claude-opus-5-5",5000,2500,null,[1,1],[0,0],[0.8,0.5],[[80,100],[5,10]]]"#
         );
         let m1 = models.get(1).unwrap().as_list().unwrap();
-        assert_eq!(
-            (m1.len(), m1.get(3).unwrap().as_str().map(String::from)),
-            (4, Some("claude-sonnet-5".into())),
-            "按同系列估算的"
-        );
+        assert_eq!(m1.get(3).unwrap().as_str(), Some("claude-sonnet-5"), "按同系列估算的");
         assert!(matches!(models.get(2).unwrap().as_list().unwrap().get(0), Some(V::None)), "没按模型记下的");
+        // 按设备的：用过它的几台，每台带着编号、按周按天的金额、合计、平均、缓存命中率和它的按模型的（没有 token）
         let devices = c.list("devices").unwrap();
         assert_eq!(devices.len(), 3, "只为诊断列出来的不给");
         let d0 = devices.get(0).unwrap().as_list().unwrap();
-        let row: Vec<String> = d0.items().iter().map(|v| v.py_repr()).collect();
+        let row: Vec<String> = d0.items()[..6].iter().map(|v| v.py_repr()).collect();
         assert_eq!(row, vec!["'studio'", "1", "1235", "150", "0", &format!("{}", (NOW - 7200.0) as i64)]);
+        let more = d0.get(6).unwrap().as_dict().unwrap();
+        assert_eq!(more.str("k").unwrap().to_string(), dev_tag("studio"));
+        assert_eq!(ints(&more, "weeks"), (0..13).map(|i| i * 50).collect::<Vec<i64>>());
+        assert_eq!(ints(&more, "days").iter().sum::<i64>(), 25);
+        assert_eq!(
+            (ints(&more, "sum"), ints(&more, "average"), ints(&more, "average_n")),
+            (vec![1235, 150], vec![100, 5], vec![11, 29])
+        );
+        assert_eq!(compact(&more.get("cache_hit").unwrap()), "[0.9,null]");
+        assert_eq!(compact(&more.get("models").unwrap()), r#"[["claude-opus-5-5",1000,100,null,[2,1],[0,0],[0.95,0.9]]]"#);
         assert_eq!(devices.get(1).unwrap().as_list().unwrap().get(4).unwrap().as_int(), Some(1), "很久没同步上来");
-        let text = json::dumps(&V::Dict(c.clone()), json::Fmt::new().utf8().compact());
-        assert!(!text.contains("192.0.2.10") && !text.contains("tokens"), "不给同步出错的说明、token 数：{text}");
-        // brief：去掉按模型、按设备的
+        assert_ne!(dev_tag("studio"), dev_tag("box-1"));
+        assert_eq!(dev_tag("studio").len(), 16);
+        let text = compact(&V::Dict(c.clone()));
+        assert!(
+            !text.contains("192.0.2.10") && !text.contains("\"tokens\"") && !text.contains("cache_read"),
+            "不给同步出错的说明、token 的细数：{text}"
+        );
+        // brief：去掉每一项的请求数、没有公开价格的、按模型、按设备的
         let b = cost_of(&cost_fx(13, 3), true).unwrap();
-        assert!(b.get("models").is_none() && b.get("devices").is_none() && b.list("weeks").is_some_and(|w| w.len() == 13));
-        // 只有一台设备、都同步着：不给按设备的
-        let one = cost_fx(13, 1);
-        assert!(cost_of(&one, false).unwrap().get("devices").is_none());
+        for k in ["models", "devices", "req", "unpriced", "unpriced_models", "unpriced_n"] {
+            assert!(b.get(k).is_none(), "{k}");
+        }
+        assert!(
+            b.list("weeks").is_some_and(|w| w.len() == 13) && b.get("hit_tokens").is_some() && b.get("missing_names").is_some()
+        );
+        // 只有一台设备用过它：只给它的编号（那一台就是整个账号）
+        let one = cost_of(&cost_fx(13, 1), false).unwrap();
+        let only = one.list("devices").unwrap();
+        assert_eq!(only.len(), 1);
+        assert_eq!(
+            compact(&only.get(0).unwrap().as_list().unwrap().get(6).unwrap()),
+            format!(r#"{{"k":"{}"}}"#, dev_tag("studio"))
+        );
         // 还没有记录
         assert!(cost_of(&dict! { "weeks" => V::List(List::new()), "days" => V::List(List::new()) }, false).is_none());
-        // 同步着的不写 sync
+        // 同步着的不写 sync；没有没公开价格的请求时不写 unpriced
         let ok = cost_fx(2, 1);
         ok.set("sync", dict! { "state" => "ok", "missing" => V::List(List::new()) });
+        for w in ok.list("weeks").unwrap().items() {
+            w.as_dict().unwrap().set("unpriced_requests", 0);
+        }
         let c = cost_of(&ok, false).unwrap();
-        assert!(c.get("sync").is_none() && c.get("missing").is_none());
+        assert!(
+            c.get("sync").is_none()
+                && c.get("missing").is_none()
+                && c.get("missing_names").is_none()
+                && c.get("unpriced").is_none()
+        );
         assert_eq!(ints(&c, "week_hours"), vec![168, 168]);
+        // 日期认不出的不写 day_date
+        for d in ok.list("days").unwrap().items() {
+            d.as_dict().unwrap().set("date", "11/02");
+        }
+        assert!(cost_of(&ok, false).unwrap().get("day_date").is_none());
+    }
+
+    /// 压不小的一份（测太长时少放：压过的长短跟着内容走）：照 v 的样子逐层复制，数字都换成伪随机的（seed 不一样就不一样）
+    fn jitter(v: &V, seed: &mut u64) -> V {
+        match v {
+            V::Float(_) => V::Float((rand(seed) % 100_000) as f64 / 100.0),
+            V::Int(_) => V::Int((rand(seed) % 1000) as i64),
+            V::List(l) => V::from(l.items().iter().map(|x| jitter(x, seed)).collect::<Vec<V>>()),
+            V::Dict(d) => {
+                let out = Dict::new();
+                for (k, x) in d.items() {
+                    out.set(k, jitter(&x, seed));
+                }
+                V::Dict(out)
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// xorshift64：测试里的伪随机数
+    fn rand(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    /// n 个照 a 的样子、数字都不一样的账号
+    fn noisy(a: &Dict, n: usize) -> Vec<Dict> {
+        (0..n)
+            .map(|i| {
+                let mut seed = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                jitter(&V::Dict(a.clone()), &mut seed).as_dict().unwrap()
+            })
+            .collect()
     }
 
     #[test]
@@ -1701,7 +1965,7 @@ mod tests {
         let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: Some(&t), host: None, allow: "" };
         let doc = doc_for(&P, &refs, &c, full(1));
         let row = doc.list("accounts").unwrap().get(0).unwrap().as_dict().unwrap();
-        assert_eq!(row.dict("cost").unwrap().list("models").unwrap().len(), COST_MODELS);
+        assert_eq!(row.dict("cost").unwrap().list("models").unwrap().len(), 4);
         assert_eq!(
             (row.get("app").unwrap().as_bool(), row.get("cli").unwrap().as_int(), row.get("since").unwrap().as_int()),
             (Some(true), Some(2), Some((NOW - 601.0) as i64))
@@ -1716,11 +1980,36 @@ mod tests {
         assert_eq!(off.get("cost").unwrap().as_bool(), Some(false));
         assert!(off.list("accounts").unwrap().get(0).unwrap().as_dict().unwrap().get("cost").is_none());
         assert!(off.dict("team").is_some(), "Team 的那一项一直带着");
+        // 这台电脑在设备列表里的编号；它自己认不出账号的用量（unattributed.cost 里 me 的那一台，别的设备的不给）
+        let total = snap.dict("cost_total").unwrap();
+        let device = |id: &str, me: bool| V::Dict(dict! { "id" => id, "name" => "studio", "me" => me });
+        total.set("devices", vec![device("SHA256:me", true), device("SHA256:x", false)]);
+        total.dict("unattributed").unwrap().set("cost", cost_fx(2, 2));
+        let meta = cost_meta(&snap).unwrap();
+        assert_eq!(meta.str("me").unwrap().to_string(), dev_tag("SHA256:me"));
+        let o = meta.dict("orphan").unwrap();
+        assert_eq!((o.str("name").as_deref(), o.str("day_date").as_deref()), (Some("studio"), Some("2026-11-02")));
+        assert_eq!((ints(&o, "weeks"), ints(&o, "week_hours"), ints(&o, "sum")), (vec![0, 50], vec![168, 168], vec![1235, 150]));
+        assert_eq!((ints(&o, "days").len(), compact(&o.get("cache_hit").unwrap())), (30, "[0.9,null]".to_string()));
+        assert!(o.get("models").is_none() && o.get("devices").is_none() && o.get("hit_tokens").is_none(), "只要那一台的几个数");
+        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: Some(&t), host: None, allow: "" };
+        assert!(doc_for(&P, &refs, &c, full(1)).dict("cost").unwrap().dict("orphan").is_some());
+        let brief = doc_for(&P, &refs, &c, Fit { weeks: true, cost: CostFit::Brief, n: 1 });
+        assert!(brief.dict("cost").unwrap().get("orphan").is_none(), "太长时和按设备的一起去掉");
+        assert!(meta.dict("orphan").is_some(), "不改 cca 给的那一份");
+        // 这台没有认不出账号的用量：cost.devices 里没有它
+        let theirs = cost_fx(2, 2);
+        let rest: Vec<V> =
+            theirs.list("devices").unwrap().items().into_iter().filter(|d| !flag(&d.as_dict().unwrap(), "me")).collect();
+        theirs.set("devices", rest);
+        total.dict("unattributed").unwrap().set("cost", theirs);
+        assert!(cost_meta(&snap).unwrap().get("orphan").is_none());
     }
 
     #[test]
     fn too_long_drops_in_order() {
-        // 账号多到放不下：先去掉折合金额里按模型、按设备的，再去掉每周用量，再去掉折合金额，最后少放账号
+        // 账号多到放不下：先去掉折合金额里按模型、按设备的，再去掉每周用量，再去掉折合金额，最后少放账号。压过的长短跟着内容走：
+        // 用数字都不一样的账号（noisy）和小一点的上限
         let a = acct(w(10.0, Some(NOW + 60.0)), w(20.0, Some(NOW + 86400.0)));
         a.set("cost", cost_fx(13, 6));
         let weeks: Vec<V> = (0..13)
@@ -1735,22 +2024,27 @@ mod tests {
         let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
         let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: None, host: None, allow: "" };
         let pid = "ab".repeat(16);
+        const LIMIT: usize = 8000;
         let fits = |n: usize| -> (Option<bool>, bool, bool, usize) {
-            let many: Vec<Dict> = (0..n).map(|_| a.copy()).collect();
+            let many = noisy(&a, n);
             let accts = accts_of(&many);
             let refs: Vec<&Acct> = accts.iter().collect();
-            let (blob, _) = seal_doc(&P, &pid, &refs, &c, NOW).unwrap().unwrap();
+            let (blob, _) = seal_within(&P, &pid, &refs, &c, NOW, LIMIT).unwrap().unwrap();
+            assert!(blob.str("c").unwrap().len() <= LIMIT);
             let open = crypto::status_open(&P, &pid, &V::Dict(blob)).unwrap();
             let cost = open.get("cost").unwrap();
             let brief = cost.as_dict().map(|d| d.truthy("brief"));
             let first = open.list("accounts").unwrap().get(0).unwrap().as_dict().unwrap();
             (brief, first.dict("weeks").is_some(), first.dict("cost").is_some(), open.list("accounts").unwrap().len())
         };
-        assert_eq!(fits(2), (Some(false), true, true, 2), "放得下：全带");
+        assert_eq!(fits(1), (Some(false), true, true, 1), "放得下：全带");
         let mut seen = Vec::new();
-        for n in [20, 30, 40, 60, 80, 120] {
+        for n in [2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384] {
             let (brief, weeks, cost, shown) = fits(n);
             seen.push((brief, weeks, cost, shown == n));
+            if shown < n {
+                break;
+            }
         }
         // 每一档都照先后：brief 之后才去掉每周用量，去掉每周用量之后才去掉折合金额，都去掉了才少放账号
         for (brief, weeks, cost, all) in &seen {
@@ -1767,6 +2061,30 @@ mod tests {
         assert!(seen.iter().any(|s| s.0 == Some(true) && !s.1), "{seen:?}");
         assert!(seen.iter().any(|s| s.0.is_none() && s.3), "{seen:?}");
         assert!(seen.iter().any(|s| !s.3), "{seen:?}");
+    }
+
+    #[test]
+    fn detail_fits_once_compressed() {
+        // 压过以后：13 个账号都带着按模型的、6 台设备的按设备的，数字都不一样，也放得下（2026-11-28 在一台 Mac 上量过：真实的 13 个账号
+        // 带上这些，JSON 四万三千字节，没压的放不下；压过八千三百字节，密文一万一千多个字符）
+        let a = acct(w(10.0, Some(NOW + 60.0)), w(20.0, Some(NOW + 86400.0)));
+        a.set("cost", cost_fx(13, 6));
+        let many = noisy(&a, 13);
+        let accts = accts_of(&many);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
+        let c = Ctx { salt: None, machine: "box", cost: Some(&meta), team: None, host: None, allow: "" };
+        let pid = "ab".repeat(16);
+        let (blob, _) = seal_doc(&P, &pid, &refs, &c, NOW).unwrap().unwrap();
+        let open = crypto::status_open(&P, &pid, &V::Dict(blob)).unwrap();
+        assert!(!open.dict("cost").unwrap().truthy("brief"));
+        let accounts = open.list("accounts").unwrap();
+        assert_eq!(accounts.len(), 13);
+        assert!(accounts.items().iter().all(|r| r
+            .as_dict()
+            .unwrap()
+            .dict("cost")
+            .is_some_and(|c| c.list("devices").is_some_and(|d| d.len() == 6))));
     }
 
     #[test]

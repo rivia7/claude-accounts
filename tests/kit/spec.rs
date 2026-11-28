@@ -360,9 +360,9 @@ pub fn status_keys(p: &[u8]) -> Keys {
     (h(&k, b"enc"), h(&k, b"mac"))
 }
 
-/// 账号的状态的明文：紧凑的 JSON（非 ASCII 原样写），空格补齐到 256 字节的整数倍
+/// 账号的状态的明文：紧凑的 JSON（非 ASCII 原样写）用 zlib 压过（3.8.0 起），空格补齐到 256 字节的整数倍
 pub fn status_plain(doc: &Value) -> Vec<u8> {
-    pad(doc.compact().into_bytes(), 256, b' ')
+    pad(miniz_oxide::deflate::compress_to_vec_zlib(doc.compact().as_bytes(), 9), 256, b' ')
 }
 
 /// 封一份账号的状态：认证带着配对的编号
@@ -370,9 +370,13 @@ pub fn status_seal(p: &[u8], pid: &str, doc: &Value) -> Value {
     seal(STATUS, &status_keys(p), &[pid], &status_plain(doc))
 }
 
-/// 解开账号的状态；认证不过是 None
+/// 解开账号的状态；认证不过、解压不了（解出来超过 4 MiB 也算）是 None。解开后第一个字节是 `{` 的是以前的 cca 放的、没压过的 JSON
 pub fn status_open(p: &[u8], pid: &str, blob: &Value) -> Option<Value> {
-    unseal(STATUS, &status_keys(p), &[pid], blob).map(|pt| loads(&pt))
+    let pt = unseal(STATUS, &status_keys(p), &[pid], blob)?;
+    if pt.first() == Some(&b'{') {
+        return Some(loads(&pt));
+    }
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&pt, 4 << 20).ok().map(|raw| loads(&raw))
 }
 
 /// 两头之间的加密通道。握手：接入方发 hello()，宿主回 reply()，接入方再发 confirm()，宿主 accept()；之后两个方向各用各的密钥、

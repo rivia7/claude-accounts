@@ -24,6 +24,68 @@ struct StatsLine: Identifiable {
     var id: String { row.peer.pid + "/" + row.account.id + "#" + (group?.id ?? "") }
 }
 
+/// 折合金额看谁的（Mac App 的 CostScope）：所有设备加起来（整个账号），或者其中一台设备（cca 给的设备编号 CostDevice.key：几台电脑放上来的
+/// 同一台设备一样）。手机不用账号，没有 Mac 上的「本机」。账号页的「折合金额」、折合金额页共用，记在设置里：`all`、`d:编号`（认不出的当作所有设备）
+enum CostScope: Hashable {
+    case all
+    case device(String)
+
+    var rawValue: String {
+        switch self {
+        case .all: return "all"
+        case .device(let k): return "d:" + k
+        }
+    }
+
+    init?(rawValue: String) {
+        if rawValue == "all" {
+            self = .all
+        } else if rawValue.hasPrefix("d:"), rawValue.count > 2 {
+            self = .device(String(rawValue.dropFirst(2)))
+        } else {
+            return nil
+        }
+    }
+
+    /// 看一台设备时它的编号；所有设备是 nil
+    var key: String? {
+        if case .device(let k) = self { return k }
+        return nil
+    }
+}
+
+/// 设备菜单里的一台（CostScopePicker）：编号、菜单里写的（带说明）、按钮上写的（只有名字）
+struct CostScopeOption: Identifiable, Equatable {
+    let key: String
+    let label: String
+    let short: String
+    var id: String { key }
+}
+
+/// 折合金额页设备菜单里的一台（Mac App 的 CostTotalDevice）：各台电脑放上来的账号里用过的设备，同一台（编号一样）只列一次
+struct CostDeviceEntry: Identifiable, Equatable {
+    let key: String
+    let name: String
+    /// 它就是配对的那台电脑（放上来的那台自己）时配对时的名字：菜单里写在后面，认得出是哪台
+    let computer: String?
+    /// 用过的几个账号里都很久没同步上来了
+    let stale: Bool
+    /// 近 30 天（美分，它用过的各个账号加起来：排先后用）
+    let days: Int
+
+    var id: String { key }
+    var option: CostScopeOption { CostScopeOption(key: key, label: Texts.costMenuName(self), short: name) }
+}
+
+/// 「无法识别账号」那一组的一行：一台电脑自己认不出是哪个账号的用量（cca 3.8.0 起放上来的 orphan）
+struct CostOrphan: Identifiable {
+    let peer: Peer
+    /// 那台电脑在设备列表里的名字（cca 给的；没给时是配对时的名字）
+    let name: String
+    let cost: AccountCost
+    var id: String { peer.pid }
+}
+
 /// 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组）
 struct HostedGroup: Identifiable {
     let tool: String
@@ -38,6 +100,31 @@ extension AppModel {
             guard let l = listing(p), !l.gone, let st = l.status, !st.off else { return [] }
             return st.accounts.map { HostedAccount(peer: p, host: st, account: $0) }
         }
+    }
+
+    /// 各台电脑放上来的那一份（照配对的先后；取消了配对、不让看的电脑没有）
+    func hostStatuses() -> [(peer: Peer, host: HostStatus)] {
+        peers.compactMap { p in
+            guard let l = listing(p), !l.gone, let st = l.status, !st.off else { return nil }
+            return (p, st)
+        }
+    }
+
+    /// 折合金额页实际看的（Mac App 的 costScopeShown）：选的那台设备这次没列出来时是所有设备
+    func costScopeShown(_ devices: [CostDeviceEntry]) -> CostScope {
+        guard let k = costScope.key, devices.contains(where: { $0.key == k }) else { return .all }
+        return costScope
+    }
+
+    /// 账号页实际看的（Mac App 的 costScopeShown(for:)）：选的那台设备没用过这个账号时是所有设备
+    func costScopeShown(for c: AccountCost?) -> CostScope {
+        guard let k = costScope.key, c?.used(by: k) == true else { return .all }
+        return costScope
+    }
+
+    /// 账号页上画的那一份：看所有设备时是整个账号，看一台设备时是那一台的（只有它用过这个账号时就是整个账号）
+    func costShown(_ c: AccountCost?) -> AccountCost? {
+        c.flatMap { $0.scoped(costScopeShown(for: $0).key) ?? $0 }
     }
 }
 
@@ -89,6 +176,60 @@ enum Pages {
     /// 折合金额页的账号：官方账号，那台电脑上的 cca 开着折合金额（放上来了折合金额那几样，或者账号太多没带）
     static func costRows(_ all: [HostedAccount]) -> [HostedAccount] {
         distinct(all.filter { !$0.account.isAPI && ($0.host.cost != nil || $0.host.costLeftOut) }) { $0.account.cost != nil }
+    }
+
+    /// 折合金额页的设备菜单（Mac App 的 cost_total.devices）：列出来的账号用过的设备（cca 给的编号一样的算一台），加上放了「无法识别账号」的
+    /// 那几台电脑；按近 30 天的金额从多到少，一样多按名字。以前的 cca 没给编号的设备不列（认不出是哪一台）
+    static func costDevices(_ rows: [HostedAccount], hosts: [(peer: Peer, host: HostStatus)]) -> [CostDeviceEntry] {
+        var order: [String] = []
+        var name: [String: String] = [:], computer: [String: String] = [:], days: [String: Int] = [:]
+        var fresh = Set<String>()
+        func add(_ key: String, _ n: String) {
+            guard !key.isEmpty, name[key] == nil else { return }
+            order.append(key)
+            name[key] = n
+        }
+        for r in rows {
+            for d in r.account.cost?.devices ?? [] where !d.key.isEmpty {
+                add(d.key, d.name)
+                days[d.key, default: 0] += d.days
+                if d.me { computer[d.key] = r.peer.name }
+                if !d.stale || d.me { fresh.insert(d.key) }
+            }
+        }
+        for (p, st) in hosts {
+            guard let c = st.cost, !c.me.isEmpty else { continue }
+            if c.orphan != nil {
+                add(c.me, Texts.nonEmpty(c.orphanName) ?? p.name)
+                fresh.insert(c.me)
+            }
+            if name[c.me] != nil { computer[c.me] = p.name }
+        }
+        return order.enumerated().map { i, k in
+            (i, CostDeviceEntry(key: k, name: name[k] ?? "", computer: computer[k], stale: !fresh.contains(k), days: days[k] ?? 0))
+        }
+        .sorted { a, b in
+            if a.1.days != b.1.days { return a.1.days > b.1.days }
+            if a.1.name != b.1.name { return a.1.name < b.1.name }
+            return a.0 < b.0
+        }
+        .map(\.1)
+    }
+
+    /// 看一台设备时列哪些账号（Mac App 的 CostChart.listed）：那台设备用过的；看所有设备时都列
+    static func costListed(_ rows: [HostedAccount], scope: CostScope) -> [HostedAccount] {
+        guard let k = scope.key else { return rows }
+        return rows.filter { $0.account.cost?.used(by: k) == true }
+    }
+
+    /// 「无法识别账号」那一组（Mac App 的 CostChart.orphan）：各台电脑放上来的它自己认不出账号的用量，一台电脑一行；看一台设备时只有
+    /// 那台电脑的（别的设备的这种用量电脑没有：只在它自己那里）
+    static func costOrphans(_ hosts: [(peer: Peer, host: HostStatus)], scope: CostScope) -> [CostOrphan] {
+        hosts.compactMap { p, st in
+            guard let c = st.cost, let o = c.orphan else { return nil }
+            if let k = scope.key, c.me != k { return nil }
+            return CostOrphan(peer: p, name: Texts.nonEmpty(c.orphanName) ?? p.name, cost: o)
+        }
     }
 
     /// 列出来的账号里有几台电脑：两台以上时每一行写上是哪台电脑的（几台电脑上都有的那几个不写）

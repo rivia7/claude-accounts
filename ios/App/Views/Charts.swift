@@ -210,8 +210,68 @@ enum CostChart {
             }
         }
         return base.enumerated().map { i, p in
-            CostPeriod(startEpoch: p.startEpoch, endEpoch: p.endEpoch, cents: cents[i], current: p.current, partial: false)
+            CostPeriod(startEpoch: p.startEpoch, endEpoch: p.endEpoch, cents: cents[i], current: p.current, partial: false, date: p.date)
         }
+    }
+
+    // MARK: 几个账号加起来（折合金额页合计那一块；Mac App 是 cca 给的 cost_total）
+
+    /// 缓存命中率：照读缓存的、输入的 token 先加起来再算（cca 的 cost_total 一样的算法，不是把比率平均）；有账号没给 token（以前的 cca、
+    /// 只看一台设备时那一台的那一份）时只有一个账号有用量才照它的，不然算不出来（nil，不写）
+    static func combinedHit(_ costs: [AccountCost], days: Bool) -> Double? {
+        let used = costs.filter { $0.total(days: days) > 0 || $0.cacheHit(days: days) != nil }
+        if used.allSatisfy({ $0.hitBase(days: days) != nil }),
+           let r = used.compactMap({ $0.hitBase(days: days) }).reduce(CostHitBase(read: 0, input: 0), +).ratio {
+            return r
+        }
+        return used.count == 1 ? used[0].cacheHit(days: days) : nil
+    }
+
+    /// 按模型的：同一个模型名的金额、请求数相加，缓存命中率和上面一样先加 token（没有 token 时只有一个账号用过这个模型才照它的）；
+    /// 暂按别的模型的价格估算的照头一个说的。没有按模型记下的那一部分（name 是 nil）也加在一起、在最后；别的按近 12 周的金额、请求数从多到少
+    static func combinedModels(_ costs: [AccountCost]) -> [CostModel] {
+        var order: [String] = []
+        var first: [String: CostModel] = [:], weeks: [String: [CostModelRange]] = [:], days: [String: [CostModelRange]] = [:]
+        var priced: [String: String] = [:]
+        for c in costs {
+            for m in c.models ?? [] {
+                let k = m.name.map { "m:" + $0 } ?? "-"
+                if first[k] == nil {
+                    order.append(k)
+                    first[k] = m
+                }
+                if priced[k] == nil, let p = m.pricedAs { priced[k] = p }
+                weeks[k, default: []].append(m.weeks)
+                days[k, default: []].append(m.days)
+            }
+        }
+        let rows = order.map { k in
+            CostModel(name: first[k]?.name, pricedAs: priced[k], weeks: sum(weeks[k] ?? []), days: sum(days[k] ?? []))
+        }
+        let named = rows.enumerated().filter { $0.element.name != nil }.sorted { a, b in
+            let x = a.element.weeks, y = b.element.weeks
+            if x.cents != y.cents { return x.cents > y.cents }
+            if x.requests != y.requests { return x.requests > y.requests }
+            return a.offset < b.offset
+        }
+        return named.map(\.element) + rows.filter { $0.name == nil }
+    }
+
+    /// 同一个模型在几个账号里的那几段加在一起
+    private static func sum(_ parts: [CostModelRange]) -> CostModelRange {
+        let used = parts.filter { !$0.isEmpty }
+        let base = used.allSatisfy { $0.hitBase != nil } ? parts.compactMap(\.hitBase).reduce(CostHitBase(read: 0, input: 0), +) : nil
+        let hit = base?.ratio ?? (used.count == 1 ? used[0].cacheHit : nil)
+        return CostModelRange(cents: parts.reduce(0) { $0 + $1.cents }, requests: parts.reduce(0) { $0 + $1.requests },
+                              unpricedRequests: parts.reduce(0) { $0 + $1.unpricedRequests }, cacheHit: hit, hitBase: base)
+    }
+
+    /// 按模型的那一块里「其他」（美分）：这一段的合计减去列出的各个模型（电脑只放前 12 个：status.rs 的 COST_MODELS）；差几分钱的是
+    /// 四舍五入（合计是 cca 算好的，各项到分以后再加会差一两分），不算。电脑没放按模型的（账号太多）时是整个合计
+    static func modelOther(_ c: AccountCost, days: Bool) -> Int {
+        guard let models = c.models else { return c.total(days: days) }
+        let other = c.total(days: days) - models.reduce(0) { $0 + $1.cents(days: days) }
+        return other > models.count ? other : 0
     }
 }
 
@@ -258,6 +318,8 @@ struct CostBarChart: View {
     let domain: ClosedRange<Double>
     /// 纵轴最高到多少（美元，CostChart.niceTop）
     let top: Double
+    /// 读屏里说不说请求数（Mac App 的 requests）：cca 只给整个账号的，看所有设备时的账号页才有
+    var requests = false
     var compact = false
     let now: Double
     var picked: Binding<Double?>?
@@ -293,7 +355,10 @@ struct CostBarChart: View {
 
     private func accessibility(_ bar: CostPeriod) -> (label: String, value: String) {
         let label = bar.current ? (days ? "今天" : "本周至今") : Texts.costRange(bar, days: days, now: now)
-        return (label, Texts.money(cents: bar.cents) + (bar.partial ? "，这一项开始时还没有记录" : ""))
+        var value = Texts.money(cents: bar.cents)
+        if requests, bar.requests > 0 { value += "，\(Texts.grouped(bar.requests)) 次请求" }
+        if bar.partial { value += "，这一项开始时还没有记录" }
+        return (label, value)
     }
 
     private func grid(_ ticks: [Double]) -> some View {
@@ -386,26 +451,30 @@ struct CostPartialLegend: View {
     }
 }
 
-/// 按模型分开的金额（cca 排在前面的几个）：名字、一根细条（这一行的金额占这几行加起来的多少）、金额；按周看是近 12 周的，按天看是
-/// 30 天的，这一段里没有用量的不列；按天看照 30 天的金额重新排（和 Mac App 的 modelRows 一样）。电脑只放前 3 个（status.rs 的
-/// COST_MODELS）：其余的照这个账号这一段的合计减出来，算「其他」（Mac 那边 cca 给全了，没有这一行）；没有按模型记下的那一部分在最后、灰字
+/// 按模型分开的金额（cca 排在前面的几个；Mac App 的 CostModelList）：一个模型一行：名字、一根细条（这一行的金额占这几行加起来的多少）、
+/// 金额（都没有公开价格的写「没有公开价格」，暂按同系列的价格估算的新模型前面加「≈」），名字下面一行小字是请求数和缓存命中率（Mac 上是
+/// 右边两栏，手机窄）。按周看是近 12 周的，按天看是 30 天的，这一段里没有用量的不列；按天看照 30 天的金额、请求数重新排（和 Mac App 的
+/// modelRows 一样）。电脑只放前 12 个（status.rs 的 COST_MODELS）：其余的算「其他」（other，CostChart.modelOther；Mac 那边 cca 给全了，
+/// 没有这一行）；没有按模型记下的那一部分在最后、灰字
 struct CostModelList: View {
     let models: [CostModel]
     let days: Bool
-    /// 这个账号这一段的合计（AccountCost.total）
-    let total: Int
+    /// 「其他」（美分）：0 时不列
+    var other = 0
 
-    /// 一行：名字、金额、多少美分（细条的长短）、灰字（其他、没按模型记下的）、读屏念的金额
+    /// 一行：名字、金额、多少美分（细条的长短）、名字灰字（其他、没按模型记下的）、金额灰字（再加上都没有公开价格的）、小字、读屏念的
     private struct Entry {
         let name: String
         let money: String
         let cents: Int
         let dim: Bool
+        let dimMoney: Bool
+        let sub: String?
         let spoken: String
     }
 
     var body: some View {
-        let shown = models.filter { $0.cents(days: days) > 0 }
+        let shown = models.filter { !$0.range(days: days).isEmpty }
         if !shown.isEmpty {
             let rows = entries(shown)
             let sum = rows.reduce(0) { $0 + $1.cents }
@@ -414,19 +483,25 @@ struct CostModelList: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 7) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                        HStack(spacing: 10) {
-                            Text(r.name)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(r.dim ? .secondary : .primary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            CostShareBar(fraction: sum > 0 ? Double(r.cents) / Double(sum) : 0)
-                                .frame(width: 56)
-                            Text(r.money)
-                                .foregroundStyle(r.dim ? .secondary : .primary)
-                                .frame(minWidth: 72, alignment: .trailing)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 10) {
+                                Text(r.name)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .foregroundStyle(r.dim ? .secondary : .primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                CostShareBar(fraction: sum > 0 ? Double(r.cents) / Double(sum) : 0)
+                                    .frame(width: 56)
+                                Text(r.money)
+                                    .lineLimit(1)
+                                    .foregroundStyle(r.dimMoney ? .secondary : .primary)
+                                    .frame(minWidth: 72, alignment: .trailing)
+                            }
+                            if let sub = r.sub {
+                                Text(sub).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(r.name)
@@ -441,62 +516,26 @@ struct CostModelList: View {
         }
     }
 
-    /// 有名字的（按天看照金额重排）、其他、没按模型记下的
+    /// 有名字的（按天看照金额、请求数重排）、其他、没按模型记下的
     private func entries(_ shown: [CostModel]) -> [Entry] {
         let named = shown.enumerated().filter { $0.element.name != nil }
             .sorted { a, b in
-                guard days, a.element.days != b.element.days else { return a.offset < b.offset }
-                return a.element.days > b.element.days
+                guard days else { return a.offset < b.offset }
+                let x = a.element.days, y = b.element.days
+                if x.cents != y.cents { return x.cents > y.cents }
+                if x.requests != y.requests { return x.requests > y.requests }
+                return a.offset < b.offset
             }
             .map(\.element)
         func entry(_ m: CostModel) -> Entry {
-            let money = Texts.costModelMoney(m, days: days)
-            return Entry(name: Texts.costModelName(m), money: money, cents: m.cents(days: days), dim: m.name == nil,
-                         spoken: money + (m.pricedAs.map { "，按 \($0) 的价格估算" } ?? ""))
+            let x = m.range(days: days)
+            return Entry(name: Texts.costModelName(m), money: Texts.costModelMoney(m, days: days), cents: x.cents, dim: m.name == nil,
+                         dimMoney: x.allUnpriced || m.name == nil, sub: Texts.costModelSub(x), spoken: Texts.costModelValue(m, days: days))
         }
-        let listed = shown.reduce(0) { $0 + $1.cents(days: days) }
-        // 差几分钱的是四舍五入（合计是 cca 算好的，各项到分以后再加会差一两分），不算「其他」
-        let other = total - listed > shown.count ? total - listed : 0
-        let rest = other > 0 ? [Entry(name: "其他", money: Texts.money(cents: other), cents: other, dim: true, spoken: Texts.money(cents: other))] : []
+        let rest = other > 0
+            ? [Entry(name: "其他", money: Texts.money(cents: other), cents: other, dim: true, dimMoney: true, sub: nil, spoken: Texts.money(cents: other))]
+            : []
         return named.map(entry) + rest + shown.filter { $0.name == nil }.map(entry)
-    }
-}
-
-/// 各台设备的（账号页「折合金额」里，两台以上时）：和按模型的一个样子（名字、占多少的细条、金额）；很久没同步上来的名字后面一个橙色的钟
-struct CostDeviceList: View {
-    let devices: [CostDevice]
-    let days: Bool
-    let now: Double
-
-    var body: some View {
-        let total = devices.reduce(0) { $0 + (days ? $1.days : $1.weeks) }
-        VStack(alignment: .leading, spacing: 6) {
-            Text("按设备 · " + (days ? "近 30 天" : "近 12 周"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(devices.enumerated()), id: \.offset) { _, d in
-                    let cents = days ? d.days : d.weeks
-                    let stale = Texts.costStale(d, now: now)
-                    HStack(spacing: 10) {
-                        HStack(spacing: 5) {
-                            CostDeviceName(device: d)
-                            if stale != nil { Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        CostShareBar(fraction: total > 0 ? Double(cents) / Double(total) : 0)
-                            .frame(width: 56)
-                        Text(Texts.money(cents: cents))
-                            .frame(minWidth: 72, alignment: .trailing)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Texts.costDeviceName(d))
-                    .accessibilityValue(Texts.money(cents: cents) + (stale.map { "；" + $0 } ?? ""))
-                }
-            }
-            .font(.subheadline.monospacedDigit())
-        }
     }
 }
 
@@ -538,6 +577,38 @@ struct CostNoteLine: View {
             .font(.caption)
             .foregroundStyle(note.warning ? Color.orange : Color.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// 看哪台设备（Mac App 的 CostScopePicker）：折合金额页的标题下面、账号页「折合金额」的标题右边各一个，两页共用一个设置
+/// （AppModel.costScope）。菜单里是所有设备，分隔线下面是各台设备（折合金额页：列出来的账号用过的，按 30 天的金额从多到少；账号页：
+/// 用过这个账号的，cca 排好的）。按钮上只写名字（菜单里的说明长，手机上放不下）
+struct CostScopePicker: View {
+    @Environment(AppModel.self) private var model
+    let options: [CostScopeOption]
+    /// 这一页实际看的（AppModel.costScopeShown）
+    let shown: CostScope
+
+    var body: some View {
+        let current = shown.key.flatMap { k in options.first { $0.key == k }?.short } ?? "所有设备"
+        Menu {
+            Picker("选择设备", selection: Binding(get: { shown }, set: { model.costScope = $0 })) {
+                Text("所有设备").tag(CostScope.all)
+                Divider()
+                ForEach(options) { o in
+                    Text(o.label).tag(CostScope.device(o.key))
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(current).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small).accessibilityHidden(true)
+            }
+            .font(.callout)
+        }
+        .accessibilityLabel("选择设备")
+        .accessibilityValue(current)
+        .accessibilityHint("所有设备：整个账号在各设备上的合计；选一台设备：只统计那台设备上的用量")
     }
 }
 

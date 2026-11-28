@@ -63,14 +63,29 @@ extension Texts {
     /// 一天取它的正中间算日期（按天的一项是那一天的 0 点到 24 点；那台电脑和这台手机的时区不一样时差几个小时也落在同一天）
     private static func dayMid(_ p: CostPeriod) -> Double { (p.startEpoch + p.endEpoch) / 2 }
 
+    /// 按天的一项是哪一天（年、月、日、星期几）：cca 3.8.0 起给了那台电脑上的日期，照它；以前的照这一项的正中间、这台手机的日历算
+    private static func dayOf(_ p: CostPeriod) -> DateComponents {
+        let want: Set<Calendar.Component> = [.year, .month, .day, .weekday]
+        if let s = p.date {
+            let parts = s.split(separator: "-").compactMap { Int($0) }
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(identifier: "UTC") ?? .current
+            if parts.count == 3, let d = utc.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)) {
+                return utc.dateComponents(want, from: d)
+            }
+        }
+        return Calendar.current.dateComponents(want, from: Date(timeIntervalSince1970: dayMid(p)))
+    }
+
     /// 一项的起止（点了柱子时、读屏）：「11 月 4 日–11 日」「10 月 27 日–11 月 3 日」；在本地零点结束的（按日历切的周）写到前一天。
     /// 一天写「11 月 6 日 周五」。不是今年的带年份
     static func costRange(_ p: CostPeriod, days: Bool, now: Double) -> String {
         let cal = Calendar.current
         if days {
-            let t = dayMid(p)
-            let wd = cal.component(.weekday, from: Date(timeIntervalSince1970: t))
-            return dayText(t, now: now) + " 周" + weekdays[((wd - 1) % 7 + 7) % 7]
+            let c = dayOf(p)
+            let day = "\(c.month ?? 0) 月 \(c.day ?? 0) 日"
+            let text = c.year == cal.component(.year, from: Date(timeIntervalSince1970: now)) ? day : "\(c.year ?? 0) 年 " + day
+            return text + " 周" + weekdays[(((c.weekday ?? 1) - 1) % 7 + 7) % 7]
         }
         let end = Date(timeIntervalSince1970: p.endEpoch)
         let last = cal.startOfDay(for: end) == end ? p.endEpoch - 1 : p.endEpoch
@@ -86,7 +101,7 @@ extension Texts {
     /// 柱子下面的日期：按周的是这一项从哪天开始（「11/4」），还没过完的写「本周」；按天的是那一天（「11/6」），今天写「今天」
     static func costLabel(_ p: CostPeriod, days: Bool) -> String {
         if p.current { return days ? "今天" : "本周" }
-        let c = Calendar.current.dateComponents([.month, .day], from: Date(timeIntervalSince1970: days ? dayMid(p) : p.startEpoch))
+        let c = days ? dayOf(p) : Calendar.current.dateComponents([.month, .day], from: Date(timeIntervalSince1970: p.startEpoch))
         return "\(c.month ?? 0)/\(c.day ?? 0)"
     }
 
@@ -103,11 +118,17 @@ extension Texts {
 
     // MARK: 折合金额的句子
 
-    /// 点了一根柱子时（和读屏）：「11 月 4 日–11 日：$1,021.40」，还没过完的「本周至今（11 月 4 日–11 日）：…」「今天：…」；
-    /// 这一项开始时还没有记录时补一句
-    static func costBarDetail(_ p: CostPeriod, days: Bool, now: Double) -> String {
+    /// 点了一根柱子时（Mac App 的 costBarDetail）：「11 月 4 日–11 日：$1,021.40 · 2,210 次请求」，还没过完的「本周至今（11 月 4 日–11 日）：…」
+    /// 「今天：…」。请求数 cca 只给整个账号的（all：看所有设备时的账号页；看一台设备、合计那一块没有）；这一项开始时还没有记录、
+    /// 有没有公开价格的模型时补一句
+    static func costBarDetail(_ p: CostPeriod, days: Bool, all: Bool = false, now: Double) -> String {
         let head = p.current ? (days ? "今天" : "本周至今（" + costRange(p, days: false, now: now) + "）") : costRange(p, days: days, now: now)
-        return head + "：" + money(cents: p.cents) + (p.partial ? "；这一项开始时还没有记录，可能偏小" : "")
+        var s = head + "：" + money(cents: p.cents)
+        if all, p.requests > 0 { s += " · " + grouped(p.requests) + " 次请求" }
+        var notes: [String] = []
+        if p.partial { notes.append("这一项开始时还没有记录，可能偏小") }
+        if all, p.unpricedRequests > 0 { notes.append("其中 \(grouped(p.unpricedRequests)) 次请求的模型没有公开价格，未计入金额") }
+        return s + notes.map { "；" + $0 }.joined()
     }
 
     /// 图下面那一行：按周「本周 $483.51 · 平均每周 $988.78（7 周）· 近 12 周合计 $8,052 · 缓存命中 97.3%」，
@@ -141,8 +162,13 @@ extension Texts {
         return "按\(who) 的价格折算" + date + "，不是实际花费：订阅并不按此收费。"
     }
 
-    /// 同步的状态、还没算进来的设备、很久没同步上来的设备（Mac App 的 costNotes 看所有设备时的那几句；cca 给的出错说明手机上没有）
-    static func costNotes(_ c: AccountCost, now: Double) -> [CostNote] {
+    /// 同步的状态、还没算进来的设备、很久没同步上来的设备（Mac App 的 costNotes；cca 给的出错说明手机上没有）。只看一台设备时只说那一台
+    /// 很久没同步上来（别的设备没算进来、没同步上来不影响它的数字）
+    static func costNotes(_ c: AccountCost, scope: CostScope = .all, now: Double) -> [CostNote] {
+        if let k = scope.key {
+            guard let d = c.devices.first(where: { $0.key == k }) else { return [] }
+            return [costStale(d, now: now)].compactMap { $0 }.map { CostNote(text: $0, warning: true) }
+        }
         var out: [CostNote] = []
         switch c.sync {
         case "not_logged_in": out.append(CostNote(text: "电脑未登录这个账号，显示的是上次同步的数据"))
@@ -153,7 +179,9 @@ extension Texts {
         default: out.append(CostNote(text: "上次同步失败", warning: true))
         }
         if c.missing > 0 {
-            out.append(CostNote(text: "还有 \(c.missing) 台设备未统计在内（可能 cca 版本太旧）", warning: true))
+            // 电脑只放前三台的名字（status.rs 的 COST_MISSING）：多的写「等」（和 Mac App 的 names 一样）
+            let names = c.missingNames.isEmpty ? "" : c.missingNames.joined(separator: "、") + (c.missing > c.missingNames.count ? " 等" : "") + "，"
+            out.append(CostNote(text: "还有 \(c.missing) 台设备未统计在内（\(names)可能 cca 版本太旧）", warning: true))
         }
         for d in c.devices {
             if let text = costStale(d, now: now) { out.append(CostNote(text: text, warning: true)) }
@@ -176,6 +204,57 @@ extension Texts {
     /// 名字后面的说明：只有放上来的那台电脑有
     static func costDeviceMark(_ d: CostDevice) -> String? {
         d.me ? "（这台电脑）" : nil
+    }
+
+    /// 账号页设备菜单里的一台（Mac App 的 costMenuName）：放上来的那台电脑「studio-mac（这台电脑）」，很久没同步上来的
+    /// 「office-imac（很久没同步）」（折合金额页那一行是名字后面一个橙色的钟，菜单里只能写字）
+    static func costMenuName(_ d: CostDevice) -> String {
+        d.name + (costDeviceMark(d) ?? (d.stale ? "（很久没同步）" : ""))
+    }
+
+    /// 折合金额页设备菜单里的一台：配对的电脑后面写配对时的名字「studio-mac（工作室的 Mac mini）」（一样的不写），
+    /// 很久没同步上来的「office-imac（很久没同步）」
+    static func costMenuName(_ d: CostDeviceEntry) -> String {
+        if let c = d.computer { return c == d.name ? d.name : d.name + "（\(c)）" }
+        return d.name + (d.stale ? "（很久没同步）" : "")
+    }
+
+    /// 读屏念的一台设备（折合金额页账号下面那几行）：「office-imac 近 12 周 $13.20」
+    static func costDeviceSpoken(_ d: CostDevice, days: Bool) -> String {
+        costDeviceName(d) + (days ? " 近 30 天 " : " 近 12 周 ") + money(cents: days ? d.days : d.weeks)
+    }
+
+    /// 账号页「折合金额」一根柱子也没有时（Mac App 的 costNoUsage）：「最近 12 周没有用量。」「office-imac 最近 30 天没有用量。」
+    static func costNoUsage(_ device: String?, days: Bool) -> String {
+        let what = days ? "最近 30 天没有用量。" : "最近 12 周没有用量。"
+        return device.map { $0 + " " + what } ?? what
+    }
+
+    /// 折合金额页看一台设备、它一个账号都没用过时（Mac App 的 costNoAccounts）
+    static func costNoAccounts(_ device: String) -> String {
+        device + " 最近没有用过这里的账号。"
+    }
+
+    /// 折合金额页合计那一块的读屏标签（Mac App 的 costTotalLabel）
+    static func costTotalLabel(_ device: String?) -> String {
+        device.map { "所有账号在 " + $0 + " 上的折合金额" } ?? "所有账号的折合金额"
+    }
+
+    /// 电脑放了「无法识别账号」那一组时（Mac App 的 costUnattributed）：说没算进合计、单独列在最下面；看一台设备时说那一台的
+    static func costOrphanNote(_ device: String?) -> String {
+        (device.map { $0 + " " } ?? "") + "无法识别账号的用量不计入合计，单独列在最下面。"
+    }
+
+    /// 以前的 cca（和账号太多、没放那一组的电脑）只放了近 30 天认不出账号的金额：照旧说多少
+    static func costUnattributedOld(_ cents: Int) -> String {
+        "近 30 天另有 \(money(cents: cents)) 无法识别属于哪个账号，未计入。"
+    }
+
+    /// 没有公开价格的模型（Mac App 显示细节时的那一句；手机上写在按模型的那一块下面）：
+    /// 「这些模型没有公开价格，只统计了请求数：x、y（近 12 周 4 次请求）」
+    static func costUnpriced(_ models: [String], requests: Int) -> String? {
+        guard !models.isEmpty else { return nil }
+        return "这些模型没有公开价格，只统计了请求数：" + models.joined(separator: "、") + (requests > 0 ? "（近 12 周 \(grouped(requests)) 次请求）" : "")
     }
 
     /// 多久以前统计的（账号页「折合金额」最下面）：「电脑上 4 分钟前统计。」；正在做第一次统计、还没统计过时照实说
@@ -211,14 +290,34 @@ extension Texts {
         return name.isEmpty ? "未记录模型名" : name
     }
 
-    /// 金额那一栏：按同系列的标价估算的新模型前面加「≈」
+    /// 金额那一栏（Mac App 的 costModelMoney）：都没有公开价格的写「没有公开价格」；按同系列的标价估算的新模型前面加「≈」
     static func costModelMoney(_ m: CostModel, days: Bool) -> String {
-        (m.pricedAs != nil ? "≈ " : "") + money(cents: m.cents(days: days))
+        let x = m.range(days: days)
+        return x.allUnpriced ? "没有公开价格" : (m.pricedAs != nil ? "≈ " : "") + money(cents: x.cents)
     }
 
-    /// 按模型那一块下面：有按同系列的标价估算的新模型时说一句
+    /// 名字下面那一行小字（Mac App 右边的两栏：请求数、缓存命中率；手机窄，放在名字下面）：「8,804 次 · 命中 97.3%」；
+    /// 以前的 cca 没给请求数、这一段没有输入时不写那一样，都没有是 nil
+    static func costModelSub(_ x: CostModelRange) -> String? {
+        let parts = [x.requests > 0 ? grouped(x.requests) + " 次" : nil, costCacheHit(x.cacheHit).map { "命中 " + $0 }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// 读屏（Mac App 的 costModelValue）：「$790，8,804 次请求，缓存命中 97.3%」「没有公开价格，316 次请求」；有一部分没算钱、
+    /// 按别的模型的价格估算时补一句
+    static func costModelValue(_ m: CostModel, days: Bool) -> String {
+        let x = m.range(days: days)
+        var s = costModelMoney(m, days: days)
+        if x.requests > 0 { s += "，" + grouped(x.requests) + " 次请求" }
+        if let hit = costCacheHit(x.cacheHit) { s += "，缓存命中 " + hit }
+        if !x.allUnpriced, x.unpricedRequests > 0 { s += "，其中 \(grouped(x.unpricedRequests)) 次没有公开价格、未计入金额" }
+        if !x.allUnpriced, let base = m.pricedAs { s += "，按 \(base) 的价格估算" }
+        return s
+    }
+
+    /// 按模型那一块下面：有按同系列的标价估算的新模型时说一句（这一段里没有用量、都没算钱的不算）
     static func costEstimated(_ rows: [CostModel], days: Bool) -> String? {
-        let est = rows.filter { $0.pricedAs != nil && $0.name != nil && $0.cents(days: days) > 0 }
+        let est = rows.filter { $0.pricedAs != nil && $0.name != nil && !$0.range(days: days).isEmpty && !$0.range(days: days).allUnpriced }
         guard let first = est.first, let model = first.name, let base = first.pricedAs else { return nil }
         if est.count == 1 { return "检测到新模型 \(model)：cca 的价格表中还没有它，暂按 \(base) 的价格估算（≈）" }
         return "检测到新模型 " + est.compactMap(\.name).joined(separator: "、") + "：cca 的价格表中还没有，暂按同系列的价格估算（≈）"
