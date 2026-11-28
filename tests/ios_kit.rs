@@ -874,7 +874,7 @@ fn pair_list_attach_type(t: &mut Ctx) {
     // App 说自己能缩放：一接上会话就照它的窗口排，宿主告诉它会话多大（ccaguest 说的 size 是列、行，最后说的那一次是现在的）
     let last_size = |p: &Attached| -> Option<String> {
         let err = String::from_utf8_lossy(&p.err()).into_owned();
-        err.lines().filter_map(|l| l.strip_prefix("size ")).last().map(str::to_string)
+        err.lines().filter_map(|l| l.strip_prefix("size ")).next_back().map(str::to_string)
     };
     h.expect_since("<size 20 40>", mark);
     wait_for("手机知道会话照它排了", secs(20), || (last_size(&p).as_deref() == Some("40 20")).then_some(()));

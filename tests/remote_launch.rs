@@ -459,7 +459,7 @@ fn what_changed_on_the_host(t: &mut Ctx) {
     let (s, ch) = peer.attach(&nsid);
     let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
     r.send(&frame(HELLO, &[1, 0, 0, 200, 0, 30]));
-    r.until(|out| has(out, &format!("args=['@{}', '--']>", Device::KEY)));
+    r.until(|out| has(out, format!("args=['@{}', '--']>", Device::KEY)));
     r.send(&frame(INPUT, b"exit 0\n"));
     r.until(|out| has(out, "<EXIT"));
     drop(busy);
@@ -489,7 +489,7 @@ fn an_agy_template_takes_the_line_as_an_option(t: &mut Ctx) {
     let peer = phone(&fx, &a, &b);
     a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
     // 这台机器自己的 agy 账号 carol（会话走加入的第一个 Team 的服务器，就是这一台）
-    fsx::write_json(&a.cca.join("agy.json"), &obj! { "carol(carol@example.com)" => "US-A" });
+    fsx::write_json(a.cca.join("agy.json"), &obj! { "carol(carol@example.com)" => "US-A" });
     let work = relay::work(&a);
     let dir = work.to_str().expect("UTF-8");
     let (id, digest) = template_for(&a, "agy", "问问 agy", dir, &["--model", "gemini-x"]);
