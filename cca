@@ -3148,6 +3148,12 @@ mail_forget_cmd() {   # cca mail forget [--account 账号 | --default]：移除�
 		acct=$(py resolve "$who") || die "没有账号 ${who}"
 		eval "$(py env "$acct")"
 		m="已移除 ${ACC_NAME} 单独配置的 Gmail（改回默认）"
+		local tm="" ttid tname tuser
+		tm=$(py mail-team "$acct") || true   # Team 给了它 Gmail 时退出码是 3
+		if [ -n "$tm" ]; then
+			IFS=$'\t' read -r ttid tname tuser <<< "$tm"
+			m="已移除这台设备给 ${ACC_NAME} 单独配置的 Gmail（这个账号照「${tname}」给的 ${tuser} 收登录邮件）"
+		fi
 		py mail-forget account "$acct" && { gui_done mail_forgotten "$m" "$acct"; okay "$m"; }
 	elif [ "$mode" = default ]; then
 		m="已移除默认 Gmail（各账号单独配置的 Gmail 留着）"
@@ -3175,6 +3181,14 @@ mail_setup() {   # cca mail setup [--account 账号] [--proxy 方式]：问 Gmai
 		[ "$ACC_KIND" = api ] && FAIL_CODE=api_account die "${ACC_NAME} 是第三方 API 账号：没有登录邮件"
 		[ -n "$ACC_EMAIL" ] || die "账号表里 ${ACC_NAME} 没写邮箱：认不出哪封登录邮件是它的"
 		name="$ACC_NAME"
+		# Team 给了这个账号收登录邮件的 Gmail（3.8.0 起）：照 Team 的配置，这台设备上改不了
+		local tm ttid tname tuser
+		tm=$(py mail-team "$acct"); rc=$?
+		if [ $rc -eq 3 ]; then
+			IFS=$'\t' read -r ttid tname tuser <<< "$tm"
+			FAIL_CODE=mail_team die "${ACC_NAME} 收登录邮件的 Gmail 是「${tname}」给的（${tuser}），这台设备上改不了；要改请 Team 的管理员运行 cca team mail ${ttid:0:8} ${ACC_EMAIL}"
+		fi
+		[ $rc -eq 0 ] || exit 1
 	fi
 	need_tty
 	[ -z "$PROMPT_GUI" ] || { mail_form "$acct" "$proxy" "$name"; return; }
@@ -3210,7 +3224,7 @@ mail_form() {   # 提问会话（App）：Gmail 地址 + 应用专用密码一�
 	while :; do
 		ask_fields mail.setup "邮箱助手" "$msg" \
 			"addr|text|gmail||Gmail 地址|收登录邮件的 Gmail 地址|${addr}|${erra}" \
-			"pw|secret|any||应用专用密码|16 个字母，空格不用输|${errp}" || return 1
+			"pw|secret|any||应用专用密码|16 个字母，空格不用输||${errp}" || return 1
 		addr=$F_addr
 		out=$(printf '%s' "$F_pw" | py mail-setup "$addr" "$proxy" "$acct" 2>&1 1>/dev/null); rc=$?
 		F_pw=""; erra=""; errp=""
@@ -6683,6 +6697,10 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    Team 给的 Claude 账号在各台设备上信任哪些转发中转（不安全；设备上照它，
                                                    这些账号在设备上登记的不算）。不写是看现在的，off 是一个都不信任；写了账号
                                                    （邮箱）是单独给这个账号的：它信任的是给每个账号的加上单独给它的
+      cca team mail Team [账号 [Gmail 地址 | off]]
+                                                   Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手）：
+                                                   不写账号是看现在的；写了是问这个 Gmail 的应用专用密码，登录一次核对过
+                                                   才存、发布（跟着配置加密发给拿到这个账号的设备）；off 是不再给
       cca team publish Team                        和服务器对一遍、发布配置"
 
 restore_teams() {   # restore_teams plan | apply：卸载时的 Team。plan 说会怎样（成员：退出；管理员：根密钥跟着删掉），apply 各个都退出
@@ -6768,6 +6786,7 @@ cmd_team() {
 			say "  各台设备上照 Team 给的名字用着的，下次同步配置时跟着改；自己改过名字的不动"
 			team_settle ;;
 		forwarder) [ $# -ge 1 ] || die "用法: cca team forwarder Team [账号] [域名… | off]"; team_forwarder "$@" ;;
+		mail) [ $# -ge 1 ] || die "$TEAM_MAIL_USAGE"; team_mail "$@" ;;
 		publish)
 			out=$(py team-publish "$@") || team_fail "$out" "没发布成"
 			okay "$(team_stored "$(printf '%s\n' "$out" | sed -n 1p)")"
@@ -6981,6 +7000,88 @@ team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team
 	else
 		say "  各台设备下次同步配置时照它：这些账号在设备上自己登记的转发中转不再算数；没拿到 Claude 账号的设备不受影响"
 	fi
+	py team-sync "$tid" >/dev/null 2>&1 || true
+	team_settle
+}
+
+TEAM_MAIL_USAGE="用法: cca team mail Team [账号 [Gmail 地址 | off]]"
+
+team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手，3.8.0 起）。
+	            # 不写账号是列出设了的；写了账号（邮箱或者 claude:邮箱）是给它设：问 Gmail 地址（写了就不问）和它的应用专用密码（App 里是一页表单），
+	            # 辅助程序登录一次核对过才存、发布（密码经 stdin，跟着配置加密发给拿到这个账号的设备：那里照它，不进钥匙串）；off 是不再给
+	            # （各台设备上改回自己配的）。这台设备马上同步一次自己的配置，再照新的配置对一遍账号表
+	local team="$1" who="${2-}" addr="${3-}" out tid name e cur pw rc stored any="" msg erra="" errp=""
+	[ $# -le 3 ] || die "$TEAM_MAIL_USAGE"
+	if [ -z "$who" ]; then
+		out=$(py team-mail "$team") || team_fail "$out" "没读出来"
+		{ IFS= read -r tid; IFS= read -r name; } <<< "$out"
+		while IFS=$'\t' read -r e cur; do
+			[ -n "$e" ] || continue
+			[ -n "$any" ] || say "「${name}」给的 Claude 账号收登录邮件的 Gmail（各台设备上照它；应用专用密码跟着配置加密发过去，只在那里用）："
+			any=1
+			say "  ${e} → ${cur}"
+		done <<< "$(printf '%s\n' "$out" | sed 1,2d)"
+		[ -n "$any" ] || say "「${name}」没给哪个 Claude 账号设收登录邮件的 Gmail（各台设备上照它们自己配的：cca mail setup）"
+		return 0
+	fi
+	out=$(py team-mail "$team" "$who") || team_fail "$out" "没改成"
+	{ IFS= read -r tid; IFS= read -r name; IFS=$'\t' read -r e cur; } <<< "$out"
+	if [ "$addr" = off ]; then
+		[ -n "$cur" ] || { okay "「${name}」本来就没给 ${e} 设收登录邮件的 Gmail"; return 0; }
+		out=$(py team-mail "$team" "$e" off) || team_fail "$out" "没改成"
+		{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
+		gui_done team_mail "「${name}」不再给 ${e} 设收登录邮件的 Gmail"
+		okay "「${name}」不再给 ${e} 设收登录邮件的 Gmail（原来是 ${cur}）；$(team_stored "$stored")"
+		say "  拿到这个账号的设备下次同步配置时照它：改回那台设备自己配的 Gmail（cca mail setup）"
+		py team-sync "$tid" >/dev/null 2>&1 || true
+		team_settle
+		return 0
+	fi
+	need_tty
+	if [ -n "$PROMPT_GUI" ]; then
+		msg="「${name}」给的 Claude 账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（先把它的邮件转发到这个 Gmail）。要这个 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母）：cca 登录一次核对过才存，跟着配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件，最好用一个只收这个账号登录邮件的 Gmail"
+		while :; do
+			ask_fields team.mail "收登录邮件的 Gmail" "$msg" \
+				"addr|text|gmail||Gmail 地址|收 ${e} 的登录邮件的 Gmail|${addr:-$cur}|${erra}" \
+				"pw|secret|any||应用专用密码|16 个字母，空格不用输||${errp}" || return 1
+			addr=$F_addr
+			out=$(printf '%s' "$F_pw" | py team-mail "$team" "$e" set "$addr" 2>/dev/null); rc=$?
+			F_pw=""; erra=""; errp=""
+			[ $rc -eq 0 ] && break
+			case "$out" in
+				mail_auth$'\t'*) errp=${out#*$'\t'} ;;
+				mail_address$'\t'*) erra=${out#*$'\t'} ;;
+				mail_connect$'\t'*) gui_fail mail_connect "${out#*$'\t'}"; return 1 ;;
+				*) team_fail "$out" "没改成" ;;
+			esac
+		done
+	else
+		say "${C_B}收登录邮件的 Gmail${C_0}：「${name}」给的 Claude 账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（邮箱助手：它的登录邮件一到，cca 就在它专属的浏览器里打开里面的链接）"
+		say "  · 先把 ${e} 的邮件转发到这个 Gmail（账号本身就是这个 Gmail 的话不用转发）"
+		say "  · 要这个 Gmail 的应用专用密码（先开两步验证，在 https://myaccount.google.com/apppasswords 建；16 个字母，不是 Gmail 的登录密码）：cca 登录一次核对过才存"
+		say "  · 应用专用密码跟着这个 Team 的配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件：最好用一个只收这个账号登录邮件的 Gmail，移除了设备就去 Google 那边撤销它"
+		while :; do
+			if [ -z "$addr" ]; then
+				addr=$(ask "Gmail 地址${cur:+（回车用 ${cur}）}（回车取消）: " "$cur" q=team.mail_address "title=收登录邮件的 Gmail" label=Gmail\ 地址)
+				[ -n "$addr" ] || { say "已取消"; return 1; }
+			fi
+			pw=$(ask_secret "${addr} 的应用专用密码（输入时不显示，空格不用输；回车取消）: " q=team.mail_password "title=收登录邮件的 Gmail" label=应用专用密码)
+			[ -n "$pw" ] || { say "已取消"; return 1; }
+			out=$(printf '%s' "$pw" | py team-mail "$team" "$e" set "$addr"); rc=$?
+			pw=""
+			[ $rc -eq 0 ] && break
+			case "$out" in
+				mail_auth$'\t'*) say "${C_Y}!${C_0} ${out#*$'\t'}" ;;              # 密码不对：重输密码
+				mail_address$'\t'*) say "${C_Y}!${C_0} ${out#*$'\t'}"; addr="" ;;   # 地址不对：重输地址
+				mail_connect$'\t'*) FAIL_CODE=mail_connect die "${out#*$'\t'}" ;;
+				*) team_fail "$out" "没改成" ;;
+			esac
+		done
+	fi
+	{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
+	gui_done team_mail "「${name}」给的 ${e} 现在用 ${addr} 收登录邮件"
+	okay "「${name}」给的 Claude 账号 ${e} 现在用 ${addr} 收登录邮件；$(team_stored "$stored")"
+	say "  拿到这个账号的设备下次同步配置时照它（那里自己给它配的 Gmail 不再算数）；还没更新的旧版本 cca 不认得这一项，照它自己配的"
 	py team-sync "$tid" >/dev/null 2>&1 || true
 	team_settle
 }

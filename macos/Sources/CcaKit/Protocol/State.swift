@@ -749,10 +749,14 @@ struct MailConfig: Decodable, Sendable, Equatable {
     var forwarder: String?
     /// 这个账号是 Team 给的：信任哪些转发中转照那个 Team 的配置，这台设备上改不了（cca 3.7.11 起；不是 Team 给的、旧版 cca 是 nil）
     var teamForwarders: TeamForwarders?
+    /// 这个账号收登录邮件的 Gmail 是 Team 给的（cca 3.8.0 起，管理员 `cca team mail`）：这时 `user` 就是它、`source` 是 account，应用专用密码
+    /// 在那个 Team 的配置里，这台设备上改不了（App 不给「配置 / 更换」）。不是 Team 给的、没给 Gmail 的、旧版 cca 是 nil
+    var teamGmail: TeamGmail?
 
     enum CodingKeys: String, CodingKey {
         case configured, user, source, auto, forwarder
         case teamForwarders = "team_forwarders"
+        case teamGmail = "team_gmail"
     }
 
     init(from decoder: Decoder) throws {
@@ -763,9 +767,10 @@ struct MailConfig: Decodable, Sendable, Equatable {
         auto = c.bool(.auto) ?? true
         forwarder = nonEmpty(c.string(.forwarder))
         teamForwarders = c.lossy(TeamForwarders.self, .teamForwarders)
+        teamGmail = c.lossy(TeamGmail.self, .teamGmail)
     }
 
-    /// 这个账号单独配了 Gmail（不是用的默认那个）
+    /// 这个账号单独配了 Gmail（不是用的默认那个）。Team 给的 Gmail 也是（`teamGmail`，界面上先看它）
     var isAccountSpecific: Bool { source == "account" }
     /// 开了「信任转发中转」（不安全）
     var trustsForwarder: Bool { forwarder != nil }
@@ -791,6 +796,31 @@ struct TeamForwarders: Decodable, Sendable, Equatable {
         team = c.string(.team) ?? ""
         teamName = c.string(.teamName) ?? ""
         domains = c.lossyArray(String.self, .domains) ?? []
+        local = nonEmpty(c.string(.local))
+    }
+}
+
+/// Team 给的收登录邮件的 Gmail（`account.mail.team_gmail`，PROTOCOL 2.2、4.11「Team 给的 Gmail」）：由那个 Team 的配置定（管理员 `cca team mail`），
+/// 它的应用专用密码跟着配置来、不在这台 Mac 的钥匙串里
+struct TeamGmail: Decodable, Sendable, Equatable {
+    /// 定这件事的 Team：编号、名字
+    var team: String
+    var teamName: String
+    /// 那个 Gmail 地址
+    var user: String
+    /// 这台设备给这个账号单独配过、现在不算数的那个地址
+    var local: String?
+
+    enum CodingKeys: String, CodingKey {
+        case team, user, local
+        case teamName = "team_name"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        team = c.string(.team) ?? ""
+        teamName = c.string(.teamName) ?? ""
+        user = c.string(.user) ?? ""
         local = nonEmpty(c.string(.local))
     }
 }

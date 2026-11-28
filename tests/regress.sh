@@ -454,6 +454,23 @@ ok "Team 的配置里单独给 alice 的转发中转：照它认中转转来的�
 mfteam "" >/dev/null
 out=$(run cca mail trust-forwarder alice off 2>&1)
 ok "单独给的也去掉了：说一声，中转转来的又认不出了" 'printf "%s" "$out" | grep -q "「邮箱组」给的 Claude 账号 alice@example.com 不再单独信任转发中转：改回只认 Anthropic 直签的登录邮件" && [ "$(mfn)" = 0 ]'
+# Team 给 alice 设的收登录邮件的 Gmail（account_gmail，3.8.0 起，docs/dev/team.md「收登录邮件的 Gmail」）：照它连（应用专用密码在 Team 的配置里：不进钥匙串、
+# 命令行和环境变量），这台设备给 alice 单独配的不算数、也配不了；_gui state 的 mail.team_gmail 说是哪个 Team 给的；去掉了改回这台设备配的
+edit_table 'j.setdefault("mail", {}).setdefault("accounts", {})["'"$aslug"'"] = {"user": "alice-local@example.com"}' "$H/.cca/config.json"
+printf '{"user":"team-inbox@example.com","password":"teamteamteamteam"}' > "$MB/ctl.json"   # 假 Gmail 只认 Team 给的那个
+mfteam ', "account_gmail": {"alice@example.com": {"user": "team-inbox@example.com", "password": "teamteamteamteam"}}' >/dev/null
+out=$(run "${MENV[@]}" cca _gui mail-list --account "$akey" 2>&1); rc=$?
+mlt=$(printf '%s' "$out" | "$TESTBIN" val -f d=- 'd["user"]' 2>/dev/null); stm=$(gj state)
+ok "Team 给了 alice 收登录邮件的 Gmail：照它连（应用专用密码在 Team 的配置里，没进钥匙串、命令行、环境变量），这台设备给它单独配的不算数；_gui state 的 mail.team_gmail 说是哪个 Team 给的、带着不算数的那一个；别的账号没有这一项" '[ $rc -eq 0 ] && [ "$mlt" = team-inbox@example.com ] && printf "%s" "$out" | jok "d[\"error\"] is None" && grep -q "LOGIN team-inbox@example.com" "$MB/imap.log" && [ ! -e "$T/keychain/cca-mail/team-inbox@example.com" ] && ! grep -qs teamteamteamteam "$T/env.log" "$T/security.log" "$T/security.stdin" && printf "%s" "$stm" | jok "(lambda m: m[\"user\"] == \"team-inbox@example.com\" and m[\"source\"] == \"account\" and m[\"team_gmail\"] == {\"team\": \"$MFT\", \"team_name\": \"邮箱组\", \"user\": \"team-inbox@example.com\", \"local\": \"alice-local@example.com\"})(acct(0, \"${akey}\")[\"mail\"]) and all(a[\"mail\"][\"team_gmail\"] is None for a in d[\"tools\"][0][\"accounts\"] if a[\"key\"] != \"${akey}\" and a.get(\"mail\"))"'
+out=$(run "${MENV[@]}" cca mail status 2>&1)
+out2=$(runev cca mail setup --account alice 2>&1); rc2=$?
+ok "mail status：alice 照「邮箱组」给的 Gmail（不打出密码），这台设备单独配的不算数；mail setup --account alice 配不了（fail 事件 mail_team），说谁能改" 'printf "%s" "$out" | grep -q "账号 alice@example.com  team-inbox@example.com（「邮箱组」给的：应用专用密码在 Team 的配置里，这台设备上改不了）" && printf "%s" "$out" | grep -q "账号 alice@example.com  alice-local@example.com（这台设备单独配的，不算数：照「邮箱组」给的 Gmail）" && ! printf "%s" "$out" | grep -q teamteam && [ $rc2 -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"mail_team\"" && printf "%s" "$out2" | grep -q "alice@example.com 收登录邮件的 Gmail 是「邮箱组」给的（team-inbox@example.com），这台设备上改不了" && printf "%s" "$out2" | grep -q "cca team mail ${MFT:0:8} alice@example.com"'
+out=$(run cca mail forget --account alice 2>&1); rc=$?
+ok "mail forget --account alice：清掉这台设备给它单独配的，说这个账号照「邮箱组」给的 Gmail 收登录邮件" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已移除这台设备给 alice@example.com 单独配置的 Gmail（这个账号照「邮箱组」给的 team-inbox@example.com 收登录邮件）" && ! cfgok "c.get(\"mail\",{}).get(\"accounts\",{}).get(\"'"$aslug"'\",{}).get(\"user\")"'
+mfteam "" >/dev/null; printf '{}' > "$MB/ctl.json"
+out=$(run "${MENV[@]}" cca _gui mail-list --account "$akey" 2>&1)
+mlt=$(printf '%s' "$out" | "$TESTBIN" val -f d=- 'd["user"]' 2>/dev/null); stm=$(gj state)
+ok "Team 的配置里去掉了：改回这台设备的默认 Gmail，_gui state 的 mail.team_gmail 是 null" '[ "$mlt" = inbox@example.com ] && printf "%s" "$stm" | jok "acct(0, \"${akey}\")[\"mail\"][\"team_gmail\"] is None and acct(0, \"${akey}\")[\"mail\"][\"user\"] == \"inbox@example.com\""'
 rm -rf "$H/.cca/teams"; mv "$T/mf-accounts.bak" "$H/.cca/accounts.json"; mv "$T/mf-config.bak" "$H/.cca/config.json"
 rm -f "$MB/box/all/6.eml" "$MB/box/all/7.eml"
 printf '{"user":"bob-inbox@example.com","password":"abcdefghijklmnop"}' > "$MB/ctl.json"   # 让假 Gmail 认 bob-inbox（单一用户）：测这个账号单独配的 Gmail
@@ -2109,7 +2126,7 @@ ok "_gui state：用量页入口只给 Claude 账号，其余条件和网页版�
 edit_table 'j["mail"] = {"user": "team-login@example.com"}' "$H/.cca/config.json"
 nfp=$(grep -c "find-generic-password" "$T/security.log" 2>/dev/null || echo 0)
 stm=$(gj state)
-ok "_gui state：Claude 官方账号 can.mail、account.mail 说走默认 / 单独配 / 没配置（只读 config.json，不碰钥匙串）；Codex、第三方 API 账号没有" 'printf "%s" "$stm" | jok "(lambda a: a[\"can\"][\"mail\"] is True and a[\"mail\"] == {\"configured\": True, \"user\": \"team-login@example.com\", \"source\": \"default\", \"auto\": True, \"forwarder\": None, \"team_forwarders\": None})(acct(0, \"alice@example.com\")) and acct(0, \"kimi2\")[\"can\"][\"mail\"] is False and acct(0, \"kimi2\")[\"mail\"] is None and acct(1, \"dave@example.com\")[\"can\"][\"mail\"] is False and acct(1, \"dave@example.com\")[\"mail\"] is None" && [ "$(grep -c "find-generic-password" "$T/security.log" 2>/dev/null || echo 0)" = "$nfp" ]'
+ok "_gui state：Claude 官方账号 can.mail、account.mail 说走默认 / 单独配 / 没配置（只读 config.json，不碰钥匙串）；Codex、第三方 API 账号没有" 'printf "%s" "$stm" | jok "(lambda a: a[\"can\"][\"mail\"] is True and a[\"mail\"] == {\"configured\": True, \"user\": \"team-login@example.com\", \"source\": \"default\", \"auto\": True, \"forwarder\": None, \"team_forwarders\": None, \"team_gmail\": None})(acct(0, \"alice@example.com\")) and acct(0, \"kimi2\")[\"can\"][\"mail\"] is False and acct(0, \"kimi2\")[\"mail\"] is None and acct(1, \"dave@example.com\")[\"can\"][\"mail\"] is False and acct(1, \"dave@example.com\")[\"mail\"] is None" && [ "$(grep -c "find-generic-password" "$T/security.log" 2>/dev/null || echo 0)" = "$nfp" ]'
 edit_table 'j.pop("mail", None)' "$H/.cca/config.json"
 mv "$T/bin/claude" "$T/claude.off"
 out=$(run PATH="$T/bin:$H/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" cca _gui state </dev/null 2>/dev/null)
@@ -3843,6 +3860,29 @@ out=$(runev cca team forwarder 书房组 nobody@example.com c.example.org 2>&1);
 ok "cca team forwarder：Team 里没有的 Claude 账号不行（fail 事件 team_no_account），不问同意" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_account\"" && ! evq "e[\"ev\"] == \"consent\""'
 out=$(runev cca team forwarder 书房组 alice@example.com off 2>&1); rc=$?
 ok "cca team forwarder Team 账号 off：去掉单独给它的不用问同意，发布" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号 alice@example.com 不再单独信任转发中转；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {}" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  15" ]'
+# cca team mail（3.8.0 起：配置的 account_gmail）：Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（连同它的应用专用密码，只发给拿到这个账号的
+# 设备）。存之前经这台设备连 Gmail 的方式登录一次核对：假 Gmail 同 3b3（cca-test mail serve，经它的假代理；系统代理由假 scutil 给）；密码经 stdin 交给
+# 辅助程序。导出、导入、去掉账号、设备上照它的细测在 tests/team.rs 的 account_gmail
+TMB="$T/tm-mailbox"
+"$TESTBIN" mail serve "$TMB" >/dev/null 2>&1 & TMBP=$!
+for i in $(seq 1 100); do [ -f "$TMB/ports.json" ] && break; sleep 0.1; done
+printf '{"user":"team-inbox@example.com","password":"teamteamteamteam"}' > "$TMB/ctl.json"
+printf '<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : %s\n  SOCKSProxy : 127.0.0.1\n}\n' "$("$TESTBIN" val -f "j=$TMB/ports.json" 'j["proxy"]')" > "$T/scutil.txt"
+TMENV=(CCA_MAIL_CAFILE="$TMB/pki/ca.pem")
+out=$(run cca team mail 书房组 2>&1); rc=$?
+ok "cca team mail Team：没设时说各台设备照它们自己配的；team devices --json 的 account_gmail 是空的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」没给哪个 Claude 账号设收登录邮件的 Gmail" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {}"'
+out=$(run "${TMENV[@]}" CCA_TTY="$(ans team-inbox@example.com wrongwrongwrongw 'team team team team')" cca team mail 书房组 Alice@Example.com 2>&1); rc=$?
+ok "cca team mail Team 账号（终端里）：问 Gmail 地址和应用专用密码，Gmail 不认的重问密码；核对过才存、发布给拿到 alice 的 dan-air（那一头验签、解开：带着地址和密码）；名单里只有地址；密码不进命令行、环境变量，假 Gmail 的日志里也没有" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "Gmail 不认这个密码" && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号 alice@example.com 现在用 team-inbox@example.com 收登录邮件；1 台设备的配置发布了新的一版" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"gmail\"] == {\"alice@example.com\": [\"team-inbox@example.com\", \"teamteamteamteam\"]}" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {\"alice@example.com\": \"team-inbox@example.com\"}" && ! grep -qs teamteamteamteam "$T/env.log" && grep -q "LOGIN team-inbox@example.com" "$TMB/imap.log" && ! grep -q teamteam "$TMB/imap.log"'
+out=$(run cca team mail 书房组 2>&1)
+out2=$(runev cca team mail 书房组 alice@example.com off 2>&1); rc2=$?
+ok "cca team mail Team：列出设了的；off（App 里直接跑）：不再给、发布（结果事件 team_mail），那一头的配置里没有了" 'printf "%s" "$out" | grep -q "alice@example.com → team-inbox@example.com" && [ $rc2 -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_mail\"" && printf "%s" "$out2" | grep -q "「书房组」不再给 alice@example.com 设收登录邮件的 Gmail（原来是 team-inbox@example.com）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {}" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"gmail\" not in d"'
+out=$(sess '{"team.mail":[{"addr":"team-inbox@example.com","pw":"wrongwrongwrongw"},{"addr":"Team-Inbox@Example.com","pw":"teamteamteamteam"}]}' -- env "${TMENV[@]}" cca team mail 书房组 alice@example.com 2>&1); rc=$?
+ok "cca team mail Team 账号（App 里：提问会话 team.mail，地址和应用专用密码一页）：Gmail 不认的带着原因重问（地址带回去）；存上、发布（结果事件 team_mail）；事件里没有密码" '[ $rc -eq 0 ] && [ "$(asks)" = "team.mail team.mail" ] && evq "e.get(\"q\") == \"team.mail\" and e.get(\"seq\") == 2 and e[\"fields\"][1][\"error\"] and e[\"fields\"][0][\"value\"] == \"team-inbox@example.com\" and e[\"fields\"][1][\"kind\"] == \"secret\"" && [ "$(lastres)" = team_mail ] && ! grep -q -e teamteam -e wrongwrong "$T/ev.jsonl" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {\"alice@example.com\": \"team-inbox@example.com\"}"'
+mkdir -p "$T/guifx4"; run cca team devices 书房组 --json > "$T/guifx4/team_devices_gmail.json" 2>/dev/null; gj state > "$T/guifx4/state_team_gmail.json"   # 设着 Gmail 的真实输出：后面 App 的契约测试解码它
+out=$(runev cca team mail 书房组 nobody@example.com 2>&1); rc=$?
+ok "cca team mail：Team 里没有的 Claude 账号不行（fail 事件 team_no_account）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_account\""'
+run cca team mail 书房组 alice@example.com off >/dev/null 2>&1   # 后面的节照这台设备自己配的邮箱
+kill "$TMBP" 2>/dev/null; wait "$TMBP" 2>/dev/null; TMBP=""; rm -f "$T/scutil.txt"
 rm -f "$T/tm-fwd.json"
 # cca team admin（3.6.15 起）：建 Team 的设备给一台加入了的设备管理员身份、收回；先问同意（范围是设备编号）
 out=$(runev cca team admin 书房组 add dan-air 2>&1); rc=$?

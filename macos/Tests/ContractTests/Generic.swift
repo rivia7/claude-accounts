@@ -679,6 +679,16 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
         check("\(n) badge 颜色是 #RRGGBB", a.badge?.rgb != nil, a.badge?.color ?? "nil")
         check("\(n) 官方账号的 email 是字符串（键只写别名时为空）", a.email != nil)
     }
+    if let mail = ra["mail"] as? [String: Any] {
+        // 邮箱助手的状态只读 config.json 和 Team 的配置：绝不带应用专用密码（Team 给的 Gmail 也只有地址，3.8.0 起）
+        let keys = Array(mail.keys) + Array((mail["team_gmail"] as? [String: Any] ?? [:]).keys)
+        let bad = keys.filter { $0.range(of: "secret|token|password", options: [.regularExpression, .caseInsensitive]) != nil }
+        check("\(n) mail 绝不带应用专用密码", bad.isEmpty, bad.joined(separator: ","))
+        if let tg = a.mail?.teamGmail {
+            check("\(n) mail.team_gmail：user 就是 Team 给的地址、source 是 account、configured", !tg.team.isEmpty && a.mail?.user == tg.user
+                  && a.mail?.source == "account" && a.mail?.configured == true)
+        }
+    }
     if !isNull(ra["usage"]) {
         check("\(n) usage 只给登录着的官方账号", a.login == .loggedIn && a.kind != .api, a.login.rawValue)
         check("\(n) state 里 usage 的 source 是 cache 或 none", a.usage?.source == .cache || a.usage?.source == UsageSource.none,
@@ -1334,7 +1344,7 @@ func genericEvents(_ name: String, _ d: Data) -> [CcaEvent] {
 
 /// 给每个对象加不认识的字段（can_why、hello 的 tools 是字典：键就是数据，不往里加）。
 /// 键是数据（邮箱、工具名）的那几个对象：往里塞一个键就成了一条数据，不塞（连它里面的也不塞）。只认值是对象的：别处同名的数组照塞
-private let dataKeyedObjects: Set<String> = ["accounts", "aliases", "tool_aliases", "grants"]
+private let dataKeyedObjects: Set<String> = ["accounts", "aliases", "tool_aliases", "grants", "account_gmail"]
 
 func injectUnknown(_ x: Any, parentKey: String? = nil, inData: Bool = false) -> Any {
     if var d = x as? [String: Any] {
@@ -1554,6 +1564,10 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
                     dev.grantsAll || dev.grants.allSatisfy { tool, emails in emails.allSatisfy { known.contains("\(tool):\($0)") } }
                 })
                 check("\(f) 配置里的账号都有节点", doc.accountList.allSatisfy { !$0.node.isEmpty && !$0.email.isEmpty })
+                if let raw = (jsonObject(d) as? [String: Any])?["account_gmail"] {
+                    check("\(f) account_gmail 只有地址（邮箱 → 字符串），不带应用专用密码", (raw as? [String: Any])?.values.allSatisfy { $0 is String } == true
+                          && doc.accountGmail?.keys.allSatisfy { e in doc.accountList.contains { $0.tool == .claude && $0.email == e } } == true)
+                }
             }
             tolerance(TeamDevicesDoc.self, f, d) { [$0.devices.count, $0.accountList.count] }
         case "team_list":

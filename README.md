@@ -131,7 +131,7 @@ aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 - **远程会话**：运行 `cca remote on` 之后，在终端里启动的会话不怕终端关掉、SSH 断开，用 `cca remote attach` 接回去（离开时先按 `Ctrl-\` 再按 `d`）。同一个 Team 里的两台机器配对（`cca remote pair` / `cca remote join`）以后，还能在另一台上接着用：经 Team 的服务器中转，内容两头加密，服务器看不到。在 iPhone 上的 cca App、配对过的另一台机器上还能照这台机器上的模板新建会话、起的时候挑用这台机器上的哪个账号（`cca remote template add` 建模板，`cca remote allow 手机或者那台机器的名字 launch on` 打开；那台机器上用 `cca remote launch`）。iPhone 上的 cca App 还能远程管理这台机器：让它马上查一次用量、统计折合金额、开关远程会话，改账号的别名、先后，用掉 ChatGPT 账号重置额度的机会（`cca remote allow 手机的名字 manage on` 打开）。Mac 上在 App 的「远程会话」页里操作。
 - **做完了、在等你的通知**：cca 启动的 Claude Code、Codex、Antigravity 会话做完一轮、要你确认时，这台 Mac 上弹一个通知（不要的话在 `~/.cca/config.json` 里写 `"popup": false`；你自己在 Claude Code 的钩子里已经弹了的那一种，cca 不再弹）。会话放在远程会话里时，这些也推给接着它的另一台机器和手机。
 - **Linux 服务器**：用同一行命令安装（x86_64 或 arm64，要 OpenSSH 8.1 以上，缺别的会告诉你怎么装），用命令行。直连不通的服务器用 cca 自带的代理。登录时 `cca login 工作` 会给出一行命令，在 Mac 上运行它打开登录页，再把验证码贴回服务器。
-- **邮箱助手**（只在 Mac 上，只给 Claude 账号用）：把各个 Claude 账号的邮箱转发到同一个 Gmail，运行 `cca mail setup`（要 Gmail 的应用专用密码，只读不改）。登录时登录邮件一到，cca 就在这个账号的 Chrome 里打开里面的链接。
+- **邮箱助手**（只在 Mac 上，只给 Claude 账号用）：把各个 Claude 账号的邮箱转发到同一个 Gmail，运行 `cca mail setup`（要 Gmail 的应用专用密码，只读不改）。登录时登录邮件一到，cca 就在这个账号的 Chrome 里打开里面的链接。Team 的管理员也可以给 Team 的 Claude 账号各定一个 Gmail（`cca team mail`），拿到这个账号的设备照它收，不用各自配置。
 - **客户端更新**：App 的「客户端更新」页检查 Claude、ChatGPT 桌面 App 和 Claude Code、Codex、Antigravity 的新版本，验过签名、你确认以后再装。
 
 ## Team

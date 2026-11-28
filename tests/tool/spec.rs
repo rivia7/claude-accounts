@@ -5,7 +5,8 @@
 //!   spec join 邀请链接 密钥文件 端口 [名字]
 //!       一台设备拿这个邀请加入（名字默认 dan-air）、取配置、验根密钥的签名、解开；打印 {"accounts", "nodes", "seq"}（nodes 是节点的名字）
 //!   spec doc 邀请链接 密钥文件 端口
-//!       加入了的那一头再取一次、验签、解开；打印 {"install_node", "nodes", "seq"}
+//!       加入了的那一头再取一次、验签、解开；打印 {"install_node", "nodes", "seq"}（配置里有给 Claude 账号设的收登录邮件的 Gmail 时
+//!       另有 "gmail": {邮箱: [地址, 应用专用密码]}：3.8.0 起的 account_gmail）
 //!   spec get 邀请链接 密钥文件 端口
 //!       再取一次，打印“状态码 error 序号”（没有的那一项是空的；被移除了是 403）。邀请链接用不着，占个位置
 //!   spec admin 根密钥 端口 地址 指纹 那串随机数 序号 名字 节点 [lock]
@@ -283,7 +284,11 @@ fn doc(a: &[String]) -> R<()> {
     let port = port(&a[2])?;
     let inv = spec::invite_decode(&a[0]).map_err(Stop::Fail)?;
     let (seq, doc) = opened(&inv, &a[1], port)?;
-    let shown = obj! { "install_node" => &doc["install_node"], "nodes" => names(&doc), "seq" => seq };
+    let mut shown = obj! { "install_node" => &doc["install_node"], "nodes" => names(&doc), "seq" => seq };
+    if let (Value::Obj(o), Some(Value::Obj(g))) = (&mut shown, doc.obj().get("account_gmail")) {
+        let g = g.iter().map(|(e, v)| (e.to_string(), list![v["user"].clone(), v["password"].clone()])).collect();
+        o.insert("gmail", Value::Obj(json::Obj::from_pairs(g)));
+    }
     say(&json::dumps(&shown, &Style::default().sorted()))
 }
 

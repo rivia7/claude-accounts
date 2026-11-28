@@ -177,6 +177,7 @@
  "alias_lock": true（3.5.3-beta.7 起，管理员锁定了别名；没锁定时没有这一项）, "install_node": 节点,
  "mail_forwarders": [域名…]（3.7.11 起：Team 给的 Claude 账号信任的转发中转；设了、这台设备又拿到了 Claude 账号才有这一项）,
  "account_forwarders": {邮箱: [域名…]}（3.8.0 起：单独给哪几个 Claude 账号另外信任的转发中转；只带这台设备拿到了、又单独设了的账号）,
+ "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
 ```
 
@@ -190,6 +191,8 @@
 `mail_forwarders` 见「转发中转」：`doc_problems` 只查样子（最多 64 项、每项不超过 253 字节的字符串：`FWD_MAX`、`FWD_LEN`，管理员写的、导入的超了当场不收），是不是域名、是不是公共邮箱设备上用的时候再查，
 不合格的那一项不算；以前的版本不认它（一个都不信）。`account_forwarders` 一样：键是邮箱，值照 `mail_forwarders` 查样子；不是这份配置里的
 Claude 账号的那一项设备上不算；3.8.0 以前的版本不认它（单独给的不信，只照 `mail_forwarders`）。
+`account_gmail` 见「收登录邮件的 Gmail」：`doc_problems` 只查样子（键是小写的邮箱，值是 `user`、`password` 两个字符串，各不超过 `GMAIL_LEN` 字节），地址、密码
+合不合格设备上读的时候再查（`Gmail::of`：不合格的那一项当作没给，照这台设备自己配的），不是这份配置里的 Claude 账号的不算；以前的版本不认它（照它自己配的）。
 
 ## 账号表照配置改（M3 的第一步）
 
@@ -623,7 +626,8 @@ cca 的启动器照记下的级别决定最多起几个会话，见 launch.md「
 - `cca team devices <Team> --json` 多了 `name`、`accounts`（工具 → 邮箱 → 节点）、`aliases`、`nodes`：管理页一次要到的就是这一份。3.5.3-beta.6 起
   还有 `tool_aliases`（工具 → 邮箱 → 别名，照 `alias_plan` 算：还没发布过的旧 Team 也是按工具编好的样子），App 有它时照它（`TeamDevicesDoc.accountList`）；
   3.5.3-beta.7 起还有 `alias_lock`（App 有它才放「锁定别名」的开关），3.7.11 起还有 `mail_forwarders`（App 有它才放「信任的转发中转」那一块），
-  3.8.0 起还有 `account_forwarders`（{邮箱: [域名…]}，没有单独设的是 {}；App 有它才放「单独给一个账号…」）。
+  3.8.0 起还有 `account_forwarders`（{邮箱: [域名…]}，没有单独设的是 {}；App 有它才放「单独给一个账号…」）、`account_gmail`（{邮箱: Gmail 地址}，不带应用专用密码，
+  没设的是 {}；App 有它才放「收登录邮件的 Gmail」那一块）。
 - `_gui state` 的账号的 `alias_locked`（3.5.3-beta.7 起）：别名被 Team 锁定了，App 里账号页的名字不能点、侧栏菜单的「改别名…」灰着。
 - 邀请链接是那台设备的密钥：`cca team invite` 的 stdout 只经内存里的管道读（`CcaCommand.teamInvite` 不是跑完为止的那种），放进剪贴板
   （`copySecret`：标成机密、60 秒后清掉），不进被观察的状态、提示和读屏。
@@ -649,11 +653,14 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   比现在宽了 cca 先问同意（`team_forwarders`），名单没变不发命令；「不再信任」是 `off`。有 `account_forwarders` 时标题右边另有「单独给一个账号…」：
   输入框上面先选这个 Team 的哪个 Claude 账号（`TeamForwardersDraft.picking`；换了账号，输入框换成它现在单独的那一份：`pickTeamForwarderAccount`），
   是 `cca team forwarder Team 邮箱 域名…`；单独设了的账号各一行（`Texts.teamAccountForwarders`，「修改…」「不再信任」：`… 邮箱 off`））。
+  再下面是「收登录邮件的 Gmail」（`TeamGmailBlock`：有 `account_gmail`，这个 Team 有 Claude 账号或者已经设了时才放）：设了的账号各一行（`Texts.teamAccountGmail`），
+  「修改…」和标题右边的「给一个账号设…」（菜单里是还没设的 Claude 账号）都是提问会话（`Handoff.teamMail` → `cca team mail Team 邮箱`，`team.mail` 一页问地址和
+  应用专用密码；做完了是 `team_mail`，展开着的 Team 再问一次：`finishFlow`），「不再给」是 `… 邮箱 off`（`CcaCommand.teamMailOff`）。
   加账号、导入还在终端里（`cca team map`、`import --mine`）。
-- 改账号表的几条命令（`sync`、`leave`、`grant`、`map`、`alias`，连同锁定别名、`forwarder`）跑完为止、和同步路由器排一个闸门（`router-sync`）；`invite`、`revoke`、`rename` 排 `team`。
+- 改账号表的几条命令（`sync`、`leave`、`grant`、`map`、`alias`，连同锁定别名、`forwarder`、`mail … off`）跑完为止、和同步路由器排一个闸门（`router-sync`）；`invite`、`revoke`、`rename` 排 `team`。
 - `HubKind` 认得 `team` 了；`config.hubs`、`devices --json` 的 `hubs[]` 里 Team 的服务器照 `team`（编号）分，账号问的是哪一台照
   `(hub, team)` 认（`DevicesDoc.hub(for:)`）。
-- 截图场景：`teams`（卡片，展开着管理员的 Team）、`team-filter`（总览筛出一个 Team）、`account-mail-team`（Team 给的账号的「邮箱」一节）；屏幕睡着时系统不给截屏，`Snapshot.capture` 退一步
+- 截图场景：`teams`（卡片，展开着管理员的 Team）、`team-filter`（总览筛出一个 Team）、`account-mail-team`（Team 给的账号的「邮箱」一节：Team 给的 Gmail、照 Team 的名单信任的中转，这台 Mac 以前配的、登记的不算数的那两行）；屏幕睡着时系统不给截屏，`Snapshot.capture` 退一步
   让窗口自己画进位图（没有玻璃效果，侧栏画不出来；版面和文字看得到）。
 - **手机上**（iOS 的 cca App 的「共享与同步」页，只看；3.7.9 起）：配对过的每台电脑把它在这个配对所在的 Team 里的状态（`config.teams` 里那一项的名字、角色、
   状态和原因、分给它几个账号、设备名、服务器的地址、要不要更新）封给配对的手机（remote.md「手机上的账号」的 `team`；一个配对只给它那台服务器的 Team），手机照 Team 分组、
@@ -778,7 +785,7 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   不然以后按名字就分不清。不发布：配置里没有设备的名字。**远程会话里已经配好的对不跟着改名**：配对表（各自的 `remote/peers.json`）记的是配对那一刻服务器的设备清单里
   对方的名字（没有时是它自己报的主机名，docs/dev/remote.md），只是给人看的、认设备靠指纹；改名以后再配对一次才换成新名字。
 - `cca team devices Team [--json]`：对一遍以后列出来（`seq` 发布到第几版、`have` 它手里第几版、`problem` 对这一遍时发现的要告诉管理员的；
-  `--json` 另有 `alias_lock`、`mail_forwarders`（3.7.11 起）、`account_forwarders`（3.8.0 起），给 bash 的那一份第一行是 1 / 0）。序号只用来比新旧：给人看的地方（`cca team`、`team sync`、`team devices`、App）
+  `--json` 另有 `alias_lock`、`mail_forwarders`（3.7.11 起）、`account_forwarders`、`account_gmail`（3.8.0 起；Gmail 只有地址），给 bash 的那一份第一行是 1 / 0）。序号只用来比新旧：给人看的地方（`cca team`、`team sync`、`team devices`、App）
   只说「配置已同步」「配置是最新的」「还没同步到最新的配置」，不说第几版。
 - 给 bash 的一行一项、制表符分开的输出里，没有的栏写 `-`（`team-list`、`team-devices`）：bash 按制表符读，空的栏会被并掉、后面的往前挪。
   `team-leave plan` 是例外（空的栏照样空着：没接上的地址、没写的 SSH 端口）：bash 先把制表符换成 \037 再按它读（`IFS=$'\037'`，不是空白，不并）。
@@ -834,18 +841,19 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
 管理员把一个 Team 的配置整份写成 JSON 文件、照这样一个文件整份换掉（备份、搬到另一个 Team、一次改很多项）。辅助程序在 `cmd/team/admin/config.rs`
 （`py team-config`），bash 是 `team_export`、`team_import`、`team_edit`、`team_config_apply`：
 
-- 文件：`{"kind": "cca-team-config", "version": 1, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders"}}}, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
-  最外层的 `mail_forwarders` 是给每个 Claude 账号的，账号里的（3.8.0 起，只有 Claude 的账号能写，没设不写）是单独给它的。
+- 文件：`{"kind": "cca-team-config", "version": 1, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders", "gmail", "gmail_password"}}}, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
+  最外层的 `mail_forwarders` 是给每个 Claude 账号的，账号里的（3.8.0 起，只有 Claude 的账号能写，没设不写）是单独给它的。账号里的 `gmail`、`gmail_password`
+  （3.8.0 起，只有 Claude 的账号能写、两个一起写，没设不写）是这个账号收登录邮件的 Gmail 和它的应用专用密码（明文，见「收登录邮件的 Gmail」）。
   `team` 只给人看（导入时不管：名字用 `cca team name` 改）；设备、每台设备能用哪些账号不在里面（它们是这个 Team 自己的），导入时照旧。
   导出时各工具都列出来（没有账号的是 `{}`），每个账号带着现在的别名（没起过的是默认编的「Team 的名字-N」，`alias_plan`）。账号的值也可以只写节点；
   没写别名的：原来就在的照原来的（和文件里写了的撞了就不留），新加的照 `default_aliases` 编（用过的号不再用）。账号的先后照原来的，新加的接在后面
   （先后变了不算改动，各台设备的配置不会白白重新发布）。
 - 节点的定义带着密钥：导出的文件 600（`save_json(…, 600, follow_symlinks=false)`：放在那里的链接换成普通文件，不写到它指的地方），文件已经有了
   不覆盖（`--force` 才覆盖：App 的保存面板问过）；bash 说一句和密码一样保管。
-- 查得严：`kind` 不对、`version` 比 1 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；别的工具的账号写了 `mail_forwarders` 也算）、不是邮箱、同一个工具里一个邮箱写两次（大小写、首尾空格
+- 查得严：`kind` 不对、`version` 比 1 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；别的工具的账号写了 `mail_forwarders`、`gmail` 也算）、不是邮箱、同一个工具里一个邮箱写两次（大小写、首尾空格
   规整以后）、没写节点、节点写 `-`、别名不合规（`alias_ok`）或者同一个工具里重名、`install_node` 不是这份配置里定义的节点、节点的定义过不了
   `fill_problems`，都不导（原因码 `file`，一处处说，最多 8 处）：免得改动悄悄丢了。
-- `check`：照文件换会改什么（不改）：加、去掉、换节点、改别名的账号，节点的定义加 / 改 / 去掉，策略组、锁定别名、安装客户端用的节点、信任的转发中转（给每个账号的一行，单独给账号的一个账号一行）；一种一行，多了说
+- `check`：照文件换会改什么（不改）：加、去掉、换节点、改别名的账号，节点的定义加 / 改 / 去掉，策略组、锁定别名、安装客户端用的节点、信任的转发中转（给每个账号的一行，单独给账号的一个账号一行）、收登录邮件的 Gmail（一个账号一行：换了地址、只换了应用专用密码）；一种一行，多了说
   「等 N 个」。`! ` 开头的是提醒、不算改动：新加或者换了节点的账号走的节点这份配置里没有定义、这台设备（config.json 的 `nodes`）上也没有
   （这台设备没有可选节点时不说：说不准）；新定义的节点和这台设备上已有的节点同名（有同名节点的设备照它自己的那个走，`policy_fill` 同名的不换）；
   `--base`（`cca team edit` 打开时 `export` 给的配置摘要）对不上：这中间配置在别处改过，照这份换掉那些改动就没了。stdout 开头几行是 Team 的编号、
@@ -923,6 +931,40 @@ Team 说了算：这些账号在各台设备上照配置认，这台设备上登
   导入时同样规整、查（`mail_forwarders：…`、`Claude 的 邮箱：mail_forwarders：…` 说哪一项不对；别的工具的账号写了也不收），`check` 一个账号一行说单独给的
   怎么变；变宽时的同意见「导出、导入、修改配置」。
 
+## 收登录邮件的 Gmail（`cca team mail`，3.8.0 起）
+
+管理员给这个 Team 的 Claude 账号定一个收登录邮件的 Gmail（mail.md 的邮箱助手：登录邮件一到，cca 在这个账号专属的 Chrome 里打开里面的链接），连同这个
+Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`：{邮箱: {"user": 地址, "password": 应用专用密码}}），跟着配置加密发给拿到这个账号的
+设备：那里照它连 Gmail，那台设备给这个账号配的 Gmail（默认的、单独给它的）都不算数。省得每台设备各配邮箱助手、各建应用专用密码；代价是密码到了每台
+拿到这个账号的设备上（那台设备的用户读得到它，它能读这个 Gmail 里所有的邮件）：每个账号最好用一个只收它的登录邮件的 Gmail；移除设备收不回它已经拿到的
+配置，要去 Google 那边撤销这个密码、建一个新的再设。
+
+- 命令：`cca team mail Team` 列出设了的（只有地址）；`cca team mail Team 账号 [Gmail 地址]`（账号写邮箱或者 `claude:邮箱`，要是这个 Team 里的 Claude 账号：
+  别的工具的是 `team_usage`，没有是 `team_no_account`）问地址（写了就不问；终端里 `team.mail_address`，预填现在的）和应用专用密码（`team.mail_password`；
+  App 里 `team.mail` 一页问完），密码经 stdin 交给 `py team-mail Team 邮箱 set 地址`（`cmd_team_mail`，`team/admin.rs`）：先查样子（地址照
+  `MAIL_ADDR_RE`，密码去掉空白以后照 `gmail_pw_ok`：8 个以上看得见的字符、最多 `GMAIL_PW_MAX`；不对的不联网），再照这台设备连 Gmail 的方式（`cca mail setup`
+  配的默认那一项的代理，没配是照系统代理）登录一次（`mail_try`，`mail/cmds.rs`，和 `cca mail setup` 共用），过了才存进 admin.json、发布（`settle`）。原因码
+  `mail_address`（地址不对：重问地址）、`mail_auth`（密码的样子不对、Gmail 不认：重问密码）、`mail_connect`（连不上：`fail` 的 `mail_connect`，不重问）。
+  `off` 是不再给。设了、去掉以后这台设备马上同步一次（`py team-sync`）再 `team_settle`；结果都是 `team_mail`。不问同意：它不放宽 cca 认哪些邮件
+  （转发中转那种才问）。登录核对时拿着这个 Team 的锁（`admin_of`）。
+- 配置：`build_doc` 只带这台设备拿到了的、设了的账号的（`doc_acct_gmail`：只要这份配置里的 Claude 账号的，地址、密码不合格的跳过），别的设备的配置不变。
+  `cca team map Team claude 邮箱 -` 去掉账号时一起去掉；3.8.0 以前的 cca 当管理员去掉账号时不清它，管理员的命令读配置时（`admin_of` 的 `drop_stale`）
+  先去掉这种留下的。`team devices --json` 的 `account_gmail` 只有地址（{邮箱: 地址}），密码不出辅助程序。
+- 设备上照它：连 Gmail 的设置一律经 `mail_use(c, key)`（`cmd/mail.rs`；`mail_cfg` 只看 config.json）：Claude 的账号是 Team 给的（`team_gmail_of`：
+  `policy_sources` 照邮箱认，几个 Team 都给了的照最先加入的那个）、那个 Team 又给了它 Gmail 时，地址换成 Team 给的、`source` 是 `account`、多一项 `team`
+  （编号）；登录时自动打开、连接方式（代理）还照这台设备的（这个账号单独的 → 默认的 → 自动打开、照系统代理）。密码经 `mail_secret`：有 `team` 的到那个
+  Team 的配置里取（没有了说先 `cca team sync`），别的照旧从钥匙串读。`cca mail open`、登录时盯邮箱、`_gui mail-list` 都照它。`cca mail setup --account 账号`：
+  辅助程序 `mail-team 账号` 退出码 3、stdout 是「编号\t名字\tGmail」，bash 报 `mail_team`、说是哪个 Team 给的、谁能改（`cca team mail 编号的前 8 位 邮箱`）；
+  `cca mail forget --account` 照样能清掉这台设备以前单独配的（不算数的那一个）。`cca mail status` 那一行说是 Team 给的，这台设备单独配的另起一行说不算数。
+- 界面：`_gui state` 的 `mail.team_gmail`（`mail_view`：`{team, team_name, user, local}`，`local` 是这台设备单独配过、不算数的地址；这时 `user` 就是
+  Team 给的、`source` 是 `account`），`team devices --json` 的 `account_gmail`（PROTOCOL 2.2、4.11、4.14）。App：管理员的「设备和账号」里「收登录邮件的
+  Gmail」（见「界面」）；账号页「邮箱」一节有 `team_gmail` 时照它说（`Texts.mailTeamGmail`，标签「Team 给的」），菜单里没有给这个账号单独配置邮箱的那一项，
+  这台设备以前单独配的另起一行（`Texts.mailTeamGmailStale`），「清掉」是 `mail forget --account`。
+- 导出的文件里是 Claude 账号那一行的 `gmail`、`gmail_password`（明文，文件本来就是 600；没设不写）；导入时两个一起写（只写一个、写错了说哪一项不对，
+  别的工具的账号写了也不收），这里不登录 Gmail 核对：`check` 一个账号一行说怎么变（换了地址、只换了应用专用密码），另有一行 `! ` 提醒写错了要到各台设备
+  登录时才看得出来（`cca team mail` 改的会先核对）。不为它另问同意。
+- 旧版本：以前的 cca 不认得 `account_gmail`：那里照它自己配的；以前的 cca 当管理员发布配置时会丢掉这一项（它的 `config` 里没有），几位管理员要一起更新。
+
 ## 测试
 
 - `tests/presence.rs` 里 Team 的服务器那几条（`flow`、`records_lost`、`cli`、`behind_proxy`；回归的 unit 一节收整个模块的结果）：真的服务器进程、真的 `ssh-keygen` 签名，客户端是照文档独立实现的
@@ -994,6 +1036,14 @@ Team 说了算：这些账号在各台设备上照配置认，这台设备上登
   登记不了是 `mail_team`、写了名单照它认、`mail status`、只说一次、`off` 清掉以前登记的、去掉以后说「不再信任」，单独给 alice 的：照它认、`domains`
   是合起来的、说一声、去掉）、11b3d（`cca team forwarder`：没设、公共邮箱是 `team_domain`、同意事件的范围和默认、带着同意存上、只发布给 dan-air、
   一样的不改、导入时先 `team_config` 再 `team_forwarders`、`off`；单独给 alice 的：同意事件的范围和问的、存上、看的、没有这个账号是 `team_no_account`、`off`）。
+- 收登录邮件的 Gmail（3.8.0 起）：`tests/team.rs` 的 `account_gmail`（假 Gmail `kit::mailfake`，经它的假代理：管理员这台的 `mail.proxy`；写错的账号是
+  `no_account` / `usage`、样子不对的不联网、Gmail 不认是 `mail_auth`、日志里没有密码、存上只发给拿到这个账号的设备、一样的不发布、`team devices --json` 只有地址、
+  设备上照它（`mail-team` 退出码 3、`mail-status` 那一行，只在 macOS 上）、`off`、导出导入（明文、不核对、`check` 的那几行、去掉空格）、`team map … -`
+  一起去掉、旧版本留下的不算也不带回来）；`cargo test`：`team_gmail_entries`（`cmd/mail.rs`：读配置、跳过不合格的、Debug 里没有密码）、`doc_shape`（连同
+  `account_gmail`）、`account_gmail_in_the_file`（`config.rs`）；regress 3b3（`tm_fake` 写一个给了 alice Gmail 的 Team：这台设备单独配的不算数、`_gui mail-list`
+  连的是 Team 给的、`_gui state` 的 `team_gmail`、`mail status`、`mail setup --account` 是 `mail_team`、`mail forget --account` 清掉本机的、去掉以后改回本机的）、
+  11b3d（`cca team mail`：没设、终端里 Gmail 不认重问密码、存上只发给 dan-air、密码不进命令行和环境变量、列出、`off`、App 里的 `team.mail` 一页（带着原因重问）、
+  没有这个账号是 `team_no_account`）；App 的契约测试（`TeamTests`、`MailTests`：解码、命令、「不再给」、提问会话做完了再问一次）。
 - 账号表照配置改（`tests/team.rs` 的 `accounts_follow`）：加入以后 alice 的节点照 Team 的（说「按「测试组」的配置固定」）、补上别名，本来就有的
   账号只改节点、不记成 Team 加的；管理员多给一个账号加进来（记进 `team_added`），不再给了收起来（`parked`），再给回来照原来的键；不再给本来就有的
   那个，账号留着；被移除以后 Team 加的收起来。

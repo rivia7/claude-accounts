@@ -8,7 +8,8 @@
 //!  "config": {"accounts": {工具: {邮箱: 节点}}, "tool_aliases": {工具: {邮箱: 别名}}, "aliases": {邮箱: 别名}（照 tool_aliases 算的，
 //!             给旧版本用：每个邮箱用它最前面那个工具里的）, "alias_lock": true（锁定了别名；没锁定时没有）, "install_node": 节点,
 //!             "mail_forwarders": [域名…]（给每个 Claude 账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
-//!             某几个 Claude 账号的，3.8.0 起；没有时没有这一项）, "nodes": {"group", "proxies"} | null},
+//!             某几个 Claude 账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
+//!             （3.8.0 起，某几个 Claude 账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "nodes": {"group", "proxies"} | null},
 //!  "devices": {设备编号: {"n": 序数, "label": 管理员起的名字（设备的名字以它为准：align_names）, "state": local | invited | joined |
 //!              expired（3.6.6 起移除了的、自己退出了的不记：以前记着的 revoked、left 下次和服务器对一遍时删掉）, "pub": 它的公钥, "name": 它在服务器上的名字, "grants": "all" | {工具: [邮箱…]}, "seq": 发布到第几版,
 //!              "sha": 那一版内容的摘要, "exp": 邀请什么时候过期}},
@@ -30,19 +31,22 @@ use crate::cmd::hub::deploy::{team_install, team_uninstall, url_parts};
 use crate::cmd::hub::hosted::team_files;
 use crate::cmd::hub::own_account;
 use crate::cmd::hub::{hex32, host_name, host_of, keygen, name_ok, with_https_port, NAME_BAD};
-use crate::cmd::mail::{fwd_norm, team_fwd_check, FwdSet, FWD_MAX};
+use crate::cmd::mail::{
+    doc_acct_gmail, fwd_norm, gmail_pw_ok, mail_cfg, mail_try, team_fwd_check, FwdSet, Gmail, FWD_MAX, MAIL_ADDR_RE,
+};
 use crate::cmd::presence::{key_at, presence_post, url_ok, PRESENCE_PIN_RE};
 use crate::cmd::{arity, keyshare::is_num};
 use crate::core::base::sh;
-use crate::core::model::{is_api, node_of, parse_key};
+use crate::core::model::{cfg_load, is_api, node_of, parse_key};
 use crate::core::policy::{alias_ok, legacy_n, policy_sources, team_default_alias, team_default_n};
 use crate::core::team::{load_team, team_dir, team_path, teams, Role, Team, TEAMS_DIR};
 use crate::core::tool::{claude, tools};
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::hash::{from_hex, hmac_sha256, to_hex};
+use crate::py::io::read_stdin;
 use crate::py::obj::{str_list, Dict, List, V};
 use crate::py::rand::token_hex;
-use crate::py::{json, path, Fail, R};
+use crate::py::{json, path, text, uni, Fail, R};
 use crate::{dict, out};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -547,6 +551,15 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     if !own.is_empty() {
         doc.set("account_forwarders", own);
     }
+    // 收登录邮件的 Gmail（cca team mail，3.8.0 起）：只带这台设备拿到的那几个 Claude 账号的，连同应用专用密码（和节点的密钥一样，只在
+    // 这台设备的那一份里、经它的密钥加密）。没有时配置和以前一样；以前的 cca 不认得这一项：那里照它自己配的 Gmail
+    let gm = Dict::new();
+    for (e, g) in doc_acct_gmail(&config).iter().filter(|(e, _)| mine.has(e)) {
+        gm.set(e.as_str(), g.to_v());
+    }
+    if !gm.is_empty() {
+        doc.set("account_gmail", gm);
+    }
     // 给过别的设备管理员身份才有这两项（3.6.15 起）：管理员名单到第几版了（设备照它不认更旧的名单），给管理员的那几台带着管理员的
     // 密钥（只认根密钥签的这一项：别的管理员签的那一份也带着同一把，免得内容变来变去）
     if let Some(e) = a.get("admins_epoch").and_then(|e| e.as_int()).filter(|e| *e > 0) {
@@ -1034,18 +1047,20 @@ fn admin_of(sel: &str) -> R<(Team, Dict, std::fs::File)> {
     }
     match admin_load(&t) {
         Ok(a) => {
-            drop_stale_forwarders(&a);
+            drop_stale(&a);
             Ok((t, a, lock))
         }
         Err(why) => fail("not_admin", &why),
     }
 }
 
-/// 单独给账号的转发中转（account_forwarders）只留这个 Team 现在的 Claude 账号的：3.8.0 以前的 cca 当管理员去掉账号时不清它，留下的这里
-/// 先去掉（只在内存里，改了配置存盘时一起写回），不然以后再加回这个账号，它会不声不响地又信任那些中转
-fn drop_stale_forwarders(a: &Dict) {
-    let Some(config) = a.dict("config").filter(|c| c.has("account_forwarders")) else { return };
+/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）只留这个 Team 现在的 Claude 账号的：3.8.0 以前的 cca
+/// 当管理员去掉账号时不清它们，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），不然以后再加回这个账号，它会不声不响地又信任
+/// 那些中转、用回那个 Gmail
+fn drop_stale(a: &Dict) {
+    let Some(config) = a.dict("config").filter(|c| c.has("account_forwarders") || c.has("account_gmail")) else { return };
     put_forwarders(&config, &FwdSet::of(&config));
+    put_gmail(&config, &doc_acct_gmail(&config));
     a.set("config", config);
 }
 
@@ -1707,7 +1722,8 @@ fn grants_text(g: &V) -> String {
 
 /// py team-devices Team [--json]：这个 Team 的设备（先和服务器对一遍，见 reconcile）。--json：{"version": 1, "kind": "team_devices",
 /// "team": 编号, "alias_lock": 别名锁定着没有, "mail_forwarders": 给每个 Claude 账号信任的转发中转（没有是 []）, "account_forwarders":
-/// {邮箱: [域名…]}（单独给某几个 Claude 账号的，3.8.0 起；没有是 {}）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
+/// {邮箱: [域名…]}（单独给某几个 Claude 账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个 Claude 账号设了
+/// 收登录邮件的 Gmail：不带应用专用密码；没有是 {}）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
 /// seen_age, expires_epoch: 邀请什么时候过期, problem: 对一遍时发现的、要告诉管理员的（没有是 null）, role: owner（建 Team 的那台）|
 /// admin（别的管理员，3.6.15 起）| member}]}；不带时第一行是别名锁定着没有（1 | 0），后面一台一行：设备编号\t名字\t状态\t授权\t
 /// 发布到第几版\t它手里第几版\t要告诉管理员的\t角色（没有的写 -）
@@ -1757,11 +1773,15 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
         for (e, l) in &fw.accts {
             own.set(e.as_str(), str_list(l));
         }
+        let gm = Dict::new();
+        for (e, g) in doc_acct_gmail(&config) {
+            gm.set(e.as_str(), g.user.as_str());
+        }
         let doc = dict! {
             "version" => 1, "kind" => "team_devices", "team" => t.id.as_str(), "name" => t.name.as_str(),
             "accounts" => config.get("accounts").filter(|x| x.is_dict()).unwrap_or_else(|| V::Dict(Dict::new())),
             "aliases" => plan.flat, "tool_aliases" => plan.by_tool, "alias_lock" => alias_locked(&a), "nodes" => nodes,
-            "mail_forwarders" => str_list(&fw.team), "account_forwarders" => own, "devices" => list,
+            "mail_forwarders" => str_list(&fw.team), "account_forwarders" => own, "account_gmail" => gm, "devices" => list,
         };
         out!("{}", json::dumps(&V::Dict(doc), json::Fmt::new().utf8().indent(2)));
         return Ok(());
@@ -2023,8 +2043,9 @@ pub fn cmd_team_map(args: &[String]) -> R<()> {
     let config = a.dict("config").unwrap_or_default();
     config.set("accounts", accounts);
     if node == "-" && tool == claude().name {
-        // 单独给它的转发中转跟着去掉：以后再加回来的同一个账号不会悄悄又信任它们
+        // 单独给它的转发中转、收登录邮件的 Gmail 跟着去掉：以后再加回来的同一个账号不会悄悄又信任它们、用回那个 Gmail
         put_forwarders(&config, &FwdSet::of(&config));
+        put_gmail(&config, &doc_acct_gmail(&config));
     }
     a.set("config", config);
     default_aliases(&a, &t.name); // 新加的账号编成「Team 的名字-N」；去掉的账号（别的工具里也没有了）的别名去掉
@@ -2135,13 +2156,14 @@ fn fwd_args(words: &[String]) -> Result<Vec<String>, String> {
     Ok(list)
 }
 
-/// 命令行上写的账号（邮箱，或者 claude:邮箱；大写照小写认）→ 这个 Team 里的 Claude 账号的邮箱；不是的话是（原因码，原因）
-fn fwd_account(config: &Dict, t: &Team, sel: &str) -> Result<String, (&'static str, String)> {
+/// 命令行上写的账号（邮箱，或者 claude:邮箱；大写照小写认）→ 这个 Team 里的 Claude 账号的邮箱；不是的话是（原因码，原因）。
+/// need：这条命令管的是什么（别的工具的账号说「用不着它」）
+fn claude_account(config: &Dict, t: &Team, sel: &str, need: &str) -> Result<String, (&'static str, String)> {
     let sel = sel.trim().to_lowercase();
     let email = match sel.split_once(':') {
         Some((tool, e)) if tool == claude().name => e.trim().to_string(),
         Some((tool, _)) if tools().iter().any(|x| x.name == tool) => {
-            return Err(("usage", format!("只有 Claude 的账号有登录邮件：{sel} 用不着信任转发中转")));
+            return Err(("usage", format!("只有 Claude 的账号有登录邮件：{sel} 用不着{need}")));
         }
         _ => sel.clone(),
     };
@@ -2211,7 +2233,7 @@ pub fn cmd_team_forwarder(args: &[String]) -> R<()> {
     };
     let (t, a, _lk) = admin_of(sel)?;
     let config = a.dict("config").unwrap_or_default();
-    let email = match who.map(|w| fwd_account(&config, &t, w)).transpose() {
+    let email = match who.map(|w| claude_account(&config, &t, w, "信任转发中转")).transpose() {
         Ok(e) => e,
         Err((code, why)) => return fail(code, &why),
     };
@@ -2249,6 +2271,92 @@ pub fn cmd_team_forwarder(args: &[String]) -> R<()> {
             out!("{}\n{stored}", t.name);
         }
     }
+    Ok(())
+}
+
+/// 整份收登录邮件的 Gmail 写回配置（admin.json 的 config 的 account_gmail）：空的去掉这一项
+pub(super) fn put_gmail(config: &Dict, list: &[(String, Gmail)]) {
+    if list.is_empty() {
+        config.pop("account_gmail");
+    } else {
+        let m = Dict::new();
+        for (e, g) in list {
+            m.set(e.as_str(), g.to_v());
+        }
+        config.set("account_gmail", m);
+    }
+}
+
+/// py team-mail Team [账号 [set Gmail 地址 | off]]：这个 Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手；3.8.0 起，
+/// admin.json 的 config.account_gmail）。应用专用密码跟着配置发给拿到这个账号的设备（build_doc：和节点的密钥一样只在它那一份里），设备上
+/// 照它，那台设备给这个账号配的 Gmail 不算（mail::mail_use）。账号写邮箱或者 claude:邮箱，要是这个 Team 里的 Claude 账号。
+/// 不写账号：stdout 一行一项：Team 的编号、名字，再一个账号一行「邮箱\t地址」（只列设了的）；写了账号：编号、名字、「邮箱\t地址」（没设，
+/// 地址是空的）。set：stdin 是应用专用密码，照这台设备连 Gmail 的方式（cca mail setup 配的默认那一项的，没配是照系统代理）登录一次核对，
+/// 过了才存、发布；off：不再给这个账号（各台设备上改回它自己配的）。这两个的 stdout：名字、存上了几台的配置。
+/// 原因码：no_team、not_admin、usage、no_account、mail_address（地址不对）、mail_auth（Gmail 不认这个密码，或者密码的样子不对）、
+/// mail_connect（连不上 Gmail）、server、publish
+pub fn cmd_team_mail(args: &[String]) -> R<()> {
+    const USE: &str = "用法: cca team mail Team [账号 [Gmail 地址 | off]]";
+    let (sel, who, set) = match args {
+        [s] => (s, None, None),
+        [s, w] => (s, Some(w.as_str()), None),
+        [s, w, m] if m == "off" => (s, Some(w.as_str()), Some(None)),
+        [s, w, m, addr] if m == "set" => (s, Some(w.as_str()), Some(Some(addr.as_str()))),
+        _ => return fail("usage", USE),
+    };
+    // 地址、密码的样子先查（不对就不用联网）
+    let given = match set {
+        Some(Some(addr)) => {
+            let user = text::strip(addr).to_lowercase();
+            if !MAIL_ADDR_RE.matches(&user) {
+                return fail("mail_address", "这不像邮箱地址（只认字母、数字和 . _ % + - 组成的地址）");
+            }
+            let password: String = read_stdin().chars().filter(|c| !uni::is_space(*c)).collect();
+            if !gmail_pw_ok(&password) {
+                return fail("mail_auth", "应用专用密码是 16 个字母（空格不用输）");
+            }
+            Some(Gmail { user, password })
+        }
+        _ => None,
+    };
+    let (t, a, _lk) = admin_of(sel)?;
+    let config = a.dict("config").unwrap_or_default();
+    let email = match who.map(|w| claude_account(&config, &t, w, "收登录邮件的 Gmail")).transpose() {
+        Ok(e) => e,
+        Err((code, why)) => return fail(code, &why),
+    };
+    let now = doc_acct_gmail(&config);
+    let (e, set) = match (email, set) {
+        (None, _) => {
+            out!("{}\n{}", t.id, t.name);
+            for (e, g) in &now {
+                out!("{e}\t{}", g.user);
+            }
+            return Ok(());
+        }
+        (Some(e), None) => {
+            let user = now.iter().find(|(x, _)| *x == e).map_or("", |(_, g)| g.user.as_str());
+            out!("{}\n{}\n{e}\t{user}", t.id, t.name);
+            return Ok(());
+        }
+        (Some(e), Some(_)) => (e, given),
+    };
+    let mut next: Vec<(String, Gmail)> = now.into_iter().filter(|(x, _)| *x != e).collect();
+    if let Some(g) = set {
+        // 和 cca mail setup 一样先登录一次（经这台设备连 Gmail 的方式）：地址、密码写错了的不发出去
+        let c = cfg_load()?;
+        let spec = mail_cfg(&c, None).and_then(|m| m.str("proxy").map(|p| p.to_string())).unwrap_or_else(|| "system".into());
+        if let Err((rc, why)) = mail_try(&g.user, &g.password, &spec, &c)? {
+            return fail(if rc == 3 { "mail_auth" } else { "mail_connect" }, &why);
+        }
+        next.push((e, g));
+        next.sort_by(|x, y| x.0.cmp(&y.0));
+    }
+    put_gmail(&config, &next);
+    a.set("config", config);
+    admin_save(&t.id, &a)?;
+    let stored = if t.attached() { settle(&t, &a, None)? } else { 0 };
+    out!("{}\n{stored}", t.name);
     Ok(())
 }
 

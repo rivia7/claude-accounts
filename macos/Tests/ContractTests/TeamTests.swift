@@ -57,6 +57,10 @@ func teamFixtureTests() {
           flatOnly?.accountForwarders == nil && noFwd?.accountForwarders == nil
           && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.accountForwarders == ["grace@example.com": ["b.example.net"]])
     check("命令码：同意项 team_forwarders、失败原因 mail_team 是认得的", ConsentItem.allKnown.contains(.teamForwarders) && FailCode.allKnown.contains(.mailTeam))
+    check("team devices：收登录邮件的 Gmail（3.8.0 起 account_gmail）：邮箱 → 地址（不带应用专用密码）；旧版 cca 没有这一项是 nil（App 不给这一块）；结果码 team_mail 是认得的",
+          flatOnly?.accountGmail == nil && noFwd?.accountGmail == nil
+          && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.accountGmail == ["grace@example.com": "grace-inbox@example.com"]
+          && ResultCode.allKnown.contains(.teamMail))
     check("team devices：别名按工具（同一个邮箱在 Claude、Codex 里叫得不一样）；旧版 cca 没有 tool_aliases 时用按邮箱的",
           perTool?.accountList.map(\.alias) == ["team-3", "team-1"] && flatOnly?.accountList.map(\.alias) == ["team-3", "team-3"])
     let mixed = #"{"team":"ab","accounts":{"codex":{"z@example.com":"US-A"},"claude":{"a@example.com":"US-A","b@example.com":"US-B","c@example.com":"US-A","d@example.com":"US-A","e@example.com":"US-A"}},"aliases":{},"tool_aliases":{"claude":{"a@example.com":"team-10","b@example.com":"team-2","d@example.com":"Work","e@example.com":"team-1"},"codex":{"z@example.com":"team-1"}}}"#
@@ -132,6 +136,11 @@ func teamFixtureTests() {
           fwdOwn.arguments == ["team", "forwarder", teamA, "grace@example.com", "b.example.net"]
           && CcaCommand.teamForwarders(team: teamA, account: "grace@example.com", domains: []).arguments == ["team", "forwarder", teamA, "grace@example.com", "off"]
           && fwdOwn.runsToCompletion && fwdOwn.gate == CcaCommand.routerSync.gate)
+    let mailOff = CcaCommand.teamMailOff(team: teamA, account: "grace@example.com"), mailSet = Handoff.teamMail(team: teamA, account: "grace@example.com")
+    check("命令：team mail … off（不再给一个账号设收登录邮件的 Gmail）跑完为止、和同步路由器排队；设、改是提问会话 team mail Team 账号（App 里一页表单）",
+          mailOff.arguments == ["team", "mail", teamA, "grace@example.com", "off"] && mailOff.runsToCompletion && mailOff.gate == CcaCommand.routerSync.gate
+          && mailOff.tool == nil && mailOff.key == nil && mailOff.timeout == 180
+          && mailSet.arguments == ["team", "mail", teamA, "grace@example.com"] && mailSet.inApp && mailSet.needsForms)
     check("命令：邀请的输出只经内存里的管道（不是跑完为止的那种）；改账号表的几条跑完为止、和同步路由器排队",
           !CcaCommand.teamInvite(team: teamA, label: "x", accounts: "all").runsToCompletion && CcaCommand.teamSync.runsToCompletion
           && CcaCommand.teamLeave(team: teamA).runsToCompletion && CcaCommand.teamSync.gate == CcaCommand.routerSync.gate
@@ -352,6 +361,14 @@ func teamFixtureTests() {
     m.clearTeamForwarders(a, account: "grace@example.com")
     check("单独给 grace 的「不再信任」：cca team forwarder … grace@example.com off",
           await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "forwarder", teamA, "grace@example.com", "off"]) })
+    // 收登录邮件的 Gmail（cca 3.8.0 起 account_gmail）：「不再给」是 邮箱 off（不用同意）；不是管理员的 Team 不发
+    check("team devices 带着设了 Gmail 的账号（只有地址）", doc.accountGmail == ["grace@example.com": "grace-inbox@example.com"])
+    m.clearTeamMail(m.teams[1], account: "grace@example.com")
+    try? await Task.sleep(nanoseconds: 60_000_000)
+    check("不是管理员的 Team：不发 team mail", !teamRuns(t).contains { $0.prefix(2) == ["team", "mail"] })
+    m.clearTeamMail(a, account: "grace@example.com")
+    check("「不再给」：cca team mail … grace@example.com off",
+          await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "mail", teamA, "grace@example.com", "off"]) })
     // 导出、导入（hello.team_config）：先弹面板，取消了不发命令；不是管理员的 Team 都不做
     check("cca 有 team_config", m.teamConfigAvailable)
     m.exportTeamConfig(a)
@@ -391,6 +408,31 @@ func teamFixtureTests() {
         m2.deployTeam(m2.teams[1])
         act(m2)
         check("\(label)：开提问会话 cca \(want.joined(separator: " "))（成员的 Team 不部署）", await waitUntil { !t2.started.isEmpty } && t2.started == [want], "\(t2.started)")
+        m2.shutdown()
+    }
+    // 收登录邮件的 Gmail：「给一个账号设…」「修改…」开提问会话 cca team mail Team 账号（成员的 Team 不开）；做完了（team_mail）提示 cca 的原话，
+    // 展开着的 Team 再问一次设备和配置
+    do {
+        let s = ScriptedSession()
+        let t2 = transport(hello)
+        t2.sessions = [s]
+        let m2 = makeModel(t2)
+        await m2.start()
+        m2.setTeamMail(m2.teams[1], account: "carol@example.com")
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        check("成员的 Team：不设收登录邮件的 Gmail", t2.started.isEmpty && m2.flow == nil)
+        m2.toggleTeam(m2.teams[0])
+        _ = await waitUntil { m2.teamSnapshot(m2.teams[0])?.doc != nil && !m2.teamLoading.contains(teamA) }
+        func devicesRuns() -> Int { teamRuns(t2).filter { $0.prefix(2) == ["team", "devices"] }.count }
+        let before = devicesRuns()
+        m2.setTeamMail(m2.teams[0], account: "carol@example.com")
+        check("「给一个账号设…」：开提问会话 cca team mail Team 账号",
+              await waitUntil { !t2.started.isEmpty } && t2.started == [["team", "mail", teamA, "carol@example.com"]] && m2.flow != nil, "\(t2.started)")
+        let said = "「书房组」给的 carol@example.com 现在用 carol-inbox@example.com 收登录邮件"
+        s.feed(.result(ResultEvent(code: .teamMail, route: nil, node: nil, port: nil, message: said)))
+        s.finish(0)
+        check("做完了：提示 cca 的原话，展开着的 Team 再问一次设备和配置",
+              await waitUntil { m2.flow == nil && devicesRuns() > before } && m2.toast?.text == said, "\(teamRuns(t2)) \(m2.toast?.text ?? "")")
         m2.shutdown()
     }
     // 删掉（管理员）开提问会话：卸载服务器时要问密码、卸不掉时问要不要照样删。成员退出照旧是一条命令（先同意再重跑）

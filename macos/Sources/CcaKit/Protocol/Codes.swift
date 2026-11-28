@@ -319,12 +319,14 @@ struct ResultCode: KnownValues {
     /// 导出了 Team 的配置；照文件换好了（和现在的一样时也是它）（`cca team export` / `import`，PROTOCOL 4.14）
     static let teamExported = ResultCode(rawValue: "team_exported")
     static let teamImported = ResultCode(rawValue: "team_imported")
+    /// 给 Team 的一个 Claude 账号设好了、不再给收登录邮件的 Gmail（`cca team mail <Team> <账号> [off]`，cca 3.8.0 起，PROTOCOL 4.14）
+    static let teamMail = ResultCode(rawValue: "team_mail")
     /// `cca cost hook on|off`：加上、去掉了 Claude App 里的会话记下账号的 hook（本来就是这样时也是它）。
     static let costHook = ResultCode(rawValue: "cost_hook")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .costHook]
+                                         .teamExported, .teamImported, .teamMail, .costHook]
 }
 
 struct FailCode: KnownValues {

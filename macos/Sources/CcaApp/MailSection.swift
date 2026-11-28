@@ -34,6 +34,7 @@ struct MailSection: View {
                 configMenu(mail)
             }
             statusRow(mail)
+            teamGmailStaleRow(mail)
             forwarderRow(mail)
             if showList {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -69,13 +70,18 @@ struct MailSection: View {
         let busy = model.activity(account.ref) != nil
         Menu {
             Button("配置默认邮箱（所有 Claude 账号共用）…") { model.mailSetup(nil) }
-            Button(mail?.isAccountSpecific == true ? "更换这个账号单独用的邮箱…" : "给这个账号单独配置邮箱…") { model.mailSetup(account.ref) }
-            if mail?.isAccountSpecific == true {
-                Divider()
-                Button("改回默认邮箱", role: .destructive) { model.mailForget(account.ref, scope: .account) }
-            } else if mail?.configured == true {
-                Divider()
-                Button("移除默认邮箱（所有账号）…", role: .destructive) { confirmRemoveDefault.wrappedValue = true }
+            if let tg = mail?.teamGmail {
+                // Team 给的 Gmail：这台 Mac 上改不了（cca 不问，fail 的 mail_team）；以前单独配的、现在不算数的在状态行下面那一行清
+                Text("这个账号的 Gmail 照 Team「\(nonEmpty(tg.teamName) ?? String(tg.team.prefix(8)))」的配置")
+            } else {
+                Button(mail?.isAccountSpecific == true ? "更换这个账号单独用的邮箱…" : "给这个账号单独配置邮箱…") { model.mailSetup(account.ref) }
+                if mail?.isAccountSpecific == true {
+                    Divider()
+                    Button("改回默认邮箱", role: .destructive) { model.mailForget(account.ref, scope: .account) }
+                } else if mail?.configured == true {
+                    Divider()
+                    Button("移除默认邮箱（所有账号）…", role: .destructive) { confirmRemoveDefault.wrappedValue = true }
+                }
             }
             if let tf = mail?.teamForwarders {
                 // Team 给的账号：信任哪些转发中转照 Team 的配置（下面那一行说是哪些），这里没有开关
@@ -107,7 +113,9 @@ struct MailSection: View {
     private func statusRow(_ mail: MailConfig?) -> some View {
         let icon = mail?.configured == true ? "envelope" : "envelope.badge"
         InfoRow(Text(statusText(mail)), systemImage: icon) {
-            if mail?.configured == true, mail?.isAccountSpecific == true {
+            if mail?.teamGmail != nil {
+                Tag(text: "Team 给的")
+            } else if mail?.configured == true, mail?.isAccountSpecific == true {
                 Tag(text: "单独配置")
             } else if mail?.configured == true {
                 Tag(text: "默认")
@@ -121,9 +129,24 @@ struct MailSection: View {
         guard let mail, mail.configured, let user = nonEmpty(mail.user) else {
             return "未配置：把这个账号的邮箱转发到一个 Gmail，登录时 cca 会在它专属的浏览器里打开登录邮件中的链接"
         }
+        if let tg = mail.teamGmail { return Texts.mailTeamGmail(tg, auto: mail.auto) }
         let where_ = mail.isAccountSpecific ? "这个账号单独用 \(user) 收登录邮件" : "登录邮件走默认 Gmail \(user)"
         let auto = mail.auto ? "，登录时自动打开里面的链接" : "，登录时不自动打开（用下面的列表手动打开）"
         return where_ + auto
+    }
+
+    /// Team 给了 Gmail 的账号：这台 Mac 以前给它单独配过、现在不算数的那一个另起一行，可以清掉（`mail forget --account`）
+    @ViewBuilder
+    private func teamGmailStaleRow(_ mail: MailConfig?) -> some View {
+        if let stale = mail?.teamGmail.flatMap(Texts.mailTeamGmailStale) {
+            InfoRow(Text(stale), systemImage: "info.circle") {
+                Button("清掉") { model.mailForget(account.ref, scope: .account) }
+                    .buttonStyle(.glass)
+                    .controlSize(.regular)
+                    .disabled(model.activity(account.ref) != nil)
+                    .help("删掉这台 Mac 以前给这个账号单独配的 Gmail（照 Team 给的以后它不再起作用）")
+            }
+        }
     }
 
     // MARK: 信任转发中转（不安全）

@@ -196,7 +196,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   "api_key": {"saved": true, "hint": "sk-ant-…x7Qa", "source": "keychain", "shared": true, "saved_epoch": 1794020000.0,
               "from_device": "dan-air", "sync_error": null},
   "mail": {"configured": true, "user": "team-login@gmail.com", "source": "default", "auto": true, "forwarder": null,
-           "team_forwarders": {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "domains": ["relay.example.com"], "local": null}},
+           "team_forwarders": {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "team_name": "书房组", "domains": ["relay.example.com"], "local": null},
+           "team_gmail": null},
   "usage": { "…用量条目，见 3.1…" },
   "usage_weeks": { "…每周用量，见下面…" },
   "usage_weeks_groups": null,
@@ -261,13 +262,17 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   和 `can.devices` 是同一批账号，Antigravity 除外；不同步的是 false）；`saved_epoch`：什么时候记下的（这台 Mac 记下的，或者别的设备
   记下、同步来的；不知道是 null）；`from_device`：从哪台设备同步来的（那台服务器上它的名字；这台 Mac 自己记下的是 null）；`sync_error`：最近一次
   没同步成的原因（给人看的话；成了、不同步的是 null）。旧版 cca 没有这几项：当作不同步。
-- `mail`：这个账号的邮箱助手状态（账号页的「邮箱」一节，4.11；只在 `can.mail` 为 true 的账号上有，否则为 null）。只读 config.json、**不碰钥匙串**：
-  `configured`：解析得到收登录邮件的 Gmail 了没有（这个账号单独配的覆盖，或默认那个）；`user`：那个 Gmail 地址（没配置为 null）；
-  `source`：`account`（这个账号单独配了 Gmail）| `default`（用的是默认那个，所有账号共用）| `null`（没配置）；`auto`：登录时自不自动打开登录邮件里的链接；
+- `mail`：这个账号的邮箱助手状态（账号页的「邮箱」一节，4.11；只在 `can.mail` 为 true 的账号上有，否则为 null）。只读 config.json 和 Team 的配置、**不碰钥匙串**：
+  `configured`：解析得到收登录邮件的 Gmail 了没有（这个账号单独配的覆盖、Team 给的（3.8.0 起），或默认那个）；`user`：那个 Gmail 地址（没配置为 null）；
+  `source`：`account`（这个账号单独配了 Gmail，或者 Team 给了它一个：看 `team_gmail`）| `default`（用的是默认那个，所有账号共用）| `null`（没配置）；`auto`：登录时自不自动打开登录邮件里的链接；
   `forwarder`：这个账号登记的「信任转发中转」域名（4.11，不安全的开关，默认 null）；Team 给的账号总是 null（照 Team 的配置，见下一项）。
   `team_forwarders`（3.7.11 起；以前的 cca 没有，当作 null）：这个账号是 Team 给的时候是 `{"team": Team 的编号, "team_name": 名字, "domains": [域名…], "local": 域名 | null}`——
   信任哪些转发中转由这个 Team 的配置定（`domains`：给每个账号的加上单独给这个账号的（3.8.0 起，4.14「信任的转发中转」），合起来的一份；`[]` 是一个都不信；每一项也认它的子域名），这台设备上改不了；`local` 是这台设备以前给它登记过、
   现在不算数的那一个（没有是 null）。不是 Team 给的是 null。
+  `team_gmail`（3.8.0 起；以前的 cca 没有，当作 null）：这个账号收登录邮件的 Gmail 是 Team 给的（管理员 `cca team mail`，4.14「收登录邮件的 Gmail」）时是
+  `{"team": Team 的编号, "team_name": 名字, "user": Gmail 地址, "local": 地址 | null}`——这时 `user` 就是它、`source` 是 `account`、`configured` 是 true，应用专用密码在
+  那个 Team 的配置里（不在钥匙串里），这台设备上改不了（`mail setup --account` 是 `fail` 的 `mail_team`）；`local` 是这台设备给它单独配过、现在不算数的那个地址
+  （没有是 null）。不是 Team 给的、没给 Gmail 的是 null。
   旧版 cca 没有 `mail` 这一项：当作 null（不显示「邮箱」一节）。应用专用密码存不存在、能不能连上，要调 `cca _gui mail-list`（2.4）才知道。
 - `usage`：最近一次的用量（缓存，不联网）。只给 `login == logged_in` 的官方账号；没有缓存为 null。
 - `usage_weeks`：每周用量（账号页的「每周用量」、侧栏的「用量统计」）：最近 12 周每周用到这一周额度的百分之几，和这几周的统计。
@@ -850,7 +855,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`），`message` 是给人看的那句话；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail），`message` 是给人看的那句话；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
   `local_unavailable` | `node_missing`（在外面时本机 Clash 里没有这个节点）| `settings_conflict`（共享设置、项目设置或启动参数里有会盖掉账号自己设置的配置；`message` 说清楚是哪份文件、哪几项、怎么办（Codex、agy 的 3.6.15 起也说；以前只有一句笼统的话），Claude、Antigravity 共享的那份可以 `cca settings fix`、`cca agy settings fix`）| `region_restricted` | `no_exit_ip` |
@@ -865,7 +870,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   `unsupported`（这种账号没有这个功能：Antigravity 的 `app`、`limit-resets`、`add api`；旧版 cca 的 `cca agy usage`、3.8.0-beta.3 以前的 `cca agy billing` 也是它）|
   `cost_unavailable`（`cost sync`：没统计成，见 3.5）| `cost_off`（`cost sync`：折合金额关掉了、没有可统计的账号）|
   `mail_connect`（邮箱助手：连不上 Gmail，网络 / 代理 / 证书 / 认证，见 4.11）| `mail_team`（3.7.11 起，`mail trust-forwarder`：这个账号是 Team 给的，
-  信任哪些转发中转照 Team 的配置，这台设备上登记不了，4.11）| `node_pinned`（`node use`：Team 的配置锁定了这个账号的节点）|
+  信任哪些转发中转照 Team 的配置，这台设备上登记不了；3.8.0 起 `mail setup --account`：这个账号收登录邮件的 Gmail 是 Team 给的，这台设备上配不了，4.11）| `node_pinned`（`node use`：Team 的配置锁定了这个账号的节点）|
   `hub_ssh`（`team deploy` 在 App 里问的服务器登录不上：密码错了三次、主机密钥和记下的不一样，4.6 的 `hub.deploy`、`hub.password`；
   删除 Team 时登录不上的不是它：问要不要照样删，`team.keep_server`）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
@@ -1048,6 +1053,9 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `team.new` | `team new`（App 里，不写名字） | `text` | 新建 Team：名字（校验 teamname：1～64 个字符，不能有控制字符）。建在这台设备上（它是管理员），接着问 `team.accounts`（这台设备上没有能放的账号时不问），成了 `result` 的 `team_created`（`message` 说放进了几个账号），接着要部署它的同步服务器 |
 | `team.accounts` | `team new`（没写 `--accounts` 时） | `multi`（`optional`，`min` 是 0） | 这台设备上哪些账号连同现在走的节点、别名放进新建的 Team：每个选项是一个账号（`label` 是工具、别名和邮箱，`note` 是走哪个节点、已经在哪个 Team 里），只列能放的（自己加的官方账号，和这台设备当管理员的别的 Team 里的）。自己加的预先选好：写在 `value` 里、`default` 是空的（都不勾交上来是空的答案：一个都不放）。页上有 `submit`（「新建」）。3.5.5 起；以前的 cca 新建时不问，建的是空的 Team |
 | `team.join` | `team join` | `secret` | Team 的邀请链接（`cca-team1.` 开头的一行：管理员发给这台设备的，一个邀请只能加入一台设备）。链接不对（少了一截、不是邀请链接）、服务器不认、过期了、用过了（`team_link`、`team_denied`、`team_expired`、`team_used`）时带着原因（`error`）重问。配置向导、终端里的安装（`onboard.team`、`install.team` 答有）问的这一页是可选的（`optional`）：留空交上来是先不加入，接着往下做 |
+| `team.mail` | `team mail <Team> <账号> [<Gmail 地址>]`（App 里） | `text`、`secret` | 管理员给 Team 的 Claude 账号设收登录邮件的 Gmail（一页问完，4.14「收登录邮件的 Gmail」）：Gmail 地址（校验 gmail，预填写了的、现在的）、它的应用专用密码（校验 `any`，Gmail 的密码带空格）。cca 登录一次核对过才存、发布；Gmail 不认密码、地址不对时带着原因重问，连不上是 `fail` 的 `mail_connect` |
+| `team.mail_address` | `team mail`（终端） | `text` | 终端流程：收登录邮件的 Gmail 地址（预填现在的；地址不对时重问）。App 里用 `team.mail` 一页问完 |
+| `team.mail_password` | `team mail`（终端） | `secret` | 终端流程：这个 Gmail 的应用专用密码（cca 登录一次核对过才存；Gmail 不认时重问）。只经答案管道 |
 | `install.team` | `install`（终端，服务器上直连不通时） | `confirm`（默认否） | 有没有 Team 的邀请链接：有就加入（接着 `team.join`，可以留空：先不加入），节点用 Team 的配置带的；没有就粘贴一条自己的代理当出口（`node add` 那一套）。只在终端里问 |
 | `onboard.net` | `_onboard`（配置向导的「网络出口」，一般是第 2 步） | `choice` | 这台 Mac 怎么给账号联网：路由器 / 没有路由器（内置代理）/ 先跳过。路由器或本机的客户端已经配好时不问。加入了 Team 时 `message` 说网络出口配好后 Team 给的账号自动加进来 |
 | `onboard.add` | `_onboard`（配置向导的「添加账号」，一般是第 3 步） | `confirm` | 还没有账号：现在添加第一个账号吗（默认是）；Team 给的账号这次加进来了：还要再添加一个吗（默认否，`message` 说加了谁）。开始时已经有账号的不问。接着走 `onboard.tool`、`add.basic` / `add.node`，不要求配置了路由器 |
@@ -1101,10 +1109,11 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `team export <Team> <文件> --force`、`team import <Team> <文件>`、`team edit <Team>` | 管理员的「更多」里的「导出配置…」（保存面板选文件：面板问过覆盖，所以带 `--force`）、「导入配置…」（打开面板选文件）、「在终端里修改配置…」（要 `hello.team_config`） | `export` 是无交互命令（`result` 的 `team_exported`）；`import` 是无交互命令 + 同意重跑（`consent.team_config`），做完 `result` 的 `team_imported`；`edit` 交给终端（6；提问会话里是 `terminal` 事件的 `team_edit`） |
 | `team sync`、`team devices <Team> --json`、`team invite`、`team grant`、`team rename`、`team map`、`team alias`（含 `--lock` / `--unlock`）、`team revoke`、`team admin`（3.6.15 起）、`team leave`（成员） | 同一块的「同步配置」；管理员展开的设备、账号（「复制邀请链接」、每台设备能用哪些账号、「改名…」、各个账号走哪个节点、「改别名…」、「锁定别名」、「移除…」、建 Team 的设备的「设为管理员…」「收回管理员…」）；「更多」里的「退出这个 Team…」 | 无交互命令（`revoke`、`admin`、`leave` 先同意：`consent.team_revoke`、`consent.team_admin_add` / `team_admin_remove`、`consent.team_leave`；`invite` 的 stdout 只经内存里的管道读，4.14） |
 | `team forwarder <Team> [<账号>] <域名…>`、`team forwarder <Team> [<账号>] off` | 管理员的「信任的转发中转（不安全）」一块：给每个账号的那一行「修改…」「不再信任」（`team devices --json` 有 `mail_forwarders` 时才有，3.7.11 起）；标题上的「单独给一个账号…」、单独设了的账号各一行「修改…」「不再信任」（有 `account_forwarders` 时才有，3.8.0 起） | 无交互命令 + 同意重跑（`consent.team_forwarders`，名单变宽时才问）；跑完为止（4.14） |
+| `team mail <Team> <账号>`、`team mail <Team> <账号> off` | 管理员的「收登录邮件的 Gmail」一块：「给一个账号设…」、设了的账号各一行「修改…」「不再给」（`team devices --json` 有 `account_gmail` 时才有，3.8.0 起） | 提问会话（`team.mail`），做完 `result` 的 `team_mail`；`off` 是无交互命令（`result` 的 `team_mail`）；都跑完为止（4.14） |
 | `[codex] edit` | 工具栏「＋」、账号表校验不过的提示 | 提问会话（表单）；表单改不了时走终端 |
 | `router setup`、`local setup` | 工具栏「＋」、分流页（含端口池旧了时的「现在更新」）、失败页的补救按钮、`terminal` 事件 | 提问会话（要 `hello.forms`；旧版 cca 走终端） |
 | `[codex] usage`、`check`、`app`、`web`、`billing`、`limit-resets`、`codex reset`、`router sync`、`update`、`clients`、`gui update` | 各自的按钮 | 无交互命令 + 同意重跑 |
-| `mail setup [--account]` | 账号页「邮箱」一节的「配置 / 更换」 | 提问会话（`mail.setup`；要 `hello.mail`，4.11） |
+| `mail setup [--account]` | 账号页「邮箱」一节的「配置 / 更换」（`mail.team_gmail` 是 null 的账号才有） | 提问会话（`mail.setup`；要 `hello.mail`，4.11） |
 | `mail trust-forwarder <账号>` | 「邮箱」一节的「信任转发中转（不安全）」开关（`mail.team_forwarders` 是 null 的账号才有） | 提问会话（`mail.forwarder` + `consent.mail_trust_forwarder`，4.11）；关闭是 `cca mail trust-forwarder <账号> off` |
 | `_gui mail-list`、`mail open --msg`、`mail forget` | 「邮箱」一节的列表 / 刷新、每封的「在浏览器打开」、「移除」 | 无交互命令（4.11、2.4；`mail open` 进 `launch:` 闸门） |
 | `remote list --json` | 「远程会话」页（看得见时每 15 秒一次、「刷新」；要 `hello.remote`，9.1） | 无交互命令 |
@@ -1137,7 +1146,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 列表只有元数据和链接的“样子”，打开由 cca 自己在账号的浏览器里完成。
 
 - **配置 / 更换**（`mail setup`）：提问会话（`mail.setup`）。配默认用 `cca mail setup`，给这个账号单独配用 `cca mail setup --account KEY`。一页问 Gmail 地址 + 应用专用密码，
-  cca 登录一次核对过才存（应用专用密码只进这台机器的钥匙串 / 密钥文件，**绝不进 Team 的配置、不经哪台服务器同步**）；成功发 `result` 的 `mail_ready`，连不上发 `fail` 的 `mail_connect`，存不进发 `keychain_unavailable`。
+  cca 登录一次核对过才存（这里配的应用专用密码只进这台机器的钥匙串 / 密钥文件，**绝不进 Team 的配置、不经哪台服务器同步**；Team 的管理员给账号设的 Gmail 是另一回事，见下面「Team 给的 Gmail」）；成功发 `result` 的 `mail_ready`，连不上发 `fail` 的 `mail_connect`，存不进发 `keychain_unavailable`。
 - **列表**（`cca _gui mail-list --account KEY [小时]`，2.4）：这一节展开 / 点刷新时按需拉一次（联网、慢几秒；不随开页自动拉）。每封登录相关邮件给元数据、Gmail 验证、核对结论、
   链接的样子；通过核对的（`openable`）带一个不透明句柄 `msg`。
 - **在浏览器打开**（`cca mail open KEY --msg 文件夹:uid:uidvalidity`）：把句柄原样回传，cca 重新取这封、再核对一遍、在这个账号专属的浏览器里打开里面的登录链接
@@ -1156,6 +1165,10 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
   状态在 `account.mail.team_forwarders`（2.2；有它时 `forwarder` 是 null）：App 不给开关，照它说「Team「名字」信任的转发中转 a、b（不安全）」（`domains` 是空的就说这个 Team
   不信任转发中转），`local` 不是 null 时另说一句这台设备登记的那个不算数。经这些中转认的列表行同样带 `via: "forwarder"`。Team 的名单第一次拿到、变了时 cca 在终端里说一声
   （不进 `_gui state` 的 `notices`），App 照 `mail.team_forwarders` 显示就行。
+- **Team 给的 Gmail**（3.8.0 起）：Team 的管理员可以给它的 Claude 账号定一个收登录邮件的 Gmail（`cca team mail`，4.14），这个 Gmail 的应用专用密码跟着配置加密发给拿到这个账号的
+  设备（不进这台设备的钥匙串）。这台设备就照它连（`_gui mail-list`、`mail open`、登录时盯着），默认那个、这台设备给它单独配的都不算数：`cca mail setup --account <账号>` 不问、
+  直接 `fail` 的 `mail_team`；`mail forget --account` 照样能清掉这台设备以前单独配的（`result` 的 `mail_forgotten`）。状态在 `account.mail.team_gmail`（2.2）：App 不给「配置 / 更换」，
+  照它说「用「名字」给的 Gmail 地址」，`local` 不是 null 时另说一句这台设备单独配的那个不算数。Team 的配置里去掉了就改回这台设备配的。
 
 ### 4.12 维护者的共享（3.6.0 去掉了）
 
@@ -1189,7 +1202,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 - **只读**：`cca team ls --json` → `{"version": 1, "kind": "team_list", "teams": [{id, name, role: "admin" | "member", coadmin（3.6.15 起：这台设备是成员、建 Team 的设备给了它管理员身份；以前的 cca 没有这一项：false）, url, host, device,
   state: "local"（管理员还没接上服务器）| "pending"（还没同步过配置）| "ok" | "removed"（被管理员移除了）| "lost"（服务器的记录没了，等管理员登记回去）| "error",
   error, seq, accounts, joined_epoch, server_level, server_update}]}`，只看本机记着的、不联网。`server_level`（3.7.1 起，以前的 cca 没有）：上次同步配置时问到的服务端级别（服务器的 `GET /v1/version`；没有这个地址的旧服务器照 `/v1/health`：认手机的 3.7.0 是 1，更早的是 0），没问到过是 null；`server_update`（3.7.1 起）：这个级别比这一版 cca 要的低时是 `{level, need, why}`（`why` 是 cca 给的一句话：旧服务器少了什么），不用更新、不知道是 null。App 在「共享与同步」的 Team 下面提示：建 Team 的设备给「更新服务器…」（同「更新服务器、搬到别的服务器…」），别的设备只说请管理员更新；更新后 cca 同步一次就没了。管理员的 `cca team devices <Team> --json` → `{"version": 1, "kind": "team_devices",
-  "team", "name", "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名}, "tool_aliases": {工具: {邮箱: 别名}}, "alias_lock": 别名锁定着没有, "mail_forwarders": [域名…], "account_forwarders": {邮箱: [域名…]},
+  "team", "name", "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名}, "tool_aliases": {工具: {邮箱: 别名}}, "alias_lock": 别名锁定着没有, "mail_forwarders": [域名…], "account_forwarders": {邮箱: [域名…]}, "account_gmail": {邮箱: Gmail 地址},
   "nodes": [配置里带着定义的节点的名字…],
   "devices": [{dev, label, name, state: "local" | "invited" | "joined" | "expired" | "left" | "revoked"（`left`、`revoked` 3.6.6 起不再有：
   退出了的、移除了的不再记，3.6.5 及以前的 cca 还给，App 不列它们）, me, grants: "all" | {工具: [邮箱…]},
@@ -1197,7 +1210,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   没有是 null；`name`、`accounts`、`aliases`、`nodes` 是这个 Team 的配置，管理页一次要到的就是这一份，旧一点的 cca 没有这四项）。
   别名按工具记（`tool_aliases`，3.5.3-beta.6 起：各工具各编各的号，同一个邮箱在 Claude、Codex 里可以叫得不一样），有它时照它；
   `aliases` 是按邮箱的那一份（每个邮箱用它最前面那个工具里的），3.5.3-beta.5 只有它。`alias_lock`（3.5.3-beta.7 起；没有这一项时 App 不给锁定的开关）
-  见下面「锁定别名」；`mail_forwarders`（3.7.11 起；没有这一项时 App 不给这一行）、`account_forwarders`（3.8.0 起：单独给哪几个 Claude 账号的，`{}` 是没有；没有这一项时 App 不给「单独给一个账号…」）见下面「信任的转发中转」。设备只有一个名字：`label`（管理员起的，界面上只用它）；`name` 是它在服务器上的名字，3.5.3-beta.7 起和服务器对一遍时照
+  见下面「锁定别名」；`mail_forwarders`（3.7.11 起；没有这一项时 App 不给这一行）、`account_forwarders`（3.8.0 起：单独给哪几个 Claude 账号的，`{}` 是没有；没有这一项时 App 不给「单独给一个账号…」）见下面「信任的转发中转」；`account_gmail`（3.8.0 起：给哪几个 Claude 账号设了收登录邮件的 Gmail，只有地址、不带应用专用密码，`{}` 是没有；没有这一项时 App 不给这一块）见下面「收登录邮件的 Gmail」。设备只有一个名字：`label`（管理员起的，界面上只用它）；`name` 是它在服务器上的名字，3.5.3-beta.7 起和服务器对一遍时照
   `label` 改成一样的（以前的设备加入时报的是主机名），App 不显示。`seq`、`have` 只用来比新旧：App 只说「配置是最新的」「还没同步到最新的配置」，不说第几版。
 - **新建**（`cca team new [名字] [--accounts all|none|工具:邮箱,…]`）：App 里不写名字，提问会话里问（`team.new`），再问这台设备上哪些账号放进去
   （`team.accounts`，3.5.5 起）；成了 `result` 的 `team_created`（这时 `config.teams` 里它的
@@ -1245,7 +1258,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   管理员自己这台的账号表照旧不动。管理员照样能改别名（`cca team alias`），各台设备跟着换。解开以后又能自己改，现在用着的不变。
   旧版本的 cca 不认得锁定：照没锁定的用，更新以后才换。
 - **导出、导入、修改配置**（`hello.team_config`，3.6.14 起；管理员）：`cca team export <Team> <文件> [--force]` 把这个 Team 的配置（账号走哪个节点、
-  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给 Claude 账号的写在那个账号里，也叫 `mail_forwarders`）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义带着密钥），
+  别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给 Claude 账号的写在那个账号里，也叫 `mail_forwarders`）、给 Claude 账号设的收登录邮件的 Gmail（3.8.0 起：写在那个账号里，`gmail` 和 `gmail_password`，连同应用专用密码；没设不写）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义、应用专用密码都是密钥），
   成了 `result` 的 `team_exported`；文件已经有了、没写 `--force` 是 `fail` 的 `team_file`（App 的保存面板问过覆盖，所以总是带 `--force`）。
   `cca team import <Team> <文件>` 照这样一个文件（导出的、改过的）整份换掉这个 Team 的配置：文件不对（不是导出的、写错了、有不认得的项、
   节点的定义内核认不出）是 `fail` 的 `team_file`（`message` 一处处说）；和现在的一样时直接 `result` 的 `team_imported`、不问；不一样时要同意
@@ -1261,6 +1274,13 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   3.8.0 起还能单独给一个 Claude 账号（`<账号>` 写它的邮箱；App 有 `team devices --json` 的 `account_forwarders` 才给）：这个账号信任的是给每个账号的
   加上单独给它的，`off` 只去掉单独给它的；比它原来单独的宽（哪怕已经在给每个账号的里面）同样要同意，只发布给拿到这个账号的设备。这个 Team 里没有这个
   Claude 账号是 `team_no_account`，写的是别的工具的账号是 `team_usage`。以前的 cca 不认得单独给的：那里这个账号只照给每个账号的。
+- **收登录邮件的 Gmail**（`cca team mail <Team> [<账号> [<Gmail 地址> | off]]`，3.8.0 起；管理员）：这个 Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（4.11「Team 给的 Gmail」）。
+  不写账号是看现在的（只说话；App 读 `team devices --json` 的 `account_gmail`）；写了账号（邮箱，可以写 `claude:邮箱`）是给它设：问 Gmail 地址（写了就不问）和它的应用专用密码
+  （App 里是提问会话 `team.mail` 一页，终端里是 `team.mail_address`、`team.mail_password`），cca 经这台设备连 Gmail 的方式登录一次核对过才存（Gmail 不认、地址不对时带着原因重问，
+  连不上是 `fail` 的 `mail_connect`），再发布给拿到这个账号的设备，`result` 的 `team_mail`；`off` 是不再给（无交互命令，同样是 `result` 的 `team_mail`；各台设备改回它们自己配的）。
+  不用同意。这个 Team 里没有这个 Claude 账号是 `team_no_account`，写的是别的工具的账号是 `team_usage`。导入的文件里给的不登录核对（`detail` 里说一声）。应用专用密码跟着配置加密
+  发给拿到这个账号的设备，那台设备的用户读得到它：最好每个账号用一个只收它的登录邮件的 Gmail；移除了设备收不回它已经拿到的密码，要在 Google 那边撤销、建一个新的再设。
+  以前的 cca 不认得这一项（那里照它自己配的）；以前的 cca 当管理员发布配置时会把它丢掉，几位管理员要一起更新。
 - 失败的原因（`fail` 事件的 `code`）是 `team_` 加上辅助程序的原因码：`team_link`、`team_name`、`team_joined`（已经在这个 Team 里）、`team_denied`、
   `team_expired`、`team_used`、`team_taken`、`team_full`、`team_pin`、`team_cert`、`team_unreachable`、`team_old`（不是 Team 的服务器）、`team_clock`、
   `team_busy`、`team_sign`、`team_key`（根密钥不见了）、`team_server`、`team_no_team`、`team_not_admin`、`team_not_attached`、`team_no_device`、`team_self`、

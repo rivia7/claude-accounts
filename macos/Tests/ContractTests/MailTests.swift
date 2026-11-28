@@ -84,6 +84,22 @@ import Foundation
                 == "team-1（grace@example.com）单独信任 b.example.net、c.example.org（不安全）"
               && Texts.teamAccountForwarders(TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: nil), ["b.example.net"])
                 == "grace@example.com 单独信任 b.example.net（不安全）")
+        // Team 给的 Gmail（cca 3.8.0 起）：user 就是它、source 是 account；这台设备单独配过、不算数的在 local
+        check("mail.team_gmail：Team 给的 Gmail 带着 Team 的编号、名字和地址（user 就是它、source 是 account）；这台设备单独配过、不算数的在 local；没给的、旧版 cca 是 nil",
+              grace?.teamGmail?.team == "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b" && grace?.teamGmail?.teamName == "书房组"
+              && grace?.teamGmail?.user == "grace-inbox@example.com" && grace?.user == "grace-inbox@example.com" && grace?.isAccountSpecific == true
+              && grace?.teamGmail?.local == "grace-old@example.com" && bob?.teamGmail == nil && dave?.teamGmail == nil && erin?.teamGmail == nil)
+        if let g = grace?.teamGmail {
+            check("「邮箱」一节：Team 给的 Gmail 说是哪个 Team 给的、这台 Mac 上改不了；这台 Mac 以前单独配的、不算数的另说一句",
+                  Texts.mailTeamGmail(g, auto: true) == "用 Team「书房组」给的 grace-inbox@example.com 收登录邮件，登录时自动打开里面的链接。这台 Mac 上改不了，要改请找 Team 的管理员"
+                  && Texts.mailTeamGmailStale(g) == "这台 Mac 单独给这个账号配的 grace-old@example.com 不算数了：这个账号用 Team「书房组」给的 Gmail",
+                  Texts.mailTeamGmail(g, auto: true))
+        }
+        check("Team 的管理员那一块：收登录邮件的 Gmail 一个账号一行（带着别名和邮箱）",
+              Texts.teamAccountGmail(TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: "team-1"), "grace-inbox@example.com")
+                == "team-1（grace@example.com）用 grace-inbox@example.com 收登录邮件"
+              && Texts.teamAccountGmail(TeamAccount(tool: .claude, email: "grace@example.com", node: "US-C", alias: nil), "grace-inbox@example.com")
+                == "grace@example.com 用 grace-inbox@example.com 收登录邮件")
     }
 
     // MARK: 模型：按需拉、打开、gate

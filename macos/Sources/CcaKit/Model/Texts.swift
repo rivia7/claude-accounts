@@ -315,6 +315,25 @@ enum Texts {
         return "这台 Mac 以前登记的 \(local) 不算数了：这个账号照 Team「\(nonEmpty(f.teamName) ?? String(f.team.prefix(8)))」的配置"
     }
 
+    /// 管理员的「收登录邮件的 Gmail」里一个账号那一行（cca 3.8.0 起，`team devices --json` 的 `account_gmail`）
+    static func teamAccountGmail(_ a: TeamAccount, _ gmail: String) -> String {
+        let who = nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? "\(a.email) "
+        return "\(who)用 \(gmail) 收登录邮件"
+    }
+
+    /// 账号页「邮箱」一节的状态行，Gmail 是 Team 给的（cca 3.8.0 起，`mail.team_gmail`）：照那个 Team 的配置，这台 Mac 上改不了
+    static func mailTeamGmail(_ g: TeamGmail, auto: Bool) -> String {
+        "用 Team「\(nonEmpty(g.teamName) ?? String(g.team.prefix(8)))」给的 \(g.user) 收登录邮件"
+            + (auto ? "，登录时自动打开里面的链接" : "，登录时不自动打开（用下面的列表手动打开）")
+            + "。这台 Mac 上改不了，要改请找 Team 的管理员"
+    }
+
+    /// 这台 Mac 以前给这个账号单独配的 Gmail（照 Team 给的以后不算数了）；没配过是 nil
+    static func mailTeamGmailStale(_ g: TeamGmail) -> String? {
+        guard let local = nonEmpty(g.local) else { return nil }
+        return "这台 Mac 单独给这个账号配的 \(local) 不算数了：这个账号用 Team「\(nonEmpty(g.teamName) ?? String(g.team.prefix(8)))」给的 Gmail"
+    }
+
     /// 管理员看一台设备：状态、给了它几个账号、它手里的配置是不是最新的（不说第几版：序号只是 cca 用来比新旧的）
     static func teamDeviceDetail(_ d: TeamDevice, accounts total: Int, now: Double) -> String {
         var parts: [String] = []

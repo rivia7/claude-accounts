@@ -7,9 +7,9 @@ use super::judge::{mail_ar, mail_digest, mail_from_alias, mail_fwd_ok, mail_judg
 use super::message::{mail_parse, Message};
 use super::route::{mail_route, mail_route_note};
 use super::{
-    catch_sigint, mail_all_addrs, mail_cfg, mail_clean, mail_error, mail_fatal, mail_forwarders, mail_last, mail_one,
-    mail_pw_problem, mail_ready, mail_rules, mail_why, py_int, team_fwd_of, FwdSet, MailRule, MAIL_ADDR_RE, MAIL_DIR,
-    MAIL_DOMAIN_RE, MAIL_HOST, MAIL_PROXY_HINT, MAIL_RECENT, MAIL_SVC, MAIL_WATCH_MAX,
+    catch_sigint, doc_acct_gmail, mail_all_addrs, mail_cfg, mail_clean, mail_error, mail_fatal, mail_forwarders, mail_last,
+    mail_one, mail_pw_problem, mail_ready, mail_rules, mail_secret, mail_use, mail_why, py_int, team_fwd_of, team_gmail_of, FwdSet,
+    MailRule, MAIL_ADDR_RE, MAIL_DIR, MAIL_DOMAIN_RE, MAIL_HOST, MAIL_PROXY_HINT, MAIL_RECENT, MAIL_SVC, MAIL_WATCH_MAX,
 };
 use crate::cmd::secrets::{keyfile_store, keystore_name, ks_del, ks_read, ks_write};
 use crate::cmd::{arg, arity};
@@ -114,6 +114,30 @@ fn mail_err(e: &Fail) -> Option<(String, String)> {
     mail_error(e).map(|(c, t)| (c.to_string(), t.to_string()))
 }
 
+/// 经 spec（连接方式：system、direct、socks5://…、http://…）用这个地址和应用专用密码登录一次 Gmail、列出邮件夹（cca mail setup、
+/// cca team mail 存之前核对；c 是 config.json，连接方式要用它）。登录不了是 Err((退出码, 给人看的))：3 Gmail 不认这个密码，4 连不上
+/// （网络、代理、证书，或者这个 Gmail 关了 IMAP）
+pub fn mail_try(addr: &str, pw: &str, spec: &str, c: &Dict) -> R<Result<Vec<(String, String)>, (i32, String)>> {
+    let connect = || -> R<Vec<(String, String)>> {
+        let route = mail_route(Some(spec), c, None)?;
+        err!("正在连接 {}（{}）…", MAIL_HOST, mail_route_note(&route));
+        let mut bx = MailBox::new(addr, pw, &route);
+        bx.open()?;
+        let places = bx.folders();
+        bx.close(true);
+        places
+    };
+    match connect() {
+        Ok(places) => Ok(Ok(places)),
+        Err(e) => match mail_err(&e) {
+            Some((code, text)) if e.is("MailFatal") => Ok(Err((if code == "auth" { 3 } else { 4 }, text))),
+            Some((code, text)) if matches!(code.as_str(), "net" | "proxy") => Ok(Err((4, format!("{text}。{MAIL_PROXY_HINT}")))),
+            Some((_, text)) => Ok(Err((4, text))),
+            None => Err(e),
+        },
+    }
+}
+
 /// cca mail setup [--account 键]：stdin 是应用专用密码。登录一次、列出邮件夹，通过了才存进钥匙串、写 config.json。
 /// acct 为空时配默认（所有账号共用 config.json 的 mail），否则配这个账号的覆盖（mail.accounts[acct_id]）。
 /// 退出码：0 好了；2 地址不对；3 密码不对（2、3 bash 重问）；4 连不上（网络、代理、证书）；5 存不进钥匙串
@@ -139,25 +163,9 @@ pub fn cmd_mail_setup(args: &[String]) -> R<()> {
     } else {
         proxy.to_string()
     };
-    let connect = || -> R<Vec<(String, String)>> {
-        let route = mail_route(Some(&spec), &c, None)?;
-        err!("正在连接 {}（{}）…", MAIL_HOST, mail_route_note(&route));
-        let mut bx = MailBox::new(&addr, &pw, &route);
-        bx.open()?;
-        let places = bx.folders();
-        bx.close(true);
-        places
-    };
-    let places = match connect() {
+    let places = match mail_try(&addr, &pw, &spec, &c)? {
         Ok(places) => places,
-        Err(e) => match mail_err(&e) {
-            Some((code, text)) if e.is("MailFatal") => return stop(if code == "auth" { 3 } else { 4 }, &text),
-            Some((code, text)) if matches!(code.as_str(), "net" | "proxy") => {
-                return stop(4, &format!("{text}。{MAIL_PROXY_HINT}"))
-            }
-            Some((_, text)) => return stop(4, &text),
-            None => return Err(e),
-        },
+        Err((rc, text)) => return stop(rc, &text),
     };
     // 存不进去时原来的设置和密码都还在，照样能用
     if !ks_write(MAIL_SVC, &addr, &pw)? {
@@ -266,7 +274,19 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
     let c = cfg_load()?;
     let m = mail_cfg(&c, None);
     let accts = c.dict("mail").and_then(|mm| mm.dict("accounts")).unwrap_or_default();
-    if m.is_none() && accts.is_empty() {
+    // Team 给的 Claude 账号收登录邮件的 Gmail（account_gmail，3.8.0 起；同一个账号在两个 Team 里，先加入的算数）：(邮箱, Team 的名字, 地址)
+    let sources = policy_sources(t());
+    let mut given: Vec<(String, String, String)> = Vec::new();
+    if t().kind == Kind::Claude {
+        for g in grants().iter() {
+            for (e, gm) in doc_acct_gmail(&g.doc) {
+                if sources.str(&e).as_deref() == Some(g.id.as_str()) {
+                    given.push((e, g.name.clone(), gm.user));
+                }
+            }
+        }
+    }
+    if m.is_none() && accts.is_empty() && given.is_empty() {
         out!("还没配置邮箱助手：运行 cca mail setup（Claude 账号的登录邮件转发到一个 Gmail，登录时 cca 在账号专属的浏览器里打开邮件里的登录链接）");
         return Ok(());
     }
@@ -295,10 +315,20 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
             .into(),
         ));
     }
+    // Team 给的 Gmail：一个账号一行（名字照账号表），应用专用密码在那个 Team 的配置里
+    if !given.is_empty() {
+        let by_email = accounts_by_email()?;
+        for (e, team, user) in &given {
+            let name = by_email.get(e).map_or_else(|| e.clone(), |k| name_of(k));
+            rows.push((
+                format!("账号 {name}"),
+                format!("{user}（「{team}」给的：应用专用密码在 Team 的配置里，这台设备上改不了）"),
+            ));
+        }
+    }
     // 信任的转发中转（不安全）是谁定的：Team 给的 Claude 账号照 Team 的名单（一个 Team 一行），这台设备给它们登记的不算数；别的照这台设备登记的
     // （有 Team 的配置读不出来时也先不算：mail_forwarders）
     let mut fwd_rows: Vec<(String, String)> = Vec::new();
-    let sources = policy_sources(t());
     for g in grants().iter() {
         let set = FwdSet::of(&g.doc);
         if !set.team.is_empty() && sources.values().iter().any(|v| v.as_str() == Some(g.id.as_str())) {
@@ -327,7 +357,13 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
             let (name, email) = names.get(&*aid).cloned().unwrap_or_default();
             let name = if name.is_empty() { aid.to_string() } else { name };
             if let Some(one) = mail_one(&accts.at(&aid), true, "system") {
-                rows.push((format!("账号 {name}"), stored(&one.at("user").py_str())));
+                let user = one.at("user").py_str();
+                // 这个账号用的是 Team 给的 Gmail：这台设备给它配的不算数
+                let said = match given.iter().find(|(e, _, _)| *e == email.to_lowercase()) {
+                    Some((_, team, _)) => format!("{user}（这台设备单独配的，不算数：照「{team}」给的 Gmail）"),
+                    None => stored(&user),
+                };
+                rows.push((format!("账号 {name}"), said));
             }
             let Some(d) = accts.dict(&aid).and_then(|a| a.str("forwarder")).map(|d| d.to_lowercase()) else { continue };
             let said = match (team_fwd_of(&email), unreadable.first()) {
@@ -352,7 +388,8 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
     }
     out!("邮箱助手");
     for (k, v) in rows {
-        out!("  {}{}{}", k, " ".repeat(10usize.saturating_sub(uni::width(&k))), v);
+        // 标签比这一栏宽（名字长的账号）时也空开两格，别和后面连在一起
+        out!("  {}{}{}", k, " ".repeat(10usize.saturating_sub(uni::width(&k)).max(2)), v);
     }
     Ok(())
 }
@@ -360,6 +397,22 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
 pub fn cmd_mail_ready(args: &[String]) -> R<()> {
     arity("mail-ready", args, 0, 1)?;
     mail_ready(None, Some(arg(args, 0, "")).filter(|k| !k.is_empty())).map(|_| ())
+}
+
+/// py mail-team 键：这个账号收登录邮件的 Gmail 是不是 Team 给的（account_gmail，3.8.0 起；cca mail setup --account 照它不让改）：
+/// 是的话 stdout 一行「Team 的编号\tTeam 的名字\tGmail 地址」、退出码 3；不是什么都不打、退出码 0
+pub fn cmd_mail_team(args: &[String]) -> R<()> {
+    arity("mail-team", args, 1, 1)?;
+    if t().kind != Kind::Claude {
+        return Ok(());
+    }
+    match team_gmail_of(&parse_key(&args[0]).1) {
+        Some(tg) => {
+            out!("{}\t{}\t{}", tg.tid, tg.team, tg.gmail.user);
+            exit(3)
+        }
+        None => Ok(()),
+    }
 }
 
 /// 配置过的 Gmail 地址（cca mail setup 重新配置时当默认值）；没配置是空行
@@ -779,17 +832,19 @@ pub fn cmd_gui_mail_list(args: &[String]) -> R<()> {
         Ok(())
     };
     let c = cfg_load()?;
-    let Some(m) = mail_cfg(&c, key) else {
+    let Some(m) = mail_use(&c, key) else {
         base.set("error", dict! { "code" => "not_configured", "message" => "还没配置邮箱助手" });
         return done(&base);
     };
     let user = m.at("user").py_str();
     base.set("user", user.as_str());
-    let (rc, pw) = ks_read(MAIL_SVC, &user);
-    if pw.is_empty() {
-        base.set("error", dict! { "code" => "no_password", "message" => mail_pw_problem(rc) });
-        return done(&base);
-    }
+    let pw = match mail_secret(&m, key) {
+        Ok(pw) => pw,
+        Err(why) => {
+            base.set("error", dict! { "code" => "no_password", "message" => why });
+            return done(&base);
+        }
+    };
     let route = match mail_route(Some(&m.at("proxy").py_str()), &c, None) {
         Ok(r) => r,
         Err(e) if e.is("MailFatal") => {
@@ -899,17 +954,14 @@ pub fn cmd_mail_watch(args: &[String]) -> R<()> {
 fn mail_watch(key: &str, alive: &dyn Fn() -> bool, limit: f64) -> R<()> {
     let _frame = super::py_frame();
     let c = cfg_load()?;
-    let m = mail_cfg(&c, Some(key));
+    let m = mail_use(&c, Some(key));
     let acct = parse_key(key).1.to_lowercase();
     let rules = mail_rules();
     let Some(m) = m.filter(|m| m.at("auto").truthy() && !rules.is_empty() && !acct.is_empty()) else {
         return Ok(());
     };
     let user = m.at("user").py_str();
-    let (rc, pw) = ks_read(MAIL_SVC, &user);
-    if pw.is_empty() {
-        return Err(mail_fatal("keychain", mail_pw_problem(rc)));
-    }
+    let pw = mail_secret(&m, Some(key)).map_err(|why| mail_fatal("keychain", why))?;
     let route = mail_route(Some(&m.at("proxy").py_str()), &c, None)?;
     let (name, start) = (name_of(key), time::time());
     let mut src = MailSource::new(MailBox::new(&user, &pw, &route), &rules);

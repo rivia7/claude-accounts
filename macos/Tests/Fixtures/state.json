@@ -8270,8 +8270,8 @@
           },
           "mail": {
             "configured": true,
-            "user": "team-login@gmail.com",
-            "source": "default",
+            "user": "grace-inbox@example.com",
+            "source": "account",
             "auto": true,
             "forwarder": null,
             "team_forwarders": {
@@ -8281,6 +8281,12 @@
                 "relay.example.com"
               ],
               "local": "old-relay.example.net"
+            },
+            "team_gmail": {
+              "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+              "team_name": "书房组",
+              "user": "grace-inbox@example.com",
+              "local": "grace-old@example.com"
             }
           }
         },

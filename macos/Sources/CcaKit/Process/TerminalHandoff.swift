@@ -212,6 +212,15 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 message: "在终端中删除：先经 SSH 卸载它的同步服务器（ssh 需要的密码、私钥密码在终端中输入），再删除这台 Mac 上的根密钥。", inApp: true, needsForms: true)
     }
 
+    /// 给 Team 的一个 Claude 账号设收登录邮件的 Gmail（管理员：`cca team mail <Team> <账号>`，cca 3.8.0 起，PROTOCOL 4.14）：一页问 Gmail 地址
+    /// （预填现在的）和它的应用专用密码（`team.mail`），cca 登录一次核对过才存（Gmail 不认、地址不对时带着原因重问）、发布；做完是 `result` 的
+    /// `team_mail`。终端里一样问（`team.mail_address`、`team.mail_password`）
+    static func teamMail(team: String, account: String) -> Handoff {
+        Handoff(arguments: ["team", "mail", team, account], title: "收登录邮件的 Gmail",
+                message: "在终端中填写收 \(account) 的登录邮件的 Gmail 地址和它的应用专用密码（输入不显示）；核对过后加密发给拿到这个账号的设备。",
+                inApp: true, needsForms: true)
+    }
+
     /// 在终端里用编辑器改一个 Team 的配置（`cca team edit <Team>`，要 `hello.team_config`，PROTOCOL 4.14）：存盘退出以后 cca 列出会改什么、
     /// 问过再换、发布。编辑器在终端里，不在 App 里问
     static func teamEdit(team: String) -> Handoff {

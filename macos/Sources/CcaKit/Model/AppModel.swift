@@ -1138,6 +1138,9 @@ final class AppModel {
         queuedSheet = nil
         if sheet != nil { hooks.showMainWindow() }
         if result?.code == .remotePaired { refreshRemote(manual: true) }   // 配好了：马上列出那台机器和它上面的会话
+        if result?.code == .teamMail {   // 给一个账号设好了收登录邮件的 Gmail：展开着的 Team 再问一次（那一块照它列）
+            for t in teams where t.isAdmin && teamExpanded.contains(t.id) { refreshTeamDevices(t, manual: true) }
+        }
         Task { [weak self] in
             guard let self else { return }
             // 重新跑 hello：第一次添加 ChatGPT 账号时 Codex 才启用
@@ -1880,6 +1883,20 @@ final class AppModel {
     /// 输入框里的字拆成一个个域名：空格、换行、逗号、顿号、分号（全角半角都算）隔开，去掉空的；是不是域名由 cca 查
     nonisolated static func forwarderDomains(_ text: String) -> [String] {
         text.components(separatedBy: CharacterSet(charactersIn: ",，、;；").union(.whitespacesAndNewlines)).filter { !$0.isEmpty }
+    }
+
+    /// 「收登录邮件的 Gmail」的「给一个账号设…」「修改…」：提问会话（`cca team mail <Team> <账号>`，`team.mail`：Gmail 地址和它的应用专用密码，
+    /// cca 登录一次核对过才存、发布）。做完了（`result` 的 `team_mail`）展开着的 Team 再问一次设备和配置（`finishFlow`）
+    func setTeamMail(_ t: TeamEntry, account: String) {
+        guard phase == .ready, teamAvailable, t.isAdmin, t.state != .local, !teamBusy else { return }
+        run(.teamMail(team: t.id, account: account))
+    }
+
+    /// 「不再给」：拿到这个账号的设备改回它们自己配的 Gmail（`cca team mail <Team> <账号> off`，不用同意）
+    func clearTeamMail(_ t: TeamEntry, account: String) {
+        guard t.isAdmin else { return }
+        runTeam(.teamMailOff(team: t.id, account: account), failureTitle: "修改 \(account) 收登录邮件的 Gmail 失败",
+                success: "已不再给 \(account) 设收登录邮件的 Gmail", refresh: t)
     }
 
     /// 定一个账号走哪个节点（各台设备下次同步配置时跟着换）

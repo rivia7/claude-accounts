@@ -12,7 +12,7 @@ use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module};
 use kit::json::{self, Obj, Style, Value};
 use kit::py::{splitlines, truthy};
-use kit::{case, crypto, list, obj, pki, spec};
+use kit::{case, crypto, list, mailfake, obj, pki, spec};
 use regex::Regex;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
@@ -44,6 +44,7 @@ pub const MODULE: Module = Module {
         case!(alias_lock),
         case!(mail_forwarders),
         case!(account_forwarders),
+        case!(account_gmail),
         case!(nodes),
         case!(spec_admin),
         case!(records_lost_and_move),
@@ -1721,6 +1722,148 @@ fn account_forwarders(t: &mut Ctx) {
     assert_eq!(devices(&admin, tid)["account_forwarders"], bob_only, "加回来的 alice 不带旧版本留下的");
     let saved = fsx::read_json(&path)["config"]["account_forwarders"].clone();
     assert_eq!(saved, bob_only, "存盘时一起去掉了");
+}
+
+/// 给 Claude 账号设收登录邮件的 Gmail（cca team mail Team 账号 …，3.8.0 起是配置里的 account_gmail）：只认这个 Team 里的 Claude 账号；
+/// 存之前经这台设备连 Gmail 的方式登录一次核对（地址、密码不对的不存）；连同应用专用密码只发给拿到这个账号的设备，名单（team devices
+/// --json）里只有地址；设备上照它（mail-team 退出码 3：这台设备上改不了）；导出的文件里写在账号里（连同密码），导入的不核对、说一声、
+/// 不说密码；Team 里去掉这个账号时跟着去掉，旧版本留下的不算
+fn account_gmail(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    // m 拿到 Claude 的 alice，n 只拿到 bob
+    let m = fx.device("m");
+    with_nodes(&m);
+    lines_in(&m, &["team-join"], &invite(&admin, tid, "m-mini", &["--accounts", "claude:alice@example.com"]).0);
+    let n = fx.device("n");
+    with_nodes(&n);
+    lines_in(&n, &["team-join"], &invite(&admin, tid, "n-mini", &["--accounts", "claude:bob@example.com"]).0);
+    team_apply(&m);
+    team_apply(&n);
+    let n_seq = doc(&n, tid).0;
+    // 假 Gmail（kit::mailfake：真的 TLS，经它的假代理连；辅助程序经 CCA_MAIL_CAFILE 信任测试的 CA）只认 team-inbox 和它的应用专用密码；
+    // 管理员这台连 Gmail 的方式是 config.json 里默认那个的（经假代理）
+    let gd = fx.d.join("gmail");
+    mailfake::make_pki(&gd.join("pki")).unwrap_or_else(|e| panic!("生成测试用的证书：{e}"));
+    for (k, _, _) in mailfake::FOLDERS {
+        fs::create_dir_all(gd.join("box").join(k)).unwrap_or_else(|e| panic!("建邮件夹 {k}：{e}"));
+    }
+    fsx::write(gd.join("ctl.json"), r#"{"user": "team-inbox@example.com", "password": "teamteamteamteam"}"#);
+    let gmail = mailfake::Server::start(&gd).unwrap_or_else(|e| panic!("起假 Gmail：{e}"));
+    let px = mailfake::Proxy::start(&gmail).unwrap_or_else(|e| panic!("起假代理：{e}"));
+    let proxy = format!("socks5://127.0.0.1:{}", px.port);
+    admin.config_edit(|c| {
+        c.insert("mail", obj! { "user" => "inbox@example.com", "proxy" => proxy.as_str() });
+    });
+    let ca = gd.join("pki").join("ca.pem");
+    let env = [("CCA_MAIL_CAFILE", path_str(&ca))];
+    let set = |who: &str, addr: &str, pw: &str| admin.run_with(&["team-mail", tid, who, "set", addr], pw, &env);
+    // 看：没设；只认这个 Team 里的 Claude 账号（大写照小写认，可以写 claude:）
+    assert_eq!(lines(&admin, &["team-mail", tid]), [tid, "测试组"]);
+    assert_eq!(lines(&admin, &["team-mail", tid, "claude:Alice@Example.com"]), [tid, "测试组", "alice@example.com\t"]);
+    assert_eq!(code(&admin, &["team-mail", tid, "nobody@example.com"]), "no_account");
+    assert_eq!(code(&admin, &["team-mail", tid, "carol@example.com"]), "no_account", "carol 只是 Codex 的账号");
+    assert_eq!(code(&admin, &["team-mail", tid, "codex:carol@example.com"]), "usage", "只有 Claude 的账号有登录邮件");
+    assert_eq!(code(&admin, &["team-mail", tid, "alice@example.com", "on"]), "usage");
+    assert_eq!(code(&m, &["team-mail", tid]), "not_admin");
+    // 地址、密码的样子先查（不联网）；Gmail 不认的不存，日志里没有密码
+    assert_eq!(code_in(&admin, &["team-mail", tid, "alice@example.com", "set", "not mail"], "teamteamteamteam"), "mail_address");
+    assert_eq!(code_in(&admin, &["team-mail", tid, "alice@example.com", "set", "team-inbox@example.com"], "short"), "mail_auth");
+    assert!(fsx::try_read_text(gd.join("imap.log")).unwrap_or_default().is_empty(), "样子不对的不联网");
+    let r = set("alice@example.com", "team-inbox@example.com", "wrongwrongwrongw");
+    assert!(r.code == 1 && r.out.starts_with("mail_auth\t"), "{} {}", r.out, r.err);
+    let log = fsx::read_text(gd.join("imap.log"));
+    assert_in("PROXY socks5 imap.gmail.com:993", &log);
+    assert_in("LOGIN team-inbox@example.com ***", &log);
+    assert_not_in("wrongwrong", &log);
+    assert_eq!(lines(&admin, &["team-mail", tid]), [tid, "测试组"], "没存");
+    // 对了：存上（地址照小写、密码去掉空格）、只发给拿到 alice 的两台（建 Team 的这台和 m）；名单里只有地址
+    let r = set("alice@example.com", " Team-Inbox@Example.com ", "team team team team\n");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\n2\n"), "{}", r.err);
+    assert_in("正在连接 imap.gmail.com", &r.err);
+    assert_eq!(lines(&admin, &["team-mail", tid]), [tid, "测试组", "alice@example.com\tteam-inbox@example.com"]);
+    assert_eq!(devices(&admin, tid)["account_gmail"], obj! { "alice@example.com" => "team-inbox@example.com" });
+    assert_not_in("teamteam", &admin.ok(&["team-devices", tid, "--json"]));
+    let r = set("alice@example.com", "team-inbox@example.com", "teamteamteamteam");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\n0\n"), "一样的：配置没变：{}", r.err);
+    m.ok(&["team-sync"]);
+    n.ok(&["team-sync"]);
+    let gm = obj! { "alice@example.com" => obj! { "user" => "team-inbox@example.com", "password" => "teamteamteamteam" } };
+    assert_eq!(doc(&m, tid).1["account_gmail"], gm);
+    assert_eq!(doc(&n, tid).0, n_seq, "没拿到 alice 的设备：配置不变");
+    // 设备上：alice 照 Team 给的（mail-team 退出码 3，这台设备上改不了）；同一个 Team 给的 bob 照旧
+    let key = key_list(&table(&m)).into_iter().find(|k| k.contains("alice@example.com")).expect("alice 加进来了").to_string();
+    let bkey = key_list(&table(&n)).into_iter().find(|k| k.contains("bob@example.com")).expect("bob 加进来了").to_string();
+    let given = |d: &Device, k: &str| {
+        let r = d.run(&["mail-team", k]);
+        assert!(r.code == 0 || r.code == 3, "{}", r.err);
+        (r.code, r.out)
+    };
+    assert_eq!(given(&m, &key), (3, format!("{tid}\t测试组\tteam-inbox@example.com\n")));
+    assert_eq!(given(&n, &bkey), (0, String::new()));
+    if cfg!(target_os = "macos") {
+        // 这台设备没配邮箱助手也说（Team 给了 Gmail）；不打出密码
+        let r = m.run(&["mail-status"]);
+        assert_eq!(r.code, 0, "{}", r.err);
+        assert_in("team-inbox@example.com（「测试组」给的：应用专用密码在 Team 的配置里，这台设备上改不了）", &r.out);
+        assert_not_in("teamteam", &r.out);
+    }
+    // 不再给：发布；设备上改回自己配的
+    assert_eq!(lines(&admin, &["team-mail", tid, "alice@example.com", "off"]), ["测试组", "2"]);
+    assert_eq!(lines(&admin, &["team-mail", tid, "alice@example.com", "off"]), ["测试组", "0"]);
+    assert_eq!(devices(&admin, tid)["account_gmail"], obj! {});
+    m.ok(&["team-sync"]);
+    assert!(!doc(&m, tid).1.obj().contains_key("account_gmail"));
+    assert_eq!(given(&m, &key), (0, String::new()));
+    // 导出：写在账号里，连同应用专用密码（文件本来就带着节点的密钥）；导入一份给 bob 的：说一声不核对，不说密码，不用另外同意
+    let r = set("alice@example.com", "team-inbox@example.com", "teamteamteamteam");
+    assert_eq!(r.code, 0, "{}", r.err);
+    let f = fx.d.join("team.json");
+    let fs_ = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, fs_]);
+    let mut j = fsx::read_json(&f);
+    let row = &j["accounts"]["claude"]["alice@example.com"];
+    assert_eq!((row["gmail"].str(), row["gmail_password"].str()), ("team-inbox@example.com", "teamteamteamteam"));
+    assert!(!j["accounts"]["claude"]["bob@example.com"].obj().contains_key("gmail"), "没设的不写");
+    let b = sub(&mut j, &["accounts", "claude", "bob@example.com"]);
+    b.insert("gmail", Value::from("bob-inbox@example.com"));
+    b.insert("gmail_password", Value::from("bobb bobb bobb bobb"));
+    put(&f, &j);
+    let ck = lines(&admin, &["team-config", "check", tid, fs_]);
+    let said = ck[8..].join("\n");
+    assert_in("Claude 账号 bob@example.com 收登录邮件的 Gmail：没有 → bob-inbox@example.com", &said);
+    assert_in("! 文件里给的应用专用密码这里不登录 Gmail 核对", &said);
+    assert_not_in("bobb", &ck.join("\n"));
+    assert_not_in("teamteam", &ck.join("\n"));
+    assert_eq!((ck[2].as_str(), ck[5].as_str(), ck[6].as_str()), ("1", "0", "-"), "一项改动；转发中转没变宽：不用另外同意：{ck:?}");
+    assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]).len(), 1);
+    let both = obj! { "alice@example.com" => "team-inbox@example.com", "bob@example.com" => "bob-inbox@example.com" };
+    assert_eq!(devices(&admin, tid)["account_gmail"], both);
+    n.ok(&["team-sync"]);
+    assert_eq!(given(&n, &bkey), (3, format!("{tid}\t测试组\tbob-inbox@example.com\n")));
+    assert_eq!(doc(&n, tid).1["account_gmail"]["bob@example.com"]["password"].str(), "bobbbobbbobbbobb", "密码去掉了空格");
+    // Team 里去掉 alice：给它的跟着去掉（以后再加回来的同一个账号不会悄悄又用那个 Gmail）
+    lines(&admin, &["team-map", tid, "claude", "alice@example.com", "-"]);
+    let bob_only = obj! { "bob@example.com" => "bob-inbox@example.com" };
+    assert_eq!(devices(&admin, tid)["account_gmail"], bob_only);
+    assert_eq!(lines(&admin, &["team-map", tid, "claude", "alice@example.com", "US-A"]).len(), 1);
+    assert_eq!(lines(&admin, &["team-mail", tid, "alice@example.com"])[2], "alice@example.com\t");
+    // 3.8.0 以前的 cca 当管理员去掉账号时不清给它的：留下的不算，这个账号加回来也不带（管理员的命令读配置时先去掉，存盘时一起写回）
+    lines(&admin, &["team-map", tid, "claude", "alice@example.com", "-"]);
+    let path = tdir(&admin, tid).join("admin.json");
+    let mut a = fsx::read_json(&path);
+    let old = obj! { "user" => "old-inbox@example.com", "password" => "oldoldoldoldoldo" };
+    let bob = obj! { "user" => "bob-inbox@example.com", "password" => "bobbbobbbobbbobb" };
+    sub(&mut a, &["config"]).insert("account_gmail", obj! { "alice@example.com" => old, "bob@example.com" => bob });
+    put(&path, &a);
+    assert_eq!(devices(&admin, tid)["account_gmail"], bob_only, "不在 Team 里的账号的不算");
+    assert_eq!(lines(&admin, &["team-map", tid, "claude", "alice@example.com", "US-A"]).len(), 1);
+    assert_eq!(devices(&admin, tid)["account_gmail"], bob_only, "加回来的 alice 不带旧版本留下的");
+    let saved: Vec<String> = fsx::read_json(&path)["config"]["account_gmail"].obj().keys().map(|k| k.to_string()).collect();
+    assert_eq!(saved, ["bob@example.com"], "存盘时一起去掉了");
+    drop(px);
 }
 
 /// Team 的节点（cca team node）：列出来不带密钥；加、复制（整份复制，密钥不出这台设备）、去掉；还有账号、别的节点、安装客户端

@@ -28,7 +28,7 @@ pub mod route;
 
 use super::secrets::{keystore_name, ks_del, ks_read};
 use super::Cmd;
-use crate::core::base::CCA_HOME;
+use crate::core::base::{secret_re_match, CCA_HOME};
 use crate::core::ctx::cfg_save;
 use crate::core::model::{acct_id, cfg_load, parse_key};
 use crate::core::policy::policy_sources;
@@ -46,6 +46,7 @@ use crate::py::uni;
 use crate::py::url::urlsplit;
 use crate::py::{die, Fail, R};
 use crate::re;
+pub use cmds::mail_try;
 use route::{mail_route, Route};
 use std::sync::LazyLock;
 
@@ -56,6 +57,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("mail-ready", cmds::cmd_mail_ready),
     Cmd::all("mail-forget", cmds::cmd_mail_forget),
     Cmd::all("mail-trust-forwarder", cmds::cmd_mail_trust_forwarder),
+    Cmd::all("mail-team", cmds::cmd_mail_team),
     Cmd::all("mail-test", cmds::cmd_mail_test),
     Cmd::all("mail-open", cmds::cmd_mail_open),
     Cmd::all("mail-watch", cmds::cmd_mail_watch),
@@ -439,12 +441,14 @@ pub fn mail_cfg(c: &Dict, key: Option<&str>) -> Option<Dict> {
     Some(one)
 }
 
-/// 账号页的邮箱助手状态（_gui state；只读 config.json，不碰钥匙串）：{configured, user, source, auto, forwarder, team_forwarders}。
-/// source：account（这个账号单独配的 Gmail）| default（用默认那个）| None（没配置）。
+/// 账号页的邮箱助手状态（_gui state；只读 config.json 和 Team 的配置，不碰钥匙串）：{configured, user, source, auto, forwarder, team_forwarders,
+/// team_gmail}。source：account（这个账号单独用的 Gmail：这台设备给它配的，或者 Team 给的）| default（用默认那个）| None（没配置）。
 /// forwarder：这个账号登记的「信任转发中转」域名（不安全开关，默认 null）。team：这个账号是哪个 Team 给的（gui 已经算好的编号）：
 /// 它信任哪些转发中转照那个 Team 的（team_forwarders：{team, team_name, domains, local}，domains 是 Team 给每个账号的加上单独给它的，
 /// local 是这台设备登记过的、现在不算数的那个），
-/// forwarder 是 null；不是 Team 给的账号 team_forwarders 是 null
+/// forwarder 是 null；不是 Team 给的账号 team_forwarders 是 null。那个 Team 给了它收登录邮件的 Gmail（account_gmail，3.8.0 起）时
+/// user 是 Team 给的、source 是 account，team_gmail 是 {team, team_name, user, local}（local：这台设备给它单独配过、现在不算数的那个
+/// Gmail，没有是 null）；没给是 null
 pub fn mail_view(c: &Dict, key: &str, team: Option<&str>) -> Dict {
     let d = match mail_cfg(c, Some(key)) {
         Some(m) => {
@@ -462,6 +466,19 @@ pub fn mail_view(c: &Dict, key: &str, team: Option<&str>) -> Dict {
             );
         }
         None => d.set("team_forwarders", V::None),
+    }
+    match team.and_then(|tid| team_gmail(tid, &parse_key(key).1)) {
+        Some(tg) => {
+            let local = if d.at("source").as_str() == Some("account") { d.at("user") } else { V::None };
+            d.set("configured", true);
+            d.set("user", tg.gmail.user.as_str());
+            d.set("source", "account");
+            d.set(
+                "team_gmail",
+                dict! { "team" => tg.tid.as_str(), "team_name" => tg.team.as_str(), "user" => tg.gmail.user.as_str(), "local" => local },
+            );
+        }
+        None => d.set("team_gmail", V::None),
     }
     d
 }
@@ -630,6 +647,111 @@ pub fn team_fwd_of(email: &str) -> Option<TeamFwd> {
     team_fwd(&policy_sources(claude()).str(&email.to_lowercase())?, email)
 }
 
+/// Team 的配置里「收登录邮件的 Gmail」（account_gmail）一项的地址、应用专用密码最多多长（字节；doc_problems 只查这个样子）
+pub const GMAIL_LEN: usize = 320;
+/// Team 给的应用专用密码（去掉空格以后）最多几个字符：Gmail 的是 16 个字母，它跟着 Team 的配置发给每台拿到这个账号的设备，不要太长的
+pub const GMAIL_PW_MAX: usize = 64;
+
+/// 去掉了空格的应用专用密码合不合格：和 cca mail setup 认的一样（8 个以上看得见的字符），最多 GMAIL_PW_MAX 个
+pub fn gmail_pw_ok(pw: &str) -> bool {
+    secret_re_match(pw) && !pw.ends_with('\n') && pw.len() <= GMAIL_PW_MAX
+}
+
+/// Team 给某个 Claude 账号的收登录邮件的 Gmail（account_gmail 里的一项，3.8.0 起）：地址（小写）和它的应用专用密码（去掉了空格）。
+/// 密码只在进程里经 TLS 交给 Gmail 的 LOGIN，不打印：Debug 里只有地址
+#[derive(Clone, PartialEq)]
+pub struct Gmail {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Gmail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Gmail({})", self.user)
+    }
+}
+
+impl Gmail {
+    /// 配置里的一项 {"user": 地址, "password": 应用专用密码} → Gmail：地址照 MAIL_ADDR_RE（大写照小写认），密码去掉空白以后照
+    /// gmail_pw_ok；不对是 None（设备上读的时候跳过：当作没给）
+    pub fn of(v: &V) -> Option<Gmail> {
+        let d = v.as_dict()?;
+        let user = text::strip(&d.str("user")?).to_lowercase();
+        let password: String = d.str("password")?.chars().filter(|c| !uni::is_space(*c)).collect();
+        (MAIL_ADDR_RE.matches(&user) && gmail_pw_ok(&password)).then_some(Gmail { user, password })
+    }
+
+    /// 写进配置的样子
+    pub fn to_v(&self) -> V {
+        V::Dict(dict! { "user" => self.user.as_str(), "password" => self.password.as_str() })
+    }
+}
+
+/// 一份 Team 的配置（Team 给这台设备的配置、admin.json 的 config）里单独给某几个 Claude 账号的收登录邮件的 Gmail（account_gmail：
+/// {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}，3.8.0 起）：一项项过 Gmail::of，不对的跳过；只要这份配置里的 Claude 账号的
+/// （去掉了的账号留下的不算），照邮箱排好
+pub fn doc_acct_gmail(d: &Dict) -> Vec<(String, Gmail)> {
+    let Some(m) = d.dict("account_gmail") else { return Vec::new() };
+    let mine = d.dict("accounts").and_then(|a| a.dict(claude().name)).unwrap_or_default();
+    let mut out: Vec<(String, Gmail)> =
+        m.items().into_iter().filter(|(e, _)| mine.has(e)).filter_map(|(e, v)| Some((e.to_string(), Gmail::of(&v)?))).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Team 给的 Claude 账号收登录邮件用的 Gmail
+pub struct TeamGmail {
+    pub tid: String,
+    pub team: String,
+    pub gmail: Gmail,
+}
+
+/// 编号是 tid 的 Team 给这个邮箱的 Claude 账号的 Gmail（照它给这台设备的配置；没给、这台设备不在它里面、还没同步到配置是 None）
+pub fn team_gmail(tid: &str, email: &str) -> Option<TeamGmail> {
+    let gs = grants();
+    let g = gs.iter().find(|g| g.id == tid)?;
+    let email = email.to_lowercase();
+    let gmail = doc_acct_gmail(&g.doc).into_iter().find(|(e, _)| *e == email)?.1;
+    Some(TeamGmail { tid: g.id.clone(), team: g.name.clone(), gmail })
+}
+
+/// 这个邮箱的 Claude 账号是 Team 给的、那个 Team 又给了它收登录邮件的 Gmail（同一个账号在两个 Team 里，先加入的算数：policy_sources）
+pub fn team_gmail_of(email: &str) -> Option<TeamGmail> {
+    team_gmail(&policy_sources(claude()).str(&email.to_lowercase())?, email)
+}
+
+/// 这个账号连 Gmail 时实际用的设置（cca mail open、登录时盯邮箱、App 的登录邮件列表照它；mail_cfg 只看 config.json）：Team 给的 Claude
+/// 账号、那个 Team 又给了它收登录邮件的 Gmail（account_gmail）时地址换成 Team 给的（source 是 account，多一项 team：Team 的编号，密码
+/// 照 mail_secret 到那个 Team 的配置里取），这台设备给它配的 Gmail 不算数；登录时自动打开、连接方式还照这台设备的（这个账号单独的 →
+/// 默认的 → 自动打开、照系统代理）。别的照 mail_cfg
+pub fn mail_use(c: &Dict, key: Option<&str>) -> Option<Dict> {
+    let local = mail_cfg(c, key);
+    let Some(tg) = key.filter(|_| t().kind == Kind::Claude).and_then(|k| team_gmail_of(&parse_key(k).1)) else { return local };
+    let m = local.unwrap_or_else(
+        || dict! { "user" => "", "auto" => true, "proxy" => "system", "source" => "account", "forwarder" => V::None },
+    );
+    m.set("user", tg.gmail.user.as_str());
+    m.set("source", "account");
+    m.set("team", tg.tid.as_str());
+    Some(m)
+}
+
+/// 这一份设置（mail_use 的结果；key 是它的账号）的应用专用密码：Team 给的照那个 Team 的配置，别的从钥匙串读。取不到是 Err（给人看的原因）
+pub fn mail_secret(m: &Dict, key: Option<&str>) -> Result<String, String> {
+    if let Some(tid) = m.str("team") {
+        return key
+            .and_then(|k| team_gmail(&tid, &parse_key(k).1))
+            .map(|tg| tg.gmail.password)
+            .ok_or_else(|| "Team 的配置里没有这个账号的应用专用密码了：先 cca team sync".to_string());
+    }
+    let (rc, pw) = ks_read(MAIL_SVC, &m.at("user").py_str());
+    if pw.is_empty() {
+        Err(mail_pw_problem(rc))
+    } else {
+        Ok(pw)
+    }
+}
+
 /// 这个账号信任的转发中转（判定登录邮件时用）：Team 给的 Claude 账号照 Team 的名单（这台设备登记的不算），别的照这台设备登记的（0 或 1 个）。
 /// 有 Team 的配置读不出来时（unreadable_grants：说不准这个账号是不是它给的、它信不信），Claude 账号这台设备登记的也先不算：一个都不信
 pub fn mail_forwarders(c: &Dict, key: &str) -> Vec<String> {
@@ -654,7 +776,7 @@ pub fn mail_pw_problem(rc: i32) -> String {
     }
 }
 
-/// (设置, 密码, 路)：没配置、密码取不到、连接方式写错了就说清楚、退出。key 给定时按这个账号解析（覆盖→默认）
+/// (设置, 密码, 路)：没配置、密码取不到、连接方式写错了就说清楚、退出。key 给定时按这个账号解析（Team 给的 Gmail → 覆盖 → 默认：mail_use）
 pub fn mail_ready(c: Option<&Dict>, key: Option<&str>) -> R<(Dict, String, Route)> {
     let loaded;
     let c = match c.filter(|c| !c.is_empty()) {
@@ -664,13 +786,13 @@ pub fn mail_ready(c: Option<&Dict>, key: Option<&str>) -> R<(Dict, String, Route
             &loaded
         }
     };
-    let Some(m) = mail_cfg(c, key) else {
+    let Some(m) = mail_use(c, key) else {
         return die("还没配置邮箱助手：运行 cca mail setup");
     };
-    let (rc, pw) = ks_read(MAIL_SVC, &m.at("user").py_str());
-    if pw.is_empty() {
-        return die(format!("邮箱助手：{}", mail_pw_problem(rc)));
-    }
+    let pw = match mail_secret(&m, key) {
+        Ok(pw) => pw,
+        Err(why) => return die(format!("邮箱助手：{why}")),
+    };
     match mail_route(Some(&m.at("proxy").py_str()), c, None) {
         Ok(route) => Ok((m, pw, route)),
         Err(e) if e.is("MailFatal") => die(mail_error(&e).map_or("", |x| x.1)),
@@ -881,6 +1003,7 @@ mod tests {
                 if let Some(k) = key.as_str() {
                     let v = mail_view(&cfg, k, None);
                     assert!(v.pop("team_forwarders").is_some_and(|x| x.is_none()), "不是 Team 给的账号：team_forwarders 是 null");
+                    assert!(v.pop("team_gmail").is_some_and(|x| x.is_none()), "不是 Team 给的账号：team_gmail 是 null");
                     same(Some(v), row.at(2), &format!("mail_view({what}, {k:?})"));
                 }
             }
@@ -931,6 +1054,40 @@ mod tests {
     }
 
     /// Team 的「信任的转发中转」：一项项怎么查、整份怎么规整、什么算宽了、设备上读配置里的那一份
+    #[test]
+    fn team_gmail_entries() {
+        // Team 给的收登录邮件的 Gmail（account_gmail）：只要这份配置里的 Claude 账号的，地址、密码不对的跳过；Debug 里没有密码
+        let doc = |s: &str| crate::py::json::loads(s).unwrap().as_dict().unwrap();
+        let d = doc(
+            r#"{"accounts": {"claude": {"a@example.com": "US-A", "b@example.com": "US-A", "c@example.com": "US-A", "d@example.com": "US-A"},
+                             "codex": {"e@example.com": "US-A"}},
+            "account_gmail": {"a@example.com": {"user": " Inbox.A@Example.COM ", "password": "abcd efgh ijkl mnop"},
+                              "b@example.com": {"user": "not-mail", "password": "abcdefghijklmnop"},
+                              "c@example.com": {"user": "c@example.com", "password": "short"},
+                              "d@example.com": "d@example.com",
+                              "e@example.com": {"user": "e@example.com", "password": "abcdefghijklmnop"},
+                              "gone@example.com": {"user": "g@example.com", "password": "abcdefghijklmnop"}}}"#,
+        );
+        let got = doc_acct_gmail(&d);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, "a@example.com");
+        assert_eq!(
+            (got[0].1.user.as_str(), got[0].1.password.as_str()),
+            ("inbox.a@example.com", "abcdefghijklmnop"),
+            "地址小写、去掉两头的空格；密码去掉空格"
+        );
+        assert_eq!(format!("{:?}", got[0].1), "Gmail(inbox.a@example.com)", "Debug 里没有密码");
+        assert_eq!(Gmail::of(&got[0].1.to_v()), Some(got[0].1.clone()), "写进配置再读回来一样");
+        assert!(gmail_pw_ok(&"a".repeat(GMAIL_PW_MAX)) && !gmail_pw_ok(&"a".repeat(GMAIL_PW_MAX + 1)) && !gmail_pw_ok("abcdefg"));
+        assert!(
+            doc_acct_gmail(&doc(
+                r#"{"account_gmail": {"a@example.com": {"user": "a@example.com", "password": "abcdefghijklmnop"}}}"#
+            ))
+            .is_empty(),
+            "没有账号的配置"
+        );
+    }
+
     #[test]
     fn team_forwarder_lists() {
         assert_eq!(team_fwd_check(" Relay.Example.com ").as_deref(), Ok("relay.example.com"));
