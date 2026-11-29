@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.5", title: "Team 的配置文件里，没写别名的账号照先后编号", points: [
+            .init(symbol: "list.number",
+                  text: "导入 Team 的配置文件时，没写别名的账号照它在同一种账号里排第几叫「Team 名-N」：中间加进一个账号，它拿那个位置的号，后面的跟着往后挪；写了别名的照写的。"),
+            .init(symbol: "doc.text",
+                  text: "导出的文件里不再写这种照先后编的别名，原样导回去别名不变；照先后该叫的名字已经是另一个账号写的别名时不导入，说清楚是哪两个账号。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "已经导入的配置不会自己改，下次导入时才照先后编号；各台设备上用着 Team 别名的账号跟着改名，登录和端口不变。几位管理员要一起更新（旧版本还照以前的编法），Team 的服务器、iPhone 上的 App 不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.4", title: "折合金额算上 workflow 的用量，邮箱助手认得更准", points: [
             .init(symbol: "dollarsign.circle",
                   text: "折合金额算上 Claude Code 的 workflow：它起的每个代理的用量以前都没算进去，现在和子代理一样记在所在会话的账号上。更新后会从头重算一遍，这台设备上还留着的记录里以前漏掉的也补上。"),
