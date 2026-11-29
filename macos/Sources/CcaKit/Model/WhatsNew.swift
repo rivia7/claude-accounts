@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.4", title: "折合金额算上 workflow 的用量，邮箱助手认得更准", points: [
+            .init(symbol: "dollarsign.circle",
+                  text: "折合金额算上 Claude Code 的 workflow：它起的每个代理的用量以前都没算进去，现在和子代理一样记在所在会话的账号上。更新后会从头重算一遍，这台设备上还留着的记录里以前漏掉的也补上。"),
+            .init(symbol: "envelope",
+                  text: "邮箱助手不再误判一部分真的 Claude 登录邮件：Gmail 的验证结果换一种写法（约占 12%）时，以前被当成没通过核对，现在照常认。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "在哪台设备上用的 workflow，就更新那台设备上的 cca，它的折合金额才补得上；Team 的服务器、iPhone 上的 App 不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.3", title: "iPhone 上离开终端就断开，Antigravity 的套餐名用简称", points: [
             .init(symbol: "iphone",
                   text: "iPhone 上从终端返回会话列表就断开，会话在电脑上照常运行，再点它就能接回；会话列表顶上不再列「已打开的终端」。切到别的 App、锁屏不算离开。"),
