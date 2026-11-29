@@ -68,9 +68,10 @@ pub const COST_PRICES_DATE: &str = "2026-11-25";
 /// 记录认账号、记下诊断；2026-11-24/1：补上 GPT-6.2 的标价，以前记成没有标价的请求按新价重算；2026-11-24/2：会话开始的记录比
 /// session-owner 新时按记录认（换了账号续接），认 Claude App 的记录；2026-11-24/3：价格表里还没有的新版本按同系列的标价估算
 /// （priced_by），以前记成没有标价的请求重算；2026-11-25/1：算上 Antigravity 的会话库（agy.rs）和 Gemini 的标价；2026-11-25/2：
-/// 也读 Codex 压缩过的会话记录（.jsonl.zst），以前没读到的补上）。
+/// 也读 Codex 压缩过的会话记录（.jsonl.zst），以前没读到的补上；2026-11-25/3：也读 workflow 的代理的会话记录（subagents 下面
+/// 几层的），以前没读到的补上）。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则变了它就不过
-pub const COST_BUILD: &str = "2026-11-25/2";
+pub const COST_BUILD: &str = "2026-11-25/3";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -2004,6 +2005,22 @@ fn rglob_rollouts(dir: &str, depth: usize, out: &mut Vec<String>) {
     }
 }
 
+/// 子代理的会话记录：subagents 和它下面各层（不以点开头的）目录里的 *.jsonl。Agent 工具起的子代理在 subagents 下面一层，
+/// workflow 的代理在 subagents/workflows/<runId>/（Claude Code 2.1.332）；和它们在一起的 journal.jsonl 是 workflow 的进度
+/// （每个代理交回的全文），不是会话记录，不读。不跟着链接进目录，最多 8 层
+fn sub_files(dir: &str, depth: usize, out: &mut Vec<String>) {
+    for name in visible(dir) {
+        let p = path::join(dir, &name);
+        if is_jsonl(&name) {
+            if name != "journal.jsonl" {
+                out.push(p);
+            }
+        } else if depth < 8 && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            sub_files(&p, depth + 1, out);
+        }
+    }
+}
+
 /// 建立的先后（macOS 上是建立时间，没有的系统用修改时间；读不了的排在最前面），一样时按路径
 fn born(p: &str) -> f64 {
     let Ok(st) = std::fs::metadata(p) else { return 0.0 };
@@ -2021,10 +2038,11 @@ fn born(p: &str) -> f64 {
     }
 }
 
-fn by_birth(mut paths: Vec<String>) -> Vec<String> {
-    let mut keyed: Vec<(f64, String)> = paths.drain(..).map(|p| (born(&p), p)).collect();
+/// [(路径, 会话 id)] 照建立的先后排
+fn by_birth(paths: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut keyed: Vec<(f64, String, String)> = paths.into_iter().map(|(p, sid)| (born(&p), p, sid)).collect();
     keyed.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1)));
-    keyed.into_iter().map(|(_, p)| p).collect()
+    keyed.into_iter().map(|(_, p, sid)| (p, sid)).collect()
 }
 
 /// 要读的会话记录：[(种类, 路径, 会话 id)]。Claude 的主会话在前（子代理的记录按所在会话的账号认），各按建立的先后
@@ -2039,24 +2057,20 @@ fn cost_files() -> Vec<(FileKind, String, String)> {
         for name in visible(&pdir) {
             let p = path::join(&pdir, &name);
             if is_jsonl(&name) {
-                mains.push(p.clone());
+                let sid = text::head(&name, text::len(&name).saturating_sub(6)).to_string();
+                mains.push((p.clone(), sid));
             }
             if path::isdir(&p) {
-                let sdir = path::join(&p, "subagents");
-                subs.extend(visible(&sdir).into_iter().filter(|n| is_jsonl(n)).map(|n| path::join(&sdir, &n)));
+                // 子代理的会话 id 是 subagents 上一层的目录名（workflow 的代理在 subagents 下面几层）
+                let mut found = Vec::new();
+                sub_files(&path::join(&p, "subagents"), 0, &mut found);
+                subs.extend(found.into_iter().map(|f| (f, name.clone())));
             }
         }
     }
     let mut out = Vec::new();
-    for p in by_birth(mains) {
-        let name = path::basename(&p);
-        let sid = text::head(name, text::len(name).saturating_sub(6)).to_string();
-        out.push((FileKind::Main, p, sid));
-    }
-    for p in by_birth(subs) {
-        let sid = path::basename(&path::dirname(&path::dirname(&p))).to_string();
-        out.push((FileKind::Sub, p, sid));
-    }
+    out.extend(by_birth(mains).into_iter().map(|(p, sid)| (FileKind::Main, p, sid)));
+    out.extend(by_birth(subs).into_iter().map(|(p, sid)| (FileKind::Sub, p, sid)));
     // 归档是把文件挪过去、压缩是另写一份（.jsonl.zst）再删掉原来的：路径变了，重读的靠去重不重复计
     for d in ["sessions", "archived_sessions"] {
         let mut found = Vec::new();
@@ -4119,7 +4133,7 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-11-25/2", "d683ff6f15725229"),
+            ("2026-11-25/3", "d683ff6f15725229"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }

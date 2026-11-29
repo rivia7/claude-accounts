@@ -26,6 +26,7 @@ pub const MODULE: Module = Module {
     tests: &[
         // Scan：读会话记录、统计、发布
         case!(scan_and_increments),
+        case!(workflow_agents),
         case!(codex_compressed),
         case!(new_model_versions),
         case!(run_and_publish),
@@ -760,6 +761,65 @@ fn scan_and_increments(t: &mut Ctx) {
     assert!(left.is_empty(), "删掉的文件不再记着：{left:?}");
     append(&s1, &format!("{{\"type\":\"assistant\",\"usage\":{{broken\n{}", jl(&[r(t0 + 9700, "m10")])));
     assert_eq!(fx.scan().records, 1, "坏的一行跳过，后面的照读");
+}
+
+/// workflow 的代理（Claude Code 2.1.332 实测）：会话记录在所在会话的 subagents/workflows/<runId>/agent-<id>.jsonl（sessionId 是
+/// 所在的会话，没有 session-owner），和 Agent 工具起的子代理（subagents 下面一层）一样按所在会话的时间线认账号；和它们在一起的
+/// journal.jsonl（workflow 的进度）、.meta.json 不读，链接进的目录不跟。以前只读 subagents 下面一层，workflow 的一条都没算
+fn workflow_agents(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+    let sid = "s7";
+    let rows = [
+        owner(U1, sid),
+        reply(t0, "w1", sid, OPUS, &[]),
+        reply(t0 + 3600, "w2", sid, OPUS, &[]),
+        owner(U2, sid), // 换了账号：从 w2 以后（子代理的记录按时间认）是 U2 的
+        reply(t0 + 7200, "w3", sid, OPUS, &[]),
+    ];
+    fsx::write(fx.proj.join("s7.jsonl"), jl(&rows));
+    let agent = |ts: i64, mid: &str, id: &str| {
+        let mut v = reply(ts, mid, sid, OPUS, &[("agentId", id)]);
+        put(&mut v, "isSidechain", true);
+        v
+    };
+    let sub = fx.proj.join("s7/subagents");
+    let run = sub.join("workflows/wf_0a1b2c3d-4e5");
+    mkdirs(&run);
+    fsx::write(sub.join("agent-aa.jsonl"), jl(&[agent(t0 + 600, "a1", "aa")]));
+    fsx::write(run.join("agent-bb.jsonl"), jl(&[agent(t0 + 1800, "b1", "bb"), agent(t0 + 9000, "b2", "bb")]));
+    fsx::write(run.join("agent-bb.meta.json"), "{\"agentType\":\"workflow\"}\n");
+    let journal = [
+        obj! { "type" => "launched", "runId" => "wf_0a1b2c3d-4e5" },
+        obj! { "type" => "started", "agentId" => "bb" },
+        obj! { "type" => "result", "agentId" => "bb", "result" => "done" },
+    ];
+    fsx::write(run.join("journal.jsonl"), jl(&journal));
+    std::os::unix::fs::symlink("..", run.join("up")).expect("建不了链接");
+    let s = fx.scan();
+    let one = [6000, 1, 1000, 100, 0, 0, 0];
+    assert_eq!(
+        (fx.total(Some(&claude(U1))), fx.total(Some(&claude(U2)))),
+        (one.map(|x| x * 4).to_vec(), one.map(|x| x * 2).to_vec()),
+        "U1：w1、w2，子代理的 a1，workflow 的代理在换号以前的 b1；U2：换号以后的 w3、代理的 b2（按所在会话的时间线认）"
+    );
+    assert_eq!(fx.total(None), [0; 7], "没有记成认不出是谁的");
+    let mut read: Vec<String> =
+        iter_of(&fx.j["files"]).iter().filter_map(|p| p.str().rsplit_once("/-work/").map(|(_, rel)| rel.to_string())).collect();
+    read.sort();
+    assert_eq!(
+        read,
+        ["s7.jsonl", "s7/subagents/agent-aa.jsonl", "s7/subagents/workflows/wf_0a1b2c3d-4e5/agent-bb.jsonl"],
+        "journal.jsonl、.meta.json 不读，链接进的目录不跟"
+    );
+    assert_eq!((s.files, s.records), (3, 6));
+    // 以后又起了一个 workflow：新的目录、新的文件，接着读
+    let run2 = sub.join("workflows/wf_9f8e7d6c-5b4");
+    mkdirs(&run2);
+    fsx::write(run2.join("agent-cc.jsonl"), jl(&[agent(t0 + 9600, "c1", "cc")]));
+    assert_eq!(fx.scan().records, 1);
+    assert_eq!(fx.total(Some(&claude(U2))), one.map(|x| x * 3));
 }
 
 /// zstd 的一帧（RFC 8878），内容放在不压缩的块里（Raw_Block，一块最多 128 KB）：现造 .jsonl.zst 用，不靠 zstd 命令。真压缩过的块
