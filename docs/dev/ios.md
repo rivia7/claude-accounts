@@ -34,7 +34,7 @@
 ### 两边都有的页，iOS 差的
 - 总览
   - 〔数据〕置顶（只记在 Mac App 的设置里）；别的设备上在用（Mac 的「在用（Mac-mini）」）。端口连不上、节点选错了（电脑那头另查 `_gui live`，remote.md「电脑那头另查的」：和 Mac 一样只在那台电脑的 App 开着时有）、出口不对、纯净度、泄露、从没检测过、没装桌面 App 都有了
-  - 不算差的：Mac 按 Claude、ChatGPT、Antigravity、第三方 API 分组；手机一台电脑一组（一个配对只看得到走它那台服务器的账号）、按工具切换、按套餐筛。按 Team 筛两边是同一个菜单（全部账号、各个 Team、不在 Team 里的），手机照账号带的 Team 名字认（几台电脑上同名的算一个），账号分属两种以上时才放。「N 个要处理」在底下「总览」的角标上（全部工具，和 Mac 侧栏那一行一样不跟着筛选），页头那一句照列着的数；小条上分模型的额度和本周的关系、Antigravity 用得最多的是哪一组，Mac 是鼠标指着时说，手机是读屏时说
+  - 不算差的：Mac 按 Claude、ChatGPT、Antigravity、第三方 API 分组；手机一台电脑一组（一个配对只看得到走它那台服务器的账号）、按工具切换、按套餐筛。按 Team 筛两边是同一个菜单（全部账号、各个 Team、不在 Team 里的），手机照账号带的 Team 名字认（几台电脑上同名的算一个），账号分属两种以上时才放。「N 个要处理」在底下「总览」的角标上（全部工具，和 Mac 侧栏那一行一样不跟着筛选），页头那一句照列着的数；小条上分模型的额度和本周的关系、Antigravity 用得最多的是哪一组，Mac 是鼠标指着时说，手机是读屏时说；紧凑的样子（一个账号一行，不画插画）Mac 在总览标题右边的「卡片 | 紧凑」换，手机在右上角的菜单（`LayoutMenu`）换，各记各的，值一样（`cards`、`compact`）；一行里 Mac 的那一句是单独一栏、插画角上的那几样跟在后面，手机窄，那一句在名字下面、那几样再下一行
 - 账号页
   - 〔数据〕「上次在终端里用的」、用量里的小项（`credits`、`extra_usage`、Opus / Sonnet 的每周额度）、线路（节点、端口）、连着哪些设备、API key 那一行。折合金额按设备看、按模型的请求数和缓存命中率、没有公开价格的模型、套餐过时、出口检测（「网络出口」一节）、桌面 App 和终端里的命令没装（`can_why` 的 `app`、`cli`）有了；别的按钮手机上没有，用不着它们的 `can_why`
   - 「有问题」「建议先用」照 Mac `Diagnosis.all` 的先后和口径（端口的问题排在出口前面；端口、出口、纯净度、泄露有问题时不建议先用）
@@ -147,7 +147,7 @@
 
 - `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|widgets|widgets-more`（演示模式里直接开那一页，截图用：
   `list` 是远程会话，`sort` 是远程会话的「排序」，`accounts` 是总览，`account-cost` 是从折合金额页点进去的账号页；`account`、`account-cost` 另带 `-account N`：第几个账号，各台电脑的接着数；
-  `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛，没写的是 Claude、全部套餐、全部账号；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
+  `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛、紧凑的样子，没写的是 Claude、全部套餐、全部账号、卡片；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
   `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉）。
   `reorder`、`manage-ask`、`list-manage` 见下面「远程管理」，`deck` 接入两个会话（iPad 上是分栏右边的两格），`widgets`、`widgets-more` 是照小组件的尺寸画的几个小组件（`Views/GlanceGallery.swift`，只在调试版里；下面「小组件」）。
   带 `-screen` 或 `-test-…`（TestDriver）时不自己弹新手教程、「更新了什么」。接着键盘时的快捷键（`.commands`，iPad 的菜单栏里、按住 ⌘ 时列出来）照 Mac App 的菜单，
@@ -162,7 +162,7 @@
   `terminal` 是正在用的那一格；`replace`、`takeOut`）：`show` 放进去、换到「远程会话」，`hideTerminal` 不做事，变宽之前推在哪一页里看着的那个也放进去；
   `cycleTerminals`：⇧⌘] / ⇧⌘[，照 Mac 的 `cycleRemote`（会话列表也算一格；分栏时列表一直在，只在终端之间换）；底下三页的角标照 Mac App 侧栏那几行右边的标签（`accountsNeedingAttention`、`attachedCount`、
   `teamsNeedingAttention`）；没选过时打开总览；`openAccount`：点了额度的通知打开那个账号（换到总览、它的工具，筛着的套餐不是它的就不筛了）；`open` 另认小组件的两种链接（`openAccount`、`openOverview`），`updateGlance`：取到以后写给小组件的那一份（下面「小组件」）；`accountTool`、`accountPlan`：总览看哪个工具、
-  只看哪个套餐，`costDays`：折合金额按周还是按天看（都记在 UserDefaults）；
+  只看哪个套餐，`accountLayout`：总览是卡片还是紧凑的（`AccountLayout`），`costDays`：折合金额按周还是按天看（都记在 UserDefaults）；
   `TerminalSession`：一个终端的连接状态、标题，字节进出；会话的说明换了（重新列出来的、再点一次时的）照新的（`adopt`：刚远程启动的会话接上以后再取一次列表，
   拿到 `end`）；`launchFor`（`LaunchTarget`：哪台电脑，从账号页来的带着那个账号）、`startLaunch`、`launch`、`TerminalGrid`：新建会话（下面「新建会话（远程启动）」）；
   `end(_:on:)`：列表上结束远程启动的会话（开着它能操作的终端时用它；没开着时另开一个不显示的连接，接上就请宿主结束，20 秒没接上算没成）；
@@ -198,9 +198,10 @@
   共享设置有问题是橙的；只列这个工具的和不分工具的），只列这个工具（这个套餐、这个 Team）的账号，官方账号在前、第三方 API 在后，一个也没有、也没报问题的电脑不列；
   一个账号一张卡片（`DeskCard`，一行放得下几张放几张，最窄 150 点）：上面是和 Mac 总览一样的插画（`DeskArt.swift`：`DeskLook` 照账号现在怎样定人的样子和屏幕上的内容——
   在用时在打字，屏幕上是桌面 App、终端或者两样都有；额度用完时趴着、屏幕上写几点恢复；未登录时椅子空着；账号不符时是灰色的人；出口有问题时满头大汗、屏幕上没有信号；画法 `DeskPainter`、`OfficePalette`
-  从 `macos/Sources/CcaApp/DeskArt.swift` 原样搬过来），左上角在用什么、右上角几点恢复、建议先用的标记，卡片右上角的小标记照 Mac 的 `flagBadge`（即将用完、纯净度低、有泄露是橙色的叹号，只有没装桌面 App、从没检测过时是灰色的 i，读屏时一样样念出来）；下面是名字、套餐（放不下套餐的徽章时只放档位的小徽记；第三方 API 写模型）、现在怎样
+  从 `macos/Sources/CcaApp/DeskArt.swift` 原样搬过来），左上角在用什么、右上角几点恢复、建议先用的标记，卡片右上角的小标记照 Mac 的 `DeskFlagMark`（即将用完、纯净度低、有泄露是橙色的叹号，只有没装桌面 App、从没检测过时是灰色的 i，读屏时一样样念出来）；下面是名字、套餐（放不下套餐的徽章时只放档位的小徽记；第三方 API 写模型）、现在怎样
   （灰字，颜色只在前面的小记号上：在用绿点、账号不符和登录失效橙点、出口有问题红点、未登录灰点、额度用完灰色的月亮）、5 小时 / 本周 / 分模型的小条（`MiniUsage`：还没有数据写「—」，
-  过了重置时间写「已重置」，百分比照用量上色；Antigravity 写各组里用得最多的那个）、Codex 的小票（还能重置几次、最早一次几时过期）；照 Mac 的帧率动，减弱动态效果、低电量模式时不动。那台电脑还在查、还没放、服务器太旧、不让这台手机看、账号太多没放下的各说一句，底下是多久以前放的。
+  过了重置时间写「已重置」，百分比照用量上色；Antigravity 写各组里用得最多的那个）、Codex 的小票（还能重置几次、最早一次几时过期）；照 Mac 的帧率动，减弱动态效果、低电量模式时不动。
+  右上角的菜单（`LayoutMenu`，图标是现在的样子）换成紧凑的：一台电脑一块底色，一个账号一行（`DeskRow`）——头像（在用时右下角绿点）、名字和套餐（紧跟在名字后面，放不下时只放档位的小徽记）、现在怎样（前面的记号占着固定的宽，各行的那一句对齐）、卡片插画角上的那几样（有的话在下面一行，不带底的灰字），右边是 `MiniUsage`；读屏念的和卡片一样（`deskLabel`），提示卡片两种样子各一句。那台电脑还在查、还没放、服务器太旧、不让这台手机看、账号太多没放下的各说一句，底下是多久以前放的。
   账号页（`AccountDetailView`）：名字下面的标签（工具、套餐或「第三方 API」和它的模型、登录有问题时的登录状态）、电脑那一行后面是哪个 Team 给的、在用时开着什么（桌面 App、命令行里几个会话）、
   「下一步」那句话（`Advice` / `AdviceLine`，照 Mac 的，取 `Diagnosis.all` 的头一条：登录的问题写在电脑上运行哪条命令；出口有问题时说在电脑上点「检测出口」或者运行哪条命令重新检测；哪个窗口的额度用完了几点恢复、快用完了用了多少几点重置；套餐过时、没装桌面 App、纯净度低、有泄露、从没检测过；建议先用（没有挡着它的问题时排最前）；一切正常）、额度（`UsageViews`：5 小时、本周、按模型、Codex 还能重置几次、
   Antigravity 的几组）、每周用量的图（13 周，点一根看那一周；右边留出折合金额那张图的刻度宽，同一周的柱子上下对齐；Antigravity 每组额度一张，第三方 API 没有）、折合金额（`CostSection`：按周 / 按天的柱子，点一根看那一项，开始时还没有记录的
@@ -426,7 +427,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 菜单栏面板那样一眼看到每个账号在用、空闲、额度用完还是有问题，5 小时和本周用了多少。小的两个账号（名字一行、两个百分比一行），中的最多四个（一个一行），大的最多六个
 （名字和那句话两行、右边两条用量），放不下的写「另有几个账号」；锁屏上的三个（名字、两个百分比，额度用完、有问题时是那一句）。
 - 数据：小组件不联网、拿不到配对的密钥，只画 App 写好的那一份（`ios/Glance/GlanceSnapshot.swift`）。App 每次取到各台电脑放上来的账号状态（`AppModel.fetch`）就照总览的
-  口径算一份（`App/Model/Glance+App.swift`：记号照 `AccountMood` 和总览卡片的 `moodMark`，那句话是 `Texts.mood`，几条用量是 `MiniUsage.rows`；只要官方账号，几台电脑上的
+  口径算一份（`App/Model/Glance+App.swift`：记号照 `AccountMood` 和总览卡片的 `DeskMoodMark`，那句话是 `Texts.mood`，几条用量是 `MiniUsage.rows`；只要官方账号，几台电脑上的
   同一个账号只留一份，和用量统计页一样）。和上次写的一样、上次写的不到 5 分钟时不写；一台电脑都没问到（没网）时不写，留着上次的和它的时间；没有配对的电脑了就删掉；
   演示模式不碰。写了让小组件重画（`WidgetCenter.reloadAllTimelines`）
 - 存在哪：和通知扩展共用的钥匙串分组（`GlanceStore`：service `cca.remote.glance`，只在这台设备上，开机后第一次解锁以后读得到），没另开 App Group（不用加新的能力，
@@ -471,7 +472,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`，折合金额另有按天看的 `cost-days`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
 装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。

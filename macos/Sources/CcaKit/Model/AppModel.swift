@@ -278,6 +278,14 @@ final class AppModel {
         }
     }
 
+    /// 总览怎么排：卡片（默认）还是紧凑（一个账号一行），总览标题右边换
+    var officeLayout: OfficeLayout = .cards {
+        didSet {
+            guard officeLayout != oldValue else { return }
+            defaults.set(officeLayout.rawValue, forKey: Prefs.officeLayout)
+        }
+    }
+
     /// 实际显示的：选的那台设备这次 cca 没列出来（不再同步了、旧版 cca）时看所有设备，设置里的不改（那台设备回来了接着看它）；
     /// 选的是这台设备自己（cca 列的 me）时就是本机
     var costScopeShown: CostScope {
@@ -372,6 +380,8 @@ final class AppModel {
         static let costScope = "cost.scope"
         /// 按 Team 筛选账号（TeamFilter.stored）：侧栏、总览、菜单栏面板共用
         static let teamFilter = "team.filter"
+        /// 总览怎么排（OfficeLayout：cards、compact）
+        static let officeLayout = "office.layout"
         /// 各工具上次看的账号（侧栏换工具时选中它）
         static func selected(_ t: ToolID) -> String { "selection.\(t.rawValue)" }
     }
@@ -412,6 +422,7 @@ final class AppModel {
         teamFilter = TeamFilter(stored: defaults.string(forKey: Prefs.teamFilter))
         if let g = defaults.string(forKey: Prefs.costGranularity).flatMap(CostGranularity.init(rawValue:)) { costGranularity = g }
         if let v = defaults.string(forKey: Prefs.costScope).flatMap(CostScope.init(rawValue:)) { costScope = v }
+        if let l = defaults.string(forKey: Prefs.officeLayout).flatMap(OfficeLayout.init(rawValue:)) { officeLayout = l }
         updateDismissed = defaults.string(forKey: Prefs.updateDismissed)
         self.scheduler.onUsageTick = { [weak self] in
             self?.refreshUsageIfNeeded()

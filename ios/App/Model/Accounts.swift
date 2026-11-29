@@ -128,6 +128,12 @@ struct AccountCensus: Equatable {
     }
 }
 
+/// 总览怎么排（Mac App 的 OfficeLayout）：卡片（每个账号一张，带插画；默认）、紧凑（每个账号一行）。选的记在 AppModel（accountLayout），
+/// 值和 Mac 的一样，不能改（记在 UserDefaults 里）
+enum AccountLayout: String, CaseIterable {
+    case cards, compact
+}
+
 /// 「账号」页上面的工具切换和按套餐筛（照 Mac App 侧栏、菜单栏面板的工具切换和 Team 筛选）：只看一个工具的账号，可以只看一种套餐。
 /// 只管显示；选的记在 AppModel（accountTool、accountPlan）。记着的工具、套餐已经没有账号了时照默认的看，记着的不改（账号回来了还是它）
 struct AccountShelf: Equatable {

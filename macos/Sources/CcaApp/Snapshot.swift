@@ -104,6 +104,11 @@ enum Snapshot {
             Scene(name: "office") { m in
                 m.selection = .office
             },
+            // 紧凑的总览（一个账号一行）：截完改回卡片（见下面），后面的场景照旧
+            Scene(name: "office-compact") { m in
+                m.officeLayout = .compact
+                m.selection = .office
+            },
             Scene(name: "client-updates") { m in
                 m.selection = .clientUpdates
             },
@@ -232,13 +237,14 @@ enum Snapshot {
         for scene in scenes where only.isEmpty || only.contains(scene.name) {
             window.setContentSize(size)   // 宽窗口的场景自己再放大
             scene.apply(model)
-            if scene.name == "routing" || scene.name == "office" { model.refreshLive() }
+            if scene.name == "routing" || scene.name.hasPrefix("office") { model.refreshLive() }
             for (label, name) in appearances {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
+            if scene.name == "office-compact" { model.officeLayout = .cards }
         }
         // 显示细节时的账号页、分流页
         if only.isEmpty || only.contains("details") {

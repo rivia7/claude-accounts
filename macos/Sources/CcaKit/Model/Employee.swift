@@ -211,6 +211,12 @@ struct Office: Equatable, Sendable {
     }
 }
 
+/// 总览怎么排（AppModel.officeLayout，记在 App 的设置里）：卡片（每个账号一张，带插画；默认）、紧凑（每个账号一行，账号多时一屏看得全）。
+/// 只是样子不同：分组、顺序、点、右键、拖动都一样
+enum OfficeLayout: String, CaseIterable, Sendable {
+    case cards, compact
+}
+
 /// 点名：几位员工，几个在忙、几个空闲……（办公室页顶上那一行、侧栏“办公室”那一行）
 struct OfficeCensus: Equatable, Sendable {
     var total = 0, working = 0, idle = 0, resting = 0, absent = 0, wrongPerson = 0, expired = 0, unwell = 0

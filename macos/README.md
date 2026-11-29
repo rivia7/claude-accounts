@@ -73,7 +73,7 @@ bash macos/build.sh --debug --out "$PWD/macos/build/debug/cca.app"
 CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SNAPSHOT=/tmp/shots macos/build/debug/cca.app/Contents/MacOS/cca
 ```
 
-只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`）、empty、office、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-off（远程会话页：列表、接入一个、再接入一个只看的、两个接着时回到列表）、sharing（共享与同步页）、pinned（有置顶账号的总览和侧栏），
+只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-off（远程会话页：列表、接入一个、再接入一个只看的、两个接着时回到列表）、sharing（共享与同步页）、pinned（有置顶账号的总览和侧栏），
 再加上提问会话每一页的 flow-*、菜单栏面板 menubar、显示细节时的 details（账号页、分流页、折合金额）、直接改别名的 rename、在配对过的另一台机器上新建会话的弹层 remote-launch、卡片教程每一步的 tutorial、每个版本“更新了什么”的 whatsnew、
 检查更新找到新版本时顶上的提示条 update、插画画廊 gallery：每种状态 × 几种档位，不依赖演示数据，调插画用；office 是总览页），每个截浅色、深色两张 PNG 后退出。截图时窗口不在前台，插画是静止的那一帧。`CCA_GUI_SNAPSHOT_SCENES=claude,routing` 只截这几个，
 `CCA_GUI_SNAPSHOT_SIZE=1080x1240` 换窗口大小（看整页、看最小的 860 宽、`1900x1080` 看全屏时的两栏）。只截自己的窗口（`SCShareableContent.currentProcess`），
@@ -157,7 +157,9 @@ README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷
   从 `Diagnosis` 派生，和账号页那句话共用一份优先级（顺序只写在 `Diagnosis.all`）；“在忙”= 桌面 App 开着或者有经 cca 启动的命令行会话（`cli`）。
   插画是 Canvas 画的（`DeskArt.swift`，没有图片资源）：显示器上演在干什么，会动的部分只在窗口看得见、没开“减少动态效果”时走，帧率看状态
   （打字 10 帧、其余 4–6 帧，犯困的空闲 8 帧，没人的不走）。额度快用完（≥90%，或者用完了、还开着 App / 命令行）时在用、空闲的人犯困（`Employee.drowsy`）：
-  姿势不变，头一点一点（打字的手跟着停），头顶一个快没电的电池在闪（橙色）；不画汗（汗是线路有问题）。ChatGPT 账号有重置机会时，插画左下角一张小票一次（最多画 5 张，再多写 +N），旁边是最早什么时候过期，只用中性灰。点卡片进账号页，右键和侧栏一样。账号页的页头（头像、名字、标签、按钮、那句话）直接放在页面上，不套卡片、不上底色。
+  姿势不变，头一点一点（打字的手跟着停），头顶一个快没电的电池在闪（橙色）；不画汗（汗是线路有问题）。ChatGPT 账号有重置机会时，插画左下角一张小票一次（最多画 5 张，再多写 +N），旁边是最早什么时候过期，只用中性灰。点卡片进账号页，右键和侧栏一样。
+  标题右边「卡片 | 紧凑」换样子（`OfficeLayout`，记在 App 的设置里的 `office.layout`，默认卡片）：紧凑时每组是一块底色上的几行（`DeskRow`），一个账号一行——头像（在用时右下角绿点）、名字和套餐（第三方 API 写模型）、现在怎样那一句（前面的记号占着固定的宽，空闲时没有记号也占着，各行的那一句对齐）、插画角上的那几样（在用什么、小标记、小票、建议先用：不带底的灰字跟在那一句后面，放不下时换到下一行），右边是 `UsageStack`；名字那一栏宽 220，窗口窄时跟着收（最窄 160）。分组、先后、点、右键、拖动、显示细节时的节点那一行都和卡片一样；不画插画，没有动画。提示卡片两种样子各一句。
+  账号页的页头（头像、名字、标签、按钮、那句话）直接放在页面上，不套卡片、不上底色。
 - 版心（`Glass.swift` 的 `pageColumn()`）：详情页的内容最宽 1400pt、两边各留 28pt，再宽就居中；顶上的提示条、总览、账号页、分流页都用它，左右边对齐。
   窗口宽的时候（全屏）账号页的用量和网络出口左右并排（`SectionColumns`：每栏能有 500pt 才并排，窄了照旧上下排）；线路每站最宽 300pt，再宽就整条居中。
 - 一套系统字体（SF Pro / 苹方），数字一律等宽数字；额度的百分比大号，“%”缩小。

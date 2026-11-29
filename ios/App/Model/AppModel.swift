@@ -206,6 +206,10 @@ final class AppModel {
     var accountTeam: AccountShelf.TeamPick {
         didSet { UserDefaults.standard.set(accountTeam.stored, forKey: "accountTeam") }
     }
+    /// 总览怎么排：卡片（默认）还是紧凑（一个账号一行；Mac App 的 officeLayout），右上角换，记着
+    var accountLayout: AccountLayout {
+        didSet { UserDefaults.standard.set(accountLayout.rawValue, forKey: "accountLayout") }
+    }
 
     var appearance: AppearanceMode {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
@@ -238,6 +242,7 @@ final class AppModel {
         accountTool = d.string(forKey: "accountTool") ?? "claude"
         accountPlan = d.string(forKey: "accountPlan") ?? ""
         accountTeam = AccountShelf.TeamPick(stored: d.string(forKey: "accountTeam") ?? "")
+        accountLayout = AccountLayout(rawValue: d.string(forKey: "accountLayout") ?? "") ?? .cards
         costDays = d.bool(forKey: "costDays")
         deckCells = Self.deckChoices.contains(d.integer(forKey: "deckCells")) ? d.integer(forKey: "deckCells") : 2
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all

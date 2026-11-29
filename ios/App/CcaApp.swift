@@ -4,7 +4,7 @@ import SwiftUI
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
 /// `-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|widgets|widgets-more` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页；
-/// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`：看哪个工具的、只看哪种套餐、按 Team 筛；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
+/// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
 /// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘）；
@@ -116,6 +116,8 @@ struct CcaApp: App {
         model.accountPlan = value("-plan") ?? ""
         // 按 Team 筛（-team outside、-team team:示例 Team）：没写的是全部账号
         model.accountTeam = AccountShelf.TeamPick(stored: value("-team") ?? "")
+        // 总览紧凑的样子（-layout compact）：没写的是卡片
+        model.accountLayout = value("-layout").flatMap(AccountLayout.init(rawValue:)) ?? .cards
         model.costDays = args.contains("-days")
         // 折合金额看哪台设备（-scope d:设备编号，演示数据的编号在 DemoAccounts）：没写的是所有设备
         model.costScope = value("-scope").flatMap(CostScope.init(rawValue:)) ?? .all

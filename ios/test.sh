@@ -168,6 +168,8 @@ for mode in light dark; do
 	# 总览换到 ChatGPT、只看 Pro 套餐的样子；折合金额按天看
 	shot accounts-codex -screen accounts -tool codex
 	shot accounts-pro -screen accounts -plan Pro
+	# 总览紧凑的样子（一个账号一行）
+	shot accounts-compact -screen accounts -layout compact
 	shot cost-days -screen cost -days
 	# 折合金额只看一台设备（演示数据的编号在 Demo.swift 的 DemoAccounts）：工作室的 Mac mini（studio-mac：它用过的账号和它的「无法识别账号」）；
 	# 「工作」那个账号只看 lab-studio 的那一份

@@ -1,7 +1,7 @@
 import CcaRemoteKit
 import Foundation
 
-// 写给小组件的那一份（ios/Glance 的 GlanceSnapshot）照总览的口径算：头条和前面的记号照 AccountMood（AccountsView 的 moodMark），
+// 写给小组件的那一份（ios/Glance 的 GlanceSnapshot）照总览的口径算：头条和前面的记号照 AccountMood（AccountsView 的 DeskMoodMark），
 // 那句话是 Texts.mood，几条用量是 MiniUsage.rows（和总览卡片右边的小条一一对应）。AppModel.updateGlance 写、小组件只画
 
 extension GlanceSnapshot {
@@ -35,7 +35,7 @@ extension GlanceState {
 }
 
 extension GlanceMark {
-    /// 和总览卡片上那句话前面的一样（AccountsView 的 moodMark）：有问题时是问题的颜色，在用、没问题是绿点
+    /// 和总览卡片上那句话前面的一样（AccountsView 的 DeskMoodMark）：有问题时是问题的颜色，在用、没问题是绿点
     init(_ m: AccountMood) {
         switch m.trouble {
         case .usedUp?: self = .usedUp

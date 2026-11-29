@@ -278,6 +278,23 @@ func officeTests() async {
     }
 }
 
+/// 总览怎么排（OfficeLayout）：默认卡片；换了记进 App 的设置，下次打开照它；设置里认不出的值当卡片
+@MainActor func officeLayoutTests() async {
+    section("总览怎么排")
+    let prefs = MemoryPrefs()
+    let m = makeModel(fixtureTransport(), prefs: prefs)
+    check("没选过：卡片，设置里不记", m.officeLayout == .cards && prefs.string(forKey: AppModel.Prefs.officeLayout) == nil)
+    m.officeLayout = .compact
+    check("换成紧凑：记进设置", prefs.string(forKey: AppModel.Prefs.officeLayout) == "compact")
+    check("下次打开照记着的", makeModel(fixtureTransport(), prefs: prefs).officeLayout == .compact)
+    m.officeLayout = .cards
+    check("换回卡片：设置跟着改", prefs.string(forKey: AppModel.Prefs.officeLayout) == "cards"
+          && makeModel(fixtureTransport(), prefs: prefs).officeLayout == .cards)
+    prefs.set("tiles", forKey: AppModel.Prefs.officeLayout)
+    check("设置里认不出的值：当卡片", makeModel(fixtureTransport(), prefs: prefs).officeLayout == .cards)
+    check("两种样子的值不能改（记在设置里）", OfficeLayout.allCases.map(\.rawValue) == ["cards", "compact"])
+}
+
 func useFirstTests() {
     section("周结算提醒")
     // 本周 41%、20 小时后重置；cca 给的区间默认是 useFirstWindow

@@ -15,6 +15,7 @@ if fullMode {
     await gateTests()
     textTests()
     await officeTests()
+    await officeLayoutTests()
     useFirstTests()
     usageAlertsTests()
     await weeklyUsageTests()

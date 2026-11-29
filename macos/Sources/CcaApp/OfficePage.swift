@@ -2,23 +2,26 @@ import SwiftUI
 
 /// 办公室（App 的首页）：每个账号是一位员工，坐在自己的工位上，按组排好（Claude 组、ChatGPT 组、外包）。
 /// 一眼看出谁在忙、谁在休息、谁没来、谁出了毛病；点工位进这个账号的页面，右键和侧栏的账号一样，拖到别的工位上调整顺序。
+/// 紧凑的样子（OfficeLayout.compact，标题右边换，记在 App 的设置里）一个账号一行、不画插画：分组、顺序、点、右键、拖动都一样。
 /// 状态全按 cca 给的（Office / Employee，和账号页那句话同一份优先级），“休息到几点”到点就醒：每 30 秒按时间重算。
 struct OfficePage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.motionAllowed) private var motionAllowed
+    /// 内容有多宽（命令行工具编不了 @State 宏：State 类型直接用）：紧凑时名字那一栏跟着它定（DeskRow.nameWidth）
+    private let listWidth = State<CGFloat?>(initialValue: nil)
 
     var body: some View {
         ScrollView {
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
                 let now = ctx.date.timeIntervalSince1970
                 let office = model.office(now: now)
+                let compact = model.officeLayout == .compact
                 VStack(alignment: .leading, spacing: 26) {
                     header(office)
                     if model.showWelcome {
                         WelcomeBanner()
                     }
-                    TipCard(id: .office, title: "这一页怎么看",
-                            message: "每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；椅子空着表示未登录，灰色的人表示登录的不是这个账号。左下角的小票是还能重置额度的次数，右下角的沙漏表示建议先用（本周额度即将重置、还剩不少）。点击卡片查看详情，右键直接打开，拖动可调整顺序。")
+                    TipCard(id: .office, title: "这一页怎么看", message: compact ? Self.compactTip : Self.cardsTip)
                     if model.state == nil {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
@@ -26,13 +29,13 @@ struct OfficePage: View {
                         }
                     } else if model.activeTeamFilter == .all {
                         ForEach(office.rooms) { room in
-                            RoomSection(room: room, now: now, animate: motionAllowed)
+                            RoomSection(room: room, now: now, animate: motionAllowed, compact: compact, listWidth: listWidth.wrappedValue)
                         }
                     } else {
                         // 按 Team 筛选着：没有账号的组不摆「还没有账号、去添加」的空位（那是说这台 Mac 上没有，不是这个筛选下没有）
                         let rooms = office.rooms.filter { !$0.people.isEmpty }
                         ForEach(rooms) { room in
-                            RoomSection(room: room, now: now, animate: motionAllowed)
+                            RoomSection(room: room, now: now, animate: motionAllowed, compact: compact, listWidth: listWidth.wrappedValue)
                         }
                         if rooms.isEmpty {
                             Text("「\(model.teamFilterTitle(model.activeTeamFilter))」这个筛选下没有账号。")
@@ -40,6 +43,7 @@ struct OfficePage: View {
                         }
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth.wrappedValue = $0 }
                 .padding(.top, 24)
                 .padding(.bottom, 36)
                 .pageColumn()
@@ -48,6 +52,10 @@ struct OfficePage: View {
         .navigationTitle("总览")
     }
 
+    /// 页顶的提示卡片：两种样子各说各的（点过「知道了」两种都不再出现）
+    private static let cardsTip = "每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；椅子空着表示未登录，灰色的人表示登录的不是这个账号。左下角的小票是还能重置额度的次数，右下角的沙漏表示建议先用（本周额度即将重置、还剩不少）。点击卡片查看详情，右键直接打开，拖动可调整顺序。账号多时，可以在标题右边换成紧凑的列表。"
+    private static let compactTip = "每个账号一行：名字和套餐、当前的状态，右边是 5 小时和本周的用量；头像右下角有绿点表示在用。小票是还能重置额度的次数，沙漏表示建议先用（本周额度即将重置、还剩不少）。点击一行查看详情，右键直接打开，拖动可调整顺序。标题右边可以换回卡片。"
+
     private func header(_ o: Office) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -55,6 +63,7 @@ struct OfficePage: View {
                 if model.stateLoading { ProgressView().controlSize(.small) }
                 Spacer(minLength: 8)
                 if model.teamFilterAvailable { TeamFilterMenu() }
+                OfficeLayoutPicker()
             }
             Text(Texts.officeSummary(o.census))
                 .font(.callout)
@@ -63,12 +72,16 @@ struct OfficePage: View {
     }
 }
 
-/// 一个组：标题（几个人、添加账号）和一排排工位。
+/// 一个组：标题（几个人、添加账号）和一排排工位；紧凑时是一块底色上的几行（和用量统计页的一组一样）。
 private struct RoomSection: View {
     @Environment(AppModel.self) private var model
     let room: Office.Room
     let now: Double
     let animate: Bool
+    /// 紧凑：一个账号一行（OfficeLayout.compact）
+    let compact: Bool
+    /// 内容有多宽（紧凑时名字那一栏跟着它定）；还没量到是 nil
+    let listWidth: CGFloat?
 
     var body: some View {
         let add = model.addHandoff(room.department)
@@ -79,18 +92,36 @@ private struct RoomSection: View {
                 }
                 SectionAction(add.title + "…", systemImage: "plus") { model.run(add) }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 228, maximum: 340), spacing: 16)], alignment: .leading, spacing: 16) {
-                ForEach(room.people) { e in
-                    DeskCard(employee: e, now: now, animate: animate)
-                }
+            if compact {
                 if room.people.isEmpty {
-                    EmptyDesk(title: "还没有 \(Texts.product(room.department.tool ?? .claude)) 账号", action: add.title + "…") {
-                        model.run(add)
+                    EmptyDesk(title: emptyTitle, action: add.title + "…", compact: true) { model.run(add) }
+                } else {
+                    let nameWidth = DeskRow.nameWidth(listWidth: listWidth)
+                    VStack(spacing: 0) {
+                        ForEach(Array(room.people.enumerated()), id: \.element.id) { i, e in
+                            if i > 0 { Divider().padding(.horizontal, DeskRow.inset) }
+                            DeskRow(employee: e, now: now, nameWidth: nameWidth)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 228, maximum: 340), spacing: 16)], alignment: .leading, spacing: 16) {
+                    ForEach(room.people) { e in
+                        DeskCard(employee: e, now: now, animate: animate)
+                    }
+                    if room.people.isEmpty {
+                        EmptyDesk(title: emptyTitle, action: add.title + "…") {
+                            model.run(add)
+                        }
                     }
                 }
             }
         }
     }
+
+    private var emptyTitle: String { "还没有 \(Texts.product(room.department.tool ?? .claude)) 账号" }
 }
 
 /// 一个工位：插画、名字和套餐徽章、现在怎么样、几行小用量（5 小时、本周、Claude 的 Fable）。整张卡片是按钮（打开账号页），右键和侧栏一样。
@@ -117,10 +148,10 @@ private struct DeskCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 10) {
                 DeskScene(employee: e, animate: animate, now: now)
-                    .overlay(alignment: .topLeading) { workBadge(e, a) }
-                    .overlay(alignment: .topTrailing) { flagBadge(e, a) }
-                    .overlay(alignment: .bottomLeading) { resetBadge(resets) }
-                    .overlay(alignment: .bottomTrailing) { useFirstBadge(e) }
+                    .overlay(alignment: .topLeading) { DeskWorkMark(employee: e, now: now, place: .scene) }
+                    .overlay(alignment: .topTrailing) { DeskFlagMark(employee: e, place: .scene) }
+                    .overlay(alignment: .bottomLeading) { DeskResetMark(credits: resets, now: now, place: .scene) }
+                    .overlay(alignment: .bottomTrailing) { DeskUseFirstMark(employee: e, now: now, place: .scene) }
                 info(a, e)
             }
             .padding(12)
@@ -163,8 +194,8 @@ private struct DeskCard: View {
                     ProgressView().controlSize(.mini)
                     Text(Texts.activity(act, appLabel: model.appLabel(a.tool))).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else {
-                    moodMark(e)
-                    Text(moodText(a, e)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    DeskMoodMark(employee: e)
+                    Text(deskMood(e, appLabel: model.appLabel(a.tool), now: now)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
@@ -179,86 +210,6 @@ private struct DeskCard: View {
             }
         }
     }
-
-    /// 外包的工位写上是哪个工具的接口
-    private func moodText(_ a: Account, _ e: Employee) -> String {
-        let m = Texts.mood(e, appLabel: model.appLabel(a.tool), now: now, brief: true)
-        return a.isAPI ? Texts.product(a.tool) + " · " + m : m
-    }
-
-    /// 状态前面的小记号：颜色只表达状态（正常时不出现绿色以外的；在用、又有问题时是问题的颜色，文字照样以“在用”开头）
-    @ViewBuilder
-    private func moodMark(_ e: Employee) -> some View {
-        switch e.mood == .working ? e.trouble ?? .working : e.mood {
-        case .working: Circle().fill(Color.green).frame(width: 6, height: 6)
-        case .absent: Circle().fill(Color.gray).frame(width: 6, height: 6)
-        case .wrongPerson, .expired: Circle().fill(Color.orange).frame(width: 6, height: 6)
-        case .unwell(let a): Circle().fill(a.severe ? Color.red : Color.orange).frame(width: 6, height: 6)
-        case .resting: Image(systemName: "moon.zzz.fill").font(.caption2).foregroundStyle(.secondary)
-        case .idle: EmptyView()
-        }
-    }
-
-    /// 左上角：在用什么（桌面 App、命令行会话几个）
-    @ViewBuilder
-    private func workBadge(_ e: Employee, _ a: Account) -> some View {
-        if e.isWorking {
-            HStack(spacing: 4) {
-                if e.app { Image(systemName: "macwindow") }
-                if e.sessions > 0 {
-                    Image(systemName: "terminal")
-                    if e.sessions > 1 { Text("\(e.sessions)").monospacedDigit() }
-                }
-            }
-            .sceneBadge()
-            .help(Texts.working(app: e.app, appLabel: model.appLabel(a.tool), sessions: e.sessions, since: e.since, now: now))
-        }
-    }
-
-    /// 左下角：还能重置几次额度，一张小票一次（太多了写 +N），旁边是最早什么时候过期。没有机会时不画。
-    @ViewBuilder
-    private func resetBadge(_ rc: ResetCredits?) -> some View {
-        if let rc, let n = rc.availableCount, let summary = Texts.resetSummary(rc, now: now) {
-            let drawn = min(n, 5)
-            HStack(spacing: 3) {
-                ForEach(0..<drawn, id: \.self) { _ in Image(systemName: "ticket.fill") }
-                if n > drawn { Text("+\(n - drawn)").monospacedDigit() }
-                if let epoch = rc.nextExpiresEpoch {
-                    Text(Texts.expiryText(epoch: epoch, now: now)).lineLimit(1).padding(.leading, 2)
-                }
-            }
-            .sceneBadge()
-            .help(summary)
-        }
-    }
-
-    /// 右下角：本周额度快重置了、还剩不少，建议先用这个账号（沙漏是强调色：提示，不是警告）
-    @ViewBuilder
-    private func useFirstBadge(_ e: Employee) -> some View {
-        if let f = e.useFirst {
-            HStack(spacing: 3) {
-                Image(systemName: "hourglass").foregroundStyle(Color.accentColor)
-                Text("建议先用")
-            }
-            .sceneBadge()
-            .help(Texts.useFirst(f, now: now))
-        }
-    }
-
-    /// 右上角：头条之外还要提一句的（额度快用完、泄露、纯净度低是橙色；没装 App、没检测过只是提示）
-    @ViewBuilder
-    private func flagBadge(_ e: Employee, _ a: Account) -> some View {
-        let notes = Texts.flags(e.flags, appLabel: model.appLabel(a.tool))
-        if !notes.isEmpty {
-            let warn = e.flags.contains(where: \.warns)
-            Image(systemName: warn ? "exclamationmark.circle.fill" : "info.circle")
-                .font(.callout)
-                .foregroundStyle(warn ? Color.orange : Color.secondary)
-                .background(Circle().fill(.background).padding(1))
-                .help(notes.joined(separator: "；"))
-        }
-    }
-
 }
 
 private extension View {
@@ -270,6 +221,276 @@ private extension View {
             .padding(.vertical, 2)
             .background(Capsule().fill(.background.opacity(0.85)))
             .overlay(Capsule().strokeBorder(Surface.hairline, lineWidth: 0.5))
+    }
+
+    /// 工位上的小标记：卡片上是插画角上的小胶囊，紧凑的一行里是不带底的灰字（不为装饰画框）
+    @ViewBuilder
+    func markStyle(_ place: DeskMarkPlace) -> some View {
+        switch place {
+        case .scene: sceneBadge()
+        case .inline: font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// 卡片下面那一行、紧凑的一行里的那一句：现在怎么样（短写法，在用什么看小图标，整句在悬停提示和读屏里）；外包的写上是哪个工具的接口
+private func deskMood(_ e: Employee, appLabel: String, now: Double) -> String {
+    let m = Texts.mood(e, appLabel: appLabel, now: now, brief: true)
+    return e.account.isAPI ? Texts.product(e.account.tool) + " · " + m : m
+}
+
+/// 工位上的小标记画在哪：卡片插画的角上，还是紧凑的一行里状态后面
+private enum DeskMarkPlace { case scene, inline }
+
+/// 状态前面的小记号：颜色只表达状态（正常时不出现绿色以外的；在用、又有问题时是问题的颜色，文字照样以“在用”开头）
+private struct DeskMoodMark: View {
+    let employee: Employee
+
+    var body: some View {
+        let e = employee
+        switch e.mood == .working ? e.trouble ?? .working : e.mood {
+        case .working: Circle().fill(Color.green).frame(width: 6, height: 6)
+        case .absent: Circle().fill(Color.gray).frame(width: 6, height: 6)
+        case .wrongPerson, .expired: Circle().fill(Color.orange).frame(width: 6, height: 6)
+        case .unwell(let a): Circle().fill(a.severe ? Color.red : Color.orange).frame(width: 6, height: 6)
+        case .resting: Image(systemName: "moon.zzz.fill").font(.caption2).foregroundStyle(.secondary)
+        case .idle: EmptyView()
+        }
+    }
+}
+
+/// 在用什么（桌面 App、命令行会话几个）：卡片插画的左上角
+private struct DeskWorkMark: View {
+    @Environment(AppModel.self) private var model
+    let employee: Employee
+    let now: Double
+    let place: DeskMarkPlace
+
+    var body: some View {
+        let e = employee
+        if e.isWorking {
+            HStack(spacing: 4) {
+                if e.app { Image(systemName: "macwindow") }
+                if e.sessions > 0 {
+                    Image(systemName: "terminal")
+                    if e.sessions > 1 { Text("\(e.sessions)").monospacedDigit() }
+                }
+            }
+            .markStyle(place)
+            .help(Texts.working(app: e.app, appLabel: model.appLabel(e.account.tool), sessions: e.sessions, since: e.since, now: now))
+        }
+    }
+}
+
+/// 头条之外还要提一句的（额度快用完、泄露、纯净度低是橙色；没装 App、没检测过只是提示）：卡片插画的右上角
+private struct DeskFlagMark: View {
+    @Environment(AppModel.self) private var model
+    let employee: Employee
+    let place: DeskMarkPlace
+
+    var body: some View {
+        let e = employee
+        let notes = Texts.flags(e.flags, appLabel: model.appLabel(e.account.tool))
+        if !notes.isEmpty {
+            let warn = e.flags.contains(where: \.warns)
+            Image(systemName: warn ? "exclamationmark.circle.fill" : "info.circle")
+                .font(.callout)
+                .foregroundStyle(warn ? Color.orange : Color.secondary)
+                .background(Circle().fill(.background).padding(1).opacity(place == .scene ? 1 : 0))
+                .help(notes.joined(separator: "；"))
+        }
+    }
+}
+
+/// 还能重置几次额度，一张小票一次（太多了写 +N），旁边是最早什么时候过期。没有机会时不画：卡片插画的左下角
+private struct DeskResetMark: View {
+    let credits: ResetCredits?
+    let now: Double
+    let place: DeskMarkPlace
+
+    var body: some View {
+        if let rc = credits, let n = rc.availableCount, let summary = Texts.resetSummary(rc, now: now) {
+            let drawn = min(n, 5)
+            HStack(spacing: 3) {
+                ForEach(0..<drawn, id: \.self) { _ in Image(systemName: "ticket.fill") }
+                if n > drawn { Text("+\(n - drawn)").monospacedDigit() }
+                if let epoch = rc.nextExpiresEpoch {
+                    Text(Texts.expiryText(epoch: epoch, now: now)).lineLimit(1).padding(.leading, 2)
+                }
+            }
+            .markStyle(place)
+            .help(summary)
+        }
+    }
+}
+
+/// 本周额度快重置了、还剩不少，建议先用这个账号（沙漏是强调色：提示，不是警告）：卡片插画的右下角
+private struct DeskUseFirstMark: View {
+    let employee: Employee
+    let now: Double
+    let place: DeskMarkPlace
+
+    var body: some View {
+        if let f = employee.useFirst {
+            HStack(spacing: 3) {
+                Image(systemName: "hourglass").foregroundStyle(Color.accentColor)
+                Text("建议先用")
+            }
+            .markStyle(place)
+            .help(Texts.useFirst(f, now: now))
+        }
+    }
+}
+
+/// 紧凑的总览里的一行（OfficeLayout.compact）：头像（在用时右下角有绿点）、名字和套餐、现在怎么样（和卡片下面那一行同一句），卡片插画角上的
+/// 那几样（在用什么、头条之外的小标记、还能重置几次、建议先用）跟在后面，右边是几行小用量。整行是按钮（打开账号页），右键、拖动和卡片一样。
+private struct DeskRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Guide.self) private var guide
+    let employee: Employee
+    let now: Double
+    /// 头像和名字那一栏多宽（nameWidth(listWidth:)：各组的行上下对齐）
+    let nameWidth: CGFloat
+    /// 悬停（命令行工具编不了 @State 宏：State 类型直接用）
+    private let hover = State(initialValue: false)
+    /// 别的账号正拖到这一行上面
+    private let targeted = State(initialValue: false)
+
+    /// 行的左右内边距（组里的分隔线也缩进这么多）
+    static let inset: CGFloat = 14
+    /// 那一句前面的记号占多宽、和那一句隔多远：换到下一行的小标记、显示细节时的那一行跟那一句的字对齐
+    static let mark: CGFloat = 12
+    static let markGap: CGFloat = 6
+
+    /// 头像和名字那一栏：宽窗口 220，窄了跟着收（最窄 160），把地方留给那一句（名字太长时中间省略，鼠标指着整行有整句）
+    static func nameWidth(listWidth: CGFloat?) -> CGFloat {
+        guard let w = listWidth else { return 220 }
+        return min(220, max(160, ((w - inset * 2) * 0.3).rounded()))
+    }
+
+    var body: some View {
+        let e = employee, a = employee.account
+        let resets = model.usage(for: a)?.resetCredits
+        let label = Texts.deskLabel(e, appLabel: model.appLabel(a.tool), now: now, resets: resets)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Button {
+            model.show(a.ref)
+        } label: {
+            HStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    AccountAvatar(account: a, size: 28, dot: 9)
+                    names(a)
+                }
+                .frame(width: nameWidth, alignment: .leading)
+                status(e, resets: resets)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let u = model.usage(for: a), u.source != .none {
+                    UsageStack(usage: u)
+                }
+            }
+            .padding(.horizontal, Self.inset)
+            .padding(.vertical, 8)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+            .background(shape.fill(hover.wrappedValue ? Color.primary.opacity(0.05) : .clear).padding(.horizontal, 4))
+            .overlay(shape.strokeBorder(Color.accentColor, lineWidth: 2).padding(.horizontal, 4).opacity(targeted.wrappedValue ? 1 : 0))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.wrappedValue = $0 }
+        .contextMenu { AccountMenu(account: a) }
+        .draggable(a.stableID) { DeskDragPreview(account: a) }
+        .dropDestination(for: String.self) { ids, _ in
+            ids.first.map { model.dropAccount($0, onto: a) } ?? false
+        } isTargeted: { targeted.wrappedValue = $0 }
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityHint("打开这个账号的页面")
+    }
+
+    /// 名字（置顶的后面一个小图钉），下面是套餐徽章；外包写它的模型
+    private func names(_ a: Account) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(a.displayName).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                if model.isOnTop(a) { OnTopMark() }
+            }
+            if a.isAPI {
+                Text(nonEmpty(a.api?.model) ?? "第三方 API").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            } else if let p = nonEmpty(a.plan) {
+                PlanBadge(plan: p, tier: a.planTier, size: .compact)
+            }
+        }
+    }
+
+    /// 现在怎么样（在做的事：登录、检测……时是它），后面跟着插画角上的那几样；一行放不下时那几样换到下一行，那一句最多折成两行。
+    /// 显示细节时最下面一行是节点、端口、分组
+    private func status(_ e: Employee, resets: ResetCredits?) -> some View {
+        let a = e.account
+        let marked = e.isWorking || !e.flags.isEmpty || e.useFirst != nil
+            || (resets.map { $0.availableCount != nil && Texts.resetSummary($0, now: now) != nil } ?? false)
+        return VStack(alignment: .leading, spacing: 3) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    mood(e)
+                    marks(e, resets: resets)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    mood(e, lines: 2)
+                    if marked {
+                        HStack(spacing: 10) { marks(e, resets: resets) }
+                            .padding(.leading, Self.mark + Self.markGap)
+                    }
+                }
+            }
+            if guide.showDetails, let n = a.node {
+                Text([n, a.port.map { "端口 \($0)" }, a.group].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                    .padding(.leading, Self.mark + Self.markGap)
+            }
+        }
+    }
+
+    /// 那一句和前面的记号（在做的事：登录、检测……时是转圈）。记号占着固定的宽，空闲时没有记号也占着（各行的那一句从同一处开始），
+    /// 和那一句的第一行对齐
+    private func mood(_ e: Employee, lines: Int = 1) -> some View {
+        let a = e.account
+        let act = model.activity(a.ref)
+        return HStack(alignment: .firstTextBaseline, spacing: Self.markGap) {
+            Text(verbatim: " ").frame(width: Self.mark).overlay {
+                if act != nil { ProgressView().controlSize(.mini) } else { DeskMoodMark(employee: e) }
+            }
+            Text(act.map { Texts.activity($0, appLabel: model.appLabel(a.tool)) } ?? deskMood(e, appLabel: model.appLabel(a.tool), now: now))
+                .lineLimit(lines)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// 插画角上的那几样：在用什么、头条之外的小标记、还能重置几次、建议先用（没有的不画）
+    @ViewBuilder
+    private func marks(_ e: Employee, resets: ResetCredits?) -> some View {
+        DeskWorkMark(employee: e, now: now, place: .inline)
+        DeskFlagMark(employee: e, place: .inline)
+        DeskResetMark(credits: resets, now: now, place: .inline)
+        DeskUseFirstMark(employee: e, now: now, place: .inline)
+    }
+}
+
+/// 总览怎么排（标题右边）：卡片（带插画）、紧凑（一个账号一行）。记在 App 的设置里（AppModel.officeLayout）
+private struct OfficeLayoutPicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Picker("显示方式", selection: Binding(get: { model.officeLayout }, set: { model.officeLayout = $0 })) {
+            Label("卡片", systemImage: "square.grid.2x2").tag(OfficeLayout.cards)
+            Label("紧凑", systemImage: "list.bullet").tag(OfficeLayout.compact)
+        }
+        .pickerStyle(.segmented)
+        .labelStyle(.iconOnly)
+        .labelsHidden()
+        .fixedSize()
+        .help("卡片：每个账号一张卡片，图中是它当前的状态；紧凑：每个账号一行，账号多时一屏看得全")
     }
 }
 
@@ -287,21 +508,35 @@ private struct DeskDragPreview: View {
     }
 }
 
-/// 空着的工位（这个组还没有账号）：整张是按钮，点了添加账号。
+/// 空着的工位（这个组还没有账号）：整张是按钮，点了添加账号。紧凑时是一行那么高。
 private struct EmptyDesk: View {
     let title: String
     let action: String
+    var compact = false
     let run: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: compact ? 14 : 18, style: .continuous)
         Button(action: run) {
-            VStack(spacing: 8) {
-                Image(systemName: "chair.lounge").font(.system(size: 28)).foregroundStyle(.tertiary)
-                Text(title).font(.callout).foregroundStyle(.secondary)
-                Text(action).font(.caption).foregroundStyle(.tint)
+            Group {
+                if compact {
+                    HStack(spacing: 10) {
+                        Image(systemName: "chair.lounge").font(.system(size: 17)).foregroundStyle(.tertiary)
+                        Text(title).font(.callout).foregroundStyle(.secondary)
+                        Text(action).font(.callout).foregroundStyle(.tint)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, DeskRow.inset)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "chair.lounge").font(.system(size: 28)).foregroundStyle(.tertiary)
+                        Text(title).font(.callout).foregroundStyle(.secondary)
+                        Text(action).font(.caption).foregroundStyle(.tint)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 190)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 190)
             .contentShape(shape)
             .overlay(shape.strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 4])).foregroundStyle(.tertiary))
         }
