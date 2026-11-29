@@ -2644,7 +2644,7 @@ fn import_mine(t: &mut Ctx) {
 }
 
 /// 导出、导入、修改 Team 的配置（team-config：cca team export / import / edit 用）：导出的文件只给自己读写、各工具都列出来、每个账号带着
-/// 别名；check 说会改什么（不改），apply 照文件整份换掉、发布（拿着这些账号的设备同步到新的一版）；check 之后文件又改过了不换；写错了的
+/// 别名（照位置编的「测试组-N」不写）；check 说会改什么（不改），apply 照文件整份换掉、发布（拿着这些账号的设备同步到新的一版）；check 之后文件又改过了不换；写错了的
 /// 不导；--edit 那一份在 Team 的目录里，--base 提醒这中间在别处改过；testconfig 拼的内核配置带着全部的节点定义
 fn config_file(t: &mut Ctx) {
     let fx = fx(t);
@@ -2722,6 +2722,17 @@ fn config_file(t: &mut Ctx) {
             "US-D"
         ]
     );
+    // 再导出：照位置编的别名不写（bob、dave 是 Claude 的第 1、2 个：测试组-1、测试组-2），起过的写
+    let f3 = fx.d.join("conf3.json");
+    lines(&admin, &["team-config", "export", tid, path_str(&f3)]);
+    let e3 = fsx::read_json(&f3);
+    assert_eq!(
+        list![&e3["accounts"]["claude"], &e3["accounts"]["codex"]],
+        list![
+            obj! { "bob@example.com" => obj! { "node" => "US-E" }, "dave@example.com" => obj! { "node" => "US-A" } },
+            obj! { "carol@example.com" => obj! { "node" => "US-A", "alias" => "小李" } }
+        ]
+    );
     member.ok(&["team-sync"]);
     let (seq1, d1) = doc(&member, tid);
     assert!(seq1 > seq0, "拿着这些账号的设备同步到新的一版：{seq0} → {seq1}");
@@ -2734,6 +2745,14 @@ fn config_file(t: &mut Ctx) {
         (with(&e, "verify_inboxes", obj! { "inbox@example.com" => "abcdefghijklmnop" }), "verify_inboxes 是 version 2 的写法"),
         (with(&e, "install_node", "US-Z"), "install_node「US-Z」不是 nodes 里定义的节点"),
         (with(&e, "extra", 1), "不认得「extra」"),
+        (
+            with(
+                &e,
+                "accounts",
+                obj! { "claude" => obj! { "x@example.com" => "US-A", "y@example.com" => obj! { "node" => "US-A", "alias" => "测试组-1" } } },
+            ),
+            "Claude 的 x@example.com：没写别名，排第 1 个，照位置该叫「测试组-1」，和 y@example.com 写的别名一样",
+        ),
         (obj! { "version" => 1, "claude" => obj! { "alice@example.com" => "US-A" } }, "不是 cca team export 导出的 Team 配置"),
     ] {
         put(&bad, &v);

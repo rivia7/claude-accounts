@@ -4,7 +4,8 @@
 //! ```text
 //! {"kind": "cca-team-config", "version": 1 | 2（有 verify_inboxes 时是 2，3.8.2 起；没有时还写 1，旧版本的 cca 照样能导入）,
 //!  "team": 导出时 Team 的名字（只给人看：导入时不管，名字照 cca team name 改）,
-//!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；没写别名的：原来就在的照原来的，新加的编成「Team 的名字-N」；
+//!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；账号照文件里的先后，没写别名的照它在这个工具里排
+//!   第几编成「Team 的名字-N」（第 3 个是「Team 的名字-3」：挪了位置跟着变；导出时照位置编的不写）；
 //!   账号还可以写 "mail_forwarders": [域名…]：单独给这个账号信任的转发中转（3.8.0 起），和 "verify_inbox": 收验证邮件的邮箱（3.8.2 起）：
 //!   它在各台设备上用哪个 Gmail 收登录、验证邮件（不一定是它注册用的邮箱，也可以就是）；不写时它自己的邮箱在 verify_inboxes 里就用它
 //!   自己的，写 false 是不用。这几项按邮箱记，同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用：导出时写在这个邮箱排在最前面的那一行
@@ -21,7 +22,7 @@
 use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, put_gmail, settle};
 use crate::cmd::mail::{doc_acct_gmail, fwd_norm, gmail_pw_ok, team_fwd_check, FwdSet, Gmail, FWD_MAX, MAIL_ADDR_RE};
 use crate::core::model::cfg_load;
-use crate::core::policy::{alias_ok, fill_problems, in_nodes};
+use crate::core::policy::{alias_ok, fill_problems, in_nodes, team_default_alias};
 use crate::core::team::{team_path, Team};
 use crate::core::tool::tools;
 use crate::py::fs::{read_text, save_json};
@@ -29,7 +30,6 @@ use crate::py::hash::sha256_hex;
 use crate::py::obj::{str_list, Dict, List, V};
 use crate::py::{json, path, text, uni, R};
 use crate::{dict, out};
-use std::rc::Rc;
 
 /// 导出的文件开头的 kind
 const KIND: &str = "cca-team-config";
@@ -124,7 +124,7 @@ fn check(args: &[String]) -> R<()> {
         _ => return fail("usage", "用法: cca team import Team 文件"),
     };
     let (t, a, _lk) = admin_of(sel)?;
-    let (p, sha) = read_parsed(file)?;
+    let (p, sha) = read_parsed(file, Some(&t.name))?;
     let b = candidate(&a, &p, &t.name);
     let here = cfg_load().ok().and_then(|c| c.list("nodes"));
     let mut ch = changes(&a, &b, &here, &t.name);
@@ -145,7 +145,7 @@ fn check(args: &[String]) -> R<()> {
 /// stdout 有节点的密钥：bash 写进只有自己能读的临时目录
 fn testconfig(args: &[String]) -> R<()> {
     let [file] = args else { return fail("usage", USAGE) };
-    let (p, _) = read_parsed(file)?;
+    let (p, _) = read_parsed(file, None)?;
     let px = p.nodes.as_dict().map_or(V::None, |n| n.at("proxies"));
     let names: Vec<V> = proxy_defs(&p.nodes).into_iter().map(|(n, _)| V::from(n.as_str())).collect();
     if names.is_empty() {
@@ -174,7 +174,7 @@ fn apply(args: &[String]) -> R<()> {
         }
     }
     let (t, a, _lk) = admin_of(sel)?;
-    let (p, sha) = read_parsed(file)?;
+    let (p, sha) = read_parsed(file, Some(&t.name))?;
     if want.is_some_and(|h| h != sha) {
         return fail("file", &format!("「{}」在确认以后又改过了：没有换，重新导入一次", path::abspath(&path::expanduser(file))));
     }
@@ -201,10 +201,10 @@ fn forwarders(a: &Dict) -> FwdSet {
     FwdSet::of(&a.dict("config").unwrap_or_default())
 }
 
-/// 导出的内容：各工具都列出来（没有账号的是 {}，照着加就行），每个账号带着别名（没起过的是默认编的「Team 的名字-N」）
+/// 导出的内容：各工具都列出来（没有账号的是 {}，照着加就行），每个账号带着别名，照位置编的不写（export_accounts）
 fn export_doc(t: &Team, a: &Dict) -> Dict {
     let config = a.dict("config").unwrap_or_default();
-    let (accounts, inboxes) = export_accounts(&config, &alias_plan(a, &t.name).by_tool);
+    let (accounts, inboxes) = export_accounts(&config, &alias_plan(a, &t.name).by_tool, &t.name);
     let fw = FwdSet::of(&config);
     // 有收验证邮件的邮箱才写 version 2：没有的 Team 导出的文件，旧版本的 cca 照样能导入
     let version: i64 = if inboxes.is_empty() { 1 } else { VERSION };
@@ -223,10 +223,12 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
 }
 
 /// 导出的账号（{工具: {邮箱: {"node", "alias"?, …}}}，names：{工具: {邮箱: 别名}}）和收验证邮件的邮箱（{邮箱: 应用专用密码}）。
+/// 照位置编的别名（这个工具里第 N 个账号叫「Team 的名字-N」，team 是这个 Team 的名字）不写：导入时没写别名的照位置编，原样导回去
+/// 还是它，改的时候插进、去掉、挪动了账号，后面的跟着重新编号。
 /// 单独给账号的那几项按邮箱记，写在这个邮箱排在最前面的那一行（同一个邮箱的几种账号共用，写一处）。收验证邮件的邮箱就是这个账号自己的
 /// 邮箱时不写（导入时照 verify_inboxes 认出来）；它自己的邮箱是别的账号的收件邮箱、它自己却不用时写 false（不然导入时会当成它也用）。
 /// 一个收件邮箱只写一个应用专用密码：照账号的先后取先用它的那个账号的（以前的版本里几个账号可能各存了一个不一样的：导入回去就都是这一个）
-fn export_accounts(config: &Dict, names: &Dict) -> (Dict, Dict) {
+fn export_accounts(config: &Dict, names: &Dict, team: &str) -> (Dict, Dict) {
     let all = config.dict("accounts").unwrap_or_default();
     let (fw, gm) = (FwdSet::of(config), doc_acct_gmail(config));
     let inbox_of = |e: &str| gm.iter().find(|(x, _)| x == e).map(|(_, g)| g);
@@ -242,9 +244,9 @@ fn export_accounts(config: &Dict, names: &Dict) -> (Dict, Dict) {
     let mut said: Vec<String> = Vec::new();
     for tool in tools().iter() {
         let (m, n, rows) = (all.dict(tool.name).unwrap_or_default(), names.dict(tool.name).unwrap_or_default(), Dict::new());
-        for (e, node) in m.items() {
+        for (i, (e, node)) in m.items().into_iter().enumerate() {
             let row = dict! { "node" => node };
-            if let Some(x) = n.get(&e) {
+            if let Some(x) = n.get(&e).filter(|x| x.as_str() != Some(pos_alias(team, i).as_str())) {
                 row.set("alias", x);
             }
             let first = !said.iter().any(|x| x == &*e);
@@ -269,25 +271,31 @@ fn export_accounts(config: &Dict, names: &Dict) -> (Dict, Dict) {
     (accounts, inboxes)
 }
 
-/// 读文件、查一遍；不对时 fail("file")，原因里一处处说（最多 PROBLEMS_MAX 处）。连同文件的 SHA-256
-fn read_parsed(file: &str) -> R<(Parsed, String)> {
+/// 读文件、查一遍；不对时 fail("file")，原因里一处处说（最多 PROBLEMS_MAX 处）。连同文件的 SHA-256。team：照它换掉配置的那个 Team 的
+/// 名字（check、apply：没写别名的账号照位置编的别名和别的账号写了的撞了也不对，见 default_clashes）；testconfig 不看别名，是 None
+fn read_parsed(file: &str, team: Option<&str>) -> R<(Parsed, String)> {
     let f = path::abspath(&path::expanduser(file));
     let Ok(text) = read_text(&f) else { return fail("file", &format!("读不了「{f}」")) };
     let doc = match json::loads(&text) {
         Ok(v) => v,
         Err(e) => return fail("file", &format!("「{f}」不是合法的 JSON（{e}）")),
     };
-    match parse(&doc) {
-        Ok(p) => Ok((p, sha256_hex(text.as_bytes()))),
-        Err(errs) => {
-            let more = errs.len().saturating_sub(PROBLEMS_MAX);
-            let mut why = errs.into_iter().take(PROBLEMS_MAX).collect::<Vec<_>>().join("；");
-            if more > 0 {
-                why += &format!("；还有 {more} 处");
+    let errs = match parse(&doc) {
+        Ok(p) => {
+            let clash = team.map(|t| default_clashes(&p, t)).unwrap_or_default();
+            if clash.is_empty() {
+                return Ok((p, sha256_hex(text.as_bytes())));
             }
-            fail("file", &format!("「{f}」里有不对的地方：{why}"))
+            clash
         }
+        Err(errs) => errs,
+    };
+    let more = errs.len().saturating_sub(PROBLEMS_MAX);
+    let mut why = errs.into_iter().take(PROBLEMS_MAX).collect::<Vec<_>>().join("；");
+    if more > 0 {
+        why += &format!("；还有 {more} 处");
     }
+    fail("file", &format!("「{f}」里有不对的地方：{why}"))
 }
 
 fn email_ok(e: &str) -> bool {
@@ -676,28 +684,44 @@ fn gmail_row(user: Option<V>, pw: Option<V>) -> Result<Option<Gmail>, String> {
     }
 }
 
-/// 照文件换掉配置以后的 admin.json（深拷贝，a 不动）。账号照原来的先后：还在的在前，新加的照文件里的先后接在后面（各台设备的配置不会
-/// 只因为先后变了就重新发布）。别名：文件里写了的照它；没写的、原来就在的留着原来的（和写了的撞了就不留），剩下的 default_aliases 编成
-/// 「Team 的名字-N」（team：这个 Team 的名字）
+/// 照位置编的别名：这个工具里排第 i 个（从 0 数）、没写别名的账号叫什么：「Team 的名字-(i+1)」（team_default_alias；第 3 个是「Team 的名字-3」）
+fn pos_alias(team: &str, i: usize) -> String {
+    team_default_alias(team, i as i64 + 1)
+}
+
+/// 没写别名的账号照位置编的别名，在同一个工具里是别的账号写了的别名：一处一句（这样的文件不导：两个账号会叫一样的名字）
+fn default_clashes(p: &Parsed, team: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tool in tools().iter() {
+        let (want, given) = (p.accounts.dict(tool.name).unwrap_or_default(), p.aliases.dict(tool.name).unwrap_or_default());
+        for (i, e) in want.keys().iter().enumerate().filter(|(_, e)| !given.has(e)) {
+            let x = pos_alias(team, i);
+            if let Some((other, _)) = given.items().into_iter().find(|(_, a)| a.as_str() == Some(x.as_str())) {
+                out.push(format!(
+                    "{} 的 {e}：没写别名，排第 {} 个，照位置该叫「{x}」，和 {other} 写的别名一样（给它写个别名，或者改掉 {other} 的）",
+                    tool.label,
+                    i + 1
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// 照文件换掉配置以后的 admin.json（深拷贝，a 不动）。账号照文件里的先后（导出时也照这个先后列：导出、改了、再导入，看到的还是这个
+/// 先后；只是先后变了、别名都写了的，changes 说没有改动，不换）。别名：文件里写了的照它；没写的照它在这个工具里排第几编（pos_alias）：
+/// 插进、去掉、挪动了账号，后面没写别名的跟着重新编号，原来的别名不留（和别的账号写了的撞了的，read_parsed 先挡掉）。alias_n 照换上
+/// 以后用着的号重新算：之后加进来的账号接着最大的号往下编（team：这个 Team 的名字）
 fn candidate(a: &Dict, p: &Parsed, team: &str) -> Dict {
     let b = V::Dict(a.clone()).deepcopy().as_dict().unwrap_or_default();
     let config = b.dict("config").unwrap_or_default();
-    let (old_acc, old_names) = (config.dict("accounts").unwrap_or_default(), alias_plan(a, team).by_tool);
     let (accounts, by_tool) = (Dict::new(), Dict::new());
     for tool in tools().iter() {
         let (want, given) = (p.accounts.dict(tool.name).unwrap_or_default(), p.aliases.dict(tool.name).unwrap_or_default());
-        let before: Vec<Rc<str>> = old_acc.dict(tool.name).map(|m| m.keys()).unwrap_or_default();
-        let order: Vec<Rc<str>> =
-            before.iter().filter(|e| want.has(e)).cloned().chain(want.keys().into_iter().filter(|e| !before.contains(e))).collect();
-        let (m, names, old) = (Dict::new(), Dict::new(), old_names.dict(tool.name).unwrap_or_default());
-        let taken: Vec<String> = given.values().iter().map(|x| x.py_str()).collect();
-        for e in &order {
-            m.set(&**e, want.at(e));
-            match (given.get(e), old.get(e)) {
-                (Some(x), _) => names.set(&**e, x),
-                (None, Some(x)) if !taken.contains(&x.py_str()) => names.set(&**e, x),
-                _ => {}
-            }
+        let (m, names) = (Dict::new(), Dict::new());
+        for (i, (e, node)) in want.items().into_iter().enumerate() {
+            m.set(&*e, node);
+            names.set(&*e, given.get(&e).unwrap_or_else(|| V::from(pos_alias(team, i).as_str())));
         }
         if !m.is_empty() {
             accounts.set(tool.name, m);
@@ -720,6 +744,7 @@ fn candidate(a: &Dict, p: &Parsed, team: &str) -> Dict {
     put_gmail(&config, &p.account_gmail);
     config.set("nodes", p.nodes.clone());
     b.set("config", config);
+    b.pop("alias_n");
     default_aliases(&b, team);
     b
 }
@@ -996,35 +1021,46 @@ mod tests {
     }
 
     #[test]
-    fn candidate_keeps_order_and_aliases() {
-        let a = d(r#"{"alias_n": {"claude": 2}, "config": {"accounts": {"claude": {"a@x.com": "JP-A", "b@x.com": "JP-B"}},
-            "tool_aliases": {"claude": {"a@x.com": "team-1", "b@x.com": "小王"}}, "aliases": {}, "nodes": null}}"#)
+    fn candidate_follows_the_file() {
+        let a = d(r#"{"alias_n": {"claude": 5}, "config": {"accounts": {"claude": {"a@x.com": "JP-A", "b@x.com": "JP-B", "c@x.com": "JP-A"}},
+            "tool_aliases": {"claude": {"a@x.com": "Lab-1", "b@x.com": "小王", "c@x.com": "Lab-5"}}, "aliases": {}, "nodes": null}}"#)
         .as_dict()
         .expect("对象");
-        // 先后变了（照原来的先后，新加的接在后面）、b 只写了节点（别名照原来的）、新加的 c 编成 Lab-3（用过的号不再用）；a 写的是以前
-        // 默认的 team-1：换成 Lab-1
+        // 照文件里的先后；没写别名的照位置编：插在第 2 个的 n 是 Lab-2，排第 3 的 b 是 Lab-3（原来的小王不留）；c 写了别名照它。
+        // alias_n 照用着的号重新算（不再是 5：之后加进来的是 Lab-4）
         let p = parsed(
             r#"{"kind": "cca-team-config", "version": 1,
-            "accounts": {"claude": {"c@x.com": "JP-A", "b@x.com": "JP-B", "a@x.com": {"node": "JP-B", "alias": "team-1"}}}}"#,
+            "accounts": {"claude": {"a@x.com": "JP-A", "n@x.com": "JP-B", "b@x.com": "JP-B", "c@x.com": {"node": "JP-B", "alias": "老三"}}}}"#,
         );
+        assert!(default_clashes(&p, "Lab").is_empty());
         let b = candidate(&a, &p, "Lab");
         let c = b.dict("config").expect("有");
-        assert_eq!(js(&c.at("accounts")), r#"{"claude": {"a@x.com": "JP-B", "b@x.com": "JP-B", "c@x.com": "JP-A"}}"#);
-        assert_eq!(js(&c.at("tool_aliases")), r#"{"claude": {"a@x.com": "Lab-1", "b@x.com": "小王", "c@x.com": "Lab-3"}}"#);
+        assert_eq!(
+            js(&c.at("accounts")),
+            r#"{"claude": {"a@x.com": "JP-A", "n@x.com": "JP-B", "b@x.com": "JP-B", "c@x.com": "JP-B"}}"#
+        );
+        assert_eq!(
+            js(&c.at("tool_aliases")),
+            r#"{"claude": {"a@x.com": "Lab-1", "n@x.com": "Lab-2", "b@x.com": "Lab-3", "c@x.com": "老三"}}"#
+        );
         assert_eq!(js(&b.at("alias_n")), r#"{"claude": 3}"#);
         assert_eq!(
             a.dict("config").and_then(|c| c.dict("accounts")).and_then(|m| m.dict("claude")).map(|m| m.len()),
-            Some(2),
+            Some(3),
             "a 不动"
         );
         let ch = changes(&a, &b, &None, "Lab");
         assert_eq!(
             ch.lines,
-            ["加 1 个账号：Claude c@x.com（JP-A）", "换节点：Claude a@x.com：JP-A → JP-B"],
+            [
+                "加 1 个账号：Claude n@x.com（JP-B）",
+                "换节点：Claude c@x.com：JP-A → JP-B",
+                "改别名：Claude b@x.com：小王 → Lab-3、Claude c@x.com：Lab-5 → 老三",
+            ],
             "不知道这台设备的节点：不提醒"
         );
-        assert_eq!((ch.count, ch.removed, ch.defs), (2, 0, 0));
-        // d 写的别名是 b 原来的：b 换成默认编的；d 走的节点哪儿都没有：提醒
+        assert_eq!((ch.count, ch.removed, ch.defs), (4, 0, 0));
+        // 去掉 c；d 写的别名是 b 原来的小王，b 没写：照位置是 Lab-2；d 走的节点哪儿都没有：提醒
         let p = parsed(
             r#"{"kind": "cca-team-config", "version": 1,
             "accounts": {"claude": {"a@x.com": "JP-A", "b@x.com": "JP-B", "d@x.com": {"node": "JP-Z", "alias": "小王"}}}, "alias_lock": true}"#,
@@ -1035,13 +1071,14 @@ mod tests {
             ch.lines,
             [
                 "加 1 个账号：Claude d@x.com（JP-Z）",
-                "改别名：Claude b@x.com：小王 → Lab-3",
+                "去掉 1 个账号：Claude c@x.com（各台设备上收起来，登录留着）",
+                "改别名：Claude b@x.com：小王 → Lab-2",
                 "锁定别名（各台设备上照 Team 给的别名用，自己改不了）",
                 "! 节点「JP-Z」：这份配置里没有它的定义，这台设备上也没有：各台设备上要有同名的节点才连得上",
             ]
         );
-        assert_eq!((ch.count, ch.removed), (3, 0));
-        // 去掉一个账号、加两个节点的定义（JP-A 和这台设备上的同名）、指定安装用的节点
+        assert_eq!((ch.count, ch.removed), (4, 1));
+        // 去掉 b、c，加两个节点的定义（JP-A 和这台设备上的同名）、指定安装用的节点
         let p = parsed(
             r#"{"kind": "cca-team-config", "version": 1, "accounts": {"claude": {"a@x.com": "JP-A"}}, "install_node": "JP-C",
             "nodes": {"group": "AI", "proxies": [{"name": "JP-A", "type": "socks5", "server": "192.0.2.10", "port": 1080},
@@ -1052,17 +1089,71 @@ mod tests {
         assert_eq!(
             ch.lines,
             [
-                "去掉 1 个账号：Claude b@x.com（各台设备上收起来，登录留着）",
+                "去掉 2 个账号：Claude b@x.com、Claude c@x.com（各台设备上收起来，登录留着）",
                 "节点的定义：加 JP-A、JP-C",
                 "安装客户端用的节点：不指定 → JP-C",
                 "! 节点「JP-A」和这台设备上已有的节点同名：有同名节点的设备照它自己的那个走，不用这份配置里的定义",
             ]
         );
-        assert_eq!((ch.count, ch.removed, ch.defs), (4, 1, 2));
+        assert_eq!((ch.count, ch.removed, ch.defs), (5, 2, 2));
         assert_eq!(js(&b.at("config").as_dict().expect("有").at("tool_aliases")), r#"{"claude": {"a@x.com": "Lab-1"}}"#);
         // 和自己比：什么都没改
         assert_eq!(changes(&b, &candidate(&b, &p, "Lab"), &None, "Lab").count, 0);
         assert_eq!(listed(&(1..=8).map(|i| i.to_string()).collect::<Vec<_>>()), "1、2、3、4、5、6 等 8 个");
+    }
+
+    #[test]
+    fn aliases_by_position() {
+        let a = d(r#"{"alias_n": {"claude": 5, "codex": 1}, "config": {
+              "accounts": {"claude": {"a@x.com": "JP-A", "b@x.com": "JP-A", "c@x.com": "JP-A", "d@x.com": "JP-A"}, "codex": {"b@x.com": "JP-A"}},
+              "tool_aliases": {"claude": {"a@x.com": "Lab-1", "b@x.com": "Lab-5", "c@x.com": "Lab-3", "d@x.com": "小王"},
+                               "codex": {"b@x.com": "Lab-1"}}, "aliases": {}, "nodes": null}}"#)
+        .as_dict()
+        .expect("对象");
+        // 导出：照位置编的不写（Claude 的第 1 个 Lab-1、第 3 个 Lab-3，Codex 的第 1 个 Lab-1），别的写（第 2 个是 Lab-5、第 4 个是起过的小王）
+        let (accounts, _) = export_accounts(&a.dict("config").expect("有"), &alias_plan(&a, "Lab").by_tool, "Lab");
+        let rows = js(&V::Dict(accounts));
+        assert_eq!(
+            rows,
+            concat!(
+                r#"{"claude": {"a@x.com": {"node": "JP-A"}, "b@x.com": {"node": "JP-A", "alias": "Lab-5"}, "c@x.com": {"node": "JP-A"}, "#,
+                r#""d@x.com": {"node": "JP-A", "alias": "小王"}}, "codex": {"b@x.com": {"node": "JP-A"}}, "agy": {}}"#
+            )
+        );
+        // 原样导回去：没有改动，alias_n 照用着的号（最大的是 Lab-5）
+        let p = parsed(&format!(r#"{{"kind": "cca-team-config", "version": 1, "accounts": {rows}}}"#));
+        let b = candidate(&a, &p, "Lab");
+        assert_eq!(changes(&a, &b, &None, "Lab").count, 0, "原样导回去：没有改动");
+        assert_eq!(js(&b.at("alias_n")), r#"{"claude": 5, "codex": 1}"#);
+        // 第 2 个插进一个只写了节点的：它是 Lab-2，后面没写别名的 c 跟着挪成 Lab-4；写了的 b、d 照旧
+        let p = parsed(
+            r#"{"kind": "cca-team-config", "version": 1, "accounts": {
+              "claude": {"a@x.com": {"node": "JP-A"}, "n@x.com": "JP-A", "b@x.com": {"node": "JP-A", "alias": "Lab-5"}, "c@x.com": {"node": "JP-A"},
+                         "d@x.com": {"node": "JP-A", "alias": "小王"}},
+              "codex": {"b@x.com": {"node": "JP-A"}}}}"#,
+        );
+        let b = candidate(&a, &p, "Lab");
+        assert_eq!(
+            js(&b.dict("config").expect("有").at("tool_aliases")),
+            concat!(
+                r#"{"claude": {"a@x.com": "Lab-1", "n@x.com": "Lab-2", "b@x.com": "Lab-5", "c@x.com": "Lab-4", "d@x.com": "小王"}, "#,
+                r#""codex": {"b@x.com": "Lab-1"}}"#
+            )
+        );
+        assert_eq!(
+            changes(&a, &b, &None, "Lab").lines,
+            ["加 1 个账号：Claude n@x.com（JP-A）", "改别名：Claude c@x.com：Lab-3 → Lab-4"]
+        );
+        // 照位置编的是同一个工具里别的账号写了的别名：说是哪个、怎么改（别的工具里的不算；照 Team 现在的名字编）
+        let p = parsed(
+            r#"{"kind": "cca-team-config", "version": 1, "accounts": {
+              "claude": {"a@x.com": "JP-A", "b@x.com": {"node": "JP-A", "alias": "Lab-1"}}, "codex": {"c@x.com": {"node": "JP-A", "alias": "Lab-1"}}}}"#,
+        );
+        assert_eq!(
+            default_clashes(&p, "Lab"),
+            ["Claude 的 a@x.com：没写别名，排第 1 个，照位置该叫「Lab-1」，和 b@x.com 写的别名一样（给它写个别名，或者改掉 b@x.com 的）"]
+        );
+        assert!(default_clashes(&p, "别的组").is_empty());
     }
 
     #[test]
@@ -1288,8 +1379,10 @@ mod tests {
             changes(&a, &b2, &None, "Lab").lines,
             [
                 "去掉 1 个账号：Claude a@x.com（各台设备上收起来，登录留着）",
+                "改别名：Claude b@x.com：Lab-2 → Lab-1",
                 "账号 b@x.com 收登录邮件的 Gmail：inbox.b@example.com → 没有"
-            ]
+            ],
+            "b 排到了第 1 个、没写别名：照位置是 Lab-1"
         );
     }
 
@@ -1308,7 +1401,7 @@ mod tests {
                                 "c@x.com": {"user": "o@x.com", "password": "qrstuvwxyzabcdef"}}, "nodes": null}}"#)
         .as_dict()
         .expect("对象");
-        let (accounts, inboxes) = export_accounts(&a.dict("config").expect("有"), &Dict::new());
+        let (accounts, inboxes) = export_accounts(&a.dict("config").expect("有"), &Dict::new(), "Lab");
         // 一个收件邮箱一个密码：以前的版本里 b 单独存的那个不写（照账号的先后取 a 的）
         assert_eq!(js(&V::Dict(inboxes.clone())), r#"{"in@x.com": "abcdefghijklmnop", "o@x.com": "qrstuvwxyzabcdef"}"#);
         assert_eq!(
