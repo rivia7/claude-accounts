@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.2", title: "Team 的配置文件里，每个收件邮箱的密码只写一次", points: [
+            .init(symbol: "doc.text",
+                  text: "导出的 Team 配置文件换了写法：收验证邮件的邮箱和它的应用专用密码单独列在一处，每个邮箱只写一次；账号里只写用哪个邮箱收，用自己的邮箱收的什么都不用写。"),
+            .init(symbol: "checkmark.circle",
+                  text: "以前导出的文件照样能导入，同一个邮箱在几行写得一样的不再报错；给账号换收件邮箱的密码时，用同一个邮箱收信的账号一起换。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "Team 的几位管理员要一起更新：旧版本导入不了新写法的文件。Team 的服务器、iPhone 上的 App 不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.1", title: "ChatGPT、Antigravity 也能用邮箱助手，总览多一种紧凑的样子", points: [
             .init(symbol: "envelope",
                   text: "邮箱助手也管 ChatGPT、Antigravity 的账号，配过的 Gmail 三种账号共用：登录时 OpenAI、Google 发来的验证码一到，cca 就复制到剪贴板，在登录页上粘贴就行。"),
