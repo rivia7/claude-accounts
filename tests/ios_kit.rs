@@ -8,7 +8,8 @@
 //!   假推送服务）送到，像通知扩展那样拿通知密钥解开
 //! - accounts_reach_the_phone：手机上的「账号」页和额度的通知：列会话时带回 box 上的账号（box 的辅助程序 remote-status 放的），额度用完、
 //!   恢复的通知经服务器推到，字在手机上写；登记推送时不带 usage 就不推
-//! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键、通知、滚动，
+//! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（软键盘上面那一排、
+//!   「快捷键」菜单：传统的写法、kitty 键盘协议）、通知、滚动，
 //!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到
 //!
 //! 没有 swiftc（不是 macOS）时跳过。编出来的程序放在 ios/build/test/（源码没变时用上次的）。夹具（Base、服务器）在 kit::relay 里。
@@ -1394,6 +1395,7 @@ fn in_the_simulator(t: &mut Ctx) {
         "-test-attach",
         "-test-type",
         "say from-the-iphone",
+        "-test-keys",
         "-test-note",
         "-test-wheel",
         "-test-sizes",
@@ -1462,6 +1464,16 @@ fn in_the_simulator(t: &mut Ctx) {
     said(&format!("shown {} {}", &last[2], &last[1]));
     said("typed");
     h.expect("<from-the-iphone>"); // box 上的会话收到了手机上敲的
+
+    // 软键盘上面那一排、「快捷键」菜单（-test-keys）：会话没开 kitty 键盘协议时是传统的写法，box 上的会话的终端把收到的回显出来
+    // （ESC 回显成 ^[）：Esc、⇧Tab（CSI Z）、/、↑（CSI A）、选模型（Claude Code 的 Alt+P：ESC p），换行（Ctrl+J：LF）把这一行交出去
+    let e = r"(?:\^\[|\x1b)";
+    said("keys legacy");
+    h.expect(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"));
+    // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u
+    h.expect("<kitty>");
+    said("keys kitty");
+    h.expect(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u"));
     let mark = h.mark();
 
     // 会话里的钩子推一条通知：App 弹出来（调试版交给 TestDriver 说出来，不真的弹）；来自哪台机器是 App 自己写在副标题开头的

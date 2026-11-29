@@ -59,8 +59,9 @@ struct TerminalScreen: View {
     }
 }
 
-/// 终端的菜单（整页终端的右上角；iPad 分栏里每一格的右上角，inDeck）：换到别的开着的终端（分栏里是这一格换成它）、换一种接法
-/// （那台电脑只让看的没有这一项）、（分栏里）不在这里显示、断开（结束了、断了的是「关闭」）
+/// 终端的菜单（整页终端的右上角；iPad 分栏里每一格的右上角，inDeck）：快捷键（这个会话的工具常用的，和软键盘上面那一排的
+/// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、换到别的开着的终端（分栏里是这一格换成它）、换一种接法（那台电脑只让看的
+/// 没有这一项）、（分栏里）不在这里显示、断开（结束了、断了的是「关闭」）
 struct TerminalMenu: View {
     @Environment(AppModel.self) private var model
     let session: TerminalSession
@@ -68,6 +69,19 @@ struct TerminalMenu: View {
 
     var body: some View {
         Menu {
+            if !session.readOnly, session.isOpen {
+                Menu {
+                    ForEach(Shortcuts.groups(for: session.session.info.tool), id: \.self) { g in
+                        if let title = g.title {
+                            Section(title) { keys(g) }
+                        } else {
+                            Section { keys(g) }
+                        }
+                    }
+                } label: {
+                    Label("快捷键", systemImage: "command")
+                }
+            }
             let others = model.terminals.filter { $0 !== session }
             if !others.isEmpty {
                 Section(inDeck ? "这一格换成" : "切换到") {
@@ -103,7 +117,17 @@ struct TerminalMenu: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint(inDeck ? "这一格换成别的终端、改成只看或可以操作、不在这里显示、断开" : "切换到其他终端、改成只看或可以操作、断开")
+        .accessibilityHint(inDeck ? "快捷键、这一格换成别的终端、改成只看或可以操作、不在这里显示、断开" : "快捷键、切换到其他终端、改成只看或可以操作、断开")
+    }
+
+    /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）
+    private func keys(_ g: ShortcutGroup) -> some View {
+        ForEach(g.items, id: \.self) { s in
+            Button { session.sendKey(s.key) } label: {
+                Text(s.title)
+                Text(s.key.label)
+            }
+        }
     }
 }
 

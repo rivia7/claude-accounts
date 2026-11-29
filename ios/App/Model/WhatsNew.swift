@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 6, date: "11 月 29 日", title: "终端里的快捷键一点就按", points: [
+            .init(symbol: "keyboard", text: "终端页键盘上面那一排重新排过：左边 Esc、Ctrl，右边方向键（按住连发），中间左右划得动：⇧Tab、换行、Tab 和几个要切到符号键盘才有的字。"),
+            .init(symbol: "command", text: "点那一排的 ⌘，列出这个会话的工具（Claude Code、Codex、Antigravity）常用的快捷键，点一下就按；终端页右上角的菜单里也有，不弹键盘也能按。"),
+            .init(symbol: "return", text: "「换行」只换行、不发出去；接上键盘时 ⇧⏎ 也是换行，⌘. 当 Esc 用（iPad 的妙控键盘没有 Esc 键）。"),
+        ], art: "sessions"),
         ReleaseNote(n: 5, date: "11 月 29 日", title: "远程管理电脑、iPad 分栏、主屏幕小组件", points: [
             .init(symbol: "lock.open", text: "电脑上的 cca App 在「远程会话」里为这台手机打开「允许远程管理」后，手机上就能请那台电脑做下面这几样。"),
             .init(symbol: "ellipsis.circle", text: "总览和远程会话里那台电脑名字右边的「⋯」：刷新用量、统计折合金额、调整账号的顺序、打开或关闭远程会话。"),

@@ -1,3 +1,4 @@
+import CcaRemoteKit
 import SwiftTerm
 import SwiftUI
 import UIKit
@@ -5,7 +6,8 @@ import UIKit
 // 这个文件是 App 里唯一 import SwiftTerm 的地方（它有自己的 Color、Terminal 等名字，别的文件不用知道）。
 // SwiftTerm 的来历和怎么编见 ios/Vendor/SwiftTerm-iOS/README.md（大部分源码和 Mac App 共用 macos/Vendor/SwiftTerm）。
 
-/// 终端画在哪：SwiftTerm 的 iOS 视图（自带键盘上面那一排 Esc、Ctrl、Tab、方向键），加上它和 TerminalSession 之间的线。
+/// 终端画在哪：SwiftTerm 的 iOS 视图，加上它和 TerminalSession 之间的线。软键盘上面那一排换成 App 自己的（KeyBar：三个工具常用的键、
+/// 「快捷键」菜单；SwiftTerm 自带的那一排的 F1–F10、触摸模式、换键盘几个键用不上，还容易点错）。
 /// 跟着 TerminalSession 活着（放在它的 `surface` 里）。终端里的内容只在 SwiftTerm 的缓冲区里（内存），不写文件、不进日志。
 ///
 /// 内容来自别的机器，不让它动这台手机：图形协议（Kitty、sixel）编 SwiftTerm 的时候就去掉了（和 Mac App 同一个脚本：
@@ -20,6 +22,8 @@ final class TerminalSurface {
     private let bridge = TerminalBridge()
     private var reported: (cols: Int, rows: Int)?
     private var sizing: DispatchWorkItem?
+    /// 软键盘上面那一排（只看的没有：不弹键盘）
+    private var keyBar: KeyBar?
     #if DEBUG
     /// TestDriver 用：终端照多大排了（`shown 列 行`）、报给会话的这台手机的窗口大小（`natural 列 行`）
     static var sizeSpy: ((String) -> Void)?
@@ -65,6 +69,16 @@ final class TerminalSurface {
         }
         view.terminalDelegate = bridge
         bridge.surface = self
+        if !s.readOnly {
+            let bar = KeyBar(tool: s.session.info.tool)
+            bar.onPress = { [weak self] k in self?.sendKey(k) }
+            bar.onCtrl = { [weak view] on in view?.controlModifier = on }
+            // SwiftTerm 用掉了粘着的 Ctrl（软键盘上打了一个字）：那一排的 Ctrl 跟着灭（通知中心不留着 bar，它没了自己就不调了）
+            NotificationCenter.default.addObserver(bar, selector: #selector(KeyBar.ctrlUsed), name: .terminalViewControlModifierReset, object: view)
+            view.inputAccessoryView = bar
+            keyBar = bar
+        }
+        view.onKey = { [weak self] k in self?.sendKey(k) }
         box.onLayout = { [weak self] in self?.measure() }
         s.sink = { [weak view] b in view?.feed(byteArray: b[...]) }
         s.sizeSink = { [weak box] c, r in box?.hostSized(cols: c, rows: r) }
@@ -109,6 +123,13 @@ final class TerminalSurface {
         session?.send(Array(data))
     }
 
+    /// 按了一个键（软键盘上面那一排、「快捷键」菜单、实体键盘上 App 换掉的那两个）：照会话里的程序现在要的写法编（kitty 键盘协议
+    /// 开没开、方向键用不用 SS3：SwiftTerm 的终端记着），经 SwiftTerm 发出去（和键盘上打的一样：滚到最下面，算这台手机上打了字）
+    func sendKey(_ k: TermKey) {
+        guard !view.readOnly else { return }
+        view.send(KeyEncoder.bytes(k, view.keyMode))
+    }
+
     fileprivate func titled(_ title: String) {
         session?.title = Texts.plainLine(title, max: 120)
     }
@@ -128,6 +149,20 @@ final class TerminalSurface {
     /// TestDriver 用（见 SizedTerminalView.testDrag）
     func testDrag(rows: Int) -> Bool {
         view.testDrag(rows: rows)
+    }
+
+    /// TestDriver 用：点软键盘上面那一排的这个键、「快捷键」菜单里的这一项（KeyBar.testTap、testShortcut）
+    func testTap(_ name: String) -> Bool {
+        keyBar?.testTap(name) ?? false
+    }
+
+    func testShortcut(_ title: String) -> Bool {
+        keyBar?.testShortcut(title) ?? false
+    }
+
+    /// TestDriver 用：会话里的程序开了 kitty 键盘协议
+    var testKitty: Bool {
+        view.keyMode.kitty != 0
     }
     #endif
 
@@ -260,7 +295,7 @@ final class TerminalBox: UIScrollView, UIScrollViewDelegate {
     }
 }
 
-/// SwiftTerm 的终端视图，多管几件事：只看的不弹键盘；手指上下拖动是滚动。
+/// SwiftTerm 的终端视图，多管几件事：只看的不弹键盘；手指上下拖动是滚动；实体键盘的 ⇧⏎、⌘. 换掉（KeyEncoder.hardware）。
 ///
 /// 滚动照 Mac 上 SwiftTerm 的 scrollWheel 分三种（`scrollTarget`）：会话开着鼠标上报时（Claude Code 的全屏界面：备用屏幕，
 /// 往回翻由它自己做）发滚轮，手指每移一行的高度发一格（Claude Code 2.1.332 实测：隔开的一格滚一行，连着来的加速到两行左右）；
@@ -307,6 +342,56 @@ final class SizedTerminalView: TerminalView {
         let ok = super.becomeFirstResponder()
         if ok { onFocus?() }
         return ok
+    }
+
+    /// 会话里的程序现在要的键盘写法（SwiftTerm 的终端记着）
+    var keyMode: KeyMode {
+        let t = getTerminal()
+        return KeyMode(kitty: t.keyboardEnhancementFlags.rawValue, appCursor: t.applicationCursor)
+    }
+
+    /// 实体键盘上 App 换掉的键交给谁（TerminalSurface.sendKey）；别的键照 SwiftTerm 的
+    var onKey: ((TermKey) -> Void)?
+    /// 换掉了的那几下：取消时不交给 SwiftTerm。松开（pressesEnded）SwiftTerm 没开放出来，照样到它那里：它只在程序要所有键都报
+    /// （kitty 的 8）时报一个没按下过的松开，三个工具都不要这一项
+    private var taken = Set<UIPress>()
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var rest = presses
+        // 输入法正在拼字（markedTextRange）时照 SwiftTerm 的：回车是选字
+        if let onKey, markedTextRange == nil {
+            let mode = keyMode
+            for p in presses {
+                guard let key = p.key, let k = Self.hardware(key, mode) else { continue }
+                onKey(k)
+                taken.insert(p)
+                rest.remove(p)
+            }
+        }
+        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = presses.subtracting(taken)
+        taken.subtract(presses)
+        if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
+    }
+
+    /// 实体键盘的这一下换成什么（只看回车和句号这两个键；nil 是不换）
+    private static func hardware(_ key: UIKey, _ mode: KeyMode) -> TermKey? {
+        let base: TermKey.Base
+        switch key.keyCode {
+        case .keyboardReturnOrEnter, .keypadEnter: base = .enter
+        default:
+            guard key.charactersIgnoringModifiers == "." else { return nil }
+            base = .char(".")
+        }
+        let f = key.modifierFlags
+        var mods: TermKey.Mods = []
+        if f.contains(.shift) { mods.insert(.shift) }
+        if f.contains(.alternate) { mods.insert(.alt) }
+        if f.contains(.control) { mods.insert(.ctrl) }
+        return KeyEncoder.hardware(base, mods, command: f.contains(.command), mode)
     }
 
     override func mouseModeChanged(source: Terminal) {
@@ -510,5 +595,10 @@ extension TerminalSession {
 
     func hideKeyboard() {
         (surface as? TerminalSurface)?.hideKeyboard()
+    }
+
+    /// 发一个键（终端菜单里的「快捷键」）：和键盘上面那一排的键一样编（TerminalSurface.sendKey）
+    func sendKey(_ k: TermKey) {
+        (surface as? TerminalSurface)?.sendKey(k)
     }
 }

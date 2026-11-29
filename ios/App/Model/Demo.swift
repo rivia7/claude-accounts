@@ -621,9 +621,13 @@ final class DemoLink: TerminalLink {
 
     func input(_ data: Bytes) -> Bool {
         guard opened, !closed, !readOnly else { return false }
-        for b in String(decoding: data, as: UTF8.self) {
+        for b in String(decoding: Self.plain(data), as: UTF8.self) {
             switch b {
-            case "\r", "\n":
+            case "\n":
+                // 换行（键盘上面那一排的「换行」、实体键盘的 ⇧⏎）：另起一行接着打，不发出去（和三个工具一样）
+                line.append(" ")
+                say("\r\n  ")
+            case "\r", "\r\n":
                 let said = line.trimmingCharacters(in: .whitespaces)
                 line = ""
                 say(said.isEmpty ? Self.prompt
@@ -640,6 +644,28 @@ final class DemoLink: TerminalLink {
             }
         }
         return true
+    }
+
+    /// 键盘上面那一排、「快捷键」菜单发来的转义序列（Esc、⇧Tab、方向键、Alt 加字……）演示里不理，不把后半截当成字显示出来
+    private static func plain(_ data: Bytes) -> Bytes {
+        var out = Bytes(), i = 0
+        while i < data.count {
+            guard data[i] == 0x1b else {
+                out.append(data[i])
+                i += 1
+                continue
+            }
+            i += 1
+            guard i < data.count else { break }
+            if data[i] == 0x5b {   // CSI：到 0x40–0x7e 的那一个为止
+                i += 1
+                while i < data.count, !(0x40...0x7e).contains(data[i]) { i += 1 }
+                i += 1
+            } else {   // SS3（ESC O 再一个）、Alt 加一个字
+                i += data[i] == 0x4f ? 2 : 1
+            }
+        }
+        return out
     }
 
     func resize(cols: Int, rows: Int) {}

@@ -511,5 +511,54 @@ do {
           "会话的先后：多了的从最后去掉")
 }
 
+// 按键（Keys.swift）：手机键盘上那一排、「快捷键」菜单发的字节照 SwiftTerm 的 KittyKeyboardEncoder 编（实体键盘的键走它）。
+// 传统的写法、开了 kitty 键盘协议的几种标志各举几个；和 SwiftTerm 逐个对照过（docs/dev/ios.md「按键」）
+do {
+    func k(_ key: TermKey, _ m: KeyMode = .legacy) -> String { String(decoding: KeyEncoder.bytes(key, m), as: UTF8.self) }
+    let kitty = KeyMode(kitty: 1), codex = KeyMode(kitty: 1 | 2 | 4), every = KeyMode(kitty: 8), everyText = KeyMode(kitty: 8 | 16)
+    let up = TermKey(.up), shiftUp = TermKey(.up, .shift)
+    check(k(.esc) == "\u{1b}" && k(.esc, kitty) == "\u{1b}[27u" && k(TermKey(.escape, .alt), kitty) == "\u{1b}[27;3u", "按键：Esc")
+    check(k(.shiftTab) == "\u{1b}[Z" && k(.shiftTab, kitty) == "\u{1b}[9;2u" && k(.shiftTab, codex) == "\u{1b}[9;2u", "按键：Shift+Tab")
+    check(k(.tab) == "\t" && k(.tab, kitty) == "\t" && k(.tab, every) == "\u{1b}[9u", "按键：Tab（所有键都用转义序列时才是 CSI u）")
+    check(k(.newline) == "\n" && k(.newline, kitty) == "\u{1b}[106;5u", "按键：换行是 Ctrl+J（传统的写法是 LF）")
+    check(k(TermKey(.enter)) == "\r" && k(TermKey(.enter, .shift)) == "\r" && k(TermKey(.enter, .shift), kitty) == "\u{1b}[13;2u"
+          && k(TermKey(.enter, .alt)) == "\u{1b}\r", "按键：回车（传统的写法 Shift+回车还是 CR）")
+    check(k(.ctrl("o")) == "\u{0f}" && k(.ctrl("O")) == "\u{0f}" && k(.ctrl("o"), kitty) == "\u{1b}[111;5u", "按键：Ctrl+O")
+    check(k(.ctrl("_")) == "\u{1f}" && k(.ctrl("/")) == "\u{1f}" && k(.ctrl("?")) == "\u{7f}" && k(.ctrl(" ")) == "\0" && k(.ctrl("[")) == "\u{1b}",
+          "按键：Ctrl 加符号（SwiftTerm 的那张表）")
+    check(k(.alt("p")) == "\u{1b}p" && k(.alt("p"), kitty) == "\u{1b}[112;3u" && k(.alt(","), codex) == "\u{1b}[44;3u", "按键：Alt+字")
+    check(k(TermKey(.char("b"), [.ctrl, .shift])) == "\u{1b}[98;6u", "按键：Ctrl+Shift+字传统的写法表示不了，用 CSI u")
+    check(k(up) == "\u{1b}[A" && k(up, KeyMode(appCursor: true)) == "\u{1b}OA" && k(up, KeyMode(kitty: 1, appCursor: true)) == "\u{1b}[A"
+          && k(up, KeyMode(kitty: 2, appCursor: true)) == "\u{1b}OA", "按键：方向键（DECCKM 用 SS3，要消除歧义时总是 CSI）")
+    check(k(shiftUp) == "\u{1b}[1;2A" && k(shiftUp, kitty) == "\u{1b}[1;2A" && k(TermKey(.left, .ctrl)) == "\u{1b}[1;5D",
+          "按键：方向键加修饰键")
+    check(k(TermKey(.backspace)) == "\u{7f}" && k(TermKey(.backspace, .ctrl)) == "\u{08}" && k(TermKey(.backspace), every) == "\u{1b}[127u",
+          "按键：退格")
+    check(k(TermKey(.char("?"))) == "?" && k(TermKey(.char("?")), kitty) == "?" && k(TermKey(.char("?")), every) == "\u{1b}[63u"
+          && k(TermKey(.char("?")), everyText) == "\u{1b}[63;;63u" && k(.ctrl("o"), everyText) == "\u{1b}[111;5u", "按键：字（带不带上字）")
+    check(k(.esc, KeyMode(kitty: 2)) == "\u{1b}" && k(.ctrl("o"), KeyMode(kitty: 2)) == "\u{0f}", "按键：开了 kitty 却没要消除歧义的照传统的写法")
+    check(KeyEncoder.hardware(.enter, .shift, command: false, .legacy) == .newline && KeyEncoder.hardware(.enter, .shift, command: false, kitty) == nil
+          && KeyEncoder.hardware(.enter, [], command: false, .legacy) == nil && KeyEncoder.hardware(.enter, [.shift, .alt], command: false, .legacy) == nil
+          && KeyEncoder.hardware(.enter, .shift, command: true, .legacy) == nil, "实体键盘：传统的写法里 ⇧⏎ 换成换行，开了 kitty 的照协议")
+    check(KeyEncoder.hardware(.char("."), [], command: true, .legacy) == .esc && KeyEncoder.hardware(.char("."), [], command: true, kitty) == .esc
+          && KeyEncoder.hardware(.char("."), [], command: false, .legacy) == nil && KeyEncoder.hardware(.char("."), .shift, command: true, .legacy) == nil
+          && KeyEncoder.hardware(.char(","), [], command: true, .legacy) == nil, "实体键盘：⌘. 是 Esc")
+    check(TermKey.shiftTab.label == "Shift+Tab" && TermKey.newline.label == "Ctrl+J" && TermKey.alt("p").label == "Alt+P"
+          && shiftUp.label == "Shift+↑" && TermKey.esc.label == "Esc" && TermKey(.char("?")).label == "?", "按键：写出来的样子")
+    // 「快捷键」菜单：三个工具都先是切换模式、中断、换行；一个工具里不重复；不放会退出、挂起程序的键（Ctrl+C、Ctrl+D、Ctrl+Z）
+    for tool in ["claude", "codex", "agy", "未来的工具"] {
+        let items = Shortcuts.groups(for: tool).flatMap(\.items)
+        check(items.prefix(3).map(\.key) == [.shiftTab, .esc, .newline], "快捷键 \(tool)：先是切换模式、中断、换行")
+        check(Set(items.map(\.title)).count == items.count && Set(items.map(\.key)).count == items.count, "快捷键 \(tool)：不重复")
+        check(!items.contains { [TermKey.ctrl("c"), .ctrl("d"), .ctrl("z")].contains($0.key) }, "快捷键 \(tool)：不放 Ctrl+C、Ctrl+D、Ctrl+Z")
+        check(Shortcuts.groups(for: tool).allSatisfy { !$0.items.isEmpty } && Shortcuts.groups(for: tool).dropFirst().allSatisfy { $0.title != nil },
+              "快捷键 \(tool)：每组有东西，第一组以外有标题")
+    }
+    check(Shortcuts.groups(for: "claude").flatMap(\.items).contains(Shortcut("展开详情", .ctrl("o"))), "快捷键 claude：Ctrl+O 展开详情")
+    check(Shortcuts.groups(for: "codex").flatMap(\.items).contains(Shortcut("完整记录", .ctrl("t"))), "快捷键 codex：Ctrl+T 完整记录")
+    check(Shortcuts.groups(for: "agy").flatMap(\.items).contains(Shortcut("展开工具详情", .ctrl("o"))), "快捷键 agy：Ctrl+O 展开工具详情")
+    check(Shortcuts.groups(for: "").flatMap(\.items).count == 3, "快捷键：认不出的工具只有三个都认的那几个")
+}
+
 print("通过 \(passed)，失败 \(failed)")
 exit(failed == 0 ? 0 : 1)

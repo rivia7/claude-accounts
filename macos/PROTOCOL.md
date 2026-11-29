@@ -1610,6 +1610,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
     那一处），别的时候丢掉；读剪贴板不给。（App 外面的 `cca remote attach`、网页端 3.6.16 起也把它放进控制端的剪贴板，条件是刚送过按键、鼠标，见 docs/dev/remote.md）
   - 用户自己的操作照终端的习惯来：用鼠标选中的字马上放进剪贴板（选中即复制）；右键粘贴剪贴板里的字（和 ⌘V 一样，程序开着括号粘贴模式时
     带上标记；只看的、没在运行的终端不粘）。会话里的程序开着鼠标模式时点击、拖动、滚轮照常交给它，按住 Option 或 Shift 拖才是选字。
+    ⇧⏎ 是换行：程序没开 kitty 键盘协议时发 LF，不照 SwiftTerm 发 CR（Claude Code、Codex、Antigravity 都把 CR 当成发出去）。
   - 终端的标题显示之前去掉控制字符和看不见的排版字符；不响铃；改窗口大小、位置这类请求不理。
   - 通知：接入端把别的机器上的会话推来的通知（会话里的钩子运行 `cca remote notify`；Claude Code、Codex、Antigravity 做完一轮、等着回答时
     cca 自己推，见 docs/dev/remote.md）写成 OSC 777 的 notify（`ESC ] 777 ; notify ; 标题 ; 正文 ESC \`）；会话里的程序自己写的 OSC 777、OSC 9

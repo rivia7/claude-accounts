@@ -19,6 +19,7 @@
 //!   osc 文字    写一条通知（OSC 9，像 Codex 的 tui.notifications 设成 osc9：ESC ] 9 ; 文字 BEL），再回 <osc>
 //!   alt        进备用屏幕、藏光标、开括号粘贴，再回 <alt>
 //!   mouse      进备用屏幕、开鼠标上报（按下、拖动，SGR 的写法：像 Claude Code 的全屏界面），再回 <mouse>
+//!   kitty      开 kitty 键盘协议（压一层「消除歧义」：CSI > 1 u，像 Claude Code 那样），再回 <kitty>
 //!   kill       拿 SIGKILL 杀掉自己
 //!   flood      两万行，最后 <flooded>（一次 write）
 //!   dump       四万行（两兆多），最后 <dumped>，马上退出，退出码 6
@@ -230,6 +231,8 @@ fn command(line: &[u8], pipe: libc::c_int) {
         say("\x1b[?1049h\x1b[?25l\x1b[?2004h<alt>\r\n");
     } else if cmd == "mouse" {
         say("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h<mouse>\r\n");
+    } else if cmd == "kitty" {
+        say("\x1b[>1u<kitty>\r\n");
     } else if cmd == "kill" {
         // SAFETY: 给自己发 SIGKILL
         unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };

@@ -291,6 +291,10 @@
     也不弹菜单。SwiftTerm 的 `allowMouseReporting` 开着时每来一次输出都清掉选区（Claude Code 一直在重画，字选不住、⌘C 也灰着），所以只在
     会话里的程序开着鼠标模式时开它（每次喂完输出看一眼 `mouseMode`，`followMouseMode`）；程序要鼠标时按住 Option（iTerm2 的习惯）或 Shift
     拖才是在这台 Mac 上选字，选的那一下不报给它，松开后还给它。SwiftTerm 不把右键报给程序，右键粘贴和它不冲突
+  - 实体键盘的 ⇧⏎（`SizedTerminalView.watchKeys`，2026-11-29）：会话里的程序没开 kitty 键盘协议时 SwiftTerm 照传统的写法发 CR（Claude Code、
+    Codex、Antigravity 都当成发出去），换成 LF（和 Ctrl+J 一样，三个工具默认都认作换行）；开了的照协议报 Shift+回车（三个工具都认作换行），不换；
+    带别的修饰键的、输入法正在拼字时照 SwiftTerm 的。和手机上的一样（ios.md「按键」）。SwiftTerm 的 `keyDown` 是 public 不是 open，子类换不了：
+    App 装一个本地的事件监视（整个 App 一个，第一个终端建好时装上），只管键盘焦点在终端上的那一下
   - 标题（OSC 0 / 2）显示之前过 `Texts.plainLine`（控制字符、改文字方向的、零宽的去掉）；不响铃；窗口操作、通知不理；
     “报告标题”这类会把对方给的字当成按键送回去的查询 SwiftTerm 本来就不答
   - 终端里的内容只在 SwiftTerm 的缓冲区里，不写文件、不进日志
@@ -706,8 +710,9 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   标题的过滤；`PtyProcess` 在真的伪终端上（标准输入输出错误都是终端、给的窗口大小、改大小、退出码、断开是 SIGTERM 再 SIGKILL、
   三兆输出一个字节不丢）
 - `bash macos/build.sh`：重编 SwiftTerm 时跑 `macos/tools/swiftterm-check`（图形协议的各种入口都没有回话、临时文件没被删、之后终端照常）。
-  界面上只在用户看着终端时才写剪贴板、链接只开 http / https、选中即复制、右键粘贴、程序要鼠标时 Option 拖着选这几条没有自动的测试（要窗口、焦点和
-  鼠标；契约测试只查 `RemoteTerminal.canPaste`），改 `TerminalSurface` 时自己试
+  界面上只在用户看着终端时才写剪贴板、链接只开 http / https、选中即复制、右键粘贴、程序要鼠标时 Option 拖着选、⇧⏎ 换行这几条没有自动的测试（要窗口、焦点和
+  鼠标；契约测试只查 `RemoteTerminal.canPaste`；⇧⏎ 2026-11-29 在仓库外把 `SizedTerminalView` 和编好的 SwiftTerm 编在一起核对过：传统的写法、kitty、
+  小键盘的 Enter、别的修饰键、拼字、焦点不在终端上，经 `NSApp.sendEvent` 和事件队列都对；接着键盘在真的 App 里按的没试），改 `TerminalSurface` 时自己试
 - `tests/kit/term.rs` 的 `Term::start_app`（`tests/remote_host.rs` 用它）：照 App 的办法起接入端（`posix_spawn`、自己一个会话、标准输入是伪终端从的那头、没有控制终端），
   改窗口大小以后会话那头跟着变——`adopt_tty` 没了这一条就挂
 - 看界面：`bash macos/build.sh --debug` 以后用截图模式的 `remote`、`remote-terminal`、`remote-terminal-view`、`remote-tabs-list` 场景和 `flow`（配对的三页）。

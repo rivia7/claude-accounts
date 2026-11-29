@@ -54,6 +54,7 @@ final class TerminalSurface {
         }
         view.terminalDelegate = bridge
         bridge.surface = self
+        SizedTerminalView.watchKeys()   // 实体键盘的 ⇧⏎（见它）
         view.onLayout = { [weak self] in self?.measure() }
         // 这块视图固定成深色外观：滚动条、光标这些跟着外观走的也照黑底来，App 是浅色时也一样
         view.appearance = NSAppearance(named: .darkAqua)
@@ -140,7 +141,8 @@ final class TerminalSurface {
     }
 }
 
-/// SwiftTerm 的终端视图，多做几件事：大小变了报一声；选中即复制、右键粘贴；会话里的程序不要鼠标时，选区不被它的输出冲掉。
+/// SwiftTerm 的终端视图，多做几件事：大小变了报一声；选中即复制、右键粘贴；会话里的程序不要鼠标时，选区不被它的输出冲掉；
+/// ⇧⏎ 在程序没开 kitty 键盘协议时是换行（watchKeys）。
 final class SizedTerminalView: TerminalView {
     var onLayout: (() -> Void)?
     /// 用鼠标选好了字（拖、双击选词、三击选行、Shift 点击扩展）：松开时交出去放进剪贴板
@@ -189,6 +191,30 @@ final class SizedTerminalView: TerminalView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { onLayout?() }
+    }
+
+    /// ⇧⏎：会话里的程序没开 kitty 键盘协议时，SwiftTerm 照传统的写法发 CR（Claude Code、Codex、Antigravity 都当成发出去），换成换行
+    /// （LF，和 Ctrl+J 一样，三个工具默认都认）；开了的照协议报 Shift+回车（三个工具都认作换行），不换。输入法正在拼字时照 SwiftTerm 的。
+    /// 和 iPhone、iPad 上的一样（docs/dev/ios.md「按键」）。SwiftTerm 的 keyDown 是 public 不是 open，子类换不了，所以在 App 把按键交给
+    /// 窗口之前看一眼：本地的事件监视，整个 App 一个，第一个终端建好时装上；只管键盘焦点在终端上的
+    static func watchKeys() {
+        guard keyWatch == nil else { return }
+        keyWatch = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated { SizedTerminalView.screened(event) } ? nil : event
+        }
+    }
+
+    private static var keyWatch: Any?
+
+    /// 这一下由键盘焦点所在的终端换掉了（已经发出去，不再交给 SwiftTerm）
+    static func screened(_ event: NSEvent) -> Bool {
+        guard let v = event.window?.firstResponder as? SizedTerminalView,
+              event.keyCode == 36 || event.keyCode == 76,   // 回车、小键盘的 Enter（kVK_Return、kVK_ANSI_KeypadEnter）
+              event.modifierFlags.intersection([.shift, .control, .option, .command]) == .shift,
+              v.getTerminal().keyboardEnhancementFlags.isEmpty, !v.hasMarkedText() else { return false }
+        v.selectNone()   // 和打字一样：选区不留着；send 滚到最下面，经 TerminalBridge 写给会话（只看的由接入端不理）
+        v.send(data: [0x0a][...])
+        return true
     }
 }
 

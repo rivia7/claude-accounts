@@ -10,6 +10,8 @@ import Foundation
 ///   接入它（`state open` …，后面几项照样）。那台电脑的 cca 让挑账号时（3.7.10 起）挑 `-test-account <名字>` 给的那个，没给的话能挑的只有
 ///   一个时挑它，挑不出来是 `launch fail no_pick`
 /// - `-test-type <文字>`：接上以后敲进去（\r 结尾）
+/// - `-test-keys`：（敲完以后）点软键盘上面那一排的 Esc、⇧Tab、/、↑，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→
+///   `keys legacy`；然后敲 `kitty`（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、⇧Tab、换行再敲一个 \r → `keys kitty`
 /// - `-test-note`：会话推来的通知不真的弹（不要权限），说出来 → `note 标题|副标题|正文`
 /// - `-test-wheel`：（敲完以后）等会话开了鼠标上报，当成手指往下拖了三行 → `wheel`（会话那头收到三格往上的滚轮）
 /// - `-test-sizes`：终端照多大排了 → `shown 列 行`；报给会话的这台手机的窗口大小 → `natural 列 行`
@@ -109,6 +111,9 @@ enum TestDriver {
             t.send(Bytes((text + "\r").utf8))
             say("typed")
         }
+        if args.contains("-test-keys") {
+            guard await keys(t) else { return }
+        }
         if args.contains("-test-wheel") {
             var rolled = false
             for _ in 0..<300 {
@@ -124,6 +129,34 @@ enum TestDriver {
         if value("-test-push-token") != nil {
             await openPushed()
         }
+    }
+
+    /// 软键盘上面那一排、「快捷键」菜单：照会话里的程序现在要的写法发（宿主那头的终端把收到的回显出来，测试照它对）
+    private static func keys(_ t: TerminalSession) async -> Bool {
+        let s = TerminalSurface.of(t)
+        guard ["Esc", "Shift Tab", "/", "上"].allSatisfy({ s.testTap($0) }), s.testShortcut("选模型"), s.testTap("换行") else {
+            say("keys fail no_key")
+            return false
+        }
+        say("keys legacy")
+        t.send(Bytes("kitty\r".utf8))
+        var on = false
+        for _ in 0..<300 where !on {
+            try? await Task.sleep(for: .milliseconds(100))
+            on = s.testKitty
+        }
+        guard on else {
+            say("keys fail no_kitty")
+            return false
+        }
+        guard ["Esc", "Shift Tab", "换行"].allSatisfy({ s.testTap($0) }) else {
+            say("keys fail no_key")
+            return false
+        }
+        // 开了 kitty 键盘协议的换行不是 LF：再敲一个回车把这一行交出去（不然留在那头的行缓冲里，后面敲的命令就对不上了）
+        t.send(Bytes("\r".utf8))
+        say("keys kitty")
+        return true
     }
 
     /// 写给小组件的那一份（AppModel.updateGlance）：自己每秒取一次（接上终端以后 App 不再隔一阵取），直到里面有账号
