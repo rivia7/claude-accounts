@@ -2,7 +2,7 @@
 
 `cca` 按 GitHub Releases 分发，是单个签名文件：bash 3.2 主体 + 路由器端 busybox ash（`router_sh`）和 ruby（`router_rb`），文件最后接着四种机器的辅助程序（`cca-core`，Rust，源码在 `cli/`；bash 里的 `py 子命令 …` 就是运行它。它原来是内嵌的 Python，函数名都没变：文档里说“辅助程序的 `xxx`”，在 `cli/src` 里按名字找）。新功能的 bash 部分写进 `cca`，辅助程序的部分写进 `cli/src`。管三种工具的账号：Claude Code（`cca …`）、Codex（`cca codex …`）和 Antigravity（`cca agy …`）。
 
-这一份只放每次都要守的规矩、要一起改的地方和索引。各块怎么实现、实测过什么、怎么测，按主题写在 `docs/dev/` 下：动到哪一块，先读末尾「细节在哪」里对应的那一份。改了行为就顺手改那一份；新功能写进最贴近的那一份，没有就新建一份、加进索引。`tests/`、`macos/`、`cli/`、`ios/` 下各有一份 CLAUDE.md，读那里的文件时自动加载；只跟 Team、远程会话、远程启动、手机上的账号、Codex / agy 的通知有关的「要一起改的」在 `.claude/rules/team.md`、`remote.md`、`launch.md`、`phone-accounts.md`、`notify.md`，读到它们开头 `paths` 里列的文件时自动加载。这几份和这一份都有大小上限（`tests/claude_md_size.sh`，回归里查）：只跟某一块有关的规矩写进那一块的那一份，别往这里加。
+这一份只放每次都要守的规矩、要一起改的地方和索引。各块怎么实现、实测过什么、怎么测，按主题写在 `docs/dev/` 下：动到哪一块，先读末尾「细节在哪」里对应的那一份。改了行为就顺手改那一份；新功能写进最贴近的那一份，没有就新建一份、加进索引。`tests/`、`macos/`、`cli/`、`ios/` 下各有一份 CLAUDE.md，读那里的文件时自动加载；只跟 Team、远程会话、远程启动、手机上的账号、Codex / agy 的通知、折合金额有关的「要一起改的」在 `.claude/rules/team.md`、`remote.md`、`launch.md`、`phone-accounts.md`、`notify.md`、`cost.md`，读到它们开头 `paths` 里列的文件时自动加载。这几份和这一份都有大小上限（`tests/claude_md_size.sh`，回归里查）：只跟某一块有关的规矩写进那一块的那一份，别往这里加。
 
 ## 命令
 - `bash -n cca && bash -n install.sh` — 快速语法检查
@@ -59,6 +59,9 @@
 - 工具差异集中在辅助程序的 `Tool`（`cli/src/core/tool.rs`：claude、codex、agy 三份，按 `CCA_TOOL` 选出当前的 `t()`，原来的 `T`）和 bash 的 `TOOL`（`tool xxx` 调成对的 `claude_xxx` / `codex_xxx`）；`TOOLS` 的顺序 claude、codex、agy 不能变（端口池按它分）。见 docs/dev/accounts.md
 - 三种工具一样的地位：Claude 有的功能，Codex、Antigravity 能做的都要做；新功能三种一起做、一起测，列工具的文案三种都列；做不了的用开关和 `unsupported` 说清楚。差在哪、还没补的、卡在哪见 docs/dev/parity.md，补上一项就改它
 
+### 几端一起做
+- 一个功能有三端：命令行（`cca`，macOS 和 Linux）、Mac 上的 App、iPhone 上的 App（手机上的数据是配对的电脑放上来的账号的状态，操作经远程管理在电脑那头运行 cca）。新功能、改了的行为同一次在三端都做好、一起测，不往以后放、不写进「还没补的」；手机上的操作怎么加见 ios/CLAUDE.md。只有真做不了的（要电脑上的浏览器、终端、钥匙串的）写进 docs/dev/ios.md「做不了、不做的」，说清楚为什么
+
 ### 界面 App 的接口
 - App 只经 `macos/PROTOCOL.md` 写的接口和 cca 打交道。改了 `_gui hello|state|live`、各个 `--json` 输出、`health.json`、事件，要同时改 PROTOCOL.md、Swift 模型（`macos/Sources/CcaKit/Protocol`）和 regress 的 10g；只能加字段，删改要升 `GUI_API`
 - `cca _gui state|live` 在 `CCA_RO=1` 下跑：只在内存里对账，不写文件、不往 stderr 说。辅助程序里新加会写文件、会说话的对账逻辑也要照这个规矩
@@ -77,12 +80,10 @@
 - `RELEASE_KEY`：`cca` ↔ `install.sh` ↔ `~/.ssh/cca_release_ed25519.pub`（release.sh 会检查）
 - 辅助程序的四个目标：`cca` 的 `helper_find` ↔ `cca-core pack`（`cli/src/cmd/pack.rs`）的 `TARGETS` ↔ `release.sh` 的 `TARGETS` ↔ `install.sh` 查的机器种类；`cca` 里以 `HELPER_SUMS=""` 开头的那一行由 `cca-core pack` 填上；它接在后面的那几段的格式 ↔ `cca` 的 `helper_unpack`（`sed` 切出来、`base64` 解码、`gunzip`）↔ `cli/src/cmd/hub/payload.rs`（同样读那几段，取出 Linux 的两份给 Team 的服务器；它的 `LINUX` 要在 `TARGETS` 里）
 - bash 里 `py 子命令` 的参数和输出 ↔ `cli/src/cmd/` 里那个子命令（`CMDS` 表）
-- Antigravity 的折合金额：agy 会话库里 protobuf 的字段号、日志里认会话 id 的那几句（`cli/src/cmd/cost/agy.rs`）↔ 假 agy 的 `reply`（`tests/tool/fake/agy.rs`）；bash `run_account` 的 `py agy-session-end` ↔ 辅助程序的同名子命令；改了读的规则、Gemini 的价格表要改 `COST_BUILD`
 - 辅助程序里的常量 ↔ tests/ 下把它当黑盒测的那几份里写死的同一个值：`UDP_HELPER`（`cli/src/cmd/corenet/udp.rs`）↔ `tests/local_udp.rs`，`LEAK_FAIL_TTL`（`cli/src/cmd/leak.rs`）↔ `tests/isolation_leaks.rs`
 - App 的接口：PROTOCOL.md ↔ Swift 模型 ↔ regress 的 10g；`router_sh` 的 `status` 输出 ↔ `cmd_gui_live` 的 `GUI_SLOT_RE`（regress 守着）
-- Claude App 的会话记下账号（`cca cost hook`）：写进用户共享的 `~/.claude/settings.json` 的命令（`cost.rs` 的 `desktop_hook_command`、`DESKTOP_HOOK_MARK`）↔ bash 的 `_session-start` 分支（`--desktop` 原样交给 `py session-start`）↔ `cmd_session_start` 的 `--desktop`：已经加上的 hook 留在各台设备的设置里，改了这几处也要一直认原来的命令（`off`、卸载照 `DESKTOP_HOOK_MARK` 认出它）；同意项 `cost_hook`、结果 `cost_hook`、`unattributed.app_hook`：`cca` ↔ PROTOCOL（2.2、3.5、4.1、4.2）↔ Swift 的 `ConsentItem`、`ResultCode`、`CostAppHook` ↔ `macos/Tests/Fixtures/state.json`
 - `VERSION` ↔ `WhatsNew.swift` 最前面的 `ReleaseNote`（`macos/test.sh` 查用词和版本先后）
-- Team（同步服务器、部署、托管平台、证书助手、线上格式、节点、界面里的 Team）和远程会话（中转、端到端加密、网页端、iOS 的 App、SwiftTerm、和手机配对、每个 Team 各用各的中转服务器）的成对修改在 `.claude/rules/team.md`、`.claude/rules/remote.md`，远程启动（模板、启动器、手机和电脑上新建会话）在 `.claude/rules/launch.md`，手机上的账号和额度的通知（iPhone 的「账号」页、Mac App 在本机弹的）在 `.claude/rules/phone-accounts.md`，Codex、Antigravity 的「做完了 / 在等你」（notify、状态栏命令、这台 Mac 上弹的）在 `.claude/rules/notify.md`：读到它们开头 `paths` 里列的文件时自动加载；只改 `cca` 里 bash 那一侧（`cmd_team`、`team_deploy`、`hub_deploy_*`、`remote_*`、`launcher_*`、`run_account` 的 `HOSTCMD` 和 `LAUNCH_ARGS`、`_remote-hook`、`_agy-statusline`）时自己先读。这几块新的成对修改也写进那几份
+- Team（同步服务器、部署、托管平台、证书助手、线上格式、节点、界面里的 Team）和远程会话（中转、端到端加密、网页端、iOS 的 App、SwiftTerm、和手机配对、每个 Team 各用各的中转服务器）的成对修改在 `.claude/rules/team.md`、`.claude/rules/remote.md`，远程启动（模板、启动器、手机和电脑上新建会话）在 `.claude/rules/launch.md`，手机上的账号和额度的通知（iPhone 的「账号」页、Mac App 在本机弹的）在 `.claude/rules/phone-accounts.md`，Codex、Antigravity 的「做完了 / 在等你」（notify、状态栏命令、这台 Mac 上弹的）在 `.claude/rules/notify.md`，折合金额（Antigravity 的会话库、Claude App 的会话记下账号）在 `.claude/rules/cost.md`：读到它们开头 `paths` 里列的文件时自动加载；只改 `cca` 里 bash 那一侧（`cmd_team`、`team_deploy`、`hub_deploy_*`、`remote_*`、`launcher_*`、`run_account` 的 `HOSTCMD`、`LAUNCH_ARGS` 和 `py agy-session-end`、`_remote-hook`、`_agy-statusline`、`cost_hook`、`_session-start`）时自己先读。这几块新的成对修改也写进那几份
 - `README.md`（中文）↔ `README.en.md`（英文）：同样的小节、同样的内容，一起改；`docs/images/` 的截图是界面 App 调试版的截图模式用演示数据截的（macos/README.md「看界面（截图）」），界面改了要重截
 
 ## 细节在哪
