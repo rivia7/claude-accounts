@@ -104,9 +104,6 @@ struct AccountCensus: Equatable {
     /// 在用、同时有要用户动手的问题的（算在「在用」里，不算进上面几样）
     var workingTroubled = 0
 
-    /// 要用户动手的：没登录、登错号、登录失效、端口或出口有问题（在用的也算；额度用完只是等，不算）。底下「总览」的角标照它（Mac App 侧栏「N 个要处理」）
-    var needsAttention: Int { absent + wrongPerson + expired + unwell + workingTroubled }
-
     init(_ all: [AccountStatus], now: Double) {
         total = all.count
         for a in all {

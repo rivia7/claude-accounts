@@ -139,10 +139,11 @@ private struct TeamFilter: View {
                 ForEach([AccountShelf.TeamPick.all] + shelf.teamPicks, id: \.self) { Text(Texts.teamPick($0)).tag($0) }
             }
         } label: {
-            Label(Texts.teamPick(shelf.team), systemImage: "person.3")
-                .font(.footnote.weight(.medium))
-                .lineLimit(1)
+            FilterChipLabel(title: Texts.teamPick(shelf.team), systemImage: "person.3", on: shelf.team != .all)
         }
+        .tint(.primary)
+        // 一行里先照顾它（旁边那句话换行，它不挤成省略号）
+        .layoutPriority(1)
         .accessibilityLabel("按 Team 筛选账号")
         .accessibilityValue(Texts.teamPick(shelf.team))
     }

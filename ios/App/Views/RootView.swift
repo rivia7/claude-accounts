@@ -10,6 +10,10 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var phase
+    /// 正看着的终端（AppModel.viewedTerminalMark）：系统在后台关掉 App 时随场景留着，下次打开照它接上（AppModel.restore）；
+    /// 用户自己划掉 App 的，系统不留
+    @SceneStorage("viewedTerminal") private var viewedTerminal = ""
 
     /// iPad、横着够宽：分栏（侧栏里是那几页，「远程会话」左边列表、右边几个终端：SessionsSplit）。iPhone 横过来也可能是 regular，不算
     private var wide: Bool { UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular }
@@ -31,9 +35,6 @@ struct RootView: View {
                                 .demoSubtitle()
                         }
                     }
-                    // 角标照 Mac App 侧栏那几行右边的标签：总览「N 个要处理」、远程会话「已接入 N 个」、共享与同步「Team 要处理」
-                    // （这里是几台电脑）。标签栏的角标只有数字、只有一种颜色（Mac 上是橙的、绿的）
-                    .badge(model.accountsNeedingAttention)
                     Tab("用量统计", systemImage: "chart.bar", value: AppTab.stats) {
                         NavigationStack(path: $model.statsPath) {
                             UsageStatsView()
@@ -61,6 +62,9 @@ struct RootView: View {
                             }
                         }
                     }
+                    // 角标照 Mac App 侧栏那几行右边的标签：远程会话「已接入 N 个」、共享与同步「Team 要处理」（这里是几台电脑）。标签栏的角标
+                    // 只有数字、只有一种颜色（Mac 上是绿的、橙的）。总览不放（Mac 侧栏那一行的「N 个要处理」）：系统画成红色的数字，像有新消息，
+                    // 要处理的账号在总览的卡片上说
                     .badge(model.attachedCount)
                     Tab("共享与同步", systemImage: "person.3", value: AppTab.sharing) {
                         NavigationStack {
@@ -109,6 +113,14 @@ struct RootView: View {
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled, guideReady else { return }
             model.guide.startIfNeeded()
+        }
+        .onChange(of: model.viewedTerminalMark) { _, v in viewedTerminal = v }
+        // 打开以后头一次到前台：上次被系统关掉以前正看着的终端照样接上（只这一次；记着的换成现在的）
+        .onChange(of: phase, initial: true) { _, p in
+            guard p == .active else { return }
+            let saved = viewedTerminal
+            viewedTerminal = model.viewedTerminalMark
+            model.restore(saved)
         }
     }
 

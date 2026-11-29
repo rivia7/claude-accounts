@@ -6369,11 +6369,15 @@ gui_hello() {
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
 	printf '"gui":{"app":%s,"app_version":%s,"staged_version":%s}}\n' "$(jstr "$GUI_APP")" "$(jopt "$av")" "$(jopt "$sv")"
 }
-gui_state() {   # bash 才知道的（找到的命令、App、Chrome）经环境变量交给 py gui-state；stdin 是路由器端代码（算同步摘要）
+gui_env() {   # 导出 bash 才知道的（找到的命令、App、Chrome）：辅助程序的快照（gui_snapshot）照它们说装没装。py gui-state 和
+	# remote-status（放给配对的手机的账号状态）都要：少了它，手机上说那台电脑没装 Claude App、没装命令
+	export CCA_GUI_CLAUDE_BIN="$CLAUDE_BIN" CCA_GUI_CODEX_BIN="$CODEX_BIN" CCA_GUI_AGY_BIN="$AGY_BIN"
+	export CCA_GUI_CLAUDE_APP="$(claude_app_path)" CCA_GUI_CODEX_APP="$(codex_app_path)" CCA_GUI_CHROME="$(has_chrome && echo 1)"
+}
+gui_state() {   # stdin 是路由器端代码（算同步摘要）
 	[ -f "$CFG" ] || die "还没安装：请在终端里运行 $SELF install"
-	{ router_sh; router_rb; } | CCA_RO=1 CCA_VERSION="$VERSION" CCA_GUI_CLAUDE_BIN="$CLAUDE_BIN" CCA_GUI_CODEX_BIN="$CODEX_BIN" \
-		CCA_GUI_AGY_BIN="$AGY_BIN" CCA_GUI_CLAUDE_APP="$(claude_app_path)" CCA_GUI_CODEX_APP="$(codex_app_path)" \
-		CCA_GUI_CHROME="$(has_chrome && echo 1)" py gui-state
+	gui_env
+	{ router_sh; router_rb; } | CCA_RO=1 CCA_VERSION="$VERSION" py gui-state
 }
 gui_live() {   # 端口池的实况：在家看路由器（经 SSH 跑这一版 router_sh 的 status，不依赖路由器上部署的版本），在外面看内置代理
 	local route=none out="" rc=0 host="" g p node who
@@ -8944,7 +8948,7 @@ main() {
 		_presence-agent) CCA_SELF="$SELF" exec "$HELPER" presence-agent ;;   # 后台：这台 Mac 的设备统计上报进程（见 py 的 presence 一节）
 		_key-sync) shift; CCA_SELF="$SELF" exec "$HELPER" key-sync "$@" ;;   # 后台：记下备查的 API key 经设备统计的服务器加密同步（见 py 的 keyshare 一节）
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
-		_remote-status) CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" remote-status ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1）
+		_remote-status) gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" remote-status ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
 		_dock-tidy) shift; cmd_dock_tidy "$@" ;;   # 后台：cca 打开的 App 实例退出后整理程序坞（见 py 的程序坞一节；终端交接的脚本也调，PROTOCOL 6）
 		_dock-wait) shift; cmd_dock_wait "$@" ;;   # 后台小 App 里：等 cca 打开的实例退出，再整理程序坞
 		gui) shift; cmd_gui "$@" ;;

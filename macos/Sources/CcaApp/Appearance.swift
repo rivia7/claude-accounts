@@ -108,6 +108,7 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("额度用完、恢复时通知", isOn: Binding(get: { UsageNotifier.shared.enabled }, set: { UsageNotifier.shared.enabled = $0 }))
+                    .neutralSwitch()
                 Text("账号的 5 小时或本周额度用完时提醒一次，到重置时间再提醒一次（App 没打开也会提醒）。点击通知可打开那个账号。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -118,6 +119,7 @@ struct SettingsView: View {
             Section("新手引导") {
                 Toggle("显示细节（端口、纯净度等）",
                        isOn: Binding(get: { guide.showDetails }, set: { if $0 != guide.showDetails { guide.toggleDetails() } }))
+                    .neutralSwitch()
                 HStack {
                     Button("查看新手教程") {
                         WindowOpener.shared.showMain()

@@ -40,6 +40,16 @@ enum Surface {
     /// 用量条的底槽
     static let track = Color.primary.opacity(0.09)
     static let hairline = Color.primary.opacity(0.12)
+    /// 开着的开关（`neutralSwitch`）：系统的灰，深浅色下都看得出开着
+    static let switchOn = Color(nsColor: .systemGray)
+}
+
+extension View {
+    /// 开关（`Toggle` 的 `.switch`）：开着时是中性的灰（`Surface.switchOn`），不跟系统的强调色——一页里别的控件（菜单、按钮）都是
+    /// 中性的，只有开关一块蓝太跳（macos/README.md「界面的规矩」）。App 里的开关都用它
+    func neutralSwitch() -> some View {
+        toggleStyle(.switch).tint(Surface.switchOn)
+    }
 }
 
 enum Palette {

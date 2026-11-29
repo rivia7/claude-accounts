@@ -199,7 +199,7 @@ private struct RemoteSessionList: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .toggleStyle(.switch)
+            .neutralSwitch()
             .disabled(doc == nil || model.remoteBusy)
             if let doc, !doc.relayAvailable {
                 Divider()
@@ -532,7 +532,7 @@ private struct RemotePeerLine: View {
         let blocked = model.remoteLaunchBlocked(peer)
         return HStack(spacing: 8) {
             Toggle("允许远程启动", isOn: Binding(get: { peer.launch }, set: { model.setRemoteLaunch(peer, $0) }))
-                .toggleStyle(.switch)
+                .neutralSwitch()
                 .controlSize(.mini)
                 .disabled(model.remoteBusy || blocked != nil)
             Text(blocked ?? (peer.launch ? "它能用「远程启动」里的模板在这台 Mac 上新建会话" : "打开后它能用「远程启动」里的模板在这台 Mac 上新建会话"))
@@ -548,7 +548,7 @@ private struct RemotePeerLine: View {
         let blocked = model.remoteManageBlocked(peer)
         return HStack(spacing: 8) {
             Toggle("允许远程管理", isOn: Binding(get: { peer.manage }, set: { model.setRemoteManage(peer, $0) }))
-                .toggleStyle(.switch)
+                .neutralSwitch()
                 .controlSize(.mini)
                 .disabled(model.remoteBusy || blocked != nil)
             Text(blocked ?? (peer.manage ? "它能在手机上让这台 Mac 查用量、统计折合金额、改别名和顺序、重置额度" : "打开后它能在手机上让这台 Mac 查用量、统计折合金额、改别名和顺序、重置额度"))

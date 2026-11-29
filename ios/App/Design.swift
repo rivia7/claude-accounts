@@ -26,6 +26,30 @@ enum Surface {
     static let hairline = Color.primary.opacity(0.12)
 }
 
+/// 下拉筛选的按钮（总览的按 Team 筛、折合金额的看哪台设备）：和按套餐筛的胶囊一个样子，中性色、不用强调色（菜单按钮默认是蓝字，
+/// 一排灰的胶囊旁边只有它一块蓝，太跳）。筛着（不是「全部」）时和选着的胶囊一样底色深一些、带边；右边的上下箭头说点开是一个菜单
+struct FilterChipLabel: View {
+    let title: String
+    var systemImage: String?
+    var on = false
+
+    var body: some View {
+        let shape = Capsule()
+        HStack(spacing: 4) {
+            if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+            Text(title).lineLimit(1).truncationMode(.middle)
+            Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(.secondary)
+        }
+        .font(.footnote.weight(on ? .semibold : .medium))
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+        .background(shape.fill(on ? Color.primary.opacity(0.12) : Surface.tile))
+        .overlay(shape.strokeBorder(on ? Color.primary.opacity(0.28) : Surface.hairline, lineWidth: on ? 1 : 0.5))
+        .contentShape(shape)
+    }
+}
+
 /// 用量的颜色档（和 Mac App 的 Palette.usage 一样：固定的语义色）：70% 以下绿、70–89% 橙、90% 以上红
 enum Palette {
     static func usage(percent: Double) -> Color { UsageTint.color(percent) }

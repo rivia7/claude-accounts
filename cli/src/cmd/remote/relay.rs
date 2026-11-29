@@ -335,8 +335,13 @@ impl Tunnel {
         self.out.len()
     }
 
-    /// 排进去（分成一条条记录）；真正写出去在 `flush`
+    /// 排进去（分成一条条记录）；真正写出去在 `flush`。空的也封成一条：`tick` 每 20 秒说一声靠它（`chunks` 对空的切片一条都不给，
+    /// 3.8.0 和以前的版本因此从来没说过，对面看闲着的会话一直没动静：手机回到前台当成断了重新接、60 秒没听到就断开）
     pub fn send(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            let rec = self.chan.seal(data);
+            self.out.extend(rec);
+        }
         for part in data.chunks(crypto::RECORD_MAX) {
             let rec = self.chan.seal(part);
             self.out.extend(rec);
@@ -521,6 +526,9 @@ mod tests {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let chan = handshake_viewer(&mut s, &peer_of_viewer, &p, sid, fpv).unwrap();
         let mut t = Tunnel::new(s, chan).unwrap();
+        // 空的也封成一条（tick 每 20 秒说一声的就是它）：对面解出来是空的，接着收后面的
+        t.send(b"");
+        assert!(t.pending() > 0, "空的没封成一条记录");
         let big: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         t.send(b"hello");
         t.send(&big);

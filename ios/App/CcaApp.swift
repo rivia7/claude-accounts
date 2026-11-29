@@ -20,7 +20,11 @@ struct CcaApp: App {
     init() {
         let args = ProcessInfo.processInfo.arguments
         let model = AppModel(demo: args.contains("-demo"))
-        if args.contains("-screen") || args.contains(where: { $0.hasPrefix("-test-") }) { model.guide.automatic = false }
+        if args.contains("-screen") || args.contains(where: { $0.hasPrefix("-test-") }) {
+            model.guide.automatic = false
+            // 截图、界面测试时不照上次的接（-test-restore 测的就是它）
+            model.restorable = args.contains("-test-restore")
+        }
         _model = State(initialValue: model)
         Notifier.start(model)
     }

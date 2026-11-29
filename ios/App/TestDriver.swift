@@ -1,6 +1,7 @@
 #if DEBUG
 import CcaRemoteKit
 import Foundation
+import UIKit
 
 /// 只在调试版里：tests/ios_kit.rs 的 in_the_simulator 在模拟器里开 App，用启动参数让它自己走一遍（不点界面），结果一行一行打到 stdout：
 /// - `-test-pair <链接>`：直接配对（不问那一句）→ `pair ok <配对编号>` / `pair fail <原因>`
@@ -9,6 +10,8 @@ import Foundation
 ///   `launch size 列 行`（新会话照多大起）、`launch ok <新会话的编号>` / `launch fail <原因码> <App 说的那句话>`；起来了接着像 -test-attach 那样
 ///   接入它（`state open` …，后面几项照样）。那台电脑的 cca 让挑账号时（3.7.10 起）挑 `-test-account <名字>` 给的那个，没给的话能挑的只有
 ///   一个时挑它，挑不出来是 `launch fail no_pick`
+/// - `-test-restore`（不带 -test-pair、-test-attach）：当成被系统关掉以后再打开，照场景里记着的接上（AppModel.restore；别的 -test- 开关在时
+///   不接），等它把终端接上、显示出来 → `restored 会话编号` / `restore fail none`（60 秒没有），接着像 -test-attach 那样（`state open` …，后面几项照样）
 /// - `-test-type <文字>`：接上以后敲进去（\r 结尾）
 /// - `-test-keys`：（敲完以后）点软键盘上面那一排的 Esc、⇧Tab、/、↑，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→
 ///   `keys legacy`；然后敲 `kitty`（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、⇧Tab、换行再敲一个 \r → `keys kitty`
@@ -22,6 +25,12 @@ import Foundation
 ///   推送服务收到的那一份），像通知扩展那样解开 → `pushed 标题|副标题|正文|会话编号`（解不开是 `pushed fail`）
 /// - `-test-glance`：配好以后（或者本来就配过）每秒取一次，等写给小组件的那一份里有账号，像小组件那样读（GlanceStore：只在共用的
 ///   分组里找）→ `glance 几个账号 工具:名字:标签=百分比,…`（头一个账号；60 秒还没有是 `glance none`）
+/// - `-test-watch`：（接上、上面几项做完以后）一直看着：会话的状态变了 → `state …`；App 到了后台 → `phase background 还能在后台运行几秒`
+///   （AppModel.wentBackground 向系统要的那一会儿；没要到是 -1）；回到前台 → `phase active 在后台时最长停了几秒`（挂起过的话就是
+///   挂起了多久），再等 4 秒（Attachment.nudge 看连接还活不活着要 3 秒）、等会话接着（最多 60 秒）→ `back open 回来以后过了几秒` /
+///   `back fail 状态`；带了 `-test-again <文字>` 时接着敲进去（\r 结尾）→ `typed again`（tests/ios_kit.rs 的 back_from_the_background）。
+///   App 的状态（UIApplication.applicationState）每变一次另说一句 `app active|inactive|background`；连接的事（CcaRemoteKit 的
+///   `Attachment.spy`）另说 `link drop 原因`、`link wake 回到前台时多久没听到对面`、`link grace 等了一会儿再看`（查问题用）
 /// 正式版没有这些（`#if DEBUG`）
 @MainActor
 enum TestDriver {
@@ -34,6 +43,12 @@ enum TestDriver {
 
     /// Pusher 起来之前
     static func prepare() {
+        // 只看着连接的（-test-watch）也不弹「能不能发通知」：弹着的时候 App 一直是 inactive，回到前台也到不了 active
+        if args.contains("-test-watch") {
+            Pusher.shared.testing = true
+            // 连接的事（查问题用：断开的原因、回到前台时多久没听到对面）
+            Attachment.spy = { w in Task { @MainActor in say("link " + w) } }
+        }
         guard value("-test-push-token") != nil else { return }
         Pusher.shared.testing = true
         Pusher.shared.spy = { say($0) }
@@ -76,6 +91,15 @@ enum TestDriver {
         if let id = value("-test-launch") {
             guard let launched = await launch(model, id) else { return }
             t = launched
+        } else if args.contains("-test-restore") {
+            var restored: TerminalSession?
+            for _ in 0..<600 where restored == nil {
+                restored = model.terminal
+                if restored == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            }
+            guard let restored else { return say("restore fail none") }
+            say("restored \(restored.session.sid)")
+            t = restored
         } else {
             guard args.contains("-test-attach") else { return }
             var target: (Peer, RemoteSession)?
@@ -128,6 +152,66 @@ enum TestDriver {
         }
         if value("-test-push-token") != nil {
             await openPushed()
+        }
+        if args.contains("-test-watch") {
+            await watch(t)
+        }
+    }
+
+    /// -test-watch（见最上面）：每 0.1 秒看一眼；App 挂起时这里也停着，回来以后最长的那一段间隔就是挂起了多久
+    private static func watch(_ t: TerminalSession) async {
+        var state = "\(t.state)"
+        func report() {
+            let now = "\(t.state)"
+            guard now != state else { return }
+            state = now
+            say("state \(stateWord(t.state))")
+        }
+        var away = false
+        var seen = UIApplication.shared.applicationState
+        var tick = Date(), longest = 0.0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+            let now = Date()
+            longest = max(longest, now.timeIntervalSince(tick))
+            tick = now
+            report()
+            let app = UIApplication.shared.applicationState
+            if app != seen {
+                seen = app
+                say("app " + (app == .active ? "active" : app == .inactive ? "inactive" : "background"))
+            }
+            switch app {
+            case .background where !away:
+                away = true
+                longest = 0
+                // 等 AppModel.wentBackground 要到那一会儿（场景的 phase 变了以后 onChange 才到）
+                try? await Task.sleep(for: .milliseconds(500))
+                tick = Date()
+                // 没要到时系统说的是最大的那个数（Int 装不下）：说 -1
+                let left = UIApplication.shared.backgroundTimeRemaining
+                say("phase background \(left < 1e6 ? Int(left.rounded()) : -1)")
+            case .active where away:
+                away = false
+                say(String(format: "phase active %.0f", longest))
+                let back = Date()
+                while !Task.isCancelled, Date().timeIntervalSince(back) < 4 || (!t.isOpen && !t.isClosed && Date().timeIntervalSince(back) < 60) {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    report()
+                }
+                guard t.isOpen else {
+                    say("back fail \(stateWord(t.state))")
+                    continue
+                }
+                say(String(format: "back open %.1f", Date().timeIntervalSince(back)))
+                if let text = value("-test-again") {
+                    t.send(Bytes((text + "\r").utf8))
+                    say("typed again")
+                }
+                tick = Date()
+            default:
+                break
+            }
         }
     }
 

@@ -3549,6 +3549,10 @@ ok "界面 App 里和手机配对（cca remote pair --web）：同意的范围�
 # 配好了手机就在后台放一轮这台 Mac 上账号的状态（cca _remote-status，docs/dev/remote.md「手机上的账号」）：它也在问服务器，等它放完再往下
 WPID="${wj%% *}"; for i in $(seq 1 100); do grep -q '"put"' "$H/.cca/remote/status.json" 2>/dev/null && break; sleep 0.1; done
 ok "配好了手机：在后台给它放一轮这台 Mac 上账号的状态（cca _remote-status），服务器收下了；这台 Mac 记着的（remote/status.json，600）只有摘要和时间，没有邮箱" '"$TESTBIN" check -f "j=$H/.cca/remote/status.json" "j[\"pids\"][\"$WPID\"][\"put\"] > 0" && [ "$(stat -f %Lp "$H/.cca/remote/status.json")" = 600 ] && ! grep -q "example.com" "$H/.cca/remote/status.json"'
+# 放给手机的账号状态里「装没装」照 bash 找到的说（gui_env 交给辅助程序的快照，和 _gui state 一样）：以前后台的 _remote-status 没带上，
+# 手机上说那台电脑没装 Claude App、没装命令。手机那一头照 server/README.md 自己解开（cca-test spec dstatus）
+out=$("$TESTBIN" spec dstatus "$T/phone" "$GLPORT" "$WPID" "${wj#* }" 2>&1); rc=$?
+ok "放给手机的账号状态照这台 Mac 找到的说装没装：Claude 账号不说没装 Claude App、没装 claude 命令（后台的 _remote-status 经 gui_env 带上 bash 找到的）" '[ $rc -eq 0 ] && printf "%s" "$out" | "$TESTBIN" check -f d=- "a = [x for x in d[\"accounts\"] if x[\"tool\"] == \"claude\" and x[\"kind\"] == \"oauth\"]; len(a) > 0 and all(x.get(\"why\", {}).get(\"app\") != \"app_missing\" and x.get(\"why\", {}).get(\"cli\") != \"tool_missing\" for x in a)"'
 # 远程启动（docs/dev/launch.md）：模板（cca remote template）、让配对的设备能用模板新建会话（cca remote allow 名字 launch on，先同意）、等它来的
 # 后台进程（macOS 上是用户的 LaunchAgent：假的 launchctl 照 launchd 那样起它，它连着阁楼组的服务器）。手机怎么起会话、启动器拒绝什么在
 # tests/remote_launch.rs、tests/ios_kit.rs（unit 一节）；这里测命令行这一层。lal：这台机器上的配对、启动器（--local：不问服务器，它按设备限流）

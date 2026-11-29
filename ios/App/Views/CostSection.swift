@@ -31,10 +31,18 @@ struct CostSection: View {
         let scope = model.costScopeShown(for: c)
         let options = c.map(Self.options) ?? []
         VStack(alignment: .leading, spacing: 12) {
-            // 一行放不下时「刷新」只画图标
+            // 一行放不下时「刷新」只画图标；还放不下（设备的名字长、手机窄）时选设备、按周按日换到第二行，不把它们挤成省略号
             ViewThatFits(in: .horizontal) {
                 header(c, scope: scope, options: options, compact: false)
                 header(c, scope: scope, options: options, compact: true)
+                VStack(alignment: .trailing, spacing: 8) {
+                    HStack(alignment: .center, spacing: 10) {
+                        title
+                        Spacer(minLength: 8)
+                        refresh(compact: false)
+                    }
+                    HStack(alignment: .center, spacing: 10) { pickers(c, scope: scope, options: options) }
+                }
             }
             if let c {
                 chartTile(c, scope: scope, days: days)
@@ -60,15 +68,31 @@ struct CostSection: View {
 
     private func header(_ c: AccountCost?, scope: CostScope, options: [CostScopeOption], compact: Bool) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            Text("折合金额").font(.headline).accessibilityAddTraits(.isHeader)
+            title
             Spacer(minLength: 8)
-            if options.count >= 2 { CostScopePicker(options: options, shown: scope) }
-            if c != nil { CostGranularityPicker() }
-            if let peer, !account.isAPI, model.manageable(peer) {
-                ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise", busy: model.managingOp(on: peer) == .cost,
-                             blocked: model.manageBlocked(peer), hint: "请电脑立即统计，并与这个账号的其他设备同步", compact: compact) {
-                    model.manage(.cost, on: peer)
-                }
+            pickers(c, scope: scope, options: options)
+            refresh(compact: compact)
+        }
+    }
+
+    private var title: some View {
+        Text("折合金额").font(.headline).accessibilityAddTraits(.isHeader)
+    }
+
+    /// 选设备（用过它的有两台以上时）、按周还是按天（有数据时）
+    @ViewBuilder
+    private func pickers(_ c: AccountCost?, scope: CostScope, options: [CostScopeOption]) -> some View {
+        if options.count >= 2 { CostScopePicker(options: options, shown: scope) }
+        if c != nil { CostGranularityPicker() }
+    }
+
+    /// 那台电脑让这台手机远程管理时的「刷新」
+    @ViewBuilder
+    private func refresh(compact: Bool) -> some View {
+        if let peer, !account.isAPI, model.manageable(peer) {
+            ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise", busy: model.managingOp(on: peer) == .cost,
+                         blocked: model.manageBlocked(peer), hint: "请电脑立即统计，并与这个账号的其他设备同步", compact: compact) {
+                model.manage(.cost, on: peer)
             }
         }
     }

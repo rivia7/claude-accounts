@@ -77,6 +77,7 @@ const OPS: &[(&str, &str, fn(&[String]) -> R<()>)] = &[
     ("dkey", "密钥文件 端口 get | junk | put KEY|- 时间", dkey),
     ("dcost", "密钥文件 端口 公钥文件 get | oget | put 时间 美元 | oput 时间 美元", dcost),
     ("dpair", "密钥文件 端口 join 配对码 | web 配对码 | show 文件", dpair),
+    ("dstatus", "密钥文件 端口 配对编号 配对的密钥", dstatus),
 ];
 
 fn run(args: &[String]) -> i32 {
@@ -593,6 +594,20 @@ fn dpair(a: &[String]) -> R<()> {
     say(&format!("{pid} {}", hex(&p)))
 }
 
+/// 手机查会话列表时取走的账号的状态（server/README.md「账号的状态」）：拿配对的密钥（十六进制，dpair 打印的第二个）解开，打印明文的
+/// JSON；还没放过时打印 null
+fn dstatus(a: &[String]) -> R<()> {
+    arity(a, 4, 4)?;
+    let (key, port, pid) = (a[0].as_str(), port(&a[1])?, a[2].as_str());
+    let p = unhex(&a[3]).or_else(|e| fail(format!("配对的密钥不是十六进制：{e}")))?;
+    let list = call(key, port, "relay_list", obj! { "pids" => list![pid], "have" => obj! {} })?;
+    let Some(st) = list["status"].get(pid).filter(|s| truthy(s)) else { return say("null") };
+    let Some(doc) = spec::status_open(&p, pid, &st["blob"]) else {
+        return fail("账号的状态认证不过：配对的密钥不对");
+    };
+    say(&doc.compact())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +672,7 @@ mod tests {
             &["dcost", "k", "1", "pub", "ooget"],
             &["dpair", "k", "1", "watch", "x"],
             &["dpair", "k", "1", "join"],
+            &["dstatus", "k", "1", "pid"],
         ] {
             assert!(matches!(dispatch(&args(bad)), Err(Stop::Usage(_))), "{bad:?}");
         }

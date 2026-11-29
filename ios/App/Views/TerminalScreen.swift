@@ -131,12 +131,13 @@ struct TerminalMenu: View {
     }
 }
 
-/// 终端上面那一句：正在接入、断了在重新连接、结束了（会话自己退出、退出码不是 0 的说退出码）；断了的可以「重新接入」。接着时没有这一行
+/// 终端上面那一句：正在接入、断了在重新连接、结束了（会话自己退出、退出码不是 0 的说退出码）；断了的可以「重新接入」。接着时没有这一行；
+/// 回到前台以后的几秒里正在重新接上时也没有（TerminalSession.quietlyReconnecting：很快接上的话看不出断过）
 struct TerminalStatusBar: View {
     let session: TerminalSession
 
     var body: some View {
-        if let text = Texts.linkState(session.state) {
+        if let text = Texts.linkState(session.state), !session.quietlyReconnecting {
             HStack(spacing: 10) {
                 if session.state == .connecting || session.state == .retrying {
                     ProgressView().controlSize(.small).tint(.white)

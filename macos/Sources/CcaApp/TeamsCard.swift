@@ -188,7 +188,7 @@ private struct TeamAdminSection: View {
                             Spacer(minLength: 8)
                             if let locked = doc.aliasLock {
                                 Toggle("锁定别名", isOn: Binding(get: { locked }, set: { model.setTeamAliasLock(team, $0) }))
-                                    .toggleStyle(.switch).controlSize(.small)
+                                    .neutralSwitch().controlSize(.small)
                                     .disabled(model.teamBusy || model.flow != nil)
                                     .help("锁定后：各设备统一使用这里的别名，自行改过的会恢复，设备上无法修改（不影响这台 Mac 的账号表）")
                             }

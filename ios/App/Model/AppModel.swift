@@ -415,16 +415,6 @@ final class AppModel {
     /// 一台电脑放上来的账号的状态（那台电脑上的 cca、它所在的服务器都够新、放过一次以后才有）
     func status(_ p: Peer) -> HostStatus? { listings[p.pid]?.status }
 
-    /// 底下「总览」的角标（Mac App 侧栏总览那一行的「N 个要处理」）：各台电脑上要用户动手的账号（没登录、登错号、登录失效，在用的也算；
-    /// 额度用完只是等，不算）。全部工具、全部套餐都算，不跟着「总览」上面的切换、筛选走（Mac 的那一行也不跟）
-    var accountsNeedingAttention: Int {
-        let now = Date().timeIntervalSince1970
-        return peers.reduce(0) { n, p in
-            guard let s = status(p), !s.off else { return n }
-            return n + AccountCensus(s.accounts, now: now).needsAttention
-        }
-    }
-
     /// 底下「远程会话」的角标（Mac App 侧栏那一行的「已接入 N 个」）：开着、还没断开的终端有几个。返回时不断开，这个数提醒还接着几个
     var attachedCount: Int { terminals.filter { !$0.isClosed }.count }
 
@@ -923,17 +913,61 @@ final class AppModel {
         }
     }
 
-    /// App 回到前台（系统设置里的通知开关可能改过：Pusher 对一对登记）
+    /// App 回到前台（系统设置里的通知开关可能改过：Pusher 对一对登记）。开着的终端各看一眼（Attachment.nudge：还接着的照旧，
+    /// 挂起时断了的马上重新接上，放弃了的从头再试）
     func becameActive() {
+        letGo()
         Pusher.shared.sync()
         foreground = true
         for t in terminals { t.nudge() }
         updatePolling()   // 没在看终端：马上查一次
     }
 
+    /// 切到后台、锁屏：开着终端时向系统多要一会儿（holdOn）
     func wentBackground() {
         foreground = false
         updatePolling()
+        for t in terminals { t.asleep() }
+        if terminals.contains(where: { !$0.isClosed }) { holdOn() }
+    }
+
+    /// 切到后台时向系统多要的那一会儿（beginBackgroundTask，iOS 给 30 秒上下）：这段时间里终端照常收发、心跳照说，很快切回来时还接着、
+    /// 画面也是新的。时间到了系统挂起 App，挂起时系统会收走它的连接（模拟器里挂起十几秒回来就没了；宿主那头 60 秒没听到这一头也断开）：
+    /// 再晚回来是 becameActive 让它马上重新接上（TerminalSession.nudge：画面宿主重放，接上前的几秒终端上面不说断了）
+    @ObservationIgnored private var keepAlive = UIBackgroundTaskIdentifier.invalid
+
+    private func holdOn() {
+        guard keepAlive == .invalid else { return }
+        keepAlive = UIApplication.shared.beginBackgroundTask(withName: "远程会话") { [weak self] in self?.letGo() }
+    }
+
+    private func letGo() {
+        guard keepAlive != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(keepAlive)
+        keepAlive = .invalid
+    }
+
+    // MARK: 被系统关掉以后
+
+    /// 正看着的终端（配对的编号、会话、只看）：RootView 记进场景的状态（@SceneStorage）。App 在后台被系统关掉（内存紧张时；用户自己
+    /// 划掉的系统不留这一份）、下次打开时照它接上、显示出来（restore），像没关过一样。没在看终端时是空的
+    var viewedTerminalMark: String {
+        guard viewingTerminal, let t = terminal, !t.isClosed else { return "" }
+        return [t.peer.pid, t.session.sid, t.readOnly ? "1" : "0"].joined(separator: " ")
+    }
+
+    /// 截图、界面测试（-screen、-test-…）时不照上次的接（CcaApp 设）
+    @ObservationIgnored var restorable = true
+    @ObservationIgnored private var restoreTried = false
+
+    /// 打开以后头一次到前台（RootView）：上次被系统关掉以前正看着的那个终端（viewedTerminalMark）照样接上、显示出来
+    /// （和点了通知一样等列表：reopen；会话已经不在了就算了）
+    func restore(_ mark: String) {
+        guard !restoreTried else { return }
+        restoreTried = true
+        let f = mark.split(separator: " ").map(String.init)
+        guard restorable, !isDemo, terminals.isEmpty, f.count == 3 else { return }
+        reopen(peer: f[0], sid: f[1], readOnly: f[2] == "1")
     }
 }
 
@@ -970,6 +1004,11 @@ final class TerminalSession: Identifiable, Hashable {
     @ObservationIgnored private(set) var hostSize: (cols: Int, rows: Int)?
     /// 宿主说了会话的大小交给谁（TerminalSurface 接上以后设）
     @ObservationIgnored var sizeSink: ((Int, Int) -> Void)?
+    /// 接上过（断了又接上时先把终端复位）
+    @ObservationIgnored private var everOpen = false
+    /// 回到前台以后的几秒（nudge）：挂起时断了的这会儿正重新接上，终端上面先不说「连接已断开，正在重新连接…」（quietlyReconnecting）
+    private(set) var resuming = false
+    @ObservationIgnored private var resumeTask: Task<Void, Never>?
 
     init(backend: Backend, peer: Peer, session: RemoteSession, readOnly: Bool, fresh: Bool = false) {
         self.backend = backend
@@ -1014,12 +1053,26 @@ final class TerminalSession: Identifiable, Hashable {
         // 换掉了的那一条（重新接入、关掉以后）再来的事件不算数
         l.onOutput = { [weak self, weak l] b in if let self, self.link === l { self.output(b) } }
         l.onSize = { [weak self, weak l] c, r in if let self, self.link === l { self.hostSized(c, r) } }
-        l.onState = { [weak self, weak l] s in if let self, self.link === l { self.state = s } }
+        l.onState = { [weak self, weak l] s in if let self, self.link === l { self.changed(s) } }
         l.onExit = { [weak self, weak l] c in if let self, self.link === l { self.exitCode = c } }
         l.onNote = { [weak self, weak l] n in if let self, self.link === l { self.noted(n) } }
         link = l
         l.start()
     }
+
+    /// 断了又接上（自己接上的、点了「重新接入」的）：宿主照新接入的补上模式、重放最近的输出。先让终端回到刚打开的样子——CAN（断的时候
+    /// 可能正写到一条序列的半中间）、RIS（整个复位）——不然重放的叠在原来的画面上（网页端 app.js 也这样）。接上的消息排在重放的输出前面
+    /// （Attachment 一个队列里先后交到主线程）
+    private func changed(_ s: Attachment.State) {
+        if s == .open {
+            if everOpen { output([0x18, 0x1B, 0x63]) }
+            everOpen = true
+        }
+        state = s
+    }
+
+    /// 回到前台以后几秒里正在重新接上：终端上面不说断了（很快接上的话画面照旧、宿主重放，看不出断过；这几秒还没接上才说）
+    var quietlyReconnecting: Bool { resuming && (state == .retrying || state == .connecting) }
 
     private func hostSized(_ c: Int, _ r: Int) {
         hostSize = (c, r)
@@ -1052,7 +1105,27 @@ final class TerminalSession: Identifiable, Hashable {
         noted(Note(title: title, body: body))
     }
 
-    func nudge() { link?.nudge() }
+    /// App 到了后台（AppModel.wentBackground）：在后台时断了、正在重新接的也不说断了——看不见，回来那一下的动画里也不闪一下；
+    /// 回到前台以后 nudge 再给几秒
+    func asleep() {
+        resumeTask?.cancel()
+        resuming = true
+    }
+
+    /// App 回到前台（AppModel.becameActive）：还接着的照旧，挂起时断了的马上重新接上（Attachment.nudge）；接上之前的几秒不说断了
+    func nudge() {
+        link?.nudge()
+        resuming = true
+        resumeTask?.cancel()
+        resumeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.resumeGrace))
+            guard !Task.isCancelled else { return }
+            self?.resuming = false
+        }
+    }
+
+    /// 回到前台以后这么久里正在重新接上的不说断了（Attachment.nudge 看连接还活不活着要 3 秒，接上一般一两秒）
+    static let resumeGrace = 5.0
 
     /// 重新接入（断了、没接上以后，用户点的）
     func reconnect(cols: Int, rows: Int) {

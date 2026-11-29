@@ -22,7 +22,7 @@ struct ClientUpdatesPage: View {
                         // 说明占满一行：两个开关都靠右、上下对齐
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .toggleStyle(.switch)
+                    .neutralSwitch()
                     .disabled(model.clientUpdates == nil || model.clientUpdatesBusy)
                     // 旧版 cca 没有 auto_install：没有这个开关
                     if model.clientUpdates?.autoInstall != nil {
@@ -38,7 +38,7 @@ struct ClientUpdatesPage: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .toggleStyle(.switch)
+                        .neutralSwitch()
                         .disabled(model.clientUpdates?.mode != "auto" || model.clientUpdatesBusy)
                     }
                     if model.hello?.devMode == true || model.isFixtureMode {

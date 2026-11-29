@@ -42,6 +42,8 @@ final class Link: @unchecked Sendable {
     private var beat: DispatchSourceTimer?
     /// 最后一次听到对面（秒，单调时钟）
     private(set) var heard = monotonic()
+    /// 心跳上一次轮到的时候（单调时钟）：隔了好久才轮到的那一下是 App 挂起过
+    private var beatAt = 0.0
 
     init(host: String, port: UInt16, tid: String, tkey: Bytes, channel: Channel, cols: Int, rows: Int, readOnly: Bool, first: Bytes? = nil,
          queue: DispatchQueue, events: Events) {
@@ -137,10 +139,14 @@ final class Link: @unchecked Sendable {
                 try write(first)
             } else {
                 try write(Frame.make(Frame.hello, [1, (readOnly ? Frame.readOnly : 0) | Frame.zoom] + Frame.size(cols, rows)))
-                // 两头每 20 秒说一声（空的记录），60 秒没听到对面就算断了
+                // 两头每 20 秒说一声（空的记录），60 秒没听到对面就算断了。隔了 30 秒以上才轮到的这一下：App 挂起过（切到后台、锁屏），
+                // 挂起时内核替它收着的还没交上来，这一下只说一声、不算账（回到前台时 Attachment.nudge 另外看）
+                beatAt = monotonic()
                 beat = after(20, repeating: 20) { [weak self] in
                     guard let self else { return }
-                    if monotonic() - self.heard > 60 {
+                    let now = monotonic(), late = now - self.beatAt > 30
+                    self.beatAt = now
+                    if !late, now - self.heard > 60 {
                         self.finish("lost")
                     } else {
                         self.guarded { try self.stream.send(self.channel.seal([])) }
@@ -244,8 +250,21 @@ final class Link: @unchecked Sendable {
     }
 
     /// 当成连接断了（外面看出来的：App 挂起过，好一阵没听到对面）
-    func lost() {
-        queue.async { self.finish("lost") }
+    func lost(_ why: String = "lost") {
+        queue.async { self.finish(why) }
+    }
+
+    /// 回到前台（Attachment.nudge）：马上说一声（宿主 60 秒没听到这一头就断开）。回：多久没听到对面了（秒）
+    func wake() -> Double {
+        queue.sync {
+            if !done, phase == .open, first == nil { guarded { try stream.send(channel.seal([])) } }
+            return monotonic() - heard
+        }
+    }
+
+    /// 多久没听到对面了（秒）
+    func quiet() -> Double {
+        queue.sync { monotonic() - heard }
     }
 
     /// 在 queue 上调
@@ -264,8 +283,10 @@ final class Link: @unchecked Sendable {
     }
 }
 
+/// 秒，单调时钟，睡眠的时间也算（CLOCK_MONOTONIC；DispatchTime 的 uptime 不算）：手机锁屏睡过一阵回来，「多久没听到对面」「试了多久」
+/// 照真过去的时间算——不然睡了十分钟还以为刚听到过对面，连接早断了也要再等一分钟才看出来
 func monotonic() -> Double {
-    Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+    Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9
 }
 
 /// 一个会话在这台设备上的接入：断了（网络断了、App 被切到后台、服务器重启）照辅助程序的办法重新接上。
@@ -283,6 +304,8 @@ public final class Attachment: @unchecked Sendable {
     static let flapsMax = 5                            // 接上不到 10 秒又断，连着这么多次就不再试
     static let freshFor = 45.0                         // 刚远程启动的会话：还没接上过时，服务器说没有它不算结束，这么久里接着问
     static let freshGap = 1.5                          // 那时隔多久问一次
+    static let quietFor = 25.0                         // 回到前台时这么久没听到对面（宿主没事时 20 秒说一声）：可能挂起时断了
+    static let wakeGrace = 3.0                         // 那就再等这么久（挂起时内核收着的这会儿才交上来），还没听到才算断了
 
     public let peer: Peer
     public let sid: String
@@ -317,6 +340,9 @@ public final class Attachment: @unchecked Sendable {
     public var onState: (State) -> Void = { _ in }
     public var onExit: (Int32) -> Void = { _ in }
     public var onNote: (Note) -> Void = { _ in }
+    /// 测试、查问题用（App 的 TestDriver，-test-watch）：断开的原因（`drop lost`：连接断了或者 60 秒没听到对面；`drop quiet`：
+    /// 回到前台时 nudge 看出来的）、回到前台时多久没听到对面了（`wake 秒数`；等了 wakeGrace 再看的 `grace 秒数`）。在 queue 上调
+    nonisolated(unsafe) public static var spy: ((String) -> Void)?
 
     public init(client: RemoteClient, peer: Peer, sid: String, cols: Int, rows: Int, readOnly: Bool, fresh: Bool = false) {
         self.client = client
@@ -434,6 +460,7 @@ public final class Attachment: @unchecked Sendable {
 
     private func closed(_ me: Int, _ why: String) {
         guard attempt == me else { return }
+        Self.spy?("drop " + why)
         link = nil
         if ["detached", "ended", "refused", "version", "auth"].contains(why) { return stop(why) }
         if stateNow == .open {
@@ -465,18 +492,45 @@ public final class Attachment: @unchecked Sendable {
         set(.closed(why))
     }
 
-    /// App 回到前台：断着的马上再试，不等退避的那几秒；开着却好一阵没听到对面的（手机把 App 挂起过，连接多半已经死了）
-    /// 当成断了，不等 60 秒的那次检查
+    /// App 回到前台、显示它的终端时（App 调）：
+    /// - 接着的：马上说一声（宿主 60 秒没听到这一头就断开）。好一阵没听到对面了（手机把 App 挂起过：切到后台、锁屏）先等几秒——挂起时
+    ///   内核替它收着的这会儿才交上来；还是什么都没听到才当成连接断了，和真的断了一样重新接（不等 60 秒的那次检查）
+    /// - 断着、正在等下一次的：马上再试；在后台挂起时试了多久、试了几次都不算（不然挂了五分钟回来，头一次没接上就算放弃了）
+    /// - 一直没接上、放弃了的（gave_up）：从头再试，像点了「重新接入」
     public func nudge() {
         queue.async {
-            if self.stateNow == .open, let l = self.link, monotonic() - l.heard > 25 {
-                l.lost()   // 它的 close 回来走 closed：和真的断了一样重新接
-                return
+            switch self.stateNow {
+            case .open:
+                guard let l = self.link else { return }
+                let q = l.wake()
+                Self.spy?(String(format: "wake %.1f", q))
+                guard q > Self.quietFor else { return }
+                self.queue.asyncAfter(deadline: .now() + Self.wakeGrace) {
+                    let q2 = l.quiet()
+                    Self.spy?(String(format: "grace %.1f", q2))
+                    guard self.link === l, self.stateNow == .open, q2 > Self.quietFor else { return }
+                    l.lost("quiet")   // 它的 close 回来走 closed：和真的断了一样重新接（原因另是一个词，spy 分得出是这里断的）
+                }
+            case .retrying:
+                self.timer?.cancel()
+                self.forgetTries()
+                self.connect(retrying: true)
+            case .closed("gave_up"):
+                self.timer?.cancel()
+                self.forgetTries()
+                self.set(.retrying)
+                self.connect(retrying: true)
+            default:
+                break
             }
-            guard self.stateNow == .retrying else { return }
-            self.timer?.cancel()
-            self.connect(retrying: true)
         }
+    }
+
+    /// 重新接了多久、几次、刚接上就断了几次都从头算（回到前台时：在后台挂起的那一阵不算）
+    private func forgetTries() {
+        since = nil
+        tries = 0
+        flaps = 0
     }
 
     /// 敲的键、粘贴的字。回：送出去了没有（断着、还没接上时不送，也不攒着等接上——迟到的按键比丢了的更糟）

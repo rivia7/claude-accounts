@@ -11,6 +11,10 @@
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（软键盘上面那一排、
 //!   「快捷键」菜单：传统的写法、kitty 键盘协议）、通知、滚动，
 //!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到
+//! - back_from_the_background：同样在模拟器里（CCA_IOS_SIM=1，三分钟上下）：切到别的 App 20 秒再回来，会话还接着、不重新接（在后台时
+//!   也听得到宿主闲着时每 20 秒说的那一声）；离开 110 秒（挂起了、连接被系统收走了），回来马上重新接上；在后台被关掉以后再打开，接上
+//!   原来看着的那个会话。CCA_IOS_SIM_UDID、CCA_IOS_SIM_DD 换一台模拟器、换一个派生数据目录
+//!   （同一份检出里别的会话也在用 ios/test.sh 的那一台时）
 //!
 //! 没有 swiftc（不是 macOS）时跳过。编出来的程序放在 ios/build/test/（源码没变时用上次的）。夹具（Base、服务器）在 kit::relay 里。
 //! 原来是 tests/ios_kit.py：数据由 spec_wire.py 出，这里换成 kit::spec，核对的一样。
@@ -48,6 +52,7 @@ pub const MODULE: Module = Module {
         case!(pushes_reach_the_phone).needs(SWIFT).timeout(600),
         case!(accounts_reach_the_phone).needs(SWIFT).timeout(600),
         case!(in_the_simulator).needs(&[Need::MacOs]).timeout(600),
+        case!(back_from_the_background).needs(&[Need::MacOs]).timeout(600),
     ],
 };
 
@@ -1341,10 +1346,12 @@ fn utc_back_time(epoch: f64, now: f64) -> String {
 
 const BUNDLE: &str = "com.cca.remote";
 
-/// ios/test.sh 建的那台模拟器（开着的）：有就回它的 UDID
+/// ios/test.sh 建的那台模拟器（开着的）：有就回它的 UDID。CCA_IOS_SIM_UDID 换一台（也要开着）
 fn simulator() -> Option<String> {
-    let f = harness::repo().join("ios").join("build").join("simulator");
-    let udid = fsx::try_read_text(&f)?.trim().to_string();
+    let udid = match std::env::var("CCA_IOS_SIM_UDID") {
+        Ok(u) if !u.is_empty() => u,
+        _ => fsx::try_read_text(harness::repo().join("ios").join("build").join("simulator"))?.trim().to_string(),
+    };
     let mut cmd = Cmd::new("xcrun");
     cmd.args(["simctl", "list", "devices", "booted", "-j"]).env_inherit().stderr(Stdio::Null);
     let r = cmd.output().ok()?;
@@ -1376,7 +1383,7 @@ fn in_the_simulator(t: &mut Ctx) {
     fx.machines(&[&a]);
     let token = Gateway::token("dd");
     let ios = harness::repo().join("ios").join("build");
-    let app = ios.join("dd").join("Build").join("Products").join("Debug-iphonesimulator").join("cca.app");
+    let app = sim_app();
     // 每次重新装：上一次的配对表、钥匙串都不留（App 第一次打开时清钥匙串）
     simctl(&["terminate", &udid, BUNDLE]);
     simctl(&["uninstall", &udid, BUNDLE]);
@@ -1504,6 +1511,157 @@ fn in_the_simulator(t: &mut Ctx) {
     assert!(card.starts_with("pushed 做完了|来自「") && card.ends_with(&format!("」 · alice|第一行回复|{sid}")), "{card}");
     let _ = child.stop();
     drop(fx);
+}
+
+/// 装进模拟器的 App：ios/test.sh 编的调试版（ios/build/dd 里）。CCA_IOS_SIM_DD 换一个派生数据目录（自己编的：xcodebuild 带 -derivedDataPath）
+fn sim_app() -> PathBuf {
+    let dd = match std::env::var("CCA_IOS_SIM_DD") {
+        Ok(d) if !d.is_empty() => PathBuf::from(d),
+        _ => harness::repo().join("ios").join("build").join("dd"),
+    };
+    dd.join("Build").join("Products").join("Debug-iphonesimulator").join("cca.app")
+}
+
+/// 模拟器里切到别的 App（设置）再回来（docs/dev/ios.md「切到后台再回来」）。App 用 -test-watch 说它看到的（ios/App/TestDriver.swift）：
+/// 1. 离开 20 秒：还在 App 向系统多要的那一会儿里（30 秒上下，这期间照常收发、心跳照说）。回来时连接还接着，不重新接
+///    （以前切走几秒 App 就被挂起，回来总要重新接一遍）
+/// 2. 离开 110 秒：多要的那一会儿用完以后挂起了，挂起时系统收走了连接（模拟器里实测：挂起十几秒回来就没了），也过了宿主断开的
+///    一分钟（DEAD_AFTER）。回来马上重新接上
+///
+/// 3. 在后台被系统关掉以后再打开（-test-restore）：照场景里记着的接上正看着的那个终端
+///
+/// 每次回来以后敲的字 box 上的会话都收到了；1、2 回来一秒多截一张、接上了再截一张（ios/build/shots/e2e-back-离开几秒[-open].png）：
+/// 重新接上的那几秒终端上面不说断了，接上以后是重放的画面、没叠在原来的上面
+fn back_from_the_background(t: &mut Ctx) {
+    if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
+        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（开好模拟器、装上 App），再带 CCA_IOS_SIM=1");
+    }
+    let Some(udid) = simulator() else { t.skip("ios/test.sh 建的模拟器没开着") };
+    let fx = Base::with(t, true, |_| Vec::new());
+    let a = fx.device("box");
+    fx.machines(&[&a]);
+    let app = sim_app();
+    // 「设置」开着的话（上一次留下的）先关掉：App 要在前台起来
+    simctl(&["terminate", &udid, SETTINGS]);
+    simctl(&["terminate", &udid, BUNDLE]);
+    simctl(&["uninstall", &udid, BUNDLE]);
+    assert!(simctl(&["install", &udid, &text(&app)]), "装不上 {}", app.display());
+    let stop = udid.clone();
+    t.defer(move || {
+        simctl(&["terminate", &stop, BUNDLE]);
+        simctl(&["terminate", &stop, SETTINGS]);
+    });
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
+    let (mut p, link) = show(&a);
+    let mut cmd = Cmd::new("xcrun");
+    cmd.args(["simctl", "launch", "--console-pty", "--terminate-running-process", &udid, BUNDLE]);
+    // -test-note：会话里的通知不真的弹（不然头一条通知要问通知的权限，系统的那一问弹着时 App 一直是 inactive，回到前台也到不了 active）
+    cmd.args(["-test-pair", &link, "-test-attach", "-test-note", "-test-watch", "-test-again", "say back-again"]);
+    cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
+    let mut app_says = Says::new(app_lines(child.stdout.take().expect("管道")));
+    app_says.wait("pair ok ", 90);
+    assert_eq!(p.wait(secs(60)), 0);
+    let sid = app_says.wait("session ", 90).trim_start_matches("session ").to_string();
+    app_says.wait("state open", 90);
+    let shots = harness::repo().join("ios").join("build").join("shots");
+    let _ = std::fs::create_dir_all(&shots);
+    for (away, again) in [(20, false), (110, true)] {
+        let mark = h.mark();
+        assert!(simctl(&["launch", &udid, SETTINGS]), "开不了设置");
+        // App 向系统多要了一会儿（beginBackgroundTask）：还能在后台运行几秒
+        let bg = app_says.wait("phase background ", 30);
+        let left: f64 = bg.trim_start_matches("phase background ").parse().unwrap_or(f64::MAX);
+        assert!(left > 0.0 && left < 600.0, "切到后台时没向系统多要一会儿：{bg}");
+        std::thread::sleep(secs(away));
+        let from = app_says.seen.len();
+        assert!(simctl(&["launch", &udid, BUNDLE]), "回不到 App");
+        let active = app_says.wait("phase active ", 30);
+        let stopped: f64 = active.trim_start_matches("phase active ").parse().unwrap_or(0.0);
+        if again {
+            // 在后台挂起过（模拟器也照真机那样挂起切走的 App）：停了的那一段比 App 多要的那一会儿以后剩下的还长。还在那一会儿里时
+            // 不查：后台的定时器系统会攒着一起触发（模拟器里实测停过 9 秒），连接不受影响
+            assert!(stopped >= away as f64 - left - 10.0, "在后台没挂起：{active}（{bg}）");
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        simctl(&["io", &udid, "screenshot", &text(&shots.join(format!("e2e-back-{away}.png")))]);
+        let back = app_says.wait("back ", 90);
+        assert!(back.starts_with("back open "), "{back}：{:?}", &app_says.seen[from..]);
+        app_says.wait("typed again", 30);
+        h.expect_since("<back-again>", mark);
+        std::thread::sleep(Duration::from_millis(800));
+        simctl(&["io", &udid, "screenshot", &text(&shots.join(format!("e2e-back-{away}-open.png")))]);
+        let retried = app_says.seen[from..].iter().any(|l| l == "state retrying");
+        if again {
+            // 宿主早断开了：回来以后重新接上
+            assert!(retried, "离开 {away} 秒回来没有重新接：{:?}", &app_says.seen[from..]);
+        } else {
+            assert!(!retried, "离开 {away} 秒回来重新接了：{:?}", &app_says.seen[from..]);
+            // 在后台时也听得到宿主（它闲着时每 20 秒说一声）：回来时多久没听到对面比 Attachment.quietFor（25 秒）短。3.8.0 和以前的
+            // 宿主从来没说过（辅助程序的 Tunnel::send 封不出空的记录），会话闲着时这里是二十几秒，过了 25 秒就当成断了重新接
+            let wake = app_says.seen[from..].iter().find_map(|l| l.strip_prefix("link wake ")).and_then(|s| s.parse::<f64>().ok());
+            assert!(wake.is_some_and(|w| w < 25.0), "回来时好一阵没听到宿主：{:?}", &app_says.seen[from..]);
+        }
+    }
+    // 3. 在后台被系统关掉（内存紧张时；用户自己划掉的不算）以后再打开：照场景里记着的（正看着的终端）接上、显示出来
+    assert!(simctl(&["launch", &udid, SETTINGS]), "开不了设置");
+    app_says.wait("phase background ", 30);
+    std::thread::sleep(secs(3));
+    simctl(&["terminate", &udid, BUNDLE]);
+    let _ = child.stop();
+    let mark = h.mark();
+    let mut cmd = Cmd::new("xcrun");
+    cmd.args(["simctl", "launch", "--console-pty", &udid, BUNDLE]);
+    cmd.args(["-test-restore", "-test-note", "-test-watch", "-test-type", "say restored"]);
+    cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
+    let mut app_says = Says::new(app_lines(child.stdout.take().expect("管道")));
+    assert_eq!(app_says.wait("restored ", 90), format!("restored {sid}"));
+    app_says.wait("state open", 90);
+    app_says.wait("typed", 30);
+    h.expect_since("<restored>", mark);
+    let _ = child.stop();
+    drop(fx);
+}
+
+/// 模拟器里的「设置」：切到它就是把 App 切到后台
+const SETTINGS: &str = "com.apple.Preferences";
+
+/// App 说的那几行（app_lines）：等某一句（先到的、还没问到的留着）；全都记在 seen 里
+struct Says {
+    lines: Receiver<String>,
+    seen: Vec<String>,
+    unread: Vec<String>,
+}
+
+impl Says {
+    fn new(lines: Receiver<String>) -> Says {
+        Says { lines, seen: Vec::new(), unread: Vec::new() }
+    }
+
+    /// 等 App 说以 word 开头的那一句（最多等 wait 秒）；说了 fail、会话关了就不等了
+    fn wait(&mut self, word: &str, wait: u64) -> String {
+        if let Some(i) = self.unread.iter().position(|l| l.starts_with(word)) {
+            return self.unread.remove(i);
+        }
+        let end = Instant::now() + secs(wait);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    self.seen.push(line.clone());
+                    if line.starts_with(word) {
+                        return line;
+                    }
+                    if format!(" {line}").contains(" fail") || line.starts_with("state closed") {
+                        break;
+                    }
+                    self.unread.push(line);
+                }
+                Err(_) => break,
+            }
+        }
+        panic!("App 没说「{word}」：{:?}", self.seen);
+    }
 }
 
 /// App 在模拟器里的数据目录（宿主机上的路径）

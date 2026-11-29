@@ -600,12 +600,11 @@ struct CostScopePicker: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
-                Text(current).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.up.chevron.down").imageScale(.small).accessibilityHidden(true)
-            }
-            .font(.callout)
+            FilterChipLabel(title: current, on: shown.key != nil)
         }
+        .tint(.primary)
+        // 一行里先照顾它（HStack 按各自能伸缩多少分宽度：旁边还有空它也会被挤成「所…备」）
+        .layoutPriority(1)
         .accessibilityLabel("选择设备")
         .accessibilityValue(current)
         .accessibilityHint("所有设备：整个账号在各设备上的合计；选一台设备：只统计那台设备上的用量")
