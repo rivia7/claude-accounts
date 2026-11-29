@@ -143,6 +143,16 @@ jok() {   # jok '条件' < JSON：stdin 的 JSON（d）满足条件。条件里 
 evq() { "$TESTBIN" evq "$T/ev.jsonl" "$1"; }   # 事件文件里有一条（e）满足条件
 evn() { grep -c "\"ev\":\"$1\"" "$T/ev.jsonl"; }   # 这种事件有几条
 runev() { : > "$T/ev.jsonl"; run CCA_EVENTS="$T/ev.jsonl" "$@" </dev/null; }   # 带事件文件运行（stdin 不是终端：App 就是这样调的）
+# 提问会话（PROTOCOL 4.6）：sess 扮演 App 带着答案跑一个流程，asks、lastres、evbefore 看它的事件文件（10g 的恢复默认别名、10h 起的几节都用）
+sess() {   # sess 答案JSON [驱动的参数…] -- 命令…：带答案管道运行，stdin 接 /dev/null（App 就是这样开流程的）
+	local a="$1"; shift
+	: > "$T/ev.jsonl"
+	printf '%s' "$a" > "$T/sess.answers"
+	run CCA_EVENTS="$T/ev.jsonl" CCA_PROMPT=1 "$TESTBIN" gui-session "$T/ev.jsonl" "$T/sess.answers" "$@" </dev/null
+}
+asks() { "$TESTBIN" val -s "a1=$T/ev.jsonl" '" ".join(e["q"] for e in map(json.loads, open(a1)) if e.get("ev") == "ask")'; }   # 问过的题号，按顺序
+lastres() { "$TESTBIN" val -s "a1=$T/ev.jsonl" '([e["code"] for e in map(json.loads, open(a1)) if e.get("ev") == "result"] or [""])[-1]'; }   # 最后一个 result 事件的 code（App 照它收场）
+evbefore() { "$TESTBIN" check -s "a1=$T/ev.jsonl" -s "a=$1" -s "b=$2" 'ev=[e["ev"] + ":" + str(e.get("code")) for e in map(json.loads, open(a1)) if e.get("ev") in ("fail", "result")]; a in ev and b in ev and ev.index(a) < ev.index(b)'; }   # evbefore fail:码 result:码：两条都有、前一条在前（做完了、带着提醒：提醒在结果前面）
 claude_device() { "$TESTBIN" val -f "d=$1/claude/.claude.json" 'd["userID"] + ":" + d["machineID"]'; }
 # Team 的服务器（真的：辅助程序的 team-server --mode team，127.0.0.1 上、测试证书）和照 server/README.md 独立实现的那一头
 # （tests/kit/spec.rs，经 cca-test spec 调；不用 cca 的代码：扮演管理员、别的设备）。11b2 起的几节都用；各节自己起、自己停（tm_stop），退出时停掉还开着的
@@ -177,9 +187,10 @@ tm_spec() {   # tm_spec 操作 参数…：照文档独立实现的那一头（t
 	# admin、put 序号是 1 时先发邀请，打印邀请链接。revoke 根密钥 端口 那串随机数：移除那台设备，打印状态码
 	"$TESTBIN" spec "$@"
 }
-tm_fake() {   # tm_fake 名字 '配置 JSON'：直接写一个这台设备加入了的 Team（没接服务器：像同步配置以后的样子，只是不联网），打印它的编号。
-	            # 配置的样子照 cmd/team/doc.rs 的 doc_problems；不验签（同步时才验，辅助程序读的是验过的那一份）
-	"$TESTBIN" spec tm-fake "$H/.cca/teams" "$1" "$2"
+tm_fake() {   # tm_fake 名字 '配置 JSON' [编号]：直接写一个这台设备加入了的 Team（没接服务器：像同步配置以后的样子，只是不联网），打印它的编号。
+	            # 配置的样子照 cmd/team/doc.rs 的 doc_problems；不验签（同步时才验，辅助程序读的是验过的那一份）。没写编号是 4f4f…（再写一次是换掉
+	            # 它的配置），写了别的是另一个 Team（排在后面）
+	"$TESTBIN" spec tm-fake "$H/.cca/teams" "$1" "$2" ${3:+"$3"}
 }
 # 分节续跑（省开发时间；发版和平时照样跑全量，sect 恒为真）：
 #   CKPT=目录 bash tests/regress.sh                       跑一次全量，在每节开头存下沙箱快照（tar $T + 变量）
@@ -2340,6 +2351,59 @@ edit_table 'j.pop("onlyalias")'
 out=$(run cca codex rename dave@example.com 二号 2>/dev/null </dev/null); rc=$?
 ok "codex rename：Codex 的账号表同样改，端口不变" '[ $rc -eq 0 ] && [ "$out" = "二号(dave@example.com)" ] && tblok "\"二号(dave@example.com)\" in t" "$H/.cca/codex.json" && cfgok "c[\"codex\"][\"ports\"][\"二号(dave@example.com)\"] == 7903"'
 run cca codex rename 二号 - >/dev/null 2>&1 </dev/null
+# 恢复默认别名（cca rename 账号 --team、cca team reset-aliases，3.8.6 起；锁定、撞名的细处、管理员这台这些在 tests/team.rs 的 alias_reset）：
+# tm_fake 写两个都给了 alice（Claude）、dave（Codex）别名的 Team（没接服务器），测完删掉、三份文件还原
+cp "$H/.cca/accounts.json" "$T/ar-accounts.bak"; cp "$H/.cca/codex.json" "$T/ar-codex.bak"; cp "$H/.cca/config.json" "$T/ar-config.bak"
+anode=$("$TESTBIN" val -f "t=$H/.cca/accounts.json" 't["alice@example.com"]'); dnode=$("$TESTBIN" val -f "t=$H/.cca/codex.json" 't["dave@example.com"]')
+arteam() {   # arteam 名字 别名 [编号]：写一个给了 alice、dave 这个别名的 Team，打印编号
+	tm_fake "$1" "{\"accounts\": {\"claude\": {\"alice@example.com\": \"$anode\"}, \"codex\": {\"dave@example.com\": \"$dnode\"}}, \"tool_aliases\": {\"claude\": {\"alice@example.com\": \"$2\"}, \"codex\": {\"dave@example.com\": \"$2\"}}}" ${3:+"$3"}
+}
+AR1=$(arteam 客厅组 客厅-1); AR2=$(arteam 书房组 书房-1 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a)
+run cca ls >/dev/null 2>&1 </dev/null
+ok "（两个 Team 都给了 alice、dave 别名：只有邮箱的照加入的先后补上「客厅组」给的）" '[ "$AR2" = 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a ] && tblok "\"客厅-1(alice@example.com)\" in t" && tblok "\"客厅-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
+out=$(sess '{"alias.team":[{"v":"'"$AR2"'"}]}' -- cca rename 客厅-1 --team 2>/dev/null); rc=$?
+ok "rename 账号 --team（App 的「恢复默认别名」）：在两个 Team 里时问用哪个的（alias.team：选项是这两个 Team，说明是各自给的别名、哪个是现在用的，默认现在照的那个）；选「书房组」：改成它给的，stdout 是新键，启动器跟着改名，result 的 alias_reset 带着新键，记下选的 Team" '[ $rc -eq 0 ] && [ "$out" = "书房-1(alice@example.com)" ] && [ "$(asks)" = alias.team ] && evq "e.get(\"q\") == \"alias.team\" and e[\"title\"] == \"恢复默认别名\" and e[\"fields\"][0][\"kind\"] == \"choice\" and e[\"fields\"][0][\"default\"] == \"$AR1\" and [(o[\"value\"], o[\"label\"]) for o in e[\"fields\"][0][\"options\"]] == [(\"$AR1\", \"客厅组\"), (\"$AR2\", \"书房组\")] and e[\"fields\"][0][\"options\"][0][\"note\"] == \"别名 客厅-1（现在用的就是它）\" and e[\"message\"].startswith(\"客厅-1（alice@example.com）在「客厅组」、「书房组」里都有别名\")" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"alias_reset\" and e[\"key\"] == \"书房-1(alice@example.com)\"" && tblok "\"书房-1(alice@example.com)\" in t and \"客厅-1(alice@example.com)\" not in t" && [ -d "$L/Claude 书房-1.app" ] && cfgok "[r.get(\"tid\") for r in c[\"team_alias\"].values()] == [\"$AR2\"]"'
+out=$(run CCA_TTY="$(ans 1)" cca rename 书房-1 --team 2>&1); rc=$?
+ok "rename 账号 --team（终端里）：列出两个 Team 给的别名（现在照的是选过的「书房组」：默认它），选第 1 个：改回「客厅组」给的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "用哪个 Team 给的别名？" && printf "%s" "$out" | grep -qF "1. 客厅组：别名 客厅-1" && printf "%s" "$out" | grep -qF "2. 书房组：别名 书房-1（现在用的就是它）" && printf "%s" "$out" | grep -qF "选择编号 [2]" && printf "%s" "$out" | grep -qF "已改回「客厅组」给的别名：书房-1(alice@example.com) → 客厅-1(alice@example.com)" && tblok "\"客厅-1(alice@example.com)\" in t" && [ -d "$L/Claude 客厅-1.app" ] && [ ! -e "$L/Claude 书房-1.app" ]'
+out=$(run cca codex rename dave@example.com --team 书房组 2>/dev/null </dev/null); rc=$?
+ok "codex rename 账号 --team Team：写了是哪个 Team 的就不问；Codex 的账号表同样改，记在 Codex 的状态里" '[ $rc -eq 0 ] && [ "$out" = "书房-1(dave@example.com)" ] && tblok "\"书房-1(dave@example.com)\" in t" "$H/.cca/codex.json" && cfgok "[r.get(\"tid\") for r in c[\"codex\"][\"team_alias\"].values()] == [\"$AR2\"]"'
+out=$(runev cca rename 客厅-1 --team 没有的组 2>&1); rc=$?
+ok "rename 账号 --team Team：没有这个 Team：不改（fail 事件 alias_no_team，说有哪几个）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"alias_no_team\" and \"没有叫「没有的组」的 Team\" in e[\"message\"]" && tblok "\"客厅-1(alice@example.com)\" in t"'
+edit_table 'j["onlyalias"] = "US-A"'
+out=$(runev cca rename onlyalias --team 2>&1); rc=$?
+ok "rename 账号 --team：没有 Team 给它别名（fail 事件 alias_no_team）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"alias_no_team\" and e[\"message\"] == \"onlyalias 没有 Team 给的别名\""'
+edit_table 'j.pop("onlyalias")'
+out=$(run cca rename 客厅-1 --team 客厅组 多余 2>&1 </dev/null); rc=$?
+ok "rename 账号 --team 后面多写了：说用法" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF -- "rename <账号> --team [Team]"'
+out=$(sess '{"alias.team_all":[{"v":"'"$AR2"'"}],"alias.reset_all":[{"v":"y"}]}' -- cca team reset-aliases 2>&1); rc=$?
+ok "team reset-aliases（App 的「恢复默认别名…」）：有账号在几个 Team 里：先问优先哪个 Team 的（alias.team_all：选项是这两个 Team、各给了其中几个，说是哪几个账号），再列出要改的、问过（alias.reset_all，默认是）才改；选「书房组」：alice 改成它给的，dave 本来就是；result 的 alias_reset" '[ $rc -eq 0 ] && [ "$(asks)" = "alias.team_all alias.reset_all" ] && evq "e.get(\"q\") == \"alias.team_all\" and e[\"fields\"][0][\"default\"] == \"$AR1\" and [(o[\"value\"], o[\"label\"], o[\"note\"]) for o in e[\"fields\"][0][\"options\"]] == [(\"$AR1\", \"客厅组\", \"给了其中 2 个别名\"), (\"$AR2\", \"书房组\", \"给了其中 2 个别名\")] and e[\"message\"].startswith(\"有 2 个账号（Claude 账号 客厅-1（alice@example.com）、Codex 账号 书房-1（dave@example.com））在几个 Team 里都有别名\")" && evq "e.get(\"q\") == \"alias.reset_all\" and e[\"fields\"][0][\"kind\"] == \"confirm\" and e[\"fields\"][0][\"default\"] == \"y\" and e[\"fields\"][0][\"detail\"].startswith(\"要改的：Claude 账号 客厅-1（alice@example.com） → 书房-1。以后跟着 Team 改别名\")" && [ "$(lastres)" = alias_reset ] && tblok "\"书房-1(alice@example.com)\" in t" && tblok "\"书房-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
+out=$(sess '{"alias.team_all":[{"v":"'"$AR1"'"}],"alias.reset_all":[{"v":"n"}]}' -- cca team reset-aliases 2>&1); rc=$?
+ok "team reset-aliases：答否：什么都不改（cancelled）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cancelled\"" && tblok "\"书房-1(alice@example.com)\" in t" && tblok "\"书房-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
+out=$(run CCA_TTY="$(ans y)" cca team reset-aliases 客厅组 2>&1); rc=$?
+ok "team reset-aliases Team（终端里）：写了优先哪个就不问它；先列出要改的，答 y 才改：两个都改回「客厅组」给的，启动器跟着改名" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "Claude 账号 书房-1（alice@example.com） → 客厅-1" && printf "%s" "$out" | grep -qF "Codex 账号 书房-1（dave@example.com） → 客厅-1" && printf "%s" "$out" | grep -q "2 个账号的别名改回了 Team 给的" && tblok "\"客厅-1(alice@example.com)\" in t" && tblok "\"客厅-1(dave@example.com)\" in t" "$H/.cca/codex.json" && [ -d "$L/Claude 客厅-1.app" ]'
+out=$(runev cca team reset-aliases 客厅组 2>&1); rc=$?
+ok "team reset-aliases：都已经是 Team 给的：不问，说一声（result 的 alias_reset）" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"ask\"" && [ "$(lastres)" = alias_reset ] && printf "%s" "$out" | grep -q "2 个账号的别名本来就是 Team 给的"'
+edit_table 'j["书房-1(eve@example.com)"] = "'"$dnode"'"' "$H/.cca/codex.json"
+out=$(sess '{"alias.reset_all":[{"v":"y"}]}' -- cca team reset-aliases 书房组 2>&1); rc=$?
+ok "team reset-aliases：新的别名被别的账号占着的这次不改（问的时候说了），别的照改；做完说哪个没改（fail 事件 alias_invalid 在 result 前面）" '[ $rc -eq 0 ] && [ "$(asks)" = alias.reset_all ] && evq "e.get(\"q\") == \"alias.reset_all\" and \"这次不改的：Codex 账号 客厅-1（dave@example.com）：「书房-1」已经是 书房-1（eve@example.com） 的别名。\" in e[\"fields\"][0][\"detail\"]" && evbefore fail:alias_invalid result:alias_reset && tblok "\"书房-1(alice@example.com)\" in t" && tblok "\"客厅-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
+ok "_gui state：alice、dave 的 team_aliases 是两个 Team 给的（照加入的先后），别的账号是空的" 'gj state | jok "acct(0, \"书房-1(alice@example.com)\")[\"team_aliases\"] == [{\"team\": \"$AR1\", \"name\": \"客厅组\", \"alias\": \"客厅-1\"}, {\"team\": \"$AR2\", \"name\": \"书房组\", \"alias\": \"书房-1\"}] and [x[\"alias\"] for x in acct(1, \"客厅-1(dave@example.com)\")[\"team_aliases\"]] == [\"客厅-1\", \"书房-1\"] and all(a[\"team_aliases\"] == [] for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"email\"] not in (\"alice@example.com\", \"dave@example.com\"))"'
+# 手机上的「恢复默认别名…」（远程管理：启动器替它运行 cca team reset-aliases Team --hub 那台服务器，不交互）：只算会话经那台服务器中转的账号；
+# 要改的那张单子问的是同意 alias_reset（范围是单子的编号），同意了带着 CCA_GRANT 重跑才改，范围对不上（单子变了）照样只问不改
+out=$(runev cca team reset-aliases 客厅组 --hub "$AR1" 2>&1); rc=$?
+arsum=$("$TESTBIN" val -s "a1=$T/ev.jsonl" '([e["scope"] for e in map(json.loads, open(a1)) if e.get("ev") == "consent"] or [""])[-1]')
+ok "team reset-aliases --hub（不交互）：要改的那张单子记成一条 consent（alias_reset，范围是 16 个十六进制字符的编号，默认同意，detail 列出要改的），不改" '[ $rc -ne 0 ] && printf "%s" "$arsum" | grep -Eq "^[0-9a-f]{16}$" && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"alias_reset\" and e[\"grant\"] == \"alias_reset:$arsum\" and e[\"default\"] == \"yes\" and e[\"question\"] == \"把这 1 个账号的别名改回 Team 给的？\" and e[\"detail\"].startswith(\"要改的：Claude 账号 书房-1（alice@example.com） → 客厅-1。以后跟着 Team 改别名\")" && ! evq "e[\"ev\"] == \"ask\"" && tblok "\"书房-1(alice@example.com)\" in t"'
+out=$(runev CCA_GRANT="alias_reset:0000000000000000" cca team reset-aliases 客厅组 --hub "$AR1" 2>&1); rc=$?
+ok "team reset-aliases --hub：带着别的单子的同意：照样只问不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"scope\"] == \"$arsum\"" && tblok "\"书房-1(alice@example.com)\" in t"'
+out=$(runev CCA_GRANT="alias_reset:$arsum" cca team reset-aliases 客厅组 --hub "$AR1" 2>&1); rc=$?
+ok "team reset-aliases --hub：带着这张单子的同意：照它改（alice 改回「客厅组」给的，dave 本来就是），result 的 alias_reset 说改了几个" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"alias_reset\" and e[\"message\"].startswith(\"1 个账号的别名改回了 Team 给的\") and \"另有 1 个本来就是\" in e[\"message\"]" && tblok "\"客厅-1(alice@example.com)\" in t" && tblok "\"客厅-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
+out=$(runev cca team reset-aliases --hub "$AR2" 2>&1); rc=$?
+ok "team reset-aliases --hub：会话都不经这台服务器中转（这两个账号是先加入的「客厅组」的）：一个都不算（alias_no_team）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"alias_no_team\" and \"经这个 Team 的服务器中转\" in e[\"message\"]"'
+out=$(run cca team reset-aliases --hub 不是编号 2>&1 </dev/null); rc=$?
+ok "team reset-aliases --hub 后面不是 Team 的编号：说用法" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF -- "--hub 后面要写 Team 的编号"'
+rm -rf "$H/.cca/teams"; edit_table 'j.pop("书房-1(eve@example.com)")' "$H/.cca/codex.json"
+run cca rename 客厅-1 - >/dev/null 2>&1 </dev/null; run cca codex rename 客厅-1 - >/dev/null 2>&1 </dev/null
+cp "$T/ar-accounts.bak" "$H/.cca/accounts.json"; cp "$T/ar-codex.bak" "$H/.cca/codex.json"; cp "$T/ar-config.bak" "$H/.cca/config.json"
+ok "（还原：不在 Team 里了，alice、dave 只有邮箱，启动器回到原来的样子）" 'tblok "list(t)[0] == \"alice@example.com\"" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && [ -d "$L/Claude alice.app" ] && [ ! -e "$L/Claude 书房-1.app" ] && [ ! -e "$L/Claude 客厅-1.app" ]'
 run cca router sync >/dev/null 2>&1
 # 办公室（App 的首页）要的两样：套餐档位（plan_tier：cca 按结构化的账号信息算，App 不按套餐名猜）和命令行会话的登记（cli）
 ok "_gui state：每个账号都有 cli（没有会话：不在运行、0 个、since_epoch 为 null）；alice（Max）的档位是 advanced；第三方 API 账号的档位是空的" 'jok "all(a[\"cli\"] == {\"running\": False, \"sessions\": 0, \"since_epoch\": None} for t in d[\"tools\"] for a in t[\"accounts\"]) and acct(0, \"alice@example.com\")[\"plan_tier\"] == \"advanced\" and all(a[\"plan_tier\"] == \"\" for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"kind\"] == \"api\")" < "$GF/state.json"'
@@ -2513,15 +2577,6 @@ cp -p "$T/cost.aj.json" "$AJ"; cp -p "$T/cost.dave.json" "$DD/codex/auth.json"
 fi
 if sect 10h; then
 # 10h. 提问会话（macos/PROTOCOL.md 4.6）：App 开的封闭流程，提问发成 ask 事件，答案从 fd 3 的管道读（cca-test gui-session 扮演 App：tests/kit/gui_session.rs）
-sess() {   # sess 答案JSON [驱动的参数…] -- 命令…：带答案管道运行，stdin 接 /dev/null（App 就是这样开流程的）
-	local a="$1"; shift
-	: > "$T/ev.jsonl"
-	printf '%s' "$a" > "$T/sess.answers"
-	run CCA_EVENTS="$T/ev.jsonl" CCA_PROMPT=1 "$TESTBIN" gui-session "$T/ev.jsonl" "$T/sess.answers" "$@" </dev/null
-}
-asks() { "$TESTBIN" val -s "a1=$T/ev.jsonl" '" ".join(e["q"] for e in map(json.loads, open(a1)) if e.get("ev") == "ask")'; }   # 问过的题号，按顺序
-lastres() { "$TESTBIN" val -s "a1=$T/ev.jsonl" '([e["code"] for e in map(json.loads, open(a1)) if e.get("ev") == "result"] or [""])[-1]'; }   # 最后一个 result 事件的 code（App 照它收场）
-evbefore() { "$TESTBIN" check -s "a1=$T/ev.jsonl" -s "a=$1" -s "b=$2" 'ev=[e["ev"] + ":" + str(e.get("code")) for e in map(json.loads, open(a1)) if e.get("ev") in ("fail", "result")]; a in ev and b in ev and ev.index(a) < ev.index(b)'; }   # evbefore fail:码 result:码：两条都有、前一条在前（做完了、带着提醒：提醒在结果前面）
 tsum() { shasum < "$H/.cca/accounts.json"; }
 ok "提问会话：hello 说明支持（App 据此决定用不用它）；forms：配置路由器、本机 Clash、账号表能在 App 里填表" 'gj hello | jok "d[\"prompt\"] == 1 and d[\"forms\"] == 1"'
 out=$(run CCA_EVENTS="$T/ev.jsonl" CCA_PROMPT=1 cca add 2>&1 </dev/null); rc=$?

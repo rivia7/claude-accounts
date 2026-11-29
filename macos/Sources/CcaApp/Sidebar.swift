@@ -162,6 +162,7 @@ struct AccountMenu: View {
         let busy = model.activity(a.ref) != nil
         Button(a.aliasLocked ? "改别名…（Team 锁定了别名）" : "改别名…") { model.beginRename(a.ref) }
             .disabled(a.aliasLocked)
+        AliasResetItem(account: a, busy: busy)
         Divider()
         if !a.isAPI {
             if model.features(a.tool).app {
@@ -185,6 +186,21 @@ struct AccountMenu: View {
             .disabled(!a.can.check || busy)
         Divider()
         AccountManageItems(account: a, busy: busy)
+    }
+}
+
+/// 「恢复默认别名」的菜单项（右键菜单、账号页头部的“更多”）：cca 给了能改回的 Team 给的别名（`team_aliases`）才有；Team 锁定了别名时也有
+/// （先加入的那个锁定了时 cca 只给它，改回它；后加入的、选过的那个锁定了时是换回别的 Team 给的那条路）
+struct AliasResetItem: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+    let busy: Bool
+
+    var body: some View {
+        if model.aliasResettable(account) {
+            Button(Texts.aliasResetTitle(account)) { model.resetAlias(account.ref) }
+                .disabled(busy)
+        }
     }
 }
 

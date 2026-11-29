@@ -199,6 +199,8 @@ for mode in light dark; do
 	# 调整 Claude 账号的顺序、请它关掉「远程会话」以后的会话列表（底下说做好了，多一行「打开远程会话」）
 	shot account-manage -screen account -account 1 -tips off
 	shot manage-ask -screen manage-ask -tips off
+	shot alias-teams -screen alias-teams -tips off
+	shot alias-ask -screen alias-ask -tips off
 	shot reorder -screen reorder
 	shot list-manage -screen list-manage
 	# 小组件（照小组件的尺寸画的，GlanceGallery）：Claude 的小、中、大和锁屏上的；ChatGPT、Antigravity 的，还没配对过时的

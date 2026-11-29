@@ -172,6 +172,15 @@ struct CcaApp: App {
                 model.accountPath = [AccountRef(pid: p.pid, id: a.id)]
                 model.manage(.reset(account: a.id, granted: false), on: p)
             }
+        case "alias-teams":
+            // 远程管理：一起恢复默认别名，先问优先用哪个 Team 给的（头一台能管理的电脑上有账号在几个 Team 里都有别名）
+            if let p = model.peers.first(where: { model.manageable($0) }) { model.resetAllAliases(on: p) }
+        case "alias-ask":
+            // 远程管理：选了 Team（「书房组」）以后，电脑上的 cca 列出的要改的那张单子：照它问，点了「改回」才改
+            if let p = model.peers.first(where: { model.manageable($0) }),
+               let t = model.status(p)?.accounts.first(where: { $0.teamAliases.count >= 2 })?.teamAliases.last {
+                model.manage(.teamAliasAll(team: t.id, scope: nil), on: p)
+            }
         case "deck":
             // iPad 分栏：右边并排显示两个终端（演示里能接入的头两个会话；iPhone 上是推进去的整页终端，接着的只有后接入的那一个）
             model.deckCells = 2
@@ -200,7 +209,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account", "manage-ask": return .overview
+        case "accounts", "account", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
         case "cost", "account-cost": return .cost
         case "sharing": return .sharing

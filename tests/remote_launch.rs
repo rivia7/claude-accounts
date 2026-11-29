@@ -14,7 +14,7 @@ use kit::json::Value;
 use kit::relay::{
     self, cols, frame, has, parsed, secs, Base, Popen, Reader, SpecPeer, DETACH, END, EXIT, HELLO, INPUT, LAUNCH, MANAGE, OUTPUT,
 };
-use kit::{case, list, obj};
+use kit::{case, crypto, list, obj};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -675,12 +675,18 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
 /// 远程管理用的假 cca（[`a_phone_manages_the_host`]）：参数、CCA_GRANT、这一条的事件文件（只记后缀：一条命令一个）记进 ~/manage.log；
 /// 照参数写事件、退出码（和 bash 的 consent、gui_fail 写的一个样子）
 /// 远程管理（docs/dev/launch.md「远程管理」）：只给看和操作都让的手机；启动器替它在这台机器上运行 cca 的命令（查用量、统计折合金额、
-/// 开关远程会话、改别名、排序、重置额度），账号只认它看得到的、用按配对算的编号；要同意的照 consent 事件把那句话交给手机（邮箱、地址
+/// 开关远程会话、改别名、恢复默认别名、排序、重置额度），账号只认它看得到的、用按配对算的编号；要同意的照 consent 事件把那句话交给手机（邮箱、地址
 /// 去掉），手机同意了再来一次时启动器自己算出 CCA_GRANT 的范围；同一时间只做一样，跑得久的先回 pending；只让远程管理的手机起不了会话
 fn a_phone_manages_the_host(t: &mut Ctx) {
     let fx = Base::new(t);
-    let (a, b) = (fx.device("box"), fx.device("phone"));
+    let (mut a, b) = (fx.device("box"), fx.device("phone"));
     fx.machines(&[&a, &b]);
+    // 恢复默认别名要的：box 在两个 Team 里，都给 alice 起了别名（先加入的「测试组」的服务器中转会话；「设计组」的服务器这里用不上）
+    let t2 = Team::named(&fx.d, "设计组", "root2", &"11".repeat(16));
+    let pins = [fx.pin.as_str()];
+    a.set_doc(&fx.team, &fx.team.doc(&fx.url(), &pins, &obj! { "aliases" => obj! { "alice@example.com" => "测试-1" } }));
+    let far = "https://127.0.0.1:9";
+    a.join_with(&t2, far, &pins, Some(&t2.doc(far, &pins, &obj! { "aliases" => obj! { "alice@example.com" => "设计-1" } })), None);
     let peer = phone(&fx, &a, &b);
     let pid = peer.pid.clone();
     fsx::write(a.cca.join("codex.json"), r#"{"bob@example.com": "US-A"}"#);
@@ -750,6 +756,40 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     ] {
         assert!(log.contains(want), "{want}：{log}");
     }
+    // 恢复默认别名：手机说改回哪个 Team 给的（账号的状态里 team_aliases 的 id：按配对算的 Team 的编号），启动器找回是哪个 Team、带着
+    // 它的编号运行 cca rename --team（改不改得成由 cca 判断）；不是给了这个账号别名的 Team（别的配对算的编号、Team 没给 bob 别名）：alias_no_team
+    let tag = |p: &[u8], tid: &str| {
+        crypto::hex(&crypto::hmac_sha256(p, format!("cca-remote/v1/usage\0team\0{tid}").as_bytes()))[..16].to_string()
+    };
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "team_alias", "a" => alice.as_str(), "t" => tag(&peer.p, &t2.id) })));
+    assert!(said().contains(&format!("\nrename alice(alice@example.com) --team {} |", t2.id)), "{}", said());
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "team_alias", "a" => alice.as_str(), "t" => tag(&peer.p, &fx.team.id) })));
+    assert!(said().contains(&format!("\nrename alice(alice@example.com) --team {} |", fx.team.id)), "{}", said());
+    let other = obj! { "v" => 1, "op" => "team_alias", "a" => alice.as_str(), "t" => tag(&[9; 32], &fx.team.id) };
+    assert_eq!(refused(&ask(other)), ("alias_no_team".to_string(), true));
+    let bobs = obj! { "v" => 1, "op" => "team_alias", "a" => bob.as_str(), "t" => tag(&peer.p, &fx.team.id) };
+    assert_eq!(refused(&ask(bobs)).0, "alias_no_team");
+    // 一起恢复默认别名（这台手机看得到的账号）：有账号在几个 Team 里都有别名时要说优先哪个（没说：手机看到的过时了，changed）；启动器运行
+    // cca team reset-aliases 那个 Team --hub 这台服务器，cca 不交互时要的同意（alias_reset，范围是它列出的那张单子的编号）连同问的几句
+    // 交给手机（s），手机同意了带着它再来（CCA_GRANT=alias_reset:那个编号）；做完了回 cca 说的那句；带来的对不上了（单子变了）：changed
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "team_alias_all" })).0, "changed");
+    let t2tag = tag(&peer.p, &t2.id);
+    let got = ask(obj! { "v" => 1, "op" => "team_alias_all", "t" => t2tag.as_str() });
+    assert_eq!(refused(&got).0, "consent", "{got}");
+    assert_eq!((got["item"].str(), got["s"].str(), got["title"].str()), ("alias_reset", "0123456789abcdef", "恢复默认别名"));
+    assert_eq!(got["detail"].str(), "要改的：Claude 账号 alice（alice） → 设计-1。以后跟着 Team 改别名；登录、资料和端口都不变。");
+    let run = format!("\nteam reset-aliases {} --hub {} |grant=", t2.id, fx.team.id);
+    assert!(said().contains(&format!("{run} |")), "{}", said());
+    let got = ask(obj! { "v" => 1, "op" => "team_alias_all", "t" => t2tag.as_str(), "s" => "0123456789abcdef" });
+    assert!(ok(&got), "{got}");
+    assert_eq!(
+        got["text"].str(),
+        "1 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变；有 1 个账号这次没改：Codex 账号 客厅-1（dave）：「书房-1」已经是 书房-1（eve） 的别名"
+    );
+    assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
+    let stale = obj! { "v" => 1, "op" => "team_alias_all", "t" => t2tag.as_str(), "s" => "ffffffffffffffff" };
+    assert_eq!(refused(&ask(stale)).0, "changed");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "team_alias_all", "t" => tag(&[9; 32], &t2.id) })).0, "alias_no_team");
     // cca 说的原因原样交给手机（code 和邮箱去掉以后的那句话）；要别的同意的（不是重置额度的）手机替不了
     let got = ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "locked" });
     assert_eq!(refused(&got), ("alias_locked".to_string(), true));
@@ -804,6 +844,11 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     for want in [
         "远程管理：刷新用量  做了",
         "远程管理：改别名  没做（alias_locked）",
+        "远程管理：恢复默认别名  做了",
+        "远程管理：恢复默认别名  没做（alias_no_team）",
+        "远程管理：恢复所有账号的默认别名  没做（consent）",
+        "远程管理：恢复所有账号的默认别名  做了",
+        "远程管理：恢复所有账号的默认别名  没做（changed）",
         "远程管理：重置额度  没做（consent）",
         "远程管理：统计折合金额  开始做了",
         "没做（rate）",

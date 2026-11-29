@@ -556,7 +556,7 @@ private struct RemotePeerLine: View {
         }
         .font(.callout)
         .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
-        .help(blocked ?? "打开以后，它能在手机上让这台 Mac 马上查一次用量、统计折合金额、开关远程会话、改账号的别名和顺序、重置 ChatGPT 账号的额度（每次重置都先在手机上问）")
+        .help(blocked ?? "打开以后，它能在手机上让这台 Mac 马上查一次用量、统计折合金额、开关远程会话、改账号的别名（也能改回 Team 给的）和顺序、重置 ChatGPT 账号的额度（每次重置都先在手机上问）")
     }
 }
 

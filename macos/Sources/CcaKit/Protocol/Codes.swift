@@ -321,12 +321,15 @@ struct ResultCode: KnownValues {
     static let teamImported = ResultCode(rawValue: "team_imported")
     /// 给 Team 的一个 Claude 账号设好了、不再给收登录邮件的 Gmail（`cca team mail <Team> <账号> [off]`，cca 3.8.0 起，PROTOCOL 4.14）
     static let teamMail = ResultCode(rawValue: "team_mail")
+    /// 恢复默认别名（`cca [codex|agy] rename KEY --team`、`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.4、4.14）：改好了（本来就是时也是它）；
+    /// 一个账号的带着新的键
+    static let aliasReset = ResultCode(rawValue: "alias_reset")
     /// `cca cost hook on|off`：加上、去掉了 Claude App 里的会话记下账号的 hook（本来就是这样时也是它）。
     static let costHook = ResultCode(rawValue: "cost_hook")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .costHook]
+                                         .teamExported, .teamImported, .teamMail, .aliasReset, .costHook]
 }
 
 struct FailCode: KnownValues {
@@ -359,8 +362,10 @@ struct FailCode: KnownValues {
     static let aliasInvalid = FailCode(rawValue: "alias_invalid")
     /// 改别名时找不到这个账号。
     static let accountMissing = FailCode(rawValue: "account_missing")
-    /// 改别名（`cca rename`）：这个账号的别名是 Team 给的，管理员锁定了别名。
+    /// 改别名（`cca rename`）：这个账号的别名是 Team 给的，管理员锁定了别名；恢复默认别名：先加入的 Team 锁定了别名，只能用它给的。
     static let aliasLocked = FailCode(rawValue: "alias_locked")
+    /// 恢复默认别名（cca 3.8.6 起）：没有 Team 给这个账号别名、写的 Team 没给它别名、没有这个 Team。
+    static let aliasNoTeam = FailCode(rawValue: "alias_no_team")
     /// 重置额度：没有能用的重置机会了。
     static let noResetCredit = FailCode(rawValue: "no_reset_credit")
     /// 重置额度：这个版本的 codex 不支持（升级后再试）。
@@ -395,7 +400,7 @@ struct FailCode: KnownValues {
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
                                        .appProfileUnsupported, .noChrome, .invalidURL, .loginUnsupported,
-                                       .aliasInvalid, .accountMissing, .aliasLocked, .noResetCredit, .resetUnsupported,
+                                       .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
                                        .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan]
 }
@@ -428,6 +433,9 @@ struct ConsentItem: KnownValues {
     static let resetCredit = ConsentItem(rawValue: "reset_credit")
     /// 删掉官方账号记下的 API key（范围是账号目录名，默认不同意）。
     static let keyForget = ConsentItem(rawValue: "key_forget")
+    /// `cca team reset-aliases` 不能交互时（手机上的远程管理）：把列出来的账号的别名改回 Team 给的（范围是那张单子的编号，默认同意；App 走提问会话，
+    /// 问的是 alias.reset_all，不会收到它，认得而已）。
+    static let aliasReset = ConsentItem(rawValue: "alias_reset")
     /// 辅助安装直连不通：经内置代理的一个节点装 claude / codex / agy 命令（范围是节点名，默认同意；App 平时把 install-cli 交给终端）。
     static let installProxy = ConsentItem(rawValue: "install_proxy")
     /// `cca settings fix`、`cca agy settings fix`：先备份共享的 ~/.claude/settings.json（Antigravity 是 ~/.gemini/antigravity-cli/settings.json），再去掉会盖掉各账号设置的几项（范围是这次要改的摘要，默认同意；App 不运行这条命令）。
@@ -461,7 +469,7 @@ struct ConsentItem: KnownValues {
     /// （范围为空，默认同意；PROTOCOL 4.2）。
     static let costHook = ConsentItem(rawValue: "cost_hook")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
-                                          .resetCredit, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
+                                          .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook]
 }
 

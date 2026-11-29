@@ -89,7 +89,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "five_hour": win(a.usage?.fiveHour), "seven_day": win(a.usage?.sevenDay), "weeks": a.weeks?.weeks.count ?? NSNull(),
                 "exhausted": used, "app": a.appOpen, "cli": a.cliSessions, "since": a.cliSince ?? NSNull(), "cost": costJSON(a.cost),
                 "net": netJSON(a.net), "why": ["app": a.whyApp ?? NSNull(), "cli": a.whyCLI ?? NSNull()] as [String: Any], "model": a.model ?? NSNull(),
-                "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull()]
+                "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull(),
+                "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] }]
     }
     let cost: Any = s.cost.map { c -> [String: Any] in
         ["prices_date": c.pricesDate, "updated": c.updatedEpoch ?? NSNull(), "scanning": c.scanning, "unattributed": c.unattributed, "brief": c.brief,
@@ -306,9 +307,10 @@ case "launch":
         }
     }
 case "manage":
-    // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | rename 编号 别名 | reorder 工具 编号… | reset 编号 [--granted]
-    // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done、pending、consent 项<TAB>标题<TAB>问题<TAB>说明（退出码 2）、
-    // refused 原因码 原因、fail 原因
+    // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | rename 编号 别名 | team_alias 编号 Team 的编号 |
+    //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted]
+    // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
+    // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
         print("fail no_peer")
         finish(1)
@@ -321,12 +323,14 @@ case "manage":
     case "cost": op = .cost
     case "remote": op = rest.first.map { .remote(on: $0 == "on") }
     case "rename": op = rest.count >= 2 ? .rename(account: rest[0], alias: rest[1]) : nil
+    case "team_alias": op = rest.count >= 2 ? .teamAlias(account: rest[0], team: rest[1]) : nil
+    case "team_alias_all": op = .teamAliasAll(team: opt("--team"), scope: opt("--scope"))
     case "reorder": op = rest.count >= 2 ? .reorder(tool: rest[0], order: Array(rest[1...])) : nil
     case "reset": op = rest.first.map { .reset(account: $0, granted: rest.contains("--granted")) }
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|rename|reorder|reset …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|rename|team_alias|team_alias_all|reorder|reset …")
         exit(64)
     }
     Task {
@@ -335,14 +339,14 @@ case "manage":
             finish(1)
         }
         switch await client.manage(peer, launcher: l.sid, op: op) {
-        case .done:
-            print("done")
+        case .done(let text):
+            print(text.isEmpty ? "done" : "done \(text)")
             finish(0)
         case .pending:
             print("pending")
             finish(0)
-        case .consent(let item, let title, let question, let detail):
-            print("consent \(item)\t\(title)\t\(question)\t\(detail)")
+        case .consent(let item, let title, let question, let detail, let scope):
+            print("consent \(item)\t\(title)\t\(question)\t\(detail)" + (scope.isEmpty ? "" : "\t\(scope)"))
             finish(2)
         case .refused(let code, let text):
             print("refused \(code) \(text)")

@@ -430,6 +430,30 @@ struct AppInstall: Decodable, Sendable, Equatable {
     }
 }
 
+/// 账号的 `team_aliases`（PROTOCOL 2.2，cca 3.8.6 起）里的一项：「恢复默认别名」能改回的、一个 Team 给的别名。没有编号、没有别名的不要
+struct TeamAlias: Decodable, Sendable, Equatable {
+    /// Team 的编号（`cca rename KEY --team` 写它）
+    var team: String
+    /// Team 的名字（cca 没给时是编号的开头）
+    var name: String
+    var alias: String
+    /// 那个 Team 的管理员锁定了别名（选了它以后这台设备上改不了；cca 3.8.6 起，没有是 false）
+    var locked = false
+
+    enum CodingKeys: String, CodingKey { case team, name, alias, locked }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let team = nonEmpty(c.string(.team)), let alias = nonEmpty(c.string(.alias)) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "team alias without team or alias"))
+        }
+        self.team = team
+        self.alias = alias
+        name = nonEmpty(c.string(.name)) ?? String(team.prefix(8))
+        locked = c.bool(.locked) ?? false
+    }
+}
+
 /// 一个账号（`tools[].accounts[]`）。
 struct Account: Decodable, Sendable, Equatable, Identifiable {
     /// 所属工具：解码后由 ToolState 填上（账号对象里没有这个字段）。
@@ -454,6 +478,9 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var pinnedNode: String?
     /// 别名被 Team 的管理员锁定了（`cca rename` 改不了：`alias_locked`）；旧版 cca 没有这个字段是 false
     var aliasLocked: Bool
+    /// 「恢复默认别名」能改回哪几个 Team 给的别名（`team_aliases`，照加入 Team 的先后；cca 3.8.6 起）：空的（旧版 cca、不是 Team 给了别名的）
+    /// 不给这个按钮，一个时直接改回它，几个时由 cca 问用哪个
+    var teamAliases: [TeamAlias] = []
     var isLast: Bool
     /// 设备统计、记下的 API key、折合金额经哪台服务器同步（PROTOCOL 2.2）：某个 Team 的（是哪个看 `team`），不同步、
     /// 不认识的值（3.6.0 以前的 `maintainer`：维护者的服务器）、旧版 cca 没有这个字段时是 nil
@@ -493,6 +520,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case node, port, slot, group, pinned
         case pinnedNode = "pinned_node"
         case aliasLocked = "alias_locked"
+        case teamAliases = "team_aliases"
         case isLast = "is_last"
         case hub, team
         case api, badge, app, cli, can, mail
@@ -528,6 +556,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         pinned = c.bool(.pinned) ?? false
         pinnedNode = c.string(.pinnedNode)
         aliasLocked = c.bool(.aliasLocked) ?? false
+        teamAliases = c.lossyArray(TeamAlias.self, .teamAliases) ?? []
         isLast = c.bool(.isLast) ?? false
         api = c.lossy(APIInfo.self, .api)
         badge = c.lossy(Badge.self, .badge)

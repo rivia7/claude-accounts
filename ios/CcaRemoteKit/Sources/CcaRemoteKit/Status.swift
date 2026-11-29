@@ -351,6 +351,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// 端口池的实况里这个账号的端口有问题（Mac App 的 Diagnosis）：closed 连不上、drift 路由器给它选错了节点。没问题、那台电脑的界面 App
     /// 没开着（没查）、旧版的宿主不给是 nil
     public let port: String?
+    /// 「恢复默认别名」能改回哪几个 Team 给的别名（照加入 Team 的先后；ManageOp.teamAlias 带上其中一个的 id）。那台电脑让这台手机远程管理时
+    /// 才给（cca 3.8.6 起）；没有 Team 给它别名、旧版的宿主是空的
+    public let teamAliases: [AccountTeamAlias]
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
@@ -382,6 +385,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         team = Texts0.nonEmpty(clean(j["team"], 64))
         let p = clean(j["port"], 8)
         port = ["closed", "drift"].contains(p) ? p : nil
+        var teams = Set<String>()
+        teamAliases = (j["team_aliases"] as? [Any] ?? []).prefix(AccountTeamAlias.max).compactMap { AccountTeamAlias(json: $0) }
+            .filter { teams.insert($0.id).inserted }
     }
 
     /// 第三方 API 账号（没有订阅的用量）
@@ -424,6 +430,39 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
               let p = w.utilization, !w.isReset(now: now)
         else { return false }
         return p >= 90
+    }
+}
+
+/// 账号的 `team_aliases` 里的一项（辅助程序 status.rs 的 doc_for）：「恢复默认别名」能改回的、一个 Team 给的别名
+public struct AccountTeamAlias: Sendable, Equatable, Identifiable {
+    /// 一个账号最多认这么多个
+    static let max = 8
+
+    /// 按配对算的 Team 的编号（16 个十六进制字符：别的配对、服务器看不出是哪个 Team）
+    public let id: String
+    /// Team 的名字
+    public let name: String
+    public let alias: String
+    /// 和那台电脑上账号表里现在的别名一样（「现在用的就是它」）
+    public let same: Bool
+    /// 那个 Team 的管理员锁定了别名（选了它以后在那台电脑上改不了别名）
+    public let locked: Bool
+
+    public init(id: String, name: String, alias: String, same: Bool = false, locked: Bool = false) {
+        self.id = id
+        self.name = name
+        self.alias = alias
+        self.same = same
+        self.locked = locked
+    }
+
+    /// 编号不对、没有别名的不要；没写名字的是「Team」
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
+        let alias = clean(j["alias"], 64)
+        guard !alias.isEmpty else { return nil }
+        self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)) ?? "Team", alias: alias, same: jsonBool(j["same"]) ?? false,
+                  locked: jsonBool(j["locked"]) ?? false)
     }
 }
 

@@ -83,7 +83,8 @@ struct AccountDetailView: View {
 
 /// 头像、名字、标签（工具、套餐，登录有问题时是登录状态：和 Mac App 账号页名字下面那一行一样）、哪台电脑；在用时下面一行说在用什么；
 /// 再下面是「下一步」那句话（Advice）。那台电脑让这台手机远程管理时右边是改别名的笔（Mac App 上点名字改：交给 cca rename，规则由 cca
-/// 判断，Team 锁定了别名这类不行的照 cca 说的那句话说）
+/// 判断，Team 锁定了别名这类不行的照 cca 说的那句话说）；Team 给了别名的账号（teamAliases 不是空的）这支笔是一个菜单：改别名、恢复默认别名
+/// （Mac App 账号页“更多”里、改别名旁边的那一项）
 private struct AccountHeader: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -116,17 +117,26 @@ private struct AccountHeader: View {
                 if model.manageable(peer) {
                     Spacer(minLength: 0)
                     let blocked = model.manageBlocked(peer)
-                    Button {
-                        draft = a.name
-                        renaming = true
-                    } label: {
-                        Image(systemName: "pencil").font(.body.weight(.medium)).frame(width: 22, height: 22)
+                    if a.teamAliases.isEmpty {
+                        Button { beginRename() } label: { pencil }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.circle)
+                            .disabled(blocked != nil)
+                            .accessibilityLabel("改别名")
+                            .accessibilityHint(blocked ?? "请电脑修改这个账号的别名")
+                    } else {
+                        Menu {
+                            Button { beginRename() } label: { Label("改别名…", systemImage: "pencil") }
+                            AliasResetItems(peer: peer, account: a)
+                        } label: {
+                            pencil
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .disabled(blocked != nil)
+                        .accessibilityLabel("改别名")
+                        .accessibilityHint(blocked ?? "请电脑修改这个账号的别名，或者改回 Team 给的别名")
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.circle)
-                    .disabled(blocked != nil)
-                    .accessibilityLabel("改别名")
-                    .accessibilityHint(blocked ?? "请电脑修改这个账号的别名")
                 }
             }
             if m.busy {
@@ -147,6 +157,15 @@ private struct AccountHeader: View {
         }
     }
 
+    private var pencil: some View {
+        Image(systemName: "pencil").font(.body.weight(.medium)).frame(width: 22, height: 22)
+    }
+
+    private func beginRename() {
+        draft = account.name
+        renaming = true
+    }
+
     /// 哪个工具（Claude、ChatGPT、Antigravity）、套餐（第三方 API 账号写「第三方 API」和它的模型）；登录有问题时说登录状态
     @ViewBuilder
     private func tags(_ a: AccountStatus, _ m: AccountMood) -> some View {
@@ -162,6 +181,36 @@ private struct AccountHeader: View {
         case .wrongAccount?: Tag(text: "登录的不是这个账号", color: .orange)
         case .expired?: Tag(text: Texts.usageError("auth"), color: .orange)
         default: EmptyView()
+        }
+    }
+}
+
+/// 「恢复默认别名」（账号的 teamAliases 不是空的才有；Mac App 的 AliasResetItem）：只有一个 Team 给了它别名时直接改回它；几个时先选用哪个
+/// Team 给的（和电脑上的 cca 问的一样：Team 的名字、别名、现在用的是不是它、锁定了没有）。都请电脑运行 cca rename --team（ManageOp.teamAlias），
+/// 改回以后那台电脑跟着这个 Team 改别名；结果在底下的提示里说（AppModel.manage）
+private struct AliasResetItems: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let account: AccountStatus
+
+    var body: some View {
+        let ts = account.teamAliases
+        if ts.count == 1, let t = ts.first {
+            Button { model.manage(.teamAlias(account: account.id, team: t.id), on: peer) } label: {
+                Label { Text("恢复默认别名"); Text(Texts.teamAliasOne(t)) } icon: { Image(systemName: "arrow.uturn.backward") }
+            }
+        } else if ts.count > 1 {
+            Menu {
+                Section("用哪个 Team 给的别名？以后跟着它改") {
+                    ForEach(ts) { t in
+                        Button { model.manage(.teamAlias(account: account.id, team: t.id), on: peer) } label: {
+                            Label { Text(t.name); Text(Texts.teamAliasNote(t)) } icon: { Image(systemName: t.same ? "checkmark" : "person.3") }
+                        }
+                    }
+                }
+            } label: {
+                Label("恢复默认别名…", systemImage: "arrow.uturn.backward")
+            }
         }
     }
 }

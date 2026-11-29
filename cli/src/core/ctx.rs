@@ -56,7 +56,7 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
             st.pop("parked");
         }
     }
-    let renamed = policy_alias_fill(table, tool);
+    let renamed = policy_alias_fill(table, tool, &st);
     for (k, new) in &renamed {
         notice(
             "policy_alias",

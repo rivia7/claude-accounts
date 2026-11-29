@@ -2706,9 +2706,14 @@ edit_form() {   # 提问会话里的 cca [codex] edit：表单改常用项（节
 
 cmd_rename() {   # cca [codex] rename <账号> <新别名>：改别名（新别名写 - 去掉别名，只留邮箱）。只换账号表里的键：
 	# 账号按邮箱（第三方 API 账号按 id）认，登录、浏览器资料、端口、“上次使用”都不变，路由器也不用同步；启动器跟着改名。
-	# 不交互（图形界面的“改别名…”用它），stdout 只打印新的键
-	local key new rc
-	[ $# -eq 2 ] || die "用法: ${CMD} rename <账号> <新别名>（新别名写 - 去掉别名，只留邮箱）"
+	# 不交互（图形界面的“改别名…”用它），stdout 只打印新的键。rename <账号> --team [Team] 是改回 Team 给的别名（rename_team）
+	local key new rc usage="用法: ${CMD} rename <账号> <新别名>（新别名写 - 去掉别名，只留邮箱）| ${CMD} rename <账号> --team [Team]（改回 Team 给的别名）"
+	if [ "${2:-}" = --team ]; then
+		[ $# -le 3 ] || die "$usage"
+		rename_team "$1" "${3:-}"
+		return
+	fi
+	[ $# -eq 2 ] || die "$usage"
 	key=$(py resolve "$1") || FAIL_CODE=account_missing die "没找到账号：$1"
 	new=$(py rename "$key" "$2") && rc=0 || rc=$?
 	case $rc in
@@ -2722,6 +2727,55 @@ cmd_rename() {   # cca [codex] rename <账号> <新别名>：改别名（新别�
 	else
 		launchers_sync
 		okay "已改名：${key} → ${new}（登录、资料、端口都不变）"
+	fi
+	printf '%s\n' "$new"
+}
+
+rename_team() {   # rename_team 账号 [Team]：cca [codex|agy] rename <账号> --team [Team]，改回 Team 给的别名（登录、资料、端口都不变），记下用的是
+	# 哪个 Team 的，以后跟着它改（这台设备是它的管理员也跟）。在几个 Team 里、没写是哪个时问用哪个 Team 的（alias.team，默认现在照的那个；
+	# 没人能答时就是它）；先加入的 Team 锁定了别名时只能是它。stdout 只打印新的键（图形界面只有一个 Team 时带着 Team 直接调它）
+	local key out rows label tid name al flags first="" def="" n=0 note names="" new team rc
+	local -a opts
+	key=$(py resolve "$1") || FAIL_CODE=account_missing die "没找到账号：$1"
+	out=$(py alias-reset choices "$key") || return 1
+	label=${out%%$'\n'*}   # 第一行是账号给人看的名字，后面一行一个 Team
+	rows=""; [ "$out" = "$label" ] || rows=${out#*$'\n'}
+	[ -n "$rows" ] || FAIL_CODE=alias_no_team die "${label} 没有 Team 给的别名"
+	if [ -n "${2:-}" ]; then
+		tid=$(py alias-reset team "$2") || FAIL_CODE=alias_no_team die "$tid"
+	else
+		while IFS=$'\t' read -r tid name al flags; do
+			n=$((n + 1))
+			[ -n "$first" ] || first=$tid
+			names="${names:+${names}、}「${name}」"
+			note="别名 ${al}"
+			case ",$flags," in *,same,*) note="${note}（现在用的就是它）" ;; esac
+			case ",$flags," in *,locked,*) note="${note}，管理员锁定了别名" ;; esac
+			case ",$flags," in *,now,*) def=$tid ;; esac
+			opts+=("opt=${tid}"$'\t'"${name}"$'\t'"${note}")
+		done <<< "$rows"
+		tid=$first
+		if [ $n -gt 1 ]; then
+			tid=$(ask_choice "用哪个 Team 给的别名？" "${def:-$first}" q=alias.team "title=恢复默认别名" \
+				"message=${label}在${names}里都有别名。选了哪个，以后就跟着那个 Team 改别名；登录、资料和端口都不变。" "${opts[@]}") || { gui_cancelled; return 1; }
+		fi
+	fi
+	out=$(py alias-reset apply "$key" "$tid") && rc=0 || rc=$?
+	case $rc in
+		0) ;;
+		3) FAIL_CODE=alias_invalid die "$out" ;;
+		4) FAIL_CODE=alias_locked die "$out" ;;
+		5) FAIL_CODE=alias_no_team die "$out" ;;
+		*) return 1 ;;
+	esac
+	new=${out%%$'\t'*} team=${out#*$'\t'}
+	if [ "$new" = "$key" ]; then
+		info "${label} 的别名本来就是「${team}」给的：以后跟着它改"
+		gui_done alias_reset "别名本来就是「${team}」给的，以后跟着它改" "$new"
+	else
+		launchers_sync
+		okay "已改回「${team}」给的别名：${key} → ${new}（登录、资料、端口都不变；以后跟着它改）"
+		gui_done alias_reset "别名改回了「${team}」给的 ${new%%(*}：登录、资料和端口都不变" "$new"
 	fi
 	printf '%s\n' "$new"
 }
@@ -5733,7 +5787,7 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	if [ "$2" = on ]; then
 		[ "$web" = 1 ] || die "「${name}」不是手机：远程管理只给手机上的 cca App（电脑上的 cca App 只管它自己那一台）"
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
-		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话，改账号的别名、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
+		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话，改账号的别名（也能改回 Team 给的）、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
 		[ -n "$PROMPT_GUI" ] || say "$out"
 		consent remote_manage "$pid" "远程管理" "让「${name}」能在手机上管理这台机器吗？" "$out" n
 		case $? in
@@ -6701,6 +6755,8 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
       cca team join [--stdin] [--name 名字]        拿管理员给的邀请链接加入（链接不写在命令行上）
       cca team sync [Team]                         马上同步一次配置（平时每小时自动同步）
       cca team leave [Team]                        退出（管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器，--keep-server 不卸）
+      cca team reset-aliases [Team]                这台设备上的账号都改回 Team 给的别名，以后跟着 Team 改（有账号在几个 Team 里时问
+                                                   优先用哪个 Team 的；写了 Team 就优先用它的）。只改一个账号：cca rename 账号 --team
     管理员：
       cca team new 名字 [--device 这台设备的名字] [--accounts all|none|工具:邮箱,…]
                                                    建一个 Team（接着部署它的同步服务器）。这台设备上哪些账号放进去：不写 --accounts 时问你
@@ -6780,6 +6836,7 @@ cmd_team() {
 		sync) team_sync "$@" ;;
 		leave) team_leave "$@" ;;
 		new) team_new "$@" ;;
+		reset-aliases) team_reset_aliases "$@" ;;
 		deploy) team_deploy "$@" ;;
 		hosted) team_hosted "$@" ;;
 		attach) team_attach "$@" ;;
@@ -7435,6 +7492,89 @@ team_sync() {   # cca team sync [Team]：同步一次配置，说每个 Team 的
 	done <<< "$out"
 	team_settle
 	return $bad
+}
+
+team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台设备上 Team 给了别名的账号（三种工具的）都改回 Team 给的别名（登录、资料、端口都不变），
+	# 记下用的是哪个 Team 的，以后跟着它改（这台设备是它的管理员也跟）。有账号在几个 Team 里都有别名、没写 Team 时先问优先用哪个
+	# （alias.team_all）；再说要改哪些，问过（alias.reset_all）才改。新的别名被别的账号占着的这次不改（说一声）。
+	# --hub（远程管理：手机上的「恢复默认别名…」，启动器替它运行）只改会话经这个 Team 的服务器中转的账号（那台手机看得到的）；
+	# 不能交互时要的是同意 alias_reset（范围是要改的那张单子的编号：手机上照这几句问，同意了带着 CCA_GRANT 重跑；单子变了就对不上、重问）
+	local prefer="" hub="" sel="" out top n who tid name cnt first="" plan nren nsame nbad sum kind line detail="" skipped="" msg dd nl=$'\n'
+	local -a opts
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--hub) [ $# -ge 2 ] || die "--hub 后面要写 Team 的编号"; hub=$2; shift 2 ;;
+			-*) die "用法: cca team reset-aliases [Team] [--hub 编号]" ;;
+			*) [ -z "$sel" ] || die "用法: cca team reset-aliases [Team] [--hub 编号]"; sel=$1; shift ;;
+		esac
+	done
+	[ -z "$hub" ] || { [ ${#hub} -eq 32 ] && printf '%s\n' "$hub" | LC_ALL=C grep -Eqx '[0-9a-f]{32}'; } || die "--hub 后面要写 Team 的编号（32 个十六进制字符）"
+	if [ -n "$sel" ]; then
+		prefer=$(py alias-reset team "$sel") || FAIL_CODE=alias_no_team die "$prefer"
+	else
+		out=$(py alias-reset teams ${hub:+"$hub"}) || return 1
+		top=${out%%$'\n'*}
+		IFS=$'\t' read -r n who <<< "$top"
+		if [ "${n:-0}" -gt 0 ] && [ "$out" != "$top" ]; then
+			while IFS=$'\t' read -r tid name cnt; do
+				[ -n "$tid" ] || continue
+				[ -n "$first" ] || first=$tid
+				opts+=("opt=${tid}"$'\t'"${name}"$'\t'"给了其中 ${cnt} 个别名")
+			done <<< "${out#*$'\n'}"
+			[ "$n" -le 3 ] || who="${who}等"
+			[ ${#opts[@]} -gt 1 ] || opts=()
+		fi
+		if [ ${#opts[@]} -gt 1 ]; then
+			prefer=$(ask_choice "优先用哪个 Team 给的别名？" "$first" q=alias.team_all "title=恢复默认别名" \
+				"message=有 ${n} 个账号（${who}）在几个 Team 里都有别名。选的那个 Team 给的优先，以后跟着它改；它没给别名的账号照原来的。" \
+				"${opts[@]}") || { gui_cancelled; return 1; }
+		fi
+	fi
+	plan=$(py alias-reset plan "${prefer:--}" ${hub:+"$hub"}) || return 1
+	IFS=$'\t' read -r nren nsame nbad sum <<< "${plan%%$'\n'*}"
+	[ $((nren + nsame + nbad)) -gt 0 ] || FAIL_CODE=alias_no_team die "这台设备上${hub:+会话经这个 Team 的服务器中转的账号里}没有 Team 给了别名的账号"
+	if [ "$nren" -gt 0 ]; then
+		while IFS=$'\t' read -r kind line; do
+			case "$kind" in
+				'>') detail="${detail:+${detail}；}${line}" ;;
+				'!') skipped="${skipped:+${skipped}；}${line}" ;;
+			esac
+		done <<< "${plan#*$'\n'}"
+		if [ -z "$PROMPT_GUI" ]; then
+			say "  要改的：${nl}    ${detail//；/${nl}    }"
+			[ -z "$skipped" ] || say "  这次不改的：${nl}    ${skipped//；/${nl}    }"
+			say "  以后跟着 Team 改别名；登录、资料和端口都不变"
+		fi
+		dd="要改的：${detail}。"
+		[ -z "$skipped" ] || dd="${dd}这次不改的：${skipped}。"
+		if interactive; then
+			confirm "把这 ${nren} 个账号的别名改回 Team 给的？" y q=alias.reset_all "title=恢复默认别名" "detail=${dd}以后跟着 Team 改别名；登录、资料和端口都不变。" \
+				|| { gui_cancelled; return 1; }
+		else
+			consent alias_reset "$sum" "恢复默认别名" "把这 ${nren} 个账号的别名改回 Team 给的？" "${dd}以后跟着 Team 改别名；登录、资料和端口都不变。" y \
+				|| FAIL_CODE=consent die "要先同意：在终端里运行 cca team reset-aliases（会先列出要改的、问你）"
+		fi
+	fi
+	out=$(py alias-reset all "${prefer:--}" ${hub:+"$hub"}) || return 1
+	IFS=$'\t' read -r nren nsame nbad sum <<< "${out%%$'\n'*}"
+	skipped=""
+	while IFS=$'\t' read -r kind line; do
+		case "$kind" in
+			'>') okay "已改回 Team 给的别名：${line}" ;;
+			'!') skipped="${skipped:+${skipped}；}${line}" ;;
+		esac
+	done <<< "${out#*$'\n'}"
+	[ "$nren" -eq 0 ] || launchers_all
+	[ $((nren + nsame)) -gt 0 ] || FAIL_CODE=alias_invalid die "一个都没改：${skipped}"
+	if [ "$nren" -gt 0 ]; then
+		msg="${nren} 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"
+		[ "$nsame" -eq 0 ] || msg="${msg}（另有 ${nsame} 个本来就是）"
+	else
+		msg="${nsame} 个账号的别名本来就是 Team 给的：以后跟着 Team 改"
+	fi
+	info "$msg"
+	[ -z "$skipped" ] || fail_warn alias_invalid "有 ${nbad} 个账号这次没改：${skipped}"
+	gui_done alias_reset "$msg"
 }
 
 TEAM_LEAVE_USAGE="用法: cca team leave [Team [[用户@]主机]] [-p SSH 端口] [-i 私钥] [--dir 目录] [--keep-server]
@@ -8743,6 +8883,9 @@ cca $VERSION — Claude Code / Codex / Antigravity 多账号（账号独立登�
   cca settings [fix]         查共享的 ~/.claude/settings.json 里会盖掉每个账号自己设置的配置（第三方 API、代理……）；
                              fix：先把整份文件备份在旁边，再只去掉这几项（第三方 API 改用 cca add api 加成账号）
   cca rename <账号> <新别名>  改别名（写 - 去掉别名，只留邮箱）：登录、资料、端口都不变，启动器跟着改名
+  cca rename <账号> --team [Team]
+                             改回 Team 给的别名，以后跟着 Team 改（在几个 Team 里时问用哪个 Team 的）；
+                             所有账号一起改回：cca team reset-aliases
   cca reorder <账号>…        按这个顺序排账号表（没写到的接在后面）：菜单、编号跟着变，端口、路由器都不动
   cca ls                     列出账号、登录状态和端口
   cca rm <账号>              删除账号（退出登录，删${KEYSTORE_CRED}${mac:+和浏览器资料}）

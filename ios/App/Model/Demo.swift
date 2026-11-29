@@ -11,7 +11,7 @@ final class DemoBackend: Backend {
     private var launched: [(pid: String, session: RemoteSession, line: String?)] = []
     /// 在终端页点了「结束会话」的：不再列出来
     private var ended: Set<String> = []
-    /// 远程管理改过的（改别名、排序、重置额度、远程会话的开关）：列出来的账号状态照它改
+    /// 远程管理改过的（改别名、恢复默认别名、排序、重置额度、远程会话的开关）：列出来的账号状态照它改
     private var tweaks = DemoTweaks()
 
     init() {
@@ -79,8 +79,8 @@ final class DemoBackend: Backend {
         return .launched(sid: sid)
     }
 
-    /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、排序、
-    /// 远程会话的开关照着改；重置额度先问一句（和真的 cca 问的一样），同意了把那个账号的用量清零、次数减一
+    /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
+    /// （改成那个 Team 给的）、排序、远程会话的开关照着改；重置额度、一起恢复默认别名先问一句（和真的 cca 问的一样），同意了才做
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
         try? await Task.sleep(for: .milliseconds(800))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
@@ -94,6 +94,13 @@ final class DemoBackend: Backend {
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
             tweaks.names[a] = t.isEmpty ? nil : t
+        case .teamAlias(let a, let team):
+            let now = Date().timeIntervalSince1970
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: now, tweaks: tweaks)
+            guard let t = st?.accounts.first(where: { $0.id == a })?.teamAliases.first(where: { $0.id == team }) else {
+                return .refused(code: "alias_no_team", text: "")
+            }
+            tweaks.names[a] = t.alias
         case .reorder(let tool, let order):
             tweaks.order[peer.pid + "|" + tool] = order
         case .reset(let a, let granted):
@@ -101,11 +108,34 @@ final class DemoBackend: Backend {
             guard tweaks.resets[a] == nil else { return .refused(code: "no_reset_credit", text: "个人 没有能用的重置机会") }
             guard granted else {
                 return .consent(item: "reset_credit", title: "重置 个人 的额度", question: "现在用掉一次重置机会吗？",
-                                detail: "会用掉一次（现在还剩 2 次），把 5 小时和每周的用量清零。用量还不需要重置时不扣次数。")
+                                detail: "会用掉一次（现在还剩 2 次），把 5 小时和每周的用量清零。用量还不需要重置时不扣次数。", scope: "")
             }
             tweaks.resets[a] = Date().timeIntervalSince1970
+        case .teamAliasAll(let team, let scope):
+            return aliasResetAll(peer: peer, team: team, scope: scope)
         }
-        return .done
+        return .done(text: "")
+    }
+
+    /// 一起恢复默认别名（和真的 cca team reset-aliases 一样算、一样说）：优先 team 给的，它没给的照第一个；有要改的先问（单子的编号是演示的），
+    /// 同意了照改
+    private func aliasResetAll(peer: Peer, team: String?, scope: String?) -> ManageResult {
+        let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+        let rows = (st?.accounts ?? []).filter { !$0.teamAliases.isEmpty }
+        guard !rows.isEmpty else { return .refused(code: "alias_no_team", text: "") }
+        if team == nil, rows.contains(where: { $0.teamAliases.count >= 2 }) { return .refused(code: "changed", text: "") }
+        let picks = rows.map { a in (a, a.teamAliases.first { $0.id == team } ?? a.teamAliases[0]) }
+        let moving = picks.filter { $0.0.name != $0.1.alias }
+        let same = picks.count - moving.count
+        if !moving.isEmpty && scope == nil {
+            let list = moving.map { "\(Texts.toolName($0.0.tool)) 账号 \($0.0.name) → \($0.1.alias)" }.joined(separator: "；")
+            return .consent(item: "alias_reset", title: "恢复默认别名", question: "把这 \(moving.count) 个账号的别名改回 Team 给的？",
+                            detail: "要改的：\(list)。以后跟着 Team 改别名；登录、资料和端口都不变。", scope: "d0d0d0d0d0d0d0d0")
+        }
+        for (a, t) in moving { tweaks.names[a.id] = t.alias }
+        guard !moving.isEmpty else { return .done(text: "\(same) 个账号的别名本来就是 Team 给的：以后跟着 Team 改") }
+        return .done(text: "\(moving.count) 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"
+                     + (same > 0 ? "（另有 \(same) 个本来就是）" : ""))
     }
 
     func pair(_ invite: PairInvite, progress: @escaping @Sendable (PairStep) -> Void) async throws -> Peer {
@@ -190,6 +220,8 @@ enum DemoAccounts {
     /// 第 n 个账号的编号、会话说明里的账号摘要
     static func id(_ n: Int) -> String { String(repeating: String(format: "%x", n), count: 16) }
     static func aid(_ n: Int) -> String { String(repeating: String(format: "c%x", n), count: 16) }
+    /// 第 n 个 Team 按配对算的编号（账号的 team_aliases 里的 id）
+    static func team(_ n: Int) -> String { String(repeating: String(format: "e%x", n), count: 8) }
 
     static func status(_ pid: String, machine: String, now: Double, tweaks: DemoTweaks = DemoTweaks()) -> HostStatus? {
         var accounts: [[String: Any]]
@@ -264,6 +296,8 @@ enum DemoAccounts {
         return ["id": id(1), "aid": aid(1), "tool": "claude", "name": "工作", "kind": "oauth", "login": "logged_in", "plan": "Ultra",
                 "tier": "premium", "busy": true, "app": true, "cli": 2, "since": (now - 2 * 3600 - 640).rounded(), "color": "#8E4EC6", "badge": "工",
                 "team": "示例 Team",
+                // 两个 Team 都给了它别名（恢复默认别名时先选用哪个）
+                "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"], ["id": team(2), "name": "书房组", "alias": "书房-1"]],
                 "net": ["result": "ok", "trust": 97, "trust_label": "极度纯净", "dns": "ok", "webrtc": "ok", "at": (now - 25 * 60).rounded(), "source": "launch"],
                 "cost": cost(160, weeks: 11, weekEnd: weekly, now: now, seed: 0.3, hit: [0.9741, 0.9752],
                              models: [("claude-opus-5-5", 0.66, nil), ("claude-sonnet-5-5", 0.30, nil), ("claude-haiku-5-6", 0.04, "claude-haiku-5-5")],
@@ -280,6 +314,7 @@ enum DemoAccounts {
         let weekly = now + 4 * 86400 + 7 * 3600
         return ["id": id(2), "aid": aid(2), "tool": "codex", "name": "个人", "kind": "oauth", "login": "logged_in", "plan": "Plus",
                 "tier": "standard", "busy": false, "color": "#30A46C", "badge": "个", "team": "示例 Team",
+                "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"]],
                 "net": ["result": "ok", "trust": 88, "trust_label": "纯净", "dns": "ok", "webrtc": "ok", "at": (now - 3 * 3600 - 600).rounded(), "source": "check"],
                 "cost": cost(22, weeks: 6, weekEnd: weekly, now: now, seed: 1.1, hit: [0.9093, 0.9107],
                              models: [("gpt-6.2-astra", 0.74, nil), ("gpt-6.1-sol", 0.26, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)],
@@ -502,6 +537,15 @@ struct DemoTweaks {
             var a = a
             let id = a["id"] as? String ?? ""
             if let n = names[id] { a["name"] = n }
+            // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
+            if let ts = a["team_aliases"] as? [[String: Any]] {
+                let name = a["name"] as? String
+                a["team_aliases"] = ts.map { t -> [String: Any] in
+                    var t = t
+                    t["same"] = t["alias"] as? String == name
+                    return t
+                }
+            }
             if let at = resets[id], var u = a["usage"] as? [String: Any] {
                 for k in ["five_hour", "seven_day"] {
                     if var w = u[k] as? [String: Any] {

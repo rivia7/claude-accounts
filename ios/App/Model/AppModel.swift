@@ -63,15 +63,36 @@ struct LaunchTarget: Identifiable, Equatable {
     var id: String { peer.pid + "|" + (account ?? "") }
 }
 
-/// 电脑上的 cca 要先问的（远程管理的重置额度：会用掉一次重置机会）：它问的几句原样在手机上问，同意了带上 granted 再请一次
+/// 电脑上的 cca 要先问的（远程管理的重置额度：会用掉一次重置机会；一起恢复默认别名：要改的那张单子）：它问的几句原样在手机上问，同意了
+/// 带上同意再请一次
 struct ManageAsk: Identifiable {
     let id = UUID()
     let peer: Peer
-    /// 同意了要发的那一样（granted 是 true 的）
+    /// 同意了要发的那一样（重置额度：granted 是 true 的；恢复默认别名：带着那张单子的编号）
     let op: ManageOp
     let title: String
     let question: String
     let detail: String
+    /// 同意的那个按钮怎么写、是不是红的（重置额度用掉的机会回不来）
+    var confirm = "重置"
+    var destructive = true
+}
+
+/// 一起恢复默认别名之前问优先用哪个 Team 给的（有账号在几个 Team 里都有别名：和电脑上的 cca 问的一样，alias.team_all）
+struct AliasResetAsk: Identifiable {
+    let id = UUID()
+    let peer: Peer
+    /// 这些账号在的 Team（先出现的在前）
+    let teams: [AliasResetTeam]
+    /// 有几个账号、是哪几个在几个 Team 里都有别名
+    let message: String
+}
+
+/// 一个 Team：按配对算的编号（AccountTeamAlias.id）、名字、给了其中几个（在几个 Team 里都有别名的那几个账号里）
+struct AliasResetTeam: Identifiable {
+    let id: String
+    let name: String
+    var count: Int
 }
 
 /// 「调整顺序」那一页开着的：哪台电脑上哪个工具的账号
@@ -161,8 +182,10 @@ final class AppModel {
     private(set) var endingSessions: Set<String> = []
     /// 正在请哪几台电脑做什么（远程管理，配对的 pid → 那一样）：一台一次一样（电脑上也是一次只做一样）
     private(set) var managingOps: [String: ManageOp] = [:]
-    /// 电脑上的 cca 要先问的（重置额度）：弹出来问（RootView）
+    /// 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）：弹出来问（RootView）
     var manageAsk: ManageAsk?
+    /// 一起恢复默认别名之前问优先用哪个 Team 的（RootView）
+    var aliasResetAsk: AliasResetAsk?
     /// 「调整顺序」那一页（nil 是没开）
     var reorderFor: ReorderTarget?
     /// 上次进这台电脑的启动器的时候（远程启动、远程管理）：同一台手机两次进同一个启动器要隔 3 秒（launch.rs 的 JOIN_GAP），不然它回 rate
@@ -287,6 +310,7 @@ final class AppModel {
         endingSessions = []
         managingOps = [:]
         manageAsk = nil
+        aliasResetAsk = nil
         reorderFor = nil
         launcherJoined = [:]
         dismissToast()
@@ -649,27 +673,36 @@ final class AppModel {
         managingOps[peer.pid] = op
         let b = backend
         let account = manageAccountName(op, on: peer)
+        // 恢复默认别名：选的那个 Team 给的（做完了照它说改回了谁给的什么）
+        let teamAlias: AccountTeamAlias? = {
+            guard case .teamAlias(let a, let t) = op else { return nil }
+            return status(peer)?.accounts.first { $0.id == a }?.teamAliases.first { $0.id == t }
+        }()
         Task {
             await joinGap(peer)
             let r = await b.manage(peer: peer, launcher: l, op: op)
             guard b === backend else { return }   // 中途切了演示
             managingOps[peer.pid] = nil
             switch r {
-            case .done:
-                showToast(Texts.manageDone(op, machine: peer.name, account: account), .success)
+            case .done(let text):
+                showToast(Texts.manageDone(op, machine: peer.name, account: account, teamAlias: teamAlias, text: text), .success)
                 followUp(after: [2, 8])
             case .pending:
                 showToast(Texts.managePending(op, machine: peer.name), .info)
                 followUp(after: [15, 40])
-            case .consent(let item, let title, let question, let detail):
+            case .consent(let item, let title, let question, let detail, let scope):
                 if item == "reset_credit", case .reset(let a, false) = op {
                     manageAsk = ManageAsk(peer: peer, op: .reset(account: a, granted: true), title: title, question: question, detail: detail)
+                } else if item == "alias_reset", case .teamAliasAll(let t, nil) = op, !scope.isEmpty {
+                    // 电脑上的 cca 列出的要改的那张单子：同意了带着它的编号再请一次（单子变了的话电脑回 changed）
+                    manageAsk = ManageAsk(peer: peer, op: .teamAliasAll(team: t, scope: scope), title: title, question: question, detail: detail,
+                                          confirm: "改回", destructive: false)
                 } else {
                     showToast(Texts.manageFailure(op, code: "host_consent", text: ""), .warning)
                 }
             case .refused(let code, let text):
                 // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
-                if ["changed", "no_account", "denied", "unsupported"].contains(code) { refresh() }
+                if ["changed", "no_account", "denied", "unsupported", "alias_no_team"].contains(code) { refresh() }
                 showToast(Texts.manageFailure(op, code: code, text: text), .warning)
             case .failed(let f):
                 if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -678,19 +711,43 @@ final class AppModel {
         }
     }
 
+    /// 一起恢复默认别名（Mac App「共享与同步」的「恢复默认别名…」，cca team reset-aliases）：这台电脑上这台手机看得到的、Team 给了别名的账号
+    /// 都改回 Team 给的，以后跟着 Team 改。有账号在几个 Team 里都有别名时先问优先用哪个 Team 的（和电脑上的 cca 问的一样）；要改哪些由电脑上的
+    /// cca 列出来、在这里问过才改（manage 收到 alias_reset 的同意）
+    func resetAllAliases(on peer: Peer) {
+        guard let st = status(peer) else { return }
+        let multi = st.accounts.filter { $0.teamAliases.count >= 2 }
+        guard !multi.isEmpty else {
+            manage(.teamAliasAll(team: nil, scope: nil), on: peer)
+            return
+        }
+        var teams: [AliasResetTeam] = []
+        for a in multi {
+            for t in a.teamAliases {
+                if let i = teams.firstIndex(where: { $0.id == t.id }) {
+                    teams[i].count += 1
+                } else {
+                    teams.append(AliasResetTeam(id: t.id, name: t.name, count: 1))
+                }
+            }
+        }
+        let who = multi.prefix(3).map { "\(Texts.toolName($0.tool)) 账号 \($0.name)" }.joined(separator: "、") + (multi.count > 3 ? "等" : "")
+        aliasResetAsk = AliasResetAsk(peer: peer, teams: teams, message: Texts.aliasTeamsMessage(count: multi.count, who: who))
+    }
+
     /// 电脑上问的那一句答了：同意了照它问的再请一次（这一次带着同意：启动器自己算这个账号的范围），不同意就算了
     func answer(_ ask: ManageAsk, yes: Bool) {
         manageAsk = nil
         if yes { manage(ask.op, on: ask.peer) }
     }
 
-    /// 提示里说的账号名字（改别名、重置额度、查一个账号的用量）：手机上看到的那个
+    /// 提示里说的账号名字（改别名、恢复默认别名、重置额度、查一个账号的用量）：手机上看到的那个
     private func manageAccountName(_ op: ManageOp, on p: Peer) -> String? {
         let id: String?
         switch op {
         case .usage(_, let a): id = a
-        case .rename(let a, _), .reset(let a, _): id = a
-        case .cost, .remote, .reorder: id = nil
+        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _): id = a
+        case .cost, .remote, .reorder, .teamAliasAll: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }

@@ -48,6 +48,7 @@ pub fn popup_show(title: &str, subtitle: &str, body: &str) {
     popup::show_wait(&n, 3.0);
 }
 pub use pty::restore_on_panic;
+pub use relay::session_hub;
 pub use status::status_kick;
 
 use super::Cmd;

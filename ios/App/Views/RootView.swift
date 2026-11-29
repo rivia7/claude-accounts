@@ -92,13 +92,27 @@ struct RootView: View {
         .sheet(item: $model.reorderFor) { t in
             ReorderSheet(target: t)
         }
-        // 远程管理时电脑上的 cca 要先问的（重置额度）：照它问的那几句问，默认不做（和 cca 的一样）
+        // 远程管理时电脑上的 cca 要先问的（重置额度、一起恢复默认别名要改的那张单子）：照它问的那几句问，点了同意才做
         .alert(model.manageAsk?.title ?? "", isPresented: Binding(get: { model.manageAsk != nil }, set: { if !$0 { model.manageAsk = nil } }),
                presenting: model.manageAsk) { ask in
-            Button("重置", role: .destructive) { model.answer(ask, yes: true) }
+            Button(ask.confirm, role: ask.destructive ? .destructive : nil) { model.answer(ask, yes: true) }
             Button("取消", role: .cancel) { model.answer(ask, yes: false) }
         } message: { ask in
             Text([ask.question, ask.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
+        }
+        // 一起恢复默认别名：有账号在几个 Team 里都有别名时先问优先用哪个 Team 给的（和电脑上的 cca 问的一样）
+        .confirmationDialog(Texts.aliasTeamsTitle,
+                            isPresented: Binding(get: { model.aliasResetAsk != nil }, set: { if !$0 { model.aliasResetAsk = nil } }),
+                            titleVisibility: .visible, presenting: model.aliasResetAsk) { ask in
+            ForEach(ask.teams) { t in
+                Button(Texts.aliasTeamOption(t)) {
+                    model.aliasResetAsk = nil
+                    model.manage(.teamAliasAll(team: t.id, scope: nil), on: ask.peer)
+                }
+            }
+            Button("取消", role: .cancel) { model.aliasResetAsk = nil }
+        } message: { ask in
+            Text(ask.message)
         }
         // 新手教程、更新了什么：设置开着时从设置那一页上弹（SettingsView），这里不弹
         .sheet(item: Binding(get: { model.showSettings ? nil : model.guide.sheet }, set: { if $0 == nil { model.guide.dismissSheet() } })) { _ in
@@ -126,6 +140,7 @@ struct RootView: View {
     /// 能自己弹新手教程、更新了什么了：底下那几页出来了，没有配对、设置、新建会话那几页，没在看终端（点了通知进来的先看会话）
     private var guideReady: Bool {
         !model.peers.isEmpty && model.pairing == nil && !model.showSettings && model.launchFor == nil && model.reorderFor == nil
+            && model.aliasResetAsk == nil
             && !model.viewingTerminal
     }
 }

@@ -173,7 +173,9 @@ README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷
   “显示细节”打开（记住选择）。看过教程、关掉的提示、显示细节都记在 App 的设置里（`guide.*`），演示模式只记在内存里。
 - 改别名：直接点账号页上的名字（或者侧栏账号的右键菜单），名字就地变成输入框（`AccountDetail.swift` 的 `AliasTitle` / `InlineAliasEditor`），
   回车保存、Esc 取消 → `cca [codex] rename KEY 新别名`（PROTOCOL 4.4）。别名的规则只由 cca 判断，它说不行时原因写在输入框下面；
-  成功后选中 cca 打在 stdout 上的新键；换到别的账号时自动放弃。
+  成功后选中 cca 打在 stdout 上的新键；换到别的账号时自动放弃。Team 给了别名的账号（`team_aliases`，cca 3.8.6 起）另有「恢复默认别名」：输入框右边、
+  右键菜单、账号页「…」；只有一个 Team 时直接 `cca [codex|agy] rename KEY --team 编号`，几个时是提问会话（cca 问用哪个 Team 的），
+  做完了同样选中新键。「共享与同步」页 Team 那一块的「恢复默认别名…」是 `cca team reset-aliases`（提问会话，见 docs/dev/team.md）。
 - 检查更新：窗口或菜单栏面板看得见时一天最多自动查一次（`cca update --check --json`，PROTOCOL 5.1；关掉了自动更新、开发模式不自动查），
   “cca”菜单的「检查更新…」、侧栏左下角的版本号随时查。跟着现在装的版本：测试版上也提示更新的测试版。有新版本时顶上一条提示（版本号、
   更新说明的前两行，「更新说明」打开发布页）：「更新并重新打开」先把 cca 换成它、再换上同版本的 App；「以后再说」这个版本不再提示。

@@ -1054,7 +1054,7 @@ final class AppModel {
                 await self.loadState()
                 self.activities[ref] = nil
                 self.aliasEditing = nil
-                if self.selection == .account(ref) { self.selection = .account(AccountRef(tool: ref.tool, key: newKey)) }
+                self.follow(ref, to: newKey)
                 self.showToast(newKey == ref.key ? "别名未改变" : "别名已修改：登录、资料和端口都不变", .success)
             case .failed(let f) where f.reason == .command:
                 self.activities[ref] = nil
@@ -1065,6 +1065,62 @@ final class AppModel {
                 self.finish(r, failureTitle: "修改别名失败", success: "别名已修改")
             }
         }
+    }
+
+    // MARK: 恢复默认别名
+
+    /// 能「恢复默认别名」：cca 给了这个账号能改回的 Team 给的别名（`team_aliases`，cca 3.8.6 起；旧版 cca 没有这一项，不给这个按钮）
+    func aliasResettable(_ a: Account) -> Bool { !a.teamAliases.isEmpty }
+
+    /// 有能「恢复默认别名」的账号（三种工具的）：「共享与同步」页 Team 那一块才给「恢复默认别名…」（`cca team reset-aliases`）
+    var aliasResetAvailable: Bool { state?.allAccounts.contains(where: aliasResettable) ?? false }
+
+    /// 经提问会话恢复默认别名的那个账号（几个 Team 都给了它别名时由 cca 问用哪个）：做完了换成新的键、选中着时跟过去
+    @ObservationIgnored private var aliasResetFlow: (flow: FlowModel, ref: AccountRef)?
+
+    /// 恢复默认别名（PROTOCOL 4.4）：改回 Team 给的别名，以后跟着那个 Team 改。只有一个 Team 给了它别名时带着那个 Team 的编号直接改
+    /// （和改别名一样：转圈、提示 cca 的那句话、选中改名后的账号；新的键是 cca 给的，App 不自己拼）；几个时走提问会话，由 cca 问用哪个
+    /// （`alias.team`，默认是现在照的那个）。改别名的输入框开着时先收起
+    func resetAlias(_ ref: AccountRef) {
+        guard phase == .ready, let client, activities[ref] == nil, let a = account(ref), aliasResettable(a) else { return }
+        if aliasEditing == ref { cancelRename() }
+        if a.teamAliases.count > 1 {
+            let h = Handoff.aliasTeam(prefix: prefix(ref.tool), key: ref.key, name: a.displayName)
+            run(h)
+            if let f = flow, f.handoff == h { aliasResetFlow = (f, ref) }
+            return
+        }
+        let team = a.teamAliases[0].team
+        activities[ref] = Activity(kind: .rename)
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.renameTeam(ref.tool, key: ref.key, team: team), prompter: prompter)
+            guard let self else { return }
+            guard case .success = r.status else {
+                self.activities[ref] = nil
+                self.finish(r, failureTitle: "恢复默认别名失败", success: nil)
+                return
+            }
+            let out = String(decoding: r.last?.stdout ?? Data(), as: UTF8.self)
+            let newKey = nonEmpty(r.resultEvent?.key) ?? nonEmpty(out.split(whereSeparator: \.isNewline).last.map(String.init)) ?? ref.key
+            // 读新的 state 时改名还算在进行：fixSelection 不会因为旧键没了就回总览，读完再换成新键
+            await self.loadState()
+            self.activities[ref] = nil
+            self.follow(ref, to: newKey)
+            self.showToast(nonEmpty(r.resultEvent?.message) ?? "已恢复默认别名", .success)
+        }
+    }
+
+    /// 恢复所有账号的默认别名（`cca team reset-aliases`，PROTOCOL 4.14）：提问会话，有账号在几个 Team 里都有别名时 cca 先问优先用哪个 Team 给的
+    /// （`alias.team_all`），再列出要改的、问过（`alias.reset_all`）
+    func resetAllAliases() {
+        guard phase == .ready, aliasResetAvailable else { return }
+        run(.teamResetAliases)
+    }
+
+    /// 账号换了键（改别名、恢复默认别名）：选中着旧的键时换成新的
+    private func follow(_ ref: AccountRef, to newKey: String) {
+        if selection == .account(ref) { selection = .account(AccountRef(tool: ref.tool, key: newKey)) }
     }
 
     /// 每次操作之后重新读 state（分流页、办公室开着时也读 live：同步路由器之后工位要跟着好起来）。
@@ -1144,6 +1200,14 @@ final class AppModel {
     }
 
     private func finishFlow(_ result: ResultEvent?) {
+        // 经提问会话恢复了一个账号的默认别名、换了键：读新的 state 时改名还算在进行（fixSelection 不会因为旧键没了就回总览），读完换成新键
+        let resetting = aliasResetFlow.flatMap { $0.flow === flow ? $0.ref : nil }
+        aliasResetFlow = nil
+        let renamed: (from: AccountRef, to: String)? = {
+            guard let ref = resetting, let r = result, r.code == .aliasReset, let key = nonEmpty(r.key), key != ref.key else { return nil }
+            return (ref, key)
+        }()
+        if let renamed, activities[renamed.from] == nil { activities[renamed.from] = Activity(kind: .rename) }
         flow = nil
         sheet = queuedSheet
         queuedSheet = nil
@@ -1156,6 +1220,10 @@ final class AppModel {
             guard let self else { return }
             // 重新跑 hello：第一次添加 ChatGPT 账号时 Codex 才启用
             await self.connect()
+            if let renamed {
+                if self.activities[renamed.from]?.kind == .rename { self.activities[renamed.from] = nil }
+                self.follow(renamed.from, to: renamed.to)
+            }
             if let r = result, r.code == .added, let key = r.key {
                 let ref = AccountRef(tool: r.tool ?? .claude, key: key)
                 if self.account(ref) != nil { self.show(ref) }

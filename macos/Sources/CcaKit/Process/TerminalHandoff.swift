@@ -160,6 +160,13 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         Handoff(arguments: prefix + ["rm", key], title: "删除 \(name)", message: "在终端里确认后删除这个账号。", inApp: true)
     }
 
+    /// 恢复默认别名（`cca [codex|agy] rename KEY --team`，cca 3.8.6 起，PROTOCOL 4.4）：几个 Team 都给了它别名时由 cca 问用哪个（`alias.team`，
+    /// 默认是现在照的那个）；做完是 `result` 的 `alias_reset`，带着新的键。只有一个时不用它（`CcaCommand.renameTeam` 带着那个 Team 的编号）
+    static func aliasTeam(prefix: [String], key: String, name: String) -> Handoff {
+        Handoff(arguments: prefix + ["rename", key, "--team"], title: "恢复 \(name) 的默认别名",
+                message: "在终端里选用哪个 Team 给的别名：以后跟着那个 Team 改别名，登录、资料和端口都不变。", inApp: true)
+    }
+
     /// 配置向导（`cca _onboard`，App 首次运行时引导：加入 Team → 网络出口 → 添加账号）。要 `hello.forms`；旧版 cca 没有，退回终端的 `cca install`。
     static let onboard = Handoff(arguments: ["_onboard"], title: "配置向导",
                                  message: "一步步来：有没有 Team 的邀请链接、选好网络出口、添加账号。", inApp: true, needsForms: true)
@@ -211,6 +218,12 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         Handoff(arguments: ["team", "leave", team], title: "删除 Team",
                 message: "在终端中删除：先经 SSH 卸载它的同步服务器（ssh 需要的密码、私钥密码在终端中输入），再删除这台 Mac 上的根密钥。", inApp: true, needsForms: true)
     }
+
+    /// 恢复所有账号的默认别名（`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.14）：有账号在几个 Team 里都有别名时先问优先用哪个 Team 给的
+    /// （`alias.team_all`），再列出要改的、问过（`alias.reset_all`）；做完是 `result` 的 `alias_reset`
+    static let teamResetAliases = Handoff(arguments: ["team", "reset-aliases"], title: "恢复默认别名",
+                                          message: "在终端里选优先用哪个 Team 给的别名，看过要改的账号再确认：以后跟着 Team 改别名，登录、资料和端口都不变。",
+                                          inApp: true)
 
     /// 给 Team 的一个 Claude 账号设收登录邮件的 Gmail（管理员：`cca team mail <Team> <账号>`，cca 3.8.0 起，PROTOCOL 4.14）：一页问 Gmail 地址
     /// （预填现在的）和它的应用专用密码（`team.mail`），cca 登录一次核对过才存（Gmail 不认、地址不对时带着原因重问）、发布；做完是 `result` 的

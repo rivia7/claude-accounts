@@ -283,6 +283,11 @@ if let st = v["status"] as? [String: Any] {
     check(an == AccountNet(result: "restricted", region: wm["region"] as? String, trust: 40, trustLabel: "可疑", dns: "leak", webrtc: "note",
                            checkedEpoch: now - 101, atLaunch: true)
           && an?.current != nil && an?.exitBad == true && an?.hasLeak == true, "出口检测：\(String(describing: an))")
+    // 「恢复默认别名」能改回哪几个 Team 给的别名（status.rs 的 doc_for）：编号不对、没有别名的、重复的不要，名字清理过，没写名字的是「Team」
+    let wantTA = [AccountTeamAlias(id: "1234567890abcdef", name: "示例 Team", alias: "alice", same: true),
+                  AccountTeamAlias(id: "fedcba0987654321", name: "设计组", alias: "设计-1", locked: true),
+                  AccountTeamAlias(id: "0f0f0f0f0f0f0f0f", name: "Team", alias: "没名字")]
+    check(first?.teamAliases == wantTA && bob?.teamAliases == [], "team_aliases：\(String(describing: first?.teamAliases))")
     check(first?.whyApp == "app_missing" && first?.whyCLI == "tool_missing" && first?.team == wm["team"] as? String
           && first?.usage?.outdatedLoginPlan == wm["outdated"] as? String && first?.model == nil, "为什么用不了、Team、套餐过时：\(String(describing: first))")
     check(bob?.net == AccountNet(result: "") && bob?.net?.checked == false && bob?.net?.current == nil && bob?.model == wm["model"] as? String
@@ -457,6 +462,12 @@ check(mp(.cost) == #"{"v":1,"op":"cost"}"# && mp(.remote(on: false)) == #"{"v":1
 check(mp(.rename(account: macc, alias: " 主力 \"a\\b\"\u{3000}")) == #"{"v":1,"op":"rename","a":"0011223344556677","n":"主力 \"a\\b\""}"#,
       "MANAGE：改别名（去掉首尾的空白、转义）")
 check(mp(.rename(account: macc, alias: "  ")) == #"{"v":1,"op":"rename","a":"0011223344556677","n":""}"#, "MANAGE：空的别名是去掉别名")
+check(mp(.teamAlias(account: macc, team: macc2)) == #"{"v":1,"op":"team_alias","a":"0011223344556677","t":"8899aabbccddeeff"}"#,
+      "MANAGE：恢复默认别名（改回哪个 Team 给的）")
+check(mp(.teamAliasAll(team: nil, scope: nil)) == #"{"v":1,"op":"team_alias_all"}"#
+      && mp(.teamAliasAll(team: macc2, scope: nil)) == #"{"v":1,"op":"team_alias_all","t":"8899aabbccddeeff"}"#
+      && mp(.teamAliasAll(team: macc2, scope: macc)) == #"{"v":1,"op":"team_alias_all","t":"8899aabbccddeeff","s":"0011223344556677"}"#,
+      "MANAGE：一起恢复默认别名（优先哪个 Team、同意了的那张单子）")
 check(mp(.reorder(tool: "claude", order: [macc2, macc])) == #"{"v":1,"op":"reorder","k":"claude","o":["8899aabbccddeeff","0011223344556677"]}"#,
       "MANAGE：排序")
 check(mp(.reset(account: macc, granted: false)) == #"{"v":1,"op":"reset","a":"0011223344556677"}"#
@@ -469,19 +480,31 @@ let badOps: [ManageOp] = [
     .rename(account: macc, alias: "a\nb"), .rename(account: macc, alias: String(repeating: "长", count: 65)), .rename(account: "0011", alias: "x"),
     .reorder(tool: "claude", order: []), .reorder(tool: "claude", order: [macc, macc]), .reorder(tool: "vim", order: [macc]),
     .reorder(tool: "claude", order: Array(repeating: macc, count: 65)), .reset(account: "x", granted: true),
+    .teamAlias(account: macc, team: "8899AABBCCDDEEFF"), .teamAlias(account: "x", team: macc2),
+    .teamAliasAll(team: "x", scope: nil), .teamAliasAll(team: nil, scope: "alias_reset"),
 ]
 for (i, op) in badOps.enumerated() {
     check(op.payload == nil, "MANAGE：工具、编号、别名、个数不对的不发（第 \(i) 个）")
 }
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")
-check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true}"#)) == .done, "MANAGED：做了")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true}"#)) == .done(text: ""), "MANAGED：做了")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true,"text":" 2 个账号的别名改回了 Team 给的\u0007 "}"#)) == .done(text: "2 个账号的别名改回了 Team 给的"),
+      "MANAGED：做了，带着 cca 说的那句（清理过）")
 check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true,"pending":true}"#)) == .pending, "MANAGED：开始做了")
 check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":false,"code":"alias_locked","text":" 别名\u001b是 Team 定的 "}"#))
         == .refused(code: "alias_locked", text: "别名是 Team 定的"), "MANAGED：没做（原因清理过）")
 let consentReply = #"{"v":1,"ok":false,"code":"consent","item":"reset_credit","title":"重置 bob 的额度","question":"现在用掉一次重置机会吗？","detail":"还剩 2 次","text":"x"}"#
-check(ManageResult.parse(Bytes(utf8: consentReply)) == .consent(item: "reset_credit", title: "重置 bob 的额度", question: "现在用掉一次重置机会吗？", detail: "还剩 2 次"),
+check(ManageResult.parse(Bytes(utf8: consentReply)) == .consent(item: "reset_credit", title: "重置 bob 的额度", question: "现在用掉一次重置机会吗？", detail: "还剩 2 次",
+                                                               scope: ""),
       "MANAGED：要先同意")
+let aliasAsk = #"{"v":1,"ok":false,"code":"consent","item":"alias_reset","title":"恢复默认别名","question":"把这 1 个账号的别名改回 Team 给的？","detail":"要改的：…","s":"0123456789abcdef"}"#
+check(ManageResult.parse(Bytes(utf8: aliasAsk)) == .consent(item: "alias_reset", title: "恢复默认别名", question: "把这 1 个账号的别名改回 Team 给的？",
+                                                            detail: "要改的：…", scope: "0123456789abcdef"),
+      "MANAGED：一起恢复默认别名要先同意（带着那张单子的编号）")
+check(ManageResult.parse(Bytes(utf8: aliasAsk.replacingOccurrences(of: "0123456789abcdef", with: "0123456789ABCDEF")))
+        == .consent(item: "alias_reset", title: "恢复默认别名", question: "把这 1 个账号的别名改回 Team 给的？", detail: "要改的：…", scope: ""),
+      "MANAGED：单子的编号样子不对的不要")
 check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":false,"code":"consent","text":"x"}"#)) == .refused(code: "consent", text: "x"),
       "MANAGED：要同意却没说同意什么的当作没做")
 for bad in [#"{"v":2,"ok":true}"#, #"{"v":1,"ok":"yes"}"#, #"{"v":1,"ok":false}"#, #"{"v":1,"ok":false,"code":"Bad"}"#, "做了"] {

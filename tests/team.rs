@@ -42,6 +42,7 @@ pub const MODULE: Module = Module {
         case!(alias_per_tool),
         case!(alias_migrate),
         case!(alias_lock),
+        case!(alias_reset),
         case!(mail_forwarders),
         case!(account_forwarders),
         case!(account_gmail),
@@ -1430,6 +1431,249 @@ fn alias_lock(t: &mut Ctx) {
     assert!(table(&m).obj().contains_key("小王(bob@example.com)"));
     assert_eq!(m.run(&["rename", "小王(bob@example.com)", "mybob"]).code, 0);
     assert!(table(&m).obj().contains_key("mybob(bob@example.com)"));
+}
+
+/// 恢复默认别名（py alias-reset，3.8.6 起；bash 的 cca rename 账号 --team、cca team reset-aliases 在回归里）：bob（Claude）、carol（Codex）在
+/// 「测试组」「设计 组」里都有别名。列出能改回哪几个 Team 给的（这台设备照的是哪个、和账号表里的一样不一样、锁定了没有）；改回选的那个
+/// Team 给的、记下以后跟着它改（不再照加入的先后）；自己改了别名就不跟了；后加入的 Team 锁定了别名只在选了它时算，先加入的锁定了别名时
+/// 只能用它的（选过的也换回来）；没有 Team 给它别名、这个 Team 没给它别名、新的别名和别的账号的撞了时不改；一次改回所有账号（三种工具的）：
+/// 先说在几个 Team 里的有几个、各 Team 给了其中几个，再算要改哪些（撞了的这次不改），改的和算的一样；管理员这台设备改回以后也跟着 Team 改；
+/// App 的账号带着能改回哪几个（team_aliases）
+fn alias_reset(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    let admin2 = fx.device("admin2");
+    let (tid2, root2, _) = three(lines(&admin2, &["team-new", "设计 组", "--device", "desk"]));
+    let tid2 = tid2.as_str();
+    let (_srv2, url2, pin2) = fx.server(&root2, "srv2");
+    lines(&admin2, &["team-attach", tid2, &url2, &pin2]);
+    lines(&admin2, &["team-map", tid2, "claude", "bob@example.com", "US-B"]);
+    lines(&admin2, &["team-map", tid2, "codex", "carol@example.com", "US-A"]);
+    let m = Device::new(&fx.d.join("m"), "m", &obj! { "bob@example.com" => "US-B", "zed@example.com" => "US-D" });
+    with_nodes(&m);
+    lines_in(&m, &["team-join", "--name", "m-mini"], &invite(&admin, tid, "m-mini", &[]).0);
+    lines_in(&m, &["team-join", "--name", "m-mini"], &invite(&admin2, tid2, "m-mini", &[]).0);
+    team_apply(&m);
+    let codex = || fsx::read_json(m.cca.join("codex.json"));
+    assert_eq!(
+        table(&m),
+        obj! { "alice(alice@example.com)" => "US-A", "测试组-1(bob@example.com)" => "US-B", "zed@example.com" => "US-D" },
+        "在几个 Team 里的照加入的先后"
+    );
+    assert_eq!(codex(), obj! { "测试组-1(carol@example.com)" => "US-A" });
+    let ch = |dev: &Device, key: &str| lines(dev, &["alias-reset", "choices", key]);
+    let ap = |dev: &Device, key: &str, team: &str| dev.run(&["alias-reset", "apply", key, team]);
+    // 这台设备上 Claude 的账号记着选了哪几个 Team 的（排好序）
+    let chosen = |dev: &Device| -> Vec<String> {
+        let c = fsx::read_json(dev.cca.join("config.json"));
+        let recs =
+            c.get("team_alias").map(|r| r.obj().values().filter_map(|x| x.get("tid")).map(|v| v.str().to_string()).collect());
+        let mut v: Vec<String> = recs.unwrap_or_default();
+        v.sort();
+        v
+    };
+    let gui = |dev: &Device| {
+        let r = dev.run_with(&["gui-state"], "", &[("CCA_RO", "1")]);
+        assert_eq!((r.code, r.err.as_str()), (0, ""));
+        json::parse(&r.out).unwrap_or_else(|e| panic!("gui-state 的输出不是 JSON：{e}"))
+    };
+    let acct = |state: &Value, tool: &str, key: &str| -> Value {
+        let found = state["tools"]
+            .list()
+            .iter()
+            .filter(|t| t["id"] == Value::from(tool))
+            .flat_map(|t| t["accounts"].list())
+            .find(|a| a["key"] == Value::from(key));
+        found.unwrap_or_else(|| panic!("gui-state 里没有 {tool} 的 {key}")).clone()
+    };
+
+    // 能改回哪几个：照加入的先后，照的是先加入的那个
+    let bob1 = "测试组-1(bob@example.com)";
+    assert_eq!(
+        ch(&m, bob1),
+        [
+            "测试组-1（bob@example.com）".to_string(),
+            format!("{tid}\t测试组\t测试组-1\tnow,same"),
+            format!("{tid2}\t设计 组\t设计组-1\t")
+        ]
+    );
+    assert_eq!(ch(&m, "alice(alice@example.com)")[1..], [format!("{tid}\t测试组\talice\tnow,same")]);
+    assert_eq!(ch(&m, "zed@example.com"), ["zed@example.com"], "没有 Team 给它别名：只有第一行");
+    let s = gui(&m);
+    assert_eq!(
+        acct(&s, "claude", bob1)["team_aliases"],
+        list![
+            obj! { "team" => tid, "name" => "测试组", "alias" => "测试组-1" },
+            obj! { "team" => tid2, "name" => "设计 组", "alias" => "设计组-1" }
+        ]
+    );
+    assert_eq!(acct(&s, "claude", "zed@example.com")["team_aliases"], list![]);
+    assert_eq!(acct(&s, "codex", "测试组-1(carol@example.com)")["team_aliases"].list().len(), 2);
+
+    // 改回「设计 组」给的：记下选的是它，以后照它
+    let r = ap(&m, bob1, tid2);
+    assert_eq!((r.code, r.out.as_str()), (0, "设计组-1(bob@example.com)\t设计 组\n"), "{}", r.err);
+    let bob2 = "设计组-1(bob@example.com)";
+    assert!(table(&m).obj().contains_key(bob2) && !table(&m).obj().contains_key(bob1));
+    assert_eq!(chosen(&m), [tid2]);
+    assert_eq!(team_apply(&m), "", "照选的那个：不改回先加入的那个给的");
+    assert_eq!(ch(&m, bob2)[1..], [format!("{tid}\t测试组\t测试组-1\t"), format!("{tid2}\t设计 组\t设计组-1\tnow,same")]);
+    let r = ap(&m, bob2, tid2);
+    assert_eq!((r.code, r.out.as_str()), (0, "设计组-1(bob@example.com)\t设计 组\n"), "本来就是：键不变");
+    // 两个 Team 的管理员都改了它的别名：只跟选的那个
+    lines(&admin, &["team-alias", tid, "bob@example.com", "小王"]);
+    lines(&admin2, &["team-alias", tid2, "bob@example.com", "b2"]);
+    m.ok(&["team-sync"]);
+    assert_in("按「设计 组」的配置把 Claude 账号 设计组-1（bob@example.com） 的别名改成 b2", &team_apply(&m));
+    assert!(table(&m).obj().contains_key("b2(bob@example.com)"));
+    // 自己改了别名：不跟了，也不再记着选的 Team；默认的又是先加入的那个
+    assert_eq!(m.ok(&["rename", "b2(bob@example.com)", "mybob"]), "mybob(bob@example.com)\n");
+    assert!(chosen(&m).is_empty());
+    lines(&admin2, &["team-alias", tid2, "bob@example.com", "b3"]);
+    m.ok(&["team-sync"]);
+    assert_not_in("别名改成", &team_apply(&m));
+    assert_eq!(ch(&m, "mybob(bob@example.com)")[1..], [format!("{tid}\t测试组\t小王\tnow"), format!("{tid2}\t设计 组\tb3\t")]);
+    // 改回先加入的「测试组」给的：又跟着它
+    let r = ap(&m, "mybob(bob@example.com)", tid);
+    assert_eq!((r.code, r.out.as_str()), (0, "小王(bob@example.com)\t测试组\n"), "{}", r.err);
+    assert_eq!(chosen(&m), [tid]);
+
+    // 后加入的「设计 组」锁定了别名：照的是「测试组」，照样能自己改；选了「设计 组」以后照它的锁定（cca rename 改不了）
+    let wang = "小王(bob@example.com)";
+    lines(&admin2, &["team-alias-lock", tid2, "on"]);
+    m.ok(&["team-sync"]);
+    assert_eq!(team_apply(&m), "");
+    assert_eq!(ch(&m, wang)[1..], [format!("{tid}\t测试组\t小王\tnow,same"), format!("{tid2}\t设计 组\tb3\tlocked")]);
+    assert_eq!(
+        acct(&gui(&m), "claude", wang)["team_aliases"],
+        list![
+            obj! { "team" => tid, "name" => "测试组", "alias" => "小王" },
+            obj! { "team" => tid2, "name" => "设计 组", "alias" => "b3", "locked" => true }
+        ],
+        "锁定了别名的 Team 写 locked"
+    );
+    assert_eq!(m.run(&["rename", wang, "小王"]).code, 0, "没锁定");
+    assert_eq!(acct(&gui(&m), "claude", wang)["alias_locked"], Value::Bool(false));
+    let r = ap(&m, wang, tid2);
+    assert_eq!((r.code, r.out.as_str()), (0, "b3(bob@example.com)\t设计 组\n"), "{}", r.err);
+    let r = m.run(&["rename", "b3(bob@example.com)", "x"]);
+    assert_eq!(r.code, 4, "{}", r.out);
+    assert_in("Team「设计 组」", &r.out);
+    assert_eq!(acct(&gui(&m), "claude", "b3(bob@example.com)")["alias_locked"], Value::Bool(true));
+    // 先加入的「测试组」锁定了别名：照它的（选过的也换回来、不再记着），只能选它
+    lines(&admin, &["team-alias-lock", tid, "on"]);
+    m.ok(&["team-sync"]);
+    assert_in("按「测试组」的配置把 Claude 账号 b3（bob@example.com） 的别名改成 小王", &team_apply(&m));
+    assert_eq!(ch(&m, wang)[1..], [format!("{tid}\t测试组\t小王\tnow,same,locked")]);
+    assert!(chosen(&m).is_empty());
+    assert_eq!(
+        acct(&gui(&m), "claude", wang)["team_aliases"],
+        list![obj! { "team" => tid, "name" => "测试组", "alias" => "小王", "locked" => true }]
+    );
+    let r = ap(&m, wang, tid2);
+    assert_eq!(r.code, 4, "{}", r.out);
+    assert_in("Team「测试组」", &r.out);
+    assert!(table(&m).obj().contains_key(wang));
+    lines(&admin, &["team-alias-lock", tid, "off"]);
+    lines(&admin2, &["team-alias-lock", tid2, "off"]);
+    m.ok(&["team-sync"]);
+    assert_eq!(team_apply(&m), "", "解开了：现在用着的不变");
+
+    // 改不了的：没有 Team 给它别名、这个 Team 没给它别名（退出码 5），新的别名和别的账号的撞了（退出码 3），什么都不改
+    let r = ap(&m, "zed@example.com", tid);
+    assert_eq!(r.code, 5, "{}", r.out);
+    assert_in("没有 Team 给的别名", &r.out);
+    let r = ap(&m, "alice(alice@example.com)", tid2);
+    assert_eq!(r.code, 5, "{}", r.out);
+    assert_in("给了的是「测试组」", &r.out);
+    put(m.cca.join("codex.json"), &with(&codex(), "设计组-1(yan@example.com)", "US-C"));
+    let r = m.run_with(&["alias-reset", "apply", "测试组-1(carol@example.com)", tid2], "", &[("CCA_TOOL", "codex")]);
+    assert_eq!(r.code, 3, "{}", r.out);
+    assert_in("别名「设计组-1」已经用在 设计组-1（yan@example.com） 上了", &r.out);
+    assert!(codex().obj().contains_key("测试组-1(carol@example.com)"));
+    // Team 写名字、编号、编号的开头都认
+    assert_eq!(lines(&m, &["alias-reset", "team", "设计 组"]), [tid2]);
+    assert_eq!(lines(&m, &["alias-reset", "team", &tid2[..6]]), [tid2]);
+    let r = m.run(&["alias-reset", "team", "没有这个组"]);
+    assert_eq!(r.code, 5, "{}", r.out);
+    assert_in("没有叫「没有这个组」的 Team", &r.out);
+
+    // 一次改回所有账号的（三种工具的）：在几个 Team 里都有别名的有几个、是谁，这些账号在的 Team 各给了其中几个
+    assert_eq!(
+        lines(&m, &["alias-reset", "teams"]),
+        [
+            "2\tClaude 账号 小王（bob@example.com）、Codex 账号 测试组-1（carol@example.com）".to_string(),
+            format!("{tid}\t测试组\t2"),
+            format!("{tid2}\t设计 组\t2"),
+        ]
+    );
+    // 优先用「设计 组」的：bob 改成它给的；alice 只有「测试组」给的、本来就是；carol 要改成的被 yan 占着：这次不改。只算不改，改的和算的一样。
+    // 第一行最后是这张单子的编号（16 个十六进制字符：cca 不交互时的同意 alias_reset 的范围），优先的 Team、服务器、单子一样它就一样
+    let sum = |v: &[String]| v[0].rsplit_once('\t').map(|(_, s)| s.to_string()).unwrap_or_default();
+    let heads = |v: Vec<String>| -> Vec<String> {
+        let s = sum(&v);
+        assert!(s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{v:?}");
+        let mut v = v;
+        v[0] = v[0][..v[0].len() - 17].to_string();
+        v
+    };
+    let plan = lines(&m, &["alias-reset", "plan", tid2]);
+    assert_eq!(
+        heads(plan.clone()),
+        [
+            "1\t1\t1",
+            ">\tClaude 账号 小王（bob@example.com） → b3",
+            "!\tCodex 账号 测试组-1（carol@example.com）：「设计组-1」已经是 设计组-1（yan@example.com） 的别名",
+        ]
+    );
+    assert_eq!(lines(&m, &["alias-reset", "plan", tid2]), plan, "再算一次，编号一样");
+    assert_ne!(sum(&lines(&m, &["alias-reset", "plan", tid])), sum(&plan), "优先的 Team 不一样");
+    // 只算会话经一台服务器中转的（远程管理：那台手机看得到的账号）：这几个账号的会话都走「测试组」的服务器（先加入的、给了它们的），
+    // 「设计 组」的一个都不算（照样算占着别名）；编号里算着是哪台服务器
+    let via = lines(&m, &["alias-reset", "plan", tid2, tid]);
+    assert_eq!(heads(via.clone()), heads(plan.clone()));
+    assert_ne!(sum(&via), sum(&plan));
+    assert_eq!(heads(lines(&m, &["alias-reset", "plan", tid2, tid2])), ["0\t0\t0"]);
+    assert_eq!(lines(&m, &["alias-reset", "teams", tid2]), ["0\t"]);
+    assert_eq!(lines(&m, &["alias-reset", "teams", tid]), lines(&m, &["alias-reset", "teams"]));
+    assert_ne!(m.run(&["alias-reset", "plan", tid2, "不是编号"]).code, 0);
+    assert!(table(&m).obj().contains_key(wang), "plan 只算不改");
+    assert!(chosen(&m).is_empty());
+    assert_eq!(lines(&m, &["alias-reset", "all", tid2]), plan);
+    assert_eq!(
+        table(&m),
+        obj! { "alice(alice@example.com)" => "US-A", "b3(bob@example.com)" => "US-B", "zed@example.com" => "US-D" }
+    );
+    let mut both = vec![tid.to_string(), tid2.to_string()];
+    both.sort();
+    assert_eq!(chosen(&m), both, "bob 记着「设计 组」，alice 记着「测试组」");
+    assert!(codex().obj().contains_key("测试组-1(carol@example.com)"), "撞了的没改");
+    assert_eq!(team_apply(&m), "");
+    // 没写优先哪个：照各个账号选过的（carol 没选过：照先加入的，本来就是）；优先「测试组」：bob 改回它给的
+    assert_eq!(heads(lines(&m, &["alias-reset", "plan", "-"])), ["0\t3\t0"]);
+    assert_eq!(heads(lines(&m, &["alias-reset", "plan", tid])), ["1\t2\t0", ">\tClaude 账号 b3（bob@example.com） → 小王"]);
+
+    // 管理员这台设备：平常不补、不跟 Team 给的别名；改回以后跟着改
+    put(admin.cca.join("accounts.json"), &obj! { "mybob(bob@example.com)" => "US-B" });
+    with_nodes(&admin);
+    admin.ok(&["team-sync"]);
+    team_apply(&admin);
+    assert!(table(&admin).obj().contains_key("mybob(bob@example.com)"));
+    assert_eq!(ch(&admin, "mybob(bob@example.com)")[1..], [format!("{tid}\t测试组\t小王\tnow")]);
+    let r = ap(&admin, "mybob(bob@example.com)", tid);
+    assert_eq!((r.code, r.out.as_str()), (0, "小王(bob@example.com)\t测试组\n"), "{}", r.err);
+    lines(&admin, &["team-alias", tid, "bob@example.com", "老王"]);
+    admin.ok(&["team-sync"]);
+    assert_in("按「测试组」的配置把 Claude 账号 小王（bob@example.com） 的别名改成 老王", &team_apply(&admin));
+    assert!(table(&admin).obj().contains_key("老王(bob@example.com)"), "{:?}", table(&admin));
+    // 自己改了别名：又是平常那样，管理员这台不跟
+    assert_eq!(admin.ok(&["rename", "老王(bob@example.com)", "mybob"]), "mybob(bob@example.com)\n");
+    lines(&admin, &["team-alias", tid, "bob@example.com", "大王"]);
+    admin.ok(&["team-sync"]);
+    assert_not_in("别名改成", &team_apply(&admin));
+    assert!(table(&admin).obj().contains_key("mybob(bob@example.com)"));
 }
 
 /// Team 信任的转发中转（cca team forwarder）：管理员写的时候查（不是域名、公共邮箱的域名、公共的后缀不收）、规整；比现在宽了要先同意

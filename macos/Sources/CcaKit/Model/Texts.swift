@@ -687,6 +687,19 @@ enum Texts {
         }
     }
 
+    /// 「恢复默认别名」（账号的 `team_aliases` 不是空的才有）：几个 Team 都给了别名时带省略号（cca 还要问用哪个）
+    static func aliasResetTitle(_ a: Account) -> String {
+        a.teamAliases.count > 1 ? "恢复默认别名…" : "恢复默认别名"
+    }
+
+    /// 「恢复默认别名」的提示：照 cca 给的 `team_aliases` 说改回哪个 Team 给的什么别名
+    static func aliasResetHelp(_ a: Account) -> String {
+        let ts = a.teamAliases
+        if ts.count == 1 { return "改回「\(ts[0].name)」给的别名「\(ts[0].alias)」，以后跟着这个 Team 改（登录、资料和端口都不变）" }
+        return "改回 Team 给的别名：这个账号在" + ts.map { "「\($0.name)」" }.joined(separator: "、")
+            + "里都有别名，先选用哪个，以后跟着那个 Team 改（登录、资料和端口都不变）"
+    }
+
     /// 「查看 API 额度」的入口（`cca [codex|agy] billing`，`can.billing`）：Antigravity 账号打开的是 Google Builders Hub 的福利页
     /// （Google AI Pro / Ultra 附带的每月 Google Cloud 额度；原来叫 Google 开发者计划的权益页），Claude、Codex 是控制台的账单页。
     static func billingMenu(_ tool: ToolID) -> String {

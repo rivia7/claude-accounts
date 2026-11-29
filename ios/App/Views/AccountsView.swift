@@ -222,7 +222,7 @@ private struct MachineAccounts: View {
                 HStack(spacing: 8) {
                     MachineHeader(peer: peer)
                     Spacer(minLength: 6)
-                    // 那台电脑让这台手机远程管理时：刷新用量、统计折合金额、调整这个工具的账号的顺序、开关远程会话
+                    // 那台电脑让这台手机远程管理时：刷新用量、统计折合金额、调整这个工具的账号的顺序、恢复默认别名、开关远程会话
                     if model.manageable(peer) { MachineMenu(peer: peer, reorderTool: shelf.tool) }
                 }
                 if let l = listing {

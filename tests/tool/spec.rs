@@ -16,9 +16,9 @@
 //!       像服务器被人冒充，存上去的请求照样是管理员签的）
 //!   spec revoke 根密钥 端口 那串随机数
 //!       管理员移除那台设备，打印状态码
-//!   spec tm-fake 目录 名字 JSON
+//!   spec tm-fake 目录 名字 JSON [编号]
 //!       直接在 目录（~/.cca/teams）里写一个这台设备加入了的 Team（没接服务器：像同步配置以后的样子，只是不联网），配置照 JSON 改；
-//!       打印它的编号。配置的样子照 docs/dev/team.md「设备拿到的配置」；不验签（同步时才验，辅助程序读的是验过的那一份）
+//!       打印它的编号（没写是 4f4f…：同一个 Team 再写一次是换掉它的配置；写了别的编号是另一个，排在已经加入的后面）。配置的样子照 docs/dev/team.md「设备拿到的配置」；不验签（同步时才验，辅助程序读的是验过的那一份）
 //!   spec invite-encode 地址 指纹 根公钥文件 那串随机数 名字
 //!       照文档拼一个邀请链接
 //!   spec invite-decode 邀请链接 字段
@@ -71,7 +71,7 @@ const OPS: &[(&str, &str, fn(&[String]) -> R<()>)] = &[
     ("admin", "根密钥 端口 地址 指纹 那串随机数 序号 名字 节点 [lock]", admin),
     ("put", "根密钥 端口 地址 指纹 那串随机数 序号 名字 JSON [签名的密钥]", put),
     ("revoke", "根密钥 端口 那串随机数", revoke),
-    ("tm-fake", "目录 名字 JSON", tm_fake),
+    ("tm-fake", "目录 名字 JSON [编号]", tm_fake),
     ("invite-encode", "地址 指纹 根公钥文件 那串随机数 名字", invite_encode),
     ("invite-decode", "邀请链接 字段", invite_decode),
     ("dkey", "密钥文件 端口 get | junk | put KEY|- 时间", dkey),
@@ -391,9 +391,12 @@ fn invite_decode(a: &[String]) -> R<()> {
 
 /// tm-fake：这台设备加入了的一个 Team，直接写在 目录 里
 fn tm_fake(a: &[String]) -> R<()> {
-    arity(a, 3, 3)?;
+    arity(a, 3, 4)?;
     let (d, name, more) = (Path::new(&a[0]), a[1].as_str(), json_object(&a[2])?);
-    let tid = "4f".repeat(16);
+    let tid = a.get(3).cloned().unwrap_or_else(|| "4f".repeat(16));
+    if tid.len() != 32 || !tid.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return bad(format!("编号要是 32 个小写的十六进制数字：{tid:?}"));
+    }
     let dir = d.join(&tid);
     // os.makedirs(…, mode=0o700, exist_ok=True)：上面几层照平常的权限建，最后这一层 700；已经有了就不动
     if !dir.is_dir() {

@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 8, date: "11 月 30 日", title: "账号的别名能改回 Team 给的", points: [
+            .init(symbol: "arrow.uturn.backward", text: "账号页名字右边的笔里多了「恢复默认别名」：在电脑上改过别名的 Team 账号，能改回 Team 给的；几个 Team 都给了别名时选用哪个，以后跟着它改。"),
+            .init(symbol: "ellipsis.circle", text: "那台电脑名字右边的「⋯」里有「恢复默认别名…」，这台手机看得到的账号一起改回：先问优先用哪个 Team 的，再照电脑列出的要改的那几个问一次，点了「改回」才改。"),
+            .init(symbol: "arrow.down.circle", text: "电脑上的 cca 要更新到 3.8.6，并为这台手机打开「允许远程管理」才有这些。"),
+        ], art: "office"),
         ReleaseNote(n: 7, date: "11 月 29 日", title: "离开终端就自动断开", points: [
             .init(symbol: "arrow.uturn.backward", text: "从终端返回列表时自动断开，会话仍在电脑上运行，再点它就能接回；会话列表顶上不再列「已打开的终端」，底下的「远程会话」也不再标着接着几个。"),
             .init(symbol: "rectangle.split.2x1", text: "iPad 上右边显示的几个终端就是接着的那几个：换掉或断开一格、换到别的页时都会断开。"),

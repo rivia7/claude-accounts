@@ -215,13 +215,14 @@ Claude 账号的那一项设备上不算；3.8.0 以前的版本不认它（单�
   已经在表里的，节点和配置的不一样就改回配置的、写回账号表（事件 `policy_pinned`：「! … 的出口按「Team 的名字」的配置固定为 …
   （账号表里写的是 …，已改回）」）；`cca add` 加一个配置里有的邮箱时不问节点（`py policy-node`）。这台设备自己的账号（配置里没有的）不动。
   配置要的节点还不在可选节点里、定义在 Team 的配置里的，先加进可选节点（`policy_nodes_fill`，事件 `nodes_filled`，见 fill.md）。
-- **别名**（3.5.3-beta.5 起）：`alias_sources(工具)` 是合起来的这个工具的 [(邮箱, 别名, 哪个 Team 给的、这台设备是不是它的管理员)]（照加入的先后，
-  同一个邮箱先出现的算数；Team 的配置里有 `tool_aliases` 时照它里面这个工具的，没有时照 `aliases`）。管理员那边每个账号都有别名（见下面「管理员的设备」的
+- **别名**（3.5.3-beta.5 起）：`alias_candidates(工具)` 是合起来的这个工具的 [(邮箱, [(别名, 哪个 Team 给的、这台设备是不是它的管理员、锁定了没有)…])]
+  （照加入的先后；Team 的配置里有 `tool_aliases` 时照它里面这个工具的，没有时照 `aliases`）。一个邮箱在几个 Team 里都有别名时用哪个照 `alias_pick`：
+  先加入的那个，这台设备上「恢复默认别名」选过的（下面）优先，先加入的那个锁定了别名时总是它；新加进来的账号用先加入的那个（`alias_sources`）。管理员那边每个账号都有别名（见下面「管理员的设备」的
   `default_aliases`：没起过的各工具各自编成「Team 的名字-1」「Team 的名字-2」……，3.7.10 及以前是 `team-1`、`team-2`……）。
   成员设备上：加进来的带着它（`policy_merge`），只有邮箱的补上（`policy_alias_fill`）；和这台设备上别的账号撞了时，Team 给的换成「Team 的名字-N」
   （`alias_fallback`：以前默认的 `team-N` 取 N，别的别名（现在默认编的「Team 的名字-N」也是）接在 Team 的名字后面；Team 的名字里别名不能有的字符去掉，太长了截短到 24 格宽），还撞就只写邮箱 / 先不补。
   管理员后来改了：`team_alias_follow` 让这台设备上照 Team 给的用着的跟着改，自己改过的不动。哪个别名是 Team 给的记在工具状态的 `team_alias`
-  （{账号目录名: {"a": 账号表里用着的别名, "t": 那时 Team 给的}}）：账号表里的就是 Team 给的（或者它撞了以后换成的那个）时记下；以后账号表里的还是
+  （{账号目录名: {"a": 账号表里用着的别名, "t": 那时 Team 给的, "tid": 「恢复默认别名」选的 Team 的编号（3.8.6 起，没选过没有）}}）：账号表里的就是 Team 给的（或者它撞了以后换成的那个）时记下；以后账号表里的还是
   `a`、Team 给的不再是 `t` 才换（撞了照样换成「Team 的名字-N」，还撞就下次再看）；账号表里的不是 `a` 了是这台设备上改过（`cca rename`），记着的
   去掉、不再跟。没有记录、账号表里是 `team-N`、Team 给的是默认编的（「Team 的名字-N」，或者另一个 `team-N`）也跟着换：3.5.3-beta.5 各工具
   一起编号（Codex、Antigravity 的号接在 Claude 的后面），3.5.3-beta.6 照各工具重新编了，旧版本补上的别名没有记录；3.7.10 以后默认编的换成了
@@ -229,7 +230,24 @@ Claude 账号的那一项设备上不算；3.8.0 以前的版本不认它（单�
   记录的留着 `team-N`，更新以后再换。几个账号一起换时先当它们都换、再一轮轮去掉换不了的
   （账号表最后一起改，要换走的账号原来的别名不算占着）：挨个挪一位、两个对调都一次换好。账号不在账号表里、也没收起来的，记着的那一项去掉。
   事件还是 `policy_alias`（说「按「Team 的名字」的配置把 … 的别名改成 …」）。**这台设备是管理员的那个 Team 给的别名不补、不跟**（`Grant.admin`）：
-  管理员这台设备上的别名不动。
+  管理员这台设备上的别名不动（「恢复默认别名」选了这个 Team 的除外：`alias_pick` 说是选过的那个时照它补、跟）。
+- **恢复默认别名**（3.8.6 起；辅助程序的 `alias-reset`，`cli/src/cmd/aliases.rs`）：把账号的别名改回 Team 给的，记下用的是哪个 Team 的（`team_alias` 那一项的
+  `tid`，别名本来就是它给的也记）：以后照它补、跟，几个 Team 都给了别名时不再照加入的先后。这台设备上自己改了别名（`cca rename 账号 新别名`）记着的那一项
+  去掉，又照加入的先后；选的那个 Team 不再给它别名了也照加入的先后（`tid` 去掉）。先加入的那个锁定了别名时只能是它（`alias_choices` 只给它，选别的退出码 4，
+  跟的时候记录换成没有 `tid` 的）；后加入的那个锁定了只在选了它时算数（`alias_locks`：选了它以后 `cca rename` 改不了，换回别的 Team 给的照样行）。
+  - 一个账号：`cca [codex|agy] rename 账号 --team [Team]`（bash 的 `rename_team`）。`py alias-reset choices 键` 第一行是账号的说法，下面一行一个 Team（编号、名字、
+    别名、`now` 现在照的 / `same` 账号表里就是它 / `locked`）；没写 Team、又有几个时问（`ask_choice`，`alias.team`，默认是现在照的那个），写了的照编号、名字、
+    编号的开头认（`team SEL`，就是 `find_team`）。`apply 键 编号` 拿着锁（`Lock`）改、换键（`rekey`），stdout 是新的键和 Team 的名字；退出码 3 是别名不合规、
+    和别的账号撞了（先给那个账号换个别名）、加上邮箱太长，4 是锁定，5 是没给它、没这个 Team（bash 报成 `alias_invalid`、`alias_locked`、`alias_no_team`）。
+    换了键就重排启动器（`launchers_sync`），`result` 的 `alias_reset` 带新的键。
+  - 所有账号：`cca team reset-aliases [Team]`（`team_reset_aliases`）。`teams` 的第一行是在几个 Team 里都有别名的账号有几个（三种工具的）和前三个，下面是
+    各个 Team 给了其中几个；没写 Team、有这样的账号时问优先哪个（`alias.team_all`）。`plan 编号|-` 列出要改的（`>`）、这次不改的（`!`：新的别名被别的账号
+    占着、两个账号要改成同一个、加上邮箱太长）和本来就是的个数；有要改的才问（`alias.reset_all`，`detail` 是这两张单子），`all` 照同一套算法改（每个工具存一次
+    账号表、换键），本来就是的也记下 `tid`；没写 Team（`-`）时每个账号照自己选过的。改了就重排两种工具的启动器（`launchers_all`）。这次不改的是 `fail` 的
+    `alias_invalid`（在 `result` 前面），一个都没改成也是它；没有 Team 给了别名的账号是 `alias_no_team`。`plan`、`all` 第一行（三个个数）后面另有一列：这张单子的编号
+    （优先的 Team、`--hub` 的、各行的 SHA-256 前 16 位）。`--hub 编号`（3.8.6 起，手机上的远程管理用：launch.md「远程管理」）只算会话经这个 Team 的服务器中转的账号
+    （`session_hub`，和手机看得到的一样），`teams`、`plan`、`all` 的最后一个参数是它。不能交互时（启动器运行它）不问 `alias.reset_all`，改成
+    `consent alias_reset 单子的编号`（默认同意）：手机上同意了带着编号再来，单子变了范围对不上、再要同意。
 - **Team 加进来的账号记着是它加的**（工具状态里的 `team_added`：{账号目录名: Team 的编号}，`policy_merge` 照 Team 的配置加的才记）。配置里没有它了
   ——管理员不再给这台设备、退出了那个 Team、被移除了——就收起来（`team_park`：记进 `parked`、从账号表去掉，登录目录和钥匙串不动；事件
   `team_parked`），再给回来时照原来的键加回去，不用重新登录。正开着命令行会话的先不收（`team_busy`），下一条命令再看。那个 Team 的目录还在、
@@ -628,7 +646,9 @@ cca 的启动器照记下的级别决定最多起几个会话，见 launch.md「
   3.5.3-beta.7 起还有 `alias_lock`（App 有它才放「锁定别名」的开关），3.7.11 起还有 `mail_forwarders`（App 有它才放「信任的转发中转」那一块），
   3.8.0 起还有 `account_forwarders`（{邮箱: [域名…]}，没有单独设的是 {}；App 有它才放「单独给一个账号…」）、`account_gmail`（{邮箱: Gmail 地址}，不带应用专用密码，
   没设的是 {}；App 有它才放「收登录邮件的 Gmail」那一块）。
-- `_gui state` 的账号的 `alias_locked`（3.5.3-beta.7 起）：别名被 Team 锁定了，App 里账号页的名字不能点、侧栏菜单的「改别名…」灰着。
+- `_gui state` 的账号的 `alias_locked`（3.5.3-beta.7 起）：别名被 Team 锁定了，App 里账号页的名字不能点、侧栏菜单的「改别名…」灰着。几个 Team 都给了
+  别名时看的是这台设备照的那个。3.8.6 起还有 `team_aliases`（`gui.rs` 的 `team_aliases_view`：「恢复默认别名」能改回的那几个 Team 给的，
+  [{team, name, alias}]，照 `alias_choices`）。
 - 邀请链接是那台设备的密钥：`cca team invite` 的 stdout 只经内存里的管道读（`CcaCommand.teamInvite` 不是跑完为止的那种），放进剪贴板
   （`copySecret`：标成机密、60 秒后清掉），不进被观察的状态、提示和读屏。
 
@@ -641,6 +661,10 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
 - **「共享与同步」页的 Team 卡片**（`TeamsCard`）：各个 Team 的状态（照 `config.teams[].state`，cca 给了原因的照说）、给了这台设备几个账号；
   「粘贴邀请链接…」是提问会话（`Handoff.teamJoin` → `cca team join`，`team.join`），「同步配置」是 `cca team sync`，「更多」里退出 / 删掉
   （cca 先问同意：`team_leave` / `team_delete`）。有 Team 要处理（被移除、记录没了、没同步成）时侧栏这一行挂「Team 要处理」。
+- **恢复默认别名**（3.8.6 起）：账号的 `team_aliases` 不是空的才有（`aliasResettable`）：右键菜单（「改别名…」下面，`AliasResetItem`）、账号页「…」、
+  改别名输入框右边；只有一个 Team 时带着它的编号直接改（`CcaCommand.renameTeam`：和改别名一样转圈、提示 cca 的那句话、选中着的跟到新的键），几个时是
+  提问会话（`Handoff.aliasTeam`，cca 问用哪个；做完了照 `result` 的键跟过去：`finishFlow` 的 `aliasResetFlow`）。Team 卡片上的「恢复默认别名…」
+  （有账号带着 `team_aliases` 时才有：`aliasResetAvailable`）是提问会话 `Handoff.teamResetAliases`。
 - **管理员的 Team 展开「设备和账号」**（展开时问一次 `team devices --json`，低优先级；改过东西以后再问一次）：设备（这台在前；状态、给了它
   几个账号、它手里的配置是不是最新的——不说第几版，序号只是用来比新旧的；名字只显示管理员起的 `label`；有 `problem` 的挂「要处理」、下面一行说原因）、
   每台设备的「账号」菜单（全部 / 逐个勾：`cca team grant`；全部都给
@@ -762,7 +786,8 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   （配置里带 `alias_lock: true`；解开时去掉这一项，没锁定过的 Team 的配置和以前一样）。stdout：Team 的名字、存上了几台。锁定了，成员设备上
   （`AliasFrom.locked`：配置里有它、这台设备不是这个 Team 的管理员）：`team_alias_follow` 里账号表的别名不是 Team 给的（或者撞了以后的
   「Team 的名字-N」）就换，有没有记录、自己改没改过都换，去掉了别名的也补上；`cca rename` 不让改（`alias_locks`：退出码 4，bash 报成
-  `alias_locked`），`cca edit` 手改的下一条命令换回来；`_gui state` 的账号带 `alias_locked`。管理员自己这台的账号表照旧不管；管理员照样能改别名，
+  `alias_locked`），`cca edit` 手改的下一条命令换回来；`_gui state` 的账号带 `alias_locked`。一个账号在几个 Team 里都有别名时只有这台设备照的那个 Team 的锁定算数
+  （`alias_pick`：先加入的那个锁定了总是它，后加入的只在「恢复默认别名」选了它时）。管理员自己这台的账号表照旧不管；管理员照样能改别名，
   各台设备跟着换。解开以后又能自己改，现在用着的不变。
 - `cca team name Team 新名字`（`py team-name`，3.5.3-beta.6 起）：改 team.json 的 `name`，再发布（配置里的 `name` 变了，各台设备都发布新的
   一版，取到时跟着改 team.json：`follow`，3.5.3-beta.1 起的设备都会）。名字照 `team new` 的规矩（1～64 个字符、不能有控制字符），这台设备上别的
@@ -1078,6 +1103,15 @@ Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`�
   （3.5.3-beta.5 及以前只有按邮箱的 `aliases` 的 Team 先改名：不补出空的 `tool_aliases`，管理员起的别名留着）。
   `core/policy.rs` 的单元测试 `alias_fallback_names`、`team_default_names`：「Team 的名字-N」怎么拼、截短、拼不出来的时候，反过来怎么认；
   `cmd/team/admin/config.rs` 的 `default_aliases_migrate_and_follow_the_name`：换过来、再算不变、改名字。
+- 恢复默认别名（`tests/team.rs` 的 `alias_reset`）：一台设备先后加入两个 Team（后一个是另一个管理员建的），`choices` 的样子、选了后加入的那个以后只跟它、
+  自己改了不再跟、再改回来；后加入的锁定了只在选了它时算数、先加入的锁定了只能是它（选别的退出码 4，记着的 `tid` 去掉）；没给、给的别名和别的账号撞了、
+  没这个 Team，Team 写名字、编号的开头；`teams`、`plan`、`all`（撞了的这次不改、本来就是的也记下 `tid`）；管理员这台选了自己的 Team 以后跟着它改、
+  自己改了不跟；`_gui state` 的 `team_aliases`。`core/policy.rs` 的单元测试 `alias_picks`（用哪个、算不算选过的）。regress 10g（`tm_fake` 带上编号写两个
+  Team）：App 里选 Team 的一页（选项、默认、说明）、终端里的编号列表、启动器跟着改名、Codex 的、没有这个 Team、没给别名、多写了参数；`team reset-aliases`
+  的两页、答否、终端里、本来就是的不问、撞了的这次不改（`fail` 在 `result` 前面）、不能交互时的 `consent alias_reset`（范围不对再要、对了才改）、
+  `--hub`（别的 Team 的服务器是 `alias_no_team`、不是编号的是用法错）、`_gui state` 的 `team_aliases`。`alias_reset` 另查单子的编号（同样的单子同一个，换了优先的、
+  `--hub` 就变）和 `--hub` 只算这台服务器的。手机上的见 launch.md「远程管理」的「测试」。App 的契约测试（`TeamTests` 的
+  `aliasResetTests`）：解码、命令、按钮的字、一个 Team 时直接改并跟到新的键、几个时提问会话做完了跟过去、全部一起改、失败页、旧版 cca 不给。
 - 同步经 Team 的服务器（`tests/team.rs` 的 `pipelines`）：Team 给的账号记下 API key、同步折合金额、看设备，请求都是这台设备在 Team 里的
   密钥签的、账号摘要是照 Team 的盐算的；服务器上存的密文照文档（`kit::spec`）拿 Team 的盐解得开；别的服务器的状态文件没有；被移除以后
   不再发请求，留下的状态文件删掉了。

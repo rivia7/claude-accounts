@@ -2,7 +2,7 @@ import CcaRemoteKit
 import SwiftUI
 
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（电脑上的 cca App「远程会话」页的「允许远程管理」），手机上
-// 请电脑马上刷新用量、统计折合金额、开关远程会话、改别名、调整顺序、重置额度。都在电脑上运行 cca 的同一条命令（Mac App 里点的那几样），
+// 请电脑马上刷新用量、统计折合金额、开关远程会话、改别名、恢复默认别名、调整顺序、重置额度。都在电脑上运行 cca 的同一条命令（Mac App 里点的那几样），
 // 要先同意的（重置额度）照电脑上的 cca 问的那几句在手机上问；结果在底下的提示里说（AppModel.manage）
 
 /// 一节标题右边的一个操作（Mac App 的 SectionAction：刷新用量、刷新折合金额；一行信息右边的「重置额度…」也是它）：电脑正在做这一样时
@@ -39,8 +39,8 @@ struct ManageAction: View {
 }
 
 /// 一台电脑的标题右边的「⋯」（那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到的账号）、
-/// 统计折合金额、调整顺序（总览上正在看的这个工具的账号）、打开 / 关闭远程会话。现在请不了时各项灰着，最上面一行说为什么；电脑正在做
-/// 一样时「⋯」换成转圈
+/// 统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
+/// 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
 struct MachineMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -65,6 +65,11 @@ struct MachineMenu: View {
                         Label("调整 \(Texts.toolName(tool)) 账号的顺序…", systemImage: "arrow.up.arrow.down")
                     }
                 }
+                if Self.canResetAliases(st) {
+                    Button { model.resetAllAliases(on: peer) } label: {
+                        Label { Text("恢复默认别名…"); Text("Team 给了别名的账号都改回 Team 给的") } icon: { Image(systemName: "arrow.uturn.backward") }
+                    }
+                }
                 if let on = st?.remoteOn {
                     Button { model.manage(.remote(on: !on), on: peer) } label: {
                         Label(on ? "关闭远程会话" : "打开远程会话", systemImage: on ? "pause.circle" : "play.circle")
@@ -86,6 +91,11 @@ struct MachineMenu: View {
         }
         .accessibilityLabel("管理「\(peer.name)」")
         .accessibilityValue(running.map { "正在" + Texts.manageWhat($0) } ?? "")
+    }
+
+    /// 能不能一起恢复默认别名：这台电脑上有 Team 给了别名的账号（那台电脑让这台手机远程管理时才给 team_aliases；旧版的 cca 不给：没有这一项）
+    static func canResetAliases(_ st: HostStatus?) -> Bool {
+        st?.accounts.contains { !$0.teamAliases.isEmpty } == true
     }
 
     /// 能不能调整顺序：这个工具在这台电脑上有两个以上的账号，账号都放上来了（有没放上来的，排出来的不是全部：电脑会说账号变过了）

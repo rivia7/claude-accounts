@@ -489,13 +489,15 @@ enum Texts {
         case .cost: return "统计折合金额"
         case .remote(let on): return on ? "打开远程会话" : "关闭远程会话"
         case .rename: return "改别名"
+        case .teamAlias, .teamAliasAll: return "恢复默认别名"
         case .reorder: return "调整顺序"
         case .reset: return "重置额度"
         }
     }
 
-    /// 电脑做完了（底下的提示）：结果要等电脑放上来的下一轮账号的状态（几秒）
-    static func manageDone(_ op: ManageOp, machine: String, account: String?) -> String {
+    /// 电脑做完了（底下的提示）：结果要等电脑放上来的下一轮账号的状态（几秒）。teamAlias：恢复默认别名时选的那个 Team 给的（和 cca 做完说的一样）；
+    /// text：电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的）
+    static func manageDone(_ op: ManageOp, machine: String, account: String?, teamAlias: AccountTeamAlias? = nil, text: String = "") -> String {
         let who = "「\(account ?? "这个账号")」"
         switch op {
         case .usage(_, let a): return (a == nil ? "「\(machine)」" : who) + "已刷新用量，稍后更新"
@@ -505,6 +507,12 @@ enum Texts {
         case .rename(_, let alias):
             let t = ManageOp.trimmed(alias)
             return t.isEmpty ? "已去掉\(who)的别名" : "已把\(who)改名为「\(t)」"
+        case .teamAlias:
+            guard let t = teamAlias else { return "\(who)的别名改回了 Team 给的：登录、资料和端口都不变" }
+            return t.same ? "\(who)的别名本来就是「\(t.name)」给的，以后跟着它改"
+                : "\(who)的别名改回了「\(t.name)」给的「\(t.alias)」：登录、资料和端口都不变，以后跟着这个 Team 改"
+        case .teamAliasAll:
+            return "「\(machine)」：" + (nonEmpty(text) ?? "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
         case .reorder: return "已调整「\(machine)」上账号的顺序"
         case .reset: return "已重置\(who)的额度（用量本来不需要重置时不扣次数），稍后更新"
         }
@@ -524,10 +532,15 @@ enum Texts {
         case "rate": return "操作太频繁，请稍后再试"
         case "running": return "电脑上还有一项操作没有完成，请稍后再试"
         case "no_account": return "电脑上已没有这个账号，列表已刷新"
-        case "changed": return "电脑上的账号有变化，列表已刷新，请重新调整"
+        case "changed":
+            if case .teamAliasAll = op { return "电脑上的账号有变化，列表已刷新，请重新选择" }
+            return "电脑上的账号有变化，列表已刷新，请重新调整"
         case "unsupported":
             if case .reset = op { return "这个账号不能重置额度（只有 ChatGPT 账号可以）" }
             return "这个账号不能\(what)"
+        case "alias_no_team":
+            if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }
+            return "电脑上这个 Team 已没有给这个账号别名，列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -549,6 +562,28 @@ enum Texts {
         }
     }
 
+    /// 「恢复默认别名」：只有一个 Team 给了别名时那一项下面的一行（改回谁给的什么）
+    static func teamAliasOne(_ t: AccountTeamAlias) -> String {
+        "「\(t.name)」给的 \(t.alias)" + (t.same ? "（现在用的就是它）" : "") + (t.locked ? "，管理员锁定了别名" : "")
+    }
+
+    /// 「恢复默认别名」：几个 Team 都给了别名时一个 Team 那一项下面的一行（和电脑上的 cca 问用哪个 Team 时一样）
+    static func teamAliasNote(_ t: AccountTeamAlias) -> String {
+        "别名 \(t.alias)" + (t.same ? "（现在用的就是它）" : "") + (t.locked ? "，管理员锁定了别名" : "")
+    }
+
+    /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）
+    static let aliasTeamsTitle = "优先用哪个 Team 给的别名？"
+
+    static func aliasTeamsMessage(count: Int, who: String) -> String {
+        "有 \(count) 个账号（\(who)）在几个 Team 里都有别名。选的那个 Team 给的优先，以后跟着它改；它没给别名的账号照原来的。"
+    }
+
+    /// 一个 Team 那一项：名字和给了其中几个
+    static func aliasTeamOption(_ t: AliasResetTeam) -> String {
+        "\(t.name)（给了其中 \(t.count) 个别名）"
+    }
+
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、重置额度、开关远程会话（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、重置额度、开关远程会话（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

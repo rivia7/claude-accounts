@@ -565,7 +565,7 @@ pub fn cmd_add_api(args: &[String]) -> R<()> {
 /// 不让改：原因打到 stdout、退出码 4（alias_locked）
 pub fn cmd_rename(args: &[String]) -> R<()> {
     arity("cmd_rename", args, 2, 2)?;
-    let (_, table, _) = ctx()?;
+    let (c, table, _) = ctx()?;
     let key = args[0].as_str();
     need(&table, key)?;
     let mut alias = text::strip(&args[1]).to_string();
@@ -574,7 +574,8 @@ pub fn cmd_rename(args: &[String]) -> R<()> {
     }
     let email = parse_key(key).1;
     let api = is_api(&table.at(key));
-    if let Some(team) = alias_locks(t()).get(&email.to_lowercase()).filter(|_| !api && !email.is_empty()) {
+    let locks = alias_locks(t(), &table, &t().state(&c, false));
+    if let Some(team) = locks.get(&email.to_lowercase()).filter(|_| !api && !email.is_empty()) {
         out!("{key} 的别名是 Team「{team}」给的，管理员锁定了别名：这台设备上改不了（要改请 Team 的管理员改）");
         return exit(4);
     }

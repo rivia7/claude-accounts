@@ -1,7 +1,7 @@
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（`cca remote allow 手机 manage on`；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
-// （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、改别名、排序、
-// 重置额度。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
+// （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、改别名、恢复默认别名
+// （一个账号的、这台手机看得到的账号一起的）、排序、重置额度。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
 /// 要那台电脑做的一样（MANAGE 的内容）。账号是账号的状态里的编号（AccountStatus.id：按配对算的，和启动器的说明里能挑的账号一样）
@@ -14,6 +14,11 @@ public enum ManageOp: Equatable, Sendable {
     case remote(on: Bool)
     /// 改别名（空的是去掉别名、只留邮箱）
     case rename(account: String, alias: String)
+    /// 恢复默认别名：改回 team（账号的状态里 `teamAliases` 的 id，按配对算的 Team 的编号）给的别名，以后跟着那个 Team 改（cca 3.8.6 起）
+    case teamAlias(account: String, team: String)
+    /// 这台手机看得到的账号一起恢复默认别名（cca team reset-aliases，cca 3.8.6 起）：team 是优先用的那个 Team（`teamAliases` 的 id；有账号在几个
+    /// Team 里都有别名时要有，没有那台电脑回 changed）；scope：手机上同意了那台电脑问的（alias_reset），它给的那张单子的编号
+    case teamAliasAll(team: String?, scope: String?)
     /// 排先后：这个工具的、这台手机看得到的那几个账号排好的先后（看不到的在那台电脑的账号表里不动）
     case reorder(tool: String, order: [String])
     /// 重置额度（ChatGPT 账号）；granted：手机上已经同意了那台电脑问的（reset_credit）
@@ -65,6 +70,19 @@ public enum ManageOp: Equatable, Sendable {
             let t = Self.trimmed(alias)
             guard lowerHex(account, 16), Self.aliasOK(t) else { return nil }
             s += "\"rename\",\"a\":\"\(account)\",\"n\":" + LaunchAsk.quoted(t)
+        case .teamAlias(let account, let team):
+            guard lowerHex(account, 16), lowerHex(team, 16) else { return nil }
+            s += "\"team_alias\",\"a\":\"\(account)\",\"t\":\"\(team)\""
+        case .teamAliasAll(let team, let scope):
+            s += "\"team_alias_all\""
+            if let team {
+                guard lowerHex(team, 16) else { return nil }
+                s += ",\"t\":\"\(team)\""
+            }
+            if let scope {
+                guard lowerHex(scope, 16) else { return nil }
+                s += ",\"s\":\"\(scope)\""
+            }
         case .reorder(let tool, let order):
             guard LaunchTemplate.tools.contains(tool), (1...Self.orderMax).contains(order.count), order.allSatisfy({ lowerHex($0, 16) }),
                   Set(order).count == order.count
@@ -85,26 +103,30 @@ public enum ManageOp: Equatable, Sendable {
 
 /// 远程管理的结果（RemoteClient.manage）
 public enum ManageResult: Equatable, Sendable {
-    /// 做完了（查用量的话，各个账号查没查成看账号的状态）
-    case done
+    /// 做完了（查用量的话，各个账号查没查成看账号的状态）；text：那台电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的；
+    /// 清理过，别的是空的）
+    case done(text: String)
     /// 那台电脑开始做了，一时没做完：它照样做完，结果在账号的状态里
     case pending
-    /// 要先同意（重置额度会用掉一次机会）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；同意了带 granted 再做一次
-    case consent(item: String, title: String, question: String, detail: String)
-    /// 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、host_consent、spawn、bad、failed，还有 cca 自己的，
-    /// 像 alias_locked；App 的 Texts.manageFailure 照它说）、那台电脑写的原因（清理过，可能是空的）
+    /// 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；
+    /// 同意了带上同意再做一次（重置额度是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
+    case consent(item: String, title: String, question: String, detail: String, scope: String)
+    /// 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、host_consent、spawn、bad、failed，
+    /// 还有 cca 自己的，像 alias_locked；App 的 Texts.manageFailure 照它说）、那台电脑写的原因（清理过，可能是空的）
     case refused(code: String, text: String)
     /// 没等到回话（同 LaunchResult.failed；另有 timeout、cancelled、bad_ask）
     case failed(RemoteFailure)
 
-    /// MANAGED 帧的内容：`{"v":1,"ok":true}`、`{"v":1,"ok":true,"pending":true}`、`{"v":1,"ok":false,"code":…,"text":…}`，要同意时另有
-    /// `item`、`title`、`question`、`detail`；样子不对是 nil
+    /// MANAGED 帧的内容：`{"v":1,"ok":true}`（可能另有 `text`）、`{"v":1,"ok":true,"pending":true}`、`{"v":1,"ok":false,"code":…,"text":…}`，
+    /// 要同意时另有 `item`、`title`、`question`、`detail`（一起恢复默认别名另有 `s`）；样子不对是 nil
     public static func parse(_ payload: Bytes) -> ManageResult? {
         guard let j = parsed(payload), jsonInt(j["v"]) == 1, let ok = jsonBool(j["ok"]) else { return nil }
-        if ok { return jsonBool(j["pending"]) == true ? .pending : .done }
+        if ok { return jsonBool(j["pending"]) == true ? .pending : .done(text: clean(j["text"], 300)) }
         guard let code = j["code"] as? String, codeWord(code) else { return nil }
         if code == "consent", let item = j["item"] as? String, codeWord(item) {
-            return .consent(item: item, title: clean(j["title"], 80), question: clean(j["question"], 120), detail: clean(j["detail"], 400))
+            let s = j["s"] as? String ?? ""
+            return .consent(item: item, title: clean(j["title"], 80), question: clean(j["question"], 120), detail: clean(j["detail"], 400),
+                            scope: lowerHex(s, 16) ? s : "")
         }
         return .refused(code: code, text: clean(j["text"], 200))
     }

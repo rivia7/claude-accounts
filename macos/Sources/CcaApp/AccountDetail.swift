@@ -209,6 +209,10 @@ struct DetailHeader: View {
             }
             SessionButton(account: a, prominent: (a.isAPI || !hasApp) && !needsLogin, unavailable: reason("cli", a))
             Menu {
+                if model.aliasResettable(a) {
+                    AliasResetItem(account: a, busy: busy)
+                    Divider()
+                }
                 AccountManageItems(account: a, busy: busy)
             } label: {
                 Image(systemName: "ellipsis")
@@ -415,6 +419,15 @@ struct InlineAliasEditor: View {
                         .buttonStyle(.borderless)
                         .help("取消（Esc）")
                         .accessibilityLabel("取消改名")
+                    if model.aliasResettable(a) {
+                        Button { model.resetAlias(a.ref) } label: {
+                            Label(Texts.aliasResetTitle(a), systemImage: "arrow.uturn.backward")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(.leading, 4)
+                        .help(Texts.aliasResetHelp(a))
+                    }
                 }
             }
             if let e = model.renameError {

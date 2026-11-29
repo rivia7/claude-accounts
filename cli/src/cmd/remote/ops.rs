@@ -1,13 +1,14 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 改别名、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样），
 //! 回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱
 //! - 要同意的（重置额度会用掉一次机会：`reset_credit`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号）由启动器自己算，手机说不了别的账号、别的同意项。
-//!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做
+//!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做。一起恢复默认别名（`alias_reset`）也是这样问，
+//!   范围是 cca 列出来的那张单子的编号：启动器把它连同问的那几句交给手机（`s`），手机同意了带回来；单子变了（账号刚变过）cca 重问，回 `changed`
 //! - 回给手机的字（cca 说的原因、问的那句话）里的邮箱只留 @ 前面那一截（和手机上的账号名字一样）
 //! - 跑得久的（查用量、统计折合金额）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）
 
@@ -17,12 +18,14 @@ use super::link::Allowed;
 use super::local::{self, Decoder};
 use super::peers;
 use super::relay::Tunnel;
+use super::status::team_tag;
 use super::template::{self, tool_named, Pick};
 use crate::cmd::arity;
 use crate::cmd::hub::HubKind;
 use crate::cmd::presence::flock;
 use crate::core::base::SELF_PATH;
-use crate::core::model::{acct_id, is_api};
+use crate::core::model::{acct_id, is_api, parse_key};
+use crate::core::policy::{alias_candidates, alias_choices, AliasFrom};
 use crate::core::team::forget_grants;
 use crate::core::tool::{tools, Tool};
 use crate::dict;
@@ -62,6 +65,11 @@ enum Op {
     Remote(bool),
     /// 改别名：账号的编号、新别名（空的是去掉别名、只留邮箱）
     Rename { account: String, alias: String },
+    /// 恢复默认别名：账号的编号、改回哪个 Team 给的（账号的状态里 team_aliases 的 id：按配对算的 Team 的编号，status.rs 的 team_tag）
+    TeamAlias { account: String, team: String },
+    /// 这个配对看得到的账号一起恢复默认别名（`cca team reset-aliases [Team] --hub 这台服务器`）：team 是优先用的那个 Team（按配对算的编号；
+    /// 有账号在几个 Team 里都有别名时要有）；scope：手机上同意了 cca 问的 alias_reset，那张单子的编号
+    TeamAliasAll { team: Option<String>, scope: Option<String> },
     /// 排序：工具、这个配对看得到的那几个账号的新先后（编号）；看不到的留在原来的位置上
     Reorder { tool: String, order: Vec<String> },
     /// 重置额度（Codex）：账号的编号；granted：手机上同意了 cca 问的 reset_credit
@@ -69,7 +77,8 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"o":[编号…],"on":true|false,"g":"reset_credit"}`：各样只带它要的；缺了、样子不对是 None（回 `bad`）
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"g":"reset_credit","s":单子的编号}`：各样只带它要的；
+    /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
             return None;
@@ -101,6 +110,14 @@ impl Op {
                 }
                 Op::Rename { account: account()??, alias }
             }
+            "team_alias" => Op::TeamAlias { account: account()??, team: tag(&val("t")?)? },
+            "team_alias_all" => {
+                let opt = |k: &str| match val(k) {
+                    None => Some(None),
+                    Some(v) => tag(&v).map(Some),
+                };
+                Op::TeamAliasAll { team: opt("t")?, scope: opt("s")? }
+            }
             "reorder" => {
                 let order = d.list("o")?.items().iter().map(tag).collect::<Option<Vec<String>>>()?;
                 if order.is_empty() || order.len() > ORDER_MAX {
@@ -128,6 +145,8 @@ impl Op {
             Op::Remote(true) => "打开远程会话",
             Op::Remote(false) => "关掉远程会话",
             Op::Rename { .. } => "改别名",
+            Op::TeamAlias { .. } => "恢复默认别名",
+            Op::TeamAliasAll { .. } => "恢复所有账号的默认别名",
             Op::Reorder { .. } => "排序",
             Op::Reset { .. } => "重置额度",
         }
@@ -199,6 +218,30 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let new = if alias.is_empty() { "-" } else { alias.as_str() };
             (vec![cca(x.tool.name, &["rename", &x.key, new])], None)
         }
+        Op::TeamAlias { account, team } => {
+            let x = one(account)?;
+            let tid = alias_team(&x, p, team).ok_or("alias_no_team")?;
+            (vec![cca(x.tool.name, &["rename", &x.key, "--team", &tid])], None)
+        }
+        Op::TeamAliasAll { team, scope } => {
+            let sets = alias_sets(hub);
+            if sets.is_empty() {
+                return Err("alias_no_team"); // 这台手机看得到的账号里没有 Team 给了别名的
+            }
+            let tid = match team {
+                Some(t) => Some(sets.iter().flatten().find(|f| team_tag(p, &f.tid) == *t).ok_or("alias_no_team")?.tid.clone()),
+                // 有账号在几个 Team 里都有别名，手机却没说优先哪个：它看到的过时了（它照账号的状态里的 team_aliases 问）
+                None if sets.iter().any(|fs| fs.len() >= 2) => return Err("changed"),
+                None => None,
+            };
+            let HubKind::Team(at) = hub;
+            let here = at.id();
+            let mut args: Vec<&str> = vec!["team", "reset-aliases"];
+            args.extend(tid.as_deref());
+            args.extend(["--hub", &here]);
+            // 和 bash 的 consent 一样：项:范围，范围是 cca 列出的那张单子的编号（手机带回来的，十六进制，没有逗号）
+            (vec![cca("claude", &args)], scope.as_ref().map(|s| format!("alias_reset:{s}")))
+        }
         Op::Reorder { tool, order } => {
             let here = visible(hub, Some(tool));
             let mut tags: Vec<String> = here.iter().map(|x| x.tag(p)).collect();
@@ -232,6 +275,41 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
     })
 }
 
+/// 这个配对看得到的官方账号里 Team 给了别名的，各自能改回的那几个（alias_choices：和账号的状态里的 team_aliases 是同几个），照账号表的先后
+fn alias_sets(hub: HubKind) -> Vec<Vec<AliasFrom>> {
+    let mut out = Vec::new();
+    for t in tools() {
+        let cands = alias_candidates(t);
+        if cands.is_empty() {
+            continue;
+        }
+        let api = api_keys(t);
+        for x in visible(hub, Some(t.name)) {
+            let email = parse_key(&x.key).1.to_lowercase();
+            if email.is_empty() || api.contains(&x.key) {
+                continue;
+            }
+            if let Some((_, fs)) = cands.iter().find(|(e, _)| *e == email) {
+                out.push(alias_choices(fs).to_vec());
+            }
+        }
+    }
+    out.retain(|fs| !fs.is_empty());
+    out
+}
+
+/// 恢复默认别名时手机选的那个 Team（team：按配对算的编号）的编号：这个账号能改回的那几个里（alias_choices，和 _gui state、账号的状态里的
+/// team_aliases 是同几个：先加入的那个锁定了别名时只有它）；不在里面（Team 没给它别名了、手机上看到的过时了）、第三方 API 账号是 None。
+/// 改不改得成（别名和别的账号撞了这些）由 cca rename --team 判断
+fn alias_team(x: &Pick, p: &[u8], team: &str) -> Option<String> {
+    let email = parse_key(&x.key).1.to_lowercase();
+    if email.is_empty() || api_keys(x.tool).contains(&x.key) {
+        return None;
+    }
+    let (_, fs) = alias_candidates(x.tool).into_iter().find(|(e, _)| *e == email)?;
+    alias_choices(&fs).iter().find(|f| team_tag(p, &f.tid) == team).map(|f| f.tid.clone())
+}
+
 /// 回给手机的字：邮箱只留 @ 前面那一截（手机上的账号名字就是这样：far.rs 的 short_name），网址、IP 地址、带端口的地址、端口号换成「…」
 /// （和账号的状态的明文一个规矩：不带邮箱、服务器地址、带端口号的说明；钟点那样的「14:30」不动），控制字符去掉、截短
 fn tidy(s: &str, n: usize) -> String {
@@ -248,11 +326,23 @@ fn tidy(s: &str, n: usize) -> String {
     clean(&s, n)
 }
 
-/// 命令跑完以后事件文件里的：最后一条 fail（code、说明）、最后一条 consent（项、标题、问题、说明）
+/// 命令跑完以后事件文件里的：最后一条 fail（code、说明）、最后一条 consent、最后一条 result 的说明
 #[derive(Default, Debug)]
 struct Said {
     fail: Option<(String, String)>,
-    consent: Option<(String, String, String, String)>,
+    consent: Option<Asked>,
+    /// 做完了说的那句（result 事件的 message）
+    done: Option<String>,
+}
+
+/// cca 不交互时要的同意（consent 事件：项、范围、标题、问题、说明）
+#[derive(Default, Debug)]
+struct Asked {
+    item: String,
+    scope: String,
+    title: String,
+    question: String,
+    detail: String,
 }
 
 fn read_events(f: &str) -> Said {
@@ -262,7 +352,16 @@ fn read_events(f: &str) -> Said {
         let s = |k: &str| e.str(k).map(|v| v.to_string()).unwrap_or_default();
         match &*s("ev") {
             "fail" => said.fail = Some((s("code"), s("message"))),
-            "consent" => said.consent = Some((s("item"), s("title"), s("question"), s("detail"))),
+            "consent" => {
+                said.consent = Some(Asked {
+                    item: s("item"),
+                    scope: s("scope"),
+                    title: s("title"),
+                    question: s("question"),
+                    detail: s("detail"),
+                })
+            }
+            "result" => said.done = Some(s("message")),
             _ => {}
         }
     }
@@ -283,6 +382,7 @@ fn fail_text(code: &str) -> &'static str {
         "no_account" => "那台电脑上没有这个账号了：刷新一下",
         "changed" => "账号在那台电脑上变过了：刷新一下再排",
         "unsupported" => "这个账号不能重置额度",
+        "alias_no_team" => "那台电脑上这个 Team 没有给这个账号的别名了：刷新一下",
         "host_consent" => "这一步要在那台电脑上同意",
         "spawn" => "那台电脑上没能开始（在那台电脑上运行 cca remote launcher log 看看）",
         _ => "请求看不懂：更新一下 App",
@@ -400,18 +500,38 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
     if rc == Some(EXIT_BUSY) {
         return refused("running");
     }
-    if let Some((item, title, question, detail)) = &said.consent {
-        if matches!(op, Op::Reset { granted: false, .. }) && item == "reset_credit" {
-            return dict! {
-                "v" => 1, "ok" => false, "code" => "consent", "item" => item.as_str(), "title" => tidy(title, 80),
-                "question" => tidy(question, 120), "detail" => tidy(detail, 400), "text" => tidy(question, 120)
-            };
-        }
-        return refused("host_consent");
+    if let Some(c) = &said.consent {
+        let ask = || {
+            dict! {
+                "v" => 1, "ok" => false, "code" => "consent", "item" => c.item.as_str(), "title" => tidy(&c.title, 80),
+                "question" => tidy(&c.question, 120), "detail" => tidy(&c.detail, 400), "text" => tidy(&c.question, 120)
+            }
+        };
+        return match op {
+            Op::Reset { granted: false, .. } if c.item == "reset_credit" => ask(),
+            // 范围是 cca 列出的那张单子的编号：交给手机，同意了它带回来（只认这个样子的；别的同意项手机替不了）
+            Op::TeamAliasAll { scope: None, .. } if c.item == "alias_reset" && peers::lower_hex(&c.scope, 16) => {
+                let d = ask();
+                d.set("s", c.scope.as_str());
+                d
+            }
+            // 带着同意又问了：单子变了（手机上同意的那张不是现在这张），刷新再来
+            Op::TeamAliasAll { scope: Some(_), .. } if c.item == "alias_reset" => refused("changed"),
+            _ => refused("host_consent"),
+        };
     }
     // 查用量：各个账号查没查成在账号的状态里（手机照它说），不算这一次没做成
     if rc == Some(0) || matches!(op, Op::Usage { .. }) {
-        return dict! { "v" => 1, "ok" => true };
+        let d = dict! { "v" => 1, "ok" => true };
+        // 一起恢复默认别名：cca 做完说的那句（改了几个、本来就是的几个），有这次没改成的另接一句（fail_warn）：手机照它说
+        if let (Op::TeamAliasAll { .. }, Some(msg)) = (op, &said.done) {
+            let text = match &said.fail {
+                Some((_, warn)) if rc == Some(0) && !warn.trim().is_empty() => format!("{msg}；{warn}"),
+                _ => msg.clone(),
+            };
+            d.set("text", tidy(&text, 300));
+        }
+        return d;
     }
     match &said.fail {
         Some((code, msg)) if code_ok(code) => {
@@ -510,6 +630,19 @@ mod tests {
             op(&format!(r#"{{"v":1,"op":"reorder","k":"claude","o":["{a}"]}}"#)),
             Some(Op::Reorder { tool: "claude".into(), order: vec![a.into()] })
         );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"team_alias","a":"{a}","t":"fedcba9876543210"}}"#)),
+            Some(Op::TeamAlias { account: a.into(), team: "fedcba9876543210".into() })
+        );
+        assert_eq!(op(r#"{"v":1,"op":"team_alias_all"}"#), Some(Op::TeamAliasAll { team: None, scope: None }));
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"team_alias_all","t":"fedcba9876543210","s":"{a}"}}"#)),
+            Some(Op::TeamAliasAll { team: Some("fedcba9876543210".into()), scope: Some(a.into()) })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"team_alias_all","s":"{a}"}}"#)),
+            Some(Op::TeamAliasAll { team: None, scope: Some(a.into()) })
+        );
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),
@@ -528,6 +661,12 @@ mod tests {
             r#"{"v":1,"op":"rename","n":"x"}"#.into(),
             format!(r#"{{"v":1,"op":"rename","a":"{a}","n":"a\nb"}}"#),
             format!(r#"{{"v":1,"op":"rename","a":"{a}","n":"{}"}}"#, "长".repeat(65)),
+            format!(r#"{{"v":1,"op":"team_alias","a":"{a}"}}"#),
+            format!(r#"{{"v":1,"op":"team_alias","a":"{a}","t":"FEDCBA9876543210"}}"#),
+            format!(r#"{{"v":1,"op":"team_alias","t":"{a}"}}"#),
+            r#"{"v":1,"op":"team_alias_all","t":"FEDCBA9876543210"}"#.into(),
+            r#"{"v":1,"op":"team_alias_all","s":"alias_reset"}"#.into(),
+            r#"{"v":1,"op":"team_alias_all","s":true}"#.into(),
             format!(r#"{{"v":1,"op":"reorder","o":["{a}"]}}"#),
             r#"{"v":1,"op":"reorder","k":"claude","o":[]}"#.into(),
             r#"{"v":1,"op":"reorder","k":"claude","o":["ABCDEF0123456789"]}"#.into(),
@@ -544,9 +683,14 @@ mod tests {
     fn answers() {
         let said = |fail: Option<(&str, &str)>, consent: Option<&str>| Said {
             fail: fail.map(|(c, m)| (c.to_string(), m.to_string())),
-            consent: consent.map(|i| {
-                (i.to_string(), "重置 bob@example.com 的额度".into(), "现在用掉一次重置机会吗？".into(), "还剩 2 次".into())
+            consent: consent.map(|i| Asked {
+                item: i.to_string(),
+                scope: "0123456789abcdef".into(),
+                title: "重置 bob@example.com 的额度".into(),
+                question: "现在用掉一次重置机会吗？".into(),
+                detail: "还剩 2 次".into(),
             }),
+            done: None,
         };
         let reset = |granted| Op::Reset { account: "0".repeat(16), granted };
         let d = answer(&reset(false), Some(1), &said(None, Some("reset_credit")));
@@ -573,6 +717,32 @@ mod tests {
         let d = answer(&ren, Some(1), &said(Some(("Bad Code", "x")), None));
         assert_eq!(d.str("code").as_deref(), Some("failed"));
         assert_eq!(answer(&ren, None, &said(None, None)).str("code").as_deref(), Some("failed"), "被信号结束的");
+        // 一起恢复默认别名：cca 问的 alias_reset 交给手机，范围（那张单子的编号）一起给；带着它又问了是单子变了；别的同意项、样子不对的范围替不了
+        let all = |scope: Option<&str>| Op::TeamAliasAll { team: None, scope: scope.map(str::to_string) };
+        let d = answer(&all(None), Some(1), &said(None, Some("alias_reset")));
+        assert_eq!((d.str("code").as_deref(), d.str("s").as_deref()), (Some("consent"), Some("0123456789abcdef")));
+        assert_eq!(d.str("item").as_deref(), Some("alias_reset"));
+        assert_eq!(
+            answer(&all(Some("0123456789abcdef")), Some(1), &said(None, Some("alias_reset"))).str("code").as_deref(),
+            Some("changed")
+        );
+        assert_eq!(answer(&all(None), Some(1), &said(None, Some("reset_credit"))).str("code").as_deref(), Some("host_consent"));
+        assert_eq!(answer(&reset(false), Some(1), &said(None, Some("alias_reset"))).str("code").as_deref(), Some("host_consent"));
+        let mut odd = said(None, Some("alias_reset"));
+        if let Some(c) = odd.consent.as_mut() {
+            c.scope = "a,b".into();
+        }
+        assert_eq!(answer(&all(None), Some(1), &odd).str("code").as_deref(), Some("host_consent"));
+        // 做完了：cca 说的那句，有这次没改成的接在后面（邮箱只留 @ 前面那一截）
+        let mut ok = said(Some(("alias_invalid", "有 1 个账号这次没改：Codex 账号 客厅-1（dave@example.com）")), None);
+        ok.done = Some("2 个账号的别名改回了 Team 给的".into());
+        let d = answer(&all(Some("0123456789abcdef")), Some(0), &ok);
+        assert_eq!(d.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            d.str("text").as_deref(),
+            Some("2 个账号的别名改回了 Team 给的；有 1 个账号这次没改：Codex 账号 客厅-1（dave）")
+        );
+        assert!(answer(&Op::Cost, Some(0), &ok).get("text").is_none(), "别的只说做了");
     }
 
     #[test]
@@ -587,7 +757,16 @@ mod tests {
         .unwrap();
         let s = read_events(&f);
         assert_eq!(s.fail, Some(("b".into(), "m2".into())), "最后一条");
-        assert!(s.consent.is_none());
+        assert!(s.consent.is_none() && s.done.is_none());
+        std::fs::write(
+            &f,
+            "{\"v\":1,\"ev\":\"consent\",\"item\":\"alias_reset\",\"scope\":\"0123456789abcdef\",\"title\":\"t\",\"question\":\"q\",\"detail\":\"d\"}\n{\"v\":1,\"ev\":\"result\",\"code\":\"alias_reset\",\"message\":\"做完了\"}\n",
+        )
+        .unwrap();
+        let s = read_events(&f);
+        let c = s.consent.expect("consent");
+        assert_eq!((c.item.as_str(), c.scope.as_str(), c.question.as_str()), ("alias_reset", "0123456789abcdef", "q"));
+        assert_eq!(s.done.as_deref(), Some("做完了"));
         assert!(read_events("/nonexistent/x").fail.is_none());
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(tidy("a.b+c@mail.example.com 和 x@example.org\u{7}", 100), "a.b+c 和 x");
@@ -601,8 +780,8 @@ mod tests {
         assert_eq!(tidy("工作(alice@example.com) 的别名是 Team 定的", 200), "工作(alice) 的别名是 Team 定的");
         assert!(tidy(&"长".repeat(300), 10).chars().count() <= 10);
         assert!(code_ok("alias_locked") && !code_ok("") && !code_ok("A") && !code_ok(&"a".repeat(33)));
-        for c in ["denied", "rate", "running", "no_account", "changed", "unsupported", "host_consent", "spawn", "bad"] {
-            assert!(!fail_text(c).is_empty());
+        for c in ["denied", "rate", "running", "no_account", "changed", "unsupported", "alias_no_team", "host_consent", "spawn"] {
+            assert!(!fail_text(c).is_empty() && fail_text(c) != fail_text("bad"), "{c}");
         }
     }
 }

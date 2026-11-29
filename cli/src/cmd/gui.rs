@@ -21,7 +21,7 @@ use crate::core::ctx::{cfg_save, ctx, pool_size, reconcile_all};
 use crate::core::model::{
     acct_id, adir, api_host, cfg_fill, cfg_load, is_api, key_hint, label_of, name_of, node_of, parse_key, pool, secret_ok,
 };
-use crate::core::policy::{alias_locks, policy_map, policy_sources};
+use crate::core::policy::{alias_candidates, alias_choices, alias_locks, policy_map, policy_sources, AliasFrom};
 use crate::core::sync::sync_digest;
 use crate::core::tool::{t, tools, Kind, Using};
 use crate::py::fs::{load_quiet, makedirs, save_json};
@@ -418,6 +418,29 @@ struct GuiEnv<'a> {
 }
 
 /// _gui state 里的一个账号（当前工具是它的工具）；cli 是 cli_view 的结果
+/// 这个工具的账号的别名是哪些 Team 给的：别名被锁定了的（alias_locks，邮箱（小写）→ 锁定它的 Team 的名字）、各个 Team 给的（alias_candidates）
+struct AliasInfo {
+    locks: HashMap<String, String>,
+    cands: HashMap<String, Vec<AliasFrom>>,
+}
+
+/// 账号的 team_aliases（PROTOCOL 2.2）：「恢复默认别名」能改回哪几个 Team 给的别名，[{team: 编号, name: Team 的名字, alias, locked?}]，照加入 Team
+/// 的先后（alias_choices：先加入的那个锁定了别名时只有它）；locked（只在是 true 时写）：那个 Team 的管理员锁定了别名（选了它以后这台设备上改不了）。
+/// 不是 Team 给了别名的官方账号（第三方 API 账号、键里没有邮箱的）是空的。email 是小写的
+fn team_aliases_view(api: bool, email: &str, cands: &HashMap<String, Vec<AliasFrom>>) -> Vec<V> {
+    let Some(fs) = cands.get(email).filter(|_| !api && !email.is_empty()) else { return Vec::new() };
+    alias_choices(fs)
+        .iter()
+        .map(|f| {
+            let d = dict! { "team" => f.tid.as_str(), "name" => f.team.as_str(), "alias" => f.alias.as_str() };
+            if f.locked {
+                d.set("locked", true);
+            }
+            V::Dict(d)
+        })
+        .collect()
+}
+
 fn gui_account(
     c: &Dict,
     k: &str,
@@ -426,7 +449,7 @@ fn gui_account(
     badges: &[(Rc<str>, (String, &'static str))],
     pm: &Dict,
     src: &Dict,
-    locks: &HashMap<String, String>,
+    aliases: &AliasInfo,
     env: &mut GuiEnv,
     now: f64,
     cli: Dict,
@@ -542,7 +565,9 @@ fn gui_account(
         "group" => slot.map(|s| format!("CCA-{s}")),
         "pinned" => pinned, "pinned_node" => if !api && !e.is_empty() { pm.get(&lower).unwrap_or(V::None) } else { V::None },
         // 别名被 Team 的管理员锁定了（cca rename 不让改）
-        "alias_locked" => !api && !e.is_empty() && locks.contains_key(&lower),
+        "alias_locked" => !api && !e.is_empty() && aliases.locks.contains_key(&lower),
+        // 「恢复默认别名」能改回哪几个 Team 给的别名（3.8.6 起）
+        "team_aliases" => team_aliases_view(api, &lower, &aliases.cands),
         "is_last" => tool.state(c, false).get("last").is_some_and(|l| l.as_str() == Some(k)),
         "api" => if api {
             let d = v.as_dict().expect("is_api 说它是字典");
@@ -729,7 +754,10 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
             }
             let badges = launcher_badges(&c, &official, &launcher_names(&official));
             let (pm, src) = (policy_map(tool, Some(&c)), policy_sources(tool));
-            let locks = alias_locks(tool);
+            let aliases = AliasInfo {
+                locks: alias_locks(tool, &table, &tool.state(&c, false)),
+                cands: alias_candidates(tool).into_iter().collect(),
+            };
             entry.set(
                 "errors",
                 tool.errs().into_iter().map(|m| V::Dict(dict! { "code" => "table_invalid", "message" => m })).collect::<Vec<V>>(),
@@ -741,7 +769,7 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
             let starts = proc_starts(&pids);
             let accounts = List::new();
             for ((k, v), (_, ms)) in table.items().into_iter().zip(marks.iter()) {
-                accounts.push(gui_account(&c, &k, &v, &procs, &badges, &pm, &src, &locks, &mut env, now, cli_view(ms, &starts))?);
+                accounts.push(gui_account(&c, &k, &v, &procs, &badges, &pm, &src, &aliases, &mut env, now, cli_view(ms, &starts))?);
             }
             entry.set("accounts", accounts);
         }

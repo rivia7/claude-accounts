@@ -190,7 +190,7 @@ fn drop_synced(tid: &str) {
 }
 
 /// 命令里写的是哪个 Team：编号、编号的开头（至少 4 个字符）或者名字；没写时只有一个就是它。找不到、不止一个是给人看的原因
-fn find_team(sel: Option<&str>) -> Result<Team, String> {
+pub(crate) fn find_team(sel: Option<&str>) -> Result<Team, String> {
     let all = teams();
     let Some(sel) = sel.filter(|s| !s.is_empty()) else {
         return match all.len() {

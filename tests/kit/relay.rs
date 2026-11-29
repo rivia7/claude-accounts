@@ -966,6 +966,16 @@ case "$*" in
 	*" locked")
 		ev '{"v":1,"ev":"fail","code":"alias_locked","message":"alice(alice@example.com) 的别名是 Team 定的"}'
 		exit 4 ;;
+	"team reset-aliases "*" --hub "*)
+		# 一起恢复默认别名：cca 不交互时要同意 alias_reset（范围是那张单子的编号）；带着这个范围的同意来了才改（有一个这次没改成）
+		if [ "${CCA_GRANT:-}" = alias_reset:0123456789abcdef ]; then
+			ev '{"v":1,"ev":"fail","code":"alias_invalid","message":"有 1 个账号这次没改：Codex 账号 客厅-1（dave@example.com）：「书房-1」已经是 书房-1（eve@example.com） 的别名"}'
+			ev '{"v":1,"ev":"result","code":"alias_reset","tool":"claude","key":null,"message":"1 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"}'
+			exit 0
+		fi
+		ev '{"v":1,"ev":"consent","item":"alias_reset","scope":"0123456789abcdef","grant":"alias_reset:0123456789abcdef","title":"恢复默认别名","question":"把这 1 个账号的别名改回 Team 给的？","detail":"要改的：Claude 账号 alice（alice@example.com） → 设计-1。以后跟着 Team 改别名；登录、资料和端口都不变。","severity":"warn","default":"yes"}'
+		ev '{"v":1,"ev":"fail","code":"consent","message":"要先同意"}'
+		exit 1 ;;
 	"remote off")
 		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"x","grant":"x","title":"t","question":"q","detail":"d","severity":"warn","default":"yes"}'
 		exit 1 ;;

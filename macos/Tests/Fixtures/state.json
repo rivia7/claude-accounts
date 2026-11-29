@@ -3534,6 +3534,13 @@
           "group": "CCA-1",
           "pinned": true,
           "pinned_node": "US-B",
+          "team_aliases": [
+            {
+              "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+              "name": "书房组",
+              "alias": "工作"
+            }
+          ],
           "is_last": true,
           "hub": "team",
           "api": null,
@@ -7266,6 +7273,19 @@
           "group": "CCA-7",
           "pinned": false,
           "pinned_node": null,
+          "team_aliases": [
+            {
+              "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+              "name": "书房组",
+              "alias": "书房-2"
+            },
+            {
+              "team": "c7e1a4b2d39f40718e5a6c7d8b9f0a1e",
+              "name": "设计组",
+              "alias": "设计-1",
+              "locked": true
+            }
+          ],
           "is_last": false,
           "api": null,
           "badge": {

@@ -447,3 +447,152 @@ func teamFixtureTests() {
           && !teamRuns(t3).contains(["team", "leave", teamA]), "\(t3.started)")
     m3.shutdown()
 }
+
+
+/// 恢复默认别名（PROTOCOL 2.2 的 `team_aliases`、4.4、4.14，cca 3.8.6 起）：只有一个 Team 给了别名时带着它的编号直接改（选中着的跟到新的键），
+/// 几个时走提问会话（cca 问用哪个），全部一起改是提问会话；旧版 cca（没有这一项）不给按钮、不运行
+@MainActor func aliasResetTests() async {
+    section("Team：恢复默认别名")
+    guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }),
+          let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }),
+          let doc = loadFixture(StateDoc.self, "state.json") else {
+        check("恢复默认别名的夹具都在", false)
+        return
+    }
+    let bobRef = AccountRef(tool: .claude, key: "工作(bob@example.com)")
+    let graceRef = AccountRef(tool: .claude, key: "grace@example.com")
+    let daveRef = AccountRef(tool: .claude, key: "测试(dave@example.com)")
+    let bob = doc.account(bobRef), grace = doc.account(graceRef), dave = doc.account(daveRef)
+    check("state：team_aliases 照加入 Team 的先后（编号、名字、别名、锁定了没有）；不是 Team 给了别名的是空的",
+          bob?.teamAliases.map(\.team) == [teamA] && bob?.teamAliases.map(\.alias) == ["工作"] && bob?.teamAliases.map(\.name) == ["书房组"]
+          && grace?.teamAliases.map(\.team) == [teamA, teamB] && grace?.teamAliases.map(\.name) == ["书房组", "设计组"]
+          && grace?.teamAliases.map(\.alias) == ["书房-2", "设计-1"] && grace?.teamAliases.map(\.locked) == [false, true] && dave?.teamAliases == [])
+    check("旧版 cca 的 state（没有 team_aliases）：都是空的",
+          loadFixture(StateDoc.self, "state_cost_sync.json")?.allAccounts.allSatisfy { $0.teamAliases.isEmpty } == true)
+    let raw = #"{"key":"k@example.com","kind":"oauth","login":"logged_in","team_aliases":[{"team":"\#(teamA)","alias":"甲"},{"team":"","alias":"乙"},{"name":"x","alias":"丙"},{"team":"\#(teamB)","name":"设计组","alias":""},42,{"team":"\#(teamB)","name":"设计组","alias":"丁"}]}"#
+    let odd = try? JSONDecoder().decode(Account.self, from: Data(raw.utf8))
+    check("team_aliases：没有编号、没有别名、不是对象的项跳过；没有名字时写编号的开头",
+          odd?.teamAliases.map(\.alias) == ["甲", "丁"] && odd?.teamAliases.first?.name == String(teamA.prefix(8)), "\(odd?.teamAliases ?? [])")
+    let one = CcaCommand.renameTeam(.codex, key: "a(x@example.com)", team: teamA)
+    check("命令：一个 Team 时 cca [codex|agy] rename KEY --team 编号（无交互，和改别名同一个闸门）；几个时、全部一起改是提问会话；结果码、失败原因认得",
+          one.arguments == ["codex", "rename", "a(x@example.com)", "--team", teamA] && one.tool == .codex && one.key == "a(x@example.com)"
+          && !one.runsToCompletion && one.gate == CcaCommand.rename(.codex, key: "a(x@example.com)", alias: "b").gate
+          && CcaCommand.renameTeam(.claude, key: "k", team: teamB).arguments == ["rename", "k", "--team", teamB]
+          && Handoff.aliasTeam(prefix: ["agy"], key: "k", name: "n").arguments == ["agy", "rename", "k", "--team"] && Handoff.aliasTeam(prefix: [], key: "k", name: "n").inApp
+          && Handoff.teamResetAliases.arguments == ["team", "reset-aliases"] && Handoff.teamResetAliases.inApp && !Handoff.teamResetAliases.needsForms
+          && ResultCode.allKnown.contains(.aliasReset) && FailCode.allKnown.contains(.aliasNoTeam))
+    if let bob, let grace {
+        check("按钮的字：一个 Team 时说改回哪个 Team 给的什么别名；几个时带省略号、说在哪几个 Team 里都有别名",
+              Texts.aliasResetTitle(bob) == "恢复默认别名" && Texts.aliasResetHelp(bob).hasPrefix("改回「书房组」给的别名「工作」")
+              && Texts.aliasResetTitle(grace) == "恢复默认别名…" && Texts.aliasResetHelp(grace).contains("在「书房组」、「设计组」里都有别名"),
+              Texts.aliasResetHelp(grace))
+    }
+
+    // 界面模型：cca 改了名，下一次读 state 时键就换了（只换键，别名、名字照旧）
+    let current = TextBox(state)
+    let bobNew = AccountRef(tool: .claude, key: "书房-1(bob@example.com)")
+    let graceNew = AccountRef(tool: .claude, key: "设计-1(grace@example.com)")
+    let bobSaid = "别名改回了「书房组」给的 书房-1：登录、资料和端口都不变"
+    let t = ScriptedTransport { r, _ in
+        let a = r.arguments
+        if a == ["_gui", "hello"] { return response(0, stdout: hello) }
+        if a == ["_gui", "state"] { return response(0, stdout: current.value) }
+        if a == ["rename", bobRef.key, "--team", teamA] {
+            current.set(current.value.replacingOccurrences(of: bobRef.key, with: bobNew.key))
+            let e = ResultEvent(code: .aliasReset, route: nil, node: nil, port: nil, message: bobSaid, tool: .claude, key: bobNew.key)
+            return response(0, [.result(e)], stdout: bobNew.key + "\n")
+        }
+        return response(0, stdout: SampleDocs.clientUpdates)
+    }
+    let m = makeModel(t)
+    await m.start()
+    guard let b = m.account(bobRef), let g = m.account(graceRef), let d = m.account(daveRef) else {
+        check("界面模型里有 bob、grace、dave", false)
+        return
+    }
+    check("有账号带着 team_aliases：给「恢复默认别名」（共享与同步页的那一个也给）", m.aliasResetAvailable && m.aliasResettable(b) && m.aliasResettable(g) && !m.aliasResettable(d))
+    m.resetAlias(daveRef)
+    try? await Task.sleep(nanoseconds: 60_000_000)
+    check("没有 Team 给的别名：不运行", !t.requests.contains { $0.arguments.first == "rename" } && t.started.isEmpty)
+    m.show(bobRef)
+    m.beginRename(bobRef)
+    m.resetAlias(bobRef)
+    check("一个 Team：改别名的输入框收起，带着那个 Team 的编号直接改（不开提问会话）；选中着的跟到新的键，提示 cca 的原话",
+          await waitUntil { m.activity(bobRef) == nil && m.selection == .account(bobNew) }
+          && t.requests.contains { $0.arguments == ["rename", bobRef.key, "--team", teamA] } && t.started.isEmpty && m.aliasEditing == nil
+          && m.toast?.text == bobSaid && m.account(bobNew) != nil, "\(String(describing: m.selection)) \(m.toast?.text ?? "")")
+    let s = ScriptedSession()
+    t.sessions = [s]
+    m.show(graceRef)
+    m.resetAlias(graceRef)
+    check("几个 Team：开提问会话 cca rename KEY --team（由 cca 问用哪个），不直接运行",
+          t.started == [["rename", graceRef.key, "--team"]] && m.flow != nil && !t.requests.contains { $0.arguments.first == "rename" && $0.arguments.dropFirst().first == graceRef.key },
+          "\(t.started)")
+    let graceSaid = "别名改回了「设计组」给的 设计-1：登录、资料和端口都不变"
+    current.set(current.value.replacingOccurrences(of: #""key": "grace@example.com""#, with: #""key": "设计-1(grace@example.com)""#))
+    s.feed(.result(ResultEvent(code: .aliasReset, route: nil, node: nil, port: nil, message: graceSaid, tool: .claude, key: graceNew.key)))
+    s.finish(0)
+    check("做完了：提示 cca 的原话，选中着的跟到新的键（不回总览）",
+          await waitUntil { m.flow == nil && m.selection == .account(graceNew) } && m.toast?.text == graceSaid && m.activity(graceRef) == nil,
+          "\(String(describing: m.selection)) \(m.toast?.text ?? "")")
+    let s2 = ScriptedSession()
+    t.sessions = [s2]
+    m.selection = .sharing
+    m.resetAllAliases()
+    check("「恢复默认别名…」（共享与同步页 Team 那一块）：开提问会话 cca team reset-aliases", t.started.last == ["team", "reset-aliases"] && m.flow != nil, "\(t.started)")
+    let allSaid = "2 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"
+    s2.feed(.result(ResultEvent(code: .aliasReset, route: nil, node: nil, port: nil, message: allSaid)))
+    s2.finish(0)
+    check("做完了：提示 cca 的原话，还在这一页", await waitUntil { m.flow == nil && m.toast?.text == allSaid } && m.selection == .sharing)
+    m.shutdown()
+
+    // 改不成：失败页说 cca 给的原因，选中的不变
+    do {
+        let said = "「工作」加上邮箱太长了，账号表里放不下"
+        let t = ScriptedTransport { r, _ in
+            let a = r.arguments
+            if a == ["_gui", "hello"] { return response(0, stdout: hello) }
+            if a == ["_gui", "state"] { return response(0, stdout: state) }
+            if a.first == "rename" { return response(3, [.fail(FailEvent(code: .aliasInvalid, message: said))]) }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+        let m = makeModel(t)
+        await m.start()
+        m.show(bobRef)
+        m.resetAlias(bobRef)
+        check("改不成：失败页（标题「恢复默认别名失败」）说 cca 给的原因，选中的不变",
+              await waitUntil { m.activity(bobRef) == nil && m.sheet != nil }
+              && { if case .failure(let f)? = m.sheet { return f.title == "恢复默认别名失败" && f.failure.code == .aliasInvalid && f.failure.message == said }; return false }()
+              && m.selection == .account(bobRef), "\(String(describing: m.sheet))")
+        m.shutdown()
+    }
+    // 旧版 cca：state 里没有 team_aliases
+    do {
+        var old = state
+        if var j = try? JSONSerialization.jsonObject(with: Data(state.utf8)) as? [String: Any], var tools = j["tools"] as? [[String: Any]] {
+            for i in tools.indices {
+                guard var accounts = tools[i]["accounts"] as? [[String: Any]] else { continue }
+                for k in accounts.indices { accounts[k].removeValue(forKey: "team_aliases") }
+                tools[i]["accounts"] = accounts
+            }
+            j["tools"] = tools
+            if let d = try? JSONSerialization.data(withJSONObject: j) { old = String(decoding: d, as: UTF8.self) }
+        }
+        let t = ScriptedTransport { r, _ in
+            let a = r.arguments
+            if a == ["_gui", "hello"] { return response(0, stdout: hello) }
+            if a == ["_gui", "state"] { return response(0, stdout: old) }
+            return response(0, stdout: SampleDocs.clientUpdates)
+        }
+        let m = makeModel(t)
+        await m.start()
+        m.resetAlias(bobRef)
+        m.resetAlias(graceRef)
+        m.resetAllAliases()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        check("旧版 cca（state 里没有 team_aliases）：不给「恢复默认别名」，不运行、不开会话",
+              old != state && !m.aliasResetAvailable && m.account(bobRef).map { m.aliasResettable($0) } == false
+              && !t.requests.contains { $0.arguments.first == "rename" } && t.started.isEmpty)
+        m.shutdown()
+    }
+}

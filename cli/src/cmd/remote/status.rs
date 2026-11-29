@@ -23,6 +23,7 @@ use crate::cmd::arity;
 use crate::cmd::gui::{gui_snapshot, update_check_file, ver_key};
 use crate::cmd::hub::HubKind;
 use crate::cmd::presence::{flock, spawn_background};
+use crate::core::model::parse_key;
 use crate::dict;
 use crate::py::fs;
 use crate::py::hash::sha256_hex;
@@ -65,7 +66,24 @@ struct Acct {
     cost: Option<(Dict, Dict)>,
     /// 挡住它的额度窗口（exhausted）
     used: Vec<(&'static str, Option<f64>)>,
+    /// 「恢复默认别名」能改回的 Team 给的别名（快照里账号的 team_aliases，照加入 Team 的先后）：只给能远程管理的手机（doc_for）
+    aliases: Vec<TeamAlias>,
 }
+
+/// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
+struct TeamAlias {
+    /// Team 的编号：只用来算按配对的编号（team_tag），不发出去
+    tid: String,
+    name: String,
+    alias: String,
+    /// 和账号表里现在的别名一样（手机上写「现在用的就是它」）
+    same: bool,
+    /// 那个 Team 的管理员锁定了别名
+    locked: bool,
+}
+
+/// 一个账号最多带几个 Team 给的别名
+const TEAM_ALIASES_MAX: usize = 8;
 
 impl Acct {
     /// 按配对算的编号：同一个账号在这个配对里一直是它（换别名不变），别的配对、服务器看不出是哪个账号
@@ -78,6 +96,11 @@ impl Acct {
 /// 手机照它认出是「账号」页里的哪一个
 pub(super) fn account_tag(p: &[u8], tool: &str, ident: &str) -> String {
     tag(p, &["acct", tool, ident])
+}
+
+/// 一个 Team 按配对算的编号（tid：Team 的编号）：账号的 team_aliases 里认 Team 用它，远程管理的「恢复默认别名」（ops.rs）照它找回是哪个 Team
+pub(super) fn team_tag(p: &[u8], tid: &str) -> String {
+    tag(p, &["team", tid])
 }
 
 fn tag(p: &[u8], parts: &[&str]) -> String {
@@ -1016,6 +1039,27 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
             if let Some(t) = a.str("team").and_then(|t| team_name(snap, &t)) {
                 row.set("team", t);
             }
+            let now_alias = parse_key(&key).0;
+            let aliases = a
+                .list("team_aliases")
+                .map(|l| l.items())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|x| x.as_dict())
+                .filter_map(|x| {
+                    let (tid, alias) = (x.str("team")?.to_string(), x.str("alias")?.to_string());
+                    let name = text(&x, "name", 64);
+                    Some(TeamAlias {
+                        name: if name.is_empty() { far::clean(&tid.chars().take(8).collect::<String>(), 8) } else { name },
+                        same: alias == now_alias,
+                        alias: far::clean(&alias, 64),
+                        locked: flag(&x, "locked"),
+                        tid,
+                    })
+                })
+                .filter(|x| !x.tid.is_empty() && !x.alias.is_empty())
+                .take(TEAM_ALIASES_MAX)
+                .collect();
             out.push(Acct {
                 tool: id.to_string(),
                 label: label.clone(),
@@ -1026,6 +1070,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 cost: a.dict("cost").and_then(|c| Some((cost_of(&c, false)?, cost_of(&c, true)?))),
                 used: exhausted(&a, now),
                 name,
+                aliases,
             });
         }
     }
@@ -1082,6 +1127,21 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             (Some((full, _)), CostFit::Full) => row.set("cost", full),
             (Some((_, brief)), CostFit::Brief) => row.set("cost", brief),
             _ => {}
+        }
+        // 「恢复默认别名」能改回哪几个 Team 给的别名（远程管理用：只给能管理的手机，别的手机看不到这个账号在别的 Team 里叫什么）
+        if cx.manage && !a.aliases.is_empty() {
+            let l = List::new();
+            for x in &a.aliases {
+                let e = dict! { "id" => team_tag(p, &x.tid), "name" => x.name.as_str(), "alias" => x.alias.as_str() };
+                if x.same {
+                    e.set("same", true);
+                }
+                if x.locked {
+                    e.set("locked", true);
+                }
+                l.push(e);
+            }
+            row.set("team_aliases", l);
         }
         list.push(row);
     }
@@ -1574,6 +1634,46 @@ mod tests {
             V::Dict(dict! { "slot" => V::None, "disabled" => false, "utilization" => 5.0 }),
         ]);
         assert_eq!(exhausted(&a, NOW).len(), 1, "认不出窗口的不算");
+    }
+
+    #[test]
+    fn team_aliases_only_for_managing_phones() {
+        // 「恢复默认别名」能改回哪几个 Team 给的别名（快照里账号的 team_aliases）：只给能远程管理的手机；Team 用按配对算的编号（不给 Team
+        // 的编号），和账号表里现在的别名一样的写 same、那个 Team 锁定了别名的写 locked；没有编号、没有别名的不要，没写名字的是编号的开头
+        let (tid1, tid2, tid3) = ("ab".repeat(16), "cd".repeat(16), "ef".repeat(16));
+        let a = acct(V::None, V::None);
+        a.set(
+            "team_aliases",
+            V::List(List::from_vec(vec![
+                V::Dict(dict! { "team" => tid1.as_str(), "name" => "测试组", "alias" => "工作" }),
+                V::Dict(dict! { "team" => tid2.as_str(), "name" => "设计\u{202e} 组", "alias" => "设计组-1", "locked" => true }),
+                V::Dict(dict! { "name" => "没有编号", "alias" => "x" }),
+                V::Dict(dict! { "team" => "12".repeat(16), "name" => "没有别名", "alias" => "" }),
+                V::Dict(dict! { "team" => tid3.as_str(), "alias" => "第三" }),
+            ])),
+        );
+        let accts = accts_of(&[a, acct(V::None, V::None)]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(2)).list("accounts").unwrap();
+        let view = rows(&cx(None));
+        assert!(view.get(0).unwrap().as_dict().unwrap().get("team_aliases").is_none(), "不能远程管理的手机：不给");
+        let mut m = cx(None);
+        m.manage = true;
+        let managed = rows(&m);
+        let row = managed.get(0).unwrap().as_dict().unwrap();
+        let got = json::dumps(&V::List(row.list("team_aliases").unwrap()), json::Fmt::new().utf8().compact());
+        let want = format!(
+            r#"[{{"id":"{}","name":"测试组","alias":"工作","same":true}},{{"id":"{}","name":"设计 组","alias":"设计组-1","locked":true}},{{"id":"{}","name":"efefefef","alias":"第三"}}]"#,
+            team_tag(&P, &tid1),
+            team_tag(&P, &tid2),
+            team_tag(&P, &tid3)
+        );
+        assert_eq!(got, want);
+        assert!(
+            !got.contains(&tid1) && team_tag(&P, &tid1) != team_tag(&[8; 32], &tid1),
+            "按配对算的编号：别的配对、服务器看不出是哪个 Team"
+        );
+        assert!(managed.get(1).unwrap().as_dict().unwrap().get("team_aliases").is_none(), "没有 Team 给它别名：不写");
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {

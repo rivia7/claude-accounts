@@ -115,36 +115,87 @@ pub struct AliasFrom {
     pub locked: bool,
 }
 
-/// 映射给这个工具的账号起的别名和是谁给的：[(邮箱（小写）, AliasFrom)]。不合规的不用。照加入 Team 的先后，同一个邮箱先出现的算数。
-/// Team 的配置里有按工具分的 tool_aliases（{"工具": {"邮箱": "别名"}}，3.5.3-beta.6 起：各工具各编各的号，同一个邮箱在两个工具里
-/// 可以叫得不一样）时照它里面这个工具的，没有时照按邮箱、各工具通用的 aliases（{"邮箱": "别名"}）
-pub fn alias_sources(tool: &Tool) -> Vec<(String, AliasFrom)> {
-    let mut out: Vec<(String, AliasFrom)> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut add = |s: Dict, tid: &str, team: &str, admin: bool, locked: bool| {
-        for (e, a) in s.items() {
-            let e = e.to_lowercase();
-            if alias_ok(&a) && seen.insert(e.clone()) {
-                out.push((e, AliasFrom { alias: a.py_str(), tid: tid.to_string(), team: team.to_string(), admin, locked }));
-            }
-        }
-    };
+/// 映射给这个工具的账号起的别名：[(邮箱（小写）, [各个 Team 给的])]。邮箱照第一次出现的先后，每个邮箱的几个 Team 照加入 Team 的先后；
+/// 不合规的不用，同一个 Team 里同一个邮箱写了两遍的第一个算数。Team 的配置里有按工具分的 tool_aliases（{"工具": {"邮箱": "别名"}}，
+/// 3.5.3-beta.6 起：各工具各编各的号，同一个邮箱在两个工具里可以叫得不一样）时照它里面这个工具的，没有时照按邮箱、各工具通用的
+/// aliases（{"邮箱": "别名"}）
+pub fn alias_candidates(tool: &Tool) -> Vec<(String, Vec<AliasFrom>)> {
+    let mut out: Vec<(String, Vec<AliasFrom>)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
     for g in super::team::grants().iter() {
         let names = match g.doc.dict("tool_aliases") {
             Some(by_tool) => by_tool.dict(tool.name),
             None => g.doc.dict("aliases"),
         };
-        if let Some(s) = names {
-            let locked = !g.admin && matches!(g.doc.get("alias_lock"), Some(V::Bool(true)));
-            add(s, &g.id, &g.name, g.admin, locked);
+        let Some(s) = names else { continue };
+        let locked = !g.admin && matches!(g.doc.get("alias_lock"), Some(V::Bool(true)));
+        for (e, a) in s.items() {
+            if !alias_ok(&a) {
+                continue;
+            }
+            let e = e.to_lowercase();
+            let f = AliasFrom { alias: a.py_str(), tid: g.id.clone(), team: g.name.clone(), admin: g.admin, locked };
+            match at.get(&e) {
+                Some(&i) if out[i].1.iter().any(|o| o.tid == f.tid) => {}
+                Some(&i) => out[i].1.push(f),
+                None => {
+                    at.insert(e.clone(), out.len());
+                    out.push((e, vec![f]));
+                }
+            }
         }
     }
     out
 }
 
-/// 这个工具里别名被 Team 锁定了的账号：{邮箱（小写）: 锁定它的 Team 的名字}（cca rename 不让改、_gui state 的 alias_locked）
-pub fn alias_locks(tool: &Tool) -> HashMap<String, String> {
-    alias_sources(tool).into_iter().filter(|(_, f)| f.locked).map(|(e, f)| (e, f.team)).collect()
+/// 映射给这个工具的账号起的别名和是谁给的：[(邮箱（小写）, AliasFrom)]，同一个邮箱照加入 Team 的先后第一个给了别名的（这台设备上还没有的
+/// 账号加进来时用它：policy_merge）。账号表里的账号用哪个 Team 给的照 alias_pick（这台设备上选过的优先）
+pub fn alias_sources(tool: &Tool) -> Vec<(String, AliasFrom)> {
+    alias_candidates(tool).into_iter().filter_map(|(e, fs)| fs.into_iter().next().map(|f| (e, f))).collect()
+}
+
+/// 一个账号用哪个 Team 给的别名：fs 是给了它别名的几个 Team（alias_candidates，照加入的先后），want 是这台设备上「恢复默认别名」时选的
+/// （chosen_team）。照加入的先后第一个；选过的、那个 Team 还给着别名的优先，先加入的那个锁定了别名时还是先加入的。
+/// 返回 (用哪个, 是不是选过的那个)：选过的那个这台设备是它的管理员也照它（policy_alias_fill、team_alias_follow 平时不管管理员的 Team 给的）
+pub fn alias_pick<'a>(fs: &'a [AliasFrom], want: Option<&str>) -> Option<(&'a AliasFrom, bool)> {
+    let first = fs.first()?;
+    let f = if first.locked { first } else { want.and_then(|w| fs.iter().find(|f| f.tid == w)).unwrap_or(first) };
+    Some((f, want == Some(f.tid.as_str())))
+}
+
+/// 「恢复默认别名」能选哪几个 Team 给的（_gui state 的 team_aliases 也是这几个）：给了它别名的，照加入的先后；先加入的那个锁定了别名时只有它
+pub fn alias_choices(fs: &[AliasFrom]) -> &[AliasFrom] {
+    match fs.first() {
+        Some(f) if f.locked => &fs[..1],
+        _ => fs,
+    }
+}
+
+/// 账号表里这个账号在这台设备上「恢复默认别名」时选的 Team 的编号：工具状态 team_alias（rec）里它那一项的 tid（team_alias_follow）
+pub fn chosen_team(rec: &Dict, key: &str, tool: &Tool) -> Option<String> {
+    rec.dict(&acct_id(key, tool)).and_then(|r| r.str("tid")).map(|s| s.to_string())
+}
+
+/// 这个工具的账号表里别名被 Team 锁定了的账号：{邮箱（小写）: 锁定它的 Team 的名字}（cca rename 不让改、_gui state 的 alias_locked）。
+/// 照 alias_pick：先加入的那个锁定了的，还有这台设备上选了的 Team 锁定了的。st 是这个工具的状态（team_alias 在里面）
+pub fn alias_locks(tool: &Tool, table: &Dict, st: &Dict) -> HashMap<String, String> {
+    let cands: HashMap<String, Vec<AliasFrom>> = alias_candidates(tool).into_iter().collect();
+    let mut out = HashMap::new();
+    if cands.is_empty() {
+        return out;
+    }
+    let rec = st.dict("team_alias").unwrap_or_default();
+    for (k, v) in table.items() {
+        let e = parse_key(&k).1.to_lowercase();
+        if is_api(&v) || e.is_empty() {
+            continue;
+        }
+        let want = chosen_team(&rec, &k, tool);
+        if let Some((f, _)) = cands.get(&e).and_then(|fs| alias_pick(fs, want.as_deref())).filter(|(f, _)| f.locked) {
+            out.insert(e, f.team.clone());
+        }
+    }
+    out
 }
 
 /// 两个 Team 给的别名在这台设备上撞了（比如都叫 alice，或者都还是以前默认的 team-1）时后来的那个用的：team-N 换成「Team 的名字-N」
@@ -324,10 +375,13 @@ pub fn policy_merge(c: &Dict, table: &Dict, tool: &Tool) -> Vec<String> {
 
 /// 映射里的账号在这台机器上还没有别名（键只是邮箱）、映射里给它起了别名：补上，返回 [(旧键, 新键)]。比如先按没写
 /// 别名的配置加进来的账号，管理员后来补了别名；管理员给 Team 里的账号默认编的「Team 的名字-1」「Team 的名字-2」……。这台机器上起过别名的不改；
-/// 这台设备是管理员的那个 Team 给的不补（管理员这台设备上的别名不动）；别名和这台机器上别的账号重名的：换成「Team 的名字-N」
+/// 在几个 Team 里的照 alias_pick（这台设备上选过的优先，st 是工具状态）；这台设备是管理员的那个 Team 给的不补（管理员这台设备上的别名不动），
+/// 这台设备上选了它的除外；别名和这台机器上别的账号重名的：换成「Team 的名字-N」
 /// （alias_fallback），还撞就不补。只改键：账号目录、端口和上次使用都按邮箱认，跟着走（reconcile 里随后的端口分配按 acct_id 找回原来的端口）
-pub fn policy_alias_fill(table: &Dict, tool: &Tool) -> Vec<(String, String)> {
-    let (pm, names) = (policy_raw(tool), alias_sources(tool).into_iter().collect::<HashMap<_, _>>());
+pub fn policy_alias_fill(table: &Dict, tool: &Tool, st: &Dict) -> Vec<(String, String)> {
+    let pm = policy_raw(tool);
+    let cands: HashMap<String, Vec<AliasFrom>> = alias_candidates(tool).into_iter().collect();
+    let rec = st.dict("team_alias").unwrap_or_default();
     let mut ren: Vec<(String, String)> = Vec::new();
     let mut used = HashSet::new();
     for (k, v) in table.items() {
@@ -336,7 +390,15 @@ pub fn policy_alias_fill(table: &Dict, tool: &Tool) -> Vec<(String, String)> {
         if is_api(&v) || !a.is_empty() || e.is_empty() || !pm.has(&el) {
             continue;
         }
-        let Some(al) = names.get(&el).filter(|f| !f.admin).and_then(|f| pick_alias(table, f, &e, &used)) else { continue };
+        let want = chosen_team(&rec, &k, tool);
+        let Some(al) = cands
+            .get(&el)
+            .and_then(|fs| alias_pick(fs, want.as_deref()))
+            .filter(|(f, chosen)| !f.admin || *chosen)
+            .and_then(|(f, _)| pick_alias(table, f, &e, &used))
+        else {
+            continue;
+        };
         ren.push((k.to_string(), format!("{al}({e})")));
         used.insert(al);
     }
@@ -345,7 +407,7 @@ pub fn policy_alias_fill(table: &Dict, tool: &Tool) -> Vec<(String, String)> {
 }
 
 /// 账号表里的键照 ren（[(旧键, 新键)]）换掉：原地改（table 就是全局记着的那张表），顺序不变
-fn rekey(table: &Dict, ren: &[(String, String)]) {
+pub fn rekey(table: &Dict, ren: &[(String, String)]) {
     if ren.is_empty() {
         return;
     }
@@ -360,80 +422,114 @@ fn rekey(table: &Dict, ren: &[(String, String)]) {
     }
 }
 
+/// team_alias_follow 里要跟着换的一个账号
+struct Follow<'a> {
+    key: String,
+    email: String,
+    aid: String,
+    from: &'a AliasFrom,
+    /// 照的是这台设备上选了的 Team（记录里接着记 tid）
+    chosen: bool,
+    /// 要换成的别名（撞了以后是 alias_fallback 的那个）
+    want: String,
+}
+
 /// 管理员改了 Team 里一个账号的别名：这台设备上没自己改过的跟着改，返回 [(旧键, 新键, Team 的编号)]。哪个别名是 Team 给的记在工具状态的
-/// `team_alias`（{账号目录名: {"a": 账号表里现在用着的别名, "t": 那时 Team 给的别名}}）：账号表里的别名就是 Team 给的（或者撞了以后换成的
+/// `team_alias`（{账号目录名: {"a": 账号表里现在用着的别名, "t": 那时 Team 给的别名, "tid": 这台设备上选了的 Team}}）：账号表里的别名就是 Team 给的（或者撞了以后换成的
 /// 「Team 的名字-N」）时记下；以后账号表里的还是记着的那个、Team 给的变了，才换成新的；账号表里的和记着的不一样了是这台设备上自己改过
-/// （cca rename），不再跟着。没有记录、账号表里是以前默认的 team-N、Team 给的是默认编的（「Team 的名字-N」，或者还是 team-N：
+/// （cca rename），不再跟着（选了的 Team 也一起忘掉）。没有记录、账号表里是以前默认的 team-N、Team 给的是默认编的（「Team 的名字-N」，或者还是 team-N：
 /// 3.5.3-beta.5 各工具一起编的号，旧版本补上时不记）也跟着换。几个账号一起换（挨个挪一位、两个对调）时，要换走的账号原来的别名不算占着；新的别名被这台设备上别的账号占着：换成
-/// 「Team 的名字-N」，还撞就先不换、下次再看。这台设备是管理员的那个 Team 给的不记、不跟。管理员锁定了别名的 Team（配置里的
+/// 「Team 的名字-N」，还撞就先不换、下次再看。在几个 Team 里的账号照 alias_pick：照加入的先后，「恢复默认别名」时选了的（tid）优先。
+/// 这台设备是管理员的那个 Team 给的不记、不跟，这台设备上选了它的（tid 是它）除外。管理员锁定了别名的 Team（配置里的
 /// alias_lock）给的：账号表里的不是 Team 给的（或者撞了以后的那个）就换，自己改过的也换回来。
 /// 账号不在账号表里、也没收起来（parked）的，记着的那一项去掉
 pub fn team_alias_follow(c: &Dict, table: &Dict, tool: &Tool, st: &Dict) -> Vec<(String, String, String)> {
     let rec = st.dict("team_alias").unwrap_or_default();
-    let names: HashMap<String, AliasFrom> = alias_sources(tool).into_iter().filter(|(_, f)| !f.admin).collect();
-    if rec.is_empty() && names.is_empty() {
-        return Vec::new(); // 没有 Team 给的别名、也没记着的（没用 Team 的机器都是这样）
+    let cands: HashMap<String, Vec<AliasFrom>> = alias_candidates(tool).into_iter().collect();
+    if rec.is_empty() && cands.values().all(|fs| fs.first().is_none_or(|f| f.admin)) {
+        return Vec::new(); // 没有 Team 给的别名（管理员的 Team 给的不算）、也没记着的（没用 Team 的机器都是这样）
     }
-    // 要跟着换的：(键, 邮箱, 账号目录名, 谁给的)
-    let mut todo: Vec<(String, String, String, &AliasFrom)> = Vec::new();
+    // 记下：账号表里用着的别名、那时 Team 给的；照的是选了的 Team 时连它一起记
+    let mark = |a: &str, f: &AliasFrom, chosen: bool| {
+        let d = dict! { "a" => a, "t" => f.alias.as_str() };
+        if chosen {
+            d.set("tid", f.tid.as_str());
+        }
+        d
+    };
+    let mut todo: Vec<Follow> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for (k, v) in table.items() {
         let (a, e) = parse_key(&k);
-        // 没有别名的不管（自己去掉的），锁定了的除外：也换成 Team 给的
-        let locked = names.get(&e.to_lowercase()).is_some_and(|f| f.locked);
-        if is_api(&v) || e.is_empty() || (a.is_empty() && !locked) {
+        if is_api(&v) || e.is_empty() {
             continue;
         }
         let aid = acct_id(&k, tool);
-        seen.insert(aid.clone());
         let r = rec.dict(&aid);
-        let Some(f) = names.get(&e.to_lowercase()) else {
+        let want = r.as_ref().and_then(|r| r.str("tid")).map(|s| s.to_string());
+        let pick =
+            cands.get(&e.to_lowercase()).and_then(|fs| alias_pick(fs, want.as_deref())).filter(|(f, chosen)| !f.admin || *chosen);
+        // 没有别名的不管（自己去掉的），锁定了的除外：也换成 Team 给的
+        let locked = pick.is_some_and(|(f, _)| f.locked);
+        if a.is_empty() && !locked {
+            continue;
+        }
+        seen.insert(aid.clone());
+        let Some((f, chosen)) = pick else {
             if r.as_ref().is_some_and(|r| r.str("a").as_deref() != Some(a.as_str())) {
                 rec.pop(&aid); // 自己改过了
             }
             continue;
         };
         let given = |x: &str| x == f.alias || alias_fallback(&f.alias, &f.team).as_deref() == Some(x);
+        let follow = |key: &str, email: String, aid: String| Follow {
+            key: key.to_string(),
+            email,
+            aid,
+            from: f,
+            chosen,
+            want: f.alias.clone(),
+        };
         if f.locked {
             if given(&a) {
-                rec.set(&*aid, dict! { "a" => a.as_str(), "t" => f.alias.as_str() });
+                rec.set(&*aid, mark(&a, f, chosen));
             } else {
-                todo.push((k.to_string(), e, aid, f));
+                todo.push(follow(&k, e, aid));
             }
             continue;
         }
         match r {
-            None if given(&a) => rec.set(&*aid, dict! { "a" => a.as_str(), "t" => f.alias.as_str() }),
-            None if legacy_n(&a).is_some() && team_default_n(&f.alias, &f.team).is_some() => todo.push((k.to_string(), e, aid, f)),
+            None if given(&a) => rec.set(&*aid, mark(&a, f, chosen)),
+            None if legacy_n(&a).is_some() && team_default_n(&f.alias, &f.team).is_some() => todo.push(follow(&k, e, aid)),
             None => {}
             Some(r) if r.str("a").as_deref() != Some(a.as_str()) => {
                 rec.pop(&aid);
             }
             Some(r) if r.str("t").as_deref() == Some(f.alias.as_str()) => {}
             Some(r) if given(&a) => r.set("t", f.alias.as_str()), // 账号表里的已经是新给的（或者它撞了以后的那个）
-            Some(_) => todo.push((k.to_string(), e, aid, f)),
+            Some(_) => todo.push(follow(&k, e, aid)),
         }
     }
     // 先当它们都换，再一轮轮去掉换不了的：账号表最后是一起改的（rekey），要换走的账号原来的别名不算占着（挨个挪一位、两个对调都换得成）；
     // 新的别名被不换的账号占着、或者前面的已经要了，换成「Team 的名字-N」再看一轮，还不行就这次不换。每一轮不是换掉一个的新别名就是去掉一个，
     // 几轮就停
-    let mut moving: Vec<(String, String, String, &AliasFrom, String)> =
-        todo.into_iter().map(|(k, e, aid, f)| (k, e, aid, f, f.alias.clone())).collect();
+    let mut moving = todo;
     loop {
-        let keys: HashSet<String> = moving.iter().map(|m| m.0.clone()).collect();
+        let keys: HashSet<String> = moving.iter().map(|m| m.key.clone()).collect();
         let mut claimed: HashSet<String> = HashSet::new();
         let mut changed = false;
-        for (k, e, aid, f, w) in std::mem::take(&mut moving) {
-            let held = table.keys().iter().any(|o| **o != *k && !keys.contains(&**o) && parse_key(o).0 == w);
-            if !held && !claimed.contains(&w) && KEY_RE.matches(&format!("{w}({e})")) {
-                claimed.insert(w.clone());
-                moving.push((k, e, aid, f, w));
+        for mut m in std::mem::take(&mut moving) {
+            let held = table.keys().iter().any(|o| **o != *m.key && !keys.contains(&**o) && parse_key(o).0 == m.want);
+            if !held && !claimed.contains(&m.want) && KEY_RE.matches(&format!("{}({})", m.want, m.email)) {
+                claimed.insert(m.want.clone());
+                moving.push(m);
                 continue;
             }
             changed = true;
-            if w == f.alias {
-                if let Some(fb) = alias_fallback(&f.alias, &f.team) {
-                    moving.push((k, e, aid, f, fb));
+            if m.want == m.from.alias {
+                if let Some(fb) = alias_fallback(&m.from.alias, &m.from.team) {
+                    m.want = fb;
+                    moving.push(m);
                 }
             }
         }
@@ -442,9 +538,9 @@ pub fn team_alias_follow(c: &Dict, table: &Dict, tool: &Tool, st: &Dict) -> Vec<
         }
     }
     let mut ren: Vec<(String, String, String)> = Vec::new();
-    for (k, e, aid, f, w) in moving {
-        rec.set(&*aid, dict! { "a" => w.as_str(), "t" => f.alias.as_str() });
-        ren.push((k, format!("{w}({e})"), f.tid.clone()));
+    for m in moving {
+        rec.set(&*m.aid, mark(&m.want, m.from, m.chosen));
+        ren.push((m.key, format!("{}({})", m.want, m.email), m.from.tid.clone()));
     }
     let parked = parked(c, tool);
     for aid in rec.keys() {
@@ -812,6 +908,40 @@ mod tests {
         assert_eq!((legacy_n("team-7"), legacy_n("team-"), legacy_n("team-x"), legacy_n("Lab-7")), (Some(7), None, None, None));
         // 以前只编过从 1 起、不带前导 0 的：team-007、team-0 是管理员自己起的
         assert_eq!((legacy_n("team-007"), legacy_n("team-0"), legacy_n("team-12")), (None, None, Some(12)));
+    }
+
+    #[test]
+    fn alias_picks() {
+        let f = |tid: &str, admin: bool, locked: bool| AliasFrom {
+            alias: format!("{tid}-1"),
+            tid: tid.into(),
+            team: tid.to_uppercase(),
+            admin,
+            locked,
+        };
+        let pick = |fs: &[AliasFrom], want: Option<&str>| alias_pick(fs, want).map(|(f, chosen)| (f.tid.clone(), chosen));
+        let two = [f("a", false, false), f("b", false, false)];
+        // 照加入的先后第一个；这台设备上选过的优先
+        assert_eq!(pick(&two, None), Some(("a".into(), false)));
+        assert_eq!(pick(&two, Some("b")), Some(("b".into(), true)));
+        assert_eq!(pick(&two, Some("a")), Some(("a".into(), true)), "选的就是先加入的：也算选过（管理员的 Team 也跟）");
+        assert_eq!(pick(&two, Some("gone")), Some(("a".into(), false)), "选的 Team 不再给别名：照加入的先后");
+        assert_eq!(alias_choices(&two).len(), 2);
+        // 先加入的锁定了别名：还是它，也只能选它
+        let first_locked = [f("a", false, true), f("b", false, false)];
+        assert_eq!(pick(&first_locked, Some("b")), Some(("a".into(), false)));
+        assert_eq!(alias_choices(&first_locked).iter().map(|f| f.tid.as_str()).collect::<Vec<_>>(), ["a"]);
+        // 后加入的锁定了：选了它才照它的锁定；两个都能选
+        let later_locked = [f("a", false, false), f("b", false, true)];
+        assert!(!alias_pick(&later_locked, None).expect("有").0.locked);
+        assert!(alias_pick(&later_locked, Some("b")).expect("有").0.locked);
+        assert_eq!(alias_choices(&later_locked).len(), 2);
+        // 这台设备是管理员的 Team：照样能选，选了的算选过（policy_alias_fill、team_alias_follow 只跟选过的）
+        let admin = [f("a", true, false)];
+        assert_eq!(alias_pick(&admin, Some("a")).map(|(f, chosen)| (f.admin, chosen)), Some((true, true)));
+        assert_eq!(alias_pick(&admin, None).map(|(f, chosen)| (f.admin, chosen)), Some((true, false)));
+        assert_eq!(pick(&[], Some("a")), None);
+        assert!(alias_choices(&[]).is_empty());
     }
 
     #[test]
