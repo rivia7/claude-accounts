@@ -172,7 +172,7 @@ struct TutorialCard {
         ], art: .stats),
         TutorialCard(title: "远程会话：在手机上接着用", points: [
             ("terminal", "「远程会话」列出电脑上用 cca 启动的会话：点一个接入，可以操作，也可以只看。"),
-            ("rectangle.stack", "可以同时接着几个会话（最多 \(AppModel.terminalLimit) 个），在列表顶上或终端页的菜单里切换；返回列表时终端照样接着。"),
+            ("arrow.uturn.backward", "离开终端就自动断开，会话仍在电脑上运行，再点它就能接回；iPad 上右边能同时显示几个终端。"),
             ("plus.circle", "电脑上打开了「允许远程启动」时，可以照电脑上的模板新建会话；远程新建的会话也能在这里结束。"),
             ("hand.pinch", "在终端里双指捏合缩放、手指拖动滚动；键盘上面那一排有 Esc、Ctrl、⇧Tab、换行和方向键，点 ⌘ 看这个工具常用的快捷键。"),
         ], art: .sessions),

@@ -22,8 +22,8 @@ final class Pusher {
     private(set) var allowed: Bool?
     /// 还没接推送网关的服务器（主机名）：那里配的电脑只在 App 开着、接着会话时才收得到通知
     private(set) var unsupported: [String] = []
-    /// 「已关闭的会话也推送」：开着（默认）时配对的电脑上的会话都推；关着时只推 App 里开着终端的那些会话（返回到列表、锁着屏、
-    /// 切到别的 App 也算开着，断开了才不算），一个都没开着就都不推
+    /// 「已关闭的会话也推送」：开着（默认）时配对的电脑上的会话都推；关着时只推 App 里开着终端的那些会话（锁着屏、切到别的 App 也算
+    /// 开着；返回到列表就断开了，不算），一个都没开着就都不推
     var closedToo = UserDefaults.standard.object(forKey: "pushClosedToo") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(closedToo, forKey: "pushClosedToo")

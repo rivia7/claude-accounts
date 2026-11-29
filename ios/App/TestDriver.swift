@@ -25,6 +25,10 @@ import UIKit
 ///   推送服务收到的那一份），像通知扩展那样解开 → `pushed 标题|副标题|正文|会话编号`（解不开是 `pushed fail`）
 /// - `-test-glance`：配好以后（或者本来就配过）每秒取一次，等写给小组件的那一份里有账号，像小组件那样读（GlanceStore：只在共用的
 ///   分组里找）→ `glance 几个账号 工具:名字:标签=百分比,…`（头一个账号；60 秒还没有是 `glance none`）
+/// - `-test-leave`：（上面几项做完以后）先自己查一次列表 → `attached viewers 几处`（服务器数的接入：接着时算着这台手机）；再像点了左上角的
+///   返回那样退出终端页（导航退一页，SwiftUI 照它改：AppModel.leaveTerminal）→ App 不再留着接着的终端：`left ok`（还留着是 `left fail 几个`，
+///   找不到推着终端页的导航是 `left fail no_nav`）；回到列表以后 App 自己再查到的 → `left viewers 几处`（不是 0 时后面另说返回后几秒查到的、
+///   几秒时没了；tests/ios_kit.rs 的 in_the_simulator）
 /// - `-test-watch`：（接上、上面几项做完以后）一直看着：会话的状态变了 → `state …`；App 到了后台 → `phase background 还能在后台运行几秒`
 ///   （AppModel.wentBackground 向系统要的那一会儿；没要到是 -1）；回到前台 → `phase active 在后台时最长停了几秒`（挂起过的话就是
 ///   挂起了多久），再等 4 秒（Attachment.nudge 看连接还活不活着要 3 秒）、等会话接着（最多 60 秒）→ `back open 回来以后过了几秒` /
@@ -153,6 +157,9 @@ enum TestDriver {
         if value("-test-push-token") != nil {
             await openPushed()
         }
+        if args.contains("-test-leave") {
+            await leave(model, t)
+        }
         if args.contains("-test-watch") {
             await watch(t)
         }
@@ -213,6 +220,64 @@ enum TestDriver {
                 break
             }
         }
+    }
+
+    /// -test-leave（见最上面）：返回会话列表就断开（2026-11-29 维护者定的），服务器上这台手机的那一处接入跟着没了
+    private static func leave(_ model: AppModel, _ t: TerminalSession) async {
+        let sid = t.session.sid
+        func viewers() -> String {
+            model.listing(t.peer)?.sessions.first { $0.sid == sid }.map { String($0.viewers) } ?? "none"
+        }
+        // 先查一次（别处正在查的话等它查完）：接着时服务器数的接入
+        let before = model.fetchedAt
+        for _ in 0..<50 {
+            await model.fetch()
+            if model.fetchedAt != before { break }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        say("attached viewers " + viewers())
+        guard popNavigation() else { return say("left fail no_nav") }
+        for _ in 0..<100 where !model.terminals.isEmpty || model.terminal != nil {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard model.terminals.isEmpty, model.terminal == nil else { return say("left fail \(model.terminals.count)") }
+        say("left ok")
+        let left = Date()
+        var first: (n: String, at: Double)?
+        for _ in 0..<300 where first == nil {
+            if let at = model.fetchedAt, at > left {
+                first = (viewers(), at.timeIntervalSince(left))
+            } else {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        guard let first else { return say("left viewers fail") }
+        guard first.n != "0" else { return say("left viewers 0") }
+        // 还算着：接着查，看多久以后才没了（失败时一起说出来：是等得不够，还是别的）
+        var gone: Double?
+        for _ in 0..<40 where gone == nil {
+            try? await Task.sleep(for: .milliseconds(250))
+            await model.fetch()
+            if viewers() == "0" { gone = Date().timeIntervalSince(left) }
+        }
+        say("left viewers \(first.n)（返回后 " + String(format: "%.2f", first.at) + " 秒查到；"
+            + (gone.map { String(format: "%.2f", $0) + " 秒时没了" } ?? "10 秒内一直在") + "）")
+    }
+
+    /// 像点了左上角的返回：推着终端页的那个导航（SwiftUI 的 NavigationStack 底下是 UINavigationController）退一页
+    private static func popNavigation() -> Bool {
+        let roots = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).compactMap(\.rootViewController)
+        guard let nav = roots.flatMap({ navigations($0) }).first(where: { $0.viewControllers.count > 1 }) else { return false }
+        nav.popViewController(animated: true)
+        return true
+    }
+
+    /// 一个视图控制器和它下面的（子的、弹出来的）里的导航
+    private static func navigations(_ vc: UIViewController) -> [UINavigationController] {
+        var out = (vc as? UINavigationController).map { [$0] } ?? []
+        for c in vc.children { out += navigations(c) }
+        if let p = vc.presentedViewController { out += navigations(p) }
+        return out
     }
 
     /// 软键盘上面那一排、「快捷键」菜单：照会话里的程序现在要的写法发（宿主那头的终端把收到的回显出来，测试照它对）

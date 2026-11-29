@@ -27,9 +27,6 @@ struct SessionsView: View {
                         .listRowBackground(Color.clear)
                     }
                 }
-                if !model.terminals.isEmpty {
-                    OpenTerminalsSection()
-                }
                 ForEach(model.peers) { p in
                     MachineSection(peer: p, listing: model.listing(p), now: now)
                 }
@@ -187,8 +184,9 @@ private struct LaunchRow: View {
     }
 }
 
-/// 一个会话：状态点、名字、在哪个文件夹、开了多久；点一下接入（那台电脑只让看的只能看），已经开着它的终端的换过去（「已接入」，和
-/// Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开，远程启动的会话还能结束（先问一句，列表里左滑也行）。账号的那一页也用它
+/// 一个会话：状态点、名字、在哪个文件夹、开了多久；点一下接入（那台电脑只让看的只能看），已经开着它的终端的（iPad 分栏里显示着的：
+/// 「已接入」）换过去（和 Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开，远程启动的会话还能结束（先问一句，列表里左滑也行）。
+/// 账号的那一页也用它
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.editMode) private var editMode
@@ -200,7 +198,7 @@ struct SessionRow: View {
     var body: some View {
         let detail = Texts.sessionDetail(session, now: now)
         let editing = editMode?.wrappedValue.isEditing == true
-        // 这个会话在 App 里开着、还接着的终端：点一下换过去，不再接一次
+        // 这个会话在 App 里开着、还接着的终端（iPad 分栏里显示着的；iPhone 上看得到列表时一个都没接着）：点一下换过去，不再接一次
         let open = model.openTerminal(for: session.sid, on: peer.pid).flatMap { $0.isClosed ? nil : $0 }
         let ending = model.endingSessions.contains(session.sid)
         Button {
@@ -277,70 +275,5 @@ struct SessionRow: View {
         guard session.attachable else { return session.busy ? "电脑没有回应（可能已休眠）" : "电脑离线" }
         if open { return "已接入：切换到它的终端" }
         return session.info.viewOnly ? "打开终端查看这个会话" : "打开终端，查看和操作这个会话"
-    }
-}
-
-/// 「已打开的终端」（开着终端时才有，照接入的先后）：从终端返回以后照样接着（和 Mac App 页顶那一排一样），点一个回到它的终端；
-/// 左滑、长按可以断开（会话在电脑上照常运行），会话结束了、断了的是「关闭」
-private struct OpenTerminalsSection: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Section {
-            ForEach(model.terminals) { t in
-                OpenTerminalRow(terminal: t)
-            }
-        } header: {
-            Text("已打开的终端")
-        } footer: {
-            Text("返回后终端仍保持接入（最多 \(AppModel.terminalLimit) 个）。断开后，会话仍在电脑上运行。")
-        }
-    }
-}
-
-/// 开着的一个终端：状态点、会话的名字、哪台电脑、接着没有
-private struct OpenTerminalRow: View {
-    @Environment(AppModel.self) private var model
-    let terminal: TerminalSession
-
-    var body: some View {
-        let t = terminal
-        let close = t.isClosed ? "关闭" : "断开"
-        Button { model.show(t) } label: {
-            HStack(spacing: 12) {
-                StatusDot(kind: t.dot)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(Texts.sessionTitle(t.session)).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                        if t.readOnly { Tag(text: "只看", systemImage: "eye") }
-                    }
-                    // iPad 分栏时右边显示着的写「显示中」
-                    Text(t.peer.name + " · " + (Texts.linkState(t.state) ?? "已接入")
-                         + (model.wide && model.deck.contains { $0 === t } ? " · 显示中" : ""))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .moveDisabled(true)
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button { model.closeTerminal(t) } label: { Label(close, systemImage: "xmark.circle") }
-        }
-        .contextMenu {
-            Button { model.show(t) } label: { Label("切换到它的终端", systemImage: "arrow.right.circle") }
-            if !t.session.info.viewOnly, !t.isClosed {
-                Button { model.attach(t.session, on: t.peer, readOnly: !t.readOnly) } label: {
-                    Label(t.readOnly ? "改成可以操作（重新接入）" : "改成只看（重新接入）", systemImage: t.readOnly ? "keyboard" : "eye")
-                }
-            }
-            Button { model.closeTerminal(t) } label: { Label(close, systemImage: "xmark.circle") }
-        }
-        .accessibilityHint("切换到这个终端")
-        .accessibilityActions {
-            Button(close) { model.closeTerminal(t) }
-        }
     }
 }

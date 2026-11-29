@@ -103,45 +103,45 @@ final class AppModel {
     private(set) var fetchedAt: Date?
     /// 配对的那一页（nil 是没开）
     var pairing: PairPhase?
-    /// 开着的终端（照接入的先后）：显示着的那个之外的照样接着（和 Mac App 一样），从终端返回不断开，在「远程会话」页的
-    /// 「已打开的终端」里、终端页的菜单里断开。最多 terminalLimit 个
+    /// 接着的终端：就是显示着的那几个（2026-11-29 维护者定的：离开终端就断开，会话在电脑上照常运行；不在后台留着接着的终端，也就没有
+    /// 「已打开的终端」那一组）。iPhone 上最多一个：推到导航里的那一页（terminal），返回、换页、点了通知换成别的会话时断开（leaveTerminal、
+    /// present）；iPad 分栏时是「远程会话」右边的那几格（先后就是位置：两个是左、右，四个是左上、右上、左下、右下；最多 deckCells 个），
+    /// 换下来、断开的那一格拿掉，换到别的页时都断开（tab）。切到别的 App、锁屏不算离开：照样接着（wentBackground）
     private(set) var terminals: [TerminalSession] = [] {
         didSet {
             // 「已关闭的会话也推送」关着时，服务器上登记的只推开着的这些会话：开了、关了一个跟着改
             if oldValue.map(\.id) != terminals.map(\.id) { Pusher.shared.openChanged() }
         }
     }
-    /// 显示着的那个终端（推到导航里的那一页）；nil 是没在看终端。看着终端时不查列表
+    /// 显示着的那个终端（iPhone 上推到导航里的那一页；iPad 分栏时是正在用的那一格，键盘打的字进它）；nil 是没在看终端。iPhone 上看着终端时
+    /// 不查列表
     private(set) var terminal: TerminalSession? {
         didSet {
             guard oldValue !== terminal else { return }
             updatePolling()
         }
     }
-    /// 最多同时开几个终端：每个都在会话那边占一处接入，断线时各自重试、都要问服务器（服务器给每台设备限了流），手机上来回切着看的
-    /// 也就几个。Mac App 是 100 个（remoteTerminalLimit：一台机器最多开的会话数）
-    nonisolated static let terminalLimit = 8
     /// 终端是从哪一页推进去的（账号页里点了这个账号的会话的，返回时回到账号页）
     private(set) var terminalTab: AppTab = .sessions
     /// iPad、横着够宽（horizontalSizeClass 是 regular：RootView 照窗口设）：「远程会话」一页分栏，左边是会话列表，右边同时显示几个终端
-    /// （deck）；从别的页接入的终端也放到这里（和 Mac App 一样，终端都在「远程会话」那一页里），列表照样定时查
+    /// （terminals）；从别的页接入的终端也放到这里（和 Mac App 一样，终端都在「远程会话」那一页里），列表照样定时查
     var wide = false {
         didSet {
             guard oldValue != wide else { return }
-            if wide, let t = terminal {
-                // 变宽之前推在哪一页里看着的那个：放进分栏，换到「远程会话」
-                place(t)
+            if wide, terminal != nil {
+                // 变宽之前推在哪一页里看着的那个：放进分栏（就它一格），换到「远程会话」
                 terminalTab = .sessions
                 tab = .sessions
-            } else if !wide, terminal != nil, tab != terminalTab {
-                // 变窄时人在别的页：正在用的那一格不推进去（还接着，在「已打开的终端」里），这一页的列表照样定时查
-                terminal = nil
+            } else if !wide {
+                // 变窄：只留正在用的那一格（推进「远程会话」的导航里接着看），别的几格断开；人在别的页时一个都不留（换页时已经断开了）
+                let keep = tab == .sessions ? terminal ?? terminals.first : nil
+                terminalTab = .sessions
+                detach(terminals.filter { $0 !== keep })
+                if terminal !== keep { terminal = keep }
             }
             updatePolling()
         }
     }
-    /// 分栏里显示着的终端（先后就是位置：两个是左、右，四个是左上、右上、左下、右下），都在 terminals 里；正在用的那一格是 terminal
-    private(set) var deck: [TerminalSession] = []
     /// 分栏里最多同时显示几个终端（1、2、4：右上角选，记在这台手机上）
     var deckCells: Int {
         didSet {
@@ -178,9 +178,13 @@ final class AppModel {
     private(set) var sessionOrder = SessionOrder()
     /// 会话列表在「排序」（List 的编辑状态：拖动右边的把手调整先后）
     var sortingSessions = false
-    /// 底下选着的那一页（记着，下次打开还是它）
+    /// 底下选着的那一页（记着，下次打开还是它）。换到别的页时看不见的终端断开：iPad 分栏的终端都在「远程会话」页里；iPhone 上看着终端时
+    /// 底下那一排收起来，接着键盘按 ⌘1～⌘5、点了通知才换得了页
     var tab: AppTab {
-        didSet { UserDefaults.standard.set(tab.rawValue, forKey: "tab") }
+        didSet {
+            UserDefaults.standard.set(tab.rawValue, forKey: "tab")
+            if oldValue != tab, wide ? tab != .sessions : tab != terminalTab { detach(terminals) }
+        }
     }
     /// 「总览」「用量统计」「折合金额」各自推进去的账号
     var accountPath: [AccountRef] = []
@@ -324,7 +328,8 @@ final class AppModel {
 
     // MARK: 会话
 
-    /// App 在前台、没在看终端时查列表（会话和账号的状态是同一次查到的；开着的终端在后面接着也查）：马上查一次，之后每 15 秒一次
+    /// App 在前台、没在看终端时查列表（会话和账号的状态是同一次查到的；iPad 分栏时列表一直在旁边，看着终端也查）：马上查一次（刚断开了
+    /// 终端的等一会儿，见 fetch），之后每 15 秒一次
     func updatePolling() {
         if foreground && (terminal == nil || wide) {
             startPolling()
@@ -353,6 +358,11 @@ final class AppModel {
     }
 
     func fetch() async {
+        // 刚断开了终端：等服务器看到这一头断开了再查（detach）
+        if let wait = settleUntil?.timeIntervalSinceNow, wait > 0 {
+            try? await Task.sleep(for: .seconds(wait))
+            if Task.isCancelled { return }
+        }
         peers = backend.peers()
         guard !peers.isEmpty, !loading else { return }
         loading = true
@@ -415,9 +425,6 @@ final class AppModel {
     /// 一台电脑放上来的账号的状态（那台电脑上的 cca、它所在的服务器都够新、放过一次以后才有）
     func status(_ p: Peer) -> HostStatus? { listings[p.pid]?.status }
 
-    /// 底下「远程会话」的角标（Mac App 侧栏那一行的「已接入 N 个」）：开着、还没断开的终端有几个。返回时不断开，这个数提醒还接着几个
-    var attachedCount: Int { terminals.filter { !$0.isClosed }.count }
-
     /// 底下「共享与同步」的角标（Mac App 侧栏的「Team 要处理」）：在 Team 里被移除、记录没了、没同步成的电脑有几台
     var teamsNeedingAttention: Int {
         peers.filter { p in status(p).map { !$0.off && $0.team?.failing == true } ?? false }.count
@@ -429,9 +436,9 @@ final class AppModel {
         return (p, a)
     }
 
-    /// 打开一个账号的那一页（点了额度的通知）：从显示着的终端退回来（开着的照样接着），换到「总览」
+    /// 打开一个账号的那一页（点了额度的通知）：从显示着的终端退回来（断开它），换到「总览」
     func openAccount(peer pid: String, account id: String) {
-        hideTerminal()
+        leaveTerminal()
         tab = .overview
         let ref = AccountRef(pid: pid, id: id)
         accountPath = [ref]
@@ -450,9 +457,9 @@ final class AppModel {
         pairing = .choosing
     }
 
-    /// 打开总览（点了小组件上账号以外的地方）：从显示着的终端退回来（开着的照样接着），换到小组件的那个工具
+    /// 打开总览（点了小组件上账号以外的地方）：从显示着的终端退回来（断开它），换到小组件的那个工具
     func openOverview(tool: String?) {
-        hideTerminal()
+        leaveTerminal()
         tab = .overview
         accountPath = []
         if let tool, AccountShelf.knownTools.contains(tool) { accountTool = tool }
@@ -519,7 +526,7 @@ final class AppModel {
     }
 
     func unpair(_ p: Peer) {
-        for t in terminals where t.peer.pid == p.pid { closeTerminal(t) }
+        detach(terminals.filter { $0.peer.pid == p.pid })
         if launchFor?.peer.pid == p.pid { launchFor = nil }
         let b = backend
         Task {
@@ -578,11 +585,9 @@ final class AppModel {
 
     /// 请那台电脑照模板起一个会话（多大见 TerminalGrid）；account：挑的账号（那台电脑的 cca 让挑时，见 LaunchSheet；旧版的 cca 是 nil：
     /// 用模板自己定的）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 nil；没起成：回原因码和
-    /// 要说的那句话，列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，启动器不在了）顺手刷新。
-    /// 终端已经开满了的不起（起了也打不开它的终端）
+    /// 要说的那句话，列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，启动器不在了）顺手刷新
     func launch(_ t: LaunchTemplate, on peer: Peer, as account: LaunchAccount?, line: String?) async -> (code: String, text: String)? {
         guard let l = launcher(peer) else { return ("no_session", Texts.launchUnreached("no_session")) }
-        guard terminals.count < Self.terminalLimit else { return ("terminals", Texts.terminalsFull(launch: true)) }
         let size = TerminalGrid.forLaunch
         let b = backend
         await joinGap(peer)
@@ -595,8 +600,7 @@ final class AppModel {
             if launchFor?.peer.pid == peer.pid { launchFor = nil }
             let s = TerminalSession(backend: b, peer: peer, session: RemoteSession(sid: sid, info: info, online: true, viewers: 0),
                                     readOnly: false, fresh: true)
-            terminals.append(s)
-            show(s)
+            present(s)
             // 起的时候还不知道宿主给这个会话的说明（能不能在手机上结束：说明里的 end）：接上以后查一次列表（看着终端时不定时查）
             Task {
                 for _ in 0..<90 where !s.isOpen && !s.isClosed {
@@ -716,9 +720,9 @@ final class AppModel {
 
     // MARK: 终端
 
-    /// 接入一个会话，显示它的终端（推到现在这一页的导航里；账号页里点的，返回时回到账号页），别的终端照样接着。和 Mac App 的
-    /// attachRemote 一样：这个会话已经有一个还接着的终端、要的又是同一种接法（操作 / 只看）的，换过去就行，不再接一次；它的终端已经
-    /// 断开、结束了，或者要换一种接法：原地换成新的（原来的断开）。开满了（terminalLimit）说一声、不接
+    /// 接入一个会话，显示它的终端（推到现在这一页的导航里；账号页里点的，返回时回到账号页）。和 Mac App 的 attachRemote 一样：这个会话已经有
+    /// 一个还接着的终端（iPad 分栏里显示着的）、要的又是同一种接法（操作 / 只看）的，用它就行，不再接一次；它的终端已经断开、结束了，或者要换
+    /// 一种接法：原地换成新的（原来的断开）。别的照 present：iPhone 上显示着的那个断开，iPad 分栏满了换掉正在用的那一格
     func attach(_ s: RemoteSession, on peer: Peer, readOnly: Bool) {
         let viewing = readOnly || s.info.viewOnly
         let old = openTerminal(for: s.sid, on: peer.pid)
@@ -727,32 +731,39 @@ final class AppModel {
             show(old)
             return
         }
-        if old == nil, terminals.count >= Self.terminalLimit {
-            showToast(Texts.terminalsFull(launch: false), .warning)
-            return
-        }
-        let t = TerminalSession(backend: backend, peer: peer, session: s, readOnly: viewing)
-        if let old, let i = terminals.firstIndex(where: { $0 === old }) {
-            old.close()
-            terminals[i] = t
-            if let j = deck.firstIndex(where: { $0 === old }) { deck[j] = t }   // 分栏里原地换上
-        } else {
-            terminals.append(t)
-        }
-        show(t)
+        present(TerminalSession(backend: backend, peer: peer, session: s, readOnly: viewing), replacing: old)
     }
 
-    /// 这个会话在 App 里开着的终端（断开了、结束了但还没关掉的也算）
+    /// 这个会话在 App 里开着的终端（断开了、结束了但还显示着的也算）
     func openTerminal(for sid: String, on pid: String) -> TerminalSession? {
         terminals.first { $0.peer.pid == pid && $0.session.sid == sid }
     }
 
-    /// 显示一个开着的终端：推到现在这一页的导航里（显示着别的终端时换成它）。iPad 分栏时放进「远程会话」右边（已经在那儿的就用那一格；
-    /// 没满接在后面，满了换掉正在用的那一格），换到那一页
+    /// 显示新接的一个终端（attach、launch）：iPhone 上换掉显示着的那个；iPad 分栏时放进「远程会话」右边，没满接在后面，满了换掉正在用的
+    /// 那一格（没有正在用的换最后一格）。replacing：这个会话原来的终端（换一种接法、断了以后再点）：原地换上。换下来的都断开
+    private func present(_ t: TerminalSession, replacing old: TerminalSession? = nil) {
+        var next = terminals
+        if let old, let i = next.firstIndex(where: { $0 === old }) {
+            next[i] = t
+        } else if !wide || next.isEmpty {
+            next = [t]
+        } else if next.count < deckCells {
+            next.append(t)
+        } else {
+            let i = terminal.flatMap { f in next.firstIndex { $0 === f } } ?? next.count - 1
+            next[i] = t
+        }
+        let gone = terminals.filter { o in !next.contains { $0 === o } }
+        terminals = next
+        show(t)
+        detach(gone)
+    }
+
+    /// 显示一个接着的终端：推到现在这一页的导航里（iPhone 上接着的只有显示着的那一个，点了通知回到它时就是它）。iPad 分栏时用它那一格，
+    /// 换到「远程会话」
     func show(_ t: TerminalSession) {
         guard terminals.contains(where: { $0 === t }) else { return }
         if wide {
-            place(t)
             terminalTab = .sessions
             tab = .sessions
         } else {
@@ -763,98 +774,67 @@ final class AppModel {
         if wide { t.showKeyboard() }   // 已经显示着的那一格接键盘（刚放进去的那一格出来时自己接）
     }
 
-    /// 从终端返回：回到列表，终端照样接着（iPad 分栏时终端一直在右边，不用返回）
-    func hideTerminal() {
-        guard !wide else { return }
-        terminal = nil
+    /// 从终端返回（iPhone：导航里那一页退回去了；点了额度的通知、小组件要换到总览）：断开它（会话在电脑上照常运行），回到列表。
+    /// iPad 分栏时终端一直在右边，不用返回（变宽时导航里那一页收起来也会到这里：不做事）
+    func leaveTerminal() {
+        guard !wide, let t = terminal else { return }
+        detach([t])
     }
 
     /// 正看着终端（不自己弹新手教程这些）：iPad 分栏时是在「远程会话」页、右边有终端
-    var viewingTerminal: Bool { wide ? (tab == .sessions && !deck.isEmpty) : terminal != nil }
+    var viewingTerminal: Bool { wide ? (tab == .sessions && !terminals.isEmpty) : terminal != nil }
 
     /// iPad 分栏里点了一格（或者它接了键盘）：键盘打的字进它，算正在用的那一格
     func focus(_ t: TerminalSession) {
-        guard wide, terminal !== t, deck.contains(where: { $0 === t }) else { return }
+        guard wide, terminal !== t, terminals.contains(where: { $0 === t }) else { return }
         terminal = t
     }
 
-    /// 分栏里的一格换成另一个开着的终端（它已经显示在另一格里的，两格对调）
-    func replace(_ old: TerminalSession, with t: TerminalSession) {
-        guard let i = deck.firstIndex(where: { $0 === old }), terminals.contains(where: { $0 === t }) else { return }
-        if let j = deck.firstIndex(where: { $0 === t }) {
-            deck.swapAt(i, j)
-        } else {
-            deck[i] = t
-        }
-        terminal = t
-        t.nudge()
-    }
-
-    /// 不在分栏里显示这个终端（还接着：在左边「已打开的终端」里，点它再显示）
-    func takeOut(_ t: TerminalSession) {
-        deck.removeAll { $0 === t }
-        if terminal === t { terminal = deck.first }
-    }
-
-    /// ⇧⌘] / ⇧⌘[（Mac App 的「下一个 / 上一个远程会话」）：在开着的终端之间换，连同会话列表那一格（到头了转回来）；没在看终端、
-    /// 又不在「远程会话」页时先换到那一页。iPad 分栏时列表一直在旁边，只在终端之间换
+    /// ⇧⌘] / ⇧⌘[（Mac App 的「下一个 / 上一个远程会话」）：iPad 分栏时换正在用的那一格（到头了转回来）。iPhone 上只接着显示着的那一个，
+    /// 没得换（菜单里是灰的）
     func cycleTerminals(by step: Int) {
-        guard !terminals.isEmpty else { return }
+        guard canCycleTerminals else { return }
+        let n = terminals.count
         let now = terminal.flatMap { t in terminals.firstIndex { $0 === t } }
-        if wide {
-            guard tab == .sessions else {
-                tab = .sessions
-                return
-            }
-            let n = terminals.count
-            show(terminals[now.map { (($0 + step) % n + n) % n } ?? (step > 0 ? 0 : n - 1)])
-            return
-        }
-        if terminal == nil, tab != .sessions {
-            tab = .sessions
-            return
-        }
-        let n = terminals.count + 1   // 第 0 个是会话列表
-        let cur = now.map { $0 + 1 } ?? 0
-        let next = ((cur + step) % n + n) % n
-        if next == 0 { hideTerminal() } else { show(terminals[next - 1]) }
+        show(terminals[now.map { (($0 + step) % n + n) % n } ?? (step > 0 ? 0 : n - 1)])
     }
 
-    /// 放进分栏（已经在里面的不动）：没满接在后面，满了换掉正在用的那一格
-    private func place(_ t: TerminalSession) {
-        guard !deck.contains(where: { $0 === t }) else { return }
-        if deck.count < deckCells {
-            deck.append(t)
-        } else if let f = terminal, let i = deck.firstIndex(where: { $0 === f }) {
-            deck[i] = t
-        } else if !deck.isEmpty {
-            deck[deck.count - 1] = t
-        }
-    }
+    /// 有可换的终端（⇧⌘] / ⇧⌘[）：iPad 分栏里显示着不止一个
+    var canCycleTerminals: Bool { wide && terminals.count > 1 }
 
-    /// 分栏的格子少了：留下正在用的那一格和前面的几格
+    /// 分栏的格子少了：留下正在用的那一格和前面的几格，别的断开
     private func fitDeck() {
-        guard deck.count > deckCells else { return }
-        var keep = Array(deck.prefix(deckCells))
-        if let f = terminal, deck.contains(where: { $0 === f }), !keep.contains(where: { $0 === f }) { keep[keep.count - 1] = f }
-        deck = keep
+        guard terminals.count > deckCells else { return }
+        var keep = Array(terminals.prefix(deckCells))
+        if let f = terminal, !keep.contains(where: { $0 === f }) { keep[keep.count - 1] = f }
+        detach(terminals.filter { t in !keep.contains { $0 === t } })
     }
 
-    /// 断开并关掉一个终端（不说是哪个就是显示着的那个；会话在电脑上照常运行），显示着的退回列表。会话已经结束了的，关掉时查一次列表
+    /// 断开并关掉一个终端（不说是哪个就是显示着的那个；会话在电脑上照常运行）：iPhone 上回到列表，iPad 分栏里拿掉那一格
     func closeTerminal(_ which: TerminalSession? = nil) {
-        guard let t = which ?? terminal, let i = terminals.firstIndex(where: { $0 === t }) else { return }
-        let ended = t.isClosed
-        t.close()
-        terminals.remove(at: i)
-        deck.removeAll { $0 === t }
-        if terminal === t { terminal = wide ? deck.first : nil }
-        if ended { refresh() }
+        guard let t = which ?? terminal, terminals.contains(where: { $0 === t }) else { return }
+        detach([t])
     }
+
+    /// 断开这几个终端（会话在电脑上照常运行），拿掉：正在用的在里面时，iPad 分栏换成剩下的头一格，iPhone 上回到列表（回到列表就接着
+    /// 定时查）。之后的头一次查列表等一会儿（settleUntil，fetch 里等）：马上查的话服务器可能还没看到这一头断开，列表上还算着这台手机的
+    /// 那一处接入（「另有 1 处接入」）；结束了的会话也是那时不再列。iPad 分栏时列表一直在查，这里另查一次
+    private func detach(_ gone: [TerminalSession]) {
+        guard !gone.isEmpty else { return }
+        for t in gone { t.close() }
+        settleUntil = Date().addingTimeInterval(Self.detachSettle)
+        terminals.removeAll { t in gone.contains { $0 === t } }
+        if let f = terminal, gone.contains(where: { $0 === f }) { terminal = wide ? terminals.first : nil }
+        if wide { refresh() }
+    }
+
+    /// 断开终端以后等多久再查列表（detach）：服务器要看到这一头的连接关了，才不再算它那一处接入
+    nonisolated static let detachSettle: TimeInterval = 1
+    @ObservationIgnored private var settleUntil: Date?
 
     private func closeAllTerminals() {
         for t in terminals { t.close() }
         terminals = []
-        deck = []
         terminal = nil
     }
 
@@ -1042,13 +1022,18 @@ final class TerminalSession: Identifiable, Hashable {
         return false
     }
 
+    /// App 断开了它（close：返回、换页、分栏里换下来、菜单里的「断开」）：之后终端再排版也不再接上。返回的动画里终端还在窗口上，
+    /// 键盘收起来、大小一变就会再排一次（TerminalSurface.measure）：不挡住的话又接上一条没人管的连接，服务器上一直算着这台手机
+    /// （列表上「另有 1 处接入」），会话的推送也照它算
+    @ObservationIgnored private var dropped = false
+
     /// 终端排好版、知道了几列几行：头一次是接入，之后是改大小
     func sized(cols: Int, rows: Int) {
         if let link {
             link.resize(cols: cols, rows: rows)
             return
         }
-        guard !isClosed else { return }
+        guard !isClosed, !dropped else { return }
         let l = backend.link(peer: peer, session: session, cols: cols, rows: rows, readOnly: readOnly, fresh: fresh)
         // 换掉了的那一条（重新接入、关掉以后）再来的事件不算数
         l.onOutput = { [weak self, weak l] b in if let self, self.link === l { self.output(b) } }
@@ -1127,8 +1112,9 @@ final class TerminalSession: Identifiable, Hashable {
     /// 回到前台以后这么久里正在重新接上的不说断了（Attachment.nudge 看连接还活不活着要 3 秒，接上一般一两秒）
     static let resumeGrace = 5.0
 
-    /// 重新接入（断了、没接上以后，用户点的）
+    /// 重新接入（断了、没接上以后，用户点的；App 已经断开了的不接，见 dropped）
     func reconnect(cols: Int, rows: Int) {
+        guard !dropped else { return }
         link?.detach()
         link = nil
         fresh = false
@@ -1138,7 +1124,9 @@ final class TerminalSession: Identifiable, Hashable {
         sized(cols: cols, rows: rows)
     }
 
+    /// 断开（会话在电脑上照常运行）：这个终端不再接（dropped）
     func close() {
+        dropped = true
         link?.detach()
         link = nil
     }

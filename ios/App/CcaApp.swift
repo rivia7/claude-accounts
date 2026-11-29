@@ -7,7 +7,7 @@ import SwiftUI
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
-/// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘）；
+/// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘；iPhone 上只留后接入的那一个）；
 /// widgets、widgets-more 是照小组件的尺寸画的几个小组件（GlanceGallery，只在调试版里））。
 /// 截图、界面测试（`-test-…`，TestDriver）时不自己弹新手教程、更新了什么
 @main
@@ -76,12 +76,13 @@ struct CcaApp: App {
                     }
                 }
                 Divider()
+                // iPad 分栏时在右边显示着的几个终端之间换（只接着显示着的那几个：iPhone 上没得换）
                 Button("下一个远程会话") { model.cycleTerminals(by: 1) }
                     .keyboardShortcut("]", modifiers: [.command, .shift])
-                    .disabled(model.terminals.isEmpty)
+                    .disabled(!model.canCycleTerminals)
                 Button("上一个远程会话") { model.cycleTerminals(by: -1) }
                     .keyboardShortcut("[", modifiers: [.command, .shift])
-                    .disabled(model.terminals.isEmpty)
+                    .disabled(!model.canCycleTerminals)
                 Divider()
                 ForEach(Array(Self.pages.enumerated()), id: \.offset) { i, page in
                     Button(page.title) { model.tab = page.tab }
@@ -108,7 +109,11 @@ struct CcaApp: App {
     private static func openScreen(_ model: AppModel) async {
         let args = ProcessInfo.processInfo.arguments
         guard model.isDemo, let i = args.firstIndex(of: "-screen"), i + 1 < args.count else { return }
-        await model.fetch()
+        // 等列表查回来：定时查的那一次正在查时 fetch 马上就回（App 起得慢的时候常这样），接着往下的就没有会话可接（deck 截出来是空的）
+        for _ in 0..<50 where model.fetchedAt == nil {
+            await model.fetch()
+            if model.fetchedAt == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        }
         let screen = args[i + 1]
         model.tab = Self.tab(screen)
         // 总览看哪个工具、只看哪种套餐（-tool codex、-plan Pro）：没写的照默认（Claude、全部套餐）；折合金额按周还是按天（-days）：
@@ -168,7 +173,7 @@ struct CcaApp: App {
                 model.manage(.reset(account: a.id, granted: false), on: p)
             }
         case "deck":
-            // iPad 分栏：右边并排显示两个终端（演示里能接入的头两个会话；iPhone 上是推进去的整页终端）
+            // iPad 分栏：右边并排显示两个终端（演示里能接入的头两个会话；iPhone 上是推进去的整页终端，接着的只有后接入的那一个）
             model.deckCells = 2
             var n = 0
             for p in model.peers {

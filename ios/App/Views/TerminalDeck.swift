@@ -3,7 +3,8 @@ import SwiftUI
 
 // iPad 的分栏（横着够宽时，AppModel.wide）：「远程会话」一页左边是会话列表（和手机上同一页），右边同时显示几个终端（1、2、4 格，
 // 右上角选；Mac App 是一次显示一个，手机上的屏幕放得下几个）。从别的页接入的终端也放到这里（和 Mac App 一样，终端都在「远程会话」页里）。
-// 点一格就在它里面打字（四周一圈强调色的那一格）；格子不够时新开的换掉正在用的那一格，每一格右上角的菜单里能换成别的、不在这里显示
+// 接着的就是这几格：点一格就在它里面打字（四周一圈强调色的那一格）；格子不够时新开的换掉正在用的那一格，换下来的、菜单里断开的、
+// 格子改少了放不下的断开，换到别的页时都断开（AppModel.terminals）
 
 /// iPad 分栏时的「远程会话」：左边一栏是会话列表，右边是终端的格子（TerminalDeck）。左边那一栏可以收起来，终端更宽
 struct SessionsSplit: View {
@@ -29,32 +30,30 @@ struct TerminalDeck: View {
     var body: some View {
         @Bindable var model = model
         Group {
-            if model.deck.isEmpty {
+            if model.terminals.isEmpty {
                 ContentUnavailableView {
                     Label("没有显示的终端", systemImage: "rectangle.split.2x1")
                 } description: {
-                    Text(model.terminals.isEmpty
-                         ? "点左边的会话接入，终端显示在这里；最多同时显示 \(model.deckCells) 个（右上角可以改）。"
-                         : "点左边「已打开的终端」里的一个，显示在这里。")
+                    Text("点左边的会话接入，终端显示在这里；最多同时显示 \(model.deckCells) 个（右上角可以改）。")
                 }
             } else {
                 GeometryReader { geo in
-                    let rects = DeckLayout.frames(count: model.deck.count, in: geo.size, gap: 8)
+                    let rects = DeckLayout.frames(count: model.terminals.count, in: geo.size, gap: 8)
                     ZStack(alignment: .topLeading) {
-                        ForEach(Array(model.deck.enumerated()), id: \.element.id) { i, t in
+                        ForEach(Array(model.terminals.enumerated()), id: \.element.id) { i, t in
                             if i < rects.count {
-                                TerminalPane(session: t, focused: model.terminal === t, single: model.deck.count == 1)
+                                TerminalPane(session: t, focused: model.terminal === t, single: model.terminals.count == 1)
                                     .frame(width: rects[i].width, height: rects[i].height)
                                     .offset(x: rects[i].minX, y: rects[i].minY)
                             }
                         }
                     }
-                    .animation(.snappy(duration: 0.25), value: model.deck.map(\.id))
+                    .animation(.snappy(duration: 0.25), value: model.terminals.map(\.id))
                 }
                 .padding(8)
             }
         }
-        .navigationTitle(model.deck.isEmpty ? "" : "终端")
+        .navigationTitle(model.terminals.isEmpty ? "" : "终端")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

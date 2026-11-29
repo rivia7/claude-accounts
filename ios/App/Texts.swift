@@ -36,22 +36,12 @@ enum Texts {
         nonEmpty(sessionTitle(s.info)) ?? String(s.sid.prefix(8))
     }
 
-    /// 菜单里、「已打开的终端」里的一个终端：「Claude Code · 工作 · Mac mini」
-    static func terminalTitle(_ s: RemoteSession, on p: Peer) -> String {
-        sessionTitle(s) + " · " + p.name
-    }
-
     /// 终端标题下面那一行（和 Mac App 终端上面那一行一样）：哪台电脑、哪个 Team、文件夹、会话的标题；演示模式时最前面写着「演示模式」
     /// （终端那一页的标题是自己画的，demoSubtitle 不管用）
     @MainActor
     static func terminalPlace(_ t: TerminalSession, demo: Bool) -> String {
         [demo ? "演示模式" : nil, t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.title)]
             .compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// 开满了终端（AppModel.terminalLimit）：接不了新的，新建的会话也打不开它的终端
-    static func terminalsFull(launch: Bool) -> String {
-        "最多同时打开 \(AppModel.terminalLimit) 个终端：请先断开一个再" + (launch ? "新建会话" : "接入")
     }
 
     /// 会话的第二行：「~/srv/api · 已运行 2 小时 · 另有 1 处接入」

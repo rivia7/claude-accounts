@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 7, date: "11 月 29 日", title: "离开终端就自动断开", points: [
+            .init(symbol: "arrow.uturn.backward", text: "从终端返回列表时自动断开，会话仍在电脑上运行，再点它就能接回；会话列表顶上不再列「已打开的终端」，底下的「远程会话」也不再标着接着几个。"),
+            .init(symbol: "rectangle.split.2x1", text: "iPad 上右边显示的几个终端就是接着的那几个：换掉或断开一格、换到别的页时都会断开。"),
+            .init(symbol: "moon.zzz", text: "切到别的 App、锁屏不算离开：回来时还是那个终端，照样接着。"),
+        ], art: "sessions"),
         ReleaseNote(n: 6, date: "11 月 29 日", title: "终端里的快捷键一点就按，总览能换成紧凑的样子", points: [
             .init(symbol: "keyboard", text: "终端页键盘上面那一排重新排过：左边 Esc、Ctrl，右边方向键（按住连发），中间左右划得动：⇧Tab、换行、Tab 和几个要切到符号键盘才有的字。"),
             .init(symbol: "command", text: "点那一排的 ⌘，列出这个会话的工具（Claude Code、Codex、Antigravity）常用的快捷键，点一下就按；终端页右上角的菜单里也有，不弹键盘也能按。"),

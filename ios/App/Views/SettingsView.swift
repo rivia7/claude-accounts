@@ -150,8 +150,8 @@ extension SettingsView {
             + "内容加密，只有这台手机能解密。"]
         if model.isDemo { return lines[0] }
         lines.append(push.closedToo
-            ? "已关闭的会话也推送：已配对电脑上的会话都会推送，包括在 App 中关掉的。关闭此项后，只推送 App 中打开的会话。"
-            : "只推送 App 中打开的会话（锁屏或切到其他 App 也算打开），关掉会话后不再推送。")
+            ? "已关闭的会话也推送：已配对电脑上的会话都会推送，包括没在 App 中打开的。关闭此项后，只推送 App 中正打开着的会话。"
+            : "只推送 App 中正打开着的会话（锁屏或切到其他 App 也算打开），返回列表、断开后不再推送。")
         if push.allowed == false { lines.append("通知已关闭：请在「设置」→「通知」→「cca」中打开。") }
         if let f = push.failure, push.token == nil { lines.append("获取 Apple 推送令牌失败：\(f)") }
         lines.append(push.usageNotes

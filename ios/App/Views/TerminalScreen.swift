@@ -2,8 +2,8 @@ import CcaRemoteKit
 import SwiftUI
 
 /// 一个会话的终端：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，可以重新接入。
-/// 返回时终端照样接着（会话列表里的「已打开的终端」，和 Mac App 页顶那一排一样）；右上角的菜单里换到别的开着的终端、换一种接法
-/// （只看 / 操作：重新接入）、断开（会话在电脑上照常运行）。远程启动的会话另有「结束会话」（先问一句）。
+/// 返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里换一种接法（只看 / 操作：重新接入）、断开。
+/// 远程启动的会话另有「结束会话」（先问一句）。
 /// iPad 分栏时不用这一页：终端在「远程会话」右边的格子里（TerminalDeck 的 TerminalPane，用这里的 TerminalStatusBar、TerminalMenu）
 struct TerminalScreen: View {
     @Environment(AppModel.self) private var model
@@ -60,8 +60,8 @@ struct TerminalScreen: View {
 }
 
 /// 终端的菜单（整页终端的右上角；iPad 分栏里每一格的右上角，inDeck）：快捷键（这个会话的工具常用的，和软键盘上面那一排的
-/// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、换到别的开着的终端（分栏里是这一格换成它）、换一种接法（那台电脑只让看的
-/// 没有这一项）、（分栏里）不在这里显示、断开（结束了、断了的是「关闭」）
+/// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；
+/// 整页的终端断开以后回到列表，分栏里拿掉这一格）。接着的只有显示着的这几个，没有可以换过去的别的终端
 struct TerminalMenu: View {
     @Environment(AppModel.self) private var model
     let session: TerminalSession
@@ -82,27 +82,10 @@ struct TerminalMenu: View {
                     Label("快捷键", systemImage: "command")
                 }
             }
-            let others = model.terminals.filter { $0 !== session }
-            if !others.isEmpty {
-                Section(inDeck ? "这一格换成" : "切换到") {
-                    ForEach(others) { t in
-                        Button {
-                            if inDeck { model.replace(session, with: t) } else { model.show(t) }
-                        } label: {
-                            Label(Texts.terminalTitle(t.session, on: t.peer), systemImage: t.readOnly ? "eye" : "terminal")
-                        }
-                    }
-                }
-            }
             Section {
                 if !session.session.info.viewOnly, !session.isClosed {
                     Button { model.attach(session.session, on: session.peer, readOnly: !session.readOnly) } label: {
                         Label(session.readOnly ? "改成可以操作（重新接入）" : "改成只看（重新接入）", systemImage: session.readOnly ? "keyboard" : "eye")
-                    }
-                }
-                if inDeck {
-                    Button { model.takeOut(session) } label: {
-                        Label { Text("不在这里显示"); Text("仍然接着，在左边「已打开的终端」里") } icon: { Image(systemName: "rectangle.badge.minus") }
                     }
                 }
                 Button { model.closeTerminal(session) } label: {
@@ -117,7 +100,7 @@ struct TerminalMenu: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint(inDeck ? "快捷键、这一格换成别的终端、改成只看或可以操作、不在这里显示、断开" : "快捷键、切换到其他终端、改成只看或可以操作、断开")
+        .accessibilityHint("快捷键、改成只看或可以操作、断开")
     }
 
     /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）

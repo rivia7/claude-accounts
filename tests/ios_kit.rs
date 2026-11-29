@@ -10,7 +10,8 @@
 //!   恢复的通知经服务器推到，字在手机上写；登记推送时不带 usage 就不推
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（软键盘上面那一排、
 //!   「快捷键」菜单：传统的写法、kitty 键盘协议）、通知、滚动，
-//!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到
+//!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到，
+//!   返回会话列表就断开（服务器上不再算着这台手机、只推开着的会话的登记跟着改）
 //! - back_from_the_background：同样在模拟器里（CCA_IOS_SIM=1，三分钟上下）：切到别的 App 20 秒再回来，会话还接着、不重新接（在后台时
 //!   也听得到宿主闲着时每 20 秒说的那一声）；离开 110 秒（挂起了、连接被系统收走了），回来马上重新接上；在后台被关掉以后再打开，接上
 //!   原来看着的那个会话。CCA_IOS_SIM_UDID、CCA_IOS_SIM_DD 换一台模拟器、换一个派生数据目录
@@ -1408,6 +1409,7 @@ fn in_the_simulator(t: &mut Ctx) {
         "-test-sizes",
         "-test-push-only",
         "-test-glance",
+        "-test-leave",
     ]);
     cmd.args(["-test-push-token", &token]);
     cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
@@ -1509,6 +1511,19 @@ fn in_the_simulator(t: &mut Ctx) {
     std::fs::rename(tmp.join("pushed.part"), tmp.join("pushed.json")).unwrap_or_else(|e| panic!("{e}"));
     let card = said("pushed ");
     assert!(card.starts_with("pushed 做完了|来自「") && card.ends_with(&format!("」 · alice|第一行回复|{sid}")), "{card}");
+
+    // 返回会话列表（-test-leave：像点了左上角的返回）就断开，App 不再留着接着的终端（2026-11-29 维护者定的：离开终端就断开）：
+    // 接着时服务器数的接入里算着这台手机，返回以后没有了（App 等服务器看到了才再查列表，不把自己算成「另有 1 处接入」）；
+    // 只推开着的会话（-test-push-only）：登记跟着改成一个都不推。会话在 box 上照常运行
+    assert_eq!(said("attached viewers "), "attached viewers 1");
+    said("left ok");
+    assert_eq!(said("left viewers "), "left viewers 0");
+    wait_for("登记里一个会话都不推", secs(30), || {
+        remote(&fx.d)["guests"].obj().values().any(|g| g.get("push").and_then(|p| p.get("sids")) == Some(&list![]))
+    });
+    // 前面滚轮的那几下还在这一行里（没有换行，假客户端按行读）：先换一行
+    h.send(b"\nsay still-here\n");
+    h.expect("<still-here>");
     let _ = child.stop();
     drop(fx);
 }
