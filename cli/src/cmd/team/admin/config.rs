@@ -2,17 +2,20 @@
 //! 这个 Team 的配置——账号走哪个节点、别名、锁定别名、安装客户端用的节点、节点的定义——写成一个 JSON 文件，或者照这样一个文件整份换掉
 //! （先说清楚改了什么，bash 那边问过同意再换、发布）。文件的样子：
 //! ```text
-//! {"kind": "cca-team-config", "version": 1, "team": 导出时 Team 的名字（只给人看：导入时不管，名字照 cca team name 改）,
+//! {"kind": "cca-team-config", "version": 1 | 2（有 verify_inboxes 时是 2，3.8.2 起；没有时还写 1，旧版本的 cca 照样能导入）,
+//!  "team": 导出时 Team 的名字（只给人看：导入时不管，名字照 cca team name 改）,
 //!  "accounts": {工具: {邮箱: {"node": 节点, "alias": 别名}}}（值也可以只写节点；没写别名的：原来就在的照原来的，新加的编成「Team 的名字-N」；
-//!   账号还可以写 "mail_forwarders": [域名…]：单独给这个账号信任的转发中转，和 "gmail": 地址、"gmail_password": 应用专用密码：
-//!   它在各台设备上用哪个 Gmail 收登录邮件，都是 3.8.0 起，没设时没有这几项。这几项按邮箱记，同一个邮箱的 Claude、ChatGPT、Antigravity
-//!   账号共用：导出时写在这个邮箱排在最前面的那一行（工具照 claude、codex、agy 的先后），导入时写在哪一行都行，两行都写了不导；
-//!   3.8.0 只认 Claude 账号那一行的）,
+//!   账号还可以写 "mail_forwarders": [域名…]：单独给这个账号信任的转发中转（3.8.0 起），和 "verify_inbox": 收验证邮件的邮箱（3.8.2 起）：
+//!   它在各台设备上用哪个 Gmail 收登录、验证邮件（不一定是它注册用的邮箱，也可以就是）；不写时它自己的邮箱在 verify_inboxes 里就用它
+//!   自己的，写 false 是不用。这几项按邮箱记，同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用：导出时写在这个邮箱排在最前面的那一行
+//!   （工具照 claude、codex、agy 的先后），导入时写在哪一行都行，写了几处要写得一样。version 1 的文件（3.8.0、3.8.1 导出的）里账号写的是
+//!   "gmail": 地址、"gmail_password": 应用专用密码，照样认）,
+//!  "verify_inboxes": {收验证邮件的邮箱: 应用专用密码}（3.8.2 起：一个邮箱一个密码，几个账号共用一个邮箱也只写一次；只列有账号用的）,
 //!  "alias_lock": true | false, "install_node": 节点（没指定是 ""）,
 //!  "mail_forwarders": [域名…]（Team 给的每个账号都信任的转发中转，不安全：没设时没有这一项；导入时没写就是不信任）,
 //!  "nodes": {"group": 策略组, "proxies": [节点定义…]} | null}
 //! ```
-//! 节点的定义带着密钥（密码、uuid），给账号设的 Gmail 带着应用专用密码：文件只给自己读写（600），和根密钥一样当密码保管。设备、每台设备能用哪些账号不在里面（它们是这个
+//! 节点的定义带着密钥（密码、uuid），verify_inboxes 带着应用专用密码：文件只给自己读写（600），和根密钥一样当密码保管。设备、每台设备能用哪些账号不在里面（它们是这个
 //! Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），免得改动悄悄丢了
 
 use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, put_gmail, settle};
@@ -28,8 +31,10 @@ use crate::py::{json, path, text, uni, R};
 use crate::{dict, out};
 use std::rc::Rc;
 
-/// 导出的文件开头的 kind（version 是 1）
+/// 导出的文件开头的 kind
 const KIND: &str = "cca-team-config";
+/// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起；导出时没有收验证邮件的邮箱还写 1）
+const VERSION: i64 = 2;
 /// cca team edit 改的那一份：Team 的目录里（只给自己读写，cca 启动的 Claude Code 读不到，cca restore 的备份不带它），改完就删
 const EDIT_FILE: &str = "edit.json";
 /// 列改动时一种最多列几个（多了说「等 N 个」）
@@ -52,7 +57,7 @@ struct Parsed {
     mail_forwarders: Vec<String>,
     /// 单独给 Claude 账号的 [(邮箱, 名单)]（规整过的，名单不是空的）
     account_forwarders: Vec<(String, Vec<String>)>,
-    /// 给 Claude 账号设的收登录邮件的 Gmail [(邮箱, Gmail)]（照邮箱排好）
+    /// 给账号设的收登录邮件的 Gmail [(邮箱, Gmail)]（照邮箱排好；一个收件邮箱只有一个应用专用密码）
     account_gmail: Vec<(String, Gmail)>,
     /// {"group", "proxies"} | null
     nodes: V,
@@ -199,11 +204,41 @@ fn forwarders(a: &Dict) -> FwdSet {
 /// 导出的内容：各工具都列出来（没有账号的是 {}，照着加就行），每个账号带着别名（没起过的是默认编的「Team 的名字-N」）
 fn export_doc(t: &Team, a: &Dict) -> Dict {
     let config = a.dict("config").unwrap_or_default();
-    let names = alias_plan(a, &t.name).by_tool;
+    let (accounts, inboxes) = export_accounts(&config, &alias_plan(a, &t.name).by_tool);
+    let fw = FwdSet::of(&config);
+    // 有收验证邮件的邮箱才写 version 2：没有的 Team 导出的文件，旧版本的 cca 照样能导入
+    let version: i64 = if inboxes.is_empty() { 1 } else { VERSION };
+    let doc = dict! { "kind" => KIND, "version" => version, "team" => t.name.as_str(), "accounts" => accounts };
+    if !inboxes.is_empty() {
+        doc.set("verify_inboxes", inboxes);
+    }
+    doc.set("alias_lock", matches!(config.get("alias_lock"), Some(V::Bool(true))));
+    doc.set("install_node", config.str("install_node").map_or(String::new(), |n| n.to_string()));
+    // 设了才写：没设的 Team 导出的文件，旧版本的 cca 照样能导入
+    if !fw.team.is_empty() {
+        doc.set("mail_forwarders", str_list(&fw.team));
+    }
+    doc.set("nodes", config.get("nodes").filter(|n| n.as_dict().is_some()).unwrap_or(V::None));
+    doc
+}
+
+/// 导出的账号（{工具: {邮箱: {"node", "alias"?, …}}}，names：{工具: {邮箱: 别名}}）和收验证邮件的邮箱（{邮箱: 应用专用密码}）。
+/// 单独给账号的那几项按邮箱记，写在这个邮箱排在最前面的那一行（同一个邮箱的几种账号共用，写一处）。收验证邮件的邮箱就是这个账号自己的
+/// 邮箱时不写（导入时照 verify_inboxes 认出来）；它自己的邮箱是别的账号的收件邮箱、它自己却不用时写 false（不然导入时会当成它也用）。
+/// 一个收件邮箱只写一个应用专用密码：照账号的先后取先用它的那个账号的（以前的版本里几个账号可能各存了一个不一样的：导入回去就都是这一个）
+fn export_accounts(config: &Dict, names: &Dict) -> (Dict, Dict) {
     let all = config.dict("accounts").unwrap_or_default();
-    let (fw, gm) = (FwdSet::of(&config), doc_acct_gmail(&config));
+    let (fw, gm) = (FwdSet::of(config), doc_acct_gmail(config));
+    let inbox_of = |e: &str| gm.iter().find(|(x, _)| x == e).map(|(_, g)| g);
+    let inboxes = Dict::new();
+    for tool in tools().iter() {
+        for e in all.dict(tool.name).map(|m| m.keys()).unwrap_or_default() {
+            if let Some(g) = inbox_of(&e).filter(|g| !inboxes.has(&g.user)) {
+                inboxes.set(g.user.as_str(), g.password.as_str());
+            }
+        }
+    }
     let accounts = Dict::new();
-    // 单独给账号的那几项按邮箱记：写在这个邮箱排在最前面的那一行（同一个邮箱的几种账号共用，写一处）
     let mut said: Vec<String> = Vec::new();
     for tool in tools().iter() {
         let (m, n, rows) = (all.dict(tool.name).unwrap_or_default(), names.dict(tool.name).unwrap_or_default(), Dict::new());
@@ -215,31 +250,23 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
             let first = !said.iter().any(|x| x == &*e);
             if first {
                 said.push(e.to_string());
-            }
-            // 单独给这个账号的转发中转：设了才写（和下面的 mail_forwarders 一样：没设的 Team 导出的文件，旧版本照样能导入）
-            if first && !fw.own(&e).is_empty() {
-                row.set("mail_forwarders", str_list(fw.own(&e)));
-            }
-            // 收登录邮件的 Gmail（cca team mail）：设了才写，连同应用专用密码（文件本来就带着节点的密钥，只给自己读写）
-            if let Some((_, g)) = gm.iter().find(|(x, _)| first && x.as_str() == &*e) {
-                row.set("gmail", g.user.as_str());
-                row.set("gmail_password", g.password.as_str());
+                // 单独给这个账号的转发中转：设了才写（和最外层的 mail_forwarders 一样：没设的 Team 导出的文件，旧版本照样能导入）
+                if !fw.own(&e).is_empty() {
+                    row.set("mail_forwarders", str_list(fw.own(&e)));
+                }
+                // 收验证邮件的邮箱（cca team mail）：设了才写，应用专用密码在最外层的 verify_inboxes 里
+                match inbox_of(&e) {
+                    Some(g) if g.user.as_str() != &*e => row.set("verify_inbox", g.user.as_str()),
+                    Some(_) => {}
+                    None if inboxes.has(&e) => row.set("verify_inbox", false),
+                    None => {}
+                }
             }
             rows.set(&*e, row);
         }
         accounts.set(tool.name, rows);
     }
-    let doc = dict! {
-        "kind" => KIND, "version" => 1, "team" => t.name.as_str(), "accounts" => accounts,
-        "alias_lock" => matches!(config.get("alias_lock"), Some(V::Bool(true))),
-        "install_node" => config.str("install_node").map_or(String::new(), |n| n.to_string()),
-    };
-    // 设了才写：没设的 Team 导出的文件，旧版本的 cca 照样能导入
-    if !fw.team.is_empty() {
-        doc.set("mail_forwarders", str_list(&fw.team));
-    }
-    doc.set("nodes", config.get("nodes").filter(|n| n.as_dict().is_some()).unwrap_or(V::None));
-    doc
+    (accounts, inboxes)
 }
 
 /// 读文件、查一遍；不对时 fail("file")，原因里一处处说（最多 PROBLEMS_MAX 处）。连同文件的 SHA-256
@@ -273,24 +300,36 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     if d.str("kind").as_deref() != Some(KIND) {
         return Err(vec![format!("不是 cca team export 导出的 Team 配置（开头要有 \"kind\": \"{KIND}\"）")]);
     }
-    match d.get("version") {
-        Some(V::Int(1)) => {}
-        Some(V::Int(n)) if n > 1 => {
+    // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password
+    let v2 = match d.get("version") {
+        Some(V::Int(1)) => false,
+        Some(V::Int(VERSION)) => true,
+        Some(V::Int(n)) if n > VERSION => {
             return Err(vec![format!("这份配置是新版本的 cca 导出的（version {n}）：先更新 cca（cca update）")])
         }
-        _ => return Err(vec!["version 应该是 1".into()]),
-    }
+        _ => return Err(vec!["version 应该是 1 或者 2".into()]),
+    };
     let mut errs: Vec<String> = Vec::new();
+    const TOP: &[&str] =
+        &["kind", "version", "team", "accounts", "verify_inboxes", "alias_lock", "install_node", "mail_forwarders", "nodes"];
     for k in d.keys() {
-        if !["kind", "version", "team", "accounts", "alias_lock", "install_node", "mail_forwarders", "nodes"].contains(&&*k) {
-            errs.push(format!("不认得「{k}」（能写的是 accounts、alias_lock、install_node、mail_forwarders、nodes）"));
+        if !TOP.contains(&&*k) {
+            errs.push(format!(
+                "不认得「{k}」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes）"
+            ));
         }
     }
+    let (inboxes, bad_inboxes) = inbox_map(d.get("verify_inboxes"), v2, &mut errs);
     let (accounts, aliases) = (Dict::new(), Dict::new());
     let mut account_forwarders: Vec<(String, Vec<String>)> = Vec::new();
     let mut account_gmail: Vec<(String, Gmail)> = Vec::new();
-    // 单独给账号的那几项写在了哪个工具的那一行（按邮箱记：同一个邮箱只能写一处）
-    let (mut fwd_at, mut gm_at): (Vec<(String, &str)>, Vec<(String, &str)>) = (Vec::new(), Vec::new());
+    // 单独给账号的那几项写在了哪个工具的那一行、写的是什么（按邮箱记：同一个邮箱写了几处要写得一样）
+    let mut fwd_at: Vec<(String, &str, Vec<String>)> = Vec::new();
+    let mut gm_at: Vec<(String, &str, Gmail)> = Vec::new();
+    let mut inbox_at: Vec<(String, &str, Option<String>)> = Vec::new();
+    let differs = |place: &str, what: &str, at: &str| {
+        format!("{place}：{what}和 {at} 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）")
+    };
     match d.get("accounts") {
         Some(V::Dict(m)) => {
             for (tool, v) in m.items() {
@@ -315,37 +354,30 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                         errs.push(format!("{place}：写了两次"));
                         continue;
                     }
-                    let (node, alias, fwd, gm) = match &x {
-                        V::Str(s) => (s.trim().to_string(), None, None, (None, None)),
+                    let (node, alias, fwd, gm, inbox) = match &x {
+                        V::Str(s) => (s.trim().to_string(), None, None, (None, None), None),
                         V::Dict(o) => {
-                            const ROW: &[&str] = &["node", "alias", "mail_forwarders", "gmail", "gmail_password"];
-                            for k in o.keys().iter().filter(|k| !ROW.contains(&&***k)) {
-                                errs.push(format!(
-                                    "{place}：不认得「{k}」（能写的是 node、alias、mail_forwarders、gmail、gmail_password）"
-                                ));
-                            }
-                            // 单独给这个账号信任的转发中转、收登录邮件的 Gmail：三种工具都有登录邮件；按邮箱记，同一个邮箱只写一处
-                            let fwd = o.get("mail_forwarders").filter(|f| !f.is_none());
-                            let gm = (o.get("gmail").filter(|g| !g.is_none()), o.get("gmail_password").filter(|g| !g.is_none()));
-                            let twice = |at: &[(String, &str)], what: &str| {
-                                at.iter().find(|(e, _)| e == &email).map(|(_, l)| {
-                                    format!(
-                                        "{place}：{what}在 {l} 的那一行写过了（按邮箱记，同一个邮箱的几种账号共用：写一处就行）"
-                                    )
-                                })
+                            // 单独给这个账号信任的转发中转、收验证邮件的邮箱：三种工具都有登录邮件；按邮箱记，同一个邮箱写了几处要写得一样
+                            let row: &[&str] = if v2 {
+                                &["node", "alias", "mail_forwarders", "verify_inbox"]
+                            } else {
+                                &["node", "alias", "mail_forwarders", "gmail", "gmail_password"]
                             };
-                            if let Some(e) = fwd.as_ref().and_then(|_| twice(&fwd_at, "mail_forwarders ")) {
-                                errs.push(e);
-                                continue;
+                            for k in o.keys().iter().filter(|k| !row.contains(&&***k)) {
+                                errs.push(match &**k {
+                                    "gmail" | "gmail_password" => format!(
+                                        "{place}：version 2 里不写 {k}：收验证邮件的邮箱写 verify_inbox，应用专用密码写在最外层的 verify_inboxes 里"
+                                    ),
+                                    "verify_inbox" => format!(
+                                        "{place}：verify_inbox 是 version 2 的写法（3.8.2 起）：version 写 2，应用专用密码写在最外层的 verify_inboxes 里"
+                                    ),
+                                    _ => format!("{place}：不认得「{k}」（能写的是 {}）", row.join("、")),
+                                });
                             }
-                            if let Some(e) =
-                                (gm.0.is_some() || gm.1.is_some()).then(|| twice(&gm_at, "gmail、gmail_password ")).flatten()
-                            {
-                                errs.push(e);
-                                continue;
-                            }
+                            let some = |k: &str| o.get(k).filter(|x| !x.is_none());
+                            let gm = if v2 { (None, None) } else { (some("gmail"), some("gmail_password")) };
                             let node = o.str("node").map_or(String::new(), |n| n.trim().to_string());
-                            (node, o.get("alias").filter(|a| !a.is_none()), fwd, gm)
+                            (node, some("alias"), some("mail_forwarders"), gm, some("verify_inbox").filter(|_| v2))
                         }
                         _ => {
                             errs.push(format!("{place}：应该写节点的名字，或者 {{\"node\": 节点, \"alias\": 别名}}"));
@@ -378,9 +410,19 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                             continue;
                         }
                         Some(Ok(l)) => {
-                            fwd_at.push((email.clone(), t.label));
-                            if !l.is_empty() {
-                                account_forwarders.push((email.clone(), l));
+                            let prev = fwd_at.iter().find(|(e, _, _)| *e == email).map(|(_, at, w)| (*at, w.clone()));
+                            match prev {
+                                Some((_, w)) if w == l => {}
+                                Some((at, _)) => {
+                                    errs.push(differs(&place, "mail_forwarders ", at));
+                                    continue;
+                                }
+                                None => {
+                                    if !l.is_empty() {
+                                        account_forwarders.push((email.clone(), l.clone()));
+                                    }
+                                    fwd_at.push((email.clone(), t.label, l));
+                                }
                             }
                         }
                         None => {}
@@ -391,10 +433,52 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                             continue;
                         }
                         Ok(Some(g)) => {
-                            gm_at.push((email.clone(), t.label));
-                            account_gmail.push((email.clone(), g));
+                            let prev = gm_at.iter().find(|(e, _, _)| *e == email).map(|(_, at, w)| (*at, w.clone()));
+                            match prev {
+                                Some((_, w)) if w == g => {}
+                                Some((at, _)) => {
+                                    errs.push(differs(&place, "gmail、gmail_password ", at));
+                                    continue;
+                                }
+                                None => {
+                                    gm_at.push((email.clone(), t.label, g.clone()));
+                                    account_gmail.push((email.clone(), g));
+                                }
+                            }
                         }
                         Ok(None) => {}
+                    }
+                    if let Some(x) = inbox {
+                        let want = match &x {
+                            V::Bool(false) => Ok(None),
+                            V::Str(s) => {
+                                let addr = text::strip(s).to_lowercase();
+                                if !MAIL_ADDR_RE.matches(&addr) {
+                                    Err(format!("{place}：verify_inbox {} 不像邮箱地址", x.py_repr()))
+                                } else if !inboxes.iter().any(|(a, _)| *a == addr) && !bad_inboxes.contains(&addr) {
+                                    Err(format!("{place}：verify_inbox {addr} 没写在 verify_inboxes 里（那里写它的应用专用密码）"))
+                                } else {
+                                    Ok(Some(addr))
+                                }
+                            }
+                            _ => Err(format!("{place}：verify_inbox 应该是收验证邮件的邮箱（不用就写 false）")),
+                        };
+                        let w = match want {
+                            Ok(w) => w,
+                            Err(e) => {
+                                errs.push(e);
+                                continue;
+                            }
+                        };
+                        let prev = inbox_at.iter().find(|(e, _, _)| *e == email).map(|(_, at, p)| (*at, p.clone()));
+                        match prev {
+                            Some((_, p)) if p == w => {}
+                            Some((at, _)) => {
+                                errs.push(differs(&place, "verify_inbox ", at));
+                                continue;
+                            }
+                            None => inbox_at.push((email.clone(), t.label, w)),
+                        }
                     }
                     nodes.set(email.as_str(), node.as_str());
                 }
@@ -406,6 +490,47 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
         }
         None => errs.push("没有 accounts（一个账号都不要时写 \"accounts\": {}）".into()),
         Some(_) => errs.push("accounts 应该是 {工具: {邮箱: …}}".into()),
+    }
+    if v2 {
+        // 每个邮箱用哪个收件邮箱：写了的照写的（false 是不用）；没写的、它自己的邮箱在 verify_inboxes 里就用它自己的
+        let mut seen: Vec<String> = Vec::new();
+        for tool in tools().iter() {
+            for e in accounts.dict(tool.name).map(|m| m.keys()).unwrap_or_default() {
+                let e = e.to_string();
+                if seen.contains(&e) {
+                    continue;
+                }
+                seen.push(e.clone());
+                let addr = match inbox_at.iter().find(|(x, _, _)| *x == e) {
+                    Some((_, _, w)) => w.clone(),
+                    None => inboxes.iter().any(|(a, _)| *a == e).then(|| e.clone()),
+                };
+                if let Some((user, password)) = addr.and_then(|a| inboxes.iter().find(|(x, _)| *x == a).cloned()) {
+                    account_gmail.push((e, Gmail { user, password }));
+                }
+            }
+        }
+    } else {
+        // version 1：账号里各写各的，一个收件邮箱却只有一个应用专用密码（导出的 version 2 里也只写一个）
+        let mut said: Vec<&str> = Vec::new();
+        for (i, (e, g)) in account_gmail.iter().enumerate() {
+            if said.contains(&g.user.as_str()) {
+                continue;
+            }
+            if let Some((o, _)) = account_gmail[..i].iter().find(|(_, x)| x.user == g.user && x.password != g.password) {
+                said.push(&g.user);
+                errs.push(format!(
+                    "{o}、{e} 收登录邮件的 Gmail 都是 {}，写的应用专用密码不一样（一个邮箱只有一个应用专用密码：写成一样的）",
+                    g.user
+                ));
+            }
+        }
+    }
+    // 写了却没有账号用的收件邮箱：多半是漏写了 verify_inbox（导入时悄悄丢掉的话，改动就丢了）
+    for (a, _) in inboxes.iter().filter(|(a, _)| !account_gmail.iter().any(|(_, g)| g.user == *a)) {
+        errs.push(format!(
+            "verify_inboxes 里的 {a}：没有账号用它（哪个账号用它，就在那个账号里写 \"verify_inbox\": \"{a}\"；不要了就删掉这一项）"
+        ));
     }
     let alias_lock = match d.get("alias_lock") {
         None | Some(V::None) => false,
@@ -468,6 +593,43 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     }
 }
 
+/// 最外层的 verify_inboxes（version 2）：{收验证邮件的邮箱: 应用专用密码} → [(地址小写, 密码去掉空白)]，连同写了却不合格的地址
+/// （账号里写它时不再说一遍没写）；不对的地方一处一句，不带密码本身
+fn inbox_map(v: Option<V>, v2: bool, errs: &mut Vec<String>) -> (Vec<(String, String)>, Vec<String>) {
+    let (mut ok, mut bad): (Vec<(String, String)>, Vec<String>) = (Vec::new(), Vec::new());
+    match v {
+        None | Some(V::None) => {}
+        Some(_) if !v2 => {
+            errs.push("verify_inboxes 是 version 2 的写法（3.8.2 起）：version 写 2，账号里收验证邮件的邮箱写 verify_inbox".into())
+        }
+        Some(V::Dict(m)) => {
+            for (raw, pw) in m.items() {
+                let addr = text::strip(&raw).to_lowercase();
+                if !MAIL_ADDR_RE.matches(&addr) {
+                    errs.push(format!("verify_inboxes 里的 {raw}：不像邮箱地址"));
+                    continue;
+                }
+                if ok.iter().any(|(a, _)| *a == addr) || bad.contains(&addr) {
+                    errs.push(format!("verify_inboxes 里的 {raw}：写了两次"));
+                    continue;
+                }
+                let p: Option<String> = pw.as_str().map(|s| s.chars().filter(|c| !uni::is_space(*c)).collect());
+                match p.filter(|p| gmail_pw_ok(p)) {
+                    Some(p) => ok.push((addr, p)),
+                    None => {
+                        errs.push(format!(
+                            "verify_inboxes 里 {raw} 的应用专用密码不对（Gmail 的应用专用密码：16 个字母，空格可以带着）"
+                        ));
+                        bad.push(addr);
+                    }
+                }
+            }
+        }
+        Some(_) => errs.push("verify_inboxes 应该是 {收验证邮件的邮箱: 应用专用密码}".into()),
+    }
+    (ok, bad)
+}
+
 /// 文件里的一份转发中转（最外层的 mail_forwarders、Claude 账号里的 mail_forwarders：域名的列表；null 是没写）→ 规整好的名单（最多 FWD_MAX 个）；
 /// 不对的地方一处一句
 fn fwd_list(v: &V) -> Result<Vec<String>, Vec<String>> {
@@ -496,7 +658,7 @@ fn fwd_list(v: &V) -> Result<Vec<String>, Vec<String>> {
     }
 }
 
-/// Claude 账号那一项里的 gmail、gmail_password（都没写是 None）→ Gmail（地址小写、密码去掉空格）；不对时说哪里不对（不带密码本身）
+/// 账号那一项里的 gmail、gmail_password（version 1 的写法；都没写是 None）→ Gmail（地址小写、密码去掉空格）；不对时说哪里不对（不带密码本身）
 fn gmail_row(user: Option<V>, pw: Option<V>) -> Result<Option<Gmail>, String> {
     let (user, pw) = match (user, pw) {
         (None, None) => return Ok(None),
@@ -688,23 +850,33 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
         lines.push(format!("单独给账号 {e} 信任的转发中转：{} → {}", say(of.own(e)), say(nf.own(e))));
         reown += 1;
     }
-    // 收登录邮件的 Gmail：一个账号一行、算一项（去掉了的账号上面说过了，不再说它的）；不说应用专用密码本身
+    // 收登录邮件的 Gmail：换了用哪个的一个账号一行；只换了应用专用密码的一个收件邮箱一行（一个邮箱一个密码：用它的几个账号一起换）；
+    // 各算一项，去掉了的账号上面说过了，不再说它的；不说应用专用密码本身
     let (og, ng) = (doc_acct_gmail(&oc), doc_acct_gmail(&nc));
     let gmail_of = |l: &[(String, Gmail)], e: &str| l.iter().find(|(x, _)| x == e).map(|(_, g)| g.clone());
     let mut gm_emails: Vec<String> = og.iter().chain(&ng).map(|(e, _)| e.clone()).filter(|e| kept(e)).collect();
     gm_emails.sort();
     gm_emails.dedup();
     let (mut regm, mut unchecked) = (0, false);
+    let mut repw: Vec<(String, Vec<String>)> = Vec::new();
     for e in &gm_emails {
         let (o, n) = (gmail_of(&og, e), gmail_of(&ng, e));
         let say = |g: &Option<Gmail>| g.as_ref().map_or("没有".to_string(), |g| g.user.clone());
-        let line = match (&o, &n) {
+        match (&o, &n) {
             (Some(x), Some(y)) if x == y => continue,
-            (Some(x), Some(y)) if x.user == y.user => format!("账号 {e} 收登录邮件的 Gmail {}：换了应用专用密码", y.user),
-            _ => format!("账号 {e} 收登录邮件的 Gmail：{} → {}", say(&o), say(&n)),
-        };
+            (Some(x), Some(y)) if x.user == y.user => match repw.iter_mut().find(|(u, _)| *u == y.user) {
+                Some((_, es)) => es.push(e.clone()),
+                None => repw.push((y.user.clone(), vec![e.clone()])),
+            },
+            _ => {
+                lines.push(format!("账号 {e} 收登录邮件的 Gmail：{} → {}", say(&o), say(&n)));
+                regm += 1;
+            }
+        }
         unchecked |= n.is_some();
-        lines.push(line);
+    }
+    for (u, es) in &repw {
+        lines.push(format!("收登录邮件的 Gmail {u} 换了应用专用密码（用它的账号：{}）", listed(es)));
         regm += 1;
     }
     let count =
@@ -774,8 +946,13 @@ mod tests {
             ["不是 cca team export 导出的 Team 配置（开头要有 \"kind\": \"cca-team-config\"）"]
         );
         assert_eq!(
-            errs(r#"{"kind": "cca-team-config", "version": 2, "accounts": {}}"#),
-            ["这份配置是新版本的 cca 导出的（version 2）：先更新 cca（cca update）"]
+            errs(r#"{"kind": "cca-team-config", "version": 3, "accounts": {}}"#),
+            ["这份配置是新版本的 cca 导出的（version 3）：先更新 cca（cca update）"]
+        );
+        assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), ["version 应该是 1 或者 2"]);
+        assert!(
+            parsed(r#"{"kind": "cca-team-config", "version": 2, "accounts": {}}"#).account_gmail.is_empty(),
+            "2 不写 verify_inboxes 也行"
         );
         assert_eq!(errs(r#"{"kind": "cca-team-config", "version": 1}"#), ["没有 accounts（一个账号都不要时写 \"accounts\": {}）"]);
         let e = errs(
@@ -787,7 +964,7 @@ mod tests {
         assert_eq!(
             e,
             [
-                "不认得「nodez」（能写的是 accounts、alias_lock、install_node、mail_forwarders、nodes）",
+                "不认得「nodez」（能写的是 accounts、verify_inboxes、alias_lock、install_node、mail_forwarders、nodes）",
                 "accounts 里的「gemini」不是工具（能写的是 claude、codex、agy）",
                 "Claude 的 nope：不是邮箱",
                 "Claude 的 a@x.com：不认得「alais」（能写的是 node、alias、mail_forwarders、gmail、gmail_password）",
@@ -959,14 +1136,14 @@ mod tests {
 
     #[test]
     fn account_forwarders_in_the_file() {
-        // 账号里的 mail_forwarders：单独给这个账号的；哪种工具的账号都能写，同一个邮箱只能写一处
+        // 账号里的 mail_forwarders：单独给这个账号的；哪种工具的账号都能写，同一个邮箱写了几处要写得一样
         let e = errs(
             r#"{"kind": "cca-team-config", "version": 1,
             "accounts": {"claude": {"a@x.com": {"node": "US-A", "mail_forwarders": ["gmail.com"]},
                                     "b@x.com": {"node": "US-A", "mail_forwarders": "relay.example.com"},
                                     "e@x.com": {"node": "US-A", "mail_forwarders": ["relay.example.com"]}},
                          "codex": {"c@x.com": {"node": "US-A", "mail_forwarders": ["relay.example.com"]}, "d@x.com": {"node": "US-A", "mail_fwd": 1},
-                                   "e@x.com": {"node": "US-A", "mail_forwarders": ["relay.example.com"]}}}}"#,
+                                   "e@x.com": {"node": "US-A", "mail_forwarders": ["other.example.com"]}}}}"#,
         );
         assert_eq!(e.len(), 4, "{e:?}");
         assert!(e[0].starts_with("Claude 的 a@x.com：mail_forwarders：「gmail.com」是公共邮箱的域名"), "{e:?}");
@@ -977,7 +1154,7 @@ mod tests {
         assert_eq!(e[2], "Codex 的 d@x.com：不认得「mail_fwd」（能写的是 node、alias、mail_forwarders、gmail、gmail_password）");
         assert_eq!(
             e[3],
-            "Codex 的 e@x.com：mail_forwarders 在 Claude 的那一行写过了（按邮箱记，同一个邮箱的几种账号共用：写一处就行）"
+            "Codex 的 e@x.com：mail_forwarders 和 Claude 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）"
         );
         let p = parsed(
             r#"{"kind": "cca-team-config", "version": 1,
@@ -988,6 +1165,13 @@ mod tests {
             [("c@x.com".to_string(), vec!["relay.example.com".to_string()])],
             "ChatGPT 的账号那一行写的"
         );
+        // 几行写得一样（规整以后）：认，算一份
+        let p = parsed(
+            r#"{"kind": "cca-team-config", "version": 1,
+            "accounts": {"claude": {"e@x.com": {"node": "US-A", "mail_forwarders": ["relay.example.com"]}},
+                         "codex": {"e@x.com": {"node": "US-A", "mail_forwarders": [" Relay.example.com "]}}}}"#,
+        );
+        assert_eq!(p.account_forwarders, [("e@x.com".to_string(), vec!["relay.example.com".to_string()])]);
         let a = d(r#"{"alias_n": {"claude": 2}, "config": {"accounts": {"claude": {"a@x.com": "US-A", "b@x.com": "US-A"}},
             "tool_aliases": {"claude": {"a@x.com": "Lab-1", "b@x.com": "Lab-2"}}, "aliases": {}, "mail_forwarders": ["relay.example.com"],
             "account_forwarders": {"b@x.com": ["c.example.org"]}, "nodes": null}}"#)
@@ -1025,7 +1209,8 @@ mod tests {
 
     #[test]
     fn account_gmail_in_the_file() {
-        // Claude 账号里的 gmail、gmail_password：它在各台设备上用哪个 Gmail 收登录邮件；两个要一起写，别的工具的账号不能写；说错处时不带密码
+        // version 1 的写法（3.8.0、3.8.1 导出的）：账号里的 gmail、gmail_password，它在各台设备上用哪个 Gmail 收登录邮件；两个要一起写；
+        // 说错处时不带密码
         let e = errs(
             r#"{"kind": "cca-team-config", "version": 1,
             "accounts": {"claude": {"a@x.com": {"node": "US-A", "gmail": "inbox@example.com"},
@@ -1033,7 +1218,7 @@ mod tests {
                                     "c@x.com": {"node": "US-A", "gmail": "not mail", "gmail_password": "abcdefghijklmnop"},
                                     "d@x.com": {"node": "US-A", "gmail": "d@example.com", "gmail_password": "abc def"}},
                          "codex": {"e@x.com": {"node": "US-A", "gmail": "e@example.com", "gmail_password": "abcdefghijklmnop"}},
-                         "agy": {"e@x.com": {"node": "US-A", "gmail": "e@example.com", "gmail_password": "abcdefghijklmnop"}}}}"#,
+                         "agy": {"e@x.com": {"node": "US-A", "gmail": "e@example.com", "gmail_password": "ponmlkjihgfedcba"}}}}"#,
         );
         assert_eq!(
             e,
@@ -1042,9 +1227,23 @@ mod tests {
                 "Claude 的 b@x.com：写了 gmail_password，没写 gmail（收登录邮件的 Gmail 地址）",
                 "Claude 的 c@x.com：gmail 'not mail' 不像邮箱地址",
                 "Claude 的 d@x.com：gmail_password 不对（Gmail 的应用专用密码：16 个字母，空格可以带着）",
-                "Antigravity 的 e@x.com：gmail、gmail_password 在 Codex 的那一行写过了（按邮箱记，同一个邮箱的几种账号共用：写一处就行）",
+                "Antigravity 的 e@x.com：gmail、gmail_password 和 Codex 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）",
             ]
         );
+        // 同一个邮箱几行写得一样：认（地址照小写、密码去掉空格以后比）；几个账号用同一个 Gmail、写的应用专用密码不一样：一个邮箱只有一个密码
+        let p = parsed(
+            r#"{"kind": "cca-team-config", "version": 1,
+            "accounts": {"codex": {"e@x.com": {"node": "US-A", "gmail": "in@example.com", "gmail_password": "abcdefghijklmnop"}},
+                         "agy": {"e@x.com": {"node": "US-A", "gmail": "In@example.com", "gmail_password": "abcd efgh ijkl mnop"}}}}"#,
+        );
+        assert_eq!(p.account_gmail.len(), 1);
+        let e = errs(
+            r#"{"kind": "cca-team-config", "version": 1,
+            "accounts": {"claude": {"a@x.com": {"node": "US-A", "gmail": "in@example.com", "gmail_password": "abcdefghijklmnop"},
+                                    "b@x.com": {"node": "US-A", "gmail": "in@example.com", "gmail_password": "ponmlkjihgfedcba"},
+                                    "c@x.com": {"node": "US-A", "gmail": "in@example.com", "gmail_password": "qrstuvwxyzabcdef"}}}}"#,
+        );
+        assert_eq!(e, ["a@x.com、b@x.com 收登录邮件的 Gmail 都是 in@example.com，写的应用专用密码不一样（一个邮箱只有一个应用专用密码：写成一样的）"]);
         let a = d(r#"{"alias_n": {"claude": 2}, "config": {"accounts": {"claude": {"a@x.com": "US-A", "b@x.com": "US-A"}},
             "tool_aliases": {"claude": {"a@x.com": "Lab-1", "b@x.com": "Lab-2"}}, "aliases": {},
             "account_gmail": {"a@x.com": {"user": "inbox.a@example.com", "password": "abcdefghijklmnop"},
@@ -1072,9 +1271,9 @@ mod tests {
             ch.lines,
             [
                 "加 1 个账号：Claude c@x.com（US-A）",
-                "账号 a@x.com 收登录邮件的 Gmail inbox.a@example.com：换了应用专用密码",
                 "账号 b@x.com 收登录邮件的 Gmail：inbox.b@example.com → 没有",
                 "账号 c@x.com 收登录邮件的 Gmail：没有 → inbox.c@example.com",
+                "收登录邮件的 Gmail inbox.a@example.com 换了应用专用密码（用它的账号：a@x.com）",
                 "! 文件里给的应用专用密码这里不登录 Gmail 核对：写错了的话，各台设备上登录时才会说（cca team mail 改的会先核对）",
             ]
         );
@@ -1091,6 +1290,128 @@ mod tests {
                 "去掉 1 个账号：Claude a@x.com（各台设备上收起来，登录留着）",
                 "账号 b@x.com 收登录邮件的 Gmail：inbox.b@example.com → 没有"
             ]
+        );
+    }
+
+    #[test]
+    fn verify_inboxes_in_the_file() {
+        // version 2（3.8.2 起）：应用专用密码一个收件邮箱写一次（最外层的 verify_inboxes），账号里只写用哪个（verify_inbox）；
+        // 用自己的邮箱收的不写，自己的邮箱给别的账号收信、自己不用的写 false
+        let a = d(r#"{"alias_n": {"claude": 3, "codex": 3, "agy": 1}, "config": {
+              "accounts": {"claude": {"a@x.com": "US-A", "b@x.com": "US-A", "in@x.com": "US-A"},
+                           "codex": {"in@x.com": "US-B", "c@x.com": "US-B", "o@x.com": "US-B"}, "agy": {"in@x.com": "US-A"}},
+              "tool_aliases": {"claude": {"a@x.com": "Lab-1", "b@x.com": "Lab-2", "in@x.com": "Lab-3"},
+                               "codex": {"in@x.com": "Lab-1", "c@x.com": "Lab-2", "o@x.com": "Lab-3"}, "agy": {"in@x.com": "Lab-1"}}, "aliases": {},
+              "account_gmail": {"a@x.com": {"user": "in@x.com", "password": "abcdefghijklmnop"},
+                                "b@x.com": {"user": "in@x.com", "password": "ponmlkjihgfedcba"},
+                                "in@x.com": {"user": "in@x.com", "password": "abcdefghijklmnop"},
+                                "c@x.com": {"user": "o@x.com", "password": "qrstuvwxyzabcdef"}}, "nodes": null}}"#)
+        .as_dict()
+        .expect("对象");
+        let (accounts, inboxes) = export_accounts(&a.dict("config").expect("有"), &Dict::new());
+        // 一个收件邮箱一个密码：以前的版本里 b 单独存的那个不写（照账号的先后取 a 的）
+        assert_eq!(js(&V::Dict(inboxes.clone())), r#"{"in@x.com": "abcdefghijklmnop", "o@x.com": "qrstuvwxyzabcdef"}"#);
+        assert_eq!(
+            js(&V::Dict(accounts.clone())),
+            concat!(
+                r#"{"claude": {"a@x.com": {"node": "US-A", "verify_inbox": "in@x.com"}, "b@x.com": {"node": "US-A", "verify_inbox": "in@x.com"}, "#,
+                r#""in@x.com": {"node": "US-A"}}, "codex": {"in@x.com": {"node": "US-B"}, "c@x.com": {"node": "US-B", "verify_inbox": "o@x.com"}, "#,
+                r#""o@x.com": {"node": "US-B", "verify_inbox": false}}, "agy": {"in@x.com": {"node": "US-A"}}}"#
+            )
+        );
+        // 导回去：一样的几项照旧，b 换成 a 的那个密码（一个收件邮箱一行，带着用它的账号）
+        let doc = Dict::new();
+        doc.set("kind", KIND);
+        doc.set("version", VERSION);
+        doc.set("accounts", accounts);
+        doc.set("verify_inboxes", inboxes);
+        let p = parse(&V::Dict(doc)).expect("导出的能导回去");
+        let got = |p: &Parsed| -> Vec<(String, String, String)> {
+            p.account_gmail.iter().map(|(e, g)| (e.clone(), g.user.clone(), g.password.clone())).collect()
+        };
+        let want = |l: &[(&str, &str, &str)]| -> Vec<(String, String, String)> {
+            l.iter().map(|(e, u, w)| (e.to_string(), u.to_string(), w.to_string())).collect()
+        };
+        assert_eq!(
+            got(&p),
+            want(&[
+                ("a@x.com", "in@x.com", "abcdefghijklmnop"),
+                ("b@x.com", "in@x.com", "abcdefghijklmnop"),
+                ("c@x.com", "o@x.com", "qrstuvwxyzabcdef"),
+                ("in@x.com", "in@x.com", "abcdefghijklmnop"),
+            ])
+        );
+        let b = candidate(&a, &p, "Lab");
+        let ch = changes(&a, &b, &None, "Lab");
+        assert_eq!(
+            ch.lines,
+            [
+                "收登录邮件的 Gmail in@x.com 换了应用专用密码（用它的账号：b@x.com）",
+                "! 文件里给的应用专用密码这里不登录 Gmail 核对：写错了的话，各台设备上登录时才会说（cca team mail 改的会先核对）",
+            ]
+        );
+        assert_eq!(ch.count, 1);
+        assert_eq!(changes(&b, &candidate(&b, &p, "Lab"), &None, "Lab").count, 0, "一样的：不算改动");
+        // 用自己的邮箱收的：不写 verify_inbox 也认，写了也行；写 false 的不用；地址照小写、密码去掉空格
+        let p = parsed(
+            r#"{"kind": "cca-team-config", "version": 2,
+            "verify_inboxes": {" In@X.com ": "abcd efgh ijkl mnop", "self@x.com": "ponmlkjihgfedcba", "e@x.com": "qrstuvwxyzabcdef"},
+            "accounts": {"claude": {"a@x.com": {"node": "US-A", "verify_inbox": "IN@x.com"}, "b@x.com": "US-A", "self@x.com": "US-A"},
+                         "codex": {"in@x.com": {"node": "US-A", "verify_inbox": false}, "self@x.com": "US-A",
+                                   "e@x.com": {"node": "US-A", "verify_inbox": "e@x.com"}},
+                         "agy": {"in@x.com": "US-A"}}}"#,
+        );
+        assert_eq!(
+            got(&p),
+            want(&[
+                ("a@x.com", "in@x.com", "abcdefghijklmnop"),
+                ("e@x.com", "e@x.com", "qrstuvwxyzabcdef"),
+                ("self@x.com", "self@x.com", "ponmlkjihgfedcba"),
+            ])
+        );
+        // 写错的：一处一句，不带密码；写了不合格的收件邮箱，用它的账号那里不再说一遍
+        let e = errs(
+            r#"{"kind": "cca-team-config", "version": 2,
+            "verify_inboxes": {"in@x.com": "abcdefghijklmnop", "IN@x.com": "abcdefghijklmnop", "bad": "abcdefghijklmnop",
+                               "short@x.com": "abc", "unused@x.com": "abcdefghijklmnop"},
+            "accounts": {"claude": {"a@x.com": {"node": "US-A", "gmail": "in@x.com", "gmail_password": "abcdefghijklmnop"},
+                                    "b@x.com": {"node": "US-A", "verify_inbox": "nope@x.com"},
+                                    "c@x.com": {"node": "US-A", "verify_inbox": "not mail"},
+                                    "d@x.com": {"node": "US-A", "verify_inbox": true},
+                                    "e@x.com": {"node": "US-A", "verify_inbox": "short@x.com"},
+                                    "f@x.com": {"node": "US-A", "verify_inbox": "in@x.com"}},
+                         "codex": {"f@x.com": {"node": "US-A", "verify_inbox": false}}}}"#,
+        );
+        assert_eq!(
+            e,
+            [
+                "verify_inboxes 里的 IN@x.com：写了两次",
+                "verify_inboxes 里的 bad：不像邮箱地址",
+                "verify_inboxes 里 short@x.com 的应用专用密码不对（Gmail 的应用专用密码：16 个字母，空格可以带着）",
+                "Claude 的 a@x.com：version 2 里不写 gmail：收验证邮件的邮箱写 verify_inbox，应用专用密码写在最外层的 verify_inboxes 里",
+                "Claude 的 a@x.com：version 2 里不写 gmail_password：收验证邮件的邮箱写 verify_inbox，应用专用密码写在最外层的 verify_inboxes 里",
+                "Claude 的 b@x.com：verify_inbox nope@x.com 没写在 verify_inboxes 里（那里写它的应用专用密码）",
+                "Claude 的 c@x.com：verify_inbox 'not mail' 不像邮箱地址",
+                "Claude 的 d@x.com：verify_inbox 应该是收验证邮件的邮箱（不用就写 false）",
+                "Codex 的 f@x.com：verify_inbox 和 Claude 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）",
+                "verify_inboxes 里的 unused@x.com：没有账号用它（哪个账号用它，就在那个账号里写 \"verify_inbox\": \"unused@x.com\"；不要了就删掉这一项）",
+            ]
+        );
+        assert!(!e.iter().any(|l| l.contains("abcdefgh")), "不说密码");
+        // version 1 的文件里用了 version 2 的写法、verify_inboxes 的样子不对：说清楚
+        assert_eq!(
+            errs(
+                r#"{"kind": "cca-team-config", "version": 1, "verify_inboxes": {"in@x.com": "abcdefghijklmnop"},
+                "accounts": {"claude": {"a@x.com": {"node": "US-A", "verify_inbox": "in@x.com"}}}}"#
+            ),
+            [
+                "verify_inboxes 是 version 2 的写法（3.8.2 起）：version 写 2，账号里收验证邮件的邮箱写 verify_inbox",
+                "Claude 的 a@x.com：verify_inbox 是 version 2 的写法（3.8.2 起）：version 写 2，应用专用密码写在最外层的 verify_inboxes 里",
+            ]
+        );
+        assert_eq!(
+            errs(r#"{"kind": "cca-team-config", "version": 2, "verify_inboxes": ["in@x.com"], "accounts": {}}"#),
+            ["verify_inboxes 应该是 {收验证邮件的邮箱: 应用专用密码}"]
         );
     }
 }

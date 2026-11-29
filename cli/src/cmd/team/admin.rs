@@ -2297,7 +2297,8 @@ pub(super) fn put_gmail(config: &Dict, list: &[(String, Gmail)]) {
 /// 照它，那台设备给这个账号配的 Gmail 不算（mail::mail_use）。账号写邮箱或者 工具:邮箱，要是这个 Team 里的账号（哪种工具的都行）。
 /// 不写账号：stdout 一行一项：Team 的编号、名字，再一个账号一行「邮箱\t地址」（只列设了的）；写了账号：编号、名字、「邮箱\t地址」（没设，
 /// 地址是空的）。set：stdin 是应用专用密码，照这台设备连 Gmail 的方式（cca mail setup 配的默认那一项的，没配是照系统代理）登录一次核对，
-/// 过了才存、发布；off：不再给这个账号（各台设备上改回它自己配的）。这两个的 stdout：名字、存上了几台的配置。
+/// 过了才存、发布，用同一个 Gmail 收信的别的账号一起换成这个密码（一个收件邮箱只记一个：导出的配置里也只写一个）；off：不再给这个账号
+/// （各台设备上改回它自己配的）。这两个的 stdout：名字、存上了几台的配置、一起换了应用专用密码的别的账号有几个（off 是 0）。
 /// 原因码：no_team、not_admin、usage、no_account、mail_address（地址不对）、mail_auth（Gmail 不认这个密码，或者密码的样子不对）、
 /// mail_connect（连不上 Gmail）、server、publish
 pub fn cmd_team_mail(args: &[String]) -> R<()> {
@@ -2347,12 +2348,18 @@ pub fn cmd_team_mail(args: &[String]) -> R<()> {
         (Some(e), Some(_)) => (e, given),
     };
     let mut next: Vec<(String, Gmail)> = now.into_iter().filter(|(x, _)| *x != e).collect();
+    let mut shared = 0;
     if let Some(g) = set {
         // 和 cca mail setup 一样先登录一次（经这台设备连 Gmail 的方式）：地址、密码写错了的不发出去
         let c = cfg_load()?;
         let spec = mail_cfg(&c, None).and_then(|m| m.str("proxy").map(|p| p.to_string())).unwrap_or_else(|| "system".into());
         if let Err((rc, why)) = mail_try(&g.user, &g.password, &spec, &c)? {
             return fail(if rc == 3 { "mail_auth" } else { "mail_connect" }, &why);
+        }
+        // 一个收件邮箱只有一个应用专用密码（导出的配置里也只写一个）：用同一个邮箱收信的别的账号一起换成这个
+        for (_, o) in next.iter_mut().filter(|(_, o)| o.user == g.user && o.password != g.password) {
+            o.password = g.password.clone();
+            shared += 1;
         }
         next.push((e, g));
         next.sort_by(|x, y| x.0.cmp(&y.0));
@@ -2361,7 +2368,7 @@ pub fn cmd_team_mail(args: &[String]) -> R<()> {
     a.set("config", config);
     admin_save(&t.id, &a)?;
     let stored = if t.attached() { settle(&t, &a, None)? } else { 0 };
-    out!("{}\n{stored}", t.name);
+    out!("{}\n{stored}\n{shared}", t.name);
     Ok(())
 }
 
