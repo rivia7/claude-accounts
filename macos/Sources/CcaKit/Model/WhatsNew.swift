@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.6", title: "Team 给的别名能改回去，iPhone 上也能改", points: [
+            .init(symbol: "arrow.uturn.backward",
+                  text: "在这台设备上改过别名的 Team 账号，能改回 Team 给的：账号的右键菜单、账号页的「…」里点「恢复默认别名」；「共享与同步」页 Team 那一块能把所有账号一起改回。"),
+            .init(symbol: "person.2",
+                  text: "一个账号在几个 Team 里都有别名时，先问用哪个 Team 给的，以后跟着它改；新的别名已经被别的账号用着的，这次不改，做完说是哪几个。"),
+            .init(symbol: "iphone",
+                  text: "允许远程管理的 iPhone 上也能改回：账号页里，或者那台电脑名字右边的「⋯」；一起改回前，手机上照电脑列出的要改的那几个问一次。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "iPhone 上的 App 要更新到 TestFlight 上的新版，被管理的那台电脑也要更新 cca；Team 的服务器、Team 里别的设备不用跟着更新。"),
+        ]),
         ReleaseNote(version: "3.8.5", title: "Team 的配置文件里，没写别名的账号照先后编号", points: [
             .init(symbol: "list.number",
                   text: "导入 Team 的配置文件时，没写别名的账号照它在同一种账号里排第几叫「Team 名-N」：中间加进一个账号，它拿那个位置的号，后面的跟着往后挪；写了别名的照写的。"),
