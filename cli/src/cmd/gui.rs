@@ -519,8 +519,13 @@ fn gui_account(
     can.set("policy_lock", false); // 以前是请维护者把节点锁进映射（cca policy request）：3.6.0 起没有映射了，总是 false（接口只加不删）
     can.set("devices", hub.is_some()); // 账号页的「设备」（PROTOCOL 3.4）
     can.set("api_key", true); // 记下 / 显示 / 复制 API key（cca [codex] key，PROTOCOL 4.10）
-    let with_mail = tool.kind == Kind::Claude && !api && !e.is_empty();
-    can.set("mail", with_mail); // 邮箱助手：账号页的「邮箱」一节（PROTOCOL 4.11），只有 Claude 官方账号有
+
+    // 邮箱助手：账号页的「邮箱」一节（PROTOCOL 4.11），三种工具的官方账号写了邮箱就有（3.8.0 只有 Claude 的）。mail 还是只给 Claude 的
+    // （交出去的是登录链接）：3.8.0 的 App 只看它，配邮箱、登记转发中转时不带工具前缀；ChatGPT、Antigravity 的（验证码）是 mail_code（3.8.1 起）
+    let with_mail = !tool.mail_rules.is_empty() && !api && !e.is_empty();
+    let gives_code = super::mail::gives_of(tool) == super::mail::Gives::Code;
+    can.set("mail", with_mail && !gives_code);
+    can.set("mail_code", with_mail && gives_code);
     can.set("cost", can_cost);
     // 自定义代理（cca [codex|agy] node use，PROTOCOL 4.6 的 node.custom）：Team 的配置固定了节点的官方账号不能换
     can.set("custom_proxy", super::accounts::node_free(k, v, pm));
@@ -548,7 +553,7 @@ fn gui_account(
         "badge" => badge,
         "app" => dict! { "running" => pid.is_some(), "pid" => pid }, "cli" => cli,
         "can" => can, "can_why" => why,
-        "mail" => if with_mail { V::Dict(super::mail::mail_view(c, k, src.str(&lower).as_deref())) } else { V::None },
+        "mail" => if with_mail { V::Dict(super::mail::mail_view(c, k, src.str(&lower).as_deref(), tool)) } else { V::None },
         "api_key" => gui_api_key(c, k, v, share, &share_err)?,
         "usage" => usage, "usage_weeks" => weeks, "usage_weeks_groups" => group_weeks.map_or(V::None, V::from),
         "cost" => cost,

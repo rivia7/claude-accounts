@@ -1,16 +1,19 @@
-//! 盯邮箱、打开过的登录邮件的记录、把链接交出去（`mail_used` 到 `mail_deliver`）。
+//! 盯邮箱、打开过的登录邮件的记录、把链接或验证码交出去（`mail_used` 到 `mail_deliver`）。
 //!
 //! 打开过的登录邮件：MAIL_DIR/used.json（{摘要: {at, st: claim | done, pid}}，只记摘要，两天前的顺手清掉），先认领再打开：
 //! 两个 cca 同时盯着同一个账号（两个终端都在登录它、cca mail open 和登录时的同时）只打开一次。
-//! 链接是一次性的登录凭证：只经 stdin 交给 `cca _mail-open`，不打印、不记日志、不存盘、不进命令行和环境变量。
+//! 链接是一次性的登录凭证：只经 stdin 交给 `cca _mail-open`，不打印、不记日志、不存盘、不进命令行和环境变量。验证码也只经 stdin
+//! 交给 pbcopy（放进剪贴板），同样不打印、不存盘；说的那一句、弹的通知里都没有它。
 
 use super::imap::{Cand, Source};
-use super::judge::{mail_digest, mail_extract, mail_judge, mail_judge_any};
+use super::judge::{mail_digest, mail_extract, mail_judge, mail_judge_any, mail_judge_body};
 use super::message::{mail_parse, Message};
-use super::{check_interrupt, interrupted, keyboard_interrupt, mail_error, mail_knob, mail_why, py_int, MailRule};
+use super::{check_interrupt, interrupted, keyboard_interrupt, mail_error, mail_knob, mail_why, py_int, Gives, MailRule};
 use crate::cmd::presence::BG_ENV_DROP;
+use crate::cmd::remote::{popup_on, popup_show};
 use crate::core::base::SELF_PATH;
-use crate::dict;
+use crate::core::model::name_of;
+use crate::core::tool::t;
 use crate::py::fs;
 use crate::py::json;
 use crate::py::obj::{Dict, V};
@@ -18,6 +21,7 @@ use crate::py::path;
 use crate::py::proc::{environ, Cmd, Out};
 use crate::py::time;
 use crate::py::{Fail, R};
+use crate::{dict, err};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -173,6 +177,11 @@ impl Hunt<'_> {
     pub fn knobs() -> (f64, f64) {
         (mail_knob("CCA_MAIL_POLL", 3.0), mail_knob("CCA_MAIL_RETRY", 2.0))
     }
+
+    /// 找的登录邮件里交出去的是什么（各条规则是同一种）
+    fn gives(&self) -> Gives {
+        self.rules.first().map_or(Gives::Link, |r| r.gives)
+    }
 }
 
 /// 找到的、还没打开的那一封
@@ -193,8 +202,8 @@ impl Pend {
     }
 }
 
-/// 把链接交出去打开的办法（`mail_deliver` 给的；测试里换成假的）：返回 ok、refused、fail
-pub type Deliver<'a> = &'a mut dyn FnMut(&str) -> R<String>;
+/// 把链接交出去打开、验证码放进剪贴板的办法（`mail_deliver` 给的；测试里换成假的）：(哪条规则认的, 链接或验证码) → ok、refused、fail
+pub type Deliver<'a> = &'a mut dyn FnMut(&MailRule, &str) -> R<String>;
 
 /// `mail_hunt` 的结果
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -218,7 +227,8 @@ pub fn mail_nap(secs: f64, end: f64, alive: &dyn Fn() -> bool, now: &dyn Fn() ->
     check_interrupt()
 }
 
-/// 取来的全文照样再核对一遍、取出链接：(没通过的原因或 None, 链接或 None, 解析好的邮件)
+/// 取来的全文照样再核对一遍（认正文里写着账号的规则这时才核对收件人：mail_judge_body）、取出链接或验证码：
+/// (没通过的原因或 None, 链接或验证码或 None, 解析好的邮件)
 pub fn mail_verdict(
     rule: &MailRule,
     raw: &[u8],
@@ -229,7 +239,10 @@ pub fn mail_verdict(
 ) -> R<(Option<&'static str>, Option<String>, Message)> {
     let _frame = super::py_frame();
     let msg = mail_parse(raw)?;
-    let why = mail_judge(rule, &msg, got, acct, since, forwarders)?;
+    let why = match mail_judge(rule, &msg, got, acct, since, forwarders)? {
+        None => mail_judge_body(rule, &msg, acct, forwarders)?,
+        why => why,
+    };
     let link = match why {
         Some(_) => None,
         None => mail_extract(rule, &msg)?,
@@ -237,8 +250,8 @@ pub fn mail_verdict(
     Ok((why, link, msg))
 }
 
-/// 认领、取全文、照全文再核对一遍、取出链接、打开：返回 ok、used（打开过了）、fail（浏览器没打开，链接还没用掉）、refused，
-/// 或者没通过核对的原因。只有打开了才记下（别的照原来的状态还原：下次照样核对、照实说原因）；Gmail 那边出错时往外传（下一轮再来）
+/// 认领、取全文、照全文再核对一遍、取出链接（验证码）、打开（放进剪贴板）：返回 ok、used（打开过了）、fail（浏览器没打开、
+/// 没放进剪贴板，还没用掉）、refused，或者没通过核对的原因（取不出来是 nolink / nocode）。只有打开了才记下（别的照原来的状态还原：下次照样核对、照实说原因）；Gmail 那边出错时往外传（下一轮再来）
 pub fn mail_take(h: &Hunt, src: &mut dyn Source, p: &Pend, since: f64, deliver: Deliver) -> R<String> {
     let _frame = super::py_frame();
     let prev = mail_claim(h.dir, &p.dg, h.again, h.pid)?;
@@ -250,8 +263,8 @@ pub fn mail_take(h: &Hunt, src: &mut dyn Source, p: &Pend, since: f64, deliver: 
         let (why, link, _) = mail_verdict(p.rule, &raw, p.cand.got, h.acct, since, h.forwarders)?;
         Ok(match (why, link) {
             (Some(why), _) => why.to_string(),
-            (None, Some(link)) if !link.is_empty() => deliver(&link)?,
-            (None, _) => "nolink".to_string(),
+            (None, Some(link)) if !link.is_empty() => deliver(p.rule, &link)?,
+            (None, _) => if p.rule.gives == Gives::Code { "nocode" } else { "nolink" }.to_string(),
         })
     })();
     // finally：只有打开了才记成 done，别的还原
@@ -260,8 +273,23 @@ pub fn mail_take(h: &Hunt, src: &mut dyn Source, p: &Pend, since: f64, deliver: 
     run
 }
 
-/// 找 acct 的登录邮件，找到就交给 deliver(链接)（返回 ok、refused、fail）。once：手动（cca mail open），打开了、浏览器打不开就停，
-/// 第一次就连不上马上停；否则一直盯到 end、alive() 为假（登录结束了）。来了好几封只开最新的一封（之前的多半已经失效）；浏览器
+/// 认正文里写着账号的规则（Google 发到辅助邮箱的验证码）：头里看不出是哪个账号的，几个账号共用一个辅助邮箱时最新的一封可能是
+/// 别的账号的。排上之前先取全文照正文核对（mail_judge_body）：不是这个账号的返回原因、不排上（不然挡住了它自己早一点的那封）；
+/// 别的规则，和取不到全文的（连不上：照样排上，打开之前再取）返回 None
+fn body_says(src: &mut dyn Source, c: &Cand, rule: &MailRule, h: &Hunt) -> R<Option<&'static str>> {
+    if !rule.body_names {
+        return Ok(None);
+    }
+    match src.full(c) {
+        Ok(raw) => mail_judge_body(rule, &mail_parse(&raw)?, h.acct, h.forwarders),
+        Err(e) if e.is("MailRetry") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// 找 acct 的登录邮件，找到就交给 deliver(规则, 链接或验证码)（返回 ok、refused、fail）。once：手动（cca mail open），打开了、浏览器打不开就停，
+/// 第一次就连不上马上停；否则一直盯到 end、alive() 为假（登录结束了）。来了好几封只开最新的一封（之前的多半已经失效；认正文里写着
+/// 账号的规则只排正文写着这个账号的：body_says）；浏览器
 /// 没打开的过一会儿（CCA_MAIL_RETRY，默认 2 秒）再试，一共三次（到了 end 也试完）；这一轮从取头到打开都成了才算连上了（取不到全文的
 /// 那封照连不上退避）。hello：第一次连上时调；idle：第一轮看完还没有能打开的时调（cca mail open 说要等）
 pub fn mail_hunt(
@@ -287,8 +315,12 @@ pub fn mail_hunt(
         }
         // 别的账号的登录邮件（同时在登录几个账号）不说
         if !h.once && !matches!(why, "old" | "subject" | "to") {
+            let (done, yourself) = match h.gives() {
+                Gives::Link => ("没有打开", "自己点里面的链接"),
+                Gives::Code => ("没有复制", "自己看邮件里的验证码"),
+            };
             say(&format!(
-                "! 邮箱助手：收到一封像是登录邮件的邮件，没通过核对（{}），没有打开：要用的话自己点里面的链接",
+                "! 邮箱助手：收到一封像是登录邮件的邮件，没通过核对（{}），{done}：要用的话{yourself}",
                 mail_why(why).unwrap_or(why)
             ));
         }
@@ -307,6 +339,10 @@ pub fn mail_hunt(
                 match mail_judge_any(h.rules, &msg, c.got, h.acct, since, h.forwarders)? {
                     (_, Some(why)) => reject(&mut res, why),
                     (Some(rule), None) => {
+                        if let Some(why) = body_says(src, &c, rule, h)? {
+                            reject(&mut res, why);
+                            continue;
+                        }
                         if pend.as_ref().is_none_or(|p| (c.got, c.uid) > (p.cand.got, p.cand.uid)) {
                             let dg = mail_digest(&msg, &c.folder, c.uid, c.got);
                             pend = Some(Pend::new(c, rule, dg));
@@ -336,10 +372,18 @@ pub fn mail_hunt(
                         if h.once {
                             return Ok(Some(res.clone()));
                         }
-                        say(&format!(
-                            "! 邮箱助手：收到登录邮件了，但没能打开浏览器（原因见上面）：链接没有用掉，处理好后运行 cca mail open {}",
-                            h.acct
-                        ));
+                        say(&match h.gives() {
+                            Gives::Link => format!(
+                                "! 邮箱助手：收到登录邮件了，但没能打开浏览器（原因见上面）：链接没有用掉，处理好后运行 {} mail open {}",
+                                t().cmd,
+                                h.acct
+                            ),
+                            Gives::Code => format!(
+                                "! 邮箱助手：收到验证码了，但没能放进剪贴板（原因见上面）：运行 {} mail open {} 再试，或者自己看邮件里的验证码",
+                                t().cmd,
+                                h.acct
+                            ),
+                        });
                     } else if mail_why(&st).is_some() {
                         reject(&mut res, &st);
                     }
@@ -396,23 +440,63 @@ pub fn mail_hunt(
     Ok(res)
 }
 
-/// 打开的办法：链接经 stdin 交给 cca _mail-open 账号（它核对后在账号专属的 Chrome 里打开，打开了那一句也是它说的）。
-/// 不带 BG_ENV_DROP（图形界面的事件文件、答案文件这些），CCA_PROXY 留着
-pub fn mail_deliver(key: &str) -> impl FnMut(&str) -> R<String> + '_ {
-    move |link: &str| {
-        if !link.is_ascii() {
-            return Ok("fail".to_string()); // (link + '\n').encode('ascii') 出 UnicodeError
+/// 交出去的办法：登录链接经 stdin 交给 cca _mail-open 账号（它核对后在账号专属的 Chrome 里打开，打开了那一句也是它说的）；
+/// 验证码放进剪贴板（mail_copy_code）
+pub fn mail_deliver(key: &str) -> impl FnMut(&MailRule, &str) -> R<String> + '_ {
+    move |rule: &MailRule, item: &str| match rule.gives {
+        Gives::Link => mail_open_link(key, item),
+        Gives::Code => {
+            // 没有 pbcopy、10 秒没做完、退出码不是 0 都算没复制成
+            let copy = |code: &str| {
+                let cmd = Cmd::new(["pbcopy"]).input(code.as_bytes().to_vec()).stdout(Out::Null).stderr(Out::Null).timeout(10.0);
+                matches!(cmd.run(), Ok(done) if done.rc == 0)
+            };
+            let notify = |title: &str, subtitle: &str, body: &str| {
+                if popup_on() {
+                    popup_show(title, subtitle, body);
+                }
+            };
+            Ok(mail_copy_code(key, rule, item, &copy, &notify).to_string())
         }
-        let env: Vec<(String, String)> = environ().into_iter().filter(|(k, _)| !BG_ENV_DROP.contains(&k.as_str())).collect();
-        // 链接只经 stdin 给它：不进命令行、不进环境变量
-        let cmd = Cmd::new([SELF_PATH.as_str(), "_mail-open", key]).input(Vec::new()).stdout(Out::Null).env(env);
-        Ok(match run_opener(&cmd, format!("{link}\n").as_bytes(), 90.0)? {
-            Some(0) => "ok",
-            Some(2) => "refused",
-            _ => "fail",
-        }
-        .to_string())
     }
+}
+
+/// 验证码交给 copy（pbcopy，经 stdin：不进命令行、环境变量）放进剪贴板，说一句、notify 弹个通知（config.json 的 popup 不是 false
+/// 时；两处都不带验证码本身）：ok、fail（没放进去）、refused（样子不对：只认 6～8 位数字）
+pub fn mail_copy_code(
+    key: &str,
+    rule: &MailRule,
+    code: &str,
+    copy: &dyn Fn(&str) -> bool,
+    notify: &dyn Fn(&str, &str, &str),
+) -> &'static str {
+    if !(6..=8).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return "refused";
+    }
+    if !copy(code) {
+        err!("! 邮箱助手：验证码没能放进剪贴板（pbcopy 没有成功）");
+        return "fail";
+    }
+    let name = name_of(key);
+    err!("✓ 邮箱助手：{} 发给 {} 的验证码已复制到剪贴板，在登录页上粘贴（⌘V）就行", rule.vendor, name);
+    notify(&format!("{} 的验证码", rule.vendor), &name, "已复制到剪贴板：在登录页上粘贴（⌘V）");
+    "ok"
+}
+
+/// 登录链接经 stdin 交给 cca _mail-open 账号。不带 BG_ENV_DROP（图形界面的事件文件、答案文件这些），CCA_PROXY 留着
+fn mail_open_link(key: &str, link: &str) -> R<String> {
+    if !link.is_ascii() {
+        return Ok("fail".to_string()); // (link + '\n').encode('ascii') 出 UnicodeError
+    }
+    let env: Vec<(String, String)> = environ().into_iter().filter(|(k, _)| !BG_ENV_DROP.contains(&k.as_str())).collect();
+    // 链接只经 stdin 给它：不进命令行、不进环境变量
+    let cmd = Cmd::new([SELF_PATH.as_str(), "_mail-open", key]).input(Vec::new()).stdout(Out::Null).env(env);
+    Ok(match run_opener(&cmd, format!("{link}\n").as_bytes(), 90.0)? {
+        Some(0) => "ok",
+        Some(2) => "refused",
+        _ => "fail",
+    }
+    .to_string())
 }
 
 /// `subprocess.run(…, input=…, timeout=…).returncode`：起不来、到时间还没完（杀掉）是 None。和 `py::proc` 的 `run` 不一样的
@@ -636,7 +720,7 @@ mod tests {
                 limit.is_none_or(|n| asked.get() <= n)
             };
             let mut results: Vec<String> = c.list("deliver").unwrap().strs().iter().map(|s| s.to_string()).collect();
-            let mut deliver = |link: &str| -> R<String> {
+            let mut deliver = |_: &MailRule, link: &str| -> R<String> {
                 opened.borrow_mut().push(V::from(crate::list![ms(clock.get() - T0), link]));
                 Ok(if results.is_empty() { "ok".to_string() } else { results.remove(0) })
             };
@@ -740,13 +824,27 @@ mod tests {
         clock: Cell<f64>,
         said: RefCell<Vec<String>>,
         opened: RefCell<Vec<(f64, String)>>,
+        /// 认哪条规则（平时是 Claude 的登录链接）
+        rules: Vec<&'static MailRule>,
     }
 
     const T0: f64 = 1794708000.0;
 
     impl World {
         fn new(tag: &str) -> World {
-            World { dir: tmpdir(tag), clock: Cell::new(T0), said: RefCell::new(Vec::new()), opened: RefCell::new(Vec::new()) }
+            World {
+                dir: tmpdir(tag),
+                clock: Cell::new(T0),
+                said: RefCell::new(Vec::new()),
+                opened: RefCell::new(Vec::new()),
+                rules: vec![&MAIL_RULES[0]],
+            }
+        }
+
+        fn with_rule(tag: &str, rule: &str) -> World {
+            let mut w = World::new(tag);
+            w.rules = vec![crate::cmd::mail::mail_rule(rule).unwrap()];
+            w
         }
 
         fn cand(&self, uid: u64, raw: &[u8], ago: f64) -> Cand {
@@ -763,11 +861,10 @@ mod tests {
             alive: &dyn Fn() -> bool,
             idle: Option<&dyn Fn()>,
         ) -> Found {
-            let rules = [&MAIL_RULES[0]];
             let (now, sleep) = (|| self.clock.get(), |s: f64| self.clock.set(self.clock.get() + s));
             let h = Hunt {
                 dir: &self.dir,
-                rules: &rules,
+                rules: &self.rules,
                 acct: "alice@example.com",
                 forwarders: &[],
                 again,
@@ -779,7 +876,7 @@ mod tests {
                 base: 2.0,
             };
             let mut results: Vec<String> = results.iter().map(|s| s.to_string()).collect();
-            let mut deliver = |link: &str| -> R<String> {
+            let mut deliver = |_: &MailRule, link: &str| -> R<String> {
                 self.opened.borrow_mut().push((((self.clock.get() - T0) * 10.0).round() / 10.0, link.to_string()));
                 Ok(if results.is_empty() { "ok".to_string() } else { results.remove(0) })
             };
@@ -1016,5 +1113,103 @@ mod tests {
         steps.borrow_mut().clear();
         mail_nap(5.0, 1e9, &|| false, &now, &sleep).unwrap();
         assert!(steps.borrow().is_empty(), "登录结束了：不睡");
+    }
+
+    /// OpenAI 的验证码邮件（Gmail 写的验证结果在最上面、tm.openai.com 签了名）
+    fn openai_eml(to: &str, body: &str) -> Vec<u8> {
+        format!(
+            "Authentication-Results: mx.google.com;\r\n       dkim=pass header.i=@tm.openai.com header.s=s1 header.b=AbCdEfGh\r\n\
+             DKIM-Signature: v=1; a=rsa-sha256; d=tm.openai.com; s=s1; h=from:to:subject; bh=xyz=; b=AbCdEfGhIjKl\r\n\
+             From: OpenAI <noreply@tm.openai.com>\r\nTo: {to}\r\nSubject: Your temporary ChatGPT login code\r\nMessage-ID: <c-{to}-{}@tm.openai.com>\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// Google 发到辅助邮箱（几个账号共用一个）的验证码：收件人是辅助邮箱，正文里写着是哪个账号的
+    fn google_eml(n: u32, named: &str, code: &str) -> Vec<u8> {
+        format!(
+            "Authentication-Results: mx.google.com;\r\n       dkim=pass header.i=@google.com header.s=s1 header.b=AbCdEfGh\r\n\
+             DKIM-Signature: v=1; a=rsa-sha256; d=google.com; s=s1; h=from:to:subject; bh=xyz=; b=AbCdEfGhIjKl\r\n\
+             From: Google <noreply@google.com>\r\nTo: recovery@example.net\r\nSubject: Google Verification Code\r\nMessage-ID: <g{n}@google.com>\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\nWe received a request to access your Google Account {named} through your email address. Your Google verification code is: {code}\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_shared_recovery_address_does_not_hide_this_accounts_code() {
+        let w = World::with_rule("recovery", "google-code");
+        let (mine, other) = (google_eml(1, "alice@example.com", "284009"), google_eml(2, "carol@example.com", "999999"));
+        // carol 的那封更新：只看头分不出是谁的（收件人都是辅助邮箱），取了全文才知道不是 alice 的，不能挡住 alice 的那封
+        let mut src = source(vec![Round::Mails(vec![w.cand(1, &mine, 2.0), w.cand(2, &other, 1.0)])], &[(1, &mine), (2, &other)]);
+        let res = w.run(&mut src, &[], 10.0, true);
+        assert_eq!(
+            (res.code.as_str(), links(&w), res.rejected),
+            ("opened", vec!["284009".to_string()], vec![("to".to_string(), 1)])
+        );
+        // 取不到全文（连不上）时照样排上：打开前再取，取不到照连不上退避，不当成别的账号的
+        let w = World::with_rule("recovery-gone", "google-code");
+        let mut src = source(vec![Round::Mails(vec![w.cand(1, &mine, 1.0)])], &[(1, &mine)]);
+        src.gone = true;
+        let res = w.run(&mut src, &[], 5.0, false);
+        assert!(res.rejected.is_empty() && links(&w).is_empty(), "{res:?}");
+    }
+
+    #[test]
+    fn codes_are_handed_over_like_links() {
+        let w = World::with_rule("code", "openai-code");
+        let a = openai_eml("alice@example.com", "Enter this temporary verification code to continue:\n\n482913\n");
+        let res = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &[], 10.0, true);
+        assert_eq!((res.code.as_str(), links(&w)), ("opened", vec!["482913".to_string()]));
+        // 交出去过的不再交（和链接一样记在 used.json）
+        let again = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &[], 10.0, true);
+        assert_eq!((again.code.as_str(), again.used, links(&w).len()), ("none", 1, 1));
+    }
+
+    #[test]
+    fn a_code_mail_without_a_code_is_nocode() {
+        let w = World::with_rule("nocode", "openai-code");
+        let a = openai_eml("alice@example.com", "Hello, nothing here.");
+        let res = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &[], 5.0, false);
+        assert_eq!((res.rejected, links(&w).len()), (vec![("nocode".to_string(), 1)], 0));
+        let said = w.said.borrow();
+        assert!(said.iter().any(|s| s.contains("没找到验证码") && s.contains("没有复制") && s.contains("验证码")), "{said:?}");
+    }
+
+    #[test]
+    fn copy_failure_retries_then_says_how_to_copy_again() {
+        let w = World::with_rule("codefail", "openai-code");
+        let a = openai_eml("alice@example.com", "code: 482913");
+        let res =
+            w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &["fail", "fail", "fail"], 30.0, false);
+        assert_eq!((res.code.as_str(), links(&w).len()), ("fail", 3));
+        let said = w.said.borrow();
+        assert!(said.iter().any(|s| s.contains("没能放进剪贴板") && s.contains("mail open alice@example.com")), "{said:?}");
+    }
+
+    #[test]
+    fn copy_code_checks_the_shape_and_never_says_the_code() {
+        let rule = crate::cmd::mail::mail_rule("openai-code").unwrap();
+        let copied = RefCell::new(Vec::new());
+        let notes = RefCell::new(Vec::new());
+        let copy = |ok: bool| {
+            let copied = &copied;
+            move |c: &str| {
+                copied.borrow_mut().push(c.to_string());
+                ok
+            }
+        };
+        let notify = |t: &str, s: &str, b: &str| notes.borrow_mut().push(format!("{t}|{s}|{b}"));
+        for bad in ["12345", "123456789", "12a456", "１２３４５６", ""] {
+            assert_eq!(mail_copy_code("w-1(alice@example.com)", rule, bad, &copy(true), &notify), "refused", "{bad}");
+        }
+        assert!(copied.borrow().is_empty() && notes.borrow().is_empty(), "样子不对的不放进剪贴板");
+        assert_eq!(mail_copy_code("w-1(alice@example.com)", rule, "482913", &copy(false), &notify), "fail");
+        assert!(notes.borrow().is_empty(), "没放进去不弹");
+        assert_eq!(mail_copy_code("w-1(alice@example.com)", rule, "482913", &copy(true), &notify), "ok");
+        assert_eq!(copied.borrow().as_slice(), ["482913", "482913"]);
+        assert_eq!(notes.borrow().as_slice(), ["OpenAI 的验证码|w-1|已复制到剪贴板：在登录页上粘贴（⌘V）"], "通知里没有验证码本身");
     }
 }

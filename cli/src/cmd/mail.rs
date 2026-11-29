@@ -1,15 +1,16 @@
-//! 邮箱助手（cca mail，只在 macOS 上）：Claude 账号的邮箱转发到一个 Gmail。账号登录时 Anthropic 发来的登录邮件，cca 经 IMAP
-//! （imap.gmail.com:993，Gmail 的应用专用密码）只读地找到它，把里面的登录链接交给这个账号专属的 Chrome 打开。
+//! 邮箱助手（cca [codex|agy] mail，只在 macOS 上）：账号的邮箱转发到一个 Gmail。账号登录时发来的登录邮件，cca 经 IMAP
+//! （imap.gmail.com:993，Gmail 的应用专用密码）只读地找到它：Claude 的（Anthropic 发的登录链接）交给这个账号专属的 Chrome 打开，
+//! ChatGPT 的（OpenAI 发的验证码）、Antigravity 的（Google 发到账号或者它的辅助邮箱的验证码）放进剪贴板（`Gives`）。
 //! 对应 PY_SRC 的 `mail_knob` 到 `cmd_mail_link_check`：mail-setup / status / ready / get-user / forget / trust-forwarder / test /
 //! open / watch / link-check、gui-mail-list。
 //!
 //! 分层（各在 mail/ 下的一份文件里）：路（route：照 macOS 的系统代理，不读环境变量——cca 起的进程里 https_proxy 是账号的出口）→
 //! 隧道和 TLS（route：照常校验证书）→ 只读的 IMAP（imap：EXAMINE、UID SEARCH、BODY.PEEK，没有通用的命令入口）→ 核对
-//! （judge：只信 Gmail 自己写的验证结果和 Anthropic 签过名的邮件头）→ 取链接（`MailRule::link_ok`）→ 盯邮箱（hunt）→ 打开
-//! （cca _mail-open，链接经 stdin）。各站点的认法只在 `MAIL_RULES` 里，`Tool::mail_rules` 指过去。子命令在 cmds 里，
+//! （judge：只信 Gmail 自己写的验证结果和发件的公司签过名的邮件头）→ 取链接（`MailRule::link_ok`）或验证码（judge 的 `mail_code`）
+//! → 盯邮箱（hunt）→ 交出去（链接经 stdin 给 cca _mail-open；验证码经 stdin 给 pbcopy）。各站点的认法只在 `MAIL_RULES` 里，`Tool::mail_rules` 指过去。子命令在 cmds 里，
 //! 这一份放常量、设置（config.json 的 mail 一节：`mail_cfg`、`mail_view`、`mail_ready`、`mail_last`）和各层共用的小东西。
 //!
-//! 链接是一次性的登录凭证：不打印、不记日志、不存盘、不进环境变量，只交给这个账号的 Chrome。应用专用密码只从钥匙串读、
+//! 链接是一次性的登录凭证：不打印、不记日志、不存盘、不进环境变量，只交给这个账号的 Chrome。验证码也一样不打印、不存盘，只放进剪贴板。应用专用密码只从钥匙串读、
 //! 只在进程里经 TLS 交给 Gmail 的 LOGIN，不进任何进程的命令行、环境变量、文件和出错信息。
 //!
 //! 原来靠 Python 标准库的 imaplib、email、html.parser、ssl；这里是照 CPython 3.14 的行为手写的（codec、message、header、
@@ -33,7 +34,7 @@ use crate::core::ctx::cfg_save;
 use crate::core::model::{acct_id, cfg_load, parse_key};
 use crate::core::policy::policy_sources;
 use crate::core::team::{grants, unreadable_grants};
-use crate::core::tool::{claude, t, Kind};
+use crate::core::tool::{t, tools};
 use crate::dict;
 use crate::py::fs::{self, load_json};
 use crate::py::obj::{str_list, Dict, V};
@@ -94,26 +95,37 @@ pub const MAIL_PUBLIC: &[&str] = &[
 ];
 /// Gmail 地址（小写；也是钥匙串的账户名，交给 security -i）
 pub static MAIL_ADDR_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$"));
-/// 先只取这些头来核对（Reply-To 给信任中转的判定：中转标注原件来自 Anthropic）
+/// 先只取这些头来核对（Reply-To 给信任中转的判定：中转标注原件来自发件的公司）
 pub const MAIL_HDRS: &[&str] = &["FROM", "TO", "SUBJECT", "REPLY-TO", "MESSAGE-ID", "AUTHENTICATION-RESULTS", "DKIM-SIGNATURE"];
-/// 这几个头必须在 Anthropic 的签名里、各只有一个：签名之外的头谁都能改、能加
+/// 这几个头必须在发件的公司的签名里、各只有一个：签名之外的头谁都能改、能加
 pub const MAIL_SIGNED: &[&str] = &["from", "to", "subject"];
 pub const MAIL_MONTHS: &[&str] = &["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 pub const MAIL_PROXY_HINT: &str = "连 Gmail 的方式可以指定：cca mail setup --proxy socks5://127.0.0.1:7897（direct 是直连）";
-pub const MAIL_ORDER: &[&str] = &["old", "subject", "dup", "from", "dkim", "unsigned", "to", "nolink"];
+pub const MAIL_ORDER: &[&str] = &["old", "subject", "dup", "from", "dkim", "unsigned", "to", "nolink", "nocode"];
 
-/// 没通过核对的原因（按核对的先后）；refused 是 cca _mail-open 不肯打开（不是 mail_judge 的结果，不进 MAIL_ORDER）
+/// 没通过核对的原因（按核对的先后）；refused 是交出去之前再核对一遍时没通过（cca _mail-open 不肯打开、验证码的样子不对；
+/// 不是 mail_judge 的结果，不进 MAIL_ORDER）。发件的公司照这个工具的规则说（三种工具各一条：Anthropic、OpenAI、Google）
 pub fn mail_why(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "old" => "是这次登录开始以前收到的",
-        "subject" => "标题不像登录邮件",
-        "dup" => "发件人、收件人或标题的邮件头有好几个（邮件被加过东西）",
-        "from" => "发件人不是 Anthropic",
-        "dkim" => "Gmail 的验证结果里没有 Anthropic 的签名通过（转发时邮件被改过，或者不是 Anthropic 发的）",
-        "unsigned" => "发件人、收件人、标题不全在 Anthropic 的签名里，认不出是不是发给这个账号的",
-        "to" => "收件人不是这个账号的邮箱",
-        "nolink" => "邮件里没找到登录链接（邮件的格式变了？）",
-        "refused" => "打开之前再核对一遍链接时没通过",
+    let v = mail_rules().first().map_or("Anthropic", |r| r.vendor);
+    Some(match (code, v) {
+        ("old", _) => "是这次登录开始以前收到的",
+        ("subject", _) => "标题不像登录邮件",
+        ("dup", _) => "发件人、收件人或标题的邮件头有好几个（邮件被加过东西）",
+        ("from", "OpenAI") => "发件人不是 OpenAI",
+        ("from", "Google") => "发件人不是 Google 发验证码的地址",
+        ("from", _) => "发件人不是 Anthropic",
+        ("dkim", "OpenAI") => "Gmail 的验证结果里没有 OpenAI 的签名通过（转发时邮件被改过，或者不是 OpenAI 发的）",
+        ("dkim", "Google") => "Gmail 的验证结果里没有 Google 的签名通过（转发时邮件被改过，或者不是 Google 发的）",
+        ("dkim", _) => "Gmail 的验证结果里没有 Anthropic 的签名通过（转发时邮件被改过，或者不是 Anthropic 发的）",
+        ("unsigned", "OpenAI") => "发件人、收件人、标题不全在 OpenAI 的签名里，认不出是不是发给这个账号的",
+        ("unsigned", "Google") => "发件人、收件人、标题不全在 Google 的签名里，认不出是不是发给这个账号的",
+        ("unsigned", _) => "发件人、收件人、标题不全在 Anthropic 的签名里，认不出是不是发给这个账号的",
+        ("to", "Google") => "收件人不是这个账号的邮箱，签过名的正文里也没写着这个 Google 账号",
+        ("to", _) => "收件人不是这个账号的邮箱",
+        ("nolink", _) => "邮件里没找到登录链接（邮件的格式变了？）",
+        ("nocode", _) => "邮件里没找到验证码（邮件的格式变了？）",
+        ("refused", "Anthropic") => "打开之前再核对一遍链接时没通过",
+        ("refused", _) => "交出去之前再核对一遍验证码时没通过",
         _ => return None,
     })
 }
@@ -170,16 +182,34 @@ pub(crate) fn py_int(s: &str) -> Option<(bool, String)> {
 }
 
 /// 一类登录邮件的认法：MAIL_RULES 里一条一项（以后加 Console 的登录链接也是加一条规则；只认链接，邮件里的验证码装不下）
+/// 登录邮件里交出去的是什么
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gives {
+    /// 登录链接（Claude）：经 stdin 交给 cca _mail-open，在账号专属的 Chrome 里打开
+    Link,
+    /// 验证码（ChatGPT、Antigravity）：经 stdin 交给 pbcopy 放进剪贴板，用户在登录页上粘贴；不打印、不存盘
+    Code,
+}
+
 pub struct MailRule {
     pub name: &'static str,
     pub what: &'static str,
+    /// 谁发的（给人看：「发件人不是 OpenAI」「OpenAI 发来的验证码」）
+    pub vendor: &'static str,
+    pub gives: Gives,
     /// 发件人和 DKIM 签名的域名（按标签认后缀：mail.anthropic.com 算，evilanthropic.com 不算）
     pub domains: &'static [&'static str],
+    /// 发件人只认这几个地址（小写、原样相等）；空的是 domains 下面的哪个地址都行。Google 用同一个域名发日历邀请、共享文档这些
+    /// 别人能写内容的邮件，只认它发验证码的地址
+    pub senders: &'static [&'static str],
+    /// 收件人不是这个账号时，签名盖住整个正文（DKIM 没有 l=）、正文里写着这个账号的邮箱也算：Google 把验证码发到账号的辅助邮箱，
+    /// 正文写明是哪个 Google 账号。只取了头的时候看不到正文，这一条留到取了全文再核对（judge 的 mail_judge_body）
+    pub body_names: bool,
     /// 标题：原来是不分大小写的正则，用了前瞻；这里一条正则对一个手写的判断
     pub subjects: &'static [fn(&str) -> bool],
     /// 在 Gmail 上粗筛的 IMAP 搜索条件（只为少取几封，本地照样逐项核对）
     pub search: &'static [&'static str],
-    /// 链接的主机（原样相等）
+    /// 链接的主机（原样相等；交出去的是验证码的规则没有）
     pub hosts: &'static [&'static str],
     /// 链接的路径（原样相等；/ 结尾的按前缀）
     pub paths: &'static [&'static str],
@@ -198,7 +228,11 @@ impl MailRule {
     /// 是不是这一类的登录链接：https、主机原样相等（挡住 claude.ai.evil.com、claude.ai@evil.com、带端口、大写这些写法）、
     /// 路径在名单里；只有可见的 ASCII，没有引号、尖括号、反斜杠，不超过 2048 个字符
     pub fn link_ok(&self, url: &str) -> bool {
-        if text::len(url) > 2048 || !re!(r"^[\x21-\x7e]+$").matches(url) || re!(r"[\x22\x27<>\\]").found(url) {
+        if self.gives != Gives::Link
+            || text::len(url) > 2048
+            || !re!(r"^[\x21-\x7e]+$").matches(url)
+            || re!(r"[\x22\x27<>\\]").found(url)
+        {
             return false;
         }
         let Ok(u) = urlsplit(url) else {
@@ -263,15 +297,81 @@ fn subject_claude_login(s: &str) -> bool {
 /// no-reply-<随机>@mail.anthropic.com，Gmail 验 dkim=pass mail.anthropic.com。帮助中心写的是 Secure link to log in to
 /// Claude.ai、也有人收到过 Your secure link to Claude.ai is here，一并认。标题里 claude 后面那个词是应用名（attacker 能把 OAuth
 /// 应用取名叫别的，比如见过 Your secure link to Verification Portal is here）：所以只认应用名是 Claude / Claude.ai 的，别的不开
-pub static MAIL_RULES: [MailRule; 1] = [MailRule {
-    name: "claude-login",
-    what: "claude.ai 的登录链接",
-    domains: &["anthropic.com"],
-    subjects: &[subject_claude_login],
-    search: &["OR", "FROM", "\"anthropic.com\"", "SUBJECT", "\"secure link\""],
-    hosts: &["claude.ai"],
-    paths: &["/magic-link"],
-}];
+/// 标题先把连着的空白并成一个空格、去掉两头的，再整个对上其中一条（不分大小写）
+fn subject_is(s: &str, re: &Re) -> bool {
+    re.fullmatch(&text::split_ws(s).join(" ")).is_some()
+}
+
+/// OpenAI 登录时发的验证码（用邮箱登录、没有密码，或者新设备要验证邮箱时）：Your ChatGPT code is 123456、Your temporary
+/// ChatGPT login code、Your temporary OpenAI login code 这些（网上见到的样子，还没拿真邮件核对过），也认中文的写法。
+/// 只认整个标题是这种句式的：OpenAI 发的别的邮件里有别人能写的字（工作空间的名字这些），挡在外面
+fn subject_openai_code(s: &str) -> bool {
+    subject_is(
+        s,
+        re!(
+            r"(?:your (?:temporary )?(?:chatgpt|openai) (?:login |log-in |sign-in |verification )?code(?: is:? [0-9]{6,8})?|[0-9]{6,8} is your (?:chatgpt|openai) (?:login |verification )?code|(?:你|您)的 ?(?:chatgpt|openai) ?(?:临时)?(?:登录)?(?:验证码|代码)(?:是|为)?[:：]? ?(?:[0-9]{6,8})?)",
+            crate::py::re::I
+        ),
+    )
+}
+
+/// Google 要验证身份时发的验证码（新设备上登录 Google 账号，选了「把验证码发到辅助邮箱」时；标题 Google Verification Code，
+/// 正文「We received a request to access your Google Account 账号 through your email address. Your Google verification
+/// code is: 123456」），也认中文的写法。日历邀请、共享文档这些的标题里有别人能写的字：只认整个标题是这几种的
+fn subject_google_code(s: &str) -> bool {
+    subject_is(
+        s,
+        re!(
+            r"(?:google verification code|[0-9]{6,8} is your google verification code|email verification code:? ?[0-9]{6,8}|google ?(?:验证码|驗證碼)|(?:电子邮件|電子郵件)(?:验证码|驗證碼)[:：]? ?[0-9]{6,8})",
+            crate::py::re::I
+        ),
+    )
+}
+
+/// 各条规则（`Tool::mail_rules` 按名字指过来；三种工具各一条）
+pub static MAIL_RULES: [MailRule; 3] = [
+    MailRule {
+        name: "claude-login",
+        what: "claude.ai 的登录链接",
+        vendor: "Anthropic",
+        gives: Gives::Link,
+        domains: &["anthropic.com"],
+        senders: &[],
+        body_names: false,
+        subjects: &[subject_claude_login],
+        search: &["OR", "FROM", "\"anthropic.com\"", "SUBJECT", "\"secure link\""],
+        hosts: &["claude.ai"],
+        paths: &["/magic-link"],
+    },
+    // ChatGPT（Codex）：OpenAI 的验证码邮件发给账号的邮箱，发件人在 openai.com 下面（像 noreply@tm.openai.com），签名也是
+    MailRule {
+        name: "openai-code",
+        what: "ChatGPT 的登录验证码",
+        vendor: "OpenAI",
+        gives: Gives::Code,
+        domains: &["openai.com"],
+        senders: &[],
+        body_names: false,
+        subjects: &[subject_openai_code],
+        search: &["OR", "FROM", "\"openai.com\"", "SUBJECT", "\"ChatGPT\""],
+        hosts: &[],
+        paths: &[],
+    },
+    // Antigravity：Google 账号的验证码。发到账号本身的（Gmail 账号多半不会）照收件人认，发到辅助邮箱的照签过名的正文认
+    MailRule {
+        name: "google-code",
+        what: "Google 账号的验证码",
+        vendor: "Google",
+        gives: Gives::Code,
+        domains: &["google.com"],
+        senders: &["noreply@google.com", "no-reply@accounts.google.com"],
+        body_names: true,
+        subjects: &[subject_google_code],
+        search: &["OR", "FROM", "\"google.com\"", "SUBJECT", "\"verification code\""],
+        hosts: &[],
+        paths: &[],
+    },
+];
 
 /// `MAIL_RULES[名字]`
 pub fn mail_rule(name: &str) -> Option<&'static MailRule> {
@@ -442,14 +542,14 @@ pub fn mail_cfg(c: &Dict, key: Option<&str>) -> Option<Dict> {
 }
 
 /// 账号页的邮箱助手状态（_gui state；只读 config.json 和 Team 的配置，不碰钥匙串）：{configured, user, source, auto, forwarder, team_forwarders,
-/// team_gmail}。source：account（这个账号单独用的 Gmail：这台设备给它配的，或者 Team 给的）| default（用默认那个）| None（没配置）。
+/// team_gmail, gives}。gives：登录邮件里交出去的是什么（link：在账号的浏览器里打开登录链接；code：验证码放进剪贴板）。source：account（这个账号单独用的 Gmail：这台设备给它配的，或者 Team 给的）| default（用默认那个）| None（没配置）。
 /// forwarder：这个账号登记的「信任转发中转」域名（不安全开关，默认 null）。team：这个账号是哪个 Team 给的（gui 已经算好的编号）：
 /// 它信任哪些转发中转照那个 Team 的（team_forwarders：{team, team_name, domains, local}，domains 是 Team 给每个账号的加上单独给它的，
 /// local 是这台设备登记过的、现在不算数的那个），
 /// forwarder 是 null；不是 Team 给的账号 team_forwarders 是 null。那个 Team 给了它收登录邮件的 Gmail（account_gmail，3.8.0 起）时
 /// user 是 Team 给的、source 是 account，team_gmail 是 {team, team_name, user, local}（local：这台设备给它单独配过、现在不算数的那个
 /// Gmail，没有是 null）；没给是 null
-pub fn mail_view(c: &Dict, key: &str, team: Option<&str>) -> Dict {
+pub fn mail_view(c: &Dict, key: &str, team: Option<&str>, tool: &crate::core::tool::Tool) -> Dict {
     let d = match mail_cfg(c, Some(key)) {
         Some(m) => {
             dict! { "configured" => true, "user" => m.at("user"), "source" => m.at("source"), "auto" => m.at("auto"), "forwarder" => m.at("forwarder") }
@@ -480,6 +580,8 @@ pub fn mail_view(c: &Dict, key: &str, team: Option<&str>) -> Dict {
         }
         None => d.set("team_gmail", V::None),
     }
+    // 照这个账号的工具（_gui state 在一个进程里列三种工具的账号：不能照当前工具 t()）
+    d.set("gives", if gives_of(tool) == Gives::Code { "code" } else { "link" });
     d
 }
 
@@ -530,16 +632,21 @@ pub fn doc_forwarders(d: &Dict) -> Vec<String> {
     fwd_norm(items.iter().filter_map(|x| team_fwd_check(x.as_str()?).ok()))
 }
 
-/// 一份 Team 的配置（Team 给这台设备的配置、admin.json 的 config）里单独给某几个 Claude 账号的转发中转（account_forwarders：
-/// {邮箱: [域名…]}，3.8.0 起）：每一份照 doc_forwarders 一样逐项过 team_fwd_check、fwd_norm，不合格的跳过；只要这份配置里的 Claude 账号的
-/// （去掉了的账号留下的不算），空的不要，照邮箱排好
+/// 这份 Team 的配置里有没有这个邮箱的官方账号（哪种工具的都算：三种工具都有登录邮件；3.8.0 只认 Claude 的）
+pub fn doc_has_account(d: &Dict, email: &str) -> bool {
+    let Some(a) = d.dict("accounts") else { return false };
+    tools().iter().filter(|t| !t.mail_rules.is_empty()).any(|t| a.dict(t.name).is_some_and(|m| m.has(email)))
+}
+
+/// 一份 Team 的配置（Team 给这台设备的配置、admin.json 的 config）里单独给某几个账号的转发中转（account_forwarders：
+/// {邮箱: [域名…]}，3.8.0 起）：每一份照 doc_forwarders 一样逐项过 team_fwd_check、fwd_norm，不合格的跳过；只要这份配置里还有的账号的
+/// （哪种工具的都算：doc_has_account；去掉了的账号留下的不算），空的不要，照邮箱排好
 pub fn doc_acct_forwarders(d: &Dict) -> Vec<(String, Vec<String>)> {
     let Some(m) = d.dict("account_forwarders") else { return Vec::new() };
-    let mine = d.dict("accounts").and_then(|a| a.dict(claude().name)).unwrap_or_default();
     let mut out: Vec<(String, Vec<String>)> = m
         .items()
         .into_iter()
-        .filter(|(e, _)| mine.has(e))
+        .filter(|(e, _)| doc_has_account(d, e))
         .filter_map(|(e, l)| {
             let list = fwd_norm(l.as_list()?.items().iter().filter_map(|x| team_fwd_check(x.as_str()?).ok()));
             if list.is_empty() {
@@ -553,7 +660,7 @@ pub fn doc_acct_forwarders(d: &Dict) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// 一个 Team 信任的转发中转的整份：给它的每个 Claude 账号的（mail_forwarders）和单独给某几个账号的（account_forwarders）。一个账号实际
+/// 一个 Team 信任的转发中转的整份：给它的每个账号的（mail_forwarders）和单独给某几个账号的（account_forwarders）。一个账号实际
 /// 信任的是两份合起来的（for_account）；以前的 cca 只认得前一份（单独给的在那里照一个都不信：往不信的那边错）
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FwdSet {
@@ -598,7 +705,7 @@ impl FwdSet {
         fwd_widens(&self.team, &new.team) || new.accts.iter().any(|(e, l)| fwd_widens(self.own(e), l))
     }
 
-    /// 问同意时说的，接在「确定让「Team 的名字」给的 Claude 账号」后面：new 里比这一份宽的那几份，给每个账号的说「信任转发中转 a、b」，
+    /// 问同意时说的，接在「确定让「Team 的名字」给的账号」后面：new 里比这一份宽的那几份，给每个账号的说「信任转发中转 a、b」，
     /// 单独给账号的说「邮箱 信任转发中转 a、b」，几份之间用「；」；只有单独给账号的那几份时前面空一格
     pub fn widen_phrase(&self, new: &FwdSet) -> String {
         let team = fwd_widens(&self.team, &new.team);
@@ -634,7 +741,7 @@ pub struct TeamFwd {
     pub domains: Vec<String>,
 }
 
-/// 编号是 tid 的 Team 给这个邮箱的 Claude 账号的名单（照它给这台设备的配置；这台设备不在它里面、还没同步到配置是 None）
+/// 编号是 tid 的 Team 给这个邮箱的账号的名单（照它给这台设备的配置；这台设备不在它里面、还没同步到配置是 None）
 pub fn team_fwd(tid: &str, email: &str) -> Option<TeamFwd> {
     let gs = grants();
     let g = gs.iter().find(|g| g.id == tid)?;
@@ -642,9 +749,9 @@ pub fn team_fwd(tid: &str, email: &str) -> Option<TeamFwd> {
     Some(TeamFwd { tid: g.id.clone(), team: g.name.clone(), domains: set.for_account(&email) })
 }
 
-/// 这个邮箱的 Claude 账号是 Team 给的：它信任哪些转发中转由那个 Team 定（同一个账号在两个 Team 里，先加入的算数：policy_sources）
+/// 这个工具里这个邮箱的账号是 Team 给的：它信任哪些转发中转由那个 Team 定（同一个账号在两个 Team 里，先加入的算数：policy_sources）
 pub fn team_fwd_of(email: &str) -> Option<TeamFwd> {
-    team_fwd(&policy_sources(claude()).str(&email.to_lowercase())?, email)
+    team_fwd(&policy_sources(t()).str(&email.to_lowercase())?, email)
 }
 
 /// Team 的配置里「收登录邮件的 Gmail」（account_gmail）一项的地址、应用专用密码最多多长（字节；doc_problems 只查这个样子）
@@ -687,26 +794,29 @@ impl Gmail {
     }
 }
 
-/// 一份 Team 的配置（Team 给这台设备的配置、admin.json 的 config）里单独给某几个 Claude 账号的收登录邮件的 Gmail（account_gmail：
-/// {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}，3.8.0 起）：一项项过 Gmail::of，不对的跳过；只要这份配置里的 Claude 账号的
-/// （去掉了的账号留下的不算），照邮箱排好
+/// 一份 Team 的配置（Team 给这台设备的配置、admin.json 的 config）里单独给某几个账号的收登录邮件的 Gmail（account_gmail：
+/// {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}，3.8.0 起）：一项项过 Gmail::of，不对的跳过；只要这份配置里还有的账号的
+/// （哪种工具的都算：doc_has_account；去掉了的账号留下的不算），照邮箱排好
 pub fn doc_acct_gmail(d: &Dict) -> Vec<(String, Gmail)> {
     let Some(m) = d.dict("account_gmail") else { return Vec::new() };
-    let mine = d.dict("accounts").and_then(|a| a.dict(claude().name)).unwrap_or_default();
-    let mut out: Vec<(String, Gmail)> =
-        m.items().into_iter().filter(|(e, _)| mine.has(e)).filter_map(|(e, v)| Some((e.to_string(), Gmail::of(&v)?))).collect();
+    let mut out: Vec<(String, Gmail)> = m
+        .items()
+        .into_iter()
+        .filter(|(e, _)| doc_has_account(d, e))
+        .filter_map(|(e, v)| Some((e.to_string(), Gmail::of(&v)?)))
+        .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
 
-/// Team 给的 Claude 账号收登录邮件用的 Gmail
+/// Team 给的账号收登录邮件用的 Gmail
 pub struct TeamGmail {
     pub tid: String,
     pub team: String,
     pub gmail: Gmail,
 }
 
-/// 编号是 tid 的 Team 给这个邮箱的 Claude 账号的 Gmail（照它给这台设备的配置；没给、这台设备不在它里面、还没同步到配置是 None）
+/// 编号是 tid 的 Team 给这个邮箱的账号的 Gmail（照它给这台设备的配置；没给、这台设备不在它里面、还没同步到配置是 None）
 pub fn team_gmail(tid: &str, email: &str) -> Option<TeamGmail> {
     let gs = grants();
     let g = gs.iter().find(|g| g.id == tid)?;
@@ -715,18 +825,18 @@ pub fn team_gmail(tid: &str, email: &str) -> Option<TeamGmail> {
     Some(TeamGmail { tid: g.id.clone(), team: g.name.clone(), gmail })
 }
 
-/// 这个邮箱的 Claude 账号是 Team 给的、那个 Team 又给了它收登录邮件的 Gmail（同一个账号在两个 Team 里，先加入的算数：policy_sources）
+/// 这个工具里这个邮箱的账号是 Team 给的、那个 Team 又给了它收登录邮件的 Gmail（同一个账号在两个 Team 里，先加入的算数：policy_sources）
 pub fn team_gmail_of(email: &str) -> Option<TeamGmail> {
-    team_gmail(&policy_sources(claude()).str(&email.to_lowercase())?, email)
+    team_gmail(&policy_sources(t()).str(&email.to_lowercase())?, email)
 }
 
-/// 这个账号连 Gmail 时实际用的设置（cca mail open、登录时盯邮箱、App 的登录邮件列表照它；mail_cfg 只看 config.json）：Team 给的 Claude
+/// 这个账号连 Gmail 时实际用的设置（cca mail open、登录时盯邮箱、App 的登录邮件列表照它；mail_cfg 只看 config.json）：Team 给的
 /// 账号、那个 Team 又给了它收登录邮件的 Gmail（account_gmail）时地址换成 Team 给的（source 是 account，多一项 team：Team 的编号，密码
 /// 照 mail_secret 到那个 Team 的配置里取），这台设备给它配的 Gmail 不算数；登录时自动打开、连接方式还照这台设备的（这个账号单独的 →
 /// 默认的 → 自动打开、照系统代理）。别的照 mail_cfg
 pub fn mail_use(c: &Dict, key: Option<&str>) -> Option<Dict> {
     let local = mail_cfg(c, key);
-    let Some(tg) = key.filter(|_| t().kind == Kind::Claude).and_then(|k| team_gmail_of(&parse_key(k).1)) else { return local };
+    let Some(tg) = key.and_then(|k| team_gmail_of(&parse_key(k).1)) else { return local };
     let m = local.unwrap_or_else(
         || dict! { "user" => "", "auto" => true, "proxy" => "system", "source" => "account", "forwarder" => V::None },
     );
@@ -752,17 +862,15 @@ pub fn mail_secret(m: &Dict, key: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// 这个账号信任的转发中转（判定登录邮件时用）：Team 给的 Claude 账号照 Team 的名单（这台设备登记的不算），别的照这台设备登记的（0 或 1 个）。
-/// 有 Team 的配置读不出来时（unreadable_grants：说不准这个账号是不是它给的、它信不信），Claude 账号这台设备登记的也先不算：一个都不信
+/// 这个账号信任的转发中转（判定登录邮件时用）：Team 给的账号照 Team 的名单（这台设备登记的不算），别的照这台设备登记的（0 或 1 个）。
+/// 有 Team 的配置读不出来时（unreadable_grants：说不准这个账号是不是它给的、它信不信），这台设备登记的也先不算：一个都不信
+/// （3.8.0 只有 Claude 账号照 Team 的；ChatGPT、Antigravity 的账号那时还没有邮箱助手）
 pub fn mail_forwarders(c: &Dict, key: &str) -> Vec<String> {
-    let is_claude = t().kind == Kind::Claude;
-    if is_claude {
-        if let Some(f) = team_fwd_of(&parse_key(key).1) {
-            return f.domains;
-        }
+    if let Some(f) = team_fwd_of(&parse_key(key).1) {
+        return f.domains;
     }
     let Some(f) = mail_cfg(c, Some(key)).and_then(|m| m.str("forwarder")) else { return Vec::new() };
-    if is_claude && !unreadable_grants().is_empty() {
+    if !unreadable_grants().is_empty() {
         return Vec::new();
     }
     vec![f.to_string()]
@@ -770,7 +878,7 @@ pub fn mail_forwarders(c: &Dict, key: &str) -> Vec<String> {
 
 pub fn mail_pw_problem(rc: i32) -> String {
     if rc == 44 {
-        format!("{}里没有应用专用密码：运行 cca mail setup", keystore_name())
+        format!("{}里没有应用专用密码：运行 {} mail setup", keystore_name(), t().cmd)
     } else {
         format!("{}读不了应用专用密码（锁着？）：解锁后再试", keystore_name())
     }
@@ -787,7 +895,7 @@ pub fn mail_ready(c: Option<&Dict>, key: Option<&str>) -> R<(Dict, String, Route
         }
     };
     let Some(m) = mail_use(c, key) else {
-        return die("还没配置邮箱助手：运行 cca mail setup");
+        return die(format!("还没配置邮箱助手：运行 {} mail setup", t().cmd));
     };
     let pw = match mail_secret(&m, key) {
         Ok(pw) => pw,
@@ -818,6 +926,21 @@ pub fn mail_rules() -> Vec<&'static MailRule> {
     t().mail_rules.iter().filter_map(|n| mail_rule(n)).collect()
 }
 
+/// 这个工具的登录邮件是谁发的（规则里写的 vendor：Anthropic、OpenAI、Google；没有规则是空的）
+pub fn vendor_of(tool: &crate::core::tool::Tool) -> &'static str {
+    tool.mail_rules.iter().find_map(|n| mail_rule(n)).map_or("", |r| r.vendor)
+}
+
+/// 这个工具的登录邮件里交出去的是什么（各工具的规则都是同一种：Claude 是链接，ChatGPT、Antigravity 是验证码）
+pub fn mail_gives() -> Gives {
+    gives_of(t())
+}
+
+/// 这个工具的登录邮件里交出去的是什么（它的第一条规则的；没有规则的当链接）
+pub fn gives_of(tool: &crate::core::tool::Tool) -> Gives {
+    tool.mail_rules.iter().find_map(|n| mail_rule(n)).map_or(Gives::Link, |r| r.gives)
+}
+
 /// config.json 里引用到的所有 Gmail 地址（默认 + 各账号覆盖），小写：换地址、移除时据此清钥匙串。
 /// 原来是集合；这里按出现的先后（默认的在前），不重复
 pub fn mail_all_addrs(c: &Dict) -> Vec<String> {
@@ -834,19 +957,21 @@ pub fn mail_all_addrs(c: &Dict) -> Vec<String> {
     out
 }
 
-/// 清掉 config.json 里已经不在 Claude 账号表里的账号的 mail 覆盖（cca rm / edit 删了账号后；cmd_secrets_forget 调），
-/// 地址没人再用了就删钥匙串里的应用专用密码。默认那个（mail.user）不动
+/// 清掉 config.json 里已经不在任何一个工具的账号表里的账号的 mail 覆盖（cca rm / edit 删了账号后；cmd_secrets_forget 调），
+/// 地址没人再用了就删钥匙串里的应用专用密码。默认那个（mail.user）不动。覆盖按 acct_id（照邮箱）记，同一个邮箱的 Claude、ChatGPT、
+/// Antigravity 账号共用一项：哪个工具里还有这个邮箱的账号都留着
 pub fn mail_forget_orphans() -> R<()> {
     let c = cfg_load()?;
     let Some(m) = c.dict("mail") else { return Ok(()) };
     let Some(accts) = m.dict("accounts").filter(|a| !a.is_empty()) else { return Ok(()) };
-    let mut live: Vec<String> = match load_json(&claude().table)? {
-        None => Vec::new(),
-        Some(V::Dict(table)) => table.keys().iter().map(|k| acct_id(k, claude())).collect(),
-        Some(_) => Vec::new(),
-    };
-    // 收起来的账号（Team 不再给的；3.6.0 以前关掉共享时收起来的）：不在账号表里，单独配的邮箱照样留着（再给回来时加回来）
-    live.extend(crate::core::policy::parked(&c, claude()).keys().iter().map(|a| a.to_string()));
+    let mut live: Vec<String> = Vec::new();
+    for tool in tools().iter() {
+        if let Some(V::Dict(table)) = load_json(&tool.table)? {
+            live.extend(table.keys().iter().map(|k| acct_id(k, tool)));
+        }
+        // 收起来的账号（Team 不再给的；3.6.0 以前关掉共享时收起来的）：不在账号表里，单独配的邮箱照样留着（再给回来时加回来）
+        live.extend(crate::core::policy::parked(&c, tool).keys().iter().map(|a| a.to_string()));
+    }
     let orphan: Vec<_> = accts.keys().into_iter().filter(|aid| !live.iter().any(|l| **l == **aid)).collect();
     if orphan.is_empty() {
         return Ok(());
@@ -1001,9 +1126,14 @@ mod tests {
                 let key = row.at(0);
                 same(mail_cfg(&cfg, key.as_str()), row.at(1), &format!("mail_cfg({what}, {key:?})"));
                 if let Some(k) = key.as_str() {
-                    let v = mail_view(&cfg, k, None);
+                    let v = mail_view(&cfg, k, None, t());
                     assert!(v.pop("team_forwarders").is_some_and(|x| x.is_none()), "不是 Team 给的账号：team_forwarders 是 null");
                     assert!(v.pop("team_gmail").is_some_and(|x| x.is_none()), "不是 Team 给的账号：team_gmail 是 null");
+                    assert_eq!(
+                        v.pop("gives").and_then(|g| g.as_str().map(str::to_string)).as_deref(),
+                        Some("link"),
+                        "Claude 的是登录链接"
+                    );
                     same(Some(v), row.at(2), &format!("mail_view({what}, {k:?})"));
                 }
             }
@@ -1018,7 +1148,7 @@ mod tests {
     }
 
     /// 各工具的 mail_rules 里写的名字 MAIL_RULES 里都有
-    /// （写错了的名字 `mail_rules()` 是跳过、不出错，所以更要守着），Codex 没有规则
+    /// （写错了的名字 `mail_rules()` 是跳过、不出错，所以更要守着），三种工具各一条
     #[test]
     fn every_rule_is_known() {
         for tool in crate::core::tool::tools() {
@@ -1026,8 +1156,20 @@ mod tests {
                 assert!(mail_rule(name).is_some(), "{name}");
             }
         }
-        assert!(crate::core::tool::codex().mail_rules.is_empty());
         assert_eq!(crate::core::tool::claude().mail_rules, ["claude-login"]);
+        assert_eq!(crate::core::tool::codex().mail_rules, ["openai-code"]);
+        assert_eq!(crate::core::tool::agy().mail_rules, ["google-code"]);
+        // 每个规则名只出现一次；一个工具里的规则交出去的是同一种（mail_gives 照第一条）
+        let names: Vec<&str> = MAIL_RULES.iter().map(|r| r.name).collect();
+        assert!(names.iter().all(|n| names.iter().filter(|x| *x == n).count() == 1), "{names:?}");
+        for tool in crate::core::tool::tools() {
+            let rules: Vec<_> = tool.mail_rules.iter().filter_map(|n| mail_rule(n)).collect();
+            assert!(rules.windows(2).all(|w| w[0].gives == w[1].gives), "{}", tool.name);
+        }
+        // 交出去的是验证码的规则不认任何链接
+        for r in MAIL_RULES.iter().filter(|r| r.gives == Gives::Code) {
+            assert!(r.hosts.is_empty() && !r.link_ok("https://claude.ai/magic-link#x"), "{}", r.name);
+        }
     }
 
     /// CCA_MAIL_POLL / CCA_MAIL_RETRY 写成各种样子时取到多少（默认值 3）
@@ -1056,7 +1198,7 @@ mod tests {
     /// Team 的「信任的转发中转」：一项项怎么查、整份怎么规整、什么算宽了、设备上读配置里的那一份
     #[test]
     fn team_gmail_entries() {
-        // Team 给的收登录邮件的 Gmail（account_gmail）：只要这份配置里的 Claude 账号的，地址、密码不对的跳过；Debug 里没有密码
+        // Team 给的收登录邮件的 Gmail（account_gmail）：只要这份配置里还有的账号的（哪种工具的都算），地址、密码不对的跳过；Debug 里没有密码
         let doc = |s: &str| crate::py::json::loads(s).unwrap().as_dict().unwrap();
         let d = doc(
             r#"{"accounts": {"claude": {"a@example.com": "US-A", "b@example.com": "US-A", "c@example.com": "US-A", "d@example.com": "US-A"},
@@ -1069,8 +1211,12 @@ mod tests {
                               "gone@example.com": {"user": "g@example.com", "password": "abcdefghijklmnop"}}}"#,
         );
         let got = doc_acct_gmail(&d);
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].0, "a@example.com");
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(
+            (got[0].0.as_str(), got[1].0.as_str()),
+            ("a@example.com", "e@example.com"),
+            "ChatGPT 的账号也算，去掉了的账号的不算"
+        );
         assert_eq!(
             (got[0].1.user.as_str(), got[0].1.password.as_str()),
             ("inbox.a@example.com", "abcdefghijklmnop"),
@@ -1128,7 +1274,7 @@ mod tests {
         );
         assert!(doc_forwarders(&doc(r#"{"mail_forwarders": "relay.example.com"}"#)).is_empty(), "不是列表：一个都不信任");
         assert!(doc_forwarders(&doc("{}")).is_empty());
-        // 单独给账号的（account_forwarders）：只要这份配置里的 Claude 账号的，每一份照样过一遍、规整；合起来是这个账号实际信任的
+        // 单独给账号的（account_forwarders）：只要这份配置里还有的账号的（哪种工具的都算），每一份照样过一遍、规整；合起来是这个账号实际信任的
         let d = doc(
             r#"{"accounts": {"claude": {"a@example.com": "US-A", "b@example.com": "US-A"}, "codex": {"c@example.com": "US-A"}},
             "mail_forwarders": ["relay.example.com"],
@@ -1138,8 +1284,11 @@ mod tests {
         let set = FwdSet::of(&d);
         assert_eq!(
             set.accts,
-            [("a@example.com".to_string(), v(&["a.relay.example.com", "b.example.net"]))],
-            "不合格的跳过、空的不要、不是这份配置里的 Claude 账号的不算"
+            [
+                ("a@example.com".to_string(), v(&["a.relay.example.com", "b.example.net"])),
+                ("c@example.com".to_string(), v(&["c.example.org"]))
+            ],
+            "不合格的跳过、空的不要、不是这份配置里的账号的不算（ChatGPT 的账号也算）"
         );
         assert_eq!(set.for_account("a@example.com"), v(&["b.example.net", "relay.example.com"]), "合起来、去掉被盖住的");
         assert_eq!((set.for_account("b@example.com"), set.own("b@example.com").len()), (v(&["relay.example.com"]), 0));
@@ -1159,12 +1308,12 @@ mod tests {
         assert_eq!(set.widen_phrase(&more), " b@example.com 信任转发中转 c.example.org");
         assert_eq!(
             FwdSet::default().widen_phrase(&set),
-            "信任转发中转 relay.example.com；a@example.com 信任转发中转 a.relay.example.com、b.example.net"
+            "信任转发中转 relay.example.com；a@example.com 信任转发中转 a.relay.example.com、b.example.net；c@example.com 信任转发中转 c.example.org"
         );
         assert_eq!(
             more.token(),
             crate::py::hash::sha256_hex(
-                "relay.example.com\na@example.com a.relay.example.com\na@example.com b.example.net\nb@example.com c.example.org"
+                "relay.example.com\na@example.com a.relay.example.com\na@example.com b.example.net\nb@example.com c.example.org\nc@example.com c.example.org"
             )[..16]
         );
         assert_eq!(more.with_own("b@example.com", Vec::new()), set, "空的是去掉");

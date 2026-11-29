@@ -2882,7 +2882,7 @@ agy_guard() {   # 这个版本的 agy 确实把登录存进账号目录的文件
 # agy 登录：agy 自己打出 Google 的登录网址、从终端读授权码（登录后跳到 antigravity.google 的页面上显示授权码，不回本机）。
 # 网址在账号专属的 Chrome 里打开（服务器上给出在 Mac 上运行的 login-page 那一行），授权码粘贴回这个终端
 agy_login() {
-	local mode=local
+	local mode=local rc
 	agy_guard
 	if login_remote; then mode=remote
 	else
@@ -2890,7 +2890,10 @@ agy_login() {
 		info "${ACC_NAME} 还没登录：正在它专属的浏览器窗口里打开 Google 的登录页${ACC_EMAIL:+（请用 ${ACC_EMAIL} 登录）}，登录后把页面上的授权码粘贴到这里"
 	fi
 	child_env
-	pyenv agy-login "$AGY_BIN" "$mode"   # 授权码由它从 fd 3 问（和 ask 一样），再交给 agy；agy 自己拿不到 fd 3
+	[ "$mode" = remote ] || mail_watch_start   # 邮箱助手（配置过的话）：Google 要验证码时，邮件一到就复制到剪贴板
+	pyenv agy-login "$AGY_BIN" "$mode"; rc=$?   # 授权码由它从 fd 3 问（和 ask 一样），再交给 agy；agy 自己拿不到 fd 3
+	mail_watch_stop
+	return $rc
 }
 # Codex 登录：经 codex 的 app-server 拿到登录网址，在这个账号专属的 Chrome 里打开（整个登录都走账号的出口），登录完成后
 # codex 自己把凭证写进这个账号的 auth.json。
@@ -2904,7 +2907,9 @@ codex_login() {   # 前台运行（Ctrl-C 能取消登录，不会留下占着 1
 	if login_remote; then   # 和 pyenv 一样，只是要直接是一条命令：取消时 remote_login 停的是它本身
 		remote_login env "${UNSETS[@]}" "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" "$HELPER" login-flow "$CODEX_BIN"; rc=$?
 	else
+		mail_watch_start   # 邮箱助手（配置过的话）：ChatGPT 的登录验证码一到就复制到剪贴板
 		pyenv login-flow "$CODEX_BIN" 3<&- </dev/null; rc=$?
+		mail_watch_stop
 	fi
 	[ $rc -eq 3 ] || return $rc
 	fail_warn login_unsupported "这个版本的 codex 不支持由 cca 打开独立登录页，已停止登录。请升级 codex 后重试，避免登录页走系统默认浏览器"
@@ -3011,11 +3016,17 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 		info "正在 ${ACC_NAME} 专属的浏览器里打开 Google 的登录页（经 ${ACC_PROXY:-直连} → ${ACC_NODE}）${ACC_EMAIL:+，请用 ${ACC_EMAIL} 登录}"
 		open_chrome "$(py login-url "$ACC_KEY" "$url" || printf '%s' "$url")" || exit 1   # 补上 login_hint（服务器上一般已经补过）
 		okay "登录完页面上会显示授权码：复制它，回到服务器的终端粘贴、回车"
+		# 邮箱助手（配置过、开着自动的话）：Google 要验证码时，邮件一到就复制到剪贴板。看不出登录什么时候完：等回车
+		if py mail-ready "$ACC_KEY" auto; then
+			mail_watch_start
+			ask "邮箱助手在等 Google 发来的验证码（一到就复制到剪贴板）：登录完回车 " "" >/dev/null
+			mail_watch_stop
+		fi
 		return 0
 	fi
 	child_env
 	info "正在 ${ACC_NAME} 专属的浏览器里打开登录页（经 ${ACC_PROXY:-直连} → ${ACC_NODE}）${ACC_EMAIL:+，请用 ${ACC_EMAIL} 登录}；登录完这里会拿到验证码"
-	mail_watch_start   # 邮箱助手（配置过的话）：登录邮件一到就在账号的浏览器里打开里面的链接
+	mail_watch_start   # 邮箱助手（配置过的话）：登录邮件一到就在账号的浏览器里打开里面的链接（ChatGPT 的验证码复制到剪贴板）
 	code=$(pyenv login-catch "$url" "${CCA_LOGIN_WAIT:-900}"); rc=$?   # 最多等 15 分钟（CCA_LOGIN_WAIT 秒：测试用）
 	mail_watch_stop
 	case $rc in
@@ -3044,10 +3055,11 @@ cmd_login() {   # cca [codex] login <账号>：退出这个账号现在的登录
 }
 
 # ---------------------------------------------------------------------------
-# 邮箱助手（cca mail，只在 macOS 上）：Claude 账号的邮箱转发到一个 Gmail，登录时 Anthropic 发来的登录邮件由后台的 py mail-watch
-# 经 IMAP 找到，里面的登录链接经 stdin 交给 cca _mail-open，在这个账号专属的 Chrome 里打开（细节见 py 的邮箱助手一节）
+# 邮箱助手（cca [codex|agy] mail，只在 macOS 上）：账号的邮箱转发到一个 Gmail，登录时发来的登录邮件由后台的 py mail-watch 经 IMAP 找到。
+# Claude 的（Anthropic 发的）登录链接经 stdin 交给 cca _mail-open，在这个账号专属的 Chrome 里打开；ChatGPT 的（OpenAI 发的）、
+# Antigravity 的（Google 发的）验证码由它经 stdin 交给 pbcopy 放进剪贴板（细节见辅助程序的邮箱助手一节）。设置按邮箱记，三种工具共用
 # ---------------------------------------------------------------------------
-mail_watch_start() {   # 登录前在后台起 py mail-watch（没配置邮箱助手、关掉了自动、工具没有登录邮件时它马上退出）。它连 Gmail 照系统代理、
+mail_watch_start() {   # 登录前在后台起 py mail-watch（没配置邮箱助手、关掉了自动时它马上退出）。它连 Gmail 照系统代理、
 	# 不经账号的出口；打开链接时用这次 cca 选好的出口（CCA_PROXY，和 cca _browser 一样）。服务器上登录不经这里：登录页在 Mac 上打开
 	CCA_PROXY="$ACC_PROXY" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-watch "$ACC_KEY" 3<&- </dev/null >/dev/null &
 	MAIL_PID=$!   # 直接是外部命令（不是函数）：$! 就是它本身，停的时候 TERM 得到。cca 被 Ctrl-C、kill 掉时它看到父进程不在了自己退出
@@ -3074,8 +3086,7 @@ cmd_mail_open_link() {   # cca _mail-open <账号>：邮箱助手找到的登录
 }
 cmd_mail() {   # cca mail [status | setup [--account 账号] [--proxy 方式] | test [小时] | open [账号] [--wait 秒] [--again] [--msg …] | forget [--account 账号 | --default]]
 	local use="用法: ${CMD} mail [status | setup [--account 账号] [--proxy direct|socks5://主机:端口|http://主机:端口] | test [小时] | open [账号] [--wait 秒] [--again] | forget [--account 账号 | --default] | trust-forwarder <账号> [<中转域名>|off]]"
-	mac_only "邮箱助手要在账号专属的 Chrome 里打开登录链接，"
-	[ "$TOOL" = claude ] || FAIL_CODE=unsupported die "邮箱助手只用于 Claude 账号（登录邮件是 Anthropic 发的）：用 cca mail …"
+	mac_only "邮箱助手要在账号专属的 Chrome 里打开登录链接、把验证码放进这台 Mac 的剪贴板，"
 	case "${1:-status}" in
 		status) py mail-status ;;
 		setup) shift; mail_setup "$@" ;;
@@ -3087,9 +3098,13 @@ cmd_mail() {   # cca mail [status | setup [--account 账号] [--proxy 方式] | 
 		*) die "$use" ;;
 	esac
 }
-mail_trust_forwarder_cmd() {   # cca mail trust-forwarder <账号> [<中转域名> | off]：给这个账号登记（或关闭）「信任转发中转」。
-	# 不安全（默认不登记）：中转把 Anthropic 的签名去掉了，只能靠「信任这个中转 + 别名不泄露」。要先确认
-	local who="" dom="" acct rc
+mail_vendor() {   # 这个工具的登录邮件是谁发的（辅助程序里规则的 vendor）
+	case "$TOOL" in codex) printf OpenAI ;; agy) printf Google ;; *) printf Anthropic ;; esac
+}
+mail_trust_forwarder_cmd() {   # cca [codex|agy] mail trust-forwarder <账号> [<中转域名> | off]：给这个账号登记（或关闭）「信任转发中转」。
+	# 不安全（默认不登记）：中转把发件公司的签名去掉了，只能靠「信任这个中转 + 别名不泄露」。要先确认。按邮箱记：同一个邮箱的几种账号共用
+	local who="" dom="" acct rc v harm
+	v=$(mail_vendor)
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			-*) die "用法: ${CMD} mail trust-forwarder <账号> [<中转域名> | off]" ;;
@@ -3117,12 +3132,16 @@ mail_trust_forwarder_cmd() {   # cca mail trust-forwarder <账号> [<中转域�
 	fi
 	[ $rc -eq 0 ] || exit 1
 	if [ "$dom" = off ]; then
-		py mail-trust-forwarder "$acct" off && { gui_done mail_ready "已关闭 ${ACC_NAME} 的信任转发中转" "$acct"; okay "已关闭 ${ACC_NAME} 的信任转发中转（改回只认 Anthropic 直签）"; }
+		py mail-trust-forwarder "$acct" off && { gui_done mail_ready "已关闭 ${ACC_NAME} 的信任转发中转" "$acct"; okay "已关闭 ${ACC_NAME} 的信任转发中转（改回只认 ${v} 直签）"; }
 		return
 	fi
 	py mail-ready "$acct" || exit 1   # 没配置这个账号的邮箱就先说
 	need_tty
-	local why="开了「信任转发中转」后，cca 会接受这个中转 DKIM 签过、且标注原件来自 Anthropic 的登录邮件——中转把 Anthropic 的签名去掉了，没有密码学依据证明真来自 Anthropic。安全从「只信 Anthropic 直签」降到「信这个中转 + 你的别名不泄露」：别名一旦泄露，知道的人可经它给你发伪造的登录邮件，打开后你会登进攻击者的账号。"
+	case "$TOOL" in
+		claude) harm="打开后你会登进攻击者的账号" ;;
+		*) harm="里面假的验证码会被放进剪贴板（粘贴了只会登录失败）；同一个邮箱的 Claude 账号也照这一项，伪造的登录链接打开后会登进攻击者的账号" ;;
+	esac
+	local why="开了「信任转发中转」后，cca 会接受这个中转 DKIM 签过、且标注原件来自 ${v} 的登录邮件——中转把 ${v} 的签名去掉了，没有密码学依据证明真来自 ${v}。安全从「只信 ${v} 直签」降到「信这个中转 + 你的别名不泄露」：别名一旦泄露，知道的人可经它给你发伪造的登录邮件，${harm}。这一项按邮箱记：同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用。"
 	[ -n "$PROMPT_GUI" ] || say "${C_Y}⚠️ 不安全${C_0}：${why}"   # 终端里先把警告说清楚（confirm 只显示问题；图形界面在 ask 的 message 和 consent 里）
 	if [ -z "$dom" ]; then
 		dom=$(ask "信任哪个转发中转的域名（像 relay.example.com；回车取消）: " "" q=mail.forwarder "title=信任转发中转（不安全）" "message=${why}" label=中转域名)
@@ -3132,7 +3151,7 @@ mail_trust_forwarder_cmd() {   # cca mail trust-forwarder <账号> [<中转域�
 	py mail-trust-forwarder "$acct" "$dom"; rc=$?
 	[ $rc -eq 0 ] || return 1
 	gui_done mail_ready "已为 ${ACC_NAME} 信任转发中转 ${dom}（不安全）" "$acct"
-	okay "已为 ${ACC_NAME} 信任转发中转 ${dom}（不安全）：这个中转转来的、标注来自 Anthropic 的登录邮件会被接受"
+	okay "已为 ${ACC_NAME} 信任转发中转 ${dom}（不安全）：这个中转转来的、标注来自 ${v} 的登录邮件会被接受"
 }
 mail_forget_cmd() {   # cca mail forget [--account 账号 | --default]：移除这个账号单独配的 Gmail / 只移默认 / 全部（无参数，restore 也用）
 	local who="" acct="" mode="" m
@@ -3192,9 +3211,17 @@ mail_setup() {   # cca mail setup [--account 账号] [--proxy 方式]：问 Gmai
 	fi
 	need_tty
 	[ -z "$PROMPT_GUI" ] || { mail_form "$acct" "$proxy" "$name"; return; }
-	say "${C_B}邮箱助手${C_0}：账号登录时，Anthropic 发来的登录邮件一到你的 Gmail，cca 就在这个账号专属的浏览器里打开里面的登录链接"
-	say "  · 先把各 Claude 账号的邮箱转发到这个 Gmail（cca 按邮件的收件人认是哪个账号；账号本身就是这个 Gmail 的话不用转发）"
-	say "  · 经 IMAP 只读：不改、不删、不标已读。只认 Anthropic 发给这个账号、登录开始以后收到、Gmail 验过签名的邮件；链接只交给账号的浏览器，不显示、不保存"
+	local v
+	v=$(mail_vendor)
+	case "$TOOL" in
+		codex) say "${C_B}邮箱助手${C_0}：账号登录时，OpenAI 发来的 ChatGPT 登录验证码一到你的 Gmail，cca 就把它复制到剪贴板，在登录页上粘贴就行" ;;
+		agy) say "${C_B}邮箱助手${C_0}：账号登录时 Google 要验证码的话，Google 发来的验证码一到你的 Gmail，cca 就把它复制到剪贴板，在登录页上粘贴就行" ;;
+		*) say "${C_B}邮箱助手${C_0}：账号登录时，Anthropic 发来的登录邮件一到你的 Gmail，cca 就在这个账号专属的浏览器里打开里面的登录链接" ;;
+	esac
+	say "  · 先把各账号的邮箱转发到这个 Gmail（cca 按邮件的收件人认是哪个账号；账号本身就是这个 Gmail 的话不用转发）"
+	[ "$TOOL" != agy ] || say "  · Google 把验证码发到辅助邮箱的，转发辅助邮箱：cca 照 Google 签过名的正文里写着的账号认"
+	say "  · 经 IMAP 只读：不改、不删、不标已读。只认 ${v} 发给这个账号、登录开始以后收到、Gmail 验过签名的邮件；链接只交给账号的浏览器、验证码只放进剪贴板，都不显示、不保存"
+	[ -n "$acct" ] || say "  · 默认的 Gmail 是 Claude、ChatGPT、Antigravity 的账号共用的（cca mail setup、cca codex mail setup、cca agy mail setup 配的是同一个）"
 	say "  · 要 Gmail 的应用专用密码（要先开两步验证，在 https://myaccount.google.com/apppasswords 建；16 个字母，不是 Gmail 的登录密码），存进${KEYSTORE_AT}"
 	say "  · 应用专用密码能读这个邮箱里的所有邮件：最好用一个只收这些转发邮件的 Gmail"
 	[ -z "$acct" ] || say "  · 这次是给 ${name} 单独配置（覆盖默认）"
@@ -3218,9 +3245,9 @@ mail_setup() {   # cca mail setup [--account 账号] [--proxy 方式]：问 Gmai
 mail_form() {   # 提问会话（App）：Gmail 地址 + 应用专用密码一页，密码不对、连不上带着原因重问。$1 账号的键（空=默认），$2 连接方式，$3 账号名
 	local acct="$1" proxy="$2" name="$3" addr erra="" errp="" out rc msg
 	addr=$(py mail-get-user)   # 预填上次的默认地址
-	if [ -n "$acct" ]; then msg="为 ${name} 单独配置收登录邮件的 Gmail（覆盖默认）。"
-	else msg="配置默认 Gmail（所有 Claude 账号共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。"; fi
-	msg="${msg}要 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母），只存进${KEYSTORE}、不显示、不保存链接"
+	if [ -n "$acct" ]; then msg="为 ${name} 单独配置收登录邮件的 Gmail（覆盖默认；同一个邮箱的几种账号共用）。"
+	else msg="配置默认 Gmail（Claude、ChatGPT、Antigravity 的账号共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。"; fi
+	msg="${msg}要 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母），只存进${KEYSTORE}、不显示、不保存链接和验证码"
 	while :; do
 		ask_fields mail.setup "邮箱助手" "$msg" \
 			"addr|text|gmail||Gmail 地址|收登录邮件的 Gmail 地址|${addr}|${erra}" \
@@ -3239,8 +3266,9 @@ mail_form() {   # 提问会话（App）：Gmail 地址 + 应用专用密码一�
 		esac
 	done
 }
-mail_open_cmd() {   # cca mail open [账号] [--wait 秒] [--again] [--msg 文件夹:uid:uidvalidity]：打开这个账号的登录邮件里的链接。
-	# --msg 打开指定的那一封（App 里点列表的一封）；否则打开最近一封（登录桌面 App 时这样用：在账号的浏览器里打开，页面上的验证码抄回 App）
+mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] [--msg 文件夹:uid:uidvalidity]：打开这个账号的登录邮件里的链接
+	# （Claude）、把里面的验证码复制到剪贴板（ChatGPT、Antigravity）。--msg 是指定的那一封（App 里点列表的一封）；否则是最近一封（登录桌面 App
+	# 时这样用：在账号的浏览器里打开，页面上的验证码抄回 App）
 	local who="" secs=90 again="" msg="" key
 	local use="用法: ${CMD} mail open [账号] [--wait 秒] [--again] [--msg 文件夹:uid:uidvalidity]"
 	while [ $# -gt 0 ]; do
@@ -3260,11 +3288,16 @@ mail_open_cmd() {   # cca mail open [账号] [--wait 秒] [--again] [--msg 文�
 	[ "$ACC_KIND" = api ] && FAIL_CODE=api_account die "${ACC_NAME} 是第三方 API 账号：没有登录邮件"
 	[ -n "$ACC_EMAIL" ] || die "账号表里 ${ACC_NAME} 没写邮箱：认不出哪封登录邮件是它的"
 	py mail-ready "$ACC_KEY" || exit 1   # 没配置（默认和这个账号都没有）就马上说（不用先花几秒检测出口）
+	local rc
+	if [ "$TOOL" != claude ]; then   # 验证码只放进剪贴板：不开浏览器，用不着出口
+		CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-open "$ACC_KEY" "$secs" "$again" "$msg" 3<&-; rc=$?
+		[ $rc -eq 0 ] && gui_result opened "已把 ${ACC_NAME} 的验证码复制到剪贴板"   # App：失败时 py 的原因在 stderr（App 读尾部）
+		return $rc
+	fi
 	has_chrome || { fail_warn no_chrome "没装 Google Chrome：登录链接要在账号专属的 Chrome 里打开"; return 1; }
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
-	local rc
 	CCA_PROXY="$ACC_PROXY" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-open "$ACC_KEY" "$secs" "$again" "$msg" 3<&-; rc=$?
 	[ $rc -eq 0 ] && gui_result opened "已在 ${ACC_NAME} 的浏览器里打开登录邮件里的链接"   # App：失败时 py 的原因在 stderr（App 读尾部）
 	return $rc
@@ -6343,10 +6376,12 @@ cmd_gui_api() {   # cca _gui hello|state|live|mail-list（不经过自动更新�
 		*) die "用法: cca _gui hello|state|live|mail-list" ;;
 	esac
 }
-gui_mail_list() {   # 账号页的登录邮件列表（按需，像 _gui live 那样实时连 Gmail；只读，CCA_RO=1）：cca _gui mail-list [--account 键] [小时]
+gui_mail_list() {   # 账号页的登录邮件列表（按需，像 _gui live 那样实时连 Gmail；只读，CCA_RO=1）：cca _gui mail-list [--tool 工具] [--account 键] [小时]
+	# --tool codex|agy（3.8.1 起）：ChatGPT、Antigravity 账号的（验证码邮件）；不写是 Claude 的
 	local acct="" hours="24"
 	while [ $# -gt 0 ]; do
 		case "$1" in
+			--tool) case "${2:-}" in codex|agy) use_tool "$2" ;; claude) ;; *) die "--tool 只认 claude、codex、agy" ;; esac; shift 2 ;;
 			--account) acct="${2:-}"; shift 2 ;;
 			--account=*) acct="${1#--account=}"; shift ;;
 			*) hours="$1"; shift ;;
@@ -6363,7 +6398,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"mail":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"team":1,"team_config":1,"cca_version":%s,"dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"team":1,"team_config":1,"cca_version":%s,"dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -6698,11 +6733,11 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    账号写 工具:邮箱 只改这个工具里的，只写邮箱改它在的每个工具里的）
       cca team alias Team --lock | --unlock        锁定（解开）账号的别名：锁定了，各台设备上照 Team 给的用、不能自己改
       cca team forwarder Team [账号] [域名… | off]
-                                                   Team 给的 Claude 账号在各台设备上信任哪些转发中转（不安全；设备上照它，
+                                                   Team 给的账号在各台设备上信任哪些转发中转（不安全；设备上照它，
                                                    这些账号在设备上登记的不算）。不写是看现在的，off 是一个都不信任；写了账号
                                                    （邮箱）是单独给这个账号的：它信任的是给每个账号的加上单独给它的
       cca team mail Team [账号 [Gmail 地址 | off]]
-                                                   Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手）：
+                                                   Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手）：
                                                    不写账号是看现在的；写了是问这个 Gmail 的应用专用密码，登录一次核对过
                                                    才存、发布（跟着配置加密发给拿到这个账号的设备）；off 是不再给
       cca team publish Team                        和服务器对一遍、发布配置"
@@ -6944,13 +6979,13 @@ team_alias_lock() {   # cca team alias Team --lock|--unlock：锁定（解开）
 	team_settle
 }
 
-TEAM_FWD_WHY="信任转发中转以后，这个 Team 给的 Claude 账号在它的每台设备上都会接受经这些中转 DKIM 签过、标注原件来自 Anthropic 的登录邮件——中转把 Anthropic 的签名去掉了，没有密码学依据证明真来自 Anthropic。安全从「只信 Anthropic 直签」降到「信这些中转 + 各账号的别名不泄露」：别名一旦泄露，知道的人可经中转发来伪造的登录邮件，打开后登进的是攻击者的账号。各台设备上关不掉，只有 Team 的管理员能改。"
+TEAM_FWD_WHY="信任转发中转以后，这个 Team 给的账号在它的每台设备上都会接受经这些中转 DKIM 签过、标注原件来自 Anthropic（Claude）、OpenAI（ChatGPT）或 Google（Antigravity）的登录邮件——中转把原来的签名去掉了，没有密码学依据证明真是它们发的。安全从「只信直签」降到「信这些中转 + 各账号的别名不泄露」：别名一旦泄露，知道的人可经中转发来伪造的登录邮件，Claude 账号打开里面的链接后登进的是攻击者的账号（ChatGPT、Antigravity 账号拿到假的验证码只会登录失败）。各台设备上关不掉，只有 Team 的管理员能改。"
 
 team_forwarder_consent() {   # team_forwarder_consent 编号 名字 说的 摘要 再运行哪条命令：名单比现在宽了，先说清楚、问过同意（默认「不」）。说的是辅助程序给的
-	                           # （FwdSet::widen_phrase：接在「给的 Claude 账号」后面，「信任转发中转 a、b」「 邮箱 信任转发中转 c」，几份用「；」连起来）。
+	                           # （FwdSet::widen_phrase：接在「给的账号」后面，「信任转发中转 a、b」「 邮箱 信任转发中转 c」，几份用「；」连起来）。
 	                           # 范围是 Team 的编号和改完以后整份的摘要（辅助程序在锁里照它核对）。0 同意了；1 取消（已经说了）；不能问时 die
 	[ -n "$PROMPT_GUI" ] || say "${C_Y}⚠️ 不安全${C_0}：${TEAM_FWD_WHY}"
-	consent team_forwarders "$1:$4" "Team 信任转发中转（不安全）" "确定让「${2}」给的 Claude 账号${3}？（不安全，见说明）" "$TEAM_FWD_WHY" n
+	consent team_forwarders "$1:$4" "Team 信任转发中转（不安全）" "确定让「${2}」给的账号${3}？（不安全，见说明）" "$TEAM_FWD_WHY" n
 	case $? in
 		0) return 0 ;;
 		1) say "已取消"; gui_cancelled; return 1 ;;
@@ -6958,8 +6993,8 @@ team_forwarder_consent() {   # team_forwarder_consent 编号 名字 说的 摘�
 	esac
 }
 
-team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team 给的 Claude 账号在各台设备上信任哪些转发中转（不安全：见 TEAM_FWD_WHY）。不写域名是看现在的；
-	                   # 写了账号（邮箱或者 claude:邮箱：带 @ 的那一个）是单独给这个账号的（它信任的是给每个账号的加上单独给它的；以前的 cca 不认得单独给的，
+team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team 给的账号在各台设备上信任哪些转发中转（不安全：见 TEAM_FWD_WHY）。不写域名是看现在的；
+	                   # 写了账号（邮箱或者 工具:邮箱：带 @ 的那一个；按邮箱记，同一个邮箱的几种账号共用）是单独给这个账号的（它信任的是给每个账号的加上单独给它的；以前的 cca 不认得单独给的，
 	                   # 那里只照给每个账号的）。比现在宽了（多了现在盖不住的域名）先问同意（team_forwarder_consent），再存、发布。这台设备马上同步一次自己的配置
 	                   # （它也拿到了这些账号的话照新的名单，不用等一小时），再照新的配置对一遍账号表
 	local team="$1" who="" out tid name old new widen sha said e l own whose what=信任 stored
@@ -6970,15 +7005,15 @@ team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team
 		{ IFS= read -r tid; IFS= read -r name; IFS= read -r old; own=$(cat); } <<< "$out"
 		if [ -n "$who" ]; then
 			IFS=$'\t' read -r e l <<< "$own"
-			if [ -n "$l" ]; then say "「${name}」给的 Claude 账号 ${e} 单独信任的转发中转：${l//,/、}（不安全）"
-			else say "「${name}」给的 Claude 账号 ${e} 没有单独信任的转发中转"; fi
+			if [ -n "$l" ]; then say "「${name}」给的账号 ${e} 单独信任的转发中转：${l//,/、}（不安全）"
+			else say "「${name}」给的账号 ${e} 没有单独信任的转发中转"; fi
 			if [ -n "$old" ]; then say "  另外照给每个账号的：${old//,/、}（不安全）"
-			elif [ -z "$l" ]; then say "  只认 Anthropic 直签的登录邮件"; fi
+			elif [ -z "$l" ]; then say "  只认直签的登录邮件（Anthropic、OpenAI、Google 自己签名的）"; fi
 			return 0
 		fi
-		if [ -n "$old" ]; then say "「${name}」给的 Claude 账号信任的转发中转：${old//,/、}（不安全）"
-		elif [ -z "$own" ]; then say "「${name}」给的 Claude 账号不信任转发中转（只认 Anthropic 直签的登录邮件）"
-		else say "「${name}」给的 Claude 账号只有下面这几个单独信任转发中转，别的只认 Anthropic 直签的登录邮件"; fi
+		if [ -n "$old" ]; then say "「${name}」给的账号信任的转发中转：${old//,/、}（不安全）"
+		elif [ -z "$own" ]; then say "「${name}」给的账号不信任转发中转（只认直签的登录邮件）"
+		else say "「${name}」给的账号只有下面这几个单独信任转发中转，别的只认直签的登录邮件"; fi
 		while IFS=$'\t' read -r e l; do
 			[ -z "$e" ] || say "  ${e} 单独信任：${l//,/、}（不安全）"
 		done <<< "$own"
@@ -6986,7 +7021,7 @@ team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team
 	fi
 	out=$(py team-forwarder "$team" ${who:+--account "$who"} check "$@") || team_fail "$out" "没改成"
 	{ IFS= read -r tid; IFS= read -r name; IFS= read -r old; IFS= read -r new; IFS= read -r widen; IFS= read -r sha; IFS= read -r said; IFS= read -r e; } <<< "$out"
-	whose="「${name}」给的 Claude 账号"
+	whose="「${name}」给的账号"
 	[ -z "$who" ] || { whose="${whose} ${e} "; what=单独信任; }
 	if [ "$old" = "$new" ]; then
 		okay "${whose}${what}的转发中转本来就是这样，没有要改的"
@@ -6998,11 +7033,11 @@ team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team
 	{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
 	if [ -n "$new" ]; then okay "${whose}现在${what}转发中转 ${new//,/、}（不安全）；$(team_stored "$stored")"
 	elif [ -n "$who" ]; then okay "${whose}不再单独信任转发中转；$(team_stored "$stored")"
-	else okay "${whose}不再信任转发中转（只认 Anthropic 直签的登录邮件）；$(team_stored "$stored")"; fi
+	else okay "${whose}不再信任转发中转（只认直签的登录邮件）；$(team_stored "$stored")"; fi
 	if [ -n "$who" ]; then
 		say "  拿到这个账号的设备下次同步配置时照它：它信任的是给每个账号的加上单独给它的；还没更新的旧版本 cca 不认得单独给的（那里只照给每个账号的）"
 	else
-		say "  各台设备下次同步配置时照它：这些账号在设备上自己登记的转发中转不再算数；没拿到 Claude 账号的设备不受影响"
+		say "  各台设备下次同步配置时照它：这些账号在设备上自己登记的转发中转不再算数；一个账号都没拿到的设备不受影响"
 	fi
 	py team-sync "$tid" >/dev/null 2>&1 || true
 	team_settle
@@ -7010,8 +7045,8 @@ team_forwarder() {   # cca team forwarder Team [账号] [域名… | off]：Team
 
 TEAM_MAIL_USAGE="用法: cca team mail Team [账号 [Gmail 地址 | off]]"
 
-team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手，3.8.0 起）。
-	            # 不写账号是列出设了的；写了账号（邮箱或者 claude:邮箱）是给它设：问 Gmail 地址（写了就不问）和它的应用专用密码（App 里是一页表单），
+team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手，3.8.0 起）。
+	            # 不写账号是列出设了的；写了账号（邮箱或者 工具:邮箱；按邮箱记，同一个邮箱的几种账号共用）是给它设：问 Gmail 地址（写了就不问）和它的应用专用密码（App 里是一页表单），
 	            # 辅助程序登录一次核对过才存、发布（密码经 stdin，跟着配置加密发给拿到这个账号的设备：那里照它，不进钥匙串）；off 是不再给
 	            # （各台设备上改回自己配的）。这台设备马上同步一次自己的配置，再照新的配置对一遍账号表
 	local team="$1" who="${2-}" addr="${3-}" out tid name e cur pw rc stored any="" msg erra="" errp=""
@@ -7021,11 +7056,11 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 		{ IFS= read -r tid; IFS= read -r name; } <<< "$out"
 		while IFS=$'\t' read -r e cur; do
 			[ -n "$e" ] || continue
-			[ -n "$any" ] || say "「${name}」给的 Claude 账号收登录邮件的 Gmail（各台设备上照它；应用专用密码跟着配置加密发过去，只在那里用）："
+			[ -n "$any" ] || say "「${name}」给的账号收登录邮件的 Gmail（各台设备上照它；应用专用密码跟着配置加密发过去，只在那里用）："
 			any=1
 			say "  ${e} → ${cur}"
 		done <<< "$(printf '%s\n' "$out" | sed 1,2d)"
-		[ -n "$any" ] || say "「${name}」没给哪个 Claude 账号设收登录邮件的 Gmail（各台设备上照它们自己配的：cca mail setup）"
+		[ -n "$any" ] || say "「${name}」没给哪个账号设收登录邮件的 Gmail（各台设备上照它们自己配的：cca mail setup）"
 		return 0
 	fi
 	out=$(py team-mail "$team" "$who") || team_fail "$out" "没改成"
@@ -7043,7 +7078,7 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 	fi
 	need_tty
 	if [ -n "$PROMPT_GUI" ]; then
-		msg="「${name}」给的 Claude 账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（先把它的邮件转发到这个 Gmail）。要这个 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母）：cca 登录一次核对过才存，跟着配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件，最好用一个只收这个账号登录邮件的 Gmail"
+		msg="「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（先把它的邮件转发到这个 Gmail；同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用）。要这个 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母）：cca 登录一次核对过才存，跟着配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件，最好用一个只收这个账号登录邮件的 Gmail"
 		while :; do
 			ask_fields team.mail "收登录邮件的 Gmail" "$msg" \
 				"addr|text|gmail||Gmail 地址|收 ${e} 的登录邮件的 Gmail|${addr:-$cur}|${erra}" \
@@ -7060,7 +7095,8 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 			esac
 		done
 	else
-		say "${C_B}收登录邮件的 Gmail${C_0}：「${name}」给的 Claude 账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（邮箱助手：它的登录邮件一到，cca 就在它专属的浏览器里打开里面的链接）"
+		say "${C_B}收登录邮件的 Gmail${C_0}：「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（邮箱助手：Claude 的登录邮件一到，cca 就在它专属的浏览器里打开里面的链接；ChatGPT、Antigravity 的验证码复制到剪贴板）"
+		say "  · 按邮箱记：同一个邮箱的 Claude、ChatGPT、Antigravity 账号都用它"
 		say "  · 先把 ${e} 的邮件转发到这个 Gmail（账号本身就是这个 Gmail 的话不用转发）"
 		say "  · 要这个 Gmail 的应用专用密码（先开两步验证，在 https://myaccount.google.com/apppasswords 建；16 个字母，不是 Gmail 的登录密码）：cca 登录一次核对过才存"
 		say "  · 应用专用密码跟着这个 Team 的配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件：最好用一个只收这个账号登录邮件的 Gmail，移除了设备就去 Google 那边撤销它"
@@ -7084,7 +7120,7 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 	fi
 	{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
 	gui_done team_mail "「${name}」给的 ${e} 现在用 ${addr} 收登录邮件"
-	okay "「${name}」给的 Claude 账号 ${e} 现在用 ${addr} 收登录邮件；$(team_stored "$stored")"
+	okay "「${name}」给的账号 ${e} 现在用 ${addr} 收登录邮件；$(team_stored "$stored")"
 	say "  拿到这个账号的设备下次同步配置时照它（那里自己给它配的 Gmail 不再算数）；还没更新的旧版本 cca 不认得这一项，照它自己配的"
 	py team-sync "$tid" >/dev/null 2>&1 || true
 	team_settle
@@ -8729,8 +8765,9 @@ EOF
                              （在 Mac 上）服务器上登录时用：用这个账号专属的 Chrome、经同一个节点打开登录页，
                              接住登录后跳回来的验证码，复制到剪贴板。节点按地址认（两边叫法可以不同）；
                              这台 Mac 上还没有这个账号时，问要不要用同一个节点加上它
-  cca mail setup             邮箱助手：Claude 账号的邮箱转发到一个 Gmail，登录时 Anthropic 发来的登录邮件一到，就在
-                             账号专属的浏览器里打开里面的链接（经 IMAP 只读，要 Gmail 的应用专用密码；--proxy 指定怎么连 Gmail）
+  cca mail setup             邮箱助手：账号的邮箱转发到一个 Gmail，登录时 Anthropic 发来的登录邮件一到，就在账号专属的
+                             浏览器里打开里面的链接；cca codex|agy mail 是 OpenAI、Google 发来的验证码，复制到剪贴板
+                             （经 IMAP 只读，要 Gmail 的应用专用密码；--proxy 指定怎么连 Gmail；设置三种工具共用）
   cca mail open [账号]       手动打开这个账号最近一封登录邮件里的链接（--wait 秒数 多等一会儿，--again 再打开一次）；
                              cca mail [status] | test [小时] | forget：看设置 / 逐封说最近的登录邮件认不认 / 删掉设置和密码
   cca gui                    打开图形界面（cca App：各账号的用量、节点分流，一键打开桌面 App、网页版）；没装就先下载
@@ -8759,8 +8796,9 @@ Codex（账号表 ~/.cca/codex.json，和 Claude 账号分开记：同一个人�
                              用掉一次重置机会，把这个账号 5 小时和每周的用量清零（codex 里 /usage 的 Redeem reset）：
                              先经它自己的出口查还能重置几次、各在什么时候过期，问过你再用掉最早过期的那一次；
                              用量还不需要重置时不扣次数
-  cca codex ls | edit | rm | key | login${mac:+ | web | billing} | check
-                             和上面同名的命令一样，作用于 Codex 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页）}
+  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check
+                             和上面同名的命令一样，作用于 Codex 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页，
+                             mail 是邮箱助手：OpenAI 发来的登录验证码复制到剪贴板）}
   cca codex settings         查共享的 ~/.codex/config.toml 里会盖掉每个账号自己设置的配置（接口地址、代理……）；
                              没有 fix（TOML 改写会丢注释）：照它说的手动改
 EOF
@@ -8778,9 +8816,10 @@ Antigravity（Google 的 agy 命令行；账号表 ~/.cca/agy.json，和 Claude�
   aga [agy 参数]             等于 cca agy：aga @<账号>、aga add、aga ls 等都一样（cca install 时和 cca
                              一起建在 ~/.local/bin；添加 Antigravity 账号时没有的话也会补上）
   cca agy add                新增 Antigravity 账号（用 Google 账号登录，${aglogin}）
-  cca agy ls | edit | rm | key | login${mac:+ | web | billing} | check | usage
+  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage
                              和上面同名的命令一样，作用于 Antigravity 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
-                             福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）}；
+                             福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
+                             验证码复制到剪贴板）}；
                              usage 经各账号的端口让 agy 自己查额度（一组组的额度，用了多少、什么时候重置）。
                              没有第三方 API 账号和桌面 App
   cca agy settings [fix]     查共享的 ~/.gemini/antigravity-cli/settings.json 里的 Google Cloud 项目（各账号会记到同一个项目上）；

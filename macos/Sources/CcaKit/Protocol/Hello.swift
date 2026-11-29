@@ -24,6 +24,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有邮箱助手的 App 入口（账号页的「邮箱」一节，PROTOCOL 2.4、4.11：`mail setup`、`_gui mail-list`、`mail open --msg`、`mail forget`）；
     /// 旧版 cca 没有这个字段，App 不显示「邮箱」一节、不调这些命令
     var mail: Int?
+    /// ChatGPT、Antigravity 的账号也有邮箱助手（cca 3.8.1 起，PROTOCOL 2.1：登录时发来的验证码复制到剪贴板）：账号的 `can.mail_code`、
+    /// `_gui mail-list --tool`，Team 的「信任的转发中转」「收登录邮件的 Gmail」也认这两种工具的账号；旧版 cca 没有这个字段，只有 Claude 的
+    var mailCode: Int?
     /// 有远程会话的 App 入口（「远程会话」一页，PROTOCOL 9：`remote list --json`、配对、`remote attach`）；旧版 cca 没有这个字段，
     /// App 不显示这一页、不调这些命令（旧版 cca 会把 `remote` 当成给 claude 的参数）
     var remote: Int?
@@ -60,6 +63,7 @@ struct HelloDoc: CcaDocument, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, kind, api, prompt, reorder, forms, dock, cost, mail, remote, team
         case installCLI = "install_cli"
+        case mailCode = "mail_code"
         case remoteEnd = "remote_end"
         case remoteWeb = "remote_web"
         case remoteLaunch = "remote_launch"
@@ -85,6 +89,7 @@ struct HelloDoc: CcaDocument, Equatable {
         installCLI = c.int(.installCLI)
         cost = c.int(.cost)
         mail = c.int(.mail)
+        mailCode = c.int(.mailCode)
         remote = c.int(.remote)
         remoteEnd = c.int(.remoteEnd)
         remoteWeb = c.int(.remoteWeb)

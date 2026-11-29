@@ -7,7 +7,8 @@
 //!
 //!   mail serve 目录      起假 Gmail 和代理，端口写进 目录/ports.json（{"imap": …, "proxy": …}），日志 目录/imap.log
 //!   mail eml 文件 --to 地址 [--link 网址] [--subject …] [--sign from:to:subject] [--ar pass|fail|none|missing]
-//!                [--from 地址] [--dkim-d 域名] [--reply-to 地址] [--at 时间戳] [--msgid …]
+//!                [--from 地址] [--dkim-d 域名] [--reply-to 地址] [--at 时间戳] [--msgid …] [--body 正文]
+//!                （--body：正文换成这一段，验证码邮件这类；原来的 Python 没有这一项）
 //!
 //! CCA_TEST_MAIL_PIN=秒（只给对照测试用）：eml 随机的部分换成钉住的（kit::mailfake::Pinned），Date 和没给 --at 时的修改时间都用这个时间，
 //! 和原来的 Python 逐字节比。
@@ -20,10 +21,11 @@ pub const CMDS: &[(&str, crate::Run)] = &[("mail", run)];
 
 const HELP: &str =
     "用法：cca-test mail serve 目录\n      cca-test mail eml 文件 --to 地址 [--link 网址] [--subject 标题] [--sign h=] \
-[--ar pass|fail|none|missing] [--from 地址] [--dkim-d 域名] [--reply-to 地址] [--at 时间戳] [--msgid Message-ID]\n";
+[--ar pass|fail|none|missing] [--from 地址] [--dkim-d 域名] [--reply-to 地址] [--at 时间戳] [--msgid Message-ID] [--body 正文]\n";
 
 /// eml 认的选项（都要一个值），先后和原来 add_argument 的一样
-const EML_OPTS: &[&str] = &["--to", "--link", "--subject", "--sign", "--ar", "--from", "--dkim-d", "--reply-to", "--at", "--msgid"];
+const EML_OPTS: &[&str] =
+    &["--to", "--link", "--subject", "--sign", "--ar", "--from", "--dkim-d", "--reply-to", "--at", "--msgid", "--body"];
 
 /// 用法不对：说在 stderr（后面接着用法），在 $CCA_TEST_TRAP 里记一行，退出码 2
 fn usage(args: &[String], why: &str) -> i32 {
@@ -338,6 +340,7 @@ fn eml(path: &str, vals: &[(&'static str, String)]) -> i32 {
     }
     e.msgid = get("--msgid");
     e.reply_to = get("--reply-to");
+    e.body = get("--body");
     match get("--ar").as_deref().unwrap_or("pass").parse::<Ar>() {
         Ok(ar) => e.ar = ar,
         Err(err) => {

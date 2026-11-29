@@ -1464,7 +1464,7 @@ out=$(run cca ls 2>&1); out2=$(run cca codex ls 2>&1); out3=$(run cxa ls 2>&1)
 ok "cca ls / cca codex ls：各列各的账号；两边轮流用不会反复同步路由器" '! printf "%s%s" "$out" "$out2" | grep -q "正在同步" && printf "%s" "$out2" | grep -qE "1\. alice@example.com +未登录 +US-B" && ! printf "%s" "$out" | grep -q "US-B"'
 ok "cxa ls 就是 cca codex ls" '[ -n "$out3" ] && [ "$out3" = "$out2" ]'
 out=$(run cca codex mail 2>&1); rc=$?
-ok "cca codex mail：邮箱助手只用于 Claude 账号" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "邮箱助手只用于 Claude 账号"'
+ok "cca codex mail：ChatGPT 账号也有邮箱助手：没配置时说怎么配置（cca codex mail setup，验证码复制到剪贴板）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "还没配置邮箱助手：运行 cca codex mail setup" && printf "%s" "$out" | grep -q "剪贴板"'
 rm -f "$H/.local/bin/cxa"; out=$(run cca ls 2>&1); out2=$(run cca ls 2>&1)
 ok "用着 Codex 的机器上 cxa 不见了：下一次运行 cca（哪个子命令都行）就补上，只说一次" '[ "$(readlink "$H/.local/bin/cxa")" = cca ] && printf "%s" "$out" | grep -q "以后可以直接用 cxa 代替 cca codex" && ! printf "%s" "$out2" | grep -q "以后可以直接用 cxa"'
 : > open.log; : > curl.log
@@ -1518,6 +1518,35 @@ ok "cca codex login：先退出原来的登录；登成了别的邮箱就不用�
 out=$(run CCA_TTY="$(ans y)" cca codex login alice 2>&1); rc=$?
 ok "cca codex login：用对的邮箱重新登录" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && grep -q "LOGIN alice@example.com @ $CH" codex.log'
 ok "Codex 登错号后重新登录：设备标识保持不变" '[ "$(cat "$CH/installation_id")" = "$codex_device" ] && [ "$(grep -cF "LOGIN-DEVICE $codex_device @ $CH" codex.log)" = 3 ]'
+# 邮箱助手（ChatGPT 账号）：和 3b3 一样的假 Gmail（这里另起一个，用完停掉、删掉设置）。OpenAI 发来的登录验证码经 stdin 交给 pbcopy
+# （假的写进 $T/clipboard），说一声、弹个通知（假的 osascript 记进 osascript.log），都不带验证码本身；不开浏览器
+MB="$T/mailbox-cx"
+"$TESTBIN" mail serve "$MB" >/dev/null 2>&1 & MBP=$!
+for i in $(seq 1 100); do [ -f "$MB/ports.json" ] && break; sleep 0.1; done
+MPX=$("$TESTBIN" val -f "j=$MB/ports.json" 'j["proxy"]')
+MENV=(CCA_MAIL_CAFILE="$MB/pki/ca.pem" CCA_MAIL_POLL=0.2 CCA_MAIL_RETRY=0.2)
+if [ -f "$T/scutil.txt" ]; then cp "$T/scutil.txt" "$T/scutil.keep"; else rm -f "$T/scutil.keep"; fi
+printf '<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n  }\n  SOCKSEnable : 1\n  SOCKSPort : %s\n  SOCKSProxy : 127.0.0.1\n}\n' "$MPX" > "$T/scutil.txt"
+cp osascript.log "$T/osascript.keep" 2>/dev/null || : > "$T/osascript.keep"
+cxeml() { "$TESTBIN" mail eml "$MB/box/all/$1.eml" --to "$2" --from "OpenAI <noreply@tm.openai.com>" --dkim-d tm.openai.com --subject "Your ChatGPT code is $3" --body "Enter this temporary verification code to continue: $3" "${@:4}"; }
+out=$(run "${MENV[@]}" CCA_TTY="$(ans inbox@example.com 'abcd efgh ijkl mnop')" cca codex mail setup 2>&1); rc=$?
+cxeml 1 alice@example.com 482913; cxeml 2 alice@example.com 222222 --dkim-d evil.example.com
+out2=$(run "${MENV[@]}" cca codex mail test 2>&1); rc2=$?
+ok "cca codex mail setup / test：ChatGPT 账号也有邮箱助手；mail test 逐封说 OpenAI 发来的验证码邮件认不认（签名不是 openai.com 的不认），不打出验证码（标题里的也换成 •）" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "OpenAI 发来的" && printf "%s" "$out2" | grep -q "通过核对，验证码 6 位数字（不显示）" && printf "%s" "$out2" | grep -q "没通过：Gmail 的验证结果里没有 OpenAI 的签名通过" && ! printf "%s" "$out2" | grep -qE "482913|222222" && printf "%s" "$out2" | grep -q "Your ChatGPT code is ••••••"'
+rm -f "$T/clipboard"; : > open.log
+out=$(run "${MENV[@]}" cca codex mail open alice --wait 0 2>&1); rc=$?
+ok "cca codex mail open：OpenAI 发给 alice、签名对的那一封里的验证码放进剪贴板（经 stdin 交给 pbcopy），说一声、弹个通知，都不带验证码本身；不开浏览器" '[ $rc -eq 0 ] && [ "$(cat "$T/clipboard")" = 482913 ] && printf "%s" "$out" | grep -q "OpenAI 发给 alice@example.com 的验证码已复制到剪贴板" && ! printf "%s" "$out" | grep -q 482913 && grep -q "OpenAI 的验证码" osascript.log && ! grep -q 482913 osascript.log && [ ! -s open.log ]'
+printf '#!/bin/bash\n"%s" mail eml "%s/box/all/9.eml" --to alice@example.com --from "OpenAI <noreply@tm.openai.com>" --dkim-d tm.openai.com --subject "Your ChatGPT code is 735102" --body "Enter this temporary verification code to continue: 735102" >/dev/null 2>&1\n' "$TESTBIN" "$MB" > "$T/mail_send"; chmod 755 "$T/mail_send"; echo 735102 > "$T/mail_code"
+rm -f "$T/clipboard"
+out=$(run "${MENV[@]}" CCA_TTY="$(ans)" cca codex login alice 2>&1); rc=$?
+rm -f "$T/mail_send" "$T/mail_code"
+ok "cca codex login：后台盯着 Gmail，OpenAI 发来的验证码一到就复制到剪贴板（登录页上粘贴），登录接着完成；登录结束就不再盯" '[ $rc -eq 0 ] && grep -q "MAIL-CODE copied" codex.log && [ "$(cat "$T/clipboard")" = 735102 ] && printf "%s" "$out" | grep -q "邮箱助手：已连上 inbox@example.com" && printf "%s" "$out" | grep -q "验证码已复制到剪贴板" && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && ! printf "%s" "$out" | grep -q 735102 && gone "mail-watch alice@example.com" && ! grep -q VIOLATION "$MB/imap.log"'
+out=$(run "${MENV[@]}" cca _gui mail-list --tool codex --account alice@example.com </dev/null 2>/dev/null); st=$(gj state)
+ok "_gui mail-list --tool codex / _gui state：ChatGPT 账号也有「邮箱」一节（can.mail_code、mail.gives 是 code；can.mail 还是只给 Claude 的）；列表里是它的验证码邮件（gives 是 code，样子只说几位数字），绝不含验证码本身（标题里的换成 •）" 'printf "%s" "$out" | jok "sum(1 for r in d[\"rows\"] if r[\"gives\"] == \"code\" and r[\"openable\"] and r[\"link_shape\"] == \"验证码，6 位数字（不显示）\") == 2 and sum(1 for r in d[\"rows\"] if not r[\"verdict\"][\"ok\"]) == 1" && ! printf "%s" "$out" | grep -qE "482913|735102|222222" && printf "%s" "$out" | jok "len(d[\"rows\"]) == 3 and all(r[\"subject\"] == \"Your ChatGPT code is ••••••\" for r in d[\"rows\"])" && printf "%s" "$st" | jok "acct(1, \"alice@example.com\")[\"can\"][\"mail_code\"] is True and acct(1, \"alice@example.com\")[\"can\"][\"mail\"] is False and acct(1, \"alice@example.com\")[\"mail\"][\"gives\"] == \"code\""'
+run cca codex mail forget >/dev/null 2>&1
+kill "$MBP" 2>/dev/null; wait "$MBP" 2>/dev/null; MBP=""
+if [ -f "$T/scutil.keep" ]; then mv "$T/scutil.keep" "$T/scutil.txt"; else rm -f "$T/scutil.txt"; fi
+mv "$T/osascript.keep" osascript.log
 rm -f "$CH/auth.json"; touch "$T/codex_rpc_off"
 out=$(run CCA_TTY="$(ans)" cca codex @alice --version 2>&1); rc=$?
 rm -f "$T/codex_rpc_off"
@@ -1825,6 +1854,36 @@ out2=$(run CCA_TTY="$(ans)" cca agy add api 2>&1); rc2=$?; out3=$(run cca agy ap
 ok "agy 没有第三方 API 账号、桌面 App：说清楚，什么都不动" '[ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "没有第三方 API 账号" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -q "没有桌面 App"'
 : > open.log; out4=$(run CCA_TTY="$(ans)" cca agy billing alice 2>&1); rc4=$?
 ok "cca agy billing：用账号专属的浏览器和出口打开 Google Builders Hub 的福利页（AI Pro / Ultra 附带的每月 Google Cloud 额度），邮箱放进剪贴板" '[ $rc4 -eq 0 ] && [ "$(cat "$T/clipboard")" = alice@example.com ] && grep -F "https://me.developers.google.com/benefits" open.log | grep -F -- "--user-data-dir=$AGD/chrome" | grep -qF -- "--proxy-server=http://" && printf "%s" "$out4" | grep -q "打开 Google Builders Hub 的福利页"'
+# 邮箱助手（Antigravity 账号）：Google 要验证码时发到 Google 账号自己的邮箱或者它的辅助邮箱；发到辅助邮箱的（收件人不是账号），
+# 照 Google 签过名的正文里写着的账号认。只认 Google 发验证码的那几个地址（日历、共享文档这类的标题、正文别人能写）
+MB="$T/mailbox-ag"
+"$TESTBIN" mail serve "$MB" >/dev/null 2>&1 & MBP=$!
+for i in $(seq 1 100); do [ -f "$MB/ports.json" ] && break; sleep 0.1; done
+MPX=$("$TESTBIN" val -f "j=$MB/ports.json" 'j["proxy"]')
+MENV=(CCA_MAIL_CAFILE="$MB/pki/ca.pem" CCA_MAIL_POLL=0.2 CCA_MAIL_RETRY=0.2)
+if [ -f "$T/scutil.txt" ]; then cp "$T/scutil.txt" "$T/scutil.keep"; else rm -f "$T/scutil.keep"; fi
+printf '<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n  }\n  SOCKSEnable : 1\n  SOCKSPort : %s\n  SOCKSProxy : 127.0.0.1\n}\n' "$MPX" > "$T/scutil.txt"
+cp osascript.log "$T/osascript.keep" 2>/dev/null || : > "$T/osascript.keep"
+ageml() { "$TESTBIN" mail eml "$MB/box/all/$1.eml" --to "$2" --from "${5:-Google <noreply@google.com>}" --dkim-d google.com --subject "Google Verification Code" --body "We received a request to access your Google Account $3 through your email address. Your Google verification code is: $4"; }
+out=$(run "${MENV[@]}" CCA_TTY="$(ans inbox@example.com 'abcd efgh ijkl mnop')" cca agy mail setup 2>&1); rc=$?
+ageml 1 recovery@example.net alice@example.com 284009; ageml 2 recovery@example.net carol@example.com 999999
+ageml 3 recovery@example.net alice@example.com 123123 "Google Calendar <calendar-notification@google.com>"
+out2=$(run "${MENV[@]}" cca agy mail test 2>&1); rc2=$?
+rm -f "$T/clipboard"; : > open.log
+out3=$(run "${MENV[@]}" cca agy mail open alice --wait 0 2>&1); rc3=$?
+ok "cca agy mail：Google 发到辅助邮箱的验证码，照签过名的正文里写着的账号认是 alice 的，放进剪贴板；写着别的账号的、Google 别的地址（日历这类）发的不认；不打出验证码、不开浏览器" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "Google 发来的" && printf "%s" "$out2" | grep -q "正文里写着这个账号" && printf "%s" "$out2" | grep -q "发件人不是 Google 发验证码的地址" && [ $rc3 -eq 0 ] && [ "$(cat "$T/clipboard")" = 284009 ] && printf "%s" "$out3" | grep -q "Google 发给 alice@example.com 的验证码已复制到剪贴板" && ! printf "%s%s" "$out2" "$out3" | grep -qE "284009|999999|123123" && [ ! -s open.log ]'
+printf '#!/bin/bash\n"%s" mail eml "%s/box/all/9.eml" --to recovery@example.net --from "Google <noreply@google.com>" --dkim-d google.com --subject "Google Verification Code" --body "We received a request to access your Google Account alice@example.com through your email address. Your Google verification code is: 771234" >/dev/null 2>&1\n' "$TESTBIN" "$MB" > "$T/mail_send"; chmod 755 "$T/mail_send"; echo 771234 > "$T/mail_code"
+rm -f "$T/clipboard"
+out=$(run "${MENV[@]}" CCA_TTY="$(ans good-agmail)" cca agy login alice 2>&1); rc=$?
+rm -f "$T/mail_send" "$T/mail_code"
+ok "cca agy login：后台盯着 Gmail，Google 要的验证码一到就复制到剪贴板，授权码照常从终端贴回，登录完成；登录结束就不再盯" '[ $rc -eq 0 ] && grep -q "MAIL-CODE copied" agy.log && [ "$(cat "$T/clipboard")" = 771234 ] && printf "%s" "$out" | grep -q "验证码已复制到剪贴板" && grep -q "AGY-EXCHANGE code=good-agmail " agy.log && ! printf "%s" "$out" | grep -q 771234 && gone "mail-watch alice@example.com" && ! grep -q VIOLATION "$MB/imap.log"'
+LPA0="https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com&code_challenge=CC&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=st-agmail"
+out=$(run "${MENV[@]}" CCA_TTY="$(ans '')" cca agy login-page alice@example.com --node US-A "$LPA0" 2>&1); rc=$?
+ok "cca agy login-page（在 Mac 上）：配了邮箱助手时打开登录页以后在这里盯着 Google 的验证码，回车结束（看不出登录什么时候完）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "邮箱助手在等 Google 发来的验证码" && gone "mail-watch alice@example.com"'
+run cca agy mail forget >/dev/null 2>&1
+kill "$MBP" 2>/dev/null; wait "$MBP" 2>/dev/null; MBP=""
+if [ -f "$T/scutil.keep" ]; then mv "$T/scutil.keep" "$T/scutil.txt"; else rm -f "$T/scutil.txt"; fi
+mv "$T/osascript.keep" osascript.log
 n_p=$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log)
 out=$(run COLUMNS=120 cca agy usage 2>&1); rc=$?
 agy_ucwd=$(sed -n 's/^AGY-USAGE tty=.* cwd=\(.*\) @ .*$/\1/p' agy.log | tail -n 1)
@@ -2119,14 +2178,14 @@ ok "_gui state / hello：没有 codex.json 时 Codex 算没启用，也不会把
 mv "$T/codex.gui" "$H/.cca/codex.json"
 edit_table 'j["kimi2"] = {"base_url": "https://api.example.com/anthropic", "model": "m1", "node": "", "key": "sk-GUI-SECRET-1234", "id": "kimi2"}'
 out=$(gj state)
-ok "_gui state：第三方 API 账号只给接口的域名和模型，绝不带 key；没有 App、网页版、用量、邮箱助手" '! printf "%s" "$out" | grep -q sk-GUI-SECRET && printf "%s" "$out" | jok "(lambda a: a[\"kind\"] == \"api\" and a[\"login\"] == \"api\" and a[\"api\"] == {\"host\": \"api.example.com\", \"model\": \"m1\"} and a[\"port\"] is None and a[\"usage\"] is None and a[\"can\"] == {\"app\": False, \"web\": False, \"billing\": False, \"limit_resets\": False, \"usage\": False, \"check\": True, \"cli\": True, \"policy_lock\": False, \"devices\": False, \"api_key\": True, \"mail\": False, \"cost\": False, \"custom_proxy\": True} and a[\"can_why\"][\"app\"] == \"api_account\" and a[\"mail\"] is None and a[\"api_key\"] == {\"saved\": True, \"hint\": \"\", \"source\": \"table\", \"shared\": False, \"saved_epoch\": None, \"from_device\": None, \"sync_error\": None})(acct(0, \"kimi2\"))"'
+ok "_gui state：第三方 API 账号只给接口的域名和模型，绝不带 key；没有 App、网页版、用量、邮箱助手" '! printf "%s" "$out" | grep -q sk-GUI-SECRET && printf "%s" "$out" | jok "(lambda a: a[\"kind\"] == \"api\" and a[\"login\"] == \"api\" and a[\"api\"] == {\"host\": \"api.example.com\", \"model\": \"m1\"} and a[\"port\"] is None and a[\"usage\"] is None and a[\"can\"] == {\"app\": False, \"web\": False, \"billing\": False, \"limit_resets\": False, \"usage\": False, \"check\": True, \"cli\": True, \"policy_lock\": False, \"devices\": False, \"api_key\": True, \"mail\": False, \"mail_code\": False, \"cost\": False, \"custom_proxy\": True} and a[\"can_why\"][\"app\"] == \"api_account\" and a[\"mail\"] is None and a[\"api_key\"] == {\"saved\": True, \"hint\": \"\", \"source\": \"table\", \"shared\": False, \"saved_epoch\": None, \"from_device\": None, \"sync_error\": None})(acct(0, \"kimi2\"))"'
 ok "_gui state：能不能打开账单页，条件和网页版一样（入口的显示由 cca 说了算）" 'printf "%s" "$out" | jok "all(a[\"can\"][\"billing\"] == a[\"can\"][\"web\"] for t in d[\"tools\"] for a in t[\"accounts\"])"'
 ok "_gui state：用量页入口只给 Claude 账号，其余条件和网页版一样" 'printf "%s" "$out" | jok "all(a[\"can\"][\"limit_resets\"] == (i == 0 and a[\"can\"][\"web\"]) for i, t in enumerate(d[\"tools\"]) for a in t[\"accounts\"])"'
 # 账号页的「邮箱」一节（PROTOCOL 4.11）：配了默认 Gmail（直接写 config.json，不用连 Gmail），state 只读 config.json、不碰钥匙串
 edit_table 'j["mail"] = {"user": "team-login@example.com"}' "$H/.cca/config.json"
 nfp=$(grep -c "find-generic-password" "$T/security.log" 2>/dev/null || echo 0)
 stm=$(gj state)
-ok "_gui state：Claude 官方账号 can.mail、account.mail 说走默认 / 单独配 / 没配置（只读 config.json，不碰钥匙串）；Codex、第三方 API 账号没有" 'printf "%s" "$stm" | jok "(lambda a: a[\"can\"][\"mail\"] is True and a[\"mail\"] == {\"configured\": True, \"user\": \"team-login@example.com\", \"source\": \"default\", \"auto\": True, \"forwarder\": None, \"team_forwarders\": None, \"team_gmail\": None})(acct(0, \"alice@example.com\")) and acct(0, \"kimi2\")[\"can\"][\"mail\"] is False and acct(0, \"kimi2\")[\"mail\"] is None and acct(1, \"dave@example.com\")[\"can\"][\"mail\"] is False and acct(1, \"dave@example.com\")[\"mail\"] is None" && [ "$(grep -c "find-generic-password" "$T/security.log" 2>/dev/null || echo 0)" = "$nfp" ]'
+ok "_gui state：官方账号 can.mail、account.mail 说走默认 / 单独配 / 没配置（只读 config.json，不碰钥匙串），gives 照账号的工具（Claude 的是 link，同一个进程里列的 Codex 账号是 code）；Codex 账号的是 can.mail_code（can.mail 还是只给 Claude 的：3.8.0 的 App 只看它）；第三方 API 账号没有" 'printf "%s" "$stm" | jok "(lambda a: a[\"can\"][\"mail\"] is True and a[\"can\"][\"mail_code\"] is False and a[\"mail\"] == {\"configured\": True, \"user\": \"team-login@example.com\", \"source\": \"default\", \"auto\": True, \"forwarder\": None, \"team_forwarders\": None, \"team_gmail\": None, \"gives\": \"link\"})(acct(0, \"alice@example.com\")) and acct(0, \"kimi2\")[\"can\"][\"mail\"] is False and acct(0, \"kimi2\")[\"can\"][\"mail_code\"] is False and acct(0, \"kimi2\")[\"mail\"] is None and (lambda x: x[\"can\"][\"mail\"] is False and x[\"can\"][\"mail_code\"] is True and x[\"mail\"][\"gives\"] == \"code\" and x[\"mail\"][\"source\"] == \"default\" and x[\"mail\"][\"user\"] == \"team-login@example.com\")(acct(1, \"dave@example.com\"))" && [ "$(grep -c "find-generic-password" "$T/security.log" 2>/dev/null || echo 0)" = "$nfp" ]'
 edit_table 'j.pop("mail", None)' "$H/.cca/config.json"
 mv "$T/bin/claude" "$T/claude.off"
 out=$(run PATH="$T/bin:$H/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" cca _gui state </dev/null 2>/dev/null)
@@ -3827,18 +3886,18 @@ ok "cca team node install：指定安装客户端用的节点，每台设备的�
 out=$(run cca team node 书房组 install - 2>&1); rc=$?
 TMDOC='{"install_node": "", "nodes": ["JP-B"], "seq": 10}'
 ok "cca team node install -：不再指定（说原来是哪个），再发布一版：那一头的配置不再带它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "不再指定安装客户端用的节点（原来是「JP-A」）；2 台设备的配置发布了新的一版" && [ "$(tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "$TMDOC" ] && run cca team node 书房组 ls --json | jok "d[\"install_node\"] == \"\""'
-# cca team forwarder：Team 给的 Claude 账号在各台设备上信任哪些转发中转（不安全；没写是一个都不信任）。比现在宽了先问同意（team_forwarders，范围是
+# cca team forwarder：Team 给的账号在各台设备上信任哪些转发中转（不安全；没写是一个都不信任）。比现在宽了先问同意（team_forwarders，范围是
 # Team 的编号和新名单的摘要：排好序、一行一个域名的 SHA-256 的前 16 位；默认「不」），存进配置、给拿到 Claude 账号的设备发布新的一版；窄了、去掉不用问。
 # 规整、不收的写法、设备上照它在 tests/team.rs 的 mail_forwarders 细测
 out=$(run cca team forwarder 书房组 2>&1); rc=$?
-ok "cca team forwarder Team：没设时说不信任转发中转" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号不信任转发中转（只认 Anthropic 直签的登录邮件）" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == []"'
+ok "cca team forwarder Team：没设时说不信任转发中转" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的账号不信任转发中转（只认直签的登录邮件）" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == []"'
 out=$(runev cca team forwarder 书房组 gmail.com 2>&1); rc=$?
 ok "cca team forwarder：公共邮箱的域名不行（fail 事件 team_domain），不问同意" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_domain\"" && printf "%s" "$out" | grep -q "「gmail.com」是公共邮箱的域名" && ! evq "e[\"ev\"] == \"consent\""'
 TMFS=$(printf 'relay.example.com' | shasum -a 256 | cut -c1-16)
 out=$(runev cca team forwarder 书房组 relay.example.com 2>&1); rc=$?
-ok "cca team forwarder（App 里：没有终端）：名单比现在宽：consent 事件（team_forwarders，范围是 Team 的编号和新名单的摘要，默认不同意，说明里说各台设备上关不掉），没同意之前不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_forwarders\" and e[\"scope\"] == \"$TMID:$TMFS\" and e[\"default\"] == \"no\" and e[\"question\"] == \"确定让「书房组」给的 Claude 账号信任转发中转 relay.example.com？（不安全，见说明）\" and \"各台设备上关不掉\" in e[\"detail\"]" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == []"'
+ok "cca team forwarder（App 里：没有终端）：名单比现在宽：consent 事件（team_forwarders，范围是 Team 的编号和新名单的摘要，默认不同意，说明里说各台设备上关不掉），没同意之前不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_forwarders\" and e[\"scope\"] == \"$TMID:$TMFS\" and e[\"default\"] == \"no\" and e[\"question\"] == \"确定让「书房组」给的账号信任转发中转 relay.example.com？（不安全，见说明）\" and \"各台设备上关不掉\" in e[\"detail\"]" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == []"'
 out=$(runev CCA_GRANT="team_forwarders:$TMID:$TMFS" cca team forwarder 书房组 Relay.Example.com 2>&1); rc=$?
-ok "带着同意再运行（大写的照小写认）：存上了，给有 Claude 账号的 dan-air 发布新的一版（建 Team 的这台不要账号：配置不变）；cca team forwarder 说现在的，team devices --json 的 mail_forwarders 是它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号现在信任转发中转 relay.example.com（不安全）；1 台设备的配置发布了新的一版" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  11" ] && run cca team forwarder 书房组 2>&1 | grep -q "「书房组」给的 Claude 账号信任的转发中转：relay.example.com（不安全）" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == [\"relay.example.com\"]"'
+ok "带着同意再运行（大写的照小写认）：存上了，给有 Claude 账号的 dan-air 发布新的一版（建 Team 的这台不要账号：配置不变）；cca team forwarder 说现在的，team devices --json 的 mail_forwarders 是它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的账号现在信任转发中转 relay.example.com（不安全）；1 台设备的配置发布了新的一版" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  11" ] && run cca team forwarder 书房组 2>&1 | grep -q "「书房组」给的账号信任的转发中转：relay.example.com（不安全）" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == [\"relay.example.com\"]"'
 out=$(runev cca team forwarder 书房组 relay.example.com 2>&1); rc=$?
 ok "cca team forwarder：和现在一样：不问、不改" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "本来就是这样，没有要改的" && ! evq "e[\"ev\"] == \"consent\"" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  11" ]'
 # 导出的文件里带着它；导入一份更宽的：先问换配置（team_config，说明里有这一项），同意了再另外问这一项（team_forwarders，同样的范围）
@@ -3846,25 +3905,25 @@ run cca team export 书房组 "$T/tm-fwd.json" >/dev/null 2>&1; fwx=$(jok 'd["ma
 "$TESTBIN" edit "c=$T/tm-fwd.json" 'c["mail_forwarders"] = ["b.example.net", "relay.example.com"]'
 TMFSHA=$(shasum -a 256 < "$T/tm-fwd.json" | cut -c1-16); TMFS2=$(printf 'b.example.net\nrelay.example.com' | shasum -a 256 | cut -c1-16)
 out=$(runev cca team import 书房组 "$T/tm-fwd.json" 2>&1); rc=$?
-ok "cca team export 带着 mail_forwarders；import 一份更宽的：先问换配置（consent 事件 team_config，说明里说转发中转怎么变），不换" '[ "$fwx" = 1 ] && [ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_config\" and e[\"scope\"] == \"$TMID:$TMFSHA\" and \"Team 给的 Claude 账号信任的转发中转：relay.example.com（不安全） → b.example.net、relay.example.com（不安全）\" in e[\"detail\"]" && ! evq "e.get(\"item\") == \"team_forwarders\""'
+ok "cca team export 带着 mail_forwarders；import 一份更宽的：先问换配置（consent 事件 team_config，说明里说转发中转怎么变），不换" '[ "$fwx" = 1 ] && [ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_config\" and e[\"scope\"] == \"$TMID:$TMFSHA\" and \"Team 给的账号信任的转发中转：relay.example.com（不安全） → b.example.net、relay.example.com（不安全）\" in e[\"detail\"]" && ! evq "e.get(\"item\") == \"team_forwarders\""'
 out=$(runev CCA_GRANT="team_config:$TMID:$TMFSHA" cca team import 书房组 "$T/tm-fwd.json" 2>&1); rc=$?
 ok "同意了换配置：还要另外同意更宽的转发中转（consent 事件 team_forwarders，范围是新名单的摘要），不换" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_forwarders\" and e[\"scope\"] == \"$TMID:$TMFS2\"" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == [\"relay.example.com\"]"'
 out=$(runev CCA_GRANT="team_config:$TMID:$TMFSHA,team_forwarders:$TMID:$TMFS2" cca team import 书房组 "$T/tm-fwd.json" 2>&1); rc=$?
 ok "两样都同意了：换好了（结果事件 team_imported）、发布" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_imported\"" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == [\"b.example.net\", \"relay.example.com\"]" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  12" ]'
 out=$(runev cca team forwarder 书房组 off 2>&1); rc=$?
-ok "cca team forwarder Team off：去掉不用问同意，发布；配置里没有这一项了" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号不再信任转发中转（只认 Anthropic 直签的登录邮件）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == []" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  13" ]'
+ok "cca team forwarder Team off：去掉不用问同意，发布；配置里没有这一项了" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && printf "%s" "$out" | grep -q "「书房组」给的账号不再信任转发中转（只认直签的登录邮件）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"mail_forwarders\"] == []" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  13" ]'
 # 单独给一个账号的（cca team forwarder Team 账号 域名…，3.8.0 起：配置的 account_forwarders）：账号写邮箱（带 @ 的那一个）；同意的范围是改完以后整份的
 # 摘要（给每个账号的一行一个域名，再接「邮箱 域名」一行一个）；只发给拿到这个账号的设备。细测在 tests/team.rs 的 account_forwarders
 TMFS3=$(printf 'alice@example.com c.example.org' | shasum -a 256 | cut -c1-16)
 out=$(runev cca team forwarder 书房组 Alice@Example.com c.example.org 2>&1); rc=$?
-ok "cca team forwarder Team 账号 域名（App 里）：单独给这个账号的比现在宽：consent 事件（范围是改完以后整份的摘要，问的是这个账号），没同意之前不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_forwarders\" and e[\"scope\"] == \"$TMID:$TMFS3\" and e[\"question\"] == \"确定让「书房组」给的 Claude 账号 alice@example.com 信任转发中转 c.example.org？（不安全，见说明）\"" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {}"'
+ok "cca team forwarder Team 账号 域名（App 里）：单独给这个账号的比现在宽：consent 事件（范围是改完以后整份的摘要，问的是这个账号），没同意之前不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"team_forwarders\" and e[\"scope\"] == \"$TMID:$TMFS3\" and e[\"question\"] == \"确定让「书房组」给的账号 alice@example.com 信任转发中转 c.example.org？（不安全，见说明）\"" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {}"'
 out=$(runev CCA_GRANT="team_forwarders:$TMID:$TMFS3" cca team forwarder 书房组 alice@example.com c.example.org 2>&1); rc=$?
-ok "带着同意：存上了、发布给拿到 alice 的 dan-air；cca team forwarder 列出单独给它的，team devices --json 的 account_forwarders 是它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号 alice@example.com 现在单独信任转发中转 c.example.org（不安全）；1 台设备的配置发布了新的一版" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  14" ] && run cca team forwarder 书房组 2>&1 | grep -q "alice@example.com 单独信任：c.example.org（不安全）" && run cca team forwarder 书房组 alice@example.com 2>&1 | grep -q "「书房组」给的 Claude 账号 alice@example.com 单独信任的转发中转：c.example.org（不安全）" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {\"alice@example.com\": [\"c.example.org\"]}"'
+ok "带着同意：存上了、发布给拿到 alice 的 dan-air；cca team forwarder 列出单独给它的，team devices --json 的 account_forwarders 是它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」给的账号 alice@example.com 现在单独信任转发中转 c.example.org（不安全）；1 台设备的配置发布了新的一版" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  14" ] && run cca team forwarder 书房组 2>&1 | grep -q "alice@example.com 单独信任：c.example.org（不安全）" && run cca team forwarder 书房组 alice@example.com 2>&1 | grep -q "「书房组」给的账号 alice@example.com 单独信任的转发中转：c.example.org（不安全）" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {\"alice@example.com\": [\"c.example.org\"]}"'
 out=$(runev cca team forwarder 书房组 nobody@example.com c.example.org 2>&1); rc=$?
 ok "cca team forwarder：Team 里没有的 Claude 账号不行（fail 事件 team_no_account），不问同意" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_account\"" && ! evq "e[\"ev\"] == \"consent\""'
 out=$(runev cca team forwarder 书房组 alice@example.com off 2>&1); rc=$?
-ok "cca team forwarder Team 账号 off：去掉单独给它的不用问同意，发布" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号 alice@example.com 不再单独信任转发中转；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {}" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  15" ]'
-# cca team mail（3.8.0 起：配置的 account_gmail）：Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（连同它的应用专用密码，只发给拿到这个账号的
+ok "cca team forwarder Team 账号 off：去掉单独给它的不用问同意，发布" '[ $rc -eq 0 ] && ! evq "e[\"ev\"] == \"consent\"" && printf "%s" "$out" | grep -q "「书房组」给的账号 alice@example.com 不再单独信任转发中转；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"account_forwarders\"] == {}" && [ "$(tm_spec get "$TMLINK" "$T/tm-dan" "$TMAPORT")" = "200  15" ]'
+# cca team mail（3.8.0 起：配置的 account_gmail）：Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（连同它的应用专用密码，只发给拿到这个账号的
 # 设备）。存之前经这台设备连 Gmail 的方式登录一次核对：假 Gmail 同 3b3（cca-test mail serve，经它的假代理；系统代理由假 scutil 给）；密码经 stdin 交给
 # 辅助程序。导出、导入、去掉账号、设备上照它的细测在 tests/team.rs 的 account_gmail
 TMB="$T/tm-mailbox"
@@ -3874,9 +3933,9 @@ printf '{"user":"team-inbox@example.com","password":"teamteamteamteam"}' > "$TMB
 printf '<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : %s\n  SOCKSProxy : 127.0.0.1\n}\n' "$("$TESTBIN" val -f "j=$TMB/ports.json" 'j["proxy"]')" > "$T/scutil.txt"
 TMENV=(CCA_MAIL_CAFILE="$TMB/pki/ca.pem")
 out=$(run cca team mail 书房组 2>&1); rc=$?
-ok "cca team mail Team：没设时说各台设备照它们自己配的；team devices --json 的 account_gmail 是空的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」没给哪个 Claude 账号设收登录邮件的 Gmail" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {}"'
+ok "cca team mail Team：没设时说各台设备照它们自己配的；team devices --json 的 account_gmail 是空的" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」没给哪个账号设收登录邮件的 Gmail" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {}"'
 out=$(run "${TMENV[@]}" CCA_TTY="$(ans team-inbox@example.com wrongwrongwrongw 'team team team team')" cca team mail 书房组 Alice@Example.com 2>&1); rc=$?
-ok "cca team mail Team 账号（终端里）：问 Gmail 地址和应用专用密码，Gmail 不认的重问密码；核对过才存、发布给拿到 alice 的 dan-air（那一头验签、解开：带着地址和密码）；名单里只有地址；密码不进命令行、环境变量，假 Gmail 的日志里也没有" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "Gmail 不认这个密码" && printf "%s" "$out" | grep -q "「书房组」给的 Claude 账号 alice@example.com 现在用 team-inbox@example.com 收登录邮件；1 台设备的配置发布了新的一版" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"gmail\"] == {\"alice@example.com\": [\"team-inbox@example.com\", \"teamteamteamteam\"]}" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {\"alice@example.com\": \"team-inbox@example.com\"}" && ! grep -qs teamteamteamteam "$T/env.log" && grep -q "LOGIN team-inbox@example.com" "$TMB/imap.log" && ! grep -q teamteam "$TMB/imap.log"'
+ok "cca team mail Team 账号（终端里）：问 Gmail 地址和应用专用密码，Gmail 不认的重问密码；核对过才存、发布给拿到 alice 的 dan-air（那一头验签、解开：带着地址和密码）；名单里只有地址；密码不进命令行、环境变量，假 Gmail 的日志里也没有" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "Gmail 不认这个密码" && printf "%s" "$out" | grep -q "「书房组」给的账号 alice@example.com 现在用 team-inbox@example.com 收登录邮件；1 台设备的配置发布了新的一版" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"gmail\"] == {\"alice@example.com\": [\"team-inbox@example.com\", \"teamteamteamteam\"]}" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {\"alice@example.com\": \"team-inbox@example.com\"}" && ! grep -qs teamteamteamteam "$T/env.log" && grep -q "LOGIN team-inbox@example.com" "$TMB/imap.log" && ! grep -q teamteam "$TMB/imap.log"'
 out=$(run cca team mail 书房组 2>&1)
 out2=$(runev cca team mail 书房组 alice@example.com off 2>&1); rc2=$?
 ok "cca team mail Team：列出设了的；off（App 里直接跑）：不再给、发布（结果事件 team_mail），那一头的配置里没有了" 'printf "%s" "$out" | grep -q "alice@example.com → team-inbox@example.com" && [ $rc2 -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_mail\"" && printf "%s" "$out2" | grep -q "「书房组」不再给 alice@example.com 设收登录邮件的 Gmail（原来是 team-inbox@example.com）；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"account_gmail\"] == {}" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"gmail\" not in d"'

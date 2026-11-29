@@ -41,6 +41,12 @@ pub use hook::{agy_note, deliver as notify_deliver, deliver_to as notify_deliver
 pub use local::activity as hosted_activity;
 pub use manage::{hooks_on as notify_hooks_on, host_of_me, remote_on};
 pub use popup::on as popup_on;
+
+/// 邮箱助手把验证码放进剪贴板时弹的那一条（popup.rs；字里没有验证码本身），等它弹完（最多 3 秒）
+pub fn popup_show(title: &str, subtitle: &str, body: &str) {
+    let n = local::Note { title: title.to_string(), subtitle: subtitle.to_string(), body: body.to_string(), id: String::new() };
+    popup::show_wait(&n, 3.0);
+}
 pub use pty::restore_on_panic;
 pub use status::status_kick;
 

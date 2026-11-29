@@ -7,9 +7,10 @@
 //!  "alias_n": {工具: 默认的别名编到了第几号（「Team 的名字-N」的 N）}（各工具各编各的，用过的号不再用；3.5.3-beta.5 是一个数）,
 //!  "config": {"accounts": {工具: {邮箱: 节点}}, "tool_aliases": {工具: {邮箱: 别名}}, "aliases": {邮箱: 别名}（照 tool_aliases 算的，
 //!             给旧版本用：每个邮箱用它最前面那个工具里的）, "alias_lock": true（锁定了别名；没锁定时没有）, "install_node": 节点,
-//!             "mail_forwarders": [域名…]（给每个 Claude 账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
-//!             某几个 Claude 账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
-//!             （3.8.0 起，某几个 Claude 账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "nodes": {"group", "proxies"} | null},
+//!             "mail_forwarders": [域名…]（给每个账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
+//!             某几个账号的，3.8.0 起；没有时没有这一项）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}
+//!             （3.8.0 起，某几个账号在各台设备上用哪个 Gmail 收登录邮件；没有时没有这一项）, "nodes": {"group", "proxies"} | null}。
+//!             这三项按邮箱记，3.8.0 只管 Claude 账号，3.8.1 起同一个邮箱的 Claude、ChatGPT、Antigravity 账号都照它,
 //!  "devices": {设备编号: {"n": 序数, "label": 管理员起的名字（设备的名字以它为准：align_names）, "state": local | invited | joined |
 //!              expired（3.6.6 起移除了的、自己退出了的不记：以前记着的 revoked、left 下次和服务器对一遍时删掉）, "pub": 它的公钥, "name": 它在服务器上的名字, "grants": "all" | {工具: [邮箱…]}, "seq": 发布到第几版,
 //!              "sha": 那一版内容的摘要, "exp": 邀请什么时候过期}},
@@ -40,7 +41,7 @@ use crate::core::base::sh;
 use crate::core::model::{cfg_load, is_api, node_of, parse_key};
 use crate::core::policy::{alias_ok, legacy_n, policy_sources, team_default_alias, team_default_n};
 use crate::core::team::{load_team, team_dir, team_path, teams, Role, Team, TEAMS_DIR};
-use crate::core::tool::{claude, tools};
+use crate::core::tool::tools;
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::hash::{from_hex, hmac_sha256, to_hex};
 use crate::py::io::read_stdin;
@@ -524,8 +525,14 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     if !install.is_empty() {
         used.insert(install.clone());
     }
-    let mine = accounts.dict(claude().name).unwrap_or_default(); // 给这台设备的 Claude 账号
-    let has_claude = !mine.is_empty();
+    // 给这台设备的官方账号的邮箱（哪种工具的都算：三种工具都有登录邮件；3.8.0 只带 Claude 账号的）
+    let mine: Vec<String> = tools()
+        .iter()
+        .filter(|x| !x.mail_rules.is_empty())
+        .filter_map(|x| accounts.dict(x.name))
+        .flat_map(|m| m.keys().into_iter().map(|k| k.to_string()))
+        .collect();
+    let has_mail = !mine.is_empty();
     let doc = dict! {
         "v" => 1, "at" => now(), "name" => t.name.as_str(), "salt" => a.at("salt"),
         "server" => dict! { "u" => t.url.as_str(), "p" => str_list(&t.pins) },
@@ -536,25 +543,25 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     if alias_locked(a) {
         doc.set("alias_lock", true);
     }
-    // 信任的转发中转（cca team forwarder）：给每个 Claude 账号的设了、这台设备又拿到了 Claude 账号才有 mail_forwarders；单独给账号的
-    // （account_forwarders）只带这台设备拿到的那几个 Claude 账号的、不是空的。都没有时配置和以前一样（没设的 Team、没有 Claude 账号的
+    // 信任的转发中转（cca team forwarder）：给每个账号的设了、这台设备又拿到了账号才有 mail_forwarders；单独给账号的
+    // （account_forwarders）只带这台设备拿到的那几个账号的、不是空的。都没有时配置和以前一样（没设的 Team、一个官方账号都没拿到的
     // 设备不用重新发布）。设备上照它们，这台设备给这些账号登记的不算（mail::mail_forwarders）；以前的 cca 不认得 account_forwarders：
-    // 单独给的在那里照一个都不信
+    // 单独给的在那里照一个都不信（3.8.0 的设备只给 Claude 账号照它们，那里的 ChatGPT、Antigravity 账号还没有邮箱助手）
     let fw = FwdSet::of(&config);
-    if !fw.team.is_empty() && has_claude {
+    if !fw.team.is_empty() && has_mail {
         doc.set("mail_forwarders", str_list(&fw.team));
     }
     let own = Dict::new();
-    for (e, l) in fw.accts.iter().filter(|(e, _)| mine.has(e)) {
+    for (e, l) in fw.accts.iter().filter(|(e, _)| mine.contains(e)) {
         own.set(e.as_str(), str_list(l));
     }
     if !own.is_empty() {
         doc.set("account_forwarders", own);
     }
-    // 收登录邮件的 Gmail（cca team mail，3.8.0 起）：只带这台设备拿到的那几个 Claude 账号的，连同应用专用密码（和节点的密钥一样，只在
+    // 收登录邮件的 Gmail（cca team mail，3.8.0 起）：只带这台设备拿到的那几个账号的，连同应用专用密码（和节点的密钥一样，只在
     // 这台设备的那一份里、经它的密钥加密）。没有时配置和以前一样；以前的 cca 不认得这一项：那里照它自己配的 Gmail
     let gm = Dict::new();
-    for (e, g) in doc_acct_gmail(&config).iter().filter(|(e, _)| mine.has(e)) {
+    for (e, g) in doc_acct_gmail(&config).iter().filter(|(e, _)| mine.contains(e)) {
         gm.set(e.as_str(), g.to_v());
     }
     if !gm.is_empty() {
@@ -1054,7 +1061,7 @@ fn admin_of(sel: &str) -> R<(Team, Dict, std::fs::File)> {
     }
 }
 
-/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）只留这个 Team 现在的 Claude 账号的：3.8.0 以前的 cca
+/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）只留这个 Team 现在还有的账号的：3.8.0 以前的 cca
 /// 当管理员去掉账号时不清它们，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），不然以后再加回这个账号，它会不声不响地又信任
 /// 那些中转、用回那个 Gmail
 fn drop_stale(a: &Dict) {
@@ -1721,8 +1728,8 @@ fn grants_text(g: &V) -> String {
 }
 
 /// py team-devices Team [--json]：这个 Team 的设备（先和服务器对一遍，见 reconcile）。--json：{"version": 1, "kind": "team_devices",
-/// "team": 编号, "alias_lock": 别名锁定着没有, "mail_forwarders": 给每个 Claude 账号信任的转发中转（没有是 []）, "account_forwarders":
-/// {邮箱: [域名…]}（单独给某几个 Claude 账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个 Claude 账号设了
+/// "team": 编号, "alias_lock": 别名锁定着没有, "mail_forwarders": 给每个账号信任的转发中转（没有是 []）, "account_forwarders":
+/// {邮箱: [域名…]}（单独给某几个账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个账号设了
 /// 收登录邮件的 Gmail：不带应用专用密码；没有是 {}）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
 /// seen_age, expires_epoch: 邀请什么时候过期, problem: 对一遍时发现的、要告诉管理员的（没有是 null）, role: owner（建 Team 的那台）|
 /// admin（别的管理员，3.6.15 起）| member}]}；不带时第一行是别名锁定着没有（1 | 0），后面一台一行：设备编号\t名字\t状态\t授权\t
@@ -2042,8 +2049,9 @@ pub fn cmd_team_map(args: &[String]) -> R<()> {
     accounts.set(tool.as_str(), m);
     let config = a.dict("config").unwrap_or_default();
     config.set("accounts", accounts);
-    if node == "-" && tool == claude().name {
-        // 单独给它的转发中转、收登录邮件的 Gmail 跟着去掉：以后再加回来的同一个账号不会悄悄又信任它们、用回那个 Gmail
+    if node == "-" {
+        // 单独给它的转发中转、收登录邮件的 Gmail 跟着去掉（同一个邮箱别的工具里还有账号时留着：按邮箱记、几种账号共用）：以后再加回来的
+        // 同一个账号不会悄悄又信任它们、用回那个 Gmail
         put_forwarders(&config, &FwdSet::of(&config));
         put_gmail(&config, &doc_acct_gmail(&config));
     }
@@ -2156,27 +2164,24 @@ fn fwd_args(words: &[String]) -> Result<Vec<String>, String> {
     Ok(list)
 }
 
-/// 命令行上写的账号（邮箱，或者 claude:邮箱；大写照小写认）→ 这个 Team 里的 Claude 账号的邮箱；不是的话是（原因码，原因）。
-/// need：这条命令管的是什么（别的工具的账号说「用不着它」）
-fn claude_account(config: &Dict, t: &Team, sel: &str, need: &str) -> Result<String, (&'static str, String)> {
+/// 命令行上写的账号（邮箱，或者 工具:邮箱，像 claude:邮箱、codex:邮箱；大写照小写认）→ 这个 Team 里的账号的邮箱（哪种工具的都行：
+/// 三种工具都有登录邮件；收登录邮件的 Gmail、信任的转发中转按邮箱记，同一个邮箱的几种账号共用）；不是的话是（原因码，原因）
+fn mail_account(config: &Dict, t: &Team, sel: &str) -> Result<String, (&'static str, String)> {
     let sel = sel.trim().to_lowercase();
-    let email = match sel.split_once(':') {
-        Some((tool, e)) if tool == claude().name => e.trim().to_string(),
-        Some((tool, _)) if tools().iter().any(|x| x.name == tool) => {
-            return Err(("usage", format!("只有 Claude 的账号有登录邮件：{sel} 用不着{need}")));
-        }
-        _ => sel.clone(),
+    let named =
+        sel.split_once(':').and_then(|(tool, e)| tools().iter().find(|x| x.name == tool).map(|x| (x, e.trim().to_string())));
+    let accounts = config.dict("accounts").unwrap_or_default();
+    let (found, email) = match named {
+        Some((tool, e)) => (accounts.dict(tool.name).is_some_and(|m| m.has(&e)), e),
+        None => (tools().iter().any(|x| accounts.dict(x.name).is_some_and(|m| m.has(&sel))), sel.clone()),
     };
-    if !config.dict("accounts").and_then(|m| m.dict(claude().name)).is_some_and(|m| m.has(&email)) {
-        return Err((
-            "no_account",
-            format!("「{}」里没有 Claude 账号 {email}（cca team devices {} --json 看有哪些）", t.name, &t.id[..8]),
-        ));
+    if !found {
+        return Err(("no_account", format!("「{}」里没有账号 {sel}（cca team devices {} --json 看有哪些）", t.name, &t.id[..8])));
     }
     Ok(email)
 }
 
-/// 整份转发中转写回配置（admin.json 的 config）：给每个 Claude 账号的是 mail_forwarders，单独给账号的是 account_forwarders；空的去掉这一项
+/// 整份转发中转写回配置（admin.json 的 config）：给每个账号的是 mail_forwarders，单独给账号的是 account_forwarders；空的去掉这一项
 pub(super) fn put_forwarders(config: &Dict, fw: &FwdSet) {
     if fw.team.is_empty() {
         config.pop("mail_forwarders");
@@ -2194,16 +2199,16 @@ pub(super) fn put_forwarders(config: &Dict, fw: &FwdSet) {
     }
 }
 
-/// py team-forwarder Team [--account 账号] [check|set 域名…|off [--ok 摘要]]：这个 Team 给的 Claude 账号在各台设备上信任哪些转发中转
-/// （不安全）。admin.json 的 config.mail_forwarders 给每个 Claude 账号；带 --account 是单独给这一个账号的（config.account_forwarders，
-/// 3.8.0 起）：一个账号实际信任的是两份合起来的（mail::FwdSet）。发给拿到 Claude 账号的设备（build_doc），设备上照它，这台设备给这些账号
-/// 登记的不算（mail::mail_forwarders）。账号写邮箱或者 claude:邮箱，要是这个 Team 里的 Claude 账号。
+/// py team-forwarder Team [--account 账号] [check|set 域名…|off [--ok 摘要]]：这个 Team 给的账号在各台设备上信任哪些转发中转
+/// （不安全）。admin.json 的 config.mail_forwarders 给每个账号；带 --account 是单独给这一个账号的（config.account_forwarders，
+/// 3.8.0 起）：一个账号实际信任的是两份合起来的（mail::FwdSet）。发给拿到账号的设备（build_doc），设备上照它，这台设备给这些账号
+/// 登记的不算（mail::mail_forwarders）。账号写邮箱或者 工具:邮箱，要是这个 Team 里的账号（哪种工具的都行：mail_account）。
 /// 不写：stdout 一行一项：Team 的编号、名字、给每个账号的名单（逗号连起来，没有是空行），再一个账号一行「邮箱\t单独给它的名单」（只列有的）；
 /// 带 --account 时只有这个账号的那一行（没有单独给它的也有这一行，名单是空的）。check（只看）：编号、名字、现在的名单、新名单（带 --account 时都是单独给
 /// 这个账号的）、比现在宽没有（1 | 0：多了现在的名单盖不住的域名，要先问同意）、改完以后整份的摘要（同意的范围：FwdSet::token）、
 /// 问同意时说的（FwdSet::widen_phrase；没宽是 -）、账号的邮箱（没带 --account 是 -）。set：在锁里照现在的再算一遍，宽了而 --ok 和改完
 /// 以后整份的摘要对不上就不改（consent）；改了接上了服务器就发布，stdout：名字、存上了几台的配置。
-/// 原因码：no_team、not_admin、usage、domain（不是域名、公共邮箱的域名、公共的后缀）、no_account（Team 里没有这个 Claude 账号）、
+/// 原因码：no_team、not_admin、usage、domain（不是域名、公共邮箱的域名、公共的后缀）、no_account（Team 里没有这个账号）、
 /// consent、server、publish
 pub fn cmd_team_forwarder(args: &[String]) -> R<()> {
     const USE: &str = "用法: cca team forwarder Team [账号] [域名… | off]";
@@ -2233,7 +2238,7 @@ pub fn cmd_team_forwarder(args: &[String]) -> R<()> {
     };
     let (t, a, _lk) = admin_of(sel)?;
     let config = a.dict("config").unwrap_or_default();
-    let email = match who.map(|w| claude_account(&config, &t, w, "信任转发中转")).transpose() {
+    let email = match who.map(|w| mail_account(&config, &t, w)).transpose() {
         Ok(e) => e,
         Err((code, why)) => return fail(code, &why),
     };
@@ -2287,9 +2292,9 @@ pub(super) fn put_gmail(config: &Dict, list: &[(String, Gmail)]) {
     }
 }
 
-/// py team-mail Team [账号 [set Gmail 地址 | off]]：这个 Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手；3.8.0 起，
+/// py team-mail Team [账号 [set Gmail 地址 | off]]：这个 Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手；3.8.0 起，
 /// admin.json 的 config.account_gmail）。应用专用密码跟着配置发给拿到这个账号的设备（build_doc：和节点的密钥一样只在它那一份里），设备上
-/// 照它，那台设备给这个账号配的 Gmail 不算（mail::mail_use）。账号写邮箱或者 claude:邮箱，要是这个 Team 里的 Claude 账号。
+/// 照它，那台设备给这个账号配的 Gmail 不算（mail::mail_use）。账号写邮箱或者 工具:邮箱，要是这个 Team 里的账号（哪种工具的都行）。
 /// 不写账号：stdout 一行一项：Team 的编号、名字，再一个账号一行「邮箱\t地址」（只列设了的）；写了账号：编号、名字、「邮箱\t地址」（没设，
 /// 地址是空的）。set：stdin 是应用专用密码，照这台设备连 Gmail 的方式（cca mail setup 配的默认那一项的，没配是照系统代理）登录一次核对，
 /// 过了才存、发布；off：不再给这个账号（各台设备上改回它自己配的）。这两个的 stdout：名字、存上了几台的配置。
@@ -2321,7 +2326,7 @@ pub fn cmd_team_mail(args: &[String]) -> R<()> {
     };
     let (t, a, _lk) = admin_of(sel)?;
     let config = a.dict("config").unwrap_or_default();
-    let email = match who.map(|w| claude_account(&config, &t, w, "收登录邮件的 Gmail")).transpose() {
+    let email = match who.map(|w| mail_account(&config, &t, w)).transpose() {
         Ok(e) => e,
         Err((code, why)) => return fail(code, &why),
     };

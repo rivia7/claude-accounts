@@ -469,10 +469,11 @@ actor CcaClient {
         return try await query(LiveDoc.self, ["_gui", "live"], timeout: 30, extra: extra)
     }
 
-    /// 账号页「邮箱」一节的登录邮件列表（`cca _gui mail-list --account KEY [小时]`，PROTOCOL 2.4）：只读、要联网（连 Gmail，慢几秒）。
+    /// 账号页「邮箱」一节的登录邮件列表（`cca _gui mail-list [--tool 工具] --account KEY [小时]`，PROTOCOL 2.4）：只读、要联网（连 Gmail，慢几秒）。
     /// 文档自带 `error`（没配置、连不上）；硬错误（崩溃、超时）才 throw。mail 只给 Claude，前缀固定是空的。
-    func mailList(key: String, hours: Int = 24) async throws -> MailListDoc {
-        try await query(MailListDoc.self, ["_gui", "mail-list", "--account", key, String(hours)], timeout: 45)
+    func mailList(tool: ToolID = .claude, key: String, hours: Int = 24) async throws -> MailListDoc {
+        let only = tool == .claude ? [] : ["--tool", tool.rawValue]   // ChatGPT、Antigravity 的账号（cca 3.8.1 起，hello.mail_code）；Claude 的照旧不写
+        return try await query(MailListDoc.self, ["_gui", "mail-list"] + only + ["--account", key, String(hours)], timeout: 45)
     }
 
     private func query<T: CcaDocument>(_ type: T.Type, _ args: [String], timeout: TimeInterval,

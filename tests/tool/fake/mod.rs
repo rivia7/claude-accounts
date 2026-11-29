@@ -473,6 +473,27 @@ fn text_mode(b: Vec<u8>) -> R<String> {
 }
 
 /// subprocess.run(argv, stdin=DEVNULL)：stdout、stderr 照用这边的，等它退出（退出码不管）
+/// 邮箱助手（ChatGPT、Antigravity 的登录验证码）：$CCA_T/mail_send 能执行时，像在登录页上要了验证码——跑它（往假 Gmail 里放一封
+/// 验证码邮件；它自己把输出丢掉，免得混进假 app-server 的 JSON-RPC、假 agy 的输出），等 cca 把验证码放进假的剪贴板（$CCA_T/clipboard
+/// 是 $CCA_T/mail_code 里的那一串），最多 20 秒。没有 mail_send 是 None；等到了是 Some(true)，没等到是 Some(false)
+pub fn mail_code_wait(t: &str) -> R<Option<bool>> {
+    use std::os::unix::fs::PermissionsExt;
+    let send = join(&[t, "mail_send"]);
+    if !std::fs::metadata(&send).is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
+        return Ok(None);
+    }
+    run_wait(&[send])?;
+    let want = py::strip(&read_text(&join(&[t, "mail_code"]))?).to_string();
+    let clip = join(&[t, "clipboard"]);
+    for _ in 0..200 {
+        if exists(&clip) && py::strip(&read_text(&clip)?) == want {
+            return Ok(Some(true));
+        }
+        sleep(0.1);
+    }
+    Ok(Some(false))
+}
+
 pub fn run_wait(argv: &[String]) -> R<i32> {
     cloexec_all();
     let st = std::process::Command::new(&argv[0])

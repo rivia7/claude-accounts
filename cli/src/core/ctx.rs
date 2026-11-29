@@ -4,7 +4,7 @@
 use super::base::*;
 use super::model::*;
 use super::policy::*;
-use super::tool::{acct_json_cached, acct_json_store, t, tools, Kind, Tool};
+use super::tool::{acct_json_cached, acct_json_store, t, tools, Tool};
 use crate::dict;
 use crate::py::fs::{load_json, load_quiet, save_json};
 use crate::py::num::ceil_to;
@@ -73,8 +73,8 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
             dict! { "tool" => tool.name, "key" => new, "old_key" => k },
         );
     }
-    // 邮箱助手只在 Mac 上有：别处不说转发中转的事
-    if tool.kind == Kind::Claude && cfg!(target_os = "macos") {
+    // 邮箱助手只在 Mac 上有：别处不说转发中转的事（三种工具都有邮箱助手：各说各的，说过的记在各自的状态里）
+    if !tool.mail_rules.is_empty() && cfg!(target_os = "macos") {
         team_forwarders_say(&st, tool);
     }
     let pm = policy_map(tool, Some(c));

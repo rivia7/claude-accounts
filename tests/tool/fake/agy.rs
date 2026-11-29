@@ -280,6 +280,16 @@ fn login(t: &str, g: &str, cli: &str, log: &dyn Fn(&str) -> R<()>) -> R<i32> {
         "Open this link in a browser to log in with Google:\n\nhttps://accounts.google.com/o/oauth2/auth?{}\n",
         urlencode(&q)
     ));
+    // 邮箱助手：Google 在登录页上要了验证码（$CCA_T/mail_send 在时），等 cca 把它放进剪贴板，agy.log 里记 MAIL-CODE copied | timeout
+    match mail_code_wait(t)? {
+        Some(true) => log("MAIL-CODE copied")?,
+        Some(false) => {
+            log("MAIL-CODE timeout")?;
+            print_flush("Error: verification code never arrived");
+            return Ok(1);
+        }
+        None => {}
+    }
     let stdin = io::stdin();
     let mut input = stdin.lock();
     loop {

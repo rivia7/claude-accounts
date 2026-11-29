@@ -1433,7 +1433,7 @@ fn alias_lock(t: &mut Ctx) {
 }
 
 /// Team 信任的转发中转（cca team forwarder）：管理员写的时候查（不是域名、公共邮箱的域名、公共的后缀不收）、规整；比现在宽了要先同意
-/// （--ok 带新名单的摘要，在锁里核对）；发给拿到 Claude 账号的设备，没拿到的配置不变；设备上照它（这台设备上登记不了：mail-trust-forwarder
+/// （--ok 带新名单的摘要，在锁里核对）；发给拿到账号的设备（3.8.1 起三种工具的都算：只拿到 Codex 账号的也照它）；设备上照它（这台设备上登记不了：mail-trust-forwarder
 /// 退出码 3），第一次拿到、变了说一声，说过的不再说，去掉了说「不再信任」（建 Team 的那台不说）；导出的文件里带着，导入一份更宽的同样要同意
 fn mail_forwarders(t: &mut Ctx) {
     let fx = fx(t);
@@ -1472,13 +1472,24 @@ fn mail_forwarders(t: &mut Ctx) {
     assert_eq!(code(&admin, &["team-forwarder", tid, "set", "relay.example.com", "b.example.net"]), "consent");
     assert_eq!(code(&admin, &["team-forwarder", tid, "set", "relay.example.com", "--ok", &ok]), "consent", "同意的是另一份名单");
     assert_eq!(lines(&admin, &["team-forwarder", tid]), [tid, "测试组", ""]);
-    assert_eq!(lines(&admin, &["team-forwarder", tid, "set", "b.example.net,relay.example.com", "--ok", &ok]), ["测试组", "2"]);
+    // 存上了几台的配置：建 Team 的这台、m，还有只拿到 Codex 账号的 c（3.8.1 起它的账号也有邮箱助手）
+    assert_eq!(lines(&admin, &["team-forwarder", tid, "set", "b.example.net,relay.example.com", "--ok", &ok]), ["测试组", "3"]);
     assert_eq!(lines(&admin, &["team-forwarder", tid]), [tid, "测试组", "b.example.net,relay.example.com"]);
     assert_eq!(devices(&admin, tid)["mail_forwarders"], list!["b.example.net", "relay.example.com"]);
     m.ok(&["team-sync"]);
     c.ok(&["team-sync"]);
     assert_eq!(doc(&m, tid).1["mail_forwarders"], list!["b.example.net", "relay.example.com"]);
-    assert_eq!(doc(&c, tid).0, c_seq, "没拿到 Claude 账号的设备：配置不变");
+    // 3.8.1 起 ChatGPT、Antigravity 的账号也有邮箱助手：只拿到 Codex 账号的设备也照它，Mac 上照 Codex 账号说（各说各的）
+    assert_ne!(doc(&c, tid).0, c_seq, "拿到 Codex 账号的设备：配置换了一版");
+    assert_eq!(doc(&c, tid).1["mail_forwarders"], list!["b.example.net", "relay.example.com"]);
+    if cfg!(target_os = "macos") {
+        let said = team_apply(&c);
+        assert_in(
+            "按「测试组」的配置，它给的 Codex 账号信任转发中转 b.example.net、relay.example.com（不安全：经它转来、标注来自 OpenAI 的登录邮件也会认",
+            &said,
+        );
+        assert_not_in("Claude 账号", &said);
+    }
     if mac {
         // App 起的命令（CCA_GUI：stderr 交给 App，只在出错时给人看）、只读的都不说，也不记成说过了：留给终端里的下一条
         for env in [("CCA_GUI", "1"), ("CCA_RO", "1")] {
@@ -1501,7 +1512,11 @@ fn mail_forwarders(t: &mut Ctx) {
     assert_eq!((r.code, r.out.as_str()), (0, ""));
     // 窄了不用同意；一样的不改
     assert_eq!(lines(&admin, &["team-forwarder", tid, "check", "relay.example.com"])[4], "0", "窄了：不用问同意");
-    assert_eq!(lines(&admin, &["team-forwarder", tid, "set", "relay.example.com"]), ["测试组", "2"]);
+    assert_eq!(
+        lines(&admin, &["team-forwarder", tid, "set", "relay.example.com"]),
+        ["测试组", "3"],
+        "这台、m 和只拿到 Codex 账号的 c"
+    );
     assert_eq!(lines(&admin, &["team-forwarder", tid, "set", "relay.example.com"]), ["测试组", "0"], "一样的：配置没变");
     m.ok(&["team-sync"]);
     let said = team_apply(&m);
@@ -1523,14 +1538,14 @@ fn mail_forwarders(t: &mut Ctx) {
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
     assert_eq!((ck[2].as_str(), ck[6].len(), ck[7].as_str()), ("1", 16, "信任转发中转 b.example.net、relay.example.com"), "{ck:?}");
     assert_in(
-        "Team 给的 Claude 账号信任的转发中转：relay.example.com（不安全） → b.example.net、relay.example.com（不安全）",
+        "Team 给的账号信任的转发中转：relay.example.com（不安全） → b.example.net、relay.example.com（不安全）",
         &ck[8..].join("\n"),
     );
     assert_eq!(code(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]), "consent");
-    assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4], "--fwd", &ck[6]]), ["2"]);
+    assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4], "--fwd", &ck[6]]), ["3"]);
     assert_eq!(devices(&admin, tid)["mail_forwarders"], list!["b.example.net", "relay.example.com"]);
     // 去掉：配置里没有这一项了，设备上说「不再信任」；不信任也是 Team 定的
-    assert_eq!(lines(&admin, &["team-forwarder", tid, "set", "off"]), ["测试组", "2"]);
+    assert_eq!(lines(&admin, &["team-forwarder", tid, "set", "off"]), ["测试组", "3"]);
     assert_eq!(devices(&admin, tid)["mail_forwarders"], list![]);
     m.ok(&["team-sync"]);
     assert!(!doc(&m, tid).1.obj().contains_key("mail_forwarders"));
@@ -1559,8 +1574,8 @@ fn mail_forwarders(t: &mut Ctx) {
     }
 }
 
-/// 单独给一个 Claude 账号的转发中转（cca team forwarder Team 账号 …，3.8.0 起是配置里的 account_forwarders）：只认这个 Team 里的
-/// Claude 账号；单独给的和给每个账号的各比各的，宽了要同意（摘要是改完以后整份的）；只发给拿到这个账号的设备；设备上这个账号信任的是
+/// 单独给一个账号的转发中转（cca team forwarder Team 账号 …，3.8.0 起是配置里的 account_forwarders）：只认这个 Team 里的
+/// 账号（3.8.1 起三种工具的都认，按邮箱记；3.8.0 只认 Claude 的）；单独给的和给每个账号的各比各的，宽了要同意（摘要是改完以后整份的）；只发给拿到这个账号的设备；设备上这个账号信任的是
 /// 两份合起来的，同一个 Team 给的别的账号不受影响；第一次拿到、去掉了说一声；导出的文件里写在账号里，导入的一样要同意；Team 里去掉
 /// 这个账号时单独给它的跟着去掉
 fn account_forwarders(t: &mut Ctx) {
@@ -1580,7 +1595,7 @@ fn account_forwarders(t: &mut Ctx) {
     let n_seq = doc(&n, tid).0;
     let mac = cfg!(target_os = "macos");
     let tok = |lines: &str| crypto::sha256_hex(lines.as_bytes())[..16].to_string();
-    // 只认这个 Team 里的 Claude 账号（大写照小写认，可以写 claude:）；域名照样查
+    // 只认这个 Team 里的账号（大写照小写认，可以写 工具:）；域名照样查
     let fwd = |who: &str, more: &[&str]| -> Vec<String> {
         let mut argv = vec!["team-forwarder", tid, "--account", who];
         argv.extend_from_slice(more);
@@ -1589,8 +1604,25 @@ fn account_forwarders(t: &mut Ctx) {
     let run_code = |argv: Vec<String>| code(&admin, &argv.iter().map(String::as_str).collect::<Vec<_>>());
     let run_lines = |argv: Vec<String>| lines(&admin, &argv.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(run_code(fwd("nobody@example.com", &["check", "relay.example.com"])), "no_account");
-    assert_eq!(run_code(fwd("carol@example.com", &["check", "relay.example.com"])), "no_account", "carol 只是 Codex 的账号");
-    assert_eq!(run_code(fwd("codex:carol@example.com", &["check", "relay.example.com"])), "usage", "只有 Claude 的账号有登录邮件");
+    assert_eq!(run_code(fwd("claude:carol@example.com", &["check", "relay.example.com"])), "no_account", "carol 只是 Codex 的账号");
+    // ChatGPT 的账号也有（3.8.1 起）：不写工具、写 codex: 都认成 carol（check 只看不改）
+    let ok_c = tok("carol@example.com relay.example.com");
+    for who in ["carol@example.com", "codex:Carol@example.com"] {
+        assert_eq!(
+            run_lines(fwd(who, &["check", "relay.example.com"])),
+            [
+                tid,
+                "测试组",
+                "",
+                "relay.example.com",
+                "1",
+                ok_c.as_str(),
+                " carol@example.com 信任转发中转 relay.example.com",
+                "carol@example.com"
+            ],
+            "{who}"
+        );
+    }
     assert_eq!(run_code(fwd("alice@example.com", &["check", "gmail.com"])), "domain");
     assert_eq!(run_lines(fwd("Alice@Example.com", &[])), [tid, "测试组", "", "alice@example.com\t"]);
     assert_eq!(devices(&admin, tid)["account_forwarders"], obj! {});
@@ -1685,7 +1717,7 @@ fn account_forwarders(t: &mut Ctx) {
         ("1", ok3.as_str(), " bob@example.com 信任转发中转 c.example.org"),
         "{ck:?}"
     );
-    assert_in("单独给 Claude 账号 bob@example.com 信任的转发中转：没有 → c.example.org（不安全）", &ck[8..].join("\n"));
+    assert_in("单独给账号 bob@example.com 信任的转发中转：没有 → c.example.org（不安全）", &ck[8..].join("\n"));
     assert_eq!(code(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]), "consent");
     assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4], "--fwd", &ck[6]]), ["2"]);
     assert_eq!(
@@ -1724,7 +1756,7 @@ fn account_forwarders(t: &mut Ctx) {
     assert_eq!(saved, bob_only, "存盘时一起去掉了");
 }
 
-/// 给 Claude 账号设收登录邮件的 Gmail（cca team mail Team 账号 …，3.8.0 起是配置里的 account_gmail）：只认这个 Team 里的 Claude 账号；
+/// 给账号设收登录邮件的 Gmail（cca team mail Team 账号 …，3.8.0 起是配置里的 account_gmail）：只认这个 Team 里的账号（3.8.1 起三种工具的都认）；
 /// 存之前经这台设备连 Gmail 的方式登录一次核对（地址、密码不对的不存）；连同应用专用密码只发给拿到这个账号的设备，名单（team devices
 /// --json）里只有地址；设备上照它（mail-team 退出码 3：这台设备上改不了）；导出的文件里写在账号里（连同密码），导入的不核对、说一声、
 /// 不说密码；Team 里去掉这个账号时跟着去掉，旧版本留下的不算
@@ -1760,12 +1792,14 @@ fn account_gmail(t: &mut Ctx) {
     let ca = gd.join("pki").join("ca.pem");
     let env = [("CCA_MAIL_CAFILE", path_str(&ca))];
     let set = |who: &str, addr: &str, pw: &str| admin.run_with(&["team-mail", tid, who, "set", addr], pw, &env);
-    // 看：没设；只认这个 Team 里的 Claude 账号（大写照小写认，可以写 claude:）
+    // 看：没设；只认这个 Team 里的账号（大写照小写认，可以写 工具:）
     assert_eq!(lines(&admin, &["team-mail", tid]), [tid, "测试组"]);
     assert_eq!(lines(&admin, &["team-mail", tid, "claude:Alice@Example.com"]), [tid, "测试组", "alice@example.com\t"]);
     assert_eq!(code(&admin, &["team-mail", tid, "nobody@example.com"]), "no_account");
-    assert_eq!(code(&admin, &["team-mail", tid, "carol@example.com"]), "no_account", "carol 只是 Codex 的账号");
-    assert_eq!(code(&admin, &["team-mail", tid, "codex:carol@example.com"]), "usage", "只有 Claude 的账号有登录邮件");
+    assert_eq!(code(&admin, &["team-mail", tid, "claude:carol@example.com"]), "no_account", "carol 只是 Codex 的账号");
+    // ChatGPT 的账号也有（3.8.1 起，按邮箱记）：不写工具、写 codex: 都认
+    assert_eq!(lines(&admin, &["team-mail", tid, "carol@example.com"]), [tid, "测试组", "carol@example.com\t"]);
+    assert_eq!(lines(&admin, &["team-mail", tid, "codex:Carol@example.com"]), [tid, "测试组", "carol@example.com\t"]);
     assert_eq!(code(&admin, &["team-mail", tid, "alice@example.com", "on"]), "usage");
     assert_eq!(code(&m, &["team-mail", tid]), "not_admin");
     // 地址、密码的样子先查（不联网）；Gmail 不认的不存，日志里没有密码
@@ -1833,7 +1867,7 @@ fn account_gmail(t: &mut Ctx) {
     put(&f, &j);
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
     let said = ck[8..].join("\n");
-    assert_in("Claude 账号 bob@example.com 收登录邮件的 Gmail：没有 → bob-inbox@example.com", &said);
+    assert_in("账号 bob@example.com 收登录邮件的 Gmail：没有 → bob-inbox@example.com", &said);
     assert_in("! 文件里给的应用专用密码这里不登录 Gmail 核对", &said);
     assert_not_in("bobb", &ck.join("\n"));
     assert_not_in("teamteam", &ck.join("\n"));

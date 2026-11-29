@@ -1,6 +1,7 @@
 //! fake-codex-server [--write-auth]：假的 codex app-server（JSON-RPC，一行一个 JSON）。原来的 fake_codex_server.py
 //! （假 codex 用 exec -a "$CCA_T/fake_codex_server" 起它，回归按这个名字找进程）。
 //! initialize；account/login/start 回登录网址，等 cca 在账号的浏览器里打开它（出现在 open.log 里）就当用户登录完了，写 auth.json
+//! （$CCA_T/mail_send 在时先像登录页要了验证码，等 cca 把它放进剪贴板：mail_code_wait，codex.log 里记 MAIL-CODE copied | timeout）
 //! （假的 id_token，邮箱默认取 CCA_ACCOUNT 里的，一次性的 codex_login_as 模拟登错号）；$CCA_T/oauth_flow 在时照真的 codex 0.167 开本机回调；
 //! account/rateLimits/read 按登录的邮箱回 codex_usage/<邮箱>.json；account/rateLimitResetCredit/consume 用掉一次重置机会。
 //! codex_rpc_off：不支持 app-server；codex_usage/unsupported、hang：不支持查用量、卡住；rpc_error：里面的话当出错说明回。
@@ -138,6 +139,15 @@ pub fn run(a: &[String]) -> R<i32> {
             if !opened {
                 send(&completed(false, Some("browser never opened")));
                 continue;
+            }
+            match mail_code_wait(&t)? {
+                Some(true) => log(&t, "MAIL-CODE copied")?,
+                Some(false) => {
+                    log(&t, "MAIL-CODE timeout")?;
+                    send(&completed(false, Some("verification code never arrived")));
+                    continue;
+                }
+                None => {}
             }
             write_auth(&t, &home)?;
             send(&completed(true, None));

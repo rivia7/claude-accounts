@@ -255,7 +255,7 @@ struct FixtureTransport: Transport {
     /// 提问会话的演示：按 `flow_<参数用 _ 连起来>.flow` 回放（没有这个文件就和不支持一样）。
     func startSession(_ arguments: [String]) throws -> CcaSession {
         var args = arguments
-        if args.first == "codex" { args.removeFirst() }
+        if args.first == "codex" || args.first == "agy" { args.removeFirst() }
         if args.first == "key" || args.first == "rm" { args = [args[0]] }
         if args.first == "mail", args.dropFirst().first == "setup" { args = ["mail", "setup"] }   // 默认 / --account 都用同一个演示流程
         if args.first == "mail", args.dropFirst().first == "trust-forwarder" { args = ["mail", "trust-forwarder"] }   // 不管哪个账号都用同一个演示流程

@@ -2,7 +2,7 @@
 
 原则（根目录 CLAUDE.md「账号表和工具」那一条）：三种工具一样的地位。Claude 有的功能，Codex（ChatGPT 账号）、Antigravity（`agy`）能做的都要做；新功能三种一起做、一起测，列工具的文案三种都列（`cca help`、README 两份、App、手机、PROTOCOL、docs/dev）。上游做不到、cca 的规矩不许的，给 `Tool` 加开关、用 `FAIL_CODE=unsupported` 说清楚，并在下面「做不了的」写明卡在哪、等什么，不能默默只做 Claude 的。补上一项、发现新的差异，就改这一份。
 
-2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
+2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Antigravity 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
 
 ## 写新功能时
 - 先按三种工具想：要么三种都做，要么给 `Tool` 加能力开关（照 `has_app`、`has_api`、`has_usage`、`has_cost`，`_gui state` 的 `features`），做不了的那种 `FAIL_CODE=unsupported`，再在「做不了的」写一条。App、手机只看 `features`、`can` / `can_why`，不按工具名猜（gui-contract.md）
@@ -36,7 +36,7 @@
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
 | 桌面 App 多开、启动器、程序坞整理 | ✓ | ✓ | ✗ |
-| 邮箱助手（登录邮件里的链接） | ✓ | ✗ | — |
+| 邮箱助手（登录邮件转发到一个 Gmail，登录时 cca 认出来交出去） | ✓（登录链接：在账号的 Chrome 里打开） | ✓（验证码：复制到剪贴板，3.8.1 起；格式还没拿真实的邮件核对过） | ✓（同左，Google 发的） |
 | 远程会话（会话宿主、接入、手机） | ✓ | ✓ | ✓ |
 | 做完了 / 在等你推给接着它的地方 | ✓（cca 带的钩子） | ✓（notify；在等你只在宿主里） | ✓（状态栏的命令） |
 | 这台 Mac 上弹通知（`popup`） | ✓（cca 带的钩子；用户自己的钩子已经会弹的那一种不弹） | ✓ | ✓ |
@@ -57,6 +57,7 @@
 
 ## 还没补的（能做，先后照用处排）
 1. **真机核对 Antigravity 剩下的**：`agy update` 从旧版升上来（1.5.19 时装不回旧版，等下一个版本，clients.md）；两个 Antigravity 账号会不会经 agy 的 authstore 互相影响（accounts.md「还没核实的」，要有第二个 Antigravity 账号）；没开 Cloud 结算的账号上福利页是什么样（usage.md「API 额度」）
+2. **拿真实的邮件核对邮箱助手的验证码规则**（3.8.1 起，mail.md「验证码」）：OpenAI、Google 的发件地址、标题、正文的说法是照公开的说明写的；头一回用时跑 `cca codex mail test` / `cca agy mail test`，不认的照真实的邮件改 `MAIL_RULES`。cca 不往网页里填东西：验证码只放进剪贴板，用户自己粘贴
 
 ## 做不了的（卡在上游或 cca 的规矩，条件变了再做）
 - **Antigravity 的桌面 App 多开、启动器**：Antigravity 编辑器不认资料目录参数（`cca` 里 `agy_app_path` 那一段的注释），多开的实例会共用登录。要等它能按资料目录多开、登录也存在资料目录里（Claude App 多开只认 `--user-data-dir` 的规矩一样适用）
@@ -66,7 +67,6 @@
 - **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补
-- **邮箱助手**：认的是 Anthropic 带登录链接的邮件（`MAIL_RULES`，mail.md）。Antigravity 是 Google 登录，用不上；OpenAI 的登录邮件（验证码还是链接）没核实过，cca 不往网页里填东西，只有链接才帮得上
 
 ## 只有一种工具才有、不用补的（厂商自己的功能）
 - Claude：`limit-resets`（claude.ai 的用量页）、分模型的每周额度（`seven_day_opus`、`seven_day_sonnet`……）、`outdated_login_plan`、`cca cost hook`（Claude App 里的 Code 会话不写 `session-owner`，要它记下账号；Codex 的会话按 `session_meta` 的 `creator_user_id` 认，ChatGPT App 起的也带着它，cost.md）

@@ -152,6 +152,8 @@ pub struct Eml {
     pub text: bool,
     /// Reply-To（None 是没有这个头）
     pub reply_to: Option<String>,
+    /// 正文换成这一段（验证码邮件这类：纯文本照写，HTML 那一份是一个 <p>）；None 是登录链接的那种正文
+    pub body: Option<String>,
 }
 
 impl Eml {
@@ -172,6 +174,7 @@ impl Eml {
             html: true,
             text: true,
             reply_to: None,
+            body: None,
         }
     }
     pub fn link(mut self, v: &str) -> Eml {
@@ -224,6 +227,10 @@ impl Eml {
     }
     pub fn reply_to(mut self, v: &str) -> Eml {
         self.reply_to = Some(v.to_string());
+        self
+    }
+    pub fn body(mut self, v: &str) -> Eml {
+        self.body = Some(v.to_string());
         self
     }
 
@@ -286,14 +293,25 @@ impl Eml {
         let links: Vec<String> = self.body_links.clone().unwrap_or_else(|| vec![link.clone()]);
         let boundary = format!("b-{}", src.rand(16, ALNUM));
         let mut parts: Vec<String> = Vec::new();
-        if self.text {
+        if let Some(body) = &self.body {
+            if self.text {
+                parts.push(format!("Content-Type: text/plain; charset=\"utf-8\"\nContent-Transfer-Encoding: 7bit\n\n{body}\n"));
+            }
+            if self.html {
+                let html = body.replace('=', "=3D").replace('\n', "<br>");
+                parts.push(format!(
+                    "Content-Type: text/html; charset=\"utf-8\"\nContent-Transfer-Encoding: quoted-printable\n\n\
+                     <html><head><style>p{{color:#202124}}</style></head><body><p>{html}</p></body></html>\n"
+                ));
+            }
+        } else if self.text {
             parts.push(format!(
                 "Content-Type: text/plain; charset=\"utf-8\"\nContent-Transfer-Encoding: 7bit\n\n\
                  Click the link below to log in to Claude.ai:\n\n{}\n\nThis link expires in 1 hour.\n",
                 links.join("\n")
             ));
         }
-        if self.html {
+        if self.html && self.body.is_none() {
             let anchors: String = links
                 .iter()
                 .map(|l| format!("<a href=3D\"{}\" style=3D\"color:#fff\">Sign in to Claude.ai</a><br>", l.replace('=', "=3D")))

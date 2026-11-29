@@ -428,10 +428,11 @@ pub fn astate_open(keys: &Keys, tid: &str, rev: i64, ct: &V) -> Option<Dict> {
 /// {"v": 1, "at", "name", "salt", "server": {"u", "p"}, "accounts": {工具: {邮箱: 节点}}, "aliases": {邮箱: 别名},
 /// "tool_aliases": {工具: {邮箱: 别名}}（3.5.3-beta.6 起；设备有它时照它，aliases 给旧版本用）, "alias_lock": true（3.5.3-beta.7 起，
 /// 管理员锁定了别名：设备上不能自己改，改过的换回来；没锁定时没有这一项）, "install_node", "nodes": {"group", "proxies"} | null,
-/// "mail_forwarders": [域名…]（Team 给的每个 Claude 账号都信任的转发中转：设了、这台设备又拿到了 Claude 账号才有这一项；以前的版本不认它）,
-/// "account_forwarders": {邮箱: [域名…]}（3.8.0 起，单独给这台设备拿到的某几个 Claude 账号的：账号实际信任的是两份合起来的；没有时没有这一项，
+/// "mail_forwarders": [域名…]（Team 给的每个账号都信任的转发中转：设了、这台设备又拿到了账号才有这一项；以前的版本不认它）,
+/// "account_forwarders": {邮箱: [域名…]}（3.8.0 起，单独给这台设备拿到的某几个账号的：账号实际信任的是两份合起来的；没有时没有这一项，
 /// 以前的版本不认它：那里只照 mail_forwarders）, "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起，这台设备
-/// 拿到的某几个 Claude 账号用哪个 Gmail 收登录邮件：设备上照它，那台设备自己给它配的不算；没有时没有这一项，以前的版本不认它）}
+/// 拿到的某几个账号用哪个 Gmail 收登录邮件：设备上照它，那台设备自己给它配的不算；没有时没有这一项，以前的版本不认它）}。这三项按邮箱记：
+/// 3.8.0 只给 Claude 账号带、只有 Claude 账号照它们，3.8.1 起同一个邮箱的 ChatGPT、Antigravity 账号也照它们
 pub fn doc_problems(doc: &Dict) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if !doc.get("v").is_some_and(|v| v.py_eq(&V::Int(1))) {

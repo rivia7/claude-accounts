@@ -918,7 +918,7 @@ final class AppModel {
             self.activities[ref] = nil
             let billing = ref.tool == .agy ? "已打开 Builders Hub 的福利页" : "已打开账单页"
             let opened = kind == .web ? "已打开网页版" : kind == .billing ? billing : kind == .limitResets ? "已打开用量页"
-                : kind == .mail ? "已在浏览器里打开登录邮件里的链接" : "已打开 \(self.appLabel(ref.tool))"
+                : kind == .mail ? (ref.tool == .claude ? "已在浏览器里打开登录邮件里的链接" : "已把验证码复制到剪贴板") : "已打开 \(self.appLabel(ref.tool))"
             self.finish(r, failureTitle: title, success: r.resultEvent?.message ?? opened)
             if kind == .mail { self.refreshMail(ref) }   // 打开后刷新：这封标为已打开过
             await self.afterAction()
@@ -1391,14 +1391,16 @@ final class AppModel {
 
     /// cca 有邮箱助手的 App 入口（`hello.mail`，PROTOCOL 2.1）：旧版 cca 没有，账号页不显示「邮箱」一节。
     var mailSupported: Bool { hello?.mail == 1 }
+    /// ChatGPT、Antigravity 的账号也有邮箱助手（`hello.mail_code`，cca 3.8.1 起）：Team 的转发中转、收登录邮件的 Gmail 也列它们的账号
+    var mailCodeSupported: Bool { hello?.mailCode == 1 }
 
     /// 账号页「邮箱」一节：问一次这个账号的登录邮件（实时连 Gmail，慢几秒）。拉不成时上次拉到的照样显示，旁边说原因。
     func refreshMail(_ ref: AccountRef) {
-        guard phase == .ready, let client, mailSupported, !mailLoading.contains(ref), account(ref)?.can.mail == true else { return }
+        guard phase == .ready, let client, mailSupported, !mailLoading.contains(ref), account(ref)?.can.mailSection == true else { return }
         mailLoading.insert(ref)
         track { [weak self] in
             do {
-                let doc = try await client.mailList(key: ref.key, hours: 24)
+                let doc = try await client.mailList(tool: ref.tool, key: ref.key, hours: 24)
                 guard let self else { return }
                 self.mailLoading.remove(ref)
                 self.mailLists[ref] = MailListSnapshot(doc: doc, error: nil,
@@ -1414,15 +1416,16 @@ final class AppModel {
         }
     }
 
-    /// 在这个账号专属的浏览器里打开某封登录邮件（cca 重新取、再核对、打开里面的链接）。
+    /// 在这个账号专属的浏览器里打开某封登录邮件（cca 重新取、再核对、打开里面的链接；ChatGPT、Antigravity 的是把里面的验证码复制到剪贴板）。
     func openMailMessage(_ ref: AccountRef, _ handle: MailHandle) {
-        launch(ref, kind: .mail, command: .mailOpen(ref.tool, key: ref.key, msg: handle.argument), title: "无法打开登录邮件")
+        let title = account(ref)?.can.mailCode == true ? "无法复制验证码" : "无法打开登录邮件"
+        launch(ref, kind: .mail, command: .mailOpen(ref.tool, key: ref.key, msg: handle.argument), title: title)
     }
 
-    /// 配置 / 更换邮箱助手：account 为 nil 配默认（所有 Claude 账号共用），否则给这个账号单独配。
-    func mailSetup(_ account: AccountRef?) {
+    /// 配置 / 更换邮箱助手：account 为 nil 配默认（Claude、ChatGPT、Antigravity 的账号共用；tool 是从哪种账号的页面点的），否则给这个账号单独配。
+    func mailSetup(_ account: AccountRef?, tool: ToolID = .claude) {
         guard mailSupported else { return }
-        run(.mailSetup(account: account))
+        run(.mailSetup(account: account, tool: account?.tool ?? tool))
     }
 
     /// 移除邮箱助手设置（移完重读 state，「邮箱」一节会刷新）。

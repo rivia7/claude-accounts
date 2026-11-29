@@ -462,11 +462,11 @@ pub fn team_alias_follow(c: &Dict, table: &Dict, tool: &Tool, st: &Dict) -> Vec<
     ren
 }
 
-/// Team 给的 Claude 账号信任的转发中转变了（第一次拿到、换了名单、不再信任）：在 stderr 上说一声（notice 的 team_forwarders）。说过的记在 st 的
+/// Team 给的这个工具的账号信任的转发中转变了（第一次拿到、换了名单、不再信任）：在 stderr 上说一声（notice 的 team_forwarders）。说过的记在 st 的
 /// team_forwarders_said（{Team 的编号: 名单}，只记非空的），不再说；单独给某个账号的（account_forwarders）一个账号说一句，说过的记在
 /// team_own_forwarders_said（{Team 的编号: {邮箱: 名单}}；只看这个 Team 给的那几个账号：同一个账号在两个 Team 里，先加入的算数）。stderr 接的是 /dev/null 时（后台同步配置、sync-state quiet）、App 起的命令
 /// （CCA_GUI：stderr 交给 App，只在出错时给人看）说了也没人看得到：这一轮不说、记录照旧，留给下一条在终端里的命令说。只看给了这台设备
-/// Claude 账号、这台设备又不是建它的那台的 Team（建 Team 的那台自己定的）；记过的 Team 这一轮没看到时，说得准（grant_settled：退出了、
+/// 这个工具的账号、这台设备又不是建它的那台的 Team（建 Team 的那台自己定的）；记过的 Team 这一轮没看到时，说得准（grant_settled：退出了、
 /// 被移除了）就删掉记录，说不准的留着
 pub fn team_forwarders_say(st: &Dict, tool: &Tool) {
     use crate::cmd::mail::FwdSet;
@@ -479,6 +479,7 @@ pub fn team_forwarders_say(st: &Dict, tool: &Tool) {
     }
     let sources = policy_sources(tool);
     let given: HashSet<String> = sources.values().iter().map(|v| v.py_str()).collect();
+    let (label, vendor) = (tool.label, crate::cmd::mail::vendor_of(tool));
     // 只读（_gui state）也不说：notices 是「下次运行 cca 时会做的改动」，这一句不是；App 照 mail.team_forwarders 在「邮箱」一节里显示
     let unheard = *RO || crate::py::io::stderr_is_null() || crate::py::proc::getenv("CCA_GUI").is_some_and(|v| !v.is_empty());
     let (now, own_now) = (Dict::new(), Dict::new());
@@ -493,10 +494,10 @@ pub fn team_forwarders_say(st: &Dict, tool: &Tool) {
         } else {
             let kv = dict! { "team" => g.id.as_str(), "team_name" => g.name.as_str(), "domains" => str_list(&list) };
             let text = if list.is_empty() {
-                format!("• 「{}」不再信任转发中转：它给的 Claude 账号改回只认 Anthropic 直签的登录邮件", g.name)
+                format!("• 「{}」不再信任转发中转：它给的 {label} 账号改回只认 {vendor} 直签的登录邮件", g.name)
             } else {
                 format!(
-                    "! 按「{}」的配置，它给的 Claude 账号信任转发中转 {}（不安全：经它转来、标注来自 Anthropic 的登录邮件也会认；这台设备上改不了）",
+                    "! 按「{}」的配置，它给的 {label} 账号信任转发中转 {}（不安全：经它转来、标注来自 {vendor} 的登录邮件也会认；这台设备上改不了）",
                     g.name,
                     list.join("、")
                 )
@@ -528,15 +529,15 @@ pub fn team_forwarders_say(st: &Dict, tool: &Tool) {
                 };
                 let text = if !l.is_empty() {
                     format!(
-                        "! 按「{}」的配置，它给的 Claude 账号 {e} 单独信任转发中转 {}（不安全：经它转来、标注来自 Anthropic 的登录邮件也会认；这台设备上改不了）",
+                        "! 按「{}」的配置，它给的 {label} 账号 {e} 单独信任转发中转 {}（不安全：经它转来、标注来自 {vendor} 的登录邮件也会认；这台设备上改不了）",
                         g.name,
                         l.join("、")
                     )
                 } else if set.team.is_empty() {
-                    format!("• 「{}」给的 Claude 账号 {e} 不再单独信任转发中转：改回只认 Anthropic 直签的登录邮件", g.name)
+                    format!("• 「{}」给的 {label} 账号 {e} 不再单独信任转发中转：改回只认 {vendor} 直签的登录邮件", g.name)
                 } else {
                     format!(
-                        "• 「{}」给的 Claude 账号 {e} 不再单独信任转发中转（Team 给每个账号的 {} 照旧）",
+                        "• 「{}」给的 {label} 账号 {e} 不再单独信任转发中转（Team 给每个账号的 {} 照旧）",
                         g.name,
                         set.team.join("、")
                     )

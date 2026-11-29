@@ -59,6 +59,9 @@ func fixtureAssertions() {
               && frank?.usage?.resetCredits?.availableCount == 2 && frank?.usage?.stale == true)
         check("state：frank 换了节点的旧检测结果", frank?.health?.applies == false && frank?.health?.stale == true
               && frank?.health?.result == .lowPurity && frank?.health?.leak == nil)
+        check("state：frank（ChatGPT）有「邮箱」一节，交出去的是验证码（can.mail_code、mail.gives，cca 3.8.1 起）",
+              frank?.can.mailCode == true && frank?.can.mail == false && frank?.can.mailSection == true && frank?.mail?.givesCode == true
+              && bob?.can.mail == true && bob?.can.mailCode == false && bob?.can.mailSection == true)
         check("state：8 个槽位、1 个空的", s.routing?.slots.count == 8 && s.routing?.slots.filter(\.isEmpty).count == 1)
         check("state：套餐档位（bob 是 Ultra / premium，frank 是 Pro 500 / premium，没登录、登错号、API 账号是空的）",
               bob?.plan == "Ultra" && bob?.planTier == .premium && frank?.plan == "Pro 500" && frank?.planTier == .premium

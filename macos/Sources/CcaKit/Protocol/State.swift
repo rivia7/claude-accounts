@@ -467,7 +467,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var cli: CLIRun?
     var can: Can
     var canWhy: [String: CanWhy]
-    /// 邮箱助手状态（账号页的「邮箱」一节，PROTOCOL 2.2、4.11）：只给 `can.mail` 为真的账号，其余（含旧版 cca）是 nil
+    /// 邮箱助手状态（账号页的「邮箱」一节，PROTOCOL 2.2、4.11）：只给 `can.mail` 或 `can.mail_code`（cca 3.8.1 起）为真的账号，其余（含旧版 cca）是 nil
     var mail: MailConfig?
     /// 存没存 API key、掩码（PROTOCOL 2.2；旧版 cca 没有，是 nil）
     var apiKey: APIKeyInfo?
@@ -700,9 +700,12 @@ struct Can: Decodable, Sendable, Equatable {
     /// 账号页有没有「折合金额」一节、折合金额页里有没有这一行（Claude、Codex、Antigravity 的官方账号，没登录的也有；
     /// PROTOCOL 2.2）。旧版 cca 没有这一项，当作没有
     var cost: Bool = false
-    /// 账号页有没有「邮箱」一节（邮箱助手，PROTOCOL 4.11；只有 Claude 官方账号、账号表里写了邮箱）。
-    /// 旧版 cca 没有这一项，当作没有
+    /// 账号页有没有「邮箱」一节（邮箱助手，PROTOCOL 4.11；只有 Claude 官方账号、账号表里写了邮箱：交出去的是登录链接）。
+    /// ChatGPT、Antigravity 的账号看 `mailCode`（3.8.0 的 App 只看这一项）。旧版 cca 没有这一项，当作没有
     var mail: Bool = false
+    /// 账号页有没有「邮箱」一节、交出去的是验证码（ChatGPT、Antigravity 的官方账号写了邮箱时，cca 3.8.1 起，PROTOCOL 2.2）。
+    /// 旧版 cca 没有这一项，当作没有
+    var mailCode: Bool = false
     /// 能不能给这个账号换上自定义代理（`cca [codex|agy] node use`，PROTOCOL 4.6 的 `node.custom`；Team 的配置固定了节点的官方账号不能）。
     /// 旧版 cca 没有这一项，当作不能
     var customProxy: Bool = false
@@ -710,6 +713,7 @@ struct Can: Decodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case app, web, billing, usage, check, cli, devices, cost, mail
         case limitResets = "limit_resets"
+        case mailCode = "mail_code"
         case apiKey = "api_key"
         case customProxy = "custom_proxy"
     }
@@ -729,8 +733,12 @@ struct Can: Decodable, Sendable, Equatable {
         apiKey = c.bool(.apiKey) ?? false
         cost = c.bool(.cost) ?? false
         mail = c.bool(.mail) ?? false
+        mailCode = c.bool(.mailCode) ?? false
         customProxy = c.bool(.customProxy) ?? false
     }
+
+    /// 账号页有没有「邮箱」一节（交出去的是链接、验证码的都算）
+    var mailSection: Bool { mail || mailCode }
 }
 
 /// 账号的邮箱助手状态（`account.mail`，PROTOCOL 2.2、4.11）：只读 config.json、不碰钥匙串。
@@ -743,7 +751,7 @@ struct MailConfig: Decodable, Sendable, Equatable {
     var user: String?
     /// 这个账号用的是单独配的还是默认的
     var source: String?
-    /// 登录时自不自动打开登录邮件里的链接
+    /// 登录时自不自动打开登录邮件里的链接（ChatGPT、Antigravity 的：验证码一到就复制到剪贴板）
     var auto: Bool
     /// 这个账号登记的「信任转发中转」域名（不安全的开关，默认 nil = 关；PROTOCOL 4.11）。Team 给的账号总是 nil：看 `teamForwarders`
     var forwarder: String?
@@ -752,9 +760,12 @@ struct MailConfig: Decodable, Sendable, Equatable {
     /// 这个账号收登录邮件的 Gmail 是 Team 给的（cca 3.8.0 起，管理员 `cca team mail`）：这时 `user` 就是它、`source` 是 account，应用专用密码
     /// 在那个 Team 的配置里，这台设备上改不了（App 不给「配置 / 更换」）。不是 Team 给的、没给 Gmail 的、旧版 cca 是 nil
     var teamGmail: TeamGmail?
+    /// 登录邮件里交出去的是什么（cca 3.8.1 起）：`link`（Claude：登录链接，在账号专属的浏览器里打开）| `code`（ChatGPT、Antigravity：
+    /// 验证码，放进这台 Mac 的剪贴板）；旧版 cca 没有，当作 link
+    var gives: String?
 
     enum CodingKeys: String, CodingKey {
-        case configured, user, source, auto, forwarder
+        case configured, user, source, auto, forwarder, gives
         case teamForwarders = "team_forwarders"
         case teamGmail = "team_gmail"
     }
@@ -768,7 +779,11 @@ struct MailConfig: Decodable, Sendable, Equatable {
         forwarder = nonEmpty(c.string(.forwarder))
         teamForwarders = c.lossy(TeamForwarders.self, .teamForwarders)
         teamGmail = c.lossy(TeamGmail.self, .teamGmail)
+        gives = c.string(.gives)
     }
+
+    /// 交出去的是验证码（ChatGPT、Antigravity 的账号）
+    var givesCode: Bool { gives == "code" }
 
     /// 这个账号单独配了 Gmail（不是用的默认那个）。Team 给的 Gmail 也是（`teamGmail`，界面上先看它）
     var isAccountSpecific: Bool { source == "account" }

@@ -1,4 +1,4 @@
-//! 核对一封邮件是不是这个账号这一次登录的登录邮件，再从正文里取出登录链接（`mail_tags` 到 `mail_digest`）。
+//! 核对一封邮件是不是这个账号这一次登录的登录邮件，再从正文里取出登录链接或验证码（`mail_tags` 到 `mail_digest`）。
 //!
 //! 只信两样：Gmail 收信时写在最上面的那条 Authentication-Results（`mail_ar`），和它验过的那个 DKIM 签名盖住的头
 //! （`mail_signed_for`）。签名之外的头谁都能改、能加，所以发件人、收件人、标题必须都在签名里、各只有一个。
@@ -8,7 +8,7 @@
 use super::header::{mail_addrs, mail_text, parseaddr};
 use super::html;
 use super::message::{decode_text, hstr, Message};
-use super::{MailRule, MAIL_ADDR_RE, MAIL_DOMAIN_RE, MAIL_ORDER, MAIL_SIGNED, MAIL_SKEW};
+use super::{Gives, MailRule, MAIL_ADDR_RE, MAIL_DOMAIN_RE, MAIL_ORDER, MAIL_SIGNED, MAIL_SKEW};
 use crate::py::hash::sha256_hex;
 use crate::py::url::urlsplit;
 use crate::py::R;
@@ -148,6 +148,13 @@ pub fn mail_from_alias(msg: &Message) -> R<String> {
 /// Gmail 验过的、dom_ok(域名) 为真的那个 DKIM 签名覆盖了哪些头（小写）；没有是 None。按 header.b（签名的开头几个字符）
 /// 认是哪个签名；对上好几个时分不清，不认
 pub fn mail_signed_for(msg: &Message, dom_ok: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
+    let sig = mail_sig_for(msg, dom_ok)?;
+    let h = tag(&sig, "h").unwrap_or("");
+    Some(h.split(':').map(|h| text::strip(h).to_lowercase()).filter(|h| !h.is_empty()).collect())
+}
+
+/// `mail_signed_for` 认出的那个签名的各项（tag=value）
+fn mail_sig_for(msg: &Message, dom_ok: &dyn Fn(&str) -> bool) -> Option<Vec<(String, String)>> {
     for (res, dom, b) in mail_ar(msg).unwrap_or_default() {
         if res != "pass" || !dom_ok(&dom) {
             continue;
@@ -163,11 +170,15 @@ pub fn mail_signed_for(msg: &Message, dom_ok: &dyn Fn(&str) -> bool) -> Option<V
             })
             .collect();
         if sigs.len() == 1 {
-            let h = tag(&sigs[0], "h").unwrap_or("");
-            return Some(h.split(':').map(|h| text::strip(h).to_lowercase()).filter(|h| !h.is_empty()).collect());
+            return sigs.into_iter().next();
         }
     }
     None
+}
+
+/// 那个签名盖住了整个正文：DKIM 的 l= 只盖住正文的前面几个字节，后面谁都能接着写
+fn mail_body_signed(msg: &Message, dom_ok: &dyn Fn(&str) -> bool) -> bool {
+    mail_sig_for(msg, dom_ok).is_some_and(|s| tag(&s, "l").is_none())
 }
 
 pub fn mail_signed(msg: &Message, rule: &MailRule) -> Option<Vec<String>> {
@@ -205,13 +216,17 @@ pub fn mail_judge(
     }
     let dom = domain_of(&frm[0]);
     if rule.domain_ok(dom) {
+        if !rule.senders.is_empty() && !rule.senders.contains(&frm[0].as_str()) {
+            return Ok(Some("from"));
+        }
         let Some(signed) = mail_signed(msg, rule) else {
             return Ok(Some("dkim"));
         };
         if !MAIL_SIGNED.iter().all(|h| signed.iter().any(|s| s == h)) {
             return Ok(Some("unsigned"));
         }
-        if acct.is_empty() || !mail_addrs(msg, "To")?.iter().any(|a| a == acct) {
+        // 认正文里写着账号的规则（body_names）：收件人对不上时留到取了全文再核对（mail_judge_body）
+        if acct.is_empty() || (!rule.body_names && !mail_addrs(msg, "To")?.iter().any(|a| a == acct)) {
             return Ok(Some("to"));
         }
         return Ok(None);
@@ -223,9 +238,10 @@ pub fn mail_judge(
 }
 
 /// 信任的中转 forwarder 转发的登录邮件（这台设备给账号登记了「信任转发中转」，或者给它这个账号的 Team 的配置信任它；不安全、
-/// 默认不信）：中转没有 Anthropic 的直签了，所以靠
-/// 「中转的 DKIM 覆盖 From/To/Subject/Reply-To（中转之后改不了这几项）+ From 显示名是这个账号的别名（路由）+ Reply-To 是单个
-/// Anthropic 地址（中转标注原件来自 Anthropic）」。安全边界只到「信任这个中转 + 别名不泄露」：别名泄露，知道的人可经中转注入登录链接。
+/// 默认不信）：中转没有发件的公司（规则的 domain：Anthropic、OpenAI、Google）的直签了，所以靠
+/// 「中转的 DKIM 覆盖 From/To/Subject/Reply-To（中转之后改不了这几项）+ From 显示名是这个账号的别名（路由；正文里认账号的规则
+/// 留给 mail_judge_body）+ Reply-To 是单个那家公司的地址（中转标注原件来自它）」。安全边界只到「信任这个中转 + 别名不泄露」：
+/// 别名泄露，知道的人可经中转注入登录链接、验证码。
 /// 返回 None 放行，否则原因（MAIL_WHY 的键）
 pub fn mail_judge_fwd(rule: &MailRule, msg: &Message, acct: &str, forwarder: &str) -> R<Option<&'static str>> {
     let _frame = super::py_frame();
@@ -234,7 +250,7 @@ pub fn mail_judge_fwd(rule: &MailRule, msg: &Message, acct: &str, forwarder: &st
     if !covered {
         return Ok(Some("dkim"));
     }
-    if acct.is_empty() || mail_from_alias(msg)? != acct {
+    if acct.is_empty() || (!rule.body_names && mail_from_alias(msg)? != acct) {
         return Ok(Some("to"));
     }
     let rt = mail_addrs(msg, "Reply-To")?;
@@ -242,6 +258,28 @@ pub fn mail_judge_fwd(rule: &MailRule, msg: &Message, acct: &str, forwarder: &st
         return Ok(Some("from"));
     }
     Ok(None)
+}
+
+/// 取了全文以后（mail_judge 过了之后）：认正文里写着账号的规则（body_names），收件人（信任中转是 From 显示名里的别名）不是这个账号时，
+/// 担保这封邮件的那个签名（发件的公司的，或者信任中转的）要盖住整个正文、正文里写着这个账号的邮箱。是这个账号的返回 None，不是 "to"；
+/// 别的规则什么都不查（None）
+pub fn mail_judge_body(rule: &MailRule, msg: &Message, acct: &str, forwarders: &[String]) -> R<Option<&'static str>> {
+    if !rule.body_names {
+        return Ok(None);
+    }
+    let frm = mail_addrs(msg, "From")?;
+    let dom = frm.first().map_or("", |f| domain_of(f));
+    let (to_me, body_ok) = if rule.domain_ok(dom) {
+        (mail_addrs(msg, "To")?.iter().any(|a| a == acct), mail_body_signed(msg, &|d| rule.domain_ok(d)))
+    } else if let Some(f) = forwarders.iter().find(|f| mail_fwd_ok(dom, f)) {
+        (mail_from_alias(msg)? == acct, mail_body_signed(msg, &|d| mail_fwd_ok(d, f)))
+    } else {
+        return Ok(Some("from"));
+    };
+    if !acct.is_empty() && (to_me || (body_ok && mail_names(msg, acct)?)) {
+        return Ok(None);
+    }
+    Ok(Some("to"))
 }
 
 /// (过了的那条规则, None)；都没过时 (核对得最远的那条, 原因)
@@ -291,8 +329,183 @@ pub fn mail_links(msg: &Message) -> R<Vec<String>> {
     Ok(links.iter().map(|l| text::strip(l).to_string()).collect())
 }
 
+/// 交出去的那一样：登录链接（第一个这条规则认的），或者验证码（mail_code）
 pub fn mail_extract(rule: &MailRule, msg: &Message) -> R<Option<String>> {
-    Ok(mail_links(msg)?.into_iter().find(|u| rule.link_ok(u)))
+    match rule.gives {
+        Gives::Link => Ok(mail_links(msg)?.into_iter().find(|u| rule.link_ok(u))),
+        Gives::Code => mail_code(msg),
+    }
+}
+
+/// 正文的各段文字（附件不算）：纯文本的在前，HTML 的去掉标签（html_text）跟在后面。只用来找验证码和账号的邮箱，不给人看
+pub fn mail_texts(msg: &Message) -> R<Vec<String>> {
+    let (mut plain, mut html) = (Vec::new(), Vec::new());
+    for part in msg.walk() {
+        if part.is_multipart() || part.get_content_disposition().as_deref() == Some("attachment") {
+            continue;
+        }
+        let ct = part.get_content_type();
+        if ct != "text/html" && ct != "text/plain" {
+            continue;
+        }
+        let raw = part.get_payload_decoded().unwrap_or_default();
+        let body = decode_text(part, &raw)?;
+        if ct == "text/html" {
+            html.push(html_text(&body));
+        } else {
+            plain.push(body);
+        }
+    }
+    plain.extend(html);
+    Ok(plain)
+}
+
+/// HTML 去掉标签以后的字：注释、<head>、<style>、<script> 整段去掉（样式里的颜色 #202124 这些不能当成验证码），标签换成空格，
+/// 常见的字符引用解开。不求和浏览器显示的一样，只为找验证码和邮箱
+pub fn html_text(html: &str) -> String {
+    let cs: Vec<char> = html.chars().collect();
+    let low: Vec<char> = cs.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let at = |i: usize, s: &str| s.chars().enumerate().all(|(k, c)| low.get(i + k) == Some(&c));
+    let find = |from: usize, s: &str| (from..low.len()).find(|&i| at(i, s));
+    let mut out = String::new();
+    let mut i = 0;
+    while i < cs.len() {
+        if at(i, "<!--") {
+            i = find(i + 4, "-->").map_or(cs.len(), |j| j + 3);
+            out.push(' ');
+            continue;
+        }
+        if cs[i] == '<' {
+            // 整段去掉的几种：<style …>…</style>（标签名后面不能还是字母、数字）
+            let whole = ["head", "style", "script"]
+                .into_iter()
+                .find(|name| at(i + 1, name) && !low.get(i + 1 + name.len()).is_some_and(|c| c.is_ascii_alphanumeric()));
+            i = match whole {
+                Some(name) => find(i + 1, &format!("</{name}")).map_or(cs.len(), |j| find(j, ">").map_or(cs.len(), |k| k + 1)),
+                None => find(i + 1, ">").map_or(cs.len(), |j| j + 1),
+            };
+            out.push(' ');
+            continue;
+        }
+        if cs[i] == '&' {
+            let end = (i + 1..cs.len().min(i + 12)).find(|&j| cs[j] == ';');
+            if let Some(j) = end {
+                let name: String = cs[i + 1..j].iter().collect();
+                let num = |s: &str, radix: u32| u32::from_str_radix(s, radix).ok().and_then(char::from_u32);
+                let ch = match name.as_str() {
+                    "nbsp" => Some(' '),
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    n if n.starts_with("#x") || n.starts_with("#X") => num(&n[2..], 16),
+                    n if n.starts_with('#') => num(&n[1..], 10),
+                    _ => None,
+                };
+                if let Some(ch) = ch {
+                    out.push(ch);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(cs[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 验证码前面会写的词（不分大小写）
+const CODE_WORDS: &[&str] = &["code", "验证码", "驗證碼", "代码", "代碼"];
+/// 这个词后面多远以内的数字才算它的验证码（字符）
+const CODE_NEAR: usize = 120;
+
+/// 一段字里「code」「验证码」这些词后面不远处第一串单独的 6～8 位数字（ASCII 的）。前后挨着字母、数字，或者挨着
+/// # @ . _ - + / = & % $ 的不算：颜色（#202124）、邮箱（user123456@…）、网址、小数里的那种
+pub fn code_in(s: &str) -> Option<String> {
+    let cs: Vec<char> = s.chars().collect();
+    let low: Vec<char> = cs.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let word_at = |i: usize, w: &str| w.chars().enumerate().all(|(k, c)| low.get(i + k) == Some(&c));
+    let glued_before = |c: char| c.is_alphanumeric() || "#@._-+/=&%$".contains(c);
+    let glued_after = |c: char, next: Option<&char>| {
+        c.is_alphanumeric() || "@_-+/=&%$#".contains(c) || (matches!(c, '.' | ',') && next.is_some_and(|n| n.is_ascii_digit()))
+    };
+    for i in 0..cs.len() {
+        let Some(w) = CODE_WORDS.iter().find(|w| word_at(i, w)) else { continue };
+        let from = i + w.chars().count();
+        let to = (from + CODE_NEAR).min(cs.len());
+        let mut j = from;
+        while j < to {
+            if !cs[j].is_ascii_digit() || (j > 0 && glued_before(cs[j - 1])) {
+                j += 1;
+                continue;
+            }
+            let mut k = j;
+            while k < cs.len() && cs[k].is_ascii_digit() {
+                k += 1;
+            }
+            if (6..=8).contains(&(k - j)) && !cs.get(k).is_some_and(|c| glued_after(*c, cs.get(k + 1))) {
+                return Some(cs[j..k].iter().collect());
+            }
+            j = k;
+        }
+    }
+    None
+}
+
+/// 给人看的标题（cca mail test、App 的列表）里藏起验证码：一串 6～8 位的 ASCII 数字换成同样多个 •（code_in 能取出来的都在里面；
+/// OpenAI 把验证码直接写在标题里：Your ChatGPT code is 123456）
+pub fn hide_codes(s: &str) -> String {
+    let cs: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < cs.len() {
+        let mut k = i;
+        while k < cs.len() && cs[k].is_ascii_digit() {
+            k += 1;
+        }
+        if k == i {
+            out.push(cs[i]);
+            i += 1;
+            continue;
+        }
+        if (6..=8).contains(&(k - i)) {
+            out.push_str(&"•".repeat(k - i));
+        } else {
+            out.extend(&cs[i..k]);
+        }
+        i = k;
+    }
+    out
+}
+
+/// 验证码：标题里的（Your ChatGPT code is 123456），没有时正文里的（纯文本的先看）。都要跟在「code」「验证码」这些词后面
+pub fn mail_code(msg: &Message) -> R<Option<String>> {
+    if let Some(c) = code_in(&mail_text(msg.get("Subject"))) {
+        return Ok(Some(c));
+    }
+    Ok(mail_texts(msg)?.iter().find_map(|t| code_in(t)))
+}
+
+/// 正文（mail_texts）里写着这个邮箱（小写的，整个出现：前面不挨着能出现在邮箱里的字符，后面不接着域名）
+pub fn mail_names(msg: &Message, acct: &str) -> R<bool> {
+    let acct = acct.to_lowercase();
+    if acct.is_empty() {
+        return Ok(false);
+    }
+    let local = |c: char| c.is_alphanumeric() || "._%+-".contains(c);
+    Ok(mail_texts(msg)?.iter().any(|t| {
+        let low = t.to_lowercase();
+        low.match_indices(&acct).any(|(i, m)| {
+            let before = low[..i].chars().next_back();
+            let mut after = low[i + m.len()..].chars();
+            let (a, b) = (after.next(), after.next());
+            !before.is_some_and(local)
+                && !a.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                && !(a == Some('.') && b.is_some_and(|c| c.is_alphanumeric()))
+        })
+    }))
 }
 
 /// 链接的样子（给 cca mail test 看）：协议、主机和路径，后面的部分只说有多长，不打出来
@@ -590,5 +803,227 @@ mod tests {
         let control = |s: &str| s.chars().any(|c| matches!(c as u32, 0x00..=0x1f | 0x7f..=0x9f | 0x202e));
         assert!(!control(&shown), "{shown:?}");
         assert!(!control(&crate::cmd::mail::mail_oserr("a\u{1b}]52;c;ZXZpbA==\u{7}b\u{9d}", "Exception")));
+    }
+
+    /// 照真邮件的样子拼一封验证码邮件：Gmail 写的验证结果在最上面，发件的公司（域名 d）签了 From、To、Subject（l：签名只盖住正文的
+    /// 前几个字节）
+    fn code_mail(from: &str, d: &str, to: &str, subject: &str, l: Option<u32>, ct: &str, body: &str) -> Message {
+        let ltag = l.map_or(String::new(), |n| format!(" l={n};"));
+        let raw = format!(
+            "Authentication-Results: mx.google.com;\r\n       dkim=pass header.i=@{d} header.s=s1 header.b=AbCdEfGh;\r\n       spf=pass smtp.mailfrom={d}\r\n\
+             DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d={d}; s=s1;{ltag} h=from:to:subject:date:message-id; bh=xyz=; b=AbCdEfGhIjKlMnOp\r\n\
+             From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nMessage-ID: <m1@{d}>\r\nMIME-Version: 1.0\r\nContent-Type: {ct}; charset=utf-8\r\n\r\n{body}\r\n"
+        );
+        mail_parse(raw.as_bytes()).unwrap()
+    }
+
+    fn rule_named(name: &str) -> &'static MailRule {
+        crate::cmd::mail::mail_rule(name).unwrap()
+    }
+
+    #[test]
+    fn code_subjects() {
+        let openai = rule_named("openai-code");
+        for s in [
+            "Your ChatGPT code is 123456",
+            "  Your  ChatGPT   code is 12345678 ",
+            "your chatgpt code",
+            "Your temporary ChatGPT login code",
+            "Your temporary OpenAI login code",
+            "Your OpenAI verification code",
+            "123456 is your ChatGPT code",
+            "你的 ChatGPT 代码为 123456",
+            "您的 OpenAI 验证码",
+        ] {
+            assert!(openai.subject_ok(s), "{s}");
+        }
+        for s in [
+            "You've been invited to join Acme on ChatGPT",
+            "Your ChatGPT code is 123456 for Acme workspace",
+            "OpenAI API usage alert",
+            "Your ChatGPT code is 12345",
+            "Re: Your ChatGPT code is 123456",
+        ] {
+            assert!(!openai.subject_ok(s), "{s}");
+        }
+        let google = rule_named("google-code");
+        for s in [
+            "Google Verification Code",
+            "google verification code",
+            "Email verification code: 123456",
+            "Google 验证码",
+            "Google驗證碼",
+        ] {
+            assert!(google.subject_ok(s), "{s}");
+        }
+        for s in [
+            "Invitation: Google Verification Code @ Mon Nov 30, 2026",
+            "Security alert",
+            "Google Verification Code from Acme",
+            "Your Google Account",
+        ] {
+            assert!(!google.subject_ok(s), "{s}");
+        }
+        assert!(!openai.subject_ok("Google Verification Code") && !google.subject_ok("Your ChatGPT code is 123456"));
+    }
+
+    #[test]
+    fn codes_in_text() {
+        let c = |s: &str| code_in(s);
+        assert_eq!(c("Your ChatGPT code is 123456").as_deref(), Some("123456"));
+        assert_eq!(
+            c("Enter this temporary verification code to continue:\n\n482913\n\nIf you were not trying").as_deref(),
+            Some("482913")
+        );
+        assert_eq!(c("Your Google verification code is: 284009. Looking forward").as_deref(), Some("284009"), "句号结尾");
+        assert_eq!(c("验证码：12345678").as_deref(), Some("12345678"));
+        assert_eq!(c("Verification Code color #202124 then 654321").as_deref(), Some("654321"), "颜色不算");
+        for s in [
+            "code is 12345",
+            "code is 123456789",
+            "code user123456@example.com",
+            "code 1234567.89",
+            "code 123456-7890",
+            "code https://example.com/123456/x",
+            "123456 without the word",
+            "code123456",
+        ] {
+            assert_eq!(c(s), None, "{s}");
+        }
+        let far = format!("code {} 123456", "x".repeat(CODE_NEAR));
+        assert_eq!(c(&far), None, "离那个词太远的不算");
+        assert_eq!(
+            c(&format!("Code {} and the code is 135790", "y".repeat(CODE_NEAR))).as_deref(),
+            Some("135790"),
+            "第二个词后面的"
+        );
+    }
+
+    #[test]
+    fn html_to_text() {
+        let html = "<html><head><title>x 111111</title><style>.a{color:#123456} p{margin:0}</style></head><!-- 222222 -->\
+                    <body><p>Your Google verification code is:&nbsp;<b>284009</b></p><script>var c=333333;</script>\
+                    <p>&#71;oogle &amp; <span dir=\"ltr\">alice@example.com</span></p></body></html>";
+        let t = html_text(html);
+        assert!(t.contains("284009") && t.contains("Google & ") && t.contains("alice@example.com"), "{t}");
+        for gone in ["111111", "123456", "222222", "333333", "color"] {
+            assert!(!t.contains(gone), "{gone}: {t}");
+        }
+        assert_eq!(code_in(&t).as_deref(), Some("284009"));
+        assert_eq!(html_text("<style>没合上"), " ", "没合上的标签：后面整段去掉");
+    }
+
+    #[test]
+    fn account_named_in_body() {
+        let plain = |body: &str| {
+            code_mail("noreply@google.com", "google.com", "r@example.net", "Google Verification Code", None, "text/plain", body)
+        };
+        let named = |body: &str| mail_names(&plain(body), "alice@example.com").unwrap();
+        assert!(named("access your Google Account alice@example.com through your email address"));
+        assert!(named("Account ALICE@example.com."), "不分大小写；句号结尾");
+        assert!(named("(alice@example.com)"));
+        for body in
+            ["xalice@example.com", "alice@example.com.evil.example", "alice@example.comx", "alice@example.co", "malice@example.com"]
+        {
+            assert!(!named(body), "{body}");
+        }
+        let html = code_mail(
+            "noreply@google.com",
+            "google.com",
+            "r@example.net",
+            "Google Verification Code",
+            None,
+            "text/html",
+            "<p>Account <span>alice@example.com</span></p>",
+        );
+        assert!(mail_names(&html, "alice@example.com").unwrap());
+        assert!(!mail_names(&html, "").unwrap());
+    }
+
+    #[test]
+    fn openai_code_mail() {
+        let r = rule_named("openai-code");
+        let now = 1794708000.0;
+        let alice = "alice@example.com";
+        let m = |from: &str, d: &str, to: &str, subject: &str| {
+            code_mail(from, d, to, subject, None, "text/plain", "Enter this temporary verification code to continue:\n\n482913\n")
+        };
+        let good = m("OpenAI <noreply@tm.openai.com>", "tm.openai.com", alice, "Your ChatGPT code is 482913");
+        assert_eq!(mail_judge(r, &good, now, alice, now - 60.0, &[]).unwrap(), None);
+        assert_eq!(mail_judge_body(r, &good, alice, &[]).unwrap(), None, "这条规则不看正文");
+        assert_eq!(mail_extract(r, &good).unwrap().as_deref(), Some("482913"));
+        let cases = [
+            (m("OpenAI <noreply@tm.openai.com>", "tm.openai.com", "bob@example.com", "Your ChatGPT code is 482913"), "to"),
+            (m("OpenAI <noreply@tm.openai.com>", "tm.openai.com", alice, "You've been invited to ChatGPT"), "subject"),
+            (m("OpenAI <noreply@openai.example.com>", "openai.example.com", alice, "Your ChatGPT code is 482913"), "from"),
+            (m("OpenAI <noreply@tm.openai.com>", "evil.example.com", alice, "Your ChatGPT code is 482913"), "dkim"),
+        ];
+        for (msg, why) in &cases {
+            assert_eq!(mail_judge(r, msg, now, alice, now - 60.0, &[]).unwrap(), Some(*why), "{why}");
+        }
+        assert_eq!(mail_judge(r, &good, now - 200.0, alice, now - 60.0, &[]).unwrap(), Some("old"));
+        let no_code = code_mail(
+            "noreply@tm.openai.com",
+            "tm.openai.com",
+            alice,
+            "Your temporary ChatGPT login code",
+            None,
+            "text/plain",
+            "Hello",
+        );
+        assert_eq!(mail_extract(r, &no_code).unwrap(), None);
+        // 链接不交出去：这条规则只取验证码
+        let link = code_mail(
+            "noreply@tm.openai.com",
+            "tm.openai.com",
+            alice,
+            "Your temporary ChatGPT login code",
+            None,
+            "text/plain",
+            "https://claude.ai/magic-link#x",
+        );
+        assert_eq!(mail_extract(r, &link).unwrap(), None);
+    }
+
+    #[test]
+    fn google_code_mail() {
+        let r = rule_named("google-code");
+        let now = 1794708000.0;
+        let alice = "alice@example.com";
+        let body = "Dear Google User,\n\nWe received a request to access your Google Account alice@example.com through your email address. Your Google verification code is:\n\n284009\n";
+        let m = |from: &str, to: &str, l: Option<u32>, body: &str| {
+            code_mail(from, "google.com", to, "Google Verification Code", l, "text/plain", body)
+        };
+        // 发到辅助邮箱的：只看头时先放过（看不到正文），取了全文照正文认
+        let recovery = m("Google <noreply@google.com>", "recovery@example.net", None, body);
+        assert_eq!(mail_judge(r, &recovery, now, alice, now - 60.0, &[]).unwrap(), None);
+        assert_eq!(mail_judge_body(r, &recovery, alice, &[]).unwrap(), None);
+        assert_eq!(mail_extract(r, &recovery).unwrap().as_deref(), Some("284009"));
+        assert_eq!(mail_judge_body(r, &recovery, "bob@example.com", &[]).unwrap(), Some("to"), "正文写的是别的账号");
+        assert_eq!(mail_judge(r, &recovery, now, "", now - 60.0, &[]).unwrap(), Some("to"), "没有账号的邮箱");
+        let short = m("Google <noreply@google.com>", "recovery@example.net", Some(20), body);
+        assert_eq!(mail_judge_body(r, &short, alice, &[]).unwrap(), Some("to"), "签名只盖住正文的前 20 个字节：后面谁都能写");
+        let other = m("Google <noreply@google.com>", "recovery@example.net", None, "Your Google verification code is: 284009");
+        assert_eq!(mail_judge_body(r, &other, alice, &[]).unwrap(), Some("to"), "正文里没写是哪个账号");
+        // 直接发给账号的：收件人对上就行
+        let direct = m("Google <noreply@google.com>", alice, Some(20), "Your Google verification code is: 284009");
+        assert_eq!(mail_judge_body(r, &direct, alice, &[]).unwrap(), None);
+        // Google 发别的邮件的地址（日历、共享文档：标题、正文别人能写）不认
+        let calendar = m("Google Calendar <calendar-notification@google.com>", "recovery@example.net", None, body);
+        assert_eq!(mail_judge(r, &calendar, now, alice, now - 60.0, &[]).unwrap(), Some("from"));
+        let accounts = m("Google <no-reply@accounts.google.com>", alice, None, body);
+        assert_eq!(mail_judge(r, &accounts, now, alice, now - 60.0, &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn subjects_shown_without_codes() {
+        assert_eq!(hide_codes("Your ChatGPT code is 482913"), "Your ChatGPT code is ••••••");
+        assert_eq!(hide_codes("G-12345678 是你的验证码（2026 年）"), "G-•••••••• 是你的验证码（2026 年）");
+        assert_eq!(hide_codes("订单 123456789、12345"), "订单 123456789、12345", "不是 6～8 位的不是验证码的样子");
+        assert_eq!(hide_codes("Google Verification Code"), "Google Verification Code");
+        // code_in 从标题里取得出来的，换完以后一个都不剩
+        for s in ["Your ChatGPT code is 482913", "code:123456.", "验证码 87654321", "code 1234567 here"] {
+            assert!(code_in(s).is_some() && code_in(&hide_codes(s)).is_none(), "{s}");
+        }
     }
 }

@@ -1,8 +1,8 @@
 import Foundation
 
-/// 账号页「邮箱」一节按需拉取的登录邮件列表（`cca _gui mail-list --account KEY [小时]`，PROTOCOL 2.4）：
-/// 实时连 Gmail、只读 IMAP，列出最近登录相关的邮件。**绝不含登录链接本身**，只有链接的“样子”（`linkShape`）。
-/// 要 `hello.mail`、账号的 `can.mail`。
+/// 账号页「邮箱」一节按需拉取的登录邮件列表（`cca _gui mail-list [--tool 工具] --account KEY [小时]`，PROTOCOL 2.4）：
+/// 实时连 Gmail、只读 IMAP，列出最近登录相关的邮件。**绝不含登录链接、验证码本身**，只有“样子”（`linkShape`）。
+/// 要 `hello.mail`、账号的 `can.mail`（ChatGPT、Antigravity 的账号是 `hello.mail_code` 和 `can.mail_code`，带 `--tool`）。
 struct MailListDoc: CcaDocument, Equatable {
     static let expectedKind: String? = "mail-list"
 
@@ -59,7 +59,8 @@ struct MailListError: Decodable, Sendable, Equatable {
     var text: String { nonEmpty(message) ?? "无法连接邮箱" }
 }
 
-/// 一封登录相关的邮件（按收到时间倒序）。标题、发件人、收件人是邮件头里的（发件人写的，照实显示，不参与判断）。
+/// 一封登录相关的邮件（按收到时间倒序）。标题、发件人、收件人是邮件头里的（发件人写的，照实显示，不参与判断；ChatGPT、Antigravity 的
+/// 标题里 6～8 位的数字是 cca 换成的 •：OpenAI 把验证码写在标题里）。
 struct MailRow: Decodable, Sendable, Equatable, Identifiable {
     var gotEpoch: Double?
     /// 给人看的邮件夹名（所有邮件 / 垃圾邮件 / 收件箱）
@@ -72,12 +73,14 @@ struct MailRow: Decodable, Sendable, Equatable, Identifiable {
     /// Gmail 写的验证结果（不是 Gmail 写的为 nil）
     var dkim: [MailDKIM]?
     var verdict: MailVerdict
-    /// 登录链接的“样子”（协议、主机、路径，后面只说多长，**不含链接内容**）；只有通过核对时才有
+    /// 登录链接的“样子”（协议、主机、路径，后面只说多长，**不含链接内容**；验证码是「验证码，N 位数字（不显示）」）；只有通过核对时才有
     var linkShape: String?
-    /// 能不能在这个账号的浏览器里打开（通过核对且认出了账号）
+    /// 能不能在这个账号的浏览器里打开（验证码是复制到剪贴板；通过核对且认出了账号）
     var openable: Bool
-    /// 这封是怎么通过核对的：nil = Anthropic 直签（安全）；`"forwarder"` = 经这个账号登记的「信任转发中转」认的（不安全，PROTOCOL 4.11）
+    /// 这封是怎么通过核对的：nil = 发件方（Anthropic、OpenAI、Google）直签（安全）；`"forwarder"` = 经这个账号登记的「信任转发中转」认的（不安全，PROTOCOL 4.11）
     var via: String?
+    /// 里面交出去的是什么（cca 3.8.1 起）：`link`（登录链接）| `code`（ChatGPT、Antigravity 的验证码）；旧版 cca 没有，当作 link
+    var gives: String?
     /// 打开时要回传的不透明句柄（只有 openable 时才有）
     var msg: MailHandle?
 
@@ -85,12 +88,14 @@ struct MailRow: Decodable, Sendable, Equatable, Identifiable {
     var viaForwarder: Bool { via == "forwarder" }
     /// 标题不像登录邮件（App 默认折叠这类）
     var isNonLogin: Bool { verdict.why == "subject" }
+    /// 交出去的是验证码（「复制验证码」，不是「在浏览器打开」）
+    var givesCode: Bool { gives == "code" }
 
     /// 稳定 id：句柄（有的话）或 邮件夹+时间
     var id: String { msg.map { "\($0.folder):\($0.uid):\($0.uidvalidity)" } ?? "\(folder ?? ""):\(gotEpoch ?? 0)" }
 
     enum CodingKeys: String, CodingKey {
-        case folder, subject, from, to, account, dkim, verdict, openable, via, msg
+        case folder, subject, from, to, account, dkim, verdict, openable, via, msg, gives
         case gotEpoch = "got_epoch"
         case linkShape = "link_shape"
     }
@@ -109,6 +114,7 @@ struct MailRow: Decodable, Sendable, Equatable, Identifiable {
         openable = c.bool(.openable) ?? false
         via = c.string(.via)
         msg = c.lossy(MailHandle.self, .msg)
+        gives = c.string(.gives)
     }
 
     /// 没有标题时的占位

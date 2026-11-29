@@ -201,15 +201,16 @@ private struct TeamAdminSection: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    // 信任的转发中转（cca 3.7.11 起才给 mail_forwarders）：只管 Claude 账号，这个 Team 一个 Claude 账号都没有、也没设过时不放
-                    if let fwd = doc.mailForwarders, !fwd.isEmpty || accounts.contains(where: { $0.tool == .claude }) {
+                    // 信任的转发中转（cca 3.7.11 起才给 mail_forwarders）、收登录邮件的 Gmail（cca 3.8.0 起才给 account_gmail）：只管有邮箱助手的
+                    // 账号（teamMailAccounts：cca 3.8.1 起三种工具的都有，以前只有 Claude 的），一个都没有、也没设过时不放
+                    let mailAccts = teamMailAccounts(accounts, allTools: model.mailCodeSupported)
+                    if let fwd = doc.mailForwarders, !fwd.isEmpty || !mailAccts.isEmpty {
                         Divider()
-                        TeamForwardersBlock(team: team, domains: fwd, own: doc.accountForwarders, claude: accounts.filter { $0.tool == .claude })
+                        TeamForwardersBlock(team: team, domains: fwd, own: doc.accountForwarders, accounts: mailAccts)
                     }
-                    // 收登录邮件的 Gmail（cca 3.8.0 起才给 account_gmail）：同样只管 Claude 账号
-                    if let gmail = doc.accountGmail, !gmail.isEmpty || accounts.contains(where: { $0.tool == .claude }) {
+                    if let gmail = doc.accountGmail, !gmail.isEmpty || !mailAccts.isEmpty {
                         Divider()
-                        TeamGmailBlock(team: team, gmail: gmail, claude: accounts.filter { $0.tool == .claude })
+                        TeamGmailBlock(team: team, gmail: gmail, accounts: mailAccts)
                     }
                 } else if !loading, snap?.error == nil {
                     Text("尚未查询服务器").font(.callout).foregroundStyle(.secondary)
@@ -413,7 +414,14 @@ private struct TeamAccountLine: View {
     }
 }
 
-/// 这个 Team 给的 Claude 账号在各台设备上用哪个 Gmail 收登录邮件（`cca team mail`，cca 3.8.0 起）：设了的账号一个一行（「修改…」「不再给」），
+/// Team 的「信任的转发中转」「收登录邮件的 Gmail」列哪些账号：有邮箱助手的（cca 3.8.1 起三种工具的都有：allTools 是 `hello.mail_code`；
+/// 以前只有 Claude 的）。这两样都按邮箱记，同一个邮箱只留最前面那个（照 Claude、ChatGPT、Antigravity 的先后）
+fileprivate func teamMailAccounts(_ accounts: [TeamAccount], allTools: Bool) -> [TeamAccount] {
+    var seen = Set<String>()
+    return accounts.filter { ($0.tool == .claude || allTools) && seen.insert($0.email.lowercased()).inserted }
+}
+
+/// 这个 Team 给的账号（cca 3.8.1 起三种工具的，按邮箱记）在各台设备上用哪个 Gmail 收登录邮件（`cca team mail`，cca 3.8.0 起）：设了的账号一个一行（「修改…」「不再给」），
 /// 标题上的「给一个账号设…」列出还没设的。设、改是提问会话（Gmail 地址和它的应用专用密码，cca 登录一次核对过才存）；`team devices --json`
 /// 只给地址，应用专用密码不到 App 里
 private struct TeamGmailBlock: View {
@@ -421,16 +429,16 @@ private struct TeamGmailBlock: View {
     let team: TeamEntry
     /// 邮箱 → Gmail 地址
     let gmail: [String: String]
-    /// 这个 Team 的 Claude 账号（排好的）
-    let claude: [TeamAccount]
+    /// 这个 Team 里有邮箱助手的账号（排好的，同一个邮箱只有一个：teamMailAccounts）
+    let accounts: [TeamAccount]
 
     /// 设了的账号，照账号的先后（Team 里已经没有的不列）
     private var rows: [(account: TeamAccount, gmail: String)] {
-        claude.compactMap { a in gmail[a.email].flatMap { $0.isEmpty ? nil : (a, $0) } }
+        accounts.compactMap { a in gmail[a.email].flatMap { $0.isEmpty ? nil : (a, $0) } }
     }
 
     var body: some View {
-        let unset = claude.filter { (gmail[$0.email] ?? "").isEmpty }
+        let unset = accounts.filter { (gmail[$0.email] ?? "").isEmpty }
         let busy = model.teamBusy || model.flow != nil
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -449,7 +457,7 @@ private struct TeamGmailBlock: View {
                     .controlSize(.regular)
                     .fixedSize()
                     .disabled(busy)
-                    .help("给这个 Team 的一个 Claude 账号定收登录邮件的 Gmail：各台设备上照它（要这个 Gmail 的应用专用密码）")
+                    .help("给这个 Team 的一个账号定收登录邮件的 Gmail：各台设备上照它（要这个 Gmail 的应用专用密码；同一个邮箱的几种账号共用）")
                 }
             }
             if rows.isEmpty {
@@ -472,7 +480,7 @@ private struct TeamGmailBlock: View {
     }
 }
 
-/// 这个 Team 给的 Claude 账号在各台设备上信任哪些转发中转（`cca team forwarder`）：各台设备照这里的，设备上关不掉、自己登记的不算数。
+/// 这个 Team 给的账号（cca 3.8.1 起三种工具的，按邮箱记）在各台设备上信任哪些转发中转（`cca team forwarder`）：各台设备照这里的，设备上关不掉、自己登记的不算数。
 /// 「修改…」在那一行下面开一个输入框（`AppModel.teamForwarders`），比现在宽了 cca 先问同意；「不再信任」去掉（不用同意）。cca 3.8.0 起
 /// （有 `account_forwarders`）还能单独给一个账号（它信任的是给每个账号的加上单独给它的）：单独设了的账号一个一行，「单独给一个账号…」
 /// 在最后开一个前面带账号选单的输入框
@@ -482,13 +490,13 @@ private struct TeamForwardersBlock: View {
     let domains: [String]
     /// 单独给账号的：邮箱 → 名单（nil：cca 太旧，没有这一块）
     let own: [String: [String]]?
-    /// 这个 Team 的 Claude 账号（排好的）
-    let claude: [TeamAccount]
+    /// 这个 Team 里有邮箱助手的账号（排好的，同一个邮箱只有一个：teamMailAccounts）
+    let accounts: [TeamAccount]
 
     private var draft: TeamForwardersDraft? { model.teamForwarders.flatMap { $0.team == team.id ? $0 : nil } }
     /// 单独设了的账号，照账号的先后（Team 里已经没有的不列）
     private var ownRows: [(account: TeamAccount, domains: [String])] {
-        claude.compactMap { a in own?[a.email].flatMap { $0.isEmpty ? nil : (a, $0) } }
+        accounts.compactMap { a in own?[a.email].flatMap { $0.isEmpty ? nil : (a, $0) } }
     }
 
     var body: some View {
@@ -496,12 +504,12 @@ private struct TeamForwardersBlock: View {
             HStack(spacing: 10) {
                 Text("信任的转发中转").font(.headline)
                 Spacer(minLength: 8)
-                if own != nil, let first = claude.first(where: { (own?[$0.email] ?? []).isEmpty }) ?? claude.first {
+                if own != nil, let first = accounts.first(where: { (own?[$0.email] ?? []).isEmpty }) ?? accounts.first {
                     SectionAction("单独给一个账号…", systemImage: "person.badge.shield.checkmark") {
                         model.startTeamForwarders(team, account: first.email, current: own?[first.email] ?? [], picking: true)
                     }
                     .disabled(draft != nil || model.teamBusy || model.flow != nil)
-                    .help("只让这个 Team 的一个 Claude 账号信任转发中转（不安全）：它信任的是给每个账号的加上单独给它的")
+                    .help("只让这个 Team 的一个账号信任转发中转（不安全）：它信任的是给每个账号的加上单独给它的（同一个邮箱的几种账号共用）")
                 }
             }
             InfoRow(Text(Texts.teamForwarders(domains, others: !ownRows.isEmpty)),
@@ -511,8 +519,8 @@ private struct TeamForwardersBlock: View {
                     .help("登录邮件经隐私邮箱、转发服务重签以后才要信任它（不安全）：写上它的域名")
                 if !domains.isEmpty {
                     RowAction("不再信任", systemImage: "xmark.circle") { model.clearTeamForwarders(team) }
-                        .help(ownRows.isEmpty ? "这个 Team 给的 Claude 账号改回只认带 Anthropic 签名的登录邮件"
-                                              : "这个 Team 给的 Claude 账号改回只认带 Anthropic 签名的登录邮件（单独设了的账号还信任单独给它的）")
+                        .help(ownRows.isEmpty ? "这个 Team 给的账号改回只认直签的登录邮件（Anthropic、OpenAI、Google 自己签名的）"
+                                              : "这个 Team 给的账号改回只认直签的登录邮件（单独设了的账号还信任单独给它的）")
                 }
             }
             .disabled(model.teamBusy || model.flow != nil)
@@ -529,7 +537,7 @@ private struct TeamForwardersBlock: View {
                 if let d = draft, !d.picking, d.account == row.account.email { editor(current: row.domains) }
             }
             if let d = draft, d.picking, let email = d.account { editor(current: own?[email] ?? []) }
-            Text("只在登录邮件经隐私邮箱、转发服务重签、你清楚这个中转可信时才加：经它转来的登录邮件 cca 没法再验 Anthropic 的签名。改了马上发布，各台设备下次同步配置时照它，设备上自己登记的不再算数。"
+            Text("只在登录邮件经隐私邮箱、转发服务重签、你清楚这个中转可信时才加：经它转来的登录邮件 cca 没法再验发件方（Anthropic、OpenAI、Google）的签名。改了马上发布，各台设备下次同步配置时照它，设备上自己登记的不再算数。"
                  + (own == nil ? "" : "单独给一个账号的只对这个账号算数；还没更新的旧版本 cca 不认得单独给的（那里只照给每个账号的）。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -544,11 +552,11 @@ private struct TeamForwardersBlock: View {
                     Text("单独给").foregroundStyle(.secondary)
                     Picker("账号", selection: Binding(get: { draft?.account ?? "" },
                                                     set: { model.pickTeamForwarderAccount(team, $0, own: own ?? [:]) })) {
-                        ForEach(claude) { a in Text(nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email).tag(a.email) }
+                        ForEach(accounts) { a in Text(nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email).tag(a.email) }
                     }
                     .labelsHidden()
                     .fixedSize()
-                    .help("单独给哪个 Claude 账号")
+                    .help("单独给哪个账号（同一个邮箱的几种账号共用）")
                 }
             }
             HStack(spacing: 10) {

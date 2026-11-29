@@ -175,8 +175,8 @@
  "aliases": {邮箱: 别名（3.5.3-beta.5 起每个账号都有：没起过的是默认编的「Team 的名字-N」，3.7.10 及以前是 team-N）},
  "tool_aliases": {"claude": {邮箱: 别名}, "codex": {…}, "agy": {…}}（3.5.3-beta.6 起）,
  "alias_lock": true（3.5.3-beta.7 起，管理员锁定了别名；没锁定时没有这一项）, "install_node": 节点,
- "mail_forwarders": [域名…]（3.7.11 起：Team 给的 Claude 账号信任的转发中转；设了、这台设备又拿到了 Claude 账号才有这一项）,
- "account_forwarders": {邮箱: [域名…]}（3.8.0 起：单独给哪几个 Claude 账号另外信任的转发中转；只带这台设备拿到了、又单独设了的账号）,
+ "mail_forwarders": [域名…]（3.7.11 起：Team 给的账号信任的转发中转；设了、这台设备又拿到了有邮箱助手的账号（3.8.1 起三种工具的都算，以前只有 Claude 的）才有这一项）,
+ "account_forwarders": {邮箱: [域名…]}（3.8.0 起：单独给哪几个账号（按邮箱）另外信任的转发中转；只带这台设备拿到了、又单独设了的账号）,
  "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
 ```
@@ -648,13 +648,13 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   `cca team rename`）、移除 / 撤回邀请（`cca team revoke`，先问同意）、发邀请（起名字、勾账号，链接进剪贴板）、各个账号走
   哪个节点（`cca team map`；能选的是这个 Team 带着定义的节点加上这台设备上有的）、各个账号的「改别名…」（账号那一行下面开输入框，`AppModel.teamAlias`，
   按 `工具:邮箱` 改：`cca team alias`，只改这个工具里的；别名没变不发命令）、账号那一块标题右边的「锁定别名」开关（`cca team alias Team --lock`
-  / `--unlock`）、账号下面的「信任的转发中转」（`TeamForwardersBlock`：有 `mail_forwarders`，这个 Team 有 Claude 账号或者已经设了名单时才放；
+  / `--unlock`）、账号下面的「信任的转发中转」（`TeamForwardersBlock`：有 `mail_forwarders`，这个 Team 有邮箱助手管得着的账号（`teamMailAccounts`：有 `hello.mail_code` 时是三种工具的，按邮箱去重；没有时只有 Claude 的）或者已经设了名单时才放；
   「修改…」在下面开输入框（`AppModel.teamForwarders`，先填着现在的名单），空格、逗号、顿号隔开的几个域名各是一个参数：`cca team forwarder`，
   比现在宽了 cca 先问同意（`team_forwarders`），名单没变不发命令；「不再信任」是 `off`。有 `account_forwarders` 时标题右边另有「单独给一个账号…」：
   输入框上面先选这个 Team 的哪个 Claude 账号（`TeamForwardersDraft.picking`；换了账号，输入框换成它现在单独的那一份：`pickTeamForwarderAccount`），
   是 `cca team forwarder Team 邮箱 域名…`；单独设了的账号各一行（`Texts.teamAccountForwarders`，「修改…」「不再信任」：`… 邮箱 off`））。
   再下面是「收登录邮件的 Gmail」（`TeamGmailBlock`：有 `account_gmail`，这个 Team 有 Claude 账号或者已经设了时才放）：设了的账号各一行（`Texts.teamAccountGmail`），
-  「修改…」和标题右边的「给一个账号设…」（菜单里是还没设的 Claude 账号）都是提问会话（`Handoff.teamMail` → `cca team mail Team 邮箱`，`team.mail` 一页问地址和
+  「修改…」和标题右边的「给一个账号设…」（菜单里是还没设的账号，同样照 `teamMailAccounts`）都是提问会话（`Handoff.teamMail` → `cca team mail Team 邮箱`，`team.mail` 一页问地址和
   应用专用密码；做完了是 `team_mail`，展开着的 Team 再问一次：`finishFlow`），「不再给」是 `… 邮箱 off`（`CcaCommand.teamMailOff`）。
   加账号、导入还在终端里（`cca team map`、`import --mine`）。
 - 改账号表的几条命令（`sync`、`leave`、`grant`、`map`、`alias`，连同锁定别名、`forwarder`、`mail … off`）跑完为止、和同步路由器排一个闸门（`router-sync`）；`invite`、`revoke`、`rename` 排 `team`。
@@ -875,14 +875,14 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
 
 ## 转发中转（`cca team forwarder`，3.7.11 起）
 
-Team 给的 Claude 账号信任哪些转发中转（mail.md「信任转发中转」：隐私别名、转发服务去掉 Anthropic 的 DKIM、用自己的域名重签的那种）由 Team 的配置定，
-Team 说了算：这些账号在各台设备上照配置认，这台设备上登记的（`mail.accounts[acct_id].forwarder`）不算数、也登记不了。配置里是两份：给每个 Claude 账号的
-`mail_forwarders`，3.8.0 起还有单独给哪几个账号的 `account_forwarders`（{邮箱: [域名…]}）；一个账号信任的是给每个账号的加上单独给它的
+Team 给的账号（3.8.1 起三种工具的，3.8.0 只有 Claude 的）信任哪些转发中转（mail.md「信任转发中转」：隐私别名、转发服务去掉发件的公司——Anthropic、OpenAI、Google——的 DKIM、用自己的域名重签的那种）由 Team 的配置定，
+Team 说了算：这些账号在各台设备上照配置认，这台设备上登记的（`mail.accounts[acct_id].forwarder`）不算数、也登记不了。配置里是两份：给每个账号的
+`mail_forwarders`，3.8.0 起还有单独给哪几个账号的 `account_forwarders`（{邮箱: [域名…]}：按邮箱记，同一个邮箱的几种账号共用一份）；一个账号信任的是给每个账号的加上单独给它的
 （`FwdSet::for_account`，`cmd/mail.rs`），两份里都没有它的就一个中转都不信。不是 Team 给的账号照旧各台设备自己登记。
 
 - 管理员：`cca team forwarder Team [账号] [域名… | off]`（`py team-forwarder Team [--account 邮箱] [check|set 域名… [--ok 摘要]]`，`admin.rs` 的
-  `cmd_team_forwarder`；几位管理员都能改）。没写账号改的是给每个账号的；写了（bash 认带 @ 的那一个参数）改的是单独给这个账号的（`fwd_account`：
-  小写，`claude:` 开头也行；别的工具的账号是 `usage`，这个 Team 的配置里没有这个 Claude 账号是 `no_account`）。不写域名是看现在的（stdout：编号、名字、
+  `cmd_team_forwarder`；几位管理员都能改）。没写账号改的是给每个账号的；写了（bash 认带 @ 的那一个参数）改的是单独给这个账号的（`mail_account`：
+  小写，`工具:` 开头也行，哪种工具的账号都行：按邮箱记；这个 Team 的配置里没有这个账号是 `no_account`，3.8.0 只认 Claude 的、别的工具的是 `usage`）。不写域名是看现在的（stdout：编号、名字、
   给每个账号的名单，再一个账号一行「邮箱、Tab、名单」：单独设了的那几个；带 `--account` 时只有它那一行，名单可以是空的）；`check` 规整、查过以后给编号、
   名字、原来的、新的（逗号连起来；带 `--account` 时都是单独给它的那一份）、变没变宽（1 / 0）、改完以后整份的摘要（`FwdSet::token`，见下面）、问同意时
   说的（`FwdSet::widen_phrase`，没变宽是 `-`）、哪个账号（`-` 是给每个账号的）；`set` 把整份存进 admin.json 的 `config.mail_forwarders`、
@@ -891,29 +891,29 @@ Team 说了算：这些账号在各台设备上照配置认，这台设备上登
   两个方向都查）；不能是公共的后缀（两段、头一段是 co、com、net、org、gov、edu、ac、ne、or、go、第二段两个字母：co.uk 这类；不是完整的公共后缀表，
   拦的是常见的写错）。不合格是 `domain`（bash 报 `team_domain`），`off` 不能和域名一起写。`fwd_norm`：去重、排序、被别的盖住的子域名去掉
   （有 relay.example.com 就不要 a.relay.example.com）。规整以后最多 64 项（`FWD_MAX`，导入的文件也照它）：超了是 `domain`——不然存进 admin.json
-  以后，给拿到 Claude 账号的设备发布时 `doc_problems` 都不收，这些设备什么改动都收不到。
+  以后，给拿到这些账号的设备发布时 `doc_problems` 都不收，这些设备什么改动都收不到。
 - 变宽要同意（`FwdSet::widens`：两份各比各的，`fwd_widens`：新名单里有原来的哪一项都盖不住的。给每个账号的比原来给每个账号的，每个账号单独的比它原来
   单独的——单独给的哪怕已经在给每个账号的里面也算宽：以后给每个账号的去掉了，单独给的那一份照样管用）。同意的范围是改完以后整份的摘要（`FwdSet::token`：
   给每个账号的域名一行一个，接着单独给账号的「邮箱 域名」一行一个，都排好了、最后不带换行，SHA-256 的前 16 位；没有单独给账号的时候和 3.7.11 的一样）。
-  bash 的 `team_forwarder_consent`，`consent team_forwarders <编号>:<摘要>`，默认「不」，问「确定让「名字」给的 Claude 账号……？（不安全，见说明）」，
+  bash 的 `team_forwarder_consent`，`consent team_forwarders <编号>:<摘要>`，默认「不」，问「确定让「名字」给的账号……？（不安全，见说明）」，
   中间是 `widen_phrase`（宽了的那几份：「信任转发中转 a、b」「邮箱 信任转发中转 c」，用「；」连起来）；终端里先把不安全说清楚（`TEAM_FWD_WHY`）；`set … --ok <摘要>` 在锁里再比一次（`admin_of` 拿着锁、取过共享的那一份）：还是变宽、摘要对不上是 `consent`
   （`team_consent`）。窄了、去掉不问。改完 bash 马上 `py team-sync "$tid"`（建 Team 的这台也拿到这些账号的话照新的名单，不用等一小时），再 `team_settle`。
-- 配置：`build_doc` 只在名单不是空的、这台设备拿到了 Claude 账号时写 `mail_forwarders`，`account_forwarders` 只带这台设备拿到了的、单独设了的账号：
+- 配置：`build_doc` 只在名单不是空的、这台设备拿到了有邮箱助手的账号（`has_mail`：3.8.1 起三种工具的都算）时写 `mail_forwarders`，`account_forwarders` 只带这台设备拿到了的、单独设了的账号：
   别的设备的配置不变，不白白发布新的一版。设备上 `doc_forwarders`、`doc_acct_forwarders`（`cmd/mail.rs`）照同一个 `team_fwd_check` 再查一遍、
-  `fwd_norm`，不合格的那一项不算，单独给的只认这份配置里的 Claude 账号（管理员那边查过，这里防的是旧的、手写的配置）。`cca team map Team claude 邮箱 -`
-  把账号从 Team 里去掉时，单独给它的一起去掉（不然以后再加回来，悄悄带着以前的）；3.8.0 以前的 cca 当管理员去掉账号时不清它，管理员的命令
+  `fwd_norm`，不合格的那一项不算，单独给的只认这份配置里有的账号（`doc_has_account`：哪种工具的都行；管理员那边查过，这里防的是旧的、手写的配置）。`cca team map Team 工具 邮箱 -`
+  把账号从 Team 里去掉时，单独给它的一起去掉（同一个邮箱别的工具里还有账号时留着；不然以后再加回来，悄悄带着以前的）；3.8.0 以前的 cca 当管理员去掉账号时不清它，管理员的命令
   读配置时（`admin_of` 的 `drop_stale_forwarders`）先去掉这种留下的，改了配置存盘时一起写回。
-- 设备上照它：核对的入口是 `mail_forwarders(c, key)`（`cmd/mail.rs`）——Claude 的账号是 Team 给的（`team_fwd_of`：`policy_sources` 照邮箱认，
+- 设备上照它：核对的入口是 `mail_forwarders(c, key)`（`cmd/mail.rs`）——账号是 Team 给的（`team_fwd_of`：这个工具的 `policy_sources` 照邮箱认，
   几个 Team 都给了的照最先加入的那个）就是那个 Team 给它的（`team_fwd`：给每个账号的加上单独给它的），不然是本机登记的那一个（0 个或 1 个）；`mail_judge`、`mail_verdict`、`whose`
   拿到的都是列表，哪一个对上就走 `mail_judge_fwd`（`via` 是 `"forwarder"`）。建 Team 的设备自己也拿到这些账号时一样照它（`grant` 了才算）。
-  `cca mail trust-forwarder 账号 域名`：辅助程序先 `--check`，Team 给的账号退出码 3、stdout 是「编号\t名字\t名单」，bash 报 `mail_team`、说是哪个 Team、
+  `cca [codex|agy] mail trust-forwarder 账号 域名`：辅助程序先 `--check`，Team 给的账号退出码 3、stdout 是「编号\t名字\t名单」，bash 报 `mail_team`、说是哪个 Team、
   谁能改（`cca team forwarder 编号的前 8 位 邮箱 域名…`：只给这个账号）；`off` 照样能清掉这台设备以前登记的（不算数的那一项）。`cca mail status` 的
   「信任中转」几行说是 Team 定的、这台设备登记的哪个不算数，有单独给这个账号的另起一行。
-  有 Team 的配置文件在、却读不出来时（`unreadable_grants`，`core/team.rs`：文件坏了，说不准这个账号是不是它给的、它信不信），Claude 账号这台设备
+  有 Team 的配置文件在、却读不出来时（`unreadable_grants`，`core/team.rs`：文件坏了，说不准这个账号是不是它给的、它信不信），这台设备
   登记的也先不算、一个都不信（`mail status` 那一行说是哪个 Team 的配置读不出来）；还没同步到过配置的 Team 不算（它还没给过账号）。Team 不再给
   这个账号以后（管理员不再给、退出了、被移除了：Team 加进来的收起来，这台设备原来就有的留在账号表里），以前登记的照旧算数。
-- 说一声：`team_forwarders_say`（`core/policy.rs`，`reconcile` 里，只在 macOS 上）：给了这台设备 Claude 账号、这台设备又不是建它的那台的 Team，
-  名单和 config.json 的 `team_forwarders_said`（{编号: 名单}，只记非空的）不一样时在 stderr 上说一句（第一次拿到、换了、不再信任），记下来；
+- 说一声：`team_forwarders_say`（`core/policy.rs`，`reconcile` 里，只在 macOS 上）：给了这台设备这个工具的账号、这台设备又不是建它的那台的 Team（`ctx.rs` 对有邮箱助手的每种工具各跑一遍，照这种工具说「它给的 Codex 账号……标注来自 OpenAI」），
+  名单和这种工具的状态里的 `team_forwarders_said`（{编号: 名单}，只记非空的；各工具各记各的）不一样时在 stderr 上说一句（第一次拿到、换了、不再信任），记下来；
   单独给账号的另记在 `team_own_forwarders_said`（{编号: {邮箱: 名单}}），一个账号一句（只说照这个 Team 算数的账号：几个 Team 都给了的，先加入的那个说）。
   stderr 接的是 /dev/null 时不说也不记（`stderr_is_null`：后台的 `_team-sync`、`sync-state quiet`——不然后台同步到的新名单刚记下就没人看得到了），
   App 起的命令（`CCA_GUI`：stderr 交给 App，只在出错时给人看；App 开着时它定时跑的命令总在终端的前头）也一样，
@@ -922,46 +922,46 @@ Team 说了算：这些账号在各台设备上照配置认，这台设备上登
 - 界面：`_gui state` 的 `mail.team_forwarders`（`mail_view`：`{team, team_name, domains, local}`，`domains` 是合起来的；这时 `forwarder` 是 null），`team devices --json` 的
   `mail_forwarders`、`account_forwarders`（PROTOCOL 2.2、4.11、4.14）。App：管理员的「设备和账号」里「信任的转发中转」（见「界面」）；账号页「邮箱」一节有
   `team_forwarders` 时没有「信任转发中转」的开关，照它说是哪个 Team 定的、信任哪些（`Texts.mailTeamForwarders`；一个都不信的只在配置了邮箱时说），
-  这台设备以前登记、不算数的那一个另起一行，「清掉」是 `mail trust-forwarder KEY off`。
+  这台设备以前登记、不算数的那一个另起一行，「清掉」是 `[codex|agy] mail trust-forwarder KEY off`。
 - 旧版本：以前的 cca 不认得 `mail_forwarders`：Team 给的账号照它自己登记的（没登记就不信）；以前的 cca 当管理员发布配置时会丢掉这一项（它的
   `config` 里没有）：各台设备上就一个都不信了——都是往不信的那边错。更新到这一版以后，Team 给的账号以前在设备上登记的中转不算数了：WhatsNew 要说。
   3.8.0 以前的 cca 不认得 `account_forwarders`：单独给的那几个账号在那里只照给每个账号的，它当管理员发布配置时也不带——同样往不信的那边错，
   几位管理员要一起更新。
-- 导出的文件里是 `mail_forwarders`（没设不写）、Claude 账号那一行的 `mail_forwarders`（单独给它的，没设不写；3.8.0 以前的 cca 导入时说不认得、不导），
-  导入时同样规整、查（`mail_forwarders：…`、`Claude 的 邮箱：mail_forwarders：…` 说哪一项不对；别的工具的账号写了也不收），`check` 一个账号一行说单独给的
+- 导出的文件里是 `mail_forwarders`（没设不写）、账号那一行的 `mail_forwarders`（单独给它的，没设不写；按邮箱记，写在这个邮箱最前面的那种工具的那一行；3.8.0 以前的 cca 导入时说不认得、不导），
+  导入时同样规整、查（`mail_forwarders：…`、`Claude 的 邮箱：mail_forwarders：…` 说哪一项不对；哪种工具的那一行都收，同一个邮箱写了两处说在哪一行写过了；3.8.0 别的工具的账号写了不收），`check` 一个账号一行说单独给的
   怎么变；变宽时的同意见「导出、导入、修改配置」。
 
 ## 收登录邮件的 Gmail（`cca team mail`，3.8.0 起）
 
-管理员给这个 Team 的 Claude 账号定一个收登录邮件的 Gmail（mail.md 的邮箱助手：登录邮件一到，cca 在这个账号专属的 Chrome 里打开里面的链接），连同这个
+管理员给这个 Team 的账号（3.8.1 起三种工具的，3.8.0 只有 Claude 的；按邮箱记，同一个邮箱的几种账号共用）定一个收登录邮件的 Gmail（mail.md 的邮箱助手：登录邮件一到，cca 在这个账号专属的 Chrome 里打开里面的链接，ChatGPT、Antigravity 的是把验证码复制到剪贴板），连同这个
 Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`：{邮箱: {"user": 地址, "password": 应用专用密码}}），跟着配置加密发给拿到这个账号的
 设备：那里照它连 Gmail，那台设备给这个账号配的 Gmail（默认的、单独给它的）都不算数。省得每台设备各配邮箱助手、各建应用专用密码；代价是密码到了每台
 拿到这个账号的设备上（那台设备的用户读得到它，它能读这个 Gmail 里所有的邮件）：每个账号最好用一个只收它的登录邮件的 Gmail；移除设备收不回它已经拿到的
 配置，要去 Google 那边撤销这个密码、建一个新的再设。
 
-- 命令：`cca team mail Team` 列出设了的（只有地址）；`cca team mail Team 账号 [Gmail 地址]`（账号写邮箱或者 `claude:邮箱`，要是这个 Team 里的 Claude 账号：
-  别的工具的是 `team_usage`，没有是 `team_no_account`）问地址（写了就不问；终端里 `team.mail_address`，预填现在的）和应用专用密码（`team.mail_password`；
+- 命令：`cca team mail Team` 列出设了的（只有地址）；`cca team mail Team 账号 [Gmail 地址]`（账号写邮箱或者 `工具:邮箱`，要是这个 Team 里的账号，哪种工具的都行：
+  没有是 `team_no_account`；3.8.0 只认 Claude 的，别的工具的是 `team_usage`）问地址（写了就不问；终端里 `team.mail_address`，预填现在的）和应用专用密码（`team.mail_password`；
   App 里 `team.mail` 一页问完），密码经 stdin 交给 `py team-mail Team 邮箱 set 地址`（`cmd_team_mail`，`team/admin.rs`）：先查样子（地址照
   `MAIL_ADDR_RE`，密码去掉空白以后照 `gmail_pw_ok`：8 个以上看得见的字符、最多 `GMAIL_PW_MAX`；不对的不联网），再照这台设备连 Gmail 的方式（`cca mail setup`
   配的默认那一项的代理，没配是照系统代理）登录一次（`mail_try`，`mail/cmds.rs`，和 `cca mail setup` 共用），过了才存进 admin.json、发布（`settle`）。原因码
   `mail_address`（地址不对：重问地址）、`mail_auth`（密码的样子不对、Gmail 不认：重问密码）、`mail_connect`（连不上：`fail` 的 `mail_connect`，不重问）。
   `off` 是不再给。设了、去掉以后这台设备马上同步一次（`py team-sync`）再 `team_settle`；结果都是 `team_mail`。不问同意：它不放宽 cca 认哪些邮件
   （转发中转那种才问）。登录核对时拿着这个 Team 的锁（`admin_of`）。
-- 配置：`build_doc` 只带这台设备拿到了的、设了的账号的（`doc_acct_gmail`：只要这份配置里的 Claude 账号的，地址、密码不合格的跳过），别的设备的配置不变。
-  `cca team map Team claude 邮箱 -` 去掉账号时一起去掉；3.8.0 以前的 cca 当管理员去掉账号时不清它，管理员的命令读配置时（`admin_of` 的 `drop_stale`）
+- 配置：`build_doc` 只带这台设备拿到了的、设了的账号的（`doc_acct_gmail`：只要这份配置里有的账号的，哪种工具的都行，地址、密码不合格的跳过），别的设备的配置不变。
+  `cca team map Team 工具 邮箱 -` 去掉账号时一起去掉（同一个邮箱别的工具里还有账号时留着）；3.8.0 以前的 cca 当管理员去掉账号时不清它，管理员的命令读配置时（`admin_of` 的 `drop_stale`）
   先去掉这种留下的。`team devices --json` 的 `account_gmail` 只有地址（{邮箱: 地址}），密码不出辅助程序。
-- 设备上照它：连 Gmail 的设置一律经 `mail_use(c, key)`（`cmd/mail.rs`；`mail_cfg` 只看 config.json）：Claude 的账号是 Team 给的（`team_gmail_of`：
+- 设备上照它：连 Gmail 的设置一律经 `mail_use(c, key)`（`cmd/mail.rs`；`mail_cfg` 只看 config.json）：账号是 Team 给的（`team_gmail_of`：这个工具的
   `policy_sources` 照邮箱认，几个 Team 都给了的照最先加入的那个）、那个 Team 又给了它 Gmail 时，地址换成 Team 给的、`source` 是 `account`、多一项 `team`
   （编号）；登录时自动打开、连接方式（代理）还照这台设备的（这个账号单独的 → 默认的 → 自动打开、照系统代理）。密码经 `mail_secret`：有 `team` 的到那个
-  Team 的配置里取（没有了说先 `cca team sync`），别的照旧从钥匙串读。`cca mail open`、登录时盯邮箱、`_gui mail-list` 都照它。`cca mail setup --account 账号`：
+  Team 的配置里取（没有了说先 `cca team sync`），别的照旧从钥匙串读。`cca [codex|agy] mail open`、登录时盯邮箱、`_gui mail-list` 都照它。`cca [codex|agy] mail setup --account 账号`：
   辅助程序 `mail-team 账号` 退出码 3、stdout 是「编号\t名字\tGmail」，bash 报 `mail_team`、说是哪个 Team 给的、谁能改（`cca team mail 编号的前 8 位 邮箱`）；
   `cca mail forget --account` 照样能清掉这台设备以前单独配的（不算数的那一个）。`cca mail status` 那一行说是 Team 给的，这台设备单独配的另起一行说不算数。
 - 界面：`_gui state` 的 `mail.team_gmail`（`mail_view`：`{team, team_name, user, local}`，`local` 是这台设备单独配过、不算数的地址；这时 `user` 就是
   Team 给的、`source` 是 `account`），`team devices --json` 的 `account_gmail`（PROTOCOL 2.2、4.11、4.14）。App：管理员的「设备和账号」里「收登录邮件的
   Gmail」（见「界面」）；账号页「邮箱」一节有 `team_gmail` 时照它说（`Texts.mailTeamGmail`，标签「Team 给的」），菜单里没有给这个账号单独配置邮箱的那一项，
   这台设备以前单独配的另起一行（`Texts.mailTeamGmailStale`），「清掉」是 `mail forget --account`。
-- 导出的文件里是 Claude 账号那一行的 `gmail`、`gmail_password`（明文，文件本来就是 600；没设不写）；导入时两个一起写（只写一个、写错了说哪一项不对，
-  别的工具的账号写了也不收），这里不登录 Gmail 核对：`check` 一个账号一行说怎么变（换了地址、只换了应用专用密码），另有一行 `! ` 提醒写错了要到各台设备
+- 导出的文件里是账号那一行的 `gmail`、`gmail_password`（明文，文件本来就是 600；没设不写；和转发中转一样写在这个邮箱最前面的那一行）；导入时两个一起写（只写一个、写错了说哪一项不对，
+  同一个邮箱写了两处说在哪一行写过了；3.8.0 别的工具的账号写了不收），这里不登录 Gmail 核对：`check` 一个账号一行说怎么变（换了地址、只换了应用专用密码），另有一行 `! ` 提醒写错了要到各台设备
   登录时才看得出来（`cca team mail` 改的会先核对）。不为它另问同意。
 - 旧版本：以前的 cca 不认得 `account_gmail`：那里照它自己配的；以前的 cca 当管理员发布配置时会丢掉这一项（它的 `config` 里没有），几位管理员要一起更新。
 
@@ -1025,7 +1025,7 @@ Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`�
   `changes` 的每一种说法和提醒、和自己比没有改动。regress 11b3d：导出（600、提醒、事件）、不覆盖 / `--force`、一样的不问、App 里的同意事件
   （`detail` 逐行）和带着 `CCA_GRANT` 重跑、终端里先列出来、去掉账号时直接回车是不换、内核认不出的节点（`$T/core/reject_text`）不问不换、
   `cca team edit`（假的编辑器：先写坏再改好、没改、提问会话里交给终端），测完换回导出的那一份（下面的用例照原来的别名号）。
-- 转发中转（3.7.11 起）：`tests/team.rs` 的 `mail_forwarders`（不合格的写法、规整、变宽要同意、同意的不是这一份不改、只发给拿到 Claude 账号的设备、
+- 转发中转（3.7.11 起）：`tests/team.rs` 的 `mail_forwarders`（不合格的写法、规整、变宽要同意、同意的不是这一份不改、发给拿到账号的设备（3.8.1 起只拿到 Codex 账号的也算）、
   设备上说一次（App 起的、只读的不说也不记）、登记不了（退出码 3）、窄了不问、一样的不发布、建 Team 的那台照它但不说、导出导入、去掉以后说「不再信任」、
   超了上限是 `domain`、配置文件读不出来时本机登记的也不算（`mail-status`））、`account_forwarders`（3.8.0 起：写错的账号是 `no_account` / `usage`、
   看的几行、`check` 的八行和摘要、要同意、只发给拿到这个账号的设备、设备上合起来认、说一声、导出导入、`mail-status` 那一行、`team map … -` 一起去掉、旧版本留下的不算也不带回来）、

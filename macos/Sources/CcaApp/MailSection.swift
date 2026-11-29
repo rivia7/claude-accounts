@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// 账号页的「邮箱」一节（邮箱助手，PROTOCOL 4.11）：登录时 Anthropic 发来的登录邮件一到转发的 Gmail，cca 就在这个账号专属的浏览器里
-/// 打开里面的链接。这一节让你配置收登录邮件的 Gmail（默认所有账号共用，也能给这个账号单独配一个），并按需看最近的登录邮件、
-/// 在浏览器里打开某一封。登录链接是一次性凭证，始终不交给 App：列表只有元数据和链接的“样子”，打开由 cca 自己完成。
-/// 只有 cca 够新（`hello.mail`）、这个账号 `can.mail` 时才显示。
+/// 账号页的「邮箱」一节（邮箱助手，PROTOCOL 4.11）：登录时发来的登录邮件一到转发的 Gmail，cca 就照它做——Claude 的（Anthropic 发的
+/// 登录链接）在这个账号专属的浏览器里打开，ChatGPT、Antigravity 的（OpenAI、Google 发的验证码）复制到剪贴板。这一节让你配置收登录邮件的
+/// Gmail（默认三种工具的账号共用，也能给这个账号单独配一个），并按需看最近的登录邮件、打开某一封 / 复制它的验证码。登录链接、验证码是
+/// 一次性凭证，始终不交给 App：列表只有元数据和“样子”，打开、复制由 cca 自己完成。
+/// 只有 cca 够新（`hello.mail`）、这个账号 `can.mail`（Claude）或 `can.mail_code`（ChatGPT、Antigravity，cca 3.8.1 起）时才显示。
 struct MailSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -69,7 +70,7 @@ struct MailSection: View {
     private func configMenu(_ mail: MailConfig?) -> some View {
         let busy = model.activity(account.ref) != nil
         Menu {
-            Button("配置默认邮箱（所有 Claude 账号共用）…") { model.mailSetup(nil) }
+            Button("配置默认邮箱（三种工具的账号共用）…") { model.mailSetup(nil, tool: account.tool) }
             if let tg = mail?.teamGmail {
                 // Team 给的 Gmail：这台 Mac 上改不了（cca 不问，fail 的 mail_team）；以前单独配的、现在不算数的在状态行下面那一行清
                 Text("这个账号的 Gmail 照 Team「\(nonEmpty(tg.teamName) ?? String(tg.team.prefix(8)))」的配置")
@@ -126,13 +127,14 @@ struct MailSection: View {
     }
 
     private func statusText(_ mail: MailConfig?) -> String {
+        let code = account.can.mailCode   // ChatGPT、Antigravity：交出去的是验证码（复制到剪贴板）
         guard let mail, mail.configured, let user = nonEmpty(mail.user) else {
-            return "未配置：把这个账号的邮箱转发到一个 Gmail，登录时 cca 会在它专属的浏览器里打开登录邮件中的链接"
+            return code ? "未配置：把这个账号的邮箱转发到一个 Gmail，登录时 \(Texts.mailVendor(account.tool)) 发来的验证码一到，cca 就把它复制到剪贴板"
+                : "未配置：把这个账号的邮箱转发到一个 Gmail，登录时 cca 会在它专属的浏览器里打开登录邮件中的链接"
         }
-        if let tg = mail.teamGmail { return Texts.mailTeamGmail(tg, auto: mail.auto) }
+        if let tg = mail.teamGmail { return Texts.mailTeamGmail(tg, auto: mail.auto, code: code) }
         let where_ = mail.isAccountSpecific ? "这个账号单独用 \(user) 收登录邮件" : "登录邮件走默认 Gmail \(user)"
-        let auto = mail.auto ? "，登录时自动打开里面的链接" : "，登录时不自动打开（用下面的列表手动打开）"
-        return where_ + auto
+        return where_ + Texts.mailAuto(mail.auto, code: code)
     }
 
     /// Team 给了 Gmail 的账号：这台 Mac 以前给它单独配过、现在不算数的那一个另起一行，可以清掉（`mail forget --account`）
@@ -151,7 +153,7 @@ struct MailSection: View {
 
     // MARK: 信任转发中转（不安全）
 
-    /// 开了「信任转发中转」时的警示行：这个开关让 cca 放弃验 Anthropic 的签名、改信这个域名，所以一直显眼地提示，并给个「关掉」。
+    /// 开了「信任转发中转」时的警示行：这个开关让 cca 放弃验发件方（Anthropic、OpenAI、Google）的签名、改信这个域名，所以一直显眼地提示，并给个「关掉」。
     /// Team 给的账号（cca 3.7.11 起有 `team_forwarders`）照 Team 的配置：见 `teamForwarderRows`
     @ViewBuilder
     private func forwarderRow(_ mail: MailConfig?) -> some View {
@@ -159,7 +161,7 @@ struct MailSection: View {
             teamForwarderRows(tf, configured: mail?.configured == true)
         } else if let fwd = nonEmpty(mail?.forwarder) {
             let busy = model.activity(account.ref) != nil
-            InfoRow(Text("信任来自 \(fwd) 的转发（不安全）：这个中转重签了邮件，cca 没法再验 Anthropic 的签名，只能信这个域名。只在你清楚它可信时才开着"),
+            InfoRow(Text("信任来自 \(fwd) 的转发（不安全）：这个中转重签了邮件，cca 没法再验 \(Texts.mailVendor(account.tool)) 的签名，只能信这个域名。只在你清楚它可信时才开着"),
                     systemImage: "exclamationmark.shield", tint: .orange) {
                 Button("关闭") { model.mailTrustForwarderOff(account.ref) }
                     .buttonStyle(.glass)
@@ -175,9 +177,9 @@ struct MailSection: View {
     @ViewBuilder
     private func teamForwarderRows(_ tf: TeamForwarders, configured: Bool) -> some View {
         if !tf.domains.isEmpty {
-            InfoRow(Text(Texts.mailTeamForwarders(tf)), systemImage: "exclamationmark.shield", tint: .orange) { EmptyView() }
+            InfoRow(Text(Texts.mailTeamForwarders(tf, vendor: Texts.mailVendor(account.tool))), systemImage: "exclamationmark.shield", tint: .orange) { EmptyView() }
         } else if configured {
-            InfoRow(Text(Texts.mailTeamForwarders(tf)), systemImage: "checkmark.shield") { EmptyView() }
+            InfoRow(Text(Texts.mailTeamForwarders(tf, vendor: Texts.mailVendor(account.tool))), systemImage: "checkmark.shield") { EmptyView() }
         }
         if let stale = Texts.mailTeamForwarderStale(tf) {
             InfoRow(Text(stale), systemImage: "info.circle") {
@@ -251,7 +253,8 @@ struct MailSection: View {
             } else if loading {
                 ProgressView().controlSize(.small).padding(.vertical, 4)
             }
-            Text("经 IMAP 只读：不改、不删、不标已读。登录链接是一次性凭证，只交给这个账号的浏览器，这里只显示它的“样子”")
+            Text(account.can.mailCode ? "经 IMAP 只读：不改、不删、不标已读。验证码是一次性凭证，只放进这台 Mac 的剪贴板，这里只说它有几位"
+                 : "经 IMAP 只读：不改、不删、不标已读。登录链接是一次性凭证，只交给这个账号的浏览器，这里只显示它的“样子”")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -282,7 +285,7 @@ struct MailSection: View {
     }
 }
 
-/// 一封登录相关的邮件：时间、标题、核对结论；通过核对的给一个「在浏览器打开」。
+/// 一封登录相关的邮件：时间、标题、核对结论；通过核对的给一个「在浏览器打开」（ChatGPT、Antigravity 的验证码是「复制验证码」）。
 struct MailRowView: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -309,10 +312,17 @@ struct MailRowView: View {
                         .monospacedDigit()
                 }
                 if row.openable, let h = row.msg {
-                    RowAction.web(hasChrome ? "在浏览器打开" : "需要 Chrome") { model.openMailMessage(account.ref, h) }
-                        .disabled(busy || !hasChrome)
-                        .help(hasChrome ? "cca 重新取这封、再核对一遍，在这个账号专属的 Chrome 里打开里面的登录链接"
-                              : "未安装 Google Chrome：登录链接需要在账号专属的 Chrome 中打开")
+                    if row.givesCode {
+                        // 验证码（ChatGPT、Antigravity）：cca 放进剪贴板，用不着浏览器
+                        RowAction("复制验证码", systemImage: "doc.on.clipboard") { model.openMailMessage(account.ref, h) }
+                            .disabled(busy)
+                            .help("cca 重新取这封、再核对一遍，把里面的验证码复制到剪贴板（不在这里显示），在登录页上粘贴就行")
+                    } else {
+                        RowAction.web(hasChrome ? "在浏览器打开" : "需要 Chrome") { model.openMailMessage(account.ref, h) }
+                            .disabled(busy || !hasChrome)
+                            .help(hasChrome ? "cca 重新取这封、再核对一遍，在这个账号专属的 Chrome 里打开里面的登录链接"
+                                  : "未安装 Google Chrome：登录链接需要在账号专属的 Chrome 中打开")
+                    }
                 }
             }
             Text(detail)

@@ -235,25 +235,26 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
     }
     static let update = Handoff(arguments: ["update"], title: "更新 cca", message: "在终端里把 cca 更新到最新版本。")
 
-    /// 配置邮箱助手（`cca mail setup [--account]`，PROTOCOL 4.11；邮箱助手只给 Claude，前缀固定是空的）：
-    /// account 为 nil 时配默认（所有 Claude 账号共用），否则给这个账号单独配一个 Gmail（覆盖默认）。要 `hello.mail`（旧版 cca 没有，不走终端）。
-    static func mailSetup(account: AccountRef?) -> Handoff {
+    /// 配置邮箱助手（`cca [codex|agy] mail setup [--account]`，PROTOCOL 4.11）：account 为 nil 时配默认（Claude、ChatGPT、Antigravity 的
+    /// 账号共用；tool 是从哪种账号的页面点的，cca 照它说明），否则给这个账号单独配一个 Gmail（覆盖默认，按邮箱记：同一个邮箱的几种账号共用）。
+    /// 要 `hello.mail`（旧版 cca 没有，不走终端）；ChatGPT、Antigravity 的账号另要 `hello.mail_code`（3.8.0 的 cca 只认 Claude 的）
+    static func mailSetup(account: AccountRef?, tool: ToolID = .claude) -> Handoff {
         if let account {
-            return Handoff(arguments: ["mail", "setup", "--account", account.key],
+            return Handoff(arguments: account.tool.defaultPrefix + ["mail", "setup", "--account", account.key],
                            title: "为这个账号单独配置邮箱",
-                           message: "填收它的登录邮件的 Gmail 地址和应用专用密码（只给这个账号用，覆盖默认）。应用专用密码只存进这台 Mac 的钥匙串。",
+                           message: "填收它的登录邮件的 Gmail 地址和应用专用密码（只给这个账号用，覆盖默认；同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用）。应用专用密码只存进这台 Mac 的钥匙串。",
                            inApp: true, needsForms: true)
         }
-        return Handoff(arguments: ["mail", "setup"],
+        return Handoff(arguments: tool.defaultPrefix + ["mail", "setup"],
                        title: "配置默认邮箱",
-                       message: "填收登录邮件的 Gmail 地址和应用专用密码（所有 Claude 账号默认共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。应用专用密码只存进这台 Mac 的钥匙串。",
+                       message: "填收登录邮件的 Gmail 地址和应用专用密码（Claude、ChatGPT、Antigravity 的账号默认共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。应用专用密码只存进这台 Mac 的钥匙串。",
                        inApp: true, needsForms: true)
     }
 
-    /// 为一个账号登记「信任转发中转」（`cca mail trust-forwarder KEY`，PROTOCOL 4.11）：问过中转域名后登记。
-    /// 这是**不安全**的开关——中转服务重签了邮件，cca 没法再验 Anthropic 的签名，只能信这个域名。要 `hello.mail`，没有不走终端。
+    /// 为一个账号登记「信任转发中转」（`cca [codex|agy] mail trust-forwarder KEY`，PROTOCOL 4.11）：问过中转域名后登记（按邮箱记）。
+    /// 这是**不安全**的开关——中转服务重签了邮件，cca 没法再验发件方（Anthropic、OpenAI、Google）的签名，只能信这个域名。要 `hello.mail`，没有不走终端。
     static func mailTrustForwarder(account: AccountRef) -> Handoff {
-        Handoff(arguments: ["mail", "trust-forwarder", account.key],
+        Handoff(arguments: account.tool.defaultPrefix + ["mail", "trust-forwarder", account.key],
                 title: "信任一个转发中转",
                 message: "填中转服务的域名（比如 relay.example.com）。登记后，发件人是这个域名、收件人是本账号的登录邮件也会被当成真的——只有在你清楚这个中转可信时才开。",
                 inApp: true, needsForms: true)

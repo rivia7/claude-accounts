@@ -3,13 +3,17 @@
 use super::header::{mail_addrs, mail_text};
 use super::hunt::{mail_deliver, mail_hunt, mail_take, mail_verdict, sleep_interruptible, Deliver, Found, Hunt, Pend};
 use super::imap::{mail_crit, Cand, MailBox, MailSource, Uids};
-use super::judge::{mail_ar, mail_digest, mail_from_alias, mail_fwd_ok, mail_judge_any, mail_links, mail_shape, urlsplit_host};
+use super::judge::{
+    hide_codes, mail_ar, mail_digest, mail_from_alias, mail_fwd_ok, mail_judge_any, mail_links, mail_names, mail_shape,
+    urlsplit_host,
+};
 use super::message::{mail_parse, Message};
 use super::route::{mail_route, mail_route_note};
 use super::{
-    catch_sigint, doc_acct_gmail, mail_all_addrs, mail_cfg, mail_clean, mail_error, mail_fatal, mail_forwarders, mail_last,
-    mail_one, mail_pw_problem, mail_ready, mail_rules, mail_secret, mail_use, mail_why, py_int, team_fwd_of, team_gmail_of, FwdSet,
-    MailRule, MAIL_ADDR_RE, MAIL_DIR, MAIL_DOMAIN_RE, MAIL_HOST, MAIL_PROXY_HINT, MAIL_RECENT, MAIL_SVC, MAIL_WATCH_MAX,
+    catch_sigint, doc_acct_gmail, mail_all_addrs, mail_cfg, mail_clean, mail_error, mail_fatal, mail_forwarders, mail_gives,
+    mail_last, mail_one, mail_pw_problem, mail_ready, mail_rules, mail_secret, mail_use, mail_why, py_int, team_fwd_of,
+    team_gmail_of, FwdSet, Gives, MailRule, MAIL_ADDR_RE, MAIL_DIR, MAIL_DOMAIN_RE, MAIL_HOST, MAIL_PROXY_HINT, MAIL_RECENT,
+    MAIL_SVC, MAIL_WATCH_MAX,
 };
 use crate::cmd::secrets::{keyfile_store, keystore_name, ks_del, ks_read, ks_write};
 use crate::cmd::{arg, arity};
@@ -18,7 +22,7 @@ use crate::core::ctx::cfg_save;
 use crate::core::model::{acct_id, cfg_load, name_of, parse_key, table_load};
 use crate::core::policy::policy_sources;
 use crate::core::team::{grants, unreadable_grants};
-use crate::core::tool::{t, Kind};
+use crate::core::tool::t;
 use crate::py::fs;
 use crate::py::io::{read_stdin, read_stdin_line};
 use crate::py::json;
@@ -80,6 +84,22 @@ fn accounts_by_email() -> R<HashMap<String, String>> {
 /// `frm[0].rpartition('@')[2]`
 fn domain_of(addr: &str) -> &str {
     addr.rsplit_once('@').map_or(addr, |x| x.1)
+}
+
+/// 这个工具的登录邮件是谁发的（Anthropic、OpenAI、Google）
+fn vendor() -> &'static str {
+    mail_rules().first().map_or("Anthropic", |r| r.vendor)
+}
+
+/// 邮箱助手对这个工具做什么（还没配置、cca mail status 里说）
+fn mail_pitch() -> &'static str {
+    match t().mail_rules.first().copied() {
+        Some("openai-code") => "ChatGPT 账号的邮箱转发到一个 Gmail，登录时 OpenAI 发来的验证码一到，cca 就把它复制到剪贴板",
+        Some("google-code") => {
+            "Google 发验证码的邮箱（账号本身，或者它的辅助邮箱）转发到一个 Gmail，登录时 Google 发来的验证码一到，cca 就把它复制到剪贴板"
+        }
+        _ => "Claude 账号的登录邮件转发到一个 Gmail，登录时 cca 在账号专属的浏览器里打开邮件里的登录链接",
+    }
 }
 
 /// 没人接的异常的类名（`type(e).__name__`）
@@ -212,8 +232,9 @@ pub fn cmd_mail_setup(args: &[String]) -> R<()> {
     let listed = places.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("、");
     if acct.is_empty() {
         err!(
-            "✓ 已登录 {}，看这些邮件夹：{}\n✓ 已保存：应用专用密码在{}里，设置在 {} 的 mail 一项。之后在 cca 里登录 Claude 账号时，\
-             它的登录邮件一到就自动在它专属的浏览器里打开（cca login、第一次启动账号、网页版里的登录）；别的时候用 cca mail open 账号",
+            "✓ 已登录 {}，看这些邮件夹：{}\n✓ 已保存：应用专用密码在{}里，设置在 {} 的 mail 一项（Claude、ChatGPT、Antigravity 的账号共用）。\
+             之后在 cca 里登录账号时，登录邮件一到就自动接着做：Claude 的登录链接在它专属的浏览器里打开，OpenAI、Google 发来的验证码\
+             复制到剪贴板（cca [codex|agy] login、第一次启动账号、网页版里的登录）；别的时候用 cca [codex|agy] mail open 账号",
             addr,
             listed,
             keystore_name(),
@@ -274,20 +295,19 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
     let c = cfg_load()?;
     let m = mail_cfg(&c, None);
     let accts = c.dict("mail").and_then(|mm| mm.dict("accounts")).unwrap_or_default();
-    // Team 给的 Claude 账号收登录邮件的 Gmail（account_gmail，3.8.0 起；同一个账号在两个 Team 里，先加入的算数）：(邮箱, Team 的名字, 地址)
+    // Team 给的账号收登录邮件的 Gmail（account_gmail，3.8.0 起，ChatGPT、Antigravity 的账号 3.8.1 起；同一个账号在两个 Team 里，
+    // 先加入的算数）：(邮箱, Team 的名字, 地址)
     let sources = policy_sources(t());
     let mut given: Vec<(String, String, String)> = Vec::new();
-    if t().kind == Kind::Claude {
-        for g in grants().iter() {
-            for (e, gm) in doc_acct_gmail(&g.doc) {
-                if sources.str(&e).as_deref() == Some(g.id.as_str()) {
-                    given.push((e, g.name.clone(), gm.user));
-                }
+    for g in grants().iter() {
+        for (e, gm) in doc_acct_gmail(&g.doc) {
+            if sources.str(&e).as_deref() == Some(g.id.as_str()) {
+                given.push((e, g.name.clone(), gm.user));
             }
         }
     }
     if m.is_none() && accts.is_empty() && given.is_empty() {
-        out!("还没配置邮箱助手：运行 cca mail setup（Claude 账号的登录邮件转发到一个 Gmail，登录时 cca 在账号专属的浏览器里打开邮件里的登录链接）");
+        out!("还没配置邮箱助手：运行 {} mail setup（{}）", t().cmd, mail_pitch());
         return Ok(());
     }
     let stored = |user: &str| -> String {
@@ -305,14 +325,19 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
         };
         rows.push(("邮箱".into(), mailbox));
         rows.push(("连接方式".into(), route));
+        let cmd = t().cmd;
         rows.push((
             "登录时".into(),
-            if m.at("auto").truthy() {
-                "自动打开登录邮件里的链接（cca login、第一次启动账号、网页版里的登录、cca login-page）"
-            } else {
-                "不自动打开（config.json 的 mail.auto 是 false）：用 cca mail open 账号"
-            }
-            .into(),
+            match (m.at("auto").truthy(), mail_gives()) {
+                (true, Gives::Link) => {
+                    "自动打开登录邮件里的链接（cca login、第一次启动账号、网页版里的登录、cca login-page）".to_string()
+                }
+                (true, Gives::Code) => {
+                    format!("自动把 {} 发来的验证码复制到剪贴板（{cmd} login、第一次启动账号、{cmd} login-page）", vendor())
+                }
+                (false, Gives::Link) => "不自动打开（config.json 的 mail.auto 是 false）：用 cca mail open 账号".to_string(),
+                (false, Gives::Code) => format!("不自动复制（config.json 的 mail.auto 是 false）：用 {cmd} mail open 账号"),
+            },
         ));
     }
     // Team 给的 Gmail：一个账号一行（名字照账号表），应用专用密码在那个 Team 的配置里
@@ -326,7 +351,7 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
             ));
         }
     }
-    // 信任的转发中转（不安全）是谁定的：Team 给的 Claude 账号照 Team 的名单（一个 Team 一行），这台设备给它们登记的不算数；别的照这台设备登记的
+    // 信任的转发中转（不安全）是谁定的：Team 给的账号照 Team 的名单（一个 Team 一行），这台设备给它们登记的不算数；别的照这台设备登记的
     // （有 Team 的配置读不出来时也先不算：mail_forwarders）
     let mut fwd_rows: Vec<(String, String)> = Vec::new();
     for g in grants().iter() {
@@ -346,7 +371,7 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
         }
     }
     if !accts.is_empty() {
-        let unreadable = if t().kind == Kind::Claude { unreadable_grants() } else { Vec::new() };
+        let unreadable = unreadable_grants();
         let mut names: HashMap<String, (String, String)> = HashMap::new();
         for k in table_load(t())?.keys() {
             names.insert(acct_id(&k, t()), (name_of(&k), parse_key(&k).1));
@@ -394,18 +419,22 @@ pub fn cmd_mail_status(args: &[String]) -> R<()> {
     Ok(())
 }
 
+/// py mail-ready [键]：能连 Gmail 了没有（没配置、密码取不到时说清楚、退出）。py mail-ready 键 auto：登录时会不会盯邮箱
+/// （配置了、没关掉自动；cca agy login-page 照它决定要不要等着）：会是 0，不会是 1，都不说话
 pub fn cmd_mail_ready(args: &[String]) -> R<()> {
-    arity("mail-ready", args, 0, 1)?;
-    mail_ready(None, Some(arg(args, 0, "")).filter(|k| !k.is_empty())).map(|_| ())
+    arity("mail-ready", args, 0, 2)?;
+    let key = Some(arg(args, 0, "")).filter(|k| !k.is_empty());
+    if arg(args, 1, "") == "auto" {
+        let on = !mail_rules().is_empty() && mail_use(&cfg_load()?, key).is_some_and(|m| m.at("auto").truthy());
+        return if on { Ok(()) } else { exit(1) };
+    }
+    mail_ready(None, key).map(|_| ())
 }
 
 /// py mail-team 键：这个账号收登录邮件的 Gmail 是不是 Team 给的（account_gmail，3.8.0 起；cca mail setup --account 照它不让改）：
 /// 是的话 stdout 一行「Team 的编号\tTeam 的名字\tGmail 地址」、退出码 3；不是什么都不打、退出码 0
 pub fn cmd_mail_team(args: &[String]) -> R<()> {
     arity("mail-team", args, 1, 1)?;
-    if t().kind != Kind::Claude {
-        return Ok(());
-    }
     match team_gmail_of(&parse_key(&args[0]).1) {
         Some(tg) => {
             out!("{}\t{}\t{}", tg.tid, tg.team, tg.gmail.user);
@@ -543,6 +572,43 @@ fn via_forwarder(rfwds: &[String], frm: &[String]) -> bool {
     frm.first().is_some_and(|first| rfwds.iter().any(|f| mail_fwd_ok(domain_of(first), f)))
 }
 
+/// 给人看的标题（cca mail test、App 的列表）：交出去的是验证码时把标题里的验证码藏起来（hide_codes：OpenAI 把它写在标题里）
+fn shown_subject(msg: &Message) -> String {
+    let subject = mail_text(msg.get("Subject"));
+    if mail_gives() == Gives::Code {
+        hide_codes(&subject)
+    } else {
+        subject
+    }
+}
+
+/// 头里认不出是哪个账号的（收件人不是账号表里的邮箱）、像是认正文里写着账号的规则（Google 发到辅助邮箱的验证码：发件人的域名、
+/// 标题对得上）的那一封：取全文，正文里写着的账号表里的邮箱只有一个时算它的（核对时 mail_judge_body 照样再查签名盖住了整个正文）
+fn body_owner(
+    bx: &mut MailBox,
+    folder: &str,
+    uid: u64,
+    msg: &Message,
+    frm: &[String],
+    rules: &[&'static MailRule],
+    names: &HashMap<String, String>,
+) -> R<Option<String>> {
+    let subject = mail_text(msg.get("Subject"));
+    let dom = frm.first().map_or("", |f| domain_of(f));
+    if !rules.iter().any(|r| r.body_names && r.domain_ok(dom) && r.subject_ok(&subject)) {
+        return Ok(None);
+    }
+    bx.examine(folder)?;
+    let full = mail_parse(&bx.message(uid)?)?;
+    let mut hits: Vec<&String> = Vec::new();
+    for (e, k) in names {
+        if mail_names(&full, e)? {
+            hits.push(k);
+        }
+    }
+    Ok(if hits.len() == 1 { Some(hits[0].clone()) } else { None })
+}
+
 /// 核对过了的那条规则（没有规则却通过了：原来是往下用 None 的 AttributeError，实际走不到）
 fn passed(rule: Option<&'static MailRule>) -> R<&'static MailRule> {
     rule.ok_or_else(|| Fail::Other("AttributeError", vec!["'NoneType' object has no attribute 'subject_ok'".into()]))
@@ -551,7 +617,7 @@ fn passed(rule: Option<&'static MailRule>) -> R<&'static MailRule> {
 /// 一封候选的邮件：(Gmail 收到的时间, UID, 给人看的邮件夹名, IMAP 里的邮件夹名, UIDVALIDITY, 头)
 type Row = (i64, u64, String, String, Option<u64>, Vec<u8>);
 
-/// 各个邮件夹里最近这段时间 Anthropic 发来的（或者标题像登录邮件的），新的在前
+/// 各个邮件夹里最近这段时间发件的公司发来的（或者标题像登录邮件的），新的在前
 fn recent(bx: &mut MailBox, places: &[(String, String)], rules: &[&'static MailRule], since: f64) -> R<Vec<Row>> {
     let mut rows: Vec<Row> = Vec::new();
     for (label, name) in places {
@@ -568,8 +634,9 @@ fn recent(bx: &mut MailBox, places: &[(String, String)], rules: &[&'static MailR
     Ok(rows)
 }
 
-/// cca mail test [小时]：用存着的设置连一次 Gmail，逐封说最近这么多小时里 Anthropic 发来的（或者标题像登录邮件的）邮件：
-/// 收到的时间、标题、发件人、收件人、Gmail 的验证结果、核对的结果和链接的样子（不打出链接本身）。只读：不标已读
+/// cca [codex|agy] mail test [小时]：用存着的设置连一次 Gmail，逐封说最近这么多小时里这个工具的登录邮件的发件公司（Anthropic、
+/// OpenAI、Google）发来的（或者标题像登录邮件的）邮件：收到的时间、标题、发件人、收件人、Gmail 的验证结果、核对的结果和链接的样子
+/// （不打出链接本身；验证码只说几位）。只读：不标已读
 pub fn cmd_mail_test(args: &[String]) -> R<()> {
     arity("mail-test", args, 0, 1)?;
     let (m, pw, route) = mail_ready(None, None)?;
@@ -595,12 +662,19 @@ pub fn cmd_mail_test(args: &[String]) -> R<()> {
         } else {
             "："
         };
-        out!("最近 {} 小时里 Anthropic 发来的（或者标题像登录邮件的）有 {} 封{}", h, rows.len(), tail);
+        out!("最近 {} 小时里 {} 发来的（或者标题像登录邮件的）有 {} 封{}", h, vendor(), rows.len(), tail);
         // 标题、地址、链接的主机都是发件人写的
         let show = |s: String| out!("{}", mail_clean(&s));
         for (got, u, label, name, _, raw) in rows.iter().take(20) {
             let msg = mail_parse(raw)?;
-            let (to, frm, acctkey, rfwds) = whose(&msg, &names, &c)?;
+            let (to, frm, mut acctkey, mut rfwds) = whose(&msg, &names, &c)?;
+            let mut by_body = false;
+            if acctkey.is_none() {
+                if let Some(k) = body_owner(&mut bx, name, *u, &msg, &frm, &rules, &names)? {
+                    rfwds = mail_forwarders(&c, &k);
+                    (acctkey, by_body) = (Some(k), true);
+                }
+            }
             let via = via_forwarder(&rfwds, &frm);
             let acct = match &acctkey {
                 Some(k) => parse_key(k).1.to_lowercase(),
@@ -609,7 +683,7 @@ pub fn cmd_mail_test(args: &[String]) -> R<()> {
             let got = *got as f64;
             let (rule, why) = mail_judge_any(&rules, &msg, got, &acct, since, &rfwds)?;
             let ar = mail_ar(&msg);
-            let subject = mail_text(msg.get("Subject"));
+            let subject = shown_subject(&msg);
             let subject = text::head(&subject, 80);
             show(format!(
                 "  {}  {}  {}",
@@ -619,7 +693,12 @@ pub fn cmd_mail_test(args: &[String]) -> R<()> {
             ));
             let join = |v: &[String]| Some(v.join("、")).filter(|j| !j.is_empty()).unwrap_or_else(|| "？".to_string());
             let who = match &acctkey {
-                Some(k) => format!("（账号 {}{}）", name_of(k), if via { "，经可信中转" } else { "" }),
+                Some(k) => format!(
+                    "（账号 {}{}{}）",
+                    name_of(k),
+                    if via { "，经可信中转" } else { "" },
+                    if by_body { "，正文里写着这个账号" } else { "" }
+                ),
                 None => "（不是账号表里的邮箱）".to_string(),
             };
             show(format!("      发件人 {} → 收件人 {}{}", join(&frm), join(&to), who));
@@ -641,9 +720,14 @@ pub fn cmd_mail_test(args: &[String]) -> R<()> {
             bx.examine(name)?;
             let (why, link, full) = mail_verdict(rule, &bx.message(*u)?, got, &acct, since, &rfwds)?;
             if let Some(link) = link.filter(|l| !l.is_empty()) {
-                out!("      ✓ 通过核对，链接 {}", mail_shape(&link));
+                match rule.gives {
+                    Gives::Link => out!("      ✓ 通过核对，链接 {}", mail_shape(&link)),
+                    Gives::Code => out!("      ✓ 通过核对，验证码 {} 位数字（不显示）", link.len()),
+                }
             } else if let Some(why) = why {
                 out!("      ✗ 没通过：{}", mail_why(why).unwrap_or(why));
+            } else if rule.gives == Gives::Code {
+                out!("      ✗ 没通过：邮件里没找到{}", rule.what);
             } else {
                 let mut hosts: Vec<String> = mail_links(&full)?
                     .iter()
@@ -672,7 +756,7 @@ pub fn cmd_mail_test(args: &[String]) -> R<()> {
     }
 }
 
-/// 打开 App 里点中的这一封登录邮件：取它的头定出规则和收到的时间，再核对、取链接、打开。
+/// 打开 App 里点中的这一封登录邮件（验证码的：放进剪贴板）：取它的头定出规则和收到的时间，再核对、取链接、打开。
 /// 返回 (code, text)，code：opened | used | gone | error | fail | refused | 没通过核对的原因。用户明确点开这一封，
 /// 所以不按「这次登录开始以后」卡（old 检查只防自动打开旧邮件），核对靠 DKIM + 收件人 + 标题（开了信任中转的账号另走那条）
 fn mail_open_one(src: &mut MailSource<MailBox>, h: &Hunt, handle: &Handle, deliver: Deliver) -> R<(String, String)> {
@@ -751,7 +835,11 @@ pub fn cmd_mail_open(args: &[String]) -> R<()> {
         base,
     };
     let mut deliver = mail_deliver(key);
-    let opened = || mail_last(&name_of(key), "打开了登录邮件里的链接（cca mail open）");
+    let is_code = mail_gives() == Gives::Code;
+    let opened = || {
+        let did = if is_code { "复制了验证码" } else { "打开了登录邮件里的链接" };
+        mail_last(&name_of(key), &format!("{did}（{} mail open）", t().cmd))
+    };
     if !msg.is_empty() {
         let Some(handle) = mail_handle(msg) else {
             src.close();
@@ -762,9 +850,11 @@ pub fn cmd_mail_open(args: &[String]) -> R<()> {
         let (code, text) = finish(res, &mut src)?;
         return match code.as_str() {
             "opened" => opened(),
+            "used" if is_code => die("这封邮件里的验证码已经复制过了：加 --again 可以再复制一次"),
             "used" => die("这封登录邮件已经打开过了：加 --again 可以再打开一次"),
             "gone" => die("这封邮件已经不在了（被移动或删除了？）：刷新列表再试"),
             "error" => die(format!("邮箱助手：{text}")),
+            "fail" if is_code => die("收到验证码了，但没能放进剪贴板"),
             "fail" => die("收到登录邮件了，但没能打开浏览器"),
             other => die(format!("这封没通过核对：{}", mail_why(other).unwrap_or(other))),
         };
@@ -786,13 +876,30 @@ pub fn cmd_mail_open(args: &[String]) -> R<()> {
         return die(format!("邮箱助手：{}", res.text));
     }
     let mut msg = if res.code == "fail" {
-        "收到登录邮件了，但没能打开浏览器（原因见上面）".to_string()
+        if is_code {
+            "收到验证码了，但没能放进剪贴板（原因见上面）"
+        } else {
+            "收到登录邮件了，但没能打开浏览器（原因见上面）"
+        }
+        .to_string()
     } else if res.used > 0 {
-        "最近的登录邮件已经打开过了：等新的一封，或者加 --again 再打开一次".to_string()
+        if is_code {
+            "最近的验证码已经复制过了：等新的一封，或者加 --again 再复制一次"
+        } else {
+            "最近的登录邮件已经打开过了：等新的一封，或者加 --again 再打开一次"
+        }
+        .to_string()
     } else {
+        let how = match t().mail_rules.first().copied() {
+            Some("openai-code") => "登录页要验证码时 OpenAI 会发到这个邮箱".to_string(),
+            Some("google-code") => "Google 要验证身份时选「把验证码发到邮箱」，它会发到账号或者它的辅助邮箱".to_string(),
+            _ => "在登录页上用邮箱登录（Anthropic 会发来登录邮件）".to_string(),
+        };
+        let what = if is_code { "验证码邮件" } else { "登录邮件" };
         format!(
-            "最近 30 分钟里没有 {} 的登录邮件：在登录页上用邮箱登录（Anthropic 会发来登录邮件），收到后再运行 cca mail open {}（--wait 秒数 可以多等一会儿）",
+            "最近 30 分钟里没有 {} 的{what}：{how}，收到后再运行 {} mail open {}（--wait 秒数 可以多等一会儿）",
             acct,
+            t().cmd,
             name_of(key)
         )
     };
@@ -800,7 +907,7 @@ pub fn cmd_mail_open(args: &[String]) -> R<()> {
     if !rej.is_empty() {
         let count: u32 = rej.iter().map(|(_, n)| n).sum();
         let whys = rej.iter().map(|(k, _)| mail_why(k).unwrap_or(k)).collect::<Vec<_>>().join("；");
-        msg.push_str(&format!("；另有 {count} 封没通过核对（{whys}），运行 cca mail test 看详情"));
+        msg.push_str(&format!("；另有 {count} 封没通过核对（{whys}），运行 {} mail test 看详情", t().cmd));
     }
     die(msg)
 }
@@ -816,7 +923,8 @@ fn uint(n: u64) -> V {
 /// cca _gui mail-list [账号的键] [小时]：图形界面按需拉取的登录邮件列表（账号页展开/刷新时跑，像 _gui live 一样实时连，CCA_RO=1）。
 /// acct 给定时连这个账号解析到的 Gmail、只留发给它的；为空时连默认 Gmail、跨账号列。只读；绝不含登录链接本身（只给样子）、不改邮箱。
 /// 一行 JSON：{version,kind,generated_at,user,account,hours,folders,rows,truncated,error}。每封：got_epoch、folder、subject、from、to、
-/// account、dkim、verdict{ok,why,why_text}、link_shape、openable、msg{folder,uid,uidvalidity}（能打开时才有句柄）
+/// account、dkim、verdict{ok,why,why_text}、link_shape、openable、msg{folder,uid,uidvalidity}（能打开时才有句柄）、gives（link | code：
+/// 交出去的是登录链接还是验证码；验证码的 link_shape 只说几位，验证码本身也不给）
 pub fn cmd_gui_mail_list(args: &[String]) -> R<()> {
     arity("gui-mail-list", args, 0, 2)?;
     let acct = arg(args, 0, "");
@@ -867,7 +975,13 @@ pub fn cmd_gui_mail_list(args: &[String]) -> R<()> {
         let mut rows: Vec<V> = Vec::new();
         for (got, u, label, name, valid, raw) in found.iter().take(50) {
             let msg = mail_parse(raw)?;
-            let (to, frm, acctkey, rfwds) = whose(&msg, &names, &c)?;
+            let (to, frm, mut acctkey, mut rfwds) = whose(&msg, &names, &c)?;
+            if acctkey.is_none() {
+                if let Some(k) = body_owner(&mut bx, name, *u, &msg, &frm, &rules, &names)? {
+                    rfwds = mail_forwarders(&c, &k);
+                    acctkey = Some(k);
+                }
+            }
             let tgt = acctkey.as_deref().map(|k| parse_key(k).1.to_lowercase());
             // 账号作用域：只留发给这个账号的
             if want.as_ref().is_some_and(|w| tgt.as_ref() != Some(w)) {
@@ -879,19 +993,25 @@ pub fn cmd_gui_mail_list(args: &[String]) -> R<()> {
             let via = via_forwarder(&rfwds, &frm).then_some("forwarder");
             let strs = |v: &[String]| V::from(v.iter().map(|s| V::from(s.as_str())).collect::<Vec<_>>());
             let row = dict! {
-                "got_epoch" => *got, "folder" => label.as_str(), "subject" => mail_text(msg.get("Subject")),
+                "got_epoch" => *got, "folder" => label.as_str(), "subject" => shown_subject(&msg),
                 "from" => strs(&frm), "to" => strs(&to),
                 "account" => acctkey.as_deref().map(|k| dict! { "key" => k, "name" => name_of(k) }),
                 "dkim" => ar.map(|ar| V::from(ar.iter().map(|(r, d, _)| V::from(dict! { "result" => r.as_str(), "domain" => d.as_str() })).collect::<Vec<_>>())),
                 "verdict" => dict! { "ok" => why.is_none(), "why" => why, "why_text" => why.map(|w| mail_why(w).unwrap_or(w)) },
                 "link_shape" => V::None, "openable" => false, "via" => V::None, "msg" => V::None,
+                "gives" => if mail_gives() == Gives::Code { "code" } else { "link" },
             };
             if why.is_none() {
                 bx.examine(name)?;
-                let (why2, link, _) = mail_verdict(passed(rule)?, &bx.message(*u)?, *got as f64, &judge, since, &rfwds)?;
+                let rule = passed(rule)?;
+                let (why2, link, _) = mail_verdict(rule, &bx.message(*u)?, *got as f64, &judge, since, &rfwds)?;
                 match link.filter(|l| !l.is_empty()) {
                     Some(link) => {
-                        row.set("link_shape", mail_shape(&link));
+                        let shape = match rule.gives {
+                            Gives::Link => mail_shape(&link),
+                            Gives::Code => format!("验证码，{} 位数字（不显示）", link.len()),
+                        };
+                        row.set("link_shape", shape);
                         row.set("openable", acctkey.is_some());
                         row.set("via", via); // 经可信中转认的（不安全）：App 标注；严格 Anthropic 的是 null
                         row.set(
@@ -900,7 +1020,7 @@ pub fn cmd_gui_mail_list(args: &[String]) -> R<()> {
                         );
                     }
                     None => {
-                        let w = why2.unwrap_or("nolink");
+                        let w = why2.unwrap_or(if rule.gives == Gives::Code { "nocode" } else { "nolink" });
                         row.set("verdict", dict! { "ok" => false, "why" => w, "why_text" => mail_why(w).unwrap_or(w) });
                     }
                 }
@@ -927,7 +1047,7 @@ extern "C" fn leave_now(_: libc::c_int) {
 }
 
 /// 登录时在后台盯邮箱（bash 的 mail_watch_start 起它，登录结束时 TERM；cca 不在了、盯够 15 分钟也停）：这个账号的登录邮件一到
-/// 就交给 cca _mail-open。没配置、关掉了自动、账号表里没写邮箱时什么都不做；出什么错都只说一句，退出码总是 0，绝不影响登录
+/// 就交给 cca _mail-open（验证码放进剪贴板）。没配置、关掉了自动、账号表里没写邮箱时什么都不做；出什么错都只说一句，退出码总是 0，绝不影响登录
 pub fn cmd_mail_watch(args: &[String]) -> R<()> {
     arity("mail-watch", args, 1, 1)?;
     // SAFETY: 处理函数只调 _exit；Ctrl-C 是给登录的：cca 退出以后这里看父进程不在了自己走
@@ -966,8 +1086,20 @@ fn mail_watch(key: &str, alive: &dyn Fn() -> bool, limit: f64) -> R<()> {
     let (name, start) = (name_of(key), time::time());
     let mut src = MailSource::new(MailBox::new(&user, &pw, &route), &rules);
     let say = |s: &str| err!("{s}");
-    let hello = || {
-        say(&format!("• 邮箱助手：已连上 {}（{}），{} 的登录邮件一到就在它专属的浏览器里打开", user, mail_route_note(&route), name))
+    let hello = || match mail_gives() {
+        Gives::Link => say(&format!(
+            "• 邮箱助手：已连上 {}（{}），{} 的登录邮件一到就在它专属的浏览器里打开",
+            user,
+            mail_route_note(&route),
+            name
+        )),
+        Gives::Code => say(&format!(
+            "• 邮箱助手：已连上 {}（{}），{} 发给 {} 的验证码一到就复制到剪贴板",
+            user,
+            mail_route_note(&route),
+            vendor(),
+            name
+        )),
     };
     let fwds = mail_forwarders(&c, key);
     let (now, sleep) = (|| time::time(), |s: f64| sleep_interruptible(s));
@@ -1002,7 +1134,7 @@ fn watch_report(
 ) -> R<()> {
     let minutes = ((limit / 60.0).floor() as i64).max(1);
     if res.code == "opened" {
-        last("打开了登录邮件里的链接")?;
+        last(if mail_gives() == Gives::Code { "复制了验证码" } else { "打开了登录邮件里的链接" })?;
     } else if !matches!(res.code.as_str(), "none" | "fail") {
         last(&res.text)?;
         say(&format!("! 邮箱助手：{}，不再看邮箱（登录照常进行）", res.text));
@@ -1013,7 +1145,8 @@ fn watch_report(
     Ok(())
 }
 
-/// cca _mail-open 的核对：stdin 的链接是不是这个工具的某一条规则认的登录链接（不对时往 stderr 说，不打出链接）
+/// cca _mail-open 的核对：stdin 的链接是不是这个工具的某一条规则认的登录链接（不对时往 stderr 说，不打出链接；交出去的是验证码的
+/// 规则不认任何链接）
 pub fn cmd_mail_link_check(args: &[String]) -> R<()> {
     arity("mail-link-check", args, 0, 0)?;
     let line = read_stdin_line();

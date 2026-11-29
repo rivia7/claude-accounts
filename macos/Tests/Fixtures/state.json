@@ -8502,12 +8502,24 @@
             "policy_lock": false,
             "api_key": true,
             "cost": true,
-            "custom_proxy": true
+            "custom_proxy": true,
+            "mail": false,
+            "mail_code": true
           },
           "api_key": {
             "saved": false,
             "hint": "",
             "source": ""
+          },
+          "mail": {
+            "configured": true,
+            "user": "team-login@gmail.com",
+            "source": "default",
+            "auto": true,
+            "gives": "code",
+            "forwarder": null,
+            "team_forwarders": null,
+            "team_gmail": null
           },
           "usage_weeks": {
             "since_epoch": 1790492400.0,

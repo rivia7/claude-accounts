@@ -721,16 +721,23 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
     if a.kind == .api {
         check("\(n) API 账号没有折合金额", a.cost == nil && isNull(ra["cost"]) && !a.can.cost)
     }
-    // 邮箱助手（PROTOCOL 2.2、4.11）：can.mail 只给 Claude 官方账号（有邮箱），有 mail 的账号 can.mail 为真，第三方 API 账号都没有
+    // 邮箱助手（PROTOCOL 2.2、4.11）：can.mail 只给 Claude 官方账号（有邮箱），can.mail_code（cca 3.8.1 起）只给 ChatGPT、Antigravity 的
+    // 官方账号（有邮箱）；有 mail 的账号两者有一个为真，mail.gives 和它对得上；第三方 API 账号都没有
     if let can = ra["can"] as? [String: Any], can["mail"] != nil {
         check("\(n) can.mail 是布尔", isBool(can["mail"]))
         if a.can.mail { check("\(n) 有「邮箱」的是 Claude 官方账号、有邮箱", t.id == .claude && !a.isAPI && nonEmpty(a.email) != nil) }
     }
+    if let can = ra["can"] as? [String: Any], can["mail_code"] != nil {
+        check("\(n) can.mail_code 是布尔", isBool(can["mail_code"]))
+        if a.can.mailCode { check("\(n) 有「邮箱」（验证码）的是 ChatGPT、Antigravity 的官方账号、有邮箱", t.id != .claude && !a.isAPI && nonEmpty(a.email) != nil) }
+        check("\(n) can.mail、can.mail_code 不会都是真的", !(a.can.mail && a.can.mailCode))
+    }
     if a.kind == .api {
-        check("\(n) API 账号没有邮箱助手", a.mail == nil && isNull(ra["mail"]) && !a.can.mail)
+        check("\(n) API 账号没有邮箱助手", a.mail == nil && isNull(ra["mail"]) && !a.can.mail && !a.can.mailCode)
     }
     if let raw = ra["mail"], !isNull(raw) {
-        check("\(n) 有 mail 的账号 can.mail 为真", a.can.mail)
+        check("\(n) 有 mail 的账号 can.mail 或 can.mail_code 为真", a.can.mailSection)
+        check("\(n) mail.gives 是 link（Claude）/ code（ChatGPT、Antigravity）/ 缺省", a.mail?.gives == nil || a.mail?.gives == (a.can.mailCode ? "code" : "link"))
         check("\(n) mail.source 是 account / default / 空", [nil, "account", "default", ""].contains(a.mail?.source))
         // 信任转发中转（PROTOCOL 4.11）：forwarder 可缺省 / null / 字符串；有值时 trustsForwarder 为真（不安全开关）
         if let mraw = raw as? [String: Any] {
@@ -1251,14 +1258,19 @@ func genericMailList(_ name: String, _ d: Data) -> MailListDoc? {
         }
         // openable 必有句柄；句柄才是回传给 cca 的东西
         check("\(name) openable 的有句柄", !row.openable || row.msg != nil)
-        // via（PROTOCOL 2.4）：nil = Anthropic 直签（安全）；"forwarder" = 经可信中转认的（不安全），只会落在能打开、通过核对的行上
+        // via（PROTOCOL 2.4）：nil = 发件方直签（安全）；"forwarder" = 经可信中转认的（不安全），只会落在能打开、通过核对的行上
         check("\(name) via 是 forwarder 或缺省", row.via == nil || row.via == "forwarder")
+        // gives（cca 3.8.1 起）：link（登录链接）| code（验证码：样子只说几位数字）| 缺省
+        check("\(name) gives 是 link / code / 缺省", row.gives == nil || row.gives == "link" || row.gives == "code")
+        if row.givesCode, let shape = row.linkShape {
+            check("\(name) 验证码的样子只说几位数字", shape.range(of: #"^验证码，[6-8] 位数字（不显示）$"#, options: .regularExpression) != nil, shape)
+        }
         if row.viaForwarder {
             check("\(name) 经可信中转的行通过核对、可打开", row.verdict.ok && row.openable)
         }
         // 绝不含真链接：只有 link_shape 这一个和链接有关的字段
         let r = rawRows.first { ($0["got_epoch"] as? NSNumber)?.doubleValue == row.gotEpoch }
-        check("\(name) 行里只有 link_shape、没有真链接字段", r == nil || (r!["link"] == nil && r!["url"] == nil && r!["magic_link"] == nil))
+        check("\(name) 行里只有 link_shape、没有真链接、验证码的字段", r == nil || (r!["link"] == nil && r!["url"] == nil && r!["magic_link"] == nil && r!["code"] == nil))
         check("\(name) via 字段是 forwarder / null / 缺省", r == nil || r!["via"] == nil || isNull(r!["via"]) || (r!["via"] as? String) == "forwarder")
     }
     return doc
@@ -1566,7 +1578,7 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
                 check("\(f) 配置里的账号都有节点", doc.accountList.allSatisfy { !$0.node.isEmpty && !$0.email.isEmpty })
                 if let raw = (jsonObject(d) as? [String: Any])?["account_gmail"] {
                     check("\(f) account_gmail 只有地址（邮箱 → 字符串），不带应用专用密码", (raw as? [String: Any])?.values.allSatisfy { $0 is String } == true
-                          && doc.accountGmail?.keys.allSatisfy { e in doc.accountList.contains { $0.tool == .claude && $0.email == e } } == true)
+                          && doc.accountGmail?.keys.allSatisfy { e in doc.accountList.contains { $0.email == e } } == true)
                 }
             }
             tolerance(TeamDevicesDoc.self, f, d) { [$0.devices.count, $0.accountList.count] }

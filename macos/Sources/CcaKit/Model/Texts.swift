@@ -283,14 +283,14 @@ enum Texts {
         return parts.joined(separator: " · ")
     }
 
-    /// 管理员的「信任的转发中转」那一行：这个 Team 给的 Claude 账号在各台设备上信任哪些（`team devices --json` 的 `mail_forwarders`）；
-    /// others：下面还有单独给账号的（`account_forwarders`）：一个都不信时不说「只认 Anthropic 的签名」
+    /// 管理员的「信任的转发中转」那一行：这个 Team 给的账号（cca 3.8.1 起三种工具的；3.8.0 只有 Claude 的）在各台设备上信任哪些
+    /// （`team devices --json` 的 `mail_forwarders`）；others：下面还有单独给账号的（`account_forwarders`）：一个都不信时不说「只认直签的」
     static func teamForwarders(_ domains: [String], others: Bool = false) -> String {
         guard !domains.isEmpty else {
-            return others ? "给每个账号的：不信任（只有下面单独设了的账号信任转发中转）" : "不信任：这个 Team 给的 Claude 账号只认带 Anthropic 签名的登录邮件"
+            return others ? "给每个账号的：不信任（只有下面单独设了的账号信任转发中转）" : "不信任：这个 Team 给的账号只认直签的登录邮件（Anthropic、OpenAI、Google 自己签名的）"
         }
         let it = domains.count > 1 ? "它们" : "它"
-        return "信任 \(domains.joined(separator: "、"))（不安全）：经\(it)转来、标着来自 Anthropic 的登录邮件也会打开。各台设备上都关不掉"
+        return "信任 \(domains.joined(separator: "、"))（不安全）：经\(it)转来、标着来自 Anthropic、OpenAI、Google 的登录邮件也会认（Claude 的登录链接会打开，ChatGPT、Antigravity 的验证码会复制到剪贴板）。各台设备上都关不掉"
     }
 
     /// 「信任的转发中转」里单独给一个账号的那一行（cca 3.8.0 起，`team devices --json` 的 `account_forwarders`）：这个账号信任的是上面给
@@ -300,12 +300,13 @@ enum Texts {
         return "\(who)单独信任 \(domains.joined(separator: "、"))（不安全）"
     }
 
-    /// 账号页「邮箱」一节，Team 给的账号（cca 3.7.11 起，`mail.team_forwarders`）：信任哪些转发中转照 Team 的配置，这台 Mac 上改不了
-    static func mailTeamForwarders(_ f: TeamForwarders) -> String {
+    /// 账号页「邮箱」一节，Team 给的账号（cca 3.7.11 起，`mail.team_forwarders`）：信任哪些转发中转照 Team 的配置，这台 Mac 上改不了。
+    /// vendor：这个账号的登录邮件是谁发的（`mailVendor`）
+    static func mailTeamForwarders(_ f: TeamForwarders, vendor: String = "Anthropic") -> String {
         let team = nonEmpty(f.teamName) ?? String(f.team.prefix(8))
-        guard !f.domains.isEmpty else { return "按 Team「\(team)」的配置，不信任转发中转：只认带 Anthropic 签名的登录邮件" }
+        guard !f.domains.isEmpty else { return "按 Team「\(team)」的配置，不信任转发中转：只认带 \(vendor) 签名的登录邮件" }
         let these = f.domains.count > 1 ? "这些" : "这个"
-        return "按 Team「\(team)」的配置，信任来自 \(f.domains.joined(separator: "、")) 的转发（不安全）：\(these)中转重签了邮件，cca 没法再验 Anthropic 的签名，"
+        return "按 Team「\(team)」的配置，信任来自 \(f.domains.joined(separator: "、")) 的转发（不安全）：\(these)中转重签了邮件，cca 没法再验 \(vendor) 的签名，"
             + "只能信\(these)域名。这台 Mac 上改不了，要改请找 Team 的管理员"
     }
 
@@ -322,11 +323,20 @@ enum Texts {
     }
 
     /// 账号页「邮箱」一节的状态行，Gmail 是 Team 给的（cca 3.8.0 起，`mail.team_gmail`）：照那个 Team 的配置，这台 Mac 上改不了
-    static func mailTeamGmail(_ g: TeamGmail, auto: Bool) -> String {
+    static func mailTeamGmail(_ g: TeamGmail, auto: Bool, code: Bool = false) -> String {
         "用 Team「\(nonEmpty(g.teamName) ?? String(g.team.prefix(8)))」给的 \(g.user) 收登录邮件"
-            + (auto ? "，登录时自动打开里面的链接" : "，登录时不自动打开（用下面的列表手动打开）")
+            + mailAuto(auto, code: code)
             + "。这台 Mac 上改不了，要改请找 Team 的管理员"
     }
+
+    /// 「邮箱」一节状态行的后半句：登录时自不自动交出去（code：ChatGPT、Antigravity 的验证码是复制到剪贴板）
+    static func mailAuto(_ auto: Bool, code: Bool) -> String {
+        if code { return auto ? "，登录时验证码一到就复制到剪贴板" : "，登录时不自动复制（用下面的列表手动复制）" }
+        return auto ? "，登录时自动打开里面的链接" : "，登录时不自动打开（用下面的列表手动打开）"
+    }
+
+    /// 邮箱助手：这种账号的登录邮件是谁发的（cca 的规则里的发件方）
+    static func mailVendor(_ t: ToolID) -> String { t == .codex ? "OpenAI" : t == .agy ? "Google" : "Anthropic" }
 
     /// 这台 Mac 以前给这个账号单独配的 Gmail（照 Team 给的以后不算数了）；没配过是 nil
     static func mailTeamGmailStale(_ g: TeamGmail) -> String? {
