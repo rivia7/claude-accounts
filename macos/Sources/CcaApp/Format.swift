@@ -462,7 +462,7 @@ struct AccountSubtitle: View {
         let parts = expired ? [SubtitlePart.text(Texts.usageError(.auth))] + a.subtitleParts.filter { if case .plan = $0 { return false }; return true }
             : a.subtitleParts
         let noNode = parts.filter { if case .node = $0 { return false }; return true }
-        // 最后一种：徽章也放不下（Antigravity 的 Google AI Pro 这类长名字，右边还有用量的小条）时让它截断，鼠标指着有全名
+        // 最后一种：徽章也放不下（Business Premium 这类长名字，右边还有用量的小条）时让它截断，鼠标指着有全名
         ViewThatFits(in: .horizontal) {
             line(a, parts)
             line(a, noNode)

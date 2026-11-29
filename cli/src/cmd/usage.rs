@@ -2049,8 +2049,9 @@ fn agy_tier(key: &str, sub: &V) -> R<(String, &'static str)> {
 }
 
 /// agy 的套餐有两种写法：登录 token 里的档位 ID（1.5.5 的 user_tier，如 `g1-pro-tier`）和状态栏 JSON 里的 plan_tier（叫法，
-/// 文档的例子是 "Pro"）。都按 AGY_TIERS 认：去掉 google、ai、g1、tier、plan 这些不分套餐的词，大小写、`-`、`_`、空格不论，认出来
-/// 用表里的叫法和档位。认不出的 ID 不显示；认不出的叫法照原话显示、档位不知道（不猜）；不像个套餐名的不要
+/// 文档的例子是 "Pro"，真的账号上给的是全名 "Google AI Ultra"）。都按 AGY_TIERS 认：去掉 google、ai、g1、tier、plan 这些不分套餐的词，
+/// 大小写、`-`、`_`、空格不论，认出来用表里的叫法（Pro、Ultra 这样的简称）和档位。认不出的 ID 不显示；认不出的叫法照原话显示，
+/// 只去掉开头的 Google AI（和表里的一样简短），档位不知道（不猜）；不像个套餐名的不要
 fn agy_plan_of(raw: &str) -> (String, &'static str) {
     let raw = text::strip(raw);
     let norm = agy_plan_norm(raw);
@@ -2063,7 +2064,8 @@ fn agy_plan_of(raw: &str) -> (String, &'static str) {
     if re!(r"(?i)^[a-z0-9]+(?:[_-][a-z0-9]+)*[_-]tier$").matches(raw) || !plan_name_ok(raw) {
         return (String::new(), "");
     }
-    (raw.to_string(), "")
+    let short = re!(r"(?i)google[\s_-]+ai[\s_-]+(\S.*)").match_(raw).map_or(raw, |m| m.g(1));
+    (short.to_string(), "")
 }
 
 /// 比较 agy 套餐的两种写法用的：小写，按空白、`-`、`_` 拆开，去掉不分套餐的词
@@ -2321,29 +2323,40 @@ mod tests {
                 r[1].py_repr()
             );
         }
-        // agy 的档位表里有 PY_SRC 的 AGY_TIERS 的每一项，叫法、档位不变（后来加的档位不在 PY_SRC 里）
+        // agy 的档位表里有 PY_SRC 的 AGY_TIERS 的每一项，档位不变；叫法后来去掉了开头的 Google AI（Pro、Ultra 这样简短），
+        // 后来加的档位不在 PY_SRC 里
         let tiers = vectors::load().dict("agy_tiers").unwrap();
         for id in tiers.keys() {
             let (_, name, tier) = AGY_TIERS.iter().find(|(x, _, _)| *x == &*id).unwrap_or_else(|| panic!("AGY_TIERS 里少了 {id}"));
-            assert_eq!(tiers.list(&id).unwrap().strs().iter().map(|s| s.to_string()).collect::<Vec<_>>(), [*name, *tier]);
+            let py: Vec<String> = tiers.list(&id).unwrap().strs().iter().map(|s| s.to_string()).collect();
+            assert_eq!((py[0].trim_start_matches("Google AI "), py[1].as_str()), (*name, *tier), "{id}");
         }
     }
 
     #[test]
     fn agy_plan_names() {
-        // token 里的档位 ID 和状态栏 JSON 里的叫法，按同一张表认
+        // token 里的档位 ID 和状态栏 JSON 里的叫法（真的账号上是全名），按同一张表认，显示不带 Google AI 的简称
         for raw in ["g1-pro-tier", "G1_PRO_TIER", "Pro", "Google AI Pro", " pro ", "google-ai-pro"] {
-            assert_eq!(agy_plan_of(raw), ("Google AI Pro".to_string(), "standard"), "{raw}");
+            assert_eq!(agy_plan_of(raw), ("Pro".to_string(), "standard"), "{raw}");
         }
-        assert_eq!(agy_plan_of("Ultra"), ("Google AI Ultra".to_string(), "premium"));
-        assert_eq!(agy_plan_of("Google AI Plus"), ("Google AI Plus".to_string(), "entry"));
-        assert_eq!(agy_plan_of("g1-plus-tier"), ("Google AI Plus".to_string(), "entry"));
+        for raw in ["Ultra", "Google AI Ultra", "g1-ultra-tier"] {
+            assert_eq!(agy_plan_of(raw), ("Ultra".to_string(), "premium"), "{raw}");
+        }
+        assert_eq!(agy_plan_of("Google AI Plus"), ("Plus".to_string(), "entry"));
+        assert_eq!(agy_plan_of("g1-plus-tier"), ("Plus".to_string(), "entry"));
         assert_eq!(agy_plan_of("Free"), ("Free".to_string(), "entry"));
         assert_eq!(agy_plan_of("free-tier"), ("Free".to_string(), "entry"));
         assert_eq!(agy_plan_of("legacy-tier"), ("Legacy".to_string(), "standard"));
-        // 认不出的叫法照原话、档位不知道（不猜）
-        for raw in ["Ultra Lite", "Google AI Ultra for Business", "专业版"] {
-            assert_eq!(agy_plan_of(raw), (raw.to_string(), ""), "{raw}");
+        // 认不出的叫法照原话、只去掉开头的 Google AI，档位不知道（不猜）
+        for (raw, name) in [
+            ("Ultra Lite", "Ultra Lite"),
+            ("Google AI Ultra for Business", "Ultra for Business"),
+            ("google ai ultra lite", "ultra lite"),
+            ("专业版", "专业版"),
+            ("Google AI 专业版", "专业版"),
+            ("Google One AI Premium", "Google One AI Premium"),
+        ] {
+            assert_eq!(agy_plan_of(raw), (name.to_string(), ""), "{raw}");
         }
         // 认不出的档位 ID、只有不分套餐的词、不像套餐名的不显示
         for raw in ["g1-ultra-lite-tier", "GOOGLER_TIER", "", "  ", "Google AI", "_x", &"A".repeat(41)] {

@@ -27,7 +27,7 @@ func agyFixtureTests() {
     check("state_agy：features（agy 只有用量，Claude 都有）", ag?.features == ToolFeatures(app: false, api: false, usage: true)
           && s.tool(.claude)?.features == ToolFeatures(app: true, api: true, usage: true))
     let g = s.account(gina), hy = s.account(henry)
-    check("gina：登录着、Google AI Pro / standard、命令行开着", g?.login == .loggedIn && g?.plan == "Google AI Pro" && g?.planTier == .standard
+    check("gina：登录着、Pro / standard、命令行开着", g?.login == .loggedIn && g?.plan == "Pro" && g?.planTier == .standard
           && g?.cliSessions == 1 && g?.isWorking == true && g?.port == 7902)
     check("gina：没有桌面 App（unsupported），用量、网页版、出口检测、终端、Builders Hub 的福利页（billing）都能用",
           g?.can.app == false && g?.can.usage == true && g?.canWhy["app"] == .unsupported && g?.canWhy["usage"] == nil

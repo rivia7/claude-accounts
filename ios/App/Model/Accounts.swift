@@ -173,7 +173,7 @@ struct AccountShelf: Equatable {
         }
     }
 
-    /// 筛的一个胶囊：套餐照 cca 给的原名（Pro、Max、Plus、Google AI Pro……），档位是前面的小徽记
+    /// 筛的一个胶囊：套餐照 cca 给的原名（Pro、Max、Plus、Ultra……），档位是前面的小徽记
     struct PlanChip: Hashable {
         let plan: String
         let tier: String

@@ -1220,8 +1220,8 @@ mod tests {
         // 都没有套餐（token 里读不到档位）：不要那一列
         let lines = agy_table_lines(&[row("")], now, "100", false).unwrap();
         assert!(!lines[0].contains("套餐") && lines[1].contains("Gemini Pro · 5 小时"), "{lines:?}");
-        let lines = agy_table_lines(&[row("Google AI Pro")], now, "100", false).unwrap();
-        assert!(lines[0].contains("套餐") && lines[1].contains("Google AI Pro"), "{lines:?}");
+        let lines = agy_table_lines(&[row("Ultra")], now, "100", false).unwrap();
+        assert!(lines[0].contains("套餐") && lines[1].contains("Ultra"), "{lines:?}");
     }
 
     #[test]

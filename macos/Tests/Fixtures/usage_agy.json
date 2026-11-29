@@ -2,7 +2,7 @@
   "version": 1, "kind": "usage", "generated_at": "2026-11-07T09:00:00Z", "generated_epoch": 1794042000.0,
   "accounts": [
     {
-      "account": "工作", "key": "工作(gina@example.com)", "email": "gina@example.com", "plan": "Google AI Pro",
+      "account": "工作", "key": "工作(gina@example.com)", "email": "gina@example.com", "plan": "Pro",
       "source": "live", "fetched_at": "2026-11-07T08:59:58Z", "fetched_epoch": 1794041998.0, "age_seconds": 2, "stale": false,
       "error": null, "error_code": null, "error_detail": null,
       "model_scoped": null,
