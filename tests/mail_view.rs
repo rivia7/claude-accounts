@@ -52,6 +52,8 @@ pub const MODULE: Module = Module {
         case!(watch_opens_the_mail_that_arrives_during_login),
         case!(watch_does_nothing_without_config_or_when_auto_is_off),
         case!(forget_removes_everything),
+        // 后来加的
+        case!(quoted_header_b_from_gmail_passes),
         // 原来的 Keystore
         case!(write_replaces_the_same_account_only_and_delete_can_pick_one),
     ],
@@ -1054,6 +1056,25 @@ fn open_reports_browser_failure(t: &mut Ctx) {
     assert_eq!(splitlines(&read_text(&m.opened)).len(), 3);
     fsx::write(&m.rc, "0");
     assert_eq!(m.cca(&["mail-open", "alice@example.com", "0"]).0, 0, "没用掉：修好后照样能开");
+}
+
+/// Gmail 照 RFC 2045 给带 / 的 header.b 加引号（header.b="AbCd/fGh"，签名的头 8 个字符里有 / 的邮件约 12%）：2026-11-29 一封
+/// 真的登录邮件因此被当成「没有 Anthropic 的签名通过」。mail test 照样认、mail open 照样打开
+fn quoted_header_b_from_gmail_passes(t: &mut Ctx) {
+    let m = Mail::new(t, Class::Commands);
+    m.setup_ok(None);
+    let raw = Eml::new("alice@example.com").link("https://claude.ai/magic-link#tok-Q").sig_head("AbCd/fGh").build();
+    has(&String::from_utf8_lossy(&raw), " header.b=\"AbCd/fGh\";");
+    m.put(5, &raw, 60.0, "all");
+    let (code, out, err) = m.cca(&["mail-test", "2"]);
+    assert_eq!(code, 0, "{err}");
+    has(&out, "Gmail 的验证：dkim=pass mail.anthropic.com");
+    has(&out, "通过核对，链接 https://claude.ai/magic-link（# 后面");
+    has_not(&out, "tok-Q");
+    let (code, _, err) = m.cca(&["mail-open", "alice@example.com", "0"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(read_text(&m.opened), "alice@example.com https://claude.ai/magic-link#tok-Q\n");
+    has_not(&m.log(), "VIOLATION");
 }
 
 fn watch_opens_the_mail_that_arrives_during_login(t: &mut Ctx) {

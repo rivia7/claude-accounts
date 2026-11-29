@@ -34,7 +34,10 @@ fn tag<'a>(tags: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 /// Authentication-Results 的值按 RFC 8601 切开：(authserv-id, [[(名字, 值), …], …])，每项结果的第一对是 method=result，
 /// 后面是 ptype.property=value（名字小写）。注释（可以嵌套、带反斜杠转义）去掉；引号里的整段算值的一部分，里面的分号、等号、
-/// 括号都不算（smtp.mailfrom 的本地部分是发件人写的，Gmail 照抄）。写法不对（引号、括号不配对，名字=值对不上）是 None：整条不信
+/// 括号都不算（smtp.mailfrom 的本地部分是发件人写的，Gmail 照抄）。ptype.property 的值整个是一段引号里的字符串时取引号里的
+/// （`ar_unquote`）：值里有 `/` 这类特殊字符时 Gmail 照 RFC 2045 加引号，签名的头 8 个字符里有 `/` 的邮件（约 12%）写的是
+/// header.b="Ab3d+fG/"；authserv-id、名字、method=result 的结果原样（照规矩写的不带引号）。写法不对（引号、括号不配对，
+/// 名字=值对不上）是 None：整条不信
 pub fn mail_ar_items(v: &str) -> Option<(String, Vec<Vec<(String, String)>>)> {
     let v: Vec<char> = v.chars().collect();
     let mut segs: Vec<Vec<String>> = Vec::new();
@@ -95,9 +98,38 @@ pub fn mail_ar_items(v: &str) -> Option<(String, Vec<Vec<(String, String)>>)> {
         if seg.len() % 3 != 0 || seg.chunks(3).any(|t| t[1] != "=" || t[0] == "=" || t[2] == "=") {
             return None;
         }
-        out.push(seg.chunks(3).map(|t| (t[0].to_lowercase(), t[2].clone())).collect());
+        // 名字=值对不对得上，上面看的是原样的记号（引号里的 "=" 不是分隔）；取值时再去掉引号
+        out.push(
+            seg.chunks(3)
+                .enumerate()
+                .map(|(n, t)| (t[0].to_lowercase(), if n == 0 { t[2].clone() } else { ar_unquote(&t[2]) }))
+                .collect(),
+        );
     }
     Some((segs[0][0].to_lowercase(), out))
+}
+
+/// 整个是一段引号里的字符串（quoted-string）时取引号里的、去掉反斜杠转义；别的原样（"a b"@x 这样只有本地部分在引号里的地址、
+/// 引号外面还接着字的）
+fn ar_unquote(t: &str) -> String {
+    let c: Vec<char> = t.chars().collect();
+    if c.len() < 2 || c[0] != '"' {
+        return t.to_string();
+    }
+    let mut out = String::new();
+    let mut j = 1;
+    while j < c.len() && c[j] != '"' {
+        if c[j] == '\\' && j + 1 < c.len() {
+            j += 1;
+        }
+        out.push(c[j]);
+        j += 1;
+    }
+    if j == c.len() - 1 {
+        out
+    } else {
+        t.to_string()
+    }
 }
 
 /// 最上面那一条 Authentication-Results 里的 DKIM 结果 [(结果, 域名, header.b)]（Gmail 收信时把它加在最上面，邮件里原有的、
@@ -125,7 +157,8 @@ pub fn mail_ar(msg: &Message) -> Option<Vec<(String, String, String)>> {
         }
         let get = |name: &str| p.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
         let from_i = re!(r"^[A-Za-z0-9._+-]*@(.+)$").match_(get("header.i").unwrap_or("")).map(|m| m.g(1).to_string());
-        let d = get("header.d").filter(|d| !d.is_empty()).map(str::to_string).or(from_i).unwrap_or_default().to_lowercase();
+        // header.d 写了就照它，写成空的（header.d=""）也是：不改用 header.i
+        let d = get("header.d").map(str::to_string).or(from_i).unwrap_or_default().to_lowercase();
         let b = get("header.b").unwrap_or("");
         let ok = p.len() == pairs.len() - 1 && MAIL_DOMAIN_RE.matches(&d) && re!(r"^[A-Za-z0-9+/]{8,}$").matches(b);
         out.push(if ok { (pairs[0].1.to_lowercase(), d, b.to_string()) } else { ("?".to_string(), String::new(), String::new()) });
@@ -584,6 +617,40 @@ mod tests {
         }
     }
 
+    /// Gmail 照 RFC 2045 给带特殊字符的值加引号（2026-11-29 一封真的登录邮件：header.b="Ab3d+fG/"）：取引号里的
+    #[test]
+    fn ar_values_in_quotes() {
+        let pairs = |v: &str| mail_ar_items(v).unwrap_or_else(|| panic!("{v}")).1;
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            pairs(
+                "mx.google.com; dkim=pass header.i=@mail.anthropic.com header.s=s1 header.b=\"Ab3d+fG/\"; \
+                 spf=pass (google.com: domain of x designates 192.0.2.10 as permitted sender) smtp.mailfrom=\"a+caf_=b=example.com@example.com\"; \
+                 dara=fail header.i=@example.com"
+            ),
+            vec![
+                vec![s("dkim", "pass"), s("header.i", "@mail.anthropic.com"), s("header.s", "s1"), s("header.b", "Ab3d+fG/")],
+                vec![s("spf", "pass"), s("smtp.mailfrom", "a+caf_=b=example.com@example.com")],
+                vec![s("dara", "fail"), s("header.i", "@example.com")],
+            ]
+        );
+        // 反斜杠转义去掉；引号里的分号、等号照样不是分隔
+        assert_eq!(pairs("mx.google.com; dkim=pass x=\"a\\\"b;c=d\""), vec![vec![s("dkim", "pass"), s("x", "a\"b;c=d")]]);
+        // 只有一部分在引号里的原样（地址的本地部分；引号外面还接着字的）
+        assert_eq!(pairs("mx.google.com; dkim=pass header.i=\"a b\"@x"), vec![vec![s("dkim", "pass"), s("header.i", "\"a b\"@x")]]);
+        assert_eq!(
+            pairs("mx.google.com; dkim=pass header.b=\"AbCd/fGh\"x"),
+            vec![vec![s("dkim", "pass"), s("header.b", "\"AbCd/fGh\"x")]]
+        );
+        // 结果是关键字，带引号的不是 pass；名字、authserv-id 也原样
+        assert_eq!(pairs("mx.google.com; dkim=\"pass\""), vec![vec![s("dkim", "\"pass\"")]]);
+        assert_eq!(pairs("mx.google.com; \"dkim\"=pass"), vec![vec![s("\"dkim\"", "pass")]]);
+        assert_eq!(mail_ar_items("\"mx.google.com\"; dkim=pass").map(|x| x.0).as_deref(), Some("\"mx.google.com\""));
+        // 引号里的 = 是值：x="=" 是一对，dkim "=" pass 不是
+        assert_eq!(pairs("mx.google.com; dkim=pass x=\"=\""), vec![vec![s("dkim", "pass"), s("x", "=")]]);
+        assert_eq!(mail_ar_items("mx.google.com; dkim \"=\" pass"), None);
+    }
+
     #[test]
     fn rules_like_python() {
         let cases = vectors("subject");
@@ -803,6 +870,31 @@ mod tests {
         let control = |s: &str| s.chars().any(|c| matches!(c as u32, 0x00..=0x1f | 0x7f..=0x9f | 0x202e));
         assert!(!control(&shown), "{shown:?}");
         assert!(!control(&crate::cmd::mail::mail_oserr("a\u{1b}]52;c;ZXZpbA==\u{7}b\u{9d}", "Exception")));
+    }
+
+    /// Gmail 给带 / 的 header.b 加引号（header.b="Ab3d+fG/"）：2026-11-29 一封真的登录邮件因此被当成「没有 Anthropic 的签名
+    /// 通过」。去掉引号以后照样按它对上签名，对不上的照样不认
+    #[test]
+    fn quoted_header_b_still_matches_the_signature() {
+        let mail = |hb: &str, b: &str| {
+            let raw = format!(
+                "Authentication-Results: mx.google.com;\r\n       dkim=pass header.i=@mail.anthropic.com header.s=s1 header.b={hb};\r\n       \
+                 dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=mail.anthropic.com\r\n\
+                 DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=mail.anthropic.com; s=s1; h=from:to:subject:date; bh=xyz=; b={b}\r\n\
+                 From: Anthropic <no-reply-x@mail.anthropic.com>\r\nTo: alice@example.com\r\n\
+                 Subject: Your secure link to Claude is here | 2026-11-29 20:02:39\r\nDate: Sun, 29 Nov 2026 12:02:39 +0000\r\n\r\nx\r\n"
+            );
+            mail_parse(raw.as_bytes()).unwrap()
+        };
+        let now = 1794708000.0;
+        let judge = |m: &Message| mail_judge(rule(), m, now, "alice@example.com", now - 60.0, &[]).unwrap();
+        let quoted = mail("\"Ab3d+fG/\"", "Ab3d+fG/Kq9Lm2Np4Rs6Tu8V");
+        assert_eq!(mail_ar(&quoted), Some(vec![("pass".to_string(), "mail.anthropic.com".to_string(), "Ab3d+fG/".to_string())]));
+        assert_eq!(judge(&quoted), None);
+        assert_eq!(judge(&mail("Ab3d+fG/", "Ab3d+fG/Kq9Lm2Np4Rs6Tu8V")), None, "不带引号的照旧");
+        assert_eq!(judge(&mail("\"Ab3d+fG/\"", "AbCdEfGhIjKlMnOp")), Some("dkim"), "引号里的对不上签名：不认");
+        assert_eq!(judge(&mail("\"Ab3d+fG/\"x", "Ab3d+fG/Kq9Lm2Np4Rs6Tu8V")), Some("dkim"), "引号外面还接着字：不认");
+        assert_eq!(judge(&mail("\"Ab3d\"", "Ab3d+fG/Kq9Lm2Np4Rs6Tu8V")), Some("dkim"), "引号里不到 8 个字符：不认");
     }
 
     /// 照真邮件的样子拼一封验证码邮件：Gmail 写的验证结果在最上面，发件的公司（域名 d）签了 From、To、Subject（l：签名只盖住正文的

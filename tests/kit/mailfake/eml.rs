@@ -154,6 +154,8 @@ pub struct Eml {
     pub reply_to: Option<String>,
     /// 正文换成这一段（验证码邮件这类：纯文本照写，HTML 那一份是一个 <p>）；None 是登录链接的那种正文
     pub body: Option<String>,
+    /// DKIM 签名 b= 的开头换成这一段（None 是全随机的）：要 Gmail 写的 header.b 里一定有 /（加了引号）时用
+    pub sig_head: Option<String>,
 }
 
 impl Eml {
@@ -175,6 +177,7 @@ impl Eml {
             text: true,
             reply_to: None,
             body: None,
+            sig_head: None,
         }
     }
     pub fn link(mut self, v: &str) -> Eml {
@@ -233,6 +236,10 @@ impl Eml {
         self.body = Some(v.to_string());
         self
     }
+    pub fn sig_head(mut self, v: &str) -> Eml {
+        self.sig_head = Some(v.to_string());
+        self
+    }
 
     /// 邮件的字节（随机的部分是真随机的，Date 是现在）
     pub fn build(&self) -> Vec<u8> {
@@ -246,7 +253,12 @@ impl Eml {
             Some(l) if !l.is_empty() => l.to_string(),
             _ => good_link(&src.rand(12, ALNUM)),
         };
-        let b: Vec<char> = (src.rand(340, B64) + "==").chars().collect();
+        let mut b: Vec<char> = (src.rand(340, B64) + "==").chars().collect();
+        if let Some(head) = &self.sig_head {
+            for (slot, ch) in b.iter_mut().zip(head.chars()) {
+                *slot = ch;
+            }
+        }
         let cut = |from: usize, to: usize| -> String { b[from.min(b.len())..to.min(b.len())].iter().collect() };
         let msgid = match self.msgid.as_deref() {
             Some(m) if !m.is_empty() => m.to_string(),
@@ -256,9 +268,12 @@ impl Eml {
         lines.push("Delivered-To: inbox@example.com".to_string());
         lines.push("Received: by 2002:a05:6000:1:b0:1 with SMTP id x; Sat, 15 Nov 2026 02:00:00 -0800 (PST)".to_string());
         let d = &self.dkim_d;
+        // 签名的头 8 个字符：Gmail 照 RFC 2045 写值，里面有 /（特殊字符）时加引号（header.b="Ab3d+fG/" 这样，真邮件里见过）
+        let hb = cut(0, 8);
+        let hb = if hb.contains('/') { format!("\"{hb}\"") } else { hb };
         let res = match self.ar {
-            Ar::Pass => Some(format!("dkim=pass header.i=@{d} header.s=s1 header.b={}", cut(0, 8))),
-            Ar::Fail => Some(format!("dkim=fail header.i=@{d} header.s=s1 header.b={}", cut(0, 8))),
+            Ar::Pass => Some(format!("dkim=pass header.i=@{d} header.s=s1 header.b={hb}")),
+            Ar::Fail => Some(format!("dkim=fail header.i=@{d} header.s=s1 header.b={hb}")),
             Ar::None => Some("dkim=none".to_string()),
             Ar::Missing => None,
         };
@@ -428,6 +443,17 @@ mod tests {
         assert!(s.contains("\r\n\r\n--b-"));
         assert!(s.ends_with("--\r\n"));
         assert!(!s.replace("\r\n", "").contains('\n'));
+    }
+
+    #[test]
+    fn header_b_quoted_like_gmail() {
+        let text =
+            |e: Eml| String::from_utf8(e.link("https://claude.ai/magic-link#tok-X").build_with(&mut Pinned::new(0.0))).unwrap();
+        let plain = text(Eml::new("alice@example.com"));
+        assert!(plain.contains(" header.b=") && !plain.contains(" header.b=\""), "钉住的签名开头没有 /：不加引号\n{plain}");
+        let slash = text(Eml::new("alice@example.com").sig_head("AbCd/fGh"));
+        assert!(slash.contains(" header.b=\"AbCd/fGh\";"), "{slash}");
+        assert!(slash.contains("\tb=AbCd/fGh"), "签名本身也换了开头\n{slash}");
     }
 
     #[test]
