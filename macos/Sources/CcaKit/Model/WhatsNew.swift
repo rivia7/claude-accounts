@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.3", title: "iPhone 上离开终端就断开，Antigravity 的套餐名用简称", points: [
+            .init(symbol: "iphone",
+                  text: "iPhone 上从终端返回会话列表就断开，会话在电脑上照常运行，再点它就能接回；会话列表顶上不再列「已打开的终端」。切到别的 App、锁屏不算离开。"),
+            .init(symbol: "tag",
+                  text: "Antigravity 账号的套餐名和 Claude、ChatGPT 的一样用简称：「Google AI Ultra」显示成「Ultra」，档位不变。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "iPhone 上的 App 要更新到 TestFlight 上的新版；Team 的服务器、Team 里别的设备都不用跟着更新。"),
+        ]),
         ReleaseNote(version: "3.8.2", title: "Team 的配置文件里，每个收件邮箱的密码只写一次", points: [
             .init(symbol: "doc.text",
                   text: "导出的 Team 配置文件换了写法：收验证邮件的邮箱和它的应用专用密码单独列在一处，每个邮箱只写一次；账号里只写用哪个邮箱收，用自己的邮箱收的什么都不用写。"),
