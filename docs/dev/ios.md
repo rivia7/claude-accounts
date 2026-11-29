@@ -486,9 +486,9 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 ## 测试
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
-不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
+不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
 SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
-装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-accounts`：
+装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。
 
@@ -505,7 +505,7 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
   box 上的账号（名字、用量、`exhausted`；没在用时没有 `app`、`cli`、`since`；从没检测过出口：`checked`、`current` 都是 false；是哪个 Team 给的：Team 的名字）、
   box 在这个 Team 里的状态（角色、分给它几个账号）和 box 自己的几样（这台手机能操作、「远程会话」的开关关着、box 上没有节点时 Claude 的账号表校验不过的那一条：只有原因码，不带说明）；登记推送时带 `--usage`，用完的那一条 box 马上推、恢复的那一条服务器到点推，像通知扩展那样解开、
   字照手机的时区写（测试里是 UTC），用完了响 `ask`、恢复了响 `done`；登记不带 `--usage` 就不推，再带上又推
-- `in_the_simulator`（`CCA_IOS_SIM=1`，先跑过 `bash ios/test.sh`：模拟器开着、App 编好了）：模拟器里真的 App（调试版），
+- `in_the_simulator`（`CCA_IOS_SIM=1`，先跑过 `bash ios/test.sh`：建好了模拟器、编好了 App；测试自己开那台模拟器，整个模块跑完关掉，`CCA_IOS_SIM_KEEP=1` 时留着）：模拟器里真的 App（调试版），
   照 `cca remote pair --web` 给的链接配对、接入 box 上真的会话、敲键，box 上收到；点软键盘上面那一排的 Esc、⇧Tab、/、↑ 和「快捷键」里的「选模型」、
   「换行」（`-test-keys`），box 上的会话的终端回显出传统的写法（`^[^[[Z/^[[A^[p`，换行把这一行交出去）；手机上敲 `kitty`（假客户端开 kitty 键盘协议），
   再点 Esc、⇧Tab、换行，回显出 CSI u 的写法（`^[[27u^[[9;2u^[[106;5u`）；会话里推一条通知，App 要弹的标题、副标题、正文对；
@@ -523,6 +523,6 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
   也查了切到后台时向系统多要到了一会儿、离开 110 秒时在后台真的挂起过（模拟器也照真机那样挂起切走的 App）；回来一秒多、接上以后各截一张
   （`ios/build/shots/e2e-back-20.png`、`e2e-back-110-open.png` 这样的）。模拟器里先前弹过、没点掉的通知权限的那一问会一直盖着（App 删了也在），
   App 回来也到不了 active：重启那台模拟器。`CCA_IOS_SIM_UDID`、`CCA_IOS_SIM_DD`（`in_the_simulator` 也认）：
-  换一台开着的模拟器、换一个派生数据目录（同一份检出里别的会话也在用 ios/test.sh 的那一台、那一份时：自己 `xcodebuild … -derivedDataPath 目录 build` 编）
+  换一台模拟器（要自己开着，用完也不关）、换一个派生数据目录（同一份检出里别的会话也在用 ios/test.sh 的那一台、那一份时：自己 `xcodebuild … -derivedDataPath 目录 build` 编）
 - 改了 CcaRemoteKit 故意弄错一处（比如帧的类型）跑一遍，看测试挂不挂
 - `swift build`（`ios/CcaRemoteKit` 里）查它作为单独的模块编不编得过（`public` 的够不够用）

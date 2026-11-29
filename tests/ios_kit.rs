@@ -16,6 +16,8 @@
 //!   也听得到宿主闲着时每 20 秒说的那一声）；离开 110 秒（挂起了、连接被系统收走了），回来马上重新接上；在后台被关掉以后再打开，接上
 //!   原来看着的那个会话。CCA_IOS_SIM_UDID、CCA_IOS_SIM_DD 换一台模拟器、换一个派生数据目录
 //!   （同一份检出里别的会话也在用 ios/test.sh 的那一台时）
+//! - 这两个用例自己开 ios/test.sh 建的那台模拟器，整个模块跑完关掉（开着要占几 GB 内存）；CCA_IOS_SIM_KEEP=1 时留着
+//!   （接着再跑省得再开）；CCA_IOS_SIM_UDID 指的那台要自己开着，用完也不关
 //!
 //! 没有 swiftc（不是 macOS）时跳过。编出来的程序放在 ios/build/test/（源码没变时用上次的）。夹具（Base、服务器）在 kit::relay 里。
 //! 原来是 tests/ios_kit.py：数据由 spec_wire.py 出，这里换成 kit::spec，核对的一样。
@@ -32,6 +34,7 @@ use kit::{case, crypto, list, obj, pki};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1347,19 +1350,37 @@ fn utc_back_time(epoch: f64, now: f64) -> String {
 
 const BUNDLE: &str = "com.cca.remote";
 
-/// ios/test.sh 建的那台模拟器（开着的）：有就回它的 UDID。CCA_IOS_SIM_UDID 换一台（也要开着）
-fn simulator() -> Option<String> {
-    let udid = match std::env::var("CCA_IOS_SIM_UDID") {
-        Ok(u) if !u.is_empty() => u,
-        _ => fsx::try_read_text(harness::repo().join("ios").join("build").join("simulator"))?.trim().to_string(),
-    };
+/// 开着的模拟器（UDID）
+fn booted() -> Vec<String> {
     let mut cmd = Cmd::new("xcrun");
     cmd.args(["simctl", "list", "devices", "booted", "-j"]).env_inherit().stderr(Stdio::Null);
-    let r = cmd.output().ok()?;
-    let doc = json::parse(&r.out()).ok()?;
-    let booted =
-        doc.get("devices")?.obj().values().flat_map(|ds| ds.list().iter().map(|d| d["udid"].str().to_string())).collect::<Vec<_>>();
-    booted.contains(&udid).then_some(udid)
+    let doc = cmd.output().ok().and_then(|r| json::parse(&r.out()).ok());
+    let Some(devices) = doc.as_ref().and_then(|d| d.get("devices")) else { return Vec::new() };
+    devices.obj().values().flat_map(|ds| ds.list().iter().map(|d| d["udid"].str().to_string())).collect()
+}
+
+/// 用哪台模拟器：ios/test.sh 建的那台（UDID 记在 ios/build/simulator），没开着就开。开着要占几 GB 内存（里面的系统几百个进程），
+/// 别一直开着（2026-11-29 维护者）：这个模块的用例都跑完再关掉，CCA_IOS_SIM_KEEP=1 时留着（接着再跑省得再开）。
+/// CCA_IOS_SIM_UDID 换一台：要自己开着，用完也不关。没有能用的（没跑过 ios/test.sh、指的那台没开着）时 None
+fn simulator(t: &mut Ctx) -> Option<String> {
+    if let Some(u) = std::env::var("CCA_IOS_SIM_UDID").ok().filter(|u| !u.is_empty()) {
+        return booted().contains(&u).then_some(u);
+    }
+    let udid = fsx::try_read_text(harness::repo().join("ios").join("build").join("simulator"))?.trim().to_string();
+    // 两个用例共用一次开机：关掉的事只登记一次，先登记再开（开到一半超时了也关）
+    static SHUT: AtomicBool = AtomicBool::new(false);
+    if std::env::var("CCA_IOS_SIM_KEEP").ok().as_deref() != Some("1") && !SHUT.swap(true, Ordering::SeqCst) {
+        let stop = udid.clone();
+        t.defer_module(move || {
+            simctl(&["shutdown", &stop]);
+        });
+    }
+    if !booted().contains(&udid) {
+        let mut cmd = Cmd::new("xcrun");
+        cmd.args(["simctl", "bootstatus", &udid, "-b"]).env_inherit().stdout(Stdio::Null).stderr(Stdio::Null).timeout(secs(300));
+        assert!(cmd.output().is_ok_and(|r| r.status.success()), "开不了模拟器 {udid}");
+    }
+    Some(udid)
 }
 
 /// xcrun simctl 的一条命令（不管成不成）
@@ -1373,9 +1394,11 @@ fn simctl(args: &[&str]) -> bool {
 /// 见 ios/App/TestDriver.swift）、列出 box 上的会话、接入、敲键，box 上的会话收到；最后截一张接着真会话的终端
 fn in_the_simulator(t: &mut Ctx) {
     if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
-        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（开好模拟器、装上 App），再带 CCA_IOS_SIM=1");
+        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
     }
-    let Some(udid) = simulator() else { t.skip("ios/test.sh 建的模拟器没开着") };
+    let Some(udid) = simulator(t) else {
+        t.skip("没有能用的模拟器：先跑 bash ios/test.sh（CCA_IOS_SIM_UDID 指的那台要开着）")
+    };
     // 服务器接着假的推送网关（kit::apnsfake）：App 登记推送、会话里的通知也推一份
     let gw = Gateway::start(&t.tmp("cca-push-"), Knobs::default());
     let push = vec!["--push".to_string(), gw.url(), "--push-pin".to_string(), gw.pin.clone()];
@@ -1549,9 +1572,11 @@ fn sim_app() -> PathBuf {
 /// 重新接上的那几秒终端上面不说断了，接上以后是重放的画面、没叠在原来的上面
 fn back_from_the_background(t: &mut Ctx) {
     if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
-        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（开好模拟器、装上 App），再带 CCA_IOS_SIM=1");
+        t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
     }
-    let Some(udid) = simulator() else { t.skip("ios/test.sh 建的模拟器没开着") };
+    let Some(udid) = simulator(t) else {
+        t.skip("没有能用的模拟器：先跑 bash ios/test.sh（CCA_IOS_SIM_UDID 指的那台要开着）")
+    };
     let fx = Base::with(t, true, |_| Vec::new());
     let a = fx.device("box");
     fx.machines(&[&a]);

@@ -5,6 +5,7 @@
 #   bash ios/test.sh --build       只编（模拟器的调试版 + 真机的正式版，不签名），不开模拟器
 #   bash ios/test.sh --check 派生数据目录 cca.app   不编，只查编好的正式版（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件那六项）：testflight.sh 拿它查归档
 # 端到端（真的服务器、真的 cca、模拟器里的 App 配对、接入、敲键）在 tests/ios_kit.rs 的 in_the_simulator：它先跑这里的编译那一步
+# 模拟器开着要占几 GB 内存（里面的系统几百个进程，活动监视器里算在 SimulatorTrampoline 上）：一台一台开，用完就关，中途出错退出也关
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -121,6 +122,15 @@ if [ -z "$UDID" ]; then
 	[ -n "$RT" ] && [ -n "$TYPE" ] || fail "找不到 iOS 模拟器的运行时或者 iPhone Pro 的机型（xcrun simctl list）"
 	UDID=$(xcrun simctl create "$DEVICE_NAME" "$TYPE" "$RT")
 fi
+# 这个脚本开的模拟器退出时关掉（中途出错退出也关）：以前开了不关，一开好几天，一直占着几 GB 内存（2026-11-29 维护者）。
+# tests/ios_kit.rs 的模拟器测试要用时自己再开
+SIMS_UP=""
+sims_down() {
+	local s
+	for s in $SIMS_UP; do xcrun simctl shutdown "$s" >/dev/null 2>&1 || true; done
+}
+trap sims_down EXIT
+SIMS_UP="$UDID"
 xcrun simctl bootstatus "$UDID" -b >/dev/null
 ok "模拟器：${DEVICE_NAME}（${UDID}）"
 echo "$UDID" >"$OUT/simulator"
@@ -197,10 +207,13 @@ for mode in light dark; do
 done
 xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl ui "$UDID" appearance light
+# 关掉 iPhone 这台再开 iPad 那台：同时只开一台
+xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+SIMS_UP=""
 ok "截图：$SHOTS"
 
 # iPad（另一台模拟器，13 英寸）：横着、竖着都够宽，是分栏的样子——那几页可以放进侧栏，「远程会话」左边是会话列表、右边同时显示几个终端
-# （deck：接入两个，竖着时上下排；模拟器没有转屏的命令，横过来左右并排的样子截不了）。截完关掉它（iPhone 那台留着，别的测试也用）
+# （deck：接入两个，竖着时上下排；模拟器没有转屏的命令，横过来左右并排的样子截不了）。截完关掉它
 IPAD_NAME="cca-test iPad"
 IPAD=$(xcrun simctl list devices available | sed -n "s/^ *${IPAD_NAME} (\([0-9A-F-]\{36\}\)) .*/\1/p" | sed -n 1p)
 if [ -z "$IPAD" ]; then
@@ -209,6 +222,7 @@ if [ -z "$IPAD" ]; then
 	[ -n "$RT" ] && [ -n "$TYPE" ] || fail "找不到 iOS 模拟器的运行时或者 13 英寸 iPad Pro 的机型（xcrun simctl list）"
 	IPAD=$(xcrun simctl create "$IPAD_NAME" "$TYPE" "$RT")
 fi
+SIMS_UP="$IPAD"
 xcrun simctl bootstatus "$IPAD" -b >/dev/null
 xcrun simctl install "$IPAD" "$APP"
 SIM="$IPAD"
@@ -222,4 +236,5 @@ for mode in light dark; do
 done
 xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl shutdown "$SIM" >/dev/null 2>&1 || true
+SIMS_UP=""
 ok "截图（iPad）：${SHOTS} 里 ipad- 开头的"
