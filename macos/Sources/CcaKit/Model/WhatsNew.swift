@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.1", title: "ChatGPT、Antigravity 也能用邮箱助手，总览多一种紧凑的样子", points: [
+            .init(symbol: "envelope",
+                  text: "邮箱助手也管 ChatGPT、Antigravity 的账号，配过的 Gmail 三种账号共用：登录时 OpenAI、Google 发来的验证码一到，cca 就复制到剪贴板，在登录页上粘贴就行。"),
+            .init(symbol: "list.bullet.rectangle",
+                  text: "总览标题右边能换成「紧凑」：每个账号一行，头像、状态和用量的小条都在，点一行打开账号页；iPhone 上的 App 也有。"),
+            .init(symbol: "iphone",
+                  text: "iPhone 上切到别的 App、再切回 cca 时，远程会话不再断开重新接，也不再误说这台 Mac 没装 Claude App；Mac App 内嵌的终端里 ⇧⏎ 是换行。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "iPhone 上的 App 要更新到 TestFlight 上的新版；Team 的服务器不用更新，几位管理员要一起更新：旧版会丢掉给 ChatGPT、Antigravity 账号设的 Gmail。"),
+        ]),
         ReleaseNote(version: "3.8.0", title: "iPhone 上管理这台 Mac，ChatGPT、Antigravity 补上凭证防护", points: [
             .init(symbol: "iphone",
                   text: "iPhone 上的 App 和 Mac 上的一样全：同时接着几个会话，看折合金额、出口和端口的问题；在「远程会话」页打开「允许远程管理」后，还能让这台 Mac 查用量、改别名。"),
