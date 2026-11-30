@@ -2,6 +2,7 @@
 //! 不回本机）。cca 把网址交给账号专属的 Chrome（服务器上给出在 Mac 上运行的 login-page 那一行），授权码 cca 照常从 fd 3 问、
 //! 核对过再写给 agy（它从 stdin 读）。
 
+use super::fill::{self, Filler};
 use super::sys::{interrupted, os_read, run_browser, trap, Kid, Stop};
 use super::{agy_login_target, ascii_only, login_hint_url, node_fp_here, q_get, q_some, visible_ascii};
 use crate::cmd::table::need;
@@ -213,6 +214,59 @@ fn agy_remote_note(key: &str, url: &str) -> R<()> {
 fn read_answer_on(fd: RawFd, prompt: &str) -> Result<Option<String>, Stop> {
     err_raw!("{prompt}");
     io::flush_err();
+    read_line_on(fd)
+}
+
+/// 问授权码时拿到的：终端里输入的（读到头、读不了是 None），或者浏览器里接住的
+enum Answer {
+    Typed(Option<String>),
+    Caught(String),
+}
+
+/// `read_answer_on`，等着的时候一边看浏览器里接住了授权码没有（Team 给了登录密码、fill.rs 在盯着账号专属的 Chrome 时）：
+/// 接住了就不等终端了（终端里打了一半的丢掉）；终端里回车了照常读这一行
+fn read_answer_or(fd: RawFd, prompt: &str, f: &Filler) -> Result<Answer, Stop> {
+    err_raw!("{prompt}");
+    io::flush_err();
+    fill::prompt_shown(Some(prompt));
+    let got = wait_answer(fd, f);
+    fill::prompt_shown(None);
+    got
+}
+
+fn wait_answer(fd: RawFd, f: &Filler) -> Result<Answer, Stop> {
+    loop {
+        if let Some(c) = f.take_code() {
+            // SAFETY: 只是问 fd 是不是终端、丢掉终端里还没回车的输入
+            unsafe {
+                if libc::isatty(fd) == 1 {
+                    libc::tcflush(fd, libc::TCIFLUSH);
+                }
+            }
+            return Ok(Answer::Caught(c));
+        }
+        if !f.running() {
+            return read_line_on(fd).map(Answer::Typed);
+        }
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: p 是有效的可写内存，个数如实给出
+        let n = unsafe { libc::poll(&mut p, 1, 200) };
+        if n > 0 {
+            return read_line_on(fd).map(Answer::Typed);
+        }
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return read_line_on(fd).map(Answer::Typed); // 等不了：照常读
+            }
+            if interrupted() {
+                return Err(Stop::Interrupt);
+            }
+        }
+    }
+}
+
+/// 从 fd 读一行（一次一个字节：后面的留在那儿给下一次问）；读到头、没有换行的半行也算一行
+fn read_line_on(fd: RawFd) -> Result<Option<String>, Stop> {
     let mut buf: Vec<u8> = Vec::new();
     loop {
         let mut ch = [0u8; 1];
@@ -262,6 +316,8 @@ struct Login<'a> {
     state: String,
     asked: u32,
     said: bool,
+    /// Team 给了这个账号登录密码：在它专属的 Chrome 里自动填、接住授权码（fill.rs）
+    filler: Option<Filler>,
 }
 
 impl Login<'_> {
@@ -290,8 +346,21 @@ impl Login<'_> {
             let prompt = "  授权码（登录后页面上显示的那一段，也可以贴整个网址；直接回车取消）：";
             // 进来时就没有 3 号描述符的：原来是 os.read 报错、当作没有答案。这里不去读它——这个进程后来开的东西
             // （agy 的管道）万一落在 3 号上，会把不相干的内容当成答案
-            let answer = if self.has_fd3 {
-                read_answer_on(3, prompt)?
+            let caught = self.filler.as_ref().and_then(|f| f.take_code());
+            let answer = if let Some(c) = caught {
+                err!("  已从浏览器里拿到授权码");
+                Some(c)
+            } else if self.has_fd3 {
+                match self.filler.as_ref().filter(|f| f.running()) {
+                    Some(f) => match read_answer_or(3, prompt, f)? {
+                        Answer::Caught(c) => {
+                            err!("\n  已从浏览器里拿到授权码");
+                            Some(c)
+                        }
+                        Answer::Typed(a) => a,
+                    },
+                    None => read_answer_on(3, prompt)?,
+                }
             } else {
                 err_raw!("{prompt}");
                 io::flush_err();
@@ -327,6 +396,8 @@ impl Login<'_> {
                 agy_remote_note(self.key, &url)?;
             } else if run_browser(&url)? != 0 {
                 return self.cancel("没能在账号的浏览器里打开登录页，已停止登录");
+            } else {
+                self.filler = Filler::start(self.key, Some(&self.state));
             }
             return Ok(());
         }
@@ -406,8 +477,17 @@ pub fn cmd_agy_login(args: &[String]) -> R<()> {
     };
     let mut kid = Kid::of(&child);
     let out = child.stdout.take().expect("stdout 要的是管道");
-    let mut login =
-        Login { key: &key, mode, has_fd3, stdin: child.stdin.take(), opened: false, state: String::new(), asked: 0, said: false };
+    let mut login = Login {
+        key: &key,
+        mode,
+        has_fd3,
+        stdin: child.stdin.take(),
+        opened: false,
+        state: String::new(),
+        asked: 0,
+        said: false,
+        filler: None,
+    };
     match login.follow(out.as_raw_fd(), &mut kid) {
         Ok(rc) => exit(rc),
         Err(Stop::Fail(e)) => Err(e),

@@ -148,6 +148,7 @@ A Team is a group of devices plus one shared setup: which accounts to use, and w
   1. run `cca team new <name>` (in the app: 「新建 Team…」 (New Team…)); this device becomes the admin;
   2. deploy the Team's sync server to a Linux cloud server with `cca team deploy <name> root@<server>`, then open the ports it lists at the end in your cloud provider's firewall. No server? `cca team hosted <name>` walks you through deploying to Railway, a hosting platform (servers there don't relay remote sessions);
   3. invite each device: `cca team invite <name> <device>`. The link is that device's key: share it privately, like a password, and never in a group chat.
+- **Sign-in passwords** (filled in on Macs): an admin can set a sign-in password for the Team's ChatGPT and Antigravity accounts (`cca team password <name> <tool>:<email>`; in the app, the Team's 「登录密码」 (Sign-in password) section). When a Mac that gets the account signs in to it, cca fills in the password in that account's own Chrome and submits it (for Antigravity it also picks up the authorization code afterwards, so there's nothing to paste); allow the terminal that runs cca under System Settings › Privacy & Security › Accessibility. Every device that gets the account receives the password, so only give the account to devices you trust.
 - The server stores ciphertext and can't see emails, sign-ins, keys or the setup itself. It only sees things like device names, public IP addresses and how many sessions are open.
 - For everything else: `cca team help`.
 

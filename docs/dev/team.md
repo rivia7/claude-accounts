@@ -178,6 +178,7 @@
  "mail_forwarders": [域名…]（3.7.11 起：Team 给的账号信任的转发中转；设了、这台设备又拿到了有邮箱助手的账号（3.8.1 起三种工具的都算，以前只有 Claude 的）才有这一项）,
  "account_forwarders": {邮箱: [域名…]}（3.8.0 起：单独给哪几个账号（按邮箱）另外信任的转发中转；只带这台设备拿到了、又单独设了的账号）,
  "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
+ "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起：这台设备拿到的哪几个 ChatGPT、Antigravity 账号的登录密码，登录时在账号专属的 Chrome 里自动填；只带这台设备拿到了、又设了的账号）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
 ```
 
@@ -193,6 +194,8 @@
 Claude 账号的那一项设备上不算；3.8.0 以前的版本不认它（单独给的不信，只照 `mail_forwarders`）。
 `account_gmail` 见「收登录邮件的 Gmail」：`doc_problems` 只查样子（键是小写的邮箱，值是 `user`、`password` 两个字符串，各不超过 `GMAIL_LEN` 字节），地址、密码
 合不合格设备上读的时候再查（`Gmail::of`：不合格的那一项当作没给，照这台设备自己配的），不是这份配置里的 Claude 账号的不算；以前的版本不认它（照它自己配的）。
+`login_passwords` 见「登录密码」：`doc_problems` 只查样子（{工具: {小写的邮箱: 不超过 `PW_MAX` 字节的字符串}}，不认得的工具也一样），内容设备上读的
+时候一项项过（`doc_login_passwords`：登录不用密码的工具的、这份配置里没有的账号的、不合格的跳过）；以前的版本不认它（登录时照旧自己输）。
 
 ## 账号表照配置改（M3 的第一步）
 
@@ -670,7 +673,8 @@ cca 的启动器照记下的级别决定最多起几个会话，见 launch.md「
   还有 `tool_aliases`（工具 → 邮箱 → 别名，照 `alias_plan` 算：还没发布过的旧 Team 也是按工具编好的样子），App 有它时照它（`TeamDevicesDoc.accountList`）；
   3.5.3-beta.7 起还有 `alias_lock`（App 有它才放「锁定别名」的开关），3.7.11 起还有 `mail_forwarders`（App 有它才放「信任的转发中转」那一块），
   3.8.0 起还有 `account_forwarders`（{邮箱: [域名…]}，没有单独设的是 {}；App 有它才放「单独给一个账号…」）、`account_gmail`（{邮箱: Gmail 地址}，不带应用专用密码，
-  没设的是 {}；App 有它才放「收登录邮件的 Gmail」那一块）。
+  没设的是 {}；App 有它才放「收登录邮件的 Gmail」那一块），3.8.9 起还有 `login_passwords`（{工具: [邮箱…]}，不带密码；登录用密码的工具都列上，没设的是 []；
+  App 有它才放「登录密码」那一块）。
 - `_gui state` 的账号的 `alias_locked`（3.5.3-beta.7 起）：别名被 Team 锁定了，App 里账号页的名字不能点、侧栏菜单的「改别名…」灰着。几个 Team 都给了
   别名时看的是这台设备照的那个。3.8.6 起还有 `team_aliases`（`gui.rs` 的 `team_aliases_view`：「恢复默认别名」能改回的那几个 Team 给的，
   [{team, name, alias}]，照 `alias_choices`）。
@@ -705,6 +709,10 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   再下面是「收登录邮件的 Gmail」（`TeamGmailBlock`：有 `account_gmail`，这个 Team 有 Claude 账号或者已经设了时才放）：设了的账号各一行（`Texts.teamAccountGmail`），
   「修改…」和标题右边的「给一个账号设…」（菜单里是还没设的账号，同样照 `teamMailAccounts`）都是提问会话（`Handoff.teamMail` → `cca team mail Team 邮箱`，`team.mail` 一页问地址和
   应用专用密码；做完了是 `team_mail`，展开着的 Team 再问一次：`finishFlow`），「不再给」是 `… 邮箱 off`（`CcaCommand.teamMailOff`）。
+  再下面是「登录密码」（`TeamPasswordBlock`：有 `login_passwords`、这个 Team 有登录用密码的那几种账号时才放）：设了的账号各一行（`Texts.teamAccountPassword`，
+  「修改…」「不再给」），标题右边「给一个账号设…」（菜单里是还没设的账号）；设、改是提问会话（`Handoff.teamPassword` → `cca team password Team 工具:邮箱`，
+  `team.password` 一页两个 `secret`；做完了是 `team_password`，展开着的 Team 再问一次：`finishFlow`），「不再给」是 `… 工具:邮箱 off`（`CcaCommand.teamPasswordOff`）；
+  下面一段小字说密码到了哪些设备上、只填在哪里、那台 Mac 要允许辅助功能。
   加账号、导入还在终端里（`cca team map`、`import --mine`）。
 - 改账号表的几条命令（`sync`、`leave`、`grant`、`map`、`alias`，连同锁定别名、`forwarder`、`mail … off`）跑完为止、和同步路由器排一个闸门（`router-sync`）；`invite`、`revoke`、`rename` 排 `team`。
 - `HubKind` 认得 `team` 了；`config.hubs`、`devices --json` 的 `hubs[]` 里 Team 的服务器照 `team`（编号）分，账号问的是哪一台照
@@ -835,7 +843,7 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   不然以后按名字就分不清。不发布：配置里没有设备的名字。**远程会话里已经配好的对不跟着改名**：配对表（各自的 `remote/peers.json`）记的是配对那一刻服务器的设备清单里
   对方的名字（没有时是它自己报的主机名，docs/dev/remote.md），只是给人看的、认设备靠指纹；改名以后再配对一次才换成新名字。
 - `cca team devices Team [--json]`：对一遍以后列出来（`seq` 发布到第几版、`have` 它手里第几版、`problem` 对这一遍时发现的要告诉管理员的；
-  `--json` 另有 `alias_lock`、`mail_forwarders`（3.7.11 起）、`account_forwarders`、`account_gmail`（3.8.0 起；Gmail 只有地址），给 bash 的那一份第一行是 1 / 0）。序号只用来比新旧：给人看的地方（`cca team`、`team sync`、`team devices`、App）
+  `--json` 另有 `alias_lock`、`mail_forwarders`（3.7.11 起）、`account_forwarders`、`account_gmail`（3.8.0 起；Gmail 只有地址）、`login_passwords`（3.8.9 起；只有邮箱），给 bash 的那一份第一行是 1 / 0）。序号只用来比新旧：给人看的地方（`cca team`、`team sync`、`team devices`、App）
   只说「配置已同步」「配置是最新的」「还没同步到最新的配置」，不说第几版。
 - 给 bash 的一行一项、制表符分开的输出里，没有的栏写 `-`（`team-list`、`team-devices`）：bash 按制表符读，空的栏会被并掉、后面的往前挪。
   `team-leave plan` 是例外（空的栏照样空着：没接上的地址、没写的 SSH 端口）：bash 先把制表符换成 \037 再按它读（`IFS=$'\037'`，不是空白，不并）。
@@ -891,11 +899,11 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
 管理员把一个 Team 的配置整份写成 JSON 文件、照这样一个文件整份换掉（备份、搬到另一个 Team、一次改很多项）。辅助程序在 `cmd/team/admin/config.rs`
 （`py team-config`），bash 是 `team_export`、`team_import`、`team_edit`、`team_config_apply`：
 
-- 文件：`{"kind": "cca-team-config", "version": 1 | 2, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders", "verify_inbox"}}}, "verify_inboxes": {邮箱: 应用专用密码}（3.8.2 起，没设不写）, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
+- 文件：`{"kind": "cca-team-config", "version": 1 | 2 | 3, "team": 名字, "accounts": {工具: {邮箱: {"node", "alias", "mail_forwarders", "verify_inbox", "password"}}}, "verify_inboxes": {邮箱: 应用专用密码}（3.8.2 起，没设不写）, "alias_lock", "install_node", "mail_forwarders"（3.7.11 起，没设不写）, "nodes": {"group", "proxies"} | null}`。
   最外层的 `mail_forwarders` 是给每个账号的，账号里的（3.8.0 起，没设不写）是单独给它的。收登录、验证邮件的 Gmail（见「收登录邮件的 Gmail」）3.8.2 起分两处写：
   最外层的 `verify_inboxes` 是收件邮箱 → 它的应用专用密码（明文；一个邮箱只写一次：几个账号共用一个 Gmail 时密码不重复），账号里的 `verify_inbox` 是它用哪个
   （不一定是它注册用的邮箱）；不写时它自己的邮箱在 `verify_inboxes` 里就用它自己的（注册邮箱就是收件邮箱的什么都不用写），写 `false` 是不用（导出时只在
-  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。有 `verify_inboxes` 时 `version` 是 2，没有时导出的还是 1（旧版本的 cca 照样能导入）。
+  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。有 `verify_inboxes` 时 `version` 是 2，有登录密码（ChatGPT、Antigravity 账号那一行的 `password`，3.8.9 起，见「登录密码」）时是 3，都没有时导出的还是 1（写用得着的最低的那一版：没用新写法的，旧版本的 cca 照样能导入）。
   3.8.0、3.8.1 导出的 version 1 写在账号里（`gmail`、`gmail_password` 两个一起写），照样认。单独给账号的这几项按邮箱记：同一个邮箱的几种账号共用一份，
   导出时写在这个邮箱最前面的那一行（工具照 claude、codex、agy 的先后），导入时写在哪一行都行，写了几处要写得一样。
   `team` 只给人看（导入时不管：名字用 `cca team name` 改）；设备、每台设备能用哪些账号不在里面（它们是这个 Team 自己的），导入时照旧。
@@ -906,7 +914,7 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   接着编（用过的号不再用），插在中间的新账号拿到的是最后一个号。只是先后变了、别名都写了的不算改动（各台设备的配置不会白白重新发布）。
 - 节点的定义带着密钥：导出的文件 600（`save_json(…, 600, follow_symlinks=false)`：放在那里的链接换成普通文件，不写到它指的地方），文件已经有了
   不覆盖（`--force` 才覆盖：App 的保存面板问过）；bash 说一句和密码一样保管。
-- 查得严：`kind` 不对、`version` 比 2 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；version 1 的文件里写了 `verify_inboxes`、`verify_inbox`，
+- 查得严：`kind` 不对、`version` 比 3 新（说先更新 cca）、不认得的项（顶层、账号、`nodes` 里；version 1 的文件里写了 `verify_inboxes`、`verify_inbox`，
   version 2 的账号里写了 `gmail`、`gmail_password` 也算，说该怎么写）、不是邮箱、同一个工具里一个邮箱写两次（大小写、首尾空格规整以后）、没写节点、
   节点写 `-`、别名不合规（`alias_ok`）或者同一个工具里重名、没写别名的照位置编的别名是同一个工具里别的账号写了的（`default_clashes`，`check`、`apply`
   时照 Team 现在的名字查：说给它写个别名，或者改掉那一个的）、单独给账号的那几项同一个邮箱几处写得不一样、`verify_inbox` 不在 `verify_inboxes` 里、
@@ -1031,6 +1039,55 @@ Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`�
   它们导入不了 version 2 的文件（说先更新 cca）。
 - 旧版本：以前的 cca 不认得 `account_gmail`：那里照它自己配的；以前的 cca 当管理员发布配置时会丢掉这一项（它的 `config` 里没有），几位管理员要一起更新。
 
+## 登录密码（`cca team password`，3.8.9 起）
+
+管理员给这个 Team 里的 ChatGPT（Codex）、Antigravity 账号设登录密码（admin.json 的 `config.login_passwords`：{工具: {邮箱: 密码}}，按工具记：同一个邮箱的
+ChatGPT 账号和 Antigravity 账号是两家的账号，密码各是各的），跟着配置加密发给拿到这个账号的设备：那里登录它时，cca 在它专属的 Chrome 里把密码填进
+登录页、提交（`cli/src/cmd/login/fill.rs`），各台设备上的人不用知道密码、自己输。Claude 的登录不用密码（登录邮件里的链接），不给 Claude 账号设
+（`Tool::pw_host` 是空的）。代价和「收登录邮件的 Gmail」一样：密码到了每台拿到这个账号的设备上（那台设备的用户读得到它）；移除设备收不回它已经拿到的
+配置，要去 OpenAI、Google 那边改密码、再设一次。
+
+- 命令：`cca team password Team` 列出设了的（只有邮箱）；`cca team password Team 账号`（账号写 `工具:邮箱`，或者邮箱：这个 Team 里只有一种用密码登录的账号
+  是它时）问两遍密码（终端里 `team.password_new`、`team.password_again`，输入不显示；App 里 `team.password` 一页两个 `secret`，两遍不一样带着原因重问），
+  经 stdin 交给 `py team-password Team 工具:邮箱 set`（`cmd_team_password`，`team/admin/password.rs`：去掉末尾的一个换行；`pw_ok`：不是空的、不超过
+  `PW_MAX`（256）字节、没有控制字符），存进 admin.json、发布（`settle`）。这里不登录核对：核对就得替那台设备登录一次（对方的风控、验证码）。`off` 是不再给。
+  原因码 `no_account`（Team 里没有这个账号）、`unsupported`（Claude 账号）、`ambiguous`（同一个邮箱的 ChatGPT、Antigravity 账号都有：写 `工具:邮箱`）、
+  `bad_password`（bash 重问）、`usage`、`not_admin`，bash 照 `team_fail` 报成 `team_…`（PROTOCOL 4.14）。设了、去掉以后这台设备马上同步一次（`py team-sync`）
+  再 `team_settle`；结果都是 `team_password`。不问同意：它不放宽 cca 认哪些网站、邮件。`py team-password` 的 stdout：列出时是编号、名字，再一个账号一行
+  「工具\t邮箱\t工具的名字」；只写账号时是编号、名字和一行「工具\t邮箱\t设了没有（1 | 0）\t工具的名字\t登录网站」（问之前说清楚；`off` 时没设的不发布）；
+  `set`、`off` 是名字、工具、邮箱、存上了几台的配置（`team_stored`）。
+- 配置：`build_doc` 只带这台设备拿到了的那几个账号的（`pw_dict(doc_login_passwords(config), …)`：去掉了的账号的、登录不用密码的工具的、不合格的跳过），
+  和节点的密钥一样只在这台设备的那一份里、经它的密钥加密；一个都没有时配置里没有这一项，和以前一样。`cca team map Team 工具 邮箱 -` 去掉账号时一起去掉
+  （`doc_login_passwords` 只认配置里还有的账号）；管理员的命令读配置时（`admin_of` 的 `drop_stale`）先去掉留下的。`team devices --json` 的 `login_passwords`
+  只有邮箱（{工具: [邮箱…]}，登录用密码的工具都列上，没设的是 []：App 照它知道有这一块、能给哪几种账号设），密码不出辅助程序。
+- 设备上：`team_password(工具, 邮箱)`（`password.rs`）照 `policy_sources` 找给这个账号的 Team（几个 Team 都给了的照最先加入的那个），到它的配置里取。
+  登录时起一个 `Filler`（`fill.rs`）：`cca codex login` 在 `login-flow` 里（`codex.rs`），`cca agy login` 在等授权码的时候（`login/agy.rs`），服务器上登录时
+  Mac 这头的 `cca codex login-page` 在 `login-catch` 里、`cca agy login-page` 是 `py login-fill`。它经 macOS 的辅助功能看账号专属的那个 Chrome（照
+  `open_chrome` 记下的 `browser-runtime.json`：进程号、启动时间对得上），每 0.3 秒看一眼当前标签页的地址和有焦点的输入框（`AXEnhancedUserInterface`
+  让 Chrome 把网页交给辅助功能；窗口的 `AXDocument`，焦点的 `AXRole`、`AXDOMIdentifier`、`AXNumberOfCharacters`，往上找到的 `AXWebArea` 的 `AXURL`）：
+  - 只在这个工具的登录网站（`Tool::pw_host`：`auth.openai.com`、`accounts.google.com`，https）的页面上，框也要在这个网站的页面里（别的网站嵌进来的不填）；
+  - Google 先问邮箱时（框的 id 是 `identifierId`、是空的）替它填这个账号的邮箱、回车；
+  - 焦点在空的密码框里、页面上写着这个账号的邮箱（不分大小写）时填密码（设 `AXValue`）、回车（`AXFrontmost` 以后 `CGEventPostToPid`）；页面上不是这个
+    账号的不填，说一声；
+  - 一次登录只填一次：填过以后又回到空的密码框（对方不认）说一声、改成自己输，不反复试；
+  - agy：登录完跳到 `AGY_REDIRECT`（`antigravity.google/oauth-callback`）那一页时，地址里的授权码（state 对得上这次登录的）也接住，交给 agy，不用贴
+    （`wait_answer` 每 0.2 秒看一眼终端，两边谁先到用谁）；Mac 上的 `login-page` 接住以后放进剪贴板、打到 stdout（`py login-fill` 退出码 0 / 3：复制好了 /
+    没复制成；2 是没有 Team 给的密码、没允许辅助功能、不是 agy 的登录网址：bash 照旧让用户把页面上的授权码抄回服务器），回到服务器的终端粘贴；
+  - 要点「继续」「允许」、要验证码的照常自己来（邮箱助手照旧盯着验证码）；盯到拿到授权码、登录结束为止，最多 30 分钟。
+  不用 Chrome 的调试接口（CDP）：要带 `--remote-debugging-*` 起 Chrome，页面知道自己被自动控制（`navigator.webdriver`），Google 不让这样登录；固定端口的
+  调试接口本机谁都连得上。辅助功能要运行 cca 的终端在「系统设置 › 隐私与安全性 › 辅助功能」里被允许（`AXIsProcessTrusted`）：没允许时说一声、弹出系统的
+  询问（`AXIsProcessTrustedWithOptions`），这次照旧自己输。App 里点「登录」用的是系统自带的「终端」：要允许的是它。ApplicationServices、CoreGraphics
+  用到时才 `dlopen`。Linux 上没有（AX 那一半只在 macOS 上编）：服务器上登录时自动填发生在 Mac 那一头。
+- 测试里（`home_swapped()`：HOME 换过时）`CCA_FAKE_AX` 指一份假的页面（`FakeScreen`：`{"trusted", "chrome", "pages": [{"url"（`{state}` 换成这次登录的）,
+  "field": {"secure", "id", "chars", "page"}, "texts", "auto"}]}`；提交以后翻到下一页，`auto` 是看几眼以后自己翻：像用户点了「继续」），做了什么
+  一行一句记在旁边的 `.log` 里（`TYPE 字`、`SUBMIT`、`FINISH`）。假的 Codex app-server 在 `$CCA_T/fill_wait` 在时等那份 `.log` 里有 `SUBMIT` 才当登录完
+  （`fill_wait`，`tests/tool/fake/mod.rs`）。
+- 导出的文件（有登录密码时是 version 3）：ChatGPT、Antigravity 账号那一行的 `password`（明文，文件本来就是 600），按工具记（同一个邮箱的两种账号各写
+  各的）；Claude 账号写了、version 1 / 2 的文件里写了说哪里不对，导入时照 `pw_ok` 查（说错处时不带密码）；`check` 一个账号一行（设上 / 去掉 / 换了，
+  不说密码），另有一行 `! ` 提醒这里不核对。没有登录密码的 Team 导出的还是 1 或者 2；3.8.8 及以前的 cca 导入不了 version 3（说先更新 cca）。
+- 旧版本：以前的 cca 不认得 `login_passwords`：那里登录时照旧自己输；以前的 cca 当管理员发布配置时会丢掉这一项，几位管理员要一起更新。
+- 没在真的登录页上试过（2026-11-30）：Google、OpenAI 的页面（框的 id、密码框、页面上写着邮箱的地方）、Chrome 交给辅助功能的样子、agy 登录完跳到的那一页都是照公开的说明和经验写的，只用假的页面测过（parity.md「还没补的」）。
+
 ## 测试
 
 - `tests/presence.rs` 里 Team 的服务器那几条（`flow`、`records_lost`、`cli`、`behind_proxy`；回归的 unit 一节收整个模块的结果）：真的服务器进程、真的 `ssh-keygen` 签名，客户端是照文档独立实现的
@@ -1113,6 +1170,16 @@ Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`�
   连的是 Team 给的、`_gui state` 的 `team_gmail`、`mail status`、`mail setup --account` 是 `mail_team`、`mail forget --account` 清掉本机的、去掉以后改回本机的）、
   11b3d（`cca team mail`：没设、终端里 Gmail 不认重问密码、存上只发给 dan-air、密码不进命令行和环境变量、列出、`off`、App 里的 `team.mail` 一页（带着原因重问）、
   没有这个账号是 `team_no_account`）；App 的契约测试（`TeamTests`、`MailTests`：解码、命令、「不再给」、提问会话做完了再问一次）。
+- 登录密码（3.8.9 起）：`tests/team.rs` 的 `login_passwords`（同一个邮箱的两种账号、没设时列出空的、`unsupported` / `no_account` / `ambiguous` / `usage` /
+  `not_admin`、只写账号时那一行、不合格的密码、存上只发给拿到这个账号的设备、一样的不发布、`py login-fill` 照假的页面填好提交、接住授权码放进剪贴板、
+  页面上不是这个账号不填、没允许辅助功能、别的工具的登录网址、`off`、导出导入（version 3、`check` 的两行）、`team map … -` 一起去掉、旧版本留下的不算也
+  不带回来）；`cargo test`：`password.rs`（`pw_ok`、`pw_names`、`put_passwords`）、`doc_shape`（连同 `login_passwords`）、`login_passwords_in_the_file`
+  （`config.rs`）、`fill.rs`（`decides_only_on_the_right_page`、`catches_the_agy_code`、`fills_once_and_catches_the_code`：假的页面）；regress 10f（`cca codex login`：
+  假的辅助功能填好提交、假 app-server 等 `SUBMIT`（`$T/fill_wait`）、没允许辅助功能照常登录）、10f2（`cca agy login`：填邮箱、密码，接住授权码不用贴（fd 3
+  是一直开着、没有内容的管道：`hold_tty`）；`cca agy login-page`：接住、放进剪贴板；没允许辅助功能照旧抄）、11b3d（`cca team password`：没设、终端里两遍
+  不一样重问、存上只发给 dan-air、密码不进命令行和环境变量、App 里的 `team.password` 一页（带着原因重问）、Claude 账号是 `team_unsupported`、没有这个账号是
+  `team_no_account`、列出、`off`；设着时的 `team devices --json` 进 `$T/guifx4`）；App 的契约测试（`TeamTests`：解码、命令、「不再给」、提问会话做完了再问一次；
+  `Generic`：`login_passwords` 只有邮箱）。
 - 账号表照配置改（`tests/team.rs` 的 `accounts_follow`）：加入以后 alice 的节点照 Team 的（说「按「测试组」的配置固定」）、补上别名，本来就有的
   账号只改节点、不记成 Team 加的；管理员多给一个账号加进来（记进 `team_added`），不再给了收起来（`parked`），再给回来照原来的键；不再给本来就有的
   那个，账号留着；被移除以后 Team 加的收起来。

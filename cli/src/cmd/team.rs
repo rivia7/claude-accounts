@@ -27,6 +27,7 @@ use doc::{admins_open, doc_admins_epoch, envelope_open, invite_decode, invite_pa
 
 mod admin;
 pub mod doc;
+pub use admin::password::team_password;
 
 /// 这个模块的子命令
 pub const CMDS: &[Cmd] = &[
@@ -60,6 +61,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("team-alias-lock", admin::cmd_team_alias_lock),
     Cmd::all("team-forwarder", admin::cmd_team_forwarder),
     Cmd::all("team-mail", admin::cmd_team_mail),
+    Cmd::all("team-password", admin::password::cmd_team_password),
     Cmd::all("team-name", admin::cmd_team_name),
     Cmd::all("team-publish", admin::cmd_team_publish),
     Cmd::all("team-admin", admin::cmd_team_admin),

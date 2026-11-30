@@ -6,6 +6,7 @@
 
 use super::accounts::toml_str;
 use super::keyshare::is_num;
+use super::login::fill::Filler;
 use super::settings::{read_toml_config, ConfigReadError, CODEX_VALUES};
 use super::usage::{capitalize, div_small, float_arg, hashable, py_max, type_error};
 use super::{arg, arity, Cmd};
@@ -1022,6 +1023,8 @@ fn login_steps(bin_: &str, limit: f64, end: f64, slot: &mut Option<Rpc>, login: 
         return Err(type_error(format!("expected str, bytes or os.PathLike object, not {}", url.py_repr())));
     };
     run_browser(url)?;
+    // Team 给了这个账号登录密码：在它专属的 Chrome 里自动填（login/fill.rs）；登录完、出错、取消时（离开这里）就不盯了
+    let _fill = proc::getenv("CCA_ACCOUNT").filter(|k| !k.is_empty()).and_then(|k| Filler::start(&k, None));
     let wanted = login.clone();
     let p = r.wait("account/login/completed", end, &|x: &V| {
         if !wanted.truthy() {

@@ -36,6 +36,7 @@
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
 | 桌面 App 多开、启动器、程序坞整理 | ✓ | ✓ | ✗ |
+| Team 给的登录密码，登录时在账号的 Chrome 里自动填（`cca team password`，3.8.9 起，team.md「登录密码」） | —（登录不用密码：登录邮件里的链接） | ✓（`auth.openai.com`） | ✓（`accounts.google.com`；登录完的授权码也接住，不用贴） |
 | 邮箱助手（登录邮件转发到一个 Gmail，登录时 cca 认出来交出去） | ✓（登录链接：在账号的 Chrome 里打开） | ✓（验证码：复制到剪贴板，3.8.1 起；格式还没拿真实的邮件核对过） | ✓（同左，Google 发的） |
 | 远程会话（会话宿主、接入、手机） | ✓ | ✓ | ✓ |
 | 做完了 / 在等你推给接着它的地方 | ✓（cca 带的钩子） | ✓（notify；在等你只在宿主里） | ✓（状态栏的命令） |
@@ -58,7 +59,8 @@
 
 ## 还没补的（能做，先后照用处排）
 1. **真机核对 Antigravity 剩下的**：`agy update` 从旧版升上来（1.5.19 时装不回旧版，等下一个版本，clients.md）；两个 Antigravity 账号会不会经 agy 的 authstore 互相影响（accounts.md「还没核实的」，要有第二个 Antigravity 账号）；没开 Cloud 结算的账号上福利页是什么样（usage.md「API 额度」）
-2. **拿真实的邮件核对邮箱助手的验证码规则**（3.8.1 起，mail.md「验证码」）：OpenAI、Google 的发件地址、标题、正文的说法是照公开的说明写的；头一回用时跑 `cca codex mail test` / `cca agy mail test`，不认的照真实的邮件改 `MAIL_RULES`。cca 不往网页里填东西：验证码只放进剪贴板，用户自己粘贴
+2. **拿真实的邮件核对邮箱助手的验证码规则**（3.8.1 起，mail.md「验证码」）：OpenAI、Google 的发件地址、标题、正文的说法是照公开的说明写的；头一回用时跑 `cca codex mail test` / `cca agy mail test`，不认的照真实的邮件改 `MAIL_RULES`。验证码只放进剪贴板，用户自己粘贴（cca 往网页里填的只有 Team 给的登录密码）
+3. **拿真的登录页核对自动填 Team 给的登录密码**（3.8.9 起，team.md「登录密码」）：Google 的邮箱页、密码页（`identifierId`、密码框、页面上写着邮箱的地方）、OpenAI 的密码页、Chrome 交给辅助功能的样子、agy 登录完跳到的那一页，都是照公开的说明和经验写的，只用假的页面测过；头一回真用时看一遍，不对的照真的页面改 `fill.rs` 的 `decide`
 
 ## 做不了的（卡在上游或 cca 的规矩，条件变了再做）
 - **Antigravity 的桌面 App 多开、启动器**：Antigravity 编辑器不认资料目录参数（`cca` 里 `agy_app_path` 那一段的注释），多开的实例会共用登录。要等它能按资料目录多开、登录也存在资料目录里（Claude App 多开只认 `--user-data-dir` 的规矩一样适用）

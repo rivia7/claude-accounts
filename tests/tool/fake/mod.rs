@@ -494,6 +494,23 @@ pub fn mail_code_wait(t: &str) -> R<Option<bool>> {
     Ok(Some(false))
 }
 
+/// 登录页上自动填的密码（cca 的 login/fill.rs；测试里是 CCA_FAKE_AX 指的假页面，做了什么记在它旁边的 .log 里）：$CCA_T/fill_wait 在时
+/// （内容是那份 .log 的路径），等 cca 在那里填好、提交（日志里有一行 SUBMIT，最多 20 秒）才当用户登录完了。None：没有这个文件
+pub fn fill_wait(t: &str) -> R<Option<bool>> {
+    let mark = join(&[t, "fill_wait"]);
+    if !exists(&mark) {
+        return Ok(None);
+    }
+    let log = py::strip(&read_text(&mark)?).to_string();
+    for _ in 0..200 {
+        if exists(&log) && read_text(&log)?.lines().any(|l| l == "SUBMIT") {
+            return Ok(Some(true));
+        }
+        sleep(0.1);
+    }
+    Ok(Some(false))
+}
+
 pub fn run_wait(argv: &[String]) -> R<i32> {
     cloexec_all();
     let st = std::process::Command::new(&argv[0])

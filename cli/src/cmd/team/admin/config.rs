@@ -10,15 +10,19 @@
 //!   它在各台设备上用哪个 Gmail 收登录、验证邮件（不一定是它注册用的邮箱，也可以就是）；不写时它自己的邮箱在 verify_inboxes 里就用它
 //!   自己的，写 false 是不用。这几项按邮箱记，同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用：导出时写在这个邮箱排在最前面的那一行
 //!   （工具照 claude、codex、agy 的先后），导入时写在哪一行都行，写了几处要写得一样。version 1 的文件（3.8.0、3.8.1 导出的）里账号写的是
-//!   "gmail": 地址、"gmail_password": 应用专用密码，照样认）,
+//!   "gmail": 地址、"gmail_password": 应用专用密码，照样认）；ChatGPT（codex）、Antigravity（agy）的账号还可以写 "password": 登录密码
+//!   （3.8.9 起，version 3：登录时在账号专属的 Chrome 里自动填，见 team/admin/password.rs；按工具记，同一个邮箱的两种账号各写各的；
+//!   Claude 的登录不用密码，Claude 账号不写）,
 //!  "verify_inboxes": {收验证邮件的邮箱: 应用专用密码}（3.8.2 起：一个邮箱一个密码，几个账号共用一个邮箱也只写一次；只列有账号用的）,
 //!  "alias_lock": true | false, "install_node": 节点（没指定是 ""）,
 //!  "mail_forwarders": [域名…]（Team 给的每个账号都信任的转发中转，不安全：没设时没有这一项；导入时没写就是不信任）,
 //!  "nodes": {"group": 策略组, "proxies": [节点定义…]} | null}
 //! ```
-//! 节点的定义带着密钥（密码、uuid），verify_inboxes 带着应用专用密码：文件只给自己读写（600），和根密钥一样当密码保管。设备、每台设备能用哪些账号不在里面（它们是这个
+//! 节点的定义带着密钥（密码、uuid），verify_inboxes 带着应用专用密码，password 是账号的登录密码：文件只给自己读写（600），和根密钥一样当密码保管。
+//! 导出时用得着哪一版就写哪一版（有登录密码是 3，有收验证邮件的邮箱是 2，都没有还写 1）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入。设备、每台设备能用哪些账号不在里面（它们是这个
 //! Team 自己的：导到别的 Team 里没有意义），导入时照旧。写错了的、不认得的项都不导（说出是哪几处），免得改动悄悄丢了
 
+use super::password::{doc_login_passwords, put_passwords, pw_ok, sort_pws, LoginPw, PW_MAX};
 use super::{admin_of, admin_save, alias_plan, default_aliases, fail, put_forwarders, put_gmail, settle};
 use crate::cmd::mail::{doc_acct_gmail, fwd_norm, gmail_pw_ok, team_fwd_check, FwdSet, Gmail, FWD_MAX, MAIL_ADDR_RE};
 use crate::core::model::cfg_load;
@@ -33,8 +37,8 @@ use crate::{dict, out};
 
 /// 导出的文件开头的 kind
 const KIND: &str = "cca-team-config";
-/// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起；导出时没有收验证邮件的邮箱还写 1）
-const VERSION: i64 = 2;
+/// 认得的最高的 version：2 是有 verify_inboxes 的（3.8.2 起），3 是账号里能写 password 的（3.8.9 起）。导出时写用得着的最低的那一版
+const VERSION: i64 = 3;
 /// cca team edit 改的那一份：Team 的目录里（只给自己读写，cca 启动的 Claude Code 读不到，cca restore 的备份不带它），改完就删
 const EDIT_FILE: &str = "edit.json";
 /// 列改动时一种最多列几个（多了说「等 N 个」）
@@ -59,6 +63,8 @@ struct Parsed {
     account_forwarders: Vec<(String, Vec<String>)>,
     /// 给账号设的收登录邮件的 Gmail [(邮箱, Gmail)]（照邮箱排好；一个收件邮箱只有一个应用专用密码）
     account_gmail: Vec<(String, Gmail)>,
+    /// 给 ChatGPT、Antigravity 账号设的登录密码 [(工具, 邮箱, 密码)]（照工具、邮箱排好）
+    login_passwords: Vec<LoginPw>,
     /// {"group", "proxies"} | null
     nodes: V,
 }
@@ -206,8 +212,14 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
     let config = a.dict("config").unwrap_or_default();
     let (accounts, inboxes) = export_accounts(&config, &alias_plan(a, &t.name).by_tool, &t.name);
     let fw = FwdSet::of(&config);
-    // 有收验证邮件的邮箱才写 version 2：没有的 Team 导出的文件，旧版本的 cca 照样能导入
-    let version: i64 = if inboxes.is_empty() { 1 } else { VERSION };
+    // 写用得着的最低的那一版（有登录密码才写 3，有收验证邮件的邮箱才写 2）：没用新写法的 Team 导出的文件，旧版本的 cca 照样能导入
+    let version: i64 = if !doc_login_passwords(&config).is_empty() {
+        VERSION
+    } else if !inboxes.is_empty() {
+        2
+    } else {
+        1
+    };
     let doc = dict! { "kind" => KIND, "version" => version, "team" => t.name.as_str(), "accounts" => accounts };
     if !inboxes.is_empty() {
         doc.set("verify_inboxes", inboxes);
@@ -230,7 +242,7 @@ fn export_doc(t: &Team, a: &Dict) -> Dict {
 /// 一个收件邮箱只写一个应用专用密码：照账号的先后取先用它的那个账号的（以前的版本里几个账号可能各存了一个不一样的：导入回去就都是这一个）
 fn export_accounts(config: &Dict, names: &Dict, team: &str) -> (Dict, Dict) {
     let all = config.dict("accounts").unwrap_or_default();
-    let (fw, gm) = (FwdSet::of(config), doc_acct_gmail(config));
+    let (fw, gm, pws) = (FwdSet::of(config), doc_acct_gmail(config), doc_login_passwords(config));
     let inbox_of = |e: &str| gm.iter().find(|(x, _)| x == e).map(|(_, g)| g);
     let inboxes = Dict::new();
     for tool in tools().iter() {
@@ -263,6 +275,10 @@ fn export_accounts(config: &Dict, names: &Dict, team: &str) -> (Dict, Dict) {
                     None if inboxes.has(&e) => row.set("verify_inbox", false),
                     None => {}
                 }
+            }
+            // 登录密码按工具记：每一行写自己的
+            if let Some((_, _, p)) = pws.iter().find(|(x, y, _)| *x == tool.name && **y == *e) {
+                row.set("password", p.as_str());
             }
             rows.set(&*e, row);
         }
@@ -308,14 +324,13 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     if d.str("kind").as_deref() != Some(KIND) {
         return Err(vec![format!("不是 cca team export 导出的 Team 配置（开头要有 \"kind\": \"{KIND}\"）")]);
     }
-    // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password
-    let v2 = match d.get("version") {
-        Some(V::Int(1)) => false,
-        Some(V::Int(VERSION)) => true,
+    // version 2 起账号里写 verify_inbox、应用专用密码集中在 verify_inboxes；1 是账号里的 gmail、gmail_password。3 起账号里还能写 password
+    let (v2, v3) = match d.get("version") {
+        Some(V::Int(n)) if (1..=VERSION).contains(&n) => (n >= 2, n >= 3),
         Some(V::Int(n)) if n > VERSION => {
             return Err(vec![format!("这份配置是新版本的 cca 导出的（version {n}）：先更新 cca（cca update）")])
         }
-        _ => return Err(vec!["version 应该是 1 或者 2".into()]),
+        _ => return Err(vec!["version 应该是 1、2 或者 3".into()]),
     };
     let mut errs: Vec<String> = Vec::new();
     const TOP: &[&str] =
@@ -331,6 +346,7 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     let (accounts, aliases) = (Dict::new(), Dict::new());
     let mut account_forwarders: Vec<(String, Vec<String>)> = Vec::new();
     let mut account_gmail: Vec<(String, Gmail)> = Vec::new();
+    let mut login_passwords: Vec<LoginPw> = Vec::new();
     // 单独给账号的那几项写在了哪个工具的那一行、写的是什么（按邮箱记：同一个邮箱写了几处要写得一样）
     let mut fwd_at: Vec<(String, &str, Vec<String>)> = Vec::new();
     let mut gm_at: Vec<(String, &str, Gmail)> = Vec::new();
@@ -362,15 +378,20 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                         errs.push(format!("{place}：写了两次"));
                         continue;
                     }
-                    let (node, alias, fwd, gm, inbox) = match &x {
-                        V::Str(s) => (s.trim().to_string(), None, None, (None, None), None),
+                    let (node, alias, fwd, gm, inbox, pw) = match &x {
+                        V::Str(s) => (s.trim().to_string(), None, None, (None, None), None, None),
                         V::Dict(o) => {
-                            // 单独给这个账号信任的转发中转、收验证邮件的邮箱：三种工具都有登录邮件；按邮箱记，同一个邮箱写了几处要写得一样
-                            let row: &[&str] = if v2 {
-                                &["node", "alias", "mail_forwarders", "verify_inbox"]
+                            // 单独给这个账号信任的转发中转、收验证邮件的邮箱：三种工具都有登录邮件；按邮箱记，同一个邮箱写了几处要写得一样。
+                            // 登录密码（version 3）只有登录用密码的工具（Tool::pw_host）有，按工具记
+                            let mut row: Vec<&str> = if v2 {
+                                vec!["node", "alias", "mail_forwarders", "verify_inbox"]
                             } else {
-                                &["node", "alias", "mail_forwarders", "gmail", "gmail_password"]
+                                vec!["node", "alias", "mail_forwarders", "gmail", "gmail_password"]
                             };
+                            let pw_here = v3 && !t.pw_host.is_empty();
+                            if pw_here {
+                                row.push("password");
+                            }
                             for k in o.keys().iter().filter(|k| !row.contains(&&***k)) {
                                 errs.push(match &**k {
                                     "gmail" | "gmail_password" => format!(
@@ -379,13 +400,18 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                                     "verify_inbox" => format!(
                                         "{place}：verify_inbox 是 version 2 的写法（3.8.2 起）：version 写 2，应用专用密码写在最外层的 verify_inboxes 里"
                                     ),
+                                    "password" if t.pw_host.is_empty() => {
+                                        format!("{place}：{} 账号的登录不用密码（登录邮件里的链接），不写 password", t.label)
+                                    }
+                                    "password" => format!("{place}：password 是 version 3 的写法（3.8.9 起）：version 写 3"),
                                     _ => format!("{place}：不认得「{k}」（能写的是 {}）", row.join("、")),
                                 });
                             }
                             let some = |k: &str| o.get(k).filter(|x| !x.is_none());
                             let gm = if v2 { (None, None) } else { (some("gmail"), some("gmail_password")) };
                             let node = o.str("node").map_or(String::new(), |n| n.trim().to_string());
-                            (node, some("alias"), some("mail_forwarders"), gm, some("verify_inbox").filter(|_| v2))
+                            let pw = some("password").filter(|_| pw_here);
+                            (node, some("alias"), some("mail_forwarders"), gm, some("verify_inbox").filter(|_| v2), pw)
                         }
                         _ => {
                             errs.push(format!("{place}：应该写节点的名字，或者 {{\"node\": 节点, \"alias\": 别名}}"));
@@ -486,6 +512,15 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
                                 continue;
                             }
                             None => inbox_at.push((email.clone(), t.label, w)),
+                        }
+                    }
+                    if let Some(p) = pw {
+                        match p.as_str().filter(|s| pw_ok(s)) {
+                            Some(s) => login_passwords.push((t.name, email.clone(), s.to_string())),
+                            None => {
+                                errs.push(format!("{place}：password 应该是登录密码（一行字，不能是空的，最长 {PW_MAX} 个字节）"));
+                                continue;
+                            }
                         }
                     }
                     nodes.set(email.as_str(), node.as_str());
@@ -594,8 +629,19 @@ fn parse(doc: &V) -> Result<Parsed, Vec<String>> {
     };
     account_forwarders.sort();
     account_gmail.sort_by(|a, b| a.0.cmp(&b.0));
+    sort_pws(&mut login_passwords);
     if errs.is_empty() {
-        Ok(Parsed { accounts, aliases, alias_lock, install_node, mail_forwarders, account_forwarders, account_gmail, nodes })
+        Ok(Parsed {
+            accounts,
+            aliases,
+            alias_lock,
+            install_node,
+            mail_forwarders,
+            account_forwarders,
+            account_gmail,
+            login_passwords,
+            nodes,
+        })
     } else {
         Err(errs)
     }
@@ -742,6 +788,7 @@ fn candidate(a: &Dict, p: &Parsed, team: &str) -> Dict {
     }
     put_forwarders(&config, &FwdSet { team: p.mail_forwarders.clone(), accts: p.account_forwarders.clone() });
     put_gmail(&config, &p.account_gmail);
+    put_passwords(&config, &p.login_passwords);
     config.set("nodes", p.nodes.clone());
     b.set("config", config);
     b.pop("alias_n");
@@ -904,6 +951,32 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
         lines.push(format!("收登录邮件的 Gmail {u} 换了应用专用密码（用它的账号：{}）", listed(es)));
         regm += 1;
     }
+    // 登录密码：一个账号一行、算一项（按工具；去掉了的账号上面说过了，不再说它的；不说密码本身）
+    let (old_pw, new_pw) = (doc_login_passwords(&oc), doc_login_passwords(&nc));
+    let (mut re_pw, mut pw_unchecked) = (0, false);
+    for tool in tools().iter() {
+        let pw_of = |l: &[LoginPw], e: &str| l.iter().find(|(x, y, _)| *x == tool.name && y == e).map(|(_, _, p)| p.clone());
+        let mut es: Vec<String> = old_pw
+            .iter()
+            .chain(&new_pw)
+            .filter(|(x, e, _)| *x == tool.name && na.dict(tool.name).is_some_and(|m| m.has(e)))
+            .map(|(_, e, _)| e.clone())
+            .collect();
+        es.sort();
+        es.dedup();
+        for e in es {
+            let (o, n) = (pw_of(&old_pw, &e), pw_of(&new_pw, &e));
+            let say = match (&o, &n) {
+                (None, Some(_)) => "设上（登录时在专属的 Chrome 里自动填）",
+                (Some(_), None) => "去掉（登录时自己输）",
+                (Some(x), Some(y)) if x != y => "换了",
+                _ => continue,
+            };
+            lines.push(format!("{} {e} 的登录密码：{say}", tool.label));
+            re_pw += 1;
+            pw_unchecked |= n.is_some();
+        }
+    }
     let count =
         [added.len(), removed.len(), moved.len(), renamed.len(), n_add.len(), n_mod.len(), n_rm.len()].iter().sum::<usize>()
             + usize::from(regroup)
@@ -911,12 +984,16 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
             + usize::from(reinstall)
             + usize::from(refwd)
             + reown
-            + regm;
+            + regm
+            + re_pw;
     if unchecked {
         lines.push(
             "! 文件里给的应用专用密码这里不登录 Gmail 核对：写错了的话，各台设备上登录时才会说（cca team mail 改的会先核对）"
                 .into(),
         );
+    }
+    if pw_unchecked {
+        lines.push("! 登录密码这里不核对：写错了的话，登录时自动填进去对方不认（登录的那台设备上会说，改成自己输）".into());
     }
     if here.is_some() {
         let mut said: Vec<&str> = Vec::new();
@@ -971,10 +1048,10 @@ mod tests {
             ["不是 cca team export 导出的 Team 配置（开头要有 \"kind\": \"cca-team-config\"）"]
         );
         assert_eq!(
-            errs(r#"{"kind": "cca-team-config", "version": 3, "accounts": {}}"#),
-            ["这份配置是新版本的 cca 导出的（version 3）：先更新 cca（cca update）"]
+            errs(r#"{"kind": "cca-team-config", "version": 4, "accounts": {}}"#),
+            ["这份配置是新版本的 cca 导出的（version 4）：先更新 cca（cca update）"]
         );
-        assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), ["version 应该是 1 或者 2"]);
+        assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), ["version 应该是 1、2 或者 3"]);
         assert!(
             parsed(r#"{"kind": "cca-team-config", "version": 2, "accounts": {}}"#).account_gmail.is_empty(),
             "2 不写 verify_inboxes 也行"
@@ -1383,6 +1460,100 @@ mod tests {
                 "账号 b@x.com 收登录邮件的 Gmail：inbox.b@example.com → 没有"
             ],
             "b 排到了第 1 个、没写别名：照位置是 Lab-1"
+        );
+    }
+
+    #[test]
+    fn login_passwords_in_the_file() {
+        // version 3（3.8.9 起）：ChatGPT、Antigravity 账号那一行的 password 是它的登录密码，按工具记（同一个邮箱的两种账号各写各的）；
+        // Claude 的登录不用密码。说错处时不带密码
+        let long = "x".repeat(PW_MAX + 1);
+        let e = errs(&format!(
+            r#"{{"kind": "cca-team-config", "version": 3,
+            "accounts": {{"claude": {{"a@x.com": {{"node": "US-A", "password": "pw-a"}}}},
+                         "codex": {{"b@x.com": {{"node": "US-A", "password": ""}}, "c@x.com": {{"node": "US-A", "password": "two\nlines"}},
+                                   "d@x.com": {{"node": "US-A", "password": 12345678}}, "g@x.com": {{"node": "US-A", "pasword": "pw-g"}}}},
+                         "agy": {{"e@x.com": {{"node": "US-A", "password": "{long}"}}}}}}}}"#
+        ));
+        let bad = "password 应该是登录密码（一行字，不能是空的，最长 256 个字节）";
+        assert_eq!(
+            e,
+            [
+                "Claude 的 a@x.com：Claude 账号的登录不用密码（登录邮件里的链接），不写 password".to_string(),
+                format!("Codex 的 b@x.com：{bad}"),
+                format!("Codex 的 c@x.com：{bad}"),
+                format!("Codex 的 d@x.com：{bad}"),
+                "Codex 的 g@x.com：不认得「pasword」（能写的是 node、alias、mail_forwarders、verify_inbox、password）".to_string(),
+                format!("Antigravity 的 e@x.com：{bad}"),
+            ]
+        );
+        assert!(!e.iter().any(|l| l.contains("pw-") || l.contains("xxxx")), "不说密码");
+        assert_eq!(
+            errs(
+                r#"{"kind": "cca-team-config", "version": 2, "accounts": {"agy": {"e@x.com": {"node": "US-A", "password": "pw"}}}}"#
+            ),
+            ["Antigravity 的 e@x.com：password 是 version 3 的写法（3.8.9 起）：version 写 3"]
+        );
+        assert_eq!(
+            errs(
+                r#"{"kind": "cca-team-config", "version": 3, "accounts": {"claude": {"a@x.com": {"node": "US-A", "pasword": "pw"}}}}"#
+            ),
+            ["Claude 的 a@x.com：不认得「pasword」（能写的是 node、alias、mail_forwarders、verify_inbox）"],
+            "Claude 的那一行不列 password"
+        );
+        // 合格的：空格照原样留着（密码里可以有空格），照工具、邮箱排好
+        let p = parsed(
+            r#"{"kind": "cca-team-config", "version": 3,
+            "accounts": {"agy": {"f@x.com": "US-A", "e@x.com": {"node": "US-A", "password": "g-pw"}},
+                         "codex": {"e@x.com": {"node": "US-A", "password": " pass word "}}}}"#,
+        );
+        assert_eq!(
+            p.login_passwords,
+            [("codex", "e@x.com".to_string(), " pass word ".to_string()), ("agy", "e@x.com".to_string(), "g-pw".to_string())]
+        );
+        // 换上：a 里 agy 的 e 是旧密码、f 有密码；文件里 f 没写（去掉）、Codex 的 e 新设上
+        let a = d(r#"{"alias_n": {"codex": 1, "agy": 2}, "config": {"accounts": {"codex": {"e@x.com": "US-A"}, "agy": {"e@x.com": "US-A", "f@x.com": "US-A"}},
+            "tool_aliases": {"codex": {"e@x.com": "Lab-1"}, "agy": {"e@x.com": "Lab-1", "f@x.com": "Lab-2"}}, "aliases": {},
+            "login_passwords": {"agy": {"e@x.com": "old-pw", "f@x.com": "f-pw"}}, "nodes": null}}"#)
+        .as_dict()
+        .expect("对象");
+        let b = candidate(&a, &p, "Lab");
+        assert_eq!(
+            js(&b.dict("config").expect("有").at("login_passwords")),
+            r#"{"codex": {"e@x.com": " pass word "}, "agy": {"e@x.com": "g-pw"}}"#
+        );
+        let ch = changes(&a, &b, &None, "Lab");
+        assert_eq!(
+            ch.lines,
+            [
+                "改别名：Antigravity f@x.com：Lab-2 → Lab-1、Antigravity e@x.com：Lab-1 → Lab-2",
+                "Codex e@x.com 的登录密码：设上（登录时在专属的 Chrome 里自动填）",
+                "Antigravity e@x.com 的登录密码：换了",
+                "Antigravity f@x.com 的登录密码：去掉（登录时自己输）",
+                "! 登录密码这里不核对：写错了的话，登录时自动填进去对方不认（登录的那台设备上会说，改成自己输）",
+            ]
+        );
+        assert_eq!(ch.count, 5);
+        assert!(!ch.lines.iter().any(|l| l.contains("pass word") || l.contains("g-pw") || l.contains("old-pw")), "不说密码");
+        assert_eq!(changes(&b, &candidate(&b, &p, "Lab"), &None, "Lab").count, 0, "一样的：不算改动");
+        // 导出：每一行写自己的（Codex 和 Antigravity 的 e 各是各的）；没有密码的那一行不写
+        let (accounts, _) = export_accounts(&b.dict("config").expect("有"), &Dict::new(), "Lab");
+        assert_eq!(
+            js(&V::Dict(accounts)),
+            concat!(
+                r#"{"claude": {}, "codex": {"e@x.com": {"node": "US-A", "password": " pass word "}}, "#,
+                r#""agy": {"f@x.com": {"node": "US-A"}, "e@x.com": {"node": "US-A", "password": "g-pw"}}}"#
+            )
+        );
+        // 去掉了的账号：给它的密码跟着去掉，只说去掉了这个账号
+        let p2 = parsed(
+            r#"{"kind": "cca-team-config", "version": 3, "accounts": {"codex": {"e@x.com": {"node": "US-A", "password": " pass word "}}}}"#,
+        );
+        let b2 = candidate(&b, &p2, "Lab");
+        assert!(!b2.dict("config").and_then(|c| c.dict("login_passwords")).is_some_and(|m| m.has("agy")));
+        assert_eq!(
+            changes(&b, &b2, &None, "Lab").lines,
+            ["去掉 2 个账号：Antigravity f@x.com、Antigravity e@x.com（各台设备上收起来，登录留着）"]
         );
     }
 

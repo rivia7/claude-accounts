@@ -72,6 +72,9 @@ pub struct Tool {
     /// 登录页的域名（补 login_hint）
     pub login_hosts: &'static [&'static str],
     pub login_paths: &'static [&'static str],
+    /// 登录时在哪个网站上输登录密码（Team 给的登录密码在账号专属的 Chrome 里自动填，只填在这个域名的页面上：login/fill.rs）；
+    /// 空的是这个工具的登录不用密码（Claude：登录邮件里的链接）
+    pub pw_host: &'static str,
     /// 邮箱助手认哪几种登录邮件
     pub mail_rules: &'static [&'static str],
     /// 查不了用量时的提示
@@ -295,6 +298,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             billing_url: "https://platform.claude.com/settings/billing",
             login_hosts: &["claude.com", "claude.ai", "platform.claude.com", "console.anthropic.com"],
             login_paths: &["/oauth/authorize"],
+            pw_host: "",
             mail_rules: &["claude-login"],
             product: "Claude Code",
             usage_windows: &["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_oauth_apps"],
@@ -337,6 +341,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             billing_url: "https://platform.openai.com/settings/organization/billing/overview",
             login_hosts: &["auth.openai.com"],
             login_paths: &["/oauth/authorize"],
+            pw_host: "auth.openai.com",
             mail_rules: &["openai-code"],
             product: "Codex",
             usage_windows: &["five_hour", "seven_day"],
@@ -380,6 +385,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             billing_url: "https://me.developers.google.com/benefits",
             login_hosts: &["accounts.google.com"],
             login_paths: &["/o/oauth2/auth", "/o/oauth2/v2/auth"],
+            pw_host: "accounts.google.com",
             mail_rules: &["google-code"],
             product: "Antigravity",
             usage_windows: &[],

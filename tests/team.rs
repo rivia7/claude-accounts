@@ -49,6 +49,7 @@ pub const MODULE: Module = Module {
         case!(mail_forwarders),
         case!(account_forwarders),
         case!(account_gmail),
+        case!(login_passwords),
         case!(nodes),
         case!(nodes_prune),
         case!(spec_admin),
@@ -2393,6 +2394,179 @@ fn account_gmail(t: &mut Ctx) {
     drop(px);
 }
 
+/// 给 ChatGPT、Antigravity 账号设登录密码（cca team password Team 账号 …，3.8.9 起是配置里的 login_passwords，按工具记）：Claude 账号不行
+/// （登录不用密码），同一个邮箱两种账号都有时要写 工具:邮箱；密码经 stdin，样子不对的不存（不登录核对）；只发给拿到这个账号的设备，
+/// 名单（team devices --json）里只有邮箱；设备上登录 Antigravity 账号时在它专属的 Chrome 里（假的辅助功能：CCA_FAKE_AX）填好、提交，
+/// 接住登录完跳到的那一页上的授权码（login-fill）；导出的文件里写在账号那一行（version 3），导入的说一声、不说密码；Team 里去掉这个账号时
+/// 跟着去掉，旧版本留下的不算
+fn login_passwords(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    // carol 有 ChatGPT、Antigravity 两种账号（两家的账号，密码各是各的），dave 只有 Antigravity 的
+    assert_eq!(lines(&admin, &["team-map", tid, "agy", "carol@example.com", "US-A"]).len(), 1);
+    assert_eq!(lines(&admin, &["team-map", tid, "agy", "dave@example.com", "US-B"]).len(), 1);
+    // m 拿到 Antigravity 的 dave 和 ChatGPT 的 carol，n 只拿到 Claude 的 bob
+    let m = fx.device("m");
+    with_nodes(&m);
+    let link = invite(&admin, tid, "m-mini", &["--accounts", "agy:dave@example.com,codex:carol@example.com"]).0;
+    lines_in(&m, &["team-join"], &link);
+    let n = fx.device("n");
+    with_nodes(&n);
+    lines_in(&n, &["team-join"], &invite(&admin, tid, "n-mini", &["--accounts", "claude:bob@example.com"]).0);
+    team_apply_as(&m, Some("agy"));
+    team_apply_as(&m, Some("codex"));
+    team_apply(&n);
+    let n_seq = doc(&n, tid).0;
+    let set = |who: &str, pw: &str| admin.run_with(&["team-password", tid, who, "set"], pw, &[]);
+    let none = obj! { "codex" => list![], "agy" => list![] };
+    // 看：没设；登录用密码的工具都列上（App 照它知道哪几种账号能设）
+    assert_eq!(lines(&admin, &["team-password", tid]), [tid, "测试组"]);
+    assert_eq!(devices(&admin, tid)["login_passwords"], none);
+    // 只认这个 Team 里 ChatGPT、Antigravity 的账号（大写照小写认）；一个邮箱两种账号都有时要写工具
+    assert_eq!(code(&admin, &["team-password", tid, "alice@example.com"]), "unsupported", "Claude 账号的登录不用密码");
+    assert_eq!(code(&admin, &["team-password", tid, "claude:bob@example.com"]), "unsupported");
+    assert_eq!(code(&admin, &["team-password", tid, "nobody@example.com"]), "no_account");
+    assert_eq!(code(&admin, &["team-password", tid, "codex:dave@example.com"]), "no_account", "dave 只是 Antigravity 的账号");
+    assert_eq!(code(&admin, &["team-password", tid, "carol@example.com"]), "ambiguous");
+    assert_eq!(
+        lines(&admin, &["team-password", tid, "agy:Carol@Example.com"]),
+        [tid, "测试组", "agy\tcarol@example.com\t0\tAntigravity\taccounts.google.com"]
+    );
+    assert_eq!(
+        lines(&admin, &["team-password", tid, "Dave@example.com"])[2],
+        "agy\tdave@example.com\t0\tAntigravity\taccounts.google.com"
+    );
+    assert_eq!(
+        lines(&admin, &["team-password", tid, "codex:carol@example.com"])[2],
+        "codex\tcarol@example.com\t0\tCodex\tauth.openai.com"
+    );
+    assert_eq!(code(&admin, &["team-password", tid, "dave@example.com", "on"]), "usage");
+    assert_eq!(code(&m, &["team-password", tid]), "not_admin");
+    // 样子不对的不存（空的、有换行这些控制字符、太长）；结尾的一个换行不算，前后的空格照原样
+    let long = "x".repeat(257);
+    for bad in ["", "\n", "two\nlines", "tab\there", long.as_str()] {
+        let r = set("dave@example.com", bad);
+        assert!(r.code == 1 && r.out.starts_with("bad_password\t"), "{bad:?}：{} {}", r.out, r.err);
+    }
+    assert_eq!(lines(&admin, &["team-password", tid]), [tid, "测试组"], "没存");
+    // 存上：只发给拿到 dave 的两台（建 Team 的这台和 m）；名单里只有邮箱
+    let r = set("agy:dave@example.com", " Google pw 1 \n");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\nagy\ndave@example.com\n2\n"), "{}", r.err);
+    assert_eq!(lines(&admin, &["team-password", tid]), [tid, "测试组", "agy\tdave@example.com\tAntigravity"]);
+    assert_eq!(devices(&admin, tid)["login_passwords"], obj! { "codex" => list![], "agy" => list!["dave@example.com"] });
+    assert_not_in("Google pw", &admin.ok(&["team-devices", tid, "--json"]));
+    let r = set("agy:dave@example.com", " Google pw 1 ");
+    assert_eq!((r.code, r.out.as_str()), (0, "测试组\nagy\ndave@example.com\n0\n"), "一样的：配置没变：{}", r.err);
+    // 同一个邮箱的 ChatGPT 账号是另一个：各设各的
+    assert_eq!(set("codex:carol@example.com", "OpenAI pw 1").code, 0);
+    let both = obj! { "codex" => list!["carol@example.com"], "agy" => list!["dave@example.com"] };
+    assert_eq!(devices(&admin, tid)["login_passwords"], both);
+    m.ok(&["team-sync"]);
+    n.ok(&["team-sync"]);
+    let pws =
+        obj! { "codex" => obj! { "carol@example.com" => "OpenAI pw 1" }, "agy" => obj! { "dave@example.com" => " Google pw 1 " } };
+    assert_eq!(doc(&m, tid).1["login_passwords"], pws);
+    assert_eq!(doc(&n, tid).0, n_seq, "没拿到这两个账号的设备：配置不变");
+    // 设备上：登录 dave（Antigravity）时在它专属的 Chrome 里（假的辅助功能：CCA_FAKE_AX 指的页面，做了什么记在旁边的 .log 里）
+    // 填好密码、提交，接住登录完跳到的那一页上的授权码（state 照登录网址里的），放进剪贴板（假的 pbcopy）、打到 stdout
+    m.fake("pbcopy", "cat > \"$HOME/clipboard\"");
+    let agy_keys = fsx::read_json(m.cca.join("agy.json"));
+    let dkey = key_list(&agy_keys).into_iter().find(|k| k.contains("dave@example.com")).expect("dave 加进来了").to_string();
+    let ax = fx.d.join("ax.json");
+    let ax_log = fx.d.join("ax.json.log");
+    fsx::write(
+        &ax,
+        r#"{"pages": [{"url": "https://accounts.google.com/v3/signin/challenge/pwd", "field": {"secure": true}, "texts": ["Dave@Example.com"]},
+            {"url": "https://accounts.google.com/signin/oauth/consent", "auto": 2},
+            {"url": "https://antigravity.google/oauth-callback?code=4/good-fill&state={state}"}]}"#,
+    );
+    let url = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com&code_challenge=CC\
+               &code_challenge_method=S256&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid\
+               &state=st-fill1&login_hint=dave%40example.com";
+    let env = [("CCA_TOOL", "agy"), ("CCA_FAKE_AX", path_str(&ax))];
+    let r = m.run_with(&["login-fill", dkey.as_str(), url, "20"], "", &env);
+    assert_eq!((r.code, r.out.as_str()), (0, "4/good-fill\n"), "{}", r.err);
+    assert_eq!(fsx::read_text(m.home.join("clipboard")), "4/good-fill");
+    assert_eq!(fsx::read_text(&ax_log), "TYPE  Google pw 1 \nSUBMIT\nFINISH\n");
+    assert_in("的登录密码是「测试组」给的：会在它专属的 Chrome 里自动填好、提交", &r.err);
+    assert_in("已填好「测试组」给的密码、提交", &r.err);
+    assert_not_in("Google pw", &r.err);
+    // 页面上不是 dave 的登录：不填（这一页放完就不再看：没等到授权码）
+    fs::remove_file(&ax_log).expect("删得了");
+    fsx::write(
+        &ax,
+        r#"{"pages": [{"url": "https://accounts.google.com/pwd", "field": {"secure": true}, "texts": ["eve@example.com"], "auto": 3}]}"#,
+    );
+    let r = m.run_with(&["login-fill", dkey.as_str(), url, "20"], "", &env);
+    assert_eq!((r.code, r.out.as_str()), (1, ""), "{}", r.err);
+    assert_eq!(fsx::read_text(&ax_log), "FINISH\n");
+    assert_in("登录页上不是 dave@example.com 的登录：没有自动填密码", &r.err);
+    // 自动填不了的（退出码 2：bash 照旧让用户自己抄授权码）：终端没被允许用辅助功能（说去哪里允许）、不是 agy 的登录网址、这个工具里没给密码
+    fsx::write(&ax, r#"{"trusted": false}"#);
+    let r = m.run_with(&["login-fill", dkey.as_str(), url, "20"], "", &env);
+    assert_eq!((r.code, r.out.as_str()), (2, ""), "{}", r.err);
+    assert_in("「系统设置 › 隐私与安全性 › 辅助功能」", &r.err);
+    let codex_url = "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback\
+                     &code_challenge=CC&code_challenge_method=S256&state=st-x";
+    for (u, tool) in [(codex_url, "agy"), (url, "codex")] {
+        let r = m.run_with(&["login-fill", dkey.as_str(), u, "20"], "", &[("CCA_TOOL", tool), ("CCA_FAKE_AX", path_str(&ax))]);
+        assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (2, "", ""), "{tool} {u}");
+    }
+    // 不再给：发布；设备上改回自己输（login-fill 退出码 2，不说话）
+    assert_eq!(lines(&admin, &["team-password", tid, "agy:dave@example.com", "off"]), ["测试组", "agy", "dave@example.com", "2"]);
+    assert_eq!(lines(&admin, &["team-password", tid, "agy:dave@example.com", "off"]), ["测试组", "agy", "dave@example.com", "0"]);
+    assert_eq!(devices(&admin, tid)["login_passwords"], obj! { "codex" => list!["carol@example.com"], "agy" => list![] });
+    m.ok(&["team-sync"]);
+    assert_eq!(doc(&m, tid).1["login_passwords"], obj! { "codex" => obj! { "carol@example.com" => "OpenAI pw 1" } });
+    fsx::write(&ax, r#"{"pages": []}"#);
+    let r = m.run_with(&["login-fill", dkey.as_str(), url, "20"], "", &env);
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (2, "", ""));
+    // 导出（version 3）：登录密码写在账号那一行（按工具：carol 的 ChatGPT 账号那一行有，Antigravity 的那一行没有）；导入一份给 dave 的：
+    // 说一声不核对，不说密码，不用另外同意
+    let f = fx.d.join("team.json");
+    let fs_ = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, fs_]);
+    let mut j = fsx::read_json(&f);
+    assert_eq!(j["version"].i64(), 3, "有登录密码");
+    assert_eq!(j["accounts"]["codex"]["carol@example.com"]["password"].str(), "OpenAI pw 1");
+    assert!(!j["accounts"]["agy"]["carol@example.com"].obj().contains_key("password"), "按工具记");
+    sub(&mut j, &["accounts", "agy", "dave@example.com"]).insert("password", Value::from("Google pw 2"));
+    put(&f, &j);
+    let ck = lines(&admin, &["team-config", "check", tid, fs_]);
+    let said = ck[8..].join("\n");
+    assert_in("Antigravity dave@example.com 的登录密码：设上（登录时在专属的 Chrome 里自动填）", &said);
+    assert_in("! 登录密码这里不核对", &said);
+    assert_not_in("pw 2", &ck.join("\n"));
+    assert_not_in("pw 1", &ck.join("\n"));
+    assert_eq!((ck[2].as_str(), ck[6].as_str()), ("1", "-"), "一项改动；不用另外同意：{ck:?}");
+    assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]).len(), 1);
+    m.ok(&["team-sync"]);
+    assert_eq!(doc(&m, tid).1["login_passwords"]["agy"]["dave@example.com"].str(), "Google pw 2");
+    // Team 里去掉 dave：给它的跟着去掉（以后再加回来的同一个账号不会悄悄又带着这个密码）
+    lines(&admin, &["team-map", tid, "agy", "dave@example.com", "-"]);
+    let carol_only = obj! { "codex" => list!["carol@example.com"], "agy" => list![] };
+    assert_eq!(devices(&admin, tid)["login_passwords"], carol_only);
+    assert_eq!(lines(&admin, &["team-map", tid, "agy", "dave@example.com", "US-B"]).len(), 1);
+    assert_eq!(
+        lines(&admin, &["team-password", tid, "agy:dave@example.com"])[2],
+        "agy\tdave@example.com\t0\tAntigravity\taccounts.google.com"
+    );
+    // 以前的 cca 当管理员去掉账号时不清给它的（不认得这一项）：留下的不算，这个账号加回来也不带（管理员的命令读配置时先去掉，存盘时一起写回）
+    lines(&admin, &["team-map", tid, "agy", "dave@example.com", "-"]);
+    let path = tdir(&admin, tid).join("admin.json");
+    let mut a = fsx::read_json(&path);
+    let stale = obj! { "codex" => obj! { "carol@example.com" => "OpenAI pw 1" }, "agy" => obj! { "dave@example.com" => "old pw" } };
+    sub(&mut a, &["config"]).insert("login_passwords", stale);
+    put(&path, &a);
+    assert_eq!(devices(&admin, tid)["login_passwords"], carol_only, "不在 Team 里的账号的不算");
+    assert_eq!(lines(&admin, &["team-map", tid, "agy", "dave@example.com", "US-B"]).len(), 1);
+    assert_eq!(devices(&admin, tid)["login_passwords"], carol_only, "加回来的 dave 不带旧版本留下的");
+    let saved = fsx::read_json(&path)["config"]["login_passwords"].clone();
+    assert_eq!(saved, obj! { "codex" => obj! { "carol@example.com" => "OpenAI pw 1" } }, "存盘时一起去掉了");
+}
+
 /// Team 的节点（cca team node）：列出来不带密钥；加、复制（整份复制，密钥不出这台设备）、去掉；还有账号、别的节点、安装客户端
 /// 用着的去不掉；没人用的节点不改各台设备的配置，有账号走它了才发出去；实测用的临时内核配置；照实测的结果判断
 fn nodes(t: &mut Ctx) {
@@ -3309,7 +3483,7 @@ fn config_file(t: &mut Ctx) {
     let bad = fx.d.join("bad.json");
     for (v, why) in [
         (with(&e, "accounts", obj! { "claude" => obj! { "nope" => "US-A" } }), "Claude 的 nope：不是邮箱"),
-        (with(&e, "version", 3), "这份配置是新版本的 cca 导出的（version 3）：先更新 cca（cca update）"),
+        (with(&e, "version", 4), "这份配置是新版本的 cca 导出的（version 4）：先更新 cca（cca update）"),
         (with(&e, "verify_inboxes", obj! { "inbox@example.com" => "abcdefghijklmnop" }), "verify_inboxes 是 version 2 的写法"),
         (with(&e, "install_node", "US-Z"), "install_node「US-Z」不是 nodes 里定义的节点"),
         (with(&e, "extra", 1), "不认得「extra」"),

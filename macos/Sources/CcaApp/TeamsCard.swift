@@ -216,6 +216,14 @@ private struct TeamAdminSection: View {
                         Divider()
                         TeamGmailBlock(team: team, gmail: gmail, accounts: mailAccts)
                     }
+                    // 登录密码（cca 3.8.9 起才给 login_passwords）：只列登录用密码的那几种账号（login_passwords 里列着的工具），一个都没有时不放
+                    if let pws = doc.loginPasswords {
+                        let pwAccts = accounts.filter { pws[$0.tool.rawValue] != nil }
+                        if !pwAccts.isEmpty {
+                            Divider()
+                            TeamPasswordBlock(team: team, set: pws, accounts: pwAccts)
+                        }
+                    }
                 } else if !loading, snap?.error == nil {
                     Text("尚未查询服务器").font(.callout).foregroundStyle(.secondary)
                 }
@@ -478,6 +486,65 @@ private struct TeamGmailBlock: View {
             }
             Text("应用专用密码跟着配置加密发给拿到这个账号的设备，只在那里用，那台设备的用户读得到它：最好每个账号用一个只收它的登录邮件的 Gmail。"
                  + "移除设备收不回已经发出去的密码，要在 Google 账号里撤销它、建一个新的再设。设备上自己配的不再算数；还没更新的旧版本 cca 不认得（那里照它自己配的）。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// 这个 Team 给的 ChatGPT、Antigravity 账号的登录密码（`cca team password`，cca 3.8.9 起）：设了的账号一个一行（「修改…」「不再给」），
+/// 标题上的「给一个账号设…」列出还没设的。设、改是提问会话（输两遍密码）；`team devices --json` 只给设了哪些账号，密码不到 App 里
+private struct TeamPasswordBlock: View {
+    @Environment(AppModel.self) private var model
+    let team: TeamEntry
+    /// 工具 → 设了登录密码的邮箱
+    let set: [String: [String]]
+    /// 这个 Team 里登录用密码的那几种账号（排好的）
+    let accounts: [TeamAccount]
+
+    private func has(_ a: TeamAccount) -> Bool { set[a.tool.rawValue]?.contains(a.email) == true }
+
+    var body: some View {
+        let unset = accounts.filter { !has($0) }
+        let rows = accounts.filter { has($0) }
+        let busy = model.teamBusy || model.flow != nil
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("登录密码").font(.headline)
+                Spacer(minLength: 8)
+                if !unset.isEmpty {
+                    Menu {
+                        ForEach(unset) { a in
+                            Button("\(Texts.product(a.tool))：" + (nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email)) {
+                                model.setTeamPassword(team, account: a)
+                            }
+                        }
+                    } label: {
+                        Label("给一个账号设…", systemImage: "key")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.glass)
+                    .controlSize(.regular)
+                    .fixedSize()
+                    .disabled(busy)
+                    .help("给这个 Team 的一个 ChatGPT、Antigravity 账号设登录密码：拿到这个账号的设备登录它时，在它专属的 Chrome 里自动填好、提交")
+                }
+            }
+            if rows.isEmpty {
+                InfoRow(Text("没给哪个账号设：各台设备上登录时自己输密码"), systemImage: "key") { EmptyView() }
+            }
+            ForEach(rows) { a in
+                InfoRow(Text(Texts.teamAccountPassword(a)), systemImage: "key.fill") {
+                    RowAction("修改…", systemImage: "pencil") { model.setTeamPassword(team, account: a) }
+                        .help("这个账号改了密码以后，在这里换成新的")
+                    RowAction("不再给", systemImage: "xmark.circle") { model.clearTeamPassword(team, account: a) }
+                        .help("拿到这个账号的设备登录时改回自己输密码")
+                }
+                .disabled(busy)
+            }
+            Text("密码跟着配置加密发给拿到这个账号的设备，那台设备的用户读得到它：只把这个账号给信得过的设备。登录时只填在 OpenAI、Google 的登录页上、"
+                 + "页面上是这个账号时；那台 Mac 要在「系统设置 › 隐私与安全性 › 辅助功能」里允许运行 cca 的终端（App 里点「登录」用的是「终端」）。"
+                 + "这里不核对密码：输错了，登录时对方不认，那台设备上会说、改成自己输。还没更新的旧版本 cca 不认得（那里照旧自己输）。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

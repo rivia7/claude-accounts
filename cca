@@ -3037,7 +3037,7 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	# 它给出这一行。用这个账号专属的 Chrome、经同一个节点打开登录页，接住登录后跳回 localhost 的验证码（code#state），放进剪贴板、
 	# 打到 stdout。节点按摘要认（两边叫法可以不同）；这台 Mac 上还没有这个账号时问要不要用同一个节点加上它。
 	# agy 的登录页登录后跳到 antigravity.google 的页面上显示授权码（不回 localhost）：只打开登录页，用户自己把授权码抄回服务器
-	local who="" node="" nid="" alias="" url="" key code rc plan LP_KEY LP_NODE LP_ALIAS
+	local who="" node="" nid="" alias="" url="" key code rc plan LP_KEY LP_NODE LP_ALIAS watching
 	local use="用法: ${CMD} login-page <账号> [--alias 别名] [--node 节点 [--node-id 摘要]] <登录网址>"
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -3068,11 +3068,26 @@ cmd_login_page() {   # cca [codex|agy] login-page <账号> [--alias 别名] [--n
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
 	if [ "$TOOL" = agy ]; then
 		info "正在 ${ACC_NAME} 专属的浏览器里打开 Google 的登录页（经 ${ACC_PROXY:-直连} → ${ACC_NODE}）${ACC_EMAIL:+，请用 ${ACC_EMAIL} 登录}"
-		open_chrome "$(py login-url "$ACC_KEY" "$url" || printf '%s' "$url")" || exit 1   # 补上 login_hint（服务器上一般已经补过）
+		url=$(py login-url "$ACC_KEY" "$url" || printf '%s' "$url")   # 补上 login_hint（服务器上一般已经补过）
+		open_chrome "$url" || exit 1
+		# 邮箱助手（配置过、开着自动的话）：Google 要验证码时，邮件一到就复制到剪贴板
+		watching=""
+		if py mail-ready "$ACC_KEY" auto; then mail_watch_start; watching=1; fi
+		# Team 给了这个账号登录密码：在它专属的 Chrome 里自动填，接住登录后页面上显示的授权码（辅助程序的 login/fill.rs）；
+		# 没给、自动填不了时退出码 2（原因它说了），照旧让用户自己抄
+		code=$(py login-fill "$ACC_KEY" "$url" "${CCA_LOGIN_WAIT:-900}"); rc=$?
+		case $rc in
+			0|3) mail_watch_stop
+				if [ $rc -eq 0 ]; then okay "拿到授权码了，已经复制到剪贴板：回到服务器的终端粘贴、回车"
+				else okay "拿到授权码了（没能放进剪贴板）：复制下面这一行，回到服务器的终端粘贴、回车"; fi
+				printf '%s\n' "$code"
+				return 0 ;;
+			2) ;;
+			*) mail_watch_stop; exit 1 ;;
+		esac
 		okay "登录完页面上会显示授权码：复制它，回到服务器的终端粘贴、回车"
-		# 邮箱助手（配置过、开着自动的话）：Google 要验证码时，邮件一到就复制到剪贴板。看不出登录什么时候完：等回车
-		if py mail-ready "$ACC_KEY" auto; then
-			mail_watch_start
+		# 看不出登录什么时候完：邮箱助手开着时等回车
+		if [ -n "$watching" ]; then
 			ask "邮箱助手在等 Google 发来的验证码（一到就复制到剪贴板）：登录完回车 " "" >/dev/null
 			mail_watch_stop
 		fi
@@ -6796,6 +6811,10 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    Team 给的账号在各台设备上用哪个 Gmail 收登录邮件（邮箱助手）：
                                                    不写账号是看现在的；写了是问这个 Gmail 的应用专用密码，登录一次核对过
                                                    才存、发布（跟着配置加密发给拿到这个账号的设备）；off 是不再给
+      cca team password Team [账号 [off]]
+                                                   Team 给的 ChatGPT、Antigravity 账号的登录密码：不写账号是看给了哪些；
+                                                   写了账号（工具:邮箱，或者邮箱）是问两遍密码、存上、发布（跟着配置加密发给
+                                                   拿到这个账号的设备，那里登录它时在专属的 Chrome 里自动填）；off 是不再给
       cca team publish Team                        和服务器对一遍、发布配置"
 
 restore_teams() {   # restore_teams plan | apply：卸载时的 Team。plan 说会怎样（成员：退出；管理员：根密钥跟着删掉），apply 各个都退出
@@ -6883,6 +6902,7 @@ cmd_team() {
 			team_settle ;;
 		forwarder) [ $# -ge 1 ] || die "用法: cca team forwarder Team [账号] [域名… | off]"; team_forwarder "$@" ;;
 		mail) [ $# -ge 1 ] || die "$TEAM_MAIL_USAGE"; team_mail "$@" ;;
+		password) [ $# -ge 1 ] || die "$TEAM_PASSWORD_USAGE"; team_password "$@" ;;
 		publish)
 			out=$(py team-publish "$@") || team_fail "$out" "没发布成"
 			okay "$(team_stored "$(printf '%s\n' "$out" | sed -n 1p)")"
@@ -7182,6 +7202,92 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 	okay "「${name}」给的账号 ${e} 现在用 ${addr} 收登录邮件；$(team_stored "$stored")"
 	[ -z "$also" ] || say "  用 ${addr} 收登录邮件的另外 ${shared} 个账号也换成了这个应用专用密码（一个邮箱只记一个）"
 	say "  拿到这个账号的设备下次同步配置时照它（那里自己给它配的 Gmail 不再算数）；还没更新的旧版本 cca 不认得这一项，照它自己配的"
+	py team-sync "$tid" >/dev/null 2>&1 || true
+	team_settle
+}
+
+TEAM_PASSWORD_USAGE="用法: cca team password Team [账号 [off]]"
+
+team_password() {   # cca team password Team [账号 [off]]：Team 给的 ChatGPT、Antigravity 账号的登录密码（3.8.9 起）。不写账号是列出设了的；
+	                # 写了账号（工具:邮箱，或者邮箱：这个 Team 里只有一种用密码登录的账号是它时）是给它设：问两遍密码（输入时不显示；App 里是一页
+	                # 表单），经 stdin 交给辅助程序存上、发布（跟着配置加密发给拿到这个账号的设备：那里登录它时在专属的 Chrome 里自动填，
+	                # 辅助程序的 login/fill.rs）；这里不登录核对。off 是不再给。这台设备马上同步一次自己的配置，再照新的配置对一遍账号表
+	local team="$1" who="${2-}" mode="${3-}" out tid name x e had label host pw pw2 rc stored any="" msg errp="" errp2=""
+	[ $# -le 3 ] || die "$TEAM_PASSWORD_USAGE"
+	case "$mode" in ""|off) ;; *) die "$TEAM_PASSWORD_USAGE" ;; esac
+	if [ -z "$who" ]; then
+		out=$(py team-password "$team") || team_fail "$out" "没读出来"
+		{ IFS= read -r tid; IFS= read -r name; } <<< "$out"
+		while IFS=$'\t' read -r x e label; do
+			[ -n "$e" ] || continue
+			[ -n "$any" ] || say "「${name}」给了登录密码的账号（登录时在它专属的 Chrome 里自动填；密码跟着配置加密发过去，这里不显示）："
+			any=1
+			say "  ${label} ${e}"
+		done <<< "$(printf '%s\n' "$out" | sed 1,2d)"
+		[ -n "$any" ] || say "「${name}」没给哪个账号设登录密码（各台设备上登录时自己输）"
+		return 0
+	fi
+	out=$(py team-password "$team" "$who") || team_fail "$out" "没改成"
+	{ IFS= read -r tid; IFS= read -r name; IFS=$'\t' read -r x e had label host; } <<< "$out"
+	if [ "$mode" = off ]; then
+		[ "$had" = 1 ] || { okay "「${name}」本来就没给 ${label} 账号 ${e} 设登录密码"; return 0; }
+		out=$(py team-password "$team" "$x:$e" off) || team_fail "$out" "没改成"
+		{ IFS= read -r name; IFS= read -r x; IFS= read -r e; IFS= read -r stored; } <<< "$out"
+		gui_done team_password "「${name}」不再给 ${label} 账号 ${e} 设登录密码"
+		okay "「${name}」不再给 ${label} 账号 ${e} 设登录密码；$(team_stored "$stored")"
+		say "  拿到这个账号的设备下次同步配置时照它：登录时自己输密码"
+		py team-sync "$tid" >/dev/null 2>&1 || true
+		team_settle
+		return 0
+	fi
+	need_tty
+	if [ -n "$PROMPT_GUI" ]; then
+		msg="「${name}」给的 ${label} 账号 ${e} 的登录密码：跟着配置加密发给拿到这个账号的设备，那里登录它时 cca 在它专属的 Chrome 里自动填好、提交（只填在 ${host} 的登录页上、页面上是这个账号时；那台 Mac 要在「系统设置 › 隐私与安全性 › 辅助功能」里允许运行 cca 的终端）。这里不登录核对：输错了的话，登录时对方不认，那台设备上会说、改成自己输。拿到这个账号的设备都读得到这个密码：只把这个账号给信得过的设备"
+		while :; do
+			ask_fields team.password "登录密码" "$msg" \
+				"pw|secret|any||登录密码|${e} 在 ${host} 上的登录密码||${errp}" \
+				"pw2|secret|any||再输一遍|核对一下没输错||${errp2}" || return 1
+			errp=""; errp2=""
+			if [ "$F_pw" != "$F_pw2" ]; then
+				F_pw=""; F_pw2=""; errp2="两次输入的不一样"
+				continue
+			fi
+			out=$(printf '%s' "$F_pw" | py team-password "$team" "$x:$e" set 2>/dev/null); rc=$?
+			F_pw=""; F_pw2=""
+			[ $rc -eq 0 ] && break
+			case "$out" in
+				bad_password$'\t'*) errp=${out#*$'\t'} ;;
+				*) team_fail "$out" "没改成" ;;
+			esac
+		done
+	else
+		say "${C_B}登录密码${C_0}：「${name}」给的 ${label} 账号 ${e}（在 ${host} 上登录）"
+		say "  · 跟着这个 Team 的配置加密发给拿到这个账号的设备；那里登录它时，cca 在它专属的 Chrome 里自动填好、提交（那台 Mac 要在「系统设置 › 隐私与安全性 › 辅助功能」里允许运行 cca 的终端）"
+		say "  · 只填在 ${host} 的登录页上、页面上是这个账号时；要点「继续」「允许」、要验证码的照常自己来"
+		say "  · 这里不登录核对：输错了的话，登录时对方不认，那台设备上会说、改成自己输"
+		say "  · 拿到这个账号的设备都读得到这个密码：只把这个账号给信得过的设备"
+		while :; do
+			pw=$(ask_secret "${e} 的登录密码（输入时不显示；回车取消）: " q=team.password_new "title=登录密码" label=登录密码)
+			[ -n "$pw" ] || { say "已取消"; return 1; }
+			pw2=$(ask_secret "再输一遍: " q=team.password_again "title=登录密码" label=再输一遍)
+			if [ "$pw" != "$pw2" ]; then
+				pw=""; pw2=""
+				say "${C_Y}!${C_0} 两次输入的不一样：再来一次"
+				continue
+			fi
+			out=$(printf '%s' "$pw" | py team-password "$team" "$x:$e" set); rc=$?
+			pw=""; pw2=""
+			[ $rc -eq 0 ] && break
+			case "$out" in
+				bad_password$'\t'*) say "${C_Y}!${C_0} ${out#*$'\t'}" ;;
+				*) team_fail "$out" "没改成" ;;
+			esac
+		done
+	fi
+	{ IFS= read -r name; IFS= read -r x; IFS= read -r e; IFS= read -r stored; } <<< "$out"
+	gui_done team_password "「${name}」给的 ${label} 账号 ${e} 设好了登录密码"
+	okay "「${name}」给的 ${label} 账号 ${e} 设好了登录密码；$(team_stored "$stored")"
+	say "  拿到这个账号的设备下次同步配置时照它：登录这个账号时自动填；还没更新的旧版本 cca 不认得这一项，照旧自己输"
 	py team-sync "$tid" >/dev/null 2>&1 || true
 	team_settle
 }

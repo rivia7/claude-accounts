@@ -289,6 +289,7 @@ mod tests {
         "agy-turn-wait",
         "mail-team",
         "alias-reset",
+        "login-fill",
     ];
     /// 切换以后去掉的：共享默认关以后终端里启动时不再引导配置映射（policy-ask 是问不问）；3.6.0 去掉了维护者的映射和维护者的服务器，
     /// 只给它们用的几个也去掉了

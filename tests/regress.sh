@@ -101,6 +101,8 @@ fi
 run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
+hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
+unhold_tty() { kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; rm -f "$T/tty.fifo"; HOLD=""; }
 waitfor() { local i; for i in $(seq 1 50); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }   # waitfor 字 文件：等文件里出现这些字（最多 5 秒）
 pass=0; fail=0
 ok() {   # ok 说明 '断言'：断言写丢了（比如说明和断言之间少了空格，连成了一个参数）也算失败，不会空过。DEBUG_OUT=1 时失败的附上 $out 的最后几行
@@ -1564,6 +1566,20 @@ rm -f "$CH/auth.json"; touch "$T/codex_rpc_off"
 out=$(run CCA_TTY="$(ans)" cca codex @alice --version 2>&1); rc=$?
 rm -f "$T/codex_rpc_off"
 ok "这个版本的 codex 不支持经 app-server 登录：停止，不退回系统浏览器" '[ $rc -ne 0 ] && ! grep -q "LOGIN-CLI $CH" codex.log && printf "%s" "$out" | grep -q "已停止登录"'
+# Team 给了 alice 的 ChatGPT 账号登录密码（login_passwords，3.8.9 起，docs/dev/team.md「登录密码」）：登录时在它专属的 Chrome 里填好、提交（假的辅助功能：
+# CCA_FAKE_AX 指的假页面，做了什么记在旁边的 .log 里；假 app-server 等页面上提交了才当登录完：$T/fill_wait）。Team 是 tm_fake 写的（不接服务器），测完去掉
+cp "$CX" "$T/pw-codex.bak"; cp "$H/.cca/config.json" "$T/pw-config.bak"
+PWT=$(tm_fake 密码组 '{"accounts": {"codex": {"alice@example.com": "US-B"}}, "login_passwords": {"codex": {"alice@example.com": "OpenAI pw 1"}}}')
+printf '{"pages": [{"url": "https://auth.openai.com/log-in/password", "field": {"secure": true}, "texts": ["Alice@Example.com"]}]}' > "$T/ax-cx.json"
+rm -f "$T/ax-cx.json.log"; printf '%s' "$T/ax-cx.json.log" > "$T/fill_wait"
+out=$(run CCA_FAKE_AX="$T/ax-cx.json" CCA_TTY="$(ans)" cca codex login alice 2>&1); rc=$?
+rm -f "$T/fill_wait"
+ok "cca codex login：Team 给了这个账号登录密码：在它专属的 Chrome 里（假的辅助功能）填好、提交，说是哪个 Team 给的；登录接着完成；密码不进命令行、环境变量，也不说出来" '[ $rc -eq 0 ] && [ "$(cat "$T/ax-cx.json.log")" = "$(printf "TYPE OpenAI pw 1\nSUBMIT\nFINISH")" ] && grep -q "FILL-SUBMIT seen" codex.log && printf "%s" "$out" | grep -q "的登录密码是「密码组」给的：会在它专属的 Chrome 里自动填好、提交" && printf "%s" "$out" | grep -q "已填好「密码组」给的密码、提交" && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && ! printf "%s" "$out" | grep -q "OpenAI pw" && ! grep -qs "OpenAI pw" "$T/env.log" codex.log'
+printf '{"trusted": false}' > "$T/ax-cx.json"
+out=$(run CCA_FAKE_AX="$T/ax-cx.json" CCA_TTY="$(ans)" cca codex login alice 2>&1); rc=$?
+ok "cca codex login：运行 cca 的终端没被允许用辅助功能：说去哪里允许，这次自己输密码，登录照常" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「系统设置 › 隐私与安全性 › 辅助功能」里允许" && printf "%s" "$out" | grep -q "这次请自己输入密码" && printf "%s" "$out" | grep -q "alice@example.com 已重新登录"'
+rm -rf "$H/.cca/teams"   # 这时本来没有 Team（同 3b3：用完整个删掉）
+mv "$T/pw-codex.bak" "$CX"; mv "$T/pw-config.bak" "$H/.cca/config.json"; rm -f "$T"/ax-cx.json*
 # 服务器上登录（3b2 那一套，Codex 经 app-server）：假 app-server 在 $T/oauth_flow 存在时照真的走（本机回调、state 不对回 400 接着等、
 # 换好 token 才回答浏览器）
 echo st-cx1 > "$T/oauth_flow"; : > open.log
@@ -1991,6 +2007,28 @@ LPA="https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.a
 out=$(run cca agy login-page alice@example.com --node US-A "$LPA" 2>&1); rc=$?
 out2=$(run cca agy login-page alice@example.com --node US-A "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&code_challenge=CC&code_challenge_method=S256&state=st-x" 2>&1); rc2=$?
 ok "cca agy login-page（在 Mac 上）：在 agy 账号专属的 Chrome 里经它的端口打开 Google 的登录页（补上 login_hint），说把页面上的授权码抄回服务器；别的工具的登录网址不开" '[ $rc -eq 0 ] && grep -F "state=st-agpage" open.log | grep -qF -- "--user-data-dir=$AGD/chrome" && grep -F "state=st-agpage" open.log | grep -qF -- "--proxy-server=http://192.0.2.10:7902" && grep -F "state=st-agpage" open.log | grep -qF "login_hint=alice%40example.com" && printf "%s" "$out" | grep -q "回到服务器的终端粘贴" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "这不是 Antigravity 的登录网址" && [ "$(grep -c "auth.openai.com" open.log)" = 0 ]'
+# Team 给了 alice 的 Antigravity 账号登录密码（login_passwords，3.8.9 起）：登录时在它专属的 Chrome 里（假的辅助功能 CCA_FAKE_AX）填好邮箱、密码、提交，
+# 登录完跳到的那一页上的授权码也接住，不用贴（fd 3 是一直开着、没有内容的管道：hold_tty）；Mac 上的 login-page 一样，授权码放进剪贴板、打到 stdout
+cp "$AGJ" "$T/pw-agy.bak"; cp "$H/.cca/config.json" "$T/pw-config.bak"
+PWT=$(tm_fake 密码组 '{"accounts": {"agy": {"alice@example.com": "US-A"}}, "login_passwords": {"agy": {"alice@example.com": "Google pw 1"}}}')
+cat > "$T/ax-ag.json" <<'AXEOF'
+{"pages": [{"url": "https://accounts.google.com/v3/signin/identifier", "field": {"id": "identifierId"}},
+ {"url": "https://accounts.google.com/v3/signin/challenge/pwd", "field": {"secure": true}, "texts": ["alice@example.com"]},
+ {"url": "https://accounts.google.com/signin/oauth/consent", "auto": 2},
+ {"url": "https://antigravity.google/oauth-callback?code=good-agfill&state={state}"}]}
+AXEOF
+rm -f "$T/ax-ag.json.log"; hold_tty
+out=$(run CCA_FAKE_AX="$T/ax-ag.json" CCA_TTY="$T/tty.fifo" cca agy login alice 2>&1); rc=$?
+unhold_tty
+ok "cca agy login：Team 给了这个账号登录密码：在它专属的 Chrome 里（假的辅助功能）填好邮箱、密码、提交；登录完跳到的那一页上的授权码接住了，不用贴，交给 agy；密码不进命令行、环境变量，也不说出来" '[ $rc -eq 0 ] && [ "$(cat "$T/ax-ag.json.log")" = "$(printf "TYPE alice@example.com\nSUBMIT\nTYPE Google pw 1\nSUBMIT\nFINISH")" ] && printf "%s" "$out" | grep -q "已从浏览器里拿到授权码" && grep -q "AGY-EXCHANGE code=good-agfill " agy.log && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && ! printf "%s" "$out" | grep -q "Google pw" && ! grep -qs "Google pw" "$T/env.log" agy.log'
+: > open.log; rm -f "$T/clipboard" "$T/ax-ag.json.log"
+out=$(run CCA_FAKE_AX="$T/ax-ag.json" CCA_LOGIN_WAIT=20 cca agy login-page alice@example.com --node US-A "$LPA" 2>"$T/lp.err"); rc=$?
+ok "cca agy login-page（在 Mac 上）：Team 给了登录密码：在它专属的 Chrome 里填好、提交，接住页面上的授权码（state 照登录网址），放进剪贴板、打到 stdout，不用抄" '[ $rc -eq 0 ] && [ "$out" = good-agfill ] && [ "$(cat "$T/clipboard")" = good-agfill ] && grep -qx "TYPE Google pw 1" "$T/ax-ag.json.log" && grep -q "拿到授权码了，已经复制到剪贴板" "$T/lp.err" && grep -F "state=st-agpage" open.log | grep -qF -- "--user-data-dir=$AGD/chrome"'
+printf '{"trusted": false}' > "$T/ax-ag.json"
+out=$(run CCA_FAKE_AX="$T/ax-ag.json" cca agy login-page alice@example.com --node US-A "$LPA" 2>&1); rc=$?
+ok "cca agy login-page：运行 cca 的终端没被允许用辅助功能：说去哪里允许，这次照旧把页面上的授权码抄回服务器" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "隐私与安全性 › 辅助功能" && printf "%s" "$out" | grep -q "登录完页面上会显示授权码"'
+rm -rf "$H/.cca/teams"   # 这时本来没有 Team（同 3b3：用完整个删掉）
+mv "$T/pw-agy.bak" "$AGJ"; mv "$T/pw-config.bak" "$H/.cca/config.json"; rm -f "$T"/ax-ag.json* "$T/lp.err"
 : > open.log
 run CCA_TTY="$(ans)" cca agy web alice >/dev/null 2>&1
 out=$(run cca agy check alice 2>&1)
@@ -4014,6 +4052,25 @@ ok "cca team mail：Team 里没有的 Claude 账号不行（fail 事件 team_no_
 run cca team mail 书房组 alice@example.com off >/dev/null 2>&1   # 后面的节照这台设备自己配的邮箱
 kill "$TMBP" 2>/dev/null; wait "$TMBP" 2>/dev/null; TMBP=""; rm -f "$T/scutil.txt"
 rm -f "$T/tm-fwd.json"
+# cca team password（3.8.9 起：配置的 login_passwords）：Team 给的 ChatGPT、Antigravity 账号的登录密码（按工具记），只发给拿到这个账号的设备；密码经 stdin
+# 交给辅助程序，不登录核对。设备上登录时自动填的那一半在 10f（Codex）、10f2（agy）；同一个邮箱两种账号、导出导入、去掉账号的细测在 tests/team.rs 的
+# login_passwords。这里先把 carol 的 ChatGPT 账号也给 dan-air（测完收回）
+out=$(run cca team password 书房组 2>&1); rc=$?
+ok "cca team password Team：没设时说各台设备登录时自己输；team devices --json 的 login_passwords 列着 codex、agy（都是空的）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「书房组」没给哪个账号设登录密码（各台设备上登录时自己输）" && run cca team devices 书房组 --json | jok "d[\"login_passwords\"] == {\"codex\": [], \"agy\": []}"'
+run cca team grant 书房组 dan-air +codex:carol@example.com >/dev/null 2>&1
+out=$(run CCA_TTY="$(ans 'Mismatch pw 1' 'Mismatch pw 2' 'OpenAI pw 9' 'OpenAI pw 9')" cca team password 书房组 Carol@Example.com 2>&1); rc=$?
+ok "cca team password Team 账号（终端里）：问两遍密码（不一样的重问）；存上、发布给拿到 carol 的 dan-air（那一头验签、解开：带着它的密码）；名单里只有邮箱；密码不进命令行、环境变量，也不说出来" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "两次输入的不一样" && printf "%s" "$out" | grep -q "「书房组」给的 Codex 账号 carol@example.com 设好了登录密码；1 台设备的配置发布了新的一版" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"login_passwords\"] == {\"codex\": {\"carol@example.com\": \"OpenAI pw 9\"}}" && run cca team devices 书房组 --json | jok "d[\"login_passwords\"] == {\"codex\": [\"carol@example.com\"], \"agy\": []}" && ! printf "%s" "$out" | grep -q "pw 9" && ! grep -qs "pw 9" "$T/env.log" "$T/curl.argv"'
+out=$(sess '{"team.password":[{"pw":"App pw A","pw2":"App pw B"},{"pw":"App pw C","pw2":"App pw C"}]}' -- cca team password 书房组 codex:carol@example.com 2>&1); rc=$?
+mkdir -p "$T/guifx4"; run cca team devices 书房组 --json > "$T/guifx4/team_devices_password.json" 2>/dev/null   # 设着登录密码的真实输出：后面 App 的契约测试解码它
+ok "cca team password Team 账号（App 里：提问会话 team.password，一页两个 secret）：两遍不一样带着原因重问；存上、发布（结果事件 team_password）；事件里没有密码" '[ $rc -eq 0 ] && [ "$(asks)" = "team.password team.password" ] && evq "e.get(\"q\") == \"team.password\" and e.get(\"seq\") == 2 and e[\"fields\"][1][\"error\"] == \"两次输入的不一样\" and e[\"fields\"][0][\"kind\"] == \"secret\" and e[\"fields\"][1][\"kind\"] == \"secret\"" && [ "$(lastres)" = team_password ] && ! grep -q "App pw" "$T/ev.jsonl" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "d[\"login_passwords\"] == {\"codex\": {\"carol@example.com\": \"App pw C\"}}"'
+out=$(runev cca team password 书房组 alice@example.com 2>&1); rc=$?
+ok "cca team password：Claude 账号不行（fail 事件 team_unsupported：登录不用密码）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_unsupported\"" && printf "%s" "$out" | grep -q "登录密码只给 ChatGPT、Antigravity 账号设"'
+out=$(runev cca team password 书房组 nobody@example.com 2>&1); rc=$?
+ok "cca team password：Team 里没有的账号不行（fail 事件 team_no_account）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_account\""'
+out=$(run cca team password 书房组 2>&1)
+out2=$(runev cca team password 书房组 codex:carol@example.com off 2>&1); rc2=$?
+ok "cca team password Team：列出设了的（不显示密码）；off（App 里直接跑）：不再给、发布（结果事件 team_password），那一头的配置里没有了" 'printf "%s" "$out" | grep -q "Codex carol@example.com" && ! printf "%s" "$out" | grep -q "App pw" && [ $rc2 -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_password\"" && printf "%s" "$out2" | grep -q "「书房组」不再给 Codex 账号 carol@example.com 设登录密码；1 台设备的配置发布了新的一版" && run cca team devices 书房组 --json | jok "d[\"login_passwords\"] == {\"codex\": [], \"agy\": []}" && tm_spec doc "$TMLINK" "$T/tm-dan" "$TMAPORT" | jok "\"login_passwords\" not in d"'
+run cca team grant 书房组 dan-air -codex:carol@example.com >/dev/null 2>&1
 # cca team admin（3.6.15 起）：建 Team 的设备给一台加入了的设备管理员身份、收回；先问同意（范围是设备编号）
 out=$(runev cca team admin 书房组 add dan-air 2>&1); rc=$?
 TMADEV=$("$TESTBIN" val -s "a1=$T/ev.jsonl" 'next(e["scope"] for e in map(json.loads, open(a1)) if e.get("ev") == "consent")' 2>/dev/null)

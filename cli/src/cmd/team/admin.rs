@@ -22,6 +22,7 @@
 
 pub mod config;
 pub mod nodes;
+pub mod password;
 
 use super::doc::{
     admins_sign, admins_text, astate_keys, astate_open, astate_seal, doc_digest, doc_problems, envelope_seal, invite_encode,
@@ -49,6 +50,7 @@ use crate::py::obj::{str_list, Dict, List, V};
 use crate::py::rand::token_hex;
 use crate::py::{json, path, text, uni, Fail, R};
 use crate::{dict, out};
+use password::{doc_login_passwords, put_passwords, pw_dict, pw_names};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// 邀请默认多久过期（秒）；服务器收 60 秒～30 天
@@ -533,6 +535,9 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
         .flat_map(|m| m.keys().into_iter().map(|k| k.to_string()))
         .collect();
     let has_mail = !mine.is_empty();
+    // 登录密码（cca team password，3.8.9 起）：只带这台设备拿到的那几个账号的（按工具：同一个邮箱的 ChatGPT、Antigravity 账号各是各的），
+    // 和节点的密钥一样只在这台设备的那一份里、经它的密钥加密。没有时配置和以前一样；以前的 cca 不认得这一项：那里登录时照旧自己输
+    let pws = pw_dict(&doc_login_passwords(&config), |x, e| accounts.dict(x).is_some_and(|m| m.has(e)));
     let doc = dict! {
         "v" => 1, "at" => now(), "name" => t.name.as_str(), "salt" => a.at("salt"),
         "server" => dict! { "u" => t.url.as_str(), "p" => str_list(&t.pins) },
@@ -566,6 +571,9 @@ fn build_doc(t: &Team, a: &Dict, id: &str, dev: &Dict) -> Dict {
     }
     if !gm.is_empty() {
         doc.set("account_gmail", gm);
+    }
+    if let Some(p) = pws {
+        doc.set("login_passwords", p);
     }
     // 给过别的设备管理员身份才有这两项（3.6.15 起）：管理员名单到第几版了（设备照它不认更旧的名单），给管理员的那几台带着管理员的
     // 密钥（只认根密钥签的这一项：别的管理员签的那一份也带着同一把，免得内容变来变去）
@@ -1061,13 +1069,15 @@ fn admin_of(sel: &str) -> R<(Team, Dict, std::fs::File)> {
     }
 }
 
-/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）只留这个 Team 现在还有的账号的：3.8.0 以前的 cca
-/// 当管理员去掉账号时不清它们，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），不然以后再加回这个账号，它会不声不响地又信任
-/// 那些中转、用回那个 Gmail
+/// 单独给账号的转发中转（account_forwarders）、收登录邮件的 Gmail（account_gmail）、登录密码（login_passwords）只留这个 Team 现在还有的
+/// 账号的：3.8.0 以前的 cca 当管理员去掉账号时不清它们，留下的这里先去掉（只在内存里，改了配置存盘时一起写回），不然以后再加回这个
+/// 账号，它会不声不响地又信任那些中转、用回那个 Gmail、那个密码
 fn drop_stale(a: &Dict) {
-    let Some(config) = a.dict("config").filter(|c| c.has("account_forwarders") || c.has("account_gmail")) else { return };
+    let stale = |c: &Dict| ["account_forwarders", "account_gmail", "login_passwords"].iter().any(|k| c.has(k));
+    let Some(config) = a.dict("config").filter(stale) else { return };
     put_forwarders(&config, &FwdSet::of(&config));
     put_gmail(&config, &doc_acct_gmail(&config));
+    put_passwords(&config, &doc_login_passwords(&config));
     a.set("config", config);
 }
 
@@ -1730,7 +1740,8 @@ fn grants_text(g: &V) -> String {
 /// py team-devices Team [--json]：这个 Team 的设备（先和服务器对一遍，见 reconcile）。--json：{"version": 1, "kind": "team_devices",
 /// "team": 编号, "alias_lock": 别名锁定着没有, "mail_forwarders": 给每个账号信任的转发中转（没有是 []）, "account_forwarders":
 /// {邮箱: [域名…]}（单独给某几个账号的，3.8.0 起；没有是 {}）, "account_gmail": {邮箱: Gmail 地址}（3.8.0 起，给哪几个账号设了
-/// 收登录邮件的 Gmail：不带应用专用密码；没有是 {}）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
+/// 收登录邮件的 Gmail：不带应用专用密码；没有是 {}）, "login_passwords": {工具: [邮箱…]}（3.8.9 起，给哪几个账号设了登录密码：不带密码；
+/// 登录用密码的工具都列上，没设的是 []）, "devices": [{dev, label, name, state, me, grants, seq, have: 它手里是第几版（没说过是 null）,
 /// seen_age, expires_epoch: 邀请什么时候过期, problem: 对一遍时发现的、要告诉管理员的（没有是 null）, role: owner（建 Team 的那台）|
 /// admin（别的管理员，3.6.15 起）| member}]}；不带时第一行是别名锁定着没有（1 | 0），后面一台一行：设备编号\t名字\t状态\t授权\t
 /// 发布到第几版\t它手里第几版\t要告诉管理员的\t角色（没有的写 -）
@@ -1788,7 +1799,8 @@ pub fn cmd_team_devices(args: &[String]) -> R<()> {
             "version" => 1, "kind" => "team_devices", "team" => t.id.as_str(), "name" => t.name.as_str(),
             "accounts" => config.get("accounts").filter(|x| x.is_dict()).unwrap_or_else(|| V::Dict(Dict::new())),
             "aliases" => plan.flat, "tool_aliases" => plan.by_tool, "alias_lock" => alias_locked(&a), "nodes" => nodes,
-            "mail_forwarders" => str_list(&fw.team), "account_forwarders" => own, "account_gmail" => gm, "devices" => list,
+            "mail_forwarders" => str_list(&fw.team), "account_forwarders" => own, "account_gmail" => gm,
+            "login_passwords" => pw_names(&config), "devices" => list,
         };
         out!("{}", json::dumps(&V::Dict(doc), json::Fmt::new().utf8().indent(2)));
         return Ok(());

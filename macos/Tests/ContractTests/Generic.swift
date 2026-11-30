@@ -1580,6 +1580,11 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
                     check("\(f) account_gmail 只有地址（邮箱 → 字符串），不带应用专用密码", (raw as? [String: Any])?.values.allSatisfy { $0 is String } == true
                           && doc.accountGmail?.keys.allSatisfy { e in doc.accountList.contains { $0.email == e } } == true)
                 }
+                if let raw = (jsonObject(d) as? [String: Any])?["login_passwords"] {
+                    check("\(f) login_passwords 只有邮箱（工具 → [邮箱]），不带密码；列着的账号都在配置里",
+                          (raw as? [String: Any])?.values.allSatisfy { ($0 as? [Any])?.allSatisfy { $0 is String } == true } == true
+                          && doc.loginPasswords?.allSatisfy { tool, es in es.allSatisfy { known.contains("\(tool):\($0)") } } == true)
+                }
             }
             tolerance(TeamDevicesDoc.self, f, d) { [$0.devices.count, $0.accountList.count] }
         case "team_list":

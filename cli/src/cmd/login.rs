@@ -17,6 +17,7 @@
 
 mod agy;
 mod catch;
+pub mod fill;
 mod forward;
 pub(super) mod sys;
 
@@ -47,6 +48,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("login-page-acct", cmd_login_page_acct),
     Cmd::all("login-forward", cmd_login_forward),
     Cmd::all("login-catch", cmd_login_catch),
+    Cmd::all("login-fill", fill::cmd_login_fill),
 ];
 
 /// agy 的登录页登录后跳到的地方（页面上显示授权码，不回本机）

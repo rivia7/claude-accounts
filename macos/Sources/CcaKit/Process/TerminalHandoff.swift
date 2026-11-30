@@ -234,6 +234,15 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 inApp: true, needsForms: true)
     }
 
+    /// 给 Team 的一个 ChatGPT、Antigravity 账号设登录密码（管理员：`cca team password <Team> <工具:邮箱>`，cca 3.8.9 起，PROTOCOL 4.14）：一页问两遍
+    /// 密码（`team.password`），存上、发布（跟着配置加密发给拿到这个账号的设备，那里登录它时在专属的 Chrome 里自动填）；做完是 `result` 的
+    /// `team_password`。终端里一样问（`team.password_new`、`team.password_again`）
+    static func teamPassword(team: String, tool: ToolID, email: String) -> Handoff {
+        Handoff(arguments: ["team", "password", team, "\(tool.rawValue):\(email)"], title: "登录密码",
+                message: "在终端中输入 \(email) 的登录密码（输入不显示，要输两遍）；加密发给拿到这个账号的设备，登录时在它专属的 Chrome 里自动填。",
+                inApp: true, needsForms: true)
+    }
+
     /// 在终端里用编辑器改一个 Team 的配置（`cca team edit <Team>`，要 `hello.team_config`，PROTOCOL 4.14）：存盘退出以后 cca 列出会改什么、
     /// 问过再换、发布。编辑器在终端里，不在 App 里问
     static func teamEdit(team: String) -> Handoff {

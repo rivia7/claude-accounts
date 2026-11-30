@@ -115,6 +115,9 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
     /// 给哪几个 Claude 账号设了收登录邮件的 Gmail：邮箱 → Gmail 地址（不带应用专用密码；cca 3.8.0 起，以前的 cca 没有这一项：nil，App 不给
     /// 「收登录邮件的 Gmail」这一块）
     var accountGmail: [String: String]?
+    /// 给哪几个账号设了登录密码：工具 → 邮箱（不带密码；登录用密码的工具都列上，没设的是空的：App 照它知道哪几种账号能设；cca 3.8.9 起，
+    /// 以前的 cca 没有这一项：nil，App 不给「登录密码」这一块）
+    var loginPasswords: [String: [String]]?
     /// 配置里带着定义的节点的名字
     var nodes: [String]
     var devices: [TeamDevice]
@@ -126,6 +129,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         case mailForwarders = "mail_forwarders"
         case accountForwarders = "account_forwarders"
         case accountGmail = "account_gmail"
+        case loginPasswords = "login_passwords"
     }
 
     init(from decoder: Decoder) throws {
@@ -141,6 +145,7 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         mailForwarders = c.lossyArray(String.self, .mailForwarders)
         accountForwarders = c.lossyDictionary([String].self, .accountForwarders)
         accountGmail = c.lossyDictionary(String.self, .accountGmail)
+        loginPasswords = c.lossyDictionary([String].self, .loginPasswords)
         nodes = c.lossyArray(String.self, .nodes) ?? []
         devices = c.lossyArray(TeamDevice.self, .devices) ?? []
     }

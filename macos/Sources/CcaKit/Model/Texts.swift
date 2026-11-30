@@ -316,6 +316,12 @@ enum Texts {
         return "这台 Mac 以前登记的 \(local) 不算数了：这个账号照 Team「\(nonEmpty(f.teamName) ?? String(f.team.prefix(8)))」的配置"
     }
 
+    /// 管理员的「登录密码」里设了的账号那一行（cca 3.8.9 起，`team devices --json` 的 `login_passwords`）
+    static func teamAccountPassword(_ a: TeamAccount) -> String {
+        let who = nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? a.email
+        return "\(product(a.tool)) 账号 \(who)：登录时自动填密码"
+    }
+
     /// 管理员的「收登录邮件的 Gmail」里一个账号那一行（cca 3.8.0 起，`team devices --json` 的 `account_gmail`）
     static func teamAccountGmail(_ a: TeamAccount, _ gmail: String) -> String {
         let who = nonEmpty(a.alias).map { "\($0)（\(a.email)）" } ?? "\(a.email) "

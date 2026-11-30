@@ -61,6 +61,10 @@ func teamFixtureTests() {
           flatOnly?.accountGmail == nil && noFwd?.accountGmail == nil
           && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.accountGmail == ["grace@example.com": "grace-inbox@example.com"]
           && ResultCode.allKnown.contains(.teamMail))
+    check("team devices：登录密码（3.8.9 起 login_passwords）：工具 → 设了的邮箱（不带密码；登录用密码的工具都列上，没设的是空的）；旧版 cca 没有这一项是 nil（App 不给这一块）；结果码 team_password 是认得的",
+          flatOnly?.loginPasswords == nil && noFwd?.loginPasswords == nil
+          && loadFixture(TeamDevicesDoc.self, "team_devices.json")?.loginPasswords == ["codex": ["frank@example.com"], "agy": []]
+          && ResultCode.allKnown.contains(.teamPassword))
     check("team devices：别名按工具（同一个邮箱在 Claude、Codex 里叫得不一样）；旧版 cca 没有 tool_aliases 时用按邮箱的",
           perTool?.accountList.map(\.alias) == ["team-3", "team-1"] && flatOnly?.accountList.map(\.alias) == ["team-3", "team-3"])
     let mixed = #"{"team":"ab","accounts":{"codex":{"z@example.com":"US-A"},"claude":{"a@example.com":"US-A","b@example.com":"US-B","c@example.com":"US-A","d@example.com":"US-A","e@example.com":"US-A"}},"aliases":{},"tool_aliases":{"claude":{"a@example.com":"team-10","b@example.com":"team-2","d@example.com":"Work","e@example.com":"team-1"},"codex":{"z@example.com":"team-1"}}}"#
@@ -141,6 +145,12 @@ func teamFixtureTests() {
           mailOff.arguments == ["team", "mail", teamA, "grace@example.com", "off"] && mailOff.runsToCompletion && mailOff.gate == CcaCommand.routerSync.gate
           && mailOff.tool == nil && mailOff.key == nil && mailOff.timeout == 180
           && mailSet.arguments == ["team", "mail", teamA, "grace@example.com"] && mailSet.inApp && mailSet.needsForms)
+    let pwOff = CcaCommand.teamPasswordOff(team: teamA, tool: .codex, email: "frank@example.com")
+    let pwSet = Handoff.teamPassword(team: teamA, tool: .agy, email: "frank@example.com")
+    check("命令：team password … 工具:邮箱 off（不再给一个账号设登录密码）跑完为止、和同步路由器排队；设、改是提问会话 team password Team 工具:邮箱（App 里一页表单）",
+          pwOff.arguments == ["team", "password", teamA, "codex:frank@example.com", "off"] && pwOff.runsToCompletion && pwOff.gate == CcaCommand.routerSync.gate
+          && pwOff.tool == nil && pwOff.key == nil && pwOff.timeout == 180
+          && pwSet.arguments == ["team", "password", teamA, "agy:frank@example.com"] && pwSet.inApp && pwSet.needsForms)
     check("命令：邀请的输出只经内存里的管道（不是跑完为止的那种）；改账号表的几条跑完为止、和同步路由器排队",
           !CcaCommand.teamInvite(team: teamA, label: "x", accounts: "all").runsToCompletion && CcaCommand.teamSync.runsToCompletion
           && CcaCommand.teamLeave(team: teamA).runsToCompletion && CcaCommand.teamSync.gate == CcaCommand.routerSync.gate
@@ -369,6 +379,18 @@ func teamFixtureTests() {
     m.clearTeamMail(a, account: "grace@example.com")
     check("「不再给」：cca team mail … grace@example.com off",
           await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "mail", teamA, "grace@example.com", "off"]) })
+    // 登录密码（cca 3.8.9 起 login_passwords）：「不再给」是 工具:邮箱 off（不用同意）；不是管理员的 Team 不发
+    check("team devices 带着设了登录密码的账号（只有邮箱）", doc.loginPasswords?["codex"] == ["frank@example.com"])
+    if let frank = accounts.first(where: { $0.tool == .codex && $0.email == "frank@example.com" }) {
+        m.clearTeamPassword(m.teams[1], account: frank)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        check("不是管理员的 Team：不发 team password", !teamRuns(t).contains { $0.prefix(2) == ["team", "password"] })
+        m.clearTeamPassword(a, account: frank)
+        check("「不再给」：cca team password … codex:frank@example.com off",
+              await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "password", teamA, "codex:frank@example.com", "off"]) })
+    } else {
+        check("夹具里有 Codex 的 frank@example.com", false)
+    }
     // 导出、导入（hello.team_config）：先弹面板，取消了不发命令；不是管理员的 Team 都不做
     check("cca 有 team_config", m.teamConfigAvailable)
     m.exportTeamConfig(a)
@@ -430,6 +452,32 @@ func teamFixtureTests() {
               await waitUntil { !t2.started.isEmpty } && t2.started == [["team", "mail", teamA, "carol@example.com"]] && m2.flow != nil, "\(t2.started)")
         let said = "「书房组」给的 carol@example.com 现在用 carol-inbox@example.com 收登录邮件"
         s.feed(.result(ResultEvent(code: .teamMail, route: nil, node: nil, port: nil, message: said)))
+        s.finish(0)
+        check("做完了：提示 cca 的原话，展开着的 Team 再问一次设备和配置",
+              await waitUntil { m2.flow == nil && devicesRuns() > before } && m2.toast?.text == said, "\(teamRuns(t2)) \(m2.toast?.text ?? "")")
+        m2.shutdown()
+    }
+    // 登录密码：「给一个账号设…」「修改…」开提问会话 cca team password Team 工具:邮箱（成员的 Team 不开）；做完了（team_password）提示 cca 的原话，
+    // 展开着的 Team 再问一次设备和配置
+    do {
+        let s = ScriptedSession()
+        let t2 = transport(hello)
+        t2.sessions = [s]
+        let m2 = makeModel(t2)
+        await m2.start()
+        let frank = TeamAccount(tool: .codex, email: "frank@example.com", node: "US-A", alias: "team-1")
+        m2.setTeamPassword(m2.teams[1], account: frank)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        check("成员的 Team：不设登录密码", t2.started.isEmpty && m2.flow == nil)
+        m2.toggleTeam(m2.teams[0])
+        _ = await waitUntil { m2.teamSnapshot(m2.teams[0])?.doc != nil && !m2.teamLoading.contains(teamA) }
+        func devicesRuns() -> Int { teamRuns(t2).filter { $0.prefix(2) == ["team", "devices"] }.count }
+        let before = devicesRuns()
+        m2.setTeamPassword(m2.teams[0], account: frank)
+        check("「给一个账号设…」：开提问会话 cca team password Team 工具:邮箱",
+              await waitUntil { !t2.started.isEmpty } && t2.started == [["team", "password", teamA, "codex:frank@example.com"]] && m2.flow != nil, "\(t2.started)")
+        let said = "「书房组」给的 Codex 账号 frank@example.com 设好了登录密码"
+        s.feed(.result(ResultEvent(code: .teamPassword, route: nil, node: nil, port: nil, message: said)))
         s.finish(0)
         check("做完了：提示 cca 的原话，展开着的 Team 再问一次设备和配置",
               await waitUntil { m2.flow == nil && devicesRuns() > before } && m2.toast?.text == said, "\(teamRuns(t2)) \(m2.toast?.text ?? "")")

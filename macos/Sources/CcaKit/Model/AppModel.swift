@@ -1213,7 +1213,7 @@ final class AppModel {
         queuedSheet = nil
         if sheet != nil { hooks.showMainWindow() }
         if result?.code == .remotePaired { refreshRemote(manual: true) }   // 配好了：马上列出那台机器和它上面的会话
-        if result?.code == .teamMail {   // 给一个账号设好了收登录邮件的 Gmail：展开着的 Team 再问一次（那一块照它列）
+        if result?.code == .teamMail || result?.code == .teamPassword {   // 给一个账号设好了收登录邮件的 Gmail、登录密码：展开着的 Team 再问一次（那一块照它列）
             for t in teams where t.isAdmin && teamExpanded.contains(t.id) { refreshTeamDevices(t, manual: true) }
         }
         Task { [weak self] in
@@ -1979,6 +1979,20 @@ final class AppModel {
         guard t.isAdmin else { return }
         runTeam(.teamMailOff(team: t.id, account: account), failureTitle: "修改 \(account) 收登录邮件的 Gmail 失败",
                 success: "已不再给 \(account) 设收登录邮件的 Gmail", refresh: t)
+    }
+
+    /// 「登录密码」的「给一个账号设…」「修改…」：提问会话（`cca team password <Team> <工具:邮箱>`，`team.password`：输两遍密码，存上、发布）。
+    /// 做完了（`result` 的 `team_password`）展开着的 Team 再问一次设备和配置（`finishFlow`）
+    func setTeamPassword(_ t: TeamEntry, account a: TeamAccount) {
+        guard phase == .ready, teamAvailable, t.isAdmin, t.state != .local, !teamBusy else { return }
+        run(.teamPassword(team: t.id, tool: a.tool, email: a.email))
+    }
+
+    /// 「不再给」：拿到这个账号的设备登录时改回自己输（`cca team password <Team> <工具:邮箱> off`，不用同意）
+    func clearTeamPassword(_ t: TeamEntry, account a: TeamAccount) {
+        guard t.isAdmin else { return }
+        runTeam(.teamPasswordOff(team: t.id, tool: a.tool, email: a.email), failureTitle: "修改 \(a.email) 的登录密码失败",
+                success: "已不再给 \(a.email) 设登录密码", refresh: t)
     }
 
     /// 定一个账号走哪个节点（各台设备下次同步配置时跟着换）

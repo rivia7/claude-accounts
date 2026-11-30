@@ -3,6 +3,7 @@
 //! 套接字直接用 C 库的 socket / setsockopt / bind / listen / accept：127.0.0.1 和 ::1 各听一个，都带 SO_REUSEADDR，IPv6 的
 //! 带 IPV6_V6ONLY，等待队列 8，和原来 Python 的 socket 模块做的一样。
 
+use super::fill::Filler;
 use super::sys::{interrupted, run_browser, trap, NetErr, PySock, Stop};
 use super::{ascii_encode_error, ascii_only, login_target, q_get, q_some};
 use crate::cmd::{arg, arity};
@@ -10,7 +11,7 @@ use crate::core::tool::t;
 use crate::out;
 use crate::py::num::floordiv;
 use crate::py::obj::repr_str;
-use crate::py::proc::{Cmd as Proc, Out};
+use crate::py::proc::{self, Cmd as Proc, Out};
 use crate::py::text;
 use crate::py::time::time;
 use crate::py::url::{parse_qsl, urlsplit};
@@ -326,6 +327,8 @@ pub fn cmd_login_catch(args: &[String]) -> R<()> {
     };
     // Ctrl-C：说一声已取消（原来的 except KeyboardInterrupt）
     trap(libc::SIGINT, true);
+    // Team 给了这个账号登录密码（ChatGPT 的）：在它专属的 Chrome 里自动填（login/fill.rs）；接住了回调、取消、到点（离开这里）就不盯了
+    let _fill = proc::getenv("CCA_ACCOUNT").filter(|k| !k.is_empty()).and_then(|k| Filler::start(&k, None));
     match wait_for_callback(&socks, &path, &state, secs) {
         Ok(()) => Ok(()),
         Err(Stop::Fail(e)) => Err(e),

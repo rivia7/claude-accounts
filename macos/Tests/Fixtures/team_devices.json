@@ -7,6 +7,7 @@
   "mail_forwarders": ["relay.example.com"],
   "account_forwarders": {"grace@example.com": ["b.example.net"]},
   "account_gmail": {"grace@example.com": "grace-inbox@example.com"},
+  "login_passwords": {"codex": ["frank@example.com"], "agy": []},
   "nodes": ["US-A", "US-C"],
   "devices": [
     {"dev": "0a1b2c3d4e5f6071", "label": "studio-mac", "name": "studio-mac", "state": "joined", "me": true, "grants": "all",

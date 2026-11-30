@@ -326,6 +326,8 @@ struct ResultCode: KnownValues {
     static let teamImported = ResultCode(rawValue: "team_imported")
     /// 给 Team 的一个 Claude 账号设好了、不再给收登录邮件的 Gmail（`cca team mail <Team> <账号> [off]`，cca 3.8.0 起，PROTOCOL 4.14）
     static let teamMail = ResultCode(rawValue: "team_mail")
+    /// 给 Team 的一个 ChatGPT、Antigravity 账号设好了、不再给登录密码（`cca team password <Team> <工具:邮箱> [off]`，cca 3.8.9 起，PROTOCOL 4.14）
+    static let teamPassword = ResultCode(rawValue: "team_password")
     /// 恢复默认别名（`cca [codex|agy] rename KEY --team`、`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.4、4.14）：改好了（本来就是时也是它）；
     /// 一个账号的带着新的键
     static let aliasReset = ResultCode(rawValue: "alias_reset")
@@ -334,7 +336,7 @@ struct ResultCode: KnownValues {
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .aliasReset, .costHook]
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .costHook]
 }
 
 struct FailCode: KnownValues {
