@@ -334,7 +334,7 @@ struct AliasPlan {
 /// 配置里每个账号都有别名，按工具记（{工具: {邮箱: 别名}}）：没有的（不合规的、在这个工具里和前面的账号撞了的）编成「Team 的名字-1」
 /// 「Team 的名字-2」……（team_default_alias；书房组-1）——各工具（Claude、Codex、Antigravity）各编各的，各自的第一个账号都是 1 号；
 /// 同一个邮箱在两个工具里是两个账号，各有各的别名。以前（3.7.10 及以前）默认编的 team-N 换成「Team 的名字-N」（号不变；换成的那个被这个
-/// 工具里别的账号占着就留着 team-N）：换过一次以后再算还是一样，所以不用记换没换过，下一次发布时各台设备跟着换（team_alias_follow）。
+/// 工具里别的账号占着就留着 team-N）：换过一次以后再算还是一样，所以不用记换没换过，下一次发布时各台设备跟着换（policy::team_names）。
 /// alias_n（{工具: 编到第几}）记着各工具编到第几了，用过的号不再用（去掉的账号在各台设备上收起来了，再给回来时照原来的键：号给了别的账号
 /// 就撞了）；已经不在 Team 里的账号的别名去掉。照工具的先后、各工具里账号加进来的先后编，别名也照这个先后排（每一次算出来的一样：配置的
 /// 摘要不会白变）。按邮箱、各工具通用的 aliases 照它算：每个邮箱用它最前面那个工具里的（给 3.5.3-beta.5 及以前的 cca：旧版本的设备、
@@ -2064,7 +2064,7 @@ pub fn cmd_team_map(args: &[String]) -> R<()> {
 }
 
 /// py team-alias Team 账号 新别名：改一个账号在这个 Team 里的别名，再发布。别名按工具记：账号写 工具:邮箱 只改这个工具里的，只写邮箱
-/// 改它在的每个工具里的。各台设备上照 Team 给的用着的下次同步配置时跟着改，自己改过的不动（team_alias_follow）；管理员这台设备上的账号表
+/// 改它在的每个工具里的。各台设备上照 Team 给的用着的下次同步配置时跟着改，自己改过的不动（policy::team_names）；管理员这台设备上的账号表
 /// 不跟着改。同一个工具里别的账号已经叫这个的不行（别的工具里的可以：Claude、Codex 各有各的 1 号）；team-数字 不行（以前默认编号的
 /// 写法：发布时会换成「Team 的名字-数字」，名字里一个能用的字都没有的 Team 除外）。stdout：原来的别名（几个工具里
 /// 不一样时用「、」连起来）、存上了几台的配置。原因码：no_team、not_admin、alias、no_account、publish
@@ -2122,7 +2122,7 @@ pub fn cmd_team_alias(args: &[String]) -> R<()> {
 }
 
 /// py team-alias-lock Team on|off：锁定（解开）这个 Team 里账号的别名，再发布。锁定了：各台设备上照 Team 给的别名用，自己改过的
-/// 换回来（team_alias_follow），cca rename 改不了（alias_locked）；管理员这台设备的账号表照旧不管。改别名（cca team alias）照样能改，
+/// 换回来（policy::team_names），cca rename 改不了（alias_locked）；管理员这台设备的账号表照旧不管。改别名（cca team alias）照样能改，
 /// 各台设备跟着换。stdout 一行一项：Team 的名字、存上了几台的配置。原因码：no_team、not_admin、server、publish
 pub fn cmd_team_alias_lock(args: &[String]) -> R<()> {
     arity("team-alias-lock", args, 2, 2)?;

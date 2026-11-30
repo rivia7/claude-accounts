@@ -43,6 +43,9 @@ pub const MODULE: Module = Module {
         case!(alias_migrate),
         case!(alias_lock),
         case!(alias_reset),
+        case!(alias_shift),
+        case!(alias_stale),
+        case!(alias_priority),
         case!(mail_forwarders),
         case!(account_forwarders),
         case!(account_gmail),
@@ -1431,6 +1434,216 @@ fn alias_lock(t: &mut Ctx) {
     assert!(table(&m).obj().contains_key("小王(bob@example.com)"));
     assert_eq!(m.run(&["rename", "小王(bob@example.com)", "mybob"]).code, 0);
     assert!(table(&m).obj().contains_key("mybob(bob@example.com)"));
+}
+
+/// 管理员照文件换掉配置、在前面插进一个账号（3.8.5 起没写别名的照位置编号：后面的挨个挪一位）：成员设备上同一轮里新加的账号直接用
+/// Team 给的别名、只说一句添加了（加的那一刻那个别名还被要挪走的账号占着：以前先用撞了以后的「测试组-测试组-1」，之后一直不换回来），
+/// 原来的挨个挪一位；Team 给的别名被这台设备自己的账号占着的用「测试组-测试组-4」，那个账号删掉以后换回 Team 给的（锁定了别名也一样）
+fn alias_shift(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    let f = fx.d.join("shift.json");
+    let file = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, file]);
+    let base = fsx::read_json(&f);
+    // 照文件换掉配置：Claude 的账号照给的先后，都不写别名（照位置编成 测试组-1、测试组-2……）
+    let apply_file = |claude: Value, lock: bool| {
+        let mut e = with(&base, "alias_lock", lock);
+        sub(&mut e, &["accounts"]).insert("claude", claude);
+        put(&f, &e);
+        let chk = lines(&admin, &["team-config", "check", tid, file]);
+        lines(&admin, &["team-config", "apply", tid, file, "--sha", &chk[4]]);
+    };
+    apply_file(obj! { "bob@example.com" => "US-B", "dave@example.com" => "US-A", "erin@example.com" => "US-C" }, false);
+    // 这台设备自己有个账号叫 测试组-4（后面 Team 给 erin 的就是它）
+    let own = "测试组-4(own@example.com)";
+    let m = Device::new(&fx.d.join("m"), "m", &obj! { own => "US-D" });
+    with_nodes(&m);
+    lines_in(&m, &["team-join"], &invite(&admin, tid, "m-mini", &[]).0);
+    team_apply(&m);
+    assert_eq!(
+        table(&m),
+        obj! {
+            own => "US-D", "测试组-1(bob@example.com)" => "US-B", "测试组-2(dave@example.com)" => "US-A",
+            "测试组-3(erin@example.com)" => "US-C",
+        }
+    );
+    // 在前面插进 frank：frank 是 测试组-1，bob、dave、erin 挪成 2、3、4
+    let four = || obj! { "frank@example.com" => "US-A", "bob@example.com" => "US-B", "dave@example.com" => "US-A", "erin@example.com" => "US-C" };
+    apply_file(four(), false);
+    m.ok(&["team-sync"]);
+    let said = team_apply(&m);
+    assert_in("按「测试组」的配置添加了 Claude 账号 测试组-1（frank@example.com），出口 US-A", &said);
+    assert_in("按「测试组」的配置把 Claude 账号 测试组-1（bob@example.com） 的别名改成 测试组-2", &said);
+    assert_in("按「测试组」的配置把 Claude 账号 测试组-2（dave@example.com） 的别名改成 测试组-3", &said);
+    assert_in(
+        "按「测试组」的配置把 Claude 账号 测试组-3（erin@example.com） 的别名改成 测试组-测试组-4（「测试组-4」已经是 测试组-4（own@example.com） 的别名）",
+        &said,
+    );
+    assert_not_in("（frank@example.com） 的别名改成", &said);
+    assert_not_in("测试组-测试组-1", &said);
+    assert_eq!(
+        table(&m),
+        obj! {
+            own => "US-D", "测试组-2(bob@example.com)" => "US-B", "测试组-3(dave@example.com)" => "US-A",
+            "测试组-测试组-4(erin@example.com)" => "US-C", "测试组-1(frank@example.com)" => "US-A",
+        }
+    );
+    assert_eq!(team_apply(&m), "", "再对一遍没有要改的（测试组-4 还被占着）");
+    // 锁定别名：没有要改的；删掉这台设备自己的 own（测试组-4 空出来了）：erin 换回 Team 给的
+    apply_file(four(), true);
+    m.ok(&["team-sync"]);
+    assert_eq!(team_apply(&m), "", "锁定了：撞了以后的那个也算 Team 给的");
+    let mut now = table(&m);
+    sub(&mut now, &[]).remove(own);
+    put(m.cca.join("accounts.json"), &now);
+    assert_in("按「测试组」的配置把 Claude 账号 测试组-测试组-4（erin@example.com） 的别名改成 测试组-4", &team_apply(&m));
+    assert_eq!(table(&m)["测试组-4(erin@example.com)"].str(), "US-C");
+    assert_eq!(team_apply(&m), "", "再对一遍没有要改的");
+}
+
+/// Team 起的别名、Team 不再给这个账号了（这台设备本来就有的账号留着）：没人要就留着；Team 把它给了别的账号就让出来、改回只写邮箱，新给的
+/// 直接用它（以前新给的叫「测试组-测试组-2」，原来那个一直占着）。这台设备上自己起了别名的账号不跟着 Team，恢复默认别名时才要它：
+/// 也一样让出来（plan、all 里单独一行 -）
+fn alias_stale(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    let f = fx.d.join("stale.json");
+    let file = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, file]);
+    let base = fsx::read_json(&f);
+    // 照文件换掉配置：Claude 的账号照给的先后，都不写别名（照位置编成 测试组-1、测试组-2……）
+    let apply_file = |claude: Value| {
+        let mut e = base.clone();
+        sub(&mut e, &["accounts"]).insert("claude", claude);
+        put(&f, &e);
+        let chk = lines(&admin, &["team-config", "check", tid, file]);
+        lines(&admin, &["team-config", "apply", tid, file, "--sha", &chk[4]]);
+    };
+    apply_file(obj! { "bob@example.com" => "US-B", "dave@example.com" => "US-A", "frank@example.com" => "US-C" });
+    // 这台设备本来就有 dave、frank（只写邮箱），还有自己起了别名的 gina、hal
+    let m = Device::new(
+        &fx.d.join("m"),
+        "m",
+        &obj! {
+            "dave@example.com" => "US-D", "frank@example.com" => "US-D", "x0(gina@example.com)" => "US-D",
+            "x1(hal@example.com)" => "US-D",
+        },
+    );
+    with_nodes(&m);
+    lines_in(&m, &["team-join"], &invite(&admin, tid, "m-mini", &[]).0);
+    team_apply(&m);
+    assert_eq!(
+        table(&m),
+        obj! {
+            "测试组-2(dave@example.com)" => "US-A", "测试组-3(frank@example.com)" => "US-C", "x0(gina@example.com)" => "US-D",
+            "x1(hal@example.com)" => "US-D", "测试组-1(bob@example.com)" => "US-B",
+        }
+    );
+    // 不再给 dave、frank：别名没人要，留着
+    apply_file(obj! { "bob@example.com" => "US-B" });
+    m.ok(&["team-sync"]);
+    assert_not_in("别名", &team_apply(&m));
+    assert!(
+        table(&m).obj().contains_key("测试组-2(dave@example.com)") && table(&m).obj().contains_key("测试组-3(frank@example.com)")
+    );
+    // 测试组-2 给了新加的 erin：dave 让出来、只写邮箱，erin 直接用它；frank 的 测试组-3 还是没人要
+    apply_file(obj! { "bob@example.com" => "US-B", "erin@example.com" => "US-A" });
+    m.ok(&["team-sync"]);
+    let said = team_apply(&m);
+    assert_in("按「测试组」的配置添加了 Claude 账号 测试组-2（erin@example.com），出口 US-A", &said);
+    assert_in(
+        "Claude 账号 测试组-2（dave@example.com） 的别名是 Team 起的、现在没有 Team 给它别名了：按「测试组」的配置让给 测试组-2（erin@example.com），改回只写邮箱",
+        &said,
+    );
+    assert_not_in("测试组-测试组", &said);
+    assert_eq!(
+        table(&m),
+        obj! {
+            "dave@example.com" => "US-A", "测试组-3(frank@example.com)" => "US-C", "x0(gina@example.com)" => "US-D",
+            "x1(hal@example.com)" => "US-D", "测试组-1(bob@example.com)" => "US-B", "测试组-2(erin@example.com)" => "US-A",
+        }
+    );
+    assert_eq!(team_apply(&m), "", "再对一遍没有要改的");
+    // 测试组-3 给了 gina：她的别名是这台设备上自己起的，不跟（frank 照样留着）；恢复默认别名时要它，frank 让出来
+    apply_file(obj! { "bob@example.com" => "US-B", "erin@example.com" => "US-A", "gina@example.com" => "US-D" });
+    m.ok(&["team-sync"]);
+    assert_not_in("别名", &team_apply(&m));
+    let plan = lines(&m, &["alias-reset", "plan", "-"]);
+    let (head, rest) = plan.split_first().expect("有第一行");
+    assert!(head.starts_with("1\t") && head.split('\t').nth(2) == Some("0"), "{plan:?}");
+    assert_eq!(
+        rest,
+        [
+            ">\tClaude 账号 x0（gina@example.com） → 测试组-3",
+            "-\tClaude 账号 测试组-3（frank@example.com）：现在没有 Team 给它别名了，「测试组-3」让给 x0（gina@example.com），改回只写邮箱",
+        ]
+    );
+    assert_eq!(lines(&m, &["alias-reset", "all", "-"]), plan);
+    let now = table(&m);
+    assert!(now.obj().contains_key("frank@example.com") && now.obj().contains_key("测试组-3(gina@example.com)"), "{now:?}");
+    assert_eq!(team_apply(&m), "", "再对一遍没有要改的");
+    // 一个账号改回 Team 给的（alias-reset apply）也一样：frank 又给了这台设备（排第 4：补上 测试组-4），又不再给，测试组-4 给了 hal
+    let four =
+        |e: &str| obj! { "bob@example.com" => "US-B", "erin@example.com" => "US-A", "gina@example.com" => "US-D", e => "US-D" };
+    apply_file(four("frank@example.com"));
+    m.ok(&["team-sync"]);
+    assert_in("给 Claude 账号 frank@example.com 起了别名 测试组-4", &team_apply(&m));
+    apply_file(four("hal@example.com"));
+    m.ok(&["team-sync"]);
+    assert_not_in("别名", &team_apply(&m));
+    let r = m.run(&["alias-reset", "apply", "x1(hal@example.com)", tid]);
+    assert_eq!((r.code, r.out.trim()), (0, "测试组-4(hal@example.com)\t测试组"), "{}", r.err);
+    assert_in(
+        "Claude 账号 测试组-4（frank@example.com） 的别名是 Team 起的、现在没有 Team 给它别名了：让给 测试组-4（hal@example.com），改回只写邮箱",
+        &r.err,
+    );
+    let now = table(&m);
+    assert!(now.obj().contains_key("frank@example.com") && now.obj().contains_key("测试组-4(hal@example.com)"), "{now:?}");
+    assert_eq!(team_apply(&m), "", "再对一遍没有要改的");
+}
+
+/// 两个 Team 给了同一个别名（各给各的账号）：先加入的那个 Team 给的用它，后加入的叫「Team 名-别名」，和哪个账号先来、现在谁用着无关；
+/// 先加入的不再要它了，后加入的换回去
+fn alias_priority(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    let admin2 = fx.device("admin2");
+    let (tid2, root2, _) = three(lines(&admin2, &["team-new", "设计 组", "--device", "desk"]));
+    let tid2 = tid2.as_str();
+    let (_srv2, url2, pin2) = fx.server(&root2, "srv2");
+    lines(&admin2, &["team-attach", tid2, &url2, &pin2]);
+    lines(&admin2, &["team-map", tid2, "claude", "hank@example.com", "US-C"]);
+    lines(&admin2, &["team-alias", tid2, "hank@example.com", "zed"]);
+    let m = Device::new(&fx.d.join("m"), "m", &obj! { "own(own@example.com)" => "US-D" });
+    with_nodes(&m);
+    lines_in(&m, &["team-join", "--name", "m-mini"], &invite(&admin, tid, "m-mini", &[]).0);
+    lines_in(&m, &["team-join", "--name", "m-mini"], &invite(&admin2, tid2, "m-mini", &[]).0);
+    team_apply(&m);
+    assert!(table(&m).obj().contains_key("zed(hank@example.com)"), "hank 先来，用着 zed");
+    // 先加入的「测试组」把 zed 给了 bob：bob 用它，hank 换成「设计组-zed」
+    lines(&admin, &["team-alias", tid, "claude:bob@example.com", "zed"]);
+    m.ok(&["team-sync"]);
+    let said = team_apply(&m);
+    assert_in("按「测试组」的配置把 Claude 账号 测试组-1（bob@example.com） 的别名改成 zed", &said);
+    assert_in(
+        "按「设计 组」的配置把 Claude 账号 zed（hank@example.com） 的别名改成 设计组-zed（「zed」已经是 zed（bob@example.com） 的别名）",
+        &said,
+    );
+    assert_eq!(team_apply(&m), "", "再对一遍没有要改的");
+    // 「测试组」给 bob 换了别的：hank 换回 zed
+    lines(&admin, &["team-alias", tid, "claude:bob@example.com", "b1"]);
+    m.ok(&["team-sync"]);
+    let said = team_apply(&m);
+    assert_in("按「设计 组」的配置把 Claude 账号 设计组-zed（hank@example.com） 的别名改成 zed", &said);
+    assert!(table(&m).obj().contains_key("zed(hank@example.com)") && table(&m).obj().contains_key("b1(bob@example.com)"));
+    assert_eq!(team_apply(&m), "", "再对一遍没有要改的");
 }
 
 /// 恢复默认别名（py alias-reset，3.8.6 起；bash 的 cca rename 账号 --team、cca team reset-aliases 在回归里）：bob（Claude）、carol（Codex）在

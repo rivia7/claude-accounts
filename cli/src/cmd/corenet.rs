@@ -387,13 +387,22 @@ pub fn cmd_local_set(args: &[String]) -> R<()> {
     cfg_save(&c)
 }
 
-/// 每个槽位应选中的节点；local 时用内置代理节点定义里的叫法
+/// 每个槽位应选中的节点。local 是内置代理的端口池：节点名用它那边的叫法，应选中的就是生成的配置里那个组排第一的（core_config 的
+/// local_members）。账号的节点在内置代理里没有定义（Team 的配置不再带它、没从路由器拷到）时那个组里本来就是 REJECT 排第一：核对时照它，
+/// 不当成切换失败、不挡别的槽位（以前要它切到那个节点：组里没有它，控制接口回 400，整个端口池停下，别的账号也都启动不了）；
+/// 启动用它的账号时 route_local 照样说缺哪个节点的定义
 pub fn cmd_select_lines(args: &[String]) -> R<()> {
     arity("cmd_select_lines", args, 0, 1)?;
     let (c, _, _) = ctx()?;
-    let m = if arg(args, 0, "") == "local" { local_names(&c) } else { Dict::new() };
-    for (i, n) in slot_nodes(&c).iter().enumerate() {
-        out!("CCA-{}\t{}", i + 1, m.get(n).map_or_else(|| n.clone(), |found| found.py_str()));
+    if arg(args, 0, "") == "local" {
+        let have: Vec<Rc<str>> = core_node_defs(&c, None).iter().map(def_name).collect();
+        for (g, _, order) in slot_orders(&c, true) {
+            out!("{}\t{}", g, local_members(&order, &have)[0].py_str());
+        }
+    } else {
+        for (i, n) in slot_nodes(&c).iter().enumerate() {
+            out!("CCA-{}\t{}", i + 1, n);
+        }
     }
     Ok(())
 }

@@ -28,21 +28,13 @@ fn int_value(v: &V) -> Option<i64> {
 /// reserved 是别的工具占着的端口（大家共用一个端口池），不分给这张表。返回错误列表。
 /// 只改了别名的账号按邮箱（第三方 API 账号按 id）认出来：端口和"上次使用"跟着走。
 /// 映射（各个 Team 给这台设备的配置合起来：policy_raw）里有的官方账号，节点和映射不一致时改回映射的节点（写回账号表，
-/// 说一声）；映射里有、这台机器上还没有的加进来（policy_merge，这台机器自己的账号不动），还没有别名的按映射补上别名
-/// （policy_alias_fill），管理员改了 Team 给的别名、这台设备上没自己改过的跟着改（team_alias_follow）；Team 加进来的账号，Team 不再给了
+/// 说一声）；映射里有、这台机器上还没有的加进来（policy_merge，这台机器自己的账号不动），Team 管的别名一起分（team_names：新加的、
+/// 还没有别名的补上，管理员改了 Team 给的别名、这台设备上没自己改过的跟着改，撞了的照先后分）；Team 加进来的账号，Team 不再给了
 /// 就收起来（team_park）：每条命令都经过这里，添加、cca edit、启动、同步前都管得到
 pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -> R<Vec<String>> {
     let st = tool.state(c, true);
     let added = policy_merge(c, table, tool);
     let who = |k: &str| by_whom(tool, &parse_key(k).1);
-    for k in &added {
-        let node = table.at(k);
-        notice(
-            "policy_added",
-            &format!("• 按{}添加了 {} 账号 {}，出口 {}", who(k), tool.label, label_of(k), node.py_str()),
-            dict! { "tool" => tool.name, "key" => k, "node" => node },
-        );
-    }
     let parked_now = team_park(table, tool, &st, &added);
     // 收起来的账号又在账号表里了（Team 又给了、照配置加回来了，或者用户自己加回来了）：不再算收起来的
     if let Some(p) = st.dict("parked") {
@@ -56,22 +48,35 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
             st.pop("parked");
         }
     }
-    let renamed = policy_alias_fill(table, tool, &st);
-    for (k, new) in &renamed {
+    // 别名一起分（team_names）：刚加进来的、只写邮箱的、照 Team 给的用着的，和 Team 起的、现在没人给的让出来的
+    let names = team_names(c, table, tool, &st, &added);
+    // 刚加进来的账号只说一句「添加了」，用分好别名以后的键（用的是「Team 的名字-别名」时为什么接在后面）
+    let fresh: HashSet<String> = added.iter().map(|k| acct_id(k, tool)).collect();
+    for k in &added {
+        let aid = acct_id(k, tool);
+        let k = table.keys().into_iter().find(|now| acct_id(now, tool) == aid).map_or_else(|| k.clone(), |now| now.to_string());
+        let why = names.iter().find(|n| acct_id(&n.new, tool) == aid).map_or("", |n| n.why.as_str());
+        let node = table.at(&k);
         notice(
-            "policy_alias",
-            &format!("• 按{}给 {} 账号 {} 起了别名 {}", who(new), tool.label, k, parse_key(new).0),
-            dict! { "tool" => tool.name, "key" => new, "old_key" => k },
+            "policy_added",
+            &format!("• 按{}添加了 {} 账号 {}，出口 {}{why}", who(&k), tool.label, label_of(&k), node.py_str()),
+            dict! { "tool" => tool.name, "key" => &k, "node" => node },
         );
     }
-    let followed = team_alias_follow(c, table, tool, &st);
-    for (k, new, tid) in &followed {
-        let team = super::team::grant_name(tid).unwrap_or_else(|| "Team".to_string());
-        notice(
-            "policy_alias",
-            &format!("• 按「{team}」的配置把 {} 账号 {} 的别名改成 {}", tool.label, label_of(k), parse_key(new).0),
-            dict! { "tool" => tool.name, "key" => new, "old_key" => k },
-        );
+    for n in names.iter().filter(|n| !fresh.contains(&acct_id(&n.old, tool))) {
+        let team = super::team::grant_name(&n.tid).unwrap_or_else(|| "Team".to_string());
+        let alias = parse_key(&n.new).0;
+        let said = match &n.yielded_to {
+            Some(to) => format!(
+                "• {} 账号 {} 的别名是 Team 起的、现在没有 Team 给它别名了：按「{team}」的配置让给 {}，改回只写邮箱（登录、资料和端口都不变）",
+                tool.label,
+                label_of(&n.old),
+                label_of(to)
+            ),
+            None if parse_key(&n.old).0.is_empty() => format!("• 按{}给 {} 账号 {} 起了别名 {alias}{}", who(&n.new), tool.label, n.old, n.why),
+            None => format!("• 按「{team}」的配置把 {} 账号 {} 的别名改成 {alias}{}", tool.label, label_of(&n.old), n.why),
+        };
+        notice("policy_alias", &said, dict! { "tool" => tool.name, "key" => &n.new, "old_key" => &n.old });
     }
     // 邮箱助手只在 Mac 上有：别处不说转发中转的事（三种工具都有邮箱助手：各说各的，说过的记在各自的状态里）
     if !tool.mail_rules.is_empty() && cfg!(target_os = "macos") {
@@ -95,7 +100,7 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
         );
         table.set(k.clone(), want);
     }
-    if (!fixed.is_empty() || !added.is_empty() || !renamed.is_empty() || !followed.is_empty() || parked_now) && !*RO {
+    if (!fixed.is_empty() || !added.is_empty() || !names.is_empty() || parked_now) && !*RO {
         save_json(&tool.table, &V::Dict(table.clone()), Some(0o600), true)?;
     }
     let errs = table_problems(c, table, tool, &pm);

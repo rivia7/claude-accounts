@@ -2400,8 +2400,18 @@ out=$(runev cca team reset-aliases --hub "$AR2" 2>&1); rc=$?
 ok "team reset-aliases --hub：会话都不经这台服务器中转（这两个账号是先加入的「客厅组」的）：一个都不算（alias_no_team）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"alias_no_team\" and \"经这个 Team 的服务器中转\" in e[\"message\"]"'
 out=$(run cca team reset-aliases --hub 不是编号 2>&1 </dev/null); rc=$?
 ok "team reset-aliases --hub 后面不是 Team 的编号：说用法" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF -- "--hub 后面要写 Team 的编号"'
-rm -rf "$H/.cca/teams"; edit_table 'j.pop("书房-1(eve@example.com)")' "$H/.cca/codex.json"
-run cca rename 客厅-1 - >/dev/null 2>&1 </dev/null; run cca codex rename 客厅-1 - >/dev/null 2>&1 </dev/null
+# 别名是 Team 起的、现在没有 Team 给它别名了的账号（eve：本来就有、只写邮箱，「阁楼组」给了它「书房-1」补上，之后这个 Team 没了）：没人要就留着；
+# 恢复默认别名时「书房组」的「书房-1」给 dave：eve 让出来、改回只写邮箱（单子里单独一段「让出别名的」）
+edit_table 'j.pop("书房-1(eve@example.com)"); j["eve@example.com"] = "'"$dnode"'"' "$H/.cca/codex.json"
+AR3=$(tm_fake 阁楼组 "{\"accounts\": {\"codex\": {\"eve@example.com\": \"$dnode\"}}, \"tool_aliases\": {\"codex\": {\"eve@example.com\": \"书房-1\"}}}" 6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b)
+run cca ls >/dev/null 2>&1 </dev/null
+rm -rf "$H/.cca/teams/$AR3"
+run cca ls >/dev/null 2>&1 </dev/null
+ok "（eve 只写邮箱：「阁楼组」给了它「书房-1」就补上，这个 Team 没了以后别名还留着）" '[ "$AR3" = 6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b ] && tblok "\"书房-1(eve@example.com)\" in t and \"客厅-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
+out=$(sess '{"alias.reset_all":[{"v":"y"}]}' -- cca team reset-aliases 书房组 2>&1); rc=$?
+ok "team reset-aliases：新的别名被一个别名是 Team 起的、现在没有 Team 给它别名了的账号用着：那个账号让出来、改回只写邮箱（问的时候单独列出「让出别名的」，做完说让了几个）" '[ $rc -eq 0 ] && [ "$(asks)" = alias.reset_all ] && evq "e.get(\"q\") == \"alias.reset_all\" and \"让出别名的：Codex 账号 书房-1（eve@example.com）：现在没有 Team 给它别名了，「书房-1」让给 客厅-1（dave@example.com），改回只写邮箱。\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"alias_reset\" and \"1 个账号的别名是 Team 起的、现在没有 Team 给它别名了，让了出来\" in e[\"message\"]" && tblok "\"书房-1(dave@example.com)\" in t and \"eve@example.com\" in t" "$H/.cca/codex.json" && tblok "\"书房-1(alice@example.com)\" in t"'
+rm -rf "$H/.cca/teams"; edit_table 'j.pop("eve@example.com")' "$H/.cca/codex.json"
+run cca rename 书房-1 - >/dev/null 2>&1 </dev/null; run cca codex rename 书房-1 - >/dev/null 2>&1 </dev/null
 cp "$T/ar-accounts.bak" "$H/.cca/accounts.json"; cp "$T/ar-codex.bak" "$H/.cca/codex.json"; cp "$T/ar-config.bak" "$H/.cca/config.json"
 ok "（还原：不在 Team 里了，alice、dave 只有邮箱，启动器回到原来的样子）" 'tblok "list(t)[0] == \"alice@example.com\"" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && [ -d "$L/Claude alice.app" ] && [ ! -e "$L/Claude 书房-1.app" ] && [ ! -e "$L/Claude 客厅-1.app" ]'
 run cca router sync >/dev/null 2>&1
@@ -4366,6 +4376,15 @@ out=$(run cca @alice --version 2>&1); rc=$?
 ok "账号的节点内置代理里没有定义：重新加载（组里 REJECT 排第一），不启动，说明怎么补" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "内置代理里没有节点「US-D」的定义" && [ "$(csel CCA-1)" = REJECT ] && [ "$(creloads)" = $((n0 + 1)) ]'
 out=$(run cca local 2>&1)
 ok "cca local：内置代理的端口和选中的节点；节点定义从哪来、缺哪个" 'printf "%s" "$out" | grep -q "内置代理（控制接口 unix:" && printf "%s" "$out" | grep -q "CCA-1  127.0.0.1:7901  监听中  → REJECT" && printf "%s" "$out" | grep -q "节点定义：从路由器拷的 4 个" && printf "%s" "$out" | grep -q "没有定义的节点：US-D"'
+# 别的账号的节点内置代理里没有定义（Team 不再给它、也就不再带它的节点，账号还留在这台设备上）：那个组里本来就是 REJECT 排第一，
+# 核对时照它，不当成切换失败（以前要它切到 US-D：控制接口回 400，整个端口池停下，alice 也启动不了）。用 Codex 的 dave：端口池不变大
+dkey=$("$TESTBIN" val -f "t=$H/.cca/codex.json" 'next(k for k in t if "dave@example.com" in k)')
+dnode0=$("$TESTBIN" val -f "t=$H/.cca/codex.json" 'next(v for k, v in t.items() if "dave@example.com" in k)')
+edit_table 'j["alice@example.com"] = "US-A"'; edit_table "j['$dkey'] = 'US-D'" "$H/.cca/codex.json"
+out=$(run cca @alice --version 2>&1); rc=$?
+dslot=$(( $(cfgv 'next(p for k, p in c["codex"]["ports"].items() if "dave@example.com" in k)') - 7900 ))
+ok "别的账号（Codex 的 dave）的节点内置代理里没有定义：它的槽位留在 REJECT、不当成切换失败，alice 照常启动，不重新加载" '[ $rc -eq 3 ] && [ "$dslot" -gt 1 ] && [ "$(csel CCA-1)" = US-A ] && [ "$(csel "CCA-$dslot")" = REJECT ] && [ "$(creloads)" = $((n0 + 1)) ] && ! printf "%s" "$out" | grep -q "未能核实\|没有就绪"'
+edit_table "j['$dkey'] = '$dnode0'" "$H/.cca/codex.json"; edit_table 'j["alice@example.com"] = "US-D"'
 # Team 的配置带的节点补上路由器那份里没有的（和往路由器里补的同一套规则：同名的以路由器的为准）；在 Team 里才有（tm_fake 写一个
 # 加入了的 Team，它只带节点、不给账号）
 tm_fake 客厅组 '{"nodes": {"group": "OpenAi", "proxies": [{"name": "US-D", "type": "ss", "server": "192.0.2.4", "port": 8388, "cipher": "aes-128-gcm", "password": "x"}, {"name": "US-A", "type": "ss", "server": "192.0.2.99", "port": 8388, "cipher": "aes-128-gcm", "password": "y"}, {"name": "AI-Z", "type": "ss", "server": "192.0.2.29", "port": 8388, "cipher": "aes-128-gcm", "password": "x"}]}}' >/dev/null

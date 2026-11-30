@@ -493,8 +493,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 `tools[].settings_problems[]`：共享设置里会盖掉账号代理 / 接口 / 凭证的项，形如 `"settings.json:ANTHROPIC_BASE_URL"`（只用来显示）。
 `tools[].chrome`：装了 Google Chrome（网页版要它才能经账号的出口打开）。
 `notices[]`：只读对账时“本来会做”的改动（照 Team 给这台设备的配置），下一次真正运行 cca 时会写进去：
-`{"code": "policy_added", "tool", "key", "node"}`（加入 Team 给的账号）、`{"code": "policy_alias", "tool", "key"（新键）, "old_key"}`（补上别名，
-或者照 Team 改了的别名跟着改）、`{"code": "policy_pinned", "tool", "key", "node", "old_node"}`（照 Team 锁定的节点改）、`{"code": "nodes_filled", "node"}`。
+`{"code": "policy_added", "tool", "key", "node"}`（加入 Team 给的账号；`key` 是对完别名以后的键，同一轮里换了别名的不另有 `policy_alias`）、`{"code": "policy_alias", "tool", "key"（新键）, "old_key"}`（补上别名，
+或者照 Team 改了的别名跟着改、和别的账号撞了换成「Team 的名字-别名」、空出来了换回 Team 给的；3.8.7 起还有别名是 Team 起的、现在没有 Team 给它别名、
+Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、`{"code": "policy_pinned", "tool", "key", "node", "old_node"}`（照 Team 锁定的节点改）、`{"code": "nodes_filled", "node"}`。
 名字里的 `policy` 是以前维护者的映射（3.6.0 去掉了）留下的叫法，没有改。
 
 `cost_total`（顶层，折合金额页的页头）：所有账号的折合金额加起来。config.json 里写了 `"cost": false`、没有 Claude、Codex、Antigravity 的官方账号时为 null
@@ -910,7 +911,7 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 | `codex_fallback_off` | 空 | 第一次打开 ChatGPT App：用 `codex features disable system_proxy_fallback` 在共享的 config.toml 里关掉系统代理回退 | yes |
 | `builtin_core` | 空 | 在外面，这台 Mac 上没有 Clash 客户端：改用内置代理（第一次要下载约 21MB 的内核，见 7） | yes |
 | `reset_credit` | 账号目录名（`state` 里账号的 `id`） | 重置额度会用掉一次重置机会（见 4.5） | no |
-| `alias_reset` | 要改的那张单子的编号（16 个十六进制字符：优先的 Team、只算哪台服务器的、要改的和不改的账号一样就一样） | `cca team reset-aliases` 不能交互时（3.8.6 起；手机上的远程管理经 `--hub` 运行它）：把这几个账号的别名改回 Team 给的（`question` 说几个，`detail` 列出要改的和这次不改的）。App 走提问会话，问的是 `alias.reset_all`（4.6），不会收到它 | yes |
+| `alias_reset` | 要改的那张单子的编号（16 个十六进制字符：优先的 Team、只算哪台服务器的、要改的和不改的账号一样就一样） | `cca team reset-aliases` 不能交互时（3.8.6 起；手机上的远程管理经 `--hub` 运行它）：把这几个账号的别名改回 Team 给的（`question` 说几个，`detail` 列出要改的、让出别名的和这次不改的）。App 走提问会话，问的是 `alias.reset_all`（4.6），不会收到它 | yes |
 | `key_forget` | 账号目录名 | 删掉官方账号记下的 API key（只删 cca 在钥匙串里记的这一份，控制台里的 key 不受影响；会同步的账号，登录了它的其他设备上的也删；见 4.10） | no |
 | `install_proxy` | 节点名 | 辅助安装（`install-cli`）直连拿不到安装脚本、或者直连没装成：经内置代理的这个节点装（本机临时起一个只走它的代理端口，装完就停）。App 平时把 `install-cli` 交给终端，在终端里问 | yes |
 | `remote_pair` | 空；和手机配对（`cca remote pair --web`）时是 `web` | `cca remote pair`：这台机器显示一个配对码；在另一台机器上输入它以后，那台机器可以经中转的服务器（加入的某个 Team 的，9.2）看和操作这台机器上开着远程会话的会话（两头之间加密；之后能改成只看、不让，或者取消配对）。这台设备用得了不止一台中转服务器时，`detail` 末尾说这次配对记在哪一台上（对方看得到的只是走这台服务器的会话）。App 里是提问会话（「远程会话」页的「显示配对码…」，9.2），当场问；终端里问之前先把这段说明打出来 范围是 `web` 时说的是手机：手机在浏览器里输入配对码以后可以看和操作这台机器的会话；那一页是中转的服务器给的，内容照样在两头之间加密，但管着服务器的人能换掉那一页的代码（`detail` 里写着） | yes |
@@ -1096,7 +1097,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `rm.confirm` | `[codex] rm 账号` | `confirm`（默认否） | 确认删除 |
 | `alias.team` | `[codex\|agy] rename 账号 --team` | `choice` | 恢复默认别名：账号在几个 Team 里都有别名时用哪个 Team 给的（选项是这几个 Team，`note` 是它给的别名、现在用的是不是它、锁定了没有；默认是现在照的那个）。只有一个时不问（4.4） |
 | `alias.team_all` | `team reset-aliases` | `choice` | 恢复所有账号的默认别名：有账号在几个 Team 里都有别名、命令里没写 Team 时，优先用哪个 Team 给的（选项是这些账号在的 Team，`note` 是给了其中几个；`message` 说是哪几个账号；它没给别名的账号照原来的）（4.14） |
-| `alias.reset_all` | `team reset-aliases` | `confirm`（默认是） | 把这几个账号的别名改回 Team 给的？`detail` 列出要改的（工具 账号 → 新别名）和这次不改的（新的别名被别的账号占着），都已经是 Team 给的时不问（4.14） |
+| `alias.reset_all` | `team reset-aliases` | `confirm`（默认是） | 把这几个账号的别名改回 Team 给的？`detail` 列出要改的（工具 账号 → 新别名）、让出别名的（3.8.7 起：别名是 Team 起的、现在没有 Team 给它别名了，要改成的就是它：改回只写邮箱）和这次不改的（新的别名被别的账号占着），都已经是 Team 给的时不问（4.14） |
 | `node.replace` | 同步路由器的流程里 | `choice`（可以不选） | 节点在路由器上不见了，换成哪个 |
 | `router.basic` | `router setup` | `text` ×3 | 路由器地址（校验 host）、SSH 用户（校验 sshuser）、SSH 端口（校验 port），预填现在的；连不上时带着原因重问 |
 | `router.password` | `router setup` | `secret` | SSH 密码（只在密钥还不能登录时问；错了带着原因重问）。只经答案管道：cca 用 `SSH_ASKPASS` 交给 ssh，经私有目录里的 FIFO，读一次 |
@@ -1297,7 +1298,8 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 - **恢复默认别名**（`cca team reset-aliases [Team]`，3.8.6 起；成员、管理员的设备都能用）：这台设备上 Team 给了别名的账号（三种工具的）都改回
   Team 给的，记下用的是哪个 Team 的、以后跟着它改（这台设备是管理员的 Team 给的也跟）。有账号在几个 Team 里都有别名、没写 Team 时先问优先哪个
   （`alias.team_all`；它没给别名的账号照原来选的，没选过照加入的先后；先加入的那个锁定了别名时只能是它）；再列出要改的、问过（`alias.reset_all`）
-  才改，都已经是 Team 给的时不问。新的别名被别的账号占着的这次不改，做完了说是哪几个（`fail` 的 `alias_invalid`，在 `result` 前面）；
+  才改，都已经是 Team 给的时不问。新的别名被别的账号占着的这次不改，做完了说是哪几个（`fail` 的 `alias_invalid`，在 `result` 前面）；占着它的账号的
+  别名是 Team 起的、现在没有 Team 给它别名了的（3.8.7 起），那个账号让出来、改回只写邮箱（单子里单独列出，`result` 的 `message` 说让了几个）；
   一个都改不了是 `fail` 的 `alias_invalid`；没有 Team 给了别名的账号是 `fail` 的 `alias_no_team`。做完 `result` 的 `alias_reset`（`key` 是 null）。
   只改一个账号：`rename KEY --team`（4.4）。旧版 cca 没有这条命令：App 只在有账号带着 `team_aliases`（2.2）时给这个按钮。
   不能交互时（手机上的远程管理）不问 `alias.reset_all`，改发同意 `alias_reset`（4.2，范围是要改的那张单子的编号）；`--hub <Team 编号>` 只算会话经这个 Team 的服务器

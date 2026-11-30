@@ -1,6 +1,6 @@
 //! 恢复默认别名（`cca [codex|agy] rename 账号 --team [Team]`、`cca team reset-aliases [Team]`；App 里账号的「恢复默认别名」、「共享与同步」的
 //! 「恢复默认别名…」）：账号改回 Team 给的别名，记下用的是哪个 Team 的，以后跟着它改。记在工具状态的 team_alias 里那个账号的一项
-//! （{"a": 账号表里的别名, "t": Team 给的, "tid": 选的 Team}，见 policy.rs 的 team_alias_follow）：有 tid 的照这个 Team 补、跟、认锁定
+//! （{"a": 账号表里的别名, "t": Team 给的, "tid": 选的 Team}，见 policy.rs 的 team_names）：有 tid 的照这个 Team 补、跟、认锁定
 //! （在几个 Team 里的不再照加入的先后），这台设备是它的管理员也跟；这台设备上自己改了别名（cca rename）这一项就去掉了，又照加入的先后、
 //! 管理员的 Team 给的不跟。在几个 Team 里的问哪一个是 bash 的事（ask_choice 的 alias.team、alias.team_all）。
 //! 远程管理（手机上的「恢复默认别名…」，remote/ops.rs）只改这台手机看得到的账号：teams、plan、all 后面带上那台服务器（Team 的编号），只算会话经它中转的
@@ -12,14 +12,17 @@ use crate::cmd::remote::session_hub;
 use crate::core::base::*;
 use crate::core::ctx::{cfg_save, ctx};
 use crate::core::model::*;
-use crate::core::policy::{alias_candidates, alias_choices, alias_pick, alias_problem, chosen_team, rekey, AliasFrom};
+use crate::core::policy::{
+    alias_candidates, alias_choices, alias_pick, chosen_team, name_stale, rekey, solve_names, stale_settled, team_rank, AliasFrom,
+    NameGot, NameRole, NameSlot,
+};
 use crate::core::tool::{t, tools, Tool};
 use crate::py::fs::save_json;
 use crate::py::hash::sha256_hex;
 use crate::py::obj::{Dict, V};
 use crate::py::{exit, Fail, R};
 use crate::{dict, out};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const CMDS: &[Cmd] = &[Cmd::all("alias-reset", cmd_alias_reset)];
 
@@ -95,8 +98,9 @@ fn choices(key: &str) -> R<()> {
 }
 
 /// 这个账号改回 Team（编号 tid）给的别名，记下以后跟着它改，打印 新的键<TAB>Team 的名字（别名本来就是它的也记下，键不变）。不行时原因打到 stdout：
-/// 别名用不了（和别的账号重了、加上邮箱太长）退出码 3（bash 报成 alias_invalid）；先加入的 Team 锁定了别名、要的是别的 Team 的
-/// 退出码 4（alias_locked）；这个 Team 没给它起别名、没有 Team 给它别名退出码 5（alias_no_team）
+/// 别名用不了（被别的账号用着、加上邮箱太长）退出码 3（bash 报成 alias_invalid）；先加入的 Team 锁定了别名、要的是别的 Team 的
+/// 退出码 4（alias_locked）；这个 Team 没给它起别名、没有 Team 给它别名退出码 5（alias_no_team）。和账号表里别的账号一起分（solve_names，
+/// 不退一步）：别的账号都不动，只有别名是 Team 起的、现在没有 Team 给它别名的（NameRole::Stale）用着它时让出来、改回只写邮箱
 fn apply_one(key: &str, tid: &str) -> R<()> {
     let _lock = Lock::acquire()?;
     let (c, table, _) = ctx()?;
@@ -117,24 +121,65 @@ fn apply_one(key: &str, tid: &str) -> R<()> {
         }
         return exit(5);
     };
-    let new = format!("{}({e})", f.alias);
-    let others = Dict::from_pairs(table.items().into_iter().filter(|(k, _)| &**k != key));
-    let p = alias_problem(&others, &f.alias);
-    if !p.is_empty() {
-        out!("{p}：先给那个账号换个别名（或者把所有账号都恢复成默认别名：cca team reset-aliases），再改这一个");
-        return exit(3);
-    }
-    if !KEY_RE.matches(&new) {
-        out!("「{}」加上邮箱太长了，账号表里放不下", f.alias);
-        return exit(3);
-    }
     let st = t().state(&c, true);
     let rec = st.dict("team_alias").unwrap_or_default();
+    let cands: HashMap<String, Vec<AliasFrom>> = alias_candidates(t()).into_iter().collect();
+    let items = table.items();
+    let mut slots: Vec<NameSlot> = items
+        .iter()
+        .map(|(k, v)| {
+            let (a, em) = parse_key(k);
+            let role = if **k == *key {
+                NameRole::Team { want: f.alias.clone(), fallback: None, rank: 0 }
+            } else if !is_api(v) && !em.is_empty() && name_stale(&rec, &acct_id(k, t()), &a, &em, &cands) {
+                NameRole::Stale
+            } else {
+                NameRole::Fixed
+            };
+            NameSlot { cur: a, email: em, role }
+        })
+        .collect();
+    stale_settled(&mut slots);
+    let got = solve_names(&slots, false);
+    let me = items.iter().position(|(k, _)| **k == *key).expect("need 查过有这个账号");
+    if let NameGot::Stuck { holder } = got[me].1 {
+        match holder {
+            Some(h) => out!(
+                "别名「{}」已经用在 {} 上了：先给那个账号换个别名（或者把所有账号都恢复成默认别名：cca team reset-aliases），再改这一个",
+                f.alias,
+                label_of(&items[h].0)
+            ),
+            None => out!("「{}」加上邮箱太长了，账号表里放不下", f.alias),
+        }
+        return exit(3);
+    }
+    let new = format!("{}({e})", f.alias);
     rec.set(&*acct_id(key, t()), picked(f));
+    let mut ren: Vec<(String, String)> = Vec::new();
+    if new != key {
+        ren.push((key.to_string(), new.clone()));
+    }
+    for (i, (_, g)) in got.iter().enumerate() {
+        if matches!(g, NameGot::Yielded { .. }) {
+            let old = items[i].0.to_string();
+            rec.pop(&acct_id(&old, t()));
+            notice(
+                "policy_alias",
+                &format!(
+                    "• {} 账号 {} 的别名是 Team 起的、现在没有 Team 给它别名了：让给 {}，改回只写邮箱（登录、资料和端口都不变）",
+                    t().label,
+                    label_of(&old),
+                    label_of(&new)
+                ),
+                dict! { "tool" => t().name, "key" => &slots[i].email, "old_key" => &old },
+            );
+            ren.push((old, slots[i].email.clone()));
+        }
+    }
     st.set("team_alias", rec);
     cfg_save(&c)?;
-    if new != key {
-        rekey(&table, &[(key.to_string(), new.clone())]);
+    if !ren.is_empty() {
+        rekey(&table, &ren);
         save_json(&t().table, &V::Dict(table.clone()), Some(0o600), true)?;
     }
     ctx()?; // 照新的键对一遍：端口、上次使用按邮箱跟着走
@@ -191,22 +236,17 @@ fn teams_question(hub: Option<HubKind>) -> R<()> {
     Ok(())
 }
 
-/// 一个工具里要恢复成默认别名的一个账号
-struct Reset {
-    key: String,
-    email: String,
-    from: AliasFrom,
-}
-
 /// 把所有账号恢复成默认别名（三种工具的）：Team 给了别名的官方账号都改回 Team 给的，记下以后跟着它改。在几个 Team 里的优先用 prefer
-/// （编号；没写、它没给这个账号别名时照这个账号原来选的，没选过照加入的先后；先加入的那个锁定了别名时只能是它）。几个账号一起改（挨个挪一位、两个对调都改得成）；新的别名被不改的账号
-/// 占着、和前面的撞了、加上邮箱太长的这次不改（记录也不动）。apply 是 false 时只算不改。hub：只改会话经这台服务器中转的（别的账号不动，
-/// 但照样算占着别名）。打印：第一行 改几个<TAB>已经是的几个<TAB>改不了的几个<TAB>这张单子的编号（16 个十六进制字符：优先的 Team、服务器、
-/// 这一行的个数和下面几行一样就一样；手机上同意的就是它，cca 不交互时的同意 alias_reset 的范围），后面一行一个：><TAB>要改的（工具 账号 → 新别名）、
-/// !<TAB>这次不改的（工具 账号：原因）
+/// （编号；没写、它没给这个账号别名时照这个账号原来选的，没选过照加入的先后；先加入的那个锁定了别名时只能是它）。和账号表里别的账号一起分
+/// （solve_names，不退一步）：挨个挪一位、两个对调都改得成；新的别名被不改的账号占着、两个账号要同一个（先加入的 Team 给的先挑）、加上邮箱
+/// 太长的这次不改（记录也不动）；别名是 Team 起的、现在没有 Team 给它别名的账号用着的，让出来、改回只写邮箱。apply 是 false 时只算不改。
+/// hub：只改会话经这台服务器中转的（别的账号不动，但照样算占着别名）。打印：第一行 改几个<TAB>已经是的几个<TAB>改不了的几个<TAB>这张单子的编号
+/// （16 个十六进制字符：优先的 Team、服务器、这一行的个数和下面几行一样就一样；手机上同意的就是它，cca 不交互时的同意 alias_reset 的范围），
+/// 后面一行一个：><TAB>要改的（工具 账号 → 新别名）、-<TAB>让出别名的（工具 账号：…）、!<TAB>这次不改的（工具 账号：原因）
 fn bulk(prefer: Option<&str>, hub: Option<HubKind>, apply: bool) -> R<()> {
     let _lock = if apply { Some(Lock::acquire()?) } else { None };
     let (c, _, _) = ctx()?;
+    let rank = team_rank();
     let (mut n_ren, mut n_same, mut n_bad) = (0, 0, 0);
     let mut lines: Vec<String> = Vec::new();
     for tool in tools() {
@@ -216,72 +256,79 @@ fn bulk(prefer: Option<&str>, hub: Option<HubKind>, apply: bool) -> R<()> {
             continue;
         }
         let rec = tool.state(&c, apply).dict("team_alias").unwrap_or_default();
-        let mut all: Vec<Reset> = Vec::new();
-        for (k, v) in table.items() {
-            let email = parse_key(&k).1;
-            let Some(fs) = cands.get(&email.to_lowercase()).filter(|_| !is_api(&v) && !email.is_empty() && seen(hub, tool, &k))
-            else {
-                continue;
+        let items = table.items();
+        let (mut slots, mut picks) = (Vec::new(), Vec::new());
+        for (k, v) in &items {
+            let (a, email) = parse_key(k);
+            let mine = !is_api(v) && !email.is_empty() && seen(hub, tool, k);
+            let pick = cands.get(&email.to_lowercase()).filter(|_| mine).and_then(|fs| {
+                let want = prefer
+                    .filter(|p| fs.iter().any(|f| f.tid.as_str() == *p))
+                    .map(str::to_string)
+                    .or_else(|| chosen_team(&rec, k, tool));
+                alias_pick(fs, want.as_deref()).map(|(f, _)| f.clone())
+            });
+            let role = match &pick {
+                Some(f) => {
+                    NameRole::Team { want: f.alias.clone(), fallback: None, rank: rank.get(&f.tid).copied().unwrap_or(usize::MAX) }
+                }
+                None if mine && name_stale(&rec, &acct_id(k, tool), &a, &email, &cands) => NameRole::Stale,
+                None => NameRole::Fixed,
             };
-            let want = prefer
-                .filter(|p| fs.iter().any(|f| f.tid.as_str() == *p))
-                .map(str::to_string)
-                .or_else(|| chosen_team(&rec, &k, tool));
-            let Some((f, _)) = alias_pick(fs, want.as_deref()) else { continue };
-            all.push(Reset { key: k.to_string(), email, from: f.clone() });
+            slots.push(NameSlot { cur: a, email, role });
+            picks.push(pick);
         }
-        // 先当要改的都改，再一轮轮去掉改不了的（和 team_alias_follow 一样）：要改走的账号原来的别名不算占着
-        let mut moving: Vec<usize> = (0..all.len()).filter(|&i| parse_key(&all[i].key).0 != all[i].from.alias).collect();
-        let mut bad: Vec<(usize, String)> = Vec::new();
-        loop {
-            let keys: HashSet<&str> = moving.iter().map(|&i| all[i].key.as_str()).collect();
-            let mut claimed: HashMap<&str, usize> = HashMap::new();
-            let mut keep: Vec<usize> = Vec::new();
-            for &i in &moving {
-                let r = &all[i];
-                let want = r.from.alias.as_str();
-                let held = table.keys().into_iter().find(|o| **o != *r.key && !keys.contains(&**o) && parse_key(o).0 == want);
-                let why = if let Some(o) = held {
-                    format!("「{want}」已经是 {} 的别名", label_of(&o))
-                } else if let Some(&j) = claimed.get(want) {
-                    format!("「{want}」也是 {} 要改成的", label_of(&all[j].key))
-                } else if !KEY_RE.matches(&format!("{want}({})", r.email)) {
-                    format!("「{want}」加上邮箱太长了，账号表里放不下")
-                } else {
-                    claimed.insert(want, i);
-                    keep.push(i);
-                    continue;
-                };
-                bad.push((i, why));
-            }
-            let settled = keep.len() == moving.len();
-            moving = keep;
-            if settled {
-                break;
-            }
-        }
-        let skipped: HashSet<usize> = bad.iter().map(|(i, _)| *i).collect();
-        let mut ren: Vec<(String, String)> = Vec::new();
-        for (i, r) in all.iter().enumerate().filter(|(i, _)| !skipped.contains(i)) {
-            if apply {
-                rec.set(&*acct_id(&r.key, tool), picked(&r.from));
-            }
-            if moving.contains(&i) {
-                ren.push((r.key.clone(), format!("{}({})", r.from.alias, r.email)));
-                lines.push(format!(">\t{} 账号 {} → {}", tool.label, label_of(&r.key), r.from.alias));
-            } else {
-                n_same += 1;
+        stale_settled(&mut slots);
+        let got = solve_names(&slots, false);
+        let (mut ren, mut gave, mut bad) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, (fin, g)) in got.iter().enumerate() {
+            let key = items[i].0.to_string();
+            let label = label_of(&key);
+            match (g, &picks[i]) {
+                (NameGot::Want, Some(f)) => {
+                    if apply {
+                        rec.set(&*acct_id(&key, tool), picked(f));
+                    }
+                    if *fin == slots[i].cur {
+                        n_same += 1;
+                    } else {
+                        lines.push(format!(">\t{} 账号 {label} → {fin}", tool.label));
+                        ren.push((key, format!("{fin}({})", slots[i].email)));
+                    }
+                }
+                (NameGot::Stuck { holder }, Some(f)) => {
+                    let want = &f.alias;
+                    let why = match *holder {
+                        Some(h) if got[h].0 == slots[h].cur => format!("「{want}」已经是 {} 的别名", label_of(&items[h].0)),
+                        Some(h) => format!("「{want}」也是 {} 要改成的", label_of(&items[h].0)),
+                        None => format!("「{want}」加上邮箱太长了，账号表里放不下"),
+                    };
+                    bad.push(format!("!\t{} 账号 {label}：{why}", tool.label));
+                }
+                (NameGot::Yielded { to }, _) => {
+                    if apply {
+                        rec.pop(&acct_id(&key, tool));
+                    }
+                    let (cur, to) = (&slots[i].cur, label_of(&items[*to].0));
+                    gave.push(format!(
+                        "-\t{} 账号 {label}：现在没有 Team 给它别名了，「{cur}」让给 {to}，改回只写邮箱",
+                        tool.label
+                    ));
+                    ren.push((key, slots[i].email.clone()));
+                }
+                _ => {}
             }
         }
-        bad.sort();
-        for (i, why) in &bad {
-            lines.push(format!("!\t{} 账号 {}：{why}", tool.label, label_of(&all[*i].key)));
-        }
-        n_ren += ren.len();
+        n_ren += ren.len() - gave.len();
         n_bad += bad.len();
+        lines.append(&mut gave);
+        lines.append(&mut bad);
         if apply {
-            if !rec.is_empty() {
-                tool.state(&c, true).set("team_alias", rec);
+            let st = tool.state(&c, true);
+            if rec.is_empty() {
+                st.pop("team_alias");
+            } else {
+                st.set("team_alias", rec);
             }
             if !ren.is_empty() {
                 rekey(&table, &ren);

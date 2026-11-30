@@ -7496,10 +7496,11 @@ team_sync() {   # cca team sync [Team]：同步一次配置，说每个 Team 的
 
 team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台设备上 Team 给了别名的账号（三种工具的）都改回 Team 给的别名（登录、资料、端口都不变），
 	# 记下用的是哪个 Team 的，以后跟着它改（这台设备是它的管理员也跟）。有账号在几个 Team 里都有别名、没写 Team 时先问优先用哪个
-	# （alias.team_all）；再说要改哪些，问过（alias.reset_all）才改。新的别名被别的账号占着的这次不改（说一声）。
+	# （alias.team_all）；再说要改哪些，问过（alias.reset_all）才改。新的别名被别的账号占着的这次不改（说一声）；占着它的账号的别名是 Team 起的、
+	# 现在没有 Team 给它别名了的，让出来、改回只写邮箱（单子里单独列出）。
 	# --hub（远程管理：手机上的「恢复默认别名…」，启动器替它运行）只改会话经这个 Team 的服务器中转的账号（那台手机看得到的）；
 	# 不能交互时要的是同意 alias_reset（范围是要改的那张单子的编号：手机上照这几句问，同意了带着 CCA_GRANT 重跑；单子变了就对不上、重问）
-	local prefer="" hub="" sel="" out top n who tid name cnt first="" plan nren nsame nbad sum kind line detail="" skipped="" msg dd nl=$'\n'
+	local prefer="" hub="" sel="" out top n who tid name cnt first="" plan nren nsame nbad sum kind line detail="" gave="" ngave=0 skipped="" msg dd nl=$'\n'
 	local -a opts
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -7537,15 +7538,18 @@ team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台
 		while IFS=$'\t' read -r kind line; do
 			case "$kind" in
 				'>') detail="${detail:+${detail}；}${line}" ;;
+				'-') gave="${gave:+${gave}；}${line}" ;;
 				'!') skipped="${skipped:+${skipped}；}${line}" ;;
 			esac
 		done <<< "${plan#*$'\n'}"
 		if [ -z "$PROMPT_GUI" ]; then
 			say "  要改的：${nl}    ${detail//；/${nl}    }"
+			[ -z "$gave" ] || say "  让出别名的：${nl}    ${gave//；/${nl}    }"
 			[ -z "$skipped" ] || say "  这次不改的：${nl}    ${skipped//；/${nl}    }"
 			say "  以后跟着 Team 改别名；登录、资料和端口都不变"
 		fi
 		dd="要改的：${detail}。"
+		[ -z "$gave" ] || dd="${dd}让出别名的：${gave}。"
 		[ -z "$skipped" ] || dd="${dd}这次不改的：${skipped}。"
 		if interactive; then
 			confirm "把这 ${nren} 个账号的别名改回 Team 给的？" y q=alias.reset_all "title=恢复默认别名" "detail=${dd}以后跟着 Team 改别名；登录、资料和端口都不变。" \
@@ -7561,6 +7565,7 @@ team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台
 	while IFS=$'\t' read -r kind line; do
 		case "$kind" in
 			'>') okay "已改回 Team 给的别名：${line}" ;;
+			'-') okay "已让出别名：${line}"; ngave=$((ngave + 1)) ;;
 			'!') skipped="${skipped:+${skipped}；}${line}" ;;
 		esac
 	done <<< "${out#*$'\n'}"
@@ -7569,6 +7574,7 @@ team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台
 	if [ "$nren" -gt 0 ]; then
 		msg="${nren} 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"
 		[ "$nsame" -eq 0 ] || msg="${msg}（另有 ${nsame} 个本来就是）"
+		[ "$ngave" -eq 0 ] || msg="${msg}；${ngave} 个账号的别名是 Team 起的、现在没有 Team 给它别名了，让了出来、改回只写邮箱"
 	else
 		msg="${nsame} 个账号的别名本来就是 Team 给的：以后跟着 Team 改"
 	fi

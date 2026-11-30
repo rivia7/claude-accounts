@@ -155,7 +155,7 @@ pub struct Grant {
     pub id: String,
     pub name: String,
     pub doc: Dict,
-    /// 这台设备是这个 Team 的管理员（它给的别名不往这台设备上已有的账号上改：policy_alias_fill、team_alias_follow）
+    /// 这台设备是这个 Team 的管理员（它给的别名不往这台设备上已有的账号上改：policy::team_names）
     pub admin: bool,
 }
 
