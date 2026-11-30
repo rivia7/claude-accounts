@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.11", title: "Codex 要你确认时，通知不再一条接一条", points: [
+            .init(symbol: "hourglass",
+                  text: "Codex 要你确认、问你、等你批准计划时，先不发通知：停下来等你满 6 秒还没人理才发；就在终端前马上答了的，不再通知。"),
+            .init(symbol: "bell.badge",
+                  text: "一轮做完了还在等你批准计划、回答问题时，只来一条「等你批准计划」或「在问你」，不再先来一条「做完了」。"),
+            .init(symbol: "arrow.triangle.branch",
+                  text: "Codex 给新会话起标题、它派出去的子代理做完了时，不再多弹一条「Codex 做完了」。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "前两条要 Codex 0.172.0 或更新的版本，旧版照旧马上通知。更新 cca 就行，Team 的服务器、iPhone 上的 App 不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.10", title: "Team 给了登录密码的账号，登录时不再中途退出", points: [
             .init(symbol: "wrench.and.screwdriver",
                   text: "3.8.9 里，Team 给了登录密码的账号一开始登录，cca 就会退出（运行 cca 的终端被允许用辅助功能时）。这一版修好了，ChatGPT、Antigravity 账号都是。"),
