@@ -1447,10 +1447,12 @@ r4 CCA_TTY="$(ans y)" cca rm solo >/dev/null 2>&1
 # 也不说同步路由器（没有路由器要同步，本机的端口池启动时配好）
 cp -p "$H4/.cca/config.json" "$T/h4.config.json"
 "$TESTBIN" edit --indent 1 "c=$H4/.cca/config.json" 'c["nodes"]=["US-A"]; c.setdefault("local", {})["client"]="builtin"'
+# US-A 的定义是拷来的（core/nodes.json）：没有路由器的机器上，没有定义、也没有账号用的可选节点对账时会去掉（nodes_prune）
+mkdir -p "$H4/.cca/core"; (umask 077; printf '%s' '{"proxies": [{"name": "US-A", "type": "socks5", "server": "192.0.2.10", "port": 1081}], "saved_at": 1, "nodes": ["US-A"]}' > "$H4/.cca/core/nodes.json")
 out=$(r4 CCA_TTY="$(ans erin@example.com '' 1)" cca add 2>&1); rc=$?
 ok "没配置路由器、只配置了本机的代理（服务器上）：添加官方账号不先要求配置路由器，也不说同步路由器" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已添加 erin@example.com，出口 US-A" && ! printf "%s" "$out" | grep -q "路由器" && grep -q "\"erin@example.com\": \"US-A\"" "$H4/.cca/accounts.json"'
 r4 CCA_TTY="$(ans y)" cca rm erin@example.com >/dev/null 2>&1
-cp -p "$T/h4.config.json" "$H4/.cca/config.json"
+cp -p "$T/h4.config.json" "$H4/.cca/config.json"; rm -f "$H4/.cca/core/nodes.json"
 
 fi
 if sect 10f; then
@@ -4805,9 +4807,10 @@ ok "一键安装：~/.local/bin 不在 PATH 里时，问过之后写进 ~/.zshrc
 out=$(r3 CCA_TTY="$(ans n n)" bash "$T/install.sh" 2>&1); rc=$?
 ok "再运行一次：修复/重装，不重复写 PATH" '[ $rc -eq 0 ] && [ "$(grep -c "\.local/bin" "$H3/.zshrc")" = 1 ] && printf "%s" "$out" | grep -q "已经写在"'
 # cca install 里的账号三种工具一样问（3.7.12 及以前只加 Claude Code 的、只问 Claude Code 装不装）：一个账号都没有时问新增、加哪种，选的那种
-# 没装先问要不要装；已经有账号的，有账号的工具里没装的才问。一个可选节点（US-A）：加账号那步只用选它。新机器上还没装 Codex、Claude Code
-# （一键安装不再要求先装好它们）
+# 没装先问要不要装；已经有账号的，有账号的工具里没装的才问。一个可选节点（US-A，定义是拷来的：没有路由器的机器上，没有定义、也没有账号用的
+# 可选节点对账时会去掉）：加账号那步只用选它。新机器上还没装 Codex、Claude Code（一键安装不再要求先装好它们）
 "$TESTBIN" edit --indent 2 --unicode "c=$H3/.cca/config.json" 'c["nodes"] = ["US-A"]'
+mkdir -p "$H3/.cca/core"; (umask 077; printf '%s' '{"proxies": [{"name": "US-A", "type": "socks5", "server": "192.0.2.10", "port": 1081}], "saved_at": 1, "nodes": ["US-A"]}' > "$H3/.cca/core/nodes.json")
 mv "$T/bin/codex" "$T/codex.off"; : > "$T/install.log"
 out=$(r3 CCA_TTY="$(ans n y 2 n cx3@example.com '' 1)" "$H3/.cca/bin/cca" install 2>&1); rc=$?
 ok "cca install：一个账号都没有时问新增第一个、加哪种（三种都列、默认 Claude Code；没装的说选了以后问要不要装上）；选 Codex、没装 codex：问要不要装（不装说以后怎么装），再添加 Codex 的账号（建出 codex.json，Claude 的账号表不动）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "现在新增第一个账号？" && printf "%s" "$out" | grep -q "添加哪种账号？" && printf "%s" "$out" | grep -q "1\. Claude Code：Anthropic 的账号" && printf "%s" "$out" | grep -q "2\. Codex：OpenAI 的账号（ChatGPT Plus、Pro 这些套餐）；还没装 codex 命令：选了以后问要不要装上" && printf "%s" "$out" | grep -q "3\. Antigravity：" && printf "%s" "$out" | grep -q "没找到 Codex（codex 命令）。现在用官方安装脚本装上吗？" && printf "%s" "$out" | grep -q "以后用 cca codex install-cli 装 Codex" && ! grep -q "INSTALL-" "$T/install.log" && tblok "t == {\"cx3@example.com\": \"US-A\"}" "$H3/.cca/codex.json" && tblok "t == {}" "$H3/.cca/accounts.json"'

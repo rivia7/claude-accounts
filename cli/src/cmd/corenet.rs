@@ -37,8 +37,11 @@ use super::{arg, arity, Cmd};
 use crate::core::base::*;
 use crate::core::ctx::{cfg_save, ctx, pool_size, slot_nodes};
 use crate::core::model::*;
-use crate::core::policy::{fill_fp, fill_plan, node_alias, node_ids, policy_fill, policy_install_node, FILL_BUILTIN};
-use crate::core::tool::{t, Kind};
+use crate::core::policy::{
+    fill_fp, fill_plan, node_alias, node_ids, parked, policy_fill, policy_install_node, policy_map, FILL_BUILTIN,
+};
+use crate::core::team::unreadable_grants;
+use crate::core::tool::{t, tools, Kind};
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::hash::sha1_hex;
 use crate::py::io;
@@ -49,7 +52,7 @@ use crate::py::time::time;
 use crate::py::{die, exit, R};
 use crate::{dict, list, out};
 use parse::{json_key, json_loads, node_clean_name, node_parse};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::rc::Rc;
@@ -841,9 +844,82 @@ fn wanted_names(c: &Dict, m: &Dict) -> Vec<V> {
 
 /// 可选节点里内置代理没有定义的（名字和服务器地址都对不上）
 pub fn core_missing(c: &Dict) -> Vec<V> {
-    let m = core_names(c);
-    let have: Vec<Rc<str>> = core_pick(&core_defs(), &wanted_names(c, &m)).iter().map(def_name).collect();
+    let defs = core_defs(); // core_names 也是照它认（读一遍节点文件就够了）
+    let m = names_in(c, &fps_of(&defs));
+    let have: Vec<Rc<str>> = core_pick(&defs, &wanted_names(c, &m)).iter().map(def_name).collect();
     nodes_of(c).into_iter().filter(|n| !matches!(mapped(&m, n), V::Str(found) if have.contains(&found))).collect()
+}
+
+/// 没有路由器的机器上，可选节点里这台机器哪儿都找不到定义的（自定义节点、从路由器拷来的、Team 的配置带的都没有：`core_missing`）、
+/// 也没有谁要的：自动去掉，记下的摘要一起删（和 `cca node rm` 一样），每个说一声（`nodes_pruned`）。多半是 Team 的配置以前带着、
+/// 后来不带了的节点（用它的账号删了、换了节点）：留着也选不了，`cca local status` 还一直说「没有定义的节点」。`reconcile_all` 在
+/// 各工具对完账以后调它（和 `policy_nodes_fill` 补节点相对），返回去掉的节点。
+///
+/// - 只在没配置路由器、在外面会走内置代理的机器上（`core_eligible`）。有路由器时可选节点是从路由器的节点里选的：内置代理里没有定义
+///   只是还没拷（在家启动账号时拷），路由器上没了的 `nodes_follow` 也留着（回来了、改了名还认得出）。本机客户端是旧版的
+///   clash-verge、manual，或者关掉了内置代理的，节点定义不在 cca 手里，看不出来
+/// - 有谁要的不动：各工具账号表里的账号（第三方 API 账号也算）、收起来的账号（Team 再给回来时、`cca restore` 卸载前放回账号表，
+///   节点不在可选节点里账号表就校验不过）、Team 的配置给这台设备的账号（这台机器上删掉过的也算）、Team 的配置指定的安装节点、
+///   本机 UDP 走的节点；自定义节点也不动（`cca node rm` 才删）
+/// - 拿不准时不动：有 Team 的配置一时读不出来、别的工具的账号表读不了、`core/nodes.json` 或 `core/custom-nodes.json` 在却读不出来
+pub fn nodes_prune(c: &Dict) -> Vec<String> {
+    if router_host(c) || !core_eligible(c) {
+        return Vec::new();
+    }
+    let Some(list) = c.list("nodes") else {
+        return Vec::new();
+    };
+    let mut want: HashSet<String> = HashSet::new();
+    for tool in tools() {
+        match tool.tab() {
+            Some(table) => want.extend(table.values().iter().map(|v| node_of(v).to_string())),
+            None if path::exists(&tool.table) => return Vec::new(),
+            None => {}
+        }
+        for p in parked(c, tool).values() {
+            if let Some(n) = p.as_dict().and_then(|d| d.str("node")) {
+                want.insert(n.to_string());
+            }
+        }
+        want.extend(policy_map(tool, Some(c)).values().iter().map(|n| n.py_str()));
+    }
+    want.insert(policy_install_node());
+    if let Some(n) = sect(c, "local").str("udp") {
+        want.insert(n.to_string());
+    }
+    let mut idle: Vec<String> = list.strs().iter().map(|n| n.to_string()).filter(|n| !want.contains(n)).collect();
+    if !idle.is_empty() {
+        let own = custom_names(); // 没人用的自定义节点也留着
+        idle.retain(|n| !own.contains(n));
+    }
+    if idle.is_empty() {
+        return Vec::new(); // 平常都是这样：不用读拷来的节点、算 Team 的配置带的
+    }
+    let miss = core_missing(c);
+    let gone: Vec<String> = idle.into_iter().filter(|n| miss.iter().any(|m| m.as_str() == Some(n.as_str()))).collect();
+    let unreadable = |p: &str| path::exists(p) && load_quiet(p).and_then(|j| j.as_dict()).and_then(|j| j.list("proxies")).is_none();
+    if gone.is_empty() || !unreadable_grants().is_empty() || unreadable(&CORE_NODES) || unreadable(&CORE_CUSTOM) {
+        return Vec::new();
+    }
+    let rest: Vec<V> = list.items().into_iter().filter(|n| !n.as_str().is_some_and(|s| gone.iter().any(|g| g == s))).collect();
+    c.set("nodes", List::from_vec(rest));
+    let ids = node_ids(c).copy();
+    for n in &gone {
+        ids.pop(n);
+    }
+    if ids.is_empty() {
+        c.pop("node_ids");
+    } else {
+        c.set("node_ids", ids);
+    }
+    for n in &gone {
+        notice(
+            "nodes_pruned",
+            &format!("• 节点 {n} 在这台机器上没有定义，也没有账号在用：已从可选节点里去掉"),
+            dict! { "node" => n.as_str() },
+        );
+    }
+    gone
 }
 
 /// 内置代理里放哪些节点定义：可选节点（按内置代理里的叫法）和它们经 dialer-proxy 用到的

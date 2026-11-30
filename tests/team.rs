@@ -50,6 +50,7 @@ pub const MODULE: Module = Module {
         case!(account_forwarders),
         case!(account_gmail),
         case!(nodes),
+        case!(nodes_prune),
         case!(spec_admin),
         case!(records_lost_and_move),
         case!(accounts_follow),
@@ -491,9 +492,11 @@ fn team_apply(dev: &Device) -> String {
     team_apply_as(dev, None)
 }
 
-/// 这台设备的路由器上有 US-A…US-D 这几个节点（config.json 的 nodes）
+/// 这台设备的路由器上有 US-A…US-D 这几个节点（config.json 的 nodes；配置了路由器：没有路由器、走内置代理的设备上，
+/// 这台机器上没有定义、也没有谁要的节点对账时会去掉，见 nodes_prune）
 fn with_nodes(dev: &Device) {
     dev.config_edit(|c| {
+        c.insert("router", obj! { "host" => "192.0.2.10" });
         c.insert("nodes", list!["US-A", "US-B", "US-C", "US-D"]);
     });
 }
@@ -2552,6 +2555,114 @@ fn nodes(t: &mut Ctx) {
     assert_eq!((set, unset), (vec!["".to_string(), "0".to_string()], vec!["HK-A".to_string(), "0".to_string()]));
     assert_eq!(lines(&lone, &["team-node-rm", lid, "HK-A"]), ["0"]);
     assert!(fsx::read_json(tdir(&lone, lid).join("admin.json"))["config"]["nodes"].is_null());
+}
+
+/// 没有路由器、走内置代理的设备上，可选节点里这台机器哪儿都没有定义、也没有谁要的，对账时自动去掉（nodes_prune，每个说一声，
+/// 记下的摘要一起删）：多半是 Team 换了节点、原来的没人用了。有账号用的、收起来的、本机 UDP 走的、有定义的（Team 的配置带的、
+/// 从路由器拷来的、自定义的）都留着；配置了路由器、本机客户端不是内置代理、拿不准（读不出来）时不动；只读的快照里只说、不写
+fn nodes_prune(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    let m = fx.device("m");
+    let nodes = |dev: &Device| dev.config()["nodes"].clone();
+    let set_nodes = |dev: &Device, v: Value| {
+        dev.config_edit(|c| {
+            c.insert("nodes", v);
+        });
+    };
+    let gone = |n: &str| format!("• 节点 {n} 在这台机器上没有定义，也没有账号在用：已从可选节点里去掉\n");
+    // 还没加入 Team：alice 走的 US-A 这台机器上也没有定义，有账号用，留着；US-B、US-C 没人用
+    put(m.cca.join("accounts.json"), &obj! { "alice@example.com" => "US-A" });
+    m.config_edit(|c| {
+        c.insert("nodes", list!["US-A", "US-B", "US-C"]);
+        c.insert("node_ids", obj! { "US-A" => "fp-a", "US-B" => "fp-b", "US-C" => "fp-c" });
+    });
+    assert_eq!(team_apply(&m), format!("{}{}", gone("US-B"), gone("US-C")));
+    let c = m.config();
+    assert_eq!(list![&c["nodes"], &c["node_ids"]], list![list!["US-A"], obj! { "US-A" => "fp-a" }], "记下的摘要一起删");
+    assert_eq!(team_apply(&m), "", "去掉了就不再说");
+    // 只读的快照（_gui state）：notices 里说本来会去掉，config.json 不改
+    set_nodes(&m, list!["US-A", "HK-Z"]);
+    let before = fsx::read_text(m.cca.join("config.json"));
+    let r = m.run_with(&["gui-state"], "", &[("CCA_RO", "1")]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    let state = json::parse(&r.out).unwrap_or_else(|e| panic!("gui-state 的输出不是 JSON：{e}"));
+    let said: Vec<Value> = state["notices"].list().iter().map(|n| pick(n, &["code", "node"])).collect();
+    assert_eq!(said, [list!["nodes_pruned", "HK-Z"]]);
+    assert_eq!(fsx::read_text(m.cca.join("config.json")), before, "只读：不写");
+    // 不归它管、拿不准的时候不动：配置了路由器（内置代理里没有定义只是还没拷）、本机客户端不是内置代理、关掉了内置代理；
+    // 别的工具的账号表、从路由器拷来的节点、自定义节点的文件在却读不出来
+    let kept = |dev: &Device, why: &str| {
+        assert_eq!((team_apply(dev), nodes(dev)), (String::new(), list!["US-A", "HK-Z"]), "{why}：不动");
+    };
+    m.config_edit(|c| {
+        c.insert("router", obj! { "host" => "192.0.2.10" });
+    });
+    kept(&m, "配置了路由器");
+    let others = [(obj! { "client" => "manual" }, "本机客户端不是内置代理"), (obj! { "core_off" => true }, "关掉了内置代理")];
+    for (local, why) in others {
+        m.config_edit(|c| {
+            c.remove("router");
+            c.insert("local", local);
+        });
+        kept(&m, why);
+    }
+    m.config_edit(|c| {
+        c.remove("local");
+    });
+    fs::create_dir_all(m.cca.join("core")).expect("建 core/");
+    for f in ["codex.json", "core/nodes.json", "core/custom-nodes.json"] {
+        let p = m.cca.join(f);
+        fsx::write(&p, "{");
+        kept(&m, &format!("{f} 读不出来"));
+        fs::remove_file(&p).unwrap_or_else(|e| panic!("删 {f}：{e}"));
+    }
+    // 有定义的、本机 UDP 走的不动：从路由器拷来的（以前配置过路由器）、自定义节点
+    put(m.cca.join("core/nodes.json"), &obj! { "proxies" => list![node("HK-Y")], "saved_at" => 1, "nodes" => list!["HK-Y"] });
+    put(m.cca.join("core/custom-nodes.json"), &obj! { "proxies" => list![node("MY-1")] });
+    set_nodes(&m, list!["US-A", "HK-Y", "MY-1", "HK-W", "HK-Z"]);
+    m.config_edit(|c| {
+        c.insert("local", obj! { "udp" => "HK-W" });
+    });
+    assert_eq!(team_apply(&m), gone("HK-Z"));
+    assert_eq!(nodes(&m), list!["US-A", "HK-Y", "MY-1", "HK-W"]);
+    // 加入 Team：给了 alice（US-A）和 bob（US-B，经 US-C 连出去）；bob 要的 US-B 照常补进可选节点
+    m.config_edit(|c| {
+        c.insert("nodes", list!["US-A"]);
+        c.remove("local");
+    });
+    let (link, _) = invite(&admin, tid, "m", &["--accounts", "claude:alice@example.com,claude:bob@example.com"]);
+    lines_in(&m, &["team-join"], &link);
+    let said = team_apply(&m);
+    assert_not_in("已从可选节点里去掉", &said);
+    assert_eq!(nodes(&m), list!["US-A", "US-B"]);
+    // 管理员把 bob 换到 US-E：这台设备的配置不再带 US-B 的定义，也没有账号走它了，去掉（记下的摘要一起删）；US-E 补上
+    lines(&admin, &["team-map", tid, "claude", "bob@example.com", "US-E"]);
+    assert_eq!(sync_fields(&m)[2], "ok");
+    let said = team_apply(&m);
+    assert_in(&gone("US-B"), &said);
+    assert_eq!(nodes(&m), list!["US-A", "US-E"]);
+    assert!(!m.config()["node_ids"].obj().contains_key("US-B"), "{}", dumps(&m.config()));
+    // Team 不再给 bob：收起来了（记着走 US-E）。这台设备的配置不再带 US-E，可再给回来时要用：留着
+    lines(&admin, &["team-grant", tid, "m", "-claude:bob@example.com"]);
+    assert_eq!(sync_fields(&m)[2], "ok");
+    let said = team_apply(&m);
+    assert_in("收起来了", &said);
+    assert_not_in("已从可选节点里去掉", &said);
+    assert_eq!(nodes(&m), list!["US-A", "US-E"]);
+    // Team 的配置一时读不出来：说不准它给这台设备什么，不动；读得出来了照常去掉
+    set_nodes(&m, list!["US-A", "US-E", "HK-Z"]);
+    let doc_path = tdir(&m, tid).join("doc.json");
+    let good = fsx::read_text(&doc_path);
+    fsx::write(&doc_path, "{");
+    let r = m.run_with(&["team-apply"], "", &[]);
+    assert_not_in("已从可选节点里去掉", &r.err);
+    assert_eq!(nodes(&m), list!["US-A", "US-E", "HK-Z"]);
+    fsx::write(&doc_path, &good);
+    assert_eq!(team_apply(&m), gone("HK-Z"));
+    assert_eq!(nodes(&m), list!["US-A", "US-E"]);
 }
 
 /// 管理员由照文档独立实现的那一份扮演：它封的、签的辅助程序解得开、验得过；伪造的、调包的、旧的不要

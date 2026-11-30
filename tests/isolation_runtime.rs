@@ -98,7 +98,9 @@ fn fixture(t: &mut Ctx) -> Fx {
     fsx::write_script(bin.join("ps"), PS);
     kit::bash::guard(&bin, GUARDED);
     kit::bash::no_stray(t, &root);
-    fsx::write(root.join(".cca/config.json"), dumps(&obj! { "version" => 2, "nodes" => list!["US-A", "US-B"] }));
+    // 账号经路由器出去（下面的 proxy、route）：配置了路由器
+    let config = obj! { "version" => 2, "router" => obj! { "host" => "192.0.2.10" }, "nodes" => list!["US-A", "US-B"] };
+    fsx::write(root.join(".cca/config.json"), dumps(&config));
     let app = root.join("Test Browser.app");
     let mut fx = Fx {
         root,

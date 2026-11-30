@@ -375,6 +375,8 @@ pub fn reconcile_all(c: &Dict) -> R<()> {
         let errs = reconcile(c, &table, tool, &reserved)?;
         tool.set_errs(errs);
     }
+    // 没有路由器的机器上，可选节点里哪儿都没有定义、也没有谁要的去掉（和上面补节点相对；账号表都对完了才看得准谁在用）
+    crate::cmd::corenet::nodes_prune(c);
     Ok(())
 }
 

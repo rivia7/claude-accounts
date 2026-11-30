@@ -726,7 +726,7 @@ enum Texts {
         }
     }
 
-    /// 对账时要做的改动（`notices`）：都是照 Team 给这台设备的配置做的（cca 没说是哪个 Team，这里也不说）
+    /// 对账时要做的改动（`notices`）：除了 `nodes_pruned`（这台 Mac 自己清掉用不了的节点）都是照 Team 给这台设备的配置做的（cca 没说是哪个 Team，这里也不说）
     static func notice(_ n: StateNotice) -> String {
         let who = n.key ?? ""
         switch n.code {
@@ -734,6 +734,9 @@ enum Texts {
         case .policyAlias: return "Team 的配置会把 \(n.oldKey ?? "账号") 改名为 \(who)"
         case .policyPinned: return "Team 的配置会把 \(who) 的节点从 \(n.oldNode ?? "—") 改成 \(n.node ?? "—")"
         case .nodesFilled: return "Team 配置里的节点 \(n.node ?? "") 会加入可选节点"
+        case .nodesPruned: return "节点 \(n.node ?? "") 在这台 Mac 上没有定义、也没有账号在用，会从可选节点里去掉"
+        case .teamParked: return "Team 不再给这台设备账号 \(who)，会收起来（登录还留着，以后再给这台设备时不用重新登录）"
+        case .teamBusy: return "Team 不再给这台设备账号 \(who)，它还开着命令行会话，等会话结束再收起来"
         default: return "下次运行 cca 时会有改动"
         }
     }

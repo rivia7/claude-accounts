@@ -495,7 +495,11 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 `notices[]`：只读对账时“本来会做”的改动（照 Team 给这台设备的配置），下一次真正运行 cca 时会写进去：
 `{"code": "policy_added", "tool", "key", "node"}`（加入 Team 给的账号；`key` 是对完别名以后的键，同一轮里换了别名的不另有 `policy_alias`）、`{"code": "policy_alias", "tool", "key"（新键）, "old_key"}`（补上别名，
 或者照 Team 改了的别名跟着改、和别的账号撞了换成「Team 的名字-别名」、空出来了换回 Team 给的；3.8.7 起还有别名是 Team 起的、现在没有 Team 给它别名、
-Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、`{"code": "policy_pinned", "tool", "key", "node", "old_node"}`（照 Team 锁定的节点改）、`{"code": "nodes_filled", "node"}`。
+Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、`{"code": "policy_pinned", "tool", "key", "node", "old_node"}`（照 Team 锁定的节点改）、`{"code": "nodes_filled", "node"}`；
+3.8.8 起还有 `{"code": "nodes_pruned", "node"}`：没有配置路由器、在外面走内置代理的设备上，可选节点里这台设备上没有定义、也没有账号在用的节点去掉（多半是 Team 以前给过、
+后来不给了的；不是照 Team 的配置改的，只是对账时一起说）。Team 不再给这台设备的账号还有两种（以前的 cca 就有，3.8.8 才写进这里）：
+`{"code": "team_parked", "tool", "key"}`（Team 加进来的账号收起来：从账号表去掉，登录目录和钥匙串留着，再给回来时照原来的键加回去）、
+`{"code": "team_busy", "tool", "key"}`（要收起来的账号还开着命令行会话：先不收，会话结束后的下一条命令再收）。
 名字里的 `policy` 是以前维护者的映射（3.6.0 去掉了）留下的叫法，没有改。
 
 `cost_total`（顶层，折合金额页的页头）：所有账号的折合金额加起来。config.json 里写了 `"cost": false`、没有 Claude、Codex、Antigravity 的官方账号时为 null

@@ -90,7 +90,9 @@ struct StateErrorCode: KnownValues {
     static let allKnown: [StateErrorCode] = [.configUnreadable, .tableUnreadable, .accountUnreadable, .tableInvalid]
 }
 
-/// `notices[].code`（PROTOCOL 2.2）：照 Team 给这台设备的配置对账时要做的改动（名字里的 `policy` 是以前维护者的映射留下的叫法）
+/// `notices[].code`（PROTOCOL 2.2）：对账时要做的改动，多半是照 Team 给这台设备的配置（名字里的 `policy` 是以前维护者的映射留下的叫法）；
+/// `nodes_pruned` 是没有路由器的设备上去掉可选节点里没有定义、也没有账号在用的（3.8.8 起）。`team_parked`、`team_busy`（Team 不再给的账号收起来、
+/// 还开着命令行会话先不收）以前的 cca 就有，App 3.8.8 起才认得（以前显示笼统的一句）
 struct NoticeCode: KnownValues {
     let rawValue: String
     init(rawValue: String) { self.rawValue = rawValue }
@@ -98,7 +100,10 @@ struct NoticeCode: KnownValues {
     static let policyAlias = NoticeCode(rawValue: "policy_alias")
     static let policyPinned = NoticeCode(rawValue: "policy_pinned")
     static let nodesFilled = NoticeCode(rawValue: "nodes_filled")
-    static let allKnown: [NoticeCode] = [.policyAdded, .policyAlias, .policyPinned, .nodesFilled]
+    static let nodesPruned = NoticeCode(rawValue: "nodes_pruned")
+    static let teamParked = NoticeCode(rawValue: "team_parked")
+    static let teamBusy = NoticeCode(rawValue: "team_busy")
+    static let allKnown: [NoticeCode] = [.policyAdded, .policyAlias, .policyPinned, .nodesFilled, .nodesPruned, .teamParked, .teamBusy]
 }
 
 struct RoutePref: KnownValues {

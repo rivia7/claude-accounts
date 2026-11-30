@@ -75,7 +75,7 @@ impl Fx {
         Fx { sb, accounts: Vec::new(), nodes: Vec::new(), sent: String::new() }
     }
 
-    /// 这台设备的账号表（Claude 的官方账号）和 config.json：端口从 7901 起一个账号一个
+    /// 这台设备的账号表（Claude 的官方账号）和 config.json：配置了路由器，端口从 7901 起一个账号一个
     fn build(&mut self, accounts: &[(&str, &str)], nodes: &[&str]) {
         self.accounts = accounts.iter().map(|(e, n)| (e.to_string(), n.to_string())).collect();
         self.nodes = nodes.iter().map(|n| n.to_string()).collect();
@@ -83,7 +83,8 @@ impl Fx {
         for (i, (email, _)) in accounts.iter().enumerate() {
             ports.insert(*email, 7901 + i);
         }
-        let config = obj! { "version" => 2, "nodes" => self.nodes.clone(), "ports" => ports };
+        let config =
+            obj! { "version" => 2, "router" => obj! { "host" => "192.0.2.10" }, "nodes" => self.nodes.clone(), "ports" => ports };
         fsx::write(self.sb.cca.join("config.json"), json::dumps(&config, &Style::default()));
         let mut table = json::Obj::new();
         for (email, node) in accounts {
