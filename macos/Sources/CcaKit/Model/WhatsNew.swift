@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.7", title: "Team 给的别名撞了一次分好，缺节点只影响那个账号", points: [
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "Team 给的别名和这台设备上的账号撞了时，所有账号一起重新分：不再出现「Team 名-Team 名-2」这种名字，原来的名字空出来后自动换成 Team 给的。"),
+            .init(symbol: "person.2",
+                  text: "两个 Team 给了同一个别名时，先加入的那个 Team 的账号用它；Team 已经不给的账号，它的别名被 Team 给了别的账号时改回只写邮箱，登录和端口不变。"),
+            .init(symbol: "network",
+                  text: "用内置代理时，Team 给的账号里有节点没有定义的，只有那个账号用不了，别的照常启动；以前所有账号都启动不了。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "用着 Team 的设备更新 cca 后，下一条命令就会改好别名；Team 的服务器、iPhone 上的 App 不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.6", title: "Team 给的别名能改回去，iPhone 上也能改", points: [
             .init(symbol: "arrow.uturn.backward",
                   text: "在这台设备上改过别名的 Team 账号，能改回 Team 给的：账号的右键菜单、账号页的「…」里点「恢复默认别名」；「共享与同步」页 Team 那一块能把所有账号一起改回。"),
