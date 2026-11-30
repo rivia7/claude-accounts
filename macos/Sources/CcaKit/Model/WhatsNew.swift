@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.8", title: "用不了、也没人用的节点自动去掉", points: [
+            .init(symbol: "minus.circle",
+                  text: "没有路由器、用内置代理的设备上，没有定义又没有账号在用的节点（多半是 Team 以前给过、后来不给了的）会从可选节点里自动去掉。"),
+            .init(symbol: "checkmark.shield",
+                  text: "账号在用的、收起来的账号要的、Team 给的、自己加的节点都留着；配置了路由器的设备不受影响，节点照旧从路由器上选。"),
+            .init(symbol: "info.circle",
+                  text: "「节点分流」页的提示里，Team 不再给的账号也说清楚了：会收起来，还开着命令行会话的等会话结束再收。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "更新 cca 后，下一条命令就会去掉；Team 的服务器、iPhone 上的 App 不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.7", title: "Team 给的别名撞了一次分好，缺节点只影响那个账号", points: [
             .init(symbol: "arrow.triangle.2.circlepath",
                   text: "Team 给的别名和这台设备上的账号撞了时，所有账号一起重新分：不再出现「Team 名-Team 名-2」这种名字，原来的名字空出来后自动换成 Team 给的。"),
