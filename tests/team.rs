@@ -2470,7 +2470,8 @@ fn login_passwords(t: &mut Ctx) {
     assert_eq!(doc(&m, tid).1["login_passwords"], pws);
     assert_eq!(doc(&n, tid).0, n_seq, "没拿到这两个账号的设备：配置不变");
     // 设备上：登录 dave（Antigravity）时在它专属的 Chrome 里（假的辅助功能：CCA_FAKE_AX 指的页面，做了什么记在旁边的 .log 里）
-    // 填好密码、提交，接住登录完跳到的那一页上的授权码（state 照登录网址里的），放进剪贴板（假的 pbcopy）、打到 stdout
+    // 邮箱页回车（Google 照登录网址里的 login_hint 填好了，真的就是这样）、填好密码（像真的 Chrome：过两眼才看得到字数）、提交，
+    // 接住登录完跳到的那一页上的授权码（state 照登录网址里的），放进剪贴板（假的 pbcopy）、打到 stdout
     m.fake("pbcopy", "cat > \"$HOME/clipboard\"");
     let agy_keys = fsx::read_json(m.cca.join("agy.json"));
     let dkey = key_list(&agy_keys).into_iter().find(|k| k.contains("dave@example.com")).expect("dave 加进来了").to_string();
@@ -2478,7 +2479,8 @@ fn login_passwords(t: &mut Ctx) {
     let ax_log = fx.d.join("ax.json.log");
     fsx::write(
         &ax,
-        r#"{"pages": [{"url": "https://accounts.google.com/v3/signin/challenge/pwd", "field": {"secure": true}, "texts": ["Dave@Example.com"]},
+        r#"{"pages": [{"url": "https://accounts.google.com/v3/signin/identifier", "field": {"id": "identifierId", "value": "dave@example.com"}},
+            {"url": "https://accounts.google.com/v3/signin/challenge/pwd", "field": {"secure": true, "lag": 2}, "texts": ["Dave@Example.com"]},
             {"url": "https://accounts.google.com/signin/oauth/consent", "auto": 2},
             {"url": "https://antigravity.google/oauth-callback?code=4/good-fill&state={state}"}]}"#,
     );
@@ -2489,7 +2491,8 @@ fn login_passwords(t: &mut Ctx) {
     let r = m.run_with(&["login-fill", dkey.as_str(), url, "20"], "", &env);
     assert_eq!((r.code, r.out.as_str()), (0, "4/good-fill\n"), "{}", r.err);
     assert_eq!(fsx::read_text(m.home.join("clipboard")), "4/good-fill");
-    assert_eq!(fsx::read_text(&ax_log), "TYPE  Google pw 1 \nSUBMIT\nFINISH\n");
+    assert_eq!(fsx::read_text(&ax_log), "SUBMIT\nTYPE  Google pw 1 \nSUBMIT\nFINISH\n");
+    assert_in("登录页上已经填好邮箱 dave@example.com：已提交", &r.err);
     assert_in("的登录密码是「测试组」给的：会在它专属的 Chrome 里自动填好、提交", &r.err);
     assert_in("已填好「测试组」给的密码、提交", &r.err);
     assert_not_in("Google pw", &r.err);

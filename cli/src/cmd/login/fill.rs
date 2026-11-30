@@ -3,8 +3,9 @@
 //! 照密码管理器的做法，经 macOS 的「辅助功能」看账号专属的那个 Chrome（照 open_chrome 记下的 browser-runtime.json：进程号、启动时间
 //! 都对得上）：焦点在这个工具的登录网站（Tool::pw_host，https）的密码框里、框是空的、页面上写着这个账号的邮箱时，把 Team 给的密码填进去、
 //! 回车提交。一次登录只填一次：又回到空的密码框（对方不认这个密码）时说一声、改成自己输，不反复试。Google 的登录页先问邮箱时
-//! （login_hint 没让它跳过）也替它填邮箱。Antigravity 登录完跳到 antigravity.google 的页面上显示授权码：地址栏里那一下（state 对得上）
-//! 也接住，交给 agy，不用贴。要点「继续」「允许」、要验证码的照常自己来。
+//! 也替它填邮箱、回车；Google 已经照登录网址里的 login_hint 填好了这个邮箱时（agy 的登录就是这样，实测）只回车。Chrome 设好框里的字
+//! 以后过一会儿才报新的字数：填完再看几眼、真有字了才提交（typed）。Antigravity 登录完跳到 antigravity.google 的页面上显示授权码：
+//! 地址栏里那一下（state 对得上）也接住，交给 agy，不用贴。要点「继续」「允许」、要验证码的照常自己来。
 //!
 //! 不用 Chrome 的调试接口（CDP）：要带 --remote-debugging-* 起 Chrome，页面知道自己被自动控制（navigator.webdriver），Google 不让这样
 //! 登录；固定端口的调试接口本机谁都连得上。辅助功能要运行 cca 的终端在「系统设置 › 隐私与安全性 › 辅助功能」里被允许：没允许时说一声、
@@ -78,6 +79,8 @@ struct Field {
     id: String,
     /// 框里有几个字（AXNumberOfCharacters）；读不出是 -1（当作不是空的）
     chars: i64,
+    /// 框里的字：只读 Google 的邮箱框（认出 Google 已经填好的这个邮箱：agy 的登录网址带着 login_hint），密码框、别的框都是空的
+    value: String,
     /// 框所在的页面的地址（往上找到的 AXWebArea 的 AXURL：框在别的网站嵌进来的页面里时是那个网站的）
     page: String,
 }
@@ -101,6 +104,8 @@ enum Act {
     /// 说一句（跳到了授权码那一页却拿不到：state 对不上、登录页报错）
     Note(String),
     Email,
+    /// Google 已经填好了这个邮箱（登录网址里的 login_hint）：只按回车
+    Next,
     Password,
     /// 填过一次密码以后又回到了空的密码框：对方不认这个密码
     Refused,
@@ -164,8 +169,14 @@ fn decide(p: &Plan, d: &mut Done, v: &View) -> Act {
             _ => Act::Wait,
         };
     }
-    if p.host == "accounts.google.com" && f.id == GOOGLE_EMAIL_ID && f.chars == 0 && !d.email {
-        return Act::Email;
+    if p.host == "accounts.google.com" && f.id == GOOGLE_EMAIL_ID && !d.email {
+        if f.chars == 0 {
+            return Act::Email;
+        }
+        // agy 的登录网址带着 login_hint：Google 已经把这个邮箱填好了（实测），只要按「下一步」；填着别的邮箱时不动
+        if f.value.trim().to_lowercase() == p.email.to_lowercase() {
+            return Act::Next;
+        }
     }
     Act::Wait
 }
@@ -175,7 +186,7 @@ trait Screen {
     fn look(&mut self) -> Look;
     /// 有焦点的框所在的页面上写着这个邮箱（不分大小写）
     fn mentions(&mut self, email: &str) -> bool;
-    /// 把字填进有焦点的框（填进去了是 true）
+    /// 把字填进有焦点的框（系统接受了是 true；框里真有字了没有，run 再看几眼：typed）
     fn type_in(&mut self, text: &str) -> bool;
     /// 回车提交（焦点还在刚填的框里、按出去了是 true）
     fn submit(&mut self) -> bool;
@@ -201,6 +212,22 @@ fn say(msg: &str) {
     io::flush_err();
 }
 
+/// 填进去以后最多再看几眼（每眼 0.1 秒）等框里真有字：Chrome 设好值以后过一会儿才报新的字数（实测：刚设完读还是 0）
+const TYPE_LOOKS: usize = 30;
+
+/// 刚填的那个框（还是它：密码框还是邮箱框、id、页面都一样）里有字了；单元测试里（poll 是 0）不等
+fn typed(p: &Plan, s: &mut dyn Screen, want: &Field) -> bool {
+    for _ in 0..TYPE_LOOKS {
+        if let Look::See(v) = s.look() {
+            if v.field.as_ref().is_some_and(|f| f.secure == want.secure && f.id == want.id && f.page == want.page && f.chars > 0) {
+                return true;
+            }
+        }
+        sleep(if p.poll > 0.0 { 0.1 } else { 0.0 });
+    }
+    false
+}
+
 /// 盯一次登录（后台线程里）；拿到 agy 的授权码放进 got
 fn run(p: &Plan, s: &mut dyn Screen, stop: &AtomicBool, got: &Mutex<Option<String>>) {
     let mut d = Done::default();
@@ -224,10 +251,18 @@ fn run(p: &Plan, s: &mut dyn Screen, stop: &AtomicBool, got: &Mutex<Option<Strin
             Act::Note(m) => say(&format!("  {m}")),
             Act::Email => {
                 d.email = true;
-                if s.type_in(&p.email) {
+                let want = v.field.clone().unwrap_or_default();
+                if s.type_in(&p.email) && typed(p, s, &want) {
                     let then = if s.submit() { "、提交" } else { "：在浏览器里点「下一步」" };
                     say(&format!("  已在登录页填好邮箱 {}{then}", p.email));
+                } else {
+                    say("  没能把邮箱填进登录页：请自己输入");
                 }
+            }
+            Act::Next => {
+                d.email = true;
+                let then = if s.submit() { "已提交" } else { "在浏览器里点「下一步」" };
+                say(&format!("  登录页上已经填好邮箱 {}：{then}", p.email));
             }
             Act::Password => {
                 let page = v.field.as_ref().map(|f| f.page.clone()).unwrap_or_default();
@@ -244,7 +279,10 @@ fn run(p: &Plan, s: &mut dyn Screen, stop: &AtomicBool, got: &Mutex<Option<Strin
                 };
                 if mine {
                     d.password = true;
-                    if !s.type_in(&p.password) {
+                    let want = v.field.clone().unwrap_or_default();
+                    if !(s.type_in(&p.password) && typed(p, s, &want)) {
+                        // 不再试；之后看到的空密码框也不当成对方不认
+                        d.refused = true;
                         say("  没能把密码填进登录页：请自己输入");
                     } else if s.submit() {
                         say(&format!("  已填好「{}」给的密码、提交", p.team));
@@ -273,15 +311,18 @@ fn fake_path() -> Option<String> {
 }
 
 /// 测试里假的浏览器（CCA_FAKE_AX 指的 JSON）：{"trusted": 默认 true（false：像终端没被允许用辅助功能）, "chrome": 默认 true（false：像
-/// 找不到账号的 Chrome）, "pages": [{"url": 地址（{state} 换成这次登录的）, "field": {"secure", "id", "chars", "page"（默认同 url）} | 没有,
+/// 找不到账号的 Chrome）, "pages": [{"url": 地址（{state} 换成这次登录的）, "field": {"secure", "id", "chars"（默认是 value 的长度）, "value"（框里原来的字：
+/// Google 照 login_hint 填好的邮箱）, "lag"（填了以后还有几眼看到的是原来的样子：像 Chrome，设好值以后过一会儿才报新的字数）, "page"（默认同 url）} | 没有,
 /// "texts": [页面上的字…], "auto": 看几眼以后自己翻到下一页（像用户点了「继续」）}]}。提交以后翻到下一页；放完了就不再看。
 /// 做了什么一行一句记在同名的 .log 里（TYPE 字、SUBMIT、FINISH）
 struct FakeScreen {
     pages: Vec<Dict>,
     at: usize,
     looks: i64,
-    /// 这一页填进去了几个字
-    typed: Option<i64>,
+    /// 这一页填进去的字（几个字、是什么）
+    typed: Option<(i64, String)>,
+    /// 填了以后还有几眼看到的是原来的样子（field 的 lag）
+    lag: i64,
     log: String,
     state: String,
 }
@@ -290,7 +331,7 @@ impl FakeScreen {
     fn open(file: &str, state: &str) -> Option<FakeScreen> {
         let j = load_quiet(file)?.as_dict()?;
         let pages = j.list("pages").map(|l| l.items().iter().filter_map(|p| p.as_dict()).collect()).unwrap_or_default();
-        Some(FakeScreen { pages, at: 0, looks: 0, typed: None, log: format!("{file}.log"), state: state.to_string() })
+        Some(FakeScreen { pages, at: 0, looks: 0, typed: None, lag: 0, log: format!("{file}.log"), state: state.to_string() })
     }
 
     fn note(&self, line: &str) {
@@ -304,6 +345,7 @@ impl FakeScreen {
         self.at += 1;
         self.looks = 0;
         self.typed = None;
+        self.lag = 0;
     }
 }
 
@@ -312,11 +354,27 @@ impl Screen for FakeScreen {
         let Some(p) = self.pages.get(self.at).cloned() else { return Look::Gone };
         self.looks += 1;
         let url = p.str("url").map(|u| u.replace("{state}", &self.state)).unwrap_or_default();
-        let field = p.dict("field").map(|f| Field {
-            secure: f.truthy("secure"),
-            id: f.str("id").map(|s| s.to_string()).unwrap_or_default(),
-            chars: self.typed.unwrap_or_else(|| f.get("chars").and_then(|c| c.as_int()).unwrap_or(0)),
-            page: f.str("page").map(|s| s.to_string()).unwrap_or_else(|| url.clone()),
+        let lagging = self.typed.is_some() && self.lag > 0;
+        if lagging {
+            self.lag -= 1;
+        }
+        let field = p.dict("field").map(|f| {
+            let secure = f.truthy("secure");
+            let shown = f.str("value").map(|s| s.to_string()).unwrap_or_default();
+            let n = f.get("chars").and_then(|c| c.as_int()).unwrap_or(shown.encode_utf16().count() as i64);
+            let (chars, value) = match &self.typed {
+                Some((k, t)) if !lagging => (*k, t.clone()),
+                _ => (n, shown),
+            };
+            let id = f.str("id").map(|s| s.to_string()).unwrap_or_default();
+            Field {
+                secure,
+                // 和真的一样：只给 Google 的邮箱框里的字
+                value: if !secure && id == GOOGLE_EMAIL_ID { value } else { String::new() },
+                id,
+                chars,
+                page: f.str("page").map(|s| s.to_string()).unwrap_or_else(|| url.clone()),
+            }
         });
         if p.get("auto").and_then(|n| n.as_int()).is_some_and(|n| self.looks >= n) {
             self.turn();
@@ -331,7 +389,9 @@ impl Screen for FakeScreen {
 
     fn type_in(&mut self, text: &str) -> bool {
         self.note(&format!("TYPE {text}"));
-        self.typed = Some(text.encode_utf16().count() as i64);
+        self.typed = Some((text.encode_utf16().count() as i64, text.to_string()));
+        self.lag =
+            self.pages.get(self.at).and_then(|p| p.dict("field")).and_then(|f| f.get("lag").and_then(|n| n.as_int())).unwrap_or(0);
         true
     }
 
@@ -497,7 +557,7 @@ impl Drop for Filler {
 /// 不加东西）
 #[cfg(target_os = "macos")]
 mod ax {
-    use super::{sleep, Look, Screen, View};
+    use super::{sleep, Look, Screen, View, GOOGLE_EMAIL_ID};
     use std::collections::VecDeque;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::sync::OnceLock;
@@ -654,7 +714,8 @@ mod ax {
 
     impl Drop for Cf {
         fn drop(&mut self) {
-            if let Some(l) = lib() {
+            // 空的不放：CFRelease(NULL) 让进程当场停下。own、borrowed 不造空的，这里再挡一道（同 dock.rs 的 Held）
+            if let (false, Some(l)) = (self.0.is_null(), lib()) {
                 // SAFETY: 这一份引用是这个 Cf 自己的
                 unsafe { (l.release)(self.0) }
             }
@@ -663,7 +724,13 @@ mod ax {
 
     impl Cf {
         fn own(r: Ref) -> Option<Cf> {
-            (!r.is_null()).then_some(Cf(r))
+            // 不能写成 then_some(Cf(r))：它先造出 Cf(r) 再看真假，r 是空的时丢掉那个 Cf，drop 就对空指针 CFRelease，CoreFoundation
+            // 当场停下这个进程（Trace/BPT trap，3.8.9）。读不到的属性（AXEnhancedUserInterface 没开时这些）拿回来的就是空的
+            if r.is_null() {
+                None
+            } else {
+                Some(Cf(r))
+            }
         }
 
         fn borrowed(r: Ref) -> Option<Cf> {
@@ -849,7 +916,9 @@ mod ax {
 
     impl Screen for AxScreen {
         fn look(&mut self) -> Look {
-            let Some(win) = self.app.el("AXFocusedWindow") else { return Look::Nothing };
+            // 地址看主窗口：Chrome 自己的小窗（登录 Chrome 的提示、翻译、存密码）拿走焦点时，焦点所在的那个窗口没有地址（实测：
+            // 第一次在这个 Chrome 里登录 Google 以后就会弹「以…的身份继续」）
+            let Some(win) = self.app.el("AXMainWindow").or_else(|| self.app.el("AXFocusedWindow")) else { return Look::Nothing };
             let url = win.attr("AXDocument").and_then(|v| v.url_text()).unwrap_or_default();
             self.field = None;
             self.area = None;
@@ -863,9 +932,11 @@ mod ax {
                 let page = area.attr("AXURL").and_then(|v| v.url_text()).unwrap_or_default();
                 let chars = f.attr("AXNumberOfCharacters").and_then(|v| v.int()).unwrap_or(-1);
                 let id = f.text("AXDOMIdentifier").unwrap_or_default();
+                // 只读 Google 的邮箱框里的字（认出 Google 已经填好的邮箱）；密码框、别的框不读
+                let value = if !secure && id == GOOGLE_EMAIL_ID { f.text("AXValue").unwrap_or_default() } else { String::new() };
                 self.field = Some(f);
                 self.area = Some(area);
-                Some(super::Field { secure, id, chars, page })
+                Some(super::Field { secure, id, chars, value, page })
             });
             Look::See(View { url, field })
         }
@@ -894,8 +965,9 @@ mod ax {
 
         fn type_in(&mut self, text: &str) -> bool {
             let (Some(f), Some(v)) = (self.field.as_ref(), cf_string(text)) else { return false };
-            // 设 AXValue：Chrome 照用户输入一样发 input、change（实测）
-            f.set("AXValue", v.0) && f.attr("AXNumberOfCharacters").and_then(|n| n.int()).is_some_and(|n| n > 0)
+            // 设 AXValue：Chrome 照用户输入一样发 input、change（实测）。框里的字数要过一会儿才更新（实测：刚设完读还是 0，3.8.9 当成了
+            // 没填进去），填进去了没有由 run 再看几眼（typed）
+            f.set("AXValue", v.0)
         }
 
         fn submit(&mut self) -> bool {
@@ -922,6 +994,28 @@ mod ax {
             if self.restore {
                 self.app.set_bool("AXEnhancedUserInterface", false);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// 真的经辅助功能读：读不到的（这个测试进程没有窗口；没允许用辅助功能时什么都读不到）拿回来是空指针，不能对它 CFRelease。
+        /// 3.8.9 的 own 先造出 Cf(空) 再丢掉，第一次读不到就让整个进程停下（测试里假的页面不走这一层，没测到）
+        #[test]
+        fn values_that_are_not_there() {
+            assert!(Cf::own(std::ptr::null()).is_none());
+            assert!(Cf::borrowed(std::ptr::null()).is_none());
+            let l = lib().expect("载得了 CoreFoundation、ApplicationServices");
+            let me = El::app(i32::try_from(std::process::id()).expect("进程号")).expect("建得了 AXUIElement");
+            // SAFETY: me 是有效的 AXUIElement；等不到回答时别等满 3 秒
+            unsafe { (l.set_timeout)(me.0 .0, 0.5) };
+            assert!(me.el("AXMainWindow").is_none());
+            assert!(me.el("AXFocusedWindow").is_none());
+            assert!(me.el("AXFocusedUIElement").is_none());
+            assert!(me.attr("AXEnhancedUserInterface").and_then(|v| v.boolean()) != Some(true));
+            assert!(me.kids().is_empty());
         }
     }
 }
@@ -986,7 +1080,7 @@ mod tests {
     }
 
     fn field(secure: bool, id: &str, chars: i64, page: &str) -> Option<Field> {
-        Some(Field { secure, id: id.into(), chars, page: page.into() })
+        Some(Field { secure, id: id.into(), chars, page: page.into(), ..Default::default() })
     }
 
     const PWD: &str = "https://accounts.google.com/v3/signin/challenge/pwd?TL=x";
@@ -1017,6 +1111,21 @@ mod tests {
         assert_eq!(decide(&p, &mut d, &v(field(false, "other", 0, id))), Act::Wait);
         d.email = true;
         assert_eq!(decide(&p, &mut d, &v(field(false, GOOGLE_EMAIL_ID, 0, id))), Act::Wait);
+        // Google 已经照登录网址里的 login_hint 填好了这个邮箱（真的 agy 登录就是这样）：只按「下一步」，一次；填着别的邮箱时不动
+        let pre = |val: &str| {
+            Some(Field {
+                id: GOOGLE_EMAIL_ID.into(),
+                chars: val.len() as i64,
+                value: val.into(),
+                page: id.into(),
+                ..Default::default()
+            })
+        };
+        let mut d2 = Done::default();
+        assert_eq!(decide(&p, &mut d2, &v(pre("bob@example.com"))), Act::Wait);
+        assert_eq!(decide(&p, &mut d2, &v(pre(" Alice@Example.com "))), Act::Next);
+        d2.email = true;
+        assert_eq!(decide(&p, &mut d2, &v(pre("alice@example.com"))), Act::Wait);
         let o = plan("auth.openai.com", None);
         assert_eq!(
             decide(&o, &mut Done::default(), &v(field(false, GOOGLE_EMAIL_ID, 0, "https://auth.openai.com/log-in"))),
@@ -1092,6 +1201,21 @@ mod tests {
         );
         assert_eq!(log, "TYPE alice@example.com\nSUBMIT\nTYPE pw-1\nSUBMIT\nFINISH\n");
         assert_eq!(code.as_deref(), Some("good-ax"));
+        // 像真的 Google（2026-11-30 实测）：邮箱已经照 login_hint 填好（只按回车），填进密码框的字过两眼才看得到
+        let (log, code) = walk(
+            r#"[{"url": "https://accounts.google.com/v3/signin/identifier", "field": {"id": "identifierId", "value": "alice@example.com"}},
+                {"url": "https://accounts.google.com/v3/signin/challenge/pwd", "field": {"secure": true, "lag": 2}, "texts": ["alice@example.com"]},
+                {"url": "https://antigravity.google/oauth-callback?code=good-ax&state={state}"}]"#,
+            Some("st-9"),
+        );
+        assert_eq!(log, "SUBMIT\nTYPE pw-1\nSUBMIT\nFINISH\n");
+        assert_eq!(code.as_deref(), Some("good-ax"));
+        // 填了以后字数一直不变（没填进去）：不提交，之后的空密码框也不说对方不认
+        let (log, _) = walk(
+            r#"[{"url": "https://accounts.google.com/pwd", "field": {"secure": true, "lag": 1000}, "texts": ["alice@example.com"], "auto": 40}]"#,
+            None,
+        );
+        assert_eq!(log, "TYPE pw-1\nFINISH\n");
         // 页面上不是这个账号：不填
         let (log, _) = walk(
             r#"[{"url": "https://accounts.google.com/pwd", "field": {"secure": true}, "texts": ["bob@example.com"], "auto": 3}]"#,

@@ -1064,11 +1064,14 @@ ChatGPT 账号和 Antigravity 账号是两家的账号，密码各是各的）�
   登录时起一个 `Filler`（`fill.rs`）：`cca codex login` 在 `login-flow` 里（`codex.rs`），`cca agy login` 在等授权码的时候（`login/agy.rs`），服务器上登录时
   Mac 这头的 `cca codex login-page` 在 `login-catch` 里、`cca agy login-page` 是 `py login-fill`。它经 macOS 的辅助功能看账号专属的那个 Chrome（照
   `open_chrome` 记下的 `browser-runtime.json`：进程号、启动时间对得上），每 0.3 秒看一眼当前标签页的地址和有焦点的输入框（`AXEnhancedUserInterface`
-  让 Chrome 把网页交给辅助功能；窗口的 `AXDocument`，焦点的 `AXRole`、`AXDOMIdentifier`、`AXNumberOfCharacters`，往上找到的 `AXWebArea` 的 `AXURL`）：
+  让 Chrome 把网页交给辅助功能；主窗口（`AXMainWindow`，没有时是有焦点的那个：Chrome 自己的小窗拿走焦点时那个窗口没有地址）的 `AXDocument`，
+  焦点的 `AXRole`、`AXDOMIdentifier`、`AXNumberOfCharacters`，往上找到的 `AXWebArea` 的 `AXURL`；Google 的邮箱框另读 `AXValue`）：
   - 只在这个工具的登录网站（`Tool::pw_host`：`auth.openai.com`、`accounts.google.com`，https）的页面上，框也要在这个网站的页面里（别的网站嵌进来的不填）；
-  - Google 先问邮箱时（框的 id 是 `identifierId`、是空的）替它填这个账号的邮箱、回车；
+  - Google 先问邮箱时（框的 id 是 `identifierId`）：空的替它填这个账号的邮箱、回车；Google 已经照登录网址里的 `login_hint` 填好了这个邮箱（agy 的登录
+    就是这样：`login_hint_url` 补上的，实测）只回车（`Act::Next`）；填着别的邮箱时不动；
   - 焦点在空的密码框里、页面上写着这个账号的邮箱（不分大小写）时填密码（设 `AXValue`）、回车（`AXFrontmost` 以后 `CGEventPostToPid`）；页面上不是这个
-    账号的不填，说一声；
+    账号的不填，说一声。设好以后 Chrome 过一会儿才报新的字数（实测：刚设完读还是 0，0.1 秒后才对）：再看几眼（`typed`，最多 3 秒）、框里真有字了才
+    回车，一直没有就说没填进去、请自己输（邮箱一样）；
   - 一次登录只填一次：填过以后又回到空的密码框（对方不认）说一声、改成自己输，不反复试；
   - agy：登录完跳到 `AGY_REDIRECT`（`antigravity.google/oauth-callback`）那一页时，地址里的授权码（state 对得上这次登录的）也接住，交给 agy，不用贴
     （`wait_answer` 每 0.2 秒看一眼终端，两边谁先到用谁）；Mac 上的 `login-page` 接住以后放进剪贴板、打到 stdout（`py login-fill` 退出码 0 / 3：复制好了 /
@@ -1079,14 +1082,22 @@ ChatGPT 账号和 Antigravity 账号是两家的账号，密码各是各的）�
   询问（`AXIsProcessTrustedWithOptions`），这次照旧自己输。App 里点「登录」用的是系统自带的「终端」：要允许的是它。ApplicationServices、CoreGraphics
   用到时才 `dlopen`。Linux 上没有（AX 那一半只在 macOS 上编）：服务器上登录时自动填发生在 Mac 那一头。
 - 测试里（`home_swapped()`：HOME 换过时）`CCA_FAKE_AX` 指一份假的页面（`FakeScreen`：`{"trusted", "chrome", "pages": [{"url"（`{state}` 换成这次登录的）,
-  "field": {"secure", "id", "chars", "page"}, "texts", "auto"}]}`；提交以后翻到下一页，`auto` 是看几眼以后自己翻：像用户点了「继续」），做了什么
+  "field": {"secure", "id", "chars", "value", "lag", "page"}, "texts", "auto"}]}`；`value` 是框里原来的字（Google 照 login_hint 填好的邮箱，`chars` 默认是它的
+  长度），`lag` 是填了以后还有几眼看到的是原来的样子（像真的 Chrome）；提交以后翻到下一页，`auto` 是看几眼以后自己翻：像用户点了「继续」），做了什么
   一行一句记在旁边的 `.log` 里（`TYPE 字`、`SUBMIT`、`FINISH`）。假的 Codex app-server 在 `$CCA_T/fill_wait` 在时等那份 `.log` 里有 `SUBMIT` 才当登录完
   （`fill_wait`，`tests/tool/fake/mod.rs`）。
 - 导出的文件（有登录密码时是 version 3）：ChatGPT、Antigravity 账号那一行的 `password`（明文，文件本来就是 600），按工具记（同一个邮箱的两种账号各写
   各的）；Claude 账号写了、version 1 / 2 的文件里写了说哪里不对，导入时照 `pw_ok` 查（说错处时不带密码）；`check` 一个账号一行（设上 / 去掉 / 换了，
   不说密码），另有一行 `! ` 提醒这里不核对。没有登录密码的 Team 导出的还是 1 或者 2；3.8.8 及以前的 cca 导入不了 version 3（说先更新 cca）。
 - 旧版本：以前的 cca 不认得 `login_passwords`：那里登录时照旧自己输；以前的 cca 当管理员发布配置时会丢掉这一项，几位管理员要一起更新。
-- 没在真的登录页上试过（2026-11-30）：Google、OpenAI 的页面（框的 id、密码框、页面上写着邮箱的地方）、Chrome 交给辅助功能的样子、agy 登录完跳到的那一页都是照公开的说明和经验写的，只用假的页面测过（parity.md「还没补的」）。
+- 真的登录页上试过的（2026-11-30，一个 Antigravity 账号，Mac 上的 Chrome 159，运行 cca 的终端是 Termius）：Google 的邮箱页已经照 `login_hint` 填好了
+  邮箱（`identifierId`，`AXValue` 读得到）；密码页上焦点在密码框（`AXSecureTextField`）里，页面上写着邮箱；设 `AXValue` 以后 Chrome 照用户输入一样处理，
+  字数过一会儿才更新；`AXFrontmost` 以后 `CGEventPostToPid` 的回车提交了，Google 接受了 Team 给的密码，接着是 Antigravity 的授权页
+  （`signin/oauth/v3/firstparty/nativeapp`，要自己点「继续」）。同时 Chrome 自己弹出「以…的身份继续」（第一次在这个 Chrome 里登录 Google 以后，
+  `chrome://signin-dice-web-intercept`），它拿走焦点（所以地址看主窗口）。3.8.9 在真的辅助功能上有三处不对，之后的版本修好：读不到的属性（拿回来是空指针）
+  让辅助程序当场停下（`Cf::own` 写成了 `then_some(Cf(r))`：先造出 `Cf(空)` 再丢掉，drop 里 `CFRelease(NULL)`，Trace/BPT trap；`fill::ax` 的单元测试
+  `values_that_are_not_there` 经真的辅助功能读这个进程自己），已经填好的邮箱一直等它变空，填完马上看字数是 0 就当没填进去。还没试过的：OpenAI 的页面、
+  agy 登录完跳到的那一页上接授权码（parity.md「还没补的」）。
 
 ## 测试
 
@@ -1174,8 +1185,8 @@ ChatGPT 账号和 Antigravity 账号是两家的账号，密码各是各的）�
   `not_admin`、只写账号时那一行、不合格的密码、存上只发给拿到这个账号的设备、一样的不发布、`py login-fill` 照假的页面填好提交、接住授权码放进剪贴板、
   页面上不是这个账号不填、没允许辅助功能、别的工具的登录网址、`off`、导出导入（version 3、`check` 的两行）、`team map … -` 一起去掉、旧版本留下的不算也
   不带回来）；`cargo test`：`password.rs`（`pw_ok`、`pw_names`、`put_passwords`）、`doc_shape`（连同 `login_passwords`）、`login_passwords_in_the_file`
-  （`config.rs`）、`fill.rs`（`decides_only_on_the_right_page`、`catches_the_agy_code`、`fills_once_and_catches_the_code`：假的页面）；regress 10f（`cca codex login`：
-  假的辅助功能填好提交、假 app-server 等 `SUBMIT`（`$T/fill_wait`）、没允许辅助功能照常登录）、10f2（`cca agy login`：填邮箱、密码，接住授权码不用贴（fd 3
+  （`config.rs`）、`fill.rs`（`decides_only_on_the_right_page`、`catches_the_agy_code`、`fills_once_and_catches_the_code`：假的页面；`values_that_are_not_there`：真的辅助功能）；regress 10f（`cca codex login`：
+  假的辅助功能填好提交、假 app-server 等 `SUBMIT`（`$T/fill_wait`）、没允许辅助功能照常登录）、10f2（`cca agy login`：邮箱页已经照 login_hint 填好只回车、填好密码（过两眼才看得到字数），接住授权码不用贴（fd 3
   是一直开着、没有内容的管道：`hold_tty`）；`cca agy login-page`：接住、放进剪贴板；没允许辅助功能照旧抄）、11b3d（`cca team password`：没设、终端里两遍
   不一样重问、存上只发给 dan-air、密码不进命令行和环境变量、App 里的 `team.password` 一页（带着原因重问）、Claude 账号是 `team_unsupported`、没有这个账号是
   `team_no_account`、列出、`off`；设着时的 `team devices --json` 进 `$T/guifx4`）；App 的契约测试（`TeamTests`：解码、命令、「不再给」、提问会话做完了再问一次；

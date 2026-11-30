@@ -2007,20 +2007,20 @@ LPA="https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.a
 out=$(run cca agy login-page alice@example.com --node US-A "$LPA" 2>&1); rc=$?
 out2=$(run cca agy login-page alice@example.com --node US-A "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&code_challenge=CC&code_challenge_method=S256&state=st-x" 2>&1); rc2=$?
 ok "cca agy login-page（在 Mac 上）：在 agy 账号专属的 Chrome 里经它的端口打开 Google 的登录页（补上 login_hint），说把页面上的授权码抄回服务器；别的工具的登录网址不开" '[ $rc -eq 0 ] && grep -F "state=st-agpage" open.log | grep -qF -- "--user-data-dir=$AGD/chrome" && grep -F "state=st-agpage" open.log | grep -qF -- "--proxy-server=http://192.0.2.10:7902" && grep -F "state=st-agpage" open.log | grep -qF "login_hint=alice%40example.com" && printf "%s" "$out" | grep -q "回到服务器的终端粘贴" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "这不是 Antigravity 的登录网址" && [ "$(grep -c "auth.openai.com" open.log)" = 0 ]'
-# Team 给了 alice 的 Antigravity 账号登录密码（login_passwords，3.8.9 起）：登录时在它专属的 Chrome 里（假的辅助功能 CCA_FAKE_AX）填好邮箱、密码、提交，
+# Team 给了 alice 的 Antigravity 账号登录密码（login_passwords，3.8.9 起）：登录时在它专属的 Chrome 里（假的辅助功能 CCA_FAKE_AX）：邮箱页上 Google 已经照 login_hint 填好了这个邮箱（真的就是这样）只回车，密码填好（像真的 Chrome：过两眼才看得到字数）、提交，
 # 登录完跳到的那一页上的授权码也接住，不用贴（fd 3 是一直开着、没有内容的管道：hold_tty）；Mac 上的 login-page 一样，授权码放进剪贴板、打到 stdout
 cp "$AGJ" "$T/pw-agy.bak"; cp "$H/.cca/config.json" "$T/pw-config.bak"
 PWT=$(tm_fake 密码组 '{"accounts": {"agy": {"alice@example.com": "US-A"}}, "login_passwords": {"agy": {"alice@example.com": "Google pw 1"}}}')
 cat > "$T/ax-ag.json" <<'AXEOF'
-{"pages": [{"url": "https://accounts.google.com/v3/signin/identifier", "field": {"id": "identifierId"}},
- {"url": "https://accounts.google.com/v3/signin/challenge/pwd", "field": {"secure": true}, "texts": ["alice@example.com"]},
+{"pages": [{"url": "https://accounts.google.com/v3/signin/identifier", "field": {"id": "identifierId", "value": "alice@example.com"}},
+ {"url": "https://accounts.google.com/v3/signin/challenge/pwd", "field": {"secure": true, "lag": 2}, "texts": ["alice@example.com"]},
  {"url": "https://accounts.google.com/signin/oauth/consent", "auto": 2},
  {"url": "https://antigravity.google/oauth-callback?code=good-agfill&state={state}"}]}
 AXEOF
 rm -f "$T/ax-ag.json.log"; hold_tty
 out=$(run CCA_FAKE_AX="$T/ax-ag.json" CCA_TTY="$T/tty.fifo" cca agy login alice 2>&1); rc=$?
 unhold_tty
-ok "cca agy login：Team 给了这个账号登录密码：在它专属的 Chrome 里（假的辅助功能）填好邮箱、密码、提交；登录完跳到的那一页上的授权码接住了，不用贴，交给 agy；密码不进命令行、环境变量，也不说出来" '[ $rc -eq 0 ] && [ "$(cat "$T/ax-ag.json.log")" = "$(printf "TYPE alice@example.com\nSUBMIT\nTYPE Google pw 1\nSUBMIT\nFINISH")" ] && printf "%s" "$out" | grep -q "已从浏览器里拿到授权码" && grep -q "AGY-EXCHANGE code=good-agfill " agy.log && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && ! printf "%s" "$out" | grep -q "Google pw" && ! grep -qs "Google pw" "$T/env.log" agy.log'
+ok "cca agy login：Team 给了这个账号登录密码：在它专属的 Chrome 里（假的辅助功能）邮箱页回车（Google 照 login_hint 填好了）、填好密码、提交；登录完跳到的那一页上的授权码接住了，不用贴，交给 agy；密码不进命令行、环境变量，也不说出来" '[ $rc -eq 0 ] && [ "$(cat "$T/ax-ag.json.log")" = "$(printf "SUBMIT\nTYPE Google pw 1\nSUBMIT\nFINISH")" ] && printf "%s" "$out" | grep -q "登录页上已经填好邮箱 alice@example.com：已提交" && printf "%s" "$out" | grep -q "已从浏览器里拿到授权码" && grep -q "AGY-EXCHANGE code=good-agfill " agy.log && printf "%s" "$out" | grep -q "alice@example.com 已重新登录" && ! printf "%s" "$out" | grep -q "Google pw" && ! grep -qs "Google pw" "$T/env.log" agy.log'
 : > open.log; rm -f "$T/clipboard" "$T/ax-ag.json.log"
 out=$(run CCA_FAKE_AX="$T/ax-ag.json" CCA_LOGIN_WAIT=20 cca agy login-page alice@example.com --node US-A "$LPA" 2>"$T/lp.err"); rc=$?
 ok "cca agy login-page（在 Mac 上）：Team 给了登录密码：在它专属的 Chrome 里填好、提交，接住页面上的授权码（state 照登录网址），放进剪贴板、打到 stdout，不用抄" '[ $rc -eq 0 ] && [ "$out" = good-agfill ] && [ "$(cat "$T/clipboard")" = good-agfill ] && grep -qx "TYPE Google pw 1" "$T/ax-ag.json.log" && grep -q "拿到授权码了，已经复制到剪贴板" "$T/lp.err" && grep -F "state=st-agpage" open.log | grep -qF -- "--user-data-dir=$AGD/chrome"'
