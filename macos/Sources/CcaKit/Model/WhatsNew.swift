@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.9", title: "Team 给的登录密码，登录时自动填好", points: [
+            .init(symbol: "key",
+                  text: "Team 的管理员能给 ChatGPT、Antigravity 账号设登录密码（Team 那一块的「登录密码」，或者 cca team password），只发给拿到这个账号的设备。"),
+            .init(symbol: "lock.shield",
+                  text: "这些设备登录时，cca 在账号专属的 Chrome 里把密码填好、提交，只填在 OpenAI、Google 的登录页上；Antigravity 登录完的授权码也自动接住。"),
+            .init(symbol: "hand.raised",
+                  text: "要先在「系统设置 › 隐私与安全性 › 辅助功能」里允许运行 cca 的终端，没允许时照旧自己输；点「继续」、输验证码还要自己来。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "管理员（有几位的要一起）和拿到这个账号的设备都要更新 cca；Team 的服务器、iPhone 上的 App 不用更新。"),
+        ]),
         ReleaseNote(version: "3.8.8", title: "用不了、也没人用的节点自动去掉", points: [
             .init(symbol: "minus.circle",
                   text: "没有路由器、用内置代理的设备上，没有定义又没有账号在用的节点（多半是 Team 以前给过、后来不给了的）会从可选节点里自动去掉。"),
