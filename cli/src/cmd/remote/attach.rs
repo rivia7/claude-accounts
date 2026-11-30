@@ -353,7 +353,7 @@ pub fn note_seq(n: &Note, term_program: &str) -> Vec<u8> {
 }
 
 /// q 的最后是不是一个字的半截（UTF-8 的多字节字还没完）：这时候插一条序列进去会把这个字拆坏
-fn mid_char(q: &VecDeque<u8>) -> bool {
+pub(super) fn mid_char(q: &VecDeque<u8>) -> bool {
     let tail: Vec<u8> = q.iter().rev().take(4).copied().collect(); // 倒着的最后几个字节
     for (i, b) in tail.iter().enumerate() {
         match b {

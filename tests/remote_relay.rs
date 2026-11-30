@@ -43,6 +43,7 @@ pub const MODULE: Module = Module {
         case!(pair_list_attach),
         case!(cca_hooks_reach_the_other_machine),
         case!(codex_notes_reach_the_other_machine),
+        case!(codex_waits_are_told_when_codex_stops),
         case!(what_the_other_side_may_do),
         case!(the_other_implementation_and_what_the_host_enforces),
         case!(a_phone_takes_the_size_when_it_attaches),
@@ -806,8 +807,8 @@ fn cca_hooks_reach_the_other_machine(t: &mut Ctx) {
     }
 }
 
-/// Codex 的会话（宿主当它是 codex：cca 放进宿主时给它的 tui.notifications 让它把在等你的那几种写成 OSC 9）：宿主认出来推出去，
-/// 接着它的另一台机器上弹出来；原来的序列不给接入方（不然弹两次），这台 Mac 上弹了（假的 osascript 记下）就不给启动它的终端。
+/// Codex 的会话（宿主当它是 codex：cca 放进宿主时给它的 tui.notifications 让它把在等你的那几种写成 OSC 9）：宿主认出来推出去
+/// （假客户端没报过自己的状态：像不报 OSC 7501 的旧版本，当场推），接着它的另一台机器上弹出来；原来的序列不给接入方（不然弹两次），这台 Mac 上弹了（假的 osascript 记下）就不给启动它的终端。
 /// 一轮做完了的是 Codex 起的 notify（`remote-hook --codex JSON`）：一样推给接着的各处、这台 Mac 上弹。config.json 的 popup 是
 /// false 时这台 Mac 上不弹，序列照给启动它的终端
 fn codex_notes_reach_the_other_machine(t: &mut Ctx) {
@@ -840,9 +841,27 @@ fn codex_notes_reach_the_other_machine(t: &mut Ctx) {
     }
     // 一轮做完了：Codex 起 cca 给它的 notify，JSON 加在最后（会话里的钩子那样：客户端的子进程）
     let helper = relay::helper(&a);
-    let done = r#"{"type":"agent-turn-complete","cwd":"/x/work","last-assistant-message":"**改好了**两处"}"#;
-    said(&mut h, &format!("run {} remote-hook --codex {done}", helper.display()), "<ran 0>");
+    let hook = |h: &mut Term, json: &str| said(h, &format!("run {} remote-hook --codex {json}", helper.display()), "<ran 0>");
+    // Codex 另起的会话做完了不推：生成标题的那一个（不进会话库，回复只有 title）、会话库里记着是派出去的子代理的（要 sqlite3，
+    // 没有时不测这一种）。推了的话会在下面那一条之前到
+    let dm = v.mark();
+    hook(&mut h, r#"{"type":"agent-turn-complete","cwd":"/x/work","last-assistant-message":"{\"title\":\"Fix\"}"}"#);
+    if std::process::Command::new("sqlite3").arg("-version").output().is_ok_and(|o| o.status.success()) {
+        let db = a.home.join(".codex/state_5.sqlite");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let rows = r#"CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT NOT NULL);
+            INSERT INTO threads VALUES ('t-sub', '{"subagent":{"thread_spawn":{"parent_thread_id":"t-main","depth":1}}}');"#;
+        let made = std::process::Command::new("sqlite3").arg(&db).arg(rows).status();
+        assert!(made.is_ok_and(|s| s.success()), "建会话库");
+        hook(
+            &mut h,
+            r#"{"type":"agent-turn-complete","thread-id":"t-sub","cwd":"/x/work","last-assistant-message":"子代理做完了"}"#,
+        );
+    }
+    hook(&mut h, r#"{"type":"agent-turn-complete","cwd":"/x/work","last-assistant-message":"**改好了**两处"}"#);
     v.expect_since(&osc("Codex 做完了", "改好了两处"), m);
+    let shown = String::from_utf8_lossy(&v.out()[dm..]).to_string();
+    assert_eq!(shown.matches("notify;Codex 做完了").count(), 1, "Codex 另起的会话做完了也推了：{shown:?}");
     if mac {
         let pop = "OSA [-] [Codex 做完了] [工作 · work] [改好了两处] [Glass]";
         wait_for("这台 Mac 上弹了「Codex 做完了」", WAIT, || popped().lines().any(|l| l == pop));
@@ -869,6 +888,119 @@ fn codex_notes_reach_the_other_machine(t: &mut Ctx) {
     assert_eq!((h.wait(), v.wait()), (0, 0));
     let seen = fx.sniff.snapshot();
     for word in ["cargo test", "改好了", "用哪个库", "Codex"] {
+        assert!(!has(&seen, word), "服务器看得到通知里的字：{word}");
+    }
+}
+
+/// Codex 报自己的状态（OSC 7501，0.172.0 起）时，在等你的那几种宿主先压着，Codex 停下来等你满一会儿（这里是 2 秒：
+/// CCA_CODEX_NOTE_WAIT）才推、才弹：马上答了的（停下来等你又接着干活）不推；问你的、批准计划的等它不干活满一会儿，这之前有人
+/// 打过字（这里每一句命令都是在启动它的终端里打的字）不推。不弹时到点了把原来的序列插给启动它的终端。Codex 报的状态照样给启动它的终端
+fn codex_waits_are_told_when_codex_stops(t: &mut Ctx) {
+    let (fx, mut a, b, asked) = client_fx(t);
+    a.env.insert("CCA_ACCOUNT".into(), "工作(alice@example.com)".into());
+    a.env.insert("CCA_CODEX_NOTE_WAIT".into(), "2".into());
+    let mut h = relay::session_as(&a, "codex", Device::KEY, "alice", &[]);
+    pair(&a, &b);
+    let row = asked.listed(&b, "laptop 列出 box 上的会话").remove(0);
+    let mut v = relay::term(&b, &["remote-attach", &row[..8]]);
+    v.expect("<ready 24 80");
+    let osc = |title: &str, body: &str| format!(r"\x1b\]777;notify;{title} · 工作 · work;{body}\x1b\\");
+    let popped = || fsx::try_read_text(a.home.join("osascript.log")).unwrap_or_default();
+    let said = |h: &mut Term, line: &str, back: &str| {
+        let at = h.mark();
+        h.send(format!("{line}\n"));
+        h.expect_since(back, at);
+        at
+    };
+    let mac = cfg!(target_os = "macos");
+    let (m, hm) = (v.mark(), h.mark());
+    said(&mut h, "state working", "<state>");
+    // 马上答了：停下来等你、又接着干活（同一次写的）
+    said(&mut h, "osc Approval requested: cargo test", "<osc>");
+    said(&mut h, "state blocked working", "<state>");
+    // 一边问一边干（异步的提问），问了以后有人打了字（下一句命令）：看到了、答了，这一轮做完了也不推
+    said(&mut h, "osc Question: 用哪个库？", "<osc>");
+    said(&mut h, "state done", "<state>");
+    // 没人理：停下来等你满 2 秒才推。答了的那两条要推的话早到点了：这一条来的时候没有它们就是没推
+    said(&mut h, "state working", "<state>");
+    said(&mut h, "osc Approval requested: rm -rf build", "<osc>");
+    said(&mut h, "state blocked", "<state>");
+    let from = Instant::now();
+    v.expect_since(&osc("Codex 要你确认", "运行：rm -rf build"), m);
+    assert!(from.elapsed() >= Duration::from_millis(1500), "没等：{:?}", from.elapsed());
+    let shown = String::from_utf8_lossy(&v.out()[m..]).to_string();
+    assert_eq!(shown.matches("\x1b]777;notify;").count(), 1, "答了的也推了：{shown:?}");
+    assert!(has(&h.out()[hm..], "\x1b]7501;state=blocked:app=codex\x1b\\"), "Codex 报的状态照给启动它的终端");
+    if mac {
+        let pop = "OSA [-] [Codex 要你确认] [工作 · work] [运行：rm -rf build] [Ping]";
+        wait_for("这台 Mac 上弹了「Codex 要你确认」", WAIT, || popped().lines().any(|l| l == pop));
+        assert_eq!(popped().lines().filter(|l| l.starts_with("OSA ")).count(), 1, "答了的也弹了：{}", popped());
+        assert!(!has(&h.out()[hm..], "\x1b]9;"), "弹了：启动它的终端不给");
+    } else {
+        h.expect_since(r"\x1b\]9;Approval requested: rm -rf build\x07", hm);
+        assert!(!has(&h.out()[hm..], "\x1b]9;Approval requested: cargo test"), "答了的不给启动它的终端");
+    }
+    // 批准计划：这一轮做完了才问，和 done 同一帧（不算停下来等你），不干活满 2 秒推
+    said(&mut h, "state working", "<state>");
+    said(&mut h, "note done Plan mode prompt: Implement this plan?", "<note>");
+    v.expect_since(&osc("Codex 等你批准计划", r"Implement this plan\?"), m);
+    // 异步的提问，这一轮做完了还没人答：报的也是 done（不是停下来等你），不干活满 2 秒推
+    said(&mut h, "state working", "<state>");
+    let from = Instant::now();
+    said(&mut h, "note done Question: 写测试吗？", "<note>");
+    v.expect_since(&osc("Codex 在问你", "写测试吗？"), m);
+    assert!(from.elapsed() >= Duration::from_millis(1500), "没等：{:?}", from.elapsed());
+    // 这一轮做完了还停在等你决定上：notify 推来的「做完了」宿主咽下（回 NOTIFIED，钩子也不弹），到点只推压着的那一条——一件事
+    // 一条。notify 和这一轮的最后一帧谁先到说不准，两种先后都试（一行里的几句，中间没人打字）：批准计划和 done 同一帧，这一帧
+    // 先到；异步的提问（一边问一边干），notify 比报 done 的那一帧先到（真的 Codex 上常这样，早几毫秒）。两条的字不一样：一模一样的
+    // 刚推过不再推（NOTE_SAME）
+    let helper = relay::helper(&a).display().to_string();
+    let done = r#"{"type":"agent-turn-complete","cwd":"/x/work","last-assistant-message":null}"#;
+    let hook = format!("{helper} remote-hook --codex {done}");
+    for (order, line, back, title, body) in [
+        (
+            "这一帧先到",
+            format!("note done Plan mode prompt: Implement this plan? ;; run {hook}"),
+            "<ran 0>",
+            "Codex 等你批准计划",
+            r"Implement this plan\?",
+        ),
+        (
+            "notify 先到",
+            format!("osc Question: 换个库吗？ ;; spawn {hook} ;; sleep 0.2 ;; state done"),
+            "<state>",
+            "Codex 在问你",
+            "换个库吗？",
+        ),
+    ] {
+        said(&mut h, "state working", "<state>");
+        let dm = v.mark();
+        said(&mut h, &line, back);
+        v.expect_since(&osc(title, body), dm);
+        let shown = String::from_utf8_lossy(&v.out()[dm..]).to_string();
+        assert!(!shown.contains("notify;Codex 做完了"), "{order}：停在等你决定上还推了「做完了」：{shown:?}");
+        assert!(!popped().contains("[Codex 做完了]"), "{order}：停在等你决定上钩子还弹了「做完了」：{}", popped());
+    }
+    // 没压着什么的一轮做完了：等一会儿（DONE_SETTLE）照推「做完了」，这台 Mac 上钩子自己弹
+    said(&mut h, "state working", "<state>");
+    let dm = v.mark();
+    said(&mut h, &format!("state done ;; run {helper} remote-hook --codex {done}"), "<ran 0>");
+    v.expect_since(&osc("Codex 做完了", "这一轮做完了"), dm);
+    if mac {
+        wait_for("这台 Mac 上弹了「Codex 做完了」", WAIT, || popped().contains("[Codex 做完了]"));
+    }
+    // 这台 Mac 上不弹的时候：到点了照样推，原来的序列这时才插给启动它的终端（它认得的话自己会提醒）
+    fsx::write(a.cca.join("config.json"), r#"{"popup": false}"#);
+    said(&mut h, "state working", "<state>");
+    let at = said(&mut h, "osc Approval requested: ls", "<osc>");
+    said(&mut h, "state blocked", "<state>");
+    assert!(!has(&h.out()[at..], "\x1b]9;"), "压着的时候不给启动它的终端");
+    v.expect_since(&osc("Codex 要你确认", "运行：ls"), m);
+    h.expect_since(r"\x1b\]9;Approval requested: ls\x07", at);
+    h.send("exit 0\n");
+    assert_eq!((h.wait(), v.wait()), (0, 0));
+    let seen = fx.sniff.snapshot();
+    for word in ["rm -rf build", "Implement this plan", "写测试吗", "换个库吗", "Codex"] {
         assert!(!has(&seen, word), "服务器看得到通知里的字：{word}");
     }
 }

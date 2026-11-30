@@ -13,12 +13,13 @@
 //! 把远处的接入方像这台机器上的接入方一样接到 socket 上，会话里推的通知也经它推给配对的手机；它退出了过一会儿再起，会话本身
 //! 不受影响。
 
+use super::attach::mid_char;
 use super::link::{self, Respawn};
 use super::local::{self, Decoder, Meta, Note, NoteBudget, Status};
 use super::peers;
 use super::pty::{self, Raw, Size};
 use super::sig;
-use super::vt::{osc_note_text, replay_bytes, typing, Class, Modes, Part, Ring, Route, Scanner, Seg};
+use super::vt::{osc_note_text, osc_state, replay_bytes, typing, Class, Modes, Part, Ring, Route, Scanner, Seg};
 use super::{hook, popup};
 use crate::py::fs;
 use crate::py::rand::token_hex;
@@ -31,6 +32,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+
+mod codex_wait;
+use codex_wait::{Wait, CODEX_NOTE_WAIT};
 
 /// 回放留多少
 const RING_CAP: usize = 256 * 1024;
@@ -54,6 +58,10 @@ pub const NOTE_GAP: f64 = 3.0;
 const NOTE_SAME: f64 = 10.0;
 /// 这台 Mac 上弹通知的 osascript 这么久（秒）还没完就结束掉它
 const POPUP_MAX: f64 = 10.0;
+/// Codex 一轮做完了：notify 和这一轮的最后一帧（报 done，批准计划的那一句也在这一帧里）差不多同时，谁先到说不准（2026-12-01
+/// 在真的 0.172.0 上量的：notify 起来比这一帧早几毫秒）。notify 推来的「做完了」最多等这么久（秒）再定（`done_tick`）：
+/// 比 notify_host 等回话的 1 秒短
+const DONE_SETTLE: f64 = 0.5;
 
 /// 最近一次输入是谁的（终端的回答也算输入：查询只发给它，免得每个接入方的终端都答一遍）
 #[derive(Clone, Copy, PartialEq)]
@@ -132,6 +140,12 @@ struct Hide {
     tty: bool,
 }
 
+/// 压着的一条 Codex 在等你的通知（codex_wait.rs）：推出去的那一条，和 Codex 写的那条序列（到点了不弹的话给启动它的终端）
+struct CodexNote {
+    note: Note,
+    seq: Vec<u8>,
+}
+
 /// 无头的会话（`--headless`：远程启动的，launch.rs）：没有启动它的终端，等着手机接进来
 struct Headless {
     /// 客户端退出时还没人接入过：留这么久（秒）等人接上来看它最后说了什么（CCA_HEADLESS_LINGER）
@@ -182,6 +196,14 @@ struct Host {
     last_note: Option<(Note, f64)>,
     /// 这台 Mac 上弹通知的 osascript（popup.rs）和什么时候起的：主循环里收尸，POPUP_MAX 秒还没完的结束掉
     popups: Vec<(Child, f64)>,
+    /// Codex 会话里压着的在等你的通知：看 Codex 报的状态，停下来等你一会儿了才推（codex_wait.rs）
+    codex: Wait<CodexNote>,
+    /// notify 推来的「做完了」，等这一轮的最后一帧再定推不推（`done_tick`）：(推它的那个连接、这一条、最晚什么时候定)
+    done_reqs: Vec<(UnixStream, Note, f64)>,
+    /// 到点了、不弹，要给启动它的终端的那条序列：等会话的输出不在一条序列、一个字的半中间时插进去
+    codex_seq: Vec<u8>,
+    /// 客户端最近写的最后几个字节（`mid_char`：是不是停在一个字的半截）
+    tail: VecDeque<u8>,
     /// 无头的会话（启动器起的）才有
     headless: Option<Headless>,
     /// 有人接入过（说过 HELLO）
@@ -283,6 +305,10 @@ impl Host {
             notes: NoteBudget::new(NOTE_BURST, NOTE_GAP),
             last_note: None,
             popups: Vec::new(),
+            codex: Wait::new(env_secs("CCA_CODEX_NOTE_WAIT", CODEX_NOTE_WAIT)),
+            done_reqs: Vec::new(),
+            codex_seq: Vec::new(),
+            tail: VecDeque::new(),
             headless: headless
                 .map(|_| Headless { linger: env_secs("CCA_HEADLESS_LINGER", 600.0), idle: env_secs("CCA_HEADLESS_IDLE", 900.0) }),
             ever_attached: false,
@@ -329,6 +355,12 @@ impl Host {
             full.extend_from_slice(bytes);
             segs.push((seg, full.len()));
         });
+        for &b in &data[data.len().saturating_sub(4)..] {
+            if self.tail.len() == 4 {
+                self.tail.pop_front();
+            }
+            self.tail.push_back(b);
+        }
         let pieces = || pieces(&full, &segs);
         // 每一段（接入方不给，启动它的终端不给）：Codex 会话里的通知序列换成推出去的通知（`osc_note`）
         let hide: Vec<Hide> = pieces().map(|(seg, bytes)| self.osc_note(seg, bytes)).collect();
@@ -362,28 +394,84 @@ impl Host {
     }
 
     /// Codex 会话的一段输出要是一条通知序列（它的 tui.notifications 写的 OSC 9：codex_launch_args 只开了在等你的那几种）：
-    /// 换成一条推出去的通知（`emit_note`），这台 Mac 上弹一个（popup.rs，开着时）。返回这一段不给谁（`Hide`：接入方不给，它们收到
-    /// 推出去的那一条，不然要弹两次；启动它的终端不给）。启动它的终端：这台 Mac 上弹着时不给——弹了的、不推的（一轮做完了的那一句：notify 弹过了）、
-    /// 刚推过一模一样的、一下子太多的都不给，不然它认得这种序列的话自己再弹一次；不弹（popup 关着、osascript 起不来）时照给。
-    /// 别的工具的会话、别的序列原样
+    /// 换成一条推出去的通知（`tell`）。Codex 报过自己的状态（OSC 7501：记下来，原样给）的话先压着，停下来等你一会儿了才推
+    /// （codex_wait.rs、`codex_tick`）；没报过的当场推。返回这一段不给谁（`Hide`）：接入方不给，它们收到推出去的那一条，不然要弹
+    /// 两次。启动它的终端：压着的先不给，到点了不弹再插进去；当场推的、不推的（一轮做完了的那一句：notify 弹过了）照 `tell`、
+    /// 照这台 Mac 上弹不弹。别的工具的会话、别的序列原样
     fn osc_note(&mut self, seg: Seg, bytes: &[u8]) -> Hide {
         if self.meta.tool != "codex" || seg.class != Class::Effect || seg.part != Part::Whole {
             return Hide::default();
         }
-        let Some(text) = osc_note_text(bytes) else { return Hide::default() };
-        let pop = popup::on();
-        let Some(n) = hook::codex_osc_note(&text, &self.meta.cwd).and_then(|n| Note::parse(&n.to_json())) else {
-            return Hide { viewers: true, tty: pop };
-        };
-        if !self.emit_note(n.clone()) || !pop {
-            return Hide { viewers: true, tty: pop };
+        if let Some(state) = osc_state(bytes) {
+            self.codex.state(state, monotonic());
+            return Hide::default();
         }
-        match popup::show(&n) {
+        let Some(text) = osc_note_text(bytes) else { return Hide::default() };
+        let known = hook::codex_osc_note(&text, &self.meta.cwd).and_then(|(n, until)| Some((Note::parse(&n.to_json())?, until)));
+        let Some((note, until)) = known else {
+            return Hide { viewers: true, tty: popup::on() };
+        };
+        let mut seq = bytes.to_vec();
+        if seg.open {
+            seq.extend_from_slice(b"\x1b\\"); // 它的结束符在下一段里
+        }
+        match self.codex.note(CodexNote { note, seq }, until, monotonic()) {
+            Some(now) => Hide { viewers: true, tty: !self.tell(&now.note) },
+            None => Hide { viewers: true, tty: true },
+        }
+    }
+
+    /// 推一条 Codex 在等你的通知（`emit_note`），这台 Mac 上弹一个（popup.rs，开着时）。返回启动它的终端要不要 Codex 写的那条
+    /// 序列：不弹（popup 关着、osascript 起不来）时要，它认得这种序列的话自己提醒；弹了的、刚推过一模一样的、一下子太多的不要，
+    /// 不然它再弹一次
+    fn tell(&mut self, n: &Note) -> bool {
+        let pop = popup::on();
+        if !self.emit_note(n.clone()) || !pop {
+            return !pop;
+        }
+        match popup::show(n) {
             Some(child) => {
                 self.popups.push((child, monotonic()));
-                Hide { viewers: true, tty: true }
+                false
             }
-            None => Hide { viewers: true, tty: false },
+            None => true,
+        }
+    }
+
+    /// 压着的 Codex 通知到点了：推出去（`tell`）；不弹的那条序列给启动它的终端，等会话的输出不在一条序列、一个字的半中间时
+    /// 插进去（不然会把会话的那一条打断）。客户端退出了：压着的不要了
+    fn codex_tick(&mut self, now: f64) {
+        if self.ended.is_some() {
+            self.codex.clear();
+        } else if let Some(w) = self.codex.due(now) {
+            if self.tell(&w.note) {
+                self.codex_seq.extend(w.seq);
+            }
+        }
+        if !self.codex_seq.is_empty() && self.scan.idle() && !mid_char(&self.tail) {
+            if self.local.tty.is_some() && !self.local.resync {
+                push(&mut self.local.out, &self.codex_seq);
+            }
+            self.codex_seq.clear();
+        }
+    }
+
+    /// notify 推来的「做完了」（`done_reqs`）定下来：这一轮停在等你决定上（还压着批准计划、问你的：codex_wait.rs 的
+    /// `absorbs_done`）的咽下，回 `NOTIFIED`（钩子也不弹），到点推压着的那一条，一件事一条；等满 `DONE_SETTLE` 还不是的（多半是
+    /// 没压着什么的一轮）照推，什么都不回（钩子自己弹）。定了就关连接
+    fn done_tick(&mut self, now: f64) {
+        if self.done_reqs.is_empty() {
+            return;
+        }
+        let absorb = self.codex.absorbs_done();
+        for (mut stream, n, until) in std::mem::take(&mut self.done_reqs) {
+            if absorb {
+                let _ = stream.write_all(&local::frame(local::NOTIFIED, b""));
+            } else if now >= until || self.ended.is_some() {
+                self.emit_note(n);
+            } else {
+                self.done_reqs.push((stream, n, until));
+            }
         }
     }
 
@@ -477,8 +565,9 @@ impl Host {
         }
     }
 
-    /// 有人打了字：会话照它排（它是能缩放的接入方时才有变化）
+    /// 有人打了字：会话照它排（它是能缩放的接入方时才有变化）；压着的 Codex 通知从这时起重新算（人就在跟前）
     fn typed(&mut self, who: Who) {
+        self.codex.typed(monotonic());
         if self.lead != who {
             self.lead = who;
             self.apply_size();
@@ -716,10 +805,18 @@ impl Host {
                 // 只看的说了不算（转接那头给别的机器上只让看的加了只看的标志）
                 local::END if !self.viewers[i].read_only => self.end(),
                 // 会话里的钩子推一条通知（`cca remote notify`、cca 自己带的钩子、Codex 的 notify、agy 的状态栏命令）：推给接着
-                // 这个会话的各处（`emit_note`）。启动它的终端不给、宿主也不弹：这台机器上的钩子自己会弹（hook.rs 的 `deliver`）
+                // 这个会话的各处（`emit_note`）。启动它的终端不给、宿主也不弹：这台机器上的钩子自己会弹（hook.rs 的 `deliver`）。
+                // 报自己状态的 Codex 的 notify 推来的「做完了」先不推，等这一轮的最后一帧再定（`done_tick`：停在等你决定上的咽下、
+                // 回 `NOTIFIED`，钩子也不弹）。连接留一份：它说完就关了写的那头，这边马上当它断开了
                 local::NOTIFY_REQ => {
                     if let Some(n) = Note::parse(&payload) {
-                        self.emit_note(n);
+                        let wait = n.title.ends_with("做完了") && self.codex.reports();
+                        match wait.then(|| self.viewers[i].stream.try_clone().ok()).flatten() {
+                            Some(stream) => self.done_reqs.push((stream, n, monotonic() + DONE_SETTLE)),
+                            None => {
+                                self.emit_note(n);
+                            }
+                        }
                     }
                 }
                 _ => {} // 不认识的帧（以后加的）：不理
@@ -773,6 +870,8 @@ impl Host {
             self.reap();
             let now = monotonic();
             self.popup_tick(now);
+            self.codex_tick(now);
+            self.done_tick(now);
             if self.ended.is_none() && self.kill_at.is_some_and(|t| now >= t) {
                 self.kill_at = Some(now + local::END_GRACE); // 万一这一下没结束掉（换了前台进程组），过一阵再来一次
                 self.signal_session(libc::SIGKILL);
@@ -832,7 +931,10 @@ impl Host {
             for v in &self.viewers {
                 fds.push(pfd(v.stream.as_raw_fd(), true, !v.out.is_empty()));
             }
-            let timeout = match (self.ended, self.restore_at) {
+            // 到点了要醒：改回行数、推压着的 Codex 通知、定 notify 推来的「做完了」
+            let settle = self.done_reqs.iter().map(|r| r.2).reduce(f64::min);
+            let wake = [self.restore_at, self.codex.deadline(), settle].into_iter().flatten().reduce(f64::min);
+            let timeout = match (self.ended, wake) {
                 (Some((_, at)), _) if self.lingering(now, at) => 1000,
                 (Some(_), _) => 50,
                 (None, Some(t)) => ((t - now) * 1000.0).ceil().clamp(1.0, 1000.0) as i32,

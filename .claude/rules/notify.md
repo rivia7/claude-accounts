@@ -3,6 +3,7 @@ paths:
   - "cli/src/cmd/remote/hook.rs"
   - "cli/src/cmd/remote/popup.rs"
   - "cli/src/cmd/remote/host.rs"
+  - "cli/src/cmd/remote/host/codex_wait.rs"
   - "cli/src/cmd/remote/vt.rs"
   - "cli/src/cmd/codex.rs"
   - "cli/src/cmd/agy.rs"
@@ -18,6 +19,8 @@ paths:
 
 - Codex 的 notify：`codex.rs` 的 `codex_launch_args` 写的 `-c notify=[<cca>, "_remote-hook", "--codex"(, "--then", 用户的)]` ↔ bash 的 `_remote-hook`（`shift` 以后原样交给 `py remote-hook`）↔ `hook.rs` 的 `cmd_remote_hook` / `codex_hook`（`--codex [--then JSON] 载荷`）↔ 假 codex（`tests/setup.sh` 的 `codex_notify`、`cca-test codex-notify`）：开着的会话的命令行里写着这条命令，改名、改参数的话旧的写法也要一直认
 - Codex 在等你：`CODEX_NOTIFY_TUI`（tui.* 那三项）↔ `vt.rs` 的 `osc_note_text`（认哪种序列）↔ `hook.rs` 的 `codex_osc_note`（认哪几句英文，Codex 换了写法跟着换）↔ `codex_probe` 探测时带的（`CODEX_NOTIFY_PROBE` + `CODEX_NOTIFY_TUI`：和启动时加的要是同一套，不然探测说认、启动时报错退出）↔ 假客户端的 `osc`、假 codex 的 `codex_osc` / `codex_nocfg`；`probe.json` 的 `notify`：探测的做法变了要让旧的缓存失效（读缓存时要求有这一项）
+- Codex 在等你的先压着、停下来等你一会儿了才推：`vt.rs` 的 `osc_state`（OSC 7501 的写法：Codex 的 `terminal_program_status.rs`，`state=` 的取值、`app=codex`）↔ `hook.rs` 的 `Until`（哪一种等 Codex 停下来等你、哪一种等它不干活：照 Codex 的 `desired_program_status` 什么时候报 blocked）↔ `host/codex_wait.rs`（规矩、`CODEX_NOTE_WAIT`、`CCA_CODEX_NOTE_WAIT`）↔ 假客户端的 `state`、`note` ↔ `tests/remote_relay.rs` 的 `codex_waits_are_told_when_codex_stops` ↔ docs/dev/remote.md；没报过状态的 Codex 照旧当场推（假 codex、`codex_notes_reach_the_other_machine` 测的是这一种）；notify 推来的「做完了」等这一轮的最后一帧再定：`host.rs` 的 `done_reqs` / `done_tick` / `DONE_SETTLE`（比 `manage.rs` 的 `notify_host` 等回话的 1 秒短）↔ `local.rs` 的 `NOTIFIED`（只回这台机器上说 `NOTIFY_REQ` 的）↔ `notify_host` 的 Ok(true) ↔ `hook.rs` 的 `deliver` / `deliver_to`（不弹）↔ `codex_wait.rs` 的 `absorbs_done` ↔ 假客户端的 `;;`、`spawn`、`sleep` ↔ `codex_waits_are_told_when_codex_stops`
+- Codex 另起的会话做完了不推：`hook.rs` 的 `side_turn`（会话库 `threads.source` 的写法：Codex 的 `SessionSource` / `SubAgentSource`，换了写法跟着换）、`title_reply`（生成标题那一次的回复）↔ `codex.rs` 的 `thread_source`（库在哪：`CODEX_SQLITE_HOME` ↔ bash 的 `codex_env`）↔ `codex_notes_reach_the_other_machine`
 - Codex 交互不交互（`codex_interactive`）：`CODEX_BATCH` ↔ `settings.rs` 的 `CODEX_VALUES`（带值的选项）↔ 新版 codex 的子命令（`codex --help`）
 - agy 的状态栏命令：`agy_launch_args` 写的 `<cca> _agy-statusline 账号目录名 会话标记 [--then 命令]` ↔ bash 开头那一行（找到辅助程序就交给 `agy-statusline`）↔ `cmd_agy_statusline`（也认没有会话标记的旧写法）↔ 假 agy 的 `statusline`（`agy_states` 的「状态 [ask] [task] [sub] [queued]」、`agy_title`）；`AGY_BUSY`、`turn_step` / `agy_bg` 用到的状态栏 JSON 的字段（`agent_state` 的取值、`tool_confirmation_pending`、`task_count`、`subagents` 的 `status`、`pending_input_count`、`conversation_title`、`cwd`）↔ agy 的文档
 - agy 排上的通知等一会儿再推：`spawn_waiter` 起的 `agy-turn-wait 账号目录名 会话标记 编号 done|failed|ask [会话宿主的编号]` ↔ `cmd_agy_turn_wait`（等着的进程还在跑时换了版本：新的辅助程序也要认旧的参数）；`agy-turns/<会话标记>` 的一行 JSON（`Turn::line` / `parse`，3.7.11 及以前的「状态 0|1 0|1」也认）；`AGY_DONE_WAIT`、`AGY_ASK_WAIT`、`CCA_AGY_NOTE_WAIT` ↔ docs/dev/remote.md ↔ 回归 10f2

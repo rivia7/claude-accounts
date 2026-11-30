@@ -46,6 +46,9 @@ pub const SIZE: u8 = 0x17;
 pub const LAUNCHED: u8 = 0x18;
 /// 启动器 → 手机：做了没有（JSON：ops.rs 的 `answer`），说完就断开
 pub const MANAGED: u8 = 0x19;
+/// 宿主 → 说 NOTIFY_REQ 的那一处（这台机器上会话里的钩子）：这一条宿主照会话的状态咽下了（Codex 一轮做完了、停在等你决定上：
+/// 到点它推压着的那一条），你也别弹。没有内容；旧版的宿主什么都不回（当它推了）。转接那头不转 NOTIFY_REQ：别的机器上收不到它
+pub const NOTIFIED: u8 = 0x1a;
 
 /// 这一版的帧格式
 pub const PROTO: u8 = 1;

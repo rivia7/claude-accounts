@@ -414,6 +414,37 @@ pub fn osc_note_text(seq: &[u8]) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
+/// Codex 往终端里报的自己的状态（OSC 7501：`ESC ] 7501 ; state=… : app=codex [: kind=…]`，0.172.0 起每一帧算一次、变了才写，
+/// Codex 的 terminal_program_status.rs）。宿主拿它判断 Codex 是不是真的停下来等你（host/codex_wait.rs）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ProgramState {
+    /// 在干活（`working`）
+    Working,
+    /// 停下来等你：确认一个操作、回答问题、登录（`blocked`，后面的 `kind=` 是哪一种）
+    Blocked,
+    /// 不在干活：空闲、这一轮做完了、出错了，或者清掉了状态（`idle`、`done`、`error`、`clear`：退出、把终端交给别的程序时）
+    Idle,
+}
+
+/// 一条完整的 OSC 7501 报的状态（seq 是 Scanner 交出来的一整段，同 `osc_note_text`）。问状态的（`7501;?`，查询）、
+/// 别的程序报的（`app=` 不是 codex）、认不出的值都是 None
+pub fn osc_state(seq: &[u8]) -> Option<ProgramState> {
+    let body = seq.strip_prefix(b"\x1b]")?;
+    let body = body.strip_suffix(b"\x07").unwrap_or(body);
+    let fields = std::str::from_utf8(body.strip_prefix(b"7501;")?).ok()?;
+    let mut parts = fields.split(':');
+    let state = parts.next()?.strip_prefix("state=")?;
+    if parts.any(|p| p.strip_prefix("app=").is_some_and(|app| app != "codex")) {
+        return None;
+    }
+    match state {
+        "working" => Some(ProgramState::Working),
+        "blocked" => Some(ProgramState::Blocked),
+        "idle" | "done" | "error" | "clear" => Some(ProgramState::Idle),
+        _ => None,
+    }
+}
+
 /// 一条 DCS / APC / PM / SOS（从 ESC 起；可能还没到结尾）
 fn str_class(seq: &[u8]) -> Class {
     let body = seq.get(2..).unwrap_or(b"");
@@ -1132,6 +1163,31 @@ mod tests {
             assert_eq!(osc_note_text(no), None, "{no:?}");
         }
         assert_eq!(osc_note_text(b"\x1b]9;3 files changed\x07").as_deref(), Some("3 files changed"), "数后面不是分号：是字");
+    }
+
+    #[test]
+    fn program_state() {
+        use ProgramState::*;
+        // 照 Codex 0.172.0 写的（ST 结尾：Scanner 交出来的这一段不带结束符，是一条没带结束符的字符串）
+        let data = b"a\x1b]7501;state=working:app=codex\x1b\\b\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\\x1b]7501;state=done:app=codex\x07";
+        let states: Vec<Option<ProgramState>> =
+            scan(&[data]).iter().filter(|(s, _)| s.class == Class::Effect).map(|(_, b)| osc_state(b)).collect();
+        assert_eq!(states, [Some(Working), Some(Blocked), Some(Idle)]);
+        assert_eq!(osc_state(b"\x1b]7501;state=idle:app=codex"), Some(Idle));
+        assert_eq!(osc_state(b"\x1b]7501;state=error:app=codex"), Some(Idle));
+        assert_eq!(osc_state(b"\x1b]7501;state=clear"), Some(Idle), "清掉状态的那一句不带 app");
+        assert_eq!(osc_state(b"\x1b]7501;state=blocked:app=codex:kind=question"), Some(Blocked));
+        for no in [
+            &b"\x1b]7501;?\x07"[..], // Claude Code 问终端认不认（查询，Scanner 也不当它是 Effect）
+            b"\x1b]7501;state=working:app=other",
+            b"\x1b]7501;state=sleeping:app=codex",
+            b"\x1b]7501;app=codex:state=working",
+            b"\x1b]75011;state=working",
+            b"\x1b]9;state=working",
+            b"\x1b]7501;state=\xff",
+        ] {
+            assert_eq!(osc_state(no), None, "{no:?}");
+        }
     }
 
     #[test]

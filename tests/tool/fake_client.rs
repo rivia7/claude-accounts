@@ -17,6 +17,13 @@
 //!   evil       一串不怀好意的字节，最后 <done>：去掉中间那条查询以后，前后两截不能在别的终端上拼成 ESC ] 52…（写剪贴板）
 //!   clip       写剪贴板（OSC 52），再回 <clipped>
 //!   osc 文字    写一条通知（OSC 9，像 Codex 的 tui.notifications 设成 osc9：ESC ] 9 ; 文字 BEL），再回 <osc>
+//!   state 状态…  像 Codex 0.172.0 那样报自己的状态（OSC 7501：ESC ] 7501 ; state=状态 : app=codex ST，clear 是清掉），
+//!              几个照先后一次写出去，再回 <state>
+//!   note 状态 文字  写一条通知（OSC 9）、紧跟着报状态（OSC 7501），同一次写出去（Codex 写批准计划的那一句时和 done 同一帧），
+//!              再回 <note>
+//!   A ;; B     一行里几句照先后做（中间没在终端里打字：像 Codex 写完通知、报完状态接着起 notify）
+//!   spawn 程序 参数…  起这个程序、不等它（像 Codex 起 notify：起了接着画），回 <spawned 0>（起不来是 -1）
+//!   sleep 秒   等这么久再回 <slept>（和 ;; 一起用：隔开前后两句）
 //!   alt        进备用屏幕、藏光标、开括号粘贴，再回 <alt>
 //!   mouse      进备用屏幕、开鼠标上报（按下、拖动，SGR 的写法：像 Claude Code 的全屏界面），再回 <mouse>
 //!   kitty      开 kitty 键盘协议（压一层「消除歧义」：CSI > 1 u，像 Claude Code 那样），再回 <kitty>
@@ -191,6 +198,11 @@ fn command(line: &[u8], pipe: libc::c_int) {
     // sys.stdin 是照 UTF-8 读的：不是 UTF-8 的字节留在字符串里（surrogateescape），哪条命令都对不上，原样说回去时才出错
     let text = String::from_utf8_lossy(line);
     let cmd = py::strip(&text);
+    if let Some((first, rest)) = cmd.split_once(" ;; ") {
+        command(first.as_bytes(), pipe);
+        command(rest.as_bytes(), pipe);
+        return;
+    }
     if cmd.starts_with("exit ") {
         // cmd.split()[1]
         let word = py::split(cmd).nth(1).unwrap_or_default();
@@ -203,6 +215,22 @@ fn command(line: &[u8], pipe: libc::c_int) {
             die("UnicodeEncodeError: 'utf-8' codec can't encode character: surrogates not allowed");
         }
         say(format!("<{words}>\r\n"));
+    } else if let Some(secs) = cmd.strip_prefix("sleep ") {
+        std::thread::sleep(Duration::from_secs_f64(secs.trim().parse().unwrap_or(0.0)));
+        say("<slept>\r\n");
+    } else if let Some(rest) = cmd.strip_prefix("spawn ") {
+        // 不等它，也不收它：它结束了留个僵尸，客户端退出时一起收掉
+        let mut words = py::split(rest);
+        let ok = words.next().is_some_and(|prog| {
+            std::process::Command::new(prog)
+                .args(words)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok()
+        });
+        say(format!("<spawned {}>\r\n", if ok { 0 } else { -1 }));
     } else if let Some(rest) = cmd.strip_prefix("run ").or_else(|| cmd.strip_prefix("runin ")) {
         // 在会话里起一个程序（会话里的钩子那样：它是这个客户端的子进程），等它结束，回它的退出码。runin 的第一个词是给它当
         // 标准输入的文件（Claude Code 把钩子的输入写进 stdin）
@@ -227,6 +255,19 @@ fn command(line: &[u8], pipe: libc::c_int) {
         say("\x1b]52;c;Y2xpcA==\x07<clipped>\r\n");
     } else if let Some(words) = cmd.strip_prefix("osc ") {
         say(format!("\x1b]9;{words}\x07<osc>\r\n"));
+    } else if let Some(states) = cmd.strip_prefix("state ") {
+        let mut text: String = states
+            .split_whitespace()
+            .map(|s| match s {
+                "clear" => "\x1b]7501;state=clear\x1b\\".to_string(),
+                _ => format!("\x1b]7501;state={s}:app=codex\x1b\\"),
+            })
+            .collect();
+        text.push_str("<state>\r\n");
+        say(text);
+    } else if let Some(rest) = cmd.strip_prefix("note ") {
+        let (state, words) = rest.split_once(' ').unwrap_or((rest, ""));
+        say(format!("\x1b]9;{words}\x07\x1b]7501;state={state}:app=codex\x1b\\<note>\r\n"));
     } else if cmd == "alt" {
         say("\x1b[?1049h\x1b[?25l\x1b[?2004h<alt>\r\n");
     } else if cmd == "mouse" {

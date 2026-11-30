@@ -1213,6 +1213,29 @@ fn rollout_in_master(old: &str, pre: &str, sub: &str, master: &str) -> String {
     moved().unwrap_or_else(|| old.to_string())
 }
 
+/// 会话库（state_N.sqlite 的 threads 表）里这个会话的 source（`cli`、`vscode`、`{"subagent": …}`……）：remote-hook 推「Codex 做完了」
+/// 以前看这一轮是不是 Codex 另起的会话做完的（hook.rs 的 `side_turn`）。库在 CODEX_SQLITE_HOME（cca 启动的 Codex 都指向 ~/.codex：
+/// bash 的 `codex_env`；notify 是 Codex 起的，环境一样），没有时 ~/.codex；有几个版本时看最新的。没有这一行、库读不了（没装
+/// sqlite3、被占着超过 1 秒、没有这张表）都是 None。只读；会话编号经 stdin 给它
+pub fn thread_source(thread: &str) -> Option<String> {
+    let home = Some(env_or_empty("CODEX_SQLITE_HOME")).filter(|h| !h.is_empty()).unwrap_or_else(|| codex().master.clone());
+    let version = |n: &str| n.strip_prefix("state_")?.strip_suffix(".sqlite")?.parse::<u32>().ok();
+    let names = fs::listdir_sorted(&home).ok()?;
+    let (_, newest) = names.iter().filter_map(|n| Some((version(n)?, n))).max_by_key(|(v, _)| *v)?;
+    let db = path::join(&home, newest);
+    let script = format!(".timeout 1000\nSELECT source FROM threads WHERE id = {};\n", sql_quote(thread));
+    let done = Proc::new(["sqlite3", "-batch", "-bail", "-readonly", db.as_str()])
+        .input(script.as_bytes())
+        .stdout(Out::Capture)
+        .stderr(Out::Null)
+        .timeout(5.0)
+        .run()
+        .ok()?;
+    let out = done.out();
+    let source = out.trim_end_matches(['\r', '\n']);
+    (done.rc == 0 && !source.is_empty()).then(|| source.to_string())
+}
+
 /// Codex 的会话库（state_N.sqlite 的 threads 表）记着每个会话文件的路径，经由开它的那个账号目录（sessions 是指向
 /// ~/.codex/sessions 的链接）。账号删掉后这些路径就断了，会话会从 codex resume 的全部会话里消失（文件还在）。
 /// 这里把它们改写成 ~/.codex 下的同一个文件：只改 rollout_path 这一列，只改确实有对应文件的。库被别的 codex 占着时

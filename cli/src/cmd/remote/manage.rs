@@ -191,7 +191,7 @@ pub fn cmd_remote_notify(args: &[String]) -> R<()> {
     };
     let Some(sid) = host_of_me() else { return exit(65) };
     match notify_host(&sid, &note) {
-        Ok(()) => Ok(()),
+        Ok(_) => Ok(()),
         Err(code) => exit(code),
     }
 }
@@ -214,18 +214,21 @@ pub fn host_of_me() -> Option<String> {
     None
 }
 
-/// 在会话宿主的 socket 上说一声：推一条通知（`NOTIFY_REQ`）。连不上（宿主刚走）是 Err(65)，写不出去是 Err(1)
-pub fn notify_host(sid: &str, note: &Note) -> Result<(), i32> {
+/// 在会话宿主的 socket 上说一声：推一条通知（`NOTIFY_REQ`）。宿主把它咽下了（回了 `NOTIFIED`：Codex 一轮做完了、停在等你决定上，
+/// 到点它推压着的那一条）是 Ok(true)，推了的（旧版的宿主什么都不回）是 Ok(false)。连不上（宿主刚走）是 Err(65)，写不出去是 Err(1)。
+/// Codex 的「做完了」宿主要等这一轮的最后一帧，最多压着连接 `DONE_SETTLE`（host.rs）：比这里等回话的 1 秒短
+pub fn notify_host(sid: &str, note: &Note) -> Result<bool, i32> {
     let Ok(mut s) = local::connect(&local::dir(), &format!("{}.sock", local::short(sid))) else { return Err(65) };
     let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
     if s.write_all(&local::frame(local::NOTIFY_REQ, &note.to_json())).is_err() {
         return Err(1);
     }
-    // 等宿主读完再关（它读到这一帧、再读到头）：不然连接一关，没读的就丢了
+    // 等宿主读完再关（它读到这一帧、再读到头）：不然连接一关，没读的就丢了。它要回的话在关以前
     let _ = s.shutdown(std::net::Shutdown::Write);
     let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
-    let _ = s.read(&mut [0u8; 64]);
-    Ok(())
+    let mut got = Vec::new();
+    let _ = (&mut s).take(64).read_to_end(&mut got);
+    Ok(got.first() == Some(&local::NOTIFIED))
 }
 
 /// 没问到服务器的原因归成这几种（给界面 App：PROTOCOL 9.1 的 `errors[].code`）

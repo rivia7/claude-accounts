@@ -18,7 +18,8 @@
 //! 总是成功、什么都不打印：Stop 的钩子退出码 2 会拦着 Claude Code 不让它停，stdout 在有的钩子里会进 Claude 的上下文
 //!
 //! Codex、Antigravity 的「做完了 / 在等你」也在这里（docs/dev/remote.md「Codex、Antigravity 的通知」）：Codex 一轮做完了起
-//! `cca _remote-hook --codex …`（它的 notify，`codex_hook`），在等你的那几种它往终端里写 OSC 9、宿主认出来（`codex_osc_note`）；
+//! `cca _remote-hook --codex …`（它的 notify，`codex_hook`），在等你的那几种它往终端里写 OSC 9、宿主认出来（`codex_osc_note`），
+//! 压着、看 Codex 报的状态再推（host/codex_wait.rs）；
 //! Antigravity 的从状态栏的命令里来（agy.rs 的 `agy_turn`）。这几种在会话宿主里时推给接着它的各处，这台 Mac 上再弹一个
 //! （popup.rs，`deliver`）
 use super::local::{self, Note};
@@ -340,11 +341,12 @@ pub fn subtitle(dir: &str) -> String {
 }
 
 /// Codex、Antigravity 会话里的一条通知：在会话宿主里时推给接着它的各处（`NOTIFY_REQ`，和 Claude Code 的钩子一样），这台 Mac 上
-/// 再弹一个（popup.rs，开着时）。先照宿主的规矩清理、限长；什么字都没有的不推。不说话
+/// 再弹一个（popup.rs，开着时）。宿主照 Codex 的状态把它咽下了的（回了 `NOTIFIED`：一轮做完了、停在等你决定上，到点它推压着的
+/// 那一条）不弹。先照宿主的规矩清理、限长；什么字都没有的不推。不说话
 pub fn deliver(n: &Note) {
     let Some(n) = Note::parse(&n.to_json()) else { return };
-    if let Some(sid) = host_of_me() {
-        let _ = notify_host(&sid, &n);
+    if host_of_me().is_some_and(|sid| notify_host(&sid, &n) == Ok(true)) {
+        return;
     }
     if popup::on() {
         let _ = popup::show(&n);
@@ -352,11 +354,11 @@ pub fn deliver(n: &Note) {
 }
 
 /// 和 `deliver` 一样，只是会话宿主是给的（agy.rs 的 `agy-turn-wait`：等着推的那个进程不在宿主下面，起它的状态栏命令替它找好）：
-/// 给了宿主、宿主已经不在了（会话结束了）时都不推，这台 Mac 上也不弹
+/// 给了宿主、宿主已经不在了（会话结束了）时都不推，这台 Mac 上也不弹；宿主咽下了的（`deliver`）也不弹
 pub fn deliver_to(n: &Note, host: Option<&str>) {
     let Some(n) = Note::parse(&n.to_json()) else { return };
     if let Some(sid) = host {
-        if notify_host(sid, &n) == Err(65) {
+        if matches!(notify_host(sid, &n), Err(65) | Ok(true)) {
             return;
         }
     }
@@ -365,10 +367,36 @@ pub fn deliver_to(n: &Note, host: Option<&str>) {
     }
 }
 
-/// Codex 一轮做完了（notify 的 JSON：`{"type": "agent-turn-complete", "cwd", "last-assistant-message", …}`）：正文照 Claude Code 的
-/// 做完了（最后一条回复的第一行）。别的种类不推
+/// 这一轮是 Codex 另起的会话做完的，不是你用着的那个（它也起 notify；你那个会话做完了自己会说）。source 是会话库里这个会话的
+/// source（codex.rs 的 `thread_source`；库里没有、读不了是 None）：
+/// - 它派出去的子代理（`{"subagent": {"thread_spawn": …}}`：派它的会话接着干，做完了会说）、它自己内部的（`{"other": …}`：guardian
+///   审批这些；整理记忆 `memory_consolidation`、压缩上下文 `compact`）不推；`/review` 的（`review`）、认不出的照推
+/// - 库里没有：生成标题的那一个（每个新会话交第一句时另起、不进库，回复是只有 title 的 JSON：`title_reply`）不推，别的照推。
+///   库读不了（没装 sqlite3……）时也只认这一种：不能因为读不了库就什么都不推
+fn side_turn(d: &Dict, source: Option<&str>) -> bool {
+    let Some(source) = source else { return title_reply(d) };
+    match json::loads(source).ok().and_then(|v| v.as_dict()).and_then(|o| o.get("subagent")) {
+        Some(V::Str(kind)) => matches!(&*kind, "compact" | "memory_consolidation"),
+        Some(V::Dict(kind)) => kind.get("thread_spawn").is_some() || kind.get("other").is_some(),
+        _ => false,
+    }
+}
+
+/// Codex 生成标题那一次的回复（2026-12-01 在真的 0.172.0 上看的：`{"title":"Run notification test commands"}`）：只有 title（字符串）的
+/// JSON 对象
+fn title_reply(d: &Dict) -> bool {
+    let Some(text) = d.str("last-assistant-message") else { return false };
+    json::loads(text.trim()).ok().and_then(|v| v.as_dict()).is_some_and(|o| o.len() == 1 && o.str("title").is_some())
+}
+
+/// Codex 一轮做完了（notify 的 JSON：`{"type": "agent-turn-complete", "thread-id", "cwd", "last-assistant-message", …}`）：正文照
+/// Claude Code 的做完了（最后一条回复的第一行）。别的种类、Codex 另起的会话做完的（`side_turn`：经 thread-id 查会话库）不推
 fn codex_done(d: &Dict) -> Option<Note> {
     if d.str("type").as_deref() != Some("agent-turn-complete") {
+        return None;
+    }
+    let source = d.str("thread-id").filter(|t| !t.is_empty()).and_then(|t| crate::cmd::codex::thread_source(&t));
+    if side_turn(d, source.as_deref()) {
         return None;
     }
     let body = clip(&line(&d.get("last-assistant-message").unwrap_or(V::None)));
@@ -403,33 +431,47 @@ fn codex_hook(args: &[String]) {
     }
 }
 
+/// Codex 在等你的一条通知，宿主压着它到 Codex 怎么样了才推（host/codex_wait.rs，看 Codex 往终端里报的状态：vt.rs 的 `osc_state`）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Until {
+    /// Codex 停下来等你（blocked）了才算：要你确认的（这时它就停着等，答了接着干活：答没答看得出来）
+    Blocked,
+    /// Codex 不在干活了就算（blocked 也算），压着以后有人打过字就不推了（这几种答了 Codex 不一定接着干活，答没答看不出来：
+    /// 有人打字就是看到了）：批准计划（这一轮做完了才问，那个选择框不算 blocked；选了不实施它也还是不干活）、问你的（计划模式里的
+    /// 提问报 blocked；异步的提问一边问一边接着干，这一轮做完了还没人答报的也是 done，不是 blocked：2026-12-01 在真的 0.172.0 上
+    /// 看的）、认不出的
+    Idle,
+}
+
 /// 宿主在 Codex 会话的输出里认出的一条通知（vt.rs 的 `osc_note_text`：OSC 9 的字、OSC 777 notify 的正文）：Codex 的
 /// tui.notifications，codex_launch_args 只开了在等你的那几种。认得的英文（0.172.0 的写法）换成中文、标题照 Claude Code 的那几种，
-/// 认不出的「Codex 在等你」+ 原话。一轮做完了的那一句（Agent turn complete：用户自己的 -c 又打开了它）不推：notify 推过了。
-/// cwd 是会话的文件夹（副标题）
-pub fn codex_osc_note(text: &str, cwd: &str) -> Option<Note> {
+/// 认不出的「Codex 在等你」+ 原话；带着它等到 Codex 怎么样了才算（`Until`）。一轮做完了的那一句（Agent turn complete：用户自己的
+/// -c 又打开了它）不推：notify 推过了。cwd 是会话的文件夹（副标题）
+pub fn codex_osc_note(text: &str, cwd: &str) -> Option<(Note, Until)> {
     let t = text.trim();
     if t.is_empty() || t == "Agent turn complete" {
         return None;
     }
     let after = |p: &str| t.strip_prefix(p).map(str::trim);
-    let (title, body) = if let Some(cmd) = after("Approval requested: ") {
-        ("Codex 要你确认", format!("运行：{}", clip(cmd)))
+    let (title, body, until) = if let Some(cmd) = after("Approval requested: ") {
+        ("Codex 要你确认", format!("运行：{}", clip(cmd)), Until::Blocked)
     } else if let Some(what) = after("Codex wants to edit ") {
         match what.strip_suffix(" files").and_then(|n| n.parse::<u32>().ok()) {
-            Some(n) => ("Codex 要你确认", format!("改 {n} 个文件")),
-            None => ("Codex 要你确认", format!("改文件：{}", base(what))),
+            Some(n) => ("Codex 要你确认", format!("改 {n} 个文件"), Until::Blocked),
+            None => ("Codex 要你确认", format!("改文件：{}", base(what)), Until::Blocked),
         }
     } else if let Some(server) = after("Approval requested by ") {
-        ("Codex 要你确认", format!("用 {}", clip(server)))
-    } else if let Some(plan) = after("Plan mode prompt: ") {
-        ("Codex 等你批准计划", clip(plan))
+        ("Codex 要你确认", format!("用 {}", clip(server)), Until::Blocked)
+    } else if let Some(prompt) = after("Plan mode prompt: ") {
+        // 计划做完了问实施不实施的那一句；别的是计划模式里的提问（request_user_input），Codex 给的是它的小标题
+        let title = if prompt == "Implement this plan?" { "Codex 等你批准计划" } else { "Codex 在问你" };
+        (title, clip(prompt), Until::Idle)
     } else if let Some(q) = after("Question: ") {
-        ("Codex 在问你", clip(q))
+        ("Codex 在问你", clip(q), Until::Idle)
     } else {
-        ("Codex 在等你", clip(&line(&V::str(t))))
+        ("Codex 在等你", clip(&line(&V::str(t))), Until::Idle)
     };
-    Some(Note::new(title, subtitle(cwd), body))
+    Some((Note::new(title, subtitle(cwd), body), until))
 }
 
 /// Antigravity 的几件事（agy.rs 的状态栏命令从状态的变化里看出来的）
@@ -557,18 +599,40 @@ mod tests {
 
     #[test]
     fn codex_waits() {
-        let note = |t: &str| codex_osc_note(t, "/a/work").map(|n| (n.title, n.body));
-        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
-        assert_eq!(note("Approval requested: rm -rf build"), pair("Codex 要你确认", "运行：rm -rf build"));
-        assert_eq!(note("Codex wants to edit src/main.rs"), pair("Codex 要你确认", "改文件：main.rs"));
-        assert_eq!(note("Codex wants to edit 3 files"), pair("Codex 要你确认", "改 3 个文件"));
-        assert_eq!(note("Approval requested by github"), pair("Codex 要你确认", "用 github"));
-        assert_eq!(note("Plan mode prompt: Implement this plan?"), pair("Codex 等你批准计划", "Implement this plan?"));
-        assert_eq!(note("Question: 用哪个库？"), pair("Codex 在问你", "用哪个库？"));
-        assert_eq!(note("**Something** new"), pair("Codex 在等你", "Something new"), "认不出的照原话");
+        let note = |t: &str| codex_osc_note(t, "/a/work").map(|(n, until)| (n.title, n.body, until));
+        let three = |a: &str, b: &str, until: Until| Some((a.to_string(), b.to_string(), until));
+        use Until::{Blocked, Idle};
+        assert_eq!(note("Approval requested: rm -rf build"), three("Codex 要你确认", "运行：rm -rf build", Blocked));
+        assert_eq!(note("Codex wants to edit src/main.rs"), three("Codex 要你确认", "改文件：main.rs", Blocked));
+        assert_eq!(note("Codex wants to edit 3 files"), three("Codex 要你确认", "改 3 个文件", Blocked));
+        assert_eq!(note("Approval requested by github"), three("Codex 要你确认", "用 github", Blocked));
+        assert_eq!(note("Plan mode prompt: Implement this plan?"), three("Codex 等你批准计划", "Implement this plan?", Idle));
+        assert_eq!(note("Plan mode prompt: Shell"), three("Codex 在问你", "Shell", Idle), "计划模式里的提问：Codex 给的是小标题");
+        assert_eq!(note("Question: 用哪个库？"), three("Codex 在问你", "用哪个库？", Idle), "异步的提问：做完了报的是 done");
+        assert_eq!(note("**Something** new"), three("Codex 在等你", "Something new", Idle), "认不出的照原话");
         assert_eq!(note("   "), None);
         assert_eq!(note("Agent turn complete"), None, "一轮做完了的 notify 推过了");
         assert_eq!(note(&format!("Question: {}", "字".repeat(200))).unwrap().1.chars().count(), CLIP + 1);
+    }
+
+    #[test]
+    fn codex_side_turns() {
+        let turn = |last: &str| doc(&format!(r#"{{"type": "agent-turn-complete", "last-assistant-message": {last}}}"#));
+        let (title, plain) = (turn(r#""{\"title\":\"Run notification test commands\"}""#), turn(r#""DONE""#));
+        assert!(side_turn(&title, None), "生成标题的那一个：库里没有，回复只有 title");
+        assert_eq!(codex_done(&title), None, "没有 thread-id（不查库）也认得出来");
+        assert!(!side_turn(&plain, None), "库里没有、读不了：别的照推");
+        assert!(!side_turn(&title, Some("cli")), "库里记着是你开的会话：回复长什么样都推");
+        assert!(!side_turn(&plain, Some("vscode")));
+        let sub = |s: &str| side_turn(&plain, Some(s));
+        assert!(sub(r#"{"subagent":{"thread_spawn":{"parent_thread_id":"01a2","depth":1}}}"#), "派出去的子代理");
+        assert!(sub(r#"{"subagent":{"other":"guardian"}}"#), "guardian 审批");
+        assert!(sub(r#"{"subagent":"memory_consolidation"}"#) && sub(r#"{"subagent":"compact"}"#));
+        assert!(!sub(r#"{"subagent":"review"}"#), "/review 的照推");
+        assert!(!sub(r#"{"subagent":"later_kind"}"#) && !sub(r#"{"subagent":{"later_kind":{}}}"#), "认不出的照推");
+        for last in [r#""{\"title\":\"a\",\"x\":1}""#, r#""{\"title\":1}""#, r#""[\"title\"]""#, r#""title: x""#, "null", r#""""#] {
+            assert!(!side_turn(&turn(last), None), "不是生成标题的回复：{last}");
+        }
     }
 
     #[test]

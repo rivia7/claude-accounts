@@ -57,8 +57,10 @@
   所以它照进程往上找（`parent_of`：macOS 的 `proc_pidinfo`，Linux 的 `/proc/进程号/stat`），哪一个是某个会话说明里的宿主进程号，就在那个会话的
   socket 上说一个 `NOTIFY_REQ`（0x08，JSON `{title, subtitle, body}`）；不在哪个宿主里（远程会话没开、不是 cca 启动的）退出码 65、什么都不说，
   什么字都没有 64。宿主（`local::Note::parse`：去掉控制字符和看不见的排版字符，标题 64 个字、正文 240 个字；`NoteBudget`：一下子 5 条、之后每 3 秒一条；一模一样的一条 10 秒以内只推一次，`NOTE_SAME`）
-  把它变成 `NOTIFY`（0x16）发给说过 HELLO 的各个接入方，启动它的终端不给（这台机器上的钩子自己会弹）。转接进程只把 `NOTIFY` 往别的机器转
-  （`NOTIFY_REQ` 不转：别的机器推不了通知到这台的会话里）。接入端只认经中转接上的（`Wire::Far`；这台机器上接着的不弹，免得一条通知
+  把它变成 `NOTIFY`（0x16）发给说过 HELLO 的各个接入方，启动它的终端不给（这台机器上的钩子自己会弹）。报自己状态的 Codex 的「做完了」
+  等一会儿再定、可能咽下：咽下时回说的那一处一个 `NOTIFIED`（0x1a，没有内容：钩子也别弹，见下面「一轮做完了还停在等你决定上」），别的
+  什么都不回，说完就关。转接进程只把 `NOTIFY` 往别的机器转（`NOTIFY_REQ` 不转：别的机器推不了通知到这台的会话里；`NOTIFIED` 也就只回
+  这台机器上说的）。接入端只认经中转接上的（`Wire::Far`；这台机器上接着的不弹，免得一条通知
   弹两次），再清理、限流一遍，攒着等终端上不在一条序列、一个字的半中间（`Scanner::idle`、`mid_char`）时写成终端的通知序列（`note_seq`：
   `TERM_PROGRAM` 是 iTerm2 时 OSC 9，别的 OSC 777 的 notify；标题里的分号换成全角的）。界面 App 的终端认 OSC 777 / OSC 9，弹成 macOS 通知（PROTOCOL 9.3，
   `RemoteNotifier`）。iOS 的 App 直接认 `NOTIFY`（CcaRemoteKit 的 `Note`、`NoteBudget`，和这里一样清理、限流），在前台时也弹（docs/dev/ios.md「App」的
@@ -105,14 +107,41 @@
     Codex 在等你的这三种往终端里写 OSC 9（不管终端在不在前台），宿主（`host.rs` 的 `osc_note`，只认 `meta.tool` 是 codex 的会话里整条的
     通知序列）认出来（`vt.rs` 的 `osc_note_text`：OSC 9 的字、OSC 777 notify 的正文；`9;数字` 开头的是进度条这些，不算）、换成中文
     （`codex_osc_note`，照 0.172.0 的写法：`Approval requested: 命令` →「Codex 要你确认」+「运行：命令」，`Codex wants to edit 文件` /
-    `N files` →「改文件：名字」/「改 N 个文件」，`Approval requested by 服务器` →「用 服务器」，`Plan mode prompt: …` →「Codex 等你批准计划」，
-    `Question: …` →「Codex 在问你」，认不出的「Codex 在等你」+ 原话；`Agent turn complete` 不推：notify 推过了），推出去（`emit_note`：和
-    `NOTIFY_REQ` 同一套清理、限流、去重）。原来的序列不给接入方（它们收到推出去的那一条，不然弹两次）；这台 Mac 上弹着（`popup` 开着）时也不给启动它的
-    终端（弹了的、不推的、刚推过一模一样的、一下子太多的都不给：不然它认得这种序列的话自己再弹一次），不弹（关着、osascript 起不来）时照给。不放进宿主时不加 tui.*：用户自己的终端提醒照旧——这时 Codex 在等你的 cca 看不到，只有终端自己的提醒。
+    `N files` →「改文件：名字」/「改 N 个文件」，`Approval requested by 服务器` →「用 服务器」，`Plan mode prompt: Implement this plan?` →「Codex 等你批准计划」，
+    `Plan mode prompt: 小标题`（计划模式里的提问）、`Question: 问题`（异步的提问）→「Codex 在问你」，认不出的「Codex 在等你」+ 原话；`Agent turn complete` 不推：notify 推过了），推出去（`emit_note`：和
+    `NOTIFY_REQ` 同一套清理、限流、去重；Codex 报自己的状态时先压着，停下来等你一会儿了才推：下一条）。原来的序列不给接入方（它们收到推出去的那一条，不然弹两次）；这台 Mac 上弹着（`popup` 开着）时也不给启动它的
+    终端（弹了的、不推的、刚推过一模一样的、一下子太多的都不给：不然它认得这种序列的话自己再弹一次），不弹（关着、osascript 起不来）时照给（压着的到点了才给）。不放进宿主时不加 tui.*：用户自己的终端提醒照旧——这时 Codex 在等你的 cca 看不到，只有终端自己的提醒。
     这台 Mac 上不弹（config.json 的 `popup` 是 false，或者不是 macOS）、又不放进宿主时什么都不加；打印（exec）、子命令、--version 不加。
     这个版本的 codex 不认这几个 -c 时不加（不认的值 codex 直接报错退出）：`codex_probe` 带着它们问 `features list`（`CODEX_NOTIFY_PROBE`、
     `CODEX_NOTIFY_TUI`），报错退出就不带它们再问一次，`probe.json` 记 `notify`（和开关反过来：问不出来是 false，加不加通知不能让会话起不来；
     以前的缓存没有这一项，重新探测一次）
+  - Codex 另起的会话做完了不推（`hook.rs` 的 `side_turn`，2026-12-01）：Codex 自己另起的会话做完了也起同一个 notify（`thread-id` 是那个
+    会话的）。`thread-id` 在会话库里（`state_N.sqlite` 的 `threads`，有几个版本时看最新的；库在 `CODEX_SQLITE_HOME`——cca 启动的都指向
+    ~/.codex，bash 的 `codex_env`——没有时 ~/.codex；`codex.rs` 的 `thread_source`：`sqlite3 -batch -bail -readonly`，等锁最多 1 秒，编号经
+    stdin 给）的 `source` 是 `{"subagent": …}` 的：派出去的子代理（`thread_spawn`：派它的会话接着干，做完了会说）、它自己内部的（`other`：
+    guardian 审批；`memory_consolidation`、`compact`）不推，`/review` 的（`review`）、认不出的照推。库里没有这一行的只认生成标题的那一个
+    （每个新会话交第一句时另起、不进库，回复是只有 `title`（字符串）的 JSON：`title_reply`），别的照推；库读不了（没装 sqlite3、太旧的不认
+    `-readonly`、被占着）时也只认这一种：不能因为读不了库就什么都不推
+  - Codex 在等你的先压着，停下来等你一会儿了才推（`host/codex_wait.rs`，2026-12-01）：notification_condition 是 always，Codex 要你确认、问你的时候
+    别的活照样在干，原来认出来就推：人就在终端前、马上答了的也推，一会儿一条。Codex（0.172.0 起）往终端里报自己的状态，OSC 7501
+    （`ESC ] 7501 ; state=working|blocked|idle|done|error : app=codex [: kind=permission|question|auth] ST`，变了才写，退出、把终端交给别的程序时
+    `state=clear`；它的 `terminal_program_status.rs`、`desired_program_status`：有确认框、计划模式里的提问没答时是 blocked；计划的选择框、
+    异步的提问不算：这一轮做完了还没人答，报的也是 done。真的 0.172.0 上看过，见下面「实测过的真 Codex」）。
+    宿主记下来（`vt.rs` 的 `osc_state`，这条序列原样给各处），报过的话认出来的通知先压着，等什么看是哪一种（`hook.rs` 的 `Until`）：
+    - 要你确认的：Codex 报 blocked 满 `CODEX_NOTE_WAIT`（6 秒，同 agy 的 `AGY_ASK_WAIT`；测试用 `CCA_CODEX_NOTE_WAIT` 调短）才推，这之前报回
+      working（答了）、不干活了就不推。Codex 先写通知、同一帧才报 blocked：通知来的时候还是 working，压着等
+    - 批准计划、问你的、认不出的：不在干活（idle、done、blocked）满 6 秒才推，这之前又干上活了不推。异步的提问它一边问一边接着干，这一轮
+      做完了才开始算。这几种答了 Codex 不一定接着干活（计划选了不实施、异步的提问答了），答没答看不出来
+    - 有人打字（启动它的终端、接入方的 `INPUT`：`vt::typing`，鼠标上报、焦点进出不算）：人就在跟前。要你确认的从这时起重新算（答了它会
+      接着干活：看得出来）；别的几种压着的不推了（打了字就是看到了）。这一段等也重新算
+    - 一段等（状态没变、没人打字）只推一条：推过以后再来的不推。压着的时候又来一条：换成新来的，还从头一条算起（一条接一条来时不至于一直推不出去）
+    - 一轮做完了还停在等你决定上（notify 推来「做完了」时还压着批准计划、问你的：`absorbs_done`）：「做完了」宿主咽下，回 `NOTIFIED`，钩子也
+      不弹（`deliver`：`notify_host` 是 Ok(true)）；到点只推压着的那一条，一件事一条（以前先「做完了」、6 秒后再来一条）。notify 和这一轮的
+      最后一帧（报 done，批准计划的那一句也在这一帧里）谁先到说不准，真的 0.172.0 上两种先后都有（差几到二十毫秒）：宿主收到「做完了」先留着
+      连接（`done_reqs`），咽得下就马上回；最多等 `DONE_SETTLE`（0.5 秒，比 `notify_host` 等回话的 1 秒短），还不是的照推、什么都不回（钩子
+      自己弹）。所以报状态的 Codex 的「做完了」晚半秒。换版本时：旧版的宿主什么都不回，新版的钩子照弹；旧版的钩子不看回的什么，照弹
+    - 到点了照上面推、弹（`codex_tick`，主循环到点就醒）；不弹时原来的序列这时才插给启动它的终端，等会话的输出不在一条序列、一个字的半中间
+      （`Scanner::idle`、`attach.rs` 的 `mid_char`）。客户端退出了压着的不要了。没报过状态的（旧版本；老的 VTE 终端里 Codex 不报）照旧当场推
   - Antigravity：状态栏的命令（accounts.md「agy 的套餐」）带着会话标记：`cca _agy-statusline 账号目录名 会话标记 [--then 命令]`（一次启动一个，
     16 个十六进制字）。agy 状态一变就起它（最多 300 毫秒一次），`agy.rs` 的 `agy_turn` 拿这一次的 JSON 和这个会话上一次的比（`turn_step`），
     该推的先排上，等一会儿再推：
@@ -138,10 +167,31 @@
   - 推到哪：`hook.rs` 的 `deliver`——在会话宿主里时（`host_of_me`）推给接着它的各处（`NOTIFY_REQ`），这台 Mac 上弹一个（`popup.rs`：
     `osascript -` 从 stdin 读脚本、字经参数（不拼进脚本：会话里的程序写的字也注入不了），`display notification`，做完了是 Glass、别的是 Ping；
     通知中心里归在「脚本编辑器」名下，第一次可能要在系统设置里允许它）。宿主自己认出来的（Codex 的 OSC 9）宿主弹（`popups`：主循环里收尸，
-    10 秒还没完的结束掉，`POPUP_MAX`）。宿主不为 `NOTIFY_REQ` 弹：Claude Code 的钩子（`cmd_remote_hook`）、Codex、agy 的 `deliver` 自己弹过了。
+    10 秒还没完的结束掉，`POPUP_MAX`）。宿主不为 `NOTIFY_REQ` 弹：Claude Code 的钩子（`cmd_remote_hook`）、Codex、agy 的 `deliver` 自己弹过了；宿主回了 `NOTIFIED` 的
+    （上面「一轮做完了还停在等你决定上」）`deliver`、`deliver_to` 不弹。
     config.json 的 `popup` 设成 false 时都不弹（每次现读，`popup::on`）；不是 macOS 时不弹。副标题和 Claude Code 的一样（`subtitle`：
     `CCA_ACCOUNT` 括号前那一段 · 文件夹的名字；Codex 是 notify 的 `cwd`、宿主的工作目录，agy 是状态栏 JSON 的 `cwd`）
-  - 没核对过的（要登录了的真会话，每次另问）：真的 Codex 写出来的 OSC 9 的字、notify 的 JSON；agy 真的状态先后（一轮中途会说 idle 是拿日志和
+  - 实测过的真 Codex（2026-12-01，0.172.0，登录了的账号，装好的 cca 照常启动、包装脚本把它放进新编的宿主，`script -r` 录下 Codex 原样写的、
+    expect 照真终端回查询并按状态操作，五轮，第五轮是改好以后的）：
+    - OSC 7501 的先后：起来 idle → working（自己干两三秒）→ idle；交一句 → working；要你确认时 OSC 9 和 `blocked:kind=permission` 同一帧，
+      确认了 → working；计划模式里的提问 `Plan mode prompt: 小标题` 和 `blocked:kind=question` 同一帧；异步的提问 `Question: 问题` 在 working 时来，
+      这一轮做完了没人答报的是 done，一直没有 blocked；计划的选择框 `Plan mode prompt: Implement this plan?` 和 done 同一帧；在输入框里打字、
+      按 Esc 关掉选择框时 done → idle；退出时先问一次 DA1，再 `state=clear`
+    - 查终端只在起来（`CSI ? u`、`CSI c`、`CSI 6n`、`OSC 10` / `11 ; ?`）和退出（DA1）时，干活中间没有：终端的回答算打字碰不到压着的通知
+    - 宿主推的时间：停下来等你、做完了以后 6.01～6.02 秒；确认得快（1 秒）的不推；中途按了方向键的从最后一次按键算起；异步的提问没人答时
+      做完了 6 秒推，干活中间按过键的不推；计划的选择框按 Esc 关掉的不推
+    - 维护者的 config.toml 是 `approvals_reviewer = "auto_review"`：要提升权限的命令交给 guardian 子代理判（`state_5.sqlite` 里 `source` 是
+      `{"subagent":{"other":"guardian"}}` 的会话），不写 OSC 9、不报 blocked；guardian 那几轮不起 notify。要人确认的那条路得 `-c approvals_reviewer="user"`
+    - 生成标题的那一个：每个新会话交第一句时 Codex 另起一个会话（不进 `state_5.sqlite`），它做完了也起 notify（`last-assistant-message` 是
+      `{"title":"…"}`，`thread-id` 不是主会话的；比主会话那一轮先到、晚两三秒到的都见过）：以前推出一条「Codex 做完了 | {"title":…}」，现在
+      认出来不推（上面的 `side_turn`）
+    - notify 和这一轮最后一帧的先后：notify 被调起比那一帧早一两毫秒、晚三到二十毫秒的都有（两次录的各一种）。这一轮做完时有计划的选择框、
+      没答的异步提问的，以前先「做完了」、6 秒后再来一条
+    - 第五轮（notify 也交给新编的辅助程序）：普通一轮的「做完了」比 notify 晚 0.6 秒弹（`DONE_SETTLE`）；生成标题的不推；异步的提问没人答，
+      done 以后 6.02 秒只推「在问你」；计划的选择框 6.02 秒只推「等你批准计划」
+  - 没核对过的（要登录了的真会话，每次另问）：子代理（`spawn_agent`）要你确认时 Codex 报不报 blocked、它做完了起不起 notify（起的话照会话库的 `source` 不推：维护者的库里有 44 行
+    真的子代理 `{"subagent":{"thread_spawn":{"parent_thread_id",…,"agent_path","agent_nickname",…}}}`，2026-12-01 对过写法；notify 带的是不是
+    子代理自己的 `thread-id` 没实测）；agy 真的状态先后（一轮中途会说 idle 是拿日志和
     推出去的时间对出来的，没有录下真的状态栏 JSON）、等后台的命令和子代理时状态栏给不给 `task_count`、`subagents`，后台的事完了 agy 没接着干时
     状态栏还起不起（不起的话那一轮的「做完了」就不推了）、`tool_confirmation_pending` 包不包括它问你问题
 
@@ -678,9 +728,17 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   （字、副标题、声音），后台任务还在跑的、打印模式、popup 是 false 的不弹，用户自己的钩子（共享的 settings.json、项目的 settings.local.json）已经会弹的那一种不弹
 - Codex、Antigravity 的通知：`tests/remote_relay.rs` 的 `codex_notes_reach_the_other_machine`（宿主当它是 codex 的会话：`cca-test fake-client`
   的 `osc` 写 OSC 9，laptop 上收到推出去的那一条、收不到原来的序列；这台 Mac 上的假 osascript（`kit::fleet` 的 `OSASCRIPT`：suite 里的设备都有，
-  不弹真的）记下弹了，弹着时不给启动它的终端；`remote-hook --codex` 推「Codex 做完了」；`Agent turn complete` 不推；popup 是 false 时、不是 macOS 时（linux.sh 的宿主机：不弹）序列照给
-  启动它的终端；服务器看不到通知里的字）；`cargo test` 的 `remote::hook`（`codex_turns`、`codex_waits`、`agy_notes`）、`remote::vt` 的
-  `notification_text`、`agy` 的 `turns`、`codex` 的 `interactive_codex`；回归 10f（假 codex：`$T/codex_notify` 一轮做完了起 notify、
+  不弹真的）记下弹了，弹着时不给启动它的终端；`remote-hook --codex` 推「Codex 做完了」，生成标题的那一个（没有 `thread-id`、回复只有 title）、会话库里是派出去的子代理的（有 sqlite3 时在这台
+  设备的 `~/.codex/state_5.sqlite` 里建一张 `threads`）不推；`Agent turn complete` 不推；popup 是 false 时、不是 macOS 时（linux.sh 的宿主机：不弹）序列照给
+  启动它的终端；服务器看不到通知里的字；假客户端没报过状态：像旧版本，当场推）、`codex_waits_are_told_when_codex_stops`（假客户端的 `state` 照
+  Codex 0.172.0 写 OSC 7501，几个一次写出去，`note` 把通知和状态同一帧写出去；`CCA_CODEX_NOTE_WAIT=2`：马上确认的（blocked 又 working，同一次写的）、
+  问了以后有人打过字的（每一句命令都是在启动它的终端里打的字）不推，没人理的 blocked 满 2 秒推、弹，批准计划、异步的提问和 done 同一帧来的满 2 秒推，
+  一轮做完了还停在等你决定上时 notify 推来的「做完了」不推也不弹、只推压着的那一条（两种先后：`note done … ;; run 钩子` 那一帧先到，
+  `osc Question: … ;; spawn 钩子 ;; sleep 0.2 ;; state done` notify 先到；假客户端一行里 `;;` 隔开的几句照先后做，中间不算打字），没压着什么的
+  「做完了」照推、照弹，
+  popup 是 false 时到点了序列才插给启动它的终端；7501 照给启动它的终端）；
+  `cargo test` 的 `remote::hook`（`codex_turns`、`codex_side_turns`、`codex_waits`、`agy_notes`）、`remote::host::codex_wait`（压着的规矩：几种场景，
+  随机的时间线和一格格算的模型对照，做完了咽不咽）、`remote::vt` 的 `notification_text`、`program_state`、`agy` 的 `turns`、`codex` 的 `interactive_codex`；回归 10f（假 codex：`$T/codex_notify` 一轮做完了起 notify、
   `$T/codex_osc` 往终端里写 OSC 9、`$T/codex_nocfg` 不认那几个 -c；交互的才加、用户自己的 notify 经 --then 接着起、popup 是 false、放进宿主时的
   tui.* 和宿主弹了就不给启动它的终端（`cx_pty`：真终端里、`CCA_REMOTE=1`）、探测不认时不加）和 10f2（假 agy：`$T/agy_states` 一行画一次
   状态栏（「状态 [ask] [task] [sub] [queued]」）、`$T/agy_title` 是会话的标题；`CCA_AGY_NOTE_WAIT=0` 当场推：在等你、做完了各弹一次，`agy-turns` 的
