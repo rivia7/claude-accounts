@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 10, date: "12 月 1 日", title: "看得出电脑上的 cca 是不是私有版", points: [
+            .init(symbol: "lock.shield", text: "电脑上的 cca 换成私有版后（版本号多一段，像 3.8.13.1），设置里那台电脑的版本后面写着「私有版」；有新的私有版时，账号页里提示「cca 有新的私有版」。"),
+            .init(symbol: "key", text: "私有版收不到更新时（电脑上存着的 GitHub 令牌过期了、被撤销了，或者还没有令牌），账号页里多一条橙色的提示：在电脑上的 cca App 的设置里重新输入令牌，或者换回公开版。"),
+            .init(symbol: "desktopcomputer", text: "只有换成私有版的电脑（cca 3.8.13 起能换）才这样标，用公开版的电脑和以前一样。"),
+        ]),
         ReleaseNote(n: 9, date: "12 月 1 日", title: "看得到这次花了多少和最近的会话", points: [
             .init(symbol: "dollarsign.circle", text: "电脑上正在用的账号，后面写着这次花了多少（比如「终端里 2 个会话，已 12 分钟，本次 $3.42」）；远程会话列表里每个会话也写着。"),
             .init(symbol: "list.bullet.rectangle", text: "折合金额页最下面多了「最近的会话」：近 14 天各台电脑上每个会话折合多少、用了哪些模型，点开看细节。"),
