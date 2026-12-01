@@ -6,6 +6,10 @@
   同样经 `ks_read` / `ks_write` / `ks_del`（没有钥匙串的系统是 `~/.cca/secrets/cca-remote-<配对编号>`）。只有辅助程序用（握手、给会话的说明加密），
   不交给任何客户端、不进命令行和环境变量；配对码也一样（`cca remote join` 从 stdin 交给辅助程序）。取消配对、`cca restore`（`py remote-forget`）时删掉。
   配对表 `~/.cca/remote/peers.json` 里没有密钥
+- 私有仓库的 GitHub 令牌（release.md「私有版」）：服务名 `cca-update-token`、账户名 `github.com`，同样经 `ks_read` / `ks_write` / `ks_del`（没有钥匙串的系统是
+  `~/.cca/secrets/cca-update-token`）。只有辅助程序用（`cli/src/cmd/edition.rs`）：`cca update private` 问到的经管道交给 `private-token set`，GitHub 认了才存；
+  访问 GitHub 时写进 curl 从 stdin 读的配置（`-K -`），不进命令行和环境变量，只发给 `api.github.com`。掩码和存的时间记在 `~/.cca/update/private.json`
+  （`_gui state` 照它说，不读钥匙串）。`cca update public --forget`、`cca restore` 删掉（GitHub 上的令牌要用户自己撤销）
 
 - 密钥绝不进任何进程的命令行和环境变量：存钥匙串用 `security -i` 从 stdin 读命令、`-X` 十六进制（`-i` 里的命令失败也返回 0，必须读回来比对；只收可见 ASCII，否则 `-w` 输出十六进制）；交给 Claude Code 用 `--settings` 里的 `apiKeyHelper`（回调 `cca _api-key <账号目录名>`，只给账号表里现有的账号），地址和模型也放在这份 `--settings` 的 env 里（优先级高于共享 settings.json 和进程环境；第二个 `--settings` 会把它整个顶掉）。env 会出现在命令行上，所以像密钥的变量名（`ENV_SECRETISH`）不收
 - 钥匙串里第三方 API 的 key：服务名 `cca-api-<账号目录名>`，账户名是接口的域名（换服务商就取不到旧 key）。代码里叫 secret（`secret-*` 子命令），免得和账号表的"键"混了。cca 存过的记在 config.json 的 `api_keys`，`secrets-forget` 据此清掉已经不在账号表里的（`cca edit` 之后、每次启动、`cca restore` 时全部清）

@@ -787,24 +787,42 @@ enum WhatsNew {
     }
 }
 
-/// 版本号 X.Y.Z 或 X.Y.Z-beta.N 的先后，和 cca 的 ver_gt 一样：同号的测试版比正式版旧，测试版之间比 beta 后面的数。
+/// 版本号 X.Y.Z 或 X.Y.Z-beta.N 的先后，和 cca 的 ver_gt、辅助程序的 ver_key 一样：同号的测试版比正式版旧，测试版之间比 beta 后面的数。
+/// 私有版（私有仓库的发布）多一段编号：X.Y.Z.P、X.Y.Z-beta.N.P（P 从 1 起），排在同号的公开版后面、下一个公开版前面
+/// （3.8.13 < 3.8.13.1 < 3.8.14-beta.1 < 3.8.14-beta.1.1 < 3.8.14-beta.2）。
 struct AppVersion: Comparable, Sendable {
-    /// X、Y、Z，再加 beta 后面的数（正式版是 Int.max：同号的测试版都比它旧）
+    /// X、Y、Z，beta 后面的数（正式版是 Int.max：同号的测试版都比它旧），私有版的编号（公开版是 0）
     private let key: [Int]
 
     init?(_ s: String) {
-        func number(_ t: some StringProtocol) -> Int? {
-            t.isEmpty || !t.allSatisfy({ $0.isASCII && $0.isNumber }) ? nil : Int(t)
+        func numbers(_ t: String) -> [Int]? {
+            let n = t.split(separator: ".", omittingEmptySubsequences: false)
+                .map { $0.isEmpty || !$0.allSatisfy({ $0.isASCII && $0.isNumber }) ? nil : Int($0) }
+            return n.contains(nil) ? nil : n.compactMap { $0 }
         }
         let parts = s.components(separatedBy: "-beta.")
-        let nums = parts[0].split(separator: ".", omittingEmptySubsequences: false).map(number)
-        guard parts.count <= 2, nums.count == 3, !nums.contains(nil) else { return nil }
-        let beta = parts.count == 2 ? number(parts[1]) : Int.max
-        guard let beta else { return nil }
-        key = nums.compactMap { $0 } + [beta]
+        guard parts.count <= 2, var head = numbers(parts[0]) else { return nil }
+        var beta = Int.max, edition = 0
+        if parts.count == 2 {
+            guard head.count == 3, let b = numbers(parts[1]), b.count == 1 || b.count == 2 else { return nil }
+            beta = b[0]
+            if b.count == 2 {
+                edition = b[1]
+                guard edition > 0 else { return nil }
+            }
+        } else {
+            guard head.count == 3 || head.count == 4 else { return nil }
+            if head.count == 4 {
+                edition = head.removeLast()
+                guard edition > 0 else { return nil }
+            }
+        }
+        key = head + [beta, edition]
     }
 
     var isBeta: Bool { key[3] != Int.max }
+    /// 私有版：私有仓库的发布，版本号多一段编号
+    var isPrivate: Bool { key[4] > 0 }
 
     static func < (a: AppVersion, b: AppVersion) -> Bool { a.key.lexicographicallyPrecedes(b.key) }
 }

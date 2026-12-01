@@ -9,7 +9,7 @@
    `~/.cca` 又长出来）；还有开着的远程会话（删了 `~/.cca` 就再也接不上）；要打包备份却没有 `tar`。
 2. 列出要做的事，输入命令的名字确认。
 3. 每个账号：把会话里新产生的共享内容并回 `~/.claude`、`~/.codex`、`~/.gemini`（`py link`、`py sync`），退出登录、删凭证；钥匙串里 cca 存的
-   key、邮箱助手的密码、远程会话配对的密钥；退出各个 Team（`restore_teams`：服务器上移除这台设备；是管理员的，根密钥跟着 `~/.cca` 删掉、
+   key、邮箱助手的密码、远程会话配对的密钥、私有仓库的 GitHub 令牌（`py private-token forget`，release.md「私有版」）；退出各个 Team（`restore_teams`：服务器上移除这台设备；是管理员的，根密钥跟着 `~/.cca` 删掉、
    备份里也不带，第 2 步列出来时说了）；路由器（`router_uninstall`，失败时问要不要接着做本机的）；本机端口池、本机 UDP 的系统服务、内核、
    crontab 里开机起内核的那一行、上报和统计折合金额的后台进程、远程启动的后台进程（`remote_launcher_remove`：LaunchAgent / crontab 的那两行，launch.md；装着时确认清单里说一句，`remote_launcher_installed`）；`cca cost hook on` 加在共享的 `~/.claude/settings.json` 里的 hook（`py cost-hook off`：
    要拿 `~/.cca` 里的锁，所以在删 `~/.cca` 以前；去不掉（不是合法的 JSON 之类）时说一声、接着做，cca 删掉以后它什么也不做）。

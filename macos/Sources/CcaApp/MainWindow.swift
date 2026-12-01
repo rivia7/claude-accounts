@@ -134,6 +134,13 @@ struct TopBanners: View {
                         .disabled(model.updating)
                 }
             }
+            if let t = model.privateTokenTrouble {
+                Banner(systemImage: "key", tint: .orange, title: "私有版收不到更新", message: Texts.privateTokenTrouble(t)) {
+                    Button("重新输入令牌…") { model.reenterUpdateToken() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.updating)
+                }
+            }
             ForEach(model.invalidTables, id: \.tool) { item in
                 Banner(systemImage: "tablecells.badge.ellipsis", tint: .red,
                             title: "\(Texts.product(item.tool)) 的账号表校验未通过：启动账号会失败",
@@ -189,7 +196,8 @@ struct TopBanners: View {
     }
 
     private var hasBanners: Bool {
-        model.availableUpdate != nil || model.versionMismatch || !model.invalidTables.isEmpty || !(model.state?.errors ?? []).isEmpty
+        model.availableUpdate != nil || model.versionMismatch || model.privateTokenTrouble != nil || !model.invalidTables.isEmpty
+            || !(model.state?.errors ?? []).isEmpty
             || !model.usageNeedsConsent.isEmpty || !model.usageFailure.isEmpty || model.stateError != nil || model.coreTrouble != nil
             || model.visibleTools.contains { !(model.toolState($0)?.settingsProblems ?? []).isEmpty }
     }
@@ -204,9 +212,9 @@ struct UpdateBanner: View {
     private var version: String { update.latest ?? "" }
 
     var body: some View {
-        let beta = AppVersion(version)?.isBeta ?? false
+        let v = AppVersion(version)
         Banner(systemImage: "arrow.down.circle", tint: .accentColor,
-               title: beta ? "cca 有新的测试版 \(version)" : "cca 有新版本 \(version)",
+               title: v?.isPrivate == true ? "cca 有新的私有版 \(version)" : v?.isBeta == true ? "cca 有新的测试版 \(version)" : "cca 有新版本 \(version)",
                message: message, messageLines: 2) {
             if model.updating { ProgressView().controlSize(.small) }
             if let s = update.url, let url = URL(string: s) {

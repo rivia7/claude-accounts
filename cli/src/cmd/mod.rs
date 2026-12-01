@@ -11,6 +11,7 @@ pub mod codex;
 pub mod corenet;
 pub mod cost;
 pub mod dock;
+pub mod edition;
 pub mod guard;
 pub mod gui;
 pub mod hub;
@@ -67,6 +68,7 @@ const MODULES: &[&[Cmd]] = &[
     agy::CMDS,
     codex::CMDS,
     gui::CMDS,
+    edition::CMDS,
     session::CMDS,
     presence::CMDS,
     keyshare::CMDS,
@@ -298,6 +300,8 @@ mod tests {
         "cost-show",
         "cost-sessions",
         "cost-review-set",
+        "private-token",
+        "private-release",
     ];
     /// 切换以后去掉的：共享默认关以后终端里启动时不再引导配置映射（policy-ask 是问不问）；3.6.0 去掉了维护者的映射和维护者的服务器，
     /// 只给它们用的几个也去掉了

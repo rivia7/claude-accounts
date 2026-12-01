@@ -658,7 +658,8 @@ public struct AccountNet: Sendable, Equatable {
 public struct HostProblem: Sendable, Equatable {
     /// config_unreadable、table_unreadable、account_unreadable（文件读不了，PROTOCOL 2.2 的 errors）、table_invalid（账号表校验不过：启动账号会失败）、
     /// settings_problems（共享设置里有会盖掉账号代理、接口或凭证的项）；3.8.0 起还有 usage_consent、usage_failed（界面 App 后台刷新这个工具的
-    /// 用量要同意、没查成）、core_down（内置代理停了）。先后照 Mac App 页顶的
+    /// 用量要同意、没查成）、core_down（内置代理停了）；3.8.13 起还有 update_token（私有版收不到更新：GitHub 不认存着的令牌、还没有令牌）。
+    /// 先后照 Mac App 页顶的
     public let code: String
     /// claude、codex、agy；不是哪个工具的（config.json 读不了）是 nil
     public let tool: String?

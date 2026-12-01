@@ -337,10 +337,14 @@ struct ResultCode: KnownValues {
     static let costLine = ResultCode(rawValue: "cost_line")
     /// `cca cost review 模型`：换好了 Codex 的自动审查按哪个模型折算（本来就是它时也是它；PROTOCOL 3.5）。
     static let costReview = ResultCode(rawValue: "cost_review")
+    /// `cca update private|public`（cca 3.8.13 起，PROTOCOL 5）：换成私有版、换回公开版、更新到最新的私有版、换好了 / 删掉了令牌；
+    /// cca 换了版本的接着照 5 换上同版本的 App
+    static let edition = ResultCode(rawValue: "edition")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .costHook, .costLine, .costReview]
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .costHook, .costLine, .costReview,
+                                         .edition]
 }
 
 struct FailCode: KnownValues {
@@ -407,13 +411,15 @@ struct FailCode: KnownValues {
     static let hubSSH = FailCode(rawValue: "hub_ssh")
     /// Team 的部署装好了、接上了，但地址是内网的：别的网络里的设备连不上（提醒，退出码 0；message 说怎么换成公网地址）
     static let teamLan = FailCode(rawValue: "team_lan")
+    /// 私有版（cca 3.8.13 起）：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；补救是重新输入令牌
+    static let updateToken = FailCode(rawValue: "update_token")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
                                        .appProfileUnsupported, .noChrome, .invalidURL, .loginUnsupported,
                                        .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
-                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan]
+                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。

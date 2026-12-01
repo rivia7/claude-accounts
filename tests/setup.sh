@@ -344,9 +344,9 @@ printf 'nameserver 192.0.2.53\n' > "$T/resolv.conf"
 # claude.ai trace：出口 IP = 203.0.113.(端口-7900)，7903 故意与 7901 同出口；iprisk：默认干净，可按 IP 放 risk/<ip>.json 覆盖
 cat > "$T/bin/curl" <<'S'
 #!/bin/bash
-proxy=""; prev=""; url=""; out=""; sock=""; method=GET; data=""
+proxy=""; prev=""; url=""; out=""; sock=""; method=GET; data=""; cfg=""
 for a in "$@"; do
-	case "$prev" in -x) proxy="$a" ;; -o) out="$a" ;; --unix-socket) sock="$a" ;; -X) method="$a" ;; --data|--data-binary) data="$a" ;; esac
+	case "$prev" in -x) proxy="$a" ;; -o) out="$a" ;; --unix-socket) sock="$a" ;; -X) method="$a" ;; --data|--data-binary) data="$a" ;; -K|--config) cfg="$a" ;; esac
 	case "$a" in http*) url="$a";; esac; prev="$a"
 done
 printf '%s\n' "$*" >> "$CCA_T/curl.argv"   # 每次的命令行（查凭证从不出现在命令行里：Team 的邀请链接）
@@ -407,6 +407,31 @@ case "$url" in
 		echo "GH releases" >> "$CCA_T/gh.log"
 		[ ! -f "$CCA_T/gh_api_down" ] || exit 22
 		"$CCA_T/cca-test" gh-releases "$CCA_T/gh" > "${out:-/dev/stdout}"
+		exit 0 ;;
+	https://api.github.com/repos/rivia7/cca|https://api.github.com/repos/rivia7/cca/*)
+		# 私有版的仓库（cca update private，辅助程序的 private-release）：要令牌——-K - 从 stdin 读的配置里的 Authorization 头，和
+		# $CCA_T/gh_priv/token 一样才认（不一样 401）；gh_priv_noaccess 模拟令牌对、看不到这个仓库（404），gh_priv_down 连不上。
+		# 发布按 $CCA_T/gh_priv/v<版本>/ 生成（cca-test gh-releases），文件按编号取（gh-asset）。gh.log 记 GHP 路径 令牌对不对
+		P="$CCA_T/gh_priv"; tok=""
+		[ "$cfg" != - ] || tok=$(sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p')
+		path="${url#https://api.github.com/repos/rivia7/cca}"
+		good=bad; [ -n "$tok" ] && [ "$tok" = "$(cat "$P/token" 2>/dev/null)" ] && good=ok
+		echo "GHP ${path:-/} $good" >> "$CCA_T/gh.log"
+		[ ! -f "$CCA_T/gh_priv_down" ] || exit 7
+		reply() { if [ -n "$out" ]; then printf '%s' "$2" > "$out"; else printf '%s' "$2"; fi; printf '\n%s' "$1"; }   # 像 -w '\n%{http_code}'
+		[ $good = ok ] || { reply 401 '{"message":"Bad credentials"}'; exit 0; }
+		[ ! -f "$CCA_T/gh_priv_noaccess" ] || { reply 404 '{"message":"Not Found"}'; exit 0; }
+		case "$path" in
+			'') reply 200 '{"full_name":"rivia7/cca","private":true}' ;;
+			"/releases?"*) reply 200 "$("$CCA_T/cca-test" gh-releases "$P" --repo rivia7/cca)" ;;
+			/releases/tags/*)
+				if j=$("$CCA_T/cca-test" gh-releases "$P" --repo rivia7/cca --tag "${path#/releases/tags/}"); then reply 200 "$j"
+				else reply 404 '{"message":"Not Found"}'; fi ;;
+			/releases/assets/*)
+				if f=$("$CCA_T/cca-test" gh-asset "$P" "${path#/releases/assets/}") && [ -n "$out" ]; then cp "$f" "$out"; printf '\n200'
+				else reply 404 '{"message":"Not Found"}'; fi ;;
+			*) reply 404 '{"message":"Not Found"}' ;;
+		esac
 		exit 0 ;;
 	https://github.com/*|https://*.githubusercontent.com/*|https://api.github.com/*) echo "GH unexpected $url" >> "$CCA_T/gh.log"; exit 22 ;;
 	https://claude.ai/install.sh|https://chatgpt.com/codex/install.sh|https://antigravity.google/cli/install.sh)

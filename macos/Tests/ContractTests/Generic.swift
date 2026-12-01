@@ -26,6 +26,13 @@ func genericHello(_ name: String, _ d: Data) -> HelloDoc? {
     if let v = raw["install_cli"] {   // 有辅助安装（cca install-cli）；旧版 cca 没有这个字段
         check("\(name) install_cli 是 1", (v as? NSNumber)?.intValue == 1 && doc.installCLI == 1, "\(v)")
     }
+    if let v = raw["edition"] {   // cca 3.8.13 起：公开版还是私有版（PROTOCOL 2.1）；旧版 cca 没有这个字段
+        check("\(name) edition 是 public 或 private，和版本号一致（私有版多一段编号）",
+              (v as? String) == ((AppVersion(doc.ccaVersion ?? "")?.isPrivate ?? false) ? "private" : "public"), "\(v)")
+    }
+    if let v = raw["edition_switch"] {
+        check("\(name) edition_switch 是 1", (v as? NSNumber)?.intValue == 1 && doc.editionSwitch == 1, "\(v)")
+    }
     let gui = raw["gui"] as? [String: Any]
     check("\(name) gui.app 是 ~/Applications/cca.app", (gui?["app"] as? String)?.hasSuffix("/Applications/cca.app") == true,
           "\(String(describing: gui?["app"]))")
@@ -932,6 +939,14 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     // config.policy（PROTOCOL 2.2）：维护者的共享 3.6.0 去掉了，接口只加不删，cca 照旧给固定的「关着」那一份（已经发出去的 App 照它有没有
     // state 显示「共享与同步」页）
     let rawConfig = raw["config"] as? [String: Any] ?? [:]
+    if let pt = rawConfig["private_token"] as? [String: Any] {   // cca 3.8.13 起（PROTOCOL 2.2）：只有记下的，令牌本身不在这里
+        check("\(name) config.private_token：saved、bad 是布尔，hint 是字符串或 null（没存时是 null），saved_epoch 是数字或 null",
+              isBool(pt["saved"]) && isBool(pt["bad"]) && (isNull(pt["hint"]) || pt["hint"] is String)
+                && ((pt["saved"] as? Bool) == true || isNull(pt["hint"])) && (isNull(pt["saved_epoch"]) || isNumber(pt["saved_epoch"]))
+                && doc.config?.privateToken != nil, "\(pt)")
+        check("\(name) config.private_token 里只有掩码（没有像令牌的整串）",
+              !((pt["hint"] as? String) ?? "").contains { $0 == " " } && ((pt["hint"] as? String).map { $0.contains("…") } ?? true))
+    }
     if let p = rawConfig["policy"] {
         check("\(name) config.policy 是固定的关着（configured false，state off，accounts、parked 是 0，repo、next_check_epoch 是 null）", isConstantPolicy(p), "\(p)")
     }
@@ -1324,6 +1339,11 @@ func genericUpdate(_ name: String, _ d: Data) -> UpdateDoc? {
     }
     check("\(name) 测试版的 channel 是 beta，正式版是 stable",
           doc.channel == ((AppVersion(doc.ccaVersion ?? "")?.isBeta ?? false) ? .beta : .stable))
+    if let v = raw["edition"] {   // cca 3.8.13 起（PROTOCOL 5.1）：私有版只看私有版，公开版只看公开版
+        let cur = AppVersion(doc.ccaVersion ?? ""), latest = AppVersion(doc.latest ?? "")
+        check("\(name) edition 和现在的版本一致，latest 是同一种的",
+              (v as? String) == ((cur?.isPrivate ?? false) ? "private" : "public") && latest?.isPrivate == cur?.isPrivate, "\(v)")
+    }
     check("\(name) notes、url、published_epoch 是字符串 / 数字或 null",
           (isNull(raw["notes"]) || raw["notes"] is String) && (isNull(raw["url"]) || raw["url"] is String)
           && (isNull(raw["published_epoch"]) || isNumber(raw["published_epoch"])))

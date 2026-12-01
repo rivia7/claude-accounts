@@ -163,6 +163,7 @@ Team 是一组设备加一份配置：用哪些账号、每个账号走哪个节
 
 - **自动更新**：cca 每天在后台检查一次，下次启动时换上新版本，App 也跟着更新。`cca update` 马上更新，`cca update --rollback` 退回上一版，`cca update off` 关掉自动更新。
 - **测试版**：在 [Releases](https://github.com/rivia7/claude-accounts/releases) 里标为 Pre-release，不会自动装；想试的话运行 `cca update X.Y.Z-beta.N`。
+- **私有版**：维护者的私有仓库发布的版本（版本号多一段编号，像 3.8.13.1）。有能读它的 GitHub 令牌时运行 `cca update private`（或者在 App 的设置里「cca 版本」一节）换过去，以后从私有仓库自动更新；`cca update public` 换回公开版。令牌存在钥匙串里（Linux 上是只有自己能读的文件），只发给 GitHub。
 - **卸载**：先退出各账号的桌面 App 和专属的 Chrome 窗口、退出 cca App、结束远程会话（不然它会停下、什么都不动），再运行 `cca uninstall`。它先列出要做的事，你确认以后：各账号退出登录、清掉路由器上的配置、删掉 cca 和 `~/.cca`；删之前把配置备份到 `~/cca-backup-日期.tar.gz`（不含登录凭证）。你原来的 `~/.claude`、`~/.codex`、`~/.gemini` 和 `claude`、`codex`、`agy` 命令都不动。
 
 ## 常见问题

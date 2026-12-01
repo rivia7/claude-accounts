@@ -74,12 +74,14 @@ enum Texts {
         return "\(m / 1440) 天前"
     }
 
-    /// 配对过的电脑的第三行：「cca 3.8.0（有新版本 3.8.1）· 只看」（那台电脑放上来的；旧版的 cca 不放版本、权限，是 nil）
+    /// 配对过的电脑的第三行：「cca 3.8.0（有新版本 3.8.1）· 只看」，私有版「cca 3.8.13.1 · 私有版 · 只看」（Mac App 侧栏底下那一行的说法）
+    /// （那台电脑放上来的；旧版的 cca 不放版本、权限，是 nil）
     static func peerHost(_ st: HostStatus?) -> String? {
         guard let st else { return nil }
         var parts: [String] = []
         if let v = st.ccaVersion {
             parts.append("cca " + v + (st.update.map { $0.contains("-beta.") ? "（有新的测试版 \($0)）" : "（有新版本 \($0)）" } ?? ""))
+            if isPrivateVersion(v) { parts.append("私有版") }
         }
         if st.allow == "view" { parts.append("只看") } else if st.allow == "control" { parts.append("可以操作") }
         if st.manage { parts.append("可以远程管理") }
@@ -276,15 +278,25 @@ enum Texts {
         case "usage_consent": return "刷新 \(product ?? "cca") 的用量需要你的同意：请在电脑上的 cca App 里点「现在刷新」。"
         case "usage_failed": return "后台刷新 \(product ?? "cca") 的用量失败：可以在电脑上的 cca App 里点「重试」查看原因。"
         case "core_down": return "内置代理停了，稍后自动重启。"
+        case "update_token":
+            return "私有版收不到更新：GitHub 不认那台电脑存着的令牌（过期了、被撤销了，或者没有读私有仓库的权限），或者还没有令牌。"
+                + "请在电脑上的 cca App 的设置里点「重新输入令牌…」（或在终端运行 cca update private --token）；也可以在那里换回公开版。"
         default: return lead + "cca 报告了一个问题"
         }
     }
 
-    /// 那台电脑上的 cca 有新版本（Mac App 页顶的 UpdateBanner：「cca 有新版本 X」「cca 有新的测试版 X」）：更新要在电脑上做
+    /// 那台电脑上的 cca 有新版本（Mac App 页顶的 UpdateBanner：「cca 有新版本 X」「cca 有新的测试版 X」「cca 有新的私有版 X」）：更新要在电脑上做。
+    /// 电脑只放同一种的（私有版上只说私有版的，status.rs 的 update_in）
     static func hostUpdate(_ v: String) -> String {
         let beta = v.contains("-beta.")
-        return (beta ? "cca 有新的测试版 \(v)" : "cca 有新版本 \(v)")
+        return (isPrivateVersion(v) ? "cca 有新的私有版 \(v)" : beta ? "cca 有新的测试版 \(v)" : "cca 有新版本 \(v)")
             + "：请在电脑上的 cca App 里点「更新并重新打开」（或在终端运行 cca update\(beta ? " " + v : "")）。"
+    }
+
+    /// 私有版的版本号（私有仓库的发布，多一段编号：3.8.13.1、3.8.14-beta.1.1；PROTOCOL 5.1）。版本号是那台电脑上的 cca 核对过的，这里只看样子
+    static func isPrivateVersion(_ v: String) -> Bool {
+        let parts = v.components(separatedBy: "-beta.")
+        return parts.count == 2 ? parts[1].contains(".") : parts[0].split(separator: ".").count == 4
     }
 
     /// 账号是哪个工具的：「账号」页上面的工具切换、页头那一句（和 Mac App 侧栏的工具切换一样叫法：Claude、ChatGPT、Antigravity）

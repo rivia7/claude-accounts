@@ -167,6 +167,7 @@ A Team is a group of devices plus one shared setup: which accounts to use, and w
 
 - **Auto-update**: cca checks once a day in the background and switches to the new version the next time it starts; the app follows. `cca update` updates right away, `cca update --rollback` goes back to the previous version, and `cca update off` turns auto-update off.
 - **Betas**: marked Pre-release on [Releases](https://github.com/rivia7/claude-accounts/releases) and never installed automatically. To try one, run `cca update X.Y.Z-beta.N`.
+- **Private builds**: releases from the maintainer's private repository (one more version part, like 3.8.13.1). With a GitHub token that can read it, run `cca update private` (or use the "cca version" section of the app's settings) to switch; updates then come from the private repository. `cca update public` switches back. The token is kept in the Keychain (on Linux, a file only you can read) and is sent only to GitHub.
 - **Uninstall**: first quit each account's desktop apps and Chrome windows and the cca App, and end any remote sessions (otherwise it stops without touching anything); then run `cca uninstall`. It lists what it will do; once you confirm, it signs every account out, removes its setup from the router and deletes cca and `~/.cca`, after backing up your configuration to `~/cca-backup-<date>.tar.gz` (credentials excluded). Your own `~/.claude`, `~/.codex` and `~/.gemini`, and the `claude`, `codex` and `agy` commands, are left alone.
 
 ## FAQ

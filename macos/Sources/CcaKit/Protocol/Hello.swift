@@ -54,6 +54,12 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有导出、导入、修改 Team 的配置（`cca team export|import|edit`，PROTOCOL 4.14）；旧版 cca 没有这个字段，App 不给「导出配置…」
     /// 「导入配置…」「在终端里修改配置…」（旧版 cca 的 `team import` 只认 `--mine`）
     var teamConfig: Int?
+    /// 这一版 cca 是公开版还是私有版（`public` | `private`，cca 3.8.13 起，PROTOCOL 2.1：私有版是私有仓库的发布，版本号多一段编号，
+    /// 从私有仓库更新，要能读它的 GitHub 令牌）；旧版 cca 没有这个字段：当作公开版
+    var edition: String?
+    /// 有 `cca update private [--token]`、`cca update public [--forget]`（换成私有版、换回公开版、重新输入令牌，PROTOCOL 2.1、5）；
+    /// 旧版 cca 没有这个字段，App 不给这几个入口
+    var editionSwitch: Int?
     var ccaVersion: String?
     var devMode: Bool
     /// 缺这个字段时当作已安装（不无故显示安装引导）。
@@ -74,6 +80,8 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteLaunchMachines = "remote_launch_machines"
         case remoteManage = "remote_manage"
         case teamConfig = "team_config"
+        case edition
+        case editionSwitch = "edition_switch"
         case ccaVersion = "cca_version"
         case devMode = "dev_mode"
         case installed
@@ -103,6 +111,8 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteManage = c.int(.remoteManage)
         team = c.int(.team)
         teamConfig = c.int(.teamConfig)
+        edition = c.string(.edition)
+        editionSwitch = c.int(.editionSwitch)
         ccaVersion = c.string(.ccaVersion)
         devMode = c.bool(.devMode) ?? false
         installed = c.bool(.installed) ?? true
@@ -124,6 +134,8 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 启用了的工具（认识的），按 Claude、Codex、Antigravity 的顺序。
     var enabledTools: [ToolID] { ToolID.allKnown.filter { enabled($0) } }
     var codexEnabled: Bool { enabled(.codex) }
+    /// 私有版（`edition`；没有这个字段的旧版 cca 都是公开版）
+    var isPrivate: Bool { edition == "private" }
 }
 
 struct HelloTool: Decodable, Sendable, Equatable {

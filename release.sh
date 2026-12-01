@@ -7,19 +7,45 @@
 # 用法：./release.sh ["更新说明"]；签名私钥默认 ~/.ssh/cca_release_ed25519（可用 CCA_RELEASE_KEY 指定）
 # VERSION 是 X.Y.Z-beta.N 时发成测试版（GitHub 的 pre-release，不设为 Latest）：自动更新和一键安装都不会装它，
 # 只能 cca update X.Y.Z-beta.N 或 install.sh 指定版本手动装
+# 私有版（docs/dev/release.md「私有版」）：在私有仓库的检出里 CCA_RELEASE_PRIVATE=编号 ./release.sh ["更新说明"]，发 VERSION 加上这一段
+# 编号的版本（3.8.13 → 3.8.13.1，3.8.14-beta.1 → 3.8.14-beta.1.1）。仓库里的 VERSION、WhatsNew 不改（私有仓库的 main 自动并进公开仓库的
+# 提交，改了它们每次都在同一行起冲突）：发出去的 cca、App 是加了编号的版本号。推到私有仓库的远程（CCA_RELEASE_REMOTE，默认 private）
+# 的 main，发布建在私有仓库（cca 的 PRIVATE_REPO）里，只发 cca、cca.sig、cca-app.zip、cca-app.zip.sig（一键安装、Team 的服务器的
+# 安装脚本只从公开仓库发：私有版是装好以后 cca update private 换过去的）
 set -euo pipefail
 cd "$(dirname "$0")"
 KEY="${CCA_RELEASE_KEY:-$HOME/.ssh/cca_release_ed25519}"
 fail() { echo "✗ $*" >&2; exit 1; }
 
-v=$(sed -n 's/^VERSION="\([0-9][0-9a-z.-]*\)"$/\1/p' cca | head -n 1)
-[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || fail "cca 里的 VERSION 不对：${v}"
+base=$(sed -n 's/^VERSION="\([0-9][0-9a-z.-]*\)"$/\1/p' cca | head -n 1)
+[[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || fail "cca 里的 VERSION 不对：${base}"
+priv="${CCA_RELEASE_PRIVATE:-}" v="$base" remote=origin slug="" gh_repo=()
+# 私有仓库的检出才有 docs/dev/private.md（私有的那个提交加的）：公开版不从它发（推到 origin 就把私有的改动公开了），私有版只从它发
+if [ -z "$priv" ]; then
+	[ ! -e docs/dev/private.md ] || fail "这是私有仓库的检出（有 docs/dev/private.md）：公开版只从公开仓库的检出发；发私有版是 CCA_RELEASE_PRIVATE=编号 ./release.sh"
+	# 建 release 时明说是哪个仓库：这份 .git 里常常还有私有仓库的远程，不带 -R 时 gh 照远程的名字排序自己挑一个
+	slug=$(sed -n 's|^UPDATE_REPO="https://github.com/\([A-Za-z0-9._/-]*\)".*$|\1|p' cca | head -n 1)
+	[ -n "$slug" ] || fail "cca 里没有 UPDATE_REPO"
+	gh_repo=(-R "$slug")
+	url=$(git remote get-url origin 2>/dev/null) || fail "没有叫 origin 的远程（公开仓库 https://github.com/${slug}.git）"
+	case "$url" in *"github.com/$slug"|*"github.com/$slug.git"|*"github.com:$slug"|*"github.com:$slug.git") ;; *) fail "远程 origin（${url}）不是公开仓库 ${slug}" ;; esac
+else
+	[[ "$priv" =~ ^[1-9][0-9]{0,3}$ ]] || fail "CCA_RELEASE_PRIVATE 是私有版的编号（1、2……）：${priv}"
+	[ -e docs/dev/private.md ] || fail "私有版只从私有仓库的检出发（这里没有 docs/dev/private.md，不是私有仓库的 main）"
+	v="$base.$priv" remote="${CCA_RELEASE_REMOTE:-private}"
+	slug=$(sed -n 's|^PRIVATE_REPO="https://github.com/\([A-Za-z0-9._/-]*\)".*$|\1|p' cca | head -n 1)
+	[ -n "$slug" ] || fail "cca 里没有 PRIVATE_REPO"
+	gh_repo=(-R "$slug")
+	url=$(git remote get-url "$remote" 2>/dev/null) || fail "没有叫 ${remote} 的远程：git remote add ${remote} https://github.com/${slug}.git，或者用 CCA_RELEASE_REMOTE 指定"
+	case "$url" in *"github.com/$slug"|*"github.com/$slug.git"|*"github.com:$slug"|*"github.com:$slug.git") ;; *) fail "远程 ${remote}（${url}）不是私有仓库 ${slug}" ;; esac
+	! git ls-remote --exit-code --tags "$remote" "refs/tags/v$v" >/dev/null 2>&1 || fail "私有仓库里已经有 v${v}：换一个编号"
+fi
 pre=()
 case "$v" in *-beta.*) pre=(--prerelease --latest=false) ;; esac
-# 每个版本都要写“更新了什么”：界面 App 升级后第一次打开时一张张给你看（「帮助」菜单的「更新说明」能再看）
+# 每个版本都要写“更新了什么”：界面 App 升级后第一次打开时一张张给你看（「帮助」菜单的「更新说明」能再看）。私有版给看的是它基于的公开版的
 notes_src=macos/Sources/CcaKit/Model/WhatsNew.swift
-grep -qF "ReleaseNote(version: \"$v\"" "$notes_src" ||
-	fail "还没写 ${v} 的“更新了什么”：在 ${notes_src} 的 WhatsNew.all 最前面加一条 ReleaseNote(version: \"${v}\", …)；顺便看看新手教程（macos/Sources/CcaApp/Guide.swift 的 TutorialCard）要不要跟着改"
+grep -qF "ReleaseNote(version: \"$base\"" "$notes_src" ||
+	fail "还没写 ${base} 的“更新了什么”：在 ${notes_src} 的 WhatsNew.all 最前面加一条 ReleaseNote(version: \"${base}\", …)；顺便看看新手教程（macos/Sources/CcaApp/Guide.swift 的 TutorialCard）要不要跟着改"
 [ -z "$(git status --porcelain)" ] || fail "有未提交的改动，先提交"
 ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null || fail "v$v 已经发布过，先改 VERSION"
 # 嵌在 cca 里的公钥必须和签名私钥是一对，否则发出去的版本谁也装不上
@@ -76,7 +102,14 @@ trap 'rm -rf "$out" "$chk"' EXIT
 # 发布的 cca：仓库里的 cca 后面接上四种机器的辅助程序。接好以后在一个空的 HOME、空的缓存目录里真的运行一次（解出这台机器的那一份、
 # 校验，经它报出版本号：cca _gui hello 只读，不联网），解出来的要和编出来的一字节不差。这台 Mac 能经 Rosetta 跑 Intel 的程序时，
 # 另一种芯片的那一份也这样跑一次
-"cli/target/$host/release/cca-core" pack cca "$out/cca" >/dev/null || fail "辅助程序没接上（cca-core pack）"
+src=cca
+if [ -n "$priv" ]; then   # 私有版：只有发出去的这一份改版本号
+	src="$out/cca.src"
+	sed "s/^VERSION=\"$base\"\$/VERSION=\"$v\"/" cca > "$src"
+	[ "$(grep -c '^VERSION=' "$src")" = 1 ] && grep -qx "VERSION=\"$v\"" "$src" || fail "私有版的版本号没改上"
+fi
+"cli/target/$host/release/cca-core" pack "$src" "$out/cca" >/dev/null || fail "辅助程序没接上（cca-core pack）"
+rm -f "$out/cca.src"
 bash -n "$out/cca" || fail "接上辅助程序的 cca 语法不对"
 selfcheck() {   # selfcheck 目标 [arch 的参数]：按这种芯片运行一次接好的 cca
 	local t="$1" d="$chk/$1" sum; shift
@@ -91,6 +124,9 @@ case "$host" in
 	aarch64-apple-darwin) ! arch -x86_64 /usr/bin/true 2>/dev/null || selfcheck x86_64-apple-darwin arch -x86_64 ;;
 esac
 echo "  发布的 cca：$(( $(wc -c < "$out/cca") / 1024 )) KB"
+assets=("$out/cca" "$out/cca.sig" "$out/cca-app.zip" "$out/cca-app.zip.sig")
+if [ -z "$priv" ]; then   # 一键安装、Team 的服务器的安装脚本：只有公开版发
+assets+=("$out/install.sh" "$out/cca-hub-install.sh")
 cp install.sh "$out/install.sh"
 # Team 的同步服务器的一键安装脚本（docs/dev/team.md「部署」）：就是 cca team deploy --script 打出来的那一份，用这台机器的辅助程序、照发布的 cca 的
 # 走法生成（CCA_SELF 指着刚接好的那一份：要传到服务器上的服务端程序取的就是它后面接着的 Linux 的那两份）。核对：带着这一版的版本号；
@@ -108,6 +144,7 @@ core_ok() {   # core_ok 机器名 目标 file 说的样子：安装脚本里这�
 grep -qxF "CCA_HUB_VERSION='$v'" "$his" && /bin/dash -n "$his" && grep -qxF "CCA_HUB_CORES='X86_64 AARCH64'" "$his" &&
 	core_ok X86_64 x86_64-unknown-linux-musl 'ELF 64-bit LSB .*x86-64.*static' && core_ok AARCH64 aarch64-unknown-linux-musl 'ELF 64-bit LSB .*ARM aarch64.*static' &&
 	! grep -q "^CCA_HUB_MANAGED=\|_PY_EOF\|CCA_HUB_WEB_EOF" "$his" || fail "Team 的同步服务器的安装脚本不对（版本号、两种机器的服务端程序、语法、带着不该带的）"
+fi
 ssh-keygen -Y sign -q -n cca-release -f "$KEY" "$out/cca"
 printf 'cca-release %s\n' "$pub" > "$out/allowed"
 ssh-keygen -Y verify -f "$out/allowed" -I cca-release -n cca-release -s "$out/cca.sig" < "$out/cca" >/dev/null ||
@@ -129,11 +166,17 @@ ssh-keygen -Y verify -f "$out/allowed-app" -I cca-app -n cca-app -s "$out/cca-ap
 ! ssh-keygen -Y verify -f "$out/allowed" -I cca-release -n cca-release -s "$out/cca-app.zip.sig" < "$out/cca-app.zip" >/dev/null 2>&1 ||
 	fail "界面 App 的签名不该在 cca-release 命名空间里通过"
 
-git push origin HEAD || fail "推送失败"
+if [ -n "$priv" ]; then
+	git push "$remote" HEAD:refs/heads/main || fail "推送失败（私有仓库的 main 比这里新时先 git pull ${remote} main）"
+else
+	git push origin HEAD || fail "推送失败"
+fi
 git tag -a "v$v" -m "v$v"
-git push origin "refs/tags/v$v" || { git tag -d "v$v" >/dev/null; fail "推送 tag 失败，本地 tag 已删除，修好后重新运行"; }
+git push "$remote" "refs/tags/v$v" || { git tag -d "v$v" >/dev/null; fail "推送 tag 失败，本地 tag 已删除，修好后重新运行"; }
+# 私有版的 tag 推上去以后本地不留：公开仓库的检出和这一份常常共用一个 .git，留着的话一句 git push --tags origin 就把它和私有的提交推到公开仓库
+[ -z "$priv" ] || git tag -d "v$v" >/dev/null
 notes=(--generate-notes)
 [ -n "${1:-}" ] && notes=(--notes "$1")
-gh release create "v$v" "$out/cca" "$out/cca.sig" "$out/install.sh" "$out/cca-app.zip" "$out/cca-app.zip.sig" "$out/cca-hub-install.sh" \
-	--title "v$v" "${notes[@]}" ${pre[@]+"${pre[@]}"}
-if [ ${#pre[@]} -gt 0 ]; then echo "✓ 已发布测试版 v${v}（手动装：cca update ${v}）"; else echo "✓ 已发布 v${v}"; fi
+gh release create "v$v" "${assets[@]}" ${gh_repo[@]+"${gh_repo[@]}"} --title "v$v" "${notes[@]}" ${pre[@]+"${pre[@]}"}
+if [ -n "$priv" ]; then echo "✓ 已发布私有版 v${v}（私有仓库 ${slug}；换过去：cca update private）"
+elif [ ${#pre[@]} -gt 0 ]; then echo "✓ 已发布测试版 v${v}（手动装：cca update ${v}）"; else echo "✓ 已发布 v${v}"; fi

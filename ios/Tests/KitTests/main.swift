@@ -320,8 +320,8 @@ if let st = v["status"] as? [String: Any] {
     // 那台电脑：cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of）
     let probs = s?.problems ?? []
     check(s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.remoteOn == true && s?.allow == "view"
-          && probs.map(\.code) == ["table_invalid", "settings_problems", "usage_consent", "core_down"]
-          && probs.map(\.tool) == ["claude", "codex", "codex", nil] && probs.first?.items == [] && probs.dropFirst().first?.items == wm["items"] as? [String],
+          && probs.map(\.code) == ["table_invalid", "settings_problems", "usage_consent", "core_down", "update_token"]
+          && probs.map(\.tool) == ["claude", "codex", "codex", nil, nil] && probs.first?.items == [] && probs.dropFirst().first?.items == wm["items"] as? [String],
           "那台电脑那几样：\(String(describing: s?.ccaVersion)) \(String(describing: s?.update)) \(probs)")
     // 那台电脑的折合金额那几样（cost_meta）、这个配对所在的 Team（team_of）；放不下时不带的
     check(s?.cost?.pricesDate == "2026-11-01" && s?.cost?.updatedEpoch == now - 240 && s?.cost?.unattributed == 312 && s?.cost?.brief == true
@@ -371,7 +371,7 @@ if let st = v["status"] as? [String: Any] {
     check(lean != nil && lean?.cost == nil && lean?.costLeftOut == true && lean?.weeksLeftOut == true && lean?.team == nil,
           "放不下时不带折合金额、每周用量：\(String(describing: lean?.costLeftOut))")
     check(lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view"
-          && lean?.problems.count == 4 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview,
+          && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview,
           "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
     for bad in ["forged", "dir", "note", "v2"] {

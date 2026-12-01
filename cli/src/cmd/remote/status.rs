@@ -20,7 +20,7 @@ use super::local;
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::arity;
-use crate::cmd::gui::{gui_snapshot, update_check_file, ver_key};
+use crate::cmd::gui::{gui_snapshot, is_private_ver, update_check_file, ver_key};
 use crate::cmd::hub::HubKind;
 use crate::cmd::presence::{flock, spawn_background};
 use crate::cmd::settings::home_tilde;
@@ -725,6 +725,7 @@ fn team_name(snap: &Dict, id: &str) -> Option<String> {
 fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option<&str>) -> Dict {
     let d = Dict::new();
     let v = text(snap, "cca_version", 32);
+    let private = is_private_ver(&v);
     if !v.is_empty() {
         d.set("cca", v);
     }
@@ -791,6 +792,13 @@ fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option
     }
     for (code, tool) in extra {
         add(code.clone(), Some(tool.clone()), None);
+    }
+    // 私有版收不到更新（edition.rs；PROTOCOL 2.2 的 config.private_token，Mac App 页顶的那一条）：GitHub 不认存着的令牌了、令牌没了，
+    // 要在电脑上重新输入。换回公开版以后留着的记录不算；旧版 cca 没有这一项，不算
+    let flag = |t: &Dict, k: &str| t.get(k).and_then(|b| b.as_bool());
+    let token = snap.dict("config").and_then(|c| c.dict("private_token"));
+    if private && token.is_some_and(|t| flag(&t, "bad") == Some(true) || flag(&t, "saved") == Some(false)) {
+        add("update_token".to_string(), None, None);
     }
     if !problems.is_empty() {
         d.set("problems", problems);
@@ -1047,11 +1055,13 @@ fn poll_problems() -> Vec<(String, String)> {
     out
 }
 
-/// 记下的那一份里的最新版本：比现在的新、查了不到 UPDATE_FRESH 才算
+/// 记下的那一份里的最新版本：比现在的新、查了不到 UPDATE_FRESH 才算；私有版只说私有版、公开版只说公开版（换了以后 App 还没再查时，
+/// 记下的是另一种的）
 fn update_in(doc: &Dict, current: &str, now: f64) -> Option<String> {
     let at = number(doc, "generated_epoch")?;
     let latest = text(doc, "latest", 32);
-    let newer = matches!((ver_key(&latest), ver_key(current)), (Some(new), Some(cur)) if new > cur);
+    let newer = matches!((ver_key(&latest), ver_key(current)), (Some(new), Some(cur)) if new > cur)
+        && is_private_ver(&latest) == is_private_ver(current);
     ((0.0..UPDATE_FRESH).contains(&(now - at)) && newer).then_some(latest)
 }
 
@@ -2764,6 +2774,25 @@ mod tests {
             )
         );
         assert_eq!(json_of(&host_of(&Dict::new(), false, &[], None)), r#"{"remote":false}"#, "没有版本、提示时只有开关");
+        // 私有版的令牌 GitHub 不认了：私有版上才说（换回公开版以后留着的记录不算）
+        let tok = |v: &str| {
+            let t = dict! { "saved" => true, "hint" => "github_pat_…wxyz", "bad" => true };
+            dict! { "cca_version" => v, "config" => V::Dict(dict! { "private_token" => V::Dict(t) }) }
+        };
+        assert_eq!(
+            json_of(&host_of(&tok("3.8.13.1"), false, &[], None)),
+            r#"{"cca":"3.8.13.1","remote":false,"problems":[{"code":"update_token"}]}"#
+        );
+        assert_eq!(json_of(&host_of(&tok("3.8.13"), false, &[], None)), r#"{"cca":"3.8.13","remote":false}"#);
+        let gone = dict! { "saved" => false, "bad" => false };
+        let gone = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(dict! { "private_token" => V::Dict(gone) }) };
+        assert_eq!(
+            json_of(&host_of(&gone, false, &[], None)),
+            r#"{"cca":"3.8.13.1","remote":false,"problems":[{"code":"update_token"}]}"#,
+            "令牌没了"
+        );
+        let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
+        assert_eq!(json_of(&host_of(&old, false, &[], None)), r#"{"cca":"3.8.13.1","remote":false}"#, "旧版 cca 没有这一项");
         let c =
             Ctx { salt: None, machine: "box", cost: None, team: None, host: Some(&h), allow: "view", manage: false, sessions: &[] };
         let doc = doc_for(&P, &refs, &c, full(3));
@@ -2836,6 +2865,9 @@ mod tests {
         assert_eq!(update_in(&doc("3.7.13", NOW), "3.8.0-beta.2", NOW), None, "比现在的旧");
         assert_eq!(update_in(&doc("3.8.1", NOW - UPDATE_FRESH), "3.8.0", NOW), None, "查得太久以前了");
         assert_eq!(update_in(&doc("坏的", NOW), "3.8.0", NOW), None);
+        assert_eq!(update_in(&doc("3.8.13.2", NOW), "3.8.13.1", NOW).as_deref(), Some("3.8.13.2"), "私有版上的更新的私有版");
+        assert_eq!(update_in(&doc("3.8.14", NOW), "3.8.13.1", NOW), None, "私有版上不说公开版（换回去是 cca update public）");
+        assert_eq!(update_in(&doc("3.8.13.1", NOW), "3.8.12", NOW), None, "公开版上不说私有版");
         assert_eq!(update_in(&dict! { "latest" => "3.8.1" }, "3.8.0", NOW), None, "没有时间");
     }
 

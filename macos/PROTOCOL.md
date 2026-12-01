@@ -70,7 +70,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 ```json
 {
   "version": 1, "kind": "hello", "api": 1, "prompt": 1,
-  "cca_version": "2.9.0", "dev_mode": false, "installed": true,
+  "cca_version": "2.9.0", "edition": "public", "dev_mode": false, "installed": true,
   "self": "/Users/me/.cca/bin/cca", "home": "/Users/me/.cca",
   "tools": {
     "claude": {"enabled": true, "bin": "/Users/me/.local/bin/claude"},
@@ -118,6 +118,10 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   版本时：不显示 Team 的那一块、不按 Team 筛选账号、不调 `cca team`。
 - `team_config`：有导出、导入、修改 Team 的配置（`cca team export` / `import` / `edit`，3.6.14 起，4.14）。现在是 1。没有这个字段（旧版 cca）时
   App 不给「导出配置…」「导入配置…」「在终端里修改配置…」（旧版 cca 的 `team import` 只认 `--mine`，没有 `team export`、`team edit`）。
+- `edition`（3.8.13 起）：这一版 cca 是 `public`（公开版，从公开仓库更新）还是 `private`（私有版：私有仓库的发布，版本号多一段编号，像 `3.8.13.1`；
+  从私有仓库更新，要能读它的 GitHub 令牌，见 2.2 的 `config.private_token`、docs/dev/release.md「私有版」）。没有这个字段（旧版 cca）当作 `public`。
+- `edition_switch`（3.8.13 起）：有 `cca update private [--token]`（换成私有版、重新输入令牌：提问会话 `update.token`，4.6）和 `cca update public [--forget]`
+  （换回公开版，`--forget` 顺带删掉令牌）；做完是 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App。现在是 1。没有这个字段（旧版 cca）时 App 不给这几个入口。
 - `installed`：`~/.cca/config.json` 在不在。为 false 时 App 显示“先在终端里运行 cca install”（可以用终端交接，见 6）。
 - `tools.claude.enabled` 恒为 true；`tools.codex.enabled` = `~/.cca/codex.json` 存在，`tools.agy.enabled` = `~/.cca/agy.json` 存在
   （旧版 cca 没有 `tools.agy`，当作没启用）。`bin` 是找到的 `claude` / `codex` / `agy`，没装为 null。App 只认识的工具才显示，`tools` 里别的键忽略。
@@ -144,6 +148,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     "min_trust": 50, "leak_check": true, "update": "auto", "cost_line": true,
     "cost_review": {"model": "codex-auto-review", "as": "gpt-6-luna", "default": "gpt-6-luna",
                     "choices": [{"id": "gpt-6.2-astra", "name": "GPT-6.2 Astra"}, …, {"id": "gpt-6-luna", "name": "GPT-6 Luna"}, …]},
+    "private_token": {"saved": false, "hint": null, "saved_epoch": null, "bad": false},
     "policy": {"configured": false, "repo": null, "next_check_epoch": null, "state": "off", "accounts": 0, "parked": 0},
     "hubs": [
       {"kind": "team", "url": "https://team.example.com:18445", "host": "team.example.com:18445", "state": "ok", "error": null,
@@ -488,6 +493,10 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   现在是 "codex-auto-review"）, "as": 现在按哪个, "default": 默认按哪个（现在是 "gpt-6-luna"）, "choices": [{"id": 模型名, "name": 好读的名字}…]}`，`choices` 照价格表的先后，
   `as` 一定在里面。App 在设置的「折合金额」里给一个选择栏（选项和名字照 `choices`，`default` 那一项后面写「（默认）」），选了运行 `cca cost review <id>`；
   `models[]` 里 `model` 是它的那一行，估算的说法也照它认。只管这台设备统计的那一份（别的设备的金额照它们自己的设置算）。旧版 cca 没有这个字段：App 不显示这一栏。
+- `private_token`（3.8.13 起）：私有版（hello 的 `edition`）从私有仓库更新用的 GitHub 令牌：`saved`（存着没有）、`hint`（掩码，像 `github_pat_…wxyz`；
+  没存是 null）、`saved_epoch`（什么时候存的）、`bad`（GitHub 不认它了：过期了、被撤销了、看不到私有仓库了，自动更新、检查更新时发现的；重新输入、
+  GitHub 又认了就是 false）。只读 `~/.cca/update` 里记下的，不读钥匙串、不联网。令牌本身不进 state。私有版上 `bad` 是 true、或者 `saved` 是 false 时
+  私有版收不到更新：App 在窗口顶上提示，按钮是「重新输入令牌…」（`cca update private --token`，提问会话）。旧版 cca 没有这个字段：当作没存、不提示。
 - `policy`：3.6.0 起总是 `{"configured": false, "repo": null, "next_check_epoch": null, "state": "off", "accounts": 0, "parked": 0}`。
   以前是维护者共享的账号（维护者的映射，那时的 4.12）：3.6.0 去掉了，Team 代替它（4.14）；接口只加不删，cca 照旧给这一份关着的，App 不读
   （3.6.0 以前的 cca 给的 `on`、`pending` 也不管：App 不再有维护者的共享的入口）。
@@ -947,7 +956,8 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Antigravity 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Antigravity 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Antigravity 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Antigravity 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+  换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
   `local_unavailable` | `node_missing`（在外面时本机 Clash 里没有这个节点）| `settings_conflict`（共享设置、项目设置或启动参数里有会盖掉账号自己设置的配置；`message` 说清楚是哪份文件、哪几项、怎么办（Codex、agy 的 3.6.15 起也说；以前只有一句笼统的话），Claude、Antigravity 共享的那份可以 `cca settings fix`、`cca agy settings fix`）| `region_restricted` | `no_exit_ip` |
@@ -967,6 +977,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   信任哪些转发中转照 Team 的配置，这台设备上登记不了；3.8.0 起 `mail setup --account`：这个账号收登录邮件的 Gmail 是 Team 给的，这台设备上配不了，4.11）| `node_pinned`（`node use`：Team 的配置锁定了这个账号的节点）|
   `hub_ssh`（`team deploy` 在 App 里问的服务器登录不上：密码错了三次、主机密钥和记下的不一样，4.6 的 `hub.deploy`、`hub.password`；
   删除 Team 时登录不上的不是它：问要不要照样删，`team.keep_server`）|
+  `update_token`（3.8.13 起，私有版：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；App 的补救是「重新输入令牌…」）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；
   不认识的 `hub_`、`team_` 开头的当 `error`，照 `message` 说。
@@ -1191,6 +1202,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `remote.pair` | `remote pair` | `code` | 显示配对码的那一页（字段 id 是 `code`，`value` 是配对码 `XXXX-XXXX-XXXX-XXXX`，10 分钟内有效、只能用一次）。**没有要回答的**：另一台机器输入了，cca 自己发 `result` 的 `remote_paired` 退出；过期、服务器那边没成是 `fail`。App 取消（关掉答案管道）时 cca 把后台的配对停掉、告诉服务器作废这个配对码。前面先问 `consent.remote_pair`（4.2） |
 | `remote.pair_web` | `remote pair --web` | `qr`、`code` | 和手机配对的那一页：字段 `url`（`qr`：给 iPhone 上的 cca App 的链接 `cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹…&c=配对码&n=机器名[&t=Team 的名字]`，格式见 docs/dev/ios.md「二维码里的链接」；3.5.3 的 cca 给的是网页端的地址 `https://主机[:端口]/`。App 只管画，不解析）、`code`（配对码，和 `remote.pair` 的一样）。**没有要回答的**，收场、取消和 `remote.pair` 一样。前面先问 `consent.remote_pair`（范围是 `web`） |
 | `remote.code` | `remote join` | `text` | 另一台机器上显示的配对码（16 个字母和数字，大小写、横线随意；空着是取消）。不对、过期、服务器那边没成都是 `fail`（配对码错了不重问：那一头试错几次就作废，要重新显示一个） |
+| `update.token` | `update private [--token]` | `secret` | 私有版的 GitHub 令牌（3.8.13 起）：换成私有版时还没存、`--token`、GitHub 不认存着的了才问；页上的 `message` 说要什么样的令牌（细粒度、只选私有仓库、Contents 只读）、存在哪。cca 拿它要一次私有仓库的发布列表，GitHub 认了才存进钥匙串；不像令牌的、GitHub 不认的带着原因（`error`）重问，连不上 GitHub、存不进钥匙串是 `fail`（`error`、`update_token`）。只经答案管道 |
 | `consent.<item>` | 流程里需要同意时 | `confirm` | 4.2 的同意，默认值和 `severity` 不变 |
 
 3.6.0 以前还有维护者的共享的 `policy.repo`、`onboard.policy`（`cca policy on`，4.12），3.6.0 去掉了。
@@ -1224,6 +1236,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex] edit` | 工具栏「＋」、账号表校验不过的提示 | 提问会话（表单）；表单改不了时走终端 |
 | `router setup`、`local setup` | 工具栏「＋」、分流页（含端口池旧了时的「现在更新」）、失败页的补救按钮、`terminal` 事件 | 提问会话（要 `hello.forms`；旧版 cca 走终端） |
 | `[codex] usage`、`check`、`app`、`web`、`billing`、`limit-resets`、`codex reset`、`router sync`、`update`、`clients`、`gui update` | 各自的按钮 | 无交互命令 + 同意重跑 |
+| `update private [--token]`、`update public [--forget]` | 设置里「更新」一节的「换成私有版…」「换回公开版…」「重新输入令牌…」、私有版收不到更新时窗口顶上的「重新输入令牌…」（要 `hello.edition_switch`；开发模式不给） | `update private` 是提问会话（`update.token`）；`update public` 是无交互命令，先确认（App 自己问）；做完 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App、重新打开 |
 | `[codex\|agy] mail setup [--account]` | 账号页「邮箱」一节的「配置 / 更换」（`mail.team_gmail` 是 null 的账号才有） | 提问会话（`mail.setup`；要 `hello.mail`，ChatGPT、Antigravity 的账号另要 `hello.mail_code`，4.11） |
 | `[codex\|agy] mail trust-forwarder <账号>` | 「邮箱」一节的「信任转发中转（不安全）」开关（`mail.team_forwarders` 是 null 的账号才有） | 提问会话（`mail.forwarder` + `consent.mail_trust_forwarder`，4.11）；关闭是 `cca mail trust-forwarder <账号> off` |
 | `_gui mail-list [--tool]`、`[codex\|agy] mail open --msg`、`mail forget` | 「邮箱」一节的列表 / 刷新、每封的「在浏览器打开」（ChatGPT、Antigravity 的是「复制验证码」）、「移除」 | 无交互命令（4.11、2.4；`mail open` 进 `launch:` 闸门） |
@@ -1449,7 +1462,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 
 要联网（GitHub），除了记下这次查到的（`~/.cca/update/check.json`，同一份文档：配对的手机上这台 Mac 的一栏照它说有没有新版本，
 不再联网）什么都不改。按现在装的版本挑：**测试版上看更新的测试版和正式版，正式版上只看正式版**（自动更新、不带版本号的 `cca update`
-不变，只装正式版）。stdout 只有 JSON；一个版本都拿不到（网络不通）时退出码 1，原因是 `fail` 事件的 `message`（App 带着事件文件运行它）。
+不变，只装正式版）；**私有版只看私有仓库的私有版，公开版只看公开仓库的公开版**（换过去要 `cca update private|public`，2.1 的 `edition_switch`）。stdout 只有 JSON；一个版本都拿不到（网络不通）时退出码 1，原因是 `fail` 事件的 `message`（App 带着事件文件运行它）。
 
 ```json
 {"version": 1, "kind": "update", "generated_epoch": 1794042000.0, "cca_version": "2.9.0-beta.10", "channel": "beta",
@@ -1458,7 +1471,10 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 ```
 
 - `channel`：`stable` | `beta`。`latest`：这个版本跟着的最新版本（不一定比现在新）；`available`：比现在新。版本号的先后和 cca 一样：
-  同号的测试版比正式版旧（`2.9.0-beta.12` 比 `2.9.0` 旧），测试版之间比 beta 后面的数。
+  同号的测试版比正式版旧（`2.9.0-beta.12` 比 `2.9.0` 旧），测试版之间比 beta 后面的数；私有版多一段编号，排在同号的公开版后面、下一个公开版前面
+  （`3.8.13` < `3.8.13.1` < `3.8.13.2` < `3.8.14-beta.1` < `3.8.14-beta.1.1` < `3.8.14`）。
+- `edition`（3.8.13 起）：`public` | `private`，和 hello 的一样；App 只在它和 hello 的 `edition` 一样时提示（换了以后还没再查时记下的是另一种的）。
+  私有版：列表是带着令牌从私有仓库拿的，拿不到没有 `releases/latest` 那条退路（`fail`：连不上是 `error`，令牌的问题是 `update_token`）。
 - `source`：`releases`（GitHub 的发布列表，有更新说明）| `latest`（列表拿不到、被限流时退回 `releases/latest`：只看得到正式版，`notes` 为 null）。
 - `notes`：GitHub Release 的更新说明（原样）；`url`：发布页。开发模式看 `hello.dev_mode`：App 不自动查、不提供安装（用 git pull 更新）。
 - App：窗口或菜单栏面板看得见时一天最多自动查一次（`state.config.update` 是 `off`、开发模式时不自动查；查不了的 3 小时后再查），

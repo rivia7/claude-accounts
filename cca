@@ -59,6 +59,7 @@
 
 VERSION="3.8.12"
 UPDATE_REPO="https://github.com/rivia7/claude-accounts"
+PRIVATE_REPO="https://github.com/rivia7/cca"   # 私有版的发布：私有仓库，要能读它的 GitHub 令牌（cca update private；docs/dev/release.md「私有版」）
 # 发布签名公钥（ssh-keygen -Y verify）：自动更新只装用这把密钥签过名的脚本
 RELEASE_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICxClUySZa2aVx7s6HRzufgJ49ad44smTnmkzDI/Osex cca-release"
 # 内置代理的内核：mihomo 官方 Release 里固定的版本，下载的 .gz 按这里的 SHA256 校验（换版本时四个一起改，取 GitHub 资产的 digest）：
@@ -6170,21 +6171,28 @@ cmd_reset() {   # cca codex reset 账号 [--json]
 UPD="$CCA_HOME/update"
 
 # 版本号：正式版 2.6.0；测试版 2.6.0-beta.1（GitHub 上是 pre-release：releases/latest 不指向它，所以自动更新、一键安装
-# 都不会装它，只能 cca update 版本号 手动装）。同一个版本号的测试版比正式版旧，测试版之间比 beta 后面的数
-is_ver() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; }
+# 都不会装它，只能 cca update 版本号 手动装）。同一个版本号的测试版比正式版旧，测试版之间比 beta 后面的数。
+# 私有版（私有仓库 PRIVATE_REPO 的发布：公开版加上不公开的改动）多一段编号：3.8.13.1 是 3.8.13 的私有版，排在 3.8.13 后面、
+# 3.8.14（和它的测试版）前面；测试版的私有版 3.8.14-beta.1.1 排在 3.8.14-beta.1 和 3.8.14-beta.2 之间。编号从 1 起。
+# 先后和辅助程序的 ver_key、App 的 AppVersion 一样
+is_ver() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?(\.0*[1-9][0-9]*)?$ ]]; }
+is_private() { [[ "${1-$VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?\.0*[1-9][0-9]*$ ]]; }   # 私有版的版本号吗（不写是现在这一版）
+same_edition() { if is_private "$1"; then is_private; else ! is_private; fi; }   # 和现在这一版同是私有版、同是公开版
+my_repo() { if is_private; then printf '%s' "$PRIVATE_REPO"; else printf '%s' "$UPDATE_REPO"; fi; }   # 现在这一版从哪个仓库更新
 ver_of() { sed -n 's/^VERSION="\([0-9][0-9a-z.-]*\)"$/\1/p' "$1" | head -n 1; }   # 脚本文件里的版本号
-ver_gt() {   # ver_gt 2.10.0 2.9.1 → 真；ver_gt 2.6.0 2.6.0-beta.2 → 真
-	local IFS=. i x=999999 y=999999
+ver_parts() {   # ver_parts 版本 → VER_P：主、次、修订号，测试版的号（正式版是 999999），私有版的编号（公开版是 0）
+	[[ "$1" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-beta\.([0-9]+))?(\.([0-9]+))?$ ]] || return 1
+	VER_P=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[5]:-999999}" "${BASH_REMATCH[7]:-0}")
+}
+ver_gt() {   # ver_gt 2.10.0 2.9.1 → 真；ver_gt 2.6.0 2.6.0-beta.2 → 真；ver_gt 3.8.13.1 3.8.13 → 真；ver_gt 3.8.14-beta.1 3.8.13.2 → 真
+	local i
 	local -a a b
-	a=(${1%%-*})
-	b=(${2%%-*})
-	for ((i = 0; i < 3; i++)); do
+	ver_parts "$1" && a=("${VER_P[@]}") && ver_parts "$2" && b=("${VER_P[@]}") || return 1
+	for ((i = 0; i < 5; i++)); do
 		[ "${a[i]}" -gt "${b[i]}" ] && return 0
 		[ "${a[i]}" -lt "${b[i]}" ] && return 1
 	done
-	case "$1" in *-beta.*) x="${1##*-beta.}" ;; esac
-	case "$2" in *-beta.*) y="${2##*-beta.}" ;; esac
-	[ "$x" -gt "$y" ]
+	return 1
 }
 dev_mode() { [ -e "${SELF%/*}/.git" ]; }
 
@@ -6199,19 +6207,41 @@ verify_release() {   # verify_release 脚本 签名：签名有效、语法正�
 
 retry3() { "$@" && return 0; sleep "${CCA_RETRY_WAIT:-2}"; "$@" && return 0; sleep "${CCA_RETRY_WAIT:-2}"; "$@"; }   # 有的网络偶尔会丢新连接（两次之间等 CCA_RETRY_WAIT 秒，默认 2；测试里是 0）
 
-latest_version() {   # releases/latest 会 302 到 …/releases/tag/vX.Y.Z（只指向正式版，不指向测试版）
-	local u
+latest_version() {   # latest_version [private|public]：最新的正式版（不写照现在这一版是哪一种）。公开版：releases/latest 会 302 到
+	# …/releases/tag/vX.Y.Z（只指向正式版，不指向测试版）；私有版：带着令牌问私有仓库的发布列表（辅助程序的 private-release，
+	# 没成的退出码见 priv_why）
+	local u ed="${1:-}"
+	[ -n "$ed" ] || { ed=public; is_private && ed=private; }
+	if [ "$ed" = private ]; then py private-release "${PRIVATE_REPO#https://github.com/}" latest; return; fi
 	u=$(retry3 curl -fsS -o /dev/null -m 15 -w '%{redirect_url}' "$UPDATE_REPO/releases/latest" 2>/dev/null) || return 1
 	u="${u##*/tag/v}"
-	is_ver "$u" && printf '%s' "$u"
+	is_ver "$u" && ! is_private "$u" && printf '%s' "$u"
 }
+priv_why() {   # priv_why 退出码：访问私有仓库没成的原因（辅助程序 private-token、private-release 的退出码，cli/src/cmd/edition.rs）
+	case "$1" in
+		2) printf '私有仓库里没有这个版本（或者还没有发布过私有版）' ;;
+		3) printf '还没有私有仓库的 GitHub 令牌：运行 cca update private 输入' ;;
+		4) printf '读不了%s里存的令牌（锁着、超时）' "${KEYSTORE}" ;;
+		5) printf 'GitHub 不认这个令牌（过期了、被撤销了，或者没有读私有仓库的权限）：运行 cca update private --token 重新输入' ;;
+		6) printf '这不像 GitHub 的令牌（github_pat_、ghp_ 这样开头）' ;;
+		*) printf '连不上 GitHub（网络不通，或 GitHub 暂时不可用）' ;;
+	esac
+}
+priv_fail() { case "$1" in 3|4|5|6) printf update_token ;; *) printf error ;; esac; }   # priv_fail 退出码：给 App 的原因码（FAIL_CODE）
 
-fetch_release() {   # fetch_release 版本：下载并校验，成功后放在 $UPD/cca.next；失败原因在 FETCH_ERR
-	local v="$1" tmp got rc=1
-	FETCH_ERR="下载失败（网络不通、GitHub 暂时不可用，或者没有这个版本）"
+fetch_release() {   # fetch_release 版本：下载并校验，成功后放在 $UPD/cca.next；失败原因在 FETCH_ERR。私有版的版本号从私有仓库下载
+	# （带着令牌，辅助程序的 private-release），一样要发布密钥的签名
+	local v="$1" tmp got rc=1 dl
+	FETCH_ERR="下载失败（网络不通、GitHub 暂时不可用，或者没有这个版本）" FETCH_CODE=error   # FETCH_CODE：给 App 的原因码
 	mkdir -p "$UPD" && tmp=$(mktemp -d "$UPD/dl.XXXXXX") || return 1
-	if retry3 curl -fsSL -m 300 -o "$tmp/cca" "$UPDATE_REPO/releases/download/v$v/cca" 2>/dev/null &&
-		retry3 curl -fsSL -m 30 -o "$tmp/cca.sig" "$UPDATE_REPO/releases/download/v$v/cca.sig" 2>/dev/null; then
+	if is_private "$v"; then
+		py private-release "${PRIVATE_REPO#https://github.com/}" get "$v" "$tmp" cca cca.sig; dl=$?
+		[ $dl = 0 ] || { FETCH_ERR="下载失败：$(priv_why $dl)"; FETCH_CODE=$(priv_fail $dl); }
+	else
+		retry3 curl -fsSL -m 300 -o "$tmp/cca" "$UPDATE_REPO/releases/download/v$v/cca" 2>/dev/null &&
+			retry3 curl -fsSL -m 30 -o "$tmp/cca.sig" "$UPDATE_REPO/releases/download/v$v/cca.sig" 2>/dev/null; dl=$?
+	fi
+	if [ $dl = 0 ]; then
 		FETCH_ERR="签名校验没通过（文件可能被篡改或不完整），没有安装"
 		if got=$(verify_release "$tmp/cca" "$tmp/cca.sig") && [ "$got" = "$v" ]; then
 			mv -f "$tmp/cca.sig" "$UPD/cca.next.sig" && mv -f "$tmp/cca" "$UPD/cca.next" && rc=0
@@ -6223,9 +6253,10 @@ fetch_release() {   # fetch_release 版本：下载并校验，成功后放在 $
 
 # 再校验一次 cca.next，然后原子替换当前脚本。bash 是边读边执行脚本的，原地覆盖会让正在运行的 cca
 # 读到半截新代码；mv 换上的是新文件，正在运行的 cca 还读着旧文件。旧版本留着，可以 cca update --rollback
-install_next() {
+install_next() {   # install_next [any]：平时只换成比现在新、同是公开版 / 私有版的；any 不管这两样（cca update private|public 换过去）
 	local v tmp="$SELF.new.$$"
-	if ! v=$(verify_release "$UPD/cca.next" "$UPD/cca.next.sig") || ! ver_gt "$v" "$VERSION"; then
+	if ! v=$(verify_release "$UPD/cca.next" "$UPD/cca.next.sig") ||
+		{ [ "${1:-}" != any ] && { ! ver_gt "$v" "$VERSION" || ! same_edition "$v"; }; }; then
 		rm -f "$UPD/cca.next" "$UPD/cca.next.sig"
 		return 1
 	fi
@@ -6244,6 +6275,15 @@ update_hook() {   # 启动时调用，参数是这次命令的参数
 	dev_mode && return 0
 	mode=$(py get update)
 	[ "$mode" = off ] && return 0
+	# 私有版收不到更新：没有令牌了、GitHub 不认它了（edition.rs 留下的 token_bad），一天说一次
+	if is_private && { [ -f "$UPD/token_bad" ] || [ ! -f "$UPD/private.json" ]; } && [ -z "$(find "$UPD/token_said" -mmin -1440 2>/dev/null)" ]; then
+		mkdir -p "$UPD" && touch "$UPD/token_said"
+		if [ -f "$UPD/token_bad" ]; then warn "私有版收不到更新：GitHub 不认存着的令牌（过期了、被撤销了，或者没有读私有仓库的权限）。重新输入：cca update private --token；换回公开版：cca update public"
+		else warn "私有版收不到更新：还没有私有仓库的 GitHub 令牌。输入：cca update private --token；换回公开版：cca update public"; fi
+	fi
+	if [ -f "$UPD/cca.next" ] && ! same_edition "$(ver_of "$UPD/cca.next")"; then
+		rm -f "$UPD/cca.next" "$UPD/cca.next.sig"   # 换成私有版、换回公开版以前在后台下载的另一种
+	fi
 	if [ -f "$UPD/cca.next" ]; then
 		if [ "$mode" = auto ]; then
 			if install_next; then
@@ -6275,14 +6315,14 @@ update_after() {   # 启动时（update_hook 之后、team_hook 之前）：换�
 	rm -f "$CCA_HOME/teams/checked"
 }
 
-cmd_update_fetch() {   # 后台任务：有新版本就下载校验好，下次启动时换上
-	local v
+cmd_update_fetch() {   # 后台任务：有新版本就下载校验好，下次启动时换上（私有版从私有仓库）
+	local v rc
 	mkdir -p "$UPD" || return 1
 	[ -n "$(find "$UPD/lock" -maxdepth 0 -mmin +30 2>/dev/null)" ] && rmdir "$UPD/lock"   # 上次异常退出留下的锁
 	mkdir "$UPD/lock" 2>/dev/null || return 0
 	trap 'rmdir "$UPD/lock" 2>/dev/null' EXIT
 	echo "$(date '+%F %T') 检查更新，当前 ${VERSION}"
-	v=$(latest_version) || { echo "拿不到最新版本号"; return 1; }
+	v=$(latest_version) || { rc=$?; is_private && echo "拿不到私有版的最新版本号：$(priv_why $rc)" || echo "拿不到最新版本号"; return 1; }
 	if ! ver_gt "$v" "$VERSION"; then echo "已是最新（${v}）"; return 0; fi
 	if [ "$v" = "$(cat "$UPD/skip" 2>/dev/null)" ]; then echo "${v} 被回退过，不再自动安装"; return 0; fi
 	if fetch_release "$v"; then echo "已下载并校验 ${v}，下次启动时安装"; else echo "${v}：${FETCH_ERR}"; return 1; fi
@@ -6300,7 +6340,8 @@ update_rollback() {
 	okay "已退回 ${pv:-上一个版本}；${VERSION} 不会再自动安装，有更新的版本时照常更新"
 }
 
-update_releases() {   # GitHub 上最近的发布（api.github.com 的列表，JSON，包括测试版）；拿不到（连不上、被限流）时什么都不输出
+update_releases() {   # GitHub 上最近的发布（api.github.com 的列表，JSON，包括测试版）；拿不到（连不上、被限流）时什么都不输出。
+	# 私有版另走 update_check 里的 private-release list
 	local out
 	out=$(retry3 curl -fsSL -m 15 -H 'Accept: application/vnd.github+json' \
 		"https://api.github.com/repos/${UPDATE_REPO#https://github.com/}/releases?per_page=30" 2>/dev/null) || return 0
@@ -6309,12 +6350,18 @@ update_releases() {   # GitHub 上最近的发布（api.github.com 的列表，J
 
 update_check() {   # cca update --check [--json]：只检查不安装。按现在的版本挑：测试版上也看更新的测试版（只是告诉你，
 	# 自动更新照旧只装正式版）。--json 给图形界面（macos/PROTOCOL.md 5.1），stdout 只有 JSON
-	local json="${1:-}" fb out
-	[ -n "$json" ] || info "正在检查最新版本（${UPDATE_REPO}）…"
-	# 列表拿不到、里面没有能装的版本：退回 releases/latest（只看得到正式版、没有更新说明）
-	out=$(update_releases | py update-check "$VERSION" "$json" "" "$UPDATE_REPO") ||
-		{ fb=$(latest_version) && out=$(py update-check "$VERSION" "$json" "$fb" "$UPDATE_REPO" </dev/null); } ||
-		die "拿不到最新版本号（网络不通，或 GitHub 暂时不可用）"
+	local json="${1:-}" fb out rc repo
+	repo=$(my_repo)
+	[ -n "$json" ] || info "正在检查最新版本（${repo}）…"
+	if is_private; then   # 私有版：带着令牌拿私有仓库的发布列表，只看私有版（没有 releases/latest 那条退路）
+		out=$(py private-release "${PRIVATE_REPO#https://github.com/}" list) || { rc=$?; FAIL_CODE=$(priv_fail $rc) die "拿不到私有版的最新版本号：$(priv_why $rc)"; }
+		out=$(printf '%s' "$out" | py update-check "$VERSION" "$json" "" "$repo") || die "私有仓库里还没有能装的私有版"
+	else
+		# 列表拿不到、里面没有能装的版本：退回 releases/latest（只看得到正式版、没有更新说明）
+		out=$(update_releases | py update-check "$VERSION" "$json" "" "$repo") ||
+			{ fb=$(latest_version) && out=$(py update-check "$VERSION" "$json" "$fb" "$repo" </dev/null); } ||
+			die "拿不到最新版本号（网络不通，或 GitHub 暂时不可用）"
+	fi
 	if [ -n "$json" ]; then printf '%s\n' "$out"; return 0; fi
 	eval "$out"
 	if [ -z "$UP_AVAILABLE" ]; then okay "已是最新版本 ${VERSION}"; return 0; fi
@@ -6375,8 +6422,8 @@ cmd_clients() {   # cca clients status|check [--force]|mode auto|off|auto-instal
 	return "$rc"
 }
 
-cmd_update() {   # cca update [版本号 | --check [--json] | --rollback | auto | notify | off]
-	local v want=""
+cmd_update() {   # cca update [版本号 | private [--token] | public [--forget] | --check [--json] | --rollback | auto | notify | off]
+	local v want="" rc repo
 	case "${1:-}" in
 		auto|notify|off)
 			py set update "$1" || return 1
@@ -6388,31 +6435,116 @@ cmd_update() {   # cca update [版本号 | --check [--json] | --rollback | auto 
 			return 0 ;;
 		--rollback) update_rollback; return ;;
 		--check) update_check "$([ "${2:-}" = --json ] && echo json)"; return ;;   # 开发模式下也能查
+		private) shift; update_private "$@"; return ;;
+		public) shift; update_public "$@"; return ;;
 		'') ;;
 		*) want="${1#[vV]}"   # 手动装指定的版本，例如测试版 2.6.0-beta.1（照 GitHub 上 tag 的样子写成 v2.6.0-beta.1 也认）
-		   is_ver "$want" || die "用法: cca update [版本号 | --check | --rollback | auto | notify | off]" ;;
+		   is_ver "$want" || die "用法: cca update [版本号 | private | public | --check | --rollback | auto | notify | off]" ;;
 	esac
 	if dev_mode; then
 		info "开发模式：${SELF} 在 git 仓库里，用 git pull 更新"
 		return 0
 	fi
+	repo=$(my_repo)
 	if [ -n "$want" ]; then
+		if ! same_edition "$want"; then
+			if is_private "$want"; then die "${want} 是私有版：换成私有版运行 cca update private"; fi
+			die "${want} 是公开版：换回公开版运行 cca update public"
+		fi
 		ver_gt "$want" "$VERSION" || die "${want} 不比现在的 ${VERSION} 新（要退回上一个版本：cca update --rollback）"
-		info "正在下载 ${want}（${UPDATE_REPO}）…"
+		info "正在下载 ${want}（${repo}）…"
 		v="$want"
 	else
-		info "正在检查最新版本（${UPDATE_REPO}）…"
-		v=$(latest_version) || die "拿不到最新版本号（网络不通，或 GitHub 暂时不可用）"
+		info "正在检查最新版本（${repo}）…"
+		v=$(latest_version) || { rc=$?; is_private && FAIL_CODE=$(priv_fail $rc) die "拿不到私有版的最新版本号：$(priv_why $rc)"; die "拿不到最新版本号（网络不通，或 GitHub 暂时不可用）"; }
 		if ! ver_gt "$v" "$VERSION"; then okay "已是最新版本 ${VERSION}"; return 0; fi
 	fi
 	fetch_release "$v" || die "${v}：${FETCH_ERR}"
 	install_next || die "安装 ${v} 失败"
 	rm -f "$UPD/skip"
-	okay "已更新到 ${NEW_VERSION}（原来是 ${VERSION}）。更新说明：${UPDATE_REPO}/releases/tag/v${NEW_VERSION}"
+	okay "已更新到 ${NEW_VERSION}（原来是 ${VERSION}）。更新说明：${repo}/releases/tag/v${NEW_VERSION}"
 	case "$NEW_VERSION" in
 		*-beta.*) info "这是测试版：不会自动更新到别的测试版，出了更新的正式版时照常自动更新；退回原来的版本：cca update --rollback" ;;
 	esac
 	info "路由器端脚本如果有变化，下次启动时会自动同步"
+}
+
+# 私有版（docs/dev/release.md「私有版」）：私有仓库 PRIVATE_REPO 的发布，版本号多一段编号（3.8.13.1）。要一个能读它的 GitHub 令牌：
+# 存进钥匙串（没有钥匙串的系统是 ~/.cca/secrets 里权限 600 的文件），访问 GitHub 时辅助程序经 curl 的 stdin 交给它，只发给 api.github.com。
+# 换过去以后照常每天检查、自动更新，只是从私有仓库；cca update public 换回公开版
+edition_done() { gui_done edition "$1"; okay "$1"; }   # 换成私有版、换回公开版、换了令牌：说一声（App 是 result 的 edition）
+update_token_ask() {   # 问私有仓库的 GitHub 令牌，交给辅助程序核对（拿它要一次私有仓库的发布列表）、存进钥匙串；不对的带着原因重问。取消、存不进返回 1
+	local tok err="" rc title="${1:-换成私有版}" slug="${PRIVATE_REPO#https://github.com/}"
+	interactive || FAIL_CODE=update_token die "要输入私有仓库的 GitHub 令牌：在终端里运行 cca update private --token"
+	if [ -z "$PROMPT_GUI" ]; then
+		say "${C_B}${title}${C_0}：私有版从私有仓库（${PRIVATE_REPO}）更新，要一个能读它的 GitHub 令牌"
+		say "  · 在 https://github.com/settings/personal-access-tokens 新建细粒度的令牌：仓库只选 ${slug}，权限 Contents 只读"
+		say "  · 令牌只存进${KEYSTORE_AT}，只发给 api.github.com；换回公开版时 cca update public --forget 删掉它"
+	fi
+	while :; do
+		tok=$(ask_secret "GitHub 令牌（输入时不显示；回车取消）: " q=update.token "title=${title}" label="GitHub 令牌" \
+			"message=私有版从私有仓库 ${slug} 更新，要一个能读它的 GitHub 令牌：在 github.com/settings/personal-access-tokens 新建细粒度的令牌，仓库只选它，权限 Contents 只读。令牌只存进${KEYSTORE}，只发给 api.github.com" \
+			"error=${err}") || return 1
+		[ -n "$tok" ] || { say "已取消"; gui_cancelled; return 1; }
+		printf '%s' "$tok" | py private-token set "$slug"; rc=$?
+		tok=""
+		case $rc in
+			0) okay "令牌核对过了，已存进${KEYSTORE}"; return 0 ;;
+			5|6) err=$(priv_why $rc); [ -n "$PROMPT_GUI" ] || warn "$err" ;;   # 不认、不像令牌：重输
+			*) FAIL_CODE=$(priv_fail $rc) die "没有存令牌：$(priv_why $rc)" ;;
+		esac
+	done
+}
+update_private() {   # cca update private [--token]：换成私有版（私有仓库的最新正式版），以后从私有仓库自动更新。第一次问令牌，GitHub 不认存着的了重问；
+	# 已经是私有版时就是更新到最新的私有版。--token：先重新输入令牌（换了一个、过期了），已经是私有版时只换令牌
+	local tok="" v rc
+	case "${1:-}" in --token) tok=1 ;; '') ;; *) die "用法: cca update private [--token]" ;; esac
+	if [ -n "$tok" ] || ! py private-token status >/dev/null; then
+		update_token_ask "$([ -n "$tok" ] && echo "私有版的 GitHub 令牌" || echo 换成私有版)" || return 1
+		if [ -n "$tok" ] && is_private; then edition_done "令牌换好了：私有版照常从私有仓库更新"; return 0; fi
+	fi
+	if dev_mode; then
+		info "开发模式：${SELF} 在 git 仓库里，用 git 切换版本"
+		return 0
+	fi
+	info "正在检查私有版的最新版本（${PRIVATE_REPO}）…"
+	while :; do
+		v=$(latest_version private) && break
+		rc=$?
+		if [ $rc = 5 ] && interactive; then   # GitHub 不认存着的令牌了：重新输入
+			[ -n "$PROMPT_GUI" ] || warn "$(priv_why 5)"
+			update_token_ask "私有版的 GitHub 令牌" || return 1
+			continue
+		fi
+		FAIL_CODE=$(priv_fail $rc) die "拿不到私有版的最新版本号：$(priv_why $rc)"
+	done
+	if is_private && ! ver_gt "$v" "$VERSION"; then edition_done "已是最新的私有版 ${VERSION}"; return 0; fi
+	fetch_release "$v" || FAIL_CODE=$FETCH_CODE die "${v}：${FETCH_ERR}"
+	install_next any || die "安装 ${v} 失败"
+	rm -f "$UPD/skip"
+	if is_private; then edition_done "已更新到私有版 ${NEW_VERSION}（原来是 ${VERSION}）"
+	else edition_done "已换成私有版 ${NEW_VERSION}（原来是公开版 ${VERSION}）：以后从私有仓库自动更新；换回公开版：cca update public"; fi
+	info "路由器端脚本如果有变化，下次启动时会自动同步"
+}
+update_public() {   # cca update public [--forget]：换回公开版（公开仓库的最新正式版），以后照常从公开仓库自动更新。--forget：顺带删掉存着的
+	# 私有仓库的令牌（卸载时也删）。已经是公开版时只看 --forget
+	local forget="" v
+	case "${1:-}" in --forget) forget=1 ;; '') ;; *) die "用法: cca update public [--forget]" ;; esac
+	if ! is_private; then
+		[ -n "$forget" ] || edition_done "现在就是公开版 ${VERSION}"
+	elif dev_mode; then
+		info "开发模式：${SELF} 在 git 仓库里，用 git 切换版本"
+	else
+		info "正在检查公开版的最新版本（${UPDATE_REPO}）…"
+		v=$(latest_version public) || die "拿不到公开版的最新版本号（网络不通，或 GitHub 暂时不可用）"
+		fetch_release "$v" || die "${v}：${FETCH_ERR}"
+		install_next any || die "安装 ${v} 失败"
+		rm -f "$UPD/skip"
+		edition_done "已换回公开版 ${NEW_VERSION}（原来是私有版 ${VERSION}）：以后从公开仓库自动更新"
+		info "路由器端脚本如果有变化，下次启动时会自动同步"
+	fi
+	[ -z "$forget" ] || { py private-token forget && edition_done "已删掉私有仓库的 GitHub 令牌（${KEYSTORE}里的那一份；GitHub 上的令牌要你自己去撤销）"; }
+	return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -6471,15 +6603,16 @@ gui_mail_list() {   # 账号页的登录邮件列表（按需，像 _gui live �
 	CCA_RO=1 py gui-mail-list "$acct" "$hours"
 }
 gui_hello() {
-	local inst=false dev=false cx=false ag=false av="" sv=""
+	local inst=false dev=false cx=false ag=false av="" sv="" ed=public
+	is_private && ed=private
 	[ -f "$CFG" ] && inst=true
 	dev_mode && dev=true
 	[ -f "$CCA_HOME/codex.json" ] && cx=true
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"team":1,"team_config":1,"cca_version":%s,"dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
-		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
 	printf '"gui":{"app":%s,"app_version":%s,"staged_version":%s}}\n' "$(jstr "$GUI_APP")" "$(jopt "$av")" "$(jopt "$sv")"
@@ -6539,12 +6672,17 @@ gui_supported() {
 	warn "界面 App 要 macOS 26 或更新（这台 Mac 是 macOS ${v:-?}）"
 	return 1
 }
-gui_fetch() {   # gui_fetch 版本 目录：下载和这个版本号相同的 App，校验签名和内容，解开在 目录/x/cca.app；失败原因在 FETCH_ERR
-	local v="$1" d="$2" f url="$UPDATE_REPO/releases/download/v$1"
+gui_fetch() {   # gui_fetch 版本 目录：下载和这个版本号相同的 App，校验签名和内容，解开在 目录/x/cca.app；失败原因在 FETCH_ERR。
+	# 私有版的 App 在私有仓库的发布里（带着令牌，辅助程序的 private-release）
+	local v="$1" d="$2" f url="$UPDATE_REPO/releases/download/v$1" rc
 	FETCH_ERR="下载失败（网络不通、GitHub 暂时不可用，或者 ${v} 没有附带界面 App）"
-	for f in cca-app.zip cca-app.zip.sig; do
-		retry3 curl -fsSL -m 300 -o "$d/$f" "$url/$f" 2>/dev/null || return 1
-	done
+	if is_private "$v"; then
+		py private-release "${PRIVATE_REPO#https://github.com/}" get "$v" "$d" cca-app.zip cca-app.zip.sig || { rc=$?; FETCH_ERR="下载失败：$(priv_why $rc)"; return 1; }
+	else
+		for f in cca-app.zip cca-app.zip.sig; do
+			retry3 curl -fsSL -m 300 -o "$d/$f" "$url/$f" 2>/dev/null || return 1
+		done
+	fi
 	printf 'cca-app %s\n' "$RELEASE_KEY" > "$d/allowed"
 	FETCH_ERR="签名校验没通过（文件可能被篡改或不完整），没有安装"
 	ssh-keygen -Y verify -f "$d/allowed" -I cca-app -n cca-app -s "$d/cca-app.zip.sig" < "$d/cca-app.zip" >/dev/null 2>&1 || return 1
@@ -8959,6 +9097,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	mail_user=$(py mail-get-user 2>/dev/null)
 	[ -z "$mail_user" ] || say "  · 邮箱助手：删掉${KEYSTORE}里 ${mail_user} 的应用专用密码（Google 账号里的那个应用专用密码要你自己去撤销）"
 	[ -z "$(py remote-peers 2>/dev/null)" ] || say "  · 远程会话：取消和别的机器的配对（那些机器不能再接入这台机器，这台也接不了它们），配对的密钥从${KEYSTORE}里删掉"
+	! py private-token status >/dev/null 2>&1 || say "  · 私有版：删掉${KEYSTORE}里私有仓库的 GitHub 令牌（GitHub 上的令牌要你自己去撤销）"
 	if remote_launcher_installed; then   # 远程启动的后台进程（docs/dev/launch.md）
 		if on_linux; then a="删掉 crontab 里带 ${REMOTE_LAUNCHER_TAG} 的那两行"; else a="卸掉 LaunchAgent（${REMOTE_LAUNCHER_LABEL}）"; fi
 		say "  · 远程启动：停掉等配对的设备来起会话的后台进程，${a}"
@@ -8992,6 +9131,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	py mail-forget 2>/dev/null   # 邮箱助手：钥匙串里的应用专用密码（没配置过也照样跑：什么都不删）
 	remote_launcher_remove 2>/dev/null   # 远程启动的后台进程：LaunchAgent / crontab 的那两行去掉、停掉（cca 删掉以后 launchd 还会一直试着起它）
 	py remote-forget 2>/dev/null   # 远程会话：和别的机器的配对都取消（告诉服务器），配对的密钥从钥匙串里删掉
+	py private-token forget 2>/dev/null   # 私有版：钥匙串里私有仓库的 GitHub 令牌（没存过也照样跑：什么都不删）
 	restore_teams apply   # Team：各个都退出（管理员的那些，根密钥跟着 ~/.cca 一起删掉）
 	if router_ready; then
 		out=$(router_uninstall 2>&1); rc=$?
@@ -9281,6 +9421,11 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
   cca update --check [--json] | --rollback | auto | notify | off
                              只检查（装着测试版时也看更新的测试版；--json 给界面 App）/ 退回上一版 / 自动安装（默认）/
                              只提示 / 关闭
+  cca update private [--token]
+                             换成私有版（私有仓库的发布，版本号多一段编号，像 3.8.13.1），以后从私有仓库自动更新；
+                             要一个能读它的 GitHub 令牌（第一次问，存进${KEYSTORE}）。--token：重新输入令牌
+  cca update public [--forget]
+                             换回公开版，以后从公开仓库自动更新；--forget：顺带删掉存着的令牌
   cca clients status [--json] 查看桌面客户端和终端工具（Claude Code、Codex、Antigravity）的更新状态（与 cca 自身更新分开）
   cca clients check --force  从官方更新源检查、下载并验证，安装前要确认（允许自动更新时直接装）
   cca clients mode auto|off  开启/关闭 GUI 的自动检查和准备（关掉时允许自动更新也一起关掉）

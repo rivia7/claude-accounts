@@ -130,6 +130,9 @@ struct StateConfig: Decodable, Sendable, Equatable {
     /// Codex 的自动审查按哪个模型的价格折算（`cca cost review`，PROTOCOL 2.2 的 `config.cost_review`）；旧版 cca 没有这个字段：nil，
     /// 不给选择栏
     var costReview: CostReviewSetting?
+    /// 私有版从私有仓库更新用的 GitHub 令牌（PROTOCOL 2.2 的 `config.private_token`，cca 3.8.13 起）：只有记下的，令牌本身不在 state 里；
+    /// 旧版 cca 没有这个字段：nil（当作没存、不提示）
+    var privateToken: PrivateToken?
     /// 经哪几台服务器和自己的其他设备同步（PROTOCOL 2.2 的 `config.hubs`）：各个 Team 的，照加入的先后；
     /// 不认识的 `kind`（旧版 cca 的 `own`：自己的同步服务器；3.6.0 以前的 `maintainer`：维护者的服务器）已经去掉；
     /// 旧版 cca 没有这个字段，是空的。`config.policy`（3.6.0 起是固定的「关着」）不读
@@ -146,6 +149,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case leakCheck = "leak_check"
         case costLine = "cost_line"
         case costReview = "cost_review"
+        case privateToken = "private_token"
         case update, hubs, teams, onboarded
     }
 
@@ -159,6 +163,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         leakCheck = c.bool(.leakCheck)
         costLine = c.bool(.costLine)
         costReview = c.lossy(CostReviewSetting.self, .costReview)
+        privateToken = c.lossy(PrivateToken.self, .privateToken)
         update = c.stringish(.update)
         hubs = (c.lossyArray(HubEntry.self, .hubs) ?? []).filter { $0.kind.isKnown }
         teams = (c.lossyArray(TeamEntry.self, .teams) ?? []).filter { !$0.id.isEmpty }
@@ -169,6 +174,46 @@ struct StateConfig: Decodable, Sendable, Equatable {
     var localConfigured: Bool { local?.configured ?? false }
     /// 配置向导还要不要出现：只有 cca 明确说 false 时才要（字段缺省、或 true 都不弹）。
     var needsOnboarding: Bool { onboarded == false }
+}
+
+/// 私有版从私有仓库更新用的 GitHub 令牌（PROTOCOL 2.2 的 `config.private_token`）：cca 只读 ~/.cca/update 里记下的（不读钥匙串、不联网）
+struct PrivateToken: Decodable, Sendable, Equatable {
+    /// 存着没有
+    var saved: Bool
+    /// 掩码（`github_pat_…wxyz`）；没存是 nil
+    var hint: String?
+    /// 什么时候存的
+    var savedEpoch: Double?
+    /// GitHub 不认它了（过期了、被撤销了、看不到私有仓库了）：自动更新、检查更新时发现的；重新输入、GitHub 又认了就是 false
+    var bad: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case saved, hint, bad
+        case savedEpoch = "saved_epoch"
+    }
+
+    init(saved: Bool, hint: String? = nil, savedEpoch: Double? = nil, bad: Bool = false) {
+        self.saved = saved
+        self.hint = hint
+        self.savedEpoch = savedEpoch
+        self.bad = bad
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        saved = c.bool(.saved) ?? false
+        hint = c.string(.hint)
+        savedEpoch = c.double(.savedEpoch)
+        bad = c.bool(.bad) ?? false
+    }
+}
+
+/// 私有版收不到更新的原因（`AppModel.privateTokenTrouble`：窗口顶上提示，补救是重新输入令牌）
+enum PrivateTokenTrouble: Equatable, Sendable {
+    /// 还没有私有仓库的 GitHub 令牌（删掉了、钥匙串里没有了）
+    case missing
+    /// GitHub 不认存着的令牌了（过期了、被撤销了、看不到私有仓库了）
+    case rejected
 }
 
 struct RouterConfig: Decodable, Sendable, Equatable {

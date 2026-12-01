@@ -67,7 +67,8 @@ pub const CMDS: &[(&str, crate::Run)] = &[
     // 别的
     ("stun", role!(stun::run)),           // 沙箱目录：假的 STUN 服务器
     ("core-load", role!(core_load::run)), // 配置文件：假内核读配置（原来的 $T/core_load）
-    ("gh-releases", role!(gh::run)),      // $CCA_T/gh：假 GitHub 的发布列表
+    ("gh-releases", role!(gh::run)),      // $CCA_T/gh：假 GitHub 的发布列表（私有仓库的是 $CCA_T/gh_priv --repo rivia7/cca）
+    ("gh-asset", role!(gh::asset)),       // 目录 编号：私有仓库的发布文件（releases/assets/<编号>）是哪个
     ("dockpl", role!(dock::run)),         // dock.plist set|get|add …：程序坞的设置
     ("plist", role!(launchd::run)),       // get 文件 路径…：属性列表里的几个值，制表符隔开（假 launchctl 用）
     // tests/linux.sh 的沙箱（原来是它现写的三段 Python）

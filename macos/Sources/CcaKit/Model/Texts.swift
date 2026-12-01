@@ -1006,3 +1006,31 @@ enum Attention {
         }
     }
 }
+
+// MARK: 公开版、私有版（cca update private|public，PROTOCOL 2.1、5）
+
+extension Texts {
+    /// 设置里「cca 版本」一节的那一行：公开版 3.8.13 / 私有版 3.8.13.1
+    static func editionLine(version: String?, isPrivate: Bool) -> String {
+        (isPrivate ? "私有版" : "公开版") + (nonEmpty(version).map { " \($0)" } ?? "")
+    }
+
+    /// 私有仓库的 GitHub 令牌那一行：掩码；GitHub 不认它了、还没有时照实说
+    static func privateTokenLine(_ t: PrivateToken?) -> String {
+        guard let t, t.saved else { return "还没有" }
+        let hint = nonEmpty(t.hint) ?? "已存"
+        return t.bad ? "\(hint)（GitHub 不认它了）" : hint
+    }
+
+    /// 窗口顶上「私有版收不到更新」那一条的说明
+    static func privateTokenTrouble(_ t: PrivateTokenTrouble) -> String {
+        switch t {
+        case .missing: return "还没有私有仓库的 GitHub 令牌。重新输入后照常从私有仓库更新；也可以在设置里换回公开版。"
+        case .rejected: return "GitHub 不认存着的令牌（过期了、被撤销了，或者没有读私有仓库的权限）。重新输入后照常从私有仓库更新；也可以在设置里换回公开版。"
+        }
+    }
+
+    static let editionCaptionPublic = "私有版是私有仓库的发布：公开版的全部内容加上私有的改动，版本号多一段编号（像 3.8.13.1）。换过去要一个能读私有仓库的 GitHub 令牌（细粒度、只选私有仓库、Contents 只读），存进钥匙串、只发给 api.github.com；以后从私有仓库自动更新，随时可以换回公开版。"
+    static let editionCaptionPrivate = "私有版用钥匙串里的 GitHub 令牌从私有仓库自动更新。换回公开版：cca 和 App 换成公开仓库最新的正式版（可能比现在的旧），私有的改动就没有了。"
+    static let editionPublicConfirm = "cca 和 App 换成公开仓库最新的正式版（可能比现在的私有版旧），以后从公开仓库自动更新，私有的改动就没有了。删掉令牌：钥匙串里的那一份也删掉（GitHub 上的令牌要你自己去撤销）。"
+}

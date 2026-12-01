@@ -273,7 +273,7 @@ private struct MachineAccounts: View {
     }
 
     /// 那台电脑上的 cca 有新版本（Mac App 页顶最上面那一条）、cca 报的问题（Mac App 页顶的提示条：账号表校验不过、文件读不了是红的，
-    /// 共享设置有问题、后台刷新用量要同意 / 没查成、内置代理停了是橙的，记号照 Mac 的）：问题只列不分工具的和正在看的这个工具的（Mac App
+    /// 共享设置有问题、后台刷新用量要同意 / 没查成、内置代理停了、私有版收不到更新是橙的，记号照 Mac 的）：问题只列不分工具的和正在看的这个工具的（Mac App
     /// 的提示条在窗口顶上，不分工具；这里每个工具一页），见 relevantProblems
     @ViewBuilder
     private func problems(_ st: HostStatus, tool: String?) -> some View {
@@ -294,6 +294,7 @@ private struct MachineAccounts: View {
         case "usage_consent": return ("hand.raised", .orange)
         case "usage_failed": return ("exclamationmark.triangle", .orange)
         case "core_down": return ("exclamationmark.arrow.triangle.2.circlepath", .orange)
+        case "update_token": return ("key", .orange)
         default: return ("exclamationmark.octagon", .red)
         }
     }

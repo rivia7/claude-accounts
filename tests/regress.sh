@@ -2232,6 +2232,7 @@ ok "_gui state：Claude、Codex 的账号和账号表一样（顺序也一样）
 ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存），槽位 1；Codex 的 dave 在槽位 3；路由器已同步" 'jok "(lambda a, x: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Max\" and a[\"slot\"] == 1 and a[\"group\"] == \"CCA-1\" and a[\"usage\"][\"source\"] == \"cache\" and a[\"usage\"][\"five_hour\"][\"utilization\"] >= 0 and isinstance(a[\"usage\"][\"five_hour\"][\"resets_epoch\"], float) and a[\"badge\"][\"label\"] == \"A\" and a[\"app\"] == {\"running\": False, \"pid\": None} and x[\"login\"] == \"logged_in\" and x[\"slot\"] == 3)(acct(0, \"alice@example.com\"), acct(1, \"dave@example.com\")) and d[\"routing\"][\"sync\"] == \"ok\" and d[\"routing\"][\"slots\"][2][\"tool\"] == \"codex\" and d[\"routing\"][\"pool_size\"] % 8 == 0" < "$GF/state.json"'
 ok "_gui state：共享默认关着（config.policy 的 state 是 off，账号表里没有共享的账号，没有收起来的）" 'jok "d[\"config\"][\"policy\"] == {\"configured\": False, \"repo\": None, \"next_check_epoch\": None, \"state\": \"off\", \"accounts\": 0, \"parked\": 0}" < "$GF/state.json"'
 ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
+ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
 # 辅助程序（cca-core）在哪：仓库里的 cca 用 cli/target/release 里编出来的；发布的 cca 把它接在文件后面（cca-core pack），第一次用时解到
 # 这个用户的临时目录（TMPDIR 在 /var/folders 下时 cca 把缓存放在它里面）的 cca-helper 里，文件名是它的 SHA-256。
@@ -3223,6 +3224,53 @@ out=$(run CCA_TTY="$(ans)" cxa @dave --version 2>&1); rc=$?
 ok "装了测试版之后，出了更新的正式版照常自动更新；这次是用 cxa 启动的，换上新版本重新执行后启动的照样是 Codex" 'printf "%s" "$out" | grep -q "cca 已自动更新：9.9.14-beta.1 → 9.9.14" && [ "$(ver)" = 9.9.14 ] && [ $rc -eq 3 ] && clast ARGS | grep -q -- " --version$" && clast ENV | grep -q "CODEX_HOME=$DD/codex "'
 publish 9.9.15-beta.1; out=$(run cca update --check --json 2>/dev/null); out2=$(run cca update --check 2>&1); rm -rf "$G/v9.9.15-beta.1"
 ok "update --check：正式版上只看正式版（更新的 9.9.15-beta.1 不算），已是最新" 'printf "%s" "$out" | jok "d[\"channel\"] == \"stable\" and d[\"latest\"] == \"9.9.14\" and d[\"available\"] is False" && printf "%s" "$out2" | grep -q "已是最新版本 9.9.14"'
+# 私有版（docs/dev/release.md「私有版」）：私有仓库 rivia7/cca 的发布，版本号多一段编号；要能读它的 GitHub 令牌（假 curl 认 $GP/token，
+# 令牌只经 curl 的 stdin）。换过去、照常从私有仓库自动更新、令牌失效、重新输入、换回来；最后回到 9.9.14（公开版），后面几节照旧
+GP="$T/gh_priv"; mkdir -p "$GP"
+publish_priv() {   # publish_priv 版本：放进假的私有仓库（发布列表、文件的编号由 cca-test gh-releases / gh-asset 生成）
+	mkdir -p "$GP/v$1"; mkver "$1" "$GP/v$1/cca"; rm -f "$GP/v$1/cca.sig"
+	ssh-keygen -Y sign -q -n cca-release -f "$T/relkey" "$GP/v$1/cca" 2>/dev/null
+}
+PTOK=github_pat_11TEST0000cca0private0token0000000000000000000000000001
+PTOK2=github_pat_11TEST0000cca0private0token0000000000000000000000000002
+PBAD=ghp_0000000000000000000000000000000000wrong
+printf '%s' "$PTOK" > "$GP/token"
+publish_priv 9.9.14.1
+out=$(run cca update 9.9.14.1 2>&1); rc=$?
+ok "cca update 私有版的版本号：公开版上不装，说怎么换" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "9.9.14.1 是私有版：换成私有版运行 cca update private" && [ "$(ver)" = 9.9.14 ]'
+: > "$T/curl.argv"
+out=$(run CCA_TTY="$(ans not-a-token "$PBAD" "$PTOK")" cca update private 2>&1); rc=$?
+ok "cca update private：问令牌（不像令牌的、GitHub 不认的带着原因重问），核对过存进钥匙串，换成私有仓库最新的私有版" '[ $rc -eq 0 ] && [ "$(ver)" = 9.9.14.1 ] && printf "%s" "$out" | grep -q "这不像 GitHub 的令牌" && printf "%s" "$out" | grep -q "GitHub 不认这个令牌" && printf "%s" "$out" | grep -q "已换成私有版 9.9.14.1（原来是公开版 9.9.14）" && [ "$(cat "$T/keychain/cca-update-token/github.com")" = "$PTOK" ] && grep -q "GHP /releases/assets/" gh.log'
+ok "令牌不进命令行（curl 从 stdin 读 -K -）、不进日志；发布的签名照样验" '! grep -qF "$PTOK" "$T/curl.argv" && ! grep -qF "$PBAD" "$T/curl.argv" && grep -q -- "-K -" "$T/curl.argv" && ! grep -rqF "$PTOK" "$H/.cca/update" && grep -q "^VERSION=\"9.9.14.1\"$" "$H/.cca/bin/cca"'
+out=$(gj hello); out2=$(gj state)
+ok "_gui hello、state：私有版，令牌只给掩码" 'printf "%s" "$out" | jok "d[\"edition\"] == \"private\" and d[\"edition_switch\"] == 1 and d[\"cca_version\"] == \"9.9.14.1\"" && printf "%s" "$out2" | jok "d[\"config\"][\"private_token\"][\"saved\"] is True and d[\"config\"][\"private_token\"][\"bad\"] is False and d[\"config\"][\"private_token\"][\"hint\"] == \"github_pat_…0001\"" && ! printf "%s" "$out2" | grep -qF "$PTOK"'
+publish_priv 9.9.14.2; printf 'cca 9.9.14.2：私有的改动\n' > "$GP/v9.9.14.2/notes"
+publish 9.9.15   # 公开仓库也出了新的正式版：私有版不跟它
+out=$(run cca update --check --json 2>/dev/null)
+ok "update --check --json：私有版上只看私有仓库的私有版（公开的 9.9.15 不算），带着更新说明" 'printf "%s" "$out" | jok "d[\"edition\"] == \"private\" and d[\"latest\"] == \"9.9.14.2\" and d[\"available\"] is True and d[\"notes\"].startswith(\"cca 9.9.14.2：私有的改动\") and d[\"url\"] == \"https://github.com/rivia7/cca/releases/tag/v9.9.14.2\""'
+rm -f "$H/.cca/update/checked"; run cca ls >/dev/null 2>&1; wait_next
+out=$(run cca ls 2>&1)
+ok "私有版：后台每天从私有仓库检查、下载（带着令牌），下次启动换上；公开仓库的 9.9.15 不下载" 'printf "%s" "$out" | grep -q "cca 已自动更新：9.9.14.1 → 9.9.14.2" && [ "$(ver)" = 9.9.14.2 ] && ! grep -q "GH get v9.9.15" gh.log'
+out=$(run cca update 9.9.15 2>&1); rc=$?
+ok "cca update 公开版的版本号：私有版上不装，说怎么换回去" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "9.9.15 是公开版：换回公开版运行 cca update public" && [ "$(ver)" = 9.9.14.2 ]'
+rm -rf "$G/v9.9.15"; echo 9.9.14 > "$G/latest"   # 公开仓库回到 9.9.14：换回去时比私有版旧也换
+printf '%s' "$PTOK2" > "$GP/token"   # GitHub 上换了令牌（存着的那个撤销了）
+rm -f "$H/.cca/update/checked" "$H/.cca/update/log"; run cca ls >/dev/null 2>&1; wait_log "拿不到私有版"
+out=$(run cca ls 2>&1); out2=$(run cca ls 2>&1); out3=$(gj state)
+ok "私有版：GitHub 不认存着的令牌了，后台检查记下来；之后的命令提醒（一天一次），state 里 bad" 'grep -q "GitHub 不认这个令牌" "$H/.cca/update/log" && [ -f "$H/.cca/update/token_bad" ] && printf "%s" "$out" | grep -q "私有版收不到更新：GitHub 不认存着的令牌" && ! printf "%s" "$out2" | grep -q "私有版收不到更新" && printf "%s" "$out3" | jok "d[\"config\"][\"private_token\"][\"bad\"] is True"'
+out=$(run CCA_TTY="$(ans "$PTOK2")" cca update private --token 2>&1); rc=$?
+ok "cca update private --token：重新输入令牌，GitHub 认了，记号清掉，版本不变" '[ $rc -eq 0 ] && [ "$(cat "$T/keychain/cca-update-token/github.com")" = "$PTOK2" ] && [ ! -f "$H/.cca/update/token_bad" ] && [ "$(ver)" = 9.9.14.2 ] && printf "%s" "$out" | grep -q "令牌换好了"'
+sess '{"update.token":[{"v":"'"$PTOK2"'"}]}' -- cca update private --token >/dev/null 2>&1; rc=$?
+ok "App 里重新输入令牌（提问会话 update.token，secret），做完是 result 的 edition" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"ask\" and e[\"q\"] == \"update.token\" and e[\"fields\"][0][\"kind\"] == \"secret\"" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"edition\"" && ! grep -qF "$PTOK2" "$T/ev.jsonl"'
+touch "$T/gh_priv_down"; out=$(runev cca update --check --json 2>&1); rc=$?; rm -f "$T/gh_priv_down"
+ok "私有版连不上 GitHub：查更新没成（error），不当作令牌坏了" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"error\"" && [ ! -f "$H/.cca/update/token_bad" ]'
+touch "$T/gh_priv_noaccess"; out=$(runev cca update --check --json 2>&1); rc=$?; rm -f "$T/gh_priv_noaccess"
+ok "令牌对、看不到私有仓库了（被移出协作者）：查更新没成，原因码 update_token" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"update_token\""'
+out=$(run cca update public --forget 2>&1); rc=$?
+ok "cca update public --forget：换回公开仓库最新的正式版（比私有版旧也换），删掉存着的令牌" '[ $rc -eq 0 ] && [ "$(ver)" = 9.9.14 ] && printf "%s" "$out" | grep -q "已换回公开版 9.9.14（原来是私有版 9.9.14.2）" && [ ! -e "$T/keychain/cca-update-token/github.com" ] && [ ! -f "$H/.cca/update/private.json" ]'
+out=$(gj hello); out2=$(run cca update --check --json 2>/dev/null)
+ok "换回来以后：hello 是公开版，检查更新看公开仓库（私有仓库的 9.9.14.2 不算）" 'printf "%s" "$out" | jok "d[\"edition\"] == \"public\"" && printf "%s" "$out2" | jok "d[\"edition\"] == \"public\" and d[\"latest\"] == \"9.9.14\" and d[\"available\"] is False"'
+rm -rf "$GP"
 
 fi
 if sect 11b1; then

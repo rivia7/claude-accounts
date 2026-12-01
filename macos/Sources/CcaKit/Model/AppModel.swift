@@ -1220,6 +1220,7 @@ final class AppModel {
             guard let self else { return }
             // 重新跑 hello：第一次添加 ChatGPT 账号时 Codex 才启用
             await self.connect()
+            if result?.code == .edition { await self.afterEditionSwitch() }   // 换成了私有版：照常换上同版本的 App
             if let renamed {
                 if self.activities[renamed.from]?.kind == .rename { self.activities[renamed.from] = nil }
                 self.follow(renamed.from, to: renamed.to)
@@ -2759,11 +2760,12 @@ final class AppModel {
     // MARK: cca 自身的检查更新、更新
 
     /// 检查更新找到的新版本：比现在的 cca 新（按版本号的先后）、没点过“以后再说”、不是开发模式（看 hello）；cca 已经换成它了
-    /// （顶上已经有“更新并重新打开”）就不再说。
+    /// （顶上已经有“更新并重新打开”）就不再说。换成私有版、换回公开版以后还没再查（记下的是另一种的：PROTOCOL 5.1 的 `edition`）也不说。
     var availableUpdate: UpdateDoc? {
         guard hello?.devMode != true, let u = updateInfo, u.available, let v = nonEmpty(u.latest), v != updateDismissed,
               let latest = AppVersion(v) else { return nil }
         if let cur = hello?.ccaVersion.flatMap(AppVersion.init), !(latest > cur) { return nil }
+        guard (u.edition ?? "public") == (hello?.edition ?? "public"), latest.isPrivate == isPrivateEdition else { return nil }
         return u
     }
 
@@ -2886,6 +2888,63 @@ final class AppModel {
         }
         shutdown()
         hooks.terminate()
+    }
+
+    // MARK: 公开版、私有版（cca update private|public，PROTOCOL 2.1、5）
+
+    /// 这一版 cca 是私有版（hello 的 `edition`）
+    var isPrivateEdition: Bool { hello?.isPrivate ?? false }
+    /// 能在 App 里换成私有版、换回公开版、重新输入令牌（hello 的 `edition_switch`）；开发模式用 git 换，不给
+    var editionSwitchAvailable: Bool { (hello?.editionSwitch ?? 0) >= 1 && hello?.devMode != true }
+    /// 私有仓库的 GitHub 令牌（state 的 `config.private_token`；旧版 cca 没有：nil）
+    var privateToken: PrivateToken? { state?.config?.privateToken }
+
+    /// 私有版收不到更新的原因（窗口顶上提示，按钮是「重新输入令牌…」）：还没有令牌、GitHub 不认它了；公开版、旧版 cca 是 nil
+    var privateTokenTrouble: PrivateTokenTrouble? {
+        guard isPrivateEdition, editionSwitchAvailable, let t = privateToken else { return nil }
+        if t.bad { return .rejected }
+        return t.saved ? nil : .missing
+    }
+
+    /// 换成私有版（`cca update private`：还没存令牌时提问会话问它）；已经是私有版时就是更新到最新的私有版
+    func switchToPrivate() { runEditionFlow(.updatePrivate(token: false)) }
+
+    /// 重新输入私有仓库的 GitHub 令牌（`cca update private --token`）：私有版上只换令牌，公开版上输完接着换成私有版
+    func reenterUpdateToken() { runEditionFlow(.updatePrivate(token: true)) }
+
+    private func runEditionFlow(_ h: Handoff) {
+        if isFixtureMode {
+            showToast("演示模式：不会更新", .info)
+            return
+        }
+        guard editionSwitchAvailable, updateStep == nil else { return }
+        run(h)
+    }
+
+    /// 换回公开版（`cca update public [--forget]`；界面上先确认过）：成了说 cca 给的那句话，cca 换了版本的接着换上同版本的 App、重新打开
+    func switchToPublic(forget: Bool) {
+        guard editionSwitchAvailable, let client = beginUpdate(.cca) else { return }
+        let prompter = hooks.prompter
+        track { [weak self] in
+            let r = await client.execute(.updatePublic(forget: forget), prompter: prompter)
+            guard let self else { return }
+            self.updateStep = nil
+            guard r.isSuccess else {
+                self.finish(r, failureTitle: "换回公开版失败", success: nil)
+                return
+            }
+            if let m = nonEmpty(r.resultEvent?.message) { self.showToast(m, .success) }
+            await self.connect()
+            await self.afterEditionSwitch()
+        }
+    }
+
+    /// 换了版本以后（`result` 的 `edition`）：记下的检查结果是另一种的，不要了；cca 和 App 的版本对不上了就照 PROTOCOL 5
+    /// 下载同版本的 App、重新打开（私有版的 App 也在私有仓库的发布里，cca 带着令牌下载）
+    private func afterEditionSwitch() async {
+        updateInfo = nil
+        guard versionMismatch, !isFixtureMode, updateStep == nil else { return }
+        await relaunchIntoNewApp()
     }
 
     // MARK: 可见性、外部事件

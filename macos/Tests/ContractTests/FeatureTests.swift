@@ -4,14 +4,19 @@ import Foundation
 
 func whatsNewTests() {
     section("更新了什么")
-    let order = ["2.8.9", "2.9.0-beta.1", "2.9.0-beta.2", "2.9.0-beta.10", "2.9.0", "2.9.1", "2.10.0", "10.0.0"]
+    let order = ["2.8.9", "2.9.0-beta.1", "2.9.0-beta.1.1", "2.9.0-beta.1.2", "2.9.0-beta.2", "2.9.0-beta.10", "2.9.0", "2.9.0.1", "2.9.0.2",
+                 "2.9.0.10", "2.9.1", "2.10.0", "10.0.0"]
     let parsed = order.compactMap(AppVersion.init)
     check("版本号都认得", parsed.count == order.count)
-    check("版本号的先后和 cca 的 ver_gt 一样：同号的测试版比正式版旧，beta 后面按数比（10 比 2 新），每一位按数比",
+    check("版本号的先后和 cca 的 ver_gt 一样：同号的测试版比正式版旧，beta 后面按数比（10 比 2 新），每一位按数比；私有版（多一段编号）排在同号的公开版后面、下一个公开版前面",
           zip(parsed, parsed.dropFirst()).allSatisfy { $0 < $1 })
-    check("认不出的版本号", ["", "2.9", "2.9.0.1", "2.9.0-beta", "2.9.0-beta.x", "v2.9.0", "2.9.0-rc.1", "2.+9.0", "2.9.0-beta.-1",
-                           "2.9.0-beta.1-beta.2"].allSatisfy { AppVersion($0) == nil })
+    check("认不出的版本号", ["", "2.9", "2.9.0.0", "2.9.0.1.1", "2.9.0.", "2.9.0-beta", "2.9.0-beta.x", "v2.9.0", "2.9.0-rc.1", "2.+9.0",
+                           "2.9.0-beta.-1", "2.9.0-beta.1-beta.2", "2.9.0-beta.1.0", "2.9.0-beta.1.1.1", "2.9.0.1-beta.1", "2.9.0-beta.1."]
+        .allSatisfy { AppVersion($0) == nil })
     check("测试版、正式版", AppVersion("2.9.0-beta.3")?.isBeta == true && AppVersion("2.9.0")?.isBeta == false)
+    check("私有版、公开版", AppVersion("2.9.0.1")?.isPrivate == true && AppVersion("2.9.0.1")?.isBeta == false
+          && AppVersion("2.9.0-beta.3.2")?.isPrivate == true && AppVersion("2.9.0-beta.3.2")?.isBeta == true
+          && AppVersion("2.9.0")?.isPrivate == false && AppVersion("2.9.0-beta.3")?.isPrivate == false)
 
     let all = WhatsNew.all
     check("每一条的版本号都认得、不重复，最新的在前",
@@ -255,6 +260,93 @@ func whatsNewTests() {
         check("\(label)：不自动检查更新，手动的照查", n == 0 && checks(tt) == 1)
         check("\(label)：有新版本时\(dev ? "只说用 git pull，不提示安装" : "照常提示")",
               dev ? mm.availableUpdate == nil && (mm.toast?.text ?? "").contains("git pull") : mm.availableVersion == "9.9.10")
+        mm.shutdown()
+    }
+}
+
+// 公开版、私有版（cca 3.8.13 起，PROTOCOL 2.1、2.2、5）：只提示同一种的新版本；令牌有问题时窗口顶上提示；换回公开版：cca update public，
+// cca 换了版本就照常下载同版本的 App、脱离 App 重新打开
+@MainActor func editionModelTests() async {
+    section("公开版、私有版")
+    let privHello = tinyHello.replacingOccurrences(of: #""cca_version":"9.9.9""#, with: #""cca_version":"9.9.9.1","edition":"private","edition_switch":1"#)
+    let pubHello = tinyHello.replacingOccurrences(of: #""cca_version":"9.9.9""#, with: #""cca_version":"9.9.10","edition":"public","edition_switch":1"#)
+    check("hello：edition、edition_switch", (try? DocumentDecoder.decode(HelloDoc.self, from: Data(privHello.utf8)))?.isPrivate == true
+          && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(privHello.utf8)))?.editionSwitch == 1
+          && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(tinyHello.utf8)))?.isPrivate == false)
+    check("结果码 edition、失败原因 update_token 是认得的", ResultCode.allKnown.contains(.edition) && FailCode.allKnown.contains(.updateToken))
+    check("换成私有版、重新输入令牌：提问会话（cca update private [--token]）",
+          Handoff.updatePrivate(token: false).arguments == ["update", "private"] && Handoff.updatePrivate(token: true).arguments == ["update", "private", "--token"]
+          && Handoff.updatePrivate(token: true).inApp && !Handoff.updatePrivate(token: true).needsForms)
+    check("换回公开版：cca update public [--forget]", CcaCommand.updatePublic(forget: false).arguments == ["update", "public"]
+          && CcaCommand.updatePublic(forget: true).arguments == ["update", "public", "--forget"])
+
+    let stateNoCodex = String(decoding: fixture("state_nocodex.json") ?? Data(), as: UTF8.self)
+    func withToken(_ token: String?) -> String {
+        var s = jsonObject(Data(stateNoCodex.utf8)) as? [String: Any] ?? [:]
+        var cfg = s["config"] as? [String: Any] ?? [:]
+        if let token { cfg["private_token"] = jsonObject(Data(token.utf8)) }
+        s["config"] = cfg
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: s)) ?? Data(), as: UTF8.self)
+    }
+    let badState = withToken(#"{"saved":true,"hint":"github_pat_…abcd","saved_epoch":1794000000,"bad":true}"#)
+    let missingState = withToken(#"{"saved":false,"hint":null,"saved_epoch":null,"bad":false}"#)
+    let oldState = withToken(nil)
+    final class Box: @unchecked Sendable {
+        var switched = false
+        var latest = "9.9.9.2"
+        var edition = "private"
+    }
+    let box = Box()
+    let t = ScriptedTransport { req, _ in
+        switch req.arguments {
+        case ["_gui", "hello"]: return response(0, stdout: box.switched ? pubHello : privHello)
+        case ["_gui", "state"]: return response(0, stdout: box.switched ? oldState : badState)
+        case ["update", "--check", "--json"]:
+            return response(0, stdout: #"{"version":1,"kind":"update","cca_version":"9.9.9.1","channel":"stable","edition":"\#(box.edition)","source":"releases","latest":"\#(box.latest)","available":true,"notes":"cca \#(box.latest)"}"#)
+        case ["update", "public", "--forget"]:
+            box.switched = true
+            return response(0, [.result(ResultEvent(code: .edition, route: nil, node: nil, port: nil,
+                                                    message: "已换回公开版 9.9.10（原来是私有版 9.9.9.1）：以后从公开仓库自动更新"))])
+        case ["gui", "update"]: return response(0)
+        default: return response(2, stderr: "unexpected \(req.arguments)")
+        }
+    }
+    let log = HookLog()
+    let m = makeModel(t, log: log, appVersion: "9.9.9.1")
+    await m.start()
+    check("私有版：给换版本的入口", m.isPrivateEdition && m.editionSwitchAvailable)
+    check("GitHub 不认存着的令牌：窗口顶上提示（重新输入令牌）", m.privateTokenTrouble == .rejected
+          && Texts.privateTokenLine(m.privateToken) == "github_pat_…abcd（GitHub 不认它了）")
+    m.checkForUpdates(manual: false)
+    _ = await waitUntil { !m.updateChecking && m.updateInfo != nil }
+    check("私有版上查到更新的私有版：提示", m.availableVersion == "9.9.9.2")
+    box.edition = "public"
+    box.latest = "9.9.10"
+    m.checkForUpdates(manual: false)
+    _ = await waitUntil { !m.updateChecking && m.updateInfo?.latest == "9.9.10" }
+    check("记下的是另一种的（公开版的 9.9.10，换了以后还没再查）：不提示", m.updateInfo?.latest == "9.9.10" && m.availableUpdate == nil)
+    m.switchToPublic(forget: true)
+    _ = await waitUntil { log.terminated == 1 }
+    let pid = String(ProcessInfo.processInfo.processIdentifier)
+    let steps = t.requests.map(\.arguments).filter { ($0.count > 1 && $0[0] == "update" && $0[1] == "public") || $0 == ["gui", "update"] }
+    check("换回公开版并删掉令牌：cca update public --forget；cca 换了版本就下载同版本的 App、脱离 App 重新打开、退出",
+          steps == [["update", "public", "--forget"], ["gui", "update"]] && t.detached.map(\.arguments) == [["gui", "update", "--relaunch", pid]]
+          && log.terminated == 1, "\(steps)")
+    check("换回来以后：公开版，不再提示令牌", !m.isPrivateEdition && m.privateTokenTrouble == nil && m.updateInfo == nil)
+    m.shutdown()
+
+    let cases: [(String, String, PrivateTokenTrouble?)] = [("还没有令牌", missingState, .missing), ("旧版 cca（没有 config.private_token）", oldState, nil)]
+    for (label, state, want) in cases {
+        let tt = ScriptedTransport { req, _ in
+            switch req.arguments {
+            case ["_gui", "hello"]: return response(0, stdout: privHello)
+            case ["_gui", "state"]: return response(0, stdout: state)
+            default: return response(2, stderr: "unexpected \(req.arguments)")
+            }
+        }
+        let mm = makeModel(tt, appVersion: "9.9.9.1")
+        await mm.start()
+        check("私有版、\(label)：\(want == nil ? "不提示" : "窗口顶上提示")", mm.privateTokenTrouble == want)
         mm.shutdown()
     }
 }

@@ -39,6 +39,9 @@ enum CcaCommand: Sendable, Hashable {
     case reset(ToolID, key: String)
     /// 「更新并重新打开」之前先把 cca 更新到这个版本（`cca update 版本号`，PROTOCOL 5.1）。
     case update(String)
+    /// 换回公开版（`cca update public [--forget]`，cca 3.8.13 起，PROTOCOL 5）：换成公开仓库最新的正式版（比现在的私有版旧也换）；forget：顺带删掉
+    /// 存着的私有仓库的 GitHub 令牌。做完是 `result` 的 `edition`，cca 换了版本的接着照 5 换上同版本的 App。要 `hello.edition_switch`
+    case updatePublic(forget: Bool)
     /// 检查更新（`cca update --check --json`，PROTOCOL 5.1）：只读、要联网，stdout 是 kind=update 的文档；查不了时看 fail 事件。
     case updateCheck
     /// 客户端（Claude、ChatGPT 桌面版，终端里的 Claude Code、Codex、Antigravity）更新：检查不安装，安装需经过绑定 token 的 consent。
@@ -156,7 +159,7 @@ enum CcaCommand: Sendable, Hashable {
     var tool: ToolID? {
         switch self {
         case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _): return t
-        case .routerSync, .guiUpdate, .update, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
+        case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
              .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
@@ -169,7 +172,7 @@ enum CcaCommand: Sendable, Hashable {
         case .usage(_, let k), .check(_, let k): return k
         case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k): return k
         case .mailForget(_, let k, _): return k
-        case .usagePoll, .checkPoll, .reorder, .devicesAll, .routerSync, .guiUpdate, .update, .updateCheck, .clientCheck, .clientMode,
+        case .usagePoll, .checkPoll, .reorder, .devicesAll, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
@@ -211,6 +214,7 @@ enum CcaCommand: Sendable, Hashable {
         case .reorder(_, let keys): return prefix + ["reorder"] + keys
         case .reset(_, let k): return prefix + ["reset", k, "--json"]
         case .update(let v): return ["update", v]
+        case .updatePublic(let forget): return ["update", "public"] + (forget ? ["--forget"] : [])
         case .updateCheck: return ["update", "--check", "--json"]
         case .clientCheck(let force, _): return ["clients", "check"] + (force ? ["--force"] : []) + ["--json"]
         case .clientMode(let automatic): return ["clients", "mode", automatic ? "auto" : "off", "--json"]
@@ -277,7 +281,7 @@ enum CcaCommand: Sendable, Hashable {
         case .app, .web, .billing, .limitResets, .mailOpen: return 120
         case .mailForget, .mailTrustForwarderOff: return 60
         case .routerSync: return 180
-        case .guiUpdate, .update: return 300
+        case .guiUpdate, .update, .updatePublic: return 300
         case .rename, .renameTeam, .reorder: return 60
         case .reset, .updateCheck: return 150
         case .clientCheck, .clientInstall: return 900
@@ -307,7 +311,7 @@ enum CcaCommand: Sendable, Hashable {
         switch self {
         case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall: return true
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
-        case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updateCheck, .clientMode,
+        case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff,
              .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return false
@@ -325,7 +329,7 @@ enum CcaCommand: Sendable, Hashable {
         case .reorder(let t, _): return "reorder:\(t.rawValue)"   // 连着拖几次：一个接一个，最后拖的那次写在最后
         case .reset(let t, let k): return "reset:\(t.rawValue):\(k)"
         case .routerSync: return "router-sync"
-        case .guiUpdate, .update: return "gui-update"
+        case .guiUpdate, .update, .updatePublic: return "gui-update"
         case .clientCheck, .clientMode, .clientAutoInstall, .clientInstall: return "client-update"
         case .check, .checkPoll, .updateCheck, .devices: return nil   // devices：AppModel 已保证同一个账号一次一个
         case .devicesAll(let t): return "devices-all:\(t.rawValue)"

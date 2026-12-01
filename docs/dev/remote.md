@@ -562,7 +562,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `config.cost_line`：远程管理的「⋯」里开关它，docs/dev/cost.md「状态栏里的本次金额」；旧版的 cca 不给）、`cost_review`（Codex 的自动审查按哪个模型的价格折算，PROTOCOL 2.2 的
   `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
-  `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
+  `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号
 - 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?}`
   - `id`：这个配对里的账号编号，`usage_tag(P, "acct\0" 工具 "\0" 账号目录名)`（`usage_tag(P, x)` 是 `hex(HMAC(P, "cca-remote/v1/usage\0" x))` 的前 16 个字符）：
@@ -651,7 +651,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `CCA_USAGE_POLL`，PROTOCOL 3.1——手动刷新的没查成弹框说过了，只清掉「没查成」）。记在 `~/.cca/remote/usage-poll.json`（600，`{"v":1,"tools":{工具:{"consent"|"failed": App 的进程号}}}`，
   `usage-poll.lock` 锁着），记下它的 App 退出了就不算（Mac App 记在内存里，一样）；变了马上再放一轮
 - 有新版本（`update_of`）：`cca update --check`（App 一天查一次的就是它，PROTOCOL 5.1）每次查完把结果记在 `~/.cca/update/check.json`（600；`CCA_RO` 下不记；查到的变了马上
-  再放一轮），7 天内（`UPDATE_FRESH`）查的、比现在的新才给；开发模式（cca 旁边有 `.git`）不给，和 App 一样
+  再放一轮），7 天内（`UPDATE_FRESH`）查的、比现在的新、和现在是同一种（公开版、私有版，release.md「私有版」：换了以后 App 还没再查时记下的是另一种的）才给；开发模式（cca 旁边有 `.git`）不给，和 App 一样
 - 对不上的：Mac App 上点了「以后再说」的新版本提示手机上照样有（记在 App 的设置里，cca 不知道）
 
 **额度用完了。** 规则（`status.rs` 的 `exhausted`；和 Mac App 的 `Diagnosis.quotaPressure` 里用完了的那些、CcaRemoteKit 的 `AccountStatus.exhausted` 是同一条）：

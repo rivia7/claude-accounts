@@ -4,6 +4,7 @@
   "generated_epoch": 1794042000.0,
   "cca_version": "2.9.0",
   "channel": "stable",
+  "edition": "public",
   "source": "releases",
   "latest": "2.9.1",
   "available": true,

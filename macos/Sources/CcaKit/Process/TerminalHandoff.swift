@@ -257,6 +257,15 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
     }
     static let update = Handoff(arguments: ["update"], title: "更新 cca", message: "在终端里把 cca 更新到最新版本。")
 
+    /// 换成私有版、重新输入私有仓库的 GitHub 令牌（`cca update private [--token]`，cca 3.8.13 起，PROTOCOL 2.1、5）：提问会话问令牌（`update.token`，
+    /// 只在还没存、`--token`、GitHub 不认存着的了时问），cca 拿它要一次私有仓库的发布列表，认了才存进钥匙串；做完是 `result` 的 `edition`，
+    /// 换了版本的接着照 5 换上同版本的 App。要 `hello.edition_switch`
+    static func updatePrivate(token: Bool) -> Handoff {
+        Handoff(arguments: ["update", "private"] + (token ? ["--token"] : []), title: token ? "私有版的 GitHub 令牌" : "换成私有版",
+                message: "在终端中输入能读私有仓库的 GitHub 令牌（输入不显示），cca 核对后存进钥匙串，再换成私有仓库最新的私有版。",
+                inApp: true)
+    }
+
     /// 配置邮箱助手（`cca [codex|agy] mail setup [--account]`，PROTOCOL 4.11）：account 为 nil 时配默认（Claude、ChatGPT、Antigravity 的
     /// 账号共用；tool 是从哪种账号的页面点的，cca 照它说明），否则给这个账号单独配一个 Gmail（覆盖默认，按邮箱记：同一个邮箱的几种账号共用）。
     /// 要 `hello.mail`（旧版 cca 没有，不走终端）；ChatGPT、Antigravity 的账号另要 `hello.mail_code`（3.8.0 的 cca 只认 Claude 的）

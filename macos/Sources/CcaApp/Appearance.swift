@@ -85,6 +85,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppearanceSetting.self) private var appearance
     @Environment(Guide.self) private var guide
+    /// 「换回公开版…」的确认
+    private let confirmPublic = State(initialValue: false)
 
     var body: some View {
         Form {
@@ -144,6 +146,9 @@ struct SettingsView: View {
             } header: {
                 Text("通知")
             }
+            if model.editionSwitchAvailable {
+                editionSection
+            }
             Section("新手引导") {
                 Toggle("显示细节（端口、纯净度等）",
                        isOn: Binding(get: { guide.showDetails }, set: { if $0 != guide.showDetails { guide.toggleDetails() } }))
@@ -161,6 +166,39 @@ struct SettingsView: View {
         .frame(width: 460)
         .onAppear { model.refreshTerminals() }
         .fixedSize(horizontal: false, vertical: true)
+        .confirmationDialog("换回公开版？", isPresented: Binding(get: { confirmPublic.wrappedValue }, set: { confirmPublic.wrappedValue = $0 }),
+                            titleVisibility: .visible) {
+            Button("换回公开版") { model.switchToPublic(forget: false) }
+            Button("换回公开版并删掉令牌", role: .destructive) { model.switchToPublic(forget: true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(Texts.editionPublicConfirm)
+        }
+    }
+
+    /// cca 是公开版还是私有版（hello 的 `edition`），换成私有版、换回公开版、重新输入私有仓库的 GitHub 令牌（PROTOCOL 2.1、5）
+    private var editionSection: some View {
+        Section {
+            LabeledContent("当前版本", value: Texts.editionLine(version: model.hello?.ccaVersion, isPrivate: model.isPrivateEdition))
+            if model.isPrivateEdition {
+                LabeledContent("GitHub 令牌", value: Texts.privateTokenLine(model.privateToken))
+            }
+            HStack {
+                if model.isPrivateEdition {
+                    Button("重新输入令牌…") { model.reenterUpdateToken() }
+                    Button("换回公开版…") { confirmPublic.wrappedValue = true }
+                } else {
+                    Button("换成私有版…") { model.switchToPrivate() }
+                }
+            }
+            .disabled(model.updating || model.phase != .ready)
+            Text(model.isPrivateEdition ? Texts.editionCaptionPrivate : Texts.editionCaptionPublic)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("cca 版本")
+        }
     }
 
     private var terminalCaption: String {

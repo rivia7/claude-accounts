@@ -92,6 +92,7 @@
         }
       ]
     },
+    "private_token": {"saved": false, "hint": null, "saved_epoch": null, "bad": false},
     "policy": {
       "configured": false,
       "repo": null,

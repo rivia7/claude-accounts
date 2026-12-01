@@ -16,6 +16,7 @@ disable-model-invocation: true
 - 参数里有版本号就照它；没有的话，正式版只加补丁号（3.7.2 → 3.7.3），测试版写成 `X.Y.Z-beta.N`。
 - 发布会推送、在 GitHub 上建 release，撤回麻烦。先用一句话说出版本号和种类（正式版 / 测试版），等维护者回一句点名这个版本的话（比如「发布 3.7.3」）再往下走；`/release` 后面已经写了版本号的，就算点过名了。
 - 「先发后验」只给测试版，而且只在维护者要求时用。
+- 私有版（版本号多一段编号，像 3.8.13.1，发到私有仓库）：在私有仓库的检出里跑 `CCA_RELEASE_PRIVATE=编号 ./release.sh "更新说明"`，`VERSION`、`ReleaseNote` 都不改（docs/dev/release.md「私有版」）：第 2 节的第 2、3 步跳过，推送试的是 `git push --dry-run private HEAD:refs/heads/main`；第 4 节核对私有仓库（`gh release list -R 私有仓库`），附件只有 4 个（没有 `install.sh`、`cca-hub-install.sh`），本地不留这个 tag。
 
 ## 2. 发布前
 

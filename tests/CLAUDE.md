@@ -11,7 +11,7 @@
 ## 分节续跑、跳过几节
 - `CKPT=目录 bash tests/regress.sh` 先全量跑一次、在每节开头存快照（沙箱 tar + 跨节的变量和函数）；之后 `CKPT=目录 FROM=10h`（从这一节跑到结尾）或 `CKPT=目录 ONLY="10h 11b4"`（只跑这几节，约 1-2 分钟）。每节包在 `if sect 节名; then … fi` 里，不带这几个变量时逐字跑全量；发版、提交前照样跑全量
 - 坑：① 沙箱固定在 `$TMPDIR/cca-ckpt.sandbox`，一次只能跑一个（`$T.lock`；共用沙箱并发会互删、报 getcwd 错），快照目录约 600 MB。② bash 3.2 没有 `declare -g`：变量去掉 `declare` 前缀存成普通赋值（`_ckpt_restore` 在函数里 source，`declare --` 会变成局部、跨节的 `$VS` / `$GF` 全丢），不带名字的 `declare -p` 也没有前缀，要按名字一个个存。③ 改了定义跨节函数（`node_rn` 这类）、设跨节变量的早节之后要重建快照（再 `CKPT=目录` 全量跑一次；`FROM` / `ONLY` 不重建）。④ 11b「发布版安装」之后 `$H/.local/bin/cca` 是建快照时 mkver 出来的拷贝：改了 cca 或者辅助程序以后，`ONLY=` 跑 11b 及以后测的还是旧代码，用 `FROM=11b`（约 6 分钟）或者全量。⑤ 快照可以几个 worktree 共用（`$CKPT/repo` 记着建快照的检出，`_ckpt_restore` 把链接、路径换成当前这一份的），跨节的函数还是快照里的。快照不含后台进程
-- `SKIP="unit 10g" bash tests/regress.sh`：开发时不跑别的节不靠的那几节（`sect` 对它们返回假；unit 带上时后台那一路也不起）；发版、提交前的那一遍不带
+- `SKIP=unit bash tests/regress.sh`：开发时不跑别的节不靠的那几节（`sect` 对它们返回假；unit 带上时后台那一路也不起）。10g 跳不得：10h 的契约测试读它存下的 `$GF`，11b3c 用它定义的 `waitmark`、`marks`；发版、提交前的那一遍不带
 
 ## 测试程序
 - `cca-test`（tests/ 是 Rust 包 `cca-tests`：支持库 `kit/`、小工具 `tool/`、测试程序 `suite.rs`，和辅助程序同一个 workspace，`cd cli && cargo build --profile kit -p cca-tests`）：回归开头编（`CCA_TEST_BIN=路径` 时不编），regress.sh 里是 `"$TESTBIN"`，沙箱里的假命令经 `"$CCA_T/cca-test"` 找它。setup.sh 写的假 claude / codex / agy 是 shell 脚本，要算的交给它的角色（`tests/tool/fake/`，一个假命令一个文件）；一直开着的那几个用 `exec -a "$CCA_T/fake_oauth"` 这样起，回归按名字 `pgrep -f` / `pkill -f`。它遇到不认识的写法退出码是 2，并在 `$CCA_TEST_TRAP`（`$T.trap`）记一行，回归最后一条用例查它是空的

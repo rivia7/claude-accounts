@@ -10,6 +10,8 @@ struct UpdateDoc: CcaDocument, Equatable {
     var generatedEpoch: Double?
     var ccaVersion: String?
     var channel: UpdateChannel?
+    /// `public` | `private`（cca 3.8.13 起，和 hello 的一样）：私有版只看私有仓库的私有版，公开版只看公开仓库的；旧版 cca 没有：公开版
+    var edition: String?
     var source: UpdateSource?
     var latest: String?
     var available: Bool
@@ -23,7 +25,7 @@ struct UpdateDoc: CcaDocument, Equatable {
         case version, kind
         case generatedEpoch = "generated_epoch"
         case ccaVersion = "cca_version"
-        case channel, source, latest, available, notes, url
+        case channel, edition, source, latest, available, notes, url
         case publishedEpoch = "published_epoch"
     }
 
@@ -34,6 +36,7 @@ struct UpdateDoc: CcaDocument, Equatable {
         generatedEpoch = c.double(.generatedEpoch)
         ccaVersion = c.string(.ccaVersion)
         channel = c.lossy(UpdateChannel.self, .channel)
+        edition = c.string(.edition)
         source = c.lossy(UpdateSource.self, .source)
         latest = c.string(.latest)
         available = c.bool(.available) ?? false

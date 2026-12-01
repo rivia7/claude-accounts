@@ -291,9 +291,11 @@ pub fn cmd_tool_env(args: &[String]) -> R<()> {
 type Part = (usize, String);
 
 /// 版本号的先后，和 bash 的 ver_gt 一样：同号的测试版比正式版旧，测试版之间比 beta 后面的数；认不出是 None。
-/// 最后一项：(是不是正式版, beta 后面的数)，正式版排在所有测试版后面（Python 里是 float('inf')）
-pub fn ver_key(v: &str) -> Option<(Part, Part, Part, (bool, Part))> {
-    let m = re!(r"^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$").match_(v)?;
+/// 第四项：(是不是正式版, beta 后面的数)，正式版排在所有测试版后面（Python 里是 float('inf')）。
+/// 第五项：私有版（私有仓库的发布，edition.rs）多的那一段编号，公开版是空的：3.8.13.1 是公开版 3.8.13 加上不公开的改动，
+/// 排在 3.8.13 后面、3.8.14（和它的测试版）前面；测试版也一样（3.8.14-beta.1.1 在 3.8.14-beta.1 和 3.8.14-beta.2 之间）。编号从 1 起
+pub fn ver_key(v: &str) -> Option<(Part, Part, Part, (bool, Part), Part)> {
+    let m = re!(r"^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?(?:\.(\d+))?$").match_(v)?;
     let part = |s: &str| -> Part {
         let digits: String = s.chars().map(|c| char::from_digit(uni::decimal_value(c).unwrap_or(0), 10).unwrap_or('0')).collect();
         let trimmed = digits.trim_start_matches('0');
@@ -303,7 +305,25 @@ pub fn ver_key(v: &str) -> Option<(Part, Part, Part, (bool, Part))> {
         Some(b) => (false, part(b)),
         None => (true, (0, String::new())),
     };
-    Some((part(m.g(1)), part(m.g(2)), part(m.g(3)), beta))
+    let private = match m.group(5) {
+        Some(n) => Some(part(n)).filter(|n| n.0 > 0)?, // 编号是 0 的不算（和公开版一样大）
+        None => (0, String::new()),
+    };
+    Some((part(m.g(1)), part(m.g(2)), part(m.g(3)), beta, private))
+}
+
+/// 私有版的版本号（多一段编号，见 ver_key）
+pub fn is_private_ver(v: &str) -> bool {
+    ver_key(v).is_some_and(|k| k.4 .0 > 0)
+}
+
+/// 版本号是哪一种：private（私有版）| public（公开版）
+pub fn edition_of(v: &str) -> &'static str {
+    if is_private_ver(v) {
+        "private"
+    } else {
+        "public"
+    }
 }
 
 /// 最近一次 `cca update --check` 查到的（kind=update 的那一份，PROTOCOL 5.1）：手机上那台电脑的一栏照它说有没有新版本
@@ -325,13 +345,15 @@ fn update_check_save(doc: &Dict) {
 
 /// cca update --check [--json]：stdin 是 GitHub 上最近的发布（api.github.com 的 releases 列表，拿不到时是空的），
 /// fallback 是 releases/latest 指向的正式版（列表拿不到时 bash 才去取，只有版本号）。按现在的版本挑：测试版上看更新的
-/// 测试版和正式版，正式版上只看正式版（自动更新、不带版本号的 cca update 不变，只看正式版）。
+/// 测试版和正式版，正式版上只看正式版（自动更新、不带版本号的 cca update 不变，只看正式版）；私有版只看私有版、公开版只看公开版
+/// （私有版的列表是私有仓库的，bash 经 private-release 拿；版本号见 ver_key）。
 /// mode=json：stdout 输出 kind=update 的文档（macos/PROTOCOL.md 5.1）；否则给 bash UP_LATEST / UP_AVAILABLE / UP_BETA /
 /// UP_NOTES（更新说明的前几行）。一个版本都没拿到时退出码 1
 pub fn cmd_update_check(args: &[String]) -> R<()> {
     arity("cmd_update_check", args, 1, 4)?;
     let (current, mode, fallback, repo) = (args[0].as_str(), arg(args, 1, ""), arg(args, 2, ""), arg(args, 3, ""));
     let beta = current.contains("-beta.");
+    let private = is_private_ver(current);
     let input = io::read_stdin_text();
     let rels = json::loads(if input.is_empty() { "null" } else { &input })
         .ok()
@@ -344,7 +366,7 @@ pub fn cmd_update_check(args: &[String]) -> R<()> {
         let x = x.as_dict().filter(|x| !x.truthy("draft"));
         let tag = x.as_ref().and_then(|x| x.get("tag_name")).filter(|tag| tag.truthy()).map_or(String::new(), |tag| tag.py_str());
         let v = if tag.starts_with(['v', 'V']) { &tag[1..] } else { &tag[..] };
-        if ver_key(v).is_none() || (v.contains("-beta.") && !beta) {
+        if ver_key(v).is_none() || (v.contains("-beta.") && !beta) || is_private_ver(v) != private {
             continue;
         }
         let x = x.expect("认得出版本号的一定是字典");
@@ -354,7 +376,7 @@ pub fn cmd_update_check(args: &[String]) -> R<()> {
         found.push((v.to_string(), str_or_none("body").unwrap_or(V::None), url, published));
     }
     let mut source = "releases";
-    if found.is_empty() && ver_key(fallback).is_some() {
+    if found.is_empty() && ver_key(fallback).is_some() && is_private_ver(fallback) == private {
         found.push((fallback.to_string(), V::None, format!("{repo}/releases/tag/v{fallback}"), V::None));
         source = "latest";
     }
@@ -366,7 +388,8 @@ pub fn cmd_update_check(args: &[String]) -> R<()> {
     let notes = Some(&best.1).filter(|n| n.truthy());
     let doc = dict! {
         "version" => 1, "kind" => "update", "generated_epoch" => time(), "cca_version" => current,
-        "channel" => if beta { "beta" } else { "stable" }, "source" => source, "latest" => best.0.as_str(), "available" => available,
+        "channel" => if beta { "beta" } else { "stable" }, "edition" => edition_of(current), "source" => source,
+        "latest" => best.0.as_str(), "available" => available,
         "notes" => notes.cloned().unwrap_or(V::None), "url" => best.2.as_str(), "published_epoch" => &best.3,
     };
     if !*RO {
@@ -704,6 +727,8 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
             "cost_line" => super::meter::line_switch(&c),
             // Codex 的自动审查按哪个模型折算（cost/review.rs；cca cost review）
             "cost_review" => super::cost::review_doc(&c),
+            // 私有版的 GitHub 令牌（edition.rs：存着没有、掩码、GitHub 还认不认；不读钥匙串）
+            "private_token" => super::edition::token_view(),
             "policy" => &policy,
             "onboarded" => onboarded(&c),
         },
@@ -1013,5 +1038,26 @@ mod tests {
             ver_key("3.4").is_none() && ver_key("v3.4.1").is_none() && ver_key("3.4.1-rc.1").is_none() && ver_key("").is_none()
         );
         assert!(ver_key("3.4.1\n").is_some()); // `$` 在结尾的换行前也算（Python 就是这样）
+    }
+
+    #[test]
+    fn private_versions_sit_between_public_ones() {
+        // 私有版多一段编号：排在同号的公开版后面、下一个公开版（和它的测试版）前面；和 bash 的 ver_gt、Swift 的 AppVersion 一样
+        let k = |s: &str| ver_key(s).unwrap();
+        assert!(k("3.8.13.1") > k("3.8.13") && k("3.8.13.2") > k("3.8.13.1") && k("3.8.13.10") > k("3.8.13.9"));
+        assert!(k("3.8.14-beta.1") > k("3.8.13.99") && k("3.8.14") > k("3.8.13.1"));
+        assert!(
+            k("3.8.14-beta.1.1") > k("3.8.14-beta.1")
+                && k("3.8.14-beta.2") > k("3.8.14-beta.1.1")
+                && k("3.8.14") > k("3.8.14-beta.1.1")
+        );
+        assert!(ver_key("3.8.13.0").is_none() && ver_key("3.8.13.1.1").is_none() && ver_key("3.8.13-beta.1.").is_none());
+        assert!(
+            is_private_ver("3.8.13.1")
+                && is_private_ver("3.8.14-beta.1.2")
+                && !is_private_ver("3.8.13")
+                && !is_private_ver("3.8.14-beta.1")
+        );
+        assert!(!is_private_ver("坏的") && edition_of("3.8.13.1") == "private" && edition_of("3.8.13") == "public");
     }
 }

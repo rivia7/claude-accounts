@@ -43,6 +43,7 @@ if fullMode {
     await coreModelTests()
     whatsNewTests()
     await featureModelTests()
+    await editionModelTests()
     await clientUpdateProtocolTests()
     await clientUpdateModelTests()
     await clientAutoInstallModelTests()

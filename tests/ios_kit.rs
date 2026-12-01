@@ -479,9 +479,10 @@ fn against_the_spec(t: &mut Ctx) {
             obj! { "code" => "table_invalid", "tool" => "claude" },
             obj! { "code" => "settings_problems", "tool" => "codex", "items" => list!["settings.json:OPENAI_BASE_URL", "", "x".repeat(80)] },
             obj! { "tool" => "agy" },
-            // 后台查用量要同意（usage-poll）、内置代理停了（live_of）
+            // 后台查用量要同意（usage-poll）、内置代理停了（live_of）、私有版收不到更新（GitHub 不认存着的令牌）
             obj! { "code" => "usage_consent", "tool" => "codex" },
-            obj! { "code" => "core_down" }
+            obj! { "code" => "core_down" },
+            obj! { "code" => "update_token" }
         ],
         "team" => obj! {
             "name" => "示例 Team\u{202e}", "role" => "member", "coadmin" => true, "state" => "error", "error" => "连不上服务器", "seq" => 12,

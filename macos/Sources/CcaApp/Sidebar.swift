@@ -421,6 +421,7 @@ struct SidebarFooter: View {
     private var statusText: String {
         var parts: [String] = []
         if let v = model.hello?.ccaVersion { parts.append("cca \(v)") }
+        if model.isPrivateEdition { parts.append("私有版") }
         if model.hello?.devMode == true { parts.append("开发模式") }
         if model.isFixtureMode { parts.append("演示数据") }
         return parts.joined(separator: " · ")
