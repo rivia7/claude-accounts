@@ -93,7 +93,7 @@ fn note(rc: i32) {
             }
         }
         REJECTED if !path::exists(&bad) => {
-            let _ = makedirs(&upd_file("")).and_then(|()| Ok(std::fs::write(&bad, format!("{}\n", time() as i64))?));
+            let _ = makedirs(&upd_file("")).and_then(|()| std::fs::write(&bad, format!("{}\n", time() as i64)));
         }
         _ => {}
     }
