@@ -22,6 +22,13 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 9, date: "12 月 1 日", title: "看得到这次花了多少和最近的会话", points: [
+            .init(symbol: "dollarsign.circle", text: "电脑上正在用的账号，后面写着这次花了多少（比如「终端里 2 个会话，已 12 分钟，本次 $3.42」）；远程会话列表里每个会话也写着。"),
+            .init(symbol: "list.bullet.rectangle", text: "折合金额页最下面多了「最近的会话」：近 14 天各台电脑上每个会话折合多少、用了哪些模型，点开看细节。"),
+            .init(symbol: "number", text: "账号页的「折合金额」写出本周至今用了多少 token（输入、输出、缓存读、缓存写），按模型的每一行也有。"),
+            .init(symbol: "ellipsis.circle", text: "那台电脑名字右边的「⋯」里，能打开或关掉状态栏里的本次金额，还能换 Codex 自动审查按哪个模型估算（默认 GPT-6 Luna）。"),
+            .init(symbol: "arrow.down.circle", text: "电脑上的 cca 要更新到 3.8.12 才有这些，更新后折合金额补上了漏掉的用量，总金额会比以前大一些；「⋯」里的两项还要那台电脑允许远程管理。"),
+        ], art: "stats"),
         ReleaseNote(n: 8, date: "11 月 30 日", title: "账号的别名能改回 Team 给的", points: [
             .init(symbol: "arrow.uturn.backward", text: "账号页名字右边的笔里多了「恢复默认别名」：在电脑上改过别名的 Team 账号，能改回 Team 给的；几个 Team 都给了别名时选用哪个，以后跟着它改。"),
             .init(symbol: "ellipsis.circle", text: "那台电脑名字右边的「⋯」里有「恢复默认别名…」，这台手机看得到的账号一起改回：先问优先用哪个 Team 的，再照电脑列出的要改的那几个问一次，点了「改回」才改。"),
