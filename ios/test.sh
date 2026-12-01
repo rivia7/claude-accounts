@@ -161,7 +161,7 @@ mkdir -p "$SHOTS"
 SIM="$UDID"
 shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台模拟器上；有终端的等它接上、画出来）
 	local wait=3
-	case "$1" in terminal | ipad-deck) wait=7 ;; esac
+	case "$1" in terminal | terminal-full | ipad-deck | ipad-deck-full) wait=7 ;; esac
 	xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
 	xcrun simctl launch "$SIM" "$BUNDLE" -demo "${@:2}" >/dev/null
 	sleep "$wait"
@@ -172,7 +172,7 @@ xcrun simctl launch "$UDID" "$BUNDLE" -demo >/dev/null
 sleep 6
 for mode in light dark; do
 	xcrun simctl ui "$UDID" appearance "$mode"
-	for screen in list accounts account stats cost cost-sessions account-cost sharing terminal pair settings launch sort tutorial whatsnew toast; do
+	for screen in list accounts account stats cost cost-sessions account-cost sharing terminal terminal-full pair settings launch sort tutorial whatsnew toast; do
 		shot "$screen" -screen "$screen"
 	done
 	# 总览换到 ChatGPT、只看 Pro 套餐的样子；折合金额按天看
@@ -234,6 +234,8 @@ for mode in light dark; do
 	xcrun simctl ui "$SIM" appearance "$mode"
 	shot ipad-list -screen list
 	shot ipad-deck -screen deck
+	# 全屏显示：会话列表、上面那一排、导航栏收起来（状态栏留着），两格铺满屏幕，右上角那一格的标题栏里是「退出全屏」
+	shot ipad-deck-full -screen deck-full
 	shot ipad-accounts -screen accounts -tips off
 done
 xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true

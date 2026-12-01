@@ -57,9 +57,10 @@
   - 〔界面〕复制只有 SwiftTerm 长按的菜单（Mac 选中即复制、右键粘贴），只看的终端成不了第一响应者，多半复制不了（真机上没试）
   - 连不上时 Mac 分「无响应」「那台机器离线」「暂时无法连接」（`remote list --json` 的 `state`），手机也分「无响应」（服务器列会话时给的 `busy`：3.8.0 起的 Team 服务器才给，旧的照旧只说「离线」）和「离线」，连不上服务器的在那台电脑一组的顶上说；启动器（「新建会话」）一样。电脑上「远程会话」的开关（关着、又没有会话时照 Mac 说先打开它）、这台手机在那台电脑上是只看还是能操作（只看的组头写「只看」）有了；电脑允许远程管理时手机上能开关「远程会话」（组头的「⋯」，关着时一组里多一行「打开远程会话」）
   - 不算差的：手机当不了宿主，也就没有开关、没有本机那一组；配对只扫码、粘贴链接（总是输入配对码的那一头）；没有设备连进手机，所以没有「已配对的机器」里的权限、「允许远程启动」「允许远程管理」；模板只在电脑上管。手机上接着的只有显示着的终端（2026-11-29 维护者定的：离开终端就断开，会话在电脑上照常运行；iPhone 上一个，iPad 分栏时是右边的那几格；切到别的 App、锁屏不算离开），所以没有 Mac 页顶那一排（换页以后还接着的那几个）、没有「切换到」别的终端；关掉显示着的终端回到列表（Mac 显示旁边那个）
+  - 全屏显示（Mac 的「全屏显示远程会话」⌘⏎）两边都有：iPhone 的终端页收起导航栏、状态栏，iPad 分栏收起会话列表、那一排页、导航栏（下面「App」的 `Views/`）。不一样的：Mac 的窗口进系统的全屏、工具栏要鼠标移到顶上才出来，所以进去时提示一句「按 ⌘⏎ 退出全屏」；手机上「退出全屏」一直看得见（灵动岛、刘海旁边空着的那一截，iPad 是右上角那一格的标题栏），不提示
 - 共享与同步：〔操作〕Team 的操作（粘贴邀请链接、同步配置、新建、部署、邀请设备、给设备分账号和节点、改名、设管理员、移除、信任的转发中转、收登录邮件的 Gmail、登录密码、更新和搬服务器、导出导入配置、退出、删除）都只在电脑上
 - 设置和外壳
-  - iPad：横着、竖着够宽时（`horizontalSizeClass` 是 regular；分屏分窄了照手机的样子）那几页能放进侧栏（顶上那一排左边的按钮换成侧栏，和 Mac 的侧栏一样的先后），「远程会话」左边是会话列表、右边同时显示几个终端（下面「只有手机有的」）；接着键盘时的快捷键照 Mac App 的菜单（「刷新」⌘R、「外观」、「下一个 / 上一个远程会话」⇧⌘] / ⇧⌘[、「新手教程」⇧⌘/、「更新说明」「重新显示提示卡片」、「设置…」⌘,），手机上的「刷新」是重新取一次放上来的（和下拉一样）。没接键盘试过：终端接着键盘时带 ⌘ 的按键 SwiftTerm 不收（`pressesBegan` 里跳过），照理到得了菜单（⌘. 例外：App 换成 Esc，下面「按键」）
+  - iPad：横着、竖着够宽时（`horizontalSizeClass` 是 regular；分屏分窄了照手机的样子）那几页能放进侧栏（顶上那一排左边的按钮换成侧栏，和 Mac 的侧栏一样的先后），「远程会话」左边是会话列表、右边同时显示几个终端（下面「只有手机有的」）；接着键盘时的快捷键照 Mac App 的菜单（「刷新」⌘R、「外观」、「下一个 / 上一个远程会话」⇧⌘] / ⇧⌘[、「全屏显示远程会话」⌘⏎、「新手教程」⇧⌘/、「更新说明」「重新显示提示卡片」、「设置…」⌘,），手机上的「刷新」是重新取一次放上来的（和下拉一样）。没接键盘试过：终端接着键盘时带 ⌘ 的按键 SwiftTerm 不收（`pressesBegan` 里跳过），照理到得了菜单（⌘. 例外：App 换成 Esc，下面「按键」）
   - Mac 页顶的提示条手机上都有了：cca 有新版本（明文的 `update`：总览上那台电脑一组的最上面，设置里已配对的电脑那一行也写着）、账号表不对、文件读不了、共享设置有问题、后台刷新用量要同意或者失败了、内置代理停了、私有版收不到更新（明文的 `problems`：总览上那台电脑一组的顶上，只列这个工具的和不分工具的，筛得一个账号都不剩时照样列着），记号、颜色、先后照 Mac 的 `TopBanners`；电脑上是私有版时那一行写「私有版」，新版本说「cca 有新的私有版 X」（release.md「私有版」）；按钮（「现在刷新」「重试」「更新并重新打开」「重新输入令牌…」）只在电脑上，手机上说在电脑上点哪个。对不上的：Mac 上点了「以后再说」的新版本提示手机上照样有（记在 App 的设置里，cca 不知道）。App 和 cca 的版本对不上只有 Mac 有（手机的 App 不跟着 cca 发，新旧照「只能加字段」认）
   - 手机的下拉刷新只是重新取一次放上来的，Mac 的「刷新」真的去查用量：电脑允许远程管理时用那台电脑一组的「⋯」里的「刷新用量」（账号页「用量」右边的只查那一个账号；下面「远程管理」）
   - 额度用完 / 恢复的通知：Mac 是 App 自己查到了在本机弹（App 开着才有），手机经推送（电脑上的 cca 算好、Team 的服务器转）；开关的说法、标题、正文两边一样
@@ -155,11 +156,11 @@
 `macos/Sources/CcaApp/LogoGlyph.swift` 直接引用（Logo 的形状和颜色只写在那一处），图标是 `macos/tools/make-icon --flat --opaque` 画的
 （`ios/App/Assets.xcassets`：铺满、不带透明通道，圆角系统自己裁）。
 
-- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|widgets|widgets-more`（演示模式里直接开那一页，截图用：
+- `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
   `list` 是远程会话，`sort` 是远程会话的「排序」，`accounts` 是总览，`account-cost` 是从折合金额页点进去的账号页；`account`、`account-cost` 另带 `-account N`：第几个账号，各台电脑的接着数；
   `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛、紧凑的样子，没写的是 Claude、全部套餐、全部账号、卡片；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
   `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉）。
-  `reorder`、`manage-ask`、`list-manage`、`alias-teams`、`alias-ask` 见下面「远程管理」，`deck` 接入两个会话（iPad 上是分栏右边的两格；iPhone 上只留后接入的那一个），`widgets`、`widgets-more` 是照小组件的尺寸画的几个小组件（`Views/GlanceGallery.swift`，只在调试版里；下面「小组件」）。
+  `reorder`、`manage-ask`、`list-manage`、`alias-teams`、`alias-ask` 见下面「远程管理」，`deck` 接入两个会话（iPad 上是分栏右边的两格；iPhone 上只留后接入的那一个），`terminal-full`、`deck-full` 是 `terminal`、`deck` 再全屏显示，`widgets`、`widgets-more` 是照小组件的尺寸画的几个小组件（`Views/GlanceGallery.swift`，只在调试版里；下面「小组件」）。
   带 `-screen` 或 `-test-…`（TestDriver）时不自己弹新手教程、「更新了什么」。接着键盘时的快捷键（`.commands`，iPad 的菜单栏里、按住 ⌘ 时列出来）照 Mac App 的菜单，
   另有 ⌘1～⌘5 换页（上面「和 Mac App 的对照」的「设置和外壳」）
 - `Model/AppModel.swift`：配对过的电脑、它们上面的会话和账号的状态（同一次查到的：App 在前台、没在看终端时 15 秒查一次；iPad 分栏时列表一直在旁边，看着终端也查）、
@@ -172,6 +173,8 @@
   （`terminals` 的先后就是位置；`deckCells`：最多几格，1、2、4，记在 UserDefaults；新接的没满接在后面，满了换掉正在用的那一格，换下来的断开；格子改少了放不下的断开：`fitDeck`；
   `focus`：点了、接了键盘的那一格，`terminal` 是正在用的那一格）：`show` 换到「远程会话」，`leaveTerminal` 不做事，变宽之前推在哪一页里看着的那个放进去，变窄时只留正在用的那一格；
   换到别的页时都断开（`tab`）；`cycleTerminals`：⇧⌘] / ⇧⌘[，照 Mac 的 `cycleRemote`，只在分栏的几格之间换（iPhone 上只接着显示着的那一个，菜单里是灰的：`canCycleTerminals`）；
+  `terminalFullScreen`：全屏显示（照 Mac 的 `remoteFullScreen`，`setTerminalFullScreen` / `toggleTerminalFullScreen`），只在看着终端时算（`terminalFullScreenShown` 要 `viewingTerminal`），
+  断开最后一个、返回、换页（都是 `detach`）时清掉；点了通知换成别的会话、重新接入照样全屏；
   底下「共享与同步」的角标照 Mac App 侧栏那一行右边的标签（`teamsNeedingAttention`；远程会话、总览不放）；没选过时打开总览；`openAccount`：点了额度的通知打开那个账号（换到总览、它的工具，筛着的套餐不是它的就不筛了）；`open` 另认小组件的两种链接（`openAccount`、`openOverview`），`updateGlance`：取到以后写给小组件的那一份（下面「小组件」）；`accountTool`、`accountPlan`：总览看哪个工具、
   只看哪个套餐，`accountLayout`：总览是卡片还是紧凑的（`AccountLayout`），`costDays`：折合金额按周还是按天看（都记在 UserDefaults）；
   `TerminalSession`：一个终端的连接状态、标题，字节进出；断开（`close`）以后终端再排版也不再接上（`dropped`：返回的动画里键盘收起来、大小一变，`TerminalSurface.measure` 还会叫 `sized`，
@@ -199,8 +202,11 @@
   Mac mini 上「工作」那个会话和「新建会话」起的算远程启动的（`canEnd`）：终端页有「结束会话」，结束了不再列出来；账号的出口检测各样都有（正常、受限的地区和 WebRTC 泄露、
   纯净度低、过期、从没测过、第三方 API 的接口正常），一个套餐过时、几个是 Team 给的，MacBook Air 报共享设置有问题、「远程会话」的开关关着
 - `Views/`：欢迎页（没配对过）、远程会话（`SessionsView`：一台电脑一组，点一下接入（iPad 分栏里已经显示着它的终端时
-  换到那一格：「已接入」；iPhone 上看得到列表时一个都没接着），长按选只看、换一种接法、断开、结束远程启动的会话（左滑「结束」也行，先问一句）；会话那一行记下了本次花了多少的接上「本次 $x」（账号状态的 `ss`，cost.md「状态栏里的本次金额」）；电脑不让这台手机接入（`off`）时照实说，只让看时组头写「只看」，电脑上「远程会话」的开关关着、又没有会话时照 Mac 说先打开它；右上角「排序」是列表的编辑状态：拖右边的把手排先后，只能挪、不能删，读屏的用「上移」「下移」）、终端页（`TerminalScreen`：标题下面写哪台电脑、哪个 Team、文件夹；右上角的菜单：快捷键（下面「按键」）、改成只看 / 可以操作（重新接入）、断开（会话仍在电脑上运行；返回列表也是断开）；远程启动的会话、能操作时右上角另有「结束会话」，
-  先问一句「结束这个会话？」——电脑上的程序会被关掉，和关掉它的终端一样，没保存的会丢；结束了照会话自己退出那样说「会话已结束」，不说被 SIGHUP 结束的退出码；`TerminalSession.canEnd`、`end()`）、iPad 的分栏（`TerminalDeck.swift`：`SessionsSplit` 左边是会话列表、右边是 `TerminalDeck`，一格一个终端，`DeckLayout` 摆：一个整块，两个左右并排（竖着窄长时上下），三个左一右二，四个二乘二；右上角选最多几格；每一格 `TerminalPane` 上面一行是状态点、名字、在哪台电脑，右边结束会话和菜单（快捷键、改成只看 / 可以操作、断开：拿掉这一格），正在用的那一格四周一圈强调色，点它就在它里面打字；菜单 `TerminalMenu`、断了时那一句 `TerminalStatusBar`、「结束会话」前问的 `endSessionDialog` 和整页的终端共用；那几页在 iPad 上能放进侧栏：RootView 的 `.sidebarAdaptable`）、配对（相机扫码用 VisionKit，扫不了时粘贴；
+  换到那一格：「已接入」；iPhone 上看得到列表时一个都没接着），长按选只看、换一种接法、断开、结束远程启动的会话（左滑「结束」也行，先问一句）；会话那一行记下了本次花了多少的接上「本次 $x」（账号状态的 `ss`，cost.md「状态栏里的本次金额」）；电脑不让这台手机接入（`off`）时照实说，只让看时组头写「只看」，电脑上「远程会话」的开关关着、又没有会话时照 Mac 说先打开它；右上角「排序」是列表的编辑状态：拖右边的把手排先后，只能挪、不能删，读屏的用「上移」「下移」）、终端页（`TerminalScreen`：标题下面写哪台电脑、哪个 Team、文件夹；右上角的菜单：快捷键（下面「按键」）、全屏显示、改成只看 / 可以操作（重新接入）、断开（会话仍在电脑上运行；返回列表也是断开）；
+  全屏显示时导航栏、状态栏收起来（底下那道横条过一会儿自己淡掉），只留终端和两个小按钮（`FullScreenControls`：收起键盘（能打字时）、退出全屏），放在状态栏收起来以后空着的那一截里、不挡终端：
+  有灵动岛、刘海的 iPhone 竖着时在灵动岛、刘海的右边，横着时在右边那一截里竖着排（离开圆角）；旁边没有空着的（没有刘海的 iPhone、iPad 上窄的那种）放在终端上面细的一条里；
+  断了、结束了时终端上面那一句另有「关闭」（菜单收起来了；和 Mac 全屏时那一行一样）；远程启动的会话、能操作时右上角另有「结束会话」，
+  先问一句「结束这个会话？」——电脑上的程序会被关掉，和关掉它的终端一样，没保存的会丢；结束了照会话自己退出那样说「会话已结束」，不说被 SIGHUP 结束的退出码；`TerminalSession.canEnd`、`end()`）、iPad 的分栏（`TerminalDeck.swift`：`SessionsSplit` 左边是会话列表、右边是 `TerminalDeck`，一格一个终端，`DeckLayout` 摆：一个整块，两个左右并排（竖着窄长时上下），三个左一右二，四个二乘二；右上角选最多几格；每一格 `TerminalPane` 上面一行是状态点、名字、在哪台电脑，右边结束会话和菜单（快捷键、改成只看 / 可以操作、断开：拿掉这一格），正在用的那一格四周一圈强调色，点它就在它里面打字；菜单 `TerminalMenu`、断了时那一句 `TerminalStatusBar`、「结束会话」前问的 `endSessionDialog` 和整页的终端共用；导航栏最右边「全屏显示」（每一格的菜单里也有）：会话列表（分栏的左边一栏，退出后照原来开着、收着）、那一排页（标签栏）、导航栏收起来（状态栏不收：收起来以后顶上让出的反而更高，模拟器里 iPadOS 27.2 量的 31pt → 62pt；分屏分窄了的整页终端也一样，只有 iPhone 收），几格照样摆、铺满屏幕、四周是终端的黑底，右上角那一格（`DeckLayout.topTrailing`）的标题栏最右边是「退出全屏」；那几页在 iPad 上能放进侧栏：RootView 的 `.sidebarAdaptable`）、配对（相机扫码用 VisionKit，扫不了时粘贴；
   经链接打开 App 时先问一句再配）、新建会话（`LaunchSheet`）、远程管理（`ManageViews.swift`：那台电脑一组的「⋯」`MachineMenu`、一节标题右边的 `ManageAction`、调整顺序 `ReorderSheet`；下面「远程管理」）、设置（外观、这台手机的名称、已配对的电脑（那台电脑上 cca 的版本、这台手机能不能操作、能不能远程管理；下面说怎么让电脑允许）和取消配对、通知、演示模式、帮助、开源许可）。
   每一页左上角是 Mac App 侧栏里这一页的图标，内容放在和 Mac 一样的实心圆角块里（`Surface.tile`）；总览、账号页、用量统计、折合金额顶上是提示卡片，演示模式时标题下面写着「演示模式」（下面「新手引导」）。
   总览（`AccountsView`，原来的「账号」页，照 Mac App 的总览）：上面是工具切换（Claude / ChatGPT / Antigravity 的分段，只有一个工具有账号时不放）和
@@ -506,8 +512,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、滚到最下面「最近的会话」展开一个的 `cost-sessions`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
-装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-accounts`：
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、滚到最下面「最近的会话」展开一个的 `cost-sessions`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。
 

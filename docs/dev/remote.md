@@ -326,6 +326,16 @@
   - 关掉正显示的那个：换到它旁边的一个，一个不剩才回到列表。主窗口关了、退出 App：都断开
   - 没在显示的终端不在窗口里，它报给会话的大小停在上次显示时的（和换到别的页一样）：这期间改了窗口大小，要等换回它才重报。
     写剪贴板（OSC 52）本来就只认正看着的那一块，没在显示的不会动剪贴板
+- 全屏显示一个终端（`AppModel.remoteFullScreen`；终端上面那一行的「全屏」、显示菜单里「全屏显示远程会话」⌘⏎；再按 ⌘⏎、工具栏的「退出全屏」退出）：
+  侧栏和收起它的按钮、页顶那一排、页顶的提示条、终端上面那一行都收起来，终端铺满（不留圆角和四周的空白），会话名、在哪台机器（哪个 Team、文件夹）
+  写在窗口的标题里；主窗口进系统的全屏，工具栏要把鼠标移到屏幕顶上才出来（`windowToolbarFullScreenVisibility(.onHover)`），进去时提示一句
+  「按 ⌘⏎ 退出全屏」。只在「远程会话」一页、显示着终端时能全屏（`canRemoteFullScreen`，菜单那一项别的时候是灰的）：⇧⌘] / ⇧⌘[ 只在终端之间换
+  （不转到会话列表）；关掉正显示的那个，换到的旁边那个照样全屏；一个不剩、回到会话列表、换到别的页、主窗口关了都退出（再回来不自己进去）。
+  全屏时断了、结束了：终端上面一条深色的说一句，「重新接入」「关闭」「退出全屏」
+  - 系统的全屏由 `MainWindow.swift` 的 `FullScreenWindow`（`FullScreenView`）跟着 `remoteFullScreenShown` 进出：窗口本来就在系统的全屏里的
+    不动，退出全屏显示时也不出来（只出自己进的）；用户自己用绿灯、⌃⌘F 出了系统的全屏，算退出全屏显示。进出要动画，动画中途不再动
+    （will / did 的通知；系统没有「没进去」的通知，3 秒还没 did 就当结束了），一次全屏显示只试着进一次（进不去照样是收起侧栏的样子，不反复试）
+  - 命令行没有这一项：`cca remote attach` 跑在用户自己的终端里，全屏用终端自己的
 - 内容来自别的机器，不让它动这台 Mac。SwiftTerm 是个功能很全的终端，默认开着的好几样在这里都是口子（审查时一条条对着它的源码查的）：
   - **Kitty 图形协议**（`KittyGraphics.swift`，APC `G`）：`t=f` 让终端按给的路径打开本机文件（读到 400 MB）、`t=t` 删路径里带
     `tty-graphics-protocol` 的临时文件、`t=s` 去掉共享内存，成不成还回给对方（`…;OK` / `EINVAL`）——对方能探这台 Mac 上有哪些文件。
@@ -370,7 +380,8 @@
 - 一台机器的会话能拖着排先后（下面「一台设备 100 个会话」）
 - 演示数据（`CCA_GUI_FIXTURES`）：`remote_list.json`、`flow_remote_pair.flow`、`flow_remote_join.flow`，终端里放 `remote_terminal.txt` 那一屏
   （`DemoTerminal`）。截图场景 `remote`、`remote-terminal`（接入一个）、`remote-terminal-view`（再接入一个只看的：两个都接着）、
-  `remote-tabs-list`（两个接着时回到会话列表）
+  `remote-tabs-list`（两个接着时回到会话列表）、`remote-terminal-full`（全屏显示一个：截图时窗口不进系统的全屏，`FullScreenWindow.native`，
+  工具栏照常在）、`remote-terminal-full-ended`（全屏时断开了）。几个场景接着前一个的状态，要从 `remote` 一起截
 
 没做的、知道的不足：
 - 真的 Claude Code / Codex / Antigravity 界面在 SwiftTerm 里画得对不对还没看过（演示数据是一屏普通的输出；鼠标、同步输出、kitty 键盘协议、宽字符、
@@ -802,8 +813,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   小键盘的 Enter、别的修饰键、拼字、焦点不在终端上，经 `NSApp.sendEvent` 和事件队列都对；接着键盘在真的 App 里按的没试），改 `TerminalSurface` 时自己试
 - `tests/kit/term.rs` 的 `Term::start_app`（`tests/remote_host.rs` 用它）：照 App 的办法起接入端（`posix_spawn`、自己一个会话、标准输入是伪终端从的那头、没有控制终端），
   改窗口大小以后会话那头跟着变——`adopt_tty` 没了这一条就挂
-- 看界面：`bash macos/build.sh --debug` 以后用截图模式的 `remote`、`remote-terminal`、`remote-terminal-view`、`remote-tabs-list` 场景和 `flow`（配对的三页）。
-  真的终端交互（打字、鼠标、滚动）截图模式测不了，要人在调试版里点
+- 看界面：`bash macos/build.sh --debug` 以后用截图模式的 `remote`、`remote-terminal`、`remote-terminal-view`、`remote-tabs-list`、
+  `remote-terminal-full`、`remote-terminal-full-ended` 场景和 `flow`（配对的三页）。全屏显示的规矩（能不能进、换终端、关掉、换页、主窗口关了）
+  在契约测试里（`RemoteTests`）。真的终端交互（打字、鼠标、滚动）和全屏显示时窗口进出系统的全屏（`FullScreenWindow`：工具栏悬停才出来、
+  绿灯退出）截图模式测不了，要人在调试版里试
 
 - `cargo test`：`remote::vt`（查询和不是查询的各种序列；交出来的字节一个不多一个不少（各种分块）；去掉查询以后前后不会拼出新的序列、太长的绕不过去——这两组是审查时给出的攻击输入，别删；半路接进来的不收长序列的后半截；模式只记认识的、补和还原、kitty 的层数；什么进回放、回放整块丢）、`remote::keys`（断开的按键：一个字节的、kitty 的按下 / 松开 / 锁定键、modifyOtherKeys、分两次到的、粘贴的内容不算）、`remote::pty`（真的 pty：客户端有控制终端和给的大小、原始模式还原、另开的终端不改共用的那一份）、`remote::local`（帧、说明、socket 的权限和状态；没回应的宿主照列、文件不删，没人听的才清）
 - `tests/remote_host.rs`（回归的 unit 一节；单独跑：先 `cargo build --release`，再 `cd cli && cargo test --profile kit -p cca-tests --test suite -- remote_host`）：在真的伪终端上（`tests/kit/term.rs`）把辅助程序当黑盒跑。客户端是 `cca-test fake-client`（`tests/tool/fake_client.rs`，一行一条命令）。测：客户端的参数、环境（一个不多一个不少）、退出码原样，窗口大小跟着变；被信号杀掉、发给宿主的信号转过去；不在终端里时直接运行；终端很慢、客户端写了两兆多就退出时一行不丢；客户端关了终端还在跑时等它真的退出、不空转；关掉终端后会话还在、列表里看得到、接回去先看到回放、断开、按编号前缀再接入、会话结束时接入端的退出码；两个终端共用（大小取都画得下的、查询只给最近有输入的、只看的不能操作）；那组攻击输入端到端走一遍（主的逐字节一样，另一个终端和回放里没有拼出来的写剪贴板）、写剪贴板只给主的；后接入的补上模式、断开时还原；各种接不上的退出码、被强行结束的宿主留下的文件被清掉、被挂起（SIGSTOP）的宿主不被清掉；`remote-end`（没有会话 65、两个会话要说哪个 64、`--show` 只找不动、结束以后接着的各处拿到 129、不理 SIGHUP 的五秒后被强行结束 137、命令等到真的结束才回来）；每个用例跑两遍（子用例 `RemoteHost`、`DeepHome`）：平常的 `~/.cca`，和很深的 `CCA_HOME`（socket 用相对路径）。客户端的 pty 是行模式：它写的 `\r\n` 出来是 `\r\r\n`

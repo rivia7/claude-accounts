@@ -4,14 +4,19 @@ import SwiftUI
 // iPad 的分栏（横着够宽时，AppModel.wide）：「远程会话」一页左边是会话列表（和手机上同一页），右边同时显示几个终端（1、2、4 格，
 // 右上角选；Mac App 是一次显示一个，手机上的屏幕放得下几个）。从别的页接入的终端也放到这里（和 Mac App 一样，终端都在「远程会话」页里）。
 // 接着的就是这几格：点一格就在它里面打字（四周一圈强调色的那一格）；格子不够时新开的换掉正在用的那一格，换下来的、菜单里断开的、
-// 格子改少了放不下的断开，换到别的页时都断开（AppModel.terminals）
+// 格子改少了放不下的断开，换到别的页时都断开（AppModel.terminals）。
+// 全屏显示（AppModel.terminalFullScreen：右上角的按钮、每一格的菜单、⌘⏎）：左边的会话列表、上面那一排页、导航栏都收起来（状态栏留着，
+// SessionsSplit），几格照样摆、铺满屏幕；右上角那一格的标题栏最右边是「退出全屏」
 
-/// iPad 分栏时的「远程会话」：左边一栏是会话列表，右边是终端的格子（TerminalDeck）。左边那一栏可以收起来，终端更宽
+/// iPad 分栏时的「远程会话」：左边一栏是会话列表，右边是终端的格子（TerminalDeck）。左边那一栏可以收起来，终端更宽；全屏时收起来
+/// （退出全屏后照原来的）
 struct SessionsSplit: View {
+    @Environment(AppModel.self) private var model
     @State private var columns = NavigationSplitViewVisibility.all
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
+        let full = model.terminalFullScreenShown
+        NavigationSplitView(columnVisibility: Binding(get: { full ? .detailOnly : columns }, set: { if !full { columns = $0 } })) {
             SessionsView()
                 .demoSubtitle()
                 .navigationSplitViewColumnWidth(min: 320, ideal: 400, max: 460)
@@ -19,6 +24,10 @@ struct SessionsSplit: View {
             TerminalDeck()
         }
         .navigationSplitViewStyle(.balanced)
+        // 全屏：上面那一排页（标签栏）也收起来，底下那一道横条过一会儿自己淡掉。状态栏不收：收起来以后顶上让出的反而更高
+        // （模拟器里 iPadOS 27.2 量的：状态栏在时顶上 31pt，收起来是 62pt，空着一截黑的）
+        .toolbar(full ? .hidden : .automatic, for: .tabBar)
+        .persistentSystemOverlays(full ? .hidden : .automatic)
     }
 }
 
@@ -29,6 +38,7 @@ struct TerminalDeck: View {
 
     var body: some View {
         @Bindable var model = model
+        let full = model.terminalFullScreenShown
         Group {
             if model.terminals.isEmpty {
                 ContentUnavailableView {
@@ -39,10 +49,12 @@ struct TerminalDeck: View {
             } else {
                 GeometryReader { geo in
                     let rects = DeckLayout.frames(count: model.terminals.count, in: geo.size, gap: 8)
+                    let corner = DeckLayout.topTrailing(rects)
                     ZStack(alignment: .topLeading) {
                         ForEach(Array(model.terminals.enumerated()), id: \.element.id) { i, t in
                             if i < rects.count {
-                                TerminalPane(session: t, focused: model.terminal === t, single: model.terminals.count == 1)
+                                TerminalPane(session: t, focused: model.terminal === t, single: model.terminals.count == 1,
+                                             exitFullScreen: full && i == corner)
                                     .frame(width: rects[i].width, height: rects[i].height)
                                     .offset(x: rects[i].minX, y: rects[i].minY)
                             }
@@ -53,6 +65,8 @@ struct TerminalDeck: View {
                 .padding(8)
             }
         }
+        // 全屏：几格之间、四周是终端的黑底（和 Mac App 全屏时一样）
+        .background { if full { Color(uiColor: TerminalSurface.background).ignoresSafeArea() } }
         .navigationTitle(model.terminals.isEmpty ? "" : "终端")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -66,12 +80,27 @@ struct TerminalDeck: View {
                 .frame(width: 150)
                 .accessibilityLabel("最多同时显示几个终端")
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                if !model.terminals.isEmpty {
+                    Button { model.setTerminalFullScreen(true) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .accessibilityLabel("全屏显示")
+                        .accessibilityHint("会话列表、上面那一排都收起来，终端铺满屏幕")
+                }
+            }
         }
+        // 全屏：导航栏也收起来（标签栏在 SessionsSplit）
+        .toolbar(full ? .hidden : .automatic, for: .navigationBar)
+        .animation(.snappy(duration: 0.25), value: full)
     }
 }
 
 /// 几格怎么摆在这块地方里（gap：格子之间留的缝）
 enum DeckLayout {
+    /// 右上角的那一格（顶上一排最右边的）：全屏时「退出全屏」放在它的标题栏里
+    static func topTrailing(_ rects: [CGRect]) -> Int? {
+        rects.indices.filter { rects[$0].minY == 0 }.max { rects[$0].maxX < rects[$1].maxX }
+    }
+
     static func frames(count n: Int, in size: CGSize, gap g: CGFloat) -> [CGRect] {
         let w = max(size.width, 0), h = max(size.height, 0)
         let tall = h > w
@@ -106,6 +135,8 @@ struct TerminalPane: View {
     let focused: Bool
     /// 只有这一格：不用标出正在用的
     var single = false
+    /// 全屏时右上角的那一格：标题栏最右边是「退出全屏」（全屏前那个按钮在导航栏的同一处）
+    var exitFullScreen = false
     @State private var confirmingEnd = false
 
     var body: some View {
@@ -154,6 +185,10 @@ struct TerminalPane: View {
                     .accessibilityHint("关掉电脑上的这个会话")
             }
             TerminalMenu(session: session, inDeck: true)
+            if exitFullScreen {
+                Button { model.setTerminalFullScreen(false) } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                    .accessibilityLabel("退出全屏")
+            }
         }
         .font(.body)
         .foregroundStyle(.white)

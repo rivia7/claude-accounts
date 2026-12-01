@@ -163,6 +163,13 @@ final class AppModel {
             updatePolling()
         }
     }
+    /// 全屏显示终端（Mac App 的「全屏显示远程会话」，⌘⏎）：iPhone 上整页的终端收起导航栏、状态栏，右上角只留「收起键盘」「退出全屏」两个小按钮
+    /// （灵动岛、刘海旁边空着的那一截放得下时放在那里，不挡终端）；iPad 分栏时收起左边的会话列表、那一排页、导航栏（状态栏留着：iPad 上
+    /// 收起来顶上让出的反而更高），右边的几格铺满屏幕（右上角那一格的标题栏里多一个「退出全屏」）。只在看着终端时有（viewingTerminal）：返回、换页、断开最后一个都退出；
+    /// 点了通知换成别的会话、重新接入照样全屏
+    private(set) var terminalFullScreen = false
+    /// 现在全屏显示着终端：界面照它收起别的
+    var terminalFullScreenShown: Bool { terminalFullScreen && viewingTerminal }
     /// 分栏里最多同时显示几个终端（1、2、4：右上角选，记在这台手机上）
     var deckCells: Int {
         didSet {
@@ -867,6 +874,16 @@ final class AppModel {
     /// 有可换的终端（⇧⌘] / ⇧⌘[）：iPad 分栏里显示着不止一个
     var canCycleTerminals: Bool { wide && terminals.count > 1 }
 
+    /// 全屏显示看着的终端，或者退出全屏（terminalFullScreen）。没在看终端时不能全屏
+    func setTerminalFullScreen(_ on: Bool) {
+        terminalFullScreen = on && viewingTerminal
+    }
+
+    /// 终端的菜单、接着键盘时的 ⌘⏎：全屏显示 / 退出全屏
+    func toggleTerminalFullScreen() {
+        setTerminalFullScreen(!terminalFullScreenShown)
+    }
+
     /// 分栏的格子少了：留下正在用的那一格和前面的几格，别的断开
     private func fitDeck() {
         guard terminals.count > deckCells else { return }
@@ -890,6 +907,7 @@ final class AppModel {
         settleUntil = Date().addingTimeInterval(Self.detachSettle)
         terminals.removeAll { t in gone.contains { $0 === t } }
         if let f = terminal, gone.contains(where: { $0 === f }) { terminal = wide ? terminals.first : nil }
+        if !viewingTerminal { terminalFullScreen = false }
         if wide { refresh() }
     }
 
@@ -901,6 +919,7 @@ final class AppModel {
         for t in terminals { t.close() }
         terminals = []
         terminal = nil
+        terminalFullScreen = false
     }
 
     /// 结束一个远程启动的会话（列表里的「结束会话」，先问过一句）：开着它能操作、接着的终端时用那个终端结束；不然在后台接上它（不显示，

@@ -88,6 +88,11 @@ struct CcaApp: App {
                 Button("上一个远程会话") { delegate.model.cycleRemote(by: -1) }
                     .keyboardShortcut("[", modifiers: [.command, .shift])
                     .disabled(delegate.model.remoteTerminals.isEmpty)
+                // 只留正显示的这个终端，主窗口进入系统的全屏（AppModel.remoteFullScreen）；全屏时换成「退出全屏显示」。
+                // SwiftTerm 的视图不接带 ⌘ 的键，焦点在终端里时也到得了这里
+                Button(delegate.model.remoteFullScreenShown ? "退出全屏显示" : "全屏显示远程会话") { delegate.model.toggleRemoteFullScreen() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!delegate.model.canRemoteFullScreen)
             }
             CommandGroup(replacing: .help) {
                 Button("新手教程") {

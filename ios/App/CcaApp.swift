@@ -2,13 +2,14 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|cost-sessions|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|widgets|widgets-more` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|cost-sessions|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|widgets|widgets-more` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
 /// cost-sessions 是折合金额页滚到最下面的「最近的会话」、展开一个；
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
 /// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘；iPhone 上只留后接入的那一个）；
+/// terminal-full、deck-full 是 terminal、deck 再全屏显示；
 /// widgets、widgets-more 是照小组件的尺寸画的几个小组件（GlanceGallery，只在调试版里））。
 /// 截图、界面测试（`-test-…`，TestDriver）时不自己弹新手教程、更新了什么
 @main
@@ -60,7 +61,7 @@ struct CcaApp: App {
             }
         }
         // 接着键盘时的快捷键（iPad 的菜单栏里、按住 ⌘ 时列出来）：照 Mac App 的菜单——⌘R 刷新（手机上是重新取一次放上来的，和下拉一样）、
-        // 外观、⇧⌘] / ⇧⌘[ 换远程会话、⇧⌘/ 新手教程、⌘, 设置；另有 ⌘1～⌘5 换页（照底下那几页的先后）。终端接着键盘时带 ⌘ 的按键
+        // 外观、⇧⌘] / ⇧⌘[ 换远程会话、⌘⏎ 全屏显示、⇧⌘/ 新手教程、⌘, 设置；另有 ⌘1～⌘5 换页（照底下那几页的先后）。终端接着键盘时带 ⌘ 的按键
         // SwiftTerm 不收（pressesBegan 里跳过），照样到这里
         .commands {
             CommandGroup(replacing: .appSettings) {
@@ -84,6 +85,10 @@ struct CcaApp: App {
                 Button("上一个远程会话") { model.cycleTerminals(by: -1) }
                     .keyboardShortcut("[", modifiers: [.command, .shift])
                     .disabled(!model.canCycleTerminals)
+                // 看着终端时（iPhone 上那一页、iPad 分栏右边有终端）全屏显示 / 退出全屏，和 Mac App 的同一项
+                Button(model.terminalFullScreenShown ? "退出全屏显示" : "全屏显示远程会话") { model.toggleTerminalFullScreen() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!model.viewingTerminal)
                 Divider()
                 ForEach(Array(Self.pages.enumerated()), id: \.offset) { i, page in
                     Button(page.title) { model.tab = page.tab }
@@ -146,8 +151,9 @@ struct CcaApp: App {
         case "cost-sessions":
             // 折合金额页滚到最下面的「最近的会话」，展开一个
             model.costJumpToSessions = true
-        case "terminal":
+        case "terminal", "terminal-full":
             if let p = model.peers.first, let s = model.listing(p)?.sessions.first { model.attach(s, on: p, readOnly: false) }
+            if screen == "terminal-full" { model.setTerminalFullScreen(true) }
         case "launch":
             // 新建会话：头一台有启动器的电脑
             model.launchFor = model.peers.first { model.launcher($0) != nil }.map { LaunchTarget(peer: $0) }
@@ -185,7 +191,7 @@ struct CcaApp: App {
                let t = model.status(p)?.accounts.first(where: { $0.teamAliases.count >= 2 })?.teamAliases.last {
                 model.manage(.teamAliasAll(team: t.id, scope: nil), on: p)
             }
-        case "deck":
+        case "deck", "deck-full":
             // iPad 分栏：右边并排显示两个终端（演示里能接入的头两个会话；iPhone 上是推进去的整页终端，接着的只有后接入的那一个）
             model.deckCells = 2
             var n = 0
@@ -194,6 +200,11 @@ struct CcaApp: App {
                     model.attach(s, on: p, readOnly: false)
                     n += 1
                 }
+            }
+            // 全屏照人点的那样：两格先显示出来再全屏（和接入放在同一下里时，机器很忙的时候分栏收起左边那一栏会停在半截，截出来几格偏在右边）
+            if screen == "deck-full" {
+                try? await Task.sleep(for: .seconds(1))
+                model.setTerminalFullScreen(true)
             }
         #if DEBUG
         case "widgets", "widgets-more":

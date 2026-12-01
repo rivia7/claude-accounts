@@ -37,6 +37,7 @@ enum Snapshot {
         let size = sizeFromEnvironment() ?? NSSize(width: 1080, height: 720)
         window.setContentSize(size)
         window.orderBack(nil)
+        FullScreenWindow.native = false   // 全屏显示远程会话的场景只看排版：窗口进了系统的全屏就到另一个桌面去了
         model.refreshUsage(manual: false)
         model.refreshLive()
         // 第一次打开时的卡片教程先关掉（它自己有场景 tutorial）
@@ -45,6 +46,9 @@ enum Snapshot {
             for tip in TipCard.ID.allCases { guide.dismiss(tip) }
         }
         try? await Task.sleep(nanoseconds: 2_500_000_000)
+        // 演示模式的引导只记在内存里：连上时自己弹的（教程、更新了什么，看 SplitView 的 .task 和上面 finishTutorial 谁先）都关掉，
+        // 不然每张都盖着它（教程、更新了什么各有自己的场景）
+        guide.sheet = nil
 
         func first(_ t: ToolID, _ match: (Account) -> Bool) -> AccountRef? {
             model.accounts(t).first(where: match)?.ref
@@ -210,6 +214,14 @@ enum Snapshot {
             Scene(name: "remote-tabs-list") { m in
                 m.selection = .remoteSessions
                 m.showRemoteList()
+            },
+            // 全屏显示一个终端（只看排版：截图时窗口不进系统的全屏，工具栏照常在），再让它断开（终端上面那一条：重新接入、关闭、退出全屏）
+            Scene(name: "remote-terminal-full") { m in
+                if let t = m.remoteTerminals.first { m.showRemoteTerminal(t) }
+                m.setRemoteFullScreen(true)
+            },
+            Scene(name: "remote-terminal-full-ended") { m in
+                m.remoteTerminal?.close()
             },
             Scene(name: "remote-off") { m in
                 m.closeAllRemoteTerminals()

@@ -4,20 +4,36 @@ import SwiftUI
 /// 「远程会话」一页（PROTOCOL 9）：这台 Mac 上和配对过的机器上可以接入的会话、配对过的机器；接入一个会话就是在这一页里开一块终端
 /// （`cca remote attach` 跑在 App 开的伪终端上，SwiftTerm 画）。有哪些会话、接不接得上、对方让做什么都是 cca 给的，这里不重算。
 /// 可以同时接着几个：开着终端时页顶多出一排（`RemoteTabStrip`：会话列表、每个终端各一格），点哪个显示哪个，别的照样接着。
+/// 全屏显示（`AppModel.remoteFullScreenShown`）时只留终端：页顶那一排、终端上面那一行都收起来，整块是终端的黑底，窗口的标题换成这个会话
+/// （鼠标移到屏幕顶上、工具栏出来时看得到）。侧栏、工具栏、页顶的提示条在 MainWindow.swift 里收。
 /// 只有 cca 有远程会话（`hello.remote`）时侧栏才列这一页。
 struct RemoteSessionsPage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let full = model.remoteFullScreenShown
+        let shown = model.remoteTerminal
         VStack(spacing: 0) {
-            if !model.remoteTerminals.isEmpty { RemoteTabStrip() }
-            if let t = model.remoteTerminal {
+            if !model.remoteTerminals.isEmpty, !full { RemoteTabStrip() }
+            if let t = shown {
                 RemoteTerminalPane(terminal: t).id(t.id)
             } else {
                 RemoteSessionList()
             }
         }
-        .navigationTitle("远程会话")
+        .background { if full { Color(nsColor: TerminalSurface.background).ignoresSafeArea() } }
+        .navigationTitle(full ? shown.map { nonEmpty(Texts.remoteTitle($0.session)) ?? $0.session.short } ?? "远程会话" : "远程会话")
+        .navigationSubtitle(full ? shown.map { model.remotePlace($0) } ?? "" : "")
+    }
+}
+
+extension AppModel {
+    /// 一个终端在哪：哪台机器、哪个 Team、文件夹、会话里的程序设的标题（终端上面那一行的第二行，全屏时窗口的副标题）
+    func remotePlace(_ terminal: RemoteTerminal) -> String {
+        let s = terminal.session
+        let team = s.team.map { t in teams.first { $0.id == t }.map { "「\($0.name)」" } ?? "Team" }
+        return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", team, nonEmpty(s.cwd), nonEmpty(terminal.title)]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -897,32 +913,38 @@ struct RemoteLaunchSheet: View {
 
 // MARK: 终端
 
-/// 显示一个终端时的这一页：上面一行是哪个会话、在哪台机器，右边「断开」（断开并关掉这一个，别的照样接着）；下面整块是终端。
+/// 显示一个终端时的这一页：上面一行是哪个会话、在哪台机器，右边「全屏」「断开」（断开并关掉这一个，别的照样接着）；下面整块是终端。
 /// 会话自己结束、连接断了时终端留着（看得到最后的输出），上面说一句怎么了，可以重新接入或者关掉它。
+/// 全屏显示时上面那一行收起来，终端铺满（不留圆角和外面那一圈）；结束了、断了的那一句换成终端上面的一条（`fullScreenNotice`）。
+/// 终端的视图一直在同一个位置上（前面那一块是可有可无的一项），全屏进出时不重建、不断开、键盘焦点还在它上面
 private struct RemoteTerminalPane: View {
     @Environment(AppModel.self) private var model
     let terminal: RemoteTerminal
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            ended
+        let full = model.remoteFullScreenShown
+        VStack(alignment: .leading, spacing: full ? 0 : 12) {
+            if full {
+                fullScreenNotice
+            } else {
+                header
+                ended
+            }
             TerminalHost(terminal: terminal)
                 .padding(8)
                 .background(Color(nsColor: TerminalSurface.background))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.quaternary))
+                .clipShape(RoundedRectangle(cornerRadius: full ? 0 : 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.quaternary).opacity(full ? 0 : 1))
                 .accessibilityLabel("终端：" + Texts.remoteTitle(terminal.session))
         }
-        .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 20)
+        .padding(.horizontal, full ? 0 : 20).padding(.top, full ? 0 : 16).padding(.bottom, full ? 0 : 20)
+        // 点了「全屏」「退出全屏」的按钮以后键盘焦点放回终端，接着打字
+        .onChange(of: full) { _, _ in
+            DispatchQueue.main.async { (terminal.surface as? TerminalSurface)?.focus() }
+        }
     }
 
-    private var place: String {
-        let s = terminal.session
-        let team = s.team.map { t in model.teams.first { $0.id == t }.map { "「\($0.name)」" } ?? "Team" }
-        return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", team, nonEmpty(s.cwd), nonEmpty(terminal.title)]
-            .compactMap { $0 }.joined(separator: " · ")
-    }
+    private var place: String { model.remotePlace(terminal) }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -947,11 +969,50 @@ private struct RemoteTerminalPane: View {
                 SectionAction("关闭", systemImage: "xmark.circle") { model.closeRemoteTerminal(terminal) }
                     .help("关闭这个终端（不保留最后的输出）")
             } else {
+                SectionAction("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { model.setRemoteFullScreen(true) }
+                    .help("全屏显示这个终端，侧栏和工具栏都收起来（⌘⏎）。再按 ⌘⏎ 退出全屏")
                 SectionAction("断开", systemImage: "xmark.circle") { model.closeRemoteTerminal(terminal) }
                     .help("断开并关闭这个终端；会话会继续运行，其他终端仍保持接入")
             }
         }
         .frame(minHeight: 36)
+    }
+
+    /// 全屏时终端上面那一条：会话结束了、连接断了、终端没打开时说一句（和平时那一行同样的说法），带「重新接入」（还在列表里、接得上时）、
+    /// 「关闭」（有别的终端开着时换到旁边那个，照样全屏）、「退出全屏」。接着的时候没有这一条，整块都是终端。字照终端的黑底画
+    @ViewBuilder
+    private var fullScreenNotice: some View {
+        let failure: String? = { if case .failed(let m) = terminal.status { return m } else { return nil } }()
+        if terminal.hasEnded {
+            HStack(spacing: 12) {
+                Image(systemName: failure == nil ? "info.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(failure == nil ? Color.secondary : Color.red)
+                Text(failure.map { "无法打开终端：" + $0 } ?? endedText)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let s = model.remote.doc?.session(terminal.session.id), s.attachable {
+                    Button("重新接入") { model.attachRemote(s, readOnly: terminal.readOnly) }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("关闭") { model.closeRemoteTerminal(terminal) }
+                    .buttonStyle(.bordered)
+                    .help("关闭这个终端（不保留最后的输出）")
+                Button("退出全屏") { model.setRemoteFullScreen(false) }
+                    .buttonStyle(.bordered)
+                    .help("退出全屏显示（⌘⏎）")
+            }
+            .font(.callout)
+            .controlSize(.small)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(Color.white.opacity(0.08))
+            .environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    private var endedText: String {
+        guard case .ended(let code) = terminal.status else { return "" }
+        return Texts.remoteEnded(code: code, closedByUser: terminal.closedByUser, listed: model.remote.doc?.session(terminal.session.id) != nil)
     }
 
     @ViewBuilder

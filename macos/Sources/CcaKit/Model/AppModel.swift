@@ -259,6 +259,7 @@ final class AppModel {
             reconcileRemotePolling()
             if selection == .office { refreshLiveIfStale() }
             if selection == .clientUpdates { refreshClientUpdates() }
+            if selection != .remoteSessions { remoteFullScreen = false }
         }
     }
 
@@ -2070,6 +2071,14 @@ final class AppModel {
     /// 占一处接入（窗口大小要照顾它）；接着别的机器的那些断线时各自重试，都要问 Team 的服务器，而服务器给每台设备限了流
     static let remoteTerminalLimit = 100
     @ObservationIgnored private var remoteAgain = false
+    /// 全屏显示远程会话（终端上面那一行的「全屏」、显示菜单里的「全屏显示远程会话」⌘⏎）：主窗口进入系统的全屏，只留正显示的这个终端——
+    /// 侧栏、页顶那一排、终端上面那一行、页顶的提示条都收起来，工具栏要把鼠标移到屏幕顶上才出来。只在「远程会话」页显示着一个终端时有：
+    /// 回到会话列表、换到别的页、关掉最后一个终端、主窗口关了都退出（换到另一个终端、重新接入照样全屏）。界面照 `remoteFullScreenShown`
+    private(set) var remoteFullScreen = false
+    /// 现在全屏显示着一个终端：界面照它收起别的，主窗口照它进出系统的全屏
+    var remoteFullScreenShown: Bool { remoteFullScreen && canRemoteFullScreen }
+    /// 能全屏显示：「远程会话」页正显示着一个终端（显示菜单里那一项亮不亮）
+    var canRemoteFullScreen: Bool { selection == .remoteSessions && remoteTerminal != nil }
 
     var remoteVisible: Bool { mainVisible && selection == .remoteSessions }
 
@@ -2469,19 +2478,39 @@ final class AppModel {
         hooks.showMainWindow()
     }
 
-    /// 回到会话列表：开着的终端照样接着
+    /// 回到会话列表：开着的终端照样接着（全屏显示着的退出全屏）
     func showRemoteList() {
         remoteShown = nil
+        remoteFullScreen = false
         selection = .remoteSessions
     }
 
+    /// 全屏显示正显示的这个终端，或者退出全屏（`remoteFullScreen`）。没在显示终端时不能全屏
+    func setRemoteFullScreen(_ on: Bool) {
+        let was = remoteFullScreenShown
+        remoteFullScreen = on && canRemoteFullScreen
+        if remoteFullScreenShown, !was { showToast("按 ⌘⏎ 退出全屏", .info) }
+    }
+
+    /// 显示菜单里的「全屏显示远程会话 / 退出全屏显示」（⌘⏎）
+    func toggleRemoteFullScreen() {
+        setRemoteFullScreen(!remoteFullScreenShown)
+    }
+
     /// 在「会话列表、各个终端」这一排里往后（+1）、往前（-1）换一个，到头了转回来。没有开着的终端时什么都不做。
-    /// 在别的页时只是先到这一页（显示的还是上次那个）：不然等于跳过了一个没看见的
+    /// 在别的页时只是先到这一页（显示的还是上次那个）：不然等于跳过了一个没看见的。全屏显示时只在开着的终端之间换（不换到会话列表，
+    /// 那一排收起来了），换过去的照样全屏
     func cycleRemote(by step: Int) {
         guard !remoteTerminals.isEmpty else { return }
         guard selection == .remoteSessions else {
             selection = .remoteSessions
             hooks.showMainWindow()
+            return
+        }
+        if remoteFullScreenShown {
+            let n = remoteTerminals.count
+            guard n > 1, let now = remoteTerminals.firstIndex(where: { $0.id == remoteShown }) else { return }
+            showRemoteTerminal(remoteTerminals[((now + step) % n + n) % n])
             return
         }
         let n = remoteTerminals.count + 1   // 第 0 个是会话列表
@@ -2490,12 +2519,14 @@ final class AppModel {
         if next == 0 { showRemoteList() } else { showRemoteTerminal(remoteTerminals[next - 1]) }
     }
 
-    /// 主窗口关了（不是被挡住、最小化）：没人看着的终端都断开，免得它们一直各占着一处接入（会话的窗口大小还得照顾它们）
+    /// 主窗口关了（不是被挡住、最小化）：没人看着的终端都断开，免得它们一直各占着一处接入（会话的窗口大小还得照顾它们）；全屏显示也退出
     func mainWindowClosed() {
         for t in remoteTerminals { t.close() }
+        remoteFullScreen = false
     }
 
-    /// 关掉一个终端（不说是哪个就是正显示的那个；还接着的话先断开）。关的是正显示的：换到它旁边的那个，一个都不剩就回到列表。
+    /// 关掉一个终端（不说是哪个就是正显示的那个；还接着的话先断开）。关的是正显示的：换到它旁边的那个（全屏显示着的照样全屏），
+    /// 一个都不剩就回到列表（退出全屏）。
     /// 列表只查一次：还接着的等进程真的退出时查（`onEnd`：那时这一处接入才算走了），早就结束了的现在查
     func closeRemoteTerminal(_ terminal: RemoteTerminal? = nil) {
         guard let t = terminal ?? remoteTerminal, let i = remoteTerminals.firstIndex(where: { $0 === t }) else { return }
@@ -2505,6 +2536,7 @@ final class AppModel {
         if remoteShown == t.id {
             remoteShown = remoteTerminals.isEmpty ? nil : remoteTerminals[min(i, remoteTerminals.count - 1)].id
         }
+        if remoteTerminals.isEmpty { remoteFullScreen = false }
         if ended { refreshRemote(manual: true) }
     }
 
@@ -2513,6 +2545,7 @@ final class AppModel {
         for t in remoteTerminals { t.close() }
         remoteTerminals = []
         remoteShown = nil
+        remoteFullScreen = false
     }
 
     // MARK: 折合金额（PROTOCOL 2.2、3.5）

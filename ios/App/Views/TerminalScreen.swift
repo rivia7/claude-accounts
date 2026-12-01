@@ -2,8 +2,9 @@ import CcaRemoteKit
 import SwiftUI
 
 /// 一个会话的终端：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，可以重新接入。
-/// 返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里换一种接法（只看 / 操作：重新接入）、断开。
-/// 远程启动的会话另有「结束会话」（先问一句）。
+/// 返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里全屏显示、换一种接法（只看 / 操作：重新接入）、断开。
+/// 远程启动的会话另有「结束会话」（先问一句）。全屏显示（AppModel.terminalFullScreen）时导航栏、状态栏都收起来，只留终端和右上角的
+/// 两个小按钮（FullScreenControls）
 /// iPad 分栏时不用这一页：终端在「远程会话」右边的格子里（TerminalDeck 的 TerminalPane，用这里的 TerminalStatusBar、TerminalMenu）
 struct TerminalScreen: View {
     @Environment(AppModel.self) private var model
@@ -11,16 +12,36 @@ struct TerminalScreen: View {
     @State private var confirmingEnd = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            TerminalStatusBar(session: session)
-            TerminalHost(session: session)
-                .background(Color(uiColor: TerminalSurface.background))
-                .accessibilityLabel("终端：" + Texts.sessionTitle(session.session))
+        let full = model.terminalFullScreenShown
+        GeometryReader { geo in
+            let ear = FullScreenControls.ear(geo.safeAreaInsets)
+            VStack(spacing: 0) {
+                // 全屏、旁边没有空着的那一截（没有灵动岛、刘海的 iPhone，iPad 上窄的那种）：顶上一条细的放那两个小按钮
+                if full, ear == nil {
+                    FullScreenControls(session: session)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                }
+                TerminalStatusBar(session: session, closable: full)
+                TerminalHost(session: session)
+                    .background(Color(uiColor: TerminalSurface.background))
+                    .accessibilityLabel("终端：" + Texts.sessionTitle(session.session))
+            }
+            .overlay {
+                if full, let ear { FullScreenControls(session: session, ear: ear, insets: geo.safeAreaInsets) }
+            }
         }
-        .background(Color(uiColor: TerminalSurface.background).ignoresSafeArea(edges: .bottom))
+        .background(Color(uiColor: TerminalSurface.background).ignoresSafeArea(edges: full ? .all : .bottom))
         .navigationBarTitleDisplayMode(.inline)
         // 看着终端时底下那一排（几页）收起来：返回到列表再换页
         .toolbar(.hidden, for: .tabBar)
+        // 全屏：导航栏、状态栏收起来，底下那一道横条过一会儿自己淡掉
+        .toolbar(full ? .hidden : .automatic, for: .navigationBar)
+        // 状态栏只在 iPhone 上收：iPad 上（分屏分窄了才用这一页）收起状态栏以后顶上让出的反而更高（SessionsSplit）
+        .statusBarHidden(full && UIDevice.current.userInterfaceIdiom == .phone)
+        .persistentSystemOverlays(full ? .hidden : .automatic)
+        .animation(.snappy(duration: 0.25), value: full)
         // 整页是黑底的终端：这一页的导航栏也是深色（App 是浅色时也一样，和 Mac App 里终端固定深色外观是一个道理）
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbarBackground(Color(uiColor: TerminalSurface.background), for: .navigationBar)
@@ -60,8 +81,9 @@ struct TerminalScreen: View {
 }
 
 /// 终端的菜单（整页终端的右上角；iPad 分栏里每一格的右上角，inDeck）：快捷键（这个会话的工具常用的，和软键盘上面那一排的
-/// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；
-/// 整页的终端断开以后回到列表，分栏里拿掉这一格）。接着的只有显示着的这几个，没有可以换过去的别的终端
+/// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、换一种接法（那台电脑
+/// 只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）。接着的只有显示着的这几个，
+/// 没有可以换过去的别的终端
 struct TerminalMenu: View {
     @Environment(AppModel.self) private var model
     let session: TerminalSession
@@ -83,6 +105,13 @@ struct TerminalMenu: View {
                 }
             }
             Section {
+                Button { model.toggleTerminalFullScreen() } label: {
+                    if model.terminalFullScreenShown {
+                        Label("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left")
+                    } else {
+                        Label("全屏显示", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                }
                 if !session.session.info.viewOnly, !session.isClosed {
                     Button { model.attach(session.session, on: session.peer, readOnly: !session.readOnly) } label: {
                         Label(session.readOnly ? "改成可以操作（重新接入）" : "改成只看（重新接入）", systemImage: session.readOnly ? "keyboard" : "eye")
@@ -100,7 +129,7 @@ struct TerminalMenu: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint("快捷键、改成只看或可以操作、断开")
+        .accessibilityHint("快捷键、全屏显示、改成只看或可以操作、断开")
     }
 
     /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）
@@ -114,10 +143,80 @@ struct TerminalMenu: View {
     }
 }
 
+/// 全屏的整页终端的两个小按钮：收起键盘（能打字时，和导航栏里的那个一样）、退出全屏。放在状态栏收起来以后空着的那一截里，不挡终端：
+/// 有灵动岛、刘海的 iPhone 竖着时在顶上灵动岛、刘海的右边（ear 是 .top），横着时在右边那一截里竖着排（.trailing，离开圆角）；
+/// 旁边没有空着的（没有刘海的 iPhone、iPad 上窄的那种）放在终端上面细的一条里（ear 是 nil，TerminalScreen 摆）
+struct FullScreenControls: View {
+    @Environment(AppModel.self) private var model
+    let session: TerminalSession
+    var ear: Edge? = nil
+    /// 这一页的安全区（TerminalScreen 量的）：下面铺满整个屏幕的那一层不顾安全区，它自己量到的是 0
+    var insets = EdgeInsets()
+
+    private static let size: CGFloat = 28
+    private static let gap: CGFloat = 6
+
+    /// 这一页的安全区里放得下这两个按钮的那一截：竖着的 iPhone 顶上（灵动岛、刘海那么高），横着的右边；都没有是 nil
+    static func ear(_ insets: EdgeInsets) -> Edge? {
+        insets.top >= 40 ? .top : insets.trailing >= 40 ? .trailing : nil
+    }
+
+    var body: some View {
+        if let ear {
+            GeometryReader { geo in
+                let inset = insets
+                let n = CGFloat(typing ? 2 : 1)
+                let long = n * Self.size + (n - 1) * Self.gap
+                if ear == .top {
+                    // 和状态栏右边那几个图标一样高；离右边多远照顶上那一截有多高（屏幕的圆角跟着大：刘海的 44 留 13，灵动岛的 62 留 19），
+                    // 刘海旁边那一截窄（44 的那种只有 80 多宽）也放得下两个
+                    HStack(spacing: Self.gap) { buttons }
+                        .position(x: geo.size.width - inset.trailing - (inset.top * 0.3).rounded() - long / 2, y: inset.top / 2)
+                } else {
+                    VStack(spacing: Self.gap) { buttons }
+                        .position(x: geo.size.width - inset.trailing / 2, y: inset.top + 40 + long / 2)
+                }
+            }
+            .ignoresSafeArea()
+        } else {
+            HStack(spacing: Self.gap) { buttons }
+        }
+    }
+
+    /// 能打字（不是只看的、接着）：和导航栏里一样有「收起键盘」
+    private var typing: Bool { !session.readOnly && session.isOpen }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if typing {
+            button("keyboard.chevron.compact.down", "收起键盘") { session.hideKeyboard() }
+        }
+        button("arrow.down.right.and.arrow.up.left", "退出全屏") { model.setTerminalFullScreen(false) }
+    }
+
+    /// 玻璃的圆按钮，正好 size 那么大（.buttonStyle(.glass) 四周还要加一圈，摆的位置就对不上了）
+    private func button(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: Self.size, height: Self.size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .environment(\.colorScheme, .dark)
+        .accessibilityLabel(label)
+    }
+}
+
 /// 终端上面那一句：正在接入、断了在重新连接、结束了（会话自己退出、退出码不是 0 的说退出码）；断了的可以「重新接入」。接着时没有这一行；
 /// 回到前台以后的几秒里正在重新接上时也没有（TerminalSession.quietlyReconnecting：很快接上的话看不出断过）
 struct TerminalStatusBar: View {
+    @Environment(AppModel.self) private var model
     let session: TerminalSession
+    /// 全屏的整页终端（右上角的菜单收起来了）：断了、结束了的另有「关闭」，和 Mac App 全屏时终端上面那一行一样
+    var closable = false
 
     var body: some View {
         if let text = Texts.linkState(session.state), !session.quietlyReconnecting {
@@ -136,6 +235,11 @@ struct TerminalStatusBar: View {
                     }
                     .buttonStyle(.glass)
                     .controlSize(.small)
+                }
+                if closable, session.isClosed {
+                    Button("关闭") { model.closeTerminal(session) }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
                 }
             }
             .foregroundStyle(.white.opacity(0.85))

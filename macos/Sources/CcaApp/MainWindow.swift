@@ -48,15 +48,24 @@ struct MainWindow: View {
 struct SplitView: View {
     @Environment(AppModel.self) private var model
     @Environment(Guide.self) private var guide
+    /// 侧栏开着还是收着（用户自己点的）。全屏显示远程会话时只显示右边那一栏，退出全屏照这个放回来
+    private let columns = State(initialValue: NavigationSplitViewVisibility.automatic)
 
     var body: some View {
-        NavigationSplitView {
+        // 全屏显示远程会话（AppModel.remoteFullScreenShown）：侧栏收起、工具栏上收起侧栏的按钮拿掉，主窗口进入系统的全屏，工具栏要把
+        // 鼠标移到屏幕顶上才出来（FullScreenWindow）
+        let full = model.remoteFullScreenShown
+        NavigationSplitView(columnVisibility: Binding(get: { full ? .detailOnly : columns.wrappedValue },
+                                                      set: { if !full { columns.wrappedValue = $0 } })) {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 250, ideal: 290, max: 380)
+                .toolbar(removing: full ? .sidebarToggle : nil)
         } detail: {
             DetailColumn()
         }
         .toolbar { MainToolbar() }
+        .windowToolbarFullScreenVisibility(full ? .onHover : .automatic)
+        .background(FullScreenWindow(on: full) { model.setRemoteFullScreen(false) })
         // 第一次连上 cca 时打开卡片教程（按 Esc 关掉也算看过，以后从“帮助”菜单、工具栏的问号再看）；
         // 升级后第一次打开时给这几个版本更新了什么（“帮助”菜单的「更新说明」能再看）
         .sheet(item: Binding(get: { guide.sheet }, set: { if $0 == nil { guide.dismissSheet() } })) { s in
@@ -109,8 +118,127 @@ struct DetailColumn: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            TopBanners()
+            // 全屏显示远程会话时只有终端：提示条退出全屏再看
+            if !model.remoteFullScreenShown { TopBanners() }
         }
+    }
+}
+
+/// 全屏显示远程会话时主窗口进出系统的全屏（AppModel.remoteFullScreenShown）。要全屏时窗口还不是全屏才进，记着是这里进的；
+/// 不要了只退出这里进的那一次（用户先点了绿色按钮自己进的全屏，收起来的东西放回来就行，窗口还是全屏）。用户自己退出了系统的全屏
+/// （绿色按钮、⌃⌘F、显示菜单）：全屏显示也跟着退出（`exited`）。窗口正在进出全屏的动画里时不动，动画完了再照现在要的对一遍
+struct FullScreenWindow: NSViewRepresentable {
+    /// 截图模式（Snapshot）不进系统的全屏：窗口在别的窗口后面截，进了全屏就到另一个桌面去了
+    static var native = true
+    let on: Bool
+    let exited: () -> Void
+
+    func makeNSView(context: Context) -> FullScreenView {
+        let v = FullScreenView()
+        v.exited = exited
+        return v
+    }
+
+    func updateNSView(_ v: FullScreenView, context: Context) {
+        v.exited = exited
+        v.want(on && FullScreenWindow.native)
+    }
+
+    static func dismantleNSView(_ v: FullScreenView, coordinator: ()) {
+        v.stop()
+    }
+}
+
+final class FullScreenView: NSView {
+    var exited: (() -> Void)?
+    /// 现在要不要全屏
+    private var wanted = false
+    /// 系统的全屏是这里进的（退出全屏显示时要退出来）
+    private var ours = false
+    /// 这一回要全屏时已经让窗口进过一次（进不去就不再试，只在窗口里收起别的）
+    private var tried = false
+    /// 这里正让窗口退出系统的全屏（退出来的不是用户自己点的）
+    private var leaving = false
+    /// 正在进出全屏的动画里；进出失败时系统不发通知，过一会儿自己不等了（movement）
+    private var moving = false
+    private var movement = 0
+    private var tokens: [NSObjectProtocol] = []
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stop()
+        guard let w = window else { return }
+        let nc = NotificationCenter.default
+        let events: [(Notification.Name, (FullScreenView) -> Void)] = [
+            (NSWindow.willEnterFullScreenNotification, { $0.began() }),
+            (NSWindow.willExitFullScreenNotification, { $0.began() }),
+            (NSWindow.didEnterFullScreenNotification, { $0.moving = false; $0.settle() }),
+            (NSWindow.didExitFullScreenNotification, { $0.left() }),
+        ]
+        for (name, act) in events {
+            tokens.append(nc.addObserver(forName: name, object: w, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { act(self) } }
+            })
+        }
+        settle()
+    }
+
+    func want(_ on: Bool) {
+        guard on != wanted else { return }
+        wanted = on
+        settle()
+    }
+
+    func stop() {
+        for t in tokens { NotificationCenter.default.removeObserver(t) }
+        tokens.removeAll()
+    }
+
+    private var isFull: Bool { window?.styleMask.contains(.fullScreen) == true }
+
+    private func settle() {
+        guard let w = window, !moving else { return }
+        if wanted {
+            guard !isFull, !tried else { return }
+            tried = true
+            ours = true
+            w.toggleFullScreen(nil)
+        } else {
+            tried = false
+            if ours, isFull {
+                leaving = true
+                w.toggleFullScreen(nil)
+            }
+            ours = false
+        }
+    }
+
+    private func began() {
+        moving = true
+        movement += 1
+        let n = movement
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.moving, self.movement == n else { return }
+            self.moving = false
+            self.settle()
+        }
+    }
+
+    /// 退出了系统的全屏：不是这里让退的、这里还要全屏，就是用户自己退出来的（绿色按钮、⌃⌘F），全屏显示也不要了
+    private func left() {
+        moving = false
+        ours = false
+        let byUser = !leaving
+        leaving = false
+        if wanted, byUser {
+            exited?()
+        } else {
+            settle()
+        }
+    }
+
+    deinit {
+        for t in tokens { NotificationCenter.default.removeObserver(t) }
     }
 }
 
@@ -243,12 +371,23 @@ struct UpdateBanner: View {
     }
 }
 
-/// 工具栏：刷新、同步路由器（配置了路由器才有）、“＋”菜单、新手教程。
+/// 工具栏：刷新、同步路由器（配置了路由器才有）、“＋”菜单、新手教程；全屏显示远程会话时前面多一个「退出全屏」
+/// （工具栏这时收着，鼠标移到屏幕顶上才出来）。
 struct MainToolbar: ToolbarContent {
     @Environment(AppModel.self) private var model
     @Environment(Guide.self) private var guide
 
     var body: some ToolbarContent {
+        if model.remoteFullScreenShown {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    model.setRemoteFullScreen(false)
+                } label: {
+                    Label("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+                .help("退出全屏显示（⌘⏎）")
+            }
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 model.refreshAll()

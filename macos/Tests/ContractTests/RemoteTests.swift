@@ -425,6 +425,36 @@ func remoteProtocolTests() {
     m.selection = .office
     m.showRemoteTerminal(m.remoteTerminals[0])
     check("换到一个终端：回到这一页、显示它", m.selection == .remoteSessions && m.remoteTerminal?.session.id == viewOnly.id)
+
+    // 全屏显示：只在这一页显示着一个终端时有；换终端、关掉正显示的那个照样全屏，回到列表、换页、关掉最后一个、主窗口关了都退出
+    check("显示着终端：能全屏，还没全屏", m.canRemoteFullScreen && !m.remoteFullScreenShown)
+    m.toggleRemoteFullScreen()
+    check("全屏显示（⌘⏎）：说一声怎么退出", m.remoteFullScreenShown && m.toast?.text.contains("⌘⏎") == true, "\(String(describing: m.toast))")
+    m.cycleRemote(by: 1)
+    let fs1 = m.remoteTerminal?.session.id
+    m.cycleRemote(by: 1)
+    check("全屏时只在终端之间换（不换到会话列表），换过去的照样全屏",
+          fs1 == far.id && m.remoteTerminal?.session.id == viewOnly.id && m.remoteFullScreenShown)
+    m.cycleRemote(by: -1)
+    check("全屏时往前换：转到最后一个", m.remoteTerminal?.session.id == far.id && m.remoteFullScreenShown)
+    m.toggleRemoteFullScreen()
+    check("再按一次：退出全屏，显示的还是这个终端", !m.remoteFullScreenShown && !m.remoteFullScreen && m.remoteTerminal?.session.id == far.id)
+    m.setRemoteFullScreen(true)
+    m.showRemoteList()
+    check("回到会话列表：退出全屏", !m.remoteFullScreen && !m.remoteFullScreenShown && !m.canRemoteFullScreen)
+    m.setRemoteFullScreen(true)
+    m.toggleRemoteFullScreen()
+    check("会话列表不能全屏", !m.remoteFullScreen)
+    m.showRemoteTerminal(m.remoteTerminals[0])
+    m.setRemoteFullScreen(true)
+    m.selection = .office
+    let leftFull = m.remoteFullScreen
+    m.selection = .remoteSessions
+    check("换到别的页：退出全屏；回来不自己全屏", !leftFull && !m.remoteFullScreenShown && m.remoteTerminal?.session.id == viewOnly.id)
+    m.selection = .office
+    m.setRemoteFullScreen(true)
+    check("别的页不能全屏", !m.remoteFullScreen && !m.canRemoteFullScreen)
+    m.selection = .remoteSessions
     check("开着的终端那一排里的名字：带上文件夹的最后一段", Texts.remoteTab(far) == "Claude Code · 工作 · api" && Texts.remoteTab(viewOnly) == "Codex · dave · jobs",
           Texts.remoteTab(far) + " / " + Texts.remoteTab(viewOnly))
     let offline = m.remote.doc!.sessions.first { !$0.attachable }!
@@ -432,9 +462,11 @@ func remoteProtocolTests() {
     check("cca 说接不上的会话不接", m.remoteTerminals.count == 2 && m.remoteTerminal?.session.id == viewOnly.id)
 
     // 关掉一个：别的照样接着
+    m.setRemoteFullScreen(true)
     m.closeRemoteTerminal()
     check("关掉正显示的那个：断开它，换到旁边的一个，别的照样接着",
           second.closed == 1 && m.remoteTerminals.map { $0.session.id } == [far.id] && m.remoteTerminal?.session.id == far.id && third.closed == 0)
+    check("全屏时关掉正显示的那个：换到的那个照样全屏", m.remoteFullScreenShown)
     // 没量好大小就关掉
     m.attachRemote(viewOnly, readOnly: true)
     let pending = m.remoteTerminal!
@@ -463,8 +495,10 @@ func remoteProtocolTests() {
     for s in extra { if let x = m.remoteTerminal(for: s) { m.closeRemoteTerminal(x) } }
     check("一个个关掉：剩下原来那一个，显示的换成它", m.remoteTerminals.map { $0.session.id } == [far.id] && m.remoteTerminal?.session.id == far.id)
     let lone = m.remoteTerminals[0]
+    m.setRemoteFullScreen(true)
     m.closeRemoteTerminal()
     check("关掉最后一个：回到会话列表，它的进程断开", m.remoteTerminals.isEmpty && m.remoteTerminal == nil && m.remoteShown == nil && third.closed == 1 && lone.closedByUser)
+    check("全屏时关掉最后一个：退出全屏", !m.remoteFullScreen && !m.remoteFullScreenShown)
     third.emit(.exited(0))
     m.attachRemote(far, readOnly: false)
     m.remoteTerminal?.resize(cols: 80, rows: 24)
@@ -474,7 +508,10 @@ func remoteProtocolTests() {
     m.attachRemote(viewOnly, readOnly: true)
     m.remoteTerminal?.resize(cols: 80, rows: 24)
     let fourth = t.terminals.last!
+    m.setRemoteFullScreen(true)
+    let fullBeforeClose = m.remoteFullScreenShown
     m.mainWindowClosed()
+    check("全屏时主窗口关了：退出全屏", fullBeforeClose && !m.remoteFullScreen)
     check("主窗口关了：开着的终端都断开（终端留着，看得到最后的输出）",
           fifth.closed == 1 && fourth.closed == 1 && fourth.arguments == ["remote", "attach", "-r", viewOnly.id] && m.remoteTerminals.count == 2)
     fifth.emit(.exited(0)); fourth.emit(.exited(0))
