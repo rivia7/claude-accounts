@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.13", title: "能换成私有版，也能换回公开版", points: [
+            .init(symbol: "lock.shield",
+                  text: "设置里新加「cca 版本」一节：有维护者私有仓库的 GitHub 令牌时，点「换成私有版…」就换成私有版（版本号多一段，像 3.8.13.1），以后从私有仓库自动更新。"),
+            .init(symbol: "key",
+                  text: "令牌存进钥匙串，只发给 GitHub；过期了、被撤销了，窗口顶上会提示，点「重新输入令牌…」换一个就好。"),
+            .init(symbol: "arrow.uturn.backward",
+                  text: "随时能点「换回公开版…」换成公开仓库最新的版本，可以顺便删掉令牌；终端里是 cca update private、cca update public。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "没有令牌的什么都不用做，照常从公开仓库更新。更新 cca 就行，Team 的服务器不用更新；iPhone 上要等 App 更新才标得出私有版。"),
+        ]),
         ReleaseNote(version: "3.8.12", title: "状态栏里显示本次金额，折合金额算得更全", points: [
             .init(symbol: "dollarsign.circle",
                   text: "cca 启动的 Claude Code、Antigravity 会话，状态栏里显示本次金额（你自己设的状态栏接在后面），Codex 的底栏加上 5 小时和每周的额度；不想要可以在设置里关掉。"),
