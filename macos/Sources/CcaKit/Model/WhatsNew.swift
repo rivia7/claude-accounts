@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.14", title: "远程会话能全屏显示，会话用量单独一页", points: [
+            .init(symbol: "arrow.up.left.and.arrow.down.right",
+                  text: "「远程会话」页终端上方点「全屏」或按 ⌘⏎，终端铺满整个屏幕，侧栏、页签都收起来；⇧⌘] / ⇧⌘[ 换终端，再按 ⌘⏎ 退出。"),
+            .init(symbol: "list.bullet.rectangle",
+                  text: "折合金额页最下面的「最近的会话」改叫「会话用量」，挪到侧栏「折合金额」下面单独一项，按 Claude、ChatGPT、Antigravity 分开列。"),
+            .init(symbol: "iphone",
+                  text: "iPhone 的终端页菜单里也有「全屏显示」，iPad 分栏几格一起铺满；「会话用量」在折合金额页上点进去看。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "更新 cca 就行，Team 的服务器不用更新；iPhone、iPad 上要等 App 更新才有这些。"),
+        ]),
         ReleaseNote(version: "3.8.13", title: "能换成私有版，也能换回公开版", points: [
             .init(symbol: "lock.shield",
                   text: "设置里新加「cca 版本」一节：有维护者私有仓库的 GitHub 令牌时，点「换成私有版…」就换成私有版（版本号多一段，像 3.8.13.1），以后从私有仓库自动更新。"),

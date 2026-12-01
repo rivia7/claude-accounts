@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 11, date: "12 月 2 日", title: "终端能全屏显示，会话用量单独一页", points: [
+            .init(symbol: "arrow.up.left.and.arrow.down.right", text: "终端页右上角菜单里的「全屏显示」（接着键盘时按 ⌘⏎）：导航栏、状态栏收起来，终端铺满屏幕，屏幕边上留着「收起键盘」「退出全屏」两个小按钮。"),
+            .init(symbol: "rectangle.split.2x1", text: "iPad 分栏里点右上角的按钮，几格终端一起铺满，右上角那一格的标题栏里点「退出全屏」；返回、换页、断开最后一个终端时也退出全屏。"),
+            .init(symbol: "list.bullet.rectangle", text: "折合金额页上「最近的会话」换成了「会话用量」一行，点进去单独一页：各台电脑的会话按 Claude、ChatGPT、Antigravity 分开列。"),
+            .init(symbol: "arrow.down.circle", text: "电脑上的 cca 更新到 3.8.14 后，每种工具各列得出最近 20 个会话（以前几种工具一共 20 个）。"),
+        ], art: "sessions"),
         ReleaseNote(n: 10, date: "12 月 1 日", title: "看得出电脑上的 cca 是不是私有版", points: [
             .init(symbol: "lock.shield", text: "电脑上的 cca 换成私有版后（版本号多一段，像 3.8.13.1），设置里那台电脑的版本后面写着「私有版」；有新的私有版时，账号页里提示「cca 有新的私有版」。"),
             .init(symbol: "key", text: "私有版收不到更新时（电脑上存着的 GitHub 令牌过期了、被撤销了，或者还没有令牌），账号页里多一条橙色的提示：在电脑上的 cca App 的设置里重新输入令牌，或者换回公开版。"),
