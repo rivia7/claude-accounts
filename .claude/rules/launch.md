@@ -29,8 +29,7 @@ paths:
 
 # 远程启动的成对修改
 
-从根目录 CLAUDE.md「要一起改的」分出来的，只跟远程启动有关（配对的手机、电脑照这台机器上的模板新建会话）。读到上面 `paths` 里的文件时自动加载；只改 `cca` 里 bash 那一侧
-（`remote_template`、`remote_allow_launch`、`launcher_*`、`remote_prepare` 的 `CCA_REMOTE_HOSTED`）时自己先来读。怎么实现、怎么测见 `docs/dev/launch.md`；远程会话别的成对修改在 `remote.md`。
+只跟远程启动、远程管理有关：配对的手机、电脑照这台机器上的模板新建会话，手机请电脑做的那几样。怎么实现、怎么测见 `docs/dev/launch.md›；远程会话别的成对修改在 `remote.md›。
 
 - 线上的格式：启动器的说明（`Kl`、标签 `cca-remote-launch`、明文的字段和长度、补齐、`DOC_MAX`）、模板的摘要 `h`、LAUNCH `0x09` / LAUNCHED `0x18`（字段、范围、`code`）：
   `server/README.md`「启动器」↔ 辅助程序（`crypto.rs` 的 `launch_seal`、`template.rs` 的 `launch_doc` / `digest`、`launch.rs` 的 `Ask::parse`、`local.rs` 的 `LAUNCH` / `LAUNCHED`）↔
