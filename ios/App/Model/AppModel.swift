@@ -221,6 +221,8 @@ final class AppModel {
     var costScope: CostScope {
         didSet { UserDefaults.standard.set(costScope.rawValue, forKey: "costScope") }
     }
+    /// 演示模式截图（-screen cost-sessions）：打开折合金额页时滚到最下面的「最近的会话」、展开一个（滚过去以后折合金额页把它放回 false）
+    var costJumpToSessions = false
     /// 「账号」页看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）：记着，
     /// 下次打开还是它们。记着的已经没有账号了时照默认的看（AccountShelf）
     var accountTool: String {
@@ -448,6 +450,12 @@ final class AppModel {
 
     /// 一台电脑放上来的账号的状态（那台电脑上的 cca、它所在的服务器都够新、放过一次以后才有）
     func status(_ p: Peer) -> HostStatus? { listings[p.pid]?.status }
+
+    /// 那台电脑上的一个远程会话这次花了多少（美分）：照它放上来的账号的状态（AccountStatus.sessionCents，最晚一分钟跟上）；没记下、
+    /// 没放上来的是 nil
+    func sessionCents(_ s: RemoteSession, on p: Peer) -> Int? {
+        status(p)?.accounts.lazy.compactMap { $0.sessionCents[s.sid] }.first
+    }
 
     /// 底下「共享与同步」的角标（Mac App 侧栏的「Team 要处理」）：在 Team 里被移除、记录没了、没同步成的电脑有几台
     var teamsNeedingAttention: Int {
@@ -747,7 +755,7 @@ final class AppModel {
         switch op {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _): id = a
-        case .cost, .remote, .reorder, .teamAliasAll: id = nil
+        case .cost, .remote, .reorder, .teamAliasAll, .costLine, .costReview: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }

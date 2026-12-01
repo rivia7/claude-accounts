@@ -49,7 +49,7 @@ pub fn popup_show(title: &str, subtitle: &str, body: &str) {
 }
 pub use pty::restore_on_panic;
 pub use relay::session_hub;
-pub use status::status_kick;
+pub use status::{status_kick, status_kick_after};
 
 use super::Cmd;
 

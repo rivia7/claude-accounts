@@ -6,13 +6,13 @@
 //! 邮箱助手、记下的 API key）、端口池、内置代理、设备统计。
 
 use super::corenet::{local_info, local_names, local_want, slot_orders, udp_view};
-use super::cost::CostView;
+use super::cost::{sessions_view, CostView, SESS_STATE};
 use super::hub::{hub_entries, hub_of, hubs, mapped, Hub, HubKind};
 use super::keyshare::keyshare_error;
 use super::launchers::{launcher_badges, launcher_names};
 use super::leak::coffee_parse;
 use super::presence::app_proc_re;
-use super::session::{cli_marks, cli_view, gui_procs, proc_starts};
+use super::session::{cli_marks_usd, cli_view, gui_procs, proc_starts};
 use super::usage::{parse_ts, usage_cached, usage_entry, usage_row, usage_weeks_groups_view, usage_weeks_view};
 use super::{arg, arity, Cmd};
 use crate::cmd::secrets::{kc_hints, kc_list, kc_slot, py_in};
@@ -700,6 +700,10 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
             "local" => &local,
             "nodes" => &nodes, "min_trust" => c.at("min_trust"), "leak_check" => !matches!(c.get("leak_check"), Some(V::Bool(false))),
             "update" => c.at("update"),
+            // cca 启动的会话显示本次金额和额度（meter.rs；折合金额关掉了时开着也不显示）
+            "cost_line" => super::meter::line_switch(&c),
+            // Codex 的自动审查按哪个模型折算（cost/review.rs；cca cost review）
+            "cost_review" => super::cost::review_doc(&c),
             "policy" => &policy,
             "onboarded" => onboarded(&c),
         },
@@ -763,7 +767,7 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
                 tool.errs().into_iter().map(|m| V::Dict(dict! { "code" => "table_invalid", "message" => m })).collect::<Vec<V>>(),
             );
             entry.set("last", or_none(tool.state(&c, false).get("last")));
-            let marks: Vec<(Rc<str>, Vec<Dict>)> = table.keys().into_iter().map(|k| (k.clone(), cli_marks(&k))).collect();
+            let marks: Vec<(Rc<str>, Vec<Dict>)> = table.keys().into_iter().map(|k| (k.clone(), cli_marks_usd(&k))).collect();
             // 没有登记时不跑 ps
             let pids: Vec<i64> = marks.iter().flat_map(|(_, ms)| ms.iter().map(|m| m.at("pid").as_int().unwrap_or(0))).collect();
             let starts = proc_starts(&pids);
@@ -796,7 +800,12 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
     }
     out.set("errors", errors);
     out.set("notices", NOTICES.with(|n| n.borrow().iter().cloned().map(V::Dict).collect::<Vec<V>>()));
-    out.set("cost_total", cv.total(&enabled_ids));
+    let total = cv.total(&enabled_ids);
+    // 这台设备上最近的会话各花了多少（PROTOCOL 2.2 的 cost_sessions，cost/sessions.rs；只在本机，不经 Team 同步）：折合金额用不了时
+    // 和 cost_total 一样是 null
+    let sessions = if matches!(total, V::None) { V::None } else { V::from(sessions_view(&enabled_ids, SESS_STATE, now)) };
+    out.set("cost_total", total);
+    out.set("cost_sessions", sessions);
     Ok(out)
 }
 

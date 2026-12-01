@@ -3,8 +3,10 @@ import Foundation
 
 /// 看着 `hello.home`（~/.cca）的变化，只当作“该重新跑一次 `_gui state` / `_gui hello`”的信号：从不读那些文件。
 /// 收：accounts.json、codex.json、agy.json、config.json、*/usage.json、*/health.json、accounts/*/cli-<数字>.json（命令行会话的登记）、
-/// cost/ 里的 local.json 和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json（折合金额，cost/ 里别的文件不算）、
-/// presence/team.<编号>.status.json（设备统计报没报上去）（→ state），
+/// cost/ 里的 local.json、session-usage.json（最近的会话各花了多少）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
+/// （折合金额，cost/ 里别的文件不算）、
+/// presence/team.<编号>.status.json（设备统计报没报上去）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
+/// 也是读 state，但限着频率，见 liveChanged），
 /// core/config.yaml（→ core：内置代理的配置，看不见时也要马上读 state，见 AppModel），bin/cca（→ hello）。
 /// 不收：chrome/、desktop/ 下面的一切（浏览器和桌面 App 的资料目录一直在写）；3.6.0 以前维护者的映射、经维护者的服务器同步的那几份
 /// （policy/policy.json，不带 team.<编号>. 的 presence/status.json、cost/remote.json、cost/sync.json：3.6.0 的 cca 删掉了，不再写）。
@@ -15,10 +17,14 @@ final class CcaWatcher: @unchecked Sendable {
         case hello
         /// 内置代理的配置变了（cca 刚切到内置代理、要内核、关掉了）：和 state 一样重新读，但看不见时也读
         case core
+        /// 会话这次花了多少变了（`accounts/*/live/cli-<数字>.json`，PROTOCOL 1；会话里金额每变一分改写一次）：也是重新读 state，但最少隔
+        /// liveInterval，不和别的合并（交给 handler 的是 state）
+        case live
 
         /// 合并时留哪个：hello 最大（它之后会接着读 state），core 次之
         var rank: Int {
             switch self {
+            case .live: return -1
             case .state: return 0
             case .core: return 1
             case .hello: return 2
@@ -28,7 +34,7 @@ final class CcaWatcher: @unchecked Sendable {
 
     private static let statePaths: Set<String> = ["accounts.json", "codex.json", "agy.json", "config.json"]
     /// `cost/` 下面的：这台设备的统计（别的设备经各个 Team 的服务器同步来的、同步的状态见 `teamFile`）
-    private static let costPaths: Set<String> = ["local.json"]
+    private static let costPaths: Set<String> = ["local.json", "session-usage.json"]
 
     /// 一个变化的路径该触发什么（纯函数，测试用）。homes 是 ~/.cca 的几种写法（原样、解析过链接的）。
     static func classify(path: String, homes: [String]) -> Trigger? {
@@ -51,6 +57,10 @@ final class CcaWatcher: @unchecked Sendable {
         // 折合金额（PROTOCOL 1）：只认这几个文件，cost/ 里别的（统计用的中间文件、临时文件）不算
         if comps[0] == "cost" { return comps.count == 2 && (costPaths.contains(comps[1]) || teamFile(comps[1], ["remote.json", "sync.json"])) ? .state : nil }
         if comps.count >= 2, let last = comps.last, last == "usage.json" || last == "health.json" { return .state }
+        // 会话这次花了多少：accounts/<账号目录>/live/cli-<进程号>.json（限着频率读，见 liveChanged）；临时文件、live 这个目录本身不算
+        if comps.count >= 4, comps[comps.count - 4] == "accounts", comps[comps.count - 2] == "live", let last = comps.last, isSessionMark(last) {
+            return .live
+        }
         // 命令行会话的登记：accounts/<账号目录>/cli-<进程号>.json（Codex、Antigravity 的在 codex/accounts/、agy/accounts/ 下）；临时文件不算
         if comps.count >= 3, comps[comps.count - 3] == "accounts", let last = comps.last, isSessionMark(last) { return .state }
         return nil
@@ -87,9 +97,15 @@ final class CcaWatcher: @unchecked Sendable {
     private var stream: FSEventStreamRef?
     private var pending: Trigger?
     private var fire: DispatchWorkItem?
+    /// 会话花了多少变了以后读 state 最少隔多久（秒）、约好了的那一次、上一次是什么时候（开机以来的秒数）
+    private let liveInterval: TimeInterval
+    private var liveFire: DispatchWorkItem?
+    private var liveLast: TimeInterval = -.infinity
 
-    init(home: String, debounce: TimeInterval = 0.5, latency: CFTimeInterval = 0.2, handler: @escaping @Sendable (Trigger) -> Void) {
+    init(home: String, debounce: TimeInterval = 0.5, latency: CFTimeInterval = 0.2, liveInterval: TimeInterval = 20,
+         handler: @escaping @Sendable (Trigger) -> Void) {
         self.home = home
+        self.liveInterval = liveInterval
         let resolved = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
         homes = resolved == home ? [home] : [home, resolved]
         self.debounce = debounce
@@ -134,6 +150,8 @@ final class CcaWatcher: @unchecked Sendable {
         fire?.cancel()
         fire = nil
         pending = nil
+        liveFire?.cancel()
+        liveFire = nil
         lock.unlock()
         guard let s else { return }
         FSEventStreamStop(s)
@@ -144,9 +162,12 @@ final class CcaWatcher: @unchecked Sendable {
     /// FSEvents 的回调（在 queue 上）。
     private func received(_ paths: [String]) {
         var t: Trigger? = nil
+        var live = false
         for p in paths {
-            if let x = CcaWatcher.classify(path: p, homes: homes), x.rank > (t?.rank ?? -1) { t = x }
+            guard let x = CcaWatcher.classify(path: p, homes: homes) else { continue }
+            if x == .live { live = true } else if x.rank > (t?.rank ?? -1) { t = x }
         }
+        if live { liveChanged() }
         guard let t else { return }
         let handler = self.handler
         lock.lock()
@@ -164,5 +185,25 @@ final class CcaWatcher: @unchecked Sendable {
         fire = item
         lock.unlock()
         queue.asyncAfter(deadline: .now() + debounce, execute: item)
+    }
+
+    /// 会话这次花了多少变了：重新读 state，但离上一次因为它读的最少隔 liveInterval（会话里每次回复都可能改它）。已经约好了一次的
+    /// 不另约：到时候读到的就是最新的，最后一次变了以后总会读一次
+    private func liveChanged() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard liveFire == nil else { return }
+        let wait = max(debounce, liveLast + liveInterval - ProcessInfo.processInfo.systemUptime)
+        let handler = self.handler
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.liveFire = nil
+            self.liveLast = ProcessInfo.processInfo.systemUptime
+            self.lock.unlock()
+            handler(.state)
+        }
+        liveFire = item
+        queue.asyncAfter(deadline: .now() + wait, execute: item)
     }
 }

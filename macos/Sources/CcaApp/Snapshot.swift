@@ -150,6 +150,13 @@ enum Snapshot {
                 m.costGranularity = .week
                 m.selection = .costStats
             },
+            // 折合金额页最下面的「这台 Mac 上最近的会话」：滚到最下面（见下面的循环），展开第二个会话（两个账号、补上的、估算的都有）
+            Scene(name: "cost-sessions") { m in
+                m.costScope = .all
+                m.costGranularity = .week
+                CostSessionsSection.openAtStart = Set(m.state?.costSessions?.dropFirst().prefix(1).map(\.id) ?? [])
+                m.selection = .costStats
+            },
             Scene(name: "account-cost") { m in
                 m.costScope = .all
                 m.costGranularity = .week
@@ -238,12 +245,17 @@ enum Snapshot {
             window.setContentSize(size)   // 宽窗口的场景自己再放大
             scene.apply(model)
             if scene.name == "routing" || scene.name.hasPrefix("office") { model.refreshLive() }
+            if scene.name == "cost-sessions" {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                scrollToEnd(window)
+            }
             for (label, name) in appearances {
                 NSApp.appearance = NSAppearance(named: name)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
+            if scene.name == "cost-sessions" { CostSessionsSection.openAtStart = [] }
             if scene.name == "office-compact" { model.officeLayout = .cards }
         }
         // 显示细节时的账号页、分流页
@@ -405,7 +417,34 @@ enum Snapshot {
                 panel.close()
             }
         }
+        // 设置窗口（外观、终端、折合金额那一节：状态栏里的本次金额、Codex 自动审查的等效模型、通知……）
+        if only.isEmpty || only.contains("settings") {
+            for (label, name) in appearances {
+                NSApp.appearance = NSAppearance(named: name)
+                let panel = settingsPanel(model: model, guide: guide)
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                await capture(panel, to: dir.appendingPathComponent("settings-\(label).png"))
+                panel.close()
+            }
+        }
         exit(0)
+    }
+
+    /// 把详情那一栏的滚动视图滚到最下面：侧栏右边、内容比看得见的高的那个（侧栏的列表在最左边）
+    private static func scrollToEnd(_ window: NSWindow) {
+        guard let root = window.contentView else { return }
+        var found: [NSScrollView] = []
+        func walk(_ v: NSView) {
+            if let s = v as? NSScrollView { found.append(s) }
+            v.subviews.forEach(walk)
+        }
+        walk(root)
+        let tall = found.filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1 }
+        guard let sv = tall.max(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }),
+              let doc = sv.documentView else { return }
+        let end = doc.frame.height - sv.contentView.bounds.height + sv.contentInsets.bottom
+        sv.contentView.scroll(to: NSPoint(x: sv.contentView.bounds.minX, y: doc.isFlipped ? end : -sv.contentInsets.bottom))
+        sv.reflectScrolledClipView(sv.contentView)
     }
 
     private static func sizeFromEnvironment() -> NSSize? {
@@ -434,6 +473,18 @@ enum Snapshot {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
+        panel.orderBack(nil)
+        return panel
+    }
+
+    /// 设置窗口的近似：SettingsView 放进一个有标题栏的面板（真正的设置窗口由 SwiftUI 的 Settings 场景开；外观的设置用演示的那种，不碰用户的）
+    private static func settingsPanel(model: AppModel, guide: Guide) -> NSPanel {
+        let view = SettingsView().environment(model).environment(guide).environment(AppearanceSetting(prefs: MemoryPrefs()))
+        let host = NSHostingView(rootView: view)
+        let panel = NSPanel(contentRect: NSRect(x: 60, y: 60, width: 460, height: 900),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "设置"
+        panel.contentView = host
         panel.orderBack(nil)
         return panel
     }

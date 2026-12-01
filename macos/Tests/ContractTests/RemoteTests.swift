@@ -127,6 +127,8 @@ func remoteProtocolTests() {
     check("会话的名字和第二行", Texts.remoteTitle(s) == "Claude Code · 工作"
           && Texts.remoteDetail(s, now: (s.sinceEpoch ?? 0) + 7980) == "~/srv/api · 已运行 2 小时 13 分 · 另有 1 处接入", Texts.remoteDetail(s, now: (s.sinceEpoch ?? 0) + 7980))
     check("这台 Mac 上的会话说启动它的终端还在不在", Texts.remoteDetail(local!, now: (local!.sinceEpoch ?? 0) + 60).hasSuffix("启动它的终端仍开着"))
+    check("这台 Mac 上的会话这次花了多少（usd，新加的）：接在已运行后面；别的机器上的没有", local?.usd == 1.25 && far.allSatisfy { $0.usd == nil }
+          && Texts.remoteDetail(local!, now: (local!.sinceEpoch ?? 0) + 60, usd: local?.usd).hasSuffix(" · 本次 $1.25 · 启动它的终端仍开着"))
     check("接不上的说原因", Texts.remoteStateNote(far.first { $0.state == .offline }!) == "那台机器离线" && Texts.remoteStateNote(s) == nil)
     check("终端结束后的那句话：这边断开的、会话结束的、没接上的",
           Texts.remoteEnded(code: 0, closedByUser: true, listed: true) == "已断开，会话仍在运行"

@@ -541,6 +541,20 @@ func costUnitTests() {
           && Texts.costModelValue(hitRow, granularity: .week, currency: "USD") == "$790，8,804 次请求，缓存命中 97.3%"
           && Texts.costModelHelp(hitRow, granularity: .week, currency: "USD") == Texts.costModelValue(hitRow, granularity: .week, currency: "USD"),
           Texts.costModelValue(hitRow, granularity: .week, currency: "USD"))
+    let tokRow = CostModelRow(model: "claude-opus-5-5", weeks: CostModelRange(usd: 790.1, requests: 8804,
+                              tokens: CostTokens(input: 120334, output: 802112, cacheRead: 210334112, cacheWrite: 4011223), cacheHit: 0.9731))
+    let zeroTok = CostModelRange(usd: 1, requests: 1, tokens: CostTokens(input: 0, output: 0, cacheRead: 0, cacheWrite: 0))
+    check("按模型：token（显示细节时那一行小字，读屏、悬停也说；cca 没给、都是 0 的不写）",
+          Texts.costModelTokens(tokRow.weeks) == "输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M" && Texts.costModelTokens(opus.weeks) == nil
+          && Texts.costModelTokens(zeroTok) == nil
+          && Texts.costModelValue(tokRow, granularity: .week, currency: "USD") == "$790，8,804 次请求，缓存命中 97.3%，输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M"
+          && Texts.costModelHelp(tokRow, granularity: .week, currency: "USD") == Texts.costModelValue(tokRow, granularity: .week, currency: "USD"),
+          Texts.costModelValue(tokRow, granularity: .week, currency: "USD"))
+    // 只有照 Claude Code 写的合计补上的用量的模型（Haiku 的小请求这类，docs/dev/cost.md「补缺口」）：有金额、没有请求
+    let gapOnly = CostModelRow(model: "claude-haiku-5-5", weeks: CostModelRange(usd: 0.45))
+    check("按模型：只有补上的用量、没有请求时不写请求数（和手机上一样）", Texts.costModelRequests(gapOnly.weeks) == ""
+          && Texts.costModelValue(gapOnly, granularity: .week, currency: "USD") == "$0.45",
+          Texts.costModelValue(gapOnly, granularity: .week, currency: "USD"))
     let hitSummary = try? JSONDecoder().decode(CostSummary.self, from: Data(#"{"weeks_cache_hit": 0.9731, "days_cache_hit": null}"#.utf8))
     let clampedHit = try? JSONDecoder().decode(CostSummary.self, from: Data(#"{"weeks_cache_hit": 1.5, "days_cache_hit": -0.2}"#.utf8))
     let oddHit = try? JSONDecoder().decode(CostSummary.self, from: Data(#"{"weeks_cache_hit": "97%", "days_cache_hit": true}"#.utf8))
@@ -565,6 +579,17 @@ func costUnitTests() {
           && Texts.costEstimated([opus, newer, newer2], granularity: .day) == "检测到新模型 gpt-6.3-sol：cca 的价格表中还没有它，暂按 gpt-6.2-sol 的价格估算（≈）"
           && Texts.costEstimated([opus, restRow], granularity: .week) == nil,
           Texts.costModelValue(newer, granularity: .week, currency: "USD"))
+    // Codex 的自动审查（state 的 config.cost_review.model）：官方没有公开价格，按设置里选的模型估算，说法和新模型分开
+    let reviewRow = CostModelRow(model: "codex-auto-review", weeks: CostModelRange(usd: 2, requests: 4), pricedAs: "gpt-6-luna")
+    let reviewNote = "Codex 的自动审查（codex-auto-review）官方没有公开价格，按 gpt-6-luna 的价格估算（≈），可以在设置的「折合金额」里换"
+    check("Codex 的自动审查：列表下面另说一句（在设置里换），和新模型那一句各一行；悬停也说在哪换；这一段没有用量的不说",
+          Texts.costEstimated([opus, reviewRow], granularity: .week, review: "codex-auto-review") == reviewNote
+          && Texts.costEstimated([newer, reviewRow], granularity: .week, review: "codex-auto-review")
+              == "检测到新模型 claude-opus-5-6：cca 的价格表中还没有它，暂按 claude-opus-5-5 的价格估算（≈）\n" + reviewNote
+          && Texts.costModelHelp(reviewRow, granularity: .week, currency: "USD", review: "codex-auto-review").hasSuffix("在设置的「折合金额」里换")
+          && Texts.costModelHelp(newer, granularity: .week, currency: "USD", review: "codex-auto-review").hasSuffix("收录价格后会自动重算")
+          && Texts.costEstimated([reviewRow], granularity: .day, review: "codex-auto-review") == nil,
+          Texts.costEstimated([newer, reviewRow], granularity: .week, review: "codex-auto-review") ?? "nil")
     let pricedRows = try? JSONDecoder().decode([CostModelRow].self, from: Data(#"""
         [{"model": "claude-opus-5-6", "weeks": {"usd": 1, "requests": 1, "unpriced_requests": 0}, "days": {}, "priced_as": "claude-opus-5-5"},
          {"model": "claude-opus-5-5", "weeks": {"usd": 1, "requests": 1, "unpriced_requests": 0}, "days": {}},
@@ -720,6 +745,8 @@ func costUnitTests() {
     let homes = ["/Users/me/.cca"]
     let costCases: [(String, CcaWatcher.Trigger?)] = [
         ("/Users/me/.cca/cost/local.json", .state),
+        // 这台设备最近的会话各花了多少（_gui state 的 cost_sessions）：统计一遍发布一次
+        ("/Users/me/.cca/cost/session-usage.json", .state), ("/Users/me/.cca/cost/session-usage.json.tmp", nil),
         // 不带 Team 编号的 remote.json、sync.json 是维护者的服务器（3.6.0 去掉了）留下的；各个 Team 的见 hubFixtureTests
         ("/Users/me/.cca/cost/remote.json", nil), ("/Users/me/.cca/cost/sync.json", nil),
         ("/Users/me/.cca/cost/scan.json", nil), ("/Users/me/.cca/cost/local.json.tmp", nil), ("/Users/me/.cca/cost/.local.json.x1", nil),
@@ -727,7 +754,7 @@ func costUnitTests() {
         ("/Users/me/.cca/cost/usage.json", nil), ("/Users/me/.cca/accounts/a/cost/local.json", nil),
     ]
     let wrong = costCases.filter { CcaWatcher.classify(path: $0.0, homes: homes) != $0.1 }.map(\.0)
-    check("看着 cost/ 里的 local.json、各个 Team 的 remote.json、sync.json（别的不算）", wrong.isEmpty, wrong.joined(separator: " "))
+    check("看着 cost/ 里的 local.json、session-usage.json、各个 Team 的 remote.json、sync.json（别的不算）", wrong.isEmpty, wrong.joined(separator: " "))
 
     // 演示模式：时间平移时，每一天的本地日期跟着挪整天（最后一天还是“今天”）
     let raw = Data(#"{"generated_at":1794042000,"x_epoch":5,"cost":{"prices_date":"2026-11-01","days":[{"date":"2026-10-31"},{"date":"2026-11-07"},{"date":"x"}]}}"#.utf8)
@@ -1017,4 +1044,69 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
     demo.refreshCost()
     check("演示模式也能刷新", await waitUntil { !demo.costRefreshing } && demo.costFailure == nil && demo.costEnabled)
     demo.shutdown()
+}
+
+// MARK: - 每个会话的用量（cost_sessions）
+
+func costSessionTests() {
+    section("折合金额 · 每个会话的用量")
+    guard let s = loadFixture(StateDoc.self, "state.json"), let list = s.costSessions, list.count == 5 else {
+        check("state.json 有 5 个会话（cost_sessions）", false)
+        return
+    }
+    let (s1, s2, s3, s4, s5) = (list[0], list[1], list[2], list[3], list[4])
+    check("最后一条回复新的在前（cca 排好的），工具、编号照给的", list.map(\.tool) == [.claude, .claude, .codex, .claude, .claude]
+          && s1.sessionID == "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d" && s3.id == "codex:019a7c3e-1111-7000-8000-000000000003")
+    let name = { (x: CostSession) in { (key: String) in s.account(AccountRef(tool: x.tool, key: key))?.displayName } }
+    check("账号那一栏：别名、邮箱，用过两个的「等 2 个」，认不出的「无法识别账号」，不在账号表里的写邮箱（同 cca cost sessions）",
+          list.map { Texts.costSessionAccount($0, name: name($0)) }
+              == ["工作", "carol@example.com 等 2 个", "frank@example.com", "无法识别账号", "heidi@example.com"])
+    let tilde = { (p: String) in p.hasPrefix("/Users/demo/") ? "~" + p.dropFirst("/Users/demo".count) : p }
+    check("名字下面那一行：工具、目录（主目录写成 ~）、请求数；没有目录的不写",
+          [s1, s3, s4].map { Texts.costSessionLine($0, path: tilde) }
+              == ["Claude Code · ~/work/app · 186 次请求", "Codex · ~/work/api · 40 次请求", "Claude Code · 3 次请求"])
+    check("金额：估算的新模型前面加 ≈，都没有公开价格的照说", list.map { Texts.costSessionMoney($0, currency: "USD") }
+          == ["$12.43", "≈ $3.20", "$1.85", "$0.02", "没有公开价格"])
+    check("最后使用的时间：今天的写几点，昨天、一周以前的带上是哪天（一周以前的也写几点）",
+          list.map { Texts.costSessionTime($0.lastEpoch, now: generatedAt, calendar: shanghai) }
+              == ["16:58", "12:00", "昨天 14:00", "10 月 29 日 17:00", "10 月 26 日 17:00"])
+    check("展开以后的时间：开始和最后；同一分钟的只写一个", Texts.costSessionSpan(s1, now: generatedAt, calendar: shanghai) == "14:00 开始，最后使用 16:58"
+          && Texts.costSessionSpan(s4, now: generatedAt, calendar: shanghai) == "10 月 29 日 17:00")
+    check("展开以后的 token（和缓存命中率）", Texts.costSessionTokens(s1) == "输入 41.2K · 输出 98.2K · 缓存读 8.2M · 缓存写 412K · 缓存命中 94.7%"
+          && Texts.costSessionTokens(s4) == "输入 3K · 输出 300 · 缓存读 0 · 缓存写 0 · 缓存命中 0%")
+    check("展开以后的模型：金额、次数，估算的 ≈，没有公开价格的照说", Texts.costSessionModels(s1, currency: "USD")
+          == "claude-opus-5-5 $11.90（160 次） · claude-haiku-4-5 $0.53（26 次）"
+          && Texts.costSessionModels(s2, currency: "USD") == "claude-sonnet-5-6 ≈ $3.20（54 次）"
+          && Texts.costSessionModels(s5, currency: "USD") == "claude-new-9 没有公开价格（2 次）")
+    check("展开以后的账号：用过两个以上时各是多少，只用过一个时不写", Texts.costSessionAccounts(s2, currency: "USD", name: name(s2))
+          == "carol@example.com $2.00（30 次） · 测试 $1.20（24 次）" && Texts.costSessionAccounts(s1, currency: "USD", name: name(s1)) == nil)
+    check("展开以后的说明：补上的、估算的新模型；都没算钱的不再说没算钱", Texts.costSessionNotes(s2, currency: "USD") == [
+        "其中 $0.41 是照 Claude Code 自己记的合计补上的（会话记录里没有的那部分）。",
+        "检测到新模型 claude-sonnet-5-6：cca 的价格表中还没有它，暂按 claude-sonnet-5-5 的价格估算（≈）",
+    ] && Texts.costSessionNotes(s5, currency: "USD").isEmpty && Texts.costSessionNotes(s1, currency: "USD").isEmpty)
+    check("读屏念的一行", Texts.costSessionSummary(s1, currency: "USD", now: generatedAt, path: tilde, calendar: shanghai)
+          == "Claude Code，~/work/app，$12.43，186 次请求，最后使用 16:58")
+    check("一个会话都没有：统计好了才说", Texts.costSessionsEmpty(CostScan(state: .ready)) == "近 30 天这台 Mac 上还没有会话。"
+          && Texts.costSessionsEmpty(CostScan(state: .never)) == nil && Texts.costSessionsEmpty(CostScan(state: .scanning)) == nil
+          && Texts.costSessionsEmpty(nil) == nil)
+
+    // 宽容：坏掉的会话、模型跳过，开始晚于最后的当作同一时刻；旧版 cca（没有这个字段）、关掉了（null）是 nil
+    let odd = """
+    {"version": 1, "kind": "state", "tools": [], "cost_sessions": [
+      {"tool": "claude", "last_epoch": 10},
+      {"tool": "claude", "id": "s-1", "first_epoch": 50, "last_epoch": 20, "usd": "abc", "accounts": [{"account": "", "email": "x@example.com"}],
+       "models": [{"usd": 1}, {"model": "", "usd": 1, "requests": 2}], "zz_future": true},
+      {"tool": "future-tool", "id": "s-2", "last_epoch": 5}
+    ]}
+    """
+    let d = try? DocumentDecoder.decode(StateDoc.self, from: Data(odd.utf8))
+    let o = d?.costSessions ?? []
+    check("坏掉的会话跳过（没有 id），开始晚于最后的当作同一时刻，金额不是数字的是 0，空的键当作没有，没有名字的模型跳过；不认识的工具照样解码",
+          o.map(\.sessionID) == ["s-1", "s-2"] && o.first?.firstEpoch == 20 && o.first?.usd == 0 && o.first?.accounts.first?.account == nil
+              && o.first?.accounts.first?.email == "x@example.com" && o.first?.models.map(\.model) == [""]
+              && o.last?.tool.rawValue == "future-tool", "\(o)")
+    let none = try? DocumentDecoder.decode(StateDoc.self, from: Data(#"{"version": 1, "kind": "state", "tools": [], "cost_sessions": null}"#.utf8))
+    let old = try? DocumentDecoder.decode(StateDoc.self, from: Data(#"{"version": 1, "kind": "state", "tools": []}"#.utf8))
+    check("关掉了（null）、旧版 cca（没有这个字段）：nil", none != nil && none?.costSessions == nil && old != nil && old?.costSessions == nil)
+    check("没有名字的模型写「未记录模型名」", o.first.flatMap { Texts.costSessionModels($0, currency: "USD") } == "未记录模型名 $1.00（2 次）")
 }

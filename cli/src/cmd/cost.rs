@@ -11,6 +11,7 @@
 //! 增量地读：每个文件记着读到哪（只读完整的行；文件被截短、换了、读过的末尾对不上就从头读），回复按消息 id 去重，Codex 的
 //! 按时间和累计的用量去重。Codex 把 7 天没动过的会话记录压成同名加 .zst 的一份、删掉原来的：压过的不会再往后写，读就整份
 //! 解开从头读（Unzst），读过的照样靠去重不重复计。
+//! 有的请求不进 Claude Code 的会话记录（压缩时写摘要的、Haiku 的小请求、网页搜索）：照它退出时写的合计（cost-state）补上（cost/gap.rs）。
 //! Team 给的官方账号、开着设备统计时，各台设备算的经那个 Team 的同步服务器交换（op ledger，见 server/README.md）：一台设备
 //! 一份、只写自己的那一份，服务器只存密文。密钥整个 Team 共用（3.6.6 起只由 Team 的盐派生，不用登录：Team 给了这个账号的设备
 //! 都看得到各台设备的；服务器没有盐，解不开）；3.6.5 及以前的还带着登录身份（和共享 API key 一样），这台设备登录着时照样解得开。
@@ -46,7 +47,14 @@ use std::os::unix::io::AsRawFd;
 use std::sync::LazyLock;
 
 mod agy;
+pub mod fmt;
+mod gap;
+mod review;
+mod sessions;
+mod table;
 pub(crate) use agy::record_run as agy_record_run;
+pub use review::{review_choice, review_doc};
+pub use sessions::{sessions_view, SESS_STATE};
 
 /// 这个模块移植好的子命令
 pub const CMDS: &[Cmd] = &[
@@ -55,8 +63,12 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("cost-stop", cmd_cost_stop),
     Cmd::all("_cost-periods", cmd_cost_periods),
     Cmd::all("_cost-view", cmd_cost_view),
+    Cmd::all("cost-show", table::cmd_cost_show),
+    Cmd::all("_cost-show", table::cmd_cost_show_from),
+    Cmd::all("cost-sessions", table::cmd_cost_sessions),
     Cmd::all("session-start", cmd_session_start),
     Cmd::all("cost-hook", cmd_cost_hook),
+    Cmd::all("cost-review-set", review::cmd_cost_review_set),
     Cmd::all("agy-session-end", agy::cmd_agy_session_end),
 ];
 
@@ -69,9 +81,10 @@ pub const COST_PRICES_DATE: &str = "2026-11-25";
 /// session-owner 新时按记录认（换了账号续接），认 Claude App 的记录；2026-11-24/3：价格表里还没有的新版本按同系列的标价估算
 /// （priced_by），以前记成没有标价的请求重算；2026-11-25/1：算上 Antigravity 的会话库（agy.rs）和 Gemini 的标价；2026-11-25/2：
 /// 也读 Codex 压缩过的会话记录（.jsonl.zst），以前没读到的补上；2026-11-25/3：也读 workflow 的代理的会话记录（subagents 下面
-/// 几层的），以前没读到的补上）。
+/// 几层的），以前没读到的补上；2026-11-25/4：照会话记录里的合计（cost-state）补上会话记录里没有的用量（cost/gap.rs），只在
+/// iterations 里写了用量的回复照它算）；2026-11-25/5：每个会话的用量（scan.json 的 si，cost/sessions.rs），以前的会话也记上。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则变了它就不过
-pub const COST_BUILD: &str = "2026-11-25/3";
+pub const COST_BUILD: &str = "2026-11-25/5";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -197,7 +210,7 @@ const ULTRA_PROMO_END: f64 = 1803888000.0;
 
 /// 价格表还没收录的新版本（新模型出来了、cca 还没发新版）：按同一系列里不比它新、最新的那个的标价估算，不至于漏算（PROTOCOL 2.2
 /// 的 models[].priced_as 说按的是哪一个）。系列按名字认：Claude 的 claude-<系列>-<主版本>[-<小版本>]，OpenAI 的
-/// gpt-<主版本>[.<小版本>]-<档>。认不出系列的（claude-new-9、codex-auto-review 这类）、比价格表里同系列的都旧的照旧没有公开价格
+/// gpt-<主版本>[.<小版本>]-<档>。认不出系列的（claude-new-9 这类）、比价格表里同系列的都旧的照旧没有公开价格（Codex 的自动审查另算，review.rs）
 /// （只数 token）。改了这几项要改 COST_BUILD
 const CLAUDE_FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable", "mythos"];
 const OPENAI_FAMILIES: &[&str] = &["astra", "sol", "terra", "luna", "codex"];
@@ -242,6 +255,10 @@ fn claude_priced_by(model: &str) -> Option<(&'static str, bool)> {
 }
 
 fn openai_priced_by(model: &str) -> Option<(&'static str, bool)> {
+    // Codex 的自动审查：官方没有公开价格，按设置里的模型估算（review.rs）
+    if model == review::REVIEW_MODEL {
+        return Some((review::review_as(), true));
+    }
     priced_by(model, OPENAI_PRICES.iter().map(|(n, _, _)| *n), openai_family)
 }
 
@@ -271,16 +288,44 @@ fn tokens(u: &Dict, k: &str) -> i64 {
     cost_int(u.get(k))
 }
 
+/// 一条 Claude 回复的 token 数（message.usage）：输入、输出、缓存读、5 分钟缓存写、1 小时缓存写（没分开写的都算 5 分钟的）。
+/// 顶层的输入、输出、缓存读都是 0、iterations（这次请求里的几轮）里有数的，各项取顶层和 iterations 加起来的较大的：实测有的回复
+/// 顶层只有缓存写，真的数只在 iterations 里
+pub fn claude_tokens(u: &Dict) -> [i64; 5] {
+    fn one(u: &Dict) -> [i64; 5] {
+        let cc = u.dict("cache_creation").unwrap_or_default();
+        let (mut w5, w1) = (tokens(&cc, "ephemeral_5m_input_tokens"), tokens(&cc, "ephemeral_1h_input_tokens"));
+        if w5 == 0 && w1 == 0 {
+            w5 = tokens(u, "cache_creation_input_tokens");
+        }
+        [tokens(u, "input_tokens"), tokens(u, "output_tokens"), tokens(u, "cache_read_input_tokens"), w5, w1]
+    }
+    let mut t = one(u);
+    if t[..3] == [0, 0, 0] {
+        let mut sum = [0i64; 5];
+        for it in u.list("iterations").map(|l| l.items()).unwrap_or_default() {
+            for (s, x) in sum.iter_mut().zip(it.as_dict().map(|d| one(&d)).unwrap_or_default()) {
+                *s = s.saturating_add(x);
+            }
+        }
+        // 和 cost_int 一样不超过 10^12
+        for (a, s) in t.iter_mut().zip(sum) {
+            *a = (*a).max(s.min(999_999_999_999));
+        }
+    }
+    t
+}
+
+/// 一条 Claude 回复里网页搜索的次数
+fn claude_searches(u: &Dict) -> i64 {
+    cost_int(u.dict("server_tool_use").and_then(|s| s.get("web_search_requests")))
+}
+
 /// 一条 Claude 回复的用量（message.usage）：(折合多少百万分之一美元：没有公开价格的模型是 None, (输入, 输出, 缓存读, 缓存写))。
 /// 金额照原来的先后用小数算（原来整数的标价乘出来是整数，这里的小数在 2^53 以内一样精确）。价格表里还没有的新版本照估算它的那个
 /// 模型的一套算（长上下文、快速模式、只在美国推理都是那个模型的）
 pub fn cost_claude(model: &str, u: &Dict) -> (Option<f64>, [i64; 4]) {
-    let (inp, out, cr) = (tokens(u, "input_tokens"), tokens(u, "output_tokens"), tokens(u, "cache_read_input_tokens"));
-    let cc = u.dict("cache_creation").unwrap_or_default();
-    let (mut w5, w1) = (tokens(&cc, "ephemeral_5m_input_tokens"), tokens(&cc, "ephemeral_1h_input_tokens"));
-    if w5 == 0 && w1 == 0 {
-        w5 = tokens(u, "cache_creation_input_tokens");
-    }
+    let [inp, out, cr, w5, w1] = claude_tokens(u);
     let tok = [inp, out, cr, w5 + w1];
     let Some((key, _)) = claude_priced_by(model) else { return (None, tok) };
     let mut p = CLAUDE_PRICES.iter().find(|(name, _)| *name == key).map(|(_, p)| *p).expect("priced_by 给的是价格表里的名字");
@@ -303,8 +348,7 @@ pub fn cost_claude(model: &str, u: &Dict) -> (Option<f64>, [i64; 4]) {
     if geo.as_ref().and_then(|g| g.as_str()) == Some("us") && !CLAUDE_NO_GEO.contains(&key) {
         micro *= 1.1;
     }
-    let searches = cost_int(u.dict("server_tool_use").and_then(|s| s.get("web_search_requests")));
-    (Some(micro + searches as f64 * CLAUDE_WEB_SEARCH), tok)
+    (Some(micro + claude_searches(u) as f64 * CLAUDE_WEB_SEARCH), tok)
 }
 
 /// 一次 Codex 请求（token_count 的 last_token_usage：input_tokens 含缓存读、缓存写，output_tokens 含推理）：同 cost_claude。
@@ -381,7 +425,12 @@ fn at_path(e: std::io::Error, p: &str) -> Fail {
 
 /// 折合金额开着吗：config.json 里没写 "cost": false
 pub fn cost_on() -> bool {
-    !load_quiet(&CFG).and_then(|c| c.as_dict()).is_some_and(|c| matches!(c.get("cost"), Some(V::Bool(false))))
+    !load_quiet(&CFG).and_then(|c| c.as_dict()).is_some_and(|c| cost_off_in(&c))
+}
+
+/// 读好的 config.json（c）里写着 "cost": false：折合金额关着（状态栏里的本次金额也照它，meter.rs）
+pub fn cost_off_in(c: &Dict) -> bool {
+    matches!(c.get("cost"), Some(V::Bool(false)))
 }
 
 /// 建 COST_DIR，但不建 ~/.cca 本身（和 presence_dir 一样：cca restore 刚删掉它时，后台还没跑完的统计不该把它建回来）
@@ -467,6 +516,7 @@ fn cost_fresh() -> Dict {
     dict! {
         "v" => 1, "build" => COST_BUILD, "done" => false, "files" => Dict::new(), "seen" => Dict::new(), "owners" => Dict::new(),
         "h" => Dict::new(), "orphan" => Dict::new(), "um" => Dict::new(), "who" => Dict::new(), "hm" => Dict::new(), "om" => Dict::new(), "am" => Dict::new(),
+        "ss" => Dict::new(), "si" => Dict::new(), "ra" => review::review_as(),
     }
 }
 
@@ -528,6 +578,21 @@ fn cost_rows_kept(j: &Dict, loc: &Dict) -> Dict {
 /// `int(k)`：小时的写法核对过是 9～11 位数字
 fn hour_of(k: &str) -> f64 {
     text::to_int(k).unwrap_or(0) as f64
+}
+
+/// 一个时间所在的整点（小时数据的键）
+fn hour_floor(ts: f64) -> i64 {
+    ((ts / 3600.0).floor() * 3600.0) as i64
+}
+
+/// 一个身份的小时数据和按模型分的那一份：h、hm 里它的；认不出是谁的（ident 是空的）是 orphan、om
+fn hour_tables(j: &Dict, ident: &str) -> (Dict, Dict) {
+    let table = |k: &str| j.dict(k).expect("scan.json 核对过");
+    if ident.is_empty() {
+        (table("orphan"), table("om"))
+    } else {
+        (sub_dict(&table("h"), ident), sub_dict(&table("hm"), ident))
+    }
 }
 
 /// 从头重算完（s 是读完这一遍的 CostScan）：会话记录可能已经删掉了一部分的小时，以前算过的沿用以前的，别的照重算的。
@@ -961,13 +1026,14 @@ fn is_int(x: &V) -> bool {
     matches!(x, V::Int(_) | V::Big(_))
 }
 
-/// scan.json（读到哪、去重、小时数据）；没有、价格表或规则变了、格式不对：从头来。从头来时以前记下的身份 → 邮箱照样留着
+/// scan.json（读到哪、去重、小时数据）；没有、价格表或规则变了、自动审查按的模型换了（ra，review.rs）、格式不对：从头来。从头来时以前记下的身份 → 邮箱照样留着
 /// （scan.json、local.json 里的：退出登录了的账号，重算出来的用量照样认得出是谁的；restore 的备份不带 scan.json，带着 local.json）
 fn cost_load_scan() -> (Dict, Seen) {
     let (j, seen) = scan_load();
     let base = cost_fresh();
-    let dicts = ["files", "owners", "h", "orphan", "um", "who", "hm", "om", "am"];
+    let dicts = ["files", "owners", "h", "orphan", "um", "who", "hm", "om", "am", "ss", "si"];
     let shape = j.get("build").is_some_and(|b| b.as_str() == Some(COST_BUILD))
+        && j.get("ra").is_some_and(|r| r.as_str() == Some(review::review_as()))
         && j.get("v").is_some_and(|v| v.isinstance_int())
         && j.get("done").is_some_and(|d| d.is_bool())
         && dicts.iter().all(|k| j.dict(k).is_some());
@@ -987,6 +1053,8 @@ fn cost_load_scan() -> (Dict, Seen) {
             && cost_mrows_ok(j.get("om").as_ref(), usize::MAX)
             && all("um", &|m| m.as_dict().is_some_and(|m| m.values().iter().all(is_int)))
             && all("am", &|m| m.is_str())
+            && all("ss", &gap::row_ok)
+            && j.dict("si").is_some_and(|si| si.items().iter().all(|(k, r)| sessions::row_ok(k, r)))
     }) {
         j.set("who", cost_who_kept(&[&j]));
         // 诊断（以前的版本没有）不对就不要了，不为它从头重算
@@ -1032,10 +1100,7 @@ pub fn cmd_session_start(args: &[String]) -> R<()> {
             _ => return Ok(()),
         }
     } else {
-        let dir = path::join_all(&[&claude().sroot, "accounts", id]);
-        if !re!(r"^[a-z0-9][a-z0-9-]{0,63}$").matches(id) || !path::isdir(&dir) {
-            return Ok(());
-        }
+        let Some(dir) = claude().account_dir(id) else { return Ok(()) };
         (path::join(&dir, SESSIONS_FILE), None)
     };
     let mut raw = Vec::new();
@@ -1487,6 +1552,18 @@ struct CostScan {
     marks: Option<Marks>,
     /// 读这个文件时已经重读过会话开始的记录（新开的会话可能是读完记录以后才开始的：每个文件最多重读一次）
     marks_fresh: bool,
+    /// 补缺口（cost/gap.rs）：正在读的 Claude 会话记录所在会话的账本那一行（Codex 的、主会话那一行没有的子代理是 None）
+    gap_row: Option<Dict>,
+    /// 那一行是这一遍新建的
+    gap_new: bool,
+    /// 还要找主会话记录里的第一个时间
+    gap_t0: bool,
+    /// 这个文件这一遍算进来的回复（新建的那一行用：去重掉的回复不是这里算过的，就是别处算过的）
+    gap_keys: std::collections::HashSet<u64>,
+    /// 这一遍新建的那几行（会话 id）
+    gap_fresh: std::collections::HashSet<String>,
+    /// 每个会话的用量（cost/sessions.rs）：正在读的会话（`工具:会话 id`；还不知道、会话 id 不像样的是 None）
+    sess: Option<String>,
 }
 
 /// 一行里的东西对不上（原来是 TypeError / AttributeError / KeyError / IndexError，和 ValueError 一起被接住）：跳过这一行
@@ -1537,6 +1614,12 @@ impl CostScan {
             oldest: Vec::new(),
             marks: None,
             marks_fresh: false,
+            gap_row: None,
+            gap_new: false,
+            gap_t0: false,
+            gap_keys: Default::default(),
+            gap_fresh: Default::default(),
+            sess: None,
         }
     }
 
@@ -1590,6 +1673,11 @@ impl CostScan {
         }
     }
 
+    /// 一条回复的时间像不像样（2001 年以后、不晚于现在两天）：不像样的不算
+    fn ts_ok(&self, ts: f64) -> bool {
+        (1e9..=self.now + 2.0 * 86400.0).contains(&ts)
+    }
+
     /// key 是 (c 或 x, 摘要的前 8 个字节)：原来写成一个字符加 16 位十六进制的字符串。算进来了返回 true
     fn add(
         &mut self,
@@ -1602,53 +1690,36 @@ impl CostScan {
         model: &str,
     ) -> bool {
         let Some(ts) = ts else { return false };
-        if !(1e9..=self.now + 2.0 * 86400.0).contains(&ts) || (!self.first && ts < self.cut) || self.seen.has(key.0, key.1) {
+        if !self.ts_ok(ts) || (!self.first && ts < self.cut) || self.seen.has(key.0, key.1) {
             return false;
         }
-        let hour = ((ts / 3600.0).floor() * 3600.0) as i64;
+        let hour = hour_floor(ts);
         self.seen.add(key.0, key.1, hour);
         let ident = if who.truthy() { format!("{}:{}", tool, who.py_str()) } else { String::new() };
-        let rows = if ident.is_empty() {
-            self.j.dict("orphan").expect("scan.json 核对过")
-        } else {
-            self.j.dict("h").expect("scan.json 核对过").setdefault(&ident, Dict::new()).as_dict().expect("scan.json 核对过")
-        };
+        // 按模型分的同一份（hm 里每个身份一份，认不出是谁的在 om）
+        let (rows, mrows) = hour_tables(&self.j, &ident);
         let key = hour.to_string();
         let b = rows.setdefault(&key, list![0, 0, 0, 0, 0, 0, 0]).as_list().expect("scan.json 核对过");
-        // 按模型分的同一份（hm 里每个身份一份，认不出是谁的在 om）
-        let mrows = if ident.is_empty() {
-            self.j.dict("om").expect("scan.json 核对过")
-        } else {
-            sub_dict(&self.j.dict("hm").expect("scan.json 核对过"), &ident)
-        };
         let mb = sub_dict(&mrows, &key).setdefault(model, list![0, 0, 0, 0, 0, 0, 0]).as_list().expect("scan.json 核对过");
-        let bump = |i: usize, by: i64| {
-            for r in [&b, &mb] {
-                r.set(i, r.at(i as isize).as_int().unwrap_or(0) + by);
-            }
-        };
-        bump(1, 1);
+        // 7 个计数：金额（百万分之一美元）、请求数、四种 token、其中没有标价的请求数
+        let mut c = [0, 1, tok[0], tok[1], tok[2], tok[3], 0];
         match micro {
-            None => {
-                bump(6, 1);
-                if !ident.is_empty() && !model.is_empty() {
-                    // 没有标价的模型：记最后一次见到它的小时（过了 COST_KEEP 就不列）
-                    let ms = self
-                        .j
-                        .dict("um")
-                        .expect("scan.json 核对过")
-                        .setdefault(&ident, Dict::new())
-                        .as_dict()
-                        .expect("scan.json 核对过");
-                    let last = ms.get(model).and_then(|x| x.as_int()).unwrap_or(hour);
-                    ms.set(model, last.max(hour));
-                }
+            Some(micro) => c[0] = num::trunc(micro + 0.5),
+            None => c[6] = 1,
+        }
+        for r in [&b, &mb] {
+            for (i, n) in c.iter().enumerate() {
+                r.set(i, r.at(i as isize).as_int().unwrap_or(0) + n);
             }
-            Some(micro) => bump(0, num::trunc(micro + 0.5)),
         }
-        for (i, n) in tok.iter().enumerate() {
-            bump(2 + i, *n);
+        if micro.is_none() && !ident.is_empty() && !model.is_empty() {
+            // 没有标价的模型：记最后一次见到它的小时（过了 COST_KEEP 就不列）
+            let ms =
+                self.j.dict("um").expect("scan.json 核对过").setdefault(&ident, Dict::new()).as_dict().expect("scan.json 核对过");
+            let last = ms.get(model).and_then(|x| x.as_int()).unwrap_or(hour);
+            ms.set(model, last.max(hour));
         }
+        self.sess_count(ts, &ident, model, &c);
         self.records += 1;
         true
     }
@@ -1713,6 +1784,9 @@ impl CostScan {
             return Ok(());
         }
         self.marks_fresh = false;
+        self.gap_open(kind, sid, start);
+        // 每个会话的用量：Claude 的是主会话记录的文件名（子代理的是它所在的会话）；Codex 的读到 session_meta 才知道（codex_line）
+        self.sess_open("claude", (kind != FileKind::Rollout).then_some(sid));
         if zst {
             return self.read_zst(f, &cur, mtime, size);
         }
@@ -1771,6 +1845,9 @@ impl CostScan {
     }
 
     fn claude_line(&mut self, kind: FileKind, cur: &Dict, sid: &str, raw: &[u8]) -> R<()> {
+        if self.gap_t0 {
+            self.gap_first(raw);
+        }
         if raw.starts_with(b"{\"type\":\"session-owner\"") && raw.len() < 600 {
             let d = line_doc(raw)?;
             let owner = d.get("type").is_some_and(|t| t.as_str() == Some("session-owner"));
@@ -1800,6 +1877,13 @@ impl CostScan {
                 }
             }
             return Ok(());
+        }
+        // 补缺口要的（cost/gap.rs）：主会话里 Claude Code 记的合计、这个会话是从哪个会话来的
+        if kind == FileKind::Main && raw.starts_with(b"{\"type\":\"cost-state\"") {
+            return self.gap_cost_state(cur, raw);
+        }
+        if kind == FileKind::Main && raw.starts_with(b"{\"type\":\"derived-from\"") {
+            return self.gap_derived(sid, raw);
         }
         if !has(raw, b"\"usage\"") || !has(raw, b"\"assistant\"") {
             return Ok(());
@@ -1854,81 +1938,124 @@ impl CostScan {
         if let Some((at, m)) = self.mark_who(sid, ts) {
             if !who.truthy() || at > since {
                 match &*m {
-                    MarkWho::Api => return Ok(()), // 第三方 API 账号的会话：不是订阅的用量，不算
+                    // 第三方 API 账号的会话：不是订阅的用量，不算（这个会话也不补缺口）
+                    MarkWho::Api => {
+                        self.gap_api();
+                        return Ok(());
+                    }
                     MarkWho::Official(Some(u)) => who = u.clone(),
                     MarkWho::Official(None) => {} // 读不出是谁：照 session-owner（没有就认不出）
                 }
             }
         }
+        if kind == FileKind::Main {
+            self.gap_who(&who);
+        }
         let model = cost_model(m.get("model").as_ref());
         let (micro, tok) = cost_claude(&model, &u);
         if self.add("claude", &who, Some(ts), key, micro, tok, &model) {
             self.note(&d, ts, !who.truthy());
+            self.gap_count(kind, ts, key, &model, micro, &u);
+            self.sess_cwd(d.get("cwd"));
+        } else {
+            self.gap_check(kind, ts, key);
         }
         Ok(())
     }
 
     fn codex_line(&mut self, cur: &Dict, raw: &[u8]) -> R<()> {
-        let head = &raw[..raw.len().min(160)];
-        if has(head, b"\"token_count\"") {
-            if cur.truthy("skip") {
-                return Ok(());
-            }
-            let d = line_doc(raw)?;
-            let p = d.dict("payload");
-            let info = p.filter(|p| p.get("type").is_some_and(|t| t.as_str() == Some("token_count"))).and_then(|p| p.dict("info"));
-            let Some(info) = info else { return Ok(()) };
-            let tot = json::dumps(&info.get("total_token_usage").unwrap_or(V::None), json::Fmt::new().compact().sort_keys());
-            if cur.get("tot").is_some_and(|t| t.as_str() == Some(tot.as_str())) {
-                return Ok(()); // 累计的用量没变：同一次请求又报了一遍（只是额度更新了）
-            }
-            cur.set("tot", tot.as_str());
-            let stamp = d.get("timestamp");
-            let (last, ts) = (info.dict("last_token_usage"), cost_ts(stamp.as_ref())?);
-            let (Some(last), Some(ts)) = (last, ts) else { return Ok(()) };
-            let key = (b'x', sha1_head(format!("{}\0{}", stamp.unwrap_or(V::None).py_str(), tot).as_bytes()));
-            let model = cur.get("model").filter(|m| m.truthy()).map_or(String::new(), |m| m.py_str());
-            let tier = cur.get("tier");
-            let (micro, tok) = cost_codex(&model, tier.as_ref().and_then(|t| t.as_str()), ts, &last);
-            self.add("codex", &cur.get("who").unwrap_or(V::None), Some(ts), key, micro, tok, &model);
-        } else if has(head, b"\"session_meta\"") {
-            if cur.has("meta") {
-                return Ok(()); // 后面的 session_meta 是复制进来的历史（续接、分叉）
-            }
-            let d = line_doc(raw)?;
-            let p = if d.get("type").is_some_and(|t| t.as_str() == Some("session_meta")) { d.dict("payload") } else { None };
-            let Some(p) = p else { return Ok(()) };
-            let prov = p.get("model_provider");
-            cur.set("meta", 1);
-            cur.set("who", ident_str(p.get("creator_user_id")));
-            // 第三方的接口（cca 的 API 账号也是）：不是官方账号的用量
-            cur.set("skip", prov.as_ref().and_then(|x| x.as_str()).is_some_and(|x| !x.is_empty() && x != "openai"));
-        } else if has(head, b"\"turn_context\"") {
-            let d = line_doc(raw)?;
-            let p = d.dict("payload");
-            if let Some(p) = p.filter(|_| d.get("type").is_some_and(|t| t.as_str() == Some("turn_context"))) {
-                if let Some(model) = p.get("model").filter(|m| m.is_str()) {
-                    cur.set("model", cost_model(Some(&model)));
-                }
-            }
-        } else if has(head, b"\"thread_settings_applied\"") {
-            let d = line_doc(raw)?;
-            let p = d.dict("payload");
-            let s = p
-                .filter(|p| p.get("type").is_some_and(|t| t.as_str() == Some("thread_settings_applied")))
-                .and_then(|p| p.dict("thread_settings"));
-            if let Some(s) = s {
-                if let Some(model) = s.get("model").filter(|m| m.is_str()) {
-                    cur.set("model", cost_model(Some(&model)));
-                }
-                cur.set("tier", s.get("service_tier").filter(|t| t.is_str()));
-                if let Some(prov) = s.get("model_provider_id").filter(|p| p.as_str().is_some_and(|p| !p.is_empty())) {
-                    cur.set("skip", prov.as_str() != Some("openai"));
-                }
+        if let Some(q) = codex_step(cur, raw)? {
+            self.sess_open("codex", cur.str("sid").as_deref());
+            if self.add("codex", &cur.get("who").unwrap_or(V::None), Some(q.ts), q.key, q.micro, q.tok, &q.model) {
+                self.sess_cwd(cur.get("cwd"));
             }
         }
         Ok(())
     }
+}
+
+/// Codex 会话记录里一次请求的用量（`codex_step`）：时间、去重的键、折合多少（百万分之一美元；价格表里没有的模型是 None）、四种 token
+/// （没缓存的输入、输出、缓存读、缓存写）、模型
+pub struct CodexReq {
+    pub ts: f64,
+    pub key: (u8, u64),
+    pub micro: Option<f64>,
+    pub tok: [i64; 4],
+    pub model: String,
+}
+
+/// Codex 会话记录（rollout）里的一行，cur 是读这份记录时的状态（模型、档位、上一次的累计用量、是谁、是不是第三方的接口）：
+/// session_meta、turn_context、thread_settings_applied 照它们改 cur；token_count 里累计的用量变了时是一次请求（`CodexReq`）。
+/// 折合金额（CostScan 的 codex_line）和 Codex 的本次金额（meter/codex.rs）都照它读
+pub fn codex_step(cur: &Dict, raw: &[u8]) -> R<Option<CodexReq>> {
+    let head = &raw[..raw.len().min(160)];
+    if has(head, b"\"token_count\"") {
+        if cur.truthy("skip") {
+            return Ok(None);
+        }
+        let d = line_doc(raw)?;
+        let p = d.dict("payload");
+        let info = p.filter(|p| p.get("type").is_some_and(|t| t.as_str() == Some("token_count"))).and_then(|p| p.dict("info"));
+        let Some(info) = info else { return Ok(None) };
+        let tot = json::dumps(&info.get("total_token_usage").unwrap_or(V::None), json::Fmt::new().compact().sort_keys());
+        if cur.get("tot").is_some_and(|t| t.as_str() == Some(tot.as_str())) {
+            return Ok(None); // 累计的用量没变：同一次请求又报了一遍（只是额度更新了）
+        }
+        cur.set("tot", tot.as_str());
+        let stamp = d.get("timestamp");
+        let (last, ts) = (info.dict("last_token_usage"), cost_ts(stamp.as_ref())?);
+        let (Some(last), Some(ts)) = (last, ts) else { return Ok(None) };
+        let key = (b'x', sha1_head(format!("{}\0{}", stamp.unwrap_or(V::None).py_str(), tot).as_bytes()));
+        let model = cur.get("model").filter(|m| m.truthy()).map_or(String::new(), |m| m.py_str());
+        let tier = cur.get("tier");
+        let (micro, tok) = cost_codex(&model, tier.as_ref().and_then(|t| t.as_str()), ts, &last);
+        return Ok(Some(CodexReq { ts, key, micro, tok, model }));
+    } else if has(head, b"\"session_meta\"") {
+        if cur.has("meta") {
+            return Ok(None); // 后面的 session_meta 是复制进来的历史（续接、分叉）
+        }
+        let d = line_doc(raw)?;
+        let p = if d.get("type").is_some_and(|t| t.as_str() == Some("session_meta")) { d.dict("payload") } else { None };
+        let Some(p) = p else { return Ok(None) };
+        let prov = p.get("model_provider");
+        cur.set("meta", 1);
+        cur.set("who", ident_str(p.get("creator_user_id")));
+        // 每个会话的用量（cost/sessions.rs）：会话 id 取 session_id（子代理——自动审查、派出去的代理——的记录里是最上面那个主对话的，
+        // 算进主对话；没有这一项的取 id）、工作目录
+        let sid = ["session_id", "id"].into_iter().find_map(|k| p.get(k).filter(|x| x.as_str().is_some_and(|s| !s.is_empty())));
+        if let Some(x) = sid {
+            cur.set("sid", x);
+        }
+        if let Some(x) = p.get("cwd").filter(|x| x.is_str()) {
+            cur.set("cwd", x);
+        }
+        // 第三方的接口（cca 的 API 账号也是）：不是官方账号的用量
+        cur.set("skip", prov.as_ref().and_then(|x| x.as_str()).is_some_and(|x| !x.is_empty() && x != "openai"));
+    } else if has(head, b"\"turn_context\"") {
+        let d = line_doc(raw)?;
+        let p = d.dict("payload");
+        if let Some(p) = p.filter(|_| d.get("type").is_some_and(|t| t.as_str() == Some("turn_context"))) {
+            if let Some(model) = p.get("model").filter(|m| m.is_str()) {
+                cur.set("model", cost_model(Some(&model)));
+            }
+        }
+    } else if has(head, b"\"thread_settings_applied\"") {
+        let d = line_doc(raw)?;
+        let p = d.dict("payload");
+        let s = p
+            .filter(|p| p.get("type").is_some_and(|t| t.as_str() == Some("thread_settings_applied")))
+            .and_then(|p| p.dict("thread_settings"));
+        if let Some(s) = s {
+            if let Some(model) = s.get("model").filter(|m| m.is_str()) {
+                cur.set("model", cost_model(Some(&model)));
+            }
+            cur.set("tier", s.get("service_tier").filter(|t| t.is_str()));
+            if let Some(prov) = s.get("model_provider_id").filter(|p| p.as_str().is_some_and(|p| !p.is_empty())) {
+                cur.set("skip", prov.as_str() != Some("openai"));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Codex 压缩过的会话记录（.jsonl.zst）解开以后的内容（ruzstd，只解压）。zstd 允许几帧接在一起（Codex 写的是一帧）：一帧解完
@@ -2103,6 +2230,15 @@ fn cost_scan(j: &Dict, seen: Seen, now: f64, checkpoint: &mut dyn FnMut(&Seen) -
             owners.pop(&sid);
         }
     }
+    // 主会话记录没了的会话：账本那一行也不要了（补的留在小时数据里；这个文件以后又有了的话从头建，是 partial 或者 copied）
+    let ss = j.dict("ss").expect("scan.json 核对过");
+    for k in ss.keys() {
+        if !k.strip_prefix("claude:").is_some_and(|sid| s.mains.contains(sid)) {
+            ss.pop(&k);
+        }
+    }
+    // 补缺口在留着以前的小时数据以前：从头重算时以前的小时照旧用以前的（那些小时补过没有照以前的），补的记在 g 里，以后不重复补
+    s.gap_settle();
     cost_keep_old(j, &s);
     j.set("done", true);
     Ok(s)
@@ -2151,6 +2287,7 @@ fn cost_prune(j: &Dict, seen: &mut Seen, now: f64) {
         }
     }
     j.set("um", um);
+    sessions::prune(j, now);
 }
 
 /// Claude Code 的 .claude.json 里登录的账号：(accountUuid, 邮箱)；读不出是 (None, None)
@@ -2205,6 +2342,8 @@ fn cost_who(j: &Dict) {
 /// 认不出是谁的（orphan，按模型分的在 om；3.6.7 及以前只留最近 31 天：只给这台设备说一句，现在也传给别的设备）。
 /// 内容变了才写（App 看它变了就重读 state）
 fn cost_publish(j: &Dict, now: f64) -> R<()> {
+    // 每个会话的用量（cost/sessions.rs，只在本机）先写：App 看到 local.json 变了重读 state 时它已经是新的
+    sessions::publish(j, now)?;
     let lo = now - COST_PUBLISH;
     let recent = |rows: &V, lo: f64| -> Dict {
         let out = Dict::new();
@@ -2906,13 +3045,22 @@ fn cost_put(cfg: &Dict, puts: &Dict) -> R<String> {
 /// CCA_COST=off（回归测试）不起。关掉了折合金额时不统计，只在 cca cost hook 加的 hook 还在时起它去掉 hook（关掉以后 App 和
 /// 这里都不再统计，不然要等手动 cost sync；调这里的可能拿着 sync.lock，所以在后台改）
 pub fn cost_kick() {
+    kick(false);
+}
+
+/// 改了统计的规矩（自动审查按的模型，review.rs）：马上在后台起一次，不等 COST_EVERY（有别的统计在跑时照旧走，下一次再来）
+pub fn cost_kick_now() {
+    kick(true);
+}
+
+fn kick(now: bool) {
     if getenv("CCA_COST").as_deref() == Some("off") || !path::isfile(&CFG) {
         return;
     }
     if !cost_on() && !(cfg!(target_os = "macos") && desktop_hook_on()) {
         return;
     }
-    if let Some(stamp) = cost_mtime("last").filter(|s| *s != 0.0) {
+    if let Some(stamp) = cost_mtime("last").filter(|s| !now && *s != 0.0) {
         let age = time() - stamp;
         if (0.0..COST_EVERY).contains(&age) {
             return;
@@ -4096,7 +4244,7 @@ mod tests {
             ("gpt-6.2-terra", Some(("gpt-6.1-terra", true))),
             ("gpt-5.4-codex", Some(("gpt-5.3-codex", true))),
             ("gpt-5-codex", None),
-            ("codex-auto-review", None),
+            ("codex-auto-review", Some(("gpt-6-luna", true))),
             ("gpt-6.2-nova", None),
             ("gpt-6.2.1-sol", None),
             ("claude-opus-5-6", None),
@@ -4106,7 +4254,7 @@ mod tests {
         assert_eq!(priced_as("claude-opus-5-6"), Some("claude-opus-5-5"));
         assert_eq!(priced_as("gpt-6.3-sol"), Some("gpt-6.2-sol"));
         assert_eq!(priced_as("claude-opus-5-5"), None, "有自己的标价：不是估算的");
-        assert_eq!(priced_as("codex-auto-review"), None, "没有可估的");
+        assert_eq!(priced_as("codex-auto-review"), Some("gpt-6-luna"), "自动审查：按设置里的模型估算（单元测试里是默认的）");
         assert_eq!(priced_as(""), None);
         // 估算的照那个模型的一套算：快速模式、只在美国推理、长上下文、Ultrafast
         let u = d(r#"{"input_tokens": 1000, "output_tokens": 100, "speed": "fast", "inference_geo": "us"}"#);
@@ -4117,7 +4265,7 @@ mod tests {
         for tier in [None, Some("ultrafast"), Some("flex")] {
             assert_eq!(cost_codex("gpt-6.3-sol", tier, 0.0, &cu), cost_codex("gpt-6.2-sol", tier, 0.0, &cu), "{tier:?}");
         }
-        assert_eq!(cost_codex("codex-auto-review", None, 0.0, &cu).0, None);
+        assert_eq!(cost_codex("codex-auto-review", None, 0.0, &cu), cost_codex("gpt-6-luna", None, 0.0, &cu));
     }
 
     #[test]
@@ -4133,7 +4281,7 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-11-25/3", "d683ff6f15725229"),
+            ("2026-11-25/5", "d683ff6f15725229"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }
@@ -4326,7 +4474,8 @@ mod tests {
             [0, 0, 100, 0],
             "缓存不超过输入"
         );
-        assert_eq!(f("codex-auto-review", None, u), (None, [2000, 500, 8000, 0]));
+        assert_eq!(f("codex-auto-review", None, u), f("gpt-6-luna", None, u), "自动审查按 GPT-6 Luna（默认）");
+        assert_eq!(f("gpt-6-luna", None, u).1, [2000, 500, 8000, 0]);
         // GPT-6.2（2026-11-17 起）：标价、长上下文、缓存写；Ultrafast 到 2027-02-28 是 3 倍，2027-03-01（太平洋时间）起 6 倍
         let astra = 2000.0 * 8.0 + 8000.0 * 0.40 + 500.0 * 40.0;
         near(f("gpt-6.2-astra", None, u).0, astra, "gpt-6.2-astra");

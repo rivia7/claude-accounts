@@ -11,7 +11,7 @@ use super::settings::{read_toml_config, ConfigReadError, CODEX_VALUES};
 use super::usage::{capitalize, div_small, float_arg, hashable, py_max, type_error};
 use super::{arg, arity, Cmd};
 use crate::core::base::{str_or_empty, CCA_HOME, EMAIL_RE, SELF_PATH};
-use crate::core::model::{adir, cdir};
+use crate::core::model::{acct_id, adir, cdir, is_api};
 use crate::core::tool::{codex, AGY_TOKEN, CODEX_CLIENT, CODEX_FLAGS};
 use crate::py::base64::urlsafe_b64decode;
 use crate::py::fs::{self, load_quiet, save_json};
@@ -330,34 +330,85 @@ fn user_notify(key: &str) -> Result<Option<Vec<String>>, ()> {
 }
 
 /// 只这一次加在用户参数前面的（`py launch-args`；用户自己的 -c 排在后面，同名的照用户的）：交互的会话一轮做完了、在等你时
-/// 推一条通知（remote/hook.rs）——
+/// 推一条通知（remote/hook.rs），状态栏开着时算本次金额（meter/codex.rs）——
 /// - `-c notify=[cca, _remote-hook, --codex]`：一轮做完了 Codex 起它（JSON 加在最后）。在会话宿主里时推给接着它的各处，这台 Mac 上
-///   弹一个（popup.rs，开着时）；这次不放进宿主（hosted）、这台机器上又不弹时不加。账号的 config.toml 里有用户自己的 notify
-///   （字符串数组）时经 `--then` 接着起它；有但不是字符串数组、config.toml 读不了时什么都不加（不顶掉用户的）
+///   弹一个（popup.rs，开着时）；状态栏开着的官方账号再带上 `--run 账号目录名 进程号`（`CCA_PID`），接着算这次运行花了多少。三样都用不上时
+///   （不放进宿主、这台机器上不弹、状态栏关着）不加。账号的 config.toml 里有用户自己的 notify（字符串数组）时经 `--then` 接着起它；有但
+///   不是字符串数组、config.toml 读不了时 notify 不加（不顶掉用户的）
 /// - 放进宿主时再加 CODEX_NOTIFY_TUI：Codex 照它往终端里写 OSC 9，宿主认出来推出去。不放进宿主时不加：用户自己的终端提醒照旧
+/// - 状态栏开着的官方账号再加 `codex_status_line`：底栏带上 Codex 自带的 5 小时、每周额度（金额 Codex 的底栏显示不了）
 ///
-/// 这个版本的 codex 不认这几个 -c（`codex_probe` 的 notify）、不是交互的会话时什么都不加
+/// 这个版本的 codex 不认那几个 -c（`codex_probe` 的 notify）时不加 notify，不是交互的会话时什么都不加
 pub fn codex_launch_args(key: &str, user: &[String], hosted: bool) -> Vec<String> {
-    if !codex_interactive(user) || !(hosted || super::remote::popup_on()) {
+    if !codex_interactive(user) {
         return Vec::new();
     }
-    if !codex_probe(&env_or_empty("CCA_BIN")).get("notify").is_some_and(|v| v.truthy()) {
+    let run = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on() && codex_official(key));
+    if !(hosted || super::remote::popup_on() || run.is_some()) {
         return Vec::new();
     }
-    let Ok(mine) = user_notify(key) else { return Vec::new() };
-    let mut cmd: Vec<String> = vec![SELF_PATH.to_string(), "_remote-hook".into(), "--codex".into()];
-    if let Some(mine) = mine {
-        cmd.push("--then".into());
-        cmd.push(format!("[{}]", mine.iter().map(|a| json::dump_str(a, false)).collect::<Vec<_>>().join(", ")));
+    let probe = codex_probe(&env_or_empty("CCA_BIN"));
+    let mut out = Vec::new();
+    if probe.get("notify").is_some_and(|v| v.truthy()) {
+        if let Ok(mine) = user_notify(key) {
+            let mut cmd: Vec<String> = vec![SELF_PATH.to_string(), "_remote-hook".into(), "--codex".into()];
+            if let Some(pid) = run {
+                cmd.extend(["--run".to_string(), acct_id(key, codex()), pid.to_string()]);
+            }
+            if let Some(mine) = mine {
+                cmd.push("--then".into());
+                cmd.push(format!("[{}]", mine.iter().map(|a| json::dump_str(a, false)).collect::<Vec<_>>().join(", ")));
+            }
+            let toml: Vec<String> = cmd.iter().map(|a| toml_str(a)).collect();
+            out.extend(["-c".to_string(), format!("notify=[{}]", toml.join(", "))]);
+            if hosted {
+                for c in CODEX_NOTIFY_TUI {
+                    out.extend(["-c".to_string(), c.to_string()]);
+                }
+            }
+        }
     }
-    let toml: Vec<String> = cmd.iter().map(|a| toml_str(a)).collect();
-    let mut out = vec!["-c".to_string(), format!("notify=[{}]", toml.join(", "))];
-    if hosted {
-        for c in CODEX_NOTIFY_TUI {
-            out.extend(["-c".to_string(), c.to_string()]);
+    if run.is_some() {
+        if let Some(line) = codex_status_line(key, &probe.str("version").unwrap_or_default()) {
+            out.extend(["-c".to_string(), line]);
         }
     }
     out
+}
+
+/// 官方账号（第三方 API 账号花的是那家服务商的钱，不算本次金额）
+fn codex_official(key: &str) -> bool {
+    let table = load_quiet(&codex().table).and_then(|v| v.as_dict()).unwrap_or_default();
+    !is_api(&table.at(key))
+}
+
+/// 底栏加上的 Codex 自带的两项：5 小时、每周的额度还剩多少（0.163.0 起有）
+const CODEX_LINE_ITEMS: [&str; 2] = ["five-hour-limit", "weekly-limit"];
+/// 用户没配 tui.status_line 时 Codex 显示的（0.172.0 的 DEFAULT_STATUS_LINE_ITEMS）
+const CODEX_LINE_DEFAULT: [&str; 3] = ["model-with-reasoning", "current-dir", "thread-name"];
+/// 认得 CODEX_LINE_ITEMS 的最早的版本
+const CODEX_LINE_SINCE: &str = "0.163.0";
+
+/// `-c tui.status_line=[…]`：CODEX_LINE_ITEMS 在前，用户自己配的（账号的 config.toml，一般链到共享的那一份；没配是 Codex 默认的那三项）
+/// 接在后面、重复的去掉。-c 只管这一次：会话里用 /statusline 改了再保存的话，这两项也跟着存进 config.toml。版本认不出、早于
+/// CODEX_LINE_SINCE、config.toml 读不了、tui.status_line 不是字符串数组时是 None（不加，不顶掉用户的）
+fn codex_status_line(key: &str, version: &str) -> Option<String> {
+    if crate::cmd::gui::ver_key(version)? < crate::cmd::gui::ver_key(CODEX_LINE_SINCE)? {
+        return None;
+    }
+    let d = read_toml_config(&path::join(&cdir(key), "config.toml")).ok()?;
+    let mine: Vec<String> = match d.dict("tui").and_then(|t| t.get("status_line")) {
+        None => CODEX_LINE_DEFAULT.iter().map(|s| s.to_string()).collect(),
+        Some(V::List(l)) => l.items().iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<_>>()?,
+        Some(_) => return None,
+    };
+    let items: Vec<String> = CODEX_LINE_ITEMS
+        .iter()
+        .map(|s| s.to_string())
+        .chain(mine.into_iter().filter(|i| !CODEX_LINE_ITEMS.contains(&i.as_str())))
+        .map(|i| toml_str(&i))
+        .collect();
+    Some(format!("tui.status_line=[{}]", items.join(", ")))
 }
 
 // --- 起一个子进程、一行一行读它的回答（Claude 的 get_usage、codex 的 app-server 都是这样）--------------------------

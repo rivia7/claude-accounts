@@ -30,7 +30,7 @@ impl Peer {
         self.incoming == Incoming::Control
     }
 
-    /// 能不能让它远程管理（ops.rs：在手机上让这台机器马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度）：看和操作都让的手机
+    /// 能不能让它远程管理（ops.rs：在手机上让这台机器马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度）：看和操作都让的手机
     /// （只有手机上有这些页：电脑上的 cca App 只管它自己那一台）
     pub fn can_manage(&self) -> bool {
         self.web && self.incoming == Incoming::Control

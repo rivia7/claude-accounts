@@ -224,11 +224,15 @@ struct CostGranularityPicker: View {
 /// 一个模型一行：名字、一根细条（这一行的金额占这几行加起来的多少；中性色，和折合金额的柱子一样）、金额（都没有公开价格的写
 /// 「没有公开价格」，cca 的价格表里还没有、按同系列估算的新模型前面加「≈」，列表下面说一句）、请求数、13.7.6 起 cca 给的 `cache_hit`；
 /// 一行都没有时不留这一栏）。按周看是列出的周期（近 12 周）的，按天看是 30 天的；没有按模型记下的那一部分在最后、灰字。
-/// 数字都是 cca 给的，App 只挑那一段、排版（rows 是 CostChart.modelRows 挑好、排好的）
+/// 数字都是 cca 给的，App 只挑那一段、排版（rows 是 CostChart.modelRows 挑好、排好的）。tokens（账号页显示细节时）：每一行下面一行小字是
+/// 这一段的 token（cca 只给账号的：折合金额页几个账号加起来的没有）
 struct CostModelList: View {
     let rows: [CostModelRow]
     let granularity: CostGranularity
     let currency: String
+    var tokens = false
+    /// Codex 的自动审查用的模型（state 的 `config.cost_review.model`）：估算的说法和新模型分开
+    var review: String?
 
     var body: some View {
         if !rows.isEmpty {
@@ -241,35 +245,42 @@ struct CostModelList: View {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(rows) { r in
                         let x = r.range(granularity)
-                        HStack(spacing: 12) {
-                            Text(Texts.costModelName(r))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(r.model == nil ? .secondary : .primary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            CostShareBar(fraction: CostChart.modelShare(r, of: rows, granularity: granularity))
-                                .frame(width: 80)
-                            Text(Texts.costModelMoney(x, currency: currency, estimated: r.pricedAs != nil))
-                                .foregroundStyle(x.allUnpriced || r.model == nil ? .secondary : .primary)
-                                .frame(width: 96, alignment: .trailing)
-                            Text(Texts.costModelRequests(x))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 84, alignment: .trailing)
-                            if hits {
-                                Text(Texts.costModelHit(x))
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 12) {
+                                Text(Texts.costModelName(r))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .foregroundStyle(r.model == nil ? .secondary : .primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                CostShareBar(fraction: CostChart.modelShare(r, of: rows, granularity: granularity))
+                                    .frame(width: 80)
+                                Text(Texts.costModelMoney(x, currency: currency, estimated: r.pricedAs != nil))
+                                    .foregroundStyle(x.allUnpriced || r.model == nil ? .secondary : .primary)
+                                    .frame(width: 96, alignment: .trailing)
+                                Text(Texts.costModelRequests(x))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 84, alignment: .trailing)
+                                if hits {
+                                    Text(Texts.costModelHit(x))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 84, alignment: .trailing)
+                                }
+                            }
+                            if tokens, let t = Texts.costModelTokens(x) {
+                                Text(t)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         .lineLimit(1)
-                        .help(Texts.costModelHelp(r, granularity: granularity, currency: currency))
+                        .help(Texts.costModelHelp(r, granularity: granularity, currency: currency, review: review))
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(Texts.costModelName(r))
                         .accessibilityValue(Texts.costModelValue(r, granularity: granularity, currency: currency))
                     }
                 }
                 .font(.callout.monospacedDigit())
-                if let note = Texts.costEstimated(rows, granularity: granularity) {
+                if let note = Texts.costEstimated(rows, granularity: granularity, review: review) {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -401,7 +412,8 @@ struct CostSection: View {
                 // 图例：鼠标指着一项时也留着，这一块不变高矮
                 if bars.contains(where: { $0.period.partial && $0.usd > 0 }) { CostPartialLegend() }
                 if let rows = CostChart.models(c, scope: scope) {
-                    CostModelList(rows: CostChart.modelRows(rows, granularity: g), granularity: g, currency: c.currency)
+                    CostModelList(rows: CostChart.modelRows(rows, granularity: g), granularity: g, currency: c.currency,
+                                  tokens: guide.showDetails && scope == .all, review: model.costReview?.model)
                         .padding(.top, 4)
                 }
             } else {

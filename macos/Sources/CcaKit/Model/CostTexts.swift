@@ -367,9 +367,9 @@ extension Texts {
         x.allUnpriced ? "没有公开价格" : (estimated ? "≈ " : "") + money(x.usd, currency: currency)
     }
 
-    /// 请求数那一栏：「8,804 次」
+    /// 请求数那一栏：「8,804 次」；没有请求时空着（只有照 Claude Code 写的合计补上的用量的模型，docs/dev/cost.md「补缺口」）
     static func costModelRequests(_ x: CostModelRange) -> String {
-        grouped(x.requests) + " 次"
+        x.requests > 0 ? grouped(x.requests) + " 次" : ""
     }
 
     /// 缓存命中率那一栏：「命中 97.3%」；cca 没给（这一段没有输入、旧版 cca）时空着
@@ -377,30 +377,175 @@ extension Texts {
         costCacheHit(x.cacheHit).map { "命中 " + $0 } ?? ""
     }
 
-    /// 读屏：「$790，8,804 次请求，缓存命中 97.3%」「没有公开价格，316 次请求」；有一部分没算钱时补一句
+    /// 读屏：「$790，8,804 次请求，缓存命中 97.3%，输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M」「没有公开价格，316 次请求」（没有请求时
+    /// 不说请求数，没有 token 时不说 token）；有一部分没算钱时补一句
     static func costModelValue(_ r: CostModelRow, granularity g: CostGranularity, currency: String) -> String {
         let x = r.range(g)
-        var s = costModelMoney(x, currency: currency, estimated: r.pricedAs != nil) + "，" + grouped(x.requests) + " 次请求"
+        var s = costModelMoney(x, currency: currency, estimated: r.pricedAs != nil)
+        if x.requests > 0 { s += "，" + grouped(x.requests) + " 次请求" }
         if let hit = costCacheHit(x.cacheHit) { s += "，缓存命中 " + hit }
+        if let t = costModelTokens(x) { s += "，" + t }
         if !x.allUnpriced, x.unpricedRequests > 0 { s += "，其中 \(grouped(x.unpricedRequests)) 次没有公开价格、未计入金额" }
         if !x.allUnpriced, let base = r.pricedAs { s += "，按 \(base) 的价格估算" }
         return s
     }
 
-    /// 悬停提示：读屏那一句；没按模型记下的那一行再说为什么
-    static func costModelHelp(_ r: CostModelRow, granularity g: CostGranularity, currency: String) -> String {
+    /// 按模型那一行的 token（显示细节时名字下面那一行小字，读屏、悬停提示也说）：「输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M」；
+    /// cca 没给（几个账号加起来的、一台设备的、旧版 cca）、都是 0 时是 nil
+    static func costModelTokens(_ x: CostModelRange) -> String? {
+        guard let t = x.tokens, t.total > 0 else { return nil }
+        return costTokens(t)
+    }
+
+    /// 悬停提示：读屏那一句；没按模型记下的那一行再说为什么，估算的说按什么估的（review：Codex 的自动审查用的模型，state 的
+    /// `config.cost_review.model`：官方没有公开价格，按设置里选的模型估算）
+    static func costModelHelp(_ r: CostModelRow, granularity g: CostGranularity, currency: String, review: String? = nil) -> String {
         let value = costModelValue(r, granularity: g, currency: currency)
         if r.model == nil { return value + "\n旧版本统计的、或旧版 cca 设备上传的数据只有合计，没有按模型区分" }
+        if r.pricedAs != nil, r.model == review { return value + "\n" + costReviewHelp }
         if r.pricedAs != nil { return value + "\ncca 的价格表中还没有这个新模型：暂按同系列的价格估算，收录价格后会自动重算" }
         return value
     }
 
-    /// 按模型那一块下面：有按同系列的标价估算的新模型（cca 给的 priced_as）时说一句（这一段里没有用量、都没算钱的不算）
-    static func costEstimated(_ rows: [CostModelRow], granularity g: CostGranularity) -> String? {
+    /// 按模型那一块下面：有估算的模型（cca 给的 priced_as）时说一两句（这一段里没有用量、都没算钱的不算）：价格表里还没有的新模型、
+    /// Codex 的自动审查（review 是它的模型名）分开说
+    static func costEstimated(_ rows: [CostModelRow], granularity g: CostGranularity, review: String? = nil) -> String? {
         let est = rows.filter { $0.pricedAs != nil && $0.model != nil && !$0.range(g).isEmpty && !$0.range(g).allUnpriced }
-        guard let first = est.first, let model = first.model, let base = first.pricedAs else { return nil }
-        if est.count == 1 { return "检测到新模型 \(model)：cca 的价格表中还没有它，暂按 \(base) 的价格估算（≈）" }
-        return "检测到新模型 " + est.compactMap(\.model).joined(separator: "、") + "：cca 的价格表中还没有，暂按同系列的价格估算（≈）"
+        let notes = estimatedNotes(est.compactMap { r in r.model.flatMap { m in r.pricedAs.map { (m, $0) } } }, review: review)
+        return notes.isEmpty ? nil : notes.joined(separator: "\n")
+    }
+
+    /// 估算的那几句（同 cca 的 estimated_notes）：价格表里还没有的新模型一句（一个时说按哪个模型的价格，几个时说按同系列的）；
+    /// Codex 的自动审查另一句，说在哪换
+    private static func estimatedNotes(_ est: [(model: String, base: String)], review: String?) -> [String] {
+        let new = est.filter { $0.model != review }
+        var out: [String] = []
+        if let first = new.first {
+            out.append(new.count == 1 ? "检测到新模型 \(first.model)：cca 的价格表中还没有它，暂按 \(first.base) 的价格估算（≈）"
+                       : "检测到新模型 " + new.map(\.model).joined(separator: "、") + "：cca 的价格表中还没有，暂按同系列的价格估算（≈）")
+        }
+        if let r = est.first(where: { $0.model == review }) {
+            out.append("Codex 的自动审查（\(r.model)）官方没有公开价格，按 \(r.base) 的价格估算（≈），可以在设置的「折合金额」里换")
+        }
+        return out
+    }
+
+    // MARK: Codex 的自动审查按哪个模型折算（config.cost_review）
+
+    /// 设置里那一栏的名字
+    static let costReviewLabel = "Codex 自动审查的等效模型"
+
+    /// 按模型那一块里自动审查那一行的悬停提示（接在读屏那一句后面）
+    static let costReviewHelp = "Codex 的自动审查官方没有公开价格：按设置里选的模型的价格估算，可以在设置的「折合金额」里换"
+
+    /// 选择栏里的一项：cca 给的好读的名字，默认的那个后面写「（默认）」
+    static func costReviewChoice(_ c: CostReviewSetting.Choice, default d: String) -> String {
+        c.id == d ? c.name + "（默认）" : c.name
+    }
+
+    /// 选择栏下面那一句
+    static func costReviewCaption(_ r: CostReviewSetting) -> String {
+        "Codex 的自动审查（\(r.model)）官方没有公开价格，折合金额按这里选的模型的 API 标价估算，金额前面带「≈」。换了以后这台 Mac 在后台从头重新统计一遍；别的设备上的会话照那台设备的设置算。"
+    }
+
+    // MARK: 每个会话的用量（cost_sessions）
+
+    /// 折合金额页最下面那一节的标题
+    static let costSessionsTitle = "这台 Mac 上最近的会话"
+
+    /// 标题下面那一句：会话只记在这台 Mac 上（带着工作目录，不和别的设备同步）
+    static let costSessionsCaption = "近 30 天每个会话折合多少，最后使用的在前。只统计这台 Mac 上的会话，不和别的设备同步。"
+
+    /// 一个会话都没有时：统计好了才说（还没统计过、正在统计时 nil：页头已经说了）
+    static func costSessionsEmpty(_ scan: CostScan?) -> String? {
+        guard let scan, scan.state != .never, scan.state != .scanning else { return nil }
+        return "近 30 天这台 Mac 上还没有会话。"
+    }
+
+    /// 会话里的一个账号：账号表里的写显示用的名字（`name` 给：别名，没有别名是邮箱），不在账号表里的写邮箱，认不出的写「无法识别账号」
+    static func costSessionAccountName(_ a: CostSessionAccount, name: (String) -> String?) -> String {
+        a.account.flatMap(name) ?? a.email ?? "无法识别账号"
+    }
+
+    /// 会话那一行的名字：用过的账号；用过几个时「工作 等 2 个」（cca 排好的：金额最多的在前）。同 cca cost sessions 的账号那一栏
+    static func costSessionAccount(_ s: CostSession, name: (String) -> String?) -> String {
+        let names = s.accounts.map { costSessionAccountName($0, name: name) }
+        guard let first = names.first else { return "无法识别账号" }
+        return names.count > 1 ? "\(first) 等 \(names.count) 个" : first
+    }
+
+    /// 名字下面那一行小字：「Claude Code · ~/work/app · 32 次请求」：哪个工具（Claude Code、Codex、agy）、工作目录（`path` 把主目录写成 ~；
+    /// 没有的不写）、请求数（只有补上的用量、没有请求时不写）
+    static func costSessionLine(_ s: CostSession, path: (String) -> String) -> String {
+        var parts = [cliName(s.tool)]
+        if let d = s.cwd { parts.append(path(d)) }
+        if s.requests > 0 { parts.append(grouped(s.requests) + " 次请求") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 金额：都没有公开价格的写「没有公开价格」，有按同系列的标价估算的新模型时前面加「≈」（同 cca cost sessions）
+    static func costSessionMoney(_ s: CostSession, currency: String) -> String {
+        s.allUnpriced ? "没有公开价格" : (s.estimated ? "≈ " : "") + money(s.usd, currency: currency)
+    }
+
+    /// 会话里的一个时刻：同 pastTime（今天的写几点，昨天、一周以内的带上是哪天），一周以前的写日期和几点（「11 月 3 日 09:05」）
+    static func costSessionTime(_ epoch: Double, now: Double, calendar: Calendar = .current) -> String {
+        let t = pastTime(epoch, now: now, calendar: calendar)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: Date(timeIntervalSince1970: epoch)),
+                                           to: calendar.startOfDay(for: Date(timeIntervalSince1970: now))).day ?? 0
+        return days >= 7 ? t + " " + clock(epoch, calendar: calendar) : t
+    }
+
+    /// 展开以后的「时间」：「11 月 28 日 09:12 开始，最后使用 14:05」；开始和最后在同一分钟的只写一个
+    static func costSessionSpan(_ s: CostSession, now: Double, calendar: Calendar = .current) -> String {
+        let first = costSessionTime(s.firstEpoch, now: now, calendar: calendar)
+        let last = costSessionTime(s.lastEpoch, now: now, calendar: calendar)
+        return first == last ? last : "\(first) 开始，最后使用 \(last)"
+    }
+
+    /// 展开以后的「token」：「输入 12K · 输出 3K · 缓存读 1.2M · 缓存写 40K · 缓存命中 96%」；都是 0 时 nil
+    static func costSessionTokens(_ s: CostSession) -> String? {
+        guard s.tokens.total > 0 else { return nil }
+        return costTokens(s.tokens) + (costCacheHit(s.cacheHit).map { " · 缓存命中 " + $0 } ?? "")
+    }
+
+    /// 展开以后的「模型」：金额最多的几个（cca 给的，最多 3 个）：「claude-opus-5-5 $1.10（20 次）· claude-haiku-4-5 $0.13（12 次）」；
+    /// 估算的前面加「≈」，都没算钱的写「没有公开价格」，只有补上的用量（0 次请求）的不写次数
+    static func costSessionModels(_ s: CostSession, currency: String) -> String? {
+        guard !s.models.isEmpty else { return nil }
+        return s.models.map { m in
+            let name = m.model.isEmpty ? "未记录模型名" : m.model
+            let value = m.allUnpriced ? "没有公开价格" : (m.pricedAs != nil ? "≈ " : "") + money(m.usd, currency: currency)
+            return "\(name) \(value)" + (m.requests > 0 ? "（\(grouped(m.requests)) 次）" : "")
+        }.joined(separator: " · ")
+    }
+
+    /// 展开以后的「账号」：用过两个以上账号时各是多少：「工作 $1.00（20 次）· 个人 $0.23（12 次）」；只用过一个时 nil
+    static func costSessionAccounts(_ s: CostSession, currency: String, name: (String) -> String?) -> String? {
+        guard s.accounts.count > 1 else { return nil }
+        return s.accounts.map { a in
+            costSessionAccountName(a, name: name) + " " + money(a.usd, currency: currency) + (a.requests > 0 ? "（\(grouped(a.requests)) 次）" : "")
+        }.joined(separator: " · ")
+    }
+
+    /// 展开以后下面的几句：补上的那部分、没算钱的请求、估算的新模型
+    static func costSessionNotes(_ s: CostSession, currency: String, review: String? = nil) -> [String] {
+        var out: [String] = []
+        if s.gapUSD > 0 { out.append("其中 \(money(s.gapUSD, currency: currency)) 是照 Claude Code 自己记的合计补上的（会话记录里没有的那部分）。") }
+        if !s.allUnpriced, s.unpricedRequests > 0 { out.append("其中 \(grouped(s.unpricedRequests)) 次请求的模型没有公开价格，未计入金额。") }
+        out += estimatedNotes(s.models.filter { !$0.allUnpriced }.compactMap { m in m.pricedAs.map { (m.model, $0) } }, review: review)
+        return out
+    }
+
+    /// 读屏念的一行：「Claude Code，~/work/app，≈ $1.23，32 次请求，最后使用 14:05」
+    static func costSessionSummary(_ s: CostSession, currency: String, now: Double, path: (String) -> String,
+                                   calendar: Calendar = .current) -> String {
+        var parts = [cliName(s.tool)]
+        if let d = s.cwd { parts.append(path(d)) }
+        parts.append(costSessionMoney(s, currency: currency))
+        if s.requests > 0 { parts.append(grouped(s.requests) + " 次请求") }
+        parts.append("最后使用 " + costSessionTime(s.lastEpoch, now: now, calendar: calendar))
+        return parts.joined(separator: "，")
     }
 
 }

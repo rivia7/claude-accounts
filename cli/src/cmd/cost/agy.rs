@@ -422,6 +422,8 @@ impl CostScan {
             };
             self.files += 1;
             self.bytes += out.len() as i64;
+            // 每个会话的用量：一个库是一个会话（不知道工作目录）
+            self.sess_open("agy", Some(&conv));
             // hold：第一个还拿不准的那一步（新写的、还认不出账号或模型的）：后面的照样算（同一个回复去重），进度只推到它前面
             let (mut g, mut s, mut hold) = (g0, s0, None::<i64>);
             for line in out.lines() {

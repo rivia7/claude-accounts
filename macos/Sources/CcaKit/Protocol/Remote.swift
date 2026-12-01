@@ -100,9 +100,12 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     /// 这个会话属于哪个 Team（Team 的编号）：这台 Mac 上的是它走哪个 Team 的服务器中转（账号是哪个 Team 给的；别的走「家」），
     /// 别的机器上的是经哪个 Team 的服务器上的配对看到的。没有中转、旧版 cca 没有这个字段时是 nil：不标
     var team: String?
+    /// 这台 Mac 上的会话这次花了多少（美元；状态栏、Codex 的 notify 记下的）：没记下、别的机器上的、旧版 cca 给的是 nil。
+    /// 页面上先用 state 里的（`AppModel.hostedUSD`：每次回复都跟着变），这一份是列表查到时的
+    var usd: Double?
 
     enum CodingKeys: String, CodingKey {
-        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team
+        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd
         case place = "where"
         case sinceEpoch = "since_epoch"
         case localTerminal = "local_terminal"
@@ -130,6 +133,7 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         state = c.lossy(RemoteSessionState.self, .state) ?? RemoteSessionState(rawValue: "")
         access = c.lossy(RemoteAccess.self, .access) ?? .view
         team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
+        usd = c.double(.usd).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
     }
 
     var isLocal: Bool { place == .local }

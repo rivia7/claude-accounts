@@ -32,7 +32,8 @@
       "local_terminal": true,
       "state": "ok",
       "access": "control",
-      "team": "0123456789abcdef0123456789abcdef"
+      "team": "0123456789abcdef0123456789abcdef",
+      "usd": 1.25
     },
     {
       "id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",

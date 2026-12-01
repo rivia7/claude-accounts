@@ -453,7 +453,7 @@ struct CostPartialLegend: View {
 
 /// 按模型分开的金额（cca 排在前面的几个；Mac App 的 CostModelList）：一个模型一行：名字、一根细条（这一行的金额占这几行加起来的多少）、
 /// 金额（都没有公开价格的写「没有公开价格」，暂按同系列的价格估算的新模型前面加「≈」），名字下面一行小字是请求数和缓存命中率（Mac 上是
-/// 右边两栏，手机窄）。按周看是近 12 周的，按天看是 30 天的，这一段里没有用量的不列；按天看照 30 天的金额、请求数重新排（和 Mac App 的
+/// 右边两栏，手机窄），再下面一行是这一段的 token（电脑只给整个账号的：几个账号加起来的、一台设备的没有；Mac 上显示细节时才有）。按周看是近 12 周的，按天看是 30 天的，这一段里没有用量的不列；按天看照 30 天的金额、请求数重新排（和 Mac App 的
 /// modelRows 一样）。电脑只放前 12 个（status.rs 的 COST_MODELS）：其余的算「其他」（other，CostChart.modelOther；Mac 那边 cca 给全了，
 /// 没有这一行）；没有按模型记下的那一部分在最后、灰字
 struct CostModelList: View {
@@ -461,8 +461,10 @@ struct CostModelList: View {
     let days: Bool
     /// 「其他」（美分）：0 时不列
     var other = 0
+    /// Codex 的自动审查用的模型（那台电脑的 cost_review 给的）：估算的说法和新模型分开
+    var review: String? = nil
 
-    /// 一行：名字、金额、多少美分（细条的长短）、名字灰字（其他、没按模型记下的）、金额灰字（再加上都没有公开价格的）、小字、读屏念的
+    /// 一行：名字、金额、多少美分（细条的长短）、名字灰字（其他、没按模型记下的）、金额灰字（再加上都没有公开价格的）、小字、token、读屏念的
     private struct Entry {
         let name: String
         let money: String
@@ -470,6 +472,7 @@ struct CostModelList: View {
         let dim: Bool
         let dimMoney: Bool
         let sub: String?
+        var tokens: String?
         let spoken: String
     }
 
@@ -502,6 +505,9 @@ struct CostModelList: View {
                             if let sub = r.sub {
                                 Text(sub).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                             }
+                            if let t = r.tokens {
+                                Text(t).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(r.name)
@@ -509,7 +515,7 @@ struct CostModelList: View {
                     }
                 }
                 .font(.subheadline.monospacedDigit())
-                if let note = Texts.costEstimated(shown, days: days) {
+                if let note = Texts.costEstimated(shown, days: days, review: review) {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -530,7 +536,8 @@ struct CostModelList: View {
         func entry(_ m: CostModel) -> Entry {
             let x = m.range(days: days)
             return Entry(name: Texts.costModelName(m), money: Texts.costModelMoney(m, days: days), cents: x.cents, dim: m.name == nil,
-                         dimMoney: x.allUnpriced || m.name == nil, sub: Texts.costModelSub(x), spoken: Texts.costModelValue(m, days: days))
+                         dimMoney: x.allUnpriced || m.name == nil, sub: Texts.costModelSub(x), tokens: Texts.costModelTokens(x),
+                         spoken: Texts.costModelValue(m, days: days))
         }
         let rest = other > 0
             ? [Entry(name: "其他", money: Texts.money(cents: other), cents: other, dim: true, dimMoney: true, sub: nil, spoken: Texts.money(cents: other))]

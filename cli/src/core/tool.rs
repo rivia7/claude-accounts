@@ -9,6 +9,7 @@ use crate::py::obj::{Dict, V};
 use crate::py::path;
 use crate::py::proc::getenv;
 use crate::py::{die, R};
+use crate::re;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -465,6 +466,13 @@ pub fn acct_json_clear() {
 }
 
 impl Tool {
+    /// 账号目录名对应的账号目录：名字要像账号目录名、目录要在。钩子、状态栏的命令从参数里拿到账号目录名，只碰 cca 自己的账号目录
+    pub fn account_dir(&self, id: &str) -> Option<String> {
+        re!(r"[a-z0-9][a-z0-9-]{0,63}").fullmatch(id)?;
+        let dir = path::join_all(&[&self.sroot, "accounts", id]);
+        path::isdir(&dir).then_some(dir)
+    }
+
     pub fn index(&self) -> usize {
         self.kind as usize
     }

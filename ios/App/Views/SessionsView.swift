@@ -196,7 +196,7 @@ struct SessionRow: View {
     @State private var confirmingEnd = false
 
     var body: some View {
-        let detail = Texts.sessionDetail(session, now: now)
+        let detail = Texts.sessionDetail(session, now: now, cents: model.sessionCents(session, on: peer))
         let editing = editMode?.wrappedValue.isEditing == true
         // 这个会话在 App 里开着、还接着的终端（iPad 分栏里显示着的；iPhone 上看得到列表时一个都没接着）：点一下换过去，不再接一次
         let open = model.openTerminal(for: session.sid, on: peer.pid).flatMap { $0.isClosed ? nil : $0 }

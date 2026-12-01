@@ -333,10 +333,14 @@ struct ResultCode: KnownValues {
     static let aliasReset = ResultCode(rawValue: "alias_reset")
     /// `cca cost hook on|off`：加上、去掉了 Claude App 里的会话记下账号的 hook（本来就是这样时也是它）。
     static let costHook = ResultCode(rawValue: "cost_hook")
+    /// `cca cost line on|off`：状态栏里的本次金额改好了（本来就是这样时也是它；PROTOCOL 3.5）。
+    static let costLine = ResultCode(rawValue: "cost_line")
+    /// `cca cost review 模型`：换好了 Codex 的自动审查按哪个模型折算（本来就是它时也是它；PROTOCOL 3.5）。
+    static let costReview = ResultCode(rawValue: "cost_review")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .costHook]
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .costHook, .costLine, .costReview]
 }
 
 struct FailCode: KnownValues {
@@ -454,7 +458,7 @@ struct ConsentItem: KnownValues {
     static let remoteEnd = ConsentItem(rawValue: "remote_end")
     /// `cca remote allow <配对的 id> launch on`：让这台手机能用这台机器上的模板新建会话（远程启动，范围是配对的 id，默认不同意；PROTOCOL 9.4）。
     static let remoteLaunch = ConsentItem(rawValue: "remote_launch")
-    /// `cca remote allow <配对的 id> manage on`：让这台手机能在手机上管理这台机器（查用量、统计折合金额、开关远程会话、改别名、排序、重置额度；
+    /// `cca remote allow <配对的 id> manage on`：让这台手机能在手机上管理这台机器（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度；
     /// 范围是配对的 id，默认不同意；PROTOCOL 9.2）。
     static let remoteManage = ConsentItem(rawValue: "remote_manage")
     /// `cca team leave`（这台设备是成员）：退出一个 Team（范围是 Team 的编号，默认不同意；PROTOCOL 4.14）。

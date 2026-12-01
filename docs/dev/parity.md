@@ -2,7 +2,7 @@
 
 原则（根目录 CLAUDE.md「账号表和工具」那一条）：三种工具一样的地位。Claude 有的功能，Codex（ChatGPT 账号）、Antigravity（`agy`）能做的都要做；新功能三种一起做、一起测，列工具的文案三种都列（`cca help`、README 两份、App、手机、PROTOCOL、docs/dev）。上游做不到、cca 的规矩不许的，给 `Tool` 加开关、用 `FAIL_CODE=unsupported` 说清楚，并在下面「做不了的」写明卡在哪、等什么，不能默默只做 Claude 的。补上一项、发现新的差异，就改这一份。
 
-2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Antigravity 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
+2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Antigravity 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。2026-12-01：Codex、Antigravity 的本次金额（原来「还没补的」第 4 条，cost.md「状态栏里的本次金额」）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
 
 ## 写新功能时
 - 先按三种工具想：要么三种都做，要么给 `Tool` 加能力开关（照 `has_app`、`has_api`、`has_usage`、`has_cost`，`_gui state` 的 `features`），做不了的那种 `FAIL_CODE=unsupported`，再在「做不了的」写一条。App、手机只看 `features`、`can` / `can_why`，不按工具名猜（gui-contract.md）
@@ -33,6 +33,10 @@
 | 重置额度 / 看重置次数 | ✓（`limit-resets` 开网页） | ✓（`reset`） | — |
 | 账单页（订阅附带的 API 额度） | ✓ | ✓ | ✓（Google Builders Hub 的福利页） |
 | 折合金额（含经 Team 同步） | ✓ | ✓ | ✓（只认得出经 cca 启动的；Linux 上要 `sqlite3`） |
+| 在终端里看折合金额（按账号、按模型的请求数、token、金额，cost.md「在终端里看」） | ✓（`cca cost`） | ✓（`cca codex cost`） | ✓（`cca agy cost`） |
+| 每个会话的用量（这台设备上最近的会话各花了多少，App、手机、终端，cost.md「每个会话的用量」） | ✓（`cca cost sessions`） | ✓（`cca codex cost sessions`） | ✓（`cca agy cost sessions`；会话库里没有工作目录，账号同上只认得出经 cca 启动的） |
+| 状态栏里的本次金额和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数；第三方 API 账号不带） | 部分：底栏只加得上 5 小时、每周的额度（下面「做不了的」）；本次 cca 照会话记录算，在 App、手机、`cca remote list` 和结束时那一句里 | ✓（agy 自己照标价估的，报了花费以后才有；额度在 agy 自己的状态栏里） |
+| 没有公开价格的自动审查按哪个模型估算（`cca cost review`，cost.md「自动审查的等效模型」） | —（没有这种请求） | ✓（`codex-auto-review`，默认按 GPT-6 Luna） | —（没有这种请求） |
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
 | 桌面 App 多开、启动器、程序坞整理 | ✓ | ✓ | ✗ |
@@ -62,6 +66,7 @@
 1. **真机核对 Antigravity 剩下的**：`agy update` 从旧版升上来（1.5.19 时装不回旧版，等下一个版本，clients.md）；两个 Antigravity 账号会不会经 agy 的 authstore 互相影响（accounts.md「还没核实的」，要有第二个 Antigravity 账号）；没开 Cloud 结算的账号上福利页是什么样（usage.md「API 额度」）
 2. **拿真实的邮件核对邮箱助手的验证码规则**（3.8.1 起，mail.md「验证码」）：OpenAI、Google 的发件地址、标题、正文的说法是照公开的说明写的；头一回用时跑 `cca codex mail test` / `cca agy mail test`，不认的照真实的邮件改 `MAIL_RULES`。验证码只放进剪贴板，用户自己粘贴（cca 往网页里填的只有 Team 给的登录密码）
 3. **拿真的登录页核对自动填 Team 给的登录密码**（3.8.9 起，team.md「登录密码」）：Google 的邮箱页、密码页 2026-11-30 在真的页面上走过一遍（team.md「真的登录页上试过的」，照它改了三处）；还没试过的：OpenAI 的密码页、agy 登录完跳到的那一页上接授权码（要一次真的登录走到底）。头一回真用时看一遍，不对的照真的页面改 `fill.rs` 的 `decide`
+4. **拿真的 Codex、agy 核对本次金额**（2026-12-01 做好，cost.md「状态栏里的本次金额」）：Codex 的底栏加的那两项（照 0.172 的程序写的）、notify 起的时候这一轮的会话记录写完了没有（结束时会再读一遍），agy 状态栏的 JSON 里什么时候有 `cost`（照文档和 1.5.19 的程序写的；没报过时不说金额），都只用假的 codex / agy 测过；头一回真用时看一遍
 
 ## 做不了的（卡在上游或 cca 的规矩，条件变了再做）
 - **Antigravity 的桌面 App 多开、启动器**：Antigravity 编辑器不认资料目录参数（`cca` 里 `agy_app_path` 那一段的注释），多开的实例会共用登录。要等它能按资料目录多开、登录也存在资料目录里（Claude App 多开只认 `--user-data-dir` 的规矩一样适用）
@@ -71,11 +76,13 @@
 - **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补
+- **Codex 底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；0.172 的实验功能「自定义状态栏」（`tui.status_line_provider`）要一个 MCP 服务，画出来的整个顶掉用户选的那几项。cca 只加 5 小时、每周的额度，金额照会话记录算、在 App、手机、`cca remote list` 和结束时那一句里说（cost.md「状态栏里的本次金额」）。等 Codex 的底栏能接外部命令再补
 
 ## 只有一种工具才有、不用补的（厂商自己的功能）
 - Claude：`limit-resets`（claude.ai 的用量页）、分模型的每周额度（`seven_day_opus`、`seven_day_sonnet`……）、`outdated_login_plan`、`cca cost hook`（Claude App 里的 Code 会话不写 `session-owner`，要它记下账号；Codex 的会话按 `session_meta` 的 `creator_user_id` 认，ChatGPT App 起的也带着它，cost.md）
 - Codex：`cca codex reset` 和剩下的重置次数、profile、ChatGPT App 打开前要同意关掉 `system_proxy_fallback`
 - Antigravity：几组额度（`quota_groups`）、状态栏的命令记套餐、登录存成文件的探测（`agy_probe`）
+- 折合金额的补缺口（2026-12-01，cost.md「补缺口」）只有 Claude 要：Claude Code 有的请求不进会话记录，照它退出时写的合计补上；Codex 每次请求一条 `token_count`（维护者的 144 份会话记录里加起来和累计的一样多），agy 的会话库每次请求一行
 
 ## 反过来：Claude 比另两种少的
 - 登录失效：Claude Code 的 `get_usage` 分不清是失效还是网络（`nolimits`，usage.md），Codex、agy 都说得清。上游

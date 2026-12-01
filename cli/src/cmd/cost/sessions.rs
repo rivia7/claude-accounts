@@ -1,0 +1,312 @@
+//! 每个会话的用量（docs/dev/cost.md「每个会话的用量」）：这台设备上最近的会话各花了多少、在哪个目录、用的哪个账号。
+//!
+//! 统计时算进来的每条回复（CostScan::add，只有这一个入口：去重、只算 35 天以内这些规则和小时数据一样）也记进它所在的会话：
+//! scan.json 的 si 里一个会话一行，键是 `工具:会话 id`——
+//! - Claude：主会话记录的文件名（子代理、workflow 的代理的回复记在它们所在的会话下面）
+//! - Codex：会话记录里第一个 session_meta 的 session_id：子代理（自动审查、派出去的代理，两层的也是）的记录里是最上面那个主对话的，
+//!   算进主对话；没有这一项的取 id（续接、分叉出来的记录里复制来的历史去重掉了，不算进新的会话）
+//! - Antigravity：会话库的 id
+//!
+//! 一行里：a、z（算进来的第一条、最后一条回复的时间，秒）、c（工作目录：Claude 是第一条算进来的回复里的 cwd，Codex 是
+//! session_meta 的 cwd；Antigravity 的会话库里没有）、m（按模型的 7 个计数，同 hm）、w（按身份的 7 个计数，认不出是谁的身份是空的）。
+//! 只留最后一条回复在 SESS_KEEP_FOR（90 天）以内的，最多 SESS_KEEP 行（cost_prune）；会话记录删掉了的照旧留着（用量还在小时数据里）。
+//!
+//! 每一遍读完发布 cost/session-usage.json（SESS_FILE）：近 SESS_DAYS 的、最多 SESS_PUBLISH 个，按最后一条回复从新到旧；补缺口
+//! 补上的（ss 的 g，cost/gap.rs）加进那个会话，g 另记补了多少；带上用到的身份 → 邮箱。只在这台设备上：不进经 Team 同步的
+//! local.json，cca restore 的备份也不带（统计一遍就又有了）。_gui state 的 cost_sessions、cca cost sessions、手机的「最近的会话」
+//! 都照它（sessions_view）
+
+use super::*;
+use crate::core::tool::tools;
+use std::collections::{BTreeMap, HashMap};
+
+/// 发布的文件（cost/ 里）
+pub const SESS_FILE: &str = "session-usage.json";
+/// 发布近多少天的（_gui state、cca cost sessions 也只列这么多天的）
+pub const SESS_DAYS: f64 = 30.0 * 86400.0;
+/// _gui state 的 cost_sessions 最多几个
+pub const SESS_STATE: usize = 100;
+/// scan.json 里只留最后一条回复在这么久以内的会话（列出来的只有近 SESS_DAYS 的；以后看会话的内容也只看得到 Claude Code 还没删的，
+/// 它默认删掉 30 天以前的会话记录）
+const SESS_KEEP_FOR: f64 = 90.0 * 86400.0;
+/// 最多留几个（最后一条回复新的留着）
+const SESS_KEEP: usize = 5000;
+/// 发布最多几个
+pub const SESS_PUBLISH: usize = 500;
+/// 工作目录最多多少个字符（再长的不记）
+const CWD_MAX: usize = 1024;
+/// 一个会话列出几个模型（金额多的在前）
+const SESS_MODELS: usize = 3;
+
+/// 会话 id：1～128 个字母、数字、`.`、`_`、`-`，头一个是字母或数字（Claude、Codex 的是 UUID，Antigravity 的照 CONV_RE）
+fn sid_ok(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// si 的键：`工具:会话 id`
+fn key_ok(k: &str) -> bool {
+    let (tool, sep, sid) = text::partition(k, ":");
+    !sep.is_empty() && matches!(tool, "claude" | "codex" | "agy") && sid_ok(sid)
+}
+
+/// scan.json 的 si 里一行的样子（cost_load_scan 核对，不对就从头重算）
+pub(super) fn row_ok(k: &str, r: &V) -> bool {
+    let Some(r) = r.as_dict() else { return false };
+    let t = |k: &str| r.get(k).and_then(|x| x.as_int()).filter(|x| (0..=i64::from(u32::MAX)).contains(x));
+    let table = |k: &str, name_ok: &dyn Fn(&str) -> bool| {
+        r.get(k).and_then(|x| x.as_dict()).is_some_and(|d| d.items().iter().all(|(n, c)| name_ok(n) && counts_ok(c)))
+    };
+    key_ok(k)
+        && matches!((t("a"), t("z")), (Some(a), Some(z)) if a <= z)
+        && r.get("c").is_none_or(|c| c.as_str().is_some_and(|c| text::len(c) <= CWD_MAX))
+        && table("m", &model_name_ok)
+        && table("w", &|w| w.is_empty() || cost_ident_ok(w))
+}
+
+impl CostScan {
+    /// 接下来读到的回复是哪个会话的（每个文件开始时；Codex 的读到 session_meta 以后）。会话 id 不像样的不记
+    pub(super) fn sess_open(&mut self, tool: &str, sid: Option<&str>) {
+        self.sess = sid.filter(|s| sid_ok(s)).map(|s| format!("{tool}:{s}"));
+    }
+
+    /// add() 算进来的一条回复记进它所在的会话：ts 是回复的时间，ident 是身份（认不出是谁的是空的），c 是加进小时数据的 7 个计数
+    pub(super) fn sess_count(&self, ts: f64, ident: &str, model: &str, c: &[i64; 7]) {
+        let Some(k) = &self.sess else { return };
+        let row = sub_dict(&self.j.dict("si").expect("scan.json 核对过"), k);
+        let t = ts.floor() as i64;
+        let (a, z) = (row.get("a").and_then(|x| x.as_int()), row.get("z").and_then(|x| x.as_int()));
+        row.set("a", a.map_or(t, |a| a.min(t)));
+        row.set("z", z.map_or(t, |z| z.max(t)));
+        for (table, name) in [("m", model), ("w", ident)] {
+            let r = sub_dict(&row, table).setdefault(name, list![0, 0, 0, 0, 0, 0, 0]).as_list().expect("scan.json 核对过");
+            for (i, n) in c.iter().enumerate() {
+                r.set(i, r.at(i as isize).as_int().unwrap_or(0) + n);
+            }
+        }
+    }
+
+    /// 刚算进来的那条回复所在的会话还没有工作目录时记下（Claude：回复里的 cwd；Codex：session_meta 的 cwd）
+    pub(super) fn sess_cwd(&self, cwd: Option<V>) {
+        let (Some(k), Some(cwd)) = (&self.sess, cwd) else { return };
+        let Some(cwd) = cwd.as_str().filter(|c| !c.is_empty() && text::len(c) <= CWD_MAX).map(|c| c.to_string()) else { return };
+        if let Some(row) = self.j.dict("si").and_then(|si| si.dict(k)) {
+            if !row.has("c") {
+                row.set("c", cwd);
+            }
+        }
+    }
+}
+
+/// 只留最后一条回复在 SESS_KEEP_FOR 以内的会话，最多 SESS_KEEP 个（新的留着）
+pub(super) fn prune(j: &Dict, now: f64) {
+    let lo = now - SESS_KEEP_FOR;
+    let si = j.dict("si").expect("scan.json 核对过");
+    let mut rows: Vec<(i64, std::rc::Rc<str>)> =
+        si.items().into_iter().map(|(k, r)| (r.as_dict().and_then(|r| r.get("z")?.as_int()).unwrap_or(0), k)).collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (n, (z, k)) in rows.iter().enumerate() {
+        if (*z as f64) < lo || n >= SESS_KEEP {
+            si.pop(k);
+        }
+    }
+}
+
+/// 一个会话按模型、按身份的 7 个计数，加上补缺口补上的（补的不加请求数）；补了多少（百万分之一美元）
+type Merged = (BTreeMap<String, [i64; 7]>, BTreeMap<String, [i64; 7]>, i64);
+
+/// si 的一行加上 ss 里这个会话补上的（ss 的 g：小时 → 身份 → 模型 → 金额、输入、输出、缓存读、缓存写）
+fn merged(r: &Dict, gap_row: Option<Dict>) -> Merged {
+    let (mut m, mut w) = (gap::by_model::<7>(r.dict("m")), gap::by_model::<7>(r.dict("w")));
+    let mut gap = 0;
+    for ((_, ident, model), x) in gap::filled_of(gap_row.and_then(|g| g.dict("g"))) {
+        let add = [x[0], 0, x[1], x[2], x[3], x[4], 0];
+        for into in [m.entry(model.clone()).or_insert([0; 7]), w.entry(ident.clone()).or_insert([0; 7])] {
+            for (a, b) in into.iter_mut().zip(add) {
+                *a += b;
+            }
+        }
+        gap += x[0];
+    }
+    (m, w, gap)
+}
+
+/// 发布 cost/session-usage.json（见上）：内容变了才写
+pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
+    let lo = now - SESS_DAYS;
+    let (si, ss, who) = (j.dict("si"), j.dict("ss").unwrap_or_default(), j.dict("who").unwrap_or_default());
+    let mut rows: Vec<(i64, std::rc::Rc<str>, Dict)> = si
+        .map(|si| si.items())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(k, r)| {
+            let r = r.as_dict()?;
+            let z = r.get("z")?.as_int()?;
+            (z as f64 >= lo).then_some((z, k, r))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    rows.truncate(SESS_PUBLISH);
+    let (list, names) = (List::new(), Dict::new());
+    for (_, k, r) in rows {
+        let (tool, _, sid) = text::partition(&k, ":");
+        let (m, w, gap) = merged(&r, ss.dict(&k));
+        for ident in w.keys().filter(|i| !i.is_empty()) {
+            if let Some(email) = who.get(ident.as_str()) {
+                names.set(ident.as_str(), email);
+            }
+        }
+        let row = dict! { "t" => tool, "id" => sid, "a" => r.get("a"), "z" => r.get("z"), "m" => gap::model_dict(&m), "w" => gap::model_dict(&w) };
+        if let Some(c) = r.get("c") {
+            row.set("c", c);
+        }
+        if gap != 0 {
+            row.set("g", gap);
+        }
+        list.push(row);
+    }
+    let doc = dict! { "v" => 1, "build" => COST_BUILD, "who" => names, "rows" => list };
+    if !V::Dict(cost_json(SESS_FILE)).py_eq(&V::Dict(doc.clone())) {
+        cost_save(SESS_FILE, &V::Dict(doc))?;
+    }
+    Ok(())
+}
+
+/// 各工具账号表里的官方账号：(工具名, 邮箱小写) → 账号表里的键
+fn account_keys() -> HashMap<(&'static str, String), String> {
+    let mut out = HashMap::new();
+    for tool in tools() {
+        let table = if path::exists(&tool.table) { load_quiet(&tool.table).and_then(|t| t.as_dict()) } else { None };
+        for (k, v) in table.map(|t| t.items()).unwrap_or_default() {
+            if !is_api(&v) {
+                out.insert((tool.name, parse_key(&k).1.to_lowercase()), k.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// 金额多的在前（一样多时请求多的在前，再照名字）
+fn by_usd(m: &BTreeMap<String, [i64; 7]>) -> Vec<(&String, &[i64; 7])> {
+    let mut v: Vec<(&String, &[i64; 7])> = m.iter().collect();
+    v.sort_by(|a, b| b.1[0].cmp(&a.1[0]).then(b.1[1].cmp(&a.1[1])).then(a.0.cmp(b.0)));
+    v
+}
+
+/// 发布的一行 → PROTOCOL 2.2 的 cost_sessions[] 的一项；不像样的是 None
+fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>) -> Option<Dict> {
+    let tool = tools().iter().find(|t| r.str("t").as_deref() == Some(t.name))?;
+    let id = r.str("id").filter(|s| sid_ok(s))?;
+    let (a, z) = (r.get("a")?.as_int()?, r.get("z")?.as_int()?);
+    let (m, w) = (gap::by_model::<7>(r.dict("m")), gap::by_model::<7>(r.dict("w")));
+    let mut total: Counts = [0; 7];
+    for c in m.values() {
+        for (t, x) in total.iter_mut().zip(c) {
+            *t += i128::from(*x);
+        }
+    }
+    let accounts: Vec<V> = by_usd(&w)
+        .into_iter()
+        .map(|(ident, c)| {
+            let email = if ident.is_empty() { None } else { who.str(ident).map(|e| e.to_lowercase()) };
+            let account = email.as_ref().and_then(|e| keys.get(&(tool.name, e.clone())));
+            V::Dict(dict! {
+                "account" => account.map_or(V::None, |k| V::from(k.as_str())), "email" => email.map_or(V::None, V::from),
+                "usd" => usd(i128::from(c[0])), "requests" => c[1],
+            })
+        })
+        .collect();
+    let models: Vec<V> = by_usd(&m)
+        .into_iter()
+        .take(SESS_MODELS)
+        .map(|(name, c)| {
+            let d =
+                dict! { "model" => name.as_str(), "usd" => usd(i128::from(c[0])), "requests" => c[1], "unpriced_requests" => c[6] };
+            if let Some(base) = priced_as(name) {
+                d.set("priced_as", base);
+            }
+            V::Dict(d)
+        })
+        .collect();
+    let tokens = dict! {
+        "input" => count_v(total[2]), "output" => count_v(total[3]), "cache_read" => count_v(total[4]), "cache_write" => count_v(total[5]),
+    };
+    Some(dict! {
+        "tool" => tool.name, "id" => &*id, "cwd" => r.get("c").filter(|c| c.is_str()).unwrap_or(V::None),
+        "first_epoch" => a, "last_epoch" => z, "usd" => usd(total[0]), "gap_usd" => usd(i128::from(r.get("g").and_then(|g| g.as_int()).unwrap_or(0))),
+        "requests" => count_v(total[1]), "unpriced_requests" => count_v(total[6]), "tokens" => tokens, "cache_hit" => cache_hit(&total),
+        "accounts" => accounts, "models" => models,
+    })
+}
+
+/// PROTOCOL 2.2 的 cost_sessions：这台设备近 SESS_DAYS 天的会话（cost/session-usage.json），最后一条回复新的在前，最多 limit 个；
+/// 只要 tools 里这几个工具的。账号照各工具的账号表认：身份 → 邮箱 → 账号表里的键（不在账号表里的 account 是 null，认不出是谁的
+/// email 也是 null）。还没统计过是空的
+pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64) -> Vec<V> {
+    let doc = cost_json(SESS_FILE);
+    let who = doc.dict("who").unwrap_or_default();
+    let keys = account_keys();
+    let lo = now - SESS_DAYS;
+    doc.list("rows")
+        .map(|l| l.items())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r.as_dict())
+        .filter(|r| {
+            r.str("t").is_some_and(|t| tool_names.contains(&&*t)) && r.get("z").and_then(|z| z.as_num()).is_some_and(|z| z >= lo)
+        })
+        .filter_map(|r| row_view(&r, &who, &keys))
+        .take(limit)
+        .map(V::Dict)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(text: &str) -> Dict {
+        json::loads(text).unwrap().as_dict().unwrap()
+    }
+
+    #[test]
+    fn ids_and_rows() {
+        assert!(
+            sid_ok("0d3f6a52-7a3e-4b8e-9d0c-1f2e3d4c5b6a")
+                && sid_ok("th-1")
+                && !sid_ok("")
+                && !sid_ok("a b")
+                && !sid_ok("../x")
+                && !sid_ok("..")
+        );
+        assert!(key_ok("claude:s1") && key_ok("agy:c-1") && !key_ok("kimi:s1") && !key_ok("claude") && !key_ok("claude:"));
+        let ok = d(r#"{"a": 10, "z": 20, "c": "/work", "m": {"m1": [1, 2, 3, 4, 5, 6, 0]}, "w": {"": [1, 2, 3, 4, 5, 6, 0]}}"#);
+        assert!(row_ok("claude:s1", &V::Dict(ok.copy())));
+        assert!(!row_ok("claude:a b", &V::Dict(ok.copy())), "键不对");
+        let later = ok.copy();
+        later.set("a", 30);
+        assert!(!row_ok("claude:s1", &V::Dict(later)), "a 晚于 z");
+        let bad_who = ok.copy();
+        bad_who.set("w", d(r#"{"nobody": [1, 2, 3, 4, 5, 6, 0]}"#));
+        assert!(!row_ok("claude:s1", &V::Dict(bad_who)), "身份的写法不对");
+        let no_cwd = ok.copy();
+        no_cwd.pop("c");
+        assert!(row_ok("claude:s1", &V::Dict(no_cwd)), "没有工作目录（Antigravity）");
+    }
+
+    /// 补上的加进按模型、按身份的计数（不加请求数），另记补了多少
+    #[test]
+    fn gap_is_merged() {
+        let r =
+            d(r#"{"a": 10, "z": 20, "m": {"m1": [100, 2, 10, 20, 30, 40, 0]}, "w": {"claude:u1": [100, 2, 10, 20, 30, 40, 0]}}"#);
+        let g = d(r#"{"g": {"3600": {"claude:u1": {"m1": [50, 1, 2, 3, 4], "m2": [7, 0, 0, 0, 0]}}}}"#);
+        let (m, w, gap) = merged(&r, Some(g));
+        assert_eq!(m["m1"], [150, 2, 11, 22, 33, 44, 0]);
+        assert_eq!(m["m2"], [7, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(w["claude:u1"], [157, 2, 11, 22, 33, 44, 0]);
+        assert_eq!(gap, 57);
+        let (m, _, gap) = merged(&r, None);
+        assert_eq!((m["m1"], gap), ([100, 2, 10, 20, 30, 40, 0], 0));
+    }
+}

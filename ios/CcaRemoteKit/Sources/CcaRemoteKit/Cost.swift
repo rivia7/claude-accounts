@@ -18,12 +18,14 @@ public struct CostPeriod: Sendable, Equatable, Identifiable {
     public let unpricedRequests: Int
     /// 按天的一项是那台电脑上的哪一天（cca 给的本地日期 YYYY-MM-DD，照今天的往前数：写日期、星期几照它）；按周的、旧版 cca 是 nil
     public let date: String?
+    /// 这一项的 token（输入、输出、缓存读、缓存写）：cca 只给整个账号的；一台设备的、几个账号加起来的、电脑上的账号太多没放的、旧版 cca 是 nil
+    public let tokens: CostTokens?
 
     public var usd: Double { Double(cents) / 100 }
     public var id: Double { endEpoch }
 
     public init(startEpoch: Double, endEpoch: Double, cents: Int, current: Bool, partial: Bool, requests: Int = 0, unpricedRequests: Int = 0,
-                date: String? = nil) {
+                date: String? = nil, tokens: CostTokens? = nil) {
         self.startEpoch = startEpoch
         self.endEpoch = endEpoch
         self.cents = cents
@@ -32,7 +34,33 @@ public struct CostPeriod: Sendable, Equatable, Identifiable {
         self.requests = requests
         self.unpricedRequests = unpricedRequests
         self.date = date
+        self.tokens = tokens
     }
+}
+
+/// 一段的 token：输入（没走缓存的那一部分）、输出、缓存读、缓存写（cca 记的四样，PROTOCOL 2.2 的 `tokens`；Mac App 的 CostTokens）
+public struct CostTokens: Sendable, Equatable {
+    public let input: Int
+    public let output: Int
+    public let cacheRead: Int
+    public let cacheWrite: Int
+
+    public init(input: Int, output: Int, cacheRead: Int, cacheWrite: Int) {
+        self.input = max(input, 0)
+        self.output = max(output, 0)
+        self.cacheRead = max(cacheRead, 0)
+        self.cacheWrite = max(cacheWrite, 0)
+    }
+
+    /// `[输入, 输出, 缓存读, 缓存写]`（status.rs 的 tokens_of）；不是四个数是 nil
+    init?(json x: Any?) {
+        guard let l = x as? [Any], l.count >= 4, let i = roundedInt(l[0]), let o = roundedInt(l[1]), let r = roundedInt(l[2]),
+              let w = roundedInt(l[3]) else { return nil }
+        self.init(input: i, output: o, cacheRead: r, cacheWrite: w)
+    }
+
+    /// 四样加起来（每样都不到 10^15：roundedInt）
+    public var total: Int { input + output + cacheRead + cacheWrite }
 }
 
 /// 一段里读缓存的 token 和输入的 token（没走缓存的输入 + 缓存读 + 缓存写：cca 算缓存命中率的分母）：几个账号的缓存命中率照它们
@@ -69,13 +97,18 @@ public struct CostModelRange: Sendable, Equatable {
     public let cacheHit: Double?
     /// 读缓存的、输入的 token：只有整个账号的那几行有（几个账号加起来时用）
     public let hitBase: CostHitBase?
+    /// 这一段的 token（输入、输出、缓存读、缓存写）：只有整个账号的那几行有；电脑上的账号太多没放的、几个账号加起来的（Mac App 的
+    /// cost_total 也不给）、旧版 cca 是 nil
+    public let tokens: CostTokens?
 
-    public init(cents: Int, requests: Int = 0, unpricedRequests: Int = 0, cacheHit: Double? = nil, hitBase: CostHitBase? = nil) {
+    public init(cents: Int, requests: Int = 0, unpricedRequests: Int = 0, cacheHit: Double? = nil, hitBase: CostHitBase? = nil,
+                tokens: CostTokens? = nil) {
         self.cents = max(cents, 0)
         self.requests = max(requests, 0)
         self.unpricedRequests = max(unpricedRequests, 0)
         self.cacheHit = cacheHit
         self.hitBase = hitBase
+        self.tokens = tokens
     }
 
     /// 这一段里没有用量（Mac App 的 CostModelRange.isEmpty）
@@ -102,7 +135,8 @@ public struct CostModel: Sendable, Equatable {
     }
 
     /// 一行：`[模型名或 null, 近 12 周（美分）, 近 30 天, 暂按哪个模型的价格或 null, [请求数], [其中没有公开价格的], [缓存命中率],
-    /// [[读缓存的, 输入的] token]]`，后四样都是按周、按天两个（3.8.0 起；以前的 cca 只有前三四样）
+    /// [[读缓存的, 输入的] token], [[输入, 输出, 缓存读, 缓存写] token]]`，后五样都是按周、按天两个（3.8.0 起；以前的 cca 只有前三四样，
+    /// 最后一样是后来加的，电脑上的账号多、放不下时也不带）
     init?(row x: Any?) {
         guard let r = x as? [Any], r.count >= 3 else { return nil }
         func at(_ i: Int) -> Any? { i < r.count ? r[i] : nil }
@@ -110,11 +144,11 @@ public struct CostModel: Sendable, Equatable {
             let l = at(i) as? [Any] ?? []
             return (l.first, l.count > 1 ? l[1] : nil)
         }
-        let req = pair(4), unpriced = pair(5), hit = pair(6), base = pair(7)
+        let req = pair(4), unpriced = pair(5), hit = pair(6), base = pair(7), tk = pair(8)
         func pick(_ p: (Any?, Any?), _ i: Int) -> Any? { i == 0 ? p.0 : p.1 }
         func range(_ cents: Any?, _ i: Int) -> CostModelRange {
             CostModelRange(cents: costCents(cents), requests: costCount(pick(req, i)), unpricedRequests: costCount(pick(unpriced, i)),
-                           cacheHit: costRatio(pick(hit, i)), hitBase: CostHitBase(json: pick(base, i)))
+                           cacheHit: costRatio(pick(hit, i)), hitBase: CostHitBase(json: pick(base, i)), tokens: CostTokens(json: pick(tk, i)))
         }
         name = r[0] is String ? clean(r[0], 48) : nil
         pricedAs = Texts0.nonEmpty(clean(at(3), 48))
@@ -195,12 +229,14 @@ public struct AccountCost: Sendable, Equatable {
         }
         let hours = list("week_hours").map { roundedInt($0) ?? 0 }
         let weekAmounts = Array(list("weeks").suffix(20)), dayAmounts = Array(list("days").suffix(40))
-        let weeks = Self.periods(weekAmounts, end: weekEnd, since: since, requests: half("req", 0), unpriced: half("unpriced", 0)) { i in
+        let weeks = Self.periods(weekAmounts, end: weekEnd, since: since, requests: half("req", 0), unpriced: half("unpriced", 0),
+                                 tokens: half("tk", 0)) { i in
             let h = i < hours.count ? hours[i] : 0
             return (1...Self.maxHours).contains(h) ? h : 168
         }
         let dates = Self.dates(back: dayAmounts.count, from: j["day_date"])
-        let days = Self.periods(dayAmounts, end: dayEnd, since: since, requests: half("req", 1), unpriced: half("unpriced", 1), dates: dates) { _ in 24 }
+        let days = Self.periods(dayAmounts, end: dayEnd, since: since, requests: half("req", 1), unpriced: half("unpriced", 1), tokens: half("tk", 1),
+                                dates: dates) { _ in 24 }
         guard !weeks.isEmpty || !days.isEmpty else { return nil }
         let hit = list("hit_tokens")
         let models = (j["models"] as? [Any]).map { $0.prefix(16).compactMap { CostModel(row: $0) } }
@@ -263,8 +299,8 @@ public struct AccountCost: Sendable, Equatable {
         self.devices = devices
     }
 
-    /// 从最后一项结束的时间往前排：每一项接着上一项开始；请求数和金额一一对应（从后往前对齐），日期照给的（按天的）
-    private static func periods(_ amounts: [Any], end: Double, since: Double?, requests: [Any], unpriced: [Any], dates: [String?] = [],
+    /// 从最后一项结束的时间往前排：每一项接着上一项开始；请求数、token 和金额一一对应（从后往前对齐），日期照给的（按天的）
+    private static func periods(_ amounts: [Any], end: Double, since: Double?, requests: [Any], unpriced: [Any], tokens: [Any], dates: [String?] = [],
                                 hours: (Int) -> Int) -> [CostPeriod] {
         func back(_ l: [Any], _ i: Int) -> Any? {
             let j = l.count - (amounts.count - i)
@@ -276,7 +312,8 @@ public struct AccountCost: Sendable, Equatable {
             let start = t - Double(hours(i)) * 3600
             out.append(CostPeriod(startEpoch: start, endEpoch: t, cents: costCents(amounts[i]), current: i == amounts.count - 1,
                                   partial: since.map { $0 > start } ?? false, requests: costCount(back(requests, i)),
-                                  unpricedRequests: costCount(back(unpriced, i)), date: i < dates.count ? dates[i] : nil))
+                                  unpricedRequests: costCount(back(unpriced, i)), date: i < dates.count ? dates[i] : nil,
+                                  tokens: CostTokens(json: back(tokens, i))))
             t = start
         }
         return out.reversed()
@@ -363,6 +400,13 @@ public struct HostCost: Sendable, Equatable {
     public let orphan: AccountCost?
     /// 那台电脑在设备列表里的名字（「无法识别账号」那一行写它）
     public let orphanName: String
+    /// 那台电脑上最近的会话（宿主的 sessions_doc：近 14 天、最多 20 个，最后一条回复新的在前，宿主排好的）：只在那台电脑上统计，
+    /// 不经 Team 同步，只经配对给这台手机。以前的 cca、一个都没有、太长没放（sessionsLeftOut）时是空的
+    public let sessions: [HostSession]
+    /// 太长、放不下，没带最近的会话（宿主给的 `"sessions": false`）：照它说一声，不说成没有会话
+    public let sessionsLeftOut: Bool
+    /// 最多认几个最近的会话（宿主的 SESS_PHONE）
+    public static let recentMax = 20
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any] else { return nil }
@@ -374,7 +418,104 @@ public struct HostCost: Sendable, Equatable {
         me = AccountCost.deviceKey(j["me"])
         orphan = AccountCost(json: j["orphan"])
         orphanName = clean((j["orphan"] as? [String: Any])?["name"], 48)
+        sessions = (j["sessions"] as? [Any] ?? []).prefix(Self.recentMax).enumerated().compactMap { HostSession(json: $1, index: $0) }
+        sessionsLeftOut = jsonBool(j["sessions"]) == false
     }
+}
+
+/// 那台电脑上最近的一个会话（宿主的 sessions_doc 给的一项：`[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写],
+/// 记号, 其中补上的美分, 没算钱的请求数, [模型…]]`，取自 cca 的 cost_sessions，PROTOCOL 2.2）。不带会话的编号（手机上用不上：续接要在电脑上）
+public struct HostSession: Sendable, Equatable, Identifiable {
+    /// claude、codex、agy
+    public let tool: String
+    /// 用过的账号在这个配对里的编号（AccountStatus.id；用过几个的是头一个）；认不出是哪个账号的（不经 cca 直接登录的……）是 nil
+    public let account: String?
+    /// 工作目录（宿主把主目录写成了 ~）；没记下的是 nil
+    public let dir: String?
+    /// 第一条、最后一条回复的时间（那台电脑的钟）；开始晚于最后的当作同一刻
+    public let firstEpoch: Double
+    public let lastEpoch: Double
+    /// 美分
+    public let cents: Int
+    public let requests: Int
+    /// token：不是四个数时是 nil
+    public let tokens: CostTokens?
+    /// 金额前面写什么（宿主的 sess_mark，Mac App 的 CostSession.allUnpriced、estimated）：2 是请求都用的没有公开价格的模型，1 是有按同系列的
+    /// 标价估算的新模型，0 是都照标价算的（还没给这一样的宿主也是 0）
+    public let mark: Int
+    /// 其中照 Claude Code 自己记的合计补上的（美分，会话记录里没有的那部分；cca 的 gap_usd）
+    public let gapCents: Int
+    /// 用的模型没有公开价格、没算进金额的请求数
+    public let unpricedRequests: Int
+    /// 金额最多的几个模型（cca 给的，最多 3 个，金额多的在前）
+    public let models: [HostSessionModel]
+    /// 在那台电脑给的列表里第几个（宿主排好的先后）
+    public let index: Int
+
+    public var id: Int { index }
+    /// 都没有公开价格（金额写「没有公开价格」）
+    public var allUnpriced: Bool { mark == 2 }
+    /// 有按同系列的标价估算的新模型（金额前面加「≈」）
+    public var estimated: Bool { mark == 1 }
+
+    public init(tool: String, account: String?, dir: String?, firstEpoch: Double, lastEpoch: Double, cents: Int, requests: Int,
+                tokens: CostTokens?, mark: Int = 0, gapCents: Int = 0, unpricedRequests: Int = 0, models: [HostSessionModel] = [], index: Int) {
+        self.tool = tool
+        self.account = account
+        self.dir = dir
+        self.firstEpoch = min(firstEpoch, lastEpoch)
+        self.lastEpoch = lastEpoch
+        self.cents = max(cents, 0)
+        self.requests = max(requests, 0)
+        self.tokens = tokens
+        self.mark = (0...2).contains(mark) ? mark : 0
+        self.gapCents = max(gapCents, 0)
+        self.unpricedRequests = max(unpricedRequests, 0)
+        self.models = models
+        self.index = index
+    }
+
+    /// 宿主给的一项；不是数组、没有工具、没有最后的时间的不要；模型里不像样的不要。以后在后面加的几样不管
+    init?(json x: Any?, index: Int) {
+        guard let l = x as? [Any], l.count >= 7, let last = finiteNumber(l[4]) else { return nil }
+        let tool = clean(l[0], 16)
+        guard !tool.isEmpty else { return nil }
+        let account = (l[1] as? String).flatMap { lowerHex($0, 16) ? $0 : nil }
+        self.init(tool: tool, account: account, dir: Texts0.nonEmpty(clean(l[2], 256)), firstEpoch: finiteNumber(l[3]) ?? last, lastEpoch: last,
+                  cents: costCents(l[5]), requests: costCount(l[6]), tokens: l.count > 7 ? CostTokens(json: l[7]) : nil,
+                  mark: l.count > 8 ? roundedInt(l[8]) ?? 0 : 0, gapCents: l.count > 9 ? costCents(l[9]) : 0,
+                  unpricedRequests: l.count > 10 ? costCount(l[10]) : 0,
+                  models: l.count > 11 ? (l[11] as? [Any] ?? []).prefix(3).compactMap(HostSessionModel.init(json:)) : [], index: index)
+    }
+}
+
+/// 会话里的一个模型（宿主的 sess_models 给的一项：`[模型名, 美分, 请求数, 没算钱的请求数, 按谁的价格估算]`；Mac App 展开以后的「模型」）
+public struct HostSessionModel: Sendable, Equatable {
+    /// 模型名；会话记录里没写的是 ""（写「未记录模型名」）
+    public let name: String
+    public let cents: Int
+    public let requests: Int
+    public let unpricedRequests: Int
+    /// 价格表里还没有、暂按哪个模型的标价估算的（金额前面加「≈」）；照标价算的是 nil
+    public let pricedAs: String?
+
+    public init(name: String, cents: Int, requests: Int, unpricedRequests: Int = 0, pricedAs: String? = nil) {
+        self.name = name
+        self.cents = max(cents, 0)
+        self.requests = max(requests, 0)
+        self.unpricedRequests = max(unpricedRequests, 0)
+        self.pricedAs = pricedAs
+    }
+
+    /// 宿主给的一项；不是数组、不到四样、模型名不是字符串的不要
+    init?(json x: Any?) {
+        guard let l = x as? [Any], l.count >= 4, l[0] is String else { return nil }
+        self.init(name: clean(l[0], 48), cents: costCents(l[1]), requests: costCount(l[2]), unpricedRequests: costCount(l[3]),
+                  pricedAs: l.count > 4 ? Texts0.nonEmpty(clean(l[4], 48)) : nil)
+    }
+
+    /// 请求都没算钱（金额写「没有公开价格」；同 Mac App 的 allUnpriced）
+    public var allUnpriced: Bool { cents == 0 && requests > 0 && unpricedRequests >= requests }
 }
 
 /// 这个配对所在的 Team（cca 的 config.teams 里那一项）：手机上的「共享与同步」页

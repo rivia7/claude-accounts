@@ -39,6 +39,8 @@ struct StateDoc: CcaDocument, Equatable {
     var tools: [ToolState]
     /// 所有账号的折合金额加起来（折合金额页的页头，PROTOCOL 2.2）：关掉了、没有 Claude、Codex、Antigravity 的官方账号时为 nil，旧版 cca 没有
     var costTotal: CostTotal?
+    /// 这台设备上最近的会话各花了多少（PROTOCOL 2.2 的 `cost_sessions`，最后一条回复新的在前）：`cost_total` 是 null 时、旧版 cca 没有时为 nil
+    var costSessions: [CostSession]?
 
     enum CodingKeys: String, CodingKey {
         case version, kind
@@ -46,6 +48,7 @@ struct StateDoc: CcaDocument, Equatable {
         case ccaVersion = "cca_version"
         case errors, notices, config, routing, tools
         case costTotal = "cost_total"
+        case costSessions = "cost_sessions"
     }
 
     init(from decoder: Decoder) throws {
@@ -60,6 +63,7 @@ struct StateDoc: CcaDocument, Equatable {
         routing = c.lossy(Routing.self, .routing)
         tools = c.lossyArray(ToolState.self, .tools) ?? []
         costTotal = c.lossy(CostTotal.self, .costTotal)
+        costSessions = c.lossyArray(CostSession.self, .costSessions)
     }
 
     func tool(_ id: ToolID) -> ToolState? { tools.first { $0.id == id } }
@@ -120,6 +124,12 @@ struct StateConfig: Decodable, Sendable, Equatable {
     var minTrust: Double?
     var leakCheck: Bool?
     var update: String?
+    /// cca 启动的会话显示不显示本次金额和额度（`cca cost line`，PROTOCOL 2.2 的 `config.cost_line`）；
+    /// 旧版 cca 没有这个字段：nil，不给开关
+    var costLine: Bool?
+    /// Codex 的自动审查按哪个模型的价格折算（`cca cost review`，PROTOCOL 2.2 的 `config.cost_review`）；旧版 cca 没有这个字段：nil，
+    /// 不给选择栏
+    var costReview: CostReviewSetting?
     /// 经哪几台服务器和自己的其他设备同步（PROTOCOL 2.2 的 `config.hubs`）：各个 Team 的，照加入的先后；
     /// 不认识的 `kind`（旧版 cca 的 `own`：自己的同步服务器；3.6.0 以前的 `maintainer`：维护者的服务器）已经去掉；
     /// 旧版 cca 没有这个字段，是空的。`config.policy`（3.6.0 起是固定的「关着」）不读
@@ -134,6 +144,8 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case router, local, nodes
         case minTrust = "min_trust"
         case leakCheck = "leak_check"
+        case costLine = "cost_line"
+        case costReview = "cost_review"
         case update, hubs, teams, onboarded
     }
 
@@ -145,6 +157,8 @@ struct StateConfig: Decodable, Sendable, Equatable {
         nodes = c.lossyArray(String.self, .nodes) ?? []
         minTrust = c.double(.minTrust)
         leakCheck = c.bool(.leakCheck)
+        costLine = c.bool(.costLine)
+        costReview = c.lossy(CostReviewSetting.self, .costReview)
         update = c.stringish(.update)
         hubs = (c.lossyArray(HubEntry.self, .hubs) ?? []).filter { $0.kind.isKnown }
         teams = (c.lossyArray(TeamEntry.self, .teams) ?? []).filter { !$0.id.isEmpty }
@@ -586,6 +600,12 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var cliSessions: Int { cli?.running == true ? cli?.sessions ?? 0 : 0 }
     /// 最早那个命令行会话开始的时间（没有会话时 nil）
     var cliSince: Double? { cliSessions > 0 ? cli?.sinceEpoch : nil }
+    /// 这些命令行会话里状态栏记下了花多少的那几个这次合计花了多少（美元；Claude Code 的官方账号、状态栏开着时才有，PROTOCOL 2.2 的 `cli.usd`）
+    var cliUSD: Double? { cliSessions > 0 ? cli?.usd : nil }
+    /// 是几个会话的（`cli.usd_sessions`；没写时当作全部）
+    var cliUSDSessions: Int { cliUSD == nil ? 0 : min(cli?.usdSessions ?? cliSessions, cliSessions) }
+    /// 放在远程会话里运行的那一个这次花了多少（美元；`cli.hosted`，sid 是会话的编号）：不在运行、没记下的是 nil
+    func hostedUSD(_ sid: String) -> Double? { cliSessions > 0 ? cli?.hosted[sid] : nil }
     /// 在用：桌面 App 开着，或者有经 cca 启动的命令行会话（总览里的“在用”、头像右下角的绿点）
     var isWorking: Bool { appRunning || cliSessions > 0 }
     /// 最高档的套餐（Ultra、Pro 500）。第三方 API 账号的档位总是空的
@@ -694,10 +714,16 @@ struct CLIRun: Decodable, Sendable, Equatable {
     var sessions: Int
     /// 最早那个会话开始的时间（Unix 秒）
     var sinceEpoch: Double?
+    /// 这些会话里状态栏记下了花多少的那几个这次合计花了多少（美元）、是几个会话的；没有、坏了为 nil（旧版 cca 没有）
+    var usd: Double?
+    var usdSessions: Int?
+    /// 其中放在远程会话里运行的各花了多少：会话的编号（`RemoteSession.id`）→ 美元（没有、旧版 cca 给的是空的）
+    var hosted: [String: Double] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case running, sessions
+        case running, sessions, usd, hosted
         case sinceEpoch = "since_epoch"
+        case usdSessions = "usd_sessions"
     }
 
     init(from decoder: Decoder) throws {
@@ -706,6 +732,23 @@ struct CLIRun: Decodable, Sendable, Equatable {
         running = c.bool(.running) ?? (n > 0)
         sessions = running ? max(n, 1) : 0   // 在运行就至少一个
         sinceEpoch = c.double(.sinceEpoch)
+        usd = c.double(.usd).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        usdSessions = c.int(.usdSessions).flatMap { $0 > 0 ? $0 : nil }
+        // 一项坏了只丢那一项：编号要像（32 个十六进制字符），金额要是不小于 0 的数
+        let raw = (try? c.decodeIfPresent([String: LossyNumber].self, forKey: .hosted)) ?? nil
+        hosted = (raw ?? [:]).reduce(into: [:]) { out, kv in
+            if let v = kv.value.value, v.isFinite, v >= 0, kv.key.utf8.count == 32, kv.key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
+                out[kv.key] = v
+            }
+        }
+    }
+}
+
+/// 一个数：不是数的（null、字符串……）解成 nil，不让整份字典解不出来
+struct LossyNumber: Decodable, Sendable, Equatable {
+    var value: Double?
+    init(from decoder: Decoder) throws {
+        value = try? decoder.singleValueContainer().decode(Double.self)
     }
 }
 

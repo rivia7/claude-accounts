@@ -47,7 +47,8 @@ pub fn cmd_remote_set(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 列表里的一行：编号的前 8 位、工具、账号、文件夹、几点开始的、现在谁接着；会话走哪个 Team 的服务器中转时最后带上它的名字
+/// 列表里的一行：编号的前 8 位、工具、账号、文件夹、几点开始的、现在谁接着、这次花了多少（`hosted_usd`，有才写）；会话走哪个 Team 的
+/// 服务器中转时最后带上它的名字
 pub fn row(s: &Status) -> String {
     let team = relay::session_hub(&s.meta.tool, &s.meta.key).map(|k| format!("  「{}」", relay::team_name(k))).unwrap_or_default();
     let cwd = home_tilde(&s.meta.cwd);
@@ -58,16 +59,29 @@ pub fn row(s: &Status) -> String {
         (false, 0) => "没有终端接着".to_string(),
         (false, n) => format!("{n} 处接入"),
     };
+    let usd = hosted_usd(s).map(|u| format!("  本次 {}", crate::cmd::cost::fmt::money(u))).unwrap_or_default();
     format!(
-        "{}  {}  {}  {}  {} 开始  {}{}",
+        "{}  {}  {}  {}  {} 开始  {}{}{}",
         &s.meta.sid[..8],
         s.meta.tool,
         s.meta.name,
         cwd,
         strftime_local("%m-%d %H:%M", s.meta.since),
         who,
+        usd,
         team
     )
+}
+
+/// 这台机器上一个远程会话里的那次运行这次花了多少（状态栏、Codex 的 notify 记下的，记着它在哪个会话里：session.rs 的
+/// `cli_marks_usd` 的 hs）；状态栏关着、还没记下、第三方 API 账号的是 None
+fn hosted_usd(s: &Status) -> Option<f64> {
+    let tool = crate::core::tool::tools().iter().find(|t| t.name == s.meta.tool)?;
+    let _u = crate::core::tool::Using::tool(tool);
+    crate::cmd::session::cli_marks_usd(&s.meta.key)
+        .into_iter()
+        .find(|m| m.str("hs").as_deref() == Some(s.meta.sid.as_str()))
+        .and_then(|m| m.get("usd")?.as_num())
 }
 
 /// `remote-end [--show] [会话编号的前几位]`：结束这台机器上的一个会话，等于关掉它的终端——里面的程序收到 SIGHUP，
@@ -249,12 +263,17 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
         for s in local::sessions(!*RO) {
             // team：这个会话走哪个 Team 的服务器中转（账号是哪个 Team 给的；别的走这台机器的家），没有中转时是 null
             let team = relay::session_hub(&s.meta.tool, &s.meta.key).map_or(V::None, |k| V::from(k.team()));
-            sessions.push(dict! {
+            let entry = dict! {
                 "id" => s.meta.sid.as_str(), "short" => &s.meta.sid[..8], "where" => "local", "peer" => V::None, "machine" => V::None,
                 "tool" => s.meta.tool.as_str(), "name" => s.meta.name.as_str(), "cwd" => home_tilde(&s.meta.cwd),
                 "since_epoch" => s.meta.since, "viewers" => s.viewers, "local_terminal" => s.local,
                 "state" => if s.busy { "busy" } else { "ok" }, "access" => "control", "team" => team
-            });
+            };
+            // usd：这次花了多少（`hosted_usd`；有才写，旧版 cca 没有）
+            if let Some(u) = hosted_usd(&s) {
+                entry.set("usd", crate::cmd::meter::live::round6(u));
+            }
+            sessions.push(entry);
         }
     }
     let all = peers::load();

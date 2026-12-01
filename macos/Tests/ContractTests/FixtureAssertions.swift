@@ -19,6 +19,7 @@ func fixtureAssertions() {
         check("hello：dock（cca 能整理程序坞，终端交接的脚本退出系统终端后调 _dock-tidy）", h.dock == 1)
         check("hello：install_cli（cca 能用官方安装脚本装 claude / codex / agy 命令）", h.installCLI == 1)
         check("hello：cost（cca 有折合金额）", h.cost == 1 && h.cost == CostAPI.version)
+        check("hello：cost_line（状态栏里的本次金额的开关）", h.costLine == 1)
     }
     if let h = loadFixture(HelloDoc.self, "hello_nocodex_notinstalled.json") {
         check("hello_nocodex_notinstalled：没安装、没启用 Codex", !h.installed && !h.codexEnabled && h.tools[.claude]?.bin == nil)
@@ -26,6 +27,7 @@ func fixtureAssertions() {
         check("hello_nocodex_notinstalled：没有 dock（旧版 cca）", h.dock == nil)
         check("hello_nocodex_notinstalled：没有 install_cli（旧版 cca）", h.installCLI == nil)
         check("hello_nocodex_notinstalled：没有 cost（旧版 cca）", h.cost == nil)
+        check("hello_nocodex_notinstalled：没有 cost_line（旧版 cca）", h.costLine == nil)
     }
     if let s = loadFixture(StateDoc.self, "state.json") {
         let c = s.tool(.claude), x = s.tool(.codex)
@@ -71,11 +73,21 @@ func fixtureAssertions() {
         check("state：命令行会话（bob 两个、香港接口一个，别的没有）", bob?.cliSessions == 2 && bob?.cli?.sinceEpoch == 1794041280
               && bob?.isWorking == true && hk?.cliSessions == 1 && hk?.isWorking == true && carol?.cli?.running == false
               && frank?.cliSessions == 0 && frank?.isWorking == false)
+        check("state：bob 的两个会话这次合计 $3.42（状态栏记下的），香港接口（第三方 API）没有", bob?.cliUSD == 3.42 && bob?.cliUSDSessions == 2
+              && hk?.cliUSD == nil && hk?.cliUSDSessions == 0 && carol?.cliUSD == nil
+              && Texts.working(bob!, appLabel: "Claude App") == "Claude App 开着 · 终端里 2 个会话，本次 $3.42")
+        check("state：bob 放在远程会话里的那一个本次 $1.25（cli.hosted），别的会话、香港接口没有", bob?.hostedUSD("3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a") == 1.25
+              && bob?.hostedUSD("5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c") == nil && hk?.hostedUSD("3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a") == nil)
         check("state：路由器待同步", s.routing?.sync == .pending && s.routing?.localSync == .ok)
         check("state：notices", s.notices.count == 2 && s.notices[0].code == .policyPinned && s.notices[0].oldNode == "US-A"
               && s.notices[1].code == .nodesFilled && s.notices[1].tool == nil && s.notices[1].node == "HK-A")
         check("state：config", s.config?.routerConfigured == true && s.config?.localConfigured == false && s.config?.minTrust == 50
-              && s.config?.leakCheck == true && s.config?.update == "auto")
+              && s.config?.leakCheck == true && s.config?.update == "auto" && s.config?.costLine == true)
+        let review = s.config?.costReview
+        check("state：config.cost_review（Codex 的自动审查按哪个模型折算：默认 GPT-6 Luna，能选的照 cca 价格表的先后，名字是 cca 给的）",
+              review?.model == "codex-auto-review" && review?.pricedAs == "gpt-6-luna" && review?.defaultModel == "gpt-6-luna"
+              && review?.choices.count == 11 && review?.choices.first == CostReviewSetting.Choice(id: "gpt-6.2-astra", name: "GPT-6.2 Astra")
+              && review.map { Texts.costReviewChoice($0.choices[6], default: $0.defaultModel) } == "GPT-6 Luna（默认）")
         check("state：bob 的 Claude Code 还记着 Pro（账号现在是 Ultra），别的账号没有（null、Codex 没这个字段）",
               bob?.usage?.outdatedLoginPlan == "Pro" && s.account(AccountRef(tool: .claude, key: "erin@example.com"))?.usage?.outdatedLoginPlan == nil
               && frank?.usage?.outdatedLoginPlan == nil)
@@ -83,6 +95,7 @@ func fixtureAssertions() {
     if let s = loadFixture(StateDoc.self, "state_nocodex.json") {
         let c = s.tool(.claude)
         check("state_nocodex：Codex 没启用", s.tool(.codex)?.enabled == false && s.tool(.codex)?.accounts.isEmpty == true)
+        check("state_nocodex：没有 config.cost_review（旧版 cca：设置里不给自动审查的等效模型那一栏）", s.config != nil && s.config?.costReview == nil)
         check("state_nocodex：账号表校验不过", c?.tableInvalid.count == 1 && c?.tableInvalid.first?.message.isEmpty == false)
         check("state_nocodex：settings_problems", c?.settingsProblems == ["settings.json:ANTHROPIC_BASE_URL"] && c?.chrome == false)
         let alice = c?.accounts.first

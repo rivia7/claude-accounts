@@ -106,6 +106,34 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if model.costLineAvailable || model.costReview != nil {
+                Section {
+                    if model.costLineAvailable {
+                        Toggle("状态栏里显示本次金额", isOn: Binding(get: { model.costLineOn }, set: { model.setCostLine($0) }))
+                            .neutralSwitch()
+                            .disabled(model.costLinePending != nil)
+                        Text("cca 启动的会话（官方账号）显示这次花了多少（按 API 标价折算）：Claude Code 的状态栏里还有 5 小时、每周额度的用量，Antigravity 的状态栏里是金额（额度它自己显示），你自己设置的状态栏接在后面；Codex 的底栏只加得上额度，金额在账号「在用」那一句和「远程会话」页里看。会话结束时终端里也会说一句。之后启动的会话生效。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let review = model.costReview {
+                        Picker(Texts.costReviewLabel, selection: Binding(get: { model.costReviewAs ?? review.pricedAs },
+                                                                       set: { model.setCostReview($0) })) {
+                            ForEach(review.choices) { c in
+                                Text(Texts.costReviewChoice(c, default: review.defaultModel)).tag(c.id)
+                            }
+                        }
+                        .disabled(model.costReviewPending != nil)
+                        Text(Texts.costReviewCaption(review))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } header: {
+                    Text("折合金额")
+                }
+            }
             Section {
                 Toggle("额度用完、恢复时通知", isOn: Binding(get: { UsageNotifier.shared.enabled }, set: { UsageNotifier.shared.enabled = $0 }))
                     .neutralSwitch()

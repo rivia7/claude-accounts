@@ -388,7 +388,7 @@ private struct RemoteSessionDragPreview: View {
     }
 }
 
-/// 一个会话：状态点、名字、在哪个文件夹、开了多久；右边是「接入」（那台机器只让看时是「只看」），接不上时说原因。
+/// 一个会话：状态点、名字、在哪个文件夹、开了多久、这次花了多少（这台 Mac 上的，记下了才有）；右边是「接入」（那台机器只让看时是「只看」），接不上时说原因。
 /// 这台 Mac 上的会话还能「结束…」（等于关掉它的终端；cca 先问一句）。
 private struct RemoteSessionLine: View {
     @Environment(AppModel.self) private var model
@@ -396,7 +396,7 @@ private struct RemoteSessionLine: View {
     let now: Double
 
     var body: some View {
-        let detail = Texts.remoteDetail(session, now: now)
+        let detail = Texts.remoteDetail(session, now: now, usd: model.remoteUSD(session))
         let canEnd = session.isLocal && model.remoteEndAvailable
         // 这个会话在这里已经接着（开着它的终端、还没断开）：右边是「切换」，不再接一次
         let open = model.remoteTerminal(for: session).flatMap { $0.hasEnded ? nil : $0 }
@@ -556,7 +556,7 @@ private struct RemotePeerLine: View {
         }
         .font(.callout)
         .padding(.leading, 30)   // 和机器的名字对齐（图标 20 + 间距 10）
-        .help(blocked ?? "打开以后，它能在手机上让这台 Mac 马上查一次用量、统计折合金额、开关远程会话、改账号的别名（也能改回 Team 给的）和顺序、重置 ChatGPT 账号的额度（每次重置都先在手机上问）")
+        .help(blocked ?? "打开以后，它能在手机上让这台 Mac 马上查一次用量、统计折合金额、开关远程会话和状态栏里的本次金额、改账号的别名（也能改回 Team 给的）和顺序、重置 ChatGPT 账号的额度（每次重置都先在手机上问）")
     }
 }
 

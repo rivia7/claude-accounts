@@ -404,10 +404,15 @@ fn codex_done(d: &Dict) -> Option<Note> {
     Some(Note::new("Codex 做完了", subtitle(&d.str("cwd").unwrap_or_default()), body))
 }
 
-/// `remote-hook --codex [--then 用户的 notify] JSON`：Codex 的 notify（codex.rs 的 `codex_launch_args` 经 -c 加的），JSON 是 Codex
-/// 加在最后的那一个参数。--then 是用户自己在 config.toml 里写的 notify（JSON 的字符串数组）：照 Codex 的做法接着起它（同一份 JSON
-/// 加在最后），不等它
+/// `remote-hook --codex [--run 账号目录名 进程号] [--then 用户的 notify] JSON`：Codex 的 notify（codex.rs 的 `codex_launch_args` 经 -c 加的），
+/// JSON 是 Codex 加在最后的那一个参数。--then 是用户自己在 config.toml 里写的 notify（JSON 的字符串数组）：照 Codex 的做法接着起它
+/// （同一份 JSON 加在最后），不等它。--run 是状态栏开着时加的（cca 的账号目录名、run_account 的进程号）：推完通知以后接着算这次运行
+/// 花了多少（meter/codex.rs 的 `on_turn`）。没有 --run 的旧写法也认（换版本以前启动、还开着的会话）
 fn codex_hook(args: &[String]) {
+    let (run, args) = match args {
+        [flag, id, pid, rest @ ..] if flag == "--run" => (pid.parse::<i64>().ok().map(|pid| (id.as_str(), pid)), rest),
+        _ => (None, args),
+    };
     let (user, payload) = match args {
         [flag, user, payload] if flag == "--then" => (Some(user), payload),
         [payload] => (None, payload),
@@ -426,8 +431,13 @@ fn codex_hook(args: &[String]) {
             .stderr(std::process::Stdio::null())
             .spawn();
     }
-    if let Some(n) = json::loads(payload).ok().and_then(|v| v.as_dict()).and_then(|d| codex_done(&d)) {
+    let d = json::loads(payload).ok().and_then(|v| v.as_dict());
+    if let Some(n) = d.as_ref().and_then(codex_done) {
         deliver(&n);
+    }
+    let thread = d.and_then(|d| d.str("thread-id")).filter(|t| !t.is_empty());
+    if let (Some((id, pid)), Some(thread)) = (run, thread) {
+        crate::cmd::meter::codex::on_turn(id, pid, &thread);
     }
 }
 

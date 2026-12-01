@@ -675,7 +675,7 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
 /// 远程管理用的假 cca（[`a_phone_manages_the_host`]）：参数、CCA_GRANT、这一条的事件文件（只记后缀：一条命令一个）记进 ~/manage.log；
 /// 照参数写事件、退出码（和 bash 的 consent、gui_fail 写的一个样子）
 /// 远程管理（docs/dev/launch.md「远程管理」）：只给看和操作都让的手机；启动器替它在这台机器上运行 cca 的命令（查用量、统计折合金额、
-/// 开关远程会话、改别名、恢复默认别名、排序、重置额度），账号只认它看得到的、用按配对算的编号；要同意的照 consent 事件把那句话交给手机（邮箱、地址
+/// 开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、排序、重置额度），账号只认它看得到的、用按配对算的编号；要同意的照 consent 事件把那句话交给手机（邮箱、地址
 /// 去掉），手机同意了再来一次时启动器自己算出 CCA_GRANT 的范围；同一时间只做一样，跑得久的先回 pending；只让远程管理的手机起不了会话
 fn a_phone_manages_the_host(t: &mut Ctx) {
     let fx = Base::new(t);
@@ -742,17 +742,29 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     wait_for("放了一轮账号的状态", secs(20), || said().contains("_remote-status").then_some(()));
     assert!(ok(&ask(obj! { "v" => 1, "op" => "usage", "a" => alice.as_str() })));
     assert!(said().contains("\nusage alice(alice@example.com) --json |grant= |events=0\n"));
-    // 改别名（空的是去掉别名）、排序（看得到的那几个的新先后）、开关远程会话
+    // 改别名（空的是去掉别名）、排序（看得到的那几个的新先后）、开关远程会话和状态栏里的本次金额
     assert!(ok(&ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "主力" })));
     assert!(ok(&ask(obj! { "v" => 1, "op" => "rename", "a" => alice.as_str(), "n" => "" })));
     assert!(ok(&ask(obj! { "v" => 1, "op" => "reorder", "k" => "claude", "o" => vec![alice.as_str()] })));
     assert!(ok(&ask(obj! { "v" => 1, "op" => "remote", "on" => true })));
+    // 状态栏里的本次金额（cca cost line on|off）：做完把 cca 说的那句交给手机（折合金额关着时打开了也不显示，cca 照实说）
+    let got = ask(obj! { "v" => 1, "op" => "cost_line", "on" => true });
+    assert!(ok(&got) && got["text"].str().starts_with("已打开："), "{got}");
+    let got = ask(obj! { "v" => 1, "op" => "cost_line", "on" => false });
+    assert!(ok(&got) && got.get("text").is_none(), "{got}");
+    // 自动审查的等效模型（cca cost review 模型）：做完把 cca 说的那句交给手机；价格表里没有的模型启动器不收（bad）
+    let got = ask(obj! { "v" => 1, "op" => "cost_review", "m" => "gpt-6-astra" });
+    assert!(ok(&got) && got["text"].str().starts_with("已改成按 gpt-6-astra 的价格折算"), "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "cost_review", "m" => "gpt-9-nova" })).0, "bad");
     let log = said();
     for want in [
         "rename alice(alice@example.com) 主力 |",
         "rename alice(alice@example.com) - |",
         "reorder alice(alice@example.com) |",
         "remote on |",
+        "cost line on |",
+        "cost line off |",
+        "cost review gpt-6-astra |",
     ] {
         assert!(log.contains(want), "{want}：{log}");
     }

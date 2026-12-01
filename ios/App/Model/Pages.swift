@@ -86,6 +86,25 @@ struct CostOrphan: Identifiable {
     var id: String { peer.pid }
 }
 
+/// 折合金额页最下面「最近的会话」的一组：一台电脑放上来的（Mac App 的「这台 Mac 上最近的会话」；手机上一台电脑一组）
+struct CostSessionGroup: Identifiable {
+    let peer: Peer
+    let items: [CostSessionItem]
+    /// 太长、那台电脑没放上来（`"sessions": false`）
+    let leftOut: Bool
+    /// Codex 的自动审查用的模型（那台电脑的 cost_review 给的）：展开以后的说明里估算的说法和新模型分开
+    var review: String? = nil
+    var id: String { peer.pid }
+}
+
+/// 一个会话和它用的账号（这个配对里编号对得上的那个；认不出是哪个账号的、电脑上的账号太多没放上来的是 nil）
+struct CostSessionItem: Identifiable {
+    let pid: String
+    let session: HostSession
+    let account: AccountStatus?
+    var id: String { pid + ":" + String(session.index) }
+}
+
 /// 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组）
 struct HostedGroup: Identifiable {
     let tool: String
@@ -229,6 +248,19 @@ enum Pages {
             guard let c = st.cost, let o = c.orphan else { return nil }
             if let k = scope.key, c.me != k { return nil }
             return CostOrphan(peer: p, name: Texts.nonEmpty(c.orphanName) ?? p.name, cost: o)
+        }
+    }
+
+    /// 「最近的会话」（各台电脑放上来的 cost.sessions）：一台电脑一组，照配对的先后；看一台设备时只有那台电脑的（别的设备上的会话只在
+    /// 那台设备上，电脑没有）。一个都没有、也没说放不下的电脑不列
+    static func costSessions(_ hosts: [(peer: Peer, host: HostStatus)], scope: CostScope) -> [CostSessionGroup] {
+        hosts.compactMap { p, st in
+            guard let c = st.cost, !c.sessions.isEmpty || c.sessionsLeftOut else { return nil }
+            if let k = scope.key, c.me != k { return nil }
+            let items = c.sessions.map { s in
+                CostSessionItem(pid: p.pid, session: s, account: s.account.flatMap { id in st.accounts.first { $0.id == id } })
+            }
+            return CostSessionGroup(peer: p, items: items, leftOut: c.sessionsLeftOut, review: st.costReview?.model)
         }
     }
 

@@ -20,6 +20,7 @@ if fullMode {
     usageAlertsTests()
     await weeklyUsageTests()
     costFixtureTests()
+    costSessionTests()
     hubFixtureTests()
     teamFixtureTests()
     costUnitTests()

@@ -58,14 +58,18 @@ func say(_ s: String) {
 }
 
 /// 一个账号的折合金额：读成模型以后的样子（按周、按天的每一项是 [开始, 结束, 美分, 是不是这一项, 开始时还没有记录, 请求数,
-/// 其中没有公开价格的, 日期]；按模型的一段是 [美分, 请求数, 其中没有公开价格的, 缓存命中率, [读缓存的, 输入的]]；设备最后是编号和它自己的那一份）
+/// 其中没有公开价格的, 日期, [输入, 输出, 缓存读, 缓存写]]；按模型的一段是 [美分, 请求数, 其中没有公开价格的, 缓存命中率, [读缓存的, 输入的],
+/// [输入, 输出, 缓存读, 缓存写]]；设备最后是编号和它自己的那一份）
 func costJSON(_ c: AccountCost?) -> Any {
     guard let c else { return NSNull() }
+    func tokens(_ t: CostTokens?) -> Any { t.map { [$0.input, $0.output, $0.cacheRead, $0.cacheWrite] } ?? NSNull() }
     func periods(_ l: [CostPeriod]) -> [[Any]] {
-        l.map { [$0.startEpoch, $0.endEpoch, $0.cents, $0.current, $0.partial, $0.requests, $0.unpricedRequests, $0.date ?? NSNull()] }
+        l.map { [$0.startEpoch, $0.endEpoch, $0.cents, $0.current, $0.partial, $0.requests, $0.unpricedRequests, $0.date ?? NSNull(), tokens($0.tokens)] }
     }
     func base(_ b: CostHitBase?) -> Any { b.map { [$0.read, $0.input] } ?? NSNull() }
-    func range(_ r: CostModelRange) -> [Any] { [r.cents, r.requests, r.unpricedRequests, r.cacheHit ?? NSNull(), base(r.hitBase)] }
+    func range(_ r: CostModelRange) -> [Any] {
+        [r.cents, r.requests, r.unpricedRequests, r.cacheHit ?? NSNull(), base(r.hitBase), tokens(r.tokens)]
+    }
     let models: Any = c.models.map { $0.map { m -> [Any] in [m.name ?? NSNull(), m.pricedAs ?? NSNull(), range(m.weeks), range(m.days)] } } ?? NSNull()
     return ["since": c.sinceEpoch ?? NSNull(), "weeks": periods(c.weeks), "days": periods(c.days), "sum": [c.weeksTotal, c.daysTotal],
             "average": [c.averageWeek ?? NSNull(), c.averageDay ?? NSNull()] as [Any], "average_n": [c.averageWeeks, c.averageDays],
@@ -87,14 +91,20 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
         return ["id": a.id, "aid": a.aid, "tool": a.tool, "name": a.name, "kind": a.kind, "login": a.login, "plan": a.plan, "tier": a.tier,
                 "busy": a.busy, "color": a.color ?? NSNull(), "badge": a.badge, "source": a.usage?.source ?? NSNull(),
                 "five_hour": win(a.usage?.fiveHour), "seven_day": win(a.usage?.sevenDay), "weeks": a.weeks?.weeks.count ?? NSNull(),
-                "exhausted": used, "app": a.appOpen, "cli": a.cliSessions, "since": a.cliSince ?? NSNull(), "cost": costJSON(a.cost),
+                "exhausted": used, "app": a.appOpen, "cli": a.cliSessions, "since": a.cliSince ?? NSNull(), "usd": a.usdCents ?? NSNull(), "usd_n": a.usdSessions, "ss": a.sessionCents, "cost": costJSON(a.cost),
                 "net": netJSON(a.net), "why": ["app": a.whyApp ?? NSNull(), "cli": a.whyCLI ?? NSNull()] as [String: Any], "model": a.model ?? NSNull(),
                 "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull(),
                 "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] }]
     }
     let cost: Any = s.cost.map { c -> [String: Any] in
         ["prices_date": c.pricesDate, "updated": c.updatedEpoch ?? NSNull(), "scanning": c.scanning, "unattributed": c.unattributed, "brief": c.brief,
-         "me": c.me, "orphan": costJSON(c.orphan), "orphan_name": c.orphanName]
+         "me": c.me, "orphan": costJSON(c.orphan), "orphan_name": c.orphanName,
+         "sessions": c.sessions.map { x -> [Any] in
+             [x.tool, x.account ?? NSNull(), x.dir ?? NSNull(), x.firstEpoch, x.lastEpoch, x.cents, x.requests,
+              x.tokens.map { [$0.input, $0.output, $0.cacheRead, $0.cacheWrite] } ?? NSNull(), x.mark, x.gapCents, x.unpricedRequests,
+              x.models.map { [$0.name, $0.cents, $0.requests, $0.unpricedRequests, $0.pricedAs ?? NSNull()] as [Any] }]
+         },
+         "sessions_left_out": c.sessionsLeftOut]
     } ?? NSNull()
     let team: Any = s.team.map { t -> [String: Any] in
         ["name": t.name, "role": t.role, "coadmin": t.coadmin, "state": t.state, "error": t.error, "seq": t.seq, "accounts": t.accounts,
@@ -103,7 +113,15 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
     let problems: [[String: Any]] = s.problems.map { ["code": $0.code, "tool": $0.tool ?? NSNull(), "items": $0.items] }
     return ["machine": s.machine, "off": s.off, "more": s.more, "at": s.at, "age": s.age, "accounts": accounts, "weeks_left_out": s.weeksLeftOut,
             "cost": cost, "cost_left_out": s.costLeftOut, "team": team, "cca": s.ccaVersion ?? NSNull(), "remote": s.remoteOn ?? NSNull(),
-            "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage]
+            "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
+            "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview)]
+}
+
+/// 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null）
+func reviewJSON(_ r: HostCostReview?) -> Any {
+    r.map { r -> [String: Any] in
+        ["model": r.model, "as": r.pricedAs, "default": r.defaultModel, "choices": r.choices.map { ["id": $0.id, "name": $0.name] }]
+    } ?? NSNull()
 }
 
 /// 一个账号的出口检测：解开、清理以后的样子，再加上 App 照它算的那几样（current、exit_bad、leak：AccountMood 用的）
@@ -307,7 +325,7 @@ case "launch":
         }
     }
 case "manage":
-    // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | rename 编号 别名 | team_alias 编号 Team 的编号 |
+    // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted]
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
@@ -322,6 +340,8 @@ case "manage":
     case "usage": op = .usage(tool: opt("--tool"), account: opt("--account"))
     case "cost": op = .cost
     case "remote": op = rest.first.map { .remote(on: $0 == "on") }
+    case "cost_line": op = rest.first.map { .costLine(on: $0 == "on") }
+    case "cost_review": op = rest.first.map { .costReview(model: $0) }
     case "rename": op = rest.count >= 2 ? .rename(account: rest[0], alias: rest[1]) : nil
     case "team_alias": op = rest.count >= 2 ? .teamAlias(account: rest[0], team: rest[1]) : nil
     case "team_alias_all": op = .teamAliasAll(team: opt("--team"), scope: opt("--scope"))
@@ -330,7 +350,7 @@ case "manage":
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|rename|team_alias|team_alias_all|reorder|reset …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset …")
         exit(64)
     }
     Task {

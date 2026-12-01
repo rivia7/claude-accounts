@@ -27,8 +27,15 @@ pub const MODULE: Module = Module {
         // Scan：读会话记录、统计、发布
         case!(scan_and_increments),
         case!(workflow_agents),
+        case!(cost_state_gap),
+        case!(cost_state_pending),
+        case!(cost_state_skips),
+        case!(iterations_usage),
+        case!(cost_state_bad_time),
+        case!(cost_state_rebuild),
         case!(codex_compressed),
         case!(new_model_versions),
+        case!(review_model_setting),
         case!(run_and_publish),
         case!(rebuild_keeps_history),
         case!(session_start),
@@ -57,6 +64,8 @@ pub const MODULE: Module = Module {
         case!(unattributed_sync),
         case!(sync_states),
         case!(scan_state),
+        case!(terminal_view),
+        case!(sessions_index),
         // Crypto：密文的格式、和别的设备同步
         case!(old_key_later),
         case!(seal_open),
@@ -172,6 +181,36 @@ fn owner(uuid: &str, sid: &str) -> Value {
 /// 身份的写法：`'claude:' + uuid`
 fn claude(uuid: &str) -> String {
     format!("claude:{uuid}")
+}
+
+/// Claude Code 退出时写在会话记录最后的合计（cost-state）：models 是 (模型, [输入, 输出, 缓存读, 5 分钟缓存写, 1 小时缓存写, 网页搜索])，
+/// start 是合计从什么时候算起（秒；None：没写）
+fn cost_state(sid: &str, start: Option<i64>, models: &[(&str, [i64; 6])]) -> Value {
+    let mut usage = obj! {};
+    for (m, [i, o, cr, w5, w1, web]) in models {
+        let u = obj! {
+            "inputTokens" => *i, "outputTokens" => *o, "thinkingTokens" => 0, "cacheReadInputTokens" => *cr,
+            "cacheCreationInputTokens" => w5 + w1, "cacheCreationEphemeral5mInputTokens" => *w5,
+            "cacheCreationEphemeral1hInputTokens" => *w1, "webSearchRequests" => *web, "costUSD" => 0.5,
+        };
+        put(&mut usage, m, u);
+    }
+    let mut v = obj! { "type" => "cost-state", "v" => 1, "sessionId" => sid, "totalCostUSD" => 1.25, "modelUsage" => usage };
+    if let Some(s) = start {
+        put(&mut v, "startTime", s * 1000);
+    }
+    v
+}
+
+/// 会话记录里说这个会话是从哪个会话来的（derived-from）
+fn derived(sid: &str, from: &str, via: &str) -> Value {
+    let from = obj! { "type" => "session", "id" => from, "via" => via };
+    obj! { "type" => "derived-from", "v" => 1, "sessionId" => sid, "sessions" => list![from] }
+}
+
+/// 两份 7 个计数逐项加起来
+fn plus(a: [i64; 7], b: [i64; 7]) -> Vec<i64> {
+    a.iter().zip(b).map(|(x, y)| x + y).collect()
 }
 
 /// `'codex:' + id`
@@ -707,6 +746,88 @@ fn new_model_versions(t: &mut Ctx) {
     assert_eq!(model("claude-new-9"), [0, 1, 1000, 100, 0, 0, 1]);
 }
 
+/// Codex 的自动审查（codex-auto-review，官方没有公开价格）：默认按 gpt-6-luna 估算（算进金额、不记成没有标价的）；cost-review-set 换成
+/// 价格表里别的模型（config.json 的 cost_review_as），下一次统计从头重算（scan.json 的 ra 对不上），金额照新的算；本来就是它只说一句；
+/// default 改回去（去掉这一项）；不认识的退出码 3、说能选哪些；_gui state 的 config.cost_review 跟着变
+fn review_model_setting(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+    let used = obj! {
+        "input_tokens" => 20000, "cached_input_tokens" => 8000, "output_tokens" => 900, "reasoning_output_tokens" => 0, "total_tokens" => 20900
+    };
+    // 各在各的时间：Codex 按时间 + 累计用量去重（一样的会当成复制进来的历史）
+    for (i, (id, model)) in [("th-l", "gpt-6-luna"), ("th-a", "gpt-6-astra"), ("th-r", "codex-auto-review")].into_iter().enumerate()
+    {
+        let at = t0 + 100 * i as i64;
+        let rows = [
+            fx.codex(at, "session_meta", obj! { "id" => id, "creator_user_id" => U3, "model_provider" => "openai" }),
+            fx.codex(at, "turn_context", obj! { "model" => model }),
+            fx.tokens(at + 10, &used, &used),
+        ];
+        fsx::write(fx.rollouts.join(format!("rollout-{id}.jsonl")), jl(&rows));
+    }
+    // 一份早就有了的会话记录（修改时间在这几次请求以前）：从头重算时比它还早的小时沿用以前算好的（cost_keep_old），这几次请求所在的小时照新的算
+    let old = fx.rollouts.join("rollout-th-0.jsonl");
+    fsx::write(
+        &old,
+        jl(&[fx.codex(t0 - 86400, "session_meta", obj! { "id" => "th-0", "creator_user_id" => U3, "model_provider" => "openai" })]),
+    );
+    utime(&old, t0 - 86400, true);
+    let model = |fx: &Scan, m: &str| -> Vec<i64> {
+        let hm = &fx.j["hm"][codex(U3).as_str()];
+        (0..7).map(|i| hm.obj().values().filter_map(|ms| ms.get(m)).map(|r| r[i].i64()).sum()).collect()
+    };
+    let set = |fx: &Scan, m: &str| fx.dev().run(&["cost-review-set", m], &[("CCA_COST", "off")]);
+    let cfg = |fx: &Scan| fsx::read_json(fx.dev().cca.join("config.json"));
+    assert_eq!(fx.scan().records, 3);
+    assert_eq!(fx.j["ra"].str(), "gpt-6-luna", "scan.json 记着按哪个算的");
+    let (luna, astra) = (model(&fx, "gpt-6-luna"), model(&fx, "gpt-6-astra"));
+    assert!(luna[0] > 0 && astra[0] > luna[0] && luna[6] == 0, "{luna:?} {astra:?}");
+    assert_eq!(model(&fx, "codex-auto-review"), luna, "默认按 GPT-6 Luna：算进金额，不算没有标价");
+    assert!(fx.j["um"].get(codex(U3).as_str()).is_none(), "没有标价的里面没有它：{}", fx.j["um"]);
+    assert_eq!(fx.scan().records, 0, "没换：接着上次读");
+    let r = set(&fx, "gpt-6-astra");
+    assert_eq!(
+        (r.code, r.out.trim(), r.err.as_str()),
+        (0, "已改成按 gpt-6-astra 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算", ""),
+        "{r:?}"
+    );
+    assert_eq!(cfg(&fx)["cost_review_as"].str(), "gpt-6-astra");
+    assert_eq!(fx.scan().records, 3, "换了：从头重算");
+    assert_eq!((fx.j["ra"].str(), model(&fx, "codex-auto-review")), ("gpt-6-astra", astra.clone()), "照新的模型算");
+    // _gui state 的 config.cost_review：自动审查的模型名、现在按哪个、默认的、能选的（照价格表，名字是好读的）
+    let ro = [("CCA_RO", "1"), ("CCA_TOOL", "claude"), ("CCA_COST", "off")];
+    let st = loads(&fx.dev().run(&["gui-state"], &ro).out);
+    let cr = &st["config"]["cost_review"];
+    assert_eq!(
+        (cr["model"].str(), cr["as"].str(), cr["default"].str()),
+        ("codex-auto-review", "gpt-6-astra", "gpt-6-luna"),
+        "{cr}"
+    );
+    assert!(cr["choices"].list().iter().any(|c| c["id"].str() == "gpt-6-luna" && c["name"].str() == "GPT-6 Luna"), "{cr}");
+    let r = set(&fx, "gpt-6-astra");
+    assert_eq!((r.code, r.out.trim()), (0, "本来就是按 gpt-6-astra 的价格折算"), "{r:?}");
+    let r = set(&fx, "gpt-9-nova");
+    assert!(
+        r.code == 3 && r.out.starts_with("不认识的模型：gpt-9-nova。可以选：gpt-6.2-astra、") && r.out.contains("、gpt-6-luna、"),
+        "{r:?}"
+    );
+    assert_eq!(cfg(&fx)["cost_review_as"].str(), "gpt-6-astra", "不认识的不改");
+    let r = set(&fx, "default");
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "已改回默认：按 gpt-6-luna 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算"),
+        "{r:?}"
+    );
+    assert!(cfg(&fx).get("cost_review_as").is_none(), "默认的不写");
+    let r = set(&fx, "status");
+    let head =
+        "Codex 的自动审查（codex-auto-review）官方没有公开价格，现在按 gpt-6-luna 的价格折算（默认）\n可以换成：gpt-6.2-astra、";
+    assert!(r.code == 0 && r.out.starts_with(head), "{r:?}");
+    assert_eq!((fx.scan().records, model(&fx, "codex-auto-review")), (3, luna), "改回去：再从头重算");
+}
+
 /// 账号目录（`cdir(key).parent`）
 fn adir_of(dev: &Home, key: &str) -> PathBuf {
     dev.cdir(key).parent().expect("账号目录").to_path_buf()
@@ -820,6 +941,287 @@ fn workflow_agents(t: &mut Ctx) {
     fsx::write(run2.join("agent-cc.jsonl"), jl(&[agent(t0 + 9600, "c1", "cc")]));
     assert_eq!(fx.scan().records, 1);
     assert_eq!(fx.total(Some(&claude(U2))), one.map(|x| x * 3));
+}
+
+/// 补缺口（cli/src/cmd/cost/gap.rs）：Claude Code 退出时记下的合计（cost-state）比会话记录里算出来的多（压缩时写摘要的请求、
+/// Haiku 的小请求、网页搜索不进会话记录）：差的补进那次运行最后一条回复的小时、那时的账号下（请求数不动），按每次运行合计
+/// 增加的多少分；再读一遍、换成另一个文件从头读都不重复补
+fn cost_state_gap(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+    let (sid, haiku) = ("s8", "claude-haiku-5-5");
+    let mut rows = vec![owner(U1, sid)];
+    rows.extend((0..5).map(|i| reply(t0 + i * 60, &format!("g{i}"), sid, OPUS, &[])));
+    // 第一次运行：会话记录里 5 条（输入 5000、输出 500）；合计里多 500 个输入、1 次网页搜索，还有 Haiku 的
+    rows.push(cost_state(sid, Some(t0 - 5), &[(OPUS, [5500, 500, 0, 0, 0, 1]), (haiku, [3000, 300, 0, 0, 0, 0])]));
+    let path = fx.proj.join("s8.jsonl");
+    fsx::write(&path, jl(&rows));
+    fx.scan();
+    let counted = [30000, 5, 5000, 500, 0, 0, 0];
+    // opus：500 × 4 + 搜索一次 10000；haiku：3000 × 0.1 + 300 × 0.5
+    let gap = [2000 + 10000 + 450, 0, 500 + 3000, 300, 0, 0, 0];
+    assert_eq!(fx.total(Some(&claude(U1))), plus(counted, gap));
+    let hour = t0.to_string();
+    assert_eq!(
+        fx.j["hm"][claude(U1).as_str()][hour.as_str()][haiku],
+        list![450, 0, 3000, 300, 0, 0, 0],
+        "Haiku 那一项只有补的，记在那次运行最后一条回复的小时"
+    );
+    assert_eq!(fx.scan().records, 0);
+    assert_eq!(fx.total(Some(&claude(U1))), plus(counted, gap), "再读一遍：不重复补");
+    // 第二次运行（续接，换了账号）：会话记录里 2 条，合计里又多 300 个输入
+    let more = [
+        owner(U2, sid),
+        reply(t0 + 7200, "g5", sid, OPUS, &[]),
+        reply(t0 + 7260, "g6", sid, OPUS, &[]),
+        cost_state(sid, Some(t0 - 5), &[(OPUS, [7800, 700, 0, 0, 0, 1]), (haiku, [3000, 300, 0, 0, 0, 0])]),
+    ];
+    append(&path, &jl(&more));
+    fx.scan();
+    // 一共少算 800 个输入：按两次运行的合计增加的 5500 : 2300 分（564、236）；网页搜索、Haiku 的都在第一次
+    let u1 = plus(counted, [564 * 4 + 10000 + 450, 0, 564 + 3000, 300, 0, 0, 0]);
+    let u2 = plus([12000, 2, 2000, 200, 0, 0, 0], [236 * 4, 0, 236, 0, 0, 0, 0]);
+    assert_eq!((fx.total(Some(&claude(U1))), fx.total(Some(&claude(U2)))), (u1.clone(), u2.clone()));
+    // 换成了另一个文件（内容一样）：从头读，回复都去重了，合计也都认过了
+    let tmp = fx.proj.join("s8.tmp");
+    fsx::write(&tmp, fsx::read_text(&path));
+    std::fs::rename(&tmp, &path).unwrap();
+    assert_eq!(fx.scan().records, 0);
+    assert_eq!((fx.total(Some(&claude(U1))), fx.total(Some(&claude(U2)))), (u1.clone(), u2), "不重复补");
+    let row = &fx.j["ss"]["claude:s8"];
+    assert_eq!(row["b"].list().len(), 2, "认了两个合计（重读到的不再认）");
+    assert!(!row.obj().contains_key("f"));
+    let local = fx.dev().cost("local.json");
+    assert_eq!(col_sum(&local["acc"][claude(U1).as_str()], 0), u1[0], "发布的（别的设备看到的）也带着补的");
+    assert!(!local.obj().contains_key("ss"), "账本不发布");
+    // 每个会话的用量（session-usage.json，只在本机）：补上的加进这个会话（按身份、按模型），g 是一共补了多少
+    let u2 = plus([12000, 2, 2000, 200, 0, 0, 0], [236 * 4, 0, 236, 0, 0, 0, 0]);
+    let doc = fx.dev().cost("session-usage.json");
+    let row = &doc["rows"].list()[0];
+    let ints = |v: &Value| -> Vec<i64> { v.list().iter().map(|x| x.i64()).collect() };
+    assert_eq!(
+        (row["id"].str(), ints(&row["w"][claude(U1).as_str()]), ints(&row["w"][claude(U2).as_str()]), row["g"].i64()),
+        (sid, u1, u2, 564 * 4 + 10000 + 450 + 236 * 4)
+    );
+    assert_eq!(ints(&row["m"][haiku]), [450, 0, 3000, 300, 0, 0, 0], "只有补上的模型：0 次请求");
+}
+
+/// 续接以后正在运行的那一次（还没写合计）：它的回复（主会话的按位置、子代理的按时间）先放着，不和上一个合计比，补的不往回退；
+/// 后来才读到的上一次的子代理回复照样算进上一次；下一个合计到了一起算
+fn cost_state_pending(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+    let sid = "s9";
+    let path = fx.proj.join("s9.jsonl");
+    let rows = [
+        owner(U1, sid),
+        reply(t0, "p1", sid, OPUS, &[]),
+        // 第一次运行：p1 和子代理的 a1、a3（a3 后来才读到），合计里多 400 个输入
+        cost_state(sid, Some(t0 - 5), &[(OPUS, [3400, 300, 0, 0, 0, 0])]),
+        // 第二次运行（续接）开始了：p2 和子代理的 a2
+        reply(t0 + 3600, "p2", sid, OPUS, &[]),
+    ];
+    fsx::write(&path, jl(&rows));
+    let sub = fx.proj.join("s9/subagents");
+    mkdirs(&sub);
+    fsx::write(sub.join("agent-a.jsonl"), jl(&[reply(t0 + 30, "a1", sid, OPUS, &[]), reply(t0 + 3700, "a2", sid, OPUS, &[])]));
+    fx.scan();
+    let counted = |n: i64| [6000 * n, n, 1000 * n, 100 * n, 0, 0, 0];
+    assert_eq!(
+        fx.total(Some(&claude(U1))),
+        plus(counted(4), [1400 * 4 + 100 * 20, 0, 1400, 100, 0, 0, 0]),
+        "第一次运行算进来的是 p1、a1（输入 2000、输出 200）：补 1400 个输入、100 个输出"
+    );
+    let row = &fx.j["ss"]["claude:s9"];
+    assert_eq!(row["p"][OPUS], list![12000, 2000, 200, 0, 0, 0, 0], "第二次运行的 p2、a2 先放着");
+    assert_eq!(row["n"].f64(), (t0 + 3600) as f64, "第二次运行的第一条回复：不早于它的子代理回复是这一次的");
+    fsx::write(sub.join("agent-b.jsonl"), jl(&[reply(t0 + 40, "a3", sid, OPUS, &[])]));
+    fx.scan();
+    assert_eq!(
+        fx.total(Some(&claude(U1))),
+        plus(counted(5), [400 * 4, 0, 400, 0, 0, 0, 0]),
+        "后来才读到的 a3 算进第一次运行：补的少了（退回去的不会小于 0）"
+    );
+    append(&path, &jl(&[cost_state(sid, Some(t0 - 5), &[(OPUS, [5500, 500, 0, 0, 0, 0])])]));
+    fx.scan();
+    assert_eq!(fx.total(Some(&claude(U1))), plus(counted(5), [500 * 4, 0, 500, 0, 0, 0, 0]));
+    // 一共少算的 500 个输入按 3400 : 2100 分（309、191），各在那次运行最后一条回复的小时
+    let h = &fx.j["h"][claude(U1).as_str()];
+    assert_eq!(h[t0.to_string().as_str()], list![18000 + 309 * 4, 3, 3000 + 309, 300, 0, 0, 0]);
+    assert_eq!(h[(t0 + 3600).to_string().as_str()], list![12000 + 191 * 4, 2, 2000 + 191, 200, 0, 0, 0]);
+    assert!(!fx.j["ss"]["claude:s9"].obj().contains_key("p"));
+}
+
+/// 不补的会话（合计里带着别的会话的用量、不知道以前算了多少）：从别的会话分出来的（derived-from）、合计开始得比会话记录早的、
+/// 没写合计从什么时候算起的、要补的比算进来的还多的、拷来的会话记录、读到不算了的老回复的新会话、在第三方 API 账号下用过的
+/// （补过的退回去）
+fn cost_state_skips(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let (t0, a, b) = (fx.t0, "alice(alice@example.com)", "bob(bob@example.com)");
+    fx.two_accounts(a, b, true);
+    let proj = fx.proj.clone();
+    let five =
+        |sid: &str, p: &str| -> Vec<Value> { (0..5).map(|i| reply(t0 + i * 60, &format!("{p}{i}"), sid, OPUS, &[])).collect() };
+    let small = |sid: &str, start: Option<i64>| cost_state(sid, start, &[(OPUS, [5500, 500, 0, 0, 0, 0])]);
+    let session = |sid: &str, head: Vec<Value>, body: Vec<Value>, tail: Value| {
+        let rows: Vec<Value> = head.into_iter().chain([owner(U1, sid)]).chain(body).chain([tail]).collect();
+        fsx::write(proj.join(format!("{sid}.jsonl")), jl(&rows));
+    };
+    session("sess-fork", vec![derived("sess-fork", "sess-base", "fork")], five("sess-fork", "f"), small("sess-fork", Some(t0 - 5)));
+    session("sess-early", vec![], five("sess-early", "e"), small("sess-early", Some(t0 - 86400)));
+    session("sess-nostart", vec![], five("sess-nostart", "n"), small("sess-nostart", None));
+    let big = cost_state("sess-big0", Some(t0 - 5), &[(OPUS, [9000, 900, 0, 0, 0, 0])]);
+    session("sess-big0", vec![], vec![reply(t0, "b0", "sess-big0", OPUS, &[])], big);
+    session("sess-api1", vec![], five("sess-api1", "k"), small("sess-api1", Some(t0 - 5)));
+    fx.scan();
+    let counted = |n: i64| [6000 * n, n, 1000 * n, 100 * n, 0, 0, 0];
+    assert_eq!(fx.total(Some(&claude(U1))), plus(counted(21), [2000, 0, 500, 0, 0, 0, 0]), "只补了 sess-api1 的");
+    // sess-api1 续接到第三方 API 账号下（那以后的回复不算）：以前补的退回去
+    fx.marks(&fx.dev().cca.join("accounts").join(ident("kimi1")), &[("sess-api1", t0 + 3000)]);
+    let api =
+        [reply(t0 + 3600, "k5", "sess-api1", OPUS, &[]), cost_state("sess-api1", Some(t0 - 5), &[(OPUS, [9500, 900, 0, 0, 0, 0])])];
+    append(&proj.join("sess-api1.jsonl"), &jl(&api));
+    // 拷来的会话记录（e0 是 sess-early 里算过的）、读到 35 天以前的回复（不算了）的新会话：不知道以前算了多少
+    let copy = [reply(t0, "e0", "sess-copy", OPUS, &[])].into_iter().chain(five("sess-copy", "c")).collect();
+    session("sess-copy", vec![], copy, cost_state("sess-copy", Some(t0 - 5), &[(OPUS, [6500, 600, 0, 0, 0, 0])]));
+    let long_ago = (now_secs() - (40 * 86400) as f64).floor() as i64;
+    let old = [reply(long_ago, "o0", "sess-old0", OPUS, &[])].into_iter().chain(five("sess-old0", "q")).collect();
+    session("sess-old0", vec![], old, cost_state("sess-old0", Some(long_ago - 5), &[(OPUS, [6500, 600, 0, 0, 0, 0])]));
+    fx.scan();
+    assert_eq!(fx.total(Some(&claude(U1))), counted(31).to_vec(), "都不补：只有会话记录里的");
+    assert_eq!(fx.total(None), [0; 7]);
+    let why: Vec<(&str, Value)> = ["sess-fork", "sess-early", "sess-nostart", "sess-big0", "sess-api1", "sess-copy", "sess-old0"]
+        .into_iter()
+        .map(|s| (s, fx.j["ss"][format!("claude:{s}").as_str()].get("f").cloned().unwrap_or(Value::Null)))
+        .collect();
+    let want: Vec<(&str, Value)> = [
+        ("sess-fork", "fork"),
+        ("sess-early", "unanchored"),
+        ("sess-nostart", "unanchored"),
+        ("sess-big0", ""),
+        ("sess-api1", "api"),
+        ("sess-copy", "copied"),
+        ("sess-old0", "partial"),
+    ]
+    .into_iter()
+    .map(|(s, f)| (s, if f.is_empty() { Value::Null } else { Value::from(f) }))
+    .collect();
+    assert_eq!(why, want, "不补的原因（要补的比算进来的还多的不记，每一遍都看）");
+    assert!(fx.j["ss"]["claude:sess-api1"]["g"].obj().is_empty(), "补过的退回去了");
+}
+
+/// 只在 iterations 里写了用量的回复（实测有的回复顶层的输入、输出、缓存读都是 0，只有缓存写）：照 iterations 加起来的算；
+/// 顶层有数的照顶层
+fn iterations_usage(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+    let it = obj! {
+        "input_tokens" => 1000, "output_tokens" => 100, "cache_read_input_tokens" => 2000, "cache_creation_input_tokens" => 500,
+        "cache_creation" => obj! { "ephemeral_5m_input_tokens" => 0, "ephemeral_1h_input_tokens" => 500 },
+    };
+    let mut only = reply(t0, "i1", "s10", OPUS, &[]);
+    let usage = obj! {
+        "input_tokens" => 0, "output_tokens" => 0, "cache_read_input_tokens" => 0, "cache_creation_input_tokens" => 500,
+        "cache_creation" => obj! { "ephemeral_5m_input_tokens" => 0, "ephemeral_1h_input_tokens" => 500 },
+        "iterations" => list![it.clone()],
+    };
+    obj_at(&mut only, &["message"]).insert("usage", usage);
+    let mut top = reply(t0 + 60, "i2", "s10", OPUS, &[]);
+    obj_at(&mut top, &["message", "usage"]).insert("iterations", list![it]);
+    fsx::write(fx.proj.join("s10.jsonl"), jl(&[owner(U1, "s10"), only, top]));
+    fx.scan();
+    // i1：1000 × 4 + 100 × 20 + 2000 × 0.2 + 500 × 8（1 小时的缓存写）= 10400；i2 照顶层：6000
+    assert_eq!(fx.total(Some(&claude(U1))), [16400, 2, 2000, 200, 2000, 500, 0]);
+}
+
+/// 合计前面那条回复的时间不像样（时钟错了：1970 年）：那条回复不算，这个合计也不认（不然补的记在「第 0 小时」，scan.json 下一遍
+/// 核对不过、每次都从头重算）；下一个合计照常补，那条回复的用量也在里面
+fn cost_state_bad_time(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+    let sid = "sess-time";
+    let path = fx.proj.join(format!("{sid}.jsonl"));
+    let mut rows = vec![owner(U1, sid)];
+    rows.extend((0..5).map(|i| reply(t0 + i * 60, &format!("t{i}"), sid, OPUS, &[])));
+    rows.push(reply(5, "t-bad", sid, OPUS, &[]));
+    rows.push(cost_state(sid, Some(t0 - 5), &[(OPUS, [6500, 600, 0, 0, 0, 0])]));
+    fsx::write(&path, jl(&rows));
+    fx.scan();
+    assert_eq!(fx.total(Some(&claude(U1))), [30000, 5, 5000, 500, 0, 0, 0], "时间不像样的回复不算，合计也不认");
+    assert_eq!(fx.scan().records, 0, "scan.json 照常读得进来（不是从头重算）");
+    let more = [reply(t0 + 600, "t5", sid, OPUS, &[]), cost_state(sid, Some(t0 - 5), &[(OPUS, [7000, 700, 0, 0, 0, 0])])];
+    append(&path, &jl(&more));
+    fx.scan();
+    // 算进来 6 条（输入 6000、输出 600），合计 7 条的：补 1000 个输入、100 个输出
+    assert_eq!(fx.total(Some(&claude(U1))), plus([36000, 6, 6000, 600, 0, 0, 0], [6000, 0, 1000, 100, 0, 0, 0]));
+}
+
+/// 从头重算（换了 COST_BUILD）、要留着以前的小时数据时：开始得比现在还在的最早的会话记录早的会话不补了（它的子代理的记录可能
+/// 已经被 Claude Code 删掉了：算进来的少了它们、合计里却有，补的会和留着的以前的小时重复），别的照常补；主会话记录没了的会话，
+/// 账本那一行去掉、补了的留着
+fn cost_state_rebuild(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    let cca = fx.dev().cca.clone();
+    write(cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None); // 有官方账号才统计
+
+    // 会话 A：第一次运行在 t0（主会话、子代理各一条），第二次在 t0+2h；会话 B 在 t0+3h
+    let (a, b) = ("sess-old-a", "sess-new-b");
+    let (pa, pb) = (fx.proj.join(format!("{a}.jsonl")), fx.proj.join(format!("{b}.jsonl")));
+    let sub = fx.proj.join(a).join("subagents");
+    mkdirs(&sub);
+    let sa = sub.join("agent-a.jsonl");
+    fsx::write(&sa, jl(&[reply(t0 + 60, "a-s0", a, OPUS, &[])]));
+    let rows_a = [
+        owner(U1, a),
+        reply(t0, "a0", a, OPUS, &[]),
+        cost_state(a, Some(t0 - 5), &[(OPUS, [2500, 200, 0, 0, 0, 0])]),
+        reply(t0 + 7200, "a1", a, OPUS, &[]),
+        cost_state(a, Some(t0 - 5), &[(OPUS, [3800, 300, 0, 0, 0, 0])]),
+    ];
+    fsx::write(&pa, jl(&rows_a));
+    let rows_b = [
+        owner(U1, b),
+        reply(t0 + 10800, "b0", b, OPUS, &[]),
+        reply(t0 + 10860, "b1", b, OPUS, &[]),
+        cost_state(b, Some(t0 + 10795), &[(OPUS, [2400, 200, 0, 0, 0, 0])]),
+    ];
+    fsx::write(&pb, jl(&rows_b));
+    fx.scan();
+    let who = claude(U1);
+    let hours = |j: &Value| -> Vec<Value> {
+        [0, 7200, 10800].iter().map(|d| j["h"][who.as_str()][(t0 + d).to_string().as_str()].clone()).collect()
+    };
+    // A 少算 800 个输入：按两次运行合计增加的 2500 : 1300 分（526、274）；B 少算 400 个
+    let b_hour = list![12000 + 400 * 4, 2, 2400, 200, 0, 0, 0];
+    let a_first = list![12000 + 526 * 4, 2, 2526, 200, 0, 0, 0];
+    assert_eq!(hours(&fx.j), [a_first.clone(), list![6000 + 274 * 4, 1, 1274, 100, 0, 0, 0], b_hour.clone()]);
+    // Claude Code 删掉了 A 的子代理的记录（修改时间早）；还在的会话记录的修改时间都是 t0+1h
+    unlink(&sa);
+    for p in [&pa, &pb] {
+        utime(p, t0 + 3600, true);
+    }
+    let scan = cca.join("cost/scan.json");
+    let mut j = fsx::read_json(&scan);
+    put(&mut j, "build", "old");
+    fsx::write(&scan, dumps(&j));
+    fx.scan();
+    assert_eq!(
+        hours(&fx.j),
+        [a_first, list![6000, 1, 1000, 100, 0, 0, 0], b_hour.clone()],
+        "t0 的那个小时照以前的（删掉了的子代理那条在里面）；A 不补了（不然那条又补一遍，记在第二次运行），B 照常"
+    );
+    assert_eq!(fx.j["ss"][format!("claude:{a}").as_str()]["f"], Value::from("partial"));
+    assert!(!fx.j["ss"][format!("claude:{b}").as_str()].obj().contains_key("f"));
+    // B 的主会话记录没了：账本那一行去掉，补了的留着
+    unlink(&pb);
+    fx.scan();
+    assert!(!fx.j["ss"].obj().contains_key(&format!("claude:{b}")));
+    assert_eq!(hours(&fx.j)[2], b_hour);
 }
 
 /// zstd 的一帧（RFC 8878），内容放在不压缩的块里（Raw_Block，一块最多 128 KB）：现造 .jsonl.zst 用，不靠 zstd 命令。真压缩过的块
@@ -1596,6 +1998,342 @@ enum Given<'a> {
     Own,
     /// 直接写 Team 的编号
     Id(&'a str),
+}
+
+/// 显示宽度（中日韩的字、全角标点两格），照辅助程序的 uni::width 粗算：只用来查表格放不放得下
+fn shown_width(s: &str) -> usize {
+    let wide = |c: u32| {
+        [
+            (0x1100, 0x115f),
+            (0x2e80, 0xa4cf),
+            (0xac00, 0xd7a3),
+            (0xf900, 0xfaff),
+            (0xfe30, 0xfe4f),
+            (0xff00, 0xff60),
+            (0xffe0, 0xffe6),
+        ]
+        .iter()
+        .any(|(lo, hi)| (*lo..=*hi).contains(&c))
+    };
+    s.chars().map(|c| if wide(c as u32) { 2 } else { 1 }).sum()
+}
+
+/// 金额的写法（辅助程序的 cost/fmt.rs 的 money，只到 $100：用例的金额都很小）
+fn small_money(v: f64) -> String {
+    assert!(v < 99.0, "{v}");
+    match v {
+        v if v <= 0.0 => "$0".to_string(),
+        v if v < 0.01 => "<$0.01".to_string(),
+        v => format!("${v:.2}"),
+    }
+}
+
+/// cca [codex|agy] cost（辅助程序的 cost-show）：照 _gui state 的那一份画，--json 给的就是 _gui state 里这几个账号的 cost 和 cost_total。
+/// 不带账号时各账号一行（金额、请求数、token、命中率）、合计、按模型的；带账号时各周（各天）一行、按模型的、从什么时候开始有记录；
+/// 第三方 API 账号不列；窄终端里每行都放得下；Codex、Antigravity 一样；折合金额关掉了退出码是 2、stdout 是原因（同 cost-sync）
+fn terminal_view(t: &mut Ctx) {
+    let fx = Scan::new(t);
+    let (home, cca) = (fx.dev().home.clone(), fx.dev().cca.clone());
+    fx.write_all();
+    let login = |dir: &Path, uuid: &str, email: &str| {
+        mkdirs(dir);
+        let who = obj! { "oauthAccount" => obj! { "accountUuid" => uuid, "emailAddress" => email } };
+        fsx::write(dir.join(".claude.json"), dumps(&who));
+    };
+    let (alice, bob) = ("alice(alice@example.com)", "bob(bob@example.com)");
+    login(&home, U1, "alice@example.com");
+    login(&fx.dev().cdir(alice), U1, "alice@example.com");
+    login(&fx.dev().cdir(bob), U2, "bob@example.com");
+    let table = obj! { alice => "US-A", bob => "US-A", "kimi" => obj! { "base_url" => "https://api.example.com" } };
+    fsx::write(cca.join("accounts.json"), dumps(&table));
+    let auth = obj! { "chatgpt_user_id" => U3, "chatgpt_plan_type" => "pro" };
+    let claims =
+        crypto::b64url_nopad(dumps(&obj! { "email" => "carol@example.com", "https://api.openai.com/auth" => auth }).as_bytes());
+    fsx::write(home.join(".codex/auth.json"), dumps(&obj! { "tokens" => obj! { "id_token" => format!("e30.{claims}.sig") } }));
+    fsx::write(cca.join("codex.json"), dumps(&obj! { "carol@example.com" => "US-A" }));
+    fsx::write(cca.join("agy.json"), dumps(&obj! { "dave@example.com" => "US-A" }));
+    fx.run_cost();
+    // bash 带着 CCA_RO=1 调（同 _gui state）；CCA_COST=off：不在后台统计
+    let ro = |tool: &'static str| [("CCA_RO", "1"), ("CCA_TOOL", tool), ("CCA_COST", "off")];
+    let said = |tool: &'static str, args: &[&str]| -> String {
+        let argv: Vec<&str> = ["cost-show"].iter().chain(args).copied().collect();
+        let r = fx.dev().run(&argv, &ro(tool));
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "cost-show {args:?}：{}", r.out);
+        r.out
+    };
+    let show = |tool: &'static str, args: &[&str]| -> Vec<String> { said(tool, args).lines().map(String::from).collect() };
+    let state = {
+        let r = fx.dev().run(&["gui-state"], &ro("claude"));
+        assert_eq!((r.code, r.err.as_str()), (0, ""));
+        loads(&r.out)
+    };
+    let account = |key: &str| -> Value {
+        let found = state["tools"]
+            .list()
+            .iter()
+            .filter(|t| t["id"] == Value::from("claude"))
+            .flat_map(|t| t["accounts"].list())
+            .find(|a| a["key"] == Value::from(key));
+        found.unwrap_or_else(|| panic!("gui-state 里没有 {key}")).clone()
+    };
+
+    // --json：就是 _gui state 里的那几份
+    let doc = loads(&said("claude", &["json", "120", "week"]));
+    assert_eq!(list![&doc["version"], &doc["kind"], &doc["tool"]], list![1, "cost", "claude"]);
+    let listed = doc["accounts"].list();
+    assert_eq!(listed.len(), 2, "第三方 API 账号不列：{listed:?}");
+    for (got, key) in listed.iter().zip([alice, bob]) {
+        let a = account(key);
+        assert_eq!(list![&got["alias"], &got["email"], &got["cost"]], list![&a["alias"], &a["email"], &a["cost"]], "{key}");
+        assert!(got["cost"]["weeks"].list().len() > 1, "{key} 有记录");
+    }
+    assert_eq!(doc["cost_total"], state["cost_total"]);
+
+    // 不带账号：各账号一行、合计、按模型的
+    let foot = format!("按 Anthropic 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。");
+    assert_eq!(COST_PRICES_DATE, "2026-11-25");
+    let sum = show("claude", &["table", "120", "week"]);
+    assert!(sum[0].starts_with("Claude 账号的折合金额（按周）· ") && sum[0].ends_with("统计"), "{sum:#?}");
+    let line = |lines: &[String], head: &str| -> String {
+        let found = lines.iter().find(|l| l.starts_with(head));
+        found.unwrap_or_else(|| panic!("没有以 {head} 开头的那一行：{lines:#?}")).clone()
+    };
+    let cells = |l: &str| -> Vec<String> { l.split("  ").map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect() };
+    let head = cells(&line(&sum, "账号"));
+    assert_eq!(head, ["账号", "本周", "近 12 周", "请求", "输入", "输出", "缓存读", "缓存写", "命中率"]);
+    for key in [alice, bob] {
+        let a = account(key);
+        let c = &a["cost"];
+        let row = cells(&line(&sum, a["alias"].str()));
+        let requests: i64 = c["weeks"].list().iter().map(|w| w["requests"].i64()).sum();
+        let want = [
+            a["alias"].str().to_string(),
+            a["email"].str().to_string(),
+            small_money(c["summary"]["current_usd"].f64()),
+            small_money(c["summary"]["weeks_usd"].f64()),
+            requests.to_string(),
+        ];
+        assert_eq!(row[..5], want, "{key}：{row:?}");
+        assert_eq!(row.len(), 10, "四种 token 和命中率：{row:?}");
+        assert!(row[9].ends_with('%'), "{row:?}");
+    }
+    assert_eq!(cells(&line(&sum, "合计")).len(), 9, "两个账号：有合计（没有邮箱那一格）");
+    assert!(!sum.iter().any(|l| l.contains("kimi")), "第三方 API 账号不列");
+    assert!(sum.contains(&"按模型 · 近 12 周".to_string()), "{sum:#?}");
+    assert!(cells(&line(&sum, OPUS))[1].starts_with('$'));
+    assert_eq!(cells(&line(&sum, "claude-unknown-1"))[1], "没有公开价格");
+    assert_eq!(sum.last(), Some(&foot));
+    let orphan = state["cost_total"]["unattributed"]["cost"]["summary"]["weeks_usd"].f64();
+    if orphan > 0.0 {
+        let want = format!("近 12 周另有 {} 无法识别属于哪个账号（不分工具），未计入。", small_money(orphan));
+        assert!(sum.contains(&want), "{want}：{sum:#?}");
+    }
+
+    // 带账号：各周一行（第一条记录以前的不列）、按模型的、从什么时候开始有记录
+    let one = show("claude", &["table", "120", "week", alice]);
+    assert!(one[0].starts_with("alice（alice@example.com）的折合金额（按周）· "), "{one:#?}");
+    assert!(one[1].starts_with("本周 ") && one[1].contains(" · 近 12 周合计 "), "{one:#?}");
+    assert_eq!(cells(&line(&one, "周 "))[..3], ["周", "金额", "请求"]);
+    // 本周那一项（记录是两天前开始的：可能在上一周）：照 _gui state 的数字，有请求时才有请求数那几格
+    let weeks = account(alice)["cost"]["weeks"].list().to_vec();
+    let this_week = weeks.last().unwrap();
+    let first = cells(&line(&one, "本周至今"));
+    assert_eq!(first[1], small_money(this_week["usd"].f64()), "{first:?}");
+    assert_eq!(first.len() > 2, this_week["requests"].i64() > 0, "{first:?}");
+    let rows =
+        one.iter().skip_while(|l| !l.starts_with("周 ")).skip(1).take_while(|l| !l.is_empty() && !l.starts_with('*')).count();
+    assert!((1..=2).contains(&rows), "记录是两天前开始的：只列一两周（{rows}）：{one:#?}");
+    assert!(one.contains(&"按模型 · 近 12 周".to_string()));
+    assert!(one.iter().any(|l| l.starts_with("从 ") && l.ends_with("开始有记录。")), "{one:#?}");
+    assert!(one.iter().any(|l| l.starts_with("这些模型没有公开价格，只统计了请求数：claude-unknown-1")), "{one:#?}");
+    assert!(one.iter().any(|l| l.starts_with("只统计了这台设备")), "不在 Team 里：{one:#?}");
+    assert_eq!(one.last(), Some(&foot));
+
+    // 按天
+    let days = show("claude", &["table", "120", "day"]);
+    assert!(days[0].starts_with("Claude 账号的折合金额（按天）"), "{days:#?}");
+    assert_eq!(cells(&line(&days, "账号"))[..3], ["账号", "今天", "近 30 天"]);
+    let one = show("claude", &["table", "120", "day", bob]);
+    assert!(one[1].starts_with("今天 ") && one[1].contains(" · 近 30 天合计 "), "{one:#?}");
+    assert_eq!(cells(&line(&one, "日 "))[..2], ["日", "金额"]);
+    assert!(one.iter().any(|l| l.starts_with("今天  ") || l.starts_with("今天 *")), "{one:#?}");
+
+    // 窄终端：一行都不超出（先去掉几列，说明文字折行）
+    for args in [&["table", "40", "week"][..], &["table", "40", "day", alice], &["table", "52", "week", bob]] {
+        let room = args[1].parse::<usize>().unwrap() - 2;
+        let lines = show("claude", args);
+        assert!(lines.iter().all(|l| shown_width(l) <= room), "{args:?}：{lines:#?}");
+        assert!(lines.iter().any(|l| l.starts_with("按 Anthropic")), "{args:?}：说明折了行，还在");
+    }
+
+    // Codex：没有别名的写邮箱，一个账号没有合计；Antigravity 还没有记录
+    let cx = show("codex", &["table", "120", "week"]);
+    assert!(cx[0].starts_with("Codex 账号的折合金额（按周）"), "{cx:#?}");
+    assert_eq!(cells(&line(&cx, "carol@example.com")).len(), 9, "{cx:#?}");
+    assert!(!cx.iter().any(|l| l.starts_with("合计")), "一个账号：没有合计");
+    assert!(cx.iter().any(|l| l.starts_with("gpt-6-astra")), "{cx:#?}");
+    assert!(cx.last().is_some_and(|l| l.starts_with("按 OpenAI 官方 API 的价格折算")), "{cx:#?}");
+    let ag = show("agy", &["table", "120", "week"]);
+    assert_eq!(
+        ag[1..],
+        [
+            "还没有记录：用 agy 工作后会显示在这里。",
+            "按 Google 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。"
+        ]
+    );
+
+    // 折合金额关掉了：退出码 2，stdout 是原因
+    fsx::write(cca.join("config.json"), dumps(&obj! { "cost" => false }));
+    let r = fx.dev().run(&["cost-show", "table", "120", "week"], &ro("claude"));
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (2, "折合金额关掉了（config.json 里写着 \"cost\": false）\n", ""));
+}
+
+/// 每个会话的用量（cost/sessions.rs）：scan.json 的 si 一个会话一行（子代理的回复记在所在的会话下面：Codex 按 session_meta 的
+/// session_id，子代理的记录里是主对话的，没有这一项的按 id；第三方接口的不算），工作目录记第一条算进来的回复的；发布的 session-usage.json 只要近 30 天的、最后一条回复新的在前（600）；
+/// cost-sessions 照账号表认出账号，--json、账号、--limit、表格（窄的终端从左边截目录）；local.json 里没有会话 id、目录（只在本机）
+fn sessions_index(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    fx.write_all();
+    let (alice, bob) = ("alice(alice@example.com)", "bob(bob@example.com)");
+    fx.two_accounts(alice, bob, false);
+    let deep = "/work/a-rather-long-project-directory/sub";
+    let s3 = [
+        owner(U1, "s3"),
+        reply(t0 + 60, "w1", "s3", OPUS, &[("cwd", deep)]),
+        reply(t0 + 120, "w2", "s3", OPUS, &[("cwd", "/elsewhere")]),
+    ];
+    fsx::write(fx.proj.join("s3.jsonl"), jl(&s3));
+    // 40 天以前的：留着、不发布；100 天以前的（早于 90 天）：不留（小时数据里照旧有）
+    let now = now_secs() as i64;
+    fsx::write(fx.proj.join("s4.jsonl"), jl(&[owner(U1, "s4"), reply(now - 40 * 86400, "o1", "s4", OPUS, &[])]));
+    fsx::write(fx.proj.join("s5.jsonl"), jl(&[owner(U1, "s5"), reply(now - 100 * 86400, "o2", "s5", OPUS, &[])]));
+    let usage = |input: i64, output: i64| {
+        obj! {
+            "input_tokens" => input, "cached_input_tokens" => 0, "output_tokens" => output, "reasoning_output_tokens" => 0,
+            "total_tokens" => input + output,
+        }
+    };
+    let meta = obj! { "id" => "th-9", "creator_user_id" => U3, "model_provider" => "openai", "cwd" => "/work/codex" };
+    let settings = obj! { "model" => "gpt-6-astra", "model_provider_id" => "openai" };
+    let rollout = [
+        fx.codex(t0 + 40, "session_meta", meta),
+        fx.codex(t0 + 40, "event_msg", obj! { "type" => "thread_settings_applied", "thread_settings" => settings }),
+        fx.tokens(t0 + 50, &usage(100, 10), &usage(100, 10)),
+    ];
+    fsx::write(fx.rollouts.join("rollout-c.jsonl"), jl(&rollout));
+    // 子代理的会话记录（自动审查的、派出去的，和它再派出去的）：session_id 是最上面那个主对话的，算进 th-9
+    for (n, (id, parent)) in [("th-9-r", "th-9"), ("th-9-s1", "th-9"), ("th-9-s2", "th-9-s1")].into_iter().enumerate() {
+        let at = t0 + 60 + 10 * n as i64;
+        let meta = obj! {
+            "id" => id, "session_id" => "th-9", "parent_thread_id" => parent, "creator_user_id" => U3, "model_provider" => "openai",
+            "cwd" => "/work/codex",
+        };
+        let applied = obj! { "model" => "gpt-6-astra", "model_provider_id" => "openai" };
+        let sub = [
+            fx.codex(at, "session_meta", meta),
+            fx.codex(at, "event_msg", obj! { "type" => "thread_settings_applied", "thread_settings" => applied }),
+            fx.tokens(at + 5, &usage(30, 3), &usage(30, 3)),
+        ];
+        fsx::write(fx.rollouts.join(format!("rollout-sub-{n}.jsonl")), jl(&sub));
+    }
+    fx.scan();
+    let si = fx.j["si"].clone();
+    let mut ids = keys(&si);
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["claude:s1", "claude:s2", "claude:s3", "claude:s4", "codex:th-1", "codex:th-9"],
+        "第三方接口的（th-2）不算；子代理没有自己的一行"
+    );
+    let requests = |row: &Value, table: &str| -> i64 { row[table].obj().iter().map(|(_, c)| c.list()[1].i64()).sum() };
+    let s1 = &si["claude:s1"];
+    assert_eq!((s1["a"].i64(), s1["z"].i64()), (t0, t0 + 9000), "主会话和子代理的回复都记在 s1");
+    assert_eq!((requests(s1, "m"), requests(s1, "w")), (5, 5));
+    let by = |who: &str| s1["w"][who].list()[1].i64();
+    assert_eq!((by(&claude(U1)), by(&claude(U2))), (3, 2), "子代理的回复按会话的账号认；换了账号续接以后的是 U2 的");
+    assert!(!s1.obj().contains_key("c"), "回复里没写 cwd");
+    assert_eq!(keys(&si["claude:s2"]["w"]), [""], "认不出是谁的");
+    assert_eq!(si["claude:s3"]["c"].str(), deep, "第一条算进来的回复里的");
+    let th1 = &si["codex:th-1"];
+    assert_eq!((requests(th1, "m"), th1["z"].i64()), (3, t0 + 30), "同一次请求报了两遍的只算一次；后面的 session_meta 不换会话");
+    assert_eq!(si["codex:th-9"]["c"].str(), "/work/codex", "session_meta 的 cwd");
+    let th9 = &si["codex:th-9"];
+    assert_eq!((requests(th9, "m"), th9["z"].i64()), (4, t0 + 85), "三个子代理的回复都记在主对话下");
+
+    // 发布的：近 30 天的，最后一条回复新的在前；带着用到的身份 → 邮箱
+    let path = fx.dev().cca.join("cost/session-usage.json");
+    let doc = fx.dev().cost("session-usage.json");
+    let order: Vec<String> = doc["rows"].list().iter().map(|r| format!("{}:{}", r["t"].str(), r["id"].str())).collect();
+    assert_eq!(order, ["claude:s1", "claude:s3", "codex:th-9", "codex:th-1", "claude:s2"]);
+    assert_eq!(doc["who"][claude(U2).as_str()].str(), "bob@example.com");
+    assert_eq!(mode(&path), 0o600);
+    // 只在本机：经 Team 同步的 local.json 里没有会话 id、目录
+    let local = fsx::read_text(&fx.dev().cca.join("cost/local.json"));
+    for secret in ["\"s1\"", "th-9", "/work/codex", deep] {
+        assert!(!local.contains(secret), "local.json 里有 {secret}");
+    }
+
+    // cost-sessions（bash 带着 CCA_RO=1 调；CCA_COST=off：不在后台统计）
+    let run = |tool: &'static str, args: &[&str]| -> String {
+        let argv: Vec<&str> = ["cost-sessions"].iter().chain(args).copied().collect();
+        let r = fx.dev().run(&argv, &[("CCA_RO", "1"), ("CCA_TOOL", tool), ("CCA_COST", "off")]);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "cost-sessions {args:?}：{}", r.out);
+        r.out
+    };
+    let ids_of = |doc: &Value| -> Vec<String> { doc["sessions"].list().iter().map(|s| s["id"].str().to_string()).collect() };
+    let doc = loads(&run("claude", &["json", "100", "20"]));
+    assert_eq!(list![&doc["version"], &doc["kind"], &doc["tool"], &doc["more"]], list![1, "cost_sessions", "claude", 0]);
+    assert_eq!(ids_of(&doc), ["s1", "s3", "s2"], "只要 Claude 的、近 30 天的");
+    let s1 = &doc["sessions"].list()[0];
+    let pick = |a: &Value| list![&a["account"], &a["email"], &a["requests"]];
+    let accts: Vec<Value> = s1["accounts"].list().iter().map(pick).collect();
+    assert_eq!(accts, [list![alice, "alice@example.com", 3], list![bob, "bob@example.com", 2]], "金额一样多：请求多的在前");
+    assert_eq!(
+        list![&s1["requests"], &s1["unpriced_requests"], &s1["first_epoch"], &s1["last_epoch"], &s1["cwd"], &s1["gap_usd"]],
+        list![5, 1, t0, t0 + 9000, Value::Null, 0.0]
+    );
+    let models: Vec<&str> = s1["models"].list().iter().map(|m| m["model"].str()).collect();
+    assert_eq!(models, [OPUS, "claude-unknown-1"]);
+    assert_eq!(s1["tokens"]["input"].i64(), 5000);
+    let s2 = &doc["sessions"].list()[2];
+    assert_eq!(
+        s2["accounts"].list().iter().map(pick).collect::<Vec<Value>>(),
+        [list![Value::Null, Value::Null, 1]],
+        "认不出是谁的"
+    );
+    let cx = loads(&run("codex", &["json", "100", "20"]));
+    assert_eq!(ids_of(&cx), ["th-9", "th-1"]);
+    assert_eq!(cx["sessions"].list()[0]["cwd"].str(), "/work/codex");
+    assert_eq!(ids_of(&loads(&run("claude", &["json", "100", "20", bob]))), ["s1"], "只要用过 bob 的");
+    let one = loads(&run("claude", &["json", "100", "1"]));
+    assert_eq!((ids_of(&one), one["more"].i64()), (vec!["s1".to_string()], 2));
+
+    // 表格：一个会话一行；窄的终端去掉几列、目录从左边截
+    let wide: Vec<String> = run("claude", &["table", "200", "20"]).lines().map(String::from).collect();
+    assert!(wide[0].starts_with("Claude 账号最近的会话（这台设备，近 30 天）· "), "{wide:#?}");
+    let head: Vec<&str> = wide[1].split("  ").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(head, ["最后使用", "账号", "目录", "金额", "请求", "输入", "输出", "缓存读", "缓存写", "命中率", "模型"]);
+    let row = |lines: &[String], has: &str| -> String {
+        let found = lines.iter().find(|l| l.contains(has));
+        found.unwrap_or_else(|| panic!("没有带 {has} 的那一行：{lines:#?}")).clone()
+    };
+    assert!(row(&wide, "alice 等 2 个").ends_with(OPUS), "用过两个账号；金额最多的模型");
+    assert!(row(&wide, deep).contains("alice"));
+    assert!(row(&wide, "无法识别账号").contains('$'));
+    assert!(wide.last().is_some_and(|l| l.starts_with("按 Anthropic 官方 API 的价格折算")), "{wide:#?}");
+    let room = 58;
+    let narrow: Vec<String> = run("claude", &["table", "60", "20"]).lines().map(String::from).collect();
+    assert!(narrow.iter().all(|l| shown_width(l) <= room), "{narrow:#?}");
+    assert!(row(&narrow, "/sub").contains('…'), "目录留后面的：{narrow:#?}");
+    let less = run("claude", &["table", "200", "1"]);
+    assert!(less.contains("还有 2 个会话没列出（--limit 3 列出全部）。"), "{less}");
+
+    // 接着读：最后一条的时间跟着变，目录还是第一条的
+    append(&fx.proj.join("s3.jsonl"), &jl(&[reply(t0 + 300, "w3", "s3", OPUS, &[("cwd", "/elsewhere")])]));
+    fx.scan();
+    let s3 = &fx.j["si"]["claude:s3"];
+    assert_eq!((requests(s3, "m"), s3["z"].i64(), s3["c"].str()), (3, t0 + 300, deep));
 }
 
 /// 辅助程序里的 CostView（_gui state 的 cost、cost_total 靠它），经只给测试用的 _cost-view 看：“现在”是给定的。

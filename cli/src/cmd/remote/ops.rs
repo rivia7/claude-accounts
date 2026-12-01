@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样），
 //! 回 MANAGED。
 //!
@@ -63,6 +63,10 @@ enum Op {
     Cost,
     /// 开关远程会话（`cca remote on|off`）
     Remote(bool),
+    /// 开关「状态栏里显示本次金额」（`cca cost line on|off`）
+    CostLine(bool),
+    /// Codex 的自动审查按哪个模型的价格折算（`cca cost review 模型`）：价格表里的 OpenAI 模型（cost/review.rs 的 review_choice）
+    CostReview(&'static str),
     /// 改别名：账号的编号、新别名（空的是去掉别名、只留邮箱）
     Rename { account: String, alias: String },
     /// 恢复默认别名：账号的编号、改回哪个 Team 给的（账号的状态里 team_aliases 的 id：按配对算的 Team 的编号，status.rs 的 team_tag）
@@ -77,7 +81,7 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"g":"reset_credit","s":单子的编号}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit","s":单子的编号}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -102,6 +106,8 @@ impl Op {
             "usage" => Op::Usage { tool: tool()?, account: account()? },
             "cost" => Op::Cost,
             "remote" => Op::Remote(d.get("on")?.as_bool()?),
+            "cost_line" => Op::CostLine(d.get("on")?.as_bool()?),
+            "cost_review" => Op::CostReview(crate::cmd::cost::review_choice(&d.str("m")?)?),
             "rename" => {
                 let alias = d.str("n")?.trim().to_string();
                 // 「-」开头的不收：cca rename 拿「-」当去掉别名
@@ -144,6 +150,9 @@ impl Op {
             Op::Cost => "统计折合金额",
             Op::Remote(true) => "打开远程会话",
             Op::Remote(false) => "关掉远程会话",
+            Op::CostLine(true) => "打开状态栏里的本次金额",
+            Op::CostLine(false) => "关掉状态栏里的本次金额",
+            Op::CostReview(_) => "换自动审查的等效模型",
             Op::Rename { .. } => "改别名",
             Op::TeamAlias { .. } => "恢复默认别名",
             Op::TeamAliasAll { .. } => "恢复所有账号的默认别名",
@@ -213,6 +222,8 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
         }
         Op::Cost => (vec![cca("claude", &["cost", "sync", "--now", "--json"])], None),
         Op::Remote(on) => (vec![cca("claude", &["remote", if *on { "on" } else { "off" }])], None),
+        Op::CostLine(on) => (vec![cca("claude", &["cost", "line", if *on { "on" } else { "off" }])], None),
+        Op::CostReview(m) => (vec![cca("claude", &["cost", "review", m])], None),
         Op::Rename { account, alias } => {
             let x = one(account)?;
             let new = if alias.is_empty() { "-" } else { alias.as_str() };
@@ -531,6 +542,10 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             };
             d.set("text", tidy(&text, 300));
         }
+        // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）
+        if let (Op::CostLine(_) | Op::CostReview(_), Some(msg)) = (op, &said.done) {
+            d.set("text", tidy(msg, 300));
+        }
         return d;
     }
     match &said.fail {
@@ -618,6 +633,10 @@ mod tests {
         assert_eq!(op(&format!(r#"{{"v":1,"op":"usage","a":"{a}"}}"#)), Some(Op::Usage { tool: None, account: Some(a.into()) }));
         assert_eq!(op(r#"{"v":1,"op":"cost"}"#), Some(Op::Cost));
         assert_eq!(op(r#"{"v":1,"op":"remote","on":false}"#), Some(Op::Remote(false)));
+        assert_eq!(op(r#"{"v":1,"op":"cost_line","on":true}"#), Some(Op::CostLine(true)));
+        assert_eq!(op(r#"{"v":1,"op":"cost_line","on":false}"#), Some(Op::CostLine(false)));
+        assert_eq!(op(r#"{"v":1,"op":"cost_review","m":"gpt-6.2-astra"}"#), Some(Op::CostReview("gpt-6.2-astra")));
+        assert_eq!(op(r#"{"v":1,"op":"cost_review","m":"default"}"#), Some(Op::CostReview("gpt-6-luna")));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"rename","a":"{a}","n":" 新名字 "}}"#)),
             Some(Op::Rename { account: a.into(), alias: "新名字".into() })
@@ -657,6 +676,12 @@ mod tests {
             r#"{"v":1,"op":"usage","a":"0123"}"#.into(),
             r#"{"v":1,"op":"remote"}"#.into(),
             r#"{"v":1,"op":"remote","on":"yes"}"#.into(),
+            r#"{"v":1,"op":"cost_line"}"#.into(),
+            r#"{"v":1,"op":"cost_review"}"#.into(),
+            r#"{"v":1,"op":"cost_review","m":"codex-auto-review"}"#.into(),
+            r#"{"v":1,"op":"cost_review","m":"claude-opus-5-5"}"#.into(),
+            r#"{"v":1,"op":"cost_review","m":"gpt-6-luna; rm -rf ~"}"#.into(),
+            r#"{"v":1,"op":"cost_review","m":true}"#.into(),
             format!(r#"{{"v":1,"op":"rename","a":"{a}"}}"#),
             r#"{"v":1,"op":"rename","n":"x"}"#.into(),
             format!(r#"{{"v":1,"op":"rename","a":"{a}","n":"a\nb"}}"#),
@@ -743,6 +768,16 @@ mod tests {
             Some("2 个账号的别名改回了 Team 给的；有 1 个账号这次没改：Codex 账号 客厅-1（dave）")
         );
         assert!(answer(&Op::Cost, Some(0), &ok).get("text").is_none(), "别的只说做了");
+        let mut line = said(None, None);
+        line.done = Some("已打开；不过折合金额关着".into());
+        assert_eq!(answer(&Op::CostLine(true), Some(0), &line).str("text").as_deref(), Some("已打开；不过折合金额关着"));
+        assert!(answer(&Op::CostLine(false), Some(0), &said(None, None)).get("text").is_none());
+        let mut review = said(None, None);
+        review.done = Some("已改成按 gpt-6-sol 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算".into());
+        assert_eq!(
+            answer(&Op::CostReview("gpt-6-sol"), Some(0), &review).str("text").as_deref(),
+            Some("已改成按 gpt-6-sol 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算")
+        );
     }
 
     #[test]

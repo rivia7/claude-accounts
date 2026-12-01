@@ -401,7 +401,7 @@ fn status() -> R<()> {
     if !managers.is_empty() {
         let names: Vec<String> = managers.iter().map(|p| clean(&p.name, 40)).collect();
         crate::out!(
-            "远程管理开着：{} 台手机能让这台电脑马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度（{}）",
+            "远程管理开着：{} 台手机能让这台电脑马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度（{}）",
             managers.len(),
             names.join("、")
         );

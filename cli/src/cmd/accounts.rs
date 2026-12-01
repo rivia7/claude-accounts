@@ -1372,12 +1372,22 @@ impl Tool {
     pub fn run_args(&self, key: &str, v: &V) -> Vec<String> {
         match self.kind {
             // 这个账号自己的目录加成工作目录（cca_dir_args）；再加 --settings：hooks（claude_hooks：记下会话是哪个账号的，
-            // 远程会话开着时还有「做完了 / 在等你」），第三方 API 账号的还有地址、模型和 apiKeyHelper
+            // 远程会话开着时还有「做完了 / 在等你」），官方账号的还有 cca 的状态栏（meter/claude.rs 的 status_line：本次金额、
+            // 5 小时 / 每周的额度），第三方 API 账号的还有地址、模型和 apiKeyHelper
             Kind::Claude => {
                 let mut out = cca_dir_args(key);
                 let settings = match v.as_dict() {
                     Some(d) => Some(api_settings(key, &d)),
-                    None => claude_hooks(key).map(|h| json::dumps(&V::Dict(dict! { "hooks" => h }), json::LINE)),
+                    None => {
+                        let s = Dict::new();
+                        if let Some(h) = claude_hooks(key) {
+                            s.set("hooks", h);
+                        }
+                        if let Some(line) = super::meter::claude::status_line(key) {
+                            s.set("statusLine", line);
+                        }
+                        (!s.is_empty()).then(|| json::dumps(&V::Dict(s), json::LINE))
+                    }
                 };
                 if let Some(s) = settings {
                     out.push("--settings".to_string());

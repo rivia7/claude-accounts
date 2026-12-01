@@ -1,4 +1,4 @@
-//! 假 claude 里原来内嵌的几段 Python：--settings 带进来的设置（记下 env，像 Claude Code 一样跑 apiKeyHelper 和 SessionStart 钩子）、
+//! 假 claude 里原来内嵌的几段 Python：--settings 带进来的设置（记下 env，像 Claude Code 一样跑 apiKeyHelper、SessionStart 钩子和状态栏的命令）、
 //! auth login 前记下设备标识、login / logout / status 读写 .claude.json、一次会话往配置目录里写的东西。
 
 use super::*;
@@ -61,6 +61,15 @@ pub fn settings(a: &[String]) -> R<i32> {
                 r.stdout.chars().count(),
                 r.stderr.chars().count()
             ));
+        }
+    }
+    // 状态栏（statusLine）：$CCA_T/status_feed 在时一行一份状态栏的 JSON，像 Claude Code 一样用 bash 运行它的命令（stdin 是那一份），
+    // 记下退出码和输出（几行用 ⏎ 接起来）
+    if let Some(line) = get(&s, "statusLine")?.filter(|v| truthy(v)) {
+        let cmd = str_arg(item(line, "command")?)?.to_string();
+        for input in read_text(&join(&[t, "status_feed"])).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()) {
+            let r = run_capture(&["/bin/bash".into(), "-c".into(), cmd.clone()], Some(input.as_bytes()), Some((10.0, "10")))?;
+            print(&format!("STATUS: rc={} out={}", r.code, r.stdout.trim_end_matches('\n').replace('\n', "⏎")));
         }
     }
     Ok(0)

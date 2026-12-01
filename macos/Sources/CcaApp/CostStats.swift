@@ -87,8 +87,9 @@ struct CostStatsContent: View {
                     message: "按 Anthropic、OpenAI、Google 官方 API 的价格，把每个账号用掉的 token 折算成美元，方便比较哪个账号用得多；订阅并不按此收费。"
                         + "右上角可以选择设备（所有设备、本机或其他设备），以及按周或按天查看。"
                         + "每个账号一行，一根竖条代表一周（或一天），颜色较浅的表示那一项开始时还没有记录；查看所有设备时，用过多台设备的账号会分设备列出。"
-                        + "无法识别账号的用量不计入合计，单独列在最下面。"
-                        + "点击一行查看这个账号的柱状图。")
+                        + "无法识别账号的用量不计入合计，单独列在下面。"
+                        + "点击一行查看这个账号的柱状图。"
+                        + "最下面列出这台 Mac 上最近的会话各花了多少，点击一个会话查看细节。")
             if model.state == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -106,7 +107,7 @@ struct CostStatsContent: View {
                         .foregroundStyle(.secondary)
                     }
                     CostTotalTile(total: total, tools: tools.filter { total.all.byTool[$0] != nil }, scope: scope,
-                                  granularity: model.costGranularity, now: now)
+                                  granularity: model.costGranularity, now: now, review: model.costReview?.model)
                     if let f = model.costFailure {
                         Label(f, systemImage: "exclamationmark.triangle")
                             .font(.caption)
@@ -132,6 +133,10 @@ struct CostStatsContent: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 table
+                // 每个会话的用量只在这台 Mac 上（看另一台设备时不列）；只列显示着的工具的
+                if scope == .all || scope == .me, let sessions = model.state?.costSessions {
+                    CostSessionsSection(sessions: sessions.filter { tools.contains($0.tool) }, scan: total.scan, currency: total.currency, now: now)
+                }
             } else {
                 Text("没有可折算的账号：还没有 Claude、ChatGPT、Antigravity 官方账号，或已在 config.json 中关闭了折合金额（\"cost\": false）。")
                     .foregroundStyle(.secondary)
@@ -236,6 +241,8 @@ private struct CostTotalTile: View {
     let granularity: CostGranularity
     let now: Double
     /// 鼠标指着的那一天（命令行工具编不了 @State 宏：State 类型直接用）
+    /// Codex 的自动审查用的模型（state 的 config.cost_review.model）：按模型那一块里估算的说法和新模型分开
+    var review: String? = nil
     private let hover = State<Double?>(initialValue: nil)
 
     private var titles: [String] {
@@ -277,7 +284,8 @@ private struct CostTotalTile: View {
                 }
             }
             if let rows = part?.models {
-                CostModelList(rows: CostChart.modelRows(rows, granularity: granularity), granularity: granularity, currency: total.currency)
+                CostModelList(rows: CostChart.modelRows(rows, granularity: granularity), granularity: granularity, currency: total.currency,
+                              review: review)
             }
         }
         .padding(16)

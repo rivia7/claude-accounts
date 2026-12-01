@@ -17,7 +17,7 @@ use super::remote::{agy_note, host_of_me, notify_deliver, notify_deliver_to, Agy
 use super::settings::AGY_VALUES;
 use super::usage::{ago, cols_of, dicts, float_arg, parse_ts, py_round, reset_short, usage_why, Row, WhyTable, AGY_STALE};
 use super::{arity, Cmd};
-use crate::core::base::{EMAIL_RE, SELF_PATH};
+use crate::core::base::EMAIL_RE;
 use crate::core::model::{acct_id, adir, cdir};
 use crate::core::tool::{agy, AGY_FILE_ENV};
 use crate::py::fs::{load_quiet, save_json};
@@ -27,11 +27,11 @@ use crate::py::path;
 use crate::py::proc::{self, Cmd as Proc, In, Out, ProcError};
 use crate::py::rand::token_hex;
 use crate::py::shutil::TemporaryDirectory;
-use crate::py::text::{self, fit, sh_quote};
+use crate::py::text::{self, fit};
 use crate::py::time::{monotonic, time};
 use crate::py::uni;
 use crate::py::{die, exit, R};
-use crate::{dict, out, re};
+use crate::{dict, out, out_raw};
 use std::io::Read;
 use std::os::fd::{AsRawFd, RawFd};
 
@@ -742,11 +742,18 @@ fn agy_session(args: &[String], own_settings: bool) -> bool {
 }
 
 /// 交给 agy 的 statusLine：用户自己没配（或者停用了、命令是空的）时只有 cca 的，叠在 agy 自己的状态栏上（stack_with_default；
-/// cca 的什么都不输出）；用户配了命令时照用户的那一份（padding 这些都留着），命令换成 cca 的、后面经 `--then` 接着运行用户的
-/// （同一份 JSON，它的输出就是状态栏）。type 不是 command 的（不知道是什么）不动它：返回 None。user 不改
-fn statusline_for(user: Option<&V>, base: &str) -> Option<Dict> {
-    let own =
-        || dict! { "type" => "command", "command" => base, "enabled" => true, "padding" => 0i64, "stack_with_default" => true };
+/// cca 的只有本次金额，状态栏关着时什么都不输出）；用户配了命令时照用户的那一份（padding 这些都留着），命令换成 cca 的、后面经
+/// `--then` 接着运行用户的（同一份 JSON，它的输出就是状态栏）。args 是 cca 的状态栏命令的参数（`cmd_agy_statusline`），命令照
+/// meter.rs 的 `status_command`（辅助程序在就直接起它）。type 不是 command 的（不知道是什么）不动它：返回 None。user 不改
+fn statusline_for(user: Option<&V>, args: &[String]) -> Option<Dict> {
+    let command = |then: Option<&str>| {
+        let mut a = args.to_vec();
+        if let Some(cmd) = then {
+            a.extend(["--then".to_string(), cmd.to_string()]);
+        }
+        crate::cmd::meter::status_command("_agy-statusline", "agy-statusline", &a)
+    };
+    let own = || dict! { "type" => "command", "command" => command(None), "enabled" => true, "padding" => 0i64, "stack_with_default" => true };
     let Some(u) = user.and_then(V::as_dict) else { return Some(own()) };
     if u.get("type").is_some_and(|x| !matches!(x, V::None) && x.as_str() != Some("command")) {
         return None;
@@ -757,7 +764,7 @@ fn statusline_for(user: Option<&V>, base: &str) -> Option<Dict> {
     }
     let line = u.copy();
     line.set("type", "command");
-    line.set("command", format!("{base} --then {}", sh_quote(&cmd)));
+    line.set("command", command(Some(&cmd)));
     line.set("enabled", true);
     Some(line)
 }
@@ -766,7 +773,8 @@ fn statusline_for(user: Option<&V>, base: &str) -> Option<Dict> {
 /// 原因），都在一个 --settings 里（agy 只认一个；它整个顶掉 settings.json 里同名的顶层键，别的照 settings.json）——
 /// - 干活的会话（交互的、打印模式：`agy_agent`）带上 permissions：用户自己的那一份，deny 加上 ~/.cca 里的登录凭证（guard.rs 的
 ///   `agy_permissions`）
-/// - 交互的会话再带上 cca 的状态栏命令（statusLine），用来记下套餐：agy 1.5 的登录文件里没有档位了，只有状态栏的 JSON 里有（plan_tier）
+/// - 交互的会话再带上 cca 的状态栏命令（statusLine），用来记下套餐：agy 1.5 的登录文件里没有档位了，只有状态栏的 JSON 里有（plan_tier）；
+///   状态栏开着时它还显示本次金额
 ///
 /// 自己带了 --settings 的什么都不加（用户的那一份原样生效），说一句；共享的 settings.json 读不了、不是 JSON 对象时也不加（不知道
 /// 用户配了什么，别把它的状态栏、权限盖掉），说一句
@@ -788,9 +796,13 @@ pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<Strin
     };
     let out = Dict::new();
     if agy_takes_statusline(args) {
-        // 会话标记：这一次启动（一个 agy 进程）的状态记在它名下（`agy_turn`：和上一次比才看得出做完了）
-        let base = format!("{} _agy-statusline {} {}", sh_quote(&SELF_PATH), sh_quote(&acct_id(key, agy())), token_hex(8));
-        if let Some(line) = statusline_for(user.get("statusLine").as_ref(), &base) {
+        // 会话标记：这一次启动（一个 agy 进程）的状态记在它名下（`agy_turn`：和上一次比才看得出做完了）。状态栏开着时再带上
+        // --pid 和 cca 的进程号：状态栏里显示本次金额（meter/agy.rs）
+        let mut sl = vec![acct_id(key, agy()), token_hex(8)];
+        if let Some(pid) = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on()) {
+            sl.extend(["--pid".to_string(), pid.to_string()]);
+        }
+        if let Some(line) = statusline_for(user.get("statusLine").as_ref(), &sl) {
             out.set("statusLine", line);
         }
     }
@@ -807,36 +819,51 @@ pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<Strin
     (vec!["--settings".to_string(), json::dumps(&V::Dict(out), json::LINE)], said)
 }
 
-/// `cca _agy-statusline 账号目录名 会话标记 [--then 命令]`：cca 启动的 agy 交互会话里状态栏的命令（`agy_launch_args` 经 --settings
-/// 交给 agy）。状态变了 agy 就用 sh -c 起它，JSON 从 stdin 进（1.5.18：最多 300 毫秒一次，5 秒不完就杀掉，连着 30 次失败就不再起）：
-/// 里面的 plan_tier（套餐的叫法）连同 email 记进账号目录（`plan_note`），和这个会话上一次的状态比、该推的通知推出去（`agy_turn`），
-/// 自己什么都不输出。--then 是用户自己的状态栏命令：用同一份 JSON 接着运行它，它的输出和退出码就是这一次的（agy 照它画状态栏）。
-/// 也认没有会话标记的（换版本以前启动、还开着的会话）：只记套餐
+/// `cca _agy-statusline 账号目录名 会话标记 [--pid cca 的进程号] [--then 命令]`：cca 启动的 agy 交互会话里状态栏的命令（`agy_launch_args`
+/// 经 --settings 交给 agy；辅助程序在时 agy 直接起 `agy-statusline`，参数一样）。状态变了 agy 就用 sh -c 起它，JSON 从 stdin 进（1.5.18：
+/// 最多 300 毫秒一次，5 秒不完就杀掉，连着 30 次失败就不再起）：里面的 plan_tier（套餐的叫法）连同 email 记进账号目录（`plan_note`），
+/// 和这个会话上一次的状态比、该推的通知推出去（`agy_turn`）。
+/// - 没有 --pid（状态栏关着、换版本以前启动的会话）：自己什么都不输出。--then 是用户自己的状态栏命令：用同一份 JSON 接着运行它，它的
+///   输出和退出码就是这一次的（agy 照它画状态栏）
+/// - 带着 --pid：记下这次运行花了多少（meter/agy.rs），输出「本次 $x」；用户自己的状态栏的输出接在后面（第一行接在同一行，`│` 隔开，
+///   meter.rs 的 `join`；它失败了、超过 4 秒只显示 cca 的），总是成功
+///
+/// 也认没有会话标记的（3.7.6 以前启动、还开着的会话）：只记套餐
 fn cmd_agy_statusline(args: &[String]) -> R<()> {
-    arity("cmd_agy_statusline", args, 1, 4)?;
-    let (id, run, then) = match args {
-        [id] => (id, None, None),
-        [id, flag, cmd] if flag == "--then" => (id, None, Some(cmd)),
-        [id, run] => (id, Some(run), None),
-        [id, run, flag, cmd] if flag == "--then" => (id, Some(run), Some(cmd)),
-        _ => return die("用法：cca _agy-statusline 账号目录名 会话标记 [--then 命令]"),
+    arity("cmd_agy_statusline", args, 1, 6)?;
+    let Some(a) = SlArgs::of(args) else {
+        return die("用法：cca _agy-statusline 账号目录名 会话标记 [--pid 进程号] [--then 命令]");
     };
     // SAFETY: 只是问 fd 0 是不是终端（手动运行时不等输入）
     let tty = unsafe { libc::isatty(0) } == 1;
     let mut raw = Vec::new();
+    let mut usd = None;
     if !tty {
         let _ = std::io::stdin().lock().read_to_end(&mut raw);
-        if let Some((dir, d)) = statusline_input(id, &raw) {
+        if let Some((dir, d)) = statusline_input(a.id, &raw) {
             plan_note(&dir, &d);
-            if let Some(run) = run {
+            if let Some(run) = a.run {
                 if let Some(t) = agy_turn(&dir, run, &d) {
                     agy_queue(&dir, run, &t);
                 }
             }
+            if let Some(pid) = a.pid {
+                usd = crate::cmd::meter::agy::meter(&dir, a.id, pid, &d, time());
+            }
         }
     }
-    let Some(cmd) = then else { return Ok(()) };
-    let p = Proc::new(["sh", "-c", cmd.as_str()]);
+    if a.pid.is_some() {
+        let ours = crate::cmd::cost::fmt::segment(usd, None, None);
+        let input = (!tty).then_some(raw.as_slice());
+        let theirs = a.then.and_then(|cmd| crate::cmd::meter::run_user("sh", cmd, input, crate::cmd::meter::agy::USER_WAIT));
+        let text = crate::cmd::meter::join(&ours, theirs.as_deref().unwrap_or(""));
+        if !text.is_empty() {
+            out_raw!("{text}\n");
+        }
+        return Ok(());
+    }
+    let Some(cmd) = a.then else { return Ok(()) };
+    let p = Proc::new(["sh", "-c", cmd]);
     match if tty { p } else { p.input(raw) }.run() {
         Ok(d) if d.rc == 0 => Ok(()),
         Ok(d) => exit(if d.rc < 0 { 128 - d.rc } else { d.rc }),
@@ -844,21 +871,46 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
     }
 }
 
-/// 状态栏的命令收到的：账号目录（`agy_dir`）和状态栏的 JSON（最多 256 KB）
+/// 状态栏命令的参数：账号目录名 [会话标记] [--pid 进程号] [--then 命令]
+#[derive(Debug, PartialEq)]
+struct SlArgs<'a> {
+    id: &'a str,
+    run: Option<&'a str>,
+    pid: Option<i64>,
+    then: Option<&'a str>,
+}
+
+impl<'a> SlArgs<'a> {
+    fn of(args: &'a [String]) -> Option<SlArgs<'a>> {
+        let (id, mut rest) = args.split_first()?;
+        let mut a = SlArgs { id, run: None, pid: None, then: None };
+        if let Some((run, more)) = rest.split_first().filter(|(r, _)| !r.starts_with("--")) {
+            a.run = Some(run);
+            rest = more;
+        }
+        if let [flag, pid, more @ ..] = rest {
+            if flag == "--pid" {
+                a.pid = Some(pid.parse::<i64>().ok().filter(|p| *p > 1)?);
+                rest = more;
+            }
+        }
+        match rest {
+            [] => {}
+            [flag, cmd] if flag == "--then" => a.then = Some(cmd),
+            _ => return None,
+        }
+        Some(a)
+    }
+}
+
+/// 状态栏的命令收到的：账号目录（`Tool::account_dir`）和状态栏的 JSON（最多 256 KB）
 fn statusline_input(id: &str, raw: &[u8]) -> Option<(String, Dict)> {
     if raw.len() > 256 << 10 {
         return None;
     }
-    let dir = agy_dir(id)?;
+    let dir = agy().account_dir(id)?;
     let d = json::loads_file_bytes(raw).ok()?.as_dict()?;
     Some((dir, d))
-}
-
-/// 账号目录名对应的账号目录：名字要像账号目录名、目录要在（只碰 cca 自己的账号目录）
-fn agy_dir(id: &str) -> Option<String> {
-    re!(r"[a-z0-9][a-z0-9-]{0,63}").fullmatch(id)?;
-    let dir = path::join_all(&[&agy().sroot, "accounts", id]);
-    path::isdir(&dir).then_some(dir)
 }
 
 /// 记下状态栏 JSON 里的套餐：plan_tier 是不空的字符串（最多 64 个字），email 像个邮箱（读的时候拿它和登录的邮箱比）。和记着的
@@ -1060,7 +1112,9 @@ fn spawn_waiter(dir: &str, run: &str, mark: u64, due: AgyEvent) -> bool {
 fn cmd_agy_turn_wait(args: &[String]) -> R<()> {
     arity("cmd_agy_turn_wait", args, 4, 5)?;
     let host = args.get(4).filter(|s| hex_of(s, 32)).map(String::as_str);
-    let (Some(dir), Ok(mark), Some(due)) = (agy_dir(&args[0]), args[2].parse::<u64>(), due_of(&args[3])) else { return Ok(()) };
+    let (Some(dir), Ok(mark), Some(due)) = (agy().account_dir(&args[0]), args[2].parse::<u64>(), due_of(&args[3])) else {
+        return Ok(());
+    };
     if !hex_of(&args[1], 16) {
         return Ok(());
     }
@@ -1480,11 +1534,17 @@ mod tests {
 
     #[test]
     fn statusline_chains_the_users_own() {
-        let base = "/x/cca _agy-statusline alice-1";
-        let own = r#"{"type": "command", "command": "/x/cca _agy-statusline alice-1", "enabled": true, "padding": 0, "stack_with_default": true}"#;
+        let args = ["alice-1".to_string()];
+        let cmd = |then: &[&str]| {
+            let mut a = args.to_vec();
+            a.extend(then.iter().map(|s| s.to_string()));
+            json::dumps(&V::str(crate::cmd::meter::status_command("_agy-statusline", "agy-statusline", &a)), json::LINE)
+        };
+        let own =
+            format!(r#"{{"type": "command", "command": {}, "enabled": true, "padding": 0, "stack_with_default": true}}"#, cmd(&[]));
         let line = |user: Option<&str>| {
             let v = user.map(|u| json::loads(u).unwrap());
-            statusline_for(v.as_ref(), base).map(|d| json::dumps(&V::Dict(d), json::LINE))
+            statusline_for(v.as_ref(), &args).map(|d| json::dumps(&V::Dict(d), json::LINE))
         };
         // 用户没配、停用了、命令是空的、是 cca 自己的：只有 cca 的，叠在 agy 自己的状态栏上
         for u in [
@@ -1495,24 +1555,46 @@ mod tests {
             Some(r#"{"command": "  "}"#),
             Some(r#"{"command": "'/y/cca' _agy-statusline bob-2"}"#),
         ] {
-            assert_eq!(line(u).as_deref(), Some(own), "{u:?}");
+            assert_eq!(line(u).as_deref(), Some(own.as_str()), "{u:?}");
         }
-        // 用户的命令接在后面（照 shlex.quote 引起来）：padding 这些都留着，type、enabled 补上
+        // 用户的命令经 --then 接在后面：padding 这些都留着，type、enabled 补上
         assert_eq!(
-            line(Some(r#"{"command": "~/sl.sh 'a b'", "padding": 2, "stack_with_default": false}"#)).as_deref(),
-            Some(
-                r#"{"command": "/x/cca _agy-statusline alice-1 --then '~/sl.sh '\"'\"'a b'\"'\"''", "padding": 2, "stack_with_default": false, "type": "command", "enabled": true}"#
-            )
+            line(Some(r#"{"command": "~/sl.sh 'a b'", "padding": 2, "stack_with_default": false}"#)),
+            Some(format!(
+                r#"{{"command": {}, "padding": 2, "stack_with_default": false, "type": "command", "enabled": true}}"#,
+                cmd(&["--then", "~/sl.sh 'a b'"])
+            ))
         );
         assert_eq!(
-            line(Some(r#"{"type": null, "command": "x"}"#)).as_deref(),
-            Some(r#"{"type": "command", "command": "/x/cca _agy-statusline alice-1 --then x", "enabled": true}"#)
+            line(Some(r#"{"type": null, "command": "x"}"#)),
+            Some(format!(r#"{{"type": "command", "command": {}, "enabled": true}}"#, cmd(&["--then", "x"])))
         );
         // 别的 type（不知道是什么）不动
         assert_eq!(line(Some(r#"{"type": "builtin", "command": "x"}"#)), None);
         // 原来的那一份不改
         let u = json::loads(r#"{"command": "x"}"#).unwrap();
-        assert!(statusline_for(Some(&u), base).is_some());
+        assert!(statusline_for(Some(&u), &args).is_some());
         assert_eq!(json::dumps(&u, json::LINE), r#"{"command": "x"}"#);
+    }
+
+    #[test]
+    fn statusline_args() {
+        let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let of = |a: &[&str]| {
+            let v = s(a);
+            SlArgs::of(&v).map(|x| (x.id.to_string(), x.run.map(str::to_string), x.pid, x.then.map(str::to_string)))
+        };
+        let some = |id: &str, run: Option<&str>, pid: Option<i64>, then: Option<&str>| {
+            Some((id.to_string(), run.map(str::to_string), pid, then.map(str::to_string)))
+        };
+        assert_eq!(of(&["a"]), some("a", None, None, None));
+        assert_eq!(of(&["a", "--then", "x"]), some("a", None, None, Some("x")));
+        assert_eq!(of(&["a", "r"]), some("a", Some("r"), None, None));
+        assert_eq!(of(&["a", "r", "--then", "x"]), some("a", Some("r"), None, Some("x")));
+        assert_eq!(of(&["a", "r", "--pid", "42"]), some("a", Some("r"), Some(42), None));
+        assert_eq!(of(&["a", "r", "--pid", "42", "--then", "x"]), some("a", Some("r"), Some(42), Some("x")));
+        for bad in [&["a", "r", "--pid", "1"][..], &["a", "r", "--pid", "x"], &["a", "r", "--then"], &["a", "r", "x", "y"]] {
+            assert_eq!(of(bad), None, "{bad:?}");
+        }
     }
 }

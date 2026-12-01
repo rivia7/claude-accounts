@@ -286,7 +286,8 @@ fn against_the_spec(t: &mut Ctx) {
     // 折合金额（status.rs 的 cost_of 给的样子）：按周的有一项是 120 小时（中间换过切法），开始有记录的时间在第二项里面；按模型、
     // 按设备的各有一项特别的（没名字的是没按模型记下的那一部分；以前的 cca 给的只有三四样；少几项的设备不要）。3.8.0 起：每一项的请求数、
     // 其中没有公开价格的（比金额少几项的从后往前对齐）、今天是那台电脑上的哪天、读缓存的和输入的 token、没有公开价格的模型、没算进来的设备的
-    // 名字；按模型的每一行带请求数、缓存命中率、token；每台设备带编号（不是 16 个小写十六进制字符的不要），两台以上时带它自己的那一份
+    // 名字；按模型的每一行带请求数、缓存命中率、token；每台设备带编号（不是 16 个小写十六进制字符的不要），两台以上时带它自己的那一份。
+    // 后来加的：每一项的 token（tk：比金额少几项的从后往前对齐，不是四个数的不要，负的算 0）、按模型的每一行最后的四样 token
     let (week_end, day_end) = (now + 3.0 * 86400.0, now + 2.0 * 3600.0);
     let cost = obj! {
         "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 1250, 4800, 483], "week_end" => week_end,
@@ -295,8 +296,22 @@ fn against_the_spec(t: &mut Ctx) {
         "missing" => 2, "missing_names" => list!["mini\u{202e}", "", "air"],
         "req" => list![list![1, 2, 3, 4], list![5, 6]], "unpriced" => list![list![0, 0, 1, 0], list![0, 0, 0]], "day_date" => "2026-11-01",
         "hit_tokens" => list![list![973, 1000], Value::Null], "unpriced_models" => list!["codex-auto-review", ""], "unpriced_n" => 1,
+        "tk" => list![
+            list![list![10, 20, 30, 40], list![1, 2, 3], list![120334, 802112, 210334112, 4011223]],
+            list![list![5, 6, 7, 8], Value::Null, list![-3, 1.6, 2, "x"]]
+        ],
         "models" => list![
-            list!["claude-opus-5-5", 5000, 400, Value::Null, list![30, 4], list![0, 0], list![0.97, 0.5], list![list![97, 100], list![1, 2]]],
+            list![
+                "claude-opus-5-5",
+                5000,
+                400,
+                Value::Null,
+                list![30, 4],
+                list![0, 0],
+                list![0.97, 0.5],
+                list![list![97, 100], list![1, 2]],
+                list![list![20, 5, 80, 1], list![1, 2, 3, 4]]
+            ],
             list![Value::Null, 1533, 97],
             list!["claude-haiku-5-6", 0, 0, "claude-haiku-5-5", list![3, 0], list![3, 0], list![Value::Null, Value::Null]]
         ],
@@ -324,6 +339,11 @@ fn against_the_spec(t: &mut Ctx) {
             ("app", Value::from(true)),
             ("cli", Value::from(2)),
             ("since", Value::from(now - 7200.5)),
+            // 状态栏记下的这次合计花了多少（分；row_of 的 usd）、两个会话里只有一个记下了（usd_n）
+            ("usd", Value::from(342)),
+            ("usd_n", Value::from(1)),
+            // 其中放在远程会话里的那一个花了多少（分；row_of 的 ss）：编号不像、负的手机不认
+            ("ss", obj! { "ab".repeat(16) => 125, "zz" => 1, "cd".repeat(16) => -5 }),
             ("cost", cost),
             ("aid", Value::from("ab".repeat(16))),
             ("color", Value::from("#7C3AED")),
@@ -366,7 +386,7 @@ fn against_the_spec(t: &mut Ctx) {
     // 从没测过出口（{}）；第三方 API 的模型
     let bob = patched(
         row('b', "bob", "codex", "logged_in", bob_usage),
-        &[("net", obj! {}), ("model", Value::from("model-x\u{202e}")), ("port", Value::from("weird"))],
+        &[("net", obj! {}), ("model", Value::from("model-x\u{202e}")), ("port", Value::from("weird")), ("usd", Value::from(100))],
     );
     // 过时了、换了节点测的出口（纯净度到 100 为止）
     let carol = patched(
@@ -426,10 +446,35 @@ fn against_the_spec(t: &mut Ctx) {
                 "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 0, 0, 312], "week_end" => week_end, "week_hours" => list![168, 168, 168, 168],
                 "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
                 "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "name" => "studio-mac\u{202e}"
-            }
+            },
+            // 3.8.12 起：这台电脑上最近的会话（sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分,
+            // 没算钱的请求数, 模型]）。不是数组、没有工具、没有最后的时间的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，
+            // 负的金额是 0，token 不是四个数的不要，没有记号、认不出的记号是 0；模型（[名字, 美分, 请求数, 没算钱的, 按谁的价格]）只看前 3 项，
+            // 不是数组、不到四样的不要，名字清理过
+            "sessions" => list![
+                list![
+                    "claude", "a".repeat(16), "~/work/app\u{202e}", now - 7200.0, now - 60.0, 1243, 186, list![41230, 98211, 8233190, 412003], 1,
+                    41, 2,
+                    list![list!["claude-sonnet-5-6\u{202e}", 900, 20, 0, "claude-sonnet-5-5"], "bad", list!["x", 1], list!["claude-haiku-4-5", 5, 1, 0]]
+                ],
+                list!["codex", Value::Null, Value::Null, now - 90000.0, now - 86400.0, 185, 40, list![30000, 12000, 50000, 0]],
+                obj! { "tool" => "claude" },
+                list!["", Value::Null, Value::Null, now, now, 1, 1, list![0, 0, 0, 0]],
+                list!["claude", "a".repeat(16), "~/x", now - 5.0, Value::Null, 1, 1, list![0, 0, 0, 0]],
+                list!["agy", "XYZ", "", now - 50.0, now - 100.0, -5, 2, list![1, 2], 2],
+                list!["claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list"]
+            ]
         },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
-        "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "remote" => true, "allow" => "view",
+        "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "remote" => true, "allow" => "view", "cost_line" => true,
+        // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
+        "cost_review" => obj! {
+            "model" => "codex-auto-review", "as" => "gpt-6-astra", "default" => "gpt-6-luna",
+            "choices" => list![
+                obj! { "id" => "gpt-6.2-astra", "name" => "GPT-6.2 Astra" }, obj! { "id" => "gpt-6-luna" }, obj! { "id" => "GPT 6", "name" => "x" },
+                obj! { "id" => "gpt-6.2-astra", "name" => "dup" }, "bad"
+            ]
+        },
         "problems" => list![
             obj! { "code" => "table_invalid", "tool" => "claude" },
             obj! { "code" => "settings_problems", "tool" => "codex", "items" => list!["settings.json:OPENAI_BASE_URL", "", "x".repeat(80)] },
@@ -446,6 +491,8 @@ fn against_the_spec(t: &mut Ctx) {
     };
     // 放不下时：不带折合金额、每周用量（"cost": false、"weeks": false），旧版的宿主不给 Team
     let lean = patched(sdoc.clone(), &[("cost", Value::from(false)), ("weeks", Value::from(false)), ("team", Value::Null)]);
+    // 再长一点时最先去掉的：最近的会话（"sessions": false）
+    let nosess = patched(sdoc.clone(), &[("cost", patched(sdoc["cost"].clone(), &[("sessions", Value::from(false))]))]);
     let id = |c: char| c.to_string().repeat(16);
     v.insert(
         "status",
@@ -458,6 +505,7 @@ fn against_the_spec(t: &mut Ctx) {
             "note" => spec::note_seal(&p, &pid, &sdoc),
             "v2" => spec::status_seal(&p, &pid, &patched(sdoc.clone(), &[("v", Value::from(2))])),
             "lean" => spec::status_seal(&p, &pid, &lean),
+            "nosess" => spec::status_seal(&p, &pid, &nosess),
             // 以前的 cca 放的没压过的 JSON（照样认）；解出来超过 4 MiB 的（不要）
             "plain" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &{
                 let mut b = sdoc.compact().into_bytes();
@@ -1117,6 +1165,21 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
     gap();
+    // 状态栏里的本次金额：那台机器运行 cca cost line on，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "cost_line", "on"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已打开：之后启动的会话显示本次金额和额度（开着的会话不变）"), "{}", r.err);
+    assert!(said().contains("cost line on |grant= |"), "{}", said());
+    gap();
+    // 自动审查的等效模型：那台机器运行 cca cost review 那个模型，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "cost_review", "gpt-6-astra"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done 已改成按 gpt-6-astra 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算"),
+        "{}",
+        r.err
+    );
+    assert!(said().contains("cost review gpt-6-astra |grant= |"), "{}", said());
+    gap();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);
@@ -1314,6 +1377,13 @@ fn accounts_reach_the_phone(t: &mut Ctx) {
     );
     assert_eq!(acct["team"].str(), team["name"].str(), "{acct}");
     assert_eq!((st["allow"].str(), st["remote"].clone()), ("control", Value::Bool(false)), "{st}");
+    // 「状态栏里显示本次金额」的开关（config.json 里没写：开着，host_of）；alice 没在用，没有本次金额（row_of）
+    assert_eq!((st["cost_line"].clone(), acct["usd"].clone(), acct["usd_n"].f64()), (Value::Bool(true), Value::Null, 0.0), "{st}");
+    // 自动审查的等效模型（config.json 里没写：默认的 gpt-6-luna；能选的照 cca 的价格表，名字是 cca 给的）
+    let rv = &st["cost_review"];
+    assert_eq!((rv["model"].str(), rv["as"].str(), rv["default"].str()), ("codex-auto-review", "gpt-6-luna", "gpt-6-luna"), "{st}");
+    assert!(rv["choices"].list().iter().any(|c| c["id"].str() == "gpt-6-luna" && c["name"].str() == "GPT-6 Luna"), "{st}");
+    assert_eq!(acct["ss"], obj! {}, "没在用：没有哪个远程会话的金额 {acct}");
     assert_eq!(st["problems"], list![obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" }], "{st}");
     assert!(!head.compact().contains("可选节点"), "不给账号表校验的说明：{head}");
     assert_eq!((acct["five_hour"]["utilization"].f64(), acct["seven_day"]["utilization"].f64()), (100.0, 41.0));

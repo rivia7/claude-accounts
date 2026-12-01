@@ -227,6 +227,10 @@ func watcherTests() async {
         ("/Users/me/.cca/accounts/bob-1/cli-123.json.cca-9.tmp", nil), ("/Users/me/.cca/accounts/bob-1/claude/cli-1.json", nil),
         ("/Users/me/.cca/accounts/bob-1/cli-x.json", nil), ("/Users/me/.cca/accounts/bob-1/cli-.json", nil),
         ("/Users/me/.cca/cli-1.json", nil),
+        // 会话这次花了多少（状态栏记下的，账号目录下的 live/）：限着频率读 state；live 这个目录本身、别处的 live/ 不算
+        ("/Users/me/.cca/accounts/bob-1/live/cli-123.json", .live), ("/Users/me/.cca/accounts/bob-1/live/cli-123.json.cca-9.tmp", nil),
+        ("/Users/me/.cca/accounts/bob-1/live/cli-x.json", nil), ("/Users/me/.cca/accounts/bob-1/live", nil), ("/Users/me/.cca/live/cli-1.json", nil),
+        ("/Users/me/.cca/accounts/bob-1/claude/live/cli-1.json", nil),
         // Antigravity：账号表、各账号的登记和检测结果；agy 自己的数据目录（登录 token 在里面）不看
         ("/Users/me/.cca/agy.json", .state), ("/Users/me/.cca/agy/accounts/gina-1/cli-7.json", .state),
         ("/Users/me/.cca/agy/accounts/gina-1/health.json", .state), ("/Users/me/.cca/agy.json.tmp1", nil),
@@ -269,6 +273,34 @@ func watcherTests() async {
     }
     check("bin/cca 变了触发 hello", sink.items.last == .hello, "\(sink.items)")
     w.stop()
+
+    // 会话这次花了多少（live/cli-<数字>.json）：读 state，但最少隔 liveInterval；这一阵里又变了的，到时候再读一次
+    try? FileManager.default.createDirectory(at: dir.appendingPathComponent("accounts/a/live"), withIntermediateDirectories: true)
+    let liveSink = TriggerSink()
+    let lw = CcaWatcher(home: dir.path, debounce: 0.1, latency: 0.05, liveInterval: 1.5) { liveSink.add($0) }
+    lw.start()
+    try? await Task.sleep(nanoseconds: 700_000_000)
+    let live = dir.appendingPathComponent("accounts/a/live/cli-42.json")
+    try? Data("{\"usd\": 1}".utf8).write(to: live, options: .atomic)
+    waited = 0
+    while liveSink.items.isEmpty && waited < 30 {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        waited += 1
+    }
+    check("会话花的钱变了：读一次 state", liveSink.items == [.state], "\(liveSink.items)")
+    for i in 2...4 {
+        try? Data("{\"usd\": \(i)}".utf8).write(to: live, options: .atomic)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+    try? await Task.sleep(nanoseconds: 400_000_000)
+    check("隔不到 liveInterval 不再读", liveSink.items.count == 1, "\(liveSink.items)")
+    waited = 0
+    while liveSink.items.count < 2 && waited < 40 {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        waited += 1
+    }
+    check("这一阵里的变化到时候读一次", liveSink.items == [.state, .state], "\(liveSink.items)")
+    lw.stop()
 }
 
 func handoffTests() async {

@@ -98,12 +98,19 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
 unhold_tty() { kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; rm -f "$T/tty.fifo"; HOLD=""; }
 waitfor() { local i; for i in $(seq 1 50); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }   # waitfor 字 文件：等文件里出现这些字（最多 5 秒）
+sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null && return 0; sleep 0.1; done; return 1; }   # sl_wait 字 文件：最多等 20 秒（真终端里起的会话慢一些）
+sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
+	local c="$1"; shift; rm -f "$T/sl.done"
+	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 "$@" \
+		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
+}
 pass=0; fail=0
 ok() {   # ok 说明 '断言'：断言写丢了（比如说明和断言之间少了空格，连成了一个参数）也算失败，不会空过。DEBUG_OUT=1 时失败的附上 $out 的最后几行
 	if [ $# -eq 2 ] && [ -n "$2" ] && eval "$2"; then echo "PASS  $1"; pass=$((pass + 1)); else
@@ -647,7 +654,7 @@ if sect 3e; then
 rs_pty() {   # rs_pty 环境…：在真的终端里（script，不设 CCA_TTY）运行 cca @alice --version，退出码写进 $T/rs.rc，完了建 $T/rs.done
 	rm -f "$T/rs.done" "$T/rs.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/rs.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; echo $? > "$CCA_T/rs.rc"; touch "$CCA_T/rs.done"' >/dev/null 2>&1
 }
 rs_last() { grep "^$1:" claude.log | tail -n 1; }   # 假 claude 最近一次记下的参数（ARGS）、环境（ENV）
@@ -896,7 +903,7 @@ ok "名字和服务器地址都变了（认不出）、非交互：说明哪个�
 # 在真的终端里（pty，不设 CCA_TTY）："换成哪个节点"和"现在重载吗"都要问得出来
 rm -f "$T/pty.done"
 { printf '%s\n' 3 y; for i in $(seq 1 300); do [ -f "$T/pty.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" \
+	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; touch "$CCA_T/pty.done"' >/dev/null 2>&1
 ok "认不出、在真的终端里：列出路由器上的节点让用户选一个代替（选 US-C9），账号表跟着改，问过之后重载，照常启动" '[ -f "$T/pty.done" ] && grep -q "3\. US-C9" "$T/pty.log" && grep -q "「US-C」换成了「US-C9」" "$T/pty.log" && grep -q "现在重载吗" "$T/pty.log" && tblok "t[\"alice@example.com\"] == \"US-C9\"" && [ "$(sel CCA-1)" = US-C9 ]'
 ok "用户自己选的代替节点不算改名（Team 的配置里写着 US-C 时照样要求 US-C）" 'cfgok "\"US-C\" not in c.get(\"node_renames\", {})"'
@@ -1438,7 +1445,7 @@ fi
 if sect 10e; then
 # 10e. 不用路由器、只用直连的第三方 API 账号
 H4="$T/home4"; mkdir -p "$H4/.claude"
-r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 r4 CCA_TTY="$(ans n n)" bash "$CCA" install >/dev/null 2>&1
 out=$(r4 CCA_TTY="$(ans solo https://api.example.com/anthropic "$S1" '')" cca add api 2>&1); rc=$?
 out2=$(r4 CCA_TTY="$(ans)" cca @solo --version 2>&1); rc2=$?
@@ -1611,7 +1618,7 @@ ok "（探测结果按 codex 程序缓存）" '[ "$(grep -c "FEATURES list" code
 cx_pty() {   # cx_pty：在真的终端里（script）、远程会话的开关开着运行 cca codex @alice（客户端跑在会话宿主里），退出码写进 $T/cx.rc，完了建 $T/cx.done
 	rm -f "$T/cx.done" "$T/cx.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/cx.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
+		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca codex @alice; echo $? > "$CCA_T/cx.rc"; touch "$CCA_T/cx.done"' >/dev/null 2>&1
 }
 CXF="ARGS: --no-daemon --disable system_proxy_fallback --disable respect_system_proxy"
@@ -1810,6 +1817,55 @@ out2=$(run CCA_TTY="$(ans y)" cca codex rm alice 2>&1); rc2=$?
 alive=0; kill -0 "$FAKEPID" 2>/dev/null && alive=1
 kill $FAKEPID 2>/dev/null; wait $FAKEPID 2>/dev/null
 ok "ChatGPT App：已有实例缺少正确代理或启动记录时拒绝激活，不杀进程；开着时不能删账号" '[ $rc -ne 0 ] && [ "$alive" = 1 ] && printf "%s" "$out" | grep -q "启动记录" && [ "$(grep -c "user-data-dir=$CD/desktop" open.log)" = "$n_open" ] && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "ChatGPT App 还开着"'
+# Codex：每回答完一轮 Codex 起 notify，状态栏开着时 cca 在里面加上 --run 账号目录名 进程号；cca 照会话记录（~/.codex/sessions 下这个对话的
+# rollout，只算这次运行开始以后的请求）按价格表折成本次。Codex 自己的状态栏（tui.status_line）0.163.0 起带上 5 小时、每周的额度，用户选的几项接在后面
+cx_roll() {   # cx_roll 对话 输入 输出：往这个对话的 rollout 里加一次请求（时间是现在；没有这个文件时先写开头那两行，模型是 gpt-5.3-codex）
+	local f now; now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+	f=$(ls "$H"/.codex/sessions/*/*/*/rollout-*-"$1".jsonl 2>/dev/null | head -n 1)
+	if [ -z "$f" ]; then
+		f="$H/.codex/sessions/$(date +%Y/%m/%d)/rollout-$(date +%Y-%m-%dT%H-%M-%S)-$1.jsonl"; mkdir -p "$(dirname "$f")"
+		printf '{"timestamp":"%s","type":"session_meta","payload":{"id":"%s"}}\n{"timestamp":"%s","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}\n' "$now" "$1" "$now" > "$f"
+	fi
+	cx_tot=$((cx_tot + $2 + $3))
+	printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":%s},"last_token_usage":{"input_tokens":%s,"cached_input_tokens":0,"output_tokens":%s}}}}\n' "$now" "$cx_tot" "$2" "$3" >> "$f"
+}
+cx_note() { printf '{"type": "agent-turn-complete", "thread-id": "%s", "turn-id": "u-1", "cwd": "/x/work", "input-messages": ["hi"], "last-assistant-message": "好了"}' "$1" > "$T/codex_notify"; }
+mv "$T/codex.log" "$T/slc-codex.keep"   # 这几次的日志单看，完了接回原来的后面
+cx_tot=0; slc_d=$(ls -d "$H"/.cca/codex/accounts/alice-example-com-* 2>/dev/null); slc_id=$(basename "$slc_d")
+cx_note 0199c0de-0000-7000-8000-00000000c001; : > "$T/codex.log"; touch "$T/hold" "$T/hold_after"
+( run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1 ) &
+sl_bg=$!
+sl_wait '"--codex", "--run", ' "$T/codex.log"; cx_roll 0199c0de-0000-7000-8000-00000000c001 1000000 100000; rm -f "$T/hold"
+sl_wait "NOTIFY rc=" "$T/codex.log"; slc_st=$(gj state); slc_live=$(ls "$slc_d"/live/cli-*.json 2>/dev/null | head -n 1)
+slc_doc=$(cat "$slc_live" 2>/dev/null); slc_mode=$(stat -f %Lp "$slc_live" 2>/dev/null)
+rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; slc_args=$(lastline ARGS "$T/codex.log")
+ok "Codex：交互的会话的 notify 带上 --run 账号目录名 进程号；一轮做完了 cca 照会话记录（这次运行开始以后的请求）按价格表折成本次（gpt-5.3-codex 100 万输入、10 万输出：\$3.15），记在账号目录的 live/ 下（600，f 记着这份会话记录读到哪），_gui state 的 cli.usd；0.161.0 的 Codex 不带 tui.status_line；会话结束后删掉" 'printf "%s" "$slc_args" | grep -Eq "\"--codex\", \"--run\", \"$slc_id\", \"[0-9]+\"(\]|, \"--then\")" && ! printf "%s" "$slc_args" | grep -qF "tui.status_line" && grep -q "^NOTIFY rc=0 " "$T/codex.log" && [ "$slc_mode" = 600 ] && printf "%s" "$slc_doc" | jok "d[\"usd\"] == 3.15 and len(d[\"f\"]) >= 1 and any(e.get(\"o\", 0) > 0 for e in d[\"f\"].values())" && printf "%s" "$slc_st" | jok "[(a[\"cli\"].get(\"usd\"), a[\"cli\"].get(\"usd_sessions\")) for a in d[\"tools\"][1][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [(3.15, 1)]" && ! ls "$slc_d"/live/cli-*.json >/dev/null 2>&1'
+cp "$H/.codex/config.toml" "$T/slc-config.bak"; rm -f "$H/.cca/codex/probe.json" "$T/codex_notify"; echo 0.172.0 > "$T/codex_version"
+run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a1=$(lastline ARGS "$T/codex.log")
+printf '\n[tui]\nstatus_line = ["git-branch", "five-hour-limit"]\n' >> "$H/.codex/config.toml"
+run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a2=$(lastline ARGS "$T/codex.log")
+cp "$T/slc-config.bak" "$H/.codex/config.toml"; printf '\n[tui]\nstatus_line = "git-branch"\n' >> "$H/.codex/config.toml"
+run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a3=$(lastline ARGS "$T/codex.log")
+cp "$T/slc-config.bak" "$H/.codex/config.toml"
+run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a4=$(lastline ARGS "$T/codex.log")
+rm -f "$T/codex_version" "$H/.cca/codex/probe.json" "$T/slc-config.bak"
+slc_l1='-c tui.status_line=["five-hour-limit", "weekly-limit", "model-with-reasoning", "current-dir", "thread-name"]'; slc_l2='-c tui.status_line=["five-hour-limit", "weekly-limit", "git-branch"]'
+ok "Codex 0.163.0 起：状态栏开着时带上 -c tui.status_line，开头是 5 小时、每周的额度，后面接用户在 config.toml 里选的几项（重复的去掉；没选过的接 Codex 默认的三项）；用户写的不是字符串数组时不加（不顶掉它）；状态栏关着时不加，notify 里也没有 --run" '[[ "$slc_a1" == *"$slc_l1"* ]] && [[ "$slc_a2" == *"$slc_l2"* ]] && [[ "$slc_a1" == *"\"--run\", "* ]] && [[ "$slc_a3" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"\"--run\""* ]] && [[ "$slc_a4" == *"\"_remote-hook\", \"--codex\""* ]]'
+cx_note 0199c0de-0000-7000-8000-00000000c002; : > "$T/codex.log"; touch "$T/hold"
+sl_pty 'cca codex @alice' CCA_TTY="$(ans)" &
+sl_bg=$!
+sl_wait '"--codex", "--run", ' "$T/codex.log"; cx_roll 0199c0de-0000-7000-8000-00000000c002 200000 20000; rm -f "$T/hold"; wait "$sl_bg" 2>/dev/null
+ok "Codex 在真的终端里：会话结束时说一句本次花了多少（金额、token 都是 cca 照会话记录算的：20 万输入、2 万输出，\$0.63）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$0.63" "$T/sl.log" && grep -qF "输入 200K" "$T/sl.log" && grep -qF "输出 20K" "$T/sl.log"'
+# 放进会话宿主时（远程会话开着、在终端里）：记下的那一份记着它在哪个会话里（hs），_gui state 账号的 cli.hosted、cca remote list 的 usd 和那一行
+cx_note 0199c0de-0000-7000-8000-00000000c003; : > "$T/codex.log"; touch "$T/hold" "$T/hold_after"
+sl_pty 'cca codex @alice' CCA_REMOTE=1 CCA_TTY="$(ans)" &
+sl_bg=$!
+sl_wait '"--codex", "--run", ' "$T/codex.log"; cx_roll 0199c0de-0000-7000-8000-00000000c003 400000 0; rm -f "$T/hold"
+sl_wait "NOTIFY rc=" "$T/codex.log"; gj state > "$T/slh_st.json"; run cca remote list --local --json > "$T/slh_ls.json" 2>/dev/null; slh_txt=$(run cca remote list --local 2>&1)
+rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
+ok "放进会话宿主的会话（远程会话开着、在终端里）：_gui state 账号的 cli.hosted 是 {这个会话的编号: 0.7}，cca remote list --json 里这个会话的 usd 是 0.7，cca remote list 那一行带「本次 \$0.70」" '"$TESTBIN" check -f "s=$T/slh_st.json" -f "l=$T/slh_ls.json" "loc=[x for x in l[\"sessions\"] if x[\"where\"] == \"local\"]; h=[a[\"cli\"].get(\"hosted\") for a in s[\"tools\"][1][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")]; len(loc) == 1 and loc[0].get(\"usd\") == 0.7 and h == [{loc[0][\"id\"]: 0.7}]" && printf "%s" "$slh_txt" | grep -qF "本次 \$0.70"'
+rm -f "$T/codex_notify" "$T/slh_st.json" "$T/slh_ls.json" "$T/sl.log" "$T/sl.done" "$H"/.codex/sessions/*/*/*/rollout-*-0199c0de-0000-7000-8000-00000000c00?.jsonl   # 写的会话记录不留给后面统计折合金额的几节
+cat "$T/codex.log" >> "$T/slc-codex.keep"; mv "$T/slc-codex.keep" "$T/codex.log"
 # 删除：退出登录、删账号目录（同一个邮箱的 Claude 账号不受影响），端口回收；会话还在
 rm -f "$H/.local/bin/cxa"; printf '#!/bin/sh\necho mine\n' > "$H/.local/bin/cxa"; chmod 755 "$H/.local/bin/cxa"   # 别人的 cxa
 out=$(run CCA_TTY="$(ans dave@example.com '' 3)" cca codex add 2>&1)
@@ -2040,6 +2096,8 @@ rm -f "$T/agy_cost"
 ok "agy 的折合金额：agy 退出以后在账号目录的 agy-sessions.jsonl（600）记下这次运行（开始、结束、cca 的进程号、这次的日志里用过的会话），删掉命令行会话的登记" '[ $rc -eq 3 ] && [ "$(stat -f %Lp "$AGD/agy-sessions.jsonl")" = 600 ] && "$TESTBIN" check -s "a1=$AGD/agy-sessions.jsonl" -s "a2=$AGC" "r=[json.loads(l) for l in open(a1)]; r[-1][\"convs\"] == [a2] and r[-1][\"at\"] <= r[-1][\"end\"] and r[-1][\"pid\"] > 0 and all(x[\"convs\"] == [] for x in r[:-1])" && [ -z "$(ls "$AGD" | grep "^cli-")" ]'
 out=$(run CCA_COST= cca cost sync --json 2>/dev/null </dev/null); rc=$?; out2=$(run CCA_COST= cca _gui state </dev/null 2>/dev/null)
 ok "agy 的折合金额：会话库里的回复按记下的运行认出是 alice 的 agy 账号，按 Gemini API 的标价折合 4.503 美元（按模型列出 gemini-4-neon）；cost_total 的 by_tool 有 agy" '[ $rc -eq 0 ] && printf "%s" "$out2" | jok "(lambda a: a[\"can\"][\"cost\"] is True and abs(a[\"cost\"][\"summary\"][\"days_usd\"] - 4.503) < 0.001 and a[\"cost\"][\"summary\"][\"requests\"] == 1 and [m[\"model\"] for m in a[\"cost\"][\"models\"]] == [\"gemini-4-neon\"])(d[\"tools\"][2][\"accounts\"][0]) and d[\"tools\"][2][\"features\"][\"cost\"] is True and abs(d[\"cost_total\"][\"by_tool\"][\"agy\"][\"days_usd\"] - 4.503) < 0.001"'
+out3=$(run COLUMNS=160 cca agy cost sessions 2>&1); rc3=$?
+ok "每个会话的用量（_gui state 的 cost_sessions）：agy 的会话按会话库认（id 是会话 id；不知道工作目录），记在 alice 的 agy 账号下，金额和账号的一样；cca agy cost sessions 列出这一个（没有目录那一列）" 'printf "%s" "$out2" | jok "[(s[\"id\"], s[\"cwd\"], s[\"requests\"], [a[\"account\"] for a in s[\"accounts\"]], abs(s[\"usd\"] - 4.503) < 0.001) for s in d[\"cost_sessions\"] if s[\"tool\"] == \"agy\"] == [(\"$AGC\", None, 1, [d[\"tools\"][2][\"accounts\"][0][\"key\"]], True)]" && [ $rc3 -eq 0 ] && printf "%s\n" "$out3" | head -n 1 | grep -q "^Antigravity 账号最近的会话（这台设备，近 30 天）· " && printf "%s\n" "$out3" | sed -n 2p | grep -qE "^最后使用 +账号 +金额 +请求 " && printf "%s\n" "$out3" | sed -n 3p | grep -qE " alice.* gemini-4-neon$" && printf "%s\n" "$out3" | sed -n 3p | grep -qF "\$4.50"'
 rm -rf "$H/.cca/cost" "$G/antigravity-cli/conversations/$AGC.db"   # 10g 从还没统计过开始
 GF0="$T/guifx"; mkdir -p "$GF0"; out=$(gj state); printf '%s' "$out" > "$GF0/state_agy.json"; out2=$(gj hello); printf '%s' "$out2" > "$GF0/hello_agy.json"
 ok "_gui state：第三种工具 agy（Antigravity，命令前缀 agy），features 说明没有桌面 App、第三方 API，有 App 里显示的用量（usage 是缓存里的几组额度 quota_groups，没有 5 小时、本周这些窗口；每周用量按组记：usage_weeks 是 null，usage_weeks_groups 是有本周额度的那一组）；alice 登录着、档位按 token 里的 user_tier，槽位 2；不能的事 can_why 是 unsupported" 'printf "%s" "$out" | jok "(lambda t: t[\"id\"] == \"agy\" and t[\"label\"] == \"Antigravity\" and t[\"cli_prefix\"] == [\"agy\"] and t[\"features\"] == {\"app\": False, \"api\": False, \"usage\": True, \"cost\": True} and t[\"enabled\"] is True and t[\"bin\"] and (lambda a: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Pro\" and a[\"plan_tier\"] == \"standard\" and a[\"slot\"] == 2 and a[\"can\"][\"app\"] is False and a[\"can_why\"][\"app\"] == \"unsupported\" and a[\"can\"][\"usage\"] is True and \"usage\" not in a[\"can_why\"] and a[\"usage\"][\"source\"] == \"cache\" and \"five_hour\" not in a[\"usage\"] and a[\"usage\"][\"quota_groups\"][0][\"buckets\"][0][\"slot\"] == \"five_hour\" and a[\"can\"][\"billing\"] is True and a[\"can\"][\"limit_resets\"] is False and a[\"can\"][\"cli\"] is True and a[\"can\"][\"web\"] is True and a[\"usage_weeks\"] is None and [(g[\"id\"], g[\"name\"], g[\"weeks\"][-1][\"current\"], g[\"weeks\"][-1][\"used_percent\"], g[\"summary\"][\"weeks\"]) for g in a[\"usage_weeks_groups\"]] == [(\"gemini-pro-week\", \"Gemini Pro\", True, 75, 0)] and list(a[\"usage_weeks_groups\"][0]) == [\"id\", \"name\", \"since_epoch\", \"weeks\", \"summary\"])(t[\"accounts\"][0]))(d[\"tools\"][2]) and d[\"tools\"][0][\"features\"] == {\"app\": True, \"api\": True, \"usage\": True, \"cost\": True} and d[\"routing\"][\"slots\"][1][\"tool\"] == \"agy\""'
@@ -2112,6 +2170,31 @@ waitfor "[Antigravity 在等你]" osascript.log; gone "agy-turn-wait $(basename 
 ok "agy 的通知（等一会儿再推）：等到时候还在等你确认就推「在等你」" '[ $rc -eq 3 ] && grep -qxF -- "$agy_ask" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ]'
 rm -rf "$AGD/agy-turns"; rm -f "$T/agy_states" "$T/agy_title"
 ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（cca 只读里面的邮箱和档位）" '! grep -rqF -e ya29.test -e 1//test --exclude antigravity-oauth-token "$H/.cca" && ! grep -qF -e ya29.test -e 1//test agy.log open.log curl.log "$T/env.log"'
+# Antigravity：cca 的状态栏命令（_agy-statusline，上面推通知的那一个）在状态栏开着时带上 --pid（cca 的进程号）、辅助程序在时直接起它；状态栏的 JSON 里有
+# cost.total_usd（agy 报了花费）才写本次，从这个会话第一次看到的合计算起；没报过时什么都不写、记下的那一份带 q（Mac、手机、结束时那一句都不说 $0）。
+# 假 agy 的 agy_states 里 conv= 是 conversation_id、usd= 是 cost.total_usd；hold_after 让它画完状态栏以后会话还开着
+sla_d=$(ls -d "$H"/.cca/agy/accounts/alice-example-com-* 2>/dev/null); sla_id=$(basename "$sla_d")
+sla_set="$H/.gemini/antigravity-cli/settings.json"; cp "$sla_set" "$T/sla-settings.bak"; printf '{"theme": "dark"}' > "$sla_set"   # 共享的设置里不带用户自己的状态栏（10f2 留下的那一份先放一边，最后放回去）
+mv "$T/agy.log" "$T/sla-agy.keep"   # 这几次的日志单看（前面的用例数过 agy.log 里的行），完了接回原来的后面
+printf 'working conv=c-1\n' > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"
+( run CCA_COST_LINE= CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!
+sl_wait "AGY-STATUSLINE rc=" "$T/agy.log"; sla_st=$(gj state); sla_doc=$(cat "$sla_d"/live/cli-*.json 2>/dev/null)
+rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
+sla_cmd=$(sed -n 's/^AGY-STATUSLINE-CMD //p' "$T/agy.log" | tail -n 1)
+sla_re="^\[ -x [^ ]+ \] && exec env CCA_TOOL=agy CCA_SELF=[^ ]+ [^ ]+ agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+; exec [^ ]+ _agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+\$"
+ok "agy：状态栏开着时 cca 的状态栏命令带上 --pid（cca 的进程号），辅助程序在时直接起它（不在时照旧经 cca）；agy 还没报过花费：状态栏上什么都不写，记下的那一份带 q，_gui state 里没有 cli.usd" 'printf "%s" "$sla_cmd" | grep -Eq "$sla_re" && grep -qx "AGY-STATUSLINE rc=0 out=" "$T/agy.log" && printf "%s" "$sla_doc" | jok "d[\"q\"] is True" && printf "%s" "$sla_st" | jok "[\"usd\" in a[\"cli\"] for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [False]"'
+printf 'working conv=c-2 usd=0.5\nidle conv=c-2 usd=1.75\n' > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"
+( run CCA_COST_LINE= CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!
+sl_wait 'out=本次 $1.25' "$T/agy.log"; sla_st=$(gj state)
+rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
+ok "agy：报了花费（cost.total_usd）就写本次，从这个会话第一次看到的合计算起（\$0 照写）；_gui state 里这个账号的 cli.usd 是 1.25；会话结束后记下的删掉" 'grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$0\\n" "$T/agy.log" && grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$1.25\\n" "$T/agy.log" && printf "%s" "$sla_st" | jok "[a[\"cli\"].get(\"usd\") for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [1.25]" && ! ls "$sla_d"/live/cli-*.json >/dev/null 2>&1'
+printf 'working conv=c-3 usd=2\nidle conv=c-3 usd=2.5\n' > "$T/agy_states"
+sl_pty 'cca agy @alice' CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)"
+ok "agy 在真的终端里：会话结束时说一句本次花了多少（只说金额：agy 的状态栏不给 token）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$0.50" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
+cp "$T/sla-settings.bak" "$sla_set"; rm -rf "$sla_d/agy-turns"; rm -f "$T/agy_states" "$T/sla-settings.bak" "$T/sl.log" "$T/sl.done"
+cat "$T/agy.log" >> "$T/sla-agy.keep"; mv "$T/sla-agy.keep" "$T/agy.log"
 # 官方账号记一把 API key 备查（cca agy key 账号，和 Claude、Codex 的一样）：钥匙串里单独的条目（cca-agy-ref-账号目录名，账户名
 # reference），cca 绝不拿它启动 agy；--show 原样打出来，--forget 先问再删，cca agy rm 连它一起删
 AGK=AIzaSyAGYREFtest0123456789abcdWXYZ; AGID=$(basename "$AGD")
@@ -2579,6 +2662,7 @@ ok "_gui state：设备的诊断（PROTOCOL 2.2 的 devices[].diag）：这台�
 ok "_gui state：按模型（3.6.8 起，PROTOCOL 2.2 的 models）：alice 三个模型（名字小写、去掉 [1m]；没有标价的只计请求数，排在最后；价格表里还没有的新版本按同系列的估算，带 priced_as），加起来是合计；账号的带 tokens、设备的不带；cost_total、me、设备菜单的也有（只有这台设备时一样）" 'printf "%s" "$out" | jok "(lambda a, t: sorted(m[\"model\"] for m in a[\"models\"]) == [\"claude-new-9\", \"claude-opus-5-5\", \"claude-sonnet-5-6\"] and [(m[\"model\"], m.get(\"priced_as\")) for m in a[\"models\"]] == [(\"claude-sonnet-5-6\", \"claude-sonnet-5-5\"), (\"claude-opus-5-5\", None), (\"claude-new-9\", None)] and a[\"models\"][0][\"weeks\"][\"usd\"] == 0.014 and [(m[\"model\"], m[\"weeks\"][\"usd\"], m[\"weeks\"][\"requests\"], m[\"weeks\"][\"unpriced_requests\"]) for m in a[\"models\"]][-1] == (\"claude-new-9\", 0, 1, 1) and sum(m[\"weeks\"][\"requests\"] for m in a[\"models\"]) == 3 and abs(sum(m[\"weeks\"][\"usd\"] for m in a[\"models\"]) - a[\"summary\"][\"weeks_usd\"]) < 0.0101 and all(set(m[x][\"tokens\"]) == {\"input\", \"output\", \"cache_read\", \"cache_write\"} for m in a[\"models\"] for x in (\"weeks\", \"days\")) and a[\"devices\"][0][\"models\"] == [dict({k: v for k, v in m.items() if k not in (\"weeks\", \"days\")}, weeks={k: v for k, v in m[\"weeks\"].items() if k != \"tokens\"}, days={k: v for k, v in m[\"days\"].items() if k != \"tokens\"}) for m in a[\"models\"]] and sorted(m[\"model\"] for m in t[\"models\"]) == [\"claude-new-9\", \"claude-opus-5-5\", \"claude-sonnet-5-6\", \"gpt-6-astra\"] and t[\"me\"][\"models\"] == t[\"models\"] == t[\"devices\"][0][\"models\"])(acct(0, \"alice@example.com\")[\"cost\"], d[\"cost_total\"])"'
 ok "_gui state：认不出是谁的那些（3.6.8 起 unattributed.cost，所有设备的；没开设备统计时只有这台设备）：和账号的一样的样子，按日历周切、按模型，诊断是这台设备的；不含在合计里；unsynced 是空的" 'printf "%s" "$out" | jok "(lambda u, a: u[\"unsynced\"] == [] and u[\"cost\"][\"summary\"][\"days_usd\"] == 0.006 and u[\"cost\"][\"summary\"][\"requests\"] == 1 and [(v[\"id\"], v[\"me\"]) for v in u[\"cost\"][\"devices\"]] == [(cfg.get(\"device_id\") or \"local\", True)] and len(u[\"cost\"][\"weeks\"]) == 13 and {w[\"basis\"] for w in u[\"cost\"][\"weeks\"]} == {\"calendar\"} and len(u[\"cost\"][\"days\"]) == 30 and u[\"cost\"][\"sync\"][\"state\"] == a[\"sync\"][\"state\"] and u[\"cost\"][\"sync\"][\"missing\"] == [] and [(m[\"model\"], m[\"weeks\"][\"requests\"]) for m in u[\"cost\"][\"models\"]] == [(\"claude-opus-5-5\", 1)] and u[\"cost\"][\"devices\"][0][\"diag\"] == a[\"devices\"][0][\"diag\"])(d[\"cost_total\"][\"unattributed\"], acct(0, \"alice@example.com\")[\"cost\"])"'
 ok "_gui state：13.7.6 起，PROTOCOL 2.2 的 weeks_cache_hit、days_cache_hit、models[].cache_hit）：缓存读 ÷（输入 + 缓存读 + 缓存写），各项的 token 先加起来再算；dave 的 Codex 进 10000（缓存 8000）是 0.8，alice、认不出是谁的没有缓存读是 0，cost_total 是 8000 / 13010；设备、按模型、按工具、me 的也有" 'printf "%s" "$out" | jok "(lambda a, x, t: a[\"summary\"][\"weeks_cache_hit\"] == 0.0 and a[\"summary\"][\"days_cache_hit\"] == 0.0 and x[\"summary\"][\"days_cache_hit\"] == 0.8 and x[\"devices\"][0][\"summary\"][\"weeks_cache_hit\"] == 0.8 and [(m[\"model\"], m[\"weeks\"][\"cache_hit\"], m[\"days\"][\"cache_hit\"]) for m in x[\"models\"]] == [(\"gpt-6-astra\", 0.8, 0.8)] and t[\"weeks_cache_hit\"] == 0.6149 and t[\"days_cache_hit\"] == 0.6149 and t[\"by_tool\"][\"codex\"][\"days_cache_hit\"] == 0.8 and t[\"by_tool\"][\"claude\"][\"weeks_cache_hit\"] == 0.0 and t[\"me\"][\"days_cache_hit\"] == 0.6149 and t[\"unattributed\"][\"cost\"][\"summary\"][\"days_cache_hit\"] == 0.0)(acct(0, \"alice@example.com\")[\"cost\"], acct(1, \"dave@example.com\")[\"cost\"], d[\"cost_total\"])"'
+ok "_gui state：每个会话的用量（PROTOCOL 2.2 的 cost_sessions，只在这台设备上、不同步）：各工具的会话放在一起，最后一条回复新的在前：alice 的 s-cost-1（3 次请求，一次没有标价；按模型最多 3 个，估算的带 priced_as）、dave 的 Codex 会话（命中率 0.8）、认不出是谁的旧会话（账号、邮箱是 null）；会话记录里没写目录：cwd 是 null；金额和账号的对得上；session-usage.json 600，经 Team 同步的 local.json 里没有会话" 'printf "%s" "$out" | jok "(lambda s, a, x, u: [(v[\"tool\"], v[\"id\"], v[\"requests\"], v[\"unpriced_requests\"], v[\"cwd\"], [(w[\"account\"], w[\"email\"], w[\"requests\"]) for w in v[\"accounts\"]]) for v in s] == [(\"claude\", \"s-cost-1\", 3, 1, None, [(a[\"key\"], \"alice@example.com\", 3)]), (\"codex\", \"th-cost\", 1, 0, None, [(x[\"key\"], \"dave@example.com\", 1)]), (\"claude\", \"s-cost-0\", 1, 0, None, [(None, None, 1)])] and abs(s[0][\"usd\"] - a[\"cost\"][\"summary\"][\"days_usd\"]) < 0.0011 and abs(s[1][\"usd\"] - x[\"cost\"][\"summary\"][\"days_usd\"]) < 0.0011 and abs(s[2][\"usd\"] - u) < 0.0011 and s[1][\"cache_hit\"] == 0.8 and s[1][\"tokens\"] == {\"input\": 2000, \"output\": 500, \"cache_read\": 8000, \"cache_write\": 0} and [(m[\"model\"], m.get(\"priced_as\")) for m in s[0][\"models\"]] == [(\"claude-sonnet-5-6\", \"claude-sonnet-5-5\"), (\"claude-opus-5-5\", None), (\"claude-new-9\", None)] and abs(s[0][\"last_epoch\"] - s[0][\"first_epoch\"] - 169200) <= 1 and s[0][\"gap_usd\"] == 0)(d[\"cost_sessions\"], acct(0, \"alice@example.com\"), acct(1, \"dave@example.com\"), d[\"cost_total\"][\"unattributed\"][\"days_usd\"])" && [ "$(stat -f %Lp "$H/.cca/cost/session-usage.json")" = 600 ] && ! grep -q s-cost "$H/.cca/cost/local.json"'
 costlog "$H" more
 run CCA_COST= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
 for i in $(seq 1 100); do costreq 4 && break; sleep 0.1; done
@@ -2586,6 +2670,30 @@ ok "命令行会话结束后在后台统计一次（cca _cost-sync，最多 5 �
 "$TESTBIN" touch-ago "$H/.cca/cost/last" 60   # 上次起是 1 分钟以前
 run CCA_COST= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
 ok "后台统计最多 5 分钟一次：1 分钟以前起过就不再起" '[ $(( $(date +%s) - $(stat -f %m "$H/.cca/cost/last") )) -ge 50 ]'
+# --- 在终端里看（cca [codex|agy] cost，辅助程序的 cost-show；docs/dev/cost.md「在终端里看」）：数字就是 _gui state 的那一份；表格的样子、
+# 窄终端、按天、只有补上的用量在 tests/cost_view.rs 的 terminal_view。这里是 bash 那一层：参数、账号、三种工具、只读、--json、退出码
+s2=$(snap); n_cx=$(grep -c . codex.log); out=$(run COLUMNS=120 cca cost 2>&1); rc=$?
+ok "cca cost：Claude 的官方账号一个一行（alice 没有别名，只写邮箱；4 次请求）、按模型的（估算的新模型标 ≈ 并说一句、没有公开价格的照写）、说明；只读，第三方 API 账号不列" '[ $rc -eq 0 ] && [ "$(snap)" = "$s2" ] && printf "%s\n" "$out" | head -n 1 | grep -q "^Claude 账号的折合金额（按周）· " && printf "%s" "$out" | grep -qE "^alice@example\.com +[^ ]+ +[^ ]+ +4 " && printf "%s" "$out" | grep -qxF "按模型 · 近 12 周" && printf "%s" "$out" | grep -q "^claude-sonnet-5-6 .*≈ " && printf "%s" "$out" | grep -qF "检测到新模型 claude-sonnet-5-6：cca 的价格表中还没有它，暂按 claude-sonnet-5-5 的价格估算（≈）" && printf "%s" "$out" | grep -q "^claude-new-9 .*没有公开价格" && ! printf "%s" "$out" | grep -q kimi && printf "%s\n" "$out" | tail -n 1 | grep -q "^按 Anthropic 官方 API 的价格折算（价格表 "'
+out=$(run COLUMNS=120 cca cost alice --days 2>&1); rc=$?
+ok "cca cost 账号 --days：这个账号每天一行（开始有记录的那天标 *、说一句；以前的不列）、按模型的、从哪天开始有记录" '[ $rc -eq 0 ] && printf "%s\n" "$out" | head -n 1 | grep -q "^alice@example\.com 的折合金额（按天）· " && printf "%s\n" "$out" | sed -n 2p | grep -q "^今天 .* · 近 30 天合计 " && printf "%s" "$out" | grep -q "^今天 " && printf "%s" "$out" | grep -q " \*  " && printf "%s" "$out" | grep -qxF "* 这一项开始时还没有记录，可能偏小" && printf "%s" "$out" | grep -qxF "按模型 · 近 30 天" && [ "$(printf "%s\n" "$out" | grep -c " 周[一二三四五六日]")" -le 3 ] && printf "%s" "$out" | grep -qE "^从 .*开始有记录。$"'
+run cca cost --json > "$T/cost_show.json" 2>/dev/null; rc=$?; gj state > "$T/cost_state.json"
+ok "cca cost --json（给脚本，PROTOCOL 3.5）：就是 _gui state 里这几个账号的 cost 和 cost_total" '[ $rc -eq 0 ] && "$TESTBIN" check -f "s=$T/cost_show.json" -f "g=$T/cost_state.json" "s[\"version\"] == 1 and s[\"kind\"] == \"cost\" and s[\"tool\"] == \"claude\" and s[\"cost_total\"] == g[\"cost_total\"] and len(s[\"accounts\"]) > 0 and [(a[\"email\"], a[\"cost\"]) for a in s[\"accounts\"]] == [(a[\"email\"], a[\"cost\"]) for t in g[\"tools\"] if t[\"id\"] == \"claude\" for a in t[\"accounts\"] if a[\"can\"][\"cost\"]]"'
+out=$(run COLUMNS=120 cca codex cost 2>&1); rc=$?; out2=$(run COLUMNS=120 cca agy cost 2>&1); rc2=$?
+ok "cca codex cost、cca agy cost：Codex 的账号（dave 一行，按 OpenAI 的价格）；Antigravity 的账号前面删掉了：说还没有；不当成启动参数交给 codex" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && printf "%s\n" "$out" | head -n 1 | grep -q "^Codex 账号的折合金额（按周）· " && printf "%s" "$out" | grep -qE "^dave( |@)" && printf "%s" "$out" | grep -q "^gpt-6-astra " && printf "%s\n" "$out" | tail -n 1 | grep -q "^按 OpenAI 官方 API 的价格折算" && printf "%s\n" "$out2" | head -n 1 | grep -q "^Antigravity 账号的折合金额（按周）" && printf "%s" "$out2" | grep -qxF "还没有 Antigravity 的官方账号（cca agy add）。" && [ "$(grep -c . codex.log)" = "$n_cx" ]'
+out=$(run cca cost kimi 2>&1); rc=$?; out2=$(run cca cost nobody-here 2>&1); rc2=$?; out3=$(run cca cost --weekly 2>&1); rc3=$?; out4=$(run cca cost -h 2>&1); rc4=$?
+ok "cca cost 第三方 API 账号：说按实际用量付费、没有折合金额；不认识的账号、参数说清楚，不出表格；-h 说用法" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "kimi 是第三方 API 账号：按实际用量付费，没有折合金额" && [ $rc2 -ne 0 ] && ! printf "%s" "$out2" | grep -q "的折合金额（按" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -qF "不认识的参数: --weekly（用法: cca cost [账号…] [--days] [--json]（另有 cca cost sessions | sync | hook | line | review））" && [ $rc4 -eq 0 ] && printf "%s" "$out4" | grep -qF "用法: cca cost [账号…] [--days] [--json]"'
+# --- 每个会话的用量（cca [codex|agy] cost sessions，辅助程序的 cost-sessions；docs/dev/cost.md「每个会话的用量」）：数字就是 _gui state 的
+# cost_sessions；表格的样子、窄终端、目录、用过几个账号的会话在 tests/cost_view.rs 的 sessions_index。这里是 bash 那一层：参数、账号、三种工具、只读、--json、退出码
+s2=$(snap); out=$(run COLUMNS=160 cca cost sessions 2>&1); rc=$?
+ok "cca cost sessions：这台设备上 Claude 最近的会话一个一行，最后一条回复新的在前（alice 的；认不出是谁的写「无法识别账号」）；金额最多的模型，估算的新模型金额标 ≈ 并说一句；会话记录里没写目录就没有目录那一列；只读" '[ $rc -eq 0 ] && [ "$(snap)" = "$s2" ] && printf "%s\n" "$out" | head -n 1 | grep -q "^Claude 账号最近的会话（这台设备，近 30 天）· " && printf "%s\n" "$out" | sed -n 2p | grep -qE "^最后使用 +账号 +金额 +请求 " && printf "%s\n" "$out" | sed -n 3p | grep -qE " alice@example\.com +≈ .* claude-sonnet-5-6$" && printf "%s\n" "$out" | sed -n 4p | grep -q " 无法识别账号 " && printf "%s" "$out" | grep -qxF "检测到新模型 claude-sonnet-5-6：cca 的价格表中还没有它，暂按 claude-sonnet-5-5 的价格估算（≈）" && printf "%s\n" "$out" | tail -n 1 | grep -q "^按 Anthropic 官方 API 的价格折算" && ! printf "%s" "$out" | grep -q dave'
+out=$(run COLUMNS=160 cca cost sessions alice 2>&1); rc=$?; out2=$(run COLUMNS=160 cca cost sessions --limit 1 2>&1); rc2=$?
+ok "cca cost sessions 账号：只列用过这个账号的会话；--limit 1：只列最新的那个，说还有几个没列出、怎么列全" '[ $rc -eq 0 ] && printf "%s\n" "$out" | head -n 1 | grep -q "^alice@example\.com 最近的会话（这台设备，近 30 天）· " && printf "%s\n" "$out" | sed -n 3p | grep -q " alice@example\.com " && ! printf "%s" "$out" | grep -q "无法识别账号" && [ $rc2 -eq 0 ] && printf "%s\n" "$out2" | sed -n 3p | grep -q " alice@example\.com " && ! printf "%s" "$out2" | grep -q "无法识别账号" && printf "%s" "$out2" | grep -qxF "还有 1 个会话没列出（--limit 2 列出全部）。"'
+run cca cost sessions --json > "$T/cost_sessions.json" 2>/dev/null; rc=$?; gj state > "$T/cost_sessions_state.json"
+ok "cca cost sessions --json（给脚本，PROTOCOL 3.5）：sessions 就是 _gui state 的 cost_sessions 里 Claude 的那几个（alice 的 4 次请求在前），more 是没列出的个数" '[ $rc -eq 0 ] && "$TESTBIN" check -f "s=$T/cost_sessions.json" -f "g=$T/cost_sessions_state.json" "s[\"version\"] == 1 and s[\"kind\"] == \"cost_sessions\" and s[\"tool\"] == \"claude\" and s[\"more\"] == 0 and s[\"sessions\"] == [x for x in g[\"cost_sessions\"] if x[\"tool\"] == \"claude\"] and [(x[\"id\"], x[\"requests\"]) for x in s[\"sessions\"]] == [(\"s-cost-1\", 4), (\"s-cost-0\", 1)]"'
+out=$(run COLUMNS=160 cca codex cost sessions 2>&1); rc=$?; out2=$(run COLUMNS=160 cca agy cost sessions 2>&1); rc2=$?
+ok "cca codex cost sessions：dave 的 Codex 会话一行（命中率 80%，gpt-6-astra）；cca agy cost sessions：近 30 天没有会话时说一句" '[ $rc -eq 0 ] && printf "%s\n" "$out" | head -n 1 | grep -q "^Codex 账号最近的会话（这台设备，近 30 天）· " && printf "%s\n" "$out" | sed -n 3p | grep -qE " dave.* 80% +gpt-6-astra$" && [ -z "$(printf "%s\n" "$out" | sed -n 4p)" ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -qxF "近 30 天这台设备上还没有 agy 的会话。"'
+out=$(run cca cost sessions kimi 2>&1); rc=$?; out2=$(run cca cost sessions --limit 0 2>&1); rc2=$?; out3=$(run cca cost sessions --sideways 2>&1); rc3=$?; out4=$(run cca codex cost sessions --limit 2>&1); rc4=$?
+ok "cca cost sessions 第三方 API 账号：说按实际用量付费、没有折合金额；--limit 不是正整数、不认识的参数：说用法；都不出表格" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "kimi 是第三方 API 账号：按实际用量付费，没有折合金额" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -qF -- "--limit 要大于 0" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -qF "不认识的参数: --sideways（用法: cca cost sessions [账号…] [--limit N] [--json]）" && [ $rc4 -ne 0 ] && printf "%s" "$out4" | grep -qF -- "--limit 后面要写个数（用法: cca codex cost sessions" && ! printf "%s%s%s%s" "$out" "$out2" "$out3" "$out4" | grep -q "最近的会话"'
 # --- Claude App 里的 Code 会话记下账号（cca cost hook，PROTOCOL 3.5）：共享的 ~/.claude/settings.json 里加一条 SessionStart hook，
 # App 里的会话开始时 cca _session-start --desktop 把会话 id 和 App 登录的账号（CLAUDE_CODE_ACCOUNT_UUID）记进 cost/desktop-sessions.jsonl。
 # 统计时照记录认账号在 tests/cost_view.rs 的 desktop_marks（这里真算进 alice 的话，后面几节照 alice 4 次请求、0.026 美元算的都要改）
@@ -2606,7 +2714,11 @@ ok "cost hook off：不用同意，去掉了（result 的 cost_hook），共享�
 run CCA_GRANT=cost_hook cca cost hook on >/dev/null 2>&1   # 下面关掉折合金额：统计时顺手去掉它
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["cost"]=False'
 out=$(runev cca cost sync --json 2>/dev/null); rc=$?; out2=$(gj state)
-ok "config.json 里写着 \"cost\": false：cost sync 不统计（退出码 2，fail 事件 cost_off），_gui state 没有折合金额" '[ $rc -eq 2 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cost_off\"" && printf "%s" "$out2" | jok "d[\"cost_total\"] is None and all(a[\"cost\"] is None and a[\"can\"][\"cost\"] is False for t in d[\"tools\"] for a in t[\"accounts\"])"'
+ok "config.json 里写着 \"cost\": false：cost sync 不统计（退出码 2，fail 事件 cost_off），_gui state 没有折合金额" '[ $rc -eq 2 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cost_off\"" && printf "%s" "$out2" | jok "d[\"cost_total\"] is None and d[\"cost_sessions\"] is None and all(a[\"cost\"] is None and a[\"can\"][\"cost\"] is False for t in d[\"tools\"] for a in t[\"accounts\"])"'
+out=$(runev cca cost 2>&1); rc=$?
+ok "关掉了折合金额：cca cost 说关掉了（退出码 2，fail 事件 cost_off），不出表格" '[ $rc -eq 2 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cost_off\"" && printf "%s" "$out" | grep -qF "折合金额关掉了（config.json 里写着 \"cost\": false）" && ! printf "%s" "$out" | grep -q "账号的折合金额"'
+out=$(runev cca cost sessions 2>&1); rc=$?
+ok "关掉了折合金额：cca cost sessions 也说关掉了（退出码 2，fail 事件 cost_off），不出表格" '[ $rc -eq 2 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cost_off\"" && printf "%s" "$out" | grep -qF "折合金额关掉了（config.json 里写着 \"cost\": false）" && ! printf "%s" "$out" | grep -q "最近的会话"'
 ok "关掉了折合金额：这次统计顺手去掉了 cca cost hook 加的 hook" '! grep -qF "_session-start --desktop" "$H/.claude/settings.json"'
 out=$(runev CCA_GRANT=cost_hook cca cost hook on 2>/dev/null); rc=$?
 ok "关掉了折合金额：cost hook on 不打开（fail 事件 cost_off），什么都不改" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cost_off\"" && ! grep -qF "_session-start --desktop" "$H/.claude/settings.json"'
@@ -2624,6 +2736,72 @@ out=$(runev cca cost sync --json 2>/dev/null); rc=$?
 rm -f "$H/.cca/cost"; mv "$T/cost.dir" "$H/.cca/cost"
 ok "统计不成（~/.cca/cost 不是目录）：退出码 1，fail 事件 cost_unavailable，stdout 不出 JSON" '[ $rc -eq 1 ] && [ -z "$out" ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"cost_unavailable\""'
 cp -p "$T/cost.aj.json" "$AJ"; cp -p "$T/cost.dave.json" "$DD/codex/auth.json"
+fi
+if sect 10g2; then
+# 10g2. 状态栏里的本次金额（docs/dev/cost.md「状态栏里的本次金额」）：cca 启动的 Claude Code 会话的 --settings 带 statusLine（命令是
+# cca _claude-status），假 claude 照 $T/status_feed（一行一份状态栏的 JSON）像 Claude Code 一样用 bash 运行它、输出记进 claude.log。
+# 本次从这个会话第一次看到的合计算起，5h、周照 rate_limits；项目里用户自己的状态栏第一行接在后面；会话开着时 _gui state 的 cli.usd；
+# 结束时删掉记下的、终端里说一句；cost line off、折合金额关着、第三方 API 账号不带。Codex、Antigravity 的在 10f、10f2 的最后（账号删掉以前）。
+# 别的用例的 run 都带着 CCA_COST_LINE=off
+mkdir -p "$T/slp/.claude"
+printf '%s\n' '{"statusLine": {"type": "command", "command": "echo mine; echo; echo second", "padding": 2}}' > "$T/slp/.claude/settings.json"
+sl_in() { printf '{"session_id":"sl-%s","transcript_path":"","cwd":"%s","workspace":{"project_dir":"%s"},"cost":{"total_cost_usd":%s},"rate_limits":{"five_hour":{"used_percentage":31.6},"seven_day":{"used_percentage":41}}}\n' "$1" "$T/slp" "$T/slp" "$2"; }
+{ sl_in 1 0.5; sl_in 1 1.75; } > "$T/status_feed"
+: > "$T/claude.log"; touch "$T/hold"
+( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @alice -p hi >/dev/null 2>&1 ) &
+sl_bg=$!
+waitfor 'out=本次 $1.25' "$T/claude.log"
+sl_live=$(ls "$H"/.cca/accounts/*/live/cli-*.json 2>/dev/null | head -1)
+sl_st=$(gj state)
+ok "状态栏：--settings 带 cca 的 statusLine（照抄项目里用户的 padding）；本次从这个会话第一次看到的合计算起（\$0 照写），5h、周四舍五入；用户自己的状态栏第一行接在后面、空行不要" 'grep -qF "_claude-status" "$T/claude.log" && grep -qF "\"padding\": 2" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$0 · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$1.25 · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log"'
+ok "会话开着：记在账号目录下的 live/cli-<进程号>.json（600，目录 700：账号目录本身不动，不叫醒盯着它的上报进程）；_gui state 里这个账号的 cli.usd 是 1.25、usd_sessions 是 1" '[ -n "$sl_live" ] && [ "$(stat -f %Lp "$sl_live")" = 600 ] && [ "$(stat -f %Lp "$(dirname "$sl_live")")" = 700 ] && printf "%s" "$sl_st" | jok "[(a[\"cli\"].get(\"usd\"), a[\"cli\"].get(\"usd_sessions\")) for t in d[\"tools\"] for a in t[\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [(1.25, 1)] and d[\"config\"][\"cost_line\"] is True"'
+rm -f "$T/hold"; wait "$sl_bg" 2>/dev/null
+ok "会话结束：记下的删掉了" '! ls "$H"/.cca/accounts/*/live/cli-*.json >/dev/null 2>&1'
+# 在真的终端里（stderr 是终端）：会话结束时说一句本次花了多少
+rm -f "$T/sl.done"
+{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
+	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 \
+	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cd "$CCA_T/slp" && cca @alice -p hi; touch "$CCA_T/sl.done"' >/dev/null 2>&1
+ok "在真的终端里：会话结束时说一句本次花了多少（状态栏记下的；会话记录里没有 cost-state 时只说金额）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$1.25" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
+# 第三方 API 账号：不带
+: > "$T/claude.log"
+( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @kimi -p hi >/dev/null 2>&1 )
+ok "第三方 API 账号的会话不带 cca 的状态栏" 'grep -q "^ARGS: " "$T/claude.log" && ! grep -qF "_claude-status" "$T/claude.log" && ! grep -q "^STATUS:" "$T/claude.log"'
+# 开关：cca cost line on|off（App、手机的远程管理也是它）
+out=$(runev cca cost line off 2>/dev/null); rc=$?
+: > "$T/claude.log"
+( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @alice -p hi >/dev/null 2>&1 )
+ok "cca cost line off（App 这样调）：config.json 写上 cost_line: false（result 事件 cost_line），之后启动的会话不带 statusLine；_gui state 的 config.cost_line 是 false" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"cost_line\" and \"已关掉\" in e[\"message\"]" && cfgok "c[\"cost_line\"] is False" && grep -q "^ARGS: " "$T/claude.log" && ! grep -qF "_claude-status" "$T/claude.log" && gj state | jok "d[\"config\"][\"cost_line\"] is False"'
+out=$(run cca cost line 2>&1)
+ok "cca cost line：说关着、怎么打开" 'printf "%s" "$out" | grep -qF "关着" && printf "%s" "$out" | grep -qF "cost line on"'
+out=$(run cca cost line on 2>&1); rc=$?
+ok "cca cost line on：去掉 config.json 里的 cost_line（默认开着）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已打开" && cfgok "\"cost_line\" not in c"'
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["cost"]=False'
+out=$(run cca cost line on 2>&1); rc=$?
+: > "$T/claude.log"
+( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @alice -p hi >/dev/null 2>&1 )
+ok "折合金额关着：cost line on 照实说状态栏里照样不显示，会话不带 statusLine" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "折合金额关着" && grep -q "^ARGS: " "$T/claude.log" && ! grep -qF "_claude-status" "$T/claude.log"'
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("cost")'
+ok "_gui hello 的 cost_line 是 1（有这个开关）" 'gj hello | jok "d[\"cost_line\"] == 1"'
+out=$(run cca cost line sideways 2>&1); rc=$?
+ok "cca cost line 别的：说用法" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cost line [on | off]"'
+# Codex 的自动审查按哪个模型折算：cca cost review [模型 | default]（App 的设置、手机的远程管理也是它；docs/dev/cost.md「自动审查的等效模型」）
+out=$(run cca cost review 2>&1); rc=$?
+ok "cca cost review：说现在按哪个（默认 gpt-6-luna）、能换成哪些" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "现在按 gpt-6-luna 的价格折算（默认）" && printf "%s" "$out" | grep -qF "可以换成：gpt-6.2-astra、"'
+ok "_gui state 的 config.cost_review：自动审查的模型名、现在按哪个、默认的、能选的（照价格表，名字是好读的）" 'gj state | jok "d[\"config\"][\"cost_review\"][\"model\"] == \"codex-auto-review\" and d[\"config\"][\"cost_review\"][\"as\"] == \"gpt-6-luna\" and d[\"config\"][\"cost_review\"][\"default\"] == \"gpt-6-luna\" and [x[\"name\"] for x in d[\"config\"][\"cost_review\"][\"choices\"] if x[\"id\"] == \"gpt-6-luna\"] == [\"GPT-6 Luna\"]"'
+out=$(runev cca cost review gpt-6-astra 2>/dev/null); rc=$?
+ok "cca cost review gpt-6-astra（App 这样调）：config.json 写上 cost_review_as（result 事件 cost_review），_gui state 跟着变" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"cost_review\" and \"已改成按 gpt-6-astra 的价格折算\" in e[\"message\"]" && cfgok "c[\"cost_review_as\"] == \"gpt-6-astra\"" && gj state | jok "d[\"config\"][\"cost_review\"][\"as\"] == \"gpt-6-astra\""'
+out=$(run cca cost review gpt-9-nova 2>&1); rc=$?
+ok "cca cost review 价格表里没有的模型：说能选哪些、不改" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "不认识的模型：gpt-9-nova。可以选：" && cfgok "c[\"cost_review_as\"] == \"gpt-6-astra\""'
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["cost"]=False'
+out=$(run cca cost review gpt-6-sol 2>&1); rc=$?
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("cost")'
+ok "折合金额关着：cost review 照样改、照实说不统计" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "折合金额关着" && cfgok "c[\"cost_review_as\"] == \"gpt-6-sol\""'
+out=$(run cca codex cost review default 2>&1); rc=$?
+ok "cca codex cost review default：改回默认（去掉 config.json 里的 cost_review_as）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已改回默认：按 gpt-6-luna 的价格折算" && cfgok "\"cost_review_as\" not in c"'
+out=$(run cca cost review gpt-6-sol extra 2>&1); rc=$?
+ok "cca cost review 多给了参数：说用法、不改" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cost review [模型 | default]" && cfgok "\"cost_review_as\" not in c"'
+rm -rf "$T/slp" "$T/status_feed" "$T/sl.log" "$T/sl.done"
 fi
 if sect 10h; then
 # 10h. 提问会话（macos/PROTOCOL.md 4.6）：App 开的封闭流程，提问发成 ask 事件，答案从 fd 3 的管道读（cca-test gui-session 扮演 App：tests/kit/gui_session.rs）
@@ -3796,7 +3974,7 @@ ok "改回看和操作：远程启动不跟着回来；不在终端里、又没�
 out=$(run CCA_TTY="$(ans y)" cca remote allow phone launch on 2>&1); rc=$?
 la_up; la_rc=$?; la_pid=$(cat "$LAP" 2>/dev/null)
 ok "终端里答是：打开，LaunchAgent 又装上、后台进程起来" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「phone」可以用这台机器上的模板新建会话了" && [ -f "$LAF" ] && [ $la_rc -eq 0 ] && [ -n "$la_pid" ]'
-# 远程管理（docs/dev/launch.md「远程管理」）：手机让这台机器马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度，同一个后台进程替它
+# 远程管理（docs/dev/launch.md「远程管理」）：手机让这台机器马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度，同一个后台进程替它
 # 运行同样的 cca 命令（手机那头怎么让它做、启动器怎么答在 tests/remote_launch.rs）；这里测开关：只给能看和操作的手机，先同意，和远程启动共用后台进程
 out=$(runev cca remote allow "$DPID" manage on 2>&1); rc=$?
 ok "cca remote allow … manage on：只给手机（dan-air 是电脑：说原因，不问同意、不打开）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "「dan-air」不是手机" && ! evq "e[\"ev\"] == \"consent\"" && lal | jok "[p[\"manage\"] for p in d[\"peers\"] if p[\"id\"] == \"$DPID\"] == [False]"'
@@ -4813,7 +4991,7 @@ if sect 11b6; then
 #       只说一声去掉了。这一节结束时停掉 Team 的服务器，假命令还原
 SH="$T/homes"; mkdir -p "$SH/Applications/cca.app/Contents/MacOS"
 printf '<plist><dict><key>CFBundleIdentifier</key><string>local.cca.app</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>' "$(ver)" > "$SH/Applications/cca.app/Contents/Info.plist"
-rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 scfg() { "$TESTBIN" check -f "c=$SH/.cca/config.json" -- "$1"; }   # 服务器那边的 config.json（c）
 # Team「云上组」：配置给 sam（走 US-S），指定安装节点 US-I，带着三个节点（US-X 没人用）
 SVT="$T/srv6"; tm_cert "$SVT"; ssh-keygen -q -t ed25519 -N '' -C root -f "$SVT/root" </dev/null >/dev/null 2>&1
@@ -4855,7 +5033,7 @@ if sect 11c; then
 # 11c. 一键安装（install.sh）：全新的 HOME，下载最新版、验签、安装
 H3="$T/home3"; mkdir -p "$H3" "$T/tmp3"
 sed "s|^RELEASE_KEY=\".*\"$|RELEASE_KEY=\"$TESTPUB test-release\"|" "$D/../install.sh" > "$T/install.sh"
-r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 publish 9.9.20
 out=$(r3 CCA_TTY="$(ans y n n)" CCA_POLICY_REPO=example/cca-policy bash "$T/install.sh" 2>&1); rc=$?
 ok "一键安装时带着 CCA_POLICY_REPO（3.6.0 以前打开维护者的共享）：只说一声去掉了、向 Team 的管理员要邀请链接，不生成 deploy key、不拉映射、不写进配置" 'printf "%s" "$out" | grep -q "维护者的映射 3.6.0 起去掉了（CCA_POLICY_REPO 不再起作用）：向 Team 的管理员要一个邀请链接，装好后运行 cca team join 加入" && [ ! -e "$H3/.cca/policy" ] && ! grep -q "\"policy\"" "$H3/.cca/config.json" && ! printf "%s" "$out" | grep -q "policy\.sh"'
@@ -5097,7 +5275,7 @@ ok "restore：macOS 26 以下（内核由 cca 在后台托管）也删掉 cronta
 BK=$(ls "$H"/cca-backup-*.tar.gz | head -n 1)
 ok "restore：先说明 Codex 账号的 git 工作树会一起删；退出 Codex 账号的登录；备份里没有登录凭证（含 Linux 上的 .credentials.json、密钥文件）和工作树" 'printf "%s" "$out" | grep -qE "git 工作树（worktrees）会一起删掉：(.*、)?dave@example.com" && grep -q "LOGOUT $DD/codex" codex.log && ! tar -tzf "$BK" | grep -qE "auth\.json|/worktrees|/id_ed25519$|\.credentials\.json|secrets" && ! tar -xzOf "$BK" 2>/dev/null | grep -qE "at-SECRET|LEFTOVER-SECRET" && tar -tzf "$BK" | grep -q "orphan-example-com/claude"'
 ok "restore：3.6.0 以前留下、还没清掉的维护者参考节点的节点密钥（policy/nodes.json、拉取映射的临时文件）不进备份，映射本身在" '! tar -tzf "$BK" | grep -qE "policy/(nodes\.json|tmp\.)" && tar -tzf "$BK" | grep -q "policy/policy\.json"'
-ok "restore：备份里没有折合金额的缓存、别的设备同步来的（cost/scan.json、remote.json 这些），这台设备统计好的（cost/local.json）在" '! tar -tzf "$BK" | grep -qE "cost/(scan|remote|worker)\.json|cost/(last|scanned)$" && tar -tzf "$BK" | grep -q "cost/local\.json"'
+ok "restore：备份里没有折合金额的缓存、别的设备同步来的（cost/scan.json、session-usage.json、remote.json 这些），这台设备统计好的（cost/local.json）在" '! tar -tzf "$BK" | grep -qE "cost/(scan|session-usage|remote|worker)\.json|cost/(last|scanned)$" && tar -tzf "$BK" | grep -q "cost/local\.json"'
 ok "restore：以前的自己的同步服务器留下的加入信息、私钥、经它同步来的折合金额，经 Team 同步来的，都不进备份；清单里不提它" '! printf "%s" "$out" | grep -q "自己的同步服务器" && ! tar -tzf "$BK" | grep -qE "hub/hub\.json|hub/id_ed25519$|cost/own\.|cost/team\." && ! tar -xzOf "$BK" 2>/dev/null | grep -qE "$RHA|$RHS|HUB-REMOTE-SECRET|TEAM-REMOTE-SECRET"'
 ok "restore：Codex 账号也一起还原：第三方 API 的 key、ChatGPT 启动器删掉，~/.codex 原来的登录和共享的内容不动" '[ -z "$(ls "$T/keychain" | grep "^cca-codex-api-")" ] && grep -q master "$X/auth.json" && [ -d "$X/skills/from-alice" ] && [ ! -e "$H/Applications/ChatGPT dave.app" ]'
 ok "restore：Antigravity 账号也一起还原：退出登录；备份里有 agy.json、没有登录 token（账号表里没有的账号目录里的也不带）；~/.gemini 原来的登录和共享的会话不动" 'printf "%s" "$out" | grep -q "已退出账号 gina@example.com" && tar -tzf "$BK" | grep -qx "\./agy\.json" && tar -tzf "$BK" | grep -q "agy/accounts/orphan-example-com/gemini" && ! tar -tzf "$BK" | grep -q antigravity-oauth-token && grep -q master "$H/.gemini/antigravity-cli/antigravity-oauth-token" && [ -f "$H/.gemini/antigravity-cli/conversations/from-alice.pb" ]'

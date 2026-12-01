@@ -519,9 +519,14 @@ helper_unpack() {   # helper_unpack 目标 SHA-256 目录：第一次用（或�
 }
 helper_find || exit 1
 # cca 启动的 agy 会话里状态栏的命令（经 --settings 带上的，见辅助程序的 agy_launch_args）：agy 刷新状态栏时用 sh -c 起它，最多 300 毫秒
-# 一次，所以找到辅助程序就交给它、不往下读整个脚本（经 sh -c 起一次约 24 毫秒，读完整个脚本再交是 40 毫秒）。stdin 是 agy 给的 JSON：
-# 记下里面的套餐；--then 带着用户自己的状态栏命令时接着运行它（它的输出就是状态栏），不然什么都不输出
-[ "${1:-}" != _agy-statusline ] || { shift; CCA_TOOL=agy exec "$HELPER" agy-statusline "$@"; }
+# 一次，所以找到辅助程序就交给它、不往下读整个脚本（经 sh -c 起一次约 24 毫秒，读完整个脚本再交是 40 毫秒；新写的命令在辅助程序在时
+# 直接起它，连这里也不经过，见 meter.rs 的 status_command：这里留给以前开着的会话和辅助程序被清掉的时候）。stdin 是 agy 给的 JSON：记下里面的套餐；带着 --pid 时输出本次金额
+# （meter/agy.rs）；--then 带着用户自己的状态栏命令时接着运行它
+[ "${1:-}" != _agy-statusline ] || { shift; CCA_TOOL=agy CCA_SELF="$SELF" exec "$HELPER" agy-statusline "$@"; }
+# cca 启动的 Claude Code 会话里状态栏的命令（经 --settings 带上的，见辅助程序的 meter/claude.rs）：每次回复以后 Claude Code 都用 bash 起它，
+# 所以同样找到辅助程序就交给它（辅助程序在时命令直接起它，不经过这里）。stdin 是状态栏的 JSON：记下这次会话花了多少，输出本次金额和
+# 额度；用户自己配了状态栏的接着运行它
+[ "${1:-}" != _claude-status ] || { shift; CCA_TOOL=claude CCA_SELF="$SELF" exec "$HELPER" claude-status "$@"; }
 # 3.7.6 启动的 Claude Code 会话带着的状态栏命令（那一版用它记下用量，之后改回查用量、不加它了）：这些会话关掉以前还会起它。
 # 带着 --then（用户自己的状态栏命令）时用同一份 JSON 接着运行它（它的输出、退出码就是状态栏，和那一版一样用 bash），不然什么都不输出
 if [ "${1:-}" = _claude-statusline ]; then
@@ -529,7 +534,8 @@ if [ "${1:-}" = _claude-statusline ]; then
 	exit 0
 fi
 # 解好的那一份辅助程序中途没了（系统清了临时目录）：再解一次（看在不在是内建的判断，不起进程）
-py() { [ -x "$HELPER" ] || helper_find || return 127; CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" CCA_VERSION="$VERSION" "$HELPER" "$@"; }
+# CCA_PID：这个 cca 的进程号（$(…) 里的 py 也是它，不是子 shell 的）：启动时交给 Claude Code 的状态栏命令带着它，和会话的登记 cli-$$.json 对上
+py() { [ -x "$HELPER" ] || helper_find || return 127; CCA_SELF="$SELF" CCA_TOOL="$TOOL" CCA_BIN="$TOOL_BIN" CCA_VERSION="$VERSION" CCA_PID="$$" "$HELPER" "$@"; }
 
 use_tool() {   # use_tool codex|agy：这次命令管 Codex（账号表 codex.json、CODEX_HOME、codex 命令）或 agy 的账号；账号表、命令前缀、文案由 py 给
 	TOOL="$1"
@@ -5462,7 +5468,7 @@ cmd_check() {   # cca check [账号…] [--json]：各账号的出口、纯净�
 # 命令行会话的登记（图形界面据此知道这个账号在工作，见 py session-open）：先 trap 再登记，工具一退出马上删（早于任何输出，
 # 关了终端写不了 stderr 也漏不掉）。登记不上也照常启动。cca 被 kill -9 留下的登记由下一次 session-open 清掉
 session_open() { py session-open "$ACC_KEY" "$$" >/dev/null 2>&1; return 0; }
-session_close() { rm -f "$ACC_DIR/cli-$$.json"; }
+session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）
 
 # 远程会话（docs/dev/remote.md）：开关开着（cca remote on，或者这一次 CCA_REMOTE=1；CCA_REMOTE=0 这一次不用）、又是在终端里
 # 启动的，客户端就放进会话宿主里运行（辅助程序的 remote-host）：启动它的终端关了会话照样运行，别的终端能接进来。
@@ -5602,7 +5608,7 @@ cmd_remote() {
 				say "  配对过 ${n} 台机器（cca remote peers 看是哪些；连同它们上面的会话一起列：cca remote list；用它们上面的模板新建会话：cca remote launch）"
 			fi
 			if py remote-launcher wanted launch; then say "  远程启动开着：允许了的配对的设备（手机、电脑）能用模板新建会话（cca remote launcher 看后台进程，cca remote template 管模板）"; fi
-			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话、改别名、排序、重置额度（cca remote launcher 看是哪几台）"; fi ;;
+			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度（cca remote launcher 看是哪几台）"; fi ;;
 		ls|list) shift; py remote-list "$@" ;;   # --json 是给界面 App 的（PROTOCOL 9.1）
 		pair)   # 这台机器显示配对码：输入它的那台机器之后能接入这台机器上的会话，所以先问。--web：和手机配对
 			      # （手机没有 cca：iPhone 上的 cca App 扫二维码或者粘贴链接；同意的范围是 web，和两台机器配对分开问）。
@@ -5794,7 +5800,7 @@ remote_allow_launch() {   # remote_allow_launch 名字 on|off：这台配对的�
 	okay "$n"; gui_done remote_updated "$n"
 }
 remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（cca App）能不能在手机上管理这台机器（远程管理，docs/dev/launch.md「远程管理」：马上查用量、
-	                        # 统计折合金额、开关远程会话、改别名、排序、重置额度，启动器替它运行同样的 cca 命令）。打开要同意（范围是配对编号），只给能看和操作的手机；
+	                        # 统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度，启动器替它运行同样的 cca 命令）。打开要同意（范围是配对编号），只给能看和操作的手机；
 	                        # 改好以后照配对表装上 / 卸掉后台进程（和远程启动是同一个：remote_launcher_sync）
 	local row pid name web inc hub n out
 	row=$(py remote-allow --show "$1" 2>&1) || die "${row:-没有这个配对}"
@@ -5802,7 +5808,7 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	if [ "$2" = on ]; then
 		[ "$web" = 1 ] || die "「${name}」不是手机：远程管理只给手机上的 cca App（电脑上的 cca App 只管它自己那一台）"
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
-		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话，改账号的别名（也能改回 Team 给的）、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
+		out="打开以后，「${name}」可以在手机上让这台机器马上查一次用量、统计折合金额、开关远程会话和 Claude Code 状态栏里的本次金额，改账号的别名（也能改回 Team 给的）、排账号的先后，用掉 ChatGPT 账号重置额度的机会（每次重置都先在手机上问），不用你在这台机器前面。能管的账号和它在手机上看得到的一样（会话经这个 Team 的服务器的）。这台机器上会装一个登录以后自己起来的后台进程等它来（和远程启动是同一个；关掉：cca remote allow $(shq "$name") manage off）"
 		[ -n "$PROMPT_GUI" ] || say "$out"
 		consent remote_manage "$pid" "远程管理" "让「${name}」能在手机上管理这台机器吗？" "$out" n
 		case $? in
@@ -5813,7 +5819,7 @@ remote_allow_manage() {   # remote_allow_manage 名字 on|off：这台手机（c
 	fi
 	out=$(py remote-allow "$1" manage "$2" 2>&1) || die "${out:-没有改成}"
 	remote_launcher_sync
-	if [ "$2" = on ]; then n="「${out}」可以在手机上管理这台机器了（查用量、统计折合金额、开关远程会话、改别名、排序、重置额度）"
+	if [ "$2" = on ]; then n="「${out}」可以在手机上管理这台机器了（查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度）"
 	else n="「${out}」不能再在手机上管理这台机器了"; fi
 	okay "$n"; gui_done remote_updated "$n"
 }
@@ -5942,8 +5948,13 @@ run_account() {
 	fi
 	rc=$?
 	[ "$TOOL" != agy ] || py agy-session-end "$key" "$$" >/dev/null 2>&1   # 折合金额：记下这次运行用过哪些会话（辅助程序的 cost/agy.rs）
+	# 这次会话花了多少（状态栏记下的，账号目录下的 live/cli-<进程号>.json：打印模式这些不画状态栏的、Codex、agy 没有它，不起辅助程序；
+	# 什么都没花的不说）：删掉登记以前算好，在终端里说一句
+	e=""
+	[ ! -t 2 ] || [ ! -f "$ACC_DIR/live/cli-$$.json" ] || e=$(py session-end-line "$key" "$$" 2>/dev/null)
 	session_close
 	trap - INT TERM HUP
+	[ -z "$e" ] || say "  ${C_D}本次${C_0}  ${e}"
 	py link "$key" cost >/dev/null || warn "退出后链接共享目录失败"
 	py sync "$key" >/dev/null || warn "退出后同步 .claude.json 失败"
 	e=$(py email "$key")
@@ -6467,7 +6478,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"team":1,"team_config":1,"cca_version":%s,"dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"team":1,"team_config":1,"cca_version":%s,"dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -6688,11 +6699,17 @@ team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team
 	return 0
 }
 
-cmd_cost() {   # cca cost sync [--now] [--json]：统计折合金额（读新增的会话记录、和别的设备同步），两个工具一起；--json 给 App（PROTOCOL 3.5）。
-	# cca cost hook [on|off]：Claude App 里的 Code 会话记下账号（cost_hook）
+cmd_cost() {   # cca cost sync [--now] [--json]：统计折合金额（读新增的会话记录、和别的设备同步），三种工具一起；--json 给 App（PROTOCOL 3.5）。
+	# cca cost hook [on|off]：Claude App 里的 Code 会话记下账号（cost_hook）；cca cost line [on|off]：状态栏里的本次金额（cost_line）；
+	# cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：这台设备上最近的会话各花了多少（cost_sessions）；
+	# cca [codex] cost review [模型 | default]：Codex 的自动审查按哪个模型的价格折算（cost_review）；
+	# 别的（cca [codex|agy] cost [账号…] [--days] [--json]）：在终端里看折合金额（cost_show）
 	local a out rc
 	[ "${1:-}" = hook ] && { shift; cost_hook "$@"; return; }
-	[ "${1:-}" = sync ] || die "用法: cca cost sync [--now] [--json] | cca cost hook [on | off]"
+	[ "${1:-}" = line ] && { shift; cost_line "$@"; return; }
+	[ "${1:-}" = sessions ] && { shift; cost_sessions "$@"; return; }
+	[ "${1:-}" = review ] && { shift; cost_review "$@"; return; }
+	[ "${1:-}" = sync ] || { cost_show "$@"; return; }
 	shift
 	for a in "$@"; do case "$a" in --now|--json) ;; *) die "不认识的参数: ${a}（用法: cca cost sync [--now] [--json]）" ;; esac; done
 	[ -f "$CFG" ] || { fail_warn cost_off "还没安装：请在终端里运行 $SELF install"; return 2; }   # 没有可统计的账号（PROTOCOL 3.5 的退出码 2）
@@ -6701,6 +6718,63 @@ cmd_cost() {   # cca cost sync [--now] [--json]：统计折合金额（读新增
 		0) printf '%s\n' "$out" ;;
 		2) fail_warn cost_off "$out"; return 2 ;;
 		*) FAIL_CODE=cost_unavailable die "${out:-统计折合金额没成}" ;;
+	esac
+}
+
+cost_show() {   # cca [codex|agy] cost [账号…] [--days] [--json]：在终端里看折合金额（辅助程序的 cost-show，docs/dev/cost.md「在终端里看」）。
+	# 数字是 _gui state 的那一份（只读，CCA_RO=1），和 App 里看到的一样；看完在后台统计一次（最多 5 分钟一次）。--json 给脚本（PROTOCOL 3.5）
+	local key out rc json="" span=week use="用法: ${CMD} cost [账号…] [--days] [--json]（另有 ${CMD} cost sessions | sync | hook | line | review）"
+	local -a keys=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--json) json=json ;;
+			--days) span=day ;;
+			-h|--help) say "$use"; return 0 ;;
+			-*) die "不认识的参数: ${1}（${use}）" ;;
+			*)
+				key=$(py resolve "$1") || exit 1
+				eval "$(py env "$key")"
+				[ "$ACC_KIND" = api ] && die "${ACC_NAME} 是第三方 API 账号：按实际用量付费，没有折合金额（用量看服务商的控制台）"
+				keys+=("$key") ;;
+		esac
+		shift
+	done
+	[ -f "$CFG" ] || { fail_warn cost_off "还没安装：请在终端里运行 $SELF install"; return 2; }
+	out=$(CCA_RO=1 py cost-show "${json:-table}" "$(term_cols)" "$span" "${keys[@]}"); rc=$?
+	case $rc in
+		0) printf '%s\n' "$out" ;;
+		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有官方账号（stdout 是原因，同 cost sync）
+		*) return 1 ;;   # 辅助程序已经在 stderr 上说了为什么
+	esac
+}
+
+cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：这台设备上最近的会话各花了多少（辅助程序的 cost-sessions，
+	# docs/dev/cost.md「每个会话的用量」）：只读（CCA_RO=1，同 cost_show），看完在后台统计一次；--json 给脚本（PROTOCOL 3.5）
+	local key out rc json="" limit=20 use="用法: ${CMD} cost sessions [账号…] [--limit N] [--json]"
+	local -a keys=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--json) json=json ;;
+			--limit)
+				case "${2:-}" in ''|*[!0-9]*) die "--limit 后面要写个数（${use}）" ;; esac
+				limit=$2; shift ;;
+			-h|--help) say "$use"; return 0 ;;
+			-*) die "不认识的参数: ${1}（${use}）" ;;
+			*)
+				key=$(py resolve "$1") || exit 1
+				eval "$(py env "$key")"
+				[ "$ACC_KIND" = api ] && die "${ACC_NAME} 是第三方 API 账号：按实际用量付费，没有折合金额（用量看服务商的控制台）"
+				keys+=("$key") ;;
+		esac
+		shift
+	done
+	[ "$limit" -gt 0 ] 2>/dev/null || die "--limit 要大于 0（${use}）"
+	[ -f "$CFG" ] || { fail_warn cost_off "还没安装：请在终端里运行 $SELF install"; return 2; }
+	out=$(CCA_RO=1 py cost-sessions "${json:-table}" "$(term_cols)" "$limit" "${keys[@]}"); rc=$?
+	case $rc in
+		0) printf '%s\n' "$out" ;;
+		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有官方账号（同 cost_show）
+		*) return 1 ;;   # 辅助程序已经在 stderr 上说了为什么
 	esac
 }
 
@@ -6748,6 +6822,47 @@ cost_hook() {   # cca cost hook [on|off]：Claude App 里的 Code 会话（会�
 			if [ "$out" = same ]; then out="本来就没有：~/.claude/settings.json 里没有 cca 加的这条 hook"; else out="已从 ~/.claude/settings.json 里去掉：以后 Claude App 里的 Code 会话不再记下账号"; fi
 			okay "$out"; gui_done cost_hook "$out" ;;
 		*) die "用法: ${CMD} cost hook [on | off]" ;;
+	esac
+}
+
+cost_line() {   # cca cost line [on|off]：cca 启动的会话显示本次金额和额度（默认开；Claude Code、agy 在状态栏里，用户自己的状态栏接在
+	# 后面；Codex 的底栏加上额度，金额照会话记录算）。config.json 的 cost_line（py cost-line-set：关是写 false，开是去掉这一项）；之后启动的会话才照它。第三方 API 账号的会话不显示
+	local out
+	case "${1:-}" in
+		"")
+			out=$(py cost-line-set status) || die "没能读 config.json"
+			case "$out" in
+				on) okay "开着：cca 启动的会话显示本次金额和额度（Claude Code、Antigravity 在状态栏里，你自己的状态栏接在后面；Codex 的底栏加上额度）。不要：${CMD} cost line off" ;;
+				cost_off) info "开着，可折合金额关掉了（config.json 里写着 \"cost\": false）：状态栏里照样不显示" ;;
+				*) info "关着：cca 启动的会话不显示本次金额。要显示：${CMD} cost line on" ;;
+			esac ;;
+		on|off)
+			out=$(py cost-line-set "$1") || die "没能改 config.json"
+			case "$1:$out" in
+				on:cost_off) out="已打开；不过折合金额关着（config.json 里写着 \"cost\": false），状态栏里照样不显示" ;;
+				on:*) out="已打开：之后启动的会话显示本次金额和额度（开着的会话不变）" ;;
+				*) out="已关掉：之后启动的会话不再显示本次金额和额度（开着的会话不变）" ;;
+			esac
+			okay "$out"; gui_done cost_line "$out" ;;
+		*) die "用法: ${CMD} cost line [on | off]" ;;
+	esac
+}
+
+cost_review() {   # cca [codex] cost review [模型 | default]：Codex 的自动审查（codex-auto-review，官方没有公开价格）按哪个模型的价格折算，默认
+	# gpt-6-luna（docs/dev/cost.md「自动审查的等效模型」）。config.json 的 cost_review_as（py cost-review-set：默认的不写）；换了马上在后台从头统计一遍
+	local out rc use="用法: ${CMD} cost review [模型 | default]"
+	[ $# -le 1 ] || die "$use"
+	case "${1:-}" in
+		"") out=$(py cost-review-set status) || die "没能读 config.json"; say "$out" ;;
+		-h|--help) say "$use" ;;
+		-*) die "不认识的参数: ${1}（${use}）" ;;
+		*)
+			out=$(py cost-review-set "$1"); rc=$?
+			case $rc in
+				0) okay "$out"; gui_done cost_review "$out" ;;
+				3) die "$out" ;;   # 不认识的模型（说了能选哪些）
+				*) die "没能改 config.json" ;;
+			esac ;;
 	esac
 }
 
@@ -8914,7 +9029,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
 		--exclude 'teams/*/*.tmp' --exclude 'teams/*/edit.json' --exclude 'teams/.new.*' \
-		--exclude 'cost/scan.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
+		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' . 2>/dev/null )
@@ -8982,6 +9097,14 @@ cca $VERSION — Claude Code / Codex / Antigravity 多账号（账号独立登�
   cca usage [账号…] [--json]  查官方账号的订阅用量：5 小时、本周（含分模型）额度用了多少、什么时候重置；
                              经每个账号自己的出口、让 Claude Code 自己去查（不发消息、不耗额度），
                              查不到时显示上次的缓存。菜单和 cca ls 里也会附上最近一次的用量
+  cca cost [账号…] [--days] [--json]
+                             折合金额：按官方 API 的标价折算的用量（不是实际花费）。各账号本周、近 12 周的金额，
+                             近 12 周的请求数、输入 / 输出 / 缓存读 / 缓存写的 token 和缓存命中率，下面是按模型的；
+                             写了账号时列出它每周的、按模型的和按设备的；--days 按天（今天、近 30 天）。
+                             cca codex cost、cca agy cost 看 Codex、Antigravity 的账号
+  cca cost sessions [账号…] [--limit N] [--json]
+                             这台设备上最近的会话（近 30 天）各花了多少：最后使用的时间、账号、目录、金额、
+                             请求数和 token、用的模型；只在这台设备上，不和别的设备同步（默认列 20 个）
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -9001,6 +9124,11 @@ cca $VERSION — Claude Code / Codex / Antigravity 多账号（账号独立登�
   cca reorder <账号>…        按这个顺序排账号表（没写到的接在后面）：菜单、编号跟着变，端口、路由器都不动
   cca ls                     列出账号、登录状态和端口
   cca rm <账号>              删除账号（退出登录，删${KEYSTORE_CRED}${mac:+和浏览器资料}）
+  cca cost line [on|off]     cca 启动的会话显示本次金额和额度（默认开）：Claude Code、Antigravity 在状态栏里（你自己的
+                             状态栏接在后面），Codex 的底栏只加得上额度；会话结束时终端里说一句这次花了多少（第三方
+                             API 账号不显示）。off 关掉
+  cca cost review [模型]     Codex 的自动审查（codex-auto-review）官方没有公开价格，折合金额按哪个模型的价格估算（默认
+                             gpt-6-luna）：不写模型是看现在按哪个、能选哪些，default 改回默认；换了在后台从头重新统计一遍
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
   cca web [账号] [网址]      用该账号的浏览器实例打开 claude.ai（或指定网址，如 https://ip.net.coffee/claude/）；
@@ -9054,7 +9182,7 @@ Codex（账号表 ~/.cca/codex.json，和 Claude 账号分开记：同一个人�
                              用掉一次重置机会，把这个账号 5 小时和每周的用量清零（codex 里 /usage 的 Redeem reset）：
                              先经它自己的出口查还能重置几次、各在什么时候过期，问过你再用掉最早过期的那一次；
                              用量还不需要重置时不扣次数
-  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check
+  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost
                              和上面同名的命令一样，作用于 Codex 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页，
                              mail 是邮箱助手：OpenAI 发来的登录验证码复制到剪贴板）}
   cca codex settings         查共享的 ~/.codex/config.toml 里会盖掉每个账号自己设置的配置（接口地址、代理……）；
@@ -9074,7 +9202,7 @@ Antigravity（Google 的 agy 命令行；账号表 ~/.cca/agy.json，和 Claude�
   aga [agy 参数]             等于 cca agy：aga @<账号>、aga add、aga ls 等都一样（cca install 时和 cca
                              一起建在 ~/.local/bin；添加 Antigravity 账号时没有的话也会补上）
   cca agy add                新增 Antigravity 账号（用 Google 账号登录，${aglogin}）
-  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage
+  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost
                              和上面同名的命令一样，作用于 Antigravity 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
                              福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
                              验证码复制到剪贴板）}；
@@ -9182,8 +9310,9 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              让这台配对的设备（手机、电脑）能 / 不能用模板新建会话（打开要同意；会装一个登录以后自己起来的
                              后台进程等它来：cca remote launcher 看它的状态，cca remote launcher log 看哪台设备什么时候起过会话）
   cca remote allow 名字 manage on|off
-                             让这台手机能 / 不能在手机上管理这台机器：马上查用量、统计折合金额、开关远程会话、改别名、排序、
-                             重置额度（打开要同意；同一个后台进程替它在这台机器上运行同样的命令，cca remote launcher log 看记录）
+                             让这台手机能 / 不能在手机上管理这台机器：马上查用量、统计折合金额、开关远程会话和状态栏
+                             里的本次金额、改别名、排序、重置额度（打开要同意；同一个后台进程替它在这台机器上运行同样的
+                             命令，cca remote launcher log 看记录）
   cca remote launch [机器] [模板] [--account 账号] [--line 开场白]
                              用配对过的另一台机器上的模板在那台机器上新建会话、接进去（那台机器上要先 cca remote allow
                              这台机器的名字 launch on）。不写模板是列出能用的；--account 挑那台机器上的账号（能挑的只有一个时
@@ -9196,6 +9325,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              和它链到 ~/.claude 里共享的目录）、
                              leak_check（设成 false：启动前不测 ${leaks}）、
                              cost（设成 false：不统计按 API 标价折算的金额，App 里也不显示）、
+                             cost_line（设成 false：cca 启动的会话不显示本次金额和额度，同 cca cost line off）、
+                             cost_review_as（Codex 的自动审查按哪个模型的价格折算，默认 gpt-6-luna，同 cca cost review）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
@@ -9232,7 +9363,8 @@ main() {
 			                # --codex [--then 用户的 notify] JSON：cca 经 -c notify 交给 Codex 的（一轮做完了，JSON 是 Codex 给的；codex_launch_args）
 			shift
 			py remote-hook "$@" >/dev/null 2>&1 || : ;;
-		# _agy-statusline（agy 状态栏的命令）、_claude-statusline（3.7.6 启动的 Claude Code 会话里的）到不了这里：脚本开头就交给辅助程序、处理完了
+		# _agy-statusline（agy 状态栏的命令）、_claude-status（Claude Code 状态栏的命令）、_claude-statusline（3.7.6 启动的 Claude Code 会话里的）
+		# 到不了这里：脚本开头就交给辅助程序、处理完了
 		_update-fetch) cmd_update_fetch ;;
 		_policy-fetch) ;;   # 3.6.0 去掉了维护者的映射：以前的版本在后台起的（起的时候还是旧版、跑到这里已经换成新版）什么都不做
 		_team-sync) team_bg_sync ;;   # 后台：各个 Team 同步一次配置，变了马上照它改账号表、同步路由器和内置代理（team_hook 起的）
@@ -9245,7 +9377,7 @@ main() {
 		_presence-agent) CCA_SELF="$SELF" exec "$HELPER" presence-agent ;;   # 后台：这台 Mac 的设备统计上报进程（见 py 的 presence 一节）
 		_key-sync) shift; CCA_SELF="$SELF" exec "$HELPER" key-sync "$@" ;;   # 后台：记下备查的 API key 经设备统计的服务器加密同步（见 py 的 keyshare 一节）
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
-		_remote-status) gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" remote-status ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
+		_remote-status) shift; gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" remote-status "$@" ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
 		_dock-tidy) shift; cmd_dock_tidy "$@" ;;   # 后台：cca 打开的 App 实例退出后整理程序坞（见 py 的程序坞一节；终端交接的脚本也调，PROTOCOL 6）
 		_dock-wait) shift; cmd_dock_wait "$@" ;;   # 后台小 App 里：等 cca 打开的实例退出，再整理程序坞
 		gui) shift; cmd_gui "$@" ;;
@@ -9256,6 +9388,13 @@ main() {
 		update) shift; cmd_update "$@" ;;
 		restore|uninstall) cmd_restore "$@" ;;   # 同一条命令的两个名字
 		*)
+			# cca codex|agy cost …：和 cca cost 一样，不经过自动更新、Team 的同步（App 定时运行 cost sync），也不建账号表
+			if { [ "${1:-}" = codex ] || [ "${1:-}" = agy ]; } && [ "${2:-}" = cost ]; then
+				use_tool "$1"
+				shift 2
+				cmd_cost "$@"
+				return
+			fi
 			if [ ! -f "$CFG" ]; then
 				interactive || die "还没安装：请在终端里运行 $SELF install"
 				info "第一次使用，先安装"

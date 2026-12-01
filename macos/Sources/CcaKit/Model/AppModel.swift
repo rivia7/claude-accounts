@@ -2229,7 +2229,7 @@ final class AppModel {
 
     // MARK: 远程管理（PROTOCOL 9.2）
 
-    /// cca 有远程管理（`hello.remote_manage`）：手机能让这台 Mac 马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度。
+    /// cca 有远程管理（`hello.remote_manage`）：手机能让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度。
     /// 旧版 cca 没有：不给「允许远程管理」
     var remoteManageAvailable: Bool { remoteAvailable && hello?.remoteManage == 1 }
 
@@ -2383,6 +2383,13 @@ final class AppModel {
         }
     }
 
+    /// 这台 Mac 上的一个远程会话这次花了多少（美元）：先照 state 里账号的 `cli.hosted`（状态栏每次回复都记，`.live` 一变就重读），
+    /// 没有再用列表查到时的；别的机器上的会话是 nil
+    func remoteUSD(_ session: RemoteSession) -> Double? {
+        guard session.isLocal else { return nil }
+        return state?.tools.lazy.flatMap(\.accounts).compactMap { $0.hostedUSD(session.id) }.first ?? session.usd
+    }
+
     /// 这个会话在这里开着的终端（没有就是 nil；断开了、结束了但还没关掉的也算）
     func remoteTerminal(for session: RemoteSession) -> RemoteTerminal? {
         remoteTerminals.first { $0.session.id == session.id }
@@ -2533,6 +2540,51 @@ final class AppModel {
     var costScanning: Bool {
         guard let s = state?.costTotal?.scan.state else { return false }
         return s == .scanning || (s == .never && costSyncing)
+    }
+
+    /// cca 有「状态栏里的本次金额」的开关（`hello.cost_line`），state 里也读到了它（`config.cost_line`）：设置里才给
+    var costLineAvailable: Bool { hello?.costLine == 1 && state?.config?.costLine != nil }
+    /// 正在改的话是改成的样子（改完、读回 state 以后照 cca 的）
+    private(set) var costLinePending: Bool?
+    /// 开着没有：cca 启动的会话显示本次金额和额度
+    var costLineOn: Bool { costLinePending ?? state?.config?.costLine ?? true }
+
+    /// 开关状态栏里的本次金额（`cca cost line on|off`，PROTOCOL 3.5）：只改 config.json，之后启动的会话才照它
+    func setCostLine(_ on: Bool) {
+        guard phase == .ready, costLineAvailable, let client, costLinePending == nil, on != costLineOn else { return }
+        costLinePending = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.costLine(on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: on ? "打开状态栏里的本次金额失败" : "关掉状态栏里的本次金额失败",
+                        success: nonEmpty(r.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.costLinePending = nil
+        }
+    }
+
+    /// Codex 的自动审查按哪个模型的价格折算（state 的 `config.cost_review`；旧版 cca 没有：nil，设置里不给选择栏）
+    var costReview: CostReviewSetting? { state?.config?.costReview }
+    /// 正在换的话是换成的那个（换完、读回 state 以后照 cca 的）
+    private(set) var costReviewPending: String?
+    /// 现在按哪个模型折算
+    var costReviewAs: String? { costReviewPending ?? costReview?.pricedAs }
+
+    /// 换 Codex 的自动审查按哪个模型折算（`cca cost review 模型`，PROTOCOL 3.5）：只改 config.json，cca 在后台从头重新统计一遍，
+    /// 统计完金额照新的算（App 盯着折合金额的文件，到时候自己再读 state）
+    func setCostReview(_ id: String) {
+        guard phase == .ready, let client, let r = costReview, costReviewPending == nil, id != costReviewAs,
+              r.choices.contains(where: { $0.id == id }) else { return }
+        costReviewPending = id
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.costReview(model: id), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "更换自动审查的等效模型失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.costReviewPending = nil
+        }
     }
 
     /// 折合金额页点了一行（或者其中一台设备）：打开这个账号的页面，滚到「折合金额」（按周还是按天、看哪台设备两页共用，不用另设）
@@ -2919,7 +2971,7 @@ final class AppModel {
         }
         switch t {
         case .hello: Task { await connect() }
-        case .state, .core: refreshState()
+        case .state, .core, .live: refreshState()   // live：CcaWatcher 限过频率后交来的是 state，这里只为写全
         }
     }
 

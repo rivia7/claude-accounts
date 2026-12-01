@@ -337,6 +337,14 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     public let appOpen: Bool
     public let cliSessions: Int
     public let cliSince: Double?
+    /// 命令行里这几个会话这次合计花了多少（美分；Claude Code 的状态栏记下的，PROTOCOL 2.2 的 cli.usd）：没在用、还没回复过、状态栏里不显示
+    /// 本次金额、旧版的宿主不给时是 nil
+    public let usdCents: Int?
+    /// 只有其中几个会话记下了时是几个（别的会话还没回复过、是旧版 cca 起的）；都记下了、没有记下的是 0（Mac App 的 cliUSDSessions）
+    public let usdSessions: Int
+    /// 其中放在远程会话里运行的各花了多少：会话的编号 → 美分（PROTOCOL 2.2 的 cli.hosted，status.rs 的 row_of 的 ss）。远程会话那一行照它写
+    /// 「本次 $x」（Mac App 的 remoteUSD）；没在用、还没记下、旧版的宿主不给是空的
+    public let sessionCents: [String: Int]
     /// 折合金额（那台电脑上的 cca 关了折合金额、还没有记录、账号太多没带时是 nil）
     public let cost: AccountCost?
     /// 最近一次的出口检测（旧版的宿主不给是 nil）
@@ -354,6 +362,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// 「恢复默认别名」能改回哪几个 Team 给的别名（照加入 Team 的先后；ManageOp.teamAlias 带上其中一个的 id）。那台电脑让这台手机远程管理时
     /// 才给（cca 3.8.6 起）；没有 Team 给它别名、旧版的宿主是空的
     public let teamAliases: [AccountTeamAlias]
+
+    /// 最多认几个会话的金额（status.rs 的 SS_MAX）
+    static let sessionsMax = 20
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
@@ -376,6 +387,12 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         appOpen = jsonBool(j["app"]) ?? false
         cliSessions = min(max(roundedInt(j["cli"]) ?? 0, 0), 999)
         cliSince = finiteNumber(j["since"])
+        usdCents = cliSessions > 0 ? roundedInt(j["usd"]).flatMap { $0 >= 0 ? $0 : nil } : nil
+        let usdN = roundedInt(j["usd_n"]) ?? 0
+        usdSessions = usdCents != nil && usdN > 0 && usdN < cliSessions ? usdN : 0
+        sessionCents = cliSessions > 0 ? (j["ss"] as? [String: Any] ?? [:]).prefix(Self.sessionsMax).reduce(into: [:]) { out, kv in
+            if lowerHex(kv.key, 32), let c = roundedInt(kv.value), c >= 0 { out[kv.key] = c }
+        } : [:]
         cost = AccountCost(json: j["cost"])
         net = AccountNet(json: j["net"])
         let why = j["why"] as? [String: Any]
@@ -495,9 +512,15 @@ public struct HostStatus: Sendable, Equatable {
     public let remoteOn: Bool?
     /// 这台手机在那台电脑上能做什么：control（看和操作）、view（只看）；旧版的宿主不给是 nil
     public let allow: String?
-    /// 那台电脑让这台手机管理它（远程管理：在手机上让它马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度，Manage.swift）；
+    /// 那台电脑让这台手机管理它（远程管理：在手机上让它马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度，Manage.swift）；
     /// 没让、旧版的宿主不给是 false
     public let manage: Bool
+    /// 「状态栏里显示本次金额」的开关（那台电脑的 config.json 的 cost_line，PROTOCOL 2.2 的 config.cost_line）：远程管理的菜单里开关它；
+    /// 旧版的宿主不给是 nil（不放这一项）
+    public let costLine: Bool?
+    /// 那台电脑上 Codex 的自动审查按哪个模型的价格折算（PROTOCOL 2.2 的 config.cost_review）：远程管理的菜单里换它；旧版的宿主不给是 nil
+    /// （不放这一项）
+    public let costReview: HostCostReview?
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
     public let problems: [HostProblem]
     /// 那台电脑封它的时间（那台电脑的钟）
@@ -521,6 +544,8 @@ public struct HostStatus: Sendable, Equatable {
         remoteOn = jsonBool(j["remote"])
         allow = Texts0.nonEmpty(clean(j["allow"], 16))
         manage = jsonBool(j["manage"]) == true
+        costLine = jsonBool(j["cost_line"])
+        costReview = HostCostReview(json: j["cost_review"])
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
         accounts = (j["accounts"] as? [Any] ?? []).prefix(Self.maxAccounts).compactMap { AccountStatus(json: $0) }.filter { seen.insert($0.id).inserted }
@@ -532,6 +557,46 @@ public struct HostStatus: Sendable, Equatable {
 
     /// 放到服务器上的时间（照这台手机的钟：拿到的时间减去在服务器上放了多久）
     public var putAt: Double { received - age }
+}
+
+/// 那台电脑上 Codex 的自动审查按哪个模型的价格折算（宿主的 cost_review，同 PROTOCOL 2.2 的 config.cost_review）：自动审查用的模型官方没有
+/// 公开价格，那台电脑上的 cca 按这里的模型估算。远程管理的菜单里换它（ManageOp.costReview）
+public struct HostCostReview: Equatable, Sendable {
+    /// 能选的一项：模型名（发回去的那个）、好读的名字（那台电脑上的 cca 给的，没给时是模型名）
+    public struct Choice: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+    }
+
+    /// 自动审查用的模型（会话记录里的模型名：按模型那一块里认它）
+    public let model: String
+    /// 现在按哪个模型的价格折算
+    public let pricedAs: String
+    /// 默认按哪个
+    public let defaultModel: String
+    /// 能选的，照那台电脑上 cca 价格表的先后（现在按的那个一定在里面）
+    public let choices: [Choice]
+
+    /// 最多认几项
+    static let choicesMax = 32
+
+    init?(json: Any?) {
+        guard let d = json as? [String: Any] else { return nil }
+        let model = clean(d["model"], 48), now = clean(d["as"], 48), def = clean(d["default"], 48)
+        guard ManageOp.modelOK(model), ManageOp.modelOK(now) else { return nil }
+        self.model = model
+        pricedAs = now
+        defaultModel = ManageOp.modelOK(def) ? def : now
+        var seen = Set<String>()
+        var list = (d["choices"] as? [Any] ?? []).prefix(Self.choicesMax).compactMap { x -> Choice? in
+            guard let c = x as? [String: Any] else { return nil }
+            let id = clean(c["id"], 48)
+            guard ManageOp.modelOK(id), seen.insert(id).inserted else { return nil }
+            return Choice(id: id, name: Texts0.nonEmpty(clean(c["name"], 48)) ?? id)
+        }
+        if !seen.contains(now) { list.append(Choice(id: now, name: now)) }
+        choices = list
+    }
 }
 
 /// 一个账号最近一次的出口检测（宿主的 `net`，取自 PROTOCOL 3.3 的 health：不带出口 IP、运营商、节点、说明）：结果、不可用的地区、纯净度、

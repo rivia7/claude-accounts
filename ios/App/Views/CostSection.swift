@@ -3,8 +3,8 @@ import SwiftUI
 
 /// 账号页的「折合金额」（Mac App 的 CostSection）：按官方 API 的价格把这个账号用掉的 token 折成美元（不是实际花费）：所有设备加起来，
 /// 或者只算设备菜单里选的那一台（用过它的有两台以上时才有菜单；和折合金额页共用一个设置）。按周还是按天（也和折合金额页共用），
-/// 一张柱状图（右边是纵轴的刻度；点一根柱子，下面那一行换成那一项的金额、请求数），图下面一行是本周 / 平均 / 合计 / 缓存命中；开始时
-/// 还没有记录的那一项颜色浅（图例）；按模型的（cca 排在前面的几个，其余的算「其他」：金额、请求数、缓存命中率）、没有公开价格的模型；
+/// 一张柱状图（右边是纵轴的刻度；点一根柱子，下面那一行换成那一项的金额、请求数），图下面一行是本周 / 平均 / 合计 / 缓存命中，再下面
+/// 是这一周 / 今天（点了柱子时是那一项）的 token（看所有设备时；Mac App 显示细节时那一行）；开始时还没有记录的那一项颜色浅（图例）；按模型的（cca 排在前面的几个，其余的算「其他」：金额、请求数、缓存命中率）、没有公开价格的模型；
 /// 账号太多、电脑没放按模型、按设备的时说一句；同步的状态。从几月几日开始有记录、按谁的价格折算、价格表的日期、多久以前统计的一直写在最下面
 struct CostSection: View {
     @Environment(AppModel.self) private var model
@@ -114,6 +114,12 @@ struct CostSection: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if all, let p = hit ?? bars.last(where: \.current), let line = Texts.costPeriodTokens(p, picked: hit != nil, days: days, now: now) {
+                    Text(line)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if bars.contains(where: { $0.partial && $0.cents > 0 }) { CostPartialLegend() }
             } else {
                 Text(Texts.costNoUsage(device, days: days))
@@ -122,7 +128,7 @@ struct CostSection: View {
             }
             if let models = c.models, models.contains(where: { !$0.range(days: days).isEmpty }) {
                 Divider()
-                CostModelList(models: models, days: days, other: CostChart.modelOther(c, days: days))
+                CostModelList(models: models, days: days, other: CostChart.modelOther(c, days: days), review: host?.costReview?.model)
             }
             if all, let u = Texts.costUnpriced(full.unpricedModels, requests: full.unpricedRequests) {
                 Text(u)

@@ -277,7 +277,8 @@ private struct DeskWorkMark: View {
                 }
             }
             .markStyle(place)
-            .help(Texts.working(app: e.app, appLabel: model.appLabel(e.account.tool), sessions: e.sessions, since: e.since, now: now))
+            .help(Texts.working(app: e.app, appLabel: model.appLabel(e.account.tool), sessions: e.sessions, since: e.since, now: now,
+                                usd: e.usd, usdSessions: e.usdSessions))
         }
     }
 }

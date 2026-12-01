@@ -80,7 +80,7 @@ final class DemoBackend: Backend {
     }
 
     /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
-    /// （改成那个 Team 给的）、排序、远程会话的开关照着改；重置额度、一起恢复默认别名先问一句（和真的 cca 问的一样），同意了才做
+    /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关照着改；重置额度、一起恢复默认别名先问一句（和真的 cca 问的一样），同意了才做
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
         try? await Task.sleep(for: .milliseconds(800))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
@@ -91,6 +91,10 @@ final class DemoBackend: Backend {
             break
         case .remote(let on):
             tweaks.remote[peer.pid] = on
+        case .costLine(let on):
+            tweaks.costLine[peer.pid] = on
+        case .costReview(let m):
+            tweaks.costReview[peer.pid] = m
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
             tweaks.names[a] = t.isEmpty ? nil : t
@@ -239,7 +243,7 @@ enum DemoAccounts {
             // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
             let o = orphan(now, name: "studio-mac")
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": (o["sum"] as? [Int])?.last ?? 0,
-                           "me": studio, "orphan": o]
+                           "me": studio, "orphan": o, "sessions": sessions(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
                            "joined": (now - 40 * 86400).rounded()]
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
@@ -247,8 +251,10 @@ enum DemoAccounts {
             doc["remote"] = tweaks.remote[pid] ?? true
             doc["allow"] = "control"
             doc["manage"] = true
+            doc["cost_line"] = tweaks.costLine[pid] ?? true
+            doc["cost_review"] = tweaks.reviewDoc(pid)
         default:
-            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air]
+            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
                            "host": host, "joined": (now - 9 * 86400).rounded()]
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
@@ -294,7 +300,9 @@ enum DemoAccounts {
     private static func work(_ now: Double) -> [String: Any] {
         let weekly = now + 3 * 86400 + 4 * 3600
         return ["id": id(1), "aid": aid(1), "tool": "claude", "name": "工作", "kind": "oauth", "login": "logged_in", "plan": "Ultra",
-                "tier": "premium", "busy": true, "app": true, "cli": 2, "since": (now - 2 * 3600 - 640).rounded(), "color": "#8E4EC6", "badge": "工",
+                "tier": "premium", "busy": true, "app": true, "cli": 2, "since": (now - 2 * 3600 - 640).rounded(), "usd": 1286, "color": "#8E4EC6", "badge": "工",
+                // 「工作」那个远程会话（Demo 的会话列表里编号全是 1 的）这次花了多少
+                "ss": [String(repeating: "1", count: 32): 905],
                 "team": "示例 Team",
                 // 两个 Team 都给了它别名（恢复默认别名时先选用哪个）
                 "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"], ["id": team(2), "name": "书房组", "alias": "书房-1"]],
@@ -360,7 +368,8 @@ enum DemoAccounts {
 
     /// 折合金额（美元换成美分，和 cca 放上来的一样；docs/dev/remote.md「手机上的账号」）：按周 13 项（最后一项是这一周，到 weekEnd 为止）、
     /// 按天 30 项（最后一项是今天）。base 是工作日平均每天多少美元（周末少一些），有记录的是最近 n 周（头一周只记了后几天：颜色浅的那一项）；
-    /// 合计、平均照 cca 的算法（平均算过完的、开始有记录以后的那几项）。请求数差不多 4 美分一次，读缓存的 token 照 hit。models 是各占多少
+    /// 合计、平均照 cca 的算法（平均算过完的、开始有记录以后的那几项）。请求数差不多 4 美分一次，读缓存的 token 照 hit（每一项、每个模型的
+    /// 四样 token 也照它）。models 是各占多少
     /// （模型、占多少、暂按哪个模型的价格）；unpriced 是没有公开价格的模型（只计请求数：按周、按天最后几项各几次）；devices 是用过它的设备
     /// （3.8.0 起总是带着：只有一台时没有它自己的那一份，两台以上时每台带它的金额、平均、缓存命中率、按模型的，各项围着给的比例上下摆一点）
     private static func cost(_ base: Double, weeks n: Int, weekEnd: Double, now: Double, seed: Double, hit: [Double],
@@ -406,6 +415,11 @@ enum DemoAccounts {
         func onlyTail(_ count: Int, _ tail: [Int]) -> [Int] { requests(Array(repeating: 0, count: count), tail) }
         /// 读缓存的、输入的 token（一美分差不多 2,000 个输入的 token）
         func tokens(_ c: Int, _ h: Double) -> [Int] { [Int((Double(c * 2000) * h).rounded()), c * 2000] }
+        /// 一项的四样 token（输入、输出、缓存读、缓存写）：读缓存的和上面一样，没走缓存的那一部分大多是缓存写，输出差不多是输入的百分之一
+        func four(_ c: Int, _ h: Double) -> [Int] {
+            let all = Double(c * 2000), read = (all * h).rounded(), rest = all - read
+            return [Int((rest * 0.2).rounded()), Int((all * 0.012).rounded()), Int(read), Int((rest * 0.8).rounded())]
+        }
         let (wAvg, wN) = average(weeks, weekStarts), (dAvg, dN) = average(days, dayStarts)
         let wSum = weeks.reduce(0, +), dSum = days.reduce(0, +)
         let c = Calendar.current.dateComponents([.year, .month, .day], from: today)
@@ -415,6 +429,7 @@ enum DemoAccounts {
             "days": days, "day_end": dayEnd.rounded(), "sum": [wSum, dSum], "average": [wAvg, dAvg], "average_n": [wN, dN], "cache_hit": hit,
             "day_date": String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0),
             "req": [requests(weeks, uw), requests(days, ud)], "hit_tokens": [tokens(wSum, hit[0]), tokens(dSum, hit[1])],
+            "tk": [weeks.map { four($0, hit[0]) }, days.map { four($0, hit[1]) }],
         ]
         /// 一个模型一行（占这个账号的 share、这台设备占 part）：金额、请求数、缓存命中率（围着账号的上下摆一点），整个账号的带 token
         func modelRow(_ i: Int, _ m: (String?, Double, String?), part: (Double, Double) = (1, 1), tokens withTokens: Bool = true) -> [Any] {
@@ -423,7 +438,7 @@ enum DemoAccounts {
             let h = [min(hit[0] + (i % 2 == 0 ? 0.004 : -0.011), 1), min(hit[1] + (i % 2 == 0 ? 0.003 : -0.009), 1)]
             var row: [Any] = [name ?? NSNull(), wc, dc, priced ?? NSNull(), [Int((Double(wc) / 4).rounded()), Int((Double(dc) / 4).rounded())],
                               [0, 0], h]
-            if withTokens { row.append([tokens(wc, h[0]), tokens(dc, h[1])]) }
+            if withTokens { row.append(contentsOf: [[tokens(wc, h[0]), tokens(dc, h[1])], [four(wc, h[0]), four(dc, h[1])]] as [Any]) }
             return row
         }
         if !models.isEmpty || unpriced != nil {
@@ -464,11 +479,42 @@ enum DemoAccounts {
         return out
     }
 
+    /// 那台电脑上最近的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
+    /// 模型]，最后使用的在前）：工作室的 Mac mini 上四个（有一个按同系列估算的新模型、一个认不出是哪个账号的），MacBook Air 上两个（一个补上了
+    /// 一部分、一个都没有公开价格）
+    private static func sessions(_ pid: String, now: Double) -> [[Any]] {
+        func row(_ tool: String, _ account: Int?, _ dir: String?, _ first: Double, _ last: Double, _ cents: Int, _ requests: Int,
+                 _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]]) -> [Any] {
+            [tool, account.map { id($0) as Any } ?? NSNull(), dir ?? NSNull(), (now - first).rounded(), (now - last).rounded(), cents, requests,
+             tokens, mark, gap, unpriced, models]
+        }
+        func model(_ name: String, _ cents: Int, _ requests: Int, unpriced: Int = 0, pricedAs: String? = nil) -> [Any] {
+            [name, cents, requests, unpriced, pricedAs ?? NSNull()]
+        }
+        if pid.hasPrefix("a1") {
+            return [
+                row("claude", 1, "~/srv/api", 2 * 3600 + 640, 90, 1243, 186, [41230, 98211, 8_233_190, 412_003],
+                    models: [model("claude-opus-5-5", 1190, 160), model("claude-haiku-4-5", 53, 26)]),
+                row("codex", 2, "~/notes", 25 * 60, 300, 186, 40, [30000, 12000, 50000, 0], models: [model("gpt-6-astra", 186, 40)]),
+                row("claude", 3, "~/Projects/docs", 50 * 60, 1200, 320, 54, [120_000, 45000, 2_400_000, 160_000], mark: 1,
+                    models: [model("claude-sonnet-5-6", 300, 50, pricedAs: "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)]),
+                row("claude", nil, nil, 9 * 86400, 9 * 86400 - 300, 2, 3, [3000, 300, 0, 0], models: [model("claude-haiku-4-5", 2, 3)]),
+            ]
+        }
+        return [
+            row("claude", 4, "~/Projects/site", 86400 + 3600, 86400 - 1800, 905, 120, [88000, 61000, 5_100_000, 230_000], gap: 120,
+                models: [model("claude-opus-5-5", 905, 120)]),
+            row("codex", 6, "~/scratch", 3 * 86400, 3 * 86400 - 2400, 0, 2, [2000, 400, 0, 0], mark: 2, unpriced: 2,
+                models: [model("gpt-new-9", 0, 2, unpriced: 2)]),
+        ]
+    }
+
     /// 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、token）
     private static func orphan(_ now: Double, name: String) -> [String: Any] {
         var o = cost(1.4, weeks: 7, weekEnd: calendarWeekEnd(now), now: now, seed: 5.3, hit: [0.71, 0.69])
         o["req"] = nil
         o["hit_tokens"] = nil
+        o["tk"] = nil
         o["name"] = name
         return o
     }
@@ -525,12 +571,24 @@ enum DemoAccounts {
 }
 
 /// 演示里远程管理改过的：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 → 编号的先后）、重置过额度的
-/// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关（电脑 → 开没开）
+/// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、自动审查的等效模型（电脑 → 模型名）
 struct DemoTweaks {
     var names: [String: String] = [:]
     var order: [String: [String]] = [:]
     var resets: [String: Double] = [:]
     var remote: [String: Bool] = [:]
+    var costLine: [String: Bool] = [:]
+    var costReview: [String: String] = [:]
+
+    /// 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的
+    func reviewDoc(_ pid: String) -> [String: Any] {
+        let ids = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
+                   "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.3-codex"]
+        let names = ["GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.1 Sol", "GPT-6 Astra", "GPT-6.1 Terra", "GPT-6 Sol", "GPT-6 Luna", "GPT-5.6 Sol",
+                     "GPT-5.6 Terra", "GPT-5.6 Luna", "GPT-5.3 Codex"]
+        return ["model": "codex-auto-review", "as": costReview[pid] ?? "gpt-6-luna", "default": "gpt-6-luna",
+                "choices": zip(ids, names).map { ["id": $0, "name": $1] }]
+    }
 
     func apply(_ accounts: [[String: Any]], pid: String, now: Double) -> [[String: Any]] {
         var out = accounts.map { a -> [String: Any] in

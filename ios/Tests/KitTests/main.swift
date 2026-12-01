@@ -240,6 +240,13 @@ if let st = v["status"] as? [String: Any] {
     let we = jsonNumber(wc["week_end"]) ?? 0, de = jsonNumber(wc["day_end"]) ?? 0
     let first = s?.accounts.first
     check(first?.appOpen == true && first?.cliSessions == 2 && first?.cliSince == jsonNumber(wc["cli_since"]), "在用什么：\(String(describing: first))")
+    check(first?.usdCents == 342 && first?.usdSessions == 1 && s?.costLine == true,
+          "本次金额（分）、两个会话里一个记下了，状态栏金额的开关：\(String(describing: first?.usdCents)) \(String(describing: s?.costLine))")
+    let rv = s?.costReview
+    check(rv?.model == "codex-auto-review" && rv?.pricedAs == "gpt-6-astra" && rv?.defaultModel == "gpt-6-luna"
+          && rv?.choices.map(\.id) == ["gpt-6.2-astra", "gpt-6-luna", "gpt-6-astra"] && rv?.choices.first?.name == "GPT-6.2 Astra"
+          && rv?.choices[1].name == "gpt-6-luna" && rv.map { Texts0.nonEmpty($0.choices[2].name) } == "gpt-6-astra",
+          "自动审查的等效模型（不像模型名的、重复的不要；没写名字的用模型名；现在按的那个不在能选的里面时补上）：\(String(describing: rv))")
     if let c = first?.cost {
         check(c.weeks.map(\.cents) == [0, 1250, 4800, 483] && c.weeks.map(\.partial) == [true, true, false, false]
               && c.weeks.map(\.current) == [false, false, false, true] && c.weeks.last?.endEpoch == we && c.weeks[2].startEpoch == we - 288 * 3600
@@ -253,13 +260,22 @@ if let st = v["status"] as? [String: Any] {
         check(c.weeks.map(\.requests) == [1, 2, 3, 4] && c.weeks.map(\.unpricedRequests) == [0, 0, 1, 0] && c.days.map(\.requests) == [0, 5, 6]
               && c.days.map(\.date) == ["2026-10-30", "2026-10-31", "2026-11-01"] && c.weeks.allSatisfy({ $0.date == nil }),
               "每一项的请求数（从后往前对齐）、按天的日期（照今天往前数）：\(c.days)")
+        let big = CostTokens(input: 120334, output: 802112, cacheRead: 210334112, cacheWrite: 4011223)
+        check(c.weeks.map(\.tokens) == [nil, CostTokens(input: 10, output: 20, cacheRead: 30, cacheWrite: 40), nil, big]
+              && c.days.map(\.tokens) == [CostTokens(input: 5, output: 6, cacheRead: 7, cacheWrite: 8), nil, nil] && big.total == 215_267_781,
+              "每一项的 token（从后往前对齐；不是四个数的不要）：\(c.weeks.map(\.tokens)) \(c.days.map(\.tokens))")
+        check(CostTokens(json: [-3, 1.6, 2, 0]) == CostTokens(input: 0, output: 2, cacheRead: 2, cacheWrite: 0) && CostTokens(json: [1, 2, 3]) == nil
+              && CostTokens(json: [1, 2, 3, "x"] as [Any]) == nil && CostTokens(json: [1e16, 0, 0, 0]) == nil, "四样 token：负的算 0、四舍五入，太大、不是数的不要")
         check(c.hitBaseWeeks == CostHitBase(read: 973, input: 1000) && c.hitBaseDays == nil && c.hitBase(days: false)?.ratio == 0.973
               && c.unpricedModels == ["codex-auto-review"] && c.unpricedRequests == 1, "token 的底数、没有公开价格的模型")
         let m0 = c.models?.first, m2 = c.models?.last
         check(c.models?.map(\.name) == ["claude-opus-5-5", nil, "claude-haiku-5-6"] && c.models?.map(\.pricedAs) == [nil, nil, "claude-haiku-5-5"]
-              && m0?.weeks == CostModelRange(cents: 5000, requests: 30, cacheHit: 0.97, hitBase: CostHitBase(read: 97, input: 100))
-              && m0?.days == CostModelRange(cents: 400, requests: 4, cacheHit: 0.5, hitBase: CostHitBase(read: 1, input: 2))
-              && c.models?[1].weeks == CostModelRange(cents: 1533) && m2?.weeks.allUnpriced == true && m2?.days.isEmpty == true,
+              && m0?.weeks == CostModelRange(cents: 5000, requests: 30, cacheHit: 0.97, hitBase: CostHitBase(read: 97, input: 100),
+                                             tokens: CostTokens(input: 20, output: 5, cacheRead: 80, cacheWrite: 1))
+              && m0?.days == CostModelRange(cents: 400, requests: 4, cacheHit: 0.5, hitBase: CostHitBase(read: 1, input: 2),
+                                            tokens: CostTokens(input: 1, output: 2, cacheRead: 3, cacheWrite: 4))
+              && c.models?[1].weeks == CostModelRange(cents: 1533) && m2?.weeks.allUnpriced == true && m2?.days.isEmpty == true
+              && m2?.weeks.tokens == nil,
               "按模型的（以前的 cca 给的三样也认）：\(String(describing: c.models))")
         check(c.devices.map(\.name) == ["studio-mac", "office-imac"] && c.devices.map(\.me) == [true, false] && c.devices.map(\.stale) == [false, true]
               && c.devices.first?.syncedEpoch == now - 60 && c.devices.last?.syncedEpoch == nil && c.devices.map(\.key) == ["0123456789abcdef", ""],
@@ -267,7 +283,8 @@ if let st = v["status"] as? [String: Any] {
         let dd = c.devices.first?.detail
         check(dd?.weeks.map(\.cents) == [0, 0, 1250, 3750] && dd?.weeks.map(\.startEpoch) == c.weeks.map(\.startEpoch) && dd?.days.map(\.cents) == [0, 0, 400]
               && dd?.days.map(\.date) == c.days.map(\.date) && dd?.weeksTotal == 5000 && dd?.averageWeek == 3750 && dd?.cacheHitWeeks == 0.9
-              && dd?.hitBaseWeeks == nil && dd?.models?.first?.weeks.requests == 20 && dd?.weeks.allSatisfy({ $0.requests == 0 }) == true
+              && dd?.hitBaseWeeks == nil && dd?.models?.first?.weeks.requests == 20 && dd?.weeks.allSatisfy({ $0.requests == 0 && $0.tokens == nil }) == true
+              && dd?.models?.first?.weeks.tokens == nil
               && c.devices.last?.detail == nil, "一台设备上的那一份（起止照账号的，金额从后往前对齐）：\(String(describing: dd))")
         check(c.scoped(nil) == c && c.scoped("0123456789abcdef") == dd && c.scoped("ffffffffffffffff") == nil && c.used(by: "0123456789abcdef")
               && !c.used(by: ""), "看一台设备")
@@ -276,6 +293,9 @@ if let st = v["status"] as? [String: Any] {
     }
     let bob = s?.accounts.first { $0.name == "bob" }
     check(bob != nil && bob?.cost == nil && bob?.appOpen == false && bob?.cliSessions == 0 && bob?.cliSince == nil, "没有折合金额、没在用的账号")
+    check(bob?.usdCents == nil && bob?.usdSessions == 0, "没在用的不认 usd：\(String(describing: bob?.usdCents))")
+    check(first?.sessionCents == [String(repeating: "ab", count: 16): 125] && bob?.sessionCents.isEmpty == true,
+          "远程会话各花了多少（分；编号不像、负的不要）：\(String(describing: first?.sessionCents))")
     // 出口检测、为什么用不了、第三方 API 的模型、哪个 Team 给的、套餐过时（status.rs 的 net_of、why_of、row_of、usage_of）：清理过的样子，
     // App 照它算的那几样（AccountMood 用的：算数的那一份、出口有问题、可能泄露）
     let wm = st["want_more"] as? [String: Any] ?? [:]
@@ -310,6 +330,35 @@ if let st = v["status"] as? [String: Any] {
     check(s?.cost?.me == "fedcba9876543210" && s?.cost?.orphanName == "studio-mac" && orphan?.weeks.map(\.cents) == [0, 0, 0, 312]
           && orphan?.days.map(\.cents) == [0, 12, 300] && orphan?.days.last?.date == "2026-11-01" && orphan?.averageDay == 6
           && orphan?.devices.isEmpty == true, "这台电脑的编号、它自己认不出账号的用量：\(String(describing: s?.cost))")
+    // 这台电脑上最近的会话（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
+    // token 不是四个数的不要，没有记号、认不出的记号是 0；模型只看前 3 项、不像样的不要（"bad"、["x", 1]），名字清理过；补上的、没算钱的
+    // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）
+    let wantSessions = [
+        HostSession(tool: "claude", account: String(repeating: "a", count: 16), dir: "~/work/app", firstEpoch: now - 7200, lastEpoch: now - 60,
+                    cents: 1243, requests: 186, tokens: CostTokens(input: 41230, output: 98211, cacheRead: 8233190, cacheWrite: 412003), mark: 1,
+                    gapCents: 41, unpricedRequests: 2,
+                    models: [HostSessionModel(name: "claude-sonnet-5-6", cents: 900, requests: 20, pricedAs: "claude-sonnet-5-5")],
+                    index: 0),
+        HostSession(tool: "codex", account: nil, dir: nil, firstEpoch: now - 90000, lastEpoch: now - 86400, cents: 185, requests: 40,
+                    tokens: CostTokens(input: 30000, output: 12000, cacheRead: 50000, cacheWrite: 0), index: 1),
+        HostSession(tool: "agy", account: nil, dir: nil, firstEpoch: now - 100, lastEpoch: now - 100, cents: 0, requests: 2, tokens: nil, mark: 2,
+                    index: 5),
+        HostSession(tool: "claude", account: nil, dir: "~/y", firstEpoch: now - 300, lastEpoch: now - 200, cents: 7, requests: 1,
+                    tokens: CostTokens(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), index: 6),
+    ]
+    let gotSessions = s?.cost?.sessions ?? []
+    check(gotSessions == wantSessions && s?.cost?.sessionsLeftOut == false
+          && gotSessions.map(\.estimated) == [true, false, false, false] && gotSessions.map(\.allUnpriced) == [false, false, true, false],
+          "最近的会话：\(gotSessions)")
+    // 会话里的一个模型：没写名字的（""）照样要，请求都没算钱的是 allUnpriced；名字不是字符串、不到四样的不要
+    let unpricedModel = HostSessionModel(json: ["", 0, 2, 2, NSNull()] as [Any])
+    check(unpricedModel == HostSessionModel(name: "", cents: 0, requests: 2, unpricedRequests: 2) && unpricedModel?.allUnpriced == true
+          && HostSessionModel(json: [1, 0, 2, 2] as [Any]) == nil && HostSessionModel(json: ["m", 0, 2] as [Any]) == nil
+          && HostSessionModel(json: ["m", 3, 2, 2] as [Any])?.allUnpriced == false,
+          "会话里的模型：\(String(describing: unpricedModel))")
+    let nosess = statusOpen(statusKeys(p), pid: pid, st["nosess"], age: 0, received: now)
+    check(nosess != nil && nosess?.cost?.sessions == [] && nosess?.cost?.sessionsLeftOut == true && nosess?.cost?.pricesDate == "2026-11-01",
+          "太长时不带最近的会话：\(String(describing: nosess?.cost?.sessionsLeftOut))")
     // 以前的 cca 放的没压过的照样认；解出来超过 4 MiB 的不要
     let plain = statusOpen(statusKeys(p), pid: pid, st["plain"], age: 0, received: now)
     check(plain != nil && plain?.accounts.map(\.name) == s?.accounts.map(\.name) && plain?.cost == s?.cost, "没压过的：\(String(describing: plain?.machine))")
@@ -322,7 +371,8 @@ if let st = v["status"] as? [String: Any] {
     check(lean != nil && lean?.cost == nil && lean?.costLeftOut == true && lean?.weeksLeftOut == true && lean?.team == nil,
           "放不下时不带折合金额、每周用量：\(String(describing: lean?.costLeftOut))")
     check(lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view"
-          && lean?.problems.count == 4, "放不下时那台电脑那几样照样带着")
+          && lean?.problems.count == 4 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview,
+          "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
     for bad in ["forged", "dir", "note", "v2"] {
         check(statusOpen(statusKeys(p), pid: pid, st[bad], age: 0, received: now) == nil, "账号的状态不认：\(bad)")
@@ -458,7 +508,13 @@ func mp(_ op: ManageOp) -> String? { op.payload.map { String(decoding: $0, as: U
 check(mp(.usage(tool: nil, account: nil)) == #"{"v":1,"op":"usage"}"#, "MANAGE：查用量（不说哪个）")
 check(mp(.usage(tool: "codex", account: macc)) == #"{"v":1,"op":"usage","k":"codex","a":"0011223344556677"}"#, "MANAGE：查一个账号的用量")
 check(mp(.cost) == #"{"v":1,"op":"cost"}"# && mp(.remote(on: false)) == #"{"v":1,"op":"remote","on":false}"#
-      && mp(.remote(on: true)) == #"{"v":1,"op":"remote","on":true}"#, "MANAGE：统计折合金额、开关远程会话")
+      && mp(.remote(on: true)) == #"{"v":1,"op":"remote","on":true}"#
+      && mp(.costLine(on: true)) == #"{"v":1,"op":"cost_line","on":true}"# && mp(.costLine(on: false)) == #"{"v":1,"op":"cost_line","on":false}"#,
+      "MANAGE：统计折合金额、开关远程会话、开关状态栏里的本次金额")
+check(mp(.costReview(model: "gpt-6.2-astra")) == #"{"v":1,"op":"cost_review","m":"gpt-6.2-astra"}"#
+      && mp(.costReview(model: "GPT-6")) == nil && mp(.costReview(model: "")) == nil && mp(.costReview(model: "a\"b")) == nil
+      && mp(.costReview(model: "-x")) == nil && mp(.costReview(model: String(repeating: "a", count: 49))) == nil,
+      "MANAGE：换自动审查的等效模型（不像模型名的不发）")
 check(mp(.rename(account: macc, alias: " 主力 \"a\\b\"\u{3000}")) == #"{"v":1,"op":"rename","a":"0011223344556677","n":"主力 \"a\\b\""}"#,
       "MANAGE：改别名（去掉首尾的空白、转义）")
 check(mp(.rename(account: macc, alias: "  ")) == #"{"v":1,"op":"rename","a":"0011223344556677","n":""}"#, "MANAGE：空的别名是去掉别名")

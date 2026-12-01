@@ -100,7 +100,8 @@
     resume、fork、agents 算，带值的选项照 `CODEX_VALUES` 跳过它的值）启动时在用户参数前面加 `-c notify=["<cca>", "_remote-hook", "--codex"]`
     （`codex_launch_args`，经 bash 的 `py launch-args 键 [--hosted] -- 用户参数` 进 `LAUNCH_ARGS`；用户自己的 -c 排在后面，同名的照用户的）：一轮做完了
     Codex 起它，JSON（`{"type": "agent-turn-complete", "cwd", "last-assistant-message", …}`）加在最后，`hook.rs` 的 `codex_hook` 推
-    「Codex 做完了」+ 最后一条回复的第一行（`line`、`clip`，同 Claude Code；没有时「这一轮做完了」）。账号的 config.toml（一般链到共享的那一份）里
+    「Codex 做完了」+ 最后一条回复的第一行（`line`、`clip`，同 Claude Code；没有时「这一轮做完了」）；状态栏里的本次金额开着时
+     `"--codex"` 后面再跟 `"--run", 账号目录名, cca 的进程号`，推完再照会话记录算本次（docs/dev/cost.md「状态栏里的本次金额」）。账号的 config.toml（一般链到共享的那一份）里
     有用户自己的 notify（字符串数组）时经 `--then <它的 JSON 数组>` 接着起它（同一份 JSON 加在最后，不等它）；有但不是字符串数组、config.toml
     读不了时什么都不加（不顶掉它）。放进会话宿主时（`--hosted`：bash 的 `HOSTCMD` 不空）再加 `tui.notifications=["approval-requested",
     "plan-mode-prompt", "async-question"]`、`tui.notification_method="osc9"`、`tui.notification_condition="always"`（`CODEX_NOTIFY_TUI`）：
@@ -250,7 +251,7 @@
   换票据、连数据端口、握手，之后和本机接入是同一个循环，只是路不一样（`Wire`：socket 或者加密的通道）。对面证明不了它有 P 就什么都不发。
   那边只让看时先说一句、按键不送。退出码多一个 66：经服务器接入没成（连不上、那台机器不在线、对不上密钥）
 - `cca remote list` 先列这台机器上的，再列配对过的机器上的（要问服务器；没配对过就不问，没问到的原因写到 stderr，不影响前一半）；
-  `--local` / `--far` 只要一半。`cca restore` 查有没有开着的会话用 `--local`（不联网）
+  `--local` / `--far` 只要一半。`cca restore` 查有没有开着的会话用 `--local`（不联网）。这台机器上的会话记下了本次的（cost.md「状态栏里的本次金额」）那一行最后带「本次 $x」（`--json` 里是 `usd`）
 - 对方写的、服务器转交的文字（机器名、文件夹、账号名）显示之前去掉控制字符、限制长度（`far::clean`）
 - 服务器的数据端口是一条线程管所有连接：哪一条连接上出了没料到的错只断开它自己（`Relay.oops`），控制连接上只发不收的、
   帧不对的断开；一大块小帧不逐帧挪缓冲区（`Decoder` 也是：那样是平方级的，一个接入方能拖住转接它的进程）
@@ -292,7 +293,7 @@
 
 接口在 `macos/PROTOCOL.md` 第 9 节（`hello.remote`、`cca remote list --json`、配对的提问会话、界面里的终端），这里写 App 那一头怎么做的和为什么。
 
-- cca 这一头给 App 加的：`cca remote list [--local] --json`（`manage.rs` 的 `list_doc`：没问到服务器不算失败，原因放进 `errors`）；
+- cca 这一头给 App 加的：`cca remote list [--local] --json`（`manage.rs` 的 `list_doc`：没问到服务器不算失败，原因放进 `errors`；这台机器上的会话记下了本次时带 `usd`）；
   `remote end <会话的 id>` 结束这台机器上的一个会话（先发 `consent.remote_end`，同意后重跑才结束，做完是 `remote_updated`；`hello.remote_end`
   告诉 App 有这一条）；`remote pair` 能在提问会话里走（`remote_pair_run`：辅助程序 `remote-pair-show` 在后台跑，它的 stdout 先是 `code 配对码`、配好以后是 `peer 名字`，
   接到只有自己能读的临时文件里；bash 把配对码发成一页只显示的字段（题号 `remote.pair`），然后一圈圈地 `gui_answer_wait … 2` 只为了 App
@@ -541,7 +542,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 
 **谁放、什么时候放。** 辅助程序的 `remote-status`（`cli/src/cmd/remote/status.rs`；bash 的 `_remote-status`，在后台跑，`CCA_RO=1`：和
 `_gui state` 一样只在内存里对账、不说话）。`status_kick` 起它：查完用量（`usage-render` 的最后：`cca usage`、App 定时查的都经过这里）、配好一个手机、
-改了手机能不能接入（`remote-allow`）以后；没有手机的配对时什么都不起。同时只有一个在跑（`status.lock`），跑着的时候又有人叫（`status.again`）
+改了手机能不能接入（`remote-allow`）、状态栏里的本次金额变了（`meter/claude.rs` 的 `due_kick`：最多每分钟一次，被挡住的那一次带 `--after 秒` 排到那时）以后；没有手机的配对时什么都不起。同时只有一个在跑（`status.lock`），跑着的时候又有人叫（`status.again`）
 它跑完再来一轮。每个手机的配对各放一份：
 - 内容取自 `_gui state` 的那一份快照（`gui_snapshot(false)`：不读路由器端的代码、不算同步摘要），三个工具的账号照账号表的先后。装没装（`can_why` 的
   `app_missing`、`tool_missing`）照 bash 找到的命令、App、Chrome：`_remote-status` 和 `_gui state` 一样先 `gui_env` 把它们放进 `CCA_GUI_*`——3.8.0 和以前的版本少了这一步，
@@ -554,14 +555,16 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 记着的在 `~/.cca/remote/status.json`（600）：`{"v":1,"pids":{配对编号:{"sum","put","old","noted"}}}`，`noted` 是推过的“用完了”
   （`{账号编号/窗口: 这一轮的时间}`）；没有邮箱、名字。配对表里没有了的配对下一轮忘掉
 
-**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"off"?,"at"}`
+**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"off"?,"at"}`
 - `machine`：和会话的说明里的一样（短主机名，`peers::machine_name`）；`at`：放的时间；`off`：不让接入了（`accounts` 是空的）
 - 这台电脑的几样（`host_of`；少放账号时照样带着）：`cca`（cca 的版本）、`update`（有新版本：下面「电脑那头另查的」）、`remote`（「远程会话」的开关：之后启动的会话放不放进
-  会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
+  会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`cost_line`（「状态栏里显示本次金额」的开关，PROTOCOL 2.2 的
+  `config.cost_line`：远程管理的「⋯」里开关它，docs/dev/cost.md「状态栏里的本次金额」；旧版的 cca 不给）、`cost_review`（Codex 的自动审查按哪个模型的价格折算，PROTOCOL 2.2 的
+  `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号
-- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?}`
+- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?}`
   - `id`：这个配对里的账号编号，`usage_tag(P, "acct\0" 工具 "\0" 账号目录名)`（`usage_tag(P, x)` 是 `hex(HMAC(P, "cca-remote/v1/usage\0" x))` 的前 16 个字符）：
     换别名不变，别的配对、服务器认不出是哪个账号。`aid`：会话的说明里的同一个账号摘要（这个 Team 的盐、账号表的键，`far::aid_of`），手机照它把会话
     放到账号下面
@@ -572,23 +575,30 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - `weeks`（没有是 null）：每周用量（PROTOCOL 2.2 的 `usage_weeks`）：`{since_epoch, weeks:[{start_epoch, end_epoch, used_percent, resets, current, partial}], summary}`
   - `weeks_groups`（Antigravity 按组记的每周用量，PROTOCOL 2.2 的 `usage_weeks_groups`；没有时不带，`groups_of`）：最多 4 组，每组 `{id, name}` 加上 `weeks` 那几项；手机的账号页每组一节、用量统计页每组一行
   - `app`、`cli`、`since`（只在在用时有，`row_of`）：桌面 App 开着（true）、命令行里经 cca 启动的会话有几个、最早那个从什么时候开始（总览的卡片、账号页那一句）
+  - `usd`、`usd_n`（`row_of`，只在命令行里在用、状态栏记下了时有）：这几个会话这次合计花了多少（美分；PROTOCOL 2.2 的 `cli.usd`：Claude Code、agy 的状态栏和 Codex 的 notify 记下的，
+    docs/dev/cost.md「状态栏里的本次金额」）；不是每个会话都记下了时 `usd_n` 是记下了的几个（`cli.usd_sessions`）。手机照 Mac 的 `Texts.working` 接在那一句后面：
+    「终端里 2 个会话，已 12 分钟，本次 $3.42」「…，其中 1 个本次 $1.25」
+  - `ss`（`row_of`，有放进会话宿主的会话记下了时）：那几个会话各花了多少（`{会话编号: 分}`，`cli.hosted` 来的，最多 20 个；少放每周用量时一起拿掉）：手机的会话列表照会话编号接在那一行后面（CcaRemoteKit 的 `sessionCents`）
   - `team_aliases`（3.8.6 起；只给能远程管理的手机，别的手机看不到这个账号在别的 Team 里叫什么；没有 Team 给它别名时不带）：「恢复默认别名」能改回的那几个
     （PROTOCOL 2.2 账号的 `team_aliases`，照加入 Team 的先后），每项 `{id, name, alias, same?, locked?}`：`id` 是按配对算的 Team 的编号 `team_tag`
     （`usage_tag(P, "team\0" Team 的编号)`：手机只拿来发回去，launch.md「远程管理」），`name` 是 Team 的名字、`alias` 是它给的别名，`same`：账号表里就是它，`locked`：它锁定了别名
   - `cost`（还没有记录、折合金额关着时没有，`cost_of`）：账号的折合金额（PROTOCOL 2.2 的 `cost`），金额都是美分的整数：
     `{"since","weeks":[…],"week_end","week_hours":[…],"days":[…],"day_end","day_date"?,"sum":[按周, 按天],"average":[…],"average_n":[…],"cache_hit":[…],"hit_tokens",
-    "sync"?,"missing"?,"missing_names"?,"req"?,"unpriced"?,"unpriced_models"?,"unpriced_n"?,"models"?,"devices"?}`。
+    "sync"?,"missing"?,"missing_names"?,"tk"?,"req"?,"unpriced"?,"unpriced_models"?,"unpriced_n"?,"models"?,"devices"?}`。
     按周的（最多 13 项，最后一项是这一周）、按天的（30 项，最后一项是今天）只给金额，起止由手机照 `week_end` / `day_end` 和 `week_hours`（各项几个小时，
     换了切法的那一项不是 168）首尾相接往前推，按天的日期照 `day_date`（cca 给的那台电脑上今天的日期）往前数；哪几项开始时还没有记录由手机照 `since` 算
     （晚于这一项开始，和 cca 的 `partial` 一样）；合计照 cca 算好的给（各项四舍五入到分再加会差一两分）。`hit_tokens`：按周、按天两段各 `[读缓存的, 输入的]` token
     （输入的是没走缓存的、读缓存的、写缓存的加起来：cca 算缓存命中率的分母），手机把几个账号的先加起来再算命中率，和 cca 一个算法（不把比率平均）。
     `sync`：同步没成时 cca 给的状态（只给状态，不给说明：说明里有服务器地址）；`missing`：还有几台设备没算进来，`missing_names` 是前 3 台的名字。
-    下面几样太长时先去掉（外面的 `cost` 写 `"brief": true`）：
+    `tk`（2026-12-01 起）：每一项的 token，按周的、按天的两列，一项是 `[输入, 输出, 缓存读, 缓存写]`（PROTOCOL 2.2 的 `tokens`，输入是没走缓存的那一部分；
+    cca 没给是 null），和金额一一对应（手机照它们从后往前对齐）：账号页写这一周 / 今天（点了柱子时是那一项）的 token，和 Mac App 显示细节时那一行一样。
+    太长时最先去掉它和按模型那一行的最后一样（`CostFit::NoTokens`；外面什么都不写：手机只是不写 token 那几行），再去掉下面几样（外面的 `cost` 写 `"brief": true`）：
     - `req`：每一项的请求数（按周的、按天的两列）；`unpriced`：其中没有公开价格的模型的（有才带）；`unpriced_models`：没有公开价格的模型（最多 6 个），
       `unpriced_n`：它们近 12 周的请求数
     - `models`：前 12 个（`COST_MODELS`；其余的手机照合计减去列出的算「其他」），`[模型名或 null（没按模型记下的那一部分）, 近 12 周, 近 30 天,
-      暂按哪个同系列模型的价格（cca 的价格表里还没有它时才有）或 null, [请求数], [其中没有公开价格的], [缓存命中率], [[读缓存的, 输入的] token]]`，后四样都是
-      按周、按天两个；token 只有整个账号的那几行有（3.8.0-beta.4 及以前只有前 4 样、前 3 个）
+      暂按哪个同系列模型的价格（cca 的价格表里还没有它时才有）或 null, [请求数], [其中没有公开价格的], [缓存命中率], [[读缓存的, 输入的] token],
+      [[输入, 输出, 缓存读, 缓存写] token]]`，后五样都是按周、按天两个；token 只有整个账号的那几行有，最后一样（2026-12-01 起）只在带着 `tk` 时有，
+      手机写在那一行下面（3.8.0-beta.4 及以前只有前 4 样、前 3 个）
     - `devices`：用过它的设备（cca 给的 `used`；以前只在两台以上、或者有很久没同步上来的时才有），最多 8 台，
       `[名字, 这台是 1, 近 12 周, 近 30 天, 很久没同步上来是 1, 上次同步的时间或 null, {"k": 设备的编号, …}]`。编号是 `dev_tag`：cca 给的设备 id（那台设备的
       公钥的指纹）的摘要，`sha256("cca-remote/v1/device\0" id)` 的前 16 个十六进制字符，几台电脑、几个 Team 放上来的同一台设备一样，手机照它把同一台设备的
@@ -602,20 +612,30 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - `model`：第三方 API 账号的模型（不给接口的地址）；`team`：给它的 Team 的名字（Team 给的才有；这台电脑已经不在那个 Team 里的不写）；
     `usage` 里另有 `outdated_login_plan`（套餐过时：Claude Code 登录时记下的套餐，PROTOCOL 3.1）
   - `port`（端口池的实况里有问题时才有，下面「电脑那头另查的」）：`closed` 端口连不上（Mac App 的「端口无法连接」）、`drift` 路由器给它选错了节点（「节点选错了」）
-- `cost`：这台电脑的折合金额那几样（PROTOCOL 2.2 的 `cost_total`，`cost_meta`）：`{"prices_date","updated","scanning"?,"unattributed"?,"me"?,"orphan"?,"brief"?}`
+- `cost`：这台电脑的折合金额那几样（PROTOCOL 2.2 的 `cost_total`，`cost_meta`）：`{"prices_date","updated","scanning"?,"unattributed"?,"me"?,"orphan"?,"brief"?,"sessions"?}`
   （`unattributed`：这台电脑近 30 天认不出是哪个账号的，美分，只算它自己的，几台电脑的加起来不重复；`me`：这台电脑在设备列表里的编号（`dev_tag`）；
   `orphan`（`orphan_of`）：这台电脑自己认不出是哪个账号的用量，和账号的 `cost` 一样的前几样（`since`、按日历周切的 `weeks` 这些、`sum`、`average`、
   `cache_hit`，没有请求数、token）加上它在设备列表里的名字 `name`：手机的「无法识别账号」那一组一台电脑一行。经 Team 同步来的别的设备的不放：那是几个
   Team 的混在一起的，这个配对的手机不该看到别的 Team 的设备。`brief`：各账号的 `cost` 没带上面那几样，也不带 `orphan`）；
-  折合金额关着（`cost_total` 是 null）时没有这一项，手机的折合金额页不列这台电脑的账号
+  折合金额关着（`cost_total` 是 null）时没有这一项，手机的折合金额页不列这台电脑的账号。
+  `sessions`（2026-12-01 起，`sessions_of` → `sessions_doc`；cost.md「每个会话的用量」）：这台电脑最近的会话，取自 PROTOCOL 2.2 的 `cost_sessions`（最后一条回复新的在前）里
+  近 14 天的，最多 20 个，一项是数组 `[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写], 记号, 其中补上的美分, 没算钱的请求数,
+  [[模型名, 美分, 请求数, 没算钱的请求数, 按谁的价格估算|null]…]]`：账号编号同账号的 `id`（用过几个账号的是头一个这个配对看得到的；没用过账号表里的账号的——认不出的、
+  不经 cca 直接登录的——是 null，同 `orphan` 是那台电脑自己的；只用过别的 Team、别的工具的账号的不给），目录的主目录写成 `~`（清理过，最多 256 个字；Antigravity 的会话
+  没有目录），记号（`sess_mark`，Mac App 的 `allUnpriced`、`estimated`）2 是请求都用的没有公开价格的模型、1 是有按同系列估算的新模型、0 是都照标价算的，
+  模型（`sess_models`）是金额最多的前 3 个，没写模型名的是 `""`。不放会话的 id（续接要在电脑上）、用过的各个账号是多少。太长时第一个去掉（下面），
+  写 `"sessions": false`：手机说那台电脑上的账号较多、最近的会话没有上传，不说成没有会话；旧的手机 App 不认这一样
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
   `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）
 - 压缩（3.8.0-beta.5 起，`crypto.rs` 的 `status_plain`）：明文是紧凑的 JSON 用 zlib 压过（级别 9），再用空格补齐到 256 的整数倍；手机解开以后看第一个字节，
   `{` 是以前的 cca 放的、没压过的 JSON，别的照 zlib 解（CcaRemoteKit 的 `statusPlain`：核对 zlib 的头，解出来最多 4 MiB，再长的不要）。加上按设备、按模型的
   这些以后 JSON 本身放不进 `STATUS_BLOB`（实测 13 个账号：JSON 42,902 字节，压过 8,289 字节，密文 11,264 个字符，上限的 27%），服务器的上限没改、Team 的服务器
-  不用更新。旧的手机 App（TestFlight 20261128.71735 及以前）解不开压过的，当作那台电脑还没放上来：cca 的这个版本要和新的 TestFlight 构建一起发
-- 太大（密文超过 `STATUS_BLOB`）：一级一级少放（`seal_doc` → `seal_within`，测试用小一点的上限）：先不带折合金额里按模型、按设备、请求数、没有公开价格的、
-  `orphan`（外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`，外面写 `"weeks": false`：手机照它说那台电脑上的
+  不用更新。旧的手机 App（TestFlight 20261128.71735 及以前）解不开压过的，当作那台电脑还没放上来：cca 的这个版本要和新的 TestFlight 构建一起发。
+  加上 `tk` 和按模型的 token 以后（2026-12-01 拿维护者的 `_gui state` 量的：16 个账号，12 个有折合金额，按模型的共 40 行；没算这台电脑的提示、Team
+  那几样，账号也没按服务器分开）：明文 53,033 → 64,141 字节，密文 13,312 → 18,092 个字符（上限的 44%），全带放得下；旧的手机 App 不认这两样，照旧显示别的
+- 太大（密文超过 `STATUS_BLOB`）：一级一级少放（`seal_doc` → `seal_within`，测试用小一点的上限）：先不带最近的会话（`cost` 里写 `"sessions": false`），再不带折合金额里每一项、每个模型的 token（`tk`、按模型那一行的
+  最后一样），再不带按模型、按设备、请求数、没有公开价格的、
+  `orphan`（外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`、`ss`，外面写 `"weeks": false`：手机照它说那台电脑上的
   账号太多、每周用量没放上来，不说成还没有记录），再不带折合金额（各账号没有 `cost`，外面的 `cost` 是 `false`，手机同样照实说），还放不下再少放账号（`more`
   是少放了几个；压过的长短不和账号的个数成正比，二分着找放得下的最多几个）
 

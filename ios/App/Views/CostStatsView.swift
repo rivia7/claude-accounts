@@ -25,85 +25,102 @@ struct CostStatsView: View {
             let device = scope.key.flatMap { k in devices.first { $0.key == k }?.name }
             let listed = Pages.costListed(rows, scope: scope)
             let orphans = Pages.costOrphans(hostList, scope: scope)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(Self.subtitle(hosts, now: now))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if !rows.isEmpty {
-                            HStack(spacing: 12) {
-                                // 让这台手机远程管理的电脑：请它们立即统计（Mac App 的「刷新」：并与各账号的其他设备同步）
-                                let managed = model.peers.filter { model.manageable($0) && model.status($0)?.cost != nil }
-                                if !managed.isEmpty {
-                                    let ready = managed.filter { model.manageBlocked($0) == nil }
-                                    ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
-                                                 busy: managed.contains { model.managingOp(on: $0) == .cost },
-                                                 blocked: ready.isEmpty ? managed.compactMap { model.manageBlocked($0) }.first : nil,
-                                                 hint: "请电脑立即统计，并与各账号的其他设备同步") {
-                                        for p in ready { model.manage(.cost, on: p) }
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if devices.count >= 2 { CostScopePicker(options: devices.map(\.option), shown: scope) }
-                                CostGranularityPicker()
-                            }
-                        }
-                    }
-                    TipCard(id: .costStats, message: "按 Anthropic、OpenAI、Google 官方 API 的价格，把每个账号用掉的 token 折算成美元，方便比较哪个账号用得多；"
-                        + "订阅并不按此收费。右边可以选择设备（所有设备或其中一台），以及按周或按天查看。每个账号一行，一根竖条代表一周（或一天），"
-                        + "颜色较浅的表示那一项开始时还没有记录；查看所有设备时，用过多台设备的账号会分设备列出。无法识别账号的用量不计入合计，"
-                        + "单独列在最下面。点击一行查看这个账号的柱状图。")
-                    if model.fetchedAt == nil, all.isEmpty {
-                        HStack(spacing: 8) { ProgressView(); Text("正在查询…").foregroundStyle(.secondary) }
-                    } else if rows.isEmpty {
-                        Text(hosts.isEmpty
-                             ? "电脑上的 cca 还没有上传折合金额：更新到最新版、统计一次后就会显示（电脑上关闭了折合金额时不显示）。"
-                             : "还没有 Claude、ChatGPT、Antigravity 账号。第三方 API 账号按实际用量付费，不在这里折算。")
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            CostTotalTile(rows: listed, scope: scope, device: device, days: days, now: now)
-                            if hosts.contains(where: \.scanning) {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                    Text("电脑正在统计：首次需要读取全部会话记录，可能需要一些时间。")
-                                }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            }
-                            notes(rows: rows, hostList: hostList, orphans: orphans, scope: scope, device: device)
-                            Text(Texts.costFootnote(Pages.groups(rows).map(\.tool), pricesDate: hosts.map(\.pricesDate).max()))
-                                .font(.caption)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(Self.subtitle(hosts, now: now))
+                                .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if !rows.isEmpty {
+                                HStack(spacing: 12) {
+                                    // 让这台手机远程管理的电脑：请它们立即统计（Mac App 的「刷新」：并与各账号的其他设备同步）
+                                    let managed = model.peers.filter { model.manageable($0) && model.status($0)?.cost != nil }
+                                    if !managed.isEmpty {
+                                        let ready = managed.filter { model.manageBlocked($0) == nil }
+                                        ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise",
+                                                     busy: managed.contains { model.managingOp(on: $0) == .cost },
+                                                     blocked: ready.isEmpty ? managed.compactMap { model.manageBlocked($0) }.first : nil,
+                                                     hint: "请电脑立即统计，并与各账号的其他设备同步") {
+                                            for p in ready { model.manage(.cost, on: p) }
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                    if devices.count >= 2 { CostScopePicker(options: devices.map(\.option), shown: scope) }
+                                    CostGranularityPicker()
+                                }
+                            }
                         }
-                        let scale = CostScale.make(listed, orphans: orphans, scope: scope, days: days, now: now)
-                        VStack(alignment: .leading, spacing: 8) {
-                            if listed.isEmpty, let device {
-                                Text(Texts.costNoAccounts(device))
+                        TipCard(id: .costStats, message: "按 Anthropic、OpenAI、Google 官方 API 的价格，把每个账号用掉的 token 折算成美元，方便比较哪个账号用得多；"
+                            + "订阅并不按此收费。右边可以选择设备（所有设备或其中一台），以及按周或按天查看。每个账号一行，一根竖条代表一周（或一天），"
+                            + "颜色较浅的表示那一项开始时还没有记录；查看所有设备时，用过多台设备的账号会分设备列出。无法识别账号的用量不计入合计，"
+                            + "单独列在下面。点击一行查看这个账号的柱状图。最下面列出各台电脑上最近的会话各花了多少，点击一个会话查看细节。")
+                        if model.fetchedAt == nil, all.isEmpty {
+                            HStack(spacing: 8) { ProgressView(); Text("正在查询…").foregroundStyle(.secondary) }
+                        } else if rows.isEmpty {
+                            Text(hosts.isEmpty
+                                 ? "电脑上的 cca 还没有上传折合金额：更新到最新版、统计一次后就会显示（电脑上关闭了折合金额时不显示）。"
+                                 : "还没有 Claude、ChatGPT、Antigravity 账号。第三方 API 账号按实际用量付费，不在这里折算。")
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                CostTotalTile(rows: listed, scope: scope, device: device, days: days, now: now,
+                                              review: hostList.compactMap { $0.host.costReview?.model }.first)
+                                if hosts.contains(where: \.scanning) {
+                                    HStack(spacing: 8) {
+                                        ProgressView()
+                                        Text("电脑正在统计：首次需要读取全部会话记录，可能需要一些时间。")
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+                                notes(rows: rows, hostList: hostList, orphans: orphans, scope: scope, device: device)
+                                Text(Texts.costFootnote(Pages.groups(rows).map(\.tool), pricesDate: hosts.map(\.pricesDate).max()))
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            if !listed.isEmpty || !orphans.isEmpty {
-                                CostHeader(scale: scale, now: now)
-                                ForEach(Pages.groups(listed)) { g in
-                                    CostGroup(group: g, scale: scale, now: now)
+                            let scale = CostScale.make(listed, orphans: orphans, scope: scope, days: days, now: now)
+                            VStack(alignment: .leading, spacing: 8) {
+                                if listed.isEmpty, let device {
+                                    Text(Texts.costNoAccounts(device))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
-                                if !orphans.isEmpty {
-                                    CostOrphanGroup(orphans: orphans, scale: scale, now: now)
+                                if !listed.isEmpty || !orphans.isEmpty {
+                                    CostHeader(scale: scale, now: now)
+                                    ForEach(Pages.groups(listed)) { g in
+                                        CostGroup(group: g, scale: scale, now: now)
+                                    }
+                                    if !orphans.isEmpty {
+                                        CostOrphanGroup(orphans: orphans, scale: scale, now: now)
+                                    }
                                 }
                             }
+                            // 各台电脑上最近的会话（只在那台电脑上，不经 Team 同步）；看一台设备时只有那台电脑的
+                            let sessions = Pages.costSessions(hostList, scope: scope)
+                            if !sessions.isEmpty {
+                                CostSessionsSection(groups: sessions, now: now, openOne: model.costJumpToSessions)
+                                    .id(Self.sessionsAnchor)
+                            }
+                            UploadedLine(now: now)
                         }
-                        UploadedLine(now: now)
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 30)
+                    .pageColumn()
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 30)
-                .pageColumn()
+                // 演示模式截图（-screen cost-sessions）：滚到最下面的「最近的会话」
+                .task(id: model.costJumpToSessions) {
+                    guard model.costJumpToSessions else { return }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    proxy.scrollTo(Self.sessionsAnchor, anchor: .top)
+                    try? await Task.sleep(for: .milliseconds(400))
+                    model.costJumpToSessions = false
+                }
             }
         }
         .navigationTitle("折合金额")
@@ -132,6 +149,9 @@ struct CostStatsView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
+
+    /// 「最近的会话」那一节的位置（演示模式截图滚到它）
+    static let sessionsAnchor = "cost-sessions"
 
     /// 标题下面那一句：数字是什么、多久以前统计的（几台电脑时说最近的那一次；Mac App 的 costFreshness：都还没统计过时照实说）
     static func subtitle(_ hosts: [HostCost], now: Double) -> String {
@@ -171,6 +191,8 @@ private struct CostTotalTile: View {
     let device: String?
     let days: Bool
     let now: Double
+    /// Codex 的自动审查用的模型（电脑给的 cost_review）：按模型那一块里估算的说法和新模型分开
+    var review: String? = nil
     @State private var picked: Double?
 
     private var titles: [String] { days ? ["今天", "平均每天", "近 30 天合计"] : ["本周", "平均每周", "近 12 周合计"] }
@@ -217,7 +239,7 @@ private struct CostTotalTile: View {
                 }
             }
             if models.contains(where: { !$0.range(days: days).isEmpty }) {
-                CostModelList(models: models, days: days, other: costs.reduce(0) { $0 + CostChart.modelOther($1, days: days) })
+                CostModelList(models: models, days: days, other: costs.reduce(0) { $0 + CostChart.modelOther($1, days: days) }, review: review)
             }
         }
         .padding(16)

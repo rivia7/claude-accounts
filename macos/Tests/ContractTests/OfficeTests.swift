@@ -76,6 +76,22 @@ func officeTests() async {
     let two = acct(["cli": ["running": true, "sessions": 2, "since_epoch": now0 - 60]])
     check("cli：两个会话", two.cliSessions == 2 && two.cli?.sinceEpoch == now0 - 60 && two.isWorking)
     check("cli：只给了 sessions 也算在运行", acct(["cli": ["sessions": 3]]).cliSessions == 3)
+    // 状态栏记下的这次花了多少（cli.usd、usd_sessions）：没有、坏了的不算；不是全部会话的写「其中几个」
+    let spent = acct(["cli": ["running": true, "sessions": 3, "usd": 1.25, "usd_sessions": 2]])
+    check("cli.usd：三个会话里两个记下了 $1.25", spent.cliUSD == 1.25 && spent.cliUSDSessions == 2
+          && Texts.working(spent, appLabel: "Claude App") == "终端里 3 个会话，其中 2 个本次 $1.25")
+    check("cli.usd：没写 usd_sessions 当作全部；负数、不在运行的不算",
+          acct(["cli": ["running": true, "sessions": 1, "usd": 0.0]]).cliUSDSessions == 1
+          && Texts.working(acct(["cli": ["running": true, "sessions": 1, "usd": 0.0]]), appLabel: "Claude App") == "终端里在用，本次 $0"
+          && acct(["cli": ["running": true, "sessions": 1, "usd": -1]]).cliUSD == nil
+          && acct(["cli": ["running": false, "sessions": 0, "usd": 2]]).cliUSD == nil)
+    // 放在远程会话里的各花了多少（cli.hosted，新加的）：编号不像、金额不对的那一项丢掉，别的照用；整个不对的当作没有；不在运行的不算
+    let sid = String(repeating: "ab", count: 16)
+    let hosted = acct(["cli": ["running": true, "sessions": 2, "usd": 2.5,
+                               "hosted": [sid: 1.25, "../x": 1, String(repeating: "cd", count: 16): -1, String(repeating: "ef", count: 16): "zz"]]])
+    check("cli.hosted：只留像样的那一项", hosted.cli?.hosted == [sid: 1.25] && hosted.hostedUSD(sid) == 1.25 && hosted.hostedUSD("../x") == nil
+          && acct(["cli": ["running": true, "sessions": 1, "hosted": "zz"]]).cli?.hosted == [:]
+          && acct(["cli": ["running": false, "sessions": 0, "hosted": [sid: 1]]]).hostedUSD(sid) == nil)
     check("cli：在运行但 sessions 是 0 当作 1 个", acct(["cli": ["running": true, "sessions": 0]]).cliSessions == 1)
     check("cli：不在运行时 sessions 不算、没有开始时间", acct(["cli": ["running": false, "sessions": 2, "since_epoch": now0]]).cliSessions == 0
           && acct(["cli": ["running": false, "sessions": 2, "since_epoch": now0]]).cliSince == nil)

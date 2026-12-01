@@ -70,6 +70,9 @@ struct Employee: Equatable, Sendable, Identifiable {
     var sessions: Int { account.cliSessions }
     /// 最早那个命令行会话开始的时间
     var since: Double? { account.cliSince }
+    /// 这些命令行会话这次合计花了多少（状态栏记下的：Claude Code 的官方账号才有）、是几个会话的
+    var usd: Double? { account.cliUSD }
+    var usdSessions: Int { account.cliUSDSessions }
     /// 在用（App 开着或者命令行里有会话；生病、休息时也照样记得）：这台 Mac 上的
     var isWorking: Bool { account.isWorking }
     /// 别的设备上在用（它们的名字，cca 排好的先后）：这台 Mac 上没在用、别的设备上在用时头条也是在用，说是哪台（「在「Mac-mini」上在用」）

@@ -414,11 +414,12 @@ enum Texts {
         }
     }
 
-    /// 会话的第二行：「~/srv/api · 开了 2 小时 · 另有 1 处接着」
-    static func remoteDetail(_ s: RemoteSession, now: Double) -> String {
+    /// 会话的第二行：「~/srv/api · 已运行 2 小时 · 本次 $1.25 · 另有 1 处接入」。usd 是这次花了多少（`AppModel.remoteUSD`，不知道是 nil）
+    static func remoteDetail(_ s: RemoteSession, now: Double, usd: Double? = nil) -> String {
         var parts: [String] = []
         if let d = nonEmpty(s.cwd) { parts.append(d) }
         if let t = s.sinceEpoch { parts.append("已运行 " + span(now - t)) }
+        if let usd { parts.append("本次 " + money(usd)) }
         if let open = s.localTerminal { parts.append(open ? "启动它的终端仍开着" : "启动它的终端已关闭") }
         if s.viewers > 0 { parts.append("另有 \(s.viewers) 处接入") }
         return parts.joined(separator: " · ")
@@ -885,13 +886,17 @@ enum Texts {
         epoch <= now ? "马上恢复" : backTime(epoch: epoch, now: now, calendar: calendar) + " 恢复"
     }
 
-    /// 在忙什么：“Claude App 开着 · 命令行里 2 个会话，已 12 分钟”。
-    static func working(app: Bool, appLabel: String, sessions: Int, since: Double?, now: Double) -> String {
+    /// 在忙什么：“Claude App 开着 · 命令行里 2 个会话，已 12 分钟，本次 $3.42”。usd 是状态栏记下的这些会话这次合计花了多少
+    /// （PROTOCOL 2.2 的 `cli.usd`），usdSessions 是几个会话的：不是全部时写「其中 1 个本次 $1.25」
+    static func working(app: Bool, appLabel: String, sessions: Int, since: Double?, now: Double, usd: Double? = nil, usdSessions: Int = 0) -> String {
         var parts: [String] = []
         if app { parts.append("\(appLabel) 开着") }
         if sessions > 0 {
             var s = sessions == 1 ? "终端里在用" : "终端里 \(sessions) 个会话"
             if let since { s += "，" + elapsed(since: since, now: now) }
+            if let usd {
+                s += (usdSessions > 0 && usdSessions < sessions ? "，其中 \(usdSessions) 个本次 " : "，本次 ") + money(usd)
+            }
             parts.append(s)
         }
         return parts.isEmpty ? "在用" : parts.joined(separator: " · ")
@@ -899,7 +904,8 @@ enum Texts {
 
     /// 这个账号在忙什么（头像绿点的悬停提示、工牌上的标签）；不给 now 就不写用了多久。
     static func working(_ a: Account, appLabel: String, now: Double? = nil) -> String {
-        working(app: a.appRunning, appLabel: appLabel, sessions: a.cliSessions, since: now == nil ? nil : a.cliSince, now: now ?? 0)
+        working(app: a.appRunning, appLabel: appLabel, sessions: a.cliSessions, since: now == nil ? nil : a.cliSince, now: now ?? 0,
+                usd: a.cliUSD, usdSessions: a.cliUSDSessions)
     }
 
     /// “刚开始” / “已 12 分钟”
@@ -925,7 +931,7 @@ enum Texts {
             if let t = e.trouble, let p = problem(t, now: now, brief: brief) { return doing + " · " + p }
             return doing
         }
-        let doing = working(app: e.app, appLabel: appLabel, sessions: e.sessions, since: e.since, now: now)
+        let doing = working(app: e.app, appLabel: appLabel, sessions: e.sessions, since: e.since, now: now, usd: e.usd, usdSessions: e.usdSessions)
         if let t = e.trouble, let p = problem(t, now: now, brief: brief) { return (brief ? "在用" : doing) + " · " + p }
         return brief ? "在用" + (e.since.map { "，" + elapsed(since: $0, now: now) } ?? "") : doing
     }

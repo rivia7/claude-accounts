@@ -919,3 +919,169 @@ struct CostSyncRun: Decodable, Sendable, Equatable {
         hubs = c.lossyArray(CostSyncRun.self, .hubs) ?? []
     }
 }
+
+// MARK: - 每个会话的用量
+
+/// `cost_sessions[]`（PROTOCOL 2.2）：这台设备上最近的一个会话花了多少（近 30 天；cca 排好的：最后一条回复新的在前，最多 100 个）。
+/// 只在这台设备上，不经 Team 同步（带着工作目录）。数字都是 cca 算的：金额含照 Claude Code 自己记的合计补上的（`gap_usd`）
+struct CostSession: Decodable, Sendable, Equatable, Identifiable {
+    var tool: ToolID
+    /// 会话的编号：Claude Code、Codex 的会话 id，Antigravity 的会话库（conversation id）
+    var sessionID: String
+    /// 工作目录（会话记录里第一条算进来的回复写的）；Antigravity 的、会话记录里没写的是 nil
+    var cwd: String?
+    var firstEpoch: Double
+    var lastEpoch: Double
+    var usd: Double
+    /// 其中照 Claude Code 自己记的合计补上的（会话记录里没有的那部分，docs/dev/cost.md「补缺口」）
+    var gapUSD: Double
+    var requests: Int
+    /// 其中没有公开价格的请求数（没算钱）
+    var unpricedRequests: Int
+    var tokens: CostTokens
+    /// 缓存命中率（cca 算的，0～1）；没有输入时为 nil
+    var cacheHit: Double?
+    /// 用过的账号（cca 排好的：金额多的在前，一样多时请求多的在前）
+    var accounts: [CostSessionAccount]
+    /// 金额最多的几个模型（最多 3 个，cca 排好的）
+    var models: [CostSessionModel]
+
+    var id: String { tool.rawValue + ":" + sessionID }
+
+    enum CodingKeys: String, CodingKey {
+        case tool, id, cwd, usd, requests, tokens, accounts, models
+        case firstEpoch = "first_epoch"
+        case lastEpoch = "last_epoch"
+        case gapUSD = "gap_usd"
+        case unpricedRequests = "unpriced_requests"
+        case cacheHit = "cache_hit"
+    }
+
+    /// 没有工具、编号、最后的时间的：这一项不要
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let tool = c.lossy(ToolID.self, .tool), let sid = nonEmpty(c.string(.id)), let last = c.double(.lastEpoch) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "cost session without tool/id/last_epoch"))
+        }
+        self.tool = tool
+        sessionID = sid
+        cwd = nonEmpty(c.string(.cwd))
+        lastEpoch = last
+        firstEpoch = min(c.double(.firstEpoch) ?? last, last)
+        usd = max(c.double(.usd) ?? 0, 0)
+        gapUSD = max(c.double(.gapUSD) ?? 0, 0)
+        requests = max(c.int(.requests) ?? 0, 0)
+        unpricedRequests = max(c.int(.unpricedRequests) ?? 0, 0)
+        tokens = c.lossy(CostTokens.self, .tokens) ?? CostTokens()
+        cacheHit = c.double(.cacheHit).map { min(max($0, 0), 1) }
+        accounts = c.lossyArray(CostSessionAccount.self, .accounts) ?? []
+        models = c.lossyArray(CostSessionModel.self, .models) ?? []
+    }
+
+    /// 都是没有公开价格的请求（没算钱）
+    var allUnpriced: Bool { usd == 0 && requests > 0 && unpricedRequests >= requests }
+    /// 有按同系列的标价估算的新模型（金额前面加「≈」）
+    var estimated: Bool { models.contains { $0.pricedAs != nil && !$0.allUnpriced } }
+}
+
+/// `cost_sessions[].accounts[]`：会话里一个账号的那一份。`account` 是这个工具的账号表里的键（不在账号表里的、认不出的是 nil），
+/// `email` 认不出是谁的时是 nil
+struct CostSessionAccount: Decodable, Sendable, Equatable {
+    var account: String?
+    var email: String?
+    var usd: Double
+    var requests: Int
+
+    enum CodingKeys: String, CodingKey { case account, email, usd, requests }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        account = nonEmpty(c.string(.account))
+        email = nonEmpty(c.string(.email))
+        usd = max(c.double(.usd) ?? 0, 0)
+        requests = max(c.int(.requests) ?? 0, 0)
+    }
+}
+
+/// `cost_sessions[].models[]`：会话里一个模型的那一份（名字是会话记录里的写法，空的：会话记录里没写）
+struct CostSessionModel: Decodable, Sendable, Equatable {
+    var model: String
+    var usd: Double
+    var requests: Int
+    var unpricedRequests: Int
+    /// cca 的价格表里还没有、按同系列别的模型的标价估算的新模型：按的是哪一个
+    var pricedAs: String?
+
+    enum CodingKeys: String, CodingKey {
+        case model, usd, requests
+        case unpricedRequests = "unpriced_requests"
+        case pricedAs = "priced_as"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let m = c.string(.model) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "cost session model without model"))
+        }
+        model = m
+        usd = max(c.double(.usd) ?? 0, 0)
+        requests = max(c.int(.requests) ?? 0, 0)
+        unpricedRequests = max(c.int(.unpricedRequests) ?? 0, 0)
+        pricedAs = nonEmpty(c.string(.pricedAs))
+    }
+
+    /// 都是没有公开价格的请求（没算钱）
+    var allUnpriced: Bool { usd == 0 && requests > 0 && unpricedRequests >= requests }
+}
+
+/// Codex 的自动审查按哪个模型的价格折算（`cca cost review`，PROTOCOL 2.2 的 `config.cost_review`）：自动审查用的模型官方没有公开价格，
+/// cca 按这里选的模型的标价估算（按模型那一块里它的 `priced_as` 就是这个）。各台设备按自己的设置算自己的会话
+struct CostReviewSetting: Decodable, Sendable, Equatable {
+    /// 自动审查用的模型（会话记录里的模型名）：按模型那一块里认它，说法和价格表里还没有的新模型分开
+    var model: String
+    /// 现在按哪个模型的价格折算
+    var pricedAs: String
+    /// 没设时按哪个（cca 的默认）
+    var defaultModel: String
+    /// 能选的，照 cca 价格表的先后（现在按的那个一定在里面）
+    var choices: [Choice]
+
+    struct Choice: Decodable, Sendable, Equatable, Identifiable {
+        /// 模型名（`cca cost review` 的参数）
+        var id: String
+        /// 好读的名字（GPT-6 Luna）：cca 给的，没给时是模型名
+        var name: String
+
+        init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+
+        enum CodingKeys: String, CodingKey { case id, name }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.string(.id) ?? ""
+            name = nonEmpty(c.string(.name)) ?? id
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model, choices
+        case pricedAs = "as"
+        case defaultModel = "default"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let model = nonEmpty(c.string(.model)), let now = nonEmpty(c.string(.pricedAs)) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "cost_review without model/as"))
+        }
+        self.model = model
+        pricedAs = now
+        defaultModel = nonEmpty(c.string(.defaultModel)) ?? now
+        var list = (c.lossyArray(Choice.self, .choices) ?? []).filter { !$0.id.isEmpty }
+        if !list.contains(where: { $0.id == now }) { list.append(Choice(id: now, name: now)) }
+        choices = list
+    }
+}

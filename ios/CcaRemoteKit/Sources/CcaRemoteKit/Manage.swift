@@ -1,6 +1,6 @@
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（`cca remote allow 手机 manage on`；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
-// （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、改别名、恢复默认别名
+// （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
 // （一个账号的、这台手机看得到的账号一起的）、排序、重置额度。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
@@ -12,6 +12,10 @@ public enum ManageOp: Equatable, Sendable {
     case cost
     /// 打开、关掉远程会话
     case remote(on: Bool)
+    /// 打开、关掉 cca 启动的会话显示的本次金额（cca cost line on|off）：那台电脑的账号的状态里有 cost_line 时才有
+    case costLine(on: Bool)
+    /// 换 Codex 的自动审查按哪个模型的价格折算（cca cost review 模型）：model 是那台电脑的账号的状态里 cost_review 能选的一个
+    case costReview(model: String)
     /// 改别名（空的是去掉别名、只留邮箱）
     case rename(account: String, alias: String)
     /// 恢复默认别名：改回 team（账号的状态里 `teamAliases` 的 id，按配对算的 Team 的编号）给的别名，以后跟着那个 Team 改（cca 3.8.6 起）
@@ -30,6 +34,15 @@ public enum ManageOp: Equatable, Sendable {
     public static let orderMax = 64
     /// MANAGE 的内容最长多少个字节
     static let payloadMax = 4096
+
+    /// 模型名能不能发（cost_review 的 m）：小写字母或数字开头，只有小写字母、数字、「.」「-」，最多 48 个字符（那台电脑上的 cca 还会照
+    /// 它的价格表查一遍）
+    public static func modelOK(_ m: String) -> Bool {
+        let lower: ClosedRange<Unicode.Scalar> = "a"..."z", digit: ClosedRange<Unicode.Scalar> = "0"..."9"
+        let ok = { (c: Unicode.Scalar) in lower.contains(c) || digit.contains(c) }
+        guard let f = m.unicodeScalars.first, m.unicodeScalars.count <= 48, ok(f) else { return false }
+        return m.unicodeScalars.allSatisfy { ok($0) || $0 == "." || $0 == "-" }
+    }
 
     /// 去掉首尾的空白（Unicode 的 White_Space：和辅助程序的 trim() 一样）
     public static func trimmed(_ s: String) -> String {
@@ -66,6 +79,11 @@ public enum ManageOp: Equatable, Sendable {
             s += "\"cost\""
         case .remote(let on):
             s += "\"remote\",\"on\":\(on)"
+        case .costLine(let on):
+            s += "\"cost_line\",\"on\":\(on)"
+        case .costReview(let m):
+            guard Self.modelOK(m) else { return nil }
+            s += "\"cost_review\",\"m\":\"\(m)\""
         case .rename(let account, let alias):
             let t = Self.trimmed(alias)
             guard lowerHex(account, 16), Self.aliasOK(t) else { return nil }
@@ -104,7 +122,7 @@ public enum ManageOp: Equatable, Sendable {
 /// 远程管理的结果（RemoteClient.manage）
 public enum ManageResult: Equatable, Sendable {
     /// 做完了（查用量的话，各个账号查没查成看账号的状态）；text：那台电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的；
-    /// 清理过，别的是空的）
+    /// 状态栏里的本次金额：打开、关掉了没有；清理过，别的是空的）
     case done(text: String)
     /// 那台电脑开始做了，一时没做完：它照样做完，结果在账号的状态里
     case pending

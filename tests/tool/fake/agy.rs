@@ -12,7 +12,8 @@
 //! $CCA_T/agy_usage_old 像不认 /usage 的旧版本，当成一句话回答（没有 command）；$CCA_T/agy_usage_hang 一直不回。
 //! 其余（包括 cca 带着 --gemini_dir 传进来的 --version）当作一次会话：装机标识不是正好 36 个字符就重新生成（像真的），写共享的会话、历史、技能，
 //! 设置用临时文件 + 改名保存；交互的会话（不是 --version、打印模式、子命令）像 agy 画状态栏（`statusline`：--settings 或者 settings.json
-//! 里的 statusLine.command 用 sh -c 跑，stdin 是状态栏的 JSON，plan_tier 取 $CCA_T/agy_plan_tier；状态取 $CCA_T/agy_states，一行画一次），退出码 3
+//! 里的 statusLine.command 用 sh -c 跑，stdin 是状态栏的 JSON，plan_tier 取 $CCA_T/agy_plan_tier；状态取 $CCA_T/agy_states，一行画一次；
+//! 画完以后 $CCA_T/hold_after 在时会话一直开着），退出码 3
 
 use super::codex::{regex, tag_of, PY_WS};
 use super::*;
@@ -96,6 +97,10 @@ pub fn run(a: &[String]) -> R<i32> {
         write_text(&mcp, "")?;
     }
     statusline(&t, &cli, &args, &log)?;
+    // 画完状态栏以后会话还开着：回归里 touch $CCA_T/hold_after（查会话开着时记下的），删掉它才往下走、退出
+    while exists(&join(&[&t, "hold_after"])) {
+        sleep(0.1);
+    }
     if let Some(conv) = mark(&t, "agy_cost")?.filter(|c| !c.is_empty()) {
         reply(&cli, &conv)?;
     }
@@ -107,8 +112,8 @@ pub fn run(a: &[String]) -> R<i32> {
 /// 1.5.18 给的那种 JSON（email 取 token 里的 id_token_email；plan_tier 取 $CCA_T/agy_plan_tier，conversation_title 取 $CCA_T/agy_title，
 /// 没有这个文件就不给）。状态变了 agy 就画一次：$CCA_T/agy_states 一行画一次（「状态 [ask] [task] [sub] [queued]」：ask 是
 /// tool_confirmation_pending 为 true，task 是 task_count 1，sub 是 subagents 里有一个在跑的，queued 是 pending_input_count 1），
-/// 没有这个文件画一次 idle。agy.log 里记 AGY-STATUSLINE-CMD 命令（一次），每画一次记 AGY-STATUSLINE rc=退出码 out=输出
-/// （换行写成 \n）
+/// 没有这个文件画一次 idle；一行里还可以写 conv=会话 id（conversation_id）、usd=这个会话的合计（cost.total_usd：agy 报了花费时才有）。
+/// agy.log 里记 AGY-STATUSLINE-CMD 命令（一次），每画一次记 AGY-STATUSLINE rc=退出码 out=输出（换行写成 \n）
 fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) -> R<()> {
     const ONE_SHOT: &[&str] = &["--version", "-p", "--print", "--prompt", "--help", "-h"];
     const SUBCOMMANDS: &[&str] =
@@ -162,6 +167,14 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
             let sub = json::parse(r#"[{"name": "helper", "role": "research", "status": "running"}]"#)
                 .or_else(|_| fail("agy: subagents"))?;
             set_item(&mut p, "subagents", sub)?;
+        }
+        for f in &flags {
+            if let Some(id) = f.strip_prefix("conv=") {
+                set_item(&mut p, "conversation_id", Value::from(id))?;
+            } else if let Some(u) = f.strip_prefix("usd=") {
+                let usd: f64 = u.parse().map_err(|_| Fail(format!("agy: usd={u} 不是数")))?;
+                set_item(&mut p, "cost", obj! { "total_usd" => usd })?;
+            }
         }
         if let Some(e) = token.as_obj().and_then(|o| o.get("id_token_email")) {
             set_item(&mut p, "email", e.clone())?;

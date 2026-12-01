@@ -21,6 +21,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有折合金额（`_gui state` 的 `cost`、`cost_total`，`cca cost sync --json`，PROTOCOL 2.2、3.5）；旧版 cca 没有这个字段，
     /// App 不显示折合金额、不调 `cost sync`（版本不是 CostAPI.version 时也一样）
     var cost: Int?
+    /// 有「状态栏里的本次金额」的开关（`cca cost line on|off`，PROTOCOL 2.1、3.5；state 的 `config.cost_line`、账号的 `cli.usd`）；
+    /// 旧版 cca 没有这个字段，App 不给这个开关
+    var costLine: Int?
     /// 有邮箱助手的 App 入口（账号页的「邮箱」一节，PROTOCOL 2.4、4.11：`mail setup`、`_gui mail-list`、`mail open --msg`、`mail forget`）；
     /// 旧版 cca 没有这个字段，App 不显示「邮箱」一节、不调这些命令
     var mail: Int?
@@ -41,7 +44,7 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 新建会话（`remote list --json` 的 `peer_launchers`、`cca remote launch … --json`，PROTOCOL 9.5）。旧版 cca 没有这个字段：
     /// 只有手机能打开，App 不给「新建会话…」
     var remoteLaunchMachines: Int?
-    /// 有远程管理（2026-11-28 起：手机上让这台 Mac 马上查用量、统计折合金额、开关远程会话、改别名、排序、重置额度，
+    /// 有远程管理（2026-11-28 起：手机上让这台 Mac 马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度，
     /// `cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`，PROTOCOL 9.2）。旧版 cca 没有这个字段：
     /// App 不给「允许远程管理」
     var remoteManage: Int?
@@ -63,6 +66,7 @@ struct HelloDoc: CcaDocument, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, kind, api, prompt, reorder, forms, dock, cost, mail, remote, team
         case installCLI = "install_cli"
+        case costLine = "cost_line"
         case mailCode = "mail_code"
         case remoteEnd = "remote_end"
         case remoteWeb = "remote_web"
@@ -88,6 +92,7 @@ struct HelloDoc: CcaDocument, Equatable {
         dock = c.int(.dock)
         installCLI = c.int(.installCLI)
         cost = c.int(.cost)
+        costLine = c.int(.costLine)
         mail = c.int(.mail)
         mailCode = c.int(.mailCode)
         remote = c.int(.remote)

@@ -20,6 +20,7 @@ pub mod leak;
 pub mod link;
 pub mod login;
 pub mod mail;
+pub mod meter;
 pub mod pack;
 pub mod presence;
 pub mod remote;
@@ -70,6 +71,7 @@ const MODULES: &[&[Cmd]] = &[
     presence::CMDS,
     keyshare::CMDS,
     cost::CMDS,
+    meter::CMDS,
     dock::CMDS,
     clients::CMDS,
     shell::CMDS,
@@ -290,6 +292,12 @@ mod tests {
         "mail-team",
         "alias-reset",
         "login-fill",
+        "claude-status",
+        "session-end-line",
+        "cost-line-set",
+        "cost-show",
+        "cost-sessions",
+        "cost-review-set",
     ];
     /// 切换以后去掉的：共享默认关以后终端里启动时不再引导配置映射（policy-ask 是问不问）；3.6.0 去掉了维护者的映射和维护者的服务器，
     /// 只给它们用的几个也去掉了

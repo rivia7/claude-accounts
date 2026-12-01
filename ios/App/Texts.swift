@@ -45,10 +45,13 @@ enum Texts {
     }
 
     /// 会话的第二行：「~/srv/api · 已运行 2 小时 · 另有 1 处接入」
-    static func sessionDetail(_ s: RemoteSession, now: Double) -> String {
+    /// 会话的第二行：「~/srv/api · 已运行 2 小时 · 本次 $1.25 · 另有 1 处接入」（Mac App 的 remoteDetail）。cents 是这次花了多少
+    /// （AppModel.sessionCents：那台电脑放上来的账号的状态里记着的），不知道是 nil
+    static func sessionDetail(_ s: RemoteSession, now: Double, cents: Int? = nil) -> String {
         var parts: [String] = []
         if let d = nonEmpty(s.info.cwd) { parts.append(d) }
         if s.info.since > 0 { parts.append("已运行 " + span(now - s.info.since)) }
+        if let cents { parts.append("本次 " + money(cents: cents)) }
         if s.viewers > 0 { parts.append("另有 \(s.viewers) 处接入") }
         return parts.joined(separator: " · ")
     }
@@ -488,6 +491,8 @@ enum Texts {
         case .usage: return "刷新用量"
         case .cost: return "统计折合金额"
         case .remote(let on): return on ? "打开远程会话" : "关闭远程会话"
+        case .costLine(let on): return on ? "打开状态栏里的本次金额" : "关掉状态栏里的本次金额"
+        case .costReview: return "更换自动审查的等效模型"
         case .rename: return "改别名"
         case .teamAlias, .teamAliasAll: return "恢复默认别名"
         case .reorder: return "调整顺序"
@@ -504,6 +509,13 @@ enum Texts {
         case .cost: return "「\(machine)」已统计折合金额，稍后更新"
         case .remote(let on):
             return on ? "已打开「\(machine)」的远程会话：之后在终端里启动的会话可以接入" : "已关闭「\(machine)」的远程会话：已经开着的会话不受影响"
+        case .costLine(let on):
+            // cca 说的那句（折合金额关着时打开了照样不显示）；没说的照这里
+            let said = on ? "已打开状态栏里的本次金额：之后启动的会话显示" : "已关掉状态栏里的本次金额：之后启动的会话不再显示"
+            return "「\(machine)」" + (nonEmpty(text) ?? said)
+        case .costReview(let m):
+            // cca 说的那句（换了、正在后台重新统计）；没说的照这里
+            return "「\(machine)」" + (nonEmpty(text) ?? "已改成按 \(m) 的价格折算，重新统计完金额照新的算")
         case .rename(_, let alias):
             let t = ManageOp.trimmed(alias)
             return t.isEmpty ? "已去掉\(who)的别名" : "已把\(who)改名为「\(t)」"
@@ -585,5 +597,5 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、重置额度、开关远程会话（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

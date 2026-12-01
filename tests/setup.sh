@@ -904,7 +904,8 @@ S
 # （登录、查用量）；logout 删掉 auth.json；login 是 cca 退回 codex login 时的登录（直接写 auth.json）；其余当作一次会话：
 # 像真的 codex 那样写 CODEX_HOME 里的文件和会话库，退出码 3。codex_noflags：这个版本不认识 cca 要关的两个开关；codex_nocfg：
 # 不认识 -c tui.notification_method 的值（像以前的版本：配置读不了，报错退出）；codex_notify：会话结束时像一轮做完了，起
-# -c notify=[…]（最后一个算，像 codex）的命令，最后一个参数是这个文件里的 JSON（cca-test codex-notify 起、等它结束，codex.log 里记 NOTIFY rc=…）；
+# -c notify=[…]（最后一个算，像 codex）的命令，最后一个参数是这个文件里的 JSON（cca-test codex-notify 起、等它结束，codex.log 里记 NOTIFY rc=…；
+# 起完以后 hold_after 在时会话一直开着）；codex_version：--version 报的版本（没有这个文件是 0.161.0）；
 # codex_osc：会话里像 tui.notifications 设成 osc9 时在等你，往终端里写一条通知（OSC 9，字是这个文件的内容）；codex_perm：这个版本
 # 认权限配置（像 0.172.0）：-c default_permissions 选的不是内置的（: 开头）、又没有 -c permissions.<名字>.… 定义它时报错退出（codex.log 里记
 # PERM-REJECT 名字；没有这个文件时像旧版本，不认、照常运行）；带着 -c default_permissions 的 features list 在 codex.log 里记成 FEATURES-PERM（和问别的分开数）
@@ -936,7 +937,7 @@ fi
 sub="${args[$i]:-}"
 [ $i -gt 0 ] && case "$sub" in --version|--help) sub=session ;; esac   # 前面带着 cca 的参数：是启动会话（参数原样交给 codex），不是 cca 在探测
 case "$sub" in
-	--version) echo "codex-cli 0.161.0"; exit 0 ;;
+	--version) echo "codex-cli $(cat "$CCA_T/codex_version" 2>/dev/null || echo 0.161.0)"; exit 0 ;;
 	--help) echo "      --no-daemon"; echo "          Run without the shared background server"; exit 0 ;;
 	features)
 		echo "FEATURES${perm:+-PERM} ${args[*]:$((i + 1))} @ $CODEX_HOME" >> "$LOG"
@@ -968,6 +969,7 @@ if [ -f "$CCA_T/codex_notify" ]; then   # 一轮做完了：起 notify 的命令
 	for a in "$@"; do [ "$prev" = -c ] && case "$a" in notify=*) nv="${a#notify=}" ;; esac; prev="$a"; done
 	[ -z "$nv" ] || "$CCA_T/cca-test" codex-notify "$nv" "$(cat "$CCA_T/codex_notify")" >> "$LOG"
 fi
+while [ -e "$CCA_T/hold_after" ]; do sleep 0.1; done   # 一轮做完了以后会话还开着：回归里 touch $CCA_T/hold_after，删掉它才退出
 exit 3
 S
 # 假的 agy（照 1.5.16 的行为）：--gemini_dir=目录 换数据目录（写在子命令前面）。acp --login 在 antigravity-cli/log/acp-login-*.log 里
@@ -983,7 +985,8 @@ S
 # 的旧版本，当成一句话回答（没有 command）；$CCA_T/agy_usage_hang 一直不回
 # 其余（包括 cca 带着 --gemini_dir 传进来的 --version）当作一次会话：装机标识不是正好 36 个字符就重新生成（像真的），写共享的会话、历史、技能，设置用临时文件 + 改名保存；
 # 交互的会话（不是 --version、打印模式、子命令）像 agy 画一次状态栏：--settings 或 settings.json 里的 statusLine.command 用 sh -c 跑（stdin 是状态栏的 JSON，
-# plan_tier 取 $CCA_T/agy_plan_tier），agy.log 里记 AGY-STATUSLINE-CMD 和 AGY-STATUSLINE rc=… out=…；退出码 3
+# plan_tier 取 $CCA_T/agy_plan_tier；$CCA_T/agy_states 一行画一次，可以带 conv=会话 id、usd=花费），agy.log 里记 AGY-STATUSLINE-CMD 和
+# AGY-STATUSLINE rc=… out=…；画完以后 $CCA_T/hold_after 在时会话一直开着；退出码 3
 cat > "$T/bin/agy" <<'S'
 #!/bin/bash
 LOG="$CCA_T/agy.log"

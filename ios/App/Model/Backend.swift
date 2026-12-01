@@ -16,7 +16,7 @@ protocol Backend: AnyObject {
     /// 之一）；旧版的 cca 的说明里没有能挑的账号，是 nil（用模板自己定的账号）
     func launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int,
                 line: String?) async -> LaunchResult
-    /// 远程管理（CcaRemoteKit 的 Manage.swift）：请那台电脑的启动器做一样（马上查用量、统计折合金额、开关远程会话、改别名、排序、
+    /// 远程管理（CcaRemoteKit 的 Manage.swift）：请那台电脑的启动器做一样（马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、
     /// 重置额度：在电脑上运行 cca 的同一条命令），等它回话
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult
     /// 这台手机在这台服务器上的指纹（电脑那头 `cca remote peers` 看得到同一个）

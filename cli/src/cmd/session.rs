@@ -349,9 +349,33 @@ fn cli_mark_pid(name: &str) -> Option<i64> {
     text::to_int(re!(r"^cli-([0-9]+)\.json$").match_(name)?.g(1))
 }
 
+/// 登记（和跟着它的、状态栏记下的花了多少：meter/live.rs）开头那几项对得上：格式 1、这个工具、这个账号目录名、文件名里的进程号
+pub fn same_run(j: &Dict, id: &str, pid: i64) -> bool {
+    let eq = |k: &str, want: V| j.get(k).is_some_and(|v| v.py_eq(&want));
+    eq("v", V::Int(1)) && eq("tool", V::from(t().name)) && eq("id", V::from(id)) && eq("pid", V::Int(pid))
+}
+
 /// 账号目录里登记的命令行会话（只读）；格式、工具、账号目录名、进程号和文件名对不上的不算
 pub fn cli_marks(key: &str) -> Vec<Dict> {
     cli_marks_at(&adir(key), key)
+}
+
+/// `cli_marks`，再带上这次会话现在花了多少（`usd`：状态栏的命令、Codex 的 notify 记下的，meter/live.rs；有才带，agy 还没报过花费的
+/// 不带）和它在哪个远程会话里（`hs`：会话宿主的编号）：_gui state、`cca remote list` 用（上报进程、折合金额用不着，不读那些文件）
+pub fn cli_marks_usd(key: &str) -> Vec<Dict> {
+    use crate::cmd::meter::live;
+    let (d, aid) = (adir(key), acct_id(key, t()));
+    let marks = cli_marks_at(&d, key);
+    for m in &marks {
+        let pid = m.get("pid").and_then(|p| p.as_int());
+        if let Some(l) = pid.and_then(|pid| live::load(&d, &aid, pid)).filter(|l| !l.truthy("q")) {
+            m.set("usd", live::usd_of(&l));
+            if let Some(h) = l.str("hs").filter(|h| re!(r"[0-9a-f]{32}").fullmatch(h).is_some()) {
+                m.set("hs", &*h);
+            }
+        }
+    }
+    marks
 }
 
 /// `cli_marks`，账号目录由调用方给（就是 `adir(key)`；上报进程手里已经有它，测试里可以换成临时目录）
@@ -362,11 +386,7 @@ pub fn cli_marks_at(d: &str, key: &str) -> Vec<Dict> {
     for n in names {
         let Some(pid) = cli_mark_pid(&n) else { continue };
         let Some(j) = load_quiet(&path::join(d, &n)).and_then(|j| j.as_dict()) else { continue };
-        let eq = |k: &str, want: V| j.get(k).is_some_and(|v| v.py_eq(&want));
-        if eq("v", V::Int(1))
-            && eq("tool", V::from(t().name))
-            && eq("id", V::from(aid.as_str()))
-            && eq("pid", V::Int(pid))
+        if same_run(&j, &aid, pid)
             && j.get("started").is_some_and(|s| s.is_int())
             && j.get("since").is_some_and(|s| s.isinstance_num())
         {
@@ -381,13 +401,30 @@ pub fn cli_alive(pid: i64, started: i64, starts: &HashMap<i64, i64>) -> bool {
     starts.get(&pid).is_some_and(|s| (s - started).abs() <= 1)
 }
 
-/// _gui state 里账号的 cli：还在运行的会话有几个、最早那个从什么时候开始
+/// _gui state 里账号的 cli：还在运行的会话有几个、最早那个从什么时候开始；记下了花多少的那几个（官方账号，状态栏开着）再带上它们
+/// 这次合计花了多少（usd）、是几个会话的（usd_sessions），其中放在远程会话里的各花了多少（hosted：会话宿主的编号 → 美元，Mac App、
+/// 手机的远程会话那一行用）
 pub fn cli_view(marks: &[Dict], starts: &HashMap<i64, i64>) -> Dict {
     let int = |m: &Dict, k: &str| m.at(k).as_int().unwrap_or(0);
     let live: Vec<&Dict> = marks.iter().filter(|m| cli_alive(int(m, "pid"), int(m, "started"), starts)).collect();
     // min(…)：一样大时取先出现的
     let since = live.iter().map(|m| m.at("since")).reduce(|best, s| if s.as_num() < best.as_num() { s } else { best });
-    dict! { "running" => !live.is_empty(), "sessions" => live.len(), "since_epoch" => since.unwrap_or(V::None) }
+    let view = dict! { "running" => !live.is_empty(), "sessions" => live.len(), "since_epoch" => since.unwrap_or(V::None) };
+    let spent: Vec<f64> = live.iter().filter_map(|m| m.get("usd").and_then(|u| u.as_num())).filter(|u| u.is_finite()).collect();
+    if !spent.is_empty() {
+        view.set("usd", crate::cmd::meter::live::round6(spent.iter().sum::<f64>()));
+        view.set("usd_sessions", spent.len());
+    }
+    let hosted = Dict::new();
+    for m in &live {
+        if let (Some(h), Some(u)) = (m.str("hs"), m.get("usd").and_then(|u| u.as_num()).filter(|u| u.is_finite())) {
+            hosted.set(&*h, crate::cmd::meter::live::round6(u));
+        }
+    }
+    if !hosted.is_empty() {
+        view.set("hosted", hosted);
+    }
+    view
 }
 
 /// run_account 启动工具之前登记这次命令行会话：图形界面看到账号目录里的 cli-<进程号>.json 就知道这个账号在工作。
@@ -413,6 +450,7 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
     pids.push(pid);
     let starts = proc_starts(&pids);
     let Some(started) = starts.get(&pid).copied() else { return Ok(()) };
+    let mut kept: Vec<i64> = Vec::new();
     for (p, file) in &old {
         let j = load_quiet(file).and_then(|j| j.as_dict());
         let mark = j.as_ref().and_then(|j| j.get("started")).filter(|s| s.is_int()).and_then(|s| s.as_int());
@@ -425,6 +463,16 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
                 }
             }
             let _ = std::fs::remove_file(file);
+        } else {
+            kept.push(*p);
+        }
+    }
+    // 状态栏的命令记的花了多少（live/cli-<进程号>.json）跟着它的登记：登记删了、没有登记的（会话早结束了）、这个进程号的（重用了进程号）
+    // 都删掉
+    let live_dir = path::join(&d, crate::cmd::meter::live::DIR);
+    for n in fs::listdir_sorted(&live_dir).unwrap_or_default() {
+        if cli_mark_pid(&n).is_some_and(|p| p == pid || !kept.contains(&p)) {
+            let _ = std::fs::remove_file(path::join(&live_dir, &n));
         }
     }
     let mark =

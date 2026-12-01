@@ -2,8 +2,9 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|widgets|widgets-more` 直接打开那一页
-/// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页；
+/// `-screen list|accounts|account|stats|cost|cost-sessions|account-cost|sharing|terminal|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|widgets|widgets-more` 直接打开那一页
+/// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
+/// cost-sessions 是折合金额页滚到最下面的「最近的会话」、展开一个；
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
@@ -142,6 +143,9 @@ struct CcaApp: App {
             if all.indices.contains(n) {
                 if screen == "account" { model.accountPath = [all[n]] } else { model.costPath = [all[n]] }
             }
+        case "cost-sessions":
+            // 折合金额页滚到最下面的「最近的会话」，展开一个
+            model.costJumpToSessions = true
         case "terminal":
             if let p = model.peers.first, let s = model.listing(p)?.sessions.first { model.attach(s, on: p, readOnly: false) }
         case "launch":
@@ -211,7 +215,7 @@ struct CcaApp: App {
         switch screen {
         case "accounts", "account", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
-        case "cost", "account-cost": return .cost
+        case "cost", "cost-sessions", "account-cost": return .cost
         case "sharing": return .sharing
         default: return .sessions
         }

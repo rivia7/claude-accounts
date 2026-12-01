@@ -712,7 +712,7 @@ pub struct Device {
     /// ~/.cca
     pub cca: PathBuf,
     /// 在它里面跑辅助程序时的环境（HOME、CCA_HOME、CCA_TOOL=claude、PATH=~/bin:/usr/bin:/bin、CCA_SELF=~/bin/cca、
-    /// CCA_KEYSTORE=file、CCA_COST=off；这个进程设了 TZ 的话带着）。用例可以直接增删
+    /// CCA_KEYSTORE=file、CCA_COST=off、CCA_COST_LINE=off；这个进程设了 TZ 的话带着）。用例可以直接增删
     pub env: BTreeMap<String, String>,
     first: Option<Membership>,
     lane: Option<String>,
@@ -743,6 +743,7 @@ impl Device {
             ("CCA_SELF", text(&bin.join("cca"))),
             ("CCA_KEYSTORE", "file".to_string()),
             ("CCA_COST", "off".to_string()),
+            ("CCA_COST_LINE", "off".to_string()),
         ] {
             env.insert(k.to_string(), v);
         }
