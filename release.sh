@@ -108,7 +108,8 @@ if [ -n "$priv" ]; then   # 私有版：只有发出去的这一份改版本号
 	sed "s/^VERSION=\"$base\"\$/VERSION=\"$v\"/" cca > "$src"
 	[ "$(grep -c '^VERSION=' "$src")" = 1 ] && grep -qx "VERSION=\"$v\"" "$src" || fail "私有版的版本号没改上"
 fi
-"cli/target/$host/release/cca-core" pack "$src" "$out/cca" >/dev/null || fail "辅助程序没接上（cca-core pack）"
+packs=(); for t in $TARGETS; do packs+=("$t=$PWD/cli/target/$t/release/cca-core"); done   # 写明四个目标的路径：私有版的输入在临时目录里，不写的话 pack 到它旁边找 cli/target
+"cli/target/$host/release/cca-core" pack "$src" "$out/cca" "${packs[@]}" >/dev/null || fail "辅助程序没接上（cca-core pack）"
 rm -f "$out/cca.src"
 bash -n "$out/cca" || fail "接上辅助程序的 cca 语法不对"
 selfcheck() {   # selfcheck 目标 [arch 的参数]：按这种芯片运行一次接好的 cca
