@@ -52,7 +52,8 @@
 //! 的 traceback 最后那一行一个意思；2 是这里不敢担保的（没有这个名字、Python 认而这里不认的输入），stderr 上以 “cca-test：”
 //! 开头，另在 $CCA_TEST_TRAP 里记一行——回归结尾查这个文件是空的。
 //!
-//! 环境变量 CCA_TEST_NOW=秒数（可以带小数）：把“现在”钉在这个时刻。只给对拍和单元测试用，回归里不设。
+//! 环境变量 CCA_TEST_NOW=秒数（可以带小数）：把“现在”钉在这个时刻。对拍和单元测试用；回归里只有 costlog 设（regress.sh 的
+//! costlog：当地 0 点多时 init 的“现在”往前挪一小时，10g 查的「*」才一直在）。
 //!
 //! lint.rs 也用这里的 Stop / finish / read_text 这几样。
 

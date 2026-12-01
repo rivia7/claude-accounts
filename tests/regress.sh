@@ -2644,7 +2644,11 @@ costlog() {   # costlog 家目录 写法…：往会话记录里写折合金额�
 	#       claude-opus-5-5 进 1000 出 100）、~/.codex/sessions/2026/11/12/rollout-cost.jsonl（th-cost / user-dave-0001 / openai，gpt-6-astra，两条一样的 token_count：进 10000（缓存 8000）出 500）
 	# more：s-cost-1.jsonl 后面追加 mc5：10 分钟前 claude-opus-5-5 进 1000 出 100
 	# dave：最后一个参数（Codex 的 auth.json）：id_token 里补上用户 id（chatgpt_user_id 是 user-dave-0001；真的 id_token 有它）
-	"$TESTBIN" fx costlog "$@"
+	# init 最早的那条回复在 2 天前。统计按整点记小时：它落在当地 0 点开始的那一小时里时（现在是 0 点多），那一天从头就有记录、不算
+	# partial（PROTOCOL 2.2），下面「cca cost 账号 --days」查的「*」就没有了。这时 init 的“现在”往前挪一小时（CCA_TEST_NOW，几条之间差多少不变）
+	local now=${CCA_TEST_NOW:-$(date +%s)}
+	case " $* " in *" init "*) [ "$(date -r $((${now%.*} - 172800)) +%H)" != 00 ] || now=$((${now%.*} - 3600)) ;; esac
+	CCA_TEST_NOW=$now "$TESTBIN" fx costlog "$@"
 }
 costreq() { "$TESTBIN" check -f "j=$H/.cca/cost/local.json" -s "a2=$1" 'sum(r[1] for r in j["acc"]["claude:u-alice-0001"].values()) == int(a2)' 2>/dev/null; }   # 统计好的 alice 有这么多次请求
 costlog "$H" init dave "$DD/codex/auth.json"
