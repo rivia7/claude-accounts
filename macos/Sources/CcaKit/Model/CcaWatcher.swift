@@ -3,7 +3,7 @@ import Foundation
 
 /// 看着 `hello.home`（~/.cca）的变化，只当作“该重新跑一次 `_gui state` / `_gui hello`”的信号：从不读那些文件。
 /// 收：accounts.json、codex.json、agy.json、config.json、*/usage.json、*/health.json、accounts/*/cli-<数字>.json（命令行会话的登记）、
-/// cost/ 里的 local.json、session-usage.json（最近的会话各花了多少）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
+/// cost/ 里的 local.json、session-usage.json（会话用量：每个会话各花了多少）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
 /// （折合金额，cost/ 里别的文件不算）、
 /// presence/team.<编号>.status.json（设备统计报没报上去）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
 /// 也是读 state，但限着频率，见 liveChanged），

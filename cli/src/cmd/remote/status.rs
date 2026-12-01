@@ -35,6 +35,7 @@ use crate::py::time::{strftime_local, time};
 use crate::py::R;
 use crate::server::{LATER_MAX, LATER_SPAN, STATUS_BLOB};
 use crate::{dict, re};
+use std::collections::HashMap;
 
 /// 没变的话多久再放一次：服务器只在内存里存着（重启就没了），手机也照放的时间说这是多久以前的
 const EVERY: f64 = 1800.0;
@@ -87,7 +88,8 @@ struct TeamAlias {
 const TEAM_ALIASES_MAX: usize = 8;
 /// 一个账号最多带几个远程会话各花了多少（row_of 的 ss）
 const SS_MAX: usize = 20;
-/// 手机的「最近的会话」（这台电脑的折合金额里的 sessions，_gui state 的 cost_sessions）最多几个、近几天的
+/// 手机的「会话用量」（这台电脑的折合金额里的 sessions，_gui state 的 cost_sessions）每种工具最多几个、近几天的（手机按工具分组：
+/// 按总数截的话用得多的工具把别的挤掉，同 cost/sessions.rs 的 SESS_STATE）
 const SESS_PHONE: usize = 20;
 const SESS_PHONE_DAYS: f64 = 14.0 * 86400.0;
 /// 一个会话带几个模型（cca 的 cost_sessions 给的也是最多 3 个）
@@ -580,7 +582,7 @@ fn orphan_of(c: &Dict) -> Option<Dict> {
     Some(d)
 }
 
-/// 手机的「最近的会话」的一项（_gui state 的 cost_sessions，PROTOCOL 2.2：只在这台电脑上统计，不经 Team 同步，只经配对给手机）
+/// 手机的「会话用量」的一项（_gui state 的 cost_sessions，PROTOCOL 2.2：只在这台电脑上统计，不经 Team 同步，只经配对给手机）
 struct Sess {
     tool: String,
     /// 用过的账号（账号表里的键，金额多的在前；不在账号表里的、认不出的不算）
@@ -661,22 +663,25 @@ fn sess_models(r: &Dict) -> V {
     V::from(rows)
 }
 
-/// 这个配对看得到的最近的会话（手机那一份里的 `cost.sessions`）：用过走这台服务器的账号（accts）的，账号编号是头一个这样的账号的；
+/// 这个配对看得到的会话（手机那一份里的 `cost.sessions`，手机的「会话用量」）：用过走这台服务器的账号（accts）的，账号编号是头一个这样的账号的；
 /// 没用过账号表里的账号的（认不出是谁的、不经 cca 直接登录的）也给，账号编号是 null（同 orphan：这台电脑自己的）；只用过别的 Team 的
-/// 账号的不给。最多 SESS_PHONE 个
+/// 账号的不给。每种工具最多 SESS_PHONE 个（照给的先后：最后一条回复新的在前）
 fn sessions_doc(p: &[u8], accts: &[&Acct], all: &[Sess]) -> List {
     let out = List::new();
+    let mut per: HashMap<&str, usize> = HashMap::new();
     for s in all {
         let id = s.keys.iter().find_map(|k| accts.iter().find(|a| a.tool == s.tool && a.key == *k)).map(|a| a.tag(p));
         if id.is_none() && !s.keys.is_empty() {
             continue;
         }
+        let n = per.entry(s.tool.as_str()).or_default();
+        if *n >= SESS_PHONE {
+            continue;
+        }
+        *n += 1;
         let mut row = s.row.clone();
         row[1] = id.map_or(V::None, V::from);
         out.push(V::from(row));
-        if out.len() >= SESS_PHONE {
-            break;
-        }
     }
     out
 }
@@ -1256,7 +1261,7 @@ struct Fit {
     cost: CostFit,
     /// 只放前几个账号
     n: usize,
-    /// 带最近的会话（折合金额里的 sessions）
+    /// 带会话用量（折合金额里的 sessions）
     sessions: bool,
 }
 
@@ -1280,7 +1285,7 @@ struct Ctx<'a> {
     host: Option<&'a Dict>,
     allow: &'a str,
     manage: bool,
-    /// 这台电脑最近的会话（sessions_of；折合金额关着时是空的）
+    /// 这台电脑的会话用量（sessions_of；折合金额关着时是空的）
     sessions: &'a [Sess],
 }
 
@@ -1338,7 +1343,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
                 c.set("brief", true);
                 c.pop("orphan");
             }
-            // 最近的会话：太长时最先去掉（false：手机照它说一声，不说成没有会话）
+            // 会话用量：太长时最先去掉（false：手机照它说一声，不说成没有会话）
             let list = sessions_doc(p, accts, cx.sessions);
             if !list.is_empty() {
                 c.set("sessions", if fit.sessions { V::List(list) } else { V::Bool(false) });
@@ -1364,7 +1369,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     d
 }
 
-/// 封好的那一份和它的摘要（不算放的时间：没变就不用再放）。太长（服务器不收）时一级一级少放：先不带最近的会话，再不带折合金额里每一项、每个模型的 token，
+/// 封好的那一份和它的摘要（不算放的时间：没变就不用再放）。太长（服务器不收）时一级一级少放：先不带会话用量，再不带折合金额里每一项、每个模型的 token，
 /// 再不带按模型、按设备的，再不带每周用量（连同远程会话各花了多少：ss），再不带折合金额，最后少放账号（放得下的最多几个：压过的长短
 /// 跟着账号的个数涨，二分着找）；一个都放不下是 None
 fn seal_doc(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64) -> R<Option<(Dict, String)>> {
@@ -2391,9 +2396,34 @@ mod tests {
         assert!(cost_meta(&snap).unwrap().get("orphan").is_none());
     }
 
+    /// 手机的「会话用量」每种工具各算各的（照给的先后，最后一条回复新的在前）：用得多的工具不把别的挤掉
+    #[test]
+    fn phone_sessions_capped_per_tool() {
+        let accts = accts_of(&[acct(w(10.0, None), w(20.0, None))]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let row = |i: usize, tool: &str| -> V {
+            V::Dict(dict! {
+                "tool" => tool, "id" => format!("s{i}"), "cwd" => V::None, "first_epoch" => NOW - 600.0 - i as f64,
+                "last_epoch" => NOW - 60.0 - i as f64, "usd" => 1.0, "requests" => 1,
+                "tokens" => dict! { "input" => 1, "output" => 1, "cache_read" => 0, "cache_write" => 0 },
+                "accounts" => V::List(List::new()),
+            })
+        };
+        // 认不出是谁的（没有账号）都给：Antigravity 的多出上限，后面较早的 Claude、Codex 的照样给
+        let mut rows: Vec<V> = (0..SESS_PHONE + 5).map(|i| row(i, "agy")).collect();
+        rows.push(row(SESS_PHONE + 5, "claude"));
+        rows.push(row(SESS_PHONE + 6, "codex"));
+        let sess = sessions_of(&dict! { "cost_sessions" => V::List(List::from_vec(rows)) }, NOW);
+        let got: Vec<String> =
+            sessions_doc(&P, &refs, &sess).items().iter().map(|r| json::dumps(r, json::Fmt::new().compact())).collect();
+        let agy = got.iter().filter(|r| r.starts_with(r#"["agy","#)).count();
+        assert_eq!((got.len(), agy), (SESS_PHONE + 2, SESS_PHONE), "{got:#?}");
+        assert!(got[SESS_PHONE].starts_with(r#"["claude","#) && got[SESS_PHONE + 1].starts_with(r#"["codex","#), "{got:#?}");
+    }
+
     #[test]
     fn recent_sessions_for_the_phone() {
-        // 最近的会话（_gui state 的 cost_sessions → 手机那一份的 cost.sessions）：只要 14 天以内的；用过这个配对的账号的给按配对算的账号编号，
+        // 会话用量（_gui state 的 cost_sessions → 手机那一份的 cost.sessions）：只要 14 天以内的；用过这个配对的账号的给按配对算的账号编号，
         // 没用过账号表里的账号的（认不出的）也给、编号是 null，只用过别的账号（别的 Team 的、别的工具的）的不给；目录里的主目录写成 ~；
         // 太长时最先去掉（false：手机照它说一声），折合金额关着时没有
         let accts = accts_of(&[acct(w(10.0, None), w(20.0, None))]);

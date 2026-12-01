@@ -879,7 +879,7 @@ struct TipCard: View {
     /// 哪一张。值记在 App 的设置里（关掉了哪几张），不能改：改了，点过“知道了”的又会出来
     enum ID: String, CaseIterable {
         case office = "office-page", account = "account-page", routing = "routing-map"
-        case usageStats = "usage-stats-page", costStats = "cost-stats-page"
+        case usageStats = "usage-stats-page", costStats = "cost-stats-page", costSessions = "cost-sessions-page"
     }
 
     @Environment(Guide.self) private var guide

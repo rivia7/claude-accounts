@@ -315,12 +315,30 @@ extension Texts {
         }
     }
 
-    // MARK: 最近的会话（各台电脑放上来的 cost.sessions；Mac App 的「这台 Mac 上最近的会话」，CostTexts.swift 的 costSession…）
+    // MARK: 会话用量（各台电脑放上来的 cost.sessions；Mac App 的「会话用量」，CostTexts.swift 的 costSession…）
 
-    static let costSessionsTitle = "最近的会话"
-    static let costSessionsCaption = "近 14 天各台电脑上每个会话折合多少，最后使用的在前，每台电脑最多 20 个。会话只记在那台电脑上，不和别的设备同步。"
-    /// 太长、那台电脑没放上来（同上面「账号较多」那两句）
-    static let costSessionsLeftOut = "这台电脑上的账号较多，最近的会话没有上传（请在电脑上的 cca App 中查看）。"
+    /// 那一页的标题、折合金额页上那一行的名字（Mac App 侧栏那一行）。叫「会话用量」不叫「最近的会话」：只是用量的记录，免得当成
+    /// 「远程会话」那样能接入
+    static let costSessionsTitle = "会话用量"
+    /// 折合金额页上那一行的第二行（Mac App 侧栏那一行的第二行）
+    static let costSessionsEntry = "每个会话折合多少钱"
+    /// 页面最上面那一句（Mac App 的 costSessionsSubtitle）：数字是什么、只记在那台电脑上、多久以前统计的（几台电脑时说最近的那一次）
+    static func costSessionsSubtitle(_ hosts: [HostCost], now: Double) -> String {
+        let what = "各台电脑上近 14 天每个会话按官方 API 价格折算的金额，不是实际花费；会话只记在那台电脑上，不和别的设备同步。"
+        if hosts.contains(where: \.scanning) { return what + "电脑正在统计…" }
+        guard let at = hosts.compactMap(\.updatedEpoch).max() else { return what }
+        return what + "电脑上" + agoPhrase(now - at) + "统计。"
+    }
+    /// 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组，以及这里接不进会话（接入在「远程会话」）
+    static let costSessionsTip = "按 Claude、ChatGPT、Antigravity 分组，各台电脑的会话放在一起，最后使用的在前；点击一个会话查看时间、token 和模型。"
+        + "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
+    /// 一个会话都没有时（Mac App 的 costSessionsEmpty、costSessionsOld）。手机分不出是没有会话还是电脑上的 cca 太旧（3.8.12 起才放上来；
+    /// 没有会话时电脑不写这一项），两样一起说
+    static let costSessionsEmpty = "近 14 天各台电脑上还没有会话（电脑上的 cca 要 3.8.12 以上才会上传会话用量）。"
+    /// 太长、那几台电脑没放上来（同折合金额页上「账号较多」那两句）
+    static func costSessionsLeftOut(_ names: [String]) -> String {
+        names.joined(separator: "、") + " 上的账号较多，会话用量没有上传（请在电脑上的 cca App 中查看）。"
+    }
 
     /// 会话那一行的名字（Mac App 的 costSessionAccount）：用过的账号（用过几个的是金额最多的那个）；认不出是哪个账号的写「无法识别账号」，
     /// 电脑上的账号太多、这个账号没放上来的写「其他账号」
@@ -329,10 +347,13 @@ extension Texts {
         return x.account.flatMap { nonEmpty($0.name) } ?? "其他账号"
     }
 
-    /// 名字下面那一行小字（Mac App 的 costSessionLine）：「Claude Code · ~/work/app」：哪个工具、工作目录（电脑把主目录写成了 ~；没有的
-    /// 不写）。手机上窄，请求数挪到展开以后的「请求」（costSessionRequests），不然目录总被挤掉
-    static func costSessionLine(_ s: HostSession) -> String {
-        ([cliName(s.tool)] + (s.dir.map { [$0] } ?? [])).joined(separator: " · ")
+    /// 名字下面那一行小字（Mac App 的 costSessionLine）：「studio-mac · ~/work/app」：几台电脑的会话放在一起时是哪台电脑、工作目录（电脑把
+    /// 主目录写成了 ~；没有的不写）；不写是哪个工具（按工具分组了）。都没有时是空的，那一行不画。手机上窄，请求数挪到展开以后的「请求」
+    /// （costSessionRequests），不然目录总被挤掉
+    static func costSessionLine(_ x: CostSessionItem, machines: Bool) -> String {
+        // 目录里的「/」后面不断行（U+2060）：放不下时整个目录挪到第二行，不在「~/」后面断开
+        let dir = x.session.dir.map { $0.replacingOccurrences(of: "/", with: "/\u{2060}") }
+        return ((machines ? [x.peer.name] : []) + (dir.map { [$0] } ?? [])).joined(separator: " · ")
     }
 
     /// 展开以后的「请求」：「186 次」；只有补上的用量、没有请求时 nil
@@ -396,9 +417,11 @@ extension Texts {
         return out
     }
 
-    /// 读屏念的一行（Mac App 的 costSessionSummary；请求数同上挪到了展开以后）：「Claude Code，~/work/app，≈ $1.23，最后使用 14:05」
-    static func costSessionSummary(_ s: HostSession, now: Double) -> String {
+    /// 读屏念的一行（Mac App 的 costSessionSummary；请求数同上挪到了展开以后）：「Claude Code，studio-mac，~/work/app，≈ $1.23，最后使用 14:05」
+    /// （machine：几台电脑的会话放在一起时是哪台）
+    static func costSessionSummary(_ s: HostSession, now: Double, machine: String? = nil) -> String {
         var parts = [cliName(s.tool)]
+        if let machine { parts.append(machine) }
         if let d = s.dir { parts.append(d) }
         parts.append(costSessionMoney(s))
         parts.append("最后使用 " + costSessionTime(s.lastEpoch, now: now))

@@ -479,9 +479,9 @@ enum DemoAccounts {
         return out
     }
 
-    /// 那台电脑上最近的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
-    /// 模型]，最后使用的在前）：工作室的 Mac mini 上四个（有一个按同系列估算的新模型、一个认不出是哪个账号的），MacBook Air 上两个（一个补上了
-    /// 一部分、一个都没有公开价格）
+    /// 那台电脑上的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
+    /// 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上四个（有一个按同系列估算的新模型、一个认不出是
+    /// 哪个账号的），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
     private static func sessions(_ pid: String, now: Double) -> [[Any]] {
         func row(_ tool: String, _ account: Int?, _ dir: String?, _ first: Double, _ last: Double, _ cents: Int, _ requests: Int,
                  _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]]) -> [Any] {
@@ -502,6 +502,8 @@ enum DemoAccounts {
             ]
         }
         return [
+            row("agy", 5, nil, 6 * 3600, 5 * 3600, 640, 18, [210_000, 9000, 1_300_000, 0],
+                models: [model("gemini-3-pro", 590, 14), model("gemini-3-flash", 50, 4)]),
             row("claude", 4, "~/Projects/site", 86400 + 3600, 86400 - 1800, 905, 120, [88000, 61000, 5_100_000, 230_000], gap: 120,
                 models: [model("claude-opus-5-5", 905, 120)]),
             row("codex", 6, "~/scratch", 3 * 86400, 3 * 86400 - 2400, 0, 2, [2000, 400, 0, 0], mark: 2, unpriced: 2,

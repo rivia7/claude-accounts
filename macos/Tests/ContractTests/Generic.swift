@@ -566,7 +566,7 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
     }
 }
 
-/// `cost_sessions`（PROTOCOL 2.2）：这台设备上最近的会话，`cost_total` 是 null 时也是 null。cca 排好的（最后一条回复新的在前），
+/// `cost_sessions`（PROTOCOL 2.2）：这台设备的会话用量，`cost_total` 是 null 时也是 null。cca 排好的（最后一条回复新的在前），
 /// 最多 100 个、不重复，工具是启用了的；数字自洽：开始不晚于最后，没算钱的请求不比请求多，补上的不比金额多，账号的请求加起来是会话的、
 /// 金额（各自四舍五入到 4 位）对得上；账号、模型都是金额多的在前，模型最多 3 个；账号表里的键是这个工具的官方账号，有键的有邮箱
 func costSessionsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
@@ -576,7 +576,8 @@ func costSessionsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
     }
     let list = raw as? [Any]
     let s = doc.costSessions ?? []
-    check("\(n) 是对象数组、都解码了，最多 100 个", list != nil && list?.count == s.count && s.count <= 100, "\(list?.count ?? -1) vs \(s.count)")
+    check("\(n) 是对象数组、都解码了，每种工具最多 100 个", list != nil && list?.count == s.count
+          && Dictionary(grouping: s, by: \.tool).values.allSatisfy { $0.count <= 100 }, "\(list?.count ?? -1) vs \(s.count)")
     check("\(n) 不是 null 时 cost_total 也不是", doc.costTotal != nil)
     check("\(n) 最后一条回复新的在前、不重复", zip(s, s.dropFirst()).allSatisfy { $0.lastEpoch >= $1.lastEpoch } && Set(s.map(\.id)).count == s.count)
     for x in s {

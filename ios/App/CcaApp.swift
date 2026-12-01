@@ -4,7 +4,7 @@ import SwiftUI
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
 /// `-screen list|accounts|account|stats|cost|cost-sessions|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|widgets|widgets-more` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
-/// cost-sessions 是折合金额页滚到最下面的「最近的会话」、展开一个；
+/// cost-sessions 是折合金额页上点进去的「会话用量」、展开一个；
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
@@ -146,11 +146,12 @@ struct CcaApp: App {
             let all = model.peers.flatMap { p in (model.status(p)?.accounts ?? []).map { AccountRef(pid: p.pid, id: $0.id) } }
             let n = args.firstIndex(of: "-account").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 0
             if all.indices.contains(n) {
-                if screen == "account" { model.accountPath = [all[n]] } else { model.costPath = [all[n]] }
+                if screen == "account" { model.accountPath = [all[n]] } else { model.costPath = NavigationPath([all[n]]) }
             }
         case "cost-sessions":
-            // 折合金额页滚到最下面的「最近的会话」，展开一个
-            model.costJumpToSessions = true
+            // 折合金额页上点进去的「会话用量」，展开一个
+            model.costPath = NavigationPath([CostPage.sessions])
+            model.costSessionsOpenOne = true
         case "terminal", "terminal-full":
             if let p = model.peers.first, let s = model.listing(p)?.sessions.first { model.attach(s, on: p, readOnly: false) }
             if screen == "terminal-full" { model.setTerminalFullScreen(true) }

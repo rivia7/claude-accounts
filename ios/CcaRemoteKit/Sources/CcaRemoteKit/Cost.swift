@@ -400,13 +400,15 @@ public struct HostCost: Sendable, Equatable {
     public let orphan: AccountCost?
     /// 那台电脑在设备列表里的名字（「无法识别账号」那一行写它）
     public let orphanName: String
-    /// 那台电脑上最近的会话（宿主的 sessions_doc：近 14 天、最多 20 个，最后一条回复新的在前，宿主排好的）：只在那台电脑上统计，
-    /// 不经 Team 同步，只经配对给这台手机。以前的 cca、一个都没有、太长没放（sessionsLeftOut）时是空的
+    /// 那台电脑上的会话（宿主的 sessions_doc：近 14 天、每种工具最多 20 个，最后一条回复新的在前，宿主排好的；App 的「会话用量」）：
+    /// 只在那台电脑上统计，不经 Team 同步，只经配对给这台手机。以前的 cca、一个都没有、太长没放（sessionsLeftOut）时是空的
     public let sessions: [HostSession]
-    /// 太长、放不下，没带最近的会话（宿主给的 `"sessions": false`）：照它说一声，不说成没有会话
+    /// 太长、放不下，没带会话用量（宿主给的 `"sessions": false`）：照它说一声，不说成没有会话
     public let sessionsLeftOut: Bool
-    /// 最多认几个最近的会话（宿主的 SESS_PHONE）
+    /// 每种工具最多认几个会话（宿主的 SESS_PHONE：每种工具各算各的，App 按工具分组；3.8.13 以前的宿主是一共 20 个，照样认）
     public static let recentMax = 20
+    /// 一共最多看几项（三种工具各 recentMax 个还有富余；以后多了工具也不至于没有边）
+    static let scanMax = 100
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any] else { return nil }
@@ -418,7 +420,12 @@ public struct HostCost: Sendable, Equatable {
         me = AccountCost.deviceKey(j["me"])
         orphan = AccountCost(json: j["orphan"])
         orphanName = clean((j["orphan"] as? [String: Any])?["name"], 48)
-        sessions = (j["sessions"] as? [Any] ?? []).prefix(Self.recentMax).enumerated().compactMap { HostSession(json: $1, index: $0) }
+        var per: [String: Int] = [:]
+        sessions = (j["sessions"] as? [Any] ?? []).prefix(Self.scanMax).enumerated().compactMap { i, x in
+            guard let s = HostSession(json: x, index: i) else { return nil }
+            per[s.tool, default: 0] += 1
+            return per[s.tool, default: 0] <= Self.recentMax ? s : nil
+        }
         sessionsLeftOut = jsonBool(j["sessions"]) == false
     }
 }

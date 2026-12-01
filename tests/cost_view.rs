@@ -2311,7 +2311,7 @@ fn sessions_index(t: &mut Ctx) {
 
     // 表格：一个会话一行；窄的终端去掉几列、目录从左边截
     let wide: Vec<String> = run("claude", &["table", "200", "20"]).lines().map(String::from).collect();
-    assert!(wide[0].starts_with("Claude 账号最近的会话（这台设备，近 30 天）· "), "{wide:#?}");
+    assert!(wide[0].starts_with("Claude 账号的会话用量（这台设备，近 30 天）· "), "{wide:#?}");
     let head: Vec<&str> = wide[1].split("  ").map(str::trim).filter(|s| !s.is_empty()).collect();
     assert_eq!(head, ["最后使用", "账号", "目录", "金额", "请求", "输入", "输出", "缓存读", "缓存写", "命中率", "模型"]);
     let row = |lines: &[String], has: &str| -> String {

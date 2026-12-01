@@ -315,6 +315,23 @@ struct CostMark: View {
     }
 }
 
+/// 一张明细（三行，每行一个圆点、一道长短不一的线），琥珀渐变到玫红：会话用量（折合金额按会话分开的明细；Mac App 的 SessionsMark）
+struct SessionsMark: View {
+    var size: CGFloat = 22
+
+    var body: some View {
+        StrokeMark(size: size, from: Brand.amber, to: Brand.rose) { w in
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * w) }
+            var g = Path()
+            for (y, end) in [(0.22, 0.86), (0.50, 0.72), (0.78, 0.80)] as [(CGFloat, CGFloat)] {
+                g.move(to: p(0.14, y)); g.addLine(to: p(0.141, y))   // 圆点：很短的一笔，圆头画出来是个点
+                g.move(to: p(0.40, y)); g.addLine(to: p(end, y))
+            }
+            return g
+        }
+    }
+}
+
 /// 扣在一起的两个环，青绿渐变到紫
 struct SharingMark: View {
     var size: CGFloat = 22

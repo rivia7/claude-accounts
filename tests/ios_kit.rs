@@ -447,7 +447,7 @@ fn against_the_spec(t: &mut Ctx) {
                 "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
                 "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "name" => "studio-mac\u{202e}"
             },
-            // 3.8.12 起：这台电脑上最近的会话（sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分,
+            // 3.8.12 起：这台电脑的会话用量（sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分,
             // 没算钱的请求数, 模型]）。不是数组、没有工具、没有最后的时间的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，
             // 负的金额是 0，token 不是四个数的不要，没有记号、认不出的记号是 0；模型（[名字, 美分, 请求数, 没算钱的, 按谁的价格]）只看前 3 项，
             // 不是数组、不到四样的不要，名字清理过
@@ -492,7 +492,7 @@ fn against_the_spec(t: &mut Ctx) {
     };
     // 放不下时：不带折合金额、每周用量（"cost": false、"weeks": false），旧版的宿主不给 Team
     let lean = patched(sdoc.clone(), &[("cost", Value::from(false)), ("weeks", Value::from(false)), ("team", Value::Null)]);
-    // 再长一点时最先去掉的：最近的会话（"sessions": false）
+    // 再长一点时最先去掉的：会话用量（"sessions": false）
     let nosess = patched(sdoc.clone(), &[("cost", patched(sdoc["cost"].clone(), &[("sessions", Value::from(false))]))]);
     let id = |c: char| c.to_string().repeat(16);
     v.insert(

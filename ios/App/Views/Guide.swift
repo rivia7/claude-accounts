@@ -546,6 +546,7 @@ struct TipCard: View {
     /// 哪一张。值记在 UserDefaults 里（关掉了哪几张），不能改：改了，点过「知道了」的又会出来。和 Mac App 的同一页同一个值
     enum ID: String, CaseIterable {
         case office = "office-page", account = "account-page", usageStats = "usage-stats-page", costStats = "cost-stats-page"
+        case costSessions = "cost-sessions-page"
     }
 
     @Environment(AppModel.self) private var model

@@ -216,10 +216,10 @@ final class AppModel {
             if oldValue != tab, wide ? tab != .sessions : tab != terminalTab { detach(terminals) }
         }
     }
-    /// 「总览」「用量统计」「折合金额」各自推进去的账号
+    /// 「总览」「用量统计」「折合金额」各自推进去的账号；折合金额那一页还推得进会话用量页（CostPage.sessions），所以是 NavigationPath
     var accountPath: [AccountRef] = []
     var statsPath: [AccountRef] = []
-    var costPath: [AccountRef] = []
+    var costPath = NavigationPath()
     /// 折合金额按天看（不然按周）：账号页的「折合金额」、折合金额页共用（Mac App 的 costGranularity），记着
     var costDays: Bool {
         didSet { UserDefaults.standard.set(costDays, forKey: "costDays") }
@@ -228,8 +228,8 @@ final class AppModel {
     var costScope: CostScope {
         didSet { UserDefaults.standard.set(costScope.rawValue, forKey: "costScope") }
     }
-    /// 演示模式截图（-screen cost-sessions）：打开折合金额页时滚到最下面的「最近的会话」、展开一个（滚过去以后折合金额页把它放回 false）
-    var costJumpToSessions = false
+    /// 演示模式截图（-screen cost-sessions）：会话用量页一出来就展开一个（展开以后那一页把它放回 false）
+    var costSessionsOpenOne = false
     /// 「账号」页看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）：记着，
     /// 下次打开还是它们。记着的已经没有账号了时照默认的看（AccountShelf）
     var accountTool: String {
@@ -331,7 +331,7 @@ final class AppModel {
         sortingSessions = false
         accountPath = []
         statsPath = []
-        costPath = []
+        costPath = NavigationPath()
         fetchedAt = nil
         loading = false   // 前一个那头还没查完的，回来时看到换了就不管了（fetch 里的 b === backend）
         refresh()

@@ -745,7 +745,7 @@ func costUnitTests() {
     let homes = ["/Users/me/.cca"]
     let costCases: [(String, CcaWatcher.Trigger?)] = [
         ("/Users/me/.cca/cost/local.json", .state),
-        // 这台设备最近的会话各花了多少（_gui state 的 cost_sessions）：统计一遍发布一次
+        // 会话用量：这台设备每个会话各花了多少（_gui state 的 cost_sessions）：统计一遍发布一次
         ("/Users/me/.cca/cost/session-usage.json", .state), ("/Users/me/.cca/cost/session-usage.json.tmp", nil),
         // 不带 Team 编号的 remote.json、sync.json 是维护者的服务器（3.6.0 去掉了）留下的；各个 Team 的见 hubFixtureTests
         ("/Users/me/.cca/cost/remote.json", nil), ("/Users/me/.cca/cost/sync.json", nil),
@@ -849,6 +849,10 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
         m.refreshState()
         check("没有认识的折合金额：读到 state 时从折合金额页回总览", await waitUntil { states(t) > before && m.selection == .office },
               "\(String(describing: m.selection))")
+        m.selection = .costSessions
+        let before2 = states(t)
+        m.refreshState()
+        check("会话用量页也一样回总览", await waitUntil { states(t) > before2 && m.selection == .office }, "\(String(describing: m.selection))")
         m.shutdown()
     }
     // cost_total 是 null（关掉了、没有可统计的账号）：不统计
@@ -924,6 +928,8 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
     check("有「折合金额」一节的账号页：看得见", m.costVisible)
     m.selection = .account(AccountRef(tool: .claude, key: "直连接口"))
     check("第三方 API 账号的账号页：看不见", !m.costVisible)
+    m.selection = .costSessions
+    check("会话用量页：看得见（会话跟着统计更新）", m.costVisible)
     m.selection = .office
     check("总览：看不见", !m.costVisible)
     m.setMainVisible(false)
@@ -1062,9 +1068,19 @@ func costSessionTests() {
           list.map { Texts.costSessionAccount($0, name: name($0)) }
               == ["工作", "carol@example.com 等 2 个", "frank@example.com", "无法识别账号", "heidi@example.com"])
     let tilde = { (p: String) in p.hasPrefix("/Users/demo/") ? "~" + p.dropFirst("/Users/demo".count) : p }
-    check("名字下面那一行：工具、目录（主目录写成 ~）、请求数；没有目录的不写",
+    check("名字下面那一行：目录（主目录写成 ~）、请求数；没有目录的不写，不写工具（按工具分组了）",
           [s1, s3, s4].map { Texts.costSessionLine($0, path: tilde) }
-              == ["Claude Code · ~/work/app · 186 次请求", "Codex · ~/work/api · 40 次请求", "Claude Code · 3 次请求"])
+              == ["~/work/app · 186 次请求", "~/work/api · 40 次请求", "3 次请求"])
+    let groups = CostSessionGroup.make(list, tools: [.claude, .codex, .agy])
+    check("会话用量页按工具分组：照给的工具的先后，组里照 cca 排好的先后，没有会话的工具不列",
+          groups.map(\.tool) == [.claude, .codex] && groups.first?.sessions.map(\.id) == [s1, s2, s4, s5].map(\.id)
+              && groups.last?.sessions.map(\.id) == [s3.id])
+    check("不在列着的工具里的会话不列（关掉了、没有折合金额的工具）",
+          CostSessionGroup.make(list, tools: [.agy, .codex]).map(\.tool) == [.codex] && CostSessionGroup.make([], tools: [.claude]).isEmpty)
+    check("页面下面那一句：只记在这台 Mac 上；正在统计时说一声", Texts.costSessionsSubtitle(CostScan(state: .scanning), scanning: true, now: generatedAt)
+          .hasSuffix("不和别的设备同步。正在统计…") && Texts.costSessionsSubtitle(nil, scanning: false, now: generatedAt).hasPrefix("这台 Mac 上近 30 天每个会话"))
+    check("叫「会话用量」，提示里说接不进会话、接入在「远程会话」", Texts.costSessionsTitle == "会话用量"
+          && Texts.costSessionsTip.contains("不能接入会话") && Texts.costSessionsTip.contains("「远程会话」"))
     check("金额：估算的新模型前面加 ≈，都没有公开价格的照说", list.map { Texts.costSessionMoney($0, currency: "USD") }
           == ["$12.43", "≈ $3.20", "$1.85", "$0.02", "没有公开价格"])
     check("最后使用的时间：今天的写几点，昨天、一周以前的带上是哪天（一周以前的也写几点）",

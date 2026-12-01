@@ -826,8 +826,8 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
     out.set("errors", errors);
     out.set("notices", NOTICES.with(|n| n.borrow().iter().cloned().map(V::Dict).collect::<Vec<V>>()));
     let total = cv.total(&enabled_ids);
-    // 这台设备上最近的会话各花了多少（PROTOCOL 2.2 的 cost_sessions，cost/sessions.rs；只在本机，不经 Team 同步）：折合金额用不了时
-    // 和 cost_total 一样是 null
+    // 这台设备上的会话各花了多少（PROTOCOL 2.2 的 cost_sessions，App 的「会话用量」，cost/sessions.rs；只在本机，不经 Team 同步；
+    // 每种工具最多 SESS_STATE 个）：折合金额用不了时和 cost_total 一样是 null
     let sessions = if matches!(total, V::None) { V::None } else { V::from(sessions_view(&enabled_ids, SESS_STATE, now)) };
     out.set("cost_total", total);
     out.set("cost_sessions", sessions);

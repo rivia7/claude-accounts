@@ -34,7 +34,7 @@
 | 账单页（订阅附带的 API 额度） | ✓ | ✓ | ✓（Google Builders Hub 的福利页） |
 | 折合金额（含经 Team 同步） | ✓ | ✓ | ✓（只认得出经 cca 启动的；Linux 上要 `sqlite3`） |
 | 在终端里看折合金额（按账号、按模型的请求数、token、金额，cost.md「在终端里看」） | ✓（`cca cost`） | ✓（`cca codex cost`） | ✓（`cca agy cost`） |
-| 每个会话的用量（这台设备上最近的会话各花了多少，App、手机、终端，cost.md「每个会话的用量」） | ✓（`cca cost sessions`） | ✓（`cca codex cost sessions`） | ✓（`cca agy cost sessions`；会话库里没有工作目录，账号同上只认得出经 cca 启动的） |
+| 会话用量（这台设备上每个会话各花了多少：App 里按工具分组的单独一页、手机、终端，cost.md「每个会话的用量」） | ✓（`cca cost sessions`） | ✓（`cca codex cost sessions`） | ✓（`cca agy cost sessions`；会话库里没有工作目录，账号同上只认得出经 cca 启动的） |
 | 状态栏里的本次金额和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数；第三方 API 账号不带） | 部分：底栏只加得上 5 小时、每周的额度（下面「做不了的」）；本次 cca 照会话记录算，在 App、手机、`cca remote list` 和结束时那一句里 | ✓（agy 自己照标价估的，报了花费以后才有；额度在 agy 自己的状态栏里） |
 | 没有公开价格的自动审查按哪个模型估算（`cca cost review`，cost.md「自动审查的等效模型」） | —（没有这种请求） | ✓（`codex-auto-review`，默认按 GPT-6 Luna） | —（没有这种请求） |
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |

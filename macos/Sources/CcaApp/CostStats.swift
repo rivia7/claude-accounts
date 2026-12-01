@@ -88,8 +88,7 @@ struct CostStatsContent: View {
                         + "右上角可以选择设备（所有设备、本机或其他设备），以及按周或按天查看。"
                         + "每个账号一行，一根竖条代表一周（或一天），颜色较浅的表示那一项开始时还没有记录；查看所有设备时，用过多台设备的账号会分设备列出。"
                         + "无法识别账号的用量不计入合计，单独列在下面。"
-                        + "点击一行查看这个账号的柱状图。"
-                        + "最下面列出这台 Mac 上最近的会话各花了多少，点击一个会话查看细节。")
+                        + "点击一行查看这个账号的柱状图。每个会话各折合多少在侧栏的「会话用量」里。")
             if model.state == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -133,10 +132,6 @@ struct CostStatsContent: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 table
-                // 每个会话的用量只在这台 Mac 上（看另一台设备时不列）；只列显示着的工具的
-                if scope == .all || scope == .me, let sessions = model.state?.costSessions {
-                    CostSessionsSection(sessions: sessions.filter { tools.contains($0.tool) }, scan: total.scan, currency: total.currency, now: now)
-                }
             } else {
                 Text("没有可折算的账号：还没有 Claude、ChatGPT、Antigravity 官方账号，或已在 config.json 中关闭了折合金额（\"cost\": false）。")
                     .foregroundStyle(.secondary)

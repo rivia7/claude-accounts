@@ -49,8 +49,9 @@
   - 〔数据〕币种、上次统计失败的原因、列哪些账号（`can.cost`）；按设备看、合计里的缓存命中率和按模型、每一项的请求数和没公开价格的、「无法识别账号」、各台设备自己的图、按天的日期（cca 给的 `date`）、同步没成的设备名有了（已撤销的设备 3.6.6 起 cca 不再列）
   - 不算差的（明文放得下多少、手机不是一台设备）：设备菜单没有「本机」，是「所有设备」和各台设备（名字后面写是哪台配对的电脑、很久没同步的；几台电脑、几个 Team 放上来的同一台设备照编号并成一项）；「无法识别账号」一台电脑一行，只有那台电脑自己的（Mac 是一组：合计的图、各台设备，那是经 Team 同步来的、几个 Team 混在一起的）；看一台设备时几个账号合起来的缓存命中率、按模型合起来的命中率只在只有一个账号有数时写（cca 给设备的那一份没有 token，加不起来）；每一项的请求数只在看所有设备时写（和 Mac 一样：cca 只给整个账号的）；按模型只放前 12 个，其余的算「其他」；每个账号最多 8 台设备
   - 「刷新」（`cost sync --now`）：电脑允许远程管理时有（折合金额页的请各台能管理的电脑一起，账号页的请那一台；下面「远程管理」）；没允许的电脑，手机的下拉只是重新取一次放上来的
-  - 最近的会话（2026-12-01 和 Mac、`cca cost sessions` 同一次做的，cost.md「每个会话的用量」）：Mac 是「这台 Mac 上最近的会话」（近 30 天、最多 100 个），手机是各台电脑放上来的
-    （近 14 天、每台最多 20 个，一台电脑一组）。不算差的：手机那一行窄，请求数挪进展开以后的「请求」、一周以前的只写日期（几点在展开以后的「时间」里）；
+  - 会话用量（2026-12-01 和 Mac、`cca cost sessions` 同一次做的，当天改成按工具分组的单独一页，cost.md「每个会话的用量」）：Mac 是侧栏「折合金额」下面的「会话用量」
+    （这台 Mac 近 30 天、每种工具最多 100 个），手机是各台电脑放上来的（近 14 天、每台电脑每种工具最多 20 个），都按工具分组。不算差的：手机底下只有五个位置，入口是折合金额页
+    上面的一行、点进去是单独的一页；几台电脑的放在一起，每一行写上是哪台电脑的；每组先列 5 个（Mac 8 个）；手机那一行窄，请求数挪进展开以后的「请求」、一周以前的只写日期（几点在展开以后的「时间」里）；
     展开以后没有「复制会话 ID」「在访达中显示」、用过几个账号时只写一个（下面「做不了、不做的」）
   - 不算差的：Mac 的「（这台）」手机上写「（这台电脑）」（放上来的那台电脑；只写「这台」读着像这台手机），地方窄时只截名字、不截它；名字后面橙色三角的原因 Mac 是鼠标指着时说，手机写在那一行下面
 - 远程会话
@@ -100,7 +101,7 @@
 - 明文定下来不给的：邮箱、账号表的键、服务器地址、带端口号的说明（remote.md「手机上的账号」）
 - 显示配对码、输入配对码：手机总是扫码的那一头（上面「定下来的」）
 - 换成私有版、换回公开版、重新输入私有仓库的令牌（release.md「私有版」）：和更新 cca 一样在电脑上做（令牌要在电脑上输入、存进它的钥匙串，换的是电脑上的 cca 和 App）；手机上只照明文说那台电脑是私有版、有新的私有版、令牌有问题
-- 最近的会话里的「复制会话 ID」「在访达中显示」：会话的 id 不放上来（拿它续接要在电脑上的终端里），手机上也没有那台电脑的文件；用过几个账号的会话只写这个配对看得到的
+- 会话用量里的「复制会话 ID」「在访达中显示」：会话的 id 不放上来（拿它续接要在电脑上的终端里），手机上也没有那台电脑的文件；用过几个账号的会话只写这个配对看得到的
   头一个、不列各账号是多少（别的 Team 的账号经别的配对给，同「无法识别账号」只给那台电脑自己的）
 ## 二维码里的链接
 
@@ -129,8 +130,8 @@
 - `Cost.swift`：账号的折合金额（`AccountCost`：各项的起止照 `week_end`、`week_hours`、`day_end` 往前推，开始时还没有记录的（`since` 晚于开始）算 `partial`，
   最后一项是 `current`，按天的日期照 `day_date` 往前数；合计、平均、缓存命中率照 cca 给的，几个账号合起来的命中率照 `CostHitBase`（读缓存的、输入的 token）加起来算；
   按模型的 `CostModel`（一段一个 `CostModelRange`：金额、请求数、其中没有公开价格的、命中率）、按设备的 `CostDevice`（编号 `key`、两台以上时那台设备自己的 `detail`），
-  `scoped(编号)`：看一台设备时用哪一份）、这台电脑的折合金额那几样（`HostCost`：`me` 是它在设备列表里的编号，`orphan` 是它认不出账号的用量，`sessions` 是最近的会话
-  （`HostSession`、`HostSessionModel`：remote.md「手机上的账号」的 `cost.sessions`），`sessionsLeftOut` 是太长没放上来）、
+  `scoped(编号)`：看一台设备时用哪一份）、这台电脑的折合金额那几样（`HostCost`：`me` 是它在设备列表里的编号，`orphan` 是它认不出账号的用量，`sessions` 是会话用量
+  （`HostSession`、`HostSessionModel`：remote.md「手机上的账号」的 `cost.sessions`；解的时候每种工具最多留 `recentMax` 个），`sessionsLeftOut` 是太长没放上来）、
   这个配对所在的 Team（`HostTeam`）；`Status.swift` 里的 `AccountStatus` 另有在用什么（`appOpen`、`cliSessions`、`cliSince`）、`cost`，`HostStatus` 另有 `cost`、
   `costLeftOut`（`"cost": false`：账号太多没带）、`team`；旧版的宿主不给这几样，照没有
 - `Attachment.swift`：`Link`（一条连接：开场白、握手、20 秒一次心跳、60 秒没听到对面算断、输入按 8192 字节切）、`Attachment`（断了重新接：
@@ -228,10 +229,12 @@
   （账号、平均每周；共用的时间刻度 `StatsTimeScale`、本周）；最下面各台电脑多久以前上传的（`UploadedLine`）；点一行进账号页。折合金额（`CostStatsView`，照 Mac App 的「折合金额」）：上面是多久以前统计的、设备菜单（`CostScopePicker`：所有设备、各台设备，`Pages.costDevices` 把各台电脑放上来的照编号并起来）、按周 / 按天的切换（`CostGranularityPicker`），
   合计（`CostTotalTile`：本周、平均每周、近 12 周合计、缓存命中率（宽的时候一栏，窄的时候写在下面一行），按天看时是今天、平均每天、近 30 天合计；有两个以上工具时分工具列，按天看时另有 30 天的合计柱子；下面是按模型合起来的），「无法识别账号」不计入合计、还在统计的各说一句；
   下面按工具分组，一个账号一行：头像、名字、柱子、这一周（今天）的金额（看一台设备时是那台设备的，没用过它的账号不列），看所有设备时用过它的设备有两台以上的底下各台一行小图（`CostDeviceRow`；以前的 cca 只给各台的金额，`CostDeviceLine`），名字后面有橙色三角时原因写在下面；
-  最下面「无法识别账号」一组（`CostOrphanGroup`：一台电脑一行，看一台设备时只有那台电脑的）；再下面是各台电脑上最近的会话（`CostSessionsSection`、`Pages.costSessions`：
-  一台电脑一组，看一台设备时只有那台电脑的；先列 5 个、「显示全部」；一行是账号的头像和名字、工具和目录（长的折成两行）、金额（估算的带「≈」、都没算钱的写「没有公开价格」）、
-  最后使用的时间（一周以前的只写日期），点一下展开时间、请求、token、模型和几句说明：补上的、没算钱的、估算的新模型；太长没放上来的那台电脑说一句）；两层的表头、
-  最下面各台电脑多久以前上传的，和用量统计一样；点一行进账号页。共享与同步（`SharingView`，照 Mac App 的
+  最下面「无法识别账号」一组（`CostOrphanGroup`：一台电脑一行，看一台设备时只有那台电脑的）；合计上面一行「会话用量」（`CostSessionsEntry`，Mac 侧栏里折合金额下面那一项）；两层的表头、
+  最下面各台电脑多久以前上传的，和用量统计一样；点一行进账号页。会话用量（`CostSessionsView`：折合金额页那一行经 `costPath` 推进来的 `CostPage.sessions`，照 Mac App 的「会话用量」）：
+  按工具分组（`Pages.costSessions`：Claude、ChatGPT、Antigravity），各台电脑的放在一起、最后使用的在前，不跟着折合金额页的设备菜单；每组先列 5 个、「显示全部」；一行是账号的头像和名字、
+  哪台电脑（几台电脑时）和目录（长的折成两行）、金额（估算的带「≈」、都没算钱的写「没有公开价格」）、最后使用的时间（一周以前的只写日期），点一下展开时间、请求、token、模型和
+  几句说明：补上的、没算钱的、估算的新模型；太长没放上来的那几台电脑说一句；提示卡片说这里接不进会话、接入在「远程会话」；一个都没有时说近 14 天还没有、
+  电脑上的 cca 要 3.8.12 以上（没有会话时电脑不写这一项，手机分不出是没有还是 cca 太旧）。共享与同步（`SharingView`，照 Mac App 的
   「共享与同步」，只看）：配对过的电脑照所在的 Team（名字和服务器地址一样的算一个）分组，每台电脑在里面是管理员还是成员、同步得怎样（没成时 cca 给的原因）、在里面的设备名、
   分给它几个账号、服务器要不要更新（和 Mac 一样不说配置第几版）；还在查、旧版 cca 没给 Team 的、不让这台手机看的各说一句；加入、新建 Team 要在电脑上做。
   两页共用的图在 `Charts.swift`：`SlotChart`（按时间排的柱子：一项一格，点一下选中、再点一下取消）、`CostChart`（纵轴的最高值取 1、1.5、2、2.5、3、4、5、6、8 乘 10 的几次方里
@@ -512,7 +515,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、滚到最下面「最近的会话」展开一个的 `cost-sessions`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
 装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。

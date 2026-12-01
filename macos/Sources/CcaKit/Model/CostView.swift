@@ -270,3 +270,18 @@ enum CostChart {
         scope == .all && listsDevices(c)
     }
 }
+
+/// 会话用量页的一组：一种工具的会话（cca 给的 `cost_sessions` 里这个工具的，照 cca 排好的先后：最后一条回复新的在前；每种工具 cca 最多给 100 个）
+struct CostSessionGroup: Identifiable {
+    let tool: ToolID
+    let sessions: [CostSession]
+    var id: ToolID { tool }
+
+    /// 照 tools 的先后分组（App 里列着的、有折合金额的工具，和折合金额页一样）：不在 tools 里的工具的会话不列，没有会话的工具不列
+    static func make(_ sessions: [CostSession], tools: [ToolID]) -> [CostSessionGroup] {
+        tools.compactMap { t in
+            let mine = sessions.filter { $0.tool == t }
+            return mine.isEmpty ? nil : CostSessionGroup(tool: t, sessions: mine)
+        }
+    }
+}

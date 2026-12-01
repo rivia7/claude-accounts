@@ -39,7 +39,7 @@ struct StateDoc: CcaDocument, Equatable {
     var tools: [ToolState]
     /// 所有账号的折合金额加起来（折合金额页的页头，PROTOCOL 2.2）：关掉了、没有 Claude、Codex、Antigravity 的官方账号时为 nil，旧版 cca 没有
     var costTotal: CostTotal?
-    /// 这台设备上最近的会话各花了多少（PROTOCOL 2.2 的 `cost_sessions`，最后一条回复新的在前）：`cost_total` 是 null 时、旧版 cca 没有时为 nil
+    /// 这台设备上每个会话各花了多少（会话用量；PROTOCOL 2.2 的 `cost_sessions`，最后一条回复新的在前，每种工具最多 100 个）：`cost_total` 是 null 时、旧版 cca 没有时为 nil
     var costSessions: [CostSession]?
 
     enum CodingKeys: String, CodingKey {

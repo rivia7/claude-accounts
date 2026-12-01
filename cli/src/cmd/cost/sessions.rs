@@ -1,4 +1,4 @@
-//! 每个会话的用量（docs/dev/cost.md「每个会话的用量」）：这台设备上最近的会话各花了多少、在哪个目录、用的哪个账号。
+//! 每个会话的用量（docs/dev/cost.md「每个会话的用量」）：这台设备上每个会话各花了多少、在哪个目录、用的哪个账号（App、手机上叫「会话用量」）。
 //!
 //! 统计时算进来的每条回复（CostScan::add，只有这一个入口：去重、只算 35 天以内这些规则和小时数据一样）也记进它所在的会话：
 //! scan.json 的 si 里一个会话一行，键是 `工具:会话 id`——
@@ -11,10 +11,11 @@
 //! session_meta 的 cwd；Antigravity 的会话库里没有）、m（按模型的 7 个计数，同 hm）、w（按身份的 7 个计数，认不出是谁的身份是空的）。
 //! 只留最后一条回复在 SESS_KEEP_FOR（90 天）以内的，最多 SESS_KEEP 行（cost_prune）；会话记录删掉了的照旧留着（用量还在小时数据里）。
 //!
-//! 每一遍读完发布 cost/session-usage.json（SESS_FILE）：近 SESS_DAYS 的、最多 SESS_PUBLISH 个，按最后一条回复从新到旧；补缺口
+//! 每一遍读完发布 cost/session-usage.json（SESS_FILE）：近 SESS_DAYS 的、每种工具最多 SESS_PUBLISH 个，按最后一条回复从新到旧；补缺口
 //! 补上的（ss 的 g，cost/gap.rs）加进那个会话，g 另记补了多少；带上用到的身份 → 邮箱。只在这台设备上：不进经 Team 同步的
-//! local.json，cca restore 的备份也不带（统计一遍就又有了）。_gui state 的 cost_sessions、cca cost sessions、手机的「最近的会话」
-//! 都照它（sessions_view）
+//! local.json，cca restore 的备份也不带（统计一遍就又有了）。_gui state 的 cost_sessions（App 的「会话用量」）、cca cost sessions、
+//! 手机的「会话用量」都照它（sessions_view）。个数都是每种工具各算各的（per_tool_cap）：App、手机按工具分组，按总数截的话
+//! 用得多的工具把别的挤掉
 
 use super::*;
 use crate::core::tool::tools;
@@ -24,14 +25,15 @@ use std::collections::{BTreeMap, HashMap};
 pub const SESS_FILE: &str = "session-usage.json";
 /// 发布近多少天的（_gui state、cca cost sessions 也只列这么多天的）
 pub const SESS_DAYS: f64 = 30.0 * 86400.0;
-/// _gui state 的 cost_sessions 最多几个
+/// _gui state 的 cost_sessions 每种工具最多几个（App 的「会话用量」按工具分组。以前按总数截：2026-12-01 维护者的 Mac 上
+/// 前 100 个里 Antigravity 占了 79 个、只到 1.85 天以前，Claude、Codex 那两组几乎是空的）
 pub const SESS_STATE: usize = 100;
 /// scan.json 里只留最后一条回复在这么久以内的会话（列出来的只有近 SESS_DAYS 的；以后看会话的内容也只看得到 Claude Code 还没删的，
 /// 它默认删掉 30 天以前的会话记录）
 const SESS_KEEP_FOR: f64 = 90.0 * 86400.0;
 /// 最多留几个（最后一条回复新的留着）
 const SESS_KEEP: usize = 5000;
-/// 发布最多几个
+/// 发布时每种工具最多几个
 pub const SESS_PUBLISH: usize = 500;
 /// 工作目录最多多少个字符（再长的不记）
 const CWD_MAX: usize = 1024;
@@ -132,6 +134,16 @@ fn merged(r: &Dict, gap_row: Option<Dict>) -> Merged {
     (m, w, gap)
 }
 
+/// 每种工具各留前 limit 个：照排好的先后（最后一条回复新的在前）一个个问，这个工具还没满就留下
+fn per_tool_cap(limit: usize) -> impl FnMut(&str) -> bool {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    move |tool: &str| {
+        let n = seen.entry(tool.to_string()).or_default();
+        *n += 1;
+        *n <= limit
+    }
+}
+
 /// 发布 cost/session-usage.json（见上）：内容变了才写
 pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
     let lo = now - SESS_DAYS;
@@ -147,7 +159,8 @@ pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
         })
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    rows.truncate(SESS_PUBLISH);
+    let mut keep = per_tool_cap(SESS_PUBLISH);
+    rows.retain(|(_, k, _)| keep(text::partition(k, ":").0));
     let (list, names) = (List::new(), Dict::new());
     for (_, k, r) in rows {
         let (tool, _, sid) = text::partition(&k, ":");
@@ -240,7 +253,7 @@ fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>
     })
 }
 
-/// PROTOCOL 2.2 的 cost_sessions：这台设备近 SESS_DAYS 天的会话（cost/session-usage.json），最后一条回复新的在前，最多 limit 个；
+/// PROTOCOL 2.2 的 cost_sessions：这台设备近 SESS_DAYS 天的会话（cost/session-usage.json），最后一条回复新的在前，每种工具最多 limit 个；
 /// 只要 tools 里这几个工具的。账号照各工具的账号表认：身份 → 邮箱 → 账号表里的键（不在账号表里的 account 是 null，认不出是谁的
 /// email 也是 null）。还没统计过是空的
 pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64) -> Vec<V> {
@@ -248,6 +261,7 @@ pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64) -> Vec<V> {
     let who = doc.dict("who").unwrap_or_default();
     let keys = account_keys();
     let lo = now - SESS_DAYS;
+    let mut keep = per_tool_cap(limit);
     doc.list("rows")
         .map(|l| l.items())
         .unwrap_or_default()
@@ -257,7 +271,7 @@ pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64) -> Vec<V> {
             r.str("t").is_some_and(|t| tool_names.contains(&&*t)) && r.get("z").and_then(|z| z.as_num()).is_some_and(|z| z >= lo)
         })
         .filter_map(|r| row_view(&r, &who, &keys))
-        .take(limit)
+        .filter(|d| d.str("tool").is_some_and(|t| keep(&t)))
         .map(V::Dict)
         .collect()
 }
@@ -293,6 +307,14 @@ mod tests {
         let no_cwd = ok.copy();
         no_cwd.pop("c");
         assert!(row_ok("claude:s1", &V::Dict(no_cwd)), "没有工作目录（Antigravity）");
+    }
+
+    /// 每种工具各算各的：用得多的工具不把别的挤掉
+    #[test]
+    fn capped_per_tool() {
+        let mut keep = per_tool_cap(2);
+        let got: Vec<bool> = ["agy", "agy", "agy", "claude", "agy", "codex", "claude", "claude"].iter().map(|t| keep(t)).collect();
+        assert_eq!(got, [true, true, false, true, false, true, true, false]);
     }
 
     /// 补上的加进按模型、按身份的计数（不加请求数），另记补了多少

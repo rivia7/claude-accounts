@@ -98,6 +98,8 @@ struct DetailColumn: View {
                 UsageStatsPage()
             case .costStats?:
                 CostStatsPage()
+            case .costSessions?:
+                CostSessionsPage()
             case .account(let ref)?:
                 AccountDetail(ref: ref)
             case .routing?:

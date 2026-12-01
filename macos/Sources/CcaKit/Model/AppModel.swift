@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// 侧栏选中的东西：办公室（首页，所有账号一眼看全）、某个账号、用量统计、折合金额、节点分流、远程会话、客户端更新。
+/// 侧栏选中的东西：办公室（首页，所有账号一眼看全）、某个账号、用量统计、折合金额、会话用量、节点分流、远程会话、客户端更新。
 enum SidebarItem: Hashable, Sendable {
     case office
     case account(AccountRef)
@@ -9,6 +9,9 @@ enum SidebarItem: Hashable, Sendable {
     case usageStats
     /// 折合金额：所有官方账号用掉的 token 按官方 API 的价格折成美元，放在一起比（cca 有折合金额时才有这一项）
     case costStats
+    /// 会话用量：这台 Mac 上每个会话折合多少，按工具分组（折合金额下面那一页，同样是 cca 有折合金额时才有）。只是用量的记录，
+    /// 接不进会话（不叫「最近的会话」：免得当成远程会话）
+    case costSessions
     case routing
     /// 远程会话：可以接入的会话（这台 Mac 上的、配对过的机器上的）、配对、内嵌的终端（cca 有远程会话时才有这一项）
     case remoteSessions
@@ -2556,11 +2559,11 @@ final class AppModel {
     /// 有能统计的账号：`cost_total` 不是 null（没关掉、有 Claude、Codex、Antigravity 的官方账号）。这时才显示金额、才跑 `cost sync`
     var costEnabled: Bool { costAvailable && state?.costTotal != nil }
 
-    /// 看得见金额：折合金额页，或者有「折合金额」一节的账号页（主窗口开着时）
+    /// 看得见金额：折合金额页、会话用量页，或者有「折合金额」一节的账号页（主窗口开着时）
     var costVisible: Bool {
         guard mainVisible, costEnabled else { return false }
         switch selection {
-        case .costStats?: return true
+        case .costStats?, .costSessions?: return true
         case .account(let r)?: return account(r)?.can.cost == true
         default: return false
         }
@@ -3296,8 +3299,8 @@ final class AppModel {
         switch selection {
         case .office?, .usageStats?, .routing?, .clientUpdates?:
             return
-        case .costStats?:
-            // 侧栏只在 cca 有折合金额时列这一页：换成了没有它的旧版 cca 就回总览
+        case .costStats?, .costSessions?:
+            // 侧栏只在 cca 有折合金额时列这两页：换成了没有它的旧版 cca 就回总览
             if !costAvailable { selection = .office }
         case .remoteSessions?:
             if !remoteAvailable { selection = .office }

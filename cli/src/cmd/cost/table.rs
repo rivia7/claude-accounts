@@ -393,7 +393,7 @@ impl Grid {
         Grid { head, right, drop, rows: Vec::new(), cut: 0, tail: false }
     }
 
-    /// 最近的会话（cost sessions）：最后使用、账号、目录（dirs 是 false 时没有这一列：Antigravity 的会话库里没有目录）、金额、请求、
+    /// 会话用量（cost sessions）：最后使用、账号、目录（dirs 是 false 时没有这一列：Antigravity 的会话库里没有目录）、金额、请求、
     /// 四种 token、命中率、模型；去掉的先后是缓存写、输入、模型、请求、输出、缓存读、命中率，再放不下截短目录（留后面的），没有目录时截短账号
     fn sessions(dirs: bool) -> Grid {
         let mut cols: Vec<(&str, bool, u8)> = vec![("最后使用", false, 0), ("账号", false, 0)];
@@ -711,14 +711,14 @@ impl View<'_> {
         (usd > 0.0).then(|| format!("{}另有 {} 无法识别属于哪个账号（不分工具），未计入。", self.span.range_word(), money(usd)))
     }
 
-    /// 这台设备上最近的会话（cost sessions）：标题、一个会话一行、几句说明（没列出的、补上的用量、估算的模型、按谁的价格折算）
+    /// 这台设备上的会话用量（cost sessions，App、手机上叫「会话用量」：别叫「最近的会话」，免得当成能接入的远程会话）：标题、一个会话一行、几句说明（没列出的、补上的用量、估算的模型、按谁的价格折算）
     fn sessions(&self, rows: &[Dict], more: usize, limit: usize, keys: &[String], room: usize) -> R<Vec<String>> {
         let what = if keys.is_empty() {
-            format!("{} 账号最近的会话（这台设备，近 30 天）", self.tool.label)
+            format!("{} 账号的会话用量（这台设备，近 30 天）", self.tool.label)
         } else {
             let name = keys.iter().map(|k| key_name(k)).collect::<Vec<String>>().join("、");
             let sep = if name.ends_with('）') { "" } else { " " };
-            format!("{name}{sep}最近的会话（这台设备，近 30 天）")
+            format!("{name}{sep}的会话用量（这台设备，近 30 天）")
         };
         let fresh = self.freshness()?;
         // 「（这台设备，近 30 天）· 刚刚统计」：全角的括号后面不再空一格（同 title）

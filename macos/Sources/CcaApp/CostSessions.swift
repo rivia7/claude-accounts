@@ -1,19 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// 折合金额页最下面的「这台 Mac 上最近的会话」（cca 给的 `cost_sessions`，PROTOCOL 2.2）：一个会话一行，最后一条回复新的在前（cca 排好的），
-/// 先列 `initial` 个，「显示全部」列出 cca 给的全部（最多 100 个）。点一行展开：起止时间、token、模型、用过的几个账号、补上的和估算的说明，
-/// 「复制会话 ID」「在访达中显示」。只在看所有设备、本机时显示：会话只记在这台 Mac 上，不同步。数字都是 cca 给的，App 只排版
-struct CostSessionsSection: View {
-    let sessions: [CostSession]
-    let scan: CostScan?
-    let currency: String
-    let now: Double
-    /// 列出全部（命令行工具编不了 @State 宏：State 类型直接用）
-    private let showAll = State(initialValue: false)
+/// 会话用量（侧栏「折合金额」下面那一页；cca 给的 `cost_sessions`，PROTOCOL 2.2）：这台 Mac 上近 30 天每个会话折合多少，按工具分组
+/// （Claude、ChatGPT、Antigravity，和折合金额页一样只列显示着的、有折合金额的工具），组里一个会话一行，最后一条回复新的在前（cca 排好的）。
+/// 每组先列 `initial` 个，「显示全部」列出 cca 给的这个工具的全部（每种工具最多 100 个）。点一行展开：起止时间、token、模型、用过的几个账号、
+/// 补上的和估算的说明，「复制会话 ID」「在访达中显示」。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，免得当成「远程会话」。
+/// 会话只记在这台 Mac 上、不同步，所以不跟着折合金额页选的设备走。数字都是 cca 给的，App 只排版
+struct CostSessionsPage: View {
+    @Environment(AppModel.self) private var model
+    /// 列出全部的组（命令行工具编不了 @State 宏：State 类型直接用）
+    private let showAll = State<Set<ToolID>>(initialValue: [])
     /// 展开了的会话（CostSession.id）
     private let open = State<Set<String>>(initialValue: Self.openAtStart)
-    /// 先列几个
+    /// 每组先列几个
     static let initial = 8
     #if DEBUG
     /// 截图模式（Snapshot 的 cost-sessions 场景）：一出来就展开着的会话
@@ -23,45 +22,157 @@ struct CostSessionsSection: View {
     #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(Texts.costSessionsTitle)
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, 10)
-            Text(Texts.costSessionsCaption)
-                .font(.caption)
+        ScrollView {
+            TimelineView(.periodic(from: .now, by: 60)) { ctx in
+                let now = ctx.date.timeIntervalSince1970
+                VStack(alignment: .leading, spacing: 26) {
+                    header(now: now)
+                    content(now: now)
+                }
+                .padding(.top, 24)
+                .padding(.bottom, 36)
+                .pageColumn()
+            }
+        }
+        .navigationTitle(Texts.costSessionsTitle)
+    }
+
+    /// 标题、「刷新」（和折合金额页的一样：统计一遍，会话也跟着更新）和一句说明（数字是什么、多久以前统计的）
+    private func header(now: Double) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                StatsPageTitle(text: Texts.costSessionsTitle)
+                Spacer(minLength: 8)
+                if model.costEnabled {
+                    SectionAction(model.costRefreshing ? "刷新中…" : "刷新", systemImage: "arrow.clockwise") { model.refreshCost() }
+                        .disabled(model.costRefreshing)
+                        .help("立即统计，并与各账号的其他设备同步")
+                }
+            }
+            Text(Texts.costSessionsSubtitle(model.state?.costTotal?.scan, scanning: model.costScanning, now: now))
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if sessions.isEmpty {
-                if let empty = Texts.costSessionsEmpty(scan) {
-                    Text(empty).foregroundStyle(.secondary)
+        }
+    }
+
+    private func content(now: Double) -> some View {
+        VStack(alignment: .leading, spacing: 26) {
+            TipCard(id: .costSessions, title: "这一页怎么看", message: Texts.costSessionsTip)
+            if model.state == nil {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读取账号…").foregroundStyle(.secondary)
                 }
+            } else if let total = model.state?.costTotal {
+                let tools = model.visibleTools.filter { model.features($0).cost }
+                if model.costScanning {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在统计：首次需要读取全部会话记录，可能需要一些时间。")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                }
+                if let sessions = model.state?.costSessions {
+                    let groups = CostSessionGroup.make(sessions, tools: tools)
+                    if groups.isEmpty {
+                        if let empty = Texts.costSessionsEmpty(total.scan) {
+                            Text(empty).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(groups) { g in
+                        group(g, currency: total.currency, now: now)
+                    }
+                } else {
+                    Text(Texts.costSessionsOld).foregroundStyle(.secondary)
+                }
+                Text(Texts.costFootnote(tools, pricesDate: total.pricesDate))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
-                let shown = showAll.wrappedValue ? sessions : Array(sessions.prefix(Self.initial))
-                VStack(spacing: 0) {
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, s in
-                        if i > 0 { Divider().padding(.horizontal, 14) }
-                        CostSessionRow(session: s, currency: currency, now: now, open: open.wrappedValue.contains(s.id)) {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                if open.wrappedValue.contains(s.id) { open.wrappedValue.remove(s.id) } else { open.wrappedValue.insert(s.id) }
-                            }
+                Text("没有可折算的账号：还没有 Claude、ChatGPT、Antigravity 官方账号，或已在 config.json 中关闭了折合金额（\"cost\": false）。")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// 一种工具的会话：标题是工具的名字（同折合金额页的分组），先列 initial 个
+    private func group(_ g: CostSessionGroup, currency: String, now: Double) -> some View {
+        let all = showAll.wrappedValue.contains(g.tool)
+        let shown = all ? g.sessions : Array(g.sessions.prefix(Self.initial))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(Texts.product(g.tool))
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element.id) { i, s in
+                    if i > 0 { Divider().padding(.horizontal, 14) }
+                    CostSessionRow(session: s, currency: currency, now: now, open: open.wrappedValue.contains(s.id)) {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            if open.wrappedValue.contains(s.id) { open.wrappedValue.remove(s.id) } else { open.wrappedValue.insert(s.id) }
                         }
                     }
                 }
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
-                if sessions.count > Self.initial {
-                    Button(showAll.wrappedValue ? "收起" : "显示全部 \(sessions.count) 个会话") { showAll.wrappedValue.toggle() }
-                        .buttonStyle(.link)
-                        .font(.callout)
+            }
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            if g.sessions.count > Self.initial {
+                Button(all ? "收起" : "显示全部 \(g.sessions.count) 个会话") {
+                    if all { showAll.wrappedValue.remove(g.tool) } else { showAll.wrappedValue.insert(g.tool) }
                 }
+                .buttonStyle(.link)
+                .font(.callout)
             }
         }
     }
 }
 
+/// 侧栏「折合金额」下面那一行：会话用量（自己的图标 SessionsMark）。只在 cca 有折合金额时列（Sidebar）
+struct CostSessionsRow: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            SessionsMark(size: 22).frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Texts.costSessionsTitle).font(.body.weight(.medium))
+                Text(Texts.costSessionsSidebar)
+                    .font(.caption).foregroundStyle(.plainSecondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+        }
+        .sidebarRowPadding()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// “会话用量”的图标：一张明细（三行，每行一个圆点、一道长短不一的线）。和折合金额、用量统计的图标一套画法（粗圆的线，线宽是边长的 0.15，
+/// 不带底）；颜色和折合金额的一样（琥珀渐变到玫红，左上角先掺一点白）：它是折合金额按会话分开的明细，侧栏里紧挨着它
+struct SessionsMark: View {
+    var size: CGFloat = 22
+
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * w) }
+            var g = Path()
+            for (y, end) in [(0.22, 0.86), (0.50, 0.72), (0.78, 0.80)] as [(CGFloat, CGFloat)] {
+                g.move(to: p(0.14, y)); g.addLine(to: p(0.141, y))   // 圆点：很短的一笔，圆头画出来是个点
+                g.move(to: p(0.40, y)); g.addLine(to: p(end, y))
+            }
+            let shade = Gradient(stops: [.init(color: Brand.amber.mix(with: .white, by: 0.25), location: 0),
+                                         .init(color: Brand.amber, location: 0.35), .init(color: Brand.rose, location: 1)])
+            ctx.stroke(g, with: .linearGradient(shade, startPoint: p(0.15, 0), endPoint: p(0.85, 1)),
+                       style: StrokeStyle(lineWidth: w * 0.15, lineCap: .round))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 /// 一个会话一行：左边是账号的头像（只用过一个账号表里的账号时；用过几个的是金额最多的那个，认不出的是一个问号），名字是用过的账号
-/// （同 cca cost sessions 的账号那一栏），下面一行小字是工具、目录、请求数；右边是最后使用的时间和金额。点了展开 / 收起细节
+/// （同 cca cost sessions 的账号那一栏），下面一行小字是目录、请求数（是哪个工具看组的标题）；右边是最后使用的时间和金额。点了展开 / 收起细节
 private struct CostSessionRow: View {
     @Environment(AppModel.self) private var model
     let session: CostSession
@@ -86,11 +197,14 @@ private struct CostSessionRow: View {
                     avatar
                     VStack(alignment: .leading, spacing: 3) {
                         Text(who).font(.body.weight(.medium)).lineLimit(1)
-                        Text(Texts.costSessionLine(s, path: model.displayPath))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        let line = Texts.costSessionLine(s, path: model.displayPath)
+                        if !line.isEmpty {
+                            Text(line)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                     Spacer(minLength: 12)
                     Text(Texts.costSessionTime(s.lastEpoch, now: now))

@@ -448,13 +448,30 @@ extension Texts {
         "Codex 的自动审查（\(r.model)）官方没有公开价格，折合金额按这里选的模型的 API 标价估算，金额前面带「≈」。换了以后这台 Mac 在后台从头重新统计一遍；别的设备上的会话照那台设备的设置算。"
     }
 
-    // MARK: 每个会话的用量（cost_sessions）
+    // MARK: 会话用量（cost_sessions）
 
-    /// 折合金额页最下面那一节的标题
-    static let costSessionsTitle = "这台 Mac 上最近的会话"
+    /// 侧栏里「折合金额」下面那一页的名字，也是页面的标题。叫「会话用量」不叫「最近的会话」：这一页只是用量的记录，
+    /// 免得当成「远程会话」那样能接入（iPhone 上的同一页也叫这个）
+    static let costSessionsTitle = "会话用量"
 
-    /// 标题下面那一句：会话只记在这台 Mac 上（带着工作目录，不和别的设备同步）
-    static let costSessionsCaption = "近 30 天每个会话折合多少，最后使用的在前。只统计这台 Mac 上的会话，不和别的设备同步。"
+    /// 侧栏那一行的第二行
+    static let costSessionsSidebar = "每个会话折合多少钱"
+
+    /// 页面标题下面那一句：数字是什么、只记在这台 Mac 上（带着工作目录，不和别的设备同步）、多久以前统计的
+    /// （scanning：第一次统计还没做完，AppModel.costScanning）
+    static func costSessionsSubtitle(_ scan: CostScan?, scanning: Bool, now: Double) -> String {
+        let what = "这台 Mac 上近 30 天每个会话按官方 API 价格折算的金额，不是实际花费；会话只记在这台 Mac 上，不和别的设备同步。"
+        guard let scan else { return what }
+        if scanning { return what + "正在统计…" }
+        return what + (costFreshness(scan, now: now).map { $0 + "。" } ?? "")
+    }
+
+    /// 「这一页怎么看」：怎么分的组，以及这里接不进会话（接入在「远程会话」）
+    static let costSessionsTip = "按 Claude、ChatGPT、Antigravity 分组，每组里最后使用的会话在前；点击一个会话查看 token、模型和用过的账号。"
+        + "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
+
+    /// 有折合金额、cca 却没给会话（`cost_sessions`，3.8.12 起才有）时
+    static let costSessionsOld = "这一版 cca 还不能按会话统计：更新 cca 后再看。"
 
     /// 一个会话都没有时：统计好了才说（还没统计过、正在统计时 nil：页头已经说了）
     static func costSessionsEmpty(_ scan: CostScan?) -> String? {
@@ -474,10 +491,10 @@ extension Texts {
         return names.count > 1 ? "\(first) 等 \(names.count) 个" : first
     }
 
-    /// 名字下面那一行小字：「Claude Code · ~/work/app · 32 次请求」：哪个工具（Claude Code、Codex、agy）、工作目录（`path` 把主目录写成 ~；
-    /// 没有的不写）、请求数（只有补上的用量、没有请求时不写）
+    /// 名字下面那一行小字：「~/work/app · 32 次请求」：工作目录（`path` 把主目录写成 ~；没有的不写）、请求数（只有补上的用量、
+    /// 没有请求时不写；都没有时是空的，那一行不画）。不写是哪个工具：会话用量页按工具分组，组的标题就是
     static func costSessionLine(_ s: CostSession, path: (String) -> String) -> String {
-        var parts = [cliName(s.tool)]
+        var parts: [String] = []
         if let d = s.cwd { parts.append(path(d)) }
         if s.requests > 0 { parts.append(grouped(s.requests) + " 次请求") }
         return parts.joined(separator: " · ")

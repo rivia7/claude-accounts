@@ -86,23 +86,27 @@ struct CostOrphan: Identifiable {
     var id: String { peer.pid }
 }
 
-/// 折合金额页最下面「最近的会话」的一组：一台电脑放上来的（Mac App 的「这台 Mac 上最近的会话」；手机上一台电脑一组）
-struct CostSessionGroup: Identifiable {
-    let peer: Peer
-    let items: [CostSessionItem]
-    /// 太长、那台电脑没放上来（`"sessions": false`）
-    let leftOut: Bool
-    /// Codex 的自动审查用的模型（那台电脑的 cost_review 给的）：展开以后的说明里估算的说法和新模型分开
-    var review: String? = nil
-    var id: String { peer.pid }
+/// 「折合金额」那一页推进去的（AppModel.costPath 里除了账号还有它）：会话用量页
+enum CostPage: Hashable {
+    case sessions
 }
 
-/// 一个会话和它用的账号（这个配对里编号对得上的那个；认不出是哪个账号的、电脑上的账号太多没放上来的是 nil）
+/// 会话用量页的一组（Mac App 的 CostSessionGroup）：一种工具的会话（Claude、ChatGPT、Antigravity 各一组），各台电脑放上来的放在一起，
+/// 最后使用的在前
+struct CostSessionGroup: Identifiable {
+    let tool: String
+    let items: [CostSessionItem]
+    var id: String { tool }
+}
+
+/// 一个会话、它在哪台电脑上、用的账号（这个配对里编号对得上的那个；认不出是哪个账号的、电脑上的账号太多没放上来的是 nil）
 struct CostSessionItem: Identifiable {
-    let pid: String
+    let peer: Peer
     let session: HostSession
     let account: AccountStatus?
-    var id: String { pid + ":" + String(session.index) }
+    /// Codex 的自动审查用的模型（那台电脑的 cost_review 给的）：展开以后的说明里估算的说法和新模型分开
+    var review: String? = nil
+    var id: String { peer.pid + ":" + String(session.index) }
 }
 
 /// 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组）
@@ -251,17 +255,26 @@ enum Pages {
         }
     }
 
-    /// 「最近的会话」（各台电脑放上来的 cost.sessions）：一台电脑一组，照配对的先后；看一台设备时只有那台电脑的（别的设备上的会话只在
-    /// 那台设备上，电脑没有）。一个都没有、也没说放不下的电脑不列
-    static func costSessions(_ hosts: [(peer: Peer, host: HostStatus)], scope: CostScope) -> [CostSessionGroup] {
-        hosts.compactMap { p, st in
-            guard let c = st.cost, !c.sessions.isEmpty || c.sessionsLeftOut else { return nil }
-            if let k = scope.key, c.me != k { return nil }
-            let items = c.sessions.map { s in
-                CostSessionItem(pid: p.pid, session: s, account: s.account.flatMap { id in st.accounts.first { $0.id == id } })
+    /// 会话用量页（各台电脑放上来的 cost.sessions）：按工具分组（Claude、ChatGPT、Antigravity 的先后，认不出的新工具照出现的先后排在后面；
+    /// 没有会话的工具不列），各台电脑的放在一起、最后使用的在前（一样新的照配对的先后、电脑排好的先后）。会话只在那台电脑上，不跟着折合金额页
+    /// 选的设备走（Mac App 的会话用量页也不跟）。leftOut：太长、没放上来会话的电脑
+    static func costSessions(_ hosts: [(peer: Peer, host: HostStatus)]) -> (groups: [CostSessionGroup], leftOut: [Peer]) {
+        var items: [CostSessionItem] = []
+        var leftOut: [Peer] = []
+        for (p, st) in hosts {
+            guard let c = st.cost else { continue }
+            if c.sessionsLeftOut { leftOut.append(p) }
+            items += c.sessions.map { s in
+                CostSessionItem(peer: p, session: s, account: s.account.flatMap { id in st.accounts.first { $0.id == id } },
+                                review: st.costReview?.model)
             }
-            return CostSessionGroup(peer: p, items: items, leftOut: c.sessionsLeftOut, review: st.costReview?.model)
         }
+        let sorted = items.enumerated().sorted { a, b in
+            a.element.session.lastEpoch != b.element.session.lastEpoch ? a.element.session.lastEpoch > b.element.session.lastEpoch : a.offset < b.offset
+        }.map(\.element)
+        var tools = AccountShelf.knownTools.filter { t in sorted.contains { $0.session.tool == t } }
+        for x in sorted where !tools.contains(x.session.tool) { tools.append(x.session.tool) }
+        return (tools.map { t in CostSessionGroup(tool: t, items: sorted.filter { $0.session.tool == t }) }, leftOut)
     }
 
     /// 列出来的账号里有几台电脑：两台以上时每一行写上是哪台电脑的（几台电脑上都有的那几个不写）

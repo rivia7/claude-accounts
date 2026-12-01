@@ -330,7 +330,7 @@ if let st = v["status"] as? [String: Any] {
     check(s?.cost?.me == "fedcba9876543210" && s?.cost?.orphanName == "studio-mac" && orphan?.weeks.map(\.cents) == [0, 0, 0, 312]
           && orphan?.days.map(\.cents) == [0, 12, 300] && orphan?.days.last?.date == "2026-11-01" && orphan?.averageDay == 6
           && orphan?.devices.isEmpty == true, "这台电脑的编号、它自己认不出账号的用量：\(String(describing: s?.cost))")
-    // 这台电脑上最近的会话（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
+    // 这台电脑的会话用量（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
     // token 不是四个数的不要，没有记号、认不出的记号是 0；模型只看前 3 项、不像样的不要（"bad"、["x", 1]），名字清理过；补上的、没算钱的
     // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）
     let wantSessions = [
@@ -349,16 +349,22 @@ if let st = v["status"] as? [String: Any] {
     let gotSessions = s?.cost?.sessions ?? []
     check(gotSessions == wantSessions && s?.cost?.sessionsLeftOut == false
           && gotSessions.map(\.estimated) == [true, false, false, false] && gotSessions.map(\.allUnpriced) == [false, false, true, false],
-          "最近的会话：\(gotSessions)")
+          "会话用量：\(gotSessions)")
     // 会话里的一个模型：没写名字的（""）照样要，请求都没算钱的是 allUnpriced；名字不是字符串、不到四样的不要
     let unpricedModel = HostSessionModel(json: ["", 0, 2, 2, NSNull()] as [Any])
     check(unpricedModel == HostSessionModel(name: "", cents: 0, requests: 2, unpricedRequests: 2) && unpricedModel?.allUnpriced == true
           && HostSessionModel(json: [1, 0, 2, 2] as [Any]) == nil && HostSessionModel(json: ["m", 0, 2] as [Any]) == nil
           && HostSessionModel(json: ["m", 3, 2, 2] as [Any])?.allUnpriced == false,
           "会话里的模型：\(String(describing: unpricedModel))")
+    // 每种工具各算各的（宿主的 SESS_PHONE）：用得多的工具不把别的挤掉，编号还是在那台电脑给的列表里第几个
+    let manyRows: [Any] = (0..<25).map { i -> Any in ["agy", NSNull(), NSNull(), now - 200 - Double(i), now - 100 - Double(i), 1, 1, [0, 0, 0, 0]] as [Any] }
+        + [["claude", NSNull(), "~/a", now - 9000, now - 8000, 3, 2, [1, 1, 0, 0]] as [Any]]
+    let many = HostCost(json: ["prices_date": "2026-11-01", "sessions": manyRows] as [String: Any])?.sessions ?? []
+    check(many.filter { $0.tool == "agy" }.count == HostCost.recentMax && many.last?.tool == "claude" && many.last?.index == 25 && many.count == 21,
+          "每种工具最多 \(HostCost.recentMax) 个：\(many.map(\.tool))")
     let nosess = statusOpen(statusKeys(p), pid: pid, st["nosess"], age: 0, received: now)
     check(nosess != nil && nosess?.cost?.sessions == [] && nosess?.cost?.sessionsLeftOut == true && nosess?.cost?.pricesDate == "2026-11-01",
-          "太长时不带最近的会话：\(String(describing: nosess?.cost?.sessionsLeftOut))")
+          "太长时不带会话用量：\(String(describing: nosess?.cost?.sessionsLeftOut))")
     // 以前的 cca 放的没压过的照样认；解出来超过 4 MiB 的不要
     let plain = statusOpen(statusKeys(p), pid: pid, st["plain"], age: 0, received: now)
     check(plain != nil && plain?.accounts.map(\.name) == s?.accounts.map(\.name) && plain?.cost == s?.cost, "没压过的：\(String(describing: plain?.machine))")
