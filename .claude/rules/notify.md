@@ -15,7 +15,7 @@ paths:
 
 # Codex、Antigravity 通知（和这台 Mac 上弹的）的成对修改
 
-只跟 Codex、Antigravity 会话的「做完了 / 在等你」、三种工具在这台 Mac 上弹的通知有关（Claude Code 的钩子本身在 `remote.md›）。怎么实现、怎么测见 docs/dev/remote.md「Codex、Antigravity 的通知」。
+只跟 Codex、Antigravity 会话的「做完了 / 在等你」、三种工具在这台 Mac 上弹的通知有关（Claude Code 的钩子本身在 `remote.md`）。怎么实现、怎么测见 docs/dev/remote.md「Codex、Antigravity 的通知」。
 
 - Codex 的 notify：`codex.rs` 的 `codex_launch_args` 写的 `-c notify=[<cca>, "_remote-hook", "--codex"(, "--run", 账号目录名, 进程号)(, "--then", 用户的)]` ↔ bash 的 `_remote-hook`（`shift` 以后原样交给 `py remote-hook`）↔ `hook.rs` 的 `cmd_remote_hook` / `codex_hook`（`--codex [--run 账号目录名 进程号] [--then JSON] 载荷`；`--run` 是本次金额，cost.md）↔ 假 codex（`tests/setup.sh` 的 `codex_notify`、`hold_after`、`cca-test codex-notify`）：开着的会话的命令行里写着这条命令，改名、改参数的话旧的写法也要一直认
 - Codex 在等你：`CODEX_NOTIFY_TUI`（tui.* 那三项）↔ `vt.rs` 的 `osc_note_text`（认哪种序列）↔ `hook.rs` 的 `codex_osc_note`（认哪几句英文，Codex 换了写法跟着换）↔ `codex_probe` 探测时带的（`CODEX_NOTIFY_PROBE` + `CODEX_NOTIFY_TUI`：和启动时加的要是同一套，不然探测说认、启动时报错退出）↔ 假客户端的 `osc`、假 codex 的 `codex_osc` / `codex_nocfg`；`probe.json` 的 `notify`：探测的做法变了要让旧的缓存失效（读缓存时要求有这一项）
