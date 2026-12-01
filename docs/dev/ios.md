@@ -500,6 +500,9 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 版本号是工程里的 `MARKETING_VERSION`（现在 1.0）；构建号是运行时的 UTC 时间 `年月日.时分秒`（时分秒去掉开头的 0，每一段都是整数），
   每次上传都比上次大（同一个版本号下 App Store Connect 不收重复的构建号）
 - 传之前：这一次有用户看得到的改动时，在 `ios/App/Model/WhatsNew.swift` 最前面加一条（`n` 比上一条大 1，`date` 写上传的那一天；见「新手引导」）
+- 最近传的构建：`20261201.133957`，从 `b7f7df5` 编的
+- 传完照实改上面这一行（构建号；测试 Mac 上那一份是从哪个提交 `git archive` 出来的），和阶段表里一共传了几个构建一起提交：`/release` 照它判断这次要不要再传
+  （`.claude/skills/release/testflight-check.sh`：那以后会编进 App 的改动，`ios/` 下除了测试、脚本、文档的，加上 Xcode 工程从 `ios/` 外面拿的 Logo 字形、SwiftTerm 的核心、换掉图形协议的脚本）
 - 签名都由 Xcode 管：归档用开发证书和通配的描述文件（`iOS Team Provisioning Profile: *`），导出时 Xcode 从云端拿分发证书、建
   `iOS Team Store Provisioning Profile: com.cca.remote`（第一次导出时顺带把套装 ID 注册到这个团队）。小组件 `com.cca.remote.widgets` 是后加的（2026-11-29）：
   第一次带着它导出（20261128.183933）时自动签名同样注册了它的套装 ID、建了它的描述文件：导出的小组件签的是这个团队的 `com.cca.remote.widgets`，
