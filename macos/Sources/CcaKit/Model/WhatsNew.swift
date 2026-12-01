@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.8.12", title: "状态栏里显示本次金额，折合金额算得更全", points: [
+            .init(symbol: "dollarsign.circle",
+                  text: "cca 启动的 Claude Code、Antigravity 会话，状态栏里显示本次金额（你自己设的状态栏接在后面），Codex 的底栏加上 5 小时和每周的额度；不想要可以在设置里关掉。"),
+            .init(symbol: "chart.line.uptrend.xyaxis",
+                  text: "折合金额补上了会话记录里漏掉的用量，Codex 的自动审查也按 GPT-6 Luna 估算（设置里能换），总金额会比以前大一些。"),
+            .init(symbol: "list.bullet.rectangle",
+                  text: "「折合金额」页列出最近每个会话花了多少、用了哪些模型；在终端里用 cca cost 能看各账号、各模型的 token 和金额。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "更新 cca 就行，Team 的服务器不用更新；iPhone 上要等 App 更新才看得到这些。"),
+        ]),
         ReleaseNote(version: "3.8.11", title: "Codex 要你确认时，通知不再一条接一条", points: [
             .init(symbol: "hourglass",
                   text: "Codex 要你确认、问你、等你批准计划时，先不发通知：停下来等你满 6 秒还没人理才发；就在终端前马上答了的，不再通知。"),
