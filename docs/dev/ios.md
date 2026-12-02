@@ -508,7 +508,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   `iOS Team Store Provisioning Profile: com.cca.remote`（第一次导出时顺带把套装 ID 注册到这个团队）。小组件 `com.cca.remote.widgets` 是后加的（2026-11-29）：
   第一次带着它导出（20261128.183933）时自动签名同样注册了它的套装 ID、建了它的描述文件：导出的小组件签的是这个团队的 `com.cca.remote.widgets`，
   钥匙串分组只有共用的那一个
-- 经 SSH 在别的 Mac 上运行：先 `security unlock-keychain` 解开登录钥匙串，不然 Xcode 读不了账号、签名报 `errSecInternalComponent`
+- 经 SSH 在别的 Mac 上运行：先 `security unlock-keychain` 解开登录钥匙串，不然 Xcode 读不了账号、签名报 `errSecInternalComponent`。
+  那台 Mac 的登录密码可以放在主检出根目录的 `.env`（`TEST_MAC_PASSWORD=密码` 一行；`.gitignore` 里有它）：`/release` 从那里读，经 ssh 的标准输入交给 `security`（不进命令行、环境变量），没有这一行才问
 - 上传前 App Store Connect 里要先有这个 App 的记录（只能在网页上建，API 建不了）：平台 iOS、套装 ID `com.cca.remote`、名称要在整个 App Store 里唯一。
   传上去处理完（十几分钟到半小时），每个构建要先回答出口合规才能给测试员装；内部测试（App Store Connect 的成员，最多 100 人）不用审核，
   外部测试的第一个构建要过 Beta 审核（审核员用演示模式）。构建 90 天后过期

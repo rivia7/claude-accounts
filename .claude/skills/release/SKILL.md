@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 规矩在根目录 CLAUDE.md 的「发布」；release.sh 每一步做什么、测试版的「先发后验」怎么做，在 `docs/dev/release.md`；TestFlight 在 `docs/dev/ios.md`「TestFlight」。这里是照着做的顺序。
 
-只在维护者这台 Mac 上才有的（提交和打 tag 用的身份、推送用的凭证、签名密钥、从 worktree 发布时那份 release.sh 拷贝怎么改，传 TestFlight 的那台测试 Mac 怎么连、钥匙串怎么解开）不在仓库里，在维护者的发布笔记里（auto memory 的 `releasing-cca`、`test-mac-testflight`）。读不到就停下来问。
+只在维护者这台 Mac 上才有的（提交和打 tag 用的身份、推送用的凭证、签名密钥、从 worktree 发布时那份 release.sh 拷贝怎么改，传 TestFlight 的那台测试 Mac 怎么连、钥匙串怎么解开；它的登录密码在 `.env`，见第 3 节）不在仓库里，在维护者的发布笔记里（auto memory 的 `releasing-cca`、`test-mac-testflight`）。读不到就停下来问。
 
 ## 1. 先说定发什么
 
@@ -31,7 +31,7 @@ disable-model-invocation: true
 
 - 放到后台跑 `./release.sh "更新说明"`（环境照发布笔记），约 20–25 分钟，大半是回归；最后那一行出来后可能还要停一两分钟，别杀它。
 - 没过：照它说的那一句修，修好后从头再跑（附件放在退出时就删掉的临时目录里）。中途要停：停掉以后用 `git ls-remote --tags origin`、`gh release list` 确认 GitHub 上什么都没留下。
-- 要传 TestFlight 的，release.sh 跑起来以后就去传（它不动工作区，两件事可以同时做）：问维护者要测试 Mac 的密码（每次都问，不存），照发布笔记把测试 Mac 上那一份换成发布的那个提交（`git archive`，不拿工作区），再跑 `bash ios/testflight.sh --upload`。没传成（像测试 Mac 上 Xcode 的账号掉了）不挡发布，照实告诉维护者。
+- 要传 TestFlight 的，release.sh 跑起来以后就去传（它不动工作区，两件事可以同时做）：测试 Mac 的登录密码从主检出（`git worktree list` 的第一行）根目录的 `.env` 读：`TEST_MAC_PASSWORD=密码` 那一行，等号后面到行尾都算（外面有一对引号的去掉）；`.env` 不进 git、权限 600，只读这一项，不 `source` 它，密码不进命令行、环境变量，不打印。没有这一行时问维护者（问到的不存）。照发布笔记把测试 Mac 上那一份换成发布的那个提交（`git archive`，不拿工作区），再跑 `bash ios/testflight.sh --upload`。没传成（像测试 Mac 上 Xcode 的账号掉了）不挡发布，照实告诉维护者。
 
 ## 4. 发布后
 
