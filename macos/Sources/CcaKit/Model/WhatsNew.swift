@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.4", title: "远程会话写出每个会话在做什么，页顶只写账号名", points: [
+            .init(symbol: "text.bubble",
+                  text: "「远程会话」的会话列表在名字下面写出每个会话在做什么，就是会话的标题：Claude Code、Codex、Antigravity 起的，/rename 改的也算。"),
+            .init(symbol: "rectangle.split.3x1",
+                  text: "开着几个终端时页顶那一排只写账号的名字，名字一样的才补上程序、文件夹或机器；会话的标题、文件夹在鼠标停上去的说明里。"),
+            .init(symbol: "desktopcomputer",
+                  text: "要会话所在的电脑也是 3.9.4、会话是更新后开的；命令行里 cca remote list 写在每一行的最后。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上等 App 更新后也写在名字下面；手机网页上要等 Team 的服务器更新。"),
+        ]),
         ReleaseNote(version: "3.9.3", title: "浏览器和 App 用出口所在地的时区，全屏的远程会话铺满屏幕", points: [
             .init(symbol: "clock",
                   text: "cca 打开账号的 Chrome、Claude App、ChatGPT App 时用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。"),
