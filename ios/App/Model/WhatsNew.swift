@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 15, date: "12 月 2 日", title: "全屏看会话铺满屏幕，账号的时区跟出口", points: [
+            .init(symbol: "arrow.up.left.and.arrow.down.right", text: "全屏看远程会话时，会话照手机、iPad 的整个屏幕排，铺得满；iPad 分栏里每一格照自己的大小。"),
+            .init(symbol: "clock", text: "电脑允许远程管理时，账号页「网络出口」下面多了「时区跟出口」：开着时电脑打开这个账号的浏览器和 App 用出口所在地的时区。"),
+            .init(symbol: "desktopcomputer", text: "这两样都要电脑上的 cca 更新到 3.9.3；全屏铺满只对更新后新开的会话有效，这时电脑上启动会话的终端会画乱，在那边打一个键就恢复。"),
+        ], art: "sessions"),
         ReleaseNote(n: 14, date: "12 月 2 日", title: "折合金额按模型写出 token", points: [
             .init(symbol: "number", text: "折合金额页最下面「按模型」的每一行也写出输入、输出的 token（几个账号加起来的），和那一行的金额是同一段时间：按天看近 30 天，按周看近 12 周。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 3.9.2 后，在设备菜单里只看一台设备时，按模型的每一行也写 token。"),

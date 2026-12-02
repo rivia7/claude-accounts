@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.3", title: "浏览器和 App 用出口所在地的时区，全屏的远程会话铺满屏幕", points: [
+            .init(symbol: "clock",
+                  text: "cca 打开账号的 Chrome、Claude App、ChatGPT App 时用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。"),
+            .init(symbol: "switch.2",
+                  text: "每个官方账号一个开关「时区跟出口」，默认开着：在账号页「网络出口」下面、左边账号的右键菜单里；开着的要退出后再用 cca 打开才换。"),
+            .init(symbol: "arrow.up.left.and.arrow.down.right",
+                  text: "「远程会话」全屏显示时，会话照全屏的大小排、铺满屏幕，不再只占左上角；要会话所在的电脑也是 3.9.3、会话是更新后开的。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "全屏时启动会话的那个终端会画乱，在那边打一个键就恢复；iPhone、iPad 上等 App 更新后也铺满，也有时区的开关。"),
+        ]),
         ReleaseNote(version: "3.9.2", title: "状态栏多了上下文，折合金额按模型写出 token", points: [
             .init(symbol: "terminal",
                   text: "cca 启动的 Claude Code、Codex、Antigravity 会话，状态栏都写本次金额、上下文（像「上下文 312K/1M 31%」）和 5 小时、每周的额度；Codex 的底栏要 0.172 起。"),
