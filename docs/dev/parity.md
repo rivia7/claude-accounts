@@ -35,7 +35,7 @@
 | 折合金额（含经 Team 同步） | ✓ | ✓ | ✓（只认得出经 cca 启动的；Linux 上要 `sqlite3`） |
 | 在终端里看折合金额（按账号、按模型的请求数、token、金额，cost.md「在终端里看」） | ✓（`cca cost`） | ✓（`cca codex cost`） | ✓（`cca agy cost`） |
 | 会话用量（这台设备上每个会话各花了多少：App 里按工具分组的单独一页、手机、终端，cost.md「每个会话的用量」） | ✓（`cca cost sessions`） | ✓（`cca codex cost sessions`） | ✓（`cca agy cost sessions`；会话库里没有工作目录，账号同上只认得出经 cca 启动的） |
-| 状态栏里的本次金额、上下文和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数，上下文照它给的最近一次请求；第三方 API 账号不带） | 部分：底栏只能显示上下文和 5 小时、每周的额度（Codex 自带的几项，下面「做不了的」）；本次 cca 照会话记录算，在 App、手机、`cca remote list` 和结束时那一句里 | ✓（本次 cca 照会话库算，上下文照 agy 给的 `used_percentage`，5 小时、每周的额度照现在这个模型那一组） |
+| 状态栏里的本次金额、上下文和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数，上下文照它给的最近一次请求；第三方 API 账号不带） | ✓（0.172 起底栏由 cca 画：本次 cca 照会话记录算，上下文、额度照 Codex 给的快照；更早的版本底栏只有上下文和额度，金额在 App、手机、`cca remote list` 和结束时那一句里） | ✓（本次 cca 照会话库算，上下文照 agy 给的 `used_percentage`，5 小时、每周的额度照现在这个模型那一组） |
 | 没有公开价格的自动审查按哪个模型估算（`cca cost review`，cost.md「自动审查的等效模型」） | —（没有这种请求） | ✓（`codex-auto-review`，默认按 GPT-6 Luna） | —（没有这种请求） |
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
@@ -76,7 +76,7 @@
 - **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号；同一个账号同一秒起的几个 agy 共用一份日志、互相盖掉，交互的会话靠状态栏记下的会话补上，打印模式、ACP 只能靠日志里剩下的）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补
-- **Codex 底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；0.172 的实验功能「自定义状态栏」（`tui.status_line_provider`）要一个 MCP 服务，画出来的整个顶掉用户选的那几项。cca 只在底栏里加了上下文和 5 小时、每周的额度，金额照会话记录算、在 App、手机、`cca remote list` 和结束时那一句里说（cost.md「状态栏里的本次金额」）。等 Codex 的底栏能接外部命令再补
+- **Codex 0.172 以前的底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；cca 只加上下文和 5 小时、每周的额度，金额在 App、手机、`cca remote list` 和结束时那一句里说。0.172 起用它的实验功能「自定义状态栏」补上了（2026-12-02，cost.md「Codex 的自定义底栏」：cca 的 MCP 服务画整条底栏，只有本次金额、上下文和额度那一段，`omit_tools_from` 让模型看不到这个服务）
 
 ## 只有一种工具才有、不用补的（厂商自己的功能）
 - Claude：`limit-resets`（claude.ai 的用量页）、分模型的每周额度（`seven_day_opus`、`seven_day_sonnet`……）、`outdated_login_plan`、`cca cost hook`（Claude App 里的 Code 会话不写 `session-owner`，要它记下账号；Codex 的会话按 `session_meta` 的 `creator_user_id` 认，ChatGPT App 起的也带着它，cost.md）

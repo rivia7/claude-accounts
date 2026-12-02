@@ -1851,6 +1851,24 @@ run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a4=$(lastline ARGS "$
 rm -f "$T/codex_version" "$H/.cca/codex/probe.json" "$T/slc-config.bak"
 slc_l1='-c tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "model-with-reasoning", "current-dir", "thread-name"]'; slc_l2='-c tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "git-branch"]'
 ok "Codex 0.163.0 起：状态栏开着时带上 -c tui.status_line，开头是上下文用了多少、窗口多大和 5 小时、每周的额度，后面接用户在 config.toml 里选的几项（重复的去掉；没选过的接 Codex 默认的三项）；用户写的不是字符串数组时不加（不顶掉它）；状态栏关着时不加，notify 里也没有 --run" '[[ "$slc_a1" == *"$slc_l1"* ]] && [[ "$slc_a2" == *"$slc_l2"* ]] && [[ "$slc_a1" == *"\"--run\", "* ]] && [[ "$slc_a3" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"\"--run\""* ]] && [[ "$slc_a4" == *"\"_remote-hook\", \"--codex\""* ]]'
+# Codex 0.172.0 起的自定义底栏（features list 里有那个实验功能时）：加上打开它的几个 -c，MCP 服务的工具对模型三种方式都去掉；cca 的服务
+# 每秒被读一次，照会话记录算出本次，和快照里的上下文、额度写成一段（用户选的几项不写）
+touch "$T/codex_line"; echo 0.172.0 > "$T/codex_version"; rm -f "$H/.cca/codex/probe.json"
+cx_note 0199c0de-0000-7000-8000-00000000c004; : > "$T/codex.log"; touch "$T/hold" "$T/hold_after"
+( run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1 ) &
+sl_bg=$!
+sl_wait '"--codex", "--run", ' "$T/codex.log"; cx_roll 0199c0de-0000-7000-8000-00000000c004 1000000 100000
+slp_pid=$(ls "$slc_d"/cli-*.json 2>/dev/null | head -n 1 | sed -E 's/.*cli-([0-9]+)\.json$/\1/')
+slp_read='{"jsonrpc":"2.0","id":%s,"method":"resources/read","params":{"uri":"ui://cca/footer","_meta":{"com.openai/codex-statusline-state":{"thread":{"id":"0199c0de-0000-7000-8000-00000000c004","model":{"display_name":"M"},"usage":{"context":{"context_window_size":400000,"used_tokens":100000,"used_percentage":22}}},"config":{"statusline_items":["context-used","model"]},"account":{"rate_limits":[{"limit_id":"codex","primary_limit":{"used_percent":31.6,"window_minutes":300},"secondary_limit":{"used_percent":41,"window_minutes":10080}}]}}}}}\n'
+slp_out=$( { printf '{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'; printf "$slp_read" 3; sleep 2.5; printf "$slp_read" 4; } |
+	run CCA_TOOL=codex "$HELPER_BIN" codex-statusline "$slc_id" "$slp_pid" 2>&1 )
+rm -f "$T/hold"; sl_wait "NOTIFY rc=" "$T/codex.log"; rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; slp_args=$(lastline ARGS "$T/codex.log")
+cp "$H/.codex/config.toml" "$T/slp-config.bak"; printf '\n[tui]\nstatus_line_provider = { server = "mine", tool = "x" }\n' >> "$H/.codex/config.toml"
+run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slp_a2=$(lastline ARGS "$T/codex.log")
+cp "$T/slp-config.bak" "$H/.codex/config.toml"; rm -f "$T/slp-config.bak" "$T/codex_line" "$T/codex_version" "$H/.cca/codex/probe.json" "$T/codex_notify"
+slp_last=$(printf '%s\n' "$slp_out" | grep '"id": 4' | tail -n 1)
+ok "Codex 的自定义底栏：认得实验功能时带上打开它的 -c（服务名 cca_status，起 codex-statusline 账号目录名 进程号，omit_tools_from 三种都去掉）；服务回 tools/list、通知不回；读到的只有「本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%」（上下文的百分比照 Codex 给的；用户选的 model 不写）；不认得实验功能、用户自己选了别的底栏时不加（tui.status_line 照旧）" '[[ "$slp_args" == *"features.tui_extensions_statusline=true"* ]] && [[ "$slp_args" == *"mcp_servers.cca_status.omit_tools_from=[\"code_mode\", \"deferred\", \"direct\"]"* ]] && [[ "$slp_args" == *"tui.status_line_provider={server=\"cca_status\", tool=\"statusline\"}"* ]] && printf "%s" "$slp_args" | grep -Eq "codex-statusline $slc_id [0-9]+" && printf "%s" "$slp_out" | grep -q "\"name\": \"statusline\"" && [ "$(printf "%s\n" "$slp_out" | grep -c jsonrpc)" = 4 ] && printf "%s" "$slp_last" | grep -qF "本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%\\\"" && ! printf "%s" "$slp_last" | grep -qF "\\\"M\\\"" && [[ "$slc_a1" != *status_line_provider* ]] && [[ "$slp_a2" != *status_line_provider* ]] && [[ "$slp_a2" == *"tui.status_line="* ]]'
+rm -f "$H"/.codex/sessions/*/*/*/rollout-*-0199c0de-0000-7000-8000-00000000c004.jsonl
 cx_note 0199c0de-0000-7000-8000-00000000c002; : > "$T/codex.log"; touch "$T/hold"
 sl_pty 'cca codex @alice' CCA_TTY="$(ans)" &
 sl_bg=$!

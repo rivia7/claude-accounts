@@ -141,8 +141,8 @@ pub fn codex_plan_tier(plan: &V) -> &'static str {
 /// 改走系统代理。按 codex 程序文件缓存（换了版本才重新问，问一次要一秒多）。问不出来时照样全加上（宁可启动失败）。
 /// notify：认不认 cca 给交互的会话加的通知的那几个 -c（`codex_launch_args`；不认的值 codex 也是直接报错退出）——这一项和上面
 /// 反过来，问不出来时是 false、不加：加不加通知不能让会话起不来。perm：认不认 cca 定义的权限配置（凭证防护，guard.rs 的
-/// `codex_probe_args`），同样问不出来时是 false、不加。
-/// 返回 `{'sig', 'flags', 'no_daemon', 'version', 'notify', 'perm'}`（问不出来时没有 sig、notify、perm）
+/// `codex_probe_args`），同样问不出来时是 false、不加。line：认不认 cca 的自定义底栏（`codex_provider`），同样问不出来时是 false。
+/// 返回 `{'sig', 'flags', 'no_daemon', 'version', 'notify', 'perm', 'line'}`（问不出来时没有 sig、notify、perm、line）
 pub fn codex_probe(bin_: &str) -> Dict {
     let full = dict! { "flags" => str_list(CODEX_FLAGS), "no_daemon" => true, "version" => "" };
     if bin_.is_empty() {
@@ -169,7 +169,7 @@ pub fn codex_probe(bin_: &str) -> Dict {
     let cache = path::join(&codex().sroot, "probe.json");
     if let Some(V::Dict(j)) = load_quiet(&cache) {
         let same = j.get("sig").is_some_and(|s| s.as_str() == Some(sig.as_str()));
-        if same && j.list("flags").is_some() && j.get("notify").is_some() && j.get("perm").is_some() {
+        if same && j.list("flags").is_some() && ["notify", "perm", "line"].iter().all(|k| j.get(k).is_some()) {
             return j;
         }
     }
@@ -225,6 +225,21 @@ pub fn codex_probe(bin_: &str) -> Dict {
     let (rc, help) = run(&["--help"]);
     let ver_out = run(&["--version"]).1;
     let ver = text::split_ws(text::strip(&ver_out));
+    // 自定义底栏：CODEX_PROVIDER_SINCE 起才问（更早的没有这个功能，省一次）；认 codex_provider 加的那几个 -c（不认的配置项 codex 报错
+    // 退出），features list 里有这个实验功能
+    let new_enough = |v: &str| {
+        let key = crate::cmd::gui::ver_key;
+        matches!((key(v), key(CODEX_PROVIDER_SINCE)), (Some(a), Some(b)) if a >= b)
+    };
+    let line = new_enough(ver.last().copied().unwrap_or("")) && {
+        let mut with: Vec<String> = Vec::new();
+        for c in codex_provider("true") {
+            with.extend(["-c".to_string(), c]);
+        }
+        with.extend(["features".to_string(), "list".to_string()]);
+        let (rc, out) = run(&with.iter().map(String::as_str).collect::<Vec<_>>());
+        rc == 0 && text::splitlines(&out).iter().any(|l| text::split_ws(l).first() == Some(&CODEX_PROVIDER_FEATURE))
+    };
     let j = dict! {
         "sig" => sig,
         "flags" => str_list(flags),
@@ -232,6 +247,7 @@ pub fn codex_probe(bin_: &str) -> Dict {
         "version" => ver.last().copied().unwrap_or(""),
         "notify" => notify,
         "perm" => perm,
+        "line" => line,
     };
     let _ = save_json(&cache, &V::Dict(j.clone()), Some(0o600), true); // 存不了（OSError）就算了
     j
@@ -336,7 +352,8 @@ fn user_notify(key: &str) -> Result<Option<Vec<String>>, ()> {
 ///   （不放进宿主、这台机器上不弹、状态栏关着）不加。账号的 config.toml 里有用户自己的 notify（字符串数组）时经 `--then` 接着起它；有但
 ///   不是字符串数组、config.toml 读不了时 notify 不加（不顶掉用户的）
 /// - 放进宿主时再加 CODEX_NOTIFY_TUI：Codex 照它往终端里写 OSC 9，宿主认出来推出去。不放进宿主时不加：用户自己的终端提醒照旧
-/// - 状态栏开着的官方账号再加 `codex_status_line`：底栏带上 Codex 自带的上下文用了多少、5 小时、每周额度（金额 Codex 的底栏显示不了）
+/// - 状态栏开着的官方账号再加 `codex_status_line`：底栏带上 Codex 自带的上下文用了多少、5 小时、每周额度（金额 Codex 的底栏显示不了）；
+///   认得自定义底栏的版本（`codex_probe` 的 line）、用户没选别的底栏时再加 `codex_provider`：整条底栏由 cca 画（meter/codex_line.rs），带上金额
 ///
 /// 这个版本的 codex 不认那几个 -c（`codex_probe` 的 notify）时不加 notify，不是交互的会话时什么都不加
 pub fn codex_launch_args(key: &str, user: &[String], hosted: bool) -> Vec<String> {
@@ -368,12 +385,59 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool) -> Vec<String
             }
         }
     }
-    if run.is_some() {
+    if let Some(pid) = run {
         if let Some(line) = codex_status_line(key, &probe.str("version").unwrap_or_default()) {
             out.extend(["-c".to_string(), line]);
         }
+        if probe.truthy("line") && !user_provider(key) {
+            let mut cmd = String::new();
+            if let Some(home) = proc::getenv("CCA_HOME").filter(|h| !h.is_empty()) {
+                // Codex 只给 MCP 服务带几个环境变量（HOME、PATH……）：换了 cca 目录时照样找到账号
+                cmd.push_str(&format!("export CCA_HOME={}; ", text::sh_quote(&home)));
+            }
+            cmd.push_str(&crate::cmd::meter::status_command(
+                "_codex-statusline",
+                "codex-statusline",
+                &[acct_id(key, codex()), pid.to_string()],
+            ));
+            for c in codex_provider(&cmd) {
+                out.extend(["-c".to_string(), c]);
+            }
+        }
     }
     out
+}
+
+/// 自定义底栏（Codex 0.172 的实验功能）的开关名，`codex features list` 里认它
+const CODEX_PROVIDER_FEATURE: &str = "tui_extensions_statusline";
+/// 有自定义底栏的最早的版本（更早的不去问）
+const CODEX_PROVIDER_SINCE: &str = "0.172.0";
+/// cca 的底栏注册成的 MCP 服务名
+const CODEX_PROVIDER_SERVER: &str = "cca_status";
+
+/// 打开 cca 的自定义底栏的几个 -c（meter/codex_line.rs）：打开实验功能；注册 MCP 服务（sh -c 起 cmd：`status_command`，辅助程序在就
+/// 直接起它），它的工具对模型三种方式（直接给、延后给、code mode 里）都去掉——模型看不到它，Codex 的底栏照样找得到；选它当底栏。
+/// 底栏读不到时 Codex 退回自带的那几项（`codex_status_line` 照旧加）
+fn codex_provider(cmd: &str) -> Vec<String> {
+    let s = CODEX_PROVIDER_SERVER;
+    vec![
+        format!("features.{CODEX_PROVIDER_FEATURE}=true"),
+        format!("mcp_servers.{s}.command=\"/bin/sh\""),
+        format!("mcp_servers.{s}.args=[\"-c\", {}]", toml_str(cmd)),
+        format!(r#"mcp_servers.{s}.omit_tools_from=["code_mode", "deferred", "direct"]"#),
+        format!(r#"tui.status_line_provider={{server="{s}", tool="{}"}}"#, crate::cmd::meter::codex_line::TOOL),
+    ]
+}
+
+/// 用户自己选了别的底栏（config.toml 的 tui.status_line_provider 是 cca 以外的；读不了也算，不顶掉用户的）
+fn user_provider(key: &str) -> bool {
+    let Ok(d) = read_toml_config(&path::join(&cdir(key), "config.toml")) else { return true };
+    match d.dict("tui").and_then(|t| t.get("status_line_provider")) {
+        None => false,
+        Some(V::Dict(p)) => p.str("server").as_deref() != Some(CODEX_PROVIDER_SERVER),
+        Some(V::Str(s)) => s.as_ref() != "default",
+        Some(_) => true,
+    }
 }
 
 /// 官方账号（第三方 API 账号花的是那家服务商的钱，不算本次金额）

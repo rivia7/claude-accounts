@@ -36,13 +36,24 @@ const DEPTH_MAX: usize = 8;
 
 /// Codex 一轮做完了（notify 说的对话编号是 thread）：接着读、记下（live.rs 的 `commit`：本次变了时叫手机那边）。这次运行没登记的不记
 pub fn on_turn(id: &str, pid: i64, thread: &str) {
+    tally(id, pid, thread, true);
+}
+
+/// 同 `on_turn`，返回本次合计。always 是 false 时（自定义底栏 codex_line.rs，每秒问一次）只在第一次、本次的分数变了、多了对话或者会话记录时写：
+/// 别的时候不碰文件（Mac App 照文件变了才重读），下一次从记着的那一份接着读（多读一截，算出来一样）。这次运行没登记的是 None
+pub fn tally(id: &str, pid: i64, thread: &str, always: bool) -> Option<f64> {
     let _u = Using::tool(codex());
-    let Some(dir) = codex().account_dir(id) else { return };
-    let Some(since) = live::run_since(&dir, id, pid) else { return };
+    let dir = codex().account_dir(id)?;
+    let since = live::run_since(&dir, id, pid)?;
     let old = live::load(&dir, id, pid);
     let now = time();
     let doc = update(old.as_ref(), id, pid, since, Some(thread), now, &sessions());
-    live::commit(&dir, pid, old.as_ref(), &doc, true, now);
+    let write = always
+        || old.as_ref().is_none_or(|o| {
+            live::cents(live::usd_of(o)) != live::cents(live::usd_of(&doc))
+                || ["s", "f"].iter().any(|k| o.dict(k).map(|d| d.len()) != doc.dict(k).map(|d| d.len()))
+        });
+    Some(live::commit(&dir, pid, old.as_ref(), &doc, write, now))
 }
 
 /// 会话结束时（end.rs）：再读一遍到最后（最后一轮的 notify 可能比会话记录写完还早，被打断的那一轮没有 notify），不写文件。这次运行

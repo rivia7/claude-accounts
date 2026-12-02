@@ -3,7 +3,8 @@
 //!   Claude Code（accounts.rs 的 `run_args` 用 `claude::status_line`）；见 claude.rs
 //! - agy 的状态栏命令（agy.rs 的 `cmd_agy_statusline`）带着 `--pid` 时同样记下、显示本次金额（这里的 agy.rs：cca 照 agy 的会话库算），连同
 //!   上下文、5 小时和每周的额度（状态栏 JSON 里的）；再带 `--quiet` 时只记用过的会话，给折合金额认账号；
-//!   Codex 的照会话记录算（codex.rs：每一轮做完时 Codex 起的 notify 里算），终端的底栏只加 Codex 自带的 5 小时 / 每周额度那两项
+//!   Codex 的照会话记录算（codex.rs：每一轮做完时 Codex 起的 notify 里算），底栏：认得自定义底栏的 Codex（0.172 起）由 cca 画
+//!   （codex_line.rs：只有本次金额、上下文、额度那一段），更早的只加 Codex 自带的上下文、额度那几项
 //! - 每次会话现在花了多少记在账号目录下的 `live/cli-<cca 的进程号>.json`（live.rs）：_gui state 账号的 cli、手机上的账号状态照它说「本次 $x」
 //! - `session-end-line 账号 cca 的进程号`：会话结束后终端里说一句这次花了多少（run_account；end.rs）
 //! - `cost-line-set on|off|status`（bash 的 `cca cost line`）：开关，config.json 的 `cost_line`（关是写 false，开是去掉这一项）
@@ -13,6 +14,7 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod codex_line;
 mod end;
 pub mod live;
 
@@ -32,6 +34,7 @@ use crate::py::{die, R};
 /// 这个模块的子命令
 pub const CMDS: &[Cmd] = &[
     Cmd::all("claude-status", claude::cmd_claude_status),
+    Cmd::all("codex-statusline", codex_line::cmd_codex_statusline),
     Cmd::all("session-end-line", end::cmd_session_end_line),
     Cmd::all("cost-line-set", cmd_cost_line_set),
 ];

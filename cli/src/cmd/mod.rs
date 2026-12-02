@@ -295,6 +295,7 @@ mod tests {
         "alias-reset",
         "login-fill",
         "claude-status",
+        "codex-statusline",
         "session-end-line",
         "cost-line-set",
         "cost-show",

@@ -930,7 +930,8 @@ S
 # 像真的 codex 那样写 CODEX_HOME 里的文件和会话库，退出码 3。codex_noflags：这个版本不认识 cca 要关的两个开关；codex_nocfg：
 # 不认识 -c tui.notification_method 的值（像以前的版本：配置读不了，报错退出）；codex_notify：会话结束时像一轮做完了，起
 # -c notify=[…]（最后一个算，像 codex）的命令，最后一个参数是这个文件里的 JSON（cca-test codex-notify 起、等它结束，codex.log 里记 NOTIFY rc=…；
-# 起完以后 hold_after 在时会话一直开着）；codex_version：--version 报的版本（没有这个文件是 0.161.0）；
+# 起完以后 hold_after 在时会话一直开着）；codex_version：--version 报的版本（没有这个文件是 0.161.0）；codex_line：features list 里有
+# 自定义底栏那个实验功能（像 0.172.0）；
 # codex_osc：会话里像 tui.notifications 设成 osc9 时在等你，往终端里写一条通知（OSC 9，字是这个文件的内容）；codex_perm：这个版本
 # 认权限配置（像 0.172.0）：-c default_permissions 选的不是内置的（: 开头）、又没有 -c permissions.<名字>.… 定义它时报错退出（codex.log 里记
 # PERM-REJECT 名字；没有这个文件时像旧版本，不认、照常运行）；带着 -c default_permissions 的 features list 在 codex.log 里记成 FEATURES-PERM（和问别的分开数）
@@ -969,6 +970,7 @@ case "$sub" in
 		case "${args[$((i + 1))]:-}" in
 			list)
 				echo "daemon_auto_start                        stable             true"
+				[ ! -f "$CCA_T/codex_line" ] || echo "tui_extensions_statusline                under development  false"
 				[ -f "$CCA_T/codex_noflags" ] || printf '%s\n' "respect_system_proxy                     under development  false" "system_proxy_fallback                    stable             true" ;;
 			disable)   # 像真的 codex：顺着链接写回原文件（临时文件 + 改名，放在原文件旁边）
 				"$CCA_T/cca-test" codex-features "$CODEX_HOME/config.toml" "${args[$((i + 2))]}"

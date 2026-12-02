@@ -528,6 +528,9 @@ helper_find || exit 1
 # 所以同样找到辅助程序就交给它（辅助程序在时命令直接起它，不经过这里）。stdin 是状态栏的 JSON：记下这次会话花了多少，输出本次金额和
 # 额度；用户自己配了状态栏的接着运行它
 [ "${1:-}" != _claude-status ] || { shift; CCA_TOOL=claude CCA_SELF="$SELF" exec "$HELPER" claude-status "$@"; }
+# cca 启动的 Codex 会话的自定义底栏（经 -c 注册的 MCP 服务，见辅助程序的 meter/codex_line.rs）：辅助程序在时命令直接起它，这里留给
+# 辅助程序被清掉的时候。stdin、stdout 是 MCP，一直开着到 Codex 退出
+[ "${1:-}" != _codex-statusline ] || { shift; CCA_TOOL=codex CCA_SELF="$SELF" exec "$HELPER" codex-statusline "$@"; }
 # 3.7.6 启动的 Claude Code 会话带着的状态栏命令（那一版用它记下用量，之后改回查用量、不加它了）：这些会话关掉以前还会起它。
 # 带着 --then（用户自己的状态栏命令）时用同一份 JSON 接着运行它（它的输出、退出码就是状态栏，和那一版一样用 bash），不然什么都不输出
 if [ "${1:-}" = _claude-statusline ]; then
@@ -6954,13 +6957,13 @@ cost_hook() {   # cca cost hook [on|off]：Claude App 里的 Code 会话（会�
 }
 
 cost_line() {   # cca cost line [on|off]：cca 启动的会话显示本次金额、上下文和额度（默认开；Claude Code、agy 在状态栏里，用户自己的状态栏接在
-	# 后面；Codex 的底栏显示上下文和额度，金额照会话记录算）。config.json 的 cost_line（py cost-line-set：关是写 false，开是去掉这一项）；之后启动的会话才照它。第三方 API 账号的会话不显示
+	# 后面；Codex 0.172 起底栏只显示这一段，更早的底栏只显示上下文和额度；Codex 的金额照会话记录算）。config.json 的 cost_line（py cost-line-set：关是写 false，开是去掉这一项）；之后启动的会话才照它。第三方 API 账号的会话不显示
 	local out
 	case "${1:-}" in
 		"")
 			out=$(py cost-line-set status) || die "没能读 config.json"
 			case "$out" in
-				on) okay "开着：cca 启动的会话显示本次金额、上下文和额度（Claude Code、Antigravity 在状态栏里，你自己的状态栏接在后面；Codex 的底栏显示上下文和额度）。不要：${CMD} cost line off" ;;
+				on) okay "开着：cca 启动的会话显示本次金额、上下文和额度（Claude Code、Antigravity 在状态栏里，你自己的状态栏接在后面；Codex 在底栏里）。不要：${CMD} cost line off" ;;
 				cost_off) info "开着，可折合金额关掉了（config.json 里写着 \"cost\": false）：状态栏里照样不显示" ;;
 				*) info "关着：cca 启动的会话不显示本次金额、上下文和额度。要显示：${CMD} cost line on" ;;
 			esac ;;
@@ -9254,8 +9257,8 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
   cca ls                     列出账号、登录状态和端口
   cca rm <账号>              删除账号（退出登录，删${KEYSTORE_CRED}${mac:+和浏览器资料}）
   cca cost line [on|off]     cca 启动的会话显示本次金额、上下文和额度（默认开）：Claude Code、Antigravity 在状态栏里（你
-                             自己的状态栏接在后面），Codex 的底栏只能显示上下文和额度；会话结束时终端里说一句这次花了
-                             多少（第三方 API 账号不显示）。off 关掉
+                             自己的状态栏接在后面），Codex 在底栏里（0.172 起；更早的只显示上下文和额度）；会话结束
+                             时终端里说一句这次花了多少（第三方 API 账号不显示）。off 关掉
   cca cost review [模型]     Codex 的自动审查（codex-auto-review）官方没有公开价格，折合金额按哪个模型的价格估算（默认
                              gpt-6-luna）：不写模型是看现在按哪个、能选哪些，default 改回默认；换了在后台从头重新统计一遍
 EOF
@@ -9497,7 +9500,8 @@ main() {
 			                # --codex [--then 用户的 notify] JSON：cca 经 -c notify 交给 Codex 的（一轮做完了，JSON 是 Codex 给的；codex_launch_args）
 			shift
 			py remote-hook "$@" >/dev/null 2>&1 || : ;;
-		# _agy-statusline（agy 状态栏的命令）、_claude-status（Claude Code 状态栏的命令）、_claude-statusline（3.7.6 启动的 Claude Code 会话里的）
+		# _agy-statusline（agy 状态栏的命令）、_claude-status（Claude Code 状态栏的命令）、_codex-statusline（Codex 的自定义底栏）、
+		# _claude-statusline（3.7.6 启动的 Claude Code 会话里的）
 		# 到不了这里：脚本开头就交给辅助程序、处理完了
 		_update-fetch) cmd_update_fetch ;;
 		_policy-fetch) ;;   # 3.6.0 去掉了维护者的映射：以前的版本在后台起的（起的时候还是旧版、跑到这里已经换成新版）什么都不做

@@ -118,8 +118,12 @@ pub struct Ctx {
 /// 上下文用了多少：「上下文 312K/1M 31%」。token 数照 `tokens`，百分比是 used / window、四舍五入到整数（同 Claude Code 自己算的
 /// context_window.used_percentage）
 pub fn context(c: &Ctx) -> String {
-    let used = c.used.max(0) as f64 * 100.0 / c.window.max(1) as f64;
-    format!("上下文 {}/{} {}", tokens(c.used), tokens(c.window), pct(used))
+    context_at(c, c.used.max(0) as f64 * 100.0 / c.window.max(1) as f64)
+}
+
+/// 同 `context`，百分比用给的（Codex 自己算的 used_percentage：扣掉了系统提示那一截，和它底栏的「Context 15% used」一样）
+pub fn context_at(c: &Ctx, used_pct: f64) -> String {
+    format!("上下文 {}/{} {}", tokens(c.used), tokens(c.window), pct(used_pct))
 }
 
 /// 状态栏里 cca 的那一段（Claude Code 每次回复以后刷新一次状态栏）：「本次 $3.42 · 上下文 312K/1M 31% · 5h 32% · 周 41%」。usd 是
@@ -127,10 +131,15 @@ pub fn context(c: &Ctx) -> String {
 /// 还没回复过时没有），five、week 是 5 小时、每周的额度用了百分之几（状态栏 JSON 的 rate_limits：第一次回复以前、没有订阅的会话里
 /// 没有）。用户自己的状态栏接在它后面（meter/claude.rs 的 `join`，中间是 `│`）；返回空字符串时只显示用户自己的
 pub fn segment(usd: Option<f64>, ctx: Option<Ctx>, five: Option<f64>, week: Option<f64>) -> String {
+    segment_with(usd, ctx.map(|c| context(&c)), five, week)
+}
+
+/// 同 `segment`，上下文那一项是写好的（`context_at`）
+pub fn segment_with(usd: Option<f64>, ctx: Option<String>, five: Option<f64>, week: Option<f64>) -> String {
     // 缺的那一项不写（还没回复过、没有订阅额度时没有 5 小时 / 每周的）；刚开始的 $0 照样写：看得出状态栏在工作。不加颜色
     let parts = [
         usd.map(|u| format!("本次 {}", money(u))),
-        ctx.map(|c| context(&c)),
+        ctx,
         five.map(|f| format!("5h {}", pct(f))),
         week.map(|w| format!("周 {}", pct(w))),
     ];
