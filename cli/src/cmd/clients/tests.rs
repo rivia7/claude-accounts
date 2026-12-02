@@ -1738,3 +1738,36 @@ fn like_python() {
     check_scenarios(&v, &mut wrong);
     assert!(wrong.is_empty(), "{} 处和 Python 不一样：\n{}", wrong.len(), wrong[..wrong.len().min(30)].join("\n"));
 }
+
+#[test]
+fn update_lock_is_free_right_after_drop_while_a_forked_child_holds_a_copy() {
+    // flock 的锁跟着打开的文件走：别的线程这时 fork 出来、还没 exec 的子进程手里有同一份描述符（close-on-exec 到 exec 才关）。
+    // 放手只关描述符的话，锁要等那个子进程 exec 了才放开，这一阵同一个进程马上再拿就成了「另一项客户端更新正在进行」
+    // （2026-12-02 发 3.9.3 时回归里 gemini_check_stage_install 撞上过：别的用例在并行起子进程）
+    use std::os::fd::AsRawFd;
+    let temp = Temp::new("lock");
+    let p = path::join(&temp.0, "manager.lock");
+    let held = ClientUpdateLock::acquire(&p).unwrap();
+    let (mut forked, told) = std::io::pipe().unwrap();
+    let spawner = std::thread::spawn(move || {
+        let w = told.as_raw_fd();
+        let mut cmd = std::process::Command::new("/usr/bin/true");
+        // SAFETY: 子进程里只调 write、usleep（异步信号安全）：说一声分出来了，在 exec 以前拿着那份描述符一秒
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || {
+                libc::write(w, b"x".as_ptr().cast(), 1);
+                libc::usleep(1_000_000);
+                Ok(())
+            })
+        };
+        let status = cmd.status();
+        drop(told);
+        status.map(|s| s.success())
+    });
+    let mut b = [0u8; 1];
+    std::io::Read::read_exact(&mut forked, &mut b).unwrap();
+    drop(held);
+    let again = ClientUpdateLock::acquire(&p).map(|_| ()).map_err(|e| format!("{e:?}"));
+    assert_eq!(spawner.join().unwrap().ok(), Some(true));
+    assert_eq!(again, Ok(()), "放手以后马上再拿");
+}

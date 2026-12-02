@@ -567,6 +567,16 @@ impl ClientUpdateLock {
     }
 }
 
+impl Drop for ClientUpdateLock {
+    /// 放手时明说解锁，不只关掉描述符：flock 的锁跟着打开的文件走，别的线程这时 fork 出来、还没 exec 的子进程手里有
+    /// 同一份描述符，只关的话锁要等它 exec 了才放开，这一阵同一个进程再拿就成了「另一项客户端更新正在进行」
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: _file 还开着，fd 有效
+        unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 fn cu_read_state() -> R<Dict> {
     let path = path::join(&cu_root(false)?, "state.json");
     if !path::lexists(&path) {
