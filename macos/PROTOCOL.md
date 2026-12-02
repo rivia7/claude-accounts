@@ -416,7 +416,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     （`average_weeks` 是算了几项：一项都没有时 `average_usd` 是 null、`average_weeks` 是 0），`days_usd` 30 天加起来，`today_usd` 今天，
     `average_day_usd` 过完的、不是 `partial` 的那几天的平均（今天不算；`average_days` 是算了几天，一天都没有时 null 和 0；
     旧版 cca 没有这两项，App 当作没有平均每天、不写），`requests` / `unpriced_requests` 列出的周期加起来。
-    `weeks_cache_hit`、`13.7.6 起）：列出的周期、30 天的缓存命中率，缓存读 ÷（输入 + 缓存读 + 缓存写）：各项的 token
+    `weeks_cache_hit`、`days_cache_hit`（3.7.6 起）：列出的周期、30 天的缓存命中率，缓存读 ÷（输入 + 缓存读 + 缓存写）：各项的 token
     先加起来再除（不是把各项、各台设备的比率平均）；四位小数，1 只给全读缓存的（别的最多 0.9999），没有输入（这一段没有用量）时为 null。
     三种工具都按 `tokens` 的四项算：Codex 的 `input_tokens` 含缓存读、缓存写，cca 记的输入是减掉它们的；Antigravity 不说缓存写了多少
     （都在输入里）。App 千分之一往下取，写成「97.3%」；旧版 cca 没有这两项，App 不显示缓存命中率。
@@ -597,7 +597,7 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - 各账号的周期不一样（额度窗口各自的重置时间），所以没有按周加起来的柱子：`current_usd` 是各账号当前那一项加起来，`weeks_usd`、`days_usd`、
   `today_usd` 同理；`average_usd`、`average_day_usd` 是有平均值的账号的平均加起来（一个都没有为 null）。`days[]` 是最近 30 个本地日历日，
   各账号加起来（日期是共同的）。
-- `weeks_cache_hit`、`13.7.6 起）：缓存命中率，各账号的 token 先加起来再算（不是各账号的比率平均；`me` 是各账号里这台设备的、
+- `weeks_cache_hit`、`days_cache_hit`（3.7.6 起）：缓存命中率，各账号的 token 先加起来再算（不是各账号的比率平均；`me` 是各账号里这台设备的、
   `devices[]` 是那台设备的），算法同账号的 `summary`，没有输入时为 null；`by_tool`、`me`、`devices[]` 里也有，`models[]` 的每一段有 `cache_hit`。
 - `by_tool`：按工具分开的同样几项，只列启用了的工具（`agy` 3.7.2 起）。
 - `models[]`：所有账号按模型加起来（3.6.8 起），一项的样子、排法和账号的 `models[]` 一样（`tokens` 也是各账号的加起来；3.9.1 及以前的 cca 没有 `tokens`）；`me`、`devices[]` 里也有，

@@ -184,7 +184,7 @@ struct CostModelRange: Decodable, Sendable, Equatable {
     var unpricedRequests = 0
     /// 这一段的 token（3.9.1 及以前的 cca 只给账号的：设备的、cost_total 的没有）
     var tokens: CostTokens?
-    /// 这一段的13.7.6 起，0～1，cca 算的）；没有输入、旧版 cca 没有时为 nil
+    /// 这一段的缓存命中率（3.7.6 起，0～1，cca 算的）；没有输入、旧版 cca 没有时为 nil
     var cacheHit: Double?
 
     enum CodingKeys: String, CodingKey {
@@ -340,7 +340,7 @@ struct CostSummary: Decodable, Sendable, Equatable {
     var averageDays = 0
     var requests = 0
     var unpricedRequests = 0
-    /// 13.7.6 起，0～1，cca 算的）：列出的周期、30 天里输入的 token 有多少是读的缓存。没有输入、旧版 cca 没有时为 nil
+    /// 缓存命中率（3.7.6 起，0～1，cca 算的）：列出的周期、30 天里输入的 token 有多少是读的缓存。没有输入、旧版 cca 没有时为 nil
     var weeksCacheHit: Double?
     var daysCacheHit: Double?
 
