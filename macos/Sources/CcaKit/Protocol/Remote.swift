@@ -103,9 +103,12 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     /// 这台 Mac 上的会话这次花了多少（美元；状态栏、Codex 的 notify 记下的）：没记下、别的机器上的、旧版 cca 给的是 nil。
     /// 页面上先用 state 里的（`AppModel.hostedUSD`：每次回复都跟着变），这一份是列表查到时的
     var usd: Double?
+    /// 会话的内容简介：会话的标题（Claude Code、Codex 给会话起的标题、/rename 起的名字，Antigravity 的会话标题；宿主记着、清理过，
+    /// 最多 80 个字）。还没有、旧版 cca 给的是 nil
+    var topic: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd
+        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic
         case place = "where"
         case sinceEpoch = "since_epoch"
         case localTerminal = "local_terminal"
@@ -134,6 +137,7 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         access = c.lossy(RemoteAccess.self, .access) ?? .view
         team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
         usd = c.double(.usd).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        topic = nonEmpty(c.string(.topic).map { Texts.plainLine($0, max: 80) })
     }
 
     var isLocal: Bool { place == .local }

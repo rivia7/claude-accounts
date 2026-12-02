@@ -39,11 +39,11 @@ final class DemoBackend: Backend {
                     // 照模板远程启动的（这台手机结束得了）
                     RemoteSession(sid: String(repeating: "1", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "claude", name: "工作", cwd: "~/srv/api", since: t - 2 * 3600 - 640, viewOnly: false,
-                                                    aid: DemoAccounts.aid(1), canEnd: true),
+                                                    aid: DemoAccounts.aid(1), canEnd: true, topic: "看部署脚本为什么失败"),
                                   online: true, viewers: 0),
                     RemoteSession(sid: String(repeating: "2", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "codex", name: "个人", cwd: "~/notes", since: t - 25 * 60, viewOnly: true,
-                                                    aid: DemoAccounts.aid(2)),
+                                                    aid: DemoAccounts.aid(2), topic: "整理这周的读书笔记"),
                                   online: true, viewers: 1),
                     // 电脑连着服务器，这个会话的宿主却没有回应（终端里被挂起了）：「无响应」，接不上
                     RemoteSession(sid: String(repeating: "5", count: 32),
@@ -55,7 +55,7 @@ final class DemoBackend: Backend {
                 sessions = [
                     RemoteSession(sid: String(repeating: "3", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "claude", name: "账号 2", cwd: "~/Projects/site", since: t - 86400 - 3600, viewOnly: false,
-                                                    aid: DemoAccounts.aid(4)),
+                                                    aid: DemoAccounts.aid(4), topic: "修复登录超时"),
                                   online: false, viewers: 0),
                 ]
             default:

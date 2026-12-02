@@ -43,6 +43,7 @@ pub const MODULE: Module = Module {
         case!(pair_list_attach),
         case!(cca_hooks_reach_the_other_machine),
         case!(codex_notes_reach_the_other_machine),
+        case!(agy_topics_reach_the_other_machine),
         case!(codex_waits_are_told_when_codex_stops),
         case!(what_the_other_side_may_do),
         case!(the_other_implementation_and_what_the_host_enforces),
@@ -627,6 +628,25 @@ fn pair_list_attach(t: &mut Ctx) {
         (1, vec![list!["unknown"]]),
         "--local 不问服务器"
     );
+    // 会话的内容简介（PROTOCOL 9.1 的 topic）：Claude Code 写在终端标题里的（前面转圈的记号去掉）。这台机器上马上有；别的机器上
+    // 等宿主那边的转接进程再报一次会话的说明（TOPIC_GAP 以内）。服务器看不到它（封在说明里）
+    let topic_of = |doc: &Value| only(&doc["sessions"])["topic"].clone();
+    assert_eq!(topic_of(&doc), Value::Null, "还没有标题：null");
+    h.send("title ✳ 修复登录超时\n");
+    h.expect("<title>");
+    assert_eq!(topic_of(&parsed(&a.ok(&["remote-list", "--json", "--local"]))), Value::from("修复登录超时"));
+    let mine = a.run(&["remote-list", "--local"]).out;
+    assert!(mine.trim_end().ends_with("  “修复登录超时”"), "文字的列表写在一行的最后：{mine:?}");
+    let far = wait_for("laptop 看到会话的内容简介", secs(30), || {
+        asked.far(&b).into_iter().find(|r| r.ends_with("  “修复登录超时”"))
+    });
+    assert!(far.starts_with(sid), "{far:?}");
+    assert_eq!(topic_of(&parsed(&b.ok(&["remote-list", "--json"]))), Value::from("修复登录超时"));
+    assert!(!has(&fx.sniff.snapshot(), "修复登录超时"), "服务器看不到内容简介");
+    // 换回 Claude Code 自己的名字（新开了一段对话）：没有内容简介了
+    h.send("title Claude Code\n");
+    h.expect("<title>");
+    assert_eq!(topic_of(&parsed(&a.ok(&["remote-list", "--json", "--local"]))), Value::Null);
 
     // 接入：先收到回放，之后两边同步；按键到会话里；Ctrl-\ d 断开，会话接着运行
     let mut v = relay::term_sized(&b, &["remote-attach", sid], 30, 100);
@@ -845,21 +865,38 @@ fn codex_notes_reach_the_other_machine(t: &mut Ctx) {
     // Codex 另起的会话做完了不推：生成标题的那一个（不进会话库，回复只有 title）、会话库里记着是派出去的子代理的（要 sqlite3，
     // 没有时不测这一种）。推了的话会在下面那一条之前到
     let dm = v.mark();
+    // 会话的内容简介（PROTOCOL 9.1 的 topic）也是 notify 告诉宿主的，宿主马上就有：生成标题那一次的回复里的 title；会话库里
+    // 有名字（0.167 起的 name 列）时是它，派出去的子代理的名字不算
+    let topic = || only(&parsed(&a.ok(&["remote-list", "--json", "--local"]))["sessions"])["topic"].clone();
     hook(&mut h, r#"{"type":"agent-turn-complete","cwd":"/x/work","last-assistant-message":"{\"title\":\"Fix\"}"}"#);
-    if std::process::Command::new("sqlite3").arg("-version").output().is_ok_and(|o| o.status.success()) {
+    assert_eq!(topic(), Value::from("Fix"), "生成标题那一次的回复");
+    let has_db = std::process::Command::new("sqlite3").arg("-version").output().is_ok_and(|o| o.status.success());
+    if has_db {
         let db = a.home.join(".codex/state_5.sqlite");
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        let rows = r#"CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT NOT NULL);
-            INSERT INTO threads VALUES ('t-sub', '{"subagent":{"thread_spawn":{"parent_thread_id":"t-main","depth":1}}}');"#;
-        let made = std::process::Command::new("sqlite3").arg(&db).arg(rows).status();
-        assert!(made.is_ok_and(|s| s.success()), "建会话库");
-        hook(
-            &mut h,
-            r#"{"type":"agent-turn-complete","thread-id":"t-sub","cwd":"/x/work","last-assistant-message":"子代理做完了"}"#,
-        );
+        let sql = |rows: &str| {
+            let made = std::process::Command::new("sqlite3").arg(&db).arg(rows).status();
+            assert!(made.is_ok_and(|s| s.success()), "建会话库：{rows}");
+        };
+        let sub = r#"{"type":"agent-turn-complete","thread-id":"t-sub","cwd":"/x/work","last-assistant-message":"子代理做完了"}"#;
+        // 旧版的库（没有 name 这一列）：source 照样查得到
+        sql(r#"CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT NOT NULL);
+            INSERT INTO threads VALUES ('t-sub', '{"subagent":{"thread_spawn":{"parent_thread_id":"t-main","depth":1}}}');"#);
+        hook(&mut h, sub);
+        // 有名字的库：子代理的名字不算
+        sql(r#"ALTER TABLE threads ADD COLUMN name TEXT; UPDATE threads SET name = '子代理的标题';
+            INSERT INTO threads VALUES ('t-main', 'cli', '修好登录');"#);
+        hook(&mut h, sub);
+        assert_eq!(topic(), Value::from("Fix"), "派出去的子代理的名字不算");
     }
-    hook(&mut h, r#"{"type":"agent-turn-complete","cwd":"/x/work","last-assistant-message":"**改好了**两处"}"#);
+    hook(
+        &mut h,
+        r#"{"type":"agent-turn-complete","thread-id":"t-main","cwd":"/x/work","last-assistant-message":"**改好了**两处"}"#,
+    );
     v.expect_since(&osc("Codex 做完了", "改好了两处"), m);
+    // 没有 sqlite3 时查不了会话库：还是生成标题那一次的
+    let named = if has_db { "修好登录" } else { "Fix" };
+    assert_eq!(topic(), Value::from(named), "会话库里主会话的名字");
     let shown = String::from_utf8_lossy(&v.out()[dm..]).to_string();
     assert_eq!(shown.matches("notify;Codex 做完了").count(), 1, "Codex 另起的会话做完了也推了：{shown:?}");
     if mac {
@@ -884,12 +921,55 @@ fn codex_notes_reach_the_other_machine(t: &mut Ctx) {
     assert!(!shown.contains("\x1b]9;"), "接入方只收推出去的那一条：{shown:?}");
     assert!(!shown.contains("notify;Codex 在等你"), "一轮做完了的那一句没换成在等你：{shown:?}");
     assert_eq!(popped().lines().filter(|l| l.starts_with("OSA ")).count(), if mac { 2 } else { 0 }, "{}", popped());
+    // 别的机器上看到的内容简介：宿主那边的转接进程再报一次会话的说明以后（TOPIC_GAP 以内）
+    let quoted = format!("  “{named}”");
+    wait_for("laptop 看到 Codex 会话的内容简介", secs(30), || asked.far(&b).into_iter().find(|r| r.ends_with(&quoted)));
+    // Codex 的会话不看终端的标题（Codex 不在标题里写主题）
+    said(&mut h, "title ✳ 别的标题", "<title>");
+    assert_eq!(topic(), Value::from(named));
     h.send("exit 0\n");
     assert_eq!((h.wait(), v.wait()), (0, 0));
     let seen = fx.sniff.snapshot();
-    for word in ["cargo test", "改好了", "用哪个库", "Codex"] {
+    for word in ["cargo test", "改好了", "用哪个库", "Codex", "修好登录"] {
         assert!(!has(&seen, word), "服务器看得到通知里的字：{word}");
     }
+}
+
+/// Antigravity 会话的内容简介：cca 的状态栏命令（agy.rs 的 `agy_turn`：状态栏 JSON 里的 conversation_title 变了）经宿主的 socket
+/// 告诉宿主（`TOPIC_REQ`）。这台机器上马上列得出来，别的机器上等转接进程再报一次会话的说明；这一次没给标题的不算变了；
+/// Antigravity 的会话不看终端标题；服务器看不到
+fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
+    let (fx, a, b, asked) = client_fx(t);
+    let mut h = relay::session_as(&a, "agy", Device::KEY, "alice", &[]);
+    pair(&a, &b);
+    asked.listed(&b, "laptop 列出 box 上的会话");
+    // 状态栏的命令只往 cca 自己的账号目录里写：有这个账号的目录才记
+    let acct = Device::acct_ident();
+    std::fs::create_dir_all(a.cca.join("agy").join("accounts").join(&acct)).unwrap();
+    let (helper, input) = (relay::helper(&a), a.home.join("agy-statusline.json"));
+    // agy 每画一次状态栏起一次 cca 的状态栏命令，JSON 从 stdin 给（会话里的程序：客户端的子进程）
+    let status = |h: &mut Term, json: &str| {
+        fsx::write(&input, json);
+        let at = h.mark();
+        h.send(format!("runin {} {} agy-statusline {acct} 0123456789abcdef\n", input.display(), helper.display()));
+        h.expect_since("<ran 0>", at);
+    };
+    let topic = || only(&parsed(&a.ok(&["remote-list", "--json", "--local"]))["sessions"])["topic"].clone();
+    assert_eq!(topic(), Value::Null, "还没有标题");
+    status(&mut h, r#"{"agent_state": "working", "conversation_title": "修 登录\n超时"}"#);
+    assert_eq!(topic(), Value::from("修 登录 超时"));
+    status(&mut h, r#"{"agent_state": "working"}"#);
+    assert_eq!(topic(), Value::from("修 登录 超时"), "这一次没给标题：不算变了");
+    let at = h.mark();
+    h.send("title ✳ 别的标题\n");
+    h.expect_since("<title>", at);
+    assert_eq!(topic(), Value::from("修 登录 超时"), "Antigravity 的会话不看终端标题");
+    wait_for("laptop 看到 Antigravity 会话的内容简介", secs(30), || {
+        asked.far(&b).into_iter().find(|r| r.ends_with("  \u{201c}修 登录 超时\u{201d}"))
+    });
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
+    assert!(!has(&fx.sniff.snapshot(), "登录"), "服务器看得到内容简介");
 }
 
 /// Codex 报自己的状态（OSC 7501，0.172.0 起）时，在等你的那几种宿主先压着，Codex 停下来等你满一会儿（这里是 2 秒：
@@ -1121,10 +1201,15 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     // “结束这个会话”（0x07，cca remote end）只有那台机器上说得了：能操作的接入方发了也不转，会话照常
     r.send(&frame(0x06, b""));
     r.send(&frame(0x07, b""));
-    r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24])); // 再说一遍 HELLO 也不转
+    // 再说一遍 HELLO 也不转
+    r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24]));
+    // 会话的内容简介（0x0b：会话里的程序告诉宿主的，Codex 的 notify、Antigravity 的状态栏命令）：别的机器上发了也不转
+    r.send(&frame(0x0b, "接入方改的内容简介".as_bytes()));
     r.send(&frame(INPUT, b"say after-status\n"));
     r.until(|out| has(out, "<after-status>"));
     assert_eq!(r.kinds, BTreeSet::from([OUTPUT]));
+    let mine = parsed(&a.ok(&["remote-list", "--json", "--local"]));
+    assert_eq!(only(&mine["sessions"])["topic"], Value::Null, "接入方改不了会话的内容简介");
     let work = relay::work(&a);
     for word in ["example.com", work.to_str().expect("临时目录的路径是 UTF-8"), "\"pid\""] {
         assert!(!has(&r.raw, word), "{word}");

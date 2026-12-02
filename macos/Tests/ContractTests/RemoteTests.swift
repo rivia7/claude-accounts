@@ -123,6 +123,11 @@ func remoteProtocolTests() {
     check("3.6.0 以前的 cca：维护者的那台中转服务器去掉（不在它上面配对、不写 --maintainer）；经它配的配对照样列出来，不标是哪个 Team 的",
           before?.relayHubs.map(\.id) == [lab] && before?.relayHubs.map(\.arguments) == [["--team", lab]] && before?.peers.map(\.team) == [nil, lab])
     check("按 id 找会话", doc.session(far[0].id)?.machine == "office-linux" && doc.session("nope") == nil)
+    check("会话的内容简介（topic，新加的）：有的照给，null、没有这一项的是 nil",
+          local?.topic == "修复登录超时" && far[0].topic == "看部署脚本为什么失败" && far.dropFirst().allSatisfy { $0.topic == nil })
+    let odd = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"{"version":1,"kind":"remote","sessions":[{"id":"aa","topic":"  "},{"id":"bb","topic":"a\tb\#("\u{202e}")c"},{"id":"cc","topic":7}],"peers":[]}"#.utf8))
+    check("内容简介：空白的当没有，控制字符、看不见的排版字符去掉，类型不对的当没有",
+          odd?.sessions.map(\.topic) == [nil, "abc", nil], String(describing: odd?.sessions.map(\.topic)))
     check("别的机器上的会话：名字以这台 Mac 为准，那台机器说的另给", far[0].name == "工作" && far[0].hostName == "主力"
           && doc.sessions.filter(\.isLocal).allSatisfy { $0.hostName == nil })
 
@@ -486,8 +491,35 @@ func remoteProtocolTests() {
     check("退出全屏：说不要了；只看的那个一直没写过",
           third.written == w0 + fillOn + fillOff + fillOn + fillOff + fillOn + fillOff && second.written == viewed)
     m.showRemoteTerminal(m.remoteTerminals[0])
-    check("开着的终端那一排里的名字：带上文件夹的最后一段", Texts.remoteTab(far) == "Claude Code · 工作 · api" && Texts.remoteTab(viewOnly) == "Codex · dave · jobs",
-          Texts.remoteTab(far) + " / " + Texts.remoteTab(viewOnly))
+    let tabs = Texts.remoteTabs(m.remoteTerminals.map(\.session))
+    check("开着的终端那一排里的名字：只写账号的短名字", tabs == ["dave", "工作"], tabs.joined(separator: " / "))
+    let here = m.remote.doc!.sessions.first(where: \.isLocal)!
+    var codexTwin = far, elsewhere = far, twin = far, mailName = far, home = far
+    codexTwin.tool = .codex
+    elsewhere.machine = "home-mini"
+    twin.id = String(repeating: "ab", count: 16); twin.short = "abababab"
+    mailName.name = "alice@example.com"
+    home.cwd = "~"
+    let named: [([RemoteSession], [String])] = [
+        ([here, far], ["工作 · site", "工作 · api"]),
+        ([far, codexTwin], ["工作 · Claude Code", "工作 · Codex"]),
+        ([far, elsewhere], ["工作 · office-linux", "工作 · home-mini"]),
+        ([far, twin], ["工作 · 5c5c5c5c", "工作 · abababab"]),
+        ([far, home, viewOnly], ["工作 · api", "工作", "dave"]),
+        ([mailName], ["alice"]),
+    ]
+    for (list, want) in named {
+        let got = Texts.remoteTabs(list)
+        check("名字一样时只补分得开它们的那一项：" + want.joined(separator: " / "), got == want, got.joined(separator: " / "))
+    }
+    check("那一格的说明：内容简介，再是程序和账号、在哪、文件夹；断开了的说一声",
+          Texts.remoteTabHelp(far, ended: false) == "看部署脚本为什么失败\nClaude Code · 工作 · office-linux · ~/srv/api"
+          && Texts.remoteTabHelp(viewOnly, ended: true) == "Codex · dave · office-linux · ~/srv/jobs · 已经断开"
+          && Texts.remoteTabHelp(here, ended: false) == "修复登录超时\nClaude Code · 工作 · 这台 Mac · ~/projects/site",
+          Texts.remoteTabHelp(far, ended: false))
+    check("「全部 N 个」里的一项：名字、内容简介，只看的、断开了的",
+          Texts.remoteTabMenuItem("工作", topic: far.topic, readOnly: true, ended: true) == "工作 · 看部署脚本为什么失败 · 只看 · 已断开"
+          && Texts.remoteTabMenuItem("dave", topic: nil, readOnly: false, ended: false) == "dave")
     let offline = m.remote.doc!.sessions.first { !$0.attachable }!
     m.attachRemote(offline, readOnly: false)
     check("cca 说接不上的会话不接", m.remoteTerminals.count == 2 && m.remoteTerminal?.session.id == viewOnly.id)

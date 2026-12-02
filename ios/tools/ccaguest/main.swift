@@ -197,7 +197,7 @@ case "list":
             for s in row.sessions {
                 let j = base.merging(["sid": s.sid, "machine": s.info.machine, "tool": s.info.tool, "name": s.info.name, "cwd": s.info.cwd,
                                       "online": s.online, "busy": s.busy, "view": s.info.viewOnly, "viewers": s.viewers, "aid": s.info.aid,
-                                      "end": s.info.canEnd]) { $1 }
+                                      "end": s.info.canEnd, "topic": s.info.topic]) { $1 }
                 print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
             }
         }

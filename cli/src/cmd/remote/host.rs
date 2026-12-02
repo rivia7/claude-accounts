@@ -19,7 +19,7 @@ use super::local::{self, Decoder, Meta, Note, NoteBudget, Status};
 use super::peers;
 use super::pty::{self, Raw, Size};
 use super::sig;
-use super::vt::{osc_note_text, osc_state, replay_bytes, typing, Class, Modes, Part, Ring, Route, Scanner, Seg};
+use super::vt::{osc_note_text, osc_state, osc_title, replay_bytes, typing, Class, Modes, Part, Ring, Route, Scanner, Seg};
 use super::{hook, popup};
 use crate::py::fs;
 use crate::py::rand::token_hex;
@@ -212,6 +212,9 @@ struct Host {
     /// 有人接入过（说过 HELLO）
     ever_attached: bool,
     born: f64,
+    /// 内容简介（会话的标题：Claude Code 的宿主自己从终端标题里看，Codex、Antigravity 的是会话里的程序说的 `TOPIC_REQ`）。
+    /// 只在内存里：状态（STATUS）里有，变了告诉转接进程（`set_topic`）
+    topic: String,
 }
 
 fn push(q: &mut VecDeque<u8>, data: &[u8]) {
@@ -316,6 +319,7 @@ impl Host {
                 .map(|_| Headless { linger: env_secs("CCA_HEADLESS_LINGER", 600.0), idle: env_secs("CCA_HEADLESS_IDLE", 900.0) }),
             ever_attached: false,
             born: now,
+            topic: String::new(),
         })
     }
 
@@ -331,6 +335,20 @@ impl Host {
             viewers: self.viewers.iter().filter(|v| v.size.is_some() && !v.dead).count() as i64,
             local: self.local.tty.is_some(),
             busy: false,
+            topic: self.topic.clone(),
+        }
+    }
+
+    /// 内容简介变了：记下，告诉转接进程（`TOPIC`：它重新封一遍会话的说明）。它这会儿不在的不用说：起来时从状态里拿
+    fn set_topic(&mut self, topic: String) {
+        if topic == self.topic {
+            return;
+        }
+        self.topic = topic;
+        let f = local::frame(local::TOPIC, self.topic.as_bytes());
+        let l = &mut self.link;
+        if l.child.is_some() && l.out.len() + f.len() <= LINK_HIGH {
+            push(&mut l.out, &f);
         }
     }
 
@@ -367,6 +385,14 @@ impl Host {
         let pieces = || pieces(&full, &segs);
         // 每一段（接入方不给，启动它的终端不给）：Codex 会话里的通知序列换成推出去的通知（`osc_note`）
         let hide: Vec<Hide> = pieces().map(|(seg, bytes)| self.osc_note(seg, bytes)).collect();
+        // Claude Code 会话：终端标题里是会话的标题（hook.rs 的 `claude_topic`），记成内容简介
+        if self.meta.tool == "claude" {
+            for (seg, bytes) in pieces() {
+                if let Some(title) = (seg.class == Class::Effect && seg.part == Part::Whole).then(|| osc_title(bytes)).flatten() {
+                    self.set_topic(hook::claude_topic(&title));
+                }
+            }
+        }
         let mut out = Vec::new();
         for (seg, bytes) in pieces() {
             if seg.class == Class::Seq && seg.part == Part::Whole {
@@ -828,6 +854,13 @@ impl Host {
                 // 这个会话的各处（`emit_note`）。启动它的终端不给、宿主也不弹：这台机器上的钩子自己会弹（hook.rs 的 `deliver`）。
                 // 报自己状态的 Codex 的 notify 推来的「做完了」先不推，等这一轮的最后一帧再定（`done_tick`：停在等你决定上的咽下、
                 // 回 `NOTIFIED`，钩子也不弹）。连接留一份：它说完就关了写的那头，这边马上当它断开了
+                // 会话里的程序说这个会话在做什么（Codex 的 notify、Antigravity 的状态栏命令：manage.rs 的 `topic_host`）：记成内容简介。
+                // 不回话；连接说完就关了写的那头，这边马上当它断开了
+                local::TOPIC_REQ => {
+                    if let Ok(s) = std::str::from_utf8(&payload) {
+                        self.set_topic(local::topic_text(s));
+                    }
+                }
                 local::NOTIFY_REQ => {
                     if let Some(n) = Note::parse(&payload) {
                         let wait = n.title.ends_with("做完了") && self.codex.reports();

@@ -264,6 +264,12 @@ code {
   white-space: nowrap;
 }
 
+/* 会话的内容简介（会话的标题）：和名字一个颜色 */
+.session .topic {
+  color: inherit;
+  font-size: 15px;
+}
+
 .session .where {
   font-family: var(--mono);
   font-size: 13px;

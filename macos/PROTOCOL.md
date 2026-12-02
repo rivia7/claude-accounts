@@ -1653,10 +1653,10 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   "sessions": [
     {"id": "3a3a…（32 个十六进制字符）", "short": "3a3a3a3a", "where": "local", "peer": null, "machine": null,
      "tool": "claude", "name": "工作", "cwd": "~/projects/site", "since_epoch": 1794040500.0, "viewers": 0,
-     "local_terminal": true, "state": "ok", "access": "control", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "usd": 1.25},
+     "local_terminal": true, "state": "ok", "access": "control", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "usd": 1.25, "topic": "修复登录超时"},
     {"id": "5c5c…", "short": "5c5c5c5c", "where": "peer", "peer": "b1b1…（32 个十六进制字符）", "machine": "office-linux",
      "tool": "claude", "name": "工作", "host_name": "主力", "cwd": "~/srv/api", "since_epoch": 1794034020.0, "viewers": 1,
-     "local_terminal": null, "state": "ok", "access": "view", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"}
+     "local_terminal": null, "state": "ok", "access": "view", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "topic": "看部署脚本为什么失败"}
   ],
   "peers": [
     {"id": "b1b1…", "short": "b1b1b1b1", "name": "office-linux", "incoming": "none", "shown": false,
@@ -1697,6 +1697,9 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   - `local_terminal`：启动它的那个终端还开着吗（只有这台 Mac 上的知道；别的机器上的是 null）。
   - `usd`（新加的，旧版 cca 没有）：这台 Mac 上的会话这次花了多少美元（2.2 账号 `cli.hosted` 里的那一项：官方账号、`config.cost_line` 开着、
     记下了才有）；别的机器上的、没记下的没有这一项。App 先用 state 里的 `cli.hosted`（每次回复都跟着变，见 1），没有再用这一项。
+  - `topic`（新加的，旧版 cca 没有）：会话的内容简介，就是会话的标题（Claude Code 写在终端标题里的，Codex 给会话起的标题、`/rename` 起的名字，
+    Antigravity 状态栏里的会话标题），一行、最多 80 个字；还没有、那台机器上的 cca 旧时是 null。会话的宿主只记在内存里，变了再告诉别的机器
+    （别的机器上的最多晚十来秒）。和别的机器说的那几样一样清理过，App 当普通文字显示：列表里写在名字下面，开着的终端那一排放进鼠标停上去的说明。
   - `state`：`ok`（接得上）| `busy`（宿主没有回应：这台 Mac 上的被挂起了、机器正忙；别的机器上的，3.8.0 起：那台机器连着服务器、
     却有一阵没说话了，被挂起了、睡着了，服务器的 `relay_list` 给的）| `offline`（那台机器暂时没连着服务器）。不是 `ok` 的 App 不给「接入」。
   - `access`：这台 Mac 接进去能做什么。`control`（看和操作）| `view`（那台机器只让看：App 只给「只看」，起 `attach` 时带 `-r`）。

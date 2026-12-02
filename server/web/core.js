@@ -260,14 +260,18 @@ export function clean(s, max) {
   return out.slice(0, max).join('').trim();
 }
 
-/** 会话的说明（宿主封给这个配对的）；打不开是 null */
+/** 会话的内容简介最多几个字（辅助程序的 TOPIC_MAX） */
+const TOPIC_MAX = 80;
+
+/** 会话的说明（宿主封给这个配对的）；打不开是 null。topic 是会话的内容简介（会话的标题：换行、几个空白并成一个空格），没有是空的 */
 export function dirOpen(kd, pid, sid, blob) {
   const pt = unseal('cca-remote-dir', kd, [pid, sid], blob);
   const j = pt && parsed(pt);
   if (!j || j.v !== 1) return null;
+  const topic = typeof j.topic === 'string' ? j.topic.split(/\s+/).filter(Boolean).join(' ') : '';
   return {
     machine: clean(j.machine, 48), tool: clean(j.tool, 16), name: clean(j.name, 48), cwd: clean(j.cwd, 200),
-    since: Number.isFinite(j.since) ? j.since : 0, access: j.access === 'view' ? 'view' : 'control',
+    since: Number.isFinite(j.since) ? j.since : 0, access: j.access === 'view' ? 'view' : 'control', topic: clean(topic, TOPIC_MAX),
   };
 }
 

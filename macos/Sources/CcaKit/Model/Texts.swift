@@ -397,11 +397,46 @@ enum Texts {
         [s.tool.map { cliProduct($0) }, nonEmpty(s.name)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// 开着的终端那一排里，一个会话的名字：标题后面带上文件夹的最后一段（同一个账号开着几个会话时分得开）：「Claude Code · 工作 · api」
-    static func remoteTab(_ s: RemoteSession) -> String {
-        let title = nonEmpty(remoteTitle(s)) ?? s.short
-        guard let last = nonEmpty(s.cwd)?.split(separator: "/").last.map(String.init), last != "~" else { return title }
-        return title + " · " + last
+    /// 账号的短名字：别名；没起别名的（名字是邮箱）只要 @ 前面那一截（和 cca 给别的机器看的一样）
+    static func remoteAccountName(_ s: RemoteSession) -> String? {
+        guard let n = nonEmpty(s.name) else { return nil }
+        if let at = n.firstIndex(of: "@"), at > n.startIndex { return String(n[..<at]) }
+        return n
+    }
+
+    /// 开着的终端那一排里各个会话的名字（和 sessions 一一对应）：只写账号的短名字（「工作」）。几个开着的终端名字一样时，只给这几个
+    /// 依次补上分得开它们的那一项：程序（「工作 · Codex」）、文件夹的最后一段、在哪台机器，还分不开的最后补上编号的前 8 位（这几个
+    /// 都一样的那一项不补：补了也分不开）。程序、机器、文件夹、内容简介都在鼠标停上去的说明里（`remoteTabHelp`）
+    static func remoteTabs(_ sessions: [RemoteSession]) -> [String] {
+        var names = sessions.map { remoteAccountName($0) ?? $0.short }
+        let more: [(RemoteSession) -> String?] = [
+            { $0.tool.map { cliProduct($0) } },
+            { s in nonEmpty(s.cwd)?.split(separator: "/").last.map(String.init).flatMap { $0 == "~" ? nil : $0 } },
+            { $0.isLocal ? "这台 Mac" : nonEmpty($0.machine) },
+            { $0.short },
+        ]
+        for add in more {
+            let same = Dictionary(grouping: names.indices, by: { names[$0] }).values.filter { $0.count > 1 }
+            if same.isEmpty { break }
+            for group in same {
+                let extra = group.map { add(sessions[$0]) }
+                guard Set(extra.map { $0 ?? "" }).count > 1 else { continue }
+                for (i, x) in zip(group, extra) { if let x { names[i] += " · " + x } }
+            }
+        }
+        return names
+    }
+
+    /// 那一排里一格的说明（鼠标停上去时）：有内容简介的头一行是它；再一行是程序和账号、在哪台机器、文件夹，断开了的说一声
+    static func remoteTabHelp(_ s: RemoteSession, ended: Bool) -> String {
+        let place = [nonEmpty(remoteTitle(s)), s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", nonEmpty(s.cwd), ended ? "已经断开" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+        return [s.topic, place].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// 「全部 N 个」里的一项：那一排里的名字，后面是内容简介，只看的、断开了的说一声
+    static func remoteTabMenuItem(_ name: String, topic: String?, readOnly: Bool, ended: Bool) -> String {
+        [name, topic, readOnly ? "只看" : nil, ended ? "已断开" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 会话里跑的是哪个程序（终端里的 harness：Claude Code、Codex、Antigravity）：说会话、模板、共享设置、程序本身时用；说账号、额度、套餐用 product 的模型名（docs/dev/accounts.md「叫法」）

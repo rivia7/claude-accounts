@@ -1237,6 +1237,7 @@ fn the_same_numbers(t: &mut Ctx) {
         "cwd" => format!("~/项目/{}", "x".repeat(300)),
         "since" => 1794000000,
         "access" => "view",
+        "topic" => format!("修\n  登录\u{202e}{}", "长".repeat(100)),
     };
     let (blob, key) = (crypto::random(1000), crypto::random(32));
     let text = spec::code_text(&code);
@@ -1267,7 +1268,7 @@ fn the_same_numbers(t: &mut Ctx) {
         Some(obj! { "v" => 1, "fp" => &fpb, "n" => crypto::hex(&nb), "name" => "我的 iPhone" })
     );
     assert_eq!(unb64(&j["msg_b"]["c"]).len(), 256, "补齐到 256 的整数倍（按字节算，不是按字）");
-    // 会话的说明：控制字符去掉、太长的截掉；换一个会话编号就打不开
+    // 会话的说明：控制字符去掉、太长的截掉（内容简介里的换行、几个空白并成一个空格）；换一个会话编号就打不开
     assert_eq!(
         j["dir"],
         obj! {
@@ -1277,6 +1278,7 @@ fn the_same_numbers(t: &mut Ctx) {
             "cwd" => format!("~/项目/{}", "x".repeat(195)),
             "since" => 1794000000,
             "access" => "view",
+            "topic" => format!("修 登录{}", "长".repeat(76)),
         }
     );
     assert_eq!(j["dir_bad"], Value::Null);

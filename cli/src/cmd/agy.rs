@@ -13,7 +13,7 @@
 //! 这台 Mac 上弹一个）。
 
 use super::login::sys::{interrupted, trap};
-use super::remote::{agy_note, host_of_me, notify_deliver, notify_deliver_to, AgyEvent};
+use super::remote::{agy_note, host_of_me, notify_deliver, notify_deliver_to, topic_host, AgyEvent};
 use super::settings::AGY_VALUES;
 use super::usage::{ago, cols_of, dicts, float_arg, parse_ts, py_round, reset_short, usage_why, Row, WhyTable, AGY_STALE};
 use super::{arity, Cmd};
@@ -852,8 +852,13 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
         if let Some((dir, d)) = statusline_input(a.id, &raw) {
             plan_note(&dir, &d);
             if let Some(run) = a.run {
-                if let Some(t) = agy_turn(&dir, run, &d) {
+                let noted = agy_turn(&dir, run, &d);
+                if let Some(t) = noted.queued {
                     agy_queue(&dir, run, &t);
+                }
+                // 会话的标题变了：告诉这个会话的宿主（远程会话开着时；它拿它当会话的内容简介，可以接入的会话的列表里显示）
+                if let Some(sid) = noted.topic.and_then(|t| host_of_me().map(|sid| (sid, t))) {
+                    let _ = topic_host(&sid.0, &sid.1);
                 }
             }
             if let Some(pid) = a.pid {
@@ -1079,26 +1084,37 @@ fn turn_step(prev: Option<&Turn>, d: &Dict) -> Turn {
     t
 }
 
+/// 这一次记下的（`agy_turn`）
+#[derive(Debug, Default)]
+struct Noted {
+    /// 这一次新排上了通知：记下的这一份（`agy_queue` 接着办）
+    queued: Option<Turn>,
+    /// 会话的标题和上一次记下的不一样了：新的标题（这一次没有标题的不算变了：别为了一次没给就让列表里的内容简介没了又有）
+    topic: Option<String>,
+}
+
 /// 这个会话（会话标记 run：一次启动一个）这一次的状态：和上一次比（`turn_step`），记进账号目录的 agy-turns/<会话标记>（目录 700、
-/// 文件 600，原子写；新的会话头一次记的时候顺手删掉一天以前的）。这一次新排上了通知时给出记下的这一份（`agy_queue` 接着办）。
+/// 文件 600，原子写；新的会话头一次记的时候顺手删掉一天以前的）。这一次新排上了通知、会话的标题变了时说出来（`Noted`）。
 /// JSON 里没有 agent_state 的（旧版的 agy）看不出来，什么都不记、不推（不然记下的那一份读不回来，每一次都当头一次）。写不了也不说
-fn agy_turn(dir: &str, run: &str, d: &Dict) -> Option<Turn> {
+fn agy_turn(dir: &str, run: &str, d: &Dict) -> Noted {
     if !hex_of(run, 16) {
-        return None;
+        return Noted::default();
     }
     let turns = path::join(dir, AGY_TURNS);
     let file = path::join(&turns, run);
     let prev = std::fs::read_to_string(&file).ok().and_then(|s| Turn::parse(&s));
     let now = turn_step(prev.as_ref(), d);
     if now.state.is_empty() {
-        return None;
+        return Noted::default();
     }
     if prev.as_ref() != Some(&now) {
         // 新会话头一次记时删掉一天以前的（早就结束了的会话留下的）
         crate::py::fs::note_file(&turns, &file, &now.line(), prev.is_none());
     }
+    let changed = !now.topic.is_empty() && prev.as_ref().map(|p| p.topic.as_str()) != Some(now.topic.as_str());
+    let topic = changed.then(|| now.topic.clone());
     let queued = prev.is_some_and(|p| p.mark != now.mark) && now.due.is_some();
-    queued.then_some(now)
+    Noted { queued: queued.then_some(now), topic }
 }
 
 /// 排上了一条通知：等一会儿再推（起 `agy-turn-wait`）；不用等（`wait_for` 是 0）、起不来时当场推（remote 的 `notify_deliver`）
@@ -1463,17 +1479,23 @@ mod tests {
         let d = |j: &str| json::loads(j).unwrap().as_dict().unwrap();
         // 换版本以前起的、还开着的会话：文件里是旧的一行，接着认
         crate::py::fs::note_file(&path::join(&dir, AGY_TURNS), &path::join_all(&[&dir, AGY_TURNS, run]), "working 0 1\n", false);
-        let q =
-            agy_turn(&dir, run, &d(r#"{"agent_state": "idle", "conversation_title": "修 bug", "cwd": "/a/w"}"#)).expect("排上了");
+        let n = agy_turn(&dir, run, &d(r#"{"agent_state": "idle", "conversation_title": "修 bug", "cwd": "/a/w"}"#));
+        assert_eq!(n.topic.as_deref(), Some("修 bug"), "会话的标题变了（旧的一行里没有）");
+        let q = n.queued.expect("排上了");
         assert_eq!((q.due, q.mark), (Some(AgyEvent::Done), 1));
         assert_eq!(still_due(&dir, run, 1, AgyEvent::Done).map(|t| t.topic), Some("修 bug".into()), "醒来时还是它：推");
         assert_eq!(still_due(&dir, run, 1, AgyEvent::Ask), None, "种类不对");
         assert_eq!(still_due(&dir, "fedcba9876543210", 1, AgyEvent::Done), None, "别的会话");
-        assert!(agy_turn(&dir, run, &d(r#"{"agent_state": "idle", "conversation_title": "修好了"}"#)).is_none(), "没新排上");
+        let n = agy_turn(&dir, run, &d(r#"{"agent_state": "idle", "conversation_title": "修好了"}"#));
+        assert!(n.queued.is_none(), "没新排上");
+        assert_eq!(n.topic.as_deref(), Some("修好了"));
+        assert_eq!(agy_turn(&dir, run, &d(r#"{"agent_state": "idle", "conversation_title": "修好了"}"#)).topic, None, "没变");
         assert_eq!(still_due(&dir, run, 1, AgyEvent::Done).map(|t| t.topic), Some("修好了".into()), "推的时候用最新的标题");
-        assert!(agy_turn(&dir, run, &d(r#"{"agent_state": "working"}"#)).is_none(), "撤掉不用推");
+        let n = agy_turn(&dir, run, &d(r#"{"agent_state": "working"}"#));
+        assert!(n.queued.is_none(), "撤掉不用推");
+        assert_eq!(n.topic, None, "这一次没给标题：不算变了");
         assert_eq!(still_due(&dir, run, 1, AgyEvent::Done), None, "这中间又干活了：不推");
-        let again = agy_turn(&dir, run, &d(r#"{"agent_state": "idle"}"#)).expect("再停下：再排上");
+        let again = agy_turn(&dir, run, &d(r#"{"agent_state": "idle"}"#)).queued.expect("再停下：再排上");
         assert_eq!((again.mark, still_due(&dir, run, 3, AgyEvent::Done).is_some()), (3, true));
         assert!(hex_of(run, 16) && !hex_of("0123456789ABCDEF", 16) && !hex_of(run, 32));
     }

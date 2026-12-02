@@ -214,6 +214,10 @@ struct SessionRow: View {
                         if session.info.viewOnly { Tag(text: "只看", systemImage: "eye") }
                         if open != nil { Tag(text: "已接入", color: .green) }
                     }
+                    // 内容简介（会话的标题，Mac App 的 RemoteSessionLine 一样放在名字下面）：有才有
+                    if let topic = Texts.nonEmpty(session.info.topic) {
+                        Text(topic).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                    }
                     if !detail.isEmpty {
                         Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).monospacedDigit()
                     }

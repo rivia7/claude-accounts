@@ -1337,17 +1337,21 @@ fn rollout_in_master(old: &str, pre: &str, sub: &str, master: &str) -> String {
     moved().unwrap_or_else(|| old.to_string())
 }
 
-/// 会话库（state_N.sqlite 的 threads 表）里这个会话的 source（`cli`、`vscode`、`{"subagent": …}`……）：remote-hook 推「Codex 做完了」
-/// 以前看这一轮是不是 Codex 另起的会话做完的（hook.rs 的 `side_turn`）。库在 CODEX_SQLITE_HOME（cca 启动的 Codex 都指向 ~/.codex：
-/// bash 的 `codex_env`；notify 是 Codex 起的，环境一样），没有时 ~/.codex；有几个版本时看最新的。没有这一行、库读不了（没装
-/// sqlite3、被占着超过 1 秒、没有这张表）都是 None。只读；会话编号经 stdin 给它
-pub fn thread_source(thread: &str) -> Option<String> {
+/// 会话库（state_N.sqlite 的 threads 表）里这个会话的 source（`cli`、`vscode`、`{"subagent": …}`……）和名字（`name`：0.167 起 Codex
+/// 给每个会话起的标题，/rename 改的也是它；还没起、旧版的库没有这一列时是空的）：remote-hook 推「Codex 做完了」以前看这一轮是不是
+/// Codex 另起的会话做完的（hook.rs 的 `side_turn`），会话的内容简介是它的名字（`codex_topic`）。库在 CODEX_SQLITE_HOME（cca 启动的
+/// Codex 都指向 ~/.codex：bash 的 `codex_env`；notify 是 Codex 起的，环境一样），没有时 ~/.codex；有几个版本时看最新的。没有这一行、
+/// 库读不了（没装 sqlite3、被占着超过 1 秒、没有这张表）都是 None。只读；会话编号经 stdin 给它
+pub fn thread_row(thread: &str) -> Option<(String, String)> {
     let home = Some(env_or_empty("CODEX_SQLITE_HOME")).filter(|h| !h.is_empty()).unwrap_or_else(|| codex().master.clone());
     let version = |n: &str| n.strip_prefix("state_")?.strip_suffix(".sqlite")?.parse::<u32>().ok();
     let names = fs::listdir_sorted(&home).ok()?;
     let (_, newest) = names.iter().filter_map(|n| Some((version(n)?, n))).max_by_key(|(v, _)| *v)?;
     let db = path::join(&home, newest);
-    let script = format!(".timeout 1000\nSELECT source FROM threads WHERE id = {};\n", sql_quote(thread));
+    // 名字另查一句、查它的十六进制（里面有换行也只占一行）：旧版的库没有这一列时只是这一句出错（-bail 停在这里），前面的 source 照样有
+    let id = sql_quote(thread);
+    let script =
+        format!(".timeout 1000\nSELECT source FROM threads WHERE id = {id};\nSELECT hex(name) FROM threads WHERE id = {id};\n");
     let done = Proc::new(["sqlite3", "-batch", "-bail", "-readonly", db.as_str()])
         .input(script.as_bytes())
         .stdout(Out::Capture)
@@ -1356,8 +1360,13 @@ pub fn thread_source(thread: &str) -> Option<String> {
         .run()
         .ok()?;
     let out = done.out();
-    let source = out.trim_end_matches(['\r', '\n']);
-    (done.rc == 0 && !source.is_empty()).then(|| source.to_string())
+    let mut lines = out.lines();
+    let source = lines.next()?.trim_end_matches('\r');
+    if source.is_empty() {
+        return None;
+    }
+    let name = lines.next().and_then(|h| crate::py::hash::from_hex(h.trim())).map(|b| String::from_utf8_lossy(&b).into_owned());
+    Some((source.to_string(), name.unwrap_or_default()))
 }
 
 /// Codex 的会话库（state_N.sqlite 的 threads 表）记着每个会话文件的路径，经由开它的那个账号目录（sessions 是指向

@@ -237,8 +237,14 @@ public struct SessionInfo: Sendable, Equatable {
     public let aid: String
     /// 这台手机结束得了它（宿主说的 end：远程启动的会话、能操作的配对；终端里起的只在那台电脑上结束得了，旧版的宿主不说）
     public let canEnd: Bool
+    /// 会话的内容简介：会话的标题（Claude Code、Codex 给会话起的、/rename 改的，Antigravity 的会话标题；宿主记着，变了再报一次说明）。
+    /// 一行、最多 topicMax 个字；还没有、旧版的宿主不给是空的
+    public let topic: String
+    /// 内容简介最多几个字（辅助程序的 TOPIC_MAX）
+    public static let topicMax = 80
 
-    public init(machine: String, tool: String, name: String, cwd: String, since: Double, viewOnly: Bool, aid: String = "", canEnd: Bool = false) {
+    public init(machine: String, tool: String, name: String, cwd: String, since: Double, viewOnly: Bool, aid: String = "", canEnd: Bool = false,
+                topic: String = "") {
         self.machine = machine
         self.tool = tool
         self.name = name
@@ -247,6 +253,7 @@ public struct SessionInfo: Sendable, Equatable {
         self.viewOnly = viewOnly
         self.aid = aid
         self.canEnd = canEnd && !viewOnly
+        self.topic = topic
     }
 }
 
@@ -259,6 +266,9 @@ func dirOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Sessio
     guard let pt = unseal("cca-remote-dir", keys, [pid, sid], blob), let j = parsed(pt), jsonInt(j["v"]) == 1 else { return nil }
     let since = jsonNumber(j["since"]).flatMap { $0.isFinite ? $0 : nil } ?? 0
     let aid = (j["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? ""
+    // 内容简介：换行、几个空白并成一个空格（宿主那边也这样做过；别的宿主送来的照样整理）
+    let topic = (j["topic"] as? String).map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
     return SessionInfo(machine: clean(j["machine"], 48), tool: clean(j["tool"], 16), name: clean(j["name"], 48), cwd: clean(j["cwd"], 200),
-                       since: since, viewOnly: j["access"] as? String == "view", aid: aid, canEnd: jsonBool(j["end"]) == true)
+                       since: since, viewOnly: j["access"] as? String == "view", aid: aid, canEnd: jsonBool(j["end"]) == true,
+                       topic: clean(topic, SessionInfo.topicMax))
 }

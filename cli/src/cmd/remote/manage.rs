@@ -48,7 +48,7 @@ pub fn cmd_remote_set(args: &[String]) -> R<()> {
 }
 
 /// 列表里的一行：编号的前 8 位、工具、账号、文件夹、几点开始的、现在谁接着、这次花了多少（`hosted_usd`，有才写）；会话走哪个 Team 的
-/// 服务器中转时最后带上它的名字
+/// 服务器中转时带上它的名字；最后是会话的内容简介（`topic_tail`，有才写）
 pub fn row(s: &Status) -> String {
     let team = relay::session_hub(&s.meta.tool, &s.meta.key).map(|k| format!("  「{}」", relay::team_name(k))).unwrap_or_default();
     let cwd = home_tilde(&s.meta.cwd);
@@ -61,7 +61,7 @@ pub fn row(s: &Status) -> String {
     };
     let usd = hosted_usd(s).map(|u| format!("  本次 {}", crate::cmd::cost::fmt::money(u))).unwrap_or_default();
     format!(
-        "{}  {}  {}  {}  {} 开始  {}{}{}",
+        "{}  {}  {}  {}  {} 开始  {}{}{}{}",
         &s.meta.sid[..8],
         s.meta.tool,
         s.meta.name,
@@ -69,7 +69,8 @@ pub fn row(s: &Status) -> String {
         strftime_local("%m-%d %H:%M", s.meta.since),
         who,
         usd,
-        team
+        team,
+        topic_tail(&s.topic)
     )
 }
 
@@ -245,6 +246,29 @@ pub fn notify_host(sid: &str, note: &Note) -> Result<bool, i32> {
     Ok(got.first() == Some(&local::NOTIFIED))
 }
 
+/// 在会话宿主的 socket 上说这个会话在做什么（`TOPIC_REQ`：内容简介，Codex 的 notify、Antigravity 的状态栏命令说的；空的是没有了）。
+/// 宿主不回话，等它读完再关（同 `notify_host`）。连不上（宿主刚走）是 Err(65)，写不出去是 Err(1)
+pub fn topic_host(sid: &str, topic: &str) -> Result<(), i32> {
+    let Ok(mut s) = local::connect(&local::dir(), &format!("{}.sock", local::short(sid))) else { return Err(65) };
+    let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
+    if s.write_all(&local::frame(local::TOPIC_REQ, local::topic_text(topic).as_bytes())).is_err() {
+        return Err(1);
+    }
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = (&mut s).take(64).read_to_end(&mut Vec::new());
+    Ok(())
+}
+
+/// 列表里一行的最后：会话的内容简介（有才有）
+pub(super) fn topic_tail(topic: &str) -> String {
+    if topic.is_empty() {
+        String::new()
+    } else {
+        format!("  \u{201c}{topic}\u{201d}")
+    }
+}
+
 /// 没问到服务器的原因归成这几种（给界面 App：PROTOCOL 9.1 的 `errors[].code`）
 fn relay_code(f: &relay::Fault) -> &'static str {
     match (f.code, f.error.as_str()) {
@@ -273,6 +297,8 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
             if let Some(u) = hosted_usd(&s) {
                 entry.set("usd", crate::cmd::meter::live::round6(u));
             }
+            // topic：会话的内容简介（会话的标题；不知道、宿主是旧版的是 null）
+            entry.set("topic", topic_v(&s.topic));
             sessions.push(entry);
         }
     }
@@ -348,7 +374,16 @@ pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
         "since_epoch" => if f.since > 0.0 { V::from(f.since) } else { V::None }, "viewers" => f.viewers,
         "local_terminal" => V::None,
         "state" => far_state(f.online, f.busy), "access" => if f.view_only { "view" } else { "control" },
-        "team" => team
+        "team" => team, "topic" => topic_v(&f.topic)
+    }
+}
+
+/// 内容简介在给界面 App 的文档里：没有是 null
+fn topic_v(topic: &str) -> V {
+    if topic.is_empty() {
+        V::None
+    } else {
+        V::from(topic)
     }
 }
 
@@ -409,7 +444,7 @@ pub fn cmd_remote_list(args: &[String]) -> R<()> {
     let seen = far::fetch_all(&all, 8)?;
     for f in &seen.sessions {
         let team = all.iter().find(|p| p.pid == f.pid).map(|p| format!("  「{}」", relay::team_name(p.hub))).unwrap_or_default();
-        crate::out!("{}{team}", far::row(f));
+        crate::out!("{}{team}{}", far::row(f), topic_tail(&f.topic));
     }
     for (_, why, asked) in &seen.errors {
         crate::err!("别的机器上的会话{}：{why}", if asked.is_some() { "没查到" } else { "没查" });

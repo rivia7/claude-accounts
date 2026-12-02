@@ -52,6 +52,10 @@ const SECRET_RETRY: f64 = 30.0;
 /// 和服务器断着时宿主交来的通知最多攒几条、攒多久（连上了再推；再早的推过去也没用了）
 const NOTES_KEPT: usize = 8;
 const NOTE_KEEP: f64 = 60.0;
+/// 会话的内容简介变了以后在原来的控制连接上把说明再说一遍：两次之间至少隔这么久（秒）。这中间又变了的，到点说最新的
+const TOPIC_GAP: f64 = 10.0;
+/// 一帧 ANNOUNCE 最多这么大（服务器的 `CTL_FRAME` 是 32 KB）：带上内容简介放不下时（配对多、名字和路径都长）不带它，别让整条说明都发不出去
+const ANNOUNCE_MAX: usize = 30 * 1024;
 
 /// 等 secs 秒再连：乘上 0.5～1.5 之间的一个随机数。一台机器能开 100 个会话，服务器重启、网络断了一下以后各自错开着连回去
 /// （服务器给同一个地址同时几个 HTTP 连接、每台设备多少个请求都限了数，一起来的话大半要被拒、再退避）
@@ -85,11 +89,12 @@ struct Kid {
     access: Incoming,
 }
 
-/// 这个会话在哪：宿主的 socket
+/// 这个会话在哪：宿主的 socket；它的内容简介（宿主记着的会话的标题：起来时从状态里拿，之后宿主变了就说 `TOPIC`）
 struct Session {
     meta: Meta,
     dir: String,
     sock: String,
+    topic: String,
 }
 
 /// 这个会话走 hub 这台服务器：只有记在它上面的配对看得到这个会话
@@ -117,16 +122,25 @@ fn shape(a: &[Allowed]) -> Vec<(String, Incoming)> {
     a.iter().map(|x| (x.peer.pid.clone(), x.peer.incoming)).collect()
 }
 
-fn announce(meta: &Meta, allowed: &[Allowed]) -> Vec<u8> {
-    let blobs = Dict::new();
+/// 把会话的说明（`far::dir_doc`）封给每个允许接入的配对，一帧 ANNOUNCE。太大时不带内容简介再封一遍（`ANNOUNCE_MAX`）
+fn announce(meta: &Meta, topic: &str, allowed: &[Allowed]) -> Vec<u8> {
     // 这几个配对都在同一台服务器（同一个 Team）上：盐只要找一次
     let salt = allowed.first().and_then(|a| far::team_salt(a.peer.hub));
-    for a in allowed {
-        if let Ok(b) = crypto::dir_seal(&a.secret, &a.peer.pid, &meta.sid, &far::dir_doc(meta, a.peer.incoming, salt.as_deref())) {
-            blobs.set(a.peer.pid.as_str(), b);
+    let sealed = |topic: &str| {
+        let blobs = Dict::new();
+        for a in allowed {
+            let doc = far::dir_doc(meta, topic, a.peer.incoming, salt.as_deref());
+            if let Ok(b) = crypto::dir_seal(&a.secret, &a.peer.pid, &meta.sid, &doc) {
+                blobs.set(a.peer.pid.as_str(), b);
+            }
         }
+        json::dumps(&V::Dict(blobs), json::Fmt::new().utf8().compact())
+    };
+    let mut payload = sealed(topic);
+    if payload.len() > ANNOUNCE_MAX && !topic.is_empty() {
+        payload = sealed("");
     }
-    ctl_frame(relay::F_ANNOUNCE, json::dumps(&V::Dict(blobs), json::Fmt::new().utf8().compact()).as_bytes())
+    ctl_frame(relay::F_ANNOUNCE, payload.as_bytes())
 }
 
 /// 连上服务器的控制连接：登记成 sid 这个会话，连上以后先说 first（ANNOUNCE：会话的说明是这里封的，启动器的是 launch.rs 封的）。
@@ -308,7 +322,7 @@ fn find_session(sid: &str) -> Option<Session> {
     let (dir, sock) = (local::dir(), format!("{}.sock", local::short(sid)));
     for _ in 0..10 {
         match local::ask_status(&dir, &sock) {
-            Asked::Alive(st) if st.meta.sid == sid => return Some(Session { meta: st.meta, dir, sock }),
+            Asked::Alive(st) if st.meta.sid == sid => return Some(Session { meta: st.meta, dir, sock, topic: st.topic }),
             Asked::Alive(_) | Asked::Gone => return None,
             Asked::Busy => sleep(0.1),
         }
@@ -322,7 +336,7 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
         return super::launch::cmd_launcher_link(&args[1..]);
     }
     arity("cmd_remote_link", args, 1, 1)?;
-    let Some(at) = find_session(&args[0]) else { return exit(1) };
+    let Some(mut at) = find_session(&args[0]) else { return exit(1) };
     // 会话走哪台服务器照它的账号：是哪个 Team 给的账号就走那个 Team 的服务器，别的走这台机器的家（加入的第一个 Team 的；
     // 不在哪个 Team 里时没有，这个会话不经中转）
     let Some(hub) = relay::session_hub(&at.meta.tool, &at.meta.key) else { return exit(EXIT_OFF) };
@@ -330,13 +344,19 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
     let mut link = Link::new(srv, &at.meta.sid)?;
     let (mut from_host, mut notes) = (Decoder::default(), VecDeque::<(f64, Note)>::new());
     let mut buf = [0u8; 4096];
+    // 现在的控制连接上说过的内容简介、什么时候说的（`TOPIC_GAP`）
+    let (mut told, mut told_at) = (String::new(), f64::NEG_INFINITY);
     loop {
         let now = monotonic();
         link.reap();
         link.refresh(now, || allowed_now(hub));
-        // 连上以后先说 ANNOUNCE，攒着的通知下面接着推
-        if !link.connect_if_due(now, |allowed| announce(&at.meta, allowed))? {
+        // 连上以后先说 ANNOUNCE（带着现在的内容简介），攒着的通知下面接着推
+        let was = link.ctl.is_some();
+        if !link.connect_if_due(now, |allowed| announce(&at.meta, &at.topic, allowed))? {
             return exit(EXIT_OFF);
+        }
+        if !was && link.ctl.is_some() {
+            (told, told_at) = (at.topic.clone(), now);
         }
         let Some(woke) = link.wait() else { break };
         // 宿主交来的通知；读到头（出错、帧不对）是宿主不在了：这一轮的推完再走
@@ -354,6 +374,7 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                             notes.push_back((now, n));
                         }
                     }
+                    Ok(Some((local::TOPIC, p))) => at.topic = local::topic_text(&String::from_utf8_lossy(&p)),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(()) => {
@@ -370,6 +391,11 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
             Some(c) => {
                 for (_, n) in notes.drain(..) {
                     push_note(c, &at.meta, &link.allowed, &n);
+                }
+                // 内容简介变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔 TOPIC_GAP 秒
+                if at.topic != told && now - told_at >= TOPIC_GAP {
+                    c.out.extend(announce(&at.meta, &at.topic, &link.allowed));
+                    (told, told_at) = (at.topic.clone(), now);
                 }
             }
             None => notes.retain(|(t, _)| now - t < NOTE_KEEP),

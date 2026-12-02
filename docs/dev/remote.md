@@ -65,6 +65,20 @@
   `TERM_PROGRAM` 是 iTerm2 时 OSC 9，别的 OSC 777 的 notify；标题里的分号换成全角的）。界面 App 的终端认 OSC 777 / OSC 9，弹成 macOS 通知（PROTOCOL 9.3，
   `RemoteNotifier`）。iOS 的 App 直接认 `NOTIFY`（CcaRemoteKit 的 `Note`、`NoteBudget`，和这里一样清理、限流），在前台时也弹（docs/dev/ios.md「App」的
   `Notifier`）；App 被挂起（锁屏、切到别的 App）、没开着时经推送到（APNs，docs/dev/push.md：宿主封给手机，Team 的服务器转给维护者的服务器上的推送网关）。网页端（手机）还不弹：页面不认这个帧，照旧
+- 会话的内容简介（2026-12-02 维护者要的「在可以接入的会话中展示每个会话的内容简介」）：就是会话的标题。`remote list` 一行的最后（`“…”`）、
+  PROTOCOL 9.1 的 `sessions[].topic`、会话的说明里的 `topic`（server/README.md「会话的说明」）；Mac App、iPhone、网页端的会话列表里写在名字下面。
+  宿主只记在内存里（`Status.topic`，不进会话的说明文件；转接进程起来时从宿主的状态里拿），`local::topic_text` 整理成一行（几个空白并成一个空格、
+  去掉控制字符和看不见的排版字符）、最多 80 个字（`TOPIC_MAX`）。三种工具各有各的来处：
+  - Claude Code：它写在终端标题里（OSC 0 / 2，`✳ 标题`；干活时前面的记号转着换，还没起标题时是「Claude Code」）。宿主只在 Claude Code 的会话的输出里认
+    （`vt.rs` 的 `osc_title`；`hook.rs` 的 `claude_topic` 去掉前面那个记号——不超过 3 个字、没有字母数字——「Claude Code」当没有：`/clear` 以后就没了）
+  - Codex：notify（`codex_hook`）一轮做完了时说：生成标题那一次的回复里的 `title`（`title_reply`）；会话库里主会话的 `name`（0.167 起 Codex
+    给每个会话起的标题，`/rename` 改的也是它；`codex.rs` 的 `thread_row` 和 `source` 一起查，旧版的库没有这一列时只有 `source`）；派出去的子代理、
+    Codex 内部另起的会话不算（`side_turn`）；没装 sqlite3 时只有生成标题的那一个。Codex 的会话不看终端标题（它不在标题里写主题）
+  - Antigravity：状态栏的命令（`cmd_agy_statusline`）看到 `conversation_title` 变了、不是空的时说（`agy_turn` 的 `Noted.topic`）
+  后两种是会话里的程序经 `manage.rs` 的 `topic_host` 在宿主的 socket 上说 `TOPIC_REQ`（0x0b，内容是 UTF-8 的标题；不在哪个宿主里什么都不做、
+  什么都不说）。宿主变了才记，并把 `TOPIC`（0x1b，同样的内容）写进转接进程的标准输入（`set_topic`；转接进程卡住、写不下时丢掉这一次）；
+  转接进程在现在这条控制连接上把会话的说明再 ANNOUNCE 一次（服务器整份换掉），两次至少隔 `TOPIC_GAP`（10 秒：别的机器上最多晚十来秒），
+  整个 ANNOUNCE 超过 `ANNOUNCE_MAX`（30 KB，帧的上限 32 KB）时这一次不带它。转接进程不转接入方发来的 `TOPIC_REQ`（`bridge`）：别的机器改不了
 - cca 自己带的钩子（`hook.rs`，辅助程序的 `remote-hook`；bash 的 `_remote-hook` 原样交给它、什么都不打印、总是成功）：远程会话开着时
   （`manage.rs` 的 `hooks_on`：`CCA_REMOTE` 有值时照它，没有时看 config.json 的 `remote`）或者这台 Mac 上弹通知时（`popup::on`：macOS 上
   config.json 的 `popup` 不是 false），cca 启动 Claude Code 时经 `--settings` 带上
@@ -118,7 +132,7 @@
     以前的缓存没有这一项，重新探测一次）
   - Codex 另起的会话做完了不推（`hook.rs` 的 `side_turn`，2026-12-01）：Codex 自己另起的会话做完了也起同一个 notify（`thread-id` 是那个
     会话的）。`thread-id` 在会话库里（`state_N.sqlite` 的 `threads`，有几个版本时看最新的；库在 `CODEX_SQLITE_HOME`——cca 启动的都指向
-    ~/.codex，bash 的 `codex_env`——没有时 ~/.codex；`codex.rs` 的 `thread_source`：`sqlite3 -batch -bail -readonly`，等锁最多 1 秒，编号经
+    ~/.codex，bash 的 `codex_env`——没有时 ~/.codex；`codex.rs` 的 `thread_row`（同一次也查 `name`：上面「会话的内容简介」）：`sqlite3 -batch -bail -readonly`，等锁最多 1 秒，编号经
     stdin 给）的 `source` 是 `{"subagent": …}` 的：派出去的子代理（`thread_spawn`：派它的会话接着干，做完了会说）、它自己内部的（`other`：
     guardian 审批；`memory_consolidation`、`compact`）不推，`/review` 的（`review`）、认不出的照推。库里没有这一行的只认生成标题的那一个
     （每个新会话交第一句时另起、不进库，回复是只有 `title`（字符串）的 JSON：`title_reply`），别的照推；库读不了（没装 sqlite3、太旧的不认
@@ -238,7 +252,7 @@
 - 宿主那头的转接（`link.rs`，`remote-link <会话编号>`）：会话宿主自己**不碰网络**。有配对表时它让一个转接进程跑着（`host.rs` 的 `link_tick`：
   自己一个会话，关终端、^Z 都轮不到它；退出了过 5 秒到 1 分钟再起；它说“这台机器用不了中转”（退出码 3）就不再起）。转接进程卡住、崩了，
   会话和这台机器上的接入都不受影响。它的标准输入是宿主留着不写的一根管道：宿主不在了读到头，告诉服务器会话结束了（BYE）就退出
-  - 一条控制连接：把会话的说明（工具、账号的短名字、文件夹、开始的时间、对方能做什么、账号摘要、对方结束不结束得了它——`end`：远程启动的会话、能操作的配对；没有邮箱）封给每个允许接入的配对。账号的名字以接入的这一头为准（3.6.16 起）：账号摘要（`aid`）和设备统计的一样，用这个配对的 Team 的盐算（`far::team_salt`、`presence_aid`），接入方用同一个盐把自己账号表里各个工具的账号算一遍，对得上的显示自己的别名（`far::rename`），对不上（这台机器没有这个账号、旧版 cca 没给摘要）的照那台机器说的；`remote list --json` 另给 `host_name`（那台机器说的）。摘要只在密文里，服务器看不到；同一个 Team 里的设备本来就算得出别的设备的账号摘要（设备统计），不知道邮箱的算不出邮箱。隔 20 秒说一声，
+  - 一条控制连接：把会话的说明（工具、账号的短名字、文件夹、开始的时间、对方能做什么、账号摘要、对方结束不结束得了它——`end`：远程启动的会话、能操作的配对；会话的内容简介 `topic`：变了在这条连接上再说一遍，见上面「会话的内容简介」；没有邮箱）封给每个允许接入的配对。账号的名字以接入的这一头为准（3.6.16 起）：账号摘要（`aid`）和设备统计的一样，用这个配对的 Team 的盐算（`far::team_salt`、`presence_aid`），接入方用同一个盐把自己账号表里各个工具的账号算一遍，对得上的显示自己的别名（`far::rename`），对不上（这台机器没有这个账号、旧版 cca 没给摘要）的照那台机器说的；`remote list --json` 另给 `host_name`（那台机器说的）。摘要只在密文里，服务器看不到；同一个 Team 里的设备本来就算得出别的设备的账号摘要（设备统计），不知道邮箱的算不出邮箱。隔 20 秒说一声，
     断了按退避重连。每 3 秒看一眼配对表变了没有：变了就换一条控制连接（新票据上是新的那几个配对），不该再接着的转接结束掉
   - 服务器说有接入方来了（带一个令牌）：`fork` 一个子进程（不 exec：密钥已经在内存里，不用再传），拿令牌另连一条上去和接入方对接、握手
     （核对它有 P），然后像这台机器上的接入方一样连宿主的 socket，两头对转。一个接入方一个进程：握手是阻塞着做的，慢的、捣乱的拖不住别人。
@@ -317,7 +331,9 @@
   不该一直占着一处接入（会话的窗口大小还得照顾它）
 - 可以同时接着几个会话（`AppModel.remoteTerminals`，按接入的先后；`remoteShown` 是正显示的那个，nil 是会话列表）：各是各的
   `cca remote attach` 进程、各有自己的 `TerminalSurface`。开着终端时页顶多出一排（`RemoteTabStrip`：「会话列表」和每个终端各一格，
-  × 是断开并关掉），点哪个显示哪个，别的照样接着、照样收输出；显示菜单里「下一个 / 上一个远程会话」（⇧⌘] / ⇧⌘[，`cycleRemote`，
+  × 是断开并关掉；终端那一格只写账号的短名字——`Texts.remoteTabs`：几个开着的终端名字一样时只给这几个依次补上分得开它们的那一项（程序、
+  文件夹的最后一段、机器，还分不开的补编号的前 8 位），2026-12-02 维护者要的「缩短会话的名称」，原来是程序 · 账号 · 文件夹；内容简介、程序和账号、
+  机器、文件夹在鼠标停上去的说明里，`remoteTabHelp`），点哪个显示哪个，别的照样接着、照样收输出；显示菜单里「下一个 / 上一个远程会话」（⇧⌘] / ⇧⌘[，`cycleRemote`，
   连同会话列表那一格转着换；SwiftTerm 的视图不接带 ⌘ 的键，所以焦点在终端里时菜单照样收得到）。规矩都在 `attachRemote`：
   - 一个会话在这里只开一个终端：已经接着、要的又是同一种接法（操作 / 只看）就换过去，不再接一次（再接一次只是在那边多占一处）；
     它的终端已经断开、结束了，或者换一种接法：原地换成新的，原来的断开
@@ -328,7 +344,7 @@
     写剪贴板（OSC 52）本来就只认正看着的那一块，没在显示的不会动剪贴板
 - 那一排放不下时（终端多了、窗口窄）：「会话列表」钉在最左边，终端那几格横着滚，被挡住的那一头淡出去（`TabEdges`，照
   `onScrollGeometryChange`）；正显示的那一格总是滚到看得见的地方（接入、换、关掉一个以后：`reveal`，两边各多留出淡出的那一截，不然它有半格在淡出里）；
-  最右边多出「全部 N 个」：一个菜单，列出「会话列表」和所有开着的终端（只看的、断开了的后面写着），打勾的是正显示的，选一个就换过去。
+  最右边多出「全部 N 个」：一个菜单，列出「会话列表」和所有开着的终端（和那一排一样的名字，后面是内容简介，只看的、断开了的也写着），打勾的是正显示的，选一个就换过去。
   普通鼠标竖着的滚轮在那一排上也横着滚它（`WheelScrollsSideways`：SwiftUI 横着的 ScrollView 只认横着的滚动——触控板横着划、按住 Shift 滚——
   竖着的滚轮原本滚不动，截图模式里试过；触控板、妙控鼠标的不换）。坑：`ScrollViewReader.scrollTo` 拿 ForEach 元素的 id 也认得出，滚到的是那一格
   本身（贴着边）：要留边距得给它背后两边宽出来的那一块另起一种 id（`Reveal`）
@@ -778,6 +794,11 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `CCA_REMOTE=1` 时启动参数里多了这三个钩子（`cca-test fx notifyless` 认出、去掉以后和没开时一样），`CCA_REMOTE=0` 时没有（这几条拿 popup 关着的那一次做底；
   popup 开着时远程会话没开也带，`fx hookless` 也先去掉它们）；这一节最后照 Claude Code 给钩子的输入直接调 `cca _remote-hook`：做完了、要你确认、在等你各弹一次
   （字、副标题、声音），后台任务还在跑的、打印模式、popup 是 false 的不弹，用户自己的钩子（共享的 settings.json、项目的 settings.local.json）已经会弹的那一种不弹
+- 会话的内容简介：`tests/remote_relay.rs` 的 `pair_list_attach`（假客户端的 `title` 写 OSC 0：这台机器上马上列出来、laptop 上等到它、服务器看不到；
+  换回「Claude Code」就没有了）、`codex_notes_reach_the_other_machine`（生成标题那一次的、会话库里主会话的 `name`，旧版的库没有这一列也查得到
+  `source`，子代理的不算；Codex 的会话不看终端标题）、`agy_topics_reach_the_other_machine`（宿主里调 cca 的状态栏命令：标题变了才说，这一次没给标题的不算变了，Antigravity 的会话不看终端标题，服务器看不到）、`the_other_implementation_and_what_the_host_enforces`（接入方发的 `TOPIC_REQ` 不转）；
+  `tests/ios_kit.rs` 的 `pair_list_attach_type`（手机列出来有）和对照数据（`dir` 的 `topic`：换行、几个空白并成一个，看不见的字符去掉，80 个字），
+  `tests/web_relay.rs` 的 `the_same_numbers`（网页端的 `dirOpen` 同样整理）；Mac App 的契约测试（解码、页顶那一排的名字和说明）
 - Codex、Antigravity 的通知：`tests/remote_relay.rs` 的 `codex_notes_reach_the_other_machine`（宿主当它是 codex 的会话：`cca-test fake-client`
   的 `osc` 写 OSC 9，laptop 上收到推出去的那一条、收不到原来的序列；这台 Mac 上的假 osascript（`kit::fleet` 的 `OSASCRIPT`：suite 里的设备都有，
   不弹真的）记下弹了，弹着时不给启动它的终端；`remote-hook --codex` 推「Codex 做完了」，生成标题的那一个（没有 `thread-id`、回复只有 title）、会话库里是派出去的子代理的（有 sqlite3 时在这台

@@ -23,7 +23,7 @@
 //! Antigravity 的从状态栏的命令里来（agy.rs 的 `agy_turn`）。这几种在会话宿主里时推给接着它的各处，这台 Mac 上再弹一个
 //! （popup.rs，`deliver`）
 use super::local::{self, Note};
-use super::manage::{host_of_me, notify_host};
+use super::manage::{host_of_me, notify_host, topic_host};
 use super::popup;
 use crate::core::base::SELF_PATH;
 use crate::dict;
@@ -344,8 +344,13 @@ pub fn subtitle(dir: &str) -> String {
 /// 再弹一个（popup.rs，开着时）。宿主照 Codex 的状态把它咽下了的（回了 `NOTIFIED`：一轮做完了、停在等你决定上，到点它推压着的
 /// 那一条）不弹。先照宿主的规矩清理、限长；什么字都没有的不推。不说话
 pub fn deliver(n: &Note) {
+    deliver_in(n, host_of_me().as_deref());
+}
+
+/// `deliver`，这个进程所在的会话宿主是调用方找好的（`host_of_me`；不在哪个宿主里是 None）
+fn deliver_in(n: &Note, host: Option<&str>) {
     let Some(n) = Note::parse(&n.to_json()) else { return };
-    if host_of_me().is_some_and(|sid| notify_host(&sid, &n) == Ok(true)) {
+    if host.is_some_and(|sid| notify_host(sid, &n) == Ok(true)) {
         return;
     }
     if popup::on() {
@@ -368,7 +373,7 @@ pub fn deliver_to(n: &Note, host: Option<&str>) {
 }
 
 /// 这一轮是 Codex 另起的会话做完的，不是你用着的那个（它也起 notify；你那个会话做完了自己会说）。source 是会话库里这个会话的
-/// source（codex.rs 的 `thread_source`；库里没有、读不了是 None）：
+/// source（codex.rs 的 `thread_row`；库里没有、读不了是 None）：
 /// - 它派出去的子代理（`{"subagent": {"thread_spawn": …}}`：派它的会话接着干，做完了会说）、它自己内部的（`{"other": …}`：guardian
 ///   审批这些；整理记忆 `memory_consolidation`、压缩上下文 `compact`）不推；`/review` 的（`review`）、认不出的照推
 /// - 库里没有：生成标题的那一个（每个新会话交第一句时另起、不进库，回复是只有 title 的 JSON：`title_reply`）不推，别的照推。
@@ -390,13 +395,13 @@ fn title_reply(d: &Dict) -> bool {
 }
 
 /// Codex 一轮做完了（notify 的 JSON：`{"type": "agent-turn-complete", "thread-id", "cwd", "last-assistant-message", …}`）：正文照
-/// Claude Code 的做完了（最后一条回复的第一行）。别的种类、Codex 另起的会话做完的（`side_turn`：经 thread-id 查会话库）不推
-fn codex_done(d: &Dict) -> Option<Note> {
+/// Claude Code 的做完了（最后一条回复的第一行）。别的种类、Codex 另起的会话做完的（`side_turn`：source 是经 thread-id 在会话库里查到的，
+/// codex.rs 的 `thread_row`）不推
+fn codex_done(d: &Dict, source: Option<&str>) -> Option<Note> {
     if d.str("type").as_deref() != Some("agent-turn-complete") {
         return None;
     }
-    let source = d.str("thread-id").filter(|t| !t.is_empty()).and_then(|t| crate::cmd::codex::thread_source(&t));
-    if side_turn(d, source.as_deref()) {
+    if side_turn(d, source) {
         return None;
     }
     let body = clip(&line(&d.get("last-assistant-message").unwrap_or(V::None)));
@@ -432,10 +437,19 @@ fn codex_hook(args: &[String]) {
             .spawn();
     }
     let d = json::loads(payload).ok().and_then(|v| v.as_dict());
-    if let Some(n) = d.as_ref().and_then(codex_done) {
-        deliver(&n);
+    let thread = d.as_ref().and_then(|d| d.str("thread-id")).filter(|t| !t.is_empty());
+    // 一轮做完了：这一轮是哪个会话的（会话库里它的 source、名字，只查一次）；推通知（`codex_done`），会话的标题变了告诉宿主
+    // （`codex_topic`，宿主拿它当内容简介）
+    if let Some(d) = d.as_ref().filter(|d| d.str("type").as_deref() == Some("agent-turn-complete")) {
+        let row = thread.as_ref().and_then(|t| crate::cmd::codex::thread_row(t));
+        let host = host_of_me();
+        if let Some(n) = codex_done(d, row.as_ref().map(|r| r.0.as_str())) {
+            deliver_in(&n, host.as_deref());
+        }
+        if let (Some(sid), Some(topic)) = (host.as_deref(), codex_topic(d, row.as_ref())) {
+            let _ = topic_host(sid, &topic);
+        }
     }
-    let thread = d.and_then(|d| d.str("thread-id")).filter(|t| !t.is_empty());
     if let (Some((id, pid)), Some(thread)) = (run, thread) {
         crate::cmd::meter::codex::on_turn(id, pid, &thread);
     }
@@ -482,6 +496,41 @@ pub fn codex_osc_note(text: &str, cwd: &str) -> Option<(Note, Until)> {
         ("Codex 在等你", clip(&line(&V::str(t))), Until::Idle)
     };
     Some((Note::new(title, subtitle(cwd), body), until))
+}
+
+/// Claude Code 写进终端标题的（OSC 0：`记号 标题`，2.1.334 的 `ui.title`：干活时转着的 ◐ ◑、停着的 ✳，只能用 ASCII 时是 `>`、`*`，
+/// 别的插件给的记号也是一两个字；标题是 /rename 起的名字、它自己起的标题，都没有时是 `Claude Code`）→ 会话的内容简介（`topic_text`
+/// 清理过的）：开头那个记号去掉（一两个字、没有字母和数字的那一截），还是 `Claude Code` 的是没有（空的：/clear 以后又没有了）
+pub fn claude_topic(title: &str) -> String {
+    let t = title.trim_start();
+    let t = match t.split_once(' ') {
+        Some((mark, rest)) if mark.chars().count() <= 3 && !mark.chars().any(char::is_alphanumeric) => rest,
+        _ => t,
+    };
+    let t = local::topic_text(t);
+    if t == "Claude Code" {
+        String::new()
+    } else {
+        t
+    }
+}
+
+/// Codex 一轮做完了（notify 的 JSON）时这个会话的内容简介：生成标题的那一次（`title_reply`：库里没有）的回复里的标题；你用着的会话
+/// （不是 `side_turn`）在会话库里的名字（`name`：0.167 起 Codex 给每个会话起的、/rename 改的；row 是 codex.rs 的 `thread_row`）。
+/// 没有、别的会话（子代理……）的是 None
+fn codex_topic(d: &Dict, row: Option<&(String, String)>) -> Option<String> {
+    if d.str("type").as_deref() != Some("agent-turn-complete") {
+        return None;
+    }
+    let topic = match row {
+        None if title_reply(d) => {
+            let text = d.str("last-assistant-message")?;
+            json::loads(text.trim()).ok()?.as_dict()?.str("title")?.to_string()
+        }
+        Some((source, name)) if !side_turn(d, Some(source)) => name.clone(),
+        _ => return None,
+    };
+    Some(local::topic_text(&topic)).filter(|t| !t.is_empty())
 }
 
 /// Antigravity 的几件事（agy.rs 的状态栏命令从状态的变化里看出来的）
@@ -597,14 +646,17 @@ mod tests {
 
     #[test]
     fn codex_turns() {
-        let done = |j: &str| codex_done(&doc(j)).map(|n| (n.title, n.body));
+        let done = |j: &str| codex_done(&doc(j), None).map(|n| (n.title, n.body));
         assert_eq!(
             done(r#"{"type": "agent-turn-complete", "cwd": "/a/work", "last-assistant-message": "**改好了**\n细节"}"#),
             Some(("Codex 做完了".into(), "改好了".into()))
         );
         assert_eq!(done(r#"{"type": "agent-turn-complete", "last-assistant-message": null}"#).unwrap().1, "这一轮做完了");
         assert_eq!(done(r#"{"type": "approval-requested"}"#), None, "别的种类不推");
-        assert!(codex_done(&doc(r#"{"type": "agent-turn-complete", "cwd": "/a/work"}"#)).unwrap().subtitle.ends_with(" · work"));
+        assert!(codex_done(&doc(r#"{"type": "agent-turn-complete", "cwd": "/a/work"}"#), None)
+            .unwrap()
+            .subtitle
+            .ends_with(" · work"));
     }
 
     #[test]
@@ -626,11 +678,40 @@ mod tests {
     }
 
     #[test]
+    fn claude_topics() {
+        assert_eq!(claude_topic("\u{2733} Fix the login timeout"), "Fix the login timeout", "停着的记号");
+        assert_eq!(claude_topic("\u{25d0} 修登录超时"), "修登录超时", "干活时转着的记号");
+        assert_eq!(claude_topic("> Fix login"), "Fix login", "只能用 ASCII 时的记号");
+        assert_eq!(claude_topic("\u{2733}\u{fe0f} Fix login"), "Fix login", "带变体选择符的记号");
+        assert_eq!(claude_topic("Fix login"), "Fix login", "没有记号（终端自己显示状态时）");
+        assert_eq!(claude_topic("\u{2733} Claude Code"), "", "还没有标题");
+        assert_eq!(claude_topic("Claude Code"), "");
+        assert_eq!(claude_topic("AI 改名"), "AI 改名", "开头那一截有字母的不是记号");
+        assert_eq!(claude_topic("\u{2733} a\nb\u{202e}c"), "a bc");
+        assert_eq!(claude_topic(""), "");
+    }
+
+    #[test]
+    fn codex_topics() {
+        let turn = |last: &str| doc(&format!(r#"{{"type": "agent-turn-complete", "last-assistant-message": {last}}}"#));
+        let (title, plain) = (turn(r#""{\"title\":\"Fix login timeout\"}""#), turn(r#""DONE""#));
+        let row = |source: &str, name: &str| (source.to_string(), name.to_string());
+        assert_eq!(codex_topic(&title, None).as_deref(), Some("Fix login timeout"), "生成标题的那一次：回复里的标题");
+        assert_eq!(codex_topic(&plain, None), None, "库里没有、读不了：不知道");
+        assert_eq!(codex_topic(&plain, Some(&row("cli", "修登录超时"))).as_deref(), Some("修登录超时"), "你用着的会话：库里的名字");
+        assert_eq!(codex_topic(&plain, Some(&row("cli", ""))), None, "还没起名字");
+        let sub = row(r#"{"subagent":{"thread_spawn":{"parent_thread_id":"01a2","depth":1}}}"#, "子代理");
+        assert_eq!(codex_topic(&plain, Some(&sub)), None, "子代理的名字不是这个会话的");
+        assert_eq!(codex_topic(&doc(r#"{"type": "approval-requested"}"#), Some(&row("cli", "x"))), None, "别的种类");
+        assert_eq!(codex_topic(&plain, Some(&row("cli", "a\n\tb"))).as_deref(), Some("a b"));
+    }
+
+    #[test]
     fn codex_side_turns() {
         let turn = |last: &str| doc(&format!(r#"{{"type": "agent-turn-complete", "last-assistant-message": {last}}}"#));
         let (title, plain) = (turn(r#""{\"title\":\"Run notification test commands\"}""#), turn(r#""DONE""#));
         assert!(side_turn(&title, None), "生成标题的那一个：库里没有，回复只有 title");
-        assert_eq!(codex_done(&title), None, "没有 thread-id（不查库）也认得出来");
+        assert_eq!(codex_done(&title, None), None, "没有 thread-id（不查库）也认得出来");
         assert!(!side_turn(&plain, None), "库里没有、读不了：别的照推");
         assert!(!side_turn(&title, Some("cli")), "库里记着是你开的会话：回复长什么样都推");
         assert!(!side_turn(&plain, Some("vscode")));

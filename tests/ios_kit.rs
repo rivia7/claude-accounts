@@ -177,9 +177,11 @@ fn against_the_spec(t: &mut Ctx) {
     // 会话的说明
     let sid = crypto::token_hex(16);
     let cwd = format!("~/srv/{}", "x".repeat(300));
+    // 会话的内容简介：换行、几个空白并成一个空格，看不见的字符去掉，最多 80 个字
+    let topic = format!("修\n  登录\u{202e}{}", "长".repeat(100));
     let doc = obj! {
         "v" => 1, "machine" => "box\u{202e}\u{1b}", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd, "since" => 1763800000.5,
-        "access" => "view"
+        "access" => "view", "topic" => &topic
     };
     v.insert(
         "dir",
@@ -193,7 +195,8 @@ fn against_the_spec(t: &mut Ctx) {
             "ends_odd" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "end" => "yes" }),
             "ends_one" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "end" => 1 }),
             "want" => obj! {
-                "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd[..200], "since" => 1763800000.5, "view" => true
+                "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd[..200], "since" => 1763800000.5, "view" => true,
+                "topic" => format!("修 登录{}", "长".repeat(76))
             }
         },
     );
@@ -1002,6 +1005,14 @@ fn pair_list_attach_type(t: &mut Ctx) {
         (last_size(&f).as_deref() == Some("40 30")).then_some(())
     });
     assert_eq!(f.finish(), 0);
+    // 会话的内容简介：Claude Code 写在终端标题里的；宿主那边的转接进程再报一次会话的说明以后（TOPIC_GAP 以内）手机列出来就有
+    assert_eq!(one_session(&g)["topic"].str(), "", "还没有标题");
+    h.send("title ✳ 修复登录超时\r");
+    h.expect("<title>");
+    wait_for("手机看到会话的内容简介", secs(40), || {
+        std::thread::sleep(Duration::from_secs(2)); // 服务器给每台设备的请求限了流：别问得太勤
+        (one_session(&g)["topic"].str() == "修复登录超时").then_some(())
+    });
     // 取消配对：服务器上的记录没了
     assert_eq!(g.ok(&["unpair", &pid]).trim(), "unpaired");
     assert_eq!(g.ok(&["list"]), "");

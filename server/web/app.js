@@ -125,6 +125,7 @@ function home() {
     return h('li', { class: 'branch' },
       h('button', { class: 'session', disabled: !s.online, onclick: () => terminal(peer, s) },
         h('strong', null, s.name || peer.name),
+        s.topic ? h('span', { class: 'topic' }, s.topic) : null,
         h('span', null, (TOOLS[s.tool] || s.tool || '会话') + '，' + state),
         s.cwd ? h('span', { class: 'where' }, '‎' + s.cwd) : null));
   }

@@ -33,6 +33,9 @@ pub const NOTIFY_REQ: u8 = 0x08;
 pub const LAUNCH: u8 = 0x09;
 /// 要这台机器做一样事（远程管理：JSON，ops.rs 的 `Op`）：也只在手机和启动器之间的通道上说
 pub const MANAGE: u8 = 0x0a;
+/// 这个会话在做什么（内容简介：会话的标题，UTF-8 的字；空的是没有了）：会话里的程序说的（Codex 的 notify、Antigravity 的状态栏命令：
+/// manage.rs 的 `topic_host`；Claude Code 的宿主自己从终端标题里看）。也只有这台机器上的 socket 上说得了，转接那头不转这一种
+pub const TOPIC_REQ: u8 = 0x0b;
 /// 宿主 → 接入方
 pub const WELCOME: u8 = 0x11;
 pub const OUTPUT: u8 = 0x12;
@@ -49,6 +52,11 @@ pub const MANAGED: u8 = 0x19;
 /// 宿主 → 说 NOTIFY_REQ 的那一处（这台机器上会话里的钩子）：这一条宿主照会话的状态咽下了（Codex 一轮做完了、停在等你决定上：
 /// 到点它推压着的那一条），你也别弹。没有内容；旧版的宿主什么都不回（当它推了）。转接那头不转 NOTIFY_REQ：别的机器上收不到它
 pub const NOTIFIED: u8 = 0x1a;
+/// 宿主 → 转接进程（写进它的标准输入）：会话的内容简介变了（`topic_text` 清理过的字；空的是没有了）。转接那头照它重新封一遍会话的说明。
+/// 不给接入方
+pub const TOPIC: u8 = 0x1b;
+/// 内容简介最多这么多个字（会话的说明里、列表里都是）
+pub const TOPIC_MAX: usize = 80;
 
 /// 这一版的帧格式
 pub const PROTO: u8 = 1;
@@ -130,6 +138,13 @@ impl Note {
     pub fn same_text(&self, o: &Note) -> bool {
         (&self.title, &self.subtitle, &self.body) == (&o.title, &o.subtitle, &o.body)
     }
+}
+
+/// 内容简介（会话的标题：会话里的程序、别的机器说的）清理成一行：换行、制表这些空白换成一个空格，去掉控制字符和看不见的排版字符
+/// （`far::clean`），前后的空白去掉，最多 `TOPIC_MAX` 个字
+pub fn topic_text(s: &str) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    super::far::clean(&one, TOPIC_MAX).trim().to_string()
 }
 
 /// 通知的限流：攒得下 `cap` 条、每 `gap` 秒回一条。会话里的程序、别的机器一个劲地发，也只弹这么多
@@ -468,6 +483,8 @@ pub struct Status {
     pub local: bool,
     /// 没问到（宿主没回应）：上面三项不知道，只有说明文件里的那些
     pub busy: bool,
+    /// 内容简介（`topic_text` 清理过的；不知道、旧版的宿主是空的）。只在宿主的内存里，不写进说明文件
+    pub topic: String,
 }
 
 impl Status {
@@ -477,6 +494,9 @@ impl Status {
         d.set("rows", self.size.rows as i64);
         d.set("viewers", self.viewers);
         d.set("local", self.local);
+        if !self.topic.is_empty() {
+            d.set("topic", self.topic.as_str());
+        }
         json::dumps(&V::Dict(d), json::LINE)
     }
 
@@ -488,6 +508,7 @@ impl Status {
             viewers: d.at("viewers").as_int()?,
             local: d.at("local").as_bool()?,
             busy: false,
+            topic: d.str("topic").map(|t| topic_text(&t)).unwrap_or_default(),
         })
     }
 }
@@ -572,7 +593,14 @@ pub fn sessions_in(d: &str, clean: bool) -> Vec<Status> {
             Asked::Busy => {
                 let meta = fs::load_quiet(&json).and_then(|j| j.as_dict()).and_then(|j| Meta::from_dict(&j));
                 if let Some(meta) = meta.filter(|m| short(&m.sid) == stem) {
-                    out.push(Status { meta, size: Size { cols: 0, rows: 0 }, viewers: 0, local: false, busy: true });
+                    out.push(Status {
+                        meta,
+                        size: Size { cols: 0, rows: 0 },
+                        viewers: 0,
+                        local: false,
+                        busy: true,
+                        topic: String::new(),
+                    });
                 }
             }
             Asked::Gone if clean => {
@@ -652,17 +680,46 @@ mod tests {
     }
 
     #[test]
+    fn topics_are_one_short_line() {
+        assert_eq!(topic_text("  修\n登录\t超时  "), "修 登录 超时");
+        assert_eq!(topic_text("a\u{202e}b\u{200b}c\u{7}"), "abc", "看不见的排版字符、控制字符去掉");
+        assert_eq!(topic_text(" \n "), "");
+        let long = "字".repeat(TOPIC_MAX + 10);
+        assert_eq!(topic_text(&long).chars().count(), TOPIC_MAX);
+    }
+
+    #[test]
     fn meta_and_status_round_trip() {
         let m = meta();
         assert_eq!(Meta::from_dict(&m.to_dict()), Some(m.clone()));
-        let st = Status { meta: m.clone(), size: Size { cols: 100, rows: 30 }, viewers: 2, local: false, busy: false };
-        assert_eq!(Status::from_json(&st.to_json()), Some(st));
+        let st = Status {
+            meta: m.clone(),
+            size: Size { cols: 100, rows: 30 },
+            viewers: 2,
+            local: false,
+            busy: false,
+            topic: String::new(),
+        };
+        assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
+        assert!(!st.to_json().contains("topic"), "没有内容简介时不写这一项（和旧版的宿主答的一样）");
+        // 内容简介：有才写；读的时候照样清理（旧版、别的程序答的也一样对待）
+        let t = Status { topic: "修 iOS 的登录".into(), ..st.clone() };
+        assert_eq!(Status::from_json(&t.to_json()), Some(t.clone()));
+        let raw = t.to_json().replace("修 iOS 的登录", "修\\n iOS\u{202e} 的登录");
+        assert_eq!(Status::from_json(&raw).map(|s| s.topic), Some("修 iOS 的登录".into()));
         // 无头的（远程启动的）记一笔，STATUS 里也有（转接进程照它放不放行 END）；不是的不写这一项（和以前的说明一样）
         assert!(m.to_dict().get("headless").is_none());
         let h = Meta { headless: true, ..m.clone() };
         assert_eq!(h.to_dict().at("headless").as_bool(), Some(true));
         assert_eq!(Meta::from_dict(&h.to_dict()), Some(h.clone()));
-        let st = Status { meta: h.clone(), size: Size { cols: 100, rows: 30 }, viewers: 0, local: false, busy: false };
+        let st = Status {
+            meta: h.clone(),
+            size: Size { cols: 100, rows: 30 },
+            viewers: 0,
+            local: false,
+            busy: false,
+            topic: String::new(),
+        };
         assert_eq!(Status::from_json(&st.to_json()).map(|s| s.meta.headless), Some(true));
         // 编号不是 32 个十六进制字符、版本不对：不认
         let d = m.to_dict();
@@ -685,7 +742,8 @@ mod tests {
         let l = listen(&d, &name).unwrap();
         let mode = std::fs::symlink_metadata(path::join(&d, &name)).unwrap().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let st = Status { meta: m, size: Size { cols: 90, rows: 20 }, viewers: 1, local: true, busy: false };
+        let st =
+            Status { meta: m, size: Size { cols: 90, rows: 20 }, viewers: 1, local: true, busy: false, topic: "看日志".into() };
         let reply = frame(STATUS, st.to_json().as_bytes());
         let server = std::thread::spawn(move || {
             l.set_nonblocking(false).unwrap();

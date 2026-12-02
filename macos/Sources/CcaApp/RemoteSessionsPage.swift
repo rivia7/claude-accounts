@@ -40,6 +40,7 @@ extension AppModel {
 // MARK: 切换
 
 /// 页顶的一排：最左边是「会话列表」（钉在那里，不跟着滚），后面是开着的每个终端（按接入的先后）。点一格显示它；终端那几格右边的 × 是断开并关掉。
+/// 终端那一格只写账号的短名字，名字一样的几个才补上分得开它们的那一项（`Texts.remoteTabs`）；内容简介、程序、机器、文件夹在鼠标停上去的说明里。
 /// 终端多了一排放不下时：终端那几格横着滚，被挡住的那一头淡出去（看得出后面还有）；正显示的那一格总是滚到看得见的地方（接入新的、换一个、
 /// 关掉一个以后）；最右边多出「全部 N 个」，点开列出所有开着的终端、选一个就换过去（只有鼠标滚轮、横着滚不了也够得着）。
 /// 显示菜单里另有「下一个 / 上一个远程会话」（⇧⌘] / ⇧⌘[，`AppModel.cycleRemote`）。
@@ -59,15 +60,16 @@ private struct RemoteTabStrip: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
+                        let names = tabNames
                         ForEach(model.remoteTerminals) { t in
-                            RemoteTab(selected: model.remoteShown == t.id, help: place(t),
+                            RemoteTab(selected: model.remoteShown == t.id, help: Texts.remoteTabHelp(live(t), ended: t.hasEnded),
                                       close: { model.closeRemoteTerminal(t) },
                                       closeHelp: t.hasEnded ? "关闭这个终端" : "断开并关闭这个终端；会话会继续运行") {
                                 model.showRemoteTerminal(t)
                             } label: {
                                 HStack(spacing: 7) {
                                     RemoteTerminalDot(status: t.status)
-                                    Text(Texts.remoteTab(t.session)).truncationMode(.middle).frame(maxWidth: 230)
+                                    Text(names[t.id] ?? t.session.short).truncationMode(.middle).frame(maxWidth: 230)
                                     if t.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
                                 }
                             }
@@ -122,17 +124,18 @@ private struct RemoteTabStrip: View {
         }
     }
 
-    /// 「全部 N 个」：和那一排一样，「会话列表」和所有开着的终端（同样的名字，只看的、断开了的后面写着），正显示的那个打勾，选一个就换过去
+    /// 「全部 N 个」：和那一排一样，「会话列表」和所有开着的终端（同样的名字，后面是内容简介，只看的、断开了的也写着），正显示的那个打勾，
+    /// 选一个就换过去
     private var everyTerminal: some View {
         let n = model.remoteTerminals.count
+        let names = tabNames
         return Menu {
             Picker("开着的终端", selection: Binding(get: { model.remoteShown }, set: { id in
                 if let t = model.remoteTerminals.first(where: { $0.id == id }) { model.showRemoteTerminal(t) } else { model.showRemoteList() }
             })) {
                 Text("会话列表").tag(RemoteTerminal.ID?.none)
                 ForEach(model.remoteTerminals) { t in
-                    Text([Texts.remoteTab(t.session), t.readOnly ? "只看" : nil, t.hasEnded ? "已断开" : nil]
-                        .compactMap { $0 }.joined(separator: " · "))
+                    Text(Texts.remoteTabMenuItem(names[t.id] ?? t.session.short, topic: live(t).topic, readOnly: t.readOnly, ended: t.hasEnded))
                         .tag(Optional(t.id))
                 }
             }
@@ -159,10 +162,15 @@ private struct RemoteTabStrip: View {
         .accessibilityLabel("全部 \(n) 个开着的终端")
     }
 
-    private func place(_ t: RemoteTerminal) -> String {
-        let s = t.session
-        return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", nonEmpty(s.cwd), t.hasEnded ? "已经断开" : nil]
-            .compactMap { $0 }.joined(separator: " · ")
+    /// 各个开着的终端在那一排里的名字（`Texts.remoteTabs`：只写账号的短名字，名字一样的几个才补上分得开它们的那一项）
+    private var tabNames: [RemoteTerminal.ID: String] {
+        let terminals = model.remoteTerminals
+        return Dictionary(zip(terminals.map(\.id), Texts.remoteTabs(terminals.map(\.session))), uniquingKeysWith: { a, _ in a })
+    }
+
+    /// 这个终端接着的会话在最近一次查到的列表里的样子（内容简介会变）；列表里已经没有了的用接入时的
+    private func live(_ t: RemoteTerminal) -> RemoteSession {
+        model.remote.doc?.session(t.session.id) ?? t.session
     }
 }
 
@@ -543,8 +551,8 @@ private struct RemoteSessionDragPreview: View {
     }
 }
 
-/// 一个会话：状态点、名字、在哪个文件夹、开了多久、这次花了多少（这台 Mac 上的，记下了才有）；右边是「接入」（那台机器只让看时是「只看」），接不上时说原因。
-/// 这台 Mac 上的会话还能「结束…」（等于关掉它的终端；cca 先问一句）。
+/// 一个会话：状态点、名字，内容简介（会话的标题，有才有），在哪个文件夹、开了多久、这次花了多少（这台 Mac 上的，记下了才有）；右边是「接入」
+/// （那台机器只让看时是「只看」），接不上时说原因。这台 Mac 上的会话还能「结束…」（等于关掉它的终端；cca 先问一句）。
 private struct RemoteSessionLine: View {
     @Environment(AppModel.self) private var model
     let session: RemoteSession
@@ -572,11 +580,14 @@ private struct RemoteSessionLine: View {
                     if session.access == .view { Tag(text: "只看", systemImage: "eye") }
                     if open?.isRunning == true { Tag(text: "已接入", color: .green) }
                 }
+                if let topic = session.topic {
+                    Text(topic).lineLimit(1).truncationMode(.tail)
+                }
                 if !detail.isEmpty {
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).monospacedDigit()
                 }
             }
-            .help(detail)
+            .help([session.topic, nonEmpty(detail)].compactMap { $0 }.joined(separator: "\n"))
             Spacer(minLength: 8)
             // 「结束…」放在左边：各行最右边那一列都是「接入」/「只看」，上下对得齐
             if canEnd {

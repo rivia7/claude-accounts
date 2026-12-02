@@ -5,7 +5,7 @@
 //! （`crypto::launch_open`，server/README.md「启动器」），打开了是一份模板的清单（`FarLauncher`）。
 
 use super::crypto;
-use super::local::Meta;
+use super::local::{topic_text, Meta};
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::hub::HubKind;
@@ -44,6 +44,8 @@ pub struct Far {
     pub busy: bool,
     /// 那边只让看
     pub view_only: bool,
+    /// 会话的内容简介（会话的标题，`local::topic_text` 清理过的；旧版的 cca、还不知道的是空的）
+    pub topic: String,
 }
 
 /// 别的机器上的启动器（远程启动：那台机器允许这台机器用它的模板新建会话，start.rs）
@@ -165,8 +167,9 @@ fn local_names(salt: &str) -> HashMap<(String, String), String> {
 }
 
 /// 这台机器上的会话给一个配对看的说明。账号只给短名字（别名；没起别名的给邮箱 @ 前面那一截）和账号摘要（`salt`：这个配对的 Team 的盐；
-/// 接入方用它认出自己那里的同一个账号、显示自己起的别名），不给邮箱；各项和显示时一样限制长度（封好的密文太长的话服务器不收，整条说明都发不出去）
-pub fn dir_doc(meta: &Meta, access: Incoming, salt: Option<&str>) -> Dict {
+/// 接入方用它认出自己那里的同一个账号、显示自己起的别名），不给邮箱；各项和显示时一样限制长度（封好的密文太长的话服务器不收，整条说明都发不出去）。
+/// topic 是会话的内容简介（宿主记着的会话的标题），有才写
+pub fn dir_doc(meta: &Meta, topic: &str, access: Incoming, salt: Option<&str>) -> Dict {
     let d = dict! {
         "v" => 1, "machine" => peers::machine_name(), "tool" => clean(&meta.tool, 16), "name" => clean(short_name(&meta.name), 64),
         "cwd" => clean(&home_tilde(&meta.cwd), 200), "since" => meta.since, "access" => access.word()
@@ -177,6 +180,10 @@ pub fn dir_doc(meta: &Meta, access: Incoming, salt: Option<&str>) -> Dict {
     // 那一头结束得了它（END）：无头的会话（远程启动的）、能操作的配对；别的会话只在这台机器上结束得了（转接进程不替别的机器转）
     if meta.headless && access == Incoming::Control {
         d.set("end", true);
+    }
+    let topic = topic_text(topic);
+    if !topic.is_empty() {
+        d.set("topic", topic);
     }
     d
 }
@@ -338,6 +345,7 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                 online,
                 busy,
                 view_only: doc.str("access").as_deref() == Some("view"),
+                topic: doc.str("topic").map(|t| topic_text(&t)).unwrap_or_default(),
             });
         }
     }
@@ -451,6 +459,7 @@ mod tests {
             online: false,
             busy: false,
             view_only: true,
+            topic: "修登录".into(),
         };
         let r = row(&f);
         assert_eq!(
@@ -548,18 +557,25 @@ mod tests {
             headless: false,
         };
         // 那一头结束不结束得了它：只有无头的会话（远程启动的）、能操作的配对
-        assert!(dir_doc(&meta, Incoming::Control, None).get("end").is_none(), "终端里起的会话只在这台机器上结束得了");
+        assert!(dir_doc(&meta, "", Incoming::Control, None).get("end").is_none(), "终端里起的会话只在这台机器上结束得了");
         let launched = Meta { headless: true, ..meta.clone() };
-        assert_eq!(dir_doc(&launched, Incoming::Control, None).at("end").as_bool(), Some(true));
-        assert!(dir_doc(&launched, Incoming::View, None).get("end").is_none(), "只让看的结束不了");
-        let d = dir_doc(&meta, Incoming::View, None);
+        assert_eq!(dir_doc(&launched, "", Incoming::Control, None).at("end").as_bool(), Some(true));
+        assert!(dir_doc(&launched, "", Incoming::View, None).get("end").is_none(), "只让看的结束不了");
+        let d = dir_doc(&meta, "", Incoming::View, None);
         assert_eq!(d.str("cwd").as_deref(), Some("~/proj"));
         assert!(d.get("aid").is_none(), "没有 Team 的盐：不给摘要");
         assert_eq!(d.str("access").as_deref(), Some("view"));
+        assert!(d.get("topic").is_none(), "没有内容简介：不写这一项");
         assert!(!crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE).contains("example.com"));
+        // 内容简介（会话的标题）：清理成一行、限长度
+        let d = dir_doc(&meta, " 修\n登录\u{202e} ", Incoming::View, None);
+        assert_eq!(d.str("topic").as_deref(), Some("修 登录"));
+        let d = dir_doc(&meta, &"字".repeat(200), Incoming::View, None);
+        assert_eq!(d.str("topic").map(|t| t.chars().count()), Some(crate::cmd::remote::local::TOPIC_MAX));
         // 没起别名的账号，名字就是邮箱：只给 @ 前面那一截
         let d = dir_doc(
             &Meta { name: "alice@example.com".into(), key: "alice@example.com".into(), ..meta.clone() },
+            "",
             Incoming::Control,
             None,
         );
@@ -567,7 +583,7 @@ mod tests {
         assert!(!crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE).contains("example.com"));
         // 有 Team 的盐：给账号摘要（和设备统计的一样），还是不给邮箱
         let salt = "ab".repeat(16);
-        let d = dir_doc(&meta, Incoming::Control, Some(&salt));
+        let d = dir_doc(&meta, "", Incoming::Control, Some(&salt));
         let aid = presence_aid(&salt, "codex", "alice@example.com").unwrap();
         assert_eq!(d.str("aid").as_deref(), Some(aid.as_str()));
         assert!(!crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE).contains("example.com"));
@@ -594,6 +610,7 @@ mod tests {
             online: true,
             busy: false,
             view_only: false,
+            topic: String::new(),
         };
         let names = HashMap::from([(("claude".to_string(), aid.clone()), "这边的名字".to_string())]);
         let mut s = vec![far(&aid, "claude"), far(&aid, "codex"), far("", "claude"), far(&"0".repeat(32), "claude")];

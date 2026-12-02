@@ -78,6 +78,8 @@ if let d = v["dir"] as? [String: Any] {
     check(dirOpen(keys, pid: pid, sid: sid, d["forged"]) == nil, "别的密钥封的不认")
     let control = dirOpen(keys, pid: pid, sid: sid, d["control"])
     check(control?.viewOnly == false && control?.since == 0, "没写 access 是能操作；since 不是数是 0")
+    check(info?.topic == w["topic"] as? String && control?.topic == "",
+          "会话的内容简介：换行、几个空白并成一个空格，看不见的字符去掉，最多 80 个字；没有是空的：\(String(describing: info?.topic))")
     check(dirOpen(keys, pid: pid, sid: sid, d["ends"])?.canEnd == true && info?.canEnd == false && control?.canEnd == false,
           "说明里 end 是 true（远程启动的会话、能操作的配对）才结束得了")
     check(["ends_view", "ends_odd", "ends_one"].allSatisfy { dirOpen(keys, pid: pid, sid: sid, d[$0])?.canEnd == false },

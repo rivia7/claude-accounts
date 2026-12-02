@@ -17,6 +17,7 @@
 //!   evil       一串不怀好意的字节，最后 <done>：去掉中间那条查询以后，前后两截不能在别的终端上拼成 ESC ] 52…（写剪贴板）
 //!   clip       写剪贴板（OSC 52），再回 <clipped>
 //!   osc 文字    写一条通知（OSC 9，像 Codex 的 tui.notifications 设成 osc9：ESC ] 9 ; 文字 BEL），再回 <osc>
+//!   title 文字  写终端的标题（OSC 0：ESC ] 0 ; 文字 BEL，像 Claude Code 把会话的主题写在标题里），再回 <title>
 //!   state 状态…  像 Codex 0.172.0 那样报自己的状态（OSC 7501：ESC ] 7501 ; state=状态 : app=codex ST，clear 是清掉），
 //!              几个照先后一次写出去，再回 <state>
 //!   note 状态 文字  写一条通知（OSC 9）、紧跟着报状态（OSC 7501），同一次写出去（Codex 写批准计划的那一句时和 done 同一帧），
@@ -255,6 +256,8 @@ fn command(line: &[u8], pipe: libc::c_int) {
         say("\x1b]52;c;Y2xpcA==\x07<clipped>\r\n");
     } else if let Some(words) = cmd.strip_prefix("osc ") {
         say(format!("\x1b]9;{words}\x07<osc>\r\n"));
+    } else if let Some(words) = cmd.strip_prefix("title ") {
+        say(format!("\x1b]0;{words}\x07<title>\r\n"));
     } else if let Some(states) = cmd.strip_prefix("state ") {
         let mut text: String = states
             .split_whitespace()

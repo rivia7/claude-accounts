@@ -414,6 +414,15 @@ pub fn osc_note_text(seq: &[u8]) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
+/// 一条完整的设标题的序列（OSC 0、2：`ESC ] 0 ; 标题`；seq 同 `osc_note_text`）里的标题。别的序列、不是 UTF-8 的是 None。
+/// 宿主拿 Claude Code 写的标题当会话的内容简介（host.rs 的 `on_output`、hook.rs 的 `claude_topic`）
+pub fn osc_title(seq: &[u8]) -> Option<String> {
+    let body = seq.strip_prefix(b"\x1b]")?;
+    let body = body.strip_suffix(b"\x07").unwrap_or(body);
+    let text = body.strip_prefix(b"0;").or_else(|| body.strip_prefix(b"2;"))?;
+    std::str::from_utf8(text).ok().map(str::to_string)
+}
+
 /// Codex 往终端里报的自己的状态（OSC 7501：`ESC ] 7501 ; state=… : app=codex [: kind=…]`，0.172.0 起每一帧算一次、变了才写，
 /// Codex 的 terminal_program_status.rs）。宿主拿它判断 Codex 是不是真的停下来等你（host/codex_wait.rs）
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1163,6 +1172,16 @@ mod tests {
             assert_eq!(osc_note_text(no), None, "{no:?}");
         }
         assert_eq!(osc_note_text(b"\x1b]9;3 files changed\x07").as_deref(), Some("3 files changed"), "数后面不是分号：是字");
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(osc_title(b"\x1b]0;\xe2\x9c\xb3 Fix login\x07").as_deref(), Some("\u{2733} Fix login"));
+        assert_eq!(osc_title(b"\x1b]2;Claude Code").as_deref(), Some("Claude Code"), "ST 结束的：结束符在下一段里");
+        assert_eq!(osc_title(b"\x1b]0;\x07").as_deref(), Some(""));
+        for other in [&b"\x1b]1;icon\x07"[..], b"\x1b]9;notify\x07", b"\x1b]7;file://h/a\x07", b"\x1b[1m", b"\x1b]0;\xff\x07"] {
+            assert_eq!(osc_title(other), None, "{other:?}");
+        }
     }
 
     #[test]

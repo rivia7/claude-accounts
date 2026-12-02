@@ -175,7 +175,7 @@ fn pick(prefix: Option<&str>, all: &[Peer]) -> R<Result<(Target, Option<Server>)
                 crate::err!("  {}", super::manage::row(s));
             }
             for f in &far {
-                crate::err!("  {}", far::row(f));
+                crate::err!("  {}{}", far::row(f), super::manage::topic_tail(&f.topic));
             }
             EXIT_USAGE
         }
