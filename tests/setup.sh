@@ -1010,7 +1010,8 @@ S
 # 的旧版本，当成一句话回答（没有 command）；$CCA_T/agy_usage_hang 一直不回
 # 其余（包括 cca 带着 --gemini_dir 传进来的 --version）当作一次会话：装机标识不是正好 36 个字符就重新生成（像真的），写共享的会话、历史、技能，设置用临时文件 + 改名保存；
 # 交互的会话（不是 --version、打印模式、子命令）像 agy 画一次状态栏：--settings 或 settings.json 里的 statusLine.command 用 sh -c 跑（stdin 是状态栏的 JSON，
-# plan_tier 取 $CCA_T/agy_plan_tier；$CCA_T/agy_states 一行画一次，可以带 conv=会话 id、usd=花费），agy.log 里记 AGY-STATUSLINE-CMD 和
+# plan_tier 取 $CCA_T/agy_plan_tier；$CCA_T/agy_states 一行画一次，可以带 conv=会话 id、usd=花费、reply（先往会话库里加一次回复）、ctx=、quota=、model=：
+# 见 tests/tool/fake/agy.rs 的 statusline），agy.log 里记 AGY-STATUSLINE-CMD 和
 # AGY-STATUSLINE rc=… out=…；画完以后 $CCA_T/hold_after 在时会话一直开着；退出码 3
 cat > "$T/bin/agy" <<'S'
 #!/bin/bash

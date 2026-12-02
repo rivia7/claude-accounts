@@ -360,8 +360,8 @@ pub fn cli_marks(key: &str) -> Vec<Dict> {
     cli_marks_at(&adir(key), key)
 }
 
-/// `cli_marks`，再带上这次会话现在花了多少（`usd`：状态栏的命令、Codex 的 notify 记下的，meter/live.rs；有才带，agy 还没报过花费的
-/// 不带）和它在哪个远程会话里（`hs`：会话宿主的编号）：_gui state、`cca remote list` 用（上报进程、折合金额用不着，不读那些文件）
+/// `cli_marks`，再带上这次会话现在花了多少（`usd`：状态栏的命令、Codex 的 notify 记下的，meter/live.rs；有才带，agy 只记会话的
+/// （本次金额关着）不带）和它在哪个远程会话里（`hs`：会话宿主的编号）：_gui state、`cca remote list` 用（上报进程、折合金额用不着，不读那些文件）
 pub fn cli_marks_usd(key: &str) -> Vec<Dict> {
     use crate::cmd::meter::live;
     let (d, aid) = (adir(key), acct_id(key, t()));

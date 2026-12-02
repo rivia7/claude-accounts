@@ -2170,30 +2170,33 @@ waitfor "[Antigravity 在等你]" osascript.log; gone "agy-turn-wait $(basename 
 ok "agy 的通知（等一会儿再推）：等到时候还在等你确认就推「在等你」" '[ $rc -eq 3 ] && grep -qxF -- "$agy_ask" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ]'
 rm -rf "$AGD/agy-turns"; rm -f "$T/agy_states" "$T/agy_title"
 ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（cca 只读里面的邮箱和档位）" '! grep -rqF -e ya29.test -e 1//test --exclude antigravity-oauth-token "$H/.cca" && ! grep -qF -e ya29.test -e 1//test agy.log open.log curl.log "$T/env.log"'
-# Antigravity：cca 的状态栏命令（_agy-statusline，上面推通知的那一个）在状态栏开着时带上 --pid（cca 的进程号）、辅助程序在时直接起它；状态栏的 JSON 里有
-# cost.total_usd（agy 报了花费）才写本次，从这个会话第一次看到的合计算起；没报过时什么都不写、记下的那一份带 q（Mac、手机、结束时那一句都不说 $0）。
-# 假 agy 的 agy_states 里 conv= 是 conversation_id、usd= 是 cost.total_usd；hold_after 让它画完状态栏以后会话还开着
+# Antigravity：cca 的状态栏命令（_agy-statusline，上面推通知的那一个）在状态栏开着时带上 --pid（cca 的进程号）、辅助程序在时直接起它；状态栏上是
+# 「本次 $x · 上下文 a/b p% · 5h f% · 周 w%」：本次是 cca 照会话库算的（这次运行开始以后的回复，折合金额的价格表；agy 自己报的 cost.total_usd 不用：订阅的账号它不给），
+# 上下文照状态栏 JSON 的 context_window（agy 自己的 used_percentage；还没回复过的不写），5h、周照 quota 里现在这个模型那一组的额度。
+# 假 agy 的 agy_states 里 conv= 是 conversation_id、reply 是画以前往这个会话的库里加一次回复（Gemini 4 Neon，4.503 美元）、reply=old 是一小时以前的那一次，
+# ctx= / quota= / model= / usd= 是那几项；hold_after 让它画完状态栏以后会话还开着。用过的会话库最后删掉（后面的折合金额从没有它们开始）
 sla_d=$(ls -d "$H"/.cca/agy/accounts/alice-example-com-* 2>/dev/null); sla_id=$(basename "$sla_d")
 sla_set="$H/.gemini/antigravity-cli/settings.json"; cp "$sla_set" "$T/sla-settings.bak"; printf '{"theme": "dark"}' > "$sla_set"   # 共享的设置里不带用户自己的状态栏（10f2 留下的那一份先放一边，最后放回去）
 mv "$T/agy.log" "$T/sla-agy.keep"   # 这几次的日志单看（前面的用例数过 agy.log 里的行），完了接回原来的后面
-printf 'working conv=c-1\n' > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"
+printf 'working conv=c-1\n' > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"; printf none > "$T/agy_log"   # 回复不往日志里写会话 id：下面认账号的用例照日志认，别让这几次的落进它们的时间窗
 ( run CCA_COST_LINE= CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
 sl_bg=$!
 sl_wait "AGY-STATUSLINE rc=" "$T/agy.log"; sla_st=$(gj state); sla_doc=$(cat "$sla_d"/live/cli-*.json 2>/dev/null)
 rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
 sla_cmd=$(sed -n 's/^AGY-STATUSLINE-CMD //p' "$T/agy.log" | tail -n 1)
 sla_re="^\[ -x [^ ]+ \] && exec env CCA_TOOL=agy CCA_SELF=[^ ]+ [^ ]+ agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+; exec [^ ]+ _agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+\$"
-ok "agy：状态栏开着时 cca 的状态栏命令带上 --pid（cca 的进程号），辅助程序在时直接起它（不在时照旧经 cca）；agy 还没报过花费：状态栏上什么都不写，记下的那一份带 q，_gui state 里没有 cli.usd" 'printf "%s" "$sla_cmd" | grep -Eq "$sla_re" && grep -qx "AGY-STATUSLINE rc=0 out=" "$T/agy.log" && printf "%s" "$sla_doc" | jok "d[\"q\"] is True" && printf "%s" "$sla_st" | jok "[\"usd\" in a[\"cli\"] for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [False]"'
-printf 'working conv=c-2 usd=0.5\nidle conv=c-2 usd=1.75\n' > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"
+ok "agy：状态栏开着时 cca 的状态栏命令带上 --pid（cca 的进程号），辅助程序在时直接起它（不在时照旧经 cca）；还没回复过：只写本次 \$0（current_usage 是 null 不写上下文，没有额度不写 5h、周），记下的那一份不带 q，_gui state 里这个账号的 cli.usd 是 0" 'printf "%s" "$sla_cmd" | grep -Eq "$sla_re" && grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$0\\n" "$T/agy.log" && printf "%s" "$sla_doc" | jok "d.get(\"q\") is None and d[\"usd\"] == 0" && printf "%s" "$sla_st" | jok "[a[\"cli\"].get(\"usd\") for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [0]"'
+AGQ=0a9c0de0-0000-4000-8000-00000000a6c1; AGP=0a9c0de0-0000-4000-8000-00000000a6c0
+printf 'working conv=%s reply usd=9\nidle conv=%s reply=old ctx=14.24/1048576 quota=gemini-5h:0.9,gemini-weekly:0.59,3p-5h:0.7,3p-weekly:0.2 model=gemini-4-neon\nidle conv=%s model=claude-opus-5-5 quota=gemini-5h:0.9,gemini-weekly:0.59,3p-5h:0.7,3p-weekly:0.2\n' "$AGQ" "$AGQ" "$AGQ" > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"
 ( run CCA_COST_LINE= CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
 sl_bg=$!
-sl_wait 'out=本次 $1.25' "$T/agy.log"; sla_st=$(gj state)
+sl_wait 'out=本次 $4.50 · 5h 30% · 周 80%' "$T/agy.log"; sla_st=$(gj state)
 rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
-ok "agy：报了花费（cost.total_usd）就写本次，从这个会话第一次看到的合计算起（\$0 照写）；_gui state 里这个账号的 cli.usd 是 1.25；会话结束后记下的删掉" 'grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$0\\n" "$T/agy.log" && grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$1.25\\n" "$T/agy.log" && printf "%s" "$sla_st" | jok "[a[\"cli\"].get(\"usd\") for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [1.25]" && ! ls "$sla_d"/live/cli-*.json >/dev/null 2>&1'
-printf 'working conv=c-3 usd=2\nidle conv=c-3 usd=2.5\n' > "$T/agy_states"
+ok "agy：本次照会话库算（这次运行开始以后的回复按价格表：Gemini 4 Neon 100 万输入、10 万输出、2 万缓存读是 \$4.503；续接的会话以前的那一次不算；agy 自己报的 cost.total_usd 不用）；上下文照 agy 的 used_percentage（14.24% × 1048576），5h、周照这个模型那一组（Gemini 看 gemini-5h 10%、gemini-weekly 41%，Claude 看 3p-5h 30%、3p-weekly 80%）；_gui state 里这个账号的 cli.usd 是 4.503；会话结束后记下的删掉" 'grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$4.50\\n" "$T/agy.log" && grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$4.50 · 上下文 149K/1M 14% · 5h 10% · 周 41%\\n" "$T/agy.log" && grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$4.50 · 5h 30% · 周 80%\\n" "$T/agy.log" && printf "%s" "$sla_st" | jok "[a[\"cli\"].get(\"usd\") for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [4.503]" && ! ls "$sla_d"/live/cli-*.json >/dev/null 2>&1'
+printf 'working conv=%s reply\nidle conv=%s\n' "$AGP" "$AGP" > "$T/agy_states"
 sl_pty 'cca agy @alice' CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)"
-ok "agy 在真的终端里：会话结束时说一句本次花了多少（只说金额：agy 的状态栏不给 token）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$0.50" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
-cp "$T/sla-settings.bak" "$sla_set"; rm -rf "$sla_d/agy-turns"; rm -f "$T/agy_states" "$T/sla-settings.bak" "$T/sl.log" "$T/sl.done"
+ok "agy 在真的终端里：会话结束时说一句本次花了多少，带着几种 token（照会话库再读一遍到最后）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$4.50" "$T/sl.log" && grep -qF "输入 1M" "$T/sl.log" && grep -qF "输出 100K" "$T/sl.log" && grep -qF "缓存读 20K" "$T/sl.log"'
+cp "$T/sla-settings.bak" "$sla_set"; rm -rf "$sla_d/agy-turns"; rm -f "$T/agy_states" "$T/agy_log" "$T/sla-settings.bak" "$T/sl.log" "$T/sl.done" "$G/antigravity-cli/conversations/$AGQ.db" "$G/antigravity-cli/conversations/$AGP.db"
 cat "$T/agy.log" >> "$T/sla-agy.keep"; mv "$T/sla-agy.keep" "$T/agy.log"
 # 折合金额认账号（cost/agy.rs 的 Traces）：本次金额关着、折合金额开着时（这里是 run 默认带的 CCA_COST_LINE=off，加上 CCA_COST=）状态栏的命令带
 # --pid 进程号 --quiet：只记下这次用过的会话（状态栏 JSON 的 conversation_id，记在 live/cli-<进程号>.json 的 s 里、带 q），什么都不显示，agy 退出以后

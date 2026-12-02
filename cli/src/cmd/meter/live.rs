@@ -10,11 +10,11 @@
 //!                  "c0": 那时最后一条 cost-state（没有是 null）}},
 //!  "k": 挤出去的会话花的, "kick": 上次（或者排着的那次）叫手机那边更新的时间,
 //!  "hs": 这次运行在哪个远程会话里（会话的编号；不在会话宿主里的没有）,
-//!  "q": true（agy 还没报过花费，或者 `--quiet` 只记会话：记着起点，不说金额，agy.rs）, "f": {…}（Codex 读到哪了，codex.rs）}
+//!  "q": true（agy 的 `--quiet`、读不了会话库：只记会话，不说金额，agy.rs）, "f": {…}（Codex、agy 读到哪了，codex.rs、agy.rs）}
 //! ```
 //! 本次 = k + 各会话（l − b）之和：续接的会话一打开就带着以前的合计（实测 2.1.332），所以从这一次第一次看到的算起；一次运行里
-//! /clear、/resume 换了会话 id 的各算各的。Claude Code、agy 的状态栏给的是会话的合计（`record`），Codex 的是 cca 自己照会话记录
-//! 算的（codex.rs：b 是 0，l 是这次算到的）。托管的会话那一行照 hs 找自己的金额（session.rs 的 `cli_view`、remote 的 `list_doc`）。
+//! /clear、/resume 换了会话 id 的各算各的。Claude Code 的状态栏给的是会话的合计（`record`），Codex、agy 的是 cca 自己照会话记录、
+//! 会话库算的（codex.rs、agy.rs：b 是 0，l 是这次算到的）。托管的会话那一行照 hs 找自己的金额（session.rs 的 `cli_view`、remote 的 `list_doc`）。
 
 use crate::cmd::session::same_run;
 use crate::dict;
@@ -76,6 +76,16 @@ pub fn cents(usd: f64) -> i64 {
 /// 这次运行登记着（session.rs 的 `cli-<进程号>.json` 在）：登记不上、已经结束了的不记
 pub fn registered(dir: &str, pid: i64) -> bool {
     path::isfile(&path::join(dir, &format!("cli-{pid}.json")))
+}
+
+/// 这次运行开始的时候（会话的登记 cli-<进程号>.json 的 since）：cca 自己照会话记录算本次的（Codex、agy）只算这以后的请求。登记对不上、
+/// 没有是 None
+pub fn run_since(dir: &str, id: &str, pid: i64) -> Option<f64> {
+    let j = load_quiet(&path::join(dir, &format!("cli-{pid}.json")))?.as_dict()?;
+    if !same_run(&j, id, pid) {
+        return None;
+    }
+    num(&j, "since")
 }
 
 /// 这一次看到的会话 id 和合计并进记着的那一份（old：没有、对不上的是 None）：这个会话 id 第一次见时记下 first()（它没给 b 时 b 是
@@ -149,7 +159,7 @@ pub fn commit(dir: &str, pid: i64, old: Option<&Dict>, doc: &Dict, write: bool, 
                 doc.set("hs", h);
             }
         }
-        // 不说金额的（q：agy 还没报过花费，agy.rs）不叫；从不说到说了的要叫
+        // 不说金额的（q：agy 只记会话的，agy.rs）不叫；从不说到说了的要叫
         let shown = !doc.truthy("q") && old.is_none_or(|o| o.truthy("q") || cents(usd_of(o)) != cents(usd_of(doc)));
         let kick = if shown { due_kick(doc, now) } else { None };
         if save(dir, pid, doc).is_ok() {

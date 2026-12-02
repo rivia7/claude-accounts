@@ -112,7 +112,10 @@ pub fn run(a: &[String]) -> R<i32> {
 /// 1.5.18 给的那种 JSON（email 取 token 里的 id_token_email；plan_tier 取 $CCA_T/agy_plan_tier，conversation_title 取 $CCA_T/agy_title，
 /// 没有这个文件就不给）。状态变了 agy 就画一次：$CCA_T/agy_states 一行画一次（「状态 [ask] [task] [sub] [queued]」：ask 是
 /// tool_confirmation_pending 为 true，task 是 task_count 1，sub 是 subagents 里有一个在跑的，queued 是 pending_input_count 1），
-/// 没有这个文件画一次 idle；一行里还可以写 conv=会话 id（conversation_id）、usd=这个会话的合计（cost.total_usd：agy 报了花费时才有）。
+/// 没有这个文件画一次 idle；一行里还可以写 conv=会话 id（conversation_id）、usd=这个会话的合计（cost.total_usd：agy 照标价估的，cca 不用）、
+/// reply（画以前往这个会话的库里加一次回复，同 `reply`；reply=old 是一小时以前的那一次：续接的会话以前的）、ctx=百分比/窗口
+/// （context_window 的 used_percentage、context_window_size，current_usage 不是 null；不写时是 1.5.21 刚开始的样子：窗口 1048576、
+/// 用了 0、current_usage 是 null）、quota=桶:剩余比例[,桶:剩余比例]（quota 的 remaining_fraction）、model=模型（model 的 id、display_name）。
 /// agy.log 里记 AGY-STATUSLINE-CMD 命令（一次），每画一次记 AGY-STATUSLINE rc=退出码 out=输出（换行写成 \n）
 fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) -> R<()> {
     const ONE_SHOT: &[&str] = &["--version", "-p", "--print", "--prompt", "--help", "-h"];
@@ -157,6 +160,8 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
         let flags: Vec<&str> = words.collect();
         let ask = flags.contains(&"ask");
         let mut p = obj! { "cwd" => getcwd()?, "session_id" => "", "version" => "1.5.18", "product" => "antigravity", "agent_state" => state, "tool_confirmation_pending" => ask, "terminal_width" => 100 };
+        let fresh = r#"{"total_input_tokens": 0, "total_output_tokens": 0, "context_window_size": 1048576, "used_percentage": 0, "remaining_percentage": 100, "current_usage": null}"#;
+        set_item(&mut p, "context_window", json::parse(fresh).or_else(|_| fail("agy: context_window"))?)?;
         if flags.contains(&"task") {
             set_item(&mut p, "task_count", Value::from(1))?;
         }
@@ -168,13 +173,41 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
                 .or_else(|_| fail("agy: subagents"))?;
             set_item(&mut p, "subagents", sub)?;
         }
+        let mut conv = None;
         for f in &flags {
             if let Some(id) = f.strip_prefix("conv=") {
                 set_item(&mut p, "conversation_id", Value::from(id))?;
+                conv = Some(id.to_string());
             } else if let Some(u) = f.strip_prefix("usd=") {
                 let usd: f64 = u.parse().map_err(|_| Fail(format!("agy: usd={u} 不是数")))?;
                 set_item(&mut p, "cost", obj! { "total_usd" => usd })?;
+            } else if let Some(c) = f.strip_prefix("ctx=") {
+                let bad = || Fail(format!("agy: ctx={c}（写成 百分比/窗口）"));
+                let (pct, size) = c.split_once('/').ok_or_else(bad)?;
+                let (pct, size): (f64, i64) = (pct.parse().map_err(|_| bad())?, size.parse().map_err(|_| bad())?);
+                let used = (pct * size as f64 / 100.0).round() as i64;
+                let usage = obj! { "input_tokens" => 2, "output_tokens" => 0, "cache_creation_input_tokens" => 0, "cache_read_input_tokens" => used - 2 };
+                let cw = obj! { "total_input_tokens" => used, "total_output_tokens" => 0, "context_window_size" => size, "used_percentage" => pct, "remaining_percentage" => 100.0 - pct, "current_usage" => usage };
+                set_item(&mut p, "context_window", cw)?;
+            } else if let Some(q) = f.strip_prefix("quota=") {
+                let mut quota = obj! {};
+                for b in q.split(',') {
+                    let bad = || Fail(format!("agy: quota={q}（写成 桶:剩余比例,…）"));
+                    let (id, left) = b.split_once(':').ok_or_else(bad)?;
+                    let left: f64 = left.parse().map_err(|_| bad())?;
+                    let bucket =
+                        obj! { "remaining_fraction" => left, "reset_time" => utc_after(72.0), "reset_in_seconds" => 259200 };
+                    set_item(&mut quota, id, bucket)?;
+                }
+                set_item(&mut p, "quota", quota)?;
+            } else if let Some(m) = f.strip_prefix("model=") {
+                set_item(&mut p, "model", obj! { "id" => m, "display_name" => m })?;
             }
+        }
+        for f in flags.iter().filter(|f| **f == "reply" || **f == "reply=old") {
+            let Some(conv) = &conv else { return fail("agy: reply 要和 conv= 写在同一行") };
+            let ago = if *f == "reply=old" { 3600 } else { 0 };
+            reply_at(t, cli, conv, false, ago)?;
         }
         if let Some(e) = token.as_obj().and_then(|o| o.get("id_token_email")) {
             set_item(&mut p, "email", e.clone())?;
@@ -198,6 +231,11 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
 /// 名字），steps 一行（时间是现在，100 万输入、10 万输出、2 万缓存读：按 3 / 15 / 0.15 美元每百万折合 4.503 美元）。protobuf 的字段号、
 /// 日志里的那几句照 cli/src/cmd/cost/agy.rs
 fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
+    reply_at(t, cli, conv, acp, 0)
+}
+
+/// `reply`，回复的时间是 ago 秒以前（状态栏的 reply=old：续接的会话这次运行以前的回复）。回复 id 每次不一样（带着纳秒）
+fn reply_at(t: &str, cli: &str, conv: &str, acp: bool, ago: u64) -> R<()> {
     fn vint(mut x: u64, out: &mut Vec<u8>) {
         loop {
             let b = (x & 0x7f) as u8;
@@ -219,8 +257,9 @@ fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
         out.extend_from_slice(b);
     }
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let rid = format!("rid{}x{now}", std::process::id());
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let now = clock.as_secs() - ago;
+    let rid = format!("rid{}x{}", std::process::id(), clock.as_nanos());
     let mut usage = Vec::new();
     fint(1, 1532, &mut usage);
     fint(2, 1_000_000, &mut usage);

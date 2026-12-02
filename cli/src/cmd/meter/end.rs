@@ -1,7 +1,7 @@
 //! `session-end-line 账号 cca 的进程号`：会话结束后（工具退出了、删掉登记以前，bash 的 run_account）终端里那一句：这次花了多少、
 //! 几种 token 各多少（前面的「本次」是 bash 加的）。照状态栏的命令、Codex 的 notify 记下的算（live.rs）：没记下的（打印模式、--version
 //! 这些不画状态栏的，状态栏关着的、第三方 API 账号）、什么都没花的什么都不输出。Claude Code 的 token 数照会话记录里的 cost-state
-//! （`one`），Codex 的照会话记录里的每一次请求（meter/codex.rs），agy 的只有金额
+//! （`one`），Codex 的照会话记录里的每一次请求（meter/codex.rs），agy 的照会话库里的每一次回复（meter/agy.rs）
 
 use super::claude::{last_cost_state, CostState};
 use super::live;
@@ -25,8 +25,12 @@ pub fn cmd_session_end_line(args: &[String]) -> R<()> {
             let (usd, t) = super::codex::summary(&j);
             (usd, Some(t))
         }
-        // agy 只有金额（还没报过花费的不说：meter/agy.rs 的 q）
-        Kind::Claude | Kind::Agy => {
+        // agy：照会话库再读一遍到最后（meter/agy.rs），token 数是会话库里的；只记会话的（q）不说
+        Kind::Agy => {
+            let Some((usd, t)) = super::agy::finish(&dir, &id, pid) else { return Ok(()) };
+            (usd, Some(t))
+        }
+        Kind::Claude => {
             let Some(j) = live::load(&dir, &id, pid).filter(|j| !j.truthy("q")) else { return Ok(()) };
             summary(&j)
         }

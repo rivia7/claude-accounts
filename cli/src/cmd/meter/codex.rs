@@ -16,10 +16,9 @@
 use super::live;
 use crate::cmd::cost::codex_step;
 use crate::cmd::cost::fmt::Tokens;
-use crate::cmd::session::same_run;
 use crate::core::tool::{codex, Using};
 use crate::list;
-use crate::py::fs::{self, load_quiet};
+use crate::py::fs;
 use crate::py::json;
 use crate::py::obj::Dict;
 use crate::py::path;
@@ -39,7 +38,7 @@ const DEPTH_MAX: usize = 8;
 pub fn on_turn(id: &str, pid: i64, thread: &str) {
     let _u = Using::tool(codex());
     let Some(dir) = codex().account_dir(id) else { return };
-    let Some(since) = run_since(&dir, id, pid) else { return };
+    let Some(since) = live::run_since(&dir, id, pid) else { return };
     let old = live::load(&dir, id, pid);
     let now = time();
     let doc = update(old.as_ref(), id, pid, since, Some(thread), now, &sessions());
@@ -50,7 +49,7 @@ pub fn on_turn(id: &str, pid: i64, thread: &str) {
 /// 一次 notify 都没记下的是 None
 pub fn finish(dir: &str, id: &str, pid: i64) -> Option<Dict> {
     let old = live::load(dir, id, pid)?;
-    let since = run_since(dir, id, pid)?;
+    let since = live::run_since(dir, id, pid)?;
     Some(update(Some(&old), id, pid, since, None, time(), &sessions()))
 }
 
@@ -69,15 +68,6 @@ pub fn summary(doc: &Dict) -> (f64, Tokens) {
         }
     }
     (live::usd_of(doc), sum)
-}
-
-/// 这次运行开始的时候（会话的登记 cli-<进程号>.json 的 since）：登记对不上、没有是 None
-fn run_since(dir: &str, id: &str, pid: i64) -> Option<f64> {
-    let j = load_quiet(&path::join(dir, &format!("cli-{pid}.json")))?.as_dict()?;
-    if !same_run(&j, id, pid) {
-        return None;
-    }
-    live::num(&j, "since")
 }
 
 /// 接着读：在 root（`sessions`）下面找这次运行期间写过的会话记录（`find`），是这次的对话（以前 notify 说过的、这一次的 thread）和它们的

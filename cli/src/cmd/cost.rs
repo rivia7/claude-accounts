@@ -46,7 +46,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::sync::LazyLock;
 
-mod agy;
+pub(crate) mod agy;
 pub mod fmt;
 mod gap;
 mod review;

@@ -255,7 +255,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   起的 claude、codex、agy 不算，没经 cca 启动的也不算。cca 启动工具前在账号目录登记 `cli-<cca 的进程号>.json`，工具一退出就删；cca 被 `kill -9`、
   断电留下的登记，`state` 按进程号 + 进程的启动时间核对（对不上不算，也不删文件）。没有这个字段（旧版 cca）当作没有会话。
   `usd`、`usd_sessions`：这些会话里记下了花多少的（官方账号，`config.cost_line` 开着）这次合计花了多少美元（从这次启动算起：续接的会话不带以前的）、
-  是几个会话的。谁记的：Claude Code 是它自己按 API 标价算的、状态栏每次刷新时记；Antigravity 是它的状态栏给的花费（agy 还没报过花费的会话不算）；
+  是几个会话的。谁记的：Claude Code 是它自己按 API 标价算的、状态栏每次刷新时记；Antigravity 是 cca 照它的会话库、按 cca 的价格表折算的，状态栏每次刷新时记（读不了会话库时不算）；
   Codex 是 cca 照它的会话记录、按 cca 的价格表折算的，每回答完一轮记一次（后两个是新加的）。一个都没有时没有这两项（第三方 API 账号，状态栏关着，
   打印模式这些不画状态栏的）。App 在「在用」那句话后面写「本次 $x」。金额每变一分，cca 改写一次账号目录下的 `live/cli-<数字>.json`（见 1）。旧版 cca 没有这两项。
   `hosted`（新加的，旧版 cca 没有）：其中放在远程会话里运行的各花了多少，`{会话的编号: 美元}`（会话的编号是 9.1 的 `sessions[].id`；没有时不带）：
@@ -918,7 +918,7 @@ cca 问这个账号走的那台服务器（账号的 `hub`：给它的那个 Tea
 （`error`，`message` 说清楚），什么都不改。关掉折合金额以后（下一次统计时：会话结束、`cca usage` 时 cca 在后台起的那一次，或者 `cost sync`）、卸载 cca 时 cca 自己去掉这条 hook。现在开没开看 2.2 的 `unattributed.app_hook`。
 
 `cca cost line on|off`：cca 启动的会话（官方账号；第三方 API 账号的不显示）显示本次金额、上下文和额度：Claude Code 的状态栏里是本次金额、上下文（用了多少 token、占模型上限的百分比）和 5 小时 / 每周的额度、
-Antigravity 的是本次金额，用户自己配的状态栏接在后面；Codex 的底栏显示上下文和 5 小时 / 每周的额度，金额 cca 照会话记录算（2.2 的 `cli.usd`、`cli.hosted`）；
+Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度，用户自己配的状态栏接在后面；Codex 的底栏显示上下文和 5 小时 / 每周的额度，金额 cca 照会话记录算（2.2 的 `cli.usd`、`cli.hosted`）；
 会话结束时终端里也说一句这次花了多少。默认开：`off` 在 config.json 里写 `"cost_line": false`，`on` 去掉它；之后启动的会话才照它，开着的不变。
 不用同意；成了 `result` 的 `cost_line`（本来就是这样也是它），`message` 是给人看的那句话（折合金额关着时说一句开着也不显示），App 原样显示、再读一次 `state`。
 现在开没开看 2.2 的 `config.cost_line`；不带参数的 `cost line` 在终端里说现在开没开。

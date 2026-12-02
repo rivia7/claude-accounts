@@ -56,8 +56,9 @@ pub(super) const AGY_LOG_SAID: &[&str] = &[
 static SAID_RE: LazyLock<Re> = LazyLock::new(|| Re::new(&format!("(?:{})([0-9a-f-]{{36}})", AGY_LOG_SAID.join("|"))));
 /// 日志的名字（agy 起来时的本地时间）在运行开始以前这么多秒以内也算这次的
 const LOG_SLACK: f64 = 5.0;
-/// 对不上账号的回复在这么久以内先不算（agy 的日志隔一会儿才写盘，正在运行的那次可能还没写下会话 id）
-const AGY_DEFER: f64 = 600.0;
+/// 对不上账号的回复在这么久以内先不算（agy 的日志隔一会儿才写盘，正在运行的那次可能还没写下会话 id）；新写的一步也是这么久以内
+/// 先不跳过（还没写完的可能还会添上用量：meter/agy.rs 也照它）
+pub(crate) const AGY_DEFER: f64 = 600.0;
 /// 一份日志最多读这么多（只找会话 id）
 const AGY_LOG_MAX: u64 = 32 << 20;
 /// 一次运行最多记这么多个会话 id
@@ -443,7 +444,7 @@ fn run_who<'a>(runs: &'a [Run], conv: &str, ts: f64) -> Option<&'a str> {
 
 /// 共享的会话库：[(路径, 会话 id)]
 pub(super) fn agy_files() -> Vec<(String, String)> {
-    let dir = path::join_all(&[&agy().master, "antigravity-cli", "conversations"]);
+    let dir = conv_dir();
     let mut out: Vec<(String, String)> = visible(&dir)
         .into_iter()
         .filter_map(|n| {
@@ -455,8 +456,18 @@ pub(super) fn agy_files() -> Vec<(String, String)> {
     out
 }
 
+/// 会话库都在这个目录里（共享的 ~/.gemini/antigravity-cli/conversations：cca 的各个 agy 账号经链接共用）
+pub(crate) fn conv_dir() -> String {
+    path::join_all(&[&agy().master, "antigravity-cli", "conversations"])
+}
+
+/// 目录 dir 里会话 conv 的库（<会话 id>.db）；会话 id 样子不对的是 None
+pub(crate) fn conv_db(dir: &str, conv: &str) -> Option<String> {
+    CONV_RE.matches(conv).then(|| path::join(dir, &format!("{conv}.db")))
+}
+
 /// 库和它的 -wal 的大小、修改时间（没变就不读）
-fn stamp(p: &str) -> Option<String> {
+pub(crate) fn stamp(p: &str) -> Option<String> {
     let st = std::fs::metadata(p).ok()?;
     let wal = std::fs::metadata(format!("{p}-wal")).ok();
     Some(format!(
@@ -493,6 +504,34 @@ fn query(db: &str, script: &str) -> Option<String> {
         }
     }
     run(&format!("file:{}?immutable=1", uri_path(db)))
+}
+
+/// 系统的 sqlite3 在不在（PATH 上有可执行的那一个）：没有时读不了会话库（Linux 上可能没装），状态栏里的本次金额不知道
+pub(crate) fn have_sqlite3() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p)
+            .any(|d| std::fs::metadata(d.join("sqlite3")).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    })
+}
+
+/// 会话库里新写的几行（只读，`query`）：gen_metadata 里 idx 大于 g0 的（每次请求一行，带模型名：`gen_model`）、steps 里 idx 大于 s0 的
+/// （每一步的 metadata：`step_reply`），各按 idx 排好。返回 (读到多少字节, [(是 gen_metadata 的那一行, idx, 内容)])；读不了是 None
+pub(crate) fn new_rows(db: &str, g0: i64, s0: i64) -> Option<(usize, Vec<(bool, i64, Vec<u8>)>)> {
+    let script = format!(
+        ".mode list\nselect 'g', idx, hex(data) from gen_metadata where idx > {g0} order by idx;\n\
+         select 's', idx, hex(metadata) from steps where idx > {s0} order by idx;\n"
+    );
+    let out = query(db, &script)?;
+    let rows = out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '|');
+            let (kind, idx, h) = (parts.next()?, parts.next().and_then(text::to_int)?, parts.next()?);
+            Some((kind == "g", idx, unhex(h)?))
+        })
+        .collect();
+    Some((out.len(), rows))
 }
 
 fn unhex(h: &str) -> Option<Vec<u8>> {
@@ -534,27 +573,18 @@ impl CostScan {
                 continue;
             }
             let (s0, g0) = (cur.at("s").as_int().unwrap_or(-1), cur.at("g").as_int().unwrap_or(-1));
-            let script = format!(
-                ".mode list\nselect 'g', idx, hex(data) from gen_metadata where idx > {g0} order by idx;\n\
-                 select 's', idx, hex(metadata) from steps where idx > {s0} order by idx;\n"
-            );
-            let Some(out) = query(&p, &script) else {
+            let Some((bytes, rows)) = new_rows(&p, g0, s0) else {
                 cur.set("st", now_stamp); // 读不了（不是 agy 的库、没装 sqlite3）：库变了再试
                 continue;
             };
             self.files += 1;
-            self.bytes += out.len() as i64;
+            self.bytes += bytes as i64;
             // 每个会话的用量：一个库是一个会话（不知道工作目录）
             self.sess_open("agy", Some(&conv));
             // hold：第一个还拿不准的那一步（新写的、还认不出账号或模型的）：后面的照样算（同一个回复去重），进度只推到它前面
             let (mut g, mut s, mut hold) = (g0, s0, None::<i64>);
-            for line in out.lines() {
-                let mut parts = line.splitn(3, '|');
-                let (Some(kind), Some(idx), Some(h)) = (parts.next(), parts.next().and_then(text::to_int), parts.next()) else {
-                    continue;
-                };
-                let Some(data) = unhex(h) else { continue };
-                if kind == "g" {
+            for (gen, idx, data) in rows {
+                if gen {
                     if let Some((id, name)) = gen_model(&data) {
                         models.set(id.to_string(), name);
                     }
@@ -601,11 +631,10 @@ impl CostScan {
     }
 }
 
+/// 测试用：照 agy 1.5.x 的样子写 protobuf、会话库（字段号同上面读的；假 agy 的 `reply` 是同一个样子），meter/agy.rs 的测试也用
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn vint(mut x: u64, out: &mut Vec<u8>) {
+pub(crate) mod fake {
+    pub fn vint(mut x: u64, out: &mut Vec<u8>) {
         loop {
             let b = (x & 0x7f) as u8;
             x >>= 7;
@@ -616,15 +645,76 @@ mod tests {
             out.push(b | 0x80);
         }
     }
-    fn fint(n: u32, x: u64, out: &mut Vec<u8>) {
+    pub fn fint(n: u32, x: u64, out: &mut Vec<u8>) {
         vint(u64::from(n) << 3, out);
         vint(x, out);
     }
-    fn fbytes(n: u32, b: &[u8], out: &mut Vec<u8>) {
+    pub fn fbytes(n: u32, b: &[u8], out: &mut Vec<u8>) {
         vint((u64::from(n) << 3) | 2, out);
         vint(b.len() as u64, out);
         out.extend_from_slice(b);
     }
+
+    /// 一次模型回复（rid 要 8 到 128 个字：`reply_of` 认的样子）
+    pub struct Reply<'a> {
+        pub model: u64,
+        pub name: &'a str,
+        pub ts: u64,
+        pub inp: u64,
+        pub out: u64,
+        pub cr: u64,
+        pub rid: &'a str,
+    }
+
+    /// 往会话库 db（没有就建上）里加几次回复：每次先是用户输入的那一步（只有时间），再是 gen_metadata 一行（模型编号、名字）和
+    /// 回复的那一步（时间、用量）。用系统的 sqlite3
+    pub fn add(db: &str, replies: &[Reply]) {
+        use std::io::Write;
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
+        let mut sql = String::from(
+            "create table if not exists steps (idx integer primary key, step_type integer not null default 0, status integer not null default 0, metadata blob);\n\
+             create table if not exists gen_metadata (idx integer primary key, data blob, size integer not null default 0);\n",
+        );
+        for r in replies {
+            let mut usage = Vec::new();
+            fint(1, r.model, &mut usage);
+            fint(2, r.inp, &mut usage);
+            fint(3, r.out, &mut usage);
+            fint(5, r.cr, &mut usage);
+            fbytes(7, r.rid.as_bytes(), &mut usage);
+            let (mut at, mut user, mut step) = (Vec::new(), Vec::new(), Vec::new());
+            fint(1, r.ts, &mut at);
+            fbytes(1, &at, &mut user);
+            fbytes(1, &at, &mut step);
+            fbytes(9, &usage, &mut step);
+            let (mut inner, mut gen) = (Vec::new(), Vec::new());
+            fbytes(4, &usage, &mut inner);
+            fbytes(19, r.name.as_bytes(), &mut inner);
+            fbytes(1, &inner, &mut gen);
+            sql += &format!(
+                "insert into steps (step_type, status, metadata) values (14, 3, X'{}');\n\
+                 insert into gen_metadata (data) values (X'{}');\n\
+                 insert into steps (step_type, status, metadata) values (15, 3, X'{}');\n",
+                hex(&user),
+                hex(&gen),
+                hex(&step)
+            );
+        }
+        let mut child = std::process::Command::new("sqlite3")
+            .arg(db)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("sqlite3");
+        child.stdin.take().unwrap().write_all(sql.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success(), "sqlite3 写不了 {db}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::{fbytes, fint};
+    use super::*;
 
     pub fn usage(model: u64, rid: &str) -> Vec<u8> {
         let mut u = Vec::new();
