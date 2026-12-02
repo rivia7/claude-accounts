@@ -521,8 +521,8 @@ helper_unpack() {   # helper_unpack 目标 SHA-256 目录：第一次用（或�
 helper_find || exit 1
 # cca 启动的 agy 会话里状态栏的命令（经 --settings 带上的，见辅助程序的 agy_launch_args）：agy 刷新状态栏时用 sh -c 起它，最多 300 毫秒
 # 一次，所以找到辅助程序就交给它、不往下读整个脚本（经 sh -c 起一次约 24 毫秒，读完整个脚本再交是 40 毫秒；新写的命令在辅助程序在时
-# 直接起它，连这里也不经过，见 meter.rs 的 status_command：这里留给以前开着的会话和辅助程序被清掉的时候）。stdin 是 agy 给的 JSON：记下里面的套餐；带着 --pid 时输出本次金额
-# （meter/agy.rs）；--then 带着用户自己的状态栏命令时接着运行它
+# 直接起它，连这里也不经过，见 meter.rs 的 status_command：这里留给以前开着的会话和辅助程序被清掉的时候）。stdin 是 agy 给的 JSON：记下里面的套餐；带着 --pid 时记下用过的会话、输出本次金额
+# （meter/agy.rs；再带 --quiet 时只记会话、不输出：折合金额靠它认账号）；--then 带着用户自己的状态栏命令时接着运行它
 [ "${1:-}" != _agy-statusline ] || { shift; CCA_TOOL=agy CCA_SELF="$SELF" exec "$HELPER" agy-statusline "$@"; }
 # cca 启动的 Claude Code 会话里状态栏的命令（经 --settings 带上的，见辅助程序的 meter/claude.rs）：每次回复以后 Claude Code 都用 bash 起它，
 # 所以同样找到辅助程序就交给它（辅助程序在时命令直接起它，不经过这里）。stdin 是状态栏的 JSON：记下这次会话花了多少，输出本次金额和

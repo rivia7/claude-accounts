@@ -774,7 +774,7 @@ fn statusline_for(user: Option<&V>, args: &[String]) -> Option<Dict> {
 /// - 干活的会话（交互的、打印模式：`agy_agent`）带上 permissions：用户自己的那一份，deny 加上 ~/.cca 里的登录凭证（guard.rs 的
 ///   `agy_permissions`）
 /// - 交互的会话再带上 cca 的状态栏命令（statusLine），用来记下套餐：agy 1.5 的登录文件里没有档位了，只有状态栏的 JSON 里有（plan_tier）；
-///   状态栏开着时它还显示本次金额
+///   本次金额开着时它还显示本次金额；折合金额开着时都记下这次用过的会话（`--pid`、`--quiet`，见 `cmd_agy_statusline`）
 ///
 /// 自己带了 --settings 的什么都不加（用户的那一份原样生效），说一句；共享的 settings.json 读不了、不是 JSON 对象时也不加（不知道
 /// 用户配了什么，别把它的状态栏、权限盖掉），说一句
@@ -796,11 +796,17 @@ pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<Strin
     };
     let out = Dict::new();
     if agy_takes_statusline(args) {
-        // 会话标记：这一次启动（一个 agy 进程）的状态记在它名下（`agy_turn`：和上一次比才看得出做完了）。状态栏开着时再带上
-        // --pid 和 cca 的进程号：状态栏里显示本次金额（meter/agy.rs）
+        // 会话标记：这一次启动（一个 agy 进程）的状态记在它名下（`agy_turn`：和上一次比才看得出做完了）。折合金额开着时再带上
+        // --pid 和 cca 的进程号：记下这次用过的会话（折合金额靠它认出账号，cost/agy.rs）和本次金额，状态栏里显示「本次 $x」
+        // （meter/agy.rs）；本次金额关着时再加 --quiet：只记会话、什么都不显示
         let mut sl = vec![acct_id(key, agy()), token_hex(8)];
-        if let Some(pid) = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on()) {
-            sl.extend(["--pid".to_string(), pid.to_string()]);
+        if let Some(pid) = crate::cmd::meter::run_pid() {
+            use crate::cmd::meter::Meter;
+            match crate::cmd::meter::meter_mode() {
+                Meter::Show => sl.extend(["--pid".to_string(), pid.to_string()]),
+                Meter::Record => sl.extend(["--pid".to_string(), pid.to_string(), "--quiet".to_string()]),
+                Meter::Off => {}
+            }
         }
         if let Some(line) = statusline_for(user.get("statusLine").as_ref(), &sl) {
             out.set("statusLine", line);
@@ -819,20 +825,22 @@ pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<Strin
     (vec!["--settings".to_string(), json::dumps(&V::Dict(out), json::LINE)], said)
 }
 
-/// `cca _agy-statusline 账号目录名 会话标记 [--pid cca 的进程号] [--then 命令]`：cca 启动的 agy 交互会话里状态栏的命令（`agy_launch_args`
+/// `cca _agy-statusline 账号目录名 会话标记 [--pid cca 的进程号 [--quiet]] [--then 命令]`：cca 启动的 agy 交互会话里状态栏的命令（`agy_launch_args`
 /// 经 --settings 交给 agy；辅助程序在时 agy 直接起 `agy-statusline`，参数一样）。状态变了 agy 就用 sh -c 起它，JSON 从 stdin 进（1.5.18：
 /// 最多 300 毫秒一次，5 秒不完就杀掉，连着 30 次失败就不再起）：里面的 plan_tier（套餐的叫法）连同 email 记进账号目录（`plan_note`），
 /// 和这个会话上一次的状态比、该推的通知推出去（`agy_turn`）。
-/// - 没有 --pid（状态栏关着、换版本以前启动的会话）：自己什么都不输出。--then 是用户自己的状态栏命令：用同一份 JSON 接着运行它，它的
+/// - 没有 --pid（`meter_mode` 是 Off：折合金额关着、这一次 CCA_COST=off；换版本以前启动的会话）：自己什么都不输出。--then 是用户自己的状态栏命令：用同一份 JSON 接着运行它，它的
 ///   输出和退出码就是这一次的（agy 照它画状态栏）
-/// - 带着 --pid：记下这次运行花了多少（meter/agy.rs），输出「本次 $x」；用户自己的状态栏的输出接在后面（第一行接在同一行，`│` 隔开，
-///   meter.rs 的 `join`；它失败了、超过 4 秒只显示 cca 的），总是成功
+/// - 带着 --pid：记下这次运行用过的会话、花了多少（meter/agy.rs），输出「本次 $x」；用户自己的状态栏的输出接在后面（第一行接在同一行，
+///   `│` 隔开，meter.rs 的 `join`；它失败了、超过 4 秒只显示 cca 的），总是成功
+/// - 带着 --pid … --quiet（本次金额关着）：只记下这次运行用过的会话（折合金额认账号用，cost/agy.rs），金额不记；输出、退出码和没有
+///   --pid 的一样
 ///
 /// 也认没有会话标记的（3.7.6 以前启动、还开着的会话）：只记套餐
 fn cmd_agy_statusline(args: &[String]) -> R<()> {
-    arity("cmd_agy_statusline", args, 1, 6)?;
+    arity("cmd_agy_statusline", args, 1, 7)?;
     let Some(a) = SlArgs::of(args) else {
-        return die("用法：cca _agy-statusline 账号目录名 会话标记 [--pid 进程号] [--then 命令]");
+        return die("用法：cca _agy-statusline 账号目录名 会话标记 [--pid 进程号 [--quiet]] [--then 命令]");
     };
     // SAFETY: 只是问 fd 0 是不是终端（手动运行时不等输入）
     let tty = unsafe { libc::isatty(0) } == 1;
@@ -848,11 +856,11 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
                 }
             }
             if let Some(pid) = a.pid {
-                usd = crate::cmd::meter::agy::meter(&dir, a.id, pid, &d, time());
+                usd = crate::cmd::meter::agy::meter(&dir, a.id, pid, &d, time(), !a.quiet);
             }
         }
     }
-    if a.pid.is_some() {
+    if a.pid.is_some() && !a.quiet {
         let ours = crate::cmd::cost::fmt::segment(usd, None, None);
         let input = (!tty).then_some(raw.as_slice());
         let theirs = a.then.and_then(|cmd| crate::cmd::meter::run_user("sh", cmd, input, crate::cmd::meter::agy::USER_WAIT));
@@ -871,19 +879,21 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
     }
 }
 
-/// 状态栏命令的参数：账号目录名 [会话标记] [--pid 进程号] [--then 命令]
+/// 状态栏命令的参数：账号目录名 [会话标记] [--pid 进程号 [--quiet]] [--then 命令]
 #[derive(Debug, PartialEq)]
 struct SlArgs<'a> {
     id: &'a str,
     run: Option<&'a str>,
     pid: Option<i64>,
+    /// --quiet：只记会话，不记金额、不显示（本次金额关着）
+    quiet: bool,
     then: Option<&'a str>,
 }
 
 impl<'a> SlArgs<'a> {
     fn of(args: &'a [String]) -> Option<SlArgs<'a>> {
         let (id, mut rest) = args.split_first()?;
-        let mut a = SlArgs { id, run: None, pid: None, then: None };
+        let mut a = SlArgs { id, run: None, pid: None, quiet: false, then: None };
         if let Some((run, more)) = rest.split_first().filter(|(r, _)| !r.starts_with("--")) {
             a.run = Some(run);
             rest = more;
@@ -892,6 +902,12 @@ impl<'a> SlArgs<'a> {
             if flag == "--pid" {
                 a.pid = Some(pid.parse::<i64>().ok().filter(|p| *p > 1)?);
                 rest = more;
+                if let [quiet, more @ ..] = rest {
+                    if quiet == "--quiet" {
+                        a.quiet = true;
+                        rest = more;
+                    }
+                }
             }
         }
         match rest {
@@ -1582,18 +1598,29 @@ mod tests {
         let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let of = |a: &[&str]| {
             let v = s(a);
-            SlArgs::of(&v).map(|x| (x.id.to_string(), x.run.map(str::to_string), x.pid, x.then.map(str::to_string)))
+            SlArgs::of(&v).map(|x| (x.id.to_string(), x.run.map(str::to_string), x.pid, x.then.map(str::to_string), x.quiet))
         };
         let some = |id: &str, run: Option<&str>, pid: Option<i64>, then: Option<&str>| {
-            Some((id.to_string(), run.map(str::to_string), pid, then.map(str::to_string)))
+            Some((id.to_string(), run.map(str::to_string), pid, then.map(str::to_string), false))
         };
+        let quiet = |then: Option<&str>| Some(("a".to_string(), Some("r".to_string()), Some(42), then.map(str::to_string), true));
         assert_eq!(of(&["a"]), some("a", None, None, None));
         assert_eq!(of(&["a", "--then", "x"]), some("a", None, None, Some("x")));
         assert_eq!(of(&["a", "r"]), some("a", Some("r"), None, None));
         assert_eq!(of(&["a", "r", "--then", "x"]), some("a", Some("r"), None, Some("x")));
         assert_eq!(of(&["a", "r", "--pid", "42"]), some("a", Some("r"), Some(42), None));
         assert_eq!(of(&["a", "r", "--pid", "42", "--then", "x"]), some("a", Some("r"), Some(42), Some("x")));
-        for bad in [&["a", "r", "--pid", "1"][..], &["a", "r", "--pid", "x"], &["a", "r", "--then"], &["a", "r", "x", "y"]] {
+        assert_eq!(of(&["a", "r", "--pid", "42", "--quiet"]), quiet(None));
+        assert_eq!(of(&["a", "r", "--pid", "42", "--quiet", "--then", "x"]), quiet(Some("x")));
+        for bad in [
+            &["a", "r", "--pid", "1"][..],
+            &["a", "r", "--pid", "x"],
+            &["a", "r", "--then"],
+            &["a", "r", "x", "y"],
+            &["a", "r", "--quiet"],
+            &["a", "r", "--quiet", "--pid", "42"],
+            &["a", "r", "--pid", "42", "--quiet", "--quiet"],
+        ] {
             assert_eq!(of(bad), None, "{bad:?}");
         }
     }

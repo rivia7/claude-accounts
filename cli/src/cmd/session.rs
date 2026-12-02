@@ -459,7 +459,7 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
             // agy：cca 没来得及记下的那次运行（被 kill -9、远程会话里关了终端）先补记，折合金额靠它认出账号（cost/agy.rs）
             if t().kind == Kind::Agy && !alive {
                 if let Some(since) = j.and_then(|j| j.get("since")).and_then(|s| s.as_num()) {
-                    crate::cmd::cost::agy_record_run(&d, *p, since, None);
+                    crate::cmd::cost::agy_record_run(key, *p, since, None);
                 }
             }
             let _ = std::fs::remove_file(file);

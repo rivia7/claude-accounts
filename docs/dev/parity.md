@@ -73,7 +73,7 @@
 - **Antigravity 的第三方 API 账号**：`api_problems` 拒收对象，`AGY_INHERITED_RE` 挡着 `GEMINI_*`、`GOOGLE_API_KEY`。agy 要是只从环境变量读 key，就违反「密钥绝不进命令行和环境变量」：先核实它有没有像 Claude 的 `apiKeyHelper`、Codex 的 `auth.command` 那样从命令里拿 key 的办法，有才做
 - **Antigravity 记下的 key 经 Team 同步**：派生密钥要一个只有登录了这个账号的设备才知道的身份（`Tool.share_ident`：Claude 的 `accountUuid`、Codex 的 `chatgpt_user_id`）；agy 的登录文件里 cca 只读邮箱、不碰 token，没有这样的身份（presence.md）
 - **Antigravity 的重置额度**：Google 没有重置次数（`limit-resets` 回 `unsupported`）
-- **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
+- **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号；同一个账号同一秒起的几个 agy 共用一份日志、互相盖掉，交互的会话靠状态栏记下的会话补上，打印模式、ACP 只能靠日志里剩下的）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补
 - **Codex 底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；0.172 的实验功能「自定义状态栏」（`tui.status_line_provider`）要一个 MCP 服务，画出来的整个顶掉用户选的那几项。cca 只加 5 小时、每周的额度，金额照会话记录算、在 App、手机、`cca remote list` 和结束时那一句里说（cost.md「状态栏里的本次金额」）。等 Codex 的底栏能接外部命令再补

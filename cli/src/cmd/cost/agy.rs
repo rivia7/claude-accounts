@@ -9,22 +9,51 @@
 //! 回复按会话 id + 回复 id 去重（种类 a）。
 //!
 //! 是哪个账号的：会话库里没有账号的信息。cca agy 启动的每一次运行，agy 退出以后 cca 在账号目录的 agy-sessions.jsonl 记一行
-//! {"at": 开始, "end": 结束, "pid": cca 的进程号, "convs": [这次运行用过的会话 id]}（agy-session-end）；会话 id 取这个账号自己的
-//! 日志（账号目录里 gemini/antigravity-cli/log/cli-<本地时间>.log，各账号不共用；名字里的时间在这次运行里的那几份）里
-//! Created conversation、Streaming conversation 那几句。没记上结束的（cca 被 kill -9、远程会话里关了终端）：下一次这个账号的
-//! session-open 清掉旧登记时补记（结束取那几份日志最后的修改时间），统计时还在的登记（还在运行的、没补记的）照同样的办法现算。
+//! {"at": 开始, "end": 结束, "pid": cca 的进程号, "convs": [这次运行用过的会话 id], "v": AGY_RUN_V}（agy-session-end）。会话 id 有
+//! 两处来源（`Traces`）：状态栏记下的（交互的会话里 cca 的状态栏命令把 agy 给的 conversation_id 记进 live/cli-<进程号>.json，本次金额
+//! 关着时也记，meter/agy.rs）；这个账号自己的日志（账号目录里 gemini/antigravity-cli/log/ 下的 cli-<本地时间>.log、
+//! acp-server-<本地时间>-<进程号>.log，各账号不共用；名字里的时间在这次运行里的那几份）里说到会话 id 的那几句（AGY_LOG_SAID）。日志
+//! 一秒一份、名字里没有进程号：同一个账号同一秒起的几个 agy 写的是同一份、各写各的位置，互相覆盖（真的见过：夜里一起起的几个），
+//! 有的会话 id 只在状态栏记下的里有；打印模式、ACP 没有状态栏，只能靠日志。没记上结束的（cca 被 kill -9、远程会话里关了终端）：
+//! 下一次这个账号的 session-open 清掉旧登记时补记（结束取日志、记下的那一份最后的修改时间），统计时还在的登记（还在运行的、没补记的）
+//! 照同样的办法现算；以前的 cca 记的（v 比 AGY_RUN_V 小）统计时照现在的规矩再认一遍（`recorded_runs`）。
 //! 一条回复的时间落在某个账号的某次运行里（前后各 2 秒余量）、那次运行用过这个会话，就是那个账号的（身份 agy:<邮箱>）；不经 cca
 //! 启动的 agy（日志在 ~/.gemini 里）对不上，记成认不出账号。agy 的日志隔一会儿才写盘：对不上的回复在 AGY_DEFER 以内先不算，
 //! 下次再看。
 
 use super::*;
+use crate::cmd::meter::live;
+use crate::core::base::RO;
+use crate::core::model::acct_id;
 use crate::core::tool::agy;
 use crate::py::fs::listdir_sorted;
 use crate::py::proc::{Cmd as Proc, Out};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// 账号目录里记 agy 运行的文件（agy-session-end、session-open 写，统计时读）
 pub const AGY_RUNS: &str = "agy-sessions.jsonl";
+/// 记下的一行的版本（v）：比它小的（以前的 cca 记的没有 v）是照以前的规矩认的会话 id，统计时照现在的规矩再认一遍（`recorded_runs`）。
+/// 改了认会话 id 的规矩（AGY_LOG_NAME、AGY_LOG_SAID、状态栏记下的那一份）把它加一，同时改 COST_BUILD（以前算过的回复才会按新认出的
+/// 重新认账号）：`agy_log_rules_pinned` 和 cost.rs 的 `price_tables_pinned_to_build` 守着
+pub(super) const AGY_RUN_V: i64 = 2;
+/// agy 的日志：cli-<本地时间>.log（交互的、打印模式的；一秒一份，名字里没有进程号）、acp-server-<本地时间>-<进程号>.log（ACP）；
+/// acp-login-…（cca 登录时起的）不算
+pub(super) const AGY_LOG_NAME: &str =
+    r"^(?:cli|acp-server)-([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})(?:-[0-9]+)?\.log$";
+/// 日志里说到会话 id 的那几句（会话 id 紧跟在后面；agy 1.5.x 的写法）。几个 agy 互相覆盖了同一份日志时，开头那几句（一次运行只说一次）
+/// 常被盖掉，后面几句（每发一条消息都说）多半留得下来。不认 found conversation（找会话、列会话时说的，可能是别的账号用的）
+pub(super) const AGY_LOG_SAID: &[&str] = &[
+    "Created conversation ",                    // 新开一个会话
+    "Streaming conversation ",                  // 续接
+    "conversation update stream for ",          // 续接
+    "Stream goroutine exited for ",             // 一轮做完
+    "Sending user message to conversation ",    // 发一条消息
+    "Forwarding user message to conversation ", // 发一条消息
+    "cascade_id:",                              // 发一条消息的耗时：map[… cascade_id:<id> …]
+    "cascade_id=\"",                            // 取消、回退：CancelCascadeInvocation requested: cascade_id="<id>"
+];
+/// AGY_LOG_SAID 的哪一句后面跟着会话 id
+static SAID_RE: LazyLock<Re> = LazyLock::new(|| Re::new(&format!("(?:{})([0-9a-f-]{{36}})", AGY_LOG_SAID.join("|"))));
 /// 日志的名字（agy 起来时的本地时间）在运行开始以前这么多秒以内也算这次的
 const LOG_SLACK: f64 = 5.0;
 /// 对不上账号的回复在这么久以内先不算（agy 的日志隔一会儿才写盘，正在运行的那次可能还没写下会话 id）
@@ -191,56 +220,121 @@ fn log_dir(dir: &str) -> String {
     path::join_all(&[dir, agy().sub, "antigravity-cli", "log"])
 }
 
-/// cli-20261124_215602.log → 那个本地时间
+/// 日志的名字（AGY_LOG_NAME）→ 名字里的本地时间（agy 起来的时候）；不是 agy 的日志是 None
 fn log_time(name: &str) -> Option<f64> {
-    let m = re!(r"^cli-([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})\.log$").match_(name)?;
+    let m = re!(AGY_LOG_NAME).match_(name)?;
     let n = |i: usize| m.g(i).parse::<i32>().ok();
     Some(mktime(n(1)?, n(2)?, n(3)?, n(4)?, n(5)?, n(6)?, -1))
 }
 
-/// 账号目录 dir 里在 [since, until] 起来的 agy 的日志：(用过的会话 id, 那几份日志最后的修改时间)
-pub fn run_convs(dir: &str, since: f64, until: f64) -> (Vec<String>, Option<f64>) {
-    let ld = log_dir(dir);
-    let (mut convs, mut last): (Vec<String>, Option<f64>) = (Vec::new(), None);
-    for name in listdir_sorted(&ld).unwrap_or_default() {
-        let Some(at) = log_time(&name) else { continue };
-        if at < since - LOG_SLACK || at > until + LOG_SLACK {
-            continue;
-        }
-        let p = path::join(&ld, &name);
-        let Ok(f) = std::fs::File::open(&p) else { continue };
-        let Ok(st) = f.metadata() else { continue };
-        if !st.is_file() {
-            continue;
-        }
-        let mt = shutil::st_mtime(&st);
-        last = Some(last.map_or(mt, |l: f64| l.max(mt)));
-        let mut raw = Vec::new();
-        if f.take(AGY_LOG_MAX).read_to_end(&mut raw).is_err() {
-            continue;
-        }
-        let body = String::from_utf8_lossy(&raw);
-        for m in
-            re!(r"(?:Created conversation|Streaming conversation|conversation update stream for) ([0-9a-f-]{36})").finditer(&body)
-        {
-            let c = m.g(1);
-            if CONV_RE.matches(c) && convs.len() < AGY_CONVS_MAX && !convs.iter().any(|x| x == c) {
-                convs.push(c.to_string());
-            }
-        }
-    }
-    (convs, last)
+/// 一段日志里说到的会话 id（AGY_LOG_SAID 的那几句后面的；样子不对的不要：被别的 agy 盖掉了半截的），按先后、不重复，最多 AGY_CONVS_MAX 个
+fn said(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    add_convs(&mut out, SAID_RE.finditer(body).iter().map(|m| m.g(1).to_string()));
+    out
 }
 
-/// 记一次运行（agy 退出以后；没记上的由下一次 session-open 补）：会话 id 从这次的日志里取
-pub fn record_run(dir: &str, pid: i64, since: f64, end: Option<f64>) {
-    let until = end.unwrap_or_else(time);
-    let (convs, last) = run_convs(dir, since, until);
-    // 没记上结束的：结束取日志最后的修改时间（一份都没有：这次没真正运行起来，没有要记的）
-    let Some(end) = end.or(last) else { return };
-    let rec = dict! { "at" => since, "end" => end.max(since), "pid" => pid, "convs" => convs.into_iter().map(V::from).collect::<Vec<V>>() };
+/// 会话 id 并进 convs：样子不对的、已经有的不要，最多 AGY_CONVS_MAX 个
+fn add_convs(convs: &mut Vec<String>, more: impl IntoIterator<Item = String>) {
+    for c in more {
+        if convs.len() >= AGY_CONVS_MAX {
+            return;
+        }
+        if CONV_RE.matches(&c) && !convs.contains(&c) {
+            convs.push(c);
+        }
+    }
+}
+
+/// 一份日志：(修改时间, 说到的会话 id)；打不开、不是普通文件是 None，读不了的当没说到
+fn read_log(p: &str) -> Option<(f64, Vec<String>)> {
+    let f = std::fs::File::open(p).ok()?;
+    let st = f.metadata().ok().filter(|st| st.is_file())?;
+    let mut raw = Vec::new();
+    let convs = match f.take(AGY_LOG_MAX).read_to_end(&mut raw) {
+        Ok(_) => said(&String::from_utf8_lossy(&raw)),
+        Err(_) => Vec::new(),
+    };
+    Some((shutil::st_mtime(&st), convs))
+}
+
+/// 一个 agy 账号留下的、说得出一次运行用过哪些会话的痕迹（见开头）：状态栏记下的（账号目录 live/cli-<进程号>.json 的 s 的键）和日志。
+/// 一次统计里每份日志只读一次（补以前的记录时，几百次运行的时间段互相重叠）
+pub(super) struct Traces {
+    dir: String,
+    /// 账号目录名（`acct_id`）：状态栏记下的那一份照它核对
+    id: String,
+    logs: String,
+    /// 日志：(名字里的时间, 名字)，第一次用到时列出来
+    names: Option<Vec<(f64, String)>>,
+    /// 读过的日志：名字 → `read_log`
+    read: HashMap<String, Option<(f64, Vec<String>)>>,
+}
+
+impl Traces {
+    /// dir：账号目录；id：账号目录名
+    pub(super) fn new(dir: &str, id: &str) -> Traces {
+        Traces { dir: dir.to_string(), id: id.to_string(), logs: log_dir(dir), names: None, read: HashMap::new() }
+    }
+
+    /// [since, until] 里起来的那次运行用过的会话 id 和最后的动静：pid 给了时（cca 的进程号）先放状态栏记下的那一份里的（以前的运行
+    /// 不给：进程号可能已经换了别的会话用），再并上名字里的时间在这段时间里（前后放宽 LOG_SLACK）的日志里说到的，最多 AGY_CONVS_MAX 个；
+    /// 最后的动静是那几份日志、记下的那一份最后的修改时间（都没有是 None）
+    pub(super) fn convs(&mut self, pid: Option<i64>, since: f64, until: f64) -> (Vec<String>, Option<f64>) {
+        let (mut convs, mut last) = (Vec::new(), None::<f64>);
+        let mut seen = |mt: f64| last = Some(last.map_or(mt, |l| l.max(mt)));
+        if let Some(pid) = pid {
+            if let Some(doc) = live::load(&self.dir, &self.id, pid) {
+                add_convs(&mut convs, doc.dict("s").map(|s| s.keys()).unwrap_or_default().iter().map(|k| k.to_string()));
+                if let Ok(st) = std::fs::metadata(live::path_of(&self.dir, pid)) {
+                    seen(shutil::st_mtime(&st));
+                }
+            }
+        }
+        let logs = &self.logs;
+        let names = self.names.get_or_insert_with(|| {
+            listdir_sorted(logs).unwrap_or_default().into_iter().filter_map(|n| Some((log_time(&n)?, n))).collect()
+        });
+        for (at, name) in names.iter() {
+            if *at < since - LOG_SLACK || *at > until + LOG_SLACK {
+                continue;
+            }
+            let got = self.read.entry(name.clone()).or_insert_with(|| read_log(&path::join(logs, name)));
+            if let Some((mt, ids)) = got {
+                seen(*mt);
+                add_convs(&mut convs, ids.iter().cloned());
+            }
+        }
+        (convs, last)
+    }
+}
+
+/// 记下的一次运行（agy-sessions.jsonl 的一行）
+struct Rec {
+    pid: i64,
+    at: f64,
+    end: f64,
+    convs: Vec<String>,
+    v: i64,
+}
+
+/// 在账号目录 dir 的 agy-sessions.jsonl 后面记一行（加锁追加，太大了先截短：和 sessions.jsonl 一样）
+fn append_run(dir: &str, r: &Rec) {
+    let convs: Vec<V> = r.convs.iter().map(|c| V::from(c.as_str())).collect();
+    let rec = dict! { "at" => r.at, "end" => r.end, "pid" => r.pid, "convs" => convs, "v" => r.v };
     let line = json::dumps(&V::Dict(rec), json::Fmt::new().compact());
     let _ = sessions_append(&path::join(dir, AGY_RUNS), format!("{line}\n").as_bytes());
+}
+
+/// 记一次运行（agy 退出以后；没记上的由下一次 session-open 补）：账号 key 的这次运行（cca 的进程号 pid，从 since 到 end；end 是 None：
+/// 没记上结束的，取最后的动静）用过的会话 id 照 `Traces` 取
+pub fn record_run(key: &str, pid: i64, since: f64, end: Option<f64>) {
+    let dir = adir(key);
+    let until = end.unwrap_or_else(time);
+    let (convs, last) = Traces::new(&dir, &acct_id(key, agy())).convs(Some(pid), since, until);
+    // 没记上结束的：结束取最后的动静（一点都没有：这次没真正运行起来，没有要记的）
+    let Some(end) = end.or(last) else { return };
+    append_run(&dir, &Rec { pid, at: since, end: end.max(since), convs, v: AGY_RUN_V });
 }
 
 /// cca agy-session-end 账号 cca的进程号：run_account 在 agy 退出以后、删掉登记以前调（CCA_TOOL=agy）。登记（cli-<进程号>.json）
@@ -257,9 +351,41 @@ pub fn cmd_agy_session_end(args: &[String]) -> R<()> {
         .find(|m| m.at("pid").as_int() == Some(pid))
         .and_then(|m| m.at("since").as_num());
     if let Some(since) = since {
-        record_run(&adir(key), pid, since, Some(time()));
+        record_run(key, pid, since, Some(time()));
     }
     Ok(())
+}
+
+/// 账号目录 dir 里记下的运行。同一次运行（进程号、开始的那一秒一样）记了几行的合成一行：会话 id 取并集，结束、v 取最大的。v 比
+/// AGY_RUN_V 小的（以前的 cca 照那时的规矩记的）照现在的规矩把那段时间的日志再认一遍（tr；不读状态栏记下的：进程号可能已经换了别的
+/// 会话用），并进去；write 时再追加一行带 v 的（下次合成以后就不用再认了；日志被 agy 清掉了的也追加，不再白读）。旧的那几行不动：
+/// 改写到一半断了会丢记录。统计（后台、cca cost sync）才调这里，_gui state 不调；只读的（CCA_RO）不写
+fn recorded_runs(dir: &str, tr: &mut Traces, write: bool) -> Vec<Rec> {
+    let mut recs: Vec<Rec> = Vec::new();
+    let mut at_of: HashMap<(i64, i64), usize> = HashMap::new();
+    for d in jsonl_locked(&path::join(dir, AGY_RUNS)) {
+        let num = |k: &str| d.get(k).and_then(|x| x.as_num()).filter(|x| x.is_finite());
+        let (Some(at), Some(end)) = (num("at"), num("end")) else { continue };
+        let pid = d.get("pid").and_then(|p| p.as_int()).unwrap_or(0);
+        let v = d.get("v").and_then(|v| v.as_int()).unwrap_or(1);
+        let convs = d.list("convs").map(|l| l.items().iter().filter_map(|c| c.as_str().map(str::to_string)).collect::<Vec<_>>());
+        let i = *at_of.entry((pid, at.floor() as i64)).or_insert_with(|| {
+            recs.push(Rec { pid, at, end, convs: Vec::new(), v });
+            recs.len() - 1
+        });
+        let r = &mut recs[i];
+        r.end = r.end.max(end);
+        r.v = r.v.max(v);
+        add_convs(&mut r.convs, convs.unwrap_or_default());
+    }
+    for r in recs.iter_mut().filter(|r| r.v < AGY_RUN_V) {
+        add_convs(&mut r.convs, tr.convs(None, r.at, r.end).0);
+        r.v = AGY_RUN_V;
+        if write {
+            append_run(dir, r);
+        }
+    }
+    recs
 }
 
 /// 一次运行：[开始, 结束] 里、用过这些会话的回复是 ident 的
@@ -282,15 +408,11 @@ fn agy_runs(now: f64) -> Vec<Run> {
             continue;
         }
         let ident = format!("agy:{email}");
+        let run = |at: f64, end: f64, convs: Vec<String>| Run { ident: ident.clone(), at, end, convs: convs.into_iter().collect() };
         let dir = adir(&k);
-        for d in jsonl_locked(&path::join(&dir, AGY_RUNS)) {
-            let (Some(at), Some(end)) = (d.get("at").and_then(|a| a.as_num()), d.get("end").and_then(|e| e.as_num())) else {
-                continue;
-            };
-            let convs = d.list("convs").map(|l| l.items().iter().filter_map(|c| c.as_str().map(|c| c.to_string())).collect());
-            runs.push(Run { ident: ident.clone(), at, end, convs: convs.unwrap_or_default() });
-        }
-        // 还在的登记：在运行的（结束算现在）、cca 没来得及记的（结束取日志最后的修改时间）
+        let mut tr = Traces::new(&dir, &acct_id(&k, tool));
+        runs.extend(recorded_runs(&dir, &mut tr, !*RO).into_iter().map(|r| run(r.at, r.end, r.convs)));
+        // 还在的登记：在运行的（结束算现在）、cca 没来得及记的（结束取最后的动静）
         let marks = super::super::session::cli_marks(&k);
         let pids: Vec<i64> = marks.iter().filter_map(|m| m.at("pid").as_int()).collect();
         let starts = proc_starts(&pids);
@@ -299,10 +421,10 @@ fn agy_runs(now: f64) -> Vec<Run> {
             else {
                 continue;
             };
-            let (convs, last) = run_convs(&dir, since, now);
+            let (convs, last) = tr.convs(Some(pid), since, now);
             let end = if cli_alive(pid, started, &starts) { Some(now) } else { last };
             if let Some(end) = end {
-                runs.push(Run { ident: ident.clone(), at: since, end, convs: convs.into_iter().collect() });
+                runs.push(run(since, end, convs));
             }
         }
     }
@@ -582,7 +704,220 @@ mod tests {
     fn log_names() {
         let t = log_time("cli-20261124_215602.log").unwrap();
         assert_eq!(t, mktime(2026, 11, 24, 21, 56, 2, -1));
-        assert!(log_time("acp-login-20261112_172531-86873.log").is_none());
-        assert!(log_time("cli.log").is_none());
+        assert_eq!(log_time("acp-server-20261127_121022-91234.log"), Some(mktime(2026, 11, 27, 12, 10, 22, -1)));
+        for bad in ["acp-login-20261112_172531-86873.log", "cli.log", "cli-20261124_215602.log.1", "acp-server-20261127_1210-1.log"]
+        {
+            assert!(log_time(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// 会话 id 的样子：第 n 个
+    fn conv(n: usize) -> String {
+        format!("{n:08x}-0000-4000-8000-000000000000")
+    }
+
+    /// 临时的账号目录（日志目录建好）
+    fn acct() -> crate::py::shutil::TemporaryDirectory {
+        let d = crate::py::shutil::TemporaryDirectory::new("cca-agyruns.", &crate::py::fs::gettempdir()).unwrap();
+        std::fs::create_dir_all(log_dir(&d.name)).unwrap();
+        d
+    }
+
+    /// 在账号目录 dir 里写一份日志，名字里的时间是 at（本地时间），返回路径
+    fn log_at(dir: &str, at: f64, text: &str) -> String {
+        let p = path::join(&log_dir(dir), &format!("cli-{}.log", strftime_local("%Y%m%d_%H%M%S", at)));
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// 状态栏记下的那一份（meter/agy.rs 写的样子；tool 照这个进程现在的工具：live::load 核对它）
+    fn live_doc(dir: &str, id: &str, pid: i64, convs: &[&str]) {
+        let s = Dict::new();
+        for c in convs {
+            s.set(*c, dict! { "b" => 0.0, "l" => 0.0 });
+        }
+        let t = crate::core::tool::t().name;
+        live::save(
+            dir,
+            pid,
+            &dict! { "v" => 1, "tool" => t, "id" => id, "pid" => pid, "usd" => 0.0, "s" => s, "k" => 0.0, "q" => true },
+        )
+        .unwrap();
+    }
+
+    fn set_mtime(p: &str, t: f64) {
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs_f64(t);
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(at).unwrap();
+    }
+
+    #[test]
+    fn conversation_ids_said_in_logs() {
+        assert!(
+            AGY_LOG_SAID.iter().all(|p| !p.contains(|c: char| r"\.+*?()|[]{}^$".contains(c))),
+            "AGY_LOG_SAID 原样拼进正则，不能有正则的符号"
+        );
+        // 真日志里的样子（1.5.x）
+        let text = [
+            format!(
+                "I1202 01:00:00.000000 1 server.go:1269] Created conversation {} (backend=BACKEND_TYPE_UNSPECIFIED)\n",
+                conv(1)
+            ),
+            format!("I1202 01:00:00.000000 1 conversation_manager.go:1282] Streaming conversation {}\n", conv(2)),
+            format!("I1202 01:00:00.000000 1 server.go:1300] Opened conversation update stream for {}\n", conv(3)),
+            format!("I1202 01:00:00.000000 1 server.go:1351] Stream goroutine exited for {}\n", conv(4)),
+            format!("I1202 01:00:00.000000 1 server.go:1901] Sending user message to conversation {}\n", conv(5)),
+            format!("I1202 01:00:00.000000 1 conversation_manager.go:1080] Forwarding user message to conversation {}\n", conv(6)),
+            format!(
+                "I1202 01:00:00.000000 1 metrics.go:88] map[blocking:false cascade_id:{} cascade_send_latency_ms:0]\n",
+                conv(7)
+            ),
+            format!("I1202 01:00:00.000000 1 rpcs_backend.go:593] CancelCascadeInvocation requested: cascade_id=\"{}\"\n", conv(8)),
+            // 说过的不再记
+            format!("I1202 01:00:00.000000 1 server.go:1901] Sending user message to conversation {}\n", conv(1)),
+            // 找会话、列会话时说的（可能是别的账号的）、被别的 agy 盖掉了半截的、大写的都不认
+            format!("I1202 01:00:00.000000 1 server.go:700] GetConversationDetail: found conversation {}\n", conv(9)),
+            format!(
+                "I1202 01:00:00.000000 1 server.go:1269] Created conversation {}I1202 01:00:01.000000 2 main.go:1] x\n",
+                &conv(10)[..30]
+            ),
+            format!("I1202 01:00:00.000000 1 server.go:1269] Created conversation {}\n", conv(11).to_uppercase()),
+        ]
+        .concat();
+        assert_eq!(said(&text), (1..=8).map(conv).collect::<Vec<_>>());
+        let mut v = Vec::new();
+        add_convs(&mut v, (0..AGY_CONVS_MAX + 9).map(conv));
+        assert_eq!(v.len(), AGY_CONVS_MAX);
+    }
+
+    #[test]
+    fn traces_put_the_statusline_first_and_add_the_logs() {
+        let tmp = acct();
+        let d = tmp.name.as_str();
+        let since = 1_796_200_000.0;
+        let (a, b, c) = (conv(1), conv(2), conv(3));
+        live_doc(d, "a1", 42, &[&a, "c-1", &b]);
+        set_mtime(&live::path_of(d, 42), since + 500.0);
+        let p = log_at(d, since + 1.0, &format!("x] Created conversation {c}\nx] Sending user message to conversation {a}\n"));
+        set_mtime(&p, since + 10.0);
+        log_at(d, since - 100.0, &format!("x] Created conversation {}\n", conv(4))); // 别的运行的
+        let mut tr = Traces::new(d, "a1");
+        // 状态栏记下的在前（不像会话 id 的不要），再并上这段时间的日志里的；最后的动静取最晚的
+        assert_eq!(tr.convs(Some(42), since, since + 60.0), (vec![a.clone(), b.clone(), c.clone()], Some(since + 500.0)));
+        // 以前的运行不读状态栏记下的；不是这个账号目录名的那一份不认
+        assert_eq!(tr.convs(None, since, since + 60.0), (vec![c.clone(), a.clone()], Some(since + 10.0)));
+        assert_eq!(Traces::new(d, "b2").convs(Some(42), since, since + 60.0).0, vec![c.clone(), a.clone()]);
+        // 什么都没有：没有最后的动静（不补记）
+        assert_eq!(tr.convs(Some(7), since + 1000.0, since + 1060.0), (Vec::new(), None));
+    }
+
+    #[test]
+    fn old_records_are_read_again_once() {
+        let tmp = acct();
+        let d = tmp.name.as_str();
+        let runs = path::join(d, AGY_RUNS);
+        let t0 = 1_796_200_000.0;
+        let (a, b, c) = (conv(1), conv(2), conv(3));
+        // 以前的 cca 认不出这一句（同一秒起的几个 agy 互相盖掉了开头那几句）
+        log_at(d, t0 + 1.0, &format!("x] Forwarding user message to conversation {a}\n"));
+        std::fs::write(
+            &runs,
+            format!(
+                "{{\"at\":{t0},\"end\":{},\"pid\":7,\"convs\":[]}}\n{{\"at\":{},\"end\":{},\"pid\":8,\"convs\":[\"{b}\"],\"v\":2}}\n\
+                 not json\n{{\"at\":{},\"end\":{},\"pid\":7,\"convs\":[\"{c}\"]}}\n",
+                t0 + 60.0,
+                t0 + 100.0,
+                t0 + 160.0,
+                t0 + 0.4,
+                t0 + 70.0
+            ),
+        )
+        .unwrap();
+        let got = |write: bool| {
+            let recs = recorded_runs(d, &mut Traces::new(d, "a1"), write);
+            recs.into_iter().map(|r| (r.pid, r.at, r.end, r.convs, r.v)).collect::<Vec<_>>()
+        };
+        let want = vec![
+            (7, t0, t0 + 70.0, vec![c.clone(), a.clone()], AGY_RUN_V),
+            (8, t0 + 100.0, t0 + 160.0, vec![b.clone()], AGY_RUN_V),
+        ];
+        let lines = || std::fs::read_to_string(&runs).unwrap().lines().map(str::to_string).collect::<Vec<_>>();
+        // 只读：照样再认，不写
+        assert_eq!(got(false), want);
+        assert_eq!(lines().len(), 4);
+        // 再认一遍以后追加一行带 v 的，旧的那几行不动；下一次合成以后不用再认、不再追加
+        assert_eq!(got(true), want);
+        let all = lines();
+        assert_eq!(all.len(), 5);
+        assert_eq!(
+            all[4],
+            format!("{{\"at\":{t0:?},\"end\":{:?},\"pid\":7,\"convs\":[\"{c}\",\"{a}\"],\"v\":{AGY_RUN_V}}}", t0 + 70.0)
+        );
+        assert_eq!(got(true), want);
+        assert_eq!(lines(), all);
+    }
+
+    #[test]
+    fn clobbered_logs_lose_ids_but_never_invent_one() {
+        // 同一个账号同一秒起的几个 agy 写同一份日志（名字一样）：各写各的位置（自己的偏移，从头写起），一次写几整行，先后随机。
+        // 日志里认出的会话 id 只会少，不会多出谁都没用过的（会话 id 认错了账号）；状态栏记下的一直都在、排在前面
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % n as u64) as usize
+        };
+        let tmp = acct();
+        let d = tmp.name.as_str();
+        let since = 1_796_200_000.0;
+        for round in 0..300usize {
+            let writers = 2 + rnd(3);
+            let (mut real, mut texts) = (Vec::new(), Vec::new());
+            for w in 0..writers {
+                let mut lines = vec![format!("I1202 01:00:00.000000 {w} main.go:52] Starting language server\n")];
+                for i in 0..1 + rnd(3) {
+                    let id = format!("{round:08x}-{w:04x}-4000-8000-{i:012x}");
+                    let said = AGY_LOG_SAID[rnd(AGY_LOG_SAID.len())];
+                    lines.push(format!("I1202 01:00:0{}.000000 {w} server.go:1269] {said}{id} (x)\n", rnd(10)));
+                    lines.push(format!("I1202 01:00:01.000000 {w} client.go:7] ok\n"));
+                    real.push(id);
+                }
+                texts.push(lines);
+            }
+            let (mut next, mut offset, mut buf) = (vec![0usize; writers], vec![0usize; writers], Vec::<u8>::new());
+            while (0..writers).any(|w| next[w] < texts[w].len()) {
+                let w = rnd(writers);
+                let left = texts[w].len() - next[w];
+                if left == 0 {
+                    continue;
+                }
+                let k = 1 + rnd(3).min(left - 1);
+                let chunk = texts[w][next[w]..next[w] + k].concat();
+                next[w] += k;
+                let at = offset[w];
+                if buf.len() < at + chunk.len() {
+                    buf.resize(at + chunk.len(), 0);
+                }
+                buf[at..at + chunk.len()].copy_from_slice(chunk.as_bytes());
+                offset[w] += chunk.len();
+            }
+            let p = log_at(d, since, "");
+            std::fs::write(&p, &buf).unwrap();
+            let shown = format!("{round:08x}-0000-4000-8000-{:012x}", 0);
+            live_doc(d, "a1", 42, &[&shown]);
+            let (got, _) = Traces::new(d, "a1").convs(Some(42), since, since + 60.0);
+            assert_eq!(got.first(), Some(&shown), "{round}");
+            assert!(got.iter().all(|c| real.contains(c)), "{round}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn agy_log_rules_pinned() {
+        // 认会话 id 的规矩变了：把 AGY_RUN_V 加一（以前记的运行照新的规矩再认一遍），同时改 COST_BUILD（cost.rs 的
+        // price_tables_pinned_to_build：以前算过的回复才会按新认出的重新认账号），再把这里的两项换成新的
+        let rules = format!("{AGY_LOG_NAME:?}{AGY_LOG_SAID:?}");
+        assert_eq!(
+            (AGY_RUN_V, &sha256_hex(rules.as_bytes())[..16]),
+            (2, "f7815a8a5a0f8cc6"),
+            "认会话 id 的规矩变了：AGY_RUN_V 加一、改 COST_BUILD，再把这里的两项换成新的"
+        );
     }
 }

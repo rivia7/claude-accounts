@@ -82,9 +82,10 @@ pub const COST_PRICES_DATE: &str = "2026-11-25";
 /// （priced_by），以前记成没有标价的请求重算；2026-11-25/1：算上 Antigravity 的会话库（agy.rs）和 Gemini 的标价；2026-11-25/2：
 /// 也读 Codex 压缩过的会话记录（.jsonl.zst），以前没读到的补上；2026-11-25/3：也读 workflow 的代理的会话记录（subagents 下面
 /// 几层的），以前没读到的补上；2026-11-25/4：照会话记录里的合计（cost-state）补上会话记录里没有的用量（cost/gap.rs），只在
-/// iterations 里写了用量的回复照它算）；2026-11-25/5：每个会话的用量（scan.json 的 si，cost/sessions.rs），以前的会话也记上。
-/// price_tables_pinned_to_build 守着：价格表、估算的规则变了它就不过
-pub const COST_BUILD: &str = "2026-11-25/5";
+/// iterations 里写了用量的回复照它算）；2026-11-25/5：每个会话的用量（scan.json 的 si，cost/sessions.rs），以前的会话也记上；
+/// 2026-11-25/6：Antigravity 的会话也照状态栏记下的、日志里更多的几句认账号（agy.rs 的 AGY_RUN_V），以前认不出账号的重新认。
+/// price_tables_pinned_to_build 守着：价格表、估算的规则、认 Antigravity 账号的规则变了它就不过
+pub const COST_BUILD: &str = "2026-11-25/6";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -4270,18 +4271,22 @@ mod tests {
 
     #[test]
     fn price_tables_pinned_to_build() {
-        // 价格表、估算的规则变了要同时改 COST_BUILD（和这里记的摘要）：不然各台设备不从头重算，以前的用量还按旧价、旧规则
+        // 价格表、估算的规则、认 Antigravity 账号的规则变了要同时改 COST_BUILD（和这里记的摘要）：不然各台设备不从头重算，以前的用量
+        // 还按旧价、旧规则
         let tables = format!(
             "{CLAUDE_PRICES:?}{CLAUDE_LONG:?}{CLAUDE_FAST:?}{CLAUDE_NO_GEO:?}{CLAUDE_WEB_SEARCH:?}{OPENAI_PRICES:?}{OPENAI_LONG:?}\
              {OPENAI_TIERS:?}{OPENAI_ULTRA:?}{ULTRA_PROMO_END:?}{CLAUDE_FAMILIES:?}{OPENAI_FAMILIES:?}{CLAUDE_NAME:?}{OPENAI_NAME:?}\
-             {:?}{:?}{:?}",
+             {:?}{:?}{:?}{:?}{:?}{:?}",
             agy::GEMINI_PRICES,
             agy::GEMINI_FROM,
-            agy::AGY_EFFORT
+            agy::AGY_EFFORT,
+            agy::AGY_RUN_V,
+            agy::AGY_LOG_NAME,
+            agy::AGY_LOG_SAID
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-11-25/5", "d683ff6f15725229"),
+            ("2026-11-25/6", "847961133edc26a2"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }

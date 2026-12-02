@@ -102,7 +102,7 @@ pub fn run(a: &[String]) -> R<i32> {
         sleep(0.1);
     }
     if let Some(conv) = mark(&t, "agy_cost")?.filter(|c| !c.is_empty()) {
-        reply(&cli, &conv)?;
+        reply(&t, &cli, &conv, args.first().is_some_and(|a| a == "acp"))?;
     }
     Ok(3)
 }
@@ -191,11 +191,13 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
     Ok(())
 }
 
-/// 折合金额（$CCA_T/agy_cost 的内容是会话 id）：像 agy 1.5.16，在这次运行的日志（cli-<本地时间>.log）里写下用的会话，往共享的
-/// 会话库（conversations/<会话 id>.db，SQLite：用系统的 sqlite3 写）里加一次 Gemini 4 Neon 的回复：gen_metadata 一行（模型编号 1532、
-/// 名字），steps 一行（时间是现在，100 万输入、10 万输出、2 万缓存读：按 3 / 15 / 0.15 美元每百万折合 4.503 美元）。protobuf 的字段号照
-/// cli/src/cmd/cost/agy.rs
-fn reply(cli: &str, conv: &str) -> R<()> {
+/// 折合金额（$CCA_T/agy_cost 的内容是会话 id）：像 agy 1.5.16，在这次运行的日志（cli-<本地时间>.log；acp 起的是
+/// acp-server-<本地时间>-<进程号>.log）里写下用的会话（Created conversation 那一句；$CCA_T/agy_log 是 none 时不写：同一秒起的几个 agy
+/// 共用一份日志、互相盖掉了，是 fwd 时只写发消息时说的 Forwarding user message to conversation），往共享的会话库
+/// （conversations/<会话 id>.db，SQLite：用系统的 sqlite3 写）里加一次 Gemini 4 Neon 的回复：gen_metadata 一行（模型编号 1532、
+/// 名字），steps 一行（时间是现在，100 万输入、10 万输出、2 万缓存读：按 3 / 15 / 0.15 美元每百万折合 4.503 美元）。protobuf 的字段号、
+/// 日志里的那几句照 cli/src/cmd/cost/agy.rs
+fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
     fn vint(mut x: u64, out: &mut Vec<u8>) {
         loop {
             let b = (x & 0x7f) as u8;
@@ -236,10 +238,21 @@ fn reply(cli: &str, conv: &str) -> R<()> {
     fbytes(4, &usage, &mut inner);
     fbytes(19, b"gemini-4-neon", &mut inner);
     fbytes(1, &inner, &mut gen);
-    append_text(
-        &join(&[cli, "log", &format!("cli-{}.log", local_stamp())]),
-        &format!("I1125 10:00:00.000000 1 server.go:1233] Created conversation {conv} (backend=BACKEND_TYPE_UNSPECIFIED)\n"),
-    )?;
+    let name =
+        if acp { format!("acp-server-{}-{}.log", local_stamp(), std::process::id()) } else { format!("cli-{}.log", local_stamp()) };
+    let said = match mark(t, "agy_log")?.as_deref() {
+        None => Some(format!(
+            "I1125 10:00:00.000000 1 server.go:1269] Created conversation {conv} (backend=BACKEND_TYPE_UNSPECIFIED)\n"
+        )),
+        Some("fwd") => {
+            Some(format!("I1125 10:00:01.000000 1 conversation_manager.go:1080] Forwarding user message to conversation {conv}\n"))
+        }
+        Some("none") => None,
+        Some(other) => return fail(format!("agy: agy_log={other}（认 none、fwd）")),
+    };
+    if let Some(line) = said {
+        append_text(&join(&[cli, "log", &name]), &line)?;
+    }
     let db = join(&[cli, "conversations", &format!("{conv}.db")]);
     let sql = format!(
         "create table if not exists steps (idx integer primary key, step_type integer not null default 0, status integer not null default 0, metadata blob);\n\

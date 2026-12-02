@@ -1,7 +1,7 @@
 //! cca 启动的会话现在花了多少（docs/dev/cost.md「状态栏里的本次金额」）：
 //! - `claude-status`（`cca _claude-status 账号目录名 cca 的进程号`）：cca 启动的 Claude Code 会话里状态栏的命令，经 --settings 交给
 //!   Claude Code（accounts.rs 的 `run_args` 用 `claude::status_line`）；见 claude.rs
-//! - agy 的状态栏命令（agy.rs 的 `cmd_agy_statusline`）带着 `--pid` 时同样显示本次金额（这里的 agy.rs：照 agy 状态栏 JSON 里的合计）；
+//! - agy 的状态栏命令（agy.rs 的 `cmd_agy_statusline`）带着 `--pid` 时同样记下、显示本次金额（这里的 agy.rs：照 agy 状态栏 JSON 里的合计；再带 `--quiet` 时只记用过的会话，给折合金额认账号）；
 //!   Codex 的照会话记录算（codex.rs：每一轮做完时 Codex 起的 notify 里算），终端的底栏只加 Codex 自带的 5 小时 / 每周额度那两项
 //! - 每次会话现在花了多少记在账号目录下的 `live/cli-<cca 的进程号>.json`（live.rs）：_gui state 账号的 cli、手机上的账号状态照它说「本次 $x」
 //! - `session-end-line 账号 cca 的进程号`：会话结束后终端里说一句这次花了多少（run_account；end.rs）
@@ -41,14 +41,41 @@ pub fn line_switch(c: &Dict) -> bool {
     !matches!(c.get("cost_line"), Some(V::Bool(false)))
 }
 
-/// 这次启动的会话带不带本次金额（Claude Code、agy 的状态栏，Codex 的 notify 和底栏）：折合金额开着、开关开着，这一次也没有 CCA_COST_LINE=off（回归、suite 里用它
-/// 固定启动参数的样子）
-pub fn line_on() -> bool {
-    if getenv("CCA_COST_LINE").as_deref() == Some("off") {
-        return false;
-    }
+/// 这次启动的会话记不记、显示不显示本次金额（`meter_mode`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meter {
+    /// 不记：折合金额关着；回归、suite 里的 CCA_COST=off（这一次不统计）
+    Off,
+    /// 只记、不显示（只有 agy 用：状态栏的命令带 `--pid 进程号 --quiet`）：照样记下这次运行用过哪些会话，折合金额靠它认出账号
+    /// （cost/agy.rs 的 `Traces`），金额哪里都不说。折合金额开着、本次金额关着（开关关着，或者这一次 CCA_COST_LINE=off）时
+    Record,
+    /// 记下并显示本次金额：折合金额开着、开关开着，这一次也没有 CCA_COST_LINE=off（回归、suite 里用它固定启动参数的样子）
+    Show,
+}
+
+/// 这次启动的会话的 `Meter`：照 config.json（`mode_of`）和这一次的 CCA_COST_LINE、CCA_COST
+pub fn meter_mode() -> Meter {
     let c = load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
-    !cost_off_in(&c) && line_switch(&c)
+    let off = |k: &str| getenv(k).as_deref() == Some("off");
+    mode_of(&c, off("CCA_COST_LINE"), off("CCA_COST"))
+}
+
+/// `meter_mode`：c 是 config.json，line_off、cost_off 是这一次带着 CCA_COST_LINE=off、CCA_COST=off
+fn mode_of(c: &Dict, line_off: bool, cost_off: bool) -> Meter {
+    if cost_off_in(c) {
+        Meter::Off
+    } else if !line_off && line_switch(c) {
+        Meter::Show
+    } else if cost_off {
+        Meter::Off
+    } else {
+        Meter::Record
+    }
+}
+
+/// 这次启动的会话带不带本次金额（Claude Code 的状态栏，Codex 的 notify 和底栏；agy 的直接看 `meter_mode`：还有只记会话的 Record）：`meter_mode` 是 Show
+pub fn line_on() -> bool {
+    meter_mode() == Meter::Show
 }
 
 /// bash 给的 CCA_PID（run_account 的进程号：会话的登记 `cli-<进程号>.json`、状态栏记下的 `live/cli-<进程号>.json` 用的都是它）
@@ -141,6 +168,28 @@ fn cmd_cost_line_set(args: &[String]) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dict;
+
+    #[test]
+    fn modes() {
+        let on = Dict::new();
+        let line_off = dict! { "cost_line" => false };
+        let cost_off = dict! { "cost" => false };
+        // (config.json, 这一次 CCA_COST_LINE=off, 这一次 CCA_COST=off) → 怎么记
+        let cases = [
+            (&on, false, false, Meter::Show),
+            (&on, false, true, Meter::Show), // 回归里 run CCA_COST_LINE= …：照旧显示
+            (&on, true, false, Meter::Record),
+            (&on, true, true, Meter::Off), // 回归、suite 的默认：启动参数和以前一样
+            (&line_off, false, false, Meter::Record),
+            (&line_off, false, true, Meter::Off),
+            (&cost_off, false, false, Meter::Off),
+            (&cost_off, true, false, Meter::Off),
+        ];
+        for (c, l, k, want) in cases {
+            assert_eq!(mode_of(c, l, k), want, "{} {l} {k}", V::Dict(c.copy()).py_repr());
+        }
+    }
 
     #[test]
     fn joins_like_claude_code_shows_it() {

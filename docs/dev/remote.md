@@ -143,7 +143,7 @@
       自己弹）。所以报状态的 Codex 的「做完了」晚半秒。换版本时：旧版的宿主什么都不回，新版的钩子照弹；旧版的钩子不看回的什么，照弹
     - 到点了照上面推、弹（`codex_tick`，主循环到点就醒）；不弹时原来的序列这时才插给启动它的终端，等会话的输出不在一条序列、一个字的半中间
       （`Scanner::idle`、`attach.rs` 的 `mid_char`）。客户端退出了压着的不要了。没报过状态的（旧版本；老的 VTE 终端里 Codex 不报）照旧当场推
-  - Antigravity：状态栏的命令（accounts.md「agy 的套餐」）带着会话标记：`cca _agy-statusline 账号目录名 会话标记 [--then 命令]`（一次启动一个，
+  - Antigravity：状态栏的命令（accounts.md「agy 的套餐」）带着会话标记：`cca _agy-statusline 账号目录名 会话标记 [--pid 进程号 [--quiet]] [--then 命令]`（`--pid` 见 cost.md「状态栏里的本次金额」；会话标记一次启动一个，
     16 个十六进制字）。agy 状态一变就起它（最多 300 毫秒一次），`agy.rs` 的 `agy_turn` 拿这一次的 JSON 和这个会话上一次的比（`turn_step`），
     该推的先排上，等一会儿再推：
     - `agent_state` 是 working、tool_use、reviewing 时算干活。干过活以后停下（回到 idle、到了 error），后台没事、也不在等你确认时排上

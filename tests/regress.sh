@@ -2195,6 +2195,37 @@ sl_pty 'cca agy @alice' CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)"
 ok "agy 在真的终端里：会话结束时说一句本次花了多少（只说金额：agy 的状态栏不给 token）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$0.50" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
 cp "$T/sla-settings.bak" "$sla_set"; rm -rf "$sla_d/agy-turns"; rm -f "$T/agy_states" "$T/sla-settings.bak" "$T/sl.log" "$T/sl.done"
 cat "$T/agy.log" >> "$T/sla-agy.keep"; mv "$T/sla-agy.keep" "$T/agy.log"
+# 折合金额认账号（cost/agy.rs 的 Traces）：本次金额关着、折合金额开着时（这里是 run 默认带的 CCA_COST_LINE=off，加上 CCA_COST=）状态栏的命令带
+# --pid 进程号 --quiet：只记下这次用过的会话（状态栏 JSON 的 conversation_id，记在 live/cli-<进程号>.json 的 s 里、带 q），什么都不显示，agy 退出以后
+# 并进 agy-sessions.jsonl 的 convs。同一个账号同一秒起的几个 agy 写同一份日志、互相盖掉（真的见过）：假 agy 的 agy_log 是 none 时不写日志，照样认得出。
+# 先放上 cost/last：这几次会话结束时不在后台统计（下面自己 cost sync）；最后删掉 cost/（10g 从还没统计过开始）
+AGR=0a9c0de0-0000-4000-8000-00000000a6c2; AGS=0a9c0de0-0000-4000-8000-00000000a6c3
+mkdir -m 700 "$H/.cca/cost"; touch "$H/.cca/cost/last"; mv "$T/agy.log" "$T/agr-agy.keep"
+printf 'working conv=%s\n' "$AGR" > "$T/agy_states"; printf '%s' "$AGR" > "$T/agy_cost"; printf none > "$T/agy_log"; : > "$T/agy.log"; touch "$T/hold_after"
+( run CCA_COST= CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!
+sl_wait "AGY-STATUSLINE rc=" "$T/agy.log"; agr_st=$(gj state); agr_doc=$(cat "$sla_d"/live/cli-*.json 2>/dev/null)
+rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
+agr_cmd=$(sed -n 's/^AGY-STATUSLINE-CMD //p' "$T/agy.log" | tail -n 1)
+agr_re="^\[ -x [^ ]+ \] && exec env CCA_TOOL=agy CCA_SELF=[^ ]+ [^ ]+ agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+ --quiet; exec [^ ]+ _agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+ --quiet\$"
+ok "agy：本次金额关着（折合金额开着）时状态栏的命令带 --pid 进程号 --quiet：只记下这次用过的会话（记下的那一份带 q），状态栏上什么都不写、_gui state 里没有 cli.usd；agy 退出以后这个会话记进 agy-sessions.jsonl 的 convs（v 是 2）：这次的日志里一句都没有也认得出" 'printf "%s" "$agr_cmd" | grep -Eq "$agr_re" && grep -qx "AGY-STATUSLINE rc=0 out=" "$T/agy.log" && printf "%s" "$agr_doc" | jok "d[\"q\"] is True and d[\"usd\"] == 0 and list(d[\"s\"]) == [\"$AGR\"]" && printf "%s" "$agr_st" | jok "[\"usd\" in a[\"cli\"] for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [False]" && ! grep -rqF "$AGR" "$AG/antigravity-cli/log" && "$TESTBIN" check -s "a1=$AGD/agy-sessions.jsonl" -s "a2=$AGR" "r=[json.loads(l) for l in open(a1)]; r[-1][\"convs\"] == [a2] and r[-1][\"v\"] == 2" && ! ls "$sla_d"/live/cli-*.json >/dev/null 2>&1'
+out=$(run CCA_COST= cca cost sync --json 2>/dev/null </dev/null); rc=$?; out2=$(run CCA_COST= cca _gui state </dev/null 2>/dev/null)
+ok "agy 的折合金额：只有状态栏记下的会话（日志里没有）照样认出是 alice 的：4.503 美元，会话用量里这个会话记在 alice 下" '[ $rc -eq 0 ] && printf "%s" "$out2" | jok "abs(d[\"tools\"][2][\"accounts\"][0][\"cost\"][\"summary\"][\"days_usd\"] - 4.503) < 0.001 and [(s[\"id\"], [a[\"account\"] for a in s[\"accounts\"]]) for s in d[\"cost_sessions\"] if s[\"tool\"] == \"agy\"] == [(\"$AGR\", [d[\"tools\"][2][\"accounts\"][0][\"key\"]])]"'
+# 打印模式、ACP 没有状态栏，只能靠日志：ACP 的日志是 acp-server-<本地时间>-<进程号>.log；几个 agy 互相盖掉了日志时，开头那几句常被盖掉，每发一条消息
+# 都说的几句多半留得下来（假 agy 的 agy_log 是 fwd：只写 Forwarding user message to conversation 那一句）
+printf '%s' "$AGS" > "$T/agy_cost"; printf fwd > "$T/agy_log"
+run CCA_TTY="$(ans)" cca agy @alice acp >/dev/null 2>&1; rc=$?
+ok "agy 的折合金额：也读 ACP 的日志（acp-server-…-进程号.log），也认发消息时说的那一句（Forwarding user message to conversation）：这个会话记进这次运行的 convs" '[ $rc -eq 3 ] && ls "$AG/antigravity-cli/log" | grep -Eq "^acp-server-[0-9]{8}_[0-9]{6}-[0-9]+\.log$" && "$TESTBIN" check -s "a1=$AGD/agy-sessions.jsonl" -s "a2=$AGS" "r=[json.loads(l) for l in open(a1)]; r[-1][\"convs\"] == [a2] and r[-1][\"v\"] == 2"'
+# 以前的 cca 记的这一行：没有 v，那时认不出这一句、convs 是空的。统计时照现在的规矩再认一遍，追加一行带 v 的（旧的那一行不动），之后不再追加
+sed -i '' '$ s/"convs":\["[^"]*"\],"v":2}$/"convs":[]}/' "$AGD/agy-sessions.jsonl"
+agn=$(grep -c . "$AGD/agy-sessions.jsonl")
+out=$(run CCA_COST= cca cost sync --json 2>/dev/null </dev/null); rc=$?; out2=$(run CCA_COST= cca _gui state </dev/null 2>/dev/null)
+agn2=$(grep -c . "$AGD/agy-sessions.jsonl")
+# 再统计一遍：删掉 scan.json，会话库从头重读、记下的运行也都再读一遍（不删的话会话库都没变，根本用不着记下的运行，查不出会不会又追加）
+rm -f "$H/.cca/cost/scan.json"; run CCA_COST= cca cost sync >/dev/null 2>&1 </dev/null; rc3=$?; agn3=$(grep -c . "$AGD/agy-sessions.jsonl"); out3=$(run CCA_COST= cca _gui state </dev/null 2>/dev/null)
+ok "agy 的折合金额：以前的 cca 记的运行（没有 v、没认出会话）统计时照现在的规矩再认一遍：认出是 alice 的（合计 9.006 美元），追加一行带 v 的、旧的那一行不动；从头再统计一遍不再追加，照样认得出" '[ $rc -eq 0 ] && tail -n 2 "$AGD/agy-sessions.jsonl" | head -n 1 | grep -q "\"convs\":\[\]}$" && [ "$agn2" -eq $((agn + 1)) ] && [ $rc3 -eq 0 ] && [ "$agn3" -eq "$agn2" ] && printf "%s" "$out3" | jok "abs(d[\"tools\"][2][\"accounts\"][0][\"cost\"][\"summary\"][\"days_usd\"] - 9.006) < 0.001" && "$TESTBIN" check -s "a1=$AGD/agy-sessions.jsonl" -s "a2=$AGS" "r=[json.loads(l) for l in open(a1)]; r[-1][\"convs\"] == [a2] and r[-1][\"v\"] == 2" && printf "%s" "$out2" | jok "abs(d[\"tools\"][2][\"accounts\"][0][\"cost\"][\"summary\"][\"days_usd\"] - 9.006) < 0.001 and sorted(s[\"id\"] for s in d[\"cost_sessions\"] if s[\"tool\"] == \"agy\" and [a[\"account\"] for a in s[\"accounts\"]] == [d[\"tools\"][2][\"accounts\"][0][\"key\"]]) == sorted([\"$AGR\", \"$AGS\"])"'
+rm -rf "$H/.cca/cost" "$G/antigravity-cli/conversations/$AGR.db" "$G/antigravity-cli/conversations/$AGS.db"; rm -f "$T/agy_states" "$T/agy_cost" "$T/agy_log"
+cat "$T/agy.log" >> "$T/agr-agy.keep"; mv "$T/agr-agy.keep" "$T/agy.log"
 # 官方账号记一把 API key 备查（cca agy key 账号，和 Claude、Codex 的一样）：钥匙串里单独的条目（cca-agy-ref-账号目录名，账户名
 # reference），cca 绝不拿它启动 agy；--show 原样打出来，--forget 先问再删，cca agy rm 连它一起删
 AGK=AIzaSyAGYREFtest0123456789abcdWXYZ; AGID=$(basename "$AGD")
