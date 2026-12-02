@@ -1,6 +1,6 @@
 ---
 name: release
-description: 发布 cca 的新版本（正式版或测试版）：定版本号、写更新说明、提交、发布前检查、在后台跑 release.sh、发布后核对；上一个 TestFlight 构建以后 iOS App 改过的，顺带传 TestFlight。只由维护者输入 /release 触发。
+description: 发布 cca 的新版本（正式版或测试版）：逐个提交说清这次发什么、定版本号、写更新说明、提交、发布前检查、在后台跑 release.sh、发布后核对、清理已经合进去的本地分支和 worktree；上一个 TestFlight 构建以后 iOS App 改过的，顺带传 TestFlight。只由维护者输入 /release 触发。
 argument-hint: "[版本号，比如 3.7.3 或 3.8.0-beta.1] [GitHub 上的更新说明]"
 disable-model-invocation: true
 ---
@@ -14,8 +14,9 @@ disable-model-invocation: true
 ## 1. 先说定发什么
 
 - 参数里有版本号就照它；没有的话，正式版只加补丁号（3.7.2 → 3.7.3），测试版写成 `X.Y.Z-beta.N`。
-- 跑 `bash .claude/skills/release/testflight-check.sh`，照最后一节「传不传 TestFlight」定这次传不传。
-- 发布会推送、在 GitHub 上建 release，撤回麻烦。先用一句话说出版本号、种类（正式版 / 测试版）和传不传 TestFlight（带上为什么，比如「iOS App 改了远程会话的全屏显示，这次也传 TestFlight」「iOS App 没改，不传 TestFlight」），等维护者回一句点名这个版本的话（比如「发布 3.7.3」）再往下走；`/release` 后面已经写了版本号的，就算点过名了。TestFlight 照这一句定：维护者说不传就不传。
+- 跑 `bash .claude/skills/release/testflight-check.sh`，照「传不传 TestFlight」那一节定这次传不传。
+- 列出这次要发的每个提交、各改了什么（「这次发哪些提交」那一节），放进下一条那句确认的话里。`/release` 后面写了版本号的也先贴出这一段；里面有维护者可能没想到要带上的（别的会话的提交、和这次无关的改动）就停下来问。
+- 发布会推送、在 GitHub 上建 release，撤回麻烦。先贴出上面那段提交的简介，再用一句话说出版本号、种类（正式版 / 测试版）和传不传 TestFlight（带上为什么，比如「iOS App 改了远程会话的全屏显示，这次也传 TestFlight」「iOS App 没改，不传 TestFlight」），等维护者回一句点名这个版本的话（比如「发布 3.7.3」）再往下走；`/release` 后面已经写了版本号的，就算点过名了。TestFlight 照这一句定：维护者说不传就不传。
 - 「先发后验」只给测试版，而且只在维护者要求时用。
 - 私有版（版本号多一段编号，像 3.8.13.1，发到私有仓库）：在私有仓库的检出里跑 `CCA_RELEASE_PRIVATE=编号 ./release.sh "更新说明"`，`VERSION`、`ReleaseNote` 都不改（docs/dev/release.md「私有版」）：第 2 节的第 2、3 步跳过，推送试的是 `git push --dry-run private HEAD:refs/heads/main`；第 4 节核对私有仓库（`gh release list -R 私有仓库`），附件只有 4 个（没有 `install.sh`、`cca-hub-install.sh`），本地不留这个 tag；不传 TestFlight（手机上的 App 只照公开仓库编）。
 
@@ -40,6 +41,27 @@ disable-model-invocation: true
 - 正式版发了以后，这一版之前的测试版，问过维护者再删（`gh release delete <tag> --yes --cleanup-tag`、`git tag -d <tag>`）。
 - 改过 `server/` 的：Team 的服务器要在维护者 `cca update` 之后重新部署，先问。
 - 改动要发版才会到已经安装的机器上，维护者自己的 Mac 也一样：请维护者自己运行 `! cca update`。
+
+## 5. 清理本地分支和 worktree
+
+第 4 节都核对完（传了 TestFlight 的，`docs/dev/ios.md` 那个提交也推送了）以后，清掉已经合进去的。只动本地：不删远端的分支，不碰 tag（测试版照第 4 节问过再删），不动 stash（几个 worktree 共用一个）。
+
+1. `git fetch origin`，对照 `origin/main`（私有版对照私有仓库的 main：`private/main`）。
+2. 主检出（`git worktree list` 的第一行）的 main 落后时快进：没有未提交的改动（`git -C 主检出 status --porcelain --untracked-files=no` 是空的）才 `git -C 主检出 merge --ff-only origin/main`；有别人的改动就不动，在报告里说一句。
+3. 别的 worktree 一个一个看，三条都满足才删：
+   - HEAD 已经在 `origin/main` 里（`git -C 那个 worktree merge-base --is-ancestor HEAD origin/main`）；
+   - 工作区干净，连没跟踪的文件也没有（`git -C 那个 worktree status --porcelain` 是空的；被忽略的编译产物会跟着删）；
+   - 没有别的会话在用（这次会话自己不算）：没有 Claude Code、Codex、agy 的进程的工作目录在里面（`lsof -d cwd`，同 `.claude/hooks/tree-status.sh`），没有回归、发布在里面跑，最近 30 分钟写过的 Claude Code 会话记录（`~/.claude/projects/` 下这个项目的 `*.jsonl`，最后几行的 `cwd`）也不落在里面（进程的工作目录常常是主检出，shell 实际在哪要看会话记录）。拿不准的留着，在报告里问。
+
+   删的时候先 `git worktree remove 路径`（不加 `--force`：有改动它不删），再 `git branch -d 分支`（没合进去的它不删）。自己正在里面的（比如这次发布用的 worktree）最后删，删以前先把工作目录换到主检出。都删完跑一次 `git worktree prune`。
+4. 没有 worktree 的本地分支：`git branch --merged origin/main` 里除了 main 的都 `git branch -d`。没合进去的不删（`-D` 只在维护者点名时用），在报告里列出来：比 `origin/main` 多几个提交、最后一个提交是什么。
+5. 报告：删了哪些 worktree、哪些分支；留下的各是为什么（没合进去、有没提交的改动、有会话在用）；主检出现在在哪个提交。
+
+## 这次发哪些提交
+
+- 范围：上一个发布到 HEAD。上一个发布照 GitHub 上最新的那个 release（`gh release list --limit 1 --json tagName --jq '.[0].tagName'`，测试版、正式版都算；私有版用 `-R 私有仓库`）；本地没有那个 tag 就 `git fetch origin tag v上一个版本 --no-tags`。提交列表是 `git log --reverse --format='%h %s' v上一个版本..HEAD`；还没提交、要一起发的改动另算一项，标「待提交」。
+- 一个提交写一两句：改了什么，谁看得到（命令行、Mac App、iPhone、Team 的服务器），只动了测试、文档、发布流程的照实说。照提交说明和 `git show --stat 提交` 写，说不清的看 diff，别照标题猜。别的会话的提交、合进来的也列上，说明是一起发出去的。
+- 写更新说明（Mac 的 `ReleaseNote`、手机的「更新了什么」）时照这一段挑用户看得到的。
 
 ## 传不传 TestFlight
 
