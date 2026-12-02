@@ -1,6 +1,6 @@
 import Foundation
 
-// Antigravity（agy）：第三种工具。hello 的 tools.agy、state 的第三个工具和它的 features（没有桌面 App、第三方 API 账号：can_why 是
+// Antigravity（agy）：第三种工具。hello 的 tools.agy、state 的第三个工具和它的 features（没有按账号打开的桌面 App、第三方 API 账号：can_why 是
 // unsupported；用量是几组额度 quota_groups，3.6.10 及以前的 cca 给的 features.usage 是 false），总览多一组、用量统计页不算它，
 // 没启用时绝不调用 cca agy …；额度怎么算用完、小条写哪个、查得多勤
 
@@ -29,7 +29,7 @@ func agyFixtureTests() {
     let g = s.account(gina), hy = s.account(henry)
     check("gina：登录着、Pro / standard、命令行开着", g?.login == .loggedIn && g?.plan == "Pro" && g?.planTier == .standard
           && g?.cliSessions == 1 && g?.isWorking == true && g?.port == 7902)
-    check("gina：没有桌面 App（unsupported），用量、网页版、出口检测、终端、Builders Hub 的福利页（billing）都能用",
+    check("gina：cca 不按账号打开桌面 App（unsupported），用量、网页版、出口检测、终端、Builders Hub 的福利页（billing）都能用",
           g?.can.app == false && g?.can.usage == true && g?.canWhy["app"] == .unsupported && g?.canWhy["usage"] == nil
           && g?.can.web == true && g?.can.check == true && g?.can.cli == true && g?.can.billing == true && g?.can.limitResets == false)
     check("Antigravity 账号的「查看 API 额度」打开 Google Builders Hub 的福利页，Claude、Codex 是控制台的账单页",
@@ -41,7 +41,7 @@ func agyFixtureTests() {
           && g?.usage?.quotaGroups.map(\.name) == ["Gemini Pro", "Claude", "Gemini Flash"] && hy?.usage == nil)
     check("槽位、节点的使用者里有 agy 的账号", s.routing?.slots.first { $0.port == 7902 }?.tool == .agy
           && s.routing?.nodes.first { $0.name == "US-B" }?.users.contains { $0.tool == .agy && $0.key == gina.key } == true)
-    check("unsupported 的说法", Texts.canWhy(.unsupported, appLabel: "桌面 App", tool: .agy) == "Gemini 账号没有桌面 App"
+    check("unsupported 的说法", Texts.canWhy(.unsupported, appLabel: "桌面 App", tool: .agy) == "cca 还不能按账号打开 Gemini 桌面 App"
           && Texts.canWhy(.unsupported, appLabel: "Claude App", tool: .claude) == "这种账号没有这个功能")
     check("没装 agy 命令", Texts.canWhy(.toolMissing, appLabel: "", tool: .agy) == "未安装 agy 命令"
           && Texts.canWhy(.toolMissing, appLabel: "", tool: .codex) == "未安装 codex 命令"
@@ -86,7 +86,7 @@ func agyFixtureTests() {
         }
     }
     quotaPressureTests()
-    check("没有桌面 App：不给下载 App 的补救", Remedy.forCode(.appMissing, tool: .agy, key: gina.key) == Remedy.none
+    check("cca 不按账号打开 Gemini 桌面 App：不给下载 App 的补救", Remedy.forCode(.appMissing, tool: .agy, key: gina.key) == Remedy.none
           && Remedy.forCode(.appMissing, tool: .claude, key: nil) != Remedy.none)
 
     // 旧版 cca 的 state 没有 features：Antigravity 什么都没有，别的工具都有

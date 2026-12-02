@@ -904,7 +904,7 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
         if t.id == .agy {
             check("\(name) agy 的 cli_prefix 是 [agy]", t.cliPrefix == ["agy"])
             // 3.6.10 及以前的 cca 给的 features.usage 是 false（查不了用量：unsupported、usage 是 null），以后的是 true
-            check("\(name) agy 没有桌面 App、第三方 API 账号", t.features.app == false && t.features.api == false)
+            check("\(name) agy 没有按账号打开的桌面 App、第三方 API 账号", t.features.app == false && t.features.api == false)
             check("\(name) agy 的账号都是官方账号，开不了 App，没有用量页；每周用量按组记（usage_weeks_groups），usage_weeks 是 null",
                   t.accounts.allSatisfy { !$0.isAPI && !$0.can.app && $0.canWhy["app"] == .unsupported && !$0.can.limitResets
                       && $0.usageWeeks == nil })

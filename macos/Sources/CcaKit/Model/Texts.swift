@@ -44,7 +44,7 @@ enum Remedy: Sendable, Equatable {
             guard let key else { return .none }
             return .handoff(.login(prefix: p, key: key, name: key))
         case .appMissing:
-            // Claude App 给下载页，ChatGPT App 给官方安装包（codex app 用的那一个）；Antigravity 没有桌面 App
+            // Claude App 给下载页，ChatGPT App 给官方安装包（codex app 用的那一个）；Gemini 账号 cca 不按账号打开桌面 App
             if tool == .claude { return .openURL(claudeDownload) }
             return tool == .codex ? .openURL(chatgptDownload) : .none
         case .toolMissing:
@@ -539,7 +539,7 @@ enum Texts {
         case .noChrome: return "未安装 Google Chrome：网页版需要经账号的出口打开"
         case .notLoggedIn: return "未登录，无法查询用量"
         case .toolMissing: return "未安装 \(cliCommand(tool)) 命令"
-        case .unsupported: return tool == .agy ? "Gemini 账号没有桌面 App" : "这种账号没有这个功能"
+        case .unsupported: return tool == .agy ? "cca 还不能按账号打开 Gemini 桌面 App" : "这种账号没有这个功能"
         default: return "暂不可用"
         }
     }

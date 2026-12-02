@@ -73,7 +73,7 @@ struct CanWhy: KnownValues {
     static let noChrome = CanWhy(rawValue: "no_chrome")
     static let notLoggedIn = CanWhy(rawValue: "not_logged_in")
     static let toolMissing = CanWhy(rawValue: "tool_missing")
-    /// 这种账号没有这个功能（Antigravity 账号没有桌面 App；3.6.10 及以前的 cca 也拿它说 Antigravity 的用量 App 里拿不到）
+    /// 这种账号没有这个功能（cca 不按账号打开 Gemini 的桌面 App；3.6.10 及以前的 cca 也拿它说 Antigravity 的用量 App 里拿不到）
     static let unsupported = CanWhy(rawValue: "unsupported")
     static let allKnown: [CanWhy] = [.apiAccount, .appMissing, .noChrome, .notLoggedIn, .toolMissing, .unsupported]
 }

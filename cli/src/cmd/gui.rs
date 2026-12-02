@@ -519,7 +519,7 @@ fn gui_account(
         why.set("usage", "api_account");
     } else {
         if !tool.has_app {
-            why.set("app", "unsupported"); // agy 没有桌面 App
+            why.set("app", "unsupported"); // cca 不按账号打开 Gemini 的桌面 App
         } else if env.app.is_none() {
             why.set("app", "app_missing");
         } else if tool.kind == Kind::Codex && !has_bin {

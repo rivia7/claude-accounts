@@ -4061,9 +4061,10 @@ codex_app_path() {   # ChatGPT App 装在哪（CCA_CODEX_APP 可指定）：认 
 }
 claude_app_missing() { printf '%s' "没找到 Claude App：先从 https://claude.ai/download 下载安装"; }
 codex_app_missing() { printf '%s' "没找到 ChatGPT App（Codex 的桌面版）：先从 https://persistent.oaistatic.com/codex-app-prod/Codex.dmg 下载安装（codex app 没装 App 时下载的也是它）"; }
-# agy 没有能按账号多开的桌面 App（Antigravity 编辑器不认资料目录参数）：cca agy app 说清楚，删账号、还原时当作没开着
+# Gemini 账号没有 cca 能按账号多开的桌面 App：Antigravity 编辑器不认资料目录参数；Google 的 Gemini App 不在沙盒里、登录多半在钥匙串里，
+# 还没办法让它每个账号用自己的登录和出口（cca 只管它的更新：gemini_app_path）。cca agy app 说清楚，删账号、还原时当作没开着
 agy_app_path() { return 1; }
-agy_app_missing() { printf '%s' "Gemini 账号没有桌面 App 可开：用 cca agy @账号 在终端里用"; }
+agy_app_missing() { printf '%s' "cca 还不能按账号打开 Gemini 桌面 App（还没办法让它每个账号用自己的登录和出口）：网页版用 cca agy web，终端里用 cca agy @账号"; }
 agy_app_pid() { return 0; }
 agy_app_prepare() { return 0; }
 agy_app_open() { return 1; }
@@ -4092,7 +4093,7 @@ launchers_all() {   # Claude、Codex 的启动器都按各自的账号表改一�
 }
 launchers_sync() {   # 按账号表新建、改名、删除 ~/Applications 里当前工具的启动器；参数 remove-all 时全部删掉
 	local app out op n
-	[ "$TOOL" != agy ] || return 0   # agy 没有桌面 App，也就没有启动器
+	[ "$TOOL" != agy ] || return 0   # cca 不按账号打开 Gemini 的桌面 App，也就没有启动器
 	app=$(tool app_path) || app=""
 	out=$(py launchers "$LAUNCHER_DIR" "$SELF" "$app" "${1:-}") || return 1
 	while IFS=$'\t' read -r op n; do
@@ -9068,7 +9069,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	[ "$word" != uninstall ] || title="卸载 cca"
 	[ -d "$CCA_HOME" ] || { info "没有 ${CCA_HOME}，无需还原"; return 0; }
 	need_tty
-	for t in claude codex agy; do   # 账号的桌面 App 开着时删它的资料目录会出问题（agy 没有桌面 App）
+	for t in claude codex agy; do   # 账号的桌面 App 开着时删它的资料目录会出问题（Gemini 账号没有 cca 按账号打开的桌面 App）
 		use_tool "$t"
 		while IFS= read -r key; do
 			[ -n "$key" ] || continue
@@ -9349,7 +9350,7 @@ Gemini 账号（Google 的 Antigravity，命令是 agy；账号表 ~/.cca/agy.js
                              福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
                              验证码复制到剪贴板）}；
                              usage 经各账号的端口让 agy 自己查额度（一组组的额度，用了多少、什么时候重置）。
-                             没有第三方 API 账号和桌面 App
+                             没有第三方 API 账号；cca 还不能按账号打开 Gemini 桌面 App（只在 cca clients 里管它的更新）
   cca agy settings [fix]     查共享的 ~/.gemini/antigravity-cli/settings.json 里的 Google Cloud 项目（各账号会记到同一个项目上）；
                              fix：先把整份文件备份在旁边，再只去掉这几项
 EOF

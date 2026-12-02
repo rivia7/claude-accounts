@@ -418,7 +418,7 @@ pub fn presence_scan_with(
             cli.push(list![num::round((now - since).max(0.0)), num::round((now - last).max(0.0))]);
         }
         let mut app = V::None;
-        // agy 没有桌面 App
+        // cca 不按账号打开 Gemini 的桌面 App
         let apid = app_proc_re(tool, &path::join(d, "desktop")).and_then(|pat| {
             let sorted = sorted_pids.get_or_insert_with(|| {
                 let mut all: Vec<i64> = procs.rows().iter().map(|(pid, _)| *pid).collect();
