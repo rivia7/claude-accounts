@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.1", title: "终端里的程序叫回 Antigravity，更多会话认得出账号", points: [
+            .init(symbol: "textformat",
+                  text: "说终端里的程序时写回 Claude Code、Codex、Antigravity（会话用量、通知、客户端更新），账号、额度照旧叫 Claude、ChatGPT、Gemini。"),
+            .init(symbol: "dollarsign.circle",
+                  text: "同一个账号一起开的几个 Antigravity 会话、ACP 模式的会话，折合金额也认得出是哪个账号的；更新后从头重算一遍，以前算进「无法识别账号」的大多回到各账号上。"),
+            .init(symbol: "play.rectangle",
+                  text: "新建远程启动的模板不再选 Team：经哪个 Team 配对的手机都看得到，能挑的账号照旧只有会话走那台服务器的。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "更新 cca 就行；iPhone、iPad 上要等 App 更新，网页端要等 Team 的服务器更新后才写回 Antigravity。"),
+        ]),
         ReleaseNote(version: "3.9.0", title: "Antigravity 改叫 Gemini", points: [
             .init(symbol: "textformat",
                   text: "原来的 Antigravity 现在叫 Gemini，三种工具叫 Claude、ChatGPT、Gemini：总览、侧栏、用量统计、折合金额、客户端更新和通知里都换成了新名字。"),

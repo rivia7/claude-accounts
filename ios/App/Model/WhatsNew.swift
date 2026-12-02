@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 13, date: "12 月 2 日", title: "程序叫回 Antigravity，更多会话认得出账号", points: [
+            .init(symbol: "textformat", text: "说电脑上终端里的程序时写回 Claude Code、Codex、Antigravity：会话用量按这三个分开列，远程会话页的说明也这样写；账号、额度照旧叫 Claude、ChatGPT、Gemini。"),
+            .init(symbol: "bell", text: "电脑上的 cca 更新到 3.9.1 后，Antigravity 会话的通知写「Antigravity 做完了」「Antigravity 在等你」。"),
+            .init(symbol: "dollarsign.circle", text: "电脑上的 cca 更新到 3.9.1 后，一起开的几个 Antigravity 会话也认得出账号，以前算进「无法识别账号」的大多回到各账号上。"),
+            .init(symbol: "play.rectangle", text: "电脑上的 cca 更新到 3.9.1 后，远程启动的模板不再分 Team：经哪个 Team 配对的手机都看得到。"),
+        ], art: "sessions"),
         ReleaseNote(n: 12, date: "12 月 2 日", title: "Antigravity 改叫 Gemini", points: [
             .init(symbol: "textformat", text: "三种工具叫 Claude、ChatGPT、Gemini：总览、账号页、用量统计、折合金额、会话用量和小组件里都换成了新名字。"),
             .init(symbol: "bell", text: "额度用完、恢复的通知副标题也照这个叫法写，像「工作 · Claude」。"),
