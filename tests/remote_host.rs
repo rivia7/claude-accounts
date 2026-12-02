@@ -30,6 +30,7 @@ pub const MODULE: Module = Module {
         case!(without_a_terminal_the_client_runs_directly),
         case!(terminal_gone_session_goes_on_and_can_be_attached),
         case!(two_terminals_share_one_session),
+        case!(fullscreen_takes_the_whole_size),
         case!(only_the_primary_terminal_gets_what_is_not_plainly_safe),
         case!(late_viewer_gets_the_modes_and_puts_its_terminal_back),
         case!(attach_from_a_terminal_the_app_owns),
@@ -347,6 +348,63 @@ fn two_terminals_share_one_session(t: &mut Ctx) {
         assert_eq!(r.wait(), 0);
         let said = r.text();
         assert!(said.contains("会话已经结束"), "{said:?}");
+    });
+}
+
+/// 全屏显示（App 写进终端的 `ESC _ cca;fill=1 ESC \`、命令行里先按 Ctrl-\ 再按 f）：会话照这个终端排，比启动的终端大也照它；
+/// 那一句不送给会话。别处打了字照旧取都画得下的，这边再打字又照它；窗口变了跟着变；说不要了、它走了照旧；只看的说了不算
+fn fullscreen_takes_the_whole_size(t: &mut Ctx) {
+    both(t, |fx| {
+        let mut h = fx.host(&[]);
+        h.expect("<ready");
+        let mut a = fx.attach_sized(&[], 40, 120);
+        a.expect("<ready");
+        let mut mark = h.mark();
+        a.send(b"say a\x1b_cca;fill=1\x1b\\b\r");
+        h.expect_since("<size 40 120>", mark);
+        h.expect_since("<ab>", mark);
+        // 启动的终端打了字：两处都画得下的
+        mark = h.mark();
+        h.send("say from-host\r");
+        h.expect_since("<size 24 80>", mark);
+        // 这边再打字：又照它
+        mark = h.mark();
+        a.send("say from-app\r");
+        h.expect_since("<size 40 120>", mark);
+        mark = h.mark();
+        a.resize(45, 130);
+        h.expect_since("<size 45 130>", mark);
+        mark = h.mark();
+        a.send(b"\x1b_cca;fill=0\x1b\\");
+        h.expect_since("<size 24 80>", mark);
+        // 命令行里：先按 Ctrl-\ 再按 f 换一下，再按一次换回来；这两个键不送给会话
+        mark = h.mark();
+        a.send(b"\x1cf");
+        h.expect_since("<size 45 130>", mark);
+        mark = h.mark();
+        a.send(b"\x1cF");
+        h.expect_since("<size 24 80>", mark);
+        a.send("say keys-kept\r"); // 漏过去的话这一行不是 say 开头（Ctrl-\ 还会让客户端收到 SIGQUIT）
+        h.expect_since("<keys-kept>", mark);
+        // 只看的说了、按了都不算
+        let mut r = fx.attach_sized(&["-r"], 50, 140);
+        r.expect("<ready");
+        mark = h.mark();
+        r.send(b"\x1b_cca;fill=1\x1b\\\x1cf");
+        h.send("say still\r");
+        h.expect_since("<still>", mark);
+        assert!(!has(&h.out()[mark..], b"<size 50 140>"));
+        // 照它排着的那一处走了：回到都画得下的
+        mark = h.mark();
+        a.send(b"\x1cf");
+        h.expect_since("<size 45 130>", mark);
+        mark = h.mark();
+        a.send(b"\x1c.");
+        assert_eq!(a.wait(), 0);
+        h.expect_since("<size 24 80>", mark);
+        h.send("exit 0\r");
+        assert_eq!(h.wait(), 0);
+        assert_eq!(r.wait(), 0);
     });
 }
 

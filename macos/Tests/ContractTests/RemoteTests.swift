@@ -13,6 +13,7 @@ final class FakeTerminal: TerminalHandle, @unchecked Sendable {
     private var _written = Data()
     private var _sizes: [[Int]] = []
     private var _closed = 0
+    private var _raw = true
 
     init(arguments: [String], cols: Int, rows: Int, onEvent: @escaping @Sendable (PtyEvent) -> Void) {
         self.arguments = arguments
@@ -24,6 +25,12 @@ final class FakeTerminal: TerminalHandle, @unchecked Sendable {
     var written: Data { lock.withLock { _written } }
     var sizes: [[Int]] { lock.withLock { _sizes } }
     var closed: Int { lock.withLock { _closed } }
+    /// 接入端开了原始模式没有（`inputIsRaw`）：测试自己改
+    var raw: Bool {
+        get { lock.withLock { _raw } }
+        set { lock.withLock { _raw = newValue } }
+    }
+    var inputIsRaw: Bool { raw }
 
     func write(_ data: Data) { lock.withLock { _written.append(data) } }
     func resize(cols: Int, rows: Int) { lock.withLock { _sizes.append([cols, rows]) } }
@@ -79,6 +86,9 @@ func remoteProtocolTests() {
     check("hello 的 remote_end；旧版 cca 没有", (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_end":1}"#.utf8)))?.remoteEnd == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remoteEnd == nil)
     check("hello 的 remote", (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remote == 1)
+    check("hello 的 remote_fill（全屏时照这个终端排）；3.9.2 及更早的 cca 没有",
+          (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_fill":1}"#.utf8)))?.remoteFill == 1
+          && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remoteFill == nil)
     check("旧版 cca 的 hello 没有 remote", (try? DocumentDecoder.decode(HelloDoc.self, from: Data(tinyHello.utf8)))?.remote == nil)
 
     guard let d = fixture("remote_list.json"), let doc = try? DocumentDecoder.decode(RemoteDoc.self, from: d) else {
@@ -455,6 +465,27 @@ func remoteProtocolTests() {
     m.setRemoteFullScreen(true)
     check("别的页不能全屏", !m.remoteFullScreen && !m.canRemoteFullScreen)
     m.selection = .remoteSessions
+
+    // 全屏显示着的那个终端叫会话照它排（PROTOCOL 9.3「全屏」）：往伪终端里写一句；退出全屏、换到别的终端、App 换到后面去了说不要了，
+    // 回到前台又叫；只看的不叫
+    let fillOn = Data("\u{1b}_cca;fill=1\u{1b}\\".utf8), fillOff = Data("\u{1b}_cca;fill=0\u{1b}\\".utf8)
+    check("cca 认得（hello.remote_fill）：接入的终端都记着", m.remoteFillAvailable && m.remoteTerminals.allSatisfy(\.fills))
+    let w0 = third.written, viewed = second.written
+    m.setRemoteFullScreen(true)
+    check("全屏显示只看的那个：不叫", m.remoteFullScreenShown && m.remoteTerminal?.readOnly == true && third.written == w0 && second.written == viewed)
+    m.cycleRemote(by: 1)
+    check("换到能操作的那个：叫它照这个终端排", m.remoteTerminal?.session.id == far.id && third.written == w0 + fillOn)
+    m.resignedActive()
+    check("App 换到后面去了：说不要了", third.written == w0 + fillOn + fillOff)
+    m.becameActive()
+    check("回到前台：又叫", third.written == w0 + fillOn + fillOff + fillOn)
+    m.cycleRemote(by: 1)
+    check("全屏时换到别的终端：说不要了", third.written == w0 + fillOn + fillOff + fillOn + fillOff)
+    m.cycleRemote(by: 1)
+    m.toggleRemoteFullScreen()
+    check("退出全屏：说不要了；只看的那个一直没写过",
+          third.written == w0 + fillOn + fillOff + fillOn + fillOff + fillOn + fillOff && second.written == viewed)
+    m.showRemoteTerminal(m.remoteTerminals[0])
     check("开着的终端那一排里的名字：带上文件夹的最后一段", Texts.remoteTab(far) == "Claude Code · 工作 · api" && Texts.remoteTab(viewOnly) == "Codex · dave · jobs",
           Texts.remoteTab(far) + " / " + Texts.remoteTab(viewOnly))
     let offline = m.remote.doc!.sessions.first { !$0.attachable }!
@@ -532,6 +563,36 @@ func remoteProtocolTests() {
     let watcher = RemoteTerminal(session: far, readOnly: true) { args, cols, rows, onEvent in FakeTerminal(arguments: args, cols: cols, rows: rows, onEvent: onEvent) }
     watcher.begin(cols: 80, rows: 24)
     check("右键粘贴：在运行的才粘，只看的不粘", big.canPaste && watcher.isRunning && !watcher.canPaste)
+    // 照这个终端排：接入端开了原始模式才写（之前是 bash、还在连，写进去的会回显在终端上），等它有输出了再看；只看的、cca 不认得的不写
+    let starts: RemoteTerminal.Starter = { args, cols, rows, onEvent in try t.startTerminal(args, cols: cols, rows: rows, onEvent: onEvent) }
+    let filler = RemoteTerminal(session: far, readOnly: false, fills: true, starter: starts)
+    filler.begin(cols: 80, rows: 24)
+    let fh = t.terminals.last!
+    fh.raw = false
+    filler.fill(true)
+    fh.emit(.output(Data("正在接入…\r\n".utf8)))
+    check("接入端还没开原始模式：先不写", fh.written.isEmpty)
+    fh.raw = true
+    fh.emit(.output(Data("screen".utf8)))
+    fh.emit(.output(Data("more".utf8)))
+    filler.fill(true)
+    check("开了以后有输出：写一次", fh.written == fillOn)
+    filler.fill(false)
+    check("不要了：写 0", fh.written == fillOn + fillOff)
+    fh.emit(.exited(0))
+    filler.fill(true)
+    check("进程退出了：不写", fh.written == fillOn + fillOff)
+    let viewer = RemoteTerminal(session: far, readOnly: true, fills: true, starter: starts)
+    viewer.begin(cols: 80, rows: 24)
+    let vh = t.terminals.last!
+    let olderCca = RemoteTerminal(session: far, readOnly: false, fills: false, starter: starts)
+    olderCca.begin(cols: 80, rows: 24)
+    let oh = t.terminals.last!
+    viewer.fill(true)
+    olderCca.fill(true)
+    vh.emit(.output(Data("x".utf8)))
+    oh.emit(.output(Data("x".utf8)))
+    check("只看的、cca 不认得的（旧的接入端会把这一句当成按键送给会话）不写", vh.written.isEmpty && oh.written.isEmpty && vh !== oh)
     let failing = RemoteTerminal(session: far, readOnly: false) { _, _, _, _ in throw TerminalUnsupported() }
     failing.begin(cols: 80, rows: 24)
     check("起不来：说原因", { if case .failed(let why) = failing.status { return !why.isEmpty }; return false }() && failing.hasEnded && !failing.canPaste)
@@ -559,9 +620,12 @@ func remoteProtocolTests() {
 }
 
 /// 回归用：App 真正的伪终端（ProcessTransport.startTerminal）对真的 cca remote attach（regress.sh 10h）。
-/// contract-tests --terminal-smoke cca路径 会话的id 停止文件 [先要看到的字 [要敲的一行 敲完要看到的字]]：
-/// 接上去，等看到那几个字，敲一行，等看到回应；停止文件出现了就断开（和 App 的「断开」一样），打印 `exit=退出码 bytes=读到的字节数`。
-/// 退出码：0 都对上了、断开后接入端的退出码是 0；70 没等到先要看到的字；71 没等到回应；72 断开后退出码不是 0；73 还没让断开它自己退出了。
+/// contract-tests --terminal-smoke cca路径 会话的id 停止文件 [先要看到的字 [要敲的一行 敲完要看到的字 [全屏以后要看到的字 再敲的一行 敲完要看到的字]]]：
+/// 接上去，等看到那几个字，敲一行，等看到回应；再像全屏时一样叫会话照这个终端排（接入端开了原始模式以后写 `ESC _ cca;fill=1 ESC \`，
+/// `RemoteTerminal.fill`），等看到会话说的大小，再敲一行（那一句漏给了会话的话，回应就不是原样）；停止文件出现了就断开（和 App 的「断开」一样），
+/// 打印 `exit=退出码 bytes=读到的字节数`。
+/// 退出码：0 都对上了、断开后接入端的退出码是 0；70 没等到先要看到的字；71 没等到回应；72 断开后退出码不是 0；73 还没让断开它自己退出了；
+/// 74 叫了以后没等到会话说的大小（或者接入端一直没开原始模式）；75 叫了以后再敲的一行没等到原样的回应；76 还没叫就看到了那个大小（测不出叫没叫成）。
 func terminalSmoke(_ args: [String]) async -> Int32 {
     let env = ProcessInfo.processInfo.environment
     guard args.count >= 3 else { return 64 }
@@ -591,6 +655,14 @@ func terminalSmoke(_ args: [String]) async -> Int32 {
         h.resize(cols: 100, rows: 30)
         h.write(Data((args[4] + "\r").utf8))
         if !(await wait(15) { log.text.contains(args[5]) }) { return fail(71) }
+    }
+    if args.count >= 9 {
+        if log.text.contains(args[6]) { return fail(76) }
+        if !(await wait(15) { h.inputIsRaw }) { return fail(74) }
+        h.write(Data("\u{1b}_cca;fill=1\u{1b}\\".utf8))
+        if !(await wait(15) { log.text.contains(args[6]) }) { return fail(74) }
+        h.write(Data((args[7] + "\r").utf8))
+        if !(await wait(15) { log.text.contains(args[8]) }) { return fail(75) }
     }
     _ = await wait(120) { FileManager.default.fileExists(atPath: args[2]) }
     if log.exit != nil {
@@ -637,7 +709,20 @@ func ptyProcessTests() async {
     p.resize(cols: 10, rows: 10)
     p.close()
     try? await Task.sleep(nanoseconds: 200_000_000)
-    check("退出以后再写、改大小、断开：什么都不发生（退出码、读到的都不变）", log.exit == 7 && log.text == seen)
+    check("退出以后再写、改大小、断开：什么都不发生（退出码、读到的都不变）", log.exit == 7 && log.text == seen && !p.inputIsRaw)
+
+    // 原样收字节了没有（App 往里写自己的话之前看它：RemoteTerminal.fill）：主的那头读到的就是从的那头的设置
+    guard let (p5, log5) = start(#"echo cooked; read x; stty raw -echo; echo now-raw; read y; stty sane; echo back; read z"#) else {
+        check("开伪终端、起进程", false)
+        return
+    }
+    check("行模式（bash、还没开原始模式的接入端）：不算", await wait { log5.text.contains("cooked") } && !p5.inputIsRaw, log5.text)
+    p5.write(Data("go\n".utf8))
+    check("里面的程序开了原始模式：算", await wait { log5.text.contains("now-raw") } && p5.inputIsRaw, log5.text)
+    p5.write(Data("\n".utf8))
+    check("又回到行模式（接入端退出时还原）：不算", await wait { log5.text.contains("back") } && !p5.inputIsRaw, log5.text)
+    p5.close()
+    _ = await wait { log5.exit != nil }
 
     guard let (p2, log2) = start(#"trap 'echo bye; exit 0' TERM; echo ready; while :; do sleep 0.1; done"#) else {
         check("开伪终端、起进程", false)

@@ -61,6 +61,11 @@ pub const FLAG_PASSIVE: u8 = 2;
 /// 算进会话的大小（宿主的 `lead`）：一接上就算它打了字（只看的除外），电脑上又打了字就照电脑排，手机上只是看着、滚着看不抢回来。
 /// 会话的大小宿主告诉它（`SIZE`）。旧的宿主不认这一位，照旧算进去；3.7.4～3.7.6 开的会话接上时不照它排，等它打了字
 pub const FLAG_ZOOM: u8 = 4;
+/// RESIZE 的第 5 个字节（可以没有：没有就是 0）里的一位：照这一处排——全屏显示时（Mac App 的全屏、iPhone / iPad 的全屏、
+/// `cca remote attach` 里先按 Ctrl-\ 再按 f），会话照这个窗口的大小排，不管别处画不画得下（宿主的 `fit`）。只在它是最后打字的
+/// 那一处时算：一说要就算它打了字，别处打了字照旧取各处都画得下的，这边再打字又照它排；说不要了照旧。只看的、不算进窗口大小的说了不算。
+/// 旧的宿主只看前 4 个字节（照旧取都画得下的），旧的转接那头原样转
+pub const FILL: u8 = 1;
 /// 结束会话（`END`）：里面的程序收到 SIGHUP 以后这么久（秒）还没退出就强行结束
 pub const END_GRACE: f64 = 5.0;
 /// 一帧最多这么大（多了就是对面乱了，断开）
@@ -159,8 +164,18 @@ pub fn hello(size: Size, read_only: bool) -> Vec<u8> {
     frame(HELLO, &p)
 }
 
-pub fn resize(size: Size) -> Vec<u8> {
-    frame(RESIZE, &size_bytes(size))
+/// 窗口大小变了（fill：照这一处排，`FILL`；不要的不带第 5 个字节，和旧版一样）
+pub fn resize(size: Size, fill: bool) -> Vec<u8> {
+    let mut p = size_bytes(size).to_vec();
+    if fill {
+        p.push(FILL);
+    }
+    frame(RESIZE, &p)
+}
+
+/// RESIZE 里说没说照这一处排（`FILL`）
+pub fn fill_at(payload: &[u8]) -> bool {
+    payload.get(4).is_some_and(|f| f & FILL != 0)
 }
 
 /// 帧里的大小：列数、行数，各两个字节（大端）。HELLO（从第 2 个字节起）、RESIZE、SIZE 里都是这样
@@ -593,7 +608,8 @@ mod tests {
         let mut d = Decoder::default();
         let mut bytes = hello(Size { cols: 120, rows: 40 }, true);
         bytes.extend(frame(INPUT, "你好".as_bytes()));
-        bytes.extend(resize(Size { cols: 80, rows: 24 }));
+        bytes.extend(resize(Size { cols: 80, rows: 24 }, false));
+        bytes.extend(resize(Size { cols: 100, rows: 30 }, true));
         // 一个字节一个字节地到
         let mut got = Vec::new();
         for b in &bytes {
@@ -602,12 +618,16 @@ mod tests {
                 got.push(f);
             }
         }
-        assert_eq!(got.len(), 3);
+        assert_eq!(got.len(), 4);
         assert_eq!(got[0].0, HELLO);
         assert_eq!((got[0].1[0], got[0].1[1] & FLAG_READ_ONLY), (PROTO, 1));
         assert_eq!(size_at(&got[0].1, 2), Some(Size { cols: 120, rows: 40 }));
         assert_eq!(got[1], (INPUT, "你好".as_bytes().to_vec()));
         assert_eq!(size_at(&got[2].1, 0), Some(Size { cols: 80, rows: 24 }));
+        // 不照这一处排的和旧版一样只有 4 个字节；照这一处排的多一个字节（旧的宿主只看前 4 个）
+        assert_eq!((got[2].1.len(), fill_at(&got[2].1)), (4, false));
+        assert_eq!((got[3].0, size_at(&got[3].1, 0), fill_at(&got[3].1)), (RESIZE, Some(Size { cols: 100, rows: 30 }), true));
+        assert!(!fill_at(&[0, 80, 0, 24, 0]) && !fill_at(&[0, 80, 0, 24, 2]) && fill_at(&[0, 80, 0, 24, 3]));
         // 大小是 0、内容不够长：不认
         assert_eq!(size_at(&[0, 0, 0, 24], 0), None);
         assert_eq!(size_at(&[0, 80], 0), None);

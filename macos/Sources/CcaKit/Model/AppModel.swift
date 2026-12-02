@@ -263,6 +263,7 @@ final class AppModel {
             if selection == .office { refreshLiveIfStale() }
             if selection == .clientUpdates { refreshClientUpdates() }
             if selection != .remoteSessions { remoteFullScreen = false }
+            syncRemoteFill()
         }
     }
 
@@ -2081,9 +2082,13 @@ final class AppModel {
     private(set) var remoteBusy = false
     /// 界面里开着的终端：可以同时接着几个会话，各是各的 `cca remote attach`，按接入的先后排（一个会话在这里只开一个）。
     /// 断开、会话结束以后还留着（看得到最后的输出），关掉才没有
-    private(set) var remoteTerminals: [RemoteTerminal] = []
+    private(set) var remoteTerminals: [RemoteTerminal] = [] {
+        didSet { syncRemoteFill() }
+    }
     /// 这一页现在显示哪一个终端；nil 是会话列表（开着的终端照样接着）
-    private(set) var remoteShown: RemoteTerminal.ID?
+    private(set) var remoteShown: RemoteTerminal.ID? {
+        didSet { syncRemoteFill() }
+    }
     /// 现在显示的那个终端
     var remoteTerminal: RemoteTerminal? {
         guard let id = remoteShown else { return nil }
@@ -2098,9 +2103,24 @@ final class AppModel {
     /// 全屏显示远程会话（终端上面那一行的「全屏」、显示菜单里的「全屏显示远程会话」⌘⏎）：主窗口进入系统的全屏，只留正显示的这个终端——
     /// 侧栏、页顶那一排、终端上面那一行、页顶的提示条都收起来，工具栏要把鼠标移到屏幕顶上才出来。只在「远程会话」页显示着一个终端时有：
     /// 回到会话列表、换到别的页、关掉最后一个终端、主窗口关了都退出（换到另一个终端、重新接入照样全屏）。界面照 `remoteFullScreenShown`
-    private(set) var remoteFullScreen = false
+    private(set) var remoteFullScreen = false {
+        didSet { syncRemoteFill() }
+    }
     /// 现在全屏显示着一个终端：界面照它收起别的，主窗口照它进出系统的全屏
     var remoteFullScreenShown: Bool { remoteFullScreen && canRemoteFullScreen }
+    /// cca 的接入端认得「照这个终端排」（`hello.remote_fill`，PROTOCOL 9.3；3.9.2 及以前没有）
+    var remoteFillAvailable: Bool { hello?.remoteFill == 1 }
+    /// App 在前台（`becameActive` / `resignedActive`）
+    private(set) var appActive = true {
+        didSet { syncRemoteFill() }
+    }
+
+    /// 全屏显示着的那个终端叫会话照它排（PROTOCOL 9.3「全屏」：全屏铺得满，不管别处画不画得下），别的都不叫。App 换到后面去了也不叫：
+    /// 回到启动会话的终端（多半比全屏小）不用先打一个键就看得全，回到 App 又马上照全屏排
+    private func syncRemoteFill() {
+        let on = remoteFullScreenShown && appActive ? remoteShown : nil
+        for t in remoteTerminals { t.fill(t.id == on) }
+    }
     /// 能全屏显示：「远程会话」页正显示着一个终端（显示菜单里那一项亮不亮）
     var canRemoteFullScreen: Bool { selection == .remoteSessions && remoteTerminal != nil }
 
@@ -2433,7 +2453,7 @@ final class AppModel {
             showToast("最多同时打开 \(AppModel.remoteTerminalLimit) 个终端：请先关闭一个再接入", .warning)
             return
         }
-        let t = RemoteTerminal(session: session, readOnly: viewing) { [weak self] arguments, cols, rows, onEvent in
+        let t = RemoteTerminal(session: session, readOnly: viewing, fills: remoteFillAvailable) { [weak self] arguments, cols, rows, onEvent in
             self?.remoteLaunchSize = (cols, rows)   // 在别的机器上新起的会话照这个大小起
             return try client.startTerminal(arguments, cols: cols, rows: rows, onEvent: onEvent)
         }
@@ -3031,11 +3051,17 @@ final class AppModel {
         }
     }
 
-    /// App 被激活（包括从“终端”回来）：重新跑 hello 和 state。
+    /// App 被激活（包括从“终端”回来）：重新跑 hello 和 state；全屏显示的终端又叫会话照它排。
     func becameActive() {
+        appActive = true
         guard startedOnce else { return }
         refreshTerminals()
         Task { await connect() }
+    }
+
+    /// App 换到后面去了（点了别的 App、⌘H）：全屏显示的终端不再叫会话照它排（`syncRemoteFill`）。
+    func resignedActive() {
+        appActive = false
     }
 
     /// Claude App / ChatGPT App 启动或退出：稍等一下再读 state（多开时会连着来好几个通知）。只有客户端更新关心的桌面 App

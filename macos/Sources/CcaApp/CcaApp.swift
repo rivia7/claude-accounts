@@ -203,6 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.model.becameActive() }
         }
         observers.append((nc, token))
+        observers.append((nc, nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.resignedActive() }
+        }))
         observers.append((nc, nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
             guard let window = note.object as? NSWindow else { return }
             MainActor.assumeIsolated { WindowOpener.shared.windowWillClose(window) }

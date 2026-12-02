@@ -5,10 +5,11 @@
 //                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l}],
 //                           accounts: [能挑的账号 {i, k, n, aid}]（旧版的 cca 没有：null）}，没有是 null）、它上面的会话（有 sid；
 //                           end：这台手机结束得了它）
-//   attach 配对编号 会话编号 [--view] [--size 列x行] [--fresh] [--end]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
+//   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
 //                           字节；stderr：state open|retrying、size 会话的列 行（宿主说的）、exit 退出码、note 通知的 JSON、closed 原因。
 //                           detached、ended 退出码 0，别的 1。--fresh：刚远程启动的会话（服务器说没有它时 45 秒里接着问）。
-//                           --end：头一次接上就请宿主结束会话（不看说明里说没说结束得了：宿主那头不理的照样接着），stderr 说 end sent|end not_sent
+//                           --end：头一次接上就请宿主结束会话（不看说明里说没说结束得了：宿主那头不理的照样接着），stderr 说 end sent|end not_sent。
+//                           --fill：像全屏时一样叫会话照这块屏幕排（Attachment.fill，接上之前就说）
 //   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号]   远程启动（大小默认 80x24）：先列一遍找那台机器的
 //                           启动器；--account 原样放进 LAUNCH（不查是不是能挑的）。stdout：launched 新会话的编号，没起是 refused 原因码
 //                           原因、没问到是 fail 原因（退出码 1）
@@ -263,6 +264,7 @@ case "attach":
         FileHandle.standardOutput.write(Data(b))
     }
     att.onSize = { c, r in say("size \(c) \(r)") }
+    if args.contains("--fill") { att.fill(true) }
     att.onExit = { say("exit \($0)") }
     att.onNote = { n in
         var j = ["title": n.title, "subtitle": n.subtitle, "body": n.body]

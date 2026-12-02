@@ -95,6 +95,8 @@ struct Viewer {
     passive: bool,
     /// 画得了和自己的窗口不一样大的会话（`FLAG_ZOOM`）：最后打字的是它时才算进窗口大小（接上时算它打了字）；会话的大小告诉它（`SIZE`）
     zoom: bool,
+    /// 要照它排（RESIZE 里的 `FILL`：全屏显示着）：最后打字的是它时，会话照它的窗口排（`fit`）
+    fill: bool,
     dead: bool,
     route: Route,
 }
@@ -178,7 +180,8 @@ struct Host {
     /// pty 现在的大小
     size: Size,
     primary: Who,
-    /// 最后打字的（鼠标上报、焦点进出不算：`vt::typing`；能缩放的接入方一接上就算它，只看的除外）。能缩放的接入方只在是它时算进窗口大小
+    /// 最后打字的（鼠标上报、焦点进出不算：`vt::typing`；能缩放的接入方一接上、要照它排的一说要就算它，只看的除外）。能缩放的接入方
+    /// 只在是它时算进窗口大小，要照它排的只在是它时照它排
     lead: Who,
     /// 为了让客户端重画把行数减了一：到这个时候改回来
     restore_at: Option<f64>,
@@ -537,13 +540,21 @@ impl Host {
 
     /// 定 pty 的大小。普通的终端（启动它的那个、`cca remote attach`、Mac App 里的终端）画不了比自己大的会话：都算进来，列、行
     /// 各取最小。能缩放的（`FLAG_ZOOM`：iOS 上的 App）只在最后打字的是它时算——谁最后打字就照谁的排；它一接上就算它打了字（手机上
-    /// 打开会话就照手机排），之后回到电脑上打一个键就照电脑排，手机上只是看着、滚着看不抢回来。一个算得上的都没有就不动。true：变了
+    /// 打开会话就照手机排），之后回到电脑上打一个键就照电脑排，手机上只是看着、滚着看不抢回来。
+    /// 全屏显示着的（RESIZE 里的 `FILL`）是最后打字的那一处时只照它排：全屏铺得满，比它小的终端（多半是启动它的那个）这一阵画乱了，
+    /// 那边打一个键（又照各处都画得下的排、客户端重画）、这边退出全屏、App 换到后面去都恢复。一个算得上的都没有就不动。true：变了
     fn fit(&mut self) -> bool {
         let lead = self.lead;
-        let mut want: Option<Size> = self.local.tty.is_some().then_some(self.local.size);
-        for v in self.viewers.iter().filter(|v| !v.dead && !v.passive && (!v.zoom || lead == Who::Viewer(v.id))) {
-            if let Some(s) = v.size {
-                want = Some(want.map_or(s, |w| w.min(s)));
+        let filled = self.viewers.iter().find(|v| v.fill && !v.dead && lead == Who::Viewer(v.id)).and_then(|v| v.size);
+        let mut want: Option<Size> = match filled {
+            Some(s) => Some(s),
+            None => self.local.tty.is_some().then_some(self.local.size),
+        };
+        if filled.is_none() {
+            for v in self.viewers.iter().filter(|v| !v.dead && !v.passive && (!v.zoom || lead == Who::Viewer(v.id))) {
+                if let Some(s) = v.size {
+                    want = Some(want.map_or(s, |w| w.min(s)));
+                }
             }
         }
         let Some(want) = want.filter(|w| w.valid()) else { return false };
@@ -706,6 +717,7 @@ impl Host {
                         read_only: false,
                         passive: false,
                         zoom: false,
+                        fill: false,
                         dead: false,
                         route: Route::default(),
                     });
@@ -789,7 +801,15 @@ impl Host {
                 }
                 local::RESIZE if self.viewers[i].size.is_some() => {
                     if let Some(s) = local::size_at(&payload, 0) {
-                        self.viewers[i].size = Some(s);
+                        // 全屏显示（`FILL`）：一说要就照它排，和它打了字一样；只看的、不算进窗口大小的说了不算
+                        let v = &mut self.viewers[i];
+                        let fill = local::fill_at(&payload) && !v.read_only && !v.passive;
+                        let (began, id) = (fill && !v.fill, v.id);
+                        v.size = Some(s);
+                        v.fill = fill;
+                        if began {
+                            self.lead = Who::Viewer(id);
+                        }
                         self.apply_size();
                     }
                 }

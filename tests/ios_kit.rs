@@ -993,6 +993,15 @@ fn pair_list_attach_type(t: &mut Ctx) {
     wait_for("只看的也收到输出", secs(20), || has(&q.out(), "<from-the-mac>"));
     assert_eq!(q.finish(), 0);
     assert!(!has(&q.out(), "<not-sent>"), "只看：敲的不送");
+    // 全屏（Attachment.fill：RESIZE 的第 5 个字节）：照手机的整个窗口排，比这边的终端高也照它（30 行；不全屏的话行数取这边的 24）
+    let mark = h.mark();
+    let mut f = g.attach(&pid, &sid, &["--size", "40x30", "--fill"]);
+    f.wait_open();
+    h.expect_since("<size 30 40>", mark);
+    wait_for("手机知道会话照它的整个窗口排了", secs(20), || {
+        (last_size(&f).as_deref() == Some("40 30")).then_some(())
+    });
+    assert_eq!(f.finish(), 0);
     // 取消配对：服务器上的记录没了
     assert_eq!(g.ok(&["unpair", &pid]).trim(), "unpaired");
     assert_eq!(g.ok(&["list"]), "");

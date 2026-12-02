@@ -16,6 +16,9 @@ enum PtyEvent: Sendable {
 protocol TerminalHandle: AnyObject, Sendable {
     func write(_ data: Data)
     func resize(cols: Int, rows: Int)
+    /// 伪终端现在原样收字节（里面的程序开了原始模式：不回显、不按行攒）。App 往里写自己的话（`RemoteTerminal.fill`）要等到这时：
+    /// 之前是 bash、还在连的接入端，写进去的会回显在终端上
+    var inputIsRaw: Bool { get }
     /// 断开：给进程组发 SIGTERM（接入端收到就断开，会话在那边照常运行），3 秒后还在就 SIGKILL。退出了再调没有作用。
     func close()
 }
@@ -128,6 +131,16 @@ final class PtyProcess: TerminalHandle, @unchecked Sendable {
             guard master >= 0 else { return }
             var ws = PtyProcess.windowSize(cols: cols, rows: rows)
             _ = ioctl(master, TIOCSWINSZ, &ws)
+        }
+    }
+
+    /// 主的那头读到的就是从的那头的设置
+    var inputIsRaw: Bool {
+        lock.withLock {
+            guard master >= 0 else { return false }
+            var t = termios()
+            guard tcgetattr(master, &t) == 0 else { return false }
+            return t.c_lflag & tcflag_t(ICANON | ECHO) == 0
         }
     }
 

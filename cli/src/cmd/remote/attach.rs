@@ -7,6 +7,9 @@
 //! 断开（会话在那边接着运行）：先按 Ctrl-\，再按 d 或者 .；要给会话本身发一个 Ctrl-\ 就连按两次。这个终端被关掉、
 //! 这个进程收到 SIGTERM / SIGHUP 也是断开。退出前把会话在这个终端上打开的模式（备用屏幕、括号粘贴、鼠标上报……）关掉。
 //!
+//! 照这个终端排（全屏用）：先按 Ctrl-\，再按 f，会话照这个终端的大小排，不管别处画不画得下（宿主只在最后打字的是这里时这样排）；
+//! 再按一次照旧。界面 App 的终端不按键，往终端里写一句（`keys.rs` 的 `APP_SAYS`）。
+//!
 //! 别的机器上的会话，连接断了（网络断了、这台机器睡了一觉、服务器重启）自己重新接上（`reconnect`）：在终端上说一句，
 //! 隔一阵试一次，一共试 `RETRY_FOR` 那么久；接上以后那边照新接入的补上模式和回放。等的时候断开的键照样管用。
 //!
@@ -243,6 +246,19 @@ struct Side {
     /// 别的机器上的会话推来的通知（`NOTIFY`）：等终端上不在一条序列的半中间时写成通知的序列
     notes: VecDeque<Note>,
     note_budget: NoteBudget,
+    /// 宿主知道这边要照这个终端排（告诉过它 RESIZE 的 `FILL`）。重新接上以后那边是新的一处，从 false 起
+    filled: bool,
+}
+
+/// 要不要照这个终端排（`Keys::fill`；只看的不要）和宿主知道的不一样：告诉它（RESIZE 带上这个终端现在的大小）
+fn tell_fill(tty: RawFd, keys: &Keys, read_only: bool, filled: &mut bool, wire: &mut Wire) {
+    let want = keys.fill && !read_only;
+    if want != *filled {
+        if let Some(s) = pty::get_size(tty) {
+            wire.send(&local::resize(s, want));
+            *filled = want;
+        }
+    }
 }
 
 /// 一次最多攒几条还没写出去的通知
@@ -598,6 +614,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         read_only,
         notes: VecDeque::new(),
         note_budget: NoteBudget::new(NOTE_BURST, NOTE_GAP),
+        filled: false,
     };
     let mut flaps = 0u32;
     let end = loop {
@@ -634,6 +651,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
                 side.read_only = asked_ro || view_only;
                 wire = Wire::Far(Box::new(t));
                 wire.send(&local::hello(pty::get_size(tty_fd).unwrap_or(size), side.read_only));
+                side.filled = false; // 要照这个终端排的话，接着就再说一遍（`attached` 开头）
             }
             Err(end) => break end,
         }
@@ -684,10 +702,11 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
 
 /// 接着的那一段：按键送过去、那边的输出写到终端上，到会话结束、自己断开、连接断了为止
 fn attached(side: &mut Side, wire: &mut Wire) -> End {
-    let Side { tty: tty_fd, wake, raw, keys, dec, scan, modes, to_tty, read_only, notes, note_budget } = side;
+    let Side { tty: tty_fd, wake, raw, keys, dec, scan, modes, to_tty, read_only, notes, note_budget, filled } = side;
     let far = matches!(wire, Wire::Far(_));
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
     let (tty_fd, wake, read_only) = (*tty_fd, *wake, *read_only);
+    tell_fill(tty_fd, keys, read_only, filled, wire); // 重新接上的：重连的那一阵按过、App 说过要照这里排
     let mut buf = vec![0u8; 4096];
     let mut clip = Clip::default();
     'run: loop {
@@ -723,7 +742,7 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
             }
             if got.has(libc::SIGWINCH) || got.has(libc::SIGCONT) {
                 if let Some(s) = pty::get_size(tty_fd) {
-                    wire.send(&local::resize(s));
+                    wire.send(&local::resize(s, *filled));
                 }
             }
         }
@@ -736,6 +755,7 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
                     if keys.feed(&buf[..n], &mut send) {
                         break End::Detached(true);
                     }
+                    tell_fill(tty_fd, keys, read_only, filled, wire);
                     if !send.is_empty() && !read_only {
                         wire.send(&local::frame(local::INPUT, &send));
                         clip.typed = monotonic();

@@ -1,11 +1,17 @@
 //! 接入端从按键里认出“断开”：先按 Ctrl-\，再按 d（或者 D、.）。连按两次 Ctrl-\ 给会话本身发一个；前缀后面是别的键，
-//! 两个都照发。
+//! 两个都照发。先按 Ctrl-\ 再按 f（或者 F）是“照这个终端排”（`fill`：会话照这个终端的大小排，全屏用；再按一次照旧）。
+//! 界面 App 不按键：往终端里写一条 APC（`ESC _ cca;fill=1 ESC \`，0 是不要；PROTOCOL 9.3）直接设，整条不送给会话。
 //!
 //! 会话里的程序会让终端换一种办法报按键，Ctrl-\ 就不再是一个字节 0x1c：kitty 键盘协议是 `CSI 92 ; 5 u`（开了“报松开”
 //! 时松开是 `CSI 92 ; 5 : 3 u`，大写锁定、数字锁定开着时修饰那一项还要再加 64、128），modifyOtherKeys 是
 //! `CSI 27 ; 5 ; 92 ~`；d 也可能报成 `CSI 100 u`。这几种都认。粘贴的内容（括号粘贴的两个标记之间）原样送过去，
 //! 里面碰巧有这两个键也不算。
 
+/// 界面 App 说的话（APC）的开头：`ESC _ cca;fill=1 ESC \` 照这个终端排、`fill=0` 不要。`ESC _ cca;` 开头的整条都不送给会话
+/// （以后加的说法旧版不认，也不该变成按键）
+const APP_SAYS: &[u8] = b"\x1b_cca;";
+/// 一条最多这么长：到这么长还没有结尾（ESC \）的不是它，照原样送
+const APP_MAX: usize = 64;
 /// 括号粘贴的开头、结尾
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -39,6 +45,11 @@ impl Key {
         matches!(self.code, 100 | 68 | 46) && self.bits() & !SHIFT == 0
     }
 
+    /// f、F（带不带 Shift）
+    fn is_fill(&self) -> bool {
+        matches!(self.code, 102 | 70) && self.bits() & !SHIFT == 0
+    }
+
     fn released(&self) -> bool {
         self.event == 3
     }
@@ -63,14 +74,48 @@ fn key_at(input: &[u8]) -> Result<Option<Key>, ()> {
     Ok(key)
 }
 
+/// 这一截的开头是不是界面 App 说的一句（`APP_SAYS`）
+enum App {
+    No,
+    /// 是，还没到齐（只有 `ESC _ c` 以后才这样等：单独的 Esc、Alt-_ 照常马上送过去）
+    Partial,
+    /// 整条多长、说的是要不要照这个终端排（不认识的说法是 None）
+    Whole(usize, Option<bool>),
+}
+
+fn app_at(input: &[u8]) -> App {
+    let n = input.len().min(APP_SAYS.len());
+    if n < 3 || input[..n] != APP_SAYS[..n] {
+        return App::No;
+    }
+    if n < APP_SAYS.len() {
+        return App::Partial;
+    }
+    let body = &input[APP_SAYS.len()..];
+    match body.windows(2).position(|w| w == b"\x1b\\") {
+        Some(end) if APP_SAYS.len() + end + 2 <= APP_MAX => {
+            let fill = match &body[..end] {
+                b"fill=1" => Some(true),
+                b"fill=0" => Some(false),
+                _ => None,
+            };
+            App::Whole(APP_SAYS.len() + end + 2, fill)
+        }
+        None if input.len() < APP_MAX => App::Partial,
+        _ => App::No,
+    }
+}
+
 #[derive(Default)]
 pub struct Keys {
     /// 按过前缀了（记着按下去的原样：后面不是断开键时原样补发）
     armed: Option<Vec<u8>>,
-    /// 按过前缀以后来了半条序列：等它到齐再看是不是断开键
+    /// 按过前缀以后来了半条序列、界面 App 的一句话只到了一半：等它到齐再看
     partial: Vec<u8>,
     /// 在粘贴的内容里：结尾的标记已经对上了几个字节
     paste: Option<usize>,
+    /// 照这个终端排（先按 Ctrl-\ 再按 f 换；界面 App 的 `ESC _ cca;fill=… ESC \` 直接设）：接入端照它告诉宿主（RESIZE 的 `FILL`）
+    pub fill: bool,
 }
 
 impl Keys {
@@ -108,6 +153,21 @@ impl Keys {
                 self.paste = Some(0);
                 continue;
             }
+            // 界面 App 说的话：整条拿掉（按过的前缀照样等着下一个键）；只到了一半的等下一批
+            match app_at(rest) {
+                App::Whole(len, fill) => {
+                    if let Some(on) = fill {
+                        self.fill = on;
+                    }
+                    i += len;
+                    continue;
+                }
+                App::Partial => {
+                    self.partial = rest.to_vec();
+                    return false;
+                }
+                App::No => {}
+            }
             let key = match key_at(rest) {
                 Ok(key) => key,
                 Err(()) if self.armed.is_some() => {
@@ -117,13 +177,17 @@ impl Keys {
                 Err(()) => None,
             };
             let tok = &rest[..key.as_ref().map_or(1, |k| k.len)];
-            let (prefix, detach, release) = match &key {
-                Some(k) => (k.is_prefix() && !k.released(), k.is_detach() && !k.released(), k.is_prefix() && k.released()),
-                None => (tok[0] == 0x1c, matches!(tok[0], b'd' | b'D' | b'.'), false),
+            let (prefix, detach, fill, release) = match &key {
+                Some(k) => {
+                    let down = !k.released();
+                    (k.is_prefix() && down, k.is_detach() && down, k.is_fill() && down, k.is_prefix() && !down)
+                }
+                None => (tok[0] == 0x1c, matches!(tok[0], b'd' | b'D' | b'.'), matches!(tok[0], b'f' | b'F'), false),
             };
             match self.armed.take() {
                 Some(held) if release => self.armed = Some(held), // 前缀松开了：不算一个键
                 Some(_) if detach => return true,
+                Some(_) if fill => self.fill = !self.fill,
                 Some(held) if prefix => out.extend_from_slice(&held), // 连按两次：给会话一个
                 Some(held) => {
                     out.extend_from_slice(&held);
@@ -233,5 +297,48 @@ mod tests {
         assert_eq!(run(&[b"\x1b[200~\x1b[20\x1b[201~\x1c", b"x"]), (b"\x1b[200~\x1b[20\x1b[201~\x1cx".to_vec(), false));
         // 按了前缀以后粘贴：前缀照发
         assert_eq!(run(&[b"\x1c\x1b[200~d\x1b[201~"]), (b"\x1c\x1b[200~d\x1b[201~".to_vec(), false));
+    }
+
+    /// 一批批喂进去：送给会话的、最后要不要照这个终端排
+    fn fill_after(batches: &[&[u8]]) -> (Vec<u8>, bool) {
+        let mut k = Keys::default();
+        let mut all = Vec::new();
+        for b in batches {
+            assert!(!k.feed(b, &mut all), "不该断开");
+        }
+        (all, k.fill)
+    }
+
+    #[test]
+    fn fill_by_the_gesture_and_by_the_app() {
+        // 先按 Ctrl-\ 再按 f：换一下，两个键都不送过去；再按一次换回来
+        assert_eq!(fill_after(&[b"a\x1cfb"]), (b"ab".to_vec(), true));
+        assert_eq!(fill_after(&[b"\x1cf", b"\x1cF"]), (b"".to_vec(), false));
+        assert_eq!(fill_after(&[b"\x1b[92;5u\x1b[102u"]), (b"".to_vec(), true), "kitty 键盘协议");
+        assert_eq!(fill_after(&[b"\x1b[27;5;92~f"]), (b"".to_vec(), true), "modifyOtherKeys");
+        assert_eq!(fill_after(&[b"\x1b[92;5u\x1b[102;5u"]), (b"\x1b[92;5u\x1b[102;5u".to_vec(), false), "带 Ctrl 的 f 不是");
+        // 不在前缀后面的 f 就是 f
+        assert_eq!(fill_after(&[b"if\r"]), (b"if\r".to_vec(), false));
+        // App 说的：整条拿掉，前后的字照送
+        assert_eq!(fill_after(&[b"x\x1b_cca;fill=1\x1b\\y"]), (b"xy".to_vec(), true));
+        assert_eq!(fill_after(&[b"\x1b_cca;fill=1\x1b\\", b"\x1b_cca;fill=0\x1b\\"]), (b"".to_vec(), false));
+        // 分几次到：等到齐；不认识的说法也不送过去、不改
+        assert_eq!(fill_after(&[b"\x1b_c", b"ca;fill=1\x1b", b"\\z"]), (b"z".to_vec(), true));
+        assert_eq!(fill_after(&[b"\x1b_cca;zoom=2\x1b\\q"]), (b"q".to_vec(), false));
+        // 别的 APC（kitty 图形协议的回话）、单独的 Esc、Alt-_ 照常马上送
+        assert_eq!(fill_after(&[b"\x1b_Gi=1;OK\x1b\\"]), (b"\x1b_Gi=1;OK\x1b\\".to_vec(), false));
+        let mut k = Keys::default();
+        let mut out = Vec::new();
+        k.feed(b"\x1b", &mut out);
+        k.feed(b"\x1b_", &mut out);
+        assert_eq!(out, b"\x1b\x1b_");
+        // 太长、没有结尾的：不是它，原样送
+        let long = [&b"\x1b_cca;"[..], &[b'x'; 70]].concat();
+        assert_eq!(fill_after(&[&long]), (long.clone(), false));
+        // 粘贴的内容里的：原样过去
+        let pasted = b"\x1b[200~\x1b_cca;fill=1\x1b\\\x1b[201~";
+        assert_eq!(fill_after(&[pasted]), (pasted.to_vec(), false));
+        // 按了前缀以后 App 说了一句：前缀照样等着下一个键
+        assert_eq!(run(&[b"\x1c\x1b_cca;fill=1\x1b\\", b"d"]), (b"".to_vec(), true));
     }
 }

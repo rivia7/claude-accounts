@@ -737,6 +737,7 @@ out=$(runev CCA_GRANT="remote_end:$rs_sid" cca remote end "$rs_sid" 2>&1); rc=$?
 rm -f "$T/hold"; wait "$rs_bg"   # 先撤掉 hold：万一没结束成，会话自己退出（下面的退出码对不上），不会卡在这里
 ok "同意以后（CCA_GRANT）：会话结束了才回来，result 事件 remote_updated；里面的程序是被 SIGHUP 结束的（退出码 129），登记、socket 和说明都清掉" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and e[\"message\"] == \"会话已经结束\"" && [ "$(cat "$T/rs.rc")" = 129 ] && [ -z "$(run cca remote list 2>/dev/null)" ] && [ -z "$(ls "$H/.cca/remote")" ] && ! ls "$AD"/cli-*.json >/dev/null 2>&1'
 ok "界面 App 的 hello 说能结束会话（没有这个字段的旧版 cca，App 不给「结束」）" 'gj hello | jok "d[\"remote_end\"] == 1"'
+ok "界面 App 的 hello 说全屏的终端能叫会话照它排（PROTOCOL 9.3；没有这个字段的旧版 cca，App 不往终端里写那一句：旧的接入端会把它当成按键送给会话）" 'gj hello | jok "d[\"remote_fill\"] == 1"'
 out=$(run cca remote on 2>&1); rc=$?
 ok "cca remote on：记进 config.json，说明怎么接回去、怎么关" '[ $rc -eq 0 ] && cfgok "c[\"remote\"] is True" && printf "%s" "$out" | grep -q "已打开：之后在终端里启动的会话放进会话宿主里运行" && printf "%s" "$out" | grep -q "cca remote attach"'
 ok "cca remote：开着" 'run cca remote 2>&1 | grep -q "远程会话：开着"'
@@ -3114,15 +3115,17 @@ if command -v swiftc >/dev/null 2>&1 && [ -f "$D/../macos/test.sh" ]; then
 	rm -rf "$H/.cca/remote" "$T"/rt.*   # 会话目录先清空：下面取到的一定是这一个会话
 	{ for i in $(seq 1 600); do [ -f "$T/rt.end" ] && break; sleep 0.1; done; } |
 		script -q "$T/rt.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_HELPER="$HELPERWRAP" PATH="/usr/bin:/bin" TERM=dumb "$HELPER_BIN" remote-host claude alice@example.com alice@example.com -- \
-		/bin/bash -c 'echo SMOKE-READY; while [ ! -e "$CCA_T/rt.end" ]; do IFS= read -r -t 1 l && echo "got:$l"; done; exit 0' >/dev/null 2>&1 &
+		/bin/bash -c 'trap "echo size:\$(stty size)" WINCH; echo SMOKE-READY; while [ ! -e "$CCA_T/rt.end" ]; do IFS= read -r -t 1 l && echo "got:$l"; done; exit 0' >/dev/null 2>&1 &
 	rt_bg=$!
 	rt_id=""; for i in $(seq 1 150); do rt_id=$(run cca remote list --json 2>/dev/null </dev/null | "$TESTBIN" val -f d=- 's=d["sessions"]; s[0]["id"] if s else ""' 2>/dev/null); [ -n "$rt_id" ] && break; sleep 0.1; done
-	run "$D/../macos/build/contract-tests" --terminal-smoke "$H/.local/bin/cca" "$rt_id" "$T/rt.stop" SMOKE-READY ping-from-app got:ping-from-app > "$T/rt.out" 2>&1 </dev/null & rt_sm=$!
+	run "$D/../macos/build/contract-tests" --terminal-smoke "$H/.local/bin/cca" "$rt_id" "$T/rt.stop" SMOKE-READY ping-from-app got:ping-from-app "size:30 100" filled-from-app got:filled-from-app > "$T/rt.out" 2>&1 </dev/null & rt_sm=$!
 	for i in $(seq 1 200); do run cca remote list --json 2>/dev/null </dev/null | jok 'd["sessions"][0]["viewers"] == 1' && break; kill -0 "$rt_sm" 2>/dev/null || break; sleep 0.1; done
 	ok "界面里的终端：App 的伪终端上运行 cca remote attach，接上了：会话多了一处接入（启动它的终端也还在）" 'run cca remote list --json 2>/dev/null </dev/null | jok "len(d[\"sessions\"]) == 1 and d[\"sessions\"][0][\"id\"] == \"$rt_id\" and d[\"sessions\"][0][\"viewers\"] == 1 and d[\"sessions\"][0][\"local_terminal\"] is True"'
 	touch "$T/rt.stop"; wait "$rt_sm"; rc=$?
-	# 冒烟程序退出码 0：先看到了接入之前的输出（SMOKE-READY），App 里敲的那一行会话收到并回了（got:…，只有会话里的脚本会这样回），断开后接入端退出码 0
-	ok "界面里的终端：先看到之前的输出，App 里敲的字会话收到、回的字 App 看得到；App 断开（给进程组发 SIGTERM）：接入端退出码 0，会话照常运行，没有人接着了" '[ $rc -eq 0 ] && grep -q "^exit=0 bytes=[1-9]" "$T/rt.out" && run cca remote list --json 2>/dev/null </dev/null | jok "len(d[\"sessions\"]) == 1 and d[\"sessions\"][0][\"viewers\"] == 0"'
+	# 冒烟程序退出码 0：先看到了接入之前的输出（SMOKE-READY），App 里敲的那一行会话收到并回了（got:…，只有会话里的脚本会这样回），
+	# 像全屏时那样叫会话照 App 的终端排以后会话变成 30 行 100 列（脚本收到 SIGWINCH 说 size:…；启动它的终端是 script 开的，大小是 0，
+	# 不叫的话宿主不改大小），再敲的一行原样回了（那一句没送给会话），断开后接入端退出码 0
+	ok "界面里的终端：先看到之前的输出，App 里敲的字会话收到、回的字 App 看得到；全屏时会话照 App 的终端排（那一句不送给会话）；App 断开（给进程组发 SIGTERM）：接入端退出码 0，会话照常运行，没有人接着了" '[ $rc -eq 0 ] && grep -q "^exit=0 bytes=[1-9]" "$T/rt.out" && run cca remote list --json 2>/dev/null </dev/null | jok "len(d[\"sessions\"]) == 1 and d[\"sessions\"][0][\"viewers\"] == 0"'
 	touch "$T/rt.end"
 	for i in $(seq 1 100); do kill -0 "$rt_bg" 2>/dev/null || break; sleep 0.1; done
 	kill "$rt_bg" 2>/dev/null; wait "$rt_bg" 2>/dev/null   # 10 秒还没走的不等了（下面那条会挂，后面的章节照常）

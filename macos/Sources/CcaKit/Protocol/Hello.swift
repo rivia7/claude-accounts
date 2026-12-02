@@ -48,6 +48,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// `cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`，PROTOCOL 9.2）。旧版 cca 没有这个字段：
     /// App 不给「允许远程管理」
     var remoteManage: Int?
+    /// 全屏显示的终端能叫会话照它排（3.9.3 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;fill=1 ESC \`，PROTOCOL 9.3）。
+    /// 旧版 cca 没有这个字段：App 不写（旧的接入端会把这一句当成按键送给会话），全屏时会话照旧取各处都画得下的大小
+    var remoteFill: Int?
     /// 有 Team（`cca team …`，PROTOCOL 4.14；state 的 `config.teams`、账号的 `team`）；旧版 cca 没有这个字段，App 不显示 Team 的那一块、
     /// 不按 Team 筛选、不调 `cca team`（版本不是 TeamAPI.version 时也一样）
     var team: Int?
@@ -79,6 +82,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteLaunch = "remote_launch"
         case remoteLaunchMachines = "remote_launch_machines"
         case remoteManage = "remote_manage"
+        case remoteFill = "remote_fill"
         case teamConfig = "team_config"
         case edition
         case editionSwitch = "edition_switch"
@@ -109,6 +113,7 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteLaunch = c.int(.remoteLaunch)
         remoteLaunchMachines = c.int(.remoteLaunchMachines)
         remoteManage = c.int(.remoteManage)
+        remoteFill = c.int(.remoteFill)
         team = c.int(.team)
         teamConfig = c.int(.teamConfig)
         edition = c.string(.edition)

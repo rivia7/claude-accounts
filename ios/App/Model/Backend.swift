@@ -43,6 +43,8 @@ protocol TerminalLink: AnyObject {
     func nudge()
     @discardableResult func input(_ data: Bytes) -> Bool
     func resize(cols: Int, rows: Int)
+    /// 全屏显示：会话照这块屏幕排（Attachment.fill；演示的不管）
+    func fill(_ on: Bool)
     func detach()
     /// 结束会话（只给 SessionInfo.canEnd 的会话用）。回：送出去了没有；结束了照会话自己退出那样来 onExit、closed("ended")
     @discardableResult func end() -> Bool

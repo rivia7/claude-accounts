@@ -99,6 +99,9 @@ enum Frame {
     /// HELLO 的标志：只看；能缩放（会话和这块屏幕不一样大时缩小了画、拖着看：新的宿主一接上、这台手机打了字时照它排，别处打了字
     /// 照别处排，会话多大经 `sessionSize` 告诉它。旧的宿主不认，照旧算进去；3.7.4～3.7.6 开的会话等它打了字才照它排）
     static let readOnly: UInt8 = 1, zoom: UInt8 = 4
+    /// RESIZE 的第 5 个字节（可以没有）里的一位：照这一处排——全屏显示时会话照这块屏幕（iPad 上是这一格）的大小排，比电脑上的终端大也照它。
+    /// 只在这台手机是最后打字的那一处时算（一说要就算它打了字），别处打了字照旧；旧的宿主只看前 4 个字节（cli/src/cmd/remote/local.rs 的 `FILL`）
+    static let fill: UInt8 = 1
     static let max = 1 << 20
 
     static func make(_ kind: UInt8, _ payload: Bytes) -> Bytes {

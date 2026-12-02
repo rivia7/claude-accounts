@@ -1177,7 +1177,7 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
 
 /// 能缩放的接入方（HELLO 的标志 4：iOS 上的 App，会话比它的屏幕大时缩小了画）：一接上就照它排（和它打了字一样），会话多大宿主告诉它
 /// （SIZE，在回放前面）。这边的终端打了字又照这边排；它改窗口大小、滚着看、切进来不算打字，它又打了字再照它排；只看的接上不改
-/// 会话的大小；它走了，回到这边的终端的大小
+/// 会话的大小；全屏显示时（RESIZE 的第 5 个字节 `FILL`）照它的整个窗口排，比这边的终端大也照它，只看的说了不算；它走了，回到这边的终端的大小
 fn a_phone_takes_the_size_when_it_attaches(t: &mut Ctx) {
     let (fx, a, b, _asked) = client_fx(t);
     let other = fx.device("other");
@@ -1236,8 +1236,30 @@ fn a_phone_takes_the_size_when_it_attaches(t: &mut Ctx) {
     r.send(&frame(INPUT, b"say view-synced\n"));
     h.expect_since("<view-synced>", mark);
     assert!(sizes(&h, mark).iter().all(|s| s == "23 50" || s == "24 50"), "{:?}", sizes(&h, mark));
+    // 只看的说要照它排（全屏）：不算
+    let mark = h.mark();
+    v.send(&frame(RESIZE, &[0, 30, 0, 10, 1]));
+    std::thread::sleep(Duration::from_millis(500)); // 等宿主看过这一帧（不算的话什么都不会发生，没有别的可等）
+    r.send(&frame(INPUT, b"say view-fill\n"));
+    h.expect_since("<view-fill>", mark);
+    assert!(sizes(&h, mark).iter().all(|s| s == "23 50" || s == "24 50"), "{:?}", sizes(&h, mark));
     v.send(&frame(DETACH, b""));
     drop(v);
+
+    // 全屏显示：照它的整个窗口排（30 行，比这边的终端高），也告诉它；这边打了字照这边的终端排，它再打字又照它；不全屏了照旧
+    let (mark, seen) = (h.mark(), r.out.len());
+    r.send(&frame(RESIZE, &[0, 50, 0, 30, 1]));
+    h.expect_since("<size 30 50>", mark);
+    r.until(|out| has(&out[seen..], "<SIZE 50 30>"));
+    let mark = h.mark();
+    h.send("say host-again\n");
+    h.expect_since("<size 24 80>", mark);
+    let mark = h.mark();
+    r.send(&frame(INPUT, b"say phone-again\n"));
+    h.expect_since("<size 30 50>", mark);
+    let mark = h.mark();
+    r.send(&frame(RESIZE, &[0, 50, 0, 30]));
+    h.expect_since("<size 24 50>", mark);
 
     // 它走了：回到这边的终端的大小
     let mark = h.mark();

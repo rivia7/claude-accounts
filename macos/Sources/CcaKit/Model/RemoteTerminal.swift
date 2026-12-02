@@ -24,6 +24,8 @@ final class RemoteTerminal: Identifiable {
     let session: RemoteSession
     /// 只看不操作（`-r`）：用户选的，或者那台机器只让看
     let readOnly: Bool
+    /// 起它的 cca 认得「照这个终端排」（接入时的 `hello.remote_fill`；之后 cca 换了版本，跑着的接入端还是原来那一个）
+    let fills: Bool
     private(set) var status: Status = .waiting
     /// 会话里的程序给终端设的标题
     var title = ""
@@ -36,6 +38,9 @@ final class RemoteTerminal: Identifiable {
     @ObservationIgnored private var handle: TerminalHandle?
     @ObservationIgnored private var pending: [Data] = []
     @ObservationIgnored private var pendingBytes = 0
+    /// 要会话照这个终端排（`fill`），和已经告诉接入端的
+    @ObservationIgnored private var fillWanted = false
+    @ObservationIgnored private var fillSent = false
     /// 进程退出（断开了、会话结束了）时告诉 AppModel：重新查一次会话列表。没起来的不算
     @ObservationIgnored var onEnd: (@MainActor (RemoteTerminal) -> Void)?
     /// 画这块终端的视图：接上来时先把攒着的交给它
@@ -51,9 +56,10 @@ final class RemoteTerminal: Identifiable {
 
     static let pendingLimit = 4 * 1024 * 1024
 
-    init(session: RemoteSession, readOnly: Bool, starter: @escaping Starter) {
+    init(session: RemoteSession, readOnly: Bool, fills: Bool = false, starter: @escaping Starter) {
         self.session = session
         self.readOnly = readOnly
+        self.fills = fills
         self.starter = starter
     }
 
@@ -104,6 +110,7 @@ final class RemoteTerminal: Identifiable {
                     pendingBytes -= pending.removeFirst().count
                 }
             }
+            sendFill()   // 还没说成的（接入端那时还没开原始模式）：它有输出了再看
         case .exited(let code):
             handle = nil
             status = .ended(code)
@@ -122,6 +129,20 @@ final class RemoteTerminal: Identifiable {
         } else {
             handle?.resize(cols: cols, rows: rows)
         }
+    }
+
+    /// 会话照这个终端的大小排（全屏显示着它，AppModel 定），不管别处画不画得下；false 照旧取各处都画得下的（PROTOCOL 9.3「全屏」）。
+    /// 往伪终端里写一句 `ESC _ cca;fill=1 ESC \`（0 是不要），接入端认下、不送给会话。只在 cca 认得（`fills`）、能操作的终端上说；
+    /// 接入端开了原始模式才写（之前是 bash、还在连，写进去的会回显在终端上），没开的等它有输出时再看
+    func fill(_ on: Bool) {
+        fillWanted = on && fills && !readOnly
+        sendFill()
+    }
+
+    private func sendFill() {
+        guard status == .running, fillWanted != fillSent, let handle, handle.inputIsRaw else { return }
+        handle.write(Data((fillWanted ? "\u{1b}_cca;fill=1\u{1b}\\" : "\u{1b}_cca;fill=0\u{1b}\\").utf8))
+        fillSent = fillWanted
     }
 
     /// 断开：接入端退出，会话在那边照常运行。

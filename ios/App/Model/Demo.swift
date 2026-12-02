@@ -790,6 +790,8 @@ final class DemoLink: TerminalLink {
 
     func resize(cols: Int, rows: Int) {}
 
+    func fill(_ on: Bool) {}
+
     func detach() {
         guard !closed else { return }
         closed = true

@@ -35,6 +35,8 @@ final class Link: @unchecked Sendable {
     private var done = false
     private var cols: Int
     private var rows: Int
+    /// 要会话照这块屏幕排（全屏：RESIZE 带上 `Frame.fill`）；还没接上时说的，HELLO 以后接着说
+    private var fill = false
     private let readOnly: Bool
     /// 握手以后的头一帧：nil 是 HELLO（接入会话）；进启动器时是 LAUNCH（Launch.swift：不发 HELLO、不用心跳，等它回话）
     private let first: Bytes?
@@ -139,6 +141,7 @@ final class Link: @unchecked Sendable {
                 try write(first)
             } else {
                 try write(Frame.make(Frame.hello, [1, (readOnly ? Frame.readOnly : 0) | Frame.zoom] + Frame.size(cols, rows)))
+                if fill { try write(Frame.make(Frame.resize, Frame.size(cols, rows) + [Frame.fill])) }
                 // 两头每 20 秒说一声（空的记录），60 秒没听到对面就算断了。隔了 30 秒以上才轮到的这一下：App 挂起过（切到后台、锁屏），
                 // 挂起时内核替它收着的还没交上来，这一下只说一声、不算账（回到前台时 Attachment.nudge 另外看）
                 beatAt = monotonic()
@@ -224,12 +227,14 @@ final class Link: @unchecked Sendable {
         }
     }
 
-    func resize(_ cols: Int, _ rows: Int) {
+    /// 窗口大小变了、全屏了没有（fill：照这块屏幕排；不要的不带第 5 个字节，和旧版一样）
+    func resize(_ cols: Int, _ rows: Int, fill: Bool) {
         queue.async { [self] in
-            guard Frame.validSize(cols, rows), cols != self.cols || rows != self.rows else { return }
+            guard Frame.validSize(cols, rows), cols != self.cols || rows != self.rows || fill != self.fill else { return }
             self.cols = cols
             self.rows = rows
-            guarded { try write(Frame.make(Frame.resize, Frame.size(cols, rows))) }
+            self.fill = fill
+            guarded { try write(Frame.make(Frame.resize, Frame.size(cols, rows) + (fill ? [Frame.fill] : []))) }
         }
     }
 
@@ -317,6 +322,8 @@ public final class Attachment: @unchecked Sendable {
     private let queue = DispatchQueue(label: "cca.remote.attachment")
     private var cols: Int
     private var rows: Int
+    /// 照这块屏幕排（`fill`）：重新接上的连接也照它说
+    private var filling = false
     private var link: Link?
     private var attempt = 0
     private var flaps = 0
@@ -415,6 +422,7 @@ public final class Attachment: @unchecked Sendable {
                         l.detach()
                     } else {
                         self.link = l
+                        l.resize(self.cols, self.rows, fill: self.filling)   // 连的这一阵改了大小、全屏了的
                     }
                 }
             } catch {
@@ -548,7 +556,16 @@ public final class Attachment: @unchecked Sendable {
             guard Frame.validSize(cols, rows) else { return }
             self.cols = cols
             self.rows = rows
-            self.link?.resize(cols, rows)
+            self.link?.resize(cols, rows, fill: self.filling)
+        }
+    }
+
+    /// 全屏显示：会话照这块屏幕的大小排（on），不管电脑上的终端画不画得下；false 照旧（这台手机打字时照它和别处都画得下的排）。
+    /// 宿主只在这台手机是最后打字的那一处时照它排，一说要就算它打了字。只看的说了也不算（宿主不理）
+    public func fill(_ on: Bool) {
+        queue.async {
+            self.filling = on
+            self.link?.resize(self.cols, self.rows, fill: on)
         }
     }
 

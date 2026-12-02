@@ -132,6 +132,7 @@ final class AppModel {
         didSet {
             // 「已关闭的会话也推送」关着时，服务器上登记的只推开着的这些会话：开了、关了一个跟着改
             if oldValue.map(\.id) != terminals.map(\.id) { Pusher.shared.openChanged() }
+            syncFill()
         }
     }
     /// 显示着的那个终端（iPhone 上推到导航里的那一页；iPad 分栏时是正在用的那一格，键盘打的字进它）；nil 是没在看终端。iPhone 上看着终端时
@@ -140,6 +141,7 @@ final class AppModel {
         didSet {
             guard oldValue !== terminal else { return }
             updatePolling()
+            syncFill()
         }
     }
     /// 终端是从哪一页推进去的（账号页里点了这个账号的会话的，返回时回到账号页）
@@ -161,15 +163,25 @@ final class AppModel {
                 if terminal !== keep { terminal = keep }
             }
             updatePolling()
+            syncFill()
         }
     }
     /// 全屏显示终端（Mac App 的「全屏显示远程会话」，⌘⏎）：iPhone 上整页的终端收起导航栏、状态栏，右上角只留「收起键盘」「退出全屏」两个小按钮
     /// （灵动岛、刘海旁边空着的那一截放得下时放在那里，不挡终端）；iPad 分栏时收起左边的会话列表、那一排页、导航栏（状态栏留着：iPad 上
     /// 收起来顶上让出的反而更高），右边的几格铺满屏幕（右上角那一格的标题栏里多一个「退出全屏」）。只在看着终端时有（viewingTerminal）：返回、换页、断开最后一个都退出；
     /// 点了通知换成别的会话、重新接入照样全屏
-    private(set) var terminalFullScreen = false
+    private(set) var terminalFullScreen = false {
+        didSet { syncFill() }
+    }
     /// 现在全屏显示着终端：界面照它收起别的
     var terminalFullScreenShown: Bool { terminalFullScreen && viewingTerminal }
+
+    /// 全屏显示着的终端（iPhone 上那一个，iPad 分栏里的每一格）叫会话照这块屏幕排（Mac App 的 `syncRemoteFill`；PROTOCOL 9.3「全屏」）：
+    /// 铺得满，不管电脑上的终端画不画得下；退出全屏、切到后台了照旧（电脑上的终端不用先打一个键就看得全）。只看的不叫
+    private func syncFill() {
+        let on = terminalFullScreenShown && foreground
+        for t in terminals { t.fill(on) }
+    }
     /// 分栏里最多同时显示几个终端（1、2、4：右上角选，记在这台手机上）
     var deckCells: Int {
         didSet {
@@ -214,6 +226,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(tab.rawValue, forKey: "tab")
             if oldValue != tab, wide ? tab != .sessions : tab != terminalTab { detach(terminals) }
+            syncFill()
         }
     }
     /// 「总览」「用量统计」「折合金额」各自推进去的账号；折合金额那一页还推得进会话用量页（CostPage.sessions），所以是 NavigationPath
@@ -262,7 +275,9 @@ final class AppModel {
     @ObservationIgnored private var poll: Task<Void, Never>?
     @ObservationIgnored private var pairTask: Task<Void, Never>?
     /// App 在前台（回到后台时不查）
-    @ObservationIgnored private var foreground = true
+    @ObservationIgnored private var foreground = true {
+        didSet { syncFill() }
+    }
     /// 这次打开 App 以来最后写给小组件的那一份（updateGlance）
     @ObservationIgnored private var glanceWritten: GlanceSnapshot?
     #if DEBUG
@@ -1072,6 +1087,8 @@ final class TerminalSession: Identifiable, Hashable {
     @ObservationIgnored private var everOpen = false
     /// 回到前台以后的几秒（nudge）：挂起时断了的这会儿正重新接上，终端上面先不说「连接已断开，正在重新连接…」（quietlyReconnecting）
     private(set) var resuming = false
+    /// 叫会话照这块屏幕排（全屏显示着：AppModel.syncFill）
+    @ObservationIgnored private var filling = false
     @ObservationIgnored private var resumeTask: Task<Void, Never>?
 
     init(backend: Backend, peer: Peer, session: RemoteSession, readOnly: Bool, fresh: Bool = false) {
@@ -1111,6 +1128,14 @@ final class TerminalSession: Identifiable, Hashable {
     /// （列表上「另有 1 处接入」），会话的推送也照它算
     @ObservationIgnored private var dropped = false
 
+    /// 全屏显示着它：叫会话照这块屏幕排（还没接上的，接上时说）。只看的不叫（宿主不理）
+    func fill(_ on: Bool) {
+        let want = on && !readOnly
+        guard want != filling else { return }
+        filling = want
+        link?.fill(want)
+    }
+
     /// 终端排好版、知道了几列几行：头一次是接入，之后是改大小
     func sized(cols: Int, rows: Int) {
         if let link {
@@ -1126,6 +1151,7 @@ final class TerminalSession: Identifiable, Hashable {
         l.onExit = { [weak self, weak l] c in if let self, self.link === l { self.exitCode = c } }
         l.onNote = { [weak self, weak l] n in if let self, self.link === l { self.noted(n) } }
         link = l
+        if filling { l.fill(true) }
         l.start()
     }
 

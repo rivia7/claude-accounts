@@ -293,6 +293,8 @@ final class DemoTerminal: TerminalHandle, @unchecked Sendable {
 
     func resize(cols: Int, rows: Int) {}
 
+    var inputIsRaw: Bool { false }
+
     func close() {
         let first = lock.withLock { () -> Bool in
             defer { ended = true }
