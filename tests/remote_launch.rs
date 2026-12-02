@@ -759,7 +759,14 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let got = ask(obj! { "v" => 1, "op" => "cost_review", "m" => "gpt-6-astra" });
     assert!(ok(&got) && got["text"].str().starts_with("已改成按 gpt-6-astra 的价格折算"), "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "cost_review", "m" => "gpt-9-nova" })).0, "bad");
+    // 时区跟出口（cca [codex|agy] tz 账号 on|off）：按账号的编号找回是哪个工具的哪个账号；没说开还是关的不收
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => alice.as_str(), "on" => false })));
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => bob.as_str(), "on" => true })));
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => alice.as_str() })).0, "bad");
     let log = said();
+    for want in ["tz alice(alice@example.com) off |", "codex tz bob@example.com on |"] {
+        assert!(log.contains(want), "{want}：{log}");
+    }
     for want in [
         "rename alice(alice@example.com) 主力 |",
         "rename alice(alice@example.com) - |",

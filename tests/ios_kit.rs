@@ -1192,6 +1192,15 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     );
     assert!(said().contains("cost review gpt-6-astra |grant= |"), "{}", said());
     gap();
+    // 时区跟出口：那台机器运行 cca [codex] tz 账号 on|off（按账号的编号找回是哪个工具的哪个账号）
+    let r = g.run(&["manage", &pid, "exit_tz", &alice, "off"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("tz alice(alice@example.com) off |grant= |"), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "exit_tz", &bob, "on"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("codex tz bob@example.com on |grant= |"), "{}", said());
+    gap();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);

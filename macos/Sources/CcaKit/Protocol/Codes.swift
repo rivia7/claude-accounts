@@ -337,6 +337,8 @@ struct ResultCode: KnownValues {
     static let costLine = ResultCode(rawValue: "cost_line")
     /// `cca cost review 模型`：换好了 Codex 的自动审查按哪个模型折算（本来就是它时也是它；PROTOCOL 3.5）。
     static let costReview = ResultCode(rawValue: "cost_review")
+    /// `cca [codex|agy] tz KEY on|off`（cca 3.9.3 起）：这个账号的「时区跟出口」改好了（本来就是这样时也是它）；之后打开的浏览器和 App 才照它
+    static let exitTz = ResultCode(rawValue: "exit_tz")
     /// `cca update private|public`（cca 3.8.13 起，PROTOCOL 5）：换成私有版、换回公开版、更新到最新的私有版、换好了 / 删掉了令牌；
     /// cca 换了版本的接着照 5 换上同版本的 App
     static let edition = ResultCode(rawValue: "edition")
@@ -344,7 +346,7 @@ struct ResultCode: KnownValues {
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .costHook, .costLine, .costReview,
-                                         .edition]
+                                         .edition, .exitTz]
 }
 
 struct FailCode: KnownValues {

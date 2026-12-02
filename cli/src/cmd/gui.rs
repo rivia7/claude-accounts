@@ -567,6 +567,9 @@ fn gui_account(
     can.set("devices", hub.is_some()); // 账号页的「设备」（PROTOCOL 3.4）
     can.set("api_key", true); // 记下 / 显示 / 复制 API key（cca [codex] key，PROTOCOL 4.10）
 
+    // 时区跟出口（cca [codex|agy] tz，PROTOCOL 4.4a）：官方账号在 macOS 上才有账号专属的浏览器和桌面 App
+    can.set("exit_tz", !api && cfg!(target_os = "macos"));
+
     // 邮箱助手：账号页的「邮箱」一节（PROTOCOL 4.11），三种工具的官方账号写了邮箱就有（3.8.0 只有 Claude 的）。mail 还是只给 Claude 的
     // （交出去的是登录链接）：3.8.0 的 App 只看它，配邮箱、登记转发中转时不带工具前缀；ChatGPT、Antigravity 的（验证码）是 mail_code（3.8.1 起）
     let with_mail = !tool.mail_rules.is_empty() && !api && !e.is_empty();
@@ -592,6 +595,8 @@ fn gui_account(
         "alias_locked" => !api && !e.is_empty() && aliases.locks.contains_key(&lower),
         // 「恢复默认别名」能改回哪几个 Team 给的别名（3.8.6 起）
         "team_aliases" => team_aliases_view(api, &lower, &aliases.cands),
+        // 账号的浏览器和桌面 App 用出口所在地的时区（3.9.3 起；默认 true）
+        "exit_tz" => super::session::exit_tz_of(tool, c, k),
         "is_last" => tool.state(c, false).get("last").is_some_and(|l| l.as_str() == Some(k)),
         "api" => if api {
             let d = v.as_dict().expect("is_api 说它是字典");

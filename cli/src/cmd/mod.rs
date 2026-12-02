@@ -283,6 +283,7 @@ mod tests {
     /// 切换以后新加的子命令（`sh-…`、`remote-…` 之外的）。policy-retire：升级到 3.6.0 时去掉 config.json 里映射的那几项；
     /// pack：把辅助程序接到 cca 后面（原来是 cli/pack.py，不在 PY_SRC 里）
     const ADDED: &[&str] = &[
+        "exit-tz",
         "unpark",
         "policy-retire",
         "cost-hook",

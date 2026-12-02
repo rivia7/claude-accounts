@@ -94,7 +94,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "exhausted": used, "app": a.appOpen, "cli": a.cliSessions, "since": a.cliSince ?? NSNull(), "usd": a.usdCents ?? NSNull(), "usd_n": a.usdSessions, "ss": a.sessionCents, "cost": costJSON(a.cost),
                 "net": netJSON(a.net), "why": ["app": a.whyApp ?? NSNull(), "cli": a.whyCLI ?? NSNull()] as [String: Any], "model": a.model ?? NSNull(),
                 "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull(),
-                "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] }]
+                "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] },
+                "tz": a.exitTz ?? NSNull()]
     }
     let cost: Any = s.cost.map { c -> [String: Any] in
         ["prices_date": c.pricesDate, "updated": c.updatedEpoch ?? NSNull(), "scanning": c.scanning, "unattributed": c.unattributed, "brief": c.brief,
@@ -326,7 +327,7 @@ case "launch":
     }
 case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
-    //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted]
+    //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
@@ -347,10 +348,11 @@ case "manage":
     case "team_alias_all": op = .teamAliasAll(team: opt("--team"), scope: opt("--scope"))
     case "reorder": op = rest.count >= 2 ? .reorder(tool: rest[0], order: Array(rest[1...])) : nil
     case "reset": op = rest.first.map { .reset(account: $0, granted: rest.contains("--granted")) }
+    case "exit_tz": op = rest.count >= 2 && ["on", "off"].contains(rest[1]) ? .exitTz(account: rest[0], on: rest[1] == "on") : nil
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz …")
         exit(64)
     }
     Task {

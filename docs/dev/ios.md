@@ -407,7 +407,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   `same`、`locked`，最多 8 个）：能改回的那几个 Team 给的别名，只有能远程管理的手机拿得到（remote.md「手机上的账号」）
 - App（`AppModel` 的「远程管理」一节、`Views/ManageViews.swift`）：让这台手机远程管理的电脑（`manageable`：账号的状态里的 `manage` 或者启动器说明里的 `m`）上才有这些按钮：
   总览、远程会话两页那台电脑一组的标题右边「⋯」（`MachineMenu`：刷新用量（这台手机看得到的这台电脑上的账号）、统计折合金额、调整这个工具的账号的顺序（总览上；这个工具有两个以上的账号、
-  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额（账号的状态里有 `cost_line` 的电脑）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
+  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额（账号的状态里有 `cost_line` 的电脑）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
   ChatGPT 的账号还能重置时那一行右边「重置额度…」、「折合金额」右边「刷新」（`ManageAction`）；账号带着 `teamAliases` 时名字右边的笔换成菜单（「改别名…」、「恢复默认别名」：一个 Team 时直接改回，
   几个时选用哪个 Team 给的，下面写着别名、现在就是的打勾：`AliasResetItems`）；折合金额页的「刷新」（请各台能管理的电脑一起）；远程会话页那台电脑「远程会话」的开关关着时
   一组里一行「打开远程会话」。设置里「已配对的电脑」下面说怎么让电脑允许（`Texts.manageHint`），那台电脑那一行写着「可以远程管理」
@@ -427,8 +427,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   少放了账号（`more`）时不给排：排出来的不是全部，电脑会说 `changed`
 - 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名照着改演示数据（`DemoTweaks`），
   只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改
-- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`）；
-  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset …`；
+- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`）；
+  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
   重置额度先问再带同意、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
   关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。

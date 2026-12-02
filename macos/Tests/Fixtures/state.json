@@ -4155,6 +4155,7 @@
           "slot": 1,
           "group": "CCA-1",
           "pinned": true,
+          "exit_tz": true,
           "pinned_node": "US-B",
           "team_aliases": [
             {
@@ -4197,7 +4198,8 @@
             "api_key": true,
             "cost": true,
             "mail": true,
-            "custom_proxy": false
+            "custom_proxy": false,
+            "exit_tz": true
           },
           "api_key": {
             "saved": true,
@@ -5857,6 +5859,7 @@
           "slot": 2,
           "group": "CCA-2",
           "pinned": false,
+          "exit_tz": false,
           "pinned_node": null,
           "alias_locked": true,
           "is_last": false,
@@ -5886,7 +5889,8 @@
             "api_key": true,
             "cost": true,
             "mail": true,
-            "custom_proxy": true
+            "custom_proxy": true,
+            "exit_tz": true
           },
           "api_key": {
             "saved": false,
@@ -6875,6 +6879,7 @@
           "slot": 3,
           "group": "CCA-3",
           "pinned": false,
+          "exit_tz": true,
           "pinned_node": null,
           "is_last": false,
           "api": null,
@@ -6903,7 +6908,8 @@
             "api_key": true,
             "cost": true,
             "mail": true,
-            "custom_proxy": true
+            "custom_proxy": true,
+            "exit_tz": true
           },
           "api_key": {
             "saved": false,
@@ -6940,6 +6946,7 @@
           "slot": 6,
           "group": "CCA-6",
           "pinned": false,
+          "exit_tz": true,
           "pinned_node": null,
           "is_last": false,
           "api": null,
@@ -6968,7 +6975,8 @@
             "api_key": true,
             "cost": true,
             "mail": true,
-            "custom_proxy": true
+            "custom_proxy": true,
+            "exit_tz": true
           },
           "api_key": {
             "saved": false,
@@ -8055,6 +8063,7 @@
           "slot": 7,
           "group": "CCA-7",
           "pinned": false,
+          "exit_tz": true,
           "pinned_node": null,
           "team_aliases": [
             {
@@ -8096,7 +8105,8 @@
             "api_key": true,
             "cost": true,
             "mail": true,
-            "custom_proxy": true
+            "custom_proxy": true,
+            "exit_tz": true
           },
           "api_key": {
             "saved": false,
@@ -9110,6 +9120,7 @@
           "slot": null,
           "group": null,
           "pinned": false,
+          "exit_tz": true,
           "pinned_node": null,
           "is_last": false,
           "api": {
@@ -9137,7 +9148,8 @@
             "policy_lock": false,
             "api_key": true,
             "cost": false,
-            "custom_proxy": true
+            "custom_proxy": true,
+            "exit_tz": false
           },
           "api_key": {
             "saved": true,
@@ -9192,6 +9204,7 @@
           "slot": 4,
           "group": "CCA-4",
           "pinned": false,
+          "exit_tz": true,
           "pinned_node": null,
           "is_last": false,
           "api": {
@@ -9219,7 +9232,8 @@
             "policy_lock": false,
             "api_key": true,
             "cost": false,
-            "custom_proxy": true
+            "custom_proxy": true,
+            "exit_tz": false
           },
           "api_key": {
             "saved": true,
@@ -9278,6 +9292,7 @@
           "slot": 5,
           "group": "CCA-5",
           "pinned": false,
+          "exit_tz": true,
           "pinned_node": null,
           "is_last": true,
           "api": null,
@@ -9306,6 +9321,7 @@
             "api_key": true,
             "cost": true,
             "custom_proxy": true,
+            "exit_tz": true,
             "mail": false,
             "mail_code": true
           },

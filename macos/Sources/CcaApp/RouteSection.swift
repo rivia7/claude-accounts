@@ -31,6 +31,9 @@ struct RouteSection: View {
             }
             RouteStrip(stops: guide.showDetails ? stops(a) : simpleStops(a), color: a.lineColor)
                 .padding(.top, 2)
+            if a.can.exitTz {
+                ExitTzRow(account: a)
+            }
             if a.isRouted, model.state?.routing?.sync == .pending, model.routerConfigured {
                 Banner(systemImage: "arrow.triangle.2.circlepath", tint: .orange, title: "路由器未同步",
                        message: "下次启动账号时会同步，也可以现在同步。") {
@@ -521,5 +524,26 @@ struct HealthSummary: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// 「时区跟出口」（`can.exit_tz`：macOS 上的官方账号）：开关和一句说明，之后打开的浏览器和 App 才照它
+private struct ExitTzRow: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+
+    var body: some View {
+        let a = account
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(Texts.exitTzTitle, isOn: Binding(get: { model.exitTzOn(a) }, set: { model.setExitTz(a.ref, on: $0) }))
+                .neutralSwitch()
+                .controlSize(.mini)
+                .disabled(model.exitTzPending[a.ref] != nil || model.phase != .ready)
+            Text(Texts.exitTzHelp)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
     }
 }

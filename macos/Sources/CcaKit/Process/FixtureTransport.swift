@@ -1,4 +1,5 @@
 import Foundation
+/// | `[codex|agy] tz KEY on|off` | 直接成功（没有真的改） | — |
 
 /// 演示 / 测试：不运行 cca，按命令从一个目录里取固定的输出（环境变量 CCA_GUI_FIXTURES=<目录> 时 App 用它）。
 ///
@@ -173,6 +174,8 @@ struct FixtureTransport: Transport {
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data("已移除邮箱助手的设置\n".utf8), events: [])
         case ("mail", "trust-forwarder") where args.last == "off":
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data("已关掉信任转发中转\n".utf8), events: [])
+        case ("tz", _):
+            return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data((args.last == "off" ? "已关掉时区跟出口\n" : "已打开时区跟出口\n").utf8), events: [])
         case ("usage", _):
             await pause(3)
             let name = tool == .claude ? "usage_claude.json" : "usage_\(tool.rawValue).json"

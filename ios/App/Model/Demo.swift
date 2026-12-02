@@ -117,6 +117,12 @@ final class DemoBackend: Backend {
             tweaks.resets[a] = Date().timeIntervalSince1970
         case .teamAliasAll(let team, let scope):
             return aliasResetAll(peer: peer, team: team, scope: scope)
+        case .exitTz(let a, let on):
+            // 能切换的才有 tz（第三方 API 账号没有）：和真的启动器一样回 unsupported
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
+            guard x.exitTz != nil else { return .refused(code: "unsupported", text: "") }
+            tweaks.exitTz[a] = on
         }
         return .done(text: "")
     }
@@ -306,6 +312,8 @@ enum DemoAccounts {
                 "team": "示例 Team",
                 // 两个 Team 都给了它别名（恢复默认别名时先选用哪个）
                 "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"], ["id": team(2), "name": "书房组", "alias": "书房-1"]],
+                // 时区跟出口开着（能远程管理的电脑上的官方账号才有）
+                "tz": true,
                 "net": ["result": "ok", "trust": 97, "trust_label": "极度纯净", "dns": "ok", "webrtc": "ok", "at": (now - 25 * 60).rounded(), "source": "launch"],
                 "cost": cost(160, weeks: 11, weekEnd: weekly, now: now, seed: 0.3, hit: [0.9741, 0.9752],
                              models: [("claude-opus-5-5", 0.66, nil), ("claude-sonnet-5-5", 0.30, nil), ("claude-haiku-5-6", 0.04, "claude-haiku-5-5")],
@@ -322,6 +330,7 @@ enum DemoAccounts {
         let weekly = now + 4 * 86400 + 7 * 3600
         return ["id": id(2), "aid": aid(2), "tool": "codex", "name": "个人", "kind": "oauth", "login": "logged_in", "plan": "Plus",
                 "tier": "standard", "busy": false, "color": "#30A46C", "badge": "个", "team": "示例 Team",
+                "tz": true,
                 "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"]],
                 "net": ["result": "ok", "trust": 88, "trust_label": "纯净", "dns": "ok", "webrtc": "ok", "at": (now - 3 * 3600 - 600).rounded(), "source": "check"],
                 "cost": cost(22, weeks: 6, weekEnd: weekly, now: now, seed: 1.1, hit: [0.9093, 0.9107],
@@ -337,6 +346,8 @@ enum DemoAccounts {
         let weekly = now + 20 * 3600
         return ["id": id(3), "aid": aid(3), "tool": "claude", "name": "备用", "kind": "oauth", "login": "logged_in", "plan": "Pro",
                 "tier": "standard", "busy": false, "color": "#0A84FF", "badge": "备", "net": [String: Any](),
+                // 时区跟出口关着
+                "tz": false,
                 "cost": cost(7.5, weeks: 3, weekEnd: weekly, now: now, seed: 2.0, hit: [0.968, 0.9702],
                              models: [("claude-sonnet-5-5", 0.81, nil), ("claude-opus-5-5", 0.19, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)]),
                 "usage": usage(now, ["five_hour": window(8, in: 4 * 3600 + 20 * 60, now), "seven_day": window(41, in: weekly - now, now),
@@ -574,7 +585,8 @@ enum DemoAccounts {
 }
 
 /// 演示里远程管理改过的：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 → 编号的先后）、重置过额度的
-/// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、自动审查的等效模型（电脑 → 模型名）
+/// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、自动审查的等效模型（电脑 → 模型名）、
+/// 时区跟出口（账号的编号 → 开没开）
 struct DemoTweaks {
     var names: [String: String] = [:]
     var order: [String: [String]] = [:]
@@ -582,6 +594,8 @@ struct DemoTweaks {
     var remote: [String: Bool] = [:]
     var costLine: [String: Bool] = [:]
     var costReview: [String: String] = [:]
+    /// 时区跟出口（账号的编号 → 开没开）
+    var exitTz: [String: Bool] = [:]
 
     /// 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的
     func reviewDoc(_ pid: String) -> [String: Any] {
@@ -598,6 +612,7 @@ struct DemoTweaks {
             var a = a
             let id = a["id"] as? String ?? ""
             if let n = names[id] { a["name"] = n }
+            if a["tz"] != nil, let on = exitTz[id] { a["tz"] = on }
             // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
             if let ts = a["team_aliases"] as? [[String: Any]] {
                 let name = a["name"] as? String

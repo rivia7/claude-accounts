@@ -29,8 +29,93 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("private-profile", cmd_private_profile),
     Cmd::all("browser-profile", cmd_browser_profile),
     Cmd::all("runtime-record", cmd_runtime_record),
+    Cmd::all("exit-tz", cmd_exit_tz),
     Cmd::all("session-open", cmd_session_open),
 ];
+
+/// 工具的 state（`Tool::state`）里关掉了「时区跟出口」的账号：账号目录名（`acct_id`，改别名不变）的列表。不在里面的都开着（默认开）
+const TZ_OFF: &str = "exit_tz_off";
+
+/// 这个账号的 Chrome、桌面 App 的时区跟不跟出口（默认跟；第三方 API 账号没有账号专属的浏览器和 App，照样记着开关）
+pub fn exit_tz_on(c: &Dict, key: &str) -> bool {
+    exit_tz_of(t(), c, key)
+}
+
+/// `exit_tz_on`，工具由调用方给（_gui state 三种工具一起出）
+pub fn exit_tz_of(tool: &crate::core::tool::Tool, c: &Dict, key: &str) -> bool {
+    let id = acct_id(key, tool);
+    !tool.state(c, false).list(TZ_OFF).is_some_and(|l| l.has_str(&id))
+}
+
+/// 出口检测拿到的 ip.net.coffee iprisk（JSON）里的时区：IANA 的名字、这台机器的时区库里有它才算，不然 None
+pub fn risk_tz(risk: &str) -> Option<String> {
+    let d = crate::py::json::loads(risk).ok()?.as_dict()?;
+    let tz = d.str("timezone")?.to_string();
+    valid_tz(&tz).then_some(tz)
+}
+
+/// IANA 时区名（`Area/Location`，最多三段，`UTC` 这类一段的也行），并且 /usr/share/zoneinfo 里有它（交给 TZ 前先核对，
+/// 写错的 TZ 会让 Chrome 悄悄退回 UTC）
+pub fn valid_tz(tz: &str) -> bool {
+    re!(r"[A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+){0,2}").fullmatch(tz).is_some()
+        && !tz.split('/').any(|p| p == "." || p == "..")
+        && path::isfile(&path::join("/usr/share/zoneinfo", tz))
+}
+
+/// `exit-tz pick <iprisk 的 JSON>`：打印出口的时区，拿不到、不认识时退出码 1、什么都不打。
+/// `exit-tz set <账号> on|off`：改开关（拿着锁读了再写整份 config.json；开着是默认，on 从列表里去掉），打印改完的样子（on / off）。
+/// `exit-tz status <账号>`：只看
+pub fn cmd_exit_tz(args: &[String]) -> R<()> {
+    arity("cmd_exit_tz", args, 2, 3)?;
+    match (args[0].as_str(), args.len()) {
+        ("pick", 2) => match risk_tz(&args[1]) {
+            Some(tz) => {
+                out!("{tz}");
+                Ok(())
+            }
+            None => crate::py::exit(1),
+        },
+        ("status", 2) => {
+            let (c, table, _) = ctx()?;
+            need(&table, &args[1])?;
+            out!("{}", if exit_tz_on(&c, &args[1]) { "on" } else { "off" });
+            Ok(())
+        }
+        ("set", 3) if matches!(args[2].as_str(), "on" | "off") => {
+            let _lock = Lock::acquire()?;
+            let (_, table, _) = ctx()?;
+            need(&table, &args[1])?;
+            let c = crate::core::model::cfg_load()?;
+            let st = t().state(&c, true);
+            let id = acct_id(&args[1], t());
+            let list = st.list(TZ_OFF).unwrap_or_default();
+            let kept: Vec<V> = list.items().into_iter().filter(|v| v.as_str() != Some(id.as_str())).collect();
+            let list = List::from_vec(kept);
+            if args[2] == "off" {
+                list.push(id.as_str());
+            }
+            if list.is_empty() {
+                st.pop(TZ_OFF);
+            } else {
+                st.set(TZ_OFF, list);
+            }
+            crate::core::ctx::cfg_save(&c)?;
+            super::remote::status_kick(); // 手机上账号那一页照新的开关说（remote/status.rs 的 row_of）
+            out!("{}", args[2]);
+            Ok(())
+        }
+        _ => die("用法：exit-tz pick <iprisk> | set <账号> on|off | status <账号>"),
+    }
+}
+
+/// 进程的环境里的 TZ（`ps -E`：同一个用户的进程才看得到环境，跟在命令行后面）：没有时是空的。只取 TZ，环境里别的不读不记
+fn proc_tz(pid: i64) -> String {
+    let pid_text = pid.to_string();
+    let rows = ps_rows(&["-E", "-ww", "-o", "pid=,command=", "-p", &pid_text], 5.0, None);
+    let line = rows.into_iter().find(|(p, _)| *p == pid).map_or(String::new(), |(_, s)| s);
+    // 环境接在命令行后面：取最后一个 TZ=（命令行里的网址不带空格，不会冒出「 TZ=」）
+    Re::new(r"(?:^|\s)TZ=(\S*)").findall(&line).last().map_or(String::new(), |m| m.to_string())
+}
 
 /// ps 的 lstart（C 语言环境的写法：Sat Nov  7 12:08:55 2026，本地时间）换成时间戳；读不懂返回 0
 pub fn lstart_epoch(s: &str) -> i64 {
@@ -311,32 +396,52 @@ fn runtime_snapshot(
         "v" => 1, "tool" => t().name, "id" => acct_id(key, t()), "kind" => kind, "pid" => pid, "started" => started,
         "profile" => expected, "config" => path::realpath(&cdir(key)), "app" => app, "app_version" => version, "proxy" => proxy,
         "route" => route, "node" => node_of(&table.at(key)), "bypass" => bypass, "no_proxy" => no_proxy, "launch_policy" => 1,
+        "tz" => proc_tz(pid),
     })
 }
 
+/// 记录里除了时区（`tz`）以外的启动条件
+fn without_tz(d: &Dict) -> V {
+    let d = d.copy();
+    d.pop("tz");
+    V::Dict(d)
+}
+
+/// `runtime-record write|check 账号 app|browser 进程号 资料目录 程序 代理 [路由 例外 NO_PROXY [时区]]`：时区是这次该交给
+/// 客户端的 TZ（时区跟出口开着、拿到了出口的时区；不然是空的）。write：有时区时进程的环境里必须就是它（不然退出码 1）。
+/// check：别的启动条件和记下的一样，只是时区对不上（出口换了地方、开关改了、以前的版本打开的）时退出码 3、什么都不说，
+/// 由 cca 提示退出后重开才用新的时区
 pub fn cmd_runtime_record(args: &[String]) -> R<()> {
-    arity("cmd_runtime_record", args, 7, 10)?;
+    arity("cmd_runtime_record", args, 7, 11)?;
     let (action, key, kind) = (args[0].as_str(), args[1].as_str(), args[2].as_str());
     if !matches!(action, "write" | "check") || !matches!(kind, "app" | "browser") {
         return die("未知客户端运行记录操作");
     }
+    let wanted = arg(args, 10, "");
+    if !wanted.is_empty() && !valid_tz(wanted) {
+        return die(format!("时区不对：{wanted}"));
+    }
     let _lock = Lock::acquire()?;
-    let current = V::Dict(runtime_snapshot(
-        key,
-        kind,
-        &args[3],
-        &args[4],
-        &args[5],
-        &args[6],
-        arg(args, 7, ""),
-        arg(args, 8, ""),
-        arg(args, 9, ""),
-    )?);
+    let current =
+        runtime_snapshot(key, kind, &args[3], &args[4], &args[5], &args[6], arg(args, 7, ""), arg(args, 8, ""), arg(args, 9, ""))?;
+    let actual = current.str("tz").map_or(String::new(), |s| s.to_string());
     let p = path::join(&adir(key), &format!("{kind}-runtime.json"));
     if action == "write" {
-        save_json(&p, &current, Some(0o600), false)?;
-    } else if !private_file(&p) || !load_quiet(&p).is_some_and(|saved| saved.py_eq(&current)) {
+        if !wanted.is_empty() && actual != wanted {
+            return die(format!("没能把时区（{wanted}）交给这次打开的实例；已停止，请退出它后再用 cca 打开"));
+        }
+        save_json(&p, &V::Dict(current), Some(0o600), false)?;
+        return Ok(());
+    }
+    let saved = if private_file(&p) { load_quiet(&p).and_then(|s| s.as_dict()) } else { None };
+    let Some(saved) = saved.filter(|s| without_tz(s).py_eq(&without_tz(&current))) else {
         return die("客户端的运行记录、账号节点或启动条件已变化；请先退出该实例，再用 cca 重新打开");
+    };
+    // 该有时区却不是它；或者不该有了（开关关了、拿不到出口的时区），实例还用着 cca 当时给的那个
+    let stale =
+        if wanted.is_empty() { saved.str("tz").is_some_and(|s| !s.is_empty()) && !actual.is_empty() } else { actual != wanted };
+    if stale {
+        return crate::py::exit(3);
     }
     Ok(())
 }
@@ -490,6 +595,28 @@ pub fn gui_procs() -> Vec<(i64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_tz_comes_only_from_a_known_iana_name() {
+        assert_eq!(risk_tz(r#"{"countryCode": "us", "timezone": "America/Los_Angeles"}"#).as_deref(), Some("America/Los_Angeles"));
+        assert_eq!(risk_tz(r#"{"timezone": "America/Argentina/Buenos_Aires"}"#).as_deref(), Some("America/Argentina/Buenos_Aires"));
+        assert_eq!(risk_tz(r#"{"timezone": "UTC"}"#).as_deref(), Some("UTC"));
+        for bad in [
+            r#"{"timezone": "../../etc/passwd"}"#,
+            r#"{"timezone": "America/../../etc/passwd"}"#,
+            r#"{"timezone": "/etc/localtime"}"#,
+            r#"{"timezone": "Mars/Olympus_Mons"}"#,
+            r#"{"timezone": "Asia/Tokyo extra"}"#,
+            r#"{"timezone": ""}"#,
+            r#"{"timezone": 8}"#,
+            r#"{}"#,
+            "[]",
+            "",
+            "不是 JSON",
+        ] {
+            assert_eq!(risk_tz(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn lstart_reads_c_locale_dates() {

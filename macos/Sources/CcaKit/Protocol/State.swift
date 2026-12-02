@@ -536,6 +536,9 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var group: String?
     var pinned: Bool
     var pinnedNode: String?
+    /// 时区跟出口（cca 3.9.3 起，PROTOCOL 2.2）：开着时 cca 用出口所在地的时区打开这个账号的浏览器和 App；终端里的会话不变。
+    /// 能不能改看 `can.exitTz`；旧版 cca 没有这个字段，当作开着
+    var exitTz: Bool = true
     /// 别名被 Team 的管理员锁定了（`cca rename` 改不了：`alias_locked`）；旧版 cca 没有这个字段是 false
     var aliasLocked: Bool
     /// 「恢复默认别名」能改回哪几个 Team 给的别名（`team_aliases`，照加入 Team 的先后；cca 3.8.6 起）：空的（旧版 cca、不是 Team 给了别名的）
@@ -579,6 +582,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case planTier = "plan_tier"
         case node, port, slot, group, pinned
         case pinnedNode = "pinned_node"
+        case exitTz = "exit_tz"
         case aliasLocked = "alias_locked"
         case teamAliases = "team_aliases"
         case isLast = "is_last"
@@ -615,6 +619,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         group = c.string(.group)
         pinned = c.bool(.pinned) ?? false
         pinnedNode = c.string(.pinnedNode)
+        exitTz = c.bool(.exitTz) ?? true
         aliasLocked = c.bool(.aliasLocked) ?? false
         teamAliases = c.lossyArray(TeamAlias.self, .teamAliases) ?? []
         isLast = c.bool(.isLast) ?? false
@@ -827,6 +832,9 @@ struct Can: Decodable, Sendable, Equatable {
     /// 能不能给这个账号换上自定义代理（`cca [codex|agy] node use`，PROTOCOL 4.6 的 `node.custom`；Team 的配置固定了节点的官方账号不能）。
     /// 旧版 cca 没有这一项，当作不能
     var customProxy: Bool = false
+    /// 账号页、右键菜单里有没有「时区跟出口」的开关（`cca [codex|agy] tz KEY on|off`；macOS 上的官方账号，cca 3.9.3 起）。
+    /// 旧版 cca 没有这一项，当作没有
+    var exitTz: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case app, web, billing, usage, check, cli, devices, cost, mail
@@ -834,6 +842,7 @@ struct Can: Decodable, Sendable, Equatable {
         case mailCode = "mail_code"
         case apiKey = "api_key"
         case customProxy = "custom_proxy"
+        case exitTz = "exit_tz"
     }
 
     init() {}
@@ -853,6 +862,7 @@ struct Can: Decodable, Sendable, Equatable {
         mail = c.bool(.mail) ?? false
         mailCode = c.bool(.mailCode) ?? false
         customProxy = c.bool(.customProxy) ?? false
+        exitTz = c.bool(.exitTz) ?? false
     }
 
     /// 账号页有没有「邮箱」一节（交出去的是链接、验证码的都算）

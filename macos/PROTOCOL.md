@@ -203,13 +203,13 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   "kind": "oauth",
   "login": "logged_in", "login_email": "bob@example.com", "plan": "Max", "plan_tier": "advanced",
   "node": "US-B", "port": 7902, "slot": 2, "group": "CCA-2",
-  "pinned": true, "pinned_node": "US-B", "alias_locked": false, "is_last": false, "hub": "team", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
+  "pinned": true, "pinned_node": "US-B", "alias_locked": false, "exit_tz": true, "is_last": false, "hub": "team", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
   "team_aliases": [{"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "alias": "工作"}],
   "api": null,
   "badge": {"label": "工", "color": "#30A46C"},
   "app": {"running": false, "pid": null},
   "cli": {"running": true, "sessions": 1, "since_epoch": 1794041000.5, "usd": 1.25, "usd_sessions": 1, "hosted": {"3a3a…（32 个十六进制字符）": 1.25}},
-  "can": {"app": true, "web": true, "billing": true, "limit_resets": true, "usage": true, "check": true, "cli": true, "api_key": true, "mail": true, "mail_code": false, "custom_proxy": true},
+  "can": {"app": true, "web": true, "billing": true, "limit_resets": true, "usage": true, "check": true, "cli": true, "api_key": true, "mail": true, "mail_code": false, "custom_proxy": true, "exit_tz": true},
   "can_why": {},
   "api_key": {"saved": true, "hint": "sk-ant-…x7Qa", "source": "keychain", "shared": true, "saved_epoch": 1794020000.0,
               "from_device": "dan-air", "sync_error": null},
@@ -237,6 +237,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   也这样锁定节点。
 - `alias_locked`：这个账号的别名是 Team 给的，那个 Team 的管理员锁定了别名（3.5.3-beta.7 起，4.14）：`cca rename` 改不了（`alias_locked`），
   App 里不提供改别名。几个 Team 都给了它别名时看的是这台设备照的那个（「恢复默认别名」选过的，没选过是先加入的那个）。没有这个字段（旧版 cca）当作 false。
+- `exit_tz`（3.9.3 起）：时区跟出口开没开（4.4a）：开着时 cca 打开这个账号专属的 Chrome、Claude App / ChatGPT App 带上出口所在地的时区（`TZ`，
+  取自出口检测），网页里的时间和出口 IP 对得上；终端里的会话不受影响。默认开（true）。没有这个字段（旧版 cca）当作 true；能不能开关看 `can.exit_tz`。
 - `team_aliases`（3.8.6 起）：「恢复默认别名」能改回哪几个 Team 给的别名，`[{team: Team 的编号, name: Team 的名字, alias: 别名, locked?: true}]`，照加入 Team 的先后
   （先加入的那个锁定了别名时只有它；这台设备是管理员的 Team 给的也在里面）。`locked` 只在是 true 时有：那个 Team 的管理员锁定了别名（选了它以后这台设备上改不了，cca 问用哪个时也这样说）。没有 Team 给它别名（第三方 API 账号、键里没有邮箱的也是）时是 `[]`，
   App 不给「恢复默认别名」；只有一个时 App 带着它的 `team` 直接运行 `cca [codex|agy] rename KEY --team <编号>`，几个时走提问会话（`alias.team`，4.4）。
@@ -283,6 +285,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   同样没有对应的 `can_why`：不能就不显示这一节、不调 `mail` 的命令；旧版 cca 没有这两项，当作没有。
   `custom_proxy` 是能不能给这个账号换上自定义代理（`cca [codex|agy] node use 账号`，提问会话，4.6 的 `node.custom`）：Team 的配置锁定了节点的官方账号是 false，
   别的（包括第三方 API 账号）都是 true。同样没有对应的 `can_why`：不能就不显示这个入口；旧版 cca 没有这一项，当作不能。
+  `exit_tz`（3.9.3 起）是能不能开关时区跟出口（`cca [codex|agy] tz 账号 on|off`，4.4a）：macOS 上的官方账号是 true，第三方 API 账号、Linux 上是 false。
+  没有对应的 `can_why`：不能就不显示开关；旧版 cca 没有这一项，当作不能。
 - `api_key`：存没存 API key（4.10）。官方账号的是**记下备查**的（比如控制台里建的 key：只存进这台 Mac 的钥匙串，cca 绝不拿它登录或启动账号，
   那样会变成按量计费）；第三方 API 账号的是启动要用的那把。`saved`：存了没有（第三方 API 账号换了服务商、和存的时候域名不一样的算没存）；
   `hint`：掩码，存的时候 cca 算好的（开头 8 个字符里最后一个 `-` 以前的前缀 + `…` + 最后 4 个字符，例如 `sk-ant-…x7Qa`；短于 24 个字符的 key
@@ -963,7 +967,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -1055,6 +1059,13 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
   成功：退出码 0，stdout 只有一行新的键（别名本来就是它给的也一样：键不变，只是记下以后跟着它），`result` 的 `alias_reset`（带 `key`）。不行：退出码非 0，
   `fail` 的 `alias_no_team`（没有 Team 给它别名、这个 Team 没给它、没有这个 Team）、`alias_locked`（先加入的 Team 锁定了别名）、`alias_invalid`
   （Team 给的别名和这台设备上别的账号的重了：先给那个账号换个别名）或 `account_missing`。所有账号一起改回是 `cca team reset-aliases`（4.14）。
+
+### 4.4a 时区跟出口：`cca [codex|agy] tz KEY [on|off]`（3.9.3 起）
+
+- 开关一个官方账号的「时区跟出口」（2.2 账号的 `exit_tz`、`can.exit_tz`）。默认开；`off` 把账号记进这个工具的 `exit_tz_off`，`on` 去掉。不交互、不联网、不用同意。
+- 只管以后打开的：开着的 Chrome、App 要退出后再经 cca 打开才换（cca 打开已经开着、时区不一样的实例时说一句，照样切到前面）。出口检测没给时区时这次用这台 Mac 的时区，说一句。
+- 改好了：退出码 0，stdout 没有输出，`result` 的 `exit_tz`（带 `tool`、`key`），`message` 是给人看的那句话，App 原样显示、再读一次 `state`。
+  不带 `on|off`：只在 stdout 说 `on` 或 `off`（没有事件）。退出码非 0 时 `fail` 的 `code`：`account_missing`（没有这个账号）、`unsupported`（第三方 API 账号）；写错了开关的没有 `code`。
 
 ### 4.7 账号表的顺序：`cca [codex] reorder 账号…`
 
@@ -1229,6 +1240,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex] key KEY --show`、`--forget` | API key 那一行的眼睛、「复制」；「…」、右键菜单里的「删除记下的 API key…」 | 无交互命令（4.10；`--show` 只经内存里的管道读，`--forget` 要同意） |
 | `[codex] rm` | 账号页「…」、右键菜单 | 提问会话 |
 | `[codex] rename` | 账号页的名字 | 无交互命令（4.4） |
+| `[codex\|agy] tz 账号 on\|off` | 账号页「网络出口」一节和账号菜单里的「时区跟出口」（要 `can.exit_tz`） | 无交互命令（4.4a）；`result` 的 `exit_tz` |
 | `[codex\|agy] rename KEY --team [Team]` | 账号页「…」、右键菜单的「恢复默认别名」，改别名弹层里的「恢复默认别名」（账号的 `team_aliases` 不是空的才有） | 只有一个 Team 给了它别名时带着它的编号，无交互命令；几个时提问会话（`alias.team`）；做完 `result` 的 `alias_reset`，带 `key`（4.4） |
 | `team reset-aliases` | 「共享与同步」页 Team 那一块的「恢复默认别名…」（有账号的 `team_aliases` 不是空的时才有） | 提问会话（`alias.team_all`、`alias.reset_all`）；做完 `result` 的 `alias_reset`（4.14） |
 | `[codex] reorder` | 拖动账号、置顶 | 无交互命令（4.7） |

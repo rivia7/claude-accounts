@@ -186,6 +186,11 @@ struct AccountMenu: View {
             .disabled(!a.can.cli || busy)
         Button("检测出口") { model.checkExit(a.ref) }
             .disabled(!a.can.check || busy)
+        if a.can.exitTz {   // 菜单里的 Toggle 是打勾的菜单项
+            Toggle(Texts.exitTzTitle, isOn: Binding(get: { model.exitTzOn(a) }, set: { model.setExitTz(a.ref, on: $0) }))
+                .disabled(model.exitTzPending[a.ref] != nil)
+                .help(Texts.exitTzHelp)
+        }
         Divider()
         AccountManageItems(account: a, busy: busy)
     }

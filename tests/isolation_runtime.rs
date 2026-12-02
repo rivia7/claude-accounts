@@ -30,6 +30,7 @@ pub const MODULE: Module = Module {
         case!(symlink_profile_is_rejected_without_touching_target).needs(&[Need::MacOs]),
         case!(linked_receipt_is_not_trusted_or_written_through).needs(&[Need::MacOs]),
         case!(profile_path_cannot_be_replaced_by_another_account).needs(&[Need::MacOs]),
+        case!(timezone_is_read_back_from_the_process).needs(&[Need::MacOs]),
     ],
 };
 
@@ -335,4 +336,51 @@ fn profile_path_cannot_be_replaced_by_another_account(t: &mut Ctx) {
     let mut args = fx.args.clone();
     args[3] = other.display().to_string();
     fx.refused("write", Some(&args), "客户端资料目录与账号不符");
+}
+
+/// 时区跟出口（runtime-record 的第 11 个参数）：write 时进程的环境里（ps -E，假的 ps 把它接在命令行后面）必须就是这个时区；
+/// check 时别的启动条件照旧要一样，只有时区对不上是退出码 3、什么都不说（cca 提示退出重开）
+fn timezone_is_read_back_from_the_process(t: &mut Ctx) {
+    let mut fx = fixture(t);
+    let with = |tz: &str| {
+        let mut args = fx.args.clone();
+        args.push(tz.to_string());
+        args
+    };
+    let (la, tokyo) = (with("America/Los_Angeles"), with("Asia/Tokyo"));
+    fx.refused("write", Some(&la), "没能把时区（America/Los_Angeles）交给这次打开的实例");
+    fx.refused("write", Some(&with("../../etc/passwd")), "时区不对");
+    let plain = fx.command.clone();
+    fx.command = format!("{plain} TZ=America/Los_Angeles");
+    fx.record("write", Some(&la));
+    fx.record("check", Some(&la));
+    assert_eq!(fsx::read_json(&fx.account.join("browser-runtime.json"))["tz"], Value::from("America/Los_Angeles"));
+    |args: &[String]| {
+        let r = fx.helper(&fx.argv("check", Some(args)));
+        (r.status.py(), r.out(), r.err())
+    };
+    assert_eq!(check3(&fx, &tokyo), (3, String::new(), String::new()), "出口换了地方");
+    assert_eq!(check3(&fx, &with("")), (3, String::new(), String::new()), "开关关了：实例还用着 cca 给的时区");
+    // 时区对不上的同时节点也换了：还是要退出重开（退出码 1）
+    fx.node("US-B");
+    fx.refused("check", Some(&tokyo), CHANGED);
+    fx.node("US-A");
+    // 以前的版本写的记录（没有 tz）、开关关着打开的实例：时区不该有也没有，照旧通过
+    fx.command = plain;
+    fx.record("write", None);
+    fx.record("check", Some(&with("")));
+    let p = fx.account.join("browser-runtime.json");
+    let mut old = fsx::read_json(&p);
+    old.as_obj_mut().expect("记录是对象").remove("tz");
+    fsx::write(&p, dumps(&old));
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    fx.record("check", None);
+    // 旧记录、实例没有时区，而现在该有：照样能用，只是提示重开
+    assert_eq!(check3(&fx, &la), (3, String::new(), String::new()));
+}
+
+/// runtime-record check 的退出码、stdout、stderr
+fn check3(fx: &Fx, args: &[String]) -> (i32, String, String) {
+    let r = fx.helper(&fx.argv("check", Some(args)));
+    (r.status.py(), r.out(), r.err())
 }

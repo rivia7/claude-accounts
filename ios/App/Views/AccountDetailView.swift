@@ -41,6 +41,10 @@ struct AccountDetailView: View {
                             if let net = found.account.net {
                                 NetSection(account: found.account, net: net, now: now)
                             }
+                            // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
+                            if model.manageable(found.peer), found.account.exitTz != nil {
+                                ExitTzSection(peer: found.peer, account: found.account)
+                            }
                             AccountSessions(peer: found.peer, account: found.account, now: now)
                         }
                         .padding(.horizontal, 20)
@@ -74,7 +78,7 @@ struct AccountDetailView: View {
     static func tip(_ a: AccountStatus, manage: Bool = false) -> String {
         let net = a.net != nil
         return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做"
-            + (manage ? "；刷新用量、改别名" + (a.tool == "codex" ? "、重置额度" : "") + "可以在这一页请电脑做" : "") + "）。"
+            + (manage ? "；刷新用量、改别名" + (a.tool == "codex" ? "、重置额度" : "") + (a.exitTz != nil ? "、时区跟出口" : "") + "可以在这一页请电脑做" : "") + "）。"
             + (a.isAPI ? (net ? "下方是接口的连接检测；" : "") + "最下面是这个账号在电脑上的会话，点击一个接入。"
                : "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）" + (net ? "和网络出口" : "")
                  + "；最下面是这个账号在电脑上的会话，点击一个接入。")
@@ -383,6 +387,45 @@ private struct AccountSessions: View {
         }
         return none + (launch ? launchHint + "，或在电脑的终端里运行 \(Texts.launchCommand(a))。"
                        : "在电脑的终端里运行 \(Texts.launchCommand(a)) 启动一个，就会显示在这里。")
+    }
+}
+
+/// 时区跟出口（Mac App 账号页的同一个开关，cca tz 账号 on|off）：开着时那台电脑给这个账号开的浏览器和桌面 App 用出口所在地的时区。
+/// 拨一下请电脑改（ManageOp.exitTz，结果在底下的提示里说：AppModel.manage）；等电脑回话时开关显示要改成的样子、转圈，之后照下一轮
+/// 账号的状态。电脑在做别的（manageBlocked）时不能拨
+private struct ExitTzSection: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let account: AccountStatus
+
+    var body: some View {
+        let blocked = model.manageBlocked(peer)
+        // 正在改这个账号的：显示要改成的样子
+        let pending: Bool? = {
+            if case .exitTz(let a, let on)? = model.managingOp(on: peer), a == account.id { return on }
+            return nil
+        }()
+        let on = pending ?? account.exitTz ?? true
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(get: { on }, set: { v in
+                if v != on { model.manage(.exitTz(account: account.id, on: v), on: peer) }
+            })) {
+                HStack(spacing: 8) {
+                    Text("时区跟出口")
+                    if pending != nil { ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(blocked != nil)
+            .accessibilityHint(blocked ?? "请电脑切换这个账号的浏览器和 App 用不用出口所在地的时区")
+            Text(Texts.exitTzNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
     }
 }
 

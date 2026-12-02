@@ -37,3 +37,19 @@
 - 隔离防护：`py launch-check` 在 CLI 启动准备前后检查参数及当前项目祖先配置；配置诊断只输出路径/键名，禁止打印值。Chrome 缺失和旧 Codex 不支持独立登录时停止，不能降级默认浏览器。`cca web` 也须预检。泄露检测是宿主探针，失败/空结果不可当作“无泄露”；不宣称实测过浏览器。专项测试在 `tests/isolation_*.rs`（suite 的模块），完整回归也执行。
 - 凭证和网络防护：Claude 固定 `CLAUDE_SECURESTORAGE_CONFIG_DIR=CLAUDE_CONFIG_DIR`，保留旧钥匙串命名；清理继承的 `CLAUDE_CODE_*_FILE_DESCRIPTOR`，共享/项目配置同样禁止。路由器、本机内核切节点必须 GET 回读；失败不能以端口开放放行。探针/控制 curl 的首参数为 `-q`，走代理时 `--noproxy ''`，直连时 `--noproxy '*'`。
 - 客户端运行记录：`py runtime-record write|check` 绑定 PID/启动时间、实际程序路径/版本、账号目录/节点、代理；旧实例先预检，记录缺失或漂移要求退出重开，不杀已有工作。Chrome 新开先空白页核验再主动交付URL，不承诺浏览器自身不会恢复标签或后台联网。浏览器使用新版 `--webrtc-ip-handling-policy`（Chrome 157 的旧 `force-` 开关无效），关闭时 `py browser-profile prepare` 合并Preferences并清除URL例外；运行中只读检查。企业策略/扩展优先级仍是边界。
+
+## 时区跟出口
+- 做什么（3.9.3 起，2026-12-02 维护者要的，`docs/research/browser-isolation.md` 的建议）：账号专属的 Chrome（网页版、登录、邮箱助手打开的链接）和桌面 App（Claude App、ChatGPT App）
+  带上出口所在地的时区（`open -n -a … --env TZ=<IANA>`；Chrome、Electron 的各个子进程都继承，`Intl`、`Date` 跟着变），网页看到的时区和出口 IP 对得上。
+  维护者定的：每个账号一个开关、默认开；只改时区，语言不动（不加 `-AppleLanguages`、不改资料里的 `intl.accept_languages`）；终端里的 claude / codex / agy 不给 `TZ`。
+  只在 macOS 上（Linux 没有账号专属的浏览器和 App）；第三方 API 账号没有。
+- 时区从哪来：出口检测（`coffee_check`）读的 ip.net.coffee 的 iprisk 里的 `timezone`；`py exit-tz pick` 只认 `/usr/share/zoneinfo` 里有的 IANA 名字。
+  没给、不认识时这次用这台 Mac 的时区，打开网页版、App 时说一句（不停、不问）。`CCA_SKIP_CHECK` 时没有出口检测，也没有时区。
+- 开关：工具的 state 里的 `exit_tz_off`（账号目录名的列表，空了整项去掉）；`cca [codex|agy] tz 账号 [on|off]`、`py exit-tz status|set`；
+  `py env` 给 `ACC_TZ`（开着是 1）。Mac App 的账号菜单、账号页，手机经远程管理（`exit_tz`，launch.md）；`_gui state` 的 `exit_tz`、`can.exit_tz`（PROTOCOL 2.2、4.4a）。
+- 传下去：bash 的 `EXIT_TZ`（`exit_tz_pick` 在 `preflight` 里取）→ `chrome_open_url`、`app_open` 的 `--env TZ=`；Claude Code 经 `BROWSER` 回调 `cca _browser`、
+  邮箱助手打开链接时，经 `child_env` 的 `CCA_EXIT_TZ` 交给那一次的 cca（`exit_tz_env`，开关关了不用）。
+- 核实：`runtime-record` 从进程环境读回实际的时区（`ps -E -ww -o pid=,command=`，取最后一个 `TZ=`）记进 `tz`；`write` 时和要的不一样就停（没交到实例上）。
+  `check` 不比时区（节点、代理那些照旧比，变了照旧停）：已经开着的实例时区和这次要的不一样（包括开关改了）时退出码 3，cca 说一句「退出后再用 cca 打开才换」，照样切到前面。
+- 测试：`tests/isolation_runtime.rs` 的 `timezone_is_read_back_from_the_process`；回归 3c（Claude App、`cca tz`、`_gui state`）、2 的 `cca web`、Codex / agy 那几节；
+  假的 `open` 把 `--env` 记在 app-open 记录的第 5 行，假的 `ps -E` 接在命令行后面，假的 iprisk 默认回 `America/Los_Angeles`；远程管理在 `tests/remote_launch.rs`。

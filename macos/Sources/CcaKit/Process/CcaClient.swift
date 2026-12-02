@@ -82,6 +82,9 @@ enum CcaCommand: Sendable, Hashable {
     /// 关掉一个账号的「信任转发中转」（`cca mail trust-forwarder KEY off`，PROTOCOL 4.11）：快速改 config.json，emit `mail_ready`。
     /// 开启是不安全操作，走 `Handoff.mailTrustForwarder`（要问域名、要同意）；关闭没有风险，直接跑。
     case mailTrustForwarderOff(ToolID, key: String)
+    /// 时区跟出口（`cca [codex|agy] tz KEY on|off`，cca 3.9.3 起）：只改 config.json，不用同意，emit `exit_tz`；之后打开的浏览器和 App 才照它。
+    /// 要账号的 `can.exit_tz`
+    case exitTz(ToolID, key: String, on: Bool)
     /// 可以接入的会话和配对过的机器（`cca remote list [--local] --json`，PROTOCOL 9.1）：只读。local：只要这台 Mac 上的（不联网）；
     /// auto 是这一页开着时的定时刷新（低优先级）。和工具无关，没有前缀。
     case remoteList(local: Bool, auto: Bool)
@@ -158,7 +161,7 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _): return t
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
              .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
@@ -170,7 +173,7 @@ enum CcaCommand: Sendable, Hashable {
     var key: String? {
         switch self {
         case .usage(_, let k), .check(_, let k): return k
-        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k): return k
+        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _): return k
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd,
@@ -235,6 +238,7 @@ enum CcaCommand: Sendable, Hashable {
             case .default: return prefix + ["mail", "forget", "--default"]
             }
         case .mailTrustForwarderOff(_, let k): return prefix + ["mail", "trust-forwarder", k, "off"]
+        case .exitTz(_, let k, let on): return prefix + ["tz", k, on ? "on" : "off"]
         case .remoteList(let local, _): return ["remote", "list"] + (local ? ["--local"] : []) + ["--json"]
         case .remoteSwitch(let on): return ["remote", on ? "on" : "off"]
         case .remoteAllow(let peer, let access): return ["remote", "allow", peer, access.rawValue]
@@ -278,7 +282,7 @@ enum CcaCommand: Sendable, Hashable {
         case .check: return 180
         case .checkPoll: return 300
         case .app, .web, .billing, .limitResets, .mailOpen: return 120
-        case .mailForget, .mailTrustForwarderOff: return 60
+        case .mailForget, .mailTrustForwarderOff, .exitTz: return 60
         case .routerSync: return 180
         case .guiUpdate, .update, .updatePublic: return 300
         case .rename, .renameTeam, .reorder: return 60
@@ -311,7 +315,7 @@ enum CcaCommand: Sendable, Hashable {
         case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall: return true
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
-             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff,
+             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff, .exitTz,
              .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return false
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport: return true   // 改账号表、同步路由器：半路杀掉会留下一半
@@ -323,7 +327,7 @@ enum CcaCommand: Sendable, Hashable {
     var gate: String? {
         switch self {
         case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _): return "launch:\(t.rawValue):\(k)"
-        case .mailForget, .mailTrustForwarderOff: return nil   // 快速改 config.json：不占闸门
+        case .mailForget, .mailTrustForwarderOff, .exitTz: return nil   // 快速改 config.json：不占闸门
         case .usage(let t, _), .usagePoll(let t, _): return "usage:\(t.rawValue)"
         case .reorder(let t, _): return "reorder:\(t.rawValue)"   // 连着拖几次：一个接一个，最后拖的那次写在最后
         case .reset(let t, let k): return "reset:\(t.rawValue):\(k)"

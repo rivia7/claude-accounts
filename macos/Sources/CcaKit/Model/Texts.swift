@@ -680,6 +680,10 @@ enum Texts {
             + "里都有别名，先选用哪个，以后跟着那个 Team 改（登录、资料和端口都不变）"
     }
 
+    /// 「时区跟出口」（账号的 `can.exit_tz`）：右键菜单、账号页「网络出口」一节的开关和说明
+    static let exitTzTitle = "时区跟出口"
+    static let exitTzHelp = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
+
     /// 「查看 API 额度」的入口（`cca [codex|agy] billing`，`can.billing`）：Antigravity 账号打开的是 Google Builders Hub 的福利页
     /// （Google AI Pro / Ultra 附带的每月 Google Cloud 额度；原来叫 Google 开发者计划的权益页），Claude、Codex 是控制台的账单页。
     static func billingMenu(_ tool: ToolID) -> String {

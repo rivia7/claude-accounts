@@ -51,6 +51,22 @@ func flowProtocolTests() async {
     }
     check("旧版 cca 没有 can.custom_proxy：当作不能",
           !Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude).can.customProxy)
+    // 时区跟出口（cca 3.9.3 起）：`exit_tz`（旧版没有当作开着）、`can.exit_tz`（旧版没有当作不能）；命令不占闸门、不跑完为止
+    let tz = CcaCommand.exitTz(.codex, key: "工作(bob@example.com)", on: false)
+    check("命令：[codex|agy] tz KEY on|off（不占闸门、不跑完为止、60 秒）",
+          tz.arguments == ["codex", "tz", "工作(bob@example.com)", "off"]
+          && CcaCommand.exitTz(.claude, key: "k", on: true).arguments == ["tz", "k", "on"]
+          && CcaCommand.exitTz(.agy, key: "k", on: true).arguments == ["agy", "tz", "k", "on"]
+          && tz.gate == nil && !tz.runsToCompletion && tz.timeout == 60 && tz.key == "工作(bob@example.com)" && tz.tool == .codex)
+    check("exit_tz 是认得的结果", ResultCode.allKnown.contains(.exitTz))
+    if let s = loadFixture(StateDoc.self, "state.json") {
+        let all = s.tools.flatMap(\.accounts)
+        check("can.exit_tz：官方账号有、第三方 API 账号没有；exit_tz 开着的、关着的都有",
+              all.filter { $0.kind == .oauth }.allSatisfy(\.can.exitTz) && all.filter(\.isAPI).allSatisfy { !$0.can.exitTz }
+              && all.contains { !$0.exitTz } && all.contains { $0.exitTz && $0.can.exitTz })
+    }
+    let oldTz = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
+    check("旧版 cca 没有 exit_tz、can.exit_tz：当作开着、不给开关", oldTz.exitTz && !oldTz.can.exitTz)
     check("node_pinned 是认得的失败原因", FailCode.allKnown.contains(.nodePinned))
 }
 

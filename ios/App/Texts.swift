@@ -509,6 +509,7 @@ enum Texts {
         case .teamAlias, .teamAliasAll: return "恢复默认别名"
         case .reorder: return "调整顺序"
         case .reset: return "重置额度"
+        case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
         }
     }
 
@@ -539,6 +540,9 @@ enum Texts {
             return "「\(machine)」：" + (nonEmpty(text) ?? "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
         case .reorder: return "已调整「\(machine)」上账号的顺序"
         case .reset: return "已重置\(who)的额度（用量本来不需要重置时不扣次数），稍后更新"
+        case .exitTz(_, let on):
+            return (on ? "已打开\(who)的时区跟出口：之后打开的浏览器和 App 用出口所在地的时区" : "已关掉\(who)的时区跟出口：之后打开的浏览器和 App 用电脑的时区")
+                + "，开着的要退出后再打开才换"
         }
     }
 
@@ -561,6 +565,7 @@ enum Texts {
             return "电脑上的账号有变化，列表已刷新，请重新调整"
         case "unsupported":
             if case .reset = op { return "这个账号不能重置额度（只有 ChatGPT 账号可以）" }
+            if case .exitTz = op { return "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）" }
             return "这个账号不能\(what)"
         case "alias_no_team":
             if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }
@@ -595,6 +600,9 @@ enum Texts {
     static func teamAliasNote(_ t: AccountTeamAlias) -> String {
         "别名 \(t.alias)" + (t.same ? "（现在用的就是它）" : "") + (t.locked ? "，管理员锁定了别名" : "")
     }
+
+    /// 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关）
+    static let exitTzNote = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
     /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）
     static let aliasTeamsTitle = "优先用哪个 Team 给的别名？"

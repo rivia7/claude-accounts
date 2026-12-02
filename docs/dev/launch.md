@@ -170,7 +170,7 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 
 ## 远程管理（`cca remote allow 手机的名字 manage on|off`）
 
-手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额（2026-11-30 起，和这个功能同一次做）、改账号的别名、恢复默认别名（一个账号、所有账号一起：3.8.6 起，2026-11-30 维护者要的、和 Mac App 同一次做）、排账号的先后、
+手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额（2026-11-30 起，和这个功能同一次做）、开关账号的时区跟出口（3.9.3 起，isolation.md「时区跟出口」）、改账号的别名、恢复默认别名（一个账号、所有账号一起：3.8.6 起，2026-11-30 维护者要的、和 Mac App 同一次做）、排账号的先后、
 重置 ChatGPT 账号的额度。
 2026-11-28 维护者让做（「这几项继续做」，对着 ios.md「还没补的」里的〔操作〕：先是查用量、统计折合金额、开关远程会话，再往后是重置额度、改别名、排序）；
 下面的做法是 Claude 提的，维护者还没看过。辅助程序、cca、Mac 上的 App 这一半有测试（下面「测试」），手机那一半（iOS 上的 App：哪里有这几个按钮、等回话、重置额度前在手机上问）见 ios.md「远程管理」。
@@ -179,7 +179,7 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 每台手机单独打开（配对表的 `manage`；同意项 `remote_manage`，范围是配对编号，默认不同意），只给能看和操作的手机（`web`、`incoming` 是 `control`：`peers.rs` 的 `can_manage`）；
   改成只看、不让接入时跟着清掉，改回来不跟着回来。配对过的电脑不给：电脑上的 cca App 只管它自己那一台
 - 走远程启动的那条路：同一个后台进程（启动器）、同一份说明（多一项 `m`）、同样的接法（握手以后头一帧是 MANAGE），服务器不用改
-- 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、`cca cost line on|off`、`cca cost review 模型`、
+- 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、`cca cost line on|off`、`cca cost review 模型`、`cca [codex|agy] tz 账号 on|off`（API 账号回 `unsupported`）、
   `cca [codex|agy] rename 账号 新别名|-`、`cca [codex|agy] rename 账号 --team Team 的编号`、`cca team reset-aliases [Team 的编号] --hub 这台服务器的 Team 的编号`、
   `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
 - 账号只认这台手机看得到的（会话走这台服务器的，和「账号的状态」里的一样），用按配对算的编号：手机拿不到账号表的键、邮箱。排序只排这几个，看不到的（别的 Team 给的）在账号表里的位置不动；

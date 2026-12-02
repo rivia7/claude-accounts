@@ -71,6 +71,9 @@ struct Acct {
     used: Vec<(&'static str, Option<f64>)>,
     /// 「恢复默认别名」能改回的 Team 给的别名（快照里账号的 team_aliases，照加入 Team 的先后）：只给能远程管理的手机（doc_for）
     aliases: Vec<TeamAlias>,
+    /// 账号的浏览器和桌面 App 用不用出口所在地的时区（快照里账号的 exit_tz）：能切换的（can.exit_tz：macOS 上的官方账号）才有；
+    /// 只给能远程管理的手机（doc_for 写成 tz）
+    tz: Option<bool>,
 }
 
 /// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
@@ -1264,6 +1267,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 used: exhausted(&a, now),
                 name,
                 aliases,
+                tz: a.dict("can").filter(|c| flag(c, "exit_tz")).map(|_| flag(&a, "exit_tz")),
             });
         }
     }
@@ -1344,6 +1348,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
                 l.push(e);
             }
             row.set("team_aliases", l);
+        }
+        // 时区跟出口开没开（远程管理的 exit_tz 照它切换）：同样只给能管理的手机
+        if let Some(on) = a.tz.filter(|_| cx.manage) {
+            row.set("tz", on);
         }
         list.push(row);
     }
@@ -1910,6 +1918,26 @@ mod tests {
             "按配对算的编号：别的配对、服务器看不出是哪个 Team"
         );
         assert!(managed.get(1).unwrap().as_dict().unwrap().get("team_aliases").is_none(), "没有 Team 给它别名：不写");
+    }
+
+    #[test]
+    fn exit_tz_only_for_managing_phones_and_switchable_accounts() {
+        // 时区跟出口（快照里账号的 exit_tz）：只给能远程管理的手机，并且只有能切换的账号（can.exit_tz）才写
+        let on = acct(V::None, V::None);
+        on.set("exit_tz", false);
+        on.set("can", dict! { "exit_tz" => true });
+        let linux = acct(V::None, V::None);
+        linux.set("exit_tz", true);
+        linux.set("can", dict! { "exit_tz" => false });
+        let accts = accts_of(&[on, linux]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(2)).list("accounts").unwrap();
+        assert!(rows(&cx(None)).get(0).unwrap().as_dict().unwrap().get("tz").is_none(), "不能远程管理的手机：不给");
+        let mut m = cx(None);
+        m.manage = true;
+        let managed = rows(&m);
+        assert!(matches!(managed.get(0).unwrap().as_dict().unwrap().get("tz"), Some(V::Bool(false))));
+        assert!(managed.get(1).unwrap().as_dict().unwrap().get("tz").is_none(), "切换不了的账号：不写");
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {

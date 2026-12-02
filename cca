@@ -2741,6 +2741,36 @@ cmd_rename() {   # cca [codex] rename <账号> <新别名>：改别名（新别�
 	printf '%s\n' "$new"
 }
 
+cmd_tz() {   # cca [codex|agy] tz <账号> [on|off]：这个账号的 Chrome、桌面 App 用不用出口所在地的时区（默认用，docs/dev/isolation.md
+	# 「时区跟出口」）。工具的 state 里关掉的账号记在 exit_tz_off（py exit-tz）；之后打开的才照它，开着的实例 cca 打开时提示退出重开。
+	# 不交互（图形界面、远程管理用它）；看的时候 stdout 打印 on / off
+	local key out msg usage="用法: ${CMD} tz <账号> [on | off]（账号的浏览器和 App 用出口所在地的时区，默认开）"
+	[ $# -ge 1 ] && [ $# -le 2 ] || die "$usage"
+	case "${2:-}" in ''|on|off) ;; *) die "$usage" ;; esac
+	key=$(py resolve "$1") || FAIL_CODE=account_missing die "没找到账号：$1"
+	eval "$(py env "$key")"
+	[ "$ACC_KIND" != api ] || FAIL_CODE=unsupported die "${ACC_NAME} 是第三方 API 账号：没有账号专属的浏览器和 App，不用设时区"
+	if [ -z "${2:-}" ]; then
+		out=$(py exit-tz status "$key") || die "没能读 config.json"
+		if [ "$out" = on ]; then
+			info "开着：${ACC_NAME} 的浏览器和 App 用出口所在地的时区（终端里的会话不变）。不要：${CMD} tz ${ACC_NAME} off"
+		else
+			info "关着：${ACC_NAME} 的浏览器和 App 用这台 Mac 的时区。要跟出口一致：${CMD} tz ${ACC_NAME} on"
+		fi
+		printf '%s\n' "$out"
+		return 0
+	fi
+	py exit-tz set "$key" "$2" >/dev/null || die "没能改 config.json"
+	if [ "$2" = on ]; then
+		msg="${ACC_NAME} 的浏览器和 App 改用出口所在地的时区"
+	else
+		msg="${ACC_NAME} 的浏览器和 App 改用这台 Mac 的时区"
+	fi
+	on_linux && msg="${msg}（只在 macOS 上有用：这台 Linux 上没有账号专属的浏览器和 App）" || msg="${msg}（开着的要退出后再用 ${CMD} 打开才换）"
+	okay "$msg"
+	gui_done exit_tz "$msg" "$key"
+}
+
 rename_team() {   # rename_team 账号 [Team]：cca [codex|agy] rename <账号> --team [Team]，改回 Team 给的别名（登录、资料、端口都不变），记下用的是
 	# 哪个 Team 的，以后跟着它改（这台设备是它的管理员也跟）。在几个 Team 里、没写是哪个时问用哪个 Team 的（alias.team，默认现在照的那个；
 	# 没人能答时就是它）；先加入的 Team 锁定了别名时只能是它。stdout 只打印新的键（图形界面只有一个 Team 时带着 Team 直接调它）
@@ -2815,6 +2845,8 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
 	tool env
+	# 账号的 Chrome 用的时区（exit_tz_pick）：工具登录时经 BROWSER 调回 cca _browser，它照这个打开（不是 TZ，工具自己不受影响）
+	if [ -n "${EXIT_TZ:-}" ]; then SETS+=(CCA_EXIT_TZ="$EXIT_TZ"); else UNSETS+=(-u CCA_EXIT_TZ); fi
 	if [ -n "$ACC_PROXY" ]; then
 		SETS+=(https_proxy="$ACC_PROXY" HTTPS_PROXY="$ACC_PROXY" http_proxy="$ACC_PROXY" HTTP_PROXY="$ACC_PROXY"
 			no_proxy="$CCA_NO_PROXY" NO_PROXY="$CCA_NO_PROXY")
@@ -3140,7 +3172,7 @@ cmd_login() {   # cca [codex] login <账号>：退出这个账号现在的登录
 # ---------------------------------------------------------------------------
 mail_watch_start() {   # 登录前在后台起 py mail-watch（没配置邮箱助手、关掉了自动时它马上退出）。它连 Gmail 照系统代理、
 	# 不经账号的出口；打开链接时用这次 cca 选好的出口（CCA_PROXY，和 cca _browser 一样）。服务器上登录不经这里：登录页在 Mac 上打开
-	CCA_PROXY="$ACC_PROXY" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-watch "$ACC_KEY" 3<&- </dev/null >/dev/null &
+	CCA_PROXY="$ACC_PROXY" CCA_EXIT_TZ="${EXIT_TZ:-}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-watch "$ACC_KEY" 3<&- </dev/null >/dev/null &
 	MAIL_PID=$!   # 直接是外部命令（不是函数）：$! 就是它本身，停的时候 TERM 得到。cca 被 Ctrl-C、kill 掉时它看到父进程不在了自己退出
 }
 mail_watch_stop() {   # 登录结束（成功、失败都一样）：停掉它
@@ -3160,6 +3192,7 @@ cmd_mail_open_link() {   # cca _mail-open <账号>：邮箱助手找到的登录
 	eval "$envs"
 	[ "$ACC_KIND" != api ] || return 2
 	[ -n "${CCA_PROXY:-}" ] && ACC_PROXY="$CCA_PROXY"   # 启动登录的那个 cca 选好的出口（在外面时是本机 Clash 的端口）
+	exit_tz_env
 	open_chrome "$url" || return 3
 	okay "邮箱助手：已在 ${ACC_NAME} 专属的浏览器里打开登录邮件里的链接（经 ${ACC_PROXY:-直连} → ${ACC_NODE}）"
 }
@@ -3377,7 +3410,7 @@ mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] 
 	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
 	preflight app || exit 1
 	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
-	CCA_PROXY="$ACC_PROXY" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-open "$ACC_KEY" "$secs" "$again" "$msg" 3<&-; rc=$?
+	CCA_PROXY="$ACC_PROXY" CCA_EXIT_TZ="${EXIT_TZ:-}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" "$HELPER" mail-open "$ACC_KEY" "$secs" "$again" "$msg" 3<&-; rc=$?
 	[ $rc -eq 0 ] && gui_result opened "已在 ${ACC_NAME} 的浏览器里打开登录邮件里的链接"   # App：失败时 py 的原因在 stderr（App 读尾部）
 	return $rc
 }
@@ -3762,7 +3795,7 @@ coffee_check() {   # coffee_check [region | 开始时间]：region 时只看出�
 	elif [ -n "$ip" ]; then risk=$(curl -q --noproxy '' -s -m 12 -x "$ACC_PROXY" "https://ip.net.coffee/api/iprisk/$ip" 2>/dev/null); fi
 	out=$(py coffee "$min" "$trace" "$risk")
 	rc=$?
-	COFFEE_IP="$ip"
+	COFFEE_IP="$ip" COFFEE_RISK="$risk"   # COFFEE_RISK：出口的时区从这里取（exit_tz_pick）
 	COFFEE_LINE=$(printf '%s\n' "$out" | head -n 1)
 	COFFEE_NOTE=$(printf '%s\n' "$out" | sed -n '2,$p')
 	case $rc in 0|1|4) leak_finish "$ip" "$loc" "${1:-}" ;; *) leak_finish ;; esac   # 出口本身就不对（受限地区、拿不到 IP）时不用等它
@@ -3815,10 +3848,10 @@ prepare_account() {   # 合并账号内原子保存的共享配置后，再校�
 preflight() {   # preflight [app]：账号的出口必须可用且干净，否则不启动（避免走错出口）。顺带测 DNS / WebRTC 泄露（只提示，不拦）：
 	             # DNS 泄露影响这个账号的一切；WebRTC 泄露在网页和 App 里，打开 App 时（app）、要在浏览器里登录时才另外说明
 	local bad rc
-	COFFEE_LINE=""
+	COFFEE_LINE="" COFFEE_RISK="" EXIT_TZ=""
 	if [ -n "$ACC_PORT" ]; then pick_route || return 1; else ROUTE=direct; fi   # 直连的第三方 API 账号不经端口
 	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
-	[ -n "${CCA_SKIP_CHECK:-}" ] && return 0
+	[ -n "${CCA_SKIP_CHECK:-}" ] && { exit_tz_pick "${1:-}"; return 0; }
 	if [ "$ACC_KIND" = api ]; then   # claude.ai / chatgpt.com 的出口检测和第三方服务无关：只看接口连不连得上
 		api_check && return 0
 		fail_warn api_unreachable "${COFFEE_LINE}"
@@ -3843,7 +3876,28 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 			warn "已停止启动。可以用 ${CMD} edit 给这个账号换个节点"
 			return 1 ;;
 	esac
+	exit_tz_pick "${1:-}"
 	return 0
+}
+
+# 时区跟出口（docs/dev/isolation.md「时区跟出口」）：账号的 Chrome、桌面 App 经 open --env TZ=… 用出口所在地的时区，
+# 页面里的 Intl / Date 和出口 IP 对得上。终端里的 claude / codex / agy 不设 TZ（会带进 git 提交的时区、cca 按天的统计）
+exit_tz_pick() {   # exit_tz_pick [app]：开关开着（ACC_TZ）时从出口检测的结果里取时区放进 EXIT_TZ；拿不到时用这台 Mac 的时区，
+	# 要打开网页版、App 时（app）说一句。终端启动时也算：Claude Code 登录经 BROWSER 打开账号的 Chrome（cca _browser）要用
+	EXIT_TZ=""
+	[ -n "${ACC_TZ:-}" ] && [ "$ACC_KIND" != api ] && ! on_linux || return 0
+	EXIT_TZ=$(py exit-tz pick "${COFFEE_RISK:-}") && return 0
+	EXIT_TZ=""
+	[ "${1:-}" != app ] || warn "没拿到出口所在地的时区，这次 ${ACC_NAME} 的浏览器和 App 用这台 Mac 的时区（${CMD} check 看出口检测）"
+	return 0
+}
+exit_tz_env() {   # 经启动它的 cca 传下来的时区（CCA_EXIT_TZ：cca _browser、邮箱助手打开链接时用）；开关关了就不用
+	EXIT_TZ=""
+	[ -n "${ACC_TZ:-}" ] || return 0
+	case "${CCA_EXIT_TZ:-}" in ''|*[!A-Za-z0-9_+/-]*) ;; *) EXIT_TZ="$CCA_EXIT_TZ" ;; esac
+}
+exit_tz_stale() {   # 已经开着的实例用的不是该用的时区（runtime-record check 的退出码 3）：只提示，照样用它
+	warn "${ACC_NAME} 的$1是在出口换地方或者时区设置改了之前打开的，时区还是原来的：退出它后再用 ${CMD} 打开才换成$([ -n "${EXIT_TZ:-}" ] && printf '%s' " ${EXIT_TZ}" || printf '这台 Mac 的时区')"
 }
 
 # 程序坞：cca 打开的 App 实例（账号的 Chrome、桌面 App）、终端交接用完退出的系统终端，退出以后去掉程序坞「最近使用的 App」里留下的图标
@@ -3928,8 +3982,8 @@ chrome_launch_lock() {
 	"$HELPER" sh-flock 9
 }
 
-chrome_open_url() {
-	open -n -a "$1" --args --user-data-dir="$ACC_CHROME_DIR" --no-first-run --no-default-browser-check \
+chrome_open_url() {   # 时区经 open 的 --env 交给新起的实例（EXIT_TZ，见 exit_tz_pick）；已经开着时 open 只是把网址交给它
+	open -n -a "$1" ${EXIT_TZ:+--env "TZ=$EXIT_TZ"} --args --user-data-dir="$ACC_CHROME_DIR" --no-first-run --no-default-browser-check \
 		--proxy-server="$ACC_PROXY" --webrtc-ip-handling-policy=disable_non_proxied_udp "$2" 9>&-
 }
 
@@ -3951,10 +4005,13 @@ open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 	pid=$(chrome_pid); rc=$?
 	[ "$rc" -le 1 ] || { fail_warn open_failed "无法查询 Chrome 进程，已停止打开，未修改浏览器偏好"; return 1; }
 	if [ -n "$pid" ]; then
-		py runtime-record check "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" || {
-			fail_warn open_failed "浏览器的启动条件无法核验或出口已变化：请退出这个账号的 Chrome，再用 cca 打开"
-			return 1
-		}
+		py runtime-record check "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}"; rc=$?
+		case $rc in
+			0) ;;
+			3) exit_tz_stale " Chrome" ;;
+			*) fail_warn open_failed "浏览器的启动条件无法核验或出口已变化：请退出这个账号的 Chrome，再用 cca 打开"
+			   return 1 ;;
+		esac
 		app_profile_in_use "$pid" "$ACC_CHROME_DIR" || { fail_warn open_failed "无法核验已有 Chrome 的账号资料目录，请退出后重开"; return 1; }
 		dock_watch "$pid" "$app"   # 以前的版本打开的也等（已经有一个在等就不再起）
 	else
@@ -3968,7 +4025,7 @@ open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放�
 			sleep 0.25
 		done
 		[ -n "$ready" ] || { fail_warn open_failed "无法核验 Chrome 使用账号自己的资料目录，未打开目标网址；请退出空白窗口后重试"; return 1; }
-		py runtime-record write "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" || return 1
+		py runtime-record write "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}" || return 1
 		dock_watch "$pid" "$app"   # 退出以后程序坞不留它的图标
 	fi
 	chrome_open_url "$app" "$url"
@@ -4024,6 +4081,7 @@ cmd_browser() {   # Claude Code 登录时经 BROWSER 调用：在当前账号的
 	local key="${CCA_ACCOUNT:-$(py get last)}" url
 	eval "$(py env "$key")" || exit 1
 	[ -n "${CCA_PROXY:-}" ] && ACC_PROXY="$CCA_PROXY"   # 启动它的 cca 选好的出口（在外面时是本机 Clash 的端口）
+	exit_tz_env
 	url=$(py login-url "$ACC_KEY" "$1") || url="$1"
 	if [ -n "${CCA_LOGIN_URL_FILE:-}" ]; then   # 服务器上登录（remote_login）：只记下网址，交给 Mac 打开
 		printf '%s\n' "$url" > "$CCA_LOGIN_URL_FILE.tmp" && mv -f "$CCA_LOGIN_URL_FILE.tmp" "$CCA_LOGIN_URL_FILE"
@@ -4137,7 +4195,7 @@ app_open() {   # app_open App 资料目录 [--env 工具自己的变量…]：�
 	local app="$1" dir="$2"
 	shift 2
 	child_env
-	env "${UNSETS[@]}" "${SETS[@]}" open -n -a "$app" "$@" \
+	env "${UNSETS[@]}" "${SETS[@]}" open -n -a "$app" "$@" ${EXIT_TZ:+--env "TZ=$EXIT_TZ"} \
 		--env HTTPS_PROXY="$ACC_PROXY" --env https_proxy="$ACC_PROXY" --env HTTP_PROXY="$ACC_PROXY" --env http_proxy="$ACC_PROXY" \
 		--env NO_PROXY="$CCA_NO_PROXY" --env no_proxy="$CCA_NO_PROXY" \
 		--args --user-data-dir="$dir" --proxy-server="$ACC_PROXY" --proxy-bypass-list="$CCA_PROXY_BYPASS"
@@ -4178,12 +4236,18 @@ app_profile_in_use() {   # 本次活进程必须实际打开资料目录内的�
 }
 
 app_runtime_record() {
-	py runtime-record "$1" "$ACC_KEY" app "$2" "$3" "$4" "$ACC_PROXY" "${ROUTE:-}" "$CCA_PROXY_BYPASS" "$CCA_NO_PROXY"
+	py runtime-record "$1" "$ACC_KEY" app "$2" "$3" "$4" "$ACC_PROXY" "${ROUTE:-}" "$CCA_PROXY_BYPASS" "$CCA_NO_PROXY" "${EXIT_TZ:-}"
 }
 
 app_activate_existing() {   # 不接管或终止已有实例；不能验证时要求用户自行退出再打开
 	app_profile_in_use "$1" "$2" || FAIL_CODE=app_profile_unsupported die "无法确认已有的 ${APP_LABEL} 使用 ${ACC_NAME} 自己的资料目录；请先自行退出这个实例，再用 cca 打开"
-	app_runtime_record check "$1" "$2" "$3" || FAIL_CODE=app_profile_unsupported die "已有的 ${APP_LABEL} 没有匹配的启动记录，或账号的出口、资料目录、启动配置已变化；请保存工作并自行退出这个实例，再用 cca 打开"
+	local rc=0
+	app_runtime_record check "$1" "$2" "$3" || rc=$?
+	case $rc in
+		0) ;;
+		3) exit_tz_stale " ${APP_LABEL}" ;;
+		*) FAIL_CODE=app_profile_unsupported die "已有的 ${APP_LABEL} 没有匹配的启动记录，或账号的出口、资料目录、启动配置已变化；请保存工作并自行退出这个实例，再用 cca 打开" ;;
+	esac
 	if [ "$TOOL" = codex ]; then
 		py codex-fallback-off || FAIL_CODE=settings_conflict die "已有的 ChatGPT App 无法确认已关闭系统代理回退；请保存工作并退出 App，再用 cca 打开"
 	fi
@@ -9276,7 +9340,9 @@ EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
   cca web [账号] [网址]      用该账号的浏览器实例打开 claude.ai（或指定网址，如 https://ip.net.coffee/claude/）；
                              只用于官方账号
-  cca billing [账号]         用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
+  cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（默认开，网页里的时间和出口 IP 对得上；终端里的
+                             会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
+  cca billing [账号]       用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
   cca cost hook [on|off]     Claude App 里的 Code 会话开始时记下它登录的账号（不开时折合金额认不出这些会话是谁的）：
                              在共享的 ~/.claude/settings.json 里加一条 SessionStart hook（会先问你）；off 去掉
   cca limit-resets [账号]    用该账号的浏览器实例打开 claude.ai 的用量页，看重置次数和到期日；只用于 Claude 的官方账号
@@ -9580,6 +9646,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		reset) shift; cmd_reset "$@" ;;
 		edit) cmd_edit ;;
 		rename) shift; cmd_rename "$@" ;;
+		tz) shift; cmd_tz "$@" ;;
 		reorder) shift; cmd_reorder "$@" ;;
 		ls|list) cmd_list ;;
 		rm|remove) shift; cmd_rm "$@" ;;

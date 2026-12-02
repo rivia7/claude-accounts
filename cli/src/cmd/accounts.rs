@@ -133,6 +133,8 @@ pub fn cmd_env(args: &[String]) -> R<()> {
         ("ACC_MASTER", V::from(&t().master)),
         ("ACC_CHROME_DIR", V::from(path::join(&dir, "chrome"))),
         ("ACC_DESKTOP_DIR", V::from(path::join(&dir, "desktop"))),
+        // 账号的 Chrome、桌面 App 的时区跟不跟出口（session.rs 的 exit_tz_on；默认跟）：1 或者空的
+        ("ACC_TZ", V::from(if super::session::exit_tz_on(&c, &key) { "1" } else { "" })),
         // 交给 Claude Code 的记忆目录（claude_env 设成 CLAUDE_CODE_REMOTE_MEMORY_DIR）；别的工具、算不出时是空的
         ("ACC_MEMORY_DIR", V::from(if t().kind == Kind::Claude { memory_dir(&cdir(&key), &t().master) } else { String::new() })),
         ("CCA_NO_PROXY", no_proxy.clone()),

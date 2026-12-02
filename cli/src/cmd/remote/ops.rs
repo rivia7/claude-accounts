@@ -67,6 +67,8 @@ enum Op {
     CostLine(bool),
     /// Codex 的自动审查按哪个模型的价格折算（`cca cost review 模型`）：价格表里的 OpenAI 模型（cost/review.rs 的 review_choice）
     CostReview(&'static str),
+    /// 账号的浏览器和桌面 App 用不用出口所在地的时区（`cca [codex|agy] tz 账号 on|off`）：账号的编号、开或关
+    ExitTz { account: String, on: bool },
     /// 改别名：账号的编号、新别名（空的是去掉别名、只留邮箱）
     Rename { account: String, alias: String },
     /// 恢复默认别名：账号的编号、改回哪个 Team 给的（账号的状态里 team_aliases 的 id：按配对算的 Team 的编号，status.rs 的 team_tag）
@@ -116,6 +118,7 @@ impl Op {
                 }
                 Op::Rename { account: account()??, alias }
             }
+            "exit_tz" => Op::ExitTz { account: account()??, on: d.get("on")?.as_bool()? },
             "team_alias" => Op::TeamAlias { account: account()??, team: tag(&val("t")?)? },
             "team_alias_all" => {
                 let opt = |k: &str| match val(k) {
@@ -153,6 +156,8 @@ impl Op {
             Op::CostLine(true) => "打开状态栏里的本次金额",
             Op::CostLine(false) => "关掉状态栏里的本次金额",
             Op::CostReview(_) => "换自动审查的等效模型",
+            Op::ExitTz { on: true, .. } => "时区跟出口：打开",
+            Op::ExitTz { on: false, .. } => "时区跟出口：关掉",
             Op::Rename { .. } => "改别名",
             Op::TeamAlias { .. } => "恢复默认别名",
             Op::TeamAliasAll { .. } => "恢复所有账号的默认别名",
@@ -228,6 +233,14 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let x = one(account)?;
             let new = if alias.is_empty() { "-" } else { alias.as_str() };
             (vec![cca(x.tool.name, &["rename", &x.key, new])], None)
+        }
+        Op::ExitTz { account, on } => {
+            let x = one(account)?;
+            // 第三方 API 账号没有账号专属的浏览器和 App
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            (vec![cca(x.tool.name, &["tz", &x.key, if *on { "on" } else { "off" }])], None)
         }
         Op::TeamAlias { account, team } => {
             let x = one(account)?;
@@ -635,6 +648,13 @@ mod tests {
         assert_eq!(op(r#"{"v":1,"op":"remote","on":false}"#), Some(Op::Remote(false)));
         assert_eq!(op(r#"{"v":1,"op":"cost_line","on":true}"#), Some(Op::CostLine(true)));
         assert_eq!(op(r#"{"v":1,"op":"cost_line","on":false}"#), Some(Op::CostLine(false)));
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"exit_tz","a":"{a}","on":false}}"#)),
+            Some(Op::ExitTz { account: a.into(), on: false })
+        );
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"exit_tz","a":"{a}"}}"#)), None, "没说开还是关");
+        assert_eq!(op(r#"{"v":1,"op":"exit_tz","on":true}"#), None, "没说哪个账号");
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"exit_tz","a":"{a}","on":"yes"}}"#)), None);
         assert_eq!(op(r#"{"v":1,"op":"cost_review","m":"gpt-6.2-astra"}"#), Some(Op::CostReview("gpt-6.2-astra")));
         assert_eq!(op(r#"{"v":1,"op":"cost_review","m":"default"}"#), Some(Op::CostReview("gpt-6-luna")));
         assert_eq!(

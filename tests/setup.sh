@@ -486,7 +486,7 @@ if [ -n "$proxy" ]; then
 		https://ip.net.coffee/api/iprisk/*)
 			ip="${url##*/}"
 			if [ -f "$CCA_T/risk/$ip.json" ]; then cat "$CCA_T/risk/$ip.json"
-			else printf '{"is_datacenter":false,"isResidential":true,"is_vpn":false,"is_proxy":false,"is_tor":false,"is_abuser":false,"asOrganization":"Example Networks","countryCode":"us","trust_score":97}'; fi ;;
+			else printf '{"is_datacenter":false,"isResidential":true,"is_vpn":false,"is_proxy":false,"is_tor":false,"is_abuser":false,"asOrganization":"Example Networks","countryCode":"us","timezone":"America/Los_Angeles","trust_score":97}'; fi ;;
 		https://*.d.ip.net.coffee/pixel.gif)   # DNS 泄露检测：一次性的子域名经哪个端口解析，记在 $CCA_T/dnsq/<token>
 			tok="${url#https://}"; tok="${tok%%.d.ip.net.coffee/*}"; tok="${tok%-*}"
 			mkdir -p "$CCA_T/dnsq"; echo "$port" > "$CCA_T/dnsq/$tok" ;;
@@ -568,9 +568,11 @@ case " $* " in *"/cca-dock.app "*)
 esac
 # 在后台打开界面 App（--args --core：内置代理要内核）：像 App 那样在后台运行 cca _core run（App 托管内核）；core/app_dead 时 App 起不来内核
 case " $* " in *" --core "*) [ -f "$CCA_T/core/app_dead" ] || ( cca _core run >> "$CCA_T/core/app.log" 2>&1 </dev/null & ); exit 0 ;; esac
-# 像 Chromium/Electron 一样在 --user-data-dir 里建资料（open_noprofile：模拟 Claude App 不认这个参数）
-app="" profile="" previous="" arguments="" args_started=""
+# 像 Chromium/Electron 一样在 --user-data-dir 里建资料（open_noprofile：模拟 Claude App 不认这个参数）；open 的 --env 是给实例的环境变量
+# （记在第 5 行，假的 ps -E 接在命令行后面）
+app="" profile="" previous="" arguments="" args_started="" envs=""
 for a in "$@"; do
+	[ -n "$args_started" ] || [ "$previous" != --env ] || envs="${envs:+$envs }$a"
 	[ -z "$args_started" ] || arguments="${arguments:+$arguments }$a"
 	[ "$a" != --args ] || args_started=1
 	[ "$previous" != -a ] || app="$a"
@@ -593,7 +595,7 @@ if [ -n "$profile" ] && [ ! -f "$CCA_T/open_noprofile" ]; then
 	[ ! -f "$CCA_T/app-owner" ] || owner=$(cat "$CCA_T/app-owner")
 	pid=$((900000000 + owner))
 	started=$(LC_ALL=C /bin/ps -o lstart= -p "$owner")
-	printf '%s\n' "$owner" "$app/Contents/MacOS/$name $arguments" "$profile" "$started" > "$CCA_T/app-open/$pid"
+	printf '%s\n' "$owner" "$app/Contents/MacOS/$name $arguments" "$profile" "$started" "$envs" > "$CCA_T/app-open/$pid"
 fi
 S
 # 程序坞：killall 只记一笔（不碰真的程序坞）；$CCA_T/dock_readd 里写着 App 时，像重启后的程序坞照 LaunchServices 的记录那样把它加回去一次。
@@ -688,7 +690,7 @@ done
 rc=$?
 for record in "$CCA_T"/app-open/*; do
 	[ -f "$record" ] || continue
-	{ IFS= read -r owner; IFS= read -r command; IFS= read -r profile; IFS= read -r started; } < "$record"
+	{ IFS= read -r owner; IFS= read -r command; IFS= read -r profile; IFS= read -r started; IFS= read -r envs; } < "$record"
 	if ! kill -0 "$owner" 2>/dev/null; then rm -f "$record"; continue; fi
 	pid="${record##*/}"
 	if [ -n "$pids" ]; then case ",$pids," in *",$pid,"*) ;; *) continue ;; esac; fi
@@ -697,6 +699,7 @@ for record in "$CCA_T"/app-open/*; do
 		'-axo pid=,ppid=') printf '%s %s\n' "$pid" "$owner" ;;
 		'-o pid=,lstart= -p '*) printf '%s %s\n' "$pid" "$started" ;;
 		'-ww -o pid=,command= -p '*|'-axww -o pid=,command=') printf '%s %s\n' "$pid" "$command" ;;
+		'-E -ww -o pid=,command= -p '*) printf '%s %s%s\n' "$pid" "$command" "${envs:+ $envs}" ;;   # ps -E：环境接在命令行后面
 		*) continue ;;
 	esac
 	matched=1

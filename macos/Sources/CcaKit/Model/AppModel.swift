@@ -1538,6 +1538,27 @@ final class AppModel {
         }
     }
 
+    /// 正在改「时区跟出口」的账号和改成的样子（改完、读回 state 以后照 cca 的）
+    private(set) var exitTzPending: [AccountRef: Bool] = [:]
+
+    /// 这个账号的「时区跟出口」开着没有（旧版 cca 没有这个字段时当作开着）
+    func exitTzOn(_ a: Account) -> Bool { exitTzPending[a.ref] ?? a.exitTz }
+
+    /// 开关一个账号的「时区跟出口」（`cca [codex|agy] tz KEY on|off`）：只改 config.json、不用同意；之后打开的浏览器和 App 才照它
+    func setExitTz(_ ref: AccountRef, on: Bool) {
+        guard phase == .ready, let client, let a = account(ref), a.can.exitTz, exitTzPending[ref] == nil, on != a.exitTz else { return }
+        exitTzPending[ref] = on
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.exitTz(ref.tool, key: ref.key, on: on), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: on ? "打开时区跟出口失败" : "关掉时区跟出口失败",
+                        success: nonEmpty(r.resultEvent?.message) ?? (on ? "已打开时区跟出口" : "已关掉时区跟出口"))
+            await self.loadState()
+            self.exitTzPending[ref] = nil
+        }
+    }
+
     /// 账号页“没装 X 命令”旁边的「安装」：终端打不开是因为没装命令、cca 也有辅助安装时才有。
     func installCLIHandoff(for a: Account) -> Handoff? {
         guard installCLISupported, !a.can.cli, a.canWhy["cli"] == .toolMissing else { return nil }

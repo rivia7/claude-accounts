@@ -549,6 +549,21 @@ let badOps: [ManageOp] = [
 for (i, op) in badOps.enumerated() {
     check(op.payload == nil, "MANAGE：工具、编号、别名、个数不对的不发（第 \(i) 个）")
 }
+// 时区跟出口：开关的 MANAGE（cca tz 账号 on|off），账号的状态里的 tz（status.rs 的 doc_for：只给能远程管理的手机、能切换的账号）
+check(mp(.exitTz(account: macc, on: true)) == #"{"v":1,"op":"exit_tz","a":"0011223344556677","on":true}"#
+      && mp(.exitTz(account: macc, on: false)) == #"{"v":1,"op":"exit_tz","a":"0011223344556677","on":false}"#
+      && mp(.exitTz(account: "8899AABBCCDDEEFF", on: true)) == nil && mp(.exitTz(account: "x", on: false)) == nil,
+      "MANAGE：开关时区跟出口（编号不对的不发）")
+do {
+    let row = { (tz: Any?) -> AccountStatus? in
+        var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+        if let tz { j["tz"] = tz }
+        return AccountStatus(json: j)
+    }
+    check(row(true)?.exitTz == true && row(false)?.exitTz == false && row(nil)?.exitTz == nil
+          && row(1)?.exitTz == nil && row("on")?.exitTz == nil && row(NSNull())?.exitTz == nil,
+          "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）")
+}
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")
 check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true}"#)) == .done(text: ""), "MANAGED：做了")

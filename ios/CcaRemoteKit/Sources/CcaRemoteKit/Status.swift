@@ -362,6 +362,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// 「恢复默认别名」能改回哪几个 Team 给的别名（照加入 Team 的先后；ManageOp.teamAlias 带上其中一个的 id）。那台电脑让这台手机远程管理时
     /// 才给（cca 3.8.6 起）；没有 Team 给它别名、旧版的宿主是空的
     public let teamAliases: [AccountTeamAlias]
+    /// 时区跟出口开没开（cca tz；ManageOp.exitTz 开关它）：那台电脑让这台手机远程管理、这个账号能切换时（Mac 上的官方账号）才给；
+    /// 不给是 nil（不显示这个开关）
+    public let exitTz: Bool?
 
     /// 最多认几个会话的金额（status.rs 的 SS_MAX）
     static let sessionsMax = 20
@@ -405,6 +408,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         var teams = Set<String>()
         teamAliases = (j["team_aliases"] as? [Any] ?? []).prefix(AccountTeamAlias.max).compactMap { AccountTeamAlias(json: $0) }
             .filter { teams.insert($0.id).inserted }
+        exitTz = jsonBool(j["tz"])
     }
 
     /// 第三方 API 账号（没有订阅的用量）

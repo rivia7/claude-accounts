@@ -285,6 +285,7 @@ m=$(run CCA_TTY="$(ans q)" cca 2>&1)
 ok "菜单：别名、邮箱分两列，没有别名的别名列留空" 'printf "%s" "$m" | grep -q "1\. *alice@example.com   未登录" && printf "%s" "$m" | grep -q "2\. 工作   bob@example.com     未登录"'
 run CCA_TTY="$(ans)" cca web 小号 >/dev/null 2>&1
 ok "web：没登录时先用账号邮箱登录（登录页预填），再打开 claude.ai" 'grep -q "ARGS: auth login --claudeai --email carol@example.com" claude.log && grep -q "https://claude.ai/" open.log'
+ok "时区跟出口：账号的 Chrome（登录时 Claude Code 经 BROWSER 回调 cca _browser 打开的也一样）经 open --env 带上出口所在地的时区" '[ -n "$(grep -F "[about:blank]" open.log)" ] && [ -z "$(grep -F "[about:blank]" open.log | grep -vF "[--env] [TZ=America/Los_Angeles] [--args]")" ] && grep -q "\"tz\": \"America/Los_Angeles\"" "$(ls -d "$H"/.cca/accounts/carol-example-com-*)/browser-runtime.json"'
 run CCA_TTY="$(ans y)" cca rm 小号 >/dev/null 2>&1
 
 fi
@@ -548,6 +549,23 @@ ok "启动器图标：账号标识没变时不重画" '[ "$(stat -f %Fm "$L/Clau
 touch "$T/fake_icons"   # 图标检查完了：以后新建、重画的启动器图标用假的 sips / iconutil（setup.sh），真画一个要将近 1 秒
 out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?
 ok "cca app：账号自己的资料目录、端口和 CLAUDE_CONFIG_DIR，启动前做出口检测" '[ $rc -eq 0 ] && grep -qF -- "[-n] [-a] [$T/Claude.app] [--env] [CLAUDE_CONFIG_DIR=$BD/claude]" open.log && grep -qF -- "[--args] [--user-data-dir=$BD/desktop] [--proxy-server=http://192.0.2.10:7902] [--proxy-bypass-list=localhost;127.0.0.1;[::1];*.local;10.0.0.0/8;172.16.0.0/12;192.168.0.0/16]" open.log && grep -q "CURL via :7902 https://ip.net.coffee/api/iprisk/203.0.113.2" curl.log && printf "%s" "$out" | grep -q "已打开 副号（bob@example.com） 的 Claude App，出口 US-B（端口 7902）" && printf "%s" "$out" | grep -q "第一次打开要登录 bob@example.com"'
+# 时区跟出口（docs/dev/isolation.md「时区跟出口」）：默认开，时区取自出口检测的 iprisk（假的回 America/Los_Angeles）
+ok "时区跟出口（默认开）：Claude App 经 open --env 拿到出口所在地的时区，启动记录里是从进程环境（ps -E）读回的" 'grep -F -- "[$T/Claude.app]" open.log | tail -n 1 | grep -qF -- "[--env] [TZ=America/Los_Angeles] [--env] [HTTPS_PROXY=" && grep -q "\"tz\": \"America/Los_Angeles\"" "$BD/app-runtime.json" && ! printf "%s" "$out" | grep -q "没拿到出口所在地的时区"'
+out=$(run cca tz 副号 2>/dev/null); rc=$?
+ok "cca tz 账号：默认开着，stdout 是 on" '[ $rc -eq 0 ] && [ "$out" = on ]'
+bid=${BD##*/}
+out=$(run cca tz 副号 off 2>&1); rc=$?
+ok "cca tz 账号 off：工具的 state 里记下账号目录名（exit_tz_off），说开着的要退出后再打开才换" '[ $rc -eq 0 ] && cfgok "c[\"exit_tz_off\"] == [\"$bid\"]" && printf "%s" "$out" | grep -q "改用这台 Mac 的时区" && printf "%s" "$out" | grep -q "退出后再用" && [ "$(run cca tz 副号 2>/dev/null)" = off ]'
+ok "_gui state：账号的 exit_tz（关掉的是 false，别的默认 true），macOS 上官方账号的 can.exit_tz 是 true" 'gj state | jok "[a[\"exit_tz\"] for a in d[\"tools\"][0][\"accounts\"] if a[\"email\"] == \"bob@example.com\"] == [False] and all(a[\"exit_tz\"] for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"email\"] != \"bob@example.com\") and all(a[\"can\"][\"exit_tz\"] == (a[\"kind\"] == \"oauth\") for t in d[\"tools\"] for a in t[\"accounts\"])"'
+out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?
+ok "关掉以后打开的 Claude App 不带 TZ，启动记录里的时区是空的" '[ $rc -eq 0 ] && ! grep -F -- "[$T/Claude.app]" open.log | tail -n 1 | grep -qF "TZ=" && grep -q "\"tz\": \"\"" "$BD/app-runtime.json"'
+out=$(run cca tz 副号 on 2>&1); rc=$?
+ok "cca tz 账号 on：从 exit_tz_off 里去掉（空了整项去掉）" '[ $rc -eq 0 ] && cfgok "\"exit_tz_off\" not in c" && printf "%s" "$out" | grep -q "改用出口所在地的时区"'
+out=$(run cca tz 没这个人 off 2>&1); rc=$?; out2=$(run cca tz 副号 maybe 2>&1); rc2=$?
+ok "cca tz：没有的账号、不认识的开关都停下，config.json 不动" '[ $rc -ne 0 ] && [ $rc2 -ne 0 ] && printf "%s" "$out" | grep -q "没找到账号" && printf "%s" "$out2" | grep -q "用法" && cfgok "\"exit_tz_off\" not in c"'
+mkdir -p "$T/risk"; printf '{"countryCode":"us","trust_score":97}' > "$T/risk/203.0.113.2.json"
+out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?; rm -f "$T/risk/203.0.113.2.json"
+ok "出口检测没给时区：说一句这次用这台 Mac 的时区，照样打开、不带 TZ" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "没拿到出口所在地的时区，这次 副号 的浏览器和 App 用这台 Mac 的时区" && ! grep -F -- "[$T/Claude.app]" open.log | tail -n 1 | grep -qF "TZ="'
 mkdir -p "$T/fakerun/Contents/MacOS"
 cat > "$T/fakerun/Contents/MacOS/Claude" <<'SH'
 #!/bin/bash
@@ -1808,6 +1826,7 @@ out=$(run CCA_TTY="$(ans y)" cca codex app alice 2>&1); rc=$?
 ok "ChatGPT App：问过之后用 codex 自己的命令关掉 system_proxy_fallback（写进共享的 ~/.codex/config.toml）" '[ $rc -eq 0 ] && grep -q "FEATURES disable system_proxy_fallback @ $X" codex.log && grep -q "system_proxy_fallback = false" "$X/config.toml" && [ ! -L "$X/config.toml" ]'
 ok "ChatGPT App：账号自己的 CODEX_HOME、资料目录（CODEX_ELECTRON_USER_DATA_PATH + --user-data-dir）和端口" 'grep -qF -- "[-n] [-a] [$T/ChatGPT.app] [--env] [CODEX_HOME=$CH] [--env] [CODEX_SQLITE_HOME=$X] [--env] [CODEX_ELECTRON_USER_DATA_PATH=$CD/desktop]" open.log && grep -qF -- "[--args] [--user-data-dir=$CD/desktop] [--proxy-server=http://192.0.2.10:7902]" open.log && printf "%s" "$out" | grep -q "已打开 alice@example.com 的 ChatGPT App，出口 US-B（端口 7902）"'
 ok "ChatGPT App 第一次打开：说明 App 里要求登录时别在 App 里登，改用 cca codex login" 'printf "%s" "$out" | grep -q "运行 cca codex login alice@example.com，再打开 App"'
+ok "时区跟出口（Codex 账号一样）：ChatGPT App 经 open --env 拿到出口的时区；cca codex tz 看得到、关得掉，和 Claude 的同名账号互不影响" 'grep -F -- "[$T/ChatGPT.app]" open.log | tail -n 1 | grep -qF -- "[--env] [TZ=America/Los_Angeles]" && grep -q "\"tz\": \"America/Los_Angeles\"" "$CD/app-runtime.json" && [ "$(run cca codex tz alice 2>/dev/null)" = on ] && run cca codex tz alice off >/dev/null 2>&1 && [ "$(run cca codex tz alice 2>/dev/null)" = off ] && [ "$(run cca tz alice 2>/dev/null)" = on ] && run cca codex tz alice on >/dev/null 2>&1 && cfgok "\"exit_tz_off\" not in c.get(\"codex\", {})"'
 sed -i '' '/system_proxy_fallback = false/d' "$X/config.toml"; nf=$(grep -c "FEATURES disable system_proxy_fallback" codex.log)
 out=$(runev CCA_GRANT=codex_fallback_off cca codex app alice 2>&1); rc=$?
 ok "图形界面：同意之后带着授权重跑：用 codex 自己的命令关掉它，照常打开 ChatGPT App" '[ $rc -eq 0 ] && [ "$(grep -c "FEATURES disable system_proxy_fallback" codex.log)" = $((nf + 1)) ] && grep -q "system_proxy_fallback = false" "$X/config.toml" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"opened\""'
@@ -2109,6 +2128,7 @@ mv "$T/pw-agy.bak" "$AGJ"; mv "$T/pw-config.bak" "$H/.cca/config.json"; rm -f "$
 run CCA_TTY="$(ans)" cca agy web alice >/dev/null 2>&1
 out=$(run cca agy check alice 2>&1)
 ok "cca agy web 用账号专属的浏览器打开 gemini.google.com；cca agy check 经账号的端口检测出口" 'grep -F "https://gemini.google.com/" open.log | grep -qF -- "--user-data-dir=$AGD/chrome" && printf "%s" "$out" | grep -qE "alice@example.com +US-A +:7902"'
+ok "时区跟出口（Antigravity 账号一样）：账号的 Chrome 经 open --env 带上出口的时区；cca agy tz 看得到" 'grep -F "[about:blank]" open.log | grep -F -- "--user-data-dir=$AGD/chrome" | tail -n 1 | grep -qF -- "[--env] [TZ=America/Los_Angeles] [--args]" && [ "$(run cca agy tz alice 2>/dev/null)" = on ]'
 # 折合金额：假 agy 在这次运行的日志里写下用的会话，往共享的会话库里写一次 Gemini 4 Neon 的回复（100 万输入、10 万输出、2 万缓存读）
 AGC=0a9c0de0-0000-4000-8000-00000000a6c1; printf '%s' "$AGC" > "$T/agy_cost"
 out=$(run CCA_TTY="$(ans)" cca agy @alice --version 2>&1); rc=$?
@@ -2367,7 +2387,7 @@ ok "_gui state / hello：没有 codex.json 时 Codex 算没启用，也不会把
 mv "$T/codex.gui" "$H/.cca/codex.json"
 edit_table 'j["kimi2"] = {"base_url": "https://api.example.com/anthropic", "model": "m1", "node": "", "key": "sk-GUI-SECRET-1234", "id": "kimi2"}'
 out=$(gj state)
-ok "_gui state：第三方 API 账号只给接口的域名和模型，绝不带 key；没有 App、网页版、用量、邮箱助手" '! printf "%s" "$out" | grep -q sk-GUI-SECRET && printf "%s" "$out" | jok "(lambda a: a[\"kind\"] == \"api\" and a[\"login\"] == \"api\" and a[\"api\"] == {\"host\": \"api.example.com\", \"model\": \"m1\"} and a[\"port\"] is None and a[\"usage\"] is None and a[\"can\"] == {\"app\": False, \"web\": False, \"billing\": False, \"limit_resets\": False, \"usage\": False, \"check\": True, \"cli\": True, \"policy_lock\": False, \"devices\": False, \"api_key\": True, \"mail\": False, \"mail_code\": False, \"cost\": False, \"custom_proxy\": True} and a[\"can_why\"][\"app\"] == \"api_account\" and a[\"mail\"] is None and a[\"api_key\"] == {\"saved\": True, \"hint\": \"\", \"source\": \"table\", \"shared\": False, \"saved_epoch\": None, \"from_device\": None, \"sync_error\": None})(acct(0, \"kimi2\"))"'
+ok "_gui state：第三方 API 账号只给接口的域名和模型，绝不带 key；没有 App、网页版、用量、邮箱助手" '! printf "%s" "$out" | grep -q sk-GUI-SECRET && printf "%s" "$out" | jok "(lambda a: a[\"kind\"] == \"api\" and a[\"login\"] == \"api\" and a[\"api\"] == {\"host\": \"api.example.com\", \"model\": \"m1\"} and a[\"port\"] is None and a[\"usage\"] is None and a[\"can\"] == {\"app\": False, \"web\": False, \"billing\": False, \"limit_resets\": False, \"usage\": False, \"check\": True, \"cli\": True, \"policy_lock\": False, \"devices\": False, \"api_key\": True, \"mail\": False, \"mail_code\": False, \"cost\": False, \"custom_proxy\": True, \"exit_tz\": False} and a[\"can_why\"][\"app\"] == \"api_account\" and a[\"mail\"] is None and a[\"api_key\"] == {\"saved\": True, \"hint\": \"\", \"source\": \"table\", \"shared\": False, \"saved_epoch\": None, \"from_device\": None, \"sync_error\": None})(acct(0, \"kimi2\"))"'
 ok "_gui state：能不能打开账单页，条件和网页版一样（入口的显示由 cca 说了算）" 'printf "%s" "$out" | jok "all(a[\"can\"][\"billing\"] == a[\"can\"][\"web\"] for t in d[\"tools\"] for a in t[\"accounts\"])"'
 ok "_gui state：用量页入口只给 Claude 账号，其余条件和网页版一样" 'printf "%s" "$out" | jok "all(a[\"can\"][\"limit_resets\"] == (i == 0 and a[\"can\"][\"web\"]) for i, t in enumerate(d[\"tools\"]) for a in t[\"accounts\"])"'
 # 账号页的「邮箱」一节（PROTOCOL 4.11）：配了默认 Gmail（直接写 config.json，不用连 Gmail），state 只读 config.json、不碰钥匙串
