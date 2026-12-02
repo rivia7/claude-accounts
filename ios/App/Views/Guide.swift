@@ -160,7 +160,7 @@ struct TutorialCard {
             ("square.grid.2x2", "底下五页和 Mac 上 cca App 的左边一栏一样：总览、用量统计、折合金额、远程会话、共享与同步。"),
         ], art: .pair),
         TutorialCard(title: "总览：哪个在用，哪个额度已用完", points: [
-            ("square.grid.2x2", "每台电脑一组，每个账号一张卡片；最上面切换 Claude、ChatGPT、Antigravity，还可以只看一种套餐。"),
+            ("square.grid.2x2", "每台电脑一组，每个账号一张卡片；最上面切换 Claude、ChatGPT、Gemini，还可以只看一种套餐。"),
             ("desktopcomputer", "图里的屏幕在动，说明这个账号正在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；椅子空着表示未登录，灰色的人表示登录的不是这个账号。"),
             ("hourglass", "右下角的沙漏表示建议先用（本周额度快重置了、还剩不少）；左下角的小票是还能重置额度的次数。"),
             ("hand.tap", "点击一张卡片，进这个账号的页面：额度、每周用量、折合金额，还有它在电脑上的会话。"),

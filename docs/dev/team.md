@@ -178,7 +178,7 @@
  "mail_forwarders": [域名…]（3.7.11 起：Team 给的账号信任的转发中转；设了、这台设备又拿到了有邮箱助手的账号（3.8.1 起三种工具的都算，以前只有 Claude 的）才有这一项）,
  "account_forwarders": {邮箱: [域名…]}（3.8.0 起：单独给哪几个账号（按邮箱）另外信任的转发中转；只带这台设备拿到了、又单独设了的账号）,
  "account_gmail": {邮箱: {"user": Gmail 地址, "password": 应用专用密码}}（3.8.0 起：这台设备拿到的哪几个 Claude 账号用哪个 Gmail 收登录邮件；只带这台设备拿到了、又设了的账号）,
- "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起：这台设备拿到的哪几个 ChatGPT、Antigravity 账号的登录密码，登录时在账号专属的 Chrome 里自动填；只带这台设备拿到了、又设了的账号）,
+ "login_passwords": {工具: {邮箱: 登录密码}}（3.8.9 起：这台设备拿到的哪几个 ChatGPT、Gemini 账号的登录密码，登录时在账号专属的 Chrome 里自动填；只带这台设备拿到了、又设了的账号）,
  "nodes": {"group": 组名, "proxies": [节点定义…]} | null}
 ```
 
@@ -903,7 +903,7 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   最外层的 `mail_forwarders` 是给每个账号的，账号里的（3.8.0 起，没设不写）是单独给它的。收登录、验证邮件的 Gmail（见「收登录邮件的 Gmail」）3.8.2 起分两处写：
   最外层的 `verify_inboxes` 是收件邮箱 → 它的应用专用密码（明文；一个邮箱只写一次：几个账号共用一个 Gmail 时密码不重复），账号里的 `verify_inbox` 是它用哪个
   （不一定是它注册用的邮箱）；不写时它自己的邮箱在 `verify_inboxes` 里就用它自己的（注册邮箱就是收件邮箱的什么都不用写），写 `false` 是不用（导出时只在
-  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。有 `verify_inboxes` 时 `version` 是 2，有登录密码（ChatGPT、Antigravity 账号那一行的 `password`，3.8.9 起，见「登录密码」）时是 3，都没有时导出的还是 1（写用得着的最低的那一版：没用新写法的，旧版本的 cca 照样能导入）。
+  「它自己的邮箱是别的账号的收件邮箱、它自己却不用」时写）。有 `verify_inboxes` 时 `version` 是 2，有登录密码（ChatGPT、Gemini 账号那一行的 `password`，3.8.9 起，见「登录密码」）时是 3，都没有时导出的还是 1（写用得着的最低的那一版：没用新写法的，旧版本的 cca 照样能导入）。
   3.8.0、3.8.1 导出的 version 1 写在账号里（`gmail`、`gmail_password` 两个一起写），照样认。单独给账号的这几项按邮箱记：同一个邮箱的几种账号共用一份，
   导出时写在这个邮箱最前面的那一行（工具照 claude、codex、agy 的先后），导入时写在哪一行都行，写了几处要写得一样。
   `team` 只给人看（导入时不管：名字用 `cca team name` 改）；设备、每台设备能用哪些账号不在里面（它们是这个 Team 自己的），导入时照旧。
@@ -979,7 +979,7 @@ Team 说了算：这些账号在各台设备上照配置认，这台设备上登
   有 Team 的配置文件在、却读不出来时（`unreadable_grants`，`core/team.rs`：文件坏了，说不准这个账号是不是它给的、它信不信），这台设备
   登记的也先不算、一个都不信（`mail status` 那一行说是哪个 Team 的配置读不出来）；还没同步到过配置的 Team 不算（它还没给过账号）。Team 不再给
   这个账号以后（管理员不再给、退出了、被移除了：Team 加进来的收起来，这台设备原来就有的留在账号表里），以前登记的照旧算数。
-- 说一声：`team_forwarders_say`（`core/policy.rs`，`reconcile` 里，只在 macOS 上）：给了这台设备这个工具的账号、这台设备又不是建它的那台的 Team（`ctx.rs` 对有邮箱助手的每种工具各跑一遍，照这种工具说「它给的 Codex 账号……标注来自 OpenAI」），
+- 说一声：`team_forwarders_say`（`core/policy.rs`，`reconcile` 里，只在 macOS 上）：给了这台设备这个工具的账号、这台设备又不是建它的那台的 Team（`ctx.rs` 对有邮箱助手的每种工具各跑一遍，照这种工具说「它给的 ChatGPT 账号……标注来自 OpenAI」），
   名单和这种工具的状态里的 `team_forwarders_said`（{编号: 名单}，只记非空的；各工具各记各的）不一样时在 stderr 上说一句（第一次拿到、换了、不再信任），记下来；
   单独给账号的另记在 `team_own_forwarders_said`（{编号: {邮箱: 名单}}），一个账号一句（只说照这个 Team 算数的账号：几个 Team 都给了的，先加入的那个说）。
   stderr 接的是 /dev/null 时不说也不记（`stderr_is_null`：后台的 `_team-sync`、`sync-state quiet`——不然后台同步到的新名单刚记下就没人看得到了），
@@ -1000,7 +1000,7 @@ Team 说了算：这些账号在各台设备上照配置认，这台设备上登
 
 ## 收登录邮件的 Gmail（`cca team mail`，3.8.0 起）
 
-管理员给这个 Team 的账号（3.8.1 起三种工具的，3.8.0 只有 Claude 的；按邮箱记，同一个邮箱的几种账号共用）定一个收登录邮件的 Gmail（mail.md 的邮箱助手：登录邮件一到，cca 在这个账号专属的 Chrome 里打开里面的链接，ChatGPT、Antigravity 的是把验证码复制到剪贴板），连同这个
+管理员给这个 Team 的账号（3.8.1 起三种工具的，3.8.0 只有 Claude 的；按邮箱记，同一个邮箱的几种账号共用）定一个收登录邮件的 Gmail（mail.md 的邮箱助手：登录邮件一到，cca 在这个账号专属的 Chrome 里打开里面的链接，ChatGPT、Gemini 的是把验证码复制到剪贴板），连同这个
 Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`：{邮箱: {"user": 地址, "password": 应用专用密码}}），跟着配置加密发给拿到这个账号的
 设备：那里照它连 Gmail，那台设备给这个账号配的 Gmail（默认的、单独给它的）都不算数。省得每台设备各配邮箱助手、各建应用专用密码；代价是密码到了每台
 拿到这个账号的设备上（那台设备的用户读得到它，它能读这个 Gmail 里所有的邮件）：每个账号最好用一个只收它的登录邮件的 Gmail；移除设备收不回它已经拿到的
@@ -1041,8 +1041,8 @@ Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`�
 
 ## 登录密码（`cca team password`，3.8.9 起）
 
-管理员给这个 Team 里的 ChatGPT（Codex）、Antigravity 账号设登录密码（admin.json 的 `config.login_passwords`：{工具: {邮箱: 密码}}，按工具记：同一个邮箱的
-ChatGPT 账号和 Antigravity 账号是两家的账号，密码各是各的），跟着配置加密发给拿到这个账号的设备：那里登录它时，cca 在它专属的 Chrome 里把密码填进
+管理员给这个 Team 里的 ChatGPT（Codex）、Gemini（agy）账号设登录密码（admin.json 的 `config.login_passwords`：{工具: {邮箱: 密码}}，按工具记：同一个邮箱的
+ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟着配置加密发给拿到这个账号的设备：那里登录它时，cca 在它专属的 Chrome 里把密码填进
 登录页、提交（`cli/src/cmd/login/fill.rs`），各台设备上的人不用知道密码、自己输。Claude 的登录不用密码（登录邮件里的链接），不给 Claude 账号设
 （`Tool::pw_host` 是空的）。代价和「收登录邮件的 Gmail」一样：密码到了每台拿到这个账号的设备上（那台设备的用户读得到它）；移除设备收不回它已经拿到的
 配置，要去 OpenAI、Google 那边改密码、再设一次。
@@ -1051,7 +1051,7 @@ ChatGPT 账号和 Antigravity 账号是两家的账号，密码各是各的）�
   是它时）问两遍密码（终端里 `team.password_new`、`team.password_again`，输入不显示；App 里 `team.password` 一页两个 `secret`，两遍不一样带着原因重问），
   经 stdin 交给 `py team-password Team 工具:邮箱 set`（`cmd_team_password`，`team/admin/password.rs`：去掉末尾的一个换行；`pw_ok`：不是空的、不超过
   `PW_MAX`（256）字节、没有控制字符），存进 admin.json、发布（`settle`）。这里不登录核对：核对就得替那台设备登录一次（对方的风控、验证码）。`off` 是不再给。
-  原因码 `no_account`（Team 里没有这个账号）、`unsupported`（Claude 账号）、`ambiguous`（同一个邮箱的 ChatGPT、Antigravity 账号都有：写 `工具:邮箱`）、
+  原因码 `no_account`（Team 里没有这个账号）、`unsupported`（Claude 账号）、`ambiguous`（同一个邮箱的 ChatGPT、Gemini 账号都有：写 `工具:邮箱`）、
   `bad_password`（bash 重问）、`usage`、`not_admin`，bash 照 `team_fail` 报成 `team_…`（PROTOCOL 4.14）。设了、去掉以后这台设备马上同步一次（`py team-sync`）
   再 `team_settle`；结果都是 `team_password`。不问同意：它不放宽 cca 认哪些网站、邮件。`py team-password` 的 stdout：列出时是编号、名字，再一个账号一行
   「工具\t邮箱\t工具的名字」；只写账号时是编号、名字和一行「工具\t邮箱\t设了没有（1 | 0）\t工具的名字\t登录网站」（问之前说清楚；`off` 时没设的不发布）；
@@ -1086,11 +1086,11 @@ ChatGPT 账号和 Antigravity 账号是两家的账号，密码各是各的）�
   长度），`lag` 是填了以后还有几眼看到的是原来的样子（像真的 Chrome）；提交以后翻到下一页，`auto` 是看几眼以后自己翻：像用户点了「继续」），做了什么
   一行一句记在旁边的 `.log` 里（`TYPE 字`、`SUBMIT`、`FINISH`）。假的 Codex app-server 在 `$CCA_T/fill_wait` 在时等那份 `.log` 里有 `SUBMIT` 才当登录完
   （`fill_wait`，`tests/tool/fake/mod.rs`）。
-- 导出的文件（有登录密码时是 version 3）：ChatGPT、Antigravity 账号那一行的 `password`（明文，文件本来就是 600），按工具记（同一个邮箱的两种账号各写
+- 导出的文件（有登录密码时是 version 3）：ChatGPT、Gemini 账号那一行的 `password`（明文，文件本来就是 600），按工具记（同一个邮箱的两种账号各写
   各的）；Claude 账号写了、version 1 / 2 的文件里写了说哪里不对，导入时照 `pw_ok` 查（说错处时不带密码）；`check` 一个账号一行（设上 / 去掉 / 换了，
   不说密码），另有一行 `! ` 提醒这里不核对。没有登录密码的 Team 导出的还是 1 或者 2；3.8.8 及以前的 cca 导入不了 version 3（说先更新 cca）。
 - 旧版本：以前的 cca 不认得 `login_passwords`：那里登录时照旧自己输；以前的 cca 当管理员发布配置时会丢掉这一项，几位管理员要一起更新。
-- 真的登录页上试过的（2026-11-30，一个 Antigravity 账号，Mac 上的 Chrome 159，运行 cca 的终端是 Termius）：Google 的邮箱页已经照 `login_hint` 填好了
+- 真的登录页上试过的（2026-11-30，一个 Gemini 账号，Mac 上的 Chrome 159，运行 cca 的终端是 Termius）：Google 的邮箱页已经照 `login_hint` 填好了
   邮箱（`identifierId`，`AXValue` 读得到）；密码页上焦点在密码框（`AXSecureTextField`）里，页面上写着邮箱；设 `AXValue` 以后 Chrome 照用户输入一样处理，
   字数过一会儿才更新；`AXFrontmost` 以后 `CGEventPostToPid` 的回车提交了，Google 接受了 Team 给的密码，接着是 Antigravity 的授权页
   （`signin/oauth/v3/firstparty/nativeapp`，要自己点「继续」）。同时 Chrome 自己弹出「以…的身份继续」（第一次在这个 Chrome 里登录 Google 以后，

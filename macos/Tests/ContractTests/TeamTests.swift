@@ -476,7 +476,7 @@ func teamFixtureTests() {
         m2.setTeamPassword(m2.teams[0], account: frank)
         check("「给一个账号设…」：开提问会话 cca team password Team 工具:邮箱",
               await waitUntil { !t2.started.isEmpty } && t2.started == [["team", "password", teamA, "codex:frank@example.com"]] && m2.flow != nil, "\(t2.started)")
-        let said = "「书房组」给的 Codex 账号 frank@example.com 设好了登录密码"
+        let said = "「书房组」给的 ChatGPT 账号 frank@example.com 设好了登录密码"
         s.feed(.result(ResultEvent(code: .teamPassword, route: nil, node: nil, port: nil, message: said)))
         s.finish(0)
         check("做完了：提示 cca 的原话，展开着的 Team 再问一次设备和配置",

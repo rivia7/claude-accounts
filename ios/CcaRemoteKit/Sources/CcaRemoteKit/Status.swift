@@ -779,12 +779,12 @@ public enum UsageText {
         s == .fiveHour ? "5 小时" : "本周"
     }
 
-    /// 账号是哪个工具的
+    /// 账号是哪个工具的（和 Mac 的 Texts.product、status.rs 写的 label 一样：Claude、ChatGPT、Gemini）
     public static func product(_ tool: String) -> String {
         switch tool {
-        case "claude": return "Claude Code"
-        case "codex": return "Codex"
-        case "agy": return "Antigravity"
+        case "claude": return "Claude"
+        case "codex": return "ChatGPT"
+        case "agy": return "Gemini"
         default: return tool
         }
     }
@@ -802,7 +802,7 @@ public enum UsageText {
         }
     }
 
-    /// 副标题里机器名后面的那一段：「工作 · Claude Code」
+    /// 副标题里机器名后面的那一段：「工作 · Claude」
     public static func who(_ u: UsageNote) -> String {
         [Texts0.nonEmpty(u.name), Texts0.nonEmpty(product(u.tool))].compactMap { $0 }.joined(separator: " · ")
     }

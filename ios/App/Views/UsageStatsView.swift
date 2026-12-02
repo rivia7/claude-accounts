@@ -28,7 +28,7 @@ struct UsageStatsView: View {
                     if model.fetchedAt == nil, all.isEmpty {
                         HStack(spacing: 8) { ProgressView(); Text("正在查询…").foregroundStyle(.secondary) }
                     } else if rows.isEmpty {
-                        Text("电脑上还没有 Claude、ChatGPT、Antigravity 账号（或电脑还没上传账号状态）。第三方 API 账号没有订阅的额度，不在这里统计。")
+                        Text("电脑上还没有 Claude、ChatGPT、Gemini 账号（或电脑还没上传账号状态）。第三方 API 账号没有订阅的额度，不在这里统计。")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {

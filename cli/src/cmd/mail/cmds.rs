@@ -232,7 +232,7 @@ pub fn cmd_mail_setup(args: &[String]) -> R<()> {
     let listed = places.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("、");
     if acct.is_empty() {
         err!(
-            "✓ 已登录 {}，看这些邮件夹：{}\n✓ 已保存：应用专用密码在{}里，设置在 {} 的 mail 一项（Claude、ChatGPT、Antigravity 的账号共用）。\
+            "✓ 已登录 {}，看这些邮件夹：{}\n✓ 已保存：应用专用密码在{}里，设置在 {} 的 mail 一项（Claude、ChatGPT、Gemini 的账号共用）。\
              之后在 cca 里登录账号时，登录邮件一到就自动接着做：Claude 的登录链接在它专属的浏览器里打开，OpenAI、Google 发来的验证码\
              复制到剪贴板（cca [codex|agy] login、第一次启动账号、网页版里的登录）；别的时候用 cca [codex|agy] mail open 账号",
             addr,

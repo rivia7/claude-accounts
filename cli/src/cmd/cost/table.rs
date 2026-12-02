@@ -98,7 +98,7 @@ fn unavailable() -> R<()> {
     out!(
         "{}",
         if cost_on() {
-            "还没有 Claude、ChatGPT、Antigravity 账号。第三方 API 账号按实际用量付费，不在这里折算。"
+            "还没有 Claude、ChatGPT、Gemini 账号。第三方 API 账号按实际用量付费，不在这里折算。"
         } else {
             "折合金额关掉了（config.json 里写着 \"cost\": false）"
         }
@@ -798,7 +798,7 @@ impl View<'_> {
         let since = format!("从 {}开始有记录。", day_text(epoch, self.now));
         match self.tool.kind {
             Kind::Codex => since + "Codex 0.157 及以后的会话才带有账号信息，更早的无法统计。",
-            Kind::Agy => since + "只有用 cca 启动的 Antigravity 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。",
+            Kind::Agy => since + "只有用 cca 启动的 Gemini 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。",
             Kind::Claude => since,
         }
     }

@@ -289,7 +289,7 @@
     },
     {
       "id": "codex",
-      "label": "Codex",
+      "label": "ChatGPT",
       "app_label": "ChatGPT App",
       "cli_prefix": [
         "codex"
@@ -313,7 +313,7 @@
     },
     {
       "id": "agy",
-      "label": "Antigravity",
+      "label": "Gemini",
       "app_label": "",
       "cli_prefix": [
         "agy"

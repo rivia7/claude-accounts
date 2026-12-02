@@ -539,11 +539,11 @@ fn against_the_spec(t: &mut Ctx) {
         let doc = obj! {
             "v" => 1, "id" => crypto::token_hex(8), "kind" => "usage", "event" => "used_up", "at" => now, "account" => &atag,
             "tool" => "claude", "name" => "alice", "machine" => "box", "window" => "five_hour", "resets_epoch" => now + 3600.0,
-            "title" => "额度用完了", "subtitle" => "alice · Claude Code", "body" => "宿主写的", "aid" => &uaid
+            "title" => "额度用完了", "subtitle" => "alice · Claude", "body" => "宿主写的", "aid" => &uaid
         };
         patched(doc, patch)
     };
-    let who = "来自「Mac mini」 · alice · Claude Code";
+    let who = "来自「Mac mini」 · alice · Claude";
     v.insert(
         "usage",
         obj! {
@@ -1226,7 +1226,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let r = g.run(&["manage", &pid, "team_alias_all", "--team", tas[1]["id"].str(), "--scope", "0123456789abcdef"]);
     assert_eq!(
         (r.code, r.out.trim()),
-        (0, "done 1 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变；有 1 个账号这次没改：Codex 账号 客厅-1（dave）：「书房-1」已经是 书房-1（eve） 的别名"),
+        (0, "done 1 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变；有 1 个账号这次没改：ChatGPT 账号 客厅-1（dave）：「书房-1」已经是 书房-1（eve） 的别名"),
         "{}",
         r.err
     );
@@ -1405,14 +1405,14 @@ fn accounts_reach_the_phone(t: &mut Ctx) {
     );
     assert_eq!(u["resets_epoch"].f64(), resets);
     let body = format!("5 小时的额度用完了，{} 恢复", utc_back_time(resets, now));
-    assert_eq!(n["card"], list!["额度用完了", "来自「box」 · alice · Claude Code", body]);
+    assert_eq!(n["card"], list!["额度用完了", "来自「box」 · alice · Claude", body]);
     assert_eq!(n["sound"].str(), "ask", "额度用完了：响在等你的那一声");
     // 恢复的那一条：服务器到点推（box 这期间什么都不用做）
     let back = gw.sandbox.wait_seen(2, secs(60)).remove(1);
     assert!(fleet::now() >= resets, "到了重置的时候才推");
     let n2 = opened(&g, &fx, &back.body);
     assert_eq!(relay::cols(&n2["usage"], &["event", "window", "account"]), list!["back", "five_hour", acct["id"].str()]);
-    assert_eq!(n2["card"], list!["额度恢复了", "来自「box」 · alice · Claude Code", "5 小时的额度恢复了，可以接着用了"]);
+    assert_eq!(n2["card"], list!["额度恢复了", "来自「box」 · alice · Claude", "5 小时的额度恢复了，可以接着用了"]);
     assert_eq!(n2["sound"].str(), "done", "额度恢复了：响做完了的那一声");
     // 登记时不带 usage：下一轮用完了不推；再带上又推
     assert_eq!(g.ok(&["push-set", &token, "sandbox"]).trim(), format!("push {} ok", fx.url()));

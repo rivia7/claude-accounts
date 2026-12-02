@@ -2157,9 +2157,9 @@ router_sync() {   # 先跟上路由器上节点的改名，再同步。0 成功�
 	nodes_follow
 	router_push
 }
-edit_hint() {   # 各工具改账号表的命令（用着 Antigravity 时才提它）
-	printf 'Claude 账号用 cca edit，Codex 账号用 cca codex edit'
-	[ ! -f "$CCA_HOME/agy.json" ] || printf '，Antigravity 账号用 cca agy edit'
+edit_hint() {   # 各工具改账号表的命令（用着 agy 时才提它）
+	printf 'Claude 账号用 cca edit，ChatGPT 账号用 cca codex edit'
+	[ ! -f "$CCA_HOME/agy.json" ] || printf '，Gemini 账号用 cca agy edit'
 }
 router_lock_read() {   # 抢路由器上的推送锁，同时回读 accounts.yaml / owners（一次 ssh）。抢不到（别的设备正在推、锁还不陈旧）返回 1。
 	# 锁是 /etc/cca/push.lock 目录，里面 ts 记获取时间；超过 120 秒算陈旧（持有者崩了）破锁重拿。推完由 router_unlock 放锁
@@ -3217,7 +3217,7 @@ mail_trust_forwarder_cmd() {   # cca [codex|agy] mail trust-forwarder <账号> [
 		claude) harm="打开后你会登进攻击者的账号" ;;
 		*) harm="里面假的验证码会被放进剪贴板（粘贴了只会登录失败）；同一个邮箱的 Claude 账号也照这一项，伪造的登录链接打开后会登进攻击者的账号" ;;
 	esac
-	local why="开了「信任转发中转」后，cca 会接受这个中转 DKIM 签过、且标注原件来自 ${v} 的登录邮件——中转把 ${v} 的签名去掉了，没有密码学依据证明真来自 ${v}。安全从「只信 ${v} 直签」降到「信这个中转 + 你的别名不泄露」：别名一旦泄露，知道的人可经它给你发伪造的登录邮件，${harm}。这一项按邮箱记：同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用。"
+	local why="开了「信任转发中转」后，cca 会接受这个中转 DKIM 签过、且标注原件来自 ${v} 的登录邮件——中转把 ${v} 的签名去掉了，没有密码学依据证明真来自 ${v}。安全从「只信 ${v} 直签」降到「信这个中转 + 你的别名不泄露」：别名一旦泄露，知道的人可经它给你发伪造的登录邮件，${harm}。这一项按邮箱记：同一个邮箱的 Claude、ChatGPT、Gemini 账号共用。"
 	[ -n "$PROMPT_GUI" ] || say "${C_Y}⚠️ 不安全${C_0}：${why}"   # 终端里先把警告说清楚（confirm 只显示问题；图形界面在 ask 的 message 和 consent 里）
 	if [ -z "$dom" ]; then
 		dom=$(ask "信任哪个转发中转的域名（像 relay.example.com；回车取消）: " "" q=mail.forwarder "title=信任转发中转（不安全）" "message=${why}" label=中转域名)
@@ -3297,7 +3297,7 @@ mail_setup() {   # cca mail setup [--account 账号] [--proxy 方式]：问 Gmai
 	say "  · 先把各账号的邮箱转发到这个 Gmail（cca 按邮件的收件人认是哪个账号；账号本身就是这个 Gmail 的话不用转发）"
 	[ "$TOOL" != agy ] || say "  · Google 把验证码发到辅助邮箱的，转发辅助邮箱：cca 照 Google 签过名的正文里写着的账号认"
 	say "  · 经 IMAP 只读：不改、不删、不标已读。只认 ${v} 发给这个账号、登录开始以后收到、Gmail 验过签名的邮件；链接只交给账号的浏览器、验证码只放进剪贴板，都不显示、不保存"
-	[ -n "$acct" ] || say "  · 默认的 Gmail 是 Claude、ChatGPT、Antigravity 的账号共用的（cca mail setup、cca codex mail setup、cca agy mail setup 配的是同一个）"
+	[ -n "$acct" ] || say "  · 默认的 Gmail 是 Claude、ChatGPT、Gemini 的账号共用的（cca mail setup、cca codex mail setup、cca agy mail setup 配的是同一个）"
 	say "  · 要 Gmail 的应用专用密码（要先开两步验证，在 https://myaccount.google.com/apppasswords 建；16 个字母，不是 Gmail 的登录密码），存进${KEYSTORE_AT}"
 	say "  · 应用专用密码能读这个邮箱里的所有邮件：最好用一个只收这些转发邮件的 Gmail"
 	[ -z "$acct" ] || say "  · 这次是给 ${name} 单独配置（覆盖默认）"
@@ -3322,7 +3322,7 @@ mail_form() {   # 提问会话（App）：Gmail 地址 + 应用专用密码一�
 	local acct="$1" proxy="$2" name="$3" addr erra="" errp="" out rc msg
 	addr=$(py mail-get-user)   # 预填上次的默认地址
 	if [ -n "$acct" ]; then msg="为 ${name} 单独配置收登录邮件的 Gmail（覆盖默认；同一个邮箱的几种账号共用）。"
-	else msg="配置默认 Gmail（Claude、ChatGPT、Antigravity 的账号共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。"; fi
+	else msg="配置默认 Gmail（Claude、ChatGPT、Gemini 的账号共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。"; fi
 	msg="${msg}要 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母），只存进${KEYSTORE}、不显示、不保存链接和验证码"
 	while :; do
 		ask_fields mail.setup "邮箱助手" "$msg" \
@@ -3714,7 +3714,7 @@ cmd_settings() {   # cca [codex|agy] settings [check | fix]：查共享设置和
 		fix) ;;
 		*) die "用法：${CMD} settings [check | fix]" ;;
 	esac
-	[ "$TOOL" != codex ] || FAIL_CODE=unsupported die "${CMD} settings fix 只修 Claude Code、Antigravity 的共享设置；${TOOL_LABEL} 的请照 ${CMD} settings 说的手动改"
+	[ "$TOOL" != codex ] || FAIL_CODE=unsupported die "${CMD} settings fix 只修 Claude Code、Gemini 的共享设置；Codex 的请照 ${CMD} settings 说的手动改"
 	out=$(py settings-fix plan); rc=$?
 	case $rc in
 		0) ;;
@@ -4061,7 +4061,7 @@ claude_app_missing() { printf '%s' "没找到 Claude App：先从 https://claude
 codex_app_missing() { printf '%s' "没找到 ChatGPT App（Codex 的桌面版）：先从 https://persistent.oaistatic.com/codex-app-prod/Codex.dmg 下载安装（codex app 没装 App 时下载的也是它）"; }
 # agy 没有能按账号多开的桌面 App（Antigravity 编辑器不认资料目录参数）：cca agy app 说清楚，删账号、还原时当作没开着
 agy_app_path() { return 1; }
-agy_app_missing() { printf '%s' "Antigravity 账号没有桌面 App 可开：用 cca agy @账号 在终端里用"; }
+agy_app_missing() { printf '%s' "Gemini 账号没有桌面 App 可开：用 cca agy @账号 在终端里用"; }
 agy_app_pid() { return 0; }
 agy_app_prepare() { return 0; }
 agy_app_open() { return 1; }
@@ -6970,7 +6970,7 @@ cost_line() {   # cca cost line [on|off]：cca 启动的会话显示本次金额
 		"")
 			out=$(py cost-line-set status) || die "没能读 config.json"
 			case "$out" in
-				on) okay "开着：cca 启动的会话显示本次金额和额度（Claude Code、Antigravity 在状态栏里，你自己的状态栏接在后面；Codex 的底栏加上额度）。不要：${CMD} cost line off" ;;
+				on) okay "开着：cca 启动的会话显示本次金额和额度（Claude Code、Gemini 在状态栏里，你自己的状态栏接在后面；Codex 的底栏加上额度）。不要：${CMD} cost line off" ;;
 				cost_off) info "开着，可折合金额关掉了（config.json 里写着 \"cost\": false）：状态栏里照样不显示" ;;
 				*) info "关着：cca 启动的会话不显示本次金额。要显示：${CMD} cost line on" ;;
 			esac ;;
@@ -7065,7 +7065,7 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    不写账号是看现在的；写了是问这个 Gmail 的应用专用密码，登录一次核对过
                                                    才存、发布（跟着配置加密发给拿到这个账号的设备）；off 是不再给
       cca team password Team [账号 [off]]
-                                                   Team 给的 ChatGPT、Antigravity 账号的登录密码：不写账号是看给了哪些；
+                                                   Team 给的 ChatGPT、Gemini 账号的登录密码：不写账号是看给了哪些；
                                                    写了账号（工具:邮箱，或者邮箱）是问两遍密码、存上、发布（跟着配置加密发给
                                                    拿到这个账号的设备，那里登录它时在专属的 Chrome 里自动填）；off 是不再给
       cca team publish Team                        和服务器对一遍、发布配置"
@@ -7309,7 +7309,7 @@ team_alias_lock() {   # cca team alias Team --lock|--unlock：锁定（解开）
 	team_settle
 }
 
-TEAM_FWD_WHY="信任转发中转以后，这个 Team 给的账号在它的每台设备上都会接受经这些中转 DKIM 签过、标注原件来自 Anthropic（Claude）、OpenAI（ChatGPT）或 Google（Antigravity）的登录邮件——中转把原来的签名去掉了，没有密码学依据证明真是它们发的。安全从「只信直签」降到「信这些中转 + 各账号的别名不泄露」：别名一旦泄露，知道的人可经中转发来伪造的登录邮件，Claude 账号打开里面的链接后登进的是攻击者的账号（ChatGPT、Antigravity 账号拿到假的验证码只会登录失败）。各台设备上关不掉，只有 Team 的管理员能改。"
+TEAM_FWD_WHY="信任转发中转以后，这个 Team 给的账号在它的每台设备上都会接受经这些中转 DKIM 签过、标注原件来自 Anthropic（Claude）、OpenAI（ChatGPT）或 Google（Gemini）的登录邮件——中转把原来的签名去掉了，没有密码学依据证明真是它们发的。安全从「只信直签」降到「信这些中转 + 各账号的别名不泄露」：别名一旦泄露，知道的人可经中转发来伪造的登录邮件，Claude 账号打开里面的链接后登进的是攻击者的账号（ChatGPT、Gemini 账号拿到假的验证码只会登录失败）。各台设备上关不掉，只有 Team 的管理员能改。"
 
 team_forwarder_consent() {   # team_forwarder_consent 编号 名字 说的 摘要 再运行哪条命令：名单比现在宽了，先说清楚、问过同意（默认「不」）。说的是辅助程序给的
 	                           # （FwdSet::widen_phrase：接在「给的账号」后面，「信任转发中转 a、b」「 邮箱 信任转发中转 c」，几份用「；」连起来）。
@@ -7408,7 +7408,7 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 	fi
 	need_tty
 	if [ -n "$PROMPT_GUI" ]; then
-		msg="「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（先把它的邮件转发到这个 Gmail；同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用）。要这个 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母）：cca 登录一次核对过才存，跟着配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件，最好用一个只收这个账号登录邮件的 Gmail"
+		msg="「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（先把它的邮件转发到这个 Gmail；同一个邮箱的 Claude、ChatGPT、Gemini 账号共用）。要这个 Gmail 的应用专用密码（先开两步验证，在 myaccount.google.com/apppasswords 建，16 个字母）：cca 登录一次核对过才存，跟着配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件，最好用一个只收这个账号登录邮件的 Gmail"
 		while :; do
 			ask_fields team.mail "收登录邮件的 Gmail" "$msg" \
 				"addr|text|gmail||Gmail 地址|收 ${e} 的登录邮件的 Gmail|${addr:-$cur}|${erra}" \
@@ -7425,8 +7425,8 @@ team_mail() {   # cca team mail Team [账号 [Gmail 地址 | off]]：Team 给的
 			esac
 		done
 	else
-		say "${C_B}收登录邮件的 Gmail${C_0}：「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（邮箱助手：Claude 的登录邮件一到，cca 就在它专属的浏览器里打开里面的链接；ChatGPT、Antigravity 的验证码复制到剪贴板）"
-		say "  · 按邮箱记：同一个邮箱的 Claude、ChatGPT、Antigravity 账号都用它"
+		say "${C_B}收登录邮件的 Gmail${C_0}：「${name}」给的账号 ${e} 在各台设备上用哪个 Gmail 收登录邮件（邮箱助手：Claude 的登录邮件一到，cca 就在它专属的浏览器里打开里面的链接；ChatGPT、Gemini 的验证码复制到剪贴板）"
+		say "  · 按邮箱记：同一个邮箱的 Claude、ChatGPT、Gemini 账号都用它"
 		say "  · 先把 ${e} 的邮件转发到这个 Gmail（账号本身就是这个 Gmail 的话不用转发）"
 		say "  · 要这个 Gmail 的应用专用密码（先开两步验证，在 https://myaccount.google.com/apppasswords 建；16 个字母，不是 Gmail 的登录密码）：cca 登录一次核对过才存"
 		say "  · 应用专用密码跟着这个 Team 的配置加密发给拿到这个账号的设备、只在那里用；它能读这个邮箱里的所有邮件：最好用一个只收这个账号登录邮件的 Gmail，移除了设备就去 Google 那边撤销它"
@@ -8843,7 +8843,7 @@ all_keys() {   # 三种工具的账号，一行一个「工具<TAB>键」（照 
 	done
 }
 
-keys_named() {   # keys_named "all_keys 的几行"：「Claude 账号 工作、个人，Codex 账号 Gina」（键只写别名，没有别名写邮箱）
+keys_named() {   # keys_named "all_keys 的几行"：「Claude 账号 工作、个人，ChatGPT 账号 Gina」（键只写别名，没有别名写邮箱）
 	local t k c="" x="" g="" out=""
 	while IFS=$'\t' read -r t k; do
 		[ -n "$k" ] || continue
@@ -8851,8 +8851,8 @@ keys_named() {   # keys_named "all_keys 的几行"：「Claude 账号 工作、�
 		case "$t" in codex) x="${x:+${x}、}${k}" ;; agy) g="${g:+${g}、}${k}" ;; *) c="${c:+${c}、}${k}" ;; esac
 	done <<< "$1"
 	[ -z "$c" ] || out="Claude 账号 ${c}"
-	[ -z "$x" ] || out="${out:+${out}，}Codex 账号 ${x}"
-	[ -z "$g" ] || out="${out:+${out}，}Antigravity 账号 ${g}"
+	[ -z "$x" ] || out="${out:+${out}，}ChatGPT 账号 ${x}"
+	[ -z "$g" ] || out="${out:+${out}，}Gemini 账号 ${g}"
 	printf '%s' "$out"
 }
 
@@ -8866,7 +8866,7 @@ pick_first_tool() {   # pick_first_tool q=题号 [给图形界面的 k=v…]：�
 	[ -n "$CODEX_BIN" ] || x="${x}；${a}codex${b}"
 	[ -n "$AGY_BIN" ] || g="${g}；${a}agy${b}"
 	ask_choice "添加哪种账号？" claude "$@" \
-		"opt=claude"$'\t'"Claude Code"$'\t'"${c}" "opt=codex"$'\t'"Codex"$'\t'"${x}" "opt=agy"$'\t'"Antigravity"$'\t'"${g}"
+		"opt=claude"$'\t'"Claude"$'\t'"${c}" "opt=codex"$'\t'"ChatGPT"$'\t'"${x}" "opt=agy"$'\t'"Gemini"$'\t'"${g}"
 }
 
 add_first() {   # add_first 工具 [cli [proxy]]：添加这种工具的第一个账号（pick_first_tool 选的）：Claude Code 在当前的 shell 里 cmd_add，Codex /
@@ -8882,7 +8882,7 @@ cli_offer() {   # cli_offer [proxy]：当前工具的命令没装时问要不要
 	            # 的安装节点装，见 tool_install）；不装就说以后怎么装。三种工具一样问（3.7.12 及以前只问 Claude Code）
 	local name
 	[ -z "$TOOL_BIN" ] || return 0
-	case "$TOOL" in codex) name=Codex ;; agy) name=Antigravity ;; *) name="Claude Code" ;; esac
+	case "$TOOL" in codex) name=Codex ;; agy) name=Gemini ;; *) name="Claude Code" ;; esac
 	if [ "${1:-}" = proxy ]; then
 		if confirm "没找到 ${name}（${TOOL} 命令）。现在经内置代理用官方安装脚本装上吗？" y; then
 			tool_install proxy || warn "${name} 没装上：稍后运行 ${CMD} install-cli 再装"
@@ -9050,7 +9050,7 @@ cmd_install() {
 		fi
 	fi
 	if [ -n "${CCA_PATH_ADDED:-}" ]; then info "完成。${CCA_PATH_ADDED}，输入 cca 就能用（cca help 查看全部命令）"
-	else info "完成。以后输入 cca 启动 Claude Code、cca codex 启动 Codex、cca agy 启动 Antigravity（cca help 查看全部命令）"; fi
+	else info "完成。以后输入 cca 启动 Claude Code、cca codex 启动 Codex、cca agy 启动 Gemini（cca help 查看全部命令）"; fi
 }
 
 cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的两个名字（确认时输入的就是用的那个名字）
@@ -9092,7 +9092,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# 删 ~/.cca 之前要先打包备份（下面答应了的）：没有 tar 就什么都别动（有的 Linux 最小安装没有它）
 	[ -z "$backup" ] || command -v tar >/dev/null 2>&1 || die "这台机器上没有 tar，没法先打包备份配置，什么都没改：装上 tar 再还原$(pkg_hint tar)；不要备份的话用 cca uninstall --no-backup"
 	say "${C_B}${title}${C_0}：撤销 cca 做过的全部改动"
-	say "  · 每个账号（Claude、Codex 和 Antigravity）：把会话里新产生的共享内容并回 ~/.claude、~/.codex、~/.gemini，然后退出登录、删除它的登录凭证"
+	say "  · 每个账号（Claude、ChatGPT 和 Gemini）：把会话里新产生的共享内容并回 ~/.claude、~/.codex、~/.gemini，然后退出登录、删除它的登录凭证"
 	say "  · ${KEYSTORE}里 cca 存的 API key 全部删掉：第三方 API 账号的，和给官方账号记下备查的（删了找不回来，要留的先用 cca [codex|agy] key 账号 --show 抄下来）"
 	mail_user=$(py mail-get-user 2>/dev/null)
 	[ -z "$mail_user" ] || say "  · 邮箱助手：删掉${KEYSTORE}里 ${mail_user} 的应用专用密码（Google 账号里的那个应用专用密码要你自己去撤销）"
@@ -9111,7 +9111,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	say "  · cca 放在别处的也清掉：解出来的辅助程序和缓存$(on_linux || printf '、界面 App 的缓存和设置')、shell 启动文件里 cca 加的那两行（~/.local/bin 里还有别的命令时留着）"
 	[ "$(py cost-hook status 2>/dev/null)" != on ] || say "  · ~/.claude/settings.json：去掉 cca cost hook 加的那条 hook（Claude App 里的会话记下账号），别的设置不动"
 	say "  · ~/.claude、~/.claude.json、~/.codex 和 ~/.gemini 保持现状（共享主目录本来就是你的数据${backup:+；安装前的备份在打包里}）"
-	[ -z "$wt" ] || say "  · ${C_Y}这些 Codex 账号建的 git 工作树（worktrees）会一起删掉：${wt}。还没提交的改动先处理好${C_0}"
+	[ -z "$wt" ] || say "  · ${C_Y}这些 ChatGPT 账号建的 git 工作树（worktrees）会一起删掉：${wt}。还没提交的改动先处理好${C_0}"
 	[ "$(ask "确认请输入 ${word}: " '')" = "$word" ] || { say "已取消"; return 0; }
 	py unpark || warn "收起来的账号（Team 不再给的、以前关掉维护者的共享时收起来的）没能放回账号表：它们的登录凭证要自己删"
 	for t in claude codex agy; do
@@ -9225,7 +9225,7 @@ usage() {   # Linux（服务器）上不列只在 macOS 上的命令（网页版
 	on_linux && mac="" host="这台机器" away="连不上路由器时走 cca 内置的代理" cxlogin="第一次启动时给出在 Mac 上运行的 login-page 那一行" leaks="DNS 泄露"
 	on_linux && aglogin="第一次启动时给出在 Mac 上运行的 login-page 那一行，再把授权码贴回这里"
 	cat >&2 <<EOF
-cca $VERSION — Claude Code / Codex / Antigravity 多账号（账号独立登录，历史/记忆/配置共享；每个账号走路由器上 OpenClash / ShellCrash 的独立端口，${away}）
+cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历史/记忆/配置共享；每个账号走路由器上 OpenClash / ShellCrash 的独立端口，${away}）
 
 启动
   cca [claude 参数]          弹出账号菜单：↑↓ 选择、回车确认、数字键直接选、q 退出；
@@ -9241,7 +9241,7 @@ cca $VERSION — Claude Code / Codex / Antigravity 多账号（账号独立登�
                              折合金额：按官方 API 的标价折算的用量（不是实际花费）。各账号本周、近 12 周的金额，
                              近 12 周的请求数、输入 / 输出 / 缓存读 / 缓存写的 token 和缓存命中率，下面是按模型的；
                              写了账号时列出它每周的、按模型的和按设备的；--days 按天（今天、近 30 天）。
-                             cca codex cost、cca agy cost 看 Codex、Antigravity 的账号
+                             cca codex cost、cca agy cost 看 ChatGPT、Gemini 的账号
   cca cost sessions [账号…] [--limit N] [--json]
                              会话用量：这台设备上近 30 天的每个会话各花了多少（最后使用的时间、账号、目录、
                              金额、请求数和 token、用的模型）；只在这台设备上，不和别的设备同步（默认列 20 个）
@@ -9264,7 +9264,7 @@ cca $VERSION — Claude Code / Codex / Antigravity 多账号（账号独立登�
   cca reorder <账号>…        按这个顺序排账号表（没写到的接在后面）：菜单、编号跟着变，端口、路由器都不动
   cca ls                     列出账号、登录状态和端口
   cca rm <账号>              删除账号（退出登录，删${KEYSTORE_CRED}${mac:+和浏览器资料}）
-  cca cost line [on|off]     cca 启动的会话显示本次金额和额度（默认开）：Claude Code、Antigravity 在状态栏里（你自己的
+  cca cost line [on|off]     cca 启动的会话显示本次金额和额度（默认开）：Claude Code、Gemini 在状态栏里（你自己的
                              状态栏接在后面），Codex 的底栏只加得上额度；会话结束时终端里说一句这次花了多少（第三方
                              API 账号不显示）。off 关掉
   cca cost review [模型]     Codex 的自动审查（codex-auto-review）官方没有公开价格，折合金额按哪个模型的价格估算（默认
@@ -9307,23 +9307,23 @@ EOF
 	fi
 	cat >&2 <<EOF
 
-Codex（账号表 ~/.cca/codex.json，和 Claude 账号分开记：同一个人的两种账号可以用同一个别名、同一个邮箱）
-  cca codex [codex 参数]     弹出 Codex 账号菜单，选中后启动 codex；cca codex @<账号> [codex 参数] 跳过选择。
+ChatGPT（OpenAI 的 codex 命令行；账号表 ~/.cca/codex.json，和 Claude 账号分开记：同一个人的两种账号可以用同一个别名、同一个邮箱）
+  cca codex [codex 参数]     弹出 ChatGPT 账号菜单，选中后启动 codex；cca codex @<账号> [codex 参数] 跳过选择。
                              每个账号一个 CODEX_HOME，登录各自独立；~/.codex 里的 config.toml、AGENTS.md、会话、
                              技能、记忆等所有账号共用。启动前经该账号端口检测出口（chatgpt.com 看到的 IP）
   cxa [codex 参数]           等于 cca codex：cxa @<账号>、cxa usage、cxa add 等都一样（cca install 时和 cca
-                             一起建在 ~/.local/bin；添加 Codex 账号时没有的话也会补上）
-  cca codex add [api]        新增 Codex 账号（用 ChatGPT 登录，${cxlogin}）；
+                             一起建在 ~/.local/bin；添加 ChatGPT 账号时没有的话也会补上）
+  cca codex add [api]        新增 ChatGPT 账号（用 ChatGPT 登录，${cxlogin}）；
                              api：兼容 OpenAI Responses 接口的第三方服务（地址 + key，模型可选）
   cca codex usage [账号…] [--json]
-                             查 Codex 账号的 5 小时、每周额度和剩余的重置次数：
+                             查 ChatGPT 账号的 5 小时、每周额度和剩余的重置次数：
                              经各自的出口让 codex 自己去查，不耗额度
   cca codex reset <账号> [--json]
                              用掉一次重置机会，把这个账号 5 小时和每周的用量清零（codex 里 /usage 的 Redeem reset）：
                              先经它自己的出口查还能重置几次、各在什么时候过期，问过你再用掉最早过期的那一次；
                              用量还不需要重置时不扣次数
   cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost
-                             和上面同名的命令一样，作用于 Codex 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页，
+                             和上面同名的命令一样，作用于 ChatGPT 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页，
                              mail 是邮箱助手：OpenAI 发来的登录验证码复制到剪贴板）}
   cca codex settings         查共享的 ~/.codex/config.toml 里会盖掉每个账号自己设置的配置（接口地址、代理……）；
                              没有 fix（TOML 改写会丢注释）：照它说的手动改
@@ -9335,15 +9335,15 @@ EOF
 EOF
 	cat >&2 <<EOF
 
-Antigravity（Google 的 agy 命令行；账号表 ~/.cca/agy.json，和 Claude、Codex 账号分开记）
-  cca agy [agy 参数]         弹出 Antigravity 账号菜单，选中后启动 agy；cca agy @<账号> [agy 参数] 跳过选择。
+Gemini（Google 的 agy 命令行；账号表 ~/.cca/agy.json，和 Claude、ChatGPT 账号分开记）
+  cca agy [agy 参数]         弹出 Gemini 账号菜单，选中后启动 agy；cca agy @<账号> [agy 参数] 跳过选择。
                              每个账号一个数据目录（--gemini_dir），登录各自独立；~/.gemini 里的会话、记忆、设置、
                              技能、MCP 等所有账号共用。启动前经该账号端口检测出口
   aga [agy 参数]             等于 cca agy：aga @<账号>、aga add、aga ls 等都一样（cca install 时和 cca
-                             一起建在 ~/.local/bin；添加 Antigravity 账号时没有的话也会补上）
-  cca agy add                新增 Antigravity 账号（用 Google 账号登录，${aglogin}）
+                             一起建在 ~/.local/bin；添加 Gemini 账号时没有的话也会补上）
+  cca agy add                新增 Gemini 账号（用 Google 账号登录，${aglogin}）
   cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost
-                             和上面同名的命令一样，作用于 Antigravity 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
+                             和上面同名的命令一样，作用于 Gemini 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
                              福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
                              验证码复制到剪贴板）}；
                              usage 经各账号的端口让 agy 自己查额度（一组组的额度，用了多少、什么时候重置）。
@@ -9408,7 +9408,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              给一台设备发邀请。管设备、账号和节点：devices、grant、revoke、map、node、import（全部用法：cca team help）
   cca devices [账号…] [--json]
                              账号现在连着哪些设备：在用、开着但闲置（10 分钟没动静）、没在用、离线，上次什么时候用
-                             （问它所在的 Team 的服务器；Codex、Antigravity 账号：cca codex devices、cca agy devices）。
+                             （问它所在的 Team 的服务器；ChatGPT、Gemini 账号：cca codex devices、cca agy devices）。
                              这些账号经 cca 用的时候（命令行会话${mac:+、cca app 打开的 App}），${host}也会报告给它走的那台服务器
 
 其它
@@ -9426,7 +9426,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              要一个能读它的 GitHub 令牌（第一次问，存进${KEYSTORE}）。--token：重新输入令牌
   cca update public [--forget]
                              换回公开版，以后从公开仓库自动更新；--forget：顺带删掉存着的令牌
-  cca clients status [--json] 查看桌面客户端和终端工具（Claude Code、Codex、Antigravity）的更新状态（与 cca 自身更新分开）
+  cca clients status [--json] 查看桌面客户端和终端工具（Claude Code、Codex、Gemini）的更新状态（与 cca 自身更新分开）
   cca clients check --force  从官方更新源检查、下载并验证，安装前要确认（允许自动更新时直接装）
   cca clients mode auto|off  开启/关闭 GUI 的自动检查和准备（关掉时允许自动更新也一起关掉）
   cca clients auto-install on|off
@@ -9476,7 +9476,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
                              dock_tidy（设成 false：cca 打开的 Chrome、桌面 App、终端退出后，不去掉程序坞「最近使用的 App」里留下的图标）、
-                             popup（设成 false：cca 启动的 Claude Code、Codex、Antigravity 会话做完了、在等你时不在这台 Mac 上弹通知；
+                             popup（设成 false：cca 启动的 Claude Code、Codex、Gemini 会话做完了、在等你时不在这台 Mac 上弹通知；
                              你自己的 Claude Code 钩子已经弹了的那一种，cca 本来就不弹）、
                              mail（cca mail setup 写的；auto 设成 false：登录时不再自动打开登录邮件里的链接）
 EOF

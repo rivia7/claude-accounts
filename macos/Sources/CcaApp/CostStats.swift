@@ -133,7 +133,7 @@ struct CostStatsContent: View {
                 }
                 table
             } else {
-                Text("没有可折算的账号：还没有 Claude、ChatGPT、Antigravity 官方账号，或已在 config.json 中关闭了折合金额（\"cost\": false）。")
+                Text("没有可折算的账号：还没有 Claude、ChatGPT、Gemini 官方账号，或已在 config.json 中关闭了折合金额（\"cost\": false）。")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

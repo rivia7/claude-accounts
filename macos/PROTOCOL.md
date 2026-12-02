@@ -23,7 +23,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   它的 stdout 只能经内存里的管道读，不能按 `runsToCompletion` 接到文件。
 - `cca codex …` 只在 `hello.tools.codex.enabled` 为真时才能调用：没有 `~/.cca/codex.json` 时运行任何 `cca codex …` 都会把它建出来，
   Team 给这台设备的 Codex 账号随即被自动加进来、分走端口。`cca agy …`（Antigravity）同理，只在 `hello.tools.agy.enabled` 为真时调用。
-- 下文写成 `cca [codex] …` 的命令，Antigravity 账号的前缀是 `agy`（`_gui state` 的 `cli_prefix`）。Antigravity 没有桌面 App 和第三方 API
+- 下文写成 `cca [codex] …` 的命令，Gemini 账号的前缀是 `agy`（`_gui state` 的 `cli_prefix`）。Antigravity 没有桌面 App 和第三方 API
   账号（`tools[].features`，2.2）：`app`、`limit-resets`、`reset`、`add api` 这些它都没有，App 不调（调了 cca 也只回 `fail` 的 `unsupported`）；
   它的 `billing` 打开 Google Builders Hub 的福利页（原来叫 Google 开发者计划的权益页；3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
@@ -94,7 +94,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   App 不给这个开关（旧版 cca 没有 `cost line`）。
 - `mail`：有邮箱助手的 App 入口（账号页的「邮箱」一节，4.11：`cca mail setup [--account]`、`cca _gui mail-list`、`cca mail open --msg`、`cca mail forget`，
   见 2.2 的 `can.mail` / `account.mail`、2.4）。没有这个字段（旧版 cca）时 App 不显示「邮箱」一节、不调这些命令（旧版 cca 没有 `mail list`，`cca mail setup` 会被当成启动账号）。
-- `mail_code`（3.8.1 起）：ChatGPT、Antigravity 的账号也有邮箱助手（登录时 OpenAI、Google 发来的验证码一到，cca 就把它复制到这台 Mac 的剪贴板）：账号的 `can.mail_code`（2.2）、
+- `mail_code`（3.8.1 起）：ChatGPT、Gemini 的账号也有邮箱助手（登录时 OpenAI、Google 发来的验证码一到，cca 就把它复制到这台 Mac 的剪贴板）：账号的 `can.mail_code`（2.2）、
   `cca _gui mail-list --tool codex|agy`（2.4）、`cca codex|agy mail setup|open|forget|trust-forwarder`（4.11），Team 的「信任的转发中转」「收登录邮件的 Gmail」（4.14）也列这两种工具的账号。
   没有这个字段（3.8.0 及更早）时 App 只给 Claude 的账号这些入口（那时的 cca 只认 Claude 的）。
 - `remote`：有远程会话的 App 入口（「远程会话」一页，见 9：`cca remote list --json`、配对、`cca remote attach`）。现在是 1。没有这个字段（旧版 cca）
@@ -175,9 +175,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
       "settings_problems": [], "errors": [], "last": "alice@example.com",
       "accounts": [ "…账号，见下…" ]
     },
-    {"id": "codex", "label": "Codex", "app_label": "ChatGPT App", "cli_prefix": ["codex"], "enabled": false, "bin": null,
+    {"id": "codex", "label": "ChatGPT", "app_label": "ChatGPT App", "cli_prefix": ["codex"], "enabled": false, "bin": null,
      "app": {"installed": false, "path": null}, "chrome": true, "settings_problems": [], "errors": [], "last": null, "accounts": []},
-    {"id": "agy", "label": "Antigravity", "app_label": "", "cli_prefix": ["agy"],
+    {"id": "agy", "label": "Gemini", "app_label": "", "cli_prefix": ["agy"],
      "features": {"app": false, "api": false, "usage": false, "cost": false}, "enabled": false, "bin": null,
      "app": {"installed": false, "path": null}, "chrome": true, "settings_problems": [], "errors": [], "last": null, "accounts": []}
   ]
@@ -186,6 +186,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 
 工具（`tools[]`，顺序固定：claude、codex、agy；`codex.json`、`agy.json` 不存在时 `enabled` 为 false、`accounts` 是空的）：
 
+- `label`：界面上这种工具（这种账号）的叫法：`Claude`、`ChatGPT`、`Gemini`（cca 的提示里「X 账号」的 X 也是它；3.8.14 及以前给 codex、agy 的是 `Codex`、`Antigravity`）。
+  App 用自己的同一套叫法（`Texts.product`），不显示这一项。
 - `features`：这个工具有没有桌面 App（`app`）、第三方 API 账号（`api`）、App 里显示的用量（`usage`：5 小时、本周这些窗口，3.1）、
   折合金额（`cost`）。Claude、Codex 都是 true；Antigravity 有 `usage`（几组额度，3.1 的 `quota_groups`，账号的 `usage` 是缓存里的这些；
   每周用量每组各记一份：账号的 `usage_weeks_groups`）和 `cost`（3.7.2 起；以前是 false）。3.6.10 及以前的 cca 给 Antigravity 的 `usage` 是 false：账号的 `usage` 一直是 null，`can_why.usage`
@@ -265,8 +267,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   第三方 API 账号也可以）；旧版 cca 没有这一项，当作不能。`policy_lock` 3.6.0 起总是 false（以前是能不能请求维护者把节点锁进映射，
   那时的 4.8；接口只加不删，cca 照旧给），App 不读。
   `billing` 是能不能打开控制台的账单页（`cca [codex] billing 账号`，用账号自己的浏览器实例和出口；订阅附带的每月 API 额度和余额只在那里显示，官方没有查询接口，
-  所以 App 只给入口、不显示数字；Antigravity 账号打开的是 Google Builders Hub 的福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）：
-  条件和 `web` 一样（3.8.0-beta.3 以前的 cca 给 Antigravity 账号的总是 false），也走同样的步骤、事件和同意。打开后 cca 把账号的邮箱放进剪贴板（这些登录页不认网址里的邮箱参数），
+  所以 App 只给入口、不显示数字；Gemini 账号打开的是 Google Builders Hub 的福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）：
+  条件和 `web` 一样（3.8.0-beta.3 以前的 cca 给 Gemini 账号的总是 false），也走同样的步骤、事件和同意。打开后 cca 把账号的邮箱放进剪贴板（这些登录页不认网址里的邮箱参数），
   `result` 的说明里会讲；`limit-resets` 也一样，网页版（`web`）不动剪贴板。同样没有对应的 `can_why`：不能就不显示这个入口；旧版 cca 没有这一项，当作不能。
   `limit_resets` 是能不能打开 claude.ai 的用量页（`cca limit-resets 账号`，Claude 账号的重置次数和到期日只在那里显示）：只有 Claude 的账号有，其余条件和 `web` 一样，也没有对应的 `can_why`；旧版 cca 没有这一项，当作不能。
   `devices` 是账号页有没有「设备」一节（3.4）：账号经某台服务器同步（`hub` 不是 null）：Team 给的账号、那个 Team 的服务器这台设备用得了
@@ -275,8 +277,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `cost` 是账号页有没有「折合金额」一节、折合金额页里有没有这一行：Claude、Codex 的官方账号和 Antigravity 的账号（工具的 `features.cost`；Antigravity 3.7.2 起），
   config.json 里没写 `"cost": false`。没登录的也是 true（照样显示以前记下的）。同样没有对应的 `can_why`；旧版 cca 没有这一项，当作没有。
   `mail` 是账号页有没有「邮箱」一节（4.11，邮箱助手；交出去的是登录链接）：只有 Claude 的官方账号、账号表里写了邮箱时为 true（和 `hello.mail` 一起把关）。
-  `mail_code`（3.8.1 起）是 ChatGPT、Antigravity 的官方账号有没有这一节（交出去的是验证码：复制到这台 Mac 的剪贴板）：账号表里写了邮箱时为 true（和 `hello.mail`、`hello.mail_code` 一起把关）；
-  两项不会都是 true。分成两项是因为 3.8.0 的 App 只看 `mail`、交给终端的命令不带工具的前缀：ChatGPT、Antigravity 的账号也报在 `mail` 上的话，那里会当成 Claude 的命令跑。
+  `mail_code`（3.8.1 起）是 ChatGPT、Gemini 的官方账号有没有这一节（交出去的是验证码：复制到这台 Mac 的剪贴板）：账号表里写了邮箱时为 true（和 `hello.mail`、`hello.mail_code` 一起把关）；
+  两项不会都是 true。分成两项是因为 3.8.0 的 App 只看 `mail`、交给终端的命令不带工具的前缀：ChatGPT、Gemini 的账号也报在 `mail` 上的话，那里会当成 Claude 的命令跑。
   同样没有对应的 `can_why`：不能就不显示这一节、不调 `mail` 的命令；旧版 cca 没有这两项，当作没有。
   `custom_proxy` 是能不能给这个账号换上自定义代理（`cca [codex|agy] node use 账号`，提问会话，4.6 的 `node.custom`）：Team 的配置锁定了节点的官方账号是 false，
   别的（包括第三方 API 账号）都是 true。同样没有对应的 `can_why`：不能就不显示这个入口；旧版 cca 没有这一项，当作不能。
@@ -291,8 +293,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   没同步成的原因（给人看的话；成了、不同步的是 null）。旧版 cca 没有这几项：当作不同步。
 - `mail`：这个账号的邮箱助手状态（账号页的「邮箱」一节，4.11；只在 `can.mail` 或 `can.mail_code` 为 true 的账号上有，否则为 null）。只读 config.json 和 Team 的配置、**不碰钥匙串**：
   `configured`：解析得到收登录邮件的 Gmail 了没有（这个账号单独配的覆盖、Team 给的（3.8.0 起），或默认那个）；`user`：那个 Gmail 地址（没配置为 null）；
-  `source`：`account`（这个账号单独配了 Gmail，或者 Team 给了它一个：看 `team_gmail`；单独配的按邮箱记，同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用一份）| `default`（用的是默认那个，三种工具的账号共用）| `null`（没配置）；
-  `auto`：登录时自不自动打开登录邮件里的链接（ChatGPT、Antigravity 的：自不自动把验证码复制到剪贴板）；`gives`（3.8.1 起）：交出去的是什么，`link`（Claude：登录链接）| `code`（ChatGPT、Antigravity：验证码），旧版 cca 没有，当作 `link`；
+  `source`：`account`（这个账号单独配了 Gmail，或者 Team 给了它一个：看 `team_gmail`；单独配的按邮箱记，同一个邮箱的 Claude、ChatGPT、Gemini 账号共用一份）| `default`（用的是默认那个，三种工具的账号共用）| `null`（没配置）；
+  `auto`：登录时自不自动打开登录邮件里的链接（ChatGPT、Gemini 的：自不自动把验证码复制到剪贴板）；`gives`（3.8.1 起）：交出去的是什么，`link`（Claude：登录链接）| `code`（ChatGPT、Gemini：验证码），旧版 cca 没有，当作 `link`；
   `forwarder`：这个账号登记的「信任转发中转」域名（4.11，不安全的开关，默认 null）；Team 给的账号总是 null（照 Team 的配置，见下一项）。
   `team_forwarders`（3.7.11 起；以前的 cca 没有，当作 null）：这个账号是 Team 给的时候是 `{"team": Team 的编号, "team_name": 名字, "domains": [域名…], "local": 域名 | null}`——
   信任哪些转发中转由这个 Team 的配置定（`domains`：给每个账号的加上单独给这个账号的（3.8.0 起，4.14「信任的转发中转」），合起来的一份；`[]` 是一个都不信；每一项也认它的子域名），这台设备上改不了；`local` 是这台设备以前给它登记过、
@@ -333,7 +335,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `usage_weeks_groups`：Antigravity 各组额度的每周用量（账号页每组一节「每周用量 · 组名」，「用量统计」里每组一行）。agy 的额度分几组
   （3.1 的 `quota_groups`），各有各的本周额度和重置时间，cca 每次查到用量时有本周额度的组各记一份（按本周额度那个桶的 `id` 认，组名改了照样接上）。
   只给 agy 的官方账号（没登录的也照样给以前记下的）；别的工具、还没有记录的是 null（旧版 cca 没有这个字段，同样当作 null）；有的话不空，
-  最多 8 组。Antigravity 账号的 `usage_weeks` 恒为 null。
+  最多 8 组。Gemini 账号的 `usage_weeks` 恒为 null。
 
   ```json
   "usage_weeks_groups": [
@@ -956,7 +958,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Antigravity 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Antigravity 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -982,7 +984,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；
   不认识的 `hub_`、`team_` 开头的当 `error`，照 `message` 说。
   可能有好几条，最后一条是最终原因。
-- `terminal`：这一步要在终端里完成（登录之类）。`argv` 是 `cca` 后面的参数（Codex 账号带 `codex`，Antigravity 账号带 `agy`），`display` 是给人看、能直接复制进终端的
+- `terminal`：这一步要在终端里完成（登录之类）。`argv` 是 `cca` 后面的参数（Codex 账号带 `codex`，Gemini 账号带 `agy`），`display` 是给人看、能直接复制进终端的
   完整命令（只有字母数字和 `@%+=:,./_-` 的参数照写，别的加单引号，例如 `cca login '工作(bob@example.com)'`）。
   `code`：`login` | `router_sync` | `router_setup` | `local_setup` | `api_key` | `edit`（账号表有表单改不了的问题：不是 JSON、键写错了）| `hub_deploy`（部署 Team 的同步服务器：服务器只认密钥，这台 Mac 的私钥有密码、或者要用别的私钥，`argv` 是 `team deploy <Team 编号的前 8 位> 目标 -p 端口`；删除 Team 时卸载它的同步服务器也是这个码，`argv` 是 `team leave <Team 编号的前 8 位> 目标 [-p 端口]`；3.5.2 的 cca 部署自己的同步服务器时是 `hub deploy 目标 -p 端口`）。App 能在表单里做的（`router_setup`、`local_setup`，要 `hello.forms`）直接开表单，别的走终端交接。
 
@@ -1169,7 +1171,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `team.mail` | `team mail <Team> <账号> [<Gmail 地址>]`（App 里） | `text`、`secret` | 管理员给 Team 的账号（3.8.1 起三种工具的，以前只有 Claude 的）设收登录邮件的 Gmail（一页问完，4.14「收登录邮件的 Gmail」）：Gmail 地址（校验 gmail，预填写了的、现在的）、它的应用专用密码（校验 `any`，Gmail 的密码带空格）。cca 登录一次核对过才存、发布；Gmail 不认密码、地址不对时带着原因重问，连不上是 `fail` 的 `mail_connect` |
 | `team.mail_address` | `team mail`（终端） | `text` | 终端流程：收登录邮件的 Gmail 地址（预填现在的；地址不对时重问）。App 里用 `team.mail` 一页问完 |
 | `team.mail_password` | `team mail`（终端） | `secret` | 终端流程：这个 Gmail 的应用专用密码（cca 登录一次核对过才存；Gmail 不认时重问）。只经答案管道 |
-| `team.password` | `team password <Team> <工具:邮箱>`（App 里） | `secret`、`secret` | 管理员给 Team 的 ChatGPT、Antigravity 账号设登录密码（3.8.9 起，一页问完，4.14「登录密码」）：登录密码（`pw`）、再输一遍（`pw2`），都校验 `any`。两遍不一样、密码的样子不对（空的、有换行这些控制字符、超过 256 个字节）时带着原因重问；cca 不登录核对，存上、发布 |
+| `team.password` | `team password <Team> <工具:邮箱>`（App 里） | `secret`、`secret` | 管理员给 Team 的 ChatGPT、Gemini 账号设登录密码（3.8.9 起，一页问完，4.14「登录密码」）：登录密码（`pw`）、再输一遍（`pw2`），都校验 `any`。两遍不一样、密码的样子不对（空的、有换行这些控制字符、超过 256 个字节）时带着原因重问；cca 不登录核对，存上、发布 |
 | `team.password_new` | `team password`（终端） | `secret` | 终端流程：登录密码（输入时不显示；空的是取消）。只经答案管道 |
 | `team.password_again` | `team password`（终端） | `secret` | 终端流程：再输一遍（两遍不一样时从 `team.password_new` 重问）。只经答案管道 |
 | `install.team` | `install`（终端，服务器上直连不通时） | `confirm`（默认否） | 有没有 Team 的邀请链接：有就加入（接着 `team.join`，可以留空：先不加入），节点用 Team 的配置带的；没有就粘贴一条自己的代理当出口（`node add` 那一套）。只在终端里问 |
@@ -1198,7 +1200,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `mail.setup` | `[codex\|agy] mail setup [--account]` | `text`、`secret` | 邮箱助手（App 里一页问完，4.11）：收登录邮件的 Gmail 地址（校验 gmail，预填上次的）、应用专用密码（校验 `any`，Gmail 的密码带空格）。cca 登录一次核对过才存进钥匙串；地址 / 密码不对、连不上时带着原因重问 |
 | `mail.address` | `mail setup`（终端） | `text` | 邮箱助手的终端流程：收登录邮件的 Gmail 地址（预填上次的；地址不对、要换地址时重问）。App 里用 `mail.setup` 一页问完 |
 | `mail.password` | `mail setup`（终端） | `secret` | 邮箱助手的终端流程：这个 Gmail 的应用专用密码（cca 登录一次核对过才存进钥匙串；不对时重问）。只经答案管道 |
-| `mail.forwarder` | `[codex\|agy] mail trust-forwarder` | `text` | 「信任转发中转」要信任的中转域名（像 relay.example.com）。问之前 / 之后都有不安全的警告（页面 `message` + 随后的 `consent.mail_trust_forwarder`，4.11）。Claude 的账号，3.8.1 起也有 ChatGPT、Antigravity 的；Team 给的账号不问（`fail` 的 `mail_team`，3.7.11 起） |
+| `mail.forwarder` | `[codex\|agy] mail trust-forwarder` | `text` | 「信任转发中转」要信任的中转域名（像 relay.example.com）。问之前 / 之后都有不安全的警告（页面 `message` + 随后的 `consent.mail_trust_forwarder`，4.11）。Claude 的账号，3.8.1 起也有 ChatGPT、Gemini 的；Team 给的账号不问（`fail` 的 `mail_team`，3.7.11 起） |
 | `remote.pair` | `remote pair` | `code` | 显示配对码的那一页（字段 id 是 `code`，`value` 是配对码 `XXXX-XXXX-XXXX-XXXX`，10 分钟内有效、只能用一次）。**没有要回答的**：另一台机器输入了，cca 自己发 `result` 的 `remote_paired` 退出；过期、服务器那边没成是 `fail`。App 取消（关掉答案管道）时 cca 把后台的配对停掉、告诉服务器作废这个配对码。前面先问 `consent.remote_pair`（4.2） |
 | `remote.pair_web` | `remote pair --web` | `qr`、`code` | 和手机配对的那一页：字段 `url`（`qr`：给 iPhone 上的 cca App 的链接 `cca-remote://pair?v=1&u=服务器的地址&p=证书公钥的指纹…&c=配对码&n=机器名[&t=Team 的名字]`，格式见 docs/dev/ios.md「二维码里的链接」；3.5.3 的 cca 给的是网页端的地址 `https://主机[:端口]/`。App 只管画，不解析）、`code`（配对码，和 `remote.pair` 的一样）。**没有要回答的**，收场、取消和 `remote.pair` 一样。前面先问 `consent.remote_pair`（范围是 `web`） |
 | `remote.code` | `remote join` | `text` | 另一台机器上显示的配对码（16 个字母和数字，大小写、横线随意；空着是取消）。不对、过期、服务器那边没成都是 `fail`（配对码错了不重问：那一头试错几次就作废，要重新显示一个） |
@@ -1237,9 +1239,9 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `router setup`、`local setup` | 工具栏「＋」、分流页（含端口池旧了时的「现在更新」）、失败页的补救按钮、`terminal` 事件 | 提问会话（要 `hello.forms`；旧版 cca 走终端） |
 | `[codex] usage`、`check`、`app`、`web`、`billing`、`limit-resets`、`codex reset`、`router sync`、`update`、`clients`、`gui update` | 各自的按钮 | 无交互命令 + 同意重跑 |
 | `update private [--token]`、`update public [--forget]` | 设置里「更新」一节的「换成私有版…」「换回公开版…」「重新输入令牌…」、私有版收不到更新时窗口顶上的「重新输入令牌…」（要 `hello.edition_switch`；开发模式不给） | `update private` 是提问会话（`update.token`）；`update public` 是无交互命令，先确认（App 自己问）；做完 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App、重新打开 |
-| `[codex\|agy] mail setup [--account]` | 账号页「邮箱」一节的「配置 / 更换」（`mail.team_gmail` 是 null 的账号才有） | 提问会话（`mail.setup`；要 `hello.mail`，ChatGPT、Antigravity 的账号另要 `hello.mail_code`，4.11） |
+| `[codex\|agy] mail setup [--account]` | 账号页「邮箱」一节的「配置 / 更换」（`mail.team_gmail` 是 null 的账号才有） | 提问会话（`mail.setup`；要 `hello.mail`，ChatGPT、Gemini 的账号另要 `hello.mail_code`，4.11） |
 | `[codex\|agy] mail trust-forwarder <账号>` | 「邮箱」一节的「信任转发中转（不安全）」开关（`mail.team_forwarders` 是 null 的账号才有） | 提问会话（`mail.forwarder` + `consent.mail_trust_forwarder`，4.11）；关闭是 `cca mail trust-forwarder <账号> off` |
-| `_gui mail-list [--tool]`、`[codex\|agy] mail open --msg`、`mail forget` | 「邮箱」一节的列表 / 刷新、每封的「在浏览器打开」（ChatGPT、Antigravity 的是「复制验证码」）、「移除」 | 无交互命令（4.11、2.4；`mail open` 进 `launch:` 闸门） |
+| `_gui mail-list [--tool]`、`[codex\|agy] mail open --msg`、`mail forget` | 「邮箱」一节的列表 / 刷新、每封的「在浏览器打开」（ChatGPT、Gemini 的是「复制验证码」）、「移除」 | 无交互命令（4.11、2.4；`mail open` 进 `launch:` 闸门） |
 | `remote list --json` | 「远程会话」页（看得见时每 15 秒一次、「刷新」；要 `hello.remote`，9.1） | 无交互命令 |
 | `remote pair`、`remote join` | 「远程会话」页「已配对的机器」的「显示配对码…」「输入配对码…」 | 提问会话（`consent.remote_pair` + `remote.pair` / `remote.code`，9.2） |
 | `remote pair --web` | 「远程会话」页「已配对的机器」的「和手机配对…」（要 `hello.remote_web`） | 提问会话（`consent.remote_pair` 范围 `web` + `remote.pair_web`，9.2） |
@@ -1268,19 +1270,19 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 ### 4.11 邮箱助手：账号页的「邮箱」一节
 
 要 `hello.mail` 且账号的 `can.mail` 为真（Claude 的官方账号、账号表里写了邮箱：交出去的是登录链接），或者另有 `hello.mail_code` 且账号的 `can.mail_code` 为真
-（3.8.1 起：ChatGPT、Antigravity 的官方账号、写了邮箱：交出去的是 OpenAI、Google 发来的验证码）。账号的 `mail`（2.2）给这一节的状态（走默认 / 单独配 / 没配置、自不自动打开 / 复制）；
+（3.8.1 起：ChatGPT、Gemini 的官方账号、写了邮箱：交出去的是 OpenAI、Google 发来的验证码）。账号的 `mail`（2.2）给这一节的状态（走默认 / 单独配 / 没配置、自不自动打开 / 复制）；
 只读 config.json，不碰钥匙串。各账号默认共用一个 Gmail（默认那个，三种工具的账号共用），也可以单独给某个账号配一个（覆盖默认）。单独配的 Gmail、信任的转发中转按邮箱记：
-同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用一份。登录链接、验证码是一次性凭证，**始终不交给 App**：列表只有元数据和“样子”（验证码只说几位），
-打开由 cca 自己在账号的浏览器里完成，验证码由 cca 自己放进这台 Mac 的剪贴板。ChatGPT、Antigravity 的命令带工具的前缀（`cca codex mail …`、`cca agy mail …`）。
+同一个邮箱的 Claude、ChatGPT、Gemini 账号共用一份。登录链接、验证码是一次性凭证，**始终不交给 App**：列表只有元数据和“样子”（验证码只说几位），
+打开由 cca 自己在账号的浏览器里完成，验证码由 cca 自己放进这台 Mac 的剪贴板。ChatGPT、Gemini 的命令带工具的前缀（`cca codex mail …`、`cca agy mail …`）。
 
-- **配置 / 更换**（`mail setup`）：提问会话（`mail.setup`）。配默认用 `cca mail setup`，给这个账号单独配用 `cca mail setup --account KEY`（ChatGPT、Antigravity 的账号带工具的前缀；配默认时前缀只换说明的话，配的是同一个默认）。一页问 Gmail 地址 + 应用专用密码，
+- **配置 / 更换**（`mail setup`）：提问会话（`mail.setup`）。配默认用 `cca mail setup`，给这个账号单独配用 `cca mail setup --account KEY`（ChatGPT、Gemini 的账号带工具的前缀；配默认时前缀只换说明的话，配的是同一个默认）。一页问 Gmail 地址 + 应用专用密码，
   cca 登录一次核对过才存（这里配的应用专用密码只进这台机器的钥匙串 / 密钥文件，**绝不进 Team 的配置、不经哪台服务器同步**；Team 的管理员给账号设的 Gmail 是另一回事，见下面「Team 给的 Gmail」）；成功发 `result` 的 `mail_ready`，连不上发 `fail` 的 `mail_connect`，存不进发 `keychain_unavailable`。
 - **列表**（`cca _gui mail-list [--tool codex|agy] --account KEY [小时]`，2.4）：这一节展开 / 点刷新时按需拉一次（联网、慢几秒；不随开页自动拉）。每封登录相关邮件给元数据、Gmail 验证、核对结论、
   链接的样子（验证码只说几位）；通过核对的（`openable`）带一个不透明句柄 `msg`。
 - **在浏览器打开**（`cca mail open KEY --msg 文件夹:uid:uidvalidity`）：把句柄原样回传，cca 重新取这封、再核对一遍、在这个账号专属的浏览器里打开里面的登录链接
   （复用登录时那套出口 / 浏览器检查，进 `launch:<tool>:<key>` 闸门）。成功发 `result` 的 `opened`；已经打开过、邮件不在了、没通过核对时退出非 0，原因在 stderr（App 读尾部）。
   打开按钮还要这个工具的 `chrome`（2.2）为真。
-- **复制验证码**（3.8.1 起，ChatGPT、Antigravity 的账号：`cca codex|agy mail open KEY --msg 文件夹:uid:uidvalidity`）：同样把句柄原样回传，cca 重新取这封、再核对一遍，
+- **复制验证码**（3.8.1 起，ChatGPT、Gemini 的账号：`cca codex|agy mail open KEY --msg 文件夹:uid:uidvalidity`）：同样把句柄原样回传，cca 重新取这封、再核对一遍，
   把里面的验证码放进这台 Mac 的剪贴板（经 `pbcopy` 的 stdin，不进命令行、环境变量和日志，也不显示），在登录页上粘贴（⌘V）就行；不开浏览器、不检测出口，用不着 `chrome`。
   成功发 `result` 的 `opened`（`message` 说复制到剪贴板了）；已经用过、邮件不在了、没通过核对时退出非 0，原因在 stderr。登录时盯着 Gmail 的那一路也一样：
   验证码一到就放进剪贴板，开着弹窗时弹一条通知（不带验证码）。
@@ -1424,7 +1426,7 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   不用同意。这个 Team 里没有这个账号是 `team_no_account`（3.8.0 只认 Claude 的账号，写的是别的工具的是 `team_usage`）。导入的文件里给的不登录核对（`detail` 里说一声）。应用专用密码跟着配置加密
   发给拿到这个账号的设备，那台设备的用户读得到它：最好每个账号用一个只收它的登录邮件的 Gmail；移除了设备收不回它已经拿到的密码，要在 Google 那边撤销、建一个新的再设。
   以前的 cca 不认得这一项（那里照它自己配的）；以前的 cca 当管理员发布配置时会把它丢掉，几位管理员要一起更新。
-- **登录密码**（`cca team password <Team> [<账号> [off]]`，3.8.9 起；管理员）：这个 Team 给的 ChatGPT、Antigravity 账号的登录密码（按工具记：同一个邮箱的两种账号各是各的；Claude 账号的登录不用密码）。
+- **登录密码**（`cca team password <Team> [<账号> [off]]`，3.8.9 起；管理员）：这个 Team 给的 ChatGPT、Gemini 账号的登录密码（按工具记：同一个邮箱的两种账号各是各的；Claude 账号的登录不用密码）。
   跟着配置加密发给拿到这个账号的设备，那里登录它时 cca 在它专属的 Chrome 里自动填好、提交（经 macOS 的辅助功能，只填在 `auth.openai.com`、`accounts.google.com` 的登录页上、页面上是这个账号时；
   运行 cca 的终端要被允许用辅助功能，App 里登录用的是系统自带的「终端」）。不写账号是看现在的（只说话；App 读 `team devices --json` 的 `login_passwords`）；写了账号（`工具:邮箱`，像 `agy:bob@example.com`；
   这个 Team 里只有一种用密码登录的账号是这个邮箱时也可以只写邮箱）是给它设：问两遍密码（App 里是提问会话 `team.password` 一页，终端里是 `team.password_new`、`team.password_again`），

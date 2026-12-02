@@ -1,14 +1,14 @@
-# cca：一台 Mac 同时用多个 Claude、ChatGPT、Antigravity 账号
+# cca：一台 Mac 同时用多个 Claude、ChatGPT、Gemini 账号
 
 **中文** | [English](README.en.md)
 
-有好几个 Claude 账号（比如个人号和工作号）？cca 让它们在同一台 Mac 上各用各的：每个账号单独登录、从自己固定的网络出口上网，对话记录、记忆和设置却共用一份。换个账号接着干，不用退出重登，也不会串号。OpenAI 的 Codex（ChatGPT 账号）和 Google 的 Antigravity 也一样。
+有好几个 Claude 账号（比如个人号和工作号）？cca 让它们在同一台 Mac 上各用各的：每个账号单独登录、从自己固定的网络出口上网，对话记录、记忆和设置却共用一份。换个账号接着干，不用退出重登，也不会串号。ChatGPT 账号（OpenAI 的 Codex）和 Gemini 账号（Google 的 agy 命令行）也一样。
 
 ![cca App 的总览：每个账号一张卡片，在用、额度用完、未登录一眼看清（演示数据）](docs/images/overview.png)
 
 ## 它能做什么
 
-- **各自登录**：每个账号有自己的登录，互不影响。终端里的 Claude Code、Codex、Antigravity（`agy`），Claude 和 ChatGPT 的桌面 App，还有网页版（每个账号一个专属的 Chrome 窗口）都支持。
+- **各自登录**：每个账号有自己的登录，互不影响。终端里的 Claude Code、Codex、Gemini（`agy`），Claude 和 ChatGPT 的桌面 App，还有网页版（每个账号一个专属的 Chrome 窗口）都支持。
 - **各走各的出口**：每个账号固定从你指定的代理节点上网，出口 IP 不混用。在家走路由器，出门在外自动改走 cca 自带的代理。
 - **工作资料共用**：对话记录、记忆、设置、技能、插件、MCP，所有账号共用一份。聊到一半换个账号，接着聊。
 - **用量一眼看清**：每个账号 5 小时、本周的额度用了多少、什么时候重置。App 还会提醒你先用本周快重置、还剩不少的账号。
@@ -69,7 +69,7 @@ bash /tmp/cca install --gui    # Linux 上不用 --gui
 
    <img src="docs/images/network.png" width="528" alt="第 2 步：这台 Mac 怎么给账号联网（演示数据）">
 
-3. **添加账号**：先选加哪种账号（Claude Code、Codex 还是 Antigravity；还没装它的命令也能先加，之后在账号页里装），再填登录邮箱，起个别名（可以不填），选一个出口节点。以后再加别的账号，点工具栏的「＋」。
+3. **添加账号**：先选加哪种账号（Claude、ChatGPT 还是 Gemini；还没装它的命令也能先加，之后在账号页里装），再填登录邮箱，起个别名（可以不填），选一个出口节点。以后再加别的账号，点工具栏的「＋」。
 
 加好的账号还没登录：在总览点它的卡片进入账号页，点「登录…」。cca 会开一个终端窗口，并用这个账号专属的 Chrome 打开登录页（邮箱已经填好），照提示登录就行。登录以后，账号页里能看用量和网络出口，点「打开 Claude App」「网页版」「终端」就能用：
 
@@ -77,7 +77,7 @@ bash /tmp/cca install --gui    # Linux 上不用 --gui
 
 App 左下角有「新手教程」，用图文讲每一页怎么看。
 
-**在终端里配置**（`cca install`）：能直连的机器问要不要配置路由器（地址、root 密码、允许用的节点），再添加第一个账号（先选哪种：Claude Code、Codex 还是 Antigravity；还没装它的命令就先问要不要装上）；直连不通的服务器改用 cca 自带的代理，先问有没有 Team 的邀请链接，没有就粘贴你自己的代理。在 Mac 的命令行里第一次用某个账号（`cca @别名`）时，会自动打开它专属的 Chrome 窗口让你登录。
+**在终端里配置**（`cca install`）：能直连的机器问要不要配置路由器（地址、root 密码、允许用的节点），再添加第一个账号（先选哪种：Claude、ChatGPT 还是 Gemini；还没装它的命令就先问要不要装上）；直连不通的服务器改用 cca 自带的代理，先问有没有 Team 的邀请链接，没有就粘贴你自己的代理。在 Mac 的命令行里第一次用某个账号（`cca @别名`）时，会自动打开它专属的 Chrome 窗口让你登录。
 
 ## 日常使用
 
@@ -112,12 +112,12 @@ App 左下角有「新手教程」，用图文讲每一页怎么看。
 | 打开图形界面（没装就先装上） | `cca gui` |
 | 看全部命令 | `cca help` |
 
-**Codex 和 Antigravity** 的用法一样，前面加 `codex` 或 `agy`，也可以用简写 `cxa`、`aga`：
+**ChatGPT、Gemini 账号**的用法一样，前面加 `codex` 或 `agy`，也可以用简写 `cxa`、`aga`：
 
 ```sh
 cca codex add     # 添加 ChatGPT 账号（Codex）
 cxa @工作         # 用这个账号启动 codex（cxa 就是 cca codex）
-cca agy add       # 添加 Google 账号（Antigravity）
+cca agy add       # 添加 Gemini 账号（Google 账号）
 aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 ```
 
@@ -127,12 +127,12 @@ aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 - **桌面 App 多开**：`cca app 工作` 用这个账号自己的资料和出口打开 Claude App，`cca codex app 工作` 打开 ChatGPT App。cca 还会在 `~/Applications` 里给每个账号放一个启动器（比如「Claude 工作」），从启动台、聚焦搜索里也能打开。你原来的 App 不受影响。
 - **出门在外**：连不上路由器时，cca 自动改走自带的代理（mihomo 内核），每个账号照样走自己的节点，不改系统代理和 DNS。可以出门前先运行 `cca local setup` 配好，第一次在外面启动时 cca 也会问。在家里打开的 Claude Code、网页版和 App 走的是路由器，出门后要关掉，用 cca 重新打开。
 - **用自己的代理**：买了静态 IP 这类代理，运行 `cca node use 工作` 粘贴链接，这个账号就改走它（Team 固定了节点的账号除外）。用着路由器的话，要重启一次 OpenClash / ShellCrash 才用得上（约 20 秒），cca 会先问你。
-- **用量统计和折合金额**：App 里能看 Claude、ChatGPT、Antigravity 账号最近 12 周每周用了多少额度（Antigravity 的额度分几组，每组各算各的）；还能把每个账号用掉的 token 按官方 API 的价格折成美元，看哪个账号用得多（只是折算，不是实际花费）。Codex 的自动审查（`codex-auto-review`）官方没有公开价格，默认按 GPT-6 Luna 的价格估算，可以在 App 的设置、iPhone 的远程管理里或者用 `cca cost review` 换成别的模型。用 cca 启动的 Claude Code、Antigravity 在状态栏里显示这次会话折合多少钱（Claude Code 的还有 5 小时和每周的额度用了多少；你自己设的状态栏接在后面），Codex 的底栏带上 5 小时和每周的额度、金额在 App 和 iPhone 上看；不要就运行 `cca cost line off`。App 和 iPhone 上正在用的账号、远程会话里的每个会话也带着这个金额。在终端里运行 `cca cost`（Codex、Antigravity 的是 `cca codex cost`、`cca agy cost`）也能看：每个账号、每个模型用了多少次请求、多少 token（输入、输出、缓存读、缓存写），折合多少钱；`--days` 按天看，`--json` 给脚本用。App（显示细节时）和 iPhone 上也写着每一周、每个模型的 token。每个会话各花了多少也能看：App 侧栏「折合金额」下面的「会话用量」按 Claude、ChatGPT、Antigravity 分组列着这台 Mac 上近 30 天的会话（哪个账号、在哪个目录、多少钱，点一个看 token 和模型；这里只是用量的记录，接入正在运行的会话在「远程会话」），iPhone 上在折合金额页点「会话用量」，看各台电脑近 14 天的，终端里是 `cca cost sessions`（`cca codex cost sessions`、`cca agy cost sessions`）；会话只记在那台电脑上，不和别的设备同步。
+- **用量统计和折合金额**：App 里能看 Claude、ChatGPT、Gemini 账号最近 12 周每周用了多少额度（Gemini 的额度分几组，每组各算各的）；还能把每个账号用掉的 token 按官方 API 的价格折成美元，看哪个账号用得多（只是折算，不是实际花费）。Codex 的自动审查（`codex-auto-review`）官方没有公开价格，默认按 GPT-6 Luna 的价格估算，可以在 App 的设置、iPhone 的远程管理里或者用 `cca cost review` 换成别的模型。用 cca 启动的 Claude Code、Gemini 在状态栏里显示这次会话折合多少钱（Claude Code 的还有 5 小时和每周的额度用了多少；你自己设的状态栏接在后面），Codex 的底栏带上 5 小时和每周的额度、金额在 App 和 iPhone 上看；不要就运行 `cca cost line off`。App 和 iPhone 上正在用的账号、远程会话里的每个会话也带着这个金额。在终端里运行 `cca cost`（ChatGPT、Gemini 账号的是 `cca codex cost`、`cca agy cost`）也能看：每个账号、每个模型用了多少次请求、多少 token（输入、输出、缓存读、缓存写），折合多少钱；`--days` 按天看，`--json` 给脚本用。App（显示细节时）和 iPhone 上也写着每一周、每个模型的 token。每个会话各花了多少也能看：App 侧栏「折合金额」下面的「会话用量」按 Claude、ChatGPT、Gemini 分组列着这台 Mac 上近 30 天的会话（哪个账号、在哪个目录、多少钱，点一个看 token 和模型；这里只是用量的记录，接入正在运行的会话在「远程会话」），iPhone 上在折合金额页点「会话用量」，看各台电脑近 14 天的，终端里是 `cca cost sessions`（`cca codex cost sessions`、`cca agy cost sessions`）；会话只记在那台电脑上，不和别的设备同步。
 - **远程会话**：运行 `cca remote on` 之后，在终端里启动的会话不怕终端关掉、SSH 断开，用 `cca remote attach` 接回去（离开时先按 `Ctrl-\` 再按 `d`）。同一个 Team 里的两台机器配对（`cca remote pair` / `cca remote join`）以后，还能在另一台上接着用：经 Team 的服务器中转，内容两头加密，服务器看不到。在 iPhone 上的 cca App、配对过的另一台机器上还能照这台机器上的模板新建会话、起的时候挑用这台机器上的哪个账号（`cca remote template add` 建模板，`cca remote allow 手机或者那台机器的名字 launch on` 打开；那台机器上用 `cca remote launch`）。iPhone 上的 cca App 还能远程管理这台机器：让它马上查一次用量、统计折合金额、开关远程会话和状态栏里的本次金额，改账号的别名（也能改回 Team 给的）、先后，用掉 ChatGPT 账号重置额度的机会（`cca remote allow 手机的名字 manage on` 打开）。Mac 上在 App 的「远程会话」页里操作。
-- **做完了、在等你的通知**：cca 启动的 Claude Code、Codex、Antigravity 会话做完一轮、要你确认时，这台 Mac 上弹一个通知（不要的话在 `~/.cca/config.json` 里写 `"popup": false`；你自己在 Claude Code 的钩子里已经弹了的那一种，cca 不再弹）。会话放在远程会话里时，这些也推给接着它的另一台机器和手机。
+- **做完了、在等你的通知**：cca 启动的 Claude Code、Codex、Gemini 会话做完一轮、要你确认时，这台 Mac 上弹一个通知（不要的话在 `~/.cca/config.json` 里写 `"popup": false`；你自己在 Claude Code 的钩子里已经弹了的那一种，cca 不再弹）。会话放在远程会话里时，这些也推给接着它的另一台机器和手机。
 - **Linux 服务器**：用同一行命令安装（x86_64 或 arm64，要 OpenSSH 8.1 以上，缺别的会告诉你怎么装），用命令行。直连不通的服务器用 cca 自带的代理。登录时 `cca login 工作` 会给出一行命令，在 Mac 上运行它打开登录页，再把验证码贴回服务器。
-- **邮箱助手**（只在 Mac 上）：把各个账号的邮箱转发到同一个 Gmail，运行 `cca mail setup`（要 Gmail 的应用专用密码，只读不改）。登录时登录邮件一到，cca 就照它做：Claude 账号的，在这个账号的 Chrome 里打开里面的链接；ChatGPT、Antigravity 账号的，把 OpenAI、Google 发来的验证码复制到剪贴板，在登录页上粘贴就行（`cca codex mail …`、`cca agy mail …`）。Team 的管理员也可以给 Team 的账号各定一个 Gmail（`cca team mail`），拿到这个账号的设备照它收，不用各自配置。
-- **客户端更新**：App 的「客户端更新」页检查 Claude、ChatGPT 桌面 App 和 Claude Code、Codex、Antigravity 的新版本，验过签名、你确认以后再装。
+- **邮箱助手**（只在 Mac 上）：把各个账号的邮箱转发到同一个 Gmail，运行 `cca mail setup`（要 Gmail 的应用专用密码，只读不改）。登录时登录邮件一到，cca 就照它做：Claude 账号的，在这个账号的 Chrome 里打开里面的链接；ChatGPT、Gemini 账号的，把 OpenAI、Google 发来的验证码复制到剪贴板，在登录页上粘贴就行（`cca codex mail …`、`cca agy mail …`）。Team 的管理员也可以给 Team 的账号各定一个 Gmail（`cca team mail`），拿到这个账号的设备照它收，不用各自配置。
+- **客户端更新**：App 的「客户端更新」页检查 Claude、ChatGPT 桌面 App 和 Claude Code、Codex、Gemini（`agy`）的新版本，验过签名、你确认以后再装。
 
 ## Team
 
@@ -144,13 +144,13 @@ Team 是一组设备加一份配置：用哪些账号、每个账号走哪个节
   1. 运行 `cca team new 名字`（App 里是「新建 Team…」），这台设备就是管理员；
   2. 把它的同步服务器部署到一台 Linux 云服务器上：`cca team deploy 名字 root@服务器`，再在云服务商的安全组里放行它最后列出的端口。没有服务器的话，`cca team hosted 名字` 带你部署到托管平台 Railway（这种不给远程会话做中转）；
   3. 给每台设备发邀请：`cca team invite 名字 设备名`。邀请链接就是那台设备的密钥，像密码一样私下发，别贴到群里。
-- **登录密码**（在 Mac 上自动填）：管理员可以给 Team 的 ChatGPT、Antigravity 账号设登录密码（`cca team password 名字 工具:邮箱`，App 里是 Team 的「登录密码」那一块）。拿到这个账号的 Mac 登录它时，cca 在它专属的 Chrome 里把密码填好、提交（Antigravity 登录完的授权码也自己接住，不用贴）；运行 cca 的终端要在「系统设置 › 隐私与安全性 › 辅助功能」里允许。密码会到每台拿到这个账号的设备上：只把账号给信得过的设备。
+- **登录密码**（在 Mac 上自动填）：管理员可以给 Team 的 ChatGPT、Gemini 账号设登录密码（`cca team password 名字 工具:邮箱`，App 里是 Team 的「登录密码」那一块）。拿到这个账号的 Mac 登录它时，cca 在它专属的 Chrome 里把密码填好、提交（Gemini 登录完的授权码也自己接住，不用贴）；运行 cca 的终端要在「系统设置 › 隐私与安全性 › 辅助功能」里允许。密码会到每台拿到这个账号的设备上：只把账号给信得过的设备。
 - 服务器上存的是密文，看不到邮箱、登录、key 和配置的内容；它只看得到设备名、公网 IP、开着几个会话这类信息。
 - 全部用法：`cca team help`。
 
 ## 安全吗
 
-- **不碰登录凭证**：登录由 Claude Code、Codex、Antigravity 自己完成、自己保存。cca 不保存、不转发登录凭证，也不碰用来访问的 token，只读出登录的邮箱和套餐，核对登录的是不是这个账号。查用量也是让它们自己去查，不发消息、不耗额度。
+- **不碰登录凭证**：登录由 Claude Code、Codex、Gemini（`agy`）自己完成、自己保存。cca 不保存、不转发登录凭证，也不碰用来访问的 token，只读出登录的邮箱和套餐，核对登录的是不是这个账号。查用量也是让它们自己去查，不发消息、不耗额度。
 - **密码和 key**：路由器密码只用一次，不保存。第三方 API 的 key 存在钥匙串里（Linux 上是只有你能读的文件），不出现在命令行参数和环境变量里。
 - **启动前检查**：
   - 出口在服务商不支持的地区（比如中国大陆、香港）时直接停下；

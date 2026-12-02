@@ -759,13 +759,13 @@ mod tests {
         }
         assert_eq!(answer(&all(None), Some(1), &odd).str("code").as_deref(), Some("host_consent"));
         // 做完了：cca 说的那句，有这次没改成的接在后面（邮箱只留 @ 前面那一截）
-        let mut ok = said(Some(("alias_invalid", "有 1 个账号这次没改：Codex 账号 客厅-1（dave@example.com）")), None);
+        let mut ok = said(Some(("alias_invalid", "有 1 个账号这次没改：ChatGPT 账号 客厅-1（dave@example.com）")), None);
         ok.done = Some("2 个账号的别名改回了 Team 给的".into());
         let d = answer(&all(Some("0123456789abcdef")), Some(0), &ok);
         assert_eq!(d.get("ok").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(
             d.str("text").as_deref(),
-            Some("2 个账号的别名改回了 Team 给的；有 1 个账号这次没改：Codex 账号 客厅-1（dave）")
+            Some("2 个账号的别名改回了 Team 给的；有 1 个账号这次没改：ChatGPT 账号 客厅-1（dave）")
         );
         assert!(answer(&Op::Cost, Some(0), &ok).get("text").is_none(), "别的只说做了");
         let mut line = said(None, None);

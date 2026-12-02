@@ -118,7 +118,7 @@ fn pw_account(config: &Dict, t: &Team, sel: &str) -> Result<(&'static Tool, Stri
     let has = |x: &Tool, e: &str| accounts.dict(x.name).is_some_and(|m| m.has(e));
     let none = |e: &str| ("no_account", format!("「{}」里没有账号 {e}（cca team devices {} --json 看有哪些）", t.name, &t.id[..8]));
     let no_pw = |x: &Tool| {
-        ("unsupported", format!("{} 账号的登录不用密码（登录邮件里的链接）：登录密码只给 ChatGPT、Antigravity 账号设", x.label))
+        ("unsupported", format!("{} 账号的登录不用密码（登录邮件里的链接）：登录密码只给 ChatGPT、Gemini 账号设", x.label))
     };
     if let Some((x, e)) = sel.split_once(':').and_then(|(n, e)| tools().iter().find(|x| x.name == n).map(|x| (x, e.trim()))) {
         if !has(x, e) {

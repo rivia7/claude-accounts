@@ -1204,7 +1204,7 @@ fn alias_per_tool(t: &mut Ctx) {
     );
     let said = apply(&["claude", "codex"]);
     assert!(
-        said.contains("按「测试组」的配置把 Codex 账号 team-2（carol@example.com） 的别名改成 测试组-1"),
+        said.contains("按「测试组」的配置把 ChatGPT 账号 team-2（carol@example.com） 的别名改成 测试组-1"),
         "没有记录的旧编号跟着换：{said}"
     );
     let claude_table = obj! { "alice(alice@example.com)" => "US-A", "测试组-1(bob@example.com)" => "US-B" };
@@ -1237,7 +1237,7 @@ fn alias_per_tool(t: &mut Ctx) {
         "Claude 里的 alice 不碍事"
     );
     m.ok(&["team-sync"]);
-    assert_in("按「测试组」的配置把 Codex 账号 测试组-2（bob@example.com） 的别名改成 alice", &apply(&["claude", "codex"]));
+    assert_in("按「测试组」的配置把 ChatGPT 账号 测试组-2（bob@example.com） 的别名改成 alice", &apply(&["claude", "codex"]));
     assert_eq!(
         tables(),
         list![&claude_table, obj! { "测试组-1(carol@example.com)" => "US-A", "alice(bob@example.com)" => "US-A" }]
@@ -1289,7 +1289,7 @@ fn alias_per_tool(t: &mut Ctx) {
     );
     let said = apply(&["claude", "codex"]);
     assert_in("按「新组」的配置把 Claude 账号 测试组-2（bob@example.com） 的别名改成 新组-2", &said);
-    assert_in("按「新组」的配置把 Codex 账号 测试组-1（carol@example.com） 的别名改成 新组-1", &said);
+    assert_in("按「新组」的配置把 ChatGPT 账号 测试组-1（carol@example.com） 的别名改成 新组-1", &said);
     assert_eq!(
         tables(),
         list![
@@ -1821,7 +1821,7 @@ fn alias_reset(t: &mut Ctx) {
     assert_eq!(
         lines(&m, &["alias-reset", "teams"]),
         [
-            "2\tClaude 账号 小王（bob@example.com）、Codex 账号 测试组-1（carol@example.com）".to_string(),
+            "2\tClaude 账号 小王（bob@example.com）、ChatGPT 账号 测试组-1（carol@example.com）".to_string(),
             format!("{tid}\t测试组\t2"),
             format!("{tid2}\t设计 组\t2"),
         ]
@@ -1842,7 +1842,7 @@ fn alias_reset(t: &mut Ctx) {
         [
             "1\t1\t1",
             ">\tClaude 账号 小王（bob@example.com） → b3",
-            "!\tCodex 账号 测试组-1（carol@example.com）：「设计组-1」已经是 设计组-1（yan@example.com） 的别名",
+            "!\tChatGPT 账号 测试组-1（carol@example.com）：「设计组-1」已经是 设计组-1（yan@example.com） 的别名",
         ]
     );
     assert_eq!(lines(&m, &["alias-reset", "plan", tid2]), plan, "再算一次，编号一样");
@@ -1946,7 +1946,7 @@ fn mail_forwarders(t: &mut Ctx) {
     if cfg!(target_os = "macos") {
         let said = team_apply(&c);
         assert_in(
-            "按「测试组」的配置，它给的 Codex 账号信任转发中转 b.example.net、relay.example.com（不安全：经它转来、标注来自 OpenAI 的登录邮件也会认",
+            "按「测试组」的配置，它给的 ChatGPT 账号信任转发中转 b.example.net、relay.example.com（不安全：经它转来、标注来自 OpenAI 的登录邮件也会认",
             &said,
         );
         assert_not_in("Claude 账号", &said);
@@ -2432,15 +2432,15 @@ fn login_passwords(t: &mut Ctx) {
     assert_eq!(code(&admin, &["team-password", tid, "carol@example.com"]), "ambiguous");
     assert_eq!(
         lines(&admin, &["team-password", tid, "agy:Carol@Example.com"]),
-        [tid, "测试组", "agy\tcarol@example.com\t0\tAntigravity\taccounts.google.com"]
+        [tid, "测试组", "agy\tcarol@example.com\t0\tGemini\taccounts.google.com"]
     );
     assert_eq!(
         lines(&admin, &["team-password", tid, "Dave@example.com"])[2],
-        "agy\tdave@example.com\t0\tAntigravity\taccounts.google.com"
+        "agy\tdave@example.com\t0\tGemini\taccounts.google.com"
     );
     assert_eq!(
         lines(&admin, &["team-password", tid, "codex:carol@example.com"])[2],
-        "codex\tcarol@example.com\t0\tCodex\tauth.openai.com"
+        "codex\tcarol@example.com\t0\tChatGPT\tauth.openai.com"
     );
     assert_eq!(code(&admin, &["team-password", tid, "dave@example.com", "on"]), "usage");
     assert_eq!(code(&m, &["team-password", tid]), "not_admin");
@@ -2454,7 +2454,7 @@ fn login_passwords(t: &mut Ctx) {
     // 存上：只发给拿到 dave 的两台（建 Team 的这台和 m）；名单里只有邮箱
     let r = set("agy:dave@example.com", " Google pw 1 \n");
     assert_eq!((r.code, r.out.as_str()), (0, "测试组\nagy\ndave@example.com\n2\n"), "{}", r.err);
-    assert_eq!(lines(&admin, &["team-password", tid]), [tid, "测试组", "agy\tdave@example.com\tAntigravity"]);
+    assert_eq!(lines(&admin, &["team-password", tid]), [tid, "测试组", "agy\tdave@example.com\tGemini"]);
     assert_eq!(devices(&admin, tid)["login_passwords"], obj! { "codex" => list![], "agy" => list!["dave@example.com"] });
     assert_not_in("Google pw", &admin.ok(&["team-devices", tid, "--json"]));
     let r = set("agy:dave@example.com", " Google pw 1 ");
@@ -2539,7 +2539,7 @@ fn login_passwords(t: &mut Ctx) {
     put(&f, &j);
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
     let said = ck[8..].join("\n");
-    assert_in("Antigravity dave@example.com 的登录密码：设上（登录时在专属的 Chrome 里自动填）", &said);
+    assert_in("Gemini dave@example.com 的登录密码：设上（登录时在专属的 Chrome 里自动填）", &said);
     assert_in("! 登录密码这里不核对", &said);
     assert_not_in("pw 2", &ck.join("\n"));
     assert_not_in("pw 1", &ck.join("\n"));
@@ -2554,7 +2554,7 @@ fn login_passwords(t: &mut Ctx) {
     assert_eq!(lines(&admin, &["team-map", tid, "agy", "dave@example.com", "US-B"]).len(), 1);
     assert_eq!(
         lines(&admin, &["team-password", tid, "agy:dave@example.com"])[2],
-        "agy\tdave@example.com\t0\tAntigravity\taccounts.google.com"
+        "agy\tdave@example.com\t0\tGemini\taccounts.google.com"
     );
     // 以前的 cca 当管理员去掉账号时不清给它的（不认得这一项）：留下的不算，这个账号加回来也不带（管理员的命令读配置时先去掉，存盘时一起写回）
     lines(&admin, &["team-map", tid, "agy", "dave@example.com", "-"]);
@@ -3446,7 +3446,7 @@ fn config_file(t: &mut Ctx) {
             "加 1 个账号：Claude dave@example.com（US-A）",
             "去掉 1 个账号：Claude alice@example.com（各台设备上收起来，登录留着）",
             "换节点：Claude bob@example.com：US-B → US-E",
-            "改别名：Codex carol@example.com：测试组-1 → 小李",
+            "改别名：ChatGPT carol@example.com：测试组-1 → 小李",
             "锁定别名（各台设备上照 Team 给的别名用，自己改不了）",
         ]
     );
@@ -3561,8 +3561,8 @@ fn new_with_accounts(t: &mut Ctx) {
             "claude\tClaude\told@example.com\tteam-7\t-\tUS-D",
             "claude\tClaude\talice@example.com\talice\t测试组\tUS-A",
             "claude\tClaude\tbob@example.com\t测试组-1\t测试组\tUS-B",
-            "codex\tCodex\tcarol@example.com\t-\t测试组\tUS-A",
-            "codex\tCodex\tcx@example.com\tcx\t-\tUS-B",
+            "codex\tChatGPT\tcarol@example.com\t-\t测试组\tUS-A",
+            "codex\tChatGPT\tcx@example.com\tcx\t-\tUS-B",
         ]
     );
     for (chosen, want) in [

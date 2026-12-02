@@ -290,7 +290,7 @@ enum Texts {
             return others ? "给每个账号的：不信任（只有下面单独设了的账号信任转发中转）" : "不信任：这个 Team 给的账号只认直签的登录邮件（Anthropic、OpenAI、Google 自己签名的）"
         }
         let it = domains.count > 1 ? "它们" : "它"
-        return "信任 \(domains.joined(separator: "、"))（不安全）：经\(it)转来、标着来自 Anthropic、OpenAI、Google 的登录邮件也会认（Claude 的登录链接会打开，ChatGPT、Antigravity 的验证码会复制到剪贴板）。各台设备上都关不掉"
+        return "信任 \(domains.joined(separator: "、"))（不安全）：经\(it)转来、标着来自 Anthropic、OpenAI、Google 的登录邮件也会认（Claude 的登录链接会打开，ChatGPT、Gemini 的验证码会复制到剪贴板）。各台设备上都关不掉"
     }
 
     /// 「信任的转发中转」里单独给一个账号的那一行（cca 3.8.0 起，`team devices --json` 的 `account_forwarders`）：这个账号信任的是上面给
@@ -404,12 +404,12 @@ enum Texts {
         return title + " · " + last
     }
 
-    /// 会话里跑的是哪个命令行工具（这里说的是终端里的工具，不是账号的品牌）
+    /// 会话里跑的是哪个命令行工具（这里说的是终端里的工具：Claude Code、Codex；agy 的照账号的叫法写 Gemini）
     static func cliProduct(_ tool: ToolID) -> String {
         switch tool {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
-        case .agy: return "Antigravity"
+        case .agy: return "Gemini"
         default: return tool.rawValue
         }
     }
@@ -542,7 +542,7 @@ enum Texts {
         switch tool {
         case .claude: return "Claude"
         case .codex: return "ChatGPT"
-        case .agy: return "Antigravity"
+        case .agy: return "Gemini"
         default: return tool.rawValue
         }
     }
@@ -566,7 +566,7 @@ enum Texts {
         case .noChrome: return "未安装 Google Chrome：网页版需要经账号的出口打开"
         case .notLoggedIn: return "未登录，无法查询用量"
         case .toolMissing: return "未安装 \(cliCommand(tool)) 命令"
-        case .unsupported: return tool == .agy ? "Antigravity 账号没有桌面 App" : "这种账号没有这个功能"
+        case .unsupported: return tool == .agy ? "Gemini 账号没有桌面 App" : "这种账号没有这个功能"
         default: return "暂不可用"
         }
     }
@@ -765,7 +765,7 @@ enum Texts {
         switch d {
         case .claude: return "Claude 账号"
         case .chatgpt: return "ChatGPT 账号"
-        case .antigravity: return "Antigravity 账号"
+        case .antigravity: return "Gemini 账号"
         case .contractors: return "第三方 API 账号"
         }
     }
@@ -784,7 +784,7 @@ enum Texts {
 
     /// App 里不显示用量的工具（`features.usage` 是 false：3.6.10 及以前的 cca 给 Antigravity 的），用量那一节说去哪里看
     static func noUsage(_ tool: ToolID) -> String {
-        tool == .agy ? "当前版本的 cca 还不能在 App 中显示 Antigravity 的额度：请更新 cca，或在终端运行 cca agy usage 查看。" : "这种账号没有可查询的用量接口。"
+        tool == .agy ? "当前版本的 cca 还不能在 App 中显示 Gemini 的额度：请更新 cca，或在终端运行 cca agy usage 查看。" : "这种账号没有可查询的用量接口。"
     }
 
     /// 读屏念的套餐：“Ultra 套餐”。套餐照 cca 给的原名（Pro、Max、Plus……），档位不起中文的叫法：界面上靠徽章前面小徽记的样子区分。
@@ -805,10 +805,10 @@ enum Texts {
 
     /// 额度的通知（UsageAlerts，CcaApp 的 UsageNotifier 弹）：和手机上的一样（CcaRemoteKit 的 UsageText.note）。标题「额度用完了」、
     /// 正文「5 小时的额度用完了，16:00 恢复」（重置时间不知道、已经过了的不说几点）；恢复的「额度恢复了」「5 小时的额度恢复了，可以接着用了」。
-    /// 副标题是哪个账号：「工作 · Claude Code」
+    /// 副标题是哪个账号：「工作 · Claude」（工具照账号的叫法：Claude、ChatGPT、Gemini，和 status.rs 写的 label 一样）
     static func usageNote(_ n: UsageAlerts.Note, now: Double, calendar: Calendar = .current) -> (title: String, subtitle: String, body: String) {
         let w = n.window == .fiveHour ? "5 小时" : "本周"
-        let who = n.name + " · " + cliProduct(n.account.tool)
+        let who = n.name + " · " + product(n.account.tool)
         switch n.event {
         case .usedUp:
             let when = n.resetsEpoch.flatMap { $0 > now ? "，" + backTime(epoch: $0, now: now, calendar: calendar) + " 恢复" : nil } ?? ""

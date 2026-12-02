@@ -48,7 +48,7 @@ struct TeamsCard: View {
                         }
                         if model.aliasResetAvailable {
                             SectionAction("恢复默认别名…", systemImage: "arrow.uturn.backward") { model.resetAllAliases() }
-                                .help("把 Team 给了别名的账号（Claude、ChatGPT、Antigravity 的）都改回 Team 给的别名，以后跟着 Team 改：先列出要改的，问过再改；有账号在几个 Team 里都有别名时先问优先用哪个")
+                                .help("把 Team 给了别名的账号（Claude、ChatGPT、Gemini 的）都改回 Team 给的别名，以后跟着 Team 改：先列出要改的，问过再改；有账号在几个 Team 里都有别名时先问优先用哪个")
                         }
                         SectionAction("新建 Team…", systemImage: "plus") { model.newTeam() }
                             .help("在这台 Mac 上创建一个 Team，这台 Mac 就是管理员（根密钥只保存在这台 Mac 上）。创建后部署同步服务器，再邀请其他设备")
@@ -527,7 +527,7 @@ private struct TeamPasswordBlock: View {
                     .controlSize(.regular)
                     .fixedSize()
                     .disabled(busy)
-                    .help("给这个 Team 的一个 ChatGPT、Antigravity 账号设登录密码：拿到这个账号的设备登录它时，在它专属的 Chrome 里自动填好、提交")
+                    .help("给这个 Team 的一个 ChatGPT、Gemini 账号设登录密码：拿到这个账号的设备登录它时，在它专属的 Chrome 里自动填好、提交")
                 }
             }
             if rows.isEmpty {

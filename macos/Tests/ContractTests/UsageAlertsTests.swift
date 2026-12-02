@@ -65,7 +65,7 @@ func usageAlertsTests() {
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(identifier: "UTC")!
     let used = Texts.usageNote(n, now: t0, calendar: utc)
-    check("字：用完了", used.title == "额度用完了" && used.subtitle == "a@example.com · Claude Code"
+    check("字：用完了", used.title == "额度用完了" && used.subtitle == "a@example.com · Claude"
           && used.body == "5 小时的额度用完了，\(Texts.clock(t0 + 3600, calendar: utc)) 恢复", "\(used)")
     let week = UsageAlerts.Note(event: .usedUp, account: a.ref, stable: a.stableID, name: "工作", window: .week, resetsEpoch: t0 + 86400)
     check("字：本周的、明天恢复", Texts.usageNote(week, now: t0, calendar: utc).body == "本周的额度用完了，明天 \(Texts.clock(t0 + 86400, calendar: utc)) 恢复")

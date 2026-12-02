@@ -273,12 +273,12 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         if let account {
             return Handoff(arguments: account.tool.defaultPrefix + ["mail", "setup", "--account", account.key],
                            title: "为这个账号单独配置邮箱",
-                           message: "填收它的登录邮件的 Gmail 地址和应用专用密码（只给这个账号用，覆盖默认；同一个邮箱的 Claude、ChatGPT、Antigravity 账号共用）。应用专用密码只存进这台 Mac 的钥匙串。",
+                           message: "填收它的登录邮件的 Gmail 地址和应用专用密码（只给这个账号用，覆盖默认；同一个邮箱的 Claude、ChatGPT、Gemini 账号共用）。应用专用密码只存进这台 Mac 的钥匙串。",
                            inApp: true, needsForms: true)
         }
         return Handoff(arguments: tool.defaultPrefix + ["mail", "setup"],
                        title: "配置默认邮箱",
-                       message: "填收登录邮件的 Gmail 地址和应用专用密码（Claude、ChatGPT、Antigravity 的账号默认共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。应用专用密码只存进这台 Mac 的钥匙串。",
+                       message: "填收登录邮件的 Gmail 地址和应用专用密码（Claude、ChatGPT、Gemini 的账号默认共用）。各账号把邮箱转发到这个 Gmail，cca 按收件人认是哪个账号。应用专用密码只存进这台 Mac 的钥匙串。",
                        inApp: true, needsForms: true)
     }
 

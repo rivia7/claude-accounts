@@ -20,7 +20,7 @@ struct UsageStatsPage: View {
                 VStack(alignment: .leading, spacing: 26) {
                     header(lines, now: now)
                     TipCard(id: .usageStats, title: "这一页怎么看",
-                            message: "每个账号一行（Antigravity 的每组额度各一行），一根竖条代表一周：填得越满用得越多，填满表示这一周的额度已用完；灰色的那一周最后一天没有数据，实际可能更多。"
+                            message: "每个账号一行（Gemini 的每组额度各一行），一根竖条代表一周：填得越满用得越多，填满表示这一周的额度已用完；灰色的那一周最后一天没有数据，实际可能更多。"
                                 + "右边是平均每周的用量、用完的周数、不到一半的周数，以及本周至今的用量。点击一行查看这个账号的详情。")
                     if model.state == nil {
                         HStack(spacing: 8) {
@@ -28,7 +28,7 @@ struct UsageStatsPage: View {
                             Text("正在读取账号…").foregroundStyle(.secondary)
                         }
                     } else if accounts.isEmpty {
-                        Text("还没有 Claude、ChatGPT、Antigravity 账号。第三方 API 账号没有订阅的额度，不在这里统计。")
+                        Text("还没有 Claude、ChatGPT、Gemini 账号。第三方 API 账号没有订阅的额度，不在这里统计。")
                             .foregroundStyle(.secondary)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {

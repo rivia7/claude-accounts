@@ -459,7 +459,7 @@ mod tests {
                 "id 应该是不含空格、引号和 @ 的一串文字（改别名时别动它）",
             ]
         );
-        assert_eq!(api_problems(&c, "x", &ok, agy()), ["Antigravity 没有第三方 API 账号：值只能写节点名"]);
+        assert_eq!(api_problems(&c, "x", &ok, agy()), ["Gemini 没有第三方 API 账号：值只能写节点名"]);
         assert_eq!(
             api_problems(&c, "x", &dict! { "base_url" => "https://a.example.com", "env" => dict! {} }, codex()),
             ["不认识的字段 env（能用的有 base_url、model、node、key、id）"]

@@ -796,7 +796,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(ok(&got), "{got}");
     assert_eq!(
         got["text"].str(),
-        "1 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变；有 1 个账号这次没改：Codex 账号 客厅-1（dave）：「书房-1」已经是 书房-1（eve） 的别名"
+        "1 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变；有 1 个账号这次没改：ChatGPT 账号 客厅-1（dave）：「书房-1」已经是 书房-1（eve） 的别名"
     );
     assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
     let stale = obj! { "v" => 1, "op" => "team_alias_all", "t" => t2tag.as_str(), "s" => "ffffffffffffffff" };

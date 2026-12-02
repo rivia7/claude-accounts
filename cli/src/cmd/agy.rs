@@ -782,7 +782,7 @@ pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<Strin
     if !agy_agent(args) {
         return (Vec::new(), None);
     }
-    let note = |why: &str| Some(format!("~/.cca 里的登录凭证这次没给 Antigravity 挡住：{why}"));
+    let note = |why: &str| Some(format!("~/.cca 里的登录凭证这次没给 Gemini 挡住：{why}"));
     if agy_flags(args).contains(&"settings") {
         return (Vec::new(), note("这次带了自己的 --settings（agy 只认一个）"));
     }

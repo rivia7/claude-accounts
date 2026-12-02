@@ -664,7 +664,7 @@ mod tests {
             v[0].notes,
             s(&[
                 "claude.ai 看到的出口在科索沃（XK）：Claude 在那边用不了",
-                "chatgpt.com 看到的出口在科索沃（XK）：Codex 在那边用不了"
+                "chatgpt.com 看到的出口在科索沃（XK）：ChatGPT 在那边用不了"
             ])
         );
         // 摩尔多瓦：Claude、OpenAI 都能用，Antigravity 不能；服务器自己的出口只在走它的账号里有 agy 的时候看
@@ -672,17 +672,17 @@ mod tests {
         assert_eq!(judge(&hosts, &one, &at("MD"), &[], &[("A".into(), s(&["claude", "codex"]))]).1, 0);
         let (v, code) = judge(&hosts, &one, &at("MD"), &[], &[("A".into(), s(&["claude", "agy"]))]);
         assert_eq!(code, 3);
-        assert_eq!(v[0].notes, s(&["服务器自己的出口在摩尔多瓦（MD）：Antigravity 在那边用不了"]));
+        assert_eq!(v[0].notes, s(&["服务器自己的出口在摩尔多瓦（MD）：Gemini 在那边用不了"]));
         // 服务器自己的出口不通、走它的有 agy 的账号
         let traces =
             vec![tr("A", "claude.ai", exit_at("203.0.113.1", "US")), tr("A", "www.cloudflare.com", Trace::Error("超时".into()))];
         let (v, _) = judge(&s(&["claude.ai", "www.cloudflare.com"]), &one, &traces, &[], &[("A".into(), s(&["agy"]))]);
-        assert!(v[0].notes[0].contains("服务器自己的出口（www.cloudflare.com）却不通：走它的 Antigravity 账号"));
+        assert!(v[0].notes[0].contains("服务器自己的出口（www.cloudflare.com）却不通：走它的 Gemini 账号"));
         // 只测服务器自己的出口（只有 agy 的账号）：照 Antigravity 的名单，委内瑞拉能用
         let direct = s(&["www.cloudflare.com"]);
         let (v, code) = judge(&direct, &one, &[tr("A", "www.cloudflare.com", exit_at("198.51.100.1", "MD"))], &[], &[]);
         assert_eq!(code, 3);
-        assert_eq!(v[0].notes, s(&["www.cloudflare.com 看到的出口在摩尔多瓦（MD）：Antigravity 在那边用不了"]));
+        assert_eq!(v[0].notes, s(&["www.cloudflare.com 看到的出口在摩尔多瓦（MD）：Gemini 在那边用不了"]));
         assert_eq!(judge(&direct, &one, &[tr("A", "www.cloudflare.com", exit_at("198.51.100.1", "VE"))], &[], &[]).1, 0);
     }
 }

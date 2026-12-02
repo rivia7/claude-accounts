@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-`cca` 按 GitHub Releases 分发，是单个签名文件：bash 3.2 主体 + 路由器端的 busybox ash（`router_sh`）和 ruby（`router_rb`），最后接着四种机器的辅助程序（`cca-core`，Rust，源码在 `cli/`；bash 里的 `py 子命令 …` 就是运行它，名字沿用内嵌 Python 时的，在 `cli/src` 里按名字找）。新功能的 bash 部分写进 `cca`，辅助程序的部分写进 `cli/src`。管三种工具的账号：Claude Code（`cca …`）、Codex（`cca codex …`）、Antigravity（`cca agy …`）。
+`cca` 按 GitHub Releases 分发，是单个签名文件：bash 3.2 主体 + 路由器端的 busybox ash（`router_sh`）和 ruby（`router_rb`），最后接着四种机器的辅助程序（`cca-core`，Rust，源码在 `cli/`；bash 里的 `py 子命令 …` 就是运行它，名字沿用内嵌 Python 时的，在 `cli/src` 里按名字找）。新功能的 bash 部分写进 `cca`，辅助程序的部分写进 `cli/src`。管三种工具的账号：Claude Code（`cca …`）、Codex（`cca codex …`）、agy（`cca agy …`）；界面上（提示、App、手机、通知）叫 Claude、ChatGPT、Gemini（`Tool.label`），说到终端里的程序写 Claude Code、Codex，agy 也写 Gemini，不写 Antigravity（docs/dev/accounts.md「叫法」）。
 
 这一份每次会话整份加载，只放每次都要守的、要一起改的和索引。别的分三层：`tests/`、`macos/`、`cli/`、`ios/` 下的 CLAUDE.md 和 `.claude/rules/*.md`（各块的成对修改，看开头的 `paths`）在经 Read 工具读到对应的文件时加载，在 shell 里 `cat`、`rg` 读的不算（那就自己先读）；`docs/dev/` 不自动加载（索引在「细节在哪」）：动到哪一块先读那一份，改了行为顺手改它，新功能写进最贴近的那一份，没有就新建、加进索引。几层都有大小上限（`tests/claude_md_size.sh`）：只跟某一块有关的写进那一层，别往这里加。
 
@@ -51,7 +51,7 @@
 - 账号表的值是字符串（官方账号的节点）或对象（第三方 API 账号）：读值用 `is_api` / `node_of`；端口用 `routed(c, t, tool)`、跨工具用 `pool(c)`；端口、上次使用经 `T.state(c)`，不直接碰 `c['ports']`
 - 依赖账号先后的逻辑（端口池、路由器的摘要、启动器和头像的颜色）用 `base_order`，不直接遍历账号表（不然调一次顺序就要同步路由器、换颜色）
 - 工具差异集中在辅助程序的 `Tool`（`cli/src/core/tool.rs`，当前的是 `t()`）和 bash 的 `TOOL`（`tool xxx` 调成对的 `claude_xxx` / `codex_xxx`）；`TOOLS` 的顺序 claude、codex、agy 不能变（端口池按它分）。见 docs/dev/accounts.md
-- 三种工具一样的地位：Claude 有的功能，Codex、Antigravity 能做的都要做，一起做、一起测，列工具的文案三种都列；做不了的用开关和 `unsupported` 说清楚，记进 docs/dev/parity.md（补上一项就改它）
+- 三种工具一样的地位：Claude 有的功能，Codex、agy 能做的都要做，一起做、一起测，列工具的文案三种都列；做不了的用开关和 `unsupported` 说清楚，记进 docs/dev/parity.md（补上一项就改它）
 
 ### 几端一起做
 - 一个功能有三端：命令行（macOS、Linux）、Mac App、iPhone App（数据是配对的电脑放上来的，操作经远程管理在电脑那头运行 cca）。新功能、改了的行为同一次三端都做好、一起测，不往以后放；手机上的操作怎么加见 ios/CLAUDE.md；真做不了的（要电脑上的浏览器、终端、钥匙串）写进 docs/dev/ios.md「做不了、不做的」并说清楚为什么

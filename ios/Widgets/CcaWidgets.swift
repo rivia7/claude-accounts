@@ -75,6 +75,6 @@ enum GlanceTool: String, AppEnum {
     static var typeDisplayRepresentation: TypeDisplayRepresentation { TypeDisplayRepresentation(name: "工具") }
     static var caseDisplayRepresentations: [GlanceTool: DisplayRepresentation] {
         [.claude: DisplayRepresentation(title: "Claude"), .codex: DisplayRepresentation(title: "ChatGPT"),
-         .agy: DisplayRepresentation(title: "Antigravity")]
+         .agy: DisplayRepresentation(title: "Gemini")]
     }
 }

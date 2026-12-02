@@ -1,4 +1,5 @@
-//! 三种工具（Claude Code、Codex、Antigravity）各自的账号表、目录和叫法：原来的 `Tool` / `CodexTool` / `AgyTool`。
+//! 三种工具（界面上叫 Claude、ChatGPT、Gemini，终端里的程序是 Claude Code、Codex、agy）各自的账号表、目录和叫法：原来的
+//! `Tool` / `CodexTool` / `AgyTool`。
 //!
 //! 取值不同的属性是 `Tool` 的字段，做法不同的方法（`email`、`run_args`、`settings_problems`……）按 `kind` 分派，
 //! 写在各自的模块里（见 `impl Tool` 的其余部分）。当前管的是哪个工具（原来的全局变量 `T`）用 `t()` 取，
@@ -25,6 +26,7 @@ pub enum Kind {
 pub struct Tool {
     pub kind: Kind,
     pub name: &'static str,
+    /// 界面上这种工具（这种账号）的叫法：Claude、ChatGPT、Gemini（账号表、提示里的「X 账号」，`_gui state` 的 `label`）
     pub label: &'static str,
     /// 提示里的命令前缀：`cca`、`cca codex`、`cca agy`
     pub cmd: &'static str,
@@ -78,7 +80,7 @@ pub struct Tool {
     pub pw_host: &'static str,
     /// 邮箱助手认哪几种登录邮件
     pub mail_rules: &'static [&'static str],
-    /// 查不了用量时的提示
+    /// 查不了用量、设置有问题时的提示里程序的叫法：Claude Code、Codex、Gemini（agy 也照界面上的叫法）
     pub product: &'static str,
     /// cca usage --json 的窗口
     pub usage_windows: &'static [&'static str],
@@ -314,7 +316,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
         Tool {
             kind: Kind::Codex,
             name: "codex",
-            label: "Codex",
+            label: "ChatGPT",
             cmd: "cca codex",
             table: cca("codex.json"),
             sroot: cca("codex"),
@@ -357,7 +359,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
         Tool {
             kind: Kind::Agy,
             name: "agy",
-            label: "Antigravity",
+            label: "Gemini",
             cmd: "cca agy",
             table: cca("agy.json"),
             sroot: cca("agy"),
@@ -371,7 +373,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             kc_prefix: "cca-agy-api-",
             kc_ref_prefix: "cca-agy-ref-",
             pool_prefix: "agy-",
-            launcher_prefix: "Antigravity ",
+            launcher_prefix: "Gemini ",
             launcher_id: "local.cca.launcher.agy.",
             app_label: "",
             app_proc: None,
@@ -388,7 +390,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             login_paths: &["/o/oauth2/auth", "/o/oauth2/v2/auth"],
             pw_host: "accounts.google.com",
             mail_rules: &["google-code"],
-            product: "Antigravity",
+            product: "Gemini",
             usage_windows: &[],
             update_cmd: "agy update",
             install_url: "https://antigravity.google/cli/install.sh",

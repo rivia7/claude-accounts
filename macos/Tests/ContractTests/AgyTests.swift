@@ -41,12 +41,12 @@ func agyFixtureTests() {
           && g?.usage?.quotaGroups.map(\.name) == ["Gemini Pro", "Claude", "Gemini Flash"] && hy?.usage == nil)
     check("槽位、节点的使用者里有 agy 的账号", s.routing?.slots.first { $0.port == 7902 }?.tool == .agy
           && s.routing?.nodes.first { $0.name == "US-B" }?.users.contains { $0.tool == .agy && $0.key == gina.key } == true)
-    check("unsupported 的说法", Texts.canWhy(.unsupported, appLabel: "桌面 App", tool: .agy) == "Antigravity 账号没有桌面 App"
+    check("unsupported 的说法", Texts.canWhy(.unsupported, appLabel: "桌面 App", tool: .agy) == "Gemini 账号没有桌面 App"
           && Texts.canWhy(.unsupported, appLabel: "Claude App", tool: .claude) == "这种账号没有这个功能")
     check("没装 agy 命令", Texts.canWhy(.toolMissing, appLabel: "", tool: .agy) == "未安装 agy 命令"
           && Texts.canWhy(.toolMissing, appLabel: "", tool: .codex) == "未安装 codex 命令"
           && Texts.canWhy(.toolMissing, appLabel: "", tool: .claude) == "未安装 claude 命令")
-    check("叫法", Texts.product(.agy) == "Antigravity" && Texts.department(.antigravity) == "Antigravity 账号"
+    check("叫法", Texts.product(.agy) == "Gemini" && Texts.department(.antigravity) == "Gemini 账号"
           && Texts.cliName(.agy) == "agy" && Texts.cliName(.codex) == "Codex" && Texts.cliName(.claude) == "Claude Code")
     check("旧版 cca（features.usage 是 false）：用量那一节说更新 cca，或者在终端里用 cca agy usage 看", Texts.noUsage(.agy).contains("cca agy usage")
           && Texts.noUsage(.agy).contains("更新 cca"))
@@ -117,9 +117,9 @@ func agyFixtureTests() {
           o3.rooms.map(\.department) == [.antigravity, .claude, .chatgpt], "\(o3.rooms.map(\.department))")
     check("组和工具一一对应", Employee.Department.official(.agy) == .antigravity && Employee.Department.antigravity.tool == .agy
           && Employee.Department.antigravity.key == "agy")
-    check("添加 Antigravity 账号：cca agy add", Employee.Department.antigravity.addHandoff(prefix: ["agy"]).arguments == ["agy", "add"]
-          && Employee.Department.antigravity.addHandoff(prefix: ["agy"]).title == "添加 Antigravity 账号")
-    check("编辑账号表的标题按工具说", Handoff.edit(prefix: ["agy"]).title == "编辑 Antigravity 账号表"
+    check("添加 Gemini 账号：cca agy add", Employee.Department.antigravity.addHandoff(prefix: ["agy"]).arguments == ["agy", "add"]
+          && Employee.Department.antigravity.addHandoff(prefix: ["agy"]).title == "添加 Gemini 账号")
+    check("编辑账号表的标题按工具说", Handoff.edit(prefix: ["agy"]).title == "编辑 Gemini 账号表"
           && Handoff.edit(prefix: ["codex"]).title == "编辑 ChatGPT 账号表" && Handoff.edit(prefix: []).title == "编辑 Claude 账号表")
 }
 
@@ -130,7 +130,7 @@ func agyGateTests() async {
     await c.setEnabledTools([.claude, .codex])
     let r = await c.execute(.check(.agy, key: "gina@example.com"), prompter: nil)
     expectFailure("没启用 Antigravity 时不运行 cca agy …", r.status) {
-        $0.reason == .codexDisabled && $0.message == "未启用 Antigravity 账号" && t.requests.isEmpty
+        $0.reason == .codexDisabled && $0.message == "未启用 Gemini 账号" && t.requests.isEmpty
     }
     await c.setEnabledTools([.agy])
     _ = await c.execute(.check(.agy, key: "gina@example.com"), prompter: nil)

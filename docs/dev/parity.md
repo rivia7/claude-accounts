@@ -2,13 +2,13 @@
 
 原则（根目录 CLAUDE.md「账号表和工具」那一条）：三种工具一样的地位。Claude 有的功能，Codex（ChatGPT 账号）、Antigravity（`agy`）能做的都要做；新功能三种一起做、一起测，列工具的文案三种都列（`cca help`、README 两份、App、手机、PROTOCOL、docs/dev）。上游做不到、cca 的规矩不许的，给 `Tool` 加开关、用 `FAIL_CODE=unsupported` 说清楚，并在下面「做不了的」写明卡在哪、等什么，不能默默只做 Claude 的。补上一项、发现新的差异，就改这一份。
 
-2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Antigravity 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。2026-12-01：Codex、Antigravity 的本次金额（原来「还没补的」第 4 条，cost.md「状态栏里的本次金额」）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
+2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Gemini 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。2026-12-01：Codex、Antigravity 的本次金额（原来「还没补的」第 4 条，cost.md「状态栏里的本次金额」）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
 
 ## 写新功能时
 - 先按三种工具想：要么三种都做，要么给 `Tool` 加能力开关（照 `has_app`、`has_api`、`has_usage`、`has_cost`，`_gui state` 的 `features`），做不了的那种 `FAIL_CODE=unsupported`，再在「做不了的」写一条。App、手机只看 `features`、`can` / `can_why`，不按工具名猜（gui-contract.md）
 - 测试三种都要有：Codex 的在回归 10f、Antigravity 的在 10f2（假 `agy` 是 `cca-test fake-agy`），Linux 上的在 `tests/linux.sh`
-- 文案：列工具的地方三种都列；只有一两种有的，写明另一种为什么没有（像「Antigravity 没有桌面 App」）
-- 再核对一遍的做法：`Tool`（`cli/src/core/tool.rs`）的开关；`cca` 里 `[ "$TOOL" = … ]`、`case "$TOOL"`、`FAIL_CODE=unsupported` 的分支；各份 docs/dev 和 PROTOCOL 的 `features` / `can_why`；漏写的文案 grep 只列了两种的写法（「Claude Code、Codex」「claude / codex」「Claude、ChatGPT」「Claude / Codex」「Claude、Codex」），去掉带 agy、Antigravity 的行；PROTOCOL 里的 `cca [codex] …` 照它开头的约定也指 `cca agy …`
+- 文案：列工具的地方三种都列；只有一两种有的，写明另一种为什么没有（像「Gemini 账号没有桌面 App」）
+- 再核对一遍的做法：`Tool`（`cli/src/core/tool.rs`）的开关；`cca` 里 `[ "$TOOL" = … ]`、`case "$TOOL"`、`FAIL_CODE=unsupported` 的分支；各份 docs/dev 和 PROTOCOL 的 `features` / `can_why`；漏写的文案 grep 只列了两种的写法（「Claude Code、Codex」「claude / codex」「Claude、ChatGPT」「Claude / Codex」「Claude、Codex」），去掉带 agy、Gemini、Antigravity 的行；PROTOCOL 里的 `cca [codex] …` 照它开头的约定也指 `cca agy …`
 
 ## 对照
 ✓ 做了，✗ 没有（下面「还没补的」或「做不了的」里有它），— 这个工具没有这回事；括号里是做法不同的地方。
@@ -63,7 +63,7 @@
 | 卸载、还原 | ✓ | ✓ | ✓ |
 
 ## 还没补的（能做，先后照用处排）
-1. **真机核对 Antigravity 剩下的**：`agy update` 从旧版升上来（1.5.19 时装不回旧版，等下一个版本，clients.md）；两个 Antigravity 账号会不会经 agy 的 authstore 互相影响（accounts.md「还没核实的」，要有第二个 Antigravity 账号）；没开 Cloud 结算的账号上福利页是什么样（usage.md「API 额度」）
+1. **真机核对 Antigravity 剩下的**：`agy update` 从旧版升上来（1.5.19 时装不回旧版，等下一个版本，clients.md）；两个 Gemini 账号会不会经 agy 的 authstore 互相影响（accounts.md「还没核实的」，要有第二个 Gemini 账号）；没开 Cloud 结算的账号上福利页是什么样（usage.md「API 额度」）
 2. **拿真实的邮件核对邮箱助手的验证码规则**（3.8.1 起，mail.md「验证码」）：OpenAI、Google 的发件地址、标题、正文的说法是照公开的说明写的；头一回用时跑 `cca codex mail test` / `cca agy mail test`，不认的照真实的邮件改 `MAIL_RULES`。验证码只放进剪贴板，用户自己粘贴（cca 往网页里填的只有 Team 给的登录密码）
 3. **拿真的登录页核对自动填 Team 给的登录密码**（3.8.9 起，team.md「登录密码」）：Google 的邮箱页、密码页 2026-11-30 在真的页面上走过一遍（team.md「真的登录页上试过的」，照它改了三处）；还没试过的：OpenAI 的密码页、agy 登录完跳到的那一页上接授权码（要一次真的登录走到底）。头一回真用时看一遍，不对的照真的页面改 `fill.rs` 的 `decide`
 4. **拿真的 Codex、agy 核对本次金额**（2026-12-01 做好，cost.md「状态栏里的本次金额」）：Codex 的底栏加的那两项（照 0.172 的程序写的）、notify 起的时候这一轮的会话记录写完了没有（结束时会再读一遍），agy 状态栏的 JSON 里什么时候有 `cost`（照文档和 1.5.19 的程序写的；没报过时不说金额），都只用假的 codex / agy 测过；头一回真用时看一遍

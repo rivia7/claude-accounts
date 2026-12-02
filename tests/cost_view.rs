@@ -2168,7 +2168,7 @@ fn terminal_view(t: &mut Ctx) {
 
     // Codex：没有别名的写邮箱，一个账号没有合计；Antigravity 还没有记录
     let cx = show("codex", &["table", "120", "week"]);
-    assert!(cx[0].starts_with("Codex 账号的折合金额（按周）"), "{cx:#?}");
+    assert!(cx[0].starts_with("ChatGPT 账号的折合金额（按周）"), "{cx:#?}");
     assert_eq!(cells(&line(&cx, "carol@example.com")).len(), 9, "{cx:#?}");
     assert!(!cx.iter().any(|l| l.starts_with("合计")), "一个账号：没有合计");
     assert!(cx.iter().any(|l| l.starts_with("gpt-6-astra")), "{cx:#?}");

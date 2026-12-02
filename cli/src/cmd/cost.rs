@@ -3122,7 +3122,7 @@ pub fn cmd_cost_sync(args: &[String]) -> R<()> {
         return exit(2);
     }
     if cost_accounts() == 0 {
-        out!("没有 Claude、Codex、Antigravity 的官方账号：没有可统计的");
+        out!("没有 Claude、ChatGPT、Gemini 的官方账号：没有可统计的");
         return exit(2);
     }
     let (scan, sync) = match cost_run(flag("--now"), COST_WAIT as f64) {

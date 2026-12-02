@@ -296,7 +296,7 @@ extension Texts {
         let since = "从 " + dayText(epoch, now: now) + "开始有记录。"
         switch tool {
         case "codex": return since + "Codex 0.157 及以后的会话才带有账号信息，更早的无法统计。"
-        case "agy": return since + "只有用 cca 启动的 Antigravity 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。"
+        case "agy": return since + "只有用 cca 启动的 Gemini 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。"
         default: return since
         }
     }
@@ -330,7 +330,7 @@ extension Texts {
         return what + "电脑上" + agoPhrase(now - at) + "统计。"
     }
     /// 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组，以及这里接不进会话（接入在「远程会话」）
-    static let costSessionsTip = "按 Claude、ChatGPT、Antigravity 分组，各台电脑的会话放在一起，最后使用的在前；点击一个会话查看时间、token 和模型。"
+    static let costSessionsTip = "按 Claude、ChatGPT、Gemini 分组，各台电脑的会话放在一起，最后使用的在前；点击一个会话查看时间、token 和模型。"
         + "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
     /// 一个会话都没有时（Mac App 的 costSessionsEmpty、costSessionsOld）。手机分不出是没有会话还是电脑上的 cca 太旧（3.8.12 起才放上来；
     /// 没有会话时电脑不写这一项），两样一起说
@@ -528,7 +528,7 @@ extension Texts {
         switch tool {
         case "claude": return "Claude 账号"
         case "codex": return "ChatGPT 账号"
-        case "agy": return "Antigravity 账号"
+        case "agy": return "Gemini 账号"
         default: return toolName(tool) + " 账号"
         }
     }

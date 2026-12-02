@@ -300,7 +300,7 @@ enum GlanceText {
         switch tool {
         case "claude": return "Claude"
         case "codex": return "ChatGPT"
-        case "agy": return "Antigravity"
+        case "agy": return "Gemini"
         default: return tool
         }
     }

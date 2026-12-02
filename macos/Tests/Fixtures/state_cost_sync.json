@@ -525,7 +525,7 @@
     },
     {
       "id": "codex",
-      "label": "Codex",
+      "label": "ChatGPT",
       "app_label": "ChatGPT App",
       "cli_prefix": [
         "codex"

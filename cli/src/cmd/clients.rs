@@ -153,7 +153,7 @@ pub static CU_CODEX_CLI: Client = Client {
 /// Antigravity 的 agy：官方安装器把程序直接放进 ~/.local/bin（不是链接到版本目录），装在那里的算它自己装的；没有 npm 包
 pub static CU_AGY_CLI: Client = Client {
     id: "agy-cli",
-    label: "Antigravity（终端）",
+    label: "Gemini（终端）",
     cli: true,
     bundle: "",
     team: "",

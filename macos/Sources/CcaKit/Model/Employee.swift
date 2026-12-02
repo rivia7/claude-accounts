@@ -170,7 +170,7 @@ extension Employee.Department {
         switch self {
         case .claude: return .addAccount(prefix: prefix, product: "Claude")
         case .chatgpt: return .addAccount(prefix: prefix, product: "ChatGPT")
-        case .antigravity: return .addAccount(prefix: prefix, product: "Antigravity")
+        case .antigravity: return .addAccount(prefix: prefix, product: "Gemini")
         case .contractors: return .addAPI()
         }
     }

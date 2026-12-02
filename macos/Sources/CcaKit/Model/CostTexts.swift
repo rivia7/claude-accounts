@@ -238,7 +238,7 @@ extension Texts {
         let since = "从 " + dayText(epoch, now: now, calendar: calendar) + "开始有记录。"
         switch tool {
         case .codex: return since + "Codex 0.157 及以后的会话才带有账号信息，更早的无法统计。"
-        case .agy: return since + "只有用 cca 启动的 Antigravity 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。"
+        case .agy: return since + "只有用 cca 启动的 Gemini 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。"
         default: return since
         }
     }
@@ -281,7 +281,7 @@ extension Texts {
         if case .device(let id) = scope {
             return (total?.device(id).map { $0.name + " " } ?? "那台设备") + "最近没有用过这里的账号。"
         }
-        return "还没有 Claude、ChatGPT、Antigravity 账号。第三方 API 账号按实际用量付费，不在这里折算。"
+        return "还没有 Claude、ChatGPT、Gemini 账号。第三方 API 账号按实际用量付费，不在这里折算。"
     }
 
     /// 折合金额页合计那一块的读屏标签
@@ -467,7 +467,7 @@ extension Texts {
     }
 
     /// 「这一页怎么看」：怎么分的组，以及这里接不进会话（接入在「远程会话」）
-    static let costSessionsTip = "按 Claude、ChatGPT、Antigravity 分组，每组里最后使用的会话在前；点击一个会话查看 token、模型和用过的账号。"
+    static let costSessionsTip = "按 Claude、ChatGPT、Gemini 分组，每组里最后使用的会话在前；点击一个会话查看 token、模型和用过的账号。"
         + "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
 
     /// 有折合金额、cca 却没给会话（`cost_sessions`，3.8.12 起才有）时

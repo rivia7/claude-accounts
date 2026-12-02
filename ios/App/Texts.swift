@@ -15,12 +15,12 @@ enum Texts {
         CcaRemoteKit.plainLine(s, max: max)
     }
 
-    /// 会话里跑的是哪个命令行工具
+    /// 会话里跑的是哪个命令行工具（Mac App 的 cliProduct：Claude Code、Codex；agy 的照账号的叫法写 Gemini）
     static func cliProduct(_ tool: String) -> String? {
         switch tool {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "agy": return "Antigravity"
+        case "agy": return "Gemini"
         case "": return nil
         default: return tool
         }
@@ -299,7 +299,7 @@ enum Texts {
         return parts.count == 2 ? parts[1].contains(".") : parts[0].split(separator: ".").count == 4
     }
 
-    /// 账号是哪个工具的：「账号」页上面的工具切换、页头那一句（和 Mac App 侧栏的工具切换一样叫法：Claude、ChatGPT、Antigravity）
+    /// 账号是哪个工具的：「账号」页上面的工具切换、页头那一句（和 Mac App 侧栏的工具切换一样叫法：Claude、ChatGPT、Gemini）
     /// 工具的叫法（小组件也用：在 ios/Glance 的 GlanceText 里）
     static func toolName(_ tool: String) -> String { GlanceText.toolName(tool) }
 

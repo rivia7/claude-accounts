@@ -147,8 +147,8 @@
     16 个十六进制字）。agy 状态一变就起它（最多 300 毫秒一次），`agy.rs` 的 `agy_turn` 拿这一次的 JSON 和这个会话上一次的比（`turn_step`），
     该推的先排上，等一会儿再推：
     - `agent_state` 是 working、tool_use、reviewing 时算干活。干过活以后停下（回到 idle、到了 error），后台没事、也不在等你确认时排上
-      「Antigravity 做完了」/「Antigravity 出错了」（正文是 `conversation_title`：状态栏的 JSON 里没有最后一条回复；没有标题时「这一轮做完了」
-      「这一轮没做完」）；`tool_confirmation_pending` 变成 true 排上「Antigravity 在等你」+「要你确认一个操作」。会话头一次（还没有上一次）只记下
+      「Gemini 做完了」/「Gemini 出错了」（正文是 `conversation_title`：状态栏的 JSON 里没有最后一条回复；没有标题时「这一轮做完了」
+      「这一轮没做完」）；`tool_confirmation_pending` 变成 true 排上「Gemini 在等你」+「要你确认一个操作」。会话头一次（还没有上一次）只记下
     - 后台有事时停下不算做完（`agy_bg`：`task_count` 大于 0——在跑的后台任务；`subagents` 里有 status 是 running 的；`pending_input_count`
       大于 0——排着的消息）：不排，干的活记着，都完了再停下时才排。agy 等后台的命令、子代理的时候会停下，它们完了接着干
     - 排上以后等一会儿（`AGY_DONE_WAIT` 30 秒、`AGY_ASK_WAIT` 6 秒），还是排着的那一条才推：这中间又干活了、后台有事了、要你确认了，排着的

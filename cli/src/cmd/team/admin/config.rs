@@ -1319,10 +1319,10 @@ mod tests {
             e[1],
             "Claude 的 b@x.com：mail_forwarders 应该是域名的列表（像 [\"relay.example.com\"]；不信任转发中转就不写，或者写 []）"
         );
-        assert_eq!(e[2], "Codex 的 d@x.com：不认得「mail_fwd」（能写的是 node、alias、mail_forwarders、gmail、gmail_password）");
+        assert_eq!(e[2], "ChatGPT 的 d@x.com：不认得「mail_fwd」（能写的是 node、alias、mail_forwarders、gmail、gmail_password）");
         assert_eq!(
             e[3],
-            "Codex 的 e@x.com：mail_forwarders 和 Claude 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）"
+            "ChatGPT 的 e@x.com：mail_forwarders 和 Claude 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）"
         );
         let p = parsed(
             r#"{"kind": "cca-team-config", "version": 1,
@@ -1395,7 +1395,7 @@ mod tests {
                 "Claude 的 b@x.com：写了 gmail_password，没写 gmail（收登录邮件的 Gmail 地址）",
                 "Claude 的 c@x.com：gmail 'not mail' 不像邮箱地址",
                 "Claude 的 d@x.com：gmail_password 不对（Gmail 的应用专用密码：16 个字母，空格可以带着）",
-                "Antigravity 的 e@x.com：gmail、gmail_password 和 Codex 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）",
+                "Gemini 的 e@x.com：gmail、gmail_password 和 ChatGPT 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）",
             ]
         );
         // 同一个邮箱几行写得一样：认（地址照小写、密码去掉空格以后比）；几个账号用同一个 Gmail、写的应用专用密码不一样：一个邮箱只有一个密码
@@ -1480,11 +1480,12 @@ mod tests {
             e,
             [
                 "Claude 的 a@x.com：Claude 账号的登录不用密码（登录邮件里的链接），不写 password".to_string(),
-                format!("Codex 的 b@x.com：{bad}"),
-                format!("Codex 的 c@x.com：{bad}"),
-                format!("Codex 的 d@x.com：{bad}"),
-                "Codex 的 g@x.com：不认得「pasword」（能写的是 node、alias、mail_forwarders、verify_inbox、password）".to_string(),
-                format!("Antigravity 的 e@x.com：{bad}"),
+                format!("ChatGPT 的 b@x.com：{bad}"),
+                format!("ChatGPT 的 c@x.com：{bad}"),
+                format!("ChatGPT 的 d@x.com：{bad}"),
+                "ChatGPT 的 g@x.com：不认得「pasword」（能写的是 node、alias、mail_forwarders、verify_inbox、password）"
+                    .to_string(),
+                format!("Gemini 的 e@x.com：{bad}"),
             ]
         );
         assert!(!e.iter().any(|l| l.contains("pw-") || l.contains("xxxx")), "不说密码");
@@ -1492,7 +1493,7 @@ mod tests {
             errs(
                 r#"{"kind": "cca-team-config", "version": 2, "accounts": {"agy": {"e@x.com": {"node": "US-A", "password": "pw"}}}}"#
             ),
-            ["Antigravity 的 e@x.com：password 是 version 3 的写法（3.8.9 起）：version 写 3"]
+            ["Gemini 的 e@x.com：password 是 version 3 的写法（3.8.9 起）：version 写 3"]
         );
         assert_eq!(
             errs(
@@ -1526,10 +1527,10 @@ mod tests {
         assert_eq!(
             ch.lines,
             [
-                "改别名：Antigravity f@x.com：Lab-2 → Lab-1、Antigravity e@x.com：Lab-1 → Lab-2",
-                "Codex e@x.com 的登录密码：设上（登录时在专属的 Chrome 里自动填）",
-                "Antigravity e@x.com 的登录密码：换了",
-                "Antigravity f@x.com 的登录密码：去掉（登录时自己输）",
+                "改别名：Gemini f@x.com：Lab-2 → Lab-1、Gemini e@x.com：Lab-1 → Lab-2",
+                "ChatGPT e@x.com 的登录密码：设上（登录时在专属的 Chrome 里自动填）",
+                "Gemini e@x.com 的登录密码：换了",
+                "Gemini f@x.com 的登录密码：去掉（登录时自己输）",
                 "! 登录密码这里不核对：写错了的话，登录时自动填进去对方不认（登录的那台设备上会说，改成自己输）",
             ]
         );
@@ -1553,7 +1554,7 @@ mod tests {
         assert!(!b2.dict("config").and_then(|c| c.dict("login_passwords")).is_some_and(|m| m.has("agy")));
         assert_eq!(
             changes(&b, &b2, &None, "Lab").lines,
-            ["去掉 2 个账号：Antigravity f@x.com、Antigravity e@x.com（各台设备上收起来，登录留着）"]
+            ["去掉 2 个账号：Gemini f@x.com、Gemini e@x.com（各台设备上收起来，登录留着）"]
         );
     }
 
@@ -1657,7 +1658,7 @@ mod tests {
                 "Claude 的 b@x.com：verify_inbox nope@x.com 没写在 verify_inboxes 里（那里写它的应用专用密码）",
                 "Claude 的 c@x.com：verify_inbox 'not mail' 不像邮箱地址",
                 "Claude 的 d@x.com：verify_inbox 应该是收验证邮件的邮箱（不用就写 false）",
-                "Codex 的 f@x.com：verify_inbox 和 Claude 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）",
+                "ChatGPT 的 f@x.com：verify_inbox 和 Claude 的那一行写的不一样（按邮箱记，同一个邮箱的几种账号共用一份：写成一样的，或者只写一处）",
                 "verify_inboxes 里的 unused@x.com：没有账号用它（哪个账号用它，就在那个账号里写 \"verify_inbox\": \"unused@x.com\"；不要了就删掉这一项）",
             ]
         );
