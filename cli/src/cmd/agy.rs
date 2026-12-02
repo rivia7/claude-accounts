@@ -861,7 +861,7 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
         }
     }
     if a.pid.is_some() && !a.quiet {
-        let ours = crate::cmd::cost::fmt::segment(usd, None, None);
+        let ours = crate::cmd::cost::fmt::segment(usd, None, None, None);
         let input = (!tty).then_some(raw.as_slice());
         let theirs = a.then.and_then(|cmd| crate::cmd::meter::run_user("sh", cmd, input, crate::cmd::meter::agy::USER_WAIT));
         let text = crate::cmd::meter::join(&ours, theirs.as_deref().unwrap_or(""));

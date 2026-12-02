@@ -980,7 +980,7 @@ case "$*" in
 		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"x","grant":"x","title":"t","question":"q","detail":"d","severity":"warn","default":"yes"}'
 		exit 1 ;;
 	"cost line on")
-		ev '{"v":1,"ev":"result","code":"cost_line","tool":"claude","key":null,"message":"已打开：之后启动的会话显示本次金额和额度（开着的会话不变）"}'
+		ev '{"v":1,"ev":"result","code":"cost_line","tool":"claude","key":null,"message":"已打开：之后启动的会话显示本次金额、上下文和额度（开着的会话不变）"}'
 		exit 0 ;;
 	"cost review gpt-6-astra")
 		ev '{"v":1,"ev":"result","code":"cost_review","tool":"claude","key":null,"message":"已改成按 gpt-6-astra 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算"}'

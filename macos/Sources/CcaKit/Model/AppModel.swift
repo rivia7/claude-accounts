@@ -2572,7 +2572,7 @@ final class AppModel {
     var costLineAvailable: Bool { hello?.costLine == 1 && state?.config?.costLine != nil }
     /// 正在改的话是改成的样子（改完、读回 state 以后照 cca 的）
     private(set) var costLinePending: Bool?
-    /// 开着没有：cca 启动的会话显示本次金额和额度
+    /// 开着没有：cca 启动的会话显示本次金额、上下文和额度
     var costLineOn: Bool { costLinePending ?? state?.config?.costLine ?? true }
 
     /// 开关状态栏里的本次金额（`cca cost line on|off`，PROTOCOL 3.5）：只改 config.json，之后启动的会话才照它

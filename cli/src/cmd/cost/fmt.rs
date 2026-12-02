@@ -1,6 +1,6 @@
 //! 金额、token 数的写法，照 Mac App 的 `Texts.money`、`Texts.tokens`、`Texts.costTokens`（macos/Sources/CcaKit/Model/CostTexts.swift）：
-//! 终端、Mac、iPhone 上看到的是同一种写法。状态栏里 cca 的那一段（`segment`，meter/claude.rs）、会话结束时终端里那一句
-//! （`end_line`，meter/end.rs）也在这里。只算字，不读文件
+//! 终端、Mac、iPhone 上看到的是同一种写法。状态栏里 cca 的那一段（`segment`、上下文的 `context`，meter/claude.rs）、会话结束时终端里
+//! 那一句（`end_line`，meter/end.rs）也在这里。只算字，不读文件
 
 /// 四种 token 的个数（会话记录、cost-state 里的那几项）
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -106,14 +106,34 @@ pub fn pct(used: f64) -> String {
     format!("{}%", used.max(0.0).round() as i64)
 }
 
-/// 状态栏里 cca 的那一段（Claude Code 每次回复以后刷新一次状态栏）。usd 是这一次启动以来花的（Claude Code 自己算的
-/// total_cost_usd，从这次第一次看到的算起；还不知道是 None），five、week 是 5 小时、每周的额度用了百分之几（状态栏 JSON 的
-/// rate_limits：第一次回复以前、没有订阅的会话里没有）。用户自己的状态栏接在它后面（meter/claude.rs 的 `join`，中间是 `│`）；
-/// 返回空字符串时只显示用户自己的
-pub fn segment(usd: Option<f64>, five: Option<f64>, week: Option<f64>) -> String {
+/// 上下文：现在的上下文有多长、模型的上限（Claude Code 状态栏 JSON 的 context_window，meter/claude.rs 的 `ctx_of`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ctx {
+    /// 最近一次请求带上的 token（输入 + 缓存写 + 缓存读）
+    pub used: i64,
+    /// 这个模型的上下文窗口（1M、200K……），大于 0
+    pub window: i64,
+}
+
+/// 上下文用了多少：「上下文 312K/1M 31%」。token 数照 `tokens`，百分比是 used / window、四舍五入到整数（同 Claude Code 自己算的
+/// context_window.used_percentage）
+pub fn context(c: &Ctx) -> String {
+    let used = c.used.max(0) as f64 * 100.0 / c.window.max(1) as f64;
+    format!("上下文 {}/{} {}", tokens(c.used), tokens(c.window), pct(used))
+}
+
+/// 状态栏里 cca 的那一段（Claude Code 每次回复以后刷新一次状态栏）：「本次 $3.42 · 上下文 312K/1M 31% · 5h 32% · 周 41%」。usd 是
+/// 这一次启动以来花的（Claude Code 自己算的 total_cost_usd，从这次第一次看到的算起；还不知道是 None），ctx 是现在的上下文（`context`：
+/// 还没回复过时没有），five、week 是 5 小时、每周的额度用了百分之几（状态栏 JSON 的 rate_limits：第一次回复以前、没有订阅的会话里
+/// 没有）。用户自己的状态栏接在它后面（meter/claude.rs 的 `join`，中间是 `│`）；返回空字符串时只显示用户自己的
+pub fn segment(usd: Option<f64>, ctx: Option<Ctx>, five: Option<f64>, week: Option<f64>) -> String {
     // 缺的那一项不写（还没回复过、没有订阅额度时没有 5 小时 / 每周的）；刚开始的 $0 照样写：看得出状态栏在工作。不加颜色
-    let parts =
-        [usd.map(|u| format!("本次 {}", money(u))), five.map(|f| format!("5h {}", pct(f))), week.map(|w| format!("周 {}", pct(w)))];
+    let parts = [
+        usd.map(|u| format!("本次 {}", money(u))),
+        ctx.map(|c| context(&c)),
+        five.map(|f| format!("5h {}", pct(f))),
+        week.map(|w| format!("周 {}", pct(w))),
+    ];
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
@@ -226,10 +246,30 @@ mod tests {
 
     #[test]
     fn segment_skips_what_is_missing() {
-        assert_eq!(segment(Some(3.42), Some(31.6), Some(41.0)), "本次 $3.42 · 5h 32% · 周 41%");
-        assert_eq!(segment(Some(0.0), None, None), "本次 $0");
-        assert_eq!(segment(None, Some(5.0), None), "5h 5%");
-        assert_eq!(segment(Some(1.0), None, Some(100.4)), "本次 $1.00 · 周 100%");
-        assert_eq!(segment(None, None, None), "");
+        let ctx = Some(Ctx { used: 312_456, window: 1_000_000 });
+        assert_eq!(segment(Some(3.42), ctx, Some(31.6), Some(41.0)), "本次 $3.42 · 上下文 312K/1M 31% · 5h 32% · 周 41%");
+        assert_eq!(segment(Some(3.42), None, Some(31.6), Some(41.0)), "本次 $3.42 · 5h 32% · 周 41%");
+        assert_eq!(segment(Some(0.0), None, None, None), "本次 $0");
+        assert_eq!(segment(None, None, Some(5.0), None), "5h 5%");
+        assert_eq!(segment(None, ctx, None, None), "上下文 312K/1M 31%");
+        assert_eq!(segment(Some(1.0), None, None, Some(100.4)), "本次 $1.00 · 周 100%");
+        assert_eq!(segment(None, None, None, None), "");
+    }
+
+    /// 上下文：token 数照 App 的写法，百分比照 Claude Code 的 used_percentage（四舍五入到整数）
+    #[test]
+    fn context_like_claude_code_counts_it() {
+        for (used, window, want) in [
+            (312_456, 1_000_000, "上下文 312K/1M 31%"),
+            (15_234, 200_000, "上下文 15.2K/200K 8%"),
+            (0, 1_000_000, "上下文 0/1M 0%"),
+            (4_999, 1_000_000, "上下文 5K/1M 0%"),
+            (5_000, 1_000_000, "上下文 5K/1M 1%"),
+            (995_000, 1_000_000, "上下文 995K/1M 100%"),
+            (180_000, 200_000, "上下文 180K/200K 90%"),
+            (-3, 200_000, "上下文 0/200K 0%"),
+        ] {
+            assert_eq!(context(&Ctx { used, window }), want, "{used} {window}");
+        }
     }
 }

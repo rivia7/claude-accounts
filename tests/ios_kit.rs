@@ -1168,7 +1168,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     gap();
     // 状态栏里的本次金额：那台机器运行 cca cost line on，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "cost_line", "on"]);
-    assert_eq!((r.code, r.out.trim()), (0, "done 已打开：之后启动的会话显示本次金额和额度（开着的会话不变）"), "{}", r.err);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已打开：之后启动的会话显示本次金额、上下文和额度（开着的会话不变）"), "{}", r.err);
     assert!(said().contains("cost line on |grant= |"), "{}", said());
     gap();
     // 自动审查的等效模型：那台机器运行 cca cost review 那个模型，做完说 cca 说的那句

@@ -35,7 +35,7 @@
 | 折合金额（含经 Team 同步） | ✓ | ✓ | ✓（只认得出经 cca 启动的；Linux 上要 `sqlite3`） |
 | 在终端里看折合金额（按账号、按模型的请求数、token、金额，cost.md「在终端里看」） | ✓（`cca cost`） | ✓（`cca codex cost`） | ✓（`cca agy cost`） |
 | 会话用量（这台设备上每个会话各花了多少：App 里按工具分组的单独一页、手机、终端，cost.md「每个会话的用量」） | ✓（`cca cost sessions`） | ✓（`cca codex cost sessions`） | ✓（`cca agy cost sessions`；会话库里没有工作目录，账号同上只认得出经 cca 启动的） |
-| 状态栏里的本次金额和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数；第三方 API 账号不带） | 部分：底栏只加得上 5 小时、每周的额度（下面「做不了的」）；本次 cca 照会话记录算，在 App、手机、`cca remote list` 和结束时那一句里 | ✓（agy 自己照标价估的，报了花费以后才有；额度在 agy 自己的状态栏里） |
+| 状态栏里的本次金额、上下文和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数，上下文照它给的最近一次请求；第三方 API 账号不带） | 部分：底栏只能显示上下文和 5 小时、每周的额度（Codex 自带的几项，下面「做不了的」）；本次 cca 照会话记录算，在 App、手机、`cca remote list` 和结束时那一句里 | ✓（agy 自己照标价估的，报了花费以后才有；额度在 agy 自己的状态栏里） |
 | 没有公开价格的自动审查按哪个模型估算（`cca cost review`，cost.md「自动审查的等效模型」） | —（没有这种请求） | ✓（`codex-auto-review`，默认按 GPT-6 Luna） | —（没有这种请求） |
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
@@ -66,7 +66,7 @@
 1. **真机核对 Antigravity 剩下的**：`agy update` 从旧版升上来（1.5.19 时装不回旧版，等下一个版本，clients.md）；两个 Gemini 账号会不会经 agy 的 authstore 互相影响（accounts.md「还没核实的」，要有第二个 Gemini 账号）；没开 Cloud 结算的账号上福利页是什么样（usage.md「API 额度」）
 2. **拿真实的邮件核对邮箱助手的验证码规则**（3.8.1 起，mail.md「验证码」）：OpenAI、Google 的发件地址、标题、正文的说法是照公开的说明写的；头一回用时跑 `cca codex mail test` / `cca agy mail test`，不认的照真实的邮件改 `MAIL_RULES`。验证码只放进剪贴板，用户自己粘贴（cca 往网页里填的只有 Team 给的登录密码）
 3. **拿真的登录页核对自动填 Team 给的登录密码**（3.8.9 起，team.md「登录密码」）：Google 的邮箱页、密码页 2026-11-30 在真的页面上走过一遍（team.md「真的登录页上试过的」，照它改了三处）；还没试过的：OpenAI 的密码页、agy 登录完跳到的那一页上接授权码（要一次真的登录走到底）。头一回真用时看一遍，不对的照真的页面改 `fill.rs` 的 `decide`
-4. **拿真的 Codex、agy 核对本次金额**（2026-12-01 做好，cost.md「状态栏里的本次金额」）：Codex 的底栏加的那两项（照 0.172 的程序写的）、notify 起的时候这一轮的会话记录写完了没有（结束时会再读一遍），agy 状态栏的 JSON 里什么时候有 `cost`（照文档和 1.5.19 的程序写的；没报过时不说金额），都只用假的 codex / agy 测过；头一回真用时看一遍
+4. **拿真的 Codex、agy 核对本次金额**（2026-12-01 做好，cost.md「状态栏里的本次金额」）：Codex 的底栏加的几项（照 0.172 的程序写的；2026-12-02 用真的 0.172.0 起过：都认，上下文那两项画出来了，额度那两项要 ChatGPT 登录才画、还没看到）、notify 起的时候这一轮的会话记录写完了没有（结束时会再读一遍），agy 状态栏的 JSON 里什么时候有 `cost`（照文档和 1.5.19 的程序写的；没报过时不说金额），都只用假的 codex / agy 测过；头一回真用时看一遍
 
 ## 做不了的（卡在上游或 cca 的规矩，条件变了再做）
 - **Antigravity 的桌面 App 多开、启动器**：Antigravity 编辑器不认资料目录参数（`cca` 里 `agy_app_path` 那一段的注释），多开的实例会共用登录。要等它能按资料目录多开、登录也存在资料目录里（Claude App 多开只认 `--user-data-dir` 的规矩一样适用）
@@ -76,7 +76,7 @@
 - **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号；同一个账号同一秒起的几个 agy 共用一份日志、互相盖掉，交互的会话靠状态栏记下的会话补上，打印模式、ACP 只能靠日志里剩下的）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补
-- **Codex 底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；0.172 的实验功能「自定义状态栏」（`tui.status_line_provider`）要一个 MCP 服务，画出来的整个顶掉用户选的那几项。cca 只加 5 小时、每周的额度，金额照会话记录算、在 App、手机、`cca remote list` 和结束时那一句里说（cost.md「状态栏里的本次金额」）。等 Codex 的底栏能接外部命令再补
+- **Codex 底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；0.172 的实验功能「自定义状态栏」（`tui.status_line_provider`）要一个 MCP 服务，画出来的整个顶掉用户选的那几项。cca 只在底栏里加了上下文和 5 小时、每周的额度，金额照会话记录算、在 App、手机、`cca remote list` 和结束时那一句里说（cost.md「状态栏里的本次金额」）。等 Codex 的底栏能接外部命令再补
 
 ## 只有一种工具才有、不用补的（厂商自己的功能）
 - Claude：`limit-resets`（claude.ai 的用量页）、分模型的每周额度（`seven_day_opus`、`seven_day_sonnet`……）、`outdated_login_plan`、`cca cost hook`（Claude App 里的 Code 会话不写 `session-owner`，要它记下账号；Codex 的会话按 `session_meta` 的 `creator_user_id` 认，ChatGPT App 起的也带着它，cost.md）

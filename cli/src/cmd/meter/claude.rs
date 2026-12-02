@@ -6,7 +6,7 @@
 //! 状态栏的 JSON 从 stdin 进；退出码是 0 才显示它的输出（每行去掉两头的空白，空行不要）。它做两件事：
 //! - 记下这次会话花了多少（live.rs 的 `live/cli-<进程号>.json`：第一次见到这个会话 id、重新算起、本次的分数变了才写）；本次变了时
 //!   叫手机那边更新（最多每分钟一次，被挡住的那一次排到时候补上）
-//! - 输出 cca 的那一段（cost/fmt.rs 的 `segment`：本次金额、5 小时 / 每周的额度）。用户自己配了状态栏的（`user_line`：--settings 里的
+//! - 输出 cca 的那一段（cost/fmt.rs 的 `segment`：本次金额、上下文用了多少、5 小时 / 每周的额度）。用户自己配了状态栏的（`user_line`：--settings 里的
 //!   这一份顶掉了它）用同一份 JSON、同样用 bash 接着运行它，它的第一行接在 cca 的那一段后面（`│` 隔开），别的行照旧；它的退出码不是
 //!   0 时照 Claude Code 的规矩不显示它的输出，只有 cca 的那一段
 //!
@@ -14,7 +14,7 @@
 
 use super::live;
 use crate::cmd::arity;
-use crate::cmd::cost::fmt::{self, Tokens};
+use crate::cmd::cost::fmt::{self, Ctx, Tokens};
 use crate::core::model::acct_id;
 use crate::core::tool::t;
 use crate::py::fs::load_quiet;
@@ -82,6 +82,8 @@ struct Seen {
     transcript: String,
     /// 项目的文件夹（找项目里的 settings）：workspace.project_dir，没有时是 cwd
     project: String,
+    /// 现在的上下文（`ctx_of`）
+    ctx: Option<Ctx>,
     /// rate_limits 的 5 小时、每周用了百分之几
     five: Option<f64>,
     week: Option<f64>,
@@ -98,10 +100,24 @@ impl Seen {
             total: d.dict("cost").and_then(|c| live::num(&c, "total_cost_usd")).filter(|x| *x >= 0.0),
             transcript: s("transcript_path"),
             project: project.unwrap_or_else(|| s("cwd")),
+            ctx: ctx_of(d),
             five: used("five_hour"),
             week: used("seven_day"),
         }
     }
+}
+
+/// 状态栏 JSON 的 context_window 里现在的上下文：current_usage（最近一次请求的用量）的输入、缓存写、缓存读加起来（2.1.334 的
+/// total_input_tokens、used_percentage 也是这么算的；早先的版本里 total_input_tokens 是整个会话累计的，所以不读它），上限是
+/// context_window_size（这个模型的上下文窗口，1M 的模型是 1000000）。还没回复过（current_usage 是 null，/clear 以后也是）、
+/// 样子不对时是 None（不写这一项）
+fn ctx_of(d: &Dict) -> Option<Ctx> {
+    let c = d.dict("context_window")?;
+    let u = c.dict("current_usage")?;
+    let n = |k: &str| live::num(&u, k).filter(|x| *x >= 0.0);
+    let used = n("input_tokens")? + n("cache_creation_input_tokens").unwrap_or(0.0) + n("cache_read_input_tokens").unwrap_or(0.0);
+    let window = live::num(&c, "context_window_size").filter(|x| *x >= 1.0)?;
+    Some(Ctx { used: used as i64, window: window as i64 })
 }
 
 /// `cca _claude-status 账号目录名 cca 的进程号`（bash 开头交给它；见模块的说明）
@@ -120,7 +136,7 @@ pub fn cmd_claude_status(args: &[String]) -> R<()> {
         (Some(dir), Some(pid)) => meter(&dir, &args[0], pid, &seen, time()),
         _ => None,
     };
-    let ours = fmt::segment(usd, seen.five, seen.week);
+    let ours = fmt::segment(usd, seen.ctx, seen.five, seen.week);
     let theirs = user_line(&t().master, &seen.project)
         .and_then(|l| l.str("command"))
         .and_then(|cmd| super::run_user("bash", &cmd, (!tty).then_some(raw.as_slice()), USER_WAIT));
@@ -236,10 +252,41 @@ mod tests {
             .unwrap();
         let s = Seen::of(&d);
         assert_eq!((s.sid.as_str(), s.total, s.project.as_str()), ("3d1b-9f", Some(0.25), "/proj"));
-        assert_eq!((s.five, s.week), (Some(31.6), Some(40.0)));
+        assert_eq!((s.five, s.week, s.ctx), (Some(31.6), Some(40.0), None));
         let bad = json::loads(r#"{"session_id":"../x","cost":{"total_cost_usd":-1},"cwd":"/w"}"#).unwrap().as_dict().unwrap();
         let s = Seen::of(&bad);
         assert_eq!((s.sid.as_str(), s.total, s.project.as_str(), s.five), ("", None, "/w", None));
+    }
+
+    /// 上下文照 current_usage 加起来（不读 total_input_tokens：早先的版本里它是累计的），上限照 context_window_size；还没回复过、
+    /// 样子不对时没有
+    #[test]
+    fn reads_the_context() {
+        let ctx = |cw: &str| {
+            Seen::of(&json::loads(&format!(r#"{{"session_id":"s","context_window":{cw}}}"#)).unwrap().as_dict().unwrap()).ctx
+        };
+        // Claude Code 2.1.334 回复过以后的样子（total_input_tokens 故意写得不一样：不读它）
+        assert_eq!(
+            ctx(
+                r#"{"total_input_tokens":9,"total_output_tokens":120,"context_window_size":1000000,"current_usage":{"input_tokens":6,"output_tokens":120,"cache_creation_input_tokens":2450,"cache_read_input_tokens":310000},"used_percentage":31,"remaining_percentage":69}"#
+            ),
+            Some(Ctx { used: 312_456, window: 1_000_000 })
+        );
+        assert_eq!(
+            ctx(r#"{"context_window_size":200000,"current_usage":{"input_tokens":15234}}"#),
+            Some(Ctx { used: 15_234, window: 200_000 })
+        );
+        // 还没回复过（/clear 以后也是）：current_usage 是 null
+        assert_eq!(
+            ctx(r#"{"total_input_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null}"#),
+            None
+        );
+        // 样子不对：没有上限、上限是 0、输入是负的、不是数
+        assert_eq!(ctx(r#"{"current_usage":{"input_tokens":5}}"#), None);
+        assert_eq!(ctx(r#"{"context_window_size":0,"current_usage":{"input_tokens":5}}"#), None);
+        assert_eq!(ctx(r#"{"context_window_size":200000,"current_usage":{"input_tokens":-5}}"#), None);
+        assert_eq!(ctx(r#"{"context_window_size":"1M","current_usage":{"input_tokens":5}}"#), None);
+        assert_eq!(ctx(r#"null"#), None);
     }
 
     #[test]

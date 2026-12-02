@@ -489,7 +489,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   旧版 cca 没有这个字段，当作 false）。
 - `onboarded`：这台机器走过配置向导、或者已经有账号/配过路由器/配过本机客户端。`false` 时 App 首页给个「开始配置」的欢迎（`WelcomeBanner`），
   点了走配置向导（`cca _onboard` 提问会话，要 `hello.forms`）。旧版 cca 没有这个字段：当作已配置，不弹向导。
-- `cost_line`：cca 启动的会话（官方账号）显示不显示本次金额和额度（`cca cost line on|off`，3.5）：config.json 里
+- `cost_line`：cca 启动的会话（官方账号）显示不显示本次金额、上下文和额度（`cca cost line on|off`，3.5）：config.json 里
   没写 `"cost_line": false` 时是 true。折合金额关掉了（`"cost": false`）时开着也不显示，这一项照样照 `cost_line` 给。旧版 cca 没有这个字段：App 不显示开关。
 - `cost_review`：Codex 的自动审查按哪个模型的价格折算（`cca cost review`，3.5；docs/dev/cost.md「自动审查的等效模型」）：`{"model": 自动审查用的模型（会话记录里的名字，
   现在是 "codex-auto-review"）, "as": 现在按哪个, "default": 默认按哪个（现在是 "gpt-6-luna"）, "choices": [{"id": 模型名, "name": 好读的名字}…]}`，`choices` 照价格表的先后，
@@ -917,8 +917,8 @@ cca 问这个账号走的那台服务器（账号的 `hub`：给它的那个 Tea
 本来就是这样也是它。折合金额关掉了时 `on` 失败（`fail` 的 `cost_off`）；共享的设置不是合法的 JSON、是指向不存在的文件的链接、改不了时失败
 （`error`，`message` 说清楚），什么都不改。关掉折合金额以后（下一次统计时：会话结束、`cca usage` 时 cca 在后台起的那一次，或者 `cost sync`）、卸载 cca 时 cca 自己去掉这条 hook。现在开没开看 2.2 的 `unattributed.app_hook`。
 
-`cca cost line on|off`：cca 启动的会话（官方账号；第三方 API 账号的不显示）显示本次金额和额度：Claude Code 的状态栏里是本次金额和 5 小时 / 每周的额度、
-Antigravity 的是本次金额，用户自己配的状态栏接在后面；Codex 的底栏加上 5 小时 / 每周的额度，金额 cca 照会话记录算（2.2 的 `cli.usd`、`cli.hosted`）；
+`cca cost line on|off`：cca 启动的会话（官方账号；第三方 API 账号的不显示）显示本次金额、上下文和额度：Claude Code 的状态栏里是本次金额、上下文（用了多少 token、占模型上限的百分比）和 5 小时 / 每周的额度、
+Antigravity 的是本次金额，用户自己配的状态栏接在后面；Codex 的底栏显示上下文和 5 小时 / 每周的额度，金额 cca 照会话记录算（2.2 的 `cli.usd`、`cli.hosted`）；
 会话结束时终端里也说一句这次花了多少。默认开：`off` 在 config.json 里写 `"cost_line": false`，`on` 去掉它；之后启动的会话才照它，开着的不变。
 不用同意；成了 `result` 的 `cost_line`（本来就是这样也是它），`message` 是给人看的那句话（折合金额关着时说一句开着也不显示），App 原样显示、再读一次 `state`。
 现在开没开看 2.2 的 `config.cost_line`；不带参数的 `cost line` 在终端里说现在开没开。

@@ -336,7 +336,7 @@ fn user_notify(key: &str) -> Result<Option<Vec<String>>, ()> {
 ///   （不放进宿主、这台机器上不弹、状态栏关着）不加。账号的 config.toml 里有用户自己的 notify（字符串数组）时经 `--then` 接着起它；有但
 ///   不是字符串数组、config.toml 读不了时 notify 不加（不顶掉用户的）
 /// - 放进宿主时再加 CODEX_NOTIFY_TUI：Codex 照它往终端里写 OSC 9，宿主认出来推出去。不放进宿主时不加：用户自己的终端提醒照旧
-/// - 状态栏开着的官方账号再加 `codex_status_line`：底栏带上 Codex 自带的 5 小时、每周额度（金额 Codex 的底栏显示不了）
+/// - 状态栏开着的官方账号再加 `codex_status_line`：底栏带上 Codex 自带的上下文用了多少、5 小时、每周额度（金额 Codex 的底栏显示不了）
 ///
 /// 这个版本的 codex 不认那几个 -c（`codex_probe` 的 notify）时不加 notify，不是交互的会话时什么都不加
 pub fn codex_launch_args(key: &str, user: &[String], hosted: bool) -> Vec<String> {
@@ -382,16 +382,23 @@ fn codex_official(key: &str) -> bool {
     !is_api(&table.at(key))
 }
 
-/// 底栏加上的 Codex 自带的两项：5 小时、每周的额度还剩多少（0.163.0 起有）
-const CODEX_LINE_ITEMS: [&str; 2] = ["five-hour-limit", "weekly-limit"];
+/// 底栏加上的 Codex 自带的几项（0.163.0 起都有）：上下文用了百分之几（「Context 31% used」）、上下文窗口多大（「258K window」）——
+/// 底栏有了这些项以后 Codex 不再在右边写「N% context left」，不加就看不到上下文了——和 5 小时、每周的额度还剩多少。顺序照 Claude Code
+/// 状态栏里 cca 的那一段：这个会话的在前，账号的额度在后
+const CODEX_LINE_ITEMS: [&str; 4] = ["context-used", "context-window-size", "five-hour-limit", "weekly-limit"];
+/// context-used 的旧名字（Codex 还认它）：用户选了它就是选了 context-used
+const CODEX_LINE_USED_OLD: &str = "context-usage";
+/// 用户自己选了它（上下文还剩百分之几）时不再加 context-used：百分比有一个就够了
+const CODEX_LINE_LEFT: &str = "context-remaining";
 /// 用户没配 tui.status_line 时 Codex 显示的（0.172.0 的 DEFAULT_STATUS_LINE_ITEMS）
 const CODEX_LINE_DEFAULT: [&str; 3] = ["model-with-reasoning", "current-dir", "thread-name"];
 /// 认得 CODEX_LINE_ITEMS 的最早的版本
 const CODEX_LINE_SINCE: &str = "0.163.0";
 
 /// `-c tui.status_line=[…]`：CODEX_LINE_ITEMS 在前，用户自己配的（账号的 config.toml，一般链到共享的那一份；没配是 Codex 默认的那三项）
-/// 接在后面、重复的去掉。-c 只管这一次：会话里用 /statusline 改了再保存的话，这两项也跟着存进 config.toml。版本认不出、早于
-/// CODEX_LINE_SINCE、config.toml 读不了、tui.status_line 不是字符串数组时是 None（不加，不顶掉用户的）
+/// 接在后面、重复的去掉（context-usage 算 context-used；用户选了 context-remaining 时不加 context-used）。-c 只管这一次：会话里用
+/// /statusline 改了再保存的话，这几项也跟着存进 config.toml。版本认不出、早于 CODEX_LINE_SINCE、config.toml 读不了、tui.status_line
+/// 不是字符串数组时是 None（不加，不顶掉用户的）
 fn codex_status_line(key: &str, version: &str) -> Option<String> {
     if crate::cmd::gui::ver_key(version)? < crate::cmd::gui::ver_key(CODEX_LINE_SINCE)? {
         return None;
@@ -402,13 +409,15 @@ fn codex_status_line(key: &str, version: &str) -> Option<String> {
         Some(V::List(l)) => l.items().iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<_>>()?,
         Some(_) => return None,
     };
-    let items: Vec<String> = CODEX_LINE_ITEMS
-        .iter()
-        .map(|s| s.to_string())
-        .chain(mine.into_iter().filter(|i| !CODEX_LINE_ITEMS.contains(&i.as_str())))
-        .map(|i| toml_str(&i))
-        .collect();
-    Some(format!("tui.status_line=[{}]", items.join(", ")))
+    Some(format!("tui.status_line=[{}]", line_items(mine).iter().map(|i| toml_str(i)).collect::<Vec<_>>().join(", ")))
+}
+
+/// 底栏的几项：CODEX_LINE_ITEMS 在前（用户选了 context-remaining 时去掉 context-used），mine（用户选的）接在后面，和前面重复的去掉
+fn line_items(mine: Vec<String>) -> Vec<String> {
+    let left = mine.iter().any(|i| i == CODEX_LINE_LEFT);
+    let ours = CODEX_LINE_ITEMS.iter().filter(|i| !(left && **i == "context-used")).map(|s| s.to_string());
+    let dup = |i: &str| CODEX_LINE_ITEMS.contains(&i) || i == CODEX_LINE_USED_OLD;
+    ours.chain(mine.into_iter().filter(|i| !dup(i))).collect()
 }
 
 // --- 起一个子进程、一行一行读它的回答（Claude 的 get_usage、codex 的 app-server 都是这样）--------------------------
@@ -1349,6 +1358,23 @@ pub fn codex_fix_rollouts() -> R<()> {
 mod tests {
     use super::super::usage::vectors::{check, rows};
     use super::*;
+
+    /// 底栏的几项：上下文、额度在前，用户选的接在后面、重复的去掉；用户自己选了上下文还剩多少时不再加用了多少
+    #[test]
+    fn status_line_items() {
+        let items = |mine: &[&str]| line_items(mine.iter().map(|s| s.to_string()).collect()).join(",");
+        let ours = "context-used,context-window-size,five-hour-limit,weekly-limit";
+        assert_eq!(items(&CODEX_LINE_DEFAULT), format!("{ours},model-with-reasoning,current-dir,thread-name"));
+        assert_eq!(items(&[]), ours);
+        assert_eq!(items(&["git-branch", "five-hour-limit"]), format!("{ours},git-branch"));
+        // context-usage 是 context-used 的旧名字：算重复
+        assert_eq!(items(&["context-usage", "git-branch", "context-used"]), format!("{ours},git-branch"));
+        // 用户选了上下文还剩多少：不加用了多少，窗口多大照加
+        assert_eq!(
+            items(&["model", "context-remaining", "context-window-size"]),
+            "context-window-size,five-hour-limit,weekly-limit,model,context-remaining"
+        );
+    }
 
     #[test]
     fn interactive_codex() {

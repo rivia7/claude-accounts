@@ -1818,7 +1818,7 @@ alive=0; kill -0 "$FAKEPID" 2>/dev/null && alive=1
 kill $FAKEPID 2>/dev/null; wait $FAKEPID 2>/dev/null
 ok "ChatGPT App：已有实例缺少正确代理或启动记录时拒绝激活，不杀进程；开着时不能删账号" '[ $rc -ne 0 ] && [ "$alive" = 1 ] && printf "%s" "$out" | grep -q "启动记录" && [ "$(grep -c "user-data-dir=$CD/desktop" open.log)" = "$n_open" ] && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "ChatGPT App 还开着"'
 # Codex：每回答完一轮 Codex 起 notify，状态栏开着时 cca 在里面加上 --run 账号目录名 进程号；cca 照会话记录（~/.codex/sessions 下这个对话的
-# rollout，只算这次运行开始以后的请求）按价格表折成本次。Codex 自己的状态栏（tui.status_line）0.163.0 起带上 5 小时、每周的额度，用户选的几项接在后面
+# rollout，只算这次运行开始以后的请求）按价格表折成本次。Codex 自己的状态栏（tui.status_line）0.163.0 起带上上下文用了多少、窗口多大和 5 小时、每周的额度，用户选的几项接在后面
 cx_roll() {   # cx_roll 对话 输入 输出：往这个对话的 rollout 里加一次请求（时间是现在；没有这个文件时先写开头那两行，模型是 gpt-5.3-codex）
 	local f now; now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 	f=$(ls "$H"/.codex/sessions/*/*/*/rollout-*-"$1".jsonl 2>/dev/null | head -n 1)
@@ -1849,8 +1849,8 @@ run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a3=$(l
 cp "$T/slc-config.bak" "$H/.codex/config.toml"
 run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a4=$(lastline ARGS "$T/codex.log")
 rm -f "$T/codex_version" "$H/.cca/codex/probe.json" "$T/slc-config.bak"
-slc_l1='-c tui.status_line=["five-hour-limit", "weekly-limit", "model-with-reasoning", "current-dir", "thread-name"]'; slc_l2='-c tui.status_line=["five-hour-limit", "weekly-limit", "git-branch"]'
-ok "Codex 0.163.0 起：状态栏开着时带上 -c tui.status_line，开头是 5 小时、每周的额度，后面接用户在 config.toml 里选的几项（重复的去掉；没选过的接 Codex 默认的三项）；用户写的不是字符串数组时不加（不顶掉它）；状态栏关着时不加，notify 里也没有 --run" '[[ "$slc_a1" == *"$slc_l1"* ]] && [[ "$slc_a2" == *"$slc_l2"* ]] && [[ "$slc_a1" == *"\"--run\", "* ]] && [[ "$slc_a3" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"\"--run\""* ]] && [[ "$slc_a4" == *"\"_remote-hook\", \"--codex\""* ]]'
+slc_l1='-c tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "model-with-reasoning", "current-dir", "thread-name"]'; slc_l2='-c tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "git-branch"]'
+ok "Codex 0.163.0 起：状态栏开着时带上 -c tui.status_line，开头是上下文用了多少、窗口多大和 5 小时、每周的额度，后面接用户在 config.toml 里选的几项（重复的去掉；没选过的接 Codex 默认的三项）；用户写的不是字符串数组时不加（不顶掉它）；状态栏关着时不加，notify 里也没有 --run" '[[ "$slc_a1" == *"$slc_l1"* ]] && [[ "$slc_a2" == *"$slc_l2"* ]] && [[ "$slc_a1" == *"\"--run\", "* ]] && [[ "$slc_a3" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"\"--run\""* ]] && [[ "$slc_a4" == *"\"_remote-hook\", \"--codex\""* ]]'
 cx_note 0199c0de-0000-7000-8000-00000000c002; : > "$T/codex.log"; touch "$T/hold"
 sl_pty 'cca codex @alice' CCA_TTY="$(ans)" &
 sl_bg=$!
@@ -2776,20 +2776,23 @@ fi
 if sect 10g2; then
 # 10g2. 状态栏里的本次金额（docs/dev/cost.md「状态栏里的本次金额」）：cca 启动的 Claude Code 会话的 --settings 带 statusLine（命令是
 # cca _claude-status），假 claude 照 $T/status_feed（一行一份状态栏的 JSON）像 Claude Code 一样用 bash 运行它、输出记进 claude.log。
-# 本次从这个会话第一次看到的合计算起，5h、周照 rate_limits；项目里用户自己的状态栏第一行接在后面；会话开着时 _gui state 的 cli.usd；
+# 本次从这个会话第一次看到的合计算起，上下文照 context_window（回复过以后才有），5h、周照 rate_limits；项目里用户自己的状态栏第一行接在后面；会话开着时 _gui state 的 cli.usd；
 # 结束时删掉记下的、终端里说一句；cost line off、折合金额关着、第三方 API 账号不带。Codex、Antigravity 的在 10f、10f2 的最后（账号删掉以前）。
 # 别的用例的 run 都带着 CCA_COST_LINE=off
 mkdir -p "$T/slp/.claude"
 printf '%s\n' '{"statusLine": {"type": "command", "command": "echo mine; echo; echo second", "padding": 2}}' > "$T/slp/.claude/settings.json"
-sl_in() { printf '{"session_id":"sl-%s","transcript_path":"","cwd":"%s","workspace":{"project_dir":"%s"},"cost":{"total_cost_usd":%s},"rate_limits":{"five_hour":{"used_percentage":31.6},"seven_day":{"used_percentage":41}}}\n' "$1" "$T/slp" "$T/slp" "$2"; }
-{ sl_in 1 0.5; sl_in 1 1.75; } > "$T/status_feed"
+sl_in() { printf '{"session_id":"sl-%s","transcript_path":"","cwd":"%s","workspace":{"project_dir":"%s"},"cost":{"total_cost_usd":%s},"context_window":%s,"rate_limits":{"five_hour":{"used_percentage":31.6},"seven_day":{"used_percentage":41}}}\n' "$1" "$T/slp" "$T/slp" "$2" "$3"; }
+# context_window 照 Claude Code 2.1.334：还没回复过时 current_usage 是 null；回复过以后上下文是它的输入 + 缓存写 + 缓存读（6 + 2450 + 310000）
+sl_c0='{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}'
+sl_c1='{"total_input_tokens":312456,"total_output_tokens":120,"context_window_size":1000000,"current_usage":{"input_tokens":6,"output_tokens":120,"cache_creation_input_tokens":2450,"cache_read_input_tokens":310000},"used_percentage":31,"remaining_percentage":69}'
+{ sl_in 1 0.5 "$sl_c0"; sl_in 1 1.75 "$sl_c1"; } > "$T/status_feed"
 : > "$T/claude.log"; touch "$T/hold"
 ( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @alice -p hi >/dev/null 2>&1 ) &
 sl_bg=$!
 waitfor 'out=本次 $1.25' "$T/claude.log"
 sl_live=$(ls "$H"/.cca/accounts/*/live/cli-*.json 2>/dev/null | head -1)
 sl_st=$(gj state)
-ok "状态栏：--settings 带 cca 的 statusLine（照抄项目里用户的 padding）；本次从这个会话第一次看到的合计算起（\$0 照写），5h、周四舍五入；用户自己的状态栏第一行接在后面、空行不要" 'grep -qF "_claude-status" "$T/claude.log" && grep -qF "\"padding\": 2" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$0 · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$1.25 · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log"'
+ok "状态栏：--settings 带 cca 的 statusLine（照抄项目里用户的 padding）；本次从这个会话第一次看到的合计算起（\$0 照写），回复过以后写上下文用了多少、占上限的百分比，5h、周四舍五入；用户自己的状态栏第一行接在后面、空行不要" 'grep -qF "_claude-status" "$T/claude.log" && grep -qF "\"padding\": 2" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$0 · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$1.25 · 上下文 312K/1M 31% · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log"'
 ok "会话开着：记在账号目录下的 live/cli-<进程号>.json（600，目录 700：账号目录本身不动，不叫醒盯着它的上报进程）；_gui state 里这个账号的 cli.usd 是 1.25、usd_sessions 是 1" '[ -n "$sl_live" ] && [ "$(stat -f %Lp "$sl_live")" = 600 ] && [ "$(stat -f %Lp "$(dirname "$sl_live")")" = 700 ] && printf "%s" "$sl_st" | jok "[(a[\"cli\"].get(\"usd\"), a[\"cli\"].get(\"usd_sessions\")) for t in d[\"tools\"] for a in t[\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [(1.25, 1)] and d[\"config\"][\"cost_line\"] is True"'
 rm -f "$T/hold"; wait "$sl_bg" 2>/dev/null
 ok "会话结束：记下的删掉了" '! ls "$H"/.cca/accounts/*/live/cli-*.json >/dev/null 2>&1'
