@@ -44,8 +44,8 @@ paths:
 - 模板：bash `remote_template` 的参数（`--args-line`）↔ 辅助程序 `remote-template add` ↔ Mac App 的 `CcaCommand`（模板命令）；拆那一行的规矩（`sh_split`）↔ PROTOCOL 9.4；
   `args_line` 的拼法（`sh_quote`）↔ Swift 缺这一项时的 `shellQuoteIfNeeded`；`list --json` ↔ PROTOCOL 9.4 ↔ Swift 的 `RemoteTemplatesDoc` ↔
   `macos/Tests/Fixtures/remote_templates.json`、回归 11b3c 写的 `guifx3/remote_templates.json`；`problem` 的取值 ↔ Swift 的 `RemoteTemplateProblem`、`Texts`；
-  归属的 Team（`team`）：`Template::for_hub` 在 `LaunchDoc::build`、`launch` 两处都用 ↔ `remote-template teams` / `add --team` / `list --team`、`remote-allow --show` 最后一列 ↔
-  bash `remote_template`、`remote_allow_launch` ↔ PROTOCOL 9.4 的 `teams`、`team`、`team_name`、`no_team` ↔ Swift 的 `RemoteTemplateTeam`、`RemoteTemplateDraft.team`
+  模板不分 Team：旧版 App 给的 `--team`（辅助程序 `add`、bash `remote_template` 都收下、不理）、总是 null 的 `teams`、`team`、`team_name` ↔ PROTOCOL 9.4 ↔ 回归 11b3c、`tests/remote_launch.rs`；
+  `list --team`（数那台服务器用得了的）和 `LaunchDoc::build` 放进说明的是同一个条件（文件夹在、有会话走那台服务器的账号）↔ `remote-allow --show` 最后一列 ↔ bash `remote_allow_launch`
 - 开关：peers.json 的 `launch`（`peers.rs` 的 `can_launch`：只有 control 的读得出 true；3.7.6 还要是手机）、`remote list --json` 的 `peers[].launch`、`launcher`（`launch::summary`）↔ PROTOCOL 9.1 ↔
   Swift 的 `RemotePeer.launch`、`RemoteLauncher` ↔ `macos/Tests/Fixtures/remote_list.json`；同意项 `remote_launch`：`cca` ↔ PROTOCOL 4.2 ↔ Swift 的 `ConsentItem`；
   hello 的 `remote_launch`、`remote_launch_machines`：`cca` ↔ PROTOCOL 2.1 ↔ `HelloDoc.remoteLaunch`、`remoteLaunchMachines` ↔ `macos/Tests/Fixtures/hello.json`

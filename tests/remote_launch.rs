@@ -56,7 +56,7 @@ fn template(a: &Device, name: &str, dir: &str, args: &[&str]) -> (String, String
     template_in(a, name, dir, args, None)
 }
 
-/// 同 [`template`]，归属 team 这个 Team（名字或者编号）
+/// 同 [`template`]，带着 3.7.12～3.9.0 的 App 给的 `--team`（模板归属的 Team）：现在模板不分 Team，认得、不理
 fn template_in(a: &Device, name: &str, dir: &str, args: &[&str], team: Option<&str>) -> (String, String) {
     template_add(a, "claude", name, dir, args, team)
 }
@@ -75,7 +75,7 @@ fn template_add(a: &Device, tool: &str, name: &str, dir: &str, args: &[&str], te
     argv.extend(args);
     let out = a.ok(&argv);
     let f: Vec<&str> = out.trim_end_matches('\n').split('\t').collect();
-    assert!(f.len() == 3 && f[1] == name && !f[2].is_empty(), "编号<TAB>名字<TAB>归属的 Team：{out:?}");
+    assert!(f.len() == 2 && f[1] == name, "编号<TAB>名字：{out:?}");
     let id = f[0];
     let doc = parsed(&a.ok(&["remote-template", "list", "--json"]));
     let row = doc["templates"].list().iter().find(|t| t["id"].str() == id).expect("列出来了").clone();
@@ -306,7 +306,7 @@ fn what_the_launcher_refuses(t: &mut Ctx) {
             "--model",
             "fable",
         ]);
-        assert_eq!(out, format!("{id}\t工作\t{}\n", fx.team.name), "没说归属哪个：不变");
+        assert_eq!(out, format!("{id}\t工作\n"));
         let doc = parsed(&a.ok(&["remote-template", "list", "--json"]));
         (id.clone(), doc["templates"].list()[0]["digest"].str().to_string())
     };
@@ -387,44 +387,47 @@ fn what_changed_on_the_host(t: &mut Ctx) {
     let (wid, wdigest) = template(&a, "工作", dir, &[]);
     let (sid, sdigest) = template(&a, "带设置", dir, &["--settings", "extra.json"]);
     let (lid, ldigest) = template(&a, "带话", dir, &["--model", "opus", "说中文"]);
-    // 模板能归属的 Team：这台机器在的两个（照加入的先后），没说归属哪个时用的是加入的第一个（就是这两台手机配对的这一台服务器的）
-    let teams = a.ok(&["remote-template", "teams"]);
-    assert_eq!(teams, format!("{}\t{}\tdefault\n{}\t另一个组\n", fx.team.id, fx.team.name, other.id));
-    let (oid, odigest) = template_in(&a, "另一个组的", dir, &[], Some("另一个组"));
+    // 模板不分 Team：旧版的 App 给的 --team 认得、不理（写的是这台机器不在的 Team 也一样），哪个 Team 配对的设备都看得到
+    let (oid, _) = template_in(&a, "另一个组的", dir, &[], Some("不在的组"));
     let doc = parsed(&a.ok(&["remote-template", "list", "--json"]));
     let tpl_team = |id: &str| {
         let row = doc["templates"].list().iter().find(|t| t["id"].str() == id).expect("列出来了").clone();
         relay::cols(&row, &["team", "team_name", "problem"])
     };
-    assert_eq!(tpl_team(&wid), list![fx.team.id.as_str(), fx.team.name.as_str(), Value::Null]);
-    assert_eq!(tpl_team(&oid), list![other.id.as_str(), "另一个组", Value::Null], "bob 的会话走那个 Team 的服务器：用得了");
-    let choices = relay::rows_of(&doc["teams"], &["id", "name", "default"]);
-    assert_eq!(choices, [list![fx.team.id.as_str(), fx.team.name.as_str(), true], list![other.id.as_str(), "另一个组", false]]);
+    for id in [&wid, &oid] {
+        assert_eq!(tpl_team(id), list![Value::Null, Value::Null, Value::Null], "team、team_name 总是 null");
+    }
+    assert_eq!(doc["teams"], Value::Null, "teams 总是 null：App 不让选 Team");
+    // 打开远程启动前说那台设备能用几个（remote-template list --team 那台服务器）：文件夹在、有会话走那台服务器的账号的，四个都是；
+    // 另一个 Team 的服务器（bob 的会话走它）也是四个
+    assert_eq!(a.ok(&["remote-template", "list", "--team", &fx.team.id]).lines().count(), 4);
+    assert_eq!(a.ok(&["remote-template", "list", "--team", &other.id]).lines().count(), 4);
+    assert_eq!(a.ok(&["remote-template", "list", "--team", &"22".repeat(16)]).lines().count(), 0, "没有账号走那台服务器");
     for p in [&peer.pid, &peer2.pid] {
         a.ok(&["remote-allow", p, "launch", "on"]);
     }
     let mut l = launcher(&a);
     // 参数里已经有一句话的不能带开场白（再接一句：claude 不理它，codex 起不来）
-    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 3));
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 4));
     let rows: Vec<(String, bool)> =
         doc["t"].list().iter().map(|r| (r["n"].str().to_string(), r["l"].as_bool() == Some(true))).collect();
-    let want = [("工作", true), ("带设置", true), ("带话", false)];
+    let want = [("工作", true), ("带设置", true), ("带话", false), ("另一个组的", true)];
     assert_eq!(rows, want.map(|(n, l)| (n.to_string(), l)));
     // 能挑的账号：会话走这台服务器的 alice、dave（bob 走另一个 Team 的：不给挑）；能挑的不止一个，给旧版的 App 看的账号是
     // 「启动时选账号」、不带账号摘要。编号按配对算的：两台手机看到的不一样
     let names: Vec<String> = account_ids(&doc).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["alice", "dave"], "{doc}");
     assert!(doc["t"].list().iter().all(|r| r["a"].str() == "启动时选账号" && r.get("aid").is_none()), "{doc}");
-    let (_, doc2) = wait_for("另一台手机的说明", secs(30), || peer2.launcher().filter(|(_, d)| d["t"].list().len() == 3));
+    let (_, doc2) = wait_for("另一台手机的说明", secs(30), || peer2.launcher().filter(|(_, d)| d["t"].list().len() == 4));
     let (alice, dave, dave2) = (account_id(&doc, "alice"), account_id(&doc, "dave"), account_id(&doc2, "dave"));
     assert_ne!(dave, dave2, "编号按配对算的");
     // 两台手机轮流来（同一台两次接进来要隔 3 秒）：参数里有话的模板带开场白；旧版的 App 不说挑哪个（能挑的有两个）；
-    // 挑了另一台手机看到的编号（这台手机的配对算不出来：这台机器上没有这个账号）；归属另一个 Team 的模板（编号、摘要都对）当它没有
+    // 挑了另一台手机看到的编号（这台手机的配对算不出来：这台机器上没有这个账号）；没有这个模板
     let tries: [(&SpecPeer, Value, &str); 4] = [
         (&peer, ask_as(&lid, &ldigest, Some("再说一句"), &alice), "bad"),
         (&peer2, ask(&wid, &wdigest, None), "need_account"),
         (&peer, ask_as(&wid, &wdigest, None, &dave2), "no_account"),
-        (&peer, ask(&oid, &odigest, None), "no_template"),
+        (&peer, ask("0badc0de", &wdigest, None), "no_template"),
     ];
     for (i, (p, ask, code)) in tries.into_iter().enumerate() {
         if i >= 2 {

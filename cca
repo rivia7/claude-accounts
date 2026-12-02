@@ -5727,8 +5727,8 @@ cmd_remote() {
 }
 
 remote_template() {   # cca remote template …：远程启动用的模板（docs/dev/launch.md）。list [--json]、add、rm；存取、校验都在辅助程序（remote-template）
-	local name="" tool="" dir="" replace="" team="" out line="" byline="" teams tname defid
-	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--team Team 的名字] [--replace 编号] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
+	local name="" tool="" dir="" replace="" out line="" byline=""
+	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--replace 编号] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
 	case "${1:-list}" in
 		list|ls)
 			case "$#:${2:-}" in 0:|1:|2:--json) ;; *) die "$usage" ;; esac
@@ -5737,14 +5737,15 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			if [ -z "$out" ]; then info "还没有模板（加一个：cca remote template add）"; return 0; fi
 			printf '%s\n' "$out"
 			if ! py remote-launcher wanted launch; then say "  还没有配对的设备能用它们：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi ;;
-		add)   # 没写的在终端里问（App 都给全）。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理
+		add)   # 没写的在终端里问（App 都给全）。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理；
+		       # 模板不分 Team，3.7.12～3.9.0 的 App 还会给 --team：也收下、不理
 			shift
 			while [ $# -gt 0 ]; do
 				case "$1" in
 					--) shift; break ;;
 					--name|--tool|--account|--dir|--team|--replace|--args-line)   # --args-line：照 shell 的写法写成的一行参数（App 给的），辅助程序拆
 						[ $# -ge 2 ] || die "$usage"
-						case "$1" in --name) name=$2 ;; --tool) tool=$2 ;; --account) ;; --dir) dir=$2 ;; --team) team=$2 ;; --replace) replace=$2 ;; *) line=$2 byline=1 ;; esac
+						case "$1" in --name) name=$2 ;; --tool) tool=$2 ;; --account|--team) ;; --dir) dir=$2 ;; --replace) replace=$2 ;; *) line=$2 byline=1 ;; esac
 						shift 2 ;;
 					*) die "$usage" ;;
 				esac
@@ -5753,21 +5754,11 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			[ -n "$name" ] || name=$(ask "模板的名字（远程启动时看到的）: " "")
 			[ -n "$tool" ] || tool=$(ask "哪个工具（claude、codex、agy）: " claude)
 			[ -n "$dir" ] || dir=$(ask "在哪个文件夹里启动: " "$PWD")
-			# 归属哪个 Team：只有在这个 Team 的服务器上配对的设备看得到、用得了它。没写、这台机器在好几个 Team 里时在终端里问（直接回车是
-			# 辅助程序默认的那一个：加入的第一个）；只在一个 Team 里就是它。改模板时没写就不变；App 都给全
-			if [ -z "$team" ] && [ -z "$replace" ] && [ -z "$PROMPT_GUI" ]; then
-				teams=$(py remote-template teams) || exit 1
-				if [ "$(printf '%s\n' "$teams" | grep -c .)" -gt 1 ]; then
-					tname=$(printf '%s\n' "$teams" | awk -F '\t' '{ printf "%s%s", (NR > 1 ? "、" : ""), $2 }')
-					defid=$(printf '%s\n' "$teams" | awk -F '\t' '$3 == "default" { print $1; exit }')
-					team=$(ask "归属哪个 Team（${tname}；只有这个 Team 配对的设备看得到它，直接回车是「$(printf '%s\n' "$teams" | awk -F '\t' '$3 == "default" { print $2; exit }')」）: " "$defid")
-				fi
-			fi
 			[ -n "$name" ] || { say "已取消"; gui_cancelled; return 1; }
 			if [ -n "$byline" ]; then set -- --args-line "$line"; else set -- -- "$@"; fi
-			out=$(py remote-template add "$name" "$tool" "$dir" ${replace:+--replace "$replace"} ${team:+--team "$team"} "$@" 2>&1) || die "${out:-没有存成}"
-			IFS=$'\t' read -r replace name tname <<<"$out"   # 归属的 Team 的名字：没有归属的（3.7.11 及以前存的、改的时候没说）是空的
-			if [ -n "$tname" ]; then okay "已存好模板「${name}」（编号 ${replace}），归属「${tname}」"; else okay "已存好模板「${name}」（编号 ${replace}）"; fi
+			out=$(py remote-template add "$name" "$tool" "$dir" ${replace:+--replace "$replace"} "$@" 2>&1) || die "${out:-没有存成}"
+			IFS=$'\t' read -r replace name <<<"$out"
+			okay "已存好模板「${name}」（编号 ${replace}）"
 			if ! py remote-launcher wanted launch; then say "  配对的设备要能用它：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi
 			gui_done remote_updated "已存好模板「${name}」" ;;
 		rm|remove)
@@ -5781,7 +5772,7 @@ remote_allow_launch() {   # remote_allow_launch 名字 on|off：这台配对的�
 	                        # docs/dev/launch.md）。打开要同意（范围是配对编号），只给能看和操作的；改好以后照配对表装上 / 卸掉后台进程（remote_launcher_sync）
 	local row pid name web inc hub n out
 	row=$(py remote-allow --show "$1" 2>&1) || die "${row:-没有这个配对}"
-	IFS=$'\t' read -r pid name web inc _ hub _ <<<"$row"   # hub：在哪个 Team 的服务器上配的（它只看得到归属这个 Team 的模板）
+	IFS=$'\t' read -r pid name web inc _ hub _ <<<"$row"   # hub：在哪个 Team 的服务器上配的（它用得了的模板：有会话走这台服务器的账号的）
 	if [ "$2" = on ]; then
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
 		n=$(py remote-template list ${hub:+--team "$hub"} | grep -c .)
