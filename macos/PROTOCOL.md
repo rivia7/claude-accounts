@@ -57,6 +57,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   见 2.2 的 `config.hubs`），以及 `bin/cca`（换了就重新 `hello`）。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
   桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`（它们启动、退出时刷新 `app.running`）。
+  Gemini App `com.google.GeminiMacOS` 和它菜单栏里的启动器 `com.google.GeminiMacOS.launcher` 只和客户端更新有关（退出时见 8 的 `auto_install_pending`），不刷新 `state`。
 
 ## 2. 只读的查询：`cca _gui hello | state | live`
 
@@ -1547,7 +1548,7 @@ ZeroTier / Tailscale、代理内核自己的流量照旧直连。
 
 ## 8. 客户端更新（桌面客户端和终端工具）
 
-管理 `com.anthropic.claudefordesktop`（Claude）和 `com.openai.codex`（ChatGPT）两个桌面客户端，以及终端里的 Claude Code、Codex、Antigravity（`agy`）命令；和 cca 自身的 `update` 命令分开。
+管理 `com.anthropic.claudefordesktop`（Claude）、`com.openai.codex`（ChatGPT）和 `com.google.GeminiMacOS`（Gemini）三个桌面客户端，以及终端里的 Claude Code、Codex、Antigravity（`agy`）命令；和 cca 自身的 `update` 命令分开。
 
 - `cca clients status --json`：只读本机状态，启动和进入客户端更新页时调用。
 - `cca clients check [--force] --json`：检查并准备更新；没允许自动更新时不安装。后台不带 `--force`，每个客户端 6 小时最多查一次，节流由 cca 负责；用户点“立即检查”时加 `--force`。
@@ -1575,17 +1576,18 @@ ZeroTier / Tailscale、代理内核自己的流量照旧直连。
 }
 ```
 
-- `clients` 里 `id=claude`、`id=codex`（`kind=desktop`）、`id=claude-cli`、`id=codex-cli`、`id=agy-cli`（`kind=cli`；`agy-cli` 是 3.6.15 加的，以前的 cca 没有这一行）各一行（`status=missing` 是没装，UI 不显示）；UI 按数组显示，不因查询客户端状态而启用 Codex 账号。
+- `clients` 里 `id=claude`、`id=codex`、`id=gemini`（`kind=desktop`；`gemini` 是 3.9.1 以后加的，以前的 cca 没有这一行）、`id=claude-cli`、`id=codex-cli`、`id=agy-cli`（`kind=cli`；`agy-cli` 是 3.6.15 加的，以前的 cca 没有这一行）各一行（`status=missing` 是没装，UI 不显示）；UI 按数组显示，不因查询客户端状态而启用 Codex 账号。
 - 终端工具（`kind=cli`）只查版本、不下载软件包：`status` 里的现在版本是现跑 `命令 --version`（空环境），最新版本从官方的公开地址查（官方安装器：Claude Code 是 `downloads.claude.ai` 的发布通道，跟用户设的 `autoUpdatesChannel`；Codex 是 GitHub 的 latest release；agy 是它的安装脚本查的那份清单 `manifests/<平台>.json`；npm、Homebrew 装的查 npm、Homebrew）。有新版本时 `status=available`，`available_version` 是新版本。官方安装器装的 `can_install=true`，`install` 运行它们自己的 `update` 命令（空环境、真 HOME；claude 用一次性的配置目录，不碰账号）；npm、Homebrew 装的 `can_install=false`，`message` 写着在终端里运行什么。
   一个客户端出问题写在它自己那一行，不影响另一个；`check`、`install` 有问题时退出码 1。`install` 的 TOKEN 只对它那一个客户端有效。
 - `status`：`missing/current/checking/busy/unsupported/staged/available/running/blocked/error/updated/unverified/needs_recheck`，以后可增加；原因直接显示 `message`。
-  `busy` 显示「正在更新」，`unsupported` 显示「这个系统暂时没有可用的安装包」。
+  `busy` 显示「正在更新」，`unsupported` 显示「这个系统暂时没有可用的安装包」（Gemini 的更新源说有新版本、但这次不给这台 Mac 时也是它，`message` 说清楚，见 8.1）。
 - `can_install` 与非空 `install_token` 决定安装按钮是否可用。`needs_recheck` 清空旧 token，UI 显示「要安装的版本变了，请重新检查后再安装」。
 - `next_check_epoch`：下次该后台检查的时间（模式为 off、一个客户端都没装时为 null）。GUI 运行期间睡到这个时间再运行 `clients check`，窗口隐藏时也继续，不隔一会儿起一个进程；已经到了、这次没查成时 15 分钟后再来；
   没有这个字段时每小时看一次。有 `auto_install_pending` 的行时，cca 给的时间最多是 15 分钟以后。模式为 off、开发模式或演示数据时不自动检查，低电量模式、系统过热时往后推。定时器不发安装命令，重入时跳过；后台检查以低优先级（utility）运行。
 - `auto_install`：用户允许了自动更新，只在模式是 `auto` 时为 true（旧版 cca 没有这个字段：当作没有这个开关，不显示）。
 - `auto_install_pending`（每一行；旧版 cca 没有，当作 false）：允许了自动更新、下载好了而桌面客户端还开着，等它退出后由 cca 自动装（这一行 `can_install` 照样为 true，安装按钮照样能用；
-  `message` 说明在等）。GUI 看到 Claude / ChatGPT 桌面 App 退出、又有这样的行时，过几秒（它的辅助进程比主程序晚退出）跑一次后台的 `clients check`。
+  `message` 说明在等）。GUI 看到 Claude / ChatGPT / Gemini 桌面 App 退出（Gemini 还有它菜单栏里的启动器：关掉窗口以后它还开着，在 App 里面，也要退出；它退出也算）、又有这样的行时，
+  过几秒（它的辅助进程比主程序晚退出）跑一次后台的 `clients check`。
 - 没允许自动更新时，安装仅在用户点击并同意后进行。不管哪种，所有对应客户端进程退出后才允许替换；不强杀进程，不注册 LaunchAgent，不修改原生 updater 设置。
 
 ### 8.1 在解压前验证官方归档签名
@@ -1605,6 +1607,14 @@ cca.app/Contents/MacOS/cca --verify-client-update /absolute/package.zip BASE64_S
 Claude 的更新源（`https://api.anthropic.com/api/desktop/darwin/<架构>/squirrel/update`，Squirrel 的 json 格式，204 是没有更新）没有 Ed25519 签名，给的是
 SHA-256 和大小：cca 下载后比对，解压后同样检查代码签名、Team ID、产品标识、版本和 Gatekeeper，不需要 cca.app 验签。这个接口要求带 `device_id`：每次现生成一个，
 不用也不存账号实例里的标识。下载地址只认 `downloads.claude.ai`，增量包不用。
+
+Gemini 的更新源是 Google 的 Omaha（`https://update.googleapis.com/service/update2/json`，POST 3.1 版的 json，回答开头是 `)]}'`）：请求只带产品标识、装着的版本、
+Info.plist 的 `KSChannelID`（渠道）、系统版本和架构，不带 `userid`、`requestid`、`sessionid`、`installdate`、`brand`、`cohort`、`ping`。回答给 SHA-256 和大小，
+cca 下载后比对；下载地址只认 `dl.google.com` 上 `/release2/gemini/` 下这个版本的 `.crx3`。包是 CRX3（`Cr24`、版本 3、头，后面是 zip）：cca 只查头的格式、
+不验 CRX 的签名，解压后同样检查代码签名、Team ID、产品标识、版本和 Gatekeeper，不需要 cca.app 验签；zip 根上的 `manifest.json`、`_metadata/` 不解出来。
+回答是 `noupdate` 又带着说明（比如 `bandwidth limit`）时是有新版本、这次不给这台 Mac（分批推送还没轮到，或者直连出去的地区不提供）：那一行 `status=unsupported`，
+不算出错，到时间照常再查；不带说明的 `noupdate` 是已是最新。读不到 App 的更新渠道（Info.plist 的 `KSChannelID`）时不问（不带渠道 Omaha 一律说没有更新）：
+那一行同样 `status=unsupported`，`message` 说为什么。
 
 ## 9. 远程会话
 

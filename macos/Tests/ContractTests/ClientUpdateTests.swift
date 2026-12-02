@@ -127,7 +127,7 @@ func clientUpdateProtocolTests() async {
 
     let fixtureModel = makeModel(fixtureTransport())
     await fixtureModel.start()
-    check("演示模式只读夹具、不启用自动检查", fixtureModel.clientUpdates?.clients.map(\.id) == ["claude", "codex", "claude-cli", "codex-cli", "agy-cli"]
+    check("演示模式只读夹具、不启用自动检查", fixtureModel.clientUpdates?.clients.map(\.id) == ["claude", "codex", "gemini", "claude-cli", "codex-cli", "agy-cli"]
           && !fixtureModel.scheduler.clientChecksRunning)
     fixtureModel.installClientUpdate(fixtureModel.clientUpdates!.clients[0])
     check("演示模式不会安装", fixtureModel.clientUpdateActivity == nil && fixtureModel.toast?.text.contains("不会安装") == true)
@@ -193,19 +193,27 @@ func clientUpdateProtocolTests() async {
     model.desktopAppsChanged(terminated: false)
     try? await Task.sleep(nanoseconds: 150_000_000)
     check("客户端打开不触发检查", checks().count == 1)
+    // Gemini 或它菜单栏里的启动器退出（只有客户端更新关心的 App）：在等就检查一次，不重读 state
+    let statesBefore = t.requests.filter { $0.arguments == ["_gui", "state"] }.count
+    model.desktopAppsChanged(terminated: true, accountApps: false)
+    _ = await waitUntil { checks().count == 2 && !model.clientUpdatesBusy }
+    try? await Task.sleep(nanoseconds: 1_300_000_000)   // 读 state 的那一下要等 1 秒
+    check("Gemini 退出：检查一次（还开着别的就接着等），不重读 state", checks().count == 2
+          && model.clientUpdates?.autoInstallPending == true
+          && t.requests.filter { $0.arguments == ["_gui", "state"] }.count == statesBefore)
     open.set("0")
     let states = t.requests.filter { $0.arguments == ["_gui", "state"] }.count
     model.desktopAppsChanged(terminated: true)
     _ = await waitUntil { model.clientUpdates?.clients.first?.status == "updated" && !model.clientUpdatesBusy }
     _ = await waitUntil { t.requests.filter { $0.arguments == ["_gui", "state"] }.count > states }
-    check("客户端退出后检查一次，装上了；重读 state", checks().count == 2 && model.clientUpdates?.autoInstallPending == false
+    check("客户端退出后检查一次，装上了；重读 state", checks().count == 3 && model.clientUpdates?.autoInstallPending == false
           && t.requests.filter { $0.arguments == ["_gui", "state"] }.count > states)
 
     model.setClientUpdateAutoInstall(false)
     _ = await waitUntil { model.clientUpdates?.autoInstall == false && !model.clientUpdatesBusy }
     try? await Task.sleep(nanoseconds: 100_000_000)
     check("关掉：不再顺带检查，安装前先问", t.requests.contains { $0.arguments == ["clients", "auto-install", "off", "--json"] }
-          && checks().count == 2 && model.toast?.text.contains("已关闭自动更新") == true)
+          && checks().count == 3 && model.toast?.text.contains("已关闭自动更新") == true)
     model.checkClientUpdates(manual: true)
     _ = await waitUntil { !model.clientUpdatesBusy }
     check("不允许自动更新时手动检查照旧（不必跑完为止）",

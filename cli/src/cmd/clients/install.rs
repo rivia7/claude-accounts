@@ -92,7 +92,7 @@ pub fn cu_no_processes(paths: &[V]) -> R<()> {
         let executable = commands.get(pid).map_or("", |s| s.as_str());
         let updater = executable.contains(cu.bundle) && cu.updater.iter().any(|word| executable.contains(word));
         if target_match || updater {
-            return cu_error("running", format!("请先退出所有 {} 窗口及后台进程，再确认安装", cu.label));
+            return cu_error("running", format!("请先退出所有 {} 窗口及后台进程{}，再确认安装", cu.label, cu.quit_note));
         }
     }
     Ok(())

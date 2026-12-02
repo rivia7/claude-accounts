@@ -132,7 +132,7 @@ aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 - **做完了、在等你的通知**：cca 启动的 Claude Code、Codex、Antigravity 会话做完一轮、要你确认时，这台 Mac 上弹一个通知（不要的话在 `~/.cca/config.json` 里写 `"popup": false`；你自己在 Claude Code 的钩子里已经弹了的那一种，cca 不再弹）。会话放在远程会话里时，这些也推给接着它的另一台机器和手机。
 - **Linux 服务器**：用同一行命令安装（x86_64 或 arm64，要 OpenSSH 8.1 以上，缺别的会告诉你怎么装），用命令行。直连不通的服务器用 cca 自带的代理。登录时 `cca login 工作` 会给出一行命令，在 Mac 上运行它打开登录页，再把验证码贴回服务器。
 - **邮箱助手**（只在 Mac 上）：把各个账号的邮箱转发到同一个 Gmail，运行 `cca mail setup`（要 Gmail 的应用专用密码，只读不改）。登录时登录邮件一到，cca 就照它做：Claude 账号的，在这个账号的 Chrome 里打开里面的链接；ChatGPT、Gemini 账号的，把 OpenAI、Google 发来的验证码复制到剪贴板，在登录页上粘贴就行（`cca codex mail …`、`cca agy mail …`）。Team 的管理员也可以给 Team 的账号各定一个 Gmail（`cca team mail`），拿到这个账号的设备照它收，不用各自配置。
-- **客户端更新**：App 的「客户端更新」页检查 Claude、ChatGPT 桌面 App 和 Claude Code、Codex、Antigravity（`agy`）的新版本，验过签名、你确认以后再装。
+- **客户端更新**：App 的「客户端更新」页检查 Claude、ChatGPT、Gemini 桌面 App 和 Claude Code、Codex、Antigravity（`agy`）的新版本，验过签名、你确认以后再装。
 
 ## Team
 

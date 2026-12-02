@@ -100,7 +100,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -110,7 +110,7 @@ sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 }
 pass=0; fail=0
@@ -656,7 +656,7 @@ if sect 3e; then
 rs_pty() {   # rs_pty 环境…：在真的终端里（script，不设 CCA_TTY）运行 cca @alice --version，退出码写进 $T/rs.rc，完了建 $T/rs.done
 	rm -f "$T/rs.done" "$T/rs.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/rs.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; echo $? > "$CCA_T/rs.rc"; touch "$CCA_T/rs.done"' >/dev/null 2>&1
 }
 rs_last() { grep "^$1:" claude.log | tail -n 1; }   # 假 claude 最近一次记下的参数（ARGS）、环境（ENV）
@@ -905,7 +905,7 @@ ok "名字和服务器地址都变了（认不出）、非交互：说明哪个�
 # 在真的终端里（pty，不设 CCA_TTY）："换成哪个节点"和"现在重载吗"都要问得出来
 rm -f "$T/pty.done"
 { printf '%s\n' 3 y; for i in $(seq 1 300); do [ -f "$T/pty.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" \
+	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; touch "$CCA_T/pty.done"' >/dev/null 2>&1
 ok "认不出、在真的终端里：列出路由器上的节点让用户选一个代替（选 US-C9），账号表跟着改，问过之后重载，照常启动" '[ -f "$T/pty.done" ] && grep -q "3\. US-C9" "$T/pty.log" && grep -q "「US-C」换成了「US-C9」" "$T/pty.log" && grep -q "现在重载吗" "$T/pty.log" && tblok "t[\"alice@example.com\"] == \"US-C9\"" && [ "$(sel CCA-1)" = US-C9 ]'
 ok "用户自己选的代替节点不算改名（Team 的配置里写着 US-C 时照样要求 US-C）" 'cfgok "\"US-C\" not in c.get(\"node_renames\", {})"'
@@ -1620,7 +1620,7 @@ ok "（探测结果按 codex 程序缓存）" '[ "$(grep -c "FEATURES list" code
 cx_pty() {   # cx_pty：在真的终端里（script）、远程会话的开关开着运行 cca codex @alice（客户端跑在会话宿主里），退出码写进 $T/cx.rc，完了建 $T/cx.done
 	rm -f "$T/cx.done" "$T/cx.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/cx.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
+		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca codex @alice; echo $? > "$CCA_T/cx.rc"; touch "$CCA_T/cx.done"' >/dev/null 2>&1
 }
 CXF="ARGS: --no-daemon --disable system_proxy_fallback --disable respect_system_proxy"
@@ -2822,7 +2822,7 @@ ok "会话结束：记下的删掉了" '! ls "$H"/.cca/accounts/*/live/cli-*.jso
 # 在真的终端里（stderr 是终端）：会话结束时说一句本次花了多少
 rm -f "$T/sl.done"
 { for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_RETRY_WAIT=0 \
+	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cd "$CCA_T/slp" && cca @alice -p hi; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 ok "在真的终端里：会话结束时说一句本次花了多少（状态栏记下的；会话记录里没有 cost-state 时只说金额）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$1.25" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
 # 第三方 API 账号：不带

@@ -41,11 +41,14 @@ type RunHook = Rc<dyn Fn(&[String], &str, f64, Option<&[(String, String)]>) -> R
 type DownloadHook = Rc<dyn Fn(&str, &str, &str, bool) -> R<Option<String>>>;
 type RenameHook = Rc<dyn Fn(&str, &str) -> R<()>>;
 type RmtreeHook = Rc<dyn Fn(&str) -> Option<std::io::Result<()>>>;
+/// (地址, 写好了请求的文件, 回应写到哪)
+type PostHook = Rc<dyn Fn(&str, &str, &str) -> R<()>>;
 
 #[derive(Default)]
 struct Hooks {
     run: Option<RunHook>,
     download: Option<DownloadHook>,
+    post: Option<PostHook>,
     host: Option<(String, String)>,
     rename: Option<RenameHook>,
     rmtree: Option<RmtreeHook>,
@@ -103,6 +106,11 @@ pub fn on_download(
 ) -> Option<R<Option<String>>> {
     let hook = HOOKS.with(|h| h.borrow().download.clone())?;
     Some(hook(url, destination, folder, package))
+}
+
+pub fn on_post(url: &str, request: &str, destination: &str, _folder: &str) -> Option<R<()>> {
+    let hook = HOOKS.with(|h| h.borrow().post.clone())?;
+    Some(hook(url, request, destination))
 }
 
 pub fn on_host() -> Option<(String, String)> {
@@ -562,8 +570,11 @@ fn agy_cli_feed_and_method() {
     // 没有 npm 包：装在 node_modules 里也只说 agy update
     assert_eq!(CU_AGY_CLI.advice("npm", ""), "agy update");
     assert_eq!(CU_CODEX_CLI.advice("npm", ""), "npm install -g @openai/codex@latest");
-    // 状态里在 codex-cli 后面
-    assert_eq!(cu_clients().iter().map(|c| c.id).collect::<Vec<_>>(), ["claude", "codex", "claude-cli", "codex-cli", "agy-cli"]);
+    // 状态里在 codex-cli 后面；桌面 App 照三种工具的顺序在前面
+    assert_eq!(
+        cu_clients().iter().map(|c| c.id).collect::<Vec<_>>(),
+        ["claude", "codex", "gemini", "claude-cli", "codex-cli", "agy-cli"]
+    );
 }
 
 #[test]
@@ -596,6 +607,12 @@ fn target_is_found_by_bundle_id() {
     // XML 写坏了的属性列表：原来是没人接的 ExpatError
     put("sys/Claude.app/Contents/Info.plist", b"<?xml version=\"1.0\"?><plist><dict><key>x</plist>");
     assert!(cu_target_in(&bases).unwrap_err().is("ExpatError"));
+    set_cu(&CU_GEMINI);
+    assert_eq!(cu_target_in(&bases).unwrap(), "");
+    put("user/Gemini.app/Contents/Info.plist", &plist("com.google.GeminiMacOS.launcher")); // 菜单栏启动器的标识：不认
+    assert_eq!(cu_target_in(&bases).unwrap(), "");
+    put("user/Gemini.app/Contents/Info.plist", &plist("com.google.GeminiMacOS"));
+    assert_eq!(cu_target_in(&bases).unwrap(), path::join(&bases[1], "Gemini.app"));
     // 终端工具没有名字可翻
     set_cu(&CU_CLAUDE_CLI);
     assert_eq!(cu_target_in(&bases).unwrap(), "");
@@ -614,6 +631,11 @@ fn target_is_found_by_bundle_id() {
     assert_eq!(cu_target().unwrap(), "");
     with_env(&[("CCA_CODEX_APP", "/b/ChatGPT.app")]);
     assert_eq!(cu_target().unwrap(), "/b/ChatGPT.app");
+    set_cu(&CU_GEMINI);
+    with_env(&[("CCA_CLIENT_GEMINI_APP", "/a/Gemini.app"), ("CCA_GEMINI_APP", "/b/Gemini.app")]);
+    assert_eq!(cu_target().unwrap(), "/a/Gemini.app");
+    with_env(&[("CCA_GEMINI_APP", "/b/Gemini.app")]);
+    assert_eq!(cu_target().unwrap(), "/b/Gemini.app");
     set_cu(&CU_CODEX_CLI);
     with_env(&[("CCA_CLI_CODEX", "/x/codex"), ("CCA_CLI_CLAUDE", "/x/claude")]);
     assert_eq!(cu_target().unwrap(), "/x/codex");
@@ -636,6 +658,434 @@ fn host_is_this_mac() {
         }
         Err(e) => assert_eq!(cu_parts(&e), Some(("blocked", "仅支持 macOS 上经过识别的处理器架构"))),
     }
+}
+
+// --- Gemini（Omaha、CRX3） ---------------------------------------------------------------------------------------------
+
+/// 2026-12-02 从 update.googleapis.com 拿到的一份真的回应（拿旧版本 1.0.0.0 去问的），原样
+const OMAHA_OK: &str = r#")]}'
+{"response":{"server":"prod","protocol":"3.1","daystart":{"elapsed_seconds":2162,"elapsed_days":7275},"app":[{"appid":"com.google.GeminiMacOS","cohort":"1:3j3x:","status":"ok","cohortname":"Prod","updatecheck":{"status":"ok","urls":{"url":[{"codebase":"http://edgedl.me.gvt1.com/edgedl/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/"},{"codebase":"https://edgedl.me.gvt1.com/edgedl/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/"},{"codebase":"http://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/"},{"codebase":"https://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/"},{"codebase":"http://www.google.com/dl/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/"},{"codebase":"https://www.google.com/dl/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/"}]},"manifest":{"run":".","version":"1.150.3.1601","packages":{"package":[{"hash_sha256":"cc46f04e9d21b4daf8572978d74c9c4da8f18e1aaa80d106364e6372dc6627fd","size":679847038,"name":"com-google-geminimacos_1.150.3.1601_all_pck2rbbi6ppbk3kd72567byrwm.crx3","fp":"1.cc46f04e9d21b4daf8572978d74c9c4da8f18e1aaa80d106364e6372dc6627fd","required":true,"hash":"1GVO5p1PAxSAov0Ry5qjfNi2YrY\u003d"}]}}}}]}}"#;
+
+/// 照着真的那份回应，换成别的版本、安装包的校验值和大小
+fn omaha_ok(version: &str, digest: &str, size: usize) -> Vec<u8> {
+    OMAHA_OK
+        .replace("1.150.3.1601", version)
+        .replace("cc46f04e9d21b4daf8572978d74c9c4da8f18e1aaa80d106364e6372dc6627fd", digest)
+        .replace("679847038", &size.to_string())
+        .into_bytes()
+}
+
+/// 只有 updatecheck 的回应
+fn omaha_check(app_status: &str, check: &str) -> Vec<u8> {
+    format!(")]}}'\n{{\"response\":{{\"protocol\":\"3.1\",\"app\":[{{\"appid\":\"com.google.GeminiMacOS\",\"status\":\"{app_status}\",\"updatecheck\":{check}}}]}}}}")
+        .into_bytes()
+}
+
+/// 只存不压的 zip：条目是（名字、权限（external_attr 的高 16 位，可以不带文件类型）、内容），目录的名字以 / 结尾
+fn stored_zip(entries: &[(&str, u32, Vec<u8>)]) -> Vec<u8> {
+    let (mut locals, mut central) = (Vec::new(), Vec::new());
+    for (name, mode, data) in entries {
+        let crc = crate::py::zip::crc32(data, 0);
+        let offset = locals.len() as u32;
+        locals.extend_from_slice(b"PK\x03\x04");
+        locals.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+        locals.extend_from_slice(&crc.to_le_bytes());
+        locals.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        locals.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        locals.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        locals.extend_from_slice(&[0, 0]);
+        locals.extend_from_slice(name.as_bytes());
+        locals.extend_from_slice(data);
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&[20, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0; 8]);
+        central.extend_from_slice(&(mode << 16).to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let (cd_offset, cd_size) = (locals.len() as u32, central.len() as u32);
+    let mut out = locals;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+/// CRX3：`Cr24`、格式的版本、头的长度、头（这里是随便的字节：cca 不验里面的签名），后面接着 zip
+fn crx3(version: u32, header: &[u8], zip: &[u8]) -> Vec<u8> {
+    let mut out = b"Cr24".to_vec();
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(header);
+    out.extend_from_slice(zip);
+    out
+}
+
+fn gemini_info(version: &str, channel: Option<&str>) -> Vec<u8> {
+    let mut info = P::dict([
+        ("CFBundleIdentifier", P::from("com.google.GeminiMacOS")),
+        ("CFBundleExecutable", P::from("Gemini")),
+        ("CFBundleShortVersionString", P::from(version)),
+        ("CFBundleVersion", P::from(version)),
+        ("LSMinimumSystemVersion", P::from("15.0")),
+    ]);
+    if let Some(channel) = channel {
+        info.set("KSChannelID", P::from(channel));
+    }
+    crate::py::plist::dumps_xml(&info).unwrap()
+}
+
+/// 安装包里的条目：和真的一样，权限不带文件类型（zipinfo 里是 ?rwxr-xr-x）、没有链接，根目录还有 manifest.json、_metadata/
+fn gemini_entries(version: &str) -> Vec<(&'static str, u32, Vec<u8>)> {
+    vec![
+        ("Gemini.app/", 0o755, Vec::new()),
+        ("Gemini.app/Contents/", 0o755, Vec::new()),
+        ("Gemini.app/Contents/Info.plist", 0o755, gemini_info(version, Some("m1-prod"))),
+        ("Gemini.app/Contents/MacOS/", 0o755, Vec::new()),
+        ("Gemini.app/Contents/MacOS/Gemini", 0o755, format!("binary {version}").into_bytes()),
+        ("Gemini.app/Contents/_CodeSignature/CodeResources", 0o644, format!("seal {version}").into_bytes()),
+        ("Gemini.app/Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher", 0o755, b"launcher".to_vec()),
+        (
+            "manifest.json",
+            0o644,
+            format!(r#"{{"manifest_version":2,"name":"com.google.geminimacos","version":"{version}"}}"#).into_bytes(),
+        ),
+        ("_metadata/", 0, Vec::new()),
+        ("_metadata/verified_contents.json", 0, b"[]".to_vec()),
+    ]
+}
+
+/// 装在这台“Mac”上的 Gemini.app（只有快照要看的几个文件）
+fn put_gemini(app: &str, version: &str) {
+    for (rel, data, mode) in [
+        ("Contents/Info.plist", gemini_info(version, Some("m1-prod")), 0o644),
+        ("Contents/MacOS/Gemini", format!("binary {version}").into_bytes(), 0o755),
+        ("Contents/_CodeSignature/CodeResources", format!("seal {version}").into_bytes(), 0o644),
+        ("Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher", b"launcher".to_vec(), 0o755),
+    ] {
+        write_file(&path::join(app, rel), &data, Some(mode), Some(0o755));
+    }
+}
+
+#[test]
+fn gemini_feed_and_urls() {
+    // 地址：查更新只认 Omaha 的那一个；安装包只认 dl.google.com 上 https 的那一份，目录和名字里的版本要对得上
+    let _reset = Reset;
+    set_cu(&CU_GEMINI);
+    let real = "https://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_pck2rbbi6ppbk3kd72567byrwm.crx3";
+    assert_eq!(cu_url(CU_OMAHA, false).unwrap(), CU_OMAHA);
+    assert_eq!(cu_url(real, true).unwrap(), real);
+    for (url, package) in [
+        (CU_OMAHA, true),
+        (real, false),
+        ("http://update.googleapis.com/service/update2/json", false),
+        ("https://update.googleapis.com/service/update2/json?cup2key=1", false),
+        ("https://update.googleapis.com/service/update2", false),
+        ("http://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.crx3", true),
+        ("https://edgedl.me.gvt1.com/edgedl/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.crx3", true),
+        ("https://www.google.com/dl/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.crx3", true),
+        ("https://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1602_all_x.crx3", true),
+        ("https://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.zip", true),
+        ("https://dl.google.com/release2/gemini/d5pc-abc_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.crx3", true),
+        ("https://dl.google.com/release2/gemini/x/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.crx3", true),
+        ("https://dl.google.com/release2/chrome/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.crx3", true),
+        ("https://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.150.3.1601/com-google-geminimacos_1.150.3.1601_all_x.crx3?x=1", true),
+    ] {
+        assert!(cu_url(url, package).is_err(), "{url} {package}");
+    }
+
+    // 真的回应：取 https 的 dl.google.com 那个地址（前面 http 的、别的域名的不用），大小、校验值照它
+    let got = feed::cu_parse_omaha(OMAHA_OK.as_bytes(), "arm64").unwrap();
+    let want = dict! {
+        "version" => "1.150.3.1601", "build" => "1.150.3.1601", "minimum_system" => "", "arch" => "arm64", "url" => real,
+        "length" => 679847038, "sha256" => "cc46f04e9d21b4daf8572978d74c9c4da8f18e1aaa80d106364e6372dc6627fd",
+    };
+    match got {
+        feed::Answer::Release(d) => assert_eq!(show(&d), show(&want)),
+        other => panic!("{other:?}"),
+    }
+    // 没有前面那一行也认
+    assert!(
+        matches!(feed::cu_parse_omaha(&OMAHA_OK.as_bytes()[5..], "x64").unwrap(), feed::Answer::Release(d) if d.at("arch").py_str() == "x64")
+    );
+    // 没有新版本；有新版本、这次不给（分批推送，或者出去的地区不提供）
+    let answer = |data: &[u8]| feed::cu_parse_omaha(data, "arm64");
+    assert!(matches!(answer(&omaha_check("ok", r#"{"status":"noupdate"}"#)).unwrap(), feed::Answer::Current));
+    assert!(matches!(
+        answer(&omaha_check("ok", r#"{"status":"noupdate","info":"bandwidth limit"}"#)).unwrap(),
+        feed::Answer::Unsupported(m) if m == CU_WITHHELD
+    ));
+    assert!(matches!(answer(&omaha_check("restricted", "{}")).unwrap(), feed::Answer::Unsupported(m) if m == CU_WITHHELD));
+    let failed = |data: &[u8]| cu_parts(&answer(data).unwrap_err()).map(|(s, m)| (s.to_string(), m.to_string())).unwrap();
+    let said = |status: &str, message: &str| (status.to_string(), message.to_string());
+    assert_eq!(
+        failed(&omaha_check("error-unknownApplication", "{}")),
+        said("error", "官方更新服务没有给出 Gemini 的更新信息，稍后会重新检查")
+    );
+    assert_eq!(
+        failed(&omaha_check("ok", r#"{"status":"error-osnotsupported"}"#)),
+        said("unsupported", "官方列表没有适合此 Mac 的完整安装包")
+    );
+    assert_eq!(
+        failed(&omaha_check("ok", r#"{"status":"error-internal"}"#)),
+        said("error", "官方更新服务返回了错误，稍后会重新检查")
+    );
+    let unknown = said("blocked", "官方版本列表格式无法识别");
+    assert_eq!(failed(b"not json"), said("error", "无法读取官方版本列表"));
+    assert_eq!(failed(b")]}'\n[]"), unknown);
+    assert_eq!(failed(&vec![b' '; 2 * 1024 * 1024 + 1]), said("blocked", "官方版本列表格式不安全"));
+    assert_eq!(failed(&OMAHA_OK.replace("com.google.GeminiMacOS", "com.google.Chrome").into_bytes()), unknown);
+    let twice = OMAHA_OK.replace(r#""app":[{"#, r#""app":[{"appid":"com.google.GeminiMacOS","status":"ok"},{"#);
+    assert_eq!(failed(twice.as_bytes()), unknown);
+    assert_eq!(failed(&omaha_check("ok", r#"{"status":"ok"}"#)), unknown);
+    let two = OMAHA_OK.replace(r#""package":[{"#, r#""package":[{"name":"delta.puff"},{"#);
+    assert_eq!(failed(two.as_bytes()), unknown);
+    let bad_size = said("blocked", "官方包缺少有效长度或校验值");
+    let upper = OMAHA_OK.replace(r#""hash_sha256":"cc46f04e"#, r#""hash_sha256":"CC46F04E"#);
+    assert_eq!(failed(upper.as_bytes()), bad_size);
+    for size in ["0", "true", r#""679847038""#, "2147483649"] {
+        assert_eq!(failed(&OMAHA_OK.replace("679847038", size).into_bytes()), bad_size, "{size}");
+    }
+    let only_mirrors = OMAHA_OK.replace("https://dl.google.com", "https://dl.google.com.example.com");
+    assert_eq!(failed(only_mirrors.as_bytes()), said("blocked", "更新地址不符合官方来源规则"));
+    let slash = OMAHA_OK.replace(r#""name":"com-google"#, r#""name":"x/com-google"#);
+    assert_eq!(failed(slash.as_bytes()), said("blocked", "更新地址不符合官方来源规则"));
+    let other_version = OMAHA_OK.replace(r#""version":"1.150.3.1601""#, r#""version":"1.150.3.1602""#);
+    assert_eq!(failed(other_version.as_bytes()), said("blocked", "官方包地址和版本元数据不一致"));
+}
+
+#[test]
+fn gemini_request_has_no_ids() {
+    // 查更新的请求：App、现在的版本、它自己的更新通道、系统和架构。不带设备标识（userid、cohort、ping 这些 App 自己会带的）
+    let _reset = Reset;
+    let temp = Temp::new("omaha");
+    let app = path::join(&temp.0, "Gemini.app");
+    let request = |channel: Option<&str>, arch: &str| {
+        write_file(&path::join(&app, "Contents/Info.plist"), &gemini_info("1.150.3.1601", channel), Some(0o644), Some(0o755));
+        feed::cu_omaha_request(&dict! { "path" => app.as_str(), "version" => "1.150.3.1601" }, arch, "27.2.1").unwrap()
+    };
+    let got = request(Some("m1-prod"), "arm64").unwrap();
+    assert_eq!(
+        got,
+        r#"{"request":{"protocol":"3.1","ismachine":false,"acceptformat":"crx3","os":{"platform":"Mac","version":"27.2.1","arch":"arm64"},"arch":"arm64","app":[{"appid":"com.google.GeminiMacOS","version":"1.150.3.1601","ap":"m1-prod","updatecheck":{}}]}}"#
+    );
+    for word in ["userid", "cohort", "ping", "requestid", "sessionid", "installdate", "brand"] {
+        assert!(!got.contains(word), "{word}");
+    }
+    assert!(request(Some("m1-prod"), "x64")
+        .unwrap()
+        .contains(r#""os":{"platform":"Mac","version":"27.2.1","arch":"x86_64"},"arch":"x64""#));
+    // 更新渠道没有、认不出来：不问（不带渠道 Omaha 一律说没有更新，会说成已是最新）
+    let long = "x".repeat(65);
+    for channel in [None, Some(""), Some("m1 prod"), Some(r#"m1-prod"}"#), Some(long.as_str())] {
+        assert_eq!(request(channel, "arm64"), None, "{channel:?}");
+    }
+}
+
+#[test]
+fn gemini_crx3_extract() {
+    // CRX3：签名头后面接着 zip；只解出 Gemini.app，根目录的 manifest.json、_metadata/ 检查名字、不解出来。头不对的不解
+    let _reset = Reset;
+    let temp = Temp::new("crx3");
+    let mut n = 0;
+    let mut run = |id: &str, data: &[u8]| {
+        n += 1;
+        let (archive, folder) = (path::join(&temp.0, &format!("{n}.crx3")), path::join(&temp.0, &format!("out-{n}")));
+        std::fs::write(&archive, data).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        set_cu(client(id));
+        let got = extract::cu_extract(&archive, &folder);
+        (got.map(|app| app[folder.len() + 1..].to_string()), listing(&folder))
+    };
+    let zip = stored_zip(&gemini_entries("1.151.0.1"));
+    let (got, tree) = run("gemini", &crx3(3, &[7; 1309], &zip));
+    assert_eq!(got.unwrap(), "Gemini.app");
+    assert!(tree.keys().all(|k| k.starts_with("Gemini.app")), "{tree:?}");
+    assert!(tree["Gemini.app/Contents/MacOS/Gemini"].starts_with("file 755 "), "{tree:?}");
+    assert!(tree["Gemini.app/Contents/_CodeSignature/CodeResources"].starts_with("file 644 "), "{tree:?}");
+    assert!(tree["Gemini.app/Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher"].starts_with("file 755 "));
+
+    let refused = |r: R<String>| cu_parts(&r.unwrap_err()).map(|(s, m)| format!("{s} {m}")).unwrap();
+    let not_crx = "blocked 官方安装包格式无法识别";
+    let mut bad_magic = crx3(3, &[7; 1309], &zip);
+    bad_magic[..4].copy_from_slice(b"Cr25");
+    assert_eq!(refused(run("gemini", &bad_magic).0), not_crx);
+    assert_eq!(refused(run("gemini", &crx3(2, &[7; 1309], &zip)).0), not_crx);
+    assert_eq!(refused(run("gemini", &zip).0), not_crx); // 光是 zip：不是官方的格式
+    assert_eq!(refused(run("gemini", &crx3(3, &vec![7; 1024 * 1024 + 1], &zip)).0), not_crx);
+    let mut off_by_one = crx3(3, &[7; 1309], &zip);
+    off_by_one[8..12].copy_from_slice(&1308u32.to_le_bytes());
+    assert_eq!(refused(run("gemini", &off_by_one).0), not_crx);
+    assert_eq!(refused(run("gemini", b"Cr24").0), not_crx);
+
+    let bad_entry = "blocked 官方安装包包含不支持的路径或重复条目";
+    let with = |extra: (&'static str, u32, Vec<u8>)| {
+        let mut entries = gemini_entries("1.151.0.1");
+        entries.push(extra);
+        crx3(3, &[7; 64], &stored_zip(&entries))
+    };
+    assert_eq!(refused(run("gemini", &with(("other.txt", 0o644, b"x".to_vec()))).0), bad_entry);
+    assert_eq!(refused(run("gemini", &with(("_metadata/../x", 0o644, b"x".to_vec()))).0), bad_entry);
+    assert_eq!(refused(run("gemini", &with(("manifest.json/x", 0o644, b"x".to_vec()))).0), bad_entry);
+    let mut linked = gemini_entries("1.151.0.1");
+    linked.retain(|e| !e.0.starts_with("_metadata"));
+    linked.push(("_metadata", 0o120777, b"Gemini.app".to_vec()));
+    assert_eq!(refused(run("gemini", &crx3(3, &[7; 64], &stored_zip(&linked))).0), bad_entry);
+    // 别的客户端照旧只认单根的 zip：根目录多一个 manifest.json 不行
+    let claude = stored_zip(&[("Claude.app/", 0o755, Vec::new()), ("manifest.json", 0o644, b"{}".to_vec())]);
+    assert_eq!(refused(run("claude", &claude).0), bad_entry);
+}
+
+#[test]
+fn gemini_check_stage_install() {
+    // 整条路：Omaha 说这次不给、没有新版本、有新版本 → 下载、比对校验值、解出来验签名、暂存 → 菜单栏里的启动器开着时不装
+    // （说要退出它）→ 允许自动更新后等它退出 → 退出了自动装上
+    let _reset = Reset;
+    let temp = Temp::new("gemini");
+    let app = path::join(&temp.0, "Applications/Gemini.app");
+    put_gemini(&app, "1.150.3.1601");
+    let env = HashMap::from([
+        ("CCA_CLIENT_GEMINI_APP".to_string(), app.clone()),
+        ("CCA_CLIENT_CLAUDE_APP".to_string(), String::new()),
+        ("CCA_CLIENT_CODEX_APP".to_string(), String::new()),
+    ]);
+    WORLD.with(|w| *w.borrow_mut() = Some(World { home: temp.0.clone(), cca_home: path::join(&temp.0, ".cca"), env }));
+    let package = crx3(3, &[7; 1309], &stored_zip(&gemini_entries("1.151.0.1")));
+    let digest = crate::py::hash::sha256_hex(&package);
+    let launcher = format!("1 /sbin/launchd\n77 {app}/Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher\n");
+    let processes = Rc::new(RefCell::new(launcher));
+    let response = Rc::new(RefCell::new(Vec::new()));
+    let requests: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let downloads: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let (ps, resp, rq, dl, pkg) = (processes.clone(), response.clone(), requests.clone(), downloads.clone(), package.clone());
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            h.run = Some(Rc::new(move |args: &[String], _folder: &str, _timeout: f64, _env: Option<&[(String, String)]>| {
+                let out = |s: &str| Ok(Done { rc: 0, stdout: s.as_bytes().to_vec(), stderr: Vec::new() });
+                match args[0].as_str() {
+                    "/usr/bin/codesign" if args.iter().any(|a| a == "--display") => {
+                        out("Executable=x\nTeamIdentifier=EQHXZ8M8AV\nIdentifier=com.google.GeminiMacOS\n")
+                    }
+                    "/usr/bin/codesign" | "/usr/sbin/spctl" => out(""),
+                    "/usr/bin/lipo" => out("arm64\n"),
+                    "/bin/ps" => out(&ps.borrow()),
+                    other => panic!("没想到会起这个命令：{other} {args:?}"),
+                }
+            }));
+            h.post = Some(Rc::new(move |url: &str, request: &str, destination: &str| {
+                assert_eq!(url, CU_OMAHA);
+                rq.borrow_mut().push(std::fs::read_to_string(request).unwrap());
+                std::fs::write(destination, &*resp.borrow()).unwrap();
+                Ok(())
+            }));
+            h.download = Some(Rc::new(move |url: &str, destination: &str, _folder: &str, package: bool| {
+                cu_url(url, package)?;
+                dl.borrow_mut().push(url.to_string());
+                std::fs::write(destination, &pkg).unwrap();
+                crate::py::fs::chmod(destination, 0o600).unwrap();
+                Ok(None)
+            }));
+            h.host = Some(("arm64".into(), "27.2.1".into()));
+            h.slept = Some(Vec::new());
+        });
+    }
+    let act = |action: &str, arg: &str| -> (Result<(), String>, Dict) {
+        let mut printed = String::new();
+        let result = match client_updates(action, arg, &mut printed) {
+            Ok(()) => Ok(()),
+            Err(Fail::Die(msg)) => Err(msg),
+            Err(e) => panic!("{action} 出了没人接的错：{e:?}"),
+        };
+        let doc = json::loads(&printed).unwrap().as_dict().unwrap();
+        let rows = doc.list("clients").unwrap().items();
+        let row = rows.into_iter().map(|c| c.as_dict().unwrap()).find(|c| c.at("id").py_str() == "gemini");
+        (result, row.expect("有 gemini 这一行"))
+    };
+    let shown = |row: &Dict, k: &str| row.at(k).py_str();
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+    // 读不到更新渠道：不去问，也不说已是最新、不算检查失败
+    let plist = path::join(&app, "Contents/Info.plist");
+    let with_channel = std::fs::read(&plist).unwrap();
+    std::fs::write(&plist, gemini_info("1.150.3.1601", None)).unwrap();
+    let (result, row) = act("check", "force");
+    assert_eq!(result, Ok(()));
+    assert_eq!((shown(&row, "status"), shown(&row, "message")), pair("unsupported", CU_NO_CHANNEL));
+    assert!(requests.borrow().is_empty());
+    std::fs::write(&plist, with_channel).unwrap();
+
+    // 有新版本、这次不给：不说已是最新，也不算检查失败
+    *response.borrow_mut() = omaha_check("ok", r#"{"status":"noupdate","info":"bandwidth limit"}"#);
+    let (result, row) = act("check", "force");
+    assert_eq!(result, Ok(()));
+    assert_eq!((shown(&row, "status"), shown(&row, "message")), pair("unsupported", CU_WITHHELD));
+    assert_eq!((shown(&row, "kind"), shown(&row, "label")), pair("desktop", "Gemini"));
+    assert_eq!(shown(&row, "installed_version"), "1.150.3.1601");
+    *response.borrow_mut() = omaha_check("ok", r#"{"status":"noupdate"}"#);
+    let (result, row) = act("check", "force");
+    assert_eq!((result, shown(&row, "status")), (Ok(()), "current".to_string()));
+    assert!(downloads.borrow().is_empty());
+    assert_eq!(
+        requests.borrow()[0],
+        r#"{"request":{"protocol":"3.1","ismachine":false,"acceptformat":"crx3","os":{"platform":"Mac","version":"27.2.1","arch":"arm64"},"arch":"arm64","app":[{"appid":"com.google.GeminiMacOS","version":"1.150.3.1601","ap":"m1-prod","updatecheck":{}}]}}"#
+    );
+
+    // 有新版本：下载、暂存
+    *response.borrow_mut() = omaha_ok("1.151.0.1", &digest, package.len());
+    let (result, row) = act("check", "force");
+    assert_eq!((result, shown(&row, "status")), (Ok(()), "staged".to_string()), "{}", show(&row));
+    assert_eq!((shown(&row, "available_version"), shown(&row, "staged_version")), pair("1.151.0.1", "1.151.0.1"));
+    assert!(row.truthy("can_install") && hex64(&shown(&row, "install_token")), "{}", show(&row));
+    assert_eq!(downloads.borrow().len(), 1);
+    assert!(downloads.borrow()[0].starts_with("https://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.151.0.1/"));
+    let token = shown(&row, "install_token");
+
+    // 征求同意的那句话也说要退出菜单栏里的启动器（桌面 App 默认的说法在 bash 里，Gemini 的由 plan 给全）
+    let mut plan = String::new();
+    assert!(client_updates("plan", &token, &mut plan).is_ok(), "{plan}");
+    let note = format!(
+        "目标：{app}。请先退出所有 Gemini 实例（包括菜单栏里的 Gemini 图标：点它选退出）；安装前会重新验证签名和当前版本，目标改变时停止。"
+    );
+    assert!(plan.contains(&format!("CU_NOTE={}\n", crate::py::text::sh_quote(&note))), "{plan}");
+    assert!(plan.contains("CU_LABEL=Gemini\n") && plan.contains("CU_VERSION=1.151.0.1\n"), "{plan}");
+
+    // 菜单栏里的启动器还开着：不装，说要退出它
+    let (result, row) = act("install", &token);
+    let running = "请先退出所有 Gemini 窗口及后台进程（包括菜单栏里的 Gemini 图标：点它选退出），再确认安装";
+    assert_eq!(result, Err(running.to_string()));
+    assert_eq!((shown(&row, "status"), shown(&row, "message")), pair("running", running));
+    assert_eq!(std::fs::read_to_string(path::join(&app, "Contents/MacOS/Gemini")).unwrap(), "binary 1.150.3.1601");
+
+    // 允许自动更新：开着的时候等它退出，那一行说要退出哪些
+    assert_eq!(act("auto-install", "on").0, Ok(()));
+    let (result, row) = act("check", "");
+    assert_eq!(result, Ok(()));
+    assert!(row.truthy("auto_install_pending"), "{}", show(&row));
+    assert_eq!(
+        shown(&row, "message"),
+        "已下载好 1.151.0.1：Gemini 还开着（包括菜单栏里的 Gemini 图标：点它选退出），退出后自动安装"
+    );
+
+    // 退出了：自动装上，程序换成新的，解压、安装用的临时目录和安装包都不留
+    *processes.borrow_mut() = "1 /sbin/launchd\n".to_string();
+    let (result, row) = act("check", "");
+    assert_eq!(result, Ok(()));
+    assert_eq!((shown(&row, "status"), shown(&row, "installed_version")), pair("updated", "1.151.0.1"), "{}", show(&row));
+    assert_eq!(std::fs::read_to_string(path::join(&app, "Contents/MacOS/Gemini")).unwrap(), "binary 1.151.0.1");
+    assert_eq!(crate::py::shutil::listdir(&path::dirname(&app)).unwrap(), ["Gemini.app"]);
+    assert!(!path::lexists(&path::join(&app, "manifest.json")) && !path::lexists(&path::join(&app, "_metadata")));
+    assert!(!path::lexists(&path::join_all(&[&temp.0, ".cca", "client-updates", "gemini", "package.zip"])));
+    assert_eq!(requests.borrow().len(), 3); // 自动安装那两次没到 6 小时，不再去问
 }
 
 // --- 场景重放 ------------------------------------------------------------------------------------------------------------

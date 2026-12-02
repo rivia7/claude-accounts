@@ -1,13 +1,14 @@
 //! 桌面客户端和终端工具的更新（`CU_FEED` 到 `cmd_client_updates`）：client-updates。
 //!
-//! 中央桌面包检查：Claude（com.anthropic.claudefordesktop，Squirrel）和 ChatGPT（com.openai.codex，Sparkle）。auto 仅自动检查和暂存，
+//! 中央桌面包检查：Claude（com.anthropic.claudefordesktop，Squirrel）、ChatGPT（com.openai.codex，Sparkle）和 Gemini
+//! （com.google.GeminiMacOS，Google 的 Omaha）。auto 仅自动检查和暂存，
 //! 安装要用户确认；用户打开「允许自动更新」（config.json 的 client_auto_install，`cu_auto_install`）后，检查完马上装（`cu_auto`）。
 //! 不读取账号目录，也不修改原版客户端的更新器设置。
 //!
-//! - 这一份：四种客户端的定义、更新器自己的目录和锁、状态文件、当前客户端的快照、起外部命令、下载、给界面看的状态文档、
+//! - 这一份：各种客户端的定义、更新器自己的目录和锁、状态文件、当前客户端的快照、起外部命令、下载、给界面看的状态文档、
 //!   检查（`cu_check`）、自动安装（`cu_auto`）、子命令 client-updates
-//! - `clients/feed.rs`：官方版本列表（Sparkle 的 appcast、Squirrel 的 JSON）和取它的 `cu_metadata`
-//! - `clients/extract.rs`：安装包解压（`cu_extract`）
+//! - `clients/feed.rs`：官方版本列表（Sparkle 的 appcast、Squirrel 的 JSON、Omaha 的回应）和取它的 `cu_metadata`
+//! - `clients/extract.rs`：安装包解压（`cu_extract`；Gemini 的是 CRX3：一段签名头后面接着 zip）
 //! - `clients/install.rs`：核对进程、替换程序、事务记录和恢复（`cu_no_processes` 到 `cu_install`）
 //! - `clients/cli.rs`：终端工具（`cu_cli_run` 到 `cu_cli_install`）
 //! - `clients/pyv.rs`：state.json 里类型不对时照 Python 出哪一类异常；`clients/urljoin.rs`：`urllib.parse.urljoin`；
@@ -52,6 +53,13 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 pub const CMDS: &[Cmd] = &[Cmd::all("client-updates", cmd_client_updates)];
 
 const CU_FEED: &str = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml";
+/// Gemini 的更新源：Google 的 Omaha（POST 一份 JSON 请求，App 自己查更新也是问它）
+const CU_OMAHA: &str = "https://update.googleapis.com/service/update2/json";
+/// Omaha 说有新版本、这次不给时那一行的说明（feed::Answer::Unsupported）
+const CU_WITHHELD: &str =
+    "有新版本，但 Google 暂时没有推送给这台 Mac（分批推送还没轮到，或者这台 Mac 直连出去的地区不提供），过几个小时再检查";
+/// 读不到 Gemini 的更新渠道、不去问时那一行的说明（feed::Answer::Unsupported）
+const CU_NO_CHANNEL: &str = "读不到这个 Gemini 的更新渠道（Info.plist 里的 KSChannelID），没法照它的渠道检查更新";
 const CU_MAX_PACKAGE: u64 = 2 * 1024 * 1024 * 1024;
 const CU_NS: &str = "{http://www.andymatuschak.org/xml-namespaces/sparkle}";
 /// 一次 check 最多用多久：App 等 900 秒，超时会杀掉 cca
@@ -75,10 +83,17 @@ pub struct Client {
     pub names: &'static [&'static str],
     pub env: &'static str,
     pub app_env: &'static str,
-    /// `CFBundleVersion` 的样子：ChatGPT 是整数，Claude 和版本号一样是点分的
+    /// `CFBundleVersion` 的样子：ChatGPT 是整数，Claude、Gemini 和版本号一样是点分的
     pub dotted_build: bool,
-    /// 更新器进程的名字里有的字样（`Sparkle|Autoupdate|Updater\.app`、`ShipIt|Squirrel`）
+    /// Electron 的 App：程序主体是 Contents/Resources/app.asar，快照里也比它（Gemini 是原生的 App，没有这个文件）
+    pub asar: bool,
+    /// 安装包是 CRX3（Chrome 扩展的格式：一段签名头后面接着 zip，zip 里除了这个 .app 还有它自己的 manifest.json、_metadata/）
+    pub crx3: bool,
+    /// 更新器进程的名字里有的字样（`Sparkle|Autoupdate|Updater\.app`、`ShipIt|Squirrel`）。Gemini 的更新器在 App 自己和它的
+    /// GeminiAppLauncher 里（都在程序目录里，按路径就认得出来），没有另外的进程
     pub updater: &'static [&'static str],
+    /// 退出客户端时容易漏掉的，接在「请先退出所有 … 窗口及后台进程」后面：Gemini 关掉窗口以后，菜单栏里的启动器还开着
+    pub quit_note: &'static str,
     pub command: &'static str,
     pub own_dir: &'static str,
     pub npm: &'static str,
@@ -97,7 +112,10 @@ pub static CU_CODEX: Client = Client {
     env: "CCA_CLIENT_CODEX_APP",
     app_env: "CCA_CODEX_APP",
     dotted_build: false,
+    asar: true,
+    crx3: false,
     updater: &["Sparkle", "Autoupdate", "Updater.app"],
+    quit_note: "",
     command: NOT_CLI.0,
     own_dir: NOT_CLI.1,
     npm: NOT_CLI.2,
@@ -113,7 +131,31 @@ pub static CU_CLAUDE: Client = Client {
     env: "CCA_CLIENT_CLAUDE_APP",
     app_env: "CCA_CLAUDE_APP",
     dotted_build: true,
+    asar: true,
+    crx3: false,
     updater: &["ShipIt", "Squirrel"],
+    quit_note: "",
+    command: NOT_CLI.0,
+    own_dir: NOT_CLI.1,
+    npm: NOT_CLI.2,
+};
+/// Gemini 的桌面 App（原生的程序，不是 Electron）：更新源是 Google 的 Omaha，安装包是 CRX3。菜单栏里的启动器
+/// （Contents/Helpers/GeminiAppLauncher.app，com.google.GeminiMacOS.launcher）关掉窗口以后还开着，它也退出了才能装
+pub static CU_GEMINI: Client = Client {
+    id: "gemini",
+    label: "Gemini",
+    cli: false,
+    bundle: "com.google.GeminiMacOS",
+    team: "EQHXZ8M8AV",
+    app: Some("Gemini.app"),
+    names: &["Gemini.app"],
+    env: "CCA_CLIENT_GEMINI_APP",
+    app_env: "CCA_GEMINI_APP",
+    dotted_build: true,
+    asar: false,
+    crx3: true,
+    updater: &[],
+    quit_note: "（包括菜单栏里的 Gemini 图标：点它选退出）",
     command: NOT_CLI.0,
     own_dir: NOT_CLI.1,
     npm: NOT_CLI.2,
@@ -129,7 +171,10 @@ pub static CU_CLAUDE_CLI: Client = Client {
     env: "CCA_CLI_CLAUDE",
     app_env: "",
     dotted_build: false,
+    asar: false,
+    crx3: false,
     updater: &[],
+    quit_note: "",
     command: "claude",
     own_dir: ".local/share/claude/versions",
     npm: "@anthropic-ai/claude-code",
@@ -145,7 +190,10 @@ pub static CU_CODEX_CLI: Client = Client {
     env: "CCA_CLI_CODEX",
     app_env: "",
     dotted_build: false,
+    asar: false,
+    crx3: false,
     updater: &[],
+    quit_note: "",
     command: "codex",
     own_dir: ".codex/packages/standalone",
     npm: "@openai/codex",
@@ -162,18 +210,22 @@ pub static CU_AGY_CLI: Client = Client {
     env: "CCA_CLI_AGY",
     app_env: "",
     dotted_build: false,
+    asar: false,
+    crx3: false,
     updater: &[],
+    quit_note: "",
     command: "agy",
     own_dir: ".local/bin",
     npm: "",
 };
-pub static CU_CLIENTS: [&Client; 5] = [&CU_CLAUDE, &CU_CODEX, &CU_CLAUDE_CLI, &CU_CODEX_CLI, &CU_AGY_CLI];
+/// 状态文档里各行的先后：桌面 App 照三种工具的顺序（Claude、ChatGPT、Gemini），后面是终端工具
+pub static CU_CLIENTS: [&Client; 6] = [&CU_CLAUDE, &CU_CODEX, &CU_GEMINI, &CU_CLAUDE_CLI, &CU_CODEX_CLI, &CU_AGY_CLI];
 
-/// 要处理的几种客户端（CU_CLIENTS）。单元测试里重放从 Python 冻结下来的场景时只有原来那四种（agy-cli 是后来加的，另有它的测试）
+/// 要处理的几种客户端（CU_CLIENTS）。单元测试里重放从 Python 冻结下来的场景时只有原来那四种（gemini、agy-cli 是后来加的，另有它们的测试）
 fn cu_clients() -> Vec<&'static Client> {
     #[cfg(test)]
     if tests::legacy_four() {
-        return CU_CLIENTS[..4].to_vec();
+        return vec![&CU_CLAUDE, &CU_CODEX, &CU_CLAUDE_CLI, &CU_CODEX_CLI];
     }
     CU_CLIENTS.to_vec()
 }
@@ -244,6 +296,8 @@ impl Client {
             cu_url_cli(p, package)
         } else if is(self, &CU_CODEX) {
             cu_url_codex(p, package)
+        } else if is(self, &CU_GEMINI) {
+            cu_url_gemini(p, package)
         } else {
             cu_url_claude(p, package)
         }
@@ -339,6 +393,31 @@ fn cu_url_claude(p: &Url, package: bool) -> bool {
     p.hostname().as_deref() == Some("api.anthropic.com")
         && ARCHES.iter().any(|a| p.path == format!("/api/desktop/darwin/{a}/squirrel/update"))
         && re!(r"device_id=[0-9a-f-]{36}&version=[0-9.]+&os_version=[0-9.]+").fullmatch(&p.query).is_some()
+}
+
+/// Gemini：查更新是 POST 到 Omaha 的固定地址；安装包在 dl.google.com 的 `/release2/gemini/<随机目录名>_<版本>/<名字>.crx3`，
+/// 名字里也带着同一个版本（`com-google-geminimacos_<版本>_all_<随机>.crx3`）。Omaha 还给 http 的、别的域名（edgedl.me.gvt1.com、
+/// www.google.com/dl）的同一份，不用
+fn cu_url_gemini(p: &Url, package: bool) -> bool {
+    if !p.query.is_empty() {
+        return false;
+    }
+    if !package {
+        return p.hostname().as_deref() == Some("update.googleapis.com") && p.path == "/service/update2/json";
+    }
+    let seg: Vec<&str> = p.path.split('/').collect();
+    let plain = |s: &str, extra: &[u8]| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b));
+    p.hostname().as_deref() == Some("dl.google.com")
+        && seg.len() == 5
+        && seg[..3] == ["", "release2", "gemini"]
+        && seg[3].rsplit_once('_').is_some_and(|(dir, version)| {
+            dir.len() <= 64
+                && plain(dir, b"")
+                && dotted(version, 1, 5)
+                && seg[4]
+                    .strip_suffix(".crx3")
+                    .is_some_and(|name| name.len() <= 200 && plain(name, b"._-") && name.contains(&format!("_{version}_")))
+        })
 }
 
 /// agy 的安装脚本（antigravity.google/cli/install.sh）查最新版本的地方：manifests/<平台>.json 给 version、url、sha512
@@ -651,12 +730,11 @@ fn cu_snapshot(path: &str, full: bool) -> R<Dict> {
         }
         _ => return cu_error("blocked", "客户端标识、版本或程序布局无法识别"),
     };
-    let names = [
-        "Contents/Info.plist".to_string(),
-        format!("Contents/MacOS/{executable}"),
-        "Contents/Resources/app.asar".to_string(),
-        "Contents/_CodeSignature/CodeResources".to_string(),
-    ];
+    let mut names = vec!["Contents/Info.plist".to_string(), format!("Contents/MacOS/{executable}")];
+    if cu.asar {
+        names.push("Contents/Resources/app.asar".to_string());
+    }
+    names.push("Contents/_CodeSignature/CodeResources".to_string());
     let (hashes, identities) = (Dict::new(), Dict::new());
     for name in &names {
         let full_path = path::join(&path, name);
@@ -827,6 +905,27 @@ fn cu_download(
     if let Some(r) = tests::on_download(url, destination, folder, package, expected_size, empty) {
         return r;
     }
+    cu_fetch(url, None, destination, folder, package, expected_size, empty)
+}
+
+/// 查更新要 POST 一份 JSON 的（Gemini 的 Omaha）：request 是写好了请求的文件。规矩和 cu_download 一样，只是回应不许跳转
+fn cu_post(url: &str, request: &str, destination: &str, folder: &str) -> R<()> {
+    #[cfg(test)]
+    if let Some(r) = tests::on_post(url, request, destination, folder) {
+        return r;
+    }
+    cu_fetch(url, Some(request), destination, folder, false, None, &[]).map(|_| ())
+}
+
+fn cu_fetch(
+    url: &str,
+    request: Option<&str>,
+    destination: &str,
+    folder: &str,
+    package: bool,
+    expected_size: Option<&V>,
+    empty: &[&str],
+) -> R<Option<String>> {
     let header = path::join(folder, "response.headers");
     let initial = cu_url(url, package)?;
     let limit = if package { CU_MAX_PACKAGE } else { 2 * 1024 * 1024 };
@@ -834,7 +933,7 @@ fn cu_download(
         let mut current = initial.clone();
         for _hop in 0..6 {
             let seconds = cu_time(if package { 300 } else { 30 })?;
-            let args = [
+            let mut args = strs(&[
                 "/usr/bin/curl",
                 "-q",
                 "--silent",
@@ -865,9 +964,12 @@ fn cu_download(
                 destination,
                 "--write-out",
                 "%{http_code}",
-                &current,
-            ];
-            let result = match cu_run(&strs(&args), folder, (seconds + 10) as f64, None) {
+            ]);
+            if let Some(request) = request {
+                args.extend(strs(&["--header", "Content-Type: application/json", "--data-binary", &format!("@{request}")]));
+            }
+            args.push(current.clone());
+            let result = match cu_run(&args, folder, (seconds + 10) as f64, None) {
                 Ok(result) => result,
                 Err(e) if cu_status(&e) == "error" => break,
                 Err(e) => return Err(e),
@@ -882,6 +984,9 @@ fn cu_download(
                 return Ok(Some(code.to_string()));
             }
             if matches!(code, "301" | "302" | "303" | "307" | "308") {
+                if request.is_some() {
+                    return cu_error("blocked", "官方更新地址返回了无法识别的跳转");
+                }
                 let locations = header_locations(&std::fs::read(&header)?);
                 if locations.len() != 1 {
                     return cu_error("blocked", "官方更新地址返回了无法识别的跳转");
@@ -1228,7 +1333,10 @@ fn cu_view(state: &Dict, problem: Option<&(String, String)>) -> R<Dict> {
                 // 允许自动更新、上次要装时客户端开着（cu_auto）：等它退出
                 if state.truthy("auto_wait") && cu_auto_install() {
                     row.set("auto_install_pending", true);
-                    row.set("message", format!("已下载好 {}：{} 还开着，退出后自动安装", version.py_str(), cu.label));
+                    row.set(
+                        "message",
+                        format!("已下载好 {}：{} 还开着{}，退出后自动安装", version.py_str(), cu.label, cu.quit_note),
+                    );
                 }
             }
         }
@@ -1365,12 +1473,23 @@ fn cu_check(state: &Dict, force: bool) -> R<()> {
             if !V::Dict(cu_bundle(&target.at("path").py_str(), folder, None)?).eq_py(&target_v) {
                 return cu_error("needs_recheck", "客户端正在被其他更新器修改，请重新检查");
             }
-            let Some(metadata) = feed::cu_metadata(&target, folder)? else {
-                state.pop("stage");
-                state.pop("metadata");
-                state.set("status", "current");
-                state.set("message", "当前客户端已是最新版本");
-                return Ok(());
+            let metadata = match feed::cu_metadata(&target, folder)? {
+                feed::Answer::Release(metadata) => metadata,
+                feed::Answer::Current => {
+                    state.pop("stage");
+                    state.pop("metadata");
+                    state.set("status", "current");
+                    state.set("message", "当前客户端已是最新版本");
+                    return Ok(());
+                }
+                // 有新版本、这次不给，或者读不到更新渠道没去问：不说「已是最新」，也不算检查失败（下一轮照常再查）
+                feed::Answer::Unsupported(message) => {
+                    state.pop("stage");
+                    state.pop("metadata");
+                    state.set("status", "unsupported");
+                    state.set("message", message);
+                    return Ok(());
+                }
             };
             let metadata_v = V::Dict(metadata.clone());
             state.set("metadata", metadata.clone());
@@ -1681,6 +1800,14 @@ fn client_updates(action: &str, arg: &str, printed: &mut String) -> R<()> {
                 let cu = cu();
                 let note = if cu.cli {
                     format!("用 {} update 更新（它自己校验和替换）。开着的会话不受影响，下次启动时用新版本。", cu.command)
+                } else if !cu.quit_note.is_empty() {
+                    // 桌面 App 默认的那句话在 bash 里（cmd_clients 的 consent）；还要另外退出的（Gemini 菜单栏里的启动器）照它写全
+                    format!(
+                        "目标：{}。请先退出所有 {} 实例{}；安装前会重新验证签名和当前版本，目标改变时停止。",
+                        sub2(&stage, "target", "path")?.py_str(),
+                        cu.label,
+                        cu.quit_note
+                    )
                 } else {
                     String::new()
                 };

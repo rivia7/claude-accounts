@@ -3017,14 +3017,17 @@ final class AppModel {
         Task { await connect() }
     }
 
-    /// Claude App / ChatGPT App 启动或退出：稍等一下再读 state（多开时会连着来好几个通知）。
-    func desktopAppsChanged(terminated: Bool = false) {
+    /// Claude App / ChatGPT App 启动或退出：稍等一下再读 state（多开时会连着来好几个通知）。只有客户端更新关心的桌面 App
+    /// （Gemini 和它菜单栏里的启动器，没有按账号开的实例：accountApps 为 false）不读 state，只看要不要装等着的更新
+    func desktopAppsChanged(terminated: Bool = false, accountApps: Bool = true) {
         guard phase == .ready else { return }
-        appsDebounce?.cancel()
-        appsDebounce = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled, let self else { return }
-            if self.isVisible { await self.loadState() } else { self.dirty = true }
+        if accountApps {
+            appsDebounce?.cancel()
+            appsDebounce = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if self.isVisible { await self.loadState() } else { self.dirty = true }
+            }
         }
         // 允许自动更新、下载好了在等桌面客户端退出：退出了就检查一次（cca 装上），不用等到 15 分钟以后
         if terminated, clientUpdates?.autoInstallPending == true {

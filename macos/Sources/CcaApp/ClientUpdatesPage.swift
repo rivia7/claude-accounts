@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 管理这台 Mac 上的 Claude、ChatGPT 桌面客户端和终端里的 Claude Code、Codex、Antigravity（没装的不显示）。版本、安装资格和原因均来自 cca，不在界面重算校验规则。
+/// 管理这台 Mac 上的 Claude、ChatGPT、Gemini 桌面客户端和终端里的 Claude Code、Codex、Antigravity（没装的不显示）。版本、安装资格和原因均来自 cca，不在界面重算校验规则。
 struct ClientUpdatesPage: View {
     @Environment(AppModel.self) private var model
 
@@ -58,9 +58,9 @@ struct ClientUpdatesPage: View {
                 }
                 if model.clientUpdates != nil && installed.isEmpty {
                     ContentUnavailableView("这台 Mac 上还没有客户端", systemImage: "shippingbox",
-                                           description: Text("安装 Claude、ChatGPT 桌面 App，或 Claude Code、Codex、Antigravity（agy）命令后，这里会显示它们的版本和更新。"))
+                                           description: Text("安装 Claude、ChatGPT、Gemini 桌面 App，或 Claude Code、Codex、Antigravity（agy）命令后，这里会显示它们的版本和更新。"))
                 }
-                Text("安装桌面 App 的更新前，请先保存工作并退出它的所有窗口；更新只替换程序，不影响账号资料。终端里的 Claude Code、Codex、Antigravity 更新后，已打开的会话仍是旧版本，新打开的才是新版本。")
+                Text("安装桌面 App 的更新前，请先保存工作并退出它的所有窗口（Gemini 还要退出菜单栏里的图标）；更新只替换程序，不影响账号资料。终端里的 Claude Code、Codex、Antigravity 更新后，已打开的会话仍是旧版本，新打开的才是新版本。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(.top, 24).padding(.bottom, 36).pageColumn()

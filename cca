@@ -6363,6 +6363,16 @@ update_check() {   # cca update --check [--json]：只检查不安装。按现�
 	[ -z "$UP_NOTES" ] || printf '%s\n' "$UP_NOTES" | LC_ALL=C sed 's/^/  │ /' >&2
 }
 
+gemini_app_path() {   # Gemini 桌面 App（Google 的 Gemini.app）装在哪（CCA_GEMINI_APP 可指定）：认 bundle id，同名的别的 App 不算。
+	# 只给客户端更新用：cca 不按账号打开它（cca agy app 那一套见 agy_app_path）
+	local d
+	if [ -n "${CCA_GEMINI_APP:-}" ]; then [ -d "$CCA_GEMINI_APP" ] && printf '%s' "$CCA_GEMINI_APP"; return; fi
+	for d in /Applications/Gemini.app "$HOME/Applications/Gemini.app"; do
+		[ "$(plutil -extract CFBundleIdentifier raw "$d/Contents/Info.plist" 2>/dev/null)" = com.google.GeminiMacOS ] && { printf '%s' "$d"; return 0; }
+	done
+	return 1
+}
+
 client_update_py() {   # 客户端更新独立于账号准备和 cca 自身更新；验签器只使用本机 cca GUI
 	local verifier="" app="$GUI_APP"
 	if [ "$1" = check ] || [ "$1" = install ]; then
@@ -6372,8 +6382,8 @@ client_update_py() {   # 客户端更新独立于账号准备和 cca 自身更�
 			verifier="$app/Contents/MacOS/cca"
 		fi
 	fi
-	CCA_CLIENT_CLAUDE_APP="$(claude_app_path)" CCA_CLIENT_CODEX_APP="$(codex_app_path)" CCA_CLIENT_VERIFIER="$verifier" \
-		CCA_CLI_CLAUDE="$CLAUDE_BIN" CCA_CLI_CODEX="$CODEX_BIN" CCA_CLI_AGY="$AGY_BIN" py client-updates "$@"
+	CCA_CLIENT_CLAUDE_APP="$(claude_app_path)" CCA_CLIENT_CODEX_APP="$(codex_app_path)" CCA_CLIENT_GEMINI_APP="$(gemini_app_path)" \
+		CCA_CLIENT_VERIFIER="$verifier" CCA_CLI_CLAUDE="$CLAUDE_BIN" CCA_CLI_CODEX="$CODEX_BIN" CCA_CLI_AGY="$AGY_BIN" py client-updates "$@"
 }
 
 cmd_clients() {   # cca clients status|check [--force]|mode auto|off|auto-install on|off|install TOKEN [--json]
@@ -9418,7 +9428,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              要一个能读它的 GitHub 令牌（第一次问，存进${KEYSTORE}）。--token：重新输入令牌
   cca update public [--forget]
                              换回公开版，以后从公开仓库自动更新；--forget：顺带删掉存着的令牌
-  cca clients status [--json] 查看桌面客户端和终端工具（Claude Code、Codex、Antigravity）的更新状态（与 cca 自身更新分开）
+  cca clients status [--json] 查看桌面 App（Claude、ChatGPT、Gemini）和终端工具（Claude Code、Codex、Antigravity）的更新状态
+                             （与 cca 自身更新分开）
   cca clients check --force  从官方更新源检查、下载并验证，安装前要确认（允许自动更新时直接装）
   cca clients mode auto|off  开启/关闭 GUI 的自动检查和准备（关掉时允许自动更新也一起关掉）
   cca clients auto-install on|off

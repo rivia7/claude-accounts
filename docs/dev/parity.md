@@ -2,7 +2,7 @@
 
 原则（根目录 CLAUDE.md「账号表和工具」那一条）：三种工具一样的地位。Claude 有的功能，Codex（ChatGPT 账号）、Antigravity（`agy`）能做的都要做；新功能三种一起做、一起测，列工具的文案三种都列（`cca help`、README 两份、App、手机、PROTOCOL、docs/dev）。上游做不到、cca 的规矩不许的，给 `Tool` 加开关、用 `FAIL_CODE=unsupported` 说清楚，并在下面「做不了的」写明卡在哪、等什么，不能默默只做 Claude 的。补上一项、发现新的差异，就改这一份。
 
-2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Gemini 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。2026-12-01：Codex、Antigravity 的本次金额（原来「还没补的」第 4 条，cost.md「状态栏里的本次金额」）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
+2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Gemini 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。2026-12-01：Codex、Antigravity 的本次金额（原来「还没补的」第 4 条，cost.md「状态栏里的本次金额」）。2026-12-02：客户端更新加上了 Gemini 桌面 App（clients.md）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
 
 ## 写新功能时
 - 先按三种工具想：要么三种都做，要么给 `Tool` 加能力开关（照 `has_app`、`has_api`、`has_usage`、`has_cost`，`_gui state` 的 `features`），做不了的那种 `FAIL_CODE=unsupported`，再在「做不了的」写一条。App、手机只看 `features`、`can` / `can_why`，不按工具名猜（gui-contract.md）
@@ -53,7 +53,7 @@
 | 配置向导、`cca install` 先问加哪种 | ✓ | ✓ | ✓ |
 | 辅助安装（`install-cli`） | ✓ | ✓ | ✓（安装脚本会往 shell 的配置文件里加一行 PATH，clients.md） |
 | 客户端更新：终端里的命令 | ✓ | ✓ | ✓（3.6.15 起） |
-| 客户端更新：桌面 App | ✓ | ✓ | — |
+| 客户端更新：桌面 App | ✓ | ✓ | ✓（Google 的 Gemini App，3.9.1 以后；Google 分批推送、不提供的地区那一行说这次不给，clients.md） |
 | App：总览、账号页、用量 | ✓ | ✓ | ✓（几组额度） |
 | App：用量统计页 | ✓ | ✓ | ✓（每组额度一行） |
 | App：折合金额页 | ✓ | ✓ | ✓ |

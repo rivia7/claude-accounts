@@ -1,4 +1,5 @@
-//! 安装包解压（`cu_extract`）。
+//! 安装包解压（`cu_extract`）。Gemini 的安装包是 CRX3：一段签名头后面接着 zip，zip 的根目录除了 Gemini.app 还有扩展格式自己的
+//! manifest.json、_metadata/（照样检查名字，不解出来）。
 
 use super::casefold::normalized;
 use super::pyv::*;
@@ -102,6 +103,28 @@ fn resolve_strict(filename: &str) -> std::io::Result<String> {
     Ok(path)
 }
 
+/// CRX3 的头：`Cr24`、版本 3、头的长度（小端 32 位），头后面紧接着 zip（`PK\x03\x04`；zip 里的位置照 zip 自己的开头算，读的时候
+/// 跳过前面这一段）。头里的签名不验：安装包的 SHA-256 和大小是从 Omaha 的 https 回应里拿的，下载后比对过；解出来的 App 还要过
+/// 代码签名、Team ID 和 Gatekeeper
+fn crx3_header(archive: &str) -> R<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(archive)?;
+    let mut head = [0u8; 12];
+    let mut zip = [0u8; 4];
+    let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let ok = file.read_exact(&mut head).is_ok()
+        && &head[..4] == b"Cr24"
+        && word(&head[4..8]) == 3
+        && word(&head[8..12]) <= 1024 * 1024
+        && file.seek(SeekFrom::Start(12 + word(&head[8..12]) as u64)).is_ok()
+        && file.read_exact(&mut zip).is_ok()
+        && &zip == b"PK\x03\x04";
+    if !ok {
+        return cu_error("blocked", "官方安装包格式无法识别");
+    }
+    Ok(())
+}
+
 /// 只接受实证的单根 ZIP（根目录是这个客户端的 .app）；先验证整张目录表，再写普通文件，最后建内部链接。
 pub fn cu_extract(archive: &str, folder: &str) -> R<String> {
     #[cfg(test)]
@@ -119,6 +142,10 @@ fn extract(archive: &str, folder: &str) -> R<String> {
     let Some(app_name) = cu().app else {
         return attr_error("'CuCli' object has no attribute 'app'");
     };
+    let crx3 = cu().crx3;
+    if crx3 {
+        crx3_header(archive)?;
+    }
     let z = ZipFile::open(archive).map_err(zip_fail)?;
     let entries = z.infolist();
     if entries.is_empty()
@@ -136,8 +163,10 @@ fn extract(archive: &str, folder: &str) -> R<String> {
         let mode = item.external_attr >> 16;
         let kind = mode & S_IFMT;
         let key = normalized(&name);
+        // CRX3 根目录下扩展格式自己的东西（Chrome 验内容用的）：名字照样检查，不解出来
+        let extra = crx3 && parts[0] != app_name && (name == "manifest.json" || parts[0] == "_metadata") && kind != S_IFLNK;
         if name.is_empty()
-            || parts[0] != app_name
+            || (parts[0] != app_name && !extra)
             || parts.iter().any(|x| matches!(*x, "" | "." | ".."))
             || has_unsafe_char(&name)
             || seen.contains(&key)
@@ -148,6 +177,9 @@ fn extract(archive: &str, folder: &str) -> R<String> {
             return cu_error("blocked", "官方安装包包含不支持的路径或重复条目");
         }
         seen.insert(key.clone());
+        if extra {
+            continue;
+        }
         if kind == S_IFLNK {
             if item.file_size > 4096 {
                 return cu_error("blocked", "安装包链接长度不安全");
