@@ -144,7 +144,8 @@ struct CostSyncRunState: KnownValues {
     static let allKnown: [CostSyncRunState] = [.ok, .skipped, .error, .waiting]
 }
 
-/// 一项的 token 数：输入（不含缓存）、输出、缓存读、缓存写。只给账号合计，不给每台设备。
+/// 一段的 token 数：输入（不含缓存）、输出、缓存读、缓存写。按周、按天的那几项只有账号的带（每台设备的没有）；按模型的每一段都带（账号的、
+/// 每台设备的、cost_total 的；3.9.1 及以前的 cca 只给账号的）。
 struct CostTokens: Decodable, Sendable, Equatable {
     var input = 0
     var output = 0
@@ -181,7 +182,7 @@ struct CostModelRange: Decodable, Sendable, Equatable {
     var requests = 0
     /// 其中没有公开价格的请求数（没有标价的模型：金额是 0，请求都在这里）
     var unpricedRequests = 0
-    /// 只给账号的（设备、cost_total 的没有）
+    /// 这一段的 token（3.9.1 及以前的 cca 只给账号的：设备的、cost_total 的没有）
     var tokens: CostTokens?
     /// 这一段的13.7.6 起，0～1，cca 算的）；没有输入、旧版 cca 没有时为 nil
     var cacheHit: Double?

@@ -287,7 +287,8 @@ fn against_the_spec(t: &mut Ctx) {
     // 按设备的各有一项特别的（没名字的是没按模型记下的那一部分；以前的 cca 给的只有三四样；少几项的设备不要）。3.8.0 起：每一项的请求数、
     // 其中没有公开价格的（比金额少几项的从后往前对齐）、今天是那台电脑上的哪天、读缓存的和输入的 token、没有公开价格的模型、没算进来的设备的
     // 名字；按模型的每一行带请求数、缓存命中率、token；每台设备带编号（不是 16 个小写十六进制字符的不要），两台以上时带它自己的那一份。
-    // 后来加的：每一项的 token（tk：比金额少几项的从后往前对齐，不是四个数的不要，负的算 0）、按模型的每一行最后的四样 token
+    // 后来加的：每一项的 token（tk：比金额少几项的从后往前对齐，不是四个数的不要，负的算 0）、按模型的每一行最后的四样 token（2026-12-02 起
+    // 设备的那几行也带）
     let (week_end, day_end) = (now + 3.0 * 86400.0, now + 2.0 * 3600.0);
     let cost = obj! {
         "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 1250, 4800, 483], "week_end" => week_end,
@@ -326,7 +327,17 @@ fn against_the_spec(t: &mut Ctx) {
                 obj! {
                     "k" => "0123456789abcdef", "weeks" => list![1250, 3750], "days" => list![0, 0, 400], "sum" => list![5000, 400],
                     "average" => list![3750, Value::Null], "average_n" => list![1, 0], "cache_hit" => list![0.9, Value::Null],
-                    "models" => list![list!["claude-opus-5-5", 5000, 400, Value::Null, list![20, 3], list![0, 0], list![0.9, Value::Null]]]
+                    "models" => list![list![
+                        "claude-opus-5-5",
+                        5000,
+                        400,
+                        Value::Null,
+                        list![20, 3],
+                        list![0, 0],
+                        list![0.9, Value::Null],
+                        list![list![90, 100], Value::Null],
+                        list![list![10, 2, 90, 0], Value::Null]
+                    ]]
                 }
             ],
             list!["office-imac\u{202e}", 0, 1533, 97, 1, Value::Null, obj! { "k" => "BAD" }],

@@ -476,13 +476,25 @@
           "usd": 8073.69,
           "requests": 46265,
           "unpriced_requests": 0,
-          "cache_hit": 0.9748
+          "cache_hit": 0.9748,
+          "tokens": {
+            "input": 2883113,
+            "output": 23041184,
+            "cache_read": 4161163988,
+            "cache_write": 104526809
+          }
         },
         "days": {
           "usd": 3584.03,
           "requests": 17656,
           "unpriced_requests": 0,
-          "cache_hit": 0.9751
+          "cache_hit": 0.9751,
+          "tokens": {
+            "input": 1111135,
+            "output": 8871749,
+            "cache_read": 1592478375,
+            "cache_write": 39553998
+          }
         }
       },
       {
@@ -491,13 +503,25 @@
           "usd": 4070.25,
           "requests": 45339,
           "unpriced_requests": 0,
-          "cache_hit": 0.9093
+          "cache_hit": 0.9093,
+          "tokens": {
+            "input": 182141940,
+            "output": 29232430,
+            "cache_read": 1825752131,
+            "cache_write": 0
+          }
         },
         "days": {
           "usd": 2490.4,
           "requests": 27809,
           "unpriced_requests": 0,
-          "cache_hit": 0.9107
+          "cache_hit": 0.9107,
+          "tokens": {
+            "input": 110756113,
+            "output": 18055734,
+            "cache_read": 1130189837,
+            "cache_write": 0
+          }
         }
       },
       {
@@ -506,13 +530,25 @@
           "usd": 3706.22,
           "requests": 20752,
           "unpriced_requests": 0,
-          "cache_hit": 0.9749
+          "cache_hit": 0.9749,
+          "tokens": {
+            "input": 1290818,
+            "output": 10315047,
+            "cache_read": 1866866147,
+            "cache_write": 46765982
+          }
         },
         "days": {
           "usd": 1861.05,
           "requests": 9856,
           "unpriced_requests": 0,
-          "cache_hit": 0.9752
+          "cache_hit": 0.9752,
+          "tokens": {
+            "input": 619112,
+            "output": 4919480,
+            "cache_read": 894276162,
+            "cache_write": 22097401
+          }
         }
       },
       {
@@ -521,13 +557,25 @@
           "usd": 1356.75,
           "requests": 15113,
           "unpriced_requests": 0,
-          "cache_hit": 0.9093
+          "cache_hit": 0.9093,
+          "tokens": {
+            "input": 60713980,
+            "output": 9744144,
+            "cache_read": 608584043,
+            "cache_write": 0
+          }
         },
         "days": {
           "usd": 830.13,
           "requests": 9270,
           "unpriced_requests": 0,
-          "cache_hit": 0.9107
+          "cache_hit": 0.9107,
+          "tokens": {
+            "input": 36920032,
+            "output": 6018795,
+            "cache_read": 376743493,
+            "cache_write": 0
+          }
         }
       },
       {
@@ -537,13 +585,25 @@
           "usd": 181.35,
           "requests": 825,
           "unpriced_requests": 0,
-          "cache_hit": 0.9747
+          "cache_hit": 0.9747,
+          "tokens": {
+            "input": 51310,
+            "output": 414558,
+            "cache_read": 73793837,
+            "cache_write": 1864163
+          }
         },
         "days": {
           "usd": 108.82,
           "requests": 493,
           "unpriced_requests": 0,
-          "cache_hit": 0.9749
+          "cache_hit": 0.9749,
+          "tokens": {
+            "input": 31098,
+            "output": 249803,
+            "cache_read": 44129960,
+            "cache_write": 1103346
+          }
         }
       },
       {
@@ -552,13 +612,25 @@
           "usd": 0.0,
           "requests": 12,
           "unpriced_requests": 12,
-          "cache_hit": 0.9093
+          "cache_hit": 0.9093,
+          "tokens": {
+            "input": 48208,
+            "output": 7737,
+            "cache_read": 483227,
+            "cache_write": 0
+          }
         },
         "days": {
           "usd": 0.0,
           "requests": 12,
           "unpriced_requests": 12,
-          "cache_hit": 0.9107
+          "cache_hit": 0.9107,
+          "tokens": {
+            "input": 47793,
+            "output": 7791,
+            "cache_read": 487694,
+            "cache_write": 0
+          }
         }
       },
       {
@@ -567,13 +639,25 @@
           "usd": 0.0,
           "requests": 4,
           "unpriced_requests": 4,
-          "cache_hit": 0.9747
+          "cache_hit": 0.9747,
+          "tokens": {
+            "input": 249,
+            "output": 2010,
+            "cache_read": 357788,
+            "cache_write": 9038
+          }
         },
         "days": {
           "usd": 0.0,
           "requests": 1,
           "unpriced_requests": 1,
-          "cache_hit": 0.9749
+          "cache_hit": 0.9749,
+          "tokens": {
+            "input": 63,
+            "output": 507,
+            "cache_read": 89513,
+            "cache_write": 2238
+          }
         }
       },
       {
@@ -582,13 +666,25 @@
           "usd": 772.26,
           "requests": 3514,
           "unpriced_requests": 0,
-          "cache_hit": 0.9747
+          "cache_hit": 0.9747,
+          "tokens": {
+            "input": 218549,
+            "output": 1765767,
+            "cache_read": 314317020,
+            "cache_write": 7940203
+          }
         },
         "days": {
           "usd": 0.0,
           "requests": 0,
           "unpriced_requests": 0,
-          "cache_hit": null
+          "cache_hit": null,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0
+          }
         }
       }
     ],
@@ -842,13 +938,25 @@
             "usd": 5661.73,
             "requests": 35290,
             "unpriced_requests": 0,
-            "cache_hit": 0.9748
+            "cache_hit": 0.9749,
+            "tokens": {
+              "input": 2200535,
+              "output": 17526304,
+              "cache_read": 3179482344,
+              "cache_write": 79727796
+            }
           },
           "days": {
             "usd": 2158.47,
             "requests": 11202,
             "unpriced_requests": 0,
-            "cache_hit": 0.9751
+            "cache_hit": 0.9752,
+            "tokens": {
+              "input": 704019,
+              "output": 5601500,
+              "cache_read": 1014760801,
+              "cache_write": 25109783
+            }
           }
         },
         {
@@ -857,13 +965,25 @@
             "usd": 4070.25,
             "requests": 45339,
             "unpriced_requests": 0,
-            "cache_hit": 0.9093
+            "cache_hit": 0.9093,
+            "tokens": {
+              "input": 182141940,
+              "output": 29232430,
+              "cache_read": 1825752131,
+              "cache_write": 0
+            }
           },
           "days": {
             "usd": 2490.4,
             "requests": 27809,
             "unpriced_requests": 0,
-            "cache_hit": 0.9107
+            "cache_hit": 0.9107,
+            "tokens": {
+              "input": 110756113,
+              "output": 18055734,
+              "cache_read": 1130189837,
+              "cache_write": 0
+            }
           }
         },
         {
@@ -872,13 +992,25 @@
             "usd": 2560.03,
             "requests": 15536,
             "unpriced_requests": 0,
-            "cache_hit": 0.9749
+            "cache_hit": 0.975,
+            "tokens": {
+              "input": 966415,
+              "output": 7694034,
+              "cache_read": 1400310206,
+              "cache_write": 34979954
+            }
           },
           "days": {
             "usd": 1179.05,
             "requests": 6768,
             "unpriced_requests": 0,
-            "cache_hit": 0.9752
+            "cache_hit": 0.9754,
+            "tokens": {
+              "input": 424322,
+              "output": 3354787,
+              "cache_read": 617859696,
+              "cache_write": 15186379
+            }
           }
         },
         {
@@ -887,13 +1019,25 @@
             "usd": 1356.75,
             "requests": 15113,
             "unpriced_requests": 0,
-            "cache_hit": 0.9093
+            "cache_hit": 0.9093,
+            "tokens": {
+              "input": 60713980,
+              "output": 9744144,
+              "cache_read": 608584043,
+              "cache_write": 0
+            }
           },
           "days": {
             "usd": 830.13,
             "requests": 9270,
             "unpriced_requests": 0,
-            "cache_hit": 0.9107
+            "cache_hit": 0.9107,
+            "tokens": {
+              "input": 36920032,
+              "output": 6018795,
+              "cache_read": 376743493,
+              "cache_write": 0
+            }
           }
         },
         {
@@ -903,13 +1047,25 @@
             "usd": 181.35,
             "requests": 825,
             "unpriced_requests": 0,
-            "cache_hit": 0.9747
+            "cache_hit": 0.9747,
+            "tokens": {
+              "input": 51310,
+              "output": 414558,
+              "cache_read": 73793837,
+              "cache_write": 1864163
+            }
           },
           "days": {
             "usd": 108.82,
             "requests": 493,
             "unpriced_requests": 0,
-            "cache_hit": 0.9749
+            "cache_hit": 0.9749,
+            "tokens": {
+              "input": 31098,
+              "output": 249803,
+              "cache_read": 44129960,
+              "cache_write": 1103346
+            }
           }
         },
         {
@@ -918,13 +1074,25 @@
             "usd": 0.0,
             "requests": 12,
             "unpriced_requests": 12,
-            "cache_hit": 0.9093
+            "cache_hit": 0.9093,
+            "tokens": {
+              "input": 48208,
+              "output": 7737,
+              "cache_read": 483227,
+              "cache_write": 0
+            }
           },
           "days": {
             "usd": 0.0,
             "requests": 12,
             "unpriced_requests": 12,
-            "cache_hit": 0.9107
+            "cache_hit": 0.9107,
+            "tokens": {
+              "input": 47793,
+              "output": 7791,
+              "cache_read": 487694,
+              "cache_write": 0
+            }
           }
         },
         {
@@ -933,13 +1101,25 @@
             "usd": 0.0,
             "requests": 4,
             "unpriced_requests": 4,
-            "cache_hit": 0.9747
+            "cache_hit": 0.9747,
+            "tokens": {
+              "input": 249,
+              "output": 2010,
+              "cache_read": 357788,
+              "cache_write": 9038
+            }
           },
           "days": {
             "usd": 0.0,
             "requests": 1,
             "unpriced_requests": 1,
-            "cache_hit": 0.9749
+            "cache_hit": 0.9749,
+            "tokens": {
+              "input": 63,
+              "output": 507,
+              "cache_read": 89513,
+              "cache_write": 2238
+            }
           }
         }
       ],
@@ -1200,13 +1380,25 @@
               "usd": 5661.73,
               "requests": 35290,
               "unpriced_requests": 0,
-              "cache_hit": 0.9748
+              "cache_hit": 0.9749,
+              "tokens": {
+                "input": 2200535,
+                "output": 17526304,
+                "cache_read": 3179482344,
+                "cache_write": 79727796
+              }
             },
             "days": {
               "usd": 2158.47,
               "requests": 11202,
               "unpriced_requests": 0,
-              "cache_hit": 0.9751
+              "cache_hit": 0.9752,
+              "tokens": {
+                "input": 704019,
+                "output": 5601500,
+                "cache_read": 1014760801,
+                "cache_write": 25109783
+              }
             }
           },
           {
@@ -1215,13 +1407,25 @@
               "usd": 4070.25,
               "requests": 45339,
               "unpriced_requests": 0,
-              "cache_hit": 0.9093
+              "cache_hit": 0.9093,
+              "tokens": {
+                "input": 182141940,
+                "output": 29232430,
+                "cache_read": 1825752131,
+                "cache_write": 0
+              }
             },
             "days": {
               "usd": 2490.4,
               "requests": 27809,
               "unpriced_requests": 0,
-              "cache_hit": 0.9107
+              "cache_hit": 0.9107,
+              "tokens": {
+                "input": 110756113,
+                "output": 18055734,
+                "cache_read": 1130189837,
+                "cache_write": 0
+              }
             }
           },
           {
@@ -1230,13 +1434,25 @@
               "usd": 2560.03,
               "requests": 15536,
               "unpriced_requests": 0,
-              "cache_hit": 0.9749
+              "cache_hit": 0.975,
+              "tokens": {
+                "input": 966415,
+                "output": 7694034,
+                "cache_read": 1400310206,
+                "cache_write": 34979954
+              }
             },
             "days": {
               "usd": 1179.05,
               "requests": 6768,
               "unpriced_requests": 0,
-              "cache_hit": 0.9752
+              "cache_hit": 0.9754,
+              "tokens": {
+                "input": 424322,
+                "output": 3354787,
+                "cache_read": 617859696,
+                "cache_write": 15186379
+              }
             }
           },
           {
@@ -1245,13 +1461,25 @@
               "usd": 1356.75,
               "requests": 15113,
               "unpriced_requests": 0,
-              "cache_hit": 0.9093
+              "cache_hit": 0.9093,
+              "tokens": {
+                "input": 60713980,
+                "output": 9744144,
+                "cache_read": 608584043,
+                "cache_write": 0
+              }
             },
             "days": {
               "usd": 830.13,
               "requests": 9270,
               "unpriced_requests": 0,
-              "cache_hit": 0.9107
+              "cache_hit": 0.9107,
+              "tokens": {
+                "input": 36920032,
+                "output": 6018795,
+                "cache_read": 376743493,
+                "cache_write": 0
+              }
             }
           },
           {
@@ -1261,13 +1489,25 @@
               "usd": 181.35,
               "requests": 825,
               "unpriced_requests": 0,
-              "cache_hit": 0.9747
+              "cache_hit": 0.9747,
+              "tokens": {
+                "input": 51310,
+                "output": 414558,
+                "cache_read": 73793837,
+                "cache_write": 1864163
+              }
             },
             "days": {
               "usd": 108.82,
               "requests": 493,
               "unpriced_requests": 0,
-              "cache_hit": 0.9749
+              "cache_hit": 0.9749,
+              "tokens": {
+                "input": 31098,
+                "output": 249803,
+                "cache_read": 44129960,
+                "cache_write": 1103346
+              }
             }
           },
           {
@@ -1276,13 +1516,25 @@
               "usd": 0.0,
               "requests": 12,
               "unpriced_requests": 12,
-              "cache_hit": 0.9093
+              "cache_hit": 0.9093,
+              "tokens": {
+                "input": 48208,
+                "output": 7737,
+                "cache_read": 483227,
+                "cache_write": 0
+              }
             },
             "days": {
               "usd": 0.0,
               "requests": 12,
               "unpriced_requests": 12,
-              "cache_hit": 0.9107
+              "cache_hit": 0.9107,
+              "tokens": {
+                "input": 47793,
+                "output": 7791,
+                "cache_read": 487694,
+                "cache_write": 0
+              }
             }
           },
           {
@@ -1291,13 +1543,25 @@
               "usd": 0.0,
               "requests": 4,
               "unpriced_requests": 4,
-              "cache_hit": 0.9747
+              "cache_hit": 0.9747,
+              "tokens": {
+                "input": 249,
+                "output": 2010,
+                "cache_read": 357788,
+                "cache_write": 9038
+              }
             },
             "days": {
               "usd": 0.0,
               "requests": 1,
               "unpriced_requests": 1,
-              "cache_hit": 0.9749
+              "cache_hit": 0.9749,
+              "tokens": {
+                "input": 63,
+                "output": 507,
+                "cache_read": 89513,
+                "cache_write": 2238
+              }
             }
           }
         ],
@@ -1557,13 +1821,25 @@
               "usd": 1303.67,
               "requests": 5932,
               "unpriced_requests": 0,
-              "cache_hit": 0.9747
+              "cache_hit": 0.9747,
+              "tokens": {
+                "input": 368934,
+                "output": 2980799,
+                "cache_read": 530600047,
+                "cache_write": 13403895
+              }
             },
             "days": {
               "usd": 781.46,
               "requests": 3538,
               "unpriced_requests": 0,
-              "cache_hit": 0.9749
+              "cache_hit": 0.9749,
+              "tokens": {
+                "input": 223176,
+                "output": 1792709,
+                "cache_read": 316697362,
+                "cache_write": 7918133
+              }
             }
           },
           {
@@ -1572,13 +1848,25 @@
               "usd": 869.12,
               "requests": 3955,
               "unpriced_requests": 0,
-              "cache_hit": 0.9747
+              "cache_hit": 0.9747,
+              "tokens": {
+                "input": 245977,
+                "output": 1987367,
+                "cache_read": 353763180,
+                "cache_write": 8936683
+              }
             },
             "days": {
               "usd": 520.97,
               "requests": 2359,
               "unpriced_requests": 0,
-              "cache_hit": 0.9749
+              "cache_hit": 0.9749,
+              "tokens": {
+                "input": 148805,
+                "output": 1195308,
+                "cache_read": 211161413,
+                "cache_write": 5279502
+              }
             }
           }
         ],
@@ -1838,13 +2126,25 @@
               "usd": 1108.29,
               "requests": 5043,
               "unpriced_requests": 0,
-              "cache_hit": 0.9747
+              "cache_hit": 0.9747,
+              "tokens": {
+                "input": 313644,
+                "output": 2534081,
+                "cache_read": 451081597,
+                "cache_write": 11395118
+              }
             },
             "days": {
               "usd": 644.1,
               "requests": 2916,
               "unpriced_requests": 0,
-              "cache_hit": 0.9749
+              "cache_hit": 0.9749,
+              "tokens": {
+                "input": 183940,
+                "output": 1477540,
+                "cache_read": 261020212,
+                "cache_write": 6526082
+              }
             }
           },
           {
@@ -1853,13 +2153,25 @@
               "usd": 277.07,
               "requests": 1261,
               "unpriced_requests": 0,
-              "cache_hit": 0.9747
+              "cache_hit": 0.9747,
+              "tokens": {
+                "input": 78426,
+                "output": 633646,
+                "cache_read": 112792761,
+                "cache_write": 2849345
+              }
             },
             "days": {
               "usd": 161.03,
               "requests": 729,
               "unpriced_requests": 0,
-              "cache_hit": 0.9749
+              "cache_hit": 0.9749,
+              "tokens": {
+                "input": 45985,
+                "output": 369385,
+                "cache_read": 65255053,
+                "cache_write": 1631520
+              }
             }
           }
         ],
@@ -2119,13 +2431,25 @@
               "usd": 772.26,
               "requests": 3514,
               "unpriced_requests": 0,
-              "cache_hit": 0.9747
+              "cache_hit": 0.9747,
+              "tokens": {
+                "input": 218549,
+                "output": 1765767,
+                "cache_read": 314317020,
+                "cache_write": 7940203
+              }
             },
             "days": {
               "usd": 0.0,
               "requests": 0,
               "unpriced_requests": 0,
-              "cache_hit": null
+              "cache_hit": null,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "cache_read": 0,
+                "cache_write": 0
+              }
             }
           }
         ],
@@ -3205,13 +3529,25 @@
                   "usd": 31.84,
                   "requests": 104,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 93600,
+                    "output": 634400,
+                    "cache_read": 109200000,
+                    "cache_write": 2808000
+                  }
                 },
                 "days": {
                   "usd": 12.3,
                   "requests": 40,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 36000,
+                    "output": 244000,
+                    "cache_read": 42000000,
+                    "cache_write": 1080000
+                  }
                 }
               }
             ]
@@ -3302,13 +3638,25 @@
                   "usd": 347.12,
                   "requests": 2696,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 2426400,
+                    "output": 16445600,
+                    "cache_read": 2830800000,
+                    "cache_write": 72792000
+                  }
                 },
                 "days": {
                   "usd": 123.36,
                   "requests": 968,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 871200,
+                    "output": 5904800,
+                    "cache_read": 1016400000,
+                    "cache_write": 26136000
+                  }
                 }
               },
               {
@@ -3317,13 +3665,25 @@
                   "usd": 86.78,
                   "requests": 674,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 606600,
+                    "output": 4111400,
+                    "cache_read": 707700000,
+                    "cache_write": 18198000
+                  }
                 },
                 "days": {
                   "usd": 30.84,
                   "requests": 242,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 217800,
+                    "output": 1476200,
+                    "cache_read": 254100000,
+                    "cache_write": 6534000
+                  }
                 }
               }
             ]
@@ -3414,13 +3774,25 @@
                   "usd": 8.6,
                   "requests": 28,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 25200,
+                    "output": 170800,
+                    "cache_read": 29400000,
+                    "cache_write": 756000
+                  }
                 },
                 "days": {
                   "usd": 8.6,
                   "requests": 28,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 25200,
+                    "output": 170800,
+                    "cache_read": 29400000,
+                    "cache_write": 756000
+                  }
                 }
               },
               {
@@ -3429,13 +3801,25 @@
                   "usd": 10.6,
                   "requests": 35,
                   "unpriced_requests": 0,
-                  "cache_hit": 0.9741
+                  "cache_hit": 0.9741,
+                  "tokens": {
+                    "input": 31500,
+                    "output": 213500,
+                    "cache_read": 36750000,
+                    "cache_write": 945000
+                  }
                 },
                 "days": {
                   "usd": 0.0,
                   "requests": 0,
                   "unpriced_requests": 0,
-                  "cache_hit": null
+                  "cache_hit": null,
+                  "tokens": {
+                    "input": 0,
+                    "output": 0,
+                    "cache_read": 0,
+                    "cache_write": 0
+                  }
                 }
               }
             ]
@@ -4728,13 +5112,25 @@
                       "usd": 2538.95,
                       "requests": 11553,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 718526,
+                        "output": 5805323,
+                        "cache_read": 1033382054,
+                        "cache_write": 26105056
+                      }
                     },
                     "days": {
                       "usd": 1523.54,
                       "requests": 6898,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 435124,
+                        "output": 3495225,
+                        "cache_read": 617461393,
+                        "cache_write": 15437899
+                      }
                     }
                   },
                   {
@@ -4743,13 +5139,25 @@
                       "usd": 906.77,
                       "requests": 4126,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 256612,
+                        "output": 2073293,
+                        "cache_read": 369058630,
+                        "cache_write": 9323073
+                      }
                     },
                     "days": {
                       "usd": 544.12,
                       "requests": 2464,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 155428,
+                        "output": 1248512,
+                        "cache_read": 220560289,
+                        "cache_write": 5514495
+                      }
                     }
                   },
                   {
@@ -4759,13 +5167,25 @@
                       "usd": 181.35,
                       "requests": 825,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 51310,
+                        "output": 414558,
+                        "cache_read": 73793837,
+                        "cache_write": 1864163
+                      }
                     },
                     "days": {
                       "usd": 108.82,
                       "requests": 493,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 31098,
+                        "output": 249803,
+                        "cache_read": 44129960,
+                        "cache_write": 1103346
+                      }
                     }
                   },
                   {
@@ -4774,13 +5194,25 @@
                       "usd": 0.0,
                       "requests": 4,
                       "unpriced_requests": 4,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 249,
+                        "output": 2010,
+                        "cache_read": 357788,
+                        "cache_write": 9038
+                      }
                     },
                     "days": {
                       "usd": 0.0,
                       "requests": 1,
                       "unpriced_requests": 1,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 63,
+                        "output": 507,
+                        "cache_read": 89513,
+                        "cache_write": 2238
+                      }
                     }
                   }
                 ],
@@ -4865,13 +5297,25 @@
                       "usd": 1303.67,
                       "requests": 5932,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 368934,
+                        "output": 2980799,
+                        "cache_read": 530600047,
+                        "cache_write": 13403895
+                      }
                     },
                     "days": {
                       "usd": 781.46,
                       "requests": 3538,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 223176,
+                        "output": 1792709,
+                        "cache_read": 316697362,
+                        "cache_write": 7918133
+                      }
                     }
                   },
                   {
@@ -4880,13 +5324,25 @@
                       "usd": 869.12,
                       "requests": 3955,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 245977,
+                        "output": 1987367,
+                        "cache_read": 353763180,
+                        "cache_write": 8936683
+                      }
                     },
                     "days": {
                       "usd": 520.97,
                       "requests": 2359,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 148805,
+                        "output": 1195308,
+                        "cache_read": 211161413,
+                        "cache_write": 5279502
+                      }
                     }
                   }
                 ],
@@ -4977,13 +5433,25 @@
                       "usd": 1108.29,
                       "requests": 5043,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 313644,
+                        "output": 2534081,
+                        "cache_read": 451081597,
+                        "cache_write": 11395118
+                      }
                     },
                     "days": {
                       "usd": 644.1,
                       "requests": 2916,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 183940,
+                        "output": 1477540,
+                        "cache_read": 261020212,
+                        "cache_write": 6526082
+                      }
                     }
                   },
                   {
@@ -4992,13 +5460,25 @@
                       "usd": 277.07,
                       "requests": 1261,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 78426,
+                        "output": 633646,
+                        "cache_read": 112792761,
+                        "cache_write": 2849345
+                      }
                     },
                     "days": {
                       "usd": 161.03,
                       "requests": 729,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 45985,
+                        "output": 369385,
+                        "cache_read": 65255053,
+                        "cache_write": 1631520
+                      }
                     }
                   }
                 ],
@@ -5078,13 +5558,25 @@
                       "usd": 772.26,
                       "requests": 3514,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9747
+                      "cache_hit": 0.9747,
+                      "tokens": {
+                        "input": 218549,
+                        "output": 1765767,
+                        "cache_read": 314317020,
+                        "cache_write": 7940203
+                      }
                     },
                     "days": {
                       "usd": 0.0,
                       "requests": 0,
                       "unpriced_requests": 0,
-                      "cache_hit": null
+                      "cache_hit": null,
+                      "tokens": {
+                        "input": 0,
+                        "output": 0,
+                        "cache_read": 0,
+                        "cache_write": 0
+                      }
                     }
                   }
                 ],
@@ -6224,13 +6716,25 @@
                       "usd": 1653.21,
                       "requests": 13867,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 868678,
+                        "output": 6862340,
+                        "cache_read": 1254125744,
+                        "cache_write": 31459633
+                      }
                     },
                     "days": {
                       "usd": 0.0,
                       "requests": 0,
                       "unpriced_requests": 0,
-                      "cache_hit": null
+                      "cache_hit": null,
+                      "tokens": {
+                        "input": 0,
+                        "output": 0,
+                        "cache_read": 0,
+                        "cache_write": 0
+                      }
                     }
                   },
                   {
@@ -6239,13 +6743,25 @@
                       "usd": 183.69,
                       "requests": 1541,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9749
+                      "cache_hit": 0.9749,
+                      "tokens": {
+                        "input": 96534,
+                        "output": 762592,
+                        "cache_read": 139367403,
+                        "cache_write": 3496019
+                      }
                     },
                     "days": {
                       "usd": 0.0,
                       "requests": 0,
                       "unpriced_requests": 0,
-                      "cache_hit": null
+                      "cache_hit": null,
+                      "tokens": {
+                        "input": 0,
+                        "output": 0,
+                        "cache_read": 0,
+                        "cache_write": 0
+                      }
                     }
                   }
                 ],
@@ -7318,13 +7834,25 @@
                       "usd": 1469.57,
                       "requests": 9870,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9751
+                      "cache_hit": 0.9751,
+                      "tokens": {
+                        "input": 613331,
+                        "output": 4858641,
+                        "cache_read": 891974546,
+                        "cache_write": 22163107
+                      }
                     },
                     "days": {
                       "usd": 634.93,
                       "requests": 4304,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9756
+                      "cache_hit": 0.9756,
+                      "tokens": {
+                        "input": 268895,
+                        "output": 2106275,
+                        "cache_read": 397299408,
+                        "cache_write": 9671884
+                      }
                     }
                   },
                   {
@@ -7333,13 +7861,25 @@
                       "usd": 1469.57,
                       "requests": 9869,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9751
+                      "cache_hit": 0.9751,
+                      "tokens": {
+                        "input": 613269,
+                        "output": 4858149,
+                        "cache_read": 891884173,
+                        "cache_write": 22160862
+                      }
                     },
                     "days": {
                       "usd": 634.93,
                       "requests": 4304,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9756
+                      "cache_hit": 0.9756,
+                      "tokens": {
+                        "input": 268894,
+                        "output": 2106275,
+                        "cache_read": 397299407,
+                        "cache_write": 9671884
+                      }
                     }
                   }
                 ],
@@ -9634,13 +10174,25 @@
                       "usd": 4070.25,
                       "requests": 45339,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9093
+                      "cache_hit": 0.9093,
+                      "tokens": {
+                        "input": 182141940,
+                        "output": 29232430,
+                        "cache_read": 1825752131,
+                        "cache_write": 0
+                      }
                     },
                     "days": {
                       "usd": 2490.4,
                       "requests": 27809,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9107
+                      "cache_hit": 0.9107,
+                      "tokens": {
+                        "input": 110756113,
+                        "output": 18055734,
+                        "cache_read": 1130189837,
+                        "cache_write": 0
+                      }
                     }
                   },
                   {
@@ -9649,13 +10201,25 @@
                       "usd": 1356.75,
                       "requests": 15113,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9093
+                      "cache_hit": 0.9093,
+                      "tokens": {
+                        "input": 60713980,
+                        "output": 9744144,
+                        "cache_read": 608584043,
+                        "cache_write": 0
+                      }
                     },
                     "days": {
                       "usd": 830.13,
                       "requests": 9270,
                       "unpriced_requests": 0,
-                      "cache_hit": 0.9107
+                      "cache_hit": 0.9107,
+                      "tokens": {
+                        "input": 36920032,
+                        "output": 6018795,
+                        "cache_read": 376743493,
+                        "cache_write": 0
+                      }
                     }
                   },
                   {
@@ -9664,13 +10228,25 @@
                       "usd": 0.0,
                       "requests": 12,
                       "unpriced_requests": 12,
-                      "cache_hit": 0.9093
+                      "cache_hit": 0.9093,
+                      "tokens": {
+                        "input": 48208,
+                        "output": 7737,
+                        "cache_read": 483227,
+                        "cache_write": 0
+                      }
                     },
                     "days": {
                       "usd": 0.0,
                       "requests": 12,
                       "unpriced_requests": 12,
-                      "cache_hit": 0.9107
+                      "cache_hit": 0.9107,
+                      "tokens": {
+                        "input": 47793,
+                        "output": 7791,
+                        "cache_read": 487694,
+                        "cache_write": 0
+                      }
                     }
                   }
                 ],

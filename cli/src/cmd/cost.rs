@@ -3487,11 +3487,12 @@ fn add_models(into: &mut Models, m: &Models) {
 }
 
 /// PROTOCOL 2.2 的 models[]：每个模型（没有按模型记下的那一部分 model 是 null）在列出的周期（weeks）、按天的那 30 天（days）里
-/// 折成多少美元、几次请求、其中没有标价的几次、缓存命中率；tokens 只给整个账号的；价格表里还没有、按同系列的标价估算的带 priced_as。
-/// 按列出的周期的金额、请求数从多到少，再按 30 天的金额、模型名排，没有按模型记下的在最后；两段里都没有请求、没有金额的不列
-fn models_view(ms: &Models, tokens: bool) -> Vec<V> {
-    let mut rows: Vec<(&Option<String>, &[Counts; 2])> =
-        ms.iter().filter(|(_, c)| c.iter().any(|c| c[1] != 0 || c[0] != 0)).collect();
+/// 折成多少美元、几次请求、其中没有标价的几次、缓存命中率、四种 token（账号的、设备的、几个账号加起来的都带：App 的折合金额页按模型列
+/// 输入、输出；3.9.1 及以前只有整个账号的带）；价格表里还没有、按同系列的标价估算的带 priced_as。
+/// 按列出的周期的金额、请求数从多到少，再按 30 天的金额、模型名排，没有按模型记下的在最后；两段里都没有请求、没有金额、没有 token 的不列
+/// （只有 token 的也列：没有标价的模型只补上了 token，gap.rs；App、cca cost 照没有用量不显示它，留着是为了各级的 token 加得起来）
+fn models_view(ms: &Models) -> Vec<V> {
+    let mut rows: Vec<(&Option<String>, &[Counts; 2])> = ms.iter().filter(|(_, c)| c.iter().flatten().any(|&x| x != 0)).collect();
     rows.sort_by(|a, b| {
         a.0.is_none()
             .cmp(&b.0.is_none())
@@ -3501,14 +3502,10 @@ fn models_view(ms: &Models, tokens: bool) -> Vec<V> {
             .then(a.0.cmp(b.0))
     });
     let range = |c: &Counts| -> Dict {
-        let d = dict! { "usd" => usd(c[0]), "requests" => count_v(c[1]), "unpriced_requests" => count_v(c[6]), "cache_hit" => cache_hit(c) };
-        if tokens {
-            d.set(
-                "tokens",
-                dict! { "input" => count_v(c[2]), "output" => count_v(c[3]), "cache_read" => count_v(c[4]), "cache_write" => count_v(c[5]) },
-            );
+        dict! {
+            "usd" => usd(c[0]), "requests" => count_v(c[1]), "unpriced_requests" => count_v(c[6]), "cache_hit" => cache_hit(c),
+            "tokens" => dict! { "input" => count_v(c[2]), "output" => count_v(c[3]), "cache_read" => count_v(c[4]), "cache_write" => count_v(c[5]) },
         }
-        d
     };
     rows.into_iter()
         .map(|(m, c)| {
@@ -3921,7 +3918,7 @@ impl CostView {
                     "used" => true,
                     "weeks_usd" => wk[*i].iter().map(|r| V::from(usd(r[0]))).collect::<Vec<V>>(),
                     "days_usd" => dy[*i].iter().map(|r| V::from(usd(r[0]))).collect::<Vec<V>>(),
-                    "summary" => ps, "diag" => self.diag_view(&d.diag), "models" => models_view(&pm.models, false),
+                    "summary" => ps, "diag" => self.diag_view(&d.diag), "models" => models_view(&pm.models),
                 }
             })
             .collect();
@@ -3956,7 +3953,7 @@ impl CostView {
             "currency" => "USD", "prices_date" => COST_PRICES_DATE, "since_epoch" => since, "weeks" => weeks_out, "days" => days_out,
             "summary" => summary, "devices" => devices.into_iter().map(V::Dict).collect::<Vec<V>>(),
             "unpriced_models" => ums.iter().map(|m| V::from(m.as_str())).collect::<Vec<V>>(), "sync" => sync,
-            "models" => models_view(&m.models, true),
+            "models" => models_view(&m.models),
         };
         Some((out, m, shares))
     }
@@ -4040,7 +4037,7 @@ impl CostView {
             for (_, m) in ms {
                 add_models(&mut models, &m.models);
             }
-            out.set("models", models_view(&models, false));
+            out.set("models", models_view(&models));
             out
         };
         let lo = self.days[0].s();
@@ -4587,22 +4584,27 @@ mod tests {
         let names = |rows: &[V]| -> Vec<Option<String>> {
             rows.iter().map(|r| r.as_dict().unwrap().str("model").map(|m| m.to_string())).collect()
         };
-        let rows = models_view(&ms, false);
+        let rows = models_view(&ms);
         assert_eq!(
             names(&rows),
             [Some("a".to_string()), Some("b".to_string()), Some("y".to_string()), None],
             "金额一样时请求多的在前（b 比 y）；z 两段都没有：不列"
         );
+        // 只有 token 的（没有标价的模型只补上了 token：金额、请求数都是 0）也列，在有金额、请求的后面：各台设备的加起来才是账号的
+        let mut more = ms.clone();
+        more.insert(Some("t".to_string()), [[0, 0, 7, 3, 0, 0, 0], [0; 7]]);
+        assert_eq!(
+            names(&models_view(&more)),
+            [Some("a".to_string()), Some("b".to_string()), Some("y".to_string()), Some("t".to_string()), None]
+        );
         let a = rows[0].as_dict().unwrap();
         assert_eq!(
             json::dumps(&a.get("days").unwrap(), json::Fmt::new()),
-            r#"{"usd": 0.0, "requests": 1, "unpriced_requests": 0, "cache_hit": 0.0}"#,
-            "设备的不带 tokens"
+            r#"{"usd": 0.0, "requests": 1, "unpriced_requests": 0, "cache_hit": 0.0, "tokens": {"input": 10, "output": 1, "cache_read": 0, "cache_write": 0}}"#,
+            "每一段都带 tokens（设备的、几个账号加起来的也带）"
         );
-        let with = models_view(&ms, true);
-        let wk = with[0].as_dict().unwrap().get("weeks").unwrap();
         assert_eq!(
-            json::dumps(&wk.as_dict().unwrap().get("tokens").unwrap(), json::Fmt::new()),
+            json::dumps(&a.get("weeks").unwrap().as_dict().unwrap().get("tokens").unwrap(), json::Fmt::new()),
             r#"{"input": 20, "output": 2, "cache_read": 0, "cache_write": 0}"#
         );
         let over = device_models(&weeks, &days, &hm, &[c(3, 9), c(0, 0)], &[c(0, 0)]);

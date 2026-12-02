@@ -136,11 +136,14 @@ func costFixtureTests() {
               && bob?.me?.models?.first { $0.model == "claude-haiku-5-6" }?.pricedAs == "claude-haiku-5-5"
               && Texts.costEstimated(bm, granularity: .week) == "检测到新模型 claude-haiku-5-6：cca 的价格表中还没有它，暂按 claude-haiku-5-5 的价格估算（≈）",
               "\(bm.map(\.pricedAs))")
-        check("bob：各台设备按模型的（没有 tokens；old-mini 是旧版 cca，只有没按模型记下的）",
+        check("bob：各台设备按模型的（带 tokens，是那台设备自己的，加起来是账号的；old-mini 是旧版 cca，只有没按模型记下的）",
               bob?.me?.models?.map(\.model) == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-6", "claude-research-preview"]
               && bob?.device(aliceMini)?.models?.map(\.model) == ["claude-opus-5-5", "claude-sonnet-5-5"]
               && bob?.devices.last?.models?.map(\.model) == [nil]
-              && bob?.devices.allSatisfy { $0.models?.allSatisfy { $0.weeks.tokens == nil && $0.days.tokens == nil } == true } == true)
+              && bob?.devices.allSatisfy { $0.models?.allSatisfy { $0.weeks.tokens != nil && $0.days.tokens != nil } == true } == true
+              && bob?.me?.models?.first?.weeks.tokens == CostTokens(input: 718526, output: 5805323, cacheRead: 1033382054, cacheWrite: 26105056)
+              && bob?.devices.compactMap { $0.models?.first { $0.model == "claude-opus-5-5" }?.weeks.tokens?.input }.reduce(0, +)
+              == bm.first?.weeks.tokens?.input)
         if let b = bob {
             check("看哪一方的按模型：所有设备是整个账号的，本机、另一台设备是那一台的，没有那台设备时是空的",
                   CostChart.models(b, scope: .all) == b.models && CostChart.models(b, scope: .me) == b.me?.models
@@ -551,6 +554,17 @@ func costUnitTests() {
           && Texts.costModelValue(tokRow, granularity: .week, currency: "USD") == "$790，8,804 次请求，缓存命中 97.3%，输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M"
           && Texts.costModelHelp(tokRow, granularity: .week, currency: "USD") == Texts.costModelValue(tokRow, granularity: .week, currency: "USD"),
           Texts.costModelValue(tokRow, granularity: .week, currency: "USD"))
+    check("按模型：输入、输出两栏，放不下两栏时写在那一行下面，显示细节时再写缓存（cca 没给、都是 0 的不写）",
+          Texts.costModelInput(tokRow.weeks) == "输入 120K" && Texts.costModelOutput(tokRow.weeks) == "输出 802K"
+          && Texts.costModelInput(opus.weeks) == "" && Texts.costModelOutput(opus.weeks) == "" && Texts.costModelInput(zeroTok) == ""
+          && Texts.costModelTokenLine(tokRow.weeks, columns: true, details: false) == nil
+          && Texts.costModelTokenLine(tokRow.weeks, columns: true, details: true) == "缓存读 210M · 缓存写 4M"
+          && Texts.costModelTokenLine(tokRow.weeks, columns: false, details: false) == "输入 120K · 输出 802K"
+          && Texts.costModelTokenLine(tokRow.weeks, columns: false, details: true) == "输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M"
+          && Texts.costModelTokenLine(opus.weeks, columns: false, details: true) == nil
+          && Texts.costModelTokenLine(zeroTok, columns: false, details: false) == nil,
+          [Texts.costModelInput(tokRow.weeks), Texts.costModelOutput(tokRow.weeks),
+           Texts.costModelTokenLine(tokRow.weeks, columns: false, details: false) ?? "nil"].joined(separator: " / "))
     // 只有照 Claude Code 写的合计补上的用量的模型（Haiku 的小请求这类，docs/dev/cost.md「补缺口」）：有金额、没有请求
     let gapOnly = CostModelRow(model: "claude-haiku-5-5", weeks: CostModelRange(usd: 0.45))
     check("按模型：只有补上的用量、没有请求时不写请求数（和手机上一样）", Texts.costModelRequests(gapOnly.weeks) == ""
@@ -604,8 +618,9 @@ func costUnitTests() {
                  CostModelRow(model: "d", weeks: CostModelRange(usd: 2, requests: 2)),
                  CostModelRow(model: "e", weeks: CostModelRange(usd: 0.5, requests: 5), days: CostModelRange(usd: 1, requests: 5)),
                  CostModelRow(model: "c", weeks: CostModelRange(requests: 3, unpricedRequests: 3), days: CostModelRange(requests: 2, unpricedRequests: 2)),
+                 CostModelRow(model: "t", weeks: CostModelRange(tokens: CostTokens(input: 7, output: 3)), days: CostModelRange(tokens: CostTokens(input: 7, output: 3))),
                  CostModelRow(model: nil, weeks: CostModelRange(usd: 1, requests: 1), days: CostModelRange(usd: 7, requests: 7))]
-    check("按模型列哪几行：按周照 cca 的顺序；按天按 30 天的金额、请求数重新排，没按模型记下的照旧在最后；这一段没有用量的不列",
+    check("按模型列哪几行：按周照 cca 的顺序；按天按 30 天的金额、请求数重新排，没按模型记下的照旧在最后；这一段没有用量的不列（只有 token 的也不列：没有标价的模型补上的）",
           CostChart.modelRows(mrows, granularity: .week).map(\.id) == ["m:a", "m:b", "m:d", "m:e", "m:c", "rest"]
           && CostChart.modelRows(mrows, granularity: .day).map(\.id) == ["m:b", "m:e", "m:a", "m:c", "rest"],
           CostChart.modelRows(mrows, granularity: .day).map(\.id).joined(separator: ","))

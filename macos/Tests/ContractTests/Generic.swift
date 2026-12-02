@@ -132,23 +132,24 @@ private func near(_ a: Double, _ b: Double, terms: Int) -> Bool {
 /// 按模型的各项按 id（模型名；没按模型记下的那一项）加起来：列出的周期的金额、请求数、没有公开价格的请求数，30 天的同样三项
 private func modelTotals(_ lists: [[CostModelRow]]) -> [String: [Double]] {
     var out: [String: [Double]] = [:]
+    let tk = { (t: CostTokens?) -> [Double] in [t?.input ?? 0, t?.output ?? 0, t?.cacheRead ?? 0, t?.cacheWrite ?? 0].map { Double($0) } }
     for rows in lists {
         for r in rows {
             let v = [r.weeks.usd, Double(r.weeks.requests), Double(r.weeks.unpricedRequests),
-                     r.days.usd, Double(r.days.requests), Double(r.days.unpricedRequests)]
-            out[r.id] = zip(out[r.id] ?? Array(repeating: 0, count: 6), v).map { $0 + $1 }
+                     r.days.usd, Double(r.days.requests), Double(r.days.unpricedRequests)] + tk(r.weeks.tokens) + tk(r.days.tokens)
+            out[r.id] = zip(out[r.id] ?? Array(repeating: 0, count: v.count), v).map { $0 + $1 }
         }
     }
     return out
 }
 
-/// rows 是不是 parts 按模型加起来的（金额差在四舍五入以内，请求数一样）
+/// rows 是不是 parts 按模型加起来的（金额差在四舍五入以内，请求数、token 一样）
 private func sameModels(_ rows: [CostModelRow], _ parts: [[CostModelRow]]) -> Bool {
-    let a = modelTotals([rows]), b = modelTotals(parts), zero = Array(repeating: 0.0, count: 6)
+    let a = modelTotals([rows]), b = modelTotals(parts), zero = Array(repeating: 0.0, count: 14)
     return Set(a.keys).union(b.keys).allSatisfy { k in
         let x = a[k] ?? zero, y = b[k] ?? zero
         return near(x[0], y[0], terms: parts.count + 1) && near(x[3], y[3], terms: parts.count + 1)
-            && x[1] == y[1] && x[2] == y[2] && x[4] == y[4] && x[5] == y[5]
+            && x[1] == y[1] && x[2] == y[2] && x[4] == y[4] && x[5] == y[5] && Array(x[6...]) == Array(y[6...])
     }
 }
 
@@ -182,8 +183,8 @@ private func hitBetween(_ hit: Double?, _ parts: [Double?]) -> Bool {
 }
 
 /// 按模型分开的（PROTOCOL 2.2 的 `models[]`，3.6.8 起）：每一项的样子、排法；各项加起来是 s 的金额（withRequests：还有请求数）。
-/// tokens：账号的带，设备、合计的不带
-private func modelInvariants(_ n: String, _ raw: Any?, _ rows: [CostModelRow]?, summary s: CostSummary, withRequests: Bool, tokens: Bool) {
+/// 每一段都带 tokens（账号的、设备的、合计的；3.9.1 及以前的 cca 只有账号的带）
+private func modelInvariants(_ n: String, _ raw: Any?, _ rows: [CostModelRow]?, summary s: CostSummary, withRequests: Bool) {
     guard let list = raw as? [[String: Any]], let rows else {
         check("\(n) 是对象数组", false)
         return
@@ -197,20 +198,17 @@ private func modelInvariants(_ n: String, _ raw: Any?, _ rows: [CostModelRow]?, 
         guard let r else { return false }
         return nonNegative(r["usd"]) && wholeCount(r["requests"]) && wholeCount(r["unpriced_requests"])
     })
-    check("\(n) " + (tokens ? "tokens 是四个不小于 0 的整数" : "没有 tokens"), ranges.allSatisfy { r in
-        guard let t = r?["tokens"] else { return !tokens }
-        guard tokens, let o = t as? [String: Any] else { return false }
+    check("\(n) tokens 是四个不小于 0 的整数", ranges.allSatisfy { r in
+        guard let o = r?["tokens"] as? [String: Any] else { return false }
         return ["input", "output", "cache_read", "cache_write"].allSatisfy { wholeCount(o[$0]) }
     })
     check("\(n) 13.7.6 起）没有、null 或者 0～1", ranges.allSatisfy { hitValue($0?["cache_hit"]) })
-    if tokens {
-        check("\(n) cache_hit 是这一段的 token 算的", zip(list, rows).allSatisfy { r, row in
-            [("weeks", row.weeks), ("days", row.days)].allSatisfy { k, x in
-                guard (r[k] as? [String: Any])?["cache_hit"] != nil, let t = x.tokens else { return true }
-                return sameHit(x.cacheHit, [t])
-            }
-        })
-    }
+    check("\(n) cache_hit 是这一段的 token 算的", zip(list, rows).allSatisfy { r, row in
+        [("weeks", row.weeks), ("days", row.days)].allSatisfy { k, x in
+            guard (r[k] as? [String: Any])?["cache_hit"] != nil, let t = x.tokens else { return true }
+            return sameHit(x.cacheHit, [t])
+        }
+    })
     check("\(n) priced_as（3.6.14 起）没有，或者是模型名（只在有名字的模型上）", list.allSatisfy { r in
         guard let p = r["priced_as"] else { return true }
         return (p as? String).map { !$0.isEmpty } == true && r["model"] is String
@@ -218,7 +216,10 @@ private func modelInvariants(_ n: String, _ raw: Any?, _ rows: [CostModelRow]?, 
     check("\(n) 没有公开价格的请求不多于请求数", rows.allSatisfy {
         $0.weeks.unpricedRequests <= $0.weeks.requests && $0.days.unpricedRequests <= $0.days.requests
     })
-    check("\(n) 两段里都没有用量的不列", rows.allSatisfy { !$0.weeks.isEmpty || !$0.days.isEmpty })
+    // 只有 token 的那一行（没有标价的模型只补上了 token：金额、请求数都是 0）也列，App 照没有用量不显示（CostChart.modelRows）
+    check("\(n) 两段里都没有请求、没有金额、没有 token 的不列", rows.allSatisfy { r in
+        [r.weeks, r.days].contains { !$0.isEmpty || ($0.tokens?.total ?? 0) > 0 }
+    })
     check("\(n) 按列出的周期的金额从多到少", zip(named, named.dropFirst()).allSatisfy { $0.weeks.usd >= $1.weeks.usd })
     check("\(n) 各项加起来是列出的周期、30 天的金额", near(rows.map(\.weeks.usd).reduce(0, +), s.weeksUSD, terms: rows.count + 1)
           && near(rows.map(\.days.usd).reduce(0, +), s.daysUSD, terms: rows.count + 1),
@@ -386,14 +387,14 @@ func costInvariants(_ n: String, _ raw: [String: Any], _ c: AccountCost?, now: D
     let devAvg = c.devices.compactMap(\.summary.averageUSD), devDay = c.devices.compactMap(\.summary.averageDayUSD)
     check("\(n) 各台设备的平均加起来是整个账号的", (s.averageUSD.map { near($0, devAvg.reduce(0, +), terms: devAvg.count + 1) } ?? devAvg.isEmpty)
           && (s.averageDayUSD.map { near($0, devDay.reduce(0, +), terms: devDay.count + 1) } ?? devDay.isEmpty))
-    // 按模型（3.6.8 起；旧版 cca 没有）：账号的带 tokens；每台设备都有自己的（没有 tokens），加起来是账号的
+    // 按模型（3.6.8 起；旧版 cca 没有）：每台设备都有自己的，加起来是账号的（金额、请求数、token）
     if raw["models"] != nil {
-        modelInvariants(n + " models", raw["models"], c.models, summary: s, withRequests: true, tokens: true)
+        modelInvariants(n + " models", raw["models"], c.models, summary: s, withRequests: true)
         check("\(n) 有 models 时每台设备都有", (rawDevices ?? []).allSatisfy { $0["models"] != nil } && c.devices.allSatisfy { $0.models != nil })
         var parts: [[CostModelRow]] = []
         for (j, rd) in (rawDevices ?? []).enumerated() where j < c.devices.count && rd["models"] != nil {
             let dv = c.devices[j]
-            modelInvariants("\(n) \(dv.name) models", rd["models"], dv.models, summary: dv.summary, withRequests: false, tokens: false)
+            modelInvariants("\(n) \(dv.name) models", rd["models"], dv.models, summary: dv.summary, withRequests: false)
             parts.append(dv.models ?? [])
         }
         check("\(n) models 是各台设备的加起来", sameModels(c.models ?? [], parts))
@@ -471,7 +472,7 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
     /// 按模型（3.6.8 起；旧版 cca 没有）：各项加起来是这一份的金额，是 parts（各账号的那一份）按模型加起来的
     func models(_ label: String, _ raw: [String: Any], _ p: CostTotalPart, _ parts: [[CostModelRow]]) {
         guard raw["models"] != nil else { return }
-        modelInvariants(label + " models", raw["models"], p.models, summary: p.summary, withRequests: false, tokens: false)
+        modelInvariants(label + " models", raw["models"], p.models, summary: p.summary, withRequests: false)
         check("\(label) models 是各账号按模型加起来", sameModels(p.models ?? [], parts))
     }
     part(n, raw, t.all, accounts.compactMap { a in a.cost.map { (a.tool, $0.summary, $0.days) } })

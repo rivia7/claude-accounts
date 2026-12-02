@@ -443,15 +443,19 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     Code 会话，从来不带账号信息）| `unknown`（别的：登录的不是 cca 里的账号、不是经 cca 启动的……；不认识的值也当它说）；`last_epoch`：最近一次
     （别的设备传来的只到 UTC 的天）；`claude_code`：那时的 Claude Code 版本（没有为 null）。认不出的用量不知道是哪个账号的，所以那台设备用的
     每个账号都带着同一份。3.7.5 起 App 不显示诊断（这些不是漏统计的原因；3.7.4 及以前在那台设备那一行、提示里说“有用量没算进来”和原因）。
-    `models`：那台设备按模型分开的（同下面的 `models[]`，没有 `tokens`）；各台设备的加起来就是账号的。旧版 cca 没有这一项，当作 `[]`。
+    `models`：那台设备按模型分开的（同下面的 `models[]`，`tokens` 是那台设备自己的；3.9.1 及以前的 cca 没有 `tokens`）；各台设备的加起来就是账号的（金额、请求数、token）。
+    旧版 cca 没有这一项，当作 `[]`。
   - `models[]`：按模型分开的金额（3.6.8 起；旧版 cca 没有这一项，App 不显示按模型的那一块）。每一项：`model` 是模型名（会话记录里的写法：
     小写，去掉了 `[1m]` 这类后缀和末尾的日期；会话记录里没写时是 `""`，App 写「没写模型名」），`null` 是没有按模型记下的那一部分（合计减去
     各个模型的：3.6.7 及以前的 cca 统计的、旧版 cca 的设备传来的、传的时候为了放得下去掉了明细的；不会是负的）；`weeks`：列出的周期
     （`weeks[]`）加起来，`days`：30 天（`days[]`）加起来，各有 `usd`、`requests`、`unpriced_requests`（没有标价的模型也列：`usd` 是 0、
-    `unpriced_requests` 是它的请求数）、`13.7.6 起：这一段的缓存命中率，算法同 `summary`），账号的另有 `tokens`（同上）。各项加起来就是 `summary` 的 `weeks_usd`、`days_usd`、`requests`、
+    `unpriced_requests` 是它的请求数）、`cache_hit`（3.7.6 起：这一段的缓存命中率，算法同 `summary`）、`tokens`（同上：这一段的四种 token；
+    3.9.1 及以前的 cca 只有账号的 `models[]` 带，设备的、`cost_total` 的没有，App 当作没有、不写）。各项加起来就是 `summary` 的 `weeks_usd`、`days_usd`、`requests`、
     `unpriced_requests`（四舍五入的差别以外）。按 `weeks.usd`、`weeks.requests` 从多到少，再按 `days.usd`、模型名排，`null` 那一项总在最后；
-    两段里都没有请求、没有金额的不列，没有记录时为 `[]`。照 Claude Code 写在会话记录里的合计补上的用量（docs/dev/cost.md「补缺口」）
-    只加金额和 token、不加请求数：只有补上的那部分的模型（Haiku 的小请求这类）可以是 `usd` 大于 0、`requests` 是 0（App 不写请求数）。
+    两段里都没有请求、没有金额、没有 token 的不列，没有记录时为 `[]`。照 Claude Code 写在会话记录里的合计补上的用量（docs/dev/cost.md「补缺口」）
+    只加金额和 token、不加请求数：只有补上的那部分的模型（Haiku 的小请求这类）可以是 `usd` 大于 0、`requests` 是 0（App 不写请求数）；
+    没有标价的模型只补 token，可以金额、请求数都是 0、只有 `tokens`（App 照没有用量不显示；3.9.1 及以前的 cca 不列它。留着是为了 token
+    加得起来：各台设备的加起来是账号的，各账号的加起来是 `cost_total` 的）。
     `priced_as`（3.6.14 起，只在有名字的模型上，没有这一项时照它自己的标价、或者
     没有公开价格）：cca 的价格表里还没有的新版本（Claude 的 `claude-<系列>-<版本>`：opus、sonnet、haiku、fable、mythos；OpenAI 的
     `gpt-<版本>-<档>`：astra、sol、terra、luna、codex）按同一系列里不比它新、最新的那个的标价估算，这里是那个模型的名字：金额是估算的，
@@ -596,7 +600,7 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - `weeks_cache_hit`、`13.7.6 起）：缓存命中率，各账号的 token 先加起来再算（不是各账号的比率平均；`me` 是各账号里这台设备的、
   `devices[]` 是那台设备的），算法同账号的 `summary`，没有输入时为 null；`by_tool`、`me`、`devices[]` 里也有，`models[]` 的每一段有 `cache_hit`。
 - `by_tool`：按工具分开的同样几项，只列启用了的工具（`agy` 3.7.2 起）。
-- `models[]`：所有账号按模型加起来（3.6.8 起），一项的样子、排法和账号的 `models[]` 一样，没有 `tokens`；`me`、`devices[]` 里也有，
+- `models[]`：所有账号按模型加起来（3.6.8 起），一项的样子、排法和账号的 `models[]` 一样（`tokens` 也是各账号的加起来；3.9.1 及以前的 cca 没有 `tokens`）；`me`、`devices[]` 里也有，
   各自的加起来（旧版 cca 没有：App 不显示按模型的那一块）。不含 `unattributed`。
 - `me`：只算这台设备的同样几项（`days`、`by_tool` 也有，工具和顶层的一样）：各账号里 `me` 为真的那台设备的 `summary`、`days_usd` 加起来，
   这台设备没有记录的账号不算（App 的「本机」）。顶层的几项是所有设备的。旧版 cca 没有这一项，App 的本机合计写「—」。

@@ -64,8 +64,9 @@ struct Acct {
     hub: Option<HubKind>,
     /// 给手机的那一项（按配对的 id、aid、折合金额另加，见 doc_for）
     row: Dict,
-    /// 折合金额（cost_of）：全的、去掉每一项和每个模型的 token 的、再去掉按模型和按设备的（后两份太长时用）；还没有记录是 None
-    cost: Option<[Dict; 3]>,
+    /// 折合金额（cost_of）：全的、设备那几行不带 token 的、再去掉每一项和每个模型的 token 的、再去掉按模型和按设备的（后三份太长时用）；
+    /// 还没有记录是 None
+    cost: Option<[Dict; 4]>,
     /// 挡住它的额度窗口（exhausted）
     used: Vec<(&'static str, Option<f64>)>,
     /// 「恢复默认别名」能改回的 Team 给的别名（快照里账号的 team_aliases，照加入 Team 的先后）：只给能远程管理的手机（doc_for）
@@ -415,8 +416,8 @@ fn figures(weeks: Vec<V>, days: Vec<V>, s: &Dict) -> Dict {
 
 /// 按模型的一行：`[模型名或 null（没按模型记下的那一部分）, 近 12 周（美分）, 近 30 天, 暂按哪个同系列模型的价格（cca 的价格表里还没有它时）或 null,
 /// [请求数], [其中没有公开价格的], [缓存命中率], [[读缓存的, 输入的] token], [[输入, 输出, 缓存读, 缓存写] token]]`，后五样都是按周、按天两个；
-/// token 只有整个账号的那几行有（cca 给设备的不带），最后一样只在 tokens（全带：CostFit::Full）时有
-fn model_row(m: &Dict, tokens: bool) -> V {
+/// token 是 cca 给了才有（整个账号的、一台设备的那几行都给；3.9.1 及以前的 cca 只给整个账号的），带几样照 tokens（RowTokens）
+fn model_row(m: &Dict, tokens: RowTokens) -> V {
     let name = m.get("model").filter(|v| v.is_str()).map_or(V::None, |_| V::from(text(m, "model", 48)));
     let (w, d) = (m.dict("weeks").unwrap_or_default(), m.dict("days").unwrap_or_default());
     let pair = |f: &dyn Fn(&Dict) -> V| V::from(vec![f(&w), f(&d)]);
@@ -430,20 +431,28 @@ fn model_row(m: &Dict, tokens: bool) -> V {
         pair(&|x| count0(x, "unpriced_requests")),
         pair(&|x| ratio(x, "cache_hit")),
     ];
-    if w.dict("tokens").is_some() || d.dict("tokens").is_some() {
+    if tokens != RowTokens::No && (w.dict("tokens").is_some() || d.dict("tokens").is_some()) {
         row.push(pair(&|x| hit_tokens(x.dict("tokens").into_iter())));
-        if tokens {
+        if tokens == RowTokens::All {
             row.push(pair(&|x| tokens_of(x.dict("tokens"))));
         }
     }
     V::from(row)
 }
 
+/// 按模型的一行带哪几样 token：都带、只带读缓存的和输入的（短：手机把几个账号的缓存命中率加起来算要它）、不带
+#[derive(Clone, Copy, PartialEq)]
+enum RowTokens {
+    All,
+    Hit,
+    No,
+}
+
 /// 账号的折合金额（PROTOCOL 2.2 的 `cost`）里手机的「折合金额」页要的，写得紧凑（docs/dev/remote.md「手机上的账号」）：金额都是美分的整数；
 /// 起止照首尾相接推出来（spans）；合计、平均、缓存命中率（figures）；读缓存的和输入的 token（`hit_tokens`：手机把几个账号的缓存命中率加起来算）；
 /// 同步没成时 `sync` 是 cca 给的状态，还没算进来的设备有几台是 `missing`（`missing_names`：前几台的名字）。
-/// fit 是 Full 时另带每一项的 token（`tk`：`[[按周的每一项], [按天的每一项]]`，一项是 tokens_of）和按模型的每一行的（model_row）：太长时最先去掉它们
-/// （NoTokens）。Brief（Off 一样）：再不带每一项的请求数（`req`、其中没有公开价格的 `unpriced`）、没有公开价格的模型（`unpriced_models`、近 12 周的请求数 `unpriced_n`）、
+/// fit 是 Full 时另带每一项的 token（`tk`：`[[按周的每一项], [按天的每一项]]`，一项是 tokens_of）和按模型的每一行的（model_row，账号的、设备的）：太长时
+/// 最先去掉设备那几行的（NoDeviceTokens），再去掉账号的（NoTokens）。Brief（Off 一样）：再不带每一项的请求数（`req`、其中没有公开价格的 `unpriced`）、没有公开价格的模型（`unpriced_models`、近 12 周的请求数 `unpriced_n`）、
 /// 按模型的（`models`：前 COST_MODELS 个，model_row）和按设备的（`devices`：用过它的设备，最多 COST_DEVICES 台，`[名字, 这台设备是 1, 近 12 周,
 /// 近 30 天, 很久没同步上来是 1, 上次同步的时间, {"k": 设备编号（dev_tag）, 两台以上时还有那台设备的 figures 和它的 models}]`）：太长时先去掉它们。
 /// 没有按周、按天的（还没有记录）是 None
@@ -472,7 +481,7 @@ fn cost_of(c: &Dict, fit: CostFit) -> Option<Dict> {
     if matches!(fit, CostFit::Brief | CostFit::Off) {
         return Some(d);
     }
-    let tokens = fit == CostFit::Full;
+    let tokens = matches!(fit, CostFit::Full | CostFit::NoDeviceTokens);
     if tokens {
         let each = |l: &[Dict]| -> Vec<V> { l.iter().map(|x| tokens_of(x.dict("tokens"))).collect() };
         d.set("tk", vec![V::from(each(&weeks)), V::from(each(&days))]);
@@ -497,7 +506,10 @@ fn cost_of(c: &Dict, fit: CostFit) -> Option<Dict> {
         d.set("unpriced_models", names);
         d.set("unpriced_n", count0(&s, "unpriced_requests"));
     }
-    d.set("models", items("models").iter().take(COST_MODELS).map(|m| model_row(m, tokens)).collect::<Vec<V>>());
+    let row_tokens = if tokens { RowTokens::All } else { RowTokens::Hit };
+    d.set("models", items("models").iter().take(COST_MODELS).map(|m| model_row(m, row_tokens)).collect::<Vec<V>>());
+    // 设备那几行：只在全带时带 token（不带时和 3.9.1 及以前的 cca 给的一样长）
+    let dev_tokens = if fit == CostFit::Full { RowTokens::All } else { RowTokens::No };
     let used: Vec<Dict> = items("devices").into_iter().filter(|x| flag(x, "used")).collect();
     if !used.is_empty() {
         // 只有一台用过它时那一台就是整个账号：只给编号（手机看那台设备时用整个账号的）
@@ -516,7 +528,7 @@ fn cost_of(c: &Dict, fit: CostFit) -> Option<Dict> {
                         .iter()
                         .filter_map(|m| m.as_dict())
                         .take(COST_MODELS)
-                        .map(|m| model_row(&m, false))
+                        .map(|m| model_row(&m, dev_tokens))
                         .collect();
                     f.set("models", models);
                     f
@@ -1242,7 +1254,12 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 hub: relay::session_hub(&id, &key),
                 row,
                 cost: a.dict("cost").and_then(|c| {
-                    Some([cost_of(&c, CostFit::Full)?, cost_of(&c, CostFit::NoTokens)?, cost_of(&c, CostFit::Brief)?])
+                    Some([
+                        cost_of(&c, CostFit::Full)?,
+                        cost_of(&c, CostFit::NoDeviceTokens)?,
+                        cost_of(&c, CostFit::NoTokens)?,
+                        cost_of(&c, CostFit::Brief)?,
+                    ])
                 }),
                 used: exhausted(&a, now),
                 name,
@@ -1265,10 +1282,11 @@ struct Fit {
     sessions: bool,
 }
 
-/// 折合金额带多少：全带、不带每一项和每个模型的 token、再不带按模型和按设备的、不带
+/// 折合金额带多少：全带、设备那几行不带 token、账号的也不带每一项和每个模型的 token、再不带按模型和按设备的、不带
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum CostFit {
     Full,
+    NoDeviceTokens,
     NoTokens,
     Brief,
     Off,
@@ -1306,9 +1324,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             row.pop("ss");
         }
         match (&a.cost, fit.cost) {
-            (Some([full, _, _]), CostFit::Full) => row.set("cost", full),
-            (Some([_, plain, _]), CostFit::NoTokens) => row.set("cost", plain),
-            (Some([_, _, brief]), CostFit::Brief) => row.set("cost", brief),
+            (Some([full, _, _, _]), CostFit::Full) => row.set("cost", full),
+            (Some([_, lean, _, _]), CostFit::NoDeviceTokens) => row.set("cost", lean),
+            (Some([_, _, plain, _]), CostFit::NoTokens) => row.set("cost", plain),
+            (Some([_, _, _, brief]), CostFit::Brief) => row.set("cost", brief),
             _ => {}
         }
         // 「恢复默认别名」能改回哪几个 Team 给的别名（远程管理用：只给能管理的手机，别的手机看不到这个账号在别的 Team 里叫什么）
@@ -1369,7 +1388,8 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     d
 }
 
-/// 封好的那一份和它的摘要（不算放的时间：没变就不用再放）。太长（服务器不收）时一级一级少放：先不带会话用量，再不带折合金额里每一项、每个模型的 token，
+/// 封好的那一份和它的摘要（不算放的时间：没变就不用再放）。太长（服务器不收）时一级一级少放：先不带设备那几行按模型的 token，再不带会话用量
+/// （放得下时设备的 token 再带上），再不带折合金额里每一项、每个模型的 token，
 /// 再不带按模型、按设备的，再不带每周用量（连同远程会话各花了多少：ss），再不带折合金额，最后少放账号（放得下的最多几个：压过的长短
 /// 跟着账号的个数涨，二分着找）；一个都放不下是 None
 fn seal_doc(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64) -> R<Option<(Dict, String)>> {
@@ -1389,7 +1409,9 @@ fn seal_within(p: &[u8], pid: &str, accts: &[&Acct], cx: &Ctx, now: f64, limit: 
     };
     for f in [
         Fit { weeks: true, cost: CostFit::Full, n: all, sessions: true },
+        Fit { weeks: true, cost: CostFit::NoDeviceTokens, n: all, sessions: true },
         fit(true, CostFit::Full, all),
+        fit(true, CostFit::NoDeviceTokens, all),
         fit(true, CostFit::NoTokens, all),
         fit(true, CostFit::Brief, all),
         fit(false, CostFit::Brief, all),
@@ -2083,8 +2105,8 @@ mod tests {
                 },
                 "models" => vec![V::Dict(dict! {
                     "model" => "claude-opus-5-5",
-                    "weeks" => dict! { "usd" => 10.0, "requests" => 2, "unpriced_requests" => 0, "cache_hit" => 0.95 },
-                    "days" => dict! { "usd" => 1.0, "requests" => 1, "unpriced_requests" => 0, "cache_hit" => 0.9 },
+                    "weeks" => dict! { "usd" => 10.0, "requests" => 2, "unpriced_requests" => 0, "cache_hit" => 0.95, "tokens" => tokens(2, 18, 0) },
+                    "days" => dict! { "usd" => 1.0, "requests" => 1, "unpriced_requests" => 0, "cache_hit" => 0.9, "tokens" => tokens(1, 9, 0) },
                 })],
             })
         };
@@ -2180,7 +2202,7 @@ mod tests {
         let m1 = models.get(1).unwrap().as_list().unwrap();
         assert_eq!(m1.get(3).unwrap().as_str(), Some("claude-sonnet-5"), "按同系列估算的");
         assert!(matches!(models.get(2).unwrap().as_list().unwrap().get(0), Some(V::None)), "没按模型记下的");
-        // 按设备的：用过它的几台，每台带着编号、按周按天的金额、合计、平均、缓存命中率和它的按模型的（没有 token）
+        // 按设备的：用过它的几台，每台带着编号、按周按天的金额、合计、平均、缓存命中率和它的按模型的（带 token，和账号的一样）
         let devices = c.list("devices").unwrap();
         assert_eq!(devices.len(), 3, "只为诊断列出来的不给");
         let d0 = devices.get(0).unwrap().as_list().unwrap();
@@ -2195,7 +2217,10 @@ mod tests {
             (vec![1235, 150], vec![100, 5], vec![11, 29])
         );
         assert_eq!(compact(&more.get("cache_hit").unwrap()), "[0.9,null]");
-        assert_eq!(compact(&more.get("models").unwrap()), r#"[["claude-opus-5-5",1000,100,null,[2,1],[0,0],[0.95,0.9]]]"#);
+        assert_eq!(
+            compact(&more.get("models").unwrap()),
+            r#"[["claude-opus-5-5",1000,100,null,[2,1],[0,0],[0.95,0.9],[[18,20],[9,10]],[[2,5,18,0],[1,5,9,0]]]]"#
+        );
         assert_eq!(devices.get(1).unwrap().as_list().unwrap().get(4).unwrap().as_int(), Some(1), "很久没同步上来");
         assert_ne!(dev_tag("studio"), dev_tag("box-1"));
         assert_eq!(dev_tag("studio").len(), 16);
@@ -2204,7 +2229,18 @@ mod tests {
             !text.contains("192.0.2.10") && !text.contains("\"tokens\"") && !text.contains("cache_read"),
             "不给同步出错的说明；token 是紧凑的 tk、按模型那一行的最后一样，不是 PROTOCOL 2.2 的样子：{text}"
         );
-        // 不带 token（太长时最先去掉）：没有 tk，按模型的每一行少最后一样，别的一样
+        // 设备那几行不带 token（太长时最先去掉）：设备的按模型的少后两样（和 3.9.1 及以前的 cca 给的一样），账号的照旧带着
+        let dev_models = |c: &Dict| -> String {
+            let devices = c.list("devices").unwrap();
+            compact(&devices.get(0).unwrap().as_list().unwrap().get(6).unwrap().as_dict().unwrap().get("models").unwrap())
+        };
+        let lean = cost_of(&cost_fx(13, 3), CostFit::NoDeviceTokens).unwrap();
+        let bare = r#"[["claude-opus-5-5",1000,100,null,[2,1],[0,0],[0.95,0.9]]]"#;
+        assert_eq!(dev_models(&lean), bare);
+        let lean_devices = lean.list("devices").unwrap();
+        lean.set("devices", c.get("devices").unwrap());
+        assert_eq!(compact(&V::Dict(lean)), compact(&V::Dict(c.clone())), "别的一样");
+        // 不带 token：没有 tk，账号的按模型的每一行少最后一样，设备的同上；别的一样
         let plain = cost_of(&cost_fx(13, 3), CostFit::NoTokens).unwrap();
         assert!(plain.get("tk").is_none());
         let plain_models = plain.list("models").unwrap();
@@ -2212,8 +2248,10 @@ mod tests {
             compact(&plain_models.get(0).unwrap()),
             r#"["claude-opus-5-5",5000,2500,null,[1,1],[0,0],[0.8,0.5],[[80,100],[5,10]]]"#
         );
+        assert_eq!(dev_models(&plain), bare);
         c.pop("tk");
         c.set("models", V::List(plain_models));
+        c.set("devices", V::List(lean_devices));
         assert_eq!(compact(&V::Dict(plain)), compact(&V::Dict(c.clone())));
         // brief：再去掉每一项的请求数、没有公开价格的、按模型、按设备的
         let b = cost_of(&cost_fx(13, 3), CostFit::Brief).unwrap();
@@ -2536,7 +2574,7 @@ mod tests {
 
     #[test]
     fn too_long_drops_in_order() {
-        // 账号多到放不下：先去掉折合金额里的 token，再去掉按模型、按设备的，再去掉每周用量，再去掉折合金额，最后少放账号。压过的长短跟着内容走：
+        // 账号多到放不下：先去掉折合金额里的 token（设备那几行的、再是账号的），再去掉按模型、按设备的，再去掉每周用量，再去掉折合金额，最后少放账号。压过的长短跟着内容走：
         // 用数字都不一样的账号（noisy）和小一点的上限
         let a = acct(w(10.0, Some(NOW + 60.0)), w(20.0, Some(NOW + 86400.0)));
         a.set("cost", cost_fx(13, 6));
@@ -2617,7 +2655,8 @@ mod tests {
     #[test]
     fn detail_fits_once_compressed() {
         // 压过以后：13 个账号都带着按模型的、6 台设备的按设备的、每一项和每个模型的 token，数字都不一样，也放得下（2026-11-28 在一台 Mac 上量过：真实的 13 个账号
-        // 带上这些，JSON 四万三千字节，没压的放不下；压过八千三百字节，密文一万一千多个字符）
+        // 带上这些，JSON 四万三千字节，没压的放不下；压过八千三百字节，密文一万一千多个字符）。设备那几行的 token 数字都不一样时放不下，先去掉的是它们
+        // （NoDeviceTokens），账号的照旧带着
         let a = acct(w(10.0, Some(NOW + 60.0)), w(20.0, Some(NOW + 86400.0)));
         a.set("cost", cost_fx(13, 6));
         let many = noisy(&a, 13);

@@ -3015,7 +3015,7 @@ fn diag(t: &mut Ctx) {
 }
 
 /// 按模型分的（models）：local.json 的 hm、别的设备传来的 hm；合计减去各个模型的是没有按模型记下的（model 是 null：旧版 cca 的设备、
-/// 以前的版本算的）。账号的带 tokens，设备的不带；cost_total（所有设备、me、每台设备）按账号加起来
+/// 以前的版本算的）。每一段都带 tokens（账号的、设备的、cost_total 的）；cost_total（所有设备、me、每台设备）按账号加起来
 fn models(t: &mut Ctx) {
     let mut fx = View::new(t);
     let hm = obj! {
@@ -3060,7 +3060,11 @@ fn models(t: &mut Ctx) {
         ]
     );
     assert_eq!(last(&by_model(mine, "days")), &list![Value::Null, 0.0, 0, 0], "近 30 天这台设备的都按模型记下了");
-    assert!(!mine[0]["weeks"].obj().contains_key("tokens"), "设备的不带 token");
+    assert_eq!(
+        mine[0]["weeks"]["tokens"],
+        obj! { "input" => 4000, "output" => 400, "cache_read" => 0, "cache_write" => 0 },
+        "设备的也带 token：这台设备的那一份（bob-mini 的 1000 / 100 不在里面）"
+    );
     assert_eq!(
         by_model(&named(devs, "bob-mini")["models"], "weeks"),
         list![list!["claude-opus-5-5", 2.0, 1, 0], list![Value::Null, 1.0, 1, 0]],
@@ -3088,7 +3092,17 @@ fn models(t: &mut Ctx) {
         by_model(&t["devices"][1]["models"], "weeks"),
         list![list!["claude-opus-5-5", 2.0, 1, 0], list![Value::Null, 1.0, 1, 0]]
     );
-    assert!(!t["models"][0]["weeks"].obj().contains_key("tokens"));
+    assert_eq!(
+        t["models"][0]["weeks"]["tokens"],
+        obj! { "input" => 5000, "output" => 500, "cache_read" => 0, "cache_write" => 0 },
+        "cost_total 的也带 token：各账号加起来（折合金额页按模型列输入、输出）"
+    );
+    assert_eq!(
+        t["me"]["models"][0]["days"]["tokens"],
+        obj! { "input" => 4000, "output" => 400, "cache_read" => 0, "cache_write" => 0 },
+        "me 的是各账号里这台设备的那一份"
+    );
+    assert_eq!(t["devices"][1]["models"][0]["weeks"]["tokens"]["input"].i64(), 1000, "设备菜单里别的设备的也带");
     // 价格表里还没有的新版本（claude-haiku-5-6）：那一行带 priced_as（按哪个模型的标价估算的）；有自己的标价的、没有公开价格的、
     // 没有按模型记下的没有这一项
     let priced =

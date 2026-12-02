@@ -61,6 +61,11 @@ public struct CostTokens: Sendable, Equatable {
 
     /// 四样加起来（每样都不到 10^15：roundedInt）
     public var total: Int { input + output + cacheRead + cacheWrite }
+
+    /// 几个账号的同一段加在一起（折合金额页按模型的）
+    public static func + (a: CostTokens, b: CostTokens) -> CostTokens {
+        CostTokens(input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite)
+    }
 }
 
 /// 一段里读缓存的 token 和输入的 token（没走缓存的输入 + 缓存读 + 缓存写：cca 算缓存命中率的分母）：几个账号的缓存命中率照它们
@@ -95,10 +100,10 @@ public struct CostModelRange: Sendable, Equatable {
     public let unpricedRequests: Int
     /// 缓存命中率（cca 给的）；这一段没有输入、旧版 cca 是 nil
     public let cacheHit: Double?
-    /// 读缓存的、输入的 token：只有整个账号的那几行有（几个账号加起来时用）
+    /// 读缓存的、输入的 token（几个账号加起来时用）：电脑上的 cca 给了 token 才有（3.9.1 及以前的只给整个账号的那几行）
     public let hitBase: CostHitBase?
-    /// 这一段的 token（输入、输出、缓存读、缓存写）：只有整个账号的那几行有；电脑上的账号太多没放的、几个账号加起来的（Mac App 的
-    /// cost_total 也不给）、旧版 cca 是 nil
+    /// 这一段的 token（输入、输出、缓存读、缓存写）：整个账号的、一台设备的那几行都有（电脑上的 cca 3.9.1 及以前的只给整个账号的）；
+    /// 电脑上的账号太多没放的、旧版 cca 是 nil。几个账号加起来的由 CostChart.combinedModels 加（有一份没有就是 nil）
     public let tokens: CostTokens?
 
     public init(cents: Int, requests: Int = 0, unpricedRequests: Int = 0, cacheHit: Double? = nil, hitBase: CostHitBase? = nil,
@@ -176,7 +181,8 @@ public struct CostDevice: Sendable, Equatable {
     /// 以前的 cca 没给是空的
     public let key: String
     /// 两台以上的设备用过这个账号时这台设备上的那一份：和整个账号一样的样子（各项的起止是账号的；金额、合计、平均、缓存命中率、按模型的
-    /// 是这台的，没有请求数、token）。只有这一台用过它（那就是整个账号）、以前的 cca 是 nil
+    /// 是这台的，没有请求数、每一项的 token；按模型的每一行带 token，电脑上的 cca 3.9.1 及以前的不带）。只有这一台用过它（那就是整个账号）、
+    /// 以前的 cca 是 nil
     public let detail: AccountCost?
 }
 

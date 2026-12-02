@@ -431,14 +431,15 @@ enum DemoAccounts {
             "req": [requests(weeks, uw), requests(days, ud)], "hit_tokens": [tokens(wSum, hit[0]), tokens(dSum, hit[1])],
             "tk": [weeks.map { four($0, hit[0]) }, days.map { four($0, hit[1]) }],
         ]
-        /// 一个模型一行（占这个账号的 share、这台设备占 part）：金额、请求数、缓存命中率（围着账号的上下摆一点），整个账号的带 token
-        func modelRow(_ i: Int, _ m: (String?, Double, String?), part: (Double, Double) = (1, 1), tokens withTokens: Bool = true) -> [Any] {
+        /// 一个模型一行（占这个账号的 share、这台设备占 part）：金额、请求数、缓存命中率（围着账号的上下摆一点）、token（整个账号的、设备的都带：
+        /// 电脑上的 cca 3.9.1 及以前只给整个账号的）
+        func modelRow(_ i: Int, _ m: (String?, Double, String?), part: (Double, Double) = (1, 1)) -> [Any] {
             let (name, share, priced) = m
             let wc = Int((Double(wSum) * share * part.0).rounded()), dc = Int((Double(dSum) * share * part.1).rounded())
             let h = [min(hit[0] + (i % 2 == 0 ? 0.004 : -0.011), 1), min(hit[1] + (i % 2 == 0 ? 0.003 : -0.009), 1)]
             var row: [Any] = [name ?? NSNull(), wc, dc, priced ?? NSNull(), [Int((Double(wc) / 4).rounded()), Int((Double(dc) / 4).rounded())],
                               [0, 0], h]
-            if withTokens { row.append(contentsOf: [[tokens(wc, h[0]), tokens(dc, h[1])], [four(wc, h[0]), four(dc, h[1])]] as [Any]) }
+            row.append(contentsOf: [[tokens(wc, h[0]), tokens(dc, h[1])], [four(wc, h[0]), four(dc, h[1])]] as [Any])
             return row
         }
         if !models.isEmpty || unpriced != nil {
@@ -471,7 +472,7 @@ enum DemoAccounts {
                     let part = (wSum > 0 ? Double(sw) / Double(wSum) : 0, dSum > 0 ? Double(sd) / Double(dSum) : 0)
                     more.merge(["weeks": w, "days": dd, "sum": [sw, sd], "average": [wa, da], "average_n": [wn, dn],
                                 "cache_hit": [hit[0] - 0.006 * Double(j), hit[1] - 0.006 * Double(j)],
-                                "models": models.enumerated().map { modelRow($0, $1, part: part, tokens: false) }]) { $1 }
+                                "models": models.enumerated().map { modelRow($0, $1, part: part) }]) { $1 }
                 }
                 return [d.name, d.me ? 1 : 0, sw, sd, d.stale ? 1 : 0, d.synced.map { $0.rounded() } ?? NSNull(), more]
             }

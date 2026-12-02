@@ -443,8 +443,9 @@ extension Texts {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// 名字下面的第二行小字（Mac App 显示细节时那一行）：这一段的 token「输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M」；电脑没给
-    /// （几个账号加起来的、一台设备的、电脑上的账号多没放的、旧版 cca）、都是 0 时是 nil
+    /// 名字下面的第二行小字（Mac App 右边的输入、输出两栏和显示细节时那一行）：这一段的 token「输入 120K · 输出 802K · 缓存读 210M ·
+    /// 缓存写 4M」；电脑没给（电脑上的账号多没放的、旧版 cca；电脑上的 cca 3.9.1 及以前的不给一台设备的，几个账号加起来时有一份没给）、
+    /// 都是 0 时是 nil
     static func costModelTokens(_ x: CostModelRange) -> String? {
         guard let t = x.tokens, t.total > 0 else { return nil }
         return costTokens(t)

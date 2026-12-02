@@ -284,8 +284,9 @@ if let st = v["status"] as? [String: Any] {
         check(dd?.weeks.map(\.cents) == [0, 0, 1250, 3750] && dd?.weeks.map(\.startEpoch) == c.weeks.map(\.startEpoch) && dd?.days.map(\.cents) == [0, 0, 400]
               && dd?.days.map(\.date) == c.days.map(\.date) && dd?.weeksTotal == 5000 && dd?.averageWeek == 3750 && dd?.cacheHitWeeks == 0.9
               && dd?.hitBaseWeeks == nil && dd?.models?.first?.weeks.requests == 20 && dd?.weeks.allSatisfy({ $0.requests == 0 && $0.tokens == nil }) == true
-              && dd?.models?.first?.weeks.tokens == nil
-              && c.devices.last?.detail == nil, "一台设备上的那一份（起止照账号的，金额从后往前对齐）：\(String(describing: dd))")
+              && dd?.models?.first?.weeks.tokens == CostTokens(input: 10, output: 2, cacheRead: 90, cacheWrite: 0)
+              && dd?.models?.first?.weeks.hitBase == CostHitBase(read: 90, input: 100) && dd?.models?.first?.days.tokens == nil
+              && c.devices.last?.detail == nil, "一台设备上的那一份（起止照账号的，金额从后往前对齐；按模型的带 token）：\(String(describing: dd))")
         check(c.scoped(nil) == c && c.scoped("0123456789abcdef") == dd && c.scoped("ffffffffffffffff") == nil && c.used(by: "0123456789abcdef")
               && !c.used(by: ""), "看一台设备")
     } else {

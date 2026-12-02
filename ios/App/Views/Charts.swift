@@ -227,7 +227,7 @@ enum CostChart {
         return used.count == 1 ? used[0].cacheHit(days: days) : nil
     }
 
-    /// 按模型的：同一个模型名的金额、请求数相加，缓存命中率和上面一样先加 token（没有 token 时只有一个账号用过这个模型才照它的）；
+    /// 按模型的：同一个模型名的金额、请求数、token 相加，缓存命中率和上面一样先加 token（没有 token 时只有一个账号用过这个模型才照它的）；
     /// 暂按别的模型的价格估算的照头一个说的。没有按模型记下的那一部分（name 是 nil）也加在一起、在最后；别的按近 12 周的金额、请求数从多到少
     static func combinedModels(_ costs: [AccountCost]) -> [CostModel] {
         var order: [String] = []
@@ -257,13 +257,16 @@ enum CostChart {
         return named.map(\.element) + rows.filter { $0.name == nil }
     }
 
-    /// 同一个模型在几个账号里的那几段加在一起
+    /// 同一个模型在几个账号里的那几段加在一起。token：用过的那几份都给了才加（有一份没给：电脑上的 cca 太旧、电脑上的账号太多没放，
+    /// 加出来的会偏小），不然是 nil（不写）；只有 token、没有金额和请求的那几份（没有标价的模型补上的）也加上，和读缓存的、输入的一样
     private static func sum(_ parts: [CostModelRange]) -> CostModelRange {
         let used = parts.filter { !$0.isEmpty }
         let base = used.allSatisfy { $0.hitBase != nil } ? parts.compactMap(\.hitBase).reduce(CostHitBase(read: 0, input: 0), +) : nil
         let hit = base?.ratio ?? (used.count == 1 ? used[0].cacheHit : nil)
+        let tokens = used.allSatisfy { $0.tokens != nil }
+            ? parts.compactMap(\.tokens).reduce(CostTokens(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), +) : nil
         return CostModelRange(cents: parts.reduce(0) { $0 + $1.cents }, requests: parts.reduce(0) { $0 + $1.requests },
-                              unpricedRequests: parts.reduce(0) { $0 + $1.unpricedRequests }, cacheHit: hit, hitBase: base)
+                              unpricedRequests: parts.reduce(0) { $0 + $1.unpricedRequests }, cacheHit: hit, hitBase: base, tokens: tokens)
     }
 
     /// 按模型的那一块里「其他」（美分）：这一段的合计减去列出的各个模型（电脑只放前 12 个：status.rs 的 COST_MODELS）；差几分钱的是
@@ -453,7 +456,8 @@ struct CostPartialLegend: View {
 
 /// 按模型分开的金额（cca 排在前面的几个；Mac App 的 CostModelList）：一个模型一行：名字、一根细条（这一行的金额占这几行加起来的多少）、
 /// 金额（都没有公开价格的写「没有公开价格」，暂按同系列的价格估算的新模型前面加「≈」），名字下面一行小字是请求数和缓存命中率（Mac 上是
-/// 右边两栏，手机窄），再下面一行是这一段的 token（电脑只给整个账号的：几个账号加起来的、一台设备的没有；Mac 上显示细节时才有）。按周看是近 12 周的，按天看是 30 天的，这一段里没有用量的不列；按天看照 30 天的金额、请求数重新排（和 Mac App 的
+/// 右边两栏，手机窄），再下面一行是这一段的 token（输入、输出、缓存读、缓存写；Mac 上输入、输出是右边两栏，缓存的两样显示细节时才写。
+/// 几个账号加起来的照 CostChart.combinedModels，电脑上的 cca 3.9.1 及以前的不给一台设备的）。按周看是近 12 周的，按天看是 30 天的，这一段里没有用量的不列；按天看照 30 天的金额、请求数重新排（和 Mac App 的
 /// modelRows 一样）。电脑只放前 12 个（status.rs 的 COST_MODELS）：其余的算「其他」（other，CostChart.modelOther；Mac 那边 cca 给全了，
 /// 没有这一行）；没有按模型记下的那一部分在最后、灰字
 struct CostModelList: View {

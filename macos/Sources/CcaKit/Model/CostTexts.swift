@@ -390,11 +390,33 @@ extension Texts {
         return s
     }
 
-    /// 按模型那一行的 token（显示细节时名字下面那一行小字，读屏、悬停提示也说）：「输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M」；
-    /// cca 没给（几个账号加起来的、一台设备的、旧版 cca）、都是 0 时是 nil
+    /// 按模型那一行的 token（读屏、悬停提示说的；排不下输入、输出两栏又显示细节时名字下面那一行）：
+    /// 「输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M」；cca 没给（3.9.1 及以前的 cca 只给账号的：几个账号加起来的、一台设备的没有）、
+    /// 都是 0 时是 nil
     static func costModelTokens(_ x: CostModelRange) -> String? {
         guard let t = x.tokens, t.total > 0 else { return nil }
         return costTokens(t)
+    }
+
+    /// 按模型那一行的输入、输出两栏（放得下时一直显示）：「输入 120K」「输出 802K」；cca 没给、都是 0 时空着
+    static func costModelInput(_ x: CostModelRange) -> String {
+        x.tokens.flatMap { $0.total > 0 ? "输入 " + tokens($0.input) : nil } ?? ""
+    }
+
+    static func costModelOutput(_ x: CostModelRange) -> String {
+        x.tokens.flatMap { $0.total > 0 ? "输出 " + tokens($0.output) : nil } ?? ""
+    }
+
+    /// 按模型那一行名字下面那一行小字：输入、输出排成了两栏（columns）时只在显示细节时写，是缓存读、缓存写；排不下两栏（窗口窄）时写输入、
+    /// 输出，显示细节时四样都写。cca 没给、都是 0 时是 nil
+    static func costModelTokenLine(_ x: CostModelRange, columns: Bool, details: Bool) -> String? {
+        guard let t = x.tokens, t.total > 0 else { return nil }
+        switch (columns, details) {
+        case (true, false): return nil
+        case (true, true): return "缓存读 \(tokens(t.cacheRead)) · 缓存写 \(tokens(t.cacheWrite))"
+        case (false, false): return "输入 \(tokens(t.input)) · 输出 \(tokens(t.output))"
+        case (false, true): return costTokens(t)
+        }
     }
 
     /// 悬停提示：读屏那一句；没按模型记下的那一行再说为什么，估算的说按什么估的（review：Codex 的自动审查用的模型，state 的
