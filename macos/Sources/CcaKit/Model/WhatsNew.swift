@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.2", title: "状态栏多了上下文，折合金额按模型写出 token", points: [
+            .init(symbol: "terminal",
+                  text: "cca 启动的 Claude Code、Codex、Antigravity 会话，状态栏都写本次金额、上下文（像「上下文 312K/1M 31%」）和 5 小时、每周的额度；Codex 的底栏要 0.172 起。"),
+            .init(symbol: "number",
+                  text: "折合金额「按模型」的每一行写出输入、输出的 token，账号页、合计、看一台设备时都有；iPhone、iPad 上要等 App 更新。"),
+            .init(symbol: "rectangle.split.3x1",
+                  text: "「远程会话」页顶开着很多终端时不再挤出窗口：会话列表钉在左边，终端那几格能滚，最右边的「全部 N 个」列出所有终端。"),
+            .init(symbol: "arrow.down.app",
+                  text: "「客户端更新」加上 Gemini 桌面 App：查新版本、下载、验证，确认后装上；打开「允许自动更新」时等它退出以后装。"),
+        ]),
         ReleaseNote(version: "3.9.1", title: "终端里的程序叫回 Antigravity，更多会话认得出账号", points: [
             .init(symbol: "textformat",
                   text: "说终端里的程序时写回 Claude Code、Codex、Antigravity（会话用量、通知、客户端更新），账号、额度照旧叫 Claude、ChatGPT、Gemini。"),
