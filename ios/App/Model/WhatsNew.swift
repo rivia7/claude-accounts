@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 12, date: "12 月 2 日", title: "Antigravity 改叫 Gemini", points: [
+            .init(symbol: "textformat", text: "三种工具叫 Claude、ChatGPT、Gemini：总览、账号页、用量统计、折合金额、会话用量和小组件里都换成了新名字。"),
+            .init(symbol: "bell", text: "额度用完、恢复的通知副标题也照这个叫法写，像「工作 · Claude」。"),
+            .init(symbol: "arrow.down.circle", text: "只是换了叫法，会话和账号都照旧；电脑上的 cca 更新到 3.9.0 后，Gemini 会话的「做完了」「在等你」也这样叫。"),
+        ]),
         ReleaseNote(n: 11, date: "12 月 2 日", title: "终端能全屏显示，会话用量单独一页", points: [
             .init(symbol: "arrow.up.left.and.arrow.down.right", text: "终端页右上角菜单里的「全屏显示」（接着键盘时按 ⌘⏎）：导航栏、状态栏收起来，终端铺满屏幕，屏幕边上留着「收起键盘」「退出全屏」两个小按钮。"),
             .init(symbol: "rectangle.split.2x1", text: "iPad 分栏里点右上角的按钮，几格终端一起铺满，右上角那一格的标题栏里点「退出全屏」；返回、换页、断开最后一个终端时也退出全屏。"),
