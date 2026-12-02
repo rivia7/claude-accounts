@@ -1997,7 +1997,7 @@ out=$(run COLUMNS=160 cca agy usage 2>&1); rc=$?; t1=$(date +%s)   # 160 列：�
 rm -f "$T/agy_usage_auth"
 ok "agy 要重新登录（打出登录网址、等着授权）：马上停掉它，说登录已失效，网址不给出来；用上次的额度" '[ $((t1 - t0)) -lt 20 ] && [ $rc -eq 0 ] && printf "%s" "$out" | grep -q "登录已失效（比如改过密码）：cca agy login alice@example.com 重新登录" && ! printf "%s" "$out" | grep -q "accounts.google.com" && gone "fake_agy fake-agy --gemini_dir=.* -p /usage"'
 touch "$T/agy_usage_old"; out=$(run cca agy usage --json 2>/dev/null); rm -f "$T/agy_usage_old"
-ok "打印模式还不认 /usage 的旧版 agy（当成一句话回答）：说这个版本查不了、升级后再试" 'printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"unsupported\" and d[\"accounts\"][0][\"error\"] == \"这个版本的 Gemini 查不了用量（agy update 升级后再试）\" and d[\"accounts\"][0][\"source\"] == \"cache\""'
+ok "打印模式还不认 /usage 的旧版 agy（当成一句话回答）：说这个版本查不了、升级后再试" 'printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"unsupported\" and d[\"accounts\"][0][\"error\"] == \"这个版本的 Antigravity 查不了用量（agy update 升级后再试）\" and d[\"accounts\"][0][\"source\"] == \"cache\""'
 touch "$T/agy_usage_hang"; t0=$(date +%s)
 out=$(run CCA_USAGE_TIMEOUT=2 cca agy usage --json 2>/dev/null); t1=$(date +%s)
 rm -f "$T/agy_usage_hang"
@@ -2123,7 +2123,7 @@ cp "$T/agy_set.bak" "$G/antigravity-cli/settings.json"; : > agy.log
 run CCA_TTY="$(ans)" cca agy @alice -p hi >/dev/null 2>&1; agy_a1=$(alast ARGS | agy_noperm)
 run CCA_TTY="$(ans)" cca agy @alice mcp list >/dev/null 2>&1; agy_a2=$(alast ARGS)
 out3=$(run CCA_TTY="$(ans)" cca agy @alice --settings '{"x": 1}' 2>&1); agy_a3=$(alast ARGS)
-ok "agy 的套餐：打印模式、子命令、自己带了 --settings 的启动不加 cca 的状态栏命令（用户的 --settings 原样生效）；自己带了 --settings 的连挡住登录凭证的 permissions 也不加（agy 只认一个），说一句这次没挡住" '[ "$agy_a1" = "ARGS: --gemini_dir=$AG -p hi" ] && [ "$agy_a2" = "ARGS: --gemini_dir=$AG mcp list" ] && [ "$agy_a3" = "ARGS: --gemini_dir=$AG --settings {\"x\": 1}" ] && printf "%s" "$out3" | grep -q "登录凭证这次没给 Gemini 挡住：这次带了自己的 --settings"'
+ok "agy 的套餐：打印模式、子命令、自己带了 --settings 的启动不加 cca 的状态栏命令（用户的 --settings 原样生效）；自己带了 --settings 的连挡住登录凭证的 permissions 也不加（agy 只认一个），说一句这次没挡住" '[ "$agy_a1" = "ARGS: --gemini_dir=$AG -p hi" ] && [ "$agy_a2" = "ARGS: --gemini_dir=$AG mcp list" ] && [ "$agy_a3" = "ARGS: --gemini_dir=$AG --settings {\"x\": 1}" ] && printf "%s" "$out3" | grep -q "登录凭证这次没给 Antigravity 挡住：这次带了自己的 --settings"'
 # agy 的凭证防护：干活的会话（交互的、打印模式）的 --settings 里带上 permissions：共享的 settings.json 里用户自己的那一份（--settings 整个顶掉
 # 同名的顶层键），deny 加上 ~/.cca 里的登录凭证（read_file(全路径)：* 换成这台机器上有的那一层，结尾的 /** 是那个目录）
 printf '{"theme": "dark", "permissions": {"allow": ["read_file(*)"], "deny": ["command(rm)"]}}' > "$G/antigravity-cli/settings.json"
@@ -2133,7 +2133,7 @@ ok "agy 的凭证防护：打印模式的 --settings 里只有 permissions：用
 printf '{"theme": "dark", "permissions": "all"}' > "$G/antigravity-cli/settings.json"
 out=$(run CCA_TTY="$(ans)" cca agy @alice -p hi 2>&1); ag_b=$(alast ARGS)
 cp "$T/agy_set.bak" "$G/antigravity-cli/settings.json"
-ok "agy 的凭证防护：共享的 settings.json 里的 permissions 不是对象时不加（不顶掉用户的），说一句这次没挡住" '[ "$ag_b" = "ARGS: --gemini_dir=$AG -p hi" ] && printf "%s" "$out" | grep -q "登录凭证这次没给 Gemini 挡住：共享的 settings.json 里的 permissions 不是对象"'
+ok "agy 的凭证防护：共享的 settings.json 里的 permissions 不是对象时不加（不顶掉用户的），说一句这次没挡住" '[ "$ag_b" = "ARGS: --gemini_dir=$AG -p hi" ] && printf "%s" "$out" | grep -q "登录凭证这次没给 Antigravity 挡住：共享的 settings.json 里的 permissions 不是对象"'
 printf '{"email": "bob@example.com", "plan_tier": "Pro", "at": 1}' > "$AGD/agy-plan.json"; out2=$(gj state)
 ok "agy 的套餐：状态栏记下时的邮箱和现在登录的不一样（换了账号登录）时不算" 'printf "%s" "$out2" | jok "d[\"tools\"][2][\"accounts\"][0][\"plan\"] == \"\" and d[\"tools\"][2][\"accounts\"][0][\"plan_tier\"] == \"\""'
 printf '{"email": "alice@example.com", "plan_tier": "Google AI Ultra", "at": 1, "from": "bob-mini"}' > "$AGD/agy-plan.json"; out2=$(gj state)
@@ -2150,10 +2150,10 @@ rm -rf "$AGD/agy-turns"; mkdir -m 700 "$AGD/agy-turns"; : > "$AGD/agy-turns/0000
 printf 'working\ntool_use ask\ntool_use ask\nidle\nidle\n' > "$T/agy_states"; printf '**解释** 这段代码' > "$T/agy_title"; : > osascript.log; : > agy.log
 out=$(run CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice 2>&1); rc=$?
 agy_run=$(sed -n 's/^AGY-STATUSLINE-CMD .* _agy-statusline [^ ]* \([0-9a-f]\{16\}\)$/\1/p' agy.log | tail -n 1)
-agy_acct=$(alast ENV | sed -n 's/.* CCA_ACCOUNT=\([^ ]*\) .*/\1/p'); agy_sub="${agy_acct%%(*} · $(basename "$PWD")"; waitfor "[Gemini 在等你]" osascript.log; waitfor "[Gemini 做完了]" osascript.log
-agy_ask="OSA [-] [Gemini 在等你] [$agy_sub] [要你确认一个操作] [Ping]"; agy_done="OSA [-] [Gemini 做完了] [$agy_sub] [解释 这段代码] [Glass]"
+agy_acct=$(alast ENV | sed -n 's/.* CCA_ACCOUNT=\([^ ]*\) .*/\1/p'); agy_sub="${agy_acct%%(*} · $(basename "$PWD")"; waitfor "[Antigravity 在等你]" osascript.log; waitfor "[Antigravity 做完了]" osascript.log
+agy_ask="OSA [-] [Antigravity 在等你] [$agy_sub] [要你确认一个操作] [Ping]"; agy_done="OSA [-] [Antigravity 做完了] [$agy_sub] [解释 这段代码] [Glass]"
 agy_turn="j[\"state\"] == \"idle\" and j[\"due\"] == \"done\" and j[\"mark\"] == 3 and j[\"worked\"] == False and j[\"topic\"] == \"**解释** 这段代码\""
-ok "agy 的通知（CCA_AGY_NOTE_WAIT=0：不等）：状态栏的命令带着会话标记，和这个会话上一次的状态比：tool_confirmation_pending 变成 true 弹「Gemini 在等你」，干过活回到 idle 弹「Gemini 做完了」（正文是会话的标题），没变的不再弹；状态记在账号目录的 agy-turns/<会话标记>（一行 JSON，700 / 600），一天以前的删掉" '[ $rc -eq 3 ] && [ -n "$agy_run" ] && [ "$(grep -c "^AGY-STATUSLINE rc=0 out=$" agy.log)" = 5 ] && grep -qxF -- "$agy_ask" osascript.log && grep -qxF -- "$agy_done" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 2 ] && [ "$(stat -f %Lp "$AGD/agy-turns/$agy_run")" = 600 ] && "$TESTBIN" check -f "j=$AGD/agy-turns/$agy_run" "$agy_turn" && [ ! -e "$AGD/agy-turns/0000000000000000" ]'
+ok "agy 的通知（CCA_AGY_NOTE_WAIT=0：不等）：状态栏的命令带着会话标记，和这个会话上一次的状态比：tool_confirmation_pending 变成 true 弹「Antigravity 在等你」，干过活回到 idle 弹「Antigravity 做完了」（正文是会话的标题），没变的不再弹；状态记在账号目录的 agy-turns/<会话标记>（一行 JSON，700 / 600），一天以前的删掉" '[ $rc -eq 3 ] && [ -n "$agy_run" ] && [ "$(grep -c "^AGY-STATUSLINE rc=0 out=$" agy.log)" = 5 ] && grep -qxF -- "$agy_ask" osascript.log && grep -qxF -- "$agy_done" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 2 ] && [ "$(stat -f %Lp "$AGD/agy-turns/$agy_run")" = 600 ] && "$TESTBIN" check -f "j=$AGD/agy-turns/$agy_run" "$agy_turn" && [ ! -e "$AGD/agy-turns/0000000000000000" ]'
 edit_table 'j["popup"] = False' "$H/.cca/config.json"; : > osascript.log
 run CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
 edit_table 'j.pop("popup")' "$H/.cca/config.json"
@@ -2162,11 +2162,11 @@ ok "agy 的通知：config.json 的 popup 是 false 时这台 Mac 上不弹（�
 # 停下时后台还有任务（task_count）、子代理（subagents 里在跑的）、排着的消息（pending_input_count）都不推，确认框很快没了也不推：一轮只弹最后那一次
 printf 'working\nidle\nworking\nidle task\nidle sub\nidle queued\ntool_use ask\ntool_use\nidle\n' > "$T/agy_states"; : > osascript.log; : > agy.log
 run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
-agy_w1=$(grep -c "^AGY-STATUSLINE rc=0 out=$" agy.log); waitfor "[Gemini 做完了]" osascript.log; gone "agy-turn-wait $(basename "$AGD") "
+agy_w1=$(grep -c "^AGY-STATUSLINE rc=0 out=$" agy.log); waitfor "[Antigravity 做完了]" osascript.log; gone "agy-turn-wait $(basename "$AGD") "
 ok "agy 的通知（等一会儿再推）：停下以后又干活了、停下时后台还有任务 / 子代理 / 排着的消息、确认框很快没了都不推，最后停下的那一次推「做完了」；状态栏的命令不等那个进程" '[ $rc -eq 3 ] && [ "$agy_w1" = 9 ] && grep -qxF -- "$agy_done" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ] && ! pgrep -f "agy-turn-wait $(basename "$AGD") " >/dev/null'
 printf 'working\ntool_use ask\n' > "$T/agy_states"; : > osascript.log
 run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
-waitfor "[Gemini 在等你]" osascript.log; gone "agy-turn-wait $(basename "$AGD") "
+waitfor "[Antigravity 在等你]" osascript.log; gone "agy-turn-wait $(basename "$AGD") "
 ok "agy 的通知（等一会儿再推）：等到时候还在等你确认就推「在等你」" '[ $rc -eq 3 ] && grep -qxF -- "$agy_ask" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ]'
 rm -rf "$AGD/agy-turns"; rm -f "$T/agy_states" "$T/agy_title"
 ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（cca 只读里面的邮箱和档位）" '! grep -rqF -e ya29.test -e 1//test --exclude antigravity-oauth-token "$H/.cca" && ! grep -qF -e ya29.test -e 1//test agy.log open.log curl.log "$T/env.log"'
@@ -2208,7 +2208,7 @@ out=$(runev CCA_GRANT="key_forget:$AGID" cca agy key alice --forget 2>&1); rc=$?
 ok "cca agy key --forget：同意后钥匙串里的条目没了" '[ $rc -eq 0 ] && [ ! -e "$T/keychain/cca-agy-ref-$AGID" ]'
 run CCA_TTY="$(ans "$AGK")" cca agy key alice >/dev/null 2>&1   # 再记一把：下面的 cca agy rm 连它一起删
 out=$(run cca help 2>&1)
-ok "cca help 有 Gemini 一节（也有 agy 的 settings [fix]）" 'printf "%s" "$out" | grep -q "cca agy add" && printf "%s" "$out" | grep -q "Gemini（Google 的 agy 命令行" && printf "%s" "$out" | grep -qF "cca agy settings [fix]"'
+ok "cca help 有 Gemini 一节（也有 agy 的 settings [fix]）" 'printf "%s" "$out" | grep -q "cca agy add" && printf "%s" "$out" | grep -q "Gemini 账号（Google 的 Antigravity，命令是 agy" && printf "%s" "$out" | grep -qF "cca agy settings [fix]"'
 out=$(run CCA_TTY="$(ans y)" cca agy rm alice 2>&1); rc=$?
 ok "cca agy rm：退出登录、删掉账号目录和记下备查的 key；~/.gemini 里共享的会话、历史、设置和原来的登录都还在；7902 回到 REJECT；同一个邮箱的 Claude 账号不动" '[ $rc -eq 0 ] && [ ! -e "$AGD" ] && [ -f "$G/antigravity-cli/conversations/from-alice.pb" ] && grep -q "hi from alice" "$G/antigravity-cli/history.jsonl" && grep -q master "$G/antigravity-cli/antigravity-oauth-token" && [ "$(sel CCA-2)" = REJECT ] && [ -d "$(ls -d "$H"/.cca/accounts/alice-example-com-*)" ] && [ "$(cfgv "c[\"ports\"]")" = "{'"'"'alice@example.com'"'"': 7901}" ] && [ ! -e "$T/keychain/cca-agy-ref-$AGID" ]'
 rm -rf "$AGJ" "$H/.cca/agy"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'
@@ -2696,7 +2696,7 @@ ok "cca cost sessions 账号：只列用过这个账号的会话；--limit 1：�
 run cca cost sessions --json > "$T/cost_sessions.json" 2>/dev/null; rc=$?; gj state > "$T/cost_sessions_state.json"
 ok "cca cost sessions --json（给脚本，PROTOCOL 3.5）：sessions 就是 _gui state 的 cost_sessions 里 Claude 的那几个（alice 的 4 次请求在前），more 是没列出的个数" '[ $rc -eq 0 ] && "$TESTBIN" check -f "s=$T/cost_sessions.json" -f "g=$T/cost_sessions_state.json" "s[\"version\"] == 1 and s[\"kind\"] == \"cost_sessions\" and s[\"tool\"] == \"claude\" and s[\"more\"] == 0 and s[\"sessions\"] == [x for x in g[\"cost_sessions\"] if x[\"tool\"] == \"claude\"] and [(x[\"id\"], x[\"requests\"]) for x in s[\"sessions\"]] == [(\"s-cost-1\", 4), (\"s-cost-0\", 1)]"'
 out=$(run COLUMNS=160 cca codex cost sessions 2>&1); rc=$?; out2=$(run COLUMNS=160 cca agy cost sessions 2>&1); rc2=$?
-ok "cca codex cost sessions：dave 的 Codex 会话一行（命中率 80%，gpt-6-astra）；cca agy cost sessions：近 30 天没有会话时说一句" '[ $rc -eq 0 ] && printf "%s\n" "$out" | head -n 1 | grep -q "^ChatGPT 账号的会话用量（这台设备，近 30 天）· " && printf "%s\n" "$out" | sed -n 3p | grep -qE " dave.* 80% +gpt-6-astra$" && [ -z "$(printf "%s\n" "$out" | sed -n 4p)" ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -qxF "近 30 天这台设备上还没有 agy 的会话。"'
+ok "cca codex cost sessions：dave 的 Codex 会话一行（命中率 80%，gpt-6-astra）；cca agy cost sessions：近 30 天没有会话时说一句" '[ $rc -eq 0 ] && printf "%s\n" "$out" | head -n 1 | grep -q "^ChatGPT 账号的会话用量（这台设备，近 30 天）· " && printf "%s\n" "$out" | sed -n 3p | grep -qE " dave.* 80% +gpt-6-astra$" && [ -z "$(printf "%s\n" "$out" | sed -n 4p)" ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -qxF "近 30 天这台设备上还没有 Antigravity 的会话。"'
 out=$(run cca cost sessions kimi 2>&1); rc=$?; out2=$(run cca cost sessions --limit 0 2>&1); rc2=$?; out3=$(run cca cost sessions --sideways 2>&1); rc3=$?; out4=$(run cca codex cost sessions --limit 2>&1); rc4=$?
 ok "cca cost sessions 第三方 API 账号：说按实际用量付费、没有折合金额；--limit 不是正整数、不认识的参数：说用法；都不出表格" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "kimi 是第三方 API 账号：按实际用量付费，没有折合金额" && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -qF -- "--limit 要大于 0" && [ $rc3 -ne 0 ] && printf "%s" "$out3" | grep -qF "不认识的参数: --sideways（用法: cca cost sessions [账号…] [--limit N] [--json]）" && [ $rc4 -ne 0 ] && printf "%s" "$out4" | grep -qF -- "--limit 后面要写个数（用法: cca codex cost sessions" && ! printf "%s%s%s%s" "$out" "$out2" "$out3" "$out4" | grep -q "会话用量"'
 # --- Claude App 里的 Code 会话记下账号（cca cost hook，PROTOCOL 3.5）：共享的 ~/.claude/settings.json 里加一条 SessionStart hook，
@@ -3969,7 +3969,7 @@ out3=$(runev cca remote template add --name 别的 --tool claude --dir "$H/no-su
 ok "模板只能起交互的会话（-p 这类跑完就退出的不行）、工具只能是 claude / codex / agy、文件夹要已经在：说原因，什么都不存" '[ $rc -ne 0 ] && [ $rc2 -ne 0 ] && [ $rc3 -ne 0 ] && printf "%s" "$out" | grep -q "模板只能起交互的会话" && printf "%s" "$out2" | grep -q "工具只能是 claude、codex、agy" && printf "%s" "$out3" | grep -q "没有这个文件夹" && [ "$(run cca remote template list 2>/dev/null | grep -c .)" = 2 ]'
 out=$(runev cca remote template add --name 审代码 --tool claude --dir "$H/work" --replace "$LT2" -- --permission-mode plan --model sonnet 2>&1); rc=$?
 out2=$(run cca remote template 2>&1)
-ok "--replace 编号：改那一个（编号、位置不变）；cca remote template 一行一个（编号、名字、工具、文件夹、参数），还没有配对的设备能用时说怎么打开" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已存好模板「审代码」（编号 ${LT2}）" && printf "%s" "$out2" | sed -n 1p | grep -q "^${LT1}  修 bug  Claude  ~/work  --model opus$" && printf "%s" "$out2" | sed -n 2p | grep -q "^${LT2}  审代码  Claude  ~/work  --permission-mode plan --model sonnet$" && printf "%s" "$out2" | grep -q "还没有配对的设备能用它们"'
+ok "--replace 编号：改那一个（编号、位置不变）；cca remote template 一行一个（编号、名字、工具、文件夹、参数），还没有配对的设备能用时说怎么打开" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "已存好模板「审代码」（编号 ${LT2}）" && printf "%s" "$out2" | sed -n 1p | grep -q "^${LT1}  修 bug  Claude Code  ~/work  --model opus$" && printf "%s" "$out2" | sed -n 2p | grep -q "^${LT2}  审代码  Claude Code  ~/work  --permission-mode plan --model sonnet$" && printf "%s" "$out2" | grep -q "还没有配对的设备能用它们"'
 want="--model opus --append-system-prompt '说中文，别改测试' ''"
 out=$(runev cca remote template add --name 一行 --tool claude --dir "$H/work" --args-line "$want" 2>&1); rc=$?
 LT3=$(run cca remote template list --json 2>/dev/null </dev/null | "$TESTBIN" val -f d=- '[t["id"] for t in d["templates"] if t["name"] == "一行"][0]' 2>/dev/null)

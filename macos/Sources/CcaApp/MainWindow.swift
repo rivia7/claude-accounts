@@ -282,7 +282,7 @@ struct TopBanners: View {
             ForEach(model.visibleTools, id: \.self) { t in
                 if let problems = model.toolState(t)?.settingsProblems, !problems.isEmpty {
                     Banner(systemImage: "gearshape.2", tint: .orange,
-                                title: "\(Texts.product(t)) 的共享设置中有会覆盖账号代理、接口或凭证的项",
+                                title: "\(Texts.cliProduct(t)) 的共享设置中有会覆盖账号代理、接口或凭证的项",
                                 message: problems.joined(separator: "、") + "。启动账号前 cca 会检查，可能需要先在终端中处理。")
                 }
             }

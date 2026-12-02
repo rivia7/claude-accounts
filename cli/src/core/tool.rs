@@ -1,4 +1,4 @@
-//! 三种工具（界面上叫 Claude、ChatGPT、Gemini，终端里的程序是 Claude Code、Codex、agy）各自的账号表、目录和叫法：原来的
+//! 三种工具（模型叫 Claude、ChatGPT、Gemini，终端里的程序叫 Claude Code、Codex、Antigravity）各自的账号表、目录和叫法：原来的
 //! `Tool` / `CodexTool` / `AgyTool`。
 //!
 //! 取值不同的属性是 `Tool` 的字段，做法不同的方法（`email`、`run_args`、`settings_problems`……）按 `kind` 分派，
@@ -26,7 +26,7 @@ pub enum Kind {
 pub struct Tool {
     pub kind: Kind,
     pub name: &'static str,
-    /// 界面上这种工具（这种账号）的叫法：Claude、ChatGPT、Gemini（账号表、提示里的「X 账号」，`_gui state` 的 `label`）
+    /// 模型的名字（说账号、额度、套餐时用；说终端里的程序用 `product`）：Claude、ChatGPT、Gemini（账号表、提示里的「X 账号」，`_gui state` 的 `label`）
     pub label: &'static str,
     /// 提示里的命令前缀：`cca`、`cca codex`、`cca agy`
     pub cmd: &'static str,
@@ -80,7 +80,7 @@ pub struct Tool {
     pub pw_host: &'static str,
     /// 邮箱助手认哪几种登录邮件
     pub mail_rules: &'static [&'static str],
-    /// 查不了用量、设置有问题时的提示里程序的叫法：Claude Code、Codex、Gemini（agy 也照界面上的叫法）
+    /// 终端里的程序（harness）的名字，说程序本身时用（会话、通知、共享设置、查不了用量、模板）：Claude Code、Codex、Antigravity
     pub product: &'static str,
     /// cca usage --json 的窗口
     pub usage_windows: &'static [&'static str],
@@ -373,7 +373,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             kc_prefix: "cca-agy-api-",
             kc_ref_prefix: "cca-agy-ref-",
             pool_prefix: "agy-",
-            launcher_prefix: "Gemini ",
+            launcher_prefix: "Antigravity ",
             launcher_id: "local.cca.launcher.agy.",
             app_label: "",
             app_proc: None,
@@ -390,7 +390,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             login_paths: &["/o/oauth2/auth", "/o/oauth2/v2/auth"],
             pw_host: "accounts.google.com",
             mail_rules: &["google-code"],
-            product: "Gemini",
+            product: "Antigravity",
             usage_windows: &[],
             update_cmd: "agy update",
             install_url: "https://antigravity.google/cli/install.sh",

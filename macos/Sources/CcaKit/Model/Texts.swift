@@ -392,7 +392,7 @@ enum Texts {
         return String(String(out).trimmingCharacters(in: .whitespaces).prefix(max))
     }
 
-    /// 一个会话的名字：「Claude · 工作」（工具不认识、没给时只有账号的名字）
+    /// 一个会话的名字：「Claude Code · 工作」（工具不认识、没给时只有账号的名字）
     static func remoteTitle(_ s: RemoteSession) -> String {
         [s.tool.map { cliProduct($0) }, nonEmpty(s.name)].compactMap { $0 }.joined(separator: " · ")
     }
@@ -404,12 +404,12 @@ enum Texts {
         return title + " · " + last
     }
 
-    /// 会话里跑的是哪个命令行工具（这里说的是终端里的工具：Claude Code、Codex；agy 的照账号的叫法写 Gemini）
+    /// 会话里跑的是哪个程序（终端里的 harness：Claude Code、Codex、Antigravity）：说会话、模板、共享设置、程序本身时用；说账号、额度、套餐用 product 的模型名（docs/dev/accounts.md「叫法」）
     static func cliProduct(_ tool: ToolID) -> String {
         switch tool {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
-        case .agy: return "Gemini"
+        case .agy: return "Antigravity"
         default: return tool.rawValue
         }
     }
@@ -510,6 +510,7 @@ enum Texts {
         return "\(name)（那台机器上叫「\(host)」）"
     }
 
+    /// 模型的名字：说账号、额度、套餐时用（Claude、ChatGPT、Gemini，和 cca 的 `tools[].label` 一样）；说终端里的程序用 cliProduct
     static func product(_ tool: ToolID) -> String {
         switch tool {
         case .claude: return "Claude"
@@ -744,15 +745,6 @@ enum Texts {
 
     /// 工具自己的命令（终端里启动的那个）：claude、codex、agy
     static func cliCommand(_ tool: ToolID) -> String { tool == .claude ? "claude" : tool.rawValue }
-
-    /// 在终端里用的那个程序的叫法（账号页「终端」按钮的提示）：Claude Code、Codex、agy
-    static func cliName(_ tool: ToolID) -> String {
-        switch tool {
-        case .codex: return "Codex"
-        case .agy: return "agy"
-        default: return "Claude Code"
-        }
-    }
 
     /// App 里不显示用量的工具（`features.usage` 是 false：3.6.10 及以前的 cca 给 Antigravity 的），用量那一节说去哪里看
     static func noUsage(_ tool: ToolID) -> String {

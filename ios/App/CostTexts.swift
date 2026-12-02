@@ -296,23 +296,14 @@ extension Texts {
         let since = "从 " + dayText(epoch, now: now) + "开始有记录。"
         switch tool {
         case "codex": return since + "Codex 0.157 及以后的会话才带有账号信息，更早的无法统计。"
-        case "agy": return since + "只有用 cca 启动的 Gemini 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。"
+        case "agy": return since + "只有用 cca 启动的 Antigravity 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。"
         default: return since
         }
     }
 
     /// 还没有记录（这个账号在那台电脑上没用过，别的设备也没同步来）
     static func costEmpty(_ tool: String) -> String {
-        "还没有记录：用 \(cliName(tool)) 工作后会显示在这里。"
-    }
-
-    /// 会话里跑的命令行工具（Mac App 的 cliName）：Claude Code、Codex、agy
-    static func cliName(_ tool: String) -> String {
-        switch tool {
-        case "codex": return "Codex"
-        case "agy": return "agy"
-        default: return "Claude Code"
-        }
+        "还没有记录：用 \(cliProduct(tool) ?? tool) 工作后会显示在这里。"
     }
 
     // MARK: 会话用量（各台电脑放上来的 cost.sessions；Mac App 的「会话用量」，CostTexts.swift 的 costSession…）
@@ -330,7 +321,7 @@ extension Texts {
         return what + "电脑上" + agoPhrase(now - at) + "统计。"
     }
     /// 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组，以及这里接不进会话（接入在「远程会话」）
-    static let costSessionsTip = "按 Claude、ChatGPT、Gemini 分组，各台电脑的会话放在一起，最后使用的在前；点击一个会话查看时间、token 和模型。"
+    static let costSessionsTip = "按 Claude Code、Codex、Antigravity 分组，各台电脑的会话放在一起，最后使用的在前；点击一个会话查看时间、token 和模型。"
         + "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
     /// 一个会话都没有时（Mac App 的 costSessionsEmpty、costSessionsOld）。手机分不出是没有会话还是电脑上的 cca 太旧（3.8.12 起才放上来；
     /// 没有会话时电脑不写这一项），两样一起说
@@ -420,7 +411,7 @@ extension Texts {
     /// 读屏念的一行（Mac App 的 costSessionSummary；请求数同上挪到了展开以后）：「Claude Code，studio-mac，~/work/app，≈ $1.23，最后使用 14:05」
     /// （machine：几台电脑的会话放在一起时是哪台）
     static func costSessionSummary(_ s: HostSession, now: Double, machine: String? = nil) -> String {
-        var parts = [cliName(s.tool)]
+        var parts = [cliProduct(s.tool) ?? s.tool]
         if let machine { parts.append(machine) }
         if let d = s.dir { parts.append(d) }
         parts.append(costSessionMoney(s))

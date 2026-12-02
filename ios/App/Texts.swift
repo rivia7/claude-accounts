@@ -15,12 +15,12 @@ enum Texts {
         CcaRemoteKit.plainLine(s, max: max)
     }
 
-    /// 会话里跑的是哪个命令行工具（Mac App 的 cliProduct：Claude Code、Codex；agy 的照账号的叫法写 Gemini）
+    /// 会话里跑的是哪个程序（Mac App 的 cliProduct：终端里的 harness，Claude Code、Codex、Antigravity）；说账号、额度、套餐用 toolName 的模型名
     static func cliProduct(_ tool: String) -> String? {
         switch tool {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "agy": return "Gemini"
+        case "agy": return "Antigravity"
         case "": return nil
         default: return tool
         }
@@ -270,7 +270,7 @@ enum Texts {
             guard let product else { return "账号表有错误" }
             return "\(product) 的账号表校验未通过：启动账号会失败。请在电脑上编辑账号表（\(commandPrefix(p.tool ?? "")) edit）。"
         case "settings_problems":
-            return "\(product ?? "cca") 的共享设置中有会覆盖账号代理、接口或凭证的项" + (p.items.isEmpty ? "" : "（" + p.items.joined(separator: "、") + "）")
+            return "\(p.tool.flatMap { cliProduct($0) } ?? "cca") 的共享设置中有会覆盖账号代理、接口或凭证的项" + (p.items.isEmpty ? "" : "（" + p.items.joined(separator: "、") + "）")
                 + "。启动账号前 cca 会检查，可能需要先在电脑的终端中处理。"
         case "config_unreadable": return lead + "无法读取 cca 的设置"
         case "table_unreadable": return lead + "无法读取账号表"
@@ -455,7 +455,7 @@ enum Texts {
 
     /// 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了）
     static func launchNoAccount(_ tool: String) -> String {
-        "电脑上没有可用于这个模板的 \(cliProduct(tool) ?? tool) 账号（账号需要经这个配对所在的服务器中转）。请在电脑上添加账号后再试"
+        "电脑上没有可用于这个模板的 \(toolName(tool)) 账号（账号需要经这个配对所在的服务器中转）。请在电脑上添加账号后再试"
     }
 
     /// 那台电脑的启动器说没起：原因码（server/README.md「启动器」）→ App 自己的一句话；不认识的原因码照那台电脑写的原因说，

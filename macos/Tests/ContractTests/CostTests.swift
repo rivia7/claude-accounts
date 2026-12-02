@@ -481,7 +481,8 @@ func costUnitTests() {
           off.map({ notes($0) }) == [CostNote(text: "只统计了这台设备：这台设备关闭了设备统计")]
           && AccountCost().syncState == .localOnly && notes(AccountCost()).isEmpty)
     check("还没有记录", Texts.costEmpty(.claude) == "还没有记录：用 Claude Code 工作后会显示在这里。"
-          && Texts.costEmpty(.codex) == "还没有记录：用 Codex 工作后会显示在这里。")
+          && Texts.costEmpty(.codex) == "还没有记录：用 Codex 工作后会显示在这里。"
+          && Texts.costEmpty(.agy) == "还没有记录：用 Antigravity 工作后会显示在这里。")
     check("从什么时候开始有记录", Texts.costSince(bob.sinceEpoch!, tool: .claude, now: now, calendar: sh)
           == "从 9 月 10 日开始有记录。"
           && Texts.costSince(bob.sinceEpoch!, tool: .codex, now: now, calendar: sh).hasSuffix("Codex 0.157 及以后的会话才带有账号信息，更早的无法统计。"))

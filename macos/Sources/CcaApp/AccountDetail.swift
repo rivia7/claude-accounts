@@ -309,7 +309,7 @@ struct SessionButton: View {
     }
 
     private func helpText(_ a: Account, directory: String?) -> String {
-        let cli = Texts.cliName(a.tool)
+        let cli = Texts.cliProduct(a.tool)
         let t = model.terminalChoice
         guard let directory else { return "先选一个文件夹，再用 \(t.name) 在里面启动这个账号的 \(cli)" }
         guard t.isAutomatic else {

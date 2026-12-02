@@ -2177,7 +2177,7 @@ fn terminal_view(t: &mut Ctx) {
     assert_eq!(
         ag[1..],
         [
-            "还没有记录：用 agy 工作后会显示在这里。",
+            "还没有记录：用 Antigravity 工作后会显示在这里。",
             "按 Google 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。"
         ]
     );

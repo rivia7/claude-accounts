@@ -1041,7 +1041,7 @@ Gmail 的应用专用密码放进配置（admin.json 的 `config.account_gmail`�
 
 ## 登录密码（`cca team password`，3.8.9 起）
 
-管理员给这个 Team 里的 ChatGPT（Codex）、Gemini（agy）账号设登录密码（admin.json 的 `config.login_passwords`：{工具: {邮箱: 密码}}，按工具记：同一个邮箱的
+管理员给这个 Team 里的 ChatGPT（Codex）、Gemini（Antigravity）账号设登录密码（admin.json 的 `config.login_passwords`：{工具: {邮箱: 密码}}，按工具记：同一个邮箱的
 ChatGPT 账号和 Gemini 账号是两家的账号，密码各是各的），跟着配置加密发给拿到这个账号的设备：那里登录它时，cca 在它专属的 Chrome 里把密码填进
 登录页、提交（`cli/src/cmd/login/fill.rs`），各台设备上的人不用知道密码、自己输。Claude 的登录不用密码（登录邮件里的链接），不给 Claude 账号设
 （`Tool::pw_host` 是空的）。代价和「收登录邮件的 Gmail」一样：密码到了每台拿到这个账号的设备上（那台设备的用户读得到它）；移除设备收不回它已经拿到的

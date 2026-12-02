@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-`cca` 按 GitHub Releases 分发，是单个签名文件：bash 3.2 主体 + 路由器端的 busybox ash（`router_sh`）和 ruby（`router_rb`），最后接着四种机器的辅助程序（`cca-core`，Rust，源码在 `cli/`；bash 里的 `py 子命令 …` 就是运行它，名字沿用内嵌 Python 时的，在 `cli/src` 里按名字找）。新功能的 bash 部分写进 `cca`，辅助程序的部分写进 `cli/src`。管三种工具的账号：Claude Code（`cca …`）、Codex（`cca codex …`）、agy（`cca agy …`）；界面上（提示、App、手机、通知）叫 Claude、ChatGPT、Gemini（`Tool.label`），说到终端里的程序写 Claude Code、Codex，agy 也写 Gemini，不写 Antigravity（docs/dev/accounts.md「叫法」）。
+`cca` 按 GitHub Releases 分发，是单个签名文件：bash 3.2 主体 + 路由器端的 busybox ash（`router_sh`）和 ruby（`router_rb`），最后接着四种机器的辅助程序（`cca-core`，Rust，源码在 `cli/`；bash 里的 `py 子命令 …` 就是运行它，名字沿用内嵌 Python 时的，在 `cli/src` 里按名字找）。新功能的 bash 部分写进 `cca`，辅助程序的部分写进 `cli/src`。管三种工具的账号：Claude Code（`cca …`）、Codex（`cca codex …`）、Antigravity（`cca agy …`）。模型名和程序名是两回事：说账号、额度、套餐写模型名 Claude、ChatGPT、Gemini（`Tool.label`），说终端里的程序（会话、通知、状态栏、设置、安装和更新）写程序名 Claude Code、Codex、Antigravity（`Tool.product`），见 docs/dev/accounts.md「叫法」。
 
 这一份每次会话整份加载，只放每次都要守的、要一起改的和索引。别的分三层：`tests/`、`macos/`、`cli/`、`ios/` 下的 CLAUDE.md 和 `.claude/rules/*.md`（各块的成对修改，看开头的 `paths`）在经 Read 工具读到对应的文件时加载，在 shell 里 `cat`、`rg` 读的不算（那就自己先读）；`docs/dev/` 不自动加载（索引在「细节在哪」）：动到哪一块先读那一份，改了行为顺手改它，新功能写进最贴近的那一份，没有就新建、加进索引。几层都有大小上限（`tests/claude_md_size.sh`）：只跟某一块有关的写进那一层，别往这里加。
 

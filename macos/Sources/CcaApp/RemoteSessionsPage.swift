@@ -759,7 +759,7 @@ struct RemoteTemplateSheet: View {
     /// 工具下面那一句：这个工具还没有账号时，模板存得了、用不了（起会话时没有账号可挑）
     private var toolNote: String? {
         let d = draft
-        return model.accounts(d.tool).isEmpty ? "\(Texts.cliProduct(d.tool)) 还没有账号：先添加一个，这个模板才能用" : nil
+        return model.accounts(d.tool).isEmpty ? "还没有 \(Texts.product(d.tool)) 账号：先添加一个，这个模板才能用" : nil
     }
 
     private func field<Content: View>(_ label: String, note: String? = nil, @ViewBuilder content: () -> Content) -> some View {

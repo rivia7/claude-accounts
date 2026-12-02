@@ -186,7 +186,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 
 工具（`tools[]`，顺序固定：claude、codex、agy；`codex.json`、`agy.json` 不存在时 `enabled` 为 false、`accounts` 是空的）：
 
-- `label`：界面上这种工具（这种账号）的叫法：`Claude`、`ChatGPT`、`Gemini`（cca 的提示里「X 账号」的 X 也是它；3.8.14 及以前给 codex、agy 的是 `Codex`、`Antigravity`）。
+- `label`：这种工具的模型名，说账号、额度时用：`Claude`、`ChatGPT`、`Gemini`（cca 的提示里「X 账号」的 X 也是它；3.8.14 及以前给 codex、agy 的是 `Codex`、`Antigravity`）。说终端里的程序（会话、通知、客户端更新）时 App 照 `id` 写程序名 Claude Code、Codex、Antigravity（docs/dev/accounts.md「叫法」）。
   App 用自己的同一套叫法（`Texts.product`），不显示这一项。
 - `features`：这个工具有没有桌面 App（`app`）、第三方 API 账号（`api`）、App 里显示的用量（`usage`：5 小时、本周这些窗口，3.1）、
   折合金额（`cost`）。Claude、Codex 都是 true；Antigravity 有 `usage`（几组额度，3.1 的 `quota_groups`，账号的 `usage` 是缓存里的这些；
@@ -984,7 +984,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；
   不认识的 `hub_`、`team_` 开头的当 `error`，照 `message` 说。
   可能有好几条，最后一条是最终原因。
-- `terminal`：这一步要在终端里完成（登录之类）。`argv` 是 `cca` 后面的参数（Codex 账号带 `codex`，Gemini 账号带 `agy`），`display` 是给人看、能直接复制进终端的
+- `terminal`：这一步要在终端里完成（登录之类）。`argv` 是 `cca` 后面的参数（ChatGPT 账号带 `codex`，Gemini 账号带 `agy`），`display` 是给人看、能直接复制进终端的
   完整命令（只有字母数字和 `@%+=:,./_-` 的参数照写，别的加单引号，例如 `cca login '工作(bob@example.com)'`）。
   `code`：`login` | `router_sync` | `router_setup` | `local_setup` | `api_key` | `edit`（账号表有表单改不了的问题：不是 JSON、键写错了）| `hub_deploy`（部署 Team 的同步服务器：服务器只认密钥，这台 Mac 的私钥有密码、或者要用别的私钥，`argv` 是 `team deploy <Team 编号的前 8 位> 目标 -p 端口`；删除 Team 时卸载它的同步服务器也是这个码，`argv` 是 `team leave <Team 编号的前 8 位> 目标 [-p 端口]`；3.5.2 的 cca 部署自己的同步服务器时是 `hub deploy 目标 -p 端口`）。App 能在表单里做的（`router_setup`、`local_setup`，要 `hello.forms`）直接开表单，别的走终端交接。
 

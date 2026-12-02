@@ -276,6 +276,7 @@ pub fn cmd_tool_env(args: &[String]) -> R<()> {
         ("TABLE", &t.table),
         ("CMD", t.cmd),
         ("TOOL_LABEL", t.label),
+        ("TOOL_PRODUCT", t.product),
         ("TOOL_SETTINGS", t.settings_disp),
         ("TRACE_HOST", t.trace_host),
         ("APP_LABEL", t.app_label),

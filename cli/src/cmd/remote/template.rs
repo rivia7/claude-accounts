@@ -440,7 +440,7 @@ fn list(args: &[String]) -> R<()> {
     for t in &all {
         let note = problem(t)?.map(|p| format!("  （{}）", problem_text(p))).unwrap_or_default();
         let args = if t.args.is_empty() { String::new() } else { format!("  {}", t.args_text(200)) };
-        crate::out!("{}  {}  {}  {}{}{}", t.id, clean(&t.name, NAME_MAX), t.tool().label, home_tilde(&t.dir), args, note);
+        crate::out!("{}  {}  {}  {}{}{}", t.id, clean(&t.name, NAME_MAX), t.tool().product, home_tilde(&t.dir), args, note);
     }
     Ok(())
 }

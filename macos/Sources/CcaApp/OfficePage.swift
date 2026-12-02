@@ -233,10 +233,10 @@ private extension View {
     }
 }
 
-/// 卡片下面那一行、紧凑的一行里的那一句：现在怎么样（短写法，在用什么看小图标，整句在悬停提示和读屏里）；外包的写上是哪个工具的接口
+/// 卡片下面那一行、紧凑的一行里的那一句：现在怎么样（短写法，在用什么看小图标，整句在悬停提示和读屏里）；外包的写上是哪个程序用的接口（Claude Code、Codex：第三方 API 的模型不是 Claude、ChatGPT）
 private func deskMood(_ e: Employee, appLabel: String, now: Double) -> String {
     let m = Texts.mood(e, appLabel: appLabel, now: now, brief: true)
-    return e.account.isAPI ? Texts.product(e.account.tool) + " · " + m : m
+    return e.account.isAPI ? Texts.cliProduct(e.account.tool) + " · " + m : m
 }
 
 /// 工位上的小标记画在哪：卡片插画的角上，还是紧凑的一行里状态后面

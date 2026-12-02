@@ -63,9 +63,9 @@ mod tests {
         assert_eq!(sound("Claude Code 要你确认"), "Ping");
         assert_eq!(sound("Claude Code 在问你"), "Ping");
         assert_eq!(sound("Codex 做完了"), "Glass");
-        assert_eq!(sound("Gemini 做完了"), "Glass");
+        assert_eq!(sound("Antigravity 做完了"), "Glass");
         assert_eq!(sound("Codex 要你确认"), "Ping");
-        assert_eq!(sound("Gemini 在等你"), "Ping");
+        assert_eq!(sound("Antigravity 在等你"), "Ping");
         assert!(SCRIPT.starts_with("on run argv\n") && SCRIPT.ends_with("end run\n"));
     }
 }

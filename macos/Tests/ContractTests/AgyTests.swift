@@ -47,7 +47,7 @@ func agyFixtureTests() {
           && Texts.canWhy(.toolMissing, appLabel: "", tool: .codex) == "未安装 codex 命令"
           && Texts.canWhy(.toolMissing, appLabel: "", tool: .claude) == "未安装 claude 命令")
     check("叫法", Texts.product(.agy) == "Gemini" && Texts.department(.antigravity) == "Gemini 账号"
-          && Texts.cliName(.agy) == "agy" && Texts.cliName(.codex) == "Codex" && Texts.cliName(.claude) == "Claude Code")
+          && Texts.cliProduct(.agy) == "Antigravity" && Texts.cliProduct(.codex) == "Codex" && Texts.cliProduct(.claude) == "Claude Code")
     check("旧版 cca（features.usage 是 false）：用量那一节说更新 cca，或者在终端里用 cca agy usage 看", Texts.noUsage(.agy).contains("cca agy usage")
           && Texts.noUsage(.agy).contains("更新 cca"))
 

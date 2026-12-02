@@ -99,12 +99,12 @@ struct CostSessionsPage: View {
         }
     }
 
-    /// 一种工具的会话：标题是工具的名字（同折合金额页的分组），先列 initial 个
+    /// 一种工具的会话：标题是程序的名字（Claude Code、Codex、Antigravity：会话是程序里的），先列 initial 个
     private func group(_ g: CostSessionGroup, currency: String, now: Double) -> some View {
         let all = showAll.wrappedValue.contains(g.tool)
         let shown = all ? g.sessions : Array(g.sessions.prefix(Self.initial))
         return VStack(alignment: .leading, spacing: 8) {
-            Text(Texts.product(g.tool))
+            Text(Texts.cliProduct(g.tool))
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {

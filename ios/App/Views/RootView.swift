@@ -172,7 +172,7 @@ struct WelcomeView: View {
                 BrandMark(size: 76)
                 VStack(spacing: 10) {
                     Text("在手机上继续使用电脑上的会话").font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-                    Text("在这里查看和操作电脑上用 cca 启动的会话（Claude Code、Codex、Gemini）。内容端到端加密，中转服务器无法查看。")
+                    Text("在这里查看和操作电脑上用 cca 启动的会话（Claude Code、Codex、Antigravity）。内容端到端加密，中转服务器无法查看。")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }

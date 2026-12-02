@@ -501,9 +501,9 @@ pub fn agy_note(what: AgyEvent, topic: &str, cwd: &str) -> Note {
     let topic = clip(&line(&V::str(topic)));
     let or = |dflt: &str| if topic.is_empty() { dflt.to_string() } else { topic.clone() };
     let (title, body) = match what {
-        AgyEvent::Done => ("Gemini 做完了", or("这一轮做完了")),
-        AgyEvent::Failed => ("Gemini 出错了", or("这一轮没做完")),
-        AgyEvent::Ask => ("Gemini 在等你", "要你确认一个操作".to_string()),
+        AgyEvent::Done => ("Antigravity 做完了", or("这一轮做完了")),
+        AgyEvent::Failed => ("Antigravity 出错了", or("这一轮没做完")),
+        AgyEvent::Ask => ("Antigravity 在等你", "要你确认一个操作".to_string()),
     };
     Note::new(title, subtitle(cwd), body)
 }
@@ -556,15 +556,15 @@ mod tests {
     #[test]
     fn agy_notes() {
         let n = agy_note(AgyEvent::Done, "**Explain** the code\nmore", "/a/work");
-        assert_eq!((n.title.as_str(), n.body.as_str()), ("Gemini 做完了", "Explain the code"));
+        assert_eq!((n.title.as_str(), n.body.as_str()), ("Antigravity 做完了", "Explain the code"));
         assert!(n.subtitle.ends_with(" · work"), "{:?}", n.subtitle);
         assert_eq!(agy_note(AgyEvent::Done, "", "").body, "这一轮做完了");
         assert_eq!(
             (agy_note(AgyEvent::Failed, " ", "").title.as_str(), agy_note(AgyEvent::Failed, " ", "").body.as_str()),
-            ("Gemini 出错了", "这一轮没做完")
+            ("Antigravity 出错了", "这一轮没做完")
         );
         let ask = agy_note(AgyEvent::Ask, "标题不用", "");
-        assert_eq!((ask.title.as_str(), ask.body.as_str()), ("Gemini 在等你", "要你确认一个操作"));
+        assert_eq!((ask.title.as_str(), ask.body.as_str()), ("Antigravity 在等你", "要你确认一个操作"));
     }
 
     #[test]

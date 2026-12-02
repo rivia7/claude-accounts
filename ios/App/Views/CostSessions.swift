@@ -75,7 +75,7 @@ struct CostSessionsView: View {
         let all = showAll.contains(g.id)
         let shown = all ? g.items : Array(g.items.prefix(Self.initial))
         return VStack(alignment: .leading, spacing: 8) {
-            Text(Texts.toolName(g.tool))
+            Text(Texts.cliProduct(g.tool) ?? g.tool)
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {

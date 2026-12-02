@@ -686,7 +686,7 @@ impl View<'_> {
         match scan.str("state").as_deref() {
             Some("scanning") => "正在统计：第一次要把会话记录全读一遍，可能要一会儿，稍后再看。".into(),
             Some("never") => "尚未统计：运行 cca cost sync 马上统计（第一次要把会话记录全读一遍，可能要一会儿）。".into(),
-            _ => format!("还没有记录：用 {} 工作后会显示在这里。", cli_name(self.tool)),
+            _ => format!("还没有记录：用 {} 工作后会显示在这里。", self.tool.product),
         }
     }
 
@@ -729,7 +729,7 @@ impl View<'_> {
                 Some("scanning" | "never") => self.empty_text(),
                 _ => {
                     let whose = match keys.len() {
-                        0 => format!(" {} ", cli_name(self.tool)),
+                        0 => format!(" {} ", self.tool.product),
                         1 => "这个账号".into(),
                         _ => "这几个账号".into(),
                     };
@@ -798,7 +798,7 @@ impl View<'_> {
         let since = format!("从 {}开始有记录。", day_text(epoch, self.now));
         match self.tool.kind {
             Kind::Codex => since + "Codex 0.157 及以后的会话才带有账号信息，更早的无法统计。",
-            Kind::Agy => since + "只有用 cca 启动的 Gemini 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。",
+            Kind::Agy => since + "只有用 cca 启动的 Antigravity 会话能识别账号，直接运行 agy 的会计入「无法识别账号」。",
             Kind::Claude => since,
         }
     }
@@ -1059,15 +1059,6 @@ fn names(list: &[&str]) -> String {
         list.join("、")
     } else {
         format!("{} 等", list[..3].join("、"))
-    }
-}
-
-/// 命令行的叫法（Mac 的 Texts.cliName）
-fn cli_name(tool: &Tool) -> &'static str {
-    match tool.kind {
-        Kind::Claude => "Claude Code",
-        Kind::Codex => "Codex",
-        Kind::Agy => "agy",
     }
 }
 

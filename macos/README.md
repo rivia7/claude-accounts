@@ -1,6 +1,6 @@
 # cca.app（macOS 原生界面）
 
-cca 的图形界面：总览（所有账号一眼看全：哪个在用、哪个额度已用完、哪个未登录）、Claude / ChatGPT（Codex）/ Gemini（agy）账号、用量、节点分流，
+cca 的图形界面：总览（所有账号一眼看全：哪个在用、哪个额度已用完、哪个未登录）、Claude / ChatGPT（Codex）/ Gemini（Antigravity）账号、用量、节点分流，
 打开每个账号自己的桌面 App、网页版或终端，检测出口，同步路由器。
 它只是 cca 的前端：**只经 [PROTOCOL.md](PROTOCOL.md) 和 cca 打交道**（运行 `cca _gui hello|state|live`、`cca [codex|agy] usage|check … --json`、
 `cca [codex] app KEY`、`cca [codex|agy] web KEY`、`cca codex reset KEY --json`、`cca router sync`、`cca update --check --json`、`cca update 版本号`、
