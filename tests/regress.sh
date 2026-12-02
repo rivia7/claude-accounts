@@ -53,7 +53,9 @@ unit_wanted() {
 unit_start() {
 	rm -rf "$UNITD"; mkdir -p "$UNITD/logs"
 	(
-		CCA_HELPER="$HELPER_BIN" CCA_TEST_BIN="$TESTBIN" CCA_REPO="$(dirname "$CCA")" "$SUITEBIN" --setsid --results "$UNITD/results.tsv" --logs "$UNITD/logs" > "$UNITD/suite.log" 2>&1
+		# Homebrew 放在前面（和 run 一样）：PATH 里 /usr/bin 在前的终端（Claude Code 的就是）会先找到 macOS 自带的 LibreSSL，
+		# acme 的 `x509 -ext`、`x509 -req -inform DER` 它都不认，ios_kit 也过不了
+		PATH="/opt/homebrew/bin:$PATH" CCA_HELPER="$HELPER_BIN" CCA_TEST_BIN="$TESTBIN" CCA_REPO="$(dirname "$CCA")" "$SUITEBIN" --setsid --results "$UNITD/results.tsv" --logs "$UNITD/logs" > "$UNITD/suite.log" 2>&1
 		cd "$(dirname "$CCA")/cli" || exit 1
 		cargo test --locked --offline > "$UNITD/cargo-test.log" 2>&1; echo $? > "$UNITD/cargo-test.rc"
 		cargo fmt --all --check > "$UNITD/cargo-fmt.log" 2>&1; echo $? > "$UNITD/cargo-fmt.rc"
