@@ -213,6 +213,20 @@ enum Snapshot {
                 m.selection = .remoteSessions
                 m.showRemoteList()
             },
+            // 开着的终端多得一排放不下：会话列表钉在最左边，终端那几格横着滚、被挡住的一头淡出去，正显示的（最后接入的）滚到看得见的地方，
+            // 最右边多出「全部 N 个」。演示数据里只有几个会话：照着它们再编出十来个（只在截图里）
+            Scene(name: "remote-tabs-many") { m in
+                m.selection = .remoteSessions
+                let base = (m.remote.doc?.sessions ?? []).filter(\.attachable)
+                guard !base.isEmpty else { return }
+                for i in 1...12 {
+                    var s = base[i % base.count]
+                    s.id = String(repeating: "d", count: 24) + String(format: "%08d", i)
+                    s.short = String(s.id.suffix(8))
+                    s.cwd = "~/projects/app-\(i)"
+                    m.attachRemote(s, readOnly: false)
+                }
+            },
             // 全屏显示一个终端（只看排版：截图时窗口不进系统的全屏，工具栏照常在），再让它断开（终端上面那一条：重新接入、关闭、退出全屏）
             Scene(name: "remote-terminal-full") { m in
                 if let t = m.remoteTerminals.first { m.showRemoteTerminal(t) }

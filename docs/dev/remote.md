@@ -326,6 +326,12 @@
   - 关掉正显示的那个：换到它旁边的一个，一个不剩才回到列表。主窗口关了、退出 App：都断开
   - 没在显示的终端不在窗口里，它报给会话的大小停在上次显示时的（和换到别的页一样）：这期间改了窗口大小，要等换回它才重报。
     写剪贴板（OSC 52）本来就只认正看着的那一块，没在显示的不会动剪贴板
+- 那一排放不下时（终端多了、窗口窄）：「会话列表」钉在最左边，终端那几格横着滚，被挡住的那一头淡出去（`TabEdges`，照
+  `onScrollGeometryChange`）；正显示的那一格总是滚到看得见的地方（接入、换、关掉一个以后：`reveal`，两边各多留出淡出的那一截，不然它有半格在淡出里）；
+  最右边多出「全部 N 个」：一个菜单，列出「会话列表」和所有开着的终端（只看的、断开了的后面写着），打勾的是正显示的，选一个就换过去。
+  普通鼠标竖着的滚轮在那一排上也横着滚它（`WheelScrollsSideways`：SwiftUI 横着的 ScrollView 只认横着的滚动——触控板横着划、按住 Shift 滚——
+  竖着的滚轮原本滚不动，截图模式里试过；触控板、妙控鼠标的不换）。坑：`ScrollViewReader.scrollTo` 拿 ForEach 元素的 id 也认得出，滚到的是那一格
+  本身（贴着边）：要留边距得给它背后两边宽出来的那一块另起一种 id（`Reveal`）
 - 全屏显示一个终端（`AppModel.remoteFullScreen`；终端上面那一行的「全屏」、显示菜单里「全屏显示远程会话」⌘⏎；再按 ⌘⏎、工具栏的「退出全屏」退出）：
   侧栏和收起它的按钮、页顶那一排、页顶的提示条、终端上面那一行都收起来，终端铺满（不留圆角和四周的空白），会话名、在哪台机器（哪个 Team、文件夹）
   写在窗口的标题里；主窗口进系统的全屏，工具栏要把鼠标移到屏幕顶上才出来（`windowToolbarFullScreenVisibility(.onHover)`），进去时提示一句
@@ -380,7 +386,7 @@
 - 一台机器的会话能拖着排先后（下面「一台设备 100 个会话」）
 - 演示数据（`CCA_GUI_FIXTURES`）：`remote_list.json`、`flow_remote_pair.flow`、`flow_remote_join.flow`，终端里放 `remote_terminal.txt` 那一屏
   （`DemoTerminal`）。截图场景 `remote`、`remote-terminal`（接入一个）、`remote-terminal-view`（再接入一个只看的：两个都接着）、
-  `remote-tabs-list`（两个接着时回到会话列表）、`remote-terminal-full`（全屏显示一个：截图时窗口不进系统的全屏，`FullScreenWindow.native`，
+  `remote-tabs-list`（两个接着时回到会话列表）、`remote-tabs-many`（再开十来个、一排放不下：照演示数据编出来的会话，正显示的是最后接入的那个）、`remote-terminal-full`（全屏显示一个：截图时窗口不进系统的全屏，`FullScreenWindow.native`，
   工具栏照常在）、`remote-terminal-full-ended`（全屏时断开了）。几个场景接着前一个的状态，要从 `remote` 一起截
 
 没做的、知道的不足：
@@ -389,7 +395,8 @@
 - 会话是在别的终端里启动的，里面的程序是照那个终端的底色选的颜色。这里始终是黑底，对得上多数终端；会话是在浅色的终端里启动的时候，
   接进来有的字不好认（换任何一个深色的终端接入都一样）
 - 没有“新建远程会话”（定下来的：只接入已经开着的）。同时接着几个会话时只在页顶那一排里换，不能并排看两个
-- 同时接着几个的那一排、菜单里的快捷键只在截图和模型的测试里看过，没有真的点过、按过；真的同时接几台机器上的会话也没试过
+- 同时接着几个的那一排、菜单里的快捷键只在截图和模型的测试里看过，没有真的点过、按过；真的同时接几台机器上的会话也没试过；那一排放不下时的「全部 N 个」没真的点开过，
+  普通鼠标的滚轮横着滚那一排只在截图模式里把造出来的一下滚动直接交给它试过（`Catcher.sideways`），没用真的鼠标滚过
 - 「结束…」只在这台 Mac 上的会话那几行（`RemoteSessionLine`，要 `hello.remote_end`）：问的那一句、说明都是 cca 的同意事件给的，
   App 不自己拼。连接断了以后的重连全在接入端里（终端上那几句话就是它说的），App 没有“正在重连”的状态，也不自己再起一个
 - 显示配对码的那一页不显示还剩多久过期
@@ -815,7 +822,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   小键盘的 Enter、别的修饰键、拼字、焦点不在终端上，经 `NSApp.sendEvent` 和事件队列都对；接着键盘在真的 App 里按的没试），改 `TerminalSurface` 时自己试
 - `tests/kit/term.rs` 的 `Term::start_app`（`tests/remote_host.rs` 用它）：照 App 的办法起接入端（`posix_spawn`、自己一个会话、标准输入是伪终端从的那头、没有控制终端），
   改窗口大小以后会话那头跟着变——`adopt_tty` 没了这一条就挂
-- 看界面：`bash macos/build.sh --debug` 以后用截图模式的 `remote`、`remote-terminal`、`remote-terminal-view`、`remote-tabs-list`、
+- 看界面：`bash macos/build.sh --debug` 以后用截图模式的 `remote`、`remote-terminal`、`remote-terminal-view`、`remote-tabs-list`、`remote-tabs-many`、
   `remote-terminal-full`、`remote-terminal-full-ended` 场景和 `flow`（配对的三页）。全屏显示的规矩（能不能进、换终端、关掉、换页、主窗口关了）
   在契约测试里（`RemoteTests`）。真的终端交互（打字、鼠标、滚动）和全屏显示时窗口进出系统的全屏（`FullScreenWindow`：工具栏悬停才出来、
   绿灯退出）截图模式测不了，要人在调试版里试

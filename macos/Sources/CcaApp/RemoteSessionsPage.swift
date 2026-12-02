@@ -39,43 +39,182 @@ extension AppModel {
 
 // MARK: 切换
 
-/// 页顶的一排：最左边是「会话列表」，后面是开着的每个终端（按接入的先后）。点一格显示它；终端那几格右边的 × 是断开并关掉。
-/// 放不下时横着滚。显示菜单里另有「下一个 / 上一个远程会话」（⇧⌘] / ⇧⌘[，`AppModel.cycleRemote`）。
+/// 页顶的一排：最左边是「会话列表」（钉在那里，不跟着滚），后面是开着的每个终端（按接入的先后）。点一格显示它；终端那几格右边的 × 是断开并关掉。
+/// 终端多了一排放不下时：终端那几格横着滚，被挡住的那一头淡出去（看得出后面还有）；正显示的那一格总是滚到看得见的地方（接入新的、换一个、
+/// 关掉一个以后）；最右边多出「全部 N 个」，点开列出所有开着的终端、选一个就换过去（只有鼠标滚轮、横着滚不了也够得着）。
+/// 显示菜单里另有「下一个 / 上一个远程会话」（⇧⌘] / ⇧⌘[，`AppModel.cycleRemote`）。
 private struct RemoteTabStrip: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motionAllowed) private var motionAllowed
+    /// 终端那几格滚到哪了：左边、右边有没有被挡住的（命令行工具编不了 @State 宏：State 类型直接用）
+    private let edges = State(initialValue: TabEdges())
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                RemoteTab(selected: model.remoteTerminal == nil, help: "可接入的会话和已配对的机器；已打开的终端保持接入") {
-                    model.showRemoteList()
-                } label: {
-                    Label("会话列表", systemImage: "list.bullet")
-                }
-                ForEach(model.remoteTerminals) { t in
-                    RemoteTab(selected: model.remoteShown == t.id, help: place(t),
-                              close: { model.closeRemoteTerminal(t) },
-                              closeHelp: t.hasEnded ? "关闭这个终端" : "断开并关闭这个终端；会话会继续运行") {
-                        model.showRemoteTerminal(t)
-                    } label: {
-                        HStack(spacing: 7) {
-                            RemoteTerminalDot(status: t.status)
-                            Text(Texts.remoteTab(t.session)).truncationMode(.middle).frame(maxWidth: 230)
-                            if t.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
+        HStack(spacing: 6) {
+            RemoteTab(selected: model.remoteTerminal == nil, help: "可接入的会话和已配对的机器；已打开的终端保持接入") {
+                model.showRemoteList()
+            } label: {
+                Label("会话列表", systemImage: "list.bullet")
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(model.remoteTerminals) { t in
+                            RemoteTab(selected: model.remoteShown == t.id, help: place(t),
+                                      close: { model.closeRemoteTerminal(t) },
+                                      closeHelp: t.hasEnded ? "关闭这个终端" : "断开并关闭这个终端；会话会继续运行") {
+                                model.showRemoteTerminal(t)
+                            } label: {
+                                HStack(spacing: 7) {
+                                    RemoteTerminalDot(status: t.status)
+                                    Text(Texts.remoteTab(t.session)).truncationMode(.middle).frame(maxWidth: 230)
+                                    if t.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
+                                }
+                            }
+                            // 滚到它时两边各多留出淡出的那一截，整格都看得清（滚到头时自然到边）
+                            .background { Color.clear.id(Reveal(id: t.id)).padding(.horizontal, -Self.fadeWidth) }
                         }
                     }
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .background(WheelScrollsSideways())
+                .onScrollGeometryChange(for: TabEdges.self) { g in
+                    TabEdges(leading: g.visibleRect.minX > 0.5, trailing: g.visibleRect.maxX < g.contentSize.width - 0.5)
+                } action: { _, now in
+                    edges.wrappedValue = now
+                }
+                .mask { fade(edges.wrappedValue) }
+                .onAppear { reveal(proxy) }
+                .onChange(of: model.remoteShown) { reveal(proxy) }
             }
-            .padding(.horizontal, 20)
+            if edges.wrappedValue.overflow { everyTerminal }
         }
+        .padding(.horizontal, 20)
         .padding(.top, 12)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("开着的终端")
+    }
+
+    /// 正显示的那个终端滚到看得见的地方（只滚最少的一段）。等这一轮排好版再滚：刚接入的那一格这时才排上
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard let id = model.remoteShown else { return }
+        let animated = motionAllowed
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Reveal(id: id)) }
+            } else {
+                proxy.scrollTo(Reveal(id: id))
+            }
+        }
+    }
+
+    /// 被挡住的那一头淡出去多宽
+    private static let fadeWidth: CGFloat = 28
+    /// 滚到一格时找的是它背后两边各宽出 fadeWidth 的那一块（ForEach 自己也拿终端的 id 认每一格：用它就是贴着边滚到）
+    private struct Reveal: Hashable { let id: RemoteTerminal.ID }
+
+    /// 被挡住的那一头淡出去
+    private func fade(_ e: TabEdges) -> some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: e.leading ? Self.fadeWidth : 0)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: e.trailing ? Self.fadeWidth : 0)
+        }
+    }
+
+    /// 「全部 N 个」：和那一排一样，「会话列表」和所有开着的终端（同样的名字，只看的、断开了的后面写着），正显示的那个打勾，选一个就换过去
+    private var everyTerminal: some View {
+        let n = model.remoteTerminals.count
+        return Menu {
+            Picker("开着的终端", selection: Binding(get: { model.remoteShown }, set: { id in
+                if let t = model.remoteTerminals.first(where: { $0.id == id }) { model.showRemoteTerminal(t) } else { model.showRemoteList() }
+            })) {
+                Text("会话列表").tag(RemoteTerminal.ID?.none)
+                ForEach(model.remoteTerminals) { t in
+                    Text([Texts.remoteTab(t.session), t.readOnly ? "只看" : nil, t.hasEnded ? "已断开" : nil]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .tag(Optional(t.id))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 5) {
+                Text("全部 \(n) 个")
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary.opacity(0.35)))
+        .help("列出全部 \(n) 个开着的终端，选一个就换过去")
+        .accessibilityLabel("全部 \(n) 个开着的终端")
     }
 
     private func place(_ t: RemoteTerminal) -> String {
         let s = t.session
         return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", nonEmpty(s.cwd), t.hasEnded ? "已经断开" : nil]
             .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// 页顶那一排里终端那几格滚到哪了：左边、右边有被挡住的就是一排放不下
+private struct TabEdges: Equatable {
+    var leading = false
+    var trailing = false
+    var overflow: Bool { leading || trailing }
+}
+
+/// 在那一排上竖着滚鼠标滚轮时横着滚它：SwiftUI 横着的 ScrollView 只认横着的滚动（触控板横着划、按住 Shift 滚；截图模式里试过，
+/// 竖着的滚轮滚不动）。只换普通鼠标的滚轮（`hasPreciseScrollingDeltas` 是 false）：触控板、妙控鼠标自己就能横着划。不拦点击（`hitTest` 是 nil）
+private struct WheelScrollsSideways: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Catcher() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class Catcher: NSView {
+        private var monitor: Any?
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                guard let self, e.window === self.window, self.sideways(e, at: e.locationInWindow) else { return e }
+                return nil
+            }
+        }
+
+        /// 普通滚轮在这一排上竖着滚的一下（point：在窗口里的位置）：换成同样多的横着滚（往下滚是往右，和按住 Shift 滚一样），
+        /// 直接交给这一排的 ScrollView，原来那一下不再往下传（true）。触控板、横着滚的、不在这一排上的、一排放得下的照常（false）
+        func sideways(_ e: NSEvent, at point: NSPoint) -> Bool {
+            guard !e.hasPreciseScrollingDeltas, e.scrollingDeltaX == 0, e.scrollingDeltaY != 0,
+                  bounds.contains(convert(point, from: nil)),
+                  let hit = window?.contentView?.hitTest(point),
+                  let scroller = (hit as? NSScrollView) ?? hit.enclosingScrollView,
+                  let content = scroller.documentView, content.frame.width > scroller.contentSize.width,
+                  let cg = e.cgEvent?.copy() else { return false }
+            for (from, to) in [(CGEventField.scrollWheelEventDeltaAxis1, CGEventField.scrollWheelEventDeltaAxis2),
+                               (.scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2)] {
+                cg.setIntegerValueField(to, value: cg.getIntegerValueField(from))
+                cg.setIntegerValueField(from, value: 0)
+            }
+            cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: cg.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1))
+            cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0)
+            guard let side = NSEvent(cgEvent: cg) else { return false }
+            scroller.scrollWheel(with: side)
+            return true
+        }
     }
 }
 
