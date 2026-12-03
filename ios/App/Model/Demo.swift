@@ -119,6 +119,12 @@ final class DemoBackend: Backend {
             tweaks.resets[a] = Date().timeIntervalSince1970
         case .teamAliasAll(let team, let scope):
             return aliasResetAll(peer: peer, team: team, scope: scope)
+        case .teamDropped(let a, let park):
+            // 还没定的才能定（和真的 cca team dropped 一样：别的回 no_account）；收起来的从列表里拿掉
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            guard st?.accounts.first(where: { $0.id == a })?.dropped != nil else { return .refused(code: "no_account", text: "") }
+            tweaks.dropped[a] = park
+            return .done(text: park ? "收起了 1 个账号（登录还留着，再给回来时不用重新登录）" : "留下了 1 个账号")
         case .exitTz(let a, let on):
             // 能切换的才有 tz（第三方 API 账号没有）：和真的启动器一样回 unsupported
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
@@ -362,11 +368,14 @@ enum DemoAccounts {
                 "weeks": weeks([45, 62, 80, 57, 91], current: 71, end: weekly.rounded())]
     }
 
-    /// 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的），还没检测过出口
+    /// 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的：书房组以前给过它，现在不给了，还没定收起来还是留着），
+    /// 还没检测过出口
     private static func spare(_ now: Double) -> [String: Any] {
         let weekly = now + 20 * 3600
         return ["id": id(3), "aid": aid(3), "tool": "claude", "name": "备用", "kind": "oauth", "login": "logged_in", "plan": "Pro",
                 "tier": "standard", "busy": false, "color": "#0A84FF", "badge": "备", "net": [String: Any](),
+                // 书房组不再给了（能远程管理的电脑上才有：账号页问收起来还是留着）
+                "dropped": ["id": team(2), "name": "书房组"],
                 // 时区跟出口关着
                 "tz": false,
                 "cost": cost(7.5, weeks: 3, weekEnd: weekly, now: now, seed: 2.0, hit: [0.968, 0.9702],
@@ -628,6 +637,8 @@ struct DemoTweaks {
     var costReview: [String: String] = [:]
     /// 时区跟出口（账号的编号 → 开没开）
     var exitTz: [String: Bool] = [:]
+    /// Team 不再给的账号定了的（账号的编号 → 收起来了没有：收起来的从列表里拿掉，留着的不再问）
+    var dropped: [String: Bool] = [:]
 
     /// 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的
     func reviewDoc(_ pid: String) -> [String: Any] {
@@ -645,6 +656,7 @@ struct DemoTweaks {
             let id = a["id"] as? String ?? ""
             if let n = names[id] { a["name"] = n }
             if a["tz"] != nil, let on = exitTz[id] { a["tz"] = on }
+            if dropped[id] != nil { a["dropped"] = nil }
             // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
             if let ts = a["team_aliases"] as? [[String: Any]] {
                 let name = a["name"] as? String
@@ -670,6 +682,7 @@ struct DemoTweaks {
             }
             return a
         }
+        out.removeAll { dropped[$0["id"] as? String ?? ""] == true }
         // 排过的工具：照排好的先后，没排到的接在后面（和 cca reorder 一样）
         for (key, ids) in order where key.hasPrefix(pid + "|") {
             let tool = String(key.dropFirst(pid.count + 1))

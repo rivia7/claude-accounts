@@ -23,6 +23,10 @@ struct AccountDetailView: View {
                         VStack(alignment: .leading, spacing: 26) {
                             TipCard(id: .account, message: Self.tip(found.account, manage: model.manageable(found.peer)))
                             AccountHeader(peer: found.peer, account: found.account, now: now)
+                            // Team 不再给、还没定收起来还是留着（Mac App 页顶的提示条）：那台电脑让这台手机远程管理时才有
+                            if model.manageable(found.peer), let d = found.account.dropped {
+                                DroppedSection(peer: found.peer, account: found.account, dropped: d)
+                            }
                             UsageSection(account: found.account, now: now, peer: found.peer)
                             // Antigravity 的额度分几组：每组一节（电脑上的 cca 每组各记一份，和 Mac App 一样）
                             if !found.account.isAPI {
@@ -387,6 +391,46 @@ private struct AccountSessions: View {
         }
         return none + (launch ? launchHint + "，或在电脑的终端里运行 \(Texts.launchCommand(a))。"
                        : "在电脑的终端里运行 \(Texts.launchCommand(a)) 启动一个，就会显示在这里。")
+    }
+}
+
+/// Team 不再给、那台电脑本来就有、还没定收起来还是留着的账号（账号的 dropped，cca 3.9.6 起；Mac App 页顶的那一条提示）：「收起来」「留着」
+/// 请电脑做（ManageOp.teamDropped，cca team dropped park|keep；结果在底下的提示里说：AppModel.manage），做完了下一轮账号的状态里就没有这一块了。
+/// 电脑在做别的（manageBlocked）时不能点
+private struct DroppedSection: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let account: AccountStatus
+    let dropped: AccountDropped
+
+    var body: some View {
+        let blocked = model.manageBlocked(peer)
+        let busy: Bool = {
+            if case .teamDropped(let a, _)? = model.managingOp(on: peer) { return a == account.id }
+            return false
+        }()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "person.crop.circle.badge.minus").foregroundStyle(.orange)
+                Text(Texts.droppedTitle(dropped)).font(.callout.weight(.semibold))
+                if busy { ProgressView().controlSize(.small) }
+            }
+            Text(Texts.droppedNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("留着") { model.manage(.teamDropped(account: account.id, park: false), on: peer) }
+                    .buttonStyle(.bordered)
+                Button("收起来") { model.manage(.teamDropped(account: account.id, park: true), on: peer) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .disabled(blocked != nil || busy)
+            .accessibilityHint(blocked ?? "让电脑收起或留下这个账号")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
     }
 }
 

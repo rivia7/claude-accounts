@@ -729,6 +729,24 @@ enum Texts {
             + "里都有别名，先选用哪个，以后跟着那个 Team 改（登录、资料和端口都不变）"
     }
 
+    /// 页顶「Team 不再给的账号」提示条（账号的 `team_dropped`，cca 3.9.6 起）的标题：都是一个 Team 的写它的名字
+    static func droppedTitle(_ list: [Account]) -> String {
+        let names = Set(list.map { $0.teamDropped?.name ?? "" })
+        let who = names.count == 1 ? nonEmpty(names.first ?? "").map { "「\($0)」" } ?? "Team " : "Team "
+        if list.count == 1, let a = list.first { return "\(who)不再提供 \(product(a.tool)) 账号 \(a.displayName)" }
+        return "\(who)不再提供 \(list.count) 个账号"
+    }
+
+    /// 提示条的说明：几个账号时先列出来，再说收起来、留着各会怎样
+    static func droppedMessage(_ list: [Account]) -> String {
+        let who = list.count > 1 ? list.map { "\(product($0.tool)) 账号 \($0.displayName)" }.joined(separator: "、") + "：它们" : "它"
+        return who + "原本就在这台 Mac 上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；"
+            + "留着就算这台 Mac 自己的账号，以后不再问。"
+    }
+
+    /// 提示条里「逐个选」的菜单项：哪个工具的哪个账号
+    static func droppedItem(_ a: Account) -> String { "\(product(a.tool)) 账号 \(a.displayName)" }
+
     /// 「时区跟出口」（账号的 `can.exit_tz`）：右键菜单、账号页「网络出口」一节的开关和说明
     static let exitTzTitle = "时区跟出口"
     static let exitTzHelp = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
@@ -770,6 +788,8 @@ enum Texts {
         case .nodesPruned: return "节点 \(n.node ?? "") 在这台 Mac 上没有定义、也没有账号在用，会从可选节点里去掉"
         case .teamParked: return "Team 不再给这台设备账号 \(who)，会收起来（登录还留着，以后再给这台设备时不用重新登录）"
         case .teamBusy: return "Team 不再给这台设备账号 \(who)，它还开着命令行会话，等会话结束再收起来"
+        case .teamDropped: return "Team 不再给这台设备账号 \(who)：它原本就在这台 Mac 上，会先留着，等你决定收起来还是留着"
+        case .teamSorted: return "Team 给的\(n.tool.map { " " + product($0) + " " } ?? "")账号会按 Team 的列表重新排序"
         default: return "下次运行 cca 时会有改动"
         }
     }

@@ -6068,6 +6068,7 @@ launch() {
 		sel=$(py resolve "$OPT_ACCOUNT") || exit 1
 	elif [ -z "$sel" ]; then
 		if interactive; then
+			team_dropped_ask   # Team 不再给、这台设备本来就有的这个工具的账号：先问收起来还是留着
 			sel=$(menu) || exit 0
 		else
 			sel=$(py get last)
@@ -7107,6 +7108,8 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
       cca team leave [Team]                        退出（管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器，--keep-server 不卸）
       cca team reset-aliases [Team]                这台设备上的账号都改回 Team 给的别名，以后跟着 Team 改（有账号在几个 Team 里时问
                                                    优先用哪个 Team 的；写了 Team 就优先用它的）。只改一个账号：cca rename 账号 --team
+      cca team dropped [park|keep all|工具:邮箱…]   这台设备原本就有、Team 不再给的账号：收起来（登录还留着）还是留着
+                                                   （不带参数时列出来问你）
     管理员：
       cca team new 名字 [--device 这台设备的名字] [--accounts all|none|工具:邮箱,…]
                                                    建一个 Team（接着部署它的同步服务器）。这台设备上哪些账号放进去：不写 --accounts 时问你
@@ -7135,7 +7138,8 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    加（粘贴代理链接或 Clash 节点配置）/ 照一个节点复制（换名字、端口）/ 去掉节点
       cca team node Team test [节点…] [--tool 工具] [--json]   起一个临时内核实测这些节点的出口（不写是全部）
       cca team node Team install 节点|-            各台设备经内置代理安装客户端时用哪个节点（- 是不再指定）
-      cca team alias Team 账号 新别名              改一个账号在这个 Team 里的别名（没起过的各工具各自编成「Team 的名字-1」「Team 的名字-2」……；
+      cca team alias Team 账号 新别名              改一个账号在这个 Team 里的别名（没起过的按它在这个工具里的位置编成「Team 的名字-1」
+                                                   「Team 的名字-2」……，增减账号时后面的跟着重新编号；
                                                    账号写 工具:邮箱 只改这个工具里的，只写邮箱改它在的每个工具里的）
       cca team alias Team --lock | --unlock        锁定（解开）账号的别名：锁定了，各台设备上照 Team 给的用、不能自己改
       cca team forwarder Team [账号] [域名… | off]
@@ -7191,6 +7195,7 @@ cmd_team() {
 		leave) team_leave "$@" ;;
 		new) team_new "$@" ;;
 		reset-aliases) team_reset_aliases "$@" ;;
+		dropped) team_dropped "$@" ;;
 		deploy) team_deploy "$@" ;;
 		hosted) team_hosted "$@" ;;
 		attach) team_attach "$@" ;;
@@ -7383,7 +7388,7 @@ team_alias_lock() {   # cca team alias Team --lock|--unlock：锁定（解开）
 	{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
 	if [ "$on" = on ]; then
 		okay "已锁定「${name}」里账号的别名；$(team_stored "$stored")"
-		say "  各台设备下次同步配置时换成 Team 给的别名（自己改过的也换回来），之后在设备上改不了；这台设备的账号表不动"
+		say "  各台设备下次同步配置时换成 Team 给的别名（自己改过的也换回来），之后在设备上改不了（这台设备除外）"
 	else
 		okay "已解开「${name}」里账号的别名；$(team_stored "$stored")"
 		say "  各台设备上又能自己改别名了（现在用着的不变）"
@@ -7932,7 +7937,99 @@ team_sync() {   # cca team sync [Team]：同步一次配置，说每个 Team 的
 		fi
 	done <<< "$out"
 	team_settle
+	team_dropped_ask all   # Team 不再给、这台设备本来就有的账号：问收起来还是留着
 	return $bad
+}
+
+TEAM_DROPPED_USAGE="用法: cca team dropped [park|keep all|工具:邮箱…]（工具是 claude、codex、agy）"
+
+team_dropped() {   # cca team dropped [park|keep all|工具:邮箱…]（3.9.6 起）：Team 不再给、这台设备本来就有的账号（不像 Team 加进来的那样自动收起来），
+	# 收起来（从账号表拿掉，登录还留着，Team 再给回来时加回来）还是留着（以后就是这台设备自己的账号，不再问）。不写时列出还没定的、在终端里问
+	# （team_dropped_ask）；写了的照着做（App 的提示条、手机上的远程管理用）。收起来了就同步路由器、改启动器（team_settle）
+	local out st tool key tid tl label name np=0 nb=0 nk=0 n=0 lines="" msg=""
+	case "${1:-}" in
+		"")
+			[ $# -eq 0 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE"
+			out=$(py team-dropped list) || team_fail "$out" "没查成"
+			[ -n "$out" ] || { say "没有要你决定收起来还是留着的账号"; return 0; }
+			if [ -z "$PROMPT_GUI" ] && interactive; then team_dropped_ask all "$out"; return 0; fi
+			# 不能交互：列出来，说怎么定
+			while IFS=$'\t' read -r tool key tid tl label name; do
+				lines="${lines}    ${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"$'\n'
+				n=$((n + 1))
+			done <<< "$out"
+			team_dropped_head "$n" say
+			printf '%s' "$lines" >&2
+			if [ "$n" -eq 1 ]; then
+				say "要收起来运行 cca team dropped park all，要留着运行 cca team dropped keep all"
+			else
+				say "要都收起来运行 cca team dropped park all，要都留着运行 cca team dropped keep all（只处理其中一个时把 all 换成 工具:邮箱）"
+			fi
+			return 0 ;;
+		park|keep) [ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
+		*) FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
+	esac
+	out=$(py team-dropped "$@") || team_fail "$out" "没改成"
+	while IFS=$'\t' read -r st tool key tl label; do
+		case "$st" in
+			parked) np=$((np + 1)) ;;   # 收起来的、开着会话先不收的，对账时辅助程序已经一个个说了
+			busy) nb=$((nb + 1)) ;;
+			kept) nk=$((nk + 1)); okay "留下了 ${tl} 账号 ${label}：以后算这台设备自己的账号，不再问" ;;
+		esac
+	done <<< "$out"
+	[ "$np" -eq 0 ] || msg="收起了 ${np} 个账号（登录还留着，再给回来时不用重新登录）"
+	[ "$nb" -eq 0 ] || msg="${msg:+${msg}；}${nb} 个账号还开着命令行会话，等会话结束再收起来"
+	[ "$nk" -eq 0 ] || msg="${msg:+${msg}；}留下了 ${nk} 个账号"
+	[ "$np" -eq 0 ] || team_settle
+	gui_done team_dropped "$msg"
+}
+
+team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再给、还没定收起来还是留着的账号，在终端里问（没写 all 只问当前工具的：启动账号的菜单之前；
+	# cca team sync、leave 以后问全部的；列表是已经查好的 py team-dropped list）。没有要问的什么都不说；App 的提问会话里不问（App 照 _gui state 账号的
+	# team_dropped 在提示条里问），不能交互时不问（对账时已经说了「要收起来运行 cca team dropped」）。一个账号：收起来 / 留着 / 以后再说；几个：都收起来 /
+	# 都留着 / 逐个选 / 以后再说；默认（直接回车、答案读到头）是以后再说：要去掉账号的默认不去掉。照着做没成不退出（启动账号的路上）。返回 0
+	local out="${2-}" tool key tid tl label name e n=0 i a tab=$'\t'
+	local -a specs labels parks keeps
+	[ -z "$PROMPT_GUI" ] && interactive || return 0
+	[ -n "$out" ] || out=$(py team-dropped list 2>/dev/null) || return 0
+	while IFS=$'\t' read -r tool key tid tl label name; do
+		[ -n "$key" ] || continue
+		[ "${1:-}" = all ] || [ "$tool" = "$TOOL" ] || continue
+		e=${key##*(}
+		specs[n]="${tool}:${e%)}"
+		labels[n]="${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"
+		n=$((n + 1))
+	done <<< "$out"
+	[ "$n" -gt 0 ] || return 0
+	local w_park="从账号表里拿掉，登录还留着（再给回来时不用重新登录）" w_keep="以后算这台设备自己的账号，不再问"
+	local p_park="park${tab}收起来${tab}${w_park}" p_keep="keep${tab}留着${tab}${w_keep}" p_later="later${tab}以后再说${tab}下次再问"
+	say ""
+	team_dropped_head "$n" warn
+	for ((i = 0; i < n; i++)); do say "    ${labels[i]}"; done
+	if [ "$n" -eq 1 ]; then
+		a=$(ask_choice "收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
+	else
+		a=$(ask_choice "这 ${n} 个账号收起来还是留着？" later "opt=park${tab}都收起来${tab}${w_park}" "opt=keep${tab}都留着${tab}${w_keep}" \
+			"opt=each${tab}逐个选" "opt=${p_later}")
+	fi
+	case "$a" in
+		park) parks=("${specs[@]}") ;;
+		keep) keeps=("${specs[@]}") ;;
+		each)
+			for ((i = 0; i < n; i++)); do
+				a=$(ask_choice "${labels[i]}：收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
+				case "$a" in park) parks+=("${specs[i]}") ;; keep) keeps+=("${specs[i]}") ;; esac
+			done ;;
+	esac
+	[ "${#parks[@]}" -eq 0 ] || ( team_dropped park "${parks[@]}" ) || :
+	[ "${#keeps[@]}" -eq 0 ] || ( team_dropped keep "${keeps[@]}" ) || :
+	return 0
+}
+
+team_dropped_head() {   # team_dropped_head 个数 say|warn：列出 Team 不再给、等你定的账号以前的那一句（一个、几个说法不同）
+	local them=这些 it=它们
+	[ "$1" -ne 1 ] || { them=这个; it=它; }
+	"$2" "Team 不再给这台设备下面${them}账号；${it}原本就在这台设备上，所以还留在账号表里："
 }
 
 team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台设备上 Team 给了别名的账号（三种工具的）都改回 Team 给的别名（登录、资料、端口都不变），
@@ -8117,6 +8214,7 @@ team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移
 	else done_msg="已删除「${name}」"; fi
 	okay "$done_msg"
 	team_settle   # 它给的账号收起来
+	team_dropped_ask all   # 这台设备本来就有的、它给过的账号：问收起来还是留着
 	gui_done team_left "${done_msg}${note:+。${note}}"
 }
 

@@ -669,6 +669,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     （`usage_tag(P, "team\0" Team 的编号)`：手机只拿来发回去，launch.md「远程管理」），`name` 是 Team 的名字、`alias` 是它给的别名，`same`：账号表里就是它，`locked`：它锁定了别名
   - `tz`（3.9.3 起；只给能远程管理的手机，只在这个账号能开关时区跟出口时带：PROTOCOL 2.2 的 `can.exit_tz`）：时区跟出口开没开（账号的 `exit_tz`），
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
+  - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定收起来还是留着（PROTOCOL 2.2 账号的 `team_dropped`），`{id, name?}`：`id` 是
+    按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有）。手机的账号页照它问「收起来」「留着」，发远程管理的 `team_park` / `team_keep`
   - `cost`（还没有记录、折合金额关着时没有，`cost_of`）：账号的折合金额（PROTOCOL 2.2 的 `cost`），金额都是美分的整数：
     `{"since","weeks":[…],"week_end","week_hours":[…],"days":[…],"day_end","day_date"?,"sum":[按周, 按天],"average":[…],"average_n":[…],"cache_hit":[…],"hit_tokens",
     "sync"?,"missing"?,"missing_names"?,"tk"?,"req"?,"unpriced"?,"unpriced_models"?,"unpriced_n"?,"models"?,"devices"?}`。

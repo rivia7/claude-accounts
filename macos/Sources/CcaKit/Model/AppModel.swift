@@ -1879,6 +1879,18 @@ final class AppModel {
         runTeam(.teamSync, failureTitle: "同步 Team 的配置失败", success: "已同步", refresh: nil)
     }
 
+    /// Team 不再给、这台 Mac 本来就有、还没定收起来还是留着的账号（账号的 `team_dropped`，cca 3.9.6 起；旧版 cca 没有：空的）：页顶的提示条问
+    var droppedAccounts: [Account] { visibleTools.flatMap { accounts($0) }.filter { $0.teamDropped != nil } }
+
+    /// 收起来（park：从账号表拿掉，登录还留着，Team 再给回来时加回来）还是留着（以后就是这台 Mac 自己的账号，不再问）这几个账号
+    /// （`cca team dropped park|keep 工具:邮箱…`）。开着命令行会话的 cca 先不收，等会话结束（它会说）
+    func resolveDropped(_ list: [Account], park: Bool) {
+        let specs = list.filter { $0.teamDropped != nil }.map { "\($0.tool.rawValue):\($0.email ?? $0.key)" }
+        guard !specs.isEmpty else { return }
+        runTeam(.teamDropped(park: park, accounts: specs), failureTitle: park ? "收起账号失败" : "留下账号失败",
+                success: park ? "已收起" : "已留下", refresh: nil)
+    }
+
     /// 退出一个 Team（cca 先问同意：`consent.team_leave`）。管理员是删除：提问会话（`Handoff.teamDelete`，`consent.team_delete`——先经 SSH 卸掉
     /// 它的同步服务器，登录不了时问密码、卸不掉时问要不要照样删，这台设备上的根密钥跟着没了）
     func leaveTeam(_ t: TeamEntry) {

@@ -74,6 +74,9 @@ struct Acct {
     /// 账号的浏览器和桌面 App 用不用出口所在地的时区（快照里账号的 exit_tz）：能切换的（can.exit_tz：macOS 上的官方账号）才有；
     /// 只给能远程管理的手机（doc_for 写成 tz）
     tz: Option<bool>,
+    /// Team 不再给了、这台电脑本来就有、还没定收起来还是留着（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
+    /// （doc_for 写成 dropped；远程管理的 team_park / team_keep 照它问）
+    dropped: Option<(String, String)>,
 }
 
 /// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
@@ -1294,6 +1297,10 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 name,
                 aliases,
                 tz: a.dict("can").filter(|c| flag(c, "exit_tz")).map(|_| flag(&a, "exit_tz")),
+                dropped: a.dict("team_dropped").and_then(|d| {
+                    let tid = d.str("team").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
+                    Some((tid, text(&d, "name", 64)))
+                }),
             });
         }
     }
@@ -1388,6 +1395,14 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 时区跟出口开没开（远程管理的 exit_tz 照它切换）：同样只给能管理的手机
         if let Some(on) = a.tz.filter(|_| cx.manage) {
             row.set("tz", on);
+        }
+        // Team 不再给、还没定收起来还是留着（远程管理的 team_park / team_keep 照它问）：同样只给能管理的手机；Team 用按配对算的编号
+        if let Some((tid, name)) = a.dropped.as_ref().filter(|_| cx.manage) {
+            let e = dict! { "id" => team_tag(p, tid) };
+            if !name.is_empty() {
+                e.set("name", name.as_str());
+            }
+            row.set("dropped", e);
         }
         list.push(row);
     }
@@ -1969,6 +1984,37 @@ mod tests {
             "按配对算的编号：别的配对、服务器看不出是哪个 Team"
         );
         assert!(managed.get(1).unwrap().as_dict().unwrap().get("team_aliases").is_none(), "没有 Team 给它别名：不写");
+    }
+
+    #[test]
+    fn dropped_only_for_managing_phones() {
+        // Team 不再给、还没定收起来还是留着（快照里账号的 team_dropped）：只给能远程管理的手机；Team 用按配对算的编号，名字读不出来时不写；
+        // 没有编号的不算
+        let tid = "ab".repeat(16);
+        let one_of = |e: &str| {
+            let a = acct(V::None, V::None);
+            a.set("key", e);
+            a.set("id", e);
+            a
+        };
+        let named = one_of("a@example.com");
+        named.set("team_dropped", dict! { "team" => tid.as_str(), "name" => "测试组" });
+        let bare = one_of("b@example.com");
+        bare.set("team_dropped", dict! { "team" => tid.as_str() });
+        let odd = one_of("c@example.com");
+        odd.set("team_dropped", dict! { "team" => "", "name" => "x" });
+        let accts = accts_of(&[named, bare, odd]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(3)).list("accounts").unwrap();
+        assert!(rows(&cx(None)).items().iter().all(|r| r.as_dict().unwrap().get("dropped").is_none()), "不能远程管理的手机：不给");
+        let mut m = cx(None);
+        m.manage = true;
+        let managed = rows(&m);
+        let at = |i: usize| managed.get(i).unwrap().as_dict().unwrap().dict("dropped");
+        let one = |d: Dict| json::dumps(&V::Dict(d), json::Fmt::new().utf8().compact());
+        assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}","name":"测试组"}}"#, team_tag(&P, &tid)));
+        assert_eq!(one(at(1).unwrap()), format!(r#"{{"id":"{}"}}"#, team_tag(&P, &tid)));
+        assert!(at(2).is_none(), "没有编号：不写");
     }
 
     #[test]

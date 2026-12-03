@@ -51,6 +51,7 @@ if fullMode {
     await sharingPageTests()
     await teamModelTests()
     await aliasResetTests()
+    await droppedTests()
     await devicesTests()
     await elsewhereTests()
     remoteProtocolTests()

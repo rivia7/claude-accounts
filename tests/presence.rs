@@ -1344,12 +1344,13 @@ fn identity(t: &mut Ctx) {
     assert_eq!(view(dev, &["--json"], 0, &[]).1["accounts"], list![a.as_str()], "邮箱不分大小写");
     fsx::write(dev.cca.join("codex.json"), dumps(&obj! { "alice@example.com" => "US-A" }));
     let both_tools = obj! { "claude" => obj! { "alice@example.com" => "US-A" }, "codex" => obj! { "alice@example.com" => "US-A" } };
-    dev.set_doc(c.team(), &c.doc(&obj! { "accounts" => both_tools }));
+    dev.set_doc(c.team(), &c.doc(&obj! { "accounts" => both_tools.clone() }));
     let asked = view(dev, &["--json"], 0, &[("CCA_TOOL", "codex")]).1;
     let x = only(&asked["accounts"]).str().to_string();
     assert_ne!(a, x, "Claude 账号和 Codex 账号不撞");
     assert_eq!(x, spec::aid_of(c.salt(), "codex", "alice@example.com"));
-    dev.set_doc(c.team(), &c.doc(&obj! { "salt" => "11".repeat(16) }));
+    // 换盐的这一版照旧给两个工具（不给 Codex 的 alice 的话它是这台设备本来就有的：说一声「不再给」，3.9.6 起）
+    dev.set_doc(c.team(), &c.doc(&obj! { "salt" => "11".repeat(16), "accounts" => both_tools }));
     let asked = view(dev, &["--json"], 0, &[]).1;
     let y = only(&asked["accounts"]).str().to_string();
     assert_ne!(a, y, "换了盐就认不出");

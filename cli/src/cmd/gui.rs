@@ -17,7 +17,7 @@ use super::usage::{parse_ts, usage_cached, usage_entry, usage_row, usage_weeks_g
 use super::{arg, arity, Cmd};
 use crate::cmd::secrets::{kc_hints, kc_list, kc_slot, py_in};
 use crate::core::base::{sh, CCA_HOME, CFG, FIRST_PORT, HINT_RE, NOTICES, RO, RO_BAD};
-use crate::core::ctx::{cfg_save, ctx, pool_size, reconcile_all};
+use crate::core::ctx::{cfg_save, ctx, pool_size, reconcile_all, team_dropped_open};
 use crate::core::model::{
     acct_id, adir, api_host, cfg_fill, cfg_load, is_api, key_hint, label_of, name_of, node_of, parse_key, pool, secret_ok,
 };
@@ -618,6 +618,15 @@ fn gui_account(
     // （键里的邮箱碰巧和 Team 给的一样也不算：Team 的配置只管官方账号）
     if let Some(tid) = src.str(&lower).filter(|_| !api) {
         d.set("team", &*tid);
+    }
+    // Team 不再给了、这台设备本来就有的账号，还没定收起来还是留着（3.9.6 起，ctx.rs 的 team_drop）：{team: 编号, name: Team 的名字}
+    // （名字读不出来——退出了那个 Team——时不写 name）；App 问收起来还是留着（cca team dropped park|keep）。定了的、别的账号没有这一项
+    if let Some(dr) = team_dropped_open(&tool.state(c, false)).dict(&acct_id(k, tool)).filter(|_| !api) {
+        let e = dict! { "team" => dr.at("team") };
+        if dr.str("name").is_some_and(|n| !n.is_empty()) {
+            e.set("name", dr.at("name"));
+        }
+        d.set("team_dropped", e);
     }
     Ok(d)
 }

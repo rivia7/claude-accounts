@@ -610,6 +610,23 @@ do {
           && row(1)?.exitTz == nil && row("on")?.exitTz == nil && row(NSNull())?.exitTz == nil,
           "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）")
 }
+// Team 不再给、还没定收起来还是留着：MANAGE（cca team dropped park|keep），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
+check(mp(.teamDropped(account: macc, park: true)) == #"{"v":1,"op":"team_park","a":"0011223344556677"}"#
+      && mp(.teamDropped(account: macc, park: false)) == #"{"v":1,"op":"team_keep","a":"0011223344556677"}"#
+      && mp(.teamDropped(account: "8899AABBCCDDEEFF", park: true)) == nil && mp(.teamDropped(account: "x", park: false)) == nil,
+      "MANAGE：Team 不再给的账号收起来、留着（编号不对的不发）")
+do {
+    let row = { (d: Any?) -> AccountStatus? in
+        var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+        if let d { j["dropped"] = d }
+        return AccountStatus(json: j)
+    }
+    check(row(["id": "1234567890abcdef", "name": " 书房\u{7}组 "])?.dropped == AccountDropped(id: "1234567890abcdef", name: "书房组")
+          && row(["id": "1234567890abcdef"])?.dropped == AccountDropped(id: "1234567890abcdef")
+          && row(["id": "1234567890ABCDEF"])?.dropped == nil && row(["name": "x"])?.dropped == nil && row(true)?.dropped == nil
+          && row(nil)?.dropped == nil,
+          "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil）；没有、样子不对的是 nil")
+}
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")
 check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true}"#)) == .done(text: ""), "MANAGED：做了")

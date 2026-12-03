@@ -163,6 +163,9 @@ enum CcaCommand: Sendable, Hashable {
     /// 照文件整份换掉这个 Team 的配置（`cca team import <Team> <文件>`）：要同意（team_config，范围是 Team 的编号和文件的摘要；要去掉账号时默认不同意），
     /// 换好以后发布、账号表照它对一遍
     case teamImport(team: String, path: String)
+    /// Team 不再给、这台设备本来就有的账号收起来还是留着（`cca team dropped park|keep 工具:邮箱…`，cca 3.9.6 起，PROTOCOL 4.14）：账号的
+    /// `team_dropped` 不是 nil 才有。收起来：从账号表拿掉（登录还留着，Team 再给回来时加回来），可能同步路由器；留着：以后不再问
+    case teamDropped(park: Bool, accounts: [String])
 
     var tool: ToolID? {
         switch self {
@@ -171,7 +174,7 @@ enum CcaCommand: Sendable, Hashable {
              .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport: return nil
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped: return nil
         }
     }
 
@@ -184,7 +187,7 @@ enum CcaCommand: Sendable, Hashable {
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport: return nil
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped: return nil
         }
     }
 
@@ -277,6 +280,7 @@ enum CcaCommand: Sendable, Hashable {
             return ["team", "forwarder", team] + (account.map { [$0] } ?? []) + (domains.isEmpty ? ["off"] : domains)
         case .teamMailOff(let team, let account): return ["team", "mail", team, account, "off"]
         case .teamPasswordOff(let team, let tool, let email): return ["team", "password", team, "\(tool.rawValue):\(email)", "off"]
+        case .teamDropped(let park, let accounts): return ["team", "dropped", park ? "park" : "keep"] + accounts
         case .teamExport(let team, let path): return ["team", "export", team, path, "--force"]
         case .teamImport(let team, let path): return ["team", "import", team, path]
         }
@@ -310,7 +314,7 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteLaunch, .remoteManage: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）
         case .remoteStart: return 100   // 问服务器、进启动器、等它回话（最多 25 秒），再等新会话登记好（最多 45 秒）
         case .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename: return 60   // 问 Team 的服务器，发布配置（设备多时分几次存）
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff: return 180   // 改完账号表马上照它对一遍，可能同步路由器
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamDropped: return 180   // 改完账号表马上照它对一遍，可能同步路由器
         case .teamExport: return 30   // 只读管理员这边的配置、写一个文件
         case .teamImport: return 240   // 新的节点定义先拿内核校验（可能要先下载内核），再发布、对账号表
         }
@@ -326,7 +330,7 @@ enum CcaCommand: Sendable, Hashable {
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff, .exitTz,
              .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return false
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport: return true   // 改账号表、同步路由器：半路杀掉会留下一半
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped: return true   // 改账号表、同步路由器：半路杀掉会留下一半
         }
     }
 
@@ -355,7 +359,7 @@ enum CcaCommand: Sendable, Hashable {
             return "remote"   // 改配对表、开关、模板、结束会话、改名：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport: return "router-sync"   // 账号表跟着变，可能同步路由器：和同步路由器排队
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped: return "router-sync"   // 账号表跟着变，可能同步路由器：和同步路由器排队
         }
     }
 }

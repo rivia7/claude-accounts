@@ -1,8 +1,7 @@
 //! 恢复默认别名（`cca [codex|agy] rename 账号 --team [Team]`、`cca team reset-aliases [Team]`；App 里账号的「恢复默认别名」、「共享与同步」的
 //! 「恢复默认别名…」）：账号改回 Team 给的别名，记下用的是哪个 Team 的，以后跟着它改。记在工具状态的 team_alias 里那个账号的一项
 //! （{"a": 账号表里的别名, "t": Team 给的, "tid": 选的 Team}，见 policy.rs 的 team_names）：有 tid 的照这个 Team 补、跟、认锁定
-//! （在几个 Team 里的不再照加入的先后），这台设备是它的管理员也跟；这台设备上自己改了别名（cca rename）这一项就去掉了，又照加入的先后、
-//! 管理员的 Team 给的不跟。在几个 Team 里的问哪一个是 bash 的事（ask_choice 的 alias.team、alias.team_all）。
+//! （在几个 Team 里的不再照加入的先后）；这台设备上自己改了别名（cca rename）这一项就去掉了，又照加入的先后。在几个 Team 里的问哪一个是 bash 的事（ask_choice 的 alias.team、alias.team_all）。
 //! 远程管理（手机上的「恢复默认别名…」，remote/ops.rs）只改这台手机看得到的账号：teams、plan、all 后面带上那台服务器（Team 的编号），只算会话经它中转的
 
 use super::table::need;

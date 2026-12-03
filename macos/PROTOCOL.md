@@ -250,6 +250,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   （先加入的那个锁定了别名时只有它；这台设备是管理员的 Team 给的也在里面）。`locked` 只在是 true 时有：那个 Team 的管理员锁定了别名（选了它以后这台设备上改不了，cca 问用哪个时也这样说）。没有 Team 给它别名（第三方 API 账号、键里没有邮箱的也是）时是 `[]`，
   App 不给「恢复默认别名」；只有一个时 App 带着它的 `team` 直接运行 `cca [codex|agy] rename KEY --team <编号>`，几个时走提问会话（`alias.team`，4.4）。
   别名已经是其中一个的也照样给（再点一次是「以后跟着它改」）。没有这个字段（旧版 cca）当作 `[]`。
+- `team_dropped`（3.9.6 起）：Team 不再给这台设备、这台设备本来就有的账号（不是 Team 加进来的，像加入 Team 以前就在账号表里的：Team 加进来的照旧自动收起来，`team_parked`），
+  还没定收起来还是留着：`{team: Team 的编号, name: Team 的名字}`（名字读不出来——退出了那个 Team——时没有 `name`）。App 在页顶的提示条里问「收起来」「留着」，
+  照着运行 `cca team dropped park|keep 工具:邮箱…`（4.14）。定过了（留着）、Team 又给回来了、第三方 API 账号**没有这一项**；旧版 cca 也没有。
 - `is_last`：上次在命令行里用的账号。
 - `hub`：这个账号的设备统计、记下的 API key、折合金额经哪台服务器和别的设备同步（`config.hubs[].kind`）：`team`（某个 Team 的同步服务器：
   这个 Team 给这台设备的账号，4.14；是哪个 Team 看账号的 `team`）| null（不同步：这台设备自己的账号——要在几台设备之间同步，建一个 Team
@@ -548,7 +551,11 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 3.8.8 起还有 `{"code": "nodes_pruned", "node"}`：没有配置路由器、在外面走内置代理的设备上，可选节点里这台设备上没有定义、也没有账号在用的节点去掉（多半是 Team 以前给过、
 后来不给了的；不是照 Team 的配置改的，只是对账时一起说）。Team 不再给这台设备的账号还有两种（以前的 cca 就有，3.8.8 才写进这里）：
 `{"code": "team_parked", "tool", "key"}`（Team 加进来的账号收起来：从账号表去掉，登录目录和钥匙串留着，再给回来时照原来的键加回去）、
-`{"code": "team_busy", "tool", "key"}`（要收起来的账号还开着命令行会话：先不收，会话结束后的下一条命令再收）。
+`{"code": "team_busy", "tool", "key"}`（要收起来的账号还开着命令行会话：先不收，会话结束后的下一条命令再收）；3.9.6 起还有
+`{"code": "team_dropped", "tool", "key", "team", "team_name"}`（Team 不再给的账号是这台设备本来就有的：留在账号表里，等用户定收起来还是留着，账号的 `team_dropped`；
+`team` 是 Team 的编号，`team_name` 是它的名字，读不出来时是空的）、
+`{"code": "team_sorted", "tool"}`（Team 的账号列表变了——加了、去掉了、换了先后——，这个工具的账号表里 Team 给的账号照它重新排先后：排在一起、照 Team 的先后，
+这台设备自己的账号位置不动；账号表的先后变了，端口、路由器、启动器的颜色照旧不变，`base_order`。Team 的列表不变时不再排：用户自己调过的先后留着）。
 名字里的 `policy` 是以前维护者的映射（3.6.0 去掉了）留下的叫法，没有改。
 
 `cost_total`（顶层，折合金额页的页头）：所有账号的折合金额加起来。config.json 里写了 `"cost": false`、没有 Claude、Codex、Antigravity 的官方账号时为 null
@@ -970,7 +977,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度，用�
 ### 4.1 事件文件
 
 运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
-`key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases`、`cost hook on|off`、`cost line on|off`、`cost review`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
+`key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
 cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；写不了也不影响命令本身。cca 的退出码、stderr 和不设时完全一样。
 提问会话另有 `ask` 事件（见 4.6）。
 
@@ -983,7 +990,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped park|keep`：Team 不再给的账号收起来了、留着了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -1259,6 +1266,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] tz 账号 on\|off` | 账号页「网络出口」一节和账号菜单里的「时区跟出口」（要 `can.exit_tz`） | 无交互命令（4.4a）；`result` 的 `exit_tz` |
 | `[codex\|agy] rename KEY --team [Team]` | 账号页「…」、右键菜单的「恢复默认别名」，改别名弹层里的「恢复默认别名」（账号的 `team_aliases` 不是空的才有） | 只有一个 Team 给了它别名时带着它的编号，无交互命令；几个时提问会话（`alias.team`）；做完 `result` 的 `alias_reset`，带 `key`（4.4） |
 | `team reset-aliases` | 「共享与同步」页 Team 那一块的「恢复默认别名…」（有账号的 `team_aliases` 不是空的时才有） | 提问会话（`alias.team_all`、`alias.reset_all`）；做完 `result` 的 `alias_reset`（4.14） |
+| `team dropped park\|keep 工具:邮箱…` | 页顶的提示条「「Team 的名字」不再提供 …」的「收起来」「留着」，几个账号时「逐个选」的菜单（有账号带着 `team_dropped` 时才有） | 无交互命令，跑完为止；做完 `result` 的 `team_dropped`（4.14） |
 | `[codex] reorder` | 拖动账号、置顶 | 无交互命令（4.7） |
 | `[codex] devices KEY --json` | 账号页的「设备」（看得见时每分钟一次、「刷新」） | 无交互命令（3.4） |
 | `[codex\|agy] devices --json` | 总览：别的设备上在用的账号（每 2 分钟，看不见时 10 分钟；3.6.16 起） | 无交互命令（3.4） |
@@ -1420,11 +1428,13 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 - **改别名**（`cca team alias <Team> <工具:邮箱> <新别名>`，3.5.3-beta.5 起；3.5.3-beta.6 起别名按工具记，写 `工具:邮箱` 只改这个工具里的，
   只写邮箱改它在的每个工具里的——App 写 `工具:邮箱`）：改完发布，跑完为止（和 `map` 一样）。别名不合规、同一个工具里别的账号已经叫它是
   `team_alias`，Team 里没有这个账号是 `team_no_account`。没起过别名的账号管理员这边默认编成「Team 的名字-1」「Team 的名字-2」……（各工具各编各的，
-  各自的第一个账号都是 1 号；3.7.10 及以前是 `team-1`、`team-2`……，下次发布时换过来；`team-数字` 不能写，也是 `team_alias`；改了 Team 的名字，
-  默认编的跟着换成新名字的）；各台设备上照 Team 给的用着的跟着改（`notices` 的 `policy_alias`），自己改过的、管理员自己这台的账号表不动。
+  3.9.6 起照它在这个工具的账号列表里排第几编号：去掉、插进账号后面的跟着重新编号，不再有空着的号；3.9.5 及以前用过的号不再用，下次改配置时照位置重编；
+  3.7.10 及以前是 `team-1`、`team-2`……；改了 Team 的名字，默认编的跟着换成新名字的）。写成「Team 的名字-数字」的样子时只能是它的位置编出来的那个
+  （写别的号是 `team_alias`：会和照位置编的撞），`team-数字` 也不能写。各台设备上照 Team 给的用着的跟着改（`notices` 的 `policy_alias`），自己改过的不动；
+  3.9.6 起管理员自己这台也跟着 Team 给的别名改（以前不动）。
 - **锁定别名**（`cca team alias <Team> --lock | --unlock`，3.5.3-beta.7 起）：改完发布，跑完为止（和 `alias` 一样）。锁定了：各台设备上这个 Team
   给的账号照 Team 给的别名用，自己改过的换回来（`notices` 的 `policy_alias`），`cca rename` 改不了（账号的 `alias_locked`，失败的原因 `alias_locked`）；
-  管理员自己这台的账号表照旧不动。管理员照样能改别名（`cca team alias`），各台设备跟着换。解开以后又能自己改，现在用着的不变。
+  管理员自己这台的账号表照旧跟着 Team 给的别名（3.9.6 起，没锁定时也跟），不锁：还能自己改。管理员照样能改别名（`cca team alias`），各台设备跟着换。解开以后又能自己改，现在用着的不变。
   旧版本的 cca 不认得锁定：照没锁定的用，更新以后才换。一个账号在几个 Team 里时只有这台设备照的那个 Team 的锁定算数（没选过是先加入的那个；
   先加入的那个锁定了，选过别的也换回它给的）。
 - **恢复默认别名**（`cca team reset-aliases [Team]`，3.8.6 起；成员、管理员的设备都能用）：这台设备上 Team 给了别名的账号（三种工具的）都改回
@@ -1436,6 +1446,12 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
   只改一个账号：`rename KEY --team`（4.4）。旧版 cca 没有这条命令：App 只在有账号带着 `team_aliases`（2.2）时给这个按钮。
   不能交互时（手机上的远程管理）不问 `alias.reset_all`，改发同意 `alias_reset`（4.2，范围是要改的那张单子的编号）；`--hub <Team 编号>` 只算会话经这个 Team 的服务器
   中转的账号（远程管理用，App 不带）。
+- **Team 不再给的账号**（`cca team dropped [park|keep all|工具:邮箱…]`，3.9.6 起；成员、管理员的设备都能用）：Team 不再给这台设备、这台设备本来就有的账号
+  （账号的 `team_dropped`，2.2）收起来（`park`：从账号表去掉，登录目录和钥匙串留着，Team 再给回来时照原来的键加回去，和 Team 加进来的账号一样；还开着命令行会话的
+  先不收，会话结束后的下一条命令再收）还是留着（`keep`：以后就是这台设备自己的账号，不再问）。写 `all` 是所有还没定的，`工具:邮箱`（工具是 `claude`、`codex`、`agy`）
+  是其中几个；不是还没定的账号是 `fail` 的 `team_no_account`（什么都没改），写法不对是 `team_usage`。收起来了跟着同步路由器、改启动器（像 `team sync`）。
+  做完 `result` 的 `team_dropped`（`message` 说收了几个、几个开着会话等结束再收、留着几个）。不写参数是在终端里列出来问（`cca team sync`、`team leave` 以后、
+  终端里选账号以前也问；App、手机上不问：App 照 `team_dropped` 在提示条里问，手机经远程管理请电脑做）。旧版 cca 没有这条命令：App 只在有账号带着 `team_dropped` 时给提示条。
 - **导出、导入、修改配置**（`hello.team_config`，3.6.14 起；管理员）：`cca team export <Team> <文件> [--force]` 把这个 Team 的配置（账号走哪个节点、
   别名、锁定别名、安装客户端用的节点、信任的转发中转（3.7.11 起：`mail_forwarders`，没设不写；3.8.0 起单独给账号的写在那个账号里，也叫 `mail_forwarders`；按邮箱记，同一个邮箱的几种账号写在其中一处就行，写了几处要写得一样，不一样时导入是 `team_file`）、给账号设的收登录邮件的 Gmail（3.8.2 起：最外层的 `verify_inboxes` 是收件邮箱 → 应用专用密码，一个邮箱写一次，账号里的 `verify_inbox` 是它用哪个，用它自己的邮箱收的不写，这时文件的 `version` 是 2；3.8.0、3.8.1 导出的 version 1 写在账号里，`gmail` 和 `gmail_password`，照样能导入；没设不写）、节点的定义；设备和各台设备能用哪些账号不在里面）写成一个 JSON 文件（只给自己读写：节点的定义、应用专用密码都是密钥），
   成了 `result` 的 `team_exported`；文件已经有了、没写 `--force` 是 `fail` 的 `team_file`（App 的保存面板问过覆盖，所以总是带 `--force`）。

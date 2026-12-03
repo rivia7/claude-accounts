@@ -1372,6 +1372,42 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     );
     assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
     gap();
+    // Team 不再给、那台机器本来就有、还没定收起来还是留着的账号（快照里账号的 team_dropped；这里直接写进 Codex 的 bob 的状态，哪个 Team 都没给它）：
+    // 账号的状态里带着 dropped（能远程管理的手机才有：Team 是按配对算的编号、名字），手机说收起来 / 留着，那台机器运行 cca team dropped park|keep 工具:邮箱
+    let bob_dir = kit::sandbox::ident("bob@example.com");
+    a.config_edit(|c| {
+        let rec = obj! { &bob_dir => obj! { "team" => fx.team.id.as_str(), "name" => "测试组" } };
+        match c.get_mut("codex").and_then(|x| x.as_obj_mut()) {
+            Some(cx) => {
+                cx.insert("team_dropped", rec);
+            }
+            None => {
+                c.insert("codex", obj! { "team_dropped" => rec });
+            }
+        }
+    });
+    relay::publish(&a);
+    let row = wait_for("账号的状态里有 dropped", secs(30), || {
+        g.rows().into_iter().find(|r| {
+            r["pid"].str() == pid
+                && r.get("sid").is_none()
+                && r["status"]["accounts"].list().iter().any(|x| x["dropped"].as_obj().is_some())
+        })
+    });
+    let st = &row["status"];
+    let dropped: Vec<&Value> = st["accounts"].list().iter().filter(|x| x["dropped"].as_obj().is_some()).collect();
+    assert_eq!(dropped.len(), 1, "只有 bob：{st}");
+    assert_eq!(dropped[0]["id"].str(), bob, "{st}");
+    assert_eq!((dropped[0]["dropped"]["name"].str(), dropped[0]["dropped"]["id"].str().len()), ("测试组", 16), "{st}");
+    assert!(!st.compact().contains(&fx.team.id), "不给 Team 的编号：{st}");
+    let r = g.run(&["manage", &pid, "team_park", &bob]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("team dropped park codex:bob@example.com |grant= |"), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "team_keep", &bob]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("team dropped keep codex:bob@example.com |grant= |"), "{}", said());
+    gap();
     // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
     a.ok(&["remote-allow", &pid, "manage", "off"]);
     let _ = wait_for("说明里没有 m 了", secs(30), || {

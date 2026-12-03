@@ -99,7 +99,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "net": netJSON(a.net), "why": ["app": a.whyApp ?? NSNull(), "cli": a.whyCLI ?? NSNull()] as [String: Any], "model": a.model ?? NSNull(),
                 "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull(),
                 "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] },
-                "tz": a.exitTz ?? NSNull()]
+                "tz": a.exitTz ?? NSNull(),
+                "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull()] as [String: Any] } ?? NSNull()]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
         l.map { x -> [Any] in
@@ -385,10 +386,11 @@ case "manage":
     case "reorder": op = rest.count >= 2 ? .reorder(tool: rest[0], order: Array(rest[1...])) : nil
     case "reset": op = rest.first.map { .reset(account: $0, granted: rest.contains("--granted")) }
     case "exit_tz": op = rest.count >= 2 && ["on", "off"].contains(rest[1]) ? .exitTz(account: rest[0], on: rest[1] == "on") : nil
+    case "team_park", "team_keep": op = rest.first.map { .teamDropped(account: $0, park: args[2] == "team_park") }
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_park|team_keep …")
         exit(64)
     }
     Task {

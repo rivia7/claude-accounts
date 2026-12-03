@@ -547,6 +547,7 @@ enum Texts {
         case .costReview: return "更换自动审查的等效模型"
         case .rename: return "改别名"
         case .teamAlias, .teamAliasAll: return "恢复默认别名"
+        case .teamDropped(_, let park): return park ? "收起账号" : "留下账号"
         case .reorder: return "调整顺序"
         case .reset: return "重置额度"
         case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
@@ -578,6 +579,9 @@ enum Texts {
                 : "\(who)的别名改回了「\(t.name)」给的「\(t.alias)」：登录、资料和端口都不变，以后跟着这个 Team 改"
         case .teamAliasAll:
             return "「\(machine)」：" + (nonEmpty(text) ?? "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
+        case .teamDropped(_, let park):
+            // cca 说的那句（收起了、还开着命令行会话先不收、留下了）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? (park ? "已收起\(who)，登录还留着，再给回来时不用重新登录" : "已留下\(who)，以后算这台电脑自己的账号"))
         case .reorder: return "已调整「\(machine)」上账号的顺序"
         case .reset: return "已重置\(who)的额度（用量本来不需要重置时不扣次数），稍后更新"
         case .exitTz(_, let on):
@@ -599,7 +603,9 @@ enum Texts {
             return "电脑不允许这台手机远程管理。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许远程管理」（或在终端运行 cca remote allow 手机名称 manage on）"
         case "rate": return "操作太频繁，请稍后再试"
         case "running": return "电脑上还有一项操作没有完成，请稍后再试"
-        case "no_account": return "电脑上已没有这个账号，列表已刷新"
+        case "no_account":
+            if case .teamDropped = op { return "这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新" }
+            return "电脑上已没有这个账号，列表已刷新"
         case "changed":
             if case .teamAliasAll = op { return "电脑上的账号有变化，列表已刷新，请重新选择" }
             return "电脑上的账号有变化，列表已刷新，请重新调整"
@@ -631,6 +637,13 @@ enum Texts {
         }
     }
 
+    /// 账号页「Team 不再给」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题和说明
+    static func droppedTitle(_ d: AccountDropped) -> String {
+        (d.name.map { "「\($0)」" } ?? "Team ") + "不再提供这个账号"
+    }
+
+    static let droppedNote = "它原本就在这台电脑上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；留着就算这台电脑自己的账号，以后不再问。"
+
     /// 「恢复默认别名」：只有一个 Team 给了别名时那一项下面的一行（改回谁给的什么）
     static func teamAliasOne(_ t: AccountTeamAlias) -> String {
         "「\(t.name)」给的 \(t.alias)" + (t.same ? "（现在用的就是它）" : "") + (t.locked ? "，管理员锁定了别名" : "")
@@ -657,5 +670,5 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、收起或留下 Team 不再给的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

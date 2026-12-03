@@ -785,7 +785,7 @@ final class AppModel {
         let id: String?
         switch op {
         case .usage(_, let a): id = a
-        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _): id = a
+        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _): id = a
         case .cost, .remote, .reorder, .teamAliasAll, .costLine, .costReview: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
