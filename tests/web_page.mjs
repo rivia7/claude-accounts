@@ -140,6 +140,19 @@ try {
   await page('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await until(`document.querySelector('.xterm-rows').innerText.includes('<你好，手机>')`, 15, '敲的字回来');
   step('typed');
+  // 中文的标点不把后面的字挤歪：「<你好，手机>」里 < 到 > 正好 11 格（全角的字、标点各两格）。Chrome 默认把挨着的全角标点挤成半个字宽，
+  // xterm.js 量字宽时就量歪了，画出来的逗号多占小半个字（app.css 的 text-spacing-trim 管着）
+  result.cjk = await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.xterm-rows > div')].find((r) => r.textContent.includes('<你好，手机>'));
+    const at = [];
+    const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) for (let i = 0; i < n.data.length; i++) at.push([n, i]);
+    const k = at.map(([n, i]) => n.data[i]).join('').indexOf('<你好，手机>');
+    const box = ([n, i]) => { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); return r.getBoundingClientRect(); };
+    const lt = box(at[k]);
+    return [box(at[k + 6]).left - lt.left, lt.width];
+  })()`);
+  if (Math.abs(result.cjk[0] - 11 * result.cjk[1]) > 1) throw new Error('中文标点后面的字错开了：' + JSON.stringify(result.cjk));
   // 剪贴板：会话里的程序写剪贴板（OSC 52，假客户端的 clip）时刚敲过键：放进这台设备的剪贴板；用鼠标选中的字马上放进去（选中即复制）。
   // 真的剪贴板在无头的 Chrome 里要授权：换成记下写了什么的替身
   await evaluate(`(() => { window.__clip = []; Object.defineProperty(navigator, 'clipboard', { configurable: true,

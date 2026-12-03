@@ -429,6 +429,9 @@ h3 {
 
 .screen .xterm {
   height: 100%;
+  /* 不挤全角标点：Chrome 123 起默认把挨着的全角标点挤成半个字宽（text-spacing-trim），xterm.js 一连量 32 个同样的字算字宽，量到的标点
+     只有半个字宽，画的时候照它补的字距就多了：一行里有中文的冒号、逗号、句号就往右错开（tests/web_page.mjs 量着） */
+  text-spacing-trim: space-all;
 }
 
 .screen .xterm-viewport {
