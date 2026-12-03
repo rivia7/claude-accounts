@@ -2,8 +2,15 @@
 <!-- 要的权限、对外开放的界面都写在 tests/android_kit.rs 的表里，说清楚为什么（加一项两边一起加） -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 连配对的电脑所在的服务器 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 扫电脑上的配对二维码（只在配对那一页、用的时候才问）；没有相机的设备照样装得上，用「粘贴」 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+
     <!-- 不备份、换机不迁移（data_extraction_rules.xml）：配对的密钥在 Android 的密钥库里，带不到别的机器上；不走明文的 HTTP -->
     <application
+        android:name=".CcaApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -11,13 +18,22 @@
         android:theme="@style/Theme.Cca"
         android:usesCleartextTraffic="false">
 
+        <!-- singleTask：已经开着时再点配对链接，送到这一个（onNewIntent） -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 配对链接（cca-remote://pair?…，系统相机扫的、在别处点的）：打开后先问一句再配 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="cca-remote" android:host="pair" />
             </intent-filter>
         </activity>
     </application>

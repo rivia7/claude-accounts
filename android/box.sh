@@ -7,10 +7,14 @@
 #
 # 用法：bash android/box.sh 命令
 #   test                  整套：build，再 shots
-#   build [任务…]          同步源码、编；默认是单元测试、guest、调试版的 APK（:kit:test :guest:installDist :app:assembleDebug）
-#   shots [api37|api26…]   在模拟器里开 App 截图（默认两台都截：api37 浅色、深色、系统画的图标，api26 浅色），放进 android/build/shots/
+#   build [任务…]          同步源码、编；默认是两边的单元测试、guest、调试版的 APK
+#                         （:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug）
+#   shots [api37|api26…]   在模拟器里开 App：先让 App 把密钥库自己试一遍（不过就停），再截图（演示的数据，调试版的 TestDriver 摆好
+#                         每一页；api37 浅色的每一页、深色的几页、系统画的图标，api26 浅色的几页），放进 android/build/shots/；
+#                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停
 #   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
-#                         （musl），连同源码送过去；那头编 guest，在容器里跑 suite 的 android_kit。结果、日志拿回 android/build/e2e/
+#                         （musl），连同源码送过去；那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的容器里跑 suite 的
+#                         android_kit（in_the_emulator 开真的 App）。结果、日志、截图拿回 android/build/e2e/
 #   gradle 参数…           同步源码，在容器里跑一次 gradle
 #   deps                  重新生成依赖的校验和 gradle/verification-metadata.xml（换了依赖的版本以后），拿回仓库
 #   image                 照 docker/Dockerfile 建镜像（名字跟着它的摘要变，有了就不建，以前的删掉）
@@ -23,6 +27,7 @@ EMU=cca-android-emu           # 模拟器的容器
 GRADLE_VOL=cca-android-gradle # Gradle 的缓存：下载的依赖、编译的缓存
 AVD_VOL=cca-android-avd       # 模拟器的设备（api37、api26）和调试版签名的钥匙（镜像里的 ANDROID_USER_HOME）
 PKG=com.cca.remote
+TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) # build 默认编的、deps 照着记校验和的
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
@@ -189,9 +194,9 @@ run_gradle() { # run_gradle 参数…：在一个临时容器里跑 gradle（工
 		-v "$SRC":/work -w /work/android "$IMAGE" gradle --no-daemon --console=plain "$@" </dev/null
 }
 
-tests_seen() { # 单元测试的结果（一个类一个 XML）加起来
+tests_seen() { # 单元测试的结果（一个类一个 XML；:kit 的在 test/，:app 的在 testDebugUnitTest/）加起来
 	local f n=0 bad=0 skip=0 t s fl e
-	for f in "$SRC"/android/*/build/test-results/test/*.xml; do
+	for f in "$SRC"/android/*/build/test-results/*/*.xml; do
 		[ -f "$f" ] || continue
 		read -r t s fl e <<<"$(sed -n 's/.*<testsuite [^>]*tests="\([0-9]*\)" skipped="\([0-9]*\)" failures="\([0-9]*\)" errors="\([0-9]*\)".*/\1 \2 \3 \4/p' "$f" | head -n 1)"
 		n=$((n + ${t:-0}))
@@ -202,22 +207,30 @@ tests_seen() { # 单元测试的结果（一个类一个 XML）加起来
 }
 
 build() { # build [任务…]
-	local log=$LOGS/build.log rc=0
-	[ $# -gt 0 ] || set -- :kit:test :guest:installDist :app:assembleDebug
+	local log=$LOGS/build.log rc=0 t tested=
+	[ $# -gt 0 ] || set -- "${TASKS[@]}"
+	# 这次跑了单元测试才说几个过了（测试的结果是上一次留下的那些 XML：没跑的话说的是以前的）
+	for t in "$@"; do
+		case $t in *:test | *UnitTest) tested=1 ;; esac
+	done
 	run_gradle "$@" >"$log" 2>&1 || rc=$?
 	if [ "$rc" -ne 0 ]; then
 		grep -E '^e: ' "$log" | head -n 20 >&2 || true
 		tail -n 30 "$log" >&2
 		die "没编过（整份日志在测试机的 ${log}）"
 	fi
-	say "编好了：${*}；单元测试 $(tests_seen)"
+	if [ -n "$tested" ]; then
+		say "编好了：${*}；单元测试 $(tests_seen)"
+	else
+		say "编好了：${*}"
+	fi
 }
 
 deps() { # 重新生成依赖的校验和：删掉旧的，真的编一遍（不用配置缓存、编译缓存：每样都真的解析一遍），记下用到的每个文件
 	local log=$LOGS/deps.log meta=$SRC/android/gradle/verification-metadata.xml
 	rm -f "$meta"
 	run_gradle --write-verification-metadata sha256 --no-configuration-cache --no-build-cache --rerun-tasks \
-		:kit:test :guest:installDist :app:assembleDebug >"$log" 2>&1 || {
+		"${TASKS[@]}" >"$log" 2>&1 || {
 		tail -n 30 "$log" >&2
 		die "没生成出来（日志在测试机的 ${log}）"
 	}
@@ -275,29 +288,147 @@ quiet() { # 截图前：关掉动画；状态栏换成演示模式（9:41、信�
 
 shot() { emu exec-out screencap -p >"$OUT/shots/$1.png"; } # shot 名字：截一张，存成 out/shots/名字.png
 
-open_app() { # 从头开 App（先停掉），等它画好
+RUN=0 # app 每开一次加一：App 先说 run 这个数，said 从那一句往后认（不靠清掉 logcat：logcat -c 时不时清不掉）
+
+app() { # app [am start 的参数…]：从头开 App（先停掉），可以带调试版 TestDriver 认的参数（app/src/debug/kotlin/com/cca/remote/
+	# TestDriver.kt：--ez demo true 进演示模式，--es screen 哪一页……；参数里别有空格），等它画好
+	RUN=$((RUN + 1))
 	emu shell am force-stop "$PKG" >/dev/null
-	emu shell am start -W -n "$PKG/.MainActivity" >/dev/null
+	emu shell am start -W -n "$PKG/.MainActivity" --es run "$RUN" "$@" >/dev/null
 	sleep 2
 }
 
-shots_on() { # shots_on 设备：开这台模拟器、装上 APK、截这台要的几张，关掉
-	emu_up "$1"
+again() { # again [am start 的参数…]：不停掉 App 再开一次（singleTask：交给开着的那一个），App 里的状态（演示模式、排过的先后）还在
+	RUN=$((RUN + 1))
+	emu shell am start -W -n "$PKG/.MainActivity" --es run "$RUN" "$@" >/dev/null
+	sleep 1
+}
+
+said() { # said 开头 秒：等这一次开的 App 在 logcat 里说以它开头的一句（TestDriver 的标签 cca-test），说了就打出那一句；没等到回 1
+	local i line
+	for ((i = 0; i < $2 * 2; i++)); do
+		line=$(emu logcat -d -v raw -s cca-test:I | tr -d '\r' | awk -v m="run $RUN" '$0 == m { on = 1; next } on' | grep -m 1 "^$1" || true)
+		if [ -n "$line" ]; then
+			printf '%s\n' "$line"
+			return 0
+		fi
+		sleep 0.5
+	done
+	return 1
+}
+
+store_check() { # store_check 设备：Android 的密钥库、封好的密钥文件在这台上自己试一遍（TestDriver 的 storeTest），没过就停
+	local r
+	app --es selftest store
+	r=$(said 'selftest ' 30) || die "${1}：App 没说密钥库试得怎么样"
+	[ "$r" = "selftest store ok" ] || die "${1}：密钥库没试过（${r}）"
+	say "${1}：密钥库试过了"
+}
+
+rows() { # 会话列表里各行的位置（uiautomator 看到的 testTag session，从上到下），一行一个「左 上 右 下」
+	emu shell uiautomator dump /data/local/tmp/ui.xml >/dev/null
+	emu shell cat /data/local/tmp/ui.xml | tr -d '\r' | tr '>' '\n' | grep 'resource-id="session"' |
+		sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/'
+}
+
+drag_rows() { # drag_rows 设备 dpi 方式 第几行 挪几格：拖演示的第一台电脑的一行，放在相邻那一行的中间
+	# 方式 handle：排序时拖右边的把手（一行最右边 44dp 宽、右边留 4dp）；press：不在排序时长按这一行拖（input motionevent 要 Android 11 起）
+	local all a b x1 y1 x2 y2 x y yy
+	all=$(rows) || die "${1}：uiautomator 里找不到会话那几行"
+	a=$(printf '%s\n' "$all" | sed -n "$(($4 + 1))p")
+	b=$(printf '%s\n' "$all" | sed -n "$(($4 + $5 + 1))p")
+	[ -n "$a" ] && [ -n "$b" ] || die "${1}：会话那几行不够（${all}）"
+	read -r x1 y1 x2 y2 <<<"$a"
+	y=$(((y1 + y2) / 2))
+	read -r _ y1 _ y2 <<<"$b"
+	yy=$(((y1 + y2) / 2))
+	if [ "$3" = handle ]; then
+		x=$((x2 - 26 * $2 / 160))
+		emu shell input swipe "$x" "$y" "$x" "$yy" 600
+	else
+		x=$(((x1 + x2) / 2))
+		emu shell input motionevent DOWN "$x" "$y"
+		sleep 1
+		emu shell input motionevent MOVE "$x" $(((y + yy) / 2))
+		emu shell input motionevent MOVE "$x" "$yy"
+		emu shell input motionevent UP "$x" "$yy"
+	fi
+	sleep 1
+}
+
+expect_order() { # expect_order 设备 先后：App 说的（第一台电脑的会话现在的先后）不对就停
+	local o
+	again --ez order true
+	o=$(said 'order ' 10) || die "${1}：App 没说会话的先后"
+	[ "$o" = "order $2" ] || die "${1}：拖完的先后不对：${o#order }（应该是 ${2}）"
+}
+
+drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说出拖完的先后（TestDriver 的 --ez order true），不对就停
+	local d=$1 o dpi s0 s1 s2
+	app --ez demo true --es screen sorting --ez order true
+	o=$(said 'order ' 20) || die "${d}：App 没说会话的先后"
+	o=${o#order }
+	IFS=, read -r s0 s1 s2 _ <<<"$o"
+	[ -n "$s2" ] && [ "$o" = "$s0,$s1,$s2" ] || die "${d}：演示的第一台电脑应该正好三个会话（${o}）"
+	dpi=$(emu shell wm density | tr -d '\r' | awk '{ v = $NF } END { print v }')
+	# 排序时拖把手，连着三次（审查时找到过：列表重组以后，手势还读写组里旧的那一份状态）：第一个往下一格，第三个往上一格，再把第三个往上一格
+	drag_rows "$d" "$dpi" handle 0 1
+	expect_order "$d" "$s1,$s0,$s2"
+	drag_rows "$d" "$dpi" handle 2 -1
+	expect_order "$d" "$s1,$s2,$s0"
+	drag_rows "$d" "$dpi" handle 2 -1
+	expect_order "$d" "$s1,$s0,$s2"
+	if [ "$d" = api37 ]; then
+		# 不点「排序」，长按一行拖（和 iPhone 一样）：第二个拖回最上面
+		again --es screen sessions
+		drag_rows "$d" "$dpi" press 1 -1
+		expect_order "$d" "$s0,$s1,$s2"
+	fi
+	say "${d}：拖动调整先后试过了"
+}
+
+shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库、截这台要的几张（演示的数据），关掉
+	local d=$1
+	emu_up "$d"
 	emu install -r "$APK" >/dev/null
+	# 扫码那一页直接是取景框，不先弹系统问相机权限的那一句
+	emu shell pm grant "$PKG" android.permission.CAMERA
 	quiet
-	open_app
-	shot "$1-light"
-	if [ "$1" = api37 ]; then
+	store_check "$d"
+	app
+	shot "$d-welcome"
+	app --ez demo true
+	shot "$d-sessions"
+	app --ez demo true --es screen settings
+	shot "$d-settings"
+	app --es screen pair-confirm
+	shot "$d-pair-confirm"
+	if [ "$d" = api37 ]; then
+		app --ez demo true --es screen sorting
+		shot "$d-sorting"
+		app --es screen pair
+		shot "$d-pair"
+		app --ez demo true --es screen pair-done
+		shot "$d-pair-done"
+		app --es screen pair-failed
+		shot "$d-pair-failed"
+		app --es screen licenses
+		shot "$d-licenses"
 		# 深色（Android 10 起系统才有深色模式）
 		emu shell cmd uimode night yes >/dev/null
-		open_app
-		shot "$1-dark"
+		app
+		shot "$d-dark-welcome"
+		app --ez demo true
+		shot "$d-dark-sessions"
+		app --ez demo true --es screen settings
+		shot "$d-dark-settings"
 		emu shell cmd uimode night no >/dev/null
 		# 系统画的启动器图标（照系统的形状裁过）：设置里这个 App 的「应用信息」页（桌面上滑出全部应用靠手势，截不稳）
 		emu shell am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d "package:$PKG" >/dev/null
 		sleep 2
-		shot "$1-icon"
+		shot "$d-icon"
 	fi
+	drag_check "$d"
 	emu_down
 }
 
@@ -312,13 +443,20 @@ shots() { # shots [设备…]
 	say "截好了：$(cd "$OUT/shots" && ls | tr '\n' ' ')"
 }
 
-e2e() { # 端到端（tests/android_kit.rs）：编 guest，在临时容器里跑 suite 的 android_kit（真的 cca 用送来的辅助程序）；结果放进 out/e2e/
+e2e() { # 端到端（tests/android_kit.rs）：编 guest、调试版的 APK，开 api37 的模拟器，在临时容器里跑 suite 的 android_kit（真的 cca 用
+	# 送来的辅助程序）。容器和模拟器的容器共用网络：adb 连得上模拟器，App 经 adb reverse 连 suite 在 127.0.0.1 上起的服务器。结果放进 out/e2e/
 	local log=$OUT/e2e/out.log rc=0
-	build :guest:installDist
-	docker run --rm --cpus "$(cpus)" --memory 16g -v "$SRC":/work -v "$OUT/e2e":/out -w /work \
+	build :guest:installDist :app:assembleDebug
+	trap emu_down EXIT
+	emu_up api37
+	# 和截图时一样关掉动画、状态栏用演示模式：in_the_emulator 刚开 App 就查到了，不关的话截到的是打开时的过渡（整页发白）
+	quiet
+	docker run --rm --network container:"$EMU" --cpus "$(cpus)" --memory 16g -v "$SRC":/work -v "$OUT/e2e":/out -w /work \
 		-e CCA_HELPER=/work/e2e-bin/cca-core -e CCA_TEST_BIN=/work/e2e-bin/cca-test -e CCA_REPO=/work \
 		-e CCA_ANDROID_GUEST=/work/android/guest/build/install/ccaguest/bin/ccaguest \
+		-e CCA_ANDROID_APK=/work/android/app/build/outputs/apk/debug/app-debug.apk -e CCA_ANDROID_SHOTS=/out/shots \
 		"$IMAGE" /work/e2e-bin/suite --setsid --module android_kit --results /out/results.tsv --logs /out/logs >"$log" 2>&1 </dev/null || rc=$?
+	emu_down
 	if [ "$rc" -ne 0 ]; then
 		tail -n 40 "$log" >&2
 		die "端到端没过（结果、日志拿回到 android/build/e2e/）"

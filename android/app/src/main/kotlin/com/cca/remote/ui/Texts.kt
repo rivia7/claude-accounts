@@ -1,0 +1,183 @@
+// 界面上的文字（ios/App/Texts.swift、CostTexts.swift 里会话列表、配对用到的那几个）：说法照 iPhone 的（iPhone 照 Mac App），
+// 照实说、不用比喻，简短；改了这里对着 iPhone 的同名函数看（.claude/rules/android.md）
+package com.cca.remote.ui
+
+import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.Peer
+import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.UsageText
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlin.math.roundToLong
+
+object Texts {
+    fun nonEmpty(s: String?): String? = s?.takeIf { it.isNotBlank() }
+
+    /** 会话里跑的是哪个程序（终端里的程序名 Claude Code、Codex、Antigravity；说账号、额度用模型名） */
+    fun cliProduct(tool: String): String? =
+        when (tool) {
+            "claude" -> "Claude Code"
+            "codex" -> "Codex"
+            "agy" -> "Antigravity"
+            "" -> null
+            else -> tool
+        }
+
+    /** 一个会话的名字：「Claude Code · 工作」 */
+    fun sessionTitle(s: SessionInfo): String = listOfNotNull(cliProduct(s.tool), nonEmpty(s.name)).joinToString(" · ")
+
+    /** 说明里什么都没写的：会话编号的前 8 位 */
+    fun sessionTitle(s: RemoteSession): String = nonEmpty(sessionTitle(s.info)) ?: s.sid.take(8)
+
+    /** 会话的第二行：「~/srv/api · 已运行 2 小时 · 本次 $1.25 · 另有 1 处接入」。cents 是这次花了多少，不知道是 null */
+    fun sessionDetail(s: RemoteSession, now: Double, cents: Long? = null): String {
+        val parts = ArrayList<String>()
+        nonEmpty(s.info.cwd)?.let { parts += it }
+        if (s.info.since > 0) parts += "已运行 " + span(now - s.info.since)
+        if (cents != null) parts += "本次 " + money(cents)
+        if (s.viewers > 0) parts += "另有 " + s.viewers + " 处接入"
+        return parts.joinToString(" · ")
+    }
+
+    fun span(seconds: Double): String {
+        val m = (maxOf(seconds, 0.0) / 60).toLong()
+        if (m < 1) return "不到 1 分钟"
+        if (m < 60) return "$m 分钟"
+        val h = m / 60
+        val mm = m % 60
+        if (h < 24) return if (mm > 0) "$h 小时 $mm 分" else "$h 小时"
+        val d = h / 24
+        val hh = h % 24
+        return if (hh > 0) "$d 天 $hh 小时" else "$d 天"
+    }
+
+    fun agoPhrase(seconds: Double): String {
+        val m = (maxOf(seconds, 0.0) / 60).toLong()
+        if (seconds < 60) return "刚刚"
+        if (m < 60) return "$m 分钟前"
+        if (m < 1440) return (m / 60).toString() + " 小时前"
+        return (m / 1440).toString() + " 天前"
+    }
+
+    /** 配对过的电脑的第三行：「cca 3.8.0（有新版本 3.8.1）· 只看」（那台电脑放上来的；旧版的 cca 不放版本、权限，是 null） */
+    fun peerHost(st: HostStatus?): String? {
+        st ?: return null
+        val parts = ArrayList<String>()
+        st.ccaVersion?.let { v ->
+            val update = st.update?.let { if (it.contains("-beta.")) "（有新的测试版 $it）" else "（有新版本 $it）" } ?: ""
+            parts += "cca $v$update"
+            if (isPrivateVersion(v)) parts += "私有版"
+        }
+        if (st.allow == "view") parts += "只看" else if (st.allow == "control") parts += "可以操作"
+        if (st.manage) parts += "可以远程管理"
+        return if (parts.isEmpty()) null else parts.joinToString(" · ")
+    }
+
+    /** 配对过的电脑的第二行：「昨天 09:12 配对 · 示例 Team」 */
+    fun peerDetail(p: Peer, now: Double, zone: ZoneId = ZoneId.systemDefault()): String =
+        listOfNotNull(pastTime(p.at, now, zone) + " 配对", p.team).joinToString(" · ")
+
+    /** 私有版的版本号：公开版的后面多一段编号（X.Y.Z.1、X.Y.Z-beta.N.1） */
+    fun isPrivateVersion(v: String): Boolean {
+        val parts = v.split("-beta.")
+        return if (parts.size == 2) parts[1].contains('.') else parts[0].split('.').size == 4
+    }
+
+    // ---- 时间、金额（CostTexts.swift）
+
+    /** 过去的一个时刻：今天的写钟点，昨天的「昨天 15:00」，一周以内「周四 15:00」，再早写日期 */
+    fun pastTime(epoch: Double, now: Double, zone: ZoneId = ZoneId.systemDefault()): String {
+        val days = ChronoUnit.DAYS.between(day(epoch, zone), day(now, zone))
+        if (days <= 0) return UsageText.clock(epoch, zone)
+        if (days == 1L) return "昨天 " + UsageText.clock(epoch, zone)
+        if (days < 7) return UsageText.weekdayTime(epoch, zone)
+        return dayText(epoch, now, zone)
+    }
+
+    /** 「11 月 3 日」（不是今年的带年份：「2025 年 10 月 3 日」） */
+    fun dayText(epoch: Double, now: Double, zone: ZoneId = ZoneId.systemDefault()): String {
+        val d = day(epoch, zone)
+        val text = d.monthValue.toString() + " 月 " + d.dayOfMonth + " 日"
+        return if (d.year == day(now, zone).year) text else d.year.toString() + " 年 " + text
+    }
+
+    private fun day(epoch: Double, zone: ZoneId) = Instant.ofEpochMilli((epoch * 1000).toLong()).atZone(zone).toLocalDate()
+
+    /** 金额（美分）：0 写 $0，不到 100 美元带两位小数（$12.35），再大取整、加千分位（$123、$1,235） */
+    fun money(cents: Long): String {
+        if (cents <= 0) return "$0"
+        if (cents < 10000) return "$" + "%d.%02d".format(cents / 100, cents % 100)
+        return "$" + grouped((cents / 100.0).roundToLong())
+    }
+
+    /** 整数加千分位：1,234,567 */
+    fun grouped(n: Long): String {
+        val digits = if (n < 0) (-n).toString() else n.toString()
+        val out = StringBuilder()
+        for ((i, ch) in digits.withIndex()) {
+            if (i > 0 && (digits.length - i) % 3 == 0) out.append(',')
+            out.append(ch)
+        }
+        return (if (n < 0) "-" else "") + out
+    }
+
+    // ---- 会话列表
+
+    /**
+     * 没有会话时那句话：电脑上「远程会话」的开关关着时，终端里启动的会话接不上（远程启动的照样接得上）。launch：能在这台电脑上新建会话；
+     * manage：能请它打开远程会话（远程启动、远程管理 A7 才有，现在总是 false）
+     */
+    fun noSessions(launch: Boolean, remoteOff: Boolean, manage: Boolean = false): String {
+        if (remoteOff) {
+            return "暂无可接入的会话。" + (if (launch) "点「新建会话」在电脑上启动一个；" else "") +
+                "电脑上「远程会话」的开关关着，在终端里启动的会话接不上：" +
+                (if (manage) "点下面的「打开远程会话」（或在电脑上运行 cca remote on）。" else "先在电脑上打开它（或运行 cca remote on）。")
+        }
+        return if (launch) {
+            "暂无可接入的会话。点「新建会话」在电脑上启动一个，或在电脑的终端里用 cca 启动。"
+        } else {
+            "暂无可接入的会话。在电脑的终端里用 cca 启动一个（例如 cca @账号），就会显示在这里。"
+        }
+    }
+
+    /** 没列出会话：一台电脑所在的服务器没问到 */
+    fun listFailure(code: String): String =
+        when (code) {
+            "pin" -> "服务器证书与配对时的不一致"
+            "unreachable" -> "无法连接服务器"
+            "denied", "unknown_device" -> "服务器不再识别这台手机，配对可能已取消"
+            "no_key" -> "手机上缺少这个配对的密钥，请重新配对"
+            "rate", "busy" -> "服务器繁忙"
+            "clock" -> "手机时间与服务器相差太多"
+            // Android 才有的（Store.kt）：密钥库出错、App 自己的目录写不了
+            "keystore" -> "无法使用系统的密钥库，请重启手机后再试"
+            "store" -> "无法保存配对信息，存储空间可能已满"
+            else -> "查询失败（$code）"
+        }
+
+    // ---- 配对
+
+    fun pairFailure(code: String): String =
+        when (code) {
+            "pin" -> "服务器证书与二维码不符，可能连到了其他服务器。请换个网络重新扫码；如果仍然不行，请联系服务器的管理员。"
+            "unreachable" -> "无法连接服务器。请检查网络后重新扫码。"
+            "no_pairing" -> "二维码已使用或已过期。请在电脑上重新点「和手机配对…」，扫描新的二维码。"
+            "no_answer" -> "电脑无响应。请确认电脑上的配对窗口仍然开着，然后重新点「和手机配对…」并扫码。"
+            "bad_peer" -> "验证失败，未完成配对。请重新扫码。"
+            "rate", "busy" -> "服务器繁忙，请稍后再试。"
+            // iPhone 写的是「设置」→「通用」→「日期与时间」；Android 各家的设置不一样，只说打开自动设置
+            "clock" -> "手机时间与服务器相差太多。请在系统设置的「日期和时间」中打开自动设置。"
+            "edges" -> "配对的设备已达上限（每台最多 16 个）。请先在电脑上取消不用的配对。"
+            "mismatch" -> "两端的配对信息不一致，未完成配对。请在电脑上重新点「和手机配对…」并扫码。"
+            "full" -> "服务器存储已满，请联系服务器的管理员。"
+            // Android 才有的（Store.kt）：密钥库出错、App 自己的目录写不了
+            "keystore" -> "无法使用系统的密钥库保存配对的密钥。请重启手机后重新扫码。"
+            "store" -> "无法保存配对信息（存储空间可能已满）。请清理空间后重新扫码。"
+            else -> "配对失败（$code），请重新扫码。"
+        }
+
+    const val notPairLink = "这不是 cca 的配对链接。请在电脑上点「和手机配对…」，然后用本 App 扫描二维码。"
+    const val notPairCode = "这不是 cca 的配对二维码。请在电脑上点「和手机配对…」，扫描显示的二维码。"
+}

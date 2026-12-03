@@ -13,19 +13,24 @@
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
+//! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话，关掉再开配对还在，
+//!   密钥库在真的系统上试一遍，取消配对。只在 bash android/box.sh e2e 里跑（开着模拟器、CCA_ANDROID_APK 指着 APK），没有时跳过
 
 use kit::case;
 use kit::fleet::Device;
 use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module, Need};
 use kit::json::Value;
-use kit::list;
 use kit::phone::{self, Attached, Guest, Phone};
+use kit::proc::{Cmd, Stdio};
 use kit::relay::{self, has, secs};
 use kit::term::Term;
+use kit::{list, obj};
 use regex::{Captures, Regex};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 pub const MODULE: Module = Module {
     name: "android_kit",
@@ -48,6 +53,7 @@ pub const MODULE: Module = Module {
         case!(pushes_reach_the_phone).needs(GUEST).timeout(600),
         case!(accounts_reach_the_phone).needs(GUEST).timeout(600),
         case!(direct_pushes_reach_the_phone).needs(GUEST).timeout(600),
+        case!(in_the_emulator).needs(EMULATOR).timeout(600),
     ],
 };
 
@@ -55,10 +61,16 @@ pub const MODULE: Module = Module {
 const GUEST: &[Need] = &[Need::Env("CCA_ANDROID_GUEST")];
 
 /// App 要的权限，和为什么（AndroidManifest.xml 里的要和这张表一样）。装的时候、系统设置里用户看得到：加一项先想清楚
-const PERMISSIONS: &[(&str, &str)] = &[];
+const PERMISSIONS: &[(&str, &str)] = &[
+    ("android.permission.INTERNET", "连配对的电脑所在的服务器（Team 的中转服务器）"),
+    ("android.permission.CAMERA", "扫电脑上「和手机配对」的二维码：只在配对那一页、要扫的时候才问；不给也能用「粘贴」配对"),
+];
 
 /// 对外开放（android:exported="true"）的界面，和为什么：别的 App 能直接打开它们
-const EXPORTED: &[(&str, &str)] = &[(".MainActivity", "桌面上点开的那一页")];
+const EXPORTED: &[(&str, &str)] = &[(
+    ".MainActivity",
+    "桌面上点开的那一页；也接配对链接（cca-remote://pair?…，系统相机扫的、在别处点的）：打开后先问一句再配，不直接配",
+)];
 
 fn android() -> PathBuf {
     harness::repo().join("android")
@@ -519,4 +531,164 @@ fn say(h: &mut Term, a: &Device, title: &str, body: &str) {
 /// listen 说的通知（note 开头的那几行）
 fn notes(l: &Attached) -> Vec<Value> {
     String::from_utf8_lossy(&l.out()).lines().filter_map(|line| line.strip_prefix("note ")).map(relay::parsed).collect()
+}
+
+// ---- 模拟器里真的 App ----
+
+const PKG: &str = "com.cca.remote";
+
+/// 模拟器里的端到端要的：bash android/box.sh e2e 开着模拟器（suite 的容器和它共用网络，adb 连得上）、编好调试版的 APK 指给这里
+const EMULATOR: &[Need] = &[Need::Env("CCA_ANDROID_APK")];
+
+/// adb 的一条命令（模拟器只开着一台）：回 (成没成, 输出)
+fn adb(args: &[&str]) -> (bool, String) {
+    let mut cmd = Cmd::new("adb");
+    cmd.args(args).env_inherit().stdin(Stdio::Null).stderr(Stdio::Piped).timeout(secs(120));
+    cmd.output().map_or((false, String::new()), |r| (r.status.success(), r.out() + &r.err()))
+}
+
+/// 单引号括起来：adb shell 把参数拼成一行交给设备上的 sh
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// App 说的话：调试版的 TestDriver（app/src/debug/kotlin/com/cca/remote/TestDriver.kt）打到 logcat 的那几行（标签 cca-test）。
+/// 每次打开带一个记号，App 先说 run 记号，只认那一句往后的（不靠清掉 logcat：logcat -c 时不时清不掉）
+struct AppSays {
+    token: String,
+    read: usize,
+    seen: Vec<String>,
+}
+
+impl AppSays {
+    /// 停掉 App，带着这些参数（am start 的 --es、--ez）从头打开
+    fn open(extras: &[&str]) -> AppSays {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let token = format!("{}-{}", std::process::id(), RUNS.fetch_add(1, Ordering::SeqCst));
+        adb(&["shell", "am", "force-stop", PKG]);
+        let extras: Vec<String> = ["--es", "run", &token].iter().chain(extras).map(|a| sh_quote(a)).collect();
+        let (ok, out) = adb(&["shell", &format!("am start -W -n {PKG}/.MainActivity {}", extras.join(" "))]);
+        assert!(ok && !out.contains("Error"), "打不开 App：{out}");
+        AppSays { token, read: 0, seen: Vec::new() }
+    }
+
+    /// 像别的 App（系统相机、浏览器）那样打开配对链接：不指名，系统照清单里的 intent-filter 交给谁就是谁。说配对那一页在哪一步
+    fn view(link: &str) -> AppSays {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let token = format!("view-{}-{}", std::process::id(), RUNS.fetch_add(1, Ordering::SeqCst));
+        adb(&["shell", "am", "force-stop", PKG]);
+        let line = format!(
+            "am start -W -a android.intent.action.VIEW -d {} --es run {} --ez phase true",
+            sh_quote(link),
+            sh_quote(&token)
+        );
+        let (ok, out) = adb(&["shell", &line]);
+        assert!(ok && out.contains(&format!("{PKG}/.MainActivity")), "配对链接没交给 App：{out}");
+        AppSays { token, read: 0, seen: Vec::new() }
+    }
+
+    /// 等 App 说以 word 开头的一句（最多 limit 秒）。先说了没成的（… fail …）就不等了
+    fn wait(&mut self, word: &str, limit: u64) -> String {
+        let end = Instant::now() + secs(limit);
+        loop {
+            let out = adb(&["logcat", "-d", "-v", "raw", "-s", "cca-test:I"]).1;
+            let lines: Vec<String> =
+                out.lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty() && !l.starts_with("--------- ")).collect();
+            let mine = format!("run {}", self.token);
+            let from = lines.iter().rposition(|l| *l == mine).map_or(lines.len(), |i| i + 1);
+            for line in lines.into_iter().skip(from + self.read) {
+                self.read += 1;
+                self.seen.push(line.clone());
+                if line.starts_with(word) {
+                    return line;
+                }
+                assert!(!format!(" {line} ").contains(" fail "), "App 说没成：{line}（说过的：{:?}）", self.seen);
+            }
+            assert!(Instant::now() < end, "App {limit} 秒没说「{word}」：{:?}", self.seen);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
+/// 模拟器的屏幕截一张，存成 dir/名字.png
+fn screenshot(dir: &Path, name: &str) {
+    let on_device = "/data/local/tmp/cca-test-shot.png";
+    assert!(adb(&["shell", "screencap", "-p", on_device]).0, "截不了图");
+    let _ = std::fs::create_dir_all(dir);
+    let to = dir.join(format!("{name}.png"));
+    assert!(adb(&["pull", on_device, &phone::text(&to)]).0, "拿不回截图");
+}
+
+/// 链接里的一个参数（照百分号解码）
+fn link_param(link: &str, key: &str) -> String {
+    let query = link.split_once('?').map_or("", |(_, q)| q);
+    let raw = query.split('&').find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut b = raw.bytes();
+    while let Some(c) = b.next() {
+        if c == b'%' {
+            let hex: String = b.by_ref().take(2).map(char::from).collect();
+            out.push(u8::from_str_radix(&hex, 16).unwrap_or(b'?'));
+        } else {
+            out.push(c);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 模拟器里真的 App（调试版；box.sh e2e 开着 api37 的模拟器）：配对链接像别的 App 那样打开，交给了 App、先问一句；
+/// 拿 cca remote pair --web 给的链接配对（am start 带的参数代替点界面）、
+/// 电脑上记着的名字是 App 的默认名字（不是系统里的设备名）、列出 box 上的会话；关掉 App 再开（新的进程）配对还在、服务器还认
+/// （配对的密钥封着存，封的钥匙在 Android 的密钥库里）；密钥库、封好的密钥文件在真的系统上试一遍；取消配对以后服务器上也没了。
+/// 列着会话的那一页截一张（CCA_ANDROID_SHOTS 指的目录：box.sh 拿回 android/build/e2e/shots/）
+fn in_the_emulator(t: &mut Ctx) {
+    let apk = std::env::var("CCA_ANDROID_APK").unwrap_or_default();
+    let (fx, a) = phone::guest_fx(t);
+    // 每次重新装：上一次的配对表、密钥库里的钥匙都不留（卸载时系统一起删掉）
+    adb(&["uninstall", PKG]);
+    let (ok, out) = adb(&["install", &apk]);
+    assert!(ok, "装不上 {apk}：{out}");
+    t.defer(|| {
+        adb(&["shell", "am", "force-stop", PKG]);
+        adb(&["reverse", "--remove-all"]);
+    });
+    // 链接里的服务器在 127.0.0.1 上：模拟器里的 127.0.0.1 是它自己，经 adb 转到这边（suite 和模拟器共用网络）
+    let url = fx.url();
+    let tcp = format!("tcp:{}", url.rsplit(':').next().unwrap_or_default());
+    assert!(adb(&["reverse", &tcp, &tcp]).0, "adb reverse {tcp} 没成");
+    let _h = relay::session(&a, Device::KEY, "alice", &[]);
+    let (mut p, link) = phone::show(&a);
+    // 经链接打开：先问一句（和链接里写的那台电脑配对？），不直接配。名字是 box 上的主机名（容器里是容器的编号）
+    let machine = link_param(&link, "n");
+    assert!(!machine.is_empty(), "{link}");
+    assert_eq!(AppSays::view(&link).wait("phase ", 60), format!("phase confirm {machine}"));
+    let mut app = AppSays::open(&["--es", "pair", &link]);
+    let pid = app.wait("pair ok ", 90).trim_start_matches("pair ok ").to_string();
+    assert_eq!(p.wait(secs(60)), 0);
+    let rows: Vec<Value> = relay::peers(&a).obj().values().map(|r| relay::cols(r, &["name", "web"])).collect();
+    assert_eq!(rows, [list!["我的 Android 手机", true]]);
+    // box 把会话的说明封给新配的这台手机要一会儿：重开 App 查，查到为止（和 phone.rs 的 one_session 一样最多等 30 秒）。
+    // 每次重开都是新的进程：配对表、封好的密钥是从存着的读回来的
+    let want = re(&format!("^list {pid} 1 [0-9a-f]{{32}}:on$"));
+    let end = Instant::now() + secs(30);
+    let listed = loop {
+        let l = AppSays::open(&["--ez", "list", "true"]).wait(&format!("list {pid} "), 60);
+        if want.is_match(&l) {
+            break l;
+        }
+        assert!(Instant::now() < end, "30 秒内 App 没列出 box 上的会话：{l}");
+    };
+    if let Some(dir) = std::env::var_os("CCA_ANDROID_SHOTS") {
+        screenshot(Path::new(&dir), "e2e-sessions");
+    }
+    // 关掉再开：配对表、封好的密钥都读得回来，服务器还认这台手机
+    let mut app = AppSays::open(&["--ez", "list", "true"]);
+    assert_eq!(app.wait(&format!("list {pid} "), 60), listed);
+    let mut app = AppSays::open(&["--es", "selftest", "store"]);
+    assert_eq!(app.wait("selftest ", 60), "selftest store ok");
+    // 取消配对：服务器上的记录没了
+    let mut app = AppSays::open(&["--ez", "unpair", "true"]);
+    assert_eq!(app.wait("unpaired ", 60), format!("unpaired {pid}"));
+    let doc = phone::remote(&fx.d);
+    assert_eq!((&doc["edges"], &doc["guests"]), (&obj! {}, &obj! {}));
 }

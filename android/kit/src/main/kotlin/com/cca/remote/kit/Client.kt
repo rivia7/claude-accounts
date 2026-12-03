@@ -231,6 +231,7 @@ class RemoteClient(
         val me = req.identity
         progress(PairStep.Deriving)
         val k = pairKeys(invite.code)
+        stopIfInterrupted()
         val nb = random(32)
         progress(PairStep.Asking)
         try {
@@ -247,6 +248,7 @@ class RemoteClient(
             for (i in 0 until 4) {
                 if (theirs != null) break
                 val j = req.post("pair_get", mapOf("rid" to k.rid, "wait" to 10))
+                stopIfInterrupted()
                 val m = j["m"]
                 val fp = j["fp"] as? String
                 if (m != null && fp != null) theirs = Triple(m, fp, j["name"] as? String ?: "")
@@ -257,9 +259,11 @@ class RemoteClient(
             val (p, pid) = pairSecret(k.kc, opened.n, nb, opened.fp, me.fp)
             progress(PairStep.Confirming)
             var done = req.post("pair_commit", mapOf("rid" to k.rid, "pid" to pid))["done"] == true
+            stopIfInterrupted()
             for (i in 0 until 6) {
                 if (done) break
                 done = req.post("pair_get", mapOf("rid" to k.rid, "wait" to 10, "until" to "done"))["done"] == true
+                stopIfInterrupted()
             }
             if (!done) throw RemoteFailure("no_answer")
             committed = pid
@@ -284,16 +288,30 @@ class RemoteClient(
             }
             return peer
         } catch (e: Exception) {
-            // 服务器已经记下了、这边却没存成：把那条配对删掉，不留一条这台设备用不了的；没配成：告诉服务器这次作废
-            val c = committed
-            if (c != null) {
-                bestEffort { store.setSecret(pKey(c), null) }
-                bestEffort { req.post("pair_drop", mapOf("pid" to c)) }
-            } else {
-                bestEffort { req.post("pair_close", mapOf("rid" to k.rid)) }
+            // 服务器已经记下了、这边却没存成：把那条配对删掉，不留一条这台设备用不了的；没配成：告诉服务器这次作废。
+            // 被取消的（线程中断了）也要发：先清掉中断（Android 的 HTTP 看见中断就不收发了），发完再还原
+            val interrupted = Thread.interrupted()
+            try {
+                val c = committed
+                if (c != null) {
+                    bestEffort { store.setSecret(pKey(c), null) }
+                    bestEffort { req.post("pair_drop", mapOf("pid" to c)) }
+                } else {
+                    bestEffort { req.post("pair_close", mapOf("rid" to k.rid)) }
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt()
             }
             throw e
         }
+    }
+
+    /**
+     * Swift 的 await 在任务取消时抛 CancellationError、不再往下走；这里联网是阻塞的，取消是线程的中断（App 用 runInterruptible 跑 pair）。
+     * 每次联网回来看一眼：取消了就不存配对，照没配成的收尾
+     */
+    private fun stopIfInterrupted() {
+        if (Thread.interrupted()) throw InterruptedException("配对取消了")
     }
 
     /** 取消配对：服务器上的记录删掉（删不成也不拦着，回 false），这台设备上的密钥、配对表里的那一项删掉 */
