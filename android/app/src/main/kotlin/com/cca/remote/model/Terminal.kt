@@ -1,0 +1,295 @@
+package com.cca.remote.model
+
+import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.Note
+import com.cca.remote.kit.Peer
+import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.plainLine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+
+/** 接着的一个会话（kit 的 Attachment 或者演示的那种）：事件在主线程上出来（ios/App/Model/Backend.swift 的 TerminalLink） */
+interface TerminalLink {
+    var onOutput: (ByteArray) -> Unit
+
+    /** 会话现在的大小（新的宿主说的；演示的不说） */
+    var onSize: (Int, Int) -> Unit
+
+    var onState: (Attachment.State) -> Unit
+
+    var onExit: (Int) -> Unit
+
+    /** 会话推来的通知（演示的没有；弹成这台手机的通知是 A8） */
+    var onNote: (Note) -> Unit
+
+    fun start()
+
+    fun nudge()
+
+    fun input(data: ByteArray): Boolean
+
+    fun resize(cols: Int, rows: Int)
+
+    /** 全屏显示：会话照这块屏幕排（Attachment.fill；演示的不管） */
+    fun fill(on: Boolean)
+
+    fun detach()
+
+    /** 结束会话（只给 SessionInfo.canEnd 的会话用）。回：送出去了没有；结束了照会话自己退出那样来 onExit、Closed("ended") */
+    fun end(): Boolean
+}
+
+/** kit 的 Attachment 当 TerminalLink 用（Swift 里是 extension Attachment: TerminalLink） */
+class AttachmentLink(private val a: Attachment) : TerminalLink {
+    override var onOutput: (ByteArray) -> Unit
+        get() = a.onOutput
+        set(v) {
+            a.onOutput = v
+        }
+
+    override var onSize: (Int, Int) -> Unit
+        get() = a.onSize
+        set(v) {
+            a.onSize = v
+        }
+
+    override var onState: (Attachment.State) -> Unit
+        get() = a.onState
+        set(v) {
+            a.onState = v
+        }
+
+    override var onExit: (Int) -> Unit
+        get() = a.onExit
+        set(v) {
+            a.onExit = v
+        }
+
+    override var onNote: (Note) -> Unit
+        get() = a.onNote
+        set(v) {
+            a.onNote = v
+        }
+
+    override fun start() = a.start()
+
+    override fun nudge() = a.nudge()
+
+    override fun input(data: ByteArray): Boolean = a.input(data)
+
+    override fun resize(cols: Int, rows: Int) = a.resize(cols, rows)
+
+    override fun fill(on: Boolean) = a.fill(on)
+
+    override fun detach() = a.detach()
+
+    override fun end(): Boolean = a.end()
+}
+
+/** 终端那一页看的：接着的会话（列表里新查到的说明换上）、连接的状态、退出码、终端的标题 */
+data class TermUi(
+    val session: RemoteSession,
+    val state: Attachment.State = Attachment.State.Connecting,
+    val exitCode: Int? = null,
+    /** 会话里的程序设的终端标题（OSC 0 / 2，清理过） */
+    val title: String = "",
+    /** 回到前台以后的几秒（nudge）：挂起时断了的这会儿正重新接上 */
+    val resuming: Boolean = false,
+    /** 点了「结束会话」、送出去了：结束时不说退出码（是这台手机让它结束的） */
+    val ending: Boolean = false,
+) {
+    val isOpen: Boolean get() = state == Attachment.State.Open
+
+    val isClosed: Boolean get() = state is Attachment.State.Closed
+
+    /** 回到前台以后几秒里正在重新接上：终端上面不说断了（很快接上的话画面照旧、宿主重放，看不出断过；这几秒还没接上才说） */
+    val quietlyReconnecting: Boolean
+        get() = resuming && (state == Attachment.State.Retrying || state == Attachment.State.Connecting)
+}
+
+/**
+ * 一个开着的终端（iPhone 的 TerminalSession）：哪个会话、连接的状态、终端的标题。画面（ui/TermView.kt）只管画，这里只管字节进出：
+ * 头一次知道了这块屏幕排几列几行（sized）才接入，之后是改大小。都在主线程上调
+ */
+class TerminalSession(
+    private val backend: Backend,
+    val peer: Peer,
+    session: RemoteSession,
+    val readOnly: Boolean,
+    private val scope: CoroutineScope,
+    /** 刚远程启动的会话：头一次接入时服务器上可能还没有它（Attachment 的 fresh）；重新接入时不算 */
+    private var fresh: Boolean = false,
+) {
+    private val mutable = MutableStateFlow(TermUi(session))
+    val ui: StateFlow<TermUi> = mutable.asStateFlow()
+
+    private var link: TerminalLink? = null
+    private val pending = ByteArrayOutputStream()
+
+    /** 终端的字节交给谁（画面接上以后设）；接上之前来的先攒着（最多 1 MiB） */
+    var sink: ((ByteArray) -> Unit)? = null
+        set(v) {
+            field = v
+            if (v != null && pending.size() > 0) {
+                val b = pending.toByteArray()
+                pending.reset()
+                v(b)
+            }
+        }
+
+    /** 会话现在的大小（新的宿主说的：列、行）：null 是没说，会话照这台手机的窗口排 */
+    var hostSize: Pair<Int, Int>? = null
+        private set
+
+    /** 宿主说了会话的大小交给谁（画面接上以后设） */
+    var sizeSink: ((Int, Int) -> Unit)? = null
+
+    /** 显示着它的画面（ui/TermView）：菜单里的「快捷键」、TestDriver 经它按键 */
+    var surface: Any? = null
+
+    /** 接上过（断了又接上时先把终端复位；换了一个画面时要宿主重放一遍） */
+    var everOpen = false
+        private set
+
+    /** 叫会话照这块屏幕排（全屏显示着：AppModel.syncFill） */
+    private var filling = false
+
+    /**
+     * App 断开了它（close：返回、菜单里的「断开」）：之后画面再排版也不再接上。返回的动画里终端还在屏幕上，键盘收起来、大小一变就会
+     * 再排一次：不挡住的话又接上一条没人管的连接，服务器上一直算着这台手机（列表上「另有 1 处接入」）
+     */
+    private var dropped = false
+    private var resumeJob: Job? = null
+
+    val session: RemoteSession get() = ui.value.session
+    val state: Attachment.State get() = ui.value.state
+    val isOpen: Boolean get() = ui.value.isOpen
+    val isClosed: Boolean get() = ui.value.isClosed
+
+    /** 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说） */
+    val canEnd: Boolean get() = !readOnly && session.info.canEnd
+
+    /** 列表里新查到的这个会话的说明（同一个会话）：换上 */
+    fun adopt(s: RemoteSession) {
+        if (s.sid != session.sid || s == session) return
+        mutable.update { it.copy(session = s) }
+    }
+
+    /** 结束会话：宿主照关掉它的终端那样结束里面的程序，之后和会话自己退出一样（退出码、连接关上） */
+    fun end() {
+        val l = link ?: return
+        if (!canEnd || !isOpen || !l.end()) return
+        mutable.update { it.copy(ending = true) }
+    }
+
+    /** 全屏显示着它：叫会话照这块屏幕排（还没接上的，接上时说）。只看的不叫（宿主不理） */
+    fun fill(on: Boolean) {
+        val want = on && !readOnly
+        if (want == filling) return
+        filling = want
+        link?.fill(want)
+    }
+
+    /** 画面排好版、知道了这块屏幕放得下几列几行：头一次是接入，之后是改大小 */
+    fun sized(cols: Int, rows: Int) {
+        link?.let {
+            it.resize(cols, rows)
+            return
+        }
+        if (isClosed || dropped) return
+        val l = backend.link(peer, session, cols, rows, readOnly, fresh)
+        // 换掉了的那一条（重新接入、关掉以后）再来的事件不算数
+        l.onOutput = { b -> if (link === l) output(b) }
+        l.onSize = { c, r -> if (link === l) hostSized(c, r) }
+        l.onState = { s -> if (link === l) changed(s) }
+        l.onExit = { c -> if (link === l) mutable.update { it.copy(exitCode = c) } }
+        link = l
+        if (filling) l.fill(true)
+        l.start()
+    }
+
+    /**
+     * 断了又接上（自己接上的、点了「重新接入」的）：宿主照新接入的补上模式、重放最近的输出。先让终端回到刚打开的样子——CAN（断的时候
+     * 可能正写到一条序列的半中间）、RIS（整个复位）——不然重放的叠在原来的画面上（网页端、iPhone 也这样）
+     */
+    private fun changed(s: Attachment.State) {
+        if (s == Attachment.State.Open) {
+            if (everOpen) output(byteArrayOf(0x18, 0x1b, 0x63))
+            everOpen = true
+        }
+        mutable.update { it.copy(state = s) }
+    }
+
+    private fun hostSized(c: Int, r: Int) {
+        hostSize = c to r
+        sizeSink?.invoke(c, r)
+    }
+
+    private fun output(b: ByteArray) {
+        val s = sink
+        if (s != null) {
+            s(b)
+        } else if (pending.size() < 1 shl 20) {
+            pending.write(b)
+        }
+    }
+
+    /** 敲的键、终端回答的查询、滚轮：只看的不发 */
+    fun send(b: ByteArray) {
+        if (readOnly) return
+        link?.input(b)
+    }
+
+    /** 会话里的程序设的终端标题（OSC 0 / 2）：清理成一行、最多 120 个字 */
+    fun setTitle(t: String) {
+        val clean = plainLine(t, 120)
+        if (clean != ui.value.title) mutable.update { it.copy(title = clean) }
+    }
+
+    /** App 到了后台（AppModel.setForeground(false)）：在后台时断了、正在重新接的也不说断了；回到前台以后 nudge 再给几秒 */
+    fun asleep() {
+        resumeJob?.cancel()
+        mutable.update { it.copy(resuming = true) }
+    }
+
+    /** App 回到前台：还接着的照旧，挂起时断了的马上重新接上（Attachment.nudge）；接上之前的几秒不说断了 */
+    fun nudge() {
+        link?.nudge()
+        mutable.update { it.copy(resuming = true) }
+        resumeJob?.cancel()
+        resumeJob = scope.launch {
+            delay(RESUME_GRACE_MS)
+            mutable.update { it.copy(resuming = false) }
+        }
+    }
+
+    /** 重新接入（断了、没接上以后，用户点的；换了一个画面要宿主重放的）。App 已经断开了的不接，见 dropped */
+    fun reconnect(cols: Int, rows: Int) {
+        if (dropped) return
+        link?.detach()
+        link = null
+        fresh = false
+        mutable.update { it.copy(state = Attachment.State.Connecting, exitCode = null, ending = false) }
+        sized(cols, rows)
+    }
+
+    /** 断开（会话在电脑上照常运行）：这个终端不再接（dropped） */
+    fun close() {
+        dropped = true
+        resumeJob?.cancel()
+        link?.detach()
+        link = null
+    }
+
+    companion object {
+        /** 回到前台以后这么久里正在重新接上的不说断了（Attachment.nudge 看连接还活不活着要 3 秒，接上一般一两秒） */
+        const val RESUME_GRACE_MS = 5_000L
+    }
+}

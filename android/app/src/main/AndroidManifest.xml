@@ -18,9 +18,11 @@
         android:theme="@style/Theme.Cca"
         android:usesCleartextTraffic="false">
 
-        <!-- singleTask：已经开着时再点配对链接，送到这一个（onNewIntent） -->
+        <!-- singleTask：已经开着时再点配对链接，送到这一个（onNewIntent）。转屏、接上实体键盘、换深色、改字号时不重建：
+             终端（WebView 里的页面）不跟着重开，不用宿主重放一遍（Compose 自己照新的配置重画） -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
@@ -36,5 +38,9 @@
                 <data android:scheme="cca-remote" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <!-- 终端用系统的 WebView 画（只有 App 自带的页面，不连网）：不向 Google 报 WebView 的使用数据，不查 Safe Browsing -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
+        <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />
     </application>
 </manifest>

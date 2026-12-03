@@ -1,10 +1,14 @@
 package com.cca.remote
 
+import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.ui.Texts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -15,6 +19,26 @@ class TextsTest {
     private val utc = ZoneId.of("UTC")
 
     private fun at(s: String) = Instant.parse(s).epochSecond.toDouble()
+
+    @Test
+    fun terminalTexts() {
+        val server = ServerRef.of("https://example.com", emptyList()) ?: throw AssertionError("服务器")
+        val p = Peer("p".repeat(32), "SHA256:x", "工作室的 Mac", 0.0, server, "示例 Team")
+        val s = RemoteSession("ab".repeat(16), SessionInfo("m", "claude", "工作", "~/srv/api", 0.0, false), true, 0)
+        assertEquals("工作室的 Mac · 「示例 Team」 · ~/srv/api · 跑测试", Texts.terminalPlace(p, s, "跑测试", demo = false))
+        assertEquals("演示模式 · 工作室的 Mac · 「示例 Team」 · ~/srv/api", Texts.terminalPlace(p, s, " ", demo = true))
+        assertEquals("工作室的 Mac", Texts.terminalPlace(p.copy(team = null), RemoteSession("cd".repeat(16), SessionInfo("m", "", "", "", 0.0, false), true, 0), "", false))
+        assertEquals("电脑上的 Claude Code 会被关掉，和关掉它的终端一样；没有保存的内容会丢失。", Texts.endSessionWarning(s))
+        val bare = RemoteSession("cd".repeat(16), SessionInfo("m", "", "", "", 0.0, false), true, 0)
+        assertEquals("电脑上的这个程序会被关掉，和关掉它的终端一样；没有保存的内容会丢失。", Texts.endSessionWarning(bare))
+        assertEquals("正在接入…", Texts.linkState(Attachment.State.Connecting))
+        assertNull(Texts.linkState(Attachment.State.Open))
+        assertEquals("连接已断开，正在重新连接…", Texts.linkState(Attachment.State.Retrying))
+        assertEquals("已断开，会话仍在电脑上运行", Texts.linkState(Attachment.State.Closed("detached")))
+        assertEquals("服务器繁忙，请稍后再试", Texts.closed("sessions"))
+        assertEquals("接入失败（weird）", Texts.closed("weird"))
+        assertEquals("会话已结束（退出码 2）", Texts.exited(2))
+    }
 
     @Test
     fun spans() {

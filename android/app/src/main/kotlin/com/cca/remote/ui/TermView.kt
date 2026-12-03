@@ -1,0 +1,855 @@
+package com.cca.remote.ui
+
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.AssetManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.util.Log
+import android.view.HapticFeedbackConstants
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebMessage
+import android.webkit.WebMessagePort
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.cca.remote.BuildConfig
+import com.cca.remote.kit.KeyEncoder
+import com.cca.remote.kit.KeyMode
+import com.cca.remote.kit.TermKey
+import com.cca.remote.kit.b64
+import com.cca.remote.kit.unb64
+import com.cca.remote.kit.utf8
+import com.cca.remote.model.TerminalSession
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.pow
+
+/**
+ * 一个会话的终端（iPhone 的 TerminalSurface 加 SwiftTerm 的视图）：WebView 里的 xterm.js 只管画（assets/term/），键盘、按键条、
+ * 缩放、滚动是这里的（原生的）。
+ *
+ * 和页面之间经 WebMessagePort，一条消息是一段字，头一个字说是哪一种：
+ * - 这里 → 页面：o<base64> 会话的输出；s 列 行 终端照多大排；v 缩放 x y 怎么摆（CSS 像素）；l 行数 回滚（负的往回看）；
+ *   b 滚到最下面；w 格数 列 行 滚轮（负的往上）；p<字> 粘贴（括号粘贴模式照终端的）；t 要屏幕上的字；k 列 行 这一格上的网址
+ * - 页面 → 这里：ready 格宽 格高 像素比；d<字>、B<base64> 要发给会话的（终端回答的查询、滚轮、粘贴）；
+ *   m 鼠标上报 备用屏 滚轮换方向键 方向键用SS3 kitty标志；T<标题>；c<base64> 往剪贴板里放（OSC 52）；x<字> 屏幕上的字；
+ *   L<网址>（没有是空的）；e<页面出的错>
+ *
+ * 页面由这里给（shouldInterceptRequest：只给 assets/term/ 里那四个文件，别的一律 404），CSP 不让它连任何地方；WebView 不读文件、
+ * 不开新窗口、不跳转、不报 Safe Browsing，手指一个都不交给它。只看的会话不接键盘
+ */
+@SuppressLint("ViewConstructor", "SetJavaScriptEnabled")
+class TermView(context: Context, val session: TerminalSession, tablet: Boolean) : FrameLayout(context) {
+    private val fontSize = if (tablet) 14 else 12
+    private val main = Handler(Looper.getMainLooper())
+    private var web: WebView? = null
+    private var port: WebMessagePort? = null
+
+    // 页面量的：一格多大（CSS 像素）、一个 CSS 像素是几个屏幕像素
+    internal var pageReady = false
+        private set
+    private var cellW = 0f
+    private var cellH = 0f
+    private var dpr = 1f
+
+    // 会话里的程序现在要的（页面写完一段说的）
+    internal var mouse = false
+        private set
+    private var altScreen = false
+    private var altScroll = true
+    private var appCursor = false
+
+    /** 会话里的程序开着的 kitty 键盘协议的标志（0 是没开） */
+    var kittyFlags = 0
+        private set
+
+    /** 终端照多大排了（列、行）；报给会话的这块屏幕原样放得下的 */
+    private var grid: Pair<Int, Int>? = null
+    private var natural: Pair<Int, Int>? = null
+    private var geo: TermGeometry? = null
+    private var frame = TermFrame()
+
+    /** 换了画面（这个会话原来显示在别的画面里、页面重建了）：接上以后要宿主重放一遍 */
+    private var replay = session.everOpen
+
+    /** 按键条上的 Ctrl 亮着：下一个在键盘上打的字带上 Ctrl，用掉就灭（SwiftTerm 的 controlModifier） */
+    var ctrl by mutableStateOf(false)
+
+    /** 输入法正在拼的字（拼音、假名……）：提交了才发出去，没提交时显示在终端下面 */
+    var composing by mutableStateOf("")
+        private set
+
+    /** 长按：「选择文字」 */
+    var onSelect: (() -> Unit)? = null
+
+    /** 要接键盘（点了终端、刚打开）；点了「收起键盘」就不要了。按键条照它和键盘在不在出来 */
+    var wantsKeyboard by mutableStateOf(false)
+        private set
+
+    private var askedText: ((String) -> Unit)? = null
+    private var askedLink: ((String) -> Unit)? = null
+    private val sinkFn: (ByteArray) -> Unit = { out(it) }
+    private val sizeFn: (Int, Int) -> Unit = { _, _ ->
+        // 大小和输出按到的先后：攒着的输出先交给页面，再换大小
+        flush()
+        place()
+    }
+
+    init {
+        setBackgroundColor(Color.BLACK)
+        // 只看的也拿焦点（不接键盘）：盖在会话列表上面的时候，接着实体键盘的焦点不留在下面那一页
+        isFocusable = true
+        isFocusableInTouchMode = true
+        // 接着实体键盘时系统给拿着焦点的视图盖一层灰的（焦点高亮）：终端不要
+        defaultFocusHighlightEnabled = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        build()
+        session.surface = this
+    }
+
+    // ---- 页面
+
+    private fun build() {
+        val w = WebView(context)
+        w.isFocusable = false
+        w.isFocusableInTouchMode = false
+        w.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        w.isVerticalScrollBarEnabled = false
+        w.isHorizontalScrollBarEnabled = false
+        w.overScrollMode = OVER_SCROLL_NEVER
+        w.setBackgroundColor(Color.BLACK)
+        with(w.settings) {
+            javaScriptEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            domStorageEnabled = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            textZoom = 100
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            safeBrowsingEnabled = false
+            setGeolocationEnabled(false)
+        }
+        w.webViewClient = Client()
+        addView(w, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        web = w
+        w.loadUrl(ORIGIN + "/term/index.html?fs=" + fontSize)
+    }
+
+    private inner class Client : WebViewClient() {
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse = serve(view.context.assets, request.url)
+
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+
+        override fun onPageFinished(view: WebView, url: String) {
+            if (view === web) connect(view)
+        }
+
+        /** 页面的进程没了（系统收走了内存、崩了）：换一个新的 WebView，接上以后要宿主重放一遍 */
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (view === web) main.post { rebuild() }
+            return true
+        }
+    }
+
+    /** 页面加载完：交给它一个端口（只认这个来源），之后经它一来一回 */
+    private fun connect(w: WebView) {
+        if (port != null) return
+        val ports = w.createWebMessageChannel()
+        ports[0].setWebMessageCallback(
+            object : WebMessagePort.WebMessageCallback() {
+                override fun onMessage(p: WebMessagePort?, message: WebMessage?) {
+                    message?.data?.let { heard(it) }
+                }
+            },
+            main,
+        )
+        w.postWebMessage(WebMessage("cca", arrayOf(ports[1])), Uri.parse(ORIGIN))
+        port = ports[0]
+    }
+
+    /** 说给页面 */
+    private fun tell(s: String) {
+        port?.postMessage(WebMessage(s))
+    }
+
+    private fun heard(s: String) {
+        if (s.isEmpty()) return
+        val rest = s.substring(1)
+        when (s[0]) {
+            'r' -> pageReady(s)
+            'd' -> session.send(utf8(rest))
+            'B' -> unb64(rest)?.let { session.send(it) }
+            'm' -> modes(rest)
+            'T' -> session.setTitle(rest)
+            'c' -> clip(rest)
+            'x' -> askedText.also { askedText = null }?.invoke(rest)
+            'L' -> askedLink.also { askedLink = null }?.invoke(rest)
+            'e' -> Log.w(TAG, rest)
+        }
+    }
+
+    private fun pageReady(s: String) {
+        val p = s.split(' ')
+        val w = p.getOrNull(1)?.toFloatOrNull() ?: return
+        val h = p.getOrNull(2)?.toFloatOrNull() ?: return
+        cellW = w
+        cellH = h
+        dpr = p.getOrNull(3)?.toFloatOrNull()?.takeIf { it > 0f } ?: resources.displayMetrics.density
+        pageReady = true
+        session.sizeSink = sizeFn
+        measureSoon()
+    }
+
+    private fun modes(s: String) {
+        val p = s.trim().split(' ')
+        if (p.size < 5) return
+        mouse = p[0] == "1"
+        altScreen = p[1] == "1"
+        altScroll = p[2] == "1"
+        appCursor = p[3] == "1"
+        kittyFlags = p[4].toIntOrNull() ?: 0
+    }
+
+    // ---- 输出
+
+    private val outBuf = ByteArrayOutputStream()
+    private var flushing = false
+
+    /** 会话的输出：攒到这一轮主线程的事做完，一起交给页面 */
+    private fun out(b: ByteArray) {
+        outBuf.write(b)
+        if (flushing) return
+        flushing = true
+        main.post { flush() }
+    }
+
+    private fun flush() {
+        flushing = false
+        if (outBuf.size() == 0) return
+        val all = outBuf.toByteArray()
+        outBuf.reset()
+        var i = 0
+        while (i < all.size) {
+            val n = minOf(CHUNK, all.size - i)
+            tell("o" + all.copyOfRange(i, i + n).b64)
+            i += n
+        }
+    }
+
+    // ---- 大小、缩放
+
+    private val measuring = Runnable { measure() }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        measureSoon()
+    }
+
+    /** 这块屏幕变了（键盘弹出、收起、转屏）：等它停下来再量（头一次 0.05 秒，之后 0.15 秒，和 iPhone 一样） */
+    private fun measureSoon() {
+        main.removeCallbacks(measuring)
+        main.postDelayed(measuring, if (natural == null) 50L else 150L)
+    }
+
+    /** 量这块屏幕原样放得下几列几行，报给会话（头一次是接入）；再照会话的大小摆好终端 */
+    private fun measure() {
+        if (!pageReady || width == 0 || height == 0) return
+        val n = TermGeometry.fitting(width.toFloat(), height.toFloat(), cellW * dpr, cellH * dpr)
+        if (n != natural || replay) {
+            natural = n
+            if (BuildConfig.DEBUG) sizeSpy?.invoke("natural " + n.first + " " + n.second)
+            if (replay && session.isOpen) session.reconnect(n.first, n.second) else session.sized(n.first, n.second)
+            replay = false
+        }
+        place()
+    }
+
+    /** 终端照会话的大小排（宿主说了的照它，没说的照这块屏幕放得下的），再照 TermGeometry 的规矩缩放、摆好 */
+    private fun place() {
+        if (!pageReady || width == 0 || height == 0) return
+        val g = session.hostSize ?: natural ?: return
+        val next = TermGeometry(width.toFloat(), height.toFloat(), g.first * cellW * dpr, g.second * cellH * dpr)
+        val before = geo
+        frame = if (g != grid) {
+            grid = g
+            tell("s " + g.first + " " + g.second)
+            if (BuildConfig.DEBUG) sizeSpy?.invoke("shown " + g.first + " " + g.second)
+            next.bottom(next.fit)
+        } else if (before == null || before.atBottom(frame)) {
+            next.bottom(frame.zoom)
+        } else {
+            next.clamp(frame)
+        }
+        geo = next
+        // 终端排好了大小再要会话的输出（接上之前攒着的一起来）
+        if (session.sink !== sinkFn) session.sink = sinkFn
+        show()
+    }
+
+    private var showing = false
+
+    /** 照 frame 摆（一轮主线程里改了几次的只说最后一次） */
+    private fun show() {
+        if (showing) return
+        showing = true
+        main.post {
+            showing = false
+            val f = frame
+            tell("v " + f.zoom + " " + f.tx / dpr + " " + f.ty / dpr)
+        }
+    }
+
+    /** 这台手机的窗口大小（重新接入时用） */
+    val size: Pair<Int, Int> get() = natural ?: (80 to 24)
+
+    private fun cellAt(x: Float, y: Float): Pair<Int, Int>? {
+        val g = grid ?: return null
+        return geo?.cellAt(frame, x, y, g.first, g.second)
+    }
+
+    // ---- 手指
+
+    private enum class Drag { None, Scroll, Pan, Pinch, Pressed }
+
+    private var drag = Drag.None
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var pinchD = 0f
+    private var pinchX = 0f
+    private var pinchY = 0f
+    private var acc = 0f
+    private var tracker: VelocityTracker? = null
+    private var gliding: Runnable? = null
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val longPress = Runnable {
+        if (drag == Drag.None) {
+            drag = Drag.Pressed
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            onSelect?.invoke()
+        }
+    }
+
+    /** 手指都归这里，不交给 WebView（页面不拿焦点、不弹它自己的输入法、不选字） */
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+
+    /**
+     * 一个手指上下拖是滚动（像 iPhone：会话开了鼠标上报的是滚轮，备用屏上的是方向键，别的是回滚；只看的、没接着的总是回滚），松手时
+     * 带着速度再滑一段；比屏幕宽时左右拖是平移。两个手指是缩放、平移。点一下：点在网址上打开它，别处接键盘。长按：选择文字
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        val t = tracker ?: VelocityTracker.obtain().also { tracker = it }
+        t.addMovement(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                stopGlide()
+                drag = Drag.None
+                downX = ev.x
+                downY = ev.y
+                lastX = ev.x
+                lastY = ev.y
+                acc = 0f
+                main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                main.removeCallbacks(longPress)
+                drag = Drag.Pinch
+                pinchFrom(ev, -1)
+            }
+            MotionEvent.ACTION_POINTER_UP -> if (drag == Drag.Pinch) pinchFrom(ev, ev.actionIndex)
+            MotionEvent.ACTION_MOVE -> move(ev)
+            MotionEvent.ACTION_UP -> {
+                main.removeCallbacks(longPress)
+                when (drag) {
+                    Drag.None -> tap(ev.x, ev.y)
+                    Drag.Scroll -> {
+                        t.computeCurrentVelocity(1000)
+                        glide(t.yVelocity, ev.x, ev.y)
+                    }
+                    else -> {}
+                }
+                release()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                main.removeCallbacks(longPress)
+                release()
+            }
+        }
+        return true
+    }
+
+    private fun release() {
+        drag = Drag.None
+        tracker?.recycle()
+        tracker = null
+    }
+
+    private fun move(ev: MotionEvent) {
+        when (drag) {
+            Drag.Pinch -> if (ev.pointerCount >= 2) pinchMove(ev)
+            Drag.Pressed -> {}
+            else -> {
+                if (drag == Drag.None) {
+                    val dx = ev.x - downX
+                    val dy = ev.y - downY
+                    if (hypot(dx, dy) < slop) return
+                    main.removeCallbacks(longPress)
+                    drag = if (abs(dx) > abs(dy) && geo?.wide(frame) == true) Drag.Pan else Drag.Scroll
+                }
+                val dx = ev.x - lastX
+                val dy = ev.y - lastY
+                lastX = ev.x
+                lastY = ev.y
+                if (drag == Drag.Pan) {
+                    geo?.let { frame = it.pan(frame, dx, 0f) }
+                    show()
+                } else {
+                    fingerScroll(dy, ev.x, ev.y)
+                }
+            }
+        }
+    }
+
+    /** 两指的中点、距离（跳过正在抬起的那一个） */
+    private fun pinchFrom(ev: MotionEvent, skip: Int) {
+        val idx = (0 until ev.pointerCount).filter { it != skip }
+        if (idx.size < 2) {
+            pinchD = 0f
+            return
+        }
+        val a = idx[0]
+        val b = idx[1]
+        pinchX = (ev.getX(a) + ev.getX(b)) / 2f
+        pinchY = (ev.getY(a) + ev.getY(b)) / 2f
+        pinchD = hypot(ev.getX(a) - ev.getX(b), ev.getY(a) - ev.getY(b))
+    }
+
+    private fun pinchMove(ev: MotionEvent) {
+        val g = geo ?: return
+        val x = (ev.getX(0) + ev.getX(1)) / 2f
+        val y = (ev.getY(0) + ev.getY(1)) / 2f
+        val d = hypot(ev.getX(0) - ev.getX(1), ev.getY(0) - ev.getY(1))
+        var f = frame
+        if (pinchD > 0f && d > 0f) f = g.zoomAt(f, d / pinchD, pinchX, pinchY)
+        frame = g.pan(f, x - pinchX, y - pinchY)
+        pinchX = x
+        pinchY = y
+        pinchD = d
+        show()
+    }
+
+    /** 手指上下移了 dy：一格的高度算一下（往下拖是往回看），一次最多 8 下 */
+    private fun fingerScroll(dy: Float, x: Float, y: Float) {
+        val step = cellH * dpr * frame.zoom
+        if (step <= 0f) return
+        acc += dy
+        val n = (acc / step).toInt()
+        if (n == 0) return
+        acc -= n * step
+        scrollLines(-n.coerceIn(-STEP_MAX, STEP_MAX), x, y)
+    }
+
+    /** 滚 lines 行（负的往回看）：照 iPhone 的 scrollTarget 发给会话或者翻回滚 */
+    internal fun scrollLines(lines: Int, x: Float, y: Float) {
+        when {
+            session.readOnly || !session.isOpen -> tell("l $lines")
+            mouse -> {
+                val c = cellAt(x, y) ?: (0 to 0)
+                tell("w " + lines + " " + c.first + " " + c.second)
+            }
+            altScreen && altScroll -> {
+                val one = ESC + (if (appCursor) "O" else "[") + (if (lines < 0) "A" else "B")
+                session.send(utf8(one.repeat(abs(lines))))
+            }
+            else -> tell("l $lines")
+        }
+    }
+
+    /** 松手时还在滑：照 iPhone 的减速（每毫秒乘 0.996），慢到一定程度停 */
+    private fun glide(vy: Float, x: Float, y: Float) {
+        val dp = resources.displayMetrics.density
+        if (abs(vy) < GLIDE_FROM * dp) return
+        var v = vy
+        var last = SystemClock.uptimeMillis()
+        val r = object : Runnable {
+            override fun run() {
+                val now = SystemClock.uptimeMillis()
+                val dt = (now - last).coerceAtLeast(1L).toFloat()
+                last = now
+                v *= DECAY.pow(dt)
+                if (abs(v) < GLIDE_TO * dp) {
+                    gliding = null
+                    return
+                }
+                fingerScroll(v * dt / 1000f, x, y)
+                postOnAnimation(this)
+            }
+        }
+        gliding = r
+        postOnAnimation(r)
+    }
+
+    private fun stopGlide() {
+        gliding?.let { removeCallbacks(it) }
+        gliding = null
+    }
+
+    private fun tap(x: Float, y: Float) {
+        val c = cellAt(x, y)
+        if (!pageReady || c == null) {
+            focusKeyboard()
+            return
+        }
+        askedLink = { url -> if (!openLink(url)) focusKeyboard() }
+        tell("k " + c.first + " " + c.second)
+    }
+
+    /** 只开 http、https 的、有主机名的网址（交给浏览器） */
+    private fun openLink(url: String): Boolean {
+        val u = Uri.parse(url)
+        if ((u.scheme != "http" && u.scheme != "https") || u.host.isNullOrEmpty()) return false
+        return try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE))
+            true
+        } catch (e: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    /** 屏幕上看得到的那几行字（「选择文字」） */
+    fun screenText(got: (String) -> Unit) {
+        if (!pageReady) return got("")
+        askedText = got
+        tell("t")
+    }
+
+    // ---- 键盘
+
+    private val imm: InputMethodManager? get() = context.getSystemService(InputMethodManager::class.java)
+
+    /** 实体键盘上按了的死键（´ ^ ¨……）：等下一个键合成（DeadKeys） */
+    private val dead = DeadKeys(KeyCharacterMap::getDeadChar)
+
+    /** 接键盘（能打字的会话）：点了终端、刚打开时 */
+    fun focusKeyboard() {
+        if (session.readOnly) return
+        wantsKeyboard = true
+        requestFocus()
+        imm?.showSoftInput(this, 0)
+    }
+
+    fun hideKeyboard() {
+        wantsKeyboard = false
+        imm?.hideSoftInputFromWindow(windowToken, 0)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // 能打字的会话一打开就接键盘（iPhone 也这样）；只看的只拿焦点
+        post { if (session.readOnly) requestFocus() else focusKeyboard() }
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = !session.readOnly
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (session.readOnly) return null
+        // 不要输入法的候选、自动更正（终端里的字一个一个算数）；中文、日文的输入法照常拼，提交了才发
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_ENTER_ACTION or
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        outAttrs.initialSelStart = 0
+        outAttrs.initialSelEnd = 0
+        return Input(this)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = key(event) || super.onKeyDown(keyCode, event)
+
+    /** 按键条、「快捷键」菜单按的键：照会话里的程序现在要的写法编（kitty 键盘协议开没开、方向键用不用 SS3）。只看的不发 */
+    fun press(k: TermKey) {
+        if (session.readOnly) return
+        typedBytes(KeyEncoder.bytes(k, mode()))
+    }
+
+    private fun mode() = KeyMode(kittyFlags, appCursor)
+
+    /** 敲的发出去，终端滚到最下面（和 iPhone 上一样） */
+    private fun typedBytes(b: ByteArray) {
+        session.send(b)
+        tell("b")
+    }
+
+    /** 打一个字（死键的那个符号） */
+    private fun typedChar(cp: Int) = typedBytes(utf8(String(Character.toChars(cp))))
+
+    /** 输入法提交的一段字（带着换行的一段是粘贴：交给页面） */
+    internal fun typed(text: String) {
+        if (session.readOnly || text.isEmpty()) return
+        val b = TermInput.typed(text, ctrl, mode())
+        ctrl = false
+        if (b == null) tell("p" + text) else typedBytes(b)
+    }
+
+    internal fun composingNow(text: String) {
+        if (composing != text) composing = text
+    }
+
+    /** 一个按键事件（实体键盘、输入法发的退格和回车）：不归终端的（返回键、音量键、单按的修饰键……）回 false */
+    internal fun key(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (session.readOnly || KeyEvent.isModifierKey(code)) return false
+        val ms = event.metaState
+        val keep = ms and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv()
+        // 右边的 Alt 在有 AltGr 的键盘布局里是打字用的（德文键盘的 AltGr+Q 是 @）：连着它取得到字就是这个字，取不到（美式键盘）才算 Alt
+        val altGr = if (ms and KeyEvent.META_ALT_RIGHT_ON != 0 && ms and KeyEvent.META_ALT_LEFT_ON == 0) event.getUnicodeChar(keep) else 0
+        val c = if (altGr != 0) altGr else event.getUnicodeChar(keep and KeyEvent.META_ALT_MASK.inv())
+        val withAlt = event.isAltPressed && altGr == 0
+        val withCtrl = event.isCtrlPressed
+        val shift = event.isShiftPressed
+        val meta = event.isMetaPressed
+        if (c and KeyCharacterMap.COMBINING_ACCENT != 0) {
+            // 死键：先记着，和下一个字合成
+            val before = dead.press(c and KeyCharacterMap.COMBINING_ACCENT_MASK)
+            if (before != 0) typedChar(before)
+            return true
+        }
+        val accent = dead.pending
+        val composed = dead.composed(c, !withCtrl && !withAlt && !meta)
+        val char = if (composed > 0) composed else c
+        // PageUp、PageDown 不带修饰键、程序没开 DECCKM、不在备用屏上：翻这台手机上的回滚（SwiftTerm 也这样；备用屏上没有回滚，发给程序）
+        val page = (code == KeyEvent.KEYCODE_PAGE_UP || code == KeyEvent.KEYCODE_PAGE_DOWN) &&
+            !withCtrl && !withAlt && !shift && !meta && !appCursor && !altScreen
+        val latched = ctrl && char > 0
+        val b = if (page) {
+            null
+        } else {
+            // 不算 Shift 的字（小写的字母）：和 Ctrl、Alt 一起按的照它报（TermInput.hardware）
+            val p = event.getUnicodeChar(ms and NOT_PLAIN.inv())
+            val plain = if (p and KeyCharacterMap.COMBINING_ACCENT != 0) p and KeyCharacterMap.COMBINING_ACCENT_MASK else p
+            TermInput.hardware(code, char, plain, withCtrl || latched, withAlt, shift, meta, mode()) ?: return false
+        }
+        // 记着的死键这一下用掉了：合不成的先打出这个符号
+        dead.clear()
+        if (accent != 0 && composed <= 0) typedChar(accent)
+        if (b == null) {
+            val rows = grid?.second ?: 24
+            tell("l " + (if (code == KeyEvent.KEYCODE_PAGE_UP) -rows else rows))
+            return true
+        }
+        if (latched) ctrl = false
+        typedBytes(b)
+        return true
+    }
+
+    // ---- 剪贴板
+
+    /**
+     * 会话里的程序往剪贴板里放字（OSC 52；Claude Code 的 /copy 这样做）：只在 App 在前台、终端接着键盘时放（点了「收起键盘」就不算；
+     * iPhone 也这样），最多 1 MiB、要是正经的 UTF-8。读剪贴板的页面不答
+     */
+    private fun clip(b64: String) {
+        if (!wantsKeyboard || !hasFocus() || !hasWindowFocus()) return
+        val bytes = unb64(b64) ?: return
+        if (bytes.isEmpty() || bytes.size > CLIP_MAX) return
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (e: CharacterCodingException) {
+            return
+        }
+        copyText(context, text)
+    }
+
+    // ---- 收尾
+
+    /** 关掉页面：端口、WebView */
+    private fun dropPage() {
+        port?.close()
+        port = null
+        web?.let {
+            removeView(it)
+            it.destroy()
+        }
+        web = null
+        pageReady = false
+    }
+
+    /** 页面的进程没了：换一个新的 WebView，接上以后要宿主重放（画面是空的） */
+    private fun rebuild() {
+        if (web == null) return
+        dropPage()
+        grid = null
+        natural = null
+        geo = null
+        replay = session.everOpen
+        if (session.sink === sinkFn) session.sink = null
+        build()
+    }
+
+    /** 终端那一页没了（返回、换了会话）：放开会话、关掉 WebView */
+    fun dispose() {
+        main.removeCallbacksAndMessages(null)
+        stopGlide()
+        if (session.sink === sinkFn) session.sink = null
+        if (session.sizeSink === sizeFn) session.sizeSink = null
+        if (session.surface === this) session.surface = null
+        dropPage()
+    }
+
+    companion object {
+        private const val TAG = "cca-term"
+        private const val HOST = "appassets.androidplatform.net"
+        private const val ORIGIN = "https://" + HOST
+        private val ESC = Char(0x1b).toString()
+
+        /** 不算这几样修饰键时键上的字：TermView.key 的 plain */
+        private const val NOT_PLAIN =
+            KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK or KeyEvent.META_META_MASK or KeyEvent.META_SHIFT_MASK or KeyEvent.META_CAPS_LOCK_ON
+
+        /** 一条消息最多带这么多字节的输出（base64 以前） */
+        private const val CHUNK = 192 * 1024
+
+        /** 会话往剪贴板里放的最多这么多字节 */
+        private const val CLIP_MAX = 1 shl 20
+
+        /** 手指拖动一次最多滚几下 */
+        private const val STEP_MAX = 8
+
+        /** 松手时快过这个（dp/秒）才接着滑，慢到这个就停；每毫秒乘 DECAY（和 iPhone 的一样） */
+        private const val GLIDE_FROM = 150f
+        private const val GLIDE_TO = 40f
+        private const val DECAY = 0.996f
+
+        /** xterm.js 5.5 要的最低的 Chromium（WebView）大版本 */
+        const val MIN_WEBVIEW = 80
+
+        /** TestDriver 用（只在调试版里说）：终端照多大排了（shown 列 行）、报给会话的这块屏幕的大小（natural 列 行） */
+        @Volatile
+        var sizeSpy: ((String) -> Unit)? = null
+
+        /** 页面要的文件：只给 assets/term/ 里的这几个 */
+        private val FILES = mapOf(
+            "index.html" to "text/html",
+            "term.js" to "text/javascript",
+            "xterm.js" to "text/javascript",
+            "xterm.css" to "text/css",
+        )
+
+        private val NO_STORE = mapOf("Cache-Control" to "no-store")
+
+        /** 页面只能用自己的脚本、样式（xterm.js 的 DOM 画法要内联的样式），什么都连不了、读不了 */
+        private const val CSP =
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+        fun serve(assets: AssetManager, url: Uri): WebResourceResponse {
+            val name = url.path?.removePrefix("/term/")
+            val type = name?.let { FILES[it] }
+            if (url.scheme != "https" || url.host != HOST || name == null || type == null) {
+                return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", NO_STORE, ByteArrayInputStream(ByteArray(0)))
+            }
+            val headers = if (name == "index.html") NO_STORE + ("Content-Security-Policy" to CSP) else NO_STORE
+            return WebResourceResponse(type, "utf-8", 200, "OK", headers, assets.open("term/" + name))
+        }
+
+        /** 这台机器的 WebView 画不了终端时说为什么（没有 WebView、版本太旧）；画得了是 null */
+        fun webProblem(): String? {
+            val pkg = try {
+                WebView.getCurrentWebViewPackage()
+            } catch (e: Exception) {
+                null
+            }
+            val version = pkg?.versionName ?: return Texts.webViewMissing
+            val major = version.substringBefore('.').toIntOrNull()
+            return if (major == null || major < MIN_WEBVIEW) Texts.webViewOld(version, MIN_WEBVIEW) else null
+        }
+    }
+}
+
+/** 放进剪贴板（终端里的「全部复制」、会话里的程序经 OSC 52 放的） */
+internal fun copyText(c: Context, text: String) {
+    c.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("cca", text))
+}
+
+/**
+ * 输入法接的那一头（照 Termux 的做法）：编辑框里只放正在拼的字，一提交就整段发出去、清空——输入法要删字时编辑框是空的，
+ * 只能发退格键（sendKeyEvent）或者 deleteSurroundingText，这两样都当退格发
+ */
+private class Input(private val v: TermView) : BaseInputConnection(v, true) {
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        super.commitText(text, newCursorPosition)
+        send()
+        return true
+    }
+
+    override fun finishComposingText(): Boolean {
+        super.finishComposingText()
+        send()
+        return true
+    }
+
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        super.setComposingText(text, newCursorPosition)
+        v.composingNow(text?.toString() ?: "")
+        return true
+    }
+
+    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        val e = editable
+        if (e == null || e.isEmpty()) {
+            repeat(beforeLength.coerceIn(0, 64)) { v.press(TermKey(TermKey.Base.Backspace)) }
+            return true
+        }
+        return super.deleteSurroundingText(beforeLength, afterLength)
+    }
+
+    override fun sendKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) v.key(event)
+        return true
+    }
+
+    override fun performEditorAction(actionCode: Int): Boolean {
+        v.press(TermKey(TermKey.Base.Enter))
+        return true
+    }
+
+    /** 拼好的、提交了的：整段发出去，编辑框清空 */
+    private fun send() {
+        val e = editable ?: return
+        val s = e.toString()
+        e.clear()
+        v.composingNow("")
+        if (s.isNotEmpty()) v.typed(s)
+    }
+}

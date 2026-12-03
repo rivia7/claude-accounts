@@ -80,6 +80,10 @@ data class AppState(
     val appearance: Appearance = Appearance.System,
     /** 设置里正在改的名字（原样，可能是空的；用的时候空的换成默认的） */
     val deviceName: String = "",
+    /** 显示着的终端（iPhone 上同时只接着这一个；null 是没在看终端） */
+    val terminal: TerminalSession? = null,
+    /** 全屏显示终端（顶上那一栏、系统的状态栏收起来）：只在看着终端时有 */
+    val terminalFullScreen: Boolean = false,
 ) {
     fun listing(p: Peer): PeerListing? = listings[p.pid]
 
@@ -108,7 +112,7 @@ class AppModel(
     private val prefs: Prefs,
     makeLive: (String) -> Backend,
     private val defaultName: String,
-    main: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val main: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val live: Backend
@@ -122,6 +126,9 @@ class AppModel(
     private var toastJob: Job? = null
     private var foreground = false
     private var toastSeq = 0L
+
+    /** 刚断开了终端：这之前不查列表（System.nanoTime；detach） */
+    private var settleUntil: Long? = null
 
     init {
         val name = Texts.nonEmpty(prefs.get(NAME)) ?: defaultName
@@ -137,7 +144,7 @@ class AppModel(
 
     // ---- 演示
 
-    fun enterDemo() = switchBackend(DemoBackend())
+    fun enterDemo() = switchBackend(DemoBackend(main))
 
     fun leaveDemo() = switchBackend(live)
 
@@ -146,19 +153,31 @@ class AppModel(
         pairJob = null
         inflight = null
         toastJob?.cancel()
+        state.value.terminal?.close()
         backend = b
         mutable.update {
             AppState(demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance, deviceName = it.deviceName)
         }
+        updatePolling()
         refresh()
     }
 
     // ---- 查列表
 
-    /** MainActivity 到前台、回到后台：看得见时马上查一次，之后每 15 秒一次（和 iPhone、Mac App 一样：服务器给每台设备限了流） */
+    /**
+     * MainActivity 到前台、回到后台（iPhone 的 becameActive、wentBackground）：开着的终端看一眼（回到前台时断了的马上重新接上，
+     * 接上之前的几秒不说断了）；没在看终端时马上查一次列表，之后每 15 秒一次（和 iPhone、Mac App 一样：服务器给每台设备限了流）
+     */
     fun setForeground(on: Boolean) {
         foreground = on
-        if (on) {
+        state.value.terminal?.let { if (on) it.nudge() else it.asleep() }
+        updatePolling()
+        syncFill()
+    }
+
+    /** 在前台、没在看终端时定时查列表（看着终端时不查，和 iPhone 上一样）。刚断开终端的头一次等一会儿再查（fetch） */
+    private fun updatePolling() {
+        if (foreground && state.value.terminal == null) {
             if (poll == null) {
                 poll = scope.launch {
                     while (isActive) {
@@ -192,6 +211,11 @@ class AppModel(
 
     /** 查一次（正在查的话等它查完）。中途切了演示的，查到的不要 */
     suspend fun fetch() {
+        // 刚断开了终端：等服务器看到这一头断开了再查（detach）
+        settleUntil?.let {
+            val wait = it - System.nanoTime()
+            if (wait > 0) delay(wait / 1_000_000)
+        }
         val b = backend
         val peers = withContext(Dispatchers.IO) { peersOf(b) }
         if (b !== backend) return
@@ -222,6 +246,9 @@ class AppModel(
                     s.copy(loading = false, listings = by, fetchedAt = nowEpoch())
                 }
             }
+            // 开着的终端照新查到的说明更新（像能不能结束：刚远程启动的会话起的时候还不知道）
+            val s = state.value
+            s.terminal?.let { t -> s.listings[t.peer.pid]?.sessions?.firstOrNull { it.sid == t.session.sid }?.let { t.adopt(it) } }
         }
         inflight = job
         job.join()
@@ -313,6 +340,8 @@ class AppModel(
     private fun setPairing(p: PairPhase?) = mutable.update { it.copy(pairing = p) }
 
     fun unpair(p: Peer) {
+        // 接着这台电脑上的会话的终端先断开（iPhone 也这样）
+        state.value.terminal?.let { if (it.peer.pid == p.pid) detach(it) }
         val b = backend
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -338,6 +367,67 @@ class AppModel(
                 null
             }
         }
+    }
+
+    // ---- 终端
+
+    /**
+     * 接入一个会话，显示它的终端（iPhone 的 attach）：显示着的就是这个会话、要的又是同一种接法（操作 / 只看）、还接着的，用它就行；
+     * 别的（换一种接法、断了以后再点、换一个会话）换成新接的，原来的断开。会话说了只让看的照只看接
+     */
+    fun attach(s: RemoteSession, p: Peer, readOnly: Boolean) {
+        val viewing = readOnly || s.info.viewOnly
+        val old = state.value.terminal
+        if (old != null && old.peer.pid == p.pid && old.session.sid == s.sid && !old.isClosed && old.readOnly == viewing) {
+            old.adopt(s)
+            show(old)
+            return
+        }
+        val t = TerminalSession(backend, p, s, viewing, scope)
+        mutable.update { it.copy(terminal = t) }
+        show(t)
+        old?.let { detach(it) }
+    }
+
+    /** 显示着它：看一眼连接（回来时断了的马上重新接上），列表不再定时查，全屏的照这块屏幕排 */
+    private fun show(t: TerminalSession) {
+        if (state.value.terminal !== t) return
+        t.nudge()
+        updatePolling()
+        syncFill()
+    }
+
+    /** 从终端返回（左上角的返回、系统的返回手势）：断开它（会话在电脑上照常运行），回到列表 */
+    fun leaveTerminal() {
+        state.value.terminal?.let { detach(it) }
+    }
+
+    /** 断开并关掉这个终端（菜单里的「断开」、断了以后的「关闭」）：和返回一样 */
+    fun closeTerminal(t: TerminalSession) {
+        if (state.value.terminal === t) detach(t)
+    }
+
+    /**
+     * 断开这个终端（会话在电脑上照常运行），回到列表接着定时查。之后的头一次查列表等一会儿（settleUntil，fetch 里等）：马上查的话
+     * 服务器可能还没看到这一头断开，列表上还算着这台手机的那一处接入（「另有 1 处接入」）；结束了的会话也是那时不再列
+     */
+    private fun detach(t: TerminalSession) {
+        t.close()
+        settleUntil = System.nanoTime() + DETACH_SETTLE_MS * 1_000_000
+        mutable.update { s -> if (s.terminal === t) s.copy(terminal = null, terminalFullScreen = false) else s }
+        updatePolling()
+    }
+
+    /** 全屏显示看着的终端，或者退出全屏。没在看终端时不能全屏 */
+    fun setTerminalFullScreen(on: Boolean) {
+        mutable.update { it.copy(terminalFullScreen = on && it.terminal != null) }
+        syncFill()
+    }
+
+    /** 全屏显示着的终端叫会话照这块屏幕排（PROTOCOL 9.3「全屏」）：退出全屏、切到后台了照旧。只看的不叫（TerminalSession.fill） */
+    private fun syncFill() {
+        val s = state.value
+        s.terminal?.fill(s.terminalFullScreen && foreground)
     }
 
     // ---- 提示
@@ -388,6 +478,9 @@ class AppModel(
     companion object {
         const val REFRESH_EVERY_MS = 15_000L
         const val TOAST_MS = 5_000L
+
+        /** 断开终端以后等多久再查列表（detach）：服务器要看到这一头的连接关了，才不再算它那一处接入 */
+        const val DETACH_SETTLE_MS = 1_000L
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"

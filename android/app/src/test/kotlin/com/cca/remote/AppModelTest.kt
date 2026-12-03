@@ -4,15 +4,21 @@ import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
+import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.Backend
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.Prefs
+import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.settled
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,6 +68,9 @@ class AppModelTest {
         override fun unpair(peer: Peer) = true
 
         override fun fingerprint(server: ServerRef): String? = null
+
+        override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
+            throw AssertionError("没接入会话")
     }
 
     /** 点了「取消」：阻塞着等电脑的那条线程被中断（kit 的 pair 照没配成的收尾，不再存配对），页面回到没在配对 */
@@ -85,8 +94,84 @@ class AppModelTest {
     }
 
     /** 演示的数据，当成真的（拖完的先后写进设置） */
-    private class Listed : Backend by DemoBackend() {
+    private class Listed : Backend by DemoBackend(Dispatchers.Unconfined) {
         override val isDemo = false
+    }
+
+    /** 演示的数据，接入的是 FakeLink */
+    private class Linked(val links: Links = Links()) : Backend by DemoBackend(Dispatchers.Unconfined) {
+        override val isDemo = false
+
+        override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
+            links.link(peer, session, cols, rows, readOnly, fresh)
+    }
+
+    /** 接入：同一个会话同一种接法用原来的；换一种接法换成新接的、原来的断开；全屏只在看着终端时有；返回就断开 */
+    @Test
+    fun attachingAndLeaving() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val b = Linked()
+            val model = AppModel(MemPrefs(), { b }, "我的 Android 手机", main)
+            runBlocking(main) {
+                model.fetch()
+                model.setTerminalFullScreen(true)
+            }
+            assertFalse("没在看终端时不能全屏", model.state.value.terminalFullScreen)
+            val s = model.state.value
+            val p = s.peers.first()
+            val one = s.listings.getValue(p.pid).sessions.first { it.attachable && !it.info.viewOnly }
+            val t = runBlocking(main) {
+                model.attach(one, p, readOnly = false)
+                model.setTerminalFullScreen(true)
+                model.state.value.terminal ?: throw AssertionError("没打开终端")
+            }
+            assertTrue(model.state.value.terminalFullScreen)
+            runBlocking(main) {
+                model.attach(one, p, readOnly = false)
+                t.sized(80, 24)
+            }
+            assertSame(t, model.state.value.terminal)
+            val v = runBlocking(main) {
+                model.attach(one, p, readOnly = true)
+                model.state.value.terminal ?: throw AssertionError("没打开终端")
+            }
+            assertNotSame(t, v)
+            assertTrue(v.readOnly)
+            assertEquals("换了接法：原来的断开", "detach", b.links.made.single().calls.last())
+            runBlocking(main) { model.leaveTerminal() }
+            assertNull(model.state.value.terminal)
+            assertFalse(model.state.value.terminalFullScreen)
+        } finally {
+            main.close()
+        }
+    }
+
+    /** 取消配对：接着那台电脑上的会话的终端先断开（iPhone 也这样） */
+    @Test
+    fun unpairingClosesItsTerminal() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val b = Linked()
+            val model = AppModel(MemPrefs(), { b }, "我的 Android 手机", main)
+            val p = runBlocking(main) {
+                model.fetch()
+                val s = model.state.value
+                val p = s.peers.first()
+                model.attach(s.listings.getValue(p.pid).sessions.first { it.attachable && !it.info.viewOnly }, p, readOnly = false)
+                model.state.value.terminal?.sized(80, 24) ?: throw AssertionError("没打开终端")
+                model.unpair(p)
+                p
+            }
+            assertNull(model.state.value.terminal)
+            assertEquals("detach", b.links.made.single().calls.last())
+            // 等后台那一步做完（配对表里没了这台），再关掉这条线程
+            val end = System.nanoTime() + 5_000_000_000
+            while (model.state.value.peers.any { it.pid == p.pid } && System.nanoTime() < end) Thread.sleep(20)
+            assertTrue("取消了配对", model.state.value.peers.none { it.pid == p.pid })
+        } finally {
+            main.close()
+        }
     }
 
     /** 拖完的那一组对上现在的列表（拖的时候又查了一次）：没了的去掉，新来的照它现在的位置插回去 */

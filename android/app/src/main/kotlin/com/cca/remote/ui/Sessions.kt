@@ -68,7 +68,6 @@ import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
-import com.cca.remote.model.Toast
 import kotlinx.coroutines.delay
 
 /**
@@ -330,7 +329,7 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
                         handle = handle,
                         lift = lift,
                         actions = actions,
-                        onOpen = { model.showToast("终端还没有做好，之后的版本可以在这里接入会话。", Toast.Style.Info) },
+                        onOpen = { model.attach(s, p, readOnly = false) },
                     )
                 }
             }
@@ -340,7 +339,7 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
 
 private fun moved(list: List<String>, from: Int, to: Int): List<String> = list.toMutableList().apply { add(to, removeAt(from)) }
 
-/** 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端 A4 才有）。lift：长按拖的手势；actions：读屏的「上移」「下移」 */
+/** 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。lift：长按拖的手势；actions：读屏的「上移」「下移」 */
 @Composable
 private fun SessionRow(
     s: RemoteSession,

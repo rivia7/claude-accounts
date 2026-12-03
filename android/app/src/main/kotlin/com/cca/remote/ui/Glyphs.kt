@@ -23,7 +23,13 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class Glyph { Gear, Qr, Computer, Sparkles, Info, Warning, WarningFill, NoSign, Chevron, Eye, Camera, CheckFill, Handle, Back, Paste }
+enum class Glyph {
+    Gear, Qr, Computer, Sparkles, Info, Warning, WarningFill, NoSign, Chevron, Eye, Camera, CheckFill, Handle, Back, Paste,
+
+    // 终端那一页（command、arrow.left…、keyboard.chevron.compact.down、keyboard、stop.circle、ellipsis.circle、
+    // arrow.up.left.and.arrow.down.right、arrow.down.right.and.arrow.up.left、xmark.circle、doc.on.doc）
+    Command, ArrowLeft, ArrowDown, ArrowUp, ArrowRight, KeyboardDown, Keyboard, Stop, Ellipsis, Expand, Contract, XCircle, Copy,
+}
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
 @Composable
@@ -150,6 +156,77 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         Glyph.Paste -> {
             box(5f, 4.5f, 19f, 21f, 2f)
             box(8.5f, 2.6f, 15.5f, 6.4f, 1.2f)
+        }
+        Glyph.Command -> {
+            // 四个角上的圈各缺朝里的那四分之一，接上中间方框的四条边
+            for ((x, y, start) in listOf(Triple(6.5f, 6.5f, 90f), Triple(17.5f, 6.5f, 180f), Triple(6.5f, 17.5f, 0f), Triple(17.5f, 17.5f, 270f))) {
+                drawArc(c, start, 270f, false, pt(x - 2.5f, y - 2.5f), Size(5f * u, 5f * u), style = line)
+            }
+            drawPath(poly(9f, 6.5f, 9f, 17.5f), c, style = line)
+            drawPath(poly(15f, 6.5f, 15f, 17.5f), c, style = line)
+            drawPath(poly(6.5f, 9f, 17.5f, 9f), c, style = line)
+            drawPath(poly(6.5f, 15f, 17.5f, 15f), c, style = line)
+        }
+        Glyph.ArrowLeft, Glyph.ArrowRight, Glyph.ArrowUp, Glyph.ArrowDown -> {
+            val s = Stroke(width = 2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            when (g) {
+                Glyph.ArrowLeft -> {
+                    drawPath(poly(19f, 12f, 5f, 12f), c, style = s)
+                    drawPath(poly(11f, 6f, 5f, 12f, 11f, 18f), c, style = s)
+                }
+                Glyph.ArrowRight -> {
+                    drawPath(poly(5f, 12f, 19f, 12f), c, style = s)
+                    drawPath(poly(13f, 6f, 19f, 12f, 13f, 18f), c, style = s)
+                }
+                Glyph.ArrowUp -> {
+                    drawPath(poly(12f, 19f, 12f, 5f), c, style = s)
+                    drawPath(poly(6f, 11f, 12f, 5f, 18f, 11f), c, style = s)
+                }
+                else -> {
+                    drawPath(poly(12f, 5f, 12f, 19f), c, style = s)
+                    drawPath(poly(6f, 13f, 12f, 19f, 18f, 13f), c, style = s)
+                }
+            }
+        }
+        Glyph.KeyboardDown -> {
+            box(2.5f, 3f, 21.5f, 15f, 2f)
+            for (y in listOf(6.8f, 9.6f)) for (x in listOf(6.5f, 10f, 13.5f, 17f)) dot(x, y, 0.9f)
+            drawPath(poly(8.5f, 12.4f, 15.5f, 12.4f), c, style = line)
+            drawPath(poly(9f, 18.2f, 12f, 20.8f, 15f, 18.2f), c, style = line)
+        }
+        Glyph.Keyboard -> {
+            box(2.5f, 5.5f, 21.5f, 18.5f, 2f)
+            for (y in listOf(9.2f, 12.2f)) for (x in listOf(6.5f, 10f, 13.5f, 17f)) dot(x, y, 0.9f)
+            drawPath(poly(8.5f, 15.2f, 15.5f, 15.2f), c, style = line)
+        }
+        Glyph.Stop -> {
+            ring(12f, 12f, 9.2f)
+            box(8.7f, 8.7f, 15.3f, 15.3f, 1.2f, fill = true)
+        }
+        Glyph.Ellipsis -> {
+            ring(12f, 12f, 9.2f)
+            for (x in listOf(7.8f, 12f, 16.2f)) dot(x, 12f, 1.25f)
+        }
+        Glyph.Expand -> {
+            drawPath(poly(4.5f, 10f, 4.5f, 4.5f, 10f, 4.5f), c, style = line)
+            drawPath(poly(4.5f, 4.5f, 10.5f, 10.5f), c, style = line)
+            drawPath(poly(19.5f, 14f, 19.5f, 19.5f, 14f, 19.5f), c, style = line)
+            drawPath(poly(19.5f, 19.5f, 13.5f, 13.5f), c, style = line)
+        }
+        Glyph.Contract -> {
+            drawPath(poly(4.5f, 10.5f, 10.5f, 10.5f, 10.5f, 4.5f), c, style = line)
+            drawPath(poly(10.5f, 10.5f, 4f, 4f), c, style = line)
+            drawPath(poly(19.5f, 13.5f, 13.5f, 13.5f, 13.5f, 19.5f), c, style = line)
+            drawPath(poly(13.5f, 13.5f, 20f, 20f), c, style = line)
+        }
+        Glyph.XCircle -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(8.6f, 8.6f, 15.4f, 15.4f), c, style = line)
+            drawPath(poly(15.4f, 8.6f, 8.6f, 15.4f), c, style = line)
+        }
+        Glyph.Copy -> {
+            drawPath(poly(4.5f, 16.5f, 4.5f, 3.5f, 15.5f, 3.5f), c, style = line)
+            box(8f, 7f, 19.5f, 21f, 2f)
         }
     }
 }

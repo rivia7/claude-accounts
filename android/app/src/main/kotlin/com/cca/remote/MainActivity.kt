@@ -13,6 +13,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.cca.remote.model.Appearance
 import com.cca.remote.ui.CcaTheme
 import com.cca.remote.ui.Root
@@ -41,12 +44,25 @@ class MainActivity : ComponentActivity() {
                 Appearance.Light -> false
                 Appearance.Dark -> true
             }
-            // 状态栏、导航栏上的图标照 App 的深浅色（设置里选了和系统不一样的也对）
-            LaunchedEffect(dark) {
+            // 状态栏、导航栏上的图标照 App 的深浅色（设置里选了和系统不一样的也对）；终端那一页总是深色
+            val term = state.terminal != null
+            LaunchedEffect(dark, term) {
+                val bars = dark || term
                 enableEdgeToEdge(
-                    statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
-                    navigationBarStyle = SystemBarStyle.auto(LIGHT_SCRIM, DARK_SCRIM) { dark },
+                    statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { bars },
+                    navigationBarStyle = SystemBarStyle.auto(LIGHT_SCRIM, DARK_SCRIM) { bars },
                 )
+            }
+            // 全屏显示终端：状态栏、导航栏收起来（从边上划一下暂时出来）
+            val full = term && state.terminalFullScreen
+            LaunchedEffect(full) {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                if (full) {
+                    bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    bars.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    bars.show(WindowInsetsCompat.Type.systemBars())
+                }
             }
             CcaTheme(state.appearance) {
                 Root(model, state, testRoute) { testRoute = null }

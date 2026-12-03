@@ -1,22 +1,33 @@
 package com.cca.remote
 
 import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.PairInvite
+import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteClient
+import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
+import com.cca.remote.kit.Shortcuts
 import com.cca.remote.kit.jsonObject
+import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.random
+import com.cca.remote.kit.utf8
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.FileStore
 import com.cca.remote.model.KeystoreBox
 import com.cca.remote.model.PairPhase
+import com.cca.remote.model.TerminalSession
+import com.cca.remote.ui.KeyBarKeys
+import com.cca.remote.ui.TermView
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.tap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -24,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.lang.ref.WeakReference
 import java.security.KeyStore
 
 /**
@@ -31,7 +43,8 @@ import java.security.KeyStore
  * 让 App 自己摆好界面、走一遍（不点界面），结果一行一行打到 logcat（标签 cca-test）：
  * - --es run 记号：先说一句 run 记号，读 logcat 的从这一句往后认（不靠清掉 logcat：有的系统上 logcat -c 时不时清不掉）
  * - --ez demo true：进演示模式；--es screen pair|pair-confirm|pair-done|pair-failed|sorting|sessions|settings|licenses：摆出那一页
- *   （sorting 是会话列表在排序，sessions 是不在排序）
+ *   （sorting 是会话列表在排序，sessions 是不在排序）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
+ *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready
  * - --es name 名字：这台手机的名称（配对时告诉电脑）
  * - --es pair 链接：直接配对（不问那一句）→ pair ok 配对编号 / pair fail App 说的那句话
  * - --ez list true：（配好以后）查到每台电脑的会话 → list 配对编号 几个 会话编号:on|busy|off,… / list 配对编号 gone / list 配对编号 fail 原因；
@@ -42,10 +55,23 @@ import java.security.KeyStore
  *   box.sh 的 drag_check 拖完以后不停掉 App、再开一次带它
  * - --ez phase true：（上面的都做完以后）说配对那一页在哪一步 → phase none|choosing|confirm 机器名|working|done 配对编号|failed 那句话。
  *   经链接打开（am start -a android.intent.action.VIEW -d 链接 --es run 记号 --ez phase true）时看清单里的 intent-filter 把它交给了 App
+ * - --ez attach true：（配好以后）等会话列出来，接入第一个在线的 → session 会话编号、state connecting|open|retrying|closed 原因（变一次说一次，
+ *   接上或者关了为止）。下面几项接上以后照这个先后做（照 iPhone 的 TestDriver，tests/android_kit.rs 的 in_the_emulator）：
+ *   - --es type 文字：敲进去（\r 结尾）→ typed
+ *   - --ez keys true：点按键条的 Esc、Shift Tab、/、上，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→ keys legacy；
+ *     然后敲 kitty（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、Shift Tab、换行再敲一个 \r → keys kitty
+ *   - --ez wheel true：等会话开了鼠标上报，当成手指往下拖了三行 → wheel（会话那头收到三格往上的滚轮）
+ *   - --ez leave true：先自己查一次列表 → attached viewers 几处（服务器数的接入）；再像按了返回那样退出终端页 → left ok（还留着是
+ *     left fail 1）；回到列表以后 App 自己再查到的 → left viewers 几处（不是 0 时后面另说返回后几秒查到的、几秒时没了）。
+ *     不带 attach、单独带它（不停掉 App 再开一次）时退出的是开着的那个终端
+ * - --ez sizes true：终端照多大排了 → shown 列 行；报给会话的这台手机的窗口大小 → natural 列 行
  */
 object TestDriver {
     private const val TAG = "cca-test"
-    private val keys = setOf("run", "demo", "screen", "name", "pair", "list", "unpair", "selftest", "order", "phase")
+    private val keys = setOf(
+        "run", "demo", "screen", "name", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
+    )
+    private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
     private var job: Job? = null
 
@@ -53,6 +79,8 @@ object TestDriver {
         val e = intent.extras ?: return null
         if (e.keySet().none { it in keys }) return null
         e.getString("run")?.let { say("run " + it) }
+        this.activity = (activity as? ComponentActivity)?.let { WeakReference(it) }
+        TermView.sizeSpy = if (e.getBoolean("sizes")) ({ say(it) }) else null
         e.getString("name")?.let { model.setDeviceName(it) }
         if (e.getBoolean("demo")) model.enterDemo()
         val ctx = activity.applicationContext
@@ -77,6 +105,7 @@ object TestDriver {
             "pair-failed" -> model.showPairing(PairPhase.Failed(null, Texts.pairFailure("no_pairing")))
             "sorting" -> model.setSorting(true)
             "sessions" -> model.setSorting(false)
+            "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
         }
         e.getString("pair")?.let { link ->
             val inv = PairInvite.parse(link) ?: return say("pair fail link")
@@ -104,6 +133,188 @@ object TestDriver {
         }
         if (e.getBoolean("order")) order(model)
         if (e.getBoolean("phase")) say("phase " + phase(model.state.value.pairing))
+        if (e.getBoolean("attach")) {
+            terminal(e, model)
+        } else if (e.getBoolean("leave")) {
+            // 单独带着它：开着的那个终端（前一次打开时接上的；tests/android_kit.rs 截完图再带它开一次，不停掉 App）
+            val t = model.state.value.terminal ?: return say("left fail no_terminal")
+            leave(model, t)
+        }
+    }
+
+    /** 截图用（演示模式）：接入第一台电脑的一个会话（terminal-view 是只让看的那个），等演示的输出放完 */
+    private suspend fun demoTerminal(model: AppModel, screen: String) {
+        val view = screen == "terminal-view"
+        var target: Pair<Peer, RemoteSession>? = null
+        for (i in 0 until 50) {
+            val s = model.state.value
+            val p = s.peers.firstOrNull()
+            target = p?.let { s.listings[it.pid] }?.sessions?.firstOrNull { it.attachable && it.info.viewOnly == view }?.let { p to it }
+            if (target != null) break
+            delay(100)
+        }
+        val (p, s) = target ?: return say("terminal fail no_session")
+        model.attach(s, p, readOnly = false)
+        if (screen == "terminal-full") model.setTerminalFullScreen(true)
+        // 演示的输出一段一段地放，五秒多放完
+        delay(6_500)
+        say("terminal ready")
+    }
+
+    /** --ez attach true 和接上以后的几项（见最上面） */
+    private suspend fun terminal(e: Bundle, model: AppModel) {
+        var target: Pair<Peer, RemoteSession>? = null
+        for (i in 0 until 60) {
+            model.fetch()
+            val s = model.state.value
+            target = s.peers.firstNotNullOfOrNull { p -> s.listings[p.pid]?.sessions?.firstOrNull { it.attachable }?.let { p to it } }
+            if (target != null) break
+            delay(500)
+        }
+        val (peer, session) = target ?: return say("attach fail no_session")
+        say("session " + session.sid)
+        model.attach(session, peer, readOnly = false)
+        val t = model.state.value.terminal ?: return say("attach fail no_terminal")
+        var last = ""
+        for (i in 0 until 300) {
+            val now = word(t.state)
+            if (now != last) {
+                say("state " + now)
+                last = now
+            }
+            if (t.isOpen || t.isClosed) break
+            delay(100)
+        }
+        if (!t.isOpen) return
+        e.getString("type")?.let { text ->
+            delay(300)
+            t.send(utf8(text + "\r"))
+            say("typed")
+        }
+        if (e.getBoolean("keys") && !keys(t)) return
+        if (e.getBoolean("wheel")) {
+            var rolled = false
+            for (i in 0 until 300) {
+                if ((t.surface as? TermView)?.fingerDown(3) == true) {
+                    rolled = true
+                    break
+                }
+                delay(100)
+            }
+            say(if (rolled) "wheel" else "wheel fail")
+            if (!rolled) return
+        }
+        if (e.getBoolean("leave")) leave(model, t)
+    }
+
+    private fun word(s: Attachment.State): String =
+        when (s) {
+            Attachment.State.Connecting -> "connecting"
+            Attachment.State.Open -> "open"
+            Attachment.State.Retrying -> "retrying"
+            is Attachment.State.Closed -> "closed " + s.why
+        }
+
+    /** 按键条、「快捷键」菜单：照会话里的程序现在要的写法发（宿主那头的终端把收到的回显出来，测试照它对） */
+    private suspend fun keys(t: TerminalSession): Boolean {
+        val v = t.surface as? TermView
+        if (v == null || !v.tapAll("Esc", "Shift Tab", "/", "上") || !v.shortcut("选模型") || !v.tapAll("换行")) {
+            say("keys fail no_key")
+            return false
+        }
+        say("keys legacy")
+        t.send(utf8("kitty\r"))
+        var on = false
+        for (i in 0 until 300) {
+            delay(100)
+            if (v.kittyFlags != 0) {
+                on = true
+                break
+            }
+        }
+        if (!on) {
+            say("keys fail no_kitty")
+            return false
+        }
+        if (!v.tapAll("Esc", "Shift Tab", "换行")) {
+            say("keys fail no_key")
+            return false
+        }
+        // 开了 kitty 键盘协议的换行不是 LF：再敲一个回车把这一行交出去（不然留在那头的行缓冲里，后面敲的命令就对不上了）
+        t.send(utf8("\r"))
+        say("keys kitty")
+        return true
+    }
+
+    /** 像手指那样依次点按键条上的这几个键（按读屏念的找，没有另给的是键上的字）；有一个找不到回 false */
+    private fun TermView.tapAll(vararg names: String): Boolean {
+        val bar = listOf(KeyBarKeys.esc, KeyBarKeys.ctrl) + KeyBarKeys.middle + KeyBarKeys.arrows
+        for (n in names) tap(bar.firstOrNull { it.name == n } ?: return false)
+        return true
+    }
+
+    /** 点「快捷键」菜单里的这一项 */
+    private fun TermView.shortcut(title: String): Boolean {
+        val s = Shortcuts.groups(session.session.info.tool).flatMap { it.items }.firstOrNull { it.title == title } ?: return false
+        press(s.key)
+        return true
+    }
+
+    /** 像手指往下拖了 rows 行（往回看）：会话开了鼠标上报时是滚轮（回 true），没开时不动（回 false） */
+    private fun TermView.fingerDown(rows: Int): Boolean {
+        if (session.readOnly || !session.isOpen || !mouse || !pageReady) return false
+        scrollLines(-rows, width / 2f, height / 2f)
+        return true
+    }
+
+    /** --ez leave true：返回会话列表就断开（和 iPhone 一样），服务器上这台手机的那一处接入跟着没了 */
+    private suspend fun leave(model: AppModel, t: TerminalSession) {
+        val sid = t.session.sid
+
+        fun viewers(): String = model.state.value.listings[t.peer.pid]?.sessions?.firstOrNull { it.sid == sid }?.viewers?.toString() ?: "none"
+        // 先查一次（别处正在查的话等它查完）：接着时服务器数的接入
+        val before = model.state.value.fetchedAt
+        for (i in 0 until 50) {
+            model.fetch()
+            if (model.state.value.fetchedAt != before) break
+            delay(200)
+        }
+        say("attached viewers " + viewers())
+        // 像按了返回：经 Activity 的返回分发（终端那一页的 BackHandler 接着）
+        val a = activity?.get() ?: return say("left fail no_activity")
+        a.onBackPressedDispatcher.onBackPressed()
+        for (i in 0 until 100) {
+            if (model.state.value.terminal == null) break
+            delay(100)
+        }
+        if (model.state.value.terminal != null) return say("left fail 1")
+        say("left ok")
+        val left = nowEpoch()
+        var first: Pair<String, Double>? = null
+        for (i in 0 until 300) {
+            val at = model.state.value.fetchedAt
+            if (at != null && at > left) {
+                first = viewers() to at - left
+                break
+            }
+            delay(100)
+        }
+        val f = first ?: return say("left viewers fail")
+        if (f.first == "0") return say("left viewers 0")
+        // 还算着：接着查，看多久以后才没了（失败时一起说出来：是等得不够，还是别的）
+        var gone: Double? = null
+        for (i in 0 until 40) {
+            delay(250)
+            model.fetch()
+            if (viewers() == "0") {
+                gone = nowEpoch() - left
+                break
+            }
+        }
+        say(
+            "left viewers " + f.first + "（返回后 " + "%.2f".format(f.second) + " 秒查到；" +
+                (gone?.let { "%.2f".format(it) + " 秒时没了" } ?: "10 秒内一直在") + "）",
+        )
     }
 
     private fun phase(p: PairPhase?): String =

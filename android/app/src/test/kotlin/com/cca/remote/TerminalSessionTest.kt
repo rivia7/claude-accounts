@@ -1,0 +1,221 @@
+package com.cca.remote
+
+import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.Note
+import com.cca.remote.kit.PairInvite
+import com.cca.remote.kit.PairStep
+import com.cca.remote.kit.Peer
+import com.cca.remote.kit.PeerListing
+import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.ServerRef
+import com.cca.remote.kit.SessionInfo
+import com.cca.remote.model.Backend
+import com.cca.remote.model.TermUi
+import com.cca.remote.model.TerminalLink
+import com.cca.remote.model.TerminalSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+
+/** 记下 TerminalSession 对它做了什么的接入（宿主那头的事由测试自己调 onState、onOutput……） */
+internal class FakeLink(val cols: Int, val rows: Int, val readOnly: Boolean, val fresh: Boolean) : TerminalLink {
+    override var onOutput: (ByteArray) -> Unit = {}
+    override var onSize: (Int, Int) -> Unit = { _, _ -> }
+    override var onState: (Attachment.State) -> Unit = {}
+    override var onExit: (Int) -> Unit = {}
+    override var onNote: (Note) -> Unit = {}
+    val calls = ArrayList<String>()
+    val sent = ByteArrayOutputStream()
+
+    override fun start() {
+        calls += "start"
+    }
+
+    override fun nudge() {
+        calls += "nudge"
+    }
+
+    override fun input(data: ByteArray): Boolean {
+        sent.write(data)
+        return true
+    }
+
+    override fun resize(cols: Int, rows: Int) {
+        calls += "resize $cols $rows"
+    }
+
+    override fun fill(on: Boolean) {
+        calls += "fill $on"
+    }
+
+    override fun detach() {
+        calls += "detach"
+    }
+
+    override fun end(): Boolean {
+        calls += "end"
+        return true
+    }
+}
+
+/** 只会接入的后端：接入的都是 FakeLink，记在 made 里 */
+internal class Links : Backend {
+    val made = ArrayList<FakeLink>()
+    override val isDemo = false
+    override var deviceName = "我的 Android 手机"
+
+    override fun peers(): List<Peer> = emptyList()
+
+    override fun list(): List<PeerListing> = emptyList()
+
+    override fun pair(invite: PairInvite, progress: (PairStep) -> Unit): Peer = throw AssertionError("没配对")
+
+    override fun unpair(peer: Peer) = true
+
+    override fun fingerprint(server: ServerRef): String? = null
+
+    override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
+        FakeLink(cols, rows, readOnly, fresh).also { made += it }
+}
+
+/** TerminalSession：头一次排好版才接入、之后是改大小；断了又接上时先复位终端；App 断开了的不再接；只看的什么都不发 */
+class TerminalSessionTest {
+    private val server = ServerRef.of("https://example.com", emptyList()) ?: throw AssertionError("服务器")
+    private val peer = Peer("p".repeat(32), "SHA256:x", "工作室的 Mac", 0.0, server, "示例 Team")
+    private val scope = CoroutineScope(Dispatchers.Unconfined)
+
+    private fun session(canEnd: Boolean = false, viewers: Int = 0) =
+        RemoteSession("ab".repeat(16), SessionInfo("m", "claude", "工作", "~/srv/api", 0.0, false, canEnd = canEnd), true, viewers)
+
+    @Test
+    fun firstLayoutAttachesThenResizes() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), readOnly = false, scope = scope, fresh = true)
+        assertTrue("排好版之前不接", b.made.isEmpty())
+        t.sized(57, 30)
+        val l = b.made.single()
+        assertEquals(listOf<Any>(57, 30, false, true), listOf<Any>(l.cols, l.rows, l.readOnly, l.fresh))
+        t.sized(80, 24)
+        assertEquals(listOf("start", "resize 80 24"), l.calls)
+        assertEquals(1, b.made.size)
+    }
+
+    @Test
+    fun outputWaitsForTheScreen() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.onState(Attachment.State.Open)
+        l.onOutput("ab".toByteArray())
+        l.onOutput("cd".toByteArray())
+        val got = ByteArrayOutputStream()
+        t.sink = { got.write(it) }
+        assertEquals("abcd", got.toString())
+        l.onOutput("e".toByteArray())
+        assertEquals("abcde", got.toString())
+    }
+
+    @Test
+    fun reopeningResetsTheTerminalAndOldLinksAreIgnored() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope, fresh = true)
+        val got = ByteArrayOutputStream()
+        t.sink = { got.write(it) }
+        t.sized(80, 24)
+        val first = b.made.single()
+        first.onState(Attachment.State.Open)
+        first.onState(Attachment.State.Closed("gave_up"))
+        t.reconnect(70, 20)
+        assertEquals("detach", first.calls.last())
+        val second = b.made[1]
+        assertEquals(listOf<Any>(70, 20, false), listOf<Any>(second.cols, second.rows, second.fresh))
+        assertEquals(Attachment.State.Connecting, t.state)
+        // 换掉了的那一条再来的事件不算数
+        first.onOutput("old".toByteArray())
+        first.onState(Attachment.State.Open)
+        assertEquals(Attachment.State.Connecting, t.state)
+        second.onState(Attachment.State.Open)
+        second.onOutput("new".toByteArray())
+        // 接上过的再接上：先 CAN、RIS，宿主重放的不叠在原来的画面上
+        assertArrayEquals(byteArrayOf(0x18, 0x1b, 0x63) + "new".toByteArray(), got.toByteArray())
+    }
+
+    @Test
+    fun closedTerminalsDoNotReattach() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope)
+        t.sized(80, 24)
+        t.close()
+        assertEquals("detach", b.made.single().calls.last())
+        t.sized(60, 20)
+        t.reconnect(60, 20)
+        assertEquals(1, b.made.size)
+    }
+
+    @Test
+    fun viewOnlyNeverSends() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(canEnd = true), readOnly = true, scope = scope)
+        t.fill(true)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.onState(Attachment.State.Open)
+        t.send("x".toByteArray())
+        t.end()
+        assertFalse(t.canEnd)
+        assertEquals(0, l.sent.size())
+        assertEquals("只看的不叫照这块屏幕排、不结束", listOf("start"), l.calls)
+        assertTrue(l.readOnly)
+    }
+
+    @Test
+    fun endingAndFilling() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(canEnd = true), false, scope)
+        t.fill(true) // 还没接上：接上时说
+        t.end() // 没接上不结束
+        t.sized(80, 24)
+        val l = b.made.single()
+        assertEquals(listOf("fill true", "start"), l.calls)
+        l.onState(Attachment.State.Open)
+        t.send("hi".toByteArray())
+        assertEquals("hi", l.sent.toString())
+        t.end()
+        assertTrue(t.ui.value.ending)
+        assertEquals("end", l.calls.last())
+        l.onExit(129)
+        l.onState(Attachment.State.Closed("ended"))
+        assertEquals(129, t.ui.value.exitCode)
+        assertTrue(t.isClosed)
+    }
+
+    @Test
+    fun titlesAndNewerListings() {
+        val t = TerminalSession(Links(), peer, session(), false, scope)
+        t.setTitle("  构建" + Char(7) + "中  ")
+        assertEquals("构建中", t.ui.value.title)
+        t.setTitle("长".repeat(200))
+        assertTrue(t.ui.value.title.length <= 120)
+        // 列表里新查到的同一个会话换上（像能不能结束），别的会话不理
+        t.adopt(RemoteSession("cd".repeat(16), SessionInfo("m", "codex", "", "", 0.0, false), true, 0))
+        assertEquals("ab".repeat(16), t.session.sid)
+        t.adopt(session(canEnd = true, viewers = 2))
+        assertTrue(t.session.info.canEnd)
+        assertEquals(2, t.session.viewers)
+    }
+
+    @Test
+    fun quietWhileResuming() {
+        val s = session()
+        assertTrue(TermUi(s, Attachment.State.Retrying, resuming = true).quietlyReconnecting)
+        assertTrue(TermUi(s, Attachment.State.Connecting, resuming = true).quietlyReconnecting)
+        assertFalse(TermUi(s, Attachment.State.Retrying).quietlyReconnecting)
+        assertFalse(TermUi(s, Attachment.State.Closed("gave_up"), resuming = true).quietlyReconnecting)
+    }
+}

@@ -11,7 +11,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A1 | 协议核心 `:kit`（和 CcaRemoteKit 一个文件对一个文件）、测试用的手机 `:guest`（`ccaguest`）；对着 `kit::spec` 核对，和真的服务器、真的 cca 端到端（在测试机上）；手机的端到端用例从 `tests/ios_kit.rs` 挪进 `kit::phone`，iPhone、Android 共用 | 做完了（2026-12-03）：`ccaguest kit-tests` 和 `ios/Tests/KitTests` 一项对一项，对着 `kit::spec` 都通过 297 项（`KIT_CHECKS`）；`bash android/box.sh e2e` 14 个都过（和 iPhone 共用的 8 个、静态的 6 个）；iPhone 那边照旧 8 个都过 |
 | A2 | 服务器直接把通知交给 Android（不经 Google）：`push_set` 的 `env: direct`、取票的 `push_listen`、数据端口的 `listen`、每台手机一个信箱；服务器的级别 3 → 4（`SERVER_NEED` 还是 3）。Team 的服务器重新部署另外问 | 做完了（2026-12-03）：服务器那一半（单元测试、`tests/web_relay.rs` 的 `app_guest_gets_direct_pushes`）；`:kit` 的 `Listen.kt`（JUnit 的 `ListenTest`）、`ccaguest` 的 `push-set direct`、`listen`，`bash android/box.sh e2e` 15 个都过（多了 `direct_pushes_reach_the_phone`）。Team 的服务器还没升到级别 4 |
 | A3 | App 的骨架：存储（Android 的密钥库）、扫码配对、会话列表 | 做完了（2026-12-03）：密钥库在 API 37、API 26 的模拟器里自检过；`bash android/box.sh test` 单元测试 32 个（`:kit` 12、App 20）、截图 17 张，演示的会话在两台模拟器里拖过（`drag_check`）；`bash android/box.sh e2e` 16 个都过（多了 `in_the_emulator`：模拟器里真的 App 经链接打开、配对、列会话、重开、取消配对）。和 iPhone 不一样的、往后放的见「App」 |
-| A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | |
+| A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | 做完了（2026-12-03）：`bash android/box.sh test` 单元测试 56 个（`:kit` 12、App 44）、截图 21 张（多了终端：整页、全屏、只看；api26 那张是画不了终端的那一句说明）；`bash android/box.sh e2e` 17 个都过（多了 `same_xterm`；`in_the_emulator` 多了接入 box 上的会话：照手机排、敲字、按键条和「快捷键」菜单、实体键盘的键、鼠标上报时的滚轮、返回就断开）。截图里看出来、一起修了的：xterm.js 不画光标（页面不拿焦点）、一行里有中文标点时后面的字往右错开（网页端同一个毛病，`server/web/app.css` 一起改了，部署 Team 的服务器以后才到用户那里）。和 iPhone 不一样的、往后放的见「终端」 |
 | A5 | 签名、发布（GitHub Release 上的 `cca-android.apk`）、有新版本时提示 | |
 | A6 | 账号的几页：总览、用量统计、折合金额、共享与同步 | |
 | A7 | 远程启动、远程管理 | |
@@ -138,19 +138,62 @@ android/
 ### App
 `:app`（`app/src/main/kotlin/com/cca/remote/`）照 iPhone App（`ios/App`）的分法，样子、口径、说法照它（成对修改见 `.claude/rules/android.md`）：
 - `model/`：`AppModel.kt`（整个 App 一份，放在 `CcaApp` 里，进程活着就在：状态是一个 `StateFlow<AppState>`，界面只读它、只调它的方法；配对的几步、15 秒查一次、会话的先后都在这里）、
-  `Backend.kt`（真的经 `:kit` 的 `RemoteClient`，演示的不联网）、`Demo.kt`（演示的数据，和 iPhone 的 `Demo.swift` 一样）、`Store.kt` 和 `Keystore.kt`（下面「存的东西、权限」）
-- `ui/`：一页一个文件（`Welcome.kt` ↔ `RootView.swift` 的 `WelcomeView`、`Sessions.kt`、`Pair.kt`、`Settings.kt`）；`Root.kt`（Navigation Compose：会话列表 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走）；
+  `Backend.kt`（真的经 `:kit` 的 `RemoteClient`，演示的不联网）、`Demo.kt`（演示的数据，和 iPhone 的 `Demo.swift` 一样）、`Store.kt` 和 `Keystore.kt`（下面「存的东西、权限」）、`Terminal.kt`（接着的终端，下面「终端」）
+- `ui/`：一页一个文件（`Welcome.kt` ↔ `RootView.swift` 的 `WelcomeView`、`Sessions.kt`、`Pair.kt`、`Settings.kt`，终端那几个见下面「终端」）；`Root.kt`（Navigation Compose：会话列表 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走；
+  终端也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来）；
   `Texts.kt`（界面上的字，照 `Texts.swift`）；`Design.kt`（颜色、字号、几样小部件：照 iPhone 的样子，不用 Material 默认的）；`Glyphs.kt`（自己画的十几个图标，不带 Material Icons 那个大包）；
   `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面，
   说的话打到 logcat（标签 `cca-test`，先说 `run 记号`：读的只认那一句往后的，不靠 `logcat -c`，它时不时清不掉）；`src/release` 的那一份什么都不做
 
 和 iPhone 不一样的、往后放的：
-- 会话点进去还没有终端（A4），点了说一句「终端还没有做好」；首页只有会话列表（账号那几页 A6）；设置里还没有通知（A8）、帮助（A11）、远程管理的说明（A7）
+- 首页只有会话列表（账号那几页 A6）；设置里还没有通知（A8）、帮助（A11）、远程管理的说明（A7）。终端和 iPhone 不一样的在下面「终端」
 - 排序：iPhone 是列表的编辑模式，Android 拖每一行右边的把手；两边都是不点「排序」也能长按一行拖。读屏：Android 用这一行的「上移」「下移」，
   「排序」按钮说双击以后做什么（「调整会话的先后」「结束排序」；iPhone 的提示是「拖动会话右边的把手调整先后」）。拖的时候列表刷新了不打断，
   放手时对上现在的列表（没了的去掉、新来的照它现在的位置插回去：`AppModel.kt` 的 `settled`）；拉下来刷新、开关、对话框是 Material 的样子
 - 手机的名称默认「我的 Android 手机」（平板「我的 Android 平板」），不用系统里的设备名（常带着人名）；失败多了两句：密钥库用不了（`keystore`）、存不下（`store`）
+
+### 终端
+照 iPhone 的终端页（`Views/TerminalScreen.swift`、`Terminal/`）做：画面是 WebView 里的 xterm.js，输入、按键条、手势、缩放是原生的。
+- `model/Terminal.kt`：`TerminalSession`（iPhone 的同名类：连接的状态 `TermUi`、标题、字节进出；头一次 `sized` 是接入，之后是改大小；`adopt`、`end`、`fill`、
+  `nudge` / `asleep`、`reconnect`；`close` 以后再排版也不再接上：`dropped`），经 `TerminalLink` 接 `:kit` 的 `Attachment`（演示的、单元测试的换成假的：`DemoLink`、`FakeLink`）。
+  `AppModel` 的 `attach`（同一个会话同一种接法用原来的；换一种接法、原来的断了时换掉）、`leaveTerminal`（返回就断开，和 iPhone 一样）、`closeTerminal`、
+  `detach`（断开以后头一次查列表等一秒：`DETACH_SETTLE_MS`）、全屏（`setTerminalFullScreen`，只在看着终端时算）、`syncFill`；看着终端时不再 15 秒查一次列表
+- `ui/TermView.kt`：一个 WebView，开 App 自己的页面 `assets/term/`（`index.html`、`term.js`；`xterm.js`、`xterm.css` 是网页端 `server/web` 的那一份，`tests/android_kit.rs` 的 `same_xterm` 查）。
+  页面由 App 经 `shouldInterceptRequest` 给（`https://appassets.androidplatform.net/term/…`，只有这四个文件，别的 404；不用 androidx.webkit），内容安全策略不让连任何地方，
+  点了链接也不在 WebView 里开。和页面经 WebMessagePort 一来一回，一条消息头一个字说是哪一种（说明在 TermView.kt 开头）。WebView 不拿焦点、不弹它自己的输入法：
+  - 输入：`onCreateInputConnection` 接输入法（照 Termux：编辑框里只放正在拼的字，提交了整段发出去；正在拼的字浮在终端上面）；粘贴、多行的字照括号粘贴（xterm.js 的 `paste`）
+  - 实体键盘（`TermInput.kt`）：`:kit` 的 `KeyEncoder` 编，kit 没有的 F1～F12、Insert、Delete、PageUp、PageDown 照 SwiftTerm 的 `KittyKeyboardEncoder`（带修饰键的、
+    kitty 键盘协议的写法都照它）。和 iPhone 一样：⇧⏎ 在传统的写法里是换行，Meta 加 . 是 Esc；和 Ctrl（会话要消除歧义时还有 Alt）一起按的报不带 Shift 的字、Shift 另算
+    （Ctrl+Shift+A 是 CSI 97;6u）；PageUp、PageDown 不带修饰键、程序没开 DECCKM 时翻这台手机上的回滚（备用屏上没有回滚，发给程序）。系统的输入框会做、终端要自己做的：
+    右边的 Alt 在有 AltGr 的键盘布局里打字（德文键盘的 AltGr+Q 是 @；取不到字的、美式键盘的才算 Alt），死键（´ ^ ¨）记着、和下一个字合成（`DeadKeys`，合不成的先打出这个符号）
+  - kitty 键盘协议：xterm.js 不认，`term.js` 照 SwiftTerm 记着标志（主屏、备用屏各一份、各一个栈，最多 16 层）、回答查询，App 照标志编键；
+    DECSET 1007（备用屏上滚轮换方向键）照 SwiftTerm 默认开着
+  - 手指（`TermGeometry.kt`：iPhone 的 `TerminalBox`）：照会话的大小排，宽了缩小到放得下，双指捏着放大（最大到原样）、双指拖着看；一个手指上下拖：会话开了鼠标上报时
+    发滚轮（SGR 64 / 65，按手指下面那一格报位置；不算打字，会话不跟着手机改大小），备用屏没开鼠标上报时发方向键（DECCKM 开着时是 SS3），别的是 xterm.js 自己的回滚；
+    松手照惯性再滑一段（每毫秒剩 0.996）；点一下：点在网址上（http、https，折过来的行接起来找）开浏览器，不然弹键盘；长按是「选择文字」
+  - 大小：HELLO 说自己能缩放，宿主说会话多大（`SIZE` → `hostSize`）终端就排成那么大；报给会话的是这块地方照平常的字号放得下几列几行（等宽字，手机 12px、平板 14px）
+  - 剪贴板（OSC 52）：只在 App 在前台、终端接着键盘（点了「收起键盘」就不算，iPhone 是终端不再是第一响应者）时写（最多 1 MiB、要是 UTF-8），不给读；不响铃
+  - 光标：xterm.js 头一次拿到焦点（或者进出备用屏）以前不画光标，页面又从不拿焦点：`term.js` 一打开就算它可以画了
+  - 不挤全角标点（`index.html` 的 `text-spacing-trim: space-all`）：Chrome 123 起默认把挨着的全角标点挤成半个字宽，xterm.js 一连量 32 个同样的字算字宽，量到的标点
+    只有半个字宽，画的时候照它补的字距就多了，一行里有中文的冒号、逗号、句号就往右错开、撑出屏幕（2026-12-03 截图里看到的；网页端也是，`server/web/app.css` 一起改了，
+    `tests/web_page.mjs` 在真的 Chrome 里量着）
+  - WebView 不发统计（清单里的 `MetricsOptOut`）、不开安全浏览（不经 Google；页面只有 App 自己的四个文件）。转屏、接上键盘、深浅色变了 Activity 不重建（`configChanges`）：终端、连接照旧
+  - 要 Android System WebView 80 以上（xterm.js 5.5 要的）：没有、太旧时终端那一块是一句说明（`Texts.webViewMissing` / `webViewOld`）。api26 的模拟器（AOSP 的系统镜像）
+    系统里没有登记能用的 WebView（`dumpsys webviewupdate`：`Current WebView package is null`，带着的 58 版没登记），截的是那一句；真的 Android 8 手机的 WebView 经应用商店更新
+- `ui/KeyBar.kt`：软键盘上面那一排（iPhone 的 `Terminal/KeyBar.swift`，同样的键、同样的先后：左边 Esc、Ctrl（粘的），中间左右划得动的 ⇧Tab、换行、Tab、`/ @ ! ? ~ | -`，
+  右边「快捷键」（⌘）和方向键：按下就算、按住 0.45 秒以后每 0.075 秒连发；点了有按键声、轻震一下）。软键盘出来或者接着实体键盘时才有（iPhone 的那一排贴在键盘上）
+- `ui/TerminalScreen.kt`：终端页（iPhone 的 `TerminalScreen`）：标题前面是连接的状态点，下面写哪台电脑、哪个 Team、文件夹（太长时省略中间）；右上角收起键盘、结束会话
+  （远程启动的、能操作时；先问一句）、菜单（快捷键、全屏显示、选择文字、改成只看 / 可以操作（重新接入）、断开）；断了、结束了时上面一句和「重新接入」（全屏时另有「关闭」）。
+  全屏显示时状态栏、导航栏收起来（从边上划一下暂时出来），两个小按钮（收起键盘、退出全屏）放在挖孔、刘海旁边空着的那一截里（有 32dp 以上时），没有时放在终端上面细的一条里。
+  返回：全屏时先退出全屏，再返回是离开终端（断开）。整页是盖在会话列表上面的一层（`Root.kt`）：点在没有控件的地方不漏到下面那一页，下面那几页读屏不念、
+  键盘的焦点进不去（配对那一页盖着时也是）；只看的终端也拿焦点（不接键盘）
+
+和 iPhone 不一样的、往后放的：
+- 「选择文字」（菜单里、长按）：手势都归 App，xterm.js 在 WebView 里选不了字，换成一页能选的屏幕上的字（折过来的行接回去）和「全部复制」；按键条只在软键盘出来、
+  接着实体键盘时有；正在拼的字浮在终端上面
+- 往后放：会话里的程序自己写的通知（OSC 777、OSC 9，`NOTIFY` 帧）A8；被系统关掉以后再打开、接回正看着的终端 A12；平板的分栏（iPad 的 `TerminalDeck`）、键盘快捷键 A9；
+  远程启动的会话的开场（`fresh`）、列表上长按的菜单 A7；贴图片、给会话起别名（main 上 dae911aa 的）合进来以后补
 
 ### 版本号
 `versionName` 就是 `cca` 的 `VERSION`（App 的编译脚本读仓库根 `cca` 里的那一行）。`versionCode` 照它算：主 × 10⁸ + 次 × 10⁶ + 修订 × 10⁴ + 测试版的号（正式版是 999）× 10 + 私有版的编号，
@@ -170,13 +213,17 @@ android/
 （看得见的那块里字形的宽占一半多，和 iPhone、网页端的图标一样）；Android 13 起的主题图标用同一个字形的单色那一份。`tests/android_kit.rs` 的 `same_logo` 查它们和 logo.svg 一样。
 
 ## 测试
-- 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标，
+- 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标、终端用的 xterm.js 和网页端的是同一份，
   `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
-  `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）），
+  `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）；
+  终端的：`TerminalSessionTest`（头一次排好版才接入、之后是改大小，输出等终端排好再给，断了又接上时先复位终端、旧连接说的不算，断开了的不再接，只看的什么都不发，
+  结束会话、全屏，标题、列表上新的说明，回到前台重新接的几秒不说断了）、`TermGeometryTest`（宽了缩小、高了滚动、捏合时手指下面的字不动、点到哪一格、放得下几列几行）、
+  `TermInputTest`（软键盘、实体键盘发的字节：功能键、带修饰键的字、死键）、`DemoLinkTest`（演示的终端：放的输出、回显、按键不显示、结束、只看的、不在线的）），
   再开 api37、api26 两台模拟器：先让 App 把真的密钥库试一遍（TestDriver 的 `--es selftest store`：封了能开、换了实例还能开、对调的开不了、重开以后身份不变，不过就停），再截演示的数据的每一页
-  （欢迎页、会话列表、排序、配对的几步、设置、开源许可；api37 另有深色的三张、系统画的启动器图标，api26 四张），
+  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）；api37 另有深色的三张、系统画的启动器图标，api26 五张：
+  它的终端那张是画不了终端的那一句说明，见「终端」），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
@@ -185,8 +232,10 @@ android/
   真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 9 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
   再加模拟器里真的 App：`in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
   每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑），再经 TestDriver 配对、
-  列会话（电脑上记着的是 App 的默认名字；box 把会话的说明封给新配的手机要一会儿，重开 App 查到为止，最多 30 秒），关掉重开配对还在，密钥库自检，取消配对后服务器上没了；
-  列着真会话的那一页截一张（和 shots 一样先关掉动画、状态栏用演示模式）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、TestDriver，提交前跑
+  列会话（电脑上记着的是 App 的默认名字；box 把会话的说明封给新配的手机要一会儿，重开 App 查到为止，最多 30 秒），
+  接入 box 上的会话（照手机排：列数是手机的，App 的终端也照它排；敲的字到了会话；按键条、「快捷键」菜单的传统写法和 kitty 键盘协议；会话开了鼠标上报时手指往下拖三行是
+  三格往上的滚轮，会话的大小不跟着手机变；实体键盘的键（`adb shell input` 按的 F5、Ctrl+Shift+A：照 kitty 的写法，单按的修饰键不发什么）；截一张；返回就断开：服务器数的接入里没了这台手机，会话在 box 上照常运行），关掉重开配对还在，密钥库自检，取消配对后服务器上没了；
+  列着真会话的那一页截一张（和 shots 一样先关掉动画、状态栏用演示模式）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
 
 ## 签名和发布（A5，还没做）
 打算这样：APK 在测试机上编成不签名的；签名在测试机上一个不联网（`--network none`）、用完就删（`--rm`）的临时容器里做，钥匙经 ssh 的标准输入送进容器的内存盘（不落测试机的盘），

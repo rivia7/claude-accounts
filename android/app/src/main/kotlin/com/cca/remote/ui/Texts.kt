@@ -2,6 +2,7 @@
 // 照实说、不用比喻，简短；改了这里对着 iPhone 的同名函数看（.claude/rules/android.md）
 package com.cca.remote.ui
 
+import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
@@ -180,4 +181,50 @@ object Texts {
 
     const val notPairLink = "这不是 cca 的配对链接。请在电脑上点「和手机配对…」，然后用本 App 扫描二维码。"
     const val notPairCode = "这不是 cca 的配对二维码。请在电脑上点「和手机配对…」，扫描显示的二维码。"
+
+    // ---- 终端
+
+    /** 终端标题下面那一行：哪台电脑、哪个 Team、文件夹、会话里的程序设的终端标题；演示模式时最前面写着「演示模式」 */
+    fun terminalPlace(peer: Peer, session: RemoteSession, title: String, demo: Boolean): String =
+        listOfNotNull(if (demo) "演示模式" else null, peer.name, peer.team?.let { "「" + it + "」" }, nonEmpty(session.info.cwd), nonEmpty(title))
+            .joinToString(" · ")
+
+    /** 结束会话之前问的那一句的说明 */
+    fun endSessionWarning(s: RemoteSession): String =
+        (cliProduct(s.info.tool)?.let { "电脑上的 " + it + " 会被关掉" } ?: "电脑上的这个程序会被关掉") + "，和关掉它的终端一样；没有保存的内容会丢失。"
+
+    /** 终端那一页顶上的那句话：连接的状态（接着时没有） */
+    fun linkState(s: Attachment.State): String? =
+        when (s) {
+            Attachment.State.Connecting -> "正在接入…"
+            Attachment.State.Open -> null
+            Attachment.State.Retrying -> "连接已断开，正在重新连接…"
+            is Attachment.State.Closed -> closed(s.why)
+        }
+
+    fun closed(why: String): String =
+        when (why) {
+            "detached" -> "已断开，会话仍在电脑上运行"
+            "ended" -> "会话已结束"
+            "gone" -> "找不到这个会话（可能已结束）"
+            "unpaired" -> "对方已取消配对，无法接入"
+            "gave_up" -> "连接已断开，重新连接失败"
+            "refused" -> "电脑不允许这台手机接入这个会话"
+            "version" -> "两边的 cca 版本不兼容，请都更新到最新版"
+            "auth" -> "无法确认对方是配对的电脑，已断开（未发送任何内容）"
+            "nohost" -> "电脑暂时没有连接服务器"
+            "unreachable" -> "无法连接服务器的数据端口"
+            "busy", "rate", "sessions" -> "服务器繁忙，请稍后再试"
+            "ticket" -> "服务器拒绝了这次接入，请重试"
+            else -> "接入失败（" + why + "）"
+        }
+
+    /** 会话自己退出、退出码不是 0 的 */
+    fun exited(code: Int): String = "会话已结束（退出码 " + code + "）"
+
+    // Android 才有的：终端用系统的 WebView 画（xterm.js），没有、太旧的画不了
+    const val webViewMissing = "这台手机上没有可用的 Android System WebView，无法显示终端。请在系统设置的应用列表中启用它，或在应用商店中安装后再试。"
+
+    fun webViewOld(version: String, need: Int): String =
+        "这台手机上的 Android System WebView 版本太旧（" + version + "），无法显示终端。请在应用商店中把它更新到 " + need + " 或更高的版本后再试。"
 }

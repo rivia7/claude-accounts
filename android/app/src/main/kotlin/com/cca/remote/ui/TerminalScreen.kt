@@ -1,0 +1,447 @@
+package com.cca.remote.ui
+
+import android.content.Context
+import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.PopupProperties
+import com.cca.remote.kit.Attachment
+import com.cca.remote.model.AppModel
+import com.cca.remote.model.Appearance
+import com.cca.remote.model.TermUi
+import com.cca.remote.model.TerminalSession
+import kotlin.math.roundToInt
+
+/** 这台手机的终端放得下几列几行（重新接入时用；还没排好是 80 × 24） */
+val TerminalSession.terminalSize: Pair<Int, Int> get() = (surface as? TermView)?.size ?: (80 to 24)
+
+/** 状态点：接着是绿的；正在接是淡的；断了、在重新连接是橙圈；关了是灰圈 */
+fun Attachment.State.dot(): Dot =
+    when (this) {
+        Attachment.State.Open -> Dot.On
+        Attachment.State.Connecting -> Dot.Pending
+        Attachment.State.Retrying -> Dot.Busy
+        is Attachment.State.Closed -> Dot.Off
+    }
+
+/** 断了能再接一次的（连接上的问题）：不是会话没了、配对没了、电脑不让、版本不对、认不出对方 */
+private val NO_RECONNECT = setOf("ended", "gone", "unpaired", "refused", "version", "auth")
+
+/** 全屏时那两个小按钮放在哪：竖着时顶上摄像头那一条的右边、横着时右边那一截里（系统栏收起来以后空着的那一截） */
+private enum class Ear { Top, End }
+
+/**
+ * 一个会话的终端（iPhone 的 TerminalScreen）：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，
+ * 可以重新接入。返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里有快捷键、全屏显示、选择文字、换一种接法
+ * （只看 / 操作：重新接入）、断开。远程启动的会话另有「结束会话」（先问一句）。全屏显示（AppState.terminalFullScreen）时顶上那一栏、
+ * 系统的状态栏和导航栏都收起来，只留终端和右上角的两个小按钮。整页总是深色（和 Mac App 里的终端一样）
+ */
+@Composable
+fun TerminalScreen(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean) {
+    CcaTheme(Appearance.Dark) { TerminalPage(model, t, full, demo) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean) {
+    val ui by t.ui.collectAsState()
+    val config = LocalConfiguration.current
+    val tablet = config.smallestScreenWidthDp >= 600
+    val problem = remember { TermView.webProblem() }
+    var view by remember(t) { mutableStateOf<TermView?>(null) }
+    var confirmingEnd by remember(t) { mutableStateOf(false) }
+    var selecting by remember(t) { mutableStateOf<String?>(null) }
+    val select = { view?.screenText { selecting = it } ?: Unit }
+    // 返回：全屏时先退出全屏，不然断开、回到列表
+    BackHandler { if (full) model.setTerminalFullScreen(false) else model.leaveTerminal() }
+    val writable = !t.readOnly && ui.isOpen
+    val density = LocalDensity.current
+    val cut = WindowInsets.displayCutout
+    val ear = when {
+        !full -> null
+        with(density) { cut.getTop(density).toDp() } >= 32.dp -> Ear.Top
+        with(density) { cut.getRight(density, LocalLayoutDirection.current).toDp() } >= 32.dp -> Ear.End
+        else -> null
+    }
+    // 这一层盖在会话列表上面：点在没有控件的地方（状态那一行、按键条的空隙、说明）也算这一层的，不漏到下面那一页
+    // （Box 自己不接手指，Compose 会接着往下面找）
+    Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {}) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            if (!full) TopBar(model, t, ui, demo, view, onEnd = { confirmingEnd = true }, onSelect = select)
+            // 全屏、旁边没有空着的那一截（没有挖孔的屏幕）：顶上一条细的放那两个小按钮
+            if (full && ear == null) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+                    FullScreenButtons(model, writable, view)
+                }
+            }
+            if (problem == null) StatusBar(model, t, ui, closable = full)
+            Box(Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "终端：" + Texts.sessionTitle(ui.session) }) {
+                if (problem != null) {
+                    WebProblem(problem)
+                } else {
+                    key(t) {
+                        AndroidView(
+                            factory = { c -> TermView(c, t, tablet).also { v -> v.onSelect = select; view = v } },
+                            modifier = Modifier.fillMaxSize(),
+                            onRelease = { v ->
+                                v.dispose()
+                                if (view === v) view = null
+                            },
+                        )
+                    }
+                }
+                // 输入法正在拼的字（拼音、假名……）：提交了才发出去
+                val composing = view?.composing.orEmpty()
+                if (composing.isNotEmpty()) {
+                    Text(
+                        composing,
+                        color = Color.White,
+                        style = TextStyle(fontSize = 16.sp, textDecoration = TextDecoration.Underline),
+                        modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+                            .background(Color(0xFF2C2C2E), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            // 按键条：能打字、要了键盘、软键盘出来了（接着实体键盘时没有软键盘，按键条照样在下面）
+            val hardKeys = config.keyboard != Configuration.KEYBOARD_NOKEYS && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+            val v = view
+            if (writable && v != null && v.wantsKeyboard && (WindowInsets.isImeVisible || hardKeys)) KeyBar(v, ui.session.info.tool, tablet)
+        }
+        if (ear != null) EarButtons(model, writable, view, ear)
+    }
+    if (confirmingEnd) {
+        AlertDialog(
+            onDismissRequest = { confirmingEnd = false },
+            title = { Text("结束这个会话？") },
+            text = { Text(Texts.endSessionWarning(ui.session)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingEnd = false
+                    t.end()
+                }) { Text("结束会话", color = palette.red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmingEnd = false }) { Text("取消") } },
+        )
+    }
+    selecting?.let { text -> SelectText(LocalContext.current, text) { selecting = null } }
+}
+
+/** 顶上那一栏（不全屏时）：返回、哪个会话（状态点、只看的眼睛）、在哪台电脑；收起键盘、结束会话、终端的菜单 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolean, view: TermView?, onEnd: () -> Unit, onSelect: () -> Unit) {
+    TopAppBar(
+        title = {
+            Column(Modifier.semantics(mergeDescendants = true) {}) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusDot(ui.state.dot())
+                    Text(
+                        Texts.sessionTitle(ui.session),
+                        style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (t.readOnly) GlyphIcon(Glyph.Eye, Modifier.semantics { contentDescription = "只看" }, size = 14.dp)
+                }
+                Text(
+                    Texts.terminalPlace(t.peer, ui.session, ui.title, demo),
+                    style = Type.caption,
+                    color = palette.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
+            }
+        },
+        navigationIcon = { BackButton { model.leaveTerminal() } },
+        actions = {
+            if (!t.readOnly && ui.isOpen) {
+                IconButton(onClick = { view?.hideKeyboard() }, modifier = Modifier.semantics { contentDescription = "收起键盘" }) {
+                    GlyphIcon(Glyph.KeyboardDown)
+                }
+            }
+            if (t.canEnd && ui.isOpen && !ui.ending) {
+                IconButton(onClick = onEnd, modifier = Modifier.semantics { contentDescription = "结束会话" }) { GlyphIcon(Glyph.Stop) }
+            }
+            TerminalMenu(model, t, ui, view, onSelect)
+        },
+        windowInsets = WindowInsets(0, 0, 0, 0),
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Black,
+            scrolledContainerColor = Color.Black,
+            titleContentColor = Color.White,
+            navigationIconContentColor = Color.White,
+            actionIconContentColor = Color.White,
+        ),
+    )
+}
+
+/**
+ * 终端的菜单（右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、全屏显示、
+ * 选择文字（Android 才有的：屏幕上的字放进一个能选的框里）、换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」）
+ */
+@Composable
+private fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view: TermView?, onSelect: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var keys by remember { mutableStateOf(false) }
+    BackHandler(open) { if (keys) keys = false else open = false }
+    Box {
+        IconButton(
+            onClick = {
+                keys = false
+                open = true
+            },
+            modifier = Modifier.semantics { contentDescription = "终端选项" },
+        ) { GlyphIcon(Glyph.Ellipsis) }
+        DropdownMenu(open, onDismissRequest = { open = false }, properties = PopupProperties(focusable = false)) {
+            if (keys) {
+                ShortcutItems(ui.session.info.tool) {
+                    open = false
+                    view?.press(it)
+                }
+            } else {
+                if (!t.readOnly && ui.isOpen && view != null) MenuRow("快捷键", Glyph.Command, more = true) { keys = true }
+                MenuRow("全屏显示", Glyph.Expand) {
+                    open = false
+                    model.setTerminalFullScreen(true)
+                }
+                if (view != null) {
+                    MenuRow("选择文字", Glyph.Copy) {
+                        open = false
+                        onSelect()
+                    }
+                }
+                if (!ui.session.info.viewOnly && !ui.isClosed) {
+                    MenuRow(if (t.readOnly) "改成可以操作（重新接入）" else "改成只看（重新接入）", if (t.readOnly) Glyph.Keyboard else Glyph.Eye) {
+                        open = false
+                        model.attach(ui.session, t.peer, readOnly = !t.readOnly)
+                    }
+                }
+                MenuRow(if (ui.isClosed) "关闭" else "断开", Glyph.XCircle, sub = if (ui.isClosed) null else "会话仍在电脑上运行") {
+                    open = false
+                    model.closeTerminal(t)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuRow(text: String, glyph: Glyph, sub: String? = null, more: Boolean = false, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            if (sub == null) {
+                Text(text)
+            } else {
+                Column {
+                    Text(text)
+                    Text(sub, style = Type.caption, color = palette.secondary)
+                }
+            }
+        },
+        onClick = onClick,
+        leadingIcon = { GlyphIcon(glyph, size = 20.dp) },
+        trailingIcon = if (more) ({ GlyphIcon(Glyph.Chevron, size = 16.dp) }) else null,
+    )
+}
+
+/**
+ * 终端上面那一句：正在接入、断了在重新连接、结束了（会话自己退出、退出码不是 0 的说退出码）；断了的可以「重新接入」。接着时没有这一行；
+ * 回到前台以后的几秒里正在重新接上时也没有（TermUi.quietlyReconnecting）。closable：全屏时（菜单收起来了）断了、结束了的另有「关闭」
+ */
+@Composable
+private fun StatusBar(model: AppModel, t: TerminalSession, ui: TermUi, closable: Boolean) {
+    val text = Texts.linkState(ui.state) ?: return
+    if (ui.quietlyReconnecting) return
+    val closed = ui.state as? Attachment.State.Closed
+    // 这台手机让它结束的（退出码是被 SIGHUP 结束的 129）不说退出码
+    val code = ui.exitCode
+    val exit = if (closed?.why == "ended" && !ui.ending && code != null && code != 0) Texts.exited(code) else null
+    val fg = Color.White.copy(alpha = 0.85f)
+    Row(
+        Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.08f)).padding(horizontal = 14.dp, vertical = 9.dp).semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (ui.state == Attachment.State.Connecting || ui.state == Attachment.State.Retrying) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+        } else {
+            GlyphIcon(Glyph.Info, tint = fg, size = 18.dp)
+        }
+        Text(exit ?: text, style = Type.footnote, color = fg, modifier = Modifier.weight(1f))
+        if (closed != null && closed.why !in NO_RECONNECT) {
+            PillButton("重新接入") {
+                val s = t.terminalSize
+                t.reconnect(s.first, s.second)
+            }
+        }
+        if (closable && closed != null) PillButton("关闭") { model.closeTerminal(t) }
+    }
+}
+
+@Composable
+private fun PillButton(text: String, onClick: () -> Unit) {
+    Box(
+        Modifier.height(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = Type.footnote.copy(fontWeight = FontWeight.Medium), color = Color.White)
+    }
+}
+
+/** 全屏的两个小按钮：收起键盘（能打字时）、退出全屏 */
+@Composable
+private fun FullScreenButtons(model: AppModel, writable: Boolean, view: TermView?) {
+    if (writable) RoundButton(Glyph.KeyboardDown, "收起键盘") { view?.hideKeyboard() }
+    RoundButton(Glyph.Contract, "退出全屏") { model.setTerminalFullScreen(false) }
+}
+
+@Composable
+private fun RoundButton(g: Glyph, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(28.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        GlyphIcon(g, tint = Color.White, size = 15.dp)
+    }
+}
+
+/**
+ * 全屏时放在系统栏收起来以后空着的那一截里的两个小按钮（不挡终端）：竖着时在顶上挖孔那一条的右边（离右边多远照那一条有多高，
+ * 圆角跟着大），横着时在右边那一截里竖着排（离开圆角）。照 iPhone 的 FullScreenControls
+ */
+@Composable
+private fun EarButtons(model: AppModel, writable: Boolean, view: TermView?, ear: Ear) {
+    val density = LocalDensity.current
+    val dir = LocalLayoutDirection.current
+    val cut = WindowInsets.displayCutout
+    val top = cut.getTop(density)
+    val right = cut.getRight(density, dir)
+    val size = with(density) { 28.dp.roundToPx() }
+    val gap = with(density) { 6.dp.roundToPx() }
+    val n = if (writable) 2 else 1
+    val long = n * size + (n - 1) * gap
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val w = constraints.maxWidth
+        if (ear == Ear.Top) {
+            Row(
+                Modifier.offset { IntOffset(w - right - (top * 0.3f).roundToInt() - long, (top - size) / 2) },
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) { FullScreenButtons(model, writable, view) }
+        } else {
+            val below = with(density) { 40.dp.roundToPx() }
+            Column(
+                Modifier.offset { IntOffset(w - right / 2 - size / 2, top + below) },
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) { FullScreenButtons(model, writable, view) }
+        }
+    }
+}
+
+/** 这台手机的 WebView 画不了终端（没有、太旧）：说为什么、怎么办 */
+@Composable
+private fun WebProblem(text: String) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlyphIcon(Glyph.Warning, tint = palette.orange, size = 32.dp)
+        Spacer(Modifier.height(12.dp))
+        Text(text, style = Type.callout, color = Color.White.copy(alpha = 0.85f), textAlign = TextAlign.Center)
+    }
+}
+
+/**
+ * 选择文字（Android 才有的：iPhone 上 SwiftTerm 长按就能选）：屏幕上看得到的那几行放进一个能选的框里，选一段用系统的「复制」，
+ * 或者全部复制
+ */
+@Composable
+private fun SelectText(ctx: Context, text: String, done: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = done,
+        title = { Text("选择文字") },
+        text = {
+            SelectionContainer {
+                Text(
+                    text.ifBlank { "（屏幕上没有文字）" },
+                    style = Type.caption.copy(fontFamily = FontFamily.Monospace),
+                    color = palette.primary,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                copyText(ctx, text)
+                done()
+            }) { Text("全部复制") }
+        },
+        dismissButton = { TextButton(onClick = done) { Text("完成") } },
+    )
+}

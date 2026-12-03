@@ -10,7 +10,8 @@
 #   build [任务…]          同步源码、编；默认是两边的单元测试、guest、调试版的 APK
 #                         （:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug）
 #   shots [api37|api26…]   在模拟器里开 App：先让 App 把密钥库自己试一遍（不过就停），再截图（演示的数据，调试版的 TestDriver 摆好
-#                         每一页；api37 浅色的每一页、深色的几页、系统画的图标，api26 浅色的几页），放进 android/build/shots/；
+#                         每一页；api37 浅色的每一页、深色的几页、终端（整页、全屏、只看）、系统画的图标，api26 浅色的几页和终端：
+#                         这台的系统里没有能用的 WebView，是画不了终端的那一句说明），放进 android/build/shots/；
 #                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停
 #   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
 #                         （musl），连同源码送过去；那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的容器里跑 suite 的
@@ -129,12 +130,13 @@ mac_main() {
 		say "截图在 android/build/shots/：$(cd "$ROOT/android/build/shots" && ls | tr '\n' ' ')"
 		;;
 	e2e)
-		# 端到端的测试还要读这两个（tests/android_kit.rs 的 same_logo）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
+		# 端到端的测试还要读这几个（tests/android_kit.rs 的 same_logo、same_xterm）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
 		local stage rc=0
 		stage=$(mktemp -d "${TMPDIR:-/tmp}/cca-android-e2e.XXXXXX")
 		trap "rm -rf '$stage'" EXIT # 函数返回以后 stage 就没了：设的时候展开
 		musl "$stage/e2e-bin"
-		sources server/web/logo.svg macos/tools/make-icon/main.swift -C "$stage" e2e-bin | box e2e || rc=$?
+		sources server/web/logo.svg server/web/xterm.js server/web/xterm.css server/web/xterm-LICENSE.txt macos/tools/make-icon/main.swift \
+			-C "$stage" e2e-bin | box e2e || rc=$?
 		pull e2e "$ROOT/android/build/e2e" || rc=1
 		[ "$rc" -eq 0 ] || exit 1
 		;;
@@ -403,7 +405,18 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	shot "$d-settings"
 	app --es screen pair-confirm
 	shot "$d-pair-confirm"
+	# 终端那一页（演示的会话，等演示的输出放完）。api26 是画不了终端的那一句说明：AOSP 的系统镜像带的 WebView（58）没登记成能用的
+	# （dumpsys webviewupdate：Current WebView package is null），真的 Android 8 手机经应用商店更新
+	app --ez demo true --es screen terminal
+	said 'terminal ready' 30 >/dev/null || die "${d}：终端那一页没摆好"
+	shot "$d-terminal"
 	if [ "$d" = api37 ]; then
+		app --ez demo true --es screen terminal-full
+		said 'terminal ready' 30 >/dev/null || die "${d}：全屏的终端没摆好"
+		shot "$d-terminal-full"
+		app --ez demo true --es screen terminal-view
+		said 'terminal ready' 30 >/dev/null || die "${d}：只看的终端没摆好"
+		shot "$d-terminal-view"
 		app --ez demo true --es screen sorting
 		shot "$d-sorting"
 		app --es screen pair

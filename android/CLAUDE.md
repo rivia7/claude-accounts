@@ -7,4 +7,4 @@
 - `:kit` 是协议核心的第五份实现：纯 JVM 的 Kotlin，不碰 `android.*`，和 `ios/CcaRemoteKit` 一个文件对一个文件，行为照 Swift 的；格式改了五处一起改（`.claude/rules/remote.md`），和 iPhone 的成对修改见 `.claude/rules/android.md`
 - 签名的钥匙不进仓库、不落测试机的盘，编译脚本里不写签名的配置；App 不备份、换机不迁移、不走明文的 HTTP；加权限、对外开放的界面同时写进 `tests/android_kit.rs` 的表、写清楚为什么
 - 和 iPhone 对齐：iPhone 有的，Android 能做的都做，样子、口径、说法照 iPhone 的（iPhone 照 Mac）。叫法照根目录 CLAUDE.md：说账号、额度写模型名，说程序写程序名
-- 动了 `android/`：提交前跑 `bash android/box.sh test`、看 `android/build/shots/` 的截图；动了 `:kit`、`:guest`、`tests/kit/phone.rs`（或者 Swift 那一份、协议的格式）、App 的配对、存储、`TestDriver`，再跑 `bash android/box.sh e2e`（也在模拟器里开真的 App）（对照测试和端到端只在测试机上跑，这台 Mac 上的回归里跳过）；改了 docs/dev/android.md 的阶段表
+- 动了 `android/`：提交前跑 `bash android/box.sh test`、看 `android/build/shots/` 的截图；动了 `:kit`、`:guest`、`tests/kit/phone.rs`（或者 Swift 那一份、协议的格式）、App 的配对、存储、终端、`TestDriver`，再跑 `bash android/box.sh e2e`（也在模拟器里开真的 App）（对照测试和端到端只在测试机上跑，这台 Mac 上的回归里跳过）；改了 docs/dev/android.md 的阶段表

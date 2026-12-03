@@ -7,14 +7,17 @@
 //! - no_keys_or_addresses：android/ 下没有签名的钥匙、编出来的包，没有真实的 IP 地址（测试机的地址只放在 .env）；编译脚本里没有签名的配置
 //! - manifest：App 不备份、换机不迁移数据、不走明文的 HTTP；要的权限、对外开放的界面和这里的表一样（表里写着为什么）
 //! - same_logo：启动器的图标和网页端的 server/web/logo.svg 是同一个字形（路径、渐变、粗细），底色和 macos/tools/make-icon 画的一样
+//! - same_xterm：终端那一页用的 xterm.js、xterm.css 和许可证原文是网页端 server/web 里的那一份；页面目录里只有 TermView 给的那几个文件；
+//!   页面不挤全角标点（和网页端一样）
 //! - shared_cases：kit::phone 里和 iPhone 共用的用例，tests/ios_kit.rs、这里都登记了、都转给了它（只在一边加的话另一边不跑也不报）
 //! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_launches_a_session、a_phone_manages_the_host、
 //!   pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
-//! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话，关掉再开配对还在，
-//!   密钥库在真的系统上试一遍，取消配对。只在 bash android/box.sh e2e 里跑（开着模拟器、CCA_ANDROID_APK 指着 APK），没有时跳过
+//! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话；接入会话（照手机排、
+//!   敲字、按键条和「快捷键」菜单的传统写法和 kitty 键盘协议、实体键盘的键、鼠标上报时的滚轮，返回就断开）；关掉再开配对还在，密钥库在真的系统上试一遍，
+//!   取消配对。只在 bash android/box.sh e2e 里跑（开着模拟器、CCA_ANDROID_APK 指着 APK），没有时跳过
 
 use kit::case;
 use kit::fleet::Device;
@@ -42,6 +45,7 @@ pub const MODULE: Module = Module {
         case!(no_keys_or_addresses),
         case!(manifest),
         case!(same_logo),
+        case!(same_xterm),
         case!(shared_cases),
         // JVM 每起一次要半秒上下，比 iPhone 的慢
         case!(against_the_spec).needs(GUEST).timeout(600),
@@ -388,6 +392,35 @@ fn same_logo(_t: &mut Ctx) {
     );
 }
 
+/// 终端那一页（android/app/src/main/assets/term/）用的 xterm.js 和网页端的是同一份：换版本时一起换（.claude/rules/android.md）。
+/// 页面目录里只有 TermView.serve 给的那几个文件（FILES：别的一律 404）
+fn same_xterm(_t: &mut Ctx) {
+    let web = harness::repo().join("server/web");
+    let term = android().join("app/src/main/assets/term");
+    for (mine, theirs) in [
+        (term.join("xterm.js"), web.join("xterm.js")),
+        (term.join("xterm.css"), web.join("xterm.css")),
+        (android().join("app/src/main/res/raw/xterm.txt"), web.join("xterm-LICENSE.txt")),
+    ] {
+        assert!(fsx::read(&mine) == fsx::read(&theirs), "{} 和 {} 不一样：xterm.js 换版本时一起换", rel(&mine), rel(&theirs));
+    }
+    let mut files: Vec<String> = std::fs::read_dir(&term)
+        .unwrap_or_else(|e| panic!("{}：{e}", rel(&term)))
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    let view = fsx::read_text(android().join("app/src/main/kotlin/com/cca/remote/ui/TermView.kt"));
+    let mut served: Vec<String> = re(r#""([a-z]+\.[a-z]+)" to "text/"#).captures_iter(&view).map(|c| c[1].to_string()).collect();
+    served.sort();
+    assert_eq!(files, served, "页面目录里的文件和 TermView 的 FILES 对不上");
+    assert_eq!(files, ["index.html", "term.js", "xterm.css", "xterm.js"]);
+    // 不挤全角标点：Chrome 默认把挨着的全角标点挤成半个字宽，xterm.js 一连量 32 个同样的字算字宽，量歪了，画出来一行里中文标点后面的字
+    // 往右错开、撑出屏幕。网页端 app.css 同一句，tests/web_page.mjs 在真的 Chrome 里量着
+    let page = term.join("index.html");
+    assert!(fsx::read_text(&page).contains("text-spacing-trim: space-all"), "{} 里没有 text-spacing-trim: space-all", rel(&page));
+}
+
 // ---- 和 iPhone 共用的用例（kit::phone） ----
 
 /// kit::phone 里和 iPhone 共用的用例（`pub fn 名字(t: &mut Ctx, phone: &Phone)`）两边的表里都有、都转给了它。源码编进程序里
@@ -558,18 +591,29 @@ struct AppSays {
     token: String,
     read: usize,
     seen: Vec<String>,
+    /// 先到的、还没问到的几句（接入的几句谁先谁后不一定）
+    unread: Vec<String>,
 }
 
 impl AppSays {
     /// 停掉 App，带着这些参数（am start 的 --es、--ez）从头打开
     fn open(extras: &[&str]) -> AppSays {
+        adb(&["shell", "am", "force-stop", PKG]);
+        AppSays::start(extras)
+    }
+
+    /// 不停掉 App 再开一次（singleTask：交给开着的那一个，onNewIntent），App 里的状态（接着的终端）还在
+    fn again(extras: &[&str]) -> AppSays {
+        AppSays::start(extras)
+    }
+
+    fn start(extras: &[&str]) -> AppSays {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         let token = format!("{}-{}", std::process::id(), RUNS.fetch_add(1, Ordering::SeqCst));
-        adb(&["shell", "am", "force-stop", PKG]);
         let extras: Vec<String> = ["--es", "run", &token].iter().chain(extras).map(|a| sh_quote(a)).collect();
         let (ok, out) = adb(&["shell", &format!("am start -W -n {PKG}/.MainActivity {}", extras.join(" "))]);
         assert!(ok && !out.contains("Error"), "打不开 App：{out}");
-        AppSays { token, read: 0, seen: Vec::new() }
+        AppSays { token, read: 0, seen: Vec::new(), unread: Vec::new() }
     }
 
     /// 像别的 App（系统相机、浏览器）那样打开配对链接：不指名，系统照清单里的 intent-filter 交给谁就是谁。说配对那一页在哪一步
@@ -584,28 +628,44 @@ impl AppSays {
         );
         let (ok, out) = adb(&["shell", &line]);
         assert!(ok && out.contains(&format!("{PKG}/.MainActivity")), "配对链接没交给 App：{out}");
-        AppSays { token, read: 0, seen: Vec::new() }
+        AppSays { token, read: 0, seen: Vec::new(), unread: Vec::new() }
     }
 
-    /// 等 App 说以 word 开头的一句（最多 limit 秒）。先说了没成的（… fail …）就不等了
+    /// 等 App 说以 word 开头的一句（最多 limit 秒）：先到的、还没问到的几句留着，后面问到时从它们里找
     fn wait(&mut self, word: &str, limit: u64) -> String {
         let end = Instant::now() + secs(limit);
         loop {
-            let out = adb(&["logcat", "-d", "-v", "raw", "-s", "cca-test:I"]).1;
-            let lines: Vec<String> =
-                out.lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty() && !l.starts_with("--------- ")).collect();
-            let mine = format!("run {}", self.token);
-            let from = lines.iter().rposition(|l| *l == mine).map_or(lines.len(), |i| i + 1);
-            for line in lines.into_iter().skip(from + self.read) {
-                self.read += 1;
-                self.seen.push(line.clone());
-                if line.starts_with(word) {
-                    return line;
-                }
-                assert!(!format!(" {line} ").contains(" fail "), "App 说没成：{line}（说过的：{:?}）", self.seen);
+            self.pull();
+            if let Some(i) = self.unread.iter().position(|l| l.starts_with(word)) {
+                return self.unread.remove(i);
             }
             assert!(Instant::now() < end, "App {limit} 秒没说「{word}」：{:?}", self.seen);
             std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// 已经说了的、以 word 开头的几句不算了：后面等的是这以后才说的（终端照多大排的 shown：一接上先照 box 上的终端排过）
+    fn forget(&mut self, word: &str) {
+        self.pull();
+        self.unread.retain(|l| !l.starts_with(word));
+    }
+
+    /// logcat 里这一次打开以后又说了的几句，收进 unread。说了没成的（… fail …、终端的连接关了）就停
+    fn pull(&mut self) {
+        let out = adb(&["logcat", "-d", "-v", "raw", "-s", "cca-test:I"]).1;
+        let lines: Vec<String> =
+            out.lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty() && !l.starts_with("--------- ")).collect();
+        let mine = format!("run {}", self.token);
+        let from = lines.iter().rposition(|l| *l == mine).map_or(lines.len(), |i| i + 1);
+        for line in lines.into_iter().skip(from + self.read) {
+            self.read += 1;
+            self.seen.push(line.clone());
+            assert!(
+                !format!(" {line} ").contains(" fail ") && !line.starts_with("state closed"),
+                "App 说没成：{line}（说过的：{:?}）",
+                self.seen
+            );
+            self.unread.push(line);
         }
     }
 }
@@ -652,11 +712,13 @@ fn in_the_emulator(t: &mut Ctx) {
         adb(&["shell", "am", "force-stop", PKG]);
         adb(&["reverse", "--remove-all"]);
     });
-    // 链接里的服务器在 127.0.0.1 上：模拟器里的 127.0.0.1 是它自己，经 adb 转到这边（suite 和模拟器共用网络）
-    let url = fx.url();
-    let tcp = format!("tcp:{}", url.rsplit(':').next().unwrap_or_default());
-    assert!(adb(&["reverse", &tcp, &tcp]).0, "adb reverse {tcp} 没成");
-    let _h = relay::session(&a, Device::KEY, "alice", &[]);
+    // 链接里的服务器在 127.0.0.1 上：模拟器里的 127.0.0.1 是它自己，经 adb 转到这边（suite 和模拟器共用网络）。
+    // 接入会话连的是数据端口：服务器让设备连转发器的那一个（fx.sniff）
+    for port in [fx.srv.port, fx.sniff.port] {
+        let tcp = format!("tcp:{port}");
+        assert!(adb(&["reverse", &tcp, &tcp]).0, "adb reverse {tcp} 没成");
+    }
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
     let (mut p, link) = phone::show(&a);
     // 经链接打开：先问一句（和链接里写的那台电脑配对？），不直接配。名字是 box 上的主机名（容器里是容器的编号）
     let machine = link_param(&link, "n");
@@ -678,9 +740,67 @@ fn in_the_emulator(t: &mut Ctx) {
         }
         assert!(Instant::now() < end, "30 秒内 App 没列出 box 上的会话：{l}");
     };
-    if let Some(dir) = std::env::var_os("CCA_ANDROID_SHOTS") {
-        screenshot(Path::new(&dir), "e2e-sessions");
+    let shots = std::env::var_os("CCA_ANDROID_SHOTS").map(PathBuf::from);
+    if let Some(dir) = &shots {
+        screenshot(dir, "e2e-sessions");
     }
+    // 接入 box 上的会话（照 iPhone 的 in_the_simulator）：App 说自己能缩放，一接上会话就照手机排（列数是手机的；行数是两边都画得下的），
+    // App 的终端也照它排；敲的字到了 box 上的会话
+    let mark = h.mark();
+    let mut extras = vec!["--es", "type", "say from-the-android"];
+    extras.extend("--ez attach true --ez keys true --ez wheel true --ez sizes true".split(' '));
+    let mut app = AppSays::open(&extras);
+    app.wait("session ", 90);
+    app.wait("state open", 90);
+    let end = h.expect_since(r"<size \d+ (\d|[0-7]\d)>", mark);
+    let got = String::from_utf8_lossy(&h.out()[mark..end]).into_owned();
+    let sizes = re(r"<size (\d+) (\d+)>");
+    let last = sizes.captures_iter(&got).last().map(|c| (c[1].to_string(), c[2].to_string())).expect("会话改了大小");
+    app.wait(&format!("shown {} {}", last.1, last.0), 30);
+    app.wait("typed", 30);
+    h.expect("<from-the-android>");
+    // 按键条、「快捷键」菜单（--ez keys true）：会话没开 kitty 键盘协议时是传统的写法，box 上的会话的终端把收到的回显出来（ESC 回显成 ^[）：
+    // Esc、Shift+Tab（CSI Z）、/、上（CSI A）、选模型（Claude Code 的 Alt+P：ESC p），换行（Ctrl+J：LF）把这一行交出去
+    let e = r"(?:\^\[|\x1b)";
+    app.wait("keys legacy", 30);
+    h.expect(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"));
+    // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u
+    h.expect("<kitty>");
+    app.wait("keys kitty", 60);
+    h.expect(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u"));
+    // 接着实体键盘（adb 按的键和真的键盘一样先经输入法、再到终端）：F5、Ctrl+Shift+A 照协议写（kitty 的 1：CSI 15~、CSI 97;6u），
+    // 单按下去的 Ctrl、Shift 不发什么；回车把这一行交出去（假客户端按行读，不交出去后面敲的 mouse 就对不上了）
+    let mark = h.mark();
+    for keys in ["KEYCODE_F5", "KEYCODE_CTRL_LEFT KEYCODE_SHIFT_LEFT KEYCODE_A", "KEYCODE_ENTER"] {
+        let how = if keys.contains(' ') { "keycombination" } else { "keyevent" };
+        let mut args = vec!["shell", "input", how];
+        args.extend(keys.split(' '));
+        assert!(adb(&args).0, "adb shell input {how} {keys} 没成");
+    }
+    h.expect_since(&format!(r"{e}\[15~{e}\[97;6u\r?\n"), mark);
+    // 会话开了鼠标上报（像 Claude Code 的全屏界面）：手指往下拖三行是三格往上的滚轮（SGR 64），box 上的终端把它回显出来。
+    // 这边打了字（box 上的终端）：会话又照 box 上的终端排，App 缩小了画；滚轮不算打字，会话的大小没跟着手机变
+    let mark = h.mark();
+    app.forget("shown ");
+    h.send(b"mouse\n");
+    h.expect_since("<size 24 80>", mark);
+    app.wait("shown 80 24", 30);
+    assert_eq!(app.wait("wheel", 60), "wheel");
+    let wheel_at = h.expect_since(r"(\^\[|\x1b)\[<64;\d+;\d+M(\^\[|\x1b)\[<64;\d+;\d+M(\^\[|\x1b)\[<64;\d+;\d+M", mark);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!has(&h.out()[wheel_at..], "<size"), "{:?}", String::from_utf8_lossy(&h.out()[wheel_at..]));
+    if let Some(dir) = &shots {
+        screenshot(dir, "e2e-terminal");
+    }
+    // 返回会话列表（--ez leave true：像按了返回）就断开，App 不再留着接着的终端：接着时服务器数的接入里算着这台手机，返回以后没有了
+    // （App 等服务器看到了才再查列表，不把自己算成「另有 1 处接入」）。会话在 box 上照常运行
+    let mut app = AppSays::again(&["--ez", "leave", "true"]);
+    assert_eq!(app.wait("attached viewers ", 60), "attached viewers 1");
+    app.wait("left ok", 30);
+    assert_eq!(app.wait("left viewers ", 60), "left viewers 0");
+    // 前面滚轮的那几下还在这一行里（没有换行，假客户端按行读）：先换一行
+    h.send(b"\nsay still-here\n");
+    h.expect("<still-here>");
     // 关掉再开：配对表、封好的密钥都读得回来，服务器还认这台手机
     let mut app = AppSays::open(&["--ez", "list", "true"]);
     assert_eq!(app.wait(&format!("list {pid} "), 60), listed);

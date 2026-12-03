@@ -34,6 +34,7 @@
 会话的输出让终端做不了这些事。页面的内容安全策略不许 `eval`，这两个文件里也没有。
 `app.css` 给终端加了 `text-spacing-trim: space-all`：Chrome 123 起默认把挨着的全角标点挤成半个字宽，xterm.js 5.5.0 一连量 32 个同样的字算字宽，量到的标点只有半个字宽，
 画的时候照它补的字距就多了，一行里有中文的冒号、逗号、句号就往右错开（`tests/web_page.mjs` 量着）；换版本时看新版自己处理了没有。
+Android App 的终端页面（`android/app/src/main/assets/term/`）也用 `xterm.js`、`xterm.css`，换版本一起换（`tests/android_kit.rs` 的 `same_xterm` 查两份一样）。
 
 ## 图标
 

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<link rel="stylesheet" href="xterm.css">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+  /* 缩放、平移由 App 照手势算好（TermView），页面只照着摆：左上角对齐，从左上角缩放 */
+  #term { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  /* 不挤全角标点：Chrome 123 起默认把挨着的全角标点挤成半个字宽（text-spacing-trim），xterm.js 一连量 32 个同样的字算字宽，量到的标点
+     只有半个字宽，画的时候照它补的字距就多了：一行里有中文的冒号、逗号、句号就往右错开、撑出屏幕（网页端 server/web/app.css 同一句） */
+  #term { text-spacing-trim: space-all; }
+  .xterm .xterm-viewport { scrollbar-width: none; }
+  .xterm .xterm-viewport::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div id="term"></div>
+<script src="xterm.js"></script>
+<script src="term.js"></script>
+</body>
+</html>

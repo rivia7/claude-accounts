@@ -238,7 +238,7 @@ fun Licenses(back: () -> Unit) {
     val ctx = LocalContext.current
     val texts = remember {
         fun raw(id: Int) = ctx.resources.openRawResource(id).bufferedReader().use { it.readText() }
-        raw(R.raw.bouncycastle) to raw(R.raw.apache_2_0)
+        Triple(raw(R.raw.bouncycastle), raw(R.raw.apache_2_0), raw(R.raw.xterm))
     }
     Scaffold(
         containerColor = palette.grouped,
@@ -256,6 +256,7 @@ fun Licenses(back: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 License("Bouncy Castle", "Ed25519、X25519 的计算使用 Bouncy Castle（MIT 许可证）。", texts.first)
+                License("xterm.js", "终端的画面使用 xterm.js（MIT 许可证），在 App 自带的网页里画，不连网。", texts.third)
                 License(
                     "ZXing、AndroidX、Kotlin",
                     "识别二维码使用 ZXing；界面和相机使用 AndroidX（Jetpack Compose、Navigation、CameraX、Lifecycle）；程序使用 Kotlin 和 kotlinx.coroutines。它们都使用 Apache 许可证 2.0。",
