@@ -238,9 +238,13 @@ pub fn urlsplit_host(url: &str) -> String {
     urlsplit(url).ok().and_then(|u| u.hostname()).unwrap_or_default()
 }
 
-/// 这台机器上节点 n（账号表里的叫法）的摘要：路由器同步时记下的（node_ids），没有就从内置代理拷来的节点定义、Team 的配置
-/// 带的节点里按名字找。认不出是空的。node_ids 里记的原样返回（被手改成别的类型时也是：原来就这样）
+/// 这台机器上节点 n（账号表里的叫法）的摘要。没有路由器、走内置代理的机器上照内置代理现在的节点定义算（`local_fp`：
+/// 记下的是加节点那时候的，Team 后来改了节点的定义就对不上了）；有路由器的是同步路由器时记下的（node_ids）；都没有就从
+/// 内置代理拷来的节点定义、Team 的配置带的节点里按名字找。认不出是空的。node_ids 里记的原样返回（被手改成别的类型时也是：原来就这样）
 pub fn node_fp_here(c: &Dict, n: &str) -> V {
+    if let Some(f) = crate::cmd::corenet::local_fp(c, n) {
+        return f;
+    }
     if let Some(f) = node_ids(c).get(n).filter(|f| f.truthy()) {
         return f;
     }
@@ -293,6 +297,9 @@ pub fn cmd_login_page_acct(args: &[String]) -> R<()> {
         }
         let here = node_of(&v);
         if !node.is_empty() && !same(&here) {
+            if *here == *node {
+                return die(same_name_differs(&c, &label_of(&key), node, fid));
+            }
             return die(format!(
                 "{} 在服务器上走 {}，在这台 Mac 上走 {}：不是同一个节点，已停止（登录页和服务器换 token 要经同一个出口）。先把两边改成同一个节点",
                 label_of(&key),
@@ -345,6 +352,38 @@ pub fn cmd_login_page_acct(args: &[String]) -> R<()> {
     let a = text::strip(alias);
     sh(&[("LP_KEY", ""), ("LP_NODE", &n), ("LP_ALIAS", if a.is_empty() || !alias_problem(&table, a).is_empty() { "" } else { a })]);
     Ok(())
+}
+
+/// 两边的节点叫法一样、地址（摘要）不一样时停下来说的话：照 Team 的配置带的同名节点说是哪一边和它不一样、该怎么办。
+/// fid 是服务器给的摘要
+fn same_name_differs(c: &Dict, who: &str, node: &str, fid: &str) -> String {
+    let here = node_fp_here(c, node);
+    let px = policy_fill().and_then(|f| f.list("proxies")).map(|l| l.items()).unwrap_or_default();
+    let team = px
+        .iter()
+        .filter_map(|p| p.as_dict())
+        .find(|p| p.str("name").as_deref() == Some(node))
+        .map(|p| fill_fp(&p))
+        .filter(|f| !f.is_empty());
+    let hint = match team {
+        Some(f) if here.as_str() == Some(f.as_str()) => {
+            "这台 Mac 上的是 Team 的配置里的那一个，服务器上的不是：在服务器上运行 cca update、cca team sync，再重新登录"
+        }
+        // 没有路由器的 Mac 上和 Team 的不一样：同名的自定义节点、以前从路由器拷来的节点盖过了它
+        Some(f) if f == fid && crate::cmd::corenet::builtin_only(c) => {
+            "服务器上的是 Team 的配置里的那一个，这台 Mac 上的不是：先把两边改成同一个节点"
+        }
+        Some(f) if f == fid => {
+            "服务器上的是 Team 的配置里的那一个，这台 Mac 上的不是：先运行 cca router sync，再运行这一行（路由器上原来就有同名、\
+             不是 cca 写进去的节点时，cca 不会换掉它：先给它改个名字）"
+        }
+        Some(_) => "两边都不是 Team 的配置里的那一个：先在两边各运行一次 cca team sync，再重新登录",
+        None => "先把两边改成同一个节点",
+    };
+    format!(
+        "{who} 在服务器上和这台 Mac 上都走 {node}，可两边这个节点的地址（服务器、端口或 TLS 域名）不一样，已停止（登录页和服务器换 token \
+         要经同一个出口）。{hint}"
+    )
 }
 
 /// `for n in x`：列表的各项、字符串的各个字符、字典的键；别的遍历不了（TypeError）

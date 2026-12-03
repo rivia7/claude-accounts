@@ -363,7 +363,7 @@ ok "login-page：回调的端口被别的程序占着：照样打开登录页，
 out2=$(run CCA_LOGIN_WAIT=20 cca login-page alice@example.com --node US-A --node-id 0123456789abcdef "$LPU" 2>&1); rc2=$?
 n2=$(grep -c st-page1 open.log)
 out=$(run CCA_LOGIN_WAIT=20 cca login-page alice@example.com --node US-A1 --node-id "$FPA" "$LPU" 2>&1); rc=$?
-ok "login-page：节点按地址摘要认：服务器上叫 US-A1、地址和这边的 US-A 一样，照样打开；同名而地址不同的不打开" '[ $rc -eq 0 ] && grep -q "state=st-page1" open.log && [ $rc2 -ne 0 ] && [ "$n2" = 0 ] && printf "%s" "$out2" | grep -q "在服务器上走 US-A，在这台 Mac 上走 US-A：不是同一个节点"'
+ok "login-page：节点按地址摘要认：服务器上叫 US-A1、地址和这边的 US-A 一样，照样打开；同名而地址不同的不打开，说清楚是名字一样、地址不一样（没有 Team 的配置可对照：说把两边改成同一个节点）" '[ $rc -eq 0 ] && grep -q "state=st-page1" open.log && [ $rc2 -ne 0 ] && [ "$n2" = 0 ] && printf "%s" "$out2" | grep -q "在服务器上和这台 Mac 上都走 US-A，可两边这个节点的地址（服务器、端口或 TLS 域名）不一样，已停止" && printf "%s" "$out2" | grep -q "先把两边改成同一个节点"'
 t0=$(cat "$H/.cca/accounts.json"); : > open.log
 out=$(run CCA_LOGIN_WAIT=20 CCA_TTY="$(ans n)" cca login-page dora@example.com --alias 新号 --node US-D2 --node-id "$FPD" "$LPU" 2>&1); rc=$?
 out2=$(run CCA_LOGIN_WAIT=20 CCA_TTY="$(ans y)" cca login-page dora@example.com --node XX-Z --node-id 1111111111111111 "$LPU" 2>&1); rc2=$?

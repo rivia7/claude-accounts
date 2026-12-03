@@ -52,6 +52,7 @@ pub const MODULE: Module = Module {
         case!(login_passwords),
         case!(nodes),
         case!(nodes_prune),
+        case!(nodes_track),
         case!(spec_admin),
         case!(records_lost_and_move),
         case!(accounts_follow),
@@ -2840,6 +2841,94 @@ fn nodes_prune(t: &mut Ctx) {
     fsx::write(&doc_path, &good);
     assert_eq!(team_apply(&m), gone("HK-Z"));
     assert_eq!(nodes(&m), list!["US-A", "US-E"]);
+}
+
+/// 没有路由器、走内置代理的设备上，可选节点记下的摘要跟着这台机器现在的节点定义（nodes_track，和同步路由器时的 nodes_record
+/// 同一套）：管理员改了节点的定义（换了端口），服务器上登录交给 Mac 的摘要（node-fp）马上是新的，对账以后 config.json 里记的
+/// 也是新的（只读的快照里不写）；之后 Team 把原来的地址给了另一个节点，内置代理照旧按名字认（出口不变）。配置了路由器的设备上
+/// 记的是路由器上的，对账不动。Mac 上 login-page 两边同名、地址不同时，照 Team 的配置说是哪一边不一样
+fn nodes_track(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    // 节点的摘要：类型|服务器|端口|TLS 域名，sha256 的前 16 位（夹具里的节点都是 socks5 192.0.2.10，US-A 的端口是 1145）
+    let fp = |port: i64| crypto::sha256_hex(format!("socks5|192.0.2.10|{port}|").as_bytes())[..16].to_string();
+    let (old, new) = (fp(1145), fp(2145));
+    let ids = |dev: &Device| dev.config()["node_ids"].clone();
+    let node_fp = |dev: &Device, n: &str| dev.ok(&["node-fp", n]).trim_end().to_string();
+    // m 是没有路由器的服务器：加入时照 team_settle 导入配置带的节点（安装节点 US-D、alice 走的 US-A），记下摘要
+    let m = fx.device("m");
+    lines_in(&m, &["team-join"], &invite(&admin, tid, "m", &["--accounts", "claude:alice@example.com"]).0);
+    assert_eq!(lines(&m, &["nodes-import"]), ["US-D", "US-A"]);
+    team_apply(&m);
+    assert_eq!(list![node_fp(&m, "US-A"), &ids(&m)["US-A"]], list![&old, &old]);
+    // 管理员把 US-A 换到 2145 端口（cca team edit：导出、改、照文件换掉），m 同步到新的一版
+    let f = fx.d.join("track.json");
+    let file = path_str(&f);
+    lines(&admin, &["team-config", "export", tid, file]);
+    let mut e = fsx::read_json(&f);
+    let px: Vec<Value> = e["nodes"]["proxies"]
+        .list()
+        .iter()
+        .map(|p| if p["name"].as_str() == Some("US-A") { with(p, "port", 2145) } else { p.clone() })
+        .collect();
+    sub(&mut e, &["nodes"]).insert("proxies", Value::List(px));
+    put(&f, &e);
+    let chk = lines(&admin, &["team-config", "check", tid, file]);
+    lines(&admin, &["team-config", "apply", tid, file, "--sha", &chk[4]]);
+    assert_eq!(sync_fields(&m)[2], "ok");
+    // 还没对账：交给 Mac 的已经是新的（照内置代理现在的节点定义算，不照记下的）；只读的快照不写 config.json
+    assert_eq!(node_fp(&m, "US-A"), new, "3.9.4 及以前给的是加节点那时候记下的");
+    let before = fsx::read_text(m.cca.join("config.json"));
+    let r = m.run_with(&["gui-state"], "", &[("CCA_RO", "1")]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    assert_eq!(fsx::read_text(m.cca.join("config.json")), before, "只读：不写");
+    // 对账以后记下的也是新的
+    team_apply(&m);
+    assert_eq!(ids(&m), obj! { "US-D" => fp(1148), "US-A" => &new });
+    // Team 把 US-A 原来的地址给了新节点 US-F（复制 US-A、端口换回 1145），bob 走它、也给 m：US-F 补进可选节点；
+    // 内置代理里 US-A 还是 US-A（记下的要是还是旧的，会按地址把 US-A 认成 US-F：alice 悄悄换了出口）
+    assert_eq!(lines(&admin, &["team-node-copy", tid, "US-A", "US-F", "--port", "1145"]), ["US-F", "0"]);
+    lines(&admin, &["team-map", tid, "claude", "bob@example.com", "US-F"]);
+    lines(&admin, &["team-grant", tid, "m", "+claude:bob@example.com"]);
+    assert_eq!(sync_fields(&m)[2], "ok");
+    team_apply(&m);
+    assert_eq!(ids(&m), obj! { "US-D" => fp(1148), "US-A" => &new, "US-F" => &old });
+    assert_eq!(list![m.ok(&["local-node", "US-A"]), m.ok(&["local-node", "US-F"])], list!["US-A\n", "US-F\n"]);
+    assert_eq!(list![node_fp(&m, "US-A"), node_fp(&m, "US-F")], list![&new, &old]);
+    // 配置了路由器的设备：记的是路由器上的（这里假装路由器上的 US-A 在 9145 端口），对账不改、node-fp 照它
+    let r = fx.device("r");
+    with_nodes(&r);
+    r.config_edit(|c| {
+        c.insert("node_ids", obj! { "US-A" => fp(9145) });
+    });
+    lines_in(&r, &["team-join"], &invite(&admin, tid, "r", &["--accounts", "claude:alice@example.com"]).0);
+    team_apply(&r);
+    assert_eq!(list![node_fp(&r, "US-A"), &ids(&r)], list![fp(9145), obj! { "US-A" => fp(9145) }]);
+    // login-page（Mac 上）：服务器给的摘要和这边的一样才往下走；同名而地址不同的，照 Team 的配置说是哪一边不一样
+    let page = |dev: &Device, fid: &str| dev.run(&["login-page-acct", "alice@example.com", "US-A", fid, ""]);
+    let differs = "在服务器上和这台 Mac 上都走 US-A，可两边这个节点的地址（服务器、端口或 TLS 域名）不一样，已停止";
+    let ran = page(&r, &fp(9145));
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_in("LP_KEY=", &ran.out);
+    let ran = page(&r, &new);
+    assert_eq!(ran.code, 1);
+    assert_in(differs, &ran.err);
+    assert_in("服务器上的是 Team 的配置里的那一个，这台 Mac 上的不是：先运行 cca router sync", &ran.err);
+    let ran = page(&r, &fp(7145));
+    assert_in("两边都不是 Team 的配置里的那一个：先在两边各运行一次 cca team sync", &ran.err);
+    let ran = page(&m, &old);
+    assert_eq!(ran.code, 1);
+    assert_in(differs, &ran.err);
+    assert_in("这台 Mac 上的是 Team 的配置里的那一个，服务器上的不是：在服务器上运行 cca update、cca team sync", &ran.err);
+    assert_eq!(page(&m, &new).code, 0);
+    // 没有路由器的 Mac 上同名的是自己的节点（自定义节点 US-A 盖过了 Team 的）：只说改成同一个节点，不提路由器
+    fs::create_dir_all(m.cca.join("core")).expect("建 core/");
+    put(m.cca.join("core/custom-nodes.json"), &obj! { "version" => 1, "proxies" => list![with(&node("US-A"), "port", 9145)] });
+    let ran = page(&m, &new);
+    assert_in(differs, &ran.err);
+    assert_in("服务器上的是 Team 的配置里的那一个，这台 Mac 上的不是：先把两边改成同一个节点", &ran.err);
 }
 
 /// 管理员由照文档独立实现的那一份扮演：它封的、签的辅助程序解得开、验得过；伪造的、调包的、旧的不要
