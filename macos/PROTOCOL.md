@@ -269,7 +269,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   断电留下的登记，`state` 按进程号 + 进程的启动时间核对（对不上不算，也不删文件）。没有这个字段（旧版 cca）当作没有会话。
   `usd`、`usd_sessions`：这些会话里记下了花多少的（官方账号，`config.cost_line` 开着）这次合计花了多少美元（从这次启动算起：续接的会话不带以前的）、
   是几个会话的。谁记的：Claude Code 是它自己按 API 标价算的、状态栏每次刷新时记；Antigravity 是 cca 照它的会话库、按 cca 的价格表折算的，状态栏每次刷新时记（读不了会话库时不算）；
-  Codex 是 cca 照它的会话记录、按 cca 的价格表折算的，每回答完一轮记一次（后两个是新加的）。一个都没有时没有这两项（第三方 API 账号，状态栏关着，
+  Codex 是 cca 照它的会话记录、按 cca 的价格表折算的，每回答完一轮记一次（后两个是新加的）。一个都没有时没有这两项（第三方 API 账号，状态栏关着，用户自己配了状态栏的 Claude Code 会话，
   打印模式这些不画状态栏的）。App 在「在用」那句话后面写「本次 $x」。金额每变一分，cca 改写一次账号目录下的 `live/cli-<数字>.json`（见 1）。旧版 cca 没有这两项。
   `hosted`（新加的，旧版 cca 没有）：其中放在远程会话里运行的各花了多少，`{会话的编号: 美元}`（会话的编号是 9.1 的 `sessions[].id`；没有时不带）：
   App 在「远程会话」页这台 Mac 上的会话那一行写「本次 $x」。
@@ -508,7 +508,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   旧版 cca 没有这个字段，当作 false）。
 - `onboarded`：这台机器走过配置向导、或者已经有账号/配过路由器/配过本机客户端。`false` 时 App 首页给个「开始配置」的欢迎（`WelcomeBanner`），
   点了走配置向导（`cca _onboard` 提问会话，要 `hello.forms`）。旧版 cca 没有这个字段：当作已配置，不弹向导。
-- `cost_line`：cca 启动的会话（官方账号）显示不显示本次金额、上下文和额度（`cca cost line on|off`，3.5）：config.json 里
+- `cost_line`：cca 启动的会话（官方账号）在状态栏里显示不显示本次金额、上下文和额度（用户自己配了状态栏的工具不加；`cca cost line on|off`，3.5）：config.json 里
   没写 `"cost_line": false` 时是 true。折合金额关掉了（`"cost": false`）时开着也不显示，这一项照样照 `cost_line` 给。旧版 cca 没有这个字段：App 不显示开关。
 - `cost_review`：Codex 的自动审查按哪个模型的价格折算（`cca cost review`，3.5；docs/dev/cost.md「自动审查的等效模型」）：`{"model": 自动审查用的模型（会话记录里的名字，
   现在是 "codex-auto-review"）, "as": 现在按哪个, "default": 默认按哪个（现在是 "gpt-6-luna"）, "choices": [{"id": 模型名, "name": 好读的名字}…]}`，`choices` 照价格表的先后，
@@ -949,7 +949,7 @@ cca 问这个账号走的那台服务器（账号的 `hub`：给它的那个 Tea
 （`error`，`message` 说清楚），什么都不改。关掉折合金额以后（下一次统计时：会话结束、`cca usage` 时 cca 在后台起的那一次，或者 `cost sync`）、卸载 cca 时 cca 自己去掉这条 hook。现在开没开看 2.2 的 `unattributed.app_hook`。
 
 `cca cost line on|off`：cca 启动的会话（官方账号；第三方 API 账号的不显示）显示本次金额、上下文和额度：Claude Code 的状态栏里是本次金额、上下文（用了多少 token、占模型上限的百分比）和 5 小时 / 每周的额度、
-Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度，用户自己配的状态栏接在后面；Codex 0.172 起的底栏是 cca 画的（只有本次金额、上下文、5 小时 / 每周的额度），更早的版本底栏只显示上下文和 5 小时 / 每周的额度；Codex 的金额 cca 照会话记录算（2.2 的 `cli.usd`、`cli.hosted`）；
+Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex 0.172 起的底栏是 cca 画的（只有本次金额、上下文、5 小时 / 每周的额度），更早的版本底栏只显示上下文和 5 小时 / 每周的额度；Codex 的金额 cca 照会话记录算（2.2 的 `cli.usd`、`cli.hosted`）；用户自己配了状态栏（Codex 是底栏）的工具不加、照用户的（这样的 Claude Code 会话不记本次）；
 会话结束时终端里也说一句这次花了多少。默认开：`off` 在 config.json 里写 `"cost_line": false`，`on` 去掉它；之后启动的会话才照它，开着的不变。
 不用同意；成了 `result` 的 `cost_line`（本来就是这样也是它），`message` 是给人看的那句话（折合金额关着时说一句开着也不显示），App 原样显示、再读一次 `state`。
 现在开没开看 2.2 的 `config.cost_line`；不带参数的 `cost line` 在终端里说现在开没开。
@@ -1296,7 +1296,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `remote allow <配对的 id> manage on\|off` | 「已配对的机器」里手机那一行的「允许远程管理」（要 `hello.remote_manage`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_manage`（4.2、9.2） |
 | `remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--line <开场白>] --json` | 「可以接入的会话」里允许这台 Mac 远程启动的那台机器那一组的「新建会话…」（要 `hello.remote_launch_machines`，9.5） | 无交互命令；起好了 App 接着 `remote attach`（9.3） |
 | `remote`（`status`、`peers`、不带 `--json` 的 `list`、不带 `--json` 的 `template`、`launcher`、不带 `--json` 的 `launch`） | 没有入口 | 终端里自己运行 |
-| `cost line on\|off` | 设置里的「状态栏里显示本次金额」（要 `hello.cost_line`） | 无交互命令（3.5）；`result` 的 `cost_line` |
+| `cost line on\|off` | 设置里「状态栏」一节的「在状态栏里显示本次金额、上下文和额度」（要 `hello.cost_line`） | 无交互命令（3.5）；`result` 的 `cost_line` |
 | `cost review <模型>\|default` | 设置里「折合金额」的「Codex 自动审查的等效模型」（要 state 的 `config.cost_review`） | 无交互命令（3.5）；`result` 的 `cost_review`；不带参数的在终端里自己运行 |
 | `cost hook on` | 没有入口（3.7.5 起；3.7.4 及以前是折合金额页「认不出账号」那一句旁边的「记下账号…」） | 无交互命令，先 `consent.cost_hook`（4.2）；`on`、`off` 和不带参数的 `cost hook`（看开没开）都在终端里自己运行 |
 | `[codex] login` | 账号页「登录…」 | 终端 |

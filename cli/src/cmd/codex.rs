@@ -352,8 +352,9 @@ fn user_notify(key: &str) -> Result<Option<Vec<String>>, ()> {
 ///   （不放进宿主、这台机器上不弹、状态栏关着）不加。账号的 config.toml 里有用户自己的 notify（字符串数组）时经 `--then` 接着起它；有但
 ///   不是字符串数组、config.toml 读不了时 notify 不加（不顶掉用户的）
 /// - 放进宿主时再加 CODEX_NOTIFY_TUI：Codex 照它往终端里写 OSC 9，宿主认出来推出去。不放进宿主时不加：用户自己的终端提醒照旧
-/// - 状态栏开着的官方账号再加 `codex_status_line`：底栏带上 Codex 自带的上下文用了多少、5 小时、每周额度（金额 Codex 的底栏显示不了）；
-///   认得自定义底栏的版本（`codex_probe` 的 line）、用户没选别的底栏时再加 `codex_provider`：整条底栏由 cca 画（meter/codex_line.rs），带上金额
+/// - 状态栏开着的官方账号、用户没配过底栏（`footer_of`：配了的不动，照用户的）时再加 `codex_status_line`：底栏带上 Codex 自带的上下文用了
+///   多少、5 小时、每周额度（金额 Codex 的底栏显示不了）；认得自定义底栏的版本（`codex_probe` 的 line）再加 `codex_provider`：整条底栏由
+///   cca 画（meter/codex_line.rs），带上金额（底栏选的是存进了 config.toml 的 cca 的那一个时也加，不然 Codex 找不到它）
 ///
 /// 这个版本的 codex 不认那几个 -c（`codex_probe` 的 notify）时不加 notify，不是交互的会话时什么都不加
 pub fn codex_launch_args(key: &str, user: &[String], hosted: bool) -> Vec<String> {
@@ -386,10 +387,14 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool) -> Vec<String
         }
     }
     if let Some(pid) = run {
-        if let Some(line) = codex_status_line(key, &probe.str("version").unwrap_or_default()) {
-            out.extend(["-c".to_string(), line]);
+        // 底栏：用户自己配了的不动（`footer_of`；本次照样经上面的 notify 记下）
+        let footer = footer_of(read_toml_config(&path::join(&cdir(key), "config.toml")).ok().as_ref());
+        if matches!(footer, Footer::Unset | Footer::Cca { items: false }) {
+            if let Some(line) = codex_status_line(&probe.str("version").unwrap_or_default()) {
+                out.extend(["-c".to_string(), line]);
+            }
         }
-        if probe.truthy("line") && !user_provider(key) {
+        if probe.truthy("line") && footer != Footer::Mine {
             let mut cmd = String::new();
             if let Some(home) = proc::getenv("CCA_HOME").filter(|h| !h.is_empty()) {
                 // Codex 只给 MCP 服务带几个环境变量（HOME、PATH……）：换了 cca 目录时照样找到账号
@@ -429,14 +434,29 @@ fn codex_provider(cmd: &str) -> Vec<String> {
     ]
 }
 
-/// 用户自己选了别的底栏（config.toml 的 tui.status_line_provider 是 cca 以外的；读不了也算，不顶掉用户的）
-fn user_provider(key: &str) -> bool {
-    let Ok(d) = read_toml_config(&path::join(&cdir(key), "config.toml")) else { return true };
-    match d.dict("tui").and_then(|t| t.get("status_line_provider")) {
-        None => false,
-        Some(V::Dict(p)) => p.str("server").as_deref() != Some(CODEX_PROVIDER_SERVER),
-        Some(V::Str(s)) => s.as_ref() != "default",
-        Some(_) => true,
+/// 用户的 config.toml 里的底栏（`footer_of`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Footer {
+    /// 没配过：cca 的几项（`codex_status_line`）和自定义底栏（`codex_provider`）都加
+    Unset,
+    /// 选的底栏是 cca 的（会话里用 /statusline 改了再保存时 Codex 把 cca 给的这一项也存进 config.toml）：照它加上 cca 的服务（不加的话
+    /// Codex 找不到它、底栏写「Status line unavailable」）；items 是用户也存了几项（tui.status_line），那时 cca 的几项不加
+    Cca { items: bool },
+    /// 用户自己配了：选了几项（tui.status_line，不管写成什么样）、选了别的底栏（tui.status_line_provider，"default" 也算：选的是
+    /// Codex 自带的），或者 config.toml 读不了（不知道配了什么）。cca 的都不加，照用户的（2026-12-03 起；以前 cca 的几项加在前面）
+    Mine,
+}
+
+/// 账号的 config.toml（一般链到共享的那一份；cfg 是读出来的，读不了是 None）里的底栏
+fn footer_of(cfg: Option<&Dict>) -> Footer {
+    let Some(cfg) = cfg else { return Footer::Mine };
+    let Some(tui) = cfg.dict("tui") else { return Footer::Unset };
+    let items = tui.get("status_line").is_some();
+    match tui.get("status_line_provider") {
+        None if items => Footer::Mine,
+        None => Footer::Unset,
+        Some(V::Dict(p)) if p.str("server").as_deref() == Some(CODEX_PROVIDER_SERVER) => Footer::Cca { items },
+        Some(_) => Footer::Mine,
     }
 }
 
@@ -450,38 +470,20 @@ fn codex_official(key: &str) -> bool {
 /// 底栏有了这些项以后 Codex 不再在右边写「N% context left」，不加就看不到上下文了——和 5 小时、每周的额度还剩多少。顺序照 Claude Code
 /// 状态栏里 cca 的那一段：这个会话的在前，账号的额度在后
 const CODEX_LINE_ITEMS: [&str; 4] = ["context-used", "context-window-size", "five-hour-limit", "weekly-limit"];
-/// context-used 的旧名字（Codex 还认它）：用户选了它就是选了 context-used
-const CODEX_LINE_USED_OLD: &str = "context-usage";
-/// 用户自己选了它（上下文还剩百分之几）时不再加 context-used：百分比有一个就够了
-const CODEX_LINE_LEFT: &str = "context-remaining";
 /// 用户没配 tui.status_line 时 Codex 显示的（0.172.0 的 DEFAULT_STATUS_LINE_ITEMS）
 const CODEX_LINE_DEFAULT: [&str; 3] = ["model-with-reasoning", "current-dir", "thread-name"];
 /// 认得 CODEX_LINE_ITEMS 的最早的版本
 const CODEX_LINE_SINCE: &str = "0.163.0";
 
-/// `-c tui.status_line=[…]`：CODEX_LINE_ITEMS 在前，用户自己配的（账号的 config.toml，一般链到共享的那一份；没配是 Codex 默认的那三项）
-/// 接在后面、重复的去掉（context-usage 算 context-used；用户选了 context-remaining 时不加 context-used）。-c 只管这一次：会话里用
-/// /statusline 改了再保存的话，这几项也跟着存进 config.toml。版本认不出、早于 CODEX_LINE_SINCE、config.toml 读不了、tui.status_line
-/// 不是字符串数组时是 None（不加，不顶掉用户的）
-fn codex_status_line(key: &str, version: &str) -> Option<String> {
+/// `-c tui.status_line=[…]`：CODEX_LINE_ITEMS，接着 Codex 默认的那三项（CODEX_LINE_DEFAULT）。只在用户没选过几项时加（`footer_of`）。
+/// -c 只管这一次：会话里用 /statusline 改了再保存的话，这几项也跟着存进 config.toml（之后就算用户自己选的）。版本认不出、早于
+/// CODEX_LINE_SINCE 时是 None
+fn codex_status_line(version: &str) -> Option<String> {
     if crate::cmd::gui::ver_key(version)? < crate::cmd::gui::ver_key(CODEX_LINE_SINCE)? {
         return None;
     }
-    let d = read_toml_config(&path::join(&cdir(key), "config.toml")).ok()?;
-    let mine: Vec<String> = match d.dict("tui").and_then(|t| t.get("status_line")) {
-        None => CODEX_LINE_DEFAULT.iter().map(|s| s.to_string()).collect(),
-        Some(V::List(l)) => l.items().iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<_>>()?,
-        Some(_) => return None,
-    };
-    Some(format!("tui.status_line=[{}]", line_items(mine).iter().map(|i| toml_str(i)).collect::<Vec<_>>().join(", ")))
-}
-
-/// 底栏的几项：CODEX_LINE_ITEMS 在前（用户选了 context-remaining 时去掉 context-used），mine（用户选的）接在后面，和前面重复的去掉
-fn line_items(mine: Vec<String>) -> Vec<String> {
-    let left = mine.iter().any(|i| i == CODEX_LINE_LEFT);
-    let ours = CODEX_LINE_ITEMS.iter().filter(|i| !(left && **i == "context-used")).map(|s| s.to_string());
-    let dup = |i: &str| CODEX_LINE_ITEMS.contains(&i) || i == CODEX_LINE_USED_OLD;
-    ours.chain(mine.into_iter().filter(|i| !dup(i))).collect()
+    let items: Vec<String> = CODEX_LINE_ITEMS.iter().chain(CODEX_LINE_DEFAULT.iter()).map(|i| toml_str(i)).collect();
+    Some(format!("tui.status_line=[{}]", items.join(", ")))
 }
 
 // --- 起一个子进程、一行一行读它的回答（Claude 的 get_usage、codex 的 app-server 都是这样）--------------------------
@@ -1432,21 +1434,33 @@ mod tests {
     use super::super::usage::vectors::{check, rows};
     use super::*;
 
-    /// 底栏的几项：上下文、额度在前，用户选的接在后面、重复的去掉；用户自己选了上下文还剩多少时不再加用了多少
+    /// 底栏：用户没配过时 cca 的几项在前、Codex 默认的三项接在后面；用户配了什么都不加（照用户的）；底栏选的是 cca 的（存进了
+    /// config.toml）时照它加上 cca 的服务
     #[test]
-    fn status_line_items() {
-        let items = |mine: &[&str]| line_items(mine.iter().map(|s| s.to_string()).collect()).join(",");
-        let ours = "context-used,context-window-size,five-hour-limit,weekly-limit";
-        assert_eq!(items(&CODEX_LINE_DEFAULT), format!("{ours},model-with-reasoning,current-dir,thread-name"));
-        assert_eq!(items(&[]), ours);
-        assert_eq!(items(&["git-branch", "five-hour-limit"]), format!("{ours},git-branch"));
-        // context-usage 是 context-used 的旧名字：算重复
-        assert_eq!(items(&["context-usage", "git-branch", "context-used"]), format!("{ours},git-branch"));
-        // 用户选了上下文还剩多少：不加用了多少，窗口多大照加
+    fn footer_is_left_alone_once_the_user_set_one() {
         assert_eq!(
-            items(&["model", "context-remaining", "context-window-size"]),
-            "context-window-size,five-hour-limit,weekly-limit,model,context-remaining"
+            codex_status_line("0.172.0").as_deref(),
+            Some(
+                r#"tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "model-with-reasoning", "current-dir", "thread-name"]"#
+            )
         );
+        assert_eq!(codex_status_line("0.162.0"), None);
+        assert_eq!(codex_status_line(""), None);
+        assert_eq!(footer_of(None), Footer::Mine, "config.toml 读不了");
+        let cca = r#"status_line_provider = { server = "cca_status", tool = "statusline" }"#;
+        for (toml, want) in [
+            (String::new(), Footer::Unset),
+            ("model = \"gpt-6\"\n[tui]\nscreen_reader_detection_done = true\n".to_string(), Footer::Unset),
+            ("[tui]\nstatus_line = [\"git-branch\"]\n".to_string(), Footer::Mine),
+            ("[tui]\nstatus_line = []\n".to_string(), Footer::Mine),
+            ("[tui]\nstatus_line = \"git-branch\"\n".to_string(), Footer::Mine),
+            ("[tui]\nstatus_line_provider = \"default\"\n".to_string(), Footer::Mine),
+            ("[tui]\nstatus_line_provider = { server = \"mine\", tool = \"x\" }\n".to_string(), Footer::Mine),
+            (format!("[tui]\n{cca}\n"), Footer::Cca { items: false }),
+            (format!("[tui]\nstatus_line = [\"model\"]\n{cca}\n"), Footer::Cca { items: true }),
+        ] {
+            assert_eq!(footer_of(Some(&crate::py::toml::loads(&toml).unwrap())), want, "{toml}");
+        }
     }
 
     #[test]

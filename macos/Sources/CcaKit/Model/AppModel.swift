@@ -2685,14 +2685,14 @@ final class AppModel {
         return s == .scanning || (s == .never && costSyncing)
     }
 
-    /// cca 有「状态栏里的本次金额」的开关（`hello.cost_line`），state 里也读到了它（`config.cost_line`）：设置里才给
+    /// cca 有「状态栏里的本次金额、上下文和额度」的开关（`hello.cost_line`），state 里也读到了它（`config.cost_line`）：设置里才给「状态栏」那一节
     var costLineAvailable: Bool { hello?.costLine == 1 && state?.config?.costLine != nil }
     /// 正在改的话是改成的样子（改完、读回 state 以后照 cca 的）
     private(set) var costLinePending: Bool?
-    /// 开着没有：cca 启动的会话显示本次金额、上下文和额度
+    /// 开着没有：cca 启动的会话在状态栏里显示本次金额、上下文和额度（用户自己设置过状态栏的工具不加）
     var costLineOn: Bool { costLinePending ?? state?.config?.costLine ?? true }
 
-    /// 开关状态栏里的本次金额（`cca cost line on|off`，PROTOCOL 3.5）：只改 config.json，之后启动的会话才照它
+    /// 开关状态栏里的本次金额、上下文和额度（`cca cost line on|off`，PROTOCOL 3.5）：只改 config.json，之后启动的会话才照它
     func setCostLine(_ on: Bool) {
         guard phase == .ready, costLineAvailable, let client, costLinePending == nil, on != costLineOn else { return }
         costLinePending = on
@@ -2700,7 +2700,7 @@ final class AppModel {
         Task { [weak self] in
             let r = await client.execute(.costLine(on: on), prompter: prompter)
             guard let self else { return }
-            self.finish(r, failureTitle: on ? "打开状态栏里的本次金额失败" : "关掉状态栏里的本次金额失败",
+            self.finish(r, failureTitle: on ? "打开状态栏里的本次金额、上下文和额度失败" : "关掉状态栏里的本次金额、上下文和额度失败",
                         success: nonEmpty(r.resultEvent?.message) ?? "已修改")
             await self.loadState()
             self.costLinePending = nil

@@ -7046,23 +7046,24 @@ cost_hook() {   # cca cost hook [on|off]：Claude App 里的 Code 会话（会�
 	esac
 }
 
-cost_line() {   # cca cost line [on|off]：cca 启动的会话显示本次金额、上下文和额度（默认开；Claude Code、agy 在状态栏里，用户自己的状态栏接在
-	# 后面；Codex 0.172 起底栏只显示这一段，更早的底栏只显示上下文和额度；Codex 的金额照会话记录算）。config.json 的 cost_line（py cost-line-set：关是写 false，开是去掉这一项）；之后启动的会话才照它。第三方 API 账号的会话不显示
+cost_line() {   # cca cost line [on|off]：cca 启动的会话在状态栏里显示本次金额、上下文和额度（默认开；Claude Code、agy 在状态栏里，
+	# Codex 0.172 起底栏只显示这一段，更早的底栏只显示上下文和额度；Codex 的金额照会话记录算）。用户自己配了状态栏的工具不加，照用户的
+	# （docs/dev/cost.md「状态栏里的本次金额」）。config.json 的 cost_line（py cost-line-set：关是写 false，开是去掉这一项）；之后启动的会话才照它。第三方 API 账号的会话不显示
 	local out
 	case "${1:-}" in
 		"")
 			out=$(py cost-line-set status) || die "没能读 config.json"
 			case "$out" in
-				on) okay "开着：cca 启动的会话显示本次金额、上下文和额度（Claude Code、Antigravity 在状态栏里，你自己的状态栏接在后面；Codex 在底栏里）。不要：${CMD} cost line off" ;;
+				on) okay "开着：cca 启动的会话在状态栏里显示本次金额、上下文和额度（Claude Code、Antigravity 在状态栏里，Codex 在底栏里；你自己配了状态栏的不加，照你的）。不要：${CMD} cost line off" ;;
 				cost_off) info "开着，可折合金额关掉了（config.json 里写着 \"cost\": false）：状态栏里照样不显示" ;;
-				*) info "关着：cca 启动的会话不显示本次金额、上下文和额度。要显示：${CMD} cost line on" ;;
+				*) info "关着：cca 启动的会话的状态栏照旧，不加本次金额、上下文和额度。要显示：${CMD} cost line on" ;;
 			esac ;;
 		on|off)
 			out=$(py cost-line-set "$1") || die "没能改 config.json"
 			case "$1:$out" in
 				on:cost_off) out="已打开；不过折合金额关着（config.json 里写着 \"cost\": false），状态栏里照样不显示" ;;
-				on:*) out="已打开：之后启动的会话显示本次金额、上下文和额度（开着的会话不变）" ;;
-				*) out="已关掉：之后启动的会话不再显示本次金额、上下文和额度（开着的会话不变）" ;;
+				on:*) out="已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（你自己配了状态栏的不加；开着的会话不变）" ;;
+				*) out="已关掉：之后启动的会话的状态栏不再加本次金额、上下文和额度（开着的会话不变）" ;;
 			esac
 			okay "$out"; gui_done cost_line "$out" ;;
 		*) die "用法: ${CMD} cost line [on | off]" ;;
@@ -9445,9 +9446,9 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
   cca reorder <账号>…        按这个顺序排账号表（没写到的接在后面）：菜单、编号跟着变，端口、路由器都不动
   cca ls                     列出账号、登录状态和端口
   cca rm <账号>              删除账号（退出登录，删${KEYSTORE_CRED}${mac:+和浏览器资料}）
-  cca cost line [on|off]     cca 启动的会话显示本次金额、上下文和额度（默认开）：Claude Code、Antigravity 在状态栏里（你
-                             自己的状态栏接在后面），Codex 在底栏里（0.172 起；更早的只显示上下文和额度）；会话结束
-                             时终端里说一句这次花了多少（第三方 API 账号不显示）。off 关掉
+  cca cost line [on|off]     cca 启动的会话在状态栏里显示本次金额、上下文和额度（默认开）：Claude Code、Antigravity 在
+                             状态栏里，Codex 在底栏里（0.172 起；更早的只显示上下文和额度）；你自己配了状态栏的工具不
+                             加，照你的；会话结束时终端里说一句这次花了多少（第三方 API 账号不显示）。off 关掉
   cca cost review [模型]     Codex 的自动审查（codex-auto-review）官方没有公开价格，折合金额按哪个模型的价格估算（默认
                              gpt-6-luna）：不写模型是看现在按哪个、能选哪些，default 改回默认；换了在后台从头重新统计一遍
 EOF
@@ -9660,7 +9661,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              和它链到 ~/.claude 里共享的目录）、
                              leak_check（设成 false：启动前不测 ${leaks}）、
                              cost（设成 false：不统计按 API 标价折算的金额，App 里也不显示）、
-                             cost_line（设成 false：cca 启动的会话不显示本次金额、上下文和额度，同 cca cost line off）、
+                             cost_line（设成 false：cca 启动的会话的状态栏不加本次金额、上下文和额度，同 cca cost line off）、
                              cost_review_as（Codex 的自动审查按哪个模型的价格折算，默认 gpt-6-luna，同 cca cost review）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF

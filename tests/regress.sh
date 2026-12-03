@@ -1851,7 +1851,7 @@ alive=0; kill -0 "$FAKEPID" 2>/dev/null && alive=1
 kill $FAKEPID 2>/dev/null; wait $FAKEPID 2>/dev/null
 ok "ChatGPT App：已有实例缺少正确代理或启动记录时拒绝激活，不杀进程；开着时不能删账号" '[ $rc -ne 0 ] && [ "$alive" = 1 ] && printf "%s" "$out" | grep -q "启动记录" && [ "$(grep -c "user-data-dir=$CD/desktop" open.log)" = "$n_open" ] && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "ChatGPT App 还开着"'
 # Codex：每回答完一轮 Codex 起 notify，状态栏开着时 cca 在里面加上 --run 账号目录名 进程号；cca 照会话记录（~/.codex/sessions 下这个对话的
-# rollout，只算这次运行开始以后的请求）按价格表折成本次。Codex 自己的状态栏（tui.status_line）0.163.0 起带上上下文用了多少、窗口多大和 5 小时、每周的额度，用户选的几项接在后面
+# rollout，只算这次运行开始以后的请求）按价格表折成本次。Codex 自己的状态栏（tui.status_line）0.163.0 起带上上下文用了多少、窗口多大和 5 小时、每周的额度；用户自己配了底栏的不加
 cx_roll() {   # cx_roll 对话 输入 输出：往这个对话的 rollout 里加一次请求（时间是现在；没有这个文件时先写开头那两行，模型是 gpt-5.3-codex）
 	local f now; now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 	f=$(ls "$H"/.codex/sessions/*/*/*/rollout-*-"$1".jsonl 2>/dev/null | head -n 1)
@@ -1882,8 +1882,8 @@ run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a3=$(l
 cp "$T/slc-config.bak" "$H/.codex/config.toml"
 run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slc_a4=$(lastline ARGS "$T/codex.log")
 rm -f "$T/codex_version" "$H/.cca/codex/probe.json" "$T/slc-config.bak"
-slc_l1='-c tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "model-with-reasoning", "current-dir", "thread-name"]'; slc_l2='-c tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "git-branch"]'
-ok "Codex 0.163.0 起：状态栏开着时带上 -c tui.status_line，开头是上下文用了多少、窗口多大和 5 小时、每周的额度，后面接用户在 config.toml 里选的几项（重复的去掉；没选过的接 Codex 默认的三项）；用户写的不是字符串数组时不加（不顶掉它）；状态栏关着时不加，notify 里也没有 --run" '[[ "$slc_a1" == *"$slc_l1"* ]] && [[ "$slc_a2" == *"$slc_l2"* ]] && [[ "$slc_a1" == *"\"--run\", "* ]] && [[ "$slc_a3" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"\"--run\""* ]] && [[ "$slc_a4" == *"\"_remote-hook\", \"--codex\""* ]]'
+slc_l1='-c tui.status_line=["context-used", "context-window-size", "five-hour-limit", "weekly-limit", "model-with-reasoning", "current-dir", "thread-name"]'
+ok "Codex 0.163.0 起：状态栏开着、用户没配过底栏时带上 -c tui.status_line，开头是上下文用了多少、窗口多大和 5 小时、每周的额度，后面接 Codex 默认的三项；用户在 config.toml 里自己选过几项时（字符串数组、别的写法都一样）不加，照用户的，notify 里照样带 --run（本次照样记）；状态栏关着时不加，notify 里也没有 --run" '[[ "$slc_a1" == *"$slc_l1"* ]] && [[ "$slc_a1" == *"\"--run\", "* ]] && [[ "$slc_a2" != *"tui.status_line"* ]] && [[ "$slc_a2" == *"\"--run\", "* ]] && [[ "$slc_a3" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"tui.status_line"* ]] && [[ "$slc_a4" != *"\"--run\""* ]] && [[ "$slc_a4" == *"\"_remote-hook\", \"--codex\""* ]]'
 # Codex 0.172.0 起的自定义底栏（features list 里有那个实验功能时）：加上打开它的几个 -c，MCP 服务的工具对模型三种方式都去掉；cca 的服务
 # 每秒被读一次，照会话记录算出本次，和快照里的上下文、额度写成一段（用户选的几项不写）
 touch "$T/codex_line"; echo 0.172.0 > "$T/codex_version"; rm -f "$H/.cca/codex/probe.json"
@@ -1898,9 +1898,11 @@ slp_out=$( { printf '{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"j
 rm -f "$T/hold"; sl_wait "NOTIFY rc=" "$T/codex.log"; rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; slp_args=$(lastline ARGS "$T/codex.log")
 cp "$H/.codex/config.toml" "$T/slp-config.bak"; printf '\n[tui]\nstatus_line_provider = { server = "mine", tool = "x" }\n' >> "$H/.codex/config.toml"
 run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slp_a2=$(lastline ARGS "$T/codex.log")
+cp "$T/slp-config.bak" "$H/.codex/config.toml"; printf '\n[tui]\nstatus_line_provider = { server = "cca_status", tool = "statusline" }\n' >> "$H/.codex/config.toml"
+run CCA_COST_LINE= CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; slp_a3=$(lastline ARGS "$T/codex.log")
 cp "$T/slp-config.bak" "$H/.codex/config.toml"; rm -f "$T/slp-config.bak" "$T/codex_line" "$T/codex_version" "$H/.cca/codex/probe.json" "$T/codex_notify"
 slp_last=$(printf '%s\n' "$slp_out" | grep '"id": 4' | tail -n 1)
-ok "Codex 的自定义底栏：认得实验功能时带上打开它的 -c（服务名 cca_status，起 codex-statusline 账号目录名 进程号，omit_tools_from 三种都去掉）；服务回 tools/list、通知不回；读到的只有「本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%」（上下文的百分比照 Codex 给的；用户选的 model 不写）；不认得实验功能、用户自己选了别的底栏时不加（tui.status_line 照旧）" '[[ "$slp_args" == *"features.tui_extensions_statusline=true"* ]] && [[ "$slp_args" == *"mcp_servers.cca_status.omit_tools_from=[\"code_mode\", \"deferred\", \"direct\"]"* ]] && [[ "$slp_args" == *"tui.status_line_provider={server=\"cca_status\", tool=\"statusline\"}"* ]] && printf "%s" "$slp_args" | grep -Eq "codex-statusline $slc_id [0-9]+" && printf "%s" "$slp_out" | grep -q "\"name\": \"statusline\"" && [ "$(printf "%s\n" "$slp_out" | grep -c jsonrpc)" = 4 ] && printf "%s" "$slp_last" | grep -qF "本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%\\\"" && ! printf "%s" "$slp_last" | grep -qF "\\\"M\\\"" && [[ "$slc_a1" != *status_line_provider* ]] && [[ "$slp_a2" != *status_line_provider* ]] && [[ "$slp_a2" == *"tui.status_line="* ]]'
+ok "Codex 的自定义底栏：认得实验功能时带上打开它的 -c（服务名 cca_status，起 codex-statusline 账号目录名 进程号，omit_tools_from 三种都去掉）；服务回 tools/list、通知不回；读到的只有「本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%」（上下文的百分比照 Codex 给的；用户选的 model 不写）；不认得实验功能时不加；用户自己选了别的底栏时不加，tui.status_line 也不加（照用户的），notify 照样带 --run；底栏选的是 cca 的（会话里用 /statusline 改了再保存的）时照它加上 cca 的服务和那几项" '[[ "$slp_args" == *"features.tui_extensions_statusline=true"* ]] && [[ "$slp_args" == *"mcp_servers.cca_status.omit_tools_from=[\"code_mode\", \"deferred\", \"direct\"]"* ]] && [[ "$slp_args" == *"tui.status_line_provider={server=\"cca_status\", tool=\"statusline\"}"* ]] && printf "%s" "$slp_args" | grep -Eq "codex-statusline $slc_id [0-9]+" && printf "%s" "$slp_out" | grep -q "\"name\": \"statusline\"" && [ "$(printf "%s\n" "$slp_out" | grep -c jsonrpc)" = 4 ] && printf "%s" "$slp_last" | grep -qF "本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%\\\"" && ! printf "%s" "$slp_last" | grep -qF "\\\"M\\\"" && [[ "$slc_a1" != *status_line_provider* ]] && [[ "$slp_a2" != *status_line_provider* ]] && [[ "$slp_a2" != *"tui.status_line="* ]] && [[ "$slp_a2" == *"\"--run\", "* ]] && [[ "$slp_a3" == *"mcp_servers.cca_status.command"* ]] && [[ "$slp_a3" == *"tui.status_line_provider="* ]] && [[ "$slp_a3" == *"tui.status_line=["* ]]'
 rm -f "$H"/.codex/sessions/*/*/*/rollout-*-0199c0de-0000-7000-8000-00000000c004.jsonl
 cx_note 0199c0de-0000-7000-8000-00000000c002; : > "$T/codex.log"; touch "$T/hold"
 sl_pty 'cca codex @alice' CCA_TTY="$(ans)" &
@@ -2155,7 +2157,7 @@ GF0="$T/guifx"; mkdir -p "$GF0"; out=$(gj state); printf '%s' "$out" > "$GF0/sta
 ok "_gui state：第三种工具 agy（Gemini，命令前缀 agy），features 说明没有按账号打开的桌面 App、第三方 API，有 App 里显示的用量（usage 是缓存里的几组额度 quota_groups，没有 5 小时、本周这些窗口；每周用量按组记：usage_weeks 是 null，usage_weeks_groups 是有本周额度的那一组）；alice 登录着、档位按 token 里的 user_tier，槽位 2；不能的事 can_why 是 unsupported" 'printf "%s" "$out" | jok "(lambda t: t[\"id\"] == \"agy\" and t[\"label\"] == \"Gemini\" and t[\"cli_prefix\"] == [\"agy\"] and t[\"features\"] == {\"app\": False, \"api\": False, \"usage\": True, \"cost\": True} and t[\"enabled\"] is True and t[\"bin\"] and (lambda a: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Pro\" and a[\"plan_tier\"] == \"standard\" and a[\"slot\"] == 2 and a[\"can\"][\"app\"] is False and a[\"can_why\"][\"app\"] == \"unsupported\" and a[\"can\"][\"usage\"] is True and \"usage\" not in a[\"can_why\"] and a[\"usage\"][\"source\"] == \"cache\" and \"five_hour\" not in a[\"usage\"] and a[\"usage\"][\"quota_groups\"][0][\"buckets\"][0][\"slot\"] == \"five_hour\" and a[\"can\"][\"billing\"] is True and a[\"can\"][\"limit_resets\"] is False and a[\"can\"][\"cli\"] is True and a[\"can\"][\"web\"] is True and a[\"usage_weeks\"] is None and [(g[\"id\"], g[\"name\"], g[\"weeks\"][-1][\"current\"], g[\"weeks\"][-1][\"used_percent\"], g[\"summary\"][\"weeks\"]) for g in a[\"usage_weeks_groups\"]] == [(\"gemini-pro-week\", \"Gemini Pro\", True, 75, 0)] and list(a[\"usage_weeks_groups\"][0]) == [\"id\", \"name\", \"since_epoch\", \"weeks\", \"summary\"])(t[\"accounts\"][0]))(d[\"tools\"][2]) and d[\"tools\"][0][\"features\"] == {\"app\": True, \"api\": True, \"usage\": True, \"cost\": True} and d[\"routing\"][\"slots\"][1][\"tool\"] == \"agy\""'
 ok "_gui hello：agy 已启用，找到了 agy 命令" 'printf "%s" "$out2" | jok "d[\"tools\"][\"agy\"][\"enabled\"] is True and d[\"tools\"][\"agy\"][\"bin\"]"'
 # 套餐：agy 1.5 的登录文件里没有档位（user_tier），cca 启动交互的会话时经 --settings 带上自己的状态栏命令，从状态栏的 JSON 里
-# 记下 plan_tier（账号目录的 agy-plan.json，邮箱对得上才算）；用户自己的状态栏命令接在后面照样运行。token、共享的设置先存一份，最后放回去
+# 记下 plan_tier（账号目录的 agy-plan.json，邮箱对得上才算）；用户自己的状态栏命令经 --then 原样运行（cca 的那一段不加）。token、共享的设置先存一份，最后放回去
 cp "$AG/antigravity-cli/antigravity-oauth-token" "$T/agy_tok.bak"; cp "$G/antigravity-cli/settings.json" "$T/agy_set.bak"
 printf '{"id_token_email": "alice@example.com"}' > "$AG/antigravity-cli/antigravity-oauth-token"
 printf 'Pro' > "$T/agy_plan_tier"; : > agy.log
@@ -2238,6 +2240,16 @@ rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
 sla_cmd=$(sed -n 's/^AGY-STATUSLINE-CMD //p' "$T/agy.log" | tail -n 1)
 sla_re="^\[ -x [^ ]+ \] && exec env CCA_TOOL=agy CCA_SELF=[^ ]+ [^ ]+ agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+; exec [^ ]+ _agy-statusline $sla_id [0-9a-f]{16} --pid [0-9]+\$"
 ok "agy：状态栏开着时 cca 的状态栏命令带上 --pid（cca 的进程号），辅助程序在时直接起它（不在时照旧经 cca）；还没回复过：只写本次 \$0（current_usage 是 null 不写上下文，没有额度不写 5h、周），记下的那一份不带 q，_gui state 里这个账号的 cli.usd 是 0" 'printf "%s" "$sla_cmd" | grep -Eq "$sla_re" && grep -qxF "AGY-STATUSLINE rc=0 out=本次 \$0\\n" "$T/agy.log" && printf "%s" "$sla_doc" | jok "d.get(\"q\") is None and d[\"usd\"] == 0" && printf "%s" "$sla_st" | jok "[a[\"cli\"].get(\"usd\") for a in d[\"tools\"][2][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [0]"'
+# 用户自己配了状态栏（共享的 settings.json）：cca 的命令照样带 --pid（本次照样记、通知照样推），经 --then 原样运行用户的，状态栏上只有用户的
+printf '{"theme": "dark", "statusLine": {"command": "printf mine", "padding": 1}}' > "$sla_set"
+printf 'working conv=c-1\n' > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"
+( run CCA_COST_LINE= CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!
+sl_wait "AGY-STATUSLINE rc=" "$T/agy.log"; slm_doc=$(cat "$sla_d"/live/cli-*.json 2>/dev/null)
+rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
+slm_cmd=$(sed -n 's/^AGY-STATUSLINE-CMD //p' "$T/agy.log" | tail -n 1); slm_then="--then 'printf mine'"
+printf '{"theme": "dark"}' > "$sla_set"
+ok "agy：用户自己配了状态栏时 cca 的状态栏命令带着 --pid 和 --then（padding 照用户的），状态栏上只有用户的输出（cca 的那一段不加，不顶掉用户的）；本次照样记下" 'printf "%s" "$slm_cmd" | grep -qF -- " --pid " && printf "%s" "$slm_cmd" | grep -qF -- "$slm_then" && grep -qF "\"padding\": 1" "$T/agy.log" && grep -qx "AGY-STATUSLINE rc=0 out=mine" "$T/agy.log" && ! grep -qF "本次" "$T/agy.log" && printf "%s" "$slm_doc" | jok "d.get(\"q\") is None and d[\"usd\"] == 0"'
 AGQ=0a9c0de0-0000-4000-8000-00000000a6c1; AGP=0a9c0de0-0000-4000-8000-00000000a6c0
 printf 'working conv=%s reply usd=9\nidle conv=%s reply=old ctx=14.24/1048576 quota=gemini-5h:0.9,gemini-weekly:0.59,3p-5h:0.7,3p-weekly:0.2 model=gemini-4-neon\nidle conv=%s model=claude-opus-5-5 quota=gemini-5h:0.9,gemini-weekly:0.59,3p-5h:0.7,3p-weekly:0.2\n' "$AGQ" "$AGQ" "$AGQ" > "$T/agy_states"; : > "$T/agy.log"; touch "$T/hold_after"
 ( run CCA_COST_LINE= CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
@@ -2867,11 +2879,11 @@ fi
 if sect 10g2; then
 # 10g2. 状态栏里的本次金额（docs/dev/cost.md「状态栏里的本次金额」）：cca 启动的 Claude Code 会话的 --settings 带 statusLine（命令是
 # cca _claude-status），假 claude 照 $T/status_feed（一行一份状态栏的 JSON）像 Claude Code 一样用 bash 运行它、输出记进 claude.log。
-# 本次从这个会话第一次看到的合计算起，上下文照 context_window（回复过以后才有），5h、周照 rate_limits；项目里用户自己的状态栏第一行接在后面；会话开着时 _gui state 的 cli.usd；
-# 结束时删掉记下的、终端里说一句；cost line off、折合金额关着、第三方 API 账号不带。Codex、Antigravity 的在 10f、10f2 的最后（账号删掉以前）。
+# 本次从这个会话第一次看到的合计算起，上下文照 context_window（回复过以后才有），5h、周照 rate_limits；会话开着时 _gui state 的 cli.usd；
+# 结束时删掉记下的、终端里说一句；项目里用户自己配了状态栏时不加（开着的会话里看到用户的只原样运行用户的）；cost line off、折合金额关着、
+# 第三方 API 账号不带。Codex、Antigravity 的在 10f、10f2 的最后（账号删掉以前）。
 # 别的用例的 run 都带着 CCA_COST_LINE=off
 mkdir -p "$T/slp/.claude"
-printf '%s\n' '{"statusLine": {"type": "command", "command": "echo mine; echo; echo second", "padding": 2}}' > "$T/slp/.claude/settings.json"
 sl_in() { printf '{"session_id":"sl-%s","transcript_path":"","cwd":"%s","workspace":{"project_dir":"%s"},"cost":{"total_cost_usd":%s},"context_window":%s,"rate_limits":{"five_hour":{"used_percentage":31.6},"seven_day":{"used_percentage":41}}}\n' "$1" "$T/slp" "$T/slp" "$2" "$3"; }
 # context_window 照 Claude Code 2.1.334：还没回复过时 current_usage 是 null；回复过以后上下文是它的输入 + 缓存写 + 缓存读（6 + 2450 + 310000）
 sl_c0='{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}'
@@ -2883,7 +2895,7 @@ sl_bg=$!
 waitfor 'out=本次 $1.25' "$T/claude.log"
 sl_live=$(ls "$H"/.cca/accounts/*/live/cli-*.json 2>/dev/null | head -1)
 sl_st=$(gj state)
-ok "状态栏：--settings 带 cca 的 statusLine（照抄项目里用户的 padding）；本次从这个会话第一次看到的合计算起（\$0 照写），回复过以后写上下文用了多少、占上限的百分比，5h、周四舍五入；用户自己的状态栏第一行接在后面、空行不要" 'grep -qF "_claude-status" "$T/claude.log" && grep -qF "\"padding\": 2" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$0 · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log" && grep -qF "STATUS: rc=0 out=本次 \$1.25 · 上下文 312K/1M 31% · 5h 32% · 周 41% │ mine⏎second" "$T/claude.log"'
+ok "状态栏：--settings 带 cca 的 statusLine；本次从这个会话第一次看到的合计算起（\$0 照写），回复过以后写上下文用了多少、占上限的百分比，5h、周四舍五入" 'grep -qF "_claude-status" "$T/claude.log" && grep -qxF "STATUS: rc=0 out=本次 \$0 · 5h 32% · 周 41%" "$T/claude.log" && grep -qxF "STATUS: rc=0 out=本次 \$1.25 · 上下文 312K/1M 31% · 5h 32% · 周 41%" "$T/claude.log"'
 ok "会话开着：记在账号目录下的 live/cli-<进程号>.json（600，目录 700：账号目录本身不动，不叫醒盯着它的上报进程）；_gui state 里这个账号的 cli.usd 是 1.25、usd_sessions 是 1" '[ -n "$sl_live" ] && [ "$(stat -f %Lp "$sl_live")" = 600 ] && [ "$(stat -f %Lp "$(dirname "$sl_live")")" = 700 ] && printf "%s" "$sl_st" | jok "[(a[\"cli\"].get(\"usd\"), a[\"cli\"].get(\"usd_sessions\")) for t in d[\"tools\"] for a in t[\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")] == [(1.25, 1)] and d[\"config\"][\"cost_line\"] is True"'
 rm -f "$T/hold"; wait "$sl_bg" 2>/dev/null
 ok "会话结束：记下的删掉了" '! ls "$H"/.cca/accounts/*/live/cli-*.json >/dev/null 2>&1'
@@ -2893,6 +2905,16 @@ rm -f "$T/sl.done"
 	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cd "$CCA_T/slp" && cca @alice -p hi; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 ok "在真的终端里：会话结束时说一句本次花了多少（状态栏记下的；会话记录里没有 cost-state 时只说金额）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$1.25" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
+# 用户自己配了状态栏（这里是项目里的 .claude/settings.json）：cca 不加自己的 statusLine（--settings 里的会顶掉用户的），照 Claude Code 自己的
+# 规矩运行用户的，这样的会话不记本次；在那以前、或者由旧版 cca 启动的会话里状态栏的命令还是 cca 的，看到用户的只原样运行用户的（本次照样记）
+printf '%s\n' '{"statusLine": {"type": "command", "command": "echo mine; echo; echo second; exit 3", "padding": 2}}' > "$T/slp/.claude/settings.json"
+: > "$T/claude.log"
+( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @alice -p hi >/dev/null 2>&1 )
+sl_adn=$(basename "$(ls -d "$H"/.cca/accounts/alice-example-com-* | head -n 1)")
+sl_pt=$(sl_in 2 0.5 "$sl_c0" | run cca _claude-status "$sl_adn" 99999 2>/dev/null); sl_ptrc=$?
+sl_want=$(printf 'mine\n\nsecond')
+rm -f "$T/slp/.claude/settings.json"
+ok "用户自己配了状态栏（项目里的 settings.json）：会话不带 cca 的 statusLine（不顶掉用户的）；开着的会话里 cca _claude-status 照会话的项目看到用户的：只原样运行用户的，输出、退出码照它（cca 的那一段不输出）" 'grep -q "^ARGS: " "$T/claude.log" && ! grep -qF "_claude-status" "$T/claude.log" && ! grep -q "^STATUS:" "$T/claude.log" && [ "$sl_pt" = "$sl_want" ] && [ $sl_ptrc -eq 3 ]'
 # 第三方 API 账号：不带
 : > "$T/claude.log"
 ( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @kimi -p hi >/dev/null 2>&1 )

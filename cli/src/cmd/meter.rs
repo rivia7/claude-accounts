@@ -5,6 +5,9 @@
 //!   上下文、5 小时和每周的额度（状态栏 JSON 里的）；再带 `--quiet` 时只记用过的会话，给折合金额认账号；
 //!   Codex 的照会话记录算（codex.rs：每一轮做完时 Codex 起的 notify 里算），底栏：认得自定义底栏的 Codex（0.172 起）由 cca 画
 //!   （codex_line.rs：只有本次金额、上下文、额度那一段），更早的只加 Codex 自带的上下文、额度那几项
+//! - 用户自己配了状态栏的不加 cca 的那一段（2026-12-03 起；以前 cca 的那一段在前、用户的接在后面）：Claude Code 不加 statusLine
+//!   （claude.rs 的 `user_line`），agy 的状态栏命令（还兼做通知、记下套餐）原样运行用户的（`run_through`），Codex 的底栏不动
+//!   （codex.rs 的 `footer_of`）；agy、Codex 的本次照样记下
 //! - 每次会话现在花了多少记在账号目录下的 `live/cli-<cca 的进程号>.json`（live.rs）：_gui state 账号的 cli、手机上的账号状态照它说「本次 $x」
 //! - `session-end-line 账号 cca 的进程号`：会话结束后终端里说一句这次花了多少（run_account；end.rs）
 //! - `cost-line-set on|off|status`（bash 的 `cca cost line`）：开关，config.json 的 `cost_line`（关是写 false，开是去掉这一项）
@@ -27,9 +30,9 @@ use crate::core::tool::t;
 use crate::out;
 use crate::py::fs::load_quiet;
 use crate::py::obj::{Dict, V};
-use crate::py::proc::{environ, getenv, Cmd as Proc, In, Out};
+use crate::py::proc::{environ, getenv, Cmd as Proc};
 use crate::py::text::sh_quote;
-use crate::py::{die, R};
+use crate::py::{die, exit, R};
 
 /// 这个模块的子命令
 pub const CMDS: &[Cmd] = &[
@@ -87,12 +90,8 @@ pub fn run_pid() -> Option<i64> {
     getenv("CCA_PID").and_then(|p| p.parse::<i64>().ok()).filter(|p| *p > 1)
 }
 
-/// cca 的那一段和用户自己的状态栏之间
-pub const JOIN: &str = " │ ";
 /// 用户的状态栏命令不带的（起辅助程序时加的）
 const ENV_DROP: [&str; 2] = ["CCA_TOOL", "CCA_SELF"];
-/// 用户的状态栏命令的输出最多用这么多
-const USER_OUT_MAX: usize = 64 << 10;
 
 /// 状态栏的命令（Claude Code 用 bash、agy 用 sh -c 起它，之后每次刷新状态栏都起一次）：辅助程序还在就直接起它，不经 bash 读 cca
 /// 开头的几百行（一次省二十多毫秒；agy 最多 300 毫秒起一次）；不在了（换了版本、系统清了缓存目录）退回 `<cca> 分支 参数…`（bash
@@ -106,33 +105,22 @@ pub fn status_command(branch: &str, sub: &str, args: &[String]) -> String {
     format!("[ -x {h} ] && exec env CCA_TOOL={} CCA_SELF={me} {h} {sub}{rest}; exec {back}", t().name)
 }
 
-/// 用同一份 JSON 运行用户自己的状态栏命令（shell：Claude Code 用 bash、agy 用 sh；在会话的文件夹里、带着会话的环境，去掉 cca 加的
-/// 那两个）：退出码是 0 时它的 stdout（最多 USER_OUT_MAX），不然是 None（照 Claude Code 不显示）；起不来、超过 wait 秒也是 None
-/// （这一次只显示 cca 的那一段）
-pub fn run_user(shell: &str, cmd: &str, input: Option<&[u8]>, wait: f64) -> Option<String> {
+/// 原样运行用户自己的状态栏命令（用户配了自己的状态栏：cca 的那一段不加。Claude Code 是在用户配好以前、或者由旧版 cca 启动的会话，
+/// agy 是一直这样：cca 的状态栏命令还兼做通知、记下套餐，只能由它接着起用户的）：同一份 JSON（input；手动运行时没有，stdin 照旧）、
+/// shell 照工具（Claude Code 用 bash、agy 用 sh）、在会话的文件夹里、带着会话的环境（去掉 cca 加的那两个）；输出直接给工具，退出码照它
+/// （被信号杀掉的是 128 + 信号，起不来是 127）：和工具自己起它一样
+pub fn run_through(shell: &str, cmd: &str, input: Option<Vec<u8>>) -> R<()> {
     let env: Vec<(String, String)> = environ().into_iter().filter(|(k, _)| !ENV_DROP.contains(&k.as_str())).collect();
-    let p = Proc::new([shell, "-c", cmd]).stdout(Out::Capture).stderr(Out::Null).env(env).timeout(wait);
+    let p = Proc::new([shell, "-c", cmd]).env(env);
     let p = match input {
-        Some(b) => p.input(b.to_vec()),
-        None => p.stdin(In::Null),
+        Some(b) => p.input(b),
+        None => p,
     };
-    let mut out = p.run().ok().filter(|d| d.rc == 0)?.stdout;
-    out.truncate(USER_OUT_MAX);
-    Some(String::from_utf8_lossy(&out).into_owned())
-}
-
-/// cca 的那一段和用户的状态栏的输出合起来（照 Claude Code：每行去掉两头的空白，空行不要）：用户的第一行接在 cca 的那一段后面
-/// （JOIN 隔开），别的行照旧；cca 的那一段是空的时候就是用户的
-pub fn join(ours: &str, theirs: &str) -> String {
-    let mut lines: Vec<String> = theirs.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-    let ours = ours.trim();
-    if !ours.is_empty() {
-        match lines.first_mut() {
-            Some(first) => *first = format!("{ours}{JOIN}{first}"),
-            None => lines.push(ours.to_string()),
-        }
+    match p.run() {
+        Ok(d) if d.rc == 0 => Ok(()),
+        Ok(d) => exit(if d.rc < 0 { 128 - d.rc } else { d.rc }),
+        Err(_) => exit(127),
     }
-    lines.join("\n")
 }
 
 /// 开关现在的样子：on、off，或者 cost_off（开关开着，可折合金额关掉了：照样不显示）
@@ -173,6 +161,7 @@ fn cmd_cost_line_set(args: &[String]) -> R<()> {
 mod tests {
     use super::*;
     use crate::dict;
+    use crate::py::proc::Out;
 
     #[test]
     fn modes() {
@@ -193,14 +182,6 @@ mod tests {
         for (c, l, k, want) in cases {
             assert_eq!(mode_of(c, l, k), want, "{} {l} {k}", V::Dict(c.copy()).py_repr());
         }
-    }
-
-    #[test]
-    fn joins_like_claude_code_shows_it() {
-        assert_eq!(join("本次 $1.20", ""), "本次 $1.20");
-        assert_eq!(join("本次 $1.20", "  ~/x (main)  \n\n  第二行 \n"), "本次 $1.20 │ ~/x (main)\n第二行");
-        assert_eq!(join("", " mine \n"), "mine");
-        assert_eq!(join("", ""), "");
     }
 
     #[test]

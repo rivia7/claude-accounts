@@ -29,9 +29,6 @@ use crate::py::time::time;
 use crate::{dict, list, re};
 use std::collections::HashSet;
 
-/// 用户自己的状态栏命令最多等这么久（秒）：agy 5 秒不完就杀掉状态栏的命令，cca 的那一段得赶在那以前输出
-pub const USER_WAIT: f64 = 4.0;
-
 /// 状态栏 JSON 里的对话编号（conversation_id，没有时 session_id；还没开始对话时是空的，样子不对的也当没有）
 fn conv_of(d: &Dict) -> String {
     let sid = d.str("conversation_id").or_else(|| d.str("session_id")).map(|s| s.to_string()).unwrap_or_default();

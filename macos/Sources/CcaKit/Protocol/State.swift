@@ -129,7 +129,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
     var minTrust: Double?
     var leakCheck: Bool?
     var update: String?
-    /// cca 启动的会话显示不显示本次金额和额度（`cca cost line`，PROTOCOL 2.2 的 `config.cost_line`）；
+    /// cca 启动的会话在状态栏里显示不显示本次金额、上下文和额度（`cca cost line`，PROTOCOL 2.2 的 `config.cost_line`；用户自己设置过状态栏的工具不加）；
     /// 旧版 cca 没有这个字段：nil，不给开关
     var costLine: Bool?
     /// Codex 的自动审查按哪个模型的价格折算（`cca cost review`，PROTOCOL 2.2 的 `config.cost_review`）；旧版 cca 没有这个字段：nil，
