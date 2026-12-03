@@ -168,7 +168,7 @@ struct CcaApp: App {
         case "toast":
             // 结束会话没成的那一句（Mac App 的提示条）
             if let p = model.peers.first, let s = model.listing(p)?.sessions.first {
-                model.showToast("没能结束「\(Texts.sessionTitle(s))」：电脑没有响应，请稍后再试", .warning)
+                model.showToast("没能结束「\(Texts.sessionName(s))」：电脑没有响应，请稍后再试", .warning)
             }
         case "reorder":
             // 远程管理：调整头一台能管理的电脑上这个工具（-tool）的账号的顺序

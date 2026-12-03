@@ -26,7 +26,7 @@ struct TerminalScreen: View {
                 TerminalStatusBar(session: session, closable: full)
                 TerminalHost(session: session)
                     .background(Color(uiColor: TerminalSurface.background))
-                    .accessibilityLabel("终端：" + Texts.sessionTitle(session.session))
+                    .accessibilityLabel("终端：" + Texts.sessionName(session.session))
             }
             .overlay {
                 if full, let ear { FullScreenControls(session: session, ear: ear, insets: geo.safeAreaInsets) }
@@ -51,7 +51,7 @@ struct TerminalScreen: View {
                 VStack(spacing: 1) {
                     HStack(spacing: 6) {
                         StatusDot(kind: session.dot)
-                        Text(Texts.sessionTitle(session.session)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(Texts.sessionName(session.session)).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if session.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
                     }
                     Text(Texts.terminalPlace(session, demo: model.isDemo)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)

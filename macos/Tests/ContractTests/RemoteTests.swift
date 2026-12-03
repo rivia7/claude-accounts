@@ -86,6 +86,14 @@ func remoteProtocolTests() {
     check("hello 的 remote_end；旧版 cca 没有", (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_end":1}"#.utf8)))?.remoteEnd == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remoteEnd == nil)
     check("hello 的 remote", (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remote == 1)
+    check("改名：按会话的 id 和别名（空的是去掉），和改配对表的几条一个接一个",
+          CcaCommand.remoteRename(session: sid, alias: "修 bug").arguments == ["remote", "rename", sid, "修 bug"]
+          && CcaCommand.remoteRename(session: sid, alias: "").arguments == ["remote", "rename", sid, ""]
+          && CcaCommand.remoteRename(session: sid, alias: "x").gate == CcaCommand.remoteUnpair(peer: pid).gate
+          && CcaCommand.remoteRename(session: sid, alias: "x").tool == nil && !CcaCommand.remoteRename(session: sid, alias: "x").runsToCompletion)
+    check("hello 的 remote_rename、remote_image（改名、终端里贴图片）；3.9.4 及更早的 cca 没有",
+          (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_rename":1,"remote_image":1}"#.utf8))).map { $0.remoteRename == 1 && $0.remoteImage == 1 } == true
+          && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8))).map { $0.remoteRename == nil && $0.remoteImage == nil } == true)
     check("hello 的 remote_fill（全屏时照这个终端排）；3.9.2 及更早的 cca 没有",
           (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1,"remote_fill":1}"#.utf8)))?.remoteFill == 1
           && (try? DocumentDecoder.decode(HelloDoc.self, from: Data(#"{"version":1,"kind":"hello","api":1,"remote":1}"#.utf8)))?.remoteFill == nil)
@@ -128,6 +136,14 @@ func remoteProtocolTests() {
     let odd = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"{"version":1,"kind":"remote","sessions":[{"id":"aa","topic":"  "},{"id":"bb","topic":"a\tb\#("\u{202e}")c"},{"id":"cc","topic":7}],"peers":[]}"#.utf8))
     check("内容简介：空白的当没有，控制字符、看不见的排版字符去掉，类型不对的当没有",
           odd?.sessions.map(\.topic) == [nil, "abc", nil], String(describing: odd?.sessions.map(\.topic)))
+    check("别名（alias）、能不能改名、贴图片（can_rename、can_image，新加的）：没起别名的是 nil；旧版 cca 没有这几项的是 nil、false",
+          local?.alias == nil && local?.canRename == true && local?.canImage == true
+          && far.first { $0.state == .offline }?.alias == "读书笔记"
+          && far.first { $0.access == .view }.map { $0.alias == nil && !$0.canRename && !$0.canImage } == true)
+    let aliased = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"{"version":1,"kind":"remote","sessions":[{"id":"aa","alias":" a\tb ","can_rename":true,"can_image":true,"access":"view"},{"id":"bb","alias":"","access":"control","can_rename":true,"can_image":"yes"}],"peers":[]}"#.utf8))
+    check("别名：空白的当没有、去掉控制字符；只看的会话改不了名、贴不了图片（cca 本来就不给 true），类型不对的当 false",
+          aliased?.sessions.map(\.alias) == ["ab", nil] && aliased?.sessions.map(\.canRename) == [false, true]
+          && aliased?.sessions.map(\.canImage) == [false, false], String(describing: aliased?.sessions.map(\.alias)))
     check("别的机器上的会话：名字以这台 Mac 为准，那台机器说的另给", far[0].name == "工作" && far[0].hostName == "主力"
           && doc.sessions.filter(\.isLocal).allSatisfy { $0.hostName == nil })
 
@@ -490,6 +506,28 @@ func remoteProtocolTests() {
     m.toggleRemoteFullScreen()
     check("退出全屏：说不要了；只看的那个一直没写过",
           third.written == w0 + fillOn + fillOff + fillOn + fillOff + fillOn + fillOff && second.written == viewed)
+    // 贴图片（PROTOCOL 9.3「贴图片」）：写进临时目录的 cca-paste/（只有自己能读），往伪终端里说一句它的路径；只看的、不是图片的、太大的不写
+    let farTerminal = m.remoteTerminals.first { $0.session.id == far.id }!, viewTerminal = m.remoteTerminals.first { $0.session.id == viewOnly.id }!
+    let png = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) + Data(repeating: 7, count: 32)
+    let w1 = third.written, v1 = second.written
+    check("cca 认得（hello.remote_image）、会话收图片（can_image）、能操作的终端：能贴；只看的不能",
+          m.remoteImageAvailable && farTerminal.images && farTerminal.canPasteImage && !viewTerminal.canPasteImage)
+    let pasteWhy = farTerminal.pasteImage(png)
+    let said = String(decoding: third.written.suffix(from: w1.count), as: UTF8.self)
+    let pastedPath = said.hasPrefix("\u{1b}_cca;image=") && said.hasSuffix("\u{1b}\\") ? String(said.dropFirst(12).dropLast(2)) : ""
+    let pastedMode = (try? FileManager.default.attributesOfItem(atPath: pastedPath))?[.posixPermissions] as? NSNumber
+    check("贴一张 PNG：存进 cca-paste/（只有自己能读），往伪终端里说一句它的路径",
+          pasteWhy == nil && pastedPath.hasPrefix(RemoteTerminal.pasteDirectory().path + "/") && pastedPath.hasSuffix(".png")
+          && FileManager.default.contents(atPath: pastedPath) == png && pastedMode?.intValue == 0o600, said)
+    try? FileManager.default.removeItem(atPath: pastedPath)
+    check("不是图片、太大的：不写，说原因；只看的终端：不写",
+          farTerminal.pasteImage(Data("hello".utf8)) == "只能贴 PNG、JPEG、GIF、WebP 的图片"
+          && farTerminal.pasteImage(png + Data(count: RemoteTerminal.imageMax)) == "图片太大了（最大 10 MB）"
+          && viewTerminal.pasteImage(png) != nil && third.written == w1 + Data(said.utf8) && second.written == v1)
+    check("图片的格式照开头的几个字节认（和 cca 的 image_kind 一样）",
+          RemoteTerminal.imageKind(png) == "png" && RemoteTerminal.imageKind(Data([0xff, 0xd8, 0xff, 0xe0])) == "jpg"
+          && RemoteTerminal.imageKind(Data("GIF89a..".utf8)) == "gif" && RemoteTerminal.imageKind(Data("RIFF\0\0\0\0WEBPVP8 ".utf8)) == "webp"
+          && RemoteTerminal.imageKind(Data("RIFF".utf8)) == nil)
     m.showRemoteTerminal(m.remoteTerminals[0])
     let tabs = Texts.remoteTabs(m.remoteTerminals.map(\.session))
     check("开着的终端那一排里的名字：只写账号的短名字", tabs == ["dave", "工作"], tabs.joined(separator: " / "))
@@ -512,6 +550,12 @@ func remoteProtocolTests() {
         let got = Texts.remoteTabs(list)
         check("名字一样时只补分得开它们的那一项：" + want.joined(separator: " / "), got == want, got.joined(separator: " / "))
     }
+    var aliasedFar = far, aliasedHere = here
+    aliasedFar.alias = "部署"
+    aliasedHere.alias = "部署"
+    check("起了别名的写别名（那一排、会话的名字）；别名一样的照样补分得开它们的那一项",
+          Texts.remoteTabs([aliasedFar, viewOnly]) == ["部署", "dave"] && Texts.remoteTabs([aliasedFar, aliasedHere]) == ["部署 · api", "部署 · site"]
+          && Texts.remoteName(aliasedFar) == "部署" && Texts.remoteName(far) == "Claude Code · 工作", Texts.remoteTabs([aliasedFar, aliasedHere]).joined(separator: " / "))
     check("那一格的说明：内容简介，再是程序和账号、在哪、文件夹；断开了的说一声",
           Texts.remoteTabHelp(far, ended: false) == "看部署脚本为什么失败\nClaude Code · 工作 · office-linux · ~/srv/api"
           && Texts.remoteTabHelp(viewOnly, ended: true) == "Codex · dave · office-linux · ~/srv/jobs · 已经断开"

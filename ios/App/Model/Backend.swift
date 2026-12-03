@@ -19,6 +19,8 @@ protocol Backend: AnyObject {
     /// 远程管理（CcaRemoteKit 的 Manage.swift）：请那台电脑的启动器做一样（马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、
     /// 重置额度：在电脑上运行 cca 的同一条命令），等它回话
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult
+    /// 给会话起别名（CcaRemoteKit 的 RemoteClient.rename：进这个会话，头一帧是 RENAME，等宿主回话）；空的是去掉。只给 SessionInfo.canRename 的会话用
+    func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult
     /// 这台手机在这台服务器上的指纹（电脑那头 `cca remote peers` 看得到同一个）
     func fingerprint(on server: ServerRef) -> String?
     /// 配对的电脑所在的服务器（每台一次）
@@ -46,8 +48,12 @@ protocol TerminalLink: AnyObject {
     /// 全屏显示：会话照这块屏幕排（Attachment.fill；演示的不管）
     func fill(_ on: Bool)
     func detach()
+    /// 宿主说贴来的图片贴上了没有（pasteImage 送出去的一张一个；旧版的宿主不回）
+    var onPasted: (ImagePaste) -> Void { get set }
     /// 结束会话（只给 SessionInfo.canEnd 的会话用）。回：送出去了没有；结束了照会话自己退出那样来 onExit、closed("ended")
     @discardableResult func end() -> Bool
+    /// 贴一张图片（只给 SessionInfo.canImage 的会话用）：nil 是送出去了，不然是没送的原因（Attachment.pasteImage）
+    func pasteImage(_ data: Bytes) -> ImagePaste?
 }
 
 extension Attachment: TerminalLink {}
@@ -82,6 +88,10 @@ final class LiveBackend: Backend {
 
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
         await client.manage(peer, launcher: launcher.sid, op: op)
+    }
+
+    func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult {
+        await client.rename(peer, sid: session.sid, alias: alias)
     }
 
     func fingerprint(on server: ServerRef) -> String? { client.fingerprint(on: server) }

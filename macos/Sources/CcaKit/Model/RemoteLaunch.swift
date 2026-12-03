@@ -18,18 +18,38 @@ final class RemoteTemplateDraft: Identifiable {
     var dir: String
     /// 参数：一行字，照 shell 的写法（cca 拆）
     var args: String
+    /// 另外设的模型（空的是不设，照工具自己的）、思考强度、快速模式（nil 是不设）：cca 给了 `choices` 时才有这几项（PROTOCOL 9.4）
+    var model: String
+    var effort: String?
+    var fast: Bool?
     /// 没存成的原因（写在弹层里）
     var error: String?
     /// 正在存（按钮先停用）
     var saving = false
 
-    init(original: RemoteTemplate?, name: String, tool: ToolID, dir: String, args: String) {
+    init(original: RemoteTemplate?, name: String, tool: ToolID, dir: String, args: String, model: String = "", effort: String? = nil,
+         fast: Bool? = nil) {
         self.original = original
         self.name = name
         self.tool = tool
         self.dir = dir
         self.args = args
+        self.model = model
+        self.effort = effort
+        self.fast = fast
     }
+
+    /// 换了工具：模型各个工具不一样（清掉），思考强度新的工具没有这一档的、快速模式新的工具没有的不设
+    func switchTool(_ tool: ToolID, choices: RemoteTemplateChoices?) {
+        guard self.tool != tool else { return }
+        self.tool = tool
+        model = ""
+        if let e = effort, choices?.efforts.contains(e) != true { effort = nil }
+        if choices?.fast != true { fast = nil }
+    }
+
+    /// 存的时候给 cca 的模型（前后的空白去掉，空的是不设）
+    var modelToSave: String? { nonEmpty(model.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
     /// 名字、文件夹都有了才能存（别的交给 cca 校验）。模板不分 Team：哪个 Team 配对的设备都看得到
     var canSave: Bool {

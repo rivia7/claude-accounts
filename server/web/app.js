@@ -124,9 +124,9 @@ function home() {
     const state = !s.online ? '那台电脑这会儿没连着服务器' : s.access === 'view' ? '只能看，' + ago(s.since) : ago(s.since);
     return h('li', { class: 'branch' },
       h('button', { class: 'session', disabled: !s.online, onclick: () => terminal(peer, s) },
-        h('strong', null, s.name || peer.name),
+        h('strong', null, s.alias || s.name || peer.name),
         s.topic ? h('span', { class: 'topic' }, s.topic) : null,
-        h('span', null, (TOOLS[s.tool] || s.tool || '会话') + '，' + state),
+        h('span', null, (TOOLS[s.tool] || s.tool || '会话') + (s.alias && s.name ? ' · ' + s.name : '') + '，' + state),
         s.cwd ? h('span', { class: 'where' }, '‎' + s.cwd) : null));
   }
 
@@ -333,7 +333,7 @@ function terminal(peer, session) {
   const view = h('div', { class: 'termview' },
     h('div', { class: 'top' },
       h('button', { 'aria-label': '断开，回到列表', onclick: () => home() }, '‹'),
-      h('div', null, session.name || peer.name, h('small', null, readOnly ? '只能看' : where)),
+      h('div', null, session.alias || session.name || peer.name, h('small', null, readOnly ? '只能看' : where)),
       h('button', { 'aria-label': '菜单', onclick: () => menu() }, '⋯')),
     screen, compose,
     readOnly ? null : h('div', { class: 'keys' }, keys));

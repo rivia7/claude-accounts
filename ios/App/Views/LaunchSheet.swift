@@ -246,7 +246,7 @@ struct LaunchSheet: View {
 }
 
 /// 一个模板：账号的头像（模板自己定了账号、那台电脑放上来的账号里有它时）、名字、哪个工具（模板自己定了账号的还写上哪个账号）、
-/// 文件夹、参数；点一下选它
+/// 文件夹、参数、另外设的模型、思考强度、快速模式；点一下选它
 private struct TemplateRow: View {
     let template: LaunchTemplate
     let account: AccountStatus?
@@ -268,6 +268,9 @@ private struct TemplateRow: View {
                     }
                     if let x = Texts.nonEmpty(template.args) {
                         Text(x).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if let k = Texts.nonEmpty(Texts.templateKnobs(template)) {
+                        Text(k).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 6)

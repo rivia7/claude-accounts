@@ -1259,6 +1259,25 @@ func genericRemoteTemplates(_ name: String, _ d: Data) -> RemoteTemplatesDoc? {
         if let h = r["digest"] {
             check("\(name) \(t.id) 的摘要是 16 个十六进制字符", (h as? String).map { $0.count == 16 && $0.allSatisfy(\.isHexDigit) } == true)
         }
+        // 另外设的模型、思考强度、快速模式（3.9.5 起；没有这几项的是旧版 cca）：没设是 null，设了的在这个工具能挑的里面
+        if r.keys.contains("model") || r.keys.contains("effort") || r.keys.contains("fast") {
+            check("\(name) \(t.id) 的 model、effort 是 null 或不空的字符串，fast 是 null 或布尔",
+                  (isNull(r["model"]) || (r["model"] as? String)?.isEmpty == false) && (isNull(r["effort"]) || (r["effort"] as? String)?.isEmpty == false)
+                  && (isNull(r["fast"]) || isBool(r["fast"])))
+            if let tool = t.tool, let c = doc.choices(tool) {
+                check("\(name) \(t.id) 的思考强度是这个工具的一档，快速模式只有有它的工具才设",
+                      (t.effort.map { c.efforts.contains($0) } ?? true) && (t.fast == nil || c.fast), "\(t.effort ?? "-") \(String(describing: t.fast))")
+            }
+        }
+    }
+    if let c = raw["choices"] as? [String: Any] {
+        check("\(name) choices：三种工具都有，常用的模型、思考强度是字符串的列表，fast 是布尔",
+              ToolID.allKnown.allSatisfy { c[$0.rawValue] != nil } && c.values.allSatisfy { v in
+                  let o = v as? [String: Any] ?? [:]
+                  return o["models"] is [String] && (o["efforts"] as? [String])?.isEmpty == false && isBool(o["fast"])
+              })
+    } else {
+        check("\(name) choices 没有（旧版 cca）或是对象", raw["choices"] == nil || isNull(raw["choices"]))
     }
     // 模板不分 Team：3.7.12～3.9.0 的 cca 给的 teams、team、team_name，现在的总是 null（App 不读）
     check("\(name) teams 是 null（模板不分 Team）", isNull(raw["teams"]) || raw["teams"] == nil)
@@ -1396,7 +1415,7 @@ func genericEvents(_ name: String, _ d: Data) -> [CcaEvent] {
 
 /// 给每个对象加不认识的字段（can_why、hello 的 tools 是字典：键就是数据，不往里加）。
 /// 键是数据（邮箱、工具名）的那几个对象：往里塞一个键就成了一条数据，不塞（连它里面的也不塞）。只认值是对象的：别处同名的数组照塞
-private let dataKeyedObjects: Set<String> = ["accounts", "aliases", "tool_aliases", "grants", "account_gmail"]
+private let dataKeyedObjects: Set<String> = ["accounts", "aliases", "tool_aliases", "grants", "account_gmail", "choices"]
 
 func injectUnknown(_ x: Any, parentKey: String? = nil, inData: Bool = false) -> Any {
     if var d = x as? [String: Any] {

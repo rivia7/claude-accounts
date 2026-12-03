@@ -397,6 +397,11 @@ enum Texts {
         [s.tool.map { cliProduct($0) }, nonEmpty(s.name)].compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// 会话叫什么：起了别名（`alias`）的是别名，没起的是 `remoteTitle`，都没有的是编号的前 8 位
+    static func remoteName(_ s: RemoteSession) -> String {
+        s.alias ?? nonEmpty(remoteTitle(s)) ?? s.short
+    }
+
     /// 账号的短名字：别名；没起别名的（名字是邮箱）只要 @ 前面那一截（和 cca 给别的机器看的一样）
     static func remoteAccountName(_ s: RemoteSession) -> String? {
         guard let n = nonEmpty(s.name) else { return nil }
@@ -404,11 +409,11 @@ enum Texts {
         return n
     }
 
-    /// 开着的终端那一排里各个会话的名字（和 sessions 一一对应）：只写账号的短名字（「工作」）。几个开着的终端名字一样时，只给这几个
+    /// 开着的终端那一排里各个会话的名字（和 sessions 一一对应）：起了别名的写别名，没起的只写账号的短名字（「工作」）。几个开着的终端名字一样时，只给这几个
     /// 依次补上分得开它们的那一项：程序（「工作 · Codex」）、文件夹的最后一段、在哪台机器，还分不开的最后补上编号的前 8 位（这几个
     /// 都一样的那一项不补：补了也分不开）。程序、机器、文件夹、内容简介都在鼠标停上去的说明里（`remoteTabHelp`）
     static func remoteTabs(_ sessions: [RemoteSession]) -> [String] {
-        var names = sessions.map { remoteAccountName($0) ?? $0.short }
+        var names = sessions.map { $0.alias ?? remoteAccountName($0) ?? $0.short }
         let more: [(RemoteSession) -> String?] = [
             { $0.tool.map { cliProduct($0) } },
             { s in nonEmpty(s.cwd)?.split(separator: "/").last.map(String.init).flatMap { $0 == "~" ? nil : $0 } },
@@ -529,13 +534,22 @@ enum Texts {
 
     /// 模板的第二行：「~/projects/site · --model opus」（dir 是给人看的那样；账号不在模板里：起会话时挑）
     static func remoteTemplateDetail(_ t: RemoteTemplate, dir: String) -> String {
-        [nonEmpty(dir), nonEmpty(t.argsLine)].compactMap { $0 }.joined(separator: " · ")
+        [nonEmpty(dir), nonEmpty(t.argsLine), nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast))]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// 另一台机器上的模板的第二行（PROTOCOL 9.5）：那台机器上的文件夹、参数；withAccount（那台机器上的 cca 是旧版、模板带着账号时）
-    /// 前面还有账号（这台 Mac 上的名字）
+    /// 另一台机器上的模板的第二行（PROTOCOL 9.5）：那台机器上的文件夹、参数、另外设的模型这些；withAccount（那台机器上的 cca 是旧版、
+    /// 模板带着账号时）前面还有账号（这台 Mac 上的名字）
     static func remotePeerTemplateDetail(_ t: RemotePeerTemplate, withAccount: Bool = true) -> String {
-        [withAccount ? nonEmpty(t.account) ?? t.hostAccount : nil, nonEmpty(t.dir), nonEmpty(t.args)].compactMap { $0 }.joined(separator: " · ")
+        [withAccount ? nonEmpty(t.account) ?? t.hostAccount : nil, nonEmpty(t.dir), nonEmpty(t.args),
+         nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast))].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 模板另外设的模型、思考强度、快速模式（和 cca 的 `knobs_text`、iOS 的 `Texts.templateKnobs` 一样的说法）：
+    /// 「模型 opus · 思考强度 high · 快速模式 开」；都没设是空的
+    static func templateKnobs(model: String?, effort: String?, fast: Bool?) -> String {
+        [model.map { "模型 \($0)" }, effort.map { "思考强度 \($0)" }, fast.map { "快速模式 \($0 ? "开" : "关")" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 在别的机器上起会话时能挑的一个账号：这台 Mac 上的名字，和那台机器上叫的不一样时括号里说一声

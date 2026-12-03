@@ -26,6 +26,8 @@ final class RemoteTerminal: Identifiable {
     let readOnly: Bool
     /// 起它的 cca 认得「照这个终端排」（接入时的 `hello.remote_fill`；之后 cca 换了版本，跑着的接入端还是原来那一个）
     let fills: Bool
+    /// 起它的 cca 认得 App 贴来的图片（接入时的 `hello.remote_image`）
+    let images: Bool
     private(set) var status: Status = .waiting
     /// 会话里的程序给终端设的标题
     var title = ""
@@ -56,10 +58,11 @@ final class RemoteTerminal: Identifiable {
 
     static let pendingLimit = 4 * 1024 * 1024
 
-    init(session: RemoteSession, readOnly: Bool, fills: Bool = false, starter: @escaping Starter) {
+    init(session: RemoteSession, readOnly: Bool, fills: Bool = false, images: Bool = false, starter: @escaping Starter) {
         self.session = session
         self.readOnly = readOnly
         self.fills = fills
+        self.images = images
         self.starter = starter
     }
 
@@ -69,6 +72,9 @@ final class RemoteTerminal: Identifiable {
     var isRunning: Bool { status == .running }
     /// 界面里的终端能不能右键粘贴（PROTOCOL 9.3）：在运行、不是只看的（只看的 cca 也会丢掉输入，这里干脆不发）
     var canPaste: Bool { isRunning && !readOnly }
+    /// 能贴图片（⌘V、右键粘贴时剪贴板里是图片，拖进来的图片文件）：能粘贴、cca 认得、会话的宿主收图片（`can_image`：里面的程序认图片、
+    /// 那台机器让这台 Mac 操作）
+    var canPasteImage: Bool { canPaste && images && session.canImage }
     var hasEnded: Bool {
         switch status {
         case .ended, .failed: return true
@@ -154,5 +160,53 @@ final class RemoteTerminal: Identifiable {
             onEnd?(self)
         }
         handle?.close()
+    }
+}
+
+extension RemoteTerminal {
+    /// 贴图片时交给接入端的文件放在哪：临时目录下的 cca-paste/（接入端只认这个名字的目录里、自己的普通文件，读了就删）
+    nonisolated static func pasteDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("cca-paste", isDirectory: true)
+    }
+
+    /// 最大多大（cca 的 `IMAGE_MAX`：10 MB）
+    nonisolated static let imageMax = 10 * 1024 * 1024
+
+    /// 图片的格式（照开头的几个字节认，和 cca 的 `image_kind` 一样）：PNG、JPEG、GIF、WebP，别的不认
+    nonisolated static func imageKind(_ data: Data) -> String? {
+        let b = [UInt8](data.prefix(12))
+        if b.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { return "png" }
+        if b.starts(with: [0xff, 0xd8, 0xff]) { return "jpg" }
+        if b.starts(with: Array("GIF87a".utf8)) || b.starts(with: Array("GIF89a".utf8)) { return "gif" }
+        if b.count >= 12, b[0..<4].elementsEqual("RIFF".utf8), b[8..<12].elementsEqual("WEBP".utf8) { return "webp" }
+        return nil
+    }
+
+    /// 贴一张图片（PNG、JPEG、GIF、WebP 的原样字节，PROTOCOL 9.3「贴图片」）：写进 `pasteDirectory()`（目录只有自己能进、文件只有自己能读），
+    /// 往伪终端里写一句 `ESC _ cca;image=路径 ESC \`，接入端读了、删掉，发给会话的宿主，宿主存下来、把路径敲给里面的程序。
+    /// 返回没贴成的原因（贴不了、格式不认、太大、写不了文件）；nil 是交出去了（宿主那头没贴上的，接入端在终端里弹一条说原因）
+    func pasteImage(_ data: Data) -> String? {
+        guard canPasteImage, let handle, handle.inputIsRaw else { return "这个终端现在贴不了图片" }
+        guard let ext = RemoteTerminal.imageKind(data) else { return "只能贴 PNG、JPEG、GIF、WebP 的图片" }
+        guard data.count <= RemoteTerminal.imageMax else { return "图片太大了（最大 10 MB）" }
+        let fm = FileManager.default
+        let dir = RemoteTerminal.pasteDirectory()
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        } catch {
+            return "存不下这张图片"
+        }
+        // 接入端没来得及读的（它刚好退出了）：十分钟以前的删掉
+        let stale = Date(timeIntervalSinceNow: -600)
+        for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            if let at = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, at < stale {
+                try? fm.removeItem(at: f)
+            }
+        }
+        let file = dir.appendingPathComponent(UUID().uuidString + "." + ext)
+        guard fm.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return "存不下这张图片" }
+        handle.write(Data("\u{1b}_cca;image=\(file.path)\u{1b}\\".utf8))
+        return nil
     }
 }

@@ -1,7 +1,8 @@
 //! 远程会话（docs/dev/remote.md）。这一块不是从原来的 Python 移植的，是在辅助程序里新写的，子命令都叫 `remote-…`。
 //!
 //! - `remote/host.rs`：会话宿主（remote-host）：客户端跑在它开的 pty 里，启动它的终端没了会话照样运行，别的终端能接进来
-//! - `remote/attach.rs`：接入端（remote-attach）：把一个终端接到宿主上；`remote/keys.rs`：从按键里认出“断开”
+//! - `remote/attach.rs`：接入端（remote-attach）：把一个终端接到宿主上，贴图片也经它；给会话起别名（remote-rename）；
+//!   `remote/keys.rs`：从按键里认出“断开”、界面 App 说的话
 //! - `remote/manage.rs`：开关、列表、结束一个会话（remote-set、remote-list、remote-end）、推通知（remote-notify）
 //! - `remote/template.rs`：远程启动用的模板（remote-template）；`remote/launch.rs`：远程启动的后台进程、起会话（remote-launcher）；
 //!   `remote/start.rs`：用配对过的另一台机器上的模板在那台机器上起会话、接进去（remote-launch）；`remote/ops.rs`：手机上的远程管理
@@ -56,6 +57,7 @@ use super::Cmd;
 pub const CMDS: &[Cmd] = &[
     Cmd::all("remote-host", host::cmd_remote_host),
     Cmd::all("remote-attach", attach::cmd_remote_attach),
+    Cmd::all("remote-rename", attach::cmd_remote_rename),
     Cmd::all("remote-list", manage::cmd_remote_list),
     Cmd::all("remote-set", manage::cmd_remote_set),
     Cmd::all("remote-end", manage::cmd_remote_end),

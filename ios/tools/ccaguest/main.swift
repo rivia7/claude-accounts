@@ -4,12 +4,15 @@
 //   list                    一行一个 JSON：配对过的机器（没有 sid；served：服务器转不转账号的状态，status：那台机器放上来的账号的状态，
 //                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l}],
 //                           accounts: [能挑的账号 {i, k, n, aid}]（旧版的 cca 没有：null）}，没有是 null）、它上面的会话（有 sid；
-//                           end：这台手机结束得了它）
+//                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片）
 //   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
 //                           字节；stderr：state open|retrying、size 会话的列 行（宿主说的）、exit 退出码、note 通知的 JSON、closed 原因。
 //                           detached、ended 退出码 0，别的 1。--fresh：刚远程启动的会话（服务器说没有它时 45 秒里接着问）。
 //                           --end：头一次接上就请宿主结束会话（不看说明里说没说结束得了：宿主那头不理的照样接着），stderr 说 end sent|end not_sent。
 //                           --fill：像全屏时一样叫会话照这块屏幕排（Attachment.fill，接上之前就说）
+//                           --image 文件：stdin 头一块送出去以后（测试先敲一行的开头），把这个文件当成图片贴过去（Attachment.pasteImage，
+//                           不看说明里说没说收图片），stderr 说 image sent|image not_sent 原因；宿主回了是 pasted 结果（ImagePaste 的名字）
+//   rename 配对编号 会话编号 别名   给会话起别名（RemoteClient.rename；空的是去掉）：stdout renamed 宿主回的别名，没成是 fail 原因（退出码 1）
 //   launch 配对编号 模板编号 [--size 列x行] [--line 开场白] [--account 账号的编号]   远程启动（大小默认 80x24）：先列一遍找那台机器的
 //                           启动器；--account 原样放进 LAUNCH（不查是不是能挑的）。stdout：launched 新会话的编号，没起是 refused 原因码
 //                           原因、没问到是 fail 原因（退出码 1）
@@ -149,7 +152,8 @@ let client = RemoteClient(store: DirStore(URL(fileURLWithPath: store)), deviceNa
 /// list 里一台机器的启动器：解开、清理以后的样子（测试照它核对）
 func launcherJSON(_ l: HostLauncher) -> [String: Any] {
     let t: [[String: Any]] = l.info.templates.map { x in
-        ["i": x.id, "h": x.digest, "n": x.name, "k": x.tool, "a": x.account, "aid": x.aid, "d": x.dir, "x": x.args, "l": x.line]
+        ["i": x.id, "h": x.digest, "n": x.name, "k": x.tool, "a": x.account, "aid": x.aid, "d": x.dir, "x": x.args, "l": x.line,
+         "mo": x.model, "ef": x.effort, "fa": x.fast.map { $0 as Any } ?? NSNull()]
     }
     let accounts: Any = l.info.accounts.map { list in
         list.map { a -> [String: Any] in ["i": a.id, "k": a.tool, "n": a.name, "aid": a.aid] }
@@ -197,7 +201,8 @@ case "list":
             for s in row.sessions {
                 let j = base.merging(["sid": s.sid, "machine": s.info.machine, "tool": s.info.tool, "name": s.info.name, "cwd": s.info.cwd,
                                       "online": s.online, "busy": s.busy, "view": s.info.viewOnly, "viewers": s.viewers, "aid": s.info.aid,
-                                      "end": s.info.canEnd, "topic": s.info.topic]) { $1 }
+                                      "end": s.info.canEnd, "topic": s.info.topic, "alias": s.info.alias, "rename": s.info.canRename,
+                                      "image": s.info.canImage]) { $1 }
                 print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
             }
         }
@@ -266,10 +271,15 @@ case "attach":
     att.onSize = { c, r in say("size \(c) \(r)") }
     if args.contains("--fill") { att.fill(true) }
     att.onExit = { say("exit \($0)") }
+    att.onPasted = { say("pasted \($0.rawValue)") }
     att.onNote = { n in
         var j = ["title": n.title, "subtitle": n.subtitle, "body": n.body]
         if !n.id.isEmpty { j["id"] = n.id }
         say("note " + String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
+    }
+    // --image：要贴的图片（stdin 头一块送出去以后贴）
+    var image: Bytes? = args.firstIndex(of: "--image").flatMap { i in
+        i + 1 < args.count ? FileManager.default.contents(atPath: args[i + 1]).map { Bytes($0) } ?? [] : nil
     }
     var reading = false
     att.onState = { st in
@@ -284,7 +294,13 @@ case "attach":
                 while true {
                     let d = FileHandle.standardInput.availableData
                     if d.isEmpty { break }
-                    DispatchQueue.main.async { _ = att.input(Bytes(d)) }
+                    DispatchQueue.main.async {
+                        _ = att.input(Bytes(d))
+                        if let img = image {
+                            image = nil
+                            say(att.pasteImage(img).map { "image not_sent \($0.rawValue)" } ?? "image sent")
+                        }
+                    }
                 }
                 DispatchQueue.main.async { att.detach() }
             }
@@ -298,6 +314,21 @@ case "attach":
         }
     }
     att.start()
+case "rename":
+    guard args.count == 4, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
+        print("fail usage")
+        finish(1)
+    }
+    Task {
+        switch await client.rename(peer, sid: args[2], alias: args[3]) {
+        case .done(let alias):
+            print("renamed \(alias)")
+            finish(0)
+        case .failed(let f):
+            print("fail \(f.code)")
+            finish(1)
+        }
+    }
 case "launch":
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
         print("fail no_peer")

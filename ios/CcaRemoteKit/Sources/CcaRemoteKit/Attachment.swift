@@ -18,6 +18,10 @@ final class Link: @unchecked Sendable {
         var launched: (Bytes) -> Void = { _ in }
         /// 启动器的回话（MANAGED 帧的内容；只在进启动器的连接上）
         var managed: (Bytes) -> Void = { _ in }
+        /// 宿主说图片贴上了没有（PASTED 的那个字节，ImagePaste.reply）
+        var pasted: (UInt8) -> Void = { _ in }
+        /// 宿主说别名改好了（RENAMED 的内容：现在的别名）
+        var renamed: (Bytes) -> Void = { _ in }
         var close: (String) -> Void = { _ in }
     }
 
@@ -197,6 +201,12 @@ final class Link: @unchecked Sendable {
             } else if kind == Frame.managed, first != nil {
                 events.managed(payload)
                 finish("managed")
+            } else if kind == Frame.pasted, let code = payload.first {
+                events.pasted(code)
+            } else if kind == Frame.renamed {
+                // 改别名（RemoteClient.rename：头一帧就是 RENAME）的回话：回完这一头就收了
+                events.renamed(payload)
+                if first != nil { finish("renamed") }
             }
             // 别的帧（宿主那头已经滤掉了）不理
         }
@@ -221,6 +231,22 @@ final class Link: @unchecked Sendable {
                 while at < data.count {
                     let end = Swift.min(at + 8192, data.count)
                     try write(Frame.make(Frame.input, Bytes(data[at..<end])))
+                    at = end
+                }
+            }
+        }
+    }
+
+    /// 贴一张图片（原样的字节）：拆成 IMAGE 帧（每帧的数据最多 Frame.imageChunk）发出去。只在接进了会话、能操作的连接上（HELLO 以后：
+    /// 还没接上的不发，调用方先看 Attachment 的状态）
+    func image(_ data: Bytes) {
+        queue.async { [self] in
+            guard !readOnly, first == nil, !data.isEmpty, data.count <= Frame.imageMax else { return }
+            guarded {
+                var at = 0
+                while at < data.count {
+                    let end = Swift.min(at + Frame.imageChunk, data.count)
+                    try write(Frame.make(Frame.image, u32be(data.count) + u32be(at) + Bytes(data[at..<end])))
                     at = end
                 }
             }
@@ -347,6 +373,8 @@ public final class Attachment: @unchecked Sendable {
     public var onState: (State) -> Void = { _ in }
     public var onExit: (Int32) -> Void = { _ in }
     public var onNote: (Note) -> Void = { _ in }
+    /// 宿主说贴来的图片贴上了没有（pasteImage 送出去的一张一个回话；旧版的宿主不回）
+    public var onPasted: (ImagePaste) -> Void = { _ in }
     /// 测试、查问题用（App 的 TestDriver，-test-watch）：断开的原因（`drop lost`：连接断了或者 60 秒没听到对面；`drop quiet`：
     /// 回到前台时 nudge 看出来的）、回到前台时多久没听到对面了（`wake 秒数`；等了 wakeGrace 再看的 `grace 秒数`）。在 queue 上调
     nonisolated(unsafe) public static var spy: ((String) -> Void)?
@@ -409,6 +437,13 @@ public final class Attachment: @unchecked Sendable {
                 self.queue.async {
                     guard self.attempt == me, self.notes.take() else { return }
                     DispatchQueue.main.async { self.onNote(n) }
+                }
+            },
+            pasted: { [weak self] code in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.attempt == me else { return }
+                    DispatchQueue.main.async { self.onPasted(ImagePaste.reply(code)) }
                 }
             },
             close: { [weak self] why in self?.queue.async { self?.closed(me, why) } })
@@ -569,6 +604,19 @@ public final class Attachment: @unchecked Sendable {
         }
     }
 
+    /// 贴一张图片（PNG、JPEG、GIF、WebP 的原样字节，最大 10 MB）：经会话的通道送给宿主，宿主存进那台电脑的 ~/.cca/remote/paste/、把路径
+    /// 当成粘贴敲给会话里的程序（Claude Code、Codex、Antigravity 照它贴上这张图），贴没贴上经 onPasted 回来。只给说明里说了收图片的会话
+    /// （SessionInfo.canImage）。回：nil 是送出去了；不然是没送的原因（不是图片、太大、断着或者还没接上、只看）
+    public func pasteImage(_ data: Bytes) -> ImagePaste? {
+        if readOnly { return .tool }
+        if let bad = ImagePaste.check(data) { return bad }
+        return queue.sync {
+            guard stateNow == .open, let link else { return .offline }
+            link.image(data)
+            return nil
+        }
+    }
+
     /// 结束会话：只给说明里说了结束得了的（SessionInfo.canEnd：远程启动的、能操作的；别的宿主不理）。回：送出去了没有
     /// （断着、还没接上、只看时不送）。宿主结束了它以后和会话自己退出一样：onExit，状态是 closed("ended")
     @discardableResult
@@ -593,3 +641,68 @@ public final class Attachment: @unchecked Sendable {
         }
     }
 }
+
+/// 贴图片（Attachment.pasteImage）：这一头送没送出去、宿主贴没贴上（PASTED 的那个字节：辅助程序 local.rs 的 PASTE_OK…PASTE_SAVE）
+public enum ImagePaste: String, Equatable, Sendable {
+    /// 宿主贴上了：存下来、把路径当成粘贴敲给了会话里的程序
+    case pasted
+    /// 太大（最大 Frame.imageMax：10 MB）
+    case big
+    /// 不是 PNG、JPEG、GIF、WebP
+    case kind
+    /// 会话里的程序不收图片，或者这个会话贴不了（只看的）
+    case tool
+    /// 那台电脑上存不下（别的没贴上的原因也算这一种）
+    case save
+    /// 断着、还没接上：没送出去
+    case offline
+
+    /// 一张图片最多多大（字节）
+    public static let max = Frame.imageMax
+
+    /// 宿主回的那个字节
+    static func reply(_ b: UInt8) -> ImagePaste {
+        switch b {
+        case 0: return .pasted
+        case 1: return .big
+        case 2: return .kind
+        case 3: return .tool
+        default: return .save
+        }
+    }
+
+    /// 图片的格式（照开头的几个字节认，和辅助程序的 image_kind 一样）：png、jpg、gif、webp；别的是 nil
+    public static func format(_ data: Bytes) -> String? {
+        let b = Array(data.prefix(12))
+        if b.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { return "png" }
+        if b.starts(with: [0xff, 0xd8, 0xff]) { return "jpg" }
+        if b.starts(with: Array("GIF87a".utf8)) || b.starts(with: Array("GIF89a".utf8)) { return "gif" }
+        if b.count >= 12, b[0..<4].elementsEqual("RIFF".utf8), b[8..<12].elementsEqual("WEBP".utf8) { return "webp" }
+        return nil
+    }
+
+    /// 送之前这一头先看一遍：太大、不是认得的图片的不送（nil 是能送）
+    public static func check(_ data: Bytes) -> ImagePaste? {
+        if data.count > max { return .big }
+        return format(data) == nil ? .kind : nil
+    }
+}
+
+/// 给会话起别名的结果（RemoteClient.rename）
+public enum RenameResult: Equatable, Sendable {
+    /// 改好了：宿主清理过的别名（空的是去掉了）
+    case done(alias: String)
+    /// 没等到回话：RemoteFailure 的原因（另有 timeout：旧版的宿主不回、会话刚结束；cancelled、bad_ask）
+    case failed(RemoteFailure)
+
+    /// 从要票据算起最多等多久（秒）：比辅助程序 remote-rename 说了以后等的 15 秒长
+    static let timeout = 25.0
+
+    /// RENAMED 的内容（现在的别名，UTF-8）：照说明里的别名那样整理
+    static func parse(_ payload: Bytes) -> RenameResult? {
+        let text = String(decoding: payload, as: UTF8.self).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return .done(alias: clean(text, SessionInfo.aliasMax))
+    }
+}
+
+extension RenameResult: LauncherReply {}

@@ -84,7 +84,26 @@ if let d = v["dir"] as? [String: Any] {
           "说明里 end 是 true（远程启动的会话、能操作的配对）才结束得了")
     check(["ends_view", "ends_odd", "ends_one"].allSatisfy { dirOpen(keys, pid: pid, sid: sid, d[$0])?.canEnd == false },
           "只让看的、end 不是 true 的：结束不了")
+    check(info?.alias == w["alias"] as? String && control?.alias == "",
+          "会话的别名：和内容简介一样清理，最多 40 个字；没有是空的：\(String(describing: info?.alias))")
+    let tools = dirOpen(keys, pid: pid, sid: sid, d["tools"]), odd = dirOpen(keys, pid: pid, sid: sid, d["tools_odd"])
+    check(tools?.canRename == true && tools?.canImage == true && info?.canRename == false && info?.canImage == false
+          && control?.canRename == false && control?.canImage == false && odd?.canRename == false && odd?.canImage == false,
+          "说明里 rename、image 是 true（能操作的配对）才改得了名、贴得了图片；只让看的写了也不算，不是 true 的不算")
 }
+
+// 改名、贴图片的帧（和辅助程序 local.rs 的 RENAME、RENAMED、IMAGE、PASTED 一样）；RENAMED 的内容照别名清理；贴图片这一头先看格式、大小
+check(Frame.rename == 0x0c && Frame.renamed == 0x1d && Frame.image == 0x0d && Frame.pasted == 0x1c, "改名、贴图片的帧的类型")
+check(Frame.imageMax == 10 << 20 && Frame.imageChunk == 256 << 10 && ImagePaste.max == Frame.imageMax, "一张图片最大 10 MB，一帧最多 256 KB")
+check(RenameResult.parse(Bytes(utf8: " 修\t登录\u{7} ")) == .done(alias: "修 登录") && RenameResult.parse([]) == .done(alias: ""),
+      "RENAMED：现在的别名（清理过），空的是去掉了")
+check(ImagePaste.format([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]) == "png" && ImagePaste.format([0xff, 0xd8, 0xff, 0xe0]) == "jpg"
+      && ImagePaste.format(Bytes(utf8: "GIF89a…")) == "gif" && ImagePaste.format(Bytes(utf8: "RIFF\0\0\0\0WEBPVP8 ")) == "webp"
+      && ImagePaste.format(Bytes(utf8: "just text")) == nil && ImagePaste.format(Bytes(utf8: "RIFF\0\0\0\0WAVE")) == nil,
+      "图片的格式照开头的几个字节认（和辅助程序的 image_kind 一样）")
+check(ImagePaste.check(Bytes(utf8: "GIF87a")) == nil && ImagePaste.check(Bytes(utf8: "text")) == .kind
+      && ImagePaste.check([0xff, 0xd8, 0xff] + Bytes(repeating: 0, count: Frame.imageMax)) == .big, "送之前先看：不是图片、太大的不送")
+check((0...5).map { ImagePaste.reply(UInt8($0)) } == [.pasted, .big, .kind, .tool, .save, .save], "PASTED 的那个字节")
 
 // 握手和记录：kit::spec 扮演宿主
 if let c = v["chan"] as? [String: Any], let ch = Channel(p: hx(c["p"]), pid: c["pid"] as? String ?? "", sid: c["sid"] as? String ?? "",
@@ -425,6 +444,8 @@ if let ln = v["launch"] as? [String: Any] {
         check(t.id == x["i"] as? String && t.digest == x["h"] as? String && t.name == x["n"] as? String && t.tool == x["k"] as? String
               && t.account == x["a"] as? String && t.aid == (x["aid"] as? String ?? "") && t.dir == x["d"] as? String
               && t.args == x["x"] as? String && t.line == jsonBool(x["l"]), "模板：\(t)")
+        check(t.model == (x["mo"] as? String ?? "") && t.effort == (x["ef"] as? String ?? "") && t.fast == jsonBool(x["fa"]),
+              "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil）：\(t.model) \(t.effort) \(String(describing: t.fast))")
     }
     // 能挑的账号（3.7.10 起）：编号、工具不对的、重复的丢掉，名字清理过
     let wa = w["accounts"] as? [[String: Any]] ?? []

@@ -36,7 +36,7 @@ enum RemoteNotifier {
         let content = UNMutableNotificationContent()
         content.title = title.isEmpty ? "远程会话" : title
         let s = terminal.session
-        content.subtitle = "来自「\(nonEmpty(s.machine) ?? "另一台机器")」 · " + (nonEmpty(Texts.remoteTitle(s)) ?? s.short)
+        content.subtitle = "来自「\(nonEmpty(s.machine) ?? "另一台机器")」 · " + Texts.remoteName(s)
         content.body = body
         content.sound = .default
         content.userInfo = ["terminal": terminal.id.uuidString]

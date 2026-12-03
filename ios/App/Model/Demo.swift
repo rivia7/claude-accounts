@@ -13,6 +13,8 @@ final class DemoBackend: Backend {
     private var ended: Set<String> = []
     /// 远程管理改过的（改别名、恢复默认别名、排序、重置额度、远程会话的开关）：列出来的账号状态照它改
     private var tweaks = DemoTweaks()
+    /// 在列表里给会话起的别名（会话编号 → 别名，空的是去掉了）：列出来的会话照它
+    private var aliases: [String: String] = [:]
 
     init() {
         let server = ServerRef(url: "https://demo.example.com", pins: [])!
@@ -39,7 +41,7 @@ final class DemoBackend: Backend {
                     // 照模板远程启动的（这台手机结束得了）
                     RemoteSession(sid: String(repeating: "1", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "claude", name: "工作", cwd: "~/srv/api", since: t - 2 * 3600 - 640, viewOnly: false,
-                                                    aid: DemoAccounts.aid(1), canEnd: true, topic: "看部署脚本为什么失败"),
+                                                    aid: DemoAccounts.aid(1), canEnd: true, topic: "看部署脚本为什么失败", alias: "部署排查"),
                                   online: true, viewers: 0),
                     RemoteSession(sid: String(repeating: "2", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "codex", name: "个人", cwd: "~/notes", since: t - 25 * 60, viewOnly: true,
@@ -62,7 +64,7 @@ final class DemoBackend: Backend {
                 sessions = []
             }
             let listed = sessions + launched.filter { $0.pid == p.pid }.map(\.session)
-            return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }, failure: nil,
+            return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }.map(dressed), failure: nil,
                                status: DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970, tweaks: tweaks), statusServed: true,
                                launcher: DemoLaunch.launcher(p))
         }
@@ -167,6 +169,23 @@ final class DemoBackend: Backend {
         return true
     }
 
+    /// 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）
+    private func dressed(_ s: RemoteSession) -> RemoteSession {
+        let i = s.info
+        let info = SessionInfo(machine: i.machine, tool: i.tool, name: i.name, cwd: i.cwd, since: i.since, viewOnly: i.viewOnly, aid: i.aid,
+                               canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true)
+        return RemoteSession(sid: s.sid, info: info, online: s.online, viewers: s.viewers, busy: s.busy)
+    }
+
+    /// 起别名：和宿主一样清理（空白并成一个、去掉控制字符、最多 40 个字），一下就改好
+    func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult {
+        try? await Task.sleep(for: .milliseconds(500))
+        guard session.attachable else { return .failed(RemoteFailure("nohost")) }
+        let clean = CcaRemoteKit.clean(alias.split(whereSeparator: \.isWhitespace).joined(separator: " "), SessionInfo.aliasMax)
+        aliases[session.sid] = clean
+        return .done(alias: clean)
+    }
+
     func link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Bool, fresh: Bool) -> TerminalLink {
         let mine = launched.first { $0.session.sid == session.sid }
         let l = DemoLink(session: session, readOnly: readOnly || session.info.viewOnly, launched: mine != nil, line: mine?.line)
@@ -193,9 +212,10 @@ enum DemoLaunch {
         case "a1":
             let t = [
                 LaunchTemplate(id: "0a1b2c3d", digest: "0123456789abcdef", name: "修 api 的 bug", tool: "claude", account: "启动时选账号",
-                               aid: "", dir: "~/srv/api", args: "--model opus", line: true),
+                               aid: "", dir: "~/srv/api", args: "--append-system-prompt '说中文'", line: true,
+                               model: "opus", effort: "high"),
                 LaunchTemplate(id: "1b2c3d4e", digest: "123456789abcdef0", name: "整理笔记", tool: "codex", account: "个人",
-                               aid: DemoAccounts.aid(2), dir: "~/notes", args: "", line: true),
+                               aid: DemoAccounts.aid(2), dir: "~/notes", args: "", line: true, fast: true),
                 LaunchTemplate(id: "2c3d4e5f", digest: "23456789abcdef01", name: "看看网站", tool: "claude", account: "启动时选账号",
                                aid: "", dir: "~/Projects/site", args: "--permission-mode plan", line: false),
             ]
@@ -659,6 +679,9 @@ final class DemoLink: TerminalLink {
     var onState: (Attachment.State) -> Void = { _ in }
     var onExit: (Int32) -> Void = { _ in }
     var onNote: (Note) -> Void = { _ in }
+    var onPasted: (ImagePaste) -> Void = { _ in }
+    /// 贴了几张图片（演示的那一行照它编号，像 Claude Code 写的「[Image #1]」）
+    private var images = 0
     private let session: RemoteSession
     private let readOnly: Bool
     private let launched: Bool
@@ -764,6 +787,23 @@ final class DemoLink: TerminalLink {
             }
         }
         return true
+    }
+
+    /// 贴图片：和真的一样先看是不是认得的图片、大不大，一会儿以后「贴上了」，在打的这一行里接上一个记号（演示不送到任何地方）
+    func pasteImage(_ data: Bytes) -> ImagePaste? {
+        guard opened, !closed else { return .offline }
+        guard !readOnly else { return .tool }
+        if let bad = ImagePaste.check(data) { return bad }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !closed else { return }
+            images += 1
+            let mark = "[Image #\(images)] "
+            line += mark
+            say(mark)
+            onPasted(.pasted)
+        }
+        return nil
     }
 
     /// 键盘上面那一排、「快捷键」菜单发来的转义序列（Esc、⇧Tab、方向键、Alt 加字……）演示里不理，不把后半截当成字显示出来

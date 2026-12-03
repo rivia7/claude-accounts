@@ -36,11 +36,21 @@ enum Texts {
         nonEmpty(sessionTitle(s.info)) ?? String(s.sid.prefix(8))
     }
 
+    /// 会话叫什么（Mac App 的 remoteName）：起了别名的是别名，没起的是 sessionTitle（程序 · 账号，都没有的是编号的前 8 位）
+    static func sessionName(_ s: RemoteSession) -> String {
+        nonEmpty(s.info.alias) ?? sessionTitle(s)
+    }
+
+    /// 起了别名的会话名字后面再写的那一截：是哪个程序、哪个账号（Mac App 列表里别名后面灰着的那一段）；没起别名的是 nil
+    static func sessionAside(_ s: RemoteSession) -> String? {
+        nonEmpty(s.info.alias) == nil ? nil : nonEmpty(sessionTitle(s.info))
+    }
+
     /// 终端标题下面那一行（和 Mac App 终端上面那一行一样）：哪台电脑、哪个 Team、文件夹、会话的标题；演示模式时最前面写着「演示模式」
-    /// （终端那一页的标题是自己画的，demoSubtitle 不管用）
+    /// （终端那一页的标题是自己画的，demoSubtitle 不管用）。起了别名的（标题写的是别名）先写是哪个程序、哪个账号
     @MainActor
     static func terminalPlace(_ t: TerminalSession, demo: Bool) -> String {
-        [demo ? "演示模式" : nil, t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.title)]
+        [demo ? "演示模式" : nil, sessionAside(t.session), t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.title)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -412,6 +422,29 @@ enum Texts {
         }
     }
 
+    /// 没改成名（RemoteClient.rename 的 RemoteFailure）：等不到回话多半是电脑上的 cca 还是旧版、会话刚结束
+    static func renameFailure(_ code: String) -> String {
+        switch code {
+        case "timeout": return "电脑没有回应。会话可能刚结束，或电脑上的 cca 需要更新到最新版"
+        case "bad_ask": return "别名太长了"
+        case "cancelled": return "已取消等待"
+        case "pin", "unreachable", "denied", "unknown_device", "no_key", "rate", "busy", "clock": return listFailure(code)
+        default: return closed(code)
+        }
+    }
+
+    /// 图片没贴上（ImagePaste：这一头没送出去的、宿主说没贴上的），和电脑上 cca remote attach 弹的那一条说法一样
+    static func pasteFailure(_ r: ImagePaste) -> String {
+        switch r {
+        case .pasted: return "已贴上图片"
+        case .big: return "图片太大了（最大 10 MB）"
+        case .kind: return "只能贴 PNG、JPEG、GIF、WebP 的图片"
+        case .tool: return "这个会话里的程序不收图片"
+        case .save: return "那台机器上存不下这张图片"
+        case .offline: return "这个终端现在贴不了图片"
+        }
+    }
+
     /// 结束会话之前问的那一句的说明
     static func endSessionWarning(_ s: RemoteSession) -> String {
         let what = cliProduct(s.info.tool).map { "电脑上的 \($0) 会被关掉" } ?? "电脑上的这个程序会被关掉"
@@ -451,6 +484,13 @@ enum Texts {
     /// 模板的第二行：「Claude Code · 工作」；withAccount 是 false（那台电脑的 cca 让起的时候挑账号）时只写工具
     static func templateTool(_ t: LaunchTemplate, withAccount: Bool = true) -> String {
         [cliProduct(t.tool), withAccount ? nonEmpty(t.account) : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 模板另外设的模型、思考强度、快速模式（和 Mac App 的 `Texts.templateKnobs`、cca 的 `knobs_text` 一样的说法）：
+    /// 「模型 opus · 思考强度 high · 快速模式 开」；都没设是空的
+    static func templateKnobs(_ t: LaunchTemplate) -> String {
+        [nonEmpty(t.model).map { "模型 \($0)" }, nonEmpty(t.effort).map { "思考强度 \($0)" }, t.fast.map { "快速模式 \($0 ? "开" : "关")" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了）

@@ -79,6 +79,40 @@
   什么都不说）。宿主变了才记，并把 `TOPIC`（0x1b，同样的内容）写进转接进程的标准输入（`set_topic`；转接进程卡住、写不下时丢掉这一次）；
   转接进程在现在这条控制连接上把会话的说明再 ANNOUNCE 一次（服务器整份换掉），两次至少隔 `TOPIC_GAP`（10 秒：别的机器上最多晚十来秒），
   整个 ANNOUNCE 超过 `ANNOUNCE_MAX`（30 KB，帧的上限 32 KB）时这一次不带它。转接进程不转接入方发来的 `TOPIC_REQ`（`bridge`）：别的机器改不了
+- 会话的别名（2026-12-03 维护者要的「会话列表窗口中，支持……重命名会话别名」，3.9.5）：人给会话起的名字，在哪改都是同一个，各处照它叫这个会话。
+  `cca remote rename 编号 别名`（bash `cmd_remote` 的 `rename)`、辅助程序 `attach.rs` 的 `remote-rename`；别名写 `""` 是去掉）；Mac App 会话那一行右键的「重命名…」；
+  iPhone 上会话列表里长按的「重命名…」（`AppModel.rename` → CcaRemoteKit 的 `RemoteClient.rename`）。网页端只显示、不改。
+  - 记在宿主那里、只在内存里（`Status.alias`，和内容简介一样：不进会话的说明文件，转接进程起来时从宿主的状态里拿），会话结束就没了。`local::alias_text` 清理成一行
+    （几个空白并成一个空格、去掉控制字符和看不见的排版字符）、最多 40 个字（`ALIAS_MAX`）；清理完是空的就是去掉
+  - 怎么说：`RENAME`（0x0c，内容是 UTF-8 的别名）。这台机器上的经宿主的 socket（不用先 HELLO）；别的机器上的经服务器接进会话的通道说（不用先 HELLO、不算接入：
+    说完等回话就断开），转接进程只替能操作的配对转（`bridge`），只看的说了不算。宿主回 `RENAMED`（0x1d，现在的别名），变了的话把 `ALIAS`（0x1e）写进转接进程的
+    标准输入（`set_alias`），转接进程照内容简介那样重新 ANNOUNCE，两次至少隔 `ALIAS_GAP`（1 秒：人改的，改完要马上看到）
+  - 会话的说明里多 `alias`、`rename`（宿主收 RENAME，只给能操作的配对，`far.rs` 的 `dir_doc`），旧版的宿主没有：接入方不给改名。退出码照 `remote-attach` 的：64 用法不对、
+    前缀对上了好几个，65 没有这个会话，66 经服务器没接上，67 改不了（只让看、那边的 cca 旧），1 说了以后没回话；stdout 是宿主回的别名
+  - 显示：`remote list` 一行的开头（`「别名」  `，`far::alias_head`）、PROTOCOL 9.1 的 `sessions[].alias`、`can_rename`；Mac App 的列表、开着的终端那一排、终端上面那一行叫它
+    （后面再写程序和账号，`Texts.remoteName`）；iPhone 的会话列表、终端页的标题（`Texts.sessionName`）；网页端（`core.js` 的 `dirOpen`）。通知里会话叫什么也照它
+    （Mac 的 `RemoteNotifier`、iPhone 的 `Notifier`）
+- 贴图片（2026-12-03 维护者问的「不是从模版启动的会话，是否无法远程复制粘贴图片」，3.9.5）：和模板无关。Claude Code、Codex、Antigravity 贴图片是读**运行它的那台机器**的剪贴板
+  （Ctrl+V），或者认粘贴进来的一个图片文件的路径；接着别的机器上的会话时这台机器的剪贴板、文件它读不到。现在图片经会话的通道送过去：
+  - `IMAGE`（0x0d）：一张图拆成几帧，每帧 `总长(4) 偏移(4) 数据`（大端，数据最多 256 KiB `IMAGE_CHUNK`，总长最多 10 MiB `IMAGE_MAX`；`local::image_frames`）。
+    HELLO 以后、能操作的才收，转接进程只替能操作的配对转。到齐了宿主照开头的几个字节认格式（`image_kind`：PNG、JPEG、GIF、WebP），存成
+    `~/.cca/remote/paste/<会话编号的前 12 位>-<序号>.<格式>`（目录 700、文件 600、新建的，`save_paste`），把路径（要引的照 shell 加单引号）当成一次粘贴敲给里面的程序：
+    程序开着括号粘贴（DEC 2004）时带上两头的标记——三种工具都当是贴了一张图（`takes_images`；没开括号粘贴时 Claude Code 只当是字）。会话结束时删掉它的
+    （`drop_pastes`），宿主被强行结束留下的过了 7 天（`PASTE_KEEP`）下一次有人贴图片时删；`cca restore` 的备份不打包 `remote/paste`
+  - 宿主回 `PASTED`（0x1c，一个字节）：0 贴上了，1 太大，2 不是认得的图片，3 里面的程序不收图片，4 存不下（偏移对不上、半截又从 0 开始也是）。贴上了不说（程序自己显示），
+    没贴上的：`cca remote attach` 在终端上弹一条通知（OSC 777，`paste_failed`），Mac App 照它弹，iPhone 在终端页底下说（`Texts.pasteFailure`）。会话的说明里多 `image`
+    （宿主收、程序收，只给能操作的配对），PROTOCOL 9.1 的 `can_image`
+  - 从哪贴：
+    - 终端里的 `cca remote attach`（接着别的机器上的会话、能操作时，`keys.rs` 的 `grab`）：Ctrl+V 先不送，接入端看这台机器的剪贴板（`attach.rs` 的 `clipboard_image`：macOS 用 osascript
+      把 «class PNGf» 写进一个新建的临时文件，Linux 用 Wayland 的 wl-paste、X 的 xclip 要 image/png）：有图片就贴图片，没有就照原样把 Ctrl+V 送过去；
+      括号粘贴进来的是这台机器上一个图片文件的路径（把图片拖进终端时终端贴的就是它，`pasted_image`：一个路径、后缀是 png / jpg / jpeg / gif / webp、文件在、不太大）时贴文件的内容。
+      这台机器上的会话用不着（里面的程序自己读得到），照常送
+    - Mac App（PROTOCOL 9.3「贴图片」，`hello.remote_image`）：⌘V、右键粘贴时剪贴板里只有图片、拖进来一个图片文件：图片写进临时目录的 `cca-paste/`（目录 700、文件 600），往伪终端里写
+      `ESC _ cca;image=路径 ESC \`（`RemoteTerminal.pasteImage`）；接入端认下（`keys.rs` 的 `APP_SAYS`、`attach.rs` 的 `app_image`：只认那个目录里自己的普通文件、不比 `IMAGE_MAX` 大，读了就删）
+      再发 `IMAGE`。这台 Mac 上的会话也走这条路
+    - iPhone（`TerminalSurface` 的 `paste`、`ImageDrop`）：「粘贴」、⌘V 时剪贴板里只有图片，拖进终端的一张图片（iPad 上常用）；PNG、JPEG、GIF、WebP 原样，HEIC 这类转成 PNG，
+      CcaRemoteKit 的 `Attachment.pasteImage` 拆成帧发
+    - 网页端不贴（页面不发 `IMAGE`）
 - cca 自己带的钩子（`hook.rs`，辅助程序的 `remote-hook`；bash 的 `_remote-hook` 原样交给它、什么都不打印、总是成功）：远程会话开着时
   （`manage.rs` 的 `hooks_on`：`CCA_REMOTE` 有值时照它，没有时看 config.json 的 `remote`）或者这台 Mac 上弹通知时（`popup::on`：macOS 上
   config.json 的 `popup` 不是 false），cca 启动 Claude Code 时经 `--settings` 带上
@@ -383,7 +417,10 @@
     和 ⌘V 一样经 SwiftTerm 的 `paste`，程序开着括号粘贴模式时带上标记），只看的、没在运行的终端不粘（`RemoteTerminal.canPaste`）、
     也不弹菜单。SwiftTerm 的 `allowMouseReporting` 开着时每来一次输出都清掉选区（Claude Code 一直在重画，字选不住、⌘C 也灰着），所以只在
     会话里的程序开着鼠标模式时开它（每次喂完输出看一眼 `mouseMode`，`followMouseMode`）；程序要鼠标时按住 Option（iTerm2 的习惯）或 Shift
-    拖才是在这台 Mac 上选字，选的那一下不报给它，松开后还给它。SwiftTerm 不把右键报给程序，右键粘贴和它不冲突
+    拖才是在这台 Mac 上选字，选的那一下不报给它，松开后还给它。SwiftTerm 不把右键报给程序，右键粘贴和它不冲突。
+    剪贴板里只有图片（截图、拷的图片、在访达里拷的一个图片文件）时 ⌘V、右键粘贴贴的是图片，拖进来的一个图片文件也是（`TerminalSurface` 的
+    `clipboardImage`、`performDragOperation` → `RemoteTerminal.pasteImage`，3.9.5 起、`hello.remote_image` 是 1 的、会话 `can_image` 的：上面「贴图片」）；
+    别的照旧贴字、敲路径
   - 实体键盘的 ⇧⏎（`SizedTerminalView.watchKeys`，2026-11-29）：会话里的程序没开 kitty 键盘协议时 SwiftTerm 照传统的写法发 CR（Claude Code、
     Codex、Antigravity 都当成发出去），换成 LF（和 Ctrl+J 一样，三个工具默认都认作换行）；开了的照协议报 Shift+回车（三个工具都认作换行），不换；
     带别的修饰键的、输入法正在拼字时照 SwiftTerm 的。和手机上的一样（ios.md「按键」）。SwiftTerm 的 `keyDown` 是 public 不是 open，子类换不了：
@@ -799,6 +836,14 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `source`，子代理的不算；Codex 的会话不看终端标题）、`agy_topics_reach_the_other_machine`（宿主里调 cca 的状态栏命令：标题变了才说，这一次没给标题的不算变了，Antigravity 的会话不看终端标题，服务器看不到）、`the_other_implementation_and_what_the_host_enforces`（接入方发的 `TOPIC_REQ` 不转）；
   `tests/ios_kit.rs` 的 `pair_list_attach_type`（手机列出来有）和对照数据（`dir` 的 `topic`：换行、几个空白并成一个，看不见的字符去掉，80 个字），
   `tests/web_relay.rs` 的 `the_same_numbers`（网页端的 `dirOpen` 同样整理）；Mac App 的契约测试（解码、页顶那一排的名字和说明）
+- 会话的别名、贴图片：`tests/remote_relay.rs` 的 `renames_and_images_from_the_other_machine`（laptop 经服务器改名、不用 HELLO，stdout 是清理过的；box 上去掉；没有这个会话 65；
+  照文档另写的接入方看到说明里的 `rename`、`image`，贴图片拆成几帧、宿主存好把路径敲给程序，开着括号粘贴时带标记；不是图片、太大、偏移不对的不贴、说原因；
+  只让看的说明里没有这两项、硬发了也不转；会话结束删掉贴来的图片）；`tests/ios_kit.rs` 的 `against_the_spec`（`dir` 的 `alias`：清理、40 个字，只让看的写了 `rename`、`image` 也不算）、
+  `a_phone_renames_and_pastes`（ccaguest 改名、去掉，box 马上照它、手机等再报一次说明；贴图片；不是图片的这一头不送；只让看的）；`tests/web_relay.rs` 的 `the_same_numbers`（`alias`）；
+  回归 3e（`cca remote rename`：列表、`--json`、清理、`result` 事件、去掉、65；hello 的 `remote_rename`、`remote_image`）；单元：`local.rs` 的 `images_by_their_first_bytes`、`images_in_frames`，
+  `keys.rs` 的 `images_from_the_app`、`dropped_image_files`，`far.rs` 的 `dir_doc` 那几条；Mac App 的契约测试（`RemoteTests.swift`：命令、解码、贴图片写的文件和那一句、名字）；
+  iOS：`ios/Tests/KitTests`（`RenameResult`、`ImagePaste`、帧的常量）。没有自动测的：Ctrl+V 读剪贴板（osascript、wl-paste、xclip）、真的三种工具收到贴进来的路径当成图片、
+  Mac App 和 iPhone 上真的点「粘贴」、拖图片进终端
 - Codex、Antigravity 的通知：`tests/remote_relay.rs` 的 `codex_notes_reach_the_other_machine`（宿主当它是 codex 的会话：`cca-test fake-client`
   的 `osc` 写 OSC 9，laptop 上收到推出去的那一条、收不到原来的序列；这台 Mac 上的假 osascript（`kit::fleet` 的 `OSASCRIPT`：suite 里的设备都有，
   不弹真的）记下弹了，弹着时不给启动它的终端；`remote-hook --codex` 推「Codex 做完了」，生成标题的那一个（没有 `thread-id`、回复只有 title）、会话库里是派出去的子代理的（有 sqlite3 时在这台

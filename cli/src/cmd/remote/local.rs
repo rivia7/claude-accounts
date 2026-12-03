@@ -36,6 +36,13 @@ pub const MANAGE: u8 = 0x0a;
 /// 这个会话在做什么（内容简介：会话的标题，UTF-8 的字；空的是没有了）：会话里的程序说的（Codex 的 notify、Antigravity 的状态栏命令：
 /// manage.rs 的 `topic_host`；Claude Code 的宿主自己从终端标题里看）。也只有这台机器上的 socket 上说得了，转接那头不转这一种
 pub const TOPIC_REQ: u8 = 0x0b;
+/// 给会话起个别名（UTF-8 的字；空的是去掉，`alias_text` 清理）：这台机器上的 socket 上（`cca remote rename`、界面 App）不用先说 HELLO；
+/// 别的机器上的接入方，转接那头只替能操作的配对转（也不用先 HELLO：手机改个名字不用接进会话）。只看的说了不算。宿主回 `RENAMED`
+pub const RENAME: u8 = 0x0c;
+/// 粘贴一张图片：`总长(4) 偏移(4) 数据`（大端）。一张图分几帧发（每帧的数据最多 `IMAGE_CHUNK`），偏移 0 的是新的一张，接着的偏移要
+/// 正好是收到的长度；总长最多 `IMAGE_MAX`。收齐了宿主照开头的几个字节认格式（`image_kind`），存成文件，把路径打进会话（程序开着括号粘贴
+/// 时带上两头的标记：Claude Code、Codex 把贴进来的图片路径当成贴了一张图），回 `PASTED`。说过 HELLO、能操作的才收；转接那头只替能操作的转
+pub const IMAGE: u8 = 0x0d;
 /// 宿主 → 接入方
 pub const WELCOME: u8 = 0x11;
 pub const OUTPUT: u8 = 0x12;
@@ -55,8 +62,28 @@ pub const NOTIFIED: u8 = 0x1a;
 /// 宿主 → 转接进程（写进它的标准输入）：会话的内容简介变了（`topic_text` 清理过的字；空的是没有了）。转接那头照它重新封一遍会话的说明。
 /// 不给接入方
 pub const TOPIC: u8 = 0x1b;
+/// 宿主 → 粘贴图片的那一处：贴进去了没有（1 个字节：`PASTE_OK`…`PASTE_SAVE`）。转接那头照转；旧版的宿主什么都不回
+pub const PASTED: u8 = 0x1c;
+/// 宿主 → 改别名的那一处：现在的别名（`alias_text` 清理过的；空的是没有）。转接那头照转；旧版的宿主什么都不回
+pub const RENAMED: u8 = 0x1d;
+/// 宿主 → 转接进程（写进它的标准输入）：会话的别名变了（`alias_text` 清理过的字；空的是没有了）。和 `TOPIC` 一样，转接那头照它重新封一遍
+/// 会话的说明。不给接入方
+pub const ALIAS: u8 = 0x1e;
 /// 内容简介最多这么多个字（会话的说明里、列表里都是）
 pub const TOPIC_MAX: usize = 80;
+/// 会话的别名最多这么多个字
+pub const ALIAS_MAX: usize = 40;
+/// 粘贴的一张图片最多这么大（字节）
+pub const IMAGE_MAX: usize = 10 << 20;
+/// 发图片时一帧最多带这么多（字节）：一帧太大的话，这一阵按键、窗口大小都排在它后面
+pub const IMAGE_CHUNK: usize = 256 << 10;
+/// `PASTED` 的那一个字节：贴进去了；太大；不是认得的图片（PNG、JPEG、GIF、WebP）；会话里的程序不收图片；这台机器上存不下（或者
+/// 没收齐就换了一张、偏移对不上）
+pub const PASTE_OK: u8 = 0;
+pub const PASTE_BIG: u8 = 1;
+pub const PASTE_KIND: u8 = 2;
+pub const PASTE_TOOL: u8 = 3;
+pub const PASTE_SAVE: u8 = 4;
 
 /// 这一版的帧格式
 pub const PROTO: u8 = 1;
@@ -143,8 +170,92 @@ impl Note {
 /// 内容简介（会话的标题：会话里的程序、别的机器说的）清理成一行：换行、制表这些空白换成一个空格，去掉控制字符和看不见的排版字符
 /// （`far::clean`），前后的空白去掉，最多 `TOPIC_MAX` 个字
 pub fn topic_text(s: &str) -> String {
+    one_line(s, TOPIC_MAX)
+}
+
+/// 会话的别名（用户起的：这台机器上、别的机器上说的）清理成一行：和内容简介一样的规矩（`topic_text`），最多 `ALIAS_MAX` 个字
+pub fn alias_text(s: &str) -> String {
+    one_line(s, ALIAS_MAX)
+}
+
+fn one_line(s: &str, max: usize) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    super::far::clean(&one, TOPIC_MAX).trim().to_string()
+    super::far::clean(&one, max).trim().to_string()
+}
+
+/// 图片的格式（照开头的几个字节认，文件名的后缀用它）：PNG、JPEG、GIF、WebP，别的不认
+pub fn image_kind(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if data.starts_with(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// 一张图片拆成几帧 `IMAGE`（每帧最多 `IMAGE_CHUNK`）。空的、比 `IMAGE_MAX` 大的是 None
+pub fn image_frames(data: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if data.is_empty() || data.len() > IMAGE_MAX {
+        return None;
+    }
+    let total = (data.len() as u32).to_be_bytes();
+    let frames = data
+        .chunks(IMAGE_CHUNK)
+        .enumerate()
+        .map(|(i, part)| {
+            let mut p = Vec::with_capacity(8 + part.len());
+            p.extend_from_slice(&total);
+            p.extend_from_slice(&((i * IMAGE_CHUNK) as u32).to_be_bytes());
+            p.extend_from_slice(part);
+            frame(IMAGE, &p)
+        })
+        .collect();
+    Some(frames)
+}
+
+/// 收图片的一头（宿主）：一帧帧攒起来，收齐了交出整张。规矩见 `IMAGE`
+#[derive(Default)]
+pub struct ImageIn {
+    total: usize,
+    data: Vec<u8>,
+}
+
+impl ImageIn {
+    /// 收一帧 `IMAGE` 的内容。Ok(None)：还没齐；Ok(Some(图))：齐了；Err(PASTED 的那个字节)：这一张不要了
+    pub fn feed(&mut self, payload: &[u8]) -> Result<Option<Vec<u8>>, u8> {
+        let num = |at: usize| payload.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        let (Some(total), Some(offset)) = (num(0), num(4)) else {
+            *self = ImageIn::default();
+            return Err(PASTE_SAVE);
+        };
+        let part = &payload[8..];
+        if offset == 0 {
+            *self = ImageIn::default();
+            if total == 0 || total > IMAGE_MAX {
+                return Err(if total == 0 { PASTE_KIND } else { PASTE_BIG });
+            }
+            self.total = total;
+        } else if total != self.total || offset != self.data.len() {
+            *self = ImageIn::default();
+            return Err(PASTE_SAVE);
+        }
+        if self.data.len() + part.len() > self.total {
+            *self = ImageIn::default();
+            return Err(PASTE_SAVE);
+        }
+        self.data.extend_from_slice(part);
+        if self.data.len() < self.total {
+            return Ok(None);
+        }
+        let whole = std::mem::take(&mut self.data);
+        *self = ImageIn::default();
+        Ok(Some(whole))
+    }
 }
 
 /// 通知的限流：攒得下 `cap` 条、每 `gap` 秒回一条。会话里的程序、别的机器一个劲地发，也只弹这么多
@@ -275,6 +386,64 @@ pub fn ensure_dir() -> io::Result<String> {
         fs::chmod(&d, 0o700)?;
     }
     Ok(d)
+}
+
+/// 贴进会话的图片存在哪（会话目录下的 `paste`，和它一样 700、是自己的、不是链接）
+fn paste_dir() -> io::Result<String> {
+    let d = path::join(&ensure_dir()?, "paste");
+    fs::makedirs_mode(&d, 0o700)?;
+    let m = std::fs::symlink_metadata(&d)?;
+    // SAFETY: geteuid 没有参数、不会失败
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::other(format!("{d} 不是自己的目录")));
+    }
+    Ok(d)
+}
+
+/// 贴进来的图片留多久（秒）：宿主收场时删掉自己的，被强行结束的留下的过了这么久，下一次有人贴图片时删
+const PASTE_KEEP: f64 = 7.0 * 86400.0;
+
+/// 把贴进会话的一张图片存成文件（`<会话编号的前 12 位>-<序号>.<格式>`，600、新建的：同名的已经有了就换个序号），交出它的路径。
+/// 顺手删掉放了太久的（`PASTE_KEEP`）
+pub fn save_paste(sid: &str, n: u32, ext: &str, data: &[u8]) -> io::Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let d = paste_dir()?;
+    if let Ok(names) = fs::listdir_sorted(&d) {
+        let now = crate::py::time::time();
+        for name in names {
+            let p = path::join(&d, &name);
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| now - crate::py::shutil::st_mtime(&m) > PASTE_KEEP) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    for k in 0..16 {
+        let p = path::join(&d, &format!("{}-{}.{ext}", short(sid), n + k * 1000));
+        let opened = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&p);
+        match opened {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(data) {
+                    let _ = std::fs::remove_file(&p);
+                    return Err(e);
+                }
+                return Ok(p);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("文件名都被占了"))
+}
+
+/// 删掉一个会话贴进来的图片（它收场时）
+pub fn drop_pastes(sid: &str) {
+    let d = path::join(&dir(), "paste");
+    let head = format!("{}-", short(sid));
+    for name in fs::listdir_sorted(&d).unwrap_or_default() {
+        if name.starts_with(&head) {
+            let _ = std::fs::remove_file(path::join(&d, &name));
+        }
+    }
 }
 
 /// 文件名里用的那一截编号
@@ -485,6 +654,12 @@ pub struct Status {
     pub busy: bool,
     /// 内容简介（`topic_text` 清理过的；不知道、旧版的宿主是空的）。只在宿主的内存里，不写进说明文件
     pub topic: String,
+    /// 用户给会话起的别名（`alias_text` 清理过的；没起、旧版的宿主是空的）。也只在宿主的内存里
+    pub alias: String,
+    /// 宿主认 `RENAME`（旧版的宿主不认：别处不给改名）
+    pub rename: bool,
+    /// 宿主收 `IMAGE`、会话里的程序收图片（`takes_images`；旧版的宿主不收）
+    pub image: bool,
 }
 
 impl Status {
@@ -497,11 +672,21 @@ impl Status {
         if !self.topic.is_empty() {
             d.set("topic", self.topic.as_str());
         }
+        if !self.alias.is_empty() {
+            d.set("alias", self.alias.as_str());
+        }
+        if self.rename {
+            d.set("rename", true);
+        }
+        if self.image {
+            d.set("image", true);
+        }
         json::dumps(&V::Dict(d), json::LINE)
     }
 
     pub fn from_json(s: &str) -> Option<Status> {
         let d = json::loads(s).ok()?.as_dict()?;
+        let yes = |k: &str| d.get(k).and_then(|v| v.as_bool()) == Some(true);
         Some(Status {
             meta: Meta::from_dict(&d)?,
             size: Size { cols: d.at("cols").as_int()? as u16, rows: d.at("rows").as_int()? as u16 },
@@ -509,14 +694,24 @@ impl Status {
             local: d.at("local").as_bool()?,
             busy: false,
             topic: d.str("topic").map(|t| topic_text(&t)).unwrap_or_default(),
+            alias: d.str("alias").map(|t| alias_text(&t)).unwrap_or_default(),
+            rename: yes("rename"),
+            image: yes("image"),
         })
     }
+}
+
+/// 会话里的程序收不收贴进来的图片（贴进来的是图片文件的绝对路径，括号粘贴：Claude Code 2.1、Codex 0.172、Antigravity 1.5 都认它，
+/// 粘贴的当时把文件读进去、当成贴了一张图；没开括号粘贴时 Claude Code 只当是字）。三种工具都收，别的（以后加的工具）先不收
+pub fn takes_images(tool: &str) -> bool {
+    matches!(tool, "claude" | "codex" | "agy")
 }
 
 /// 问一个宿主的结果
 #[derive(Debug, PartialEq)]
 pub enum Asked {
-    Alive(Status),
+    /// 答了（状态比别的两种大得多：放在堆上）
+    Alive(Box<Status>),
     /// 连上了却没答、答的看不懂，或者连的时候出了别的错：它多半还在（被挂起了、机器正忙），不能当它没了
     Busy,
     /// 确实没人在听这个 socket 了（宿主被强行结束留下的文件）
@@ -549,7 +744,7 @@ pub fn ask_status(dir: &str, sock: &str) -> Asked {
             dec.push(&buf[..n]);
         }
     };
-    talk().map_or(Asked::Busy, Asked::Alive)
+    talk().map_or(Asked::Busy, |st| Asked::Alive(Box::new(st)))
 }
 
 /// 各个宿主最后一次有动静的时间（宿主的进程号 → 说明文件的修改时间：宿主收到输入、客户端有输出时碰它，最多 5 秒一次）。
@@ -588,7 +783,7 @@ pub fn sessions_in(d: &str, clean: bool) -> Vec<Status> {
         let Some(stem) = n.strip_suffix(".sock") else { continue };
         let json = path::join(d, &format!("{stem}.json"));
         match ask_status(d, &n) {
-            Asked::Alive(st) if short(&st.meta.sid) == stem => out.push(st),
+            Asked::Alive(st) if short(&st.meta.sid) == stem => out.push(*st),
             Asked::Alive(_) => {} // 答的不是这个会话：不认，也不动它
             Asked::Busy => {
                 let meta = fs::load_quiet(&json).and_then(|j| j.as_dict()).and_then(|j| Meta::from_dict(&j));
@@ -600,6 +795,9 @@ pub fn sessions_in(d: &str, clean: bool) -> Vec<Status> {
                         local: false,
                         busy: true,
                         topic: String::new(),
+                        alias: String::new(),
+                        rename: false,
+                        image: false,
                     });
                 }
             }
@@ -689,6 +887,60 @@ mod tests {
     }
 
     #[test]
+    fn aliases_are_one_short_line() {
+        assert_eq!(alias_text("  前端\n重构 "), "前端 重构");
+        assert_eq!(alias_text("a\u{202e}b\u{7}"), "ab");
+        assert_eq!(alias_text(&"名".repeat(ALIAS_MAX + 5)).chars().count(), ALIAS_MAX);
+    }
+
+    #[test]
+    fn images_by_their_first_bytes() {
+        assert_eq!(image_kind(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+        assert_eq!(image_kind(b"\xff\xd8\xff\xe0rest"), Some("jpg"));
+        assert_eq!(image_kind(b"GIF89a..."), Some("gif"));
+        assert_eq!(image_kind(b"RIFF\x10\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(image_kind(b"RIFF\x10\0\0\0WAVEfmt "), None);
+        assert_eq!(image_kind(b"<svg"), None);
+        assert_eq!(image_kind(b""), None);
+    }
+
+    /// 一张图拆成几帧，宿主那头一帧帧收齐了原样拿回来；偏移不对、太大、换了一张的都照规矩来
+    #[test]
+    fn images_in_frames() {
+        let img: Vec<u8> = b"\x89PNG\r\n\x1a\n".iter().copied().chain((0..IMAGE_CHUNK * 2 + 77).map(|i| i as u8)).collect();
+        let frames = image_frames(&img).unwrap();
+        assert_eq!(frames.len(), 3);
+        let mut dec = Decoder::default();
+        for f in &frames {
+            assert!(f.len() <= IMAGE_CHUNK + 13);
+            dec.push(f);
+        }
+        let mut got = ImageIn::default();
+        let mut whole = None;
+        while let Ok(Some((kind, p))) = dec.next() {
+            assert_eq!(kind, IMAGE);
+            if let Some(w) = got.feed(&p).unwrap() {
+                whole = Some(w);
+            }
+        }
+        assert_eq!(whole.as_deref(), Some(img.as_slice()));
+        assert!(image_frames(&[]).is_none());
+        assert!(image_frames(&vec![0u8; IMAGE_MAX + 1]).is_none());
+        let payload = |total: u32, off: u32, data: &[u8]| [&total.to_be_bytes()[..], &off.to_be_bytes(), data].concat();
+        let mut got = ImageIn::default();
+        assert_eq!(got.feed(&payload(IMAGE_MAX as u32 + 1, 0, b"x")), Err(PASTE_BIG));
+        assert_eq!(got.feed(&payload(0, 0, b"")), Err(PASTE_KIND));
+        assert_eq!(got.feed(&payload(6, 0, b"abc")), Ok(None));
+        assert_eq!(got.feed(&payload(6, 4, b"de")), Err(PASTE_SAVE), "偏移对不上");
+        assert_eq!(got.feed(&payload(6, 3, b"def")), Err(PASTE_SAVE), "前一张已经不要了");
+        assert_eq!(got.feed(&payload(4, 0, b"ab")), Ok(None));
+        assert_eq!(got.feed(&payload(4, 2, b"cde")), Err(PASTE_SAVE), "比说的总长多");
+        assert_eq!(got.feed(&payload(4, 0, b"ab")), Ok(None));
+        assert_eq!(got.feed(&payload(4, 0, b"wxyz")), Ok(Some(b"wxyz".to_vec())), "偏移 0 是新的一张");
+        assert_eq!(got.feed(b"\0\0"), Err(PASTE_SAVE));
+    }
+
+    #[test]
     fn meta_and_status_round_trip() {
         let m = meta();
         assert_eq!(Meta::from_dict(&m.to_dict()), Some(m.clone()));
@@ -699,14 +951,25 @@ mod tests {
             local: false,
             busy: false,
             topic: String::new(),
+            alias: String::new(),
+            rename: false,
+            image: false,
         };
         assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
         assert!(!st.to_json().contains("topic"), "没有内容简介时不写这一项（和旧版的宿主答的一样）");
+        for k in ["alias", "rename", "image"] {
+            assert!(!st.to_json().contains(k), "没有的不写：{k}");
+        }
         // 内容简介：有才写；读的时候照样清理（旧版、别的程序答的也一样对待）
         let t = Status { topic: "修 iOS 的登录".into(), ..st.clone() };
         assert_eq!(Status::from_json(&t.to_json()), Some(t.clone()));
         let raw = t.to_json().replace("修 iOS 的登录", "修\\n iOS\u{202e} 的登录");
         assert_eq!(Status::from_json(&raw).map(|s| s.topic), Some("修 iOS 的登录".into()));
+        // 别名和宿主的本事：一样有才写、读的时候清理
+        let a = Status { alias: "前端 重构".into(), rename: true, image: true, ..st.clone() };
+        assert_eq!(Status::from_json(&a.to_json()), Some(a.clone()));
+        let raw = a.to_json().replace("前端 重构", "前端\\n\u{200b}重构");
+        assert_eq!(Status::from_json(&raw).map(|s| s.alias), Some("前端 重构".into()));
         // 无头的（远程启动的）记一笔，STATUS 里也有（转接进程照它放不放行 END）；不是的不写这一项（和以前的说明一样）
         assert!(m.to_dict().get("headless").is_none());
         let h = Meta { headless: true, ..m.clone() };
@@ -719,6 +982,9 @@ mod tests {
             local: false,
             busy: false,
             topic: String::new(),
+            alias: String::new(),
+            rename: true,
+            image: false,
         };
         assert_eq!(Status::from_json(&st.to_json()).map(|s| s.meta.headless), Some(true));
         // 编号不是 32 个十六进制字符、版本不对：不认
@@ -742,8 +1008,17 @@ mod tests {
         let l = listen(&d, &name).unwrap();
         let mode = std::fs::symlink_metadata(path::join(&d, &name)).unwrap().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let st =
-            Status { meta: m, size: Size { cols: 90, rows: 20 }, viewers: 1, local: true, busy: false, topic: "看日志".into() };
+        let st = Status {
+            meta: m,
+            size: Size { cols: 90, rows: 20 },
+            viewers: 1,
+            local: true,
+            busy: false,
+            topic: "看日志".into(),
+            alias: String::new(),
+            rename: true,
+            image: true,
+        };
         let reply = frame(STATUS, st.to_json().as_bytes());
         let server = std::thread::spawn(move || {
             l.set_nonblocking(false).unwrap();
@@ -760,7 +1035,7 @@ mod tests {
             }
             s.write_all(&reply).unwrap();
         });
-        assert_eq!(ask_status(&d, &name), Asked::Alive(st));
+        assert_eq!(ask_status(&d, &name), Asked::Alive(Box::new(st)));
         server.join().unwrap();
         // 没人听的 socket（宿主的线程收场了、文件还在）：确实不在了。别的测试这时正好在起子进程的话，那个子进程 exec 之前
         // 还带着这个监听的 socket（测试进程是多线程的；辅助程序自己不是），要过一瞬间才真的没人听：等它过去

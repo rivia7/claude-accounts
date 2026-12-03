@@ -22,7 +22,7 @@ struct RemoteSessionsPage: View {
             }
         }
         .background { if full { Color(nsColor: TerminalSurface.background).ignoresSafeArea() } }
-        .navigationTitle(full ? shown.map { nonEmpty(Texts.remoteTitle($0.session)) ?? $0.session.short } ?? "远程会话" : "远程会话")
+        .navigationTitle(full ? shown.map { Texts.remoteName(model.remoteSessionNow($0)) } ?? "远程会话" : "远程会话")
         .navigationSubtitle(full ? shown.map { model.remotePlace($0) } ?? "" : "")
     }
 }
@@ -162,16 +162,14 @@ private struct RemoteTabStrip: View {
         .accessibilityLabel("全部 \(n) 个开着的终端")
     }
 
-    /// 各个开着的终端在那一排里的名字（`Texts.remoteTabs`：只写账号的短名字，名字一样的几个才补上分得开它们的那一项）
+    /// 各个开着的终端在那一排里的名字（`Texts.remoteTabs`：别名，没起的只写账号的短名字，名字一样的几个才补上分得开它们的那一项）
     private var tabNames: [RemoteTerminal.ID: String] {
         let terminals = model.remoteTerminals
-        return Dictionary(zip(terminals.map(\.id), Texts.remoteTabs(terminals.map(\.session))), uniquingKeysWith: { a, _ in a })
+        return Dictionary(zip(terminals.map(\.id), Texts.remoteTabs(terminals.map(live))), uniquingKeysWith: { a, _ in a })
     }
 
-    /// 这个终端接着的会话在最近一次查到的列表里的样子（内容简介会变）；列表里已经没有了的用接入时的
-    private func live(_ t: RemoteTerminal) -> RemoteSession {
-        model.remote.doc?.session(t.session.id) ?? t.session
-    }
+    /// 这个终端接着的会话在最近一次查到的列表里的样子（别名、内容简介会变）
+    private func live(_ t: RemoteTerminal) -> RemoteSession { model.remoteSessionNow(t) }
 }
 
 /// 页顶那一排里终端那几格滚到哪了：左边、右边有被挡住的就是一排放不下
@@ -290,6 +288,9 @@ private struct RemoteSessionList: View {
     @Environment(AppModel.self) private var model
     /// 要取消配对的那一台（等确认）
     private let unpairing = State<RemotePeer?>(initialValue: nil)
+    /// 正在起别名的会话（弹出的框里填）、框里的字
+    private let renaming = State<RemoteSession?>(initialValue: nil)
+    private let aliasDraft = State(initialValue: "")
 
     var body: some View {
         let snap = model.remote
@@ -321,6 +322,23 @@ private struct RemoteSessionList: View {
             Button("不取消", role: .cancel) { unpairing.wrappedValue = nil }
         } message: {
             Text("双方都不能再接入对方的会话，正在接入的会断开。之后如需使用，需要重新配对。")
+        }
+        .alert("给会话起个别名", isPresented: Binding(get: { renaming.wrappedValue != nil }, set: { if !$0 { renaming.wrappedValue = nil } }),
+               presenting: renaming.wrappedValue) { s in
+            TextField("别名", text: aliasDraft.projectedValue, prompt: Text("比如「修登录超时」"))
+            Button("保存") {
+                model.renameRemote(s, alias: aliasDraft.wrappedValue)
+                renaming.wrappedValue = nil
+            }
+            if s.alias != nil {
+                Button("去掉别名") {
+                    model.renameRemote(s, alias: "")
+                    renaming.wrappedValue = nil
+                }
+            }
+            Button("取消", role: .cancel) { renaming.wrappedValue = nil }
+        } message: { s in
+            Text("「\(Texts.remoteTitle(s))」\(s.isLocal ? "" : "（在「\(nonEmpty(s.machine) ?? "另一台机器")」上）")。别名记在会话里：这台 Mac、别的机器、手机上都显示这个名字，会话结束后就没了。最多 \(RemoteSession.aliasMax) 个字。")
         }
     }
 
@@ -456,7 +474,10 @@ private struct RemoteSessionList: View {
                                 Text("现在没有开着的会话：「新建会话…」照那台机器上的模板起一个").font(.callout).foregroundStyle(.secondary)
                             }
                             ForEach(g.sessions) { s in
-                                MovableSessionLine(session: s, group: g.sessions, now: now)
+                                MovableSessionLine(session: s, group: g.sessions, now: now) {
+                                    aliasDraft.wrappedValue = s.alias ?? ""
+                                    renaming.wrappedValue = s
+                                }
                             }
                         }
                         .padding(.horizontal, 4)
@@ -507,13 +528,15 @@ private struct RemoteSessionList: View {
 }
 
 /// 会话那一行能拖：拖到同一台机器的另一个会话上，排到它的位置（往下拖排在它后面，往上拖排在它前面）；右键也能上移、下移。
-/// 先后只记在这台 Mac 上（`AppModel.remoteOrder`）。
+/// 先后只记在这台 Mac 上（`AppModel.remoteOrder`）。右键还能「重命名…」（起别名：记在会话里，各处都照它显示）。
 private struct MovableSessionLine: View {
     @Environment(AppModel.self) private var model
     let session: RemoteSession
     /// 这台机器的会话现在的先后：只在它们之间挪
     let group: [RemoteSession]
     let now: Double
+    /// 右键的「重命名…」：页面弹出起别名的框
+    let rename: () -> Void
     /// 别的会话正拖到这一行上面（命令行工具编不了 @State 宏：State 类型直接用）
     private let targeted = State(initialValue: false)
 
@@ -531,7 +554,11 @@ private struct MovableSessionLine: View {
                 ids.first.map { model.dropRemoteSession($0, onto: s, in: group) } ?? false
             } isTargeted: { targeted.wrappedValue = $0 }
             .contextMenu {
+                if model.remoteRenameAvailable, s.canRename {
+                    Button("重命名…") { rename() }
+                }
                 if group.count > 1 {
+                    if model.remoteRenameAvailable, s.canRename { Divider() }
                     Button("上移") { model.stepRemoteSession(s, by: -1, in: group) }.disabled(at == 0)
                     Button("下移") { model.stepRemoteSession(s, by: 1, in: group) }.disabled(at == group.count - 1)
                 }
@@ -544,7 +571,7 @@ private struct RemoteSessionDragPreview: View {
     let session: RemoteSession
 
     var body: some View {
-        Label(nonEmpty(Texts.remoteTitle(session)) ?? session.short, systemImage: "terminal")
+        Label(Texts.remoteName(session), systemImage: "terminal")
             .font(.callout.weight(.medium))
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -575,7 +602,9 @@ private struct RemoteSessionLine: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text(nonEmpty(Texts.remoteTitle(session)) ?? session.short).fontWeight(.medium).lineLimit(1)
+                    Text(Texts.remoteName(session)).fontWeight(.medium).lineLimit(1)
+                    // 起了别名的：后面再写是哪个程序、哪个账号
+                    if session.alias != nil, let title = nonEmpty(Texts.remoteTitle(session)) { Text(title).foregroundStyle(.secondary).lineLimit(1) }
                     if let team = session.team { Tag(text: model.teams.first { $0.id == team }?.name ?? "Team", color: .secondary) }
                     if session.access == .view { Tag(text: "只看", systemImage: "eye") }
                     if open?.isRunning == true { Tag(text: "已接入", color: .green) }
@@ -849,7 +878,9 @@ struct RemoteTemplateSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(d.original == nil ? "新建模板" : "修改模板").font(.title3.weight(.semibold))
-                Text("在「已配对的机器」中允许远程启动的设备可以选择这个模板，在这台 Mac 上新建会话：文件夹、参数都按这里的设置，对方无法修改；账号由对方启动时从这台 Mac 上这个工具的账号中选择。")
+                Text(model.remoteTemplateChoices(d.tool) == nil
+                     ? "在「已配对的机器」中允许远程启动的设备可以选择这个模板，在这台 Mac 上新建会话：文件夹、参数都按这里的设置，对方无法修改；账号由对方启动时从这台 Mac 上这个工具的账号中选择。"
+                     : "在「已配对的机器」中允许远程启动的设备可以选择这个模板，在这台 Mac 上新建会话：文件夹、模型、参数这些都按这里的设置，对方无法修改；账号由对方启动时从这台 Mac 上这个工具的账号中选择。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             field("名字") {
@@ -878,7 +909,8 @@ struct RemoteTemplateSheet: View {
                     Button("选择…") { model.chooseRemoteTemplateDirectory(d) }
                 }
             }
-            field("参数", note: "与终端中的写法相同：用空格分隔，含空格的用引号括起来，例如 --model opus --append-system-prompt '说中文'。没有可留空") {
+            if let c = model.remoteTemplateChoices(d.tool) { knobs(d, c) }
+            field("参数", note: "与终端中的写法相同：用空格分隔，含空格的用引号括起来，例如 --append-system-prompt '说中文'。没有可留空") {
                 TextField("", text: Binding(get: { d.args }, set: { d.args = $0 }), axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
@@ -904,6 +936,58 @@ struct RemoteTemplateSheet: View {
         }
         .padding(22)
         .frame(width: 520)
+    }
+
+    /// 另外设的模型、思考强度、快速模式（cca 给了这个工具的 `choices` 时才有，PROTOCOL 9.4）：不设的照工具自己的（账号的设置、工具的默认）
+    @ViewBuilder
+    private func knobs(_ d: RemoteTemplateDraft, _ c: RemoteTemplateChoices) -> some View {
+        let product = Texts.cliProduct(d.tool)
+        field("模型", note: "留空就用 \(product) 自己的设置。右边列的是常用的，也可以填 \(product) 里 /model 列出的其他名字") {
+            HStack(spacing: 6) {
+                TextField("", text: Binding(get: { d.model }, set: { d.model = $0 }), prompt: Text("默认"))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                Menu {
+                    ForEach(c.models, id: \.self) { m in Button(m) { d.model = m } }
+                    if !d.model.isEmpty {
+                        Divider()
+                        Button("用默认的") { d.model = "" }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("常用的模型")
+                .accessibilityLabel("常用的模型")
+            }
+        }
+        field("思考强度") {
+            Picker("思考强度", selection: Binding(get: { d.effort }, set: { d.effort = $0 })) {
+                Text("默认").tag(String?.none)
+                ForEach(c.efforts, id: \.self) { e in Text(e).tag(Optional(e)) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+        }
+        if c.fast {
+            field("快速模式", note: "开启后回复更快，用量也更多") {
+                Picker("快速模式", selection: Binding(get: { d.fast }, set: { d.fast = $0 })) {
+                    Text("默认").tag(Bool?.none)
+                    Text("开").tag(Bool?.some(true))
+                    Text("关").tag(Bool?.some(false))
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+        } else {
+            Text("\(product) 没有快速模式").font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     /// 工具下面那一句：这个工具还没有账号时，模板存得了、用不了（起会话时没有账号可挑）
@@ -1059,7 +1143,7 @@ private struct RemoteTerminalPane: View {
                 .background(Color(nsColor: TerminalSurface.background))
                 .clipShape(RoundedRectangle(cornerRadius: full ? 0 : 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.quaternary).opacity(full ? 0 : 1))
-                .accessibilityLabel("终端：" + Texts.remoteTitle(terminal.session))
+                .accessibilityLabel("终端：" + Texts.remoteName(model.remoteSessionNow(terminal)))
         }
         .padding(.horizontal, full ? 0 : 20).padding(.top, full ? 0 : 16).padding(.bottom, full ? 0 : 20)
         // 点了「全屏」「退出全屏」的按钮以后键盘焦点放回终端，接着打字
@@ -1075,7 +1159,10 @@ private struct RemoteTerminalPane: View {
             RemoteTerminalDot(status: terminal.status)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text(nonEmpty(Texts.remoteTitle(terminal.session)) ?? terminal.session.short).font(.title3.weight(.semibold)).lineLimit(1)
+                    let s = model.remoteSessionNow(terminal)
+                    Text(Texts.remoteName(s)).font(.title3.weight(.semibold)).lineLimit(1)
+                    // 起了别名的：后面再写是哪个程序、哪个账号
+                    if s.alias != nil, let title = nonEmpty(Texts.remoteTitle(s)) { Text(title).foregroundStyle(.secondary).lineLimit(1) }
                     if terminal.readOnly { Tag(text: "只看", systemImage: "eye") }
                 }
                 Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -1084,6 +1171,7 @@ private struct RemoteTerminalPane: View {
             Text(terminal.readOnly ? "选中即复制" : "选中即复制 · 右键粘贴")
                 .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
                 .help("用鼠标选中的字马上放进剪贴板" + (terminal.readOnly ? "" : "；在终端里点右键粘贴剪贴板里的字")
+                      + (terminal.canPasteImage ? "。剪贴板里是图片时 ⌘V、右键粘贴贴的是图片，也可以把图片文件拖进来" : "")
                       + "。会话里的程序要鼠标时，按住 Option 拖着选")
             if terminal.hasEnded {
                 // 还在最近一次查到的列表里、接得上，才给「重新接入」
@@ -1161,7 +1249,8 @@ private struct TerminalHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let hooks = model.hooks
-        let s = TerminalSurface.of(terminal, openURL: { hooks.openURL($0) }, copy: { hooks.copy($0) })
+        let s = TerminalSurface.of(terminal, openURL: { hooks.openURL($0) }, copy: { hooks.copy($0) },
+                                   warn: { [weak model] in model?.showToast($0, .warning) })
         // 摆上来就能打字（只看的也要：滚动、选字、复制都要它是第一响应者）
         DispatchQueue.main.async { s.focus() }
         return s.nsView

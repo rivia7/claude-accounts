@@ -99,6 +99,8 @@ struct Viewer {
     fill: bool,
     dead: bool,
     route: Route,
+    /// 正在收的一张图片（`IMAGE`）
+    image: local::ImageIn,
 }
 
 /// 转接进程（`remote-link`）
@@ -215,6 +217,10 @@ struct Host {
     /// 内容简介（会话的标题：Claude Code 的宿主自己从终端标题里看，Codex、Antigravity 的是会话里的程序说的 `TOPIC_REQ`）。
     /// 只在内存里：状态（STATUS）里有，变了告诉转接进程（`set_topic`）
     topic: String,
+    /// 用户给会话起的别名（`RENAME`）：也只在内存里，状态里有，变了告诉转接进程（`set_alias`）
+    alias: String,
+    /// 贴进来过几张图片（文件名里的序号）
+    pastes: u32,
 }
 
 fn push(q: &mut VecDeque<u8>, data: &[u8]) {
@@ -320,6 +326,8 @@ impl Host {
             ever_attached: false,
             born: now,
             topic: String::new(),
+            alias: String::new(),
+            pastes: 0,
         })
     }
 
@@ -336,6 +344,9 @@ impl Host {
             local: self.local.tty.is_some(),
             busy: false,
             topic: self.topic.clone(),
+            alias: self.alias.clone(),
+            rename: true,
+            image: local::takes_images(&self.meta.tool),
         }
     }
 
@@ -345,11 +356,46 @@ impl Host {
             return;
         }
         self.topic = topic;
-        let f = local::frame(local::TOPIC, self.topic.as_bytes());
+        self.tell_link(local::TOPIC, self.topic.clone().as_bytes());
+    }
+
+    /// 别名变了：记下，告诉转接进程（`ALIAS`，和内容简介一样）
+    fn set_alias(&mut self, alias: String) {
+        if alias == self.alias {
+            return;
+        }
+        self.alias = alias;
+        self.tell_link(local::ALIAS, self.alias.clone().as_bytes());
+    }
+
+    fn tell_link(&mut self, kind: u8, payload: &[u8]) {
+        let f = local::frame(kind, payload);
         let l = &mut self.link;
         if l.child.is_some() && l.out.len() + f.len() <= LINK_HIGH {
             push(&mut l.out, &f);
         }
+    }
+
+    /// 第 i 个接入方贴来的一张图片收齐了：存成文件（`local::save_paste`），把路径打进会话——程序开着括号粘贴（2004）时带上两头的标记，
+    /// Claude Code、Codex、Antigravity 就当是贴了一张图（和在这台机器上把图片拖进终端一样）。路径里有空格、引号这类字符时照 shell 的写法
+    /// 加上单引号（三种工具拆粘贴进来的路径都认）。回 `PASTED` 的那个字节
+    fn paste_image(&mut self, i: usize, data: &[u8]) -> u8 {
+        let Some(ext) = local::image_kind(data) else { return local::PASTE_KIND };
+        if !local::takes_images(&self.meta.tool) {
+            return local::PASTE_TOOL;
+        }
+        self.pastes += 1;
+        let Ok(file) = local::save_paste(&self.meta.sid, self.pastes, ext, data) else { return local::PASTE_SAVE };
+        let file = crate::py::text::sh_quote(&file);
+        let text = if self.modes.dec_on(2004) { format!("\x1b[200~{file}\x1b[201~") } else { file };
+        if self.input.len() + text.len() > INPUT_HIGH {
+            return local::PASTE_SAVE;
+        }
+        push(&mut self.input, text.as_bytes());
+        let who = Who::Viewer(self.viewers[i].id);
+        self.primary = who;
+        self.typed(who);
+        local::PASTE_OK
     }
 
     /// 主的那个接入方（查询、写剪贴板、认不出来的序列只发给它，收到的和直接运行时逐字节一样）：最近有输入的那个；
@@ -746,6 +792,7 @@ impl Host {
                         fill: false,
                         dead: false,
                         route: Route::default(),
+                        image: local::ImageIn::default(),
                     });
                 }
                 Err(_) => return,
@@ -859,6 +906,27 @@ impl Host {
                 local::TOPIC_REQ => {
                     if let Ok(s) = std::str::from_utf8(&payload) {
                         self.set_topic(local::topic_text(s));
+                    }
+                }
+                // 给会话起别名（`cca remote rename`、界面 App、别的机器上能操作的配对：转接那头只替它们转）：不用先说 HELLO，只看的说了
+                // 不算。回现在的别名
+                local::RENAME if !self.viewers[i].read_only => {
+                    if let Ok(s) = std::str::from_utf8(&payload) {
+                        self.set_alias(local::alias_text(s));
+                    }
+                    let f = local::frame(local::RENAMED, self.alias.as_bytes());
+                    push(&mut self.viewers[i].out, &f);
+                }
+                // 贴一张图片：说过 HELLO、能操作的才收；收齐了贴进会话（`paste_image`），回 PASTED
+                local::IMAGE if self.viewers[i].size.is_some() && !self.viewers[i].read_only => {
+                    let code = match self.viewers[i].image.feed(&payload) {
+                        Ok(None) => None,
+                        Ok(Some(img)) => Some(self.paste_image(i, &img)),
+                        Err(code) => Some(code),
+                    };
+                    if let Some(code) = code {
+                        let f = local::frame(local::PASTED, &[code]);
+                        push(&mut self.viewers[i].out, &f);
                     }
                 }
                 local::NOTIFY_REQ => {
@@ -1083,6 +1151,9 @@ impl Host {
     /// 收场：告诉各个接入方会话结束了、把还没写出去的写完（各等最多 1 秒）、还原终端、删掉 socket 和说明
     fn finish(mut self, code: i32) {
         self.meta.remove(&self.dir); // 先删：收场的这一会儿不再有人接进来
+        if self.pastes > 0 {
+            local::drop_pastes(&self.meta.sid); // 贴进来的图片：会话结束了就用不着了
+        }
         self.link_flush(); // 最后那一条通知（多半是「做完了」）也交给它；管道里已经有的关了以后它照样读得到
         drop(self.link.child.take()); // 管道关了：转接进程推完、告诉服务器会话结束了，把最后的输出转完自己退出（不等它）
                                       // 启动它的终端：只要还写得动就写完（直接运行时客户端也是等终端收完才退出的）；2 秒一个字节都写不进去才算了

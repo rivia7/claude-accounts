@@ -94,7 +94,15 @@ pub struct Tool {
     /// --json 的 quota_groups，没有 5 小时、本周这些窗口），每周用量每组各记一份（usage_weeks_groups；usage_weeks 是 null）
     pub has_usage: bool,
     pub has_cost: bool,
+    /// 远程启动的模板里另外设的（docs/dev/launch.md「模型、思考强度、快速模式」）：常用的模型（只是给人挑的：写别的也行，工具自己认）、
+    /// 思考强度的档位（参数照工具的写法拼：template.rs 的 `knob_args`）、有没有快速模式（Antigravity 1.5.22 没有：docs/dev/parity.md）
+    pub models: &'static [&'static str],
+    pub efforts: &'static [&'static str],
+    pub has_fast: bool,
 }
+
+/// 三种工具都认的思考强度（Claude Code 2.1.335 的 `--effort`、Codex 0.173 的 `model_reasoning_effort`、Antigravity 1.5.22 的 `--effort`）
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub const CLAUDE_SHARED: &[&str] = &[
     "projects",
@@ -312,6 +320,10 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: true,
             has_usage: true,
             has_cost: true,
+            // 别名（指向最新的那一代），也可以写完整的名字（claude-opus-5-5 这样）
+            models: &["fable", "opus", "sonnet", "haiku"],
+            efforts: EFFORTS,
+            has_fast: true,
         },
         Tool {
             kind: Kind::Codex,
@@ -355,6 +367,10 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: true,
             has_usage: true,
             has_cost: true,
+            // Codex 0.173 的模型表里列出来的（照它的先后）；/model 里看得到的都能写
+            models: &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"],
+            efforts: EFFORTS,
+            has_fast: true,
         },
         Tool {
             kind: Kind::Agy,
@@ -399,6 +415,17 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: false,
             has_usage: true,
             has_cost: true,
+            // 1.5.22 里有的几个（登录的方式不同，能用的也不同：agy models 看全部）
+            models: &[
+                "gemini-4-neon",
+                "gemini-4-hydrogen",
+                "gemini-4-carbon",
+                "gemini-4-argon",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+            ],
+            efforts: EFFORTS,
+            has_fast: false,
         },
     ]
 });

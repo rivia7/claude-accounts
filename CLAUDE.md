@@ -85,6 +85,7 @@
   - `notify.md` — Codex、agy 的「做完了 / 在等你」，在这台 Mac 上弹的：`_remote-hook`、`_agy-statusline`、`run_account` 的 `LAUNCH_ARGS`
   - `cost.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login.md` — Team 给的登录密码、登录时自动填：`cmd_login_page`、`team_password`
+  - `rename-paste.md` — 远程会话的别名、往会话里贴图片（`RENAME` / `IMAGE` 帧、App 和手机上的「重命名…」、粘贴图片）：`cmd_remote` 的 `rename)`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：

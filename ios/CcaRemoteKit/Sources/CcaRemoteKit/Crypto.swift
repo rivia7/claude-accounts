@@ -242,9 +242,18 @@ public struct SessionInfo: Sendable, Equatable {
     public let topic: String
     /// 内容简介最多几个字（辅助程序的 TOPIC_MAX）
     public static let topicMax = 80
+    /// 会话的别名（在电脑上 cca remote rename、Mac App 和这台手机上改的，宿主记着，变了再报一次说明）：一行、最多 aliasMax 个字；没起过、
+    /// 旧版的宿主不给是空的。列表、终端的标题先写它
+    public let alias: String
+    /// 这台手机改得了它的别名（宿主说的 rename：能操作的配对、cca 3.9.5 起的宿主）
+    public let canRename: Bool
+    /// 这台手机贴得了图片（宿主说的 image：能操作的配对、会话里的程序收图片——Claude Code、Codex、Antigravity 都收，cca 3.9.5 起的宿主）
+    public let canImage: Bool
+    /// 别名最多几个字（辅助程序的 ALIAS_MAX）
+    public static let aliasMax = 40
 
     public init(machine: String, tool: String, name: String, cwd: String, since: Double, viewOnly: Bool, aid: String = "", canEnd: Bool = false,
-                topic: String = "") {
+                topic: String = "", alias: String = "", canRename: Bool = false, canImage: Bool = false) {
         self.machine = machine
         self.tool = tool
         self.name = name
@@ -254,6 +263,9 @@ public struct SessionInfo: Sendable, Equatable {
         self.aid = aid
         self.canEnd = canEnd && !viewOnly
         self.topic = topic
+        self.alias = alias
+        self.canRename = canRename && !viewOnly
+        self.canImage = canImage && !viewOnly
     }
 }
 
@@ -266,9 +278,11 @@ func dirOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Sessio
     guard let pt = unseal("cca-remote-dir", keys, [pid, sid], blob), let j = parsed(pt), jsonInt(j["v"]) == 1 else { return nil }
     let since = jsonNumber(j["since"]).flatMap { $0.isFinite ? $0 : nil } ?? 0
     let aid = (j["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? ""
-    // 内容简介：换行、几个空白并成一个空格（宿主那边也这样做过；别的宿主送来的照样整理）
-    let topic = (j["topic"] as? String).map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    // 内容简介、别名：换行、几个空白并成一个空格（宿主那边也这样做过；别的宿主送来的照样整理）
+    let line = { (v: Any?) in (v as? String).map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") } }
+    let topic = line(j["topic"])
     return SessionInfo(machine: clean(j["machine"], 48), tool: clean(j["tool"], 16), name: clean(j["name"], 48), cwd: clean(j["cwd"], 200),
                        since: since, viewOnly: j["access"] as? String == "view", aid: aid, canEnd: jsonBool(j["end"]) == true,
-                       topic: clean(topic, SessionInfo.topicMax))
+                       topic: clean(topic, SessionInfo.topicMax), alias: clean(line(j["alias"]), SessionInfo.aliasMax),
+                       canRename: jsonBool(j["rename"]) == true, canImage: jsonBool(j["image"]) == true)
 }

@@ -145,7 +145,7 @@ struct TerminalPane: View {
             TerminalStatusBar(session: session)
             TerminalHost(session: session, autofocus: focused, onFocus: { model.focus(session) })
                 .background(Color(uiColor: TerminalSurface.background))
-                .accessibilityLabel("终端：" + Texts.sessionTitle(session.session))
+                .accessibilityLabel("终端：" + Texts.sessionName(session.session))
         }
         .background(Color(uiColor: TerminalSurface.background))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -166,7 +166,7 @@ struct TerminalPane: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         StatusDot(kind: session.dot)
-                        Text(Texts.sessionTitle(session.session)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(Texts.sessionName(session.session)).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if session.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
                     }
                     Text(Texts.terminalPlace(session, demo: model.isDemo)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)

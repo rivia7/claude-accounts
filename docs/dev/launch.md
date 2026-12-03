@@ -42,9 +42,10 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 
 ## 模板（`cca remote template`）
 
-- 存在 `~/.cca/remote/templates.json`（600，改之前拿 `Lock`）：`{"v":1,"templates":[{"id","name","tool","dir","args","at"}]}`。
+- 存在 `~/.cca/remote/templates.json`（600，改之前拿 `Lock`）：`{"v":1,"templates":[{"id","name","tool","dir","args","at","model"?,"effort"?,"fast"?}]}`
+  （后三项 3.9.5 起、设了才有，下面「模型、思考强度、快速模式」）。
   `id` 是 8 个小写十六进制字符；`dir` 是绝对路径，要已经在。账号不在模板里（起的时候挑）：3.7.9 及以前的模板带着的 `account`、3.7.12～3.9.0 的带着的 `team` 读的时候不理、存的时候不再写
-- 辅助程序 `cli/src/cmd/remote/template.rs`（`remote-template list [--json | --team 编号] | add 名字 工具 文件夹 [--replace 编号] (-- 参数… | --args-line 一行) | rm 名字或编号`，
+- 辅助程序 `cli/src/cmd/remote/template.rs`（`remote-template list [--json | --team 编号] | add 名字 工具 文件夹 [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] (-- 参数… | --args-line 一行) | rm 名字或编号`，
   照位置认：名字、参数那一行本身是 `--` 也认得对；`--replace`（还有旧版的 App 给的 `--team`：认得、不理）在参数前面，先后都行）；bash 的 `remote_template`：`cca remote template [list [--json]]`、
   `add [--name][--tool][--dir][--replace 编号] [-- 参数… | --args-line 一行参数]`（没写的在终端里 `ask`，界面 App 都给全；3.7.9 及以前的 App 还会给 `--account`、3.7.12～3.9.0 的还会给 `--team`：认得、不理）、`rm 名字或编号`。
   `add` 的 stdout 是 `编号<TAB>名字`（存好以后才说）；终端里的 `list` 一行是 `编号  名字  工具  文件夹  参数`
@@ -57,7 +58,34 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   `no_relay`（这个工具的账号的会话都不经哪个 Team 的服务器）。3.7.12～3.9.0 还有 `no_team`。
   `list --json` 给界面 App（PROTOCOL 9.4）：`templates[]` 多 `args_line`、`line`、`digest`、`problem`，`team`、`team_name` 和顶上的 `teams` 总是 null（3.7.12～3.9.0 的 App 照它当模板没有归属），`launcher` 是 `{running, templates, peers}`；
   给 3.7.9 及以前的 App 的 `account` 是空字符串、`account_key`、`account_name` 是 null（它当这个模板的账号没了：改模板时要先选一个账号才存得了，选的 cca 不理）
-- 摘要 `digest`：`hex(SHA256(紧凑 JSON [工具, 文件夹, 参数数组]))` 的前 16 个字符（名字不算：改名不算改过；3.7.9 及以前账号也算在里面）
+- 摘要 `digest`：`hex(SHA256(紧凑 JSON [工具, 文件夹, 参数数组]))` 的前 16 个字符（名字不算：改名不算改过；3.7.9 及以前账号也算在里面）；
+  另外设了模型、思考强度、快速模式的，数组多第 4 项 `{"model","effort","fast"}`（只放设了的，照这个先后）：没设的模板摘要和以前一样，升级后不用重新挑
+
+## 模型、思考强度、快速模式
+
+2026-12-03 维护者要的「新建会话模版支持设置默认模型和思考强度和快速模式」。模板可以另外设这三样（都可以不设：不设的照工具自己的设置——
+用户的设置文件、上次 `/model` 选的）。存在模板里（`model`、`effort`、`fast`），起会话时放在 `--` 后面、模板的参数前面（`Template::knob_args`）：
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| 模型 | `--model 名字` | `-m 名字` | `--model 名字` |
+| 思考强度 | `--effort 档` | `-c model_reasoning_effort="档"` | `--effort 档` |
+| 快速模式 | `--fast-mode on\|off` | `-c service_tier="priority"`（开）/ `"default"`（关） | 没有（`unsupported`，parity.md） |
+
+- 几档思考强度三种工具都是 `low`、`medium`、`high`、`xhigh`、`max`（`EFFORTS`；Claude Code 2.1.335 的 `--effort`、Codex 0.173 的 `model_reasoning_effort`、
+  Antigravity 1.5.22 的 `--effort`）。工具的差异在 `Tool` 的 `models`（弹层里给的建议，照各工具 `/model` 列的先后，静态的：模型名换得勤，填别的也行）、
+  `efforts`、`has_fast`；`list --json` 的 `choices` 原样给 App（PROTOCOL 9.4）
+- 存之前查（`knobs_of`）：模型 1～64 个字、前后没有空白、不以 `-` 开头（不然会被当成选项）、不带控制字符和看不见的排版字符（`model_ok`）；思考强度是那几档之一；
+  快速模式只给有它的工具、值是 `on` / `off`；参数里已经写了同一样（`args_knobs`：Claude Code、Antigravity 的 `--model`、`--effort`、`--fast-mode`，
+  单横线、`=值` 也算；Codex 的 `-m`、`--model`，`-c` / `--config` 后面的 `model`、`model_reasoning_effort`、`service_tier`）说「参数里已经设了…」：
+  两处都写了不知道哪个算（工具自己是后面的盖前面的）。`--` 后面的不看。值是空的等于没给；`--replace` 整个换掉，没给的就是不设
+- 读的时候（`row_of`）照样查：一项不对整个模板丢掉（和别的字段一样：文件被人改坏了，不能起一个和看到的不一样的会话）；`null` 当没设
+- 给人看的一句（`knobs_text`：`模型 opus · 思考强度 high · 快速模式 开`）：终端里 `cca remote template` 一行的最后、`cca remote launch` 列的模板、
+  Mac App 模板那一行和别的机器上的模板（`Texts.templateKnobs`）、iPhone 的「新建会话」里模板那一行（`Texts.templateKnobs`）
+- 启动器的说明里模板那一行多 `mo`、`ef`、`fa`（设了才有，server/README.md「启动器」）：手机、别的电脑照它写给人看；起的时候启动器用的是自己的模板，
+  对方给不了、改不了（摘要对不上就不起）
+- 界面：Mac App 的模板弹层有 `choices` 时给三项（模型一行字 + 建议的菜单、思考强度、快速模式；PROTOCOL 9.4）；iPhone 上不改模板（模板只在电脑上改），
+  只在挑模板时看到这一句
 
 ## 模板不分 Team
 
@@ -126,7 +154,8 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 
 ## 起的会话
 
-- `remote-host --headless --sid 编号 --size 列x行 工具 账号键 名字 -- cca [codex|agy] @账号键 -- 模板的参数… [开场白]`（`spawn_session`；开场白：claude、codex 是
+- `remote-host --headless --sid 编号 --size 列x行 工具 账号键 名字 -- cca [codex|agy] @账号键 -- [模型、思考强度、快速模式的参数…] 模板的参数… [开场白]`（`spawn_session`；
+  另外设的那几样见上面「模型、思考强度、快速模式」；开场白：claude、codex 是
   `-- 开场白`，agy 是 `--prompt-interactive=开场白`），当前目录是模板的文件夹，
   自己一个会话（setsid），标准输入输出是 /dev/null
 - 环境只带 `KEEP_ENV`：`HOME USER LOGNAME PATH LANG LC_ALL LC_CTYPE TMPDIR SHELL SSH_AUTH_SOCK __CF_USER_TEXT_ENCODING CCA_HOME CCA_HELPER CCA_KEYSTORE TZ CCA_HEADLESS_LINGER CCA_HEADLESS_IDLE`，
@@ -262,13 +291,21 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   `remote_list_launch.json`）、打开要同意（终端、App；配对过的电脑也问，同意的范围是它的配对编号）、LaunchAgent 的内容和装卸（假的 launchctl 的用户域：照 `ProgramArguments` 真的起后台进程，`bootout` 停掉）、
   改别的配对时不重写 LaunchAgent（keep）、打开时内容变了才换、改成只看 / 取消配对时卸掉；12：`cca restore` 卸掉 LaunchAgent（确认清单里说一句）。
   `-- 开场白` 里提到 `--settings` 不算（3 节第三方 API 账号那几条）。Linux 的 crontab 那一支只在代码里（`tests/linux.sh` 没测）
-- App：`macos/Tests/ContractTests/RemoteLaunchTests.swift`（模板的弹层：不选 Team、存的时候不带 `--team`，3.7.12～3.9.0 的 cca 给的 `teams`、`no_team` 照样读；`remoteLaunchGuestTests`：「新建会话…」的弹层、挑账号、起不成、起好了接入、还没登记好、旧版的那台机器不挑账号；3.7.6 的 cca 没有 `remote_launch_machines`）；iOS：`ios/Tests/KitTests` 的 `launch`、模拟器里的演示模式（`-screen launch`：挑账号的那一节）
+- 模型、思考强度、快速模式：单元 `template.rs` 的 `knobs_go_into_the_digest_and_the_args`（没设的摘要不变、三种工具的参数）、`knobs_in_add`（不对的、和参数重复的、Antigravity 的快速模式），
+  `far.rs` 的 `launcher_docs_from_the_other_side`（`mo`、`ef`、`fa` 清理）；`tests/remote_launch.rs` 的 `an_agy_template_takes_the_line_as_an_option`（说明里的 `ef`、没设的不放，
+  客户端收到的 `--effort` 在模板的参数前面）；`tests/ios_kit.rs` 的 `against_the_spec`（`mo` 里的控制字符、太长）、`a_phone_launches_a_session`（`--effort high --fast on`：
+  ccaguest 列出来的 `mo`、`ef`、`fa`，客户端收到 `--effort high --fast-mode on --model opus`）；回归 11b3c（`--replace` 带 `--effort --fast`、终端里那一行的最后、
+  `--json` 的 `model`、`effort`、`fast` 和 `choices`、不对的三种说原因不存）
+- App：`macos/Tests/ContractTests/RemoteLaunchTests.swift`（模板的弹层：不选 Team、存的时候不带 `--team`，3.7.12～3.9.0 的 cca 给的 `teams`、`no_team` 照样读；模型这几项：命令带 `--model --effort --fast`、
+  `choices` 和三项的解码、没有 `choices` 的旧 cca、那一行的说明、`remoteTemplateDraftTests` 换工具时清掉的；`remoteLaunchGuestTests`：「新建会话…」的弹层、挑账号、起不成、起好了接入、还没登记好、旧版的那台机器不挑账号；3.7.6 的 cca 没有 `remote_launch_machines`）；iOS：`ios/Tests/KitTests` 的 `launch`、模拟器里的演示模式（`-screen launch`：挑账号的那一节）
 
 ## 没验证的
 
 - 真的 LaunchAgent：登录以后起不起来、launchd 给的环境里找不找得到 claude / codex / agy（PATH 是装的时候的）、从 LaunchAgent 起的进程读不读得了钥匙串里配对的密钥
 - 真机上起会话；TestFlight 还没传带这一页的构建
 - 两台真的电脑之间（真的 Team 服务器、真的 LaunchAgent）用 `cca remote launch`、Mac 上的 App 起会话；App 里「新建会话…」的弹层只在契约测试里走过，没人点过
+- 模型、思考强度、快速模式（3.9.5）：三种工具认这几个参数是照它们的 `--help` 和程序里的字查的（Claude Code 2.1.335、Codex 0.173、Antigravity 1.5.22），
+  没用真的账号起过一个带着它们的会话；Mac App 弹层里的三项只在契约测试里走过、截图模式里看过（`remote-template`），没人点过
 - 挑账号：真机上的「用哪个账号」、两台真的电脑之间 `--account`；新的 App 对着 3.7.9 及以前的那台机器（不挑账号）只在契约测试、ccaguest 里走过
 - 手机上结束会话：真机上点「结束会话」（模拟器里演示模式走过、ccaguest 对着真的 cca 走过）；网页端不给结束（`server/web/core.js` 不认 `end`）
 - 模板不分 Team：两个 Team 的服务器上配对的两台真的设备都看得到同一个模板，只在 `what_changed_on_the_host`（真的服务器）里走过

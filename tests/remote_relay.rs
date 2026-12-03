@@ -19,7 +19,9 @@ use kit::py::splitlines;
 use kit::relay::{self, connect, ctl, dial, frame, read_all, read_ctl, read_exact, read_line, recv, sendall};
 use kit::relay::{cols, has, matches, named_like, names, only, parsed, rows_of, secs, walk};
 use kit::relay::{Base, Popen, Reader, RelayOpts, RelayServer, SpecPeer};
-use kit::relay::{DETACH, EXIT, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, HELLO, INPUT, OUTPUT, RESIZE};
+use kit::relay::{
+    DETACH, EXIT, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, HELLO, IMAGE, INPUT, OUTPUT, PASTED, RENAME, RENAMED, RESIZE,
+};
 use kit::term::{self, Term};
 use kit::{case, crypto, list, obj, spec};
 use std::cell::RefCell;
@@ -47,6 +49,7 @@ pub const MODULE: Module = Module {
         case!(codex_waits_are_told_when_codex_stops),
         case!(what_the_other_side_may_do),
         case!(the_other_implementation_and_what_the_host_enforces),
+        case!(renames_and_images_from_the_other_machine),
         case!(a_phone_takes_the_size_when_it_attaches),
         case!(the_link_process_is_killed),
         case!(the_server_restarts_and_the_session_ends_meanwhile),
@@ -1258,6 +1261,147 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     assert_eq!(h.wait(), 3);
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 3>"));
     assert_eq!(r.kinds, BTreeSet::from([OUTPUT, EXIT]));
+}
+
+/// dir 里的文件名（没有这个目录：空的）
+fn pastes(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|it| it.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// 改名、贴图片（server/README.md「两头之间的通道」的 RENAME、IMAGE；docs/dev/remote.md「会话的别名」「贴图片」）：laptop 上 `cca remote rename`
+/// 改 box 上的会话的别名，box 的列表马上照它，laptop 的等转接进程再报一次说明，服务器看不到它；照文档另写的接入方改名、贴图片：宿主存进
+/// ~/.cca/remote/paste/（只有自己能读）、把路径当成粘贴敲给会话里的程序（开着括号粘贴时带上标记），回 PASTED；不是图片、太大的不贴、说原因。
+/// 只让看的配对：说明里没有 rename、image，硬发了也不转，改不了名、贴不了。会话结束时贴来的图片删掉
+fn renames_and_images_from_the_other_machine(t: &mut Ctx) {
+    let (fx, a, b, asked) = client_fx(t);
+    let other = fx.device("other");
+    fx.machines(&[&a, &b, &other]);
+    pair(&a, &b);
+    let mut h = session(&a);
+    let row = asked.listed(&b, "laptop 列出 box 上的会话").remove(0);
+    let sid = row[..8].to_string();
+    let local_of = |key: &str| only(&parsed(&a.ok(&["remote-list", "--json", "--local"]))["sessions"])[key].clone();
+    assert_eq!(
+        (local_of("alias"), local_of("can_rename"), local_of("can_image")),
+        (Value::Null, Value::from(true), Value::from(true)),
+        "Claude Code 的会话：认改名、收图片"
+    );
+
+    // laptop 改名：经服务器接上宿主说一句（不用先 HELLO），stdout 是改好的别名（清理过：空白并成一个、去掉控制字符）
+    let r = b.run(&["remote-rename", &sid, "部署\t脚本\x1b"]);
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "部署 脚本\n", ""));
+    assert_eq!(local_of("alias"), Value::from("部署 脚本"), "box 上马上有");
+    assert!(a.run(&["remote-list", "--local"]).out.starts_with(&format!("{sid}  「部署 脚本」  claude  alice  ")));
+    let far =
+        wait_for("laptop 看到会话的别名", secs(30), || asked.far(&b).into_iter().find(|r| r.contains("「部署 脚本」")));
+    assert!(far.starts_with(&format!("{sid}  「部署 脚本」  claude  alice  ~/work  ")), "{far:?}");
+    let doc = parsed(&b.ok(&["remote-list", "--json"]));
+    assert_eq!(cols(only(&doc["sessions"]), &["alias", "can_rename", "can_image"]), list!["部署 脚本", true, true]);
+    assert!(!has(&fx.sniff.snapshot(), "部署 脚本"), "服务器看不到别名（封在说明里）");
+    // box 上去掉别名；没有这个会话的：退出码 65
+    let r = a.run(&["remote-rename", &sid, ""]);
+    assert_eq!((r.code, r.out.as_str()), (0, "\n"));
+    assert_eq!(local_of("alias"), Value::Null);
+    assert_eq!(b.run(&["remote-rename", "ffff0000", "x"]).code, 65);
+
+    // 照文档另写的接入方（能操作）：说明里有 rename、image
+    let mut peer = SpecPeer::new(&fx, &other);
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show"]));
+    let line = p.out_line();
+    peer.join(line.split_whitespace().nth(1).expect("配对码"));
+    assert_eq!(p.communicate(secs(60)).0, 0);
+    let found = wait_for("会话的说明", secs(30), || Some(peer.sessions()).filter(|found| !found.is_empty()));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let s = &found[0];
+    assert_eq!(cols(s, &["access", "rename", "image"]), list!["control", true, true]);
+    let full = s["sid"].str().to_string();
+    let (sock, ch) = peer.attach(&full);
+    let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(RENAME, "从另一份实现改的".as_bytes()));
+    assert_eq!(r.frame_of(RENAMED), "从另一份实现改的".as_bytes(), "HELLO 以前也认");
+    assert_eq!(local_of("alias"), Value::from("从另一份实现改的"));
+    r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24]));
+    r.until(|out| has(out, "<ready 24 80"));
+    // 贴图片：拆成几帧发；宿主存好、把路径敲给程序（这里先敲了 say，回车以后程序把那一行说回来）
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 3000][..]].concat();
+    r.send(&frame(INPUT, b"say "));
+    for f in relay::image_frames(&png, 1024) {
+        r.send(&f);
+    }
+    assert_eq!(r.frame_of(PASTED), [0], "贴上了");
+    r.send(&frame(INPUT, b"\n"));
+    let paste_dir = a.cca.join("remote/paste");
+    let said = regex::bytes::Regex::new(r"<(/[^>\x1b]+)>").expect("正则");
+    let out = r.until(|out| has(out, ".png>")).to_vec();
+    let path = said
+        .captures_iter(&out)
+        .map(|c| String::from_utf8_lossy(&c[1]).to_string())
+        .find(|p| p.contains("/remote/paste/"))
+        .expect("程序说回来的图片路径");
+    assert!(
+        path.starts_with(paste_dir.to_str().expect("UTF-8 的路径")) && path.ends_with("-1.png") && path.contains(&full[..12]),
+        "{path}"
+    );
+    assert_eq!(fsx::read(&path), png);
+    assert_eq!(fsx::mode(&path) & 0o777, 0o600);
+    assert_eq!(fsx::mode(&paste_dir) & 0o777, 0o700);
+    // 程序开着括号粘贴：路径前后带上标记（Claude Code、Codex 照它认出是粘贴进来的路径）
+    r.send(&frame(INPUT, b"alt\n"));
+    r.until(|out| has(out, "<alt>"));
+    r.send(&frame(INPUT, b"say "));
+    for f in relay::image_frames(&png, 64 * 1024) {
+        r.send(&f);
+    }
+    assert_eq!(r.frame_of(PASTED), [0]);
+    r.send(&frame(INPUT, b"\n"));
+    r.until(|out| has(out, "-2.png\x1b[201~>"));
+    assert!(has(&r.out, "<\x1b[200~/"), "{:?}", String::from_utf8_lossy(&r.out[r.out.len().saturating_sub(300)..]));
+    // 不是认得的图片、太大的、半截又从别处开始的：不贴，说原因（不敲东西给程序）
+    h.expect(r"-2\.png");
+    let mark = h.mark();
+    r.send(&relay::image_frames(b"just some text", 1024)[0]);
+    assert_eq!(r.frame_of(PASTED), [2]);
+    r.send(&frame(IMAGE, &[&((10u32 << 20) + 1).to_be_bytes()[..], &[0, 0, 0, 0], &png[..100]].concat()));
+    assert_eq!(r.frame_of(PASTED), [1]);
+    r.send(&frame(IMAGE, &[&10000u32.to_be_bytes()[..], &[0, 0, 0, 0], &png[..100]].concat()));
+    r.send(&frame(IMAGE, &[&10000u32.to_be_bytes()[..], &[0, 0, 0, 7], &png[..100]].concat()));
+    assert_eq!(r.frame_of(PASTED), [4]);
+    r.send(&frame(INPUT, b"say after-bad-images\n"));
+    h.expect("<after-bad-images>");
+    assert!(!has(&h.out()[mark..], "/remote/paste/"));
+    assert_eq!(pastes(&paste_dir).len(), 2, "存下的只有贴上的那两张");
+    drop(r);
+
+    // 只让看：说明里没有 rename、image；硬发了也不转（宿主没回话，别名不变，不敲东西）
+    a.ok(&["remote-allow", "other", "view"]);
+    let s = wait_for("说明里改成只看", secs(30), || peer.sessions().into_iter().find(|s| s["access"].str() == "view"));
+    assert!(s.get("rename").is_none() && s.get("image").is_none(), "{s}");
+    let (sock, ch) = peer.attach(&full);
+    let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(RENAME, b"view-only"));
+    r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24]));
+    for f in relay::image_frames(&png, 1024) {
+        r.send(&f);
+    }
+    let mark = h.mark();
+    h.send("say host-typed\n");
+    r.until(|out| has(out, "<host-typed>"));
+    h.expect_since("<host-typed>", mark);
+    assert_eq!(r.kinds, BTreeSet::from([OUTPUT]), "没有 RENAMED、PASTED");
+    assert_eq!(local_of("alias"), Value::from("从另一份实现改的"));
+    assert_eq!(pastes(&paste_dir).len(), 2);
+    drop(r);
+    let r = b.run(&["remote-rename", &sid, "x"]);
+    assert_eq!(r.code, 0, "laptop 照旧能操作：{}", r.err);
+
+    // 会话结束：贴来的图片删掉
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
+    assert_eq!(pastes(&paste_dir), Vec::<String>::new());
 }
 
 /// 能缩放的接入方（HELLO 的标志 4：iOS 上的 App，会话比它的屏幕大时缩小了画）：一接上就照它排（和它打了字一样），会话多大宿主告诉它

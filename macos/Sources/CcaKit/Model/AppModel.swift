@@ -2110,6 +2110,8 @@ final class AppModel {
     var remoteFullScreenShown: Bool { remoteFullScreen && canRemoteFullScreen }
     /// cca 的接入端认得「照这个终端排」（`hello.remote_fill`，PROTOCOL 9.3；3.9.2 及以前没有）
     var remoteFillAvailable: Bool { hello?.remoteFill == 1 }
+    /// cca 的接入端认得 App 贴来的图片（`hello.remote_image`，PROTOCOL 9.3；3.9.4 及以前没有）
+    var remoteImageAvailable: Bool { hello?.remoteImage == 1 }
     /// App 在前台（`becameActive` / `resignedActive`）
     private(set) var appActive = true {
         didSet { syncRemoteFill() }
@@ -2191,6 +2193,18 @@ final class AppModel {
     func endRemote(_ session: RemoteSession) {
         guard remoteEndAvailable, session.isLocal else { return }
         runRemote(.remoteEnd(session: session.id), failureTitle: "结束会话失败")
+    }
+
+    /// cca 能给会话起别名（`hello.remote_rename`；旧版 cca 没有：不给「重命名…」）
+    var remoteRenameAvailable: Bool { remoteAvailable && hello?.remoteRename == 1 }
+
+    /// 给一个会话起别名（空的是去掉）：这台 Mac 上的、别的机器上能操作的（`can_rename`）都行。别名记在会话的宿主那里，各处（别的机器、
+    /// 手机、终端里的 `cca remote list`）都照它显示，会话结束就没了。cca 清理（一行、最多 40 个字），改好了再查一次列表
+    func renameRemote(_ session: RemoteSession, alias: String) {
+        guard remoteRenameAvailable, session.canRename else { return }
+        let clean = Texts.plainLine(alias, max: RemoteSession.aliasMax)
+        guard clean != (session.alias ?? "") else { return }
+        runRemote(.remoteRename(session: session.id, alias: clean), failureTitle: "改名失败")
     }
 
     /// 开关、对方能做什么、取消配对、结束会话（只有它 cca 要先问同意，走平时的重跑流程）：做完显示 cca 说的那句话，再查一次
@@ -2321,9 +2335,11 @@ final class AppModel {
         let tools = remoteTemplateTools
         let d: RemoteTemplateDraft
         if let t {
-            // 工具没启用了：换成能选的
+            // 工具没启用了：换成能选的（另外设的模型这些是原来那个工具的，不带过去）
             let tool = t.tool.flatMap { tools.contains($0) ? $0 : nil }
-            d = RemoteTemplateDraft(original: t, name: t.name, tool: tool ?? tools.first ?? .claude, dir: t.dir, args: t.argsLine)
+            d = tool == nil ? RemoteTemplateDraft(original: t, name: t.name, tool: tools.first ?? .claude, dir: t.dir, args: t.argsLine)
+                : RemoteTemplateDraft(original: t, name: t.name, tool: tool ?? .claude, dir: t.dir, args: t.argsLine, model: t.model ?? "",
+                                      effort: t.effort, fast: t.fast)
         } else {
             let tool = tools.contains(self.tool) ? self.tool : tools.first ?? .claude
             d = RemoteTemplateDraft(original: nil, name: "", tool: tool, dir: sessionDirectories.first ?? "", args: "")
@@ -2331,11 +2347,13 @@ final class AppModel {
         present(.remoteTemplate(d))
     }
 
-    /// 弹层里换了工具
+    /// 弹层里换了工具（模型清掉，思考强度、快速模式新的工具没有的不设）
     func setRemoteTemplateTool(_ d: RemoteTemplateDraft, _ tool: ToolID) {
-        guard d.tool != tool else { return }
-        d.tool = tool
+        d.switchTool(tool, choices: remoteTemplateChoices(tool))
     }
+
+    /// 这个工具在模板里能另外设的（模型、思考强度、快速模式）；cca 是旧版（模板的文档里没有 `choices`）时是 nil：弹层里不给这几项
+    func remoteTemplateChoices(_ tool: ToolID) -> RemoteTemplateChoices? { remoteTemplates.doc?.choices(tool) }
 
     /// 选模板的文件夹（面板从现在填的、最近用的文件夹开始）
     func chooseRemoteTemplateDirectory(_ d: RemoteTemplateDraft) {
@@ -2346,14 +2364,18 @@ final class AppModel {
         }
     }
 
-    /// 存好弹层里的模板（`cca remote template add … [--replace <编号>] --args-line <参数那一行>`）。参数那一行原样交给 cca 拆；
-    /// cca 说不行（拆不开、校验不过）时把原因写在弹层里，接着改；存好了关掉弹层、说一句、再查一次列表和模板
+    /// 存好弹层里的模板（`cca remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on|off] --args-line <参数那一行>`）。
+    /// 参数那一行原样交给 cca 拆；cca 说不行（拆不开、校验不过）时把原因写在弹层里，接着改；存好了关掉弹层、说一句、再查一次列表和模板。
+    /// 模型这几项只在 cca 给了这个工具的 `choices` 时给（旧版 cca 不认）
     func saveRemoteTemplate(_ d: RemoteTemplateDraft) {
         guard phase == .ready, remoteLaunchAvailable, let client, d.canSave else { return }
         d.error = nil
         d.saving = true
+        let knobs = remoteTemplateChoices(d.tool)
         let command = CcaCommand.remoteTemplateSave(name: d.name.trimmingCharacters(in: .whitespacesAndNewlines), tool: d.tool,
-                                                    dir: d.dir, argsLine: d.args, replace: d.original?.id)
+                                                    dir: d.dir, argsLine: d.args, replace: d.original?.id,
+                                                    model: knobs == nil ? nil : d.modelToSave, effort: knobs == nil ? nil : d.effort,
+                                                    fast: knobs?.fast == true ? d.fast : nil)
         let prompter = hooks.prompter
         Task { [weak self] in
             let r = await client.execute(command, prompter: prompter)
@@ -2453,7 +2475,7 @@ final class AppModel {
             showToast("最多同时打开 \(AppModel.remoteTerminalLimit) 个终端：请先关闭一个再接入", .warning)
             return
         }
-        let t = RemoteTerminal(session: session, readOnly: viewing, fills: remoteFillAvailable) { [weak self] arguments, cols, rows, onEvent in
+        let t = RemoteTerminal(session: session, readOnly: viewing, fills: remoteFillAvailable, images: remoteImageAvailable) { [weak self] arguments, cols, rows, onEvent in
             self?.remoteLaunchSize = (cols, rows)   // 在别的机器上新起的会话照这个大小起
             return try client.startTerminal(arguments, cols: cols, rows: rows, onEvent: onEvent)
         }
@@ -2501,6 +2523,11 @@ final class AppModel {
         remoteOrder.record(g)
         guard !isFixtureMode else { return }
         defaults.set(remoteOrder.stored, forKey: Prefs.remoteOrder)
+    }
+
+    /// 这个终端接着的会话在最近一次查到的列表里的样子（别名、内容简介会变）；列表里已经没有了的用接入时的
+    func remoteSessionNow(_ terminal: RemoteTerminal) -> RemoteSession {
+        remote.doc?.session(terminal.session.id) ?? terminal.session
     }
 
     /// 换到一个开着的终端（别的照样接着）

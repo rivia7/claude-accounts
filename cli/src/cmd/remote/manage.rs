@@ -47,8 +47,8 @@ pub fn cmd_remote_set(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// 列表里的一行：编号的前 8 位、工具、账号、文件夹、几点开始的、现在谁接着、这次花了多少（`hosted_usd`，有才写）；会话走哪个 Team 的
-/// 服务器中转时带上它的名字；最后是会话的内容简介（`topic_tail`，有才写）
+/// 列表里的一行：编号的前 8 位、用户起的别名（有才写）、工具、账号、文件夹、几点开始的、现在谁接着、这次花了多少（`hosted_usd`，有才写）；
+/// 会话走哪个 Team 的服务器中转时带上它的名字；最后是会话的内容简介（`topic_tail`，有才写）
 pub fn row(s: &Status) -> String {
     let team = relay::session_hub(&s.meta.tool, &s.meta.key).map(|k| format!("  「{}」", relay::team_name(k))).unwrap_or_default();
     let cwd = home_tilde(&s.meta.cwd);
@@ -61,8 +61,9 @@ pub fn row(s: &Status) -> String {
     };
     let usd = hosted_usd(s).map(|u| format!("  本次 {}", crate::cmd::cost::fmt::money(u))).unwrap_or_default();
     format!(
-        "{}  {}  {}  {}  {} 开始  {}{}{}{}",
+        "{}  {}{}  {}  {}  {} 开始  {}{}{}{}",
         &s.meta.sid[..8],
+        far::alias_head(&s.alias),
         s.meta.tool,
         s.meta.name,
         cwd,
@@ -299,6 +300,10 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
             }
             // topic：会话的内容简介（会话的标题；不知道、宿主是旧版的是 null）
             entry.set("topic", topic_v(&s.topic));
+            // alias：用户给会话起的别名（没起、宿主是旧版的是 null）；can_rename、can_image：宿主认改名、收图片（旧版的宿主不认）
+            entry.set("alias", topic_v(&s.alias));
+            entry.set("can_rename", s.rename);
+            entry.set("can_image", s.image);
             sessions.push(entry);
         }
     }
@@ -374,11 +379,12 @@ pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
         "since_epoch" => if f.since > 0.0 { V::from(f.since) } else { V::None }, "viewers" => f.viewers,
         "local_terminal" => V::None,
         "state" => far_state(f.online, f.busy), "access" => if f.view_only { "view" } else { "control" },
-        "team" => team, "topic" => topic_v(&f.topic)
+        "team" => team, "topic" => topic_v(&f.topic), "alias" => topic_v(&f.alias), "can_rename" => f.rename,
+        "can_image" => f.image
     }
 }
 
-/// 内容简介在给界面 App 的文档里：没有是 null
+/// 内容简介、别名在给界面 App 的文档里：没有是 null
 fn topic_v(topic: &str) -> V {
     if topic.is_empty() {
         V::None
@@ -395,7 +401,11 @@ fn launcher_entry(l: &far::FarLauncher, all: &[peers::Peer]) -> Dict {
         templates.push(dict! {
             "id" => t.id.as_str(), "digest" => t.digest.as_str(), "name" => t.name.as_str(), "tool" => t.tool.as_str(),
             "account" => t.account.as_str(), "host_account" => t.host_account.as_str(), "dir" => t.dir.as_str(),
-            "args" => t.args.as_str(), "line" => t.line
+            "args" => t.args.as_str(), "line" => t.line,
+            // 那台机器上另外设的模型、思考强度、快速模式（3.9.5 起）：没设的、旧版的 cca 写的是 null
+            "model" => Some(&*t.model).filter(|m| !m.is_empty()).map_or(V::None, V::from),
+            "effort" => Some(&*t.effort).filter(|e| !e.is_empty()).map_or(V::None, V::from),
+            "fast" => t.fast.map_or(V::None, V::from)
         });
     }
     // accounts：起会话时能挑的账号（3.7.10 起）；那台机器上的 cca 是旧版（模板用它自己的账号）时是 null

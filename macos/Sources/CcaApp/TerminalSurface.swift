@@ -1,5 +1,6 @@
 import AppKit
 import SwiftTerm
+import UniformTypeIdentifiers
 
 // 这个文件是 App 里唯一 import SwiftTerm 的地方（它有自己的 Color、Terminal 等名字，别的文件不用知道）。
 // SwiftTerm 的来历、怎么编、怎么更新见 macos/Vendor/SwiftTerm/README.md。
@@ -11,6 +12,8 @@ import SwiftTerm
 /// 内容来自别的机器，不让它动这台 Mac：图形协议（Kitty、sixel）在编 SwiftTerm 的时候就去掉了（macos/build.sh），这里再关掉 iTerm2 的
 /// 内联图片和文件（OSC 1337）、不说自己支持 sixel；链接只开 http / https；剪贴板只在用户正看着这块终端时才写、不给读；不响铃。
 /// 用户自己的操作照终端的习惯来（PROTOCOL 9.3）：用鼠标选中的字马上放进剪贴板（选中即复制），右键粘贴（只看的、没在运行的不粘）。
+/// 剪贴板里是图片（截图、拷的图片、在访达里拷的一个图片文件）时 ⌘V、右键粘贴贴的是图片，拖进来的一个图片文件也是（`RemoteTerminal.pasteImage`：
+/// 会话里的程序收到一个图片文件的路径，当成贴进来的图片）；拖进来的别的文件照「终端」的习惯敲进它们的路径。
 @MainActor
 final class TerminalSurface {
     let view: SizedTerminalView
@@ -20,21 +23,25 @@ final class TerminalSurface {
     private let bridge = TerminalBridge()
     private let openURL: (URL) -> Void
     private let copy: (String) -> Void
+    /// 没贴成图片时说一声（App 的提示条）
+    private let warn: (String) -> Void
     private var reported: (cols: Int, rows: Int)?
     private var sizing: DispatchWorkItem?
 
     /// 这个终端的画面：有就用原来的，没有就建一个
-    static func of(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void) -> TerminalSurface {
+    static func of(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void,
+                   warn: @escaping (String) -> Void) -> TerminalSurface {
         if let s = terminal.surface as? TerminalSurface { return s }
-        let s = TerminalSurface(terminal, openURL: openURL, copy: copy)
+        let s = TerminalSurface(terminal, openURL: openURL, copy: copy, warn: warn)
         terminal.surface = s
         return s
     }
 
-    private init(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void) {
+    private init(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void, warn: @escaping (String) -> Void) {
         self.terminal = terminal
         self.openURL = openURL
         self.copy = copy
+        self.warn = warn
         view = SizedTerminalView(frame: .zero, font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
         view.optionAsMetaKey = true
         view.bellStyle = .none
@@ -63,6 +70,8 @@ final class TerminalSurface {
         view.installColors(Color.terminalAppColors)   // 16 色用它默认的那一套，和系统终端一样
         view.onSelect = { [weak self] text in self?.selected(text) }
         view.canPaste = { [weak terminal] in terminal?.canPaste ?? false }
+        view.canPasteImage = { [weak terminal] in terminal?.canPasteImage ?? false }
+        view.onImage = { [weak self] data in self?.pasted(image: data) }
         view.followMouseMode()
         terminal.sink = { [weak view] data in
             view?.feed(byteArray: [UInt8](data)[...])
@@ -139,6 +148,11 @@ final class TerminalSurface {
     fileprivate func selected(_ text: String) {
         copy(text)
     }
+
+    /// 这边的人贴了一张图片（⌘V、右键粘贴、拖进来的）：交给 RemoteTerminal，没贴成的说一声
+    fileprivate func pasted(image: Data) {
+        if let why = terminal?.pasteImage(image) { warn("没贴上图片：" + why) }
+    }
 }
 
 /// SwiftTerm 的终端视图，多做几件事：大小变了报一声；选中即复制、右键粘贴；会话里的程序不要鼠标时，选区不被它的输出冲掉；
@@ -183,6 +197,83 @@ final class SizedTerminalView: TerminalView {
         paste(self)
     }
 
+    /// 能贴图片（`RemoteTerminal.canPasteImage`）
+    var canPasteImage: () -> Bool = { false }
+    /// 贴了一张图片（PNG、JPEG、GIF、WebP 的字节）
+    var onImage: ((Data) -> Void)?
+
+    /// ⌘V、右键粘贴：剪贴板里是图片（`clipboardImage`）、这个终端能贴图片时贴图片，别的照 SwiftTerm 的贴字
+    override func paste(_ sender: Any) {
+        if canPasteImage(), let image = SizedTerminalView.clipboardImage(NSPasteboard.general) {
+            onImage?(image)
+            return
+        }
+        super.paste(sender)
+    }
+
+    /// 剪贴板里的图片：在访达里拷的一个图片文件读它的内容；没有字、只有图片数据的（截图、在别的 App 里拷的图片）取 PNG。
+    /// 有字的（连带一张图的网页、文稿，拷了几个文件时的文件名）照旧贴字：nil
+    static func clipboardImage(_ pb: NSPasteboard) -> Data? {
+        let files = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !files.isEmpty { return files.count == 1 ? imageFile(files[0]) : nil }
+        if pb.string(forType: .string) != nil { return nil }
+        if let png = pb.data(forType: .png), RemoteTerminal.imageKind(png) != nil { return png }
+        if let tiff = pb.data(forType: .tiff) { return pngOf(tiff) }
+        return nil
+    }
+
+    /// 一个图片文件的内容：PNG、JPEG、GIF、WebP 原样，别的图片（HEIC、TIFF……）转成 PNG；不是图片、读不了、大得离谱的是 nil
+    static func imageFile(_ url: URL) -> Data? {
+        guard let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey]), v.isRegularFile == true,
+              let size = v.fileSize, size > 0, size <= 4 * RemoteTerminal.imageMax, v.contentType?.conforms(to: .image) == true,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return RemoteTerminal.imageKind(data) != nil ? data : pngOf(data)
+    }
+
+    private static func pngOf(_ data: Data) -> Data? {
+        NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+    }
+
+    // MARK: 拖进来的文件
+
+    /// 摆进窗口时登记收文件（拖进来的）
+    private func registerDrops() {
+        if !registeredDraggedTypes.contains(.fileURL) { registerForDraggedTypes([.fileURL]) }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+
+    private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
+        canPaste() && !SizedTerminalView.files(sender.draggingPasteboard).isEmpty ? .copy : []
+    }
+
+    /// 拖进来一个图片文件、能贴图片：贴图片；别的照「终端」的习惯，把文件的路径（空格这些用 \ 转义，几个之间空一格）当成粘贴敲进去
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let files = SizedTerminalView.files(sender.draggingPasteboard)
+        guard canPaste(), !files.isEmpty else { return false }
+        window?.makeFirstResponder(self)
+        if files.count == 1, canPasteImage(), let image = SizedTerminalView.imageFile(files[0]) {
+            onImage?(image)
+            return true
+        }
+        let text = files.map { SizedTerminalView.shellEscaped($0.path) }.joined(separator: " ") + " "
+        var bytes = [UInt8](text.utf8)
+        if getTerminal().bracketedPasteMode { bytes = [0x1b, 0x5b, 0x32, 0x30, 0x30, 0x7e] + bytes + [0x1b, 0x5b, 0x32, 0x30, 0x31, 0x7e] }
+        send(data: bytes[...])
+        return true
+    }
+
+    private static func files(_ pb: NSPasteboard) -> [URL] {
+        pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    /// 路径照「终端」拖进文件时的写法：shell 里有特殊意思的字前面加 \
+    static func shellEscaped(_ path: String) -> String {
+        let special = Set(" \t\\'\"()[]{}&;|<>*?$#!`~=,")
+        return path.map { special.contains($0) ? "\\\($0)" : String($0) }.joined()
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         onLayout?()
@@ -190,7 +281,10 @@ final class SizedTerminalView: TerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { onLayout?() }
+        if window != nil {
+            registerDrops()
+            onLayout?()
+        }
     }
 
     /// ⇧⏎：会话里的程序没开 kitty 键盘协议时，SwiftTerm 照传统的写法发 CR（Claude Code、Codex、Antigravity 都当成发出去），换成换行

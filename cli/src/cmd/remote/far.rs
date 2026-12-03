@@ -5,7 +5,7 @@
 //! （`crypto::launch_open`，server/README.md「启动器」），打开了是一份模板的清单（`FarLauncher`）。
 
 use super::crypto;
-use super::local::{topic_text, Meta};
+use super::local::{alias_text, topic_text, Meta};
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::hub::HubKind;
@@ -46,6 +46,12 @@ pub struct Far {
     pub view_only: bool,
     /// 会话的内容简介（会话的标题，`local::topic_text` 清理过的；旧版的 cca、还不知道的是空的）
     pub topic: String,
+    /// 用户给会话起的别名（`local::alias_text` 清理过的；没起、旧版的 cca 是空的）
+    pub alias: String,
+    /// 这台机器改得了它的别名（那边的宿主认 `RENAME`、这台机器能操作）
+    pub rename: bool,
+    /// 这台机器贴得了图片进去（那边的宿主收 `IMAGE`、里面的程序收图片、这台机器能操作）
+    pub image: bool,
 }
 
 /// 别的机器上的启动器（远程启动：那台机器允许这台机器用它的模板新建会话，start.rs）
@@ -106,6 +112,10 @@ pub struct FarTemplate {
     pub args: String,
     /// 能不能带开场白
     pub line: bool,
+    /// 那台机器上另外设的模型、思考强度（清理过、限长度；没设的、旧版的 cca 写的是空的）、快速模式（没设是 None）：3.9.5 起
+    pub model: String,
+    pub effort: String,
+    pub fast: Option<bool>,
 }
 
 /// 去掉控制字符和看不见的排版字符（改变文字方向的、零宽的、换行换段的、软连字符、标签字符：能让一行字看起来是另一个意思）、
@@ -166,10 +176,26 @@ fn local_names(salt: &str) -> HashMap<(String, String), String> {
     out
 }
 
+/// 会话的说明里宿主记着、会变的那几样：内容简介、用户起的别名，和宿主的本事（认不认 `RENAME`、收不收图片：宿主的状态里说的，
+/// 旧版的宿主不说）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said {
+    pub topic: String,
+    pub alias: String,
+    pub rename: bool,
+    pub image: bool,
+}
+
+impl Said {
+    pub fn of(st: &super::local::Status) -> Said {
+        Said { topic: st.topic.clone(), alias: st.alias.clone(), rename: st.rename, image: st.image }
+    }
+}
+
 /// 这台机器上的会话给一个配对看的说明。账号只给短名字（别名；没起别名的给邮箱 @ 前面那一截）和账号摘要（`salt`：这个配对的 Team 的盐；
 /// 接入方用它认出自己那里的同一个账号、显示自己起的别名），不给邮箱；各项和显示时一样限制长度（封好的密文太长的话服务器不收，整条说明都发不出去）。
-/// topic 是会话的内容简介（宿主记着的会话的标题），有才写
-pub fn dir_doc(meta: &Meta, topic: &str, access: Incoming, salt: Option<&str>) -> Dict {
+/// said：会话的内容简介（宿主记着的会话的标题）、别名，有才写；改得了名、贴得了图片只告诉能操作的配对（只看的那边说了也不转）
+pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -> Dict {
     let d = dict! {
         "v" => 1, "machine" => peers::machine_name(), "tool" => clean(&meta.tool, 16), "name" => clean(short_name(&meta.name), 64),
         "cwd" => clean(&home_tilde(&meta.cwd), 200), "since" => meta.since, "access" => access.word()
@@ -181,9 +207,21 @@ pub fn dir_doc(meta: &Meta, topic: &str, access: Incoming, salt: Option<&str>) -
     if meta.headless && access == Incoming::Control {
         d.set("end", true);
     }
-    let topic = topic_text(topic);
+    let topic = topic_text(&said.topic);
     if !topic.is_empty() {
         d.set("topic", topic);
+    }
+    let alias = alias_text(&said.alias);
+    if !alias.is_empty() {
+        d.set("alias", alias);
+    }
+    if access == Incoming::Control {
+        if said.rename {
+            d.set("rename", true);
+        }
+        if said.image {
+            d.set("image", true);
+        }
     }
     d
 }
@@ -203,7 +241,16 @@ pub fn row(f: &Far) -> String {
         note.push_str("，那台机器没有回应");
     }
     let when = if f.since > 0.0 { format!("{} 开始  ", strftime_local("%m-%d %H:%M", f.since)) } else { String::new() };
-    format!("{}  {}  {}  {}  {}{}", &f.sid[..8], f.tool, f.name, f.cwd, when, note)
+    format!("{}  {}{}  {}  {}  {}{}", &f.sid[..8], alias_head(&f.alias), f.tool, f.name, f.cwd, when, note)
+}
+
+/// 列表里一行的编号后面：用户给会话起的别名（有才有）
+pub fn alias_head(alias: &str) -> String {
+    if alias.is_empty() {
+        String::new()
+    } else {
+        format!("「{alias}」  ")
+    }
 }
 
 pub struct Listing {
@@ -273,6 +320,9 @@ fn launcher_of(doc: &Dict) -> Option<Opened> {
             dir: text("d", 200),
             args: text("x", 300),
             line: t.get("l").and_then(|v| v.as_bool()) == Some(true),
+            model: text("mo", 64),
+            effort: text("ef", 16),
+            fast: t.get("fa").and_then(|v| v.as_bool()),
         });
     }
     Some(Opened { templates: rows, more: doc.get("more").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 99), accounts })
@@ -331,6 +381,8 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
             };
             let text = |k: &str, max: usize| doc.str(k).map(|s| clean(&s, max)).unwrap_or_default();
             let name = text("name", 64);
+            let view_only = doc.str("access").as_deref() == Some("view");
+            let can = |k: &str| !view_only && doc.get(k).and_then(|v| v.as_bool()) == Some(true);
             sessions.push(Far {
                 sid: sid.to_string(),
                 pid: peer.pid.clone(),
@@ -344,8 +396,11 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                 viewers: r.get("viewers").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 99),
                 online,
                 busy,
-                view_only: doc.str("access").as_deref() == Some("view"),
+                view_only,
                 topic: doc.str("topic").map(|t| topic_text(&t)).unwrap_or_default(),
+                alias: doc.str("alias").map(|t| alias_text(&t)).unwrap_or_default(),
+                rename: can("rename"),
+                image: can("image"),
             });
         }
     }
@@ -460,12 +515,17 @@ mod tests {
             busy: false,
             view_only: true,
             topic: "修登录".into(),
+            alias: String::new(),
+            rename: false,
+            image: false,
         };
         let r = row(&f);
         assert_eq!(
             r, "01234567  claude  工作  ~/项目  在「服务器」上，只能看，2 处接入，那台机器暂时连不上",
             "没有启动时间的不写时间"
         );
+        let r = row(&Far { alias: "前端".into(), ..f.clone() });
+        assert!(r.starts_with("01234567  「前端」  claude  工作  "), "别名写在编号后面：{r}");
         let r = row(&Far { online: true, busy: true, viewers: 0, view_only: false, ..f.clone() });
         assert!(r.ends_with("在「服务器」上，那台机器没有回应"), "连着服务器、宿主没有回应：{r}");
         let r = row(&Far { since: 1794000000.0, ..f });
@@ -478,12 +538,12 @@ mod tests {
         let long = "字".repeat(50);
         let good = format!(
             r#"{{"v":1,"machine":"box","more":3,"t":[
-            {{"i":"0a1b2c3d","h":"0011223344556677","n":"修 bug\u001b[2J","k":"claude","a":"alice","aid":"0123456789abcdef0123456789abcdef","d":"~/work","x":"--model opus","l":true}},
+            {{"i":"0a1b2c3d","h":"0011223344556677","n":"修 bug\u001b[2J","k":"claude","a":"alice","aid":"0123456789abcdef0123456789abcdef","d":"~/work","x":"--model opus","l":true,"mo":"opus\u202e[1m]","ef":"high","fa":false}},
             {{"i":"0a1b2c3d","h":"8899aabbccddeeff","n":"同一个编号","k":"claude","a":"x","d":"~","x":"","l":true}},
             {{"i":"0A1B2C3D","h":"0011223344556677","n":"大写的编号","k":"claude"}},
             {{"i":"1a1b1c1d","h":"00112233","n":"摘要太短","k":"claude"}},
             {{"i":"2a2b2c2d","h":"0011223344556677","n":"不认识的工具","k":"vim"}},
-            {{"i":"3a3b3c3d","h":"0011223344556677","n":"{long}","k":"agy","aid":"not-hex","l":"yes"}},
+            {{"i":"3a3b3c3d","h":"0011223344556677","n":"{long}","k":"agy","aid":"not-hex","l":"yes","mo":7,"fa":"on"}},
             "不是对象"]}}"#
         );
         let opened = launcher_of(&doc(&good)).expect("认得");
@@ -503,6 +563,8 @@ mod tests {
         );
         assert_eq!((a.account.as_str(), a.host_account.as_str(), a.aid.len()), ("alice", "alice", 32));
         assert_eq!((a.dir.as_str(), a.args.as_str(), a.line), ("~/work", "--model opus", true));
+        assert_eq!((a.model.as_str(), a.effort.as_str(), a.fast), ("opus[1m]", "high", Some(false)), "另外设的模型这些照样清理");
+        assert_eq!((b.model.as_str(), b.effort.as_str(), b.fast), ("", "", None), "不是字、不是真假的当没设");
         assert_eq!(b.name.chars().count(), 40, "名字最多 40 个字");
         assert_eq!(
             (b.account.as_str(), b.aid.as_str(), b.dir.as_str(), b.args.as_str(), b.line),
@@ -557,25 +619,39 @@ mod tests {
             headless: false,
         };
         // 那一头结束不结束得了它：只有无头的会话（远程启动的）、能操作的配对
-        assert!(dir_doc(&meta, "", Incoming::Control, None).get("end").is_none(), "终端里起的会话只在这台机器上结束得了");
+        assert!(
+            dir_doc(&meta, &Said::default(), Incoming::Control, None).get("end").is_none(),
+            "终端里起的会话只在这台机器上结束得了"
+        );
         let launched = Meta { headless: true, ..meta.clone() };
-        assert_eq!(dir_doc(&launched, "", Incoming::Control, None).at("end").as_bool(), Some(true));
-        assert!(dir_doc(&launched, "", Incoming::View, None).get("end").is_none(), "只让看的结束不了");
-        let d = dir_doc(&meta, "", Incoming::View, None);
+        assert_eq!(dir_doc(&launched, &Said::default(), Incoming::Control, None).at("end").as_bool(), Some(true));
+        assert!(dir_doc(&launched, &Said::default(), Incoming::View, None).get("end").is_none(), "只让看的结束不了");
+        let d = dir_doc(&meta, &Said::default(), Incoming::View, None);
         assert_eq!(d.str("cwd").as_deref(), Some("~/proj"));
         assert!(d.get("aid").is_none(), "没有 Team 的盐：不给摘要");
         assert_eq!(d.str("access").as_deref(), Some("view"));
         assert!(d.get("topic").is_none(), "没有内容简介：不写这一项");
         assert!(!crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE).contains("example.com"));
         // 内容简介（会话的标题）：清理成一行、限长度
-        let d = dir_doc(&meta, " 修\n登录\u{202e} ", Incoming::View, None);
+        let said = |topic: &str| Said { topic: topic.into(), ..Said::default() };
+        let d = dir_doc(&meta, &said(" 修\n登录\u{202e} "), Incoming::View, None);
         assert_eq!(d.str("topic").as_deref(), Some("修 登录"));
-        let d = dir_doc(&meta, &"字".repeat(200), Incoming::View, None);
+        let d = dir_doc(&meta, &said(&"字".repeat(200)), Incoming::View, None);
         assert_eq!(d.str("topic").map(|t| t.chars().count()), Some(crate::cmd::remote::local::TOPIC_MAX));
+        // 别名：清理成一行、限长度，谁都给；改得了名、贴得了图片只告诉能操作的
+        let all = Said { alias: " 前端\n重构\u{200b} ".into(), rename: true, image: true, ..Said::default() };
+        let d = dir_doc(&meta, &all, Incoming::Control, None);
+        assert_eq!(d.str("alias").as_deref(), Some("前端 重构"));
+        assert_eq!((d.at("rename").as_bool(), d.at("image").as_bool()), (Some(true), Some(true)));
+        let d = dir_doc(&meta, &all, Incoming::View, None);
+        assert_eq!(d.str("alias").as_deref(), Some("前端 重构"));
+        assert!(d.get("rename").is_none() && d.get("image").is_none(), "只让看的改不了名、贴不了图片");
+        let d = dir_doc(&meta, &Said::default(), Incoming::Control, None);
+        assert!(d.get("alias").is_none() && d.get("rename").is_none() && d.get("image").is_none(), "旧版的宿主：都不写");
         // 没起别名的账号，名字就是邮箱：只给 @ 前面那一截
         let d = dir_doc(
             &Meta { name: "alice@example.com".into(), key: "alice@example.com".into(), ..meta.clone() },
-            "",
+            &Said::default(),
             Incoming::Control,
             None,
         );
@@ -583,7 +659,7 @@ mod tests {
         assert!(!crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE).contains("example.com"));
         // 有 Team 的盐：给账号摘要（和设备统计的一样），还是不给邮箱
         let salt = "ab".repeat(16);
-        let d = dir_doc(&meta, "", Incoming::Control, Some(&salt));
+        let d = dir_doc(&meta, &Said::default(), Incoming::Control, Some(&salt));
         let aid = presence_aid(&salt, "codex", "alice@example.com").unwrap();
         assert_eq!(d.str("aid").as_deref(), Some(aid.as_str()));
         assert!(!crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE).contains("example.com"));
@@ -611,6 +687,9 @@ mod tests {
             busy: false,
             view_only: false,
             topic: String::new(),
+            alias: String::new(),
+            rename: false,
+            image: false,
         };
         let names = HashMap::from([(("claude".to_string(), aid.clone()), "这边的名字".to_string())]);
         let mut s = vec![far(&aid, "claude"), far(&aid, "codex"), far("", "claude"), far(&"0".repeat(32), "claude")];

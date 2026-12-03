@@ -5789,13 +5789,20 @@ cmd_remote() {
 			esac
 			out=$(py remote-end "$code" 2>&1) || die "${out:-没有结束成}"
 			okay "会话 ${code:0:8} 已经结束"; gui_done remote_updated "会话已经结束" ;;
-		*) die "用法：cca remote [status|on|off|list|attach [-r] [会话编号]|end [会话编号]|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		rename)   # 给一个会话起别名（这台机器上的、配对过的机器上能操作的；别名记在会话的宿主那里，各处都照它显示）。空的别名是去掉。
+			        # 找会话、改名都在辅助程序（remote-rename：退出码 64 / 65 / 66 照 attach 的，67 改不了）；stdout 是改好的别名
+			[ $# -eq 3 ] || die "用法：cca remote rename 会话编号 别名（别名写 \"\" 是去掉）"
+			out=$(py remote-rename "$2" "$3" 2>&1); rc=$?   # 成了只有 stdout 那一行（stderr 什么都不说），没成只有 stderr 的原因
+			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }   # 和 die 一样说，退出码照辅助程序的
+			if [ -n "$out" ]; then okay "会话 ${2:0:8} 的别名改成了「${out}」"; gui_done remote_updated "已改名"
+			else okay "会话 ${2:0:8} 的别名去掉了"; gui_done remote_updated "已去掉别名"; fi ;;
+		*) die "用法：cca remote [status|on|off|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
 	esac
 }
 
 remote_template() {   # cca remote template …：远程启动用的模板（docs/dev/launch.md）。list [--json]、add、rm；存取、校验都在辅助程序（remote-template）
-	local name="" tool="" dir="" replace="" out line="" byline=""
-	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--replace 编号] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
+	local name="" tool="" dir="" replace="" out line="" byline="" model="" effort="" fast=""
+	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--replace 编号] [--model 模型] [--effort low|medium|high|xhigh|max] [--fast on|off] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
 	case "${1:-list}" in
 		list|ls)
 			case "$#:${2:-}" in 0:|1:|2:--json) ;; *) die "$usage" ;; esac
@@ -5804,15 +5811,16 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			if [ -z "$out" ]; then info "还没有模板（加一个：cca remote template add）"; return 0; fi
 			printf '%s\n' "$out"
 			if ! py remote-launcher wanted launch; then say "  还没有配对的设备能用它们：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi ;;
-		add)   # 没写的在终端里问（App 都给全）。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理；
+		add)   # 没写的在终端里问（App 都给全；模型、思考强度、快速模式不问：不写是照工具自己的）。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理；
 		       # 模板不分 Team，3.7.12～3.9.0 的 App 还会给 --team：也收下、不理
 			shift
 			while [ $# -gt 0 ]; do
 				case "$1" in
 					--) shift; break ;;
-					--name|--tool|--account|--dir|--team|--replace|--args-line)   # --args-line：照 shell 的写法写成的一行参数（App 给的），辅助程序拆
+					--name|--tool|--account|--dir|--team|--replace|--model|--effort|--fast|--args-line)   # --args-line：照 shell 的写法写成的一行参数（App 给的），辅助程序拆
 						[ $# -ge 2 ] || die "$usage"
-						case "$1" in --name) name=$2 ;; --tool) tool=$2 ;; --account|--team) ;; --dir) dir=$2 ;; --replace) replace=$2 ;; *) line=$2 byline=1 ;; esac
+						case "$1" in --name) name=$2 ;; --tool) tool=$2 ;; --account|--team) ;; --dir) dir=$2 ;; --replace) replace=$2 ;;
+							--model) model=$2 ;; --effort) effort=$2 ;; --fast) fast=$2 ;; *) line=$2 byline=1 ;; esac
 						shift 2 ;;
 					*) die "$usage" ;;
 				esac
@@ -5823,7 +5831,9 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			[ -n "$dir" ] || dir=$(ask "在哪个文件夹里启动: " "$PWD")
 			[ -n "$name" ] || { say "已取消"; gui_cancelled; return 1; }
 			if [ -n "$byline" ]; then set -- --args-line "$line"; else set -- -- "$@"; fi
-			out=$(py remote-template add "$name" "$tool" "$dir" ${replace:+--replace "$replace"} "$@" 2>&1) || die "${out:-没有存成}"
+			# 模型、思考强度、快速模式：另外设的（docs/dev/launch.md「模型、思考强度、快速模式」），空的等于没写；对不对、和参数重不重复辅助程序查
+			out=$(py remote-template add "$name" "$tool" "$dir" ${replace:+--replace "$replace"} ${model:+--model "$model"} \
+				${effort:+--effort "$effort"} ${fast:+--fast "$fast"} "$@" 2>&1) || die "${out:-没有存成}"
 			IFS=$'\t' read -r replace name <<<"$out"
 			okay "已存好模板「${name}」（编号 ${replace}）"
 			if ! py remote-launcher wanted launch; then say "  配对的设备要能用它：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi
@@ -6679,7 +6689,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -9231,7 +9241,8 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# policy 的目录）；备份目录（backup/）是用户自己的配置文件，照样打包。登录凭证（Codex 的 auth.json、Linux 上
 	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
-	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包
+	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
+	# 宿主没收场的留到 7 天）也不打包
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
@@ -9239,7 +9250,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
-		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' . 2>/dev/null )
+		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -9510,6 +9521,10 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              全屏用：先按 Ctrl-\\ 再按 f，会话照这个终端的大小排（别处比它小的会画乱；再按一次照旧）。
                              接着别的机器上的会话时网络断了会自己重新接上
   cca remote end [编号]      结束这台机器上的一个会话（等于关掉它的终端；先问）
+  cca remote rename 编号 别名
+                             给会话起个别名（这台机器上的、配对过的机器上能操作的都行；各处的列表、cca App、手机上都照它
+                             显示，会话结束就没了）。别名写 "" 是去掉。接着别的机器上的会话时，Ctrl+V 贴的是这台机器剪贴板
+                             里的图片，拖进终端的图片文件也贴过去
   cca remote pair | join    两台机器配对：要被接入的那台 pair（显示配对码），另一台 join（输入）。之后 join 的那台能经
                              Team 的服务器接入 pair 的那台上的会话（两头之间加密，服务器看不到内容）。每个 Team 的账号的
                              会话走这个 Team 自己的服务器中转，别的账号（自己的、第三方 API 的）走加入的第一个 Team 的。
@@ -9521,7 +9536,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
   cca remote template [add|rm]
                              远程启动用的模板（工具、文件夹、参数）：允许远程启动的手机（cca App）、电脑（cca remote
                              launch，Mac 上的 cca App）挑一个模板、一个账号，这台机器照它新建会话，那边接着接进去（add 没写的
-                             在终端里问；rm 名字或编号）
+                             在终端里问；rm 名字或编号）。add 还可以另外设模型、思考强度、快速模式：--model 模型、--effort
+                             low|medium|high|xhigh|max、--fast on|off（Antigravity 没有快速模式；不写的照工具自己的）
   cca remote allow 名字 launch on|off
                              让这台配对的设备（手机、电脑）能 / 不能用模板新建会话（打开要同意；会装一个登录以后自己起来的
                              后台进程等它来：cca remote launcher 看它的状态，cca remote launcher log 看哪台设备什么时候起过会话）

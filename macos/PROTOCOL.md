@@ -29,14 +29,15 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
-  随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|allow|unpair|end`、`remote template add|rm`
-  全局一次一个（都改配对表、开关和模板）；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
+  随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|allow|unpair|end|rename`、`remote template add|rm`
+  全局一次一个（都改配对表、开关、模板和会话）；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote launch … --json`（9.5）一次一个，不和改配对表的那几条排队。
 - 建议的超时：`hello` 5 秒、`state` 15 秒、`live` 30 秒、`_gui mail-list` 45 秒（连 Gmail）、`usage` 150 秒、`check` 180 秒（App 定时检测几个账号时 300 秒）、`app` / `web` / `billing` / `limit-resets` / `mail open` 120 秒、`router sync` 180 秒、`gui update` 300 秒、
   `rename`、`reorder` 60 秒、`update --check --json` 150 秒、`update 版本号` 300 秒、`devices --json` 30 秒、
   `key --show` / `key --forget` 40 秒（cca 读钥匙串最多等 30 秒）、`cost sync --json` 300 秒（第一次要把会话记录全读一遍）。
   `cost sync` 全局一次一个。`remote list --json`、`remote allow`、`remote unpair` 40 秒（要问一次中转的服务器；取消配对被限流时 cca 自己再试两次），
-  `remote on|off` 30 秒，`remote end` 40 秒（会话里的程序不理会时 cca 等宿主强行结束它，约 5 秒，再等它收场）。
+  `remote on|off` 30 秒，`remote end` 40 秒（会话里的程序不理会时 cca 等宿主强行结束它，约 5 秒，再等它收场），
+  `remote rename` 40 秒（别的机器上的会话要问一次服务器、等那边的宿主回话）。
   `remote template list --json`、`remote template add|rm` 30 秒（只读写这台 Mac 上的文件；`add` 要在模板的文件夹里做一遍启动前的检查），
   `remote allow … launch on|off` 和别的 `remote allow` 一样 40 秒（还要装上、卸掉启动器）。
   `remote launch … --json` 100 秒（问服务器、进那台机器的启动器、等它回话最多 25 秒，再等新会话在服务器上登记好最多 45 秒，9.5）。
@@ -115,6 +116,10 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   （3.8.0-beta.6 及更早）时 App 不给「允许远程管理」。
 - `remote_fill`（3.9.3 起）：全屏显示的终端能叫会话照它排（9.3「全屏」：App 往伪终端里写 `ESC _ cca;fill=1 ESC \`）。没有这个字段（3.9.2 及更早）时
   App 不写这一句：那时的接入端不认得它，会当成按键送给会话（Esc 会打断 Claude Code 正在做的事）；全屏时会话照旧取各处都画得下的大小。
+- `remote_rename`（3.9.5 起）：有 `cca remote rename <会话的 id> <别名>`（给会话起别名，9.2），`remote list --json` 的会话有 `alias`、`can_rename`（9.1）。
+  没有这个字段（3.9.4 及更早）时 App 不给「重命名…」。
+- `remote_image`（3.9.5 起）：界面里的终端能贴图片（9.3「贴图片」：App 往伪终端里写 `ESC _ cca;image=路径 ESC \`）。没有这个字段（3.9.4 及更早）时
+  App 不写这一句（那时的接入端会把它当成按键送给会话），⌘V、右键粘贴照旧只贴字。
 - `hub`：3.5.2 的 cca 有（自己的同步服务器 `cca hub …`，那时的 4.13）；3.5.3 起去掉了，不再给（自己的几台设备之间同步改用 Team）。
   那时的 App 看不到它就不显示「自己的同步服务器」、不调 `cca hub`；现在的 App 不读它。
 - `team`：有 Team（`cca team …`，4.14；`_gui state` 的 `config.teams`、账号的 `team`）。现在是 1。没有这个字段（旧版 cca）、不是 App 认识的
@@ -1268,7 +1273,8 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `remote attach [-r] <会话的 id>` | 「远程会话」页每个会话的「接入」「只看」 | 界面里的终端（App 开的伪终端，9.3） |
 | `remote end <会话的 id>` | 「远程会话」页这台 Mac 上的会话那一行的「结束…」（要 `hello.remote_end`） | 无交互命令，先 `consent.remote_end`（4.2、9.2） |
 | `remote template list --json` | 「远程会话」页的「远程启动」一节（这一页打开时、「刷新」、改过东西以后；要 `hello.remote_launch`，9.4） | 无交互命令 |
-| `remote template add … [--replace <编号>] -- 参数…`、`remote template rm <编号>` | 「远程启动」一节的「新建模板…」、每个模板的「修改…」「删除…」（要 `hello.remote_launch`） | 无交互命令（参数都给全，cca 不问；9.4） |
+| `remote rename <会话的 id> <别名>` | 「远程会话」页会话那一行右键的「重命名…」（要 `hello.remote_rename` 和会话的 `can_rename`） | 无交互命令（9.2） |
+| `remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on\|off] --args-line …`、`remote template rm <编号>` | 「远程启动」一节的「新建模板…」、每个模板的「修改…」「删除…」（要 `hello.remote_launch`；模型这几项要 `choices`） | 无交互命令（参数都给全，cca 不问；9.4） |
 | `remote allow <配对的 id> launch on\|off` | 「已配对的机器」里手机那一行的「允许远程启动」（要 `hello.remote_launch`；有 `hello.remote_launch_machines` 时电脑那一行也有） | 无交互命令，打开时先 `consent.remote_launch`（4.2、9.4） |
 | `remote allow <配对的 id> manage on\|off` | 「已配对的机器」里手机那一行的「允许远程管理」（要 `hello.remote_manage`；电脑那一行没有） | 无交互命令，打开时先 `consent.remote_manage`（4.2、9.2） |
 | `remote launch <配对的 id> <模板的编号> --digest <摘要> --size <列>x<行> [--account <账号的编号>] [--line <开场白>] --json` | 「可以接入的会话」里允许这台 Mac 远程启动的那台机器那一组的「新建会话…」（要 `hello.remote_launch_machines`，9.5） | 无交互命令；起好了 App 接着 `remote attach`（9.3） |
@@ -1653,7 +1659,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   "sessions": [
     {"id": "3a3a…（32 个十六进制字符）", "short": "3a3a3a3a", "where": "local", "peer": null, "machine": null,
      "tool": "claude", "name": "工作", "cwd": "~/projects/site", "since_epoch": 1794040500.0, "viewers": 0,
-     "local_terminal": true, "state": "ok", "access": "control", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "usd": 1.25, "topic": "修复登录超时"},
+     "local_terminal": true, "state": "ok", "access": "control", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "usd": 1.25, "topic": "修复登录超时",
+     "alias": "登录", "can_rename": true, "can_image": true},
     {"id": "5c5c…", "short": "5c5c5c5c", "where": "peer", "peer": "b1b1…（32 个十六进制字符）", "machine": "office-linux",
      "tool": "claude", "name": "工作", "host_name": "主力", "cwd": "~/srv/api", "since_epoch": 1794034020.0, "viewers": 1,
      "local_terminal": null, "state": "ok", "access": "view", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "topic": "看部署脚本为什么失败"}
@@ -1668,7 +1675,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
     {"id": "6a6a…（32 个十六进制字符）", "peer": "b1b1…", "machine": "office-linux", "state": "ok",
      "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "more": 0,
      "templates": [{"id": "2b2b2b2b", "digest": "0a1b2c3d4e5f6a7b", "name": "API：修 bug", "tool": "claude", "account": "启动时选账号",
-                    "host_account": "启动时选账号", "dir": "~/srv/api", "args": "--model opus", "line": true}],
+                    "host_account": "启动时选账号", "dir": "~/srv/api", "args": "--model opus", "line": true,
+                    "model": null, "effort": "high", "fast": null}],
      "accounts": [{"id": "a1a1a1a1a1a1a1a1", "tool": "claude", "name": "工作", "host_name": "主力"},
                   {"id": "a2a2a2a2a2a2a2a2", "tool": "claude", "name": "carol", "host_name": "carol"}]}
   ]
@@ -1700,6 +1708,11 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
   - `topic`（新加的，旧版 cca 没有）：会话的内容简介，就是会话的标题（Claude Code 写在终端标题里的，Codex 给会话起的标题、`/rename` 起的名字，
     Antigravity 状态栏里的会话标题），一行、最多 80 个字；还没有、那台机器上的 cca 旧时是 null。会话的宿主只记在内存里，变了再告诉别的机器
     （别的机器上的最多晚十来秒）。和别的机器说的那几样一样清理过，App 当普通文字显示：列表里写在名字下面，开着的终端那一排放进鼠标停上去的说明。
+  - `alias`（3.9.5 起，旧版 cca 没有）：用户给会话起的别名（`cca remote rename`，9.2：在这台 Mac、别的机器、手机上改的都是这一个，记在会话的宿主那里，
+    会话结束就没了），一行、最多 40 个字；没起、那台机器上的 cca 旧时是 null。和 `topic` 一样清理过、一样晚几秒。App 照它叫这个会话：列表里的名字、
+    开着的终端那一排、终端上面那一行（后面再写程序和账号）。
+  - `can_rename`、`can_image`（3.9.5 起，旧版 cca 没有：当成 false）：这台 Mac 能给它改名（`cca remote rename`）、能在界面里的终端里贴图片（9.3「贴图片」）。
+    宿主是新版、这台 Mac 能操作它（`access` 是 `control`）才是 true；`can_image` 还要会话里的程序认贴进来的图片（Claude Code、Codex、Antigravity 都认；以后加的工具先当不认）。
   - `state`：`ok`（接得上）| `busy`（宿主没有回应：这台 Mac 上的被挂起了、机器正忙；别的机器上的，3.8.0 起：那台机器连着服务器、
     却有一阵没说话了，被挂起了、睡着了，服务器的 `relay_list` 给的）| `offline`（那台机器暂时没连着服务器）。不是 `ok` 的 App 不给「接入」。
   - `access`：这台 Mac 接进去能做什么。`control`（看和操作）| `view`（那台机器只让看：App 只给「只看」，起 `attach` 时带 `-r`）。
@@ -1731,7 +1744,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
     （16 个十六进制字符，起的时候原样带上：那边改过了就不起）；`name`；`tool`；`account`：账号的名字（这台 Mac 上也有这个账号时是这台 Mac 上的
     别名，同 `sessions[].name`），`host_account`：那台机器说的名字——那台机器的 cca 3.7.10 起模板不带账号，这两项是给旧版 App 看的：能挑的只有一个时是它，
     不止一个时是「启动时选账号」；`dir`：那台机器上的文件夹（主目录写成 `~`）；`args`：参数拼成的一行（只是给人看）；
-    `line`：能带一句开场白。这几样是那台机器说的，cca 去掉了控制字符、截短了，App 当普通文字显示。
+    `line`：能带一句开场白。`model`、`effort`、`fast`（3.9.5 起；那台机器的 cca 旧、没设的是 null）：模板另外设的模型、思考强度、快速模式（9.4），
+    App 写在那一行的说明里（只是给人看：起的时候那台机器照它自己的模板带上）。这几样是那台机器说的，cca 去掉了控制字符、截短了，App 当普通文字显示。
   - `accounts`（新加的；那台机器的 cca 3.7.10 起才有，旧的是 null：模板用它自己的账号，不用挑、也不能 `--account`）：起会话时能挑的账号（那台机器上
     会话走这个配对的服务器的），`[{id, tool, name, host_name}]`。`id`：16 个十六进制字符，`remote launch --account` 的参数（按配对算的，和这台 Mac 上
     别处的账号编号不是一回事）；`tool`：只给 `tool` 和选着的模板一样的；`name`、`host_name`：同 `sessions[].name`、`host_name`。
@@ -1752,6 +1766,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 | `cca remote allow <配对的 id> control\|view\|none` | 改 `incoming`。改成只看、不让时，正接着的那一处几秒钟内断开 | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote unpair <配对的 id>` | 取消配对：两边都不能再接入对方，正接着的断开。App 先自己问一句（cca 不发 `consent`） | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote end <会话的 id>` | 结束这台 Mac 上的一个会话（`where` 是 `local` 的）：等于关掉它的终端，里面的程序收到通知后退出，约 5 秒还不退出就被强行结束。会话真的结束了命令才返回。要 `hello.remote_end` | 无交互命令：第一次运行发 `consent.remote_end`（范围是会话的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；`result` 的 `remote_updated` |
+| `cca remote rename <会话的 id> <别名>` | 给会话起别名（要 `hello.remote_rename` 和会话的 `can_rename`）：这台 Mac 上的、别的机器上能操作的都行。别名记在会话的宿主那里，各处（这台 Mac、别的机器、手机、终端里的 `cca remote list`）都照它显示，会话结束就没了。空的别名是去掉；cca 去掉控制字符、换行，截到 40 个字 | 无交互命令，不用同意；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> launch on\|off` | 这台配对的设备能不能用这台 Mac 上的模板新建会话（远程启动，9.4；要 `hello.remote_launch`）：改 `peers[].launch`，打开时装上、起来启动器，一台都没有了卸掉。只给 `incoming` 是 `control` 的，不是的 `fail`；没有 `hello.remote_launch_machines` 的 cca 还只给手机（`web`） | 无交互命令：打开时第一次运行发 `consent.remote_launch`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> manage on\|off` | 这台手机能不能在手机上管理这台 Mac（远程管理；要 `hello.remote_manage`）：改 `peers[].manage`，打开时装上、起来启动器（和远程启动是同一个），一台都没有了卸掉。手机那头的「刷新用量」「统计折合金额」「开关远程会话」「状态栏里的本次金额」「自动审查的等效模型」「改别名」「排序」「重置额度」由启动器在这台 Mac 上运行同样的 cca 命令（不交互；要同意的只有重置额度：cca 的问题交给手机问，手机上同意了再来），结果照常进 `_gui state` 和账号的状态。只给 `incoming` 是 `control` 的手机，不是的 `fail` | 无交互命令：打开时第一次运行发 `consent.remote_manage`（范围是配对的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；关掉不用同意；`result` 的 `remote_updated` |
 
@@ -1764,6 +1779,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 - `remote end` 只管这台 Mac 上的会话：别的机器上的会话没有这一条（到那台机器上结束，或者接进去让里面的程序自己退出），App 只在 `where` 是 `local`
   的那几行给「结束…」。退出码：没有这个会话 65、id 对上了好几个 64（都带 `fail` 事件），说了以后会话没结束（宿主没有回应）是 1。
   界面里的终端正接着这个会话时不用另外处理：会话结束了接入端自己退出（9.3）。
+- `remote rename` 的退出码：没有这个会话 65、id 对上了好几个 64、别的机器上的会话没接上 66（都带 `fail` 事件）；只让看的、宿主是旧版的 67；
+  说了以后没有回话（会话刚结束、那台机器没有回应）是 1。成了的话 stdout 是改好的别名（去掉的是空行）。
 
 ### 9.3 界面里的终端：`cca remote attach [-r] <会话的 id>`
 
@@ -1799,7 +1816,20 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
     等它有输出时再看。一个终端只在要不要变了时写一次。
   - 起终端时 cca 没有 `hello.remote_fill` 的，这个终端一直不写（之后 cca 换了新版，跑着的接入端还是原来那一个）。
   - 用户自己的终端里（App 外面）没有这句话可写：先按 Ctrl-\ 再按 f 一样（再按一次照旧）。
-- 终端里的内容（可能有密钥、源码）只在 App 的内存里：不写文件、不进日志、不进事件文件；终端关掉就丢掉。
+- 贴图片（要 `hello.remote_image` 和会话的 `can_image`，3.9.5 起）：Claude Code、Codex、Antigravity 收到一个图片文件的路径（粘贴进来的）就当成贴了这张图片，
+  可会话在别的机器上时这台 Mac 上的文件、剪贴板它读不到。所以图片经会话的通道送过去：宿主存进那台机器的 `~/.cca/remote/paste/`（只有自己能读，
+  会话结束时删掉），再把路径当成粘贴敲给里面的程序（9.1 的 `can_image` 是宿主说里面的程序认不认）。这台 Mac 上的会话一样走这条路。
+  - App 怎么说：图片写进临时目录（`FileManager.temporaryDirectory`）下 `cca-paste/` 里的一个文件（目录 0700、文件 0600，文件名只用字母、数字、`.`、`_`、`-`），
+    往伪终端里写一句 `ESC _ cca;image=<文件的绝对路径> ESC \`。接入端认下、不送给会话，只认这个名字的目录里、自己的普通文件（不认链接），
+    读了就删（读不了也删），不比 10 MB 大、开头的几个字节是 PNG、JPEG、GIF、WebP 的才送。和「全屏」那一句一样，接入端开了原始模式才写。
+  - 什么时候贴：⌘V、右键粘贴时剪贴板里是图片（截图、在别的 App 里拷的图片：没有字、只有图片数据的取 PNG；在访达里拷的一个图片文件：读它的内容，
+    HEIC 这类转成 PNG）；把一个图片文件拖进终端。剪贴板里有字的照旧贴字；拖进来别的文件、几个文件时照「终端」的习惯敲进路径（`\` 转义，括号粘贴）。
+  - 没贴上：App 这边贴不了的（不是图片、太大、写不了文件）弹一条提示；宿主那边没贴上的（太大、格式不认、里面的程序不收图片、存不下）
+    接入端在终端上弹一条通知（OSC 777）说原因。
+  - App 外面的终端里（`cca remote attach` 接着别的机器上的会话、能操作时）：Ctrl+V 是贴这台机器剪贴板里的图片（没有图片时照常把 Ctrl+V 送过去），
+    拖进终端的一个图片文件（终端贴进来的是它的路径）也贴过去。
+- 终端里的内容（可能有密钥、源码）只在 App 的内存里：不写文件、不进日志、不进事件文件；终端关掉就丢掉。贴的图片只在交给接入端的那一下写进临时文件，
+  接入端读了就删。
 - 内容来自另一台机器，App 不让它动这台 Mac：
   - 图形一概不画：Kitty 图形协议（它能让终端里的内容叫终端打开本机的文件，再把成不成回给对方）、sixel、iTerm2 的内联图片和传文件
     （OSC 1337）都不处理、不回话，问“是什么终端”时也不说支持 sixel。
@@ -1834,13 +1864,18 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
     {"id": "1a2b3c4d", "name": "网站：修 bug", "tool": "claude", "account": "", "account_key": null, "account_name": null,
      "dir": "/Users/me/projects/site", "args": ["--model", "opus", "--append-system-prompt", "说中文"],
      "args_line": "--model opus --append-system-prompt '说中文'", "line": true, "digest": "3f9a0c1d2e4b5a69",
-     "team": null, "team_name": null, "problem": null},
+     "team": null, "team_name": null, "problem": null, "model": null, "effort": "high", "fast": true},
     {"id": "9c0d1e2f", "name": "笔记", "tool": "codex", "account": "", "account_key": null, "account_name": null,
      "dir": "/Users/me/notes", "args": [], "args_line": "", "line": true, "digest": "0f1e2d3c4b5a6978",
-     "team": null, "team_name": null, "problem": "no_account"}
+     "team": null, "team_name": null, "problem": "no_account", "model": "gpt-6.2-sol", "effort": null, "fast": null}
   ],
   "teams": null,
-  "launcher": {"running": true, "templates": 2, "peers": 1}
+  "launcher": {"running": true, "templates": 2, "peers": 1},
+  "choices": {
+    "claude": {"models": ["fable", "opus", "sonnet", "haiku"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
+    "codex": {"models": ["gpt-6.2-sol", "gpt-6.2-astra", "…"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
+    "agy": {"models": ["gemini-4-neon", "…"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": false}
+  }
 }
 ```
 
@@ -1854,7 +1889,11 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
     `add --args-line` 拆回去是原样。缺了这一项时 App 照同样的写法拼（不然改模板时参数会被清空）。
   - `line`：起会话时能带一句开场白（Claude Code、Codex 的模板，参数里还没有一句话的：除了选项和选项的值没有别的参数，也没有 `--`；
     Antigravity 的模板，参数里没有 `-i` / `--prompt-interactive`、也没有不是选项的参数的。以前的 cca 给 Antigravity 的模板一律是 false）。
-  - `digest`：工具、文件夹、参数的摘要（16 个十六进制字符；3.7.9 及以前账号也算在里面）：对方起会话时带回来，和现在的对不上（模板改过了）就不起。这一节 App 不用它（9.5 里用的是那台机器给的）。
+  - `digest`：工具、文件夹、参数的摘要（16 个十六进制字符；3.7.9 及以前账号也算在里面；3.9.5 起另外设的模型、思考强度、快速模式也算）：对方起会话时带回来，和现在的对不上（模板改过了）就不起。这一节 App 不用它（9.5 里用的是那台机器给的）。
+  - `model`、`effort`、`fast`（3.9.5 起；旧版 cca 没有）：模板另外设的模型（字符串）、思考强度（`efforts` 里的一个）、快速模式（true 开、false 关），
+    没设的是 null：起会话时照工具自己的设置（用户的设置文件、上次 `/model` 选的）。设了的起会话时放在模板的参数前面交给工具
+    （Claude Code 和 Antigravity 是 `--model`、`--effort`、`--fast-mode on|off`，Codex 是 `-m`、`-c model_reasoning_effort=…`、`-c service_tier=…`）；
+    参数里已经写了同一样的存不了（`add` 时 `fail`）。App 写在模板那一行的说明里，修改时填进弹层。
   - `team`、`team_name`：总是 null（接口只加不删，照旧给）。3.7.12～3.9.0 的 cca 给的是模板归属的 Team 的编号、名字（只有在这个 Team 的服务器上配对的设备
     看得到它）；3.7.11 及以前的 cca 没有这两项。App 不读。
   - `problem`：现在用不了的原因，用得了是 null（先后照下面）：`no_account`（这个工具一个账号都没有：先加一个）|
@@ -1866,19 +1905,24 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
   是 null 时那时的 App 当 cca 是旧版：不让选、不带 `--team`，和现在的一样。
 - `launcher`：`running`：启动器在不在跑；`templates`：有几个模板；`peers`：有几台配对的设备能远程启动（`peers[].launch` 是 true 的）。
   `remote list --json` 里也有同样的一份（9.1）。有允许远程启动的设备时，App 在「远程启动」一节说一句启动器在不在跑。
+- `choices`（3.9.5 起；旧版 cca 没有：App 不显示模型、思考强度、快速模式，存的时候也不带它们）：各个工具（键是 `tool`）能另外设的。
+  `models`：常用的模型名（弹层里给的建议，照工具里 `/model` 列的先后；不在里面的也能填）；`efforts`：思考强度能选的几档（照先后）；
+  `fast`：有没有快速模式（Antigravity 没有：弹层里不给，存的时候不带 `--fast`）。不认识的工具不管。
 - 刷新：模板只在这台 Mac 上改，不定时查：「远程会话」页打开时、点「刷新」、做完下面的命令以后各查一次；定时查到的 `remote list --json` 里
   `launcher.templates` 和手里的模板个数对不上（在终端里加过、删过）时再查一次（上次没查成的不跟着列表一遍遍查）。同一时间只跑一个。
 
 | 命令 | 做什么 | 方式 |
 |---|---|---|
-| `cca remote template add --name <名字> --tool <工具> --dir <文件夹> [--replace <编号>] (--args-line <一行参数> \| -- [参数…])` | 新建一个模板；带 `--replace` 是改那一个（编号、位置不变）。模板不分 Team：3.7.12～3.9.0 的 App 给的 `--team <Team 的编号>` 认得、不理（写的是这台 Mac 不在的 Team 也一样），这一版的 App 不给。3.7.10 起不带账号（给了 `--account` 也不理；3.7.9 及以前的 cca 要它：照 `cca @账号` 那样认，存成邮箱，这一版的 App 不给，那样的 cca 会 `fail`）；`--dir` 要已经在。参数两种给法，只能用一种：`--args-line` 后面是照 shell 的写法写成的一行（App 一律用它，弹层里的那一行原样给；没有参数是空字符串），cca 拆成一项一项（空白隔开；单引号里的原样；双引号里反斜杠只让 `"`、`\` 原样；引号外的反斜杠让下一个字符原样；不展开 `~`、`$HOME`、`*`）；或者一项一项放在 `--` 后面（终端里用）。校验不过（参数那一行拆不开、名字重了、文件夹不在、模板太多、参数太多或者用不了）时 `fail`，`message` 说原因 | 无交互命令（都给全时不问；缺了的只在终端里问）；`result` 的 `remote_updated` |
+| `cca remote template add --name <名字> --tool <工具> --dir <文件夹> [--replace <编号>] [--model <模型>] [--effort <思考强度>] [--fast on\|off] (--args-line <一行参数> \| -- [参数…])` | 新建一个模板；带 `--replace` 是改那一个（编号、位置不变；整个换掉：没给的模型、思考强度、快速模式就是不设）。`--model`、`--effort`、`--fast`（3.9.5 起，要 `choices`）：另外设的模型（最长 64 个字，不以 `-` 开头，不带控制字符）、思考强度（`choices[tool].efforts` 里的一个）、快速模式（`choices[tool].fast` 是 true 的工具才给）；值是空的等于没给；参数里已经写了同一样的 `fail`。模板不分 Team：3.7.12～3.9.0 的 App 给的 `--team <Team 的编号>` 认得、不理（写的是这台 Mac 不在的 Team 也一样），这一版的 App 不给。3.7.10 起不带账号（给了 `--account` 也不理；3.7.9 及以前的 cca 要它：照 `cca @账号` 那样认，存成邮箱，这一版的 App 不给，那样的 cca 会 `fail`）；`--dir` 要已经在。参数两种给法，只能用一种：`--args-line` 后面是照 shell 的写法写成的一行（App 一律用它，弹层里的那一行原样给；没有参数是空字符串），cca 拆成一项一项（空白隔开；单引号里的原样；双引号里反斜杠只让 `"`、`\` 原样；引号外的反斜杠让下一个字符原样；不展开 `~`、`$HOME`、`*`）；或者一项一项放在 `--` 后面（终端里用）。校验不过（参数那一行拆不开、名字重了、文件夹不在、模板太多、参数太多或者用不了）时 `fail`，`message` 说原因 | 无交互命令（都给全时不问；缺了的只在终端里问）；`result` 的 `remote_updated` |
 | `cca remote template rm <编号>` | 删掉一个模板（也认名字，App 一律给编号）；已经用它起的会话照常运行。App 先自己问一句（cca 不发 `consent`） | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> launch on\|off` | 这台配对的设备能不能用这台 Mac 上的模板新建会话（9.2） | 无交互命令；打开时先 `consent.remote_launch`（4.2、4.3）；`result` 的 `remote_updated` |
 
 - App 里新建、修改模板是一个弹层：名字；工具（启用了的；这个工具还没有账号时说一句：存得了，加了账号才用得了）；
   Team（有 `teams` 时：归属哪个，不止一个时是下拉菜单，新建时先选上 `default` 的，改的时候是原来的——原来的退出了、没有归属的先选上 `default` 的；一个都没有时说先加入一个、存不了）；
-  文件夹（打开面板选）；参数是一行字（修改时填 `args_line`），存的时候原样交给 cca（`--args-line`），App 不自己拆。cca 说不行（拆不开、
-  校验不过）时原因写在弹层里，接着改。
+  文件夹（打开面板选）；有 `choices` 时：模型（一行字，留空是用工具自己的设置，旁边的菜单列着 `models`）、思考强度（默认 + `efforts` 的几档）、
+  快速模式（默认 / 开 / 关；工具没有快速模式时说一句），换了工具时模型清空、思考强度新工具没有的回到默认；参数是一行字（修改时填 `args_line`），
+  存的时候原样交给 cca（`--args-line`），App 不自己拆。cca 说不行（拆不开、校验不过）时原因写在弹层里，接着改。
+  3.9.4 及以前的 App 不认 `choices`：改模板时不给这几项，存下的模板就没有了（`--replace` 是整个换掉，cca 不替它留着）。
 - 「允许远程启动」：有 `hello.remote_launch_machines` 时手机、电脑那一行都有，没有时只给手机（`peers[].web`）；`incoming` 不是 `control` 时开关停用、
   旁边说先改成「查看和操作」（cca 也这么查）。
 - 终端里给人看的：`cca remote template`（不带 `--json` 的 `list`）、`cca remote launcher [status|log]`；App 不用。

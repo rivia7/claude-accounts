@@ -199,6 +199,8 @@ final class AppModel {
     private(set) var launchFailure: [String: String] = [:]
     /// 正在后台结束的会话（列表里点了「结束会话」、没开着它能操作的终端的，见 end）
     private(set) var endingSessions: Set<String> = []
+    /// 正在等电脑回话的改名（会话编号，见 rename）
+    private(set) var renamingSessions: Set<String> = []
     /// 正在请哪几台电脑做什么（远程管理，配对的 pid → 那一样）：一台一次一样（电脑上也是一次只做一样）
     private(set) var managingOps: [String: ManageOp] = [:]
     /// 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）：弹出来问（RootView）
@@ -332,6 +334,7 @@ final class AppModel {
         launching = []
         launchFailure = [:]
         endingSessions = []
+        renamingSessions = []
         managingOps = [:]
         manageAsk = nil
         aliasResetAsk = nil
@@ -829,6 +832,8 @@ final class AppModel {
     /// 显示新接的一个终端（attach、launch）：iPhone 上换掉显示着的那个；iPad 分栏时放进「远程会话」右边，没满接在后面，满了换掉正在用的
     /// 那一格（没有正在用的换最后一格）。replacing：这个会话原来的终端（换一种接法、断了以后再点）：原地换上。换下来的都断开
     private func present(_ t: TerminalSession, replacing old: TerminalSession? = nil) {
+        // 贴图片的结果（没贴上的原因）在底下的提示里说
+        t.onPasted = { [weak self] r in self?.pasted(r) }
         var next = terminals
         if let old, let i = next.firstIndex(where: { $0 === old }) {
             next[i] = t
@@ -964,11 +969,40 @@ final class AppModel {
             endingSessions.remove(s.sid)
             refresh()
             if done {
-                showToast("已结束「\(Texts.sessionTitle(s))」", .success)
+                showToast("已结束「\(Texts.sessionName(s))」", .success)
             } else {
-                showToast("没能结束「\(Texts.sessionTitle(s))」：" + (why.map(Texts.closed) ?? "电脑没有响应，请稍后再试"), .warning)
+                showToast("没能结束「\(Texts.sessionName(s))」：" + (why.map(Texts.closed) ?? "电脑没有响应，请稍后再试"), .warning)
             }
         }
+    }
+
+    /// 给会话起别名（列表里长按的「重命名…」，和 Mac App 的 renameRemote 一样）：经服务器接上它那台电脑上的宿主说一句（不接进会话），
+    /// 宿主改好了回话；别名记在会话里，电脑上的列表、Mac App、别的手机都照它显示。空的是去掉别名。改好了再查一次列表（宿主那头的说明
+    /// 一秒以内重新放上来）
+    func rename(_ s: RemoteSession, on peer: Peer, alias: String) {
+        guard s.info.canRename, !renamingSessions.contains(s.sid) else { return }
+        renamingSessions.insert(s.sid)
+        let b = backend
+        Task {
+            let r = await b.rename(peer: peer, session: s, alias: alias)
+            guard b === backend else { return }
+            renamingSessions.remove(s.sid)
+            switch r {
+            case .done(let now):
+                showToast(now.isEmpty ? "已去掉「\(Texts.sessionTitle(s))」的别名" : "已改名为「\(now)」", .success)
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard b === backend else { return }
+                refresh()
+            case .failed(let f):
+                showToast("没能改名：" + Texts.renameFailure(f.code), .warning)
+            }
+        }
+    }
+
+    /// 宿主说贴来的图片怎么样了、这一头没送出去的原因：贴上了不说（会话里的程序自己显示贴了一张图），没贴上的说为什么（和 Mac App 一样）
+    func pasted(_ r: ImagePaste) {
+        guard r != .pasted else { return }
+        showToast(Texts.pasteFailure(r), .warning)
     }
 
     /// 点了通知：回到那个会话的终端。开着它的终端（还接着的）就换过去；没开着、断了的接上（会话还在、那台电脑在线时）
@@ -1109,6 +1143,24 @@ final class TerminalSession: Identifiable, Hashable {
 
     /// 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说）
     var canEnd: Bool { !readOnly && session.info.canEnd }
+    /// 能贴图片：能操作、宿主说收图片（里面的程序认图片：SessionInfo.canImage）、接着
+    var canPasteImage: Bool { !readOnly && session.info.canImage && isOpen }
+    /// 贴图片的结果（AppModel.pasted）：这一头没送出去的原因、宿主回的贴没贴上
+    @ObservationIgnored var onPasted: ((ImagePaste) -> Void)?
+
+    /// 贴一张图片（剪贴板里的、拖进来的：TerminalSurface 给，PNG、JPEG、GIF、WebP 的原样字节）：经会话的通道送给宿主，宿主存下来、
+    /// 把路径当成粘贴敲给里面的程序。没送出去的（不收图片、断着、太大、不是图片）马上说原因
+    func pasteImage(_ data: Bytes) {
+        let refused: ImagePaste?
+        if readOnly || !session.info.canImage {
+            refused = .tool
+        } else if let link, isOpen {
+            refused = link.pasteImage(data)
+        } else {
+            refused = .offline
+        }
+        if let refused { onPasted?(refused) }
+    }
     /// 点了「结束会话」、送出去了：结束时不说退出码（是这台手机让它结束的）
     private(set) var ending = false
 
@@ -1150,6 +1202,7 @@ final class TerminalSession: Identifiable, Hashable {
         l.onState = { [weak self, weak l] s in if let self, self.link === l { self.changed(s) } }
         l.onExit = { [weak self, weak l] c in if let self, self.link === l { self.exitCode = c } }
         l.onNote = { [weak self, weak l] n in if let self, self.link === l { self.noted(n) } }
+        l.onPasted = { [weak self, weak l] r in if let self, self.link === l { self.onPasted?(r) } }
         link = l
         if filling { l.fill(true) }
         l.start()

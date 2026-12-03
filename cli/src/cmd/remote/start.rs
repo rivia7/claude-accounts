@@ -87,7 +87,7 @@ fn choices<'a>(l: &'a FarLauncher, t: &FarTemplate) -> Option<Vec<&'a FarAccount
     l.accounts.as_ref().map(|list| list.iter().filter(|a| a.tool == t.tool).collect())
 }
 
-/// 列出来的一行：`机器  编号  名字  工具  账号  文件夹  参数`（账号是起的时候能挑的那几个；没有参数的没有最后那一截）
+/// 列出来的一行：`机器  编号  名字  工具  账号  文件夹  参数`  另外设的`（账号是起的时候能挑的那几个；没有参数、没另外设模型这些的没有那一截）
 fn row(l: &FarLauncher, t: &FarTemplate) -> String {
     let who = match choices(l, t) {
         Some(c) => c.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join("、"),
@@ -97,6 +97,12 @@ fn row(l: &FarLauncher, t: &FarTemplate) -> String {
     if !t.args.is_empty() {
         s.push_str("  ");
         s.push_str(&t.args);
+    }
+    let knobs =
+        super::template::knobs_text(Some(&*t.model).filter(|m| !m.is_empty()), Some(&*t.effort).filter(|e| !e.is_empty()), t.fast);
+    if !knobs.is_empty() {
+        s.push_str("  ");
+        s.push_str(&knobs);
     }
     s
 }
@@ -490,6 +496,9 @@ mod tests {
             dir: "~/work".into(),
             args: String::new(),
             line: true,
+            model: String::new(),
+            effort: String::new(),
+            fast: None,
         };
         let launcher = |accounts: Option<Vec<FarAccount>>| FarLauncher {
             sid: "0123456789abcdef0123456789abcdef".into(),

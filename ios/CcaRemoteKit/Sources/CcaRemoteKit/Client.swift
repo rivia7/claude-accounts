@@ -396,6 +396,19 @@ public final class RemoteClient: @unchecked Sendable {
                                 queue: DispatchQueue(label: "cca.remote.manage"), events: events)
         }
     }
+
+    /// 给一个会话起别名（alias：空的是去掉；宿主清理：空白并成一个、去掉控制字符、最多 SessionInfo.aliasMax 个字）：进这个会话（票据、开场白、
+    /// 握手都和接入一样），头一帧就是 RENAME（不发 HELLO：不算接进了会话、不改它的大小），等宿主回 RENAMED，从要票据算起最多 25 秒。
+    /// 只给说明里说了改得了的会话（SessionInfo.canRename：能操作的配对、cca 3.9.5 起的宿主；别的宿主不回，等到时限）。别名记在那台电脑的
+    /// 宿主里：电脑上的列表、Mac App、别的手机都照它显示，这台手机下次刷新会话的列表时看到
+    public func rename(_ peer: Peer, sid: String, alias: String) async -> RenameResult {
+        let b = Bytes(utf8: alias)
+        guard b.count <= 4096 else { return .failed(RemoteFailure("bad_ask")) }
+        return await awaitReply(timeout: RenameResult.timeout, read: RenameResult.parse) { events in
+            try await self.link(peer, sid: sid, cols: 80, rows: 24, readOnly: false, first: Frame.make(Frame.rename, b),
+                                queue: DispatchQueue(label: "cca.remote.rename"), events: events)
+        }
+    }
 }
 
 /// push_set 的结果（`RemoteClient.pushSet`）

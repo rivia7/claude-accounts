@@ -330,6 +330,25 @@ enum Snapshot {
                 try? await Task.sleep(nanoseconds: 600_000_000)
             }
         }
+        // 改远程启动的模板（PROTOCOL 9.4）：另外设了模型、思考强度、快速模式的那一个（没有就第一个）的「修改…」弹层
+        if only.isEmpty || only.contains("remote-template") {
+            model.selection = .remoteSessions
+            if model.remoteTemplates.doc == nil { model.refreshRemoteTemplates() }
+            for _ in 0..<30 where model.remoteTemplates.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            let templates = model.remoteTemplates.doc?.templates ?? []
+            if let t = templates.first(where: { $0.model != nil && $0.effort != nil }) ?? templates.first {
+                model.editRemoteTemplate(t)
+                for (label, appearance) in appearances {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let sheet = window.attachedSheet {
+                        await capture(sheet, to: dir.appendingPathComponent("remote-template-\(label).png"))
+                    }
+                }
+                model.dismissSheet()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+        }
         // 卡片教程：每一步截一张弹层（浅色、深色）
         if only.isEmpty || only.contains("tutorial") {
             for step in 0..<TutorialCard.all.count {
