@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.5", title: "远程会话能贴图片、起别名，会话用量能按金额排", points: [
+            .init(symbol: "photo.on.rectangle",
+                  text: "远程会话里能贴图片：Mac App 里 ⌘V、右键粘贴或拖进终端，命令行里 Ctrl+V；Claude Code、Codex、Antigravity 都收得到。"),
+            .init(symbol: "pencil",
+                  text: "会话能起别名（右键「重命名…」），远程启动的模板能另外设模型、思考强度和快速模式；要会话所在的电脑也是 3.9.5。"),
+            .init(symbol: "arrow.up.arrow.down",
+                  text: "「会话用量」默认按时间排，也能按金额排；iPhone、iPad 上等 App 更新后也有这些。"),
+            .init(symbol: "server.rack",
+                  text: "在没有路由器的服务器上登录，Team 改过节点后不再误报「不是同一个节点」；服务器也要更新到 3.9.5。"),
+        ]),
         ReleaseNote(version: "3.9.4", title: "远程会话写出每个会话在做什么，页顶只写账号名", points: [
             .init(symbol: "text.bubble",
                   text: "「远程会话」的会话列表在名字下面写出每个会话在做什么，就是会话的标题：Claude Code、Codex、Antigravity 起的，/rename 改的也算。"),
