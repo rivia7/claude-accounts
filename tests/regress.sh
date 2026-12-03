@@ -5465,7 +5465,7 @@ ok "证书助手（给网页端要 Let's Encrypt 的 IP 证书）：对着照规
 ok "远程会话的网页端（手机在浏览器里接入）：不在设备清单里的访客拿配对码配对、它只能发接入用的请求、WebSocket 进中转、页面的文件和内容安全策略、cca remote pair --web（终端里、App 的提问会话里）；有 Node 和 Chrome 时连同浏览器里跑的那一份、真的页面一起测" 'suite_ok web_relay'
 ok "推送网关（cca-core team-push）：对着照规范写的假推送服务（HTTP/2、HPACK，照苹果的文档核对每个请求）——ES256 的令牌、请求头、内容（只有密文和解不开时显示的两句）、推送服务回的各种结果怎么交回（410 让 Team 的服务器拿掉登记）、过期的令牌和没处理的流再试一次、一条连接接着用和换新的、流量控制、不收的请求和限流、起不来时说清楚" 'suite_ok push_gateway'
 ok "iOS App 的协议核心（ios/CcaRemoteKit，命令行工具的 swiftc 编成 macOS 上的程序；没有 swiftc 时跳过）：和 tests/kit/spec.rs 对着核对配对码、配对、会话的说明、握手、记录、开场白、证书的公钥指纹、二维码的链接、签名；手机那一头（ios/tools/ccaguest）扫 cca remote pair --web 给的链接配对、钉住服务器的证书、列会话、经数据端口接入、敲键、只看、会话结束、取消配对；远程启动（启动器的说明、LAUNCH / LAUNCHED 的格式；照模板起一个会话、马上接进去）" 'suite_ok ios_kit'
-ok "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图在测试机上（android/box.sh）" 'suite_ok android_kit'
+ok "Android 版（android/）在这台 Mac 上查得了的那一半：编译环境和依赖的版本钉死、依赖的校验和都在仓库里、没有签名的钥匙和真实的地址、App 的清单（不备份、换机不迁移、不走明文、权限和对外开放的界面照表）、启动器的图标和网页端是同一个字形；编、单元测试、模拟器里截图、和 iPhone 共用的端到端（kit::phone）在测试机上（android/box.sh test、e2e）" 'suite_ok android_kit'
 # suite 里平时跑的模块上面都得有一行：新加了模块（tests/suite.rs）却没在这里加一条的话，它在后台跑了、没过也没人知道
 ok "suite 的每个模块上面都有一行（tests/suite.rs 里加了模块，这一节也要加一条 suite_ok）" '[ -s "$UNITD/results.tsv" ] && [ "$(cut -f1 "$UNITD/results.tsv" | sort | tr "\n" " ")" = "$(printf "%s\n" $SUITE_SEEN | sort | tr "\n" " ")" ]'
 

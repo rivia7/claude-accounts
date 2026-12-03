@@ -21,6 +21,14 @@ val ByteArray.hex: String
         return String(out)
     }
 
+/** 一个十六进制的字（0-9、a-f、A-F，只认 ASCII：Java 的 Character.digit 还认全角的、别的文字里的数字）的值；不是是 -1 */
+fun hexValue(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}
+
 /** 小写十六进制 → 字节；不是（大写、单数个、别的字符）是 null */
 fun unhex(s: String): ByteArray? {
     if (s.length % 2 != 0) return null

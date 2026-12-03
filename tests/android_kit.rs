@@ -7,10 +7,16 @@
 //! - no_keys_or_addresses：android/ 下没有签名的钥匙、编出来的包，没有真实的 IP 地址（测试机的地址只放在 .env）；编译脚本里没有签名的配置
 //! - manifest：App 不备份、换机不迁移数据、不走明文的 HTTP；要的权限、对外开放的界面和这里的表一样（表里写着为什么）
 //! - same_logo：启动器的图标和网页端的 server/web/logo.svg 是同一个字形（路径、渐变、粗细），底色和 macos/tools/make-icon 画的一样
+//! - shared_cases：kit::phone 里和 iPhone 共用的用例，tests/ios_kit.rs、这里都登记了、都转给了它（只在一边加的话另一边不跑也不报）
+//! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_launches_a_session、a_phone_manages_the_host、
+//!   pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
+//!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
+//!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
 
 use kit::case;
 use kit::fsx;
-use kit::harness::{self, Ctx, Module};
+use kit::harness::{self, Ctx, Module, Need};
+use kit::phone::{self, Phone};
 use regex::{Captures, Regex};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,8 +25,27 @@ pub const MODULE: Module = Module {
     name: "android_kit",
     src: include_str!("android_kit.rs"),
     default: true,
-    tests: &[case!(pinned), case!(verified), case!(no_keys_or_addresses), case!(manifest), case!(same_logo)],
+    tests: &[
+        case!(pinned),
+        case!(verified),
+        case!(no_keys_or_addresses),
+        case!(manifest),
+        case!(same_logo),
+        case!(shared_cases),
+        // JVM 每起一次要半秒上下，比 iPhone 的慢
+        case!(against_the_spec).needs(GUEST).timeout(600),
+        case!(pair_list_attach_type).needs(GUEST).timeout(600),
+        case!(wrong_pin_and_used_code).needs(GUEST).timeout(600),
+        case!(session_ends).needs(GUEST).timeout(600),
+        case!(a_phone_launches_a_session).needs(GUEST).timeout(600),
+        case!(a_phone_manages_the_host).needs(GUEST).timeout(600),
+        case!(pushes_reach_the_phone).needs(GUEST).timeout(600),
+        case!(accounts_reach_the_phone).needs(GUEST).timeout(600),
+    ],
 };
+
+/// 端到端的那几个要的：box.sh e2e 编好的 ccaguest（Gradle 的 installDist 出的启动脚本）
+const GUEST: &[Need] = &[Need::Env("CCA_ANDROID_GUEST")];
 
 /// App 要的权限，和为什么（AndroidManifest.xml 里的要和这张表一样）。装的时候、系统设置里用户看得到：加一项先想清楚
 const PERMISSIONS: &[(&str, &str)] = &[];
@@ -342,4 +367,67 @@ fn same_logo(_t: &mut Ctx) {
         bg.contains(r##"android:color="#FFFFFFFF""##) && bg.contains(r##"android:color="#FFEDF0F6""##),
         "图标的底色和 make-icon 画的一样"
     );
+}
+
+// ---- 和 iPhone 共用的用例（kit::phone） ----
+
+/// kit::phone 里和 iPhone 共用的用例（`pub fn 名字(t: &mut Ctx, phone: &Phone)`）两边的表里都有、都转给了它。源码编进程序里
+/// （测试机的容器里只有 android/ 那几样，没有 tests/）
+fn shared_cases(_t: &mut Ctx) {
+    let names: Vec<&str> = re(r"(?m)^pub fn ([a-z_]+)\(t: &mut Ctx, phone: &Phone\)")
+        .captures_iter(include_str!("kit/phone.rs"))
+        .map(|c| c.get(1).expect("有这一组").as_str())
+        .collect();
+    assert!(names.len() >= 8, "kit::phone 里认出的共用用例太少（写法变了？）：{names:?}");
+    for module in [crate::ios_kit::MODULE, MODULE] {
+        let missing: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| !module.tests.iter().any(|t| t.name == *n) || !module.src.contains(&format!("phone::{n}(t, ")))
+            .collect();
+        assert!(missing.is_empty(), "{} 的表里没有、没转给 kit::phone 的：{}", module.name, missing.join("、"));
+    }
+}
+
+/// Android 的 ccaguest：CCA_ANDROID_GUEST 指着的启动脚本；对照 kit::spec 的是它的 kit-tests。设备名和 guest 的 KitTests.kt 里的
+/// PHONE_NAME 是同一个（它封的配对消息里写着）
+fn guest() -> Phone {
+    let guest = PathBuf::from(std::env::var_os("CCA_ANDROID_GUEST").unwrap_or_default());
+    let kit_tests = vec![guest.clone().into_os_string(), "kit-tests".into()];
+    // 启动脚本靠 JAVA_HOME 或 PATH 找 java；JVM 照 locale 解命令行参数（设备名、别名是中文）
+    Phone {
+        guest, kit_tests, env: &["PATH", "JAVA_HOME", "LANG", "LC_ALL"], name: "我的 Android 手机", other: "Android 平板"
+    }
+}
+
+fn against_the_spec(t: &mut Ctx) {
+    phone::against_the_spec(t, &guest());
+}
+
+fn pair_list_attach_type(t: &mut Ctx) {
+    phone::pair_list_attach_type(t, &guest());
+}
+
+fn wrong_pin_and_used_code(t: &mut Ctx) {
+    phone::wrong_pin_and_used_code(t, &guest());
+}
+
+fn session_ends(t: &mut Ctx) {
+    phone::session_ends(t, &guest());
+}
+
+fn a_phone_launches_a_session(t: &mut Ctx) {
+    phone::a_phone_launches_a_session(t, &guest());
+}
+
+fn a_phone_manages_the_host(t: &mut Ctx) {
+    phone::a_phone_manages_the_host(t, &guest());
+}
+
+fn pushes_reach_the_phone(t: &mut Ctx) {
+    phone::pushes_reach_the_phone(t, &guest());
+}
+
+fn accounts_reach_the_phone(t: &mut Ctx) {
+    phone::accounts_reach_the_phone(t, &guest());
 }

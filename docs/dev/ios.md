@@ -113,7 +113,7 @@
 
 ## 协议核心（`ios/CcaRemoteKit`）
 
-没有界面的 Swift 包（iOS 17、macOS 14；只用 Foundation、CryptoKit、CommonCrypto 的 PBKDF2、Network.framework），第四份实现：
+没有界面的 Swift 包（iOS 17、macOS 14；只用 Foundation、CryptoKit、CommonCrypto 的 PBKDF2、Network.framework），第四份实现（第五份是 Android 的 `android/kit`，一个文件对一个文件照这里移植的：android.md「结构」）：
 `cli/src/cmd/remote/crypto.rs` ↔ `tests/kit/spec.rs` ↔ `server/web/core.js` ↔ 这一份。
 - `Bytes.swift`、`Crypto.swift`：配对码、配对消息、P、会话的说明（`dirOpen`）、`clean`
 - `Channel.swift`：握手、记录、帧、开场白
@@ -526,6 +526,7 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。
 
 `cd cli && cargo test --profile kit -p cca-tests --test suite -- ios_kit`（`tests/ios_kit.rs`，回归的 unit 一节里也跑；要先 `cargo build --release`；没有 swiftc 时跳过）：命令行工具的 swiftc 把 CcaRemoteKit 的源码加上一个 main 编成 macOS 上的程序（编出来的在 `ios/build/test/`，源码没变不重编）。
+下面几个用例（模拟器里的 `in_the_simulator`、`back_from_the_background` 以外）写在 `tests/kit/phone.rs`，和 Android 共用（`tests/android_kit.rs`，在测试机上跑：android.md「测试」）：`tests/ios_kit.rs` 只编出 `ccaguest`、对照测试的程序，交给它。
 - `against_the_spec`：`tests/kit/spec.rs`（照文档独立写的那一份）出数据，`ios/Tests/KitTests` 逐项核对（会话的说明的 `end`：只看的、不是 true 的不算）；Swift 封的配对消息、发的记录、签名再拿回 `kit::spec` 核对（签名用 `ssh-keygen -Y verify`）。证书指纹对 EC、RSA、Ed25519 三种证书和 openssl 算的比；通知的 JSON 怎么清理（和 `attach.rs` 的测试同一条）、限流、响哪一声（`NoteSound`）；
   账号的状态（`kit::spec` 封的：解开、读成模型、哪些账号算用完了、快用完了，配对编号不对的、样子不对的不认；折合金额的各项推出来的起止、`partial`、合计、按模型、
   按设备（样子不对的那一台丢掉）、Team、在用什么，出口检测的结果（从没测过的 `{}`、旧版没有这一项的、过期的，纯净度超过 100 的截到 100）、为什么用不了、模型、

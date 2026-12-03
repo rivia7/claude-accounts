@@ -8,7 +8,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | A0 | 测试机上的编译环境（Docker）、`android/box.sh`、Gradle 的三个模块（`:kit` 先有 `Bytes.kt`，App 只有一页）、这台 Mac 上的静态检查 `tests/android_kit.rs`、这份文档 | 做完了（2026-12-03）：测试机上编过、单元测试过了、两台模拟器里截图看过 |
-| A1 | 协议核心 `:kit`（和 CcaRemoteKit 一个文件对一个文件）、测试用的手机 `:guest`（`ccaguest`）；对着 `kit::spec` 核对，和真的服务器、真的 cca 端到端（在测试机上） | |
+| A1 | 协议核心 `:kit`（和 CcaRemoteKit 一个文件对一个文件）、测试用的手机 `:guest`（`ccaguest`）；对着 `kit::spec` 核对，和真的服务器、真的 cca 端到端（在测试机上）；手机的端到端用例从 `tests/ios_kit.rs` 挪进 `kit::phone`，iPhone、Android 共用 | 做完了（2026-12-03）：`ccaguest kit-tests` 和 `ios/Tests/KitTests` 一项对一项，对着 `kit::spec` 都通过 297 项（`KIT_CHECKS`）；`bash android/box.sh e2e` 14 个都过（和 iPhone 共用的 8 个、静态的 6 个）；iPhone 那边照旧 8 个都过 |
 | A2 | 服务器直接把通知交给 Android（不经 Google）：`push_set` 的 `env: direct`、取票的 `push_listen`、数据端口的 `listen`、每台手机一个信箱；服务器的级别 3 → 4（`SERVER_NEED` 还是 3）。Team 的服务器重新部署另外问 | |
 | A3 | App 的骨架：存储（Android 的密钥库）、扫码配对、会话列表 | |
 | A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | |
@@ -55,6 +55,7 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 - `test`：build，再 shots
 - `build [任务…]`：把 `android/` 和 `cca`（App 的版本号取它的 `VERSION`）打包送过去、编；默认 `:kit:test :guest:installDist :app:assembleDebug`，说单元测试过了几个。没编过时打出 Kotlin 的报错和日志的最后几十行
 - `shots [api37|api26…]`：开模拟器、装上调试版、截图，拿回 `android/build/shots/`：api37 浅色、深色、系统画的启动器图标（「应用信息」页），api26 浅色。状态栏是演示模式（9:41、信号电量满），动画关掉
+- `e2e`：端到端（下面「测试」）：这台 Mac 上交叉编好辅助程序、测试程序，连同源码送过去，那头编 guest、在临时容器里跑 suite 的 `android_kit`，结果、日志拿回 `android/build/e2e/`
 - `gradle 参数…`：跑一次 gradle（看依赖树、单跑一个任务）
 - `deps`：重新生成依赖的校验和，拿回仓库
 - `image`：照 Dockerfile 建镜像（名字是 Dockerfile 的 SHA-256 前 12 位：改了它就是新镜像，以前的删掉）。头一次十分钟上下，日志在测试机的 `logs/`
@@ -109,8 +110,21 @@ android/
 ```
 
 - `:kit` 是配对、握手、记录、帧的第五份实现（辅助程序、`tests/kit/spec.rs`、`server/web/core.js`、`ios/CcaRemoteKit`）：格式改了五处一起改（`.claude/rules/remote.md`）。
-  一个 Swift 文件对一个 Kotlin 文件、名字一样（`Bytes.swift` ↔ `Bytes.kt`），行为照 Swift 的（像 `unb64` 不收没补齐的，Java 自己的解码收）；Swift 的单元测试（`ios/Tests/KitTests`）照搬成 JUnit
-- `:guest` 是 `ccaguest`：用法、输出和 `ios/tools/ccaguest` 一样，`tests/android_kit.rs` 的端到端用例拿它当手机（A1 起）
+  一个 Swift 文件对一个 Kotlin 文件、名字一样（`Bytes.swift` ↔ `Bytes.kt`），行为照 Swift 的（像 `unb64` 不收没补齐的，Java 自己的解码收）；和 iPhone 的成对修改见 `.claude/rules/android.md`。
+  Swift 的对照测试（`ios/Tests/KitTests`）一项对一项搬成 `ccaguest kit-tests`（`guest/` 的 `KitTests.kt`、`KitTests2.kt`），`kit::phone` 的 `against_the_spec` 拿 `kit::spec` 出的数据跑它；
+  `:kit` 自己的 JUnit（`kit/src/test`）只测 Kotlin 这边才有的（像 Base64、十六进制的严格解码）
+- 移植的约定（Swift 改了照着改）：
+  - Swift 的 public、internal 都是 public（guest 在另一个模块）；`init?(json:)` → 伴生对象的 `fromJson`，别的可失败的 init → `of(…)`；带原始值的 enum → `enum class X(val raw: String)` 加 `of(raw)`；
+    带关联值的 → sealed class；只当命名空间的 enum → object；返回元组的 → 字段同名的小 data class（`AccountStatus.SlotReset`）
+  - JSON 的值（`Json.kt`）：对象 `Map<String, Any?>`、数组 `List<Any?>`，整数是 `Long`、别的数是 `Double`，JSON 的 null 和没有一样是 null；Swift 的 `as? Int` 是 `jsonInt`（只认整数）。
+    cca 给的数（美分、次数、token、百分比）用 `Long`，窗口大小、端口、个数的上限用 `Int`
+  - 字数按 Unicode 码位（`scalarCount`、`prefixScalars`）；空白照 Unicode 的 White_Space（`isWhite`、`trimNL`）：Java 的 `isWhitespace`、`trim()` 和 Swift 的不一样（U+001C–001F、U+0085、不换行空格）；
+    数字、十六进制只认 ASCII 的（`hexValue`，`Cost.kt` 里照 Swift 的 `Int(String)` 写的那个）：Java 的 `Character.digit`、Kotlin 的 `toIntOrNull` 还认全角的、别的文字里的数字
+  - 线程：联网都是阻塞的，调用方放到 `kitIO` 上；`SerialQueue` 对 Swift 的串行队列，`mainExecutor` 是 Swift 的主线程（App 换成界面的线程，guest 是自己的一条），
+    `monotonicClock` 是单调时钟（App 换成 `SystemClock.elapsedRealtime`）；时间、日历用 `java.time`（Swift 的 `calendar` 参数换成 `zone: ZoneId`）
+  - 平台的存储（钥匙串那几样）不搬：`RemoteStore` 由 App 实现（A3），guest 存在目录里（文件名和 `ios/tools/ccaguest` 的一样）
+- `:guest` 是 `ccaguest`：命令、参数、输出、退出码和 `ios/tools/ccaguest` 一样（另有 `kit-tests`），`tests/android_kit.rs` 的端到端用例（经 `kit::phone`，和 iPhone 共用）拿它当手机。
+  JVM 上的命令行程序（`installDist` 出的启动脚本）：每条命令起一个 JVM（半秒上下），stdout、stderr 一律按 UTF-8 写；命令行参数 JVM 照 locale 解，所以跑的时候要 UTF-8 的 `LANG`
 - 包名、App 的编号都是 `com.cca.remote`；桌面上的名字是 cca（和 iPhone 的一样）
 
 ### 版本号
@@ -127,9 +141,13 @@ android/
 （看得见的那块里字形的宽占一半多，和 iPhone、网页端的图标一样）；Android 13 起的主题图标用同一个字形的单色那一份。`tests/android_kit.rs` 的 `same_logo` 查它们和 logo.svg 一样。
 
 ## 测试
-- 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标
+- 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标，
+  `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）
 - 测试机：`bash android/box.sh test`，编、`:kit` 的单元测试（JUnit）、模拟器里截图。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
-- 端到端（A1 起）：`tests/android_kit.rs` 里加用例，在测试机的容器里跑（suite 在 Mac 上编成 Linux 的程序送过去，`ccaguest` 是测试机上编的）
+- 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
+  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 8 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
+  结束会话、远程启动、远程管理、推送、账号的状态），真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 8 个跳过，
+  所以这台 Mac 上的回归里它们是跳过的）。结果、日志拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs` 或者协议的格式，提交前跑
 
 ## 签名和发布（A5，还没做）
 打算这样：APK 在测试机上编成不签名的；签名在测试机上一个不联网（`--network none`）、用完就删（`--rm`）的临时容器里做，钥匙经 ssh 的标准输入送进容器的内存盘（不落测试机的盘），

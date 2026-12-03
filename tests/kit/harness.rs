@@ -72,6 +72,8 @@ pub enum Need {
     MacOs,
     /// 只在 Linux 上跑
     Linux,
+    /// 环境变量里有这一项、不是空的（指着测试要用的程序：`Need::Env("CCA_ANDROID_GUEST")`）
+    Env(&'static str),
 }
 
 impl Need {
@@ -81,6 +83,7 @@ impl Need {
             Need::Bin(name) => crate::proc::which(name).is_none().then(|| format!("没有 {name}")),
             Need::MacOs => (!cfg!(target_os = "macos")).then(|| "只在 macOS 上跑".to_string()),
             Need::Linux => (!cfg!(target_os = "linux")).then(|| "只在 Linux 上跑".to_string()),
+            Need::Env(name) => std::env::var_os(name).is_none_or(|v| v.is_empty()).then(|| format!("没有 {name}")),
         }
     }
 }
@@ -574,5 +577,7 @@ mod tests {
         assert_eq!(Need::Bin("cca-kit-no-such-command").unmet().unwrap(), "没有 cca-kit-no-such-command");
         assert_eq!(Need::MacOs.unmet().is_none(), cfg!(target_os = "macos"));
         assert_eq!(Need::Linux.unmet().is_none(), cfg!(target_os = "linux"));
+        assert_eq!(Need::Env("PATH").unmet(), None);
+        assert_eq!(Need::Env("CCA_KIT_NO_SUCH_VAR").unmet().unwrap(), "没有 CCA_KIT_NO_SUCH_VAR");
     }
 }

@@ -9,6 +9,8 @@
 #   test                  整套：build，再 shots
 #   build [任务…]          同步源码、编；默认是单元测试、guest、调试版的 APK（:kit:test :guest:installDist :app:assembleDebug）
 #   shots [api37|api26…]   在模拟器里开 App 截图（默认两台都截：api37 浅色、深色、系统画的图标，api26 浅色），放进 android/build/shots/
+#   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
+#                         （musl），连同源码送过去；那头编 guest，在容器里跑 suite 的 android_kit。结果、日志拿回 android/build/e2e/
 #   gradle 参数…           同步源码，在容器里跑一次 gradle
 #   deps                  重新生成依赖的校验和 gradle/verification-metadata.xml（换了依赖的版本以后），拿回仓库
 #   image                 照 docker/Dockerfile 建镜像（名字跟着它的摘要变，有了就不建，以前的删掉）
@@ -60,11 +62,33 @@ box() { # box 命令 参数…：在测试机上跑这个脚本的那一半（�
 	on_box "bash $DIR/box.sh --on-box $(printf '%q ' "$@")"
 }
 
-sources() { # 编要用的打成 tar 写到 stdout：android/（编出来的、本机的不要）和 cca（App 的版本号取它的 VERSION）
+sources() { # sources [再加的…]：编要用的打成 tar 写到 stdout：android/（编出来的、本机的不要）和 cca（App 的版本号取它的 VERSION），
+	# 再加上参数里的（相对仓库根的路径；-C 目录 名字：那个目录下的）
 	local mac=()
 	[ "$(uname)" != Darwin ] || mac=(--no-mac-metadata --no-xattrs)
 	COPYFILE_DISABLE=1 tar -C "$ROOT" ${mac[@]+"${mac[@]}"} -cf - --exclude 'android/build' --exclude 'android/*/build' \
-		--exclude 'android/.gradle' --exclude 'android/.kotlin' --exclude 'android/local.properties' --exclude '.DS_Store' android cca
+		--exclude 'android/.gradle' --exclude 'android/.kotlin' --exclude 'android/local.properties' --exclude '.DS_Store' android cca "$@"
+}
+
+musl() { # musl 目录：照测试机的芯片交叉编辅助程序、测试程序（和 tests/linux.sh 的 helper_build、kit_build 一样的编法），放进这个目录
+	local t j ks
+	t=$(on_box uname -m)
+	case "$t" in
+	x86_64 | amd64) t=x86_64-unknown-linux-musl ;;
+	aarch64 | arm64) t=aarch64-unknown-linux-musl ;;
+	*) die "测试机是 ${t}：辅助程序没有这种机器的" ;;
+	esac
+	say "编测试机用的辅助程序、测试程序（${t}）"
+	(cd "$ROOT/cli" && . ./musl-env.sh && cargo build --release --locked --target "$t") >/dev/null 2>&1 ||
+		die "辅助程序编不出来：cd cli && . ./musl-env.sh && cargo build --release --locked --target ${t}"
+	# suite 的文件名带一串摘要：照 cargo 的 JSON 消息找编出来的是哪一个（同 tests/linux.sh）
+	j=$(cd "$ROOT/cli" && . ./musl-env.sh && cargo build --profile kit -p cca-tests --locked --target "$t" --bins --tests --message-format=json 2>/dev/null) ||
+		die "测试用的程序编不出来：cd cli && . ./musl-env.sh && cargo build --profile kit -p cca-tests --locked --target ${t} --bins --tests"
+	ks=$(printf '%s\n' "$j" | sed -n 's/.*"kind":\["test"\][^}]*"name":"suite".*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+	[ -n "$ks" ] && [ -x "$ks" ] || die "找不到编出来的 suite"
+	mkdir -p "$1"
+	cp "$ROOT/cli/target/$t/release/cca-core" "$ROOT/cli/target/$t/kit/cca-test" "$1/"
+	cp "$ks" "$1/suite"
 }
 
 pull() { # pull 测试机上 out/ 里的目录 本机的目录：整个拿回来（本机的先清空）
@@ -77,7 +101,7 @@ mac_main() {
 	local cmd=${1:-} meta=$ROOT/android/gradle/verification-metadata.xml
 	[ $# -eq 0 ] || shift
 	case "$cmd" in
-	test | build | shots | gradle | deps | image | status | clean) ;;
+	test | build | shots | gradle | deps | image | e2e | status | clean) ;;
 	*)
 		usage
 		exit 2
@@ -98,6 +122,16 @@ mac_main() {
 		box shots "$@" </dev/null
 		pull shots "$ROOT/android/build/shots"
 		say "截图在 android/build/shots/：$(cd "$ROOT/android/build/shots" && ls | tr '\n' ' ')"
+		;;
+	e2e)
+		# 端到端的测试还要读这两个（tests/android_kit.rs 的 same_logo）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
+		local stage rc=0
+		stage=$(mktemp -d "${TMPDIR:-/tmp}/cca-android-e2e.XXXXXX")
+		trap "rm -rf '$stage'" EXIT # 函数返回以后 stage 就没了：设的时候展开
+		musl "$stage/e2e-bin"
+		sources server/web/logo.svg macos/tools/make-icon/main.swift -C "$stage" e2e-bin | box e2e || rc=$?
+		pull e2e "$ROOT/android/build/e2e" || rc=1
+		[ "$rc" -eq 0 ] || exit 1
 		;;
 	status | clean) box "$cmd" </dev/null ;;
 	esac
@@ -143,11 +177,15 @@ volumes() {
 	done
 }
 
+cpus() { # 临时容器最多用几个核
+	local n
+	n=$(nproc)
+	[ "$n" -le 32 ] || n=32
+	printf '%s' "$n"
+}
+
 run_gradle() { # run_gradle 参数…：在一个临时容器里跑 gradle（工程是 src/android，缓存在卷里）
-	local cpus
-	cpus=$(nproc)
-	[ "$cpus" -le 32 ] || cpus=32
-	docker run --rm --cpus "$cpus" --memory 32g -v "$GRADLE_VOL":/cache/gradle -v "$AVD_VOL":/cache/android \
+	docker run --rm --cpus "$(cpus)" --memory 32g -v "$GRADLE_VOL":/cache/gradle -v "$AVD_VOL":/cache/android \
 		-v "$SRC":/work -w /work/android "$IMAGE" gradle --no-daemon --console=plain "$@" </dev/null
 }
 
@@ -274,6 +312,20 @@ shots() { # shots [设备…]
 	say "截好了：$(cd "$OUT/shots" && ls | tr '\n' ' ')"
 }
 
+e2e() { # 端到端（tests/android_kit.rs）：编 guest，在临时容器里跑 suite 的 android_kit（真的 cca 用送来的辅助程序）；结果放进 out/e2e/
+	local log=$OUT/e2e/out.log rc=0
+	build :guest:installDist
+	docker run --rm --cpus "$(cpus)" --memory 16g -v "$SRC":/work -v "$OUT/e2e":/out -w /work \
+		-e CCA_HELPER=/work/e2e-bin/cca-core -e CCA_TEST_BIN=/work/e2e-bin/cca-test -e CCA_REPO=/work \
+		-e CCA_ANDROID_GUEST=/work/android/guest/build/install/ccaguest/bin/ccaguest \
+		"$IMAGE" /work/e2e-bin/suite --setsid --module android_kit --results /out/results.tsv --logs /out/logs >"$log" 2>&1 </dev/null || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		tail -n 40 "$log" >&2
+		die "端到端没过（结果、日志拿回到 android/build/e2e/）"
+	fi
+	grep '^模块 ' "$log" >&2 || tail -n 5 "$log" >&2
+}
+
 status() {
 	local root v
 	docker images --format '镜像 {{.Repository}}:{{.Tag}}  {{.Size}}' --filter 'reference=cca-android:*'
@@ -302,7 +354,8 @@ box_main() {
 	exec 9>"$DIR/.lock"
 	flock -w 900 9 || die "别的 box.sh 一刻钟还没用完测试机（${DIR}/.lock）"
 	case "$cmd" in
-	build | gradle | deps | image)
+	build | gradle | deps | image | e2e)
+		[ "$cmd" != e2e ] || { rm -rf "$OUT/e2e" && mkdir -p "$OUT/e2e"; } # 后面哪一步没成，拿回去的都是空的，不是上一次的
 		unpack
 		volumes
 		image
@@ -311,6 +364,7 @@ box_main() {
 		gradle) run_gradle "$@" ;;
 		deps) deps ;;
 		image) say "镜像：${IMAGE}" ;;
+		e2e) e2e ;;
 		esac
 		;;
 	shots)

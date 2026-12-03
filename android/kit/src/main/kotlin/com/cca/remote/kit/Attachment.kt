@@ -1,0 +1,691 @@
+// 接入一个会话（Attachment.swift）：一条连接从开场白、握手到收发（Link），断了照辅助程序的办法重新接上（Attachment）。
+// 常量和 cli/src/cmd/remote/attach.rs、server/web/core.js 的同名常量一样。Swift 的 DispatchQueue 在这里是 SerialQueue（一次只跑一件事的
+// 执行器），主线程是 mainExecutor（App 换成界面的线程）
+package com.cca.remote.kit
+
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/**
+ * 一次只跑一件事、照交来的先后跑的执行器（Swift 的串行 DispatchQueue）：async、after（过一会儿）、every（每隔一阵）、sync（跑完拿回结果）。
+ * 闲了一会儿线程自己退掉，不用了不用关
+ */
+class SerialQueue(name: String) : Executor {
+    @Volatile
+    private var thread: Thread? = null
+
+    private val pool =
+        ScheduledThreadPoolExecutor(1) { r -> Thread(r, name).apply { isDaemon = true }.also { thread = it } }.apply {
+            setKeepAliveTime(5, TimeUnit.SECONDS)
+            allowCoreThreadTimeOut(true)
+            removeOnCancelPolicy = true
+        }
+
+    private fun guard(f: () -> Unit): Runnable =
+        Runnable {
+            try {
+                f()
+            } catch (e: Throwable) {
+                // 和 Swift 那边一样不该有；出了就说出来（不然 ScheduledThreadPoolExecutor 不声不响地吞掉）
+                System.err.println("cca kit: " + e)
+                e.printStackTrace()
+            }
+        }
+
+    override fun execute(command: Runnable) {
+        pool.execute(guard { command.run() })
+    }
+
+    fun async(f: () -> Unit) {
+        pool.execute(guard(f))
+    }
+
+    /** 过 secs 秒跑；回的可以 cancel(false) */
+    fun after(secs: Double, f: () -> Unit): Future<*> = pool.schedule(guard(f), (secs * 1e9).toLong(), TimeUnit.NANOSECONDS)
+
+    /** 过 first 秒跑一次，之后每隔 period 秒（上一次跑完算起）一次 */
+    fun every(first: Double, period: Double, f: () -> Unit): Future<*> =
+        pool.scheduleWithFixedDelay(guard(f), (first * 1e9).toLong(), (period * 1e9).toLong(), TimeUnit.NANOSECONDS)
+
+    /** 在这个队列上跑完拿回结果（已经在这个队列上就直接跑） */
+    fun <T> sync(f: () -> T): T {
+        if (Thread.currentThread() === thread) return f()
+        try {
+            return pool.submit(Callable { f() }).get()
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+}
+
+/** 主线程（Swift 的 DispatchQueue.main）：Attachment 的回调在这上面出来。App 启动时换成界面的线程；ccaguest 用这一个 */
+@Volatile
+var mainExecutor: Executor = SerialQueue("cca.main")
+
+/** 阻塞的活（请求服务器、连数据端口）在这里跑（Swift 的 Task） */
+val kitIO: ExecutorService =
+    Executors.newCachedThreadPool { r -> Thread(r, "cca.io").apply { isDaemon = true } }
+
+/**
+ * 秒，单调时钟，睡眠的时间也算（Swift 用 CLOCK_MONOTONIC，苹果的系统上睡眠也算）：手机锁屏睡过一阵回来，「多久没听到对面」「试了多久」
+ * 照真过去的时间算——不然睡了十分钟还以为刚听到过对面，连接早断了也要再等一分钟才看出来。JVM 的 nanoTime 在 Linux 上不算睡眠的时间：
+ * App 启动时换成 SystemClock.elapsedRealtimeNanos
+ */
+@Volatile
+var monotonicClock: () -> Double = { System.nanoTime() / 1e9 }
+
+fun monotonic(): Double = monotonicClock()
+
+/** 收到的字节攒在这里（前面用掉的丢掉，不每次挪） */
+internal class Buf {
+    var data = ByteArray(4096)
+        private set
+    var start = 0
+        private set
+    var end = 0
+        private set
+
+    val size: Int get() = end - start
+
+    operator fun get(i: Int): Byte = data[start + i]
+
+    fun append(b: ByteArray) {
+        if (end + b.size > data.size) {
+            val live = size
+            if (live + b.size <= data.size / 2 + data.size / 4 && start > 0) {
+                System.arraycopy(data, start, data, 0, live)
+            } else {
+                val nd = ByteArray(maxOf(data.size * 2, live + b.size))
+                System.arraycopy(data, start, nd, 0, live)
+                data = nd
+            }
+            start = 0
+            end = live
+        }
+        System.arraycopy(b, 0, data, end, b.size)
+        end += b.size
+    }
+
+    fun drop(n: Int) {
+        start += n
+        if (start >= end) {
+            start = 0
+            end = 0
+        }
+    }
+
+    fun indexOf(b: Byte): Int {
+        for (i in start until end) if (data[i] == b) return i - start
+        return -1
+    }
+
+    fun copy(from: Int, to: Int): ByteArray = data.copyOfRange(start + from, start + to)
+}
+
+/**
+ * 一处接入：一条 TCP 连接进数据端口。事件在 queue 上出来。关掉的原因是一个词：
+ * detached（自己断开的）、ended（会话结束了）、lost（连接断了）、unreachable（连不上数据端口）、refused（宿主不认这个配对）、
+ * version、auth（对面证明不了它有密钥：什么都没发给它）、nohost（那台机器这会儿没连着服务器）、busy、ticket、error；
+ * 进启动器的（远程启动，Launch.kt；远程管理，Manage.kt）收到回话以后是 launched、managed
+ */
+class Link(
+    host: String,
+    port: Int,
+    tid: String,
+    tkey: ByteArray,
+    private val channel: Channel,
+    private var cols: Int,
+    private var rows: Int,
+    private val readOnly: Boolean,
+    /** 握手以后的头一帧：null 是 HELLO（接入会话）；进启动器时是 LAUNCH（Launch.kt：不发 HELLO、不用心跳，等它回话） */
+    private val first: ByteArray? = null,
+    private val queue: SerialQueue,
+    private var events: Events,
+) {
+    class Events(
+        val open: () -> Unit = {},
+        val output: (ByteArray) -> Unit = {},
+        /** 会话现在的大小（列数、行数） */
+        val size: (Int, Int) -> Unit = { _, _ -> },
+        val exit: (Int) -> Unit = {},
+        val note: (Note) -> Unit = {},
+        /** 启动器的回话（LAUNCHED 帧的内容；只在进启动器的连接上） */
+        val launched: (ByteArray) -> Unit = {},
+        /** 启动器的回话（MANAGED 帧的内容；只在进启动器的连接上） */
+        val managed: (ByteArray) -> Unit = {},
+        val close: (String) -> Unit = {},
+    )
+
+    private enum class Phase { Line, Reply, Open }
+
+    private val stream = TCPStream(host, port, queue)
+    private val line: String
+    private val expect: String
+    private var phase = Phase.Line
+    private val buf = Buf()
+    private val plain = Buf()
+    private var done = false
+
+    /** 要会话照这块屏幕排（全屏：RESIZE 带上 Frame.fill）；还没接上时说的，HELLO 以后接着说 */
+    private var fill = false
+    private var timer: Future<*>? = null
+    private var beat: Future<*>? = null
+
+    /** 最后一次听到对面（秒，单调时钟） */
+    var heard = monotonic()
+        private set
+
+    /** 心跳上一次轮到的时候（单调时钟）：隔了好久才轮到的那一下是 App 挂起过 */
+    private var beatAt = 0.0
+
+    init {
+        val (l, e) = relayLine(tid, tkey)
+        line = l
+        expect = e
+    }
+
+    fun start() {
+        queue.async {
+            stream.onReady = { stream.send(utf8(line)) }
+            stream.onData = { b -> guarded { feed(b) } }
+            stream.onClose = { finish(if (phase == Phase.Line) "unreachable" else "lost") }
+            stream.start()
+            // 等宿主那头连上来（服务器最多等它 10 秒）、握手：太久就算了
+            timer = queue.after(25.0) { finish(if (phase == Phase.Line) "nohost" else "lost") }
+        }
+    }
+
+    private class Failed(val why: String) : Exception(why)
+
+    private fun guarded(f: () -> Unit) {
+        try {
+            f()
+        } catch (e: Failed) {
+            finish(e.why)
+        } catch (e: Exception) {
+            finish("error")
+        }
+    }
+
+    private fun feed(data: ByteArray) {
+        if (done) return
+        heard = monotonic()
+        buf.append(data)
+        if (phase == Phase.Line) {
+            val nl = buf.indexOf(10)
+            if (nl < 0) {
+                if (buf.size > 200) throw Failed("error")
+                return
+            }
+            val got = trimSpaces(String(buf.copy(0, nl), Charsets.UTF_8))
+            buf.drop(nl + 1)
+            if (got != expect) {
+                // 服务器只会说这几个词；别的不原样往外传
+                val words = mapOf("ticket" to "ticket", "bad" to "ticket", "nohost" to "nohost", "taken" to "ticket", "sessions" to "busy", "slow" to "ticket")
+                val w = if (got.startsWith("CCA-RELAY/1 ERR ")) words[got.substring(16)] else null
+                throw Failed(w ?: "error")
+            }
+            phase = Phase.Reply
+            stream.send(channel.hello())
+        }
+        if (phase == Phase.Reply) {
+            // 宿主不认这个配对、版本不一样：回 4 个字节 "CR" 7F 原因 就断开
+            if (buf.size >= 4 && buf[2] == 0x7F.toByte()) throw Failed(if (buf[3] == 4.toByte()) "version" else "refused")
+            if (buf.size < 68) return
+            val confirm = channel.confirm(buf.copy(0, 68)) ?: throw Failed("auth")
+            buf.drop(68)
+            stream.send(confirm)
+            phase = Phase.Open
+            timer?.cancel(false)
+            timer = null
+            if (first != null) {
+                // 进的是启动器：头一帧说要起哪个，一会儿就回话（等多久由调用方定）
+                write(first)
+            } else {
+                write(Frame.make(Frame.hello, byteArrayOf(1, ((if (readOnly) Frame.readOnly else 0) or Frame.zoom).toByte()) + Frame.size(cols, rows)))
+                if (fill) write(Frame.make(Frame.resize, Frame.size(cols, rows) + byteArrayOf(Frame.fill.toByte())))
+                // 两头每 20 秒说一声（空的记录），60 秒没听到对面就算断了。隔了 30 秒以上才轮到的这一下：App 挂起过（切到后台、锁屏），
+                // 挂起时内核替它收着的还没交上来，这一下只说一声、不算账（回到前台时 Attachment.nudge 另外看）
+                beatAt = monotonic()
+                beat = queue.every(20.0, 20.0) {
+                    val now = monotonic()
+                    val late = now - beatAt > 30
+                    beatAt = now
+                    if (!late && now - heard > 60) {
+                        finish("lost")
+                    } else {
+                        guarded { stream.send(channel.seal(ByteArray(0))) }
+                    }
+                }
+            }
+            events.open()
+        }
+        if (phase == Phase.Open) records()
+    }
+
+    private fun records() {
+        while (true) {
+            val rec = channel.open(buf.data, buf.start, buf.end) ?: break
+            buf.drop(rec.used)
+            plain.append(rec.data)
+        }
+        while (!done && plain.size >= 5) {
+            val n = readU32(plain.data, plain.start + 1)
+            if (n > Frame.max) throw Failed("error")
+            if (plain.size < 5 + n) break
+            val kind = plain[0].toInt() and 0xff
+            val payload = plain.copy(5, 5 + n.toInt())
+            plain.drop(5 + n.toInt())
+            if (kind == Frame.output) {
+                events.output(payload)
+            } else if (kind == Frame.exit) {
+                val code = if (payload.size >= 4) readU32(payload, 0).toInt() else 0
+                events.exit(code)
+                finish("ended")
+            } else if (kind == Frame.notify) {
+                // 会话推来的通知：解不开、什么字都没有的不算
+                Note.parse(payload)?.let { events.note(it) }
+            } else if (kind == Frame.sessionSize && payload.size >= 4) {
+                // 会话现在的大小：不在范围里的不理
+                val c = ((payload[0].toInt() and 0xff) shl 8) or (payload[1].toInt() and 0xff)
+                val r = ((payload[2].toInt() and 0xff) shl 8) or (payload[3].toInt() and 0xff)
+                if (Frame.validSize(c, r)) events.size(c, r)
+            } else if (kind == Frame.launched && first != null) {
+                // 启动器的回话：它回完就断开，这一头也收了
+                events.launched(payload)
+                finish("launched")
+            } else if (kind == Frame.managed && first != null) {
+                events.managed(payload)
+                finish("managed")
+            }
+            // 别的帧（宿主那头已经滤掉了）不理
+        }
+    }
+
+    /** 帧的字节切成记录发出去 */
+    private fun write(bytes: ByteArray) {
+        if (phase != Phase.Open || done) return
+        var at = 0
+        while (at < bytes.size) {
+            val end = minOf(at + Channel.recordMax, bytes.size)
+            stream.send(channel.seal(bytes.copyOfRange(at, end)))
+            at = end
+        }
+    }
+
+    fun input(data: ByteArray) {
+        queue.async {
+            if (readOnly || data.isEmpty()) return@async
+            guarded {
+                var at = 0
+                while (at < data.size) {
+                    val end = minOf(at + 8192, data.size)
+                    write(Frame.make(Frame.input, data.copyOfRange(at, end)))
+                    at = end
+                }
+            }
+        }
+    }
+
+    /** 窗口大小变了、全屏了没有（fill：照这块屏幕排；不要的不带第 5 个字节，和旧版一样） */
+    fun resize(cols: Int, rows: Int, fill: Boolean) {
+        queue.async {
+            if (!Frame.validSize(cols, rows) || (cols == this.cols && rows == this.rows && fill == this.fill)) return@async
+            this.cols = cols
+            this.rows = rows
+            this.fill = fill
+            guarded { write(Frame.make(Frame.resize, Frame.size(cols, rows) + (if (fill) byteArrayOf(Frame.fill.toByte()) else ByteArray(0)))) }
+        }
+    }
+
+    /** 自己断开（会话接着运行） */
+    fun detach() {
+        queue.async {
+            guarded { write(Frame.make(Frame.detach, ByteArray(0))) }
+            finish("detached")
+        }
+    }
+
+    /** 请宿主结束会话（END）。连接留着：宿主结束了它会发 exit，和会话自己退出一样收场 */
+    fun end() {
+        queue.async {
+            if (readOnly) return@async
+            guarded { write(Frame.make(Frame.end, ByteArray(0))) }
+        }
+    }
+
+    /** 当成连接断了（外面看出来的：App 挂起过，好一阵没听到对面） */
+    fun lost(why: String = "lost") {
+        queue.async { finish(why) }
+    }
+
+    /** 回到前台（Attachment.nudge）：马上说一声（宿主 60 秒没听到这一头就断开）。回：多久没听到对面了（秒） */
+    fun wake(): Double =
+        queue.sync {
+            if (!done && phase == Phase.Open && first == null) guarded { stream.send(channel.seal(ByteArray(0))) }
+            monotonic() - heard
+        }
+
+    /** 多久没听到对面了（秒） */
+    fun quiet(): Double = queue.sync { monotonic() - heard }
+
+    /** 在 queue 上调 */
+    fun finish(why: String) {
+        if (done) return
+        done = true
+        timer?.cancel(false)
+        beat?.cancel(false)
+        stream.onClose = null
+        // 刚交给连接的（DETACH）先发出去再断：关得太快对面收不到
+        val s = stream
+        queue.after(0.2) { s.close() }
+        val close = events.close
+        events = Events()
+        close(why)
+    }
+}
+
+/**
+ * 一个会话在这台设备上的接入：断了（网络断了、App 被切到后台、服务器重启）照辅助程序的办法重新接上。
+ * 事件在主线程（mainExecutor）上出来。
+ */
+class Attachment(
+    private val client: RemoteClient,
+    val peer: Peer,
+    val sid: String,
+    private var cols: Int,
+    private var rows: Int,
+    val readOnly: Boolean,
+    /**
+     * 刚远程启动的会话（Launch.kt）：它那头的转接进程可能还没在服务器上登记，头 45 秒里服务器说没有这个会话时隔 1.5 秒再问，
+     * 状态照旧是正在接入。接上过一次以后和别的会话一样
+     */
+    val fresh: Boolean = false,
+) {
+    sealed class State {
+        data object Connecting : State()
+
+        data object Open : State()
+
+        data object Retrying : State()
+
+        /** 不再接了。原因是 Link 的那几个词，再加 gone（会话不在了）、unpaired（配对没了）、gave_up（一直没接上） */
+        data class Closed(val why: String) : State()
+    }
+
+    private val queue = SerialQueue("cca.remote.attachment")
+
+    /** 照这块屏幕排（fill）：重新接上的连接也照它说 */
+    private var filling = false
+    private var link: Link? = null
+    private var attempt = 0
+    private var flaps = 0
+    private var tries = 0
+    private var openedAt = 0.0
+    private var startedAt = 0.0
+    private var everOpen = false
+    private var since: Double? = null
+    private var missing: Double? = null
+    private var timer: Future<*>? = null
+    private var stateNow: State = State.Connecting
+
+    /** 会话推来的通知限流（几次重新接上算一处，和辅助程序的接入端一样） */
+    private val notes = NoteBudget()
+
+    /** 终端的字节、状态、退出码、会话推来的通知（主线程上） */
+    @Volatile
+    var onOutput: (ByteArray) -> Unit = {}
+
+    /**
+     * 会话现在的大小（列数、行数；主线程上，和终端的字节一样按到的先后）：新的宿主接上时说一次、变了再说。旧的宿主不说——
+     * 它照旧把这台手机的窗口算进会话的大小，会话不会比这块屏幕大
+     */
+    @Volatile
+    var onSize: (Int, Int) -> Unit = { _, _ -> }
+
+    @Volatile
+    var onState: (State) -> Unit = {}
+
+    @Volatile
+    var onExit: (Int) -> Unit = {}
+
+    @Volatile
+    var onNote: (Note) -> Unit = {}
+
+    /** 开始接（回调都设好以后调一次） */
+    fun start() {
+        queue.async {
+            startedAt = monotonic()
+            connect(retrying = false)
+        }
+    }
+
+    val state: State get() = queue.sync { stateNow }
+
+    private fun set(s: State) {
+        stateNow = s
+        mainExecutor.execute { onState(s) }
+    }
+
+    private fun connect(retrying: Boolean) {
+        attempt += 1
+        val me = attempt
+        val events = Link.Events(
+            open = { queue.async { opened(me) } },
+            output = { b -> queue.async { if (attempt == me) mainExecutor.execute { onOutput(b) } } },
+            size = { c, r -> queue.async { if (attempt == me) mainExecutor.execute { onSize(c, r) } } },
+            exit = { code -> queue.async { if (attempt == me) mainExecutor.execute { onExit(code) } } },
+            note = { n -> queue.async { if (attempt == me && notes.take()) mainExecutor.execute { onNote(n) } } },
+            close = { why -> queue.async { closed(me, why) } },
+        )
+        val cols = this.cols
+        val rows = this.rows
+        kitIO.execute {
+            try {
+                val l = client.link(peer, sid, cols, rows, readOnly, SerialQueue("cca.remote.link"), events)
+                queue.async {
+                    if (attempt != me) {
+                        l.detach()
+                    } else {
+                        link = l
+                        l.resize(this.cols, this.rows, filling) // 连的这一阵改了大小、全屏了的
+                    }
+                }
+            } catch (e: Exception) {
+                val code = (e as? RemoteFailure)?.code ?: "error"
+                queue.async { failed(me, code, retrying) }
+            }
+        }
+    }
+
+    private fun failed(me: Int, code: String, retrying: Boolean) {
+        if (attempt != me) return
+        if (code == "no_session" && fresh && !everOpen && monotonic() - startedAt < freshFor) {
+            // 刚起的会话还没在服务器上登记：过一会儿再问（不算断了重新接）
+            timer = queue.after(freshGap) { if (attempt == me) connect(retrying) }
+            return
+        }
+        if (code == "no_session") {
+            // 第一次就没有：会话不在了。重新接的时候：多半是结束了，也可能是那头正在重连，留一阵
+            if (!retrying) return stop("gone")
+            val m = missing ?: monotonic()
+            missing = m
+            if (monotonic() - m > missingFor) return stop("gone")
+            return later()
+        }
+        if (code == "denied" || code == "unknown_device") return stop("unpaired")
+        if (!retrying && code !in listOf("unreachable", "rate", "busy")) return stop(code)
+        missing = null
+        later()
+    }
+
+    private fun opened(me: Int) {
+        if (attempt != me) return
+        everOpen = true
+        openedAt = monotonic()
+        since = null
+        missing = null
+        set(State.Open)
+    }
+
+    private fun closed(me: Int, why: String) {
+        if (attempt != me) return
+        spy?.invoke("drop $why")
+        link = null
+        if (why in listOf("detached", "ended", "refused", "version", "auth")) return stop(why)
+        if (stateNow == State.Open) {
+            flaps = if (monotonic() - openedAt < 10) flaps + 1 else 0
+            if (flaps >= flapsMax) return stop("gave_up")
+            tries = flaps // 刚接上就断的：间隔从长一点的起步，别一秒一次地问服务器
+        }
+        later()
+    }
+
+    private fun later() {
+        val s = since ?: monotonic()
+        since = s
+        if (monotonic() - s > retryFor) return stop("gave_up")
+        val gap = retryGap[minOf(tries, retryGap.size - 1)]
+        tries += 1
+        set(State.Retrying)
+        val me = attempt
+        timer = queue.after(gap) { if (attempt == me) connect(retrying = true) }
+    }
+
+    private fun stop(why: String) {
+        attempt += 1
+        timer?.cancel(false)
+        set(State.Closed(why))
+    }
+
+    /**
+     * App 回到前台、显示它的终端时（App 调）：
+     * - 接着的：马上说一声（宿主 60 秒没听到这一头就断开）。好一阵没听到对面了（手机把 App 挂起过：切到后台、锁屏）先等几秒——挂起时
+     *   内核替它收着的这会儿才交上来；还是什么都没听到才当成连接断了，和真的断了一样重新接（不等 60 秒的那次检查）
+     * - 断着、正在等下一次的：马上再试；在后台挂起时试了多久、试了几次都不算（不然挂了五分钟回来，头一次没接上就算放弃了）
+     * - 一直没接上、放弃了的（gave_up）：从头再试，像点了「重新接入」
+     */
+    fun nudge() {
+        queue.async {
+            val s = stateNow
+            when {
+                s == State.Open -> {
+                    val l = link ?: return@async
+                    val q = l.wake()
+                    spy?.invoke(String.format(Locale.ROOT, "wake %.1f", q))
+                    if (q <= quietFor) return@async
+                    queue.after(wakeGrace) {
+                        val q2 = l.quiet()
+                        spy?.invoke(String.format(Locale.ROOT, "grace %.1f", q2))
+                        if (link !== l || stateNow != State.Open || q2 <= quietFor) return@after
+                        l.lost("quiet") // 它的 close 回来走 closed：和真的断了一样重新接（原因另是一个词，spy 分得出是这里断的）
+                    }
+                }
+                s == State.Retrying -> {
+                    timer?.cancel(false)
+                    forgetTries()
+                    connect(retrying = true)
+                }
+                s == State.Closed("gave_up") -> {
+                    timer?.cancel(false)
+                    forgetTries()
+                    set(State.Retrying)
+                    connect(retrying = true)
+                }
+                else -> {}
+            }
+        }
+    }
+
+    /** 重新接了多久、几次、刚接上就断了几次都从头算（回到前台时：在后台挂起的那一阵不算） */
+    private fun forgetTries() {
+        since = null
+        tries = 0
+        flaps = 0
+    }
+
+    /** 敲的键、粘贴的字。回：送出去了没有（断着、还没接上时不送，也不攒着等接上——迟到的按键比丢了的更糟） */
+    fun input(data: ByteArray): Boolean =
+        queue.sync {
+            val l = link
+            if (stateNow != State.Open || l == null) {
+                false
+            } else {
+                l.input(data)
+                true
+            }
+        }
+
+    fun resize(cols: Int, rows: Int) {
+        queue.async {
+            if (!Frame.validSize(cols, rows)) return@async
+            this.cols = cols
+            this.rows = rows
+            link?.resize(cols, rows, filling)
+        }
+    }
+
+    /**
+     * 全屏显示：会话照这块屏幕的大小排（on），不管电脑上的终端画不画得下；false 照旧（这台手机打字时照它和别处都画得下的排）。
+     * 宿主只在这台手机是最后打字的那一处时照它排，一说要就算它打了字。只看的说了也不算（宿主不理）
+     */
+    fun fill(on: Boolean) {
+        queue.async {
+            filling = on
+            link?.resize(cols, rows, on)
+        }
+    }
+
+    /**
+     * 结束会话：只给说明里说了结束得了的（SessionInfo.canEnd：远程启动的、能操作的；别的宿主不理）。回：送出去了没有
+     * （断着、还没接上、只看时不送）。宿主结束了它以后和会话自己退出一样：onExit，状态是 Closed("ended")
+     */
+    fun end(): Boolean =
+        queue.sync {
+            val l = link
+            if (stateNow != State.Open || readOnly || l == null) {
+                false
+            } else {
+                l.end()
+                true
+            }
+        }
+
+    /** 自己断开（会话接着运行） */
+    fun detach() {
+        queue.async {
+            if (stateNow is State.Closed) return@async
+            val l = link
+            link = null
+            attempt += 1
+            timer?.cancel(false)
+            l?.detach()
+            set(State.Closed("detached"))
+        }
+    }
+
+    companion object {
+        val retryGap = doubleArrayOf(1.0, 2.0, 4.0, 8.0, 15.0) // 秒；之后一直 15
+        const val retryFor = 300.0 // 一共试这么久
+        const val missingFor = 45.0 // 服务器说没有这个会话：多半是结束了，再等这么久就不等了
+        const val flapsMax = 5 // 接上不到 10 秒又断，连着这么多次就不再试
+        const val freshFor = 45.0 // 刚远程启动的会话：还没接上过时，服务器说没有它不算结束，这么久里接着问
+        const val freshGap = 1.5 // 那时隔多久问一次
+        const val quietFor = 25.0 // 回到前台时这么久没听到对面（宿主没事时 20 秒说一声）：可能挂起时断了
+        const val wakeGrace = 3.0 // 那就再等这么久（挂起时内核收着的这会儿才交上来），还没听到才算断了
+
+        /**
+         * 测试、查问题用（App 的测试驱动）：断开的原因（drop lost：连接断了或者 60 秒没听到对面；drop quiet：
+         * 回到前台时 nudge 看出来的）、回到前台时多久没听到对面了（wake 秒数；等了 wakeGrace 再看的 grace 秒数）。在 queue 上调
+         */
+        @Volatile
+        var spy: ((String) -> Unit)? = null
+    }
+}

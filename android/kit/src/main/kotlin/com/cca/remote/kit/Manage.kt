@@ -1,0 +1,210 @@
+// 远程管理（Manage.swift；docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（cca remote allow 手机 manage on；启动器的说明里的 m、
+// 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
+// （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关状态栏里的本次金额、
+// 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、排序、重置额度、开关时区跟出口。
+// 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
+package com.cca.remote.kit
+
+/** 要那台电脑做的一样（MANAGE 的内容）。账号是账号的状态里的编号（AccountStatus.id：按配对算的，和启动器的说明里能挑的账号一样） */
+sealed class ManageOp {
+    /** 马上查一次用量：tool（claude、codex、agy）、account 都可以没有——没有时查这台手机看得到的官方账号 */
+    data class Usage(val tool: String?, val account: String?) : ManageOp()
+
+    /** 马上统计折合金额 */
+    data object Cost : ManageOp()
+
+    /** 打开、关掉远程会话 */
+    data class Remote(val on: Boolean) : ManageOp()
+
+    /** 打开、关掉 cca 启动的会话显示的本次金额（cca cost line on|off）：那台电脑的账号的状态里有 cost_line 时才有 */
+    data class CostLine(val on: Boolean) : ManageOp()
+
+    /** 换 Codex 的自动审查按哪个模型的价格折算（cca cost review 模型）：model 是那台电脑的账号的状态里 cost_review 能选的一个 */
+    data class CostReview(val model: String) : ManageOp()
+
+    /** 改别名（空的是去掉别名、只留邮箱） */
+    data class Rename(val account: String, val alias: String) : ManageOp()
+
+    /** 恢复默认别名：改回 team（账号的状态里 teamAliases 的 id，按配对算的 Team 的编号）给的别名，以后跟着那个 Team 改（cca 3.8.6 起） */
+    data class TeamAlias(val account: String, val team: String) : ManageOp()
+
+    /**
+     * 这台手机看得到的账号一起恢复默认别名（cca team reset-aliases，cca 3.8.6 起）：team 是优先用的那个 Team（teamAliases 的 id；有账号在几个
+     * Team 里都有别名时要有，没有那台电脑回 changed）；scope：手机上同意了那台电脑问的（alias_reset），它给的那张单子的编号
+     */
+    data class TeamAliasAll(val team: String?, val scope: String?) : ManageOp()
+
+    /** 排先后：这个工具的、这台手机看得到的那几个账号排好的先后（看不到的在那台电脑的账号表里不动） */
+    data class Reorder(val tool: String, val order: List<String>) : ManageOp()
+
+    /** 重置额度（ChatGPT 账号）；granted：手机上已经同意了那台电脑问的（reset_credit） */
+    data class Reset(val account: String, val granted: Boolean) : ManageOp()
+
+    /** 时区跟出口（cca tz 账号 on|off）：开着时那台电脑给这个账号开的浏览器和桌面 App 用出口所在地的时区；账号的状态里有 tz 时才有 */
+    data class ExitTz(val account: String, val on: Boolean) : ManageOp()
+
+    /**
+     * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
+     * 工具、账号的编号、别名、个数不是那个样子：null（辅助程序不认的这里就不发）
+     */
+    val payload: ByteArray?
+        get() {
+            val s = StringBuilder("{\"v\":1,\"op\":")
+            when (this) {
+                is Usage -> {
+                    s.append("\"usage\"")
+                    if (tool != null) {
+                        if (tool !in LaunchTemplate.tools) return null
+                        s.append(",\"k\":\"$tool\"")
+                    }
+                    if (account != null) {
+                        if (!lowerHex(account, 16)) return null
+                        s.append(",\"a\":\"$account\"")
+                    }
+                }
+                Cost -> s.append("\"cost\"")
+                is Remote -> s.append("\"remote\",\"on\":$on")
+                is CostLine -> s.append("\"cost_line\",\"on\":$on")
+                is CostReview -> {
+                    if (!modelOK(model)) return null
+                    s.append("\"cost_review\",\"m\":\"$model\"")
+                }
+                is Rename -> {
+                    val t = trimmed(alias)
+                    if (!lowerHex(account, 16) || !aliasOK(t)) return null
+                    s.append("\"rename\",\"a\":\"$account\",\"n\":").append(LaunchAsk.quoted(t))
+                }
+                is TeamAlias -> {
+                    if (!lowerHex(account, 16) || !lowerHex(team, 16)) return null
+                    s.append("\"team_alias\",\"a\":\"$account\",\"t\":\"$team\"")
+                }
+                is TeamAliasAll -> {
+                    s.append("\"team_alias_all\"")
+                    if (team != null) {
+                        if (!lowerHex(team, 16)) return null
+                        s.append(",\"t\":\"$team\"")
+                    }
+                    if (scope != null) {
+                        if (!lowerHex(scope, 16)) return null
+                        s.append(",\"s\":\"$scope\"")
+                    }
+                }
+                is Reorder -> {
+                    if (tool !in LaunchTemplate.tools || order.size !in 1..orderMax || !order.all { lowerHex(it, 16) } ||
+                        order.toSet().size != order.size
+                    ) {
+                        return null
+                    }
+                    s.append("\"reorder\",\"k\":\"$tool\",\"o\":[").append(order.joinToString(",") { "\"$it\"" }).append("]")
+                }
+                is Reset -> {
+                    if (!lowerHex(account, 16)) return null
+                    s.append("\"reset\",\"a\":\"$account\"")
+                    if (granted) s.append(",\"g\":\"reset_credit\"")
+                }
+                is ExitTz -> {
+                    if (!lowerHex(account, 16)) return null
+                    s.append("\"exit_tz\",\"a\":\"$account\",\"on\":$on")
+                }
+            }
+            val b = utf8(s.append("}").toString())
+            return if (b.size <= payloadMax) b else null
+        }
+
+    /** 整个 MANAGE 帧（类型、4 个字节的大端长度、内容）；不能发是 null（同 payload） */
+    val frame: ByteArray? get() = payload?.let { Frame.make(Frame.manage, it) }
+
+    companion object {
+        /** 别名最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样） */
+        const val aliasMax = 64
+
+        /** 排序时最多几个账号 */
+        const val orderMax = 64
+
+        /** MANAGE 的内容最长多少个字节 */
+        const val payloadMax = 4096
+
+        /**
+         * 模型名能不能发（cost_review 的 m）：小写字母或数字开头，只有小写字母、数字、「.」「-」，最多 48 个字符（那台电脑上的 cca 还会照
+         * 它的价格表查一遍）
+         */
+        fun modelOK(m: String): Boolean {
+            fun ok(c: Int) = c in 'a'.code..'z'.code || c in '0'.code..'9'.code
+            val u = scalars(m)
+            val f = u.firstOrNull() ?: return false
+            if (u.size > 48 || !ok(f)) return false
+            return u.all { ok(it) || it == '.'.code || it == '-'.code }
+        }
+
+        /** 去掉首尾的空白（Unicode 的 White_Space：和辅助程序的 trim() 一样） */
+        fun trimmed(s: String): String {
+            val u = scalars(s)
+            var a = 0
+            var b = u.size
+            while (a < b && isWhite(u[a])) a++
+            while (b > a && isWhite(u[b - 1])) b--
+            val out = StringBuilder()
+            for (i in a until b) out.appendCodePoint(u[i])
+            return out.toString()
+        }
+
+        /** 别名能不能发（去掉首尾的空白以后）：最多 64 个字、没有控制字符、不以 - 开头（cca 拿「-」当去掉别名）；空的能发（去掉别名） */
+        fun aliasOK(s: String): Boolean {
+            val t = trimmed(s)
+            val u = scalars(t)
+            return u.size <= aliasMax && u.none { Character.getType(it) == Character.CONTROL.toInt() } && !t.startsWith("-")
+        }
+    }
+}
+
+/** 远程管理的结果（RemoteClient.manage） */
+sealed class ManageResult {
+    /**
+     * 做完了（查用量的话，各个账号查没查成看账号的状态）；text：那台电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的；
+     * 状态栏里的本次金额：打开、关掉了没有；清理过，别的是空的）
+     */
+    data class Done(val text: String) : ManageResult()
+
+    /** 那台电脑开始做了，一时没做完：它照样做完，结果在账号的状态里 */
+    data object Pending : ManageResult()
+
+    /**
+     * 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；
+     * 同意了带上同意再做一次（重置额度是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
+     */
+    data class Consent(val item: String, val title: String, val question: String, val detail: String, val scope: String) : ManageResult()
+
+    /**
+     * 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、host_consent、spawn、bad、failed，
+     * 还有 cca 自己的，像 alias_locked；App 的说法照它说）、那台电脑写的原因（清理过，可能是空的）
+     */
+    data class Refused(val code: String, val text: String) : ManageResult()
+
+    /** 没等到回话（同 LaunchResult.Failed；另有 timeout、cancelled、bad_ask） */
+    data class Failed(val failure: RemoteFailure) : ManageResult()
+
+    companion object {
+        /**
+         * MANAGED 帧的内容：{"v":1,"ok":true}（可能另有 text）、{"v":1,"ok":true,"pending":true}、{"v":1,"ok":false,"code":…,"text":…}，
+         * 要同意时另有 item、title、question、detail（一起恢复默认别名另有 s）；样子不对是 null
+         */
+        fun parse(payload: ByteArray): ManageResult? {
+            val j = parsed(payload) ?: return null
+            if (jsonInt(j["v"]) != 1L) return null
+            val ok = jsonBool(j["ok"]) ?: return null
+            if (ok) return if (jsonBool(j["pending"]) == true) Pending else Done(clean(j["text"], 300))
+            val code = (j["code"] as? String)?.takeIf { codeWord(it) } ?: return null
+            val item = j["item"] as? String
+            if (code == "consent" && item != null && codeWord(item)) {
+                val s = j["s"] as? String ?: ""
+                return Consent(item, clean(j["title"], 80), clean(j["question"], 120), clean(j["detail"], 400), if (lowerHex(s, 16)) s else "")
+            }
+            return Refused(code, clean(j["text"], 200))
+        }
+    }
+}
+
+object ManageWait {
+    /** 从要票据算起，最多等这么久（秒）：比那台电脑等命令的 15 秒（ops.rs 的 WAIT）长，它先回的 pending 等得到 */
+    const val timeout = 30.0
+}

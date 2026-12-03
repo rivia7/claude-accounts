@@ -15,6 +15,7 @@ pub mod httpd;
 pub mod hubbox;
 pub mod json;
 pub mod mailfake;
+pub mod phone;
 pub mod pki;
 pub mod plist;
 pub mod proc;

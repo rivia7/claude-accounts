@@ -19,6 +19,8 @@ kotlin {
 application {
     mainClass = "com.cca.remote.guest.MainKt"
     applicationName = "ccaguest"
+    // 每条命令起一个 JVM、跑一下就退出：只用 C1 编译、用简单的回收器，起得快
+    applicationDefaultJvmArgs = listOf("-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC")
 }
 
 dependencies {

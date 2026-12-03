@@ -1,0 +1,525 @@
+// 协议核心的对照测试的后一半：ios/Tests/KitTests/main.swift 里推送的通知、账号的状态、额度的通知、账号的 tz、按键那几段，一项对一项。
+// KitTests.kt 的 kitTests 照 Swift 里的先后调这几个（v 是 kit::spec 出的输入）
+package com.cca.remote.guest
+
+import com.cca.remote.kit.AccountNet
+import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.AccountTeamAlias
+import com.cca.remote.kit.CostHitBase
+import com.cca.remote.kit.CostModelRange
+import com.cca.remote.kit.CostTokens
+import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostSession
+import com.cca.remote.kit.HostSessionModel
+import com.cca.remote.kit.KeyEncoder
+import com.cca.remote.kit.KeyMode
+import com.cca.remote.kit.NoteCard
+import com.cca.remote.kit.NoteKey
+import com.cca.remote.kit.NoteSound
+import com.cca.remote.kit.QuotaSlot
+import com.cca.remote.kit.Shortcut
+import com.cca.remote.kit.Shortcuts
+import com.cca.remote.kit.TermKey
+import com.cca.remote.kit.Texts0
+import com.cca.remote.kit.UsageNote
+import com.cca.remote.kit.UsageWindow
+import com.cca.remote.kit.hmac
+import com.cca.remote.kit.jsonArray
+import com.cca.remote.kit.jsonInt
+import com.cca.remote.kit.jsonNumber
+import com.cca.remote.kit.jsonObject
+import com.cca.remote.kit.jsonStrings
+import com.cca.remote.kit.openPushed
+import com.cca.remote.kit.plainLine
+import com.cca.remote.kit.statusKeys
+import com.cca.remote.kit.statusOpen
+import com.cca.remote.kit.utf8
+import java.time.ZoneOffset
+
+/** 推送的通知：kit::spec 封的（和辅助程序的 note_seal 一样），这边拿通知密钥解（像通知扩展那样每一把都试）；弹出来的字、提示音 */
+internal fun pushChecks(v: Map<String, Any?>) {
+    val nt = jsonObject(v["note"])
+    if (nt != null) {
+        val p = hx(nt["p"])
+        val pid = nt["pid"] as? String ?: ""
+        val box = "box\u202e"
+        val key = NoteKey(pid = pid, p = p, name = box)
+        check(key.raw.contentEquals(hx(nt["key"])), "通知密钥：HMAC(P, cca-remote/v1/note)")
+        val stranger = NoteKey(pid = nt["other_pid"] as? String ?: "", p = hx(nt["other_p"]), name = "别的")
+        val w = jsonObject(nt["want"]) ?: emptyMap()
+        val n = openPushed(mapOf("aps" to mapOf("mutable-content" to 1L), "n" to nt["blob"]), listOf(stranger, key))
+        check(
+            n?.pid == pid && n?.machine == box && n?.id == w["id"] as? String && n?.sid == w["sid"] as? String &&
+                n?.at == jsonNumber(w["at"]) && n?.title == w["title"] as? String && n?.subtitle == w["subtitle"] as? String &&
+                n?.body == w["body"] as? String,
+            "解开推送的通知：${n}",
+        )
+        val card = n?.let { NoteCard.of(it) }
+        val what = w["subtitle"] as? String ?: ""
+        check(
+            card == NoteCard.of(w["title"] as? String ?: "", w["body"] as? String ?: "", "box", what) && card?.subtitle == "来自「box」 · " + what,
+            "弹出来的字：${card}",
+        )
+        check(openPushed(mapOf("n" to nt["blob"]), listOf(stranger)) == null, "别的配对的密钥解不开")
+        check(
+            openPushed(mapOf("n" to nt["blob"]), listOf(NoteKey(pid = nt["other_pid"] as? String ?: "", raw = key.raw, name = ""))) == null,
+            "配对编号不对解不开",
+        )
+        for (bad in listOf("forged", "no_id", "bad_id", "bad_sid", "empty", "v2", "dir")) {
+            check(openPushed(mapOf("n" to nt[bad]), listOf(key)) == null, "不认：${bad}")
+        }
+        check(
+            openPushed(mapOf("aps" to emptyMap<String, Any?>()), listOf(key)) == null && openPushed(mapOf("n" to "x"), listOf(key)) == null,
+            "推送里没有封好的那一份",
+        )
+    }
+    check(NoteCard.of("", "", "m", "w") == null, "弹出来的字：标题、正文都是空的不弹")
+    check(
+        NoteCard.of("", "改好了", "", "")?.title == "远程会话" && NoteCard.of("", "改好了", "", "")?.subtitle == "来自「另一台机器」",
+        "弹出来的字：没写标题、不知道哪台机器",
+    )
+    check(
+        NoteCard.of("Claude Code 做完了", "", "", "")?.sound == NoteSound.Done && NoteCard.of("Codex 在等你", "改好了", "", "")?.sound == NoteSound.Ask &&
+            NoteCard.of("", "改好了", "", "")?.sound == NoteSound.Ask && NoteCard.of("做完了", "", "", "", NoteSound.Ask)?.sound == NoteSound.Ask &&
+            NoteSound.Done.file == "done.caf",
+        "提示音：标题以「做完了」结尾的响 done，别的响 ask",
+    )
+    check(plainLine("a\u001bb\u2028c\u202ed  ", 4) == "ab c", "plainLine：控制字符、看不见的排版字符去掉，截短")
+}
+
+/**
+ * 账号的状态：kit::spec 封的（和辅助程序的 status_seal 一样），这边解开、读成模型；额度用完的规则和辅助程序 status.rs 的 exhausted 一样。
+ * 还有在用什么、折合金额、出口检测、那台电脑那几样、会话用量、Team、放不下时不带的
+ */
+internal fun statusChecks(v: Map<String, Any?>) {
+    val st = jsonObject(v["status"]) ?: return
+    val p = hx(st["p"])
+    val pid = st["pid"] as? String ?: ""
+    val now = jsonNumber(st["now"]) ?: 0.0
+    val w = jsonObject(st["want"]) ?: emptyMap()
+    check(hmac(p, utf8("cca-remote/v1/status")).contentEquals(hx(st["key"])), "账号的状态的密钥：HMAC(P, cca-remote/v1/status)")
+    val s = statusOpen(statusKeys(p), pid, st["blob"], 12.0, now)
+    check(
+        s?.machine == w["machine"] as? String && s?.more == jsonInt(w["more"]) && s?.at == jsonNumber(w["at"]) && s?.off == false &&
+            s?.age == 12.0 && s?.putAt == now - 12,
+        "账号的状态：${s?.machine} ${s?.more}",
+    )
+    check(s?.accounts?.map { it.name } == jsonStrings(w["names"]), "账号（编号不对的不要）：${s?.accounts?.map { it.name }}")
+    val used = jsonObject(w["exhausted"]) ?: emptyMap()
+    for (a in s?.accounts ?: emptyList()) {
+        val got = a.exhausted(now)
+        val want = (jsonArray(used[a.id]) ?: emptyList()).map { jsonArray(it) ?: emptyList() }
+        check(
+            got.size == want.size &&
+                got.zip(want).all { (g, x) -> g.slot.raw == x.getOrNull(0) as? String && g.resetsEpoch == jsonNumber(x.getOrNull(1)) },
+            "额度用完：${a.name} ${got}",
+        )
+    }
+    check(s?.accounts?.filter { it.nearLimit(now) }?.map { it.name } == jsonStrings(w["near"]), "快用完了（数据旧的不算）")
+    val a0 = s?.accounts?.firstOrNull()
+    val f = jsonObject(w["first"])
+    if (a0 != null && f != null) {
+        check(
+            a0.aid == f["aid"] as? String && a0.color == f["color"] as? String && a0.badge == f["badge"] as? String && a0.plan == f["plan"] as? String &&
+                a0.tier == f["tier"] as? String && a0.busy && a0.kind == "oauth" && a0.tool == "claude",
+            "第一个账号：${a0}",
+        )
+        val u = a0.usage
+        check(
+            u?.fiveHour == UsageWindow(utilization = 100.0, resetsEpoch = jsonNumber(f["five_resets"]), reset = false) && u?.sevenDay?.utilization == 41.0 &&
+                u?.modelScoped?.firstOrNull()?.name == "Fable" && u?.modelScoped?.firstOrNull()?.allowancePercentOfWeekly == 50.0 && u?.source == "live",
+            "第一个账号的用量：${u}",
+        )
+        val wk = a0.weeks
+        check(
+            wk?.weeks?.size == 2 && wk?.weeks?.lastOrNull()?.current == true && wk?.weeks?.firstOrNull()?.usedPercent == 63.0 &&
+                wk?.summary?.averagePercent == 63L && wk?.summary?.weeks == 1L,
+            "每周用量按时间排好：${wk}",
+        )
+    }
+    val gem = s?.accounts?.firstOrNull { it.tool == "agy" }
+    check(
+        gem?.usage?.quotaGroups?.map { it.displayName } == jsonStrings(w["groups"]) && gem?.usage?.hasQuota == true &&
+            gem?.usage?.quotaMost(QuotaSlot.FiveHour, now)?.group == "Gemini 模型",
+        "Antigravity 的几组：${gem?.usage?.quotaGroups?.map { it.displayName }}",
+    )
+    val gw = gem?.weeksGroups
+    check(
+        gw?.map { it.displayName } == jsonStrings(w["group_weeks"]) && gw?.map { it.id } == listOf("gemini-weekly", "3p-weekly") &&
+            gw?.firstOrNull()?.weeks?.weeks?.firstOrNull()?.usedPercent == 52.0 && gw?.firstOrNull()?.weeks?.weeks?.firstOrNull()?.current == true &&
+            gw?.lastOrNull()?.weeks?.weeks?.isEmpty() == true && s?.accounts?.firstOrNull()?.weeksGroups == null,
+        "Antigravity 每组的每周用量（没有 id 的不要，别的工具没有）：${gw}",
+    )
+    // 在用什么、折合金额（status.rs 的 row_of、cost_of）：按周、按天的起止照最后一项结束的时间和各项的小时数首尾相接推出来
+    val wc = jsonObject(w["cost"]) ?: emptyMap()
+    val we = jsonNumber(wc["week_end"]) ?: 0.0
+    val de = jsonNumber(wc["day_end"]) ?: 0.0
+    val first = s?.accounts?.firstOrNull()
+    check(first?.appOpen == true && first?.cliSessions == 2L && first?.cliSince == jsonNumber(wc["cli_since"]), "在用什么：${first}")
+    check(
+        first?.usdCents == 342L && first?.usdSessions == 1L && s?.costLine == true,
+        "本次金额（分）、两个会话里一个记下了，状态栏金额的开关：${first?.usdCents} ${s?.costLine}",
+    )
+    val rv = s?.costReview
+    check(
+        rv?.model == "codex-auto-review" && rv?.pricedAs == "gpt-6-astra" && rv?.defaultModel == "gpt-6-luna" &&
+            rv?.choices?.map { it.id } == listOf("gpt-6.2-astra", "gpt-6-luna", "gpt-6-astra") && rv?.choices?.firstOrNull()?.name == "GPT-6.2 Astra" &&
+            rv?.choices?.getOrNull(1)?.name == "gpt-6-luna" && rv?.let { Texts0.nonEmpty(it.choices.getOrNull(2)?.name) } == "gpt-6-astra",
+        "自动审查的等效模型（不像模型名的、重复的不要；没写名字的用模型名；现在按的那个不在能选的里面时补上）：${rv}",
+    )
+    val c = first?.cost
+    if (c != null) {
+        check(
+            c.weeks.map { it.cents } == listOf(0L, 1250L, 4800L, 483L) && c.weeks.map { it.partial } == listOf(true, true, false, false) &&
+                c.weeks.map { it.current } == listOf(false, false, false, true) && c.weeks.lastOrNull()?.endEpoch == we &&
+                c.weeks.getOrNull(2)?.startEpoch == we - 288 * 3600 && c.weeks.getOrNull(2)?.endEpoch == we - 168 * 3600 &&
+                c.weeks.getOrNull(0)?.startEpoch == we - 624 * 3600,
+            "按周的几项（有一项是 120 小时）：${c.weeks}",
+        )
+        check(
+            c.days.map { it.cents } == listOf(120L, 0L, 377L) && c.days.firstOrNull()?.startEpoch == de - 72 * 3600 && c.days.lastOrNull()?.current == true &&
+                c.days.none { it.partial },
+            "按天的几项：${c.days}",
+        )
+        check(
+            c.weeksTotal == 6533L && c.daysTotal == 497L && c.averageWeek == 4800L && c.averageDay == null && c.averageWeeks == 1L && c.averageDays == 0L &&
+                c.cacheHitWeeks == 0.973 && c.cacheHitDays == null && c.current(days = false) == 483L && c.current(days = true) == 377L,
+            "合计、平均、缓存命中：${c}",
+        )
+        check(c.sync == "error" && c.missing == 2L && c.missingNames == listOf("mini", "air"), "同步的状态、没算进来的设备（名字清理过，空的不要）")
+        check(
+            c.weeks.map { it.requests } == listOf(1L, 2L, 3L, 4L) && c.weeks.map { it.unpricedRequests } == listOf(0L, 0L, 1L, 0L) &&
+                c.days.map { it.requests } == listOf(0L, 5L, 6L) && c.days.map { it.date } == listOf("2026-10-30", "2026-10-31", "2026-11-01") &&
+                c.weeks.all { it.date == null },
+            "每一项的请求数（从后往前对齐）、按天的日期（照今天往前数）：${c.days}",
+        )
+        val big = CostTokens(input = 120334, output = 802112, cacheRead = 210334112, cacheWrite = 4011223)
+        check(
+            c.weeks.map { it.tokens } == listOf(null, CostTokens(input = 10, output = 20, cacheRead = 30, cacheWrite = 40), null, big) &&
+                c.days.map { it.tokens } == listOf(CostTokens(input = 5, output = 6, cacheRead = 7, cacheWrite = 8), null, null) && big.total == 215_267_781L,
+            "每一项的 token（从后往前对齐；不是四个数的不要）：${c.weeks.map { it.tokens }} ${c.days.map { it.tokens }}",
+        )
+        check(
+            CostTokens.fromJson(listOf(-3L, 1.6, 2L, 0L)) == CostTokens(input = 0, output = 2, cacheRead = 2, cacheWrite = 0) &&
+                CostTokens.fromJson(listOf(1L, 2L, 3L)) == null && CostTokens.fromJson(listOf(1L, 2L, 3L, "x")) == null &&
+                CostTokens.fromJson(listOf(1e16, 0L, 0L, 0L)) == null,
+            "四样 token：负的算 0、四舍五入，太大、不是数的不要",
+        )
+        check(
+            c.hitBaseWeeks == CostHitBase(read = 973, input = 1000) && c.hitBaseDays == null && c.hitBase(days = false)?.ratio == 0.973 &&
+                c.unpricedModels == listOf("codex-auto-review") && c.unpricedRequests == 1L,
+            "token 的底数、没有公开价格的模型",
+        )
+        val m0 = c.models?.firstOrNull()
+        val m2 = c.models?.lastOrNull()
+        check(
+            c.models?.map { it.name } == listOf("claude-opus-5-5", null, "claude-haiku-5-6") && c.models?.map { it.pricedAs } == listOf(null, null, "claude-haiku-5-5") &&
+                m0?.weeks == CostModelRange(
+                    cents = 5000, requests = 30, cacheHit = 0.97, hitBase = CostHitBase(read = 97, input = 100),
+                    tokens = CostTokens(input = 20, output = 5, cacheRead = 80, cacheWrite = 1),
+                ) &&
+                m0?.days == CostModelRange(
+                    cents = 400, requests = 4, cacheHit = 0.5, hitBase = CostHitBase(read = 1, input = 2),
+                    tokens = CostTokens(input = 1, output = 2, cacheRead = 3, cacheWrite = 4),
+                ) &&
+                c.models?.getOrNull(1)?.weeks == CostModelRange(cents = 1533) && m2?.weeks?.allUnpriced == true && m2?.days?.isEmpty == true &&
+                m2?.weeks?.tokens == null,
+            "按模型的（以前的 cca 给的三样也认）：${c.models}",
+        )
+        check(
+            c.devices.map { it.name } == listOf("studio-mac", "office-imac") && c.devices.map { it.me } == listOf(true, false) &&
+                c.devices.map { it.stale } == listOf(false, true) && c.devices.firstOrNull()?.syncedEpoch == now - 60 &&
+                c.devices.lastOrNull()?.syncedEpoch == null && c.devices.map { it.key } == listOf("0123456789abcdef", ""),
+            "按设备的（少几项的不要，名字清理过，编号不对的不要）：${c.devices}",
+        )
+        val dd = c.devices.firstOrNull()?.detail
+        val dm = dd?.models?.firstOrNull()
+        check(
+            dd?.weeks?.map { it.cents } == listOf(0L, 0L, 1250L, 3750L) && dd?.weeks?.map { it.startEpoch } == c.weeks.map { it.startEpoch } &&
+                dd?.days?.map { it.cents } == listOf(0L, 0L, 400L) && dd?.days?.map { it.date } == c.days.map { it.date } && dd?.weeksTotal == 5000L &&
+                dd?.averageWeek == 3750L && dd?.cacheHitWeeks == 0.9 && dd?.hitBaseWeeks == null && dm?.weeks?.requests == 20L &&
+                dd?.weeks?.all { it.requests == 0L && it.tokens == null } == true &&
+                dm?.weeks?.tokens == CostTokens(input = 10, output = 2, cacheRead = 90, cacheWrite = 0) &&
+                dm?.weeks?.hitBase == CostHitBase(read = 90, input = 100) && dm?.days?.tokens == null && c.devices.lastOrNull()?.detail == null,
+            "一台设备上的那一份（起止照账号的，金额从后往前对齐；按模型的带 token）：${dd}",
+        )
+        check(
+            c.scoped(null) == c && c.scoped("0123456789abcdef") == dd && c.scoped("ffffffffffffffff") == null && c.used(by = "0123456789abcdef") &&
+                !c.used(by = ""),
+            "看一台设备",
+        )
+    } else {
+        check(false, "第一个账号带着折合金额")
+    }
+    val bob = s?.accounts?.firstOrNull { it.name == "bob" }
+    check(bob != null && bob.cost == null && !bob.appOpen && bob.cliSessions == 0L && bob.cliSince == null, "没有折合金额、没在用的账号")
+    check(bob?.usdCents == null && bob?.usdSessions == 0L, "没在用的不认 usd：${bob?.usdCents}")
+    check(
+        first?.sessionCents == mapOf("ab".repeat(16) to 125L) && bob?.sessionCents?.isEmpty() == true,
+        "远程会话各花了多少（分；编号不像、负的不要）：${first?.sessionCents}",
+    )
+    // 出口检测、为什么用不了、第三方 API 的模型、哪个 Team 给的、套餐过时（status.rs 的 net_of、why_of、row_of、usage_of）：清理过的样子，
+    // App 照它算的那几样（AccountMood 用的：算数的那一份、出口有问题、可能泄露）
+    val wm = jsonObject(st["want_more"]) ?: emptyMap()
+    val an = first?.net
+    val wantNet = AccountNet(
+        result = "restricted", region = wm["region"] as? String, trust = 40L, trustLabel = "可疑", dns = "leak", webrtc = "note",
+        checkedEpoch = now - 101, atLaunch = true,
+    )
+    check(an == wantNet && an?.current != null && an?.exitBad == true && an?.hasLeak == true, "出口检测：${an}")
+    // 「恢复默认别名」能改回哪几个 Team 给的别名（status.rs 的 doc_for）：编号不对、没有别名的、重复的不要，名字清理过，没写名字的是「Team」
+    val wantTA = listOf(
+        AccountTeamAlias(id = "1234567890abcdef", name = "示例 Team", alias = "alice", same = true),
+        AccountTeamAlias(id = "fedcba0987654321", name = "设计组", alias = "设计-1", locked = true),
+        AccountTeamAlias(id = "0f0f0f0f0f0f0f0f", name = "Team", alias = "没名字"),
+    )
+    check(first?.teamAliases == wantTA && bob?.teamAliases == emptyList<AccountTeamAlias>(), "team_aliases：${first?.teamAliases}")
+    check(
+        first?.whyApp == "app_missing" && first?.whyCLI == "tool_missing" && first?.team == wm["team"] as? String &&
+            first?.usage?.outdatedLoginPlan == wm["outdated"] as? String && first?.model == null,
+        "为什么用不了、Team、套餐过时：${first}",
+    )
+    check(
+        bob?.net == AccountNet(result = "") && bob?.net?.checked == false && bob?.net?.current == null && bob?.model == wm["model"] as? String &&
+            bob?.team == null && bob?.whyApp == null && bob?.whyCLI == null,
+        "从没测过出口（{}）、第三方 API 的模型：${bob?.net}",
+    )
+    val carol = s?.accounts?.firstOrNull { it.name == "carol" }
+    check(first?.port == "closed" && bob?.port == null && carol?.port == null, "端口池的实况：只认 closed、drift（${first?.port}）")
+    check(
+        carol?.net?.checked == true && carol?.net?.stale == true && carol?.net?.applies == false && carol?.net?.current == null &&
+            carol?.net?.trust == 100L && carol?.net?.exitBad == false,
+        "过时的、换了节点测的不算数（纯净度到 100 为止）：${carol?.net}",
+    )
+    check(s?.accounts?.firstOrNull { it.name == "dave" }?.net == null, "旧版的宿主不给 net")
+    // 那台电脑：cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of）
+    val probs = s?.problems ?: emptyList()
+    check(
+        s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.remoteOn == true && s?.allow == "view" &&
+            probs.map { it.code } == listOf("table_invalid", "settings_problems", "usage_consent", "core_down", "update_token") &&
+            probs.map { it.tool } == listOf("claude", "codex", "codex", null, null) && probs.firstOrNull()?.items == emptyList<String>() &&
+            probs.drop(1).firstOrNull()?.items == jsonStrings(wm["items"]),
+        "那台电脑那几样：${s?.ccaVersion} ${s?.update} ${probs}",
+    )
+    // 那台电脑的折合金额那几样（cost_meta）、这个配对所在的 Team（team_of）；放不下时不带的
+    check(
+        s?.cost?.pricesDate == "2026-11-01" && s?.cost?.updatedEpoch == now - 240 && s?.cost?.unattributed == 312L && s?.cost?.brief == true &&
+            s?.cost?.scanning == false && s?.costLeftOut == false && s?.weeksLeftOut == false,
+        "折合金额那几样：${s?.cost}",
+    )
+    val orphan = s?.cost?.orphan
+    check(
+        s?.cost?.me == "fedcba9876543210" && s?.cost?.orphanName == "studio-mac" && orphan?.weeks?.map { it.cents } == listOf(0L, 0L, 0L, 312L) &&
+            orphan?.days?.map { it.cents } == listOf(0L, 12L, 300L) && orphan?.days?.lastOrNull()?.date == "2026-11-01" && orphan?.averageDay == 6L &&
+            orphan?.devices?.isEmpty() == true,
+        "这台电脑的编号、它自己认不出账号的用量：${s?.cost}",
+    )
+    // 这台电脑的会话用量（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
+    // token 不是四个数的不要，没有记号、认不出的记号是 0；模型只看前 3 项、不像样的不要（"bad"、["x", 1]），名字清理过；补上的、没算钱的
+    // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）
+    val wantSessions = listOf(
+        HostSession(
+            tool = "claude", account = "a".repeat(16), dir = "~/work/app", firstEpoch = now - 7200, lastEpoch = now - 60, cents = 1243, requests = 186,
+            tokens = CostTokens(input = 41230, output = 98211, cacheRead = 8233190, cacheWrite = 412003), mark = 1, gapCents = 41, unpricedRequests = 2,
+            models = listOf(HostSessionModel(name = "claude-sonnet-5-6", cents = 900, requests = 20, pricedAs = "claude-sonnet-5-5")), index = 0,
+        ),
+        HostSession(
+            tool = "codex", account = null, dir = null, firstEpoch = now - 90000, lastEpoch = now - 86400, cents = 185, requests = 40,
+            tokens = CostTokens(input = 30000, output = 12000, cacheRead = 50000, cacheWrite = 0), index = 1,
+        ),
+        HostSession(
+            tool = "agy", account = null, dir = null, firstEpoch = now - 100, lastEpoch = now - 100, cents = 0, requests = 2, tokens = null, mark = 2,
+            index = 5,
+        ),
+        HostSession(
+            tool = "claude", account = null, dir = "~/y", firstEpoch = now - 300, lastEpoch = now - 200, cents = 7, requests = 1,
+            tokens = CostTokens(input = 0, output = 0, cacheRead = 0, cacheWrite = 0), index = 6,
+        ),
+    )
+    val gotSessions = s?.cost?.sessions ?: emptyList()
+    check(
+        gotSessions == wantSessions && s?.cost?.sessionsLeftOut == false && gotSessions.map { it.estimated } == listOf(true, false, false, false) &&
+            gotSessions.map { it.allUnpriced } == listOf(false, false, true, false),
+        "会话用量：${gotSessions}",
+    )
+    // 会话里的一个模型：没写名字的（""）照样要，请求都没算钱的是 allUnpriced；名字不是字符串、不到四样的不要
+    val unpricedModel = HostSessionModel.fromJson(listOf("", 0L, 2L, 2L, null))
+    check(
+        unpricedModel == HostSessionModel(name = "", cents = 0, requests = 2, unpricedRequests = 2) && unpricedModel?.allUnpriced == true &&
+            HostSessionModel.fromJson(listOf(1L, 0L, 2L, 2L)) == null && HostSessionModel.fromJson(listOf("m", 0L, 2L)) == null &&
+            HostSessionModel.fromJson(listOf("m", 3L, 2L, 2L))?.allUnpriced == false,
+        "会话里的模型：${unpricedModel}",
+    )
+    // 每种工具各算各的（宿主的 SESS_PHONE）：用得多的工具不把别的挤掉，编号还是在那台电脑给的列表里第几个
+    val manyRows: List<Any?> =
+        (0 until 25).map { i -> listOf("agy", null, null, now - 200 - i, now - 100 - i, 1L, 1L, listOf(0L, 0L, 0L, 0L)) } +
+            listOf(listOf("claude", null, "~/a", now - 9000, now - 8000, 3L, 2L, listOf(1L, 1L, 0L, 0L)))
+    val many = HostCost.fromJson(mapOf("prices_date" to "2026-11-01", "sessions" to manyRows))?.sessions ?: emptyList()
+    check(
+        many.count { it.tool == "agy" } == HostCost.recentMax && many.lastOrNull()?.tool == "claude" && many.lastOrNull()?.index == 25L && many.size == 21,
+        "每种工具最多 ${HostCost.recentMax} 个：${many.map { it.tool }}",
+    )
+    val nosess = statusOpen(statusKeys(p), pid, st["nosess"], 0.0, now)
+    check(
+        nosess != null && nosess.cost?.sessions == emptyList<HostSession>() && nosess.cost?.sessionsLeftOut == true &&
+            nosess.cost?.pricesDate == "2026-11-01",
+        "太长时不带会话用量：${nosess?.cost?.sessionsLeftOut}",
+    )
+    // 以前的 cca 放的没压过的照样认；解出来超过 4 MiB 的不要
+    val plain = statusOpen(statusKeys(p), pid, st["plain"], 0.0, now)
+    check(plain != null && plain.accounts.map { it.name } == s?.accounts?.map { it.name } && plain.cost == s?.cost, "没压过的：${plain?.machine}")
+    check(statusOpen(statusKeys(p), pid, st["bomb"], 0.0, now) == null, "解出来太长的不要")
+    val team = s?.team
+    check(
+        team?.name == "示例 Team" && team?.isAdmin == true && team?.isOwner == false && team?.state == "error" && team?.error == "连不上服务器" &&
+            team?.seq == 12L && team?.accounts == 3L && team?.device == "studio-mac" && team?.host == "team.example.com:18445" &&
+            team?.joinedEpoch == now - 86400 && team?.update == "服务器不认 status_put",
+        "Team：${team}",
+    )
+    val lean = statusOpen(statusKeys(p), pid, st["lean"], 0.0, now)
+    check(lean != null && lean.cost == null && lean.costLeftOut && lean.weeksLeftOut && lean.team == null, "放不下时不带折合金额、每周用量：${lean?.costLeftOut}")
+    check(
+        lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view" &&
+            lean?.problems?.size == 5 && lean?.costLine == true && lean?.costReview != null && lean?.costReview == s?.costReview,
+        "放不下时那台电脑那几样照样带着",
+    )
+    check(statusOpen(statusKeys(p), st["other_pid"] as? String ?: "", st["blob"], 0.0, now) == null, "配对编号不对解不开")
+    for (bad in listOf("forged", "dir", "note", "v2")) {
+        check(statusOpen(statusKeys(p), pid, st[bad], 0.0, now) == null, "账号的状态不认：${bad}")
+    }
+}
+
+/** 额度的通知：kit::spec 封的（和辅助程序的 usage_note 一样，kind 是 usage）；字在这里照窗口、重置时间写（时间用 UTC） */
+internal fun usageChecks(v: Map<String, Any?>) {
+    val un = jsonObject(v["usage"]) ?: return
+    val p = hx(un["p"])
+    val pid = un["pid"] as? String ?: ""
+    val now = jsonNumber(un["now"]) ?: 0.0
+    val key = NoteKey(pid = pid, p = p, name = "Mac mini")
+    val utc = ZoneOffset.UTC
+    val want = jsonObject(un["want"]) ?: emptyMap()
+    for (k in listOf("used", "used_tomorrow", "back")) {
+        val n = openPushed(mapOf("n" to un[k]), listOf(key))
+        val card = n?.let { NoteCard.of(it, now = now, zone = utc) }
+        check(
+            n?.sid == "" && n?.usage != null && card?.let { listOf(it.title, it.subtitle, it.body) } == jsonStrings(want[k]),
+            "额度的通知 ${k}：${card}",
+        )
+        check(card?.sound == (if (k == "back") NoteSound.Done else NoteSound.Ask), "额度的通知 ${k} 的提示音：${card?.sound}")
+    }
+    val u = openPushed(mapOf("n" to un["used"]), listOf(key))?.usage
+    check(
+        u?.event == UsageNote.Event.UsedUp && u?.account == un["account"] as? String && u?.aid == un["aid"] as? String && u?.slot == QuotaSlot.FiveHour &&
+            u?.tool == "claude" && u?.name == "alice" && u?.resetsEpoch == jsonNumber(un["resets"]),
+        "额度的通知：${u}",
+    )
+    check(openPushed(mapOf("n" to un["back"]), listOf(key))?.usage?.event == UsageNote.Event.Back, "恢复的那一条")
+    for (bad in listOf("bad_window", "other_kind", "bad_account", "no_event")) {
+        check(openPushed(mapOf("n" to un[bad]), listOf(key)) == null, "额度的通知不认：${bad}")
+    }
+}
+
+/** 账号的状态里的 tz（status.rs 的 doc_for：只给能远程管理的手机、能切换的账号）：true / false 才认，没有、不是布尔的是 null（不显示开关） */
+internal fun exitTzChecks(macc: String) {
+    fun row(tz: Any?, has: Boolean = true): AccountStatus? {
+        val j = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a")
+        if (has) j["tz"] = tz
+        return AccountStatus.fromJson(j)
+    }
+    check(
+        row(true)?.exitTz == true && row(false)?.exitTz == false && row(null, has = false)?.exitTz == null && row(1L)?.exitTz == null &&
+            row("on")?.exitTz == null && row(null)?.exitTz == null,
+        "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）",
+    )
+}
+
+/**
+ * 按键（Keys.kt）：手机键盘上那一排、「快捷键」菜单发的字节照 SwiftTerm 的 KittyKeyboardEncoder 编（iPhone 上实体键盘的键走它）。
+ * 传统的写法、开了 kitty 键盘协议的几种标志各举几个；和 SwiftTerm 逐个对照过（docs/dev/ios.md「按键」）
+ */
+internal fun keyChecks() {
+    val e = "\u001b"
+    fun k(key: TermKey, m: KeyMode = KeyMode.legacy): String = String(KeyEncoder.bytes(key, m), Charsets.UTF_8)
+    val kitty = KeyMode(kitty = 1)
+    val codex = KeyMode(kitty = 1 or 2 or 4)
+    val every = KeyMode(kitty = 8)
+    val everyText = KeyMode(kitty = 8 or 16)
+    val up = TermKey(TermKey.Base.Up)
+    val shiftUp = TermKey(TermKey.Base.Up, TermKey.Mods.shift)
+    val enter = TermKey.Base.Enter
+    val q = TermKey(TermKey.Base.Char('?'.code))
+    val ctrlO = TermKey.ctrl('o'.code)
+    check(k(TermKey.esc) == e && k(TermKey.esc, kitty) == "${e}[27u" && k(TermKey(TermKey.Base.Escape, TermKey.Mods.alt), kitty) == "${e}[27;3u", "按键：Esc")
+    check(k(TermKey.shiftTab) == "${e}[Z" && k(TermKey.shiftTab, kitty) == "${e}[9;2u" && k(TermKey.shiftTab, codex) == "${e}[9;2u", "按键：Shift+Tab")
+    check(k(TermKey.tab) == "\t" && k(TermKey.tab, kitty) == "\t" && k(TermKey.tab, every) == "${e}[9u", "按键：Tab（所有键都用转义序列时才是 CSI u）")
+    check(k(TermKey.newline) == "\n" && k(TermKey.newline, kitty) == "${e}[106;5u", "按键：换行是 Ctrl+J（传统的写法是 LF）")
+    check(
+        k(TermKey(enter)) == "\r" && k(TermKey(enter, TermKey.Mods.shift)) == "\r" && k(TermKey(enter, TermKey.Mods.shift), kitty) == "${e}[13;2u" &&
+            k(TermKey(enter, TermKey.Mods.alt)) == "${e}\r",
+        "按键：回车（传统的写法 Shift+回车还是 CR）",
+    )
+    check(k(ctrlO) == "\u000f" && k(TermKey.ctrl('O'.code)) == "\u000f" && k(ctrlO, kitty) == "${e}[111;5u", "按键：Ctrl+O")
+    check(
+        k(TermKey.ctrl('_'.code)) == "\u001f" && k(TermKey.ctrl('/'.code)) == "\u001f" && k(TermKey.ctrl('?'.code)) == "\u007f" &&
+            k(TermKey.ctrl(' '.code)) == "\u0000" && k(TermKey.ctrl('['.code)) == e,
+        "按键：Ctrl 加符号（SwiftTerm 的那张表）",
+    )
+    check(
+        k(TermKey.alt('p'.code)) == "${e}p" && k(TermKey.alt('p'.code), kitty) == "${e}[112;3u" && k(TermKey.alt(','.code), codex) == "${e}[44;3u",
+        "按键：Alt+字",
+    )
+    check(k(TermKey(TermKey.Base.Char('b'.code), TermKey.Mods.ctrl + TermKey.Mods.shift)) == "${e}[98;6u", "按键：Ctrl+Shift+字传统的写法表示不了，用 CSI u")
+    check(
+        k(up) == "${e}[A" && k(up, KeyMode(appCursor = true)) == "${e}OA" && k(up, KeyMode(kitty = 1, appCursor = true)) == "${e}[A" &&
+            k(up, KeyMode(kitty = 2, appCursor = true)) == "${e}OA",
+        "按键：方向键（DECCKM 用 SS3，要消除歧义时总是 CSI）",
+    )
+    check(
+        k(shiftUp) == "${e}[1;2A" && k(shiftUp, kitty) == "${e}[1;2A" && k(TermKey(TermKey.Base.Left, TermKey.Mods.ctrl)) == "${e}[1;5D",
+        "按键：方向键加修饰键",
+    )
+    check(
+        k(TermKey(TermKey.Base.Backspace)) == "\u007f" && k(TermKey(TermKey.Base.Backspace, TermKey.Mods.ctrl)) == "\u0008" &&
+            k(TermKey(TermKey.Base.Backspace), every) == "${e}[127u",
+        "按键：退格",
+    )
+    check(
+        k(q) == "?" && k(q, kitty) == "?" && k(q, every) == "${e}[63u" && k(q, everyText) == "${e}[63;;63u" && k(ctrlO, everyText) == "${e}[111;5u",
+        "按键：字（带不带上字）",
+    )
+    check(k(TermKey.esc, KeyMode(kitty = 2)) == e && k(ctrlO, KeyMode(kitty = 2)) == "\u000f", "按键：开了 kitty 却没要消除歧义的照传统的写法")
+    val none = TermKey.Mods.none
+    val shift = TermKey.Mods.shift
+    check(
+        KeyEncoder.hardware(enter, shift, false, KeyMode.legacy) == TermKey.newline && KeyEncoder.hardware(enter, shift, false, kitty) == null &&
+            KeyEncoder.hardware(enter, none, false, KeyMode.legacy) == null && KeyEncoder.hardware(enter, shift + TermKey.Mods.alt, false, KeyMode.legacy) == null &&
+            KeyEncoder.hardware(enter, shift, true, KeyMode.legacy) == null,
+        "实体键盘：传统的写法里 ⇧⏎ 换成换行，开了 kitty 的照协议",
+    )
+    val dot = TermKey.Base.Char('.'.code)
+    check(
+        KeyEncoder.hardware(dot, none, true, KeyMode.legacy) == TermKey.esc && KeyEncoder.hardware(dot, none, true, kitty) == TermKey.esc &&
+            KeyEncoder.hardware(dot, none, false, KeyMode.legacy) == null && KeyEncoder.hardware(dot, shift, true, KeyMode.legacy) == null &&
+            KeyEncoder.hardware(TermKey.Base.Char(','.code), none, true, KeyMode.legacy) == null,
+        "实体键盘：⌘. 是 Esc",
+    )
+    check(
+        TermKey.shiftTab.label == "Shift+Tab" && TermKey.newline.label == "Ctrl+J" && TermKey.alt('p'.code).label == "Alt+P" && shiftUp.label == "Shift+↑" &&
+            TermKey.esc.label == "Esc" && q.label == "?",
+        "按键：写出来的样子",
+    )
+    // 「快捷键」菜单：三个工具都先是切换模式、中断、换行；一个工具里不重复；不放会退出、挂起程序的键（Ctrl+C、Ctrl+D、Ctrl+Z）
+    val quit = listOf(TermKey.ctrl('c'.code), TermKey.ctrl('d'.code), TermKey.ctrl('z'.code))
+    for (tool in listOf("claude", "codex", "agy", "未来的工具")) {
+        val groups = Shortcuts.groups(tool)
+        val items = groups.flatMap { it.items }
+        check(items.take(3).map { it.key } == listOf(TermKey.shiftTab, TermKey.esc, TermKey.newline), "快捷键 ${tool}：先是切换模式、中断、换行")
+        check(items.map { it.title }.toSet().size == items.size && items.map { it.key }.toSet().size == items.size, "快捷键 ${tool}：不重复")
+        check(items.none { it.key in quit }, "快捷键 ${tool}：不放 Ctrl+C、Ctrl+D、Ctrl+Z")
+        check(groups.all { it.items.isNotEmpty() } && groups.drop(1).all { it.title != null }, "快捷键 ${tool}：每组有东西，第一组以外有标题")
+    }
+    check(Shortcuts.groups("claude").flatMap { it.items }.contains(Shortcut("展开详情", ctrlO)), "快捷键 claude：Ctrl+O 展开详情")
+    check(Shortcuts.groups("codex").flatMap { it.items }.contains(Shortcut("完整记录", TermKey.ctrl('t'.code))), "快捷键 codex：Ctrl+T 完整记录")
+    check(Shortcuts.groups("agy").flatMap { it.items }.contains(Shortcut("展开工具详情", ctrlO)), "快捷键 agy：Ctrl+O 展开工具详情")
+    check(Shortcuts.groups("").flatMap { it.items }.size == 3, "快捷键：认不出的工具只有三个都认的那几个")
+}

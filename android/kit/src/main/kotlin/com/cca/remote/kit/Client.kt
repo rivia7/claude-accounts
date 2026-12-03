@@ -1,0 +1,452 @@
+// 客户端（Client.swift）：身份、配对表、配对、列会话、接入、远程启动、远程管理。和 server/web/core.js 的 Client 是同一套流程。
+// 都是阻塞的（Swift 那边是 async）：App 在后台的线程上调
+package com.cca.remote.kit
+
+import java.util.concurrent.Callable
+
+/** 配对过的一台机器（这台手机能接入它上面的会话） */
+data class Peer(
+    /** 配对编号（服务器只知道它） */
+    val pid: String,
+    /** 那台机器的指纹（服务器验过签名的、和它在密文里说的一样） */
+    val fp: String,
+    /** 给人看的名字 */
+    val name: String,
+    /** 什么时候配的（秒） */
+    val at: Double,
+    /** 配对记在哪台服务器上：经它接入 */
+    val server: ServerRef,
+    /** 那台服务器是哪个 Team 的（名字，给人看的；维护者的服务器没有） */
+    val team: String?,
+) {
+    val id: String get() = pid
+
+    /** 存进配对表的那一份（和 Swift 的 Codable 一样的键；没有 Team 的不写 team） */
+    fun toJson(): Map<String, Any?> {
+        val m = LinkedHashMap<String, Any?>()
+        m["pid"] = pid
+        m["fp"] = fp
+        m["name"] = name
+        m["at"] = at
+        m["server"] = server.toJson()
+        if (team != null) m["team"] = team
+        return m
+    }
+
+    companion object {
+        fun fromJson(x: Any?): Peer? {
+            val j = jsonObject(x) ?: return null
+            val team = j["team"]
+            if (team != null && team !is String) return null
+            return Peer(
+                pid = j["pid"] as? String ?: return null,
+                fp = j["fp"] as? String ?: return null,
+                name = j["name"] as? String ?: return null,
+                at = jsonNumber(j["at"]) ?: return null,
+                server = ServerRef.fromJson(j["server"]) ?: return null,
+                team = team as String?,
+            )
+        }
+    }
+}
+
+/**
+ * 存东西的地方。密钥（这台设备在每台服务器上的身份、每个配对的密钥 P）App 里存进系统的密钥库加密的文件，配对表（不是秘密）存文件；
+ * 测试、命令行里是一个目录
+ */
+interface RemoteStore {
+    fun secret(key: String): ByteArray?
+
+    fun setSecret(key: String, value: ByteArray?)
+
+    fun peersData(): ByteArray?
+
+    fun setPeersData(data: ByteArray)
+}
+
+/** 配对的进度：算密钥（PBKDF2，要一会儿）、问服务器、等对方确认 */
+enum class PairStep { Deriving, Asking, Confirming }
+
+/** 一台机器和它上面这台手机能接入的会话、它放上来的账号的状态 */
+data class PeerListing(
+    val peer: Peer,
+    /** 对方已经取消了配对 */
+    val gone: Boolean,
+    val sessions: List<RemoteSession>,
+    /** 没问到这台机器所在的服务器（原因） */
+    val failure: RemoteFailure?,
+    /**
+     * 那台机器放上来的账号的状态（Status.kt）：还没放过（旧版的 cca、刚配好还没查过用量）、服务器重启过（它只在内存里存着）、
+     * 解不开时是 null
+     */
+    val status: HostStatus? = null,
+    /** 那台服务器转不转账号的状态（3.7.5 起的才转：旧的服务器上 status 总是 null，要管理员更新服务器） */
+    val statusServed: Boolean = false,
+    /** 那台机器的启动器（Launch.kt）：这台手机能照它的模板远程启动会话。那台机器没让这台手机远程启动、旧版的 cca 是 null */
+    val launcher: HostLauncher? = null,
+)
+
+class RemoteSession(
+    val sid: String,
+    val info: SessionInfo,
+    /** 那台机器这会儿连着服务器 */
+    val online: Boolean,
+    /** 现在有几处接着 */
+    val viewers: Int,
+    busy: Boolean = false,
+) {
+    /** 连着服务器、那台机器上的宿主却有一阵没说话了（被挂起了、睡着了；3.8.0 起的服务器才给）：接不上，Mac App 上是「无响应」 */
+    val busy: Boolean = online && busy
+
+    val id: String get() = sid
+
+    /** 接得上（Mac App 的 attachable：state 是 ok） */
+    val attachable: Boolean get() = online && !busy
+
+    override fun equals(other: Any?): Boolean =
+        other is RemoteSession && sid == other.sid && info == other.info && online == other.online && busy == other.busy && viewers == other.viewers
+
+    override fun hashCode(): Int = listOf(sid, info, online, busy, viewers).hashCode()
+
+    override fun toString(): String = "RemoteSession(sid=$sid, info=$info, online=$online, busy=$busy, viewers=$viewers)"
+}
+
+class RemoteClient(
+    private val store: RemoteStore,
+    /** 配对时告诉对方这台设备叫什么 */
+    @Volatile var deviceName: String,
+) {
+    private val lock = Any()
+    private val requesters = HashMap<String, Requester>()
+
+    /** 解开过的账号的状态（配对编号 → 那一份的 n 和解开的）：查的时候告诉服务器手里有哪一份（have），一样的它就不再发 */
+    private val statuses = HashMap<String, Pair<String, HostStatus>>()
+
+    // ---- 身份、配对表
+
+    private fun idKey(s: ServerRef): String = "id " + s.url
+
+    private fun pKey(pid: String): String = "p $pid"
+
+    /** 这台设备在这台服务器上的身份：第一次用时生成。每台服务器一把（几台服务器之间认不出是同一台手机） */
+    fun identity(server: ServerRef): Identity {
+        store.secret(idKey(server))?.let { raw -> Identity.of(raw)?.let { return it } }
+        val raw = Identity.generate()
+        store.setSecret(idKey(server), raw)
+        return Identity.of(raw) ?: throw RemoteFailure("error")
+    }
+
+    fun requester(server: ServerRef): Requester =
+        synchronized(lock) {
+            requesters[server.url]?.takeIf { it.server == server }
+                ?: Requester(server, identity(server)).also { requesters[server.url] = it }
+        }
+
+    fun peers(): List<Peer> {
+        val d = store.peersData() ?: return emptyList()
+        val all = jsonArray(Json.parse(d)) ?: return emptyList()
+        // 和 Swift 的 JSONDecoder 一样：有一项读不了就当整个没有
+        return all.map { Peer.fromJson(it) ?: return emptyList() }
+    }
+
+    private fun setPeers(all: List<Peer>) {
+        store.setPeersData(Json.bytes(all.map { it.toJson() }))
+    }
+
+    /** 这台设备在这台服务器上的指纹（设置页里显示前几位，电脑那头 cca remote peers 看得到同一个） */
+    fun fingerprint(server: ServerRef): String? =
+        try {
+            identity(server).fp
+        } catch (e: Exception) {
+            null
+        }
+
+    // ---- 推送
+
+    /** 这台手机上每个配对的通知密钥（App 把它们存起来，收推送的那一头用） */
+    fun noteKeys(): List<NoteKey> = peers().mapNotNull { p -> store.secret(pKey(p.pid))?.let { NoteKey(pid = p.pid, p = it, name = p.name) } }
+
+    /** 配对的机器所在的服务器，每台一次（照配对表的先后） */
+    fun servers(): List<ServerRef> {
+        val seen = HashSet<String>()
+        return peers().map { it.server }.filter { seen.add(it.url) }
+    }
+
+    /**
+     * 在这台服务器上登记推送（push_set，只有手机能发）：令牌和推送的环境；令牌空的是拿掉。sids：只推这几个会话（会话编号，最多 8 个；
+     * 空的是一个都不推：「已关闭的会话也推送」关着时是 App 里开着的那个），null 是都推。usage：也推额度的通知（额度用完了、恢复了），
+     * null 是不说（服务器当作不推）。没成的原因：no_push（这台服务器没接推送网关）、denied（服务器不认这台手机了）……
+     */
+    fun pushSet(server: ServerRef, token: String, env: String, sids: List<String>? = null, usage: Boolean? = null): PushSetResult {
+        val body = LinkedHashMap<String, Any?>()
+        body["token"] = token
+        body["env"] = env
+        if (sids != null) body["sids"] = sids
+        if (usage != null) body["usage"] = usage
+        return try {
+            val j = requester(server).post("push_set", body)
+            PushSetResult.Ok(filtered = sids != null && j["sids"] == true, usage = usage != null && j["usage"] == true)
+        } catch (e: Exception) {
+            PushSetResult.Failed(e as? RemoteFailure ?: RemoteFailure("error"))
+        }
+    }
+
+    // ---- 配对
+
+    /** 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项。没成抛 RemoteFailure */
+    fun pair(invite: PairInvite, progress: (PairStep) -> Unit = {}): Peer {
+        val req = requester(invite.server)
+        val me = req.identity
+        progress(PairStep.Deriving)
+        val k = pairKeys(invite.code)
+        val nb = random(32)
+        progress(PairStep.Asking)
+        try {
+            // 带上公钥：这台设备不在服务器的设备清单里，凭这次配对（知道配对码才知道 rid）让服务器认它
+            req.post("pair_put", mapOf("rid" to k.rid, "pub" to me.pub, "m" to pairMsg(k.keys, k.rid, "b", me.fp, nb, deviceName)))
+        } catch (e: RemoteFailure) {
+            // 没有这个配对码（过期了、用过了）、它不是开给手机的：服务器对不认识的设备回的都一样
+            if (e.status in listOf(400, 403, 404, 409)) throw RemoteFailure("no_pairing", e.status)
+            throw e
+        }
+        var committed: String? = null
+        try {
+            var theirs: Triple<Any, String, String>? = null
+            for (i in 0 until 4) {
+                if (theirs != null) break
+                val j = req.post("pair_get", mapOf("rid" to k.rid, "wait" to 10))
+                val m = j["m"]
+                val fp = j["fp"] as? String
+                if (m != null && fp != null) theirs = Triple(m, fp, j["name"] as? String ?: "")
+            }
+            if (theirs == null) throw RemoteFailure("no_answer")
+            val opened = pairOpen(k.keys, k.rid, "a", theirs.first)
+            if (opened == null || opened.fp != theirs.second || opened.fp == me.fp) throw RemoteFailure("bad_peer")
+            val (p, pid) = pairSecret(k.kc, opened.n, nb, opened.fp, me.fp)
+            progress(PairStep.Confirming)
+            var done = req.post("pair_commit", mapOf("rid" to k.rid, "pid" to pid))["done"] == true
+            for (i in 0 until 6) {
+                if (done) break
+                done = req.post("pair_get", mapOf("rid" to k.rid, "wait" to 10, "until" to "done"))["done"] == true
+            }
+            if (!done) throw RemoteFailure("no_answer")
+            committed = pid
+            // 名字先用服务器的设备清单里那台机器叫什么（访客问到的总是空的），再是它自己说的、二维码里写的
+            val named = listOf(theirs.third, opened.name, invite.machine).map { clean(it, peerName) }.firstOrNull { it.isNotEmpty() }
+            val name = named ?: "电脑 ${pid.take(6)}"
+            val peer = Peer(pid, opened.fp, name, nowEpoch(), invite.server, invite.team)
+            store.setSecret(pKey(pid), p)
+            // 同一台服务器上的同一台机器以前配过的换掉（服务器上也是换掉）；别的服务器上的照旧
+            val all = peers().toMutableList()
+            val old = all.filter { (it.fp == peer.fp && it.server.url == peer.server.url) || it.pid == pid }
+            all.removeAll { x -> old.any { it.pid == x.pid } }
+            all.add(peer)
+            setPeers(all)
+            for (o in old) {
+                if (o.pid == pid) continue
+                try {
+                    store.setSecret(pKey(o.pid), null)
+                } catch (e: Exception) {
+                    // 删不掉也不拦着
+                }
+            }
+            return peer
+        } catch (e: Exception) {
+            // 服务器已经记下了、这边却没存成：把那条配对删掉，不留一条这台设备用不了的；没配成：告诉服务器这次作废
+            val c = committed
+            if (c != null) {
+                bestEffort { store.setSecret(pKey(c), null) }
+                bestEffort { req.post("pair_drop", mapOf("pid" to c)) }
+            } else {
+                bestEffort { req.post("pair_close", mapOf("rid" to k.rid)) }
+            }
+            throw e
+        }
+    }
+
+    /** 取消配对：服务器上的记录删掉（删不成也不拦着，回 false），这台设备上的密钥、配对表里的那一项删掉 */
+    fun unpair(peer: Peer): Boolean {
+        var told = true
+        try {
+            requester(peer.server).post("pair_drop", mapOf("pid" to peer.pid))
+        } catch (e: Exception) {
+            told = false
+        }
+        try {
+            setPeers(peers().filter { it.pid != peer.pid })
+        } catch (e: Exception) {
+            // 和 Swift 的 try? 一样
+        }
+        try {
+            store.setSecret(pKey(peer.pid), null)
+        } catch (e: Exception) {
+            // 同上
+        }
+        return told
+    }
+
+    // ---- 会话
+
+    /** 配对过的机器和它们上面可以接入的会话（照配对表的先后）。每台服务器问一次（几台一起问） */
+    fun list(): List<PeerListing> {
+        val all = peers()
+        val byServer = LinkedHashMap<ServerRef, MutableList<Peer>>()
+        for (p in all) byServer.getOrPut(p.server) { ArrayList() }.add(p)
+        val jobs = byServer.map { (server, ps) -> kitIO.submit(Callable { list(server, ps) }) }
+        val out = HashMap<String, PeerListing>()
+        for (j in jobs) for (r in j.get()) out[r.peer.pid] = r
+        return all.mapNotNull { out[it.pid] }
+    }
+
+    private fun list(server: ServerRef, ps: List<Peer>): List<PeerListing> {
+        // 手里有的账号的状态是哪一份（可以是空的：带了 have 的，3.7.5 起的服务器才回 status）
+        val have = LinkedHashMap<String, Any?>()
+        synchronized(lock) { for (p in ps) statuses[p.pid]?.let { if (!have.containsKey(p.pid)) have[p.pid] = it.first } }
+        val j: Map<String, Any?>
+        try {
+            j = requester(server).post("relay_list", mapOf("pids" to ps.map { it.pid }, "have" to have))
+        } catch (e: Exception) {
+            val f = e as? RemoteFailure ?: RemoteFailure("error")
+            // 没问到：账号的状态照手里那一份（界面上写着是多久以前的）
+            return ps.map { p -> PeerListing(p, false, emptyList(), f, synchronized(lock) { statuses[p.pid]?.second }) }
+        }
+        val known = jsonObject(j["peers"]) ?: emptyMap()
+        val rows = jsonObject(j["sessions"]) ?: emptyMap()
+        val served = jsonObject(j["status"]) != null
+        val status = jsonObject(j["status"]) ?: emptyMap()
+        val now = nowEpoch()
+        return ps.map { peer ->
+            val gone = !known.containsKey(peer.pid)
+            val p = store.secret(pKey(peer.pid))
+                ?: return@map PeerListing(peer, gone, emptyList(), RemoteFailure("no_key"), statusServed = served)
+            val keys = dirKeys(p)
+            val lkeys = launchKeys(p)
+            val sessions = ArrayList<RemoteSession>()
+            var launcher: HostLauncher? = null
+            for (x in jsonArray(rows[peer.pid]) ?: emptyList()) {
+                val r = jsonObject(x) ?: continue
+                val sid = r["sid"] as? String ?: continue
+                if (sid.length != 32 || unhex(sid) == null) continue
+                val online = r["online"] == true
+                val busy = r["busy"] == true
+                val info = dirOpen(keys, peer.pid, sid, r["blob"])
+                if (info != null) {
+                    sessions.add(RemoteSession(sid, info, online, (jsonInt(r["viewers"]) ?: 0L).toInt(), busy))
+                } else if (launcher == null) {
+                    // 那台机器的启动器：在服务器上它也是一个“会话”，说明是另一把密钥封的（有几个时认头一个）
+                    launchOpen(lkeys, peer.pid, sid, r["blob"])?.let { launcher = HostLauncher(sid, it, online, busy) }
+                }
+                // 都解不开的：不是这个配对的密钥封的（服务器、别人塞进来的），不显示
+            }
+            // 先起的在前（和 cca 的 remote list 一样：Mac App 照它排；拖动排过的另外照 SessionOrder）
+            sessions.sortBy { it.info.since }
+            val st = if (gone) null else statusOf(peer.pid, p, status[peer.pid], now)
+            PeerListing(peer, gone, sessions, null, st, served, launcher)
+        }
+    }
+
+    /**
+     * relay_list 回的一个配对的状态（{"blob", "age"}，和手里那一份一样的是 {"same": true, "age"}）：解开、记下；没有的（还没放过、
+     * 服务器重启过、对方取消了配对）、解不开的把手里那一份也忘掉
+     */
+    private fun statusOf(pid: String, p: ByteArray, row: Any?, now: Double): HostStatus? {
+        val r = jsonObject(row)
+        val age = r?.let { finiteNumber(it["age"]) } ?: 0.0
+        if (r != null && jsonBool(r["same"]) == true) {
+            return synchronized(lock) {
+                val s = statuses[pid] ?: return@synchronized null
+                val st = s.second.at(maxOf(age, 0.0), now)
+                statuses[pid] = s.first to st
+                st
+            }
+        }
+        val blob = jsonObject(r?.get("blob"))
+        val n = blob?.get("n") as? String
+        val s = if (blob != null && n != null) statusOpen(statusKeys(p), pid, blob, age, now) else null
+        synchronized(lock) {
+            if (s == null || n == null) statuses.remove(pid) else statuses[pid] = n to s
+        }
+        return s
+    }
+
+    /** 接入一个会话（一次连接；断了要不要重新接上由调用方定，见 Attachment）。first：握手以后的头一帧，进启动器时是 LAUNCH（launch） */
+    fun link(
+        peer: Peer,
+        sid: String,
+        cols: Int,
+        rows: Int,
+        readOnly: Boolean,
+        queue: SerialQueue,
+        events: Link.Events,
+        first: ByteArray? = null,
+    ): Link {
+        if (!Frame.validSize(cols, rows)) throw RemoteFailure("error")
+        val p = store.secret(pKey(peer.pid)) ?: throw RemoteFailure("error")
+        val req = requester(peer.server)
+        val t = req.post("relay_attach", mapOf("sid" to sid, "pid" to peer.pid))
+        val tid = (t["tid"] as? String)?.takeIf { it.length == 32 && unhex(it) != null } ?: throw RemoteFailure("error")
+        val tkey = (t["tkey"] as? String)?.let { unb64(it) }?.takeIf { it.size == 32 } ?: throw RemoteFailure("error")
+        val port = jsonInt(t["port"])?.takeIf { it in 1..65535 } ?: throw RemoteFailure("error")
+        val channel = Channel.create(p, peer.pid, sid, peer.fp, req.identity.fp) ?: throw RemoteFailure("error")
+        val link = Link(peer.server.host, port.toInt(), tid, tkey, channel, cols, rows, readOnly, first, queue, events)
+        link.start()
+        return link
+    }
+
+    /**
+     * 请那台机器上的启动器照模板起一个新的会话（Launch.kt）：进启动器（票据、开场白、握手都和接入会话一样），头一帧说要起哪个
+     * （LAUNCH），等它回话（LAUNCHED），从要票据算起最多 20 秒。cols、rows：新会话的大小（LaunchAsk 的范围）；line：开场白（模板
+     * 能带的才给）；account：挑的账号（LaunchAccount.id；那台电脑上的 cca 是旧版时不给）。起来了回新会话的编号：接着用 Attachment
+     * （fresh）接入它
+     */
+    fun launch(
+        peer: Peer,
+        launcher: String,
+        template: LaunchTemplate,
+        cols: Int,
+        rows: Int,
+        line: String? = null,
+        account: String? = null,
+    ): LaunchResult {
+        val ask = LaunchAsk.frame(template.id, template.digest, cols, rows, line, account)
+            ?: return LaunchResult.Failed(RemoteFailure("bad_ask"))
+        return awaitLaunch { events ->
+            link(peer, launcher, cols, rows, readOnly = false, queue = SerialQueue("cca.remote.launch"), events = events, first = ask)
+        }
+    }
+
+    /**
+     * 请那台机器做一样（远程管理，Manage.kt）：进它的启动器（launcher：启动器的编号；票据、开场白、握手都和接入会话一样），
+     * 头一帧说做哪一样（MANAGE），等它回话（MANAGED），从要票据算起最多 30 秒（那台机器等命令最多 15 秒，再久先回 pending）
+     */
+    fun manage(peer: Peer, launcher: String, op: ManageOp): ManageResult {
+        val ask = op.frame ?: return ManageResult.Failed(RemoteFailure("bad_ask"))
+        return awaitReply(ManageWait.timeout, ManageResult::parse, { ManageResult.Failed(it) }) { events ->
+            link(peer, launcher, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.manage"), events = events, first = ask)
+        }
+    }
+
+    companion object {
+        const val peerName = 48
+    }
+}
+
+/** push_set 的结果（RemoteClient.pushSet） */
+sealed class PushSetResult {
+    /**
+     * 登记上了。filtered：服务器认了 sids、只推那几个会话；没带 sids 时总是 false，旧的服务器不认 sids（照旧都推）时也是 false。
+     * usage：服务器认了 usage（推得了额度的通知）；没带 usage 时总是 false，旧的服务器（3.7.5 以前的）也是 false
+     */
+    data class Ok(val filtered: Boolean, val usage: Boolean) : PushSetResult()
+
+    data class Failed(val failure: RemoteFailure) : PushSetResult()
+}
+
+/** 尽力而为（Swift 的 try?）：出了错也不拦着 */
+private inline fun bestEffort(f: () -> Unit) {
+    try {
+        f()
+    } catch (e: Exception) {
+        // 尽力而为
+    }
+}

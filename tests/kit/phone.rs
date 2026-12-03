@@ -1,0 +1,1463 @@
+//! 手机那一头的协议核心的测试：iPhone（tests/ios_kit.rs：ios/CcaRemoteKit，Swift）和 Android（tests/android_kit.rs：android/kit，Kotlin）
+//! 共用（docs/dev/ios.md、docs/dev/android.md「测试」）。两份照同一份文档写，测的也是同一套；[`Phone`] 说测哪一份。
+//! - [`against_the_spec`]：kit::spec（照 server/README.md 独立写的那一份）出数据，那一份的对照程序（iPhone 的 ios/Tests/KitTests、
+//!   Android 的 ccaguest kit-tests）逐项核对；它封的配对消息、发的记录、拼的 LAUNCH、签名再拿回这边核对（签名用 ssh-keygen -Y verify）
+//! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_launches_a_session`]、
+//!   [`a_phone_manages_the_host`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]：整条路。box 上是真的 cca（辅助程序：
+//!   在宿主里运行的会话、remote-pair-show --web），手机那一头是 ccaguest（和 App 用的是同一份协议核心：钉住证书的 HTTPS、TCP 进数据端口）：
+//!   扫二维码（链接）配对、列会话、接入、敲键、只看、取消配对、远程启动、远程管理；登记推送，会话里的通知、额度的通知经服务器、推送网关
+//!   （kit::apnsfake 的假网关、假推送服务）送到，像通知扩展那样拿通知密钥解开；列会话时带回 box 上的账号
+//!
+//! 夹具（Base、服务器）在 kit::relay 里。
+
+use crate::apnsfake::{Gateway, Knobs};
+use crate::fleet::{self, Device};
+use crate::fsx::{self, wait_for};
+use crate::harness::Ctx;
+use crate::json::{self, Style, Value};
+use crate::proc::{Child, Cmd, Stdio};
+use crate::relay::{self, has, secs, Base, Popen};
+use crate::spec::{self, Channel};
+use crate::{crypto, list, obj, pki};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// 测哪一份：ccaguest、对照的程序在哪、怎么起，设备叫什么
+pub struct Phone {
+    /// ccaguest（iPhone 的是 swiftc 编的程序；Android 的是 Gradle 的 installDist 出的脚本，用 java 跑）。against_the_spec 不用
+    pub guest: PathBuf,
+    /// 对照 kit::spec 的程序和它前面的参数，后面接 in.json、out.json（iPhone 的 KitTests；Android 的 ccaguest kit-tests）。只有
+    /// against_the_spec 用
+    pub kit_tests: Vec<OsString>,
+    /// 起它们时从这个进程带过去的环境变量（别的都不带）：Android 的要找得到 java、UTF-8 的 locale（JVM 照它解命令行参数）
+    pub env: &'static [&'static str],
+    /// 配对时告诉电脑的设备名（对照的程序封配对消息时也用这个名字）
+    pub name: &'static str,
+    /// 另一台（同一个配对码只能用一次、只推开着的会话）
+    pub other: &'static str,
+}
+
+/// 路径当参数用（临时目录都是 UTF-8 的）
+pub fn text(path: &Path) -> String {
+    path.to_str().unwrap_or_else(|| panic!("路径不是 UTF-8：{}", path.display())).to_string()
+}
+
+// ---- 对照 kit::spec ----
+
+/// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
+/// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
+pub const KIT_CHECKS: u32 = 297;
+
+/// 0、7、14……（每个字节是下标乘 7 的低 8 位）
+fn pattern(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 7) as u8).collect()
+}
+
+/// 证书（PEM）换成 DER
+fn der_of(cert: &Path) -> Vec<u8> {
+    let mut cmd = Cmd::new("openssl");
+    cmd.args(["x509", "-in"]).arg(cert).args(["-outform", "der"]).pass_env(&["PATH"]);
+    cmd.output().unwrap_or_else(|e| panic!("{e}")).check().stdout
+}
+
+/// 网址里的一项：字母、数字和 `-._~` 原样，别的（UTF-8 的每个字节）写成 %XX（Python 的 `quote(s, safe='-._~')`）
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
+    assert!(!phone.kit_tests.is_empty(), "没给对照的程序");
+    let d = t.tmp("cca-kit-");
+    let hx = |b: &[u8]| crypto::hex(b);
+    let code_row = |c: &[u8]| obj! { "hex" => hx(c), "text" => spec::code_text(c), "rid" => spec::pair_keys(c).2 };
+    let codes: Vec<Vec<u8>> = vec![crypto::random(10), crypto::random(10), crypto::random(10), vec![0; 10], vec![0xff; 10]];
+    let mut v = json::Obj::new();
+    let rows: Vec<Value> = codes[..2].iter().chain(&codes[3..]).map(|c| code_row(c)).collect();
+    v.insert("codes", Value::List(rows));
+    v.insert(
+        "bad_codes",
+        list![
+            "",
+            "ABCD-EFGH-JKMN-PQR",
+            "ABCD-EFGH-JKMN-PQRST",
+            "ABCD-EFGH-JKMN-PQRU",
+            "ABCD-EFGH-JKMN-PQR*",
+            "ＡBCD-EFGH-JKMN-PQRS"
+        ],
+    );
+    // 配对
+    let code = &codes[2];
+    let (kc, keys, rid) = spec::pair_keys(code);
+    let (na, nb) = (crypto::random(32), crypto::random(32));
+    let (fpa, fpb) = (format!("SHA256:{}xyz", "a/b+".repeat(10)), format!("SHA256:{}", "Q".repeat(43)));
+    let (p, pid) = spec::pair_secret(&kc, &na, &nb, &fpa, &fpb);
+    v.insert(
+        "pair",
+        obj! {
+            "code" => hx(code), "other_code" => crypto::token_hex(10),
+            "msg_a" => spec::pair_msg(&keys, &rid, "a", &fpa, &na, "Mac 上的 cca"),
+            "fp_a" => &fpa, "n_a" => hx(&na), "name_a" => "Mac 上的 cca", "nb" => hx(&nb), "fp_b" => &fpb, "p" => hx(&p), "pid" => &pid
+        },
+    );
+    // 会话的说明
+    let sid = crypto::token_hex(16);
+    let cwd = format!("~/srv/{}", "x".repeat(300));
+    // 会话的内容简介：换行、几个空白并成一个空格，看不见的字符去掉，最多 80 个字
+    let topic = format!("修\n  登录\u{202e}{}", "长".repeat(100));
+    let doc = obj! {
+        "v" => 1, "machine" => "box\u{202e}\u{1b}", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd, "since" => 1763800000.5,
+        "access" => "view", "topic" => &topic
+    };
+    v.insert(
+        "dir",
+        obj! {
+            "p" => hx(&p), "pid" => &pid, "sid" => &sid, "blob" => spec::dir_seal(&p, &pid, &sid, &doc),
+            "forged" => spec::dir_seal(&crypto::random(32), &pid, &sid, &doc),
+            "control" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "since" => true }),
+            // 那一头结束得了它（远程启动的会话、能操作的配对）；只让看的写了也不算，不是 true 的（字、数）不算
+            "ends" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "control", "end" => true }),
+            "ends_view" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "view", "end" => true }),
+            "ends_odd" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "end" => "yes" }),
+            "ends_one" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "end" => 1 }),
+            "want" => obj! {
+                "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd[..200], "since" => 1763800000.5, "view" => true,
+                "topic" => format!("修 登录{}", "长".repeat(76))
+            }
+        },
+    );
+    // 推送的通知（辅助程序的 note_seal 封的那种）：标题、副标题、正文清理过、限长度；别的配对的、别的密钥封的、样子不对的都不认
+    let (nid, nsid) = (crypto::token_hex(8), crypto::token_hex(16));
+    let long = format!("改好了\n两处{}", "字".repeat(300));
+    let note = |patch: &[(&str, Value)]| {
+        let mut doc = obj! {
+            "v" => 1, "id" => &nid, "sid" => &nsid, "at" => 1763800000, "title" => "做完了\u{1b}[31m", "subtitle" => "alice · work\u{202e}",
+            "body" => &long
+        };
+        let o = doc.as_obj_mut().expect("对象");
+        for (k, x) in patch {
+            if x.is_null() {
+                o.remove(k);
+            } else {
+                o.insert(*k, x.clone());
+            }
+        }
+        doc
+    };
+    let body: String = format!("改好了两处{}", "字".repeat(300)).chars().take(240).collect();
+    v.insert(
+        "note",
+        obj! {
+            "p" => hx(&p), "pid" => &pid, "key" => hx(&crypto::hmac_sha256(&p, b"cca-remote/v1/note")),
+            "other_pid" => crypto::token_hex(16), "other_p" => hx(&crypto::random(32)),
+            "blob" => spec::note_seal(&p, &pid, &note(&[])),
+            "forged" => spec::note_seal(&crypto::random(32), &pid, &note(&[])),
+            "no_id" => spec::note_seal(&p, &pid, &note(&[("id", Value::Null)])),
+            "bad_id" => spec::note_seal(&p, &pid, &note(&[("id", Value::from("0123456789ABCDEF"))])),
+            "bad_sid" => spec::note_seal(&p, &pid, &note(&[("sid", Value::from("xyz"))])),
+            "empty" => spec::note_seal(&p, &pid, &note(&[("title", Value::from("")), ("body", Value::from(" \u{1b}"))])),
+            "v2" => spec::note_seal(&p, &pid, &note(&[("v", Value::from(2))])),
+            "dir" => spec::dir_seal(&p, &pid, &nsid, &note(&[])),
+            "want" => obj! {
+                "id" => &nid, "sid" => &nsid, "at" => 1763800000, "title" => "做完了[31m", "subtitle" => "alice · work", "body" => &body
+            }
+        },
+    );
+    // 账号的状态（辅助程序的 status_seal 封的那种，3.7.5 起）：读成模型；额度用完的规则和辅助程序 status.rs 的 exhausted 一样（下面这几种
+    // 情形和那里的 what_counts_as_used_up、antigravity_counts_the_least_used_group 是同样的）
+    let now = 1_794_000_000.0; // UTC 21:20
+    let patched = |mut doc: Value, patch: &[(&str, Value)]| {
+        let o = doc.as_obj_mut().expect("对象");
+        for (k, x) in patch {
+            if x.is_null() {
+                o.remove(k);
+            } else {
+                o.insert(*k, x.clone());
+            }
+        }
+        doc
+    };
+    let win = |u: f64, r: f64| obj! { "utilization" => u, "resets_epoch" => r, "reset" => false };
+    let usage = |five: Value, week: Value| {
+        obj! {
+            "source" => "live", "fetched_epoch" => now - 60.0, "stale" => false, "error_code" => Value::Null, "five_hour" => five,
+            "seven_day" => week, "model_scoped" => Value::List(vec![]), "use_first" => Value::Null
+        }
+    };
+    let row = |id: char, name: &str, tool: &str, login: &str, u: Value| {
+        obj! {
+            "id" => id.to_string().repeat(16), "tool" => tool, "name" => name, "kind" => "oauth", "login" => login, "plan" => "Max",
+            "tier" => "premium", "busy" => false, "usage" => u, "weeks" => Value::Null
+        }
+    };
+    let bucket = |slot: &str, u: f64, r: f64| {
+        obj! { "utilization" => u, "resets_epoch" => r, "reset" => false, "slot" => slot, "disabled" => false, "remaining_amount" => Value::Null }
+    };
+    let alice_usage = patched(
+        usage(win(100.0, now + 3600.0), win(41.0, now + 3.0 * 86400.0)),
+        &[
+            (
+                "model_scoped",
+                list![obj! {
+                    "name" => "Fable", "utilization" => 18.0, "resets_epoch" => now + 3.0 * 86400.0, "reset" => false,
+                    "allowance_percent_of_weekly" => 50.0, "used_percent_of_weekly" => 9.0
+                }],
+            ),
+            ("outdated_login_plan", Value::from("Max\u{202e}")),
+        ],
+    );
+    let week = |start: f64, used: f64, current: bool| {
+        obj! {
+            "start_epoch" => start, "end_epoch" => start + 7.0 * 86400.0, "used_percent" => used, "resets" => 0.0, "current" => current,
+            "partial" => false
+        }
+    };
+    // 折合金额（status.rs 的 cost_of 给的样子）：按周的有一项是 120 小时（中间换过切法），开始有记录的时间在第二项里面；按模型、
+    // 按设备的各有一项特别的（没名字的是没按模型记下的那一部分；以前的 cca 给的只有三四样；少几项的设备不要）。3.8.0 起：每一项的请求数、
+    // 其中没有公开价格的（比金额少几项的从后往前对齐）、今天是那台电脑上的哪天、读缓存的和输入的 token、没有公开价格的模型、没算进来的设备的
+    // 名字；按模型的每一行带请求数、缓存命中率、token；每台设备带编号（不是 16 个小写十六进制字符的不要），两台以上时带它自己的那一份。
+    // 后来加的：每一项的 token（tk：比金额少几项的从后往前对齐，不是四个数的不要，负的算 0）、按模型的每一行最后的四样 token（2026-12-02 起
+    // 设备的那几行也带）
+    let (week_end, day_end) = (now + 3.0 * 86400.0, now + 2.0 * 3600.0);
+    let cost = obj! {
+        "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 1250, 4800, 483], "week_end" => week_end,
+        "week_hours" => list![168, 168, 120, 168], "days" => list![120, 0, 377], "day_end" => day_end, "sum" => list![6533, 497],
+        "average" => list![4800, Value::Null], "average_n" => list![1, 0], "cache_hit" => list![0.973, Value::Null], "sync" => "error",
+        "missing" => 2, "missing_names" => list!["mini\u{202e}", "", "air"],
+        "req" => list![list![1, 2, 3, 4], list![5, 6]], "unpriced" => list![list![0, 0, 1, 0], list![0, 0, 0]], "day_date" => "2026-11-01",
+        "hit_tokens" => list![list![973, 1000], Value::Null], "unpriced_models" => list!["codex-auto-review", ""], "unpriced_n" => 1,
+        "tk" => list![
+            list![list![10, 20, 30, 40], list![1, 2, 3], list![120334, 802112, 210334112, 4011223]],
+            list![list![5, 6, 7, 8], Value::Null, list![-3, 1.6, 2, "x"]]
+        ],
+        "models" => list![
+            list![
+                "claude-opus-5-5",
+                5000,
+                400,
+                Value::Null,
+                list![30, 4],
+                list![0, 0],
+                list![0.97, 0.5],
+                list![list![97, 100], list![1, 2]],
+                list![list![20, 5, 80, 1], list![1, 2, 3, 4]]
+            ],
+            list![Value::Null, 1533, 97],
+            list!["claude-haiku-5-6", 0, 0, "claude-haiku-5-5", list![3, 0], list![3, 0], list![Value::Null, Value::Null]]
+        ],
+        "devices" => list![
+            list![
+                "studio-mac",
+                1,
+                5000,
+                400,
+                0,
+                now - 60.0,
+                obj! {
+                    "k" => "0123456789abcdef", "weeks" => list![1250, 3750], "days" => list![0, 0, 400], "sum" => list![5000, 400],
+                    "average" => list![3750, Value::Null], "average_n" => list![1, 0], "cache_hit" => list![0.9, Value::Null],
+                    "models" => list![list![
+                        "claude-opus-5-5",
+                        5000,
+                        400,
+                        Value::Null,
+                        list![20, 3],
+                        list![0, 0],
+                        list![0.9, Value::Null],
+                        list![list![90, 100], Value::Null],
+                        list![list![10, 2, 90, 0], Value::Null]
+                    ]]
+                }
+            ],
+            list!["office-imac\u{202e}", 0, 1533, 97, 1, Value::Null, obj! { "k" => "BAD" }],
+            list!["short", 1]
+        ]
+    };
+    let alice = patched(
+        row('a', "alice", "claude", "logged_in", alice_usage),
+        &[
+            ("app", Value::from(true)),
+            ("cli", Value::from(2)),
+            ("since", Value::from(now - 7200.5)),
+            // 状态栏记下的这次合计花了多少（分；row_of 的 usd）、两个会话里只有一个记下了（usd_n）
+            ("usd", Value::from(342)),
+            ("usd_n", Value::from(1)),
+            // 其中放在远程会话里的那一个花了多少（分；row_of 的 ss）：编号不像、负的手机不认
+            ("ss", obj! { "ab".repeat(16) => 125, "zz" => 1, "cd".repeat(16) => -5 }),
+            ("cost", cost),
+            ("aid", Value::from("ab".repeat(16))),
+            ("color", Value::from("#7C3AED")),
+            ("badge", Value::from("AL")),
+            ("busy", Value::from(true)),
+            // 出口检测（status.rs 的 net_of）、为什么用不了（why_of）、哪个 Team 给的（team_name）
+            (
+                "net",
+                obj! {
+                    "result" => "restricted", "region" => "某地\u{202e}", "trust" => 40, "trust_label" => "可疑", "dns" => "leak", "webrtc" => "note",
+                    "at" => now - 101.0, "source" => "launch"
+                },
+            ),
+            ("why", obj! { "app" => "app_missing", "cli" => "tool_missing" }),
+            ("team", Value::from("示例 Team\u{202e}")),
+            // 「恢复默认别名」能改回哪几个 Team 给的别名（doc_for：只给能远程管理的手机）：编号不对、没有别名、重复的手机不要
+            (
+                "team_aliases",
+                list![
+                    obj! { "id" => "1234567890abcdef", "name" => "示例 Team\u{202e}", "alias" => "alice", "same" => true },
+                    obj! { "id" => "BAD", "name" => "x", "alias" => "x" },
+                    obj! { "id" => "fedcba0987654321", "name" => "设计组", "alias" => "" },
+                    obj! { "id" => "fedcba0987654321", "name" => "设计组", "alias" => "设计-1", "locked" => true },
+                    obj! { "id" => "1234567890abcdef", "name" => "重复", "alias" => "重复" },
+                    obj! { "id" => "0f0f0f0f0f0f0f0f", "alias" => "没名字" }
+                ],
+            ),
+            // 端口池的实况里它的端口连不上（status.rs 的 live_of：那台电脑的界面 App 开着时才有）
+            ("port", Value::from("closed")),
+            (
+                "weeks",
+                obj! {
+                    "weeks" => list![week(now - 4.0 * 86400.0, 41.0, true), week(now - 11.0 * 86400.0, 63.0, false)],
+                    "summary" => obj! { "weeks" => 1.0, "average_percent" => 63.0, "maxed" => 0.0, "under_half" => 0.0 }
+                },
+            ),
+        ],
+    );
+    let bob_usage = patched(usage(win(100.0, now + 60.0), Value::Null), &[("error_code", Value::from("auth"))]);
+    // 从没测过出口（{}）；第三方 API 的模型
+    let bob = patched(
+        row('b', "bob", "codex", "logged_in", bob_usage),
+        &[("net", obj! {}), ("model", Value::from("model-x\u{202e}")), ("port", Value::from("weird")), ("usd", Value::from(100))],
+    );
+    // 过时了、换了节点测的出口（纯净度到 100 为止）
+    let carol = patched(
+        row('c', "carol", "claude", "logged_out", usage(win(100.0, now + 60.0), Value::Null)),
+        &[("net", obj! { "result" => "ok", "stale" => true, "applies" => false, "trust" => 140 })],
+    );
+    let dave =
+        row('d', "dave", "claude", "logged_in", usage(win(99.6, now + 600.0), obj! { "utilization" => 100.0, "reset" => true }));
+    let gem_usage = patched(
+        usage(Value::Null, Value::Null),
+        &[(
+            "quota_groups",
+            list![
+                obj! { "name" => "Gemini Models", "buckets" => list![bucket("five_hour", 100.0, now + 100.0), bucket("seven_day", 100.0, now + 5000.0)] },
+                obj! {
+                    "name" => "Claude and GPT models",
+                    "buckets" => list![bucket("five_hour", 30.0, now + 200.0), bucket("seven_day", 100.0, now + 4000.0)]
+                }
+            ],
+        )],
+    );
+    // Antigravity 每组额度各记一份每周用量（status.rs 的 groups_of：weeks_groups）；没有 id 的组手机不要
+    let gem = patched(
+        row('e', "gem", "agy", "logged_in", gem_usage),
+        &[(
+            "weeks_groups",
+            list![
+                obj! {
+                    "id" => "gemini-weekly", "name" => "Gemini Models", "weeks" => list![week(now - 4.0 * 86400.0, 52.0, true)],
+                    "summary" => obj! { "weeks" => 0.0, "average_percent" => Value::Null, "maxed" => 0.0, "under_half" => 0.0 }
+                },
+                obj! { "name" => "no id", "weeks" => list![] },
+                obj! { "id" => "3p-weekly", "name" => "Claude and GPT models", "weeks" => list![] }
+            ],
+        )],
+    );
+    let fay = row(
+        'f',
+        "fay",
+        "claude",
+        "logged_in",
+        patched(usage(win(100.0, now + 60.0), Value::Null), &[("source", Value::from("none"))]),
+    );
+    let gus = row('1', "gus", "claude", "logged_in", usage(win(100.0, now - 5.0), Value::Null));
+    let hal = row('2', "hal", "claude", "logged_in", usage(win(92.0, now + 60.0), Value::Null));
+    let ivy =
+        row('3', "ivy", "claude", "logged_in", patched(usage(win(95.0, now + 60.0), Value::Null), &[("stale", Value::from(true))]));
+    let bad = patched(row('9', "bad", "claude", "logged_in", Value::Null), &[("id", Value::from("XYZ"))]);
+    // 那台电脑的折合金额那几样（cost_meta，账号太多时带 brief）、这个配对所在的 Team（team_of）
+    let sdoc = obj! {
+        "v" => 1, "machine" => "box\u{202e}", "more" => 3, "at" => now - 30.0,
+        "accounts" => list![alice, bob, carol, dave, gem, bad, fay, gus, hal, ivy],
+        // 3.8.0 起还有这台电脑在设备列表里的编号、它自己认不出账号的用量（cca 在 brief 时不带 orphan：这里只看手机认不认）
+        "cost" => obj! {
+            "prices_date" => "2026-11-01", "updated" => now - 240.0, "unattributed" => 312, "brief" => true, "me" => "fedcba9876543210",
+            "orphan" => obj! {
+                "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 0, 0, 312], "week_end" => week_end, "week_hours" => list![168, 168, 168, 168],
+                "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
+                "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "name" => "studio-mac\u{202e}"
+            },
+            // 3.8.12 起：这台电脑的会话用量（sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分,
+            // 没算钱的请求数, 模型]）。不是数组、没有工具、没有最后的时间的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，
+            // 负的金额是 0，token 不是四个数的不要，没有记号、认不出的记号是 0；模型（[名字, 美分, 请求数, 没算钱的, 按谁的价格]）只看前 3 项，
+            // 不是数组、不到四样的不要，名字清理过
+            "sessions" => list![
+                list![
+                    "claude", "a".repeat(16), "~/work/app\u{202e}", now - 7200.0, now - 60.0, 1243, 186, list![41230, 98211, 8233190, 412003], 1,
+                    41, 2,
+                    list![list!["claude-sonnet-5-6\u{202e}", 900, 20, 0, "claude-sonnet-5-5"], "bad", list!["x", 1], list!["claude-haiku-4-5", 5, 1, 0]]
+                ],
+                list!["codex", Value::Null, Value::Null, now - 90000.0, now - 86400.0, 185, 40, list![30000, 12000, 50000, 0]],
+                obj! { "tool" => "claude" },
+                list!["", Value::Null, Value::Null, now, now, 1, 1, list![0, 0, 0, 0]],
+                list!["claude", "a".repeat(16), "~/x", now - 5.0, Value::Null, 1, 1, list![0, 0, 0, 0]],
+                list!["agy", "XYZ", "", now - 50.0, now - 100.0, -5, 2, list![1, 2], 2],
+                list!["claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list"]
+            ]
+        },
+        // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
+        "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "remote" => true, "allow" => "view", "cost_line" => true,
+        // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
+        "cost_review" => obj! {
+            "model" => "codex-auto-review", "as" => "gpt-6-astra", "default" => "gpt-6-luna",
+            "choices" => list![
+                obj! { "id" => "gpt-6.2-astra", "name" => "GPT-6.2 Astra" }, obj! { "id" => "gpt-6-luna" }, obj! { "id" => "GPT 6", "name" => "x" },
+                obj! { "id" => "gpt-6.2-astra", "name" => "dup" }, "bad"
+            ]
+        },
+        "problems" => list![
+            obj! { "code" => "table_invalid", "tool" => "claude" },
+            obj! { "code" => "settings_problems", "tool" => "codex", "items" => list!["settings.json:OPENAI_BASE_URL", "", "x".repeat(80)] },
+            obj! { "tool" => "agy" },
+            // 后台查用量要同意（usage-poll）、内置代理停了（live_of）、私有版收不到更新（GitHub 不认存着的令牌）
+            obj! { "code" => "usage_consent", "tool" => "codex" },
+            obj! { "code" => "core_down" },
+            obj! { "code" => "update_token" }
+        ],
+        "team" => obj! {
+            "name" => "示例 Team\u{202e}", "role" => "member", "coadmin" => true, "state" => "error", "error" => "连不上服务器", "seq" => 12,
+            "accounts" => 3, "device" => "studio-mac", "host" => "team.example.com:18445", "joined" => now - 86400.0,
+            "update" => "服务器不认 status_put"
+        }
+    };
+    // 放不下时：不带折合金额、每周用量（"cost": false、"weeks": false），旧版的宿主不给 Team
+    let lean = patched(sdoc.clone(), &[("cost", Value::from(false)), ("weeks", Value::from(false)), ("team", Value::Null)]);
+    // 再长一点时最先去掉的：会话用量（"sessions": false）
+    let nosess = patched(sdoc.clone(), &[("cost", patched(sdoc["cost"].clone(), &[("sessions", Value::from(false))]))]);
+    let id = |c: char| c.to_string().repeat(16);
+    v.insert(
+        "status",
+        obj! {
+            "p" => hx(&p), "pid" => &pid, "now" => now, "key" => hx(&crypto::hmac_sha256(&p, b"cca-remote/v1/status")),
+            "other_pid" => crypto::token_hex(16),
+            "blob" => spec::status_seal(&p, &pid, &sdoc),
+            "forged" => spec::status_seal(&crypto::random(32), &pid, &sdoc),
+            "dir" => spec::dir_seal(&p, &pid, &nsid, &sdoc),
+            "note" => spec::note_seal(&p, &pid, &sdoc),
+            "v2" => spec::status_seal(&p, &pid, &patched(sdoc.clone(), &[("v", Value::from(2))])),
+            "lean" => spec::status_seal(&p, &pid, &lean),
+            "nosess" => spec::status_seal(&p, &pid, &nosess),
+            // 以前的 cca 放的没压过的 JSON（照样认）；解出来超过 4 MiB 的（不要）
+            "plain" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &{
+                let mut b = sdoc.compact().into_bytes();
+                b.resize(b.len().div_ceil(256) * 256, b' ');
+                b
+            }),
+            "bomb" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &miniz_oxide::deflate::compress_to_vec_zlib(&vec![b' '; 5 << 20], 9)),
+            // 新加的那几样清理过的样子（KitTests 里核对；放不下时那台电脑那几样照样带着）
+            "want_more" => obj! {
+                "region" => "某地", "team" => "示例 Team", "outdated" => "Max", "model" => "model-x", "cca" => "3.8.0", "update" => "3.8.1",
+                "items" => list!["settings.json:OPENAI_BASE_URL", "x".repeat(64)]
+            },
+            "want" => obj! {
+                "machine" => "box", "more" => 3, "at" => now - 30.0,
+                "cost" => obj! { "week_end" => week_end, "day_end" => day_end, "cli_since" => now - 7200.5 },
+                "names" => list!["alice", "bob", "carol", "dave", "gem", "fay", "gus", "hal", "ivy"],
+                "exhausted" => obj! {
+                    id('a') => list![list!["five_hour", now + 3600.0]], id('d') => list![list!["five_hour", now + 600.0]],
+                    id('e') => list![list!["seven_day", now + 4000.0]]
+                },
+                "near" => list!["hal"], "groups" => list!["Gemini 模型", "Claude、GPT 模型"],
+                "group_weeks" => list!["Gemini 模型", "Claude、GPT 模型"],
+                "first" => obj! { "aid" => "ab".repeat(16), "color" => "#7C3AED", "badge" => "AL", "plan" => "Max", "tier" => "premium", "five_resets" => now + 3600.0 }
+            }
+        },
+    );
+    // 额度的通知（辅助程序 status.rs 的 usage_note 封的那种：kind 是 usage）：字在手机上照窗口、重置时间写，时间是手机的时区（这里用 UTC）
+    let (atag, uaid) = (crypto::token_hex(8), crypto::token_hex(16));
+    let unote = |patch: &[(&str, Value)]| {
+        let doc = obj! {
+            "v" => 1, "id" => crypto::token_hex(8), "kind" => "usage", "event" => "used_up", "at" => now, "account" => &atag,
+            "tool" => "claude", "name" => "alice", "machine" => "box", "window" => "five_hour", "resets_epoch" => now + 3600.0,
+            "title" => "额度用完了", "subtitle" => "alice · Claude", "body" => "宿主写的", "aid" => &uaid
+        };
+        patched(doc, patch)
+    };
+    let who = "来自「Mac mini」 · alice · Claude";
+    v.insert(
+        "usage",
+        obj! {
+            "p" => hx(&p), "pid" => &pid, "now" => now, "account" => &atag, "aid" => &uaid, "resets" => now + 3600.0,
+            "used" => spec::note_seal(&p, &pid, &unote(&[])),
+            "used_tomorrow" => spec::note_seal(&p, &pid, &unote(&[("window", Value::from("seven_day")), ("resets_epoch", Value::from(now + 4.0 * 3600.0))])),
+            "back" => spec::note_seal(&p, &pid, &unote(&[("event", Value::from("back")), ("at", Value::from(now + 3600.0))])),
+            "bad_window" => spec::note_seal(&p, &pid, &unote(&[("window", Value::from("fortnight"))])),
+            "other_kind" => spec::note_seal(&p, &pid, &unote(&[("kind", Value::from("weather"))])),
+            "bad_account" => spec::note_seal(&p, &pid, &unote(&[("account", Value::from("ABC"))])),
+            "no_event" => spec::note_seal(&p, &pid, &unote(&[("event", Value::Null)])),
+            "want" => obj! {
+                "used" => list!["额度用完了", who, "5 小时的额度用完了，22:20 恢复"],
+                "used_tomorrow" => list!["额度用完了", who, "本周的额度用完了，明天 01:20 恢复"],
+                "back" => list!["额度恢复了", who, "5 小时的额度恢复了，可以接着用了"]
+            }
+        },
+    );
+    // 握手和记录：这边是宿主
+    let csid = crypto::token_hex(16);
+    let mut viewer = Channel::new("viewer", &p, &pid, &csid, &fpa, &fpb);
+    let mut host = Channel::new("host", &p, &pid, &csid, &fpa, &fpb);
+    let nv = crypto::random(32);
+    let hello = viewer.hello_with(&nv);
+    let reply = host.reply(&hello).expect("宿主认 hello");
+    let confirm = viewer.confirm(&reply).expect("接入方认宿主的证明");
+    assert!(host.accept(&confirm));
+    let lens = [0usize, 1, 30, 31, 1000, 16384];
+    let records: Vec<Value> = lens.iter().map(|n| Value::from(hx(&host.seal(&pattern(*n))))).collect();
+    let tail = hx(&host.seal(b"\x09"));
+    v.insert(
+        "chan",
+        obj! {
+            "p" => hx(&p), "pid" => &pid, "sid" => &csid, "fph" => &fpa, "fpv" => &fpb, "nv" => hx(&nv), "hello" => hx(&hello),
+            "reply" => hx(&reply), "confirm" => hx(&confirm), "records" => Value::List(records),
+            "lens" => Value::List(lens.iter().map(|n| Value::from(*n)).collect()), "tail" => tail
+        },
+    );
+    // 开场白
+    let (tid, tkey, cn) = (crypto::token_hex(16), crypto::random(32), crypto::token_hex(8));
+    let (line, ok) = spec::relay_line_with("view", &tid, &tkey, &cn);
+    let utf = |b: Vec<u8>| String::from_utf8(b).expect("开场白是 ASCII");
+    v.insert("relay", obj! { "tid" => &tid, "tkey" => hx(&tkey), "cn" => &cn, "line" => utf(line), "expect" => utf(ok) });
+    // 证书：EC（cca 的服务器都是这种）、RSA、Ed25519
+    pki::make_cert(&d);
+    let mut spki = vec![
+        obj! { "what" => "EC P-256", "der" => hx(&der_of(&d.join("cert.pem"))), "pin" => pki::openssl_pin(d.join("cert.pem")) },
+    ];
+    for (what, newkey) in [("RSA", "rsa:2048"), ("Ed25519", "ed25519")] {
+        let c = d.join(format!("{what}.pem"));
+        let mut cmd = Cmd::new("openssl");
+        cmd.args(["req", "-x509", "-newkey", newkey, "-nodes", "-keyout"]).arg(d.join("k.pem"));
+        cmd.args(["-subj", "/CN=x", "-days", "2", "-out"]).arg(&c).pass_env(&["PATH"]).stdout(Stdio::Null).stderr(Stdio::Null);
+        cmd.output().unwrap_or_else(|e| panic!("{e}")).check();
+        spki.push(obj! { "what" => what, "der" => hx(&der_of(&c)), "pin" => pki::openssl_pin(&c) });
+    }
+    v.insert("spki", Value::List(spki));
+    // 二维码里的链接（cli/src/cmd/remote/pair.rs 的 app_link 出的那种）
+    let pin = pki::openssl_pin(d.join("cert.pem"));
+    let ctext = spec::code_text(code);
+    let bare = ctext.replace('-', "");
+    let url = "https://192.0.2.10:18443";
+    let base = format!("cca-remote://pair?v=1&u={}&p={}&c={bare}&n={}", enc(url), enc(&pin), enc("我的 Mac"));
+    let link = |link: String, pins: Value, team: Value| {
+        obj! { "link" => link, "url" => url, "pins" => pins, "code" => &ctext, "name" => "我的 Mac", "team" => team }
+    };
+    v.insert(
+        "links",
+        list![
+            link(base.clone(), list![&pin], Value::Null),
+            link(format!("{base}&t={}", enc("Team A")), list![&pin], Value::from("Team A")),
+            link(format!(" {base}&p={}\n", enc(&pin)), list![&pin, &pin], Value::Null),
+            link(base.replace(&format!("&p={}", enc(&pin)), ""), list![], Value::Null)
+        ],
+    );
+    let many_pins: String = (0..4).map(|_| format!("&p={}", enc(&pin))).collect();
+    v.insert(
+        "bad_links",
+        list![
+            base.replace("v=1", "v=2"),
+            base.replace("cca-remote://pair", "cca-remote://join"),
+            base.replace("cca-remote", "https"),
+            base.replace(&enc("https://"), &enc("http://")),
+            base.replace(&bare, &"U".repeat(16)),
+            format!("{base}&c={ctext}"),
+            base.replace(&enc(&pin), &enc("sha256//abc=")),
+            format!("{base}{many_pins}"),
+            base.replace(&enc(url), &enc("https://u@192.0.2.10/")),
+            "https://example.com/",
+            ""
+        ],
+    );
+    // 启动器的说明（远程启动，docs/dev/launch.md：辅助程序 template.rs 的 launch_doc、crypto.rs 的 launch_seal 封的那种）：解开、清理，样子不对的
+    // 模板（编号、摘要不是小写十六进制，不认识的工具，重复的编号）丢掉，能挑的账号（3.7.10 起的 accounts）也一样；旧版的 cca 的说明没有
+    // accounts。会话的说明的密钥解不开它，它的密钥也解不开会话的说明。LAUNCH 由这一份拼（下面核对），LAUNCHED 照样读
+    let (lp, lpid, lsid) = (crypto::random(32), crypto::token_hex(16), crypto::token_hex(16));
+    let tpl = |i: &str, h: &str, n: &str, k: &str| {
+        obj! { "i" => i, "h" => h, "n" => n, "k" => k, "a" => "a", "d" => "~", "x" => "", "l" => false }
+    };
+    let ldoc = obj! {
+        "v" => 1, "machine" => "box\u{202e}\u{1b}", "more" => 3,
+        "t" => list![
+            obj! {
+                "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作\u{1b}[31m", "k" => "claude", "a" => "alice",
+                "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true
+            },
+            obj! {
+                "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(60), "k" => "codex", "a" => "bob", "aid" => "XYZ",
+                "d" => format!("~/{}", "y".repeat(250)), "x" => "z".repeat(400), "l" => false
+            },
+            tpl("XYZ12345", "0123456789abcdef", "编号不对", "claude"),
+            tpl("00000000", "0123", "摘要不对", "claude"),
+            tpl("11111111", "1111111111111111", "别的工具", "vim"),
+            tpl("0123abcd", "1111111111111111", "重复的编号", "claude")
+        ],
+        "accounts" => list![
+            obj! { "i" => "0011223344556677", "k" => "claude", "n" => "主力\u{1b}[31m", "aid" => "cd".repeat(16) },
+            obj! { "i" => "8899aabbccddeeff", "k" => "codex", "n" => "x".repeat(80), "aid" => "XYZ" },
+            obj! { "i" => "0011223344556677", "k" => "claude", "n" => "重复的编号" },
+            obj! { "i" => "00112233", "k" => "claude", "n" => "编号不对" },
+            obj! { "i" => "FFFFFFFFFFFFFFFF", "k" => "claude", "n" => "大写的编号" },
+            obj! { "i" => "1111222233334444", "k" => "vim", "n" => "别的工具" },
+            obj! { "k" => "claude", "n" => "没有编号" }
+        ]
+    };
+    let launched = |payload: &str, want: Value| obj! { "payload_hex" => hx(payload.as_bytes()), "want" => want };
+    let new_sid = crypto::token_hex(16);
+    let ok_reply = |sid: &str, v: i64| format!("{{\"v\":{v},\"ok\":true,\"sid\":\"{sid}\"}}");
+    v.insert(
+        "launch",
+        obj! {
+            "p" => hx(&lp), "pid" => &lpid, "sid" => &lsid, "other_sid" => crypto::token_hex(16),
+            "blob" => spec::launch_seal(&lp, &lpid, &lsid, &ldoc),
+            "forged" => spec::launch_seal(&crypto::random(32), &lpid, &lsid, &ldoc),
+            "dir" => spec::dir_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "tool" => "claude", "name" => "n", "cwd" => "~", "since" => 1 }),
+            "old_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![tpl("0a0b0c0d", "0123456789abcdef", "旧的", "claude")] }),
+            // 远程管理（3.8.0 起）：只让远程管理的那一份（launch 是 false、没有模板）、两样都让的那一份（多一个 m）
+            "manage_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![], "accounts" => list![], "launch" => false, "m" => true }),
+            "both_blob" => spec::launch_seal(&lp, &lpid, &lsid, &obj! { "v" => 1, "machine" => "m", "more" => 0, "t" => list![tpl("0a0b0c0d", "0123456789abcdef", "旧的", "claude")], "accounts" => list![], "m" => true }),
+            "want" => obj! {
+                "machine" => "box", "more" => 3,
+                "t" => list![
+                    obj! {
+                        "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作[31m", "k" => "claude", "a" => "alice",
+                        "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true
+                    },
+                    obj! {
+                        "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(40), "k" => "codex", "a" => "bob", "aid" => "",
+                        "d" => format!("~/{}", "y".repeat(198)), "x" => "z".repeat(300), "l" => false
+                    }
+                ],
+                "accounts" => list![
+                    obj! { "i" => "0011223344556677", "k" => "claude", "n" => "主力[31m", "aid" => "cd".repeat(16) },
+                    obj! { "i" => "8899aabbccddeeff", "k" => "codex", "n" => "x".repeat(64), "aid" => "" }
+                ]
+            },
+            "ask" => obj! { "t" => "0123abcd", "h" => "0123456789abcdef", "c" => 100, "r" => 30, "l" => "你好", "a" => "0011223344556677" },
+            "bad_lines" => list!["", "   ", "a\u{1b}b", "a\nb", "字".repeat(501)],
+            "launched" => list![
+                launched(&ok_reply(&new_sid, 1), obj! { "ok" => true, "sid" => &new_sid }),
+                launched(
+                    "{\"v\":1,\"ok\":false,\"code\":\"changed\",\"text\":\"模板\\n改过了\"}",
+                    obj! { "ok" => false, "code" => "changed", "text" => "模板改过了" }
+                ),
+                launched(&ok_reply(&new_sid, 2), Value::Null),
+                launched(&ok_reply("xyz", 1), Value::Null),
+                launched(&ok_reply(&new_sid.to_uppercase(), 1), Value::Null),
+                launched("{\"v\":1,\"ok\":false,\"code\":\"Bad Code\",\"text\":\"x\"}", Value::Null),
+                launched("nope", Value::Null)
+            ]
+        },
+    );
+    let data = b"{\"op\":\"relay_list\",\"pids\":[]}";
+    v.insert("sign", obj! { "raw" => crypto::token_hex(32), "data" => hx(data) });
+    fsx::write(d.join("in.json"), json::dumps(&Value::Obj(v), &Style::default()));
+
+    let mut cmd = Cmd::new(&phone.kit_tests[0]);
+    cmd.args(&phone.kit_tests[1..]).arg(d.join("in.json")).arg(d.join("out.json")).pass_env(phone.env).timeout(secs(120));
+    let r = cmd.output().unwrap_or_else(|e| panic!("{e}"));
+    let said = format!("{}{}", r.out(), r.err());
+    assert!(r.status.success(), "{said}");
+    let passed =
+        regex::Regex::new(r"通过 (\d+)，失败 0").expect("写死的正则").captures(&r.out()).and_then(|c| c[1].parse::<u32>().ok());
+    assert_eq!(passed, Some(KIT_CHECKS), "对照的项数不对（两份一项对一项；两边都加了对照项再改 KIT_CHECKS）：{said}");
+    let out = fsx::read_json(d.join("out.json"));
+    // 这一份封的配对消息：kit::spec 解得开、内容对
+    let theirs = spec::pair_open(&keys, &rid, "b", &out["msg_b"]).expect("那一份封的配对消息认证得过");
+    assert_eq!(relay::cols(&theirs, &["v", "fp", "n", "name"]), list![1, &fpb, hx(&nb), phone.name]);
+    let c = crypto::b64_decode(out["msg_b"]["c"].str()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.len() % 256, 0, "补齐到 256 的整数倍");
+    // 这一份发的记录：宿主收得到
+    let mut buf: Vec<u8> = out["records"].list().iter().flat_map(|x| crypto::unhex(x.str()).expect("十六进制")).collect();
+    let got: Vec<Vec<u8>> = lens.iter().map(|_| host.open(&mut buf).expect("记录认证得过").expect("够一条")).collect();
+    assert_eq!(got, lens.iter().map(|n| pattern(*n)).collect::<Vec<_>>());
+    assert!(buf.is_empty(), "多出来 {} 个字节", buf.len());
+    // 这一份拼的 LAUNCH：类型、长度、内容（JSON；开场白、账号只在有的时候带）
+    let launch_frame = |key: &str| {
+        let raw = crypto::unhex(out[key].str()).unwrap_or_else(|e| panic!("{key} 不是十六进制：{e}"));
+        assert_eq!(raw.first(), Some(&relay::LAUNCH), "{key}");
+        let n = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]) as usize;
+        assert_eq!(raw.len(), 5 + n, "{key}");
+        relay::parsed(std::str::from_utf8(&raw[5..]).expect("LAUNCH 是 UTF-8"))
+    };
+    let got = launch_frame("launch_frame");
+    assert_eq!(
+        (got.obj().len(), relay::cols(&got, &["v", "t", "h", "c", "r", "l", "a"])),
+        (7, list![1, "0123abcd", "0123456789abcdef", 100, 30, "你好", "0011223344556677"])
+    );
+    let got = launch_frame("launch_frame_plain");
+    assert_eq!(
+        (got.obj().len(), relay::cols(&got, &["v", "t", "h", "c", "r"])),
+        (5, list![1, "0123abcd", "0123456789abcdef", 100, 30])
+    );
+    // 签名：ssh-keygen 认
+    let s = &out["sign"];
+    assert!(s["pub"].str().starts_with("ssh-ed25519 "), "{s}");
+    fsx::write(d.join("pub"), format!("{}\n", s["pub"].str()));
+    assert_eq!(s["fp"].str(), spec::fp_of(d.join("pub")));
+    assert!(spec::ssh_verify(s["pub"].str(), "cca-presence", data, s["sig"].str().as_bytes()), "ssh-keygen 不认那一份的签名：{s}");
+}
+
+// ---- 手机那一头：ccaguest（iPhone 的 ios/tools/ccaguest、Android 的 android/guest） ----
+
+/// 手机那一头：ccaguest，配对表、密钥都在自己的目录里
+struct Guest {
+    exe: PathBuf,
+    env: &'static [&'static str],
+    dir: PathBuf,
+    name: String,
+}
+
+/// ccaguest 跑完的结果
+struct Done {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+impl Guest {
+    fn new(fx: &Base, phone: &Phone, name: &str) -> Guest {
+        let dir = fx.d.join(format!("guest-{}", crypto::token_hex(3)));
+        std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
+        Guest { exe: phone.guest.clone(), env: phone.env, dir, name: name.to_string() }
+    }
+
+    fn cmd(&self, args: &[&str]) -> Cmd {
+        let mut cmd = Cmd::new(&self.exe);
+        cmd.arg("--store").arg(&self.dir).args(["--name", self.name.as_str()]).args(args).pass_env(self.env);
+        cmd
+    }
+
+    /// 跑一条命令（标准输入是 input），等它跑完（最多 90 秒）
+    fn run_with(&self, args: &[&str], input: &str) -> Done {
+        let r = self.cmd(args).input(input).timeout(secs(90)).output().unwrap_or_else(|e| panic!("{e}"));
+        Done { code: r.status.py(), out: r.out(), err: r.err() }
+    }
+
+    fn run(&self, args: &[&str]) -> Done {
+        self.run_with(args, "")
+    }
+
+    /// 该成的：退出码不是 0 就 panic；给出标准输出
+    #[track_caller]
+    fn ok(&self, args: &[&str]) -> String {
+        let r = self.run(args);
+        assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+        r.out
+    }
+
+    /// 列出来的（一行一个 JSON）
+    fn rows(&self) -> Vec<Value> {
+        self.ok(&["list"]).lines().map(relay::parsed).collect()
+    }
+
+    /// 接入（不等）：敲的键写到它的标准输入，终端的字节、它说的状态（state open……）一直有线在收
+    fn attach(&self, pid: &str, sid: &str, flags: &[&str]) -> Attached {
+        let mut cmd = self.cmd(&[&["attach", pid, sid], flags].concat());
+        cmd.stdin(Stdio::Piped).stdout(Stdio::Piped).stderr(Stdio::Piped);
+        let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
+        let (out, err) = (collect(child.stdout.take().expect("管道")), collect(child.stderr.take().expect("管道")));
+        let stdin = child.stdin.take();
+        Attached { child, stdin, out, err }
+    }
+}
+
+/// 另起一条线一直读，读到的攒起来
+fn collect(mut from: File) -> Arc<Mutex<Vec<u8>>> {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = got.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            sink.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&buf[..n]);
+        }
+    });
+    got
+}
+
+/// 接着会话的 ccaguest
+struct Attached {
+    child: Child,
+    stdin: Option<File>,
+    out: Arc<Mutex<Vec<u8>>>,
+    err: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Attached {
+    fn out(&self) -> Vec<u8> {
+        self.out.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn err(&self) -> Vec<u8> {
+        self.err.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 敲键
+    fn type_in(&mut self, keys: &[u8]) {
+        let stdin = self.stdin.as_mut().expect("标准输入还开着");
+        stdin.write_all(keys).and_then(|_| stdin.flush()).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// 等它说 state open
+    fn wait_open(&self) {
+        wait_for("接上了", secs(30), || has(&self.err(), "state open"));
+    }
+
+    /// 关上标准输入（读到头：断开），等它退出：退出码
+    fn finish(&mut self) -> i32 {
+        drop(self.stdin.take());
+        self.wait()
+    }
+
+    fn wait(&mut self) -> i32 {
+        match self.child.wait_timeout(secs(30)).unwrap_or_else(|e| panic!("{e}")) {
+            Some(exit) => exit.py(),
+            None => panic!("ccaguest 30 秒还没退出：{}", String::from_utf8_lossy(&self.err())),
+        }
+    }
+}
+
+/// 开着中转的服务器，box 登记在上面
+fn guest_fx(t: &mut Ctx) -> (Base, Device) {
+    let fx = Base::new(t);
+    let a = fx.device("box");
+    fx.machines(&[&a]);
+    (fx, a)
+}
+
+/// box 上 remote-pair-show --web（不等它配完）；给出进程和 link 那一行里的链接
+pub fn show(a: &Device) -> (Popen, String) {
+    let mut p = Popen::spawn(&mut relay::helper_cmd(a, &["remote-pair-show", "--web"]));
+    let first = p.out_line();
+    assert!(first.starts_with("code "), "{first:?}");
+    let line = p.out_line();
+    let link = line.strip_prefix("link cca-remote://").map(|_| line[5..].trim().to_string());
+    (p, link.unwrap_or_else(|| panic!("配对码后面该是给 App 的链接：{line:?}")))
+}
+
+/// box 上 remote-pair-show --web，手机拿 link 那一行配对。回 (手机说的那一行, box 说的对方的名字)
+fn pair(a: &Device, g: &Guest) -> (String, String) {
+    let (mut p, link) = show(a);
+    let out = g.ok(&["pair", &link]);
+    let (rc, said, err) = p.communicate(secs(60));
+    assert_eq!((rc, err.as_str()), (0, ""));
+    (out, said.trim().trim_start_matches("peer ").to_string())
+}
+
+/// 服务器记着的配对和访客（d/remote.json）
+pub fn remote(d: &Path) -> Value {
+    fsx::read_json(d.join("remote.json"))
+}
+
+/// 手机列出来的会话（有 sid 的那几行）：等到正好一个
+fn one_session(g: &Guest) -> Value {
+    wait_for("手机看到会话", secs(30), || {
+        let rows: Vec<Value> = g.rows().into_iter().filter(|r| r.get("sid").is_some()).collect();
+        (rows.len() == 1).then(|| rows[0].clone())
+    })
+}
+
+pub fn pair_list_attach_type(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    assert_eq!(g.ok(&["list"]), "", "没配对过：什么都没有");
+    let (out, said) = pair(&a, &g);
+    assert_eq!(said, phone.name);
+    let words: Vec<&str> = out.splitn(3, ' ').collect();
+    assert_eq!((words.len(), words[0], words.get(2).map(|n| n.trim())), (3, "peer", Some("box")), "{out:?}");
+    let pid = words[1].to_string();
+    let row = relay::peers(&a)[pid.as_str()].clone();
+    assert_eq!(relay::cols(&row, &["incoming", "web"]), list!["control", true]);
+    let peers = a.ok(&["remote-peers"]);
+    assert!(peers.contains(&format!("{}（手机）", phone.name)), "{peers}");
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
+    let r = one_session(&g);
+    assert_eq!(relay::cols(&r, &["pid", "tool", "online", "view"]), list![&pid, "claude", true, false], "{r}");
+    assert!(!r["machine"].str().is_empty(), "{r}");
+    let sid = r["sid"].str().to_string();
+    let mark = h.mark();
+    let mut p = g.attach(&pid, &sid, &["--size", "40x20"]);
+    p.wait_open();
+    // App 说自己能缩放：一接上会话就照它的窗口排，宿主告诉它会话多大（ccaguest 说的 size 是列、行，最后说的那一次是现在的）
+    let last_size = |p: &Attached| -> Option<String> {
+        let err = String::from_utf8_lossy(&p.err()).into_owned();
+        err.lines().filter_map(|l| l.strip_prefix("size ")).next_back().map(str::to_string)
+    };
+    h.expect_since("<size 20 40>", mark);
+    wait_for("手机知道会话照它排了", secs(20), || (last_size(&p).as_deref() == Some("40 20")).then_some(()));
+    // 这边打了字：又照这边的终端排（手机缩小了画）；手机上打了字再照它排
+    let mark = h.mark();
+    h.send(b"say sync\r");
+    h.expect_since("<sync>", mark);
+    h.expect_since("<size 24 80>", mark);
+    wait_for("手机知道会话照这边排了", secs(20), || (last_size(&p).as_deref() == Some("80 24")).then_some(()));
+    let mark = h.mark();
+    p.type_in(b"say hello-from-the-phone\r");
+    h.expect("<hello-from-the-phone>"); // 会话程序收到了（宿主那边的终端里看得到它的回答）
+    h.expect_since("<size 20 40>", mark);
+    wait_for("手机收到会话的输出", secs(20), || has(&p.out(), "<hello-from-the-phone>"));
+    wait_for("手机知道会话又照它排了", secs(20), || (last_size(&p).as_deref() == Some("40 20")).then_some(()));
+    // 会话里的钩子推一条通知（cca remote notify）：手机收到协议核心解好的
+    h.send(format!("run {} remote-notify --title 做完了 --subtitle alice 第一行回复\n", relay::helper(&a).display()));
+    // 新版的宿主给每一条一个编号（经推送也来了一份时照它只弹一次）
+    let note = r#"note \{"body":"第一行回复","id":"[0-9a-f]{16}","subtitle":"alice","title":"做完了"\}"#;
+    wait_for("手机收到通知", secs(20), || relay::matches(note, &String::from_utf8_lossy(&p.err())));
+    assert_eq!(p.finish(), 0, "{}", String::from_utf8_lossy(&p.err())); // 读到头：断开（会话接着运行）
+    assert!(has(&p.err(), "closed detached"), "{}", String::from_utf8_lossy(&p.err()));
+    h.send(b"say still-here\r");
+    h.expect("<still-here>");
+    // 只看：敲的不送
+    let mut q = g.attach(&pid, &sid, &["--view"]);
+    q.wait_open();
+    q.type_in(b"say not-sent\r");
+    h.send(b"say from-the-mac\r");
+    wait_for("只看的也收到输出", secs(20), || has(&q.out(), "<from-the-mac>"));
+    assert_eq!(q.finish(), 0);
+    assert!(!has(&q.out(), "<not-sent>"), "只看：敲的不送");
+    // 全屏（Attachment.fill：RESIZE 的第 5 个字节）：照手机的整个窗口排，比这边的终端高也照它（30 行；不全屏的话行数取这边的 24）
+    let mark = h.mark();
+    let mut f = g.attach(&pid, &sid, &["--size", "40x30", "--fill"]);
+    f.wait_open();
+    h.expect_since("<size 30 40>", mark);
+    wait_for("手机知道会话照它的整个窗口排了", secs(20), || {
+        (last_size(&f).as_deref() == Some("40 30")).then_some(())
+    });
+    assert_eq!(f.finish(), 0);
+    // 会话的内容简介：Claude Code 写在终端标题里的；宿主那边的转接进程再报一次会话的说明以后（TOPIC_GAP 以内）手机列出来就有
+    assert_eq!(one_session(&g)["topic"].str(), "", "还没有标题");
+    h.send("title ✳ 修复登录超时\r");
+    h.expect("<title>");
+    wait_for("手机看到会话的内容简介", secs(40), || {
+        std::thread::sleep(Duration::from_secs(2)); // 服务器给每台设备的请求限了流：别问得太勤
+        (one_session(&g)["topic"].str() == "修复登录超时").then_some(())
+    });
+    // 取消配对：服务器上的记录没了
+    assert_eq!(g.ok(&["unpair", &pid]).trim(), "unpaired");
+    assert_eq!(g.ok(&["list"]), "");
+    let doc = remote(&fx.d);
+    assert_eq!((&doc["edges"], &doc["guests"]), (&obj! {}, &obj! {}));
+}
+
+pub fn wrong_pin_and_used_code(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let (mut p, link) = show(&a);
+    // 证书和二维码里的指纹对不上（服务器被换掉了、路上有人）：一个请求都不发成
+    let other = format!("sha256//{}", crypto::b64(&crypto::random(32)));
+    let bad = link.replace(&enc(&fx.pin), &enc(&other));
+    assert_ne!(bad, link);
+    let r = g.run(&["pair", &bad]);
+    assert_eq!((r.code, r.out.trim()), (1, "fail pin"), "{}", r.err);
+    assert_eq!(g.run(&["pair", "cca-remote://pair?v=1"]).out.trim(), "fail link");
+    g.ok(&["pair", &link]);
+    assert_eq!(p.wait(secs(60)), 0);
+    // 同一个配对码只能用一次
+    let r = Guest::new(&fx, phone, phone.other).run(&["pair", &link]);
+    assert_eq!((r.code, r.out.trim()), (1, "fail no_pairing"), "{}", r.err);
+}
+
+pub fn session_ends(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let _h = relay::session(&a, Device::KEY, "alice", &[]);
+    let r = one_session(&g);
+    assert_eq!(r["end"], Value::Bool(false), "终端里起的会话：手机结束不了（只在那台电脑上 cca remote end）");
+    let sid = r["sid"].str().to_string();
+    // 硬要结束（END）：宿主那头的转接进程不替手机转，会话照常——同一条连接上接着敲的键还到得了
+    let mut p = g.attach(&pid, &sid, &["--end"]);
+    p.wait_open();
+    wait_for("请宿主结束", secs(10), || has(&p.err(), "end sent"));
+    p.type_in(b"say still-here\r");
+    wait_for("会话还在", secs(20), || has(&p.out(), "<still-here>"));
+    p.type_in(b"exit 3\r"); // 会话程序退出（退出码 3）
+    let rc = p.wait();
+    assert!(has(&p.err(), "exit 3\nclosed ended"), "{}", String::from_utf8_lossy(&p.err()));
+    assert_eq!(rc, 0);
+    // 会话没了：再接是 gone
+    let r2 = g.run_with(&["attach", &pid, &sid], "");
+    assert!(r2.err.contains("closed gone"), "{}", r2.err);
+}
+
+/// 远程启动（docs/dev/launch.md）：手机（ccaguest，和 App 同一份协议核心）列出来那台机器的启动器和模板，照模板起一个会话，
+/// 马上接进去（刚起的会话服务器可能还不知道：--fresh 接着问）。启动器起的会话里的“cca”是假客户端（CCA_SELF 指着它）
+pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let work = relay::work(&a);
+    let dir = work.to_str().expect("临时目录的路径是 UTF-8");
+    let added = a.ok(&["remote-template", "add", "修 bug", "claude", dir, "--", "--model", "opus"]);
+    let tid = added.split('\t').next().expect("编号").to_string();
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    let mut cmd = relay::helper_cmd(&a, &["remote-launcher", "serve"]);
+    cmd.env("CCA_SELF", relay::client(&a));
+    let mut l = Popen::spawn(&mut cmd);
+    // 手机上：那台机器有启动器（不算会话），模板的编号、名字、工具、账号（能挑的只有 alice：给旧版的 App 看的就是它）、文件夹、参数、
+    // 能带开场白；能挑的账号（编号按配对算的）
+    let row = wait_for("手机看到启动器", secs(30), || g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some()));
+    let launcher = &row["launcher"];
+    assert_eq!(launcher["online"], Value::Bool(true), "{row}");
+    let first = &launcher["t"].list()[0];
+    assert_eq!(
+        relay::cols(first, &["i", "n", "k", "a", "d", "x", "l"]),
+        list![&tid, "修 bug", "claude", "alice", "~/work", "--model opus", true]
+    );
+    let accts = launcher["accounts"].list();
+    assert_eq!(accts.len(), 1, "{launcher}");
+    assert_eq!(relay::cols(&accts[0], &["k", "n", "aid"]), list!["claude", "alice", first["aid"].str()]);
+    let acct = accts[0]["i"].str().to_string();
+    assert!(acct.len() == 16 && acct.bytes().all(|c| c.is_ascii_hexdigit()), "{acct}");
+    assert!(g.rows().iter().all(|r| r.get("sid").is_none()), "启动器不是会话");
+    // 起一个：挑 alice、带开场白，窗口是手机说的；起来了马上接进去
+    let r = g.run(&["launch", &pid, &tid, "--size", "120x40", "--line", "看一下 README", "--account", &acct]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let sid = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
+    let mut p = g.attach(&pid, &sid, &["--fresh", "--size", "120x40"]);
+    p.wait_open();
+    wait_for("手机看到会话里的客户端", secs(20), || has(&p.out(), "'--model', 'opus', '--', '看一下 README']>"));
+    p.type_in(b"exit 0\r");
+    assert_eq!(p.wait(), 0, "{}", String::from_utf8_lossy(&p.err()));
+    assert!(has(&p.err(), "closed ended"), "{}", String::from_utf8_lossy(&p.err()));
+    // 再起一个，在手机上结束它：说明里说这台手机结束得了（远程启动的、能操作的配对）；接上就请宿主结束（END），
+    // 里面的程序收到 SIGHUP（128 + 1），手机收到退出码，会话没了
+    std::thread::sleep(Duration::from_millis(3200)); // 同一台手机两次接进启动器要隔 3 秒（launch.rs 的 JOIN_GAP）
+    let r = g.run(&["launch", &pid, &tid, "--account", &acct]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let sid2 = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
+    let row2 = wait_for("手机看到新会话", secs(30), || {
+        g.rows().into_iter().find(|r| r.get("sid").is_some_and(|s| s.str() == sid2))
+    });
+    assert_eq!(row2["end"], Value::Bool(true), "{row2}");
+    let mut p = g.attach(&pid, &sid2, &["--end"]);
+    assert_eq!(p.wait(), 0, "{}", String::from_utf8_lossy(&p.err()));
+    let said = String::from_utf8_lossy(&p.err()).to_string();
+    assert!(said.contains("end sent\n") && said.contains("exit 129\nclosed ended"), "{said}");
+    let again = g.run_with(&["attach", &pid, &sid2], "");
+    assert!(again.err.contains("closed gone"), "{}", again.err);
+    // 关掉远程启动：启动器自己退出，手机上看不到它了
+    a.ok(&["remote-allow", &pid, "launch", "off"]);
+    assert_eq!(l.wait(secs(20)), 0);
+    wait_for("手机上启动器没了", secs(30), || g.rows().iter().all(|r| r["launcher"].is_null()));
+}
+
+/// 远程管理（docs/dev/launch.md「远程管理」）：手机（ccaguest，和 App 同一份协议核心）看得懂只让远程管理的启动器（不能起会话、
+/// 能管理），进它的启动器让那台机器查用量、改别名（去掉首尾的空白）、重置额度（先回要同意，手机上同意了再来：启动器自己算同意的范围），
+/// cca 说的原因原样交给手机；关掉远程管理以后不做。启动器替手机运行的「cca」是 kit::relay 的 MANAGE_CCA（tests/remote_launch.rs 测得更全）
+pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
+    let (fx, mut a) = guest_fx(t);
+    // 恢复默认别名要的：box 在两个 Team 里，都给 alice 起了别名（先加入的「测试组」的服务器中转会话；「设计组」的服务器这里用不上）
+    let t2 = fleet::Team::named(&fx.d, "设计组", "root2", &"11".repeat(16));
+    let pins = [fx.pin.as_str()];
+    a.set_doc(&fx.team, &fx.team.doc(&fx.url(), &pins, &obj! { "aliases" => obj! { "alice@example.com" => "测试-1" } }));
+    let far = "https://127.0.0.1:9";
+    a.join_with(&t2, far, &pins, Some(&t2.doc(far, &pins, &obj! { "aliases" => obj! { "alice@example.com" => "设计-1" } })), None);
+    let g = Guest::new(&fx, phone, phone.name);
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    fsx::write(a.cca.join("codex.json"), r#"{"bob@example.com": "US-A"}"#);
+    let mlog = a.home.join("manage.log");
+    let said = || fsx::try_read_text(&mlog).unwrap_or_default();
+    // 同一台手机两次接进启动器要隔 3 秒（launch.rs 的 JOIN_GAP）
+    let gap = || std::thread::sleep(Duration::from_millis(3200));
+    a.ok(&["remote-allow", &pid, "manage", "on"]);
+    let mut l = relay::manager(&a);
+    let row = wait_for("手机看到启动器", secs(30), || g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some()));
+    let launcher = &row["launcher"];
+    assert_eq!((launcher["launch"].as_bool(), launcher["m"].as_bool()), (Some(false), Some(true)), "{launcher}");
+    assert!(launcher["t"].list().is_empty() && launcher["accounts"].list().is_empty(), "{launcher}");
+    // 账号的编号：App 从账号的状态里拿（和说明里能挑的账号同一个编号）；这里打开远程启动、加两个模板，从说明里拿
+    let work = relay::work(&a);
+    let dir = work.to_str().expect("临时目录的路径是 UTF-8");
+    a.ok(&["remote-template", "add", "c", "claude", dir, "--"]);
+    a.ok(&["remote-template", "add", "x", "codex", dir, "--"]);
+    a.ok(&["remote-allow", &pid, "launch", "on"]);
+    let row = wait_for("能远程启动以后的启动器", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["accounts"].list().len() == 2)
+    });
+    let launcher = &row["launcher"];
+    assert_eq!((launcher["launch"].as_bool(), launcher["m"].as_bool()), (Some(true), Some(true)), "{launcher}");
+    let id_of = |n: &str| {
+        let found = launcher["accounts"].list().iter().find(|x| x["n"].str() == n).map(|x| x["i"].str().to_string());
+        found.unwrap_or_else(|| panic!("没有 {n}：{launcher}"))
+    };
+    let (alice, bob) = (id_of("alice"), id_of("bob"));
+    // 查用量：这台手机看得到的官方账号，一个工具一条
+    let r = g.run(&["manage", &pid, "usage"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    let log = said();
+    assert!(
+        log.contains("usage alice(alice@example.com) --json |grant= |")
+            && log.contains("codex usage bob@example.com --json |grant= |"),
+        "{log}"
+    );
+    gap();
+    let r = g.run(&["manage", &pid, "rename", &alice, " 主力 "]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("rename alice(alice@example.com) 主力 |grant= |"), "{}", said());
+    gap();
+    // 重置额度：先问（那台机器上的 cca 问的几句，邮箱、地址去掉），手机上同意了再来：启动器自己带上这个账号的同意
+    let r = g.run(&["manage", &pid, "reset", &bob]);
+    assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+    assert_eq!(
+        r.out.trim(),
+        "consent reset_credit\t重置 bob 的额度\t现在用掉一次重置机会吗？\t会用掉一次（现在还剩 2 次），经 … 查的"
+    );
+    assert!(!said().contains("|grant=reset_credit"), "没同意不带同意：{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "reset", &bob, "--granted"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    let grant = format!("codex reset bob@example.com --json |grant=reset_credit:{} |", crate::sandbox::ident("bob@example.com"));
+    assert!(said().contains(&grant), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
+    assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
+    gap();
+    // 状态栏里的本次金额：那台机器运行 cca cost line on，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "cost_line", "on"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已打开：之后启动的会话显示本次金额、上下文和额度（开着的会话不变）"), "{}", r.err);
+    assert!(said().contains("cost line on |grant= |"), "{}", said());
+    gap();
+    // 自动审查的等效模型：那台机器运行 cca cost review 那个模型，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "cost_review", "gpt-6-astra"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done 已改成按 gpt-6-astra 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算"),
+        "{}",
+        r.err
+    );
+    assert!(said().contains("cost review gpt-6-astra |grant= |"), "{}", said());
+    gap();
+    // 时区跟出口：那台机器运行 cca [codex] tz 账号 on|off（按账号的编号找回是哪个工具的哪个账号）
+    let r = g.run(&["manage", &pid, "exit_tz", &alice, "off"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("tz alice(alice@example.com) off |grant= |"), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "exit_tz", &bob, "on"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("codex tz bob@example.com on |grant= |"), "{}", said());
+    gap();
+    // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
+    // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
+    relay::publish(&a);
+    let row = wait_for("账号的状态里有 team_aliases", secs(30), || {
+        g.rows().into_iter().find(|r| {
+            r["pid"].str() == pid
+                && r.get("sid").is_none()
+                && r["status"]["accounts"].list().iter().any(|x| !x["team_aliases"].list().is_empty())
+        })
+    });
+    let st = &row["status"];
+    let acct = st["accounts"].list().iter().find(|x| x["id"].str() == alice).unwrap_or_else(|| panic!("没有 alice：{st}"));
+    let tas = acct["team_aliases"].list();
+    let got: Vec<Value> = tas.iter().map(|x| relay::cols(x, &["name", "alias", "same", "locked"])).collect();
+    assert_eq!(got, vec![list!["测试组", "测试-1", false, false], list!["设计组", "设计-1", false, false]], "{acct}");
+    assert!(tas.iter().all(|x| x["id"].str().len() == 16), "{acct}");
+    assert!(!st.compact().contains(&fx.team.id) && !st.compact().contains(&t2.id), "不给 Team 的编号：{st}");
+    let r = g.run(&["manage", &pid, "team_alias", &alice, tas[1]["id"].str()]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains(&format!("rename alice(alice@example.com) --team {} |", t2.id)), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "team_alias", &alice, "0123456789abcdef"]);
+    assert!(r.code == 1 && r.out.starts_with("refused alias_no_team "), "{} {}", r.out, r.err);
+    gap();
+    // 一起恢复默认别名（这台手机看得到的账号）：有账号在几个 Team 里时手机说优先哪个，那台机器运行 cca team reset-aliases 那个 Team
+    // --hub 这台服务器；cca 列出的要改的那张单子手机照它问（consent alias_reset，带着单子的编号），同意了带着编号再来才改，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "team_alias_all"]);
+    assert!(r.code == 1 && r.out.starts_with("refused changed "), "没说优先哪个：{} {}", r.out, r.err);
+    gap();
+    let r = g.run(&["manage", &pid, "team_alias_all", "--team", tas[1]["id"].str()]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (
+            2,
+            "consent alias_reset\t恢复默认别名\t把这 1 个账号的别名改回 Team 给的？\t要改的：Claude 账号 alice（alice） → 设计-1。以后跟着 Team 改别名；登录、资料和端口都不变。\t0123456789abcdef"
+        ),
+        "{}",
+        r.err
+    );
+    let run = format!("team reset-aliases {} --hub {} |grant=", t2.id, fx.team.id);
+    assert!(said().contains(&format!("{run} |")), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "team_alias_all", "--team", tas[1]["id"].str(), "--scope", "0123456789abcdef"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done 1 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变；有 1 个账号这次没改：ChatGPT 账号 客厅-1（dave）：「书房-1」已经是 书房-1（eve） 的别名"),
+        "{}",
+        r.err
+    );
+    assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
+    gap();
+    // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
+    a.ok(&["remote-allow", &pid, "manage", "off"]);
+    let _ = wait_for("说明里没有 m 了", secs(30), || {
+        g.rows().into_iter().find(|r| r["launcher"].as_obj().is_some() && r["launcher"]["m"].as_bool() == Some(false))
+    });
+    let r = g.run(&["manage", &pid, "cost"]);
+    assert!(r.code == 1 && r.out.starts_with("refused denied "), "{} {}", r.out, r.err);
+    assert!(!said().contains("cost sync"), "{}", said());
+    a.ok(&["remote-allow", &pid, "launch", "off"]);
+    assert_eq!(l.wait(secs(20)), 0);
+}
+
+/// 推送：手机（ccaguest，和 App、通知扩展同一份协议核心）在服务器上登记推送令牌；box、mini 两台都和它配了对，mini 上的会话
+/// 说一条通知，经服务器、推送网关（假的，kit::apnsfake）到推送服务（假的）；推送服务收到的那一份，手机拿每个配对的通知密钥试着解：
+/// 解开的是 mini 的、说话的是那个会话。登记里说了只推哪几个会话（「已关闭的会话也推送」关着）：别的会话的不推，说了的照推。
+/// 取消和 mini 的配对以后解不开了（通知扩展照推送里写的那句「有新的通知」说）
+pub fn pushes_reach_the_phone(t: &mut Ctx, phone: &Phone) {
+    let gw = Gateway::start(&t.tmp("cca-push-"), Knobs::default());
+    let push = vec!["--push".to_string(), gw.url(), "--push-pin".to_string(), gw.pin.clone()];
+    let fx = Base::with(t, true, move |_| push);
+    let (a, b) = (fx.device("box"), fx.device("mini"));
+    fx.machines(&[&a, &b]);
+    let g = Guest::new(&fx, phone, phone.name);
+    // 推送服务都回 200（最后两个字符定它回什么：kit::apnsfake 的 by_tail）
+    let token = Gateway::token("aa");
+    // 还没配对：没有服务器可登记
+    assert_eq!(g.ok(&["push-set", &token, "sandbox"]), "");
+    let pid_of = |out: &str| out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let pid_a = pid_of(&pair(&a, &g).0);
+    let pid_b = pid_of(&pair(&b, &g).0);
+    // 两台机器在同一台服务器上：登记一次
+    let said = g.ok(&["push-set", &token, "sandbox"]);
+    assert_eq!(said.trim(), format!("push {} ok", fx.url()), "{said}");
+    let guests = remote(&fx.d)["guests"].clone();
+    let regs: Vec<Value> = guests.obj().values().map(|g| relay::cols(&g["push"], &["token", "env"])).collect();
+    assert_eq!(regs, [list![&token, "sandbox"]], "{guests}");
+    let mut h = relay::session(&b, Device::KEY, "alice", &[]);
+    let rows = wait_for("手机看到 mini 上的会话", secs(30), || {
+        let rows: Vec<Value> = g.rows().into_iter().filter(|r| r.get("sid").is_some() && r["pid"].str() == pid_b).collect();
+        (!rows.is_empty()).then_some(rows)
+    });
+    h.send(format!("run {} remote-notify --title 做完了 --subtitle alice 第一行回复\n", relay::helper(&b).display()));
+    let seen = gw.sandbox.wait_seen(1, secs(30)).remove(0);
+    assert_eq!(seen.token(), token);
+    let file = fx.d.join("pushed.json");
+    fsx::write(&file, &seen.body);
+    let file = text(&file);
+    let n = relay::parsed(&g.ok(&["push-open", &file]));
+    assert_eq!(
+        relay::cols(&n, &["pid", "machine", "title", "subtitle", "body"]),
+        list![&pid_b, "mini", "做完了", "alice", "第一行回复"]
+    );
+    assert_eq!(n["card"], list!["做完了", "来自「mini」 · alice", "第一行回复"]);
+    assert_eq!(n["sound"].str(), "done", "标题以「做完了」结尾：响做完了的那一声");
+    assert_eq!(n["id"].str(), seen.header("apns-collapse-id"), "推送服务照通知的编号合并");
+    assert_eq!(n["sid"], rows[0]["sid"], "点开通知接入的就是说话的这个会话");
+    assert!(!String::from_utf8_lossy(&seen.body).contains("第一行回复"), "推送服务看得到通知里的字");
+    // 只推 App 里开着的会话（push_set 带 sids）：另一台手机（g2）说开着的是别的会话，这一条不推给它；g（没带 sids）照推。g 那一份
+    // 到了时推不推给 g2 已经定了（宿主一下子交给服务器的，服务器一条线程照先后转），再等一会儿还是只多了 g 那一份
+    let sid_b = rows[0]["sid"].str().to_string();
+    let g2 = Guest::new(&fx, phone, phone.other);
+    let pid_b2 = pid_of(&pair(&b, &g2).0);
+    // 转接进程每 3 秒看一眼配对表：等 g2 看得到这个会话（它也就在推给谁的里面了）。隔得开一点问：服务器给每台设备限了流
+    let end = Instant::now() + secs(30);
+    while !g2.rows().iter().any(|r| r.get("sid").is_some() && r["pid"].str() == pid_b2) {
+        assert!(Instant::now() < end, "另一台手机一直看不到 mini 上的会话");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let token2 = Gateway::token("aa");
+    let only = |sids: &str| g2.ok(&["push-set", &token2, "sandbox", "--only", sids]).trim().to_string();
+    let elsewhere = "0".repeat(32);
+    assert_eq!(only(&elsewhere), format!("push {} ok only", fx.url()));
+    let guests = remote(&fx.d)["guests"].clone();
+    let sids: Vec<Option<&Value>> = guests.obj().values().map(|g| g.get("push").and_then(|p| p.get("sids"))).collect();
+    assert!(sids.contains(&Some(&list![&elsewhere])), "{guests}");
+    h.send(format!("run {} remote-notify --title 第二条 --subtitle alice 只推开着的\n", relay::helper(&b).display()));
+    assert_eq!(gw.sandbox.wait_seen(2, secs(30))[1].token(), token);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(gw.sandbox.seen().len(), 2, "开着的不是这个会话：不该推给 g2");
+    // 开着的就是这个会话：推
+    assert_eq!(only(&sid_b), format!("push {} ok only", fx.url()));
+    h.send(format!("run {} remote-notify --title 第三条 --subtitle alice 开着的会话\n", relay::helper(&b).display()));
+    let mut tokens: Vec<String> = gw.sandbox.wait_seen(4, secs(30))[2..].iter().map(|s| s.token().to_string()).collect();
+    tokens.sort();
+    let mut both = vec![token.clone(), token2.clone()];
+    both.sort();
+    assert_eq!(tokens, both);
+    // 取消和 mini 的配对：它推来的这一份手机就解不开了（box 的那把通知密钥解不开 mini 封的）
+    assert_eq!(g.ok(&["unpair", &pid_b]).trim(), "unpaired");
+    let r = g.run(&["push-open", &file]);
+    assert_eq!((r.code, r.out.trim()), (1, "fail"), "{}", r.err);
+    assert!(g.rows().iter().any(|r| r["pid"].str() == pid_a), "box 的配对还在");
+    // 拿掉登记（通知被关掉了）：服务器上没有了
+    assert_eq!(g.ok(&["push-set", "", "sandbox"]).trim(), format!("push {} ok", fx.url()));
+    assert_eq!(g2.ok(&["push-set", "", "sandbox"]).trim(), format!("push {} ok", fx.url()));
+    let guests = remote(&fx.d)["guests"].clone();
+    assert!(guests.obj().values().all(|g| g.get("push").is_none()), "{guests}");
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
+    assert_eq!((gw.production.complaints(), gw.sandbox.complaints()), (Vec::<String>::new(), Vec::<String>::new()));
+}
+
+/// 手机上的「账号」页和额度的通知（docs/dev/remote.md「手机上的账号」、docs/dev/push.md「额度的通知」）：box 上 alice 的 5 小时
+/// 额度用完了、半分钟后重置。App 的协议核心列会话时连这台机器的账号一起取回（名字、用量、用完了没有：`AccountStatus.exhausted`）；
+/// 登记推送时带着 usage，用完的那一条 box 马上推、恢复的那一条服务器到点推，像通知扩展那样解开、字在手机上写（`UsageText`）。
+/// 登记时不带 usage（手机上关掉了这种通知）就不推，再打开又推
+pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
+    let gw = Gateway::start(&t.tmp("cca-push-"), Knobs::default());
+    let push = vec!["--push".to_string(), gw.url(), "--push-pin".to_string(), gw.pin.clone()];
+    let fx = Base::with(t, true, move |_| push);
+    let mut a = fx.device("box");
+    fx.machines(&[&a]);
+    let g = Guest::new(&fx, phone, phone.name);
+    let out = pair(&a, &g).0;
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let token = Gateway::token("aa");
+    let usage_on = format!("push {} ok usage", fx.url());
+    assert_eq!(g.ok(&["push-set", &token, "sandbox", "--usage"]).trim(), usage_on);
+    let resets = fleet::now().floor() + 30.0;
+    relay::signed_in(&a, 100, resets);
+    relay::publish(&a);
+    // 列会话时带回来的这台机器的账号（这台机器上没有会话：只有配对那一行）
+    let head = wait_for("手机看到 box 上的账号", secs(30), || {
+        g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && !r["status"].is_null())
+    });
+    assert_eq!(head["served"], Value::Bool(true), "{head}");
+    let st = &head["status"];
+    // 机器名和会话的说明里的一样（这台机器的短主机名）；配对表里叫它 box
+    assert!(!st["machine"].str().is_empty() && st["off"] == Value::Bool(false), "{st}");
+    assert_eq!(head["peer"].str(), "box", "{head}");
+    let acct = relay::only(&st["accounts"]);
+    assert_eq!(relay::cols(acct, &["tool", "name", "kind", "login"]), list!["claude", "alice", "oauth", "logged_in"]);
+    // 这个配对所在的 Team（team_of）：box 是 Team 里的成员，分给它 alice 一个账号；alice 没在用（没有会话、没开 App）
+    let team = &st["team"];
+    assert_eq!((team["role"].str(), team["accounts"].f64(), team["coadmin"].clone()), ("member", 1.0, Value::Bool(false)), "{st}");
+    assert!(!team["name"].str().is_empty() && !team["host"].str().is_empty() && !team["state"].str().is_empty(), "{team}");
+    assert_eq!((acct["app"].clone(), acct["cli"].f64(), acct["since"].is_null()), (Value::Bool(false), 0.0, true), "{acct}");
+    // alice 没测过出口（net 是 {}），是这个 Team 给的（status.rs 的 team_name）；这台手机能操作，box 的「远程会话」开关没开（host_of）。
+    // box 的 config.json 是空的、没有可选节点：账号表校验不过（Mac App 页顶也提示这一条），手机只拿到原因码，不带说明
+    assert_eq!(
+        (acct["net"]["checked"].clone(), acct["net"]["current"].clone()),
+        (Value::Bool(false), Value::Bool(false)),
+        "{acct}"
+    );
+    assert_eq!(acct["team"].str(), team["name"].str(), "{acct}");
+    assert_eq!((st["allow"].str(), st["remote"].clone()), ("control", Value::Bool(false)), "{st}");
+    // 「状态栏里显示本次金额」的开关（config.json 里没写：开着，host_of）；alice 没在用，没有本次金额（row_of）
+    assert_eq!((st["cost_line"].clone(), acct["usd"].clone(), acct["usd_n"].f64()), (Value::Bool(true), Value::Null, 0.0), "{st}");
+    // 自动审查的等效模型（config.json 里没写：默认的 gpt-6-luna；能选的照 cca 的价格表，名字是 cca 给的）
+    let rv = &st["cost_review"];
+    assert_eq!((rv["model"].str(), rv["as"].str(), rv["default"].str()), ("codex-auto-review", "gpt-6-luna", "gpt-6-luna"), "{st}");
+    assert!(rv["choices"].list().iter().any(|c| c["id"].str() == "gpt-6-luna" && c["name"].str() == "GPT-6 Luna"), "{st}");
+    assert_eq!(acct["ss"], obj! {}, "没在用：没有哪个远程会话的金额 {acct}");
+    assert_eq!(st["problems"], list![obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" }], "{st}");
+    assert!(!head.compact().contains("可选节点"), "不给账号表校验的说明：{head}");
+    assert_eq!((acct["five_hour"]["utilization"].f64(), acct["seven_day"]["utilization"].f64()), (100.0, 41.0));
+    let used = &acct["exhausted"];
+    assert_eq!((used.list().len(), used[0][0].str(), used[0][1].f64()), (1, "five_hour", resets), "{acct}");
+    assert!(!head.compact().contains("example.com"), "不给邮箱：{head}");
+    // 用完的那一条：box 马上推；推送服务那里看不到里面的字
+    let seen = gw.sandbox.wait_seen(1, secs(30)).remove(0);
+    assert_eq!(seen.token(), token);
+    assert!(!String::from_utf8_lossy(&seen.body).contains("alice"), "推送服务看得到通知里的字");
+    let n = opened(&g, &fx, &seen.body);
+    let now = fleet::now();
+    assert_eq!((n["pid"].str(), n["id"].str()), (pid.as_str(), seen.header("apns-collapse-id")));
+    let u = &n["usage"];
+    assert_eq!(
+        relay::cols(u, &["event", "window", "tool", "name", "account", "aid"]),
+        list!["used_up", "five_hour", "claude", "alice", acct["id"].str(), acct["aid"].str()]
+    );
+    assert_eq!(u["resets_epoch"].f64(), resets);
+    let body = format!("5 小时的额度用完了，{} 恢复", utc_back_time(resets, now));
+    assert_eq!(n["card"], list!["额度用完了", "来自「box」 · alice · Claude", body]);
+    assert_eq!(n["sound"].str(), "ask", "额度用完了：响在等你的那一声");
+    // 恢复的那一条：服务器到点推（box 这期间什么都不用做）
+    let back = gw.sandbox.wait_seen(2, secs(60)).remove(1);
+    assert!(fleet::now() >= resets, "到了重置的时候才推");
+    let n2 = opened(&g, &fx, &back.body);
+    assert_eq!(relay::cols(&n2["usage"], &["event", "window", "account"]), list!["back", "five_hour", acct["id"].str()]);
+    assert_eq!(n2["card"], list!["额度恢复了", "来自「box」 · alice · Claude", "5 小时的额度恢复了，可以接着用了"]);
+    assert_eq!(n2["sound"].str(), "done", "额度恢复了：响做完了的那一声");
+    // 登记时不带 usage：下一轮用完了不推；再带上又推
+    assert_eq!(g.ok(&["push-set", &token, "sandbox"]).trim(), format!("push {} ok", fx.url()));
+    relay::signed_in(&a, 100, fleet::now().floor() + 4.0 * 3600.0);
+    relay::publish(&a);
+    std::thread::sleep(secs(2));
+    assert_eq!(gw.sandbox.seen().len(), 2, "关掉了额度的通知：不推");
+    assert_eq!(g.ok(&["push-set", &token, "sandbox", "--usage"]).trim(), usage_on);
+    relay::signed_in(&a, 100, fleet::now().floor() + 8.0 * 3600.0);
+    relay::publish(&a);
+    let third = gw.sandbox.wait_seen(3, secs(30)).remove(2);
+    assert_eq!(opened(&g, &fx, &third.body)["usage"]["event"].str(), "used_up");
+    assert_eq!((gw.production.complaints(), gw.sandbox.complaints()), (Vec::<String>::new(), Vec::<String>::new()));
+    // 电脑那头另查的（status.rs 的 publish，remote.md「电脑那头另查的」）：上次检查更新查到的新版本（update/check.json）一直给；
+    // App 后台刷新用量没查成（remote/usage-poll.json：记下它的那个 App 还开着才算）只在 box 的界面 App 开着时给（watched：照进程认）
+    a.env.insert("CCA_VERSION".to_string(), "3.8.0".to_string());
+    let check = obj! { "kind" => "update", "cca_version" => "3.8.0", "latest" => "3.8.1", "available" => true, "generated_epoch" => fleet::now() };
+    fsx::write(a.cca.join("update").join("check.json"), json::dumps(&check, &Style::default()));
+    let app = FakeApp::start(&a.home);
+    let poll = obj! { "v" => 1, "tools" => obj! { "claude" => obj! { "failed" => app.0.pid() } } };
+    fsx::write(a.cca.join("remote").join("usage-poll.json"), json::dumps(&poll, &Style::default()));
+    relay::publish(&a);
+    let with_app = wait_for("手机看到新版本、后台刷新没查成", secs(30), || {
+        g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && r["status"]["update"].str() == "3.8.1")
+    });
+    let failed = obj! { "code" => "usage_failed", "items" => list![], "tool" => "claude" };
+    let invalid = obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" };
+    assert_eq!(with_app["status"]["problems"], list![invalid.clone(), failed], "{with_app}");
+    // 实况（cca _gui live）是 box 的假 cca 回的：什么都没有，账号不带 port
+    assert!(relay::only(&with_app["status"]["accounts"])["port"].is_null(), "{with_app}");
+    // App 退出了：没查成的那一条不算了，新版本照样说
+    drop(app);
+    relay::publish(&a);
+    let closed = wait_for("App 关了：手机上不再说后台刷新没查成", secs(30), || {
+        g.rows().into_iter().find(|r| r["pid"].str() == pid && r.get("sid").is_none() && r["status"]["problems"].list().len() == 1)
+    });
+    assert_eq!((closed["status"]["problems"].clone(), closed["status"]["update"].str()), (list![invalid], "3.8.1"), "{closed}");
+}
+
+/// 假的界面 App（status.rs 的 watched 照进程认：~/Applications/cca.app/Contents/MacOS/cca 在跑）：拷一份 /bin/sleep 过去起着，丢掉时停掉
+struct FakeApp(Child);
+
+impl FakeApp {
+    fn start(home: &Path) -> FakeApp {
+        let exe = home.join("Applications").join("cca.app").join("Contents").join("MacOS").join("cca");
+        std::fs::create_dir_all(exe.parent().expect("有上一层")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::copy("/bin/sleep", &exe).unwrap_or_else(|e| panic!("拷 /bin/sleep：{e}"));
+        let child = Cmd::new(&exe).arg("300").stdin(Stdio::Null).stdout(Stdio::Null).stderr(Stdio::Null).spawn();
+        FakeApp(child.unwrap_or_else(|e| panic!("起假的 App：{e}")))
+    }
+}
+
+/// 像通知扩展那样解开推来的那一份（ccaguest push-open；时区是 UTC，字里的钟点照它写）
+fn opened(g: &Guest, fx: &Base, body: &[u8]) -> Value {
+    let file = fx.d.join(format!("pushed-{}.json", crypto::token_hex(3)));
+    fsx::write(&file, body);
+    let path = text(&file);
+    let r = g.cmd(&["push-open", &path]).env("TZ", "UTC").timeout(secs(90)).output().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r.status.py(), 0, "{} {}", r.out(), r.err());
+    relay::parsed(&r.out())
+}
+
+/// 手机上说的几点恢复（UTC）：和 now 同一天的“09:05”，第二天的“明天 09:05”（只用在半分钟以内的重置时间上）
+fn utc_back_time(epoch: f64, now: f64) -> String {
+    let (d, n) = (crate::plist::date_from_unix(epoch as i64), crate::plist::date_from_unix(now as i64));
+    let clock = format!("{:02}:{:02}", d.hour, d.minute);
+    if (d.year, d.month, d.day) == (n.year, n.month, n.day) {
+        clock
+    } else {
+        format!("明天 {clock}")
+    }
+}

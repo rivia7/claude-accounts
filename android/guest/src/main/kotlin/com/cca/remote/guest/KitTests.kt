@@ -1,0 +1,498 @@
+// 协议核心的对照测试（ios/Tests/KitTests 的那一份照搬，一项对一项）：tests/kit/phone.rs 的 against_the_spec 用 tests/kit/spec.rs
+// （照 server/README.md 独立写的那一份）出数据，这里逐项核对；这一份算出来的（封的配对消息、发的记录、拼的 LAUNCH、签名）写到输出文件里，
+// 再由 Rust 那头核对。用法：ccaguest kit-tests 输入.json 输出.json（stdout：不对的一项一行 FAIL，最后「通过 N，失败 M」）
+package com.cca.remote.guest
+
+import com.cca.remote.kit.Channel
+import com.cca.remote.kit.ChannelException
+import com.cca.remote.kit.Frame
+import com.cca.remote.kit.Identity
+import com.cca.remote.kit.Json
+import com.cca.remote.kit.LaunchAsk
+import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
+import com.cca.remote.kit.Note
+import com.cca.remote.kit.NoteBudget
+import com.cca.remote.kit.PairInvite
+import com.cca.remote.kit.SessionOrder
+import com.cca.remote.kit.clean
+import com.cca.remote.kit.codeBytes
+import com.cca.remote.kit.codeText
+import com.cca.remote.kit.dirKeys
+import com.cca.remote.kit.dirOpen
+import com.cca.remote.kit.hex
+import com.cca.remote.kit.jsonArray
+import com.cca.remote.kit.jsonBool
+import com.cca.remote.kit.jsonInt
+import com.cca.remote.kit.jsonNumber
+import com.cca.remote.kit.jsonObject
+import com.cca.remote.kit.jsonStrings
+import com.cca.remote.kit.launchKeys
+import com.cca.remote.kit.launchOpen
+import com.cca.remote.kit.pairKeys
+import com.cca.remote.kit.pairMsg
+import com.cca.remote.kit.pairOpen
+import com.cca.remote.kit.pairSecret
+import com.cca.remote.kit.pinOf
+import com.cca.remote.kit.relayLine
+import com.cca.remote.kit.u32be
+import com.cca.remote.kit.unhex
+import com.cca.remote.kit.utf8
+import java.io.File
+
+/** 配对时这一份封的配对消息里的设备名（tests/android_kit.rs 的 Phone.name 是同一个） */
+const val PHONE_NAME = "我的 Android 手机"
+
+private var passed = 0
+private var failed = 0
+
+internal fun check(ok: Boolean, what: String) {
+    if (ok) {
+        passed += 1
+    } else {
+        failed += 1
+        put("FAIL ${what}")
+    }
+}
+
+/** 十六进制（不是字符串、不像的是空的） */
+internal fun hx(x: Any?): ByteArray = unhex(x as? String ?: "") ?: ByteArray(0)
+
+/** 一组 JSON 对象（不是的去掉） */
+internal fun objects(x: Any?): List<Map<String, Any?>> = jsonArray(x)?.mapNotNull { jsonObject(it) } ?: emptyList()
+
+/** 两份字节一样（都没有也算一样） */
+internal fun eq(a: ByteArray?, b: ByteArray?): Boolean = if (a == null || b == null) a == null && b == null else a.contentEquals(b)
+
+internal fun str(b: ByteArray): String = String(b, Charsets.UTF_8)
+
+/** 收一条记录的结果：short（还不够一条）、throws（该断开）、内容的十六进制 */
+private fun opened(ch: Channel, b: ByteArray): String =
+    try {
+        ch.open(b)?.data?.hex ?: "short"
+    } catch (e: ChannelException) {
+        "throws"
+    }
+
+/** 0、7、14……（截成一个字节）：kit::spec 发的记录的内容 */
+private fun sevens(n: Int): ByteArray = ByteArray(n) { (it * 7).toByte() }
+
+fun kitTests(input: File, output: File): Int {
+    val v = runCatching { jsonObject(Json.parse(input.readBytes())) }.getOrNull()
+    if (v == null) {
+        put("用法：ccaguest kit-tests 输入.json 输出.json")
+        return 64
+    }
+    val out = HashMap<String, Any?>()
+
+    // 配对码
+    for (c in objects(v["codes"])) {
+        val b = hx(c["hex"])
+        val text = c["text"] as? String ?: ""
+        check(codeText(b) == text, "codeText ${text}")
+        check(eq(codeBytes(text), b), "codeBytes ${text}")
+        check(eq(codeBytes(text.lowercase().replace("-", " ")), b), "codeBytes 小写、空格 ${text}")
+        check(pairKeys(b).rid == c["rid"] as? String, "rid ${text}")
+    }
+    check(eq(codeBytes("IL0O-0000-0000-0000"), codeBytes("1100-0000-0000-0000")), "I L 当 1、O 当 0")
+    for (bad in jsonStrings(v["bad_codes"]) ?: emptyList()) check(codeBytes(bad) == null, "不认 ${bad}")
+
+    // 配对：电脑（a）那一份 kit::spec 封的，这边解开；这边（b）封一份给 kit::spec 解；两边算出同一把 P
+    jsonObject(v["pair"])?.let { p ->
+        val k = pairKeys(hx(p["code"]))
+        val rid = k.rid
+        val o = pairOpen(k.keys, rid, "a", p["msg_a"])
+        check(o?.fp == p["fp_a"] as? String && eq(o?.n, hx(p["n_a"])) && o?.name == p["name_a"] as? String, "解开电脑那一份")
+        check(pairOpen(k.keys, rid, "b", p["msg_a"]) == null, "角色不对解不开")
+        check(pairOpen(pairKeys(hx(p["other_code"])).keys, rid, "a", p["msg_a"]) == null, "配对码不对解不开")
+        val s = pairSecret(k.kc, hx(p["n_a"]), hx(p["nb"]), p["fp_a"] as? String ?: "", p["fp_b"] as? String ?: "")
+        check(eq(s.first, hx(p["p"])) && s.second == p["pid"] as? String, "P 和配对编号")
+        out["msg_b"] = pairMsg(k.keys, rid, "b", p["fp_b"] as? String ?: "", hx(p["nb"]), PHONE_NAME)
+    }
+
+    // 会话的说明
+    jsonObject(v["dir"])?.let { d ->
+        val keys = dirKeys(hx(d["p"]))
+        val pid = d["pid"] as? String ?: ""
+        val sid = d["sid"] as? String ?: ""
+        val info = dirOpen(keys, pid, sid, d["blob"])
+        val w = jsonObject(d["want"]) ?: emptyMap()
+        check(
+            info?.machine == w["machine"] as? String && info?.tool == w["tool"] as? String && info?.name == w["name"] as? String &&
+                info?.cwd == w["cwd"] as? String && info?.since == jsonNumber(w["since"]) && info?.viewOnly == (w["view"] as? Boolean),
+            "会话的说明：${info}",
+        )
+        check(dirOpen(keys, pid, sid.reversed(), d["blob"]) == null, "会话编号不对解不开")
+        check(dirOpen(keys, pid, sid, d["forged"]) == null, "别的密钥封的不认")
+        val control = dirOpen(keys, pid, sid, d["control"])
+        check(control?.viewOnly == false && control.since == 0.0, "没写 access 是能操作；since 不是数是 0")
+        check(
+            info?.topic == w["topic"] as? String && control?.topic == "",
+            "会话的内容简介：换行、几个空白并成一个空格，看不见的字符去掉，最多 80 个字；没有是空的：${info?.topic}",
+        )
+        check(
+            dirOpen(keys, pid, sid, d["ends"])?.canEnd == true && info?.canEnd == false && control?.canEnd == false,
+            "说明里 end 是 true（远程启动的会话、能操作的配对）才结束得了",
+        )
+        check(listOf("ends_view", "ends_odd", "ends_one").all { dirOpen(keys, pid, sid, d[it])?.canEnd == false }, "只让看的、end 不是 true 的：结束不了")
+    }
+
+    // 握手和记录：kit::spec 扮演宿主
+    val c = jsonObject(v["chan"])
+    fun channel(c: Map<String, Any?>): Channel? =
+        Channel.create(hx(c["p"]), c["pid"] as? String ?: "", c["sid"] as? String ?: "", c["fph"] as? String ?: "", c["fpv"] as? String ?: "")
+    val ch = c?.let { channel(it) }
+    if (c != null && ch != null) {
+        check(eq(ch.hello(hx(c["nv"])), hx(c["hello"])), "hello")
+        val bad = hx(c["reply"])
+        bad[40] = (bad[40].toInt() xor 1).toByte()
+        val probe = channel(c)!!
+        probe.hello(hx(c["nv"]))
+        check(probe.confirm(bad) == null, "宿主的证明不对：不回确认")
+        check(eq(ch.confirm(hx(c["reply"])), hx(c["confirm"])), "确认")
+        var buf = ByteArray(0)
+        for (r in jsonStrings(c["records"]) ?: emptyList()) buf += hx(r)
+        var at = 0
+        val got = ArrayList<Int>()
+        var allOK = true
+        try {
+            while (true) {
+                val rec = ch.open(buf, at) ?: break
+                at += rec.used
+                got.add(rec.data.size)
+                allOK = allOK && rec.data.contentEquals(sevens(rec.data.size))
+            }
+        } catch (e: ChannelException) {
+            allOK = false
+        }
+        val lens = jsonArray(c["lens"])?.mapNotNull { jsonInt(it)?.toInt() } ?: emptyList()
+        check(got == lens && allOK && at == buf.size, "收宿主的记录 ${got}")
+        // 一半的一条：还不够
+        val tail = hx(c["tail"])
+        check(opened(ch, tail.copyOfRange(0, minOf(20, tail.size))) == "short", "不够一条")
+        val tampered = tail.copyOf()
+        tampered[12] = (tampered[12].toInt() xor 1).toByte()
+        check(opened(ch, tampered) == "throws", "改过的记录：断开")
+        check(opened(ch, hx(jsonStrings(c["records"])?.firstOrNull())) == "throws", "重放的（序号不对）：断开")
+        check(opened(ch, tail) == "09", "接着的那一条照收")
+        out["records"] = lens.map { n -> runCatching { ch.seal(sevens(n)).hex }.getOrDefault("") }
+        check(runCatching { ch.seal(ByteArray(16385)) }.isFailure, "超长的不封")
+    }
+
+    // 开场白
+    jsonObject(v["relay"])?.let { r ->
+        val (line, expect) = relayLine(r["tid"] as? String ?: "", hx(r["tkey"]), r["cn"] as? String)
+        check(line == r["line"] as? String && expect + "\n" == r["expect"] as? String, "开场白")
+    }
+
+    // 帧
+    check(
+        Frame.make(Frame.hello, byteArrayOf(1, 0) + Frame.size(80, 24)).contentEquals(byteArrayOf(1, 0, 0, 0, 6, 1, 0, 0, 80, 0, 24)),
+        "HELLO 帧",
+    )
+    check(Frame.validSize(2, 1000) && !Frame.validSize(1, 24) && !Frame.validSize(80, 1001), "窗口大小的范围")
+
+    // 证书的公钥指纹（和 openssl 算的一样）
+    for (s in objects(v["spki"])) check(pinOf(hx(s["der"])) == s["pin"] as? String, "公钥指纹 ${s["what"] ?: ""}")
+    check(pinOf(byteArrayOf(0x30, 0x03, 0x02, 0x01, 0x01)) == null, "不是证书")
+
+    // 二维码里的链接
+    for (l in objects(v["links"])) {
+        val inv = PairInvite.parse(l["link"] as? String ?: "")
+        check(
+            inv?.server?.url == l["url"] as? String && inv?.server?.pins == jsonStrings(l["pins"]) && inv?.let { codeText(it.code) } == l["code"] as? String &&
+                inv?.machine == l["name"] as? String && inv?.team == l["team"] as? String,
+            "链接 ${l["link"] ?: ""}",
+        )
+    }
+    for (bad in jsonStrings(v["bad_links"]) ?: emptyList()) check(PairInvite.parse(bad) == null, "不认的链接 ${bad}")
+
+    // 文字的清理
+    check(clean("a\u001b[31mb\u202ec\u007f", 48) == "a[31mbc", "去掉控制字符")
+    check(clean("  一二三四五  ", 5) == "一二三", "先按码位限长、再去掉两头的空白（和 core.js 的 clean 一样）")
+    check(clean(42L, 10) == "", "不是字符串")
+
+    // 会话推来的通知（NOTIFY 帧里的 JSON）：和辅助程序的 Note::parse 一样（attach.rs 的 notes_become_terminal_notifications 用的同一条）
+    val note = Note.parse(utf8("""{"title": "a\u001b]52;c;x\u0007b", "subtitle": "\u202eevil", "body": "line1\nline2"}"""))
+    check(note == Note(title = "a]52;c;xb", subtitle = "evil", body = "line1line2"), "通知：控制字符、双向控制字符去掉")
+    check(Note.parse(utf8("""{"title": " ", "subtitle": "只有副标题", "body": 3}""")) == null, "通知：没有标题也没有正文的不算")
+    check(Note.parse(utf8("做完了")) == null && Note.parse(utf8("""["做完了"]""")) == null, "通知：不是 JSON 对象")
+    check(Note.parse(utf8("""{"body": "${"字".repeat(300)}"}"""))?.body?.length == 240, "通知：正文最多 240 个字")
+    check(Note.parse(utf8("""{"title": "做完了", "id": "0123456789abcdef"}"""))?.id == "0123456789abcdef", "通知：带着编号")
+    check(Note.parse(utf8("""{"title": "做完了", "id": "0123456789ABCDEF"}"""))?.id == "", "通知：编号不是那个样子的当没有")
+    val budget = NoteBudget(100.0)
+    check((0 until 6).map { budget.take(100.0) } == listOf(true, true, true, true, true, false), "通知的限流：一下子最多 5 条")
+    check(budget.take(103.0) && !budget.take(103.0), "通知的限流：之后每 3 秒一条")
+
+    // 推送的通知、弹出来的字（KitTests2.kt）
+    pushChecks(v)
+    // 账号的状态（KitTests2.kt）
+    statusChecks(v)
+    // 额度的通知（KitTests2.kt）
+    usageChecks(v)
+
+    // 远程启动：启动器的说明（kit::spec 封的，和辅助程序的 launch_seal 一样），这边解开、清理；LAUNCH 帧这边出（Rust 那头核对），
+    // LAUNCHED 的回话这边读
+    jsonObject(v["launch"])?.let { ln ->
+        val p = hx(ln["p"])
+        val pid = ln["pid"] as? String ?: ""
+        val sid = ln["sid"] as? String ?: ""
+        val keys = launchKeys(p)
+        val info = launchOpen(keys, pid, sid, ln["blob"])
+        val w = jsonObject(ln["want"]) ?: emptyMap()
+        val wt = objects(w["t"])
+        check(
+            info != null && info.machine == w["machine"] as? String && info.more == jsonInt(w["more"]) && info.templates.size == wt.size,
+            "启动器的说明：${info?.machine} ${info?.more} ${info?.templates?.size ?: -1} 个模板",
+        )
+        for ((t, x) in (info?.templates ?: emptyList()).zip(wt)) {
+            check(
+                t.id == x["i"] as? String && t.digest == x["h"] as? String && t.name == x["n"] as? String && t.tool == x["k"] as? String &&
+                    t.account == x["a"] as? String && t.aid == (x["aid"] as? String ?: "") && t.dir == x["d"] as? String &&
+                    t.args == x["x"] as? String && t.line == jsonBool(x["l"]),
+                "模板：${t}",
+            )
+        }
+        // 能挑的账号（3.7.10 起）：编号、工具不对的、重复的丢掉，名字清理过
+        val wa = objects(w["accounts"])
+        check(info?.accounts?.size == wa.size, "能挑的账号：${info?.accounts?.size ?: -1} 个")
+        for ((a, x) in (info?.accounts ?: emptyList()).zip(wa)) {
+            check(
+                a.id == x["i"] as? String && a.tool == x["k"] as? String && a.name == x["n"] as? String && a.aid == (x["aid"] as? String ?: ""),
+                "能挑的账号：${a}",
+            )
+        }
+        info?.templates?.firstOrNull()?.let { t0 ->
+            check(info.accountsFor(t0)?.map { it.id } == wa.filter { it["k"] as? String == t0.tool }.map { it["i"] as? String ?: "" }, "按模板的工具挑账号")
+        }
+        if (ln.containsKey("old_blob")) {
+            val o = launchOpen(keys, pid, sid, ln["old_blob"])
+            check(
+                o != null && o.accounts == null && o.templates.firstOrNull()?.let { o.accountsFor(it) } == null,
+                "旧版的 cca 的说明：没有 accounts（模板用它自己的账号，不用挑）",
+            )
+        }
+        check(launchOpen(keys, pid, sid, ln["forged"]) == null, "启动器的说明：别的密钥封的不认")
+        check(launchOpen(keys, pid, sid, ln["dir"]) == null, "启动器的说明：会话的说明不是它")
+        check(dirOpen(dirKeys(p), pid, sid, ln["blob"]) == null, "启动器的说明不是会话的说明（旧的 App 当它不存在）")
+        check(launchOpen(keys, pid, ln["other_sid"] as? String ?: "", ln["blob"]) == null, "启动器的说明：编号不对解不开")
+        jsonObject(ln["ask"])?.let { a ->
+            val id = a["t"] as? String ?: ""
+            val h = a["h"] as? String ?: ""
+            val cols = jsonInt(a["c"])?.toInt() ?: 0
+            val rows = jsonInt(a["r"])?.toInt() ?: 0
+            out["launch_frame"] = LaunchAsk.frame(id, h, cols, rows, a["l"] as? String, a["a"] as? String)?.hex ?: ""
+            out["launch_frame_plain"] = LaunchAsk.frame(id, h, cols, rows)?.hex ?: ""
+            for (bad in jsonStrings(ln["bad_lines"]) ?: emptyList()) {
+                check(LaunchAsk.frame(id, h, cols, rows, bad) == null, "开场白不能发：${bad.take(40)}")
+            }
+        }
+        for (row in objects(ln["launched"])) {
+            val payload = hx(row["payload_hex"])
+            val want: LaunchResult? = jsonObject(row["want"])?.let { x ->
+                if (jsonBool(x["ok"]) == true) {
+                    LaunchResult.Launched(x["sid"] as? String ?: "")
+                } else {
+                    LaunchResult.Refused(x["code"] as? String ?: "", x["text"] as? String ?: "")
+                }
+            }
+            val got = LaunchResult.parse(payload)
+            check(got == want, "LAUNCHED ${str(payload).take(80)}：${got}")
+        }
+    }
+    // LAUNCH 帧（不靠输入的几条）：键的先后、转义、范围，和辅助程序 launch.rs 的 Ask::parse 认的一样
+    val tid = "0123abcd"
+    val dg = "0123456789abcdef"
+    val askOK = LaunchAsk.payload(tid, dg, 80, 24)
+    check(askOK?.let { str(it) } == """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24}""", "LAUNCH 的内容")
+    check(
+        eq(LaunchAsk.frame(tid, dg, 80, 24), askOK?.let { byteArrayOf(Frame.launch.toByte()) + u32be(it.size) + it }) &&
+            Frame.launch == 0x09 && Frame.launched == 0x18,
+        "LAUNCH 帧",
+    )
+    check(
+        LaunchAsk.payload(tid, dg, 20, 300, """看 "a\b" 好""")?.let { str(it) } ==
+            """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":20,"r":300,"l":"看 \"a\\b\" 好"}""",
+        "LAUNCH 的开场白：引号、反斜杠转义，非 ASCII 原样",
+    )
+    check(listOf(19 to 24, 501 to 24, 80 to 4, 80 to 301).all { LaunchAsk.payload(tid, dg, it.first, it.second) == null }, "LAUNCH：大小不在范围里不发")
+    check(LaunchAsk.payload("0123ABCD", dg, 80, 24) == null && LaunchAsk.payload(tid, "0123456789abcde", 80, 24) == null, "LAUNCH：编号、摘要不对不发")
+    check(
+        LaunchAsk.payload(tid, dg, 80, 24, "好", "89abcdef01234567")?.let { str(it) } ==
+            """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"l":"好","a":"89abcdef01234567"}""" &&
+            LaunchAsk.payload(tid, dg, 80, 24, account = "89abcdef01234567")?.let { str(it) } ==
+            """{"v":1,"t":"0123abcd","h":"0123456789abcdef","c":80,"r":24,"a":"89abcdef01234567"}""",
+        "LAUNCH 的账号：a 放在最后（开场白后面）",
+    )
+    check(
+        listOf("89ABCDEF01234567", "89abcdef0123456", "89abcdef012345678", "", "zzzzzzzzzzzzzzzz").all { LaunchAsk.payload(tid, dg, 80, 24, account = it) == null },
+        "LAUNCH：账号的编号不是 16 个小写的十六进制字符不发",
+    )
+    check(
+        LaunchAsk.lineOK("字".repeat(500)) && !LaunchAsk.lineOK("字".repeat(501)) && !LaunchAsk.lineOK("") && !LaunchAsk.lineOK(" \u3000") &&
+            !LaunchAsk.lineOK("a\u007f") && !LaunchAsk.lineOK("a\u0085b") && LaunchAsk.lineOK("a\u2028b"),
+        "开场白：500 个字以内、不是空白、没有控制字符",
+    )
+    check(LaunchAsk.clamp(9999, 1) == (500 to 5) && LaunchAsk.clamp(3, 900) == (20 to 300), "新会话的大小夹到范围里")
+    val newSid = "ab".repeat(16)
+    check(
+        LaunchResult.parse(utf8("""{"v":1,"ok":true,"sid":"${newSid}"}""")) == LaunchResult.Launched(newSid) &&
+            LaunchResult.parse(utf8("""{"v":1,"ok":false,"code":"no_dir","text":" 文件夹\u001b没了 "}""")) == LaunchResult.Refused("no_dir", "文件夹没了") &&
+            LaunchResult.parse(utf8("""{"v":1,"ok":false,"code":"spawn"}""")) == LaunchResult.Refused("spawn", ""),
+        "LAUNCHED：起来了、没起（原因清理过）",
+    )
+    for (
+        bad in listOf(
+            """{"v":2,"ok":true,"sid":"${newSid}"}""", """{"v":1,"ok":1,"sid":"${newSid}"}""", """{"v":1,"ok":true,"sid":"${newSid.uppercase()}"}""",
+            """{"v":1,"ok":false,"code":"No-Dir"}""", """{"v":1,"ok":false,"code":"no_dir\n"}""", """{"v":1,"ok":false}""", """["ok"]""", "起来了",
+        )
+    ) {
+        check(LaunchResult.parse(utf8(bad)) == null, "LAUNCHED 不认：${bad}")
+    }
+
+    // 远程管理（Manage.kt）：只让远程管理的那一份说明（kit::spec 封的：launch 是 false、m）、两样都让的；MANAGE 帧这边出（键的先后、
+    // 转义、范围，和辅助程序 ops.rs 的 Op::parse 认的一样；真的启动器认不认在 kit::phone 的 a_phone_manages_the_host），MANAGED 这边读
+    jsonObject(v["launch"])?.let { ln ->
+        val p = hx(ln["p"])
+        val pid = ln["pid"] as? String ?: ""
+        val sid = ln["sid"] as? String ?: ""
+        val keys = launchKeys(p)
+        val full = launchOpen(keys, pid, sid, ln["blob"])
+        check(full?.canLaunch == true && full.canManage == false, "能远程启动、没让远程管理的说明：能起会话、不能管理")
+        val m = launchOpen(keys, pid, sid, ln["manage_blob"])
+        val manageOnly = m?.canLaunch == false && m.canManage
+        check(manageOnly && m?.templates?.isEmpty() == true && m.accounts?.isEmpty() == true, "只让远程管理的说明：不能起会话、能管理")
+        val both = launchOpen(keys, pid, sid, ln["both_blob"])
+        check(both?.canLaunch == true && both.canManage && both.templates.size == 1, "两样都让的说明")
+    }
+    val macc = "0011223344556677"
+    val macc2 = "8899aabbccddeeff"
+    fun mp(op: ManageOp): String? = op.payload?.let { str(it) }
+    check(mp(ManageOp.Usage(null, null)) == """{"v":1,"op":"usage"}""", "MANAGE：查用量（不说哪个）")
+    check(mp(ManageOp.Usage("codex", macc)) == """{"v":1,"op":"usage","k":"codex","a":"0011223344556677"}""", "MANAGE：查一个账号的用量")
+    check(
+        mp(ManageOp.Cost) == """{"v":1,"op":"cost"}""" && mp(ManageOp.Remote(false)) == """{"v":1,"op":"remote","on":false}""" &&
+            mp(ManageOp.Remote(true)) == """{"v":1,"op":"remote","on":true}""" &&
+            mp(ManageOp.CostLine(true)) == """{"v":1,"op":"cost_line","on":true}""" && mp(ManageOp.CostLine(false)) == """{"v":1,"op":"cost_line","on":false}""",
+        "MANAGE：统计折合金额、开关远程会话、开关状态栏里的本次金额",
+    )
+    check(
+        mp(ManageOp.CostReview("gpt-6.2-astra")) == """{"v":1,"op":"cost_review","m":"gpt-6.2-astra"}""" &&
+            mp(ManageOp.CostReview("GPT-6")) == null && mp(ManageOp.CostReview("")) == null && mp(ManageOp.CostReview("a\"b")) == null &&
+            mp(ManageOp.CostReview("-x")) == null && mp(ManageOp.CostReview("a".repeat(49))) == null,
+        "MANAGE：换自动审查的等效模型（不像模型名的不发）",
+    )
+    check(
+        mp(ManageOp.Rename(macc, " 主力 \"a\\b\"\u3000")) == """{"v":1,"op":"rename","a":"0011223344556677","n":"主力 \"a\\b\""}""",
+        "MANAGE：改别名（去掉首尾的空白、转义）",
+    )
+    check(mp(ManageOp.Rename(macc, "  ")) == """{"v":1,"op":"rename","a":"0011223344556677","n":""}""", "MANAGE：空的别名是去掉别名")
+    check(
+        mp(ManageOp.TeamAlias(macc, macc2)) == """{"v":1,"op":"team_alias","a":"0011223344556677","t":"8899aabbccddeeff"}""",
+        "MANAGE：恢复默认别名（改回哪个 Team 给的）",
+    )
+    check(
+        mp(ManageOp.TeamAliasAll(null, null)) == """{"v":1,"op":"team_alias_all"}""" &&
+            mp(ManageOp.TeamAliasAll(macc2, null)) == """{"v":1,"op":"team_alias_all","t":"8899aabbccddeeff"}""" &&
+            mp(ManageOp.TeamAliasAll(macc2, macc)) == """{"v":1,"op":"team_alias_all","t":"8899aabbccddeeff","s":"0011223344556677"}""",
+        "MANAGE：一起恢复默认别名（优先哪个 Team、同意了的那张单子）",
+    )
+    check(
+        mp(ManageOp.Reorder("claude", listOf(macc2, macc))) == """{"v":1,"op":"reorder","k":"claude","o":["8899aabbccddeeff","0011223344556677"]}""",
+        "MANAGE：排序",
+    )
+    check(
+        mp(ManageOp.Reset(macc, false)) == """{"v":1,"op":"reset","a":"0011223344556677"}""" &&
+            mp(ManageOp.Reset(macc, true)) == """{"v":1,"op":"reset","a":"0011223344556677","g":"reset_credit"}""",
+        "MANAGE：重置额度（同意了带 g）",
+    )
+    check(eq(ManageOp.Cost.frame, ManageOp.Cost.payload?.let { byteArrayOf(Frame.manage.toByte()) + u32be(it.size) + it }), "MANAGE 帧")
+    check(Frame.manage == 0x0a && Frame.managed == 0x19, "MANAGE、MANAGED 的类型")
+    val badOps = listOf(
+        ManageOp.Usage("vim", null), ManageOp.Usage(null, "ABCDEF0123456789"), ManageOp.Rename(macc, "-x"),
+        ManageOp.Rename(macc, "a\nb"), ManageOp.Rename(macc, "长".repeat(65)), ManageOp.Rename("0011", "x"),
+        ManageOp.Reorder("claude", emptyList()), ManageOp.Reorder("claude", listOf(macc, macc)), ManageOp.Reorder("vim", listOf(macc)),
+        ManageOp.Reorder("claude", List(65) { macc }), ManageOp.Reset("x", true),
+        ManageOp.TeamAlias(macc, "8899AABBCCDDEEFF"), ManageOp.TeamAlias("x", macc2),
+        ManageOp.TeamAliasAll("x", null), ManageOp.TeamAliasAll(null, "alias_reset"),
+    )
+    badOps.forEachIndexed { i, op -> check(op.payload == null, "MANAGE：工具、编号、别名、个数不对的不发（第 ${i} 个）") }
+    // 时区跟出口：开关的 MANAGE（cca tz 账号 on|off），账号的状态里的 tz（KitTests2.kt）
+    check(
+        mp(ManageOp.ExitTz(macc, true)) == """{"v":1,"op":"exit_tz","a":"0011223344556677","on":true}""" &&
+            mp(ManageOp.ExitTz(macc, false)) == """{"v":1,"op":"exit_tz","a":"0011223344556677","on":false}""" &&
+            mp(ManageOp.ExitTz("8899AABBCCDDEEFF", true)) == null && mp(ManageOp.ExitTz("x", false)) == null,
+        "MANAGE：开关时区跟出口（编号不对的不发）",
+    )
+    exitTzChecks(macc)
+    check(ManageOp.aliasOK("长".repeat(64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u007f"), "别名：64 个字以内、没有控制字符")
+    check(ManageOp.trimmed("\u3000 x \n") == "x", "别名：去掉首尾的空白")
+    check(ManageResult.parse(utf8("""{"v":1,"ok":true}""")) == ManageResult.Done(""), "MANAGED：做了")
+    check(
+        ManageResult.parse(utf8("""{"v":1,"ok":true,"text":" 2 个账号的别名改回了 Team 给的\u0007 "}""")) == ManageResult.Done("2 个账号的别名改回了 Team 给的"),
+        "MANAGED：做了，带着 cca 说的那句（清理过）",
+    )
+    check(ManageResult.parse(utf8("""{"v":1,"ok":true,"pending":true}""")) == ManageResult.Pending, "MANAGED：开始做了")
+    check(
+        ManageResult.parse(utf8("""{"v":1,"ok":false,"code":"alias_locked","text":" 别名\u001b是 Team 定的 "}""")) ==
+            ManageResult.Refused("alias_locked", "别名是 Team 定的"),
+        "MANAGED：没做（原因清理过）",
+    )
+    val consentReply =
+        """{"v":1,"ok":false,"code":"consent","item":"reset_credit","title":"重置 bob 的额度","question":"现在用掉一次重置机会吗？","detail":"还剩 2 次","text":"x"}"""
+    check(
+        ManageResult.parse(utf8(consentReply)) == ManageResult.Consent("reset_credit", "重置 bob 的额度", "现在用掉一次重置机会吗？", "还剩 2 次", ""),
+        "MANAGED：要先同意",
+    )
+    val aliasAsk =
+        """{"v":1,"ok":false,"code":"consent","item":"alias_reset","title":"恢复默认别名","question":"把这 1 个账号的别名改回 Team 给的？","detail":"要改的：…","s":"0123456789abcdef"}"""
+    check(
+        ManageResult.parse(utf8(aliasAsk)) ==
+            ManageResult.Consent("alias_reset", "恢复默认别名", "把这 1 个账号的别名改回 Team 给的？", "要改的：…", "0123456789abcdef"),
+        "MANAGED：一起恢复默认别名要先同意（带着那张单子的编号）",
+    )
+    check(
+        ManageResult.parse(utf8(aliasAsk.replace("0123456789abcdef", "0123456789ABCDEF"))) ==
+            ManageResult.Consent("alias_reset", "恢复默认别名", "把这 1 个账号的别名改回 Team 给的？", "要改的：…", ""),
+        "MANAGED：单子的编号样子不对的不要",
+    )
+    check(
+        ManageResult.parse(utf8("""{"v":1,"ok":false,"code":"consent","text":"x"}""")) == ManageResult.Refused("consent", "x"),
+        "MANAGED：要同意却没说同意什么的当作没做",
+    )
+    for (bad in listOf("""{"v":2,"ok":true}""", """{"v":1,"ok":"yes"}""", """{"v":1,"ok":false}""", """{"v":1,"ok":false,"code":"Bad"}""", "做了")) {
+        check(ManageResult.parse(utf8(bad)) == null, "MANAGED 不认：${bad}")
+    }
+
+    // 签名：Rust 那头拿 ssh-keygen -Y verify 核对
+    jsonObject(v["sign"])?.let { s ->
+        Identity.of(hx(s["raw"]))?.let { id -> out["sign"] = mapOf("pub" to id.pub, "fp" to id.fp, "sig" to id.sign(hx(s["data"]))) }
+    }
+
+    output.writeBytes(Json.bytes(out))
+
+    // 会话的先后（SessionOrder，App 的「远程会话」页拖动排的）：记着的在前、照记着的先后，没记着的接在后面、照原来的先后；排过的一组写在
+    // 最前面；最多记 limit 个（多了的从最后去掉）。和 Mac App 的 RemoteOrder 同一个规矩
+    run {
+        val o = SessionOrder(listOf("c", "a", "", "c", "b"))
+        check(o.ids == listOf("c", "a", "b"), "会话的先后：去掉重复的、空的")
+        check(o.sorted(listOf("d", "b", "e", "a")) { it } == listOf("a", "b", "d", "e"), "会话的先后：记着的照记着的先后，没记着的接在后面")
+        check(SessionOrder().sorted(listOf("d", "b", "e")) { it } == listOf("d", "b", "e"), "会话的先后：没排过的照原样")
+        o.record(listOf("b", "a"))
+        check(o.ids == listOf("b", "a", "c") && o.sorted(listOf("a", "c", "b")) { it } == listOf("b", "a", "c"), "会话的先后：排过的一组写在最前面")
+        val big = SessionOrder((0 until 500).map { it.toString() })
+        check(big.ids.size == SessionOrder.limit && big.ids.last() == (SessionOrder.limit - 1).toString(), "会话的先后：最多记 ${SessionOrder.limit} 个")
+        big.record(listOf("x"))
+        check(
+            big.ids.size == SessionOrder.limit && big.ids.first() == "x" && big.ids.last() == (SessionOrder.limit - 2).toString(),
+            "会话的先后：多了的从最后去掉",
+        )
+    }
+
+    // 按键（KitTests2.kt）
+    keyChecks()
+
+    put("通过 ${passed}，失败 ${failed}")
+    return if (failed == 0) 0 else 1
+}

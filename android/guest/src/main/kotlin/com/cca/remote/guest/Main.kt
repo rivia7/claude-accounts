@@ -1,10 +1,463 @@
-// 测试用的手机那一头（JVM 上的命令行程序，和 App 用同一份协议核心 :kit）：用法、输出和 ios/tools/ccaguest 一样（见那一份开头），
-// tests/android_kit.rs 拿它和真的服务器、真的 cca 对着测。命令从 A1 起一个个加（docs/dev/android.md「阶段」）
+// 测试用的手机那一头（JVM 上的命令行程序，和 App 编进同一份协议核心 :kit）：tests/android_kit.rs（经 kit::phone）拿它和真的服务器、
+// 真的 cca 对着测。命令、参数、输出、退出码和 ios/tools/ccaguest 一模一样（说明见那一份开头），另有一条：
+//   kit-tests 输入 输出      对照 kit::spec（不要 --store）：照 ios/Tests/KitTests 逐项核对（KitTests.kt），说「通过 N，失败 M」
+// 密钥存在目录里的文件里（只给测试用；App 里存 Android 的密钥库）。stdout、stderr 一律按 UTF-8 写，不看 locale
 package com.cca.remote.guest
 
+import com.cca.remote.kit.AccountCost
+import com.cca.remote.kit.AccountNet
+import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.CostHitBase
+import com.cca.remote.kit.CostModelRange
+import com.cca.remote.kit.CostPeriod
+import com.cca.remote.kit.CostTokens
+import com.cca.remote.kit.HostCostReview
+import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.Json
+import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
+import com.cca.remote.kit.NoteCard
+import com.cca.remote.kit.PairInvite
+import com.cca.remote.kit.Peer
+import com.cca.remote.kit.PushSetResult
+import com.cca.remote.kit.RemoteClient
+import com.cca.remote.kit.RemoteFailure
+import com.cca.remote.kit.RemoteStore
+import com.cca.remote.kit.SerialQueue
+import com.cca.remote.kit.UsageWindow
+import com.cca.remote.kit.hex
+import com.cca.remote.kit.jsonObject
+import com.cca.remote.kit.mainExecutor
+import com.cca.remote.kit.nowEpoch
+import com.cca.remote.kit.openPushed
+import com.cca.remote.kit.sha256
+import com.cca.remote.kit.utf8
+import java.io.File
+import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.PrintStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 
-fun main(args: Array<String>) {
-    System.err.println("用法：ccaguest --store 目录 --name 名字 <命令>（还没有命令，见 docs/dev/android.md「阶段」）")
-    exitProcess(2)
+/** 存在目录里：文件名和 ccaguest 的一样（secret- 加上键的 SHA-256 的前 24 个十六进制字符；peers.json） */
+class DirStore(private val dir: File) : RemoteStore {
+    private fun file(key: String) = File(dir, "secret-" + sha256(utf8(key)).hex.take(24))
+
+    override fun secret(key: String): ByteArray? = file(key).takeIf { it.isFile }?.readBytes()
+
+    override fun setSecret(key: String, value: ByteArray?) {
+        if (value != null) atomic(file(key), value) else file(key).delete()
+    }
+
+    override fun peersData(): ByteArray? = File(dir, "peers.json").takeIf { it.isFile }?.readBytes()
+
+    override fun setPeersData(data: ByteArray) = atomic(File(dir, "peers.json"), data)
+
+    /** 先写在旁边再换过去（同 Data.write(options: .atomic)） */
+    private fun atomic(f: File, data: ByteArray) {
+        val tmp = File(dir, "." + f.name + ".tmp")
+        tmp.writeBytes(data)
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+}
+
+private val out = PrintStream(FileOutputStream(FileDescriptor.out), false, Charsets.UTF_8)
+private val err = PrintStream(FileOutputStream(FileDescriptor.err), true, Charsets.UTF_8)
+
+/** stdout 的一行（finish 时才冲出去） */
+fun put(s: String) = out.print(s + "\n")
+
+/** stderr 的一行 */
+fun say(s: String) {
+    err.print(s + "\n")
+    err.flush()
+}
+
+fun finish(code: Int): Nothing {
+    out.flush()
+    exitProcess(code)
+}
+
+/** 键排好的紧凑 JSON（同 JSONSerialization 的 .sortedKeys） */
+fun jsonLine(j: Any?): String = Json.encode(j, sorted = true)
+
+/**
+ * 一个账号的折合金额：读成模型以后的样子（按周、按天的每一项是 [开始, 结束, 美分, 是不是这一项, 开始时还没有记录, 请求数,
+ * 其中没有公开价格的, 日期, [输入, 输出, 缓存读, 缓存写]]；按模型的一段是 [美分, 请求数, 其中没有公开价格的, 缓存命中率, [读缓存的, 输入的],
+ * [输入, 输出, 缓存读, 缓存写]]；设备最后是编号和它自己的那一份）
+ */
+fun costJSON(c: AccountCost?): Any? {
+    if (c == null) return null
+    fun tokens(t: CostTokens?): Any? = t?.let { listOf(it.input, it.output, it.cacheRead, it.cacheWrite) }
+    fun periods(l: List<CostPeriod>): List<List<Any?>> =
+        l.map { listOf(it.startEpoch, it.endEpoch, it.cents, it.current, it.partial, it.requests, it.unpricedRequests, it.date, tokens(it.tokens)) }
+    fun base(b: CostHitBase?): Any? = b?.let { listOf(it.read, it.input) }
+    fun range(r: CostModelRange): List<Any?> = listOf(r.cents, r.requests, r.unpricedRequests, r.cacheHit, base(r.hitBase), tokens(r.tokens))
+    val models = c.models?.map { m -> listOf(m.name, m.pricedAs, range(m.weeks), range(m.days)) }
+    return mapOf(
+        "since" to c.sinceEpoch, "weeks" to periods(c.weeks), "days" to periods(c.days), "sum" to listOf(c.weeksTotal, c.daysTotal),
+        "average" to listOf(c.averageWeek, c.averageDay), "average_n" to listOf(c.averageWeeks, c.averageDays),
+        "cache_hit" to listOf(c.cacheHitWeeks, c.cacheHitDays), "hit_base" to listOf(base(c.hitBaseWeeks), base(c.hitBaseDays)),
+        "sync" to c.sync, "missing" to c.missing, "missing_names" to c.missingNames, "unpriced_models" to c.unpricedModels,
+        "unpriced_n" to c.unpricedRequests, "models" to models,
+        "devices" to c.devices.map { d -> listOf(d.name, d.me, d.weeks, d.days, d.stale, d.syncedEpoch, d.key, costJSON(d.detail)) },
+    )
+}
+
+/** list 里一台机器放上来的账号的状态：解开、读成模型以后的样子（测试照它核对） */
+fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
+    fun win(w: UsageWindow?): Any? = w?.let { mapOf("utilization" to it.utilization, "resets_epoch" to it.resetsEpoch, "reset" to it.reset) }
+    val accounts = s.accounts.map { a ->
+        val used = a.exhausted(now).map { listOf(it.slot.raw, it.resetsEpoch) }
+        mapOf(
+            "id" to a.id, "aid" to a.aid, "tool" to a.tool, "name" to a.name, "kind" to a.kind, "login" to a.login, "plan" to a.plan, "tier" to a.tier,
+            "busy" to a.busy, "color" to a.color, "badge" to a.badge, "source" to a.usage?.source,
+            "five_hour" to win(a.usage?.fiveHour), "seven_day" to win(a.usage?.sevenDay), "weeks" to a.weeks?.weeks?.size,
+            "exhausted" to used, "app" to a.appOpen, "cli" to a.cliSessions, "since" to a.cliSince, "usd" to a.usdCents, "usd_n" to a.usdSessions,
+            "ss" to a.sessionCents, "cost" to costJSON(a.cost),
+            "net" to netJSON(a.net), "why" to mapOf("app" to a.whyApp, "cli" to a.whyCLI), "model" to a.model,
+            "team" to a.team, "outdated_login_plan" to a.usage?.outdatedLoginPlan, "port" to a.port,
+            "team_aliases" to a.teamAliases.map { mapOf("id" to it.id, "name" to it.name, "alias" to it.alias, "same" to it.same, "locked" to it.locked) },
+            "tz" to a.exitTz,
+        )
+    }
+    val cost = s.cost?.let { c ->
+        mapOf(
+            "prices_date" to c.pricesDate, "updated" to c.updatedEpoch, "scanning" to c.scanning, "unattributed" to c.unattributed, "brief" to c.brief,
+            "me" to c.me, "orphan" to costJSON(c.orphan), "orphan_name" to c.orphanName,
+            "sessions" to c.sessions.map { x ->
+                listOf(
+                    x.tool, x.account, x.dir, x.firstEpoch, x.lastEpoch, x.cents, x.requests,
+                    x.tokens?.let { listOf(it.input, it.output, it.cacheRead, it.cacheWrite) }, x.mark, x.gapCents, x.unpricedRequests,
+                    x.models.map { listOf(it.name, it.cents, it.requests, it.unpricedRequests, it.pricedAs) },
+                )
+            },
+            "sessions_left_out" to c.sessionsLeftOut,
+        )
+    }
+    val team = s.team?.let { t ->
+        mapOf(
+            "name" to t.name, "role" to t.role, "coadmin" to t.coadmin, "state" to t.state, "error" to t.error, "seq" to t.seq, "accounts" to t.accounts,
+            "device" to t.device, "host" to t.host, "joined" to t.joinedEpoch, "update" to t.update,
+        )
+    }
+    val problems = s.problems.map { mapOf("code" to it.code, "tool" to it.tool, "items" to it.items) }
+    return mapOf(
+        "machine" to s.machine, "off" to s.off, "more" to s.more, "at" to s.at, "age" to s.age, "accounts" to accounts, "weeks_left_out" to s.weeksLeftOut,
+        "cost" to cost, "cost_left_out" to s.costLeftOut, "team" to team, "cca" to s.ccaVersion, "remote" to s.remoteOn,
+        "allow" to s.allow, "problems" to problems, "update" to s.update, "manage" to s.manage,
+        "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview),
+    )
+}
+
+/** 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null） */
+fun reviewJSON(r: HostCostReview?): Any? =
+    r?.let { mapOf("model" to it.model, "as" to it.pricedAs, "default" to it.defaultModel, "choices" to it.choices.map { c -> mapOf("id" to c.id, "name" to c.name) }) }
+
+/** 一个账号的出口检测：解开、清理以后的样子，再加上 App 照它算的那几样（current、exit_bad、leak） */
+fun netJSON(n: AccountNet?): Any? {
+    if (n == null) return null
+    return mapOf(
+        "checked" to n.checked, "result" to n.result, "region" to n.region, "trust" to n.trust, "trust_label" to n.trustLabel,
+        "dns" to n.dns, "webrtc" to n.webrtc, "stale" to n.stale, "applies" to n.applies, "at" to n.checkedEpoch,
+        "launch" to n.atLaunch, "current" to (n.current != null), "exit_bad" to n.exitBad, "leak" to n.hasLeak,
+    )
+}
+
+/** list 里一台机器的启动器：解开、清理以后的样子（测试照它核对） */
+fun launcherJSON(l: HostLauncher): Map<String, Any?> {
+    val t = l.info.templates.map { x ->
+        mapOf("i" to x.id, "h" to x.digest, "n" to x.name, "k" to x.tool, "a" to x.account, "aid" to x.aid, "d" to x.dir, "x" to x.args, "l" to x.line)
+    }
+    val accounts = l.info.accounts?.map { a -> mapOf("i" to a.id, "k" to a.tool, "n" to a.name, "aid" to a.aid) }
+    return mapOf(
+        "sid" to l.sid, "online" to l.online, "busy" to l.busy, "machine" to l.info.machine, "more" to l.info.more, "t" to t, "accounts" to accounts,
+        "launch" to l.info.canLaunch, "m" to l.info.canManage,
+    )
+}
+
+/** --size 列x行（没有、不对是 80x24） */
+fun sizeArg(args: List<String>): Pair<Int, Int> {
+    val i = args.indexOf("--size")
+    if (i < 0 || i + 1 >= args.size) return 80 to 24
+    val p = args[i + 1].split("x").mapNotNull { it.toIntOrNull() }
+    return if (p.size == 2) p[0] to p[1] else 80 to 24
+}
+
+/** 参数里 k 后面的那一个 */
+fun optAfter(args: List<String>, k: String): String? = args.indexOf(k).takeIf { it >= 0 && it + 1 < args.size }?.let { args[it + 1] }
+
+fun main(argv: Array<String>) {
+    if (argv.size == 3 && argv[0] == "kit-tests") finish(kitTests(File(argv[1]), File(argv[2])))
+    val args = argv.toMutableList()
+    var store = ""
+    var name = "Android"
+    while (args.size >= 2 && args[0].startsWith("--")) {
+        if (args[0] == "--store") store = args[1] else if (args[0] == "--name") name = args[1]
+        args.removeAt(0)
+        args.removeAt(0)
+    }
+    val cmd = args.firstOrNull()
+    if (store.isEmpty() || cmd == null) {
+        say("用法：ccaguest --store 目录 [--name 名字] pair|list|attach|launch|manage|unpair|push-set|push-open …（或者 ccaguest kit-tests 输入 输出）")
+        exitProcess(64)
+    }
+    // 回调都在这条线上（同 DispatchQueue.main）
+    val main = SerialQueue("ccaguest.main")
+    mainExecutor = main
+    val client = RemoteClient(DirStore(File(store)), name)
+    fun peerOf(pid: String): Peer = client.peers().firstOrNull { it.pid == pid } ?: run {
+        put("fail no_peer")
+        finish(1)
+    }
+    when (cmd) {
+        "pair" -> {
+            val inv = if (args.size == 2) PairInvite.parse(args[1]) else null
+            if (inv == null) {
+                put("fail link")
+                finish(1)
+            }
+            try {
+                val peer = client.pair(inv)
+                put("peer ${peer.pid} ${peer.name}")
+                finish(0)
+            } catch (e: Exception) {
+                put("fail " + ((e as? RemoteFailure)?.code ?: "error"))
+                finish(1)
+            }
+        }
+        "list" -> {
+            val now = nowEpoch()
+            for (row in client.list()) {
+                val base = mapOf("pid" to row.peer.pid, "peer" to row.peer.name, "gone" to row.gone, "failure" to row.failure?.code)
+                val head = base + mapOf(
+                    "served" to row.statusServed, "status" to row.status?.let { statusJSON(it, now) }, "launcher" to row.launcher?.let { launcherJSON(it) },
+                )
+                put(jsonLine(head))
+                for (s in row.sessions) {
+                    val j = base + mapOf(
+                        "sid" to s.sid, "machine" to s.info.machine, "tool" to s.info.tool, "name" to s.info.name, "cwd" to s.info.cwd,
+                        "online" to s.online, "busy" to s.busy, "view" to s.info.viewOnly, "viewers" to s.viewers, "aid" to s.info.aid,
+                        "end" to s.info.canEnd, "topic" to s.info.topic,
+                    )
+                    put(jsonLine(j))
+                }
+            }
+            finish(0)
+        }
+        "unpair" -> {
+            if (args.size != 2) {
+                put("fail no_peer")
+                finish(1)
+            }
+            val peer = peerOf(args[1])
+            put(if (client.unpair(peer)) "unpaired" else "told-no")
+            finish(0)
+        }
+        "push-set" -> {
+            val usage = args.last() == "--usage"
+            if (usage) args.removeAt(args.size - 1)
+            if (!(args.size == 3 || (args.size == 5 && args[3] == "--only"))) {
+                put("fail usage")
+                finish(1)
+            }
+            // 同 Swift 的 split：空的几段不算（"" 是一个都不推）
+            val sids = if (args.size == 5) args[4].split(",").filter { it.isNotEmpty() } else null
+            var all = true
+            for (s in client.servers()) {
+                when (val r = client.pushSet(s, args[1], args[2], sids, if (usage) true else null)) {
+                    is PushSetResult.Ok -> put(
+                        "push ${s.url} ok" + (if (sids == null) "" else if (r.filtered) " only" else " all") +
+                            (if (usage) (if (r.usage) " usage" else " no-usage") else ""),
+                    )
+                    is PushSetResult.Failed -> {
+                        put("push ${s.url} fail ${r.failure.code}")
+                        all = false
+                    }
+                }
+            }
+            finish(if (all) 0 else 1)
+        }
+        "push-open" -> {
+            val raw = if (args.size == 2) File(args[1]).takeIf { it.isFile }?.readBytes() else null
+            val info = raw?.let { runCatching { jsonObject(Json.parse(it)) }.getOrNull() }
+            if (info == null) {
+                put("fail usage")
+                finish(1)
+            }
+            val n = openPushed(info, client.noteKeys())
+            val card = n?.let { NoteCard.of(it) }
+            if (n == null || card == null) {
+                put("fail")
+                finish(1)
+            }
+            val j = mutableMapOf<String, Any?>(
+                "pid" to n.pid, "machine" to n.machine, "id" to n.id, "sid" to n.sid, "at" to n.at, "title" to n.title,
+                "subtitle" to n.subtitle, "body" to n.body, "card" to listOf(card.title, card.subtitle, card.body), "sound" to card.sound.raw,
+            )
+            n.usage?.let { u ->
+                j["usage"] = mapOf(
+                    "event" to u.event.raw, "account" to u.account, "aid" to u.aid, "tool" to u.tool, "name" to u.name, "window" to u.slot.raw,
+                    "resets_epoch" to u.resetsEpoch,
+                )
+            }
+            put(jsonLine(j))
+            finish(0)
+        }
+        "attach" -> {
+            if (args.size < 3) {
+                put("fail no_peer")
+                finish(1)
+            }
+            val peer = peerOf(args[1])
+            val (cols, rows) = sizeArg(args)
+            val att = Attachment(client, peer, args[2], cols, rows, readOnly = "--view" in args, fresh = "--fresh" in args)
+            att.onOutput = { b ->
+                out.write(b)
+                out.flush()
+            }
+            att.onSize = { c, r -> say("size ${c} ${r}") }
+            if ("--fill" in args) att.fill(true)
+            att.onExit = { say("exit ${it}") }
+            att.onNote = { n ->
+                val j = mutableMapOf("title" to n.title, "subtitle" to n.subtitle, "body" to n.body)
+                if (n.id.isNotEmpty()) j["id"] = n.id
+                say("note " + jsonLine(j))
+            }
+            var reading = false
+            att.onState = { st ->
+                when (st) {
+                    Attachment.State.Open -> {
+                        say("state open")
+                        if (!reading) {
+                            reading = true
+                            if ("--end" in args) say(if (att.end()) "end sent" else "end not_sent")
+                            // 敲的键：stdin 读到什么送什么，读到头就断开
+                            thread(isDaemon = true, name = "ccaguest.stdin") {
+                                val input = FileInputStream(FileDescriptor.`in`)
+                                val buf = ByteArray(65536)
+                                while (true) {
+                                    val k = input.read(buf)
+                                    if (k <= 0) break
+                                    val d = buf.copyOf(k)
+                                    main.execute { att.input(d) }
+                                }
+                                main.execute { att.detach() }
+                            }
+                        }
+                    }
+                    Attachment.State.Connecting -> say("state connecting")
+                    Attachment.State.Retrying -> say("state retrying")
+                    is Attachment.State.Closed -> {
+                        say("closed ${st.why}")
+                        finish(if (st.why == "detached" || st.why == "ended") 0 else 1)
+                    }
+                }
+            }
+            main.execute { att.start() }
+            CountDownLatch(1).await()
+        }
+        "launch" -> {
+            if (args.size < 3) {
+                put("fail no_peer")
+                finish(1)
+            }
+            val peer = peerOf(args[1])
+            val (cols, rows) = sizeArg(args)
+            val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {
+                put("fail no_launcher")
+                finish(1)
+            }
+            val t = l.info.templates.firstOrNull { it.id == args[2] } ?: run {
+                put("fail no_template")
+                finish(1)
+            }
+            when (val r = client.launch(peer, l.sid, t, cols, rows, optAfter(args, "--line"), optAfter(args, "--account"))) {
+                is LaunchResult.Launched -> {
+                    put("launched ${r.sid}")
+                    finish(0)
+                }
+                is LaunchResult.Refused -> {
+                    put("refused ${r.code} ${r.text}")
+                    finish(1)
+                }
+                is LaunchResult.Failed -> {
+                    put("fail ${r.failure.code}")
+                    finish(1)
+                }
+            }
+        }
+        "manage" -> manage(client, args, ::peerOf)
+        else -> {
+            say("不认识的命令 ${cmd}")
+            exitProcess(64)
+        }
+    }
+}
+
+/**
+ * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 |
+ *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
+ *   exit_tz 编号 on|off
+ * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
+ * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
+ */
+fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): Nothing {
+    if (args.size < 3) {
+        put("fail no_peer")
+        finish(1)
+    }
+    val peer = peerOf(args[1])
+    val rest = args.drop(3)
+    val opt = { k: String -> optAfter(rest, k) }
+    val op: ManageOp? = when (args[2]) {
+        "usage" -> ManageOp.Usage(opt("--tool"), opt("--account"))
+        "cost" -> ManageOp.Cost
+        "remote" -> rest.firstOrNull()?.let { ManageOp.Remote(it == "on") }
+        "cost_line" -> rest.firstOrNull()?.let { ManageOp.CostLine(it == "on") }
+        "cost_review" -> rest.firstOrNull()?.let { ManageOp.CostReview(it) }
+        "rename" -> if (rest.size >= 2) ManageOp.Rename(rest[0], rest[1]) else null
+        "team_alias" -> if (rest.size >= 2) ManageOp.TeamAlias(rest[0], rest[1]) else null
+        "team_alias_all" -> ManageOp.TeamAliasAll(opt("--team"), opt("--scope"))
+        "reorder" -> if (rest.size >= 2) ManageOp.Reorder(rest[0], rest.drop(1)) else null
+        "reset" -> rest.firstOrNull()?.let { ManageOp.Reset(it, "--granted" in rest) }
+        "exit_tz" -> if (rest.size >= 2 && rest[1] in listOf("on", "off")) ManageOp.ExitTz(rest[0], rest[1] == "on") else null
+        else -> null
+    }
+    if (op == null) {
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz …")
+        exitProcess(64)
+    }
+    val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {
+        put("fail no_launcher")
+        finish(1)
+    }
+    when (val r = client.manage(peer, l.sid, op)) {
+        is ManageResult.Done -> {
+            put(if (r.text.isEmpty()) "done" else "done ${r.text}")
+            finish(0)
+        }
+        ManageResult.Pending -> {
+            put("pending")
+            finish(0)
+        }
+        is ManageResult.Consent -> {
+            put("consent ${r.item}\t${r.title}\t${r.question}\t${r.detail}" + (if (r.scope.isEmpty()) "" else "\t${r.scope}"))
+            finish(2)
+        }
+        is ManageResult.Refused -> {
+            put("refused ${r.code} ${r.text}")
+            finish(1)
+        }
+        is ManageResult.Failed -> {
+            put("fail ${r.failure.code}")
+            finish(1)
+        }
+    }
 }

@@ -214,8 +214,8 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 ## 线上的格式
 
 见 server/README.md「启动器」：说明的密钥 `Kl = HMAC(P, "cca-remote/v1/launch")`、标签 `cca-remote-launch`（会话的说明的密钥解不开它：旧的 App 当它不存在），
-帧 LAUNCH `0x09`（那一头 → 启动器）、LAUNCHED `0x18`（启动器 → 那一头），远程管理的 MANAGE `0x0a`、MANAGED `0x19`。四份实现里有三份要认它：辅助程序（`crypto.rs` 的 `launch_seal` / `launch_open`、`template.rs` 的 `launch_doc`、
-`launch.rs` 的 `Ask`；那一头是 `far.rs` 的 `launcher_of`、`start.rs`）、`tests/kit/spec.rs`、CcaRemoteKit 的 `Launch.swift`；网页端（`server/web/core.js`）不做远程启动。
+帧 LAUNCH `0x09`（那一头 → 启动器）、LAUNCHED `0x18`（启动器 → 那一头），远程管理的 MANAGE `0x0a`、MANAGED `0x19`。五份实现里有四份要认它：辅助程序（`crypto.rs` 的 `launch_seal` / `launch_open`、`template.rs` 的 `launch_doc`、
+`launch.rs` 的 `Ask`；那一头是 `far.rs` 的 `launcher_of`、`start.rs`）、`tests/kit/spec.rs`、CcaRemoteKit 的 `Launch.swift`、`Manage.swift`，Android 的 `android/kit` 里同名的 `Launch.kt`、`Manage.kt`；网页端（`server/web/core.js`）不做远程启动。
 
 ## 手机、界面 App
 
