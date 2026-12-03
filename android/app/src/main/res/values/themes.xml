@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 窗口的底色：Compose 画出来以前那一下也是这个颜色（深色的在 values-night） -->
+<resources>
+    <style name="Theme.Cca" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>

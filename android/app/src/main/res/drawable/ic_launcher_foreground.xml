@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动器图标的前景：cca 的字形（一根粗圆的线分成三支），照 server/web/logo.svg 原样抄的路径和渐变（macos/Sources/CcaApp/LogoGlyph.swift 是原本），缩放 0.42 放进自适应图标中间看得见的那块 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.42" android:scaleY="0.42" android:translateX="33.42" android:translateY="33">
+        <path android:pathData="M38 50C62 50 62 50.01 86 50.01" android:strokeWidth="15" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="38" android:startY="50" android:endX="86" android:endY="50">
+                    <item android:offset="0.3" android:color="#FF3B7BFF" />
+                    <item android:offset="0.65" android:color="#FF22A3E6" />
+                    <item android:offset="1" android:color="#FF14B8A6" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M38 50C60 50 60 17 82 17" android:strokeWidth="15" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="38" android:startY="50" android:endX="82" android:endY="17">
+                    <item android:offset="0.3" android:color="#FF3B7BFF" />
+                    <item android:offset="0.65" android:color="#FF7C5CFF" />
+                    <item android:offset="1" android:color="#FFEC4C8C" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M38 50C60 50 60 83 82 83" android:strokeWidth="15" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="38" android:startY="50" android:endX="82" android:endY="83">
+                    <item android:offset="0.28" android:color="#FF3B7BFF" />
+                    <item android:offset="0.52" android:color="#FF7C5CFF" />
+                    <item android:offset="0.76" android:color="#FFEC4C8C" />
+                    <item android:offset="1" android:color="#FFF5A524" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M12 50H38" android:strokeColor="#FF3B7BFF" android:strokeWidth="15" android:strokeLineCap="round" />
+    </group>
+</vector>

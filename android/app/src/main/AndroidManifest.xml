@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 要的权限、对外开放的界面都写在 tests/android_kit.rs 的表里，说清楚为什么（加一项两边一起加） -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 不备份、换机不迁移（data_extraction_rules.xml）：配对的密钥在 Android 的密钥库里，带不到别的机器上；不走明文的 HTTP -->
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.Cca"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

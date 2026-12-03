@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主题图标（Android 13 起照壁纸的颜色画）：同一个字形，只要形状，颜色由系统上 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.42" android:scaleY="0.42" android:translateX="33.42" android:translateY="33">
+        <path android:pathData="M38 50C62 50 62 50.01 86 50.01" android:strokeColor="#FFFFFFFF" android:strokeWidth="15" android:strokeLineCap="round" />
+        <path android:pathData="M38 50C60 50 60 17 82 17" android:strokeColor="#FFFFFFFF" android:strokeWidth="15" android:strokeLineCap="round" />
+        <path android:pathData="M38 50C60 50 60 83 82 83" android:strokeColor="#FFFFFFFF" android:strokeWidth="15" android:strokeLineCap="round" />
+        <path android:pathData="M12 50H38" android:strokeColor="#FFFFFFFF" android:strokeWidth="15" android:strokeLineCap="round" />
+    </group>
+</vector>

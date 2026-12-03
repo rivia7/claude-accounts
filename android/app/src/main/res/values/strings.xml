@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 桌面上的名字：和 iPhone 的一样 -->
+    <string name="app_name">cca</string>
+</resources>

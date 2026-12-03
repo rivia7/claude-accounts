@@ -2,6 +2,7 @@
 //! 在这里加一行 `mod`、在表里加一项。怎么写用例、怎么跑、有哪些开关，见 kit::harness 开头的说明。
 
 mod acme;
+mod android_kit;
 mod client_updates;
 mod cost_view;
 mod device_identity;
@@ -61,6 +62,7 @@ fn main() {
             web_relay::MODULE,
             push_gateway::MODULE,
             ios_kit::MODULE,
+            android_kit::MODULE,
             isolation_chrome_native::MODULE,
         ],
     );

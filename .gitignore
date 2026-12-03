@@ -9,3 +9,15 @@ ios/build/
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 /.env
+# Android 版（android/）：编出来的、本机的；签名用的钥匙、编出来的包一律不进仓库（钥匙只在维护者的 Mac 上，docs/dev/android.md「签名」）
+android/build/
+android/*/build/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+*.apk
+*.aab
+*.idsig
+*.jks
+*.keystore
+*.pk8

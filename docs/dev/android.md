@@ -1,0 +1,137 @@
+# Android App（`android/`）
+
+iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上的访客（server/README.md「手机（访客）」），接入电脑上开着的远程会话、看配对的电脑放上来的账号。
+维护者 2026-12-03 定的：做到和 iPhone App 一样，一个阶段一个阶段做，各自测好、各自提交；做齐以后加进根目录 CLAUDE.md「几端一起做」，以后的新功能四端一起做。
+
+## 阶段
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| A0 | 测试机上的编译环境（Docker）、`android/box.sh`、Gradle 的三个模块（`:kit` 先有 `Bytes.kt`，App 只有一页）、这台 Mac 上的静态检查 `tests/android_kit.rs`、这份文档 | 做完了（2026-12-03）：测试机上编过、单元测试过了、两台模拟器里截图看过 |
+| A1 | 协议核心 `:kit`（和 CcaRemoteKit 一个文件对一个文件）、测试用的手机 `:guest`（`ccaguest`）；对着 `kit::spec` 核对，和真的服务器、真的 cca 端到端（在测试机上） | |
+| A2 | 服务器直接把通知交给 Android（不经 Google）：`push_set` 的 `env: direct`、取票的 `push_listen`、数据端口的 `listen`、每台手机一个信箱；服务器的级别 3 → 4（`SERVER_NEED` 还是 3）。Team 的服务器重新部署另外问 | |
+| A3 | App 的骨架：存储（Android 的密钥库）、扫码配对、会话列表 | |
+| A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | |
+| A5 | 签名、发布（GitHub Release 上的 `cca-android.apk`）、有新版本时提示 | |
+| A6 | 账号的几页：总览、用量统计、折合金额、共享与同步 | |
+| A7 | 远程启动、远程管理 | |
+| A8 | 推送的客户端：前台服务一直连着每台配对的 Team 服务器 | |
+| A9 | 平板的排法、键盘快捷键 | |
+| A10 | 小组件 | |
+| A11 | 新手引导、演示模式、「更新了什么」 | |
+| A12 | 切到后台再回来这些；和 iPhone 逐项对照，然后加进「几端一起做」 | |
+
+定下来的（维护者 2026-12-03，别重新讨论）：
+- 范围：做到和 iPhone App 一样（不只是远程会话），分阶段
+- 推送：不用 Google 的 FCM，也不接各家手机厂商的推送。App 在前台服务里一直连着配对的 Team 服务器，服务器把封好的通知直接交给它（国内的手机大多没有 Google 服务，推送网关也在国内）。要改服务器、升服务器的级别；重新部署每次先问
+- 分发：签好名的 `cca-android.apk` 放在 cca 的 GitHub Release 上（名字固定，配对页、README 给同一个链接）；签名的钥匙只在维护者的 Mac 上，不进仓库，另外备份（丢了的话用户要卸载重装）
+- 维护者有 Android 手机；装到真机上每次先问
+- 编译环境在测试机的 Docker 里（维护者提的），这台 Mac 上什么都不装
+
+Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（Android 8.0）；包名 `com.cca.remote`（和 iPhone 的一样）；界面只有中文；
+终端用网页端那一份 xterm.js 5.5.0，在关得很严的 WebView 里只管画；协议核心是第五份独立实现（纯 Kotlin，不碰 `android.*`）。
+
+## 依赖
+
+维护者同意的名单（2026-12-03）。都写在 `android/gradle/libs.versions.toml`，只写已经用到的；名单以外的先问：
+- AndroidX：core、activity-compose、lifecycle、navigation-compose、Compose（BOM）、webkit、glance（小组件，带着 WorkManager）、CameraX（扫码的取景）
+- BouncyCastle（`bcprov-jdk18on`，MIT）：Ed25519、X25519（Android 13 以前系统里没有）
+- ZXing core（Apache-2.0）：认二维码（不用 Google 的 ML Kit）
+- kotlinx-coroutines（Apache-2.0）
+- JUnit 4：只在测试机上跑的单元测试
+
+Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着用到的每个文件的 SHA-256，对不上就不编。换了版本跑 `bash android/box.sh deps` 重新生成，看一眼 git diff 里新加的是不是该加的；
+`tests/android_kit.rs` 的 `verified` 查 `libs.versions.toml` 里的都在里面。只从 Google（只问它自己的那几个组）和 Maven Central 拿。
+
+## 环境
+
+这台 Mac 上不装 JDK、Android SDK、Gradle（也不用 Gradle 的 wrapper）：都在一台 Linux 测试机的 Docker 里，`android/box.sh` 从 Mac 上经 ssh 指挥它。
+测试机要能用 docker、有 KVM（`/dev/kvm`：模拟器要），连得上 Google、Maven Central、Docker Hub。
+
+测试机的地址、钥匙不进仓库（仓库是公开的）：`CCA_ANDROID_BOX=root@192.0.2.10`（连哪台）、`CCA_ANDROID_SSH_KEY=~/.ssh/某把钥匙`（可以不设，照 ssh 自己的配置）。
+放在环境变量里，或者主检出根目录的 `.env`（`.gitignore` 里有它）：box.sh 只认这两行、只取值，不当脚本执行。
+
+命令（`bash android/box.sh 命令`，用法也写在脚本开头）：
+- `test`：build，再 shots
+- `build [任务…]`：把 `android/` 和 `cca`（App 的版本号取它的 `VERSION`）打包送过去、编；默认 `:kit:test :guest:installDist :app:assembleDebug`，说单元测试过了几个。没编过时打出 Kotlin 的报错和日志的最后几十行
+- `shots [api37|api26…]`：开模拟器、装上调试版、截图，拿回 `android/build/shots/`：api37 浅色、深色、系统画的启动器图标（「应用信息」页），api26 浅色。状态栏是演示模式（9:41、信号电量满），动画关掉
+- `gradle 参数…`：跑一次 gradle（看依赖树、单跑一个任务）
+- `deps`：重新生成依赖的校验和，拿回仓库
+- `image`：照 Dockerfile 建镜像（名字是 Dockerfile 的 SHA-256 前 12 位：改了它就是新镜像，以前的删掉）。头一次十分钟上下，日志在测试机的 `logs/`
+- `status`、`clean`：测试机上属于这里的东西、全删掉
+
+测试机上只动这几样（不装宿主的包、不改 crontab、不 `docker image prune`），一次只跑一个 box.sh（`flock`）：
+
+| 东西 | 是什么 |
+|---|---|
+| `/srv/cca-android/` | `box.sh`（每次送过去的那一份）、`in/`（这次送来的源码）、`src/`（编的地方：照 `in/` 同步，编出来的留着下次用）、`out/`（拿回 Mac 的）、`logs/` |
+| 镜像 `cca-android:<摘要>` | `android/docker/Dockerfile`：JDK 21、Android SDK、模拟器和两个系统镜像、Gradle，8 GB 多 |
+| 卷 `cca-android-gradle` | Gradle 的缓存（下载的依赖、编译的缓存） |
+| 卷 `cca-android-avd` | 模拟器的设备 api37、api26；调试版签名的钥匙（`ANDROID_USER_HOME`：每次编都用这一把，`adb install -r` 才装得上） |
+| 容器 `cca-android-emu` | 截图时开的模拟器，截完就关 |
+
+编的时候每次一个临时容器（`--rm`，最多 32 个核、32 GB），不留 Gradle 的守护进程，热的时候编一次二十几秒。
+
+### 版本
+
+| 什么 | 版本 | 在哪 |
+|---|---|---|
+| JDK | Temurin 21（Ubuntu 24.04），按摘要钉住 | Dockerfile 的 `FROM` |
+| Android 命令行工具 | 22.0（`commandlinetools-linux-15859902`） | Dockerfile，SHA-256 |
+| Gradle | 9.9.3 | Dockerfile，SHA-256 |
+| SDK | platform 37.2、build-tools 36.0.0 | Dockerfile |
+| 模拟器、platform-tools、系统镜像 | 建镜像时最新的（sdkmanager 不让挑版本，装了什么记在镜像里的 `/opt/android-sdk/installed.txt`）；系统镜像 Android 17（API 37）、Android 8.0（API 26），AOSP 的、不带 Google 服务 | Dockerfile |
+| Android 的 Gradle 插件、Kotlin | 9.5.3、2.5.0 | `gradle/libs.versions.toml` |
+| Compose BOM、activity | 2026.12.00、1.13.0 | 同上 |
+| BouncyCastle、JUnit | 1.87、4.13.2 | 同上 |
+
+换版本：改 Dockerfile 或 `libs.versions.toml`，跑 `bash android/box.sh deps`（依赖）和 `bash android/box.sh test`，改这张表。
+
+### 坑（2026-12-03 搭环境时碰到的）
+- 命令行工具 23.0 起 `sdkmanager` 换成了「Android CLI」：运行时从 Google 下载它自己的程序（不钉版本），默认把用到的命令报给 Google。所以钉在 22.0（还是 Java 写的那一个）；模拟器带 `-no-metrics -crash-report-mode never`
+- Compose BOM 2026.12.00 要 compileSdk 37.1 以上：`compileSdk { version = release(37) { minorApiLevel = 2 } }`。Android 的 Gradle 插件 9.5 默认用 build-tools 36.0.0，缺了会在临时容器里自己下（下了也留不下）：`gradle.properties` 里 `android.builder.sdkDownload=false`，要的都装在镜像里
+- 模拟器只照 `ANDROID_AVD_HOME`、`ANDROID_EMULATOR_HOME` 找设备（不看 `ANDROID_USER_HOME`）。硬删开着模拟器的容器会在设备目录里留下 `*.lock`，下次一开就退出：开之前删锁、`-read-only`（每次都是刚装好的样子），关的时候 `adb emu kill`
+- 冷启动：API 37 二十几秒，API 26 十秒上下
+- API 26 的 AOSP 镜像带的 WebView 是 58；xterm.js 5.5.0 用了 `?.`、`??`，要 Chromium 80 以上：终端只在 API 37 上测，App 运行时查 WebView 的版本（太旧时只是终端用不了，别的照用；真的手机上 WebView 随应用商店更新）
+- targetSdk 35 起系统强制内容画到状态栏、导航栏底下（edge-to-edge）：每一页自己让开（`safeDrawingPadding`）
+
+## 结构
+
+```
+android/
+  box.sh                     测试机上编、测（上面「环境」）
+  docker/Dockerfile          编译环境
+  settings.gradle.kts        三个模块；从哪些仓库拿
+  gradle/libs.versions.toml  依赖的版本；verification-metadata.xml：它们的 SHA-256
+  kit/                       协议核心：纯 JVM 的 Kotlin，不碰 android.*
+  guest/                     测试用的手机那一头 ccaguest
+  app/                       界面（Jetpack Compose）
+```
+
+- `:kit` 是配对、握手、记录、帧的第五份实现（辅助程序、`tests/kit/spec.rs`、`server/web/core.js`、`ios/CcaRemoteKit`）：格式改了五处一起改（`.claude/rules/remote.md`）。
+  一个 Swift 文件对一个 Kotlin 文件、名字一样（`Bytes.swift` ↔ `Bytes.kt`），行为照 Swift 的（像 `unb64` 不收没补齐的，Java 自己的解码收）；Swift 的单元测试（`ios/Tests/KitTests`）照搬成 JUnit
+- `:guest` 是 `ccaguest`：用法、输出和 `ios/tools/ccaguest` 一样，`tests/android_kit.rs` 的端到端用例拿它当手机（A1 起）
+- 包名、App 的编号都是 `com.cca.remote`；桌面上的名字是 cca（和 iPhone 的一样）
+
+### 版本号
+`versionName` 就是 `cca` 的 `VERSION`（App 的编译脚本读仓库根 `cca` 里的那一行）。`versionCode` 照它算：主 × 10⁸ + 次 × 10⁶ + 修订 × 10⁴ + 测试版的号（正式版是 999）× 10 + 私有版的编号，
+先后和 `ver_gt` 一样（测试版排在同一版的正式版前面，私有版 X.Y.Z.1 排在 X.Y.Z 后面）。次、修订号到 99，测试版的号到 998，私有版的编号到 9：超出了编译就报错（到时候换算法，只能往大里换：Android 不让 versionCode 往回走）。
+
+### 存的东西、权限
+- 不备份、换机不迁移：`allowBackup="false"`；Android 12 起这一句只关了云备份，换机时设备之间的迁移另由 `data_extraction_rules.xml` 一个不留。配对的密钥在 Android 的密钥库里，本来也带不到别的机器上
+- 不走明文的 HTTP（`usesCleartextTraffic="false"`）
+- 要的权限、对外开放的界面写在 `tests/android_kit.rs` 的 `PERMISSIONS`、`EXPORTED`，说清楚为什么（装的时候、系统设置里用户看得到）。现在一个权限都不要
+
+### 图标
+自适应图标（Android 8.0 起都是）：底是白、往下一点点灰（`ic_launcher_background.xml`，和 `macos/tools/make-icon` 画的一样）；前景是照 `server/web/logo.svg` 原样抄的字形，缩到 0.42 放在中间
+（看得见的那块里字形的宽占一半多，和 iPhone、网页端的图标一样）；Android 13 起的主题图标用同一个字形的单色那一份。`tests/android_kit.rs` 的 `same_logo` 查它们和 logo.svg 一样。
+
+## 测试
+- 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标
+- 测试机：`bash android/box.sh test`，编、`:kit` 的单元测试（JUnit）、模拟器里截图。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
+- 端到端（A1 起）：`tests/android_kit.rs` 里加用例，在测试机的容器里跑（suite 在 Mac 上编成 Linux 的程序送过去，`ccaguest` 是测试机上编的）
+
+## 签名和发布（A5，还没做）
+打算这样：APK 在测试机上编成不签名的；签名在测试机上一个不联网（`--network none`）、用完就删（`--rm`）的临时容器里做，钥匙经 ssh 的标准输入送进容器的内存盘（不落测试机的盘），
+`apksigner` 签好，再开一个容器核对签名，证书的摘要写在这里。钥匙在维护者 Mac 的 `~/.ssh` 里（权限 600），另有离线的备份。
+放不放进 `release.sh`、Google 的开发者验证（2027 年起在各国推行：没验证过的开发者的 App 在带 Google 服务的手机上装不了）到时候问维护者。

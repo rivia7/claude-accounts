@@ -1,0 +1,24 @@
+# 依赖都写在这里（docs/dev/android.md「依赖」）：只用维护者同意过的那几家，加新的先问。只写用到的；
+# 换了版本跑 bash android/box.sh deps 重新生成 verification-metadata.xml（tests/android_kit.rs 查两边对得上）
+
+[versions]
+agp = "9.5.3"
+kotlin = "2.5.0"
+bouncycastle = "1.87"
+junit = "4.13.2"
+compose-bom = "2026.12.00"
+activity = "1.13.0"
+
+[libraries]
+bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
+junit = { module = "junit:junit", version.ref = "junit" }
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
