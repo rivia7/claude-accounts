@@ -1,23 +1,32 @@
 package com.cca.remote.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -25,17 +34,19 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -45,19 +56,27 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
+import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
+import com.cca.remote.model.LaunchTarget
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * 会话列表（iPhone 的 SessionsView）：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话。看得见时 15 秒查一次，
- * 下拉也查。「排序」：拖动右边的把手调整会话的先后，不点它也能长按一行拖（读屏用这一行的「上移」「下移」）
+ * 下拉也查。「排序」：拖动右边的把手调整会话的先后，不点它也能长按一行拖（读屏用这一行的「上移」「下移」）。那台电脑让这台手机远程启动、
+ * 远程管理时，组里有「新建会话」「打开远程会话」，电脑的名字右边是「⋯」
  */
 @Composable
 fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
@@ -88,7 +107,11 @@ fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
         state.appUpdateBanner?.let { v -> pageItem("app-update") { Box(Modifier.padding(bottom = 4.dp)) { AppUpdateBanner(model, v) } } }
         for (p in state.peers) {
             pageItem("h " + p.pid) {
-                MachineTitle(p, Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp), viewOnly = state.listing(p)?.status?.allow == "view")
+                // 那台电脑让这台手机远程管理时右边是「⋯」（刷新用量、统计折合金额、恢复默认别名、开关远程会话和状态栏里的本次金额）
+                Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MachineTitle(p, Modifier.weight(1f), viewOnly = state.listing(p)?.status?.allow == "view")
+                    if (state.manageable(p)) Box(Modifier.headerSlot()) { MachineMenu(model, state, p) }
+                }
             }
             pageItem("g " + p.pid) { Machine(model, state, p, now) }
         }
@@ -106,48 +129,107 @@ fun rememberNow(key: Any?): State<Double> =
         }
     }
 
-/** 一台电脑下面的那一组：还没查到、对方取消了配对、没问到、不让接入、没有会话，或者它的会话 */
+/**
+ * 一台电脑下面的那一组：还没查到、对方取消了配对、没问到、不让接入、没有会话，或者它的会话；那台电脑让这台手机远程启动时下面是「新建会话」，
+ * 「远程会话」的开关关着、让这台手机远程管理时再下面是「打开远程会话」。左滑一行露出的「结束」不出这一组的圆角
+ */
 @Composable
 private fun Machine(model: AppModel, state: AppState, p: Peer, now: Double) {
     val l = state.listing(p)
     val failure = l?.failure
-    Group {
+    Group(Modifier.clip(RoundedCornerShape(12.dp))) {
         when {
             l == null -> Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Spinner()
                 Text("正在查询…", style = Type.callout, color = palette.secondary)
             }
             l.gone -> {
-                Note(Glyph.Info, palette.secondary, "对方已取消配对，需要重新配对才能继续使用。")
+                IconNote(Glyph.Info, "对方已取消配对，需要重新配对才能继续使用。")
                 RowDivider()
                 ActionRow("移除", onClick = { model.unpair(p) }, color = palette.red)
             }
-            failure != null -> Note(Glyph.Warning, palette.orange, Texts.listFailure(failure.code), textColor = palette.orange)
+            failure != null -> IconNote(Glyph.Warning, Texts.listFailure(failure.code), palette.orange)
             // 那台电脑改成了不让这台手机接入
-            l.status?.off == true && l.sessions.isEmpty() -> Note(Glyph.NoSign, palette.secondary, "电脑已不允许这台手机接入。")
-            l.sessions.isEmpty() ->
-                Text(
-                    Texts.noSessions(launch = false, remoteOff = l.status?.remoteOn == false),
-                    style = Type.callout,
-                    color = palette.secondary,
-                    modifier = Modifier.padding(16.dp),
-                )
-            else -> SessionRows(model, state, p, l, now)
+            l.status?.off == true && l.sessions.isEmpty() -> IconNote(Glyph.NoSign, "电脑已不允许这台手机接入。")
+            else -> {
+                val launcher = state.launcher(p)
+                val manageable = state.manageable(p)
+                val remoteOff = l.status?.remoteOn == false
+                if (l.sessions.isEmpty()) {
+                    Text(
+                        Texts.noSessions(launch = launcher != null, remoteOff = remoteOff, manage = manageable),
+                        style = Type.callout,
+                        color = palette.secondary,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    SessionRows(model, state, p, l, now)
+                }
+                if (launcher != null) {
+                    RowDivider()
+                    LaunchRow(model, p, launcher)
+                }
+                // 「远程会话」的开关关着、电脑让这台手机远程管理：在这里就能请它打开（终端里启动的会话才接得上）
+                if (remoteOff && manageable) {
+                    RowDivider()
+                    OpenRemoteRow(model, state, p)
+                }
+            }
         }
     }
 }
 
+/**
+ * 「新建会话」：那台电脑让这台手机远程启动会话时才有（它的启动器在服务器上登记着），点了打开挑模板的那一页。启动器不在线、电脑上还没有模板时
+ * 点不了（和 Mac App 一样），右边说为什么
+ */
 @Composable
-private fun Note(glyph: Glyph, tint: androidx.compose.ui.graphics.Color, text: String, textColor: androidx.compose.ui.graphics.Color = palette.secondary) {
-    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        GlyphIcon(glyph, tint = tint, size = 18.dp, modifier = Modifier.padding(top = 1.dp))
-        Text(text, style = Type.callout, color = textColor)
+private fun LaunchRow(model: AppModel, p: Peer, launcher: HostLauncher) {
+    val usable = launcher.usable && launcher.info.templates.isNotEmpty()
+    val hint = when {
+        !launcher.usable -> if (launcher.busy) "电脑没有回应（可能已休眠）" else "电脑暂时没有连接服务器"
+        usable -> "选择一个模板，在电脑上启动新会话"
+        else -> "电脑上还没有模板"
+    }
+    ActionRow(
+        "新建会话",
+        onClick = { model.openLaunch(LaunchTarget(p)) },
+        glyph = Glyph.Plus,
+        color = if (usable) palette.accent else palette.secondary,
+        enabled = usable,
+        hint = hint,
+    ) {
+        if (!launcher.usable) {
+            Text(if (launcher.busy) "无响应" else "离线", style = Type.caption, color = palette.secondary)
+        } else if (launcher.info.templates.isEmpty()) {
+            Text("暂无模板", style = Type.caption, color = palette.secondary)
+        }
+    }
+}
+
+/** 「打开远程会话」：请电脑打开「远程会话」的开关；请不了时灰着，右边说为什么（正在打开时不说） */
+@Composable
+private fun OpenRemoteRow(model: AppModel, state: AppState, p: Peer) {
+    val blocked = state.manageBlocked(p)
+    val running = state.managingOp(p)
+    ActionRow(
+        if (running == ManageOp.Remote(true)) "正在打开远程会话…" else "打开远程会话",
+        onClick = { model.manage(ManageOp.Remote(true), p) },
+        glyph = Glyph.Play,
+        color = if (blocked == null) palette.accent else palette.secondary,
+        enabled = blocked == null,
+        hint = blocked ?: "请电脑打开「远程会话」：之后在终端里启动的会话可以接入",
+    ) {
+        if (blocked != null && running == null) {
+            Text(blocked, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        }
     }
 }
 
 /**
  * 一台电脑的会话，照这台手机记着的先后。拖动调整先后，只在这一组里挪：排序时拖右边的把手，不点「排序」也能长按一行拖（和 iPhone 一样）；
- * 读屏用这一行的「上移」「下移」。拖的时候照开始拖时的那一份排（列表刷新了也不打断），放手时交给 AppModel.moveSessions（对上现在的列表、整组记下来）
+ * 读屏用这一行的「上移」「下移」。拖的时候照开始拖时的那一份排（列表刷新了也不打断），放手时交给 AppModel.moveSessions（对上现在的列表、整组记下来）。
+ * 长按了没挪就放手：弹出这一行的菜单（iPhone 长按弹出的那几项）
  */
 @Composable
 private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListing, now: Double) {
@@ -156,52 +238,49 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
     val byId = sorted.associateBy { it.sid }
     // 这几样只建一次：手势（pointerInput）不跟着重组换新，读的写的要一直是同一份
     var order by remember { mutableStateOf(ids) }
-    var dragging by remember { mutableStateOf<String?>(null) }
-    var offset by remember { mutableFloatStateOf(0f) }
-    val heights = remember { HashMap<String, Int>() }
+    val drag = remember { DragOrder<String>() }
+    // 长按以后离按下的地方最远到过多远（没过手指的抖动范围就放手：弹出菜单；按住时指尖来回的抖动不累加）、菜单开在哪一行
+    var away by remember { mutableStateOf(Offset.Zero) }
+    var travel by remember { mutableFloatStateOf(0f) }
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    val slop = LocalViewConfiguration.current.touchSlop
     val latestIds by rememberUpdatedState(ids)
     val latestListing by rememberUpdatedState(l)
+    val latestById by rememberUpdatedState(byId)
     val haptic = LocalHapticFeedback.current
-    val shown = if (dragging != null) order else ids
+    val shown = if (drag.dragging != null) order else ids
 
     fun start(sid: String) {
         order = latestIds
-        dragging = sid
-        offset = 0f
+        drag.start(sid)
+        away = Offset.Zero
+        travel = 0f
     }
 
-    // 挪过相邻那一行的一半就和它换位置
-    fun drag(sid: String, dy: Float) {
-        offset += dy
-        val at = order.indexOf(sid)
-        if (offset > 0 && at in 0 until order.lastIndex) {
-            val h = heights[order[at + 1]] ?: 0
-            if (h > 0 && offset > h / 2f) {
-                order = moved(order, at, at + 1)
-                offset -= h
-            }
-        } else if (offset < 0 && at > 0) {
-            val h = heights[order[at - 1]] ?: 0
-            if (h > 0 && -offset > h / 2f) {
-                order = moved(order, at, at - 1)
-                offset += h
-            }
-        }
+    fun move(amount: Offset) {
+        away += amount
+        travel = maxOf(travel, away.getDistance())
+        order = drag.drag(order, amount.y) { it }
     }
 
-    fun end() {
-        if (dragging == null) return
+    // released：放手了（不是被打断）；menu：长按拖的（不是排序时拖把手）
+    fun end(released: Boolean, menu: Boolean) {
+        val sid = drag.dragging ?: return
         val next = order
-        dragging = null
-        offset = 0f
-        model.moveSessions(latestListing, next)
+        val still = travel < slop
+        drag.stop()
+        if (still) {
+            if (released && menu && latestById[sid]?.attachable == true) menuFor = sid
+        } else {
+            model.moveSessions(latestListing, next)
+        }
     }
 
     // 读屏的「上移」「下移」：照现在的列表挪一格
     fun step(sid: String, by: Int): Boolean {
         val at = latestIds.indexOf(sid)
         if (at < 0 || at + by !in latestIds.indices) return false
-        model.moveSessions(latestListing, moved(latestIds, at, at + by))
+        model.moveSessions(latestListing, latestIds.moved(at, at + by))
         return true
     }
 
@@ -209,22 +288,16 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
         shown.forEachIndexed { i, sid ->
             val s = byId[sid] ?: return@forEachIndexed
             key(sid) {
-                val lifted = dragging == sid
-                Column(
-                    Modifier.zIndex(if (lifted) 1f else 0f)
-                        .graphicsLayer { translationY = if (lifted) offset else 0f }
-                        .then(if (lifted) Modifier.shadow(8.dp).background(palette.card) else Modifier)
-                        .onSizeChanged { heights[sid] = it.height },
-                ) {
+                Column(drag.row(sid, palette.card)) {
                     if (i > 0) RowDivider(start = 36.dp)
                     val handle = Modifier.pointerInput(sid) {
                         detectDragGestures(
                             onDragStart = { _: Offset -> start(sid) },
-                            onDragEnd = { end() },
-                            onDragCancel = { end() },
+                            onDragEnd = { end(released = true, menu = false) },
+                            onDragCancel = { end(released = false, menu = false) },
                         ) { change, amount ->
                             change.consume()
-                            drag(sid, amount.y)
+                            move(amount)
                         }
                     }
                     val lift = if (state.sorting) {
@@ -236,11 +309,11 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     start(sid)
                                 },
-                                onDragEnd = { end() },
-                                onDragCancel = { end() },
+                                onDragEnd = { end(released = true, menu = true) },
+                                onDragCancel = { end(released = false, menu = true) },
                             ) { change, amount ->
                                 change.consume()
-                                drag(sid, amount.y)
+                                move(amount)
                             }
                         }
                     }
@@ -249,13 +322,13 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
                         if (i < shown.lastIndex) add(CustomAccessibilityAction("下移") { step(sid, 1) })
                     }
                     SessionRow(
-                        s,
-                        Texts.sessionDetail(s, now, state.sessionCents(s, p)),
+                        model, state, p, s, now,
+                        menu = menuFor == sid,
+                        onMenu = { open -> menuFor = if (open) sid else null },
                         sorting = state.sorting,
                         handle = handle,
                         lift = lift,
                         actions = actions,
-                        onOpen = { model.attach(s, p, readOnly = false) },
                     )
                 }
             }
@@ -263,76 +336,203 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
     }
 }
 
-private fun moved(list: List<String>, from: Int, to: Int): List<String> = list.toMutableList().apply { add(to, removeAt(from)) }
-
 /**
- * 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。lift：长按拖的手势；actions：读屏的「上移」「下移」
- * （账号页底下这个账号的会话也是它：不排序）
+ * 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。长按弹出菜单（接入、只看，不操作，远程启动的会话还能
+ * 结束：先问一句），会话列表里左滑露出「结束」（iPhone 的 swipeActions；账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
+ * lift：会话列表里长按拖的手势（长按了没挪就放手时由它弹出菜单，见 SessionRows）；null 时长按直接弹出菜单（账号页）。actions：读屏的「上移」「下移」
  */
 @Composable
 internal fun SessionRow(
+    model: AppModel,
+    state: AppState,
+    p: Peer,
     s: RemoteSession,
-    detail: String,
+    now: Double,
+    menu: Boolean,
+    onMenu: (Boolean) -> Unit,
     sorting: Boolean = false,
+    swipable: Boolean = true,
     handle: Modifier = Modifier,
-    lift: Modifier = Modifier,
+    lift: Modifier? = null,
     actions: List<CustomAccessibilityAction> = emptyList(),
-    onOpen: () -> Unit,
 ) {
+    val ending = s.sid in state.endingSessions
+    val detail = Texts.sessionDetail(s, now, state.sessionCents(s, p))
+    val canEnd = s.attachable && s.info.canEnd && !ending
+    var confirming by remember(s.sid) { mutableStateOf(false) }
     val hint = when {
         !s.attachable -> if (s.busy) "电脑没有回应（可能已休眠）" else "电脑离线"
         s.info.viewOnly -> "打开终端查看这个会话"
         else -> "打开终端，查看和操作这个会话"
     }
-    Row(
-        // testTag：box.sh 的 drag_check 经 uiautomator 找这几行。长按拖的手势在 clickable 里面：先收到抬手，拖完放手不算点开
-        Modifier.fillMaxWidth()
-            .testTag("session")
-            .semantics { if (actions.isNotEmpty()) customActions = actions }
-            .clickable(enabled = s.attachable && !sorting, onClickLabel = hint, role = Role.Button, onClick = onOpen)
-            .then(lift)
-            .padding(start = 16.dp, end = if (sorting) 4.dp else 14.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        StatusDot(if (s.attachable) Dot.On else if (s.busy) Dot.Busy else Dot.Off)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    Texts.sessionTitle(s),
-                    style = Type.body.copy(fontWeight = FontWeight.Medium),
-                    color = palette.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (s.info.viewOnly) Tag("只看", Glyph.Eye)
-            }
-            // 内容简介（会话的标题）：有才有
-            Texts.nonEmpty(s.info.topic)?.let {
-                Text(it, style = Type.subheadline, color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (detail.isNotEmpty()) {
-                Text(
-                    detail,
-                    style = Type.caption.copy(fontFeatureSettings = Type.digits),
-                    color = palette.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.MiddleEllipsis,
-                )
-            }
-        }
-        Spacer(Modifier.width(6.dp))
-        when {
-            sorting ->
-                Box(handle.size(44.dp).semantics { contentDescription = "拖动调整先后" }, contentAlignment = Alignment.Center) {
-                    GlyphIcon(Glyph.Handle, tint = palette.tertiary, size = 22.dp)
-                }
-            // 宿主没有回应（被挂起了、睡着了）是「无响应」
-            !s.attachable -> Text(if (s.busy) "无响应" else "离线", style = Type.caption, color = palette.secondary)
-            else -> GlyphIcon(Glyph.Chevron, tint = palette.tertiary, size = 14.dp)
+    // 左滑：露出右边红色的「结束」（滑过一半放手停在露出来，不然缩回去）；点这一行先缩回去
+    val reveal = with(LocalDensity.current) { SessionRow.swipeWidth.toPx() }
+    var shift by remember(s.sid) { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val swipes = swipable && canEnd && !sorting
+    // 缩回去、停在露出来的动画：一次只有一个，手指又按上来、点了「结束」时停掉（不然和手指抢着改 shift）
+    val settling = remember(s.sid) { mutableStateOf<Job?>(null) }
+    fun settle(to: Float) {
+        settling.value?.cancel()
+        settling.value = scope.launch { animate(shift, to) { v, _ -> shift = v } }
+    }
+    LaunchedEffect(swipes) {
+        if (!swipes) {
+            settling.value?.cancel()
+            shift = 0f
         }
     }
+    val menuActions = buildList {
+        addAll(actions)
+        if (s.attachable && !sorting) {
+            add(CustomAccessibilityAction("只看，不操作") {
+                model.attach(s, p, readOnly = true)
+                true
+            })
+            if (canEnd) {
+                add(CustomAccessibilityAction("结束会话…") {
+                    confirming = true
+                    true
+                })
+            }
+        }
+    }
+    val longPress = lift == null && s.attachable && !sorting
+    Box(Modifier.fillMaxWidth()) {
+        if (shift < 0f) {
+            Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+                Column(
+                    Modifier.fillMaxHeight().width(SessionRow.swipeWidth).background(palette.red)
+                        .clickable(role = Role.Button) {
+                            settling.value?.cancel()
+                            shift = 0f
+                            confirming = true
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    GlyphIcon(Glyph.Stop, tint = Color.White, size = 20.dp)
+                    Text("结束", style = Type.caption.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
+                }
+            }
+        }
+        Row(
+            // testTag：box.sh 的 drag_check 经 uiautomator 找这几行。长按拖的手势在 clickable 里面：先收到抬手，拖完放手不算点开
+            Modifier.fillMaxWidth()
+                .offset { IntOffset(shift.roundToInt(), 0) }
+                .then(if (shift < 0f) Modifier.background(palette.card) else Modifier)
+                .testTag("session")
+                .semantics { if (menuActions.isNotEmpty()) customActions = menuActions }
+                .pointerInput(s.sid, swipes) {
+                    if (!swipes) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { settling.value?.cancel() },
+                        onDragEnd = { settle(if (shift < -reveal / 2) -reveal else 0f) },
+                        onDragCancel = { settle(0f) },
+                    ) { change, dx ->
+                        change.consume()
+                        shift = (shift + dx).coerceIn(-reveal, 0f)
+                    }
+                }
+                .combinedClickable(
+                    enabled = (s.attachable || shift != 0f) && !sorting,
+                    onClickLabel = hint,
+                    role = Role.Button,
+                    onLongClickLabel = if (longPress) "更多操作" else null,
+                    onLongClick = if (longPress) ({ onMenu(true) }) else null,
+                ) {
+                    if (shift != 0f) settle(0f) else model.attach(s, p, readOnly = false)
+                }
+                .then(lift ?: Modifier)
+                .padding(start = 16.dp, end = if (sorting) 4.dp else 14.dp, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(if (s.attachable) Dot.On else if (s.busy) Dot.Busy else Dot.Off)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        Texts.sessionTitle(s),
+                        style = Type.body.copy(fontWeight = FontWeight.Medium),
+                        color = palette.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (s.info.viewOnly) Tag("只看", Glyph.Eye)
+                }
+                // 内容简介（会话的标题）：有才有
+                Texts.nonEmpty(s.info.topic)?.let {
+                    Text(it, style = Type.subheadline, color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (detail.isNotEmpty()) {
+                    Text(
+                        detail,
+                        style = Type.caption.copy(fontFeatureSettings = Type.digits),
+                        color = palette.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            when {
+                sorting ->
+                    Box(handle.size(44.dp).semantics { contentDescription = "拖动调整先后" }, contentAlignment = Alignment.Center) {
+                        GlyphIcon(Glyph.Handle, tint = palette.tertiary, size = 22.dp)
+                    }
+                ending -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spinner(14.dp)
+                    Text("正在结束…", style = Type.caption, color = palette.secondary)
+                }
+                // 宿主没有回应（被挂起了、睡着了）是「无响应」
+                !s.attachable -> Text(if (s.busy) "无响应" else "离线", style = Type.caption, color = palette.secondary)
+                else -> GlyphIcon(Glyph.Chevron, tint = palette.tertiary, size = 14.dp)
+            }
+        }
+        // 长按弹出的菜单（iPhone 的 contextMenu）：只在接得上时有
+        DropdownMenu(menu && s.attachable, onDismissRequest = { onMenu(false) }, offset = DpOffset(16.dp, 0.dp)) {
+            if (!s.info.viewOnly) {
+                MenuRow("接入", Glyph.Terminal) {
+                    onMenu(false)
+                    model.attach(s, p, readOnly = false)
+                }
+            }
+            MenuRow("只看，不操作", Glyph.Eye) {
+                onMenu(false)
+                model.attach(s, p, readOnly = true)
+            }
+            if (canEnd) {
+                MenuRow("结束会话…", Glyph.Stop, color = palette.red) {
+                    onMenu(false)
+                    confirming = true
+                }
+            }
+        }
+    }
+    if (confirming) EndSessionDialog(s, onDismiss = { confirming = false }) { model.end(s, p) }
+}
+
+/** 结束会话前问的一句（iPhone 的 alert；会话列表、终端那一页一样）：点了「结束会话」先关掉自己再 onEnd */
+@Composable
+internal fun EndSessionDialog(s: RemoteSession, onDismiss: () -> Unit, onEnd: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("结束这个会话？") },
+        text = { Text(Texts.endSessionWarning(s)) },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onEnd()
+            }) { Text("结束会话", color = palette.red) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+object SessionRow {
+    /** 左滑露出来的「结束」有多宽 */
+    val swipeWidth = 88.dp
 }
 
 @Composable

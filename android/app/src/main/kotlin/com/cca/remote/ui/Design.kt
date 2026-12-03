@@ -3,6 +3,7 @@ package com.cca.remote.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -37,6 +38,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,8 +47,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,20 +63,26 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.cca.remote.R
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.Appearance
@@ -300,33 +311,66 @@ fun Tile(title: String, glyph: Glyph, content: @Composable () -> Unit) {
     }
 }
 
-/** 页面上的主按钮（iOS 的 glassButton(prominent: true)、controlSize(.large)）：整行宽的胶囊 */
+/** 页面上的主按钮（iOS 的 glassButton(prominent: true)、controlSize(.large)）：整行宽的胶囊。enabled 是 false 时灰着；busy：前面转圈，点不了 */
 @Composable
-fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, glyph: Glyph? = null) {
+fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, glyph: Glyph? = null, enabled: Boolean = true, busy: Boolean = false) {
     Button(
         onClick = onClick,
+        enabled = enabled && !busy,
         modifier = modifier.fillMaxWidth().height(50.dp),
         shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = palette.accent,
+            contentColor = Color.White,
+            disabledContainerColor = palette.chip,
+            disabledContentColor = palette.tertiary,
+        ),
     ) {
-        if (glyph != null) {
-            GlyphIcon(glyph, tint = Color.White, size = 20.dp)
+        if (busy) {
+            Spinner(18.dp, LocalContentColor.current)
+            Spacer(Modifier.width(8.dp))
+        } else if (glyph != null) {
+            GlyphIcon(glyph, tint = LocalContentColor.current, size = 20.dp)
             Spacer(Modifier.width(8.dp))
         }
         Text(text, style = Type.headline)
     }
 }
 
-/** 小按钮（iOS 的 .bordered、controlSize(.small)）：浅色底、强调色的字 */
+/**
+ * 小按钮（iOS 的 .bordered、controlSize(.small)）：浅色底、强调色的字，glyph 在字前面。enabled 是 false 时灰着；hint：读屏说点了做什么
+ * （点不了时说为什么）
+ */
 @Composable
-fun SmallButton(text: String, onClick: () -> Unit, color: Color = palette.accent) {
+fun SmallButton(text: String, onClick: () -> Unit, color: Color = palette.accent, glyph: Glyph? = null, enabled: Boolean = true, hint: String? = null) {
     Button(
         onClick = onClick,
-        modifier = Modifier.height(32.dp),
+        enabled = enabled,
+        modifier = Modifier.height(32.dp).semantics {
+            if (hint != null) {
+                if (enabled) {
+                    onClick(label = hint) {
+                        onClick()
+                        true
+                    }
+                } else {
+                    stateDescription = hint
+                }
+            }
+        },
         shape = CircleShape,
         contentPadding = PaddingValues(horizontal = 14.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = color.copy(alpha = 0.13f), contentColor = color),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = color.copy(alpha = 0.13f),
+            contentColor = color,
+            disabledContainerColor = palette.chip,
+            disabledContentColor = palette.tertiary,
+        ),
     ) {
+        if (glyph != null) {
+            GlyphIcon(glyph, tint = LocalContentColor.current, size = 16.dp)
+            Spacer(Modifier.width(6.dp))
+        }
         Text(text, style = Type.subheadline.copy(fontWeight = FontWeight.Medium))
     }
 }
@@ -387,11 +431,25 @@ fun GroupFooter(text: String) {
     Text(text, style = Type.footnote, color = palette.secondary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 7.dp))
 }
 
-/** 一组里点得了的一行（设置里的「和另一台电脑配对」「开源许可」） */
+/**
+ * 一组里点得了的一行（设置里的「和另一台电脑配对」「开源许可」，会话列表里的「新建会话」）。enabled 是 false 时点不了；hint：读屏说点了做什么
+ * （点不了时说为什么）
+ */
 @Composable
-fun ActionRow(text: String, onClick: () -> Unit, glyph: Glyph? = null, color: Color = palette.accent, trailing: @Composable RowScope.() -> Unit = {}) {
+fun ActionRow(
+    text: String,
+    onClick: () -> Unit,
+    glyph: Glyph? = null,
+    color: Color = palette.accent,
+    enabled: Boolean = true,
+    hint: String? = null,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth()
+            .clickable(enabled = enabled, onClickLabel = hint, role = Role.Button, onClick = onClick)
+            .semantics { if (!enabled && hint != null) stateDescription = hint }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -423,8 +481,8 @@ fun rememberDownload(model: AppModel): () -> Unit {
 
 /** 转圈：正在查、正在配 */
 @Composable
-fun Spinner(size: Dp = 18.dp) {
-    CircularProgressIndicator(Modifier.size(size), color = palette.secondary, strokeWidth = 2.dp)
+fun Spinner(size: Dp = 18.dp, color: Color = palette.secondary) {
+    CircularProgressIndicator(Modifier.size(size), color = color, strokeWidth = 2.dp)
 }
 
 // ---- 底下浮着的一句提示（iOS 的 ToastView）：几秒后自己消失，点一下也消失，读屏念出来
@@ -457,3 +515,68 @@ fun ToastHost(toast: Toast?, lift: Dp = 0.dp, onDismiss: () -> Unit) {
         }
     }
 }
+
+/** 一组里带图标的一句（会话列表里一台电脑那一组的说明、新建会话那一页的提示）：图标和字一个颜色 */
+@Composable
+internal fun IconNote(glyph: Glyph, text: String, tint: Color = palette.secondary) {
+    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        GlyphIcon(glyph, tint = tint, size = 18.dp, modifier = Modifier.padding(top = 1.dp))
+        Text(text, style = Type.callout, color = tint)
+    }
+}
+
+/**
+ * 拖着调整先后（会话列表、调整账号顺序那一页；iPhone 是列表自带的）：拖着的是哪一行（dragging）、跟着手指挪了多远（offset）、各行多高；
+ * 挪过相邻那一行的一半就和它换位置（offset 跟着减掉那一行的高）。用 remember 留住一份：手势（pointerInput）不跟着重组换新，读的写的要一直是同一份
+ */
+internal class DragOrder<K : Any> {
+    var dragging by mutableStateOf<K?>(null)
+        private set
+    private var offset by mutableFloatStateOf(0f)
+    private val heights = HashMap<K, Int>()
+
+    fun start(key: K) {
+        dragging = key
+        offset = 0f
+    }
+
+    fun stop() {
+        dragging = null
+        offset = 0f
+    }
+
+    /** 手指又往下挪了 dy（往上是负的）：list 是现在的先后（keyOf 取一行的键），回挪过以后的（没换位置就是 list） */
+    fun <T> drag(list: List<T>, dy: Float, keyOf: (T) -> K): List<T> {
+        offset += dy
+        val at = list.indexOfFirst { keyOf(it) == dragging }
+        if (offset > 0 && at in 0 until list.lastIndex) {
+            val h = heights[keyOf(list[at + 1])] ?: 0
+            if (h > 0 && offset > h / 2f) {
+                offset -= h
+                return list.moved(at, at + 1)
+            }
+        } else if (offset < 0 && at > 0) {
+            val h = heights[keyOf(list[at - 1])] ?: 0
+            if (h > 0 && -offset > h / 2f) {
+                offset += h
+                return list.moved(at, at - 1)
+            }
+        }
+        return list
+    }
+
+    /** 一行的修饰：拖着的浮在别的行上面、跟着手指、带阴影（底色 bg）；量下这一行多高 */
+    fun row(key: K, bg: Color): Modifier {
+        val lifted = dragging == key
+        return Modifier.zIndex(if (lifted) 1f else 0f)
+            .graphicsLayer { translationY = if (lifted) offset else 0f }
+            .then(if (lifted) Modifier.shadow(8.dp).background(bg) else Modifier)
+            .onSizeChanged { heights[key] = it.height }
+    }
+}
+
+/** from 那一项挪到 to */
+internal fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add(to, removeAt(from)) }
+
+/** 平板：最窄的一边有 600 dp（终端的字号、按键条照它变大） */
+internal val Configuration.isTablet: Boolean get() = smallestScreenWidthDp >= 600

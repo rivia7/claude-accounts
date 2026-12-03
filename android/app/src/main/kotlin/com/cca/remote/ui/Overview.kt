@@ -1,7 +1,7 @@
 // 「总览」（iPhone 的 AccountsView，照 Mac App 的总览）：上面切看哪个工具的账号（Claude、ChatGPT、Gemini；只有一个工具有账号时不放），可以只看
 // 一种套餐、一个 Team（AccountShelf，选的记着），下面一句点名；配对过的每台电脑一组，一个账号一张卡片（插画是它此刻的状态：在打字是在用，趴在桌上
 // 是额度用完、显示器上写几点恢复，椅子空着是未登录，灰色的人是登录的不是这个账号），点一张看它的那一页。右上角能换成紧凑的样子（一个账号一行，
-// 不画插画：AccountLayout，选的记着）。只能看：远程管理（刷新用量、调整顺序……）在 A7。账号的状态和会话列表是同一次查到的（15 秒查一次，下拉也查）
+// 不画插画：AccountLayout，选的记着）。每台电脑名字右边的「⋯」请那台电脑做事（MachineMenu：刷新用量、调整顺序……）。账号的状态和会话列表是同一次查到的（15 秒查一次，下拉也查）
 package com.cca.remote.ui
 
 import androidx.compose.foundation.background
@@ -269,7 +269,11 @@ private fun LazyListScope.machineAccounts(model: AppModel, state: AppState, p: P
     val compact = state.accountLayout == AccountLayout.Compact
     pageItem("m " + p.pid, top = 24.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MachineTitle(p, Modifier.fillMaxWidth())
+            // 那台电脑让这台手机远程管理时：刷新用量、统计折合金额、调整这个工具的账号的顺序、恢复默认别名、开关远程会话和状态栏里的本次金额
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                MachineTitle(p, Modifier.weight(1f))
+                if (state.manageable(p)) Box(Modifier.headerSlot()) { MachineMenu(model, state, p, reorderTool = shelf.tool) }
+            }
             when {
                 l == null -> Querying()
                 l.gone -> {

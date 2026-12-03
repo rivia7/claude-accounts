@@ -32,6 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -109,7 +110,7 @@ fun TerminalScreen(model: AppModel, t: TerminalSession, full: Boolean, demo: Boo
 private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean) {
     val ui by t.ui.collectAsState()
     val config = LocalConfiguration.current
-    val tablet = config.smallestScreenWidthDp >= 600
+    val tablet = config.isTablet
     val problem = remember { TermView.webProblem() }
     var view by remember(t) { mutableStateOf<TermView?>(null) }
     var confirmingEnd by remember(t) { mutableStateOf(false) }
@@ -172,20 +173,7 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
         }
         if (ear != null) EarButtons(model, writable, view, ear)
     }
-    if (confirmingEnd) {
-        AlertDialog(
-            onDismissRequest = { confirmingEnd = false },
-            title = { Text("结束这个会话？") },
-            text = { Text(Texts.endSessionWarning(ui.session)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmingEnd = false
-                    t.end()
-                }) { Text("结束会话", color = palette.red) }
-            },
-            dismissButton = { TextButton(onClick = { confirmingEnd = false }) { Text("取消") } },
-        )
-    }
+    if (confirmingEnd) EndSessionDialog(ui.session, onDismiss = { confirmingEnd = false }) { t.end() }
     selecting?.let { text -> SelectText(LocalContext.current, text) { selecting = null } }
 }
 
@@ -289,21 +277,23 @@ private fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view: 
     }
 }
 
+/** 菜单里的一项（终端的菜单、电脑的「⋯」、会话的长按菜单）：图标、字、下面一行小字；more：点了换成下一层（右边一个箭头） */
 @Composable
-private fun MenuRow(text: String, glyph: Glyph, sub: String? = null, more: Boolean = false, onClick: () -> Unit) {
+internal fun MenuRow(text: String, glyph: Glyph, sub: String? = null, more: Boolean = false, enabled: Boolean = true, color: Color? = null, onClick: () -> Unit) {
     DropdownMenuItem(
         text = {
             if (sub == null) {
-                Text(text)
+                Text(text, color = color ?: Color.Unspecified)
             } else {
                 Column {
-                    Text(text)
+                    Text(text, color = color ?: Color.Unspecified)
                     Text(sub, style = Type.caption, color = palette.secondary)
                 }
             }
         },
         onClick = onClick,
-        leadingIcon = { GlyphIcon(glyph, size = 20.dp) },
+        enabled = enabled,
+        leadingIcon = { GlyphIcon(glyph, size = 20.dp, tint = color ?: LocalContentColor.current) },
         trailingIcon = if (more) ({ GlyphIcon(Glyph.Chevron, size = 16.dp) }) else null,
     )
 }

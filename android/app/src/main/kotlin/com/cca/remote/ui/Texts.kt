@@ -136,7 +136,7 @@ object Texts {
 
     /**
      * 没有会话时那句话：电脑上「远程会话」的开关关着时，终端里启动的会话接不上（远程启动的照样接得上）。launch：能在这台电脑上新建会话；
-     * manage：能请它打开远程会话（远程启动、远程管理 A7 才有，现在总是 false）
+     * manage：能请它打开远程会话（那台电脑让这台手机远程管理：AppState.manageable）
      */
     fun noSessions(launch: Boolean, remoteOff: Boolean, manage: Boolean = false): String {
         if (remoteOff) {

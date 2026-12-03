@@ -1,0 +1,169 @@
+// 新建会话（远程启动）、远程管理的字（ios/App/Texts.swift 里的同名几个）：说法照 iPhone 的（iPhone 照 Mac App 里那几个按钮），改了这里对着
+// iPhone 的同名函数看（.claude/rules/android.md）。写成 Texts 的扩展：用的时候和 iPhone 一样是 Texts.xxx
+package com.cca.remote.ui
+
+import com.cca.remote.kit.AccountTeamAlias
+import com.cca.remote.kit.LaunchAsk
+import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.model.AliasResetTeam
+
+// ---- 新建会话（远程启动）
+
+/** 模板的第二行：「Claude Code · 工作」；withAccount 是 false（那台电脑的 cca 让起的时候挑账号）时只写工具 */
+fun Texts.templateTool(t: LaunchTemplate, withAccount: Boolean = true): String =
+    listOfNotNull(cliProduct(t.tool), if (withAccount) nonEmpty(t.account) else null).joinToString(" · ")
+
+/** 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了） */
+fun Texts.launchNoAccount(tool: String): String =
+    "电脑上没有可用于这个模板的 " + toolName(tool) + " 账号（账号需要经这个配对所在的服务器中转）。请在电脑上添加账号后再试"
+
+/**
+ * 那台电脑的启动器说没起：原因码（server/README.md「启动器」）→ App 自己的一句话；不认识的原因码照那台电脑写的原因说，它也没写的说一句通用的。
+ * picked：挑了账号（3.7.10 起的 cca）：说账号的那几个照挑的账号说，不是模板的
+ */
+fun Texts.launchFailure(code: String, text: String, picked: Boolean = false): String =
+    when (code) {
+        "denied" -> "电脑不允许这台手机远程启动会话。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许远程启动」（或在终端运行 cca remote allow 手机名称 launch on）"
+        "no_template" -> "这个模板已被删除。列表已刷新，请重新选择"
+        "changed" -> "这个模板已被修改。列表已刷新，请确认后再启动"
+        "no_account" -> if (picked) "选择的账号在电脑上已不存在（可能已删除或改了登录）。列表已刷新，请重新选择" else "模板使用的账号已不存在，请在电脑上修改这个模板"
+        "need_account" -> "电脑上的 cca 已更新，启动时要选择账号。列表已刷新，请选择账号后再启动"
+        "no_dir" -> "模板的文件夹已不存在，请在电脑上修改这个模板"
+        "bad_args" -> "模板的参数无法使用（未通过启动前的检查），请在电脑上修改这个模板"
+        "other_hub" ->
+            if (picked) {
+                "这个账号现在经另一个 Team 的服务器中转，无法从这里启动。请换一个账号，或使用经那个 Team 的配对"
+            } else {
+                "模板的账号现在经另一个 Team 的服务器中转，无法从这里启动，请使用经那个 Team 的配对"
+            }
+        "busy" -> "电脑上打开的会话太多，请先结束几个再试"
+        "rate" -> "启动太频繁，请稍后再试"
+        "spawn" -> "会话启动失败。可在电脑上运行 cca remote launcher log 查看原因"
+        "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
+        else -> nonEmpty(text) ?: ("启动失败（" + code + "）")
+    }
+
+/**
+ * 没等到启动器回话：原因码（RemoteFailure 的、连接关掉的那几个词，另有 timeout、bad_ask，kit 的 LaunchResult）→ 一句话。请求发出去以后断了、
+ * 没等到回话的，会话可能已经起来了
+ */
+fun Texts.launchUnreached(code: String): String =
+    when (code) {
+        "no_session", "nohost" -> "电脑暂时收不到启动请求：可能已休眠、断网，或远程启动的后台进程没有运行"
+        "timeout", "lost" -> "电脑没有响应。会话可能已经启动，请稍后在列表中查看"
+        "bad_ask" -> "开场白无法发送：不能只有空白，最多 " + LaunchAsk.lineMax + " 个字"
+        "cancelled" -> "已取消等待"
+        "refused" -> "电脑不允许这台手机远程启动会话"
+        "pin", "unreachable", "denied", "unknown_device", "no_key", "rate", "busy", "clock" -> listFailure(code)
+        else -> closed(code)
+    }
+
+// ---- 远程管理（手机上让电脑做：在电脑上运行 cca 的同一条命令，说法照 Mac App 里那几个按钮）
+
+/** 一样操作叫什么（按钮、「…失败」） */
+fun Texts.manageWhat(op: ManageOp): String =
+    when (op) {
+        is ManageOp.Usage -> "刷新用量"
+        ManageOp.Cost -> "统计折合金额"
+        is ManageOp.Remote -> if (op.on) "打开远程会话" else "关闭远程会话"
+        is ManageOp.CostLine -> if (op.on) "打开状态栏里的本次金额" else "关掉状态栏里的本次金额"
+        is ManageOp.CostReview -> "更换自动审查的等效模型"
+        is ManageOp.Rename -> "改别名"
+        is ManageOp.TeamAlias, is ManageOp.TeamAliasAll -> "恢复默认别名"
+        is ManageOp.Reorder -> "调整顺序"
+        is ManageOp.Reset -> "重置额度"
+        is ManageOp.ExitTz -> if (op.on) "打开时区跟出口" else "关掉时区跟出口"
+    }
+
+/**
+ * 电脑做完了（底下的提示）：结果要等电脑放上来的下一轮账号的状态（几秒）。teamAlias：恢复默认别名时选的那个 Team 给的（和 cca 做完说的一样）；
+ * text：电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的）
+ */
+fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias: AccountTeamAlias? = null, text: String = ""): String {
+    val who = "「" + (account ?: "这个账号") + "」"
+    val host = "「" + machine + "」"
+    return when (op) {
+        is ManageOp.Usage -> (if (op.account == null) host else who) + "已刷新用量，稍后更新"
+        ManageOp.Cost -> host + "已统计折合金额，稍后更新"
+        is ManageOp.Remote ->
+            if (op.on) "已打开" + host + "的远程会话：之后在终端里启动的会话可以接入" else "已关闭" + host + "的远程会话：已经开着的会话不受影响"
+        // cca 说的那句（折合金额关着时打开了照样不显示）；没说的照这里
+        is ManageOp.CostLine ->
+            host + (nonEmpty(text) ?: if (op.on) "已打开状态栏里的本次金额：之后启动的会话显示" else "已关掉状态栏里的本次金额：之后启动的会话不再显示")
+        // cca 说的那句（换了、正在后台重新统计）；没说的照这里
+        is ManageOp.CostReview -> host + (nonEmpty(text) ?: ("已改成按 " + op.model + " 的价格折算，重新统计完金额照新的算"))
+        is ManageOp.Rename -> {
+            val t = ManageOp.trimmed(op.alias)
+            if (t.isEmpty()) "已去掉" + who + "的别名" else "已把" + who + "改名为「" + t + "」"
+        }
+        is ManageOp.TeamAlias ->
+            when {
+                teamAlias == null -> who + "的别名改回了 Team 给的：登录、资料和端口都不变"
+                teamAlias.same -> who + "的别名本来就是「" + teamAlias.name + "」给的，以后跟着它改"
+                else -> who + "的别名改回了「" + teamAlias.name + "」给的「" + teamAlias.alias + "」：登录、资料和端口都不变，以后跟着这个 Team 改"
+            }
+        is ManageOp.TeamAliasAll -> host + "：" + (nonEmpty(text) ?: "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
+        is ManageOp.Reorder -> "已调整" + host + "上账号的顺序"
+        is ManageOp.Reset -> "已重置" + who + "的额度（用量本来不需要重置时不扣次数），稍后更新"
+        is ManageOp.ExitTz ->
+            (if (op.on) "已打开" + who + "的时区跟出口：之后打开的浏览器和 App 用出口所在地的时区" else "已关掉" + who + "的时区跟出口：之后打开的浏览器和 App 用电脑的时区") +
+                "，开着的要退出后再打开才换"
+    }
+}
+
+/** 电脑开始做了、一时没做完（MANAGED 的 pending）：它照样做完，结果在之后的账号状态里 */
+fun Texts.managePending(op: ManageOp, machine: String): String = "「" + machine + "」正在" + manageWhat(op) + "，完成后会自动更新"
+
+/** 电脑说不做（MANAGED 的 code，server/README.md「启动器」）；cca 自己的原因（像 alias_locked）用电脑写的那句话 */
+fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
+    val what = manageWhat(op)
+    return when (code) {
+        "denied" -> "电脑不允许这台手机远程管理。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许远程管理」（或在终端运行 cca remote allow 手机名称 manage on）"
+        "rate" -> "操作太频繁，请稍后再试"
+        "running" -> "电脑上还有一项操作没有完成，请稍后再试"
+        "no_account" -> "电脑上已没有这个账号，列表已刷新"
+        "changed" -> if (op is ManageOp.TeamAliasAll) "电脑上的账号有变化，列表已刷新，请重新选择" else "电脑上的账号有变化，列表已刷新，请重新调整"
+        "unsupported" ->
+            when (op) {
+                is ManageOp.Reset -> "这个账号不能重置额度（只有 ChatGPT 账号可以）"
+                is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
+                else -> "这个账号不能" + what
+            }
+        "alias_no_team" ->
+            if (op is ManageOp.TeamAliasAll) "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" else "电脑上这个 Team 已没有给这个账号别名，列表已刷新"
+        "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
+        "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
+        "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
+        else -> nonEmpty(text)?.let { what + "失败：" + it } ?: (what + "失败（" + code + "）")
+    }
+}
+
+/** 没等到电脑回话：原因码（RemoteFailure 的、连接关掉的那几个词，另有 timeout、bad_ask）→ 一句话。请求发出去以后没等到回话的，电脑可能已经做了 */
+fun Texts.manageUnreached(code: String): String =
+    when (code) {
+        "no_session", "nohost" -> "电脑暂时收不到请求：可能已休眠、断网，或远程启动的后台进程没有运行"
+        "timeout", "lost" -> "电脑没有响应。操作可能已经完成，请稍后刷新查看"
+        "bad_ask" -> "这个请求无法发送：别名最多 " + ManageOp.aliasMax + " 个字、不能有换行、不能以「-」开头"
+        "cancelled" -> "已取消等待"
+        "refused" -> "电脑不允许这台手机远程管理"
+        "pin", "unreachable", "denied", "unknown_device", "no_key", "rate", "busy", "clock" -> listFailure(code)
+        else -> closed(code)
+    }
+
+/** 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关） */
+val Texts.exitTzNote: String
+    get() = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
+
+/** 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all） */
+val Texts.aliasTeamsTitle: String get() = "优先用哪个 Team 给的别名？"
+
+fun Texts.aliasTeamsMessage(count: Int, who: String): String =
+    "有 " + count + " 个账号（" + who + "）在几个 Team 里都有别名。选的那个 Team 给的优先，以后跟着它改；它没给别名的账号照原来的。"
+
+/** 一个 Team 那一项：名字和给了其中几个 */
+fun Texts.aliasTeamOption(t: AliasResetTeam): String = t.name + "（给了其中 " + t.count + " 个别名）"
+
+/** 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑 */
+val Texts.manageHint: String
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"

@@ -14,7 +14,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | 做完了（2026-12-03）：`bash android/box.sh test` 单元测试 56 个（`:kit` 12、App 44）、截图 21 张（多了终端：整页、全屏、只看；api26 那张是画不了终端的那一句说明）；`bash android/box.sh e2e` 17 个都过（多了 `same_xterm`；`in_the_emulator` 多了接入 box 上的会话：照手机排、敲字、按键条和「快捷键」菜单、实体键盘的键、鼠标上报时的滚轮、返回就断开）。截图里看出来、一起修了的：xterm.js 不画光标（页面不拿焦点）、一行里有中文标点时后面的字往右错开（网页端同一个毛病，`server/web/app.css` 一起改了，部署 Team 的服务器以后才到用户那里）。和 iPhone 不一样的、往后放的见「终端」 |
 | A5 | 签名、发布（GitHub Release 上的 `cca-android.apk`）、有新版本时提示 | 做完了（2026-12-03）：签名的钥匙（RSA 4096，到 2126 年）只在维护者的 Mac 上，证书的摘要钉在 `box.sh` 的 `CERT_SHA256`；`bash android/box.sh release` 编、跑单元测试、在不联网的临时容器里签、另开一个验（签名、证书、对齐、包名和版本号、最低 API 26、不是调试版、要的权限正好是两张表里的），在 api37 里装上开过（2.6 MB）；release.sh 每次公开版在后台跑它、附上（开头先查 `ANDROID_APP`、钥匙、测试机）；R8 发布版、调试版都开着。电脑上的 cca 经状态里的 `android` 说 App 最近一次改动的那一版，App 比它旧时会话列表上面提示、设置的「关于」里能下载：`bash android/box.sh test` 单元测试 61 个（`:kit` 12、App 49：多了 `AppVersionTest`、`AppModelTest` 的新版本提示）、截图 23 张（多了这两处）；`bash android/box.sh e2e` 18 个都过（多了静态的 `released`；`in_the_emulator` 修了一处时序：会话回的那一行夹在按键的回显中间，`tests/ios_kit.rs` 同样改了）。Google 的开发者验证先不做 |
 | A6 | 账号的几页：总览、用量统计、折合金额、共享与同步 | 做完了（2026-12-03）：底下五个标签（总览、用量统计、折合金额、远程会话、共享与同步），账号页、会话用量从里面推进去，样子、口径、说法照 iPhone（「账号的几页」）。`bash android/box.sh test` 单元测试 76 个（`:kit` 12、App 64：多了 `AccountPagesTest`、`CostChartTest`）、截图 50 张（多了账号的几页：两台模拟器各五张，api37 另有往下滚的、别的筛选和别的账号的 14 张、深色的 3 张）；`bash android/box.sh e2e` 18 个都过。截图里看出来、一起修了的：用量统计、折合金额、共享与同步多了 iPhone 上没有的演示模式提示条（去掉了）；折合金额页账号下面各台设备那一行，名字被挤成「st…」（名字和中间的空白平分剩下的宽）。审查里看出来、一起修了的：工位显示器里滚动的代码按 Float 算，一分多钟才动一下（照 iPhone 改用 Double）；动起来时整个工位每一帧都重组；转场时又点一下同一个账号会推进去两份；读屏少了柱状图、按套餐筛选的名字。账号页上的操作（A7）、总览上说通知的那一句（A8）、新手的提示卡（A11）往后放 |
-| A7 | 远程启动、远程管理 | |
+| A7 | 远程启动、远程管理 | 做完了（2026-12-03）：新建会话（挑模板、账号，开场白；在 App 这里等回话，起来了打开新会话的终端）、会话列表上结束会话（长按不动松手的菜单、左滑露出的「结束」）、远程管理（电脑名字右边的「⋯」，账号页的改别名、恢复默认别名、刷新用量、重置额度、时区跟出口，折合金额的「刷新」，调整账号的顺序），样子、口径、说法照 iPhone（「远程启动、远程管理」）。`bash android/box.sh test` 单元测试 90 个（`:kit` 12、App 78：多了 `LaunchManageTest`）、截图 66 张（多了 api37 上远程启动、远程管理的 16 张）；`bash android/box.sh e2e` 18 个都过。审查里看出来、一起修了的：长按不动松手的「不动」按挪过的路程算，按久了指尖抖一抖菜单就不弹（改成离按下的地方最远多远）；左滑缩回去的动画没停又拖，和手指抢；改别名的对话框可能在输入框装上以前要焦点；「刷新用量」「重置额度…」的读屏说明可能被盖掉、时区跟出口的开关没说点了做什么；拖动排序、带图标的提示、「结束这个会话？」各写了两份（合成 `DragOrder`、`IconNote`、`EndSessionDialog`）。iPad 的那几样菜单（A9）、main 上 3.9.5 的贴图片、给会话起别名、模板另设模型（合进 main 以后）往后放 |
 | A8 | 推送的客户端：前台服务一直连着每台配对的 Team 服务器 | |
 | A9 | 平板的排法、键盘快捷键 | |
 | A10 | 小组件 | |
@@ -149,11 +149,13 @@ android/
   `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
-  （账号的几页：`--es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`），
+  （账号的几页：`--es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
+  远程启动、远程管理：`--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
+  说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样），
   说的话打到 logcat（标签 `cca-test`，先说 `run 记号`：读的只认那一句往后的，不靠 `logcat -c`，它时不时清不掉）；`src/release` 的那一份什么都不做
 
 和 iPhone 不一样的、往后放的：
-- 设置里还没有通知（A8）、帮助（A11）、远程管理的说明（A7）。账号的几页、终端和 iPhone 不一样的在下面「账号的几页」「终端」
+- 设置里还没有通知（A8）、帮助（A11）。账号的几页、远程启动和远程管理、终端和 iPhone 不一样的在下面「账号的几页」「远程启动、远程管理」「终端」
 - 排序：iPhone 是列表的编辑模式，Android 拖每一行右边的把手；两边都是不点「排序」也能长按一行拖。读屏：Android 用这一行的「上移」「下移」，
   「排序」按钮说双击以后做什么（「调整会话的先后」「结束排序」；iPhone 的提示是「拖动会话右边的把手调整先后」）。拖的时候列表刷新了不打断，
   放手时对上现在的列表（没了的去掉、新来的照它现在的位置插回去：`AppModel.kt` 的 `settled`）；拉下来刷新、开关、对话框是 Material 的样子
@@ -171,7 +173,28 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
 - 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
-- 往后放的：账号页上的操作（刷新、重置额度、改别名、恢复默认别名、新建会话、时区跟出口：A7 的远程管理）、总览最下面说通知的那一句（A8）、新手的提示卡（A11）、小组件（A10）、平板的排法（A9）
+- 往后放的：总览最下面说通知的那一句（A8）、新手的提示卡（A11）、小组件（A10）、平板的排法（A9）。账号页上的操作是 A7 做的，见下面「远程启动、远程管理」
+
+### 远程启动、远程管理
+A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账号页上的那几个按钮做，样子、口径、说法照它（iPhone 照 Mac App）。请电脑做的都经那台电脑的启动器
+（launch.md）：`:kit` 的 `RemoteClient.launch` / `manage`，`Backend` 多了 `launch`、`manage`；演示的照 `Demo.kt` 的 `DemoLaunch` 回话（工作室的 Mac mini 让这台手机远程启动、
+远程管理，重置额度、一起恢复默认别名先问一句；MacBook Air 的启动器不在线）。
+- 新建会话：会话列表里每台电脑那一组最下面的「新建会话」、账号页「会话」下面的按钮（只列用得了这个账号的模板：`AppState.launchTemplates`）打开 `ui/LaunchSheet.kt`
+  （盖在上面的一整页：模板、挑账号、开场白、「启动」）。在 App 这里等回话（`AppModel.startLaunch` / `launch`）：那一页关了也照样等，没起成的原因那一页开着就写在那一页上、
+  关了就弹出来说；起来了关掉那一页，打开新会话的终端（`fresh`）。新会话照多大起：`model/Launch.kt` 的 `TerminalGrid`（iPhone 的同名：这台手机上次在会话里打字时的大小，
+  设置里的键都是 `terminalGrid`；还没打过字的照屏幕算，`Root.kt` 的 `GridGuess` 照窗口和终端的字号算好告诉它，高只算一半。顶上那一栏 iPhone 减 44、这边减 64）
+- 结束会话：会话列表里长按一行、不动就松手弹出的菜单（接入、只看，不操作、结束会话…；读屏是这一行的自定义操作）和往左滑露出的「结束」，问过一句才结束（`AppModel.end`：
+  开着它能操作的终端时用那个终端结束，不然在后台照新会话的大小接上它、结束、断开，20 秒还没结束成说一声）；在结束的那一行右边转圈、写「正在结束…」
+- 远程管理（`ui/ManageViews.kt`）：会话列表、总览里每台电脑名字右边的「⋯」（`MachineMenu`：刷新用量、统计折合金额、调整账号的顺序…、恢复默认别名…、打开 / 关闭远程会话、
+  打开 / 关掉状态栏里的本次金额、自动审查按哪个模型折算）；账号页的头（改别名、恢复默认别名）、用量（刷新用量、重置额度…）、折合金额（刷新）、「时区跟出口」的开关；
+  折合金额页的「刷新」（请每台能管理的电脑）；关着远程会话的电脑在会话列表里多一行「打开远程会话」。「调整顺序」是盖在上面的一整页（`ReorderScreen`：拖右边的把手，和会话列表一样经 `Design.kt` 的 `DragOrder`；
+  读屏用「上移」「下移」）。一台电脑一次只请一样（`AppState.managingOps`）：等着的那个按钮转圈，别的灰着、读屏说为什么（`manageBlocked`）；电脑上的 cca 要先问的（重置额度、
+  一起恢复默认别名要改的那张单子）照它问的原样问（`ManageAskDialog`），一起恢复默认别名时有账号在几个 Team 里都有别名的先问用哪个 Team 的（`AliasTeamsDialog`）；
+  做完了底下说一句，过几秒多查两次列表。设置里「已配对的电脑」下面说怎么让手机管理电脑（`Texts.manageHint`）
+- 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
+  远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
+- 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；
+  账号页上的会话和 iPhone 一样不滑。iPad 分栏里终端那几样菜单跟 A9 一起做。main 上 3.9.5 新加的贴图片、给会话起别名、模板另设模型 / 思考强度 / 快速模式这个分支上还没有，合进 main 以后补
 
 ### 终端
 照 iPhone 的终端页（`Views/TerminalScreen.swift`、`Terminal/`）做：画面是 WebView 里的 xterm.js，输入、按键条、手势、缩放是原生的。
@@ -213,7 +236,7 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
 - 「选择文字」（菜单里、长按）：手势都归 App，xterm.js 在 WebView 里选不了字，换成一页能选的屏幕上的字（折过来的行接回去）和「全部复制」；按键条只在软键盘出来、
   接着实体键盘时有；正在拼的字浮在终端上面
 - 往后放：会话里的程序自己写的通知（OSC 777、OSC 9，`NOTIFY` 帧）A8；被系统关掉以后再打开、接回正看着的终端 A12；平板的分栏（iPad 的 `TerminalDeck`）、键盘快捷键 A9；
-  远程启动的会话的开场（`fresh`）、列表上长按的菜单 A7；贴图片、给会话起别名（main 上 dae911aa 的）合进来以后补
+  贴图片、给会话起别名（main 上 dae911aa 的）合进来以后补
 
 ### 版本号
 `versionName` 就是 `cca` 的 `VERSION`（App 的编译脚本读仓库根 `cca` 里的那一行）。`versionCode` 照它算：主 × 10⁸ + 次 × 10⁶ + 修订 × 10⁴ + 测试版的号（正式版是 999）× 10 + 私有版的编号，
@@ -242,6 +265,9 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
   `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、那一句建议、没有会话时那一句、合计是各个工具加起来、合计下面的说明、
   会话用量展开的几行、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
+  `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
+  电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
+  重置额度先问，一起恢复默认别名问两次，调整顺序记下，在后台结束会话），
   `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、
   新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
   底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）；
@@ -253,6 +279,9 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步）；api37 另有深色的六张、
   系统画的启动器图标、有新版本时的两张（会话列表上面的提示、设置的「关于」，TestDriver 的 `--es update 版本`）、账号的几页的别的样子（账号页、折合金额页往下滚的几张，
   滚到「折合金额」的账号页，会话用量展开一个，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
+  远程启动、远程管理的 16 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单，账号页上改别名的菜单和对话框、能管理时的账号页，重置额度、一起恢复默认别名先问的、选 Team 的，
+  调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
+  `--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十张：它的终端那张是画不了终端的那一句说明，见「终端」），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图

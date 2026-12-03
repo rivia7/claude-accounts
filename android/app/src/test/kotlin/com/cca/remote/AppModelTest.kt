@@ -1,6 +1,12 @@
 package com.cca.remote
 
+import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
@@ -75,6 +81,11 @@ class AppModelTest {
 
         override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
             throw AssertionError("没接入会话")
+
+        override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
+            throw AssertionError("没远程启动")
+
+        override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
     }
 
     /** 点了「取消」：阻塞着等电脑的那条线程被中断（kit 的 pair 照没配成的收尾，不再存配对），页面回到没在配对 */

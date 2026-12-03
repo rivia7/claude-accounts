@@ -1,11 +1,20 @@
 package com.cca.remote.model
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.LauncherInfo
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
+import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
@@ -13,6 +22,7 @@ import com.cca.remote.kit.hex
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.random
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -21,8 +31,8 @@ import kotlinx.coroutines.launch
 
 /**
  * 演示模式（ios/App/Model/Demo.swift 的 DemoBackend）：两台模拟的电脑、四个会话（一个只看、一个无响应、一个不在线），配对照样走一遍
- * （配上的是假的），不联网、不碰密钥库；接入是演示的终端（DemoLink）。账号的状态照 iPhone 的演示数据（DemoAccounts），启动器（A7）以后补上。
- * main 是界面的线程（演示的终端在它上面一段一段地放输出）
+ * （配上的是假的），不联网、不碰密钥库；接入是演示的终端（DemoLink）。账号的状态照 iPhone 的演示数据（DemoAccounts），启动器照 DemoLaunch：
+ * 工作室的 Mac mini 让这台手机远程启动、远程管理，MacBook Air 的启动器不在线。main 是界面的线程（演示的终端在它上面一段一段地放输出）
  */
 class DemoBackend(main: CoroutineDispatcher) : Backend {
     private val started = nowEpoch()
@@ -32,8 +42,13 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     /** 点了「结束会话」结束了的：不再列 */
     private val ended = HashSet<String>()
 
-    /** 远程管理改过的（A7） */
+    /** 远程管理改过的 */
     private val tweaks = DemoTweaks()
+
+    /** 「新建会话」起的（哪台电脑、会话、开场白）：和写好的那几个一起列 */
+    private val launched = ArrayList<Launched>()
+
+    private class Launched(val pid: String, val session: RemoteSession, val line: String?)
 
     init {
         val server = ServerRef.of("https://demo.example.com", emptyList()) ?: error("演示的服务器地址")
@@ -88,9 +103,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     )
                     else -> emptyList()
                 }
-            val listed = synchronized(this) { sessions.filter { it.sid !in ended } }
-            val status = synchronized(this) { DemoAccounts.status(p.pid, p.name, nowEpoch(), tweaks) }
-            PeerListing(p, gone = false, sessions = listed, failure = null, status = status, statusServed = true)
+            val listed = synchronized(this) { (sessions + launched.filter { it.pid == p.pid }.map { it.session }).filter { it.sid !in ended } }
+            PeerListing(p, gone = false, sessions = listed, failure = null, status = statusOf(p), statusServed = true, launcher = DemoLaunch.launcher(p))
         }
     }
 
@@ -116,10 +130,97 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink {
         val sid = session.sid
-        return DemoLink(session, readOnly || session.info.viewOnly, scope).also { l ->
+        val mine = synchronized(this) { launched.firstOrNull { it.session.sid == sid } }
+        return DemoLink(session, readOnly || session.info.viewOnly, scope, launched = mine != null, opening = mine?.line).also { l ->
             l.ended = { synchronized(this) { ended += sid } }
         }
     }
+
+    override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult {
+        Thread.sleep(900)
+        if (!launcher.usable) return LaunchResult.Failed(RemoteFailure("nohost"))
+        val sid = random(16).hex
+        val info = SessionInfo(peer.name, template.tool, account?.name ?: template.account, template.dir, nowEpoch(), false, account?.aid ?: template.aid, canEnd = true)
+        synchronized(this) { launched += Launched(peer.pid, RemoteSession(sid, info, online = true, viewers = 0), line) }
+        return LaunchResult.Launched(sid)
+    }
+
+    /**
+     * 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
+     * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关照着改；重置额度、一起恢复默认别名先问一句（和真的 cca 问的一样），同意了才做
+     */
+    override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult {
+        Thread.sleep(800)
+        if (!launcher.usable) return ManageResult.Failed(RemoteFailure("nohost"))
+        if (!launcher.info.canManage) return ManageResult.Refused("denied", "")
+        if (op.payload == null) return ManageResult.Failed(RemoteFailure("bad_ask"))
+        synchronized(this) {
+            when (op) {
+                is ManageOp.Usage, ManageOp.Cost -> {}
+                is ManageOp.Remote -> tweaks.remote[peer.pid] = op.on
+                is ManageOp.CostLine -> tweaks.costLine[peer.pid] = op.on
+                is ManageOp.CostReview -> tweaks.costReview[peer.pid] = op.model
+                is ManageOp.Rename -> {
+                    val t = ManageOp.trimmed(op.alias)
+                    if (t.isEmpty()) tweaks.names.remove(op.account) else tweaks.names[op.account] = t
+                }
+                is ManageOp.TeamAlias -> {
+                    val t = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account }?.teamAliases?.firstOrNull { it.id == op.team }
+                        ?: return ManageResult.Refused("alias_no_team", "")
+                    tweaks.names[op.account] = t.alias
+                }
+                is ManageOp.Reorder -> tweaks.order[peer.pid + "|" + op.tool] = op.order
+                is ManageOp.Reset -> {
+                    if (op.account != DemoAccounts.id(2)) return ManageResult.Refused("unsupported", "")
+                    if (op.account in tweaks.resets) return ManageResult.Refused("no_reset_credit", "个人 没有能用的重置机会")
+                    if (!op.granted) {
+                        return ManageResult.Consent(
+                            "reset_credit", "重置 个人 的额度", "现在用掉一次重置机会吗？",
+                            "会用掉一次（现在还剩 2 次），把 5 小时和每周的用量清零。用量还不需要重置时不扣次数。", "",
+                        )
+                    }
+                    tweaks.resets[op.account] = nowEpoch()
+                }
+                is ManageOp.TeamAliasAll -> return aliasResetAll(peer, op.team, op.scope)
+                is ManageOp.ExitTz -> {
+                    // 能切换的才有 tz（第三方 API 账号没有）：和真的启动器一样回 unsupported
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
+                    if (x.exitTz == null) return ManageResult.Refused("unsupported", "")
+                    tweaks.exitTz[op.account] = op.on
+                }
+            }
+        }
+        return ManageResult.Done("")
+    }
+
+    /**
+     * 一起恢复默认别名（和真的 cca team reset-aliases 一样算、一样说）：优先 team 给的，它没给的照第一个；有要改的先问（单子的编号是演示的），
+     * 同意了照改。调用时已经锁着
+     */
+    private fun aliasResetAll(peer: Peer, team: String?, scope: String?): ManageResult {
+        val rows = statusOf(peer)?.accounts.orEmpty().filter { it.teamAliases.isNotEmpty() }
+        if (rows.isEmpty()) return ManageResult.Refused("alias_no_team", "")
+        if (team == null && rows.any { it.teamAliases.size >= 2 }) return ManageResult.Refused("changed", "")
+        val picks = rows.map { a -> a to (a.teamAliases.firstOrNull { it.id == team } ?: a.teamAliases[0]) }
+        val moving = picks.filter { (a, t) -> a.name != t.alias }
+        val same = picks.size - moving.size
+        if (moving.isNotEmpty() && scope == null) {
+            val list = moving.joinToString("；") { (a, t) -> Texts.toolName(a.tool) + " 账号 " + a.name + " → " + t.alias }
+            return ManageResult.Consent(
+                "alias_reset", "恢复默认别名", "把这 " + moving.size + " 个账号的别名改回 Team 给的？",
+                "要改的：" + list + "。以后跟着 Team 改别名；登录、资料和端口都不变。", "d0d0d0d0d0d0d0d0",
+            )
+        }
+        for ((a, t) in moving) tweaks.names[a.id] = t.alias
+        if (moving.isEmpty()) return ManageResult.Done(same.toString() + " 个账号的别名本来就是 Team 给的：以后跟着 Team 改")
+        return ManageResult.Done(
+            moving.size.toString() + " 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变" +
+                (if (same > 0) "（另有 " + same + " 个本来就是）" else ""),
+        )
+    }
+
+    /** 那台电脑现在的账号的状态（远程管理改过的照改过的） */
+    private fun statusOf(p: Peer): HostStatus? = synchronized(this) { DemoAccounts.status(p.pid, p.name, nowEpoch(), tweaks) }
 
     companion object {
         /** 第 n 个演示账号的摘要 */
@@ -129,12 +230,14 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
 /**
  * 演示的终端（iPhone 的 DemoLink）：一段预先写好的输出（一点一点放出来），之后是一个提示符，敲的字回显，回车后答一句“这是演示”。
- * 「新建会话」起的会话刚起来的样子（开场白）跟远程启动一起做（A7）
+ * 「新建会话」刚起的（launched）是另一段：工具、文件夹，有开场白的先放它（opening）
  */
 class DemoLink(
     private val session: RemoteSession,
     private val readOnly: Boolean,
     private val scope: CoroutineScope,
+    private val launched: Boolean = false,
+    private val opening: String? = null,
 ) : TerminalLink {
     override var onOutput: (ByteArray) -> Unit = {}
     override var onSize: (Int, Int) -> Unit = { _, _ -> }
@@ -159,7 +262,7 @@ class DemoLink(
             }
             opened = true
             onState(Attachment.State.Open)
-            for ((ms, text) in script(session)) {
+            for ((ms, text) in if (launched) fresh(session, opening) else script(session)) {
                 delay(ms)
                 if (closed) return@launch
                 say(text)
@@ -245,12 +348,13 @@ class DemoLink(
         private val VIOLET = ESC + "[38;5;141m"
         private val BOLD = ESC + "[1m"
         private val PROMPT = "\r\n" + VIOLET + "›" + OFF + " "
+        private val INTRO = ESC + "[2J" + ESC + "[H" + DIM + "演示：这是示意画面，不是真实的会话。输入的内容只在这台手机上显示，不会发送到任何地方。" + OFF + "\r\n\r\n"
 
         /** 预先写好的那一段（等多久、放什么），和 iPhone 的一字不差 */
         fun script(s: RemoteSession): List<Pair<Long, String>> {
             val tool = Texts.cliProduct(s.info.tool) ?: "会话"
             return listOf(
-                80L to ESC + "[2J" + ESC + "[H" + DIM + "演示：这是示意画面，不是真实的会话。输入的内容只在这台手机上显示，不会发送到任何地方。" + OFF + "\r\n\r\n",
+                80L to INTRO,
                 250L to VIOLET + BOLD + "● " + tool + OFF + "  " + DIM + s.info.cwd + OFF + "\r\n\r\n",
                 300L to VIOLET + "›" + OFF + " 把 api 的单元测试跑一遍，挂了的修好\r\n\r\n",
                 500L to "  先跑一遍看看现在的情况。\r\n\r\n",
@@ -264,6 +368,18 @@ class DemoLink(
                 300L to "  全部通过了。\r\n",
                 200L to if (s.info.viewOnly) "\r\n" + DIM + "（只看：电脑只允许查看这个会话）" + OFF + "\r\n" else PROMPT,
             )
+        }
+
+        /** 「新建会话」刚起的会话：工具、文件夹，有开场白的先放它，然后是提示符（和 iPhone 的一字不差） */
+        fun fresh(s: RemoteSession, line: String?): List<Pair<Long, String>> {
+            val tool = Texts.cliProduct(s.info.tool) ?: "会话"
+            val out = arrayListOf(80L to INTRO, 400L to VIOLET + BOLD + "● " + tool + OFF + "  " + DIM + s.info.cwd + OFF + "\r\n\r\n")
+            if (line != null) {
+                out += 300L to VIOLET + "›" + OFF + " " + line + "\r\n\r\n"
+                out += 600L to "  " + DIM + "（演示）在真实的会话中，开场白是会话启动后收到的第一句话，" + tool + " 会接着开始处理。" + OFF + "\r\n"
+            }
+            out += 200L to PROMPT
+            return out
         }
 
         /** 按键条、「快捷键」发来的转义序列（Esc、Shift+Tab、方向键、Alt 加字……）演示里不理，不把后半截当成字显示出来 */
@@ -290,5 +406,43 @@ class DemoLink(
             }
             return out.toByteArray()
         }
+    }
+}
+
+/**
+ * 演示的「新建会话」（iPhone 的 DemoLaunch）：工作室的 Mac mini 上写好了三个模板（两个能带开场白），起的时候挑账号（Claude Code 的有工作、
+ * 备用、API 三个，Codex 的只有个人：替人选好），MacBook Air 的启动器不在线
+ */
+object DemoLaunch {
+    fun launcher(p: Peer): HostLauncher? = when (p.pid.take(2)) {
+        "a1" -> HostLauncher(
+            "f1".repeat(16),
+            LauncherInfo(
+                p.name,
+                listOf(
+                    LaunchTemplate("0a1b2c3d", "0123456789abcdef", "修 api 的 bug", "claude", "启动时选账号", "", "~/srv/api", "--model opus", line = true),
+                    LaunchTemplate("1b2c3d4e", "123456789abcdef0", "整理笔记", "codex", "个人", DemoAccounts.aid(2), "~/notes", "", line = true),
+                    LaunchTemplate("2c3d4e5f", "23456789abcdef01", "看看网站", "claude", "启动时选账号", "", "~/Projects/site", "--permission-mode plan", line = false),
+                ),
+                accounts = listOf(
+                    LaunchAccount(DemoAccounts.id(1), "claude", "工作", DemoAccounts.aid(1)),
+                    LaunchAccount(DemoAccounts.id(3), "claude", "备用", DemoAccounts.aid(3)),
+                    LaunchAccount(DemoAccounts.id(7), "claude", "API"),
+                    LaunchAccount(DemoAccounts.id(2), "codex", "个人", DemoAccounts.aid(2)),
+                ),
+                canManage = true,
+            ),
+            online = true,
+        )
+        "b2" -> HostLauncher(
+            "f2".repeat(16),
+            LauncherInfo(
+                p.name,
+                listOf(LaunchTemplate("3d4e5f60", "3456789abcdef012", "写周报", "claude", "账号 2", DemoAccounts.aid(4), "~/Documents", "", line = true)),
+                accounts = listOf(LaunchAccount(DemoAccounts.id(4), "claude", "账号 2", DemoAccounts.aid(4))),
+            ),
+            online = false,
+        )
+        else -> null
     }
 }

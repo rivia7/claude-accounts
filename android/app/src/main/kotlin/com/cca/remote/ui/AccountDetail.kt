@@ -1,6 +1,7 @@
-// 一个账号的那一页（iPhone 的 AccountDetailView，照 Mac App 的账号页，只能看）：头像、名字、套餐、在哪台电脑、现在怎么样和下一步做什么；用量（5 小时、
+// 一个账号的那一页（iPhone 的 AccountDetailView，照 Mac App 的账号页）：头像、名字、套餐、在哪台电脑、现在怎么样和下一步做什么；用量（5 小时、
 // 本周、分模型的，Antigravity 的几组）；每周用量的图（Antigravity 每组一张）；折合金额；网络出口；这个账号在那台电脑上的会话，点一个接入。
-// 从折合金额页点进来的（PageRoute.Account 的 cost）打开时滚到「折合金额」那一节。改别名、时区跟出口、新建会话这些要电脑做的在 A7（远程管理、远程启动）
+// 从折合金额页点进来的（PageRoute.Account 的 cost）打开时滚到「折合金额」那一节。那台电脑让这台手机远程管理时：名字右边的笔改别名（Team 给了
+// 别名的还能恢复默认别名），「刷新用量」「重置额度…」、折合金额的「刷新」、时区跟出口；让这台手机远程启动时会话下面是「新建会话」
 package com.cca.remote.ui
 
 import androidx.compose.foundation.background
@@ -9,28 +10,49 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.QuotaSlot
 import com.cca.remote.kit.UsageText
@@ -41,6 +63,7 @@ import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AccountTrouble
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
+import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.costShown
 import com.cca.remote.model.sessionsOf
 import kotlinx.coroutines.delay
@@ -81,8 +104,8 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
     // 每周用量的图右边留出和下面折合金额的纵轴一样宽的一栏：同一周的柱子上下对齐（和 Mac App 一样）
     CompositionLocalProvider(LocalWeeklyGutter provides CostChart.gutterLabels(state.costShown(a.cost), state.costDays)) {
         PushedPage(model, state, Texts.nonEmpty(a.name) ?: "账号", back, list = list) {
-            pageItem("header", top = 8.dp) { AccountHeader(peer, a, now) }
-            pageItem("usage", top = 26.dp) { UsageSection(a, now) }
+            pageItem("header", top = 8.dp) { AccountHeader(model, state, peer, a, now) }
+            pageItem("usage", top = 26.dp) { UsageSection(model, state, a, now, peer) }
             // Antigravity 的额度分几组：每组一节（电脑上的 cca 每组各记一份，和 Mac App 一样）
             if (!a.isAPI) {
                 val groups = a.weeksGroups
@@ -92,9 +115,11 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
                     pageItem("weeks", top = 26.dp) { WeeklySection(a.weeks, now, leftOut = host?.weeksLeftOut ?: false) }
                 }
             }
-            if (costShows) pageItem("cost", top = 26.dp) { CostSection(model, state, a, host, now) }
+            if (costShows) pageItem("cost", top = 26.dp) { CostSection(model, state, a, host, now, peer) }
             // 出口检测（Mac App 账号页的「网络出口」；旧版的 cca 不放上来，没有这一节）
             a.net?.let { net -> pageItem("net", top = 26.dp) { NetSection(a, net, now) } }
+            // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
+            if (state.manageable(peer) && a.exitTz != null) pageItem("tz", top = 26.dp) { ExitTzSection(model, state, peer, a) }
             pageItem("sessions", top = 26.dp) { AccountSessions(model, state, peer, a, now) }
         }
     }
@@ -107,23 +132,35 @@ object AccountDetail {
 
 /**
  * 头像、名字、标签（工具、套餐，登录有问题时是登录状态：和 Mac App 账号页名字下面那一行一样）、哪台电脑（Team 给的账号后面是哪个 Team）；
- * 在用时下面一行说在用什么；再下面是「下一步」那句话（Advice）
+ * 在用时下面一行说在用什么；再下面是「下一步」那句话（Advice）。那台电脑让这台手机远程管理时右边是改别名的笔（Mac App 上点名字改：交给
+ * cca rename，规则由 cca 判断，Team 锁定了别名这类不行的照 cca 说的那句话说）；Team 给了别名的账号（teamAliases 不是空的）这支笔是一个菜单：
+ * 改别名、恢复默认别名（Mac App 账号页「更多」里、改别名旁边的那一项）
  */
 @Composable
-private fun AccountHeader(peer: Peer, a: AccountStatus, now: Double) {
+private fun AccountHeader(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, now: Double) {
     val m = AccountMood(a, now)
     val p = palette
+    var renaming by rememberSaveable(a.id) { mutableStateOf(false) }
+    var draft by rememberSaveable(a.id) { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            AccountAvatar(a, 58.dp)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(Texts.nonEmpty(a.name) ?: "账号", style = Type.title2, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                FirstThatFits(Modifier, { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) } }, {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) }
-                })
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SmallLabel(peer.name, Glyph.Computer)
-                    a.team?.let { SmallLabel(it, Glyph.People) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                AccountAvatar(a, 58.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(Texts.nonEmpty(a.name) ?: "账号", style = Type.title2, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    FirstThatFits(Modifier, { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) } }, {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { AccountTags(a, m) }
+                    })
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SmallLabel(peer.name, Glyph.Computer)
+                        a.team?.let { SmallLabel(it, Glyph.People) }
+                    }
+                }
+            }
+            if (state.manageable(peer)) {
+                RenameButton(model, state, peer, a) {
+                    draft = a.name
+                    renaming = true
                 }
             }
         }
@@ -135,6 +172,138 @@ private fun AccountHeader(peer: Peer, a: AccountStatus, now: Double) {
             }
         }
         AdviceLine(Advice.make(a, m, now))
+    }
+    if (renaming) {
+        RenameDialog(
+            peer,
+            draft,
+            onDraft = { draft = it },
+            onSave = {
+                renaming = false
+                model.manage(ManageOp.Rename(a.id, draft), peer)
+            },
+            onCancel = { renaming = false },
+        )
+    }
+}
+
+/**
+ * 改别名的笔（iPhone 是带边框的圆形按钮）：Team 没给别名的点了就改；给了的点开一个菜单：改别名…、恢复默认别名（只有一个 Team 给了时直接改回它；
+ * 几个时先选用哪个 Team 给的：和电脑上的 cca 问的一样，Team 的名字、别名、现在用的是不是它、锁定了没有）。都请电脑运行 cca rename（--team），
+ * 结果在底下的提示里说（AppModel.manage）。电脑在做别的（manageBlocked）时灰着
+ */
+@Composable
+private fun RenameButton(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, rename: () -> Unit) {
+    val blocked = state.manageBlocked(peer)
+    val teams = a.teamAliases
+    var open by remember { mutableStateOf(false) }
+    // 几个 Team 给了别名：菜单换成选哪个 Team 的那一层（iPhone 的子菜单）
+    var picking by remember { mutableStateOf(false) }
+    val hint = if (teams.isEmpty()) "请电脑修改这个账号的别名" else "请电脑修改这个账号的别名，或者改回 Team 给的别名"
+    Box {
+        Box(
+            Modifier.size(38.dp).clip(CircleShape).background(palette.chip)
+                .clickable(enabled = blocked == null, onClickLabel = hint, role = Role.Button) {
+                    if (teams.isEmpty()) {
+                        rename()
+                    } else {
+                        picking = false
+                        open = true
+                    }
+                }
+                .semantics {
+                    contentDescription = "改别名"
+                    blocked?.let { stateDescription = it }
+                },
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(Glyph.Pencil, tint = if (blocked == null) palette.accent else palette.tertiary, size = 19.dp) }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            fun reset(team: String) {
+                open = false
+                model.manage(ManageOp.TeamAlias(a.id, team), peer)
+            }
+            if (picking) {
+                MenuRow("用哪个 Team 给的别名？以后跟着它改", Glyph.Back) { picking = false }
+                for (t in teams) MenuRow(t.name, if (t.same) Glyph.Check else Glyph.People, sub = Texts.teamAliasNote(t)) { reset(t.id) }
+            } else {
+                MenuRow("改别名…", Glyph.Pencil) {
+                    open = false
+                    rename()
+                }
+                if (teams.size == 1) {
+                    MenuRow("恢复默认别名", Glyph.Undo, sub = Texts.teamAliasOne(teams[0])) { reset(teams[0].id) }
+                } else if (teams.size > 1) {
+                    MenuRow("恢复默认别名…", Glyph.Undo, more = true) { picking = true }
+                }
+            }
+        }
+    }
+}
+
+/** 改别名（iPhone 的 alert 里一个输入框）：打开时是现在的名字，留空是去掉别名 */
+@Composable
+private fun RenameDialog(peer: Peer, draft: String, onDraft: (String) -> Unit, onSave: () -> Unit, onCancel: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("改别名") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("请「" + peer.name + "」修改这个账号的别名：登录、资料和端口都不变。留空则去掉别名。")
+                OutlinedTextField(
+                    draft,
+                    onDraft,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    singleLine = true,
+                    placeholder = { Text("别名") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onSave() }),
+                )
+                // 和输入框在同一个组合里（对话框的窗口另外组合）：输入框装上以后才要焦点
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            }
+        },
+        confirmButton = { TextButton(onClick = onSave) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("取消") } },
+    )
+}
+
+/**
+ * 时区跟出口（Mac App 账号页的同一个开关，cca tz 账号 on|off）：开着时那台电脑给这个账号开的浏览器和桌面 App 用出口所在地的时区。拨一下请电脑改
+ * （ManageOp.ExitTz，结果在底下的提示里说：AppModel.manage）；等电脑回话时开关显示要改成的样子、转圈，之后照下一轮账号的状态。电脑在做别的
+ * （manageBlocked）时不能拨
+ */
+@Composable
+private fun ExitTzSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus) {
+    val blocked = state.manageBlocked(peer)
+    // 正在改这个账号的：显示要改成的样子
+    val pending = (state.managingOp(peer) as? ManageOp.ExitTz)?.takeIf { it.account == a.id }?.on
+    val on = pending ?: a.exitTz ?: true
+    Column(Modifier.fillMaxWidth().tile(palette.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth()
+                // 开关的样子（读屏说开、关）加上点了做什么（iPhone 的 accessibilityHint；toggleable 带不上说明）：拨一下是请电脑改
+                .clickable(enabled = blocked == null, role = Role.Switch, onClickLabel = "请电脑切换这个账号的浏览器和 App 用不用出口所在地的时区") {
+                    model.manage(ManageOp.ExitTz(a.id, !on), peer)
+                }
+                .semantics {
+                    toggleableState = ToggleableState(on)
+                    blocked?.let { stateDescription = (if (on) "开" else "关") + "，" + it }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("时区跟出口", style = Type.callout, color = if (blocked == null) palette.primary else palette.secondary)
+            if (pending != null) Spinner(14.dp)
+            Spacer(Modifier.weight(1f))
+            Switch(
+                checked = on,
+                onCheckedChange = null,
+                enabled = blocked == null,
+                colors = SwitchDefaults.colors(checkedTrackColor = palette.green, checkedBorderColor = palette.green),
+            )
+        }
+        Text(Texts.exitTzNote, style = Type.caption, color = palette.secondary)
     }
 }
 
@@ -259,18 +428,21 @@ fun AdviceLine(advice: Advice) {
 }
 
 /**
- * 这个账号在那台电脑上开着的会话（照会话说明里的账号摘要认）：点一个接入，终端推到这一页上面，返回时回到这里。
- * 「新建会话」（远程启动）在 A7
+ * 这个账号在那台电脑上开着的会话（照会话说明里的账号摘要认）：点一个接入，终端推到这一页上面，返回时回到这里；长按弹出菜单（只看、结束）。
+ * 那台电脑让这台手机远程启动、有用得了这个账号的模板时，下面是「新建会话」（先选好这个账号，LaunchSheet）
  */
 @Composable
 private fun AccountSessions(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, now: Double) {
     val l = state.listing(peer)
     val sessions = l?.sessionsOf(a) ?: emptyList()
+    val launcher = state.launcher(peer)
+    val templates = state.launchTemplates(peer, a)
+    var menuFor by remember { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionTitle("会话")
         if (sessions.isEmpty()) {
             Text(
-                AccountSessions.empty(a, launch = false, remoteOff = l?.status?.remoteOn == false),
+                AccountSessions.empty(a, launch = launcher != null && templates.isNotEmpty(), remoteOff = l?.status?.remoteOn == false),
                 style = Type.callout,
                 color = palette.secondary,
                 modifier = Modifier.fillMaxWidth().tile(palette.tile).padding(14.dp),
@@ -279,8 +451,25 @@ private fun AccountSessions(model: AppModel, state: AppState, peer: Peer, a: Acc
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.tile)) {
                 sessions.forEachIndexed { i, s ->
                     if (i > 0) RowDivider(36.dp)
-                    SessionRow(s, Texts.sessionDetail(s, now, state.sessionCents(s, peer)), onOpen = { model.attach(s, peer, readOnly = false) })
+                    SessionRow(
+                        model, state, peer, s, now,
+                        menu = menuFor == s.sid,
+                        onMenu = { open -> menuFor = if (open) s.sid else null },
+                        swipable = false,
+                    )
                 }
+            }
+        }
+        if (launcher != null && templates.isNotEmpty()) {
+            SmallButton(
+                "新建会话",
+                onClick = { model.openLaunch(LaunchTarget(peer, a.id)) },
+                glyph = Glyph.Plus,
+                enabled = launcher.usable,
+                hint = if (launcher.usable) "用这个账号在电脑上启动一个新会话" else if (launcher.busy) "电脑没有回应（可能已休眠）" else "电脑暂时没有连接服务器",
+            )
+            if (!launcher.usable) {
+                Text("电脑暂时收不到启动请求（可能已休眠、断网，或远程启动的后台进程没有运行）。", style = Type.caption, color = palette.secondary)
             }
         }
     }
@@ -289,7 +478,7 @@ private fun AccountSessions(model: AppModel, state: AppState, peer: Peer, a: Acc
 object AccountSessions {
     /**
      * 没有会话时那句话：怎么启动一个。那台电脑上没装这个工具的命令时终端里起不来；「远程会话」的开关关着时终端里启动的接不上
-     * （远程启动的照样接得上：它总是放进宿主里）。launch：能在这里「新建会话」（A7）
+     * （远程启动的照样接得上：它总是放进宿主里）。launch：能在这里「新建会话」
      */
     fun empty(a: AccountStatus, launch: Boolean, remoteOff: Boolean): String {
         val none = "电脑上暂无这个账号可接入的会话。"

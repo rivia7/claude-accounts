@@ -155,6 +155,8 @@ fun Settings(model: AppModel, back: () -> Unit, openLicenses: () -> Unit) {
                         }, glyph = Glyph.Qr)
                     }
                     fingerprint?.let { GroupFooter("这台手机的指纹：" + it.take(19) + "…（可在电脑上运行 cca remote peers 核对）") }
+                    // 怎么让手机管理电脑（远程管理）
+                    if (state.peers.isNotEmpty()) GroupFooter(Texts.manageHint)
                 }
             }
             item(key = "demo") {

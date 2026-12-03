@@ -68,7 +68,7 @@ import kotlin.math.pow
  */
 @SuppressLint("ViewConstructor", "SetJavaScriptEnabled")
 class TermView(context: Context, val session: TerminalSession, tablet: Boolean) : FrameLayout(context) {
-    private val fontSize = if (tablet) 14 else 12
+    private val fontSize = termFontSize(tablet)
     private val main = Handler(Looper.getMainLooper())
     private var web: WebView? = null
     private var port: WebMessagePort? = null
@@ -853,3 +853,6 @@ private class Input(private val v: TermView) : BaseInputConnection(v, true) {
         if (s.isNotEmpty()) v.typed(s)
     }
 }
+
+/** 终端的字号（xterm.js 的 px）：手机 12、平板 14（Root.kt 的 GridGuess 照它估新会话的大小） */
+internal fun termFontSize(tablet: Boolean): Int = if (tablet) 14 else 12

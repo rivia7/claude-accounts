@@ -5,7 +5,7 @@
 // 都有的只列一次；看一台设备时只列它用过的）：名字、平均、合计，最近 12 周每周一根（或者最近 30 天每天一根）的小柱子（所有行同一个时间范围、
 // 同一个纵轴）和本周（今天）；看所有设备、用过它的设备有两台以上时下面缩进列出各台设备。最下面是各台电脑认不出是哪个账号的用量（「无法
 // 识别账号」，不计入合计）。点一行打开账号页的「折合金额」。数字都是电脑上的 cca 给的（各台设备之间经 Team 的服务器同步过），这里只把几个
-// 账号的加起来、排版。「刷新」（远程管理）在 A7，顶上的提示卡片在 A11
+// 账号的加起来、排版。「刷新」请每台让这台手机远程管理的电脑立即统计；顶上的提示卡片在 A11
 package com.cca.remote.ui
 
 import androidx.compose.foundation.background
@@ -60,6 +60,7 @@ import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.CostDevice
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
@@ -92,7 +93,19 @@ fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(CostStats.subtitle(hosts, now), style = Type.callout, color = palette.secondary)
                 if (rows.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // 让这台手机远程管理的电脑：请它们立即统计（Mac App 的「刷新」：并与各账号的其他设备同步）
+                        val managed = state.peers.filter { state.manageable(it) && state.status(it)?.cost != null }
+                        if (managed.isNotEmpty()) {
+                            val ready = managed.filter { state.manageBlocked(it) == null }
+                            ManageAction(
+                                "刷新", "刷新中…", Glyph.Refresh,
+                                busy = managed.any { state.managingOp(it) == ManageOp.Cost },
+                                blocked = if (ready.isEmpty()) managed.firstNotNullOfOrNull { state.manageBlocked(it) } else null,
+                                hint = "请电脑立即统计，并与各账号的其他设备同步",
+                            ) { for (p in ready) model.manage(ManageOp.Cost, p) }
+                        }
+                        Spacer(Modifier.weight(1f))
                         if (devices.size >= 2) CostScopePicker(devices.map { it.option }, scope, onPick = { model.setCostScope(it) })
                         CostGranularityPicker(days) { model.setCostDays(it) }
                     }

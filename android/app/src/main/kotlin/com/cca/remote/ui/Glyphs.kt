@@ -50,6 +50,10 @@ enum class Glyph {
     // exclamationmark.octagon、tablecells、exclamationmark.arrow.triangle.2.circlepath）
     Clock, ClockAlert, Ticket, TicketFill, Hourglass, HourglassFill, Window, MoonZzz, Bolt, Key, Hand, Question, PersonCircle,
     PersonQuestion, Upload, Swap, CheckCircle, InfoFill, ExclamationFill, OctagonX, Octagon, Table, Sync,
+
+    // 远程启动、远程管理（arrow.clockwise、arrow.counterclockwise、arrow.up.arrow.down、arrow.uturn.backward、play.circle、pause.circle、
+    // eye.slash、equal.circle、plus.circle、pencil）
+    Refresh, ResetArrow, Reorder, Undo, Play, Pause, EyeSlash, Equal, Plus, Pencil,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -489,6 +493,63 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             drawPath(poly(3f, 9.5f, 21f, 9.5f), c, style = line)
             drawPath(poly(3f, 14.5f, 21f, 14.5f), c, style = line)
             drawPath(poly(9.5f, 9.5f, 9.5f, 19.5f), c, style = line)
+        }
+        Glyph.Refresh -> {
+            // 缺了右上角的一圈，上面的口上一个朝右的箭头（顺时针）
+            drawArc(c, -45f, 315f, false, pt(4.5f, 4.5f), Size(15f * u, 15f * u), style = line)
+            drawPath(poly(10.4f, 1.8f, 13.1f, 4.5f, 10.4f, 7.2f), c, style = line)
+        }
+        Glyph.ResetArrow -> {
+            // 和上面的左右相反（逆时针）
+            drawArc(c, -90f, 315f, false, pt(4.5f, 4.5f), Size(15f * u, 15f * u), style = line)
+            drawPath(poly(13.6f, 1.8f, 10.9f, 4.5f, 13.6f, 7.2f), c, style = line)
+        }
+        Glyph.Reorder -> {
+            drawPath(poly(8f, 19.5f, 8f, 4.5f), c, style = line)
+            drawPath(poly(4.5f, 8f, 8f, 4.5f, 11.5f, 8f), c, style = line)
+            drawPath(poly(16f, 4.5f, 16f, 19.5f), c, style = line)
+            drawPath(poly(12.5f, 16f, 16f, 19.5f, 19.5f, 16f), c, style = line)
+        }
+        Glyph.Undo -> {
+            // 往左的箭头，右边绕一个弯回来
+            drawPath(poly(9f, 18.5f, 14.5f, 18.5f), c, style = line)
+            drawPath(curve(14.5f, 18.5f, 21.4f, 18.5f, 21.4f, 8.5f, 14.5f, 8.5f), c, style = line)
+            drawPath(poly(14.5f, 8.5f, 5f, 8.5f), c, style = line)
+            drawPath(poly(8.5f, 5f, 5f, 8.5f, 8.5f, 12f), c, style = line)
+        }
+        Glyph.Play -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(10f, 8.2f, 16f, 12f, 10f, 15.8f, close = true), c)
+        }
+        Glyph.Pause -> {
+            ring(12f, 12f, 9.2f)
+            box(9f, 8.2f, 10.8f, 15.8f, 0.6f, fill = true)
+            box(13.2f, 8.2f, 15f, 15.8f, 0.6f, fill = true)
+        }
+        Glyph.EyeSlash -> {
+            val e = Path().apply {
+                moveTo(2.5f * u, 12f * u)
+                cubicTo(5.5f * u, 6.2f * u, 18.5f * u, 6.2f * u, 21.5f * u, 12f * u)
+                cubicTo(18.5f * u, 17.8f * u, 5.5f * u, 17.8f * u, 2.5f * u, 12f * u)
+                close()
+            }
+            drawPath(e, c, style = line)
+            ring(12f, 12f, 2.9f)
+            drawPath(poly(4.5f, 4.5f, 19.5f, 19.5f), c, style = line)
+        }
+        Glyph.Equal -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(8.2f, 10f, 15.8f, 10f), c, style = line)
+            drawPath(poly(8.2f, 14f, 15.8f, 14f), c, style = line)
+        }
+        Glyph.Plus -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(12f, 7.6f, 12f, 16.4f), c, style = line)
+            drawPath(poly(7.6f, 12f, 16.4f, 12f), c, style = line)
+        }
+        Glyph.Pencil -> {
+            drawPath(poly(4.5f, 19.5f, 6.2f, 15.3f, 15.6f, 5.9f, 18.1f, 8.4f, 8.7f, 17.8f, close = true), c, style = line)
+            drawPath(poly(13.9f, 7.6f, 16.4f, 10.1f), c, style = line)
         }
         Glyph.Sync -> {
             // 两条绕圈的箭头，中间一个叹号（内置代理停了）

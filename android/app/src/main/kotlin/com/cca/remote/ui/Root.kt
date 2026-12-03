@@ -18,8 +18,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
@@ -38,6 +41,10 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,8 +57,11 @@ import androidx.navigation.compose.rememberNavController
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
+import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.PairPhase
+import com.cca.remote.model.ReorderTarget
+import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalSession
 
 /** 导航的几页（字符串路由）：首页（没配对过是欢迎页，配对过是底下五页）、设置、开源许可。配对那一页照 AppModel.pairing 盖在上面 */
@@ -78,9 +88,10 @@ fun Root(model: AppModel, state: AppState, testRoute: String?, routeTaken: () ->
     }
     // testTag 在 uiautomator 里看得到（resource-id）：box.sh 的 drag_check 找会话那几行
     Box(Modifier.fillMaxSize().background(palette.grouped).semantics { testTagsAsResourceId = true }) {
+        GridGuess(model)
         // 导航的几页只拿 model（各自读 state）：图里不捕获一直在变的东西，免得每次刷新都重建导航图
         // 盖着终端、配对那一页的时候下面这几页摸不到：读屏不念、键盘的焦点进不去（手指由上面那一层接住）
-        val covered = state.terminal != null || state.pairing != null
+        val covered = state.terminal != null || state.pairing != null || state.launchFor != null || state.reorderFor != null
         NavHost(
             nav,
             startDestination = Routes.HOME,
@@ -105,6 +116,17 @@ fun Root(model: AppModel, state: AppState, testRoute: String?, routeTaken: () ->
         AnimatedVisibility(state.terminal != null, enter = slideInHorizontally(tween(280)) { it }, exit = slideOutHorizontally(tween(280)) { it }) {
             lastTerm.value?.let { TerminalScreen(model, it, state.terminalFullScreen, state.demo) }
         }
+        // 新建会话、调整顺序：盖在上面的一整页（iPhone 是弹出的一页），收起来的那一段动画里画的还是刚才那一页
+        val lastLaunch = remember { mutableStateOf<LaunchTarget?>(null) }
+        state.launchFor?.let { lastLaunch.value = it }
+        AnimatedVisibility(state.launchFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
+            lastLaunch.value?.let { LaunchSheet(model, state, it) }
+        }
+        val lastReorder = remember { mutableStateOf<ReorderTarget?>(null) }
+        state.reorderFor?.let { lastReorder.value = it }
+        AnimatedVisibility(state.reorderFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
+            lastReorder.value?.let { ReorderScreen(model, state, it) }
+        }
         // 收起来的那一段动画里 pairing 已经是 null：画的还是刚才那一步
         val last = remember { mutableStateOf<PairPhase?>(null) }
         state.pairing?.let { last.value = it }
@@ -114,7 +136,32 @@ fun Root(model: AppModel, state: AppState, testRoute: String?, routeTaken: () ->
         // 底下那一排（NavigationBar 高 80）露着的时候浮在它上面（iPhone 的 toastOverlay(bottom: 64)）
         val tabsShown = state.peers.isNotEmpty() && !covered && (route?.destination?.route ?: Routes.HOME) == Routes.HOME
         ToastHost(state.toast, lift = if (tabsShown) 80.dp else 0.dp) { model.dismissToast() }
+        // 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）、一起恢复默认别名之前先选用哪个 Team 给的
+        state.manageAsk?.let { ManageAskDialog(model, it) }
+        state.aliasResetAsk?.let { AliasTeamsDialog(model, it) }
     }
+}
+
+/**
+ * 新会话（远程启动）没打过字时照多大起（TerminalGrid.guess）：这个窗口去掉系统栏、挖孔的宽高，一格多大照终端的字号估（xterm.js 的等宽字：
+ * 宽约 0.6 个字号、高约 1.2 个；字号和终端的一样：termFontSize）
+ */
+@Composable
+private fun GridGuess(model: AppModel) {
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val dir = LocalLayoutDirection.current
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val fs = termFontSize(config.isTablet).toFloat()
+    Box(
+        Modifier.fillMaxSize().onSizeChanged { size ->
+            with(density) {
+                val w = (size.width - bars.getLeft(this, dir) - bars.getRight(this, dir)).toDp().value
+                val h = (size.height - bars.getTop(this) - bars.getBottom(this)).toDp().value
+                model.grid.guess = TerminalGrid.guessOf(w, h, fs * 0.6f, fs * 1.2f)
+            }
+        },
+    )
 }
 
 @Composable

@@ -2,7 +2,7 @@
 // 或者只算设备菜单里选的那一台（用过它的有两台以上时才有菜单；和折合金额页共用一个设置）。按周还是按天（也和折合金额页共用），一张柱状图（右边是
 // 纵轴的刻度；点一根柱子，下面那一行换成那一项的金额、请求数），图下面一行是本周 / 平均 / 合计 / 缓存命中，再下面是这一周 / 今天（点了柱子时是
 // 那一项）的 token（看所有设备时）；开始时还没有记录的那一项颜色浅（图例）；按模型的、没有公开价格的模型；账号太多、电脑没放按模型、按设备的时
-// 说一句；同步的状态。从几月几日开始有记录、按谁的价格折算、价格表的日期、多久以前统计的一直写在最下面。「刷新」（远程管理）在 A7
+// 说一句；同步的状态。从几月几日开始有记录、按谁的价格折算、价格表的日期、多久以前统计的一直写在最下面
 package com.cca.remote.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -24,33 +24,61 @@ import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.Peer
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.CostScope
 import com.cca.remote.model.CostScopeOption
 import com.cca.remote.model.costScopeShownFor
 
+/**
+ * peer：账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步）
+ */
 @Composable
-fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: HostStatus?, now: Double) {
+fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: HostStatus?, now: Double, peer: Peer) {
     val days = state.costDays
     val c = account.cost
     val scope = state.costScopeShownFor(c)
     val options = c?.let { CostSection.options(it) } ?: emptyList()
     // 点了的那一根柱子：换了按周 / 按天、换了设备就不算了
     var picked by remember(days, scope) { mutableStateOf<Double?>(null) }
+    val manage = peer.takeIf { !account.isAPI && state.manageable(it) }
+    val refresh: @Composable (Boolean) -> Unit = { compact ->
+        if (manage != null) {
+            ManageAction(
+                "刷新", "刷新中…", Glyph.Refresh,
+                busy = state.managingOp(manage) == ManageOp.Cost,
+                blocked = state.manageBlocked(manage),
+                hint = "请电脑立即统计，并与这个账号的其他设备同步",
+                compact = compact,
+            ) { model.manage(ManageOp.Cost, manage) }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 一行放不下时（设备的名字长、手机窄）选设备、按周按日换到第二行，不把它们挤成省略号
+        // 一行放不下时「刷新」只画图标；还放不下（设备的名字长、手机窄）时选设备、按周按日换到第二行，不把它们挤成省略号
         FirstThatFits(
             Modifier.fillMaxWidth(),
             {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionTitle("折合金额", Modifier.weight(1f))
                     CostPickers(model, c, scope, options, days)
+                    refresh(false)
+                }
+            },
+            {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionTitle("折合金额", Modifier.weight(1f))
+                    CostPickers(model, c, scope, options, days)
+                    refresh(true)
                 }
             },
             {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth()) { SectionTitle("折合金额") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SectionTitle("折合金额", Modifier.weight(1f))
+                        refresh(false)
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CostPickers(model, c, scope, options, days) }
                 }
             },

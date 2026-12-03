@@ -8,6 +8,9 @@ import android.os.Bundle
 import android.util.Log
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.Json
+import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
@@ -28,8 +31,11 @@ import com.cca.remote.model.CostScope
 import com.cca.remote.model.FileStore
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.KeystoreBox
+import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.PairPhase
+import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.TerminalSession
+import com.cca.remote.model.Toast
 import com.cca.remote.ui.KeyBarKeys
 import com.cca.remote.ui.TermView
 import com.cca.remote.ui.Texts
@@ -77,12 +83,19 @@ import java.security.KeyStore
  *     left fail 1）；回到列表以后 App 自己再查到的 → left viewers 几处（不是 0 时后面另说返回后几秒查到的、几秒时没了）。
  *     不带 attach、单独带它（不停掉 App 再开一次）时退出的是开着的那个终端
  * - --ez sizes true：终端照多大排了 → shown 列 行；报给会话的这台手机的窗口大小 → natural 列 行
+ * - 远程启动、远程管理（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen launch：头一台有启动器的电脑的「新建会话」；reorder：头一台
+ *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
+ *   alias-teams：一起恢复默认别名，先问优先用哪个 Team 给的；alias-ask：选了 Team 以后要改的那张单子；list-manage：请它关掉「远程会话」，
+ *   会话列表里那台电脑一组多一行「打开远程会话」；toast：结束会话没成的那一句
+ * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
+ *   那样启动 → launch size 列 行（新会话照多大起）、launch ok 新会话的编号 / launch fail 原因码 App 说的那句话；起来了接着像 --ez attach true 那样
+ *   （state open …，后面几项照样）。那台电脑的 cca 让挑账号时挑 launch-account 给的那个，没给的话能挑的只有一个时挑它，挑不出来是 launch fail no_pick
  */
 object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
-        "tool", "plan", "team", "layout", "days", "scope", "account",
+        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -126,8 +139,10 @@ object TestDriver {
                 model.setTab(AppTab.Sessions)
                 model.setSorting(false)
             }
-            "accounts", "account", "account-cost", "stats", "cost", "cost-sessions", "sharing" -> accountPage(model, e, screen)
+            "accounts", "account", "account-cost", "stats", "cost", "cost-sessions", "sharing", "manage-ask", "alias-teams", "alias-ask" ->
+                accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
+            "launch", "reorder", "list-manage", "toast" -> remotePage(model, screen)
         }
         e.getString("pair")?.let { link ->
             val inv = PairInvite.parse(link) ?: return say("pair fail link")
@@ -155,7 +170,10 @@ object TestDriver {
         }
         if (e.getBoolean("order")) order(model)
         if (e.getBoolean("phase")) say("phase " + phase(model.state.value.pairing))
-        if (e.getBoolean("attach")) {
+        val launchId = e.getString("launch")
+        if (launchId != null) {
+            launch(model, e, launchId)?.let { follow(e, model, it) }
+        } else if (e.getBoolean("attach")) {
             terminal(e, model)
         } else if (e.getBoolean("leave")) {
             // 单独带着它：开着的那个终端（前一次打开时接上的；tests/android_kit.rs 截完图再带它开一次，不停掉 App）
@@ -185,7 +203,7 @@ object TestDriver {
             delay(100)
         }
         val tab = when (screen) {
-            "accounts", "account" -> AppTab.Overview
+            "accounts", "account", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
             "stats" -> AppTab.Stats
             "cost", "cost-sessions", "account-cost" -> AppTab.Cost
             else -> AppTab.Sharing
@@ -203,8 +221,121 @@ object TestDriver {
                 model.setCostSessionsOpenOne(true)
                 model.push(tab, PageRoute.CostSessions)
             }
+            "manage-ask" -> {
+                // 重置额度前电脑上的 cca 问的那几句（头一台能管理的电脑上还能重置的 ChatGPT 账号，在它的账号页上问）
+                val s = model.state.value
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                val a = s.status(p)?.accounts?.firstOrNull { it.tool == "codex" && (it.usage?.resetCredits?.availableCount ?: 0L) > 0 }
+                    ?: return say("screen fail no_account")
+                model.push(tab, PageRoute.Account(AccountRef(p.pid, a.id)))
+                model.manage(ManageOp.Reset(a.id, false), p)
+                if (!waitFor { model.state.value.manageAsk != null }) return say("screen fail no_ask")
+            }
+            "alias-teams" -> {
+                // 一起恢复默认别名，先问优先用哪个 Team 给的（头一台能管理的电脑上有账号在几个 Team 里都有别名）
+                val s = model.state.value
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                model.resetAllAliases(p)
+                if (!waitFor { model.state.value.aliasResetAsk != null }) return say("screen fail no_ask")
+            }
+            "alias-ask" -> {
+                // 选了 Team（几个 Team 里都有别名的那个账号的最后一个 Team）以后，电脑上的 cca 列出的要改的那张单子：照它问，点了「改回」才改
+                val s = model.state.value
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                val t = s.status(p)?.accounts?.firstOrNull { it.teamAliases.size >= 2 }?.teamAliases?.last() ?: return say("screen fail no_team")
+                model.manage(ManageOp.TeamAliasAll(t.id, null), p)
+                if (!waitFor { model.state.value.manageAsk != null }) return say("screen fail no_ask")
+            }
         }
         say("screen ready")
+    }
+
+    /** 等到 ok（最多 cap 毫秒，每 100 毫秒看一次） */
+    private suspend fun waitFor(cap: Int = 5_000, ok: () -> Boolean): Boolean {
+        for (i in 0 until cap / 100) {
+            if (ok()) return true
+            delay(100)
+        }
+        return ok()
+    }
+
+    /** 截图用（演示模式）：新建会话、调整顺序、关掉远程会话以后的会话列表、结束会话没成的那一句 → screen ready */
+    private suspend fun remotePage(model: AppModel, screen: String) {
+        if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
+        val s = model.state.value
+        when (screen) {
+            "launch" -> {
+                // 新建会话：头一台有启动器的电脑
+                model.setTab(AppTab.Sessions)
+                val p = s.peers.firstOrNull { s.launcher(it) != null } ?: return say("screen fail no_launcher")
+                model.openLaunch(LaunchTarget(p))
+            }
+            "reorder" -> {
+                // 调整头一台能管理的电脑上这个工具（--es tool）的账号的顺序
+                model.setTab(AppTab.Overview)
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                model.openReorder(ReorderTarget(p, s.accountTool))
+            }
+            "list-manage" -> {
+                // 请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」
+                model.setTab(AppTab.Sessions)
+                model.setSorting(false)
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                model.manage(ManageOp.Remote(false), p)
+                if (!waitFor { model.state.value.managingOp(p) == null }) return say("screen fail busy")
+                model.fetch()
+            }
+            "toast" -> {
+                // 结束会话没成的那一句（Mac App 的提示条）
+                model.setTab(AppTab.Sessions)
+                model.setSorting(false)
+                val p = s.peers.firstOrNull() ?: return say("screen fail no_peer")
+                val x = s.listing(p)?.sessions?.firstOrNull() ?: return say("screen fail no_session")
+                model.showToast("没能结束「" + Texts.sessionTitle(x) + "」：电脑没有响应，请稍后再试", Toast.Style.Warning)
+            }
+        }
+        say("screen ready")
+    }
+
+    /**
+     * --es launch：等启动器列出这个模板，照「新建会话」那一页那样启动（AppModel.launch），起来了是新会话的终端（见最上面）
+     */
+    private suspend fun launch(model: AppModel, e: Bundle, id: String): TerminalSession? {
+        var found: Pair<Peer, LaunchTemplate>? = null
+        for (i in 0 until 60) {
+            model.fetch()
+            val s = model.state.value
+            found = s.peers.firstNotNullOfOrNull { p -> s.launcher(p)?.info?.templates?.firstOrNull { it.id == id }?.let { p to it } }
+            if (found != null) break
+            delay(500)
+        }
+        val (peer, template) = found ?: run {
+            say("launch fail no_template")
+            return null
+        }
+        var account: LaunchAccount? = null
+        val list = model.state.value.launcher(peer)?.info?.accountsFor(template)
+        if (list != null) {
+            val n = e.getString("launch-account")
+            account = if (n != null) list.firstOrNull { it.name == n } else list.singleOrNull()
+            if (account == null) {
+                say("launch fail no_pick")
+                return null
+            }
+        }
+        val (cols, rows) = model.grid.forLaunch
+        say("launch size " + cols + " " + rows)
+        val why = model.launch(template, peer, account, e.getString("line"))
+        if (why != null) {
+            say("launch fail " + why.first + " " + why.second)
+            return null
+        }
+        val t = model.state.value.terminal ?: run {
+            say("launch fail no_terminal")
+            return null
+        }
+        say("launch ok " + t.session.sid)
+        return t
     }
 
     /** 截图用（演示模式）：接入第一台电脑的一个会话（terminal-view 是只让看的那个），等演示的输出放完 */
@@ -240,6 +371,11 @@ object TestDriver {
         say("session " + session.sid)
         model.attach(session, peer, readOnly = false)
         val t = model.state.value.terminal ?: return say("attach fail no_terminal")
+        follow(e, model, t)
+    }
+
+    /** 接上以后（--ez attach true、--es launch）：连接的状态变一次说一次，接上了照最上面的先后做下面几项 */
+    private suspend fun follow(e: Bundle, model: AppModel, t: TerminalSession) {
         var last = ""
         for (i in 0 until 300) {
             val now = word(t.state)

@@ -126,6 +126,8 @@ class TerminalSession(
     private val scope: CoroutineScope,
     /** 刚远程启动的会话：头一次接入时服务器上可能还没有它（Attachment 的 fresh）；重新接入时不算 */
     private var fresh: Boolean = false,
+    /** 打了字时记下这块屏幕的大小（下次远程启动照它起）；结束会话时在后台接的那一个不记 */
+    private val grid: TerminalGrid? = null,
 ) {
     private val mutable = MutableStateFlow(TermUi(session))
     val ui: StateFlow<TermUi> = mutable.asStateFlow()
@@ -161,6 +163,9 @@ class TerminalSession(
     /** 叫会话照这块屏幕排（全屏显示着：AppModel.syncFill） */
     private var filling = false
 
+    /** 这块屏幕排得下的（列、行）：画面量好告诉的（sized、reconnect） */
+    private var screen: Pair<Int, Int>? = null
+
     /**
      * App 断开了它（close：返回、菜单里的「断开」）：之后画面再排版也不再接上。返回的动画里终端还在屏幕上，键盘收起来、大小一变就会
      * 再排一次：不挡住的话又接上一条没人管的连接，服务器上一直算着这台手机（列表上「另有 1 处接入」）
@@ -172,6 +177,9 @@ class TerminalSession(
     val state: Attachment.State get() = ui.value.state
     val isOpen: Boolean get() = ui.value.isOpen
     val isClosed: Boolean get() = ui.value.isClosed
+
+    /** 点了「结束会话」、送出去了 */
+    val ending: Boolean get() = ui.value.ending
 
     /** 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说） */
     val canEnd: Boolean get() = !readOnly && session.info.canEnd
@@ -199,6 +207,7 @@ class TerminalSession(
 
     /** 画面排好版、知道了这块屏幕放得下几列几行：头一次是接入，之后是改大小 */
     fun sized(cols: Int, rows: Int) {
+        screen = cols to rows
         link?.let {
             it.resize(cols, rows)
             return
@@ -245,6 +254,8 @@ class TerminalSession(
     fun send(b: ByteArray) {
         if (readOnly) return
         link?.input(b)
+        // 打了字：新的宿主照这台手机的窗口排会话，下次远程启动就照这个大小起
+        screen?.let { grid?.remember(it.first, it.second) }
     }
 
     /** 会话里的程序设的终端标题（OSC 0 / 2）：清理成一行、最多 120 个字 */

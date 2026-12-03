@@ -2,7 +2,15 @@ package com.cca.remote.model
 
 import com.cca.remote.BuildConfig
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
+import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
@@ -10,9 +18,18 @@ import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
+import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.aliasTeamsMessage
+import com.cca.remote.ui.launchFailure
+import com.cca.remote.ui.launchUnreached
+import com.cca.remote.ui.manageDone
+import com.cca.remote.ui.manageFailure
+import com.cca.remote.ui.managePending
+import com.cca.remote.ui.manageUnreached
+import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -137,8 +154,59 @@ data class AppState(
     val accountTeam: AccountShelf.TeamPick = AccountShelf.TeamPick.All,
     /** 总览怎么排：卡片（默认）还是紧凑（一个账号一行；Mac App 的 officeLayout），右上角换，记着 */
     val accountLayout: AccountLayout = AccountLayout.Cards,
+    /** 「新建会话」那一页（null 是没开） */
+    val launchFor: LaunchTarget? = null,
+    /** 正在等启动器回话的几台电脑（配对编号）：「启动」转圈；那一页关了也照样等（AppModel.startLaunch） */
+    val launching: Set<String> = emptySet(),
+    /** 上次没起成的原因（配对编号 → 那一句）：「新建会话」那一页上说，换了选择就不说了 */
+    val launchFailure: Map<String, String> = emptyMap(),
+    /** 正在结束的会话（编号）：列表里那一行转圈、写「正在结束…」 */
+    val endingSessions: Set<String> = emptySet(),
+    /** 正在等电脑做完的那一样（配对编号 → 哪一样）：按钮转圈，同一台电脑一次只请一样 */
+    val managingOps: Map<String, ManageOp> = emptyMap(),
+    /** 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）：弹出来问 */
+    val manageAsk: ManageAsk? = null,
+    /** 一起恢复默认别名之前问优先用哪个 Team 给的 */
+    val aliasResetAsk: AliasResetAsk? = null,
+    /** 「调整顺序」那一页（null 是没开） */
+    val reorderFor: ReorderTarget? = null,
 ) {
     fun listing(p: Peer): PeerListing? = listings[p.pid]
+
+    /** 那台电脑放上来的账号的状态（还没放、解不开是 null） */
+    fun status(p: Peer): HostStatus? = listings[p.pid]?.status
+
+    /**
+     * 一台电脑的启动器：那台电脑让这台手机远程启动会话、它的启动器在服务器上登记着时才有（只让远程管理的那一份不算：它没有模板、起不了会话，
+     * 见 manageable）
+     */
+    fun launcher(p: Peer): HostLauncher? = listings[p.pid]?.launcher?.takeIf { it.info.canLaunch }
+
+    /** 用得了这个账号的模板（账号页的「新建会话」）：3.7.10 起的 cca 看模板能挑的账号，旧版的看模板自己定的账号 */
+    fun launchTemplates(p: Peer, account: AccountStatus): List<LaunchTemplate> {
+        val l = launcher(p) ?: return emptyList()
+        return l.info.templates.filter { t ->
+            val list = l.info.accountsFor(t)
+            if (list != null) list.any { sameAccount(it, account) } else t.aid.isNotEmpty() && t.aid == account.aid
+        }
+    }
+
+    /**
+     * 那台电脑让这台手机管理它（电脑上的 cca App「远程会话」页的「允许远程管理」，或者 cca remote allow 手机 manage on）：账号的状态里的
+     * manage（启动器暂时不在线时也知道），或者启动器的说明里的 m。没让的电脑上不放这几样操作（设置里说怎么打开）
+     */
+    fun manageable(p: Peer): Boolean = status(p)?.manage == true || listings[p.pid]?.launcher?.info?.canManage == true
+
+    /** 现在请不了的原因（按钮灰着，读屏说这一句）：启动器不在线、没回应，正在等它做上一样；null 是请得了 */
+    fun manageBlocked(p: Peer): String? {
+        val l = listings[p.pid]?.launcher?.takeIf { it.info.canManage } ?: return Texts.manageUnreached("no_session")
+        if (!l.usable) return if (l.busy) "电脑没有回应（可能已休眠）" else "电脑暂时没有连接服务器"
+        if (managingOps.containsKey(p.pid)) return "正在等电脑完成上一项操作"
+        return null
+    }
+
+    /** 这台电脑正在做的那一样（按钮上写「刷新中…」这类） */
+    fun managingOp(p: Peer): ManageOp? = managingOps[p.pid]
 
     /** 这个 App 有新版本时是哪个（配对的电脑上的 cca 说的，appUpdateOf）；没有是 null。设置的「关于」里一直说 */
     val appUpdate: String? get() = appUpdateShown ?: appUpdateOf(listings.values, appVersion)
@@ -201,6 +269,12 @@ class AppModel(
     private var foreground = false
     private var toastSeq = 0L
 
+    /** 同一台手机进同一个启动器的上一次（配对编号 → System.nanoTime）：两次要隔 3 秒（joinGap） */
+    private val launcherJoined = HashMap<String, Long>()
+
+    /** 远程启动的新会话照多大起 */
+    val grid = TerminalGrid(prefs)
+
     /** 刚断开了终端：这之前不查列表（System.nanoTime；detach） */
     private var settleUntil: Long? = null
 
@@ -234,6 +308,7 @@ class AppModel(
         inflight = null
         toastJob?.cancel()
         state.value.terminal?.close()
+        launcherJoined.clear()
         backend = b
         // 选着的那一页、筛选、折合金额怎么看照旧（iPhone 也只清掉推进去的那几页）
         mutable.update {
@@ -428,8 +503,9 @@ class AppModel(
     private fun setPairing(p: PairPhase?) = mutable.update { it.copy(pairing = p) }
 
     fun unpair(p: Peer) {
-        // 接着这台电脑上的会话的终端先断开（iPhone 也这样）
+        // 接着这台电脑上的会话的终端先断开（iPhone 也这样），开着的「新建会话」那一页关掉
         state.value.terminal?.let { if (it.peer.pid == p.pid) detach(it) }
+        mutable.update { if (it.launchFor?.peer?.pid == p.pid) it.copy(launchFor = null) else it }
         val b = backend
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -471,10 +547,51 @@ class AppModel(
             show(old)
             return
         }
-        val t = TerminalSession(backend, p, s, viewing, scope)
+        present(TerminalSession(backend, p, s, viewing, scope, grid = grid))
+    }
+
+    /** 显示新接的一个终端（attach、launch）：换掉显示着的那个（断开它） */
+    private fun present(t: TerminalSession) {
+        val old = state.value.terminal
         mutable.update { it.copy(terminal = t) }
         show(t)
-        old?.let { detach(it) }
+        if (old != null && old !== t) detach(old)
+    }
+
+    /**
+     * 结束一个远程启动的会话（列表里的「结束会话」，先问过一句）：开着它能操作、接着的终端时用那个终端结束；不然在后台接上它（不显示，
+     * 照远程启动的大小），接上了就结束、断开。20 秒还没结束成（电脑没回应、接不上）说一声
+     */
+    fun end(s: RemoteSession, peer: Peer) {
+        if (!s.info.canEnd || s.sid in state.value.endingSessions) return
+        val open = state.value.terminal?.takeIf { it.peer.pid == peer.pid && it.session.sid == s.sid }
+        if (open != null && open.canEnd && open.isOpen) {
+            open.end()
+            return
+        }
+        mutable.update { it.copy(endingSessions = it.endingSessions + s.sid) }
+        val b = backend
+        val t = TerminalSession(b, peer, s, false, scope)
+        val (cols, rows) = grid.forLaunch
+        t.sized(cols, rows)
+        scope.launch {
+            for (i in 0 until 100) {
+                if (!t.ending && t.isOpen) t.end()
+                if (t.isClosed || b !== backend) break
+                delay(200)
+            }
+            val why = (t.state as? Attachment.State.Closed)?.why
+            val done = t.ending || why == "ended" || why == "gone"
+            t.close()
+            if (b !== backend) return@launch
+            mutable.update { it.copy(endingSessions = it.endingSessions - s.sid) }
+            refresh()
+            if (done) {
+                showToast("已结束「" + Texts.sessionTitle(s) + "」", Toast.Style.Success)
+            } else {
+                showToast("没能结束「" + Texts.sessionTitle(s) + "」：" + (why?.let { Texts.closed(it) } ?: "电脑没有响应，请稍后再试"), Toast.Style.Warning)
+            }
+        }
     }
 
     /** 显示着它：看一眼连接（回来时断了的马上重新接上），列表不再定时查，全屏的照这块屏幕排 */
@@ -516,6 +633,223 @@ class AppModel(
     private fun syncFill() {
         val s = state.value
         s.terminal?.fill(s.terminalFullScreen && foreground)
+    }
+
+    // ---- 新建会话（远程启动）
+
+    /** 打开「新建会话」那一页（会话列表里那一行、账号页里的按钮）；null 是关掉它：还在等回话的照样等，起来了打开它的终端 */
+    fun openLaunch(t: LaunchTarget?) = mutable.update { it.copy(launchFor = t) }
+
+    /**
+     * 「新建会话」那一页点了「启动」：在 App 这里等回话（那一页关了也照样等，见 launching），没起成的原因交给那一页；那一页已经关了的
+     * 弹出来说（和 Mac App 的 startRemoteLaunch 一样）
+     */
+    fun startLaunch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?) {
+        if (peer.pid in state.value.launching) return
+        mutable.update { it.copy(launching = it.launching + peer.pid, launchFailure = it.launchFailure - peer.pid) }
+        val b = backend
+        scope.launch {
+            val why = launch(t, peer, account, line)
+            if (b !== backend) return@launch
+            mutable.update { it.copy(launching = it.launching - peer.pid) }
+            if (why == null) return@launch
+            if (state.value.launchFor?.peer?.pid == peer.pid) {
+                mutable.update { it.copy(launchFailure = it.launchFailure + (peer.pid to why.second)) }
+            } else {
+                showToast("没能在「" + peer.name + "」上新建会话：" + why.second, Toast.Style.Warning)
+            }
+        }
+    }
+
+    /** 「新建会话」那一页换了选择：上次没起成的原因不说了 */
+    fun clearLaunchFailure(peer: Peer) = mutable.update { if (peer.pid in it.launchFailure) it.copy(launchFailure = it.launchFailure - peer.pid) else it }
+
+    /**
+     * 请那台电脑照模板起一个会话（多大见 TerminalGrid）；account：挑的账号（那台电脑的 cca 让挑时，见 LaunchSheet；旧版的 cca 是 null：用模板
+     * 自己定的）。起来了：关掉「新建会话」那一页，打开新会话的终端（fresh：服务器上可能还没有它），回 null；没起成：回原因码和要说的那句话，
+     * 列表过时了的（模板变了、没了，不让启动了，账号没了、改走别的 Team 了，要挑账号了，启动器不在了）顺手刷新
+     */
+    internal suspend fun launch(t: LaunchTemplate, peer: Peer, account: LaunchAccount?, line: String?): Pair<String, String>? {
+        val l = state.value.launcher(peer) ?: return "no_session" to Texts.launchUnreached("no_session")
+        val (cols, rows) = grid.forLaunch
+        val b = backend
+        joinGap(peer)
+        val r = withContext(Dispatchers.IO) {
+            try {
+                b.launch(peer, l, t, account, cols, rows, line)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LaunchResult.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
+            }
+        }
+        if (b !== backend) return null // 中途切了演示
+        return when (r) {
+            is LaunchResult.Launched -> {
+                val info = SessionInfo(l.info.machine, t.tool, account?.name ?: t.account, t.dir, nowEpoch(), false, account?.aid ?: t.aid)
+                mutable.update { if (it.launchFor?.peer?.pid == peer.pid) it.copy(launchFor = null) else it }
+                val s = TerminalSession(b, peer, RemoteSession(r.sid, info, online = true, viewers = 0), false, scope, fresh = true, grid = grid)
+                present(s)
+                // 起的时候还不知道宿主给这个会话的说明（能不能在手机上结束：说明里的 end）：接上以后查一次列表（看着终端时不定时查）
+                scope.launch {
+                    for (i in 0 until 90) {
+                        if (s.isOpen || s.isClosed) break
+                        delay(500)
+                    }
+                    if (s.isOpen && b === backend) fetch()
+                }
+                null
+            }
+            is LaunchResult.Refused -> {
+                if (r.code in LAUNCH_STALE) refresh()
+                r.code to Texts.launchFailure(r.code, r.text, picked = account != null)
+            }
+            is LaunchResult.Failed -> {
+                val code = r.failure.code
+                if (code == "no_session" || code == "nohost") refresh()
+                code to Texts.launchUnreached(code)
+            }
+        }
+    }
+
+    // ---- 远程管理
+
+    /**
+     * 请那台电脑做一样（远程管理）：在 App 这里等回话（那一页关了也照样等），结果在底下的提示里说；要先同意的（重置额度）弹出来问。
+     * 做完了、开始做了的过一会儿多查几次列表：电脑做完会马上放一轮账号的状态（放上来要几秒）。和 Mac App 里点的是同一条 cca 命令
+     */
+    fun manage(op: ManageOp, peer: Peer) {
+        state.value.manageBlocked(peer)?.let {
+            showToast(it, Toast.Style.Warning)
+            return
+        }
+        val l = state.value.listing(peer)?.launcher ?: return
+        mutable.update { it.copy(managingOps = it.managingOps + (peer.pid to op)) }
+        val b = backend
+        val account = manageAccountName(op, peer)
+        // 恢复默认别名：选的那个 Team 给的（做完了照它说改回了谁给的什么）
+        val teamAlias = (op as? ManageOp.TeamAlias)?.let { o ->
+            state.value.status(peer)?.accounts?.firstOrNull { it.id == o.account }?.teamAliases?.firstOrNull { it.id == o.team }
+        }
+        scope.launch {
+            joinGap(peer)
+            val r = withContext(Dispatchers.IO) {
+                try {
+                    b.manage(peer, l, op)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ManageResult.Failed((e as? RemoteFailure) ?: RemoteFailure("error"))
+                }
+            }
+            if (b !== backend) return@launch // 中途切了演示
+            mutable.update { it.copy(managingOps = it.managingOps - peer.pid) }
+            when (r) {
+                is ManageResult.Done -> {
+                    showToast(Texts.manageDone(op, peer.name, account, teamAlias, r.text), Toast.Style.Success)
+                    followUp(2_000, 8_000)
+                }
+                ManageResult.Pending -> {
+                    showToast(Texts.managePending(op, peer.name), Toast.Style.Info)
+                    followUp(15_000, 40_000)
+                }
+                is ManageResult.Consent -> {
+                    val ask = when {
+                        r.item == "reset_credit" && op is ManageOp.Reset && !op.granted ->
+                            ManageAsk(peer, ManageOp.Reset(op.account, true), r.title, r.question, r.detail)
+                        // 电脑上的 cca 列出的要改的那张单子：同意了带着它的编号再请一次（单子变了的话电脑回 changed）
+                        r.item == "alias_reset" && op is ManageOp.TeamAliasAll && op.scope == null && r.scope.isNotEmpty() ->
+                            ManageAsk(peer, ManageOp.TeamAliasAll(op.team, r.scope), r.title, r.question, r.detail, confirm = "改回", destructive = false)
+                        else -> null
+                    }
+                    if (ask != null) mutable.update { it.copy(manageAsk = ask) } else showToast(Texts.manageFailure(op, "host_consent", ""), Toast.Style.Warning)
+                }
+                is ManageResult.Refused -> {
+                    // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
+                    if (r.code in MANAGE_STALE) refresh()
+                    showToast(Texts.manageFailure(op, r.code, r.text), Toast.Style.Warning)
+                }
+                is ManageResult.Failed -> {
+                    val code = r.failure.code
+                    if (code == "no_session" || code == "nohost") refresh()
+                    showToast(Texts.manageUnreached(code), Toast.Style.Warning)
+                }
+            }
+        }
+    }
+
+    /**
+     * 一起恢复默认别名（Mac App「共享与同步」的「恢复默认别名…」，cca team reset-aliases）：这台电脑上这台手机看得到的、Team 给了别名的账号
+     * 都改回 Team 给的，以后跟着 Team 改。有账号在几个 Team 里都有别名时先问优先用哪个 Team 的（和电脑上的 cca 问的一样）；要改哪些由电脑上的
+     * cca 列出来、在这里问过才改（manage 收到 alias_reset 的同意）
+     */
+    fun resetAllAliases(peer: Peer) {
+        val st = state.value.status(peer) ?: return
+        val multi = st.accounts.filter { it.teamAliases.size >= 2 }
+        if (multi.isEmpty()) {
+            manage(ManageOp.TeamAliasAll(null, null), peer)
+            return
+        }
+        val teams = ArrayList<AliasResetTeam>()
+        for (a in multi) {
+            for (t in a.teamAliases) {
+                val i = teams.indexOfFirst { it.id == t.id }
+                if (i >= 0) teams[i] = teams[i].copy(count = teams[i].count + 1) else teams += AliasResetTeam(t.id, t.name, 1)
+            }
+        }
+        val who = multi.take(3).joinToString("、") { Texts.toolName(it.tool) + " 账号 " + it.name } + (if (multi.size > 3) "等" else "")
+        mutable.update { it.copy(aliasResetAsk = AliasResetAsk(peer, teams, Texts.aliasTeamsMessage(multi.size, who))) }
+    }
+
+    /** 优先用哪个 Team 给的别名：选了一个照它一起恢复（电脑上的 cca 列出要改的，再问一次），取消（null）就算了 */
+    fun answerAliasTeams(ask: AliasResetAsk, team: String?) {
+        mutable.update { it.copy(aliasResetAsk = null) }
+        if (team != null) manage(ManageOp.TeamAliasAll(team, null), ask.peer)
+    }
+
+    /** 电脑上问的那一句答了：同意了照它问的再请一次（这一次带着同意：启动器自己算这个账号的范围），不同意就算了 */
+    fun answer(ask: ManageAsk, yes: Boolean) {
+        mutable.update { it.copy(manageAsk = null) }
+        if (yes) manage(ask.op, ask.peer)
+    }
+
+    /** 打开「调整顺序」那一页；null 是关掉 */
+    fun openReorder(t: ReorderTarget?) = mutable.update { it.copy(reorderFor = t) }
+
+    /** 提示里说的账号名字（改别名、恢复默认别名、重置额度、时区跟出口、查一个账号的用量）：手机上看到的那个 */
+    private fun manageAccountName(op: ManageOp, p: Peer): String? {
+        val id = when (op) {
+            is ManageOp.Usage -> op.account
+            is ManageOp.Rename -> op.account
+            is ManageOp.Reset -> op.account
+            is ManageOp.TeamAlias -> op.account
+            is ManageOp.ExitTz -> op.account
+            else -> null
+        } ?: return null
+        return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
+    }
+
+    /** 隔几秒多查几次列表（delays：从现在算起的毫秒数） */
+    private fun followUp(vararg delays: Long) {
+        val b = backend
+        scope.launch {
+            var waited = 0L
+            for (d in delays) {
+                delay(d - waited)
+                waited = d
+                if (b !== backend) return@launch
+                fetch()
+            }
+        }
+    }
+
+    /** 同一台手机两次进同一个启动器要隔 3 秒（启动器的 JOIN_GAP）：不够就先等一会儿（远程启动、远程管理都经它） */
+    private suspend fun joinGap(p: Peer) {
+        launcherJoined[p.pid]?.let { last ->
+            val wait = JOIN_GAP_MS - (System.nanoTime() - last) / 1_000_000
+            if (wait > 0) delay(wait)
+        }
+        launcherJoined[p.pid] = System.nanoTime()
     }
 
     // ---- 底下的几页（iPhone 的 tab、accountPath、statsPath、costPath）
@@ -646,6 +980,15 @@ class AppModel(
 
         /** 断开终端以后等多久再查列表（detach）：服务器要看到这一头的连接关了，才不再算它那一处接入 */
         const val DETACH_SETTLE_MS = 1_000L
+
+        /** 两次进同一个启动器至少隔多久（iPhone 的 AppModel.joinGap：比电脑上 launch.rs 的 JOIN_GAP 长一点） */
+        const val JOIN_GAP_MS = 3_200L
+
+        /** 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，不让启动了，改走别的 Team 了，账号没了，要挑账号了 */
+        val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account")
+
+        /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了 */
+        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team")
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"

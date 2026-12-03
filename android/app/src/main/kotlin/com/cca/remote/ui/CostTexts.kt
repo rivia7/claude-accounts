@@ -11,6 +11,7 @@ import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostPeriod
 import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostTeam
 import com.cca.remote.kit.UsageText
@@ -465,6 +466,17 @@ private fun Texts.estimatedNotes(est: List<Pair<String, String>>, review: String
     }
     return out
 }
+
+// ---- Codex 的自动审查按哪个模型折算（那台电脑的 cost_review）
+
+/** 远程管理菜单里那一项（Mac App 设置里那一栏的名字） */
+val Texts.costReviewLabel: String get() = "Codex 自动审查的等效模型"
+
+/** 子菜单里的一项（Mac App 的 costReviewChoice）：电脑给的好读的名字，默认的那个后面写「（默认）」 */
+fun Texts.costReviewChoice(c: HostCostReview.Choice, default: String): String = if (c.id == default) c.name + "（默认）" else c.name
+
+/** 那一项下面的小字：现在按哪个 */
+fun Texts.costReviewNow(r: HostCostReview): String = "现在按 " + (r.choices.firstOrNull { it.id == r.pricedAs }?.name ?: r.pricedAs)
 
 // ---- 用量统计
 

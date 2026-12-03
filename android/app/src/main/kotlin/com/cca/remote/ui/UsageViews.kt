@@ -41,12 +41,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountUsage
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.Peer
 import com.cca.remote.kit.QuotaBucket
 import com.cca.remote.kit.QuotaGroup
 import com.cca.remote.kit.QuotaSlot
 import com.cca.remote.kit.UsageWeek
 import com.cca.remote.kit.UsageWeeks
 import com.cca.remote.kit.UsageWindow
+import com.cca.remote.model.AppModel
+import com.cca.remote.model.AppState
 
 /** 小块的底（iPhone 的 RoundedRectangle(cornerRadius: 14).fill(Surface.tile)） */
 fun Modifier.tile(color: androidx.compose.ui.graphics.Color): Modifier = background(color, RoundedCornerShape(14.dp))
@@ -109,21 +113,26 @@ fun EmptyTile(text: String) {
 
 /**
  * 账号页的「用量」（iPhone 的 UsageSection）：5 小时、本周、分模型的每周额度（Antigravity 是几组额度），下面是还能重置几次、这次没查成的原因。
- * 远程管理的「刷新用量」「重置额度…」在 A7（docs/dev/android.md）
+ * 那台电脑让这台手机远程管理时，标题右边是「刷新用量」（Mac App 账号页的同一个：经这个账号的出口查一次），还能重置的 ChatGPT 账号
+ * 那一行右边是「重置额度…」（电脑上的 cca 先问：会用掉一次，默认不重置）
  */
 @Composable
-fun UsageSection(account: AccountStatus, now: Double) {
+fun UsageSection(model: AppModel, state: AppState, account: AccountStatus, now: Double, peer: Peer) {
     val p = palette
     val u = account.usage
+    val managed = !account.isAPI && state.manageable(peer)
+    val blocked = state.manageBlocked(peer)
+    val running = state.managingOp(peer)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("用量", style = Type.headline, color = p.primary, modifier = Modifier.semantics { heading() })
-            Spacer(Modifier.weight(1f).widthIn(min = 8.dp))
+            // 放不下时先让多久以前查的那一句省略，按钮不挤
+            Spacer(Modifier.width(8.dp))
             if (u != null && u.source != "none") {
                 val (text, fresh) = Texts.freshness(u, now)
                 Row(
-                    Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
                 ) {
                     if (u.stale) {
                         GlyphIcon(Glyph.ClockAlert, tint = p.orange, size = 14.dp)
@@ -132,6 +141,17 @@ fun UsageSection(account: AccountStatus, now: Double) {
                     }
                     Text(text, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (managed) {
+                Spacer(Modifier.width(8.dp))
+                ManageAction(
+                    "刷新用量", "刷新中…", Glyph.Refresh,
+                    busy = UsageSection.refreshing(running, account),
+                    blocked = blocked,
+                    hint = "请电脑经这个账号的出口查一次最新的用量",
+                ) { model.manage(ManageOp.Usage(null, account.id), peer) }
             }
         }
         if (u != null && u.hasQuota) {
@@ -143,9 +163,18 @@ fun UsageSection(account: AccountStatus, now: Double) {
         }
         val rc = u?.resetCredits
         if (u != null && u.source != "none" && rc != null && rc.availableCount != null) {
+            val resettable = managed && (rc.availableCount ?: 0L) > 0 && account.tool == "codex"
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 GlyphIcon(Glyph.Ticket, tint = p.secondary, size = 15.dp)
-                Text(Texts.resetCredits(rc, now), style = Type.footnote, color = p.secondary)
+                Text(Texts.resetCredits(rc, now), style = Type.footnote, color = p.secondary, modifier = if (resettable) Modifier.weight(1f) else Modifier)
+                if (resettable) {
+                    ManageAction(
+                        "重置额度…", "重置中…", Glyph.ResetArrow,
+                        busy = UsageSection.resetting(running, account),
+                        blocked = blocked,
+                        hint = "用掉 1 次重置，把 5 小时和本周的用量清零。会先问你；用量本来就是 0 时不扣次数。",
+                    ) { model.manage(ManageOp.Reset(account.id, false), peer) }
+                }
             }
         }
         u?.errorCode?.let { code ->
@@ -155,6 +184,14 @@ fun UsageSection(account: AccountStatus, now: Double) {
             }
         }
     }
+}
+
+object UsageSection {
+    /** 电脑正在刷新这个账号的用量（只查它的，或者查这台电脑上的全部） */
+    fun refreshing(op: ManageOp?, a: AccountStatus): Boolean = op is ManageOp.Usage && (op.account == null || op.account == a.id)
+
+    /** 电脑正在重置这个账号的额度 */
+    fun resetting(op: ManageOp?, a: AccountStatus): Boolean = op is ManageOp.Reset && op.account == a.id
 }
 
 /** 数据旧了（过时了，或者这次没查到、用的是缓存）用灰色画 */

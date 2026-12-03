@@ -1,6 +1,12 @@
 package com.cca.remote.model
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
@@ -12,7 +18,7 @@ import com.cca.remote.kit.ServerRef
 
 /**
  * 界面背后的那一头（ios/App/Model/Backend.swift）：真的（kit 的 RemoteClient，连服务器）或者演示（DemoBackend，不联网）。
- * 除了 peers、deviceName、link 都是阻塞的（联网、算密钥）：AppModel 在 Dispatchers.IO 上调；link 只是建好，start 以后在后台接
+ * 除了 peers、deviceName、link 都是阻塞的（联网、算密钥、等那台电脑回话）：AppModel 在 Dispatchers.IO 上调；link 只是建好，start 以后在后台接
  */
 interface Backend {
     val isDemo: Boolean
@@ -34,6 +40,15 @@ interface Backend {
 
     /** 接入一个会话（终端那一页头一次排好版时）：会话说了只让看的照只看接 */
     fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink
+
+    /**
+     * 请那台电脑的启动器照模板起一个会话（远程启动）：cols、rows 是新会话的大小，line 是开场白（模板能带的才给），account 是挑的账号
+     * （那台电脑的 cca 让挑时；旧版的给 null，用模板自己定的）。起来了是新会话的编号
+     */
+    fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult
+
+    /** 请那台电脑做一样（远程管理：刷新用量、改别名……）：在电脑上运行 cca 的同一条命令，回它做没做、为什么 */
+    fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult
 }
 
 class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
@@ -59,4 +74,9 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
 
     override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
         AttachmentLink(Attachment(client, peer, session.sid, cols, rows, readOnly || session.info.viewOnly, fresh))
+
+    override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
+        client.launch(peer, launcher.sid, template, cols, rows, line, account?.id)
+
+    override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
 }

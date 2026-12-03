@@ -1,6 +1,12 @@
 package com.cca.remote
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.LaunchAccount
+import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
@@ -81,6 +87,11 @@ internal class Links : Backend {
 
     override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink =
         FakeLink(cols, rows, readOnly, fresh).also { made += it }
+
+    override fun launch(peer: Peer, launcher: HostLauncher, template: LaunchTemplate, account: LaunchAccount?, cols: Int, rows: Int, line: String?): LaunchResult =
+        throw AssertionError("没远程启动")
+
+    override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
 }
 
 /** TerminalSession：头一次排好版才接入、之后是改大小；断了又接上时先复位终端；App 断开了的不再接；只看的什么都不发 */

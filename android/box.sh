@@ -429,6 +429,95 @@ drag_up() { # drag_up：往上拖 1600 像素，停住一秒再松手（input sw
 	sleep 1
 }
 
+ui_find() { # ui_find 属性 开头：uiautomator 看到的、这个属性（text、content-desc）以它开头的头一个的「左 上 右 下」；还没出来时等一会儿（最多 5 秒），找不到回 1
+	local i b
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		emu shell uiautomator dump /data/local/tmp/ui.xml >/dev/null
+		b=$(emu shell cat /data/local/tmp/ui.xml | tr -d '\r' | tr '>' '\n' | grep -F "$1=\"$2" | head -n 1 |
+			sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
+		if [ -n "$b" ]; then
+			echo "$b"
+			return 0
+		fi
+		[ "$i" -eq 10 ] || sleep 0.5
+	done
+	return 1
+}
+
+tap_on() { # tap_on 属性 开头：点 ui_find 找到的那一个的中间；找不到回 1
+	local b x1 y1 x2 y2
+	b=$(ui_find "$1" "$2") || return 1
+	read -r x1 y1 x2 y2 <<<"$b"
+	emu shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+}
+
+reorder_drag() { # reorder_drag 设备：调整顺序那一页，按住第一个账号右边的把手往下拖一行（停一下再松手），截一张：第二个到了最上面
+	local d=$1 b x1 y1 x2 y2 x y h dpi
+	dpi=$(emu shell wm density | tr -d '\r' | awk '{ v = $NF } END { print v }')
+	page "$d" reorder
+	# 一行读屏时是一整块（说明里有把手的「拖动调整先后」）；把手在最右边：44dp 宽，离右边 4dp
+	b=$(ui_find content-desc "拖动调整先后") || die "${d}：调整顺序那一页上找不到账号那几行"
+	read -r x1 y1 x2 y2 <<<"$b"
+	x=$((x2 - 26 * dpi / 160))
+	y=$(((y1 + y2) / 2))
+	h=$((y2 - y1))
+	emu shell input motionevent DOWN "$x" "$y"
+	emu shell input motionevent MOVE "$x" $((y + h * 2 / 5))
+	emu shell input motionevent MOVE "$x" $((y + h * 4 / 5))
+	emu shell input motionevent MOVE "$x" $((y + h))
+	sleep 0.5
+	emu shell input motionevent UP "$x" $((y + h))
+	sleep 1
+	shot "$d-reorder-dragged"
+}
+
+drag_by() { # drag_by 像素：从屏幕中间往上拖这么多，停一下再松手（不甩），列表往上挪差不多这么多。input motionevent 要 Android 11 起
+	emu shell input motionevent DOWN 540 1500
+	emu shell input motionevent MOVE 540 $((1500 - $1 / 2))
+	emu shell input motionevent MOVE 540 $((1500 - $1))
+	sleep 0.5
+	emu shell input motionevent UP 540 $((1500 - $1))
+	sleep 0.3
+}
+
+row_mid() { # row_mid 第几行：会话列表里这一行（uiautomator 看到的，从 0 数）的「左 右 中间的纵坐标」；列表还没出来时等一会儿（最多 5 秒）
+	local i a x1 y1 x2 y2
+	for ((i = 0; i < 10; i++)); do
+		a=$(rows | sed -n "$(($1 + 1))p")
+		if [ -n "$a" ]; then
+			read -r x1 y1 x2 y2 <<<"$a"
+			printf '%s %s %s\n' "$x1" "$x2" $(((y1 + y2) / 2))
+			return 0
+		fi
+		sleep 0.5
+	done
+	return 1
+}
+
+row_shots() { # row_shots 设备：演示的第一个会话（远程启动的，结束得了）长按不动弹出的菜单、左滑露出的「结束」、点了「结束」问的那一句
+	local d=$1 m x1 x2 y dpi
+	dpi=$(emu shell wm density | tr -d '\r' | awk '{ v = $NF } END { print v }')
+	app --ez demo true --es screen sessions
+	m=$(row_mid 0) || die "${d}：uiautomator 里找不到会话那几行"
+	read -r x1 x2 y <<<"$m"
+	# 长按、不动再松手（input motionevent 要 Android 11 起）
+	emu shell input motionevent DOWN $(((x1 + x2) / 2)) "$y"
+	sleep 1.2
+	emu shell input motionevent UP $(((x1 + x2) / 2)) "$y"
+	sleep 1
+	shot "$d-session-menu"
+	app --ez demo true --es screen sessions
+	m=$(row_mid 0) || die "${d}：uiautomator 里找不到会话那几行"
+	read -r x1 x2 y <<<"$m"
+	emu shell input swipe $((x2 - 40)) "$y" $((x1 + 40)) "$y" 400
+	sleep 1
+	shot "$d-session-swipe"
+	# 露出来的「结束」在这一行最右边，88dp 宽
+	emu shell input tap $((x2 - 44 * dpi / 160)) "$y"
+	sleep 1
+	shot "$d-session-end"
+}
+
 drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说出拖完的先后（TestDriver 的 --ez order true），不对就停
 	local d=$1 o dpi s0 s1 s2
 	app --ez demo true --es screen sorting --ez order true
@@ -548,6 +637,39 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-account-exit"
 		page "$d" account --ei account 6
 		shot "$d-account-node"
+		# 远程启动、远程管理（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 让这台手机远程启动、远程管理）：新建会话、账号页上管理的
+		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、关掉远程会话
+		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；会话的长按菜单、左滑露出的「结束」、点了问的那一句
+		for s in launch manage-ask alias-teams alias-ask reorder toast; do
+			page "$d" "$s"
+			shot "$d-$s"
+		done
+		# 点了第一个模板（起的时候挑账号的那个）：多出「用哪个账号」、开场白
+		page "$d" launch
+		tap_on text "修 api 的 bug" || die "${d}：新建会话那一页上找不到模板"
+		sleep 1
+		shot "$d-launch-pick"
+		# 关掉远程会话以后多的那一行在底下的提示后面：往上挪一点再截（提示停 5 秒）
+		app --ez demo true --es screen list-manage
+		said 'screen ready' 20 >/dev/null || die "${d}：list-manage 那一页没摆好"
+		drag_by 400
+		shot "$d-list-manage"
+		# 电脑名字右边的「⋯」、账号页上改别名的按钮点开的菜单（第一个账号在两个 Team 里都有别名）
+		app --ez demo true --es screen sessions
+		tap_on content-desc "管理「工作室的 Mac mini」" || die "${d}：会话列表里找不到「⋯」"
+		sleep 1
+		shot "$d-machine-menu"
+		page "$d" account
+		tap_on content-desc "改别名" || die "${d}：账号页上找不到改别名的按钮"
+		sleep 1
+		shot "$d-account-rename"
+		tap_on text "改别名…" || die "${d}：改别名的菜单里找不到「改别名…」"
+		sleep 1
+		shot "$d-account-rename-dialog"
+		page "$d" account --ei account 1
+		shot "$d-account-manage"
+		row_shots "$d"
+		reorder_drag "$d"
 		# 深色（Android 10 起系统才有深色模式）
 		emu shell cmd uimode night yes >/dev/null
 		app
