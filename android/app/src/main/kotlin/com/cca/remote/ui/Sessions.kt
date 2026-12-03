@@ -78,6 +78,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val download = rememberDownload(model)
     BackHandler(state.sorting) { model.setSorting(false) }
     Scaffold(
         Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -133,6 +134,16 @@ fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
                         Box(Modifier.widthIn(max = 640.dp).padding(bottom = 4.dp)) {
                             Banner(Glyph.Sparkles, palette.accent, "演示模式", "这里的电脑和会话是模拟的，不联网。") {
                                 SmallButton("退出演示", onClick = { model.leaveDemo() })
+                            }
+                        }
+                    }
+                }
+                state.appUpdateBanner?.let { v ->
+                    item(key = "app-update") {
+                        Box(Modifier.widthIn(max = 640.dp).padding(bottom = 4.dp)) {
+                            Banner(Glyph.Download, palette.accent, Texts.appUpdate(v), Texts.appUpdateHint) {
+                                SmallButton("下载", onClick = download)
+                                SmallButton("以后再说", onClick = { model.dismissAppUpdate() }, color = palette.secondary)
                             }
                         }
                     }

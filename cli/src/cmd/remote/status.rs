@@ -738,11 +738,12 @@ fn team_name(snap: &Dict, id: &str) -> Option<String> {
     Some(if name.is_empty() { far::clean(&id.chars().take(8).collect::<String>(), 8) } else { name })
 }
 
-/// 这台电脑的几样（手机上那台电脑的一栏）：cca 的版本（`cca`）、有新版本时是哪个（`update`，update_of）、「远程会话」的开关（`remote`：
+/// 这台电脑的几样（手机上那台电脑的一栏）：cca 的版本（`cca`）、有新版本时是哪个（`update`，update_of）、Android 上的 App 最近一次改动的
+/// 那一版（`android`，android_of：App 比它旧时提示有新版本）、「远程会话」的开关（`remote`：
 /// 之后启动的会话放不放进会话宿主，manage.rs 的 `remote_on`）、Mac App 页顶的那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉
 /// 账号代理 / 接口 / 凭证的项、文件读不了，加上 extra：后台查用量要同意、没查成，内置代理停了）。提示只给原因码、哪个工具和共享设置里的项
 /// （来源和配置键，不带值），不给说明：说明里有路径、账号表的键、端口
-fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option<&str>) -> Dict {
+fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option<&str>, android: Option<&str>) -> Dict {
     let d = Dict::new();
     let v = text(snap, "cca_version", 32);
     let private = is_private_ver(&v);
@@ -760,6 +761,9 @@ fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option
     }
     if let Some(u) = update {
         d.set("update", u);
+    }
+    if let Some(a) = android {
+        d.set("android", a);
     }
     let problems = List::new();
     let add = |code: String, tool: Option<String>, items: Option<List>| {
@@ -949,6 +953,19 @@ fn update_of(now: f64) -> Option<String> {
     }
     let doc = fs::load_quiet(&update_check_file()).and_then(|v| v.as_dict())?;
     update_in(&doc, &getenv("CCA_VERSION")?, now)
+}
+
+/// Android 上的 cca App 最近一次改动的那一版（docs/dev/android.md「新版本的提示」）：cca 的 ANDROID_APP（bash 的 `_remote-status` 经
+/// CCA_ANDROID_APP 给），手机上的 App 比它旧时提示「App 有新版本」、到 GitHub Release 的固定链接下载
+fn android_of() -> Option<String> {
+    android_in(&getenv("CCA_ANDROID_APP")?, &getenv("CCA_VERSION")?)
+}
+
+/// 只给正式的公开版、不比这台电脑上的 cca 新的：测试版、私有版的发布不带安装包（固定链接指向最新的正式版）；改了 App 时先改好的
+/// ANDROID_APP 在那一版发布以前（测试版、私有版上）不说
+fn android_in(app: &str, current: &str) -> Option<String> {
+    let (a, cur) = (ver_key(app)?, ver_key(current)?);
+    (a.3 .0 && a.4 .0 == 0 && a <= cur).then(|| app.to_string())
 }
 
 // --- App 后台刷新用量的结果（remote-usage-poll）-----------------------------------------------------------------------------------
@@ -1671,8 +1688,8 @@ fn publish(now: f64) -> R<()> {
         if live.core_down {
             extra.push(("core_down".to_string(), String::new()));
         }
-        let update = update_of(now);
-        let host = snap.as_ref().map(|s| host_of(s, remote, &extra, update.as_deref()));
+        let (update, android) = (update_of(now), android_of());
+        let host = snap.as_ref().map(|s| host_of(s, remote, &extra, update.as_deref(), android.as_deref()));
         let mut hubs: Vec<HubKind> = Vec::new();
         for p in &phones {
             if !hubs.contains(&p.hub) {
@@ -2860,48 +2877,60 @@ mod tests {
         };
         // 照 Mac App 页顶的先后：账号表、共享设置（各个工具的），文件读不了，后台查用量的，内置代理停了；有新版本时带着版本号
         let extra = [("usage_consent".to_string(), "codex".to_string()), ("core_down".to_string(), String::new())];
-        let h = host_of(&snap2, true, &extra, Some("3.8.1"));
+        let h = host_of(&snap2, true, &extra, Some("3.8.1"), Some("3.7.9"));
         assert_eq!(
             json_of(&h),
             concat!(
-                r#"{"cca":"3.8.0-beta.2","remote":true,"update":"3.8.1","problems":[{"code":"table_invalid","tool":"claude"},"#,
+                r#"{"cca":"3.8.0-beta.2","remote":true,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
                 r#"{"code":"settings_problems","tool":"claude","items":["settings.json:ANTHROPIC_BASE_URL","settings.local.json:env.HTTPS_PROXY"]},"#,
                 r#"{"code":"account_unreadable","tool":"codex"},{"code":"config_unreadable"},{"code":"usage_consent","tool":"codex"},"#,
                 r#"{"code":"core_down"}]}"#
             )
         );
-        assert_eq!(json_of(&host_of(&Dict::new(), false, &[], None)), r#"{"remote":false}"#, "没有版本、提示时只有开关");
+        assert_eq!(json_of(&host_of(&Dict::new(), false, &[], None, None)), r#"{"remote":false}"#, "没有版本、提示时只有开关");
         // 私有版的令牌 GitHub 不认了：私有版上才说（换回公开版以后留着的记录不算）
         let tok = |v: &str| {
             let t = dict! { "saved" => true, "hint" => "github_pat_…wxyz", "bad" => true };
             dict! { "cca_version" => v, "config" => V::Dict(dict! { "private_token" => V::Dict(t) }) }
         };
         assert_eq!(
-            json_of(&host_of(&tok("3.8.13.1"), false, &[], None)),
+            json_of(&host_of(&tok("3.8.13.1"), false, &[], None, None)),
             r#"{"cca":"3.8.13.1","remote":false,"problems":[{"code":"update_token"}]}"#
         );
-        assert_eq!(json_of(&host_of(&tok("3.8.13"), false, &[], None)), r#"{"cca":"3.8.13","remote":false}"#);
+        assert_eq!(json_of(&host_of(&tok("3.8.13"), false, &[], None, None)), r#"{"cca":"3.8.13","remote":false}"#);
         let gone = dict! { "saved" => false, "bad" => false };
         let gone = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(dict! { "private_token" => V::Dict(gone) }) };
         assert_eq!(
-            json_of(&host_of(&gone, false, &[], None)),
+            json_of(&host_of(&gone, false, &[], None, None)),
             r#"{"cca":"3.8.13.1","remote":false,"problems":[{"code":"update_token"}]}"#,
             "令牌没了"
         );
         let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
-        assert_eq!(json_of(&host_of(&old, false, &[], None)), r#"{"cca":"3.8.13.1","remote":false}"#, "旧版 cca 没有这一项");
+        assert_eq!(json_of(&host_of(&old, false, &[], None, None)), r#"{"cca":"3.8.13.1","remote":false}"#, "旧版 cca 没有这一项");
         let c =
             Ctx { salt: None, machine: "box", cost: None, team: None, host: Some(&h), allow: "view", manage: false, sessions: &[] };
         let doc = doc_for(&P, &refs, &c, full(3));
         assert_eq!((doc.str("cca").as_deref(), doc.get("remote").unwrap().as_bool()), (Some("3.8.0-beta.2"), Some(true)));
         assert_eq!((doc.str("allow").as_deref(), doc.list("problems").unwrap().len()), (Some("view"), 6));
-        assert_eq!(doc.str("update").as_deref(), Some("3.8.1"));
+        assert_eq!((doc.str("update").as_deref(), doc.str("android").as_deref()), (Some("3.8.1"), Some("3.7.9")));
         let lean = doc_for(&P, &refs, &c, Fit { weeks: false, cost: CostFit::Off, n: 0, sessions: false });
         assert!(lean.list("problems").is_some() && lean.str("allow").is_some() && lean.str("cca").is_some(), "少放账号时照样带着");
         assert!(doc_for(&P, &refs, &cx(None), full(3)).get("allow").is_none(), "不知道（测试里）时不写");
         assert!(doc.get("manage").is_none(), "没允许远程管理时不写");
         let m = Ctx { allow: "control", manage: true, ..c };
         assert_eq!(doc_for(&P, &refs, &m, full(3)).get("manage").and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[test]
+    fn android_app_only_when_released() {
+        // 正式的公开版、不比这台电脑上的 cca 新的才说（docs/dev/android.md「新版本的提示」）
+        assert_eq!(android_in("3.9.6", "3.9.6"), Some("3.9.6".to_string()));
+        assert_eq!(android_in("3.9.6", "3.9.7-beta.1"), Some("3.9.6".to_string()), "测试版的 cca 说上一个正式版的");
+        assert_eq!(android_in("3.9.6", "3.9.6.1"), Some("3.9.6".to_string()), "私有版的 cca 说同号的公开版的");
+        assert_eq!(android_in("3.9.7", "3.9.7-beta.1"), None, "先改好的，那一版还没发");
+        assert_eq!(android_in("3.9.7", "3.9.6.2"), None);
+        assert_eq!((android_in("3.9.7-beta.1", "3.9.7"), android_in("3.9.6.1", "3.9.7")), (None, None), "测试版、私有版不带安装包");
+        assert_eq!((android_in("", "3.9.7"), android_in("3.9.6", "坏的")), (None, None));
     }
 
     #[test]

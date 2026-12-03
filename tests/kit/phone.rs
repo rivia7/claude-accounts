@@ -39,6 +39,8 @@ pub struct Phone {
     pub name: &'static str,
     /// 另一台（同一个配对码只能用一次、只推开着的会话）
     pub other: &'static str,
+    /// ccaguest 的 status 带不带 `android`（那台电脑说的 Android App 最近一次改动的那一版，Android 才有：App 的新版本提示）
+    pub android: bool,
 }
 
 /// 路径当参数用（临时目录都是 UTF-8 的）
@@ -414,7 +416,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             ]
         },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
-        "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "remote" => true, "allow" => "view", "cost_line" => true,
+        "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "android" => "3.7.9\u{202e}", "remote" => true, "allow" => "view", "cost_line" => true,
         // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
         "cost_review" => obj! {
             "model" => "codex-auto-review", "as" => "gpt-6-astra", "default" => "gpt-6-luna",
@@ -465,6 +467,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             // 新加的那几样清理过的样子（KitTests 里核对；放不下时那台电脑那几样照样带着）
             "want_more" => obj! {
                 "region" => "某地", "team" => "示例 Team", "outdated" => "Max", "model" => "model-x", "cca" => "3.8.0", "update" => "3.8.1",
+                // Android 才认的（iPhone 的 App 不经这里更新：KitTests 不看它）
+                "android" => "3.7.9",
                 "items" => list!["settings.json:OPENAI_BASE_URL", "x".repeat(64)]
             },
             "want" => obj! {
@@ -1410,6 +1414,8 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     // 电脑那头另查的（status.rs 的 publish，remote.md「电脑那头另查的」）：上次检查更新查到的新版本（update/check.json）一直给；
     // App 后台刷新用量没查成（remote/usage-poll.json：记下它的那个 App 还开着才算）只在 box 的界面 App 开着时给（watched：照进程认）
     a.env.insert("CCA_VERSION".to_string(), "3.8.0".to_string());
+    // Android App 最近一次改动的那一版（cca 的 ANDROID_APP）：不比这台的 cca 新的正式版才给（status.rs 的 android_of）
+    a.env.insert("CCA_ANDROID_APP".to_string(), "3.7.9".to_string());
     let check = obj! { "kind" => "update", "cca_version" => "3.8.0", "latest" => "3.8.1", "available" => true, "generated_epoch" => fleet::now() };
     fsx::write(a.cca.join("update").join("check.json"), json::dumps(&check, &Style::default()));
     let app = FakeApp::start(&a.home);
@@ -1422,6 +1428,9 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     let failed = obj! { "code" => "usage_failed", "items" => list![], "tool" => "claude" };
     let invalid = obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" };
     assert_eq!(with_app["status"]["problems"], list![invalid.clone(), failed], "{with_app}");
+    if phone.android {
+        assert_eq!(with_app["status"]["android"].str(), "3.7.9", "{with_app}");
+    }
     // 实况（cca _gui live）是 box 的假 cca 回的：什么都没有，账号不带 port
     assert!(relay::only(&with_app["status"]["accounts"])["port"].is_null(), "{with_app}");
     // App 退出了：没查成的那一条不算了，新版本照样说

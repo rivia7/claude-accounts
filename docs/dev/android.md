@@ -12,7 +12,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A2 | 服务器直接把通知交给 Android（不经 Google）：`push_set` 的 `env: direct`、取票的 `push_listen`、数据端口的 `listen`、每台手机一个信箱；服务器的级别 3 → 4（`SERVER_NEED` 还是 3）。Team 的服务器重新部署另外问 | 做完了（2026-12-03）：服务器那一半（单元测试、`tests/web_relay.rs` 的 `app_guest_gets_direct_pushes`）；`:kit` 的 `Listen.kt`（JUnit 的 `ListenTest`）、`ccaguest` 的 `push-set direct`、`listen`，`bash android/box.sh e2e` 15 个都过（多了 `direct_pushes_reach_the_phone`）。Team 的服务器还没升到级别 4 |
 | A3 | App 的骨架：存储（Android 的密钥库）、扫码配对、会话列表 | 做完了（2026-12-03）：密钥库在 API 37、API 26 的模拟器里自检过；`bash android/box.sh test` 单元测试 32 个（`:kit` 12、App 20）、截图 17 张，演示的会话在两台模拟器里拖过（`drag_check`）；`bash android/box.sh e2e` 16 个都过（多了 `in_the_emulator`：模拟器里真的 App 经链接打开、配对、列会话、重开、取消配对）。和 iPhone 不一样的、往后放的见「App」 |
 | A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | 做完了（2026-12-03）：`bash android/box.sh test` 单元测试 56 个（`:kit` 12、App 44）、截图 21 张（多了终端：整页、全屏、只看；api26 那张是画不了终端的那一句说明）；`bash android/box.sh e2e` 17 个都过（多了 `same_xterm`；`in_the_emulator` 多了接入 box 上的会话：照手机排、敲字、按键条和「快捷键」菜单、实体键盘的键、鼠标上报时的滚轮、返回就断开）。截图里看出来、一起修了的：xterm.js 不画光标（页面不拿焦点）、一行里有中文标点时后面的字往右错开（网页端同一个毛病，`server/web/app.css` 一起改了，部署 Team 的服务器以后才到用户那里）。和 iPhone 不一样的、往后放的见「终端」 |
-| A5 | 签名、发布（GitHub Release 上的 `cca-android.apk`）、有新版本时提示 | |
+| A5 | 签名、发布（GitHub Release 上的 `cca-android.apk`）、有新版本时提示 | 做完了（2026-12-03）：签名的钥匙（RSA 4096，到 2126 年）只在维护者的 Mac 上，证书的摘要钉在 `box.sh` 的 `CERT_SHA256`；`bash android/box.sh release` 编、跑单元测试、在不联网的临时容器里签、另开一个验（签名、证书、对齐、包名和版本号、最低 API 26、不是调试版、要的权限正好是两张表里的），在 api37 里装上开过（2.6 MB）；release.sh 每次公开版在后台跑它、附上（开头先查 `ANDROID_APP`、钥匙、测试机）；R8 发布版、调试版都开着。电脑上的 cca 经状态里的 `android` 说 App 最近一次改动的那一版，App 比它旧时会话列表上面提示、设置的「关于」里能下载：`bash android/box.sh test` 单元测试 61 个（`:kit` 12、App 49：多了 `AppVersionTest`、`AppModelTest` 的新版本提示）、截图 23 张（多了这两处）；`bash android/box.sh e2e` 18 个都过（多了静态的 `released`；`in_the_emulator` 修了一处时序：会话回的那一行夹在按键的回显中间，`tests/ios_kit.rs` 同样改了）。Google 的开发者验证先不做 |
 | A6 | 账号的几页：总览、用量统计、折合金额、共享与同步 | |
 | A7 | 远程启动、远程管理 | |
 | A8 | 推送的客户端：前台服务一直连着每台配对的 Team 服务器 | |
@@ -25,6 +25,8 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 - 范围：做到和 iPhone App 一样（不只是远程会话），分阶段
 - 推送：不用 Google 的 FCM，也不接各家手机厂商的推送。App 在前台服务里一直连着配对的 Team 服务器，服务器把封好的通知直接交给它（国内的手机大多没有 Google 服务，推送网关也在国内）。要改服务器、升服务器的级别；重新部署每次先问
 - 分发：签好名的 `cca-android.apk` 放在 cca 的 GitHub Release 上（名字固定，配对页、README 给同一个链接）；签名的钥匙只在维护者的 Mac 上，不进仓库，另外备份（丢了的话用户要卸载重装）
+- 发布（A5 时定的）：每次公开版都附上安装包（测试版也附，私有版不带），release.sh 在测试机上编、签，测试机连不上、钥匙不对就不发；
+  只在 App 改了时提示新版本（`ANDROID_APP`，「新版本的提示」）；Google 的开发者验证先不做，到时候再定（包名、钥匙都不用变）
 - 维护者有 Android 手机；装到真机上每次先问
 - 编译环境在测试机的 Docker 里（维护者提的），这台 Mac 上什么都不装
 
@@ -59,6 +61,7 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 - `build [任务…]`：把 `android/` 和 `cca`（App 的版本号取它的 `VERSION`）打包送过去、编；默认 `:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug`（`TASKS`，`deps` 也照它），说单元测试过了几个。没编过时打出 Kotlin 的报错和日志的最后几十行
 - `shots [api37|api26…]`：开模拟器、装上调试版，先让 App 把密钥库自己试一遍（不过就停），再截图，拿回 `android/build/shots/`（下面「测试」）。状态栏是演示模式（9:41、信号电量满），动画关掉，相机的权限先给了
 - `e2e`：端到端（下面「测试」）：这台 Mac 上交叉编好辅助程序、测试程序，连同源码送过去，那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的临时容器里跑 suite 的 `android_kit`，结果、日志、截图拿回 `android/build/e2e/`
+- `release [--check]`：发布用的安装包：编、单元测试、签（钥匙从这台 Mac 经 ssh 送进不联网的临时容器的内存盘）、验、在模拟器里开一次，签好的拿回 `android/build/release/cca-android.apk`（下面「签名和发布」）；release.sh 在后台跑它
 - `gradle 参数…`：跑一次 gradle（看依赖树、单跑一个任务）
 - `deps`：重新生成依赖的校验和，拿回仓库
 - `image`：照 Dockerfile 建镜像（名字是 Dockerfile 的 SHA-256 前 12 位：改了它就是新镜像，以前的删掉）。头一次十分钟上下，日志在测试机的 `logs/`
@@ -118,7 +121,8 @@ android/
   一个 Swift 文件对一个 Kotlin 文件、名字一样（`Bytes.swift` ↔ `Bytes.kt`），行为照 Swift 的（像 `unb64` 不收没补齐的，Java 自己的解码收）；和 iPhone 的成对修改见 `.claude/rules/android.md`。
   Swift 的对照测试（`ios/Tests/KitTests`）一项对一项搬成 `ccaguest kit-tests`（`guest/` 的 `KitTests.kt`、`KitTests2.kt`），`kit::phone` 的 `against_the_spec` 拿 `kit::spec` 出的数据跑它；
   `:kit` 自己的 JUnit（`kit/src/test`）只测 Kotlin 这边才有的（像 Base64、十六进制的严格解码，`Listen.kt` 对着假的服务器）
-- Android 才有、没有对应的 Swift 文件的：`Listen.kt`（直推：连着 Team 的服务器收通知，push.md「直推」；iPhone 的通知经推送服务）
+- Android 才有、没有对应的 Swift 文件的：`Listen.kt`（直推：连着 Team 的服务器收通知，push.md「直推」；iPhone 的通知经推送服务）；Swift 有、这边多一项的：
+  `Status.kt` 的 `HostStatus.androidApp`（电脑上的 cca 说的 Android 的 App 最近一次改动的那一版，「新版本的提示」；iPhone 经 TestFlight 更新，不看它）
 - 移植的约定（Swift 改了照着改）：
   - Swift 的 public、internal 都是 public（guest 在另一个模块）；`init?(json:)` → 伴生对象的 `fromJson`，别的可失败的 init → `of(…)`；带原始值的 enum → `enum class X(val raw: String)` 加 `of(raw)`；
     带关联值的 → sealed class；只当命名空间的 enum → object；返回元组的 → 字段同名的小 data class（`AccountStatus.SlotReset`）
@@ -143,6 +147,7 @@ android/
   终端也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来）；
   `Texts.kt`（界面上的字，照 `Texts.swift`）；`Design.kt`（颜色、字号、几样小部件：照 iPhone 的样子，不用 Material 默认的）；`Glyphs.kt`（自己画的十几个图标，不带 Material Icons 那个大包）；
   `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）
+- App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面，
   说的话打到 logcat（标签 `cca-test`，先说 `run 记号`：读的只认那一句往后的，不靠 `logcat -c`，它时不时清不掉）；`src/release` 的那一份什么都不做
 
@@ -198,6 +203,7 @@ android/
 ### 版本号
 `versionName` 就是 `cca` 的 `VERSION`（App 的编译脚本读仓库根 `cca` 里的那一行）。`versionCode` 照它算：主 × 10⁸ + 次 × 10⁶ + 修订 × 10⁴ + 测试版的号（正式版是 999）× 10 + 私有版的编号，
 先后和 `ver_gt` 一样（测试版排在同一版的正式版前面，私有版 X.Y.Z.1 排在 X.Y.Z 后面）。次、修订号到 99，测试版的号到 998，私有版的编号到 9：超出了编译就报错（到时候换算法，只能往大里换：Android 不让 versionCode 往回走）。
+每次发布的安装包都带着那一版的号（App 没改也一样）；提示有没有新版本看的是 `ANDROID_APP`（「新版本的提示」）。
 
 ### 存的东西、权限
 - 不备份、换机不迁移：`allowBackup="false"`；Android 12 起这一句只关了云备份，换机时设备之间的迁移另由 `data_extraction_rules.xml` 一个不留。配对的密钥在 Android 的密钥库里，本来也带不到别的机器上
@@ -206,6 +212,7 @@ android/
   写的时候先写临时文件、落盘再换名。封的钥匙在 Android 的密钥库里（`cca.remote.store`）：取不出来，不要求屏幕解着锁（以后的前台服务锁屏时也要用），卸载时系统一起删。开不了的当没有：身份重新生成、那台电脑说缺少配对的密钥
 - 设置（深浅色、手机的名称、会话的先后）在 SharedPreferences 的 `cca` 里
 - 要的权限、对外开放的界面写在 `tests/android_kit.rs` 的 `PERMISSIONS`、`EXPORTED`，说清楚为什么（装的时候、系统设置里用户看得到）：联网；相机（扫码，只在配对那一页、要扫的时候才问，拒绝两次以后系统不再弹，App 让去系统设置里开；没有相机、不给都能「粘贴」）。
+  依赖的清单带进来的写在 `LIBRARY_PERMISSIONS`：查网络的状态（CameraX 经 camera-video 带的 media3，普通权限，装的时候不问）、AndroidX core 给 App 自己定的签名级权限；签好的安装包要的正好是这两张表里的（`box.sh` 的 `APK_PERMISSIONS`，`release` 核对）。
   对外开放的只有 `MainActivity`，也接配对链接（`cca-remote://pair?…`，`singleTask`）：先问一句再配（和 iPhone 一样），转屏、换深色重建时不再处理同一个链接
 
 ### 图标
@@ -213,22 +220,25 @@ android/
 （看得见的那块里字形的宽占一半多，和 iPhone、网页端的图标一样）；Android 13 起的主题图标用同一个字形的单色那一份。`tests/android_kit.rs` 的 `same_logo` 查它们和 logo.svg 一样。
 
 ## 测试
-- 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标、终端用的 xterm.js 和网页端的是同一份，
+- 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标、终端用的 xterm.js 和网页端的是同一份、
+  发布用的（`released`：R8 开着、不改名字，证书的摘要和这里写的一样，`ANDROID_APP` 是不比 `VERSION` 新的正式版，下载的固定链接各处一样），
   `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
-  `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）；
+  `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、
+  新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）；
+  `AppVersionTest`（版本的先后：和 `ver_key`、Swift 的 `AppVersion` 同一组例子，认不出的；配对的几台电脑说的里挑哪一版：只认比自己新的正式公开版）；
   终端的：`TerminalSessionTest`（头一次排好版才接入、之后是改大小，输出等终端排好再给，断了又接上时先复位终端、旧连接说的不算，断开了的不再接，只看的什么都不发，
   结束会话、全屏，标题、列表上新的说明，回到前台重新接的几秒不说断了）、`TermGeometryTest`（宽了缩小、高了滚动、捏合时手指下面的字不动、点到哪一格、放得下几列几行）、
   `TermInputTest`（软键盘、实体键盘发的字节：功能键、带修饰键的字、死键）、`DemoLinkTest`（演示的终端：放的输出、回显、按键不显示、结束、只看的、不在线的）），
   再开 api37、api26 两台模拟器：先让 App 把真的密钥库试一遍（TestDriver 的 `--es selftest store`：封了能开、换了实例还能开、对调的开不了、重开以后身份不变，不过就停），再截演示的数据的每一页
-  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）；api37 另有深色的三张、系统画的启动器图标，api26 五张：
-  它的终端那张是画不了终端的那一句说明，见「终端」），
+  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）；api37 另有深色的三张、系统画的启动器图标、有新版本时的两张（会话列表上面的提示、
+  设置的「关于」，TestDriver 的 `--es update 版本`），api26 五张：它的终端那张是画不了终端的那一句说明，见「终端」），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
   那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 8 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
-  结束会话、远程启动、远程管理、推送、账号的状态），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
+  结束会话、远程启动、远程管理、推送、账号的状态（Android 的另查新版本的那一项 `android`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
   真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 9 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
   再加模拟器里真的 App：`in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
   每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑），再经 TestDriver 配对、
@@ -236,8 +246,30 @@ android/
   接入 box 上的会话（照手机排：列数是手机的，App 的终端也照它排；敲的字到了会话；按键条、「快捷键」菜单的传统写法和 kitty 键盘协议；会话开了鼠标上报时手指往下拖三行是
   三格往上的滚轮，会话的大小不跟着手机变；实体键盘的键（`adb shell input` 按的 F5、Ctrl+Shift+A：照 kitty 的写法，单按的修饰键不发什么）；截一张；返回就断开：服务器数的接入里没了这台手机，会话在 box 上照常运行），关掉重开配对还在，密钥库自检，取消配对后服务器上没了；
   列着真会话的那一页截一张（和 shots 一样先关掉动画、状态栏用演示模式）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
+- 发布版：`bash android/box.sh release`（下面「签名和发布」：单元测试、签名和包的核对、在刚开的 api37 里开一次，截欢迎页和配对链接那一句），要这台 Mac 上的签名钥匙；release.sh 每次公开版都跑。
+  调试版也开着 R8，压掉了还要用的东西 `test`、`e2e` 已经看得出大半；动了编译脚本、R8 的规则、依赖，提交前再跑一遍它
 
-## 签名和发布（A5，还没做）
-打算这样：APK 在测试机上编成不签名的；签名在测试机上一个不联网（`--network none`）、用完就删（`--rm`）的临时容器里做，钥匙经 ssh 的标准输入送进容器的内存盘（不落测试机的盘），
-`apksigner` 签好，再开一个容器核对签名，证书的摘要写在这里。钥匙在维护者 Mac 的 `~/.ssh` 里（权限 600），另有离线的备份。
-放不放进 `release.sh`、Google 的开发者验证（2027 年起在各国推行：没验证过的开发者的 App 在带 Google 服务的手机上装不了）到时候问维护者。
+## 签名和发布
+- 钥匙：RSA 4096，PKCS#8 的私钥 `~/.ssh/cca_android_release.pk8`、自签的证书 `~/.ssh/cca_android_release.x509.pem`（`CN=cca Android`，到 2126 年），只在维护者的 Mac 上（权限 600），不进仓库、不落测试机的盘；
+  `.env` 的 `CCA_ANDROID_SIGN_KEY` 能换路径（不带 `.pk8` 的前半）。证书的 SHA-256（DER 的）是 `dde4470b93913a3c2c79ddbe949e251d56a44adb0a4c6d1c4d66959f391461d9`，`box.sh` 的 `CERT_SHA256` 钉着它：
+  这台 Mac 上的钥匙、签好的安装包都对着它查。Android 只认同一把钥匙签的更新：钥匙丢了、换了，装过的手机要先卸载（配对跟着没了）才装得上新的。所以两个文件另有离线的备份，别重新生成
+- `bash android/box.sh release`：送源码过去，编 `:kit:test :app:testDebugUnitTest :app:assembleRelease`（不签名的发布版：编译脚本里不写签名的配置）；钥匙经 ssh 的 stdin 送进一个不联网（`--network none`）、
+  用完就删的容器，只解进它的内存盘（`--tmpfs`），`zipalign -P 16` 对齐、`apksigner` 签 v2、v3（最低支持 Android 8.0，不要 v1；v4 是另一个文件，不要）；再开一个不联网、没有钥匙的容器验：
+  `apksigner verify`（v2、v3 都过，一个签名者，证书是钉住的那一张）、`zipalign -c`、`aapt2 dump badging`（包名，`versionName` 是 `VERSION`，最低 API 26，不是调试版，要的权限正好是 `APK_PERMISSIONS`）；
+  最后在刚开的 api37 里装上开一次（欢迎页；经链接打开配对的那一句：App 认链接、不联网），进程在、没崩（logcat 的 crash），各截一张。签好的、验的记录（`verify.txt`）、截图拿回 `android/build/release/`。
+  `--check` 只查钥匙在、是钉住的那一张、私钥和证书是一对，测试机连得上
+- R8：发布版、调试版都压（`isMinifyEnabled`、`isShrinkResources`），不改名字（`proguard-rules.pro` 的 `-dontobfuscate`：出错时的调用栈看得懂；仓库是公开的，改名也藏不住什么）。
+  调试版也压，截图、端到端在模拟器里开的就是压过的代码：压掉了还要用的东西（只有发布版才有的毛病）在那里就看得出来。App 和 `:kit` 里没有反射，依赖的库自己带着要留的规则
+- 发布（docs/dev/release.md）：公开版每次都附上 `cca-android.apk`（测试版也附），release.sh 开头查 `ANDROID_APP`（下面）、`release --check`，编完辅助程序就在后台跑 `release`，回归完了等它；私有版不带。
+  下载的固定链接 `https://github.com/rivia7/claude-accounts/releases/latest/download/cca-android.apk` 指向最新的正式版：README、`cca remote pair --web` 给的、App 里「下载」打开的（`AppModel.APK_URL`）都是它
+- 装：手机的浏览器下载、点开装，头一次系统会问要不要允许这个浏览器安装应用。要 Android 8.0 以上；终端要能用的 WebView（见「终端」）。更新就是装新的，配对、设置都留着
+- Google 的开发者验证（带 Google 服务的手机上，没验证过的开发者的 App 装不了：2026-09-30 起在巴西、印尼、新加坡、泰国，2027 年起各国，另有给懂行的人的绕过步骤）：先不做，到时候再定（维护者 2026-12-03）。
+  到时候包名、钥匙都不用变：登记时拿这把钥匙签的安装包认领包名
+
+### 新版本的提示
+- `cca` 的 `ANDROID_APP` 是 App 最近一次改动的那一版（正式版的号）。改了 `android/` 里进安装包的东西（除了 `guest`、单元测试、调试版才有的 `app/src/debug`、`box.sh`、`docker`、说明），就把它改成要发的那个正式版（发测试版时也写正式版的号）；
+  release.sh 查（`apk_paths`）：上一个正式版以后改过，它就得是这次要发的正式版；没改过的，不能比这次的新
+- 电脑上的 cca 把它放进给手机的状态（`status.rs` 的 `android_of` → `host_of` 的 `android`），只给正式的公开版、不比这台电脑上的 cca 新的：先改好的号在那一版发布以前（测试版、私有版上）不说，
+  测试版、私有版的发布不带安装包。iPhone 不经这里更新：Swift 的 `HostStatus` 没有这一项，`:kit` 的 `HostStatus.androidApp` 是 Android 才有的
+- App 拿配对的各台电脑说的里最新的、比自己新的正式公开版（`AppModel.kt` 的 `appUpdateOf`，先后照 `AppVersion.kt`：和 `ver_gt` 一样），会话列表上面一条「App 有新版本 X」：「下载」打开固定链接，
+  「以后再说」记下这个版本（演示模式不记），有更新的再提示；设置的「关于」里一直有「下载新版本 X」。只发了 cca、App 没改的版本不提示（cca 一天能发好几版）

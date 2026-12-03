@@ -1,6 +1,9 @@
 // 颜色、字号、几样公共的小部件（照 ios/App/Design.swift：Logo 的几个颜色，别处用系统那几种灰、绿、橙；分组的列表照 iOS 的 insetGrouped）
 package com.cca.remote.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -56,6 +59,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -69,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cca.remote.R
+import com.cca.remote.model.AppModel
 import com.cca.remote.model.Appearance
 import com.cca.remote.model.Toast
 
@@ -388,6 +393,26 @@ fun ActionRow(text: String, onClick: () -> Unit, glyph: Glyph? = null, color: Co
         if (glyph != null) GlyphIcon(glyph, tint = color, size = 22.dp)
         Text(text, style = Type.body, color = color, modifier = Modifier.weight(1f))
         trailing()
+    }
+}
+
+/**
+ * 「下载」新版本的安装包（会话列表上面的提示条、设置的「关于」）：在浏览器里打开发布页上的固定链接（AppModel.APK_URL），下好了点开就装；
+ * 这台手机上没有能打开网页的 App 时底下说一句
+ */
+@Composable
+fun rememberDownload(model: AppModel): () -> Unit {
+    val context = LocalContext.current
+    return remember(context, model) {
+        {
+            val opened = try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppModel.APK_URL)).addCategory(Intent.CATEGORY_BROWSABLE))
+                true
+            } catch (e: ActivityNotFoundException) {
+                false
+            }
+            if (!opened) model.showToast("这台手机上没有能打开网页的 App", Toast.Style.Warning)
+        }
     }
 }
 

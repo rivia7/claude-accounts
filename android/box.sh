@@ -16,6 +16,11 @@
 #   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
 #                         （musl），连同源码送过去；那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的容器里跑 suite 的
 #                         android_kit（in_the_emulator 开真的 App）。结果、日志、截图拿回 android/build/e2e/
+#   release [--check]     发布用的安装包（docs/dev/android.md「签名和发布」；release.sh 在后台跑它）：编、单元测试、发布版的 APK，
+#                         用这台 Mac 上的签名钥匙签（经 ssh 的 stdin 送进不联网的临时容器的内存盘，不落测试机的盘），再验签名
+#                         （v2、v3，证书对着 CERT_SHA256）、对齐、包名、版本号、不是调试版，在刚开的 api37 里装上开一次（欢迎页、
+#                         经链接打开的配对那一句，截图）。签好的放进 android/build/release/cca-android.apk。--check：只查钥匙、
+#                         测试机连不连得上（release.sh 开头查）
 #   gradle 参数…           同步源码，在容器里跑一次 gradle
 #   deps                  重新生成依赖的校验和 gradle/verification-metadata.xml（换了依赖的版本以后），拿回仓库
 #   image                 照 docker/Dockerfile 建镜像（名字跟着它的摘要变，有了就不建，以前的删掉）
@@ -29,6 +34,12 @@ GRADLE_VOL=cca-android-gradle # Gradle 的缓存：下载的依赖、编译的�
 AVD_VOL=cca-android-avd       # 模拟器的设备（api37、api26）和调试版签名的钥匙（镜像里的 ANDROID_USER_HOME）
 PKG=com.cca.remote
 TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) # build 默认编的、deps 照着记校验和的
+# 发布用的签名证书的 SHA-256（DER 的；apksigner verify --print-certs 打的就是它）：这台 Mac 上的钥匙、签好的安装包都对着它查
+# （docs/dev/android.md「签名和发布」）。换钥匙的话装过的手机要先卸载才装得上新的：别换
+CERT_SHA256=dde4470b93913a3c2c79ddbe949e251d56a44adb0a4c6d1c4d66959f391461d9
+# 签好的安装包要的权限（并进依赖的清单以后的：装的时候、系统设置里用户看得到的就是这些），按字节排好、空格隔开：正好是 tests/android_kit.rs 的
+# PERMISSIONS 加上 LIBRARY_PERMISSIONS（released 查；表里写着为什么）。依赖换了版本多要了一样，release 就停下
+APK_PERMISSIONS="android.permission.ACCESS_NETWORK_STATE android.permission.CAMERA android.permission.INTERNET com.cca.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
@@ -97,6 +108,24 @@ musl() { # musl 目录：照测试机的芯片交叉编辅助程序、测试程�
 	cp "$ks" "$1/suite"
 }
 
+sign_key() { # 发布用的签名钥匙（conf CCA_ANDROID_SIGN_KEY，默认 ~/.ssh/cca_android_release：.pk8 是私钥、.x509.pem 是证书）：在、是一对、
+	# 证书是 CERT_SHA256 那一张才往下走。设 KEY（路径的前半）。私钥只经 openssl 读这一次（只比公钥），不打出来
+	local fp
+	KEY=$(conf CCA_ANDROID_SIGN_KEY)
+	KEY=${KEY:-$HOME/.ssh/cca_android_release}
+	case "$KEY" in "~/"*) KEY=$HOME/${KEY#"~/"} ;; esac
+	[ -f "$KEY.pk8" ] && [ -f "$KEY.x509.pem" ] ||
+		die "没有发布用的签名钥匙 ${KEY}.pk8、${KEY}.x509.pem（docs/dev/android.md「签名和发布」：从离线的备份拷回来，别新生成）"
+	fp=$(openssl x509 -in "$KEY.x509.pem" -outform DER 2>/dev/null | shasum -a 256 | cut -c1-64) || true
+	[ "$fp" = "$CERT_SHA256" ] || die "${KEY}.x509.pem 不是发布用的那一张证书（SHA-256 是 ${fp}，应该是 ${CERT_SHA256}）"
+	[ "$(openssl pkey -inform DER -in "$KEY.pk8" -pubout 2>/dev/null)" = "$(openssl x509 -in "$KEY.x509.pem" -pubkey -noout 2>/dev/null)" ] ||
+		die "${KEY}.pk8 和证书不是一对"
+}
+
+key_tar() { # 签名钥匙打成 tar 写到 stdout（只经 ssh 送给 release-sign，那头解进内存盘）
+	COPYFILE_DISABLE=1 tar -C "$(dirname "$KEY")" --no-mac-metadata --no-xattrs -cf - "$(basename "$KEY").pk8" "$(basename "$KEY").x509.pem"
+}
+
 pull() { # pull 测试机上 out/ 里的目录 本机的目录：整个拿回来（本机的先清空）
 	rm -rf "$2"
 	mkdir -p "$2"
@@ -107,7 +136,7 @@ mac_main() {
 	local cmd=${1:-} meta=$ROOT/android/gradle/verification-metadata.xml
 	[ $# -eq 0 ] || shift
 	case "$cmd" in
-	test | build | shots | gradle | deps | image | e2e | status | clean) ;;
+	test | build | shots | gradle | deps | image | e2e | release | status | clean) ;;
 	*)
 		usage
 		exit 2
@@ -115,6 +144,21 @@ mac_main() {
 	esac
 	ssh_setup
 	case "$cmd" in
+	release)
+		local apk=$ROOT/android/build/release/cca-android.apk sum
+		sign_key
+		if [ "${1:-}" = --check ]; then
+			on_box "docker info" >/dev/null 2>&1 </dev/null || die "测试机连不上，或者那头的 docker 用不了"
+			say "签名钥匙对，测试机连得上"
+			exit 0
+		fi
+		sources | box release-build
+		key_tar | box release-sign
+		pull release "$ROOT/android/build/release"
+		sum=$(on_box "sha256sum $DIR/out/release/cca-android.apk" </dev/null | cut -c1-64)
+		[ -f "$apk" ] && [ "$(shasum -a 256 "$apk" | cut -c1-64)" = "$sum" ] || die "拿回来的安装包和测试机上的不一样"
+		say "签好了：android/build/release/cca-android.apk（$(($(wc -c <"$apk") / 1024)) KB，SHA-256 ${sum}）；验过的在 android/build/release/verify.txt"
+		;;
 	build | gradle) sources | box "$cmd" "$@" ;;
 	image) sources | box image ;;
 	deps)
@@ -130,13 +174,13 @@ mac_main() {
 		say "截图在 android/build/shots/：$(cd "$ROOT/android/build/shots" && ls | tr '\n' ' ')"
 		;;
 	e2e)
-		# 端到端的测试还要读这几个（tests/android_kit.rs 的 same_logo、same_xterm）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
+		# 端到端的测试还要读这几个（tests/android_kit.rs 的 same_logo、same_xterm、released）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
 		local stage rc=0
 		stage=$(mktemp -d "${TMPDIR:-/tmp}/cca-android-e2e.XXXXXX")
 		trap "rm -rf '$stage'" EXIT # 函数返回以后 stage 就没了：设的时候展开
 		musl "$stage/e2e-bin"
 		sources server/web/logo.svg server/web/xterm.js server/web/xterm.css server/web/xterm-LICENSE.txt macos/tools/make-icon/main.swift \
-			-C "$stage" e2e-bin | box e2e || rc=$?
+			docs/dev/android.md README.md README.en.md release.sh -C "$stage" e2e-bin | box e2e || rc=$?
 		pull e2e "$ROOT/android/build/e2e" || rc=1
 		[ "$rc" -eq 0 ] || exit 1
 		;;
@@ -419,6 +463,13 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-terminal-view"
 		app --ez demo true --es screen sorting
 		shot "$d-sorting"
+		# 配对的电脑说 App 有新版本（TestDriver 的 --es update）：会话列表上面的提示条；设置滚到底，「关于」里下载的那一行
+		app --ez demo true --es update 3.10.0
+		shot "$d-update"
+		app --ez demo true --es screen settings --es update 3.10.0
+		emu shell input swipe 540 1900 540 300 300
+		sleep 1
+		shot "$d-update-settings"
 		app --es screen pair
 		shot "$d-pair"
 		app --ez demo true --es screen pair-done
@@ -454,6 +505,77 @@ shots() { # shots [设备…]
 	trap emu_down EXIT
 	for d in "$@"; do shots_on "$d"; done
 	say "截好了：$(cd "$OUT/shots" && ls | tr '\n' ' ')"
+}
+
+# ---- 发布（release）：编、签、验、开一次
+
+release_sign() { # stdin 是 Mac 送来的签名钥匙（key_tar）：只解进不联网的临时容器的内存盘（容器删掉就没了），签好的放进 out/release/
+	local in=$SRC/android/app/build/outputs/apk/release/app-release-unsigned.apk
+	[ -f "$in" ] || die "还没编发布版（release-build）"
+	rm -rf "$OUT/release"
+	mkdir -p "$OUT/release"
+	# 对齐（-P 16：原生库按 16 KB 的页对齐），v2、v3 签名（最低支持 Android 8.0，不要 v1；v4 是另一个文件，不要）
+	docker run --rm -i --network none --tmpfs /keys:rw,noexec,nosuid,size=1m,mode=0700 -v "$in":/in/unsigned.apk:ro \
+		-v "$OUT/release":/out "$IMAGE" sh -euc '
+			umask 077
+			tar -C /keys -xf -
+			bt=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -n 1)
+			"$bt/zipalign" -P 16 -f 4 /in/unsigned.apk /tmp/aligned.apk
+			"$bt/apksigner" sign --key /keys/*.pk8 --cert /keys/*.x509.pem --v1-signing-enabled false --v2-signing-enabled true \
+				--v3-signing-enabled true --v4-signing-enabled false --out /out/cca-android.apk /tmp/aligned.apk
+		' || die "没签上"
+	rm -f "$OUT/release/cca-android.apk.idsig"
+}
+
+release_verify() { # 签好的验一遍（另一个不联网的容器，没有钥匙）：签名、证书、对齐、包名、版本号、最低的系统版本、不是调试版、要的权限
+	local f=$OUT/release/verify.txt v
+	v=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$SRC/cca")
+	docker run --rm --network none -v "$OUT/release":/out:ro "$IMAGE" sh -euc '
+		bt=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -n 1)
+		"$bt/apksigner" verify --print-certs --min-sdk-version 26 -v /out/cca-android.apk
+		"$bt/zipalign" -c -P 16 4 /out/cca-android.apk && echo "zipalign ok"
+		"$bt/aapt2" dump badging /out/cca-android.apk
+	' >"$f" 2>&1 </dev/null || {
+		tail -n 20 "$f" >&2
+		die "签好的安装包没验过（测试机的 ${f}）"
+	}
+	local w
+	local -a want=(
+		'Verifies' 'Verified using v2 scheme (APK Signature Scheme v2): true' 'Verified using v3 scheme (APK Signature Scheme v3): true'
+		'Number of signers: 1' "Signer #1 certificate SHA-256 digest: $CERT_SHA256" 'zipalign ok' "minSdkVersion:'26'"
+	)
+	for w in "${want[@]}"; do
+		grep -qxF "$w" "$f" || die "签好的安装包不对：没有「${w}」（测试机的 ${f}）"
+	done
+	grep -q "^package: name='$PKG' versionCode='[1-9][0-9]*' versionName='$v' " "$f" || die "包名、版本号不对（应该是 ${PKG}、${v}；测试机的 ${f}）"
+	! grep -q '^application-debuggable' "$f" || die "签好的是调试版"
+	local got
+	got=$(sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" "$f" | LC_ALL=C sort | tr '\n' ' ')
+	[ "${got% }" = "$APK_PERMISSIONS" ] ||
+		die "签好的安装包要的权限是「${got% }」，和 APK_PERMISSIONS 不一样（依赖带进来的也算：先在 tests/android_kit.rs 的表里写清楚为什么）"
+	say "验过了：v2、v3 签名，证书是钉住的那一张，${PKG} ${v}，要的权限和表里的一样"
+}
+
+release_smoke() { # 在刚开的 api37 里装上签好的、开一次：欢迎页；再经链接打开配对那一句（App 里认链接、不联网）。进程在、没崩，各截一张
+	local link='cca-remote://pair?v=1&u=https%3A%2F%2Fexample.com&p=sha256%2F%2FAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&c=ABCD-EFGH-JKMN-PQRS&n=box'
+	trap emu_down EXIT
+	emu_up api37
+	quiet
+	emu install "$OUT/release/cca-android.apk" >/dev/null || die "签好的安装包装不上"
+	emu shell am start -W -n "$PKG/.MainActivity" >/dev/null
+	sleep 3
+	release_alive welcome
+	emu shell "am start -W -a android.intent.action.VIEW -d '$link'" >/dev/null
+	sleep 2
+	release_alive pair-confirm
+	emu_down
+	say "api37：签好的装上开过了（截图 api37-welcome.png、api37-pair-confirm.png）"
+}
+
+release_alive() { # release_alive 名字：App 的进程在、没崩（logcat 的 crash），截一张 out/release/api37-名字.png
+	[ -n "$(emu shell pidof "$PKG" | tr -d '\r')" ] || die "api37：签好的 App 开了就没了（${1}）"
+	! emu logcat -d -b crash | grep -q 'FATAL EXCEPTION' || die "api37：签好的 App 崩了（${1}）"
+	emu exec-out screencap -p >"$OUT/release/api37-$1.png"
 }
 
 e2e() { # 端到端（tests/android_kit.rs）：编 guest、调试版的 APK，开 api37 的模拟器，在临时容器里跑 suite 的 android_kit（真的 cca 用
@@ -505,8 +627,9 @@ box_main() {
 	exec 9>"$DIR/.lock"
 	flock -w 900 9 || die "别的 box.sh 一刻钟还没用完测试机（${DIR}/.lock）"
 	case "$cmd" in
-	build | gradle | deps | image | e2e)
+	build | gradle | deps | image | e2e | release-build)
 		[ "$cmd" != e2e ] || { rm -rf "$OUT/e2e" && mkdir -p "$OUT/e2e"; } # 后面哪一步没成，拿回去的都是空的，不是上一次的
+		[ "$cmd" != release-build ] || rm -rf "$OUT/release" "$SRC/android/app/build/outputs/apk/release"
 		unpack
 		volumes
 		image
@@ -516,7 +639,17 @@ box_main() {
 		deps) deps ;;
 		image) say "镜像：${IMAGE}" ;;
 		e2e) e2e ;;
+		release-build) build :kit:test :app:testDebugUnitTest :app:assembleRelease ;;
 		esac
+		;;
+	release-sign)
+		# stdin 是签名钥匙：先交给签名的容器（之前别的命令都不读 stdin），签完不再碰它
+		image
+		release_sign
+		exec </dev/null
+		volumes
+		release_verify
+		release_smoke
 		;;
 	shots)
 		volumes

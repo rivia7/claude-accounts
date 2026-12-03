@@ -101,7 +101,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `remote`：有远程会话的 App 入口（「远程会话」一页，见 9：`cca remote list --json`、配对、`cca remote attach`）。现在是 1。没有这个字段（旧版 cca）
   或者版本不认识时 App 不显示这一页、不调这些命令（旧版 cca 会把 `remote` 当成启动账号的参数）。
 - `remote_end`：有 `cca remote end <会话的 id>`（结束这台 Mac 上的一个会话，9.2）。没有这个字段（3.5.2-beta.2 及更早）时 App 不给「结束…」。
-- `remote_web`：有 `cca remote pair --web`（和手机配对：iPhone 上的 cca App 扫二维码接入；3.5.3 是手机浏览器里中转服务器给的那一页，9.2；提问页里有
+- `remote_web`：有 `cca remote pair --web`（和手机配对：手机上的 cca App（iPhone、Android）扫二维码接入；3.5.3 是手机浏览器里中转服务器给的那一页，9.2；提问页里有
   `kind` 是 `qr` 的字段，4.6）。没有这个字段（3.5.3-beta.1 及更早）时 App 不给「和手机配对…」。
 - `remote_launch`：有远程启动（手机用这台 Mac 上的模板新建会话，9.4：`cca remote template list --json`、`cca remote template add|rm`、
   `cca remote allow <配对的 id> launch on|off`，`remote list --json` 的 `peers[].launch`、`launcher`）。没有这个字段（3.7.5 及更早）时 App 不显示
@@ -1153,7 +1153,7 @@ ChatGPT 账号（Codex 的官方账号）有重置机会时（`usage` 里 `reset
 | `multi` | 多选 | 选中项的 `value`，空格隔开 | `options`、`min`（至少选几个） |
 | `confirm` | 是 / 否两个按钮（一页只有它） | `y` / `n` | `detail`、`severity`；`default` 是回车时的答案 |
 | `code` | 只显示的一段文字（`value`），带“复制”。一行的短文字（配对码）App 放大居中，多行的小字、能滚动 | 不用回答（不写答案） | |
-| `qr` | 只显示的一个链接（`value`）：App 画成二维码（iPhone 上的 cca App 扫），下面写着链接，带“复制”。只有和手机配对那一页（`remote.pair_web`）用，要 `hello.remote_web`：cca 只在 `remote pair --web` 里发它，旧版 App 不会调这条命令 | 不用回答（不写答案） | |
+| `qr` | 只显示的一个链接（`value`）：App 画成二维码（手机上的 cca App 扫），下面写着链接，带“复制”。只有和手机配对那一页（`remote.pair_web`）用，要 `hello.remote_web`：cca 只在 `remote pair --web` 里发它，旧版 App 不会调这条命令 | 不用回答（不写答案） | |
 
 字段还可以带：`section`（分组的小标题，相邻的同一组放在一起）、`style`（`choice` 写 `menu` 时是一行里的弹出菜单，字段多的表单用；选中只有一个选项时只显示它）。页面还可以带 `submit`（提交按钮的说法，空的是“继续”）。这几个都是新加的，旧版 App 忽略它们照样能显示。
 
@@ -1745,7 +1745,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 | 命令 | 做什么 | 方式 |
 |---|---|---|
 | `cca remote pair` | 这台 Mac 显示一个配对码；另一台机器输入以后，那台机器可以接入这台 Mac 上的会话（`incoming` 默认 `control`） | 提问会话（4.6）：先 `consent.remote_pair`，再 `remote.pair`（只显示配对码的一页，没有要回答的，App 只给「取消」）；配好了 `result` 的 `remote_paired` |
-| `cca remote pair --web` | 和手机配对（要 `hello.remote_web`）：这台 Mac 显示一个二维码（里面有配对码）；iPhone 上的 cca App 扫了以后，可以在手机上接入这台 Mac 上的会话（`incoming` 默认 `control`，`peers[].web` 是 true）。服务器不认手机（3.7.0 以前的、`--no-guests`）时 `fail`（`message` 说明要那个 Team 的管理员更新服务器） | 提问会话：先 `consent.remote_pair`（范围 `web`），再 `remote.pair_web`（链接画成二维码、配对码，没有要回答的）；配好了 `result` 的 `remote_paired` |
+| `cca remote pair --web` | 和手机配对（要 `hello.remote_web`）：这台 Mac 显示一个二维码（里面有配对码）；手机上的 cca App（iPhone、Android）扫了以后，可以在手机上接入这台 Mac 上的会话（`incoming` 默认 `control`，`peers[].web` 是 true）。服务器不认手机（3.7.0 以前的、`--no-guests`）时 `fail`（`message` 说明要那个 Team 的管理员更新服务器） | 提问会话：先 `consent.remote_pair`（范围 `web`），再 `remote.pair_web`（链接画成二维码、配对码，没有要回答的）；配好了 `result` 的 `remote_paired` |
 | `cca remote join` | 输入另一台机器显示的配对码；之后这台 Mac 可以接入那台机器上的会话（那台机器接不进这台 Mac，除非再 `allow`） | 提问会话：`remote.code`；配好了 `result` 的 `remote_paired` |
 | `cca remote pair [--web] --team <编号>` | 同上面两条，说清楚在哪台中转服务器上配对（3.6.0 以前还有在维护者的服务器上配的 `--maintainer`，App 不用）。不写时在这台设备的「家」上配（9.1 的 `relay.hubs`）；用得了不止一台时，同意的说明里多一句“这次配对记在哪台服务器上”（不写时还说怎么换一台）。3.5.3-beta.2 及更早的 cca 有好几台时不写就不出配对码（`fail` 的 `message` 列出有哪几台），所以 App 照旧先让用户选 | 同上 |
 | `cca remote on` / `off` | 开关 | 无交互命令；`result` 的 `remote_updated` |

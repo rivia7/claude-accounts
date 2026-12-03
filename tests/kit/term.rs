@@ -16,7 +16,7 @@
 use crate::proc::{Child, Cmd, Session};
 use crate::pty::Pty;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// [`Term::expect`]、[`Term::wait`] 最多等多久（原来 Term.expect、Term.wait 的默认值）
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -100,6 +100,35 @@ impl Term {
     /// 同 [`Term::expect_since`]，最多等 limit
     pub fn expect_in(&mut self, pattern: &str, limit: Duration, since: usize) -> usize {
         self.pty.expect_since(pattern, limit, since)
+    }
+
+    /// 同 [`Term::expect_since`]，只是先去掉输出里 noise 匹配到的那几段再找 pattern（两个都是按字节匹配的正则）：敲的键的回显和
+    /// 会话里的程序同时写的一行谁先谁后不一定（键是接着敲的、不等它回话，真的终端里也这样），那一行会夹在回显的中间。
+    /// 等到了给出现在读到哪了（去掉了几段，匹配的位置对不上原来的输出）；最多等 [`WAIT`]，没等到就 panic，带上去掉以后的末尾
+    pub fn expect_apart(&mut self, pattern: &str, since: usize, noise: &str) -> usize {
+        let build = |p: &str| {
+            regex::bytes::RegexBuilder::new(p).unicode(false).build().unwrap_or_else(|e| panic!("正则 {p:?} 写得不对：{e}"))
+        };
+        let (rx, nx) = (build(pattern), build(noise));
+        let end = Instant::now() + WAIT;
+        loop {
+            let out = &self.pty.out[since.min(self.pty.out.len())..];
+            let rest = nx.replace_all(out, &b""[..]).into_owned();
+            if rx.is_match(&rest) {
+                return self.mark();
+            }
+            if Instant::now() > end || !self.pump(Duration::from_millis(50)) {
+                let out = &self.pty.out[since.min(self.pty.out.len())..];
+                let rest = nx.replace_all(out, &b""[..]).into_owned();
+                if rx.is_match(&rest) {
+                    return self.mark();
+                }
+                panic!(
+                    "没等到 {pattern:?}（去掉了 {noise:?}），输出的末尾：{:?}",
+                    String::from_utf8_lossy(&rest[rest.len().saturating_sub(600)..])
+                );
+            }
+        }
     }
 
     /// 等上面的程序退出，最多等 [`WAIT`]，一边等一边收输出（退出以后剩下的也收完）。给出 Python 的 returncode：

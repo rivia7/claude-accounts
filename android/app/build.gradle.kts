@@ -36,6 +36,16 @@ android {
         versionCode = versionCodeOf(ccaVersion)
     }
 
+    buildTypes {
+        // R8：去掉用不到的代码和资源（不压是 16 MB），不改名字（proguard-rules.pro 的 -dontobfuscate：出错时的调用栈照样看得懂）。
+        // 调试版也压：截图、端到端在模拟器里开的就是压过的代码，压掉了还要用的东西（发布版才有的毛病）在那里就看得出来
+        all {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true

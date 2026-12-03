@@ -1,5 +1,6 @@
 package com.cca.remote.model
 
+import com.cca.remote.BuildConfig
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
@@ -84,8 +85,20 @@ data class AppState(
     val terminal: TerminalSession? = null,
     /** 全屏显示终端（顶上那一栏、系统的状态栏收起来）：只在看着终端时有 */
     val terminalFullScreen: Boolean = false,
+    /** 这个 App 的版本（BuildConfig.VERSION_NAME）：和配对的电脑说的新版本比（appUpdate） */
+    val appVersion: String = "",
+    /** 点过「以后再说」的那个新版本（记在设置里）：会话列表上面不再提示它，有更新的再提示 */
+    val appUpdateSeen: String? = null,
+    /** 调试版的 TestDriver 截图用：当成配对的电脑说了有这个新版本 */
+    val appUpdateShown: String? = null,
 ) {
     fun listing(p: Peer): PeerListing? = listings[p.pid]
+
+    /** 这个 App 有新版本时是哪个（配对的电脑上的 cca 说的，appUpdateOf）；没有是 null。设置的「关于」里一直说 */
+    val appUpdate: String? get() = appUpdateShown ?: appUpdateOf(listings.values, appVersion)
+
+    /** 会话列表上面的提示条「App 有新版本」：有新版本、没点过「以后再说」 */
+    val appUpdateBanner: String? get() = appUpdate?.takeIf { it != appUpdateSeen }
 
     /** 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面） */
     fun sessions(l: PeerListing): List<RemoteSession> = SessionOrder(order).sorted(l.sessions) { it.sid }
@@ -113,6 +126,7 @@ class AppModel(
     makeLive: (String) -> Backend,
     private val defaultName: String,
     private val main: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val appVersion: String = BuildConfig.VERSION_NAME,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val live: Backend
@@ -135,7 +149,10 @@ class AppModel(
         live = makeLive(name)
         backend = live
         mutable = MutableStateFlow(
-            AppState(peers = peersOf(live), order = storedOrder(), appearance = Appearance.of(prefs.get(APPEARANCE)), deviceName = name),
+            AppState(
+                peers = peersOf(live), order = storedOrder(), appearance = Appearance.of(prefs.get(APPEARANCE)), deviceName = name,
+                appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
+            ),
         )
         state = mutable.asStateFlow()
     }
@@ -156,7 +173,10 @@ class AppModel(
         state.value.terminal?.close()
         backend = b
         mutable.update {
-            AppState(demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance, deviceName = it.deviceName)
+            AppState(
+                demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
+                deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
+            )
         }
         updatePolling()
         refresh()
@@ -467,6 +487,18 @@ class AppModel(
         if (Texts.nonEmpty(state.value.deviceName) == null) setDeviceName(defaultName)
     }
 
+    // ---- 新版本（docs/dev/android.md「新版本的提示」）
+
+    /** 「以后再说」：会话列表上面不再提示这个新版本（设置的「关于」里照样有；有更新的再提示）。演示模式不写进设置 */
+    fun dismissAppUpdate() {
+        val v = state.value.appUpdate ?: return
+        if (!isDemo) prefs.set(UPDATE_SEEN, v)
+        mutable.update { it.copy(appUpdateSeen = v) }
+    }
+
+    /** 调试版的 TestDriver 截图用：当成配对的电脑说了有这个新版本 */
+    internal fun showAppUpdate(v: String?) = mutable.update { it.copy(appUpdateShown = v) }
+
     /** 配对表读不了的（文件坏了）当作没有配对 */
     private fun peersOf(b: Backend): List<Peer> =
         try {
@@ -484,7 +516,25 @@ class AppModel(
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"
+        const val UPDATE_SEEN = "appUpdateSeen"
+
+        /**
+         * 新版本的安装包：每次发布附在 GitHub Release 上的 cca-android.apk（release.sh），这个链接固定指向最新的正式版
+         * （仓库是 cca 的 UPDATE_REPO；tests/android_kit.rs 对着它查）
+         */
+        const val APK_URL = "https://github.com/rivia7/claude-accounts/releases/latest/download/cca-android.apk"
     }
+}
+
+/**
+ * 这个 App 的新版本：配对的电脑上的 cca 说的（状态里的 android：App 最近一次改动的那一版，docs/dev/android.md「新版本的提示」）里最新的，
+ * 比这个 App 新才算。只认正式的公开版（测试版、私有版的发布不带安装包，下载的固定链接只指向最新的正式版）；这个 App 的版本号认不出时不说
+ */
+internal fun appUpdateOf(listings: Collection<PeerListing>, current: String): String? {
+    val cur = AppVersion.of(current) ?: return null
+    return listings.mapNotNull { l -> l.status?.androidApp?.let { v -> AppVersion.of(v)?.let { v to it } } }
+        .filter { (_, k) -> !k.isBeta && !k.isPrivate && k > cur }
+        .maxByOrNull { it.second }?.first
 }
 
 /**

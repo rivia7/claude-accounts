@@ -189,9 +189,9 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
     /// 远程会话的配对（PROTOCOL 9.2）：这台 Mac 显示配对码 / 输入另一台机器显示的配对码。
     static let remotePair = Handoff(arguments: ["remote", "pair"], title: "显示配对码",
                                     message: "在终端里显示一个配对码，在另一台机器上输入它。", inApp: true)
-    /// 和手机配对（`cca remote pair --web`，要 `hello.remote_web`）：显示给 iPhone 上的 cca App 的链接（二维码）和配对码。
+    /// 和手机配对（`cca remote pair --web`，要 `hello.remote_web`）：显示给手机上的 cca App（iPhone、Android）的链接（二维码）和配对码。
     static let remotePairWeb = Handoff(arguments: ["remote", "pair", "--web"], title: "和手机配对",
-                                       message: "在终端里显示给 iPhone 上的 cca App 的配对链接。", inApp: true)
+                                       message: "在终端里显示给手机上的 cca App 的配对链接。", inApp: true)
     static let remoteJoin = Handoff(arguments: ["remote", "join"], title: "输入配对码",
                                     message: "在终端里输入另一台机器显示的配对码。", inApp: true)
 

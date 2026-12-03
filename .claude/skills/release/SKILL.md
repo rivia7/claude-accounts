@@ -18,14 +18,14 @@ disable-model-invocation: true
 - 列出这次要发的每个提交、各改了什么（「这次发哪些提交」那一节），放进下一条那句确认的话里。`/release` 后面写了版本号的也先贴出这一段；里面有维护者可能没想到要带上的（别的会话的提交、和这次无关的改动）就停下来问。
 - 发布会推送、在 GitHub 上建 release，撤回麻烦。先贴出上面那段提交的简介，再用一句话说出版本号、种类（正式版 / 测试版）和传不传 TestFlight（带上为什么，比如「iOS App 改了远程会话的全屏显示，这次也传 TestFlight」「iOS App 没改，不传 TestFlight」），等维护者回一句点名这个版本的话（比如「发布 3.7.3」）再往下走；`/release` 后面已经写了版本号的，就算点过名了。TestFlight 照这一句定：维护者说不传就不传。
 - 「先发后验」只给测试版，而且只在维护者要求时用。
-- 私有版（版本号多一段编号，像 3.8.13.1，发到私有仓库）：在私有仓库的检出里跑 `CCA_RELEASE_PRIVATE=编号 ./release.sh "更新说明"`，`VERSION`、`ReleaseNote` 都不改（docs/dev/release.md「私有版」）：第 2 节的第 2、3 步跳过，推送试的是 `git push --dry-run private HEAD:refs/heads/main`；第 4 节核对私有仓库（`gh release list -R 私有仓库`），附件只有 4 个（没有 `install.sh`、`cca-hub-install.sh`），本地不留这个 tag；不传 TestFlight（手机上的 App 只照公开仓库编）。
+- 私有版（版本号多一段编号，像 3.8.13.1，发到私有仓库）：在私有仓库的检出里跑 `CCA_RELEASE_PRIVATE=编号 ./release.sh "更新说明"`，`VERSION`、`ReleaseNote` 都不改（docs/dev/release.md「私有版」）：第 2 节的第 2、3 步跳过，推送试的是 `git push --dry-run private HEAD:refs/heads/main`；第 4 节核对私有仓库（`gh release list -R 私有仓库`），附件只有 4 个（没有 `install.sh`、`cca-hub-install.sh`、`cca-android.apk`），本地不留这个 tag；不传 TestFlight（手机上的 App 只照公开仓库编）。
 
 ## 2. 发布前
 
 1. 没有别的 release.sh、regress.sh 在跑：会话开始时 `tree-status.sh` 报过，再看一眼 `ps -axo pid,etime,command | grep -E '[r]elease\.sh|[r]egress\.sh'`。从现在到发布完，不改这份检出：release.sh 在回归跑完后才拷 `cca`，中途改的会进一个不含它的 tag。
-2. 改 `cca` 里的 `VERSION`；在 `macos/Sources/CcaKit/Model/WhatsNew.swift` 的 `WhatsNew.all` 最前面加这一版的 `ReleaseNote`（标题平实，不写「正式版」；看看新手教程 `Guide.swift` 的 `TutorialCard` 要不要跟着改）。要传 TestFlight 的，再在 `ios/App/Model/WhatsNew.swift` 的 `WhatsNew.all` 最前面加一条手机上的「更新了什么」（`n` 比上一条大 1，`date` 写上传的那一天，一般就是今天；照检查脚本列出的提交写用户看得到的，见 docs/dev/ios.md「新手引导」），跑 `bash ios/test.sh --build` 看编得过。然后跑 `bash macos/test.sh`：更新说明的用词、版本先后在这里查，用正常优先级跑。
+2. 改 `cca` 里的 `VERSION`；上一个正式版以后 Android 的 App 改过（`git diff v<上一个正式版> HEAD -- android`，除了 guest、单元测试、调试版的、`box.sh`、`docker`、说明），`ANDROID_APP` 也改成这次要发的正式版的号（测试版写它要变成的那个正式版：3.9.7-beta.1 写 3.9.7；release.sh 查，docs/dev/android.md「新版本的提示」）；在 `macos/Sources/CcaKit/Model/WhatsNew.swift` 的 `WhatsNew.all` 最前面加这一版的 `ReleaseNote`（标题平实，不写「正式版」；看看新手教程 `Guide.swift` 的 `TutorialCard` 要不要跟着改）。要传 TestFlight 的，再在 `ios/App/Model/WhatsNew.swift` 的 `WhatsNew.all` 最前面加一条手机上的「更新了什么」（`n` 比上一条大 1，`date` 写上传的那一天，一般就是今天；照检查脚本列出的提交写用户看得到的，见 docs/dev/ios.md「新手引导」），跑 `bash ios/test.sh --build` 看编得过。然后跑 `bash macos/test.sh`：更新说明的用词、版本先后在这里查，用正常优先级跑。
 3. 提交：功能是一个提交，发布另一个（只改 `VERSION` 和 `ReleaseNote`，传 TestFlight 时加上手机的那一条；标题照以前的写成 `cca X.Y.Z：一句话`）。工作区要干净：`git status --porcelain` 有任何输出，release.sh 都不跑。
-4. 核对：这次加进来的行里没有真实的 IP、节点名、邮箱；提交和 tag 的身份对（见发布笔记）；签名密钥在、权限是 600、和 `cca` 里的 `RELEASE_KEY` 是一对；四个目标都装了（在 `cli/` 里看 `rustup target list --installed`）；`git push --dry-run origin HEAD:refs/heads/main` 能过。
+4. 核对：这次加进来的行里没有真实的 IP、节点名、邮箱；提交和 tag 的身份对（见发布笔记）；签名密钥在、权限是 600、和 `cca` 里的 `RELEASE_KEY` 是一对；四个目标都装了（在 `cli/` 里看 `rustup target list --installed`）；`git push --dry-run origin HEAD:refs/heads/main` 能过；公开版：`bash android/box.sh release --check` 说钥匙对、测试机连得上（Android 的安装包要在测试机上编、签，docs/dev/android.md「签名和发布」；连不上就停下来问，不发）。
 
 ## 3. 跑 release.sh
 
@@ -36,7 +36,7 @@ disable-model-invocation: true
 ## 4. 发布后
 
 - `git rev-parse v<版本>^{commit}` 和 HEAD、origin/main 是同一个；`gh release list` 里正式版是 Latest，测试版是 Pre-release。
-- 下载 6 个附件核对：`install.sh` 和仓库里的一字节不差；`cca.sig` 在 `cca-release` 命名空间里验得过，`cca-app.zip.sig` 在 `cca-app` 里验得过、在 `cca-release` 里验不过；下载的 `cca` 在一个空的 HOME 里运行 `cca _gui hello`，报出新的版本号。
+- 下载 7 个附件核对：`install.sh` 和仓库里的一字节不差，`cca-android.apk` 和 `android/build/release/cca-android.apk`（release.sh 验过签名、在模拟器里开过的那一份）一字节不差；`cca.sig` 在 `cca-release` 命名空间里验得过，`cca-app.zip.sig` 在 `cca-app` 里验得过、在 `cca-release` 里验不过；下载的 `cca` 在一个空的 HOME 里运行 `cca _gui hello`，报出新的版本号。
 - 传了 TestFlight 的：`upload.log` 最后是传成了、没有警告；在 `docs/dev/ios.md` 的阶段表里记下第几个构建，照实改「TestFlight」里「最近传的构建」那一行（构建号、从哪个提交编的），提交（`docs/dev/ios.md：第 N 个 TestFlight 构建（构建号，「更新了什么」第 n 条）`）、推送；再跑一次检查脚本，结论应该是「没有」（发布的提交在传了以后又改了会编进 App 的文件，就再传一次）。告诉维护者：App Store Connect 处理完、回答出口合规以后，从 TestFlight 装。没传的，在报告里说一句为什么。
 - 正式版发了以后，这一版之前的测试版，问过维护者再删（`gh release delete <tag> --yes --cleanup-tag`、`git tag -d <tag>`）。
 - 改过 `server/` 的：Team 的服务器要在维护者 `cca update` 之后重新部署，先问。

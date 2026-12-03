@@ -486,7 +486,7 @@ private struct RemoteSessionList: View {
                 if model.remoteWebAvailable {
                     PairAction(title: "和手机配对…", systemImage: "iphone", hubs: doc?.relayHubs ?? []) { model.pairRemotePhone(hub: $0) }
                         .disabled(!usable)
-                        .help(usable ? "在 iPhone 上接入这台 Mac 上的会话：这里会显示二维码，用 iPhone 上的 cca App 扫码即可配对"
+                        .help(usable ? "在手机上接入这台 Mac 上的会话：这里会显示二维码，用手机上的 cca App（iPhone、Android）扫码即可配对"
                               : nonEmpty(doc?.relayMessage) ?? "这台 Mac 无法使用中转")
                 }
             }

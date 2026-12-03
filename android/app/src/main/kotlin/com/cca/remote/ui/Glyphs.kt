@@ -26,6 +26,9 @@ import kotlin.math.sin
 enum class Glyph {
     Gear, Qr, Computer, Sparkles, Info, Warning, WarningFill, NoSign, Chevron, Eye, Camera, CheckFill, Handle, Back, Paste,
 
+    // App 有新版本（arrow.down.circle：Mac App 页顶「cca 有新版本」的那一个）
+    Download,
+
     // 终端那一页（command、arrow.left…、keyboard.chevron.compact.down、keyboard、stop.circle、ellipsis.circle、
     // arrow.up.left.and.arrow.down.right、arrow.down.right.and.arrow.up.left、xmark.circle、doc.on.doc）
     Command, ArrowLeft, ArrowDown, ArrowUp, ArrowRight, KeyboardDown, Keyboard, Stop, Ellipsis, Expand, Contract, XCircle, Copy,
@@ -126,6 +129,11 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         Glyph.NoSign -> {
             ring(12f, 12f, 9.2f)
             drawPath(poly(5.5f, 5.5f, 18.5f, 18.5f), c, style = line)
+        }
+        Glyph.Download -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(12f, 7.2f, 12f, 16.4f), c, style = line)
+            drawPath(poly(8.2f, 12.8f, 12f, 16.6f, 15.8f, 12.8f), c, style = line)
         }
         Glyph.Chevron -> drawPath(poly(9.5f, 5.5f, 15.5f, 12f, 9.5f, 18.5f), c, style = Stroke(width = 2.2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
         Glyph.Eye -> {

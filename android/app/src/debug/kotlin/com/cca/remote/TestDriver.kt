@@ -46,6 +46,7 @@ import java.security.KeyStore
  *   （sorting 是会话列表在排序，sessions 是不在排序）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
  *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready
  * - --es name 名字：这台手机的名称（配对时告诉电脑）
+ * - --es update 版本：当成配对的电脑说了 App 有这个新版本（会话列表上面的提示条、设置的「关于」里的那一行；截图用）
  * - --es pair 链接：直接配对（不问那一句）→ pair ok 配对编号 / pair fail App 说的那句话
  * - --ez list true：（配好以后）查到每台电脑的会话 → list 配对编号 几个 会话编号:on|busy|off,… / list 配对编号 gone / list 配对编号 fail 原因；
  *   一台都没查到是 list fail none
@@ -69,7 +70,7 @@ import java.security.KeyStore
 object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
-        "run", "demo", "screen", "name", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
+        "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -98,6 +99,7 @@ object TestDriver {
             val result = if (what == "store") withContext(Dispatchers.IO) { storeTest(ctx) } else "fail unknown"
             say("selftest " + what + " " + result)
         }
+        e.getString("update")?.let { model.showAppUpdate(it) }
         when (e.getString("screen")) {
             "pair" -> model.startPairing()
             "pair-confirm" -> model.open(demoLink())

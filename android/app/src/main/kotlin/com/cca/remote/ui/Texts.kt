@@ -76,6 +76,14 @@ object Texts {
         return if (parts.isEmpty()) null else parts.joinToString(" · ")
     }
 
+    /** 这个 App 有新版本（会话列表上面的提示条；AppState.appUpdate：配对的电脑上的 cca 说的） */
+    fun appUpdate(v: String): String = "App 有新版本 $v"
+
+    const val appUpdateHint = "在浏览器里下载新的安装包，打开它安装即可，配对和设置都会保留。"
+
+    /** 设置的「关于」里：有新版本时 */
+    fun appDownload(v: String): String = "下载新版本 $v"
+
     /** 配对过的电脑的第二行：「昨天 09:12 配对 · 示例 Team」 */
     fun peerDetail(p: Peer, now: Double, zone: ZoneId = ZoneId.systemDefault()): String =
         listOfNotNull(pastTime(p.at, now, zone) + " 配对", p.team).joinToString(" · ")

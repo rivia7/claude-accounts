@@ -69,7 +69,7 @@
 - `install.sh` 下载前查的 ↔ `cca install` 的 `need_deps`；两份 `pkg_hint`
 - `fill_plan` ↔ `router_rb` 的 `--fill-source`（参考节点的同一套规则）
 - `VIRTUAL_IFACE_RE`：bash ↔ `cli/src/cmd/corenet/bind.rs`
-- 版本的先后：bash 的 `ver_gt` ↔ 辅助程序的 `ver_key` ↔ Swift 的 `AppVersion`
+- 版本的先后：bash 的 `ver_gt` ↔ 辅助程序的 `ver_key` ↔ Swift 的 `AppVersion` ↔ Android 的 `AppVersion.kt`
 - `CORE_VERSION` 和四个 `CORE_SHA256_*` 一起换（macOS 的两行后面别加注释：mkver 的 sed 按整行换）
 - `RELEASE_KEY`：`cca` ↔ `install.sh` ↔ `~/.ssh/cca_release_ed25519.pub`
 - 辅助程序的四个目标：`helper_find` ↔ `cca-core pack` 的 `TARGETS`（`cli/src/cmd/pack.rs`）↔ `release.sh` 的 `TARGETS` ↔ `install.sh` 查的机器种类；`HELPER_SUMS=""` 那一行由 `cca-core pack` 填；接在后面的那几段的格式 ↔ `helper_unpack` ↔ `cli/src/cmd/hub/payload.rs`（它的 `LINUX` 要在 `TARGETS` 里）

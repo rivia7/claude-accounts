@@ -484,7 +484,7 @@ enum Texts {
         }
     }
 
-    /// 配对过的机器的第二行：「11 月 3 日配对 · 配对码是这台 Mac 显示的」；手机（`web`：iPhone 上的 cca App 扫这台 Mac 的二维码，
+    /// 配对过的机器的第二行：「11 月 3 日配对 · 配对码是这台 Mac 显示的」；手机（`web`：手机上的 cca App 扫这台 Mac 的二维码，
     /// 3.5.3 起的手机浏览器里的那一页也是它）是「11 月 3 日配对 · 用手机扫码」
     static func remotePeerDetail(_ p: RemotePeer, now: Double, calendar: Calendar = .current) -> String {
         var parts: [String] = []

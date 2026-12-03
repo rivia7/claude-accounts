@@ -295,11 +295,12 @@ internal fun statusChecks(v: Map<String, Any?>) {
     // 那台电脑：cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of）
     val probs = s?.problems ?: emptyList()
     check(
-        s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.remoteOn == true && s?.allow == "view" &&
+        s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.androidApp == wm["android"] as? String &&
+            s?.remoteOn == true && s?.allow == "view" &&
             probs.map { it.code } == listOf("table_invalid", "settings_problems", "usage_consent", "core_down", "update_token") &&
             probs.map { it.tool } == listOf("claude", "codex", "codex", null, null) && probs.firstOrNull()?.items == emptyList<String>() &&
             probs.drop(1).firstOrNull()?.items == jsonStrings(wm["items"]),
-        "那台电脑那几样：${s?.ccaVersion} ${s?.update} ${probs}",
+        "那台电脑那几样：${s?.ccaVersion} ${s?.update} ${s?.androidApp} ${probs}",
     )
     // 那台电脑的折合金额那几样（cost_meta）、这个配对所在的 Team（team_of）；放不下时不带的
     check(
@@ -379,7 +380,8 @@ internal fun statusChecks(v: Map<String, Any?>) {
     val lean = statusOpen(statusKeys(p), pid, st["lean"], 0.0, now)
     check(lean != null && lean.cost == null && lean.costLeftOut && lean.weeksLeftOut && lean.team == null, "放不下时不带折合金额、每周用量：${lean?.costLeftOut}")
     check(
-        lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view" &&
+        lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.androidApp == wm["android"] as? String &&
+            lean?.remoteOn == true && lean?.allow == "view" &&
             lean?.problems?.size == 5 && lean?.costLine == true && lean?.costReview != null && lean?.costReview == s?.costReview,
         "放不下时那台电脑那几样照样带着",
     )

@@ -1542,10 +1542,10 @@ fn terminal(t: &mut Ctx) {
     let r = fx.cca(&a, &["remote", "pair", "--phone"]);
     assert_eq!((r.code, r.out.as_str()), (1, ""));
     assert!(r.err.contains("用法：cca remote pair [--web]"), "{}", r.err);
-    // 不同意就不出配对码；问之前说清楚：是 iPhone 上的 App、能看和操作
+    // 不同意就不出配对码；问之前说清楚：是手机上的 cca App、能看和操作
     let r = fx.cca_with(&a, &["remote", "pair", "--web"], Some(&["n"]), None);
     assert_eq!((r.code, r.out.as_str()), (1, ""));
-    let what = "iPhone 上的 cca App 扫了二维码（或者粘贴了链接）以后，那台手机可以看和操作这台机器上开着远程会话的会话";
+    let what = "手机上的 cca App 扫了二维码（或者粘贴了链接）以后，那台手机可以看和操作这台机器上开着远程会话的会话";
     assert!(r.err.contains(what), "{}", r.err);
     assert!(!r.err.contains("配对码："), "{}", r.err);
     assert_eq!(a.sent(None), Vec::<Value>::new(), "没同意：什么都没发给服务器");
@@ -1565,11 +1565,14 @@ fn terminal(t: &mut Ctx) {
     };
     let dashed = format!("{}-{}-{}-{}", &code[..4], &code[4..8], &code[8..12], &code[12..]);
     assert!(seen.contains(&format!("给手机的配对链接（里面有配对码 {dashed}）")), "先说配对码，再给链接：{seen}");
-    assert!(seen.contains("粘贴配对链接"), "{seen}");
+    // 两台手机上 App 的配对那一页都是「粘贴」那个按钮（下一句给 Android 上还没装 App 的下载的固定链接）
+    assert!(seen.contains("配对那一页点「粘贴」"), "{seen}");
     let mut g = Guest::new(&fx.d, "我的 iPhone");
     g.join(&web, &spec::code_bytes(&code).expect("配对码的样子是对的"), Some(a.fp()));
     let (rc, out, said) = p.communicate(secs(60));
     assert_eq!((rc, out.as_str()), (0, ""), "{said}");
+    assert!(said.contains("Android 上还没装 cca App：在手机的浏览器里打开 https://github.com/"), "{said}");
+    assert!(said.contains("/releases/latest/download/cca-android.apk 下载安装"), "{said}");
     assert!(said.contains("已经和「我的 iPhone」配对：它可以接入这台机器上开着远程会话的会话"), "{said}");
     let left: Vec<PathBuf> = walk(&fx.d).into_iter().filter(|f| named_like(f, "cca-pair.")).collect();
     assert_eq!(left, Vec::<PathBuf>::new());

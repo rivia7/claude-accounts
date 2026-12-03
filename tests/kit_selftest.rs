@@ -8,6 +8,7 @@ use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module};
 use kit::proc::{self, Child, Cmd, Session, Stdio};
 use kit::pty::Pty;
+use kit::term::Term;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ pub const MODULE: Module = Module {
         case!(exec_opens_the_terminal_after_setsid),
         case!(pty_program_gets_a_controlling_terminal),
         case!(pty_keys_and_resize_reach_the_program),
+        case!(term_expect_apart_skips_the_noise),
         case!(fsx_wait_for_says_what_it_waited_for),
         case!(fsx_temp_dirs_live_under_the_module_dir),
         case!(harness_knows_where_things_are),
@@ -530,6 +532,18 @@ fn pty_keys_and_resize_reach_the_program(_t: &mut Ctx) {
     pty.send([3u8]).unwrap();
     pty.expect_since("got-int\r\n", WAIT, at);
     assert_eq!(pty.wait(&mut child, WAIT).unwrap().py(), 9);
+}
+
+// —— kit::term ——
+
+fn term_expect_apart_skips_the_noise(_t: &mut Ctx) {
+    // 程序写的一行夹在别的输出中间（像会话的回话夹在按键的回显中间）：去掉那一行就认得出，不去掉认不出
+    let mut h = Term::start(&mut sh(r"printf 'a\033[Z<x>\nb\n'; sleep 5"), 24, 80);
+    let at = h.expect_apart(r"a\x1b\[Zb\r?\n", 0, r"<x>\r*\n");
+    assert_eq!(at, h.mark());
+    let plain = regex::bytes::Regex::new(r"a\x1b\[Zb").unwrap();
+    assert!(!plain.is_match(h.out()), "{:?}", String::from_utf8_lossy(h.out()));
+    assert!(h.text().contains("<x>\r\n"), "{:?}", h.text());
 }
 
 // —— kit::fsx ——

@@ -9,6 +9,9 @@
 //! - same_logo：启动器的图标和网页端的 server/web/logo.svg 是同一个字形（路径、渐变、粗细），底色和 macos/tools/make-icon 画的一样
 //! - same_xterm：终端那一页用的 xterm.js、xterm.css 和许可证原文是网页端 server/web 里的那一份；页面目录里只有 TermView 给的那几个文件；
 //!   页面不挤全角标点（和网页端一样）
+//! - released：发布版压代码（R8）、不改名字；签名证书的摘要 box.sh 钉的和 docs/dev/android.md 写的一样；cca 的 ANDROID_APP 是正式版的号、
+//!   不比 VERSION 新；下载的固定链接（App 里的、两份 README、cca remote pair --web 说的）是同一个，release.sh 附上 box.sh 签好的那一份；
+//!   签好的安装包要的权限（box.sh 的 APK_PERMISSIONS，box.sh release 拿签好的核对）正好是 PERMISSIONS 加上依赖带进来的 LIBRARY_PERMISSIONS
 //! - shared_cases：kit::phone 里和 iPhone 共用的用例，tests/ios_kit.rs、这里都登记了、都转给了它（只在一边加的话另一边不跑也不报）
 //! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_launches_a_session、a_phone_manages_the_host、
 //!   pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
@@ -46,6 +49,7 @@ pub const MODULE: Module = Module {
         case!(manifest),
         case!(same_logo),
         case!(same_xterm),
+        case!(released),
         case!(shared_cases),
         // JVM 每起一次要半秒上下，比 iPhone 的慢
         case!(against_the_spec).needs(GUEST).timeout(600),
@@ -68,6 +72,19 @@ const GUEST: &[Need] = &[Need::Env("CCA_ANDROID_GUEST")];
 const PERMISSIONS: &[(&str, &str)] = &[
     ("android.permission.INTERNET", "连配对的电脑所在的服务器（Team 的中转服务器）"),
     ("android.permission.CAMERA", "扫电脑上「和手机配对」的二维码：只在配对那一页、要扫的时候才问；不给也能用「粘贴」配对"),
+];
+
+/// 依赖的清单带进来的权限，和为什么（并进签好的安装包，装的时候、系统设置里一样看得到）。签好的安装包要的正好是 PERMISSIONS 加上这些：
+/// box.sh 的 APK_PERMISSIONS，`bash android/box.sh release` 拿签好的核对（released 查两边一样）。依赖换了版本多要了一样，先写进来
+const LIBRARY_PERMISSIONS: &[(&str, &str)] = &[
+    (
+        "android.permission.ACCESS_NETWORK_STATE",
+        "扫码用的 CameraX 带的（camera-view → camera-video → media3-common）：查网络连没连上，普通权限，装的时候不问；App 自己不用",
+    ),
+    (
+        "com.cca.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+        "AndroidX core 给 App 自己定的签名级权限：App 动态注册的广播接收器只收 App 自己发的，别的 App 用不了",
+    ),
 ];
 
 /// 对外开放（android:exported="true"）的界面，和为什么：别的 App 能直接打开它们
@@ -263,12 +280,14 @@ fn no_keys_or_addresses(_t: &mut Ctx) {
         .collect();
     assert!(
         keys.is_empty(),
-        "android/ 下不放签名的钥匙、编出来的包（钥匙只在维护者的 Mac 上，docs/dev/android.md「签名」）：{keys:?}"
+        "android/ 下不放签名的钥匙、编出来的包（钥匙只在维护者的 Mac 上，docs/dev/android.md「签名和发布」）：{keys:?}"
     );
     let ip = re(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b");
     for path in &all {
-        // 里面只有组件的版本号（有四段的）和校验和
-        if path.ends_with("gradle/verification-metadata.xml") {
+        // 里面只有组件的版本号（有四段的）和校验和；版本先后的单元测试里只有版本号（私有版 X.Y.Z.N 是四段的）
+        if path.ends_with("gradle/verification-metadata.xml")
+            || path.ends_with("app/src/test/kotlin/com/cca/remote/AppVersionTest.kt")
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(path) else { continue };
@@ -288,7 +307,7 @@ fn no_keys_or_addresses(_t: &mut Ctx) {
         for word in ["signingConfig", "storePassword", "keyPassword", "storeFile"] {
             assert!(
                 !text.contains(word),
-                "{}：编译脚本里不写签名的配置（{word}）。签名在测试机上一个不联网的临时容器里做，钥匙不落盘：docs/dev/android.md「签名」",
+                "{}：编译脚本里不写签名的配置（{word}）。签名在测试机上一个不联网的临时容器里做，钥匙不落盘：docs/dev/android.md「签名和发布」",
                 rel(&path)
             );
         }
@@ -425,6 +444,82 @@ fn same_xterm(_t: &mut Ctx) {
 
 /// kit::phone 里和 iPhone 共用的用例（`pub fn 名字(t: &mut Ctx, phone: &Phone)`）两边的表里都有、都转给了它。源码编进程序里
 /// （测试机的容器里只有 android/ 那几样，没有 tests/）
+/// X.Y.Z（正式版的号）
+fn formal(v: &str) -> Option<[u64; 3]> {
+    let parts: Vec<&str> = v.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || p.len() > 9 || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    Some([parts[0].parse().ok()?, parts[1].parse().ok()?, parts[2].parse().ok()?])
+}
+
+/// 发布用的安装包、有新版本时的提示（docs/dev/android.md「签名和发布」「新版本的提示」）
+fn released(_t: &mut Ctx) {
+    let repo = harness::repo();
+    let gradle = fsx::read_text(android().join("app/build.gradle.kts"));
+    for want in ["isMinifyEnabled = true", "isShrinkResources = true", "\"proguard-rules.pro\""] {
+        assert!(gradle.contains(want), "app/build.gradle.kts 的 buildTypes 里要有 {want}（R8：发布版、调试版都压）");
+    }
+    let rules = fsx::read_text(android().join("app/proguard-rules.pro"));
+    assert!(
+        rules.lines().any(|l| l.trim() == "-dontobfuscate"),
+        "proguard-rules.pro 要有 -dontobfuscate（不改名字：出错时的调用栈看得懂）"
+    );
+
+    let box_sh = fsx::read_text(android().join("box.sh"));
+    let pin = re(r"(?m)^CERT_SHA256=([0-9a-f]{64})$")
+        .captures(&box_sh)
+        .map(|c| c[1].to_string())
+        .unwrap_or_else(|| panic!("android/box.sh 里没有 CERT_SHA256=<64 位十六进制>"));
+    let doc = fsx::read_text(repo.join("docs/dev/android.md"));
+    assert!(
+        doc.contains(&format!("`{pin}`")),
+        "docs/dev/android.md「签名和发布」写的证书摘要和 box.sh 的 CERT_SHA256（{pin}）不一样：Android 只认同一把钥匙签的更新，钥匙别换"
+    );
+    let apk = re(r#"(?m)^APK_PERMISSIONS="([^"]*)"$"#)
+        .captures(&box_sh)
+        .map(|c| c[1].to_string())
+        .unwrap_or_else(|| panic!("android/box.sh 里没有 APK_PERMISSIONS=\"…\""));
+    let listed: Vec<&str> = apk.split(' ').collect();
+    let want: BTreeSet<&str> = PERMISSIONS.iter().chain(LIBRARY_PERMISSIONS).map(|(p, _)| *p).collect();
+    assert_eq!(
+        listed,
+        want.iter().copied().collect::<Vec<_>>(),
+        "box.sh 的 APK_PERMISSIONS（签好的安装包要的权限，按字节排好）要正好是 PERMISSIONS 加上 LIBRARY_PERMISSIONS"
+    );
+    assert!(LIBRARY_PERMISSIONS.iter().all(|(_, why)| !why.is_empty()), "LIBRARY_PERMISSIONS 每一项都写清楚为什么");
+    assert!(
+        box_sh.contains("--out /out/cca-android.apk"),
+        "box.sh 签好的安装包叫 cca-android.apk（release.sh 附的、下载的链接都是这个名字）"
+    );
+
+    let cca = fsx::read_text(repo.join("cca"));
+    let var = |name: &str| {
+        re(&format!(r#"(?m)^{name}="([^"]*)""#))
+            .captures(&cca)
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| panic!("cca 里没有 {name}=\"…\""))
+    };
+    let (app, version) = (var("ANDROID_APP"), var("VERSION"));
+    let a = formal(&app).unwrap_or_else(|| panic!("cca 的 ANDROID_APP 写正式版的号（X.Y.Z）：{app}"));
+    let v =
+        formal(version.split("-beta.").next().unwrap_or_default()).unwrap_or_else(|| panic!("cca 的 VERSION 看不懂：{version}"));
+    assert!(a <= v, "cca 的 ANDROID_APP（{app}）比 VERSION（{version}）还新：它是已经发了、或者这次要发的那一版");
+
+    let url = format!("{}/releases/latest/download/cca-android.apk", var("UPDATE_REPO"));
+    let model = fsx::read_text(android().join("app/src/main/kotlin/com/cca/remote/model/AppModel.kt"));
+    assert!(model.contains(&format!("APK_URL = \"{url}\"")), "AppModel.kt 的 APK_URL 要是 {url}");
+    for readme in ["README.md", "README.en.md"] {
+        assert!(fsx::read_text(repo.join(readme)).contains(&url), "{readme} 里要有 Android 的安装包的链接 {url}");
+    }
+    assert!(
+        cca.contains("${UPDATE_REPO}/releases/latest/download/cca-android.apk"),
+        "cca remote pair --web 说的那一句用同一个固定链接"
+    );
+    let release = fsx::read_text(repo.join("release.sh"));
+    assert!(release.contains("assets+=(\"$out/cca-android.apk\")"), "release.sh 要附上 cca-android.apk");
+}
+
 fn shared_cases(_t: &mut Ctx) {
     let names: Vec<&str> = re(r"(?m)^pub fn ([a-z_]+)\(t: &mut Ctx, phone: &Phone\)")
         .captures_iter(include_str!("kit/phone.rs"))
@@ -448,7 +543,12 @@ fn guest() -> Phone {
     let kit_tests = vec![guest.clone().into_os_string(), "kit-tests".into()];
     // 启动脚本靠 JAVA_HOME 或 PATH 找 java；JVM 照 locale 解命令行参数（设备名、别名是中文）
     Phone {
-        guest, kit_tests, env: &["PATH", "JAVA_HOME", "LANG", "LC_ALL"], name: "我的 Android 手机", other: "Android 平板"
+        guest,
+        kit_tests,
+        env: &["PATH", "JAVA_HOME", "LANG", "LC_ALL"],
+        name: "我的 Android 手机",
+        other: "Android 平板",
+        android: true,
     }
 }
 
@@ -761,9 +861,10 @@ fn in_the_emulator(t: &mut Ctx) {
     h.expect("<from-the-android>");
     // 按键条、「快捷键」菜单（--ez keys true）：会话没开 kitty 键盘协议时是传统的写法，box 上的会话的终端把收到的回显出来（ESC 回显成 ^[）：
     // Esc、Shift+Tab（CSI Z）、/、上（CSI A）、选模型（Claude Code 的 Alt+P：ESC p），换行（Ctrl+J：LF）把这一行交出去
+    // App 敲完那一行接着就按，不等会话回话（真的终端里也一样）：会话回的「<from-the-android>」那一行可能夹在这几个键的回显中间，先去掉它再认
     let e = r"(?:\^\[|\x1b)";
     app.wait("keys legacy", 30);
-    h.expect(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"));
+    h.expect_apart(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"), mark, r"<from-the-android>\r*\n");
     // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u
     h.expect("<kitty>");
     app.wait("keys kitty", 60);

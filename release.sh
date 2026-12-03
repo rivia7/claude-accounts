@@ -2,7 +2,9 @@
 # 发布当前提交（版本号取自 cca 里的 VERSION）：编辅助程序 → 跑 App 的单元测试 → 跑回归 → 把辅助程序接到 cca 后面 → 签名 → 编译界面 App
 # → 打 tag → 推送 → 创建 GitHub Release
 # （附件：cca（接着四种机器的辅助程序）、cca.sig、一键安装脚本 install.sh、界面 App cca-app.zip 和它的签名 cca-app.zip.sig、
-#  Team 的同步服务器的一键安装脚本 cca-hub-install.sh）
+#  Team 的同步服务器的一键安装脚本 cca-hub-install.sh、Android 上的 App cca-android.apk）
+# Android 的安装包在测试机上编、签（bash android/box.sh release：测试机的地址、签名钥匙见 docs/dev/android.md「签名和发布」），
+# 和回归一起在后台跑；测试机连不上、钥匙不对就不发
 # 要装 Rust（rustup）和四个目标：rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 # 用法：./release.sh ["更新说明"]；签名私钥默认 ~/.ssh/cca_release_ed25519（可用 CCA_RELEASE_KEY 指定）
 # VERSION 是 X.Y.Z-beta.N 时发成测试版（GitHub 的 pre-release，不设为 Latest）：自动更新和一键安装都不会装它，
@@ -54,6 +56,34 @@ pub=$(sed -n 's/^RELEASE_KEY="\(.*\)"$/\1/p' cca)
 	fail "cca 里的 RELEASE_KEY 和 $KEY.pub 不是一对"
 [ "$(sed -n 's/^RELEASE_KEY="\(.*\)"$/\1/p' install.sh)" = "$pub" ] || fail "install.sh 里的 RELEASE_KEY 和 cca 里的不一致"
 
+# Android 上的 App（docs/dev/android.md「签名和发布」「新版本的提示」）：公开版每次都附上测试机上编、签好的 cca-android.apk（私有版不带：
+# 下载的固定链接指向公开仓库最新的正式版）。cca 的 ANDROID_APP 是 App 最近一次改动的那一版：上一个正式版以后进安装包的东西（android/ 里
+# 除了 guest、单元测试、调试版才有的、box.sh、docker、说明）改过，它就得是这次要发的正式版的号，配对的手机照它提示有新版本
+apk_paths=(android ':(exclude)android/guest' ':(exclude,glob)android/*/src/test/**' ':(exclude)android/app/src/debug'
+	':(exclude)android/box.sh' ':(exclude)android/docker' ':(exclude,glob)android/**/*.md')
+ver_le() {   # ver_le X.Y.Z X.Y.Z：前一个不比后一个新
+	local IFS=. i; local -a a b; read -r -a a <<<"$1"; read -r -a b <<<"$2"
+	for i in 0 1 2; do
+		[ "${a[i]}" -lt "${b[i]}" ] && return 0
+		[ "${a[i]}" -gt "${b[i]}" ] && return 1
+	done
+	return 0
+}
+apk_pid=""
+if [ -z "$priv" ]; then
+	android_app=$(sed -n 's/^ANDROID_APP="\([^"]*\)".*$/\1/p' cca | head -n 1)
+	[[ "$android_app" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "cca 里的 ANDROID_APP 不对：${android_app}（是正式版的号）"
+	formal=${base%-beta.*}
+	last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-beta.*' --exclude 'v*.*.*.*' HEAD 2>/dev/null || true)
+	if [ -n "$last" ] && git diff --quiet "$last" HEAD -- "${apk_paths[@]}"; then
+		ver_le "$android_app" "$formal" || fail "cca 里的 ANDROID_APP（${android_app}）比这次要发的 ${formal} 还新"
+	else
+		[ "$android_app" = "$formal" ] ||
+			fail "上一个正式版（${last:-没有}）以后 Android 的 App 改过：cca 里的 ANDROID_APP 改成 ${formal}（docs/dev/android.md「新版本的提示」）"
+	fi
+	bash android/box.sh release --check || fail "Android 的安装包签不了（上面那一句说了为什么；docs/dev/android.md「签名和发布」）"
+fi
+
 # 辅助程序（cli/ 的 Rust 程序，原来是 cca 里内嵌的 Python）：四种机器各编一份，签名前接到 cca 后面（cca-core pack）。照 Cargo.lock 编
 # （--locked）；程序里不留这台机器的路径（--remap-path-prefix：依赖库出错位置的字符串里本来带着 ~/.cargo 的绝对路径）
 echo "• 编辅助程序（四种机器）…"
@@ -79,6 +109,15 @@ for t in $TARGETS; do
 done
 case "$(uname -m)" in arm64) host=aarch64-apple-darwin ;; *) host=x86_64-apple-darwin ;; esac
 
+# Android 的安装包：测试机上编、跑单元测试、签、验、在模拟器里开一次（约 10 分钟），和下面的 App 单元测试、回归一起跑，回归完了再等它
+if [ -z "$priv" ]; then
+	echo "• 在测试机上编、签 Android 的安装包（后台）…"
+	mkdir -p android/build
+	bash android/box.sh release >android/build/release.log 2>&1 </dev/null &
+	apk_pid=$!
+	trap '[ -z "$apk_pid" ] || kill "$apk_pid" 2>/dev/null || true' EXIT
+fi
+
 # App 的单元测试（macos/test.sh 不带参数：手写的夹具、各部件的单元测试，更新说明的用词和版本先后也在这里查）。
 # 回归里只拿 cca 的真实输出跑契约测试的解码部分（macos/test.sh 目录），这些都不跑。放在回归前面：没通过就不用等回归
 echo "• 跑 App 的单元测试…"
@@ -98,7 +137,7 @@ out=$(mktemp -d)
 # 自检用的缓存目录：放在这个用户的临时目录里（cca 只认 /var/folders/ 下的 TMPDIR），每次都是空的——不然走的是这台机器上早就
 # 解好的那一份，接在文件里的那一份根本没解
 chk=$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)cca-release-check.XXXXXX")
-trap 'rm -rf "$out" "$chk"' EXIT
+trap 'rm -rf "$out" "$chk"; [ -z "$apk_pid" ] || kill "$apk_pid" 2>/dev/null || true' EXIT
 # 发布的 cca：仓库里的 cca 后面接上四种机器的辅助程序。接好以后在一个空的 HOME、空的缓存目录里真的运行一次（解出这台机器的那一份、
 # 校验，经它报出版本号：cca _gui hello 只读，不联网），解出来的要和编出来的一字节不差。这台 Mac 能经 Rosetta 跑 Intel 的程序时，
 # 另一种芯片的那一份也这样跑一次
@@ -126,6 +165,14 @@ case "$host" in
 esac
 echo "  发布的 cca：$(( $(wc -c < "$out/cca") / 1024 )) KB"
 assets=("$out/cca" "$out/cca.sig" "$out/cca-app.zip" "$out/cca-app.zip.sig")
+if [ -n "$apk_pid" ]; then
+	echo "• 等 Android 的安装包…"
+	wait "$apk_pid" || { tail -n 20 android/build/release.log >&2; fail "Android 的安装包没编好、没签好（整份日志在 android/build/release.log）"; }
+	apk_pid=""
+	cp android/build/release/cca-android.apk "$out/cca-android.apk"
+	assets+=("$out/cca-android.apk")
+	echo "  $(tail -n 1 android/build/release.log)"
+fi
 if [ -z "$priv" ]; then   # 一键安装、Team 的服务器的安装脚本：只有公开版发
 assets+=("$out/install.sh" "$out/cca-hub-install.sh")
 cp install.sh "$out/install.sh"

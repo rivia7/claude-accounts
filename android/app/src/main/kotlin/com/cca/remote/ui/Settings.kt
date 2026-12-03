@@ -65,6 +65,7 @@ import com.cca.remote.model.Appearance
 @Composable
 fun Settings(model: AppModel, back: () -> Unit, openLicenses: () -> Unit) {
     val state by model.state.collectAsState()
+    val download = rememberDownload(model)
     var unpairing by remember { mutableStateOf<Peer?>(null) }
     val focus = LocalFocusManager.current
     // 离开这一页时名字是空的：换成默认的
@@ -179,6 +180,10 @@ fun Settings(model: AppModel, back: () -> Unit, openLicenses: () -> Unit) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
                             Text("版本", style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
                             Text(BuildConfig.VERSION_NAME, style = Type.body, color = palette.secondary)
+                        }
+                        state.appUpdate?.let { v ->
+                            RowDivider()
+                            ActionRow(Texts.appDownload(v), onClick = download, glyph = Glyph.Download)
                         }
                         RowDivider()
                         ActionRow("开源许可", onClick = openLicenses, color = palette.primary) {

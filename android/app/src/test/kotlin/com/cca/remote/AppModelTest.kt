@@ -1,5 +1,6 @@
 package com.cca.remote
 
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
@@ -96,6 +97,14 @@ class AppModelTest {
     /** 演示的数据，当成真的（拖完的先后写进设置） */
     private class Listed : Backend by DemoBackend(Dispatchers.Unconfined) {
         override val isDemo = false
+    }
+
+    /** 演示的数据，当成真的；每台电脑放上来的状态里说 Android App 最近一次改动的那一版是 android */
+    private class Advertised(val android: String) : Backend by DemoBackend(Dispatchers.Unconfined) {
+        override val isDemo = false
+
+        override fun list(): List<PeerListing> =
+            DemoBackend(Dispatchers.Unconfined).list().map { it.copy(status = HostStatus.fromJson(mapOf("v" to 1L, "android" to android), 0.0, 0.0)) }
     }
 
     /** 演示的数据，接入的是 FakeLink */
@@ -218,6 +227,45 @@ class AppModelTest {
             runBlocking(main) { demo.moveSessions(dl, dn) }
             assertEquals(dn, demo.state.value.sessions(dl).map { it.sid })
             assertNull("演示的不写进设置", demoPrefs.get("sessionOrder"))
+        } finally {
+            main.close()
+        }
+    }
+
+    /** 电脑说 App 有新版本：会话列表上面提示，点了「以后再说」记下来（重开 App 不再提示这一个，设置的「关于」里照样说），有更新的再提示 */
+    @Test
+    fun appUpdateIsShownUntilDismissed() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val prefs = MemPrefs()
+            val model = AppModel(prefs, { Advertised("3.10.0") }, "我的 Android 手机", main, appVersion = "3.9.5")
+            assertNull("还没查到", model.state.value.appUpdate)
+            runBlocking(main) { model.fetch() }
+            assertEquals("3.10.0", model.state.value.appUpdateBanner)
+            runBlocking(main) { model.dismissAppUpdate() }
+            assertEquals("3.10.0", prefs.get("appUpdateSeen"))
+            assertEquals(Pair("3.10.0", null as String?), model.state.value.let { it.appUpdate to it.appUpdateBanner })
+            val again = AppModel(prefs, { Advertised("3.10.0") }, "我的 Android 手机", main, appVersion = "3.9.5")
+            runBlocking(main) { again.fetch() }
+            assertEquals(Pair("3.10.0", null as String?), again.state.value.let { it.appUpdate to it.appUpdateBanner })
+            val newer = AppModel(prefs, { Advertised("3.11.0") }, "我的 Android 手机", main, appVersion = "3.9.5")
+            runBlocking(main) { newer.fetch() }
+            assertEquals("有更新的再提示", "3.11.0", newer.state.value.appUpdateBanner)
+            val current = AppModel(MemPrefs(), { Advertised("3.10.0") }, "我的 Android 手机", main, appVersion = "3.10.0")
+            runBlocking(main) { current.fetch() }
+            assertNull("已经是这一版", current.state.value.appUpdate)
+
+            val demoPrefs = MemPrefs()
+            val demo = AppModel(demoPrefs, { Advertised("3.10.0") }, "我的 Android 手机", main, appVersion = "3.9.5")
+            runBlocking(main) {
+                demo.enterDemo()
+                demo.fetch()
+            }
+            assertNull("演示的电脑不说新版本", demo.state.value.appUpdate)
+            runBlocking(main) { demo.showAppUpdate("3.10.0") }
+            runBlocking(main) { demo.dismissAppUpdate() }
+            assertNull("演示的不写进设置", demoPrefs.get("appUpdateSeen"))
+            assertNull(demo.state.value.appUpdateBanner)
         } finally {
             main.close()
         }

@@ -616,6 +616,12 @@ data class HostStatus(
     val ccaVersion: String?,
     /** 那台电脑上的 cca 有新版本时是哪个（Mac App 页顶的「cca 有新版本 X」：照那台电脑最近一次检查更新查到的）；没有、旧版的宿主不给是 null */
     val update: String?,
+    /**
+     * Android 才有的（Swift 的 HostStatus 没有，iPhone 的 App 不经这里更新）：那台电脑上的 cca 知道的 Android App 最近一次改动的那一版
+     * （cca 的 ANDROID_APP，status.rs 的 android_of：只给正式的公开版、不比那台电脑上的 cca 新的），App 比它旧时提示「App 有新版本」；
+     * 旧版的宿主不给是 null
+     */
+    val androidApp: String?,
     /** 那台电脑的「远程会话」开关（之后在终端里启动的会话放不放进会话宿主、接不接得上）；旧版的宿主不给是 null */
     val remoteOn: Boolean?,
     /** 这台手机在那台电脑上能做什么：control（看和操作）、view（只看）；旧版的宿主不给是 null */
@@ -674,6 +680,7 @@ data class HostStatus(
                 team = HostTeam.fromJson(j["team"]),
                 ccaVersion = Texts0.nonEmpty(clean(j["cca"], 32)),
                 update = Texts0.nonEmpty(clean(j["update"], 32)),
+                androidApp = Texts0.nonEmpty(clean(j["android"], 32)),
                 remoteOn = jsonBool(j["remote"]),
                 allow = Texts0.nonEmpty(clean(j["allow"], 16)),
                 manage = jsonBool(j["manage"]) == true,

@@ -155,7 +155,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
     return mapOf(
         "machine" to s.machine, "off" to s.off, "more" to s.more, "at" to s.at, "age" to s.age, "accounts" to accounts, "weeks_left_out" to s.weeksLeftOut,
         "cost" to cost, "cost_left_out" to s.costLeftOut, "team" to team, "cca" to s.ccaVersion, "remote" to s.remoteOn,
-        "allow" to s.allow, "problems" to problems, "update" to s.update, "manage" to s.manage,
+        "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview),
     )
 }

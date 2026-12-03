@@ -111,7 +111,7 @@ fn build(name: &str, main: &Path) -> PathBuf {
 
 /// iPhone 这一份（ccaguest、对照的程序只用得到一样：另一样空着）
 fn iphone(guest: PathBuf, kit_tests: Vec<OsString>) -> Phone {
-    Phone { guest, kit_tests, env: &[], name: "我的 iPhone", other: "iPad" }
+    Phone { guest, kit_tests, env: &[], name: "我的 iPhone", other: "iPad", android: false }
 }
 
 /// 带着 iPhone 的 ccaguest（源码没变时用上次编的）
@@ -304,10 +304,11 @@ fn in_the_simulator(t: &mut Ctx) {
     h.expect("<from-the-iphone>"); // box 上的会话收到了手机上敲的
 
     // 软键盘上面那一排、「快捷键」菜单（-test-keys）：会话没开 kitty 键盘协议时是传统的写法，box 上的会话的终端把收到的回显出来
-    // （ESC 回显成 ^[）：Esc、⇧Tab（CSI Z）、/、↑（CSI A）、选模型（Claude Code 的 Alt+P：ESC p），换行（Ctrl+J：LF）把这一行交出去
+    // （ESC 回显成 ^[）：Esc、⇧Tab（CSI Z）、/、↑（CSI A）、选模型（Claude Code 的 Alt+P：ESC p），换行（Ctrl+J：LF）把这一行交出去。
+    // App 敲完那一行接着就按，不等会话回话（真的终端里也一样）：会话回的「<from-the-iphone>」那一行可能夹在这几个键的回显中间，先去掉它再认
     let e = r"(?:\^\[|\x1b)";
     said("keys legacy");
-    h.expect(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"));
+    h.expect_apart(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"), mark, r"<from-the-iphone>\r*\n");
     // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u
     h.expect("<kitty>");
     said("keys kitty");
