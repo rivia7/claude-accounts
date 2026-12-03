@@ -3529,13 +3529,13 @@ ok "cca edit 把 Team 给的账号改成别的节点：改回 Team 的配置定�
 # 认是不是 3.7.0：tests/team.rs 的 server_level。取值放在断言外面（断言里的命令替换套转义引号，bash 3.2 解析不对）
 glsync="$H/.cca/teams/$GLTID/sync.json"
 run cca team sync >/dev/null 2>&1; lv1=$("$TESTBIN" val -f "j=$glsync" 'j["level"]' 2>/dev/null)
-svjs=$(run cca team ls --json 2>/dev/null); sv1=$(printf '%s' "$svjs" | "$TESTBIN" val -f j=- 'j["teams"][0]["server_level"] == 3 and j["teams"][0]["server_update"] is None' 2>/dev/null)
-perl -0pi -e 's/("level":\s*)3/${1}0/' "$glsync"
+svjs=$(run cca team ls --json 2>/dev/null); sv1=$(printf '%s' "$svjs" | "$TESTBIN" val -f j=- 'j["teams"][0]["server_level"] == 4 and j["teams"][0]["server_update"] is None' 2>/dev/null)
+perl -0pi -e 's/("level":\s*)4/${1}0/' "$glsync"
 out=$(run cca team ls 2>&1)
 svjs=$(run cca team ls --json 2>/dev/null); sv2=$(printf '%s' "$svjs" | "$TESTBIN" val -f j=- 'j["teams"][0]["server_level"] == 0 and j["teams"][0]["server_update"]["level"] == 0 and j["teams"][0]["server_update"]["need"] == 3 and "100" in j["teams"][0]["server_update"]["why"]' 2>/dev/null)
 run cca team sync >/dev/null 2>&1
-svjs=$(run cca team ls --json 2>/dev/null); sv3=$(printf '%s' "$svjs" | "$TESTBIN" val -f j=- 'j["teams"][0]["server_level"] == 3 and j["teams"][0]["server_update"] is None' 2>/dev/null)
-ok "服务器要更新：同步时记下服务器的级别；记着的是旧服务器的（级别 0）时 cca team ls 说请管理员更新、--json 给 server_update（级别、要的、原因）；再同步问到这台服务器的就没了" '[ "$lv1" = 3 ] && [ "$sv1" = True ] && [ "$sv2" = True ] && printf "%s" "$out" | grep -q "「阁楼组」的服务器要更新：3.7.10 以前的服务器一台设备最多只能开 8 个远程会话（更新以后能开 100 个）。请建这个 Team 的管理员更新服务器" && [ "$sv3" = True ]'
+svjs=$(run cca team ls --json 2>/dev/null); sv3=$(printf '%s' "$svjs" | "$TESTBIN" val -f j=- 'j["teams"][0]["server_level"] == 4 and j["teams"][0]["server_update"] is None' 2>/dev/null)
+ok "服务器要更新：同步时记下服务器的级别；记着的是旧服务器的（级别 0）时 cca team ls 说请管理员更新、--json 给 server_update（级别、要的、原因）；再同步问到这台服务器的就没了" '[ "$lv1" = 4 ] && [ "$sv1" = True ] && [ "$sv2" = True ] && printf "%s" "$out" | grep -q "「阁楼组」的服务器要更新：3.7.10 以前的服务器一台设备最多只能开 8 个远程会话（更新以后能开 100 个）。请建这个 Team 的管理员更新服务器" && [ "$sv3" = True ]'
 gl_put '{"accounts": {"claude": {"alice@example.com": "US-D"}}}' "$GLD/evil"; out=$(run cca team sync 2>&1); rc=$?
 gl_put '{"accounts": {"claude": {"Not-An-Email": "US-D", "alice@example.com": "US-D"}}}'; out2=$(run cca team sync 2>&1); rc2=$?
 gl_down; out3=$(run cca team sync 2>&1); rc3=$?; gl_up

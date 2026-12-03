@@ -53,6 +53,7 @@ fn ticket(k: &Ticket) -> V {
     match k.role {
         Role::Host => d.set("pids", k.pids.iter().map(V::str).collect::<Vec<V>>()),
         Role::View => d.set("pid", k.pid.as_deref()),
+        Role::Listen => {} // Python 那一份没有直推
     }
     d.set("role", k.role.name());
     d.set("sid", &k.sid);

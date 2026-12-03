@@ -187,10 +187,10 @@ pub fn ws_ticket_re() -> &'static Re {
     re!(r"^t=([0-9a-f]{32})$")
 }
 
-/// 数据端口的开场白：角色、票据（或令牌）、连接的随机数、认证码（Py:941）。Python 里是按字节匹配的：先看是不是 UTF-8
-/// （不是就一定对不上：里面全是 ASCII），再拿它查
+/// 数据端口的开场白：角色、票据（或令牌）、连接的随机数、认证码（Py:941；角色 listen 是后加的：直推的手机收通知）。Python 里是按字节
+/// 匹配的：先看是不是 UTF-8（不是就一定对不上：里面全是 ASCII），再拿它查
 pub fn relay_line() -> &'static Re {
-    re!(r"^CCA-RELAY/1 (host|view|join) ([0-9a-f]{32}) ([0-9a-f]{16}) ([A-Za-z0-9_-]{43})$")
+    re!(r"^CCA-RELAY/1 (host|view|join|listen) ([0-9a-f]{32}) ([0-9a-f]{16}) ([A-Za-z0-9_-]{43})$")
 }
 
 /// index.html 的标题，换成带 Team 名字的（只换头一个）（Py:1608）

@@ -28,7 +28,7 @@ use kit::proc::{self, Child, Cmd, Session, Stdio};
 use kit::py::truthy;
 use kit::relay::{self, ctl, dial, read_ctl, read_exact, read_line, recv, sendall};
 use kit::relay::{cols, has, matches, named_like, names, only, parsed, rows_of, secs, walk};
-use kit::relay::{Base, Popen, RelayOpts, RelayServer, F_ANNOUNCE, F_JOIN};
+use kit::relay::{Base, Popen, RelayOpts, RelayServer, F_ACK, F_ANNOUNCE, F_JOIN, F_LISTEN, F_NOTE, F_PING, F_PONG};
 use kit::spec::{self, Channel};
 use kit::term::Term;
 use kit::{case, crypto, list, obj, pki, tls};
@@ -66,6 +66,7 @@ pub const MODULE: Module = Module {
         case!(in_the_app),
         case!(link_in_the_terminal),
         case!(app_guest_gets_pushes),
+        case!(app_guest_gets_direct_pushes),
         case!(app_guest_sees_accounts),
         case!(no_web),
         case!(the_real_page),
@@ -1708,6 +1709,102 @@ fn app_guest_gets_pushes(t: &mut Ctx) {
     assert_eq!((gw.production.complaints(), gw.sandbox.complaints()), (Vec::<String>::new(), Vec::<String>::new()));
     let said = fx.srv.proc.said();
     assert!(!said.contains(&token[..16]) && !said.contains(&gone[..16]), "服务器的日志里有令牌：{said}");
+}
+
+/// 没有推送服务的手机（Android 上的 cca App，经设备的那个端口说话：[`Web::app`]）登记直推（级别 4：push_set 的 env 是 direct，
+/// 服务器不用开推送；电脑那一头登记不了）、拿 push_listen 的票据连着数据端口（角色 listen）：宿主里的会话说的通知经 Team 的
+/// 服务器发到这条连接上（NOTE，只有手机解得开，路上转发器记下的没有明文）；没回执的换一条连上来再发一遍（旧的那一条断开），
+/// 回执了的不再发；PING 换 PONG。不要推送了：收通知的那一条断开
+fn app_guest_gets_direct_pushes(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let a = fx.device("box");
+    fx.machines(&[&a]);
+    let app = Web::app(&fx);
+    assert_eq!(app.get("/v1/version", &[]).json()["level"], Value::from(4));
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show", "--web"]));
+    let (line, _link) = (p.out_line(), p.out_line());
+    let code = line.split_whitespace().nth(1).unwrap_or_else(|| panic!("头一行该是 code 配对码：{line:?}")).to_string();
+    let mut g = Guest::new(&fx.d, "Pixel");
+    let (key, pid) = g.join(&app, &spec::code_bytes(&code).expect("配对码的样子是对的"), Some(a.fp()));
+    assert_eq!(p.communicate(secs(60)), (0, "peer Pixel\n".to_string(), String::new()));
+    // 登记：只有手机（访客）能登记；没登记直推的换不到收通知的票据
+    let reg = obj! { "env" => "direct" };
+    assert_eq!(fx.call(&a, "push_set", &reg), (403, obj! { "error" => "denied" }));
+    assert_eq!(g.post(&app, "push_listen", &obj! {}), (409, obj! { "error" => "no_direct" }));
+    assert_eq!(g.good(&app, "push_set", &reg), obj! { "v" => 1, "ok" => true, "direct" => true });
+    let kept = remote(&fx.d)["guests"][g.fp.as_str()]["push"].clone();
+    assert!(kept["env"].str() == "direct" && kept.get("token").is_none(), "{kept}");
+    // 连上数据端口：OK，再是 LISTEN（信箱里有几条）
+    let listen = |g: &Guest| {
+        let tk = g.good(&app, "push_listen", &obj! {});
+        assert_eq!((tk["ping"].i64(), tk["idle"].i64()), (240, 900), "{tk}");
+        let port = u16::try_from(tk["port"].i64()).unwrap_or_else(|_| panic!("票据里的端口不对：{tk}"));
+        let (mut s, ok) = dial(port, "listen", tk["tid"].str(), &unb64(&tk["tkey"]));
+        assert_eq!(read_line(&mut s), ok);
+        let (kind, body) = read_ctl(&mut s);
+        assert_eq!(kind, Some(F_LISTEN), "{}", String::from_utf8_lossy(&body));
+        let j = json::parse_bytes(&body).unwrap_or_else(|e| panic!("LISTEN 不是 JSON：{e}"));
+        assert_eq!(j["v"].i64(), 1, "{j}");
+        (s, j["queued"].i64())
+    };
+    let (mut phone, queued) = listen(&g);
+    assert_eq!(queued, 0);
+    // 一条 NOTE：外面的配对、编号和里面的对得上，里面只有手机拿配对的密钥解得开
+    let note = |s: &mut std::net::TcpStream| {
+        let (kind, body) = read_ctl(s);
+        assert_eq!(kind, Some(F_NOTE), "{}", String::from_utf8_lossy(&body));
+        let j = json::parse_bytes(&body).unwrap_or_else(|e| panic!("NOTE 不是 JSON：{e}"));
+        assert!(j["pid"].str() == pid && j["age"].i64() >= 0, "{j}");
+        let doc = spec::note_open(&key, &pid, &j["note"]).expect("手机拿配对的密钥解得开");
+        assert_eq!(doc["id"], j["id"], "外面的编号就是通知的编号");
+        doc
+    };
+    // 宿主里的会话说一条通知（像 cca 自己带的钩子那样，经 remote-notify）
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
+    let helper = relay::helper(&a);
+    let mut n = 0;
+    let mut notify = |h: &mut Term, body: &str| {
+        n += 1;
+        let script = a.home.join(format!("notify-{n}"));
+        let said = format!("--title 'Claude Code 做完了' --subtitle '工作 · work' '{body}'");
+        fsx::write_script(&script, &format!("#!/bin/sh\nexec '{}' remote-notify {said}\n", helper.display()));
+        let at = h.mark();
+        h.send(format!("run {}\n", script.display()));
+        h.expect_since("<ran 0>", at);
+    };
+    notify(&mut h, "改好了 两处");
+    let doc = note(&mut phone);
+    assert_eq!(cols(&doc, &["v", "title", "subtitle", "body"]), list![1, "Claude Code 做完了", "工作 · work", "改好了 两处"]);
+    let rows = wait_for("手机看到这个会话", WAIT, || Some(listed(&g, &app, &pid)).filter(truthy));
+    assert_eq!(doc["sid"], rows[0]["sid"], "点开通知接入的就是说话的这个会话");
+    // 没回执：换一条连上来再发一遍，旧的那一条断开
+    let (mut again, queued) = listen(&g);
+    assert_eq!(queued, 1);
+    assert_eq!(read_ctl(&mut phone).0, None, "旧的那一条被顶掉");
+    assert_eq!(note(&mut again)["id"], doc["id"]);
+    // 回执了的不再发；连着的时候新来的马上发；PING 换 PONG（在回执之后处理：收到 PONG 时回执都算过了）
+    let ack =
+        |s: &mut std::net::TcpStream, id: &Value| sendall(s, &ctl(F_ACK, dumps(&obj! { "ids" => list![id.str()] }).as_bytes()));
+    ack(&mut again, &doc["id"]);
+    notify(&mut h, "第二条");
+    let second = note(&mut again);
+    assert_eq!(second["body"].str(), "第二条");
+    ack(&mut again, &second["id"]);
+    sendall(&mut again, &ctl(F_PING, b"hi"));
+    assert_eq!(read_ctl(&mut again), (Some(F_PONG), b"hi".to_vec()));
+    let (mut third, queued) = listen(&g);
+    assert_eq!((queued, read_ctl(&mut again).0), (0, None), "回执了的不再发");
+    // 路上没有明文
+    let wire = fx.sniff.snapshot();
+    for word in ["改好了", "第二条", "Claude Code", "工作"] {
+        assert!(!has(&wire, word), "服务器看得到通知里的字：{word}");
+    }
+    // 不要推送了：收通知的那一条断开
+    assert_eq!(g.good(&app, "push_set", &obj! { "token" => "" }), obj! { "v" => 1, "ok" => true });
+    assert_eq!(read_ctl(&mut third).0, None, "不再直推：断开");
+    assert!(remote(&fx.d)["guests"][g.fp.as_str()].get("push").is_none());
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
 }
 
 /// 手机经配对 pid 取到的账号的状态（relay_list 带着 have；have 是 null 时带一个空的）：这个配对的那一项，没有是 null

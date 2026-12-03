@@ -140,9 +140,12 @@ object Frame {
     fun validSize(cols: Int, rows: Int): Boolean = cols in 2..1000 && rows in 2..1000
 }
 
-/** 开场白（中转那一头）：CCA-RELAY/1 view <票据> <cn> <证明>，和服务器该回的那一行 */
-fun relayLine(tid: String, tkey: ByteArray, cn: String? = null): Pair<String, String> {
+/**
+ * 开场白（中转那一头）：CCA-RELAY/1 <角色> <票据> <cn> <证明>，和服务器该回的那一行。角色：接入会话的是 view；Android 收直推的通知的是
+ * listen（Listen.kt）
+ */
+fun relayLine(tid: String, tkey: ByteArray, cn: String? = null, role: String = "view"): Pair<String, String> {
     val c = cn ?: random(8).hex
     val k = Mac(tkey)
-    return "CCA-RELAY/1 view $tid $c ${k.mac(utf8("cview$tid$c")).b64url}\n" to "CCA-RELAY/1 OK ${k.mac(utf8("s$tid$c")).b64url}"
+    return "CCA-RELAY/1 $role $tid $c ${k.mac(utf8("c$role$tid$c")).b64url}\n" to "CCA-RELAY/1 OK ${k.mac(utf8("s$tid$c")).b64url}"
 }

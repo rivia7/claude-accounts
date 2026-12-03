@@ -1,10 +1,11 @@
 //! 远程会话的中转记着的东西，和设备发来的中转的请求（RELAY_OPS）。Python 的 `Remote`（Py:952-1230）。
 //!
 //! - edges（remote.json，移除设备、180 天没用过才删）：`{配对编号: {"a", "b", "at", "used"}}`，服务器只知道是哪两台设备配了对
-//! - guests（也在 remote.json 里）：访客（手机：iOS 上的 cca App、网页端，不在名单里）的公钥，登记了推送的还有它的推送令牌
-//!   （`push`：`{"token", "env", "at"}`，push.rs）
+//! - guests（也在 remote.json 里）：访客（手机：iOS、Android 上的 cca App，网页端，不在名单里）的公钥，登记了推送的还有它的推送令牌
+//!   （`push`：`{"token", "env", "at"}`，push.rs；直推的是 `{"env": "direct", "at"}`）
 //! - 只在内存里的：slots（正在进行的配对）、tickets（进数据端口的票据）、sessions（开着的会话）、status（宿主放上来的账号的状态，
-//!   status_put）、later（到点再推的通知：额度恢复的那一刻）。重启就没了：宿主下次放上来（它隔一会儿就放一次）
+//!   status_put）、later（到点再推的通知：额度恢复的那一刻）、boxes（直推的手机的信箱：还没回执的通知）。重启就没了：宿主下次放上来
+//!   （它隔一会儿就放一次）；信箱里还没送到的通知也就丢了
 //!
 //! Python 里是一把可重入的锁加一个条件变量；这里是 `Shared`：`Mutex<Remote>` + `Condvar`。pair_get 要等对方放密文进来：
 //! 等的时候放开锁（`cv.wait_timeout`），同时等着的最多 `PAIR_WAITERS` 个（多了的不等，照现在的回）；配对的状态每变一次
@@ -33,12 +34,12 @@ use super::limits::Limits;
 use super::omap::OMap;
 use super::push::{Job, Pusher};
 use super::wire::{self, Blob, Num};
-use super::{sshsig, API, EDGE_IDLE, GUEST_OPS, PUSH_BLOB, STATUS_TTL, TICKET_TTL};
+use super::{sshsig, API, BOX_MAX, BOX_TOTAL, BOX_TTL, EDGE_IDLE, GUEST_OPS, PUSH_BLOB, STATUS_TTL, TICKET_TTL};
 use crate::py::fs::open_error_text;
 use crate::py::json::{self, Fmt};
 use crate::py::obj::{str_list, Dict, V};
 use crate::py::{base64, Fail, R};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -184,10 +185,12 @@ struct Guest {
     push: Option<PushReg>,
 }
 
-/// 手机登记的推送：推送服务给这台手机上这个 App 的令牌（小写的十六进制）、推送服务的哪一种环境（production / sandbox）、
-/// 只推哪几个会话、什么时候登记的（没人用它，原样留着）
+/// 手机登记的推送：推送服务给这台手机上这个 App 的令牌（小写的十六进制）、推送服务的哪一种环境（production / sandbox），或者直推
+/// （env 是 `DIRECT`，没有令牌：没有推送服务的手机——Android 上的 cca App——自己连着数据端口收，通知放在这里的信箱）；只推哪几个
+/// 会话、什么时候登记的（没人用它，原样留着）
 #[derive(Clone, Debug)]
 struct PushReg {
+    /// 直推的是空的
     token: String,
     env: String,
     /// 只推这几个会话（会话的编号）：手机上「已关闭的会话也推送」关着时是 App 里正开着的那个，一个都没开着是空的；None 是都推
@@ -200,6 +203,9 @@ struct PushReg {
 /// push_set 的 sids 最多几个
 pub const PUSH_SIDS: usize = 8;
 
+/// 直推的登记里 env 写的
+pub(super) const DIRECT: &str = "direct";
+
 /// push_set 的 sids：会话的编号（32 个小写的十六进制字符）的列表，最多 `PUSH_SIDS` 个；样子不对是 None
 fn sids_of(v: &V) -> Option<Vec<String>> {
     let list = v.as_list()?;
@@ -210,12 +216,18 @@ fn sids_of(v: &V) -> Option<Vec<String>> {
 }
 
 impl PushReg {
-    /// remote.json 里的那一项：样子不对的不要（当没登记）。sids 样子不对的当成一个都不推（宁可少推）
+    /// remote.json 里的那一项：样子不对的不要（当没登记；直推的不带令牌，旧的服务器读到它也当没登记）。sids 样子不对的当成一个都
+    /// 不推（宁可少推）
     fn loaded(d: &Dict) -> Option<PushReg> {
-        let (token, env) = (d.str("token")?, d.str("env")?);
+        let (token, env) = (d.str("token"), d.str("env")?);
+        let ok = match (&*env, &token) {
+            (DIRECT, None) => true,
+            ("production" | "sandbox", Some(t)) => wire::push_token_re().matches(t),
+            _ => false,
+        };
         let sids = d.get("sids").filter(|v| !matches!(v, V::None)).map(|v| sids_of(&v).unwrap_or_default());
-        (wire::push_token_re().matches(&token) && matches!(&*env, "production" | "sandbox")).then(|| PushReg {
-            token: token.to_string(),
+        ok.then(|| PushReg {
+            token: token.map(|t| t.to_string()).unwrap_or_default(),
             env: env.to_string(),
             sids,
             usage: matches!(d.get("usage"), Some(V::Bool(true))),
@@ -224,7 +236,12 @@ impl PushReg {
     }
 
     fn to_v(&self) -> V {
-        let d = crate::dict! { "token" => &self.token, "env" => &self.env, "at" => self.at.v() };
+        let d = Dict::new();
+        if !self.is_direct() {
+            d.set("token", self.token.as_str());
+        }
+        d.set("env", self.env.as_str());
+        d.set("at", self.at.v());
         if let Some(sids) = &self.sids {
             d.set("sids", str_list(sids));
         }
@@ -238,6 +255,11 @@ impl PushReg {
     /// 这个会话推不推
     fn wants(&self, sid: &str) -> bool {
         self.sids.as_ref().is_none_or(|only| only.iter().any(|s| s == sid))
+    }
+
+    /// 直推的
+    fn is_direct(&self) -> bool {
+        self.env == DIRECT
     }
 }
 
@@ -281,6 +303,8 @@ impl Slot {
 pub(super) enum Role {
     Host,
     View,
+    /// 直推的手机收通知的那条连接（push_listen）
+    Listen,
 }
 
 #[cfg(test)]
@@ -290,6 +314,7 @@ impl Role {
         match self {
             Role::Host => "host",
             Role::View => "view",
+            Role::Listen => "listen",
         }
     }
 }
@@ -359,6 +384,28 @@ pub(super) struct Later {
 /// 推过的到点的通知记多久（秒）：宿主的时钟慢一点、刚推过又把同一条放上来，不再推一遍
 const LATER_SEEN: f64 = 86400.0;
 
+/// 直推的手机的信箱里的一条：宿主交来、手机还没回执的通知
+#[derive(Clone, Debug)]
+pub(super) struct Boxed {
+    pub(super) pid: String,
+    /// 通知的编号（宿主给的；手机照它回执、去重）
+    pub(super) id: String,
+    pub(super) note: Blob,
+    /// 什么时候放进来的（服务器的时间）
+    pub(super) at: f64,
+    /// 发给过哪一条收通知的连接（数据端口那边连接的编号）：手机换了一条连上来，没回执的再发一遍
+    pub(super) sent_on: Option<u64>,
+}
+
+/// 一条通知怎么送到手机
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Route {
+    /// 交给推送网关（手机登记的是推送服务的令牌）
+    Gateway(Job),
+    /// 放进了直推的手机的信箱（它连着数据端口时中转的线程发给它）
+    Boxed,
+}
+
 pub struct Remote {
     /// remote.json
     path: PathBuf,
@@ -395,6 +442,10 @@ pub struct Remote {
     pub(super) later: Vec<Later>,
     /// 到点推过的：(配对编号, 通知的编号) → 什么时候推的
     later_done: HashMap<(String, String), f64>,
+    /// 直推的手机的信箱：访客的指纹 → 还没回执的通知（照放进来的先后）
+    pub(super) boxes: HashMap<String, VecDeque<Boxed>>,
+    /// 信箱里来了新的、还没发给它连着的那条连接的访客（中转的线程拿走：`take_dirty`）
+    dirty: Vec<String>,
 }
 
 /// 几个线程共用的那一份：处理请求的线程、中转的线程都经它
@@ -475,6 +526,8 @@ impl Remote {
             status: HashMap::new(),
             later: Vec::new(),
             later_done: HashMap::new(),
+            boxes: HashMap::new(),
+            dirty: Vec::new(),
         };
         let Some(doc) = load_doc(path, &["edges"], say) else { return r };
         for (k, v) in doc.items() {
@@ -527,10 +580,10 @@ impl Remote {
         self.pusher.is_some() && self.guests_on
     }
 
-    /// 宿主经控制连接交来的一帧 PUSH（relay.rs）：交给推送网关的那一条。会话得是这条控制连接的、配对得是这个会话给看的、配对的
+    /// 宿主经控制连接交来的一帧 PUSH（relay.rs）：怎么送到手机（`route`）。会话得是这条控制连接的、配对得是这个会话给看的、配对的
     /// 另一头得是登记了推送的访客（它说了只推哪几个会话时，得是其中的一个），帧的样子要对（`{"pid", "id", "note"}`）；对不上的是
-    /// None（不理）
-    pub(super) fn push_job(&self, sid: &str, conn: u64, payload: &[u8]) -> Option<Job> {
+    /// None（不理）。now：服务器的时间（放进信箱时记下）
+    pub(super) fn push_job(&mut self, sid: &str, conn: u64, payload: &[u8], now: f64) -> Option<Route> {
         let x = self.sessions.get(sid).filter(|x| x.conn == Some(conn))?;
         let j = json::loads(std::str::from_utf8(payload).ok()?).ok()?.as_dict()?;
         let pid = j.str("pid").filter(|p| wire::aid_re().matches(p))?;
@@ -539,22 +592,34 @@ impl Remote {
         if !x.pids.iter().any(|p| **p == *pid) || !self.member(&pid, &x.fp) || !self.guests_on {
             return None;
         }
-        let reg = self.guests.get(self.other(&pid, &x.fp)?)?.push.as_ref().filter(|r| r.wants(sid))?;
-        Some(Job { token: reg.token.clone(), env: reg.env.clone(), id: id.to_string(), note })
+        let guest = self.other(&pid, &x.fp)?.to_string();
+        self.guests.get(&guest)?.push.as_ref().filter(|r| r.wants(sid))?;
+        self.route(guest, &pid, &id, note, now)
     }
 
-    /// 宿主交来的一条额度的通知（push_note、到点的 later）：交给推送网关的那一条。by 得还在这个配对里，配对的另一头得是登记了
-    /// 推送、要额度的通知（`usage`）的访客；对不上的是 None（不推）
-    pub(super) fn usage_job(&self, pid: &str, by: &str, id: &str, note: &Blob) -> Option<Job> {
+    /// 宿主交来的一条额度的通知（push_note、到点的 later）：怎么送到手机。by 得还在这个配对里，配对的另一头得是登记了推送、要额度的
+    /// 通知（`usage`）的访客；对不上的是 None（不推）
+    pub(super) fn usage_job(&mut self, pid: &str, by: &str, id: &str, note: &Blob, now: f64) -> Option<Route> {
         if !self.guests_on || !self.member(pid, by) {
             return None;
         }
-        let reg = self.guests.get(self.other(pid, by)?)?.push.as_ref().filter(|r| r.usage)?;
-        Some(Job { token: reg.token.clone(), env: reg.env.clone(), id: id.to_string(), note: note.clone() })
+        let guest = self.other(pid, by)?.to_string();
+        self.guests.get(&guest)?.push.as_ref().filter(|r| r.usage)?;
+        self.route(guest, pid, id, note.clone(), now)
     }
 
-    /// 到点了的通知（推送那条线程隔一会儿来拿，now 是 Unix 时间）：拿走，推得出去的变成交给推送网关的那几条；推过的记一天
-    /// （宿主又把同一条放上来时不再推）
+    /// 给访客 guest 的一条通知（它登记了推送）：登记的是推送服务的令牌，就是交给推送网关的那一条；直推的放进它的信箱
+    fn route(&mut self, guest: String, pid: &str, id: &str, note: Blob, now: f64) -> Option<Route> {
+        let reg = self.guests.get(&guest)?.push.as_ref()?;
+        if !reg.is_direct() {
+            return Some(Route::Gateway(Job { token: reg.token.clone(), env: reg.env.clone(), id: id.to_string(), note }));
+        }
+        self.box_put(guest, pid, id, note, now);
+        Some(Route::Boxed)
+    }
+
+    /// 到点了的通知（中转的那条线程每秒来拿一次，now 是 Unix 时间）：拿走，推得出去的变成交给推送网关的那几条（直推的放进信箱）；
+    /// 推过的记一天（宿主又把同一条放上来时不再推）
     pub(super) fn due(&mut self, now: f64) -> Vec<Job> {
         if self.later.iter().all(|l| l.at > now) {
             return Vec::new();
@@ -567,14 +632,81 @@ impl Remote {
             if self.later_done.insert((l.pid.clone(), l.id.clone()), now).is_some() {
                 continue;
             }
-            jobs.extend(self.usage_job(&l.pid, &l.by, &l.id, &l.note));
+            if let Some(Route::Gateway(job)) = self.usage_job(&l.pid, &l.by, &l.id, &l.note, now) {
+                jobs.push(job);
+            }
         }
         jobs
     }
 
-    /// 下一条到点再推的通知什么时候到（Unix 时间；没有是 None）
-    pub(super) fn next_due(&self) -> Option<f64> {
-        self.later.iter().map(|l| l.at).min_by(f64::total_cmp)
+    /// 这个访客登记了直推（收通知的连接只给它：登记换了、拿掉了，中转的线程断开它的那一条）
+    pub(super) fn direct(&self, fp: &str) -> bool {
+        self.guests_on && self.guests.get(fp).and_then(|g| g.push.as_ref()).is_some_and(PushReg::is_direct)
+    }
+
+    /// 放进直推的手机 fp 的信箱。同一个配对里编号一样的已经有了就不再放；一个信箱最多 `BOX_MAX` 条、所有的加起来最多 `BOX_TOTAL` 条，
+    /// 多了丢最早放进来的
+    fn box_put(&mut self, fp: String, pid: &str, id: &str, note: Blob, now: f64) {
+        if self.boxes.get(&fp).is_some_and(|b| b.iter().any(|n| n.pid == pid && n.id == id)) {
+            return;
+        }
+        if self.boxes.values().map(VecDeque::len).sum::<usize>() >= BOX_TOTAL {
+            let oldest = self.boxes.values_mut().filter_map(|b| Some((b.front()?.at, b))).min_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some((_, b)) = oldest {
+                b.pop_front();
+            }
+        }
+        let b = self.boxes.entry(fp.clone()).or_default();
+        if b.len() >= BOX_MAX {
+            b.pop_front();
+        }
+        b.push_back(Boxed { pid: pid.to_string(), id: id.to_string(), note, at: now, sent_on: None });
+        if !self.dirty.contains(&fp) {
+            self.dirty.push(fp);
+        }
+    }
+
+    /// 手机回执了这几条（通知的编号）：从它的信箱里拿掉
+    pub(super) fn box_ack(&mut self, fp: &str, ids: &[String]) {
+        if let Some(b) = self.boxes.get_mut(fp) {
+            b.retain(|n| !ids.contains(&n.id));
+            if b.is_empty() {
+                self.boxes.remove(fp);
+            }
+        }
+    }
+
+    /// 信箱里有几条
+    pub(super) fn box_len(&self, fp: &str) -> usize {
+        self.boxes.get(fp).map_or(0, VecDeque::len)
+    }
+
+    /// 信箱里还没发给 conn 这条连接的（手机换了一条连上来：没回执的都再发一遍），记下发给它了：各条 NOTE 帧的内容
+    /// （`{"pid", "id", "note", "age"}`，age 是放进来多少秒了）。now：服务器的时间
+    pub(super) fn box_pending(&mut self, fp: &str, conn: u64, now: f64) -> Vec<String> {
+        let Some(b) = self.boxes.get_mut(fp) else { return Vec::new() };
+        let fresh = b.iter_mut().filter(|n| n.sent_on != Some(conn));
+        fresh
+            .map(|n| {
+                n.sent_on = Some(conn);
+                let age = (now - n.at).max(0.0).floor() as i64;
+                let d = crate::dict! { "pid" => n.pid.as_str(), "id" => n.id.as_str(), "note" => n.note.to_v(), "age" => age };
+                json::dumps(&V::Dict(d), COMPACT)
+            })
+            .collect()
+    }
+
+    /// 放了太久（`BOX_TTL`）还没回执的不要了
+    pub(super) fn box_sweep(&mut self, now: f64) {
+        self.boxes.retain(|_, b| {
+            b.retain(|n| now - n.at < BOX_TTL);
+            !b.is_empty()
+        });
+    }
+
+    /// 拿走信箱里来了新的那几个访客（中转的线程发给它们连着的那条连接）
+    pub(super) fn take_dirty(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dirty)
     }
 
     /// 这一条（配对编号、通知的编号）是不是一天之内到点推过了
@@ -630,6 +762,7 @@ impl Remote {
         let gone: Vec<String> = self.guests.keys().filter(|fp| !edges.values().any(|e| e.has(fp))).map(str::to_string).collect();
         for fp in &gone {
             self.guests.remove(fp);
+            self.boxes.remove(fp);
         }
         if !gone.is_empty() {
             self.tickets.retain(|_, k| !gone.contains(&k.fp));
@@ -706,6 +839,10 @@ impl Remote {
         self.status.retain(|(p, _), _| p != pid);
         self.later.retain(|l| l.pid != pid);
         self.later_done.retain(|(p, _), _| p != pid);
+        self.boxes.retain(|_, b| {
+            b.retain(|n| n.pid != pid);
+            !b.is_empty()
+        });
         self.prune_guests();
     }
 

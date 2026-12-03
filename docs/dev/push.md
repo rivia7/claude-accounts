@@ -1,4 +1,4 @@
-# 推送（APNs）
+# 推送（APNs、直推）
 
 iPhone 上的 cca App 锁着屏、切到别的 App、没开着时，远程会话里的通知（cca 自己带的钩子推的「做完了」「在等你」、`cca remote notify`）也送得到：
 经苹果的推送服务（APNs）。用户定的（2026-11-26）：推送服务的密钥只放在维护者自己的服务器上（推送网关，`cca-core team-push`），各个 Team 的
@@ -6,7 +6,7 @@ iPhone 上的 cca App 锁着屏、切到别的 App、没开着时，远程会话
 （docs/dev/remote.md「cca 自己带的钩子」）。3.7.5 起还推额度用完、恢复的通知（下面「额度的通知」）。
 
 线上的格式（`PUSH` 帧、`push_set`、网关的请求、通知的密文）在 server/README.md「推送」；iOS 那一头（通知扩展、钥匙串分组、登记）在
-docs/dev/ios.md「推送」。
+docs/dev/ios.md「推送」。Android 上的 cca App 不经推送服务：服务器直接交给它（下面「直推」）。
 
 ## 一条通知怎么走
 
@@ -18,7 +18,7 @@ docs/dev/ios.md「推送」。
 3. Team 的服务器（`cli/src/server/push.rs`）：会话、配对对得上，配对的另一头是登记了推送的手机（`push_set`；登记里说了只推哪几个会话的——
    `sids`，手机上「已关闭的会话也推送」关着时是 App 里开着的那些——得是其中一个，`remote.rs` 的 `push_job`），就 POST 给推送网关（`--push`，
    钉住 `--push-pin` 的公钥）。一条线程、有界的队列（中转的线程不等它，满了丢）；每台手机限流（`PHONE_BURST`、`PHONE_GAP`）；网关回 410
-   （令牌没用了）就拿掉那个登记
+   （令牌没用了）就拿掉那个登记。登记的是直推的手机不转网关，放进它的信箱（下面「直推」）
 4. 推送网关（`cli/src/server/gateway.rs`、`gateway/apns.rs`、`gateway/h2.rs`）：签好令牌（JWT，ES256，45 分钟换一次）交给推送服务（HTTP/2，
    正式、开发两种环境各一条连接），推送里只有固定的一句（标题 `cca`、正文「远程会话里有新的通知」）、`mutable-content: 1` 和密文 `n`；
    `apns-collapse-id` 是通知的编号
@@ -49,7 +49,7 @@ docs/dev/ios.md「推送」。
    窗口，给每个手机的配对封一份通知（`note_seal`，和会话的通知同一把通知密钥），`push_note` 交给这个配对所在的 Team 的服务器；恢复的那一条同时
    封好放进 `status_put` 的 `later`（到点的时间是重置时间）
 2. Team 的服务器：配对的另一头是登记了推送、登记时带了 `"usage": true` 的手机才推（`remote.rs` 的 `usage_job`；不看 `sids`），转给网关的和会话的
-   通知一样；`later` 由推送的那条线程到点拿出来推（`Remote::due`，最多隔 15 秒看一眼，推过的记一天：电脑又把同一条放上来不再推）
+   通知一样；`later` 由中转的线程每秒看一眼、到点拿出来推（`Remote::due`；推过的记一天：电脑又把同一条放上来不再推）
 3. 手机：通知扩展解开（`openPushed` 认出 `kind: "usage"`），字由手机照 `window`、`resets_epoch` 写（CcaRemoteKit 的 `UsageText.note`、`NoteCard`：
    几点恢复照这台手机的时区；副标题「来自「机器名」 · 账号的名字 · Claude Code」），同一个账号的叠在一起（`threadIdentifier` 是
    `usage:<配对编号>:<账号编号>`），点它打开「账号」页里那个账号（userInfo 的 `peer`、`account`）
@@ -64,6 +64,30 @@ Mac 上的 cca App 不经推送：自己照同一个规则在本机弹（usage.m
 
 谁另外知道什么（和会话的通知比）：Team 的服务器知道哪个配对什么时候有个账号的额度用完了（`push_note` 的时间）、什么时候恢复（`later` 的 `at`；同一个账号的
 同一个窗口在这个配对里 `slot` 一直一样），不知道是哪个账号、哪个工具、用了多少；推送网关、苹果和会话的通知一样只看到令牌、编号、密文。
+
+## 直推（Android，服务器的级别 4）
+
+维护者定的（2026-12-03，docs/dev/android.md）：Android 上的 cca App 不用 Google 的推送（FCM），也不接各家手机厂商的推送（国内的手机大多没有 Google
+服务，推送网关也在国内）。App 自己连着每台配对的 Team 服务器，服务器把封好的通知直接交给它。线上的格式在 server/README.md「推送」的「直推」。
+
+1. 登记：App 发 `push_set`，`env` 是 `direct`、不带令牌（`RemoteClient.pushDirect`）；服务器记下（`remote.json` 访客的 `push`：`{"env":"direct","at"}`）。
+   服务器没接推送网关也行
+2. 宿主、电脑那头什么都不变：照旧发 `PUSH`、`push_note`、`status_put` 的 `later`。服务器挑出要推给这台手机的（规则和推送服务的一样：`sids`、`usage`），
+   不转网关，放进它的信箱（`remote.rs` 的 `route` → `box_put`：只在内存里，`BOX_MAX`、`BOX_TOTAL`、`BOX_TTL`）
+3. App 发 `push_listen` 换票据，连数据端口（角色 `listen`，`relay.rs` 的 `listen`）：服务器先说信箱里有几条，再一条一帧发过来，之后来了马上发；
+   App 弹出来以后回执（ACK），服务器拿掉。没回执的换一条连接时再发，App 照通知的编号去重（和推送服务一样，同一条可能到两次）
+4. App 解开：和通知扩展同一份（`noteOpen`：配对的通知密钥），字也一样（`NoteCard`）
+5. 一直连着：App 隔 `LISTEN_PING`（240 秒）说一声 PING，服务器 `LISTEN_IDLE`（900 秒）没听到就断开；App 说了没回音就当断了、重新连。
+   App 那一头是 `android/kit` 的 `Listen.kt`（一次连接）；断了重新连、前台服务一直开着是 A8
+
+谁另外知道什么（和推送服务比）：没有第三方（没有网关、没有 Google、没有手机厂商）；Team 的服务器多知道这台手机什么时候连着、从哪个 IP 连；
+通知放在服务器的内存里、最多 12 小时，还是解不开。
+
+为什么这样：
+- 信箱只在内存里：服务器重启时还没回执的没了（推送服务也不保证送到）；不写盘，服务器上不留通知的密文
+- 级别 4 只给手机用：cca 自己不靠它，`team::SERVER_NEED` 还是 3（升上去所有 Team 都会提示「服务器要更新」）；App 照 `push_set` 回的 `direct` 知道
+  这台服务器推得了，推不了的在 App 里说（A8）
+- 重新部署 Team 的服务器（升到级别 4）每次先问维护者
 
 ## 推送网关（`cca-core team-push`）
 
@@ -150,8 +174,15 @@ services:
   `against_the_spec` 的额度通知的向量；Mac App 的 `UsageAlertsTests`（`macos/test.sh`）
 - `tests/hub_deploy.rs` 的 `push`：安装脚本、`cca team deploy` 的 `--push`、`--push-pin`、`--no-push`，`.env`，交给服务端的两种方式
 - `tests/remote_relay.rs` 的 `cca_hooks_reach_the_other_machine`：cca 自己带的钩子推到别的机器
+- 直推：`server/remote/tests.rs` 的 `direct_registration`、`direct_mailbox`、`direct_mailboxes_have_a_total_cap`（登记、信箱的上限、到期、去重、回执），
+  `server/relay/tests.rs` 的 `direct_notes_on_the_data_port`、`listen_connections_are_checked_and_cut`、`ack_payloads`；`tests/web_relay.rs` 的
+  `app_guest_gets_direct_pushes`（真的宿主 → Team 的服务器 → 照文档独立写的收的那一头：重新连上再发、回执、PING、拿掉登记就断开、路上看不到明文）；
+  `android/kit` 的 JUnit `ListenTest`（`Listen.kt` 对着假的服务器）；`tests/android_kit.rs` 的 `direct_pushes_reach_the_phone`（`ccaguest listen` 和真的服务器、
+  真的 cca，在测试机上：`bash android/box.sh e2e`）
 
 ## 没验证的
+
+- 直推：真的 Team 服务器还没升到级别 4（重新部署另外问）；真的 Android 手机上要等 App 的前台服务（A8）
 
 - 真的推送服务：2026-11-26 维护者的服务器上装好了网关（只听内网地址），两个 Team 的服务器带上了 `--push`（3.7.3；同一天又部署成 3.7.4，认 `sids`）。验证过的：网关对着
   真的推送服务，正式、开发两种环境拿随便一个令牌 POST 都回 410（苹果回 400 BadDeviceToken：自己写的 HTTP/2、ES256 的令牌、Key ID、Team ID

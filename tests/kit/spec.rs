@@ -564,7 +564,7 @@ impl Channel {
     }
 }
 
-/// 连数据端口时说的那一行（role：host / view 用票据的编号和密钥，join 用令牌和控制连接那张票据的密钥），和该回的那一行
+/// 连数据端口时说的那一行（role：host / view / listen 用票据的编号和密钥，join 用令牌和控制连接那张票据的密钥），和该回的那一行
 pub fn relay_line(role: &str, ident: &str, key: &[u8]) -> (Vec<u8>, Vec<u8>) {
     relay_line_with(role, ident, key, &token_hex(8))
 }

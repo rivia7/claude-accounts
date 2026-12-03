@@ -9,21 +9,24 @@
 //! 网关回 410（推送服务说这个令牌没用了：App 删了、换了手机）就把这个登记拿掉；别的出错在日志里说一句（一分钟最多一句，不带令牌）。
 //!
 //! 额度的通知（3.7.5 起）：宿主经 push_note 交来的（额度用完了）也放进这个队列；到点再推的（status_put 的 later：额度恢复的那一刻）
-//! 记在 Remote 里，这条线程最多隔 `LATER_POLL` 秒看一眼，到点的拿出来推（`Remote::due`）。
+//! 记在 Remote 里，中转的那条线程每秒看一眼，到点的放进这个队列（`Remote::due`）。
+//!
+//! 直推的手机（级别 4 起，push_set 的 env 是 direct：没有推送服务的 Android 上的 cca App）不经这里：它的通知放在 Remote 里它的信箱，
+//! 中转的那条线程经它连着的数据端口发给它（relay.rs 的 listen）。
 
 use super::remote::Shared;
 use super::wire::Blob;
-use super::{x509, LATER_POLL};
+use super::x509;
 use crate::py::json::{self, Fmt};
 use crate::py::obj::V;
-use crate::py::time::{self, monotonic};
+use crate::py::time::monotonic;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -139,20 +142,8 @@ pub fn start(gw: Gateway, sh: Arc<Shared>) -> io::Result<Pusher> {
 fn run(gw: &Gateway, config: &Arc<ClientConfig>, sh: &Shared, rx: &Receiver<Job>) {
     let mut budget: HashMap<String, (f64, f64)> = HashMap::new();
     let mut said = f64::NEG_INFINITY;
-    loop {
-        // 等队列里来一条，最多等到下一条到点再推的通知（最多 LATER_POLL 秒：中间新放上来的早一点的也赶得上）
-        let next = sh.lock().next_due();
-        let wait = next.map_or(LATER_POLL, |at| (at - time::time()).clamp(0.0, LATER_POLL));
-        let wait = Duration::try_from_secs_f64(wait).unwrap_or(Duration::from_secs(1));
-        let mut jobs = match rx.recv_timeout(wait) {
-            Ok(job) => vec![job],
-            Err(RecvTimeoutError::Timeout) => Vec::new(),
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        jobs.extend(sh.lock().due(time::time()));
-        for job in jobs {
-            deliver(gw, config, sh, job, &mut budget, &mut said);
-        }
+    while let Ok(job) = rx.recv() {
+        deliver(gw, config, sh, job, &mut budget, &mut said);
     }
 }
 

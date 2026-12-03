@@ -10,6 +10,9 @@
 //!   PUSH（一条通知封给一个配对的手机：交给推送网关，push.rs），服务器说 JOIN（有接入方来了：带一个令牌）、PONG
 //! - view：接入方。服务器给宿主的控制连接发 JOIN，等宿主拿着令牌另连一条（join）上来，再回 OK
 //! - join：宿主为这个接入方连上来的那一条。对上以后两条连接原样对接：服务器只转字节，里面是两头之间端到端加密的内容
+//! - listen（级别 4 起）：直推的手机收通知的那一条（`push_listen` 换的票据；一个访客一条，新的顶掉旧的）。服务器先说 LISTEN（信箱里有
+//!   几条），再把信箱里的通知一条条用 NOTE 发给它（宿主交来、到点的、push_note 的），手机收到了说 ACK（拿掉）；没回执的换一条连接
+//!   再发一遍。手机隔一会儿说一声 PING
 //!
 //! 和 Python 对着看：
 //! - Python 的连接是对象，互相拿着引用（`c.peer`、`x['conn'] is c`）；这里每条连接一个编号（从 1 起，用过的不再用），互相记编号。
@@ -27,11 +30,11 @@ mod replay;
 pub(in crate::server) mod tests;
 
 use super::omap::OMap;
-use super::remote::{self, Remote, Role, Session, Shared};
+use super::remote::{self, Remote, Role, Route, Session, Shared};
 use super::wire::{self, Blob, Cur};
 use super::{
-    CTL_FRAME, DIR_BLOB, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, F_PUSH, JOIN_WAIT, PREAMBLE_WAIT, RELAY_CONN, RELAY_CONN_IP,
-    RELAY_GRACE, RELAY_IDLE, RELAY_QUEUE,
+    API, BOX_MAX, CTL_FRAME, DIR_BLOB, F_ACK, F_ANNOUNCE, F_BYE, F_JOIN, F_LISTEN, F_NOTE, F_PING, F_PONG, F_PUSH, JOIN_WAIT,
+    LISTEN_IDLE, PREAMBLE_WAIT, RELAY_CONN, RELAY_CONN_IP, RELAY_GRACE, RELAY_IDLE, RELAY_QUEUE,
 };
 use crate::py::json::{self, Fmt};
 use crate::py::obj::V;
@@ -57,6 +60,8 @@ struct Knobs {
     queue: usize,
     /// 这么久一个字节都没有的连接断开（RELAY_IDLE）
     idle: f64,
+    /// 直推的手机收通知的那条连接：这么久一个字节都没有就断开（LISTEN_IDLE）
+    listen_idle: f64,
     /// 会话的控制连接断了以后，会话留这么久等它重连（RELAY_GRACE）
     grace: f64,
     /// 连上以后这么久还没说完开场白就断开（PREAMBLE_WAIT）
@@ -77,6 +82,7 @@ impl Knobs {
         conn_ip: RELAY_CONN_IP,
         queue: RELAY_QUEUE,
         idle: RELAY_IDLE as f64,
+        listen_idle: LISTEN_IDLE as f64,
         grace: RELAY_GRACE as f64,
         preamble_wait: PREAMBLE_WAIT as f64,
         join_wait: JOIN_WAIT as f64,
@@ -101,6 +107,8 @@ enum State {
     Drain,
     /// 被顶掉的、说了 BYE 的、会话没了的控制连接：关它的时候不动会话
     Gone,
+    /// 直推的手机收通知的那一条
+    Listen,
 }
 
 /// 数据端口上接进来的是 TCP；网页端交过来的是 socketpair 的一头
@@ -168,6 +176,8 @@ struct Conn {
     key: Option<Vec<u8>>,
     /// 等着的接入方：早先备好的那句 OK
     ok: Option<Vec<u8>>,
+    /// 收通知的那一条：是哪个访客的（指纹）
+    guest: Option<String>,
     /// 对面写不动：先不读这一头
     paused: bool,
 }
@@ -257,6 +267,7 @@ fn start_with(l: TcpListener, sh: Arc<Shared>, knobs: Knobs) -> R<Arc<Handle>> {
         last_id: 0,
         per_ip: HashMap::new(),
         waiting: HashMap::new(),
+        listeners: HashMap::new(),
         knobs,
         scratch: vec![0; CHUNK],
     };
@@ -282,6 +293,16 @@ fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// ACK 的内容 `{"ids": [通知的编号…]}`（最多 `BOX_MAX` 个：一个信箱）里的编号；样子不对是 None
+fn ack_ids(payload: &[u8]) -> Option<Vec<String>> {
+    let j = json::loads(std::str::from_utf8(payload).ok()?).ok()?.as_dict()?;
+    let ids = j.get("ids")?.as_list()?;
+    if ids.len() > BOX_MAX {
+        return None;
+    }
+    (0..ids.len()).map(|i| ids.get(i)?.rc_str().filter(|s| wire::note_id_re().matches(s)).map(|s| s.to_string())).collect()
+}
+
 /// 这条线程管着所有连接：哪一步出了没料到的错，都只断开那一条、记一行（只记是哪种错，不记内容），接着转别的（Py:1520-1523）
 fn oops(what: &str) {
     crate::err!("cca-presence: 中转{what}出错（OSError），接着运行");
@@ -304,6 +325,8 @@ struct Relay {
     per_ip: HashMap<String, usize>,
     /// 令牌 → (等着的接入方, 宿主控制连接的票据密钥)
     waiting: HashMap<String, (u64, Vec<u8>)>,
+    /// 直推的手机收通知的那一条：访客的指纹 → 连接的编号
+    listeners: HashMap<String, u64>,
     knobs: Knobs,
     /// 读连接用的那一块内存
     scratch: Vec<u8>,
@@ -428,16 +451,17 @@ impl Relay {
             pid: None,
             key: None,
             ok: None,
+            guest: None,
             paused: false,
         };
         self.conns.insert(self.last_id, conn);
     }
 
-    /// 排一段要写给它的（Py:1273-1277）。控制连接上只发不收（一个 PING 换一个 PONG）：不替它攒着
+    /// 排一段要写给它的（Py:1273-1277）。控制连接、收通知的连接上只发不收（一个 PING 换一个 PONG）：不替它攒着
     fn send(&mut self, lz: &mut Lazy, id: u64, data: &[u8], now: f64) {
         let Some(c) = self.conns.get_mut(&id) else { return };
         c.out.extend(data);
-        if c.state == State::Ctl && c.out.len() > self.knobs.queue {
+        if matches!(c.state, State::Ctl | State::Listen) && c.out.len() > self.knobs.queue {
             self.close(lz, id, None, now);
         }
     }
@@ -465,6 +489,9 @@ impl Relay {
             }
         }
         self.waiting.retain(|_, w| w.0 != id);
+        if let Some(fp) = c.guest.as_deref().filter(|fp| self.listeners.get(*fp) == Some(&id)) {
+            self.listeners.remove(fp);
+        }
         let Some(peer) = c.peer else { return };
         drop(c); // 先关掉这一条，再管另一头
                  // 另一头：还没转给它的先写完再关（会话结束时宿主最后说的那一句“结束了”不能丢），最多再等 5 秒
@@ -511,13 +538,21 @@ impl Relay {
             self.send(lz, viewer, &ready, now); // 接入方那句 OK 是早先备好的
             return Ok(());
         }
-        let (role, lead) = if role == "host" { (Role::Host, &b"chost"[..]) } else { (Role::View, &b"cview"[..]) };
+        let (role, lead) = match role {
+            "host" => (Role::Host, &b"chost"[..]),
+            "listen" => (Role::Listen, &b"clisten"[..]),
+            _ => (Role::View, &b"cview"[..]),
+        };
         let wall = time::time();
         let Some(k) = lz.get().take_ticket(ident, role, wall, |key| proven(key, &[lead, ident.as_bytes(), cn.as_bytes()])) else {
             self.close(lz, id, Some("ticket"), now);
             return Ok(());
         };
         let ok = ok_line(&k.key, ident, cn);
+        if role == Role::Listen {
+            self.listen(lz, id, k.fp, &ok, now);
+            return Ok(());
+        }
         if let Some(c) = self.conns.get_mut(&id) {
             c.sid = Some(k.sid.clone());
         }
@@ -584,10 +619,11 @@ impl Relay {
         Ok(())
     }
 
-    /// 宿主的控制连接上的帧：读到的这一块里有几帧就处理几帧，处理过的最后一起从缓冲区里拿掉（Py:1377-1391）。一帧还没到齐时
-    /// 缓冲区原样放回去，不抄一遍（一个字节一个字节地送一大帧的，不能让这条线程每次都抄几十 KB）
+    /// 宿主的控制连接、手机收通知的连接上的帧：读到的这一块里有几帧就处理几帧，处理过的最后一起从缓冲区里拿掉（Py:1377-1391）。
+    /// 一帧还没到齐时缓冲区原样放回去，不抄一遍（一个字节一个字节地送一大帧的，不能让这条线程每次都抄几十 KB）
     fn control(&mut self, lz: &mut Lazy, id: u64, now: f64) {
         let Some(c) = self.conns.get_mut(&id) else { return };
+        let listen = c.state == State::Listen;
         let mut buf = std::mem::take(&mut c.inb);
         let mut cur = Cur::new(&buf);
         while self.conns.contains_key(&id) {
@@ -599,7 +635,11 @@ impl Relay {
             }
             let Some(payload) = next.take(usize::from(n)) else { break };
             cur = next;
-            self.control_frame(lz, id, kind, payload, now);
+            if listen {
+                self.listen_frame(lz, id, kind, payload, now);
+            } else {
+                self.control_frame(lz, id, kind, payload, now);
+            }
         }
         let used = buf.len().saturating_sub(cur.rest().len());
         if let Some(c) = self.conns.get_mut(&id) {
@@ -642,17 +682,66 @@ impl Relay {
                     self.close(lz, id, None, now);
                 }
             }
-            // 一条通知封给一个配对的手机（push.rs）：那台手机登记过推送才交给推送网关。样子不对的、对不上的不理，不断开（只是一条
-            // 通知；以后的版本可能多带东西）
-            F_PUSH => {
-                let r = lz.get();
-                if let Some(p) = r.pusher.as_ref() {
-                    if let Some(job) = r.push_job(&sid, id, payload) {
+            // 一条通知封给一个配对的手机（push.rs）：那台手机登记过推送才交给推送网关（直推的手机：放进它的信箱，连着的话马上发给它）。
+            // 样子不对的、对不上的不理，不断开（只是一条通知；以后的版本可能多带东西）
+            F_PUSH => match lz.get().push_job(&sid, id, payload, time::time()) {
+                Some(Route::Gateway(job)) => {
+                    if let Some(p) = lz.get().pusher.as_ref() {
                         p.send(job);
                     }
                 }
-            }
+                Some(Route::Boxed) => self.deliver(lz, now),
+                None => {}
+            },
             _ => {} // 不认识的帧不理
+        }
+    }
+
+    /// 直推的手机收通知的那一条进来了（票据对了）：顶掉这个访客原来的那一条，回 OK、LISTEN（`{"v", "queued"}`：信箱里有几条），
+    /// 再把信箱里的都发给它。换了票据以后登记又换掉了（不再是直推）的不让进
+    fn listen(&mut self, lz: &mut Lazy, id: u64, fp: String, ok: &[u8], now: f64) {
+        if !lz.get().direct(&fp) {
+            return self.close(lz, id, Some("ticket"), now);
+        }
+        if let Some(old) = self.listeners.insert(fp.clone(), id) {
+            self.close(lz, old, None, now);
+        }
+        if let Some(c) = self.conns.get_mut(&id) {
+            (c.state, c.guest) = (State::Listen, Some(fp.clone()));
+        }
+        self.send(lz, id, ok, now);
+        let hello = crate::dict! { "v" => API, "queued" => lz.get().box_len(&fp) };
+        self.send(lz, id, &frame(F_LISTEN, json::dumps(&V::Dict(hello), Fmt::new().compact()).as_bytes()), now);
+        self.flush(lz, &fp, now);
+    }
+
+    /// 收通知的那条连接上手机说的一帧：ACK（`{"ids": [通知的编号…]}`，收到了：从信箱里拿掉）、PING、BYE；样子不对的、不认识的不理
+    fn listen_frame(&mut self, lz: &mut Lazy, id: u64, kind: u8, payload: &[u8], now: f64) {
+        let Some(fp) = self.conns.get(&id).and_then(|c| c.guest.clone()) else { return };
+        match kind {
+            F_ACK => {
+                if let Some(ids) = ack_ids(payload) {
+                    lz.get().box_ack(&fp, &ids);
+                }
+            }
+            F_PING => self.send(lz, id, &frame(F_PONG, payload.get(..16).unwrap_or(payload)), now),
+            F_BYE => self.close(lz, id, None, now),
+            _ => {}
+        }
+    }
+
+    /// 信箱里来了新的（宿主交来的、到点的、push_note 放进去的）：发给各自连着的那条收通知的连接
+    fn deliver(&mut self, lz: &mut Lazy, now: f64) {
+        for fp in lz.get().take_dirty() {
+            self.flush(lz, &fp, now);
+        }
+    }
+
+    /// 访客 fp 的信箱里还没发给它现在这条连接的，一条一帧 NOTE 发过去（没连着的等它连上来）
+    fn flush(&mut self, lz: &mut Lazy, fp: &str, now: f64) {
+        let Some(&id) = self.listeners.get(fp) else { return };
+        for note in lz.get().box_pending(fp, id, time::time()) {
+            self.send(lz, id, &frame(F_NOTE, note.as_bytes()), now);
         }
     }
 
@@ -706,7 +795,7 @@ impl Relay {
             self.preamble(lz, id, &line, now)?;
         }
         match self.conns.get(&id).map(|c| (c.state, c.inb.is_empty())) {
-            Some((State::Ctl, _)) => self.control(lz, id, now),
+            Some((State::Ctl | State::Listen, _)) => self.control(lz, id, now),
             Some((State::Wait | State::Pipe, false)) => self.close(lz, id, None, now), // 回 OK 之前不该有别的话
             _ => {}
         }
@@ -748,10 +837,27 @@ impl Relay {
                 State::Wait if now - c.born > k.preamble_wait + k.join_wait => Some("nohost"),
                 State::Drain if now - c.born > k.drain_wait => None,
                 State::Ctl | State::Pipe if now - c.seen > k.idle => None,
+                State::Listen if now - c.seen > k.listen_idle => None,
                 _ => continue,
             };
             self.close(lz, id, why, now);
         }
+        // 直推：登记换了、拿掉了，访客没了（配对都取消了、不认手机了）：它收通知的那一条断开
+        let r = lz.get();
+        let stale: Vec<u64> = self.listeners.iter().filter(|(fp, _)| !r.direct(fp)).map(|(_, id)| *id).collect();
+        for id in stale {
+            self.close(lz, id, None, now);
+        }
+        // 到点再推的通知（交给推送网关的那几条进它的队列，直推的放进信箱）；信箱里放太久的扔掉、新来的发出去
+        let (r, wall) = (lz.get(), time::time());
+        let jobs = r.due(wall);
+        if let Some(p) = r.pusher.as_ref() {
+            for job in jobs {
+                p.send(job);
+            }
+        }
+        r.box_sweep(wall);
+        self.deliver(lz, now);
         // 控制连接断了太久的会话不留
         let r = lz.get();
         r.sessions.retain(|_, x| x.conn.is_some() || now - x.lost.filter(|lost| *lost != 0.0).unwrap_or(now) <= k.grace);

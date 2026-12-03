@@ -594,7 +594,8 @@ deploy key 各发一个邀请、写进映射（`./policy.sh team`）；机器拉
 
 新版 cca 要靠服务器新加的东西时（1 是 3.7.0：认 iPhone 上的 cca App；2 是 3.7.5：手机上看账号的额度、额度用完和恢复的通知，见
 docs/dev/remote.md「手机上的账号」；3 是 3.7.10：一台设备同时 101 个可以接入的会话——以前 8 个——，票据、连接数、限流跟着放宽，见 remote.md「一台设备 100 个会话」，
-cca 的启动器照记下的级别决定最多起几个会话，见 launch.md「启动器」），旧服务器要重新部署一次。服务端有一个级别（`server::LEVEL`，
+cca 的启动器照记下的级别决定最多起几个会话，见 launch.md「启动器」），旧服务器要重新部署一次。4 是直推（Android 上的 cca App 自己连着服务器收通知，
+push.md「直推」）：只给手机用、cca 自己不靠它，所以 `SERVER_NEED` 还是 3（旧服务器不提示更新）；App 照 `push_set` 回的 `direct` 知道这台服务器推不推得了。服务端有一个级别（`server::LEVEL`，
 `GET /v1/version` 回 `{"v":1,"level":N}`，不用签名，3.7.1 起有；没有这个地址、回 404 的看 `GET /v1/health`：中转那一项里有 `guests`
 的是 3.7.0，算 1，没有的算 0——手动关掉了手机（`--no-guests`）的 3.7.0 也算 0，更新一次就好了），cca 这一版要的是 `team::SERVER_NEED`、少了什么是
 `SERVER_WHY`（服务端加了 cca 要靠的东西时两边一起加一、改这句话）。同步配置成功时（`sync_locked`）顺便问一次，记进 `sync.json` 的 `level`

@@ -12,11 +12,17 @@
 //!   pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
+//! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
 
 use kit::case;
-use kit::fsx;
+use kit::fleet::Device;
+use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module, Need};
-use kit::phone::{self, Phone};
+use kit::json::Value;
+use kit::list;
+use kit::phone::{self, Attached, Guest, Phone};
+use kit::relay::{self, has, secs};
+use kit::term::Term;
 use regex::{Captures, Regex};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -41,6 +47,7 @@ pub const MODULE: Module = Module {
         case!(a_phone_manages_the_host).needs(GUEST).timeout(600),
         case!(pushes_reach_the_phone).needs(GUEST).timeout(600),
         case!(accounts_reach_the_phone).needs(GUEST).timeout(600),
+        case!(direct_pushes_reach_the_phone).needs(GUEST).timeout(600),
     ],
 };
 
@@ -430,4 +437,86 @@ fn pushes_reach_the_phone(t: &mut Ctx) {
 
 fn accounts_reach_the_phone(t: &mut Ctx) {
     phone::accounts_reach_the_phone(t, &guest());
+}
+
+// ---- Android 才有的 ----
+
+/// 直推（docs/dev/push.md「直推」）：手机不经推送服务，登记直推（`push-set direct`）、连着服务器的数据端口收（`ccaguest listen`，和
+/// App 同一份 Listen.kt）；服务器没接推送网关也推得了，没登记的换不到收通知的票据。box 上的会话说一条：连着的手机马上收到、拿通知密钥
+/// 解开（说话的是哪个会话、卡片上的字），回执过的再连上时不再发。没连着时说的留在服务器上这台手机的信箱里，再连上时先说有几条、再发
+/// 过来。拿掉登记（手机上关掉了通知）：服务器断开它收通知的那一条，不再给票据
+fn direct_pushes_reach_the_phone(t: &mut Ctx) {
+    let phone = guest();
+    let (fx, a) = phone::guest_fx(t);
+    let url = fx.url();
+    let (g, g2) = (Guest::new(&fx, &phone, phone.name), Guest::new(&fx, &phone, phone.other));
+    // 还没配对：没有服务器可登记、可连
+    assert_eq!(g.ok(&["push-set", "direct"]), "");
+    assert_eq!(g.ok(&["listen"]), "");
+    let said = phone::pair(&a, &g).0;
+    let pid = said.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    phone::pair(&a, &g2);
+    let no_direct = format!("listen {url} fail no_direct");
+    let r = g.run(&["listen"]);
+    assert_eq!((r.code, r.out.trim()), (1, no_direct.as_str()), "{}", r.err);
+    // 服务器上记的是 direct，没有令牌
+    assert_eq!(g.ok(&["push-set", "direct"]).trim(), format!("push {url} ok"));
+    let guests = phone::remote(&fx.d)["guests"].clone();
+    let regs: Vec<&Value> = guests.obj().values().filter_map(|x| x.get("push")).collect();
+    assert!(regs.len() == 1 && regs[0]["env"].str() == "direct" && regs[0].get("token").is_none(), "{guests}");
+    let opened = |l: &Attached, n: usize| has(&l.out(), format!("listen {url} open {n}\n"));
+    let mut l = g.spawn(&["listen"]);
+    wait_for("手机连上来收通知", secs(30), || opened(&l, 0));
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
+    let s = phone::one_session(&g);
+    say(&mut h, &a, "做完了", "第一行回复");
+    let n = wait_for("手机收到通知", secs(30), || notes(&l).into_iter().next());
+    assert_eq!(
+        relay::cols(&n, &["pid", "machine", "title", "subtitle", "body"]),
+        list![&pid, "box", "做完了", "alice", "第一行回复"]
+    );
+    assert_eq!(n["card"], list!["做完了", "来自「box」 · alice", "第一行回复"]);
+    assert_eq!(n["sid"], s["sid"], "点开通知接入的就是说话的这个会话");
+    assert!((0..=5).contains(&n["age"].i64()), "{n}");
+    // 不收了：说 BYE、断开。回执过的那一条，再连上时不再发
+    assert_eq!(l.finish(), 0, "{}", String::from_utf8_lossy(&l.err()));
+    assert!(has(&l.out(), format!("listen {url} closed closed\n")), "{}", String::from_utf8_lossy(&l.out()));
+    let mut l = g.spawn(&["listen"]);
+    wait_for("又连上来", secs(30), || opened(&l, 0));
+    assert_eq!(l.finish(), 0, "{}", String::from_utf8_lossy(&l.err()));
+    assert_eq!(notes(&l), Vec::<Value>::new());
+    // 没连着时说的两条：另一台（g2：只推这个会话、也推额度的通知）连着，它收到了后一条，给 g 的前一条服务器就一定已经放进了信箱
+    // （宿主给每台手机各发一帧，同一条控制连接上先后到）
+    let sid = s["sid"].str().to_string();
+    assert_eq!(g2.ok(&["push-set", "direct", "--only", &sid, "--usage"]).trim(), format!("push {url} ok only usage"));
+    let mut l2 = g2.spawn(&["listen"]);
+    wait_for("另一台连上来", secs(30), || opened(&l2, 0));
+    say(&mut h, &a, "第二条", "没连着时说的");
+    say(&mut h, &a, "第三条", "也是");
+    wait_for("另一台收到两条", secs(30), || notes(&l2).len() == 2);
+    let mut l = g.spawn(&["listen"]);
+    let got = wait_for("g 连上来收到那两条", secs(30), || Some(notes(&l)).filter(|n| n.len() == 2));
+    let titles: Vec<&str> = got.iter().map(|n| n["title"].str()).collect();
+    assert_eq!(titles, ["第二条", "第三条"]);
+    // 先说信箱里有几条：后一条给 g 的那一帧可能比给 g2 的晚一点到，那就是连上以后才来的
+    assert!(opened(&l, 1) || opened(&l, 2), "{}", String::from_utf8_lossy(&l.out()));
+    // 拿掉登记：服务器断开它收通知的那一条（ccaguest 自己退出），不再给票据
+    assert_eq!(g.ok(&["push-set", "", "sandbox"]).trim(), format!("push {url} ok"));
+    assert_eq!(l.wait(), 1, "{}", String::from_utf8_lossy(&l.err()));
+    assert!(has(&l.out(), format!("listen {url} closed lost\n")), "{}", String::from_utf8_lossy(&l.out()));
+    let r = g.run(&["listen"]);
+    assert_eq!((r.code, r.out.trim()), (1, no_direct.as_str()), "{}", r.err);
+    assert_eq!(l2.finish(), 0, "{}", String::from_utf8_lossy(&l2.err()));
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
+}
+
+/// box 上的会话里说一条通知
+fn say(h: &mut Term, a: &Device, title: &str, body: &str) {
+    h.send(format!("run {} remote-notify --title {title} --subtitle alice {body}\n", relay::helper(a).display()));
+}
+
+/// listen 说的通知（note 开头的那几行）
+fn notes(l: &Attached) -> Vec<Value> {
+    String::from_utf8_lossy(&l.out()).lines().filter_map(|line| line.strip_prefix("note ")).map(relay::parsed).collect()
 }

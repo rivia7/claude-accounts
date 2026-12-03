@@ -715,8 +715,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
 
 // ---- 手机那一头：ccaguest（iPhone 的 ios/tools/ccaguest、Android 的 android/guest） ----
 
-/// 手机那一头：ccaguest，配对表、密钥都在自己的目录里
-struct Guest {
+/// 手机那一头：ccaguest，配对表、密钥都在自己的目录里（Android 才有的用例也用它：tests/android_kit.rs）
+pub struct Guest {
     exe: PathBuf,
     env: &'static [&'static str],
     dir: PathBuf,
@@ -724,14 +724,14 @@ struct Guest {
 }
 
 /// ccaguest 跑完的结果
-struct Done {
-    code: i32,
-    out: String,
-    err: String,
+pub struct Done {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
 }
 
 impl Guest {
-    fn new(fx: &Base, phone: &Phone, name: &str) -> Guest {
+    pub fn new(fx: &Base, phone: &Phone, name: &str) -> Guest {
         let dir = fx.d.join(format!("guest-{}", crypto::token_hex(3)));
         std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
         Guest { exe: phone.guest.clone(), env: phone.env, dir, name: name.to_string() }
@@ -749,26 +749,31 @@ impl Guest {
         Done { code: r.status.py(), out: r.out(), err: r.err() }
     }
 
-    fn run(&self, args: &[&str]) -> Done {
+    pub fn run(&self, args: &[&str]) -> Done {
         self.run_with(args, "")
     }
 
     /// 该成的：退出码不是 0 就 panic；给出标准输出
     #[track_caller]
-    fn ok(&self, args: &[&str]) -> String {
+    pub fn ok(&self, args: &[&str]) -> String {
         let r = self.run(args);
         assert_eq!(r.code, 0, "{} {}", r.out, r.err);
         r.out
     }
 
     /// 列出来的（一行一个 JSON）
-    fn rows(&self) -> Vec<Value> {
+    pub fn rows(&self) -> Vec<Value> {
         self.ok(&["list"]).lines().map(relay::parsed).collect()
     }
 
     /// 接入（不等）：敲的键写到它的标准输入，终端的字节、它说的状态（state open……）一直有线在收
     fn attach(&self, pid: &str, sid: &str, flags: &[&str]) -> Attached {
-        let mut cmd = self.cmd(&[&["attach", pid, sid], flags].concat());
+        self.spawn(&[&["attach", pid, sid], flags].concat())
+    }
+
+    /// 起一条一直开着的命令（不等）：标准输入接着，标准输出、标准错误一直有线在收
+    pub fn spawn(&self, args: &[&str]) -> Attached {
+        let mut cmd = self.cmd(args);
         cmd.stdin(Stdio::Piped).stdout(Stdio::Piped).stderr(Stdio::Piped);
         let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
         let (out, err) = (collect(child.stdout.take().expect("管道")), collect(child.stderr.take().expect("管道")));
@@ -793,8 +798,8 @@ fn collect(mut from: File) -> Arc<Mutex<Vec<u8>>> {
     got
 }
 
-/// 接着会话的 ccaguest
-struct Attached {
+/// 接着会话（一直开着）的 ccaguest
+pub struct Attached {
     child: Child,
     stdin: Option<File>,
     out: Arc<Mutex<Vec<u8>>>,
@@ -802,11 +807,11 @@ struct Attached {
 }
 
 impl Attached {
-    fn out(&self) -> Vec<u8> {
+    pub fn out(&self) -> Vec<u8> {
         self.out.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn err(&self) -> Vec<u8> {
+    pub fn err(&self) -> Vec<u8> {
         self.err.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -822,12 +827,12 @@ impl Attached {
     }
 
     /// 关上标准输入（读到头：断开），等它退出：退出码
-    fn finish(&mut self) -> i32 {
+    pub fn finish(&mut self) -> i32 {
         drop(self.stdin.take());
         self.wait()
     }
 
-    fn wait(&mut self) -> i32 {
+    pub fn wait(&mut self) -> i32 {
         match self.child.wait_timeout(secs(30)).unwrap_or_else(|e| panic!("{e}")) {
             Some(exit) => exit.py(),
             None => panic!("ccaguest 30 秒还没退出：{}", String::from_utf8_lossy(&self.err())),
@@ -836,7 +841,7 @@ impl Attached {
 }
 
 /// 开着中转的服务器，box 登记在上面
-fn guest_fx(t: &mut Ctx) -> (Base, Device) {
+pub fn guest_fx(t: &mut Ctx) -> (Base, Device) {
     let fx = Base::new(t);
     let a = fx.device("box");
     fx.machines(&[&a]);
@@ -854,7 +859,7 @@ pub fn show(a: &Device) -> (Popen, String) {
 }
 
 /// box 上 remote-pair-show --web，手机拿 link 那一行配对。回 (手机说的那一行, box 说的对方的名字)
-fn pair(a: &Device, g: &Guest) -> (String, String) {
+pub fn pair(a: &Device, g: &Guest) -> (String, String) {
     let (mut p, link) = show(a);
     let out = g.ok(&["pair", &link]);
     let (rc, said, err) = p.communicate(secs(60));
@@ -868,7 +873,7 @@ pub fn remote(d: &Path) -> Value {
 }
 
 /// 手机列出来的会话（有 sid 的那几行）：等到正好一个
-fn one_session(g: &Guest) -> Value {
+pub fn one_session(g: &Guest) -> Value {
     wait_for("手机看到会话", secs(30), || {
         let rows: Vec<Value> = g.rows().into_iter().filter(|r| r.get("sid").is_some()).collect();
         (rows.len() == 1).then(|| rows[0].clone())

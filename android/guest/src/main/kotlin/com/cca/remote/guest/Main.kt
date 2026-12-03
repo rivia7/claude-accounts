@@ -1,6 +1,8 @@
 // 测试用的手机那一头（JVM 上的命令行程序，和 App 编进同一份协议核心 :kit）：tests/android_kit.rs（经 kit::phone）拿它和真的服务器、
-// 真的 cca 对着测。命令、参数、输出、退出码和 ios/tools/ccaguest 一模一样（说明见那一份开头），另有一条：
+// 真的 cca 对着测。命令、参数、输出、退出码和 ios/tools/ccaguest 一模一样（说明见那一份开头），另有 Android 才有的几条：
 //   kit-tests 输入 输出      对照 kit::spec（不要 --store）：照 ios/Tests/KitTests 逐项核对（KitTests.kt），说「通过 N，失败 M」
+//   push-set direct [--only 会话,…] [--usage]   登记直推（不经推送服务，Listen.kt），说的和 push-set 的一样
+//   listen                   连着每台服务器收直推的通知（说的见 listen 那里）
 // 密钥存在目录里的文件里（只给测试用；App 里存 Android 的密钥库）。stdout、stderr 一律按 UTF-8 写，不看 locale
 package com.cca.remote.guest
 
@@ -15,6 +17,7 @@ import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
+import com.cca.remote.kit.Listener
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
@@ -22,6 +25,7 @@ import com.cca.remote.kit.NoteCard
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PushSetResult
+import com.cca.remote.kit.PushedNote
 import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteStore
@@ -190,6 +194,85 @@ fun sizeArg(args: List<String>): Pair<Int, Int> {
     return if (p.size == 2) p[0] to p[1] else 80 to 24
 }
 
+/** 解开的一条通知：读成模型以后的样子（push-open、listen 说的；测试照它核对）。通知扩展写不出卡片的是 null */
+fun pushedJSON(n: PushedNote): Map<String, Any?>? {
+    val card = NoteCard.of(n) ?: return null
+    val j = mutableMapOf<String, Any?>(
+        "pid" to n.pid, "machine" to n.machine, "id" to n.id, "sid" to n.sid, "at" to n.at, "title" to n.title,
+        "subtitle" to n.subtitle, "body" to n.body, "card" to listOf(card.title, card.subtitle, card.body), "sound" to card.sound.raw,
+    )
+    n.usage?.let { u ->
+        j["usage"] = mapOf(
+            "event" to u.event.raw, "account" to u.account, "aid" to u.aid, "tool" to u.tool, "name" to u.name, "window" to u.slot.raw,
+            "resets_epoch" to u.resetsEpoch,
+        )
+    }
+    return j
+}
+
+/**
+ * listen（Android 才有：直推，Listen.kt）：连着每台服务器收通知，一行一件事——listen 服务器 open 信箱里有几条；note {和 push-open 说的
+ * 一样，另有 age：在服务器上放了几秒}（回执了再说）；skip 配对编号 通知编号（解不开：没有这个配对了，照样回执）；listen 服务器 closed 原因
+ * （Listener 说的那几个词）；换不到票据的说 listen 服务器 fail 原因（no_direct：没登记直推）。标准输入读到头时说 BYE、断开；都断了就
+ * 退出：都是自己关的退出码 0，不然 1
+ */
+fun listen(client: RemoteClient, main: SerialQueue): Nothing {
+    fun line(s: String) {
+        put(s)
+        out.flush()
+    }
+    val keys = client.noteKeys()
+    val seen = HashSet<String>()
+    val all = ArrayList<Listener>()
+    var left = 0
+    var clean = true
+    for (s in client.servers()) {
+        var me: Listener? = null
+        val events = Listener.Events(
+            open = { n -> line("listen ${s.url} open ${n}") },
+            note = { got ->
+                // 先回执再说：说了以后测试可能马上关上标准输入，回执要排在 BYE 前面
+                me?.ack(listOf(got.id))
+                // 换了连接时服务器会再发一遍还没回执的：照编号去重
+                if (seen.add(got.pid + " " + got.id)) {
+                    val j = got.open(keys)?.let { pushedJSON(it) }
+                    line(if (j == null) "skip ${got.pid} ${got.id}" else "note " + jsonLine(j + ("age" to got.age)))
+                }
+            },
+            close = { why ->
+                line("listen ${s.url} closed ${why}")
+                if (why != "closed") clean = false
+                left -= 1
+                // 刚交给连接的回执、BYE 发出去再退出
+                if (left == 0) main.after(0.4) { finish(if (clean) 0 else 1) }
+            },
+        )
+        val l = try {
+            client.listen(s, main, events)
+        } catch (e: Exception) {
+            line("listen ${s.url} fail " + ((e as? RemoteFailure)?.code ?: "error"))
+            clean = false
+            continue
+        }
+        me = l
+        all.add(l)
+        left += 1
+    }
+    if (all.isEmpty()) finish(if (clean) 0 else 1)
+    main.execute { for (l in all) l.start() }
+    // 标准输入读到头：不收了
+    thread(isDaemon = true, name = "ccaguest.stdin") {
+        val input = FileInputStream(FileDescriptor.`in`)
+        val buf = ByteArray(4096)
+        while (input.read(buf) > 0) {
+            // 读到的不管
+        }
+        main.execute { for (l in all) l.close() }
+    }
+    CountDownLatch(1).await()
+    finish(0)
+}
+
 /** 参数里 k 后面的那一个 */
 fun optAfter(args: List<String>, k: String): String? = args.indexOf(k).takeIf { it >= 0 && it + 1 < args.size }?.let { args[it + 1] }
 
@@ -205,7 +288,7 @@ fun main(argv: Array<String>) {
     }
     val cmd = args.firstOrNull()
     if (store.isEmpty() || cmd == null) {
-        say("用法：ccaguest --store 目录 [--name 名字] pair|list|attach|launch|manage|unpair|push-set|push-open …（或者 ccaguest kit-tests 输入 输出）")
+        say("用法：ccaguest --store 目录 [--name 名字] pair|list|attach|launch|manage|unpair|push-set|push-open|listen …（或者 ccaguest kit-tests 输入 输出）")
         exitProcess(64)
     }
     // 回调都在这条线上（同 DispatchQueue.main）
@@ -263,15 +346,20 @@ fun main(argv: Array<String>) {
         "push-set" -> {
             val usage = args.last() == "--usage"
             if (usage) args.removeAt(args.size - 1)
-            if (!(args.size == 3 || (args.size == 5 && args[3] == "--only"))) {
+            // push-set 令牌 环境 [--only …]；Android 才有的 push-set direct [--only …]
+            val direct = args.getOrNull(1) == "direct"
+            val n = if (direct) 2 else 3
+            if (!(args.size == n || (args.size == n + 2 && args[n] == "--only"))) {
                 put("fail usage")
                 finish(1)
             }
             // 同 Swift 的 split：空的几段不算（"" 是一个都不推）
-            val sids = if (args.size == 5) args[4].split(",").filter { it.isNotEmpty() } else null
+            val sids = if (args.size == n + 2) args[n + 1].split(",").filter { it.isNotEmpty() } else null
+            val wantUsage = if (usage) true else null
             var all = true
             for (s in client.servers()) {
-                when (val r = client.pushSet(s, args[1], args[2], sids, if (usage) true else null)) {
+                val r = if (direct) client.pushDirect(s, sids, wantUsage) else client.pushSet(s, args[1], args[2], sids, wantUsage)
+                when (r) {
                     is PushSetResult.Ok -> put(
                         "push ${s.url} ok" + (if (sids == null) "" else if (r.filtered) " only" else " all") +
                             (if (usage) (if (r.usage) " usage" else " no-usage") else ""),
@@ -291,25 +379,15 @@ fun main(argv: Array<String>) {
                 put("fail usage")
                 finish(1)
             }
-            val n = openPushed(info, client.noteKeys())
-            val card = n?.let { NoteCard.of(it) }
-            if (n == null || card == null) {
+            val j = openPushed(info, client.noteKeys())?.let { pushedJSON(it) }
+            if (j == null) {
                 put("fail")
                 finish(1)
-            }
-            val j = mutableMapOf<String, Any?>(
-                "pid" to n.pid, "machine" to n.machine, "id" to n.id, "sid" to n.sid, "at" to n.at, "title" to n.title,
-                "subtitle" to n.subtitle, "body" to n.body, "card" to listOf(card.title, card.subtitle, card.body), "sound" to card.sound.raw,
-            )
-            n.usage?.let { u ->
-                j["usage"] = mapOf(
-                    "event" to u.event.raw, "account" to u.account, "aid" to u.aid, "tool" to u.tool, "name" to u.name, "window" to u.slot.raw,
-                    "resets_epoch" to u.resetsEpoch,
-                )
             }
             put(jsonLine(j))
             finish(0)
         }
+        "listen" -> listen(client, main)
         "attach" -> {
             if (args.size < 3) {
                 put("fail no_peer")

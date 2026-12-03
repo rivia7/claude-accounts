@@ -902,9 +902,9 @@ fn server_level(t: &mut Ctx) {
     let gets = || fsx::read_text(admin.home.join("curl.argv")).lines().filter(|l| l.ends_with("/v1/version")).count();
     let why = "3.7.10 以前的服务器一台设备最多只能开 8 个远程会话（更新以后能开 100 个）";
     let old = obj! { "level" => 0, "need" => 3, "why" => why };
-    // 这一版的服务器：3，不用更新
+    // 这一版的服务器：4（直推；这一版 cca 要的还是 3），不用更新
     assert_eq!(sync_fields(&admin)[2], "ok");
-    assert_eq!(row(), list![3, Value::Null]);
+    assert_eq!(row(), list![4, Value::Null]);
     assert_eq!(last(), "-");
     assert_eq!(admin.sent(Some("version")).len(), 0, "不用签名的 GET 不算在签过名的请求里");
     // 3.7.0 以前的：没有 /v1/version，health 里的中转没有 guests
@@ -934,7 +934,7 @@ fn server_level(t: &mut Ctx) {
     assert_eq!(row(), list![0, old]);
     fs::remove_dir_all(&reply).expect("删掉 reply");
     assert_eq!(sync_fields(&admin)[2], "ok");
-    assert_eq!(row(), list![3, Value::Null], "更新以后同步一次，提示就没了");
+    assert_eq!(row(), list![4, Value::Null], "更新以后同步一次，提示就没了");
 }
 
 /// 管理员给设备改名字：这边记着的、服务器上的一起改（同一把公钥再登记：加入的时间、认证码、配对认的指纹都不变），设备下次同步配置时

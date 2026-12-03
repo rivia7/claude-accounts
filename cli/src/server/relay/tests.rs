@@ -730,6 +730,167 @@ fn a_lost_control_connection_keeps_the_session_for_a_while() {
     wait_for("会话没了", || net.session(&sid).is_none());
 }
 
+// ---------------------------------------------------------------- 直推（级别 4：手机连着数据端口收通知）
+
+/// 测试里的手机（访客）验签名用的公钥那一行：handle_op 只看有没有
+const GKEY: &str = "ssh-ed25519 AAAA";
+
+/// 访客（手机）g 发一个请求（时间是现在）
+fn guest_op(net: &Net, g: &str, op: &str, j: Dict) -> (u16, Dict) {
+    let (st, v) = handle_op(&net.sh, op, g, &V::Dict(j), time::time(), Some(GKEY), &name_of).unwrap();
+    (st, v.as_dict().unwrap())
+}
+
+/// 收通知的票据：编号和密钥
+fn listen_ticket(net: &Net, g: &str) -> (String, Vec<u8>) {
+    let (st, t) = guest_op(net, g, "push_listen", dict! {});
+    assert_eq!(st, 200, "{}", json::dumps(&V::Dict(t.clone()), Fmt::new().compact()));
+    (t.str("tid").unwrap().to_string(), base64::b64decode(&t.str("tkey").unwrap(), true).unwrap())
+}
+
+/// 登记了直推的手机 g 连上来收通知：连接（OK 已经读过）和 LISTEN 里说的信箱里有几条
+fn listen(net: &Net, g: &str) -> (TcpStream, i64) {
+    let (tid, key) = listen_ticket(net, g);
+    let (mut s, ok) = net.enter("listen", &tid, &key);
+    assert_eq!(read_line(&mut s), ok);
+    let (kind, body) = read_ctl(&mut s);
+    assert_eq!(kind, F_LISTEN);
+    let text = String::from_utf8(body).unwrap();
+    let queued = json::loads(&text).unwrap().as_dict().unwrap().get("queued").unwrap().as_int().unwrap();
+    assert_eq!(text, format!(r#"{{"v":1,"queued":{queued}}}"#));
+    (s, queued)
+}
+
+/// 收一条 NOTE（配对 pid 的）：通知的编号；其余几项核对样子
+fn note_id(s: &mut TcpStream, pid: &str) -> String {
+    let (kind, body) = read_ctl(s);
+    let text = String::from_utf8(body).unwrap();
+    assert_eq!(kind, F_NOTE, "{text}");
+    let j = json::loads(&text).unwrap().as_dict().unwrap();
+    let (id, age) = (j.str("id").unwrap().to_string(), j.get("age").unwrap().as_int().unwrap());
+    assert_eq!(text, format!(r#"{{"pid":"{pid}","id":"{id}","note":{BLOB},"age":{age}}}"#));
+    id
+}
+
+/// 手机 g 和设备 1 配了对（配对编号 hex(1)）、登记了直推
+fn direct_net() -> (Net, String, String) {
+    let net = Net::new();
+    let (g, pid) = (fp(9), hex(1));
+    {
+        let mut r = net.sh.lock();
+        r.test_guest(&g, GKEY, time::time());
+        r.test_edge(&pid, &fp(1), &g, time::time());
+    }
+    assert_eq!(guest_op(&net, &g, "push_set", dict! { "env" => "direct", "usage" => true }).0, 200);
+    (net, g, pid)
+}
+
+/// 直推：手机拿 push_listen 的票据连上来（角色 listen），先收到 LISTEN（信箱里有几条），再一条一帧收到 NOTE；连着的时候宿主交来的
+/// 马上发；回执（ACK）了的拿掉，没回执的换一条连接再发一遍（新的一条顶掉旧的）；PING 换 PONG，不认识的帧、样子不对的 ACK 不理；
+/// 额度的通知（push_note）也这样送；BYE 断开，信箱里的留着
+#[test]
+fn direct_notes_on_the_data_port() {
+    let (net, g, pid) = direct_net();
+    let sid = hex(50);
+    let (mut host, _) = net.host(1, &sid, &[&pid]);
+    let push = |id: &str| frame(F_PUSH, format!(r#"{{"pid":"{pid}","id":"{id}","note":{BLOB}}}"#).as_bytes());
+    // 手机还没连着：放进信箱
+    host.write_all(&[push("00000000000000a1"), push("00000000000000a2")].concat()).unwrap();
+    wait_for("放进信箱", || net.sh.lock().box_len(&g) == 2);
+    let (mut phone, queued) = listen(&net, &g);
+    assert_eq!(queued, 2);
+    assert_eq!([note_id(&mut phone, &pid), note_id(&mut phone, &pid)], ["00000000000000a1", "00000000000000a2"]);
+    // 连着的时候：马上发
+    host.write_all(&push("00000000000000a3")).unwrap();
+    assert_eq!(note_id(&mut phone, &pid), "00000000000000a3");
+    // PING 换 PONG；不认识的帧、样子不对的 ACK 不理
+    let junk = [
+        frame(0x55, b"?"),
+        frame(F_ACK, b"{"),
+        frame(F_ACK, br#"{"ids":"x"}"#),
+        frame(F_ACK, br#"{"ids":["00000000000000A1"]}"#),
+        frame(F_PING, b"hi"),
+    ];
+    phone.write_all(&junk.concat()).unwrap();
+    assert_eq!(read_ctl(&mut phone), (F_PONG, b"hi".to_vec()));
+    assert_eq!(net.sh.lock().box_len(&g), 3);
+    // 回执了两条：拿掉
+    phone.write_all(&frame(F_ACK, br#"{"ids":["00000000000000a1","00000000000000a3"]}"#)).unwrap();
+    wait_for("回执了", || net.sh.lock().box_len(&g) == 1);
+    // 换一条连上来：旧的断开，没回执的再发一遍
+    let (mut again, queued) = listen(&net, &g);
+    assert!(closed(&mut phone), "旧的那一条被顶掉");
+    assert_eq!(queued, 1);
+    assert_eq!(note_id(&mut again, &pid), "00000000000000a2");
+    // 额度的通知
+    let usage = dict! { "pid" => &pid, "id" => "00000000000000b1", "note" => blob() };
+    assert_eq!(net.op("push_note", 1, usage).1.get("sent").unwrap().as_bool(), Some(true));
+    assert_eq!(note_id(&mut again, &pid), "00000000000000b1");
+    // BYE：断开；信箱里的留着
+    again.write_all(&frame(F_BYE, b"")).unwrap();
+    assert!(closed(&mut again));
+    assert_eq!(net.sh.lock().box_len(&g), 2);
+}
+
+/// 收通知的连接：别的票据进不来，收通知的票据也只能这么用；换了票据以后登记拿掉了的进不来；连着的时候登记拿掉了、太久没动静的
+/// 断开（宿主的控制连接的那一项时限不管它）；太长的帧断开
+#[test]
+fn listen_connections_are_checked_and_cut() {
+    let (mut net, g, pid) = direct_net();
+    let sid = hex(50);
+    let refused = b"CCA-RELAY/1 ERR ticket\n".to_vec();
+    // 宿主的票据不能拿来收通知；收通知的票据不能拿来接入（对不上的不算用掉）
+    let (tid, key) = net.host_ticket(1, &sid, &[&pid]);
+    let (mut s, _) = net.enter("listen", &tid, &key);
+    assert_eq!(read_line(&mut s), refused);
+    let (tid, key) = listen_ticket(&net, &g);
+    let (mut s, _) = net.enter("view", &tid, &key);
+    assert_eq!(read_line(&mut s), refused);
+    // 换了票据以后登记拿掉了：进不来
+    assert_eq!(guest_op(&net, &g, "push_set", dict! { "token" => "" }).0, 200);
+    let (mut s, _) = net.enter("listen", &tid, &key);
+    assert_eq!(read_line(&mut s), refused);
+    // 连着的时候登记拿掉了：断开
+    let direct = || dict! { "env" => "direct" };
+    assert_eq!(guest_op(&net, &g, "push_set", direct()).0, 200);
+    let (mut phone, _) = listen(&net, &g);
+    assert_eq!(guest_op(&net, &g, "push_set", dict! { "token" => "" }).0, 200);
+    assert!(closed(&mut phone));
+    // 时限：宿主的控制连接的那一项不管它，它自己的那一项到了断开
+    assert_eq!(guest_op(&net, &g, "push_set", direct()).0, 200);
+    let (mut phone, _) = listen(&net, &g);
+    let (mut host, _) = net.host(1, &sid, &[&pid]);
+    net.tune(|k| k.idle = 0.0);
+    assert!(closed(&mut host));
+    phone.write_all(&frame(F_PING, b"x")).unwrap();
+    assert_eq!(read_ctl(&mut phone), (F_PONG, b"x".to_vec()));
+    net.tune(|k| k.listen_idle = 0.0);
+    assert!(closed(&mut phone));
+    // 太长的帧：断开
+    net.tune(|k| k.listen_idle = 900.0);
+    let (mut phone, _) = listen(&net, &g);
+    phone.write_all(&[F_PING, 0x80, 0x01]).unwrap();
+    assert!(closed(&mut phone));
+}
+
+/// ACK 的内容：`{"ids": [通知的编号…]}`，最多一个信箱那么多条；样子不对的整帧不要
+#[test]
+fn ack_payloads() {
+    let ids = |n: usize| format!(r#"{{"ids":[{}]}}"#, vec![r#""00000000000000a1""#; n].join(","));
+    assert_eq!(
+        ack_ids(br#"{"ids":["00000000000000a1","00000000000000b2"],"more":1}"#).unwrap(),
+        ["00000000000000a1", "00000000000000b2"]
+    );
+    assert_eq!(ack_ids(ids(0).as_bytes()), Some(vec![]));
+    assert_eq!(ack_ids(ids(BOX_MAX).as_bytes()).map(|v| v.len()), Some(BOX_MAX));
+    let over = ids(BOX_MAX + 1);
+    let bad: [&[u8]; 8] =
+        [over.as_bytes(), b"{", b"\xff", b"[]", b"{}", br#"{"ids":"x"}"#, br#"{"ids":[5]}"#, br#"{"ids":["a1"]}"#];
+    for raw in bad {
+        assert_eq!(ack_ids(raw), None, "{}", String::from_utf8_lossy(raw));
+    }
+}
+
 // ---------------------------------------------------------------- 时限（先走到那一步，再把那一项调成 0）
 
 #[test]
@@ -903,6 +1064,7 @@ fn bare() -> (Relay, Arc<Shared>, TempDir) {
         last_id: 0,
         per_ip: HashMap::new(),
         waiting: HashMap::new(),
+        listeners: HashMap::new(),
         knobs: Knobs::DEFAULT,
         scratch: vec![0; CHUNK],
     };
@@ -934,6 +1096,8 @@ fn knobs_are_the_python_constants() {
     assert_eq!((k.conn_max, k.conn_ip, k.queue), (1024, 400, 256 * 1024));
     assert_eq!((k.idle, k.grace, k.preamble_wait, k.join_wait, k.drain_wait), (90.0, 60.0, 5.0, 10.0, 5.0));
     assert_eq!((k.poll_ms, k.sweep_every, CHUNK), (1000, 1.0, 65536));
+    // 直推的手机收通知的那一条（级别 4 起，Python 那一份没有）
+    assert_eq!(k.listen_idle, 900.0);
 }
 
 #[test]

@@ -60,6 +60,14 @@ pub const F_ANNOUNCE: u8 = 0x08;
 /// 宿主 → 服务器：会话结束了
 pub const F_BYE: u8 = 0x09;
 
+// 直推的手机收通知的那一条（级别 4，角色 listen）上的帧；PING、PONG、BYE 和控制连接上的一样
+/// 服务器 → 手机：进来以后的头一帧 `{"v", "queued"}`（信箱里有几条）
+pub const F_LISTEN: u8 = 0x0b;
+/// 服务器 → 手机：一条通知 `{"pid", "id", "note", "age"}`
+pub const F_NOTE: u8 = 0x0c;
+/// 手机 → 服务器：收到了这几条 `{"ids": [...]}`
+pub const F_ACK: u8 = 0x0d;
+
 // 通道里（两头之间、加密的）的帧的类型
 pub const HELLO: u8 = 0x01;
 pub const INPUT: u8 = 0x02;

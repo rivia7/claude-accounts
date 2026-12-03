@@ -7,7 +7,7 @@ use super::*;
 use crate::dict;
 use crate::py::fs::TempDir;
 use crate::py::re::Re;
-use crate::server::{CTL_QUIET, LATER_MAX, LATER_SPAN, PAIR_WAITERS, STATUS_BLOB};
+use crate::server::{BOX_MAX, BOX_TOTAL, BOX_TTL, CTL_QUIET, LATER_MAX, LATER_SPAN, PAIR_WAITERS, STATUS_BLOB};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1230,8 +1230,8 @@ fn push_jobs() {
     let tok = "cd".repeat(32);
     assert_eq!(t.op_as("push_set", &g, dict! { "token" => &tok, "env" => "sandbox" }, Some(&gpub)), (200, OK.to_string()));
     let frame = |pid: &str, id: &str, note: &str| format!(r#"{{"pid":"{pid}","id":"{id}","note":{note}}}"#);
-    let job = |sid: &str, conn: u64, payload: &str| t.sh.lock().push_job(sid, conn, payload.as_bytes());
-    let got = job(&sid, 0, &frame(&pid, id, BLOB)).unwrap();
+    let job = |sid: &str, conn: u64, payload: &str| t.sh.lock().push_job(sid, conn, payload.as_bytes(), NOW);
+    let Some(Route::Gateway(got)) = job(&sid, 0, &frame(&pid, id, BLOB)) else { panic!("该交给推送网关") };
     assert_eq!((got.token.as_str(), got.env.as_str(), got.id.as_str()), (tok.as_str(), "sandbox", id));
     assert_eq!(json::dumps(&got.note.to_v(), COMPACT), BLOB);
     // 最长的通知收得下
@@ -1294,7 +1294,7 @@ fn push_only_some_sessions() {
     };
     let list = |items: &[&str]| V::from(items.iter().map(|s| V::from(*s)).collect::<Vec<V>>());
     let frame = format!(r#"{{"pid":"{pid}","id":"0123456789abcdef","note":{BLOB}}}"#);
-    let pushed = |s: &str| t.sh.lock().push_job(s, 0, frame.as_bytes()).is_some();
+    let pushed = |s: &str| t.sh.lock().push_job(s, 0, frame.as_bytes(), NOW).is_some();
     let told = r#"{"v":1,"ok":true,"sids":true}"#.to_string();
     // 不带：都推，回的和以前一样
     assert_eq!(set(None), (200, OK.to_string()));
@@ -1444,12 +1444,13 @@ fn usage_notes() {
     );
     // 到点再推的：到点前不推；到点了推一次，同一条再放上来不再推；再放一次（不带 later）是都拿掉
     let put = |l: Vec<V>| t.op("status_put", 1, dict! { "pid" => &pid, "blob" => blob(), "later" => l });
+    let dues = || t.sh.lock().later.iter().map(|l| l.at).collect::<Vec<f64>>();
     assert_eq!(put(vec![later("0000000000000001", NOW + 100.0, "00000000000000b1")]), (200, OK.to_string()));
-    assert_eq!(t.sh.lock().next_due(), Some(NOW + 100.0));
+    assert_eq!(dues(), [NOW + 100.0]);
     assert!(t.sh.lock().due(NOW + 99.0).is_empty());
     let due = t.sh.lock().due(NOW + 100.0);
     assert_eq!(due.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["00000000000000b1"]);
-    assert_eq!(t.sh.lock().next_due(), None);
+    assert!(dues().is_empty());
     assert_eq!(put(vec![later("0000000000000001", NOW + 100.0, "00000000000000b1")]), (200, OK.to_string()));
     assert!(t.sh.lock().later.is_empty(), "推过的同一条");
     // 换掉：slot 一样、时间变了（编号跟着变）；不带 later 是拿掉
@@ -1462,8 +1463,7 @@ fn usage_notes() {
         .0,
         200
     );
-    assert_eq!(t.sh.lock().later.len(), 2);
-    assert_eq!(t.sh.lock().next_due(), Some(NOW + 50.0));
+    assert_eq!(dues(), [NOW + 300.0, NOW + 50.0]);
     assert_eq!(t.op("status_put", 1, dict! { "pid" => &pid, "blob" => blob() }), (200, OK.to_string()));
     assert!(t.sh.lock().later.is_empty());
     // 到点时手机不要了：不推（拿掉）
@@ -1498,4 +1498,197 @@ fn usage_notes() {
         200
     );
     assert!(t.sh.lock().due(NOW).is_empty());
+}
+
+// ---------------------------------------------------------------- 直推（级别 4：没有推送服务的手机自己连着数据端口收）
+
+/// push_set 的 env 是 direct、不带 token：登记直推（不用开推送），回的里面多一项 direct；记进 remote.json（没有 token），重启还在；
+/// 几台手机都可以直推（没有令牌，不算同一个）；带着 token 的不要；空的 token 拿掉（没开推送也行）。push_listen：登记了直推的访客
+/// 换得到收通知的票据（多两项 ping、idle），这张票据只能拿来收通知
+#[test]
+fn direct_registration() {
+    let mut t = Rig::new();
+    let ((g, gpub), (g2, g2pub), (g3, g3pub)) = (guest(1), guest(2), guest(3));
+    {
+        let mut r = t.sh.lock();
+        r.test_guest(&g, &gpub, NOW);
+        r.test_guest(&g2, &g2pub, NOW);
+        r.test_edge(&hex(11), &fp(1), &g, NOW);
+        r.test_edge(&hex(12), &fp(1), &g2, NOW);
+    }
+    let set = |t: &Rig, who: &str, key: &str, j: Dict| t.op_as("push_set", who, j, Some(key));
+    let listen = |t: &Rig, who: &str, key: &str| t.op_as("push_listen", who, dict! {}, Some(key));
+    let direct = || dict! { "env" => "direct" };
+    let yes = r#"{"v":1,"ok":true,"direct":true}"#.to_string();
+    let both = |t: &Rig| {
+        let r = t.sh.lock();
+        (r.direct(&g), r.direct(&g2))
+    };
+    // 名单里的设备、没配过对的：不让；还没登记直推的换不到收通知的票据
+    assert_eq!(t.op("push_set", 1, direct()), bad(403, "denied"));
+    assert_eq!(set(&t, &g3, &g3pub, direct()), bad(403, "denied"));
+    assert_eq!(t.op("push_listen", 1, dict! {}), bad(403, "denied"));
+    assert_eq!(listen(&t, &g3, &g3pub), bad(403, "denied"));
+    assert_eq!(listen(&t, &g, &gpub), bad(409, "no_direct"));
+    // 没开推送也登记得了：记进 remote.json，没有 token
+    assert!(!t.sh.lock().push_on());
+    assert_eq!(set(&t, &g, &gpub, direct()), (200, yes.clone()));
+    let entry = format!(r#""{g}":{{"key":"{gpub}","at":1794000000.0,"push":{{"env":"direct","at":1794000000.0}}}}"#);
+    assert!(t.file().contains(&entry), "{}", t.file());
+    assert_eq!(both(&t), (true, false));
+    // 一样的再来一次（过了一会儿）：不写盘
+    let saved = (mtime(&t.path()), t.file());
+    t.now += 30.0;
+    assert_eq!(set(&t, &g, &gpub, direct()), (200, yes.clone()));
+    assert_eq!((mtime(&t.path()), t.file()), saved);
+    // 另一台手机也直推，只推一个会话、也要额度的通知：两台都在
+    let only = dict! { "env" => "direct", "sids" => vec![V::from(hex(50))], "usage" => true };
+    assert_eq!(set(&t, &g2, &g2pub, only), (200, r#"{"v":1,"ok":true,"direct":true,"sids":true,"usage":true}"#.to_string()));
+    let entry2 = format!(r#""push":{{"env":"direct","at":1794000030.0,"sids":["{}"],"usage":true}}"#, hex(50));
+    assert!(t.file().contains(&entry2), "{}", t.file());
+    assert_eq!(both(&t), (true, true));
+    // 带着 token 的（哪种都不行）、写错的：不要，记着的不变；没开推送时和以前一样先说 no_push
+    let tok = "ab".repeat(32);
+    let wrong = || {
+        [
+            dict! { "env" => "direct", "token" => &tok },
+            dict! { "env" => "direct", "token" => V::None },
+            dict! { "env" => "direct", "token" => 5 },
+            dict! { "env" => "Direct" },
+        ]
+    };
+    for j in wrong() {
+        assert_eq!(set(&t, &g, &gpub, j), bad(404, "no_push"));
+    }
+    t.sh.lock().set_pusher(Pusher::for_test().0);
+    for j in wrong() {
+        let shown = json::dumps(&V::Dict(j.clone()), COMPACT);
+        assert_eq!(set(&t, &g, &gpub, j), bad(400, "bad"), "{shown}");
+    }
+    assert_eq!(both(&t), (true, true));
+    // 收通知的票据：和接入的一样，多两项；只能拿来收通知
+    let (st, body) = listen(&t, &g, &gpub);
+    assert!(st == 200 && body.ends_with(r#","ping":240,"idle":900}"#), "{body}");
+    assert!(ticket_shape(&body.replace(r#","ping":240,"idle":900"#, "")), "{body}");
+    let tid = field(&body, "tid");
+    for role in [Role::Host, Role::View] {
+        assert!(t.sh.lock().take_ticket(&tid, role, t.now, |_| true).is_none());
+    }
+    let k = t.sh.lock().take_ticket(&tid, Role::Listen, t.now, |_| true).unwrap();
+    assert_eq!(k.fp, g);
+    // 重启：还在；不认访客（--no-guests）时不算
+    t.reopen(None);
+    assert_eq!(both(&t), (true, true));
+    t.sh.lock().guests_on = false;
+    assert_eq!(both(&t), (false, false));
+    t.sh.lock().guests_on = true;
+    // 空的 token：不要推送了（没开推送也行）
+    assert_eq!(set(&t, &g, &gpub, dict! { "token" => "" }), (200, OK.to_string()));
+    assert_eq!(both(&t), (false, true));
+    assert_eq!(listen(&t, &g, &gpub), bad(409, "no_direct"));
+    assert!(!t.file().contains(&entry), "{}", t.file());
+    // remote.json 里的：直推的不带 token；带了的、推送服务的没有 token 的不要
+    let load = |doc: &str| PushReg::loaded(&json::loads(doc).unwrap().as_dict().unwrap()).map(|p| p.is_direct());
+    assert_eq!(load(r#"{"env":"direct","at":1.0}"#), Some(true));
+    assert_eq!(load(&format!(r#"{{"token":"{tok}","env":"direct","at":1.0}}"#)), None);
+    assert_eq!(load(r#"{"env":"production","at":1.0}"#), None);
+    assert_eq!(load(&format!(r#"{{"token":"{tok}","env":"sandbox","at":1.0}}"#)), Some(false));
+}
+
+/// 直推的手机的信箱：宿主交来的（push_job）、额度的（push_note、到点的 later）放进去，记下谁来了新的（take_dirty）；同一条（配对、
+/// 编号）只放一次；发给了一条连接的只在换了连接时再发（box_pending：age 是放了几秒）；回执了拿掉；一个信箱最多 BOX_MAX 条（丢最早
+/// 的），放太久的扔掉；配对删了拿掉它的，访客没了、不再直推了整个扔掉
+#[test]
+fn direct_mailbox() {
+    let t = Rig::new();
+    let ((g, gpub), (g2, g2pub)) = (guest(1), guest(2));
+    let (pid, p2, p3) = (hex(11), hex(12), hex(13));
+    let sid = hex(50);
+    {
+        let mut r = t.sh.lock();
+        r.test_guest(&g, &gpub, NOW);
+        r.test_guest(&g2, &g2pub, NOW);
+        r.test_edge(&pid, &fp(1), &g, NOW);
+        r.test_edge(&p2, &fp(1), &g2, NOW);
+        r.test_edge(&p3, &fp(2), &g, NOW);
+    }
+    t.session(&sid, 1, &[&pid, &p2]);
+    assert_eq!(t.op_as("push_set", &g, dict! { "env" => "direct", "usage" => true }, Some(&gpub)).0, 200);
+    let push = |pid: &str, id: &str, at: f64| {
+        let frame = format!(r#"{{"pid":"{pid}","id":"{id}","note":{BLOB}}}"#);
+        t.sh.lock().push_job(&sid, 0, frame.as_bytes(), at)
+    };
+    let ids = |who: &str| t.sh.lock().boxes.get(who).map_or_else(Vec::new, |b| b.iter().map(|n| n.id.clone()).collect::<Vec<_>>());
+    let pending = |conn: u64, at: f64| t.sh.lock().box_pending(&g, conn, at);
+    let sent = |id: &str, age: i64| format!(r#"{{"pid":"{pid}","id":"{id}","note":{BLOB},"age":{age}}}"#);
+    // 宿主交来的：放进信箱，记下 g 来了新的；同一条再来不再放
+    assert_eq!(push(&pid, "00000000000000a1", NOW), Some(Route::Boxed));
+    assert_eq!(push(&pid, "00000000000000a1", NOW + 1.0), Some(Route::Boxed));
+    assert_eq!(ids(&g), ["00000000000000a1"]);
+    assert_eq!(t.sh.lock().take_dirty(), std::slice::from_ref(&g));
+    assert!(t.sh.lock().take_dirty().is_empty(), "同一条没再放：不算来了新的");
+    assert_eq!(push(&p2, "00000000000000a2", NOW), None, "另一头没登记推送");
+    // 发给连接 7：放了几秒；再要只有新来的；换了一条连接（8）：没回执的都再发一遍
+    assert_eq!(pending(7, NOW + 5.5), [sent("00000000000000a1", 5)]);
+    assert!(pending(7, NOW + 6.0).is_empty());
+    assert_eq!(push(&pid, "00000000000000a3", NOW + 10.0), Some(Route::Boxed));
+    assert_eq!(pending(7, NOW + 10.0), [sent("00000000000000a3", 0)]);
+    assert_eq!(pending(8, NOW + 12.0), [sent("00000000000000a1", 12), sent("00000000000000a3", 2)]);
+    // 回执：拿掉（不认识的编号不理）；都回执了信箱也没了
+    t.sh.lock().box_ack(&g, &["00000000000000a1".to_string(), "00000000000000ff".to_string()]);
+    assert_eq!(ids(&g), ["00000000000000a3"]);
+    t.sh.lock().box_ack(&g, &["00000000000000a3".to_string()]);
+    assert!(!t.sh.lock().boxes.contains_key(&g));
+    // 额度的通知：push_note 放进来（没开推送也算送出去了）；到点的 later 也放进来，不交给推送网关
+    let note = dict! { "pid" => &pid, "id" => "00000000000000b1", "note" => blob() };
+    assert_eq!(t.op("push_note", 1, note), (200, r#"{"v":1,"ok":true,"sent":true}"#.to_string()));
+    let soon = vec![later("0000000000000001", NOW + 100.0, "00000000000000b2")];
+    assert_eq!(t.op("status_put", 1, dict! { "pid" => &pid, "blob" => blob(), "later" => soon }), (200, OK.to_string()));
+    assert!(t.sh.lock().due(NOW + 100.0).is_empty(), "直推的不交给推送网关");
+    assert_eq!(ids(&g), ["00000000000000b1", "00000000000000b2"]);
+    // 一个信箱最多 BOX_MAX 条：丢最早的
+    let many: Vec<String> = (0..BOX_MAX + 3).map(|i| format!("{:016x}", 0x100 + i)).collect();
+    for (i, id) in many.iter().enumerate() {
+        assert_eq!(push(&pid, id, NOW + 200.0 + i as f64), Some(Route::Boxed));
+    }
+    assert_eq!(ids(&g), many[3..]);
+    // 放太久的扔掉
+    let last = NOW + 200.0 + (BOX_MAX + 2) as f64;
+    t.sh.lock().box_sweep(last + BOX_TTL - 1.0);
+    assert_eq!(ids(&g), many[BOX_MAX + 2..]);
+    t.sh.lock().box_sweep(last + BOX_TTL);
+    assert!(!t.sh.lock().boxes.contains_key(&g));
+    // 配对删了：拿掉它的那几条，别的配对的留着；访客一个配对都不剩：连信箱一起删
+    assert_eq!(push(&pid, "00000000000000c1", NOW), Some(Route::Boxed));
+    assert_eq!(t.op("push_note", 2, dict! { "pid" => &p3, "id" => "00000000000000c2", "note" => blob() }).0, 200);
+    assert_eq!(ids(&g), ["00000000000000c1", "00000000000000c2"]);
+    t.sh.lock().drop_edge(&pid);
+    assert_eq!(ids(&g), ["00000000000000c2"]);
+    t.sh.lock().drop_edge(&p3);
+    assert!(!t.sh.lock().guests.contains(&g) && !t.sh.lock().boxes.contains_key(&g));
+    // 不再直推了（换成推送服务的令牌）：信箱整个扔掉，以后的交给推送网关
+    assert_eq!(t.op_as("push_set", &g2, dict! { "env" => "direct" }, Some(&g2pub)).0, 200);
+    assert_eq!(push(&p2, "00000000000000d1", NOW), Some(Route::Boxed));
+    t.sh.lock().set_pusher(Pusher::for_test().0);
+    let tok = dict! { "token" => "cd".repeat(32), "env" => "sandbox" };
+    assert_eq!(t.op_as("push_set", &g2, tok, Some(&g2pub)), (200, OK.to_string()));
+    assert!(!t.sh.lock().boxes.contains_key(&g2));
+    assert!(matches!(push(&p2, "00000000000000d2", NOW), Some(Route::Gateway(_))));
+}
+
+/// 所有信箱加起来最多 BOX_TOTAL 条：满了丢所有信箱里最早放进来的那一条
+#[test]
+fn direct_mailboxes_have_a_total_cap() {
+    let t = Rig::new();
+    let note = wire::parse_blob(&blob(), PUSH_BLOB).unwrap();
+    let mut r = t.sh.lock();
+    let who = |n: usize| fp(1000 + u32::try_from(n / BOX_MAX).unwrap());
+    for n in 0..BOX_TOTAL {
+        r.box_put(who(n), &hex(11), &format!("{n:016x}"), note.clone(), NOW + n as f64);
+    }
+    assert_eq!(r.boxes.len(), BOX_TOTAL / BOX_MAX);
+    r.box_put(fp(1), &hex(12), "00000000000000aa", note, NOW + BOX_TOTAL as f64);
+    assert_eq!(r.boxes.values().map(VecDeque::len).sum::<usize>(), BOX_TOTAL);
+    assert_eq!((r.box_len(&who(0)), r.box_len(&fp(1))), (BOX_MAX - 1, 1));
+    assert_eq!(r.boxes[&who(0)].front().unwrap().id, format!("{:016x}", 1), "丢的是最早的那一条");
 }

@@ -276,7 +276,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
 | `status_put` | `pid`、`blob`（密文）、`later`（可以不带） | 宿主：放这台设备上账号的状态、到点再推的通知（3.7.5 起，下面「账号的状态」）。不是自己的配对回 404 `no_pairing` |
 | `push_note` | `pid`、`id`、`note`（密文） | 宿主：马上推一条额度的通知（3.7.5 起，下面「推送」）。回 `{"v":1,"ok":true,"sent":…}`（交给推送网关了没有）；不是自己的配对回 404 `no_pairing` |
 
-`push_set`（下面「推送」）、`status_put`、`push_note` 是后加的：`/v1/health` 的 `ops` 不列它们（和以前逐字节一样），旧的服务器收到它们回
+`push_set`、`push_listen`（下面「推送」）、`status_put`、`push_note` 是后加的：`/v1/health` 的 `ops` 不列它们（和以前逐字节一样），旧的服务器收到它们回
 404 `not_found`，设备照它知道服务器太旧。
 
 票据 30 秒内有效、只能用一次，`tkey` 是 32 个随机字节（base64）。配对 180 天没用过（没接入过）就删掉（用过的时间一天最多记一次）。
@@ -387,7 +387,8 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
 CCA-RELAY/1 <角色> <编号> <cn> <mac>\n
 ```
 
-- 角色 `host`（会话的控制连接）、`view`（接入方）：编号是票据的 `tid`，`mac = b64url(HMAC(tkey, "c" 角色 编号 cn))`（不带 `=`）
+- 角色 `host`（会话的控制连接）、`view`（接入方）、`listen`（直推的手机收通知的那一条，下面「推送」）：编号是票据的 `tid`，
+  `mac = b64url(HMAC(tkey, "c" 角色 编号 cn))`（不带 `=`）
 - 角色 `join`（宿主为一个接入方另连的那一条）：编号是服务器在控制连接上给的令牌，`mac = b64url(HMAC(控制连接那张票据的 tkey, "j" 令牌 cn))`
 - `cn` 是客户端出的 16 个十六进制字符。服务器认了就回 `CCA-RELAY/1 OK <b64url(HMAC(同一把密钥, "s" 编号 cn))>\n`（它也证明自己认得这张票据），
   不认回 `CCA-RELAY/1 ERR <原因>\n` 后断开（`ticket`、`bad`、`nohost`：宿主那头不在、15 秒没连上来，`taken`、`sessions`、`slow`）。
@@ -454,7 +455,7 @@ RESIZE 是 `列(2) 行(2)`，后面可以多一个字节（后加的）：1 是�
   不认识的设备一样（403 `denied`）：从回的内容里分不出是哪一种
 - 两边 `pair_commit` 报的配对编号一样，服务器才把这把公钥记下来（`remote.json` 的 `guests`：`{指纹: {"key", "at"}}`）。记下来的访客
   只能发 `pair_put`（只进得了开给手机的配对）、`pair_get`、`pair_commit`、`pair_close`、`pair_drop`、`relay_attach`、`relay_list`、
-  `push_set`（下面「推送」）；别的（`pair_open`、`relay_host`、`status_put`、`push_note`、上报、查询、同步）都是 403 `denied`
+  `push_set`、`push_listen`（下面「推送」）；别的（`pair_open`、`relay_host`、`status_put`、`push_note`、上报、查询、同步）都是 403 `denied`
 - 访客一个配对都不剩（取消了、180 天没用、领它进来的设备被移除了）就删掉。`pair_get` 回的 `name` 对访客是 null（它不在名单里：
   叫什么看它自己在密文里说的）
 
@@ -465,6 +466,7 @@ RESIZE 是 `列(2) 行(2)`，后面可以多一个字节（后加的）：1 是�
 手机锁着屏、App 没开着时，会话里的通知经苹果的推送服务（APNs）送过去（docs/dev/push.md）。推送服务的密钥只在维护者的服务器上的推送网关
 （`cca-core team-push`）那里；这台服务器给了 `--push https://网关[:端口]` 和 `--push-pin sha256//…`（网关证书公钥的 SHA-256；也可以用环境变量
 `CCA_PUSH_URL`、`CCA_PUSH_PIN`），开着中转、也认手机时才转，`/v1/health` 的 `relay` 里多一项 `"push": true`（没开时 health 和以前一样）。
+Android 上的 cca App 不用推送服务：自己连着这台服务器收（下面「直推」，不要推送网关）。
 
 - **登记**：手机（访客）发 `push_set`：`token`（推送服务给这台手机上这个 App 的令牌，64～200 个小写十六进制字符；空的是不要推送了）、`env`
   （`production`：App Store、TestFlight 装的；`sandbox`：Xcode 装的），可以带 `sids`：只推这几个会话（会话编号的列表，最多 8 个；手机上
@@ -477,7 +479,7 @@ RESIZE 是 `列(2) 行(2)`，后面可以多一个字节（后加的）：1 是�
   十六进制字符；接入方收到的 NOTIFY 里也带着它：`{"title", "subtitle", "body", "id"}`，手机照它去重），`note` 是下面的密文。会话得是这条控制连接的、
   `pid` 得是这个会话给看的配对、配对的另一头得是登记了推送的访客（登记里带了 `sids` 的，这个会话得在里面），才转；对不上、样子不对的不理（不断开）
 - **额度的通知**（3.7.5 起）：额度用完了，宿主发 `push_note`（`{"pid", "id", "note"}`，马上推）；额度恢复的那一条放在 `status_put` 的 `later` 里，
-  这台服务器到点推（宿主那时睡着了也推得出去；推送的那条线程最多隔 15 秒看一眼）。配对的另一头得是登记了推送、带了 `"usage": true` 的访客才推
+  这台服务器到点推（宿主那时睡着了也推得出去；中转的线程每秒看一眼）。配对的另一头得是登记了推送、带了 `"usage": true` 的访客才推
   （不看 `sids`：不是哪个会话的）；`push_note` 回的 `sent` 是推没推。转给网关的和会话的通知一样
 - **转给网关**：`POST /v1/push`（TLS，只认 `--push-pin` 那把公钥：证书机构、名字、有效期都不看），内容 `{"v":1,"token","env","id","note"}`。网关回
   200 送到了、410 令牌没用了（这台服务器拿掉登记了它的访客的 `push`）、400 不收、429 太多了、502 推送服务出错、503 忙。这台服务器一条线程转，
@@ -488,6 +490,19 @@ RESIZE 是 `列(2) 行(2)`，后面可以多一个字节（后加的）：1 是�
   明文多一项 `"kind": "usage"`、没有 `sid`，另有 `event`（`used_up` / `back`）、`account`（这个配对里的账号编号）、`tool`、`name`、`machine`、
   `window`（`five_hour` / `seven_day`）、`resets_epoch`，可以有 `aid`（docs/dev/push.md「额度的通知」）；手机照 `window`、`resets_epoch` 自己写字，
   `title`、`subtitle`、`body` 是给认不出这一种的看的。认不出的 `kind` 手机照固定的那一句显示
+- **直推**（服务器的级别 4 起）：没有推送服务的手机（Android 上的 cca App）自己连着这台服务器收，不经推送网关（没给 `--push` 也推得了）。
+  - 登记：`push_set` 的 `env` 是 `direct`、不带 `token`（`sids`、`usage` 照上面），回的里面多一项 `"direct": true`（旧的服务器回 400 `bad`
+    或 404 `no_push`：手机照它知道这台推不了）；`direct` 又带了 `token` 的 400 `bad`。记在访客的 `push` 里是 `{"env":"direct","at"…}`（没有 `token`）；
+    拿掉和上面一样（`token` 是空的）。要推给它的（宿主交来的 PUSH、`push_note`、到点的 `later`，挑哪几条照上面）不转网关，放进这台手机的信箱：
+    只在内存里（服务器重启就没了），一台手机最多 32 条（多了丢最早的），所有手机加起来最多 4096 条，一条最多留 12 小时，同一个配对的同一个编号只留一条
+  - 收：手机发 `push_listen`（`{}`；只有访客能发，没登记直推的 409 `no_direct`）换一张票据，`{tid, tkey, port, ttl}` 以外另有 `ping`（240）、`idle`（900），
+    拿它连数据端口、角色 `listen`（票据对了却已经不是直推的：`ERR ticket`）。一台手机一条：新的顶掉旧的。进来以后服务器先说 `0x0b` LISTEN
+    （`{"v":1,"queued":信箱里有几条}`），再把信箱里的一条一帧说 `0x0c` NOTE（`{"pid","id","note","age"}`：哪个配对的、通知的编号、上面说的密文、
+    在服务器上放了几秒），之后来了新的马上说。手机说 `0x0d` ACK（`{"ids":[编号…]}`，最多 32 个，有一个样子不对就整帧不理）：这几条从信箱里拿掉；
+    没回执的换一条连接时再发一遍（手机照编号去重）。手机说 `0x06` PING（服务器回 `0x07` PONG，带回前 16 个字节）、`0x09` BYE（不收了）；
+    不认识的帧不理，太长的断开。`idle` 秒一个字节都没收到就断开：手机隔 `ping` 秒说一声（手机的网络几分钟没动静，常被路上的 NAT 悄悄断掉），
+    说了没回音就当断了、重新连
+  - 登记换掉了、拿掉了，访客没了：它收通知的那一条断开（不说为什么：手机再 `push_listen` 时就知道）
 - **网关交给推送服务的**：`{"aps":{"alert":{"title":"cca","body":"远程会话里有新的通知"},"mutable-content":1,"sound":"default"},"n":密文}`，
   `apns-push-type: alert`、`apns-topic: com.cca.remote`、`apns-collapse-id` 是 `id`、12 小时过期；令牌是 ES256 的 JWT（`kid` 是密钥的 Key ID，
   `iss` 是开发者账号的 Team ID）。手机上的通知扩展解开 `n`、换上真的字；解不开的照这一句显示

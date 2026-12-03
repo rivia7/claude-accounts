@@ -191,6 +191,38 @@ class RemoteClient(
         }
     }
 
+    /**
+     * 登记直推（Android 才有：没有推送服务，App 自己连着这台服务器收，Listen.kt；级别 4 起的服务器才认）：push_set 的 env 是 direct、
+     * 不带令牌。sids、usage 和 pushSet 的一样。拿掉和推送服务的一样：pushSet(server, "", "")。没成的原因：旧的服务器不认（no_push、
+     * bad；成了却没说 direct 的当 no_direct）、denied……
+     */
+    fun pushDirect(server: ServerRef, sids: List<String>? = null, usage: Boolean? = null): PushSetResult {
+        val body = LinkedHashMap<String, Any?>()
+        body["env"] = "direct"
+        if (sids != null) body["sids"] = sids
+        if (usage != null) body["usage"] = usage
+        return try {
+            val j = requester(server).post("push_set", body)
+            if (j["direct"] != true) return PushSetResult.Failed(RemoteFailure("no_direct", 200))
+            PushSetResult.Ok(filtered = sids != null && j["sids"] == true, usage = usage != null && j["usage"] == true)
+        } catch (e: Exception) {
+            PushSetResult.Failed(e as? RemoteFailure ?: RemoteFailure("error"))
+        }
+    }
+
+    /**
+     * 连着这台服务器收通知（直推，Listen.kt）：换一张收通知的票据（push_listen：登记了直推的才给，不然是 no_direct），备好连接。
+     * 回的还没连：拿到手（记下它，好在事件里 ack）再 start。一次连接，断了要不要重新连由调用方定。没换到票据抛 RemoteFailure
+     */
+    fun listen(server: ServerRef, queue: SerialQueue, events: Listener.Events): Listener {
+        val t = requester(server).post("push_listen", emptyMap())
+        val tid = (t["tid"] as? String)?.takeIf { it.length == 32 && unhex(it) != null } ?: throw RemoteFailure("error")
+        val tkey = (t["tkey"] as? String)?.let { unb64(it) }?.takeIf { it.size == 32 } ?: throw RemoteFailure("error")
+        val port = jsonInt(t["port"])?.takeIf { it in 1..65535 } ?: throw RemoteFailure("error")
+        val ping = jsonInt(t["ping"])?.takeIf { it in Listener.PING_RANGE } ?: Listener.PING_DEFAULT
+        return Listener(server.host, port.toInt(), tid, tkey, ping.toDouble(), queue, events)
+    }
+
     // ---- 配对
 
     /** 扫到的二维码（或者粘贴的链接）里的配对码：和那台机器配对。回配对表里新的那一项。没成抛 RemoteFailure */
