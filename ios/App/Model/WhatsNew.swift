@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 17, date: "12 月 3 日", title: "远程会话能贴图片、起别名，会话用量能按金额排", points: [
+            .init(symbol: "photo.on.rectangle", text: "接着远程会话时能贴图片：剪贴板里是图片时点「粘贴」，或者把图片拖进终端；Claude Code、Codex、Antigravity 都收得到。"),
+            .init(symbol: "pencil", text: "长按会话选「重命名…」给它起个别名：电脑、Mac App、手机上都显示这个名字，会话结束后就没了。"),
+            .init(symbol: "arrow.up.arrow.down", text: "「会话用量」页能选「按时间」「按金额」，按金额是近 14 天花得最多的会话在前。"),
+            .init(symbol: "desktopcomputer", text: "这几样都要电脑上的 cca 更新到 3.9.5；贴图片、起别名只对更新后新开的会话有效。"),
+        ], art: "sessions"),
         ReleaseNote(n: 16, date: "12 月 3 日", title: "远程会话写出每个会话在做什么", points: [
             .init(symbol: "text.bubble", text: "远程会话列表里，名字下面写着这个会话在做什么：Claude Code、Codex、Antigravity 给会话起的标题，/rename 改的也算。"),
             .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.4，只对更新后新开的会话有效；标题变了，手机上最多晚十来秒更新。"),
