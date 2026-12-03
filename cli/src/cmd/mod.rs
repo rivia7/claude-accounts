@@ -32,6 +32,7 @@ pub mod settings;
 pub mod shell;
 pub mod table;
 pub mod team;
+pub mod testflight;
 pub mod usage;
 
 use crate::py::{Fail, R};
@@ -81,13 +82,16 @@ const MODULES: &[&[Cmd]] = &[
     hub::CMDS,
     team::CMDS,
     pack::CMDS,
+    testflight::CMDS,
     crate::server::CMDS,
 ];
 
-/// 不是这台机器上 cca 的一部分的子命令：Team 的同步服务器、证书助手（server/）和 pack（release.sh 在维护者的机器上对着仓库里的文件
-/// 运行）。main 直接运行它们：不认当前是哪种工具，不读 HOME 下 cca 的文件
+/// 不是这台机器上 cca 的一部分的子命令：Team 的同步服务器、证书助手（server/）、pack（release.sh 在维护者的机器上对着仓库里的文件
+/// 运行）和 testflight-*（维护者发布时传 TestFlight 用）。main 直接运行它们：不认当前是哪种工具，不读 HOME 下 cca 的文件
 pub fn standalone(name: &str) -> Option<&'static Cmd> {
-    crate::server::standalone(name).or_else(|| pack::CMDS.iter().find(|c| c.name == name))
+    crate::server::standalone(name)
+        .or_else(|| pack::CMDS.iter().find(|c| c.name == name))
+        .or_else(|| testflight::CMDS.iter().find(|c| c.name == name))
 }
 
 /// 按名字找子命令
@@ -304,6 +308,9 @@ mod tests {
         "cost-review-set",
         "private-token",
         "private-release",
+        "testflight-key",
+        "testflight-status",
+        "testflight-finish",
     ];
     /// 切换以后去掉的：共享默认关以后终端里启动时不再引导配置映射（policy-ask 是问不问）；3.6.0 去掉了维护者的映射和维护者的服务器，
     /// 只给它们用的几个也去掉了
@@ -322,10 +329,10 @@ mod tests {
         "presence-note",
     ];
 
-    /// main 一开头就分出去的那几条（不认当前是哪种工具、不读账号表）：服务端的两条和 pack，都也登记在平常的表里
+    /// main 一开头就分出去的那几条（不认当前是哪种工具、不读账号表）：服务端的几条、pack 和 testflight-*，都也登记在平常的表里
     #[test]
     fn standalone_commands() {
-        for name in ["team-server", "team-acme", "team-push", "pack"] {
+        for name in ["team-server", "team-acme", "team-push", "pack", "testflight-key", "testflight-status", "testflight-finish"] {
             assert_eq!(standalone(name).unwrap().name, name);
             assert!(find(name).is_some(), "{name}");
         }

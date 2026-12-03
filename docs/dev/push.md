@@ -19,7 +19,7 @@ docs/dev/ios.md「推送」。
    `sids`，手机上「已关闭的会话也推送」关着时是 App 里开着的那些——得是其中一个，`remote.rs` 的 `push_job`），就 POST 给推送网关（`--push`，
    钉住 `--push-pin` 的公钥）。一条线程、有界的队列（中转的线程不等它，满了丢）；每台手机限流（`PHONE_BURST`、`PHONE_GAP`）；网关回 410
    （令牌没用了）就拿掉那个登记
-4. 推送网关（`cli/src/server/gateway.rs`、`gateway/apns.rs`、`gateway/h2.rs`）：签好令牌（JWT，ES256，45 分钟换一次）交给推送服务（HTTP/2，
+4. 推送网关（`cli/src/server/gateway.rs`、`gateway/apns.rs`、`gateway/h2.rs`）：签好令牌（JWT，ES256，45 分钟换一次；签名在 `server/jwt.rs`，App Store Connect 的 API 也用它）交给推送服务（HTTP/2，
    正式、开发两种环境各一条连接），推送里只有固定的一句（标题 `cca`、正文「远程会话里有新的通知」）、`mutable-content: 1` 和密文 `n`；
    `apns-collapse-id` 是通知的编号
 5. 手机：通知扩展（`ios/Notify`）拿钥匙串里的通知密钥解开、换上真的字（标题、「来自「机器名」 · 副标题」、正文：和 App 自己弹的一样，

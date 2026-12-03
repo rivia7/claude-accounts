@@ -31,13 +31,13 @@ disable-model-invocation: true
 
 - 放到后台跑 `./release.sh "更新说明"`（环境照发布笔记），约 20–25 分钟，大半是回归；最后那一行出来后可能还要停一两分钟，别杀它。
 - 没过：照它说的那一句修，修好后从头再跑（附件放在退出时就删掉的临时目录里）。中途要停：停掉以后用 `git ls-remote --tags origin`、`gh release list` 确认 GitHub 上什么都没留下。
-- 要传 TestFlight 的，release.sh 跑起来以后就去传（它不动工作区，两件事可以同时做）：测试 Mac 的登录密码从主检出（`git worktree list` 的第一行）根目录的 `.env` 读：`TEST_MAC_PASSWORD=密码` 那一行，等号后面到行尾都算（外面有一对引号的去掉）；`.env` 不进 git、权限 600，只读这一项，不 `source` 它，密码不进命令行、环境变量，不打印。没有这一行时问维护者（问到的不存）。照发布笔记把测试 Mac 上那一份换成发布的那个提交（`git archive`，不拿工作区），再跑 `bash ios/testflight.sh --upload`。没传成（像测试 Mac 上 Xcode 的账号掉了）不挡发布，照实告诉维护者。
+- 要传 TestFlight 的，release.sh 跑起来以后就去传（它不动工作区，两件事可以同时做）：测试 Mac 的登录密码从主检出（`git worktree list` 的第一行）根目录的 `.env` 读：`TEST_MAC_PASSWORD=密码` 那一行，等号后面到行尾都算（外面有一对引号的去掉）；`.env` 不进 git、权限 600，只读这一项，不 `source` 它，密码不进命令行、环境变量，不打印。没有这一行时问维护者（问到的不存）。照发布笔记把测试 Mac 上那一份换成发布的那个提交（`git archive`，不拿工作区）。`.env` 里有 App Store Connect 的 API 密钥（`ASC_KEY_ID` 那三项，docs/dev/ios.md「TestFlight」）时：在这台 Mac 上 `cli/target/release/cca-core testflight-key --env 主检出/.env --out 临时目录/asc`，`scp -rp` 到测试 Mac 的主目录下，再跑 `bash ios/testflight.sh --asc 那个目录 --upload`（签名、上传用这把密钥，不靠 Xcode 里的账号），传完（成没成都一样）删掉测试 Mac 上和本机的那一份；没有这三项的照旧跑 `bash ios/testflight.sh --upload`。没传成（像测试 Mac 上 Xcode 的账号掉了）不挡发布，照实告诉维护者。
 
 ## 4. 发布后
 
 - `git rev-parse v<版本>^{commit}` 和 HEAD、origin/main 是同一个；`gh release list` 里正式版是 Latest，测试版是 Pre-release。
 - 下载 6 个附件核对：`install.sh` 和仓库里的一字节不差；`cca.sig` 在 `cca-release` 命名空间里验得过，`cca-app.zip.sig` 在 `cca-app` 里验得过、在 `cca-release` 里验不过；下载的 `cca` 在一个空的 HOME 里运行 `cca _gui hello`，报出新的版本号。
-- 传了 TestFlight 的：`upload.log` 最后是传成了、没有警告；在 `docs/dev/ios.md` 的阶段表里记下第几个构建，照实改「TestFlight」里「最近传的构建」那一行（构建号、从哪个提交编的），提交（`docs/dev/ios.md：第 N 个 TestFlight 构建（构建号，「更新了什么」第 n 条）`）、推送；再跑一次检查脚本，结论应该是「没有」（发布的提交在传了以后又改了会编进 App 的文件，就再传一次）。告诉维护者：App Store Connect 处理完、回答出口合规以后，从 TestFlight 装。没传的，在报告里说一句为什么。
+- 传了 TestFlight 的：`upload.log` 最后是传成了、没有警告；在 `docs/dev/ios.md` 的阶段表里记下第几个构建，照实改「TestFlight」里「最近传的构建」那一行（构建号、从哪个提交编的），提交（`docs/dev/ios.md：第 N 个 TestFlight 构建（构建号，「更新了什么」第 n 条）`）、推送；再跑一次检查脚本，结论应该是「没有」（发布的提交在传了以后又改了会编进 App 的文件，就再传一次）。有 API 密钥的：放到后台跑 `cli/target/release/cca-core testflight-finish --env 主检出/.env --build 构建号 --notes ios/App/Model/WhatsNew.swift`（等处理完、写「测试内容」、答出口合规、加进内部测试组，最多等一小时；退出码 2 是还没处理完，再跑一次同一条命令），最后一行「可以装了：…」照实告诉维护者；停下来的（像要在网页上答一次出口合规）照它说的告诉维护者。没有密钥的：告诉维护者 App Store Connect 处理完、回答出口合规以后，从 TestFlight 装。没传的，在报告里说一句为什么。
 - 正式版发了以后，这一版之前的测试版，问过维护者再删（`gh release delete <tag> --yes --cleanup-tag`、`git tag -d <tag>`）。
 - 改过 `server/` 的：Team 的服务器要在维护者 `cca update` 之后重新部署，先问。
 - 改动要发版才会到已经安装的机器上，维护者自己的 Mac 也一样：请维护者自己运行 `! cca update`。

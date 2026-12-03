@@ -10,7 +10,7 @@
 |---|---|---|
 | 1 | 服务器认手机不再要网页端（`guest`、`--no-guests`）；二维码改成给 App 的链接（带配对码）；协议核心 `ios/CcaRemoteKit`；测试用的手机 `ios/tools/ccaguest`；`tests/ios_kit.rs` | 做完了，随 3.7.0 发布（2026-11-25） |
 | 2 | Xcode 工程、SwiftUI 界面（沿用 Mac App 的样子）、终端（SwiftTerm 的 iOS 视图）、扫码、钥匙串、演示模式 | 做完了，在模拟器里端到端测过（2026-11-25）；真机第一次试（第一个 TestFlight 构建）扫码必定「连不上服务器」：ATS，见下面「App」的 `Info.plist`；修好的第二个构建（20261125.183806）真机上配对、接入都成了（2026-11-26）。用户在真机上试出来的两处改了：接着的会话做完了手机不响（`Notifier`）、Claude Code 的屏幕拖不动（`SizedTerminalView`）；又加了推送（下面「推送」，模拟器里端到端测过）。这些在第三个构建里（20261126.54245，2026-11-26 传的）：真机上锁屏推送收到了、显示的是解开的字（2026-11-26，通知扩展、真的推送服务、Team 的服务器转都对）。之后用户提的两处改了：会话照最后打字的那一处排（手机接上不再让 Mac 上的变窄；下面「App」的 `TerminalBox`）、「已关闭的会话也推送」开关（下面「推送」）。这两处随 cca 3.7.4 发布、在第四个构建里（20261126.72224，2026-11-26 传的），两个 Team 的服务器也部署成了 3.7.4（认 `sids`）；真机上还没试。3.7.5：「账号」页（下面「App」，像 Mac App 的总览和账号页）、额度用完 / 恢复的通知（下面「推送」）：协议核心和真的服务器、真的 cca 端到端测过，演示模式里截图看过；随 cca 3.7.5 发布、在第五个构建里（20261126.101645，2026-11-26 传的），两个 Team 的服务器也部署成了 3.7.5（level 2）；真机上还没试。远程启动（会话列表里的「新建会话」，下面「新建会话（远程启动）」）：协议核心、App、演示模式做好了：协议核心和真的 cca 的启动器、真的服务器端到端测过（`tests/ios_kit.rs` 的 `a_phone_launches_a_session`），演示模式里截图看过、模拟器里起过；随 cca 3.7.6 发布、在第六个构建里（20261126.183151，2026-11-27 传的），真机上还没试。「账号」页照 Mac App 侧栏按工具分开（Claude / ChatGPT / Gemini）、按套餐档位筛（2026-11-27，下面「App」的 `AccountsView`）：演示模式里截图看过，在第七个构建里（20261127.21638，2026-11-27 传的），真机上还没看。套餐改照 cca 给的原名筛（Pro / Max / Ultra……，不起中文的档位名）、两个 App 的文案改得简短统一（2026-11-27，d8b1c7b）：演示模式里截图看过，在第八个构建里（20261127.40727，2026-11-27 传的），真机上还没看。照 Mac App 的侧栏补上「总览」「用量统计」「折合金额」「共享与同步」（2026-11-27，用户要的：这几页都放到 iOS 上、设计语言和 Mac 一致；下面「App」）：总览一个账号一张带插画的卡片（和 Mac 的总览一样），用量统计、折合金额两页的图和 Mac 的同样的规矩，账号页加上折合金额，共享与同步说每台电脑在 Team 里怎样；明文里加了折合金额、Team、在用什么（remote.md「手机上的账号」，线上的格式、上限没变）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`），演示模式里截图看过；随 cca 3.7.9 发布、在第九个构建里（20261127.81145，2026-11-27 传的），真机上还没看。远程启动时挑账号（模板不带账号：「新建会话」里选了模板再选账号）、远程会话的「排序」（拖着排先后，记在这台手机上）（2026-11-27）：协议核心和真的 cca 的启动器、真的服务器端到端测过，演示模式里截图看过；随 cca 3.7.10 发布。通知的提示音换成自己合成的两声（「做完了」「在等你」各一声，2026-11-27，下面「App」的 `ios/Sounds/`）：随 cca 3.7.11 发布。这两处在第十个构建里（20261127.132527，2026-11-27 传的），真机上还没试。远程启动的会话在手机上结束（终端页右上角的「结束会话」，2026-11-27，下面「App」）：协议核心和真的 cca 的启动器、真的服务器端到端测过，演示模式里截图看过、模拟器里端到端测过；随 cca 3.7.12 发布、在第十一个构建里（20261127.162027，2026-11-28 传的），真机上还没试。和 Mac App 对齐（下面「和 Mac App 的对照」：两份对不上的十处、总览和账号页的标记和说法、底下标签的角标、用量统计和折合金额的表头和说明、同时接着几个终端、列表上结束会话、账号页新建会话，2026-11-28）：演示模式里截图看过、模拟器里端到端测过（`tests/ios_kit.rs` 的 `in_the_simulator`）；随 cca 3.8.0-beta.1（测试版）发布、在第十二个构建里（20261128.24349，2026-11-28 传的），真机上还没看。新手教程、「更新了什么」、提示卡片、底下浮出的提示和读屏的播报、每一页写着演示模式、账号页两张图对齐（下面「新手引导」，2026-11-28）：演示模式里截图看过（iPhone 浅色 / 深色，两张图对齐在 iPad 上看的）。总览、账号页照 Mac 的口径说出口的问题（「有问题」、满头大汗的插画、右上角的小标记、「下一步」那句话、账号页的「网络出口」一节）、按 Team 筛、第三方 API 的模型、套餐过时，那台电脑报的问题、cca 的版本、「远程会话」的开关、这台手机能不能操作（明文里加的，remote.md「手机上的账号」；原来「和 Mac App 的对照」里「还没补的」第一项，2026-11-28）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`），演示模式里截图看过。端口无法连接 / 节点选错了、电脑上的 cca 有新版本、Mac 页顶查用量和内置代理的那几条、会话和启动器的「无响应」（原来「还没补的」第一项剩下的，2026-11-28；都是明文里加的，「无响应」另要 Team 的服务器更新到 3.8.0-beta.2）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`：新版本、后台刷新没查成、那台电脑的 App 关了就不算），演示模式里截图看过（`accounts-agy`、`account-node`、会话列表里的「无响应」）；随 cca 3.8.0-beta.2（测试版）发布。这三处在第十三个构建里（20261128.65254，2026-11-28 传的，不含 3.8.0-beta.3 手机上的 Antigravity 每组的每周用量）；加上它的是同一天传的第十四个构建（20261128.71735）。真机上都还没看。折合金额补齐（原来「还没补的」第一项，2026-11-28：设备菜单（所有设备 / 各台设备）、各台设备自己的小图、合计里的缓存命中率和按模型、每一项和按模型的请求数、没有公开价格的模型、「无法识别账号」一组；明文先用 zlib 压过才放得下，remote.md「手机上的账号」）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`、`in_the_simulator`），演示模式里截图看过（iPhone、iPad）；旧的 TestFlight 构建解不开压过的明文，cca 的这一版要和新的构建一起发；随 cca 3.8.0-beta.5（测试版）发布、在第十五个构建里（20261128.143038，2026-11-28 传的），真机上还没看。远程管理（下面「远程管理」：那台电脑在 cca App 里为这台手机打开了「允许远程管理」时，手机上请它刷新用量、统计折合金额、开关远程会话、改别名、调整顺序、重置额度，2026-11-29；做法是 Claude 提的，维护者还没看过）：协议核心和真的 cca 的启动器、真的服务器端到端测过（`tests/ios_kit.rs` 的 `a_phone_manages_the_host`，cca 是假的），演示模式里截图看过。iPad 的分栏和键盘快捷键（下面「App」的 `TerminalDeck.swift`、`CcaApp.swift`，2026-11-29；做法是 Claude 提的，维护者还没看过）：iPad（13 英寸）的模拟器里截图看过（竖着的；模拟器转不了屏，横过来左右并排的没看过），iPhone 上照旧（`in_the_simulator` 过了）；快捷键没接键盘试过。小组件「账号额度」（下面「小组件」，2026-11-29；做法是 Claude 提的，维护者还没看过）：模拟器里截了照小组件的尺寸画的样子（不是主屏幕上真的小组件）、查了它登记上了，`in_the_simulator` 里 App 取到 box 放上来的账号以后写的那一份像小组件那样读得到；主屏幕、锁屏上真的小组件、点它、到点换字没看过。这三样随 cca 3.8.0-beta.7（测试版）发布、在第十六个构建里（20261128.183933，2026-11-29 传的），真机上都还没看。终端的按键（下面「按键」：键盘上面那一排、「快捷键」菜单、实体键盘的 ⇧⏎ 和 ⌘.，2026-11-29，用户要的；Mac App 的终端同一次也把 ⇧⏎ 换成换行）：模拟器里端到端测过（`in_the_simulator` 的 `-test-keys`），演示模式里截图看过。维护者 2026-11-29 报的几处改了：切出去再回来会话断开（下面「App」的「切到后台再回来」；根子是宿主闲着时一声都没说出去过，辅助程序的 bug，remote.md）、按 Team 筛和看哪台设备的菜单是蓝的（`FilterChipLabel`）、总览的红色角标（不放了）、电脑那头误说没装 Claude App（cca 的 `gui_env`，remote.md「手机上的账号」）：切出去再回来、被系统关掉以后再打开在模拟器里端到端测过（`back_from_the_background`），菜单、角标演示模式里截图看过。这两样和总览的紧凑样子（下面「App」的 `LayoutMenu`，2026-11-29，和 Mac 的一起）随 cca 3.8.1 发布、在第十七个构建里（20261129.55203，2026-11-29 传的），真机上都还没试（切出去再回来不断开要电脑上的 cca 也是 3.8.1：根子在宿主那头）。维护者 2026-11-29 定的：离开终端就断开（返回列表、换到别的页；切到别的 App、锁屏不算），不再有「已打开的终端」那一组和「远程会话」的角标，iPad 分栏里接着的就是显示着的那几格（下面「App」的 `AppModel`；推翻了对齐 Mac 时做的「同时接着几个终端」）。顺带修了一个以前就有的毛病：断开的终端在返回的动画里一排版（键盘收起来）又悄悄接上一条，服务器上一直算着这台手机（`TerminalSession` 的 `dropped`）。模拟器里端到端测过（`in_the_simulator` 的 `-test-leave`、`back_from_the_background`），演示模式里截图看过；随 cca 3.8.3 发布、在第十八个构建里（20261129.114852，2026-11-29 传的），真机上还没试。恢复默认别名（下面「远程管理」：账号页的「恢复默认别名」、那台电脑一组的「⋯」里所有账号一起，2026-11-30，维护者要的：和 Mac App、命令行同一次做）：协议核心和真的服务器、真的启动器端到端测过（`a_phone_manages_the_host`，cca 是假的），演示模式里截图看过；随 cca 3.8.6 发布、在第十九个构建里（20261129.202115，2026-11-30 传的），真机上还没试 |
-| 3 | TestFlight（`ios/testflight.sh`，见下面「TestFlight」）、App Store 审核（隐私清单、出口合规） | 上传脚本做好了；第一次上传 2026-11-25（1.0，构建号 20261125.110017，在一台登录着付费开发者账号的测试 Mac 上），到 2026-12-03 一共传了二十七个构建（最近一个 20261202.161643：3.9.4 的远程会话写出每个会话在做什么，「更新了什么」第 16 条）；App Store 审核没开始 |
+| 3 | TestFlight（`ios/testflight.sh`，见下面「TestFlight」）、App Store 审核（隐私清单、出口合规） | 上传脚本做好了；第一次上传 2026-11-25（1.0，构建号 20261125.110017，在一台登录着付费开发者账号的测试 Mac 上），到 2026-12-03 一共传了二十七个构建（最近一个 20261202.161643：3.9.4 的远程会话写出每个会话在做什么，「更新了什么」第 16 条）；传完以后的几步（出口合规、测试内容、内部测试组）可以经 App Store Connect 的 API 做（`cca-core testflight-finish`，2026-12-03 起；第一次对真的用：3.9.4 的构建 20261202.161643）；App Store 审核没开始 |
 | 4 | 去掉网页端，服务器重新部署（每台都先问） | 等 App 上架 |
 
 定下来的（别重新讨论）：
@@ -303,7 +303,8 @@
 
 bundle id 是 `com.cca.remote`（2026-11-23 用户定的；SwiftTerm 那个目标是 `com.cca.remote.swiftterm`）。
 TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号先和 cca 分开走（见「TestFlight」）。
-还没定的（要用户定）：出口合规怎么报（HTTPS 之外还有自己的端到端加密：HMAC-SHA256 做的流密码）；上 App Store 时用哪个团队。
+出口合规（2026-12-03 维护者定的）：「代替在 Apple 操作系统中使用或访问加密，或与这些操作同时使用的标准加密算法」（HTTPS 之外还有自己的端到端加密：HMAC-SHA256 做的流密码），「你的 App 是否会在法国分发？」选否；App Store Connect 把它记成 `usesNonExemptEncryption false`、不连加密说明（2026-12-03 实测：网页上这样答过的构建都是这样，这个 App 一份加密说明也没有），`cca-core testflight-finish` 照它答（见「TestFlight」）。
+还没定的（要用户定）：上 App Store 时用哪个团队。
 
 ## 按键
 
@@ -491,7 +492,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 ## TestFlight
 
-`bash ios/testflight.sh [--team 团队ID] [--upload]`：先跑 `test.sh --build` 的检查，再归档（Release、真机、自动签名、`-allowProvisioningUpdates`），
+`bash ios/testflight.sh [--team 团队ID] [--asc 目录] [--upload]`：先跑 `test.sh --build` 的检查，再归档（Release、真机、自动签名、`-allowProvisioningUpdates`），
 归档是另编的，用 `test.sh --check` 把查正式版的那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）再查一遍；导出成 .ipa 查签名（Apple Distribution 签的、App Store 的描述文件不带设备列表、
 `get-task-allow` 是 false）；`--upload` 时查过以后再导出一次、直接传到 App Store Connect（`ExportOptions.plist` 的 `destination` 是 `upload`）。
 东西都在 `ios/build/testflight/`（日志：`archive.log`、`export.log`、`upload.log`；查过的 .ipa 在 `export/`，解开的在 `ipa/`）。
@@ -511,10 +512,52 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 经 SSH 在别的 Mac 上运行：先 `security unlock-keychain` 解开登录钥匙串，不然 Xcode 读不了账号、签名报 `errSecInternalComponent`。
   那台 Mac 的登录密码可以放在主检出根目录的 `.env`（`TEST_MAC_PASSWORD=密码` 一行；`.gitignore` 里有它）：`/release` 从那里读，经 ssh 的标准输入交给 `security`（不进命令行、环境变量），没有这一行才问
 - 上传前 App Store Connect 里要先有这个 App 的记录（只能在网页上建，API 建不了）：平台 iOS、套装 ID `com.cca.remote`、名称要在整个 App Store 里唯一。
-  传上去处理完（十几分钟到半小时），每个构建要先回答出口合规才能给测试员装；内部测试（App Store Connect 的成员，最多 100 人）不用审核，
+  传上去处理完（十几分钟到半小时），每个构建要先回答出口合规才能给测试员装（`testflight-finish` 自动答，见下面）；内部测试（App Store Connect 的成员，最多 100 人）不用审核，
   外部测试的第一个构建要过 Beta 审核（审核员用演示模式）。构建 90 天后过期
 - 实测（2026-11-25，测试 Mac 上的 Xcode 27.2）：检查、归档、导出、查签名一共两分半，.ipa 约 1.7 MB；`--upload` 再多十几秒，
   第一次上传（1.0，20261125.110017）上传时没有警告，日志最后是 `Upload succeeded`、`** EXPORT SUCCEEDED **`
+
+### 经 App Store Connect 的 API（2026-12-03）
+
+传之前的签名、上传和传之后在网页上做的那几步（等处理完、写「测试内容」、答出口合规、加进内部测试组）都可以经 App Store Connect 的 API 做，
+不靠 Xcode 里登录着的账号（它掉了导出时报 `No Accounts`，要人在测试 Mac 上重新登录）。三条子命令在辅助程序里（`cli/src/cmd/testflight.rs`，
+和 `pack` 一样不是这台机器上 cca 的一部分：不认当前是哪种工具、不读 HOME 下 cca 的文件），维护者发布时用（`.claude/skills/release/SKILL.md`）。
+
+- API 密钥：App Store Connect 的「用户和访问 → 集成 → App Store Connect API」里建团队密钥（.p8 只能下载一次），三项写进主检出根目录的 `.env`
+  （`.gitignore` 里有它；权限要是 600，别的用户读得到的辅助程序不用）：
+
+  ```text
+  ASC_KEY_ID=编号（10 个大写字母、数字）
+  ASC_ISSUER_ID=Issuer ID（那一页上方的 UUID）
+  ASC_KEY_P8="-----BEGIN PRIVATE KEY-----
+  …下载的 AuthKey_编号.p8 原样几行…
+  -----END PRIVATE KEY-----"
+  ```
+
+  `ASC_KEY_P8` 也可以写成一行（换行写成 `\n`）或者只写中间那段 base64。辅助程序只读这三项（同一项写了几次的认最后一个），不执行这个文件；
+  私钥不进命令行、环境变量：请求经 curl，令牌和要发的内容写在它从 stdin 读的配置里（`-K -`）。令牌是 ES256 的 JWT（`aud` 是
+  `appstoreconnect-v1`，15 分钟过期，每个请求现签一个；签名和推送网关共用 `cli/src/server/jwt.rs`）。
+  角色：传（xcodebuild 拿描述文件、用云端的分发证书签名）要 Admin；只做传完以后那几步，App Manager 就够。下载的 `AuthKey_编号.p8` 写进 `.env` 以后另外收好（只能下载一次），别留在检出里
+  （`.gitignore` 挡着 `*.p8`，免得提交进公开的仓库）
+- `cca-core testflight-key --env .env --out 目录`：查过 `.env` 里的三项，写成 xcodebuild 要的样子（`AuthKey.p8`、`key-id`、`issuer-id`；
+  目录 700、文件 600），打出目录的绝对路径。拷到测试 Mac（`scp -rp`），`bash ios/testflight.sh --asc 目录 --upload`：归档、导出都带
+  `-authenticationKeyPath`、`-authenticationKeyID`、`-authenticationKeyIssuerID`（私钥别人读得到的不用）。传完删掉测试 Mac 上和本机的那一份
+- `cca-core testflight-finish --env .env --build 构建号 [--notes ios/App/Model/WhatsNew.swift] [--wait 秒] [--every 秒]`：在有 `.env` 的那台 Mac 上跑
+  （不用在测试 Mac 上）。等这个构建出现、处理完（默认最多 1 小时，30 秒看一次；`FAILED`、`INVALID` 停下）；「测试内容」（What to Test）写成
+  `--notes` 里最前面那条「更新了什么」（标题，空一行，一点一行；写在 App 的主语言下，主语言下已经有别的改掉，一样的不动）；回答出口合规；
+  加进不自动拿新构建的内部测试组；等内部测试的状态变成 `READY_FOR_BETA_TESTING`（答完以后最多再等 3 分钟），最后一行是「可以装了：…」。
+  退出码：0 成了；1 出错（说清楚是哪一步、苹果回的什么）；2 等到 `--wait` 还没处理完（再跑一次同一条命令接着等）。做过的再跑一遍不重复做
+- 出口合规怎么答：照维护者定的（「App」那一节最后）。App Store Connect 把网页上这样答的记成 `usesNonExemptEncryption false`、不连加密说明
+  （2026-12-03 实测：网页上答过的 17 个构建都是 false），`testflight-finish` 给没答的构建改这一项（PATCH 构建）。最近在网页上答过的构建答的是 true
+  （以后用了别的加密、改成在法国分发，网页上重新答过），或者构建传上来时说用到了要报备的加密，就停下来，不照旧的答；传上来时就答了的
+  （Info.plist 里的 `ITSAppUsesNonExemptEncryption`，现在没写）不动，和定下来的不一样时说一句。不建加密说明，不改别的构建
+- `cca-core testflight-status --env .env [--limit N]`：只读（只发 GET），列出 App、最近几个构建（处理到哪、内部测试的状态、出口合规、有没有测试内容）、
+  加密说明、测试组。2026-12-03 第一次对真的跑过：API 认这把密钥；规范（4.6.1）里还有的 `/v1/apps/{id}/appEncryptionDeclarations` 线上已经不认了
+  （404 `PATH_ERROR`），加密说明改用 `/v1/appEncryptionDeclarations?filter[app]=…` 列
+- 测试：辅助程序的单元测试（`cmd/testflight.rs`：`.env` 的写法、.p8、令牌、「更新了什么」的解析、JSON:API 的文档）和 suite 的 `testflight`
+  （`tests/testflight.rs`，对着 `tests/kit/ascfake.rs`：照苹果的 OpenAPI 规范 4.6 写的假 App Store Connect，核对令牌、参数、请求体；PATH 上放一个记参数和环境的
+  curl，查令牌、私钥没进去）。对真的 App Store Connect（2026-12-03）：`testflight-status` 跑过；`testflight-finish` 处理了 3.9.4 的构建 20261202.161643
+  （写了测试内容、答了出口合规，约 20 秒后可以装）；`ios/testflight.sh --asc`（拿 API 密钥签名、上传）还没对真的跑过
 
 ## 测试
 

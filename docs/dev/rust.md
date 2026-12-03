@@ -15,6 +15,7 @@
 | `cli/Cargo.toml`、`Cargo.lock` | 依赖是白名单（见下面「依赖」）；版本锁在 `Cargo.lock`，一律 `--locked` |
 | `cli/.cargo/config.toml` | 从 macOS 交叉编译 Linux（musl 静态链接，用 Rust 自带的 rust-lld）；`cargo test` 起的进程里 `CCA_HOME` 指到不存在的目录 |
 | `cli/src/cmd/pack.rs` | `cca-core pack`：把四种机器的辅助程序接到 `cca` 后面（发布、回归的 `mkver`、`tests/linux.sh` 用；原来是 `cli/pack.py`） |
+| `cli/src/cmd/testflight.rs` | `cca-core testflight-key`、`testflight-status`、`testflight-finish`：iOS App 传 TestFlight 用的 App Store Connect 的 API（维护者发布时用，和 pack 一样 main 一开头就分出去；ios.md「TestFlight」）。令牌的签名和推送网关共用 `cli/src/server/jwt.rs` |
 | `cli/PORTING.md` | Python → Rust 的对照表和容易错的地方（`cli/src/py/` 的语义拿不准时查它） |
 | `cli/FINDINGS.md` | 移植时在原实现里发现的问题（照原样留着的）和有意不一样的地方 |
 | `cli/PORTED_FROM` | 最后一个还内嵌着 Python 的提交：回归里「换代的更新」拿那个提交的 `cca` 当旧版本；要看原来的 Python 也从它取（`git show $(cat cli/PORTED_FROM):cca`） |

@@ -22,6 +22,7 @@
 //! - `wire`：线上来的东西怎么查——游标、数字、各个正则、请求里各项的检查
 //! - `sshsig`：验 `ssh-keygen -Y sign` 的签名（SSHSIG，Ed25519）
 //! - `x509`：读证书里的几项（有效期、给哪些地址的、公钥）
+//! - `jwt`：ES256 的 JWT（推送网关交给苹果的推送服务的令牌；App Store Connect 的 API 也用它：`cmd/testflight.rs`）
 //! - `tls`：服务端的证书和私钥、网页端那张会换的证书、连证书机构用的客户端设置
 //! - `store`：state.json、keys.json、cost-slots.json、team-docs.json 和它们的各个 op
 //! - `remote`、`relay`：远程会话的中转——配对、票据、会话的记录，数据端口
@@ -47,6 +48,7 @@ pub mod front;
 pub mod gateway;
 pub mod handler;
 pub mod http;
+pub mod jwt;
 pub mod limits;
 pub mod omap;
 pub mod push;
