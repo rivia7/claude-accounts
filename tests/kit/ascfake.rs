@@ -10,11 +10,14 @@
 //!   多写了不认识的项也不行（409 ENTITY_ERROR）
 //!
 //! 这几种算客户端写错了，记进 [`FakeAsc::complaints`]（好好的一次运行，这里应该是空的）；照规矩回的拒绝（重复的语言、构建还没
-//! 处理完）不算。
+//! 处理完、外部测试的信息没填）不算。
 //!
 //! 状态在 [`State`] 里：一个 App、几个构建、加密说明、测试组。新传的构建（[`Build::new_upload`]）照「构建列表被问到第几次」往前走：
 //! 先是查不到（hidden），再是 PROCESSING，再是 VALID（或者 FAILED、INVALID）；处理完、没答出口合规的内部测试的状态是
-//! MISSING_EXPORT_COMPLIANCE，答了（PATCH 构建）变成 [`State::after_answer`]。做过的每个请求记一行 `方法 路径`（[`FakeAsc::log`]）。
+//! MISSING_EXPORT_COMPLIANCE，答了（PATCH 构建）变成 [`State::after_answer`]。
+//! 外部测试的状态跟着走：没答是 MISSING_EXPORT_COMPLIANCE，答了是 READY_FOR_BETA_SUBMISSION，交了审核（POST betaAppReviewSubmissions）
+//! 是 WAITING_FOR_BETA_REVIEW，下一次问构建列表时照 [`State::review`] 过了（在外部测试组里是 IN_BETA_TESTING，不在是 BETA_APPROVED）、
+//! 没过（BETA_REJECTED）或者接着等；外部测试的信息没填（[`Review::Unfilled`]）交不了。做过的每个请求记一行 `方法 路径`（[`FakeAsc::log`]）。
 
 use crate::crypto;
 use crate::httpd::{self, Request, Response};
@@ -92,6 +95,8 @@ pub struct Group {
     pub all_builds: bool,
     /// 组里的构建（编号）
     pub builds: Vec<String>,
+    /// 外部测试组开着的公开链接
+    pub link: Option<String>,
 }
 
 /// 一个构建的「测试内容」（betaBuildLocalization）
@@ -118,6 +123,8 @@ pub struct Build {
     pub decl: Option<String>,
     /// buildBetaDetail 的 internalBuildState
     pub internal: String,
+    /// buildBetaDetail 的 externalBuildState
+    pub external: String,
     pub expired: bool,
     pub locs: Vec<Loc>,
     /// 接下来几次构建列表里查不到它
@@ -139,6 +146,7 @@ impl Build {
             nonexempt: Some(nonexempt),
             decl: decl.map(String::from),
             internal: "IN_BETA_TESTING".into(),
+            external: "IN_BETA_TESTING".into(),
             expired: false,
             locs: Vec::new(),
             hidden: 0,
@@ -157,6 +165,7 @@ impl Build {
             nonexempt: None,
             decl: None,
             internal: "PROCESSING".into(),
+            external: "PROCESSING".into(),
             expired: false,
             locs: Vec::new(),
             hidden,
@@ -164,6 +173,19 @@ impl Build {
             outcome: outcome.into(),
         }
     }
+}
+
+/// 交了外部测试的审核（Beta App Review）以后怎么样
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Review {
+    /// 下一次问构建列表时就过了（同一个版本审过的，后面的构建常常这样）
+    Pass,
+    /// 一直在等审核
+    Hold,
+    /// 下一次问构建列表时没过
+    Reject,
+    /// 交不了：外部测试的信息（Beta 版 App 说明、反馈邮箱、联系人）没填
+    Unfilled,
 }
 
 /// 假的 App Store Connect 里的东西
@@ -179,6 +201,8 @@ pub struct State {
     pub groups: Vec<Group>,
     /// 答了出口合规以后内部测试的状态（默认 READY_FOR_BETA_TESTING；测「答了还是缺」时写 MISSING_EXPORT_COMPLIANCE）
     pub after_answer: String,
+    /// 交了外部测试的审核以后怎么样（默认 [`Review::Pass`]）
+    pub review: Review,
     /// 接下来这么多个请求回 503（测再试）
     pub fail_next: u32,
     /// 做过的请求：`方法 路径`
@@ -202,6 +226,7 @@ impl State {
             decls: Vec::new(),
             groups: Vec::new(),
             after_answer: "READY_FOR_BETA_TESTING".into(),
+            review: Review::Pass,
             fail_next: 0,
             log: Vec::new(),
             complaints: Vec::new(),
@@ -230,11 +255,20 @@ impl State {
                     b.processing_for -= 1;
                 } else {
                     b.processing = b.outcome.clone();
-                    b.internal = match (b.processing.as_str(), b.nonexempt) {
-                        ("VALID", None) => "MISSING_EXPORT_COMPLIANCE".into(),
-                        ("VALID", Some(_)) => "READY_FOR_BETA_TESTING".into(),
-                        _ => "PROCESSING_EXCEPTION".into(),
+                    let (internal, external) = match (b.processing.as_str(), b.nonexempt) {
+                        ("VALID", None) => ("MISSING_EXPORT_COMPLIANCE", "MISSING_EXPORT_COMPLIANCE"),
+                        ("VALID", Some(_)) => ("READY_FOR_BETA_TESTING", "READY_FOR_BETA_SUBMISSION"),
+                        _ => ("PROCESSING_EXCEPTION", "PROCESSING_EXCEPTION"),
                     };
+                    b.internal = internal.into();
+                    b.external = external.into();
+                }
+            } else if b.external == "WAITING_FOR_BETA_REVIEW" {
+                let outside = self.groups.iter().any(|g| !g.internal && g.builds.contains(&b.id));
+                match self.review {
+                    Review::Pass => b.external = if outside { "IN_BETA_TESTING" } else { "BETA_APPROVED" }.into(),
+                    Review::Reject => b.external = "BETA_REJECTED".into(),
+                    Review::Hold | Review::Unfilled => {}
                 }
             }
         }
@@ -468,6 +502,7 @@ fn route(s: &mut State, req: &Request, path: &str, q: &[(String, String)]) -> Ou
         ("PATCH", ["v1", "betaBuildLocalizations", id]) => update_loc(s, id, req, q),
         ("PATCH", ["v1", "builds", id]) => update_build(s, id, req, q),
         ("POST", ["v1", "betaGroups", id, "relationships", "builds"]) => add_to_group(s, id, req, q),
+        ("POST", ["v1", "betaAppReviewSubmissions"]) => submit_review(s, req, q),
         _ => bad(404, "NOT_FOUND", format!("没有这条路径：{} {path}", req.method)),
     }
 }
@@ -516,8 +551,10 @@ fn group_json(g: &Group) -> Value {
         "type" => "betaGroups", "id" => g.id.clone(),
         "attributes" => obj! {
             "name" => g.name.clone(), "createdDate" => "2026-11-01T08:00:00.000+00:00", "isInternalGroup" => g.internal,
-            "hasAccessToAllBuilds" => g.all_builds, "publicLinkEnabled" => false, "publicLinkId" => Value::Null,
-            "publicLinkLimitEnabled" => false, "publicLinkLimit" => Value::Null, "publicLink" => Value::Null, "feedbackEnabled" => true,
+            "hasAccessToAllBuilds" => g.all_builds, "publicLinkEnabled" => g.link.is_some(),
+            "publicLinkId" => g.link.as_ref().and_then(|l| l.rsplit('/').next()).map_or(Value::Null, |x| Value::from(x.to_string())),
+            "publicLinkLimitEnabled" => false, "publicLinkLimit" => Value::Null,
+            "publicLink" => g.link.clone().map_or(Value::Null, Value::from), "feedbackEnabled" => true,
             "iosBuildsAvailableForAppleSiliconMac" => false, "iosBuildsAvailableForAppleVision" => false,
         },
         "links" => links(&format!("/v1/betaGroups/{}", g.id)),
@@ -567,7 +604,7 @@ fn build_json(s: &State, b: &Build, include: &[&str], inc: &mut Vec<Value>) -> V
                     ident("buildBetaDetails", &b.id),
                     vec![obj! {
                         "type" => "buildBetaDetails", "id" => b.id.clone(),
-                        "attributes" => obj! { "autoNotifyEnabled" => false, "internalBuildState" => b.internal.clone(), "externalBuildState" => "READY_FOR_BETA_SUBMISSION" },
+                        "attributes" => obj! { "autoNotifyEnabled" => false, "internalBuildState" => b.internal.clone(), "externalBuildState" => b.external.clone() },
                     }],
                 ),
             };
@@ -790,9 +827,44 @@ fn update_build(s: &mut State, id: &str, req: &Request, q: &[(String, String)]) 
     if b.internal == "MISSING_EXPORT_COMPLIANCE" && b.nonexempt.is_some() {
         b.internal = after;
     }
+    if b.external == "MISSING_EXPORT_COMPLIANCE" && b.nonexempt.is_some() && b.internal != "MISSING_EXPORT_COMPLIANCE" {
+        b.external = "READY_FOR_BETA_SUBMISSION".into();
+    }
     let b = b.clone();
     let mut inc = Vec::new();
     Ok(reply(200, &obj! { "data" => build_json(s, &b, &[], &mut inc) }))
+}
+
+/// 交外部测试的审核（BetaAppReviewSubmissionCreateRequest：只有 relationships.build）
+fn submit_review(s: &mut State, req: &Request, q: &[(String, String)]) -> Out {
+    let d = body(req, q)?;
+    only(&d, &["type", "relationships"], "data")?;
+    if d.path(&["type"]).as_str() != Some("betaAppReviewSubmissions") {
+        return bad(409, "ENTITY_ERROR", "type 要是 betaAppReviewSubmissions");
+    }
+    let rels = d.path(&["relationships"]);
+    only(rels, &["build"], "relationships")?;
+    only(rels.path(&["build"]), &["data"], "relationships.build")?;
+    let bid = linkage(rels.path(&["build", "data"]), "builds", "构建")?;
+    let review = s.review;
+    let Some(b) = s.builds.iter_mut().find(|b| b.id == bid && b.hidden == 0) else {
+        return bad(409, "ENTITY_ERROR.RELATIONSHIP.INVALID", format!("没有构建 {bid}"));
+    };
+    if b.external != "READY_FOR_BETA_SUBMISSION" {
+        return refuse(409, "STATE_ERROR", format!("构建 {bid} 现在交不了外部测试的审核（{}）", b.external));
+    }
+    if review == Review::Unfilled {
+        return refuse(409, "ENTITY_ERROR.RELATIONSHIP.REQUIRED", "外部测试的信息没填：Beta 版 App 说明、反馈邮箱、联系人");
+    }
+    b.external = "WAITING_FOR_BETA_REVIEW".into();
+    let sid = format!("sub-{bid}");
+    let attrs = obj! { "betaReviewState" => "WAITING_FOR_REVIEW", "submittedDate" => "2026-12-03T08:00:00-08:00" };
+    let rel = obj! { "build" => obj! { "data" => ident("builds", &bid) } };
+    let data = obj! {
+        "type" => "betaAppReviewSubmissions", "id" => sid.clone(), "attributes" => attrs, "relationships" => rel,
+        "links" => links(&format!("/v1/betaAppReviewSubmissions/{sid}")),
+    };
+    Ok(reply(201, &obj! { "data" => data }))
 }
 
 fn add_to_group(s: &mut State, id: &str, req: &Request, q: &[(String, String)]) -> Out {
@@ -808,6 +880,15 @@ fn add_to_group(s: &mut State, id: &str, req: &Request, q: &[(String, String)]) 
     }
     let Some(g) = s.groups.iter_mut().find(|g| g.id == id) else { return bad(404, "NOT_FOUND", format!("没有测试组 {id}")) };
     for bid in ids {
+        // 外部测试组：答了出口合规的才加得进去；审过了的加进去就是在测试了
+        if let Some(b) = s.builds.iter_mut().find(|b| b.id == bid).filter(|_| !g.internal) {
+            if matches!(b.external.as_str(), "PROCESSING" | "MISSING_EXPORT_COMPLIANCE" | "PROCESSING_EXCEPTION") {
+                return refuse(409, "STATE_ERROR", format!("构建 {bid} 现在加不进外部测试组（{}）", b.external));
+            }
+            if b.external == "BETA_APPROVED" {
+                b.external = "IN_BETA_TESTING".into();
+            }
+        }
         if !g.builds.contains(&bid) {
             g.builds.push(bid);
         }

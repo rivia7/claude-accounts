@@ -19,11 +19,14 @@
 //!   以内过期：每个请求现签一个（等处理完要等半个小时）
 //! - testflight-key：查过以后写进目录（建成 700）：`AuthKey.p8`、`key-id`、`issuer-id`（都是 600）。ios/testflight.sh --asc 目录 把它们交给
 //!   xcodebuild（`-authenticationKeyPath` 那三个参数）：签名、上传用 API 密钥，不靠 Xcode 里登录着的账号
-//! - testflight-status：只读、只发 GET：App、最近几个构建（处理到哪、内部测试的状态、出口合规、测试内容）、加密说明、测试组
+//! - testflight-status：只读、只发 GET：App、最近几个构建（处理到哪、内部和外部测试的状态、出口合规、测试内容）、加密说明、测试组
+//!   （外部的写出公开链接）
 //! - testflight-finish：等这个构建处理完（还没出现、PROCESSING 的接着等；FAILED、INVALID 停下）；「测试内容」（What to Test）写成
 //!   iOS App 最新的那条「更新了什么」（[`release_note`]：标题，空一行，一点一行；写在 App 的主语言下）；回答出口合规（[`compliance`]）；
-//!   不自动拿新构建的内部测试组把它加进去；最后内部测试的状态是 READY_FOR_BETA_TESTING / IN_BETA_TESTING 才说可以装了。
-//!   做过的再跑一遍不重复做
+//!   不自动拿新构建的内部测试组把它加进去；内部测试的状态是 READY_FOR_BETA_TESTING / IN_BETA_TESTING 才说可以装了。外部测试组
+//!   （公开链接进来的测试者在里面；2026-12-03 维护者要的）：交苹果的 Beta 审核（构建的外部测试的状态是 READY_FOR_BETA_SUBMISSION 时；
+//!   先交再加进组），把构建加进去，审核最多等 SETTLE：过了说外部测试组也可以装了，还在审说等审核（退出码还是 0：内部已经能装了，
+//!   过一会儿再跑同一条命令看），没过、交不了（外部测试的信息没填）退出码 1。没有外部测试组的不交审核。做过的再跑一遍不重复做
 //!
 //! 出口合规照维护者定的答（2026-12-03）：「代替在 Apple 操作系统中使用或访问加密，或与这些操作同时使用的标准加密算法」、不在法国
 //! 分发（App 自己拿标准算法做了端到端加密）。App Store Connect 把网页上这样答的记成 usesNonExemptEncryption false（只用标准算法、
@@ -543,6 +546,8 @@ struct Build {
     expired: bool,
     /// buildBetaDetail 的 internalBuildState（内部测试的状态）
     internal: String,
+    /// buildBetaDetail 的 externalBuildState（外部测试的状态：要先交苹果的 Beta 审核）
+    external: String,
     /// 连着的加密说明（带过来的那一份；没带过来的只有编号）
     decl: Option<Dict>,
     /// 在哪几个测试组里
@@ -593,7 +598,8 @@ fn builds_of(d: &V) -> Vec<Build> {
                 nonexempt: attr(b, "usesNonExemptEncryption"),
                 uploaded: attr_str(b, "uploadedDate"),
                 expired: attr(b, "expired").truthy(),
-                internal: detail.map(|x| attr_str(&x, "internalBuildState")).unwrap_or_default(),
+                internal: detail.as_ref().map(|x| attr_str(x, "internalBuildState")).unwrap_or_default(),
+                external: detail.as_ref().map(|x| attr_str(x, "externalBuildState")).unwrap_or_default(),
                 decl,
                 groups: rel_ids(b, "betaGroups"),
                 notes,
@@ -849,9 +855,20 @@ fn compliance(api: &Api, app: &App, b: &Build) -> R<()> {
     Ok(())
 }
 
+/// 测试组的请求
+fn groups_at(app: &App) -> String {
+    format!("/v1/apps/{}/betaGroups?{}", app.id, query(&[("limit", "200")]))
+}
+
+/// 把构建加进一个测试组
+fn add_to_group(api: &Api, gid: &str, build: &str) -> R<()> {
+    let body = V::Dict(dict! { "data" => list![dict! { "type" => "builds", "id" => build }] });
+    api.send("POST", &format!("/v1/betaGroups/{gid}/relationships/builds"), &body)?;
+    Ok(())
+}
+
 /// 不自动拿新构建的内部测试组：把它加进去。给出有这个构建的内部测试组有几个
-fn internal_groups(api: &Api, app: &App, b: &Build) -> R<usize> {
-    let groups = data_of(&api.get(&format!("/v1/apps/{}/betaGroups?{}", app.id, query(&[("limit", "200")])))?);
+fn internal_groups(api: &Api, groups: &[Dict], b: &Build) -> R<usize> {
     let internal: Vec<&Dict> = groups.iter().filter(|g| attr(g, "isInternalGroup").truthy()).collect();
     if internal.is_empty() {
         say("没有内部测试组：在 App Store Connect 的 TestFlight 里建一个、把自己加进去才装得了");
@@ -864,18 +881,103 @@ fn internal_groups(api: &Api, app: &App, b: &Build) -> R<usize> {
         } else if b.groups.contains(&gid) {
             say(format!("已经在内部测试组「{name}」里"));
         } else {
-            let body = V::Dict(dict! { "data" => list![dict! { "type" => "builds", "id" => b.id.as_str() }] });
-            api.send("POST", &format!("/v1/betaGroups/{gid}/relationships/builds"), &body)?;
+            add_to_group(api, &gid, &b.id)?;
             say(format!("加进了内部测试组「{name}」"));
         }
     }
     Ok(n)
 }
 
+/// 外部测试的审核过了：外部测试组里的测试者装得到
+fn approved(state: &str) -> bool {
+    matches!(state, "BETA_APPROVED" | "IN_BETA_TESTING" | "READY_FOR_BETA_TESTING")
+}
+
+/// 外部测试的审核交了、还没审完
+fn in_review(state: &str) -> bool {
+    matches!(state, "WAITING_FOR_BETA_REVIEW" | "IN_BETA_REVIEW")
+}
+
+/// 外部测试走不下去的状态，说给人听
+fn external_trouble(version: &str, state: &str) -> String {
+    match state {
+        "BETA_REJECTED" => {
+            "外部测试的审核没过（BETA_REJECTED）：在 App Store Connect 的网页上看苹果说的原因，改好了传新的构建".into()
+        }
+        "IN_EXPORT_COMPLIANCE_REVIEW" => {
+            "苹果在审这个构建的出口合规（IN_EXPORT_COMPLIANCE_REVIEW）：审完才能交外部测试的审核".into()
+        }
+        "EXPIRED" => format!("构建 {version} 已经过期了"),
+        "" => format!("构建 {version} 没有外部测试的状态：在 App Store Connect 的网页上看一眼"),
+        other => format!("构建 {version} 的外部测试的状态是 {other}：在 App Store Connect 的网页上看一眼"),
+    }
+}
+
+/// 重新查一遍这个构建
+fn fresh(api: &Api, app: &App, version: &str) -> R<Build> {
+    match build_of(api, app, version)? {
+        Some(b) => Ok(b),
+        None => die(format!("构建 {version} 不见了")),
+    }
+}
+
+/// 外部测试组（公开链接进来的测试者在里面）：交苹果的 Beta 审核，把构建加进去，审核最多等到 deadline（见开头的说明）。
+/// 给出最后说给人听的那一行；没有外部测试组的是 None
+fn external_groups(api: &Api, app: &App, groups: &[Dict], mut b: Build, deadline: f64, every: f64) -> R<Option<String>> {
+    let outside: Vec<&Dict> = groups.iter().filter(|g| !attr(g, "isInternalGroup").truthy()).collect();
+    if outside.is_empty() {
+        say("没有外部测试组：不交外部测试的审核");
+        return Ok(None);
+    }
+    let names: String = outside.iter().map(|g| format!("「{}」", attr_str(g, "name"))).collect();
+    // 刚答了出口合规的，外部测试的状态可能还没跟上
+    while matches!(b.external.as_str(), "PROCESSING" | "MISSING_EXPORT_COMPLIANCE") {
+        if time() + every > deadline {
+            return die(format!("构建 {} 的外部测试的状态还是 {}：在 App Store Connect 的网页上看一眼", b.version, b.external));
+        }
+        signal::sleep(every)?;
+        b = fresh(api, app, &b.version)?;
+    }
+    match b.external.as_str() {
+        "READY_FOR_BETA_SUBMISSION" => {
+            let build = dict! { "data" => dict! { "type" => "builds", "id" => b.id.as_str() } };
+            let data = dict! { "type" => "betaAppReviewSubmissions", "relationships" => dict! { "build" => build } };
+            api.send("POST", "/v1/betaAppReviewSubmissions", &doc(data))?;
+            say("交了外部测试的审核（Beta App Review）");
+        }
+        s if in_review(s) => say(format!("外部测试的审核已经交了（{s}）")),
+        s if approved(s) => say(format!("外部测试的审核已经过了（{s}）")),
+        s => return die(external_trouble(&b.version, s)),
+    }
+    for g in outside {
+        let (gid, name) = (id_of(g), attr_str(g, "name"));
+        if b.groups.contains(&gid) {
+            say(format!("已经在外部测试组「{name}」里"));
+        } else {
+            add_to_group(api, &gid, &b.id)?;
+            say(format!("加进了外部测试组「{name}」"));
+        }
+    }
+    loop {
+        let now = fresh(api, app, &b.version)?;
+        match now.external.as_str() {
+            s if approved(s) => return Ok(Some(format!("外部测试组{names}也可以装了（外部测试的状态 {s}）"))),
+            s if in_review(s) && time() + every > deadline => {
+                return Ok(Some(format!(
+                    "外部测试组{names}等苹果审核（{s}）：审过了，用公开链接的人才装得到；过一会儿再跑同一条命令看"
+                )));
+            }
+            s if in_review(s) => {}
+            s => return die(external_trouble(&now.version, s)),
+        }
+        signal::sleep(every)?;
+    }
+}
+
 /// 等内部测试的状态变成可以测：缺出口合规的、还在处理的接着等到 deadline
 fn ready(api: &Api, app: &App, version: &str, started: f64, deadline: f64, every: f64) -> R<Build> {
     loop {
-        let Some(b) = build_of(api, app, version)? else { return die(format!("构建 {version} 不见了")) };
+        let b = fresh(api, app, version)?;
         let waiting = match b.internal.as_str() {
             "READY_FOR_BETA_TESTING" | "IN_BETA_TESTING" => return Ok(b),
             "MISSING_EXPORT_COMPLIANCE" => {
@@ -910,24 +1012,28 @@ pub fn cmd_testflight_finish(args: &[String]) -> R<()> {
         None => say("没给 --notes：「测试内容」不动"),
     }
     compliance(&api, &app, &b)?;
-    let groups = internal_groups(&api, &app, &b)?;
+    let groups = data_of(&api.get(&groups_at(&app))?);
+    let inside = internal_groups(&api, &groups, &b)?;
     let b = ready(&api, &app, version, started, (started + wait).max(time() + SETTLE.min(wait)), every)?;
-    if groups == 0 {
+    if inside == 0 {
         out!(
             "构建 {}（{}）准备好了（内部测试的状态 {}），可是没有内部测试组：在 App Store Connect 的 TestFlight 里建一个、把自己加进去才装得了",
             b.version,
             b.marketing,
             b.internal
         );
-        return Ok(());
+    } else {
+        out!(
+            "可以装了：{} 的构建 {}（{}），内部测试的状态 {}；在 iPhone 的 TestFlight 里更新",
+            app.name,
+            b.version,
+            b.marketing,
+            b.internal
+        );
     }
-    out!(
-        "可以装了：{} 的构建 {}（{}），内部测试的状态 {}；在 iPhone 的 TestFlight 里更新",
-        app.name,
-        b.version,
-        b.marketing,
-        b.internal
-    );
+    if let Some(line) = external_groups(&api, &app, &groups, b, time() + SETTLE.min(wait), every)? {
+        out!("{line}");
+    }
     Ok(())
 }
 
@@ -941,6 +1047,18 @@ fn headline(t: &str) -> String {
     s
 }
 
+/// 外部测试组的公开链接：开着的写出链接（限了人数的写上限）
+fn public_link(g: &Dict) -> String {
+    if !attr(g, "publicLinkEnabled").truthy() {
+        return "，公开链接关着".into();
+    }
+    let most = match attr(g, "publicLinkLimit").as_int() {
+        Some(n) if attr(g, "publicLinkLimitEnabled").truthy() => format!("（最多 {n} 人）"),
+        _ => String::new(),
+    };
+    format!("，公开链接 {}{most}", attr_str(g, "publicLink"))
+}
+
 /// testflight-status：见开头的说明
 pub fn cmd_testflight_status(args: &[String]) -> R<()> {
     let o = options(args, &["env", "bundle", "limit"], USAGE_STATUS)?;
@@ -948,6 +1066,10 @@ pub fn cmd_testflight_status(args: &[String]) -> R<()> {
     let api = Api::new(&o)?;
     let app = app_of(&api, o.get("bundle").map_or(TOPIC, String::as_str))?;
     out!("App：{}（{}，编号 {}，主语言 {}）", app.name, app.bundle, app.id, app.locale);
+    // 测试组先拿（构建那一行写进了哪几个外部测试组）；拿不到的照样列构建，最后说查不了
+    let gat = groups_at(&app);
+    let gr = api.call("GET", &gat, None)?;
+    let groups = if gr.code == 200 { data_of(&gr.doc) } else { Vec::new() };
     let list = builds_of(&api.get(&builds_at(&app, None, limit))?);
     out!("最近的 {} 个构建，新的在前（出口合规那一项是 usesNonExemptEncryption）：", list.len());
     for b in &list {
@@ -955,9 +1077,16 @@ pub fn cmd_testflight_status(args: &[String]) -> R<()> {
         let pick = b.notes.iter().filter(|(_, _, t)| !t.trim().is_empty()).min_by_key(|(_, l, _)| *l != app.locale);
         let notes = pick.map_or("测试内容没有".to_string(), |(_, _, t)| format!("测试内容「{}」", headline(t)));
         let internal = if b.internal.is_empty() { "—" } else { b.internal.as_str() };
+        let outside: Vec<String> = groups
+            .iter()
+            .filter(|g| !attr(g, "isInternalGroup").truthy() && b.groups.contains(&id_of(g)))
+            .map(|g| format!("「{}」", attr_str(g, "name")))
+            .collect();
+        let inside = if outside.is_empty() { String::new() } else { format!("（在{}里）", outside.concat()) };
+        let external = if b.external.is_empty() { "—" } else { b.external.as_str() };
         let expired = if b.expired { "，已过期" } else { "" };
         out!(
-            "  {}（{}）{}，内部测试 {}，出口合规 {}{decl}，{notes}，{} 传的{expired}",
+            "  {}（{}）{}，内部测试 {}，外部测试 {external}{inside}，出口合规 {}{decl}，{notes}，{} 传的{expired}",
             b.version,
             b.marketing,
             b.processing,
@@ -992,12 +1121,17 @@ pub fn cmd_testflight_status(args: &[String]) -> R<()> {
             attr_str(d, "createdDate")
         );
     }
-    let groups = data_of(&api.get(&format!("/v1/apps/{}/betaGroups?{}", app.id, query(&[("limit", "200")])))?);
-    out!("测试组：{}", if groups.is_empty() { "没有" } else { "" });
+    match gr.code {
+        200 => out!("测试组：{}", if groups.is_empty() { "没有" } else { "" }),
+        _ => out!("测试组：查不了（{}）", trouble("GET", &gat, &gr)),
+    }
     for g in &groups {
-        let kind = if attr(g, "isInternalGroup").truthy() { "内部" } else { "外部" };
-        let all = if attr(g, "hasAccessToAllBuilds").truthy() { "，自动拿到新构建" } else { "" };
-        out!("  {kind}「{}」{all}", attr_str(g, "name"));
+        let (kind, more) = match attr(g, "isInternalGroup").truthy() {
+            true if attr(g, "hasAccessToAllBuilds").truthy() => ("内部", "，自动拿到新构建".to_string()),
+            true => ("内部", String::new()),
+            false => ("外部", public_link(g)),
+        };
+        out!("  {kind}「{}」{more}", attr_str(g, "name"));
     }
     Ok(())
 }

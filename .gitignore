@@ -9,4 +9,3 @@ ios/build/
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 /.env
-*.p8

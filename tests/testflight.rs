@@ -4,7 +4,7 @@
 //! 的几种、处理没成和等不到、「测试内容」改和不改、只读的 testflight-status、密钥不对和连不上、命令行。令牌、私钥不进 curl 的命令行和
 //! 环境变量（PATH 上放一个记下参数和环境的 curl）。不联网。
 
-use kit::ascfake::{self, Build, Decl, FakeAsc, Group, Keys, Loc, State};
+use kit::ascfake::{self, Build, Decl, FakeAsc, Group, Keys, Loc, Review, State};
 use kit::harness::{self, Ctx, Module, Need};
 use kit::proc::{self, Cmd};
 use kit::{apnsfake, case, crypto, fsx};
@@ -27,6 +27,7 @@ pub const MODULE: Module = Module {
         case!(status_is_read_only).needs(NEEDS),
         case!(key_and_connection_errors).needs(NEEDS),
         case!(internal_groups).needs(NEEDS),
+        case!(external_review).needs(NEEDS),
         case!(arguments),
     ],
 };
@@ -38,6 +39,16 @@ const BUNDLE: &str = "com.cca.remote";
 /// 新传的构建、之前答过出口合规的构建
 const NEW: &str = "20261203.1";
 const OLD: &str = "20261201.1";
+/// 外部测试组的公开链接
+const LINK: &str = "https://testflight.apple.com/join/AbCd1234";
+/// 答完出口合规以后加进测试组的那几个请求：不自动拿新构建的内部测试组、交外部测试的审核、外部测试组
+const GROUPED: [&str; 3] = [
+    "POST /v1/betaGroups/g-int/relationships/builds",
+    "POST /v1/betaAppReviewSubmissions",
+    "POST /v1/betaGroups/g-ext/relationships/builds",
+];
+/// 外部测试的审核过了以后最后那一行
+const EXTERNAL_OK: &str = "外部测试组「外部」也可以装了（外部测试的状态 IN_BETA_TESTING）";
 
 /// 「更新了什么」的样子（ios/App/Model/WhatsNew.swift）：标题、一点里有 Swift 的转义
 const NOTES: &str = r#"import Foundation
@@ -152,7 +163,7 @@ fn clean(fx: &Fx) {
 
 /// 一个 App（主语言 zh-Hans）、一份加密说明（只在状态里列出来）、一个在网页上照定下来的答过出口合规的旧构建（usesNonExemptEncryption
 /// false、不连加密说明：2026-12-03 实测网页上答过的都是这样）、一个新传的构建（被问 hidden 次构建
-/// 列表以后出现，再问 processing 次处理完）、三个测试组（内部的、自动拿到新构建的内部的、外部的）
+/// 列表以后出现，再问 processing 次处理完）、三个测试组（内部的、自动拿到新构建的内部的、开着公开链接的外部的；旧构建在内部的、外部的里，外部测试审过了）
 fn store(hidden: u32, processing: u32) -> State {
     let mut s = State::new(BUNDLE, "cca", "zh-Hans");
     s.decls = vec![Decl::standard("d1")];
@@ -161,9 +172,23 @@ fn store(hidden: u32, processing: u32) -> State {
         Build::new_upload("b2", NEW, "2026-12-03T08:00:00-08:00", hidden, processing, "VALID"),
     ];
     s.groups = vec![
-        Group { id: "g-int".into(), name: "自己人".into(), internal: true, all_builds: false, builds: vec!["b1".into()] },
-        Group { id: "g-all".into(), name: "全部构建".into(), internal: true, all_builds: true, builds: Vec::new() },
-        Group { id: "g-ext".into(), name: "外部".into(), internal: false, all_builds: false, builds: Vec::new() },
+        Group {
+            id: "g-int".into(),
+            name: "自己人".into(),
+            internal: true,
+            all_builds: false,
+            builds: vec!["b1".into()],
+            link: None,
+        },
+        Group { id: "g-all".into(), name: "全部构建".into(), internal: true, all_builds: true, builds: Vec::new(), link: None },
+        Group {
+            id: "g-ext".into(),
+            name: "外部".into(),
+            internal: false,
+            all_builds: false,
+            builds: vec!["b1".into()],
+            link: Some(LINK.into()),
+        },
     ];
     s
 }
@@ -277,7 +302,7 @@ fn key_from_env(t: &mut Ctx) {
 }
 
 /// 传上去以后的整条：等它出现、处理完，写测试内容，照定下来的答出口合规，加进不自动拿新构建的内部测试组，
-/// 最后说可以装了；外部测试组、旧构建不动。再跑一遍什么都不改
+/// 交外部测试的审核、加进外部测试组，最后说内部、外部都可以装了；旧构建不动。再跑一遍什么都不改
 fn the_whole_flow(t: &mut Ctx) {
     let fx = fx(t, store(1, 2));
     let notes = fx.dir.join("WhatsNew.swift");
@@ -287,7 +312,7 @@ fn the_whole_flow(t: &mut Ctx) {
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         out,
-        format!("可以装了：cca 的构建 {NEW}（1.0），内部测试的状态 READY_FOR_BETA_TESTING；在 iPhone 的 TestFlight 里更新\n")
+        format!("可以装了：cca 的构建 {NEW}（1.0），内部测试的状态 READY_FOR_BETA_TESTING；在 iPhone 的 TestFlight 里更新\n{EXTERNAL_OK}\n")
     );
     said(
         &err,
@@ -299,24 +324,37 @@ fn the_whole_flow(t: &mut Ctx) {
             ANSWERED,
             "加进了内部测试组「自己人」",
             "内部测试组「全部构建」自动拿到新构建",
+            "交了外部测试的审核（Beta App Review）",
+            "加进了外部测试组「外部」",
         ],
     );
     {
         let s = fx.asc.state();
         let b = s.build("b2");
-        assert_eq!((b.nonexempt, b.decl.as_deref(), b.internal.as_str()), (Some(false), None, "READY_FOR_BETA_TESTING"));
+        let states = (b.internal.as_str(), b.external.as_str());
+        assert_eq!((b.nonexempt, b.decl.as_deref(), states), (Some(false), None, ("READY_FOR_BETA_TESTING", "IN_BETA_TESTING")));
         assert_eq!(b.locs, [Loc { id: "loc-1".into(), locale: "zh-Hans".into(), whats_new: Some(WHATS_NEW.into()) }]);
         assert_eq!(s.group("g-int").builds, ["b1", "b2"]);
-        assert!(s.group("g-all").builds.is_empty() && s.group("g-ext").builds.is_empty());
+        assert!(s.group("g-all").builds.is_empty());
+        assert_eq!(s.group("g-ext").builds, ["b1", "b2"]);
         assert!(s.build("b1").locs.is_empty());
     }
-    let writes = ["POST /v1/betaBuildLocalizations", "PATCH /v1/builds/b2", "POST /v1/betaGroups/g-int/relationships/builds"];
+    let writes = [&["POST /v1/betaBuildLocalizations", "PATCH /v1/builds/b2"][..], &GROUPED[..]].concat();
     assert_eq!(fx.asc.writes(), writes);
     clean(&fx);
 
     let (code, again, err) = finish(&fx, &["--notes", &notes]);
     assert_eq!((code, again), (0, out), "{err}");
-    said(&err, &["已经是这一条了", "出口合规已经答过（usesNonExemptEncryption false）", "已经在内部测试组「自己人」里"]);
+    said(
+        &err,
+        &[
+            "已经是这一条了",
+            "出口合规已经答过（usesNonExemptEncryption false）",
+            "已经在内部测试组「自己人」里",
+            "外部测试的审核已经过了（IN_BETA_TESTING）",
+            "已经在外部测试组「外部」里",
+        ],
+    );
     assert!(!err.contains("和定下来的不一样"), "{err}");
     assert_eq!(fx.asc.writes(), writes, "再跑一遍又改了东西");
     clean(&fx);
@@ -342,7 +380,7 @@ fn compliance_choices(t: &mut Ctx) {
             said(&err, &[ANSWERED]);
             let b = fx.asc.state().build("b2").clone();
             assert_eq!((b.nonexempt, b.decl, b.internal.as_str()), (Some(false), None, "READY_FOR_BETA_TESTING"));
-            assert_eq!(fx.asc.writes(), ["PATCH /v1/builds/b2", "POST /v1/betaGroups/g-int/relationships/builds"]);
+            assert_eq!(fx.asc.writes(), [&["PATCH /v1/builds/b2"][..], &GROUPED[..]].concat());
             clean(&fx);
         });
     }
@@ -384,7 +422,7 @@ fn compliance_choices(t: &mut Ctx) {
             assert_eq!(code, 0, "{err}");
             said(&err, &[&format!("出口合规已经答过（usesNonExemptEncryption {value}）")]);
             assert_eq!(err.contains("和定下来的不一样") && err.contains("ITSAppUsesNonExemptEncryption"), warns, "{err}");
-            assert_eq!(fx.asc.writes(), ["POST /v1/betaGroups/g-int/relationships/builds"]);
+            assert_eq!(fx.asc.writes(), GROUPED);
             clean(&fx);
         });
     }
@@ -522,7 +560,8 @@ fn what_to_test_kept_or_replaced(t: &mut Ctx) {
     });
 }
 
-/// testflight-status：只发 GET；App、构建（新的在前，--limit 个）、加密说明、测试组都列出来；没有这个 App 的说清楚
+/// testflight-status：只发 GET；App、构建（新的在前，--limit 个；内部、外部测试的状态）、加密说明、测试组（外部的写出公开链接）都列出来；
+/// 没有这个 App 的说清楚
 fn status_is_read_only(t: &mut Ctx) {
     let mut s = store(0, 0);
     let loc = |id: &str, locale: &str, text: &str| Loc { id: id.into(), locale: locale.into(), whats_new: Some(text.into()) };
@@ -533,17 +572,21 @@ fn status_is_read_only(t: &mut Ctx) {
     let want = [
         "App：cca（com.cca.remote，编号 1234567890，主语言 zh-Hans）",
         "最近的 2 个构建，新的在前（出口合规那一项是 usesNonExemptEncryption）：",
-        &format!("  {NEW}（1.0）VALID，内部测试 MISSING_EXPORT_COMPLIANCE，出口合规 没答，测试内容没有，2026-12-03T08:00:00-08:00 传的"),
-        &format!("  {OLD}（1.0）VALID，内部测试 IN_BETA_TESTING，出口合规 false，测试内容「3.9.3：时区跟着出口」，2026-12-01T08:00:00-08:00 传的"),
+        &format!("  {NEW}（1.0）VALID，内部测试 MISSING_EXPORT_COMPLIANCE，外部测试 MISSING_EXPORT_COMPLIANCE，出口合规 没答，测试内容没有，2026-12-03T08:00:00-08:00 传的"),
+        &format!("  {OLD}（1.0）VALID，内部测试 IN_BETA_TESTING，外部测试 IN_BETA_TESTING（在「外部」里），出口合规 false，测试内容「3.9.3：时区跟着出口」，2026-12-01T08:00:00-08:00 传的"),
         "加密说明：",
         "  d1 APPROVED：专有算法 否，标准算法 是，在法国 否，豁免 否，代码 code-d1，2026-11-20T08:00:00.000+00:00 建的",
         "测试组：",
         "  内部「自己人」",
         "  内部「全部构建」，自动拿到新构建",
-        "  外部「外部」",
+        &format!("  外部「外部」，公开链接 {LINK}"),
     ]
     .join("\n");
     assert_eq!(out, format!("{want}\n"));
+    fx.asc.state().groups[2].link = None;
+    let (code, out, err) = run(&fx, "testflight-status", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.ends_with("  外部「外部」，公开链接关着\n"), "{out}");
     let (code, out, err) = run(&fx, "testflight-status", &["--limit", "1"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains(&format!("最近的 1 个构建")) && out.contains(NEW) && !out.contains(OLD), "{out}");
@@ -593,7 +636,7 @@ fn key_and_connection_errors(t: &mut Ctx) {
     }
 }
 
-/// 内部测试组：只有外部的不说可以装了（说去建一个），只有自动拿到新构建的不用加
+/// 测试组：只有外部的不说内部可以装了（说去建一个），外部的照样交审核、加进去；只有自动拿到新构建的内部的不用加，不交外部测试的审核
 fn internal_groups(t: &mut Ctx) {
     t.sub("只有外部的", |t| {
         let mut s = store(0, 0);
@@ -603,11 +646,11 @@ fn internal_groups(t: &mut Ctx) {
         assert_eq!(code, 0, "{err}");
         assert_eq!(
             out,
-            format!("构建 {NEW}（1.0）准备好了（内部测试的状态 READY_FOR_BETA_TESTING），可是没有内部测试组：在 App Store Connect 的 TestFlight 里建一个、把自己加进去才装得了\n")
+            format!("构建 {NEW}（1.0）准备好了（内部测试的状态 READY_FOR_BETA_TESTING），可是没有内部测试组：在 App Store Connect 的 TestFlight 里建一个、把自己加进去才装得了\n{EXTERNAL_OK}\n")
         );
         said(&err, &["没有内部测试组"]);
-        assert_eq!(fx.asc.writes(), ["PATCH /v1/builds/b2"]);
-        assert!(fx.asc.state().group("g-ext").builds.is_empty());
+        assert_eq!(fx.asc.writes(), ["PATCH /v1/builds/b2", GROUPED[1], GROUPED[2]]);
+        assert_eq!(fx.asc.state().group("g-ext").builds, ["b1", "b2"]);
         clean(&fx);
     });
     t.sub("只有自动拿到新构建的", |t| {
@@ -616,8 +659,68 @@ fn internal_groups(t: &mut Ctx) {
         let fx = fx(t, s);
         let (code, out, err) = finish(&fx, &[]);
         assert_eq!(code, 0, "{err}");
-        assert!(out.starts_with("可以装了："), "{out}");
+        assert!(out.starts_with("可以装了：") && out.lines().count() == 1, "{out}");
+        said(&err, &["没有外部测试组：不交外部测试的审核"]);
         assert_eq!(fx.asc.writes(), ["PATCH /v1/builds/b2"]);
+        clean(&fx);
+    });
+}
+
+/// 外部测试的审核：还在审的等到 --wait 说等审核（退出码 0；再跑不重交，审过了说可以装了）；没过的、外部测试的信息没填的退出码 1
+/// （内部那一行照样说了）；没有外部测试组的不交；已经审过、已经在组里的什么都不改
+fn external_review(t: &mut Ctx) {
+    let wait = ["--build", NEW, "--every", "0.1", "--wait", "1"];
+    let pending =
+        "外部测试组「外部」等苹果审核（WAITING_FOR_BETA_REVIEW）：审过了，用公开链接的人才装得到；过一会儿再跑同一条命令看";
+    t.sub("等审核", |t| {
+        let mut s = store(0, 0);
+        s.review = Review::Hold;
+        let fx = fx(t, s);
+        let (code, out, err) = run(&fx, "testflight-finish", &wait);
+        assert_eq!((code, out.lines().nth(1)), (0, Some(pending)), "{err}");
+        said(&err, &["交了外部测试的审核（Beta App Review）", "加进了外部测试组「外部」"]);
+        let (code, out, err) = run(&fx, "testflight-finish", &wait);
+        assert_eq!((code, out.lines().nth(1)), (0, Some(pending)), "{err}");
+        said(&err, &["外部测试的审核已经交了（WAITING_FOR_BETA_REVIEW）", "已经在外部测试组「外部」里"]);
+        fx.asc.state().review = Review::Pass;
+        let (code, out, err) = run(&fx, "testflight-finish", &wait);
+        assert_eq!((code, out.lines().nth(1)), (0, Some(EXTERNAL_OK)), "{err}");
+        said(&err, &["外部测试的审核已经过了（IN_BETA_TESTING）"]);
+        assert_eq!(fx.asc.writes(), [&["PATCH /v1/builds/b2"][..], &GROUPED[..]].concat(), "再跑一遍又交了一次");
+        clean(&fx);
+    });
+    let stops: [(&str, Review, &str); 2] = [
+        ("没过", Review::Reject, "外部测试的审核没过（BETA_REJECTED）"),
+        ("外部测试的信息没填", Review::Unfilled, "App Store Connect 回了 409（POST /v1/betaAppReviewSubmissions）"),
+    ];
+    for (label, review, why) in stops {
+        t.sub(label, |t| {
+            let mut s = store(0, 0);
+            s.review = review;
+            let fx = fx(t, s);
+            let (code, out, err) = finish(&fx, &[]);
+            assert_eq!(code, 1, "{err}");
+            assert!(out.starts_with("可以装了：") && out.lines().count() == 1, "{out}");
+            said(&err, &[why]);
+            clean(&fx);
+        });
+    }
+    t.sub("没有外部测试组", |t| {
+        let mut s = store(0, 0);
+        s.groups.retain(|g| g.internal);
+        let fx = fx(t, s);
+        let (code, out, err) = finish(&fx, &[]);
+        assert_eq!((code, out.lines().count()), (0, 1), "{err}");
+        said(&err, &["没有外部测试组：不交外部测试的审核"]);
+        assert_eq!(fx.asc.writes(), ["PATCH /v1/builds/b2", GROUPED[0]]);
+        clean(&fx);
+    });
+    t.sub("已经审过、已经在组里", |t| {
+        let fx = fx(t, store(0, 0));
+        let (code, out, err) = run(&fx, "testflight-finish", &["--build", OLD, "--every", "0", "--wait", "30"]);
+        assert_eq!((code, out.lines().nth(1)), (0, Some(EXTERNAL_OK)), "{err}");
+        said(&err, &["外部测试的审核已经过了（IN_BETA_TESTING）", "已经在外部测试组「外部」里"]);
+        assert_eq!(fx.asc.writes(), Vec::<String>::new());
         clean(&fx);
     });
 }
