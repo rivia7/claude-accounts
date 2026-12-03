@@ -22,6 +22,12 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 18, date: "12 月 3 日", title: "Team 不再给的账号能在手机上收起或留着，iPad 分栏能对调两格", points: [
+            .init(symbol: "person.crop.circle.badge.questionmark", text: "Team 不再给电脑上原本就有的账号时，账号页名字下面多一块：点「收起来」或「留着」，由电脑去做；收起来的登录还留着，Team 再给时不用重新登录。"),
+            .init(symbol: "list.number", text: "Team 给的账号照 Team 的列表排在一起，默认的别名照排第几编号，加、去掉账号后跟着重新编号；总览、账号页照电脑上的先后。"),
+            .init(symbol: "rectangle.split.2x1", text: "iPad 分栏里按住一格的标题拖到另一格上，两格对调；每一格的菜单里也能往前、往后挪一格。"),
+            .init(symbol: "desktopcomputer", text: "前两样要电脑上的 cca 更新到 3.9.6，收起来、留着还要那台电脑允许远程管理。"),
+        ], art: "office"),
         ReleaseNote(n: 17, date: "12 月 3 日", title: "远程会话能贴图片、起别名，会话用量能按金额排", points: [
             .init(symbol: "photo.on.rectangle", text: "接着远程会话时能贴图片：剪贴板里是图片时点「粘贴」，或者把图片拖进终端；Claude Code、Codex、Antigravity 都收得到。"),
             .init(symbol: "pencil", text: "长按会话选「重命名…」给它起个别名：电脑、Mac App、手机上都显示这个名字，会话结束后就没了。"),

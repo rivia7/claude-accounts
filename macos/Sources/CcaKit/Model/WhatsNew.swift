@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.6", title: "Team 的账号照它的列表排，不再给的会问你，终端能拖着换位置", points: [
+            .init(symbol: "person.crop.circle.badge.questionmark",
+                  text: "Team 不再给这台 Mac 上原本就有的账号时会问你收起来还是留着：App 在页顶的提示条里问，终端里在同步 Team、选账号时问。收起来的登录还留着。"),
+            .init(symbol: "list.number",
+                  text: "Team 给的账号照 Team 的列表排在一起，默认的别名「Team 的名字-N」照排第几编号，加、去掉账号后面的跟着改；Team 的列表不变时自己调的先后留着。"),
+            .init(symbol: "rectangle.split.3x1",
+                  text: "「远程会话」页顶那一排终端能按住横着拖着换位置，右键「左移」「右移」也行。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上等 App 更新后，账号页也能收起或留着 Team 不再给的账号（要电脑允许远程管理），iPad 分栏里能拖着对调两格。"),
+        ]),
         ReleaseNote(version: "3.9.5", title: "远程会话能贴图片、起别名，会话用量能按金额排", points: [
             .init(symbol: "photo.on.rectangle",
                   text: "远程会话里能贴图片：Mac App 里 ⌘V、右键粘贴或拖进终端，命令行里 Ctrl+V；Claude Code、Codex、Antigravity 都收得到。"),
