@@ -334,6 +334,15 @@ quiet() { # 截图前：关掉动画；状态栏换成演示模式（9:41、信�
 
 shot() { emu exec-out screencap -p >"$OUT/shots/$1.png"; } # shot 名字：截一张，存成 out/shots/名字.png
 
+page() { # page 设备 哪一页 [am start 的参数…]：演示模式里开账号的那几页（TestDriver 的 --es screen accounts|account|…），等它摆好
+	local d=$1 s=$2
+	shift 2
+	app --ez demo true --es screen "$s" "$@"
+	said 'screen ready' 20 >/dev/null || die "${d}：${s} 那一页没摆好"
+	# 推进去的那一页滑进来、总览的插画动起来
+	sleep 1
+}
+
 RUN=0 # app 每开一次加一：App 先说 run 这个数，said 从那一句往后认（不靠清掉 logcat：logcat -c 时不时清不掉）
 
 app() { # app [am start 的参数…]：从头开 App（先停掉），可以带调试版 TestDriver 认的参数（app/src/debug/kotlin/com/cca/remote/
@@ -409,6 +418,17 @@ expect_order() { # expect_order 设备 先后：App 说的（第一台电脑的�
 	[ "$o" = "order $2" ] || die "${1}：拖完的先后不对：${o#order }（应该是 ${2}）"
 }
 
+drag_up() { # drag_up：往上拖 1600 像素，停住一秒再松手（input swipe 松手时手指还在动，列表接着甩一段，停在哪儿每次不一样）。input motionevent 要 Android 11 起
+	local y
+	emu shell input motionevent DOWN 540 1900
+	for y in 1500 1100 700 300; do
+		emu shell input motionevent MOVE 540 "$y"
+	done
+	sleep 1
+	emu shell input motionevent UP 540 300
+	sleep 1
+}
+
 drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说出拖完的先后（TestDriver 的 --ez order true），不对就停
 	local d=$1 o dpi s0 s1 s2
 	app --ez demo true --es screen sorting --ez order true
@@ -443,10 +463,15 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	store_check "$d"
 	app
 	shot "$d-welcome"
-	app --ez demo true
+	app --ez demo true --es screen sessions
 	shot "$d-sessions"
 	app --ez demo true --es screen settings
 	shot "$d-settings"
+	# 账号的几页（演示的数据，照 iPhone 的 ios/test.sh）：总览、总览里第一个账号的那一页、用量统计、折合金额、共享与同步
+	for s in accounts account stats cost sharing; do
+		page "$d" "$s"
+		shot "$d-$s"
+	done
 	app --es screen pair-confirm
 	shot "$d-pair-confirm"
 	# 终端那一页（演示的会话，等演示的输出放完）。api26 是画不了终端的那一句说明：AOSP 的系统镜像带的 WebView（58）没登记成能用的
@@ -464,7 +489,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		app --ez demo true --es screen sorting
 		shot "$d-sorting"
 		# 配对的电脑说 App 有新版本（TestDriver 的 --es update）：会话列表上面的提示条；设置滚到底，「关于」里下载的那一行
-		app --ez demo true --es update 3.10.0
+		app --ez demo true --es screen sessions --es update 3.10.0
 		shot "$d-update"
 		app --ez demo true --es screen settings --es update 3.10.0
 		emu shell input swipe 540 1900 540 300 300
@@ -478,12 +503,61 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-pair-failed"
 		app --es screen licenses
 		shot "$d-licenses"
+		# 账号页往下滚（每周用量、折合金额、网络出口、会话）；折合金额页往下滚（各个账号、无法识别账号）
+		page "$d" account
+		emu shell input swipe 540 1900 540 300 300
+		sleep 1
+		shot "$d-account-more"
+		for _ in 1 2 3 4; do
+			emu shell input swipe 540 1900 540 300 300
+			sleep 1
+		done
+		shot "$d-account-end"
+		page "$d" cost
+		emu shell input swipe 540 1900 540 300 300
+		sleep 1
+		shot "$d-cost-more"
+		for _ in 1 2 3 4 5 6; do
+			emu shell input swipe 540 1900 540 300 300
+			sleep 1
+		done
+		shot "$d-cost-end"
+		# 从头慢慢往上拖两下（停住再松手，每次停在一样的地方）：Claude 那几个账号的行，「工作」下面是用过它的两台设备
+		page "$d" cost
+		for _ in 1 2; do
+			drag_up
+		done
+		shot "$d-cost-rows"
+		# 折合金额页点进去的那一页（滚到「折合金额」）、会话用量（展开一个）；按天看、只看一台设备（工作室的 Mac mini：演示数据的编号在
+		# DemoAccounts）；总览紧凑的样子、ChatGPT 的、Gemini 的；出口有问题的账号（MacBook Air 上的「副号」）、路由器选错了节点的那一个的那一页
+		page "$d" account-cost
+		shot "$d-account-cost"
+		page "$d" cost-sessions
+		shot "$d-cost-sessions"
+		page "$d" cost --ez days true
+		shot "$d-cost-days"
+		page "$d" cost --es scope d:5e1f0a2b3c4d6e7f
+		shot "$d-cost-device"
+		page "$d" accounts --es layout compact
+		shot "$d-accounts-compact"
+		page "$d" accounts --es tool codex
+		shot "$d-accounts-codex"
+		page "$d" accounts --es tool agy
+		shot "$d-accounts-agy"
+		page "$d" account --ei account 5
+		shot "$d-account-exit"
+		page "$d" account --ei account 6
+		shot "$d-account-node"
 		# 深色（Android 10 起系统才有深色模式）
 		emu shell cmd uimode night yes >/dev/null
 		app
 		shot "$d-dark-welcome"
-		app --ez demo true
+		app --ez demo true --es screen sessions
 		shot "$d-dark-sessions"
+		for s in accounts account cost; do
+			page "$d" "$s"
+			shot "$d-dark-$s"
+		done
 		app --ez demo true --es screen settings
 		shot "$d-dark-settings"
 		emu shell cmd uimode night no >/dev/null

@@ -1,6 +1,7 @@
 package com.cca.remote.model
 
 import com.cca.remote.BuildConfig
+import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.PairStep
@@ -40,6 +41,32 @@ enum class Appearance(val key: String, val title: String) {
     }
 }
 
+/**
+ * 底下的几页（iPhone 的 AppTab，和 Mac App 侧栏的先后、叫法一样）：总览（各台电脑上的账号，一个账号一张卡片）、用量统计、折合金额、
+ * 远程会话（可以接入的会话）、共享与同步（这些电脑所在的 Team）。raw 是记在设置里的值（和 iPhone 的一样：总览以前叫「账号」，记的还是 accounts）
+ */
+enum class AppTab(val raw: String, val title: String) {
+    Overview("accounts", "总览"),
+    Stats("stats", "用量统计"),
+    Cost("cost", "折合金额"),
+    Sessions("sessions", "远程会话"),
+    Sharing("sharing", "共享与同步"),
+    ;
+
+    companion object {
+        fun of(raw: String?): AppTab = entries.firstOrNull { it.raw == raw } ?: Overview
+    }
+}
+
+/** 总览、用量统计、折合金额那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath 里的）：一个账号，或者会话用量页 */
+sealed interface PageRoute {
+    /** 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块） */
+    data class Account(val ref: AccountRef, val cost: Boolean = false) : PageRoute
+
+    /** 会话用量页（折合金额页上那一行点进来的） */
+    data object CostSessions : PageRoute
+}
+
 /** 配对的那一页现在到哪了（iPhone 的 PairPhase） */
 sealed interface PairPhase {
     /** 扫码或者粘贴 */
@@ -75,6 +102,8 @@ data class AppState(
     val pairing: PairPhase? = null,
     /** 「排序」：拖动右边的把手调整会话的先后 */
     val sorting: Boolean = false,
+    /** 截图（调试版 TestDriver 的 cost-sessions）：会话用量那一页打开时展开一个（iPhone 的 costSessionsOpenOne） */
+    val costSessionsOpenOne: Boolean = false,
     /** 拖动排过的会话的先后（SessionOrder 的 ids） */
     val order: List<String> = emptyList(),
     val toast: Toast? = null,
@@ -91,6 +120,23 @@ data class AppState(
     val appUpdateSeen: String? = null,
     /** 调试版的 TestDriver 截图用：当成配对的电脑说了有这个新版本 */
     val appUpdateShown: String? = null,
+    /** 底下选着的那一页（记着，下次打开还是它；没选过时打开总览，和 Mac App 一样是首页） */
+    val tab: AppTab = AppTab.Overview,
+    /** 总览、用量统计、折合金额各自推进去的那几页（返回一页去掉最后一个） */
+    val paths: Map<AppTab, List<PageRoute>> = emptyMap(),
+    /** 折合金额按天看（不然按周）：账号页的「折合金额」、折合金额页共用（Mac App 的 costGranularity），记着 */
+    val costDays: Boolean = false,
+    /** 折合金额看哪台设备（所有设备，或者其中一台：CostScope）：账号页的「折合金额」、折合金额页共用（Mac App 的 costScope），记着 */
+    val costScope: CostScope = CostScope.All,
+    /**
+     * 总览看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）、按 Team 筛：记着，
+     * 下次打开还是它们。记着的已经没有账号了时照默认的看（AccountShelf）
+     */
+    val accountTool: String = "claude",
+    val accountPlan: String = "",
+    val accountTeam: AccountShelf.TeamPick = AccountShelf.TeamPick.All,
+    /** 总览怎么排：卡片（默认）还是紧凑（一个账号一行；Mac App 的 officeLayout），右上角换，记着 */
+    val accountLayout: AccountLayout = AccountLayout.Cards,
 ) {
     fun listing(p: Peer): PeerListing? = listings[p.pid]
 
@@ -108,6 +154,20 @@ data class AppState(
 
     /** 那台电脑上的一个会话这次花了多少（美分）：照它放上来的账号的状态；没记下、没放上来的是 null */
     fun sessionCents(s: RemoteSession, p: Peer): Long? = listings[p.pid]?.status?.accounts?.firstNotNullOfOrNull { it.sessionCents[s.sid] }
+
+    /** 一页推进去的那几页 */
+    fun path(t: AppTab): List<PageRoute> = paths[t] ?: emptyList()
+
+    /** 底下「共享与同步」的角标（Mac App 侧栏的「Team 要处理」）：在 Team 里被移除、记录没了、没同步成的电脑有几台 */
+    val teamsNeedingAttention: Int
+        get() = peers.count { p -> listings[p.pid]?.status?.let { !it.off && it.team?.failing == true } ?: false }
+
+    /** 推进去的那个账号：哪台电脑、账号现在的状态（那台电脑后来没放它了是 null） */
+    fun account(ref: AccountRef): Pair<Peer, AccountStatus>? {
+        val p = peers.firstOrNull { it.pid == ref.pid } ?: return null
+        val a = listings[p.pid]?.status?.accounts?.firstOrNull { it.id == ref.id } ?: return null
+        return p to a
+    }
 }
 
 /** 记在 App 自己的设置里的（SharedPreferences；演示模式不写） */
@@ -152,6 +212,9 @@ class AppModel(
             AppState(
                 peers = peersOf(live), order = storedOrder(), appearance = Appearance.of(prefs.get(APPEARANCE)), deviceName = name,
                 appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
+                tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
+                accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
+                accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
             ),
         )
         state = mutable.asStateFlow()
@@ -172,10 +235,13 @@ class AppModel(
         toastJob?.cancel()
         state.value.terminal?.close()
         backend = b
+        // 选着的那一页、筛选、折合金额怎么看照旧（iPhone 也只清掉推进去的那几页）
         mutable.update {
             AppState(
                 demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
+                tab = it.tab, costDays = it.costDays, costScope = it.costScope, accountTool = it.accountTool, accountPlan = it.accountPlan,
+                accountTeam = it.accountTeam, accountLayout = it.accountLayout,
             )
         }
         updatePolling()
@@ -277,6 +343,8 @@ class AppModel(
     // ---- 会话的先后
 
     fun setSorting(on: Boolean) = mutable.update { it.copy(sorting = on) }
+
+    fun setCostSessionsOpenOne(on: Boolean) = mutable.update { it.copy(costSessionsOpenOne = on) }
 
     /**
      * 拖完一台电脑的会话（iPhone 的 moveSessions(of:from:to:)）：next 是拖完的那一组（开始拖时照 sessions 排的、挪过的），对上现在的列表
@@ -450,6 +518,71 @@ class AppModel(
         s.terminal?.fill(s.terminalFullScreen && foreground)
     }
 
+    // ---- 底下的几页（iPhone 的 tab、accountPath、statsPath、costPath）
+
+    /** 换一页（底下那一排点的）：记着，下次打开还是它 */
+    fun setTab(t: AppTab) {
+        prefs.set(TAB, t.raw)
+        mutable.update { it.copy(tab = t) }
+    }
+
+    /** 在一页里推进去一页（点了一个账号、会话用量那一行）；最上面已经是它时不再推一份（转场的那一下又点了一次，不然要返回两次） */
+    fun push(t: AppTab, r: PageRoute) = mutable.update { s -> if (s.path(t).lastOrNull() == r) s else s.copy(paths = s.paths + (t to (s.path(t) + r))) }
+
+    /** 返回一页（左上角的返回、系统的返回手势） */
+    fun pop(t: AppTab) = mutable.update { s -> if (s.path(t).isEmpty()) s else s.copy(paths = s.paths + (t to s.path(t).dropLast(1))) }
+
+    /** 再点一下底下选着的那一页：退回那一页的最上面（iPhone 上点标签栏也是） */
+    fun popToRoot(t: AppTab) = mutable.update { s -> if (s.path(t).isEmpty()) s else s.copy(paths = s.paths - t) }
+
+    /**
+     * 打开一个账号的那一页（iPhone 的 openAccount：点了额度的通知、小组件）：从显示着的终端退回来（断开它），换到「总览」；返回时列表里要有它：
+     * 换到它的工具，筛着的套餐、Team 不是它的就不筛了（还没查到它的照上次的选择）
+     */
+    fun openAccount(pid: String, id: String) {
+        leaveTerminal()
+        setTab(AppTab.Overview)
+        val ref = AccountRef(pid, id)
+        mutable.update { it.copy(paths = it.paths + (AppTab.Overview to listOf(PageRoute.Account(ref)))) }
+        state.value.account(ref)?.second?.let { a ->
+            setAccountTool(a.tool)
+            val s = state.value
+            if (s.accountPlan.isNotEmpty() && a.plan != s.accountPlan) setAccountPlan("")
+            if (!s.accountTeam.includes(a)) setAccountTeam(AccountShelf.TeamPick.All)
+        }
+        refresh()
+    }
+
+    fun setCostDays(on: Boolean) {
+        prefs.set(COST_DAYS, if (on) "1" else "0")
+        mutable.update { it.copy(costDays = on) }
+    }
+
+    fun setCostScope(s: CostScope) {
+        prefs.set(COST_SCOPE, s.raw)
+        mutable.update { it.copy(costScope = s) }
+    }
+
+    fun setAccountTool(t: String) {
+        prefs.set(ACCOUNT_TOOL, t)
+        mutable.update { it.copy(accountTool = t) }
+    }
+
+    fun setAccountPlan(p: String) {
+        prefs.set(ACCOUNT_PLAN, p)
+        mutable.update { it.copy(accountPlan = p) }
+    }
+
+    fun setAccountTeam(t: AccountShelf.TeamPick) {
+        prefs.set(ACCOUNT_TEAM, t.stored)
+        mutable.update { it.copy(accountTeam = t) }
+    }
+
+    fun setAccountLayout(l: AccountLayout) {
+        prefs.set(ACCOUNT_LAYOUT, l.raw)
+        mutable.update { it.copy(accountLayout = l) }
+    }
+
     // ---- 提示
 
     /** 底下浮出一句提示：5 秒后自己消失 */
@@ -517,6 +650,15 @@ class AppModel(
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"
         const val UPDATE_SEEN = "appUpdateSeen"
+
+        // 底下的几页、总览的筛选、折合金额怎么看（键和 iPhone 的 UserDefaults 一样）
+        const val TAB = "tab"
+        const val COST_DAYS = "costDays"
+        const val COST_SCOPE = "costScope"
+        const val ACCOUNT_TOOL = "accountTool"
+        const val ACCOUNT_PLAN = "accountPlan"
+        const val ACCOUNT_TEAM = "accountTeam"
+        const val ACCOUNT_LAYOUT = "accountLayout"
 
         /**
          * 新版本的安装包：每次发布附在 GitHub Release 上的 cca-android.apk（release.sh），这个链接固定指向最新的正式版

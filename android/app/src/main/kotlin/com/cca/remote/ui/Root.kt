@@ -1,36 +1,60 @@
 package com.cca.remote.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
+import com.cca.remote.model.AppTab
+import com.cca.remote.model.PageRoute
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.TerminalSession
 
-/** 导航的几页（字符串路由）：首页（没配对过是欢迎页，配对过是会话列表）、设置、开源许可。配对那一页照 AppModel.pairing 盖在上面 */
+/** 导航的几页（字符串路由）：首页（没配对过是欢迎页，配对过是底下五页）、设置、开源许可。配对那一页照 AppModel.pairing 盖在上面 */
 object Routes {
     const val HOME = "home"
     const val SETTINGS = "settings"
@@ -38,13 +62,14 @@ object Routes {
 }
 
 /**
- * 最外面一层（iPhone 的 RootView）：没配对过是欢迎页，配对过是「远程会话」（账号的几页 A6 才有，那时换成底下一排）；
- * 设置、开源许可推进导航里；接入的会话的终端从右边推进来盖在上面（AppState.terminal，iPhone 是推进导航里的一页）；
- * 配对是盖在上面的一整页（iPhone 是弹出的一页）；底下浮着的提示在最上面
+ * 最外面一层（iPhone 的 RootView）：没配对过是欢迎页，配对过是底下五页（Tabs）；设置、开源许可推进导航里；接入的会话的终端从右边推进来
+ * 盖在上面（AppState.terminal，iPhone 是推进当时那一页的导航里：底下那一排也收起来）；配对是盖在上面的一整页（iPhone 是弹出的一页）；
+ * 底下浮着的提示在最上面（有底下那一排时浮在它上面）
  */
 @Composable
 fun Root(model: AppModel, state: AppState, testRoute: String?, routeTaken: () -> Unit) {
     val nav = rememberNavController()
+    val route by nav.currentBackStackEntryAsState()
     LaunchedEffect(testRoute) {
         val r = testRoute ?: return@LaunchedEffect
         if (r == Routes.LICENSES) nav.navigate(Routes.SETTINGS)
@@ -86,12 +111,122 @@ fun Root(model: AppModel, state: AppState, testRoute: String?, routeTaken: () ->
         AnimatedVisibility(state.pairing != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
             last.value?.let { PairScreen(model, it, state.demo) }
         }
-        ToastHost(state.toast) { model.dismissToast() }
+        // 底下那一排（NavigationBar 高 80）露着的时候浮在它上面（iPhone 的 toastOverlay(bottom: 64)）
+        val tabsShown = state.peers.isNotEmpty() && !covered && (route?.destination?.route ?: Routes.HOME) == Routes.HOME
+        ToastHost(state.toast, lift = if (tabsShown) 80.dp else 0.dp) { model.dismissToast() }
     }
 }
 
 @Composable
 private fun Home(model: AppModel, openSettings: () -> Unit) {
     val state by model.state.collectAsState()
-    if (state.peers.isEmpty()) Welcome(model, state.demo, openSettings) else Sessions(model, state, openSettings)
+    if (state.peers.isEmpty()) Welcome(model, state.demo, openSettings) else Tabs(model, state, openSettings)
+}
+
+/** 底下那一排里显示着的：哪一页、推进去了几页、最上面那一页（没推进去是 null） */
+private data class TabTop(val tab: AppTab, val depth: Int, val route: PageRoute?) {
+    /** 记滚动位置这些的键：同一页里推进去的同一个账号在第几层 */
+    val key: String get() = pageKey(tab, depth, route)
+}
+
+private fun pageKey(tab: AppTab, depth: Int, route: PageRoute?): String = tab.raw + "/" + depth + "/" + (route?.toString() ?: "")
+
+/**
+ * 配对过：底下五页（iPhone 的 TabView，和 Mac App 侧栏的先后、叫法一样）：总览、用量统计、折合金额、远程会话、共享与同步。前三页点一个账号
+ * 推进它的那一页（AppState.paths），折合金额页上还点得进「会话用量」；返回（系统的返回手势、左上角的返回）退一页，再点一下底下选着的那一页
+ * 退回它的最上面。换页、推进去再回来，每一页滚到哪儿都留着（SaveableStateHolder）；退出去的那一页不留（下次推进去是新的一页）。
+ * 「共享与同步」的角标照 Mac App 侧栏的「Team 要处理」（几台电脑）
+ */
+@Composable
+private fun Tabs(model: AppModel, state: AppState, openSettings: () -> Unit) {
+    val tab = state.tab
+    val path = state.path(tab)
+    BackHandler(path.isNotEmpty()) { model.pop(tab) }
+    val holder = rememberSaveableStateHolder()
+    // 退出去、换掉的那几页：忘掉它们记着的（滚到哪儿、点过哪根柱子）
+    val seen = remember { HashMap<AppTab, List<PageRoute>>() }
+    LaunchedEffect(state.paths) {
+        for (t in AppTab.entries) {
+            val before = seen[t] ?: emptyList()
+            val now = state.path(t)
+            for (i in before.indices) if (i >= now.size || now[i] != before[i]) holder.removeState(pageKey(t, i + 1, before[i]))
+            seen[t] = now
+        }
+    }
+    Scaffold(containerColor = Color.Transparent, contentWindowInsets = WindowInsets(0, 0, 0, 0), bottomBar = { TabBar(model, state) }) { pad ->
+        AnimatedContent(
+            TabTop(tab, path.size, path.lastOrNull()),
+            modifier = Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding()).consumeWindowInsets(pad),
+            transitionSpec = {
+                // 换页不动（和 iPhone 一样）；推进去从右边进来，退出去往右边出去（盖在上面的是层数深的那一页）
+                when {
+                    initialState.tab != targetState.tab -> EnterTransition.None togetherWith ExitTransition.None
+                    targetState.depth > initialState.depth ->
+                        slideIntoContainer(SlideDirection.Start, tween(280)) togetherWith slideOutOfContainer(SlideDirection.Start, tween(280)) { it / 4 }
+                    else -> slideIntoContainer(SlideDirection.End, tween(280)) { it / 4 } togetherWith slideOutOfContainer(SlideDirection.End, tween(280))
+                }.apply { targetContentZIndex = targetState.depth.toFloat() }
+            },
+            contentKey = { it.key },
+            label = "tabs",
+        ) { top ->
+            holder.SaveableStateProvider(top.key) { TabScreen(model, state, top, openSettings) }
+        }
+    }
+}
+
+@Composable
+private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSettings: () -> Unit) {
+    val back = { model.pop(top.tab) }
+    when (val r = top.route) {
+        is PageRoute.Account -> AccountDetail(model, state, r.ref, r.cost, back)
+        PageRoute.CostSessions -> CostSessionsPage(model, state, back)
+        null -> when (top.tab) {
+            AppTab.Overview -> Overview(model, state, openSettings)
+            AppTab.Stats -> UsageStats(model, state, openSettings)
+            AppTab.Cost -> CostStats(model, state, openSettings)
+            AppTab.Sessions -> Sessions(model, state, openSettings)
+            AppTab.Sharing -> Sharing(model, state, openSettings)
+        }
+    }
+}
+
+/** 底下那一排（iPhone 的标签栏：没有 Material 的那一块底色，选着的是强调色），上面一条细线 */
+@Composable
+private fun TabBar(model: AppModel, state: AppState) {
+    val p = palette
+    Column {
+        HorizontalDivider(thickness = 0.5.dp, color = p.hairline)
+        NavigationBar(containerColor = p.card, tonalElevation = 0.dp) {
+            for (t in AppTab.entries) {
+                val selected = state.tab == t
+                val badge = if (t == AppTab.Sharing) state.teamsNeedingAttention else 0
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { if (selected) model.popToRoot(t) else model.setTab(t) },
+                    icon = {
+                        BadgedBox(badge = {
+                            if (badge > 0) Badge(Modifier.semantics { contentDescription = badge.toString() + " 台电脑的 Team 要处理" }) { Text(badge.toString()) }
+                        }) { GlyphIcon(tabGlyph(t)) }
+                    },
+                    label = { Text(t.title, style = Type.caption2, maxLines = 1) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = p.accent,
+                        selectedTextColor = p.accent,
+                        indicatorColor = Color.Transparent,
+                        unselectedIconColor = p.secondary,
+                        unselectedTextColor = p.secondary,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/** 和 iPhone 标签栏的图标一样：square.grid.2x2、chart.bar、dollarsign.circle、terminal、person.3 */
+private fun tabGlyph(t: AppTab): Glyph = when (t) {
+    AppTab.Overview -> Glyph.Grid
+    AppTab.Stats -> Glyph.ChartBar
+    AppTab.Cost -> Glyph.Dollar
+    AppTab.Sessions -> Glyph.Terminal
+    AppTab.Sharing -> Glyph.People
 }

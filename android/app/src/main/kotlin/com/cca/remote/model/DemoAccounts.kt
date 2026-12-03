@@ -1,0 +1,566 @@
+package com.cca.remote.model
+
+import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.Json
+import com.cca.remote.kit.jsonObject
+import com.cca.remote.kit.roundAway
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+import kotlin.math.sin
+
+/**
+ * 演示模式里两台电脑放上来的账号（ios/App/Model/Demo.swift 的 DemoAccounts）：数据和 iPhone 的一样（截图、文档照它），
+ * 和真的一样经 JSON 读一遍（数、true / false 的样子和服务器给的一样）
+ */
+object DemoAccounts {
+    /** 第 n 个账号的编号、会话说明里的账号摘要 */
+    fun id(n: Int): String = "%x".format(n).repeat(16)
+
+    fun aid(n: Int): String = "c%x".format(n).repeat(16)
+
+    /** 第 n 个 Team 按配对算的编号（账号的 team_aliases 里的 id） */
+    fun team(n: Int): String = "e%x".format(n).repeat(8)
+
+    /**
+     * 演示里的几台设备的编号（cca 给的设备 id 的摘要：16 个十六进制字符）。工作室的 Mac mini 是 studio-mac，MacBook Air 是 macbook-air；
+     * lab-studio、office-imac 是同一个 Team 里没和这台手机配对的设备
+     */
+    const val STUDIO = "5e1f0a2b3c4d6e7f"
+    const val LAB = "6f2a1b3c4d5e7f80"
+    const val AIR = "7a3b2c4d5e6f8091"
+    const val OFFICE = "8b4c3d5e6f7a91a2"
+
+    fun status(pid: String, machine: String, now: Double, tweaks: DemoTweaks = DemoTweaks()): HostStatus? {
+        val first = pid.startsWith("a1")
+        val accounts = tweaks.apply(
+            when (pid.take(2)) {
+                "a1" -> listOf(work(now), personal(now), spare(now), api(now))
+                "b2" -> listOf(second(now), go(now), gemini(now))
+                else -> return null
+            },
+            pid,
+        )
+        val doc = linkedMapOf<String, Any?>("v" to 1, "machine" to machine, "accounts" to accounts, "at" to now - 180)
+        val host = "team.example.com:18445"
+        if (first) {
+            // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
+            val o = orphan(now, "studio-mac")
+            doc["cost"] = mapOf(
+                "prices_date" to "2026-11-01", "updated" to roundAway(now - 240), "unattributed" to ((o["sum"] as? List<*>)?.lastOrNull() ?: 0),
+                "me" to STUDIO, "orphan" to o, "sessions" to sessions(pid, now),
+            )
+            doc["team"] = mapOf(
+                "name" to "示例 Team", "role" to "admin", "state" to "ok", "seq" to 12, "accounts" to 3, "device" to "studio-mac", "host" to host,
+                "joined" to roundAway(now - 40 * 86400),
+            )
+            // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
+            doc["cca"] = "3.8.1"
+            doc["remote"] = tweaks.remote[pid] ?: true
+            doc["allow"] = "control"
+            doc["manage"] = true
+            doc["cost_line"] = tweaks.costLine[pid] ?: true
+            doc["cost_review"] = tweaks.reviewDoc(pid)
+        } else {
+            doc["cost"] = mapOf("prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now))
+            doc["team"] = mapOf(
+                "name" to "示例 Team", "role" to "member", "state" to "pending", "seq" to 11, "accounts" to 3, "device" to "macbook-air",
+                "host" to host, "joined" to roundAway(now - 9 * 86400),
+            )
+            // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
+            // 接口、后台刷新 ChatGPT 的用量失败了（各在那个工具的总览上一条提示）
+            doc["cca"] = "3.8.0"
+            doc["update"] = "3.8.1"
+            doc["remote"] = tweaks.remote[pid] ?: false
+            doc["allow"] = "control"
+            doc["problems"] = listOf(
+                mapOf("code" to "settings_problems", "tool" to "claude", "items" to listOf("settings.json:ANTHROPIC_BASE_URL")),
+                mapOf("code" to "usage_failed", "tool" to "codex"),
+            )
+        }
+        val j = jsonObject(Json.parse(Json.encode(doc))) ?: return null
+        return HostStatus.fromJson(j, age = 175.0, received = now)
+    }
+
+    private fun window(used: Double, seconds: Double, now: Double): Map<String, Any?> =
+        mapOf("utilization" to used, "resets_epoch" to roundAway(now + seconds), "reset" to false)
+
+    private fun usage(now: Double, extra: Map<String, Any?>): Map<String, Any?> =
+        mapOf<String, Any?>("source" to "live", "fetched_epoch" to now - 200, "stale" to false) + extra
+
+    /** 最近几周的用量：最后一周是还没过完的这一周（到 end 为止） */
+    private fun weeks(used: List<Double>, current: Double, end: Double, partial: Set<Int> = emptySet(), resets: Map<Int, Int> = emptyMap()): Map<String, Any?> {
+        val week = 7 * 86400.0
+        val out = ArrayList<Map<String, Any?>>()
+        for ((i, p) in used.withIndex()) {
+            val e = end - (used.size - i) * week
+            out += mapOf(
+                "start_epoch" to e - week, "end_epoch" to e, "used_percent" to p, "resets" to (resets[i] ?: 0), "current" to false,
+                "partial" to (i in partial),
+            )
+        }
+        out += mapOf("start_epoch" to end - week, "end_epoch" to end, "used_percent" to current, "resets" to 0, "current" to true, "partial" to false)
+        val avg = if (used.isEmpty()) 0L else roundAway(used.sum() / used.size).toLong()
+        return mapOf(
+            "since_epoch" to end - (used.size + 1) * week + 2 * 86400, "weeks" to out,
+            "summary" to mapOf("weeks" to used.size, "average_percent" to avg, "maxed" to used.count { it >= 100 }, "under_half" to used.count { it < 50 }),
+        )
+    }
+
+    private fun ds(vararg v: Int): List<Double> = v.map { it.toDouble() }
+
+    /**
+     * 在用（Claude App 开着、终端里两个会话），Ultra：5 小时 42%，本周 63%（Fable 另外计），记了 11 周；折合金额用了两台设备，
+     * 有一个新模型暂按同系列的价格估算；Team 给的，启动时测过出口（正常）；Claude Code 记下的套餐还是升级前的 Max
+     */
+    private fun work(now: Double): Map<String, Any?> {
+        val weekly = now + 3 * 86400 + 4 * 3600
+        return mapOf(
+            "id" to id(1), "aid" to aid(1), "tool" to "claude", "name" to "工作", "kind" to "oauth", "login" to "logged_in", "plan" to "Ultra",
+            "tier" to "premium", "busy" to true, "app" to true, "cli" to 2, "since" to roundAway(now - 2 * 3600 - 640), "usd" to 1286,
+            "color" to "#8E4EC6", "badge" to "工",
+            // 「工作」那个远程会话（Demo 的会话列表里编号全是 1 的）这次花了多少
+            "ss" to mapOf("1".repeat(32) to 905),
+            "team" to "示例 Team",
+            // 两个 Team 都给了它别名（恢复默认别名时先选用哪个）
+            "team_aliases" to listOf(
+                mapOf("id" to team(1), "name" to "示例 Team", "alias" to "示例 Team-1"),
+                mapOf("id" to team(2), "name" to "书房组", "alias" to "书房-1"),
+            ),
+            // 时区跟出口开着（能远程管理的电脑上的官方账号才有）
+            "tz" to true,
+            "net" to mapOf(
+                "result" to "ok", "trust" to 97, "trust_label" to "极度纯净", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 25 * 60),
+                "source" to "launch",
+            ),
+            "cost" to cost(
+                160.0, 11, weekly, now, 0.3, listOf(0.9741, 0.9752),
+                models = listOf(DemoModel("claude-opus-5-5", 0.66), DemoModel("claude-sonnet-5-5", 0.30), DemoModel("claude-haiku-5-6", 0.04, "claude-haiku-5-5")),
+                devices = listOf(DemoDevice("studio-mac", STUDIO, true, 0.82, false, now - 240), DemoDevice("lab-studio", LAB, false, 0.18, false, now - 1800)),
+            ),
+            "usage" to usage(
+                now,
+                mapOf(
+                    "five_hour" to window(42.0, 2 * 3600 + 13 * 60.0, now), "seven_day" to window(63.0, weekly - now, now),
+                    "model_scoped" to listOf(
+                        window(18.0, weekly - now, now) + mapOf("name" to "Fable", "allowance_percent_of_weekly" to 50, "used_percent_of_weekly" to 9),
+                    ),
+                    "outdated_login_plan" to "Max",
+                ),
+            ),
+            "weeks" to weeks(ds(58, 74, 112, 81, 66, 47, 95, 70, 39, 88, 77), 63.0, roundAway(weekly), partial = setOf(8), resets = mapOf(2 to 1)),
+        )
+    }
+
+    /** Codex，5 小时的额度用完了；还能重置额度 2 次；Team 给的 */
+    private fun personal(now: Double): Map<String, Any?> {
+        val weekly = now + 4 * 86400 + 7 * 3600
+        return mapOf(
+            "id" to id(2), "aid" to aid(2), "tool" to "codex", "name" to "个人", "kind" to "oauth", "login" to "logged_in", "plan" to "Plus",
+            "tier" to "standard", "busy" to false, "color" to "#30A46C", "badge" to "个", "team" to "示例 Team",
+            "tz" to true,
+            "team_aliases" to listOf(mapOf("id" to team(1), "name" to "示例 Team", "alias" to "示例 Team-1")),
+            "net" to mapOf(
+                "result" to "ok", "trust" to 88, "trust_label" to "纯净", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 3 * 3600 - 600),
+                "source" to "check",
+            ),
+            "cost" to cost(
+                22.0, 6, weekly, now, 1.1, listOf(0.9093, 0.9107),
+                models = listOf(DemoModel("gpt-6.2-astra", 0.74), DemoModel("gpt-6.1-sol", 0.26)),
+                devices = listOf(DemoDevice("studio-mac", STUDIO, true, 1.0, false, now - 240)),
+                unpriced = DemoUnpriced("codex-auto-review", listOf(9, 14, 11), listOf(2, 0, 3, 1)),
+            ),
+            "usage" to usage(
+                now,
+                mapOf(
+                    "five_hour" to window(100.0, 65 * 60.0, now), "seven_day" to window(71.0, weekly - now, now),
+                    "reset_credits" to mapOf("availableCount" to 2, "next_expires_epoch" to roundAway(now + 9 * 86400)),
+                ),
+            ),
+            "weeks" to weeks(ds(45, 62, 80, 57, 91), 71.0, roundAway(weekly)),
+        )
+    }
+
+    /** 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的），还没检测过出口 */
+    private fun spare(now: Double): Map<String, Any?> {
+        val weekly = now + 20 * 3600
+        return mapOf(
+            "id" to id(3), "aid" to aid(3), "tool" to "claude", "name" to "备用", "kind" to "oauth", "login" to "logged_in", "plan" to "Pro",
+            "tier" to "standard", "busy" to false, "color" to "#0A84FF", "badge" to "备", "net" to emptyMap<String, Any?>(),
+            // 时区跟出口关着
+            "tz" to false,
+            "cost" to cost(
+                7.5, 3, weekly, now, 2.0, listOf(0.968, 0.9702),
+                models = listOf(DemoModel("claude-sonnet-5-5", 0.81), DemoModel("claude-opus-5-5", 0.19)),
+                devices = listOf(DemoDevice("studio-mac", STUDIO, true, 1.0, false, now - 240)),
+            ),
+            "usage" to usage(
+                now,
+                mapOf(
+                    "five_hour" to window(8.0, 4 * 3600 + 20 * 60.0, now), "seven_day" to window(41.0, weekly - now, now),
+                    "use_first" to mapOf("left_percent" to 59, "from_epoch" to now - 3600, "until_epoch" to roundAway(weekly)),
+                ),
+            ),
+            "weeks" to weeks(ds(33, 52), 41.0, roundAway(weekly)),
+        )
+    }
+
+    /** 登录失效了（用的是以前查到的）；Team 给的，出口是两天前测的（过时了） */
+    private fun second(now: Double): Map<String, Any?> {
+        val weekly = now + 2 * 86400
+        return mapOf(
+            "id" to id(4), "aid" to aid(4), "tool" to "claude", "name" to "账号 2", "kind" to "oauth", "login" to "logged_in", "plan" to "Max",
+            "tier" to "advanced", "busy" to false, "color" to "#E5484D", "badge" to "2", "team" to "示例 Team",
+            "net" to mapOf(
+                "result" to "ok", "trust" to 90, "trust_label" to "纯净", "dns" to "ok", "webrtc" to "ok", "stale" to true,
+                "at" to roundAway(now - 2 * 86400),
+            ),
+            "cost" to cost(
+                48.0, 4, weekly, now, 2.7, listOf(0.9712, 0.9718),
+                models = listOf(DemoModel("claude-opus-5-5", 0.58), DemoModel("claude-sonnet-5-5", 0.42)),
+                devices = listOf(
+                    DemoDevice("macbook-air", AIR, true, 0.64, false, now - 600),
+                    DemoDevice("office-imac", OFFICE, false, 0.36, true, now - 3 * 86400 - 5 * 3600),
+                ),
+            ),
+            "usage" to mapOf(
+                "source" to "cache", "fetched_epoch" to now - 5 * 3600, "stale" to true, "error_code" to "auth",
+                "five_hour" to window(12.0, -3600.0, now), "seven_day" to window(35.0, weekly - now, now),
+            ),
+            "weeks" to weeks(ds(60, 44, 71), 35.0, roundAway(weekly)),
+        )
+    }
+
+    /** 一台设备：名字、编号、是不是放上来的那台电脑、占多少、很久没同步上来、上次同步上来的时间 */
+    private data class DemoDevice(val name: String, val key: String, val me: Boolean, val share: Double, val stale: Boolean, val synced: Double?)
+
+    /** 一个模型：名字、占多少、暂按哪个模型的价格 */
+    private data class DemoModel(val name: String?, val share: Double, val pricedAs: String? = null)
+
+    /** 没有公开价格的模型：名字、按周、按天最后几项各几次 */
+    private data class DemoUnpriced(val name: String, val weeks: List<Long>, val days: List<Long>)
+
+    /**
+     * 折合金额（美元换成美分，和 cca 放上来的一样；docs/dev/remote.md「手机上的账号」）：按周 13 项（最后一项是这一周，到 weekEnd 为止）、
+     * 按天 30 项（最后一项是今天）。base 是工作日平均每天多少美元（周末少一些），有记录的是最近 n 周（头一周只记了后几天：颜色浅的那一项）；
+     * 合计、平均照 cca 的算法（平均算过完的、开始有记录以后的那几项）。请求数差不多 4 美分一次，读缓存的 token 照 hit（每一项、每个模型的
+     * 四样 token 也照它）。models 是各占多少；unpriced 是没有公开价格的模型（只计请求数：按周、按天最后几项各几次）；devices 是用过它的设备
+     * （3.8.0 起总是带着：只有一台时没有它自己的那一份，两台以上时每台带它的金额、平均、缓存命中率、按模型的，各项围着给的比例上下摆一点）
+     */
+    private fun cost(
+        base: Double, n: Int, weekEnd: Double, now: Double, seed: Double, hit: List<Double>,
+        models: List<DemoModel> = emptyList(), devices: List<DemoDevice> = emptyList(), unpriced: DemoUnpriced? = null,
+    ): MutableMap<String, Any?> {
+        val week = 7 * 86400.0
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli((now * 1000).toLong()).atZone(zone).toLocalDate()
+        fun startOf(d: LocalDate): Double = d.atStartOfDay(zone).toEpochSecond().toDouble()
+        val dayEnd = startOf(today.plusDays(1))
+        val since = weekEnd - n * week + 2 * 86400
+        fun cents(usd: Double): Long = roundAway(usd * 100).toLong()
+        val weekStarts = (0 until 13).map { weekEnd - (13 - it) * week }
+        val weeks = weekStarts.mapIndexed { i, start ->
+            if (start + week <= since) return@mapIndexed 0L
+            var usd = base * 5.9 * (1 + 0.18 * sin(i * 1.9 + seed))
+            if (start < since) usd *= (start + week - since) / week
+            if (i == 12) usd *= minOf(maxOf((now - start) / week, 0.05), 1.0)
+            cents(usd)
+        }
+        val dayList = (0 until 30).map { today.plusDays((it - 29).toLong()) }
+        val dayStarts = dayList.map { startOf(it) }
+        val days = dayList.mapIndexed { i, day ->
+            val start = dayStarts[i]
+            if (start + 86400 <= since) return@mapIndexed 0L
+            val weekend = day.dayOfWeek == DayOfWeek.SUNDAY || day.dayOfWeek == DayOfWeek.SATURDAY
+            var usd = base * (1 + 0.25 * sin(i * 1.3 + seed)) * (if (weekend) 0.45 else 1.0)
+            if (start < since) usd *= maxOf(start + 86400 - since, 0.0) / 86400
+            if (i == 29) usd *= minOf(maxOf((now - start) / 86400, 0.15), 1.0)
+            cents(usd)
+        }
+        fun average(v: List<Long>, starts: List<Double>): Pair<Long?, Int> {
+            val done = v.indices.toList().dropLast(1).filter { starts[it] >= since }
+            if (done.isEmpty()) return null to 0
+            return roundAway(done.sumOf { v[it] }.toDouble() / done.size).toLong() to done.size
+        }
+
+        /** 每一项的请求数；没有公开价格的那几次接在最后几项上 */
+        fun requests(v: List<Long>, tail: List<Long>): List<Long> =
+            v.mapIndexed { i, c ->
+                val j = i - (v.size - tail.size)
+                roundAway(c / 4.0).toLong() + (if (j >= 0) tail[j] else 0L)
+            }
+        fun onlyTail(count: Int, tail: List<Long>): List<Long> = requests(List(count) { 0L }, tail)
+
+        /** 读缓存的、输入的 token（一美分差不多 2,000 个输入的 token） */
+        fun tokens(c: Long, h: Double): List<Long> = listOf(roundAway(c * 2000 * h).toLong(), c * 2000)
+
+        /** 一项的四样 token（输入、输出、缓存读、缓存写）：读缓存的和上面一样，没走缓存的那一部分大多是缓存写，输出差不多是输入的百分之一 */
+        fun four(c: Long, h: Double): List<Long> {
+            val all = (c * 2000).toDouble()
+            val read = roundAway(all * h)
+            val rest = all - read
+            return listOf(roundAway(rest * 0.2).toLong(), roundAway(all * 0.012).toLong(), read.toLong(), roundAway(rest * 0.8).toLong())
+        }
+        val (wAvg, wN) = average(weeks, weekStarts)
+        val (dAvg, dN) = average(days, dayStarts)
+        val wSum = weeks.sum()
+        val dSum = days.sum()
+        val uw = unpriced?.weeks ?: emptyList()
+        val ud = unpriced?.days ?: emptyList()
+        val out = linkedMapOf<String, Any?>(
+            "since" to roundAway(since), "weeks" to weeks, "week_end" to roundAway(weekEnd), "week_hours" to List(13) { 168 },
+            "days" to days, "day_end" to roundAway(dayEnd), "sum" to listOf(wSum, dSum), "average" to listOf(wAvg, dAvg),
+            "average_n" to listOf(wN, dN), "cache_hit" to hit,
+            "day_date" to "%04d-%02d-%02d".format(today.year, today.monthValue, today.dayOfMonth),
+            "req" to listOf(requests(weeks, uw), requests(days, ud)), "hit_tokens" to listOf(tokens(wSum, hit[0]), tokens(dSum, hit[1])),
+            "tk" to listOf(weeks.map { four(it, hit[0]) }, days.map { four(it, hit[1]) }),
+        )
+
+        /** 一个模型一行（占这个账号的 share、这台设备占 part）：金额、请求数、缓存命中率（围着账号的上下摆一点）、token（整个账号的、设备的都带） */
+        fun modelRow(i: Int, m: DemoModel, part: Pair<Double, Double> = 1.0 to 1.0): List<Any?> {
+            val wc = roundAway(wSum * m.share * part.first).toLong()
+            val dc = roundAway(dSum * m.share * part.second).toLong()
+            val h = listOf(minOf(hit[0] + (if (i % 2 == 0) 0.004 else -0.011), 1.0), minOf(hit[1] + (if (i % 2 == 0) 0.003 else -0.009), 1.0))
+            return listOf(
+                m.name, wc, dc, m.pricedAs, listOf(roundAway(wc / 4.0).toLong(), roundAway(dc / 4.0).toLong()), listOf(0, 0), h,
+                listOf(tokens(wc, h[0]), tokens(dc, h[1])), listOf(four(wc, h[0]), four(dc, h[1])),
+            )
+        }
+        if (models.isNotEmpty() || unpriced != null) {
+            val rows = models.mapIndexed { i, m -> modelRow(i, m) }.toMutableList()
+            if (unpriced != null) {
+                val w = unpriced.weeks.sum()
+                val d = unpriced.days.sum()
+                rows += listOf(unpriced.name, 0, 0, null, listOf(w, d), listOf(w, d), listOf(null, null))
+                out["unpriced"] = listOf(onlyTail(13, uw), onlyTail(30, ud))
+                out["unpriced_models"] = listOf(unpriced.name)
+                out["unpriced_n"] = w
+            }
+            out["models"] = rows
+        }
+        if (devices.isNotEmpty()) {
+            // 各台设备在每一项里各占多少：围着给的比例上下摆一点（各台的图不一样），加起来是这一项的
+            fun split(v: List<Long>, k: Double): List<List<Long>> =
+                v.mapIndexed { i, total ->
+                    val w = devices.mapIndexed { j, d -> d.share * (1 + 0.35 * sin(i * k + seed + j * 2.1)) }
+                    val sum = w.sum()
+                    w.map { if (sum > 0) roundAway(total * it / sum).toLong() else 0L }
+                }
+            val ws = split(weeks, 1.7)
+            val dsplit = split(days, 0.9)
+            out["devices"] = devices.mapIndexed { j, d ->
+                val w = ws.map { it[j] }
+                val dd = dsplit.map { it[j] }
+                val sw = w.sum()
+                val sd = dd.sum()
+                val more = linkedMapOf<String, Any?>("k" to d.key)
+                if (devices.size >= 2) {
+                    val (wa, wn) = average(w, weekStarts)
+                    val (da, dn) = average(dd, dayStarts)
+                    val part = (if (wSum > 0) sw.toDouble() / wSum else 0.0) to (if (dSum > 0) sd.toDouble() / dSum else 0.0)
+                    more += mapOf(
+                        "weeks" to w, "days" to dd, "sum" to listOf(sw, sd), "average" to listOf(wa, da), "average_n" to listOf(wn, dn),
+                        "cache_hit" to listOf(hit[0] - 0.006 * j, hit[1] - 0.006 * j),
+                        "models" to models.mapIndexed { i, m -> modelRow(i, m, part) },
+                    )
+                }
+                listOf(d.name, if (d.me) 1 else 0, sw, sd, if (d.stale) 1 else 0, d.synced?.let { roundAway(it) }, more)
+            }
+        }
+        return out
+    }
+
+    /**
+     * 那台电脑上的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
+     * 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上四个（有一个按同系列估算的新模型、一个认不出是
+     * 哪个账号的），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
+     */
+    private fun sessions(pid: String, now: Double): List<List<Any?>> {
+        fun row(
+            tool: String, account: Int?, dir: String?, first: Double, last: Double, cents: Int, requests: Int, tokens: List<Int>,
+            mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: List<List<Any?>>,
+        ): List<Any?> =
+            listOf(tool, account?.let { id(it) }, dir, roundAway(now - first), roundAway(now - last), cents, requests, tokens, mark, gap, unpriced, models)
+        fun model(name: String, cents: Int, requests: Int, unpriced: Int = 0, pricedAs: String? = null): List<Any?> =
+            listOf(name, cents, requests, unpriced, pricedAs)
+        if (pid.startsWith("a1")) {
+            return listOf(
+                row(
+                    "claude", 1, "~/srv/api", 2 * 3600 + 640.0, 90.0, 1243, 186, listOf(41230, 98211, 8_233_190, 412_003),
+                    models = listOf(model("claude-opus-5-5", 1190, 160), model("claude-haiku-4-5", 53, 26)),
+                ),
+                row("codex", 2, "~/notes", 25 * 60.0, 300.0, 186, 40, listOf(30000, 12000, 50000, 0), models = listOf(model("gpt-6-astra", 186, 40))),
+                row(
+                    "claude", 3, "~/Projects/docs", 50 * 60.0, 1200.0, 320, 54, listOf(120_000, 45000, 2_400_000, 160_000), mark = 1,
+                    models = listOf(model("claude-sonnet-5-6", 300, 50, pricedAs = "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)),
+                ),
+                row("claude", null, null, 9 * 86400.0, 9 * 86400 - 300.0, 2, 3, listOf(3000, 300, 0, 0), models = listOf(model("claude-haiku-4-5", 2, 3))),
+            )
+        }
+        return listOf(
+            row(
+                "agy", 5, null, 6 * 3600.0, 5 * 3600.0, 640, 18, listOf(210_000, 9000, 1_300_000, 0),
+                models = listOf(model("gemini-3-pro", 590, 14), model("gemini-3-flash", 50, 4)),
+            ),
+            row(
+                "claude", 4, "~/Projects/site", 86400 + 3600.0, 86400 - 1800.0, 905, 120, listOf(88000, 61000, 5_100_000, 230_000), gap = 120,
+                models = listOf(model("claude-opus-5-5", 905, 120)),
+            ),
+            row(
+                "codex", 6, "~/scratch", 3 * 86400.0, 3 * 86400 - 2400.0, 0, 2, listOf(2000, 400, 0, 0), mark = 2, unpriced = 2,
+                models = listOf(model("gpt-new-9", 0, 2, unpriced = 2)),
+            ),
+        )
+    }
+
+    /** 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、token） */
+    private fun orphan(now: Double, name: String): Map<String, Any?> {
+        val o = cost(1.4, 7, calendarWeekEnd(now), now, 5.3, listOf(0.71, 0.69))
+        o.remove("req")
+        o.remove("hit_tokens")
+        o.remove("tk")
+        o["name"] = name
+        return o
+    }
+
+    /** 按日历切的周（周一 0 点开始）这一周的结束：Antigravity 没有本周的额度，折合金额按日历的周算 */
+    private fun calendarWeekEnd(now: Double): Double {
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli((now * 1000).toLong()).atZone(zone).toLocalDate()
+        return today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atStartOfDay(zone).toEpochSecond().toDouble()
+    }
+
+    /** 第三方 API 账号：没有套餐、订阅的用量（头像是钥匙），卡片上写它的模型；接口连得上 */
+    private fun api(now: Double): Map<String, Any?> =
+        mapOf(
+            "id" to id(7), "tool" to "claude", "name" to "API", "kind" to "api", "login" to "api", "plan" to "", "tier" to "", "busy" to false,
+            "model" to "model-x", "net" to mapOf("result" to "api_ok", "at" to roundAway(now - 2 * 3600), "source" to "launch"),
+        )
+
+    /** ChatGPT 的 Go 套餐（entry），这台电脑自己的；出口有问题（在不支持的地区，WebRTC 也可能泄露） */
+    private fun go(now: Double): Map<String, Any?> {
+        val weekly = now + 6 * 86400 + 2 * 3600
+        return mapOf(
+            "id" to id(6), "aid" to aid(6), "tool" to "codex", "name" to "副号", "kind" to "oauth", "login" to "logged_in", "plan" to "Go",
+            "tier" to "entry", "busy" to false, "color" to "#12A594", "badge" to "副",
+            "net" to mapOf(
+                "result" to "restricted", "region" to "中国大陆", "trust" to 12, "trust_label" to "受限", "dns" to "ok", "webrtc" to "leak",
+                "at" to roundAway(now - 40 * 60), "source" to "launch",
+            ),
+            "cost" to cost(
+                2.4, 3, weekly, now, 3.5, listOf(0.9001, 0.9023), models = listOf(DemoModel("gpt-6.1-sol", 1.0)),
+                devices = listOf(DemoDevice("macbook-air", AIR, true, 1.0, false, now - 600)),
+            ),
+            "usage" to usage(now, mapOf("five_hour" to window(23.0, 3 * 3600 + 40 * 60.0, now), "seven_day" to window(18.0, weekly - now, now))),
+            "weeks" to weeks(ds(26, 41), 18.0, roundAway(weekly)),
+        )
+    }
+
+    /** Antigravity：两组额度；Team 给的，出口的纯净度偏低；路由器给它选错了节点（电脑上的界面 App 查到的） */
+    private fun gemini(now: Double): Map<String, Any?> {
+        fun bucket(used: Double, seconds: Double, slot: String): Map<String, Any?> = window(used, seconds, now) + ("slot" to slot)
+        val end = roundAway(now + 5 * 86400)
+        return mapOf(
+            "id" to id(5), "tool" to "agy", "name" to "Gemini", "kind" to "oauth", "login" to "logged_in", "plan" to "Pro",
+            "tier" to "standard", "busy" to false, "color" to "#F76B15", "badge" to "G", "team" to "示例 Team", "port" to "drift",
+            "net" to mapOf(
+                "result" to "low_purity", "trust" to 45, "trust_label" to "一般", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 5 * 3600),
+                "source" to "check",
+            ),
+            "cost" to cost(
+                9.0, 6, calendarWeekEnd(now), now, 4.2, listOf(0.95, 0.9521),
+                models = listOf(DemoModel("gemini-3-pro", 0.78), DemoModel("gemini-3-flash", 0.22)),
+                devices = listOf(DemoDevice("macbook-air", AIR, true, 1.0, false, now - 600)),
+            ),
+            "usage" to usage(
+                now,
+                mapOf(
+                    "quota_groups" to listOf(
+                        mapOf("name" to "Gemini models", "buckets" to listOf(bucket(35.0, 3 * 3600.0, "five_hour"), bucket(52.0, 5 * 86400.0, "seven_day"))),
+                        mapOf(
+                            "name" to "Claude and GPT models",
+                            "buckets" to listOf(bucket(86.0, 90 * 60.0, "five_hour"), bucket(64.0, 5 * 86400.0, "seven_day")),
+                        ),
+                    ),
+                ),
+            ),
+            // 每组额度各记一份每周用量（本周的和上面的本周额度一样）
+            "weeks_groups" to listOf(
+                weeks(ds(44, 58, 71, 63), 52.0, end) + mapOf("id" to "gemini-weekly", "name" to "Gemini models"),
+                weeks(ds(20, 35, 90, 61), 64.0, end, partial = setOf(0)) + mapOf("id" to "3p-weekly", "name" to "Claude and GPT models"),
+            ),
+        )
+    }
+}
+
+/**
+ * 演示里远程管理改过的（iPhone 的 DemoTweaks；远程管理在 A7）：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 →
+ * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、
+ * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）
+ */
+class DemoTweaks {
+    val names = HashMap<String, String>()
+    val order = HashMap<String, List<String>>()
+    val resets = HashMap<String, Double>()
+    val remote = HashMap<String, Boolean>()
+    val costLine = HashMap<String, Boolean>()
+    val costReview = HashMap<String, String>()
+    val exitTz = HashMap<String, Boolean>()
+
+    /** 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的 */
+    fun reviewDoc(pid: String): Map<String, Any?> {
+        val ids = listOf(
+            "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
+            "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.3-codex",
+        )
+        val names = listOf(
+            "GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.1 Sol", "GPT-6 Astra", "GPT-6.1 Terra", "GPT-6 Sol", "GPT-6 Luna", "GPT-5.6 Sol",
+            "GPT-5.6 Terra", "GPT-5.6 Luna", "GPT-5.3 Codex",
+        )
+        return mapOf(
+            "model" to "codex-auto-review", "as" to (costReview[pid] ?: "gpt-6-luna"), "default" to "gpt-6-luna",
+            "choices" to ids.zip(names).map { (i, n) -> mapOf("id" to i, "name" to n) },
+        )
+    }
+
+    fun apply(accounts: List<Map<String, Any?>>, pid: String): List<Map<String, Any?>> {
+        var out = accounts.map { a0 ->
+            val a = LinkedHashMap(a0)
+            val id = a["id"] as? String ?: ""
+            names[id]?.let { a["name"] = it }
+            if (a["tz"] != null) exitTz[id]?.let { a["tz"] = it }
+            // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
+            (a["team_aliases"] as? List<*>)?.let { ts ->
+                val name = a["name"] as? String
+                a["team_aliases"] = ts.map { t -> (t as Map<*, *>).entries.associate { it.key as String to it.value } + ("same" to (t["alias"] == name)) }
+            }
+            val at = resets[id]
+            val u0 = a["usage"] as? Map<*, *>
+            if (at != null && u0 != null) {
+                val u = LinkedHashMap<String, Any?>(u0.entries.associate { it.key as String to it.value })
+                for (k in listOf("five_hour", "seven_day")) {
+                    (u[k] as? Map<*, *>)?.let { w -> u[k] = w.entries.associate { it.key as String to it.value } + ("utilization" to 0) }
+                }
+                (u["reset_credits"] as? Map<*, *>)?.let { rc ->
+                    val left = maxOf(((rc["availableCount"] as? Number)?.toInt() ?: 1) - 1, 0)
+                    u["reset_credits"] = rc.entries.associate { it.key as String to it.value } + ("availableCount" to left)
+                }
+                u["fetched_epoch"] = at
+                a["usage"] = u
+            }
+            a as Map<String, Any?>
+        }
+        // 排过的工具：照排好的先后，没排到的接在后面（和 cca reorder 一样）
+        for ((key, ids) in order) {
+            if (!key.startsWith("$pid|")) continue
+            val tool = key.drop(pid.length + 1)
+            val mine = out.filter { it["tool"] == tool }
+            val sorted = ids.mapNotNull { i -> mine.firstOrNull { it["id"] == i } } + mine.filter { (it["id"] as? String ?: "") !in ids }
+            val it = sorted.iterator()
+            out = out.map { a -> if (a["tool"] == tool && it.hasNext()) it.next() else a }
+        }
+        return out
+    }
+}

@@ -1,0 +1,208 @@
+// 会话用量（iPhone 的 CostSessionsView，照 Mac App 的 CostSessionsPage；折合金额页上那一行点进来）：各台电脑放上来的会话（cost.sessions：近 14 天、
+// 每台电脑每种工具最多 20 个）按工具分组（Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；
+// 每组先列 initial 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，
+// 免得当成「远程会话」。会话只记在那台电脑上，不经 Team 同步；数字都是电脑上的 cca 算好的，这里只排版。顶上的提示卡片在 A11
+package com.cca.remote.ui
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.HostSession
+import com.cca.remote.model.AppModel
+import com.cca.remote.model.AppState
+import com.cca.remote.model.CostSessionGroup
+import com.cca.remote.model.CostSessionItem
+import com.cca.remote.model.Pages
+import com.cca.remote.model.hostStatuses
+
+@Composable
+fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
+    val now by rememberNow(state.fetchedAt)
+    val hostList = state.hostStatuses()
+    val found = Pages.costSessions(hostList)
+    val machines = found.groups.flatMap { g -> g.items.map { it.peer.pid } }.toSet().size > 1
+    // 展开了的会话（CostSessionItem.id）、列出全部的组（工具）
+    var open by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var showAll by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // 演示模式截图（TestDriver 的 cost-sessions）：展开一个（头一个按同系列估算的，没有就是头一个），看细节和说明排得下
+    LaunchedEffect(state.costSessionsOpenOne, found) {
+        if (!state.costSessionsOpenOne) return@LaunchedEffect
+        val all = found.groups.flatMap { it.items }
+        val pick = all.firstOrNull { it.session.estimated } ?: all.firstOrNull() ?: return@LaunchedEffect
+        model.setCostSessionsOpenOne(false)
+        open = listOf(pick.id)
+    }
+    PushedPage(model, state, Texts.costSessionsTitle, back) {
+        pageItem("subtitle", top = 8.dp) {
+            Text(Texts.costSessionsSubtitle(hostList.mapNotNull { it.second.cost }, now), style = Type.callout, color = palette.secondary)
+        }
+        if (state.fetchedAt == null && hostList.isEmpty()) {
+            pageItem("querying", top = 22.dp) { Querying() }
+            return@PushedPage
+        }
+        if (found.leftOut.isNotEmpty()) pageItem("left-out", top = 22.dp) { InfoLabel(Texts.costSessionsLeftOut(found.leftOut.map { it.name })) }
+        if (found.groups.isEmpty()) {
+            pageItem("empty", top = 22.dp) {
+                Text(
+                    if (hostList.any { it.second.cost != null }) Texts.costSessionsEmpty
+                    else "电脑上的 cca 还没有上传折合金额：更新到最新版、统计一次后就会显示（电脑上关闭了折合金额时不显示）。",
+                    style = Type.body,
+                    color = palette.secondary,
+                )
+            }
+        } else {
+            for (g in found.groups) {
+                pageItem("group " + g.tool, top = 22.dp) {
+                    CostSessionGroupView(
+                        g, machines, now, open, all = g.tool in showAll,
+                        toggle = { id -> open = if (id in open) open - id else open + id },
+                        toggleAll = { showAll = if (g.tool in showAll) showAll - g.tool else showAll + g.tool },
+                    )
+                }
+            }
+            pageItem("footnote", top = 22.dp) {
+                Text(
+                    Texts.costFootnote(found.groups.map { it.tool }, hostList.mapNotNull { it.second.cost?.pricesDate }.maxOrNull()),
+                    style = Type.caption,
+                    color = palette.secondary,
+                )
+            }
+        }
+        pageItem("uploaded", top = 22.dp) { UploadedLine(state, now) }
+    }
+}
+
+object CostSessions {
+    /** 每组先列几个（Mac 是 8 个；手机窄，同 iPhone 一样先列 5 个） */
+    const val initial = 5
+
+    /** 展开以后的几行：左边说明、右边电脑给的数 */
+    fun detailLines(s: HostSession, now: Double): List<Pair<String, String>> =
+        listOf(
+            "时间" to Texts.costSessionSpan(s, now),
+            "请求" to Texts.costSessionRequests(s),
+            "token" to Texts.costSessionTokens(s),
+            "模型" to Texts.costSessionModels(s),
+        ).mapNotNull { (k, v) -> v?.let { k to it } }
+}
+
+/** 一种工具的会话：标题是工具的名字（同折合金额页的分组），一块底色上的几行，先列 initial 个 */
+@Composable
+private fun CostSessionGroupView(
+    g: CostSessionGroup,
+    machines: Boolean,
+    now: Double,
+    open: List<String>,
+    all: Boolean,
+    toggle: (String) -> Unit,
+    toggleAll: () -> Unit,
+) {
+    val shown = if (all) g.items else g.items.take(CostSessions.initial)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        StatsTile(Texts.cliProduct(g.tool) ?: g.tool, top = 0.dp) {
+            shown.forEachIndexed { i, x ->
+                if (i > 0) RowDivider(StatsColumns.inset + StatsColumns.lead)
+                CostSessionRow(x, machines, now, x.id in open) { toggle(x.id) }
+            }
+        }
+        if (g.items.size > CostSessions.initial) {
+            Text(
+                if (all) "收起" else "显示全部 " + g.items.size + " 个会话",
+                style = Type.callout,
+                color = palette.accent,
+                modifier = Modifier.clickable(role = Role.Button, onClick = toggleAll).padding(vertical = 6.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 一个会话一行（Mac App 的 CostSessionRow）：左边是账号的头像（认不出是哪个账号的、没放上来的是一个问号），名字是用过的账号，下面一行
+ * 小字是哪台电脑（几台电脑时）、目录（长的折成两行；是哪个工具看组的标题）；右边是金额，下面是最后使用的时间。点了展开 / 收起细节：
+ * 时间、请求、token、模型和几句说明
+ */
+@Composable
+private fun CostSessionRow(item: CostSessionItem, machines: Boolean, now: Double, open: Boolean, toggle: () -> Unit) {
+    val p = palette
+    val s = item.session
+    val who = Texts.costSessionAccount(item)
+    val lines = CostSessions.detailLines(s, now)
+    // Codex 的自动审查用的模型（那台电脑的 cost_review 给的）
+    val notes = Texts.costSessionNotes(s, item.review)
+    val spoken = buildList {
+        add(Texts.costSessionSummary(s, now, if (machines) item.peer.name else null))
+        if (open) {
+            addAll(lines.map { (k, v) -> k + " " + v })
+            addAll(notes)
+        }
+    }.joinToString("；")
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable(onClickLabel = if (open) "收起这个会话的细节" else "展开这个会话的细节", role = Role.Button, onClick = toggle)
+            .clearAndSetSemantics {
+                contentDescription = who
+                stateDescription = spoken
+            }
+            .animateContentSize()
+            .padding(horizontal = StatsColumns.inset, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 不画在用的绿点：说的是这个会话，不是账号现在在不在用
+            item.account?.let { AccountAvatar(it, StatsColumns.avatar, dot = false) } ?: QuestionAvatar()
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(who, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val line = Texts.costSessionLine(item, machines)
+                if (line.isNotEmpty()) Text(line, style = Type.caption, color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            // 一周以前的只写日期（几点在展开以后的「时间」里）：右边这一列窄些，左边的目录才排得下
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    Texts.costSessionMoney(s),
+                    style = Type.callout.copy(fontFeatureSettings = Type.digits),
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.primary,
+                    maxLines = 1,
+                )
+                Text(Texts.pastTime(s.lastEpoch, now), style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary, maxLines = 1)
+            }
+            GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp, modifier = Modifier.rotate(if (open) 90f else 0f))
+        }
+        if (open) {
+            Column(Modifier.padding(start = StatsColumns.lead), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FigureGrid(
+                    lines.map { (k, v) ->
+                        listOf<@Composable () -> Unit>(
+                            { Text(k, style = Type.caption, color = p.secondary) },
+                            { Text(v, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.primary) },
+                        )
+                    },
+                    gap = 10.dp,
+                    lineGap = 5.dp,
+                )
+                for (n in notes) InfoLabel(n)
+            }
+        }
+    }
+}

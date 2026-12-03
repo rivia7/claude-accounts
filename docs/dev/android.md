@@ -13,7 +13,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A3 | App 的骨架：存储（Android 的密钥库）、扫码配对、会话列表 | 做完了（2026-12-03）：密钥库在 API 37、API 26 的模拟器里自检过；`bash android/box.sh test` 单元测试 32 个（`:kit` 12、App 20）、截图 17 张，演示的会话在两台模拟器里拖过（`drag_check`）；`bash android/box.sh e2e` 16 个都过（多了 `in_the_emulator`：模拟器里真的 App 经链接打开、配对、列会话、重开、取消配对）。和 iPhone 不一样的、往后放的见「App」 |
 | A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | 做完了（2026-12-03）：`bash android/box.sh test` 单元测试 56 个（`:kit` 12、App 44）、截图 21 张（多了终端：整页、全屏、只看；api26 那张是画不了终端的那一句说明）；`bash android/box.sh e2e` 17 个都过（多了 `same_xterm`；`in_the_emulator` 多了接入 box 上的会话：照手机排、敲字、按键条和「快捷键」菜单、实体键盘的键、鼠标上报时的滚轮、返回就断开）。截图里看出来、一起修了的：xterm.js 不画光标（页面不拿焦点）、一行里有中文标点时后面的字往右错开（网页端同一个毛病，`server/web/app.css` 一起改了，部署 Team 的服务器以后才到用户那里）。和 iPhone 不一样的、往后放的见「终端」 |
 | A5 | 签名、发布（GitHub Release 上的 `cca-android.apk`）、有新版本时提示 | 做完了（2026-12-03）：签名的钥匙（RSA 4096，到 2126 年）只在维护者的 Mac 上，证书的摘要钉在 `box.sh` 的 `CERT_SHA256`；`bash android/box.sh release` 编、跑单元测试、在不联网的临时容器里签、另开一个验（签名、证书、对齐、包名和版本号、最低 API 26、不是调试版、要的权限正好是两张表里的），在 api37 里装上开过（2.6 MB）；release.sh 每次公开版在后台跑它、附上（开头先查 `ANDROID_APP`、钥匙、测试机）；R8 发布版、调试版都开着。电脑上的 cca 经状态里的 `android` 说 App 最近一次改动的那一版，App 比它旧时会话列表上面提示、设置的「关于」里能下载：`bash android/box.sh test` 单元测试 61 个（`:kit` 12、App 49：多了 `AppVersionTest`、`AppModelTest` 的新版本提示）、截图 23 张（多了这两处）；`bash android/box.sh e2e` 18 个都过（多了静态的 `released`；`in_the_emulator` 修了一处时序：会话回的那一行夹在按键的回显中间，`tests/ios_kit.rs` 同样改了）。Google 的开发者验证先不做 |
-| A6 | 账号的几页：总览、用量统计、折合金额、共享与同步 | |
+| A6 | 账号的几页：总览、用量统计、折合金额、共享与同步 | 做完了（2026-12-03）：底下五个标签（总览、用量统计、折合金额、远程会话、共享与同步），账号页、会话用量从里面推进去，样子、口径、说法照 iPhone（「账号的几页」）。`bash android/box.sh test` 单元测试 76 个（`:kit` 12、App 64：多了 `AccountPagesTest`、`CostChartTest`）、截图 50 张（多了账号的几页：两台模拟器各五张，api37 另有往下滚的、别的筛选和别的账号的 14 张、深色的 3 张）；`bash android/box.sh e2e` 18 个都过。截图里看出来、一起修了的：用量统计、折合金额、共享与同步多了 iPhone 上没有的演示模式提示条（去掉了）；折合金额页账号下面各台设备那一行，名字被挤成「st…」（名字和中间的空白平分剩下的宽）。审查里看出来、一起修了的：工位显示器里滚动的代码按 Float 算，一分多钟才动一下（照 iPhone 改用 Double）；动起来时整个工位每一帧都重组；转场时又点一下同一个账号会推进去两份；读屏少了柱状图、按套餐筛选的名字。账号页上的操作（A7）、总览上说通知的那一句（A8）、新手的提示卡（A11）往后放 |
 | A7 | 远程启动、远程管理 | |
 | A8 | 推送的客户端：前台服务一直连着每台配对的 Team 服务器 | |
 | A9 | 平板的排法、键盘快捷键 | |
@@ -143,20 +143,35 @@ android/
 `:app`（`app/src/main/kotlin/com/cca/remote/`）照 iPhone App（`ios/App`）的分法，样子、口径、说法照它（成对修改见 `.claude/rules/android.md`）：
 - `model/`：`AppModel.kt`（整个 App 一份，放在 `CcaApp` 里，进程活着就在：状态是一个 `StateFlow<AppState>`，界面只读它、只调它的方法；配对的几步、15 秒查一次、会话的先后都在这里）、
   `Backend.kt`（真的经 `:kit` 的 `RemoteClient`，演示的不联网）、`Demo.kt`（演示的数据，和 iPhone 的 `Demo.swift` 一样）、`Store.kt` 和 `Keystore.kt`（下面「存的东西、权限」）、`Terminal.kt`（接着的终端，下面「终端」）
-- `ui/`：一页一个文件（`Welcome.kt` ↔ `RootView.swift` 的 `WelcomeView`、`Sessions.kt`、`Pair.kt`、`Settings.kt`，终端那几个见下面「终端」）；`Root.kt`（Navigation Compose：会话列表 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走；
-  终端也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来）；
+- `ui/`：一页一个文件（`Welcome.kt` ↔ `RootView.swift` 的 `WelcomeView`、`Sessions.kt`、`Pair.kt`、`Settings.kt`，账号的几页见下面「账号的几页」，终端那几个见下面「终端」）；`Root.kt`（Navigation Compose：
+  底下五个标签的那一页 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走；终端也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来）；
   `Texts.kt`（界面上的字，照 `Texts.swift`）；`Design.kt`（颜色、字号、几样小部件：照 iPhone 的样子，不用 Material 默认的）；`Glyphs.kt`（自己画的十几个图标，不带 Material Icons 那个大包）；
   `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
-- `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面，
+- `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
+  （账号的几页：`--es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`），
   说的话打到 logcat（标签 `cca-test`，先说 `run 记号`：读的只认那一句往后的，不靠 `logcat -c`，它时不时清不掉）；`src/release` 的那一份什么都不做
 
 和 iPhone 不一样的、往后放的：
-- 首页只有会话列表（账号那几页 A6）；设置里还没有通知（A8）、帮助（A11）、远程管理的说明（A7）。终端和 iPhone 不一样的在下面「终端」
+- 设置里还没有通知（A8）、帮助（A11）、远程管理的说明（A7）。账号的几页、终端和 iPhone 不一样的在下面「账号的几页」「终端」
 - 排序：iPhone 是列表的编辑模式，Android 拖每一行右边的把手；两边都是不点「排序」也能长按一行拖。读屏：Android 用这一行的「上移」「下移」，
   「排序」按钮说双击以后做什么（「调整会话的先后」「结束排序」；iPhone 的提示是「拖动会话右边的把手调整先后」）。拖的时候列表刷新了不打断，
   放手时对上现在的列表（没了的去掉、新来的照它现在的位置插回去：`AppModel.kt` 的 `settled`）；拉下来刷新、开关、对话框是 Material 的样子
 - 手机的名称默认「我的 Android 手机」（平板「我的 Android 平板」），不用系统里的设备名（常带着人名）；失败多了两句：密钥库用不了（`keystore`）、存不下（`store`）
+
+### 账号的几页
+A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折合金额、远程会话、共享与同步。选着哪个记在设置里（`AppState.tab`，没选过是总览，和 Mac App 一样是首页）；
+总览、用量统计、折合金额各自推进去的页（账号页、会话用量：`PageRoute`）记在 `AppState.paths`，返回键退一页，再点一次选着的标签回到最上面一层；每一页滚到哪儿各自记着
+（`rememberSaveableStateHolder`），退出去的那一页再推进来从头开始。「共享与同步」的角标是几台电脑的 Team 要处理（`teamsNeedingAttention`）。
+- 文件和 iPhone 的对照：`model/Accounts.kt` ↔ `Model/Accounts.swift`（`AccountMood` 一个账号现在怎么样、`AccountShelf` 总览的筛选）；`model/Pages.kt` ↔ `Model/Pages.swift`
+  （用量统计、折合金额页列哪些账号、怎么分组，`CostScope`）；`model/DemoAccounts.kt` ↔ `Demo.swift` 的 `DemoAccounts`；`ui/Overview.kt` ↔ `Views/AccountsView.swift`（卡片、紧凑；
+  卡片上的画 `DeskArt.kt` ↔ `Views/DeskArt.swift`）；`ui/AccountDetail.kt` ↔ `Views/AccountDetailView.swift`（头、那一句建议 `Advice`、用量、每周用量、折合金额、网络出口、会话），
+  其中的折合金额 `ui/CostSection.kt` ↔ `Views/CostSection.swift`；`ui/UsageStats.kt` ↔ `Views/UsageStatsView.swift`；`ui/CostStats.kt` ↔ `Views/CostStatsView.swift`；
+  `ui/CostSessions.kt` ↔ `Views/CostSessions.swift`；`ui/Sharing.kt` ↔ `Views/SharingView.swift`；`ui/Charts.kt` ↔ `Views/Charts.swift`（`CostChart` 的纵轴、横轴、表头的日期，
+  和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
+- 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记）。
+  SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
+- 往后放的：账号页上的操作（刷新、重置额度、改别名、恢复默认别名、新建会话、时区跟出口：A7 的远程管理）、总览最下面说通知的那一句（A8）、新手的提示卡（A11）、小组件（A10）、平板的排法（A9）
 
 ### 终端
 照 iPhone 的终端页（`Views/TerminalScreen.swift`、`Terminal/`）做：画面是 WebView 里的 xterm.js，输入、按键条、手势、缩放是原生的。
@@ -225,15 +240,20 @@ android/
   `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
+  `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、那一句建议、没有会话时那一句、合计是各个工具加起来、合计下面的说明、
+  会话用量展开的几行、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
   `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、
-  新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）；
+  新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
+  底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）；
   `AppVersionTest`（版本的先后：和 `ver_key`、Swift 的 `AppVersion` 同一组例子，认不出的；配对的几台电脑说的里挑哪一版：只认比自己新的正式公开版）；
   终端的：`TerminalSessionTest`（头一次排好版才接入、之后是改大小，输出等终端排好再给，断了又接上时先复位终端、旧连接说的不算，断开了的不再接，只看的什么都不发，
   结束会话、全屏，标题、列表上新的说明，回到前台重新接的几秒不说断了）、`TermGeometryTest`（宽了缩小、高了滚动、捏合时手指下面的字不动、点到哪一格、放得下几列几行）、
   `TermInputTest`（软键盘、实体键盘发的字节：功能键、带修饰键的字、死键）、`DemoLinkTest`（演示的终端：放的输出、回显、按键不显示、结束、只看的、不在线的）），
   再开 api37、api26 两台模拟器：先让 App 把真的密钥库试一遍（TestDriver 的 `--es selftest store`：封了能开、换了实例还能开、对调的开不了、重开以后身份不变，不过就停），再截演示的数据的每一页
-  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）；api37 另有深色的三张、系统画的启动器图标、有新版本时的两张（会话列表上面的提示、
-  设置的「关于」，TestDriver 的 `--es update 版本`），api26 五张：它的终端那张是画不了终端的那一句说明，见「终端」），
+  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步）；api37 另有深色的六张、
+  系统画的启动器图标、有新版本时的两张（会话列表上面的提示、设置的「关于」，TestDriver 的 `--es update 版本`）、账号的几页的别的样子（账号页、折合金额页往下滚的几张，
+  滚到「折合金额」的账号页，会话用量展开一个，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
+  api26 十张：它的终端那张是画不了终端的那一句说明，见「终端」），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；

@@ -19,8 +19,14 @@ import com.cca.remote.kit.jsonObject
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.random
 import com.cca.remote.kit.utf8
+import com.cca.remote.model.AccountLayout
+import com.cca.remote.model.AccountRef
+import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AppModel
+import com.cca.remote.model.AppTab
+import com.cca.remote.model.CostScope
 import com.cca.remote.model.FileStore
+import com.cca.remote.model.PageRoute
 import com.cca.remote.model.KeystoreBox
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.TerminalSession
@@ -43,8 +49,13 @@ import java.security.KeyStore
  * 让 App 自己摆好界面、走一遍（不点界面），结果一行一行打到 logcat（标签 cca-test）：
  * - --es run 记号：先说一句 run 记号，读 logcat 的从这一句往后认（不靠清掉 logcat：有的系统上 logcat -c 时不时清不掉）
  * - --ez demo true：进演示模式；--es screen pair|pair-confirm|pair-done|pair-failed|sorting|sessions|settings|licenses：摆出那一页
- *   （sorting 是会话列表在排序，sessions 是不在排序）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
+ *   （sorting 是会话列表在排序，sessions 是不在排序：都换到底下的「远程会话」）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
  *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready
+ * - --es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing（照 iPhone 的 -screen）：换到底下那一页（accounts 是总览，
+ *   account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，cost-sessions 是折合金额页上点进去的「会话用量」、展开一个）
+ *   → screen ready（找不到那个账号是 screen fail no_account）。另带 --es tool 工具、--es plan 套餐、--es team outside|team:名字、
+ *   --es layout compact：总览看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；--ez days true：折合金额按天看；--es scope d:设备编号：
+ *   只看一台设备；--ei account 第几个（从 0 数，各台电脑的账号接着数）：哪个账号。带了 --es screen 时这几样没写的照默认（上次记下的不算）
  * - --es name 名字：这台手机的名称（配对时告诉电脑）
  * - --es update 版本：当成配对的电脑说了 App 有这个新版本（会话列表上面的提示条、设置的「关于」里的那一行；截图用）
  * - --es pair 链接：直接配对（不问那一句）→ pair ok 配对编号 / pair fail App 说的那句话
@@ -71,6 +82,7 @@ object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
+        "tool", "plan", "team", "layout", "days", "scope", "account",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -100,13 +112,21 @@ object TestDriver {
             say("selftest " + what + " " + result)
         }
         e.getString("update")?.let { model.showAppUpdate(it) }
-        when (e.getString("screen")) {
+        e.getString("screen")?.let { pages(model, e) }
+        when (val screen = e.getString("screen")) {
             "pair" -> model.startPairing()
             "pair-confirm" -> model.open(demoLink())
             "pair-done" -> model.state.value.peers.firstOrNull()?.let { model.showPairing(PairPhase.Done(it)) }
             "pair-failed" -> model.showPairing(PairPhase.Failed(null, Texts.pairFailure("no_pairing")))
-            "sorting" -> model.setSorting(true)
-            "sessions" -> model.setSorting(false)
+            "sorting" -> {
+                model.setTab(AppTab.Sessions)
+                model.setSorting(true)
+            }
+            "sessions" -> {
+                model.setTab(AppTab.Sessions)
+                model.setSorting(false)
+            }
+            "accounts", "account", "account-cost", "stats", "cost", "cost-sessions", "sharing" -> accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
         }
         e.getString("pair")?.let { link ->
@@ -142,6 +162,49 @@ object TestDriver {
             val t = model.state.value.terminal ?: return say("left fail no_terminal")
             leave(model, t)
         }
+    }
+
+    /**
+     * 截图用：总览看哪个工具、只看哪种套餐、按 Team 筛、紧凑的样子，折合金额按周还是按天、看哪台设备（没写的照默认：上次截图记下的不算；
+     * 只在调试版里，记在这台模拟器的设置里）
+     */
+    private fun pages(model: AppModel, e: Bundle) {
+        model.setAccountTool(e.getString("tool") ?: "claude")
+        model.setAccountPlan(e.getString("plan") ?: "")
+        model.setAccountTeam(AccountShelf.TeamPick.of(e.getString("team")))
+        model.setAccountLayout(AccountLayout.of(e.getString("layout")))
+        model.setCostDays(e.getBoolean("days"))
+        model.setCostScope(CostScope.of(e.getString("scope")) ?: CostScope.All)
+    }
+
+    /** 截图用：换到底下的那一页（账号的几页），推进去一个账号或者会话用量 */
+    private suspend fun accountPage(model: AppModel, e: Bundle, screen: String) {
+        // 等列表查回来（演示的数据一下就有）
+        for (i in 0 until 50) {
+            if (model.state.value.fetchedAt != null) break
+            delay(100)
+        }
+        val tab = when (screen) {
+            "accounts", "account" -> AppTab.Overview
+            "stats" -> AppTab.Stats
+            "cost", "cost-sessions", "account-cost" -> AppTab.Cost
+            else -> AppTab.Sharing
+        }
+        model.setTab(tab)
+        model.popToRoot(tab)
+        when (screen) {
+            "account", "account-cost" -> {
+                val s = model.state.value
+                val all = s.peers.flatMap { p -> (s.listing(p)?.status?.accounts ?: emptyList()).map { AccountRef(p.pid, it.id) } }
+                val ref = all.getOrNull(e.getInt("account", 0)) ?: return say("screen fail no_account")
+                model.push(tab, PageRoute.Account(ref, cost = screen == "account-cost"))
+            }
+            "cost-sessions" -> {
+                model.setCostSessionsOpenOne(true)
+                model.push(tab, PageRoute.CostSessions)
+            }
+        }
+        say("screen ready")
     }
 
     /** 截图用（演示模式）：接入第一台电脑的一个会话（terminal-view 是只让看的那个），等演示的输出放完 */

@@ -91,6 +91,8 @@ class Palette(
     val dark: Boolean,
     /** 分组的列表底下的那层（会话列表、设置） */
     val grouped: Color,
+    /** 账号几页的底（iOS 的系统背景：浅色是白的、深色是黑的；上面的小块是 tile） */
+    val page: Color,
     /** 分组的列表里一组的底色 */
     val card: Color,
     val primary: Color,
@@ -110,6 +112,7 @@ class Palette(
 private val LightPalette = Palette(
     dark = false,
     grouped = Color(0xFFF2F2F7),
+    page = Color.White,
     card = Color.White,
     primary = Color(0xFF1C1C1E),
     secondary = Color(0xFF6C6C70),
@@ -126,6 +129,7 @@ private val LightPalette = Palette(
 private val DarkPalette = Palette(
     dark = true,
     grouped = Color.Black,
+    page = Color.Black,
     card = Color(0xFF1C1C1E),
     primary = Color.White,
     secondary = Color(0xFF98989F),
@@ -156,6 +160,7 @@ object Type {
     val subheadline = TextStyle(fontSize = 15.sp, lineHeight = 20.sp)
     val footnote = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
     val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+    val caption2 = TextStyle(fontSize = 11.sp, lineHeight = 13.sp)
 
     /** 数字等宽（iOS 的 monospacedDigit）：时间、金额一直在变的那几行 */
     const val digits = "tnum"
@@ -425,8 +430,9 @@ fun Spinner(size: Dp = 18.dp) {
 // ---- 底下浮着的一句提示（iOS 的 ToastView）：几秒后自己消失，点一下也消失，读屏念出来
 
 @Composable
-fun ToastHost(toast: Toast?, onDismiss: () -> Unit) {
-    Box(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp), contentAlignment = Alignment.BottomCenter) {
+fun ToastHost(toast: Toast?, lift: Dp = 0.dp, onDismiss: () -> Unit) {
+    // lift：底下那一排（五个位置）有多高：浮在它上面
+    Box(Modifier.fillMaxSize().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp + lift), contentAlignment = Alignment.BottomCenter) {
         // 收起来的那一段动画里 toast 已经是 null：画的还是刚才那一句
         val last = remember { mutableStateOf<Toast?>(null) }
         if (toast != null) last.value = toast

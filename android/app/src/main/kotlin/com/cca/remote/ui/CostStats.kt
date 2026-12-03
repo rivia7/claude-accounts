@@ -1,0 +1,678 @@
+// 「折合金额」（iPhone 的 CostStatsView，照 Mac App 的 CostStatsPage）：按官方 API 的价格，把各台电脑上每个账号用掉的 token 折成美元放在一起比。
+// 不是实际花费：订阅不按这个收费。和用量统计分开两页：钱没有额度、没有“填满”，图不一样（不画底槽，按纵轴的刻度比高低）。标题下面的右边是看哪台
+// 设备（所有设备，或者其中一台：和账号页的「折合金额」共用一个设置）和按周 / 按日。顶上是所有账号加起来的（按周：本周、平均每周、近 12 周合计；
+// 按日：今天、平均每天、近 30 天合计和最近 30 天每天一根柱子；缓存命中率、按模型的；有两种以上工具时分开列），下面每个账号一行（几台电脑上
+// 都有的只列一次；看一台设备时只列它用过的）：名字、平均、合计，最近 12 周每周一根（或者最近 30 天每天一根）的小柱子（所有行同一个时间范围、
+// 同一个纵轴）和本周（今天）；看所有设备、用过它的设备有两台以上时下面缩进列出各台设备。最下面是各台电脑认不出是哪个账号的用量（「无法
+// 识别账号」，不计入合计）。点一行打开账号页的「折合金额」。数字都是电脑上的 cca 给的（各台设备之间经 Team 的服务器同步过），这里只把几个
+// 账号的加起来、排版。「刷新」（远程管理）在 A7，顶上的提示卡片在 A11
+package com.cca.remote.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountCost
+import com.cca.remote.kit.CostDevice
+import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.Peer
+import com.cca.remote.model.AppModel
+import com.cca.remote.model.AppState
+import com.cca.remote.model.AppTab
+import com.cca.remote.model.CostOrphan
+import com.cca.remote.model.CostScope
+import com.cca.remote.model.HostedAccount
+import com.cca.remote.model.HostedGroup
+import com.cca.remote.model.PageRoute
+import com.cca.remote.model.Pages
+import com.cca.remote.model.costScopeShown
+import com.cca.remote.model.hostStatuses
+import com.cca.remote.model.hostedAccounts
+
+@Composable
+fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
+    val now by rememberNow(state.fetchedAt)
+    val days = state.costDays
+    val all = state.hostedAccounts()
+    val rows = Pages.costRows(all)
+    val hostList = state.hostStatuses()
+    val hosts = hostList.mapNotNull { it.second.cost }
+    val devices = Pages.costDevices(rows, hostList)
+    val scope = state.costScopeShown(devices)
+    val device = scope.key?.let { k -> devices.firstOrNull { it.key == k }?.name }
+    val listed = Pages.costListed(rows, scope)
+    val orphans = Pages.costOrphans(hostList, scope)
+    TabPage(model, state, AppTab.Cost.title, openSettings, mark = { CostMark(22.dp) }) {
+        pageItem("subtitle", top = 8.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(CostStats.subtitle(hosts, now), style = Type.callout, color = palette.secondary)
+                if (rows.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                        if (devices.size >= 2) CostScopePicker(devices.map { it.option }, scope, onPick = { model.setCostScope(it) })
+                        CostGranularityPicker(days) { model.setCostDays(it) }
+                    }
+                }
+            }
+        }
+        if (state.fetchedAt == null && all.isEmpty()) {
+            pageItem("querying", top = 22.dp) { Querying() }
+        } else if (rows.isEmpty()) {
+            pageItem("empty", top = 22.dp) {
+                Text(
+                    if (hosts.isEmpty()) "电脑上的 cca 还没有上传折合金额：更新到最新版、统计一次后就会显示（电脑上关闭了折合金额时不显示）。"
+                    else "还没有 Claude、ChatGPT、Gemini 账号。第三方 API 账号按实际用量付费，不在这里折算。",
+                    style = Type.body,
+                    color = palette.secondary,
+                )
+            }
+        } else {
+            pageItem("sessions-entry", top = 22.dp) { CostSessionsEntry(model) }
+            pageItem("total", top = 22.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CostTotalTile(listed, scope, device, days, now, hostList.firstNotNullOfOrNull { it.second.costReview?.model })
+                    if (hosts.any { it.scanning }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Spinner(14.dp)
+                            Text("电脑正在统计：首次需要读取全部会话记录，可能需要一些时间。", style = Type.caption, color = palette.secondary)
+                        }
+                    }
+                    CostStatsNotes(rows, hostList, orphans, scope, device)
+                    Text(
+                        Texts.costFootnote(Pages.groups(rows).map { it.tool }, hosts.map { it.pricesDate }.maxOrNull()),
+                        style = Type.caption,
+                        color = palette.secondary,
+                    )
+                }
+            }
+            val scale = CostScale.make(listed, orphans, scope, days, now)
+            if (listed.isEmpty() && device != null) {
+                pageItem("no-accounts", top = 22.dp) { Text(Texts.costNoAccounts(device), style = Type.body, color = palette.secondary) }
+            }
+            if (listed.isNotEmpty() || orphans.isNotEmpty()) {
+                pageItem("header", top = if (listed.isEmpty() && device != null) 8.dp else 22.dp) { CostHeader(scale, now) }
+                for (g in Pages.groups(listed)) pageItem("group " + g.tool, top = 8.dp) { CostGroup(model, g, scale, now) }
+                if (orphans.isNotEmpty()) pageItem("orphans", top = 8.dp) { CostOrphanGroup(orphans, scale, now) }
+            }
+            pageItem("uploaded", top = 22.dp) { UploadedLine(state, now) }
+        }
+    }
+}
+
+object CostStats {
+    /** 标题下面那一句：数字是什么、多久以前统计的（几台电脑时说最近的那一次；Mac App 的 costFreshness：都还没统计过时照实说） */
+    fun subtitle(hosts: List<HostCost>, now: Double): String {
+        val what = "按官方 API 价格把每个账号用掉的 token 折算成美元，不是实际花费。"
+        if (hosts.any { it.scanning }) return what + "电脑正在统计…"
+        val at = hosts.mapNotNull { it.updatedEpoch }.maxOrNull() ?: return what + (if (hosts.isEmpty()) "" else "电脑上还没有统计过。")
+        return what + "电脑上" + Texts.agoPhrase(now - at) + "统计。"
+    }
+
+    /**
+     * 合计下面的几句（Mac App 的 costUnattributed、账号太多没放的）：放了「无法识别账号」那一组的说单独列在最下面；以前的 cca、
+     * 账号太多没放那一组的电脑只放了近 30 天的金额，照旧说多少（看一台设备时不说：认不出是哪台的）
+     */
+    fun notes(rows: List<HostedAccount>, hostList: List<Pair<Peer, HostStatus>>, orphans: List<CostOrphan>, scope: CostScope, device: String?): List<String> {
+        val old = if (scope == CostScope.All) hostList.sumOf { (_, h) -> h.cost?.let { if (it.orphan == null) it.unattributed else 0L } ?: 0L } else 0L
+        return buildList {
+            if (orphans.isNotEmpty()) add(Texts.costOrphanNote(device))
+            if (old > 0) add(Texts.costUnattributedOld(old))
+            if (rows.any { it.host.costLeftOut }) {
+                add("有电脑上的账号较多，折合金额没有上传（请在电脑上的 cca App 中查看）。")
+            } else if (hostList.any { it.second.cost?.brief == true }) {
+                add("有电脑上的账号较多，按模型、按设备的金额没有上传（请在电脑上的 cca App 中查看）。")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CostStatsNotes(rows: List<HostedAccount>, hostList: List<Pair<Peer, HostStatus>>, orphans: List<CostOrphan>, scope: CostScope, device: String?) {
+    for (n in CostStats.notes(rows, hostList, orphans, scope, device)) InfoLabel(n)
+}
+
+/** 所有行共用的：看谁的、按周还是按天，小图的坐标（同一段时间，上下对得齐；同一个纵轴，各行的高低才能比） */
+data class CostScale(
+    val days: Boolean,
+    val scope: CostScope,
+    val domain: ClosedFloatingPointRange<Double>,
+    val top: Double,
+    val machines: Boolean = false,
+) {
+    companion object {
+        /**
+         * 账号那几行、「无法识别账号」那几行一起定（Mac App 的 CostStatsScale.make）：横轴照各项的起止（看一台设备时也一样），纵轴照画出来的
+         * （看一台设备时是那一台的）；各台设备那几行的柱子不比整个账号的高，不用看
+         */
+        fun make(rows: List<HostedAccount>, orphans: List<CostOrphan>, scope: CostScope, days: Boolean, now: Double): CostScale {
+            val full = rows.mapNotNull { it.account.cost } + orphans.map { it.cost }
+            val shown = rows.mapNotNull { r -> r.account.cost?.let { it.scoped(scope.key) ?: it } } + orphans.map { it.cost }
+            return CostScale(
+                days, scope,
+                CostChart.domain(full.map { it.periods(days) }, days, now),
+                CostChart.niceTop(CostChart.maxUSD(shown.map { it.periods(days) })),
+                machines = Pages.machines(rows) > 1,
+            )
+        }
+    }
+}
+
+/** 金额那一栏比百分比宽 */
+object CostColumns {
+    val current = 70.dp
+}
+
+/**
+ * 顶上的合计（Mac App 的 CostTotalTile）：三个数（按周：本周、平均每周、近 12 周合计；按日：今天、平均每天、近 30 天合计）和缓存命中率
+ * （几个账号的照 token 先加起来再算：CostChart.combinedHit；算不出来时不写），有两种以上工具时下面按工具分开列；手机窄、四栏放不下时缓存
+ * 命中率写在下面一行。按日时再下面是最近 30 天每天的柱子（各账号加起来；各账号的周期不一样，所以按周时没有加起来的柱子），点一天，下面那一行
+ * 换成那一天的；最下面是按模型的（各账号加起来：CostChart.combinedModels）。看一台设备时都是那一台的
+ */
+@Composable
+private fun CostTotalTile(rows: List<HostedAccount>, scope: CostScope, device: String?, days: Boolean, now: Double, review: String?) {
+    val p = palette
+    // 点了的那一天：换了按周 / 按天、换了设备就不算了
+    var picked by remember(days, scope) { mutableStateOf<Double?>(null) }
+    val costs = CostTotal.shown(rows, scope)
+    val groups = Pages.groups(rows).filter { g -> g.rows.any { it.account.cost != null } }
+    val tools = if (groups.size > 1) groups.map { it.tool to CostTotal.shown(it.rows, scope) } else emptyList()
+    val hit = Texts.costCacheHit(CostChart.combinedHit(costs, days))
+    val bars = if (days) CostChart.sumDays(costs.map { it.days }) else emptyList()
+    val pickedBar = bars.firstOrNull { it.id == picked }
+    val models = CostChart.combinedModels(costs)
+    Column(
+        Modifier.fillMaxWidth().tile(p.tile).semantics { isTraversalGroup = true; contentDescription = Texts.costTotalLabel(device) }.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        FirstThatFits(
+            Modifier.fillMaxWidth(),
+            { FigureGrid(CostTotal.cells(costs, tools, hit, days, hitColumn = true)) },
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FigureGrid(CostTotal.cells(costs, tools, hit, days, hitColumn = false))
+                    if (hit != null) HitLine(hit, tools, days)
+                }
+            },
+        )
+        if (bars.any { it.cents > 0 }) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CostBarChart(
+                    bars, true, CostChart.domain(listOf(bars), true, now), CostChart.niceTop(CostChart.maxUSD(listOf(bars))), now,
+                    Modifier.height(104.dp), picked = picked, onPick = { picked = it },
+                )
+                Text(
+                    pickedBar?.let { Texts.costBarDetail(it, true, now = now) } ?: "点一根柱子查看那一天的金额。",
+                    style = Type.caption.copy(fontFeatureSettings = Type.digits),
+                    color = p.secondary,
+                )
+            }
+        }
+        if (models.any { !it.range(days).isEmpty }) CostModelList(models, days, costs.sumOf { CostChart.modelOther(it, days) }, review)
+    }
+}
+
+/** 合计那一块的数（纯函数） */
+object CostTotal {
+    fun titles(days: Boolean): List<String> = if (days) listOf("今天", "平均每天", "近 30 天合计") else listOf("本周", "平均每周", "近 12 周合计")
+
+    fun hitTitle(days: Boolean): String = if (days) "近 30 天缓存命中" else "近 12 周缓存命中"
+
+    /** 这几个账号画的那一份（看一台设备时是那一台的） */
+    fun shown(rows: List<HostedAccount>, scope: CostScope): List<AccountCost> = rows.mapNotNull { r -> r.account.cost?.let { it.scoped(scope.key) ?: it } }
+
+    /** 几个账号加起来的三个数（美分；平均都算不出来时是 null） */
+    fun figures(costs: List<AccountCost>, days: Boolean): List<Long?> {
+        val avg = costs.mapNotNull { it.average(days) }
+        return listOf(costs.sumOf { it.current(days) }, if (avg.isEmpty()) null else avg.sum(), costs.sumOf { it.total(days) })
+    }
+
+    /**
+     * 三个数（hitColumn 时和缓存命中率一共四栏）：上面一行是说明，下面是金额；分开列时左边多一栏写合计和各个工具。读屏：每个数自己说是哪一项
+     */
+    fun cells(costs: List<AccountCost>, tools: List<Pair<String, List<AccountCost>>>, hit: String?, days: Boolean, hitColumn: Boolean): List<List<@Composable () -> Unit>> {
+        val hits = hitColumn && hit != null
+        val split = tools.isNotEmpty()
+        val titles = titles(days)
+        val hitTitle = hitTitle(days)
+        return buildList {
+            add(buildList {
+                if (split) add { Spacer(Modifier) }
+                for (t in titles) add { FigureTitle(t) }
+                if (hits) add { FigureTitle(hitTitle) }
+            })
+            add(buildList {
+                if (split) add { FigureSide("合计") }
+                val vs = figures(costs, days)
+                titles.forEachIndexed { i, t -> add { FigureValue(vs[i]?.let { Texts.money(it) } ?: "—", (if (split) "合计 " else "") + t, big = true) } }
+                if (hits) add { FigureValue(hit ?: "—", (if (split) "合计 " else "") + hitTitle, big = true) }
+            })
+            for ((tool, cs) in tools) {
+                add(buildList {
+                    add { FigureSide(Texts.toolName(tool)) }
+                    val vs = figures(cs, days)
+                    titles.forEachIndexed { i, t -> add { FigureValue(vs[i]?.let { Texts.money(it) } ?: "—", Texts.toolName(tool) + " " + t, big = false) } }
+                    if (hits) add { FigureValue(Texts.costCacheHit(CostChart.combinedHit(cs, days)) ?: "—", Texts.toolName(tool) + " " + hitTitle, big = false) }
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun FigureTitle(text: String) = Text(text, style = Type.caption, color = palette.secondary, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+
+@Composable
+private fun FigureSide(text: String) =
+    Text(text, style = Type.callout, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clearAndSetSemantics {})
+
+@Composable
+private fun FigureValue(v: String, label: String, big: Boolean) {
+    Text(
+        v,
+        style = (if (big) Type.title3 else Type.callout).copy(fontFeatureSettings = Type.digits),
+        color = if (big) palette.primary else palette.secondary,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.clearAndSetSemantics {
+            contentDescription = label
+            stateDescription = v
+        },
+    )
+}
+
+/** 四栏放不下时缓存命中率写在下面一行：「近 12 周缓存命中 97.3%」，分开列时后面跟着各个工具的（算不出来的不写） */
+@Composable
+private fun HitLine(hit: String, tools: List<Pair<String, List<AccountCost>>>, days: Boolean) {
+    val p = palette
+    val title = CostTotal.hitTitle(days)
+    val parts = tools.mapNotNull { (t, cs) -> Texts.costCacheHit(CostChart.combinedHit(cs, days))?.let { Texts.toolName(t) + " " + it } }
+    val more = if (parts.isEmpty()) "" else "（" + parts.joinToString(" · ") + "）"
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = p.secondary)) { append(title + " ") }
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(hit) }
+            withStyle(SpanStyle(color = p.secondary)) { append(more) }
+        },
+        style = Type.callout.copy(fontFeatureSettings = Type.digits),
+        color = p.primary,
+        modifier = Modifier.clearAndSetSemantics {
+            contentDescription = title
+            stateDescription = hit + (if (parts.isEmpty()) "" else "；" + parts.joinToString("，"))
+        },
+    )
+}
+
+/**
+ * 一张表（iOS 的 Grid：每一栏和它最宽的那一格一样宽，左对齐；同一行照第一行字的基线对齐）。cells 一行一行给，每格一个界面元素；
+ * 最后一栏用剩下的宽（会话用量展开以后的模型那一行长，折成几行）
+ */
+@Composable
+internal fun FigureGrid(cells: List<List<@Composable () -> Unit>>, modifier: Modifier = Modifier, gap: Dp = 14.dp, lineGap: Dp = 6.dp) {
+    val counts = cells.map { it.size }
+    Layout(content = { for (r in cells) for (c in r) Box { c() } }, modifier = modifier, measurePolicy = remember(counts, gap, lineGap) { FigureGridPolicy(counts, gap, lineGap) })
+}
+
+private class FigureGridPolicy(val counts: List<Int>, val gap: Dp, val lineGap: Dp) : MeasurePolicy {
+    private fun <T> rows(items: List<T>): List<List<T>> {
+        var k = 0
+        return counts.map { n -> items.subList(k, k + n).also { k += n } }
+    }
+
+    private fun columns(): Int = counts.maxOrNull() ?: 0
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val g = gap.roundToPx()
+        val lg = lineGap.roundToPx()
+        val loose = Constraints(maxWidth = constraints.maxWidth, maxHeight = constraints.maxHeight)
+        val cols = columns()
+        val cells = rows(measurables)
+        // 先量前面几栏，最后一栏用剩下的宽
+        val front = cells.map { r -> r.mapIndexed { j, m -> if (j < cols - 1) m.measure(loose) else null } }
+        val frontW = (0 until cols - 1).sumOf { j -> front.maxOf { r -> r.getOrNull(j)?.width ?: 0 } } + g * maxOf(cols - 1, 0)
+        val rest = if (constraints.hasBoundedWidth) maxOf(constraints.maxWidth - frontW, 0) else Constraints.Infinity
+        val last = Constraints(maxWidth = rest, maxHeight = constraints.maxHeight)
+        val grid = cells.mapIndexed { i, r -> r.mapIndexed { j, m -> front[i][j] ?: m.measure(last) } }
+        val widths = IntArray(cols) { j -> grid.maxOf { r -> r.getOrNull(j)?.width ?: 0 } }
+        val base = grid.map { r -> r.maxOfOrNull { c -> c[FirstBaseline].takeIf { it != androidx.compose.ui.layout.AlignmentLine.Unspecified } ?: 0 } ?: 0 }
+        val heights = grid.mapIndexed { i, r ->
+            r.maxOfOrNull { c ->
+                val b = c[FirstBaseline].takeIf { it != androidx.compose.ui.layout.AlignmentLine.Unspecified } ?: 0
+                base[i] - b + c.height
+            } ?: 0
+        }
+        val w = (widths.sum() + g * maxOf(widths.size - 1, 0)).coerceIn(constraints.minWidth, constraints.maxWidth)
+        val h = (heights.sum() + lg * maxOf(heights.size - 1, 0)).coerceIn(constraints.minHeight, constraints.maxHeight)
+        return layout(w, h) {
+            var y = 0
+            grid.forEachIndexed { i, r ->
+                var x = 0
+                r.forEachIndexed { j, c ->
+                    val b = c[FirstBaseline].takeIf { it != androidx.compose.ui.layout.AlignmentLine.Unspecified } ?: 0
+                    c.place(x, y + base[i] - b)
+                    x += widths[j] + g
+                }
+                y += heights[i] + lg
+            }
+        }
+    }
+
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int {
+        val grid = rows(measurables)
+        val widths = IntArray(columns()) { j -> grid.maxOf { r -> r.getOrNull(j)?.maxIntrinsicWidth(Constraints.Infinity) ?: 0 } }
+        return widths.sum() + gap.roundToPx() * maxOf(widths.size - 1, 0)
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int = maxIntrinsicWidth(measurables, height)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int {
+        val heights = rows(measurables).map { r -> r.maxOfOrNull { it.maxIntrinsicHeight(Constraints.Infinity) } ?: 0 }
+        return heights.sum() + lineGap.roundToPx() * maxOf(heights.size - 1, 0)
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = maxIntrinsicHeight(measurables, width)
+}
+
+/**
+ * 表头（Mac App 的 CostStatsHeader：账号、时间刻度、平均、本周、合计）：两层，上面「账号」「平均每周 · 合计」对着名字和右上那两个数，
+ * 下面是小图的时间刻度（按日时每隔几天一个日期）和「本周」（「今天」）
+ */
+@Composable
+private fun CostHeader(scale: CostScale, now: Double) {
+    StatsHeaderLayers(if (scale.days) "平均每天 · 合计" else "平均每周 · 合计", current = CostColumns.current) {
+        // 按天看时最右边一根就是今天，右边那一栏写着「今天」：刻度上不再写一遍
+        StatsTimeScale(scale.domain, now, Modifier.weight(1f), days = scale.days, today = !scale.days)
+        Text(
+            if (scale.days) "今天" else "本周",
+            style = Type.caption2,
+            color = palette.secondary,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(CostColumns.current),
+        )
+    }
+}
+
+/** 一组（Claude / ChatGPT / Gemini）的标题和一块底色上的几行（用量统计、折合金额、会话用量、无法识别账号都是这个样子） */
+@Composable
+internal fun StatsTile(title: String, top: Dp = 10.dp, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = Type.title3, color = palette.primary, modifier = Modifier.padding(top = top).semantics { heading() })
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.tile).padding(vertical = 4.dp)) { content() }
+    }
+}
+
+/** 一组（看一台设备时只有它用过的账号）；看所有设备时，用过它的设备有两台以上的账号下面紧跟着各台设备 */
+@Composable
+private fun CostGroup(model: AppModel, group: HostedGroup, scale: CostScale, now: Double) {
+    StatsTile(Texts.department(group.tool)) {
+        group.rows.forEachIndexed { i, r ->
+            if (i > 0) RowDivider(StatsColumns.inset + StatsColumns.lead)
+            CostRow(model, r, scale, now)
+        }
+    }
+}
+
+/**
+ * 一个账号一行：点了进账号页的「折合金额」。数字没算全（同步出错、有设备没算进来、很久没同步上来）时名字后面一个橙色的三角；看一台设备时
+ * 是那一台的数字（它很久没同步上来时也是一个三角）；看所有设备、用过它的设备有两台以上时下面缩进列出各台设备（小图、数字是那一台的）
+ */
+@Composable
+private fun CostRow(model: AppModel, row: HostedAccount, scale: CostScale, now: Double) {
+    val a = row.account
+    val full = a.cost
+    val c = full?.let { it.scoped(scale.scope.key) ?: it }
+    val notes = full?.let { Texts.costNotes(it, scale.scope, now) } ?: emptyList()
+    val caption = c?.let { Texts.costCaption(it, scale.days) } ?: (if (row.host.costLeftOut) "没有上传" else "还没有记录")
+    val devices = if (scale.scope == CostScope.All) full?.devices?.takeIf { it.size >= 2 } ?: emptyList() else emptyList()
+    val warnings = notes.filter { it.warning }
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable(onClickLabel = "打开这个账号的折合金额", role = Role.Button) { model.push(AppTab.Cost, PageRoute.Account(row.ref, cost = true)) }
+            .clearAndSetSemantics {
+                contentDescription = Texts.nonEmpty(a.name) ?: "账号"
+                stateDescription = (listOf(caption) + devices.map { Texts.costDeviceSpoken(it, scale.days) } + notes.map { it.text }).joinToString("；")
+            }
+            .padding(horizontal = StatsColumns.inset, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AccountAvatar(a, StatsColumns.avatar)
+            AccountName(row, scale.machines, Modifier.weight(1f), warn = warnings.isNotEmpty())
+            CostRowFigures(c, scale.days)
+        }
+        CostRowChart(c, scale, now, Modifier.padding(start = StatsColumns.lead), missing = if (row.host.costLeftOut) "电脑上的账号较多，没有上传" else "还没有记录")
+        if (devices.isNotEmpty()) {
+            Column(Modifier.padding(start = StatsColumns.lead), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (d in devices) {
+                    val detail = d.detail
+                    if (detail != null) CostDeviceRow(d, detail, scale, now) else CostDeviceLine(d, scale.days, now)
+                }
+            }
+        }
+        // 名字后面的橙色三角是为什么（Mac App 鼠标指着时的提示里一条条列着；手机上没有指着，直接写在下面）
+        if (warnings.isNotEmpty()) {
+            Column(Modifier.padding(start = StatsColumns.lead), verticalArrangement = Arrangement.spacedBy(3.dp)) { for (n in warnings) CostNoteLine(n) }
+        }
+    }
+}
+
+/** 一行右上：平均（加粗），下面一行小字是合计 */
+@Composable
+private fun CostRowFigures(cost: AccountCost?, days: Boolean) {
+    val p = palette
+    if (cost == null) {
+        Text("—", style = Type.callout, color = p.secondary)
+        return
+    }
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = p.secondary)) { append("平均 ") }
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontFeatureSettings = Type.digits)) { append(cost.average(days)?.let { Texts.money(it) } ?: "—") }
+            },
+            style = Type.callout,
+            color = p.primary,
+        )
+        Text(
+            (if (days) "30 天合计 " else "12 周合计 ") + Texts.money(cost.total(days)),
+            style = Type.caption.copy(fontFeatureSettings = Type.digits),
+            color = p.secondary,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 一行里的小图和右边的本周（今天）：最近 12 周每周一根或者最近 30 天每天一根（所有行同一个时间范围、同一个纵轴）；没有记录、都是 0 时
+ * 写一句。设备那几行矮一点、灰字
+ */
+@Composable
+private fun CostRowChart(cost: AccountCost?, scale: CostScale, now: Double, modifier: Modifier = Modifier, missing: String = "还没有记录", device: Boolean = false) {
+    val p = palette
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(StatsColumns.spacing), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).height(if (device) 24.dp else 34.dp), contentAlignment = Alignment.CenterStart) {
+            val bars = cost?.periods(scale.days)
+            when {
+                bars == null -> Text(missing, style = Type.caption, color = p.secondary)
+                bars.any { it.cents > 0 } -> CostBarChart(bars, scale.days, scale.domain, scale.top, now, Modifier.fillMaxSize(), compact = true)
+                else -> Text(if (scale.days) "最近 30 天没有用量" else "最近 12 周没有用量", style = Type.caption, color = p.secondary)
+            }
+        }
+        Text(
+            cost?.let { Texts.money(it.current(scale.days)) } ?: "—",
+            style = (if (device) Type.caption else Type.callout).copy(fontFeatureSettings = Type.digits),
+            color = if (cost == null || device) p.secondary else p.primary,
+            maxLines = 1,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(CostColumns.current),
+        )
+    }
+}
+
+/**
+ * 账号下面的一台设备（看所有设备、用过它的有两台以上时；Mac App 的 CostDeviceRow）：缩进、灰字，小图和数字是这台设备的（cca 排好的：
+ * 放上来的那台在前，别的按 30 天的金额从多到少）；很久没同步上来的名字后面一个橙色的钟
+ */
+@Composable
+private fun CostDeviceRow(d: CostDevice, cost: AccountCost, scale: CostScale, now: Double) {
+    val p = palette
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            CostDeviceTitle(d, Texts.costStale(d, now) != null, Modifier.weight(1f))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "平均 " + (cost.average(scale.days)?.let { Texts.money(it) } ?: "—") + " · 合计 " + Texts.money(cost.total(scale.days)),
+                style = Type.caption.copy(fontFeatureSettings = Type.digits),
+                color = p.secondary,
+                maxLines = 1,
+            )
+        }
+        CostRowChart(cost, scale, now, device = true)
+    }
+}
+
+/** 用过这个账号的一台设备（以前的 cca 放上来的：没有这台设备自己的那一份，只有近 12 周、近 30 天的金额）：缩进、灰字；很久没同步上来的名字后面一个橙色的钟 */
+@Composable
+private fun CostDeviceLine(d: CostDevice, days: Boolean, now: Double) {
+    val p = palette
+    val stale = Texts.costStale(d, now)
+    val money = Texts.money(if (days) d.days else d.weeks)
+    Row(
+        Modifier.fillMaxWidth().clearAndSetSemantics {
+            contentDescription = Texts.costDeviceName(d)
+            stateDescription = (if (days) "近 30 天 " else "近 12 周 ") + money + (stale?.let { "；" + it } ?: "")
+        },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        CostDeviceTitle(d, stale != null, Modifier.weight(1f))
+        Spacer(Modifier.width(6.dp))
+        Text(money, style = Type.caption.copy(fontFeatureSettings = Type.digits), color = p.secondary)
+    }
+}
+
+/**
+ * 一台设备的名字，很久没同步上来时紧跟着一个橙色的钟：占这一行左边剩下的宽，右边的数先排好、不截（iPhone 的 layoutPriority）；
+ * 窄的时候只截名字（CostDeviceName）。名字和右边的数中间不另分剩下的宽：两样都按比例分的话名字只拿得到一半
+ */
+@Composable
+private fun CostDeviceTitle(d: CostDevice, stale: Boolean, modifier: Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        CostDeviceName(d, Type.caption, palette.secondary, Modifier.weight(1f, fill = false))
+        if (stale) GlyphIcon(Glyph.ClockAlert, tint = palette.orange, size = 13.dp)
+    }
+}
+
+/** 认不出是哪个账号的：一个问号（没有账号的头像；「无法识别账号」、会话用量里没放上来的账号） */
+@Composable
+internal fun QuestionAvatar() {
+    Box(Modifier.size(StatsColumns.avatar).background(palette.primary.copy(alpha = 0.08f), CircleShape).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+        GlyphIcon(Glyph.Question, tint = palette.secondary, size = 15.dp)
+    }
+}
+
+/**
+ * 「无法识别账号」（Mac App 的 CostOrphanGroup）：各台电脑自己认不出是哪个账号的用量，没算进上面的合计，单独一组放在最下面。一台电脑一行
+ * （Mac 上是所有设备加起来的一行、下面分台列；手机上每台电脑只放它自己的那一份）；看一台设备时只有那一台的。小图、数字和账号那几行同一个
+ * 纵轴、横轴。不是哪个账号的，点了不跳转
+ */
+@Composable
+private fun CostOrphanGroup(orphans: List<CostOrphan>, scale: CostScale, now: Double) {
+    StatsTile("无法识别账号") {
+        orphans.forEachIndexed { i, o ->
+            if (i > 0) RowDivider(StatsColumns.inset + StatsColumns.lead)
+            CostOrphanRow(o, scale, now)
+        }
+    }
+}
+
+/** 「无法识别账号」的一行：和账号那一行一样的几样，左边是一个问号（没有账号的头像）和「未计入合计」（几台电脑时后面写是哪台） */
+@Composable
+private fun CostOrphanRow(o: CostOrphan, scale: CostScale, now: Double) {
+    val p = palette
+    val c = o.cost
+    val machine = if (scale.machines && o.peer.name != o.name) " · " + o.peer.name else ""
+    Column(
+        Modifier.fillMaxWidth()
+            .clearAndSetSemantics {
+                contentDescription = "无法识别账号：" + o.name
+                stateDescription = Texts.costCaption(c, scale.days) + "；未计入合计"
+            }
+            .padding(horizontal = StatsColumns.inset, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuestionAvatar()
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(o.name, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("未计入合计" + machine, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            CostRowFigures(c, scale.days)
+        }
+        CostRowChart(c, scale, now, Modifier.padding(start = StatsColumns.lead))
+    }
+}
+
+/** 折合金额页上去「会话用量」的那一行（Mac App 侧栏里「折合金额」下面那一行；手机底下只有五个位置，放在折合金额页的上面） */
+@Composable
+private fun CostSessionsEntry(model: AppModel) {
+    val p = palette
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.tile)
+            .clickable(onClickLabel = "打开会话用量：各台电脑上每个会话折合多少钱", role = Role.Button) { model.push(AppTab.Cost, PageRoute.CostSessions) }
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) { SessionsMark(22.dp) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(Texts.costSessionsTitle, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary)
+            Text(Texts.costSessionsEntry, style = Type.caption, color = p.secondary)
+        }
+        GlyphIcon(Glyph.Chevron, tint = p.tertiary, size = 14.dp)
+    }
+}

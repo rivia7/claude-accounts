@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 演示模式（ios/App/Model/Demo.swift 的 DemoBackend）：两台模拟的电脑、四个会话（一个只看、一个无响应、一个不在线），配对照样走一遍
- * （配上的是假的），不联网、不碰密钥库；接入是演示的终端（DemoLink）。账号的状态（A6）、启动器（A7）照 iPhone 的演示数据以后补上。
+ * （配上的是假的），不联网、不碰密钥库；接入是演示的终端（DemoLink）。账号的状态照 iPhone 的演示数据（DemoAccounts），启动器（A7）以后补上。
  * main 是界面的线程（演示的终端在它上面一段一段地放输出）
  */
 class DemoBackend(main: CoroutineDispatcher) : Backend {
@@ -31,6 +31,9 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     /** 点了「结束会话」结束了的：不再列 */
     private val ended = HashSet<String>()
+
+    /** 远程管理改过的（A7） */
+    private val tweaks = DemoTweaks()
 
     init {
         val server = ServerRef.of("https://demo.example.com", emptyList()) ?: error("演示的服务器地址")
@@ -86,7 +89,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     else -> emptyList()
                 }
             val listed = synchronized(this) { sessions.filter { it.sid !in ended } }
-            PeerListing(p, gone = false, sessions = listed, failure = null, status = null, statusServed = true)
+            val status = synchronized(this) { DemoAccounts.status(p.pid, p.name, nowEpoch(), tweaks) }
+            PeerListing(p, gone = false, sessions = listed, failure = null, status = status, statusServed = true)
         }
     }
 
@@ -118,8 +122,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     }
 
     companion object {
-        /** 第 n 个演示账号的摘要（和 iPhone 的 DemoAccounts.aid 一样） */
-        fun aid(n: Int): String = "c%x".format(n).repeat(16)
+        /** 第 n 个演示账号的摘要 */
+        fun aid(n: Int): String = DemoAccounts.aid(n)
     }
 }
 

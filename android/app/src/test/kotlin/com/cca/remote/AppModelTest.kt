@@ -7,8 +7,11 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
+import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AppModel
+import com.cca.remote.model.AppTab
 import com.cca.remote.model.Backend
+import com.cca.remote.model.PageRoute
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.Prefs
 import com.cca.remote.model.TerminalLink
@@ -227,6 +230,29 @@ class AppModelTest {
             runBlocking(main) { demo.moveSessions(dl, dn) }
             assertEquals(dn, demo.state.value.sessions(dl).map { it.sid })
             assertNull("演示的不写进设置", demoPrefs.get("sessionOrder"))
+        } finally {
+            main.close()
+        }
+    }
+
+    /** 底下几页的路径：推进去、返回、再点一下标签回到最上面；转场时又点了一次同一个账号，不再推一份（不然要返回两次） */
+    @Test
+    fun pagesArePushedOnce() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val model = AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main)
+            val a = PageRoute.Account(AccountRef("p1", "a"))
+            model.push(AppTab.Overview, a)
+            model.push(AppTab.Overview, a)
+            assertEquals(listOf<PageRoute>(a), model.state.value.path(AppTab.Overview))
+            model.push(AppTab.Overview, a.copy(cost = true))
+            model.push(AppTab.Cost, PageRoute.CostSessions)
+            assertEquals(2, model.state.value.path(AppTab.Overview).size)
+            model.pop(AppTab.Overview)
+            assertEquals(listOf<PageRoute>(a), model.state.value.path(AppTab.Overview))
+            model.popToRoot(AppTab.Overview)
+            assertEquals(emptyList<PageRoute>(), model.state.value.path(AppTab.Overview))
+            assertEquals("别的页各记各的", listOf<PageRoute>(PageRoute.CostSessions), model.state.value.path(AppTab.Cost))
         } finally {
             main.close()
         }

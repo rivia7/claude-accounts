@@ -1,0 +1,300 @@
+// 账号的几页用的几样小部件（ios/App/Design.swift 里同名的那几样）：用量条、账号的头像、套餐的徽记、几页的图标、下拉筛选的按钮、
+// 用量 / 出口检测 / 泄露检测的颜色。颜色只表达状态（绿 / 橙 / 红），正常时尽量不出现；不为装饰上色、画框
+package com.cca.remote.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountStatus
+
+/** 系统的灰（iOS 的 systemGray）：认不出的出口检测结果、没有颜色的头像 */
+val SystemGray = Color(0xFF8E8E93)
+
+/** 0xRRGGBB 的颜色（iPhone 的 Color(hex:)） */
+fun hexColor(hex: Long): Color = Color(0xFF000000 or (hex and 0xFFFFFF))
+
+/** 「#RRGGBB」（账号头像的颜色，那台电脑给的）；样子不对的是 null（iPhone 的 Color(hexString:)） */
+fun hexColor(s: String?): Color? {
+    if (s == null || s.length != 7 || !s.startsWith("#")) return null
+    val v = s.substring(1).toLongOrNull(16) ?: return null
+    return hexColor(v)
+}
+
+/** 掺一点别的颜色（iPhone 的 Color.mix(with:by:)） */
+fun Color.mix(other: Color, by: Float): Color = lerp(this, other, by)
+
+/** 用量的颜色档（和 Mac App 的 Palette.usage 一样：固定的语义色）：70% 以下绿、70–89% 橙、90% 以上红 */
+fun Palette.usage(percent: Double): Color = if (percent >= 90) red else if (percent >= 70) orange else green
+
+/** 出口检测的结果（Mac App 的 Palette.health）：正常是绿的，纯净度偏低、没有评分是橙的，用不了的是红的，认不出的是灰的 */
+fun Palette.health(r: String): Color =
+    when (r) {
+        "ok", "api_ok" -> green
+        "low_purity", "no_score" -> orange
+        "restricted", "no_exit", "port_closed", "api_unreachable" -> red
+        else -> SystemGray
+    }
+
+/** DNS / WebRTC 的泄露检测（Mac App 的 Palette.leak） */
+fun Palette.leak(s: String?): Color =
+    when (s) {
+        "ok" -> green
+        "leak" -> red
+        "failed" -> orange
+        else -> secondary
+    }
+
+/** 用量条的底槽、数据旧了时填的灰（iPhone 的 Surface.track、Meter.dimColor） */
+val Palette.track: Color get() = primary.copy(alpha = 0.09f)
+val Palette.dim: Color get() = secondary.copy(alpha = 0.6f)
+
+/** 内容的版心：平板、横屏时不铺满整个宽度（iPhone 的 pageColumn） */
+fun Modifier.pageColumn(): Modifier = fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 640.dp)
+
+/** 用量条（Mac App 的 Meter）：灰色的底槽，按用了多少填上颜色；数据旧了填灰色（不靠透明度） */
+@Composable
+fun Meter(fraction: Double, color: Color, modifier: Modifier = Modifier, height: Dp = 6.dp, dim: Boolean = false) {
+    val p = palette
+    Canvas(modifier.fillMaxWidth().height(height).clearAndSetSemantics {}) {
+        val h = size.height
+        val r = CornerRadius(h / 2, h / 2)
+        drawRoundRect(p.track, cornerRadius = r)
+        if (fraction > 0) {
+            val w = maxOf(size.width * minOf(fraction, 1.0).toFloat(), h)
+            drawRoundRect(if (dim) p.dim else color, size = Size(w, h), cornerRadius = r)
+        }
+    }
+}
+
+/**
+ * 账号的头像（Mac App 的 BadgeAvatar）：启动器的颜色和上面的字（那台电脑给的）；没有时是灰色的人像，第三方 API 是钥匙。
+ * 在用（那台电脑上桌面 App 开着、命令行里有会话）时右下角一个绿点（dot：总览的插画里的脸不画）
+ */
+@Composable
+fun AccountAvatar(account: AccountStatus, size: Dp = 34.dp, dot: Boolean = true) {
+    val p = palette
+    Box(Modifier.size(size).clearAndSetSemantics {}) {
+        Box(
+            Modifier.size(size).background(hexColor(account.color) ?: SystemGray.copy(alpha = 0.6f), CircleShape)
+                .border(0.5.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (account.badge.isNotEmpty()) {
+                val full = with(LocalDensity.current) { (size * 0.44f).toSp() }
+                BasicText(
+                    account.badge,
+                    Modifier.padding(size * 0.1f),
+                    style = TextStyle(color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = full),
+                    maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(minFontSize = full * 0.5f, maxFontSize = full),
+                )
+            } else {
+                GlyphIcon(if (account.isAPI) Glyph.KeyFill else Glyph.PersonFill, tint = Color.White, size = size * 0.52f)
+            }
+        }
+        if (dot && account.busy) {
+            val d = maxOf(size * 0.28f, 8.dp)
+            Box(
+                Modifier.align(Alignment.BottomEnd).offset(1.dp, 1.dp).size(d)
+                    .background(p.green, CircleShape).border(1.5.dp, if (p.dark) Color.Black else Color.White, CircleShape),
+            )
+        }
+    }
+}
+
+/** Logo 的整条渐变：只给最高档套餐的四角星（iPhone 的 Brand.spectrum） */
+private val spectrum = listOf(Brand.blue, Brand.violet, Brand.rose, Brand.amber)
+
+/**
+ * 套餐档位的小徽记（Mac App 的 TierMark，一档比一档足）：entry 灰色圆圈、standard 蓝色圆点、advanced 紫色菱形、premium Logo 渐变的四角星。
+ * 套餐徽章、总览按套餐筛的胶囊都用它（档位界面上不写字，只有这个样子）
+ */
+@Composable
+fun TierMark(tier: String, size: Dp) {
+    Canvas(Modifier.size(size).clearAndSetSemantics {}) {
+        val w = this.size.width
+        fun tint(c: Color) = Brush.linearGradient(listOf(c.mix(Color.White, 0.25f), c), start = Offset.Zero, end = Offset(w, w))
+        when (tier) {
+            "entry" -> drawCircle(hexColor(0x8E95A1), radius = w / 2 - w * 0.14f - w * 0.08f, style = Stroke(width = w * 0.16f))
+            "standard" -> drawCircle(tint(Brand.blue), radius = w / 2 - w * 0.08f)
+            "advanced" -> rotate(45f) {
+                val inset = w * 0.17f
+                drawRoundRect(tint(Brand.violet), topLeft = Offset(inset, inset), size = Size(w - 2 * inset, w - 2 * inset), cornerRadius = CornerRadius(w * 0.16f))
+            }
+            "premium" -> {
+                // 圆润的四角星：四条边向里弯
+                val m = w / 2
+                val tips = listOf(Offset(m, 0f), Offset(w, m), Offset(m, w), Offset(0f, m))
+                val star = Path().apply {
+                    moveTo(tips[0].x, tips[0].y)
+                    for (i in 0 until 4) {
+                        val a = tips[i]
+                        val b = tips[(i + 1) % 4]
+                        quadraticTo(m + (a.x + b.x - w) * 0.12f, m + (a.y + b.y - w) * 0.12f, b.x, b.y)
+                    }
+                    close()
+                }
+                drawPath(star, Brush.linearGradient(spectrum, start = Offset.Zero, end = Offset(w, w)))
+            }
+        }
+    }
+}
+
+/** 套餐徽章（Mac App 的 PlanBadge）：中性的胶囊和字，颜色只在前面的小徽记上（档位是那台电脑上的 cca 给的 plan_tier，不按名字猜） */
+@Composable
+fun PlanBadge(plan: String, tier: String) {
+    Row(
+        Modifier.height(18.dp).background(palette.chip, CircleShape).padding(horizontal = 7.dp).semantics(mergeDescendants = true) {}
+            .clearAndSetSemantics { contentDescription = Texts.planName(plan) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (tier in listOf("entry", "standard", "advanced", "premium")) TierMark(tier, 9.dp)
+        Text(plan, style = Type.caption.copy(fontWeight = FontWeight.Medium), color = palette.secondary, maxLines = 1)
+    }
+}
+
+/** 「总览」的图标（Mac App 的 OverviewMark）：同一套颜色的 2×2 圆角方块（每块一个颜色，从浅到深） */
+@Composable
+fun OverviewMark(size: Dp = 22.dp) {
+    Canvas(Modifier.size(size).clearAndSetSemantics {}) {
+        val w = this.size.width
+        val gap = w * 0.12f
+        val b = (w - gap) / 2
+        for ((i, c) in listOf(Brand.blue, Brand.rose, Brand.teal, Brand.amber).withIndex()) {
+            val o = Offset((i % 2) * (b + gap), (i / 2) * (b + gap))
+            drawRoundRect(
+                Brush.linearGradient(listOf(c.mix(Color.White, 0.25f), c), start = o, end = Offset(o.x + b, o.y + b)),
+                topLeft = o, size = Size(b, b), cornerRadius = CornerRadius(b * 0.32f),
+            )
+        }
+    }
+}
+
+/**
+ * 「用量统计」「折合金额」「会话用量」「共享与同步」的图标（Mac App 的 StatsMark、CostMark、SessionsMark、SharingMark）：粗圆的线（线宽是边长的 0.15，
+ * 和 Logo 一样）、不带底，Logo 的两种颜色渐变过去（左上角先掺一点白）
+ */
+@Composable
+private fun StrokeMark(size: Dp, from: Color, to: Color, path: (Float) -> Path) {
+    Canvas(Modifier.size(size).clearAndSetSemantics {}) {
+        val w = this.size.width
+        val shade = Brush.linearGradient(
+            0f to from.mix(Color.White, 0.25f), 0.35f to from, 1f to to,
+            start = Offset(0.15f * w, 0f), end = Offset(0.85f * w, w),
+        )
+        drawPath(path(w), shade, style = Stroke(width = w * 0.15f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/** 三根高低不同的柱子，蓝渐变到紫 */
+@Composable
+fun StatsMark(size: Dp = 22.dp) =
+    StrokeMark(size, Brand.blue, Brand.violet) { w ->
+        Path().apply {
+            moveTo(0.20f * w, 0.84f * w); lineTo(0.20f * w, 0.56f * w)
+            moveTo(0.50f * w, 0.84f * w); lineTo(0.50f * w, 0.16f * w)
+            moveTo(0.80f * w, 0.84f * w); lineTo(0.80f * w, 0.40f * w)
+        }
+    }
+
+/** 美元符号（一笔 S，上下各露出一小截竖线），琥珀渐变到玫红 */
+@Composable
+fun CostMark(size: Dp = 22.dp) =
+    StrokeMark(size, Brand.amber, Brand.rose) { w ->
+        fun c(x1: Float, y1: Float, x2: Float, y2: Float, x: Float, y: Float, p: Path) = p.cubicTo(x1 * w, y1 * w, x2 * w, y2 * w, x * w, y * w)
+        Path().apply {
+            moveTo(0.71f * w, 0.30f * w)
+            c(0.68f, 0.24f, 0.60f, 0.21f, 0.50f, 0.21f, this)
+            c(0.39f, 0.21f, 0.29f, 0.27f, 0.29f, 0.355f, this)
+            c(0.29f, 0.44f, 0.40f, 0.475f, 0.50f, 0.50f, this)
+            c(0.60f, 0.525f, 0.71f, 0.56f, 0.71f, 0.645f, this)
+            c(0.71f, 0.73f, 0.61f, 0.79f, 0.50f, 0.79f, this)
+            c(0.40f, 0.79f, 0.32f, 0.76f, 0.29f, 0.70f, this)
+            moveTo(0.50f * w, 0.08f * w); lineTo(0.50f * w, 0.21f * w)
+            moveTo(0.50f * w, 0.79f * w); lineTo(0.50f * w, 0.92f * w)
+        }
+    }
+
+/** 一张明细（三行，每行一个圆点、一道长短不一的线），琥珀渐变到玫红：会话用量（Mac App 的 SessionsMark） */
+@Composable
+fun SessionsMark(size: Dp = 22.dp) =
+    StrokeMark(size, Brand.amber, Brand.rose) { w ->
+        Path().apply {
+            for ((y, end) in listOf(0.22f to 0.86f, 0.50f to 0.72f, 0.78f to 0.80f)) {
+                moveTo(0.14f * w, y * w); lineTo(0.141f * w, y * w)
+                moveTo(0.40f * w, y * w); lineTo(end * w, y * w)
+            }
+        }
+    }
+
+/** 扣在一起的两个环，青绿渐变到紫 */
+@Composable
+fun SharingMark(size: Dp = 22.dp) =
+    StrokeMark(size, Brand.teal, Brand.violet) { w ->
+        Path().apply {
+            addOval(androidx.compose.ui.geometry.Rect(Offset(0.10f * w, 0.27f * w), Size(0.46f * w, 0.46f * w)))
+            addOval(androidx.compose.ui.geometry.Rect(Offset(0.44f * w, 0.27f * w), Size(0.46f * w, 0.46f * w)))
+        }
+    }
+
+/**
+ * 下拉筛选的按钮（总览的按 Team 筛、折合金额的看哪台设备；iPhone 的 FilterChipLabel）：和按套餐筛的胶囊一个样子，中性色、不用强调色。
+ * 筛着（不是「全部」）时和选着的胶囊一样底色深一些、带边；右边的上下箭头说点开是一个菜单
+ */
+@Composable
+fun FilterChipLabel(title: String, glyph: Glyph? = null, on: Boolean = false, modifier: Modifier = Modifier) {
+    val p = palette
+    Row(
+        modifier.height(30.dp)
+            .background(if (on) p.primary.copy(alpha = 0.12f) else p.tile, CircleShape)
+            .border(if (on) 1.dp else 0.5.dp, if (on) p.primary.copy(alpha = 0.28f) else p.hairline, CircleShape)
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (glyph != null) GlyphIcon(glyph, tint = p.primary, size = 13.dp)
+        Text(
+            title, style = Type.footnote.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium), color = p.primary,
+            maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false),
+        )
+        GlyphIcon(Glyph.UpDown, tint = p.secondary, size = 12.dp)
+    }
+}

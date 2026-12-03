@@ -1,0 +1,301 @@
+// 账号的几页（总览、账号页、用量统计）上的字（ios/App/Texts.swift 里的同名几个）：说法照 iPhone 的（iPhone 照 Mac App），照实说、不用比喻；
+// 改了这里对着 iPhone 的同名函数看（.claude/rules/android.md）。写成 Texts 的扩展：用的时候和 iPhone 一样是 Texts.xxx
+package com.cca.remote.ui
+
+import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.AccountTeamAlias
+import com.cca.remote.kit.AccountUsage
+import com.cca.remote.kit.HostProblem
+import com.cca.remote.kit.ModelWindow
+import com.cca.remote.kit.ResetCredits
+import com.cca.remote.kit.UsageText
+import com.cca.remote.kit.UsageWeek
+import com.cca.remote.kit.UsageWeeksSummary
+import com.cca.remote.kit.UsageWindow
+import com.cca.remote.kit.UseFirst
+import com.cca.remote.kit.roundAway
+import com.cca.remote.model.AccountCensus
+import com.cca.remote.model.AccountFlag
+import com.cca.remote.model.AccountMood
+import com.cca.remote.model.AccountShelf
+import com.cca.remote.model.AccountTrouble
+import java.time.Instant
+import java.time.ZoneId
+
+private fun localDate(epoch: Double, zone: ZoneId = ZoneId.systemDefault()) = Instant.ofEpochMilli((epoch * 1000).toLong()).atZone(zone).toLocalDate()
+
+/** 账号是哪个工具的：总览上面的工具切换、页头那一句（和 Mac App 侧栏的工具切换一样叫法：Claude、ChatGPT、Gemini） */
+fun Texts.toolName(tool: String): String =
+    when (tool) {
+        "claude" -> "Claude"
+        "codex" -> "ChatGPT"
+        "agy" -> "Gemini"
+        else -> tool
+    }
+
+/** 百分比：四舍五入到整数（iPhone 的 GlanceText.percent） */
+fun Texts.percent(p: Double): String = roundAway(p).toLong().toString() + "%"
+
+/** 读屏念的套餐：「Ultra 套餐」。套餐照 cca 给的原名（Pro、Max、Plus……），档位不起中文的叫法：界面上靠徽记的样子区分 */
+fun Texts.planName(plan: String): String = "$plan 套餐"
+
+/** 工具的桌面 App 的叫法（Mac App 的 appLabel 没有 cca 给的名字时的那几个；iPhone 的在 CostTexts.swift） */
+fun Texts.appLabel(tool: String): String = if (tool == "codex") "ChatGPT App" else if (tool == "agy") "桌面 App" else "Claude App"
+
+/** 那台电脑上为什么用不了（Mac App 的 Texts.canWhy 里手机上说的那两样：没装桌面 App、没装这个工具的命令） */
+fun Texts.canWhy(code: String, tool: String): String =
+    when (code) {
+        "app_missing" -> "那台电脑上未安装 " + appLabel(tool)
+        "tool_missing" -> "那台电脑上未安装 " + (if (tool.isEmpty() || tool == "claude") "claude" else tool) + " 命令"
+        else -> "那台电脑上暂不可用"
+    }
+
+/**
+ * 总览页顶上那一行（Mac App 的 officeSummary）：列着的这些账号（这个工具的，筛着套餐时只算这个套餐的）
+ * 「4 个 Claude 账号 · 1 个在用 · 2 个空闲 · 1 个登录失效」（0 的不写）
+ */
+fun Texts.census(c: AccountCensus, tool: String): String {
+    if (c.total == 0) return "还没有账号"
+    val rest = listOf(
+        c.working to "在用", c.idle to "空闲", c.resting to "额度用完", c.absent to "未登录", c.wrongPerson to "账号不符",
+        c.expired to "登录失效", c.unwell to "有问题",
+    )
+    return (listOf(c.total.toString() + " 个 " + toolName(tool) + " 账号") + rest.filter { it.first > 0 }.map { it.first.toString() + " 个" + it.second })
+        .joinToString(" · ")
+}
+
+private fun commandPrefix(tool: String): String = if (tool == "codex") "cca codex" else if (tool == "agy") "cca agy" else "cca"
+
+private val shellSpecial: Set<Char> = ("'" + '"' + '\\' + '$' + '`' + "!&|;<>()*?[]{}#~").toSet()
+
+/** 命令里的一个词：带空格、引号这些 shell 认的字符的加上单引号 */
+private fun shellWord(s: String): String {
+    if (s.none { it.isWhitespace() || it in shellSpecial }) return s
+    return "'" + s.replace("'", "'\\''") + "'"
+}
+
+/** 在那台电脑上检测这个账号的出口的命令（Mac App 的「检测出口」「检测连接」跑的就是它） */
+fun Texts.checkCommand(a: AccountStatus): String = commandPrefix(a.tool) + " check " + shellWord(nonEmpty(a.name) ?: "账号")
+
+/** 在那台电脑上用这个账号开一个会话的命令 */
+fun Texts.launchCommand(a: AccountStatus): String = commandPrefix(a.tool) + " " + shellWord("@" + (nonEmpty(a.name) ?: "账号"))
+
+/** 在那台电脑上登录、重新登录这个账号的命令（Mac App 的「登录…」「重新登录…」在终端里跑的就是它；cca login 认别名） */
+fun Texts.loginCommand(a: AccountStatus): String = commandPrefix(a.tool) + " login " + shellWord(nonEmpty(a.name) ?: "账号")
+
+/** 什么时候过期（重置额度的机会）：「11 月 20 日过期」，一天以内写还有多久（「5 小时 3 分后过期」） */
+fun Texts.expiryText(epoch: Double, now: Double): String {
+    if (epoch <= now) return "已过期"
+    if (epoch - now < 86400) return span(epoch - now) + "后过期"
+    return dayText(epoch, now) + "过期"
+}
+
+/** 头条之外的小事（卡片右上角的标记），照 Diagnosis 的先后（Mac App 的 Texts.flags） */
+fun Texts.flags(fs: List<AccountFlag>, tool: String): List<String> =
+    fs.map { f ->
+        when (f) {
+            AccountFlag.NearLimit -> "额度即将用完"
+            AccountFlag.NoApp -> "未安装 " + appLabel(tool)
+            AccountFlag.LowPurity -> "出口 IP 的纯净度偏低"
+            AccountFlag.Leak -> "DNS 或 WebRTC 可能泄露"
+            AccountFlag.NeverChecked -> "尚未检测出口"
+        }
+    }
+
+/**
+ * 用量是什么时候的（账号页「用量」右边，和 Mac App 的 UsageCard 一样）：10 分钟内查到的写「3 分钟前查询」，否则「缓存，2 小时前更新」，
+ * 过时了的「数据已经过时，…」。second：是不是刚查的
+ */
+fun Texts.freshness(u: AccountUsage, now: Double): Pair<String, Boolean> {
+    val age = u.fetchedEpoch?.let { now - it }
+    if (u.source == "live" && age != null && age < 600) return (agoPhrase(age) + "查询") to true
+    val whenText = age?.let { "，" + agoPhrase(it) + "更新" } ?: ""
+    return ((if (u.stale) "数据已经过时" else "缓存") + whenText) to false
+}
+
+/** 出口检测的结果（Mac App 的 Texts.healthResult） */
+fun Texts.healthResult(r: String, region: String?): String =
+    when (r) {
+        "ok" -> "出口正常"
+        "low_purity" -> "纯净度偏低"
+        "restricted" -> nonEmpty(region)?.let { "出口位于不支持的地区（$it）" } ?: "出口位于不支持的地区"
+        "no_exit" -> "无法获取出口 IP"
+        "no_score" -> "检测网站未给出评分"
+        "port_closed" -> "端口无法连接"
+        "api_ok" -> "接口连接正常"
+        "api_unreachable" -> "接口无法连接"
+        else -> "检测结果未知"
+    }
+
+/**
+ * 那台电脑上 cca 报的问题（Mac App 页顶的提示条，说法照它：账号表校验不过、共享设置里有会盖掉账号代理 / 接口 / 凭证的项、
+ * 文件读不了、后台刷新用量要同意 / 没查成、内置代理停了）。账号表校验的说明、失败的原因里有账号表的键、路径，电脑不放上来；
+ * 改要在电脑上改（写上命令、点哪个）
+ */
+fun Texts.hostProblem(p: HostProblem): String {
+    val product = p.tool?.let { toolName(it) }
+    val lead = product?.let { "$it：" } ?: ""
+    return when (p.code) {
+        "table_invalid" ->
+            if (product == null) "账号表有错误" else product + " 的账号表校验未通过：启动账号会失败。请在电脑上编辑账号表（" + commandPrefix(p.tool ?: "") + " edit）。"
+        "settings_problems" ->
+            (p.tool?.let { cliProduct(it) } ?: "cca") + " 的共享设置中有会覆盖账号代理、接口或凭证的项" +
+                (if (p.items.isEmpty()) "" else "（" + p.items.joinToString("、") + "）") + "。启动账号前 cca 会检查，可能需要先在电脑的终端中处理。"
+        "config_unreadable" -> lead + "无法读取 cca 的设置"
+        "table_unreadable" -> lead + "无法读取账号表"
+        "account_unreadable" -> lead + "无法读取账号的登录状态（按未登录处理）"
+        "usage_consent" -> "刷新 " + (product ?: "cca") + " 的用量需要你的同意：请在电脑上的 cca App 里点「现在刷新」。"
+        "usage_failed" -> "后台刷新 " + (product ?: "cca") + " 的用量失败：可以在电脑上的 cca App 里点「重试」查看原因。"
+        "core_down" -> "内置代理停了，稍后自动重启。"
+        "update_token" ->
+            "私有版收不到更新：GitHub 不认那台电脑存着的令牌（过期了、被撤销了，或者没有读私有仓库的权限），或者还没有令牌。" +
+                "请在电脑上的 cca App 的设置里点「重新输入令牌…」（或在终端运行 cca update private --token）；也可以在那里换回公开版。"
+        else -> lead + "cca 报告了一个问题"
+    }
+}
+
+/**
+ * 那台电脑上的 cca 有新版本（Mac App 页顶的 UpdateBanner：「cca 有新版本 X」「cca 有新的测试版 X」「cca 有新的私有版 X」）：更新要在电脑上做。
+ * 电脑只放同一种的（私有版上只说私有版的，status.rs 的 update_in）
+ */
+fun Texts.hostUpdate(v: String): String {
+    val beta = v.contains("-beta.")
+    return (if (isPrivateVersion(v)) "cca 有新的私有版 $v" else if (beta) "cca 有新的测试版 $v" else "cca 有新版本 $v") +
+        "：请在电脑上的 cca App 里点「更新并重新打开」（或在终端运行 cca update" + (if (beta) " $v" else "") + "）。"
+}
+
+/** DNS / WebRTC 的泄露检测（Mac App 的 Texts.leak） */
+fun Texts.leak(s: String?, what: String): String =
+    when (s) {
+        "ok" -> "$what 正常"
+        "leak" -> "$what 有泄露风险"
+        "note" -> "$what 有提示"
+        "failed" -> "$what 检测失败"
+        null -> "$what 未检测"
+        else -> "$what 未知"
+    }
+
+/**
+ * 分模型的每周额度下面那句话（Mac App 的 Texts.modelShare）：「Fable 最多可用本周额度的 50%，已用 9%」；它那份用完了：
+ * 「Fable 的额度已用完，其他模型还能用本周剩余的 49%」；cca 没认出份额时只说它单独计算额度
+ */
+fun Texts.modelShare(m: ModelWindow, weekly: UsageWindow?): String {
+    val name = nonEmpty(m.name) ?: "这个模型"
+    val allowance = m.allowancePercentOfWeekly ?: return "$name 单独计算额度"
+    if (!m.window.reset && (m.window.utilization ?: 0.0) >= 100) {
+        val left = weekly?.let { w -> if (w.reset) null else w.utilization?.let { 100 - roundAway(it) } }
+        return "$name 的额度已用完" + (left?.let { if (it > 0) "，其他模型还能用本周剩余的 " + percent(it) else null } ?: "")
+    }
+    return "$name 最多可用本周额度的 " + percent(allowance) + (m.usedPercentOfWeekly?.let { "，已用 " + percent(it) } ?: "")
+}
+
+/** 一个问题的说法（brief：卡片上的短的；账号页上登录失效多说一句） */
+fun Texts.trouble(t: AccountTrouble, now: Double, brief: Boolean = true): String =
+    when (t) {
+        AccountTrouble.LoggedOut -> "未登录"
+        AccountTrouble.WrongAccount -> "登录的不是这个账号"
+        AccountTrouble.Expired -> if (brief) "登录已失效" else "登录已失效，请在电脑上重新登录"
+        AccountTrouble.PortClosed -> "端口无法连接"
+        AccountTrouble.WrongNode -> "节点选错了"
+        is AccountTrouble.Exit -> healthResult(t.result, t.region)
+        is AccountTrouble.UsedUp -> "额度已用完" + (t.until?.let { "，" + UsageText.backAt(it, now) } ?: "")
+    }
+
+/** 一个账号的那句话（Mac App 的 Texts.mood）：在用时有问题，问题跟在后面（「在用 · 额度已用完，16:00 恢复」） */
+fun Texts.mood(m: AccountMood, now: Double, brief: Boolean = true): String {
+    val problem = m.trouble?.let { trouble(it, now, brief) }
+    if (m.busy) return "在用" + (problem?.let { " · $it" } ?: "")
+    return problem ?: "空闲"
+}
+
+/** Claude Code 记下的套餐过时了（Mac App 的 Texts.outdatedLoginPlan） */
+fun Texts.outdatedLoginPlan(old: String, current: String): String =
+    "Claude Code 记录的套餐仍是 $old" + (nonEmpty(current)?.let { "，账号现在是 $it" } ?: "")
+
+/** 还能重置几次额度（Codex）：「还能重置额度 2 次 · 最早一次 11 月 24 日过期」（只有一次时不说最早） */
+fun Texts.resetCredits(rc: ResetCredits, now: Double): String {
+    val n = rc.availableCount ?: 0L
+    var s = "还能重置额度 $n 次"
+    val e = rc.nextExpiresEpoch
+    if (n > 0 && e != null) s += " · " + (if (n > 1) "最早一次 " else "") + expiryText(e, now)
+    return s
+}
+
+/** 重置时间：一天以内写还有多久（2 小时 13 分后重置），再远写星期几、几点（周二 09:00 重置） */
+fun Texts.resetText(epoch: Double, now: Double): String {
+    if (epoch <= now) return "已重置"
+    if (epoch - now < 86400) return span(epoch - now) + "后重置"
+    return UsageText.weekdayTime(epoch) + " 重置"
+}
+
+/** 「恢复默认别名」：几个 Team 都给了别名时一个 Team 那一项下面的一行（和电脑上的 cca 问用哪个 Team 时一样） */
+fun Texts.teamAliasNote(t: AccountTeamAlias): String =
+    "别名 " + t.alias + (if (t.same) "（现在用的就是它）" else "") + (if (t.locked) "，管理员锁定了别名" else "")
+
+/** 「恢复默认别名」：只有一个 Team 给了别名时那一项下面的一行（改回谁给的什么） */
+fun Texts.teamAliasOne(t: AccountTeamAlias): String =
+    "「" + t.name + "」给的 " + t.alias + (if (t.same) "（现在用的就是它）" else "") + (if (t.locked) "，管理员锁定了别名" else "")
+
+/** 按 Team 筛的一项（Mac App 的 Texts.teamFilter） */
+fun Texts.teamPick(p: AccountShelf.TeamPick): String =
+    when (p) {
+        AccountShelf.TeamPick.All -> "全部账号"
+        is AccountShelf.TeamPick.Team -> p.name
+        AccountShelf.TeamPick.Outside -> "不在 Team 里的"
+    }
+
+/** 查用量没成的原因码（PROTOCOL 3.1 的 error_code）→ 一句话（和 Mac App 的 Texts.usageError 一样） */
+fun Texts.usageError(code: String): String =
+    when (code) {
+        "login" -> "未登录"
+        "mismatch" -> "登录的不是这个账号"
+        "route" -> "没有可用的出口"
+        "port" -> "端口无法连接"
+        "region" -> "出口位于不支持的地区"
+        "trace" -> "无法检测出口"
+        "unsupported" -> "当前版本不支持查询用量"
+        "timeout" -> "查询超时"
+        "nolimits" -> "未获取到用量数据"
+        "auth" -> "登录已失效"
+        else -> "查询失败"
+    }
+
+/** 建议先用（cca 给的 use_first）：「本周额度还剩 59%，明天 19:55 重置，建议先用这个账号」 */
+fun Texts.useFirst(f: UseFirst, now: Double): String =
+    "本周额度还剩 " + f.leftPercent + "%，" + UsageText.backTime(f.untilEpoch, now, today = "今天 ") + " 重置，建议先用这个账号"
+
+/** 「11 月 6 日–13 日」、「10 月 30 日–11 月 6 日」 */
+fun Texts.weekRange(w: UsageWeek, now: Double): String {
+    val a = localDate(w.startEpoch)
+    val b = localDate(w.endEpoch)
+    val start = dayText(w.startEpoch, now)
+    if (a.year == b.year && a.monthValue == b.monthValue) return start + "–" + b.dayOfMonth + " 日"
+    return start + "–" + dayText(w.endEpoch, now)
+}
+
+/** 一周的细节（点了那根柱子、读屏）：「11 月 6 日–13 日：用了 87%，期间重置过 1 次」；还没过完的这一周：「本周已用 20%，周四 10:00 重置」 */
+fun Texts.weekDetail(w: UsageWeek, now: Double): String {
+    val resets = if (w.resets > 0) "期间重置过 " + w.resets + " 次" else null
+    if (w.current) return "本周已用 " + percent(w.usedPercent) + (resets?.let { "（$it）" } ?: "") + "，" + resetText(w.endEpoch, now)
+    return weekRange(w, now) + "：用了 " + percent(w.usedPercent) + (resets?.let { "，$it" } ?: "") +
+        (if (w.partial) "；最后一天没有数据，实际可能更多" else "")
+}
+
+/** 柱子下面的日期：这一周从哪天开始（「11/6」）；还没过完的写「本周」 */
+fun Texts.weekLabel(w: UsageWeek): String {
+    if (w.current) return "本周"
+    val d = localDate(w.startEpoch)
+    return d.monthValue.toString() + "/" + d.dayOfMonth
+}
+
+/** 「从 11 月 11 日开始记录」 */
+fun Texts.weeksSince(epoch: Double, now: Double): String = "从 " + dayText(epoch, now) + "开始记录"
+
+/** 「8 周平均用了 63% · 2 周用完 · 3 周不到一半」；一周都还没过完时是 null */
+fun Texts.weeksSummary(s: UsageWeeksSummary): String? {
+    val avg = s.averagePercent
+    if (s.weeks <= 0 || avg == null) return null
+    val head = if (s.weeks == 1L) "1 周用了 $avg%" else s.weeks.toString() + " 周平均用了 $avg%"
+    val notes = (if (s.maxed > 0) listOf(s.maxed.toString() + " 周用完") else emptyList()) + (if (s.underHalf > 0) listOf(s.underHalf.toString() + " 周不到一半") else emptyList())
+    return (listOf(head) + notes).joinToString(" · ")
+}

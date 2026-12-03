@@ -8,27 +8,15 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -45,17 +33,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -74,87 +59,40 @@ import kotlinx.coroutines.delay
  * 会话列表（iPhone 的 SessionsView）：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话。看得见时 15 秒查一次，
  * 下拉也查。「排序」：拖动右边的把手调整会话的先后，不点它也能长按一行拖（读屏用这一行的「上移」「下移」）
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Sessions(model: AppModel, state: AppState, openSettings: () -> Unit) {
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val download = rememberDownload(model)
     BackHandler(state.sorting) { model.setSorting(false) }
-    Scaffold(
-        Modifier.nestedScroll(scroll.nestedScrollConnection),
-        containerColor = palette.grouped,
-        topBar = {
-            LargeTopAppBar(
-                title = { PageTitle("远程会话", state.demo) },
-                navigationIcon = { Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { RemoteMark(22.dp) } },
-                actions = {
-                    if (state.sorting || state.sortable) {
-                        TextButton(
-                            onClick = { model.setSorting(!state.sorting) },
-                            // 读屏说双击做什么（iPhone 的提示是「拖动会话右边的把手调整先后」：TalkBack 只说双击以后做什么）
-                            modifier = Modifier.semantics {
-                                onClick(label = if (state.sorting) "结束排序" else "调整会话的先后") {
-                                    model.setSorting(!state.sorting)
-                                    true
-                                }
-                            },
-                        ) {
-                            Text(if (state.sorting) "完成" else "排序", style = Type.body)
+    val now by rememberNow(state.fetchedAt)
+    TabPage(
+        model, state, "远程会话", openSettings,
+        mark = { RemoteMark(22.dp) },
+        extra = {
+            if (state.sorting || state.sortable) {
+                TextButton(
+                    onClick = { model.setSorting(!state.sorting) },
+                    // 读屏说双击做什么（iPhone 的提示是「拖动会话右边的把手调整先后」：TalkBack 只说双击以后做什么）
+                    modifier = Modifier.semantics {
+                        onClick(label = if (state.sorting) "结束排序" else "调整会话的先后") {
+                            model.setSorting(!state.sorting)
+                            true
                         }
-                    }
-                    IconButton(onClick = { model.startPairing() }, modifier = Modifier.semantics { contentDescription = "和另一台电脑配对" }) {
-                        GlyphIcon(Glyph.Qr)
-                    }
-                    IconButton(onClick = openSettings, modifier = Modifier.semantics { contentDescription = "设置" }) { GlyphIcon(Glyph.Gear) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.grouped, scrolledContainerColor = palette.grouped),
-                scrollBehavior = scroll,
-            )
-        },
-    ) { pad ->
-        val now by rememberNow(state.fetchedAt)
-        val dir = LocalLayoutDirection.current
-        PullToRefreshBox(
-            isRefreshing = state.refreshing,
-            onRefresh = { model.pullRefresh() },
-            modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
-        ) {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = pad.calculateStartPadding(dir) + 16.dp,
-                    end = pad.calculateEndPadding(dir) + 16.dp,
-                    top = 4.dp,
-                    bottom = pad.calculateBottomPadding() + 28.dp,
-                ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (state.demo) {
-                    item(key = "demo") {
-                        Box(Modifier.widthIn(max = 640.dp).padding(bottom = 4.dp)) {
-                            Banner(Glyph.Sparkles, palette.accent, "演示模式", "这里的电脑和会话是模拟的，不联网。") {
-                                SmallButton("退出演示", onClick = { model.leaveDemo() })
-                            }
-                        }
-                    }
+                    },
+                ) {
+                    Text(if (state.sorting) "完成" else "排序", style = Type.body)
                 }
-                state.appUpdateBanner?.let { v ->
-                    item(key = "app-update") {
-                        Box(Modifier.widthIn(max = 640.dp).padding(bottom = 4.dp)) {
-                            Banner(Glyph.Download, palette.accent, Texts.appUpdate(v), Texts.appUpdateHint) {
-                                SmallButton("下载", onClick = download)
-                                SmallButton("以后再说", onClick = { model.dismissAppUpdate() }, color = palette.secondary)
-                            }
-                        }
-                    }
-                }
-                for (p in state.peers) {
-                    item(key = "h " + p.pid) { Column(Modifier.widthIn(max = 640.dp)) { MachineHeader(p, state.listing(p)) } }
-                    item(key = "g " + p.pid) { Column(Modifier.widthIn(max = 640.dp)) { Machine(model, state, p, now) } }
-                }
-                item(key = "footer") { Column(Modifier.widthIn(max = 640.dp)) { Footer(state, now) } }
             }
+        },
+        background = palette.grouped,
+    ) {
+        if (state.demo) pageItem("demo") { Box(Modifier.padding(bottom = 4.dp)) { DemoBanner(model, "会话") } }
+        state.appUpdateBanner?.let { v -> pageItem("app-update") { Box(Modifier.padding(bottom = 4.dp)) { AppUpdateBanner(model, v) } } }
+        for (p in state.peers) {
+            pageItem("h " + p.pid) {
+                MachineTitle(p, Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp), viewOnly = state.listing(p)?.status?.allow == "view")
+            }
+            pageItem("g " + p.pid) { Machine(model, state, p, now) }
         }
+        pageItem("footer") { Footer(state, now) }
     }
 }
 
@@ -167,29 +105,6 @@ fun rememberNow(key: Any?): State<Double> =
             delay(30_000)
         }
     }
-
-/** 一台电脑的标题行（和 Mac App 的 MachineLine 一样：电脑图标、名字、标签） */
-@Composable
-private fun MachineHeader(p: Peer, l: PeerListing?) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp).semantics(mergeDescendants = true) { heading() },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        GlyphIcon(Glyph.Computer, tint = palette.secondary, size = 18.dp)
-        Text(
-            p.name,
-            style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
-            color = palette.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        p.team?.let { Tag(it) }
-        // 那台电脑只让这台手机看、不让操作
-        if (l?.status?.allow == "view") Tag("只看", Glyph.Eye)
-    }
-}
 
 /** 一台电脑下面的那一组：还没查到、对方取消了配对、没问到、不让接入、没有会话，或者它的会话 */
 @Composable
@@ -350,15 +265,18 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
 
 private fun moved(list: List<String>, from: Int, to: Int): List<String> = list.toMutableList().apply { add(to, removeAt(from)) }
 
-/** 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。lift：长按拖的手势；actions：读屏的「上移」「下移」 */
+/**
+ * 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。lift：长按拖的手势；actions：读屏的「上移」「下移」
+ * （账号页底下这个账号的会话也是它：不排序）
+ */
 @Composable
-private fun SessionRow(
+internal fun SessionRow(
     s: RemoteSession,
     detail: String,
-    sorting: Boolean,
-    handle: Modifier,
-    lift: Modifier,
-    actions: List<CustomAccessibilityAction>,
+    sorting: Boolean = false,
+    handle: Modifier = Modifier,
+    lift: Modifier = Modifier,
+    actions: List<CustomAccessibilityAction> = emptyList(),
     onOpen: () -> Unit,
 ) {
     val hint = when {

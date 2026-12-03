@@ -9,14 +9,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -32,6 +37,19 @@ enum class Glyph {
     // 终端那一页（command、arrow.left…、keyboard.chevron.compact.down、keyboard、stop.circle、ellipsis.circle、
     // arrow.up.left.and.arrow.down.right、arrow.down.right.and.arrow.up.left、xmark.circle、doc.on.doc）
     Command, ArrowLeft, ArrowDown, ArrowUp, ArrowRight, KeyboardDown, Keyboard, Stop, Ellipsis, Expand, Contract, XCircle, Copy,
+
+    // 底下的五个位置（square.grid.2x2、chart.bar、dollarsign.circle、terminal、person.3）
+    Grid, ChartBar, Dollar, Terminal, People,
+
+    // 账号的几页：头像（person.fill、key.fill）、菜单里选着的（checkmark）、筛选的胶囊（chevron.up.chevron.down）、紧凑的样子（list.bullet）
+    PersonFill, KeyFill, Check, UpDown, List,
+
+    // 记号（clock、clock.badge.exclamationmark、ticket、ticket.fill、hourglass、hourglass.circle.fill、macwindow、moon.zzz.fill、
+    // bolt.circle.fill、key.horizontal、hand.raised、questionmark、person.crop.circle、person.crop.circle.badge.questionmark、
+    // arrow.up.circle、arrow.triangle.swap、checkmark.circle、info.circle.fill、exclamationmark.circle.fill、xmark.octagon.fill、
+    // exclamationmark.octagon、tablecells、exclamationmark.arrow.triangle.2.circlepath）
+    Clock, ClockAlert, Ticket, TicketFill, Hourglass, HourglassFill, Window, MoonZzz, Bolt, Key, Hand, Question, PersonCircle,
+    PersonQuestion, Upload, Swap, CheckCircle, InfoFill, ExclamationFill, OctagonX, Octagon, Table, Sync,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -63,6 +81,54 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
     fun ring(x: Float, y: Float, r: Float) = drawCircle(c, r * u, pt(x, y), style = line)
 
     fun dot(x: Float, y: Float, r: Float, color: Color = c) = drawCircle(color, r * u, pt(x, y))
+
+    fun curve(vararg xy: Float): Path =
+        Path().apply {
+            moveTo(xy[0] * u, xy[1] * u)
+            var i = 2
+            while (i + 5 < xy.size) {
+                cubicTo(xy[i] * u, xy[i + 1] * u, xy[i + 2] * u, xy[i + 3] * u, xy[i + 4] * u, xy[i + 5] * u)
+                i += 6
+            }
+        }
+
+    // 填满的圆上一个白色的记号（xxx.circle.fill）
+    fun disc() = dot(12f, 12f, 11f)
+
+    val white = Stroke(width = 2.4f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+    // 八角形（octagon）：外接圆的半径
+    fun octagon(r: Float): Path {
+        val p = Path()
+        for (i in 0 until 8) {
+            val a = PI / 8 + i * PI / 4
+            val x = (12 + r * cos(a)).toFloat() * u
+            val y = (12 + r * sin(a)).toFloat() * u
+            if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+        }
+        p.close()
+        return p
+    }
+
+    // 小票（ticket）：左右两边中间各一个半圆的缺口
+    fun ticket(): Path =
+        Path().apply {
+            moveTo(3f * u, 6.5f * u)
+            lineTo(21f * u, 6.5f * u)
+            lineTo(21f * u, 9.6f * u)
+            quadraticTo(18.4f * u, 12f * u, 21f * u, 14.4f * u)
+            lineTo(21f * u, 17.5f * u)
+            lineTo(3f * u, 17.5f * u)
+            lineTo(3f * u, 14.4f * u)
+            quadraticTo(5.6f * u, 12f * u, 3f * u, 9.6f * u)
+            close()
+        }
+
+    // 人（person.crop.circle 里的）：头、肩
+    fun person(x: Float, head: Float, r: Float, shoulders: Float, w: Float) {
+        ring(x, head, r)
+        drawPath(curve(x - w, shoulders + w * 0.55f, x - w * 0.8f, shoulders + 0.6f, x - w * 0.42f, shoulders, x, shoulders, x + w * 0.42f, shoulders, x + w * 0.8f, shoulders + 0.6f, x + w, shoulders + w * 0.55f), c, style = line)
+    }
 
     // 四角星（sparkles）：中心、半径
     fun star(x: Float, y: Float, r: Float) {
@@ -235,6 +301,203 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         Glyph.Copy -> {
             drawPath(poly(4.5f, 16.5f, 4.5f, 3.5f, 15.5f, 3.5f), c, style = line)
             box(8f, 7f, 19.5f, 21f, 2f)
+        }
+        Glyph.Grid -> {
+            box(3.5f, 3.5f, 10.5f, 10.5f, 2f)
+            box(13.5f, 3.5f, 20.5f, 10.5f, 2f)
+            box(3.5f, 13.5f, 10.5f, 20.5f, 2f)
+            box(13.5f, 13.5f, 20.5f, 20.5f, 2f)
+        }
+        Glyph.ChartBar -> {
+            box(3.8f, 12.5f, 8.2f, 20.5f, 1.4f)
+            box(9.8f, 3.5f, 14.2f, 20.5f, 1.4f)
+            box(15.8f, 8f, 20.2f, 20.5f, 1.4f)
+        }
+        Glyph.Dollar -> {
+            ring(12f, 12f, 9.2f)
+            val s = Stroke(width = 1.6f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            drawPath(poly(12f, 5.6f, 12f, 18.4f), c, style = s)
+            drawPath(curve(15f, 9.1f, 14.5f, 8f, 13.4f, 7.6f, 12f, 7.6f, 10.3f, 7.6f, 9.1f, 8.5f, 9.1f, 9.8f, 9.1f, 11.3f, 10.6f, 11.7f, 12f, 12f, 13.6f, 12.3f, 15f, 12.8f, 15f, 14.3f, 15f, 15.7f, 13.7f, 16.4f, 12f, 16.4f, 10.5f, 16.4f, 9.4f, 15.9f, 8.9f, 14.8f), c, style = s)
+        }
+        Glyph.Terminal -> {
+            box(2.5f, 4f, 21.5f, 20f, 2.5f)
+            drawPath(poly(6.5f, 9f, 9.5f, 12f, 6.5f, 15f), c, style = line)
+            drawPath(poly(11.5f, 15f, 16.5f, 15f), c, style = line)
+        }
+        Glyph.People -> {
+            // 两边的两个在中间那个后面：中间那个周围空出一圈
+            val front = Path().apply {
+                addOval(androidx.compose.ui.geometry.Rect(pt(7.1f, 3.1f), Size(9.8f * u, 9.8f * u)))
+                addRoundRect(RoundRect(5.2f * u, 11.4f * u, 18.8f * u, 21f * u, CornerRadius(6f * u)))
+            }
+            clipPath(front, ClipOp.Difference) {
+                person(4.6f, 9.6f, 2.2f, 13.6f, 3.2f)
+                person(19.4f, 9.6f, 2.2f, 13.6f, 3.2f)
+            }
+            person(12f, 8f, 3.1f, 13.4f, 5.4f)
+        }
+        Glyph.PersonFill -> {
+            dot(12f, 7.6f, 4.3f)
+            val body = Path().apply {
+                moveTo(4f * u, 21f * u)
+                lineTo(4f * u, 19.6f * u)
+                cubicTo(4f * u, 15.7f * u, 7.6f * u, 13.6f * u, 12f * u, 13.6f * u)
+                cubicTo(16.4f * u, 13.6f * u, 20f * u, 15.7f * u, 20f * u, 19.6f * u)
+                lineTo(20f * u, 21f * u)
+                close()
+            }
+            drawPath(body, c)
+        }
+        Glyph.KeyFill -> {
+            val head = Path().apply {
+                addOval(androidx.compose.ui.geometry.Rect(pt(2f, 6.6f), Size(10.8f * u, 10.8f * u)))
+                addOval(androidx.compose.ui.geometry.Rect(pt(4.6f, 10.2f), Size(3.6f * u, 3.6f * u)))
+                fillType = PathFillType.EvenOdd
+            }
+            drawPath(head, c)
+            box(12.2f, 10.7f, 21.5f, 13.3f, 0.8f, fill = true)
+            box(16.6f, 12f, 18.4f, 16.2f, 0.6f, fill = true)
+            box(19.7f, 12f, 21.5f, 15.4f, 0.6f, fill = true)
+        }
+        Glyph.Check -> drawPath(poly(5f, 12.5f, 10f, 17.5f, 19f, 7f), c, style = Stroke(width = 2.2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        Glyph.UpDown -> {
+            val s = Stroke(width = 2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            drawPath(poly(7.5f, 9.5f, 12f, 5f, 16.5f, 9.5f), c, style = s)
+            drawPath(poly(7.5f, 14.5f, 12f, 19f, 16.5f, 14.5f), c, style = s)
+        }
+        Glyph.List -> for (y in listOf(6.5f, 12f, 17.5f)) {
+            dot(4.8f, y, 1.4f)
+            drawPath(poly(9f, y, 20.5f, y), c, style = line)
+        }
+        Glyph.Clock -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(12f, 6.8f, 12f, 12f, 15.6f, 14.2f), c, style = line)
+        }
+        Glyph.ClockAlert -> {
+            ring(10f, 12.6f, 7.8f)
+            drawPath(poly(10f, 8.6f, 10f, 12.6f, 12.8f, 14.4f), c, style = line)
+            drawPath(poly(21f, 3.5f, 21f, 9.8f), c, style = Stroke(width = 2.2f * u, cap = StrokeCap.Round))
+            dot(21f, 13.4f, 1.3f)
+        }
+        Glyph.Ticket -> {
+            drawPath(ticket(), c, style = line)
+            for (y in listOf(9.4f, 12f, 14.6f)) dot(15.5f, y, 0.8f)
+        }
+        Glyph.TicketFill -> drawPath(ticket(), c)
+        Glyph.Hourglass -> {
+            drawPath(poly(7f, 3.5f, 17f, 3.5f), c, style = line)
+            drawPath(poly(7f, 20.5f, 17f, 20.5f), c, style = line)
+            drawPath(curve(8.6f, 3.5f, 8.6f, 8.2f, 12f, 9.6f, 12f, 12f, 12f, 14.4f, 8.6f, 15.8f, 8.6f, 20.5f), c, style = line)
+            drawPath(curve(15.4f, 3.5f, 15.4f, 8.2f, 12f, 9.6f, 12f, 12f, 12f, 14.4f, 15.4f, 15.8f, 15.4f, 20.5f), c, style = line)
+            drawPath(poly(10f, 19.6f, 14f, 19.6f, 12f, 16.6f, close = true), c)
+        }
+        Glyph.HourglassFill -> {
+            disc()
+            val sand = Path().apply {
+                moveTo(8.4f * u, 6.6f * u)
+                lineTo(15.6f * u, 6.6f * u)
+                lineTo(12f * u, 12f * u)
+                lineTo(15.6f * u, 17.4f * u)
+                lineTo(8.4f * u, 17.4f * u)
+                lineTo(12f * u, 12f * u)
+                close()
+            }
+            drawPath(sand, Color.White)
+            drawPath(poly(7.4f, 6.6f, 16.6f, 6.6f), Color.White, style = Stroke(width = 1.6f * u, cap = StrokeCap.Round))
+            drawPath(poly(7.4f, 17.4f, 16.6f, 17.4f), Color.White, style = Stroke(width = 1.6f * u, cap = StrokeCap.Round))
+        }
+        Glyph.Window -> {
+            box(2.5f, 4.5f, 21.5f, 19.5f, 2.5f)
+            drawPath(poly(2.5f, 8.8f, 21.5f, 8.8f), c, style = line)
+            for (x in listOf(5.4f, 7.7f, 10f)) dot(x, 6.65f, 0.8f)
+        }
+        Glyph.MoonZzz -> {
+            val outer = Path().apply { addOval(androidx.compose.ui.geometry.Rect(pt(2f, 6f), Size(15f * u, 15f * u))) }
+            val bite = Path().apply { addOval(androidx.compose.ui.geometry.Rect(pt(7.4f, 2.6f), Size(13f * u, 13f * u))) }
+            drawPath(Path.combine(PathOperation.Difference, outer, bite), c)
+            val z = Stroke(width = 1.5f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            drawPath(poly(15.4f, 2.6f, 19f, 2.6f, 15.4f, 6.2f, 19f, 6.2f), c, style = z)
+            drawPath(poly(19.4f, 8.8f, 21.8f, 8.8f, 19.4f, 11.2f, 21.8f, 11.2f), c, style = z)
+        }
+        Glyph.Bolt -> {
+            disc()
+            drawPath(poly(13.4f, 4.6f, 7.2f, 13.2f, 11.4f, 13.2f, 10.6f, 19.4f, 16.8f, 10.6f, 12.6f, 10.6f, close = true), Color.White)
+        }
+        Glyph.Key -> {
+            ring(7f, 12f, 4.2f)
+            dot(6.2f, 12f, 1.1f)
+            drawPath(poly(11.2f, 12f, 21f, 12f), c, style = line)
+            drawPath(poly(16.8f, 12f, 16.8f, 15.2f), c, style = line)
+            drawPath(poly(20f, 12f, 20f, 14.6f), c, style = line)
+        }
+        Glyph.Hand -> {
+            box(7.2f, 10.2f, 18.2f, 21f, 4.4f)
+            for ((x, top) in listOf(8.9f to 5.4f, 11.8f to 3.6f, 14.7f to 4.2f, 17.4f to 6.6f)) drawPath(poly(x, 11.4f, x, top), c, style = line)
+            drawPath(poly(7.4f, 15.4f, 4.6f, 12.2f), c, style = line)
+        }
+        Glyph.Question -> {
+            drawPath(curve(8.4f, 8.6f, 8.4f, 6.3f, 10.1f, 4.8f, 12.1f, 4.8f, 14.2f, 4.8f, 15.8f, 6.3f, 15.8f, 8.3f, 15.8f, 10.2f, 14.5f, 11f, 13.3f, 11.8f, 12.4f, 12.4f, 12f, 13f, 12f, 14.4f), c, style = Stroke(width = 2.2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            dot(12f, 18.6f, 1.4f)
+        }
+        Glyph.PersonCircle -> {
+            ring(12f, 12f, 9.2f)
+            person(12f, 9.6f, 3.1f, 15.2f, 6f)
+        }
+        Glyph.PersonQuestion -> {
+            ring(10.4f, 13.4f, 8f)
+            person(10.4f, 11.4f, 2.7f, 16.2f, 5.2f)
+            drawPath(curve(17.6f, 4.2f, 17.6f, 3f, 18.5f, 2.2f, 19.6f, 2.2f, 20.7f, 2.2f, 21.6f, 3f, 21.6f, 4.1f, 21.6f, 5.2f, 20.7f, 5.6f, 20.1f, 6.1f, 19.7f, 6.4f, 19.6f, 6.8f, 19.6f, 7.4f), c, style = Stroke(width = 1.5f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            dot(19.6f, 9.6f, 0.9f)
+        }
+        Glyph.Upload -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(12f, 16.8f, 12f, 7.6f), c, style = line)
+            drawPath(poly(8.2f, 11.2f, 12f, 7.4f, 15.8f, 11.2f), c, style = line)
+        }
+        Glyph.Swap -> {
+            drawPath(poly(4f, 8f, 18.5f, 8f), c, style = line)
+            drawPath(poly(15f, 4.5f, 18.5f, 8f, 15f, 11.5f), c, style = line)
+            drawPath(poly(20f, 16f, 5.5f, 16f), c, style = line)
+            drawPath(poly(9f, 12.5f, 5.5f, 16f, 9f, 19.5f), c, style = line)
+        }
+        Glyph.CheckCircle -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(7.6f, 12.3f, 10.6f, 15.3f, 16.4f, 9f), c, style = line)
+        }
+        Glyph.InfoFill -> {
+            disc()
+            drawPath(poly(12f, 10.8f, 12f, 17f), Color.White, style = white)
+            dot(12f, 7.2f, 1.45f, Color.White)
+        }
+        Glyph.ExclamationFill -> {
+            disc()
+            drawPath(poly(12f, 6.6f, 12f, 13.2f), Color.White, style = white)
+            dot(12f, 17f, 1.45f, Color.White)
+        }
+        Glyph.OctagonX -> {
+            drawPath(octagon(11f), c)
+            drawPath(poly(8.6f, 8.6f, 15.4f, 15.4f), Color.White, style = white)
+            drawPath(poly(15.4f, 8.6f, 8.6f, 15.4f), Color.White, style = white)
+        }
+        Glyph.Octagon -> {
+            drawPath(octagon(9.8f), c, style = line)
+            drawPath(poly(12f, 7.4f, 12f, 13f), c, style = line)
+            dot(12f, 16.4f, 1.15f)
+        }
+        Glyph.Table -> {
+            box(3f, 4.5f, 21f, 19.5f, 2.2f)
+            drawPath(poly(3f, 9.5f, 21f, 9.5f), c, style = line)
+            drawPath(poly(3f, 14.5f, 21f, 14.5f), c, style = line)
+            drawPath(poly(9.5f, 9.5f, 9.5f, 19.5f), c, style = line)
+        }
+        Glyph.Sync -> {
+            // 两条绕圈的箭头，中间一个叹号（内置代理停了）
+            drawArc(c, 200f, 130f, false, pt(3.5f, 3.5f), Size(17f * u, 17f * u), style = line)
+            drawArc(c, 20f, 130f, false, pt(3.5f, 3.5f), Size(17f * u, 17f * u), style = line)
+            drawPath(poly(20.2f, 4.7f, 19.4f, 7.8f, 16.4f, 6.9f), c, style = line)
+            drawPath(poly(3.8f, 19.3f, 4.6f, 16.2f, 7.6f, 17.1f), c, style = line)
+            drawPath(poly(12f, 8f, 12f, 12.8f), c, style = line)
+            dot(12f, 15.8f, 1.15f)
         }
     }
 }
