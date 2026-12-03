@@ -6917,7 +6917,7 @@ team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team
 
 cmd_cost() {   # cca cost sync [--now] [--json]：统计折合金额（读新增的会话记录、和别的设备同步），三种工具一起；--json 给 App（PROTOCOL 3.5）。
 	# cca cost hook [on|off]：Claude App 里的 Code 会话记下账号（cost_hook）；cca cost line [on|off]：状态栏里的本次金额（cost_line）；
-	# cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：会话用量，这台设备上的会话各花了多少（cost_sessions）；
+	# cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]：会话用量，这台设备上的会话各花了多少（cost_sessions）；
 	# cca [codex] cost review [模型 | default]：Codex 的自动审查按哪个模型的价格折算（cost_review）；
 	# 别的（cca [codex|agy] cost [账号…] [--days] [--json]）：在终端里看折合金额（cost_show）
 	local a out rc
@@ -6964,9 +6964,10 @@ cost_show() {   # cca [codex|agy] cost [账号…] [--days] [--json]：在终端
 	esac
 }
 
-cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：会话用量，这台设备上的会话各花了多少（辅助程序的 cost-sessions，
-	# docs/dev/cost.md「每个会话的用量」）：只读（CCA_RO=1，同 cost_show），看完在后台统计一次；--json 给脚本（PROTOCOL 3.5）
-	local key out rc json="" limit=20 use="用法: ${CMD} cost sessions [账号…] [--limit N] [--json]"
+cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]：会话用量，这台设备上的会话各花了多少（辅助程序的
+	# cost-sessions，docs/dev/cost.md「每个会话的用量」）：默认最后使用的在前，--sort usd 金额多的在前（近 30 天全部里金额最多的）；
+	# 只读（CCA_RO=1，同 cost_show），看完在后台统计一次；--json 给脚本（PROTOCOL 3.5）
+	local key out rc json="" limit=20 sort=time use="用法: ${CMD} cost sessions [账号…] [--limit N] [--sort time|usd] [--json]"
 	local -a keys=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -6974,6 +6975,9 @@ cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--j
 			--limit)
 				case "${2:-}" in ''|*[!0-9]*) die "--limit 后面要写个数（${use}）" ;; esac
 				limit=$2; shift ;;
+			--sort)
+				case "${2:-}" in time|usd) ;; *) die "--sort 后面写 time（最后使用的在前）或 usd（金额多的在前）（${use}）" ;; esac
+				sort=$2; shift ;;
 			-h|--help) say "$use"; return 0 ;;
 			-*) die "不认识的参数: ${1}（${use}）" ;;
 			*)
@@ -6986,7 +6990,7 @@ cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--j
 	done
 	[ "$limit" -gt 0 ] 2>/dev/null || die "--limit 要大于 0（${use}）"
 	[ -f "$CFG" ] || { fail_warn cost_off "还没安装：请在终端里运行 $SELF install"; return 2; }
-	out=$(CCA_RO=1 py cost-sessions "${json:-table}" "$(term_cols)" "$limit" "${keys[@]}"); rc=$?
+	out=$(CCA_RO=1 py cost-sessions "${json:-table}" "$(term_cols)" "$limit" "$sort" "${keys[@]}"); rc=$?
 	case $rc in
 		0) printf '%s\n' "$out" ;;
 		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有官方账号（同 cost_show）
@@ -9320,9 +9324,10 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              近 12 周的请求数、输入 / 输出 / 缓存读 / 缓存写的 token 和缓存命中率，下面是按模型的；
                              写了账号时列出它每周的、按模型的和按设备的；--days 按天（今天、近 30 天）。
                              cca codex cost、cca agy cost 看 ChatGPT、Gemini 的账号
-  cca cost sessions [账号…] [--limit N] [--json]
+  cca cost sessions [账号…] [--limit N] [--sort usd] [--json]
                              会话用量：这台设备上近 30 天的每个会话各花了多少（最后使用的时间、账号、目录、
-                             金额、请求数和 token、用的模型）；只在这台设备上，不和别的设备同步（默认列 20 个）
+                             金额、请求数和 token、用的模型）；只在这台设备上，不和别的设备同步（默认列 20 个，
+                             最后使用的在前；--sort usd 列金额最多的）
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；

@@ -581,19 +581,43 @@ func costSessionsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
           && Dictionary(grouping: s, by: \.tool).values.allSatisfy { $0.count <= 100 }, "\(list?.count ?? -1) vs \(s.count)")
     check("\(n) 不是 null 时 cost_total 也不是", doc.costTotal != nil)
     check("\(n) 最后一条回复新的在前、不重复", zip(s, s.dropFirst()).allSatisfy { $0.lastEpoch >= $1.lastEpoch } && Set(s.map(\.id)).count == s.count)
-    for x in s {
-        let p = "\(n) \(x.id)"
-        check("\(p) 工具是启用了的", doc.tool(x.tool)?.enabled == true)
-        check("\(p) 开始不晚于最后，没算钱的请求不比请求多，补上的不比金额多",
-              x.firstEpoch <= x.lastEpoch && x.unpricedRequests <= x.requests && x.gapUSD <= x.usd + 0.0001)
-        check("\(p) 账号的请求加起来是会话的，金额对得上", x.accounts.map(\.requests).reduce(0, +) == x.requests
-              && abs(x.accounts.map(\.usd).reduce(0, +) - x.usd) <= 0.0001 * Double(x.accounts.count + 1), "\(x.accounts)")
-        check("\(p) 账号、模型都是金额多的在前，模型最多 3 个", x.models.count <= 3
-              && zip(x.accounts, x.accounts.dropFirst()).allSatisfy { $0.usd >= $1.usd } && zip(x.models, x.models.dropFirst()).allSatisfy { $0.usd >= $1.usd })
-        check("\(p) 账号表里的键是这个工具的官方账号，有键的有邮箱", x.accounts.allSatisfy { a in
-            (a.account.map { k in doc.account(AccountRef(tool: x.tool, key: k)).map { !$0.isAPI } ?? false } ?? true) && (a.account == nil || a.email != nil)
-        })
+    for x in s { costSessionInvariants("\(n) \(x.id)", x, doc) }
+}
+
+/// `cost_sessions_by_usd`（PROTOCOL 2.2）：同一个窗口里每种工具金额最多的 100 个，金额多的在前；和 `cost_sessions` 一起是 null。
+/// 每一项同 cost_sessions 的（costSessionInvariants），两份里都有的会话一模一样；一种工具两份一样多（不到 100 个时是同样几个会话）
+func costSessionsByUSDInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
+    if isNull(raw) {
+        check("\(n) 是 null 时 cost_sessions 也是 null", doc.costSessions == nil)
+        return
     }
+    let list = raw as? [Any]
+    let s = doc.costSessionsByUSD ?? [], recent = doc.costSessions ?? []
+    check("\(n) 是对象数组、都解码了，每种工具最多 100 个", list != nil && list?.count == s.count
+          && Dictionary(grouping: s, by: \.tool).values.allSatisfy { $0.count <= 100 }, "\(list?.count ?? -1) vs \(s.count)")
+    check("\(n) 不是 null 时 cost_sessions 也不是", doc.costSessions != nil)
+    check("\(n) 金额多的在前、不重复", zip(s, s.dropFirst()).allSatisfy { $0.usd >= $1.usd } && Set(s.map(\.id)).count == s.count)
+    let same = Dictionary(recent.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    check("\(n) 两份里都有的会话一模一样", s.allSatisfy { x in same[x.id].map { $0 == x } ?? true })
+    for t in Set(s.map(\.tool)).union(recent.map(\.tool)) {
+        let a = Set(recent.filter { $0.tool == t }.map(\.id)), b = Set(s.filter { $0.tool == t }.map(\.id))
+        check("\(n) \(t.rawValue) 两份一样多，不到 100 个时是同样几个会话", a.count == b.count && (a.count >= 100 || a == b), "\(a.count) vs \(b.count)")
+    }
+    for x in s where same[x.id] == nil { costSessionInvariants("\(n) \(x.id)", x, doc) }
+}
+
+/// 会话用量里的一项（cost_sessions、cost_sessions_by_usd 的）：数字自洽、账号和模型的先后、账号表里的键
+private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDoc) {
+    check("\(p) 工具是启用了的", doc.tool(x.tool)?.enabled == true)
+    check("\(p) 开始不晚于最后，没算钱的请求不比请求多，补上的不比金额多",
+          x.firstEpoch <= x.lastEpoch && x.unpricedRequests <= x.requests && x.gapUSD <= x.usd + 0.0001)
+    check("\(p) 账号的请求加起来是会话的，金额对得上", x.accounts.map(\.requests).reduce(0, +) == x.requests
+          && abs(x.accounts.map(\.usd).reduce(0, +) - x.usd) <= 0.0001 * Double(x.accounts.count + 1), "\(x.accounts)")
+    check("\(p) 账号、模型都是金额多的在前，模型最多 3 个", x.models.count <= 3
+          && zip(x.accounts, x.accounts.dropFirst()).allSatisfy { $0.usd >= $1.usd } && zip(x.models, x.models.dropFirst()).allSatisfy { $0.usd >= $1.usd })
+    check("\(p) 账号表里的键是这个工具的官方账号，有键的有邮箱", x.accounts.allSatisfy { a in
+        (a.account.map { k in doc.account(AccountRef(tool: x.tool, key: k)).map { !$0.isAPI } ?? false } ?? true) && (a.account == nil || a.email != nil)
+    })
 }
 
 /// `cca cost sync --json`（PROTOCOL 3.5）：统计和同步得怎么样（金额本身在 `_gui state` 里）
@@ -983,6 +1007,10 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     // cost_sessions（PROTOCOL 2.2）：旧版 cca 没有
     if let rs = raw["cost_sessions"] {
         costSessionsInvariants(name + " cost_sessions", rs, doc)
+    }
+    // cost_sessions_by_usd（PROTOCOL 2.2）：旧版 cca 没有
+    if let ru = raw["cost_sessions_by_usd"] {
+        costSessionsByUSDInvariants(name + " cost_sessions_by_usd", ru, doc)
     }
     var secrets: [String] = []
     walkStrings(raw) { if looksSecret($0) { secrets.append($0) } }
@@ -1580,7 +1608,7 @@ func stateCounts(_ s: StateDoc) -> [Int] {
 /// 每个会话的用量（cost_sessions）：几个会话，账号、模型一共几项（拆出来：一个式子里太多，编译器推不动类型）
 private func sessionCounts(_ s: StateDoc) -> [Int] {
     let parts: [Int] = (s.costSessions ?? []).map { $0.accounts.count + $0.models.count }
-    return [s.costSessions?.count ?? -1, parts.reduce(0, +)]
+    return [s.costSessions?.count ?? -1, parts.reduce(0, +), s.costSessionsByUSD?.count ?? -1]
 }
 
 /// 目录里每个文件按 kind（usage 旧版没有 kind 时看文件名）分派。
@@ -1767,6 +1795,7 @@ func auditState(_ s: StateDoc) -> [String] {
     }
     a.add("cost_total.scan.state", s.costTotal?.scan.state)
     for (i, x) in (s.costSessions ?? []).enumerated() { a.add("cost_sessions[\(i)].tool", x.tool) }
+    for (i, x) in (s.costSessionsByUSD ?? []).enumerated() { a.add("cost_sessions_by_usd[\(i)].tool", x.tool) }
     a.add("cost_total.unattributed.app_hook", s.costTotal?.unattributed?.appHook)
     if let c = s.costTotal?.unattributed?.cost {
         for (i, w) in c.weeks.enumerated() { a.add("cost_total.unattributed.cost.weeks[\(i)].basis", w.basis) }

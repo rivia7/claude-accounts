@@ -488,8 +488,9 @@ extension Texts {
         return what + (costFreshness(scan, now: now).map { $0 + "。" } ?? "")
     }
 
-    /// 「这一页怎么看」：怎么分的组，以及这里接不进会话（接入在「远程会话」）
-    static let costSessionsTip = "按 Claude Code、Codex、Antigravity 分组，每组里最后使用的会话在前；点击一个会话查看 token、模型和用过的账号。"
+    /// 「这一页怎么看」：怎么分的组、怎么排，以及这里接不进会话（接入在「远程会话」）
+    static let costSessionsTip = "按 Claude Code、Codex、Antigravity 分组，每组里默认最后使用的会话在前，选「按金额」改为近 30 天金额最多的在前；"
+        + "点击一个会话查看 token、模型和用过的账号。"
         + "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
 
     /// 有折合金额、cca 却没给会话（`cost_sessions`，3.8.12 起才有）时

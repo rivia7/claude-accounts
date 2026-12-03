@@ -91,8 +91,14 @@ enum CostPage: Hashable {
     case sessions
 }
 
+/// 会话用量页怎么排（Mac App 的 CostSessionOrder；AppModel.costSessionOrder 记着，默认按时间）：按时间是各台电脑的 cost.sessions
+/// （最后使用的在前），按金额是 cost.sessions_by_usd（近 14 天的会话里金额最多的在前，不只是最后使用的那些）
+enum CostSessionOrder: String {
+    case time, usd
+}
+
 /// 会话用量页的一组（Mac App 的 CostSessionGroup）：一种工具的会话（Claude、ChatGPT、Antigravity 各一组），各台电脑放上来的放在一起，
-/// 最后使用的在前
+/// 最后使用的在前（按金额时金额多的在前）
 struct CostSessionGroup: Identifiable {
     let tool: String
     let items: [CostSessionItem]
@@ -106,7 +112,9 @@ struct CostSessionItem: Identifiable {
     let account: AccountStatus?
     /// Codex 的自动审查用的模型（那台电脑的 cost_review 给的）：展开以后的说明里估算的说法和新模型分开
     var review: String? = nil
-    var id: String { peer.pid + ":" + String(session.index) }
+    /// 取自那台电脑按金额挑的那一份（cost.sessions_by_usd；session.index 是在那一份里第几个）
+    var byUSD = false
+    var id: String { peer.pid + (byUSD ? ":u" : ":") + String(session.index) }
 }
 
 /// 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组）
@@ -255,26 +263,39 @@ enum Pages {
         }
     }
 
-    /// 会话用量页（各台电脑放上来的 cost.sessions）：按工具分组（Claude、ChatGPT、Antigravity 的先后，认不出的新工具照出现的先后排在后面；
-    /// 没有会话的工具不列），各台电脑的放在一起、最后使用的在前（一样新的照配对的先后、电脑排好的先后）。会话只在那台电脑上，不跟着折合金额页
-    /// 选的设备走（Mac App 的会话用量页也不跟）。leftOut：太长、没放上来会话的电脑
-    static func costSessions(_ hosts: [(peer: Peer, host: HostStatus)]) -> (groups: [CostSessionGroup], leftOut: [Peer]) {
+    /// 会话用量页（各台电脑放上来的 cost.sessions，按金额时是 cost.sessions_by_usd）：按工具分组（Claude、ChatGPT、Antigravity 的先后，
+    /// 认不出的新工具照出现的先后排在后面；没有会话的工具不列），各台电脑的放在一起：按时间是最后使用的在前，按金额是金额多的在前（一样多的
+    /// 最后使用的在前）；再一样的照配对的先后、电脑排好的先后。会话只在那台电脑上，不跟着折合金额页选的设备走（Mac App 的会话用量页也不跟）。
+    /// leftOut：太长、没放上来会话的电脑；partial：按金额时没放上来按金额挑的那一份的电脑（以前的 cca、太长没放）：只排得了它最后使用的那几个
+    static func costSessions(_ hosts: [(peer: Peer, host: HostStatus)], order: CostSessionOrder = .time)
+        -> (groups: [CostSessionGroup], leftOut: [Peer], partial: [Peer]) {
         var items: [CostSessionItem] = []
         var leftOut: [Peer] = []
+        var partial: [Peer] = []
         for (p, st) in hosts {
             guard let c = st.cost else { continue }
             if c.sessionsLeftOut { leftOut.append(p) }
-            items += c.sessions.map { s in
+            let byUSD = order == .usd ? c.sessionsByUSD : nil
+            if order == .usd, byUSD == nil, !c.sessions.isEmpty { partial.append(p) }
+            items += (byUSD ?? c.sessions).map { s in
                 CostSessionItem(peer: p, session: s, account: s.account.flatMap { id in st.accounts.first { $0.id == id } },
-                                review: st.costReview?.model)
+                                review: st.costReview?.model, byUSD: byUSD != nil)
             }
         }
         let sorted = items.enumerated().sorted { a, b in
-            a.element.session.lastEpoch != b.element.session.lastEpoch ? a.element.session.lastEpoch > b.element.session.lastEpoch : a.offset < b.offset
+            let (x, y) = (a.element.session, b.element.session)
+            if order == .usd, x.cents != y.cents { return x.cents > y.cents }
+            return x.lastEpoch != y.lastEpoch ? x.lastEpoch > y.lastEpoch : a.offset < b.offset
         }.map(\.element)
         var tools = AccountShelf.knownTools.filter { t in sorted.contains { $0.session.tool == t } }
         for x in sorted where !tools.contains(x.session.tool) { tools.append(x.session.tool) }
-        return (tools.map { t in CostSessionGroup(tool: t, items: sorted.filter { $0.session.tool == t }) }, leftOut)
+        return (tools.map { t in CostSessionGroup(tool: t, items: sorted.filter { $0.session.tool == t }) }, leftOut, partial)
+    }
+
+    /// 会话用量页给不给「按金额」：有电脑放上来了按金额挑的那一份（太长没放的也算：那几台只排得了最后使用的，页面说一声）。
+    /// 都是以前的 cca 时不给、按时间排（Mac App 遇到以前的 cca 也不给）
+    static func costSessionsOfferUSD(_ hosts: [(peer: Peer, host: HostStatus)]) -> Bool {
+        hosts.contains { $0.host.cost.map { $0.sessionsByUSD != nil || $0.sessionsByUSDLeftOut } ?? false }
     }
 
     /// 列出来的账号里有几台电脑：两台以上时每一行写上是哪台电脑的（几台电脑上都有的那几个不写）

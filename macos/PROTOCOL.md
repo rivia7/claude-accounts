@@ -52,7 +52,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `codex.json`、`agy.json`、`config.json`、各账号目录里的 `usage.json`、`health.json`、`cli-<数字>.json`（命令行会话的登记，见 2.2 的
   `cli`：出现、消失都要重新读 `state`；只认这个文件名，`*.tmp` 不算），`live/cli-<数字>.json`（cca 启动的 Claude Code 会话这次花了多少，见 2.2 的
   `cli.usd`：会话里金额每变一分改写一次，App 因为它重新读 `state` 最少隔 20 秒、最后一次变了以后照样读一次；同样只认这个文件名），`core/config.yaml`（内置代理的配置，见 7：
-  App 看不见时也要马上重新读 `state`），`cost/local.json`、`cost/session-usage.json`（这台设备上每个会话各花了多少，App 的「会话用量」，见 2.2 的 `cost_sessions`）和各个 Team 的
+  App 看不见时也要马上重新读 `state`），`cost/local.json`、`cost/session-usage.json`（这台设备上每个会话各花了多少，App 的「会话用量」，见 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）和各个 Team 的
   `cost/team.<编号>.remote.json`、`cost/team.<编号>.sync.json`（折合金额：这台设备的统计、别的设备经 Team 的服务器同步来的、同步的状态，见 2.2 的 `cost`；
   编号是 32 个小写十六进制字符；`cost/` 里别的文件不算），`presence/team.<编号>.status.json`（设备统计报没报上去，
   见 2.2 的 `config.hubs`），以及 `bin/cca`（换了就重新 `hello`）。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
@@ -668,6 +668,14 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   `models[]` 里有带 `priced_as` 的时金额前面加「≈」；`account` 是 null 的写「无法识别账号」（有 `email` 时写邮箱）。
   手机上的「会话用量」是配对的电脑从这里挑了放上去的（docs/dev/remote.md「手机上的账号」的 `cost.sessions`）。
 
+`cost_sessions_by_usd`（顶层，2026-12-03 起；「会话用量」的「按金额」）：同样是这台设备近 30 天的会话，挑的是每种工具金额最多的 100 个，
+金额多的在前（按没四舍五入的金额比，一样多时最后一条回复新的在前），各工具的放在一起。一项和 `cost_sessions` 的一模一样（同一个会话两份里都有时内容相同）。
+两份从同一批会话里挑：一种工具近 30 天不到 100 个会话时两份是同样那几个、只是先后不同；多的时候各挑各的，按时间排不进前 100 个的贵的会话在这里。
+`cost_sessions` 是 null 时它也是 null；旧版 cca 没有这个字段：App 不给「按金额」，照 `cost_sessions` 列。
+
+- App 的「会话用量」页头上「按时间」「按金额」两个切换（记在 App 的设置里，默认按时间）：按金额时照它分组，每组里的先后就是它的先后。
+  手机上按金额看的是配对的电脑从这里挑了放上去的（docs/dev/remote.md「手机上的账号」的 `cost.sessions_by_usd`）。
+
 `can_why` 各项可能的值：`app`：`api_account` | `app_missing` | `tool_missing`（ChatGPT App 打开前要用 codex 命令检查设置）| `unsupported`（Antigravity）；
 `web`：`api_account` | `no_chrome`；`usage`：`api_account` | `tool_missing` | `not_logged_in` | `unsupported`（3.6.10 及以前的 cca 给的 Antigravity，登没登录都是它）；`cli`：`tool_missing`；`check` 总是可用。
 
@@ -950,11 +958,12 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度，用�
 开着折合金额的官方账号（带账号时只有那几个，照给的先后）。退出码：0；1 账号不对（不认识、第三方 API 账号）、参数不对；2 用不了（`fail` 事件的 `cost_off`：
 折合金额关着、没有这三种工具的官方账号、还没装好）。
 
-`cca [codex|agy] cost sessions [账号…] [--limit N] [--json]`（2026-12-01 起）：在终端里看这台设备上每个会话各花了多少（会话用量，docs/dev/cost.md「每个会话的用量」）。
-只读，App 不用它（App 用 2.2 的 `cost_sessions`）。只列这个工具的会话，最后一条回复新的在前，默认 20 个（`--limit` 最多 500）；带账号时只列用过这几个账号的。
-`--json` 给脚本：`{"version": 1, "kind": "cost_sessions", "tool": "claude", "generated_epoch": …, "sessions": […], "more": 0}`：`sessions` 的每一项和
-2.2 的 `cost_sessions` 一样（近 30 天的，不受那里每种工具最多 100 个的限制），`more` 是还有几个没列出。退出码同 `cost`：0（没有会话也是 0）；1 账号不对、参数不对
-（`--limit` 不是正整数）；2 用不了（`fail` 事件的 `cost_off`）。
+`cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]`（2026-12-01 起）：在终端里看这台设备上每个会话各花了多少（会话用量，docs/dev/cost.md「每个会话的用量」）。
+只读，App 不用它（App 用 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）。只列这个工具的会话，默认最后一条回复新的在前；`--sort usd`（2026-12-03 起）
+金额多的在前（近 30 天全部会话里金额最多的，同 2.2 的 `cost_sessions_by_usd`）。默认 20 个（`--limit` 最多 500）；带账号时只列用过这几个账号的。
+`--json` 给脚本：`{"version": 1, "kind": "cost_sessions", "tool": "claude", "sort": "time", "generated_epoch": …, "sessions": […], "more": 0}`：`sort` 是怎么排的
+（`time` 或 `usd`，2026-12-03 起；以前的 cca 没有这一项，是 `time`），`sessions` 的每一项和 2.2 的 `cost_sessions` 一样（近 30 天的，不受那里每种工具最多 100 个的限制），
+`more` 是还有几个没列出。退出码同 `cost`：0（没有会话也是 0）；1 账号不对、参数不对（`--limit` 不是正整数、`--sort` 不是 `time` 或 `usd`）；2 用不了（`fail` 事件的 `cost_off`）。
 
 ## 4. 事件和同意（`CCA_EVENTS`、`CCA_GRANT`）
 

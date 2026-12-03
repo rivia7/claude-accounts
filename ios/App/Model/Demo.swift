@@ -269,7 +269,7 @@ enum DemoAccounts {
             // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
             let o = orphan(now, name: "studio-mac")
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": (o["sum"] as? [Int])?.last ?? 0,
-                           "me": studio, "orphan": o, "sessions": sessions(pid, now: now)]
+                           "me": studio, "orphan": o, "sessions": sessions(pid, now: now), "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
                            "joined": (now - 40 * 86400).rounded()]
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
@@ -280,7 +280,8 @@ enum DemoAccounts {
             doc["cost_line"] = tweaks.costLine[pid] ?? true
             doc["cost_review"] = tweaks.reviewDoc(pid)
         default:
-            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now)]
+            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
+                           "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
                            "host": host, "joined": (now - 9 * 86400).rounded()]
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
@@ -512,8 +513,8 @@ enum DemoAccounts {
     }
 
     /// 那台电脑上的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
-    /// 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上四个（有一个按同系列估算的新模型、一个认不出是
-    /// 哪个账号的），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
+    /// 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上五个（有一个按同系列估算的新模型、一个认不出是
+    /// 哪个账号的，最早的那个金额最多：按金额排在最前面），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
     private static func sessions(_ pid: String, now: Double) -> [[Any]] {
         func row(_ tool: String, _ account: Int?, _ dir: String?, _ first: Double, _ last: Double, _ cents: Int, _ requests: Int,
                  _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]]) -> [Any] {
@@ -531,6 +532,8 @@ enum DemoAccounts {
                 row("claude", 3, "~/Projects/docs", 50 * 60, 1200, 320, 54, [120_000, 45000, 2_400_000, 160_000], mark: 1,
                     models: [model("claude-sonnet-5-6", 300, 50, pricedAs: "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)]),
                 row("claude", nil, nil, 9 * 86400, 9 * 86400 - 300, 2, 3, [3000, 300, 0, 0], models: [model("claude-haiku-4-5", 2, 3)]),
+                row("claude", 1, "~/srv/migrate", 10 * 86400 + 5400, 10 * 86400, 4820, 412, [120_400, 301_822, 30_210_988, 1_288_410],
+                    models: [model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)]),
             ]
         }
         return [
@@ -541,6 +544,15 @@ enum DemoAccounts {
             row("codex", 6, "~/scratch", 3 * 86400, 3 * 86400 - 2400, 0, 2, [2000, 400, 0, 0], mark: 2, unpriced: 2,
                 models: [model("gpt-new-9", 0, 2, unpriced: 2)]),
         ]
+    }
+
+    /// 同上，按金额挑的（宿主的 sessions_by_usd：近 14 天的会话里每种工具金额最多的 20 个）：演示的都不到 20 个，是同样那几个，金额多的在前
+    /// （一样多的最后使用的在前）
+    private static func sessionsByUSD(_ pid: String, now: Double) -> [[Any]] {
+        sessions(pid, now: now).sorted { a, b in
+            let (x, y) = (a[5] as? Int ?? 0, b[5] as? Int ?? 0)
+            return x != y ? x > y : (a[4] as? Double ?? 0) > (b[4] as? Double ?? 0)
+        }
     }
 
     /// 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、token）

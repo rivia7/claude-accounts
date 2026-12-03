@@ -157,6 +157,12 @@ enum Snapshot {
             // 会话用量页（侧栏「折合金额」下面那一页，按工具分组）：展开第二个会话（两个账号、补上的、估算的都有）
             Scene(name: "cost-sessions") { m in
                 CostSessionsPage.openAtStart = Set(m.state?.costSessions?.dropFirst().prefix(1).map(\.id) ?? [])
+                m.costSessionOrder = .time
+                m.selection = .costSessions
+            },
+            // 同一页按金额排（cca 给的 cost_sessions_by_usd：演示数据里最前面是 20 天以前的一个会话，按时间排在最后）
+            Scene(name: "cost-sessions-usd") { m in
+                m.costSessionOrder = .usd
                 m.selection = .costSessions
             },
             Scene(name: "account-cost") { m in
@@ -276,6 +282,7 @@ enum Snapshot {
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
             if scene.name == "cost-sessions" { CostSessionsPage.openAtStart = [] }
+            if scene.name == "cost-sessions-usd" { model.costSessionOrder = .time }
             if scene.name == "office-compact" { model.officeLayout = .cards }
         }
         // 显示细节时的账号页、分流页

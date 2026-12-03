@@ -2190,7 +2190,8 @@ fn terminal_view(t: &mut Ctx) {
 
 /// 每个会话的用量（cost/sessions.rs）：scan.json 的 si 一个会话一行（子代理的回复记在所在的会话下面：Codex 按 session_meta 的
 /// session_id，子代理的记录里是主对话的，没有这一项的按 id；第三方接口的不算），工作目录记第一条算进来的回复的；发布的 session-usage.json 只要近 30 天的、最后一条回复新的在前（600）；
-/// cost-sessions 照账号表认出账号，--json、账号、--limit、表格（窄的终端从左边截目录）；local.json 里没有会话 id、目录（只在本机）
+/// cost-sessions 照账号表认出账号，--json、账号、--limit、按金额排（近 30 天全部里金额最多的在前）、表格（窄的终端从左边截目录）；
+/// local.json 里没有会话 id、目录（只在本机）
 fn sessions_index(t: &mut Ctx) {
     let mut fx = Scan::new(t);
     let t0 = fx.t0;
@@ -2208,6 +2209,10 @@ fn sessions_index(t: &mut Ctx) {
     let now = now_secs() as i64;
     fsx::write(fx.proj.join("s4.jsonl"), jl(&[owner(U1, "s4"), reply(now - 40 * 86400, "o1", "s4", OPUS, &[])]));
     fsx::write(fx.proj.join("s5.jsonl"), jl(&[owner(U1, "s5"), reply(now - 100 * 86400, "o2", "s5", OPUS, &[])]));
+    // 20 天以前的、比别的都贵的（6 条回复）：按时间排在最后，按金额排在最前
+    let mut s6 = vec![owner(U1, "s6")];
+    s6.extend((0..6).map(|k| reply(now - 20 * 86400 + k * 60, &format!("x{k}"), "s6", OPUS, &[])));
+    fsx::write(fx.proj.join("s6.jsonl"), jl(&s6));
     let usage = |input: i64, output: i64| {
         obj! {
             "input_tokens" => input, "cached_input_tokens" => 0, "output_tokens" => output, "reasoning_output_tokens" => 0,
@@ -2243,7 +2248,7 @@ fn sessions_index(t: &mut Ctx) {
     ids.sort();
     assert_eq!(
         ids,
-        ["claude:s1", "claude:s2", "claude:s3", "claude:s4", "codex:th-1", "codex:th-9"],
+        ["claude:s1", "claude:s2", "claude:s3", "claude:s4", "claude:s6", "codex:th-1", "codex:th-9"],
         "第三方接口的（th-2）不算；子代理没有自己的一行"
     );
     let requests = |row: &Value, table: &str| -> i64 { row[table].obj().iter().map(|(_, c)| c.list()[1].i64()).sum() };
@@ -2265,7 +2270,7 @@ fn sessions_index(t: &mut Ctx) {
     let path = fx.dev().cca.join("cost/session-usage.json");
     let doc = fx.dev().cost("session-usage.json");
     let order: Vec<String> = doc["rows"].list().iter().map(|r| format!("{}:{}", r["t"].str(), r["id"].str())).collect();
-    assert_eq!(order, ["claude:s1", "claude:s3", "codex:th-9", "codex:th-1", "claude:s2"]);
+    assert_eq!(order, ["claude:s1", "claude:s3", "codex:th-9", "codex:th-1", "claude:s2", "claude:s6"]);
     assert_eq!(doc["who"][claude(U2).as_str()].str(), "bob@example.com");
     assert_eq!(mode(&path), 0o600);
     // 只在本机：经 Team 同步的 local.json 里没有会话 id、目录
@@ -2282,9 +2287,12 @@ fn sessions_index(t: &mut Ctx) {
         r.out
     };
     let ids_of = |doc: &Value| -> Vec<String> { doc["sessions"].list().iter().map(|s| s["id"].str().to_string()).collect() };
-    let doc = loads(&run("claude", &["json", "100", "20"]));
-    assert_eq!(list![&doc["version"], &doc["kind"], &doc["tool"], &doc["more"]], list![1, "cost_sessions", "claude", 0]);
-    assert_eq!(ids_of(&doc), ["s1", "s3", "s2"], "只要 Claude 的、近 30 天的");
+    let doc = loads(&run("claude", &["json", "100", "20", "time"]));
+    assert_eq!(
+        list![&doc["version"], &doc["kind"], &doc["tool"], &doc["sort"], &doc["more"]],
+        list![1, "cost_sessions", "claude", "time", 0]
+    );
+    assert_eq!(ids_of(&doc), ["s1", "s3", "s2", "s6"], "只要 Claude 的、近 30 天的，最后使用的在前");
     let s1 = &doc["sessions"].list()[0];
     let pick = |a: &Value| list![&a["account"], &a["email"], &a["requests"]];
     let accts: Vec<Value> = s1["accounts"].list().iter().map(pick).collect();
@@ -2302,15 +2310,26 @@ fn sessions_index(t: &mut Ctx) {
         [list![Value::Null, Value::Null, 1]],
         "认不出是谁的"
     );
-    let cx = loads(&run("codex", &["json", "100", "20"]));
+    let cx = loads(&run("codex", &["json", "100", "20", "time"]));
     assert_eq!(ids_of(&cx), ["th-9", "th-1"]);
     assert_eq!(cx["sessions"].list()[0]["cwd"].str(), "/work/codex");
-    assert_eq!(ids_of(&loads(&run("claude", &["json", "100", "20", bob]))), ["s1"], "只要用过 bob 的");
-    let one = loads(&run("claude", &["json", "100", "1"]));
-    assert_eq!((ids_of(&one), one["more"].i64()), (vec!["s1".to_string()], 2));
+    assert_eq!(ids_of(&loads(&run("claude", &["json", "100", "20", "time", bob]))), ["s1"], "只要用过 bob 的");
+    let one = loads(&run("claude", &["json", "100", "1", "time"]));
+    assert_eq!((ids_of(&one), one["more"].i64()), (vec!["s1".to_string()], 3));
+    // 按金额排（--sort usd）：同样这几个，金额多的在前；--limit 1 是金额最多的那个（20 天以前的 s6），不是最后使用的
+    let usd = loads(&run("claude", &["json", "100", "20", "usd"]));
+    let amounts: Vec<f64> = usd["sessions"].list().iter().map(|s| s["usd"].f64()).collect();
+    assert_eq!((usd["sort"].str(), ids_of(&usd)), ("usd", vec!["s6", "s1", "s3", "s2"].into_iter().map(String::from).collect()));
+    assert!(amounts.windows(2).all(|w| w[0] > w[1]), "{amounts:?}");
+    let top = loads(&run("claude", &["json", "100", "1", "usd"]));
+    assert_eq!((ids_of(&top), top["more"].i64()), (vec!["s6".to_string()], 3));
+    let r = fx
+        .dev()
+        .run(&["cost-sessions", "json", "100", "20", "cost"], &[("CCA_RO", "1"), ("CCA_TOOL", "claude"), ("CCA_COST", "off")]);
+    assert!(r.code != 0 && r.err.contains("不认识的排序: cost"), "{} {}", r.code, r.err);
 
     // 表格：一个会话一行；窄的终端去掉几列、目录从左边截
-    let wide: Vec<String> = run("claude", &["table", "200", "20"]).lines().map(String::from).collect();
+    let wide: Vec<String> = run("claude", &["table", "200", "20", "time"]).lines().map(String::from).collect();
     assert!(wide[0].starts_with("Claude 账号的会话用量（这台设备，近 30 天）· "), "{wide:#?}");
     let head: Vec<&str> = wide[1].split("  ").map(str::trim).filter(|s| !s.is_empty()).collect();
     assert_eq!(head, ["最后使用", "账号", "目录", "金额", "请求", "输入", "输出", "缓存读", "缓存写", "命中率", "模型"]);
@@ -2323,11 +2342,14 @@ fn sessions_index(t: &mut Ctx) {
     assert!(row(&wide, "无法识别账号").contains('$'));
     assert!(wide.last().is_some_and(|l| l.starts_with("按 Anthropic 官方 API 的价格折算")), "{wide:#?}");
     let room = 58;
-    let narrow: Vec<String> = run("claude", &["table", "60", "20"]).lines().map(String::from).collect();
+    let narrow: Vec<String> = run("claude", &["table", "60", "20", "time"]).lines().map(String::from).collect();
     assert!(narrow.iter().all(|l| shown_width(l) <= room), "{narrow:#?}");
     assert!(row(&narrow, "/sub").contains('…'), "目录留后面的：{narrow:#?}");
-    let less = run("claude", &["table", "200", "1"]);
-    assert!(less.contains("还有 2 个会话没列出（--limit 3 列出全部）。"), "{less}");
+    let less = run("claude", &["table", "200", "1", "time"]);
+    assert!(less.contains("还有 3 个会话没列出（--limit 4 列出全部）。"), "{less}");
+    let costly: Vec<String> = run("claude", &["table", "200", "20", "usd"]).lines().map(String::from).collect();
+    assert!(costly[0].starts_with("Claude 账号的会话用量（这台设备，近 30 天，金额多的在前）· "), "{costly:#?}");
+    assert!(costly[2].contains("alice") && !costly[2].contains("等 2 个"), "第一行是 s6（只用过 alice）：{costly:#?}");
 
     // 接着读：最后一条的时间跟着变，目录还是第一条的
     append(&fx.proj.join("s3.jsonl"), &jl(&[reply(t0 + 300, "w3", "s3", OPUS, &[("cwd", "/elsewhere")])]));

@@ -489,6 +489,17 @@ fn against_the_spec(t: &mut Ctx) {
                 list!["claude", "a".repeat(16), "~/x", now - 5.0, Value::Null, 1, 1, list![0, 0, 0, 0]],
                 list!["agy", "XYZ", "", now - 50.0, now - 100.0, -5, 2, list![1, 2], 2],
                 list!["claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list"]
+            ],
+            // 按金额挑的那一份（sessions_by_usd，2026-12 起：同样的一项，金额多的在前、宿主排好的；「会话用量」的「按金额」）：坏的照样不要，
+            // 编号是在这一份里第几个
+            "sessions_by_usd" => list![
+                list!["claude", "b".repeat(16), "~/old", now - 9.0 * 86400.0 - 600.0, now - 9.0 * 86400.0, 4200, 300, list![1, 2, 3, 4]],
+                list![
+                    "claude", "a".repeat(16), "~/work/app\u{202e}", now - 7200.0, now - 60.0, 1243, 186, list![41230, 98211, 8233190, 412003], 1,
+                    41, 2, list![list!["claude-sonnet-5-6\u{202e}", 900, 20, 0, "claude-sonnet-5-5"]]
+                ],
+                "bad",
+                list!["codex", Value::Null, Value::Null, now - 90000.0, now - 86400.0, 185, 40, list![30000, 12000, 50000, 0]]
             ]
         },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
@@ -518,8 +529,12 @@ fn against_the_spec(t: &mut Ctx) {
     };
     // 放不下时：不带折合金额、每周用量（"cost": false、"weeks": false），旧版的宿主不给 Team
     let lean = patched(sdoc.clone(), &[("cost", Value::from(false)), ("weeks", Value::from(false)), ("team", Value::Null)]);
-    // 再长一点时最先去掉的：会话用量（"sessions": false）
-    let nosess = patched(sdoc.clone(), &[("cost", patched(sdoc["cost"].clone(), &[("sessions", Value::from(false))]))]);
+    // 再长一点时最先去掉的：按金额挑的会话（"sessions_by_usd": false），再是会话用量（"sessions": false，这时不写 sessions_by_usd）
+    let nousd = patched(sdoc.clone(), &[("cost", patched(sdoc["cost"].clone(), &[("sessions_by_usd", Value::from(false))]))]);
+    let nosess = patched(
+        sdoc.clone(),
+        &[("cost", patched(sdoc["cost"].clone(), &[("sessions", Value::from(false)), ("sessions_by_usd", Value::Null)]))],
+    );
     let id = |c: char| c.to_string().repeat(16);
     v.insert(
         "status",
@@ -533,6 +548,7 @@ fn against_the_spec(t: &mut Ctx) {
             "v2" => spec::status_seal(&p, &pid, &patched(sdoc.clone(), &[("v", Value::from(2))])),
             "lean" => spec::status_seal(&p, &pid, &lean),
             "nosess" => spec::status_seal(&p, &pid, &nosess),
+            "nousd" => spec::status_seal(&p, &pid, &nousd),
             // 以前的 cca 放的没压过的 JSON（照样认）；解出来超过 4 MiB 的（不要）
             "plain" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &{
                 let mut b = sdoc.compact().into_bytes();

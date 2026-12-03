@@ -11,11 +11,12 @@
 //! session_meta 的 cwd；Antigravity 的会话库里没有）、m（按模型的 7 个计数，同 hm）、w（按身份的 7 个计数，认不出是谁的身份是空的）。
 //! 只留最后一条回复在 SESS_KEEP_FOR（90 天）以内的，最多 SESS_KEEP 行（cost_prune）；会话记录删掉了的照旧留着（用量还在小时数据里）。
 //!
-//! 每一遍读完发布 cost/session-usage.json（SESS_FILE）：近 SESS_DAYS 的、每种工具最多 SESS_PUBLISH 个，按最后一条回复从新到旧；补缺口
+//! 每一遍读完发布 cost/session-usage.json（SESS_FILE）：近 SESS_DAYS 的，每种工具留最后使用的 SESS_PUBLISH 个和金额最多的
+//! SESS_PUBLISH 个（按金额看的也要照近 SESS_DAYS 的全部挑，不只是最近的那些），按最后一条回复从新到旧；补缺口
 //! 补上的（ss 的 g，cost/gap.rs）加进那个会话，g 另记补了多少；带上用到的身份 → 邮箱。只在这台设备上：不进经 Team 同步的
-//! local.json，cca restore 的备份也不带（统计一遍就又有了）。_gui state 的 cost_sessions（App 的「会话用量」）、cca cost sessions、
-//! 手机的「会话用量」都照它（sessions_view）。个数都是每种工具各算各的（per_tool_cap）：App、手机按工具分组，按总数截的话
-//! 用得多的工具把别的挤掉
+//! local.json，cca restore 的备份也不带（统计一遍就又有了）。_gui state 的 cost_sessions、cost_sessions_by_usd（App 的「会话用量」
+//! 按时间、按金额）、cca cost sessions（--sort）、手机的「会话用量」都照它（sessions_view，SessOrder）。个数都是每种工具各算各的
+//! （per_tool_cap）：App、手机按工具分组，按总数截的话用得多的工具把别的挤掉
 
 use super::*;
 use crate::core::tool::tools;
@@ -25,20 +26,88 @@ use std::collections::{BTreeMap, HashMap};
 pub const SESS_FILE: &str = "session-usage.json";
 /// 发布近多少天的（_gui state、cca cost sessions 也只列这么多天的）
 pub const SESS_DAYS: f64 = 30.0 * 86400.0;
-/// _gui state 的 cost_sessions 每种工具最多几个（App 的「会话用量」按工具分组。以前按总数截：2026-12-01 维护者的 Mac 上
-/// 前 100 个里 Antigravity 占了 79 个、只到 1.85 天以前，Claude、Codex 那两组几乎是空的）
+/// _gui state 的 cost_sessions、cost_sessions_by_usd 每种工具最多几个（App 的「会话用量」按工具分组。以前按总数截：2026-12-01
+/// 维护者的 Mac 上前 100 个里 Antigravity 占了 79 个、只到 1.85 天以前，Claude、Codex 那两组几乎是空的）
 pub const SESS_STATE: usize = 100;
 /// scan.json 里只留最后一条回复在这么久以内的会话（列出来的只有近 SESS_DAYS 的；以后看会话的内容也只看得到 Claude Code 还没删的，
 /// 它默认删掉 30 天以前的会话记录）
 const SESS_KEEP_FOR: f64 = 90.0 * 86400.0;
 /// 最多留几个（最后一条回复新的留着）
 const SESS_KEEP: usize = 5000;
-/// 发布时每种工具最多几个
+/// 发布时每种工具留最后使用的、金额最多的各几个（两份并在一起：一种工具最多两倍；近 SESS_DAYS 没这么多会话时就是全部）。
+/// cca cost sessions 的 --limit 最多也是它
 pub const SESS_PUBLISH: usize = 500;
 /// 工作目录最多多少个字符（再长的不记）
 const CWD_MAX: usize = 1024;
 /// 一个会话列出几个模型（金额多的在前）
 const SESS_MODELS: usize = 3;
+
+/// 会话怎么挑、怎么排：最后一条回复新的在前（默认：_gui state 的 cost_sessions），或者金额多的在前（cost_sessions_by_usd、
+/// cca cost sessions --sort usd：金额一样时最后一条回复新的在前）。两种都是每种工具各挑前几个
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessOrder {
+    Recent,
+    Usd,
+}
+
+impl SessOrder {
+    /// cca cost sessions 的 --sort：time | usd
+    pub fn parse(s: &str) -> Option<SessOrder> {
+        match s {
+            "time" => Some(SessOrder::Recent),
+            "usd" => Some(SessOrder::Usd),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SessOrder::Recent => "time",
+            SessOrder::Usd => "usd",
+        }
+    }
+}
+
+/// 挑会话时看的：工具、最后一条回复的时间、金额（百万分之一美元，补上的也算）、`工具:会话 id`（时间也一样时照它，先后才固定）
+struct SortKey {
+    tool: String,
+    z: i64,
+    usd: i128,
+    key: String,
+}
+
+/// 照 order 排好、每种工具各留前 limit 个：留下的下标，照排好的先后
+fn pick(keys: &[SortKey], limit: usize, order: SessOrder) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..keys.len()).collect();
+    idx.sort_by(|&a, &b| {
+        let (x, y) = (&keys[a], &keys[b]);
+        let recent = y.z.cmp(&x.z).then_with(|| x.key.cmp(&y.key));
+        match order {
+            SessOrder::Recent => recent,
+            SessOrder::Usd => y.usd.cmp(&x.usd).then(recent),
+        }
+    });
+    let mut keep = per_tool_cap(limit);
+    idx.retain(|&i| keep(&keys[i].tool));
+    idx
+}
+
+/// 发布哪几个（下标，照最后使用的先后）：每种工具最后使用的 limit 个和金额最多的 limit 个（App、命令行按金额看的也是近 SESS_DAYS
+/// 全部里金额最多的，不只是最后使用的那些）
+fn published(keys: &[SortKey], limit: usize) -> Vec<usize> {
+    let mut keep = vec![false; keys.len()];
+    for order in [SessOrder::Recent, SessOrder::Usd] {
+        for i in pick(keys, limit, order) {
+            keep[i] = true;
+        }
+    }
+    pick(keys, usize::MAX, SessOrder::Recent).into_iter().filter(|&i| keep[i]).collect()
+}
+
+/// 按模型的 7 个计数加起来的金额（百万分之一美元）
+fn usd_of(m: &BTreeMap<String, [i64; 7]>) -> i128 {
+    m.values().map(|c| i128::from(c[0])).sum()
+}
 
 /// 会话 id：1～128 个字母、数字、`.`、`_`、`-`，头一个是字母或数字（Claude、Codex 的是 UUID，Antigravity 的照 CONV_RE）
 fn sid_ok(s: &str) -> bool {
@@ -134,7 +203,7 @@ fn merged(r: &Dict, gap_row: Option<Dict>) -> Merged {
     (m, w, gap)
 }
 
-/// 每种工具各留前 limit 个：照排好的先后（最后一条回复新的在前）一个个问，这个工具还没满就留下
+/// 每种工具各留前 limit 个：照排好的先后一个个问，这个工具还没满就留下
 fn per_tool_cap(limit: usize) -> impl FnMut(&str) -> bool {
     let mut seen: HashMap<String, usize> = HashMap::new();
     move |tool: &str| {
@@ -148,34 +217,44 @@ fn per_tool_cap(limit: usize) -> impl FnMut(&str) -> bool {
 pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
     let lo = now - SESS_DAYS;
     let (si, ss, who) = (j.dict("si"), j.dict("ss").unwrap_or_default(), j.dict("who").unwrap_or_default());
-    let mut rows: Vec<(i64, std::rc::Rc<str>, Dict)> = si
+    // 近 SESS_DAYS 的会话，加上补缺口补上的
+    let rows: Vec<(std::rc::Rc<str>, Dict, Merged)> = si
         .map(|si| si.items())
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(k, r)| {
             let r = r.as_dict()?;
             let z = r.get("z")?.as_int()?;
-            (z as f64 >= lo).then_some((z, k, r))
+            (z as f64 >= lo).then(|| {
+                let m = merged(&r, ss.dict(&k));
+                (k, r, m)
+            })
         })
         .collect();
-    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let mut keep = per_tool_cap(SESS_PUBLISH);
-    rows.retain(|(_, k, _)| keep(text::partition(k, ":").0));
+    let keys: Vec<SortKey> = rows
+        .iter()
+        .map(|(k, r, m)| SortKey {
+            tool: text::partition(k, ":").0.to_string(),
+            z: r.get("z").and_then(|z| z.as_int()).unwrap_or(0),
+            usd: usd_of(&m.0),
+            key: k.to_string(),
+        })
+        .collect();
     let (list, names) = (List::new(), Dict::new());
-    for (_, k, r) in rows {
-        let (tool, _, sid) = text::partition(&k, ":");
-        let (m, w, gap) = merged(&r, ss.dict(&k));
+    for i in published(&keys, SESS_PUBLISH) {
+        let (k, r, (m, w, gap)) = &rows[i];
+        let (tool, _, sid) = text::partition(k, ":");
         for ident in w.keys().filter(|i| !i.is_empty()) {
             if let Some(email) = who.get(ident.as_str()) {
                 names.set(ident.as_str(), email);
             }
         }
-        let row = dict! { "t" => tool, "id" => sid, "a" => r.get("a"), "z" => r.get("z"), "m" => gap::model_dict(&m), "w" => gap::model_dict(&w) };
+        let row = dict! { "t" => tool, "id" => sid, "a" => r.get("a"), "z" => r.get("z"), "m" => gap::model_dict(m), "w" => gap::model_dict(w) };
         if let Some(c) = r.get("c") {
             row.set("c", c);
         }
-        if gap != 0 {
-            row.set("g", gap);
+        if *gap != 0 {
+            row.set("g", *gap);
         }
         list.push(row);
     }
@@ -207,8 +286,8 @@ fn by_usd(m: &BTreeMap<String, [i64; 7]>) -> Vec<(&String, &[i64; 7])> {
     v
 }
 
-/// 发布的一行 → PROTOCOL 2.2 的 cost_sessions[] 的一项；不像样的是 None
-fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>) -> Option<Dict> {
+/// 发布的一行 → PROTOCOL 2.2 的 cost_sessions[] 的一项，和挑、排它用的几样；不像样的是 None
+fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>) -> Option<(Dict, SortKey)> {
     let tool = tools().iter().find(|t| r.str("t").as_deref() == Some(t.name))?;
     let id = r.str("id").filter(|s| sid_ok(s))?;
     let (a, z) = (r.get("a")?.as_int()?, r.get("z")?.as_int()?);
@@ -245,24 +324,30 @@ fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>
     let tokens = dict! {
         "input" => count_v(total[2]), "output" => count_v(total[3]), "cache_read" => count_v(total[4]), "cache_write" => count_v(total[5]),
     };
-    Some(dict! {
+    let view = dict! {
         "tool" => tool.name, "id" => &*id, "cwd" => r.get("c").filter(|c| c.is_str()).unwrap_or(V::None),
         "first_epoch" => a, "last_epoch" => z, "usd" => usd(total[0]), "gap_usd" => usd(i128::from(r.get("g").and_then(|g| g.as_int()).unwrap_or(0))),
         "requests" => count_v(total[1]), "unpriced_requests" => count_v(total[6]), "tokens" => tokens, "cache_hit" => cache_hit(&total),
         "accounts" => accounts, "models" => models,
-    })
+    };
+    Some((view, SortKey { tool: tool.name.to_string(), z, usd: total[0], key: format!("{}:{id}", tool.name) }))
 }
 
-/// PROTOCOL 2.2 的 cost_sessions：这台设备近 SESS_DAYS 天的会话（cost/session-usage.json），最后一条回复新的在前，每种工具最多 limit 个；
-/// 只要 tools 里这几个工具的。账号照各工具的账号表认：身份 → 邮箱 → 账号表里的键（不在账号表里的 account 是 null，认不出是谁的
-/// email 也是 null）。还没统计过是空的
-pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64) -> Vec<V> {
+/// PROTOCOL 2.2 的 cost_sessions（order 是 Recent：最后一条回复新的在前）、cost_sessions_by_usd（Usd：金额多的在前）：这台设备近
+/// SESS_DAYS 天的会话（cost/session-usage.json），照 order 挑、排，每种工具最多 limit 个；只要 tools 里这几个工具的。账号照各工具的
+/// 账号表认：身份 → 邮箱 → 账号表里的键（不在账号表里的 account 是 null，认不出是谁的 email 也是 null）。还没统计过是空的
+pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64, order: SessOrder) -> Vec<V> {
+    sessions_views(tool_names, limit, now, &[order]).pop().unwrap_or_default()
+}
+
+/// 同 sessions_view，文件只读一遍、照几种 orders 各挑一份（_gui state 两份都要）。同一个会话在几份里是同一项
+pub fn sessions_views(tool_names: &[&str], limit: usize, now: f64, orders: &[SessOrder]) -> Vec<Vec<V>> {
     let doc = cost_json(SESS_FILE);
     let who = doc.dict("who").unwrap_or_default();
     let keys = account_keys();
     let lo = now - SESS_DAYS;
-    let mut keep = per_tool_cap(limit);
-    doc.list("rows")
+    let (views, sort): (Vec<Dict>, Vec<SortKey>) = doc
+        .list("rows")
         .map(|l| l.items())
         .unwrap_or_default()
         .iter()
@@ -271,9 +356,8 @@ pub fn sessions_view(tool_names: &[&str], limit: usize, now: f64) -> Vec<V> {
             r.str("t").is_some_and(|t| tool_names.contains(&&*t)) && r.get("z").and_then(|z| z.as_num()).is_some_and(|z| z >= lo)
         })
         .filter_map(|r| row_view(&r, &who, &keys))
-        .filter(|d| d.str("tool").is_some_and(|t| keep(&t)))
-        .map(V::Dict)
-        .collect()
+        .unzip();
+    orders.iter().map(|&o| pick(&sort, limit, o).into_iter().map(|i| V::Dict(views[i].clone())).collect()).collect()
 }
 
 #[cfg(test)]
@@ -315,6 +399,48 @@ mod tests {
         let mut keep = per_tool_cap(2);
         let got: Vec<bool> = ["agy", "agy", "agy", "claude", "agy", "codex", "claude", "claude"].iter().map(|t| keep(t)).collect();
         assert_eq!(got, [true, true, false, true, false, true, true, false]);
+    }
+
+    fn sk(tool: &str, id: &str, z: i64, usd: i128) -> SortKey {
+        SortKey { tool: tool.into(), z, usd, key: format!("{tool}:{id}") }
+    }
+
+    /// 两种排法：最后使用的在前（时间一样照会话 id）；金额多的在前（金额一样时最后使用的在前）。都是每种工具各留前几个
+    #[test]
+    fn picked_by_time_or_usd() {
+        let keys = [
+            sk("claude", "a", 50, 10),
+            sk("claude", "b", 40, 900),
+            sk("agy", "c", 45, 5),
+            sk("claude", "d", 50, 10),
+            sk("claude", "e", 10, 900),
+            sk("claude", "f", 30, 0),
+        ];
+        let ids = |v: Vec<usize>| v.into_iter().map(|i| keys[i].key.clone()).collect::<Vec<String>>();
+        assert_eq!(ids(pick(&keys, 9, SessOrder::Recent)), ["claude:a", "claude:d", "agy:c", "claude:b", "claude:f", "claude:e"]);
+        assert_eq!(ids(pick(&keys, 9, SessOrder::Usd)), ["claude:b", "claude:e", "claude:a", "claude:d", "agy:c", "claude:f"]);
+        assert_eq!(ids(pick(&keys, 2, SessOrder::Usd)), ["claude:b", "claude:e", "agy:c"], "每种工具各 2 个");
+        assert_eq!(
+            (SessOrder::parse("usd"), SessOrder::parse("time"), SessOrder::parse("cost")),
+            (Some(SessOrder::Usd), Some(SessOrder::Recent), None)
+        );
+        assert_eq!((SessOrder::Usd.name(), SessOrder::Recent.name()), ("usd", "time"));
+    }
+
+    /// 发布的：每种工具最后使用的几个和金额最多的几个并在一起（按金额看的要从全部里挑），照最后使用的先后；两份重的只写一次
+    #[test]
+    fn published_keeps_recent_and_costly() {
+        let keys = [
+            sk("claude", "old-big", 10, 5000),
+            sk("claude", "new-1", 90, 1),
+            sk("claude", "new-2", 80, 2),
+            sk("claude", "mid", 50, 3),
+            sk("claude", "new-3", 85, 4000),
+            sk("agy", "x", 20, 7),
+        ];
+        let ids: Vec<&str> = published(&keys, 2).into_iter().map(|i| keys[i].key.as_str()).collect();
+        assert_eq!(ids, ["claude:new-1", "claude:new-3", "agy:x", "claude:old-big"], "mid、new-2 两样都排不上");
+        assert_eq!(published(&keys, 9).len(), keys.len(), "没那么多时就是全部");
     }
 
     /// 补上的加进按模型、按身份的计数（不加请求数），另记补了多少

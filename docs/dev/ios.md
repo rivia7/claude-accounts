@@ -133,7 +133,8 @@
   最后一项是 `current`，按天的日期照 `day_date` 往前数；合计、平均、缓存命中率照 cca 给的，几个账号合起来的命中率照 `CostHitBase`（读缓存的、输入的 token）加起来算；
   按模型的 `CostModel`（一段一个 `CostModelRange`：金额、请求数、其中没有公开价格的、命中率、token）、按设备的 `CostDevice`（编号 `key`、两台以上时那台设备自己的 `detail`），
   `scoped(编号)`：看一台设备时用哪一份）、这台电脑的折合金额那几样（`HostCost`：`me` 是它在设备列表里的编号，`orphan` 是它认不出账号的用量，`sessions` 是会话用量
-  （`HostSession`、`HostSessionModel`：remote.md「手机上的账号」的 `cost.sessions`；解的时候每种工具最多留 `recentMax` 个），`sessionsLeftOut` 是太长没放上来）、
+  （`HostSession`、`HostSessionModel`：remote.md「手机上的账号」的 `cost.sessions`；解的时候每种工具最多留 `recentMax` 个），`sessionsLeftOut` 是太长没放上来，
+  `sessionsByUSD` 是按金额挑的那一份（`cost.sessions_by_usd`，同样的解法 `sessionList`；以前的 cca 没给、太长没放时是 nil，后者 `sessionsByUSDLeftOut`））、
   这个配对所在的 Team（`HostTeam`）；`Status.swift` 里的 `AccountStatus` 另有在用什么（`appOpen`、`cliSessions`、`cliSince`）、`cost`，`HostStatus` 另有 `cost`、
   `costLeftOut`（`"cost": false`：账号太多没带）、`team`；旧版的宿主不给这几样，照没有
 - `Attachment.swift`：`Link`（一条连接：开场白、握手、20 秒一次心跳、60 秒没听到对面算断、输入按 8192 字节切）、`Attachment`（断了重新接：
@@ -235,7 +236,9 @@
   下面按工具分组，一个账号一行：头像、名字、柱子、这一周（今天）的金额（看一台设备时是那台设备的，没用过它的账号不列），看所有设备时用过它的设备有两台以上的底下各台一行小图（`CostDeviceRow`；以前的 cca 只给各台的金额，`CostDeviceLine`），名字后面有橙色三角时原因写在下面；
   最下面「无法识别账号」一组（`CostOrphanGroup`：一台电脑一行，看一台设备时只有那台电脑的）；合计上面一行「会话用量」（`CostSessionsEntry`，Mac 侧栏里折合金额下面那一项）；两层的表头、
   最下面各台电脑多久以前上传的，和用量统计一样；点一行进账号页。会话用量（`CostSessionsView`：折合金额页那一行经 `costPath` 推进来的 `CostPage.sessions`，照 Mac App 的「会话用量」）：
-  按工具分组（`Pages.costSessions`，组名是程序的名字：Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前，不跟着折合金额页的设备菜单；每组先列 5 个、「显示全部」；一行是账号的头像和名字、
+  按工具分组（`Pages.costSessions`，组名是程序的名字：Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前，不跟着折合金额页的设备菜单；标题下面
+  「按时间」「按金额」（2026-12-03，Mac 页头的那两个；`AppModel.costSessionOrder` 记着，默认按时间；有电脑放上来 `sessions_by_usd` 时才给，`Pages.costSessionsOfferUSD`）：
+  按金额时用各台电脑按金额挑的那一份、放在一起照金额排（一样多的最后使用的在前），没放上来那一份的电脑（以前的 cca、太长没放）只排得了它最后使用的几个，说一句（`costSessionsPartial`）；每组先列 5 个、「显示全部」；一行是账号的头像和名字、
   哪台电脑（几台电脑时）和目录（长的折成两行）、金额（估算的带「≈」、都没算钱的写「没有公开价格」）、最后使用的时间（一周以前的只写日期），点一下展开时间、请求、token、模型和
   几句说明：补上的、没算钱的、估算的新模型；太长没放上来的那几台电脑说一句；提示卡片说这里接不进会话、接入在「远程会话」；一个都没有时说近 14 天还没有、
   电脑上的 cca 要 3.8.12 以上（没有会话时电脑不写这一项，手机分不出是没有还是 cca 太旧）。共享与同步（`SharingView`，照 Mac App 的
@@ -572,7 +575,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
 装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。

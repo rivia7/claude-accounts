@@ -6,7 +6,7 @@
 //! 邮箱助手、记下的 API key）、端口池、内置代理、设备统计。
 
 use super::corenet::{local_info, local_names, local_want, slot_orders, udp_view};
-use super::cost::{sessions_view, CostView, SESS_STATE};
+use super::cost::{sessions_views, CostView, SessOrder, SESS_STATE};
 use super::hub::{hub_entries, hub_of, hubs, mapped, Hub, HubKind};
 use super::keyshare::keyshare_error;
 use super::launchers::{launcher_badges, launcher_names};
@@ -832,11 +832,17 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
     out.set("errors", errors);
     out.set("notices", NOTICES.with(|n| n.borrow().iter().cloned().map(V::Dict).collect::<Vec<V>>()));
     let total = cv.total(&enabled_ids);
-    // 这台设备上的会话各花了多少（PROTOCOL 2.2 的 cost_sessions，App 的「会话用量」，cost/sessions.rs；只在本机，不经 Team 同步；
-    // 每种工具最多 SESS_STATE 个）：折合金额用不了时和 cost_total 一样是 null
-    let sessions = if matches!(total, V::None) { V::None } else { V::from(sessions_view(&enabled_ids, SESS_STATE, now)) };
+    // 这台设备上的会话各花了多少（PROTOCOL 2.2 的 cost_sessions：最后使用的在前，cost_sessions_by_usd：金额多的在前；App 的「会话用量」
+    // 按时间、按金额，cost/sessions.rs；只在本机，不经 Team 同步；每种工具各最多 SESS_STATE 个）：折合金额用不了时和 cost_total 一样是 null
+    let (sessions, by_usd) = if matches!(total, V::None) {
+        (V::None, V::None)
+    } else {
+        let mut two = sessions_views(&enabled_ids, SESS_STATE, now, &[SessOrder::Recent, SessOrder::Usd]).into_iter().map(V::from);
+        (two.next().unwrap_or(V::None), two.next().unwrap_or(V::None))
+    };
     out.set("cost_total", total);
     out.set("cost_sessions", sessions);
+    out.set("cost_sessions_by_usd", by_usd);
     Ok(out)
 }
 

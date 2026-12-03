@@ -283,6 +283,19 @@ final class AppModel {
         }
     }
 
+    /// 会话用量页按时间还是按金额排（默认按时间）。界面上用 costSessionOrderShown
+    var costSessionOrder: CostSessionOrder = .time {
+        didSet {
+            guard costSessionOrder != oldValue else { return }
+            defaults.set(costSessionOrder.rawValue, forKey: Prefs.costSessionOrder)
+        }
+    }
+
+    /// 实际显示的：cca 没给按金额的那一份（旧版 cca）时按时间、页面不给切换，设置里的不改
+    var costSessionOrderShown: CostSessionOrder {
+        state?.costSessionsByUSD == nil ? .time : costSessionOrder
+    }
+
     /// 总览怎么排：卡片（默认）还是紧凑（一个账号一行），总览标题右边换
     var officeLayout: OfficeLayout = .cards {
         didSet {
@@ -383,6 +396,8 @@ final class AppModel {
         /// 折合金额按周还是按天（CostGranularity）、看哪台设备（CostScope：all、me、d:设备 id）：账号页、折合金额页共用
         static let costGranularity = "cost.period"
         static let costScope = "cost.scope"
+        /// 会话用量页怎么排（CostSessionOrder：time、usd）
+        static let costSessionOrder = "cost.sessions.order"
         /// 按 Team 筛选账号（TeamFilter.stored）：侧栏、总览、菜单栏面板共用
         static let teamFilter = "team.filter"
         /// 总览怎么排（OfficeLayout：cards、compact）
@@ -427,6 +442,7 @@ final class AppModel {
         teamFilter = TeamFilter(stored: defaults.string(forKey: Prefs.teamFilter))
         if let g = defaults.string(forKey: Prefs.costGranularity).flatMap(CostGranularity.init(rawValue:)) { costGranularity = g }
         if let v = defaults.string(forKey: Prefs.costScope).flatMap(CostScope.init(rawValue:)) { costScope = v }
+        if let o = defaults.string(forKey: Prefs.costSessionOrder).flatMap(CostSessionOrder.init(rawValue:)) { costSessionOrder = o }
         if let l = defaults.string(forKey: Prefs.officeLayout).flatMap(OfficeLayout.init(rawValue:)) { officeLayout = l }
         updateDismissed = defaults.string(forKey: Prefs.updateDismissed)
         self.scheduler.onUsageTick = { [weak self] in

@@ -271,7 +271,22 @@ enum CostChart {
     }
 }
 
-/// 会话用量页的一组：一种工具的会话（cca 给的 `cost_sessions` 里这个工具的，照 cca 排好的先后：最后一条回复新的在前；每种工具 cca 最多给 100 个）
+/// 会话用量页怎么排（AppModel.costSessionOrder，记在 App 的设置里，默认按时间）：按时间是 cca 给的 `cost_sessions`（最后一条回复新的在前），
+/// 按金额是 `cost_sessions_by_usd`（近 30 天的会话里金额最多的在前，不只是最后使用的那些）。两份都是 cca 挑好、排好的，App 不重排
+enum CostSessionOrder: String, Sendable, CaseIterable {
+    case time, usd
+}
+
+extension StateDoc {
+    /// 会话用量页照 order 列的那一份：按金额是 `cost_sessions_by_usd`，cca 没给（旧版 cca）时还是最后使用的那一份
+    /// （页面这时不给「按金额」：AppModel.costSessionOrderShown）
+    func costSessions(_ order: CostSessionOrder) -> [CostSession]? {
+        order == .usd ? costSessionsByUSD ?? costSessions : costSessions
+    }
+}
+
+/// 会话用量页的一组：一种工具的会话（cca 给的 `cost_sessions` 或者 `cost_sessions_by_usd` 里这个工具的，照 cca 排好的先后：最后一条回复新的在前，
+/// 或者金额多的在前；每种工具 cca 最多给 100 个）
 struct CostSessionGroup: Identifiable {
     let tool: ToolID
     let sessions: [CostSession]

@@ -54,7 +54,7 @@ mod sessions;
 mod table;
 pub(crate) use agy::record_run as agy_record_run;
 pub use review::{review_choice, review_doc};
-pub use sessions::{sessions_view, SESS_STATE};
+pub use sessions::{sessions_views, SessOrder, SESS_STATE};
 
 /// 这个模块移植好的子命令
 pub const CMDS: &[Cmd] = &[

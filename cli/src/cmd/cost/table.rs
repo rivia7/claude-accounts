@@ -8,7 +8,7 @@
 
 use super::fmt::{grouped, hit, money, tokens};
 use super::review::REVIEW_MODEL;
-use super::sessions::{sessions_view, SESS_PUBLISH};
+use super::sessions::{sessions_view, SessOrder, SESS_PUBLISH};
 use super::{cache_hit, cost_kick, cost_on};
 use crate::cmd::arity;
 use crate::cmd::gui::gui_snapshot;
@@ -106,15 +106,17 @@ fn unavailable() -> R<()> {
     exit(2)
 }
 
-/// cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：`cost-sessions 方式 终端宽度 最多几个 [账号的键…]`（方式：table | json）。
-/// 会话是这台设备上的（cost/session-usage.json，sessions_view；不经 Team 同步），只要这个工具的，带账号时只要用过这几个账号的；
+/// cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]：`cost-sessions 方式 终端宽度 最多几个 排序 [账号的键…]`
+/// （方式：table | json；排序：time 最后使用的在前，usd 金额多的在前，SessOrder）。会话是这台设备上的（cost/session-usage.json，
+/// sessions_view；不经 Team 同步），只要这个工具的，带账号时只要用过这几个账号的；按金额排的是近 30 天全部里金额最多的（不只是最近的那些）。
 /// 统计的时间、价格表的日期照 _gui state 的 cost_total（同 cost-show）。看完在后台统计一次
 pub fn cmd_cost_sessions(args: &[String]) -> R<()> {
-    arity("cmd_cost_sessions", args, 3, usize::MAX)?;
+    arity("cmd_cost_sessions", args, 4, usize::MAX)?;
+    let Some(order) = SessOrder::parse(&args[3]) else { return die(format!("不认识的排序: {}（time 或 usd）", args[3])) };
     let snap = gui_snapshot(false)?;
     let now = time();
-    let rows = sessions_view(&[t().name], SESS_PUBLISH, now);
-    sessions_show(&snap, &rows, now, &args[0], &args[1], &args[2], &args[3..])?;
+    let rows = sessions_view(&[t().name], SESS_PUBLISH, now, order);
+    sessions_show(&snap, &rows, now, &args[0], &args[1], &args[2], order, &args[4..])?;
     cost_kick();
     Ok(())
 }
@@ -124,8 +126,18 @@ fn session_keys(r: &Dict) -> Vec<String> {
     items(r, "accounts").iter().filter_map(|a| a.str("account").map(|k| k.to_string())).collect()
 }
 
-/// 挑出要看的会话，打印表格或者 JSON（PROTOCOL 3.5：sessions 是 _gui state 的 cost_sessions 那样的几项，more 是没列出的个数）
-fn sessions_show(snap: &Dict, rows: &[V], now: f64, mode: &str, cols: &str, limit: &str, keys: &[String]) -> R<()> {
+/// 挑出要看的会话（rows 是照 order 排好的），打印表格或者 JSON（PROTOCOL 3.5：sessions 是 _gui state 的 cost_sessions 那样的几项，
+/// more 是没列出的个数，sort 是怎么排的）
+fn sessions_show(
+    snap: &Dict,
+    rows: &[V],
+    now: f64,
+    mode: &str,
+    cols: &str,
+    limit: &str,
+    order: SessOrder,
+    keys: &[String],
+) -> R<()> {
     let tool = t();
     let Some(total) = snap.dict("cost_total") else { return unavailable() };
     let limit = limit.parse::<usize>().ok().filter(|n| *n > 0).unwrap_or(SESS_LIST).min(SESS_PUBLISH);
@@ -139,14 +151,15 @@ fn sessions_show(snap: &Dict, rows: &[V], now: f64, mode: &str, cols: &str, limi
     if mode == "json" {
         let list: Vec<V> = shown.iter().map(|r| V::Dict(r.clone())).collect();
         let doc = dict! {
-            "version" => 1, "kind" => "cost_sessions", "tool" => tool.name, "generated_epoch" => now, "sessions" => list, "more" => more,
+            "version" => 1, "kind" => "cost_sessions", "tool" => tool.name, "generated_epoch" => now, "sort" => order.name(),
+            "sessions" => list, "more" => more,
         };
         out!("{}", json::dumps(&V::Dict(doc), json::FILE));
         return Ok(());
     }
     let room = (cols_of(cols)?.max(40) - 2) as usize; // 留 2 格，同 cca usage
     let v = View { tool, span: Span::Week, total, now };
-    for l in v.sessions(shown, more, limit, keys, room)?.iter().flat_map(|l| wrap(l, room)) {
+    for l in v.sessions(shown, more, limit, order, keys, room)?.iter().flat_map(|l| wrap(l, room)) {
         out!("{l}");
     }
     io::flush_out();
@@ -712,13 +725,18 @@ impl View<'_> {
     }
 
     /// 这台设备上的会话用量（cost sessions，App、手机上叫「会话用量」：别叫「最近的会话」，免得当成能接入的远程会话）：标题、一个会话一行、几句说明（没列出的、补上的用量、估算的模型、按谁的价格折算）
-    fn sessions(&self, rows: &[Dict], more: usize, limit: usize, keys: &[String], room: usize) -> R<Vec<String>> {
+    fn sessions(&self, rows: &[Dict], more: usize, limit: usize, order: SessOrder, keys: &[String], room: usize) -> R<Vec<String>> {
+        // 默认最后使用的在前（第一列就是它，不再说）；按金额排时写明
+        let span = match order {
+            SessOrder::Recent => "（这台设备，近 30 天）",
+            SessOrder::Usd => "（这台设备，近 30 天，金额多的在前）",
+        };
         let what = if keys.is_empty() {
-            format!("{} 账号的会话用量（这台设备，近 30 天）", self.tool.label)
+            format!("{} 账号的会话用量{span}", self.tool.label)
         } else {
             let name = keys.iter().map(|k| key_name(k)).collect::<Vec<String>>().join("、");
             let sep = if name.ends_with('）') { "" } else { " " };
-            format!("{name}{sep}的会话用量（这台设备，近 30 天）")
+            format!("{name}{sep}的会话用量{span}")
         };
         let fresh = self.freshness()?;
         // 「（这台设备，近 30 天）· 刚刚统计」：全角的括号后面不再空一格（同 title）

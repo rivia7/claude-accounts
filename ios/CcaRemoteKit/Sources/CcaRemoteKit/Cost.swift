@@ -411,6 +411,11 @@ public struct HostCost: Sendable, Equatable {
     public let sessions: [HostSession]
     /// 太长、放不下，没带会话用量（宿主给的 `"sessions": false`）：照它说一声，不说成没有会话
     public let sessionsLeftOut: Bool
+    /// 同上，按金额挑的（宿主给的 `sessions_by_usd`：近 14 天的会话里每种工具金额最多的 20 个，金额多的在前，宿主排好的；「会话用量」的
+    /// 「按金额」）。以前的 cca 没给、太长没放（sessionsByUSDLeftOut）、会话用量都没放时是 nil：按金额看时只排得了 sessions 里的那几个
+    public let sessionsByUSD: [HostSession]?
+    /// 太长、放不下，没带按金额挑的那一份（宿主给的 `"sessions_by_usd": false`；最后使用的那一份还带着）
+    public let sessionsByUSDLeftOut: Bool
     /// 每种工具最多认几个会话（宿主的 SESS_PHONE：每种工具各算各的，App 按工具分组；3.8.13 以前的宿主是一共 20 个，照样认）
     public static let recentMax = 20
     /// 一共最多看几项（三种工具各 recentMax 个还有富余；以后多了工具也不至于没有边）
@@ -426,13 +431,21 @@ public struct HostCost: Sendable, Equatable {
         me = AccountCost.deviceKey(j["me"])
         orphan = AccountCost(json: j["orphan"])
         orphanName = clean((j["orphan"] as? [String: Any])?["name"], 48)
+        sessions = Self.sessionList(j["sessions"]) ?? []
+        sessionsLeftOut = jsonBool(j["sessions"]) == false
+        sessionsByUSD = Self.sessionList(j["sessions_by_usd"])
+        sessionsByUSDLeftOut = jsonBool(j["sessions_by_usd"]) == false
+    }
+
+    /// 宿主给的一份会话（sessions、sessions_by_usd）：前 scanMax 项里坏的不要，每种工具最多 recentMax 个，照宿主排好的先后；不是数组的是 nil
+    static func sessionList(_ x: Any?) -> [HostSession]? {
+        guard let l = x as? [Any] else { return nil }
         var per: [String: Int] = [:]
-        sessions = (j["sessions"] as? [Any] ?? []).prefix(Self.scanMax).enumerated().compactMap { i, x in
+        return l.prefix(scanMax).enumerated().compactMap { i, x in
             guard let s = HostSession(json: x, index: i) else { return nil }
             per[s.tool, default: 0] += 1
-            return per[s.tool, default: 0] <= Self.recentMax ? s : nil
+            return per[s.tool, default: 0] <= recentMax ? s : nil
         }
-        sessionsLeftOut = jsonBool(j["sessions"]) == false
     }
 }
 
@@ -462,7 +475,7 @@ public struct HostSession: Sendable, Equatable, Identifiable {
     public let unpricedRequests: Int
     /// 金额最多的几个模型（cca 给的，最多 3 个，金额多的在前）
     public let models: [HostSessionModel]
-    /// 在那台电脑给的列表里第几个（宿主排好的先后）
+    /// 在那台电脑给的列表（sessions 或者 sessions_by_usd）里第几个（宿主排好的先后）
     public let index: Int
 
     public var id: Int { index }

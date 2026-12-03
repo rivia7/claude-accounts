@@ -101,15 +101,18 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] },
                 "tz": a.exitTz ?? NSNull()]
     }
+    func sessions(_ l: [HostSession]) -> [[Any]] {
+        l.map { x -> [Any] in
+            [x.tool, x.account ?? NSNull(), x.dir ?? NSNull(), x.firstEpoch, x.lastEpoch, x.cents, x.requests,
+             x.tokens.map { [$0.input, $0.output, $0.cacheRead, $0.cacheWrite] } ?? NSNull(), x.mark, x.gapCents, x.unpricedRequests,
+             x.models.map { [$0.name, $0.cents, $0.requests, $0.unpricedRequests, $0.pricedAs ?? NSNull()] as [Any] }]
+        }
+    }
     let cost: Any = s.cost.map { c -> [String: Any] in
         ["prices_date": c.pricesDate, "updated": c.updatedEpoch ?? NSNull(), "scanning": c.scanning, "unattributed": c.unattributed, "brief": c.brief,
          "me": c.me, "orphan": costJSON(c.orphan), "orphan_name": c.orphanName,
-         "sessions": c.sessions.map { x -> [Any] in
-             [x.tool, x.account ?? NSNull(), x.dir ?? NSNull(), x.firstEpoch, x.lastEpoch, x.cents, x.requests,
-              x.tokens.map { [$0.input, $0.output, $0.cacheRead, $0.cacheWrite] } ?? NSNull(), x.mark, x.gapCents, x.unpricedRequests,
-              x.models.map { [$0.name, $0.cents, $0.requests, $0.unpricedRequests, $0.pricedAs ?? NSNull()] as [Any] }]
-         },
-         "sessions_left_out": c.sessionsLeftOut]
+         "sessions": sessions(c.sessions), "sessions_left_out": c.sessionsLeftOut,
+         "sessions_by_usd": c.sessionsByUSD.map(sessions) ?? NSNull(), "sessions_by_usd_left_out": c.sessionsByUSDLeftOut]
     } ?? NSNull()
     let team: Any = s.team.map { t -> [String: Any] in
         ["name": t.name, "role": t.role, "coadmin": t.coadmin, "state": t.state, "error": t.error, "seq": t.seq, "accounts": t.accounts,

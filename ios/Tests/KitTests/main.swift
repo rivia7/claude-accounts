@@ -385,8 +385,31 @@ if let st = v["status"] as? [String: Any] {
     check(many.filter { $0.tool == "agy" }.count == HostCost.recentMax && many.last?.tool == "claude" && many.last?.index == 25 && many.count == 21,
           "每种工具最多 \(HostCost.recentMax) 个：\(many.map(\.tool))")
     let nosess = statusOpen(statusKeys(p), pid: pid, st["nosess"], age: 0, received: now)
-    check(nosess != nil && nosess?.cost?.sessions == [] && nosess?.cost?.sessionsLeftOut == true && nosess?.cost?.pricesDate == "2026-11-01",
+    check(nosess != nil && nosess?.cost?.sessions == [] && nosess?.cost?.sessionsLeftOut == true && nosess?.cost?.pricesDate == "2026-11-01"
+          && nosess?.cost?.sessionsByUSD == nil && nosess?.cost?.sessionsByUSDLeftOut == false,
           "太长时不带会话用量：\(String(describing: nosess?.cost?.sessionsLeftOut))")
+    // 按金额挑的那一份（sessions_by_usd）：同样的一项、同样的规矩，编号是在这一份里第几个；以前的宿主没给是 nil；太长时比最后使用的那一份先去掉
+    // （"sessions_by_usd": false）
+    let wantByUSD = [
+        HostSession(tool: "claude", account: String(repeating: "b", count: 16), dir: "~/old", firstEpoch: now - 9 * 86400 - 600, lastEpoch: now - 9 * 86400,
+                    cents: 4200, requests: 300, tokens: CostTokens(input: 1, output: 2, cacheRead: 3, cacheWrite: 4), index: 0),
+        HostSession(tool: "claude", account: String(repeating: "a", count: 16), dir: "~/work/app", firstEpoch: now - 7200, lastEpoch: now - 60,
+                    cents: 1243, requests: 186, tokens: CostTokens(input: 41230, output: 98211, cacheRead: 8233190, cacheWrite: 412003), mark: 1,
+                    gapCents: 41, unpricedRequests: 2,
+                    models: [HostSessionModel(name: "claude-sonnet-5-6", cents: 900, requests: 20, pricedAs: "claude-sonnet-5-5")],
+                    index: 1),
+        HostSession(tool: "codex", account: nil, dir: nil, firstEpoch: now - 90000, lastEpoch: now - 86400, cents: 185, requests: 40,
+                    tokens: CostTokens(input: 30000, output: 12000, cacheRead: 50000, cacheWrite: 0), index: 3),
+    ]
+    check(s?.cost?.sessionsByUSD == wantByUSD && s?.cost?.sessionsByUSDLeftOut == false, "按金额的会话：\(String(describing: s?.cost?.sessionsByUSD))")
+    let nousd = statusOpen(statusKeys(p), pid: pid, st["nousd"], age: 0, received: now)
+    check(nousd != nil && nousd?.cost?.sessions == wantSessions && nousd?.cost?.sessionsByUSD == nil && nousd?.cost?.sessionsByUSDLeftOut == true,
+          "太长时先不带按金额的那一份：\(String(describing: nousd?.cost?.sessionsByUSDLeftOut))")
+    let oldHost = HostCost(json: ["prices_date": "2026-11-01", "sessions": manyRows] as [String: Any])
+    let usdMany = HostCost(json: ["prices_date": "2026-11-01", "sessions": [] as [Any], "sessions_by_usd": manyRows] as [String: Any])?.sessionsByUSD
+    check(oldHost?.sessionsByUSD == nil && oldHost?.sessionsByUSDLeftOut == false
+          && usdMany?.filter { $0.tool == "agy" }.count == HostCost.recentMax && usdMany?.last?.index == 25,
+          "以前的宿主没给按金额的：nil；按金额的也是每种工具最多 \(HostCost.recentMax) 个")
     // 以前的 cca 放的没压过的照样认；解出来超过 4 MiB 的不要
     let plain = statusOpen(statusKeys(p), pid: pid, st["plain"], age: 0, received: now)
     check(plain != nil && plain?.accounts.map(\.name) == s?.accounts.map(\.name) && plain?.cost == s?.cost, "没压过的：\(String(describing: plain?.machine))")

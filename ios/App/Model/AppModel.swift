@@ -243,6 +243,11 @@ final class AppModel {
     var costScope: CostScope {
         didSet { UserDefaults.standard.set(costScope.rawValue, forKey: "costScope") }
     }
+    /// 会话用量页按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
+    /// （Pages.costSessionsOfferUSD）
+    var costSessionOrder: CostSessionOrder {
+        didSet { UserDefaults.standard.set(costSessionOrder.rawValue, forKey: "costSessionOrder") }
+    }
     /// 演示模式截图（-screen cost-sessions）：会话用量页一出来就展开一个（展开以后那一页把它放回 false）
     var costSessionsOpenOne = false
     /// 「账号」页看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）：记着，
@@ -299,6 +304,7 @@ final class AppModel {
         costDays = d.bool(forKey: "costDays")
         deckCells = Self.deckChoices.contains(d.integer(forKey: "deckCells")) ? d.integer(forKey: "deckCells") : 2
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
+        costSessionOrder = CostSessionOrder(rawValue: d.string(forKey: "costSessionOrder") ?? "") ?? .time
         let name = Texts.nonEmpty(d.string(forKey: "deviceName")) ?? Self.defaultName
         deviceName = name
         let b: Backend = demo ? DemoBackend() : LiveBackend(deviceName: name)
