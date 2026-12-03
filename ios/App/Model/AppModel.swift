@@ -130,8 +130,8 @@ final class AppModel {
     /// 换下来、断开的那一格拿掉，换到别的页时都断开（tab）。切到别的 App、锁屏不算离开：照样接着（wentBackground）
     private(set) var terminals: [TerminalSession] = [] {
         didSet {
-            // 「已关闭的会话也推送」关着时，服务器上登记的只推开着的这些会话：开了、关了一个跟着改
-            if oldValue.map(\.id) != terminals.map(\.id) { Pusher.shared.openChanged() }
+            // 「已关闭的会话也推送」关着时，服务器上登记的只推开着的这些会话：开了、关了一个跟着改（iPad 分栏里只换了位置的不算）
+            if Set(oldValue.map(\.id)) != Set(terminals.map(\.id)) { Pusher.shared.openChanged() }
             syncFill()
         }
     }
@@ -899,6 +899,39 @@ final class AppModel {
 
     /// 有可换的终端（⇧⌘] / ⇧⌘[）：iPad 分栏里显示着不止一个
     var canCycleTerminals: Bool { wide && terminals.count > 1 }
+
+    /// iPad 分栏里两格对调位置（按住一格的标题栏拖到另一格上；Mac App 是在页顶那一排里拖着换位置）：先后就是位置，正在用的那一格
+    /// 照旧是它、照样接着。只在分栏时有（iPhone 上只有一个）
+    func swapTerminals(_ a: TerminalSession, _ b: TerminalSession) {
+        guard wide, a !== b, let i = terminals.firstIndex(where: { $0 === a }), let j = terminals.firstIndex(where: { $0 === b }) else { return }
+        var next = terminals
+        next.swapAt(i, j)
+        terminals = next
+    }
+
+    /// 和前一格（-1）、后一格（+1）对调（每一格的菜单里的「往前挪一格」「往后挪一格」：不用拖也排得了，和 Mac App 的「左移」「右移」一样）；
+    /// 到头了不动
+    func stepTerminal(_ t: TerminalSession, by step: Int) {
+        guard step != 0, let i = terminals.firstIndex(where: { $0 === t }), terminals.indices.contains(i + step) else { return }
+        swapTerminals(t, terminals[i + step])
+    }
+
+    /// iPad 分栏里正拖着换位置的那一格（开始拖时记下，`DeckDraggable`）：只有拖着它的时候别的格子才亮、才收（别的 App 拖来的字、拖回它自己身上的不算）。
+    /// 拖到半路取消的不会告诉谁，留下的可能是上一回的：落下时照拖着的字再核对一遍（dropDeck），所以它只管亮不亮
+    @ObservationIgnored var deckDragging: UUID?
+
+    /// 拖着的那一格带的字（`DeckDrag.tag`）是开着的哪一格：别的字、已经关掉了的是 nil
+    func deckTerminal(tagged text: String) -> TerminalSession? {
+        guard let id = DeckDrag.id(text) else { return nil }
+        return terminals.first { $0.id == id }
+    }
+
+    /// 拖着的一格落到了 target 那一格上：两格对调。带的字不是拖着的一格的、拖的是它自己、已经关掉了的不动
+    func dropDeck(_ text: String?, on target: UUID) {
+        deckDragging = nil
+        guard let text, let from = deckTerminal(tagged: text), let to = terminals.first(where: { $0.id == target }) else { return }
+        swapTerminals(from, to)
+    }
 
     /// 全屏显示看着的终端，或者退出全屏（terminalFullScreen）。没在看终端时不能全屏
     func setTerminalFullScreen(_ on: Bool) {

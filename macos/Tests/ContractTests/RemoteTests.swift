@@ -457,6 +457,27 @@ func remoteProtocolTests() {
     m.showRemoteTerminal(m.remoteTerminals[0])
     check("换到一个终端：回到这一页、显示它", m.selection == .remoteSessions && m.remoteTerminal?.session.id == viewOnly.id)
 
+    // 页顶那一排里拖着换位置（拖的手势落到第几格就是 moveRemoteTerminal 的第几格）、右键「左移」「右移」（stepRemoteTerminal）
+    let order = { m.remoteTerminals.map { $0.session.id } }
+    let one = m.remoteTerminals[0], two = m.remoteTerminals[1]
+    check("拖到后面那一格上：挪过去，显示的还是原来那个、终端照样接着",
+          m.moveRemoteTerminal(one, to: 1) && order() == [far.id, viewOnly.id] && m.remoteTerminal === one && m.remoteAttachedCount == 2 && second.closed == 0)
+    check("落回自己原来的位置、拖出头（照最后一格算）：不动",
+          !m.moveRemoteTerminal(one, to: 1) && !m.moveRemoteTerminal(one, to: 9) && order() == [far.id, viewOnly.id])
+    m.showRemoteList()
+    m.cycleRemote(by: 1)
+    check("⇧⌘] 照换过的先后：列表 → 现在排第一的", m.remoteTerminal === two)
+    m.stepRemoteTerminal(one, by: -1)
+    check("右键「左移」：往前挪一格", order() == [viewOnly.id, far.id])
+    m.stepRemoteTerminal(one, by: -1)
+    m.stepRemoteTerminal(two, by: 1)
+    m.stepRemoteTerminal(one, by: 0)
+    check("到头了再左移、右移：不动", order() == [viewOnly.id, far.id])
+    m.stepRemoteTerminal(one, by: 1)
+    m.stepRemoteTerminal(one, by: -1)
+    check("右移再左移：回到原处", order() == [viewOnly.id, far.id] && m.remoteTerminals[0] === one && m.remoteTerminals[1] === two)
+    m.showRemoteTerminal(one)
+
     // 全屏显示：只在这一页显示着一个终端时有；换终端、关掉正显示的那个照样全屏，回到列表、换页、关掉最后一个、主窗口关了都退出
     check("显示着终端：能全屏，还没全屏", m.canRemoteFullScreen && !m.remoteFullScreenShown)
     m.toggleRemoteFullScreen()

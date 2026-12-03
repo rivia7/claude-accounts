@@ -2096,8 +2096,8 @@ final class AppModel {
     private(set) var remoteLoading = false
     /// 正在改开关、改某台机器能做什么、取消配对（按钮先停用）
     private(set) var remoteBusy = false
-    /// 界面里开着的终端：可以同时接着几个会话，各是各的 `cca remote attach`，按接入的先后排（一个会话在这里只开一个）。
-    /// 断开、会话结束以后还留着（看得到最后的输出），关掉才没有
+    /// 界面里开着的终端：可以同时接着几个会话，各是各的 `cca remote attach`，按接入的先后排（一个会话在这里只开一个）；页顶那一排里
+    /// 拖动、右键「左移」「右移」换位置（`moveRemoteTerminal`）。断开、会话结束以后还留着（看得到最后的输出），关掉才没有
     private(set) var remoteTerminals: [RemoteTerminal] = [] {
         didSet { syncRemoteFill() }
     }
@@ -2539,6 +2539,27 @@ final class AppModel {
         remoteOrder.record(g)
         guard !isFixtureMode else { return }
         defaults.set(remoteOrder.stored, forKey: Prefs.remoteOrder)
+    }
+
+    // MARK: 开着的终端的先后（页顶那一排里拖动排的）
+
+    /// 把开着的一个终端挪到页顶那一排的第 index 格（从 0 数，不算钉在最左边的「会话列表」；拖到哪就是哪，别的往两边让）。
+    /// 「全部 N 个」、⇧⌘] / ⇧⌘[ 都照这个先后。只在这次开着时有：终端不留到下次打开 App，先后也不记
+    @discardableResult
+    func moveRemoteTerminal(_ terminal: RemoteTerminal, to index: Int) -> Bool {
+        guard let from = remoteTerminals.firstIndex(where: { $0 === terminal }) else { return false }
+        let to = min(max(index, 0), remoteTerminals.count - 1)
+        guard from != to else { return false }
+        var next = remoteTerminals
+        next.insert(next.remove(at: from), at: to)
+        remoteTerminals = next
+        return true
+    }
+
+    /// 往左（-1）、往右（+1）挪一格（右键菜单里的「左移」「右移」：不用拖也排得了）；到头了不动
+    func stepRemoteTerminal(_ terminal: RemoteTerminal, by step: Int) {
+        guard step != 0, let from = remoteTerminals.firstIndex(where: { $0 === terminal }), remoteTerminals.indices.contains(from + step) else { return }
+        moveRemoteTerminal(terminal, to: from + step)
     }
 
     /// 这个终端接着的会话在最近一次查到的列表里的样子（别名、内容简介会变）；列表里已经没有了的用接入时的

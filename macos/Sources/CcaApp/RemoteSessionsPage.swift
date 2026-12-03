@@ -40,6 +40,7 @@ extension AppModel {
 // MARK: 切换
 
 /// 页顶的一排：最左边是「会话列表」（钉在那里，不跟着滚），后面是开着的每个终端（按接入的先后）。点一格显示它；终端那几格右边的 × 是断开并关掉。
+/// 终端那几格能横着拖着换位置（别的格子往两边让出它要落的地方，松手就挪过去：`AppModel.moveRemoteTerminal`），右键「左移」「右移」也行。
 /// 终端那一格只写账号的短名字，名字一样的几个才补上分得开它们的那一项（`Texts.remoteTabs`）；内容简介、程序、机器、文件夹在鼠标停上去的说明里。
 /// 终端多了一排放不下时：终端那几格横着滚，被挡住的那一头淡出去（看得出后面还有）；正显示的那一格总是滚到看得见的地方（接入新的、换一个、
 /// 关掉一个以后）；最右边多出「全部 N 个」，点开列出所有开着的终端、选一个就换过去（只有鼠标滚轮、横着滚不了也够得着）。
@@ -49,9 +50,17 @@ private struct RemoteTabStrip: View {
     @Environment(\.motionAllowed) private var motionAllowed
     /// 终端那几格滚到哪了：左边、右边有没有被挡住的（命令行工具编不了 @State 宏：State 类型直接用）
     private let edges = State(initialValue: TabEdges())
+    /// 终端那几格各多宽（跟着名字变）：拖动时照它们一格格排出各格没让开时在哪、算落到哪一格。不记位置：量到的位置带着让开的那一截，
+    /// 松手时让开的几格挪回去的和它们排到的新位置正好抵消，量的值不变、不再报，记着的就一直是拖之前的
+    private let widths = State(initialValue: [RemoteTerminal.ID: CGFloat]())
+    /// 正拖着的那一格、横着拖了多远；它这时会落到第几格（变了的时候别的格子带着动画让开）
+    private let dragging = State<TabDrag?>(initialValue: nil)
+    private let landing = State<Int?>(initialValue: nil)
+    /// 按着拖的时候是 true，松手、被打断都自己回到 false（拖到一半被打断时 onEnded 不来：照它把那一格放回原处）
+    private let pressing = GestureState(initialValue: false)
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Self.gap) {
             RemoteTab(selected: model.remoteTerminal == nil, help: "可接入的会话和已配对的机器；已打开的终端保持接入") {
                 model.showRemoteList()
             } label: {
@@ -59,8 +68,9 @@ private struct RemoteTabStrip: View {
             }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Self.gap) {
                         let names = tabNames
+                        let held = dragging.wrappedValue?.id
                         ForEach(model.remoteTerminals) { t in
                             RemoteTab(selected: model.remoteShown == t.id, help: Texts.remoteTabHelp(live(t), ended: t.hasEnded),
                                       close: { model.closeRemoteTerminal(t) },
@@ -73,10 +83,20 @@ private struct RemoteTabStrip: View {
                                     if t.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
                                 }
                             }
+                            // 拖着的那一格垫一层不透明的底：格子本身的底色是半透明的，压在别的格子上时两边的字会叠在一起
+                            .background { if held == t.id { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.background) } }
                             // 滚到它时两边各多留出淡出的那一截，整格都看得清（滚到头时自然到边）
                             .background { Color.clear.id(Reveal(id: t.id)).padding(.horizontal, -Self.fadeWidth) }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.wrappedValue[t.id] = $0 }
+                            .onDisappear { widths.wrappedValue[t.id] = nil }
+                            .contextMenu { leftRight(t) }
+                            .highPriorityGesture(moving(t))
+                            .offset(x: shift(t.id))
+                            .shadow(color: .black.opacity(held == t.id ? 0.2 : 0), radius: 4, y: 1)
+                            .zIndex(held == t.id ? 1 : 0)
                         }
                     }
+                    .coordinateSpace(.named(Self.space))
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .background(WheelScrollsSideways())
@@ -90,6 +110,10 @@ private struct RemoteTabStrip: View {
                 .onChange(of: model.remoteShown) { reveal(proxy) }
             }
             if edges.wrappedValue.overflow { everyTerminal }
+        }
+        .onChange(of: pressing.wrappedValue) { _, now in
+            // 拖到一半被打断（onEnded 不来）：那一格放回原处
+            if !now, dragging.wrappedValue != nil { settle(nil) }
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
@@ -108,6 +132,87 @@ private struct RemoteTabStrip: View {
                 proxy.scrollTo(Reveal(id: id))
             }
         }
+    }
+
+    // MARK: 拖着换位置
+
+    /// 格子之间的缝
+    private static let gap: CGFloat = 6
+    /// 算拖了多远用的坐标（滚动的内容自己的：滚了也不变）
+    private static let space = "cca.remoteTabs"
+
+    /// 按住一格横着拖：它跟着鼠标走，别的格子往两边让出它要落的地方，松手就挪过去。比点按多挪 4 点才算拖：点一下照旧是换到它、
+    /// 点 × 照旧是关掉，拖起来以后这两个都不算（highPriorityGesture）。拖了多远在滚动的内容的坐标里量：那一格自己在跟着动，
+    /// 在它自己的坐标里量会越拖越乱
+    private func moving(_ t: RemoteTerminal) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.space))
+            .updating(pressing) { _, now, _ in now = true }
+            .onChanged { v in
+                let d = TabDrag(id: t.id, dx: v.translation.width)
+                dragging.wrappedValue = d
+                let to = target(d)
+                if to != landing.wrappedValue {
+                    withAnimation(motionAllowed ? .easeOut(duration: 0.15) : nil) { landing.wrappedValue = to }
+                }
+            }
+            .onEnded { v in
+                settle(target(TabDrag(id: t.id, dx: v.translation.width)).map { (t, $0) })
+            }
+    }
+
+    /// 松手：挪到落的那一格（nil 是放回原处）。拖着的那一格从松手的地方、让开的那几格从让开的地方一起滑到新的位置（同一个动画里：
+    /// 让开的那几格挪的和它们让的正好抵消，看着不动）
+    private func settle(_ move: (RemoteTerminal, Int)?) {
+        withAnimation(motionAllowed ? .easeOut(duration: 0.15) : nil) {
+            dragging.wrappedValue = nil
+            landing.wrappedValue = nil
+            if let move { model.moveRemoteTerminal(move.0, to: move.1) }
+        }
+    }
+
+    /// 拖着的那一格这时落在第几格：它的中线越过了别的哪几格的中线（照它们没让开时的位置）
+    private func target(_ d: TabDrag) -> Int? {
+        let mids = middles()
+        guard let mine = mids[d.id], widths.wrappedValue[d.id] != nil else { return nil }
+        let mid = mine + d.dx
+        return model.remoteTerminals.filter { $0.id != d.id && (mids[$0.id] ?? .infinity) < mid }.count
+    }
+
+    /// 各格没让开时的中线：从第一格的左边算起，照宽度和缝一格格排过去
+    private func middles() -> [RemoteTerminal.ID: CGFloat] {
+        var x: CGFloat = 0
+        var mids: [RemoteTerminal.ID: CGFloat] = [:]
+        for t in model.remoteTerminals {
+            let w = widths.wrappedValue[t.id] ?? 0
+            mids[t.id] = x + w / 2
+            x += w + Self.gap
+        }
+        return mids
+    }
+
+    /// 一格现在往旁边挪多少：拖着的那一格跟着鼠标；它原来的位置和要落的那一格之间的几格往回让出它的宽（加上一道缝）
+    private func shift(_ id: RemoteTerminal.ID) -> CGFloat {
+        guard let d = dragging.wrappedValue else { return 0 }
+        if id == d.id { return d.dx }
+        let ids = model.remoteTerminals.map(\.id)
+        guard let to = landing.wrappedValue, let from = ids.firstIndex(of: d.id), let i = ids.firstIndex(of: id),
+              let width = widths.wrappedValue[d.id] else { return 0 }
+        if from < to, i > from, i <= to { return -(width + Self.gap) }
+        if to < from, i >= to, i < from { return width + Self.gap }
+        return 0
+    }
+
+    /// 右键：左移、右移（不用拖也排得了；到头的那一项是灰的）。只有一个终端时没有
+    @ViewBuilder private func leftRight(_ t: RemoteTerminal) -> some View {
+        let all = model.remoteTerminals
+        if all.count > 1, let i = all.firstIndex(where: { $0 === t }) {
+            Button("左移") { step(t, by: -1) }.disabled(i == 0)
+            Button("右移") { step(t, by: 1) }.disabled(i == all.count - 1)
+        }
+    }
+
+    private func step(_ t: RemoteTerminal, by n: Int) {
+        withAnimation(motionAllowed ? .easeOut(duration: 0.15) : nil) { model.stepRemoteTerminal(t, by: n) }
     }
 
     /// 被挡住的那一头淡出去多宽
@@ -170,6 +275,12 @@ private struct RemoteTabStrip: View {
 
     /// 这个终端接着的会话在最近一次查到的列表里的样子（别名、内容简介会变）
     private func live(_ t: RemoteTerminal) -> RemoteSession { model.remoteSessionNow(t) }
+}
+
+/// 页顶那一排里正拖着的一格：哪个终端、横着拖了多远
+private struct TabDrag: Equatable {
+    let id: RemoteTerminal.ID
+    var dx: CGFloat
 }
 
 /// 页顶那一排里终端那几格滚到哪了：左边、右边有被挡住的就是一排放不下

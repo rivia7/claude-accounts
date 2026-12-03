@@ -125,11 +125,20 @@ struct TerminalMenu: View {
                     }
                 }
             }
+            // iPad 分栏里不止一格：和前一格、后一格对调（按住标题栏拖到另一格上也行）
+            if inDeck, model.terminals.count > 1, let i = model.terminals.firstIndex(where: { $0 === session }) {
+                Section {
+                    Button { model.stepTerminal(session, by: -1) } label: { Label("往前挪一格", systemImage: "arrow.backward") }
+                        .disabled(i == 0)
+                    Button { model.stepTerminal(session, by: 1) } label: { Label("往后挪一格", systemImage: "arrow.forward") }
+                        .disabled(i == model.terminals.count - 1)
+                }
+            }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint("快捷键、全屏显示、改成只看或可以操作、断开")
+        .accessibilityHint(inDeck && model.terminals.count > 1 ? "快捷键、全屏显示、改成只看或可以操作、断开、换位置" : "快捷键、全屏显示、改成只看或可以操作、断开")
     }
 
     /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）
