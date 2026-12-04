@@ -134,8 +134,14 @@ final class TerminalSurface {
 
     // MARK: SwiftTerm 的回调（经 TerminalBridge）
 
+    /// 打的字（软键盘、那一排粘的 Ctrl 加一个字、接着键盘时的实体键盘）送给会话；按键送不到程序时的 Ctrl+C 是关掉这个终端
     fileprivate func typed(_ data: ArraySlice<UInt8>) {
-        session?.send(Array(data))
+        guard let s = session else { return }
+        if !s.keysReach, KeyEncoder.isCtrlC(Array(data)) {
+            s.onCtrlC?()
+            return
+        }
+        s.send(Array(data))
     }
 
     /// 按了一个键（软键盘上面那一排、「快捷键」菜单、实体键盘上 App 换掉的那两个）：照会话里的程序现在要的写法编（kitty 键盘协议

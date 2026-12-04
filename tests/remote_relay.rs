@@ -1117,11 +1117,13 @@ fn what_the_other_side_may_do(t: &mut Ctx) {
     v.expect("<from-the-box>");
     assert!(!has(&h.out()[mark..], "sneaky"));
     assert!(a.run(&["remote-peers"]).out.contains("对方只能看这台机器的会话"));
-    v.send(b"\x1cd");
-    assert_eq!(v.wait(), 0);
+    // 按键送不过去了：Ctrl+C 是退出（退出码 70，会话接着运行）
+    v.send(b"\x03");
+    assert_eq!(v.wait(), 70);
+    v.expect("已断开，会话还在运行");
     // 新接入的一开始就说
     let mut v = relay::term(&b, &["remote-attach", sid]);
-    v.expect("「box」只让这台机器看这个会话，不能操作");
+    v.expect(r"「box」只让这台机器看这个会话，不能操作（按 Ctrl\+C 退出）");
     v.expect("<from-the-box>");
     v.send(b"\x1cd");
     assert_eq!(v.wait(), 0);
@@ -1558,11 +1560,11 @@ fn the_server_restarts_and_the_session_ends_meanwhile(t: &mut Ctx) {
     h.expect("<after-the-restart>");
     v.expect_since("<after-the-restart>", again);
 
-    // 等的时候断开的键照样管用
+    // 等的时候按 Ctrl+C 是不等了：断开，退出码 70（会话接着运行；断开的键走的是同一处，Keys 的单元测试里有）
     fx.srv.stop();
-    v.expect_in("连接断了，正在重新接上", secs(20), again);
-    v.send(b"\x1cd");
-    assert_eq!(v.wait(), 0);
+    v.expect_in(r"连接断了，正在重新接上…（不等了：按 Ctrl\+C）", secs(20), again);
+    v.send(b"\x03");
+    assert_eq!(v.wait(), 70);
     v.expect("已断开，会话还在运行");
     // 断着的时候会话结束了：服务器回来以后说没有这个会话了，试一阵（这里调成 10 秒：第 1、3、7、15 秒各试一次，
     // 机器慢的时候服务器晚几秒回来也赶得上最后那一次）说没接上，退出码 68

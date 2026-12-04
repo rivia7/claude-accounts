@@ -506,6 +506,7 @@ enum Texts {
         case 66: return "无法经服务器连接那台机器"
         case 68: return "连接已断开，重新连接失败（原因见终端的最后一行）"
         case 64, 69: return "接入失败（退出码 \(code)）"
+        case 70: return "已断开，会话仍在运行"   // 按键送不到程序时按了 Ctrl+C（多半已经照它关掉了这个终端）
         default: return listed ? "已断开，会话仍在运行" : (code == 0 ? "会话已结束" : "会话已结束（退出码 \(code)）")
         }
     }

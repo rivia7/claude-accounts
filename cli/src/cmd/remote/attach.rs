@@ -6,16 +6,18 @@
 //!
 //! 断开（会话在那边接着运行）：先按 Ctrl-\，再按 d 或者 .；要给会话本身发一个 Ctrl-\ 就连按两次。这个终端被关掉、
 //! 这个进程收到 SIGTERM / SIGHUP 也是断开。退出前把会话在这个终端上打开的模式（备用屏幕、括号粘贴、鼠标上报……）关掉。
+//! 按键送不到会话里的程序时（只看的、重新接上的那一阵），按 Ctrl+C 也是断开（退出码 70：界面 App 照它把终端关掉）；
+//! 送得到的时候 Ctrl+C 照常送给程序。
 //!
 //! 照这个终端排（全屏用）：先按 Ctrl-\，再按 f，会话照这个终端的大小排，不管别处画不画得下（宿主只在最后打字的是这里时这样排）；
 //! 再按一次照旧。界面 App 的终端不按键，往终端里写一句（`keys.rs` 的 `APP_SAYS`）。
 //!
 //! 别的机器上的会话，连接断了（网络断了、这台机器睡了一觉、服务器重启）自己重新接上（`reconnect`）：在终端上说一句，
-//! 隔一阵试一次，一共试 `RETRY_FOR` 那么久；接上以后那边照新接入的补上模式和回放。等的时候断开的键照样管用。
+//! 隔一阵试一次，一共试 `RETRY_FOR` 那么久；接上以后那边照新接入的补上模式和回放。等的时候断开的键、Ctrl+C 照样管用。
 //!
 //! 退出码：会话结束了是客户端的退出码；自己断开的是 0；64 用法不对或者前缀对上了好几个，65 没有这个会话，
 //! 66 经服务器接入没成（连不上服务器、那台机器不在线、对不上配对的密钥），68 宿主没了或者连接断了（没说会话结束
-//! 就断了；别的机器上的是试了一阵没重新接上），69 不在终端里。
+//! 就断了；别的机器上的是试了一阵没重新接上），69 不在终端里，70 按键送不到程序时按了 Ctrl+C（会话接着运行）。
 
 use super::far::{self, Far};
 use super::host::{NOTE_BURST, NOTE_GAP};
@@ -52,6 +54,8 @@ pub const EXIT_NOT_FOUND: i32 = 65;
 pub const EXIT_RELAY: i32 = 66;
 pub const EXIT_HOST_GONE: i32 = 68;
 pub const EXIT_NO_TTY: i32 = 69;
+/// 按键送不到会话里的程序时（只看的、重新接上的那一阵）按了 Ctrl+C：和自己断开一样（会话接着运行），界面 App 照它把终端关掉
+pub const EXIT_QUIT: i32 = 70;
 
 /// 要接入的会话
 enum Target {
@@ -229,6 +233,8 @@ enum End {
     Exited(i32),
     /// 自己断开的；true：终端还在，可以说一句
     Detached(bool),
+    /// 按键送不到程序时按了 Ctrl+C：和 `Detached(true)` 一样收场，退出码是 `EXIT_QUIT`
+    Quit,
     HostGone,
     /// 别的机器上的会话，连接断了以后没重新接上（原因）
     Lost(String),
@@ -492,8 +498,8 @@ fn say_raw(side: &mut Side, text: &str) -> bool {
     write_out(side.tty, &mut side.to_tty, 1.0)
 }
 
-/// 重连的那一阵等 secs 秒（0：只看一眼）。这期间按了断开的键、终端没了、进程被叫停：Some(怎么完的)；别的按键不要
-/// （会话那头收不到，攒着等接上了再送会变成一串迟到的按键）
+/// 重连的那一阵等 secs 秒（0：只看一眼）。这期间按了断开的键、Ctrl+C（`Keys::ctrl_c_quits`，重连前打开）、终端没了、
+/// 进程被叫停：Some(怎么完的)；别的按键不要（会话那头收不到，攒着等接上了再送会变成一串迟到的按键）
 fn idle(side: &mut Side, secs: f64) -> Option<End> {
     let until = monotonic() + secs;
     let mut buf = [0u8; 1024];
@@ -522,7 +528,9 @@ fn idle(side: &mut Side, secs: f64) -> Option<End> {
             loop {
                 match pty::read_some(side.tty, &mut buf) {
                     Some(Ok(0)) | Some(Err(_)) => return Some(End::Detached(false)), // 终端没了
-                    Some(Ok(n)) if side.keys.feed(&buf[..n], &mut Vec::new()) => return Some(End::Detached(true)),
+                    Some(Ok(n)) if side.keys.feed(&buf[..n], &mut Vec::new()) => {
+                        return Some(if side.keys.quit { End::Quit } else { End::Detached(true) });
+                    }
                     Some(Ok(_)) => {}
                     None => break,
                 }
@@ -756,7 +764,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         Target::Far(f) => {
             let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
             if f.view_only && !read_only {
-                crate::err!("「{}」只让这台机器看这个会话，不能操作", f.peer);
+                crate::err!("「{}」只让这台机器看这个会话，不能操作（按 Ctrl+C 退出）", f.peer);
                 read_only = true;
             }
             let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
@@ -816,14 +824,16 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         side.to_tty.clear();
         side.to_tty.push_back(0x18);
         side.to_tty.extend(side.modes.undo());
-        if !say_raw(&mut side, "\r\n连接断了，正在重新接上…（不等了：先按 Ctrl-\\，再按 d）") {
+        if !say_raw(&mut side, "\r\n连接断了，正在重新接上…（不等了：按 Ctrl+C）") {
             break End::Detached(false);
         }
+        // 这一阵按键送不过去：Ctrl+C 是不等了（接上以后 `attached` 照接法重设）
+        side.keys.ctrl_c_quits = true;
         // 那边会照新接入的来（补模式、回放、重画）：这边认序列、记模式的也从头来
         (side.dec, side.scan, side.modes) = (Decoder::default(), Scanner::default(), Modes::default());
         match reconnect(f, srv, &mut side, window, flaps) {
             Ok((t, view_only)) => {
-                let note = format!("「{}」现在只让这台机器看这个会话，不能操作", f.peer);
+                let note = format!("「{}」现在只让这台机器看这个会话，不能操作（按 Ctrl+C 退出）", f.peer);
                 if view_only && !side.read_only && !say_raw(&mut side, &note) {
                     break End::Detached(false);
                 }
@@ -837,7 +847,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
     };
 
     // 收场：告诉宿主断开了、把这个终端还原
-    if matches!(end, End::Detached(_)) {
+    if matches!(end, End::Detached(_) | End::Quit) {
         wire.send(&local::frame(local::DETACH, b""));
         wire.drain(1.0);
     }
@@ -864,6 +874,10 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
             }
             Ok(())
         }
+        End::Quit => {
+            crate::err!("已断开，会话还在运行（再接入：cca remote attach {short}）");
+            exit(EXIT_QUIT)
+        }
         End::Lost(why) => {
             crate::err!("没重新接上：{why}（cca remote list 看它还在不在，再接入：cca remote attach {short}）");
             exit(EXIT_HOST_GONE)
@@ -887,6 +901,8 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
     let (tty_fd, wake, read_only) = (*tty_fd, *wake, *read_only);
     // 别的机器上的会话：Ctrl+V、拖进来的图片文件由这一头贴（里面的程序读不到这台机器的剪贴板、文件）
     keys.grab = far && !read_only;
+    // 只看的：按键送不到程序，Ctrl+C 是退出；能操作的照常送给程序
+    keys.ctrl_c_quits = read_only;
     tell_fill(tty_fd, keys, read_only, filled, wire); // 重新接上的：重连的那一阵按过、App 说过要照这里排
     let mut buf = vec![0u8; 4096];
     let mut clip = Clip::default();
@@ -982,7 +998,7 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
                         }
                     };
                     if quit {
-                        break End::Detached(true);
+                        break if keys.quit { End::Quit } else { End::Detached(true) };
                     }
                     tell_fill(tty_fd, keys, read_only, filled, wire);
                     if !send.is_empty() && !read_only {

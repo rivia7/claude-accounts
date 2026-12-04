@@ -1290,7 +1290,7 @@ private struct RemoteTerminalPane: View {
                     SectionAction("重新接入", systemImage: "arrow.clockwise") { model.attachRemote(s, readOnly: terminal.readOnly) }
                 }
                 SectionAction("关闭", systemImage: "xmark.circle") { model.closeRemoteTerminal(terminal) }
-                    .help("关闭这个终端（不保留最后的输出）")
+                    .help("关闭这个终端（不保留最后的输出）。在终端里按 ⌃C 也是关闭")
             } else {
                 SectionAction("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { model.setRemoteFullScreen(true) }
                     .help("全屏显示这个终端，侧栏和工具栏都收起来（⌘⏎）。再按 ⌘⏎ 退出全屏")
@@ -1319,7 +1319,7 @@ private struct RemoteTerminalPane: View {
                 }
                 Button("关闭") { model.closeRemoteTerminal(terminal) }
                     .buttonStyle(.bordered)
-                    .help("关闭这个终端（不保留最后的输出）")
+                    .help("关闭这个终端（不保留最后的输出）。在终端里按 ⌃C 也是关闭")
                 Button("退出全屏") { model.setRemoteFullScreen(false) }
                     .buttonStyle(.bordered)
                     .help("退出全屏显示（⌘⏎）")
@@ -1361,7 +1361,8 @@ private struct TerminalHost: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let hooks = model.hooks
         let s = TerminalSurface.of(terminal, openURL: { hooks.openURL($0) }, copy: { hooks.copy($0) },
-                                   warn: { [weak model] in model?.showToast($0, .warning) })
+                                   warn: { [weak model] in model?.showToast($0, .warning) },
+                                   close: { [weak model] in model?.closeRemoteTerminal($0) })
         // 摆上来就能打字（只看的也要：滚动、选字、复制都要它是第一响应者）
         DispatchQueue.main.async { s.focus() }
         return s.nsView

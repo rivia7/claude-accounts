@@ -30,6 +30,7 @@ pub const MODULE: Module = Module {
         case!(without_a_terminal_the_client_runs_directly),
         case!(terminal_gone_session_goes_on_and_can_be_attached),
         case!(two_terminals_share_one_session),
+        case!(ctrl_c_quits_where_keys_do_not_reach),
         case!(fullscreen_takes_the_whole_size),
         case!(only_the_primary_terminal_gets_what_is_not_plainly_safe),
         case!(late_viewer_gets_the_modes_and_puts_its_terminal_back),
@@ -348,6 +349,39 @@ fn two_terminals_share_one_session(t: &mut Ctx) {
         assert_eq!(r.wait(), 0);
         let said = r.text();
         assert!(said.contains("会话已经结束"), "{said:?}");
+    });
+}
+
+/// Ctrl+C：只看的接入端按了是退出（退出码 70，会话接着运行，Ctrl+C 不送过去；kitty 键盘协议报的也认）。能操作的照常送给程序：
+/// 假客户端的终端是行模式，Ctrl+C 让它收到 SIGINT 退出，会话结束，接入端的退出码是客户端的 128 + 2
+fn ctrl_c_quits_where_keys_do_not_reach(t: &mut Ctx) {
+    both(t, |fx| {
+        let mut h = fx.host(&[]);
+        h.expect("<ready");
+        let mut r = fx.attach(&["-r"]);
+        r.expect("<ready");
+        r.send(b"\x03");
+        assert_eq!(r.wait(), 70);
+        let said = r.text();
+        assert!(said.contains("已断开，会话还在运行"), "{said:?}");
+        h.send("kitty\r");
+        h.expect("<kitty>");
+        let mut k = fx.attach(&["-r"]);
+        k.expect("<kitty>"); // 回放
+        k.send(b"\x1b[99;5u");
+        assert_eq!(k.wait(), 70);
+        let mark = h.mark();
+        h.send("say still-here\r");
+        h.expect_since("<still-here>", mark);
+        assert!(h.alive());
+        // 能操作的：Ctrl+C 送给程序
+        let mut a = fx.attach(&[]);
+        a.expect("<still-here>");
+        a.send(b"\x03");
+        assert_eq!(a.wait(), 130);
+        assert!(a.text().contains("会话已经结束（退出码 130）"), "{:?}", a.text());
+        assert_eq!(h.wait(), 130);
+        assert_eq!(fx.files(), NO_FILES);
     });
 }
 

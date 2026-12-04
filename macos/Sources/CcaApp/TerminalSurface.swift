@@ -25,23 +25,27 @@ final class TerminalSurface {
     private let copy: (String) -> Void
     /// 没贴成图片时说一声（App 的提示条）
     private let warn: (String) -> Void
+    /// 关掉这个终端（Ctrl+C，按键送不到会话里的程序时：AppModel.closeRemoteTerminal）
+    private let close: (RemoteTerminal) -> Void
     private var reported: (cols: Int, rows: Int)?
     private var sizing: DispatchWorkItem?
 
     /// 这个终端的画面：有就用原来的，没有就建一个
     static func of(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void,
-                   warn: @escaping (String) -> Void) -> TerminalSurface {
+                   warn: @escaping (String) -> Void, close: @escaping (RemoteTerminal) -> Void) -> TerminalSurface {
         if let s = terminal.surface as? TerminalSurface { return s }
-        let s = TerminalSurface(terminal, openURL: openURL, copy: copy, warn: warn)
+        let s = TerminalSurface(terminal, openURL: openURL, copy: copy, warn: warn, close: close)
         terminal.surface = s
         return s
     }
 
-    private init(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void, warn: @escaping (String) -> Void) {
+    private init(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void, warn: @escaping (String) -> Void,
+                 close: @escaping (RemoteTerminal) -> Void) {
         self.terminal = terminal
         self.openURL = openURL
         self.copy = copy
         self.warn = warn
+        self.close = close
         view = SizedTerminalView(frame: .zero, font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
         view.optionAsMetaKey = true
         view.bellStyle = .none
@@ -72,6 +76,7 @@ final class TerminalSurface {
         view.canPaste = { [weak terminal] in terminal?.canPaste ?? false }
         view.canPasteImage = { [weak terminal] in terminal?.canPasteImage ?? false }
         view.onImage = { [weak self] data in self?.pasted(image: data) }
+        view.onCtrlC = { [weak self] in self?.ctrlC() ?? false }
         view.followMouseMode()
         terminal.sink = { [weak view] data in
             view?.feed(byteArray: [UInt8](data)[...])
@@ -153,6 +158,18 @@ final class TerminalSurface {
     fileprivate func pasted(image: Data) {
         if let why = terminal?.pasteImage(image) { warn("没贴上图片：" + why) }
     }
+
+    /// 在这个终端里按了 Ctrl+C（PROTOCOL 9.3「Ctrl+C」）：按键送不到会话里的程序时（还没起、结束了、只看的）关掉这个终端，true；
+    /// 能操作、在运行的照常交给 SwiftTerm 送给接入端（false），记下按过：接入端在重连的那一阵认它退出（退出码 70）时 AppModel 关掉终端
+    fileprivate func ctrlC() -> Bool {
+        guard let t = terminal else { return false }
+        guard t.ctrlCCloses else {
+            t.pressedCtrlC()
+            return false
+        }
+        close(t)
+        return true
+    }
 }
 
 /// SwiftTerm 的终端视图，多做几件事：大小变了报一声；选中即复制、右键粘贴；会话里的程序不要鼠标时，选区不被它的输出冲掉；
@@ -163,6 +180,8 @@ final class SizedTerminalView: TerminalView {
     var onSelect: ((String) -> Void)?
     /// 右键粘贴现在行不行（只看的、没在运行的不行）
     var canPaste: () -> Bool = { false }
+    /// 按了 Ctrl+C（watchKeys 看到的）：true 是处理掉了（关掉了终端），不再交给 SwiftTerm
+    var onCtrlC: () -> Bool = { false }
     /// 会话里的程序开着鼠标模式（要点击、拖动、滚轮）
     private var programWantsMouse = false
     /// 正在这台 Mac 上选字（按下到松开）
@@ -290,7 +309,8 @@ final class SizedTerminalView: TerminalView {
     /// ⇧⏎：会话里的程序没开 kitty 键盘协议时，SwiftTerm 照传统的写法发 CR（Claude Code、Codex、Antigravity 都当成发出去），换成换行
     /// （LF，和 Ctrl+J 一样，三个工具默认都认）；开了的照协议报 Shift+回车（三个工具都认作换行），不换。输入法正在拼字时照 SwiftTerm 的。
     /// 和 iPhone、iPad 上的一样（docs/dev/ios.md「按键」）。SwiftTerm 的 keyDown 是 public 不是 open，子类换不了，所以在 App 把按键交给
-    /// 窗口之前看一眼：本地的事件监视，整个 App 一个，第一个终端建好时装上；只管键盘焦点在终端上的
+    /// 窗口之前看一眼：本地的事件监视，整个 App 一个，第一个终端建好时装上；只管键盘焦点在终端上的。
+    /// Ctrl+C 也在这里先看一眼（`onCtrlC`）：按键送不到会话里的程序时是关掉这个终端
     static func watchKeys() {
         guard keyWatch == nil else { return }
         keyWatch = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -300,12 +320,15 @@ final class SizedTerminalView: TerminalView {
 
     private static var keyWatch: Any?
 
-    /// 这一下由键盘焦点所在的终端换掉了（已经发出去，不再交给 SwiftTerm）
+    /// 这一下由键盘焦点所在的终端换掉了（已经发出去、关掉了终端，不再交给 SwiftTerm）
     static func screened(_ event: NSEvent) -> Bool {
-        guard let v = event.window?.firstResponder as? SizedTerminalView,
-              event.keyCode == 36 || event.keyCode == 76,   // 回车、小键盘的 Enter（kVK_Return、kVK_ANSI_KeypadEnter）
-              event.modifierFlags.intersection([.shift, .control, .option, .command]) == .shift,
-              v.getTerminal().keyboardEnhancementFlags.isEmpty, !v.hasMarkedText() else { return false }
+        guard let v = event.window?.firstResponder as? SizedTerminalView, !v.hasMarkedText() else { return false }
+        let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        if mods == .control, event.charactersIgnoringModifiers?.lowercased() == "c" {
+            return v.onCtrlC()
+        }
+        guard event.keyCode == 36 || event.keyCode == 76,   // 回车、小键盘的 Enter（kVK_Return、kVK_ANSI_KeypadEnter）
+              mods == .shift, v.getTerminal().keyboardEnhancementFlags.isEmpty else { return false }
         v.selectNone()   // 和打字一样：选区不留着；send 滚到最下面，经 TerminalBridge 写给会话（只看的由接入端不理）
         v.send(data: [0x0a][...])
         return true

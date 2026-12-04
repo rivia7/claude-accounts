@@ -82,6 +82,28 @@ final class RemoteTerminal: Identifiable {
         }
     }
 
+    /// 在这个终端里按 Ctrl+C 是关掉它（PROTOCOL 9.3「Ctrl+C」）：按键送不到会话里的程序时——还没起、结束了、没起来、只看的。
+    /// 能操作、在运行的照常送给接入端（Claude Code 靠它清空输入、连按两次退出，Codex 靠它中断）；重新接上的那一阵接入端自己认，
+    /// 退出码 70（`quitByCtrlC`）
+    var ctrlCCloses: Bool { readOnly || status != .running }
+
+    /// 能操作、在运行时这个终端里最后一次按 Ctrl+C 的时候（送给了接入端）
+    @ObservationIgnored private var ctrlCAt: Date?
+
+    /// 能操作、在运行时按了 Ctrl+C（照常送给接入端）：记下来，接入端随后退出码 70 时认得出是这一下（`quitByCtrlC`）
+    func pressedCtrlC(at now: Date = Date()) {
+        ctrlCAt = now
+    }
+
+    /// 接入端说按键送不到程序时按了 Ctrl+C 退出了（退出码 70）、这边刚在这个终端里按过 Ctrl+C：AppModel 照它关掉这个终端。
+    /// 接入端在重连的那一阵最晚半分钟才看到按键（问服务器、连、握手是阻塞着做的），所以算一分钟；会话里的程序自己用 70 退出的不算（没按过）
+    func quitByCtrlC(now: Date = Date()) -> Bool {
+        guard status == .ended(70), let at = ctrlCAt else { return false }
+        return now.timeIntervalSince(at) < RemoteTerminal.ctrlCWindow
+    }
+
+    nonisolated static let ctrlCWindow: TimeInterval = 60
+
     /// 界面量好终端的大小以后起进程（只起一次；之后大小变了走 `resize`）。
     func begin(cols: Int, rows: Int) {
         guard status == .waiting else { return }

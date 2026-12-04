@@ -174,6 +174,30 @@ public enum KeyEncoder {
         return nil
     }
 
+    /// 这几个字节是不是一下 Ctrl+C（SwiftTerm、那一排粘的 Ctrl 编出来的样子）：传统的 0x03，kitty 键盘协议的 `CSI 99 ; 5 u`（开了报按下松开的
+    /// 按下 `:1`、大写锁定和数字锁定加的 64、128 都算；松开的 `:3` 不算），modifyOtherKeys 的 `CSI 27 ; 5 ; 99 ~`。按键送不到会话里的程序时
+    /// （只看的、断着、结束了）App 照它关掉终端，和 `cca remote attach` 认的一样（cli 的 `keys.rs`）
+    public static func isCtrlC(_ b: Bytes) -> Bool {
+        if b == [0x03] { return true }
+        guard b.count > 3, b[0] == esc, b[1] == 0x5b, let s = String(bytes: b[2...], encoding: .ascii) else { return false }
+        let ctrlOnly = { (mod: Substring) -> Bool in
+            guard let m = Int(mod), m >= 1 else { return false }
+            return (m - 1) & ~(64 | 128) == 4
+        }
+        let body = s.dropLast()
+        let fields = body.split(separator: ";", omittingEmptySubsequences: false)
+        switch s.last {
+        case "u":
+            guard fields.count >= 2, fields[0].split(separator: ":").first == "99" else { return false }
+            let mod = fields[1].split(separator: ":", omittingEmptySubsequences: false)
+            return ctrlOnly(mod[0]) && (mod.count < 2 || mod[1] != "3")
+        case "~":
+            return fields.count == 3 && fields[0] == "27" && ctrlOnly(fields[1]) && fields[2] == "99"
+        default:
+            return false
+        }
+    }
+
     private static func csiU(_ code: Int, _ mod: Int, text: Int? = nil) -> Bytes {
         var body = "\(code)"
         if mod != 0 { body += ";\(mod + 1)" }

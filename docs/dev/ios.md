@@ -347,9 +347,14 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   开了 kitty 的照协议报 Shift+回车（三个工具都认作换行），不换。⌘. 是 Esc（iPad 的妙控键盘没有 Esc 键）。输入法正在拼字时照 SwiftTerm 的。
   SwiftTerm 的 `pressesEnded` 是 public 不是 open，换掉的那一下松开照样到它那里：只在程序要所有键都报（kitty 的 8）时多报一个松开。
   Mac App 的终端 ⇧⏎ 也这样换（`SizedTerminalView.watchKeys`，remote.md「界面 App」），⌘. 不换（Mac 的键盘有 Esc）
+- Ctrl+C 关掉终端（2026-12-04，remote.md「Ctrl+C 退出」）：按键送不到会话里的程序时（只看的、正在接、断着、结束了：`TerminalSession.keysReach` 是假）
+  Ctrl+C 是关掉这个终端（`onCtrlC` → `closeTerminal`：iPhone 上回到列表，iPad 分栏里拿掉那一格），和 Mac App、`cca remote attach`、网页端一样；送得到时照常送给程序。
+  接着键盘时（那一排粘的 Ctrl 加 c、实体键盘）`TerminalSurface.typed` 照 `KeyEncoder.isCtrlC` 认（0x03、kitty 的、modifyOtherKeys 的写法，松开的不算）；
+  只看的终端不接键盘，实体键盘的 ⌃C 到不了 SwiftTerm，终端页另放一个看不见的按钮接（`ctrlCCloses`，`.keyboardShortcut("c", modifiers: .control)`，
+  送得到时不放、iPad 分栏里只放在正在用的那一格）
 - 演示模式（`DemoLink.input`）：转义序列不显示，换行另起一行、不发出去
-- 测试：KitTests 对编码（传统的写法、kitty 的几种标志、DECCKM）、`hardware`、清单（三个工具都先是那三个、不重复、不放 Ctrl+C / D / Z）；
-  `in_the_simulator` 的 `-test-keys`（下面「测试」）。实体键盘、手指划那一截、按住连发、菜单本身没有自动的测试（模拟器里注入不了），要真机上试
+- 测试：KitTests 对编码（传统的写法、kitty 的几种标志、DECCKM）、`hardware`、`isCtrlC`（认的几种写法，松开的、Ctrl+Shift+C、Alt+C 不算）、清单（三个工具都先是那三个、不重复、不放 Ctrl+C / D / Z）；
+  `in_the_simulator` 的 `-test-keys`（下面「测试」）。实体键盘、手指划那一截、按住连发、菜单本身、Ctrl+C 关掉终端没有自动的测试（模拟器里注入不了），要真机上试
 
 ## 新手引导
 

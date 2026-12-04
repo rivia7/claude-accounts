@@ -723,6 +723,15 @@ do {
     check(KeyEncoder.hardware(.char("."), [], command: true, .legacy) == .esc && KeyEncoder.hardware(.char("."), [], command: true, kitty) == .esc
           && KeyEncoder.hardware(.char("."), [], command: false, .legacy) == nil && KeyEncoder.hardware(.char("."), .shift, command: true, .legacy) == nil
           && KeyEncoder.hardware(.char(","), [], command: true, .legacy) == nil, "实体键盘：⌘. 是 Esc")
+    // Ctrl+C（按键送不到程序时 App 照它关掉终端）：编出来的几种写法都认，和 cca remote attach 的 keys.rs 一样
+    let ctrlCs: [Bytes] = [KeyEncoder.bytes(.ctrl("c"), .legacy), KeyEncoder.bytes(.ctrl("C"), .legacy), KeyEncoder.bytes(.ctrl("c"), kitty),
+                           KeyEncoder.bytes(.ctrl("c"), codex), KeyEncoder.bytes(.ctrl("c"), everyText),
+                           Bytes("\u{1b}[99;5:1u".utf8), Bytes("\u{1b}[99;69u".utf8), Bytes("\u{1b}[27;5;99~".utf8)]
+    check(ctrlCs.allSatisfy(KeyEncoder.isCtrlC), "Ctrl+C：传统的、kitty 的几种、modifyOtherKeys 的都认 " + ctrlCs.map { String(decoding: $0, as: UTF8.self) }.description)
+    let notCtrlCs: [Bytes] = [Bytes("c".utf8), Bytes("\u{1b}[99;5:3u".utf8), Bytes("\u{1b}[99;6u".utf8), Bytes("\u{1b}[99;3u".utf8),
+                              Bytes("\u{1b}[100;5u".utf8), Bytes("\u{1b}[99u".utf8), [0x03, 0x03], KeyEncoder.bytes(.ctrl("d"), .legacy),
+                              KeyEncoder.bytes(TermKey(.char("c"), [.ctrl, .shift]), .legacy), Bytes("\u{1b}[27;5;100~".utf8)]
+    check(!notCtrlCs.contains(where: KeyEncoder.isCtrlC), "Ctrl+C：松开的、Ctrl+Shift+C、Alt+C、别的键、两下连在一起的都不算")
     check(TermKey.shiftTab.label == "Shift+Tab" && TermKey.newline.label == "Ctrl+J" && TermKey.alt("p").label == "Alt+P"
           && shiftUp.label == "Shift+↑" && TermKey.esc.label == "Esc" && TermKey(.char("?")).label == "?", "按键：写出来的样子")
     // 「快捷键」菜单：三个工具都先是切换模式、中断、换行；一个工具里不重复；不放会退出、挂起程序的键（Ctrl+C、Ctrl+D、Ctrl+Z）

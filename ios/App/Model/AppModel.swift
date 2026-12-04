@@ -840,6 +840,8 @@ final class AppModel {
     private func present(_ t: TerminalSession, replacing old: TerminalSession? = nil) {
         // 贴图片的结果（没贴上的原因）在底下的提示里说
         t.onPasted = { [weak self] r in self?.pasted(r) }
+        // 按键送不到程序时按了 Ctrl+C（只看的、断着、结束了）：关掉它，和菜单里的「断开」「关闭」一样
+        t.onCtrlC = { [weak self, weak t] in if let t { self?.closeTerminal(t) } }
         var next = terminals
         if let old, let i = next.firstIndex(where: { $0 === old }) {
             next[i] = t
@@ -1173,6 +1175,12 @@ final class TerminalSession: Identifiable, Hashable {
     }
 
     var isOpen: Bool { state == .open }
+
+    /// 按键送得到会话里的程序：能操作、接着。送不到的时候（只看的、正在接、断了在重新连接、结束了）按 Ctrl+C 是关掉这个终端
+    /// （`onCtrlC`，和 Mac App、`cca remote attach` 一样：docs/dev/remote.md「Ctrl+C 退出」）；送得到的照常送给程序
+    var keysReach: Bool { !readOnly && isOpen }
+    /// 按键送不到程序时按了 Ctrl+C：关掉这个终端（AppModel 设：closeTerminal）
+    @ObservationIgnored var onCtrlC: (() -> Void)?
 
     /// 列表里新查到的这个会话的说明（同一个会话）：换上
     func adopt(_ s: RemoteSession) {

@@ -233,6 +233,7 @@ struct TerminalPane: View {
             if now { session.showKeyboard() }
         }
         .endSessionDialog(session, isPresented: $confirmingEnd)
+        .ctrlCCloses(session, active: focused)
         // 别的一格拖到这里松手：两格对调（拖的是自己、别的 App 拖来的字、已经关掉了的不算）
         .onDrop(of: [.plainText], delegate: DeckDrop(model: model, target: session.id, targeted: $dropTarget))
     }

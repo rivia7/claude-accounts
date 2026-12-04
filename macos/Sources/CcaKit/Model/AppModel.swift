@@ -2507,7 +2507,15 @@ final class AppModel {
             self?.remoteLaunchSize = (cols, rows)   // 在别的机器上新起的会话照这个大小起
             return try client.startTerminal(arguments, cols: cols, rows: rows, onEvent: onEvent)
         }
-        t.onEnd = { [weak self] _ in self?.refreshRemote(manual: true) }
+        t.onEnd = { [weak self] t in
+            guard let self else { return }
+            // 按键送不到程序时按了 Ctrl+C（接入端在重连的那一阵退出）：关掉这个终端（已经结束了的，它自己再查一次列表）
+            if t.quitByCtrlC(), self.remoteTerminals.contains(where: { $0 === t }) {
+                self.closeRemoteTerminal(t)
+            } else {
+                self.refreshRemote(manual: true)
+            }
+        }
         if let old, let i = remoteTerminals.firstIndex(where: { $0 === old }) {
             old.close()
             remoteTerminals[i] = t

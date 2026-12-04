@@ -399,11 +399,40 @@ func remoteProtocolTests() {
     let once = await waitUntil { asked().count == back + 1 && !m.remoteLoading }
     check("返回列表：早就结束了的，现在查一次", m.remoteTerminal == nil && once)
 
-    // 只让看的会话：带 -r；会话自己结束
+    // Ctrl+C（PROTOCOL 9.3）：按键送不到程序时关掉终端；能操作、在运行的送给接入端，接入端在重连的那一阵认它退出（70）时关掉
+    m.attachRemote(far, readOnly: false)
+    let quitting = m.remoteTerminal!
+    check("Ctrl+C：还没起进程时是关掉", quitting.ctrlCCloses)
+    quitting.resize(cols: 80, rows: 24)
+    check("Ctrl+C：能操作、在运行时送给接入端，不由 App 关", !quitting.ctrlCCloses)
+    quitting.pressedCtrlC()
+    _ = await waitUntil { !m.remoteLoading }
+    let beforeQuit = asked().count
+    t.terminals.last!.emit(.exited(70))
+    let quitAsked = await waitUntil { asked().count > beforeQuit }
+    check("这边按过 Ctrl+C、接入端退出码 70：关掉这个终端、回到列表，再查一次",
+          m.remoteTerminals.isEmpty && m.remoteTerminal == nil && quitAsked && !quitting.closedByUser)
+    _ = await waitUntil { !m.remoteLoading }
+    m.attachRemote(far, readOnly: false)
+    let selfQuit = m.remoteTerminal!
+    selfQuit.resize(cols: 80, rows: 24)
+    t.terminals.last!.emit(.exited(70))
+    check("没按过 Ctrl+C（会话里的程序自己用 70 退出）：终端留着", m.remoteTerminal === selfQuit && selfQuit.status == .ended(70)
+          && selfQuit.ctrlCCloses && Texts.remoteEnded(code: 70, closedByUser: false, listed: false) == "已断开，会话仍在运行")
+    selfQuit.pressedCtrlC(at: Date().addingTimeInterval(-RemoteTerminal.ctrlCWindow - 1))
+    check("按过、但是一分钟以前：不算", !selfQuit.quitByCtrlC())
+    selfQuit.pressedCtrlC()
+    check("刚按过、退出码 70：算", selfQuit.quitByCtrlC())
+    m.closeRemoteTerminal(selfQuit)
+    _ = await waitUntil { !m.remoteLoading }
+
+    // 只让看的会话：带 -r；会话自己结束（这一段起了几个接入端从这里数）
+    let beforeView = t.terminals.count
     let viewOnly = m.remote.doc!.sessions.first { $0.access == .view }!
     m.attachRemote(viewOnly, readOnly: false)
     m.remoteTerminal?.resize(cols: 80, rows: 24)
     check("那台机器只让看：带 -r", m.remoteTerminal?.readOnly == true && t.terminals.last?.arguments == ["remote", "attach", "-r", viewOnly.id])
+    check("只看的在运行：Ctrl+C 是关掉（按键送不到程序）", m.remoteTerminal?.isRunning == true && m.remoteTerminal?.ctrlCCloses == true)
     t.terminals.last?.emit(.exited(3))
     check("会话自己结束：记下退出码，不算这边断开的", m.remoteTerminal?.status == .ended(3) && m.remoteTerminal?.closedByUser == false)
     // 同时接着几个：再接入另一个会话，原来的终端留着
@@ -418,9 +447,9 @@ func remoteProtocolTests() {
     let second = t.terminals.last!
     check("已经结束的那个会话再接入：原地换成新的终端，别的照样接着",
           m.remoteTerminals.map { $0.session.id } == [viewOnly.id, far.id] && m.remoteTerminals.first?.status == .running
-          && m.remoteTerminal?.session.id == viewOnly.id && first.closed == 0 && t.terminals.count == 4 && m.remoteAttachedCount == 2)
+          && m.remoteTerminal?.session.id == viewOnly.id && first.closed == 0 && t.terminals.count == beforeView + 3 && m.remoteAttachedCount == 2)
     m.attachRemote(far, readOnly: true)
-    check("已经接着的会话再接入（同一种接法）：换过去，不再接一次", m.remoteTerminal?.session.id == far.id && t.terminals.count == 4 && m.remoteTerminals.count == 2)
+    check("已经接着的会话再接入（同一种接法）：换过去，不再接一次", m.remoteTerminal?.session.id == far.id && t.terminals.count == beforeView + 3 && m.remoteTerminals.count == 2)
     _ = await waitUntil { !m.remoteLoading }
     let swapped = asked().count
     m.attachRemote(far, readOnly: false)

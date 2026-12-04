@@ -6,6 +6,10 @@
 //! 时松开是 `CSI 92 ; 5 : 3 u`，大写锁定、数字锁定开着时修饰那一项还要再加 64、128），modifyOtherKeys 是
 //! `CSI 27 ; 5 ; 92 ~`；d 也可能报成 `CSI 100 u`。这几种都认。粘贴的内容（括号粘贴的两个标记之间）原样送过去，
 //! 里面碰巧有这两个键也不算。
+//!
+//! 按键送不到会话里的程序时（只看的、重新接上的那一阵：接入端打开 `ctrl_c_quits`），Ctrl+C 是退出（`quit`）：
+//! 一个字节 0x03，kitty 键盘协议的 `CSI 99 ; 5 u`，modifyOtherKeys 的 `CSI 27 ; 5 ; 99 ~`。送得到的时候 Ctrl+C 照常送给程序
+//! （Claude Code 靠它清空输入、连按两次退出，Codex 靠它中断）。
 
 /// 界面 App 说的话（APC）的开头：`ESC _ cca;fill=1 ESC \` 照这个终端排、`fill=0` 不要；`ESC _ cca;image=路径 ESC \` 贴一张图片
 /// （App 存在 `…/cca-paste/` 里的文件，接入端读了就删）。`ESC _ cca;` 开头的整条都不送给会话（以后加的说法旧版不认，也不该变成按键）
@@ -50,6 +54,11 @@ impl Key {
     /// f、F（带不带 Shift）
     fn is_fill(&self) -> bool {
         matches!(self.code, 102 | 70) && self.bits() & !SHIFT == 0
+    }
+
+    /// Ctrl+C（只带 Ctrl：Ctrl+Shift+C 是有的终端里的复制）
+    fn is_ctrl_c(&self) -> bool {
+        self.code == 99 && self.bits() == CTRL
     }
 
     fn released(&self) -> bool {
@@ -180,6 +189,10 @@ pub struct Keys {
     pub ctrl_v: Option<Vec<u8>>,
     /// 括号粘贴进来、还没完的那一段（`grab` 时攒着看是不是图片的路径）
     held: Option<Vec<u8>>,
+    /// 按键送不到会话里的程序（只看的、重新接上的那一阵）：Ctrl+C 是退出，不送（接入端照现在的状态设）
+    pub ctrl_c_quits: bool,
+    /// `feed` 交出的“要断开”是按了 Ctrl+C（`ctrl_c_quits` 时）：接入端照它用退出码 70，界面 App 照它关掉终端
+    pub quit: bool,
 }
 
 impl Keys {
@@ -276,6 +289,15 @@ impl Keys {
                 }
                 None => (tok[0] == 0x1c, matches!(tok[0], b'd' | b'D' | b'.'), matches!(tok[0], b'f' | b'F'), false),
             };
+            // 按键送不到程序时的 Ctrl+C：退出（按过前缀也是）
+            let ctrl_c = match &key {
+                Some(k) => k.is_ctrl_c() && !k.released(),
+                None => tok[0] == 0x03,
+            };
+            if ctrl_c && self.ctrl_c_quits {
+                self.quit = true;
+                return true;
+            }
             // Ctrl+V（没按前缀时）：先停在这里，等接入端看完剪贴板
             let paste_key = match &key {
                 Some(k) => k.code == 118 && k.bits() == CTRL && !k.released(),
@@ -399,6 +421,35 @@ mod tests {
         assert_eq!(run(&[b"\x1b[200~\x1b[20\x1b[201~\x1c", b"x"]), (b"\x1b[200~\x1b[20\x1b[201~\x1cx".to_vec(), false));
         // 按了前缀以后粘贴：前缀照发
         assert_eq!(run(&[b"\x1c\x1b[200~d\x1b[201~"]), (b"\x1c\x1b[200~d\x1b[201~".to_vec(), false));
+    }
+
+    #[test]
+    fn ctrl_c_quits_only_when_keys_cannot_reach() {
+        // 平常（能操作、接着）：Ctrl+C 照常送给程序
+        assert_eq!(run(&[b"a\x03b"]), (b"a\x03b".to_vec(), false));
+        assert_eq!(run(&[b"\x1b[99;5u"]), (b"\x1b[99;5u".to_vec(), false));
+        // 按键送不到程序时：Ctrl+C 是退出，几种写法都认（开了“报松开”的按下、大写锁定开着的）；前面的照常交出去
+        for c in [&b"\x03"[..], b"\x1b[99;5u", b"\x1b[99;5:1u", b"\x1b[99;69u", b"\x1b[27;5;99~"] {
+            let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+            let mut out = Vec::new();
+            assert!(k.feed(&[b"x", c].concat(), &mut out), "{c:?}");
+            assert!(k.quit, "{c:?}");
+            assert_eq!(out, b"x");
+        }
+        // 不是 Ctrl+C 的：Ctrl+Shift+C、Alt+C、松开的那条、粘贴进来的 0x03、c 本身
+        for c in [&b"\x1b[99;6u"[..], b"\x1b[99;3u", b"\x1b[99;5:3u", b"\x1b[200~\x03\x1b[201~", b"c"] {
+            let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+            assert!(!k.feed(c, &mut Vec::new()), "{c:?}");
+            assert!(!k.quit, "{c:?}");
+        }
+        // 分两次到的也认；按过前缀以后也是退出；断开的键照旧是断开（不算 quit）
+        let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+        assert!(!k.feed(b"\x1c\x1b[99", &mut Vec::new()));
+        assert!(k.feed(b";5u", &mut Vec::new()) && k.quit);
+        let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+        assert!(k.feed(b"\x1c\x03", &mut Vec::new()) && k.quit);
+        let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+        assert!(k.feed(b"\x1cd", &mut Vec::new()) && !k.quit);
     }
 
     /// 一批批喂进去：送给会话的、最后要不要照这个终端排
