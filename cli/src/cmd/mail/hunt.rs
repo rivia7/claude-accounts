@@ -24,6 +24,7 @@ use crate::py::{Fail, R};
 use crate::{dict, err};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `mail_claim` 的三种结果
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -440,12 +441,40 @@ pub fn mail_hunt(
     Ok(res)
 }
 
+/// 正在交验证码（放进剪贴板、说一句、弹通知：`whole`）
+static DELIVERING: AtomicBool = AtomicBool::new(false);
+/// 交的时候登录结束了（mail-watch 收到 TERM）：交完了就走
+static LEAVE: AtomicBool = AtomicBool::new(false);
+
+/// mail-watch 的 TERM 处理函数问的（只碰上面两个标志）：正在交验证码时记下要走、返回 true（`whole` 交完了走），不然返回 false
+/// （马上走）。不等的话剪贴板里有了验证码，却没说那一句、没弹通知：登录页一拿到验证码就登录完了时就这样（regress 里碰上过）。
+/// 登录链接不用等：打开、说那一句的是另一个进程（cca _mail-open），这边走了它照样做完
+pub fn leave_later() -> bool {
+    let busy = DELIVERING.load(Ordering::SeqCst);
+    if busy {
+        LEAVE.store(true, Ordering::SeqCst);
+    }
+    busy
+}
+
+/// 交验证码的这一步做完再走（最多是 pbcopy 的 10 秒加通知的 3 秒）。先清掉 DELIVERING 再看 LEAVE：两步之间来的 TERM 处理函数自己就走了
+fn whole<T>(f: impl FnOnce() -> T) -> T {
+    DELIVERING.store(true, Ordering::SeqCst);
+    let done = f();
+    DELIVERING.store(false, Ordering::SeqCst);
+    if LEAVE.load(Ordering::SeqCst) {
+        // SAFETY: 和处理函数里一样直接 _exit：说的那一句是 stderr（不缓冲），已经写出去了
+        unsafe { libc::_exit(0) }
+    }
+    done
+}
+
 /// 交出去的办法：登录链接经 stdin 交给 cca _mail-open 账号（它核对后在账号专属的 Chrome 里打开，打开了那一句也是它说的）；
-/// 验证码放进剪贴板（mail_copy_code）
+/// 验证码放进剪贴板（mail_copy_code；登录结束时也做完这一步再走：`leave_later`）
 pub fn mail_deliver(key: &str) -> impl FnMut(&MailRule, &str) -> R<String> + '_ {
     move |rule: &MailRule, item: &str| match rule.gives {
         Gives::Link => mail_open_link(key, item),
-        Gives::Code => {
+        Gives::Code => whole(|| {
             // 没有 pbcopy、10 秒没做完、退出码不是 0 都算没复制成
             let copy = |code: &str| {
                 let cmd = Cmd::new(["pbcopy"]).input(code.as_bytes().to_vec()).stdout(Out::Null).stderr(Out::Null).timeout(10.0);
@@ -457,7 +486,7 @@ pub fn mail_deliver(key: &str) -> impl FnMut(&MailRule, &str) -> R<String> + '_ 
                 }
             };
             Ok(mail_copy_code(key, rule, item, &copy, &notify).to_string())
-        }
+        }),
     }
 }
 

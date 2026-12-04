@@ -546,8 +546,9 @@ case "$1" in
 esac
 S
 chmod 755 "$T/bin/crontab"
-# 假的剪贴板（不碰真的）：复制的内容写进 $CCA_T/clipboard，粘贴时从那里读
-printf '#!/bin/bash\ncat > "$CCA_T/clipboard"\n' > "$T/bin/pbcopy"
+# 假的剪贴板（不碰真的）：复制的内容写进 $CCA_T/clipboard，粘贴时从那里读。$CCA_T/pbcopy_linger 在时写完了再停那么多秒才退出
+# （假的登录页一看到剪贴板里有了验证码就登录完了：登录总是在交验证码的中途结束）
+printf '#!/bin/bash\ncat > "$CCA_T/clipboard"\n[ -f "$CCA_T/pbcopy_linger" ] && sleep "$(cat "$CCA_T/pbcopy_linger")"\nexit 0\n' > "$T/bin/pbcopy"
 printf '#!/bin/bash\ncat "$CCA_T/clipboard" 2>/dev/null\n' > "$T/bin/pbpaste"
 cat > "$T/bin/open" <<'S'
 #!/bin/bash

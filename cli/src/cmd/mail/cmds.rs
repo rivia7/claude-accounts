@@ -1040,10 +1040,12 @@ pub fn cmd_gui_mail_list(args: &[String]) -> R<()> {
     done(&base)
 }
 
-/// 登录结束：马上走（正在打开的 cca _mail-open 是另一个进程，照样做完）
+/// 登录结束：马上走（正在打开的 cca _mail-open 是另一个进程，照样做完）；正在交验证码时交完了再走（`hunt::leave_later`）
 extern "C" fn leave_now(_: libc::c_int) {
-    // SAFETY: _exit 可以在信号处理函数里调
-    unsafe { libc::_exit(0) }
+    if !super::hunt::leave_later() {
+        // SAFETY: _exit 可以在信号处理函数里调
+        unsafe { libc::_exit(0) }
+    }
 }
 
 /// 登录时在后台盯邮箱（bash 的 mail_watch_start 起它，登录结束时 TERM；cca 不在了、盯够 15 分钟也停）：这个账号的登录邮件一到
