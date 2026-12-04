@@ -559,8 +559,8 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 这台设备自己的账号位置不动；账号表的先后变了，端口、路由器、启动器的颜色照旧不变，`base_order`。Team 的列表不变时不再排：用户自己调过的先后留着）。
 名字里的 `policy` 是以前维护者的映射（3.6.0 去掉了）留下的叫法，没有改。
 
-`cost_total`（顶层，折合金额页的页头）：所有账号的折合金额加起来；3.9.8 起也加上不在账号表里的账号（`removed`）和认不出是哪个账号的
-（`unattributed.cost`，`unattributed.counted`）。config.json 里写了 `"cost": false`、没有 Claude、Codex、Antigravity 的官方账号时为 null
+`cost_total`（顶层，折合金额页的页头）：所有账号的折合金额加起来；3.9.8 起也加上不在账号表里、cca 管过的账号（`removed`）。
+3.9.8～3.9.12 还加上了认不出是哪个账号的（`unattributed.cost`，`unattributed.counted`），3.9.13 起不加：合计只算 cca 管过的账号。config.json 里写了 `"cost": false`、没有 Claude、Codex、Antigravity 的官方账号时为 null
 （旧版 cca 没有这个字段，同样当作 null）。
 
 ```json
@@ -607,7 +607,7 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   ],
   "scan": {"state": "ready", "updated_epoch": 1794041000.0},
   "removed": [{"tool": "claude", "emails": ["old@example.com"], "accounts": 2, "cost": {…}}],
-  "unattributed": {"days_usd": 12.3, "requests": 40, "claude_code": "2.1.330", "claude_code_old": false, "app_hook": "off", "counted": true,
+  "unattributed": {"days_usd": 12.3, "requests": 40, "claude_code": "2.1.330", "claude_code_old": false, "app_hook": "off", "counted": false,
                    "why": [{"code": "claude_app", "last_epoch": 1794031200.0, "claude_code": null}],
                    "cost": {"currency": "USD", "prices_date": "2026-11-13", "since_epoch": 1791158400.0, "weeks": […], "days": […],
                             "summary": {…}, "devices": […], "unpriced_models": [], "models": […], "sync": {…}},
@@ -619,13 +619,14 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   `today_usd` 同理；`average_usd`、`average_day_usd` 是有平均值的账号的平均加起来（一个都没有为 null）。`days[]` 是最近 30 个本地日历日，
   各账号加起来（日期是共同的）。
 - 3.9.8 起顶层、`me`、`devices[]` 的几项（金额、平均、`days[]`、缓存命中率、`models[]`）里，「各账号」还包括 `removed[]`（3.9.11 起含别的设备上的那几份：
-  `me` 只算其中这台设备的，`devices[]` 算那一台的；也进它那个工具的 `by_tool`）和 `unattributed.cost`（所有设备的：`me` 是其中这台设备的那一份，`devices[]` 是那一台的）。认不出的不分工具，
-  不在 `by_tool` 里：`by_tool` 加起来再加上它才是总数。`unattributed.counted` 为真时是这样；以前的 cca 没有这一项，几项都不含这两样。
+  `me` 只算其中这台设备的，`devices[]` 算那一台的；也进它那个工具的 `by_tool`）。3.9.8～3.9.12 还包括 `unattributed.cost`（所有设备的：`me` 是其中这台设备的
+  那一份，`devices[]` 是那一台的；认不出的不分工具，不在 `by_tool` 里：`by_tool` 加起来再加上它才是总数），`unattributed.counted` 为真；3.9.13 起不包括
+  （`counted` 为假，`by_tool` 加起来就是总数）。以前的 cca 没有 `counted`，几项都不含这两样。
 - `weeks_cache_hit`、`days_cache_hit`（3.7.6 起）：缓存命中率，各账号的 token 先加起来再算（不是各账号的比率平均；`me` 是各账号里这台设备的、
   `devices[]` 是那台设备的），算法同账号的 `summary`，没有输入时为 null；`by_tool`、`me`、`devices[]` 里也有，`models[]` 的每一段有 `cache_hit`。
 - `by_tool`：按工具分开的同样几项，只列启用了的工具（`agy` 3.7.2 起）；3.9.8 起含这个工具的 `removed`，不含 `unattributed`。
 - `models[]`：所有账号按模型加起来（3.6.8 起），一项的样子、排法和账号的 `models[]` 一样（`tokens` 也是各账号的加起来；3.9.1 及以前的 cca 没有 `tokens`）；`me`、`devices[]` 里也有，
-  各自的加起来（旧版 cca 没有：App 不显示按模型的那一块）。3.9.8 起也含 `removed[]`、`unattributed.cost` 的（以前的 cca 不含 `unattributed`）。
+  各自的加起来（旧版 cca 没有：App 不显示按模型的那一块）。3.9.8 起也含 `removed[]` 的；`unattributed.cost` 的只有 3.9.8～3.9.12 含（`counted`）。
 - `me`：只算这台设备的同样几项（`days`、`by_tool` 也有，工具和顶层的一样）：各账号里 `me` 为真的那台设备的 `summary`、`days_usd` 加起来，
   这台设备没有记录的账号不算（App 的「本机」）。顶层的几项是所有设备的。旧版 cca 没有这一项，App 的本机合计写「—」。
 - `devices[]`：按设备分开加起来的同样几项（App 的设备菜单），每台多几项：`id`、`name`、`me`（和账号里 `devices[]` 的一样）、
@@ -633,9 +634,9 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   一样的数字，哪个账号都没用过时都是 0）；别的设备按 `id` 归到一起，只算 `used` 的（只为诊断列出来的不算，一个账号都没用过的不列），
   按 30 天的金额从多到少排（一样多按名字、再按 id）。（3.6.5 及以前：撤销了的 key 只在一个账号里并进同名的那一台，别的账号里只有撤销了的那份时，它在这里单独一项。）
   各台设备加起来就是顶层的。旧版 cca 没有这一项（App 的菜单里只有所有设备、本机）。
-  3.6.8 起，只有认不出是哪个账号的用量的设备（`unattributed.cost.devices[]` 里有、哪个账号都没用过）也列出来。3.9.8 起别的设备的几项
-  含它认不出账号的那一份，这样的设备和别的一起按 30 天的金额排；以前的 cca 把它们列在最后（按它认不出的那 30 天的金额从多到少），
-  账号的几项都是 0、`models` 是 `[]`，App 看它时只有「无法识别账号」那一部分有数字。
+  3.6.8 起，只有认不出是哪个账号的用量的设备（`unattributed.cost.devices[]` 里有、哪个账号都没用过）也列出来，列在最后（按它认不出的那 30 天的金额
+  从多到少），几项都是 0、`models` 是 `[]`，App 看它时只有「无法识别账号」那一部分有数字。3.9.8～3.9.12 别的设备的几项含它认不出账号的那一份，
+  这样的设备和别的一起按 30 天的金额排。
 - `scan.state`：`ready`（统计过，`updated_epoch` 是最后一次）| `scanning`（正在统计：第一次要把会话记录全读一遍，可能要一会儿）|
   `never`（还没统计过：App 显示“正在统计”并运行一次 `cost sync`）。
 - `unattributed`：这台设备最近 30 天里认不出是哪个账号的用量（会话记录里没有账号信息）：`days_usd`、`requests` 只给以前的 App
@@ -648,17 +649,19 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
     和账号的 `cost` 一样的样子（`weeks[]` 都按日历周切：`basis` 都是 `calendar`，没有额度窗口），`summary`、`devices[]`、`models[]`、
     `unpriced_models`、`since_epoch` 的意思都一样，各台设备带着自己的 `diag`；`devices[]` 只列有这种用量的设备（这台设备没有时也不列），
     同一台机器经几个 Team 传的并成一项。`sync`：最近同步过它的那台服务器的（`missing` 总是 `[]`；不在 Team 里是 `local_only`、
-    关了设备统计是 `off`：只有这台设备的）。哪台设备都没有这种用量时为 null。3.9.8 起顶层、`me`、`devices[]` 的几项含它（`by_tool` 不含），
-    以前的 cca 都不含它。App 把它单独列一行「无法识别账号」，看所有设备时用 `summary`、`days[]`，看某一台时用 `devices[]` 里 `id` 一样的那一项（没有就是 0）；
+    关了设备统计是 `off`：只有这台设备的）。哪台设备都没有这种用量时为 null。3.9.8～3.9.12 顶层、`me`、`devices[]` 的几项含它（`by_tool` 不含），
+    以前的、3.9.13 起的 cca 都不含它。App 把它单独列一行「无法识别账号」，看所有设备时用 `summary`、`days[]`，看某一台时用 `devices[]` 里 `id` 一样的那一项（没有就是 0）；
     算进了合计（`counted`）、合计分工具列时，合计里另有一行「无法识别账号」。旧版 cca 没有这一项：App 只照 `days_usd`、`requests` 说这台设备的。
-  - `counted`（3.9.8 起，总是 true）：`cost` 算进了顶层、`me`、`devices[]` 的几项。以前的 cca 没有这一项（当作 false）：没算进，
-    App 说「无法识别账号的用量不计入合计」。
+  - `counted`（3.9.8 起）：`cost` 算没算进顶层、`me`、`devices[]` 的几项。3.9.8～3.9.12 总是 true；3.9.13 起总是 false（维护者定的：
+    合计只算 cca 管过的账号，认不出是哪个账号的说不准是不是）。以前的 cca 没有这一项，当作 false。为假时 App 说「无法识别账号的用量不计入合计」。
   - `unsynced`（3.6.8 起）：设备菜单（`devices[]`）里还没传过认不出的用量的别的设备（cca 太旧，或者还没同步过）：`[{"id", "name"}]`，
     App 说明这几台的没有算进来；没有为 `[]`，旧版 cca 没有这一项，当作 `[]`。传过、没有这种用量的设备不在这里，也不在 `cost.devices[]` 里。
-- `removed[]`（3.9.8 起；以前的 cca 没有，当作 `[]`）：不在账号表里的账号（删掉的、收起来的、不经 cca 直接登录的）的用量，
-  一个启用了的工具一项（照 claude、codex、agy 的先后；最近 12 周里哪台设备都没有请求的工具没有这一项）。`tool`；`emails`：认得出的邮箱（小写、排好序；
-  账号表里这个工具列着的邮箱不算），记不出邮箱的身份不在里面；`accounts`：一共几个账号（认得出的邮箱加上记不出邮箱的身份，一个身份算一个；
-  这台设备的身份和别的设备传来的同一个邮箱算一个）；`cost`：和账号的 `cost` 一样的样子（`weeks[]` 按日历周切，`devices[]` 是用过它们的设备，
+- `removed[]`（3.9.8 起；以前的 cca 没有，当作 `[]`）：不在账号表里、cca 管过的账号（删掉的、收起来的）的用量，
+  一个启用了的工具一项（照 claude、codex、agy 的先后；最近 12 周里哪台设备都没有请求的工具没有这一项）。cca 管过的（3.9.13 起）：在这台设备的账号表里
+  待过（cca 记着，删掉以后也留着，docs/dev/cost.md「cca 管过的账号」）、收起来的、Team 给过的；Antigravity 的都是（只从 cca 记下的运行认出）。
+  不经 cca 直接登录的、记不出邮箱的不算（3.9.8～3.9.12 算了：那时也含它们）。`tool`；`emails`：邮箱（小写、排好序；账号表里这个工具列着的邮箱不算）；
+  `accounts`：一共几个账号（3.9.13 起就是 `emails` 的个数；3.9.8～3.9.12 另加记不出邮箱的身份，一个身份算一个；这台设备的身份和别的设备传来的
+  同一个邮箱算一个）；`cost`：和账号的 `cost` 一样的样子（`weeks[]` 按日历周切，`devices[]` 是用过它们的设备，
   这台设备用过时在最前）。有这台设备上的；3.9.11 起还有以前经 Team 同步过（cca 接入过：这台设备记着它的同步状态）、现在不在账号表里的账号
   在别的设备上的那几份：这台设备照样从服务器取别的设备传的、自己的不再传，最近 14 周哪台设备都没有传过的不再取；关掉了设备统计时没有
   （3.9.8～3.9.10 的 cca 只有这台设备的，`devices[]` 只有它）。算进了顶层、`me`（其中这台设备的那一份）、`devices[]` 里用过它们的那几台和
@@ -982,7 +985,8 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 "accounts": [{"alias": "alice", "email": "alice@example.com", "cost": {…}}], "cost_total": {…}}`：`cost`、`cost_total` 和 2.2 里的一样，`accounts` 只有这个工具
 开着折合金额的官方账号（带账号时只有那几个，照给的先后）。不带账号的那张表里，不在账号表里的这个工具的账号（2.2 的 `cost_total.removed`：这台设备上的，3.9.11 起
 还有以前经 Team 同步过的在别的设备上的）
-在最后并成一行「不在列表里的账号」，算进合计，表下面说一句是哪些（3.9.8 起）；认不出是哪个账号的不分工具，表下面说一句连同它一共多少。退出码：0；1 账号不对（不认识、第三方 API 账号）、参数不对；2 用不了（`fail` 事件的 `cost_off`：
+在最后并成一行「不在列表里的账号」，算进合计，表下面说一句是哪些（3.9.8 起）；认不出是哪个账号的不分工具，表下面说一句它有多少、未计入
+（3.9.8～3.9.12 说连同它一共多少）。退出码：0；1 账号不对（不认识、第三方 API 账号）、参数不对；2 用不了（`fail` 事件的 `cost_off`：
 折合金额关着、没有这三种工具的官方账号、还没装好）。
 
 `cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]`（2026-12-01 起）：在终端里看这台设备上每个会话各花了多少（会话用量，docs/dev/cost.md「每个会话的用量」）。

@@ -803,10 +803,11 @@ private final class CostReply: @unchecked Sendable {
     }
 }
 
-/// 3.9.8 起的 cost_total：不在账号表里的账号（`removed`，这台设备的，一个工具一项）、认不出是哪个账号的算进了合计（`unattributed.counted`）。
-/// 手写的 state.json 是以前的样子（都没有）：拿它改一份，bob 的 cost 只留这台设备当不在列表里的那一份
+/// 3.9.8 起的 cost_total：不在账号表里的账号（`removed`，这台设备的，一个工具一项）；认不出是哪个账号的 3.9.8～3.9.12 算进了合计
+/// （`unattributed.counted` 是 true），3.9.13 起不算（false）。手写的 state.json 是以前的样子（都没有）：拿它改一份，bob 的 cost 只留这台设备
+/// 当不在列表里的那一份
 func costRemovedTests() {
-    section("折合金额 · 不在列表里的账号、算进合计的无法识别账号")
+    section("折合金额 · 不在列表里的账号、无法识别账号算不算进合计")
     guard let old = loadFixture(StateDoc.self, "state.json")?.costTotal else { return }
     let text = costState { root in
         let tools = root["tools"] as? [[String: Any]] ?? []
@@ -857,19 +858,28 @@ func costRemovedTests() {
           CostChart.orphanCounted(t, scope: .all) != nil && CostChart.orphanCounted(t, scope: .all) == u.cost.map { CostChart.summary($0, scope: .all) }
           && CostChart.orphanCounted(t, scope: .me) == u.cost.map { CostChart.summary($0, scope: .me) }
           && CostChart.orphanCounted(old, scope: .all) == nil && CostChart.orphanCounted(t, scope: .device(officeImac)) == nil)
-    check("算进了合计时，合计下面说也计入合计、单独列在最下面（本机时说这台设备的）",
+    check("算进了合计时（3.9.8～3.9.12 的 cca），合计下面说也计入合计、单独列在最下面（本机时说这台设备的）",
           Texts.costUnattributed(u, scope: .all, total: t, currency: "USD") == "无法识别账号的用量也计入合计，单独列在最下面。"
           && Texts.costUnattributed(u, currency: "USD") == "这台设备无法识别账号的用量也计入合计，单独列在最下面。",
           "\(String(describing: Texts.costUnattributed(u, scope: .all, total: t, currency: "USD")))")
+    // 3.9.13 起：counted 是 false，合计里没有「无法识别账号」那一行，合计下面说不计入
+    var later = t
+    later.unattributed?.counted = false
+    check("3.9.13 起的 cca 不算进合计：合计里不列「无法识别账号」，合计下面说不计入合计、单独列在最下面",
+          CostChart.orphanCounted(later, scope: .all) == nil && CostChart.orphanCounted(later, scope: .me) == nil
+          && Texts.costUnattributed(later.unattributed, scope: .all, total: later, currency: "USD") == "无法识别账号的用量不计入合计，单独列在最下面。"
+          && Texts.costUnattributed(later.unattributed, currency: "USD") == "这台设备无法识别账号的用量不计入合计，单独列在最下面。",
+          "\(String(describing: Texts.costUnattributed(later.unattributed, scope: .all, total: later, currency: "USD")))")
     guard let claude, let codex = t.removed.last else { return }
     let one = CostRemoved(tool: .claude, emails: ["a@example.com"], accounts: 1, cost: claude.cost)
     check("「不在列表里的账号」名字下面：一个邮箱写它，几个写「等 N 个」，都记不出邮箱时写几个账号",
           Texts.costRemovedEmails(claude) == "old@example.com 等 2 个" && Texts.costRemovedEmails(one) == "a@example.com"
           && Texts.costRemovedEmails(codex) == "1 个账号")
-    check("「不在列表里的账号」是什么（悬停、读屏）：哪几种账号、这台设备上的、也计入合计，后面列出认得出的邮箱",
-          Texts.costRemovedNote(claude) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：old@example.com 等 2 个。"
-          && Texts.costRemovedNote(one) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：a@example.com。"
-          && Texts.costRemovedNote(codex) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）。")
+    check("「不在列表里的账号」是什么（悬停、读屏）：哪几种账号、也计入合计，后面列出认得出的邮箱，最后说不经 cca 登录的不计入",
+          Texts.costRemovedNote(claude) == "删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：old@example.com 等 2 个。不经 cca 登录的账号不计入。"
+          && Texts.costRemovedNote(one) == "删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：a@example.com。不经 cca 登录的账号不计入。"
+          && Texts.costRemovedNote(codex) == "删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）。不经 cca 登录的账号不计入。",
+          Texts.costRemovedNote(claude))
 }
 
 /// state.json 改一改（cost_total 的统计状态、整个去掉）

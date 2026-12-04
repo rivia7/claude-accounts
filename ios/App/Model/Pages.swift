@@ -77,7 +77,7 @@ struct CostDeviceEntry: Identifiable, Equatable {
     var option: CostScopeOption { CostScopeOption(key: key, label: Texts.costMenuName(self), short: name) }
 }
 
-/// 「无法识别账号」那一组的一行：一台电脑自己认不出是哪个账号的用量（cca 3.8.0 起放上来的 orphan）
+/// 「无法识别账号」那一组的一行：一台电脑自己认不出是哪个账号的用量（cca 3.8.0 起放上来的 orphan），不算进合计
 struct CostOrphan: Identifiable {
     let peer: Peer
     /// 那台电脑在设备列表里的名字（cca 给的；没给时是配对时的名字）
@@ -104,9 +104,9 @@ struct RemovedShare {
     let cost: AccountCost
 }
 
-/// 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里的账号（删掉的、收起来的、
-/// 不经 cca 登录的）的用量（cca 3.9.8 起放上来的 removed：它自己的，3.9.11 起还有以前经 Team 同步过的在别的设备上的），几个账号并成一行
-/// （Pages.costRemoved）
+/// 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里、cca 管过的账号（删掉的、收起来的；
+/// 3.9.8～3.9.12 的 cca 还含不经 cca 登录的）的用量（cca 3.9.8 起放上来的 removed：它自己的，3.9.11 起还有以前经 Team 同步过的在别的设备
+/// 上的），几个账号并成一行（Pages.costRemoved）
 struct CostRemoved: Identifiable {
     let peer: Peer
     let tool: String
@@ -296,14 +296,22 @@ enum Pages {
         return tools.map { t in HostedGroup(tool: t, rows: rows.filter { $0.account.tool == t }) }
     }
 
+    /// 一台电脑经几个 Team 配对时放上来几份（一个配对一份）：这台电脑自己的那几样（认不出账号的用量、不在列表里的账号、认不出账号的会话、
+    /// 以前的 cca 给的近 30 天认不出账号的金额）每一份里都一样，一台电脑只认一份：照配对的先后取头一份有它的（HostCost.perMachine）
+    static func perMachine(_ hosts: [(peer: Peer, host: HostStatus)], has: (HostCost) -> Bool) -> [(peer: Peer, host: HostStatus)] {
+        HostCost.perMachine(hosts, cost: { $0.host.cost }, has: has)
+    }
+
     /// 「不在列表里的账号」的各份（去好了重的）：各台电脑放上来的不在它账号表里的账号，它自己的那一份（own）和以前经 Team 同步过的账号在
     /// 别的设备上的那几份（宿主的 others，3.9.11 起）。去重：
+    /// - 一台电脑经几个 Team 配对时几份里的一样（经 Team 同步过的账号摘要照那个 Team 的盐算，3.9.13 起）：只认一份（perMachine）
     /// - 已经在别的电脑列着的那个账号里的不再加（listedElsewhere：账号摘要一样、那一行的设备里有这一台）；别的设备的那几份是经 Team 同步来的，
     ///   列着它的那一行没带按设备的（电脑上的账号太多）时当作已经在里面了（它自己的那一份照旧加：可能没同步上去过）
     /// - 同一个账号在同一台设备上的只算一次（几台电脑都放了它：先认那台设备自己放的，再认先配对的电脑放的）
     /// - 别的设备是配对着的电脑、它把这种工具不在列表里的账号并成了一项（认不出是哪几个）时，它的那一份当作在那一项里了
     /// all：各台电脑放上来的所有账号（去重以前的）
     static func removedShares(_ hosts: [(peer: Peer, host: HostStatus)], all: [HostedAccount]) -> [RemovedShare] {
+        let hosts = perMachine(hosts) { !$0.removed.isEmpty }
         var out: [RemovedShare] = []
         var seen = Set<String>()
         func first(_ tool: String, _ aid: String, _ key: String) -> Bool {
@@ -365,10 +373,10 @@ enum Pages {
         }
     }
 
-    /// 「无法识别账号」那一组（Mac App 的 CostChart.orphan）：各台电脑放上来的它自己认不出账号的用量，一台电脑一行；看一台设备时只有
-    /// 那台电脑的（别的设备的这种用量电脑没有：只在它自己那里）
+    /// 「无法识别账号」那一组（Mac App 的 CostChart.orphan）：各台电脑放上来的它自己认不出账号的用量，一台电脑一行（经几个 Team 配对的
+    /// 只认一份：perMachine），不算进合计；看一台设备时只有那台电脑的（别的设备的这种用量电脑没有：只在它自己那里）
     static func costOrphans(_ hosts: [(peer: Peer, host: HostStatus)], scope: CostScope) -> [CostOrphan] {
-        hosts.compactMap { p, st in
+        perMachine(hosts) { $0.orphan != nil }.compactMap { p, st in
             guard let c = st.cost, let o = c.orphan else { return nil }
             if let k = scope.key, c.me != k { return nil }
             return CostOrphan(peer: p, name: Texts.nonEmpty(c.orphanName) ?? p.name, cost: o)
@@ -378,18 +386,21 @@ enum Pages {
     /// 会话用量页（各台电脑放上来的 cost.sessions，按金额时是 cost.sessions_by_usd）：按工具分组（Claude、ChatGPT、Antigravity 的先后，
     /// 认不出的新工具照出现的先后排在后面；没有会话的工具不列），各台电脑的放在一起：按时间是最后使用的在前，按金额是金额多的在前（一样多的
     /// 最后使用的在前）；再一样的照配对的先后、电脑排好的先后。会话只在那台电脑上，不跟着折合金额页选的设备走（Mac App 的会话用量页也不跟）。
-    /// leftOut：太长、没放上来会话的电脑；partial：按金额时没放上来按金额挑的那一份的电脑（以前的 cca、太长没放）：只排得了它最后使用的那几个
+    /// leftOut：太长、没放上来会话的电脑；partial：按金额时没放上来按金额挑的那一份的电脑（以前的 cca、太长没放）：只排得了它最后使用的那几个。
+    /// 认不出账号的会话（account 是 nil：认不出是谁的、不经 cca 登录的）一台电脑经几个 Team 配对时每一份里都有：只认一份（perMachine）
     static func costSessions(_ hosts: [(peer: Peer, host: HostStatus)], order: CostSessionOrder = .time)
         -> (groups: [CostSessionGroup], leftOut: [Peer], partial: [Peer]) {
         var items: [CostSessionItem] = []
         var leftOut: [Peer] = []
         var partial: [Peer] = []
+        let list = { (c: HostCost) in (order == .usd ? c.sessionsByUSD : nil) ?? c.sessions }
+        let own = Set(perMachine(hosts) { list($0).contains { $0.account == nil } }.map(\.peer.pid))
         for (p, st) in hosts {
             guard let c = st.cost else { continue }
             if c.sessionsLeftOut { leftOut.append(p) }
             let byUSD = order == .usd ? c.sessionsByUSD : nil
             if order == .usd, byUSD == nil, !c.sessions.isEmpty { partial.append(p) }
-            items += (byUSD ?? c.sessions).map { s in
+            items += list(c).filter { $0.account != nil || own.contains(p.pid) }.map { s in
                 CostSessionItem(peer: p, session: s, account: s.account.flatMap { id in st.accounts.first { $0.id == id } },
                                 review: st.costReview?.model, byUSD: byUSD != nil)
             }

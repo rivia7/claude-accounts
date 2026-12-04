@@ -730,8 +730,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   那是几个 Team 的混在一起的，这个配对的手机不该看到别的 Team 的设备。`brief`：各账号的 `cost` 没带上面那几样，`orphan`、`removed` 也不带按模型的
   （3.9.7 及以前这时不带 `orphan`）；
   `removed`（3.9.8 起，`removed_doc`）：这台电脑上不在账号表里的账号（PROTOCOL 2.2 的 `cost_total.removed`）的用量，`[{"tool", "n", "aid"?, "cost"?, "others"?}]`。
-  这个配对有 Team 的盐、一个工具认得出邮箱的不超过 6 个（`COST_REMOVED`）时一个账号一项：`aid` 是照这个 Team 的盐算的账号摘要（`presence_aid`，和账号那一行的
-  `aid` 同一种；不放邮箱），`n` 是 1，记不出邮箱的那几个身份并成一项（没有 `aid`，`n` 是几个）；不然一个工具一项（没有 `aid`，`n` 是这台电脑用过的几个账号，
+  这个配对有 Team 的盐、一个工具认得出邮箱的不超过 6 个（`COST_REMOVED`）时一个账号一项：`aid` 是账号摘要（`presence_aid`，和账号那一行的
+  `aid` 同一种；不放邮箱）：经 Team 同步过的账号用那个 Team 的盐（3.9.13 起，`removed_cost` 照 `each[].hub` 认，`cost_meta_with` 的 `salt_of`：经哪个配对
+  放上来都一样，和列着它的电脑经那个 Team 给的那一行对得上），别的用这个配对的 Team 的盐，`n` 是 1（3.9.8～3.9.12 还有记不出邮箱的那几个身份并成的一项：
+  没有 `aid`，`n` 是几个）；不然一个工具一项（没有 `aid`，`n` 是这台电脑用过的几个账号，
   只有这台电脑的）。`cost` 是 `orphan` 那几样（只有这台电脑自己的那一份，没有 `name`），一样照少放的那一级；这台电脑没用过、只有别的设备用过的账号没有 `cost`
   （3.9.10 及以前的手机不认没有 `cost` 的项，也不认 `others`：它们照旧只加各台电脑自己的那一份，不会多算）。3.9.11 起以前经 Team 同步过的账号（cost.md
   「不在账号表里的账号」）另带别的设备的 `others`：`[{"k": 设备的编号（dev_tag，和账号的 devices 里同一台的一样）, "name", "stale": true（很久没同步了才有）,
@@ -802,11 +804,15 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 只列一次，留有数据的、放得晚的那一份（iOS 的 `Pages.distinct`），没有 `aid` 的照列。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
 照编号并起来的（`Pages.costDevices`：名字后面写是哪台配对的电脑，照 `me` 认；只在很久没同步上来的那几份里出现的写「很久没同步」），看一台设备时每个账号用
 它那台设备的那一份（只有一台用过它时用整个账号的），没用过的账号不列；几个账号合起来的缓存命中率照 `hit_tokens` 加起来算，cca 给设备的那一份没有 token，
-所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），列在最下面；以前的 cca 没有 `orphan`，照旧说各台
+所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），列在最下面、不算进合计；以前的 cca 没有 `orphan`，照旧说各台
 电脑的 `unattributed` 加起来是多少（没算进合计）。「不在列表里的账号」一台电脑一个工具一行（各台电脑的 `removed`：它自己的 `cost`，3.9.11 起还有 `others` 里别的设备的；去好了重的各份
 （`Pages.removedShares`）照 `AccountCost.combined` 加起来），列在那个工具那一组最后，看一台设备时只有那台设备上的（它自己放的、别的电脑放的它的那一份）；
-`others` 里的设备也进设备菜单（金额算进它那一台）。3.9.8 起合计 = 列着的账号 + 「不在列表里的账号」+「无法识别账号」（`CostTotalTile`；分工具时「不在列表里的账号」
-算进它那个工具，合计里另有一行「无法识别账号」）。去重（`Pages.listedElsewhere`）：`removed` 的一项带 `aid`、任何一台电脑放上来的同一个工具、同一个 `aid` 的账号那一行
+`others` 里的设备也进设备菜单（金额算进它那一台）。合计 = 列着的账号 + 「不在列表里的账号」（`CostTotalTile`；分工具时「不在列表里的账号」
+算进它那个工具）；2026-12-04 以前的手机还加上「无法识别账号」（合计里另有一行），之后和 Mac、cca 3.9.13 一样不加（维护者定的：只算 cca 管过的账号）。
+一台电脑经几个 Team 配对时放上来几份（一个配对一份，账号按 Team 分开放、各份里不重复），这台电脑自己的那几样——`orphan`、`removed`、以前的 cca 的
+`unattributed`、账号编号是 null 的会话——每一份里都一样，手机一台电脑只认一份（`HostCost.perMachine`，`Pages.perMachine`：照 `me` 认是不是同一台、
+照配对的先后取头一份有它的；以前的 cca 没给 `me` 的认不出，照加）。以前的手机把它们加了几遍：同一台 Mac 经两个 Team 配对时「无法识别账号」「不在列表里的账号」
+各算两遍，合计比 Mac 多（2026-12-04 维护者报的）。去重（`Pages.listedElsewhere`）：`removed` 的一项带 `aid`、任何一台电脑放上来的同一个工具、同一个 `aid` 的账号那一行
 （去重以前的）用过它的设备里有放它的那台电脑（`me`）时不加：删掉以前同步上去过，那一行里已经有它在那台电脑上的用量。没有 `aid`、那一行没带按设备的（账号太多、少放了）
 时认不出，照加，可能重复；删掉以后那台电脑还在用（不经 cca 登录）、又没再同步上去的那部分，别的电脑列着的那一行里还是删掉以前的那一份（标着很久没同步），手机上少算。
 `others` 的一份（别的设备 `k` 的）：别的电脑列着这个账号、那一行的设备里有 `k` 或者那一行没带按设备的时不加（经 Team 同步来的，列着它的那一行里都有）；同一个账号在
@@ -883,9 +889,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着；
   `team_and_host`：`orphan` 带 `hit_tokens`、按模型的，`brief` 时照样带着、没有按模型的；`removed_for_the_phone`：一个账号一项的 `aid` 和手机算的一样、没有邮箱，没有盐、
   认得出的太多、没有 `each` 时一个工具一项；`removed_others_for_the_phone`：`cost` 只放这台电脑的、只有别的设备用过的没有 `cost`、`others` 的编号照 `dev_tag`、
-  Brief 时不放、并成一项时只有这台的）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
+  Brief 时不放、并成一项时只有这台的；`removed_aid_by_team`：经 Team 同步过的账号的 `aid` 用那个 Team 的盐，几个配对给的一样，没经 Team 的、认不出的 Team 用这个配对的盐）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
   手机那一头读 `removed`、几份加在一起（`AccountCost.combined`）在 `ios/Tests/KitTests` 和 `tests/ios_kit.rs` 的 `against_the_spec`（`sdoc` 里那几项：不像的 `aid` 当没有、
-  没有工具的不要；`others` 坏的、编号重复的不要，没有 `aid` 的不认 `others`，`cost`、`others` 都没有的不要）。手机上的去重（`Pages.removedShares`）没有单元测试，
+  没有工具的不要；`others` 坏的、编号重复的不要，没有 `aid` 的不认 `others`，`cost`、`others` 都没有的不要；一台电脑只认一份的 `HostCost.perMachine`：
+  同一个 `me` 只取头一份有它的、没给 `me` 的一份算一台、没有折合金额的不要）。手机上的去重（`Pages.removedShares`）没有单元测试，
   照演示数据（工作室的 Mac mini 上删掉的那个账号带着 office-imac 的那一份）截图看
 - 通知：`pair_list_attach` 里会话中的程序（`cca-test fake-client` 的 `run`）运行 `remote-notify`，别的机器上接着的那一端收到 OSC 777，启动它的终端上没有；
   会话外面调是 65、没有字是 64。`cargo test` 的 `remote::attach::note_tests`：序列的写法、别人写的字怎么清理、不拆开一个字、限流。App 里弹出来、点通知回到终端

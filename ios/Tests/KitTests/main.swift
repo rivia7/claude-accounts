@@ -756,5 +756,22 @@ do {
     check(Shortcuts.groups(for: "").flatMap(\.items).count == 3, "快捷键：认不出的工具只有三个都认的那几个")
 }
 
+// 一台电脑经几个 Team 配对时放上来几份（HostCost.perMachine）：这台电脑自己的那几样（认不出账号的、不在列表里的账号……）一台电脑只认
+// 一份——me 一样的算一台，照给的先后取头一份有它的；以前的 cca 没给 me 的认不出，一份算一台；没有折合金额的不要
+do {
+    func host(_ me: String?, _ cents: Int) -> HostCost? {
+        var j: [String: Any] = ["prices_date": "2026-11-01", "unattributed": cents]
+        if let me { j["me"] = me }
+        return HostCost(json: j)
+    }
+    let a = "0123456789abcdef", b = "fedcba9876543210"
+    let hosts: [(String, HostCost?)] = [("a1", host(a, 0)), ("a2", host(a, 312)), ("b1", host(b, 5)), ("a3", host(a, 312)), ("x1", host(nil, 7)),
+                                        ("x2", host("不像编号", 7)), ("n", nil)]
+    let picked = HostCost.perMachine(hosts, cost: { $0.1 }, has: { $0.unattributed > 0 }).map(\.0)
+    check(picked == ["a2", "b1", "x1", "x2"], "一台电脑经几个 Team 配对：同一台只认头一份有它的，没给 me 的一份算一台：\(picked)")
+    let any = HostCost.perMachine(hosts, cost: { $0.1 }, has: { _ in true }).map(\.0)
+    check(any == ["a1", "b1", "x1", "x2"], "一台电脑经几个 Team 配对：照给的先后，没有折合金额的不要：\(any)")
+}
+
 print("通过 \(passed)，失败 \(failed)")
 exit(failed == 0 ? 0 : 1)

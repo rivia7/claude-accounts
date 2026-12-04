@@ -690,7 +690,7 @@ struct CostAppHook: KnownValues {
     static let allKnown: [CostAppHook] = [.on, .off]
 }
 
-/// `cost_total.unattributed`：认不出是哪个账号的用量；3.9.8 起算进了合计（`counted`），以前的 cca 没算进。
+/// `cost_total.unattributed`：认不出是哪个账号的用量；3.9.8～3.9.12 的 cca 算进了合计（`counted`），以前的、3.9.13 起的不算。
 /// `daysUSD`、`requests` 是这台设备最近 30 天的；为什么认不出、命令行里最近用的 Claude Code 是不是太旧（旧版 cca 没有：why 空的、
 /// claudeCodeOld 是 false）。3.6.8 起还有所有设备的（`cost`：和账号的折合金额一样的样子）和还没传过它的设备（`unsynced`）
 struct CostUnattributed: Decodable, Sendable, Equatable {
@@ -837,8 +837,9 @@ struct CostTotalDevice: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// `cost_total`（顶层，折合金额页的页头）：所有账号加起来；3.9.8 起也加上不在账号表里的账号（`removed`）和认不出是哪个账号的
-/// （`unattributed.cost`，`unattributed.counted`）。各账号的周期不一样，没有按周加起来的柱子。
+/// `cost_total`（顶层，折合金额页的页头）：所有账号加起来；3.9.8 起也加上不在账号表里、cca 管过的账号（`removed`；3.9.8～3.9.12
+/// 还含不经 cca 登录的），3.9.8～3.9.12 还加上认不出是哪个账号的（`unattributed.cost`，`unattributed.counted`）。各账号的周期不一样，
+/// 没有按周加起来的柱子。
 /// config.json 里关掉了折合金额、没有 Claude、Codex、Antigravity 的官方账号时为 null（旧版 cca 没有这个字段，同样当作 null）。
 struct CostTotal: Decodable, Sendable, Equatable {
     var currency: String

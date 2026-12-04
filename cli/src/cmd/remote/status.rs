@@ -21,7 +21,7 @@ use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::arity;
 use crate::cmd::gui::{gui_snapshot_for_phone, is_private_ver, update_check_file, ver_key};
-use crate::cmd::hub::HubKind;
+use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, presence_aid, spawn_background};
 use crate::cmd::settings::home_tilde;
 use crate::core::model::parse_key;
@@ -561,7 +561,8 @@ fn cost_of(c: &Dict, fit: CostFit) -> Option<Dict> {
 }
 
 /// 这台电脑的折合金额里手机要的那几样（PROTOCOL 2.2 的 `cost_total`）：base 照原样放进明文，「无法识别账号」、不在账号表里的账号
-/// 照 CostFit 先算好几档（doc_for 照放多少挑一档）
+/// 照 CostFit 先算好几档（doc_for 照放多少挑一档）。这几样是整台电脑的：经几个 Team 配对的手机每个配对都收到一份，手机照 `me` 认成
+/// 一台、只认一份（Pages.machineHosts）
 struct CostMeta {
     /// 价格表的日期、上次统计的时间（还在做第一次统计时 `scanning`）、这台设备近 30 天认不出是哪个账号的（美分，`unattributed`：只算
     /// 这台设备自己的，几台电脑的加起来不会重复）、这台电脑在设备列表里的编号（`me`：手机看一台设备时照它认出「无法识别账号」、
@@ -573,7 +574,7 @@ struct CostMeta {
     removed: Vec<RemovedCost>,
 }
 
-/// 不在账号表里的账号（删掉了的、收起来的、不经 cca 直接登录的）的用量（`cost_total.removed` 的一项）：一种工具的
+/// 不在账号表里、cca 管过的账号（删掉了的、收起来的）的用量（`cost_total.removed` 的一项）：一种工具的
 struct RemovedCost {
     tool: String,
     /// 一共几个账号（这台设备用过的；按账号分开的只有别的设备的那几个不算）
@@ -584,10 +585,13 @@ struct RemovedCost {
     each: Vec<RemovedEach>,
 }
 
-/// 不在账号表里的一个账号（记不出邮箱的那几个身份并成一个）：这台设备的那一份、别的设备的各一份
+/// 不在账号表里的一个账号（3.9.12 以前的 cca 还给记不出邮箱的那几个身份并成的一个）：这台设备的那一份、别的设备的各一份
 struct RemovedEach {
     /// 邮箱；记不出邮箱的是 None
     email: Option<String>,
+    /// 算账号摘要用的盐：这个账号经哪个 Team 同步过（cca 给的 `hub`）就用那个 Team 的（和列着它的电脑算的一样，不管经哪个配对给手机）；
+    /// 没经 Team 同步过、这台电脑已经不在那个 Team 里时是 None（用这个配对的 Team 的）
+    salt: Option<String>,
     /// 几个账号
     accounts: usize,
     /// 这台设备的那一份（四档）；只有别的设备用过时是 None
@@ -608,6 +612,11 @@ fn level(fit: CostFit) -> usize {
 
 /// 折合金额关着、没有官方账号（`cost_total` 是 null）时是 None
 fn cost_meta(snap: &Dict) -> Option<CostMeta> {
+    cost_meta_with(snap, &|tid| TeamTag::new(tid).and_then(|t| far::team_salt(HubKind::Team(t))))
+}
+
+/// 同 cost_meta，salt_of 是 Team 的编号 → 那个 Team 的盐（测试换成自己的）
+fn cost_meta_with(snap: &Dict, salt_of: &dyn Fn(&str) -> Option<String>) -> Option<CostMeta> {
     let t = snap.dict("cost_total")?;
     let scan = t.dict("scan").unwrap_or_default();
     let d = dict! { "prices_date" => text(&t, "prices_date", 16), "updated" => epoch(&scan, "updated_epoch") };
@@ -638,7 +647,7 @@ fn cost_meta(snap: &Dict) -> Option<CostMeta> {
         .unwrap_or_default()
         .iter()
         .filter_map(|x| x.as_dict())
-        .filter_map(|r| removed_cost(&r))
+        .filter_map(|r| removed_cost(&r, salt_of))
         .collect();
     Some(CostMeta { base: d, orphan, removed })
 }
@@ -646,7 +655,7 @@ fn cost_meta(snap: &Dict) -> Option<CostMeta> {
 /// 这台电脑自己认不出是哪个账号的用量（`cost_total.unattributed.cost` 的 devices 里这台的那一项，PROTOCOL 2.2）：和账号的 cost 一样的样子
 /// （spans、figures；按日历周切），加上这台设备在设备列表里的名字（`name`）、读缓存的和输入的 token（`hit_tokens`：这台的按模型的
 /// 那几行加起来，手机把它和账号的一起算合计的缓存命中率）；fit 不是 Brief 时另带这台的按模型的（`models`：前 COST_MODELS 个，
-/// model_row，token 带几样和账号的一样）。手机的「无法识别账号」那一组一台电脑一行，也算进合计（3.9.8 起）；别的设备的不放（那是经
+/// model_row，token 带几样和账号的一样）。手机的「无法识别账号」那一组一台电脑一行，不算进合计（3.9.13 起；3.9.8～3.9.12 的手机算进了）；别的设备的不放（那是经
 /// Team 同步来的，几个 Team 的都在一起：只放这台自己的，这个配对的手机不会看到别的 Team 的设备）。这台没有这种用量时是 None
 fn orphan_of(c: &Dict, fit: CostFit) -> Option<Dict> {
     let items =
@@ -666,9 +675,9 @@ fn orphan_of(c: &Dict, fit: CostFit) -> Option<Dict> {
 }
 
 /// `cost_total.removed` 的一项读成 RemovedCost：这台设备的那一份是 `mine`（gui_snapshot_for_phone 给的；没有这一项的是以前的样子，
-/// `cost` 就是这台设备的），按账号分开的 `each[].cost` 是这台设备的、`each[].others` 是别的设备的。没有按周、按天的（cost_of 是 None）、
-/// 认不出的不要；哪一份都没有时是 None
-fn removed_cost(r: &Dict) -> Option<RemovedCost> {
+/// `cost` 就是这台设备的），按账号分开的 `each[].cost` 是这台设备的、`each[].others` 是别的设备的、`each[].hub` 是经哪个 Team 同步过
+/// （salt_of 换成那个 Team 的盐）。没有按周、按天的（cost_of 是 None）、认不出的不要；哪一份都没有时是 None
+fn removed_cost(r: &Dict, salt_of: &dyn Fn(&str) -> Option<String>) -> Option<RemovedCost> {
     let tool = r.str("tool").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
     let whole = if r.has("mine") { r.dict("mine") } else { r.dict("cost") }.and_then(|c| removed_of(&c));
     let n = |d: &Dict| d.get("accounts").and_then(|v| v.as_int()).filter(|n| *n > 0).map_or(1, |n| n as usize);
@@ -693,7 +702,8 @@ fn removed_cost(r: &Dict) -> Option<RemovedCost> {
                 .take(COST_DEVICES)
                 .collect();
             let mine = p.dict("cost").and_then(|c| removed_of(&c));
-            (mine.is_some() || !others.is_empty()).then(|| RemovedEach { email, accounts: n(&p), mine, others })
+            let salt = p.str("hub").and_then(|h| salt_of(&h));
+            (mine.is_some() || !others.is_empty()).then(|| RemovedEach { email, salt, accounts: n(&p), mine, others })
         })
         .collect();
     if whole.is_none() && each.is_empty() {
@@ -723,7 +733,8 @@ const COST_REMOVED: usize = 6;
 /// 不在账号表里的账号放进一个配对的那一份（`cost.removed`，3.9.8 起，docs/dev/remote.md「手机上的账号」）：
 /// `[{"tool": 工具, "n": 几个账号, "aid": 账号摘要, "cost": cost_of 那样的（没有 devices、sync、missing）, "others": [...]}]`。
 /// 有这个 Team 的盐、这种工具认得出邮箱的不超过 COST_REMOVED 个时按账号分开：认得出邮箱的一个一项、带 `aid`（和账号的 aid 一样算：
-/// 手机照它去重——别的电脑列着这个账号、那一行的设备里有这台时，这台的这一份已经在那一行里了，不再加），记不出邮箱的并成一项；`cost` 只是
+/// 手机照它去重——别的电脑列着这个账号、那一行的设备里有这台时，这台的这一份已经在那一行里了，不再加；3.9.13 起经 Team 同步过的账号用
+/// 那个 Team 的盐算，和列着它的电脑经那个 Team 的配对给的一样，几个配对给的也一样），记不出邮箱的并成一项；`cost` 只是
 /// 这台电脑的那一份（这台没用过的没有：以前的手机不认没有 `cost` 的，不会多算），以前经 Team 同步过的账号另带别的设备的 `others`：
 /// `[{"k": 设备的编号, "name", "stale": true（很久没同步了才有）, "cost": 那台设备的那一份}]`（手机照账号摘要和设备去重：那台设备也配对着、
 /// 别的电脑列着这个账号而那一行里有它、几台电脑都放了它时只算一次；Brief 时不放：账号那几行也没带按设备的，去不了重）。
@@ -740,6 +751,7 @@ fn removed_doc(list: &[RemovedCost], salt: Option<&str>, fit: CostFit) -> List {
                     if let Some(c) = &p.mine {
                         e.set("cost", c[i].clone());
                     }
+                    let salt = p.salt.as_deref().unwrap_or(salt);
                     if let Some(aid) = p.email.as_deref().and_then(|x| presence_aid(salt, &r.tool, x).ok()) {
                         e.set("aid", aid);
                         if !matches!(fit, CostFit::Brief | CostFit::Off) && !p.others.is_empty() {
@@ -1592,7 +1604,8 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             if fit.cost == CostFit::Brief {
                 c.set("brief", true);
             }
-            // 「无法识别账号」、不在账号表里的账号：手机算进合计（3.9.8 起），太长时和账号的一样少放（Brief 时没有按模型的）
+            // 「无法识别账号」（3.9.13 起手机不算进合计，3.9.8～3.9.12 的算进了）、不在账号表里的账号（算进合计）：太长时和账号的一样少放
+            // （Brief 时没有按模型的）
             if let Some(o) = &m.orphan {
                 c.set("orphan", o[level(fit.cost)].clone());
             }
@@ -2874,6 +2887,42 @@ mod tests {
         let whole = removed(None, full(1));
         assert_eq!((whole.len(), whole[0].at("n").as_int(), whole[0].get("aid").is_none()), (1, Some(1), true));
         assert!(whole[0].get("others").is_none());
+    }
+
+    /// 经 Team 同步过的不在账号表里的账号（each[].hub）：账号摘要用那个 Team 的盐算，不管经哪个配对给手机（几个配对给的一样，和列着它的
+    /// 电脑经那个 Team 的配对给的也一样）；没经 Team 同步过的、认不出那个 Team 的（这台电脑不在里面了）照这个配对的盐
+    #[test]
+    fn removed_aid_by_team() {
+        let (home, other) = ("ab".repeat(16), "cd".repeat(16));
+        let tid = "0123456789abcdef0123456789abcdef";
+        let part = |email: &str, hub: Option<&str>| {
+            V::Dict(dict! { "email" => email, "accounts" => 1, "cost" => cost_fx(13, 1), "hub" => hub.map_or(V::None, V::from) })
+        };
+        let entry = V::Dict(dict! {
+            "tool" => "claude", "emails" => vec![V::from("a@example.com"), V::from("b@example.com")], "accounts" => 2,
+            "cost" => cost_fx(13, 1), "mine" => cost_fx(13, 1),
+            "each" => vec![part("a@example.com", Some(tid)), part("b@example.com", None)],
+        });
+        let snap = dict! { "cost_total" => dict! { "prices_date" => "2026-11-01", "removed" => vec![entry] } };
+        let accts = accts_of(&[acct(w(10.0, None), V::None)]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let aids = |meta: &CostMeta, salt: &str| -> Vec<String> {
+            let d = doc_for(&P, &refs, &Ctx { cost: Some(meta), ..cx(Some(salt)) }, full(1));
+            let l = d.dict("cost").unwrap().list("removed").unwrap().items();
+            l.iter().map(|x| x.as_dict().unwrap().str("aid").unwrap().to_string()).collect()
+        };
+        let meta = cost_meta_with(&snap, &|t| (t == tid).then(|| home.clone())).unwrap();
+        let (via_home, via_other) = (aids(&meta, &home), aids(&meta, &other));
+        assert_eq!(via_home[0], via_other[0], "经 Team 同步过的：哪个配对给的都一样");
+        assert_eq!(Some(via_home[0].clone()), far::aid_of(&home, "claude", "a(a@example.com)"), "和那个 Team 的配对里列着它的一样");
+        assert_eq!(
+            Some(via_other[1].clone()),
+            far::aid_of(&other, "claude", "b(b@example.com)"),
+            "没经 Team 同步过的：这个配对的盐"
+        );
+        assert_ne!(via_home[1], via_other[1]);
+        let lost = cost_meta_with(&snap, &|_| None).unwrap();
+        assert_eq!(Some(aids(&lost, &other)[0].clone()), far::aid_of(&other, "claude", "a(a@example.com)"), "认不出那个 Team");
     }
 
     /// 手机的「会话用量」每种工具各算各的（照给的先后，最后一条回复新的在前）：用得多的工具不把别的挤掉
