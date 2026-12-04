@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.11", title: "删掉的账号在别的设备上的用量也算进合计", points: [
+            .init(symbol: "person.crop.circle.badge.minus",
+                  text: "以前经 Team 同步过、后来删掉或收起来的账号，它在别的设备上的用量也算进合计，列在各组最后一行「不在列表里的账号」；以前只算这台 Mac 上的。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "cca 照样取别的设备传的这几个账号的用量，这台 Mac 的不再上传；别的设备都 14 周没用过就不再取。"),
+            .init(symbol: "desktopcomputer",
+                  text: "选一台设备看时，那台用过这些账号就列出这一行，金额是那台的；终端里的 cca cost 的合计也算上它们。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上等 App 更新后，折合金额页也这样算，同一台设备上的只算一次。"),
+        ]),
         ReleaseNote(version: "3.9.10", title: "邮箱助手复制了验证码，一定会说一声", points: [
             .init(symbol: "doc.on.clipboard",
                   text: "登录 ChatGPT、Gemini 账号时，邮箱助手把验证码放进剪贴板后，就算登录正好在这时结束，也会说完「验证码已复制到剪贴板」、弹完通知再停。"),
