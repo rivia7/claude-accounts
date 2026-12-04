@@ -101,13 +101,13 @@ private enum class Ear { Top, End }
  * 系统的状态栏和导航栏都收起来，只留终端和右上角的两个小按钮。整页总是深色（和 Mac App 里的终端一样）
  */
 @Composable
-fun TerminalScreen(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean) {
-    CcaTheme(Appearance.Dark) { TerminalPage(model, t, full, demo) }
+fun TerminalScreen(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean, covered: Boolean) {
+    CcaTheme(Appearance.Dark) { TerminalPage(model, t, full, demo, covered) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean) {
+private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean, covered: Boolean) {
     val ui by t.ui.collectAsState()
     val config = LocalConfiguration.current
     val tablet = config.isTablet
@@ -139,33 +139,7 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
                 }
             }
             if (problem == null) StatusBar(model, t, ui, closable = full)
-            Box(Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "终端：" + Texts.sessionTitle(ui.session) }) {
-                if (problem != null) {
-                    WebProblem(problem)
-                } else {
-                    key(t) {
-                        AndroidView(
-                            factory = { c -> TermView(c, t, tablet).also { v -> v.onSelect = select; view = v } },
-                            modifier = Modifier.fillMaxSize(),
-                            onRelease = { v ->
-                                v.dispose()
-                                if (view === v) view = null
-                            },
-                        )
-                    }
-                }
-                // 输入法正在拼的字（拼音、假名……）：提交了才发出去
-                val composing = view?.composing.orEmpty()
-                if (composing.isNotEmpty()) {
-                    Text(
-                        composing,
-                        color = Color.White,
-                        style = TextStyle(fontSize = 16.sp, textDecoration = TextDecoration.Underline),
-                        modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
-                            .background(Color(0xFF2C2C2E), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
+            TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), covered = covered, onSelect = select) { view = it }
             // 按键条：能打字、要了键盘、软键盘出来了（接着实体键盘时没有软键盘，按键条照样在下面）
             val hardKeys = config.keyboard != Configuration.KEYBOARD_NOKEYS && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
             val v = view
@@ -175,6 +149,67 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
     }
     if (confirmingEnd) EndSessionDialog(ui.session, onDismiss = { confirmingEnd = false }) { t.end() }
     selecting?.let { text -> SelectText(LocalContext.current, text) { selecting = null } }
+}
+
+/**
+ * 终端那一块：画终端的 TermView（画不了的说为什么）和输入法正在拼的字。整页的终端、平板分栏里的每一格都用它：autofocus 是一出来就接键盘
+ * （分栏里只有正在用的那一格），onFocus 是它拿到了焦点（分栏里算正在用的那一格），onView 是画面换了（关掉时是 null）
+ */
+@Composable
+internal fun TermSurface(
+    t: TerminalSession,
+    problem: String?,
+    modifier: Modifier,
+    autofocus: Boolean = true,
+    onFocus: (() -> Unit)? = null,
+    covered: Boolean = false,
+    onSelect: () -> Unit,
+    onView: (TermView?) -> Unit,
+) {
+    val tablet = LocalConfiguration.current.isTablet
+    var view by remember(t) { mutableStateOf<TermView?>(null) }
+    Box(modifier.semantics { contentDescription = "终端：" + Texts.sessionTitle(t.session) }) {
+        if (problem != null) {
+            WebProblem(problem)
+        } else {
+            key(t) {
+                AndroidView(
+                    factory = { c ->
+                        TermView(c, t, tablet, autofocus).also { v ->
+                            v.onSelect = onSelect
+                            v.onFocus = onFocus
+                            view = v
+                            onView(v)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { v ->
+                        v.onFocus = onFocus
+                        v.current = autofocus
+                        v.covered = covered
+                    },
+                    onRelease = { v ->
+                        v.dispose()
+                        if (view === v) {
+                            view = null
+                            onView(null)
+                        }
+                    },
+                )
+            }
+        }
+        // 输入法正在拼的字（拼音、假名……）：提交了才发出去
+        val composing = view?.composing.orEmpty()
+        if (composing.isNotEmpty()) {
+            Text(
+                composing,
+                color = Color.White,
+                style = TextStyle(fontSize = 16.sp, textDecoration = TextDecoration.Underline),
+                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+                    .background(Color(0xFF2C2C2E), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+    }
 }
 
 /** 顶上那一栏（不全屏时）：返回、哪个会话（状态点、只看的眼睛）、在哪台电脑；收起键盘、结束会话、终端的菜单 */
@@ -214,7 +249,7 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
             if (t.canEnd && ui.isOpen && !ui.ending) {
                 IconButton(onClick = onEnd, modifier = Modifier.semantics { contentDescription = "结束会话" }) { GlyphIcon(Glyph.Stop) }
             }
-            TerminalMenu(model, t, ui, view, onSelect)
+            TerminalMenu(model, t, ui, view, fullShown = false, onSelect = onSelect)
         },
         windowInsets = WindowInsets(0, 0, 0, 0),
         colors = TopAppBarDefaults.topAppBarColors(
@@ -228,11 +263,12 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
 }
 
 /**
- * 终端的菜单（右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、全屏显示、
- * 选择文字（Android 才有的：屏幕上的字放进一个能选的框里）、换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」）
+ * 终端的菜单（整页终端的右上角；平板分栏里每一格的右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；
+ * 只看的、没接着的没有）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、选择文字（Android 才有的：屏幕上的字放进一个能选的框里）、
+ * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）
  */
 @Composable
-private fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view: TermView?, onSelect: () -> Unit) {
+internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view: TermView?, fullShown: Boolean, onSelect: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     var keys by remember { mutableStateOf(false) }
     BackHandler(open) { if (keys) keys = false else open = false }
@@ -252,9 +288,9 @@ private fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view: 
                 }
             } else {
                 if (!t.readOnly && ui.isOpen && view != null) MenuRow("快捷键", Glyph.Command, more = true) { keys = true }
-                MenuRow("全屏显示", Glyph.Expand) {
+                MenuRow(if (fullShown) "退出全屏" else "全屏显示", if (fullShown) Glyph.Contract else Glyph.Expand) {
                     open = false
-                    model.setTerminalFullScreen(true)
+                    model.toggleTerminalFullScreen()
                 }
                 if (view != null) {
                     MenuRow("选择文字", Glyph.Copy) {
@@ -303,7 +339,7 @@ internal fun MenuRow(text: String, glyph: Glyph, sub: String? = null, more: Bool
  * 回到前台以后的几秒里正在重新接上时也没有（TermUi.quietlyReconnecting）。closable：全屏时（菜单收起来了）断了、结束了的另有「关闭」
  */
 @Composable
-private fun StatusBar(model: AppModel, t: TerminalSession, ui: TermUi, closable: Boolean) {
+internal fun StatusBar(model: AppModel, t: TerminalSession, ui: TermUi, closable: Boolean) {
     val text = Texts.linkState(ui.state) ?: return
     if (ui.quietlyReconnecting) return
     val closed = ui.state as? Attachment.State.Closed
@@ -412,7 +448,7 @@ private fun WebProblem(text: String) {
  * 或者全部复制
  */
 @Composable
-private fun SelectText(ctx: Context, text: String, done: () -> Unit) {
+internal fun SelectText(ctx: Context, text: String, done: () -> Unit) {
     AlertDialog(
         onDismissRequest = done,
         title = { Text("选择文字") },

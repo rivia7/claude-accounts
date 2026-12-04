@@ -624,8 +624,7 @@ class Pusher(
         const val NOTE_HOLD_MS = 10_000L
         const val NET_HOLD_MS = 10_000L
 
-        /** 开着的终端：服务器（url）→ 会话编号 */
-        fun openOf(s: AppState): Map<String, List<String>> =
-            s.terminal?.let { t -> mapOf(t.peer.server.url to listOf(t.session.sid)) } ?: emptyMap()
+        /** 开着的终端（平板分栏里是那几格）：服务器（url）→ 会话编号 */
+        fun openOf(s: AppState): Map<String, List<String>> = s.terminals.groupBy({ it.peer.server.url }, { it.session.sid })
     }
 }

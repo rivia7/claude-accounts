@@ -16,7 +16,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A6 | 账号的几页：总览、用量统计、折合金额、共享与同步 | 做完了（2026-12-03）：底下五个标签（总览、用量统计、折合金额、远程会话、共享与同步），账号页、会话用量从里面推进去，样子、口径、说法照 iPhone（「账号的几页」）。`bash android/box.sh test` 单元测试 76 个（`:kit` 12、App 64：多了 `AccountPagesTest`、`CostChartTest`）、截图 50 张（多了账号的几页：两台模拟器各五张，api37 另有往下滚的、别的筛选和别的账号的 14 张、深色的 3 张）；`bash android/box.sh e2e` 18 个都过。截图里看出来、一起修了的：用量统计、折合金额、共享与同步多了 iPhone 上没有的演示模式提示条（去掉了）；折合金额页账号下面各台设备那一行，名字被挤成「st…」（名字和中间的空白平分剩下的宽）。审查里看出来、一起修了的：工位显示器里滚动的代码按 Float 算，一分多钟才动一下（照 iPhone 改用 Double）；动起来时整个工位每一帧都重组；转场时又点一下同一个账号会推进去两份；读屏少了柱状图、按套餐筛选的名字。账号页上的操作（A7）、总览上说通知的那一句（A8）、新手的提示卡（A11）往后放 |
 | A7 | 远程启动、远程管理 | 做完了（2026-12-03）：新建会话（挑模板、账号，开场白；在 App 这里等回话，起来了打开新会话的终端）、会话列表上结束会话（长按不动松手的菜单、左滑露出的「结束」）、远程管理（电脑名字右边的「⋯」，账号页的改别名、恢复默认别名、刷新用量、重置额度、时区跟出口，折合金额的「刷新」，调整账号的顺序），样子、口径、说法照 iPhone（「远程启动、远程管理」）。`bash android/box.sh test` 单元测试 90 个（`:kit` 12、App 78：多了 `LaunchManageTest`）、截图 66 张（多了 api37 上远程启动、远程管理的 16 张）；`bash android/box.sh e2e` 18 个都过。审查里看出来、一起修了的：长按不动松手的「不动」按挪过的路程算，按久了指尖抖一抖菜单就不弹（改成离按下的地方最远多远）；左滑缩回去的动画没停又拖，和手指抢；改别名的对话框可能在输入框装上以前要焦点；「刷新用量」「重置额度…」的读屏说明可能被盖掉、时区跟出口的开关没说点了做什么；拖动排序、带图标的提示、「结束这个会话？」各写了两份（合成 `DragOrder`、`IconNote`、`EndSessionDialog`）。iPad 的那几样菜单（A9）、main 上 3.9.5 的贴图片、给会话起别名、模板另设模型（合进 main 以后）往后放 |
 | A8 | 推送的客户端：前台服务一直连着每台配对的 Team 服务器 | 做完了（2026-12-03）：会话里的通知弹成系统的通知（接着的会话推来的、会话里的程序写的 OSC 777 / 9、直推收到的，同一条只弹一次），点了回到那个会话、额度的打开那个账号；直推的登记照 iPhone 的规矩，前台服务连着每台服务器、闹钟叫醒说 PING、断了越等越久地重连，开机、更新以后接着连；终端在后台待 30 秒就断开、回到前台重新接上；设置里「通知」那一节、总览最下面那一句（「推送」）。`bash android/box.sh test` 单元测试 106 个（`:kit` 12、App 94：多了 `PushTest` 16 个，钟和定时器拨着走）、截图 68 张（多了设置里「通知」那一节、拉下来的通知栏）；`bash android/box.sh e2e` 19 个都过（多了静态的 `same_sounds`；`in_the_emulator` 多了直推：后台、深度待机时弹通知，点它回到会话，两条路来的只弹一次，更新以后接着收，取消配对后前台服务停了）。端到端里看出来、一起修了的：点通知带的 `account` 撞上调试版 TestDriver 认的键，点了以后它停了在跑的那一项（点通知带的键都加上包名）；模拟器默认没开深度待机（`force-idle` 只说没开）。审查里看出来、一起修了的：设置里「推送」那一行要等连完服务器才跟着通知的开关变（读到就先说）；重连、闹钟叫醒的测试用了真的时间、等回音的那一条测不出来（换成拨着走的钟，补上退避、待机时补连、旧连接再来的事件、取消配对、演示模式）；换了声音没有东西逼着换渠道的编号（编号带上采样的指纹，`same_sounds` 查）。Team 的服务器还没升到级别 4，真机没试过（「推送」的「没验证的」） |
-| A9 | 平板的排法、键盘快捷键 | |
+| A9 | 平板的排法、键盘快捷键 | 做完了（2026-12-04）：宽的时候（平板、宽 720dp 以上）五个标签换成左边一竖排，「远程会话」分两栏：左边会话列表、右边一格一个终端（照 iPad 的 `TerminalDeck` 摆，最多一个、两个、四个），全屏时几格铺满；接着键盘时的快捷键照 iPad 的 `.commands`，⌘ 换成 Ctrl+Alt（Android 把带 Meta 的组合键留给系统，App 收不到）（「平板、键盘快捷键」）。`bash android/box.sh test` 单元测试 116 个（`:kit` 12、App 104：多了 `DeckTest` 8 个、`KeyCommandTest` 2 个）、截图 76 张（多了平板模拟器上的 8 张：横着竖着的分栏、全屏、账号页，按一遍快捷键对着 App 说的看）；`bash android/box.sh e2e` 19 个都过。审查里看出来、一起修了的：平板全屏时状态栏、导航栏的图标还照浅色主题；盖着新建会话、配对、调整顺序那一整页时实体键盘打的字还进下面的终端（`TermView.covered`）；换到只看的那一格时软键盘还弹着；手机上整页的终端盖着设置时「全屏显示」的快捷键用不了。真的平板、接实体键盘的真机没试过；帮助的那三项跟新手引导（A11），main 上的贴图片、起别名、iPad 分栏两格对调（合进 main 以后）往后放 |
 | A10 | 小组件 | |
 | A11 | 新手引导、演示模式、「更新了什么」 | |
 | A12 | 切到后台再回来这些；和 iPhone 逐项对照，然后加进「几端一起做」 | |
@@ -59,7 +59,7 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 命令（`bash android/box.sh 命令`，用法也写在脚本开头）：
 - `test`：build，再 shots
 - `build [任务…]`：把 `android/` 和 `cca`（App 的版本号取它的 `VERSION`）打包送过去、编；默认 `:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug`（`TASKS`，`deps` 也照它），说单元测试过了几个。没编过时打出 Kotlin 的报错和日志的最后几十行
-- `shots [api37|api26…]`：开模拟器、装上调试版，先让 App 把密钥库自己试一遍（不过就停），再截图，拿回 `android/build/shots/`（下面「测试」）。状态栏是演示模式（9:41、信号电量满），动画关掉，相机的权限先给了
+- `shots [api37|api26|tablet…]`：开模拟器、装上调试版，先让 App 把密钥库自己试一遍（不过就停），再截图，拿回 `android/build/shots/`（下面「测试」）。状态栏是演示模式（9:41、信号电量满），动画关掉，相机的权限先给了
 - `e2e`：端到端（下面「测试」）：这台 Mac 上交叉编好辅助程序、测试程序，连同源码送过去，那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的临时容器里跑 suite 的 `android_kit`，结果、日志、截图拿回 `android/build/e2e/`
 - `release [--check]`：发布用的安装包：编、单元测试、签（钥匙从这台 Mac 经 ssh 送进不联网的临时容器的内存盘）、验、在模拟器里开一次，签好的拿回 `android/build/release/cca-android.apk`（下面「签名和发布」）；release.sh 在后台跑它
 - `gradle 参数…`：跑一次 gradle（看依赖树、单跑一个任务）
@@ -74,7 +74,7 @@ Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着
 | `/srv/cca-android/` | `box.sh`（每次送过去的那一份）、`in/`（这次送来的源码）、`src/`（编的地方：照 `in/` 同步，编出来的留着下次用）、`out/`（拿回 Mac 的）、`logs/` |
 | 镜像 `cca-android:<摘要>` | `android/docker/Dockerfile`：JDK 21、Android SDK、模拟器和两个系统镜像、Gradle，8 GB 多 |
 | 卷 `cca-android-gradle` | Gradle 的缓存（下载的依赖、编译的缓存） |
-| 卷 `cca-android-avd` | 模拟器的设备 api37、api26；调试版签名的钥匙（`ANDROID_USER_HOME`：每次编都用这一把，`adb install -r` 才装得上） |
+| 卷 `cca-android-avd` | 模拟器的设备 api37、api26、tablet；调试版签名的钥匙（`ANDROID_USER_HOME`：每次编都用这一把，`adb install -r` 才装得上） |
 | 容器 `cca-android-emu` | 截图、端到端时开的模拟器，用完就关 |
 
 编的时候每次一个临时容器（`--rm`，最多 32 个核、32 GB），不留 Gradle 的守护进程，热的时候编一次二十几秒。
@@ -144,14 +144,15 @@ android/
 - `model/`：`AppModel.kt`（整个 App 一份，放在 `CcaApp` 里，进程活着就在：状态是一个 `StateFlow<AppState>`，界面只读它、只调它的方法；配对的几步、15 秒查一次、会话的先后都在这里）、
   `Backend.kt`（真的经 `:kit` 的 `RemoteClient`，演示的不联网）、`Demo.kt`（演示的数据，和 iPhone 的 `Demo.swift` 一样）、`Store.kt` 和 `Keystore.kt`（下面「存的东西、权限」）、`Terminal.kt`（接着的终端，下面「终端」）
 - `ui/`：一页一个文件（`Welcome.kt` ↔ `RootView.swift` 的 `WelcomeView`、`Sessions.kt`、`Pair.kt`、`Settings.kt`，账号的几页见下面「账号的几页」，终端那几个见下面「终端」）；`Root.kt`（Navigation Compose：
-  底下五个标签的那一页 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走；终端也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来）；
+  底下五个标签的那一页 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走；终端在手机上也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来，平板分栏时在「远程会话」右边：「平板、键盘快捷键」）；
   `Texts.kt`（界面上的字，照 `Texts.swift`）；`Design.kt`（颜色、字号、几样小部件：照 iPhone 的样子，不用 Material 默认的）；`Glyphs.kt`（自己画的十几个图标，不带 Material Icons 那个大包）；
   `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
   （账号的几页：`--es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
   远程启动、远程管理：`--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
-  说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样），
+  说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
+  `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`），
   说的话打到 logcat（标签 `cca-test`，先说 `run 记号`：读的只认那一句往后的，不靠 `logcat -c`，它时不时清不掉）；`src/release` 的那一份什么都不做
 
 和 iPhone 不一样的、往后放的：
@@ -173,7 +174,7 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
 - 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
-- 往后放的：新手的提示卡（A11）、小组件（A10）、平板的排法（A9）。账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
+- 往后放的：新手的提示卡（A11）、小组件（A10）。平板上的样子见下面「平板、键盘快捷键」；账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
 
 ### 远程启动、远程管理
 A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账号页上的那几个按钮做，样子、口径、说法照它（iPhone 照 Mac App）。请电脑做的都经那台电脑的启动器
@@ -194,7 +195,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
   远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
 - 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；
-  账号页上的会话和 iPhone 一样不滑。iPad 分栏里终端那几样菜单跟 A9 一起做。main 上 3.9.5 新加的贴图片、给会话起别名、模板另设模型 / 思考强度 / 快速模式这个分支上还没有，合进 main 以后补
+  账号页上的会话和 iPhone 一样不滑。平板分栏里显示着的那一行的菜单见下面「平板、键盘快捷键」。main 上 3.9.5 新加的贴图片、给会话起别名、模板另设模型 / 思考强度 / 快速模式这个分支上还没有，合进 main 以后补
 
 ### 终端
 照 iPhone 的终端页（`Views/TerminalScreen.swift`、`Terminal/`）做：画面是 WebView 里的 xterm.js，输入、按键条、手势、缩放是原生的。
@@ -207,7 +208,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   点了链接也不在 WebView 里开。和页面经 WebMessagePort 一来一回，一条消息头一个字说是哪一种（说明在 TermView.kt 开头）。WebView 不拿焦点、不弹它自己的输入法：
   - 输入：`onCreateInputConnection` 接输入法（照 Termux：编辑框里只放正在拼的字，提交了整段发出去；正在拼的字浮在终端上面）；粘贴、多行的字照括号粘贴（xterm.js 的 `paste`）
   - 实体键盘（`TermInput.kt`）：`:kit` 的 `KeyEncoder` 编，kit 没有的 F1～F12、Insert、Delete、PageUp、PageDown 照 SwiftTerm 的 `KittyKeyboardEncoder`（带修饰键的、
-    kitty 键盘协议的写法都照它）。和 iPhone 一样：⇧⏎ 在传统的写法里是换行，Meta 加 . 是 Esc；和 Ctrl（会话要消除歧义时还有 Alt）一起按的报不带 Shift 的字、Shift 另算
+    kitty 键盘协议的写法都照它）。和 iPhone 一样：⇧⏎ 在传统的写法里是换行，Meta 加 . 是 Esc（Android 把带 Meta 的组合键留给系统，多半到不了 App：「平板、键盘快捷键」）；和 Ctrl（会话要消除歧义时还有 Alt）一起按的报不带 Shift 的字、Shift 另算
     （Ctrl+Shift+A 是 CSI 97;6u）；PageUp、PageDown 不带修饰键、程序没开 DECCKM 时翻这台手机上的回滚（备用屏上没有回滚，发给程序）。系统的输入框会做、终端要自己做的：
     右边的 Alt 在有 AltGr 的键盘布局里打字（德文键盘的 AltGr+Q 是 @；取不到字的、美式键盘的才算 Alt），死键（´ ^ ¨）记着、和下一个字合成（`DeadKeys`，合不成的先打出这个符号）
   - kitty 键盘协议：xterm.js 不认，`term.js` 照 SwiftTerm 记着标志（主屏、备用屏各一份、各一个栈，最多 16 层）、回答查询，App 照标志编键；
@@ -236,8 +237,33 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 「选择文字」（菜单里、长按）：手势都归 App，xterm.js 在 WebView 里选不了字，换成一页能选的屏幕上的字（折过来的行接回去）和「全部复制」；按键条只在软键盘出来、
   接着实体键盘时有；正在拼的字浮在终端上面
 - 会话里的通知（`NOTIFY` 帧、会话里的程序自己写的 OSC 777 / 9）和在后台待久了断开再接上见下面「推送」
-- 往后放：被系统关掉以后再打开、接回正看着的终端 A12；平板的分栏（iPad 的 `TerminalDeck`）、键盘快捷键 A9；
-  贴图片、给会话起别名（main 上 dae911aa 的）合进来以后补
+- 往后放：被系统关掉以后再打开、接回正看着的终端 A12；贴图片、给会话起别名（main 上 dae911aa 的）合进来以后补。平板的分栏、键盘快捷键见下面「平板、键盘快捷键」
+
+### 平板、键盘快捷键
+A9：照 iPad（ios.md「App」的 `TerminalDeck.swift`、`CcaApp.swift` 的 `.commands`），成对修改见 `.claude/rules/android-app.md`。
+- 宽的时候（`Design.kt` 的 `Configuration.isWide`：平板（最短的一边 600dp 以上）、现在的宽 720dp 以上；iPad 是 `horizontalSizeClass` 为 regular，分屏分窄了照手机的样子）：底下的五个标签换成左边一竖排
+  （`Root.kt` 的 `TabRail`，Material 的 `NavigationRail`）。`MainActivity` 开的时候、转屏、改窗口大小时（`onConfigurationChanged`，不重建）告诉 `AppModel.setWide`
+- 「远程会话」分两栏（`ui/TerminalDeck.kt` ↔ `Views/TerminalDeck.swift`）：`SessionsSplit` 左边是会话列表（整页宽的 32%，320～400dp；左上角的按钮收起来、再打开），右边 `TerminalDeck` 一格一个终端，`DeckLayout` 照 iPad 摆
+  （一个整块，两个左右并排、竖着窄长时上下，三个左一右二、竖着时上二下一，四个二乘二；格子之间、四周 8dp）；顶上一栏右边选最多几格（一个、两个、四个，记在设置里 `deckCells`，默认两个）和「全屏显示」。
+  每一格（`TerminalPane`）上面一行是状态点、名字、在哪台电脑，右边结束会话（远程启动的、能操作时）和菜单（和整页的终端同一个 `TerminalMenu`）；正在用的那一格四周一圈强调色、标题栏亮一点，
+  点它的标题栏或者里面就在它里面打字（只有它一出来就接键盘：`TermSurface` 的 `autofocus`；哪一格拿到焦点经 `TermView.onFocus` 告诉 `AppModel.focus`；换到只看的那一格时软键盘收起来）；
+  按键条在几格下面，跟着正在用的那一格。盖着配对、新建会话、调整顺序那一整页时（`AppState.overlaid`）终端不收按键、输入法的字（实体键盘打的不进被盖住的会话），键盘收起来，
+  拿掉以后原来接着键盘的那一格接回去（`TermView.covered`；手机上整页的终端也是）
+- 接着的就是显示着的那几格（`AppState.terminals`，正在用的是 `terminal`；`AppModel` 的 `present`、`show`、`focus`、`cycleTerminals`、`detach` 照 iPad 的同名几个，`setDeckCells` 是 iPad 的 `fitDeck`）：
+  点一个会话接入，没满接在后面，满了换掉正在用的那一格；显示着它的、同一种接法换过去，换一种接法原地换上；显示着的那一行写「已接入」，长按的菜单是「切换到它的终端」「改成只看 / 可以操作（重新接入）」「断开」；
+  断开正在用的那一格换成剩下的头一格；格数改少了留下前面的和正在用的那一格；换到别的标签页都断开（iPad 一样），从别的页接入的（账号页上的会话、点了通知）回到「远程会话」放进右边。
+  变宽时开着的终端放进分栏（换到「远程会话」）；变窄时在「远程会话」页的只留正在用的那一格、别的断开。分栏时没有「返回」离开终端；列表一直在旁边，看着终端也照样 15 秒查一次
+- 全屏（顶上一栏的「全屏显示」、每一格的菜单、Ctrl+Alt+Enter）：会话列表、左边那一竖排、顶上一栏收起来，几格照样摆、铺满、四周是终端的黑底；右上角那一格（`DeckLayout.topTrailing`）的标题栏最右边是「退出全屏」，
+  返回键也退出全屏；每一格叫会话照自己的大小排（`syncFill`）；状态栏、导航栏的图标是浅色的（黑底）
+- 接着键盘时的快捷键（`model/KeyCommand.kt` ↔ iPad 的 `.commands`，名字、什么时候灰着照它）：iPad 的 ⌘ 在这边是 Ctrl+Alt。Android 把带 Meta（Mac 键盘的 ⌘、PC 键盘的 Windows 键）的组合键
+  留给系统，普通的 App 收不到（`PhoneWindowManager` 的「Reserve all the META modifier combos」，要系统才有的权限才放行；模拟器里按过，一个都没到）；Ctrl 加一个键在终端里另有用处
+  （Ctrl+R 是 shell 往回搜），Ctrl+Alt 和 Android 上的终端 Termux 一样。Ctrl+Alt+, 设置…、Ctrl+Alt+R 刷新、Ctrl+Alt+Shift+] / Ctrl+Alt+Shift+[ 下一个 / 上一个远程会话（分栏里两格以上时）、
+  Ctrl+Alt+Enter 全屏显示远程会话 / 退出全屏显示、Ctrl+Alt+1～5 五个标签页（在设置里时先回到底下那几页）。
+  `MainActivity.dispatchKeyEvent` 在终端以前先看，用得了的吞掉（按住的重复、松开的也吞），别的照旧给终端；系统列快捷键的那一页（Meta+/）里有这几项（`onProvideKeyboardShortcuts`）
+- 和 iPad 不一样的：快捷键是 Ctrl+Alt 加一个键（上面）；五个标签在左边一竖排（iPad 是顶上那一排、能放进侧栏）；全屏时状态栏、导航栏也收起来（和手机的全屏一样，从边上划一下暂时出来；iPad 不收是因为收了顶上让出的反而更高）；
+  盖在上面的页（配对、新建会话、调整顺序，手机上还有整页的终端）开着时「设置…」用不了（iPad 的设置是再盖一层）；没有「外观」（Android 列的只有带键的，在设置里改）；
+  「新手教程」「更新说明」「重新显示提示卡片」跟新手引导一起做（A11）；设置是推进导航的一页（手机上也是；iPad 是再盖一层），在设置里时分栏的几格照样接着，
+  回来时重新画（宿主重放屏幕；捏合的大小、滚到的地方从头来）
 
 ### 推送
 A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服务（「定下来的」），App 在前台服务里自己连着每台配对的 Team 服务器收（直推，push.md「直推」），
@@ -320,7 +346,7 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   通知被关掉了拿掉登记，票据不对、没有直推的登记时重新登记再连，不认这台手机了不等着重连，收到的解开（刚配的再读一次通知密钥）、弹出来、回执（弹过的、解不开的也回执），
   配对变了重新登记、取消了的不再连着、都取消了停前台服务，跟着 App 的状态（演示模式里的不算）；钟和定时器拨着走（`VirtualTime`）：闹钟叫醒时说 PING、听到回音才放开唤醒锁、
   没回音最多醒 25 秒，断了等 1、2、4……300 秒再连、连上了从头算，睡着时定时器不走、闹钟叫醒时到点的马上连，网络换了马上说一声、等着重连的马上连，
-  停了的、换下来的那一条再来的事件不算数；终端在后台断开、回到前台照原来的大小重新接上；设置里那几句）），
+  停了的、换下来的那一条再来的事件不算数；终端在后台断开、回到前台照原来的大小重新接上；设置里那几句）），平板的 `DeckTest`（几格怎么放、换、断开，换页、变宽变窄、全屏，记着几格，`DeckLayout` 的位置和 iPad 一样）、`KeyCommandTest`（哪个键是哪一项、什么时候用得了），
   再开 api37、api26 两台模拟器：先让 App 把真的密钥库试一遍（TestDriver 的 `--es selftest store`：封了能开、换了实例还能开、对调的开不了、重开以后身份不变，不过就停），再截演示的数据的每一页
   （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步）；api37 另有深色的六张、
   系统画的启动器图标、有新版本时的两张（会话列表上面的提示、设置的「关于」，TestDriver 的 `--es update 版本`）、设置里「通知」那一节、拉下来的通知栏（演示的一条，
@@ -331,7 +357,9 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   `--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十张：它的终端那张是画不了终端的那一句说明，见「终端」），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
-  `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
+  `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）；再开平板（`tablet`：Pixel Tablet 的屏幕、Android 17）：
+  横着的会话列表、分栏两格、全屏、总览、账号页，竖着的分栏（上下两格）、总览，按一遍快捷键（`keys_check`：`input keycombination` 按 Ctrl+Alt 加一个键，App 说按了哪一项（`key 名字`），
+  之后在哪一页、全不全屏、正在用哪一格（`--ez watch true`）一样一样对，用不了的那一项 App 不该说）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
   那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 8 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
   结束会话、远程启动、远程管理、推送、账号的状态（Android 的另查新版本的那一项 `android`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；

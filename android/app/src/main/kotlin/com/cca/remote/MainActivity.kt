@@ -3,9 +3,14 @@ package com.cca.remote
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
+import android.view.Menu
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -21,12 +26,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.cca.remote.model.Appearance
+import com.cca.remote.model.KeyCommand
 import com.cca.remote.ui.CcaTheme
 import com.cca.remote.ui.Root
+import com.cca.remote.ui.Routes
+import com.cca.remote.ui.isWide
 
 /**
  * 只有这一个 Activity：界面都在 Compose 里（ui/Root.kt）。经链接（cca-remote://pair?…）打开时交给 AppModel.open：先问一句再配；
- * 点了通知（SystemNotes）回到那个会话的终端。singleTask：已经开着时再点链接、通知，送到这一个（onNewIntent），不另开一个
+ * 点了通知（SystemNotes）回到那个会话的终端。singleTask：已经开着时再点链接、通知，送到这一个（onNewIntent），不另开一个。
+ * 转屏、改窗口大小不重建（清单的 configChanges）：照窗口设平板分栏（AppState.wide）。接着键盘时的快捷键（KeyCommand）在这里先看
  */
 class MainActivity : ComponentActivity() {
     private val app get() = application as CcaApp
@@ -35,14 +44,23 @@ class MainActivity : ComponentActivity() {
     /** Android 13 起发通知要先问：有配对过的电脑（不在演示模式）、还没问过时问一次（iPhone 的 askIfNeeded），答了以后对一遍登记 */
     private val askNotes = registerForActivityResult(ActivityResultContracts.RequestPermission()) { app.pusher.sync() }
 
-    /** 调试版的 TestDriver 要打开的那一页（设置、开源许可）；发布版总是 null */
-    private var testRoute by mutableStateOf<String?>(null)
+    /** 要打开的那一页（快捷键：设置、换页时回到底下那几页；调试版的 TestDriver：设置、开源许可）：Root 打开了置回 null */
+    private var routeAsk by mutableStateOf<String?>(null)
+
+    /** 现在在哪一页（Root 说的）：快捷键照它看能不能用；全屏显示终端只在底下那几页 */
+    private var route by mutableStateOf(Routes.HOME)
+
+    /** 吞掉了按下去的这个键（快捷键）：它按住连发的、抬起来的那一下也吞掉，不交给终端、系统 */
+    private var swallowed: Int? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 内容画到状态栏、导航栏底下（Android 15 起不由 App 选），各页自己让开
         enableEdgeToEdge()
-        // 转屏、换深色时重建的，从「最近任务」里重开的（系统带着上一次的 intent），都不再处理同一个 intent（不然又弹一次配对）
+        // 平板上够宽的分栏：先照现在的窗口设好，头一帧就是对的
+        model.setWide(resources.configuration.isWide)
+        // 系统重建的（换了语言这些；转屏、改窗口大小、换深色不重建），从「最近任务」里重开的（系统带着上一次的 intent），都不再处理
+        // 同一个 intent（不然又弹一次配对）
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
         setContent {
             val state by model.state.collectAsState()
@@ -52,8 +70,11 @@ class MainActivity : ComponentActivity() {
                 Appearance.Light -> false
                 Appearance.Dark -> true
             }
-            // 状态栏、导航栏上的图标照 App 的深浅色（设置里选了和系统不一样的也对）；终端那一页总是深色
-            val term = state.terminal != null
+            // 全屏显示终端（平板分栏时也是：和 iPad 不一样，iPad 留着状态栏）：状态栏、导航栏收起来（从边上划一下暂时出来）。
+            // 平板在设置、开源许可那一页时不算（分栏在底下那几页里）；手机上整页的终端盖在最上面，盖着设置时也算
+            val full = state.terminalFullScreenShown && (route == Routes.HOME || !state.wide)
+            // 状态栏、导航栏上的图标照 App 的深浅色（设置里选了和系统不一样的也对）；手机上终端那一页、全屏的分栏（黑底）总是深色
+            val term = full || (!state.wide && state.terminal != null)
             LaunchedEffect(dark, term) {
                 val bars = dark || term
                 enableEdgeToEdge(
@@ -61,8 +82,6 @@ class MainActivity : ComponentActivity() {
                     navigationBarStyle = SystemBarStyle.auto(LIGHT_SCRIM, DARK_SCRIM) { bars },
                 )
             }
-            // 全屏显示终端：状态栏、导航栏收起来（从边上划一下暂时出来）
-            val full = term && state.terminalFullScreen
             LaunchedEffect(full) {
                 val bars = WindowCompat.getInsetsController(window, window.decorView)
                 if (full) {
@@ -75,7 +94,7 @@ class MainActivity : ComponentActivity() {
             val paired = !state.demo && state.peers.isNotEmpty()
             LaunchedEffect(paired) { if (paired) askIfNeeded() }
             CcaTheme(state.appearance) {
-                Root(model, app.pusher, state, testRoute) { testRoute = null }
+                Root(model, app.pusher, state, routeAsk, routeTaken = { routeAsk = null }, onRoute = { route = it })
             }
         }
     }
@@ -83,6 +102,57 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        model.setWide(newConfig.isWide)
+    }
+
+    /**
+     * 接着键盘时的快捷键（KeyCommand）：在终端、别的控件之前先看，用得了的做掉、吞掉（连同按住连发的、抬起来的那一下）；用不了的照常往下交
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val held = swallowed
+        if (held != null && event.keyCode == held) {
+            if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) {
+                if (event.action == KeyEvent.ACTION_UP) swallowed = null
+                return true
+            }
+            swallowed = null
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val c = KeyCommand.of(event.keyCode, event.isMetaPressed, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed)
+            if (c != null && c.enabled(model.state.value, route == Routes.HOME)) {
+                swallowed = event.keyCode
+                command(c)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** 做一个快捷键：设置推进导航里；换页时在设置那一页的先回到底下那几页 */
+    private fun command(c: KeyCommand) {
+        TestDriver.keyCommand(c)
+        when {
+            c == KeyCommand.Settings -> routeAsk = Routes.SETTINGS
+            c.tab != null -> {
+                if (route != Routes.HOME) routeAsk = Routes.HOME
+                model.run(c)
+            }
+            else -> model.run(c)
+        }
+    }
+
+    /** 系统的快捷键列表（Meta+/）里列上这几个：现在用不了的也列（那里看不出哪几个是灰的） */
+    override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>?, menu: Menu?, deviceId: Int) {
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
+        val s = model.state.value
+        val items = KeyCommand.entries.map { c ->
+            KeyboardShortcutInfo(c.title(s), c.keyCode, KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or (if (c.shift) KeyEvent.META_SHIFT_ON else 0))
+        }
+        data?.add(KeyboardShortcutGroup(getString(R.string.app_name), items))
     }
 
     override fun onStart() {
@@ -101,7 +171,7 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { model.open(it) }
         if (intent.action == SystemNotes.ACTION) noteTapped(intent)
-        TestDriver.handle(this, intent, model)?.let { testRoute = it }
+        TestDriver.handle(this, intent, model)?.let { routeAsk = it }
     }
 
     /** 点了通知：暗号对得上才认（别的 App 冒充不了），回到那个会话的终端；额度的通知打开那个账号的那一页 */

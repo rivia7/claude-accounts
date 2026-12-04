@@ -158,6 +158,14 @@ class TerminalSession(
     /** 显示着它的画面（ui/TermView）：菜单里的「快捷键」、TestDriver 经它按键 */
     var surface: Any? = null
 
+    /** 画面接键盘（TermView 设）：平板分栏里换成正在用的那一格、列表里点了已经显示着的那一个时（AppModel.show）；只看的只拿焦点 */
+    var keyboard: (() -> Unit)? = null
+
+    /** 显示着它的画面接键盘 */
+    fun showKeyboard() {
+        keyboard?.invoke()
+    }
+
     /** 接上过（断了又接上时先把终端复位；换了一个画面时要宿主重放一遍） */
     var everOpen = false
         private set

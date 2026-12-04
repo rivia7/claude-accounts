@@ -54,6 +54,9 @@ enum class Glyph {
     // 远程启动、远程管理（arrow.clockwise、arrow.counterclockwise、arrow.up.arrow.down、arrow.uturn.backward、play.circle、pause.circle、
     // eye.slash、equal.circle、plus.circle、pencil）
     Refresh, ResetArrow, Reorder, Undo, Play, Pause, EyeSlash, Equal, Plus, Pencil,
+
+    // 平板的分栏（rectangle、rectangle.split.2x1、sidebar.left、arrow.right.circle：切换到它的终端）
+    Rect, Split, Sidebar, ArrowCircle,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -559,6 +562,21 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             drawPath(poly(3.8f, 19.3f, 4.6f, 16.2f, 7.6f, 17.1f), c, style = line)
             drawPath(poly(12f, 8f, 12f, 12.8f), c, style = line)
             dot(12f, 15.8f, 1.15f)
+        }
+        Glyph.Rect -> box(2.5f, 5f, 21.5f, 19f, 2.5f)
+        Glyph.Split -> {
+            box(2.5f, 5f, 21.5f, 19f, 2.5f)
+            drawPath(poly(12f, 5f, 12f, 19f), c, style = line)
+        }
+        Glyph.Sidebar -> {
+            box(2.5f, 4.5f, 21.5f, 19.5f, 2.5f)
+            drawPath(poly(9f, 4.5f, 9f, 19.5f), c, style = line)
+            for (y in listOf(8.2f, 10.9f, 13.6f)) drawPath(poly(4.9f, y, 6.6f, y), c, style = line)
+        }
+        Glyph.ArrowCircle -> {
+            ring(12f, 12f, 9.2f)
+            drawPath(poly(7.4f, 12f, 16.4f, 12f), c, style = line)
+            drawPath(poly(12.6f, 8.2f, 16.4f, 12f, 12.6f, 15.8f), c, style = line)
         }
     }
 }

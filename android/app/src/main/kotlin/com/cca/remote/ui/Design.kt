@@ -580,3 +580,9 @@ internal fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().ap
 
 /** 平板：最窄的一边有 600 dp（终端的字号、按键条照它变大） */
 internal val Configuration.isTablet: Boolean get() = smallestScreenWidthDp >= 600
+
+/**
+ * 平板上够宽（iPad 的 horizontalSizeClass 是 regular）：「远程会话」分栏、旁边是那一排页（AppState.wide，MainActivity 照窗口设）。
+ * 平板横着竖着一般都够（720 dp 放得下会话列表、旁边那一排页和终端那一栏）；分屏时窄的那一半不算；手机横过来再宽也不算（iPhone 也这样）
+ */
+internal val Configuration.isWide: Boolean get() = isTablet && screenWidthDp >= 720

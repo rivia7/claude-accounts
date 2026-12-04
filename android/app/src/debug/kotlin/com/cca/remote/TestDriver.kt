@@ -30,6 +30,7 @@ import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.CostScope
 import com.cca.remote.model.FileStore
+import com.cca.remote.model.KeyCommand
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.KeystoreBox
 import com.cca.remote.model.LaunchTarget
@@ -61,7 +62,8 @@ import java.security.KeyStore
  * - --es run 记号：先说一句 run 记号，读 logcat 的从这一句往后认（不靠清掉 logcat：有的系统上 logcat -c 时不时清不掉）
  * - --ez demo true：进演示模式；--es screen pair|pair-confirm|pair-done|pair-failed|sorting|sessions|settings|licenses：摆出那一页
  *   （sorting 是会话列表在排序，sessions 是不在排序：都换到底下的「远程会话」）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
- *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready
+ *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready；deck|deck-full：（平板分栏）最多两格，接入各台
+ *   电脑能接的头两个会话（后接的那一格是正在用的），deck-full 再全屏显示 → terminal ready（不够宽是 terminal fail narrow）
  * - --es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing（照 iPhone 的 -screen）：换到底下那一页（accounts 是总览，
  *   account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，cost-sessions 是折合金额页上点进去的「会话用量」、展开一个）
  *   → screen ready（找不到那个账号是 screen fail no_account）。另带 --es tool 工具、--es plan 套餐、--es team outside|team:名字、
@@ -99,12 +101,14 @@ import java.security.KeyStore
  *   push 主机 原因码，listen 主机 open 信箱里几条、listen 主机 closed|error 原因、listen 主机 note 编号 shown|seen|sealed，noted 标题 | 副标题 | 正文；
  *   忘掉记着的登记，重新登记、重新连。之后开着的终端（点了通知接上的）连接的状态变一次说一次 → terminal 会话编号 connecting|open|…
  * - --ez sample-note true（截图用）：弹一条和真的一样的通知（演示的电脑和会话）→ note shown
+ * - --ez watch true（上面的都做完以后）：换页、全屏、正在用的那一格变一次说一次 → watch 页 full|- 会话编号|none（box.sh 按快捷键对着它看）。
+ *   按了快捷键（不管带没带参数）→ key 名字（KeyCommand）
  */
 object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
-        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note",
+        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note", "watch",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -127,6 +131,9 @@ object TestDriver {
     private fun say(line: String) {
         Log.i(TAG, line)
     }
+
+    /** 按了快捷键（MainActivity.command）：box.sh 看系统有没有先截走 */
+    fun keyCommand(c: KeyCommand) = say("key " + c.name)
 
     private suspend fun run(ctx: Context, e: Bundle, model: AppModel) {
         e.getString("selftest")?.let { what ->
@@ -151,6 +158,7 @@ object TestDriver {
             "accounts", "account", "account-cost", "stats", "cost", "cost-sessions", "sharing", "manage-ask", "alias-teams", "alias-ask" ->
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
+            "deck", "deck-full" -> demoDeck(model, screen)
             "launch", "reorder", "list-manage", "toast" -> remotePage(model, screen)
         }
         e.getString("pair")?.let { link ->
@@ -191,6 +199,14 @@ object TestDriver {
         }
         if (e.getBoolean("sample-note")) sampleNote(ctx)
         if (e.getBoolean("push")) push(ctx as CcaApp, model)
+        if (e.getBoolean("watch")) watch(model)
+    }
+
+    /** --ez watch true（见最上面）：一直跟着，到下一次带参数打开 App */
+    private suspend fun watch(model: AppModel) {
+        model.state.map { Triple(it.tab, it.terminalFullScreenShown, it.terminal?.session?.sid) }.distinctUntilChanged().collect { (tab, full, sid) ->
+            say("watch " + tab.raw + " " + (if (full) "full" else "-") + " " + (sid ?: "none"))
+        }
     }
 
     /** --ez push true（见最上面）：一直跟着，到下一次带参数打开 App */
@@ -385,6 +401,31 @@ object TestDriver {
         model.attach(s, p, readOnly = false)
         if (screen == "terminal-full") model.setTerminalFullScreen(true)
         // 演示的输出一段一段地放，五秒多放完
+        delay(6_500)
+        say("terminal ready")
+    }
+
+    /**
+     * 截图用（演示模式，平板分栏）：最多两格，接入各台电脑能接的会话里头两个（后接的那一格是正在用的），deck-full 再全屏显示，等演示的输出
+     * 放完
+     */
+    private suspend fun demoDeck(model: AppModel, screen: String) {
+        for (i in 0 until 50) {
+            if (model.state.value.fetchedAt != null) break
+            delay(100)
+        }
+        val s = model.state.value
+        if (!s.wide) return say("terminal fail narrow")
+        // 和 iPhone 的 -screen deck 一样：各台电脑能接的会话里头两个
+        val two = s.peers.flatMap { p -> s.listings[p.pid]?.sessions.orEmpty().filter { it.attachable }.map { p to it } }.take(2)
+        if (two.size < 2) return say("terminal fail no_session")
+        model.setDeckCells(2)
+        for ((p, x) in two) model.attach(x, p, readOnly = false)
+        // 全屏照人点的那样：两格先显示出来再全屏
+        if (screen == "deck-full") {
+            delay(1_000)
+            model.setTerminalFullScreen(true)
+        }
         delay(6_500)
         say("terminal ready")
     }

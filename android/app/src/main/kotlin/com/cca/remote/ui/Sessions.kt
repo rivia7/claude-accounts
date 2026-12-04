@@ -28,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -68,6 +69,7 @@ import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.LaunchTarget
+import com.cca.remote.model.TerminalSession
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -337,7 +339,8 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
 }
 
 /**
- * 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。长按弹出菜单（接入、只看，不操作，远程启动的会话还能
+ * 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。已经开着它的终端的（平板分栏里显示着的：「已接入」）
+ * 换过去（和 Mac App 的「切换」一样）。长按弹出菜单（接入、只看，不操作；开着的是切换到它的终端、换一种接法、断开；远程启动的会话还能
  * 结束：先问一句），会话列表里左滑露出「结束」（iPhone 的 swipeActions；账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
  * lift：会话列表里长按拖的手势（长按了没挪就放手时由它弹出菜单，见 SessionRows）；null 时长按直接弹出菜单（账号页）。actions：读屏的「上移」「下移」
  */
@@ -360,11 +363,15 @@ internal fun SessionRow(
     val detail = Texts.sessionDetail(s, now, state.sessionCents(s, p))
     val canEnd = s.attachable && s.info.canEnd && !ending
     var confirming by remember(s.sid) { mutableStateOf(false) }
+    // 这个会话在 App 里开着、还接着的终端（平板分栏里显示着的；手机上看得到列表时一个都没接着）：点一下换过去，不再接一次
+    val open = liveTerminal(state, p, s)
     val hint = when {
         !s.attachable -> if (s.busy) "电脑没有回应（可能已休眠）" else "电脑离线"
+        open != null -> "已接入：切换到它的终端"
         s.info.viewOnly -> "打开终端查看这个会话"
         else -> "打开终端，查看和操作这个会话"
     }
+    val reattach = open?.let { if (it.readOnly) "改成可以操作（重新接入）" else "改成只看（重新接入）" }
     // 左滑：露出右边红色的「结束」（滑过一半放手停在露出来，不然缩回去）；点这一行先缩回去
     val reveal = with(LocalDensity.current) { SessionRow.swipeWidth.toPx() }
     var shift by remember(s.sid) { mutableFloatStateOf(0f) }
@@ -385,10 +392,23 @@ internal fun SessionRow(
     val menuActions = buildList {
         addAll(actions)
         if (s.attachable && !sorting) {
-            add(CustomAccessibilityAction("只看，不操作") {
-                model.attach(s, p, readOnly = true)
-                true
-            })
+            if (open != null) {
+                if (!s.info.viewOnly && reattach != null) {
+                    add(CustomAccessibilityAction(reattach) {
+                        model.attach(s, p, readOnly = !open.readOnly)
+                        true
+                    })
+                }
+                add(CustomAccessibilityAction("断开") {
+                    model.closeTerminal(open)
+                    true
+                })
+            } else {
+                add(CustomAccessibilityAction("只看，不操作") {
+                    model.attach(s, p, readOnly = true)
+                    true
+                })
+            }
             if (canEnd) {
                 add(CustomAccessibilityAction("结束会话…") {
                     confirming = true
@@ -441,7 +461,7 @@ internal fun SessionRow(
                     onLongClickLabel = if (longPress) "更多操作" else null,
                     onLongClick = if (longPress) ({ onMenu(true) }) else null,
                 ) {
-                    if (shift != 0f) settle(0f) else model.attach(s, p, readOnly = false)
+                    if (shift != 0f) settle(0f) else model.attach(s, p, readOnly = open?.readOnly ?: false)
                 }
                 .then(lift ?: Modifier)
                 .padding(start = 16.dp, end = if (sorting) 4.dp else 14.dp, top = 11.dp, bottom = 11.dp),
@@ -460,6 +480,7 @@ internal fun SessionRow(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (s.info.viewOnly) Tag("只看", Glyph.Eye)
+                    if (open != null) Tag("已接入", color = palette.green)
                 }
                 // 内容简介（会话的标题）：有才有
                 Texts.nonEmpty(s.info.topic)?.let {
@@ -492,15 +513,32 @@ internal fun SessionRow(
         }
         // 长按弹出的菜单（iPhone 的 contextMenu）：只在接得上时有
         DropdownMenu(menu && s.attachable, onDismissRequest = { onMenu(false) }, offset = DpOffset(16.dp, 0.dp)) {
-            if (!s.info.viewOnly) {
-                MenuRow("接入", Glyph.Terminal) {
+            if (open != null) {
+                MenuRow("切换到它的终端", Glyph.ArrowCircle) {
                     onMenu(false)
-                    model.attach(s, p, readOnly = false)
+                    model.show(open)
                 }
-            }
-            MenuRow("只看，不操作", Glyph.Eye) {
-                onMenu(false)
-                model.attach(s, p, readOnly = true)
+                if (!s.info.viewOnly && reattach != null) {
+                    MenuRow(reattach, if (open.readOnly) Glyph.Keyboard else Glyph.Eye) {
+                        onMenu(false)
+                        model.attach(s, p, readOnly = !open.readOnly)
+                    }
+                }
+                MenuRow("断开", Glyph.XCircle, sub = "会话仍在电脑上运行") {
+                    onMenu(false)
+                    model.closeTerminal(open)
+                }
+            } else {
+                if (!s.info.viewOnly) {
+                    MenuRow("接入", Glyph.Terminal) {
+                        onMenu(false)
+                        model.attach(s, p, readOnly = false)
+                    }
+                }
+                MenuRow("只看，不操作", Glyph.Eye) {
+                    onMenu(false)
+                    model.attach(s, p, readOnly = true)
+                }
             }
             if (canEnd) {
                 MenuRow("结束会话…", Glyph.Stop, color = palette.red) {
@@ -511,6 +549,14 @@ internal fun SessionRow(
         }
     }
     if (confirming) EndSessionDialog(s, onDismiss = { confirming = false }) { model.end(s, p) }
+}
+
+/** 这个会话在 App 里开着、还接着的终端：断了、结束了的不算（跟着终端的状态变，不等下一次查列表） */
+@Composable
+private fun liveTerminal(state: AppState, p: Peer, s: RemoteSession): TerminalSession? {
+    val t = state.openTerminal(s.sid, p.pid) ?: return null
+    val ui by t.ui.collectAsState()
+    return if (ui.isClosed) null else t
 }
 
 /** 结束会话前问的一句（iPhone 的 alert；会话列表、终端那一页一样）：点了「结束会话」先关掉自己再 onEnd */

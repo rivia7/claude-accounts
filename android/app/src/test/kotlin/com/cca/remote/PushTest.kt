@@ -508,14 +508,22 @@ class PushTest {
         r.pusher.setClosedToo(false)
         assertEquals("register a.example.com [] true", r.link.calls.last())
         // 开着一个终端：只推它
-        states.update { it.copy(terminal = TerminalSession(Links(), peer, session(), false, scope)) }
+        val t = TerminalSession(Links(), peer, session(), false, scope)
+        states.update { it.copy(terminals = listOf(t), terminal = t) }
+        assertEquals("register a.example.com [" + sid + "] true", r.link.calls.last())
+        // 平板分栏里开着两个：两个都推（同一台服务器上的一起登记）
+        val other = "cd".repeat(16)
+        val u = TerminalSession(Links(), peer, RemoteSession(other, session().info, true, 0), false, scope)
+        states.update { it.copy(terminals = listOf(t, u), terminal = u, wide = true) }
+        assertEquals("register a.example.com [" + sid + "," + other + "] true", r.link.calls.last())
+        states.update { it.copy(terminals = listOf(t), terminal = t, wide = false) }
         assertEquals("register a.example.com [" + sid + "] true", r.link.calls.last())
         // 演示模式里的不算（演示的电脑；推送照真的配对一直收）
         val n = r.link.calls.size
         states.update { it.copy(demo = true) }
         assertEquals(n, r.link.calls.size)
         // 退出演示、终端关了：照真的
-        states.update { it.copy(demo = false, terminal = null) }
+        states.update { it.copy(demo = false, terminals = emptyList(), terminal = null) }
         assertEquals("register a.example.com [] true", r.link.calls.last())
     }
 

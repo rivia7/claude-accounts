@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.AssetManager
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -68,7 +69,13 @@ import kotlin.math.pow
  * 不开新窗口、不跳转、不报 Safe Browsing，手指一个都不交给它。只看的会话不接键盘
  */
 @SuppressLint("ViewConstructor", "SetJavaScriptEnabled")
-class TermView(context: Context, val session: TerminalSession, tablet: Boolean) : FrameLayout(context) {
+class TermView(
+    context: Context,
+    val session: TerminalSession,
+    tablet: Boolean,
+    /** 一出来就接键盘（只看的只拿焦点）：整页的终端都接；平板分栏里只有正在用的那一格接（iPhone 的 TerminalHost.autofocus） */
+    private val autofocus: Boolean = true,
+) : FrameLayout(context) {
     private val fontSize = termFontSize(tablet)
     private val main = Handler(Looper.getMainLooper())
     private var web: WebView? = null
@@ -115,6 +122,11 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
     var wantsKeyboard by mutableStateOf(false)
         private set
 
+    /** 拿到了焦点（点了它、接了键盘）：平板分栏里算正在用的那一格（AppModel.focus；iPhone 的 SizedTerminalView.onFocus） */
+    var onFocus: (() -> Unit)? = null
+
+    private val keyboardFn: () -> Unit = { takeKeyboard() }
+
     private var askedText: ((String) -> Unit)? = null
     private var askedLink: ((String) -> Unit)? = null
     private val sinkFn: (ByteArray) -> Unit = { out(it) }
@@ -134,6 +146,7 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         build()
         session.surface = this
+        session.keyboard = keyboardFn
     }
 
     // ---- 页面
@@ -587,10 +600,52 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
         imm?.hideSoftInputFromWindow(windowToken, 0)
     }
 
+    /**
+     * 盖着一整页（配对、新建会话、调整顺序：AppState.overlaid）：不收按键、输入法打的字（实体键盘打的不进被盖住的会话），收起键盘；
+     * 拿掉以后原来接着键盘的接回去
+     */
+    var covered = false
+        set(on) {
+            if (field == on) return
+            field = on
+            if (on) {
+                held = wantsKeyboard && hasFocus()
+                if (held) imm?.hideSoftInputFromWindow(windowToken, 0)
+            } else if (held) {
+                held = false
+                if (current) post { takeKeyboard() }
+            }
+        }
+
+    /** 盖着时接着键盘、或者要接键盘（拿掉以后接回去） */
+    private var held = false
+
+    /** 正在用的那一格（手机上整页的终端总是）：盖着的那一页拿掉以后只有它接回键盘（新建会话起来了，正在用的是新会话那一格） */
+    var current = true
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        // 能打字的会话一打开就接键盘（iPhone 也这样）；只看的只拿焦点
-        post { if (session.readOnly) requestFocus() else focusKeyboard() }
+        // 能打字的会话一打开就接键盘（iPhone 也这样）；只看的只拿焦点。平板分栏里不是正在用的那一格不接；盖着一整页时等拿掉再接
+        if (autofocus) post { takeKeyboard() }
+    }
+
+    /** 接键盘；只看的只拿焦点（接着实体键盘时焦点不留在别处），别的格弹着的软键盘收起来（只看的不接）；盖着一整页时等拿掉再接 */
+    fun takeKeyboard() {
+        if (covered) {
+            held = true
+            return
+        }
+        if (session.readOnly) {
+            requestFocus()
+            imm?.hideSoftInputFromWindow(windowToken, 0)
+        } else {
+            focusKeyboard()
+        }
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (gainFocus) onFocus?.invoke()
     }
 
     override fun onCheckIsTextEditor(): Boolean = !session.readOnly
@@ -610,7 +665,7 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
 
     /** 按键条、「快捷键」菜单按的键：照会话里的程序现在要的写法编（kitty 键盘协议开没开、方向键用不用 SS3）。只看的不发 */
     fun press(k: TermKey) {
-        if (session.readOnly) return
+        if (session.readOnly || covered) return
         typedBytes(KeyEncoder.bytes(k, mode()))
     }
 
@@ -627,7 +682,7 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
 
     /** 输入法提交的一段字（带着换行的一段是粘贴：交给页面） */
     internal fun typed(text: String) {
-        if (session.readOnly || text.isEmpty()) return
+        if (session.readOnly || covered || text.isEmpty()) return
         val b = TermInput.typed(text, ctrl, mode())
         ctrl = false
         if (b == null) tell("p" + text) else typedBytes(b)
@@ -640,7 +695,7 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
     /** 一个按键事件（实体键盘、输入法发的退格和回车）：不归终端的（返回键、音量键、单按的修饰键……）回 false */
     internal fun key(event: KeyEvent): Boolean {
         val code = event.keyCode
-        if (session.readOnly || KeyEvent.isModifierKey(code)) return false
+        if (session.readOnly || covered || KeyEvent.isModifierKey(code)) return false
         val ms = event.metaState
         val keep = ms and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv()
         // 右边的 Alt 在有 AltGr 的键盘布局里是打字用的（德文键盘的 AltGr+Q 是 @）：连着它取得到字就是这个字，取不到（美式键盘）才算 Alt
@@ -687,11 +742,11 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
     // ---- 剪贴板
 
     /**
-     * 会话里的程序往剪贴板里放字（OSC 52；Claude Code 的 /copy 这样做）：只在 App 在前台、终端接着键盘时放（点了「收起键盘」就不算；
-     * iPhone 也这样），最多 1 MiB、要是正经的 UTF-8。读剪贴板的页面不答
+     * 会话里的程序往剪贴板里放字（OSC 52；Claude Code 的 /copy 这样做）：只在 App 在前台、终端接着键盘时放（点了「收起键盘」、盖着一整页
+     * 就不算；iPhone 也这样），最多 1 MiB、要是正经的 UTF-8。读剪贴板的页面不答
      */
     private fun clip(b64: String) {
-        if (!wantsKeyboard || !hasFocus() || !hasWindowFocus()) return
+        if (!wantsKeyboard || covered || !hasFocus() || !hasWindowFocus()) return
         val bytes = unb64(b64) ?: return
         if (bytes.isEmpty() || bytes.size > CLIP_MAX) return
         val text = try {
@@ -735,6 +790,8 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
         if (session.sink === sinkFn) session.sink = null
         if (session.sizeSink === sizeFn) session.sizeSink = null
         if (session.surface === this) session.surface = null
+        if (session.keyboard === keyboardFn) session.keyboard = null
+        onFocus = null
         dropPage()
     }
 

@@ -24,3 +24,6 @@ paths:
   `term.js` 记的 kitty 键盘协议的标志、DECSET 1007、OSC 52 ↔ SwiftTerm 的做法；`model/Terminal.kt` 的 `TerminalSession` ↔ iOS `Model/AppModel.swift` 的 `TerminalSession`（`RESUME_GRACE_MS` ↔ `resumeGrace`）、
   `AppModel.kt` 的 `DETACH_SETTLE_MS` ↔ `detachSettle`；`ui/KeyBar.kt` ↔ `Terminal/KeyBar.swift`（键、先后、连发的间隔）；`ui/TermGeometry.kt` ↔ `Terminal/TerminalSurface.swift` 的 `TerminalBox`；
   `ui/TermInput.kt`（kit 没有的功能键、PageUp / PageDown 翻回滚）↔ SwiftTerm 的 `KittyKeyboardEncoder`、`pageUp`；`ui/TerminalScreen.kt` ↔ `Views/TerminalScreen.swift`（菜单、断了时那一句、结束会话前问的、全屏的两个小按钮）；`model/Demo.kt` 的 `DemoLink` ↔ `Demo.swift` 的 `DemoLink`（演示的输出、回显）
+- 平板、键盘快捷键（docs/dev/android.md 那一节）：`Views/TerminalDeck.swift` ↔ `ui/TerminalDeck.kt`（`SessionsSplit`、`DeckLayout` 的摆法、每一格的标题栏、选几格）；`Model/AppModel.swift` 的 `wide`、`terminals`、`deckCells`（键 `deckCells`）、
+  `present` / `show` / `focus` / `cycleTerminals` / `fitDeck` / `detach`、`syncFill` ↔ `model/AppModel.kt` 同名的（`fitDeck` 是 `setDeckCells`）；`CcaApp.swift` 的 `.commands`（键、名字、什么时候灰着）↔ `model/KeyCommand.kt`、
+  `MainActivity` 的 `dispatchKeyEvent` / `onProvideKeyboardShortcuts`；`RootView` 的 `wide` ↔ `Design.kt` 的 `isWide`；`TestDriver` 的 `--es screen deck|deck-full` ↔ iPhone 的 `-screen deck|deck-full`，`--ez watch`、`key 名字` ↔ `box.sh` 的 `keys_check`

@@ -9,10 +9,13 @@
 #   test                  整套：build，再 shots
 #   build [任务…]          同步源码、编；默认是两边的单元测试、guest、调试版的 APK
 #                         （:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug）
-#   shots [api37|api26…]   在模拟器里开 App：先让 App 把密钥库自己试一遍（不过就停），再截图（演示的数据，调试版的 TestDriver 摆好
+#   shots [api37|api26|tablet…]
+#                         在模拟器里开 App：先让 App 把密钥库自己试一遍（不过就停），再截图（演示的数据，调试版的 TestDriver 摆好
 #                         每一页；api37 浅色的每一页、深色的几页、终端（整页、全屏、只看）、系统画的图标，api26 浅色的几页和终端：
 #                         这台的系统里没有能用的 WebView，是画不了终端的那一句说明），放进 android/build/shots/；
-#                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停
+#                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停。
+#                         tablet（Pixel Tablet 的屏幕、Android 17）：横着竖着的分栏（会话列表和几格终端、全屏）、总览，再按一遍快捷键
+#                         （Ctrl+Alt 加一个键），App 说的不对就停
 #   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
 #                         （musl），连同源码送过去；那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的容器里跑 suite 的
 #                         android_kit（in_the_emulator 开真的 App）。结果、日志、截图拿回 android/build/e2e/
@@ -31,7 +34,7 @@ set -euo pipefail
 DIR=/srv/cca-android          # 测试机上的目录
 EMU=cca-android-emu           # 模拟器的容器
 GRADLE_VOL=cca-android-gradle # Gradle 的缓存：下载的依赖、编译的缓存
-AVD_VOL=cca-android-avd       # 模拟器的设备（api37、api26）和调试版签名的钥匙（镜像里的 ANDROID_USER_HOME）
+AVD_VOL=cca-android-avd       # 模拟器的设备（api37、api26、tablet）和调试版签名的钥匙（镜像里的 ANDROID_USER_HOME）
 PKG=com.cca.remote
 TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) # build 默认编的、deps 照着记校验和的
 # 发布用的签名证书的 SHA-256（DER 的；apksigner verify --print-certs 打的就是它）：这台 Mac 上的钥匙、签好的安装包都对着它查
@@ -298,12 +301,14 @@ emu_down() { # 关掉模拟器（adb emu kill 让它好好关：硬删容器会�
 	docker rm -f "$EMU" >/dev/null 2>&1 || true
 }
 
-avd() { # avd 名字：卷里没有这台设备就建，清掉上次留下的锁（api37：Android 17、Pixel 7 的屏幕；api26：Android 8.0，最低支持的那一版）
+avd() { # avd 名字：卷里没有这台设备就建，清掉上次留下的锁（api37：Android 17、Pixel 7 的屏幕；api26：Android 8.0，最低支持的那一版；
+	# tablet：Android 17、Pixel Tablet 的屏幕，横着 1280×800 dp）
 	local img dev
 	case "$1" in
 	api37) img='system-images;android-37.0;default;x86_64' dev=pixel_7 ;;
 	api26) img='system-images;android-26;default;x86_64' dev=pixel ;;
-	*) die "不认识的设备 ${1}（api37、api26）" ;;
+	tablet) img='system-images;android-37.0;default;x86_64' dev=pixel_tablet ;;
+	*) die "不认识的设备 ${1}（api37、api26、tablet）" ;;
 	esac
 	docker run --rm -v "$AVD_VOL":/cache/android "$IMAGE" sh -c \
 		"[ -f /cache/android/avd/$1.ini ] || { echo no | avdmanager create avd -n $1 -k '$img' -d $dev >/dev/null; }; rm -f /cache/android/avd/$1.avd/*.lock" </dev/null
@@ -328,8 +333,8 @@ emu_up() { # emu_up 设备：开模拟器（-read-only：每次都是刚装好�
 	die "模拟器（${1}）三分钟还没开好"
 }
 
-quiet() { # 截图前：关掉动画；状态栏换成演示模式（9:41、信号电量都满、没有通知），每次截的一样
-	emu shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global sysui_demo_allowed 1; for c in "enter" "clock -e hhmm 0941" "battery -e level 100 -e plugged false" "network -e wifi show -e level 4 -e mobile show -e datatype none" "notifications -e visible false"; do am broadcast -a com.android.systemui.demo -e command $c >/dev/null; done' >/dev/null
+quiet() { # 截图前：关掉动画；状态栏换成演示模式（9:41、信号电量都满、没有通知），每次截的一样；头一次全屏时系统弹的「Viewing full screen」先当已经看过
+	emu shell 'settings put secure immersive_mode_confirmations confirmed; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global sysui_demo_allowed 1; for c in "enter" "clock -e hhmm 0941" "battery -e level 100 -e plugged false" "network -e wifi show -e level 4 -e mobile show -e datatype none" "notifications -e visible false"; do am broadcast -a com.android.systemui.demo -e command $c >/dev/null; done' >/dev/null
 }
 
 shot() { emu exec-out screencap -p >"$OUT/shots/$1.png"; } # shot 名字：截一张，存成 out/shots/名字.png
@@ -548,8 +553,13 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	emu install -r "$APK" >/dev/null
 	# 扫码那一页直接是取景框，不先弹系统问相机权限的那一句；Android 13 起通知要问（截通知那一张），先给上
 	emu shell pm grant "$PKG" android.permission.CAMERA
-	[ "$d" != api37 ] || emu shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
+	[ "$d" = api26 ] || emu shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
 	quiet
+	if [ "$d" = tablet ]; then
+		tablet_shots
+		emu_down
+		return
+	fi
 	store_check "$d"
 	app
 	shot "$d-welcome"
@@ -705,10 +715,59 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	emu_down
 }
 
+tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的）的分栏：会话列表、两格终端、全屏，总览、账号页，按快捷键（keys_check）；
+	# 竖着的分栏（两格上下摆）、总览
+	local d=tablet s
+	emu shell settings put system accelerometer_rotation 0
+	emu shell settings put system user_rotation 0
+	app --ez demo true --es screen sessions
+	shot "$d-sessions"
+	for s in deck deck-full; do
+		app --ez demo true --es screen "$s"
+		said 'terminal ready' 30 >/dev/null || die "${d}：${s} 没摆好"
+		shot "$d-$s"
+	done
+	for s in accounts account; do
+		page "$d" "$s"
+		shot "$d-$s"
+	done
+	keys_check
+	emu shell settings put system user_rotation 1
+	sleep 2
+	app --ez demo true --es screen deck
+	said 'terminal ready' 30 >/dev/null || die "${d}：竖着的分栏没摆好"
+	shot "$d-portrait-deck"
+	page "$d" accounts
+	shot "$d-portrait-accounts"
+	emu shell settings put system user_rotation 0
+}
+
+keys_check() { # 接着键盘时的快捷键（KeyCommand）：分栏里按 Ctrl+Alt 加一个键（input keycombination，Android 13 起），App 说按了哪一个（key 名字），
+	# 之后的页、全屏、正在用的那一格（watch）一样一样对；系统先截走了的 App 不说，就停。最后的 Ctrl+Alt+Shift+[ 在没有终端时用不了，App 不该说
+	local one two got want k
+	one=$(printf '1%.0s' {1..32})
+	two=$(printf '2%.0s' {1..32})
+	app --ez demo true --es screen deck --ez watch true
+	said 'terminal ready' 30 >/dev/null || die "tablet：按快捷键的分栏没摆好"
+	said 'watch ' 10 >/dev/null || die "tablet：App 没说现在在哪一页"
+	for k in 'KEYCODE_SHIFT_LEFT KEYCODE_RIGHT_BRACKET' KEYCODE_ENTER KEYCODE_ENTER KEYCODE_1 KEYCODE_COMMA KEYCODE_4 KEYCODE_R \
+		'KEYCODE_SHIFT_LEFT KEYCODE_LEFT_BRACKET'; do
+		# shellcheck disable=SC2086 # 两个键的拆开
+		emu shell input keycombination KEYCODE_CTRL_LEFT KEYCODE_ALT_LEFT $k
+		sleep 1.5
+		[ "$k" != KEYCODE_COMMA ] || shot tablet-key-settings
+	done
+	got=$(emu logcat -d -v raw -s cca-test:I | tr -d '\r' | awk -v m="run $RUN" '$0 == m { on = 1; next } on' | grep -E '^(key|watch) ' | paste -sd '|' -)
+	want="watch sessions - $two|key NextTerminal|watch sessions - $one|key FullScreen|watch sessions full $one|key FullScreen|watch sessions - $one"
+	want="$want|key Overview|watch accounts - none|key Settings|key Sessions|watch sessions - none|key Refresh"
+	[ "$got" = "$want" ] || die "tablet：快捷键不对：${got}（应该是 ${want}）"
+	say "tablet：快捷键试过了"
+}
+
 shots() { # shots [设备…]
 	local d
 	[ -f "$APK" ] || die "还没编过调试版的 APK：先 bash android/box.sh build"
-	[ $# -gt 0 ] || set -- api37 api26
+	[ $# -gt 0 ] || set -- api37 api26 tablet
 	rm -rf "$OUT/shots"
 	mkdir -p "$OUT/shots"
 	trap emu_down EXIT

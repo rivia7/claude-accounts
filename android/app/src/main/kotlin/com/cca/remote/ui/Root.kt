@@ -16,10 +16,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -29,14 +35,19 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
@@ -74,17 +85,30 @@ object Routes {
 
 /**
  * 最外面一层（iPhone 的 RootView）：没配对过是欢迎页，配对过是底下五页（Tabs）；设置、开源许可推进导航里；接入的会话的终端从右边推进来
- * 盖在上面（AppState.terminal，iPhone 是推进当时那一页的导航里：底下那一排也收起来）；配对是盖在上面的一整页（iPhone 是弹出的一页）；
- * 底下浮着的提示在最上面（有底下那一排时浮在它上面）
+ * 盖在上面（AppState.terminal，iPhone 是推进当时那一页的导航里：底下那一排也收起来；平板分栏时终端在「远程会话」右边：SessionsSplit）；
+ * 配对是盖在上面的一整页（iPhone 是弹出的一页）；底下浮着的提示在最上面（有底下那一排时浮在它上面）。
+ * routeAsk：要打开的那一页（接着键盘时的快捷键要设置、换页时回到底下那几页；调试版的 TestDriver 要设置、开源许可），打开了 routeTaken；
+ * onRoute：现在在哪一页（快捷键照它看能不能用）
  */
 @Composable
-fun Root(model: AppModel, pusher: Pusher, state: AppState, testRoute: String?, routeTaken: () -> Unit) {
+fun Root(model: AppModel, pusher: Pusher, state: AppState, routeAsk: String?, routeTaken: () -> Unit, onRoute: (String) -> Unit) {
     val nav = rememberNavController()
     val route by nav.currentBackStackEntryAsState()
-    LaunchedEffect(testRoute) {
-        val r = testRoute ?: return@LaunchedEffect
-        if (r == Routes.LICENSES) nav.navigate(Routes.SETTINGS)
-        nav.navigate(r)
+    val at = route?.destination?.route ?: Routes.HOME
+    LaunchedEffect(at) { onRoute(at) }
+    LaunchedEffect(routeAsk) {
+        val r = routeAsk ?: return@LaunchedEffect
+        when (r) {
+            Routes.HOME -> nav.popBackStack(Routes.HOME, inclusive = false)
+            else -> {
+                // 设置只有一层：已经在设置、开源许可那一页的回到设置
+                nav.navigate(Routes.SETTINGS) {
+                    popUpTo(Routes.HOME)
+                    launchSingleTop = true
+                }
+                if (r != Routes.SETTINGS) nav.navigate(r)
+            }
+        }
         routeTaken()
     }
     // testTag 在 uiautomator 里看得到（resource-id）：box.sh 的 drag_check 找会话那几行
@@ -92,7 +116,7 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, testRoute: String?, r
         GridGuess(model)
         // 导航的几页只拿 model（各自读 state）：图里不捕获一直在变的东西，免得每次刷新都重建导航图
         // 盖着终端、配对那一页的时候下面这几页摸不到：读屏不念、键盘的焦点进不去（手指由上面那一层接住）
-        val covered = state.terminal != null || state.pairing != null || state.launchFor != null || state.reorderFor != null
+        val covered = state.covered
         NavHost(
             nav,
             startDestination = Routes.HOME,
@@ -111,11 +135,13 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, testRoute: String?, r
             }
             composable(Routes.LICENSES) { Licenses(back = { nav.popBackStack() }) }
         }
-        // 终端：退出去的那一段动画里 terminal 已经是 null，画的还是刚才那一个（已经断开了，不会再接上）
+        // 终端（手机上；平板分栏时在「远程会话」右边）：退出去的那一段动画里 terminal 已经是 null，画的还是刚才那一个（已经断开了，
+        // 不会再接上；变宽时放进了分栏，那边另开一个画面）
         val lastTerm = remember { mutableStateOf<TerminalSession?>(null) }
-        state.terminal?.let { lastTerm.value = it }
-        AnimatedVisibility(state.terminal != null, enter = slideInHorizontally(tween(280)) { it }, exit = slideOutHorizontally(tween(280)) { it }) {
-            lastTerm.value?.let { TerminalScreen(model, it, state.terminalFullScreen, state.demo) }
+        val overlay = if (state.wide) null else state.terminal
+        overlay?.let { lastTerm.value = it }
+        AnimatedVisibility(overlay != null, enter = slideInHorizontally(tween(280)) { it }, exit = slideOutHorizontally(tween(280)) { it }) {
+            lastTerm.value?.let { TerminalScreen(model, it, state.terminalFullScreenShown, state.demo, state.overlaid) }
         }
         // 新建会话、调整顺序：盖在上面的一整页（iPhone 是弹出的一页），收起来的那一段动画里画的还是刚才那一页
         val lastLaunch = remember { mutableStateOf<LaunchTarget?>(null) }
@@ -134,8 +160,8 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, testRoute: String?, r
         AnimatedVisibility(state.pairing != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
             last.value?.let { PairScreen(model, it, state.demo) }
         }
-        // 底下那一排（NavigationBar 高 80）露着的时候浮在它上面（iPhone 的 toastOverlay(bottom: 64)）
-        val tabsShown = state.peers.isNotEmpty() && !covered && (route?.destination?.route ?: Routes.HOME) == Routes.HOME
+        // 底下那一排（NavigationBar 高 80）露着的时候浮在它上面（iPhone 的 toastOverlay(bottom: 64)）；平板分栏时那一排在旁边
+        val tabsShown = state.peers.isNotEmpty() && !covered && at == Routes.HOME && !state.wide
         ToastHost(state.toast, lift = if (tabsShown) 80.dp else 0.dp) { model.dismissToast() }
         // 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）、一起恢复默认别名之前先选用哪个 Team 给的
         state.manageAsk?.let { ManageAskDialog(model, it) }
@@ -183,7 +209,7 @@ private fun pageKey(tab: AppTab, depth: Int, route: PageRoute?): String = tab.ra
  * 配对过：底下五页（iPhone 的 TabView，和 Mac App 侧栏的先后、叫法一样）：总览、用量统计、折合金额、远程会话、共享与同步。前三页点一个账号
  * 推进它的那一页（AppState.paths），折合金额页上还点得进「会话用量」；返回（系统的返回手势、左上角的返回）退一页，再点一下底下选着的那一页
  * 退回它的最上面。换页、推进去再回来，每一页滚到哪儿都留着（SaveableStateHolder）；退出去的那一页不留（下次推进去是新的一页）。
- * 「共享与同步」的角标照 Mac App 侧栏的「Team 要处理」（几台电脑）
+ * 「共享与同步」的角标照 Mac App 侧栏的「Team 要处理」（几台电脑）。平板分栏时那一排在左边竖着（iPad 是侧栏、上面的标签栏），全屏显示终端时收起来
  */
 @Composable
 private fun Tabs(model: AppModel, state: AppState, openSettings: () -> Unit) {
@@ -201,24 +227,47 @@ private fun Tabs(model: AppModel, state: AppState, openSettings: () -> Unit) {
             seen[t] = now
         }
     }
-    Scaffold(containerColor = Color.Transparent, contentWindowInsets = WindowInsets(0, 0, 0, 0), bottomBar = { TabBar(model, state) }) { pad ->
-        AnimatedContent(
-            TabTop(tab, path.size, path.lastOrNull()),
-            modifier = Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding()).consumeWindowInsets(pad),
-            transitionSpec = {
-                // 换页不动（和 iPhone 一样）；推进去从右边进来，退出去往右边出去（盖在上面的是层数深的那一页）
-                when {
-                    initialState.tab != targetState.tab -> EnterTransition.None togetherWith ExitTransition.None
-                    targetState.depth > initialState.depth ->
-                        slideIntoContainer(SlideDirection.Start, tween(280)) togetherWith slideOutOfContainer(SlideDirection.Start, tween(280)) { it / 4 }
-                    else -> slideIntoContainer(SlideDirection.End, tween(280)) { it / 4 } togetherWith slideOutOfContainer(SlideDirection.End, tween(280))
-                }.apply { targetContentZIndex = targetState.depth.toFloat() }
-            },
-            contentKey = { it.key },
-            label = "tabs",
-        ) { top ->
-            holder.SaveableStateProvider(top.key) { TabScreen(model, state, top, openSettings) }
+    val pages: @Composable (Modifier) -> Unit = { m -> TabPages(model, state, tab, path, holder, openSettings, m) }
+    if (state.wide) {
+        val full = state.terminalFullScreenShown
+        Row(Modifier.fillMaxSize()) {
+            if (!full) TabRail(model, state)
+            pages(Modifier.weight(1f).fillMaxHeight().then(if (full) Modifier else Modifier.consumeWindowInsets(RAIL_INSETS.only(WindowInsetsSides.Start))))
         }
+    } else {
+        Scaffold(containerColor = Color.Transparent, contentWindowInsets = WindowInsets(0, 0, 0, 0), bottomBar = { TabBar(model, state) }) { pad ->
+            pages(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding()).consumeWindowInsets(pad))
+        }
+    }
+}
+
+/** 选着的那一页（推进去的最上面那一层）：换页不动，推进去从右边进来，退出去往右边出去 */
+@Composable
+private fun TabPages(
+    model: AppModel,
+    state: AppState,
+    tab: AppTab,
+    path: List<PageRoute>,
+    holder: SaveableStateHolder,
+    openSettings: () -> Unit,
+    modifier: Modifier,
+) {
+    AnimatedContent(
+        TabTop(tab, path.size, path.lastOrNull()),
+        modifier = modifier,
+        transitionSpec = {
+            // 换页不动（和 iPhone 一样）；推进去从右边进来，退出去往右边出去（盖在上面的是层数深的那一页）
+            when {
+                initialState.tab != targetState.tab -> EnterTransition.None togetherWith ExitTransition.None
+                targetState.depth > initialState.depth ->
+                    slideIntoContainer(SlideDirection.Start, tween(280)) togetherWith slideOutOfContainer(SlideDirection.Start, tween(280)) { it / 4 }
+                else -> slideIntoContainer(SlideDirection.End, tween(280)) { it / 4 } togetherWith slideOutOfContainer(SlideDirection.End, tween(280))
+            }.apply { targetContentZIndex = targetState.depth.toFloat() }
+        },
+        contentKey = { it.key },
+        label = "tabs",
+    ) { top ->
+        holder.SaveableStateProvider(top.key) { TabScreen(model, state, top, openSettings) }
     }
 }
 
@@ -232,7 +281,7 @@ private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSetting
             AppTab.Overview -> Overview(model, state, openSettings)
             AppTab.Stats -> UsageStats(model, state, openSettings)
             AppTab.Cost -> CostStats(model, state, openSettings)
-            AppTab.Sessions -> Sessions(model, state, openSettings)
+            AppTab.Sessions -> if (state.wide) SessionsSplit(model, state, openSettings) else Sessions(model, state, openSettings)
             AppTab.Sharing -> Sharing(model, state, openSettings)
         }
     }
@@ -267,6 +316,47 @@ private fun TabBar(model: AppModel, state: AppState) {
                 )
             }
         }
+    }
+}
+
+/** 平板分栏时旁边那一排（iPad 的侧栏）让开的系统栏、挖孔：上下、左边 */
+private val RAIL_INSETS: WindowInsets
+    @Composable get() = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+
+/** 平板分栏时左边竖着的那一排（iPad 是侧栏、上面的标签栏）：和底下那一排一样的几页、图标、角标，右边一条细线 */
+@Composable
+private fun TabRail(model: AppModel, state: AppState) {
+    val p = palette
+    Row(Modifier.fillMaxHeight()) {
+        NavigationRail(
+            containerColor = p.card,
+            windowInsets = RAIL_INSETS.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
+        ) {
+            Spacer(Modifier.height(8.dp))
+            for (t in AppTab.entries) {
+                val selected = state.tab == t
+                val badge = if (t == AppTab.Sharing) state.teamsNeedingAttention else 0
+                NavigationRailItem(
+                    selected = selected,
+                    onClick = { if (selected) model.popToRoot(t) else model.setTab(t) },
+                    icon = {
+                        BadgedBox(badge = {
+                            if (badge > 0) Badge(Modifier.semantics { contentDescription = badge.toString() + " 台电脑的 Team 要处理" }) { Text(badge.toString()) }
+                        }) { GlyphIcon(tabGlyph(t)) }
+                    },
+                    label = { Text(t.title, style = Type.caption2, maxLines = 1) },
+                    colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = p.accent,
+                        selectedTextColor = p.accent,
+                        indicatorColor = Color.Transparent,
+                        unselectedIconColor = p.secondary,
+                        unselectedTextColor = p.secondary,
+                    ),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+        }
+        VerticalDivider(thickness = 0.5.dp, color = p.hairline)
     }
 }
 

@@ -127,10 +127,26 @@ data class AppState(
     val appearance: Appearance = Appearance.System,
     /** 设置里正在改的名字（原样，可能是空的；用的时候空的换成默认的） */
     val deviceName: String = "",
-    /** 显示着的终端（iPhone 上同时只接着这一个；null 是没在看终端） */
+    /**
+     * 接着的终端：就是显示着的那几个（iPhone 的 terminals：离开终端就断开，会话在电脑上照常运行，没有「已打开的终端」那一组）。手机上最多一个
+     * （盖在上面的那一页）；平板分栏时（wide）是「远程会话」右边的那几格（先后就是位置：两个是左、右，四个是左上、右上、左下、右下；最多
+     * deckCells 个），换下来、断开的那一格拿掉，换到别的页时都断开（AppModel.setTab）。切到别的 App、锁屏不算离开：照样接着（setForeground）
+     */
+    val terminals: List<TerminalSession> = emptyList(),
+    /** 显示着的那个终端（手机上盖在上面的那一页；平板分栏时是正在用的那一格，键盘打的字进它）；null 是没在看终端 */
     val terminal: TerminalSession? = null,
-    /** 全屏显示终端（顶上那一栏、系统的状态栏收起来）：只在看着终端时有 */
+    /**
+     * 全屏显示终端（Mac App 的「全屏显示远程会话」）：手机上顶上那一栏、系统的状态栏和导航栏收起来；平板分栏时左边的会话列表、旁边那一排页、
+     * 终端上面那一栏也收起来，几格铺满屏幕。只在看着终端时算数（terminalFullScreenShown）
+     */
     val terminalFullScreen: Boolean = false,
+    /**
+     * 平板上够宽（iPad 横着竖着够宽时的 regular：Root 照窗口设，ui 的 isWide）：「远程会话」一页分栏，左边会话列表，右边同时显示几个终端
+     * （terminals）；从别的页接入的终端也放到这里（和 Mac App 一样，终端都在「远程会话」那一页里），列表照样定时查
+     */
+    val wide: Boolean = false,
+    /** 分栏里最多同时显示几个终端（1、2、4：右上角选，记着） */
+    val deckCells: Int = 2,
     /** 这个 App 的版本（BuildConfig.VERSION_NAME）：和配对的电脑说的新版本比（appUpdate） */
     val appVersion: String = "",
     /** 点过「以后再说」的那个新版本（记在设置里）：会话列表上面不再提示它，有更新的再提示 */
@@ -226,6 +242,24 @@ data class AppState(
     /** 一页推进去的那几页 */
     fun path(t: AppTab): List<PageRoute> = paths[t] ?: emptyList()
 
+    /** 正看着终端：平板分栏时是在「远程会话」页、右边有终端 */
+    val viewingTerminal: Boolean get() = if (wide) tab == AppTab.Sessions && terminals.isNotEmpty() else terminal != null
+
+    /** 现在全屏显示着终端：界面照它收起别的 */
+    val terminalFullScreenShown: Boolean get() = terminalFullScreen && viewingTerminal
+
+    /** 盖在最上面的一整页（配对、新建会话、调整顺序）：下面的终端不收按键（TermView.covered：实体键盘打的字不进被盖住的会话） */
+    val overlaid: Boolean get() = pairing != null || launchFor != null || reorderFor != null
+
+    /** 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序那一整页）：底下那几页摸不到（Root），设置的快捷键不管用（KeyCommand） */
+    val covered: Boolean get() = (!wide && terminal != null) || overlaid
+
+    /** 有可换的终端（下一个 / 上一个远程会话）：平板分栏里显示着不止一个；手机上只接着显示着的那一个，没得换 */
+    val canCycleTerminals: Boolean get() = wide && terminals.size > 1
+
+    /** 这个会话在 App 里开着的终端（断开了、结束了但还显示着的也算） */
+    fun openTerminal(sid: String, pid: String): TerminalSession? = terminals.firstOrNull { it.peer.pid == pid && it.session.sid == sid }
+
     /** 底下「共享与同步」的角标（Mac App 侧栏的「Team 要处理」）：在 Team 里被移除、记录没了、没同步成的电脑有几台 */
     val teamsNeedingAttention: Int
         get() = peers.count { p -> listings[p.pid]?.status?.let { !it.off && it.team?.failing == true } ?: false }
@@ -294,6 +328,7 @@ class AppModel(
                 tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
                 accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
+                deckCells = prefs.get(DECK_CELLS)?.toIntOrNull()?.takeIf { it in DECK_CHOICES } ?: 2,
             ),
         )
         state = mutable.asStateFlow()
@@ -315,7 +350,7 @@ class AppModel(
         pairJob = null
         inflight = null
         toastJob?.cancel()
-        state.value.terminal?.close()
+        for (t in state.value.terminals) t.close()
         launcherJoined.clear()
         backend = b
         // 选着的那一页、筛选、折合金额怎么看照旧（iPhone 也只清掉推进去的那几页）
@@ -324,7 +359,7 @@ class AppModel(
                 demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, accountTool = it.accountTool, accountPlan = it.accountPlan,
-                accountTeam = it.accountTeam, accountLayout = it.accountLayout,
+                accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
             )
         }
         updatePolling()
@@ -341,25 +376,28 @@ class AppModel(
         foreground = on
         parkJob?.cancel()
         parkJob = null
-        state.value.terminal?.let { t ->
-            if (on) {
-                t.nudge()
-            } else {
-                t.asleep()
-                // 在后台待久了断开（TerminalSession.park）：iPhone 上切到后台系统给 30 秒上下，之后挂起 App、收走连接
-                parkJob = scope.launch {
-                    delay(PARK_AFTER_MS)
-                    t.park()
-                }
+        val open = state.value.terminals
+        if (on) {
+            for (t in open) t.nudge()
+        } else if (open.isNotEmpty()) {
+            for (t in open) t.asleep()
+            // 在后台待久了断开（TerminalSession.park）：iPhone 上切到后台系统给 30 秒上下，之后挂起 App、收走连接
+            parkJob = scope.launch {
+                delay(PARK_AFTER_MS)
+                for (t in state.value.terminals) t.park()
             }
         }
         updatePolling()
         syncFill()
     }
 
-    /** 在前台、没在看终端时定时查列表（看着终端时不查，和 iPhone 上一样）。刚断开终端的头一次等一会儿再查（fetch） */
+    /**
+     * 在前台、没在看终端时定时查列表（手机上看着终端时不查，和 iPhone 上一样；平板分栏时列表一直在旁边，看着终端也查）。刚断开终端的头一次
+     * 等一会儿再查（fetch）
+     */
     private fun updatePolling() {
-        if (foreground && state.value.terminal == null) {
+        val s = state.value
+        if (foreground && (s.terminal == null || s.wide)) {
             if (poll == null) {
                 poll = scope.launch {
                     while (isActive) {
@@ -430,7 +468,7 @@ class AppModel(
             }
             // 开着的终端照新查到的说明更新（像能不能结束：刚远程启动的会话起的时候还不知道）
             val s = state.value
-            s.terminal?.let { t -> s.listings[t.peer.pid]?.sessions?.firstOrNull { it.sid == t.session.sid }?.let { t.adopt(it) } }
+            for (t in s.terminals) s.listings[t.peer.pid]?.sessions?.firstOrNull { it.sid == t.session.sid }?.let { t.adopt(it) }
         }
         inflight = job
         job.join()
@@ -525,7 +563,7 @@ class AppModel(
 
     fun unpair(p: Peer) {
         // 接着这台电脑上的会话的终端先断开（iPhone 也这样），开着的「新建会话」那一页关掉
-        state.value.terminal?.let { if (it.peer.pid == p.pid) detach(it) }
+        detach(state.value.terminals.filter { it.peer.pid == p.pid })
         mutable.update { if (it.launchFor?.peer?.pid == p.pid) it.copy(launchFor = null) else it }
         val b = backend
         scope.launch {
@@ -557,18 +595,19 @@ class AppModel(
     // ---- 终端
 
     /**
-     * 接入一个会话，显示它的终端（iPhone 的 attach）：显示着的就是这个会话、要的又是同一种接法（操作 / 只看）、还接着的，用它就行；
-     * 别的（换一种接法、断了以后再点、换一个会话）换成新接的，原来的断开。会话说了只让看的照只看接
+     * 接入一个会话，显示它的终端（iPhone 的 attach，和 Mac App 的 attachRemote 一样）：这个会话已经有一个还接着的终端（平板分栏里显示着的）、
+     * 要的又是同一种接法（操作 / 只看）的，用它就行，不再接一次；它的终端已经断开、结束了，或者要换一种接法：原地换成新的（原来的断开）。
+     * 别的照 present：手机上显示着的那个断开，平板分栏满了换掉正在用的那一格。会话说了只让看的照只看接
      */
     fun attach(s: RemoteSession, p: Peer, readOnly: Boolean) {
         val viewing = readOnly || s.info.viewOnly
-        val old = state.value.terminal
-        if (old != null && old.peer.pid == p.pid && old.session.sid == s.sid && !old.isClosed && old.readOnly == viewing) {
+        val old = state.value.openTerminal(s.sid, p.pid)
+        if (old != null && !old.isClosed && old.readOnly == viewing) {
             old.adopt(s)
             show(old)
             return
         }
-        present(TerminalSession(backend, p, s, viewing, scope, grid = grid, notes = notifier))
+        present(TerminalSession(backend, p, s, viewing, scope, grid = grid, notes = notifier), replacing = old)
     }
 
     /**
@@ -576,8 +615,8 @@ class AppModel(
      * 正在查），接上（会话还在、那台电脑在线时）
      */
     fun reopen(pid: String, sid: String, readOnly: Boolean) {
-        val t = state.value.terminal
-        if (t != null && t.peer.pid == pid && t.session.sid == sid && !t.isClosed) {
+        val t = state.value.openTerminal(sid, pid)
+        if (t != null && !t.isClosed) {
             show(t)
             return
         }
@@ -598,12 +637,27 @@ class AppModel(
         }
     }
 
-    /** 显示新接的一个终端（attach、launch）：换掉显示着的那个（断开它） */
-    private fun present(t: TerminalSession) {
-        val old = state.value.terminal
-        mutable.update { it.copy(terminal = t) }
+    /**
+     * 显示新接的一个终端（attach、launch）：手机上换掉显示着的那个；平板分栏时放进「远程会话」右边，没满接在后面，满了换掉正在用的那一格
+     * （没有正在用的换最后一格）。replacing：这个会话原来的终端（换一种接法、断了以后再点）：原地换上。换下来的都断开
+     */
+    private fun present(t: TerminalSession, replacing: TerminalSession? = null) {
+        val s = state.value
+        val next = s.terminals.toMutableList()
+        val at = replacing?.let { r -> next.indexOfFirst { it === r } } ?: -1
+        when {
+            at >= 0 -> next[at] = t
+            !s.wide || next.isEmpty() -> {
+                next.clear()
+                next.add(t)
+            }
+            next.size < s.deckCells -> next.add(t)
+            else -> next[next.indexOfFirst { it === s.terminal }.takeIf { it >= 0 } ?: next.lastIndex] = t
+        }
+        val gone = s.terminals.filter { o -> next.none { it === o } }
+        mutable.update { it.copy(terminals = next) }
         show(t)
-        if (old != null && old !== t) detach(old)
+        detach(gone)
     }
 
     /**
@@ -612,7 +666,7 @@ class AppModel(
      */
     fun end(s: RemoteSession, peer: Peer) {
         if (!s.info.canEnd || s.sid in state.value.endingSessions) return
-        val open = state.value.terminal?.takeIf { it.peer.pid == peer.pid && it.session.sid == s.sid }
+        val open = state.value.openTerminal(s.sid, peer.pid)
         if (open != null && open.canEnd && open.isOpen) {
             open.end()
             return
@@ -642,45 +696,138 @@ class AppModel(
         }
     }
 
-    /** 显示着它：看一眼连接（回来时断了的马上重新接上），列表不再定时查，全屏的照这块屏幕排 */
-    private fun show(t: TerminalSession) {
-        if (state.value.terminal !== t) return
+    /**
+     * 显示一个接着的终端（iPhone 的 show）：手机上盖在上面（点了通知回到它时就是它）；平板分栏时用它那一格（键盘打的字进它），换到「远程会话」。
+     * 看一眼连接（回来时断了的马上重新接上）；手机上看着终端时列表不再定时查，全屏的照这块屏幕排
+     */
+    fun show(t: TerminalSession) {
+        val s = state.value
+        if (s.terminals.none { it === t }) return
+        if (s.wide && s.tab != AppTab.Sessions) setTab(AppTab.Sessions)
+        mutable.update { it.copy(terminal = t) }
         t.nudge()
+        // 已经显示着的那一格接键盘（刚放进去的那一格出来时自己接）
+        if (s.wide) t.showKeyboard()
         updatePolling()
         syncFill()
     }
 
-    /** 从终端返回（左上角的返回、系统的返回手势）：断开它（会话在电脑上照常运行），回到列表 */
+    /**
+     * 从终端返回（手机：左上角的返回、系统的返回手势；点了额度的通知要换到总览）：断开它（会话在电脑上照常运行），回到列表。平板分栏时终端
+     * 一直在右边，不用返回
+     */
     fun leaveTerminal() {
-        state.value.terminal?.let { detach(it) }
+        val s = state.value
+        if (s.wide) return
+        s.terminal?.let { detach(listOf(it)) }
     }
 
-    /** 断开并关掉这个终端（菜单里的「断开」、断了以后的「关闭」）：和返回一样 */
+    /** 平板分栏里点了一格（或者它接了键盘）：键盘打的字进它，算正在用的那一格 */
+    fun focus(t: TerminalSession) {
+        val s = state.value
+        if (!s.wide || s.terminal === t || s.terminals.none { it === t }) return
+        mutable.update { it.copy(terminal = t) }
+    }
+
+    /** 下一个 / 上一个远程会话（Mac App 的 cycleRemote；接着键盘时的快捷键）：平板分栏时换正在用的那一格（到头了转回来）；手机上没得换 */
+    fun cycleTerminals(step: Int) {
+        val s = state.value
+        if (!s.canCycleTerminals) return
+        val n = s.terminals.size
+        val now = s.terminals.indexOfFirst { it === s.terminal }
+        show(s.terminals[if (now >= 0) ((now + step) % n + n) % n else if (step > 0) 0 else n - 1])
+    }
+
+    /** 分栏里最多同时显示几个（1、2、4，右上角选的）：记着。格子少了留下正在用的那一格和前面的几格，别的断开 */
+    fun setDeckCells(n: Int) {
+        if (n !in DECK_CHOICES || n == state.value.deckCells) return
+        prefs.set(DECK_CELLS, n.toString())
+        mutable.update { it.copy(deckCells = n) }
+        val s = state.value
+        if (s.terminals.size <= n) return
+        val keep = s.terminals.take(n).toMutableList()
+        s.terminal?.let { f -> if (keep.none { it === f }) keep[keep.lastIndex] = f }
+        detach(s.terminals.filter { t -> keep.none { it === t } })
+    }
+
+    /** 断开并关掉一个终端（菜单里的「断开」、断了以后的「关闭」；会话在电脑上照常运行）：手机上回到列表，平板分栏里拿掉那一格 */
     fun closeTerminal(t: TerminalSession) {
-        if (state.value.terminal === t) detach(t)
+        if (state.value.terminals.any { it === t }) detach(listOf(t))
     }
 
     /**
-     * 断开这个终端（会话在电脑上照常运行），回到列表接着定时查。之后的头一次查列表等一会儿（settleUntil，fetch 里等）：马上查的话
-     * 服务器可能还没看到这一头断开，列表上还算着这台手机的那一处接入（「另有 1 处接入」）；结束了的会话也是那时不再列
+     * 断开这几个终端（会话在电脑上照常运行），拿掉：正在用的在里面时，平板分栏换成剩下的头一格，手机上回到列表（回到列表就接着定时查）。
+     * 之后的头一次查列表等一会儿（settleUntil，fetch 里等）：马上查的话服务器可能还没看到这一头断开，列表上还算着这台手机的那一处接入
+     * （「另有 1 处接入」）；结束了的会话也是那时不再列。平板分栏时列表一直在查，这里另查一次
      */
-    private fun detach(t: TerminalSession) {
-        t.close()
+    private fun detach(gone: List<TerminalSession>) {
+        if (gone.isEmpty()) return
+        for (t in gone) t.close()
         settleUntil = System.nanoTime() + DETACH_SETTLE_MS * 1_000_000
-        mutable.update { s -> if (s.terminal === t) s.copy(terminal = null, terminalFullScreen = false) else s }
+        mutable.update { s ->
+            val left = s.terminals.filter { t -> gone.none { it === t } }
+            val f = s.terminal
+            val focused = if (f != null && gone.any { it === f }) (if (s.wide) left.firstOrNull() else null) else f
+            val n = s.copy(terminals = left, terminal = focused)
+            if (n.viewingTerminal) n else n.copy(terminalFullScreen = false)
+        }
+        if (state.value.wide) refresh()
         updatePolling()
+        syncFill()
     }
 
     /** 全屏显示看着的终端，或者退出全屏。没在看终端时不能全屏 */
     fun setTerminalFullScreen(on: Boolean) {
-        mutable.update { it.copy(terminalFullScreen = on && it.terminal != null) }
+        mutable.update { it.copy(terminalFullScreen = on && it.viewingTerminal) }
         syncFill()
     }
 
-    /** 全屏显示着的终端叫会话照这块屏幕排（PROTOCOL 9.3「全屏」）：退出全屏、切到后台了照旧。只看的不叫（TerminalSession.fill） */
+    /**
+     * 接着键盘时按了快捷键（KeyCommand，MainActivity 已经看过能不能用）：设置是 MainActivity 打开的那一页，这里不管；换页时回到底下那几页
+     * 也是 MainActivity 管
+     */
+    fun run(c: KeyCommand) {
+        when (c) {
+            KeyCommand.Settings -> Unit
+            KeyCommand.Refresh -> refresh()
+            KeyCommand.NextTerminal -> cycleTerminals(1)
+            KeyCommand.PreviousTerminal -> cycleTerminals(-1)
+            KeyCommand.FullScreen -> toggleTerminalFullScreen()
+            else -> c.tab?.let { setTab(it) }
+        }
+    }
+
+    /** 终端的菜单、接着键盘时的快捷键：全屏显示 / 退出全屏 */
+    fun toggleTerminalFullScreen() = setTerminalFullScreen(!state.value.terminalFullScreenShown)
+
+    /**
+     * 全屏显示着的终端（手机上那一个，平板分栏里的每一格）叫会话照这块屏幕排（PROTOCOL 9.3「全屏」）：铺得满，不管电脑上的终端画不画得下；
+     * 退出全屏、切到后台了照旧。只看的不叫（TerminalSession.fill）
+     */
     private fun syncFill() {
         val s = state.value
-        s.terminal?.fill(s.terminalFullScreen && foreground)
+        val on = s.terminalFullScreenShown && foreground
+        for (t in s.terminals) t.fill(on)
+    }
+
+    /**
+     * Root 照窗口设（平板上够宽：ui 的 isWide）：变宽时盖在上面看着的那个放进分栏（就它一格），换到「远程会话」；变窄时只留正在用的那一格
+     * （盖在上面接着看），别的几格断开；人在别的页时一个都不留（换页时已经断开了）
+     */
+    fun setWide(on: Boolean) {
+        val s = state.value
+        if (s.wide == on) return
+        if (on) {
+            mutable.update { it.copy(wide = true) }
+            if (s.terminal != null) setTab(AppTab.Sessions)
+        } else {
+            val keep = if (s.tab == AppTab.Sessions) s.terminal ?: s.terminals.firstOrNull() else null
+            mutable.update { it.copy(wide = false) }
+            detach(s.terminals.filter { it !== keep })
+            if (state.value.terminal !== keep) mutable.update { it.copy(terminal = keep) }
+        }
+        updatePolling()
+        syncFill()
     }
 
     // ---- 新建会话（远程启动）
@@ -902,10 +1049,16 @@ class AppModel(
 
     // ---- 底下的几页（iPhone 的 tab、accountPath、statsPath、costPath）
 
-    /** 换一页（底下那一排点的）：记着，下次打开还是它 */
+    /**
+     * 换一页（底下那一排、平板上旁边那一排点的，接着键盘时的快捷键）：记着，下次打开还是它。换到别的页时看不见的终端断开：平板分栏的终端都在
+     * 「远程会话」页里；手机上盖在上面的终端是从这一页接入的（iPhone 推在这一页的导航里），换页（接着键盘时的快捷键、点了额度的通知）也断开
+     */
     fun setTab(t: AppTab) {
+        val s = state.value
         prefs.set(TAB, t.raw)
         mutable.update { it.copy(tab = t) }
+        if (s.tab != t && (!s.wide || t != AppTab.Sessions)) detach(s.terminals)
+        syncFill()
     }
 
     /** 在一页里推进去一页（点了一个账号、会话用量那一行）；最上面已经是它时不再推一份（转场的那一下又点了一次，不然要返回两次） */
@@ -1045,8 +1198,12 @@ class AppModel(
         const val ORDER = "sessionOrder"
         const val UPDATE_SEEN = "appUpdateSeen"
 
-        // 底下的几页、总览的筛选、折合金额怎么看（键和 iPhone 的 UserDefaults 一样）
+        // 底下的几页、总览的筛选、折合金额怎么看、分栏里最多几格（键和 iPhone 的 UserDefaults 一样）
         const val TAB = "tab"
+        const val DECK_CELLS = "deckCells"
+
+        /** 分栏里最多同时显示几个终端可以选的（iPhone 的 deckChoices） */
+        val DECK_CHOICES = listOf(1, 2, 4)
         const val COST_DAYS = "costDays"
         const val COST_SCOPE = "costScope"
         const val ACCOUNT_TOOL = "accountTool"
