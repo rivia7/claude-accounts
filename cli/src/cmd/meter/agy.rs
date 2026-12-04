@@ -30,7 +30,7 @@ use crate::{dict, list, re};
 use std::collections::HashSet;
 
 /// 状态栏 JSON 里的对话编号（conversation_id，没有时 session_id；还没开始对话时是空的，样子不对的也当没有）
-fn conv_of(d: &Dict) -> String {
+pub(crate) fn conv_of(d: &Dict) -> String {
     let sid = d.str("conversation_id").or_else(|| d.str("session_id")).map(|s| s.to_string()).unwrap_or_default();
     if re!(r"[A-Za-z0-9_-]{1,128}").fullmatch(&sid).is_some() {
         sid

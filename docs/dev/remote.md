@@ -93,7 +93,7 @@
   - Codex：notify（`codex_hook`）一轮做完了时说：生成标题那一次的回复里的 `title`（`title_reply`）；会话库里主会话的 `name`（0.167 起 Codex
     给每个会话起的标题，`/rename` 改的也是它；`codex.rs` 的 `thread_row` 和 `source` 一起查，旧版的库没有这一列时只有 `source`）；派出去的子代理、
     Codex 内部另起的会话不算（`side_turn`）；没装 sqlite3 时只有生成标题的那一个。Codex 的会话不看终端标题（它不在标题里写主题）
-  - Antigravity：状态栏的命令（`cmd_agy_statusline`）看到 `conversation_title` 变了、不是空的时说（`agy_turn` 的 `Noted.topic`）
+  - Antigravity：状态栏的命令（`cmd_agy_statusline`）看到会话的标题变了时说（`agy_turn` 的 `Noted.topic`：先看状态栏 JSON 的 `conversation_title`；agy 1.5.24 新开会话时状态栏 JSON 不更新标题，按 `conversation_id` 查 `annotations/<会话 id>.pbtxt` 里后台生成的 `title` 和 `conversation_summaries.db` 的 `title` / `preview`）
   后两种是会话里的程序经 `manage.rs` 的 `topic_host` 在宿主的 socket 上说 `TOPIC_REQ`（0x0b，内容是 UTF-8 的标题；不在哪个宿主里什么都不做、
   什么都不说）。宿主变了才记，并把 `TOPIC`（0x1b，同样的内容）写进转接进程的标准输入（`set_topic`；转接进程卡住、写不下时丢掉这一次）；
   转接进程在现在这条控制连接上把会话的说明再 ANNOUNCE 一次（服务器整份换掉），两次至少隔 `TOPIC_GAP`（10 秒：别的机器上最多晚十来秒），
@@ -214,7 +214,7 @@
     16 个十六进制字）。agy 状态一变就起它（最多 300 毫秒一次），`agy.rs` 的 `agy_turn` 拿这一次的 JSON 和这个会话上一次的比（`turn_step`），
     该推的先排上，等一会儿再推：
     - `agent_state` 是 working、tool_use、reviewing 时算干活。干过活以后停下（回到 idle、到了 error），后台没事、也不在等你确认时排上
-      「Antigravity 做完了」/「Antigravity 出错了」（正文是 `conversation_title`：状态栏的 JSON 里没有最后一条回复；没有标题时「这一轮做完了」
+      「Antigravity 做完了」/「Antigravity 出错了」（正文是会话的标题：`conversation_title` 或按 `conversation_id` 从 `annotations/<会话 id>.pbtxt`、`conversation_summaries.db` 读到的：状态栏的 JSON 里没有最后一条回复；没有标题时「这一轮做完了」
       「这一轮没做完」）；`tool_confirmation_pending` 变成 true 排上「Antigravity 在等你」+「要你确认一个操作」。会话头一次（还没有上一次）只记下
     - 后台有事时停下不算做完（`agy_bg`：`task_count` 大于 0——在跑的后台任务；`subagents` 里有 status 是 running 的；`pending_input_count`
       大于 0——排着的消息）：不排，干的活记着，都完了再停下时才排。agy 等后台的命令、子代理的时候会停下，它们完了接着干
@@ -229,7 +229,7 @@
       也接着干了）：推了以后 1～176 秒又干活，其中 38 条不到 30 秒；同一次执行里状态栏也会说 idle（推了以后几秒 agy 又调了工具和模型）。停得更久的
       多半在等后台的事（上一条）。等一会儿再推随 3.7.12 发布
     - 上一次记在账号目录的 `agy-turns/<会话标记>`：一行 JSON（`state`、`ask`、`worked`（排上以后干过活没有）、`due`（排着的：done、failed、
-      ask 或 null）、`mark`、`topic`（会话的标题，最多 400 个字）、`cwd`），目录 700、文件 600、原子写；新的会话头一次记的时候删掉一天以前的。
+      ask 或 null）、`mark`、`topic`（会话的标题，最多 400 个字）、`cwd`；有 `conversation_id` 时还记 `conv`、`stamp`，盘上摘要没变就不重读），目录 700、文件 600、原子写；新的会话头一次记的时候删掉一天以前的。
       3.7.11 及以前写的一行「状态 在不在等确认 推了以后干过活没有」接着认（换版本以前启动、还开着的会话）。没有会话标记的旧写法（更早启动、
       还开着的会话）照样认，只记套餐
   - 推到哪：`hook.rs` 的 `deliver`——在会话宿主里时（`host_of_me`）推给接着它的各处（`NOTIFY_REQ`），这台 Mac 上弹一个（`popup.rs`：

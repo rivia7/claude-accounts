@@ -938,9 +938,10 @@ fn codex_notes_reach_the_other_machine(t: &mut Ctx) {
     }
 }
 
-/// Antigravity 会话的内容简介：cca 的状态栏命令（agy.rs 的 `agy_turn`：状态栏 JSON 里的 conversation_title 变了）经宿主的 socket
-/// 告诉宿主（`TOPIC_REQ`）。这台机器上马上列得出来，别的机器上等转接进程再报一次会话的说明；这一次没给标题的不算变了；
-/// Antigravity 的会话不看终端标题；服务器看不到
+/// Antigravity 会话的内容简介：cca 的状态栏命令（agy.rs 的 `agy_turn`：状态栏 JSON 的 `conversation_title`，没有时按
+/// `conversation_id` 读 `annotations/<id>.pbtxt` 和 `conversation_summaries.db`）经宿主的 socket 告诉宿主（`TOPIC_REQ`）。
+/// 这台机器上马上列得出来，别的机器上等转接进程再报一次会话的说明；这一次没给标题的不算变了；Antigravity 的会话不看终端标题；
+/// 换到新会话时清掉旧标题；服务器看不到
 fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     let (fx, a, b, asked) = client_fx(t);
     let mut h = relay::session_as(&a, "agy", Device::KEY, "alice", &[]);
@@ -948,7 +949,9 @@ fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     asked.listed(&b, "laptop 列出 box 上的会话");
     // 状态栏的命令只往 cca 自己的账号目录里写：有这个账号的目录才记
     let acct = Device::acct_ident();
-    std::fs::create_dir_all(a.cca.join("agy").join("accounts").join(&acct)).unwrap();
+    let acct_dir = a.cca.join("agy").join("accounts").join(&acct);
+    let ann_dir = acct_dir.join("gemini").join("antigravity-cli").join("annotations");
+    std::fs::create_dir_all(&ann_dir).unwrap();
     let (helper, input) = (relay::helper(&a), a.home.join("agy-statusline.json"));
     // agy 每画一次状态栏起一次 cca 的状态栏命令，JSON 从 stdin 给（会话里的程序：客户端的子进程）
     let status = |h: &mut Term, json: &str| {
@@ -958,10 +961,15 @@ fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
         h.expect_since("<ran 0>", at);
     };
     let topic = || only(&parsed(&a.ok(&["remote-list", "--json", "--local"]))["sessions"])["topic"].clone();
+    let c1 = "11111111-2222-3333-4444-555555555555";
+    let c2 = "22222222-3333-4444-5555-666666666666";
+    status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));
     assert_eq!(topic(), Value::Null, "还没有标题");
-    status(&mut h, r#"{"agent_state": "working", "conversation_title": "修 登录\n超时"}"#);
+    // agy 1.5.24 新开会话时状态栏 JSON 不带 conversation_title，后台生成的标题写在 annotations/<id>.pbtxt 里
+    fsx::write(&ann_dir.join(format!("{c1}.pbtxt")), "title: \"修 登录\\n超时\"\n");
+    status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));
     assert_eq!(topic(), Value::from("修 登录 超时"));
-    status(&mut h, r#"{"agent_state": "working"}"#);
+    status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));
     assert_eq!(topic(), Value::from("修 登录 超时"), "这一次没给标题：不算变了");
     let at = h.mark();
     h.send("title ✳ 别的标题\n");
@@ -970,9 +978,15 @@ fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     wait_for("laptop 看到 Antigravity 会话的内容简介", secs(30), || {
         asked.far(&b).into_iter().find(|r| r.ends_with("  \u{201c}修 登录 超时\u{201d}"))
     });
+    // 状态栏直接给了 conversation_title（/rename、续接）以及 /new 换到还没有标题的新会话
+    status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}", "conversation_title": "改名以后"}}"#));
+    assert_eq!(topic(), Value::from("改名以后"));
+    status(&mut h, &format!(r#"{{"agent_state": "idle", "conversation_id": "{c2}"}}"#));
+    assert_eq!(topic(), Value::Null, "/new 换到新会话后清掉旧标题");
     h.send("exit 0\n");
     assert_eq!(h.wait(), 0);
-    assert!(!has(&fx.sniff.snapshot(), "登录"), "服务器看得到内容简介");
+    let seen = fx.sniff.snapshot();
+    assert!(!has(&seen, "登录") && !has(&seen, "改名"), "服务器看得到内容简介");
 }
 
 /// Codex 报自己的状态（OSC 7501，0.172.0 起）时，在等你的那几种宿主先压着，Codex 停下来等你满一会儿（这里是 2 秒：
