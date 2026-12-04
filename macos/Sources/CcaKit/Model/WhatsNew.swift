@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.12", title: "账号专属的 Chrome 不再停在空白页", points: [
+            .init(symbol: "globe",
+                  text: "3.9.3 起开着「时区跟出口」时，账号专属的 Chrome 一直停在空白页（about:blank），登录页、网页版都没打开；现在照常打开，网页里的时区照样跟出口一致。"),
+            .init(symbol: "clock",
+                  text: "升级前就有的账号，「时区跟出口」改成关着，浏览器和 App 用这台 Mac 的时区；要跟出口一致的，在账号页「网络出口」下面打开。新加的账号照旧默认开。"),
+            .init(symbol: "terminal",
+                  text: "登录时没能在账号的浏览器里打开登录页，终端里会说为什么。还开着、停在空白页的 Chrome 窗口，先退出它再重新打开。"),
+        ]),
         ReleaseNote(version: "3.9.11", title: "删掉的账号在别的设备上的用量也算进合计", points: [
             .init(symbol: "person.crop.circle.badge.minus",
                   text: "以前经 Team 同步过、后来删掉或收起来的账号，它在别的设备上的用量也算进合计，列在各组最后一行「不在列表里的账号」；以前只算这台 Mac 上的。"),
