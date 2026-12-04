@@ -255,6 +255,8 @@ class AppModel(
     private val defaultName: String,
     private val main: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val appVersion: String = BuildConfig.VERSION_NAME,
+    /** 接着的会话推来的通知交给它弹（CcaApp 给；单元测试里不给就不弹） */
+    private val notifier: Notifier? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val live: Backend
@@ -268,6 +270,9 @@ class AppModel(
     private var toastJob: Job? = null
     private var foreground = false
     private var toastSeq = 0L
+
+    /** 到了后台以后过一会儿断开开着的终端（setForeground） */
+    private var parkJob: Job? = null
 
     /** 同一台手机进同一个启动器的上一次（配对编号 → System.nanoTime）：两次要隔 3 秒（joinGap） */
     private val launcherJoined = HashMap<String, Long>()
@@ -295,6 +300,9 @@ class AppModel(
     }
 
     val isDemo: Boolean get() = backend.isDemo
+
+    /** 直推（Pusher）用的：总是真的那一头（演示模式里推送照真的配对一直收） */
+    val pushLink: PushLink? get() = live.push
 
     // ---- 演示
 
@@ -331,7 +339,20 @@ class AppModel(
      */
     fun setForeground(on: Boolean) {
         foreground = on
-        state.value.terminal?.let { if (on) it.nudge() else it.asleep() }
+        parkJob?.cancel()
+        parkJob = null
+        state.value.terminal?.let { t ->
+            if (on) {
+                t.nudge()
+            } else {
+                t.asleep()
+                // 在后台待久了断开（TerminalSession.park）：iPhone 上切到后台系统给 30 秒上下，之后挂起 App、收走连接
+                parkJob = scope.launch {
+                    delay(PARK_AFTER_MS)
+                    t.park()
+                }
+            }
+        }
         updatePolling()
         syncFill()
     }
@@ -547,7 +568,34 @@ class AppModel(
             show(old)
             return
         }
-        present(TerminalSession(backend, p, s, viewing, scope, grid = grid))
+        present(TerminalSession(backend, p, s, viewing, scope, grid = grid, notes = notifier))
+    }
+
+    /**
+     * 点了通知：回到那个会话的终端（iPhone 的 reopen）。正开着它（还没断的）就是它；不然等列表查到它（点通知打开的 App 刚启动，列表还没查过、
+     * 正在查），接上（会话还在、那台电脑在线时）
+     */
+    fun reopen(pid: String, sid: String, readOnly: Boolean) {
+        val t = state.value.terminal
+        if (t != null && t.peer.pid == pid && t.session.sid == sid && !t.isClosed) {
+            show(t)
+            return
+        }
+        val b = backend
+        scope.launch {
+            for (i in 0 until 5) {
+                if (b !== backend) return@launch
+                val s = state.value
+                val p = s.peers.firstOrNull { it.pid == pid }
+                val r = s.listings[pid]?.sessions?.firstOrNull { it.sid == sid }
+                if (p != null && r != null) {
+                    if (r.attachable) attach(r, p, readOnly)
+                    return@launch
+                }
+                if (i > 0) delay(1_000)
+                fetch()
+            }
+        }
     }
 
     /** 显示新接的一个终端（attach、launch）：换掉显示着的那个（断开它） */
@@ -688,7 +736,7 @@ class AppModel(
             is LaunchResult.Launched -> {
                 val info = SessionInfo(l.info.machine, t.tool, account?.name ?: t.account, t.dir, nowEpoch(), false, account?.aid ?: t.aid)
                 mutable.update { if (it.launchFor?.peer?.pid == peer.pid) it.copy(launchFor = null) else it }
-                val s = TerminalSession(b, peer, RemoteSession(r.sid, info, online = true, viewers = 0), false, scope, fresh = true, grid = grid)
+                val s = TerminalSession(b, peer, RemoteSession(r.sid, info, online = true, viewers = 0), false, scope, fresh = true, grid = grid, notes = notifier)
                 present(s)
                 // 起的时候还不知道宿主给这个会话的说明（能不能在手机上结束：说明里的 end）：接上以后查一次列表（看着终端时不定时查）
                 scope.launch {
@@ -980,6 +1028,9 @@ class AppModel(
 
         /** 断开终端以后等多久再查列表（detach）：服务器要看到这一头的连接关了，才不再算它那一处接入 */
         const val DETACH_SETTLE_MS = 1_000L
+
+        /** 到了后台多久以后断开开着的终端（iPhone 切到后台时向系统多要的那一会儿，30 秒上下） */
+        const val PARK_AFTER_MS = 30_000L
 
         /** 两次进同一个启动器至少隔多久（iPhone 的 AppModel.joinGap：比电脑上 launch.rs 的 JOIN_GAP 长一点） */
         const val JOIN_GAP_MS = 3_200L

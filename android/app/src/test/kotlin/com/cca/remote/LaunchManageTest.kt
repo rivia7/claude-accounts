@@ -18,7 +18,6 @@ import com.cca.remote.model.AppState
 import com.cca.remote.model.Backend
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.LaunchTarget
-import com.cca.remote.model.Prefs
 import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.Toast
@@ -58,16 +57,6 @@ import java.util.concurrent.TimeUnit
  */
 class LaunchManageTest {
     private val now = nowEpoch()
-
-    private class MemPrefs : Prefs {
-        private val m = HashMap<String, String>()
-
-        override fun get(key: String): String? = m[key]
-
-        override fun set(key: String, value: String?) {
-            if (value == null) m.remove(key) else m[key] = value
-        }
-    }
 
     /**
      * 演示的数据，当成真的：接入的是 FakeLink；refuse 不是 null 时启动器照它回（不起），回之前等 gate 开门（查「正在启动」的那一刻用）。

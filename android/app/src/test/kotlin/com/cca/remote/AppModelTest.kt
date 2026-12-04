@@ -19,7 +19,6 @@ import com.cca.remote.model.AppTab
 import com.cca.remote.model.Backend
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.DemoBackend
-import com.cca.remote.model.Prefs
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.settled
 import kotlinx.coroutines.Dispatchers
@@ -40,16 +39,6 @@ import java.util.concurrent.TimeUnit
 class AppModelTest {
     private val link = "cca-remote://pair?v=1&u=https%3A%2F%2Fexample.com&p=sha256%2F%2F" + "A".repeat(43) + "%3D" +
         "&c=ABCD-EFGH-JKMN-PQRS&n=box"
-
-    private class MemPrefs : Prefs {
-        private val m = HashMap<String, String>()
-
-        override fun get(key: String): String? = m[key]
-
-        override fun set(key: String, value: String?) {
-            if (value == null) m.remove(key) else m[key] = value
-        }
-    }
 
     /** 配对一直等着电脑确认（像网络慢、电脑上还没点），被中断时记下来 */
     private class Waiting : Backend {

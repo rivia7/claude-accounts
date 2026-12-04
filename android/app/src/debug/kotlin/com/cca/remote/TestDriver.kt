@@ -11,6 +11,7 @@ import com.cca.remote.kit.Json
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.NoteCard
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
@@ -32,6 +33,7 @@ import com.cca.remote.model.FileStore
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.KeystoreBox
 import com.cca.remote.model.LaunchTarget
+import com.cca.remote.model.NoteShown
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.TerminalSession
@@ -44,6 +46,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -90,12 +95,16 @@ import java.security.KeyStore
  * - --es launch 模板编号（可以再给 --es line 开场白、--es launch-account 账号的名字）：配好以后（或者本来就配过）等启动器列出这个模板，照「新建会话」
  *   那样启动 → launch size 列 行（新会话照多大起）、launch ok 新会话的编号 / launch fail 原因码 App 说的那句话；起来了接着像 --ez attach true 那样
  *   （state open …，后面几项照样）。那台电脑的 cca 让挑账号时挑 launch-account 给的那个，没给的话能挑的只有一个时挑它，挑不出来是 launch fail no_pick
+ * - --ez push true（上面的都做完以后）：直推每一步说一句（Pusher、Notifier 的 spy，进程在就一直说）——push 主机 ok[ only| all][ usage| no-usage]、
+ *   push 主机 原因码，listen 主机 open 信箱里几条、listen 主机 closed|error 原因、listen 主机 note 编号 shown|seen|sealed，noted 标题 | 副标题 | 正文；
+ *   忘掉记着的登记，重新登记、重新连。之后开着的终端（点了通知接上的）连接的状态变一次说一次 → terminal 会话编号 connecting|open|…
+ * - --ez sample-note true（截图用）：弹一条和真的一样的通知（演示的电脑和会话）→ note shown
  */
 object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
-        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account",
+        "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -180,6 +189,29 @@ object TestDriver {
             val t = model.state.value.terminal ?: return say("left fail no_terminal")
             leave(model, t)
         }
+        if (e.getBoolean("sample-note")) sampleNote(ctx)
+        if (e.getBoolean("push")) push(ctx as CcaApp, model)
+    }
+
+    /** --ez push true（见最上面）：一直跟着，到下一次带参数打开 App */
+    private suspend fun push(app: CcaApp, model: AppModel) {
+        app.pusher.spy = { say(it) }
+        app.notifier.spy = { n -> say("noted " + n.title + " | " + n.subtitle + " | " + n.body) }
+        // App 刚起来时正在对的那一次对完了再忘掉（不然它刚记下的又算数了）
+        waitFor(10_000) { !app.pusher.busy }
+        app.pusher.reset()
+        model.state.map { it.terminal }.distinctUntilChanged().collectLatest { t ->
+            if (t == null) return@collectLatest
+            t.ui.map { word(it.state) }.distinctUntilChanged().collect { say("terminal " + t.session.sid + " " + it) }
+        }
+    }
+
+    /** --ez sample-note true：截图用的一条通知，经和真的一样的那一头弹（SystemNotes） */
+    private fun sampleNote(ctx: Context) {
+        val app = ctx as CcaApp
+        val card = NoteCard.of("做完了", "改好了登录页的两个 bug，测试都过了。", "工作室的 Mac mini", "Claude Code · 工作") ?: return say("note fail card")
+        SystemNotes(ctx) { app.noteSecret }.show(NoteShown("sample", card.title, card.subtitle, card.body, card.sound, "demo", "demo", false))
+        say("note shown")
     }
 
     /**

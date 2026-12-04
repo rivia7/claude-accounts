@@ -1,5 +1,12 @@
 package com.cca.remote.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.ManagedActivityResultLauncher
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -25,6 +33,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -45,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -57,14 +68,19 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.Appearance
+import com.cca.remote.model.Pusher
 
 /**
- * 设置（iPhone 的 SettingsView）：外观、这台手机叫什么、配对过的电脑（取消配对）、演示模式、关于。通知（A8）、帮助（A11）以后加
+ * 设置（iPhone 的 SettingsView）：外观、这台手机叫什么、配对过的电脑（取消配对）、通知（推送）、演示模式、关于。帮助（A11）以后加
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Settings(model: AppModel, back: () -> Unit, openLicenses: () -> Unit) {
+fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: () -> Unit) {
     val state by model.state.collectAsState()
+    val push by pusher.state.collectAsState()
+    // 从系统设置（通知、省电优化那一句）回来：重新看一眼、对一遍登记
+    val system = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { pusher.sync() }
+    val pkg = LocalContext.current.packageName
     val download = rememberDownload(model)
     var unpairing by remember { mutableStateOf<Peer?>(null) }
     val focus = LocalFocusManager.current
@@ -159,6 +175,39 @@ fun Settings(model: AppModel, back: () -> Unit, openLicenses: () -> Unit) {
                     if (state.peers.isNotEmpty()) GroupFooter(Texts.manageHint)
                 }
             }
+            item(key = "push") {
+                Column(Modifier.widthIn(max = 640.dp)) {
+                    GroupHeader("通知")
+                    Group {
+                        ValueRow("推送", Texts.pushState(push, state.demo))
+                        if (!state.demo) {
+                            RowDivider()
+                            SwitchRow("已关闭的会话也推送", push.closedToo) { pusher.setClosedToo(it) }
+                            RowDivider()
+                            SwitchRow("额度用完、恢复时通知", push.usageNotes) { pusher.setUsageNotes(it) }
+                            if (push.allowed == false) {
+                                RowDivider()
+                                ActionRow("在系统设置里打开通知", onClick = {
+                                    open(
+                                        system,
+                                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg),
+                                    )
+                                })
+                            }
+                            if (Texts.batteryAsk(push)) {
+                                RowDivider()
+                                ActionRow("允许在后台保持连接", onClick = {
+                                    // 系统问一句（让 cca 不受省电优化限制）；没有这一句的系统打开省电优化的列表
+                                    val ask = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + pkg))
+                                    if (!open(system, ask)) open(system, Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                })
+                            }
+                        }
+                    }
+                    GroupFooter(Texts.pushFooter(push, state.demo))
+                }
+            }
             item(key = "demo") {
                 Column(Modifier.widthIn(max = 640.dp)) {
                     Spacer(Modifier.height(22.dp))
@@ -179,10 +228,7 @@ fun Settings(model: AppModel, back: () -> Unit, openLicenses: () -> Unit) {
                 Column(Modifier.widthIn(max = 640.dp)) {
                     GroupHeader("关于")
                     Group {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
-                            Text("版本", style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
-                            Text(BuildConfig.VERSION_NAME, style = Type.body, color = palette.secondary)
-                        }
+                        ValueRow("版本", BuildConfig.VERSION_NAME)
                         state.appUpdate?.let { v ->
                             RowDivider()
                             ActionRow(Texts.appDownload(v), onClick = download, glyph = Glyph.Download)
@@ -211,6 +257,36 @@ fun Settings(model: AppModel, back: () -> Unit, openLicenses: () -> Unit) {
         )
     }
 }
+
+/** 设置里左边一个名字、右边它的值（iPhone 的 LabeledContent） */
+@Composable
+private fun ValueRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+        Text(label, style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
+        Text(value, style = Type.body, color = palette.secondary)
+    }
+}
+
+/** 设置里的一个开关（iPhone 的 Toggle）：整行点得了，读屏说开、关 */
+@Composable
+private fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = Type.body, color = palette.primary, modifier = Modifier.weight(1f))
+        Switch(checked = on, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = palette.green, checkedBorderColor = palette.green))
+    }
+}
+
+/** 打开系统设置的一页（回来时 launcher 的回调对一遍登记）；这台系统上没有那一页回 false */
+private fun open(launcher: ManagedActivityResultLauncher<Intent, ActivityResult>, intent: Intent): Boolean =
+    try {
+        launcher.launch(intent)
+        true
+    } catch (e: ActivityNotFoundException) {
+        false
+    }
 
 /** 配对过的一台电脑：名字、什么时候配的、经哪台服务器，那台电脑上 cca 的版本和这台手机能做什么；右边「取消配对」 */
 @Composable

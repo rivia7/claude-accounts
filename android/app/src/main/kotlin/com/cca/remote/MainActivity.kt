@@ -1,12 +1,16 @@
 package com.cca.remote
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,11 +25,15 @@ import com.cca.remote.ui.CcaTheme
 import com.cca.remote.ui.Root
 
 /**
- * 只有这一个 Activity：界面都在 Compose 里（ui/Root.kt）。经链接（cca-remote://pair?…）打开时交给 AppModel.open：先问一句再配。
- * singleTask：已经开着时再点链接，送到这一个（onNewIntent），不另开一个
+ * 只有这一个 Activity：界面都在 Compose 里（ui/Root.kt）。经链接（cca-remote://pair?…）打开时交给 AppModel.open：先问一句再配；
+ * 点了通知（SystemNotes）回到那个会话的终端。singleTask：已经开着时再点链接、通知，送到这一个（onNewIntent），不另开一个
  */
 class MainActivity : ComponentActivity() {
-    private val model get() = (application as CcaApp).model
+    private val app get() = application as CcaApp
+    private val model get() = app.model
+
+    /** Android 13 起发通知要先问：有配对过的电脑（不在演示模式）、还没问过时问一次（iPhone 的 askIfNeeded），答了以后对一遍登记 */
+    private val askNotes = registerForActivityResult(ActivityResultContracts.RequestPermission()) { app.pusher.sync() }
 
     /** 调试版的 TestDriver 要打开的那一页（设置、开源许可）；发布版总是 null */
     private var testRoute by mutableStateOf<String?>(null)
@@ -64,8 +72,10 @@ class MainActivity : ComponentActivity() {
                     bars.show(WindowInsetsCompat.Type.systemBars())
                 }
             }
+            val paired = !state.demo && state.peers.isNotEmpty()
+            LaunchedEffect(paired) { if (paired) askIfNeeded() }
             CcaTheme(state.appearance) {
-                Root(model, state, testRoute) { testRoute = null }
+                Root(model, app.pusher, state, testRoute) { testRoute = null }
             }
         }
     }
@@ -78,6 +88,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         model.setForeground(true)
+        // 系统设置里的通知开关、省电优化可能改过：对一遍登记，断了等着重连的马上连
+        app.pusher.foreground()
     }
 
     override fun onStop() {
@@ -88,7 +100,28 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent?) {
         intent ?: return
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { model.open(it) }
+        if (intent.action == SystemNotes.ACTION) noteTapped(intent)
         TestDriver.handle(this, intent, model)?.let { testRoute = it }
+    }
+
+    /** 点了通知：暗号对得上才认（别的 App 冒充不了），回到那个会话的终端；额度的通知打开那个账号的那一页 */
+    private fun noteTapped(i: Intent) {
+        if (i.getStringExtra(SystemNotes.SECRET) != app.noteSecret) return
+        val peer = i.getStringExtra(SystemNotes.PEER) ?: return
+        val account = i.getStringExtra(SystemNotes.ACCOUNT)
+        if (account != null) {
+            model.openAccount(peer, account)
+        } else {
+            val sid = i.getStringExtra(SystemNotes.SID) ?: return
+            model.reopen(peer, sid, i.getBooleanExtra(SystemNotes.VIEW, false))
+        }
+    }
+
+    private fun askIfNeeded() {
+        if (Build.VERSION.SDK_INT < 33 || app.push.wasAsked()) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        app.push.asked()
+        askNotes.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private companion object {

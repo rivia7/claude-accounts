@@ -144,6 +144,18 @@
     return true;
   });
 
+  // 会话里的程序自己写的通知（和 iPhone 的 TerminalSurface 认的一样）：OSC 777 是 notify;标题;正文，OSC 9 只有正文（后面是数字的是
+  // ConEmu 的进度条这类，不是通知）。交给 App 弹（清理、限长度、几秒最多一条在 App 里）
+  parser.registerOscHandler(777, function (data) {
+    var p = data.split(';');
+    if (p.length >= 3 && p[0] === 'notify') post('n' + JSON.stringify([p[1], p.slice(2).join(';')]));
+    return true;
+  });
+  parser.registerOscHandler(9, function (data) {
+    if (data !== '' && !/^[0-9]/.test(data)) post('n' + JSON.stringify(['', data]));
+    return true;
+  });
+
   // 写完一段看一眼模式：鼠标上报、备用屏、滚轮换方向键、方向键的写法（DECCKM）、kitty 的标志。App 照它们决定手指拖动、按键怎么发
   var shown = '';
   function modes() {

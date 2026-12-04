@@ -60,6 +60,7 @@ import com.cca.remote.model.AppTab
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.PairPhase
+import com.cca.remote.model.Pusher
 import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalSession
@@ -77,7 +78,7 @@ object Routes {
  * 底下浮着的提示在最上面（有底下那一排时浮在它上面）
  */
 @Composable
-fun Root(model: AppModel, state: AppState, testRoute: String?, routeTaken: () -> Unit) {
+fun Root(model: AppModel, pusher: Pusher, state: AppState, testRoute: String?, routeTaken: () -> Unit) {
     val nav = rememberNavController()
     val route by nav.currentBackStackEntryAsState()
     LaunchedEffect(testRoute) {
@@ -106,7 +107,7 @@ fun Root(model: AppModel, state: AppState, testRoute: String?, routeTaken: () ->
         ) {
             composable(Routes.HOME) { Home(model, openSettings = { nav.navigate(Routes.SETTINGS) }) }
             composable(Routes.SETTINGS) {
-                Settings(model, back = { nav.popBackStack() }, openLicenses = { nav.navigate(Routes.LICENSES) })
+                Settings(model, pusher, back = { nav.popBackStack() }, openLicenses = { nav.navigate(Routes.LICENSES) })
             }
             composable(Routes.LICENSES) { Licenses(back = { nav.popBackStack() }) }
         }

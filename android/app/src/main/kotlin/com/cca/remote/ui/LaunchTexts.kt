@@ -1,5 +1,5 @@
 // 新建会话（远程启动）、远程管理的字（ios/App/Texts.swift 里的同名几个）：说法照 iPhone 的（iPhone 照 Mac App 里那几个按钮），改了这里对着
-// iPhone 的同名函数看（.claude/rules/android.md）。写成 Texts 的扩展：用的时候和 iPhone 一样是 Texts.xxx
+// iPhone 的同名函数看（.claude/rules/android-app.md）。写成 Texts 的扩展：用的时候和 iPhone 一样是 Texts.xxx
 package com.cca.remote.ui
 
 import com.cca.remote.kit.AccountTeamAlias

@@ -5,6 +5,7 @@ import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchTemplate
+import com.cca.remote.kit.Listener
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.PairInvite
@@ -14,6 +15,7 @@ import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RemoteStore
+import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.ServerRef
 
 /**
@@ -49,6 +51,9 @@ interface Backend {
 
     /** 请那台电脑做一样（远程管理：刷新用量、改别名……）：在电脑上运行 cca 的同一条命令，回它做没做、为什么 */
     fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult
+
+    /** 直推（Pusher）用的那一头：真的才有（演示的不联网） */
+    val push: PushLink? get() = null
 }
 
 class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
@@ -79,4 +84,36 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         client.launch(peer, launcher.sid, template, cols, rows, line, account?.id)
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
+
+    /** 收通知的连接（kit 的 Listener）的事件都在这一个队列上出来 */
+    private val listenQueue = SerialQueue("cca.listen")
+
+    override val push: PushLink =
+        object : PushLink {
+            override fun servers(): List<ServerRef> = client.servers()
+
+            override fun noteKeys() = client.noteKeys()
+
+            override fun register(server: ServerRef, sids: List<String>?, usage: Boolean?) = client.pushDirect(server, sids, usage)
+
+            /** 和推送服务的拿掉一样：令牌、环境都是空的 */
+            override fun unregister(server: ServerRef) = client.pushSet(server, "", "")
+
+            override fun listen(server: ServerRef, events: Listener.Events): NoteStream = ListenerStream(client.listen(server, listenQueue, events))
+        }
+}
+
+/** kit 的 Listener 当 NoteStream 用 */
+private class ListenerStream(private val l: Listener) : NoteStream {
+    override val heard: Double get() = l.heard
+
+    override val ping: Double get() = l.ping
+
+    override fun start() = l.start()
+
+    override fun ack(ids: List<String>) = l.ack(ids)
+
+    override fun nudge() = l.nudge()
+
+    override fun close() = l.close()
 }

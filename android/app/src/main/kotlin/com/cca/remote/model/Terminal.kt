@@ -26,7 +26,7 @@ interface TerminalLink {
 
     var onExit: (Int) -> Unit
 
-    /** 会话推来的通知（演示的没有；弹成这台手机的通知是 A8） */
+    /** 会话推来的通知（演示的没有）：TerminalSession 交给 Notifier 弹成这台手机的通知 */
     var onNote: (Note) -> Unit
 
     fun start()
@@ -128,6 +128,8 @@ class TerminalSession(
     private var fresh: Boolean = false,
     /** 打了字时记下这块屏幕的大小（下次远程启动照它起）；结束会话时在后台接的那一个不记 */
     private val grid: TerminalGrid? = null,
+    /** 会话推来的通知交给它弹（结束会话时在后台接的那一个不弹） */
+    private val notes: Notifier? = null,
 ) {
     private val mutable = MutableStateFlow(TermUi(session))
     val ui: StateFlow<TermUi> = mutable.asStateFlow()
@@ -172,6 +174,9 @@ class TerminalSession(
      */
     private var dropped = false
     private var resumeJob: Job? = null
+
+    /** App 在后台待久了断开的（park）：回到前台时（nudge）照这块屏幕重新接上 */
+    private var parked = false
 
     val session: RemoteSession get() = ui.value.session
     val state: Attachment.State get() = ui.value.state
@@ -219,6 +224,7 @@ class TerminalSession(
         l.onSize = { c, r -> if (link === l) hostSized(c, r) }
         l.onState = { s -> if (link === l) changed(s) }
         l.onExit = { c -> if (link === l) mutable.update { it.copy(exitCode = c) } }
+        l.onNote = { n -> if (link === l) noted(n) }
         link = l
         if (filling) l.fill(true)
         l.start()
@@ -258,6 +264,14 @@ class TerminalSession(
         screen?.let { grid?.remember(it.first, it.second) }
     }
 
+    /** 会话推来一条通知（宿主转来的 NOTIFY，或者会话里的程序写的 OSC 777 / 9）：弹成这台手机的通知（Notifier） */
+    fun noted(n: Note) {
+        notes?.post(n, this)
+    }
+
+    /** 会话里的程序自己写的通知（OSC 777 / 9，终端的页面认出来的） */
+    fun noted(title: String, body: String) = noted(Note(title = title, body = body))
+
     /** 会话里的程序设的终端标题（OSC 0 / 2）：清理成一行、最多 120 个字 */
     fun setTitle(t: String) {
         val clean = plainLine(t, 120)
@@ -270,9 +284,27 @@ class TerminalSession(
         mutable.update { it.copy(resuming = true) }
     }
 
-    /** App 回到前台：还接着的照旧，挂起时断了的马上重新接上（Attachment.nudge）；接上之前的几秒不说断了 */
+    /**
+     * App 在后台待了一阵（AppModel.setForeground；iPhone 上这时系统挂起 App、收走连接）：断开（会话在电脑上照常运行），这个终端留着，
+     * 回到前台时 nudge 照这块屏幕重新接上、宿主重放。推送的前台服务让进程在后台一直活着：不断开的话，看不见的终端一直收着输出、费流量；
+     * 断开以后会话里的通知经直推来（这个会话还算开着：「已关闭的会话也推送」关着时也推它）
+     */
+    fun park() {
+        val l = link ?: return
+        if (dropped || isClosed) return
+        parked = true
+        link = null
+        l.detach()
+    }
+
+    /** App 回到前台：还接着的照旧，挂起时断了的马上重新接上（Attachment.nudge），后台待久了断开的（park）重新接上；接上之前的几秒不说断了 */
     fun nudge() {
-        link?.nudge()
+        if (parked) {
+            parked = false
+            screen?.let { (c, r) -> reconnect(c, r) }
+        } else {
+            link?.nudge()
+        }
         mutable.update { it.copy(resuming = true) }
         resumeJob?.cancel()
         resumeJob = scope.launch {
@@ -294,6 +326,7 @@ class TerminalSession(
     /** 断开（会话在电脑上照常运行）：这个终端不再接（dropped） */
     fun close() {
         dropped = true
+        parked = false
         resumeJob?.cancel()
         link?.detach()
         link = null

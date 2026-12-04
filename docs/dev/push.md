@@ -78,7 +78,8 @@ Mac 上的 cca App 不经推送：自己照同一个规则在本机弹（usage.m
    App 弹出来以后回执（ACK），服务器拿掉。没回执的换一条连接时再发，App 照通知的编号去重（和推送服务一样，同一条可能到两次）
 4. App 解开：和通知扩展同一份（`noteOpen`：配对的通知密钥），字也一样（`NoteCard`）
 5. 一直连着：App 隔 `LISTEN_PING`（240 秒）说一声 PING，服务器 `LISTEN_IDLE`（900 秒）没听到就断开；App 说了没回音就当断了、重新连。
-   App 那一头是 `android/kit` 的 `Listen.kt`（一次连接）；断了重新连、前台服务一直开着是 A8
+   App 那一头：`android/kit` 的 `Listen.kt` 是一次连接；断了重新连、前台服务一直开着、闹钟叫醒手机说 PING 是 App 的 `Pusher.kt`、`PushService.kt`
+   （docs/dev/android.md「推送」）
 
 谁另外知道什么（和推送服务比）：没有第三方（没有网关、没有 Google、没有手机厂商）；Team 的服务器多知道这台手机什么时候连着、从哪个 IP 连；
 通知放在服务器的内存里、最多 12 小时，还是解不开。
@@ -86,7 +87,7 @@ Mac 上的 cca App 不经推送：自己照同一个规则在本机弹（usage.m
 为什么这样：
 - 信箱只在内存里：服务器重启时还没回执的没了（推送服务也不保证送到）；不写盘，服务器上不留通知的密文
 - 级别 4 只给手机用：cca 自己不靠它，`team::SERVER_NEED` 还是 3（升上去所有 Team 都会提示「服务器要更新」）；App 照 `push_set` 回的 `direct` 知道
-  这台服务器推得了，推不了的在 App 里说（A8）
+  这台服务器推得了，推不了的在 App 的设置里说（「还不支持推送」）
 - 重新部署 Team 的服务器（升到级别 4）每次先问维护者
 
 ## 推送网关（`cca-core team-push`）
@@ -178,11 +179,13 @@ services:
   `server/relay/tests.rs` 的 `direct_notes_on_the_data_port`、`listen_connections_are_checked_and_cut`、`ack_payloads`；`tests/web_relay.rs` 的
   `app_guest_gets_direct_pushes`（真的宿主 → Team 的服务器 → 照文档独立写的收的那一头：重新连上再发、回执、PING、拿掉登记就断开、路上看不到明文）；
   `android/kit` 的 JUnit `ListenTest`（`Listen.kt` 对着假的服务器）；`tests/android_kit.rs` 的 `direct_pushes_reach_the_phone`（`ccaguest listen` 和真的服务器、
-  真的 cca，在测试机上：`bash android/box.sh e2e`）
+  真的 cca，在测试机上：`bash android/box.sh e2e`）；App：JUnit 的 `PushTest`（登记、连接、重连的规矩），`in_the_emulator` 的 `direct_push`（模拟器里真的 App：
+  后台、Doze 里、更新以后都收得到，点了接入说话的会话，两条路来的只弹一次）
 
 ## 没验证的
 
-- 直推：真的 Team 服务器还没升到级别 4（重新部署另外问）；真的 Android 手机上要等 App 的前台服务（A8）
+- 直推：真的 Team 服务器还没升到级别 4（重新部署另外问）；App（A8）只在模拟器里跑过，真的 Android 手机上还没试（各家厂商的后台管理会不会停掉前台服务：
+  docs/dev/android.md「推送」的「没验证的」）
 
 - 真的推送服务：2026-11-26 维护者的服务器上装好了网关（只听内网地址），两个 Team 的服务器带上了 `--push`（3.7.3；同一天又部署成 3.7.4，认 `sids`）。验证过的：网关对着
   真的推送服务，正式、开发两种环境拿随便一个令牌 POST 都回 410（苹果回 400 BadDeviceToken：自己写的 HTTP/2、ES256 的令牌、Key ID、Team ID

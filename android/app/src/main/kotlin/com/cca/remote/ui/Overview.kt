@@ -88,8 +88,11 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
             if (all.isNotEmpty()) pageItem("shelf", top = 8.dp) { ShelfHeader(model, shelf, now) }
             for (p in state.peers) machineAccounts(model, state, p, shelf, now, animate, columns)
             pageItem("footnote", top = 24.dp) {
-                // 额度用完、恢复时的通知（「可在设置中关闭」那半句）跟推送的客户端一起来（A8）
-                Text("电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。", style = Type.footnote, color = palette.secondary)
+                Text(
+                    "电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。额度用完或恢复时会通知你（可在设置中关闭）。",
+                    style = Type.footnote,
+                    color = palette.secondary,
+                )
             }
         }
     }

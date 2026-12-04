@@ -48,8 +48,8 @@ class Listener(
     port: Int,
     tid: String,
     tkey: ByteArray,
-    /** 隔多久说一声（秒；push_listen 回的 ping） */
-    private val ping: Double,
+    /** 隔多久说一声（秒；push_listen 回的 ping）：App 的前台服务照它定闹钟（手机睡着时连接自己的定时器不走） */
+    val ping: Double,
     private val queue: SerialQueue,
     private var events: Events,
     /** 说了 PING 多久没回音算断了（秒） */

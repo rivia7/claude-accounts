@@ -1,5 +1,5 @@
 // 界面上的文字（ios/App/Texts.swift、CostTexts.swift 里会话列表、配对用到的那几个）：说法照 iPhone 的（iPhone 照 Mac App），
-// 照实说、不用比喻，简短；改了这里对着 iPhone 的同名函数看（.claude/rules/android.md）
+// 照实说、不用比喻，简短；改了这里对着 iPhone 的同名函数看（.claude/rules/android-app.md）
 package com.cca.remote.ui
 
 import com.cca.remote.kit.Attachment

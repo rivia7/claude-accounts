@@ -39,7 +39,7 @@ TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) #
 CERT_SHA256=dde4470b93913a3c2c79ddbe949e251d56a44adb0a4c6d1c4d66959f391461d9
 # 签好的安装包要的权限（并进依赖的清单以后的：装的时候、系统设置里用户看得到的就是这些），按字节排好、空格隔开：正好是 tests/android_kit.rs 的
 # PERMISSIONS 加上 LIBRARY_PERMISSIONS（released 查；表里写着为什么）。依赖换了版本多要了一样，release 就停下
-APK_PERMISSIONS="android.permission.ACCESS_NETWORK_STATE android.permission.CAMERA android.permission.INTERNET com.cca.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+APK_PERMISSIONS="android.permission.ACCESS_NETWORK_STATE android.permission.CAMERA android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.WAKE_LOCK com.cca.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
@@ -174,13 +174,13 @@ mac_main() {
 		say "截图在 android/build/shots/：$(cd "$ROOT/android/build/shots" && ls | tr '\n' ' ')"
 		;;
 	e2e)
-		# 端到端的测试还要读这几个（tests/android_kit.rs 的 same_logo、same_xterm、released）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
+		# 端到端的测试还要读这几个（tests/android_kit.rs 的 same_logo、same_sounds、same_xterm、released）；交叉编好的程序放在 e2e-bin/（容器里是 /work/e2e-bin）
 		local stage rc=0
 		stage=$(mktemp -d "${TMPDIR:-/tmp}/cca-android-e2e.XXXXXX")
 		trap "rm -rf '$stage'" EXIT # 函数返回以后 stage 就没了：设的时候展开
 		musl "$stage/e2e-bin"
 		sources server/web/logo.svg server/web/xterm.js server/web/xterm.css server/web/xterm-LICENSE.txt macos/tools/make-icon/main.swift \
-			docs/dev/android.md README.md README.en.md release.sh -C "$stage" e2e-bin | box e2e || rc=$?
+			ios/Sounds/done.caf ios/Sounds/ask.caf docs/dev/android.md README.md README.en.md release.sh -C "$stage" e2e-bin | box e2e || rc=$?
 		pull e2e "$ROOT/android/build/e2e" || rc=1
 		[ "$rc" -eq 0 ] || exit 1
 		;;
@@ -546,8 +546,9 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	local d=$1
 	emu_up "$d"
 	emu install -r "$APK" >/dev/null
-	# 扫码那一页直接是取景框，不先弹系统问相机权限的那一句
+	# 扫码那一页直接是取景框，不先弹系统问相机权限的那一句；Android 13 起通知要问（截通知那一张），先给上
 	emu shell pm grant "$PKG" android.permission.CAMERA
+	[ "$d" != api37 ] || emu shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
 	quiet
 	store_check "$d"
 	app
@@ -584,6 +585,18 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		emu shell input swipe 540 1900 540 300 300
 		sleep 1
 		shot "$d-update-settings"
+		# 设置里「通知」那一节（往下滚一点；演示模式里不可用，真的配对的那一张是 e2e 的 e2e-settings-push）；弹出来的一条通知（演示的
+		# 电脑和会话，经和真的一样的那一头：TestDriver 的 --ez sample-note），拉下通知栏截
+		app --ez demo true --es screen settings
+		emu shell input swipe 540 1500 540 700 300
+		sleep 1
+		shot "$d-settings-push"
+		app --ez demo true --es screen sessions --ez sample-note true
+		said 'note shown' 20 >/dev/null || die "${d}：演示的通知没弹出来"
+		emu shell cmd statusbar expand-notifications
+		sleep 2
+		shot "$d-note"
+		emu shell cmd statusbar collapse
 		app --es screen pair
 		shot "$d-pair"
 		app --ez demo true --es screen pair-done

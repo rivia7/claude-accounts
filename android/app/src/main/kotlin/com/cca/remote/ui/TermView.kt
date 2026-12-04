@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.cca.remote.BuildConfig
+import com.cca.remote.kit.Json
 import com.cca.remote.kit.KeyEncoder
 import com.cca.remote.kit.KeyMode
 import com.cca.remote.kit.TermKey
@@ -61,7 +62,7 @@ import kotlin.math.pow
  *   b 滚到最下面；w 格数 列 行 滚轮（负的往上）；p<字> 粘贴（括号粘贴模式照终端的）；t 要屏幕上的字；k 列 行 这一格上的网址
  * - 页面 → 这里：ready 格宽 格高 像素比；d<字>、B<base64> 要发给会话的（终端回答的查询、滚轮、粘贴）；
  *   m 鼠标上报 备用屏 滚轮换方向键 方向键用SS3 kitty标志；T<标题>；c<base64> 往剪贴板里放（OSC 52）；x<字> 屏幕上的字；
- *   L<网址>（没有是空的）；e<页面出的错>
+ *   L<网址>（没有是空的）；n<JSON 的 [标题, 正文]> 会话里的程序自己写的通知（OSC 777、9）；e<页面出的错>
  *
  * 页面由这里给（shouldInterceptRequest：只给 assets/term/ 里那四个文件，别的一律 404），CSP 不让它连任何地方；WebView 不读文件、
  * 不开新窗口、不跳转、不报 Safe Browsing，手指一个都不交给它。只看的会话不接键盘
@@ -216,8 +217,17 @@ class TermView(context: Context, val session: TerminalSession, tablet: Boolean) 
             'c' -> clip(rest)
             'x' -> askedText.also { askedText = null }?.invoke(rest)
             'L' -> askedLink.also { askedLink = null }?.invoke(rest)
+            'n' -> note(rest)
             'e' -> Log.w(TAG, rest)
         }
+    }
+
+    /** 会话里的程序自己写的通知（页面认出来的 [标题, 正文]）：交给终端（TerminalSession.noted → Notifier：限流、清理、弹出来） */
+    private fun note(s: String) {
+        val a = Json.parse(s) as? List<*> ?: return
+        val title = a.getOrNull(0) as? String ?: return
+        val body = a.getOrNull(1) as? String ?: return
+        session.noted(title, body)
     }
 
     private fun pageReady(s: String) {

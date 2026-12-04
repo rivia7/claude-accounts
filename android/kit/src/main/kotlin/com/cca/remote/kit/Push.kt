@@ -191,4 +191,5 @@ enum class NoteSound(val raw: String) {
     }
 }
 
-// NoteKeychain（iOS 的钥匙串、App 和通知扩展共用的分组）不搬：Android App 自己存通知密钥（以后的阶段）
+// NoteKeychain（iOS 的钥匙串、App 和通知扩展共用的分组）不搬：Android 没有通知扩展，直推收到的在 App 自己的进程里解开，
+// 通知密钥照配对的密钥现算（RemoteClient.noteKeys）

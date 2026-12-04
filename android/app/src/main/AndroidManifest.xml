@@ -7,6 +7,16 @@
     <!-- 扫电脑上的配对二维码（只在配对那一页、用的时候才问）；没有相机的设备照样装得上，用「粘贴」 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- 直推（docs/dev/android.md「推送」）：弹会话里的通知（Android 13 起要问，有配对过的电脑时问一次）；在后台一直连着服务器收的前台服务
+         （类型 remoteMessaging）；开机、App 更新以后接着连；收到一条、定时叫醒时让手机醒一会儿；问一句让 cca 不受省电优化限制（设置里点了才问）；
+         网络换了马上看一眼连接 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- 不备份、换机不迁移（data_extraction_rules.xml）：配对的密钥在 Android 的密钥库里，带不到别的机器上；不走明文的 HTTP -->
     <application
@@ -38,6 +48,22 @@
                 <data android:scheme="cca-remote" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <!-- 直推的前台服务（PushService）：不对外开放，只有 App 自己开 -->
+        <service
+            android:name=".PushService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
+
+        <!-- 开机、App 更新以后接着连（系统发的这两个广播不对外开放也收得到），前台服务的定时叫醒（App 自己的闹钟） -->
+        <receiver
+            android:name=".PushReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- 终端用系统的 WebView 画（只有 App 自带的页面，不连网）：不向 Google 报 WebView 的使用数据，不查 Safe Browsing -->
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
