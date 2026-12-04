@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.9", title: "远程会话的终端按 ⌃C 就能关掉", points: [
+            .init(symbol: "keyboard",
+                  text: "「远程会话」页里只看的、已经结束或断开了的终端，按 ⌃C 就关掉，会话照常运行。"),
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "能操作的终端照旧把 ⌃C 送给 Claude Code、Codex、Antigravity；连接断了、正在重新接上时按 ⌃C 是不等了，关掉终端。"),
+            .init(symbol: "terminal",
+                  text: "终端里的 cca remote attach 也一样：只看的、正在重新接上时按 Ctrl+C 断开退出。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上等 App 更新后，只看的、断开了、结束了的终端按 Ctrl+C 也是关掉。"),
+        ]),
         ReleaseNote(version: "3.9.8", title: "删掉的账号、无法识别账号的用量也算进折合金额的合计", points: [
             .init(symbol: "person.crop.circle.badge.minus",
                   text: "不在账号列表里的账号（删掉的、Team 不再给而收起来的、不经 cca 登录的）在这台 Mac 上的用量算进合计，列在各组最后一行「不在列表里的账号」，名字下面是邮箱。"),

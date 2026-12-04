@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 21, date: "12 月 4 日", title: "远程会话的终端按 Ctrl+C 就能关掉", points: [
+            .init(symbol: "keyboard", text: "只看的、正在接、断开了、结束了的终端，用外接键盘或者键盘上面那一排的 Ctrl 按 Ctrl+C 就关掉它（iPad 分栏里拿掉那一格），会话在电脑上照常运行。"),
+            .init(symbol: "terminal", text: "能操作、接着的终端照旧把 Ctrl+C 送给 Claude Code、Codex、Antigravity。"),
+        ], art: "sessions"),
         ReleaseNote(n: 20, date: "12 月 4 日", title: "删掉的账号、无法识别账号的用量也算进折合金额的合计", points: [
             .init(symbol: "dollarsign.circle", text: "折合金额页的合计也算上电脑上不在账号列表里的账号（删掉的、收起来的、不经 cca 登录的）和无法识别账号的用量：前者列在各组最后一行「不在列表里的账号」，后者单独列在最下面。"),
             .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.8，没更新的电脑照以前的算。"),
