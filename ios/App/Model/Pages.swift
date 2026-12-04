@@ -86,6 +86,17 @@ struct CostOrphan: Identifiable {
     var id: String { peer.pid }
 }
 
+/// 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里的账号（删掉的、收起来的、
+/// 不经 cca 登录的）在它自己那里的用量（cca 3.9.8 起放上来的 removed），几个账号并成一行（Pages.costRemoved）
+struct CostRemoved: Identifiable {
+    let peer: Peer
+    let tool: String
+    /// 几个账号
+    let accounts: Int
+    let cost: AccountCost
+    var id: String { peer.pid + ":" + tool }
+}
+
 /// 「折合金额」那一页推进去的（AppModel.costPath 里除了账号还有它）：会话用量页
 enum CostPage: Hashable {
     case sessions
@@ -209,8 +220,8 @@ enum Pages {
         distinct(all.filter { !$0.account.isAPI && ($0.host.cost != nil || $0.host.costLeftOut) }) { $0.account.cost != nil }
     }
 
-    /// 折合金额页的设备菜单（Mac App 的 cost_total.devices）：列出来的账号用过的设备（cca 给的编号一样的算一台），加上放了「无法识别账号」的
-    /// 那几台电脑；按近 30 天的金额从多到少，一样多按名字。以前的 cca 没给编号的设备不列（认不出是哪一台）
+    /// 折合金额页的设备菜单（Mac App 的 cost_total.devices）：列出来的账号用过的设备（cca 给的编号一样的算一台），加上放了「无法识别账号」、
+    /// 「不在列表里的账号」的那几台电脑；按近 30 天的金额从多到少，一样多按名字。以前的 cca 没给编号的设备不列（认不出是哪一台）
     static func costDevices(_ rows: [HostedAccount], hosts: [(peer: Peer, host: HostStatus)]) -> [CostDeviceEntry] {
         var order: [String] = []
         var name: [String: String] = [:], computer: [String: String] = [:], days: [String: Int] = [:]
@@ -230,7 +241,7 @@ enum Pages {
         }
         for (p, st) in hosts {
             guard let c = st.cost, !c.me.isEmpty else { continue }
-            if c.orphan != nil {
+            if c.orphan != nil || !c.removed.isEmpty {
                 add(c.me, Texts.nonEmpty(c.orphanName) ?? p.name)
                 fresh.insert(c.me)
             }
@@ -251,6 +262,43 @@ enum Pages {
     static func costListed(_ rows: [HostedAccount], scope: CostScope) -> [HostedAccount] {
         guard let k = scope.key else { return rows }
         return rows.filter { $0.account.cost?.used(by: k) == true }
+    }
+
+    /// 折合金额页的分组（Mac App 的 costGroups）：有列出来的账号、或者有「不在列表里的账号」那一行的工具，先后和 groups 一样
+    static func costGroups(_ rows: [HostedAccount], removed: [CostRemoved]) -> [HostedGroup] {
+        var tools = AccountShelf.knownTools.filter { t in rows.contains { $0.account.tool == t } || removed.contains { $0.tool == t } }
+        for t in rows.map(\.account.tool) + removed.map(\.tool) where !tools.contains(t) { tools.append(t) }
+        return tools.map { t in HostedGroup(tool: t, rows: rows.filter { $0.account.tool == t }) }
+    }
+
+    /// 各组最后的「不在列表里的账号」（Mac App 的 CostChart.removed）：各台电脑放上来的不在它账号表里的账号在它自己那里的用量，一台电脑
+    /// 一种工具一行（宿主按账号分开放的几份加在一起：AccountCost.combined）；看一台设备时只有那台电脑的。已经在别的电脑列着的账号里的那几份
+    /// 不再加（listedElsewhere：删掉以前同步上去的）。all：各台电脑放上来的所有账号（去重以前的）
+    static func costRemoved(_ hosts: [(peer: Peer, host: HostStatus)], all: [HostedAccount], scope: CostScope) -> [CostRemoved] {
+        var out: [CostRemoved] = []
+        for (p, st) in hosts {
+            guard let c = st.cost, !c.removed.isEmpty else { continue }
+            if let k = scope.key, c.me != k { continue }
+            let kept = c.removed.filter { !listedElsewhere($0, me: c.me, in: all) }
+            var tools: [String] = []
+            for r in kept where !tools.contains(r.tool) { tools.append(r.tool) }
+            for t in tools {
+                let parts = kept.filter { $0.tool == t }
+                guard let cost = AccountCost.combined(parts.map(\.cost)) else { continue }
+                out.append(CostRemoved(peer: p, tool: t, accounts: parts.reduce(0) { $0 + $1.accounts }, cost: cost))
+            }
+        }
+        return out
+    }
+
+    /// 那台电脑（设备编号 me）放上来的一份「不在列表里的账号」已经在别的电脑列着的那个账号里了：账号摘要一样（同一个 Team 里的电脑算的）、
+    /// 那一行用过它的设备里有这台电脑（删掉以前同步上去过）。不经 cca 登录、没同步上去过的，那一行里没有这台，照加；那一行没带按设备的
+    /// （电脑上的账号太多）时认不出，也照加
+    static func listedElsewhere(_ r: HostRemoved, me: String, in all: [HostedAccount]) -> Bool {
+        guard !r.aid.isEmpty, !me.isEmpty else { return false }
+        return all.contains { h in
+            h.account.tool == r.tool && h.account.aid == r.aid && (h.account.cost?.devices.contains { $0.key == me } ?? false)
+        }
     }
 
     /// 「无法识别账号」那一组（Mac App 的 CostChart.orphan）：各台电脑放上来的它自己认不出账号的用量，一台电脑一行；看一台设备时只有

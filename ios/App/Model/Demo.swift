@@ -251,7 +251,8 @@ enum DemoLaunch {
 /// 建议先用的、登录失效的、Antigravity 的几组额度、Codex 还能重置额度、第三方 API 的，各有一个；四个档位的套餐都有（按套餐筛：Claude 有
 /// Pro、Max、Ultra），ChatGPT 的两台电脑上都有。两台电脑在同一个 Team 里（工作室的 Mac mini 是建 Team 的管理员，MacBook Air 的配置
 /// 还没同步）；折合金额：每个账号带着用过它的设备（编号是 studio、lab、air、office），用过两台设备的两个账号各台分开（有一台很久没同步上来），
-/// 个人（ChatGPT）有一个没有公开价格的模型，工作室的 Mac mini 有一些认不出是哪个账号的用量（「无法识别账号」）
+/// 个人（ChatGPT）有一个没有公开价格的模型，工作室的 Mac mini 有一些认不出是哪个账号的用量（「无法识别账号」）和一个不在它账号列表里的
+/// Claude 账号（「不在列表里的账号」）
 enum DemoAccounts {
     /// 第 n 个账号的编号、会话说明里的账号摘要
     static func id(_ n: Int) -> String { String(repeating: String(format: "%x", n), count: 16) }
@@ -275,7 +276,8 @@ enum DemoAccounts {
             // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
             let o = orphan(now, name: "studio-mac")
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": (o["sum"] as? [Int])?.last ?? 0,
-                           "me": studio, "orphan": o, "sessions": sessions(pid, now: now), "sessions_by_usd": sessionsByUSD(pid, now: now)]
+                           "me": studio, "orphan": o, "removed": removed(now), "sessions": sessions(pid, now: now),
+                           "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
                            "joined": (now - 40 * 86400).rounded()]
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
@@ -564,14 +566,22 @@ enum DemoAccounts {
         }
     }
 
-    /// 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、token）
+    /// 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、每一项的 token；3.9.8 起带着读缓存的、
+    /// 输入的 token 和按模型的）
     private static func orphan(_ now: Double, name: String) -> [String: Any] {
-        var o = cost(1.4, weeks: 7, weekEnd: calendarWeekEnd(now), now: now, seed: 5.3, hit: [0.71, 0.69])
+        var o = cost(1.4, weeks: 7, weekEnd: calendarWeekEnd(now), now: now, seed: 5.3, hit: [0.71, 0.69],
+                     models: [("claude-sonnet-5-5", 0.8, nil), (nil, 0.2, nil)])
         o["req"] = nil
-        o["hit_tokens"] = nil
         o["tk"] = nil
         o["name"] = name
         return o
+    }
+
+    /// 那台电脑上不在账号表里的账号在它自己那里的用量（cca 的 removed_doc：一个账号一项、带账号摘要；按日历的周切，没有按设备的）：
+    /// 工作室的 Mac mini 上一个删掉了的 Claude 账号（别的电脑上没有列着它，算进合计）
+    private static func removed(_ now: Double) -> [[String: Any]] {
+        [["tool": "claude", "n": 1, "aid": aid(9),
+          "cost": cost(0.9, weeks: 9, weekEnd: calendarWeekEnd(now), now: now, seed: 2.2, hit: [0.93, 0.91], models: [("claude-opus-5-5", 1, nil)])]]
     }
 
     /// 按日历切的周（周一 0 点开始）这一周的结束：Antigravity 没有本周的额度，折合金额按日历的周算

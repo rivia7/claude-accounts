@@ -352,6 +352,22 @@ if let st = v["status"] as? [String: Any] {
     check(s?.cost?.me == "fedcba9876543210" && s?.cost?.orphanName == "studio-mac" && orphan?.weeks.map(\.cents) == [0, 0, 0, 312]
           && orphan?.days.map(\.cents) == [0, 12, 300] && orphan?.days.last?.date == "2026-11-01" && orphan?.averageDay == 6
           && orphan?.devices.isEmpty == true, "这台电脑的编号、它自己认不出账号的用量：\(String(describing: s?.cost))")
+    // 不在账号表里的账号（removed_doc，3.9.8 起）：没有工具、没有按周按天的不要；aid 不像的当没有，没有 n 的算一个
+    let rm = s?.cost?.removed ?? []
+    check(rm.map(\.tool) == ["claude", "codex"] && rm.map(\.accounts) == [1, 1] && rm.map(\.aid) == [String(repeating: "c9", count: 16), ""]
+          && rm.first?.cost.weeks.map(\.cents) == [0, 0, 0, 312] && rm.first?.cost.hitBaseWeeks == CostHitBase(read: 10, input: 20),
+          "不在列表里的账号：\(rm)")
+    // 一台电脑上的几份加在一起（「不在列表里的账号」那一行）：各项从后往前一一对应相加，合计、平均相加（算不出来的还是 nil），缓存命中率照
+    // 读缓存的、输入的 token 先加起来再算；只有一份就是它，没有是 nil
+    if let a = rm.first?.cost, let b = rm.last?.cost {
+        let c = AccountCost.combined([a, b])
+        check(c?.weeks.map(\.cents) == [0, 0, 0, 624] && c?.days.map(\.cents) == [0, 24, 600] && c?.weeksTotal == 624 && c?.averageDay == 12
+              && c?.averageWeek == nil && c?.hitBaseWeeks == CostHitBase(read: 20, input: 40) && c?.cacheHitWeeks == 0.5
+              && c?.weeks.last?.endEpoch == a.weeks.last?.endEpoch && c?.devices.isEmpty == true
+              && AccountCost.combined([a]) == a && AccountCost.combined([]) == nil, "几份加在一起：\(String(describing: c))")
+    } else {
+        check(false, "不在列表里的账号：没读出来")
+    }
     // 这台电脑的会话用量（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
     // token 不是四个数的不要，没有记号、认不出的记号是 0；模型只看前 3 项、不像样的不要（"bad"、["x", 1]），名字清理过；补上的、没算钱的
     // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）

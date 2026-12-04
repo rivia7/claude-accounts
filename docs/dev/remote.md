@@ -702,11 +702,18 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - `model`：第三方 API 账号的模型（不给接口的地址）；`team`：给它的 Team 的名字（Team 给的才有；这台电脑已经不在那个 Team 里的不写）；
     `usage` 里另有 `outdated_login_plan`（套餐过时：Claude Code 登录时记下的套餐，PROTOCOL 3.1）
   - `port`（端口池的实况里有问题时才有，下面「电脑那头另查的」）：`closed` 端口连不上（Mac App 的「端口无法连接」）、`drift` 路由器给它选错了节点（「节点选错了」）
-- `cost`：这台电脑的折合金额那几样（PROTOCOL 2.2 的 `cost_total`，`cost_meta`）：`{"prices_date","updated","scanning"?,"unattributed"?,"me"?,"orphan"?,"brief"?,"sessions"?}`
+- `cost`：这台电脑的折合金额那几样（PROTOCOL 2.2 的 `cost_total`，`cost_meta`）：`{"prices_date","updated","scanning"?,"unattributed"?,"me"?,"orphan"?,"removed"?,"brief"?,"sessions"?}`
   （`unattributed`：这台电脑近 30 天认不出是哪个账号的，美分，只算它自己的，几台电脑的加起来不重复；`me`：这台电脑在设备列表里的编号（`dev_tag`）；
   `orphan`（`orphan_of`）：这台电脑自己认不出是哪个账号的用量，和账号的 `cost` 一样的前几样（`since`、按日历周切的 `weeks` 这些、`sum`、`average`、
-  `cache_hit`，没有请求数、token）加上它在设备列表里的名字 `name`：手机的「无法识别账号」那一组一台电脑一行。经 Team 同步来的别的设备的不放：那是几个
-  Team 的混在一起的，这个配对的手机不该看到别的 Team 的设备。`brief`：各账号的 `cost` 没带上面那几样，也不带 `orphan`）；
+  `cache_hit`；3.9.8 起还有 `hit_tokens`（这台电脑的读缓存、输入的 token：手机把它算进合计的命中率）和 `models`（这台电脑的按模型，前 12 个，同账号那一行的
+  token 照少放的那一级）；没有请求数、每一项的 token）加上它在设备列表里的名字 `name`：手机的「无法识别账号」那一组一台电脑一行。经 Team 同步来的别的设备的不放：
+  那是几个 Team 的混在一起的，这个配对的手机不该看到别的 Team 的设备。`brief`：各账号的 `cost` 没带上面那几样，`orphan`、`removed` 也不带按模型的
+  （3.9.7 及以前这时不带 `orphan`）；
+  `removed`（3.9.8 起，`removed_doc`）：这台电脑上不在账号表里的账号（PROTOCOL 2.2 的 `cost_total.removed`）在它自己那里的用量，`[{"tool", "n", "aid"?, "cost"}]`。
+  这个配对有 Team 的盐、一个工具认得出邮箱的不超过 6 个（`COST_REMOVED`）时一个账号一项：`aid` 是照这个 Team 的盐算的账号摘要（`presence_aid`，和账号那一行的
+  `aid` 同一种；不放邮箱），`n` 是 1，记不出邮箱的那几个身份并成一项（没有 `aid`，`n` 是几个）；不然一个工具一项（没有 `aid`，`n` 是几个账号）。
+  `cost` 是 `orphan` 那几样（这台电脑的，没有 `name`），一样照少放的那一级。按账号分开的几份电脑那头经 `gui_snapshot_for_phone`（`CostView::removed_each`）
+  算，`_gui state` 里没有）；
   折合金额关着（`cost_total` 是 null）时没有这一项，手机的折合金额页不列这台电脑的账号。
   `sessions`（2026-12-01 起，`sessions_of` → `sessions_doc`；cost.md「每个会话的用量」）：这台电脑的会话用量，取自 PROTOCOL 2.2 的 `cost_sessions`（最后一条回复新的在前）里
   近 14 天的，每种工具最多 20 个（`SESS_PHONE`；以前的 cca 是一共 20 个），一项是数组 `[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写], 记号, 其中补上的美分, 没算钱的请求数,
@@ -736,8 +743,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 太大（密文超过 `STATUS_BLOB`）：一级一级少放（`seal_doc` → `seal_within`，测试用小一点的上限）：先不带设备那几行按模型的 token（`CostFit::NoDeviceTokens`，2026-12-02 起：去掉以后和以前的 cca 放的一样长，
   以前放得下的照旧放得下），再不带按金额挑的会话（`cost` 里写 `"sessions_by_usd": false`，2026-12-03 起；`SessFit::Recent`，设备那几行的 token 放得下就再带上），
   再不带会话用量（`cost` 里写 `"sessions": false`，同上再试一次带设备的 token），再不带折合金额里每一项、每个模型的 token（`tk`、按模型那一行的
-  最后一样），再不带按模型、按设备、请求数、没有公开价格的、
-  `orphan`（外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`、`ss`，外面写 `"weeks": false`：手机照它说那台电脑上的
+  最后一样），再不带按模型、按设备、请求数、没有公开价格的（`orphan`、`removed` 只留合计那几样；3.9.7 及以前连 `orphan` 也不带；
+  外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`、`ss`，外面写 `"weeks": false`：手机照它说那台电脑上的
   账号太多、每周用量没放上来，不说成还没有记录），再不带折合金额（各账号没有 `cost`，外面的 `cost` 是 `false`，手机同样照实说），还放不下再少放账号（`more`
   是少放了几个；压过的长短不和账号的个数成正比，二分着找放得下的最多几个）
 
@@ -772,8 +779,12 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 只列一次，留有数据的、放得晚的那一份（iOS 的 `Pages.distinct`），没有 `aid` 的照列。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
 照编号并起来的（`Pages.costDevices`：名字后面写是哪台配对的电脑，照 `me` 认；只在很久没同步上来的那几份里出现的写「很久没同步」），看一台设备时每个账号用
 它那台设备的那一份（只有一台用过它时用整个账号的），没用过的账号不列；几个账号合起来的缓存命中率照 `hit_tokens` 加起来算，cca 给设备的那一份没有 token，
-所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），不计入合计、列在最下面；以前的 cca 没有 `orphan`，照旧说各台
-电脑的 `unattributed` 加起来是多少。按天的合计柱子照最晚结束的那一份的日子把各个账号的加到一起（几台电脑的时区不一样也对得上，`CostChart.sumDays`）。出口检测、那台电脑报的问题这些在手机上怎么说见 ios.md「App」（`AccountMood`、`Advice`、`NetSection`）。
+所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），列在最下面；以前的 cca 没有 `orphan`，照旧说各台
+电脑的 `unattributed` 加起来是多少（没算进合计）。「不在列表里的账号」一台电脑一个工具一行（各台电脑的 `removed`，几项照 `AccountCost.combined` 加起来），
+列在那个工具那一组最后，看一台设备时只有那台电脑的。3.9.8 起合计 = 列着的账号 + 「不在列表里的账号」+「无法识别账号」（`CostTotalTile`；分工具时「不在列表里的账号」
+算进它那个工具，合计里另有一行「无法识别账号」）。去重（`Pages.listedElsewhere`）：`removed` 的一项带 `aid`、任何一台电脑放上来的同一个工具、同一个 `aid` 的账号那一行
+（去重以前的）用过它的设备里有放它的那台电脑（`me`）时不加：删掉以前同步上去过，那一行里已经有它在那台电脑上的用量。没有 `aid`、那一行没带按设备的（账号太多、少放了）
+时认不出，照加，可能重复；删掉以后那台电脑还在用（不经 cca 登录）、又没再同步上去的那部分，别的电脑列着的那一行里还是删掉以前的那一份（标着很久没同步），手机上少算。按天的合计柱子照最晚结束的那一份的日子把各个账号的加到一起（几台电脑的时区不一样也对得上，`CostChart.sumDays`）。出口检测、那台电脑报的问题这些在手机上怎么说见 ios.md「App」（`AccountMood`、`Advice`、`NetSection`）。
 
 ## 一台设备 100 个会话（3.7.10）
 
@@ -842,7 +853,11 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   拿配对的密钥解开：名字是别名、没有邮箱，账号摘要和会话的说明里的一样；没变的回 `same`、也不再放；额度用完了马上推、恢复的那一条服务器到点推、
   同一轮不再推；服务器、推送服务、box 记着的都没有明文；不让接入了盖掉）、`tests/ios_kit.rs` 的 `accounts_reach_the_phone`（同一条路，手机那一头是
   CcaRemoteKit：列会话时带回账号（另有出口检测、是哪个 Team 给的、box 的开关、这台手机能不能操作、box 报的问题）、通知解开、字照手机的时区写，登记推送时不带 usage 就不推）；`cargo test` 的 `remote::status`（算不算用完、
-  Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）
+  Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着；
+  `team_and_host`：`orphan` 带 `hit_tokens`、按模型的，`brief` 时照样带着、没有按模型的；`removed_for_the_phone`：一个账号一项的 `aid` 和手机算的一样、没有邮箱，没有盐、
+  认得出的太多、没有 `each` 时一个工具一项）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
+  手机那一头读 `removed`、几份加在一起（`AccountCost.combined`）在 `ios/Tests/KitTests` 和 `tests/ios_kit.rs` 的 `against_the_spec`（`sdoc` 里那几项：不像的 `aid` 当没有、
+  没有工具的不要）
 - 通知：`pair_list_attach` 里会话中的程序（`cca-test fake-client` 的 `run`）运行 `remote-notify`，别的机器上接着的那一端收到 OSC 777，启动它的终端上没有；
   会话外面调是 65、没有字是 64。`cargo test` 的 `remote::attach::note_tests`：序列的写法、别人写的字怎么清理、不拆开一个字、限流。App 里弹出来、点通知回到终端
   没有自动的测试（要通知的权限和真人点）

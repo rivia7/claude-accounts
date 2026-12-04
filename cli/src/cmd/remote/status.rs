@@ -20,9 +20,9 @@ use super::local;
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::arity;
-use crate::cmd::gui::{gui_snapshot, is_private_ver, update_check_file, ver_key};
+use crate::cmd::gui::{gui_snapshot_for_phone, is_private_ver, update_check_file, ver_key};
 use crate::cmd::hub::HubKind;
-use crate::cmd::presence::{flock, spawn_background};
+use crate::cmd::presence::{flock, presence_aid, spawn_background};
 use crate::cmd::settings::home_tilde;
 use crate::core::model::parse_key;
 use crate::py::fs;
@@ -560,11 +560,42 @@ fn cost_of(c: &Dict, fit: CostFit) -> Option<Dict> {
     Some(d)
 }
 
-/// 这台电脑的折合金额里手机要的那几样（PROTOCOL 2.2 的 `cost_total`）：价格表的日期、上次统计的时间（还在做第一次统计时 `scanning`）、
-/// 这台设备近 30 天认不出是哪个账号的（美分，`unattributed`：只算这台设备自己的，几台电脑的加起来不会重复）、这台电脑在设备列表里的编号
-/// （`me`：手机看一台设备时照它认出「无法识别账号」那一行是哪台的）、这台电脑自己认不出账号的用量（`orphan`，orphan_of；太长时和账号的
-/// 按设备的一起去掉）。折合金额关着、没有官方账号（`cost_total` 是 null）时是 None
-fn cost_meta(snap: &Dict) -> Option<Dict> {
+/// 这台电脑的折合金额里手机要的那几样（PROTOCOL 2.2 的 `cost_total`）：base 照原样放进明文，「无法识别账号」、不在账号表里的账号
+/// 照 CostFit 先算好几档（doc_for 照放多少挑一档）
+struct CostMeta {
+    /// 价格表的日期、上次统计的时间（还在做第一次统计时 `scanning`）、这台设备近 30 天认不出是哪个账号的（美分，`unattributed`：只算
+    /// 这台设备自己的，几台电脑的加起来不会重复）、这台电脑在设备列表里的编号（`me`：手机看一台设备时照它认出「无法识别账号」、
+    /// 不在账号表里的账号那几行是哪台的，也照它认出别的电脑列着的账号里哪一份是这台同步上去的）
+    base: Dict,
+    /// 这台电脑自己认不出账号的用量（`orphan`，orphan_of）：Full、NoDeviceTokens、NoTokens、Brief 各一份
+    orphan: Option<[Dict; 4]>,
+    /// 不在账号表里的账号（`removed`，removed_doc），一种工具一项
+    removed: Vec<RemovedCost>,
+}
+
+/// 不在账号表里的账号（删掉了的、收起来的、不经 cca 直接登录的）在这台设备上的用量（`cost_total.removed` 的一项）：一种工具的
+struct RemovedCost {
+    tool: String,
+    /// 一共几个账号
+    accounts: usize,
+    /// 并成一份的（removed_of：Full…Brief 各一份）
+    whole: [Dict; 4],
+    /// 按账号分开的（`each`，gui_snapshot_for_phone 才有）：邮箱（记不出邮箱的那几个身份并成一份，是 None）、几个账号、四份
+    each: Vec<(Option<String>, usize, [Dict; 4])>,
+}
+
+/// 折合金额那几档在 CostMeta 里先算好的那几份里排第几（Off 不放）
+fn level(fit: CostFit) -> usize {
+    match fit {
+        CostFit::Full => 0,
+        CostFit::NoDeviceTokens => 1,
+        CostFit::NoTokens => 2,
+        CostFit::Brief | CostFit::Off => 3,
+    }
+}
+
+/// 折合金额关着、没有官方账号（`cost_total` 是 null）时是 None
+fn cost_meta(snap: &Dict) -> Option<CostMeta> {
     let t = snap.dict("cost_total")?;
     let scan = t.dict("scan").unwrap_or_default();
     let d = dict! { "prices_date" => text(&t, "prices_date", 16), "updated" => epoch(&scan, "updated_epoch") };
@@ -581,23 +612,104 @@ fn cost_meta(snap: &Dict) -> Option<Dict> {
     if let Some(id) = me.and_then(|x| x.str("id")).filter(|s| !s.is_empty()) {
         d.set("me", dev_tag(&id));
     }
-    if let Some(o) = t.dict("unattributed").and_then(|u| u.dict("cost")).and_then(|c| orphan_of(&c)) {
-        d.set("orphan", o);
-    }
-    Some(d)
+    let orphan = t.dict("unattributed").and_then(|u| u.dict("cost")).and_then(|c| {
+        Some([
+            orphan_of(&c, CostFit::Full)?,
+            orphan_of(&c, CostFit::NoDeviceTokens)?,
+            orphan_of(&c, CostFit::NoTokens)?,
+            orphan_of(&c, CostFit::Brief)?,
+        ])
+    });
+    let removed = t
+        .list("removed")
+        .map(|l| l.items())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|x| x.as_dict())
+        .filter_map(|r| removed_cost(&r))
+        .collect();
+    Some(CostMeta { base: d, orphan, removed })
 }
 
 /// 这台电脑自己认不出是哪个账号的用量（`cost_total.unattributed.cost` 的 devices 里这台的那一项，PROTOCOL 2.2）：和账号的 cost 一样的样子
-/// （spans、figures；按日历周切），加上这台设备在设备列表里的名字（`name`）。手机的「无法识别账号」那一组一台电脑一行；别的设备的不放
-/// （那是经 Team 同步来的，几个 Team 的都在一起：只放这台自己的，这个配对的手机不会看到别的 Team 的设备）。这台没有这种用量时是 None
-fn orphan_of(c: &Dict) -> Option<Dict> {
+/// （spans、figures；按日历周切），加上这台设备在设备列表里的名字（`name`）、读缓存的和输入的 token（`hit_tokens`：这台的按模型的
+/// 那几行加起来，手机把它和账号的一起算合计的缓存命中率）；fit 不是 Brief 时另带这台的按模型的（`models`：前 COST_MODELS 个，
+/// model_row，token 带几样和账号的一样）。手机的「无法识别账号」那一组一台电脑一行，也算进合计（3.9.8 起）；别的设备的不放（那是经
+/// Team 同步来的，几个 Team 的都在一起：只放这台自己的，这个配对的手机不会看到别的 Team 的设备）。这台没有这种用量时是 None
+fn orphan_of(c: &Dict, fit: CostFit) -> Option<Dict> {
     let items =
         |k: &str| -> Vec<Dict> { c.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(|x| x.as_dict()).collect() };
     let me = items("devices").into_iter().find(|x| flag(x, "me"))?;
     let d = spans(c, &items("weeks"), &items("days"))?;
     d.update(&figures(cents_list(&me, "weeks_usd"), cents_list(&me, "days_usd"), &me.dict("summary").unwrap_or_default()));
     d.set("name", text(&me, "name", 48));
+    let models: Vec<Dict> = me.list("models").map(|l| l.items()).unwrap_or_default().iter().filter_map(|m| m.as_dict()).collect();
+    let range = |k: &str| hit_tokens(models.iter().filter_map(|m| m.dict(k)).filter_map(|r| r.dict("tokens")));
+    d.set("hit_tokens", vec![range("weeks"), range("days")]);
+    if !matches!(fit, CostFit::Brief | CostFit::Off) {
+        let row_tokens = if matches!(fit, CostFit::Full | CostFit::NoDeviceTokens) { RowTokens::All } else { RowTokens::Hit };
+        d.set("models", models.iter().take(COST_MODELS).map(|m| model_row(m, row_tokens)).collect::<Vec<V>>());
+    }
     Some(d)
+}
+
+/// `cost_total.removed` 的一项读成 RemovedCost；没有按周、按天的（cost_of 是 None）、认不出的不要
+fn removed_cost(r: &Dict) -> Option<RemovedCost> {
+    let tool = r.str("tool").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
+    let whole = removed_of(&r.dict("cost")?)?;
+    let n = |d: &Dict| d.get("accounts").and_then(|v| v.as_int()).filter(|n| *n > 0).map_or(1, |n| n as usize);
+    let each = r
+        .list("each")
+        .map(|l| l.items())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| {
+            let p = p.as_dict()?;
+            let email = p.str("email").map(|e| e.to_string()).filter(|e| !e.is_empty());
+            Some((email, n(&p), removed_of(&p.dict("cost")?)?))
+        })
+        .collect();
+    Some(RemovedCost { tool, accounts: n(r), whole, each })
+}
+
+/// 不在账号表里的账号的一份写成手机要的（cost_of 的四档）：只有这台设备的，不带按设备的、同步的状态（`devices`、`sync`、`missing`）
+fn removed_of(c: &Dict) -> Option<[Dict; 4]> {
+    let one = |fit: CostFit| {
+        cost_of(c, fit).inspect(|d| {
+            for k in ["devices", "sync", "missing", "missing_names"] {
+                d.pop(k);
+            }
+        })
+    };
+    Some([one(CostFit::Full)?, one(CostFit::NoDeviceTokens)?, one(CostFit::NoTokens)?, one(CostFit::Brief)?])
+}
+
+/// 一种工具认得出邮箱的不在账号表里的账号最多按账号分开放几个（再多就并成一项：短，手机也不去重）
+const COST_REMOVED: usize = 6;
+
+/// 不在账号表里的账号放进一个配对的那一份（`cost.removed`，3.9.8 起，docs/dev/remote.md「手机上的账号」）：
+/// `[{"tool": 工具, "n": 几个账号, "aid": 账号摘要, "cost": cost_of 那样的（没有 devices、sync、missing）}]`。有这个 Team 的盐、这种工具
+/// 认得出邮箱的不超过 COST_REMOVED 个时按账号分开：认得出邮箱的一个一项、带 `aid`（和账号的 aid 一样算：手机照它去重——别的电脑列着
+/// 这个账号、那一行的设备里有这台时，这台的这一份已经在那一行里了，不再加），记不出邮箱的并成一项；不然一种工具并成一项（不带 aid）
+fn removed_doc(list: &[RemovedCost], salt: Option<&str>, fit: CostFit) -> List {
+    let out = List::new();
+    let i = level(fit);
+    for r in list {
+        let known = r.each.iter().filter(|(e, _, _)| e.is_some()).count();
+        match salt {
+            Some(salt) if !r.each.is_empty() && known <= COST_REMOVED => {
+                for (email, n, cost) in &r.each {
+                    let e = dict! { "tool" => r.tool.as_str(), "n" => *n, "cost" => cost[i].clone() };
+                    if let Some(aid) = email.as_deref().and_then(|x| presence_aid(salt, &r.tool, x).ok()) {
+                        e.set("aid", aid);
+                    }
+                    out.push(e);
+                }
+            }
+            _ => out.push(dict! { "tool" => r.tool.as_str(), "n" => r.accounts, "cost" => r.whole[i].clone() }),
+        }
+    }
+    out
 }
 
 /// 手机的「会话用量」的一项（_gui state 的 cost_sessions，PROTOCOL 2.2：只在这台电脑上统计，不经 Team 同步，只经配对给手机）
@@ -1343,7 +1455,7 @@ enum CostFit {
 struct Ctx<'a> {
     salt: Option<&'a str>,
     machine: &'a str,
-    cost: Option<&'a Dict>,
+    cost: Option<&'a CostMeta>,
     team: Option<&'a Dict>,
     host: Option<&'a Dict>,
     allow: &'a str,
@@ -1411,15 +1523,22 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 太长，没带每周用量：手机照它说一声，不说成还没有记录
         d.set("weeks", false);
     }
-    if let Some(c) = cx.cost {
+    if let Some(m) = cx.cost {
         if fit.cost == CostFit::Off {
             // 太长，没带折合金额：同上
             d.set("cost", false);
         } else {
-            let c = c.copy();
+            let c = m.base.copy();
             if fit.cost == CostFit::Brief {
                 c.set("brief", true);
-                c.pop("orphan");
+            }
+            // 「无法识别账号」、不在账号表里的账号：手机算进合计（3.9.8 起），太长时和账号的一样少放（Brief 时没有按模型的）
+            if let Some(o) = &m.orphan {
+                c.set("orphan", o[level(fit.cost)].clone());
+            }
+            let removed = removed_doc(&m.removed, cx.salt, fit.cost);
+            if !removed.is_empty() {
+                c.set("removed", removed);
             }
             // 会话用量：太长时最先去掉（false：手机照它说一声，不说成没有会话），按金额挑的那一份比最后使用的那一份先去掉
             // （它是 false 时手机按金额看只排得了最后使用的那几个，照它说一声）。两份都是空的时都不写
@@ -1716,7 +1835,7 @@ fn publish(now: f64) -> R<()> {
     let phones: Vec<&Peer> = peers.iter().filter(|p| p.web && (p.incoming != Incoming::None || pids.has(&p.pid))).collect();
     if !phones.is_empty() {
         let machine = peers::machine_name();
-        let snap = if phones.iter().any(|p| p.incoming != Incoming::None) { Some(gui_snapshot(false)?) } else { None };
+        let snap = if phones.iter().any(|p| p.incoming != Incoming::None) { Some(gui_snapshot_for_phone()?) } else { None };
         let accts = snap.as_ref().map_or_else(Vec::new, |s| accounts(s, now));
         let cost = snap.as_ref().and_then(cost_meta);
         let sessions = snap.as_ref().filter(|_| cost.is_some()).map_or_else(Vec::new, |s| sessions_of(s, now));
@@ -2484,8 +2603,9 @@ mod tests {
         let other = HubKind::Team(crate::cmd::hub::TeamTag::new(&"ef".repeat(16)).unwrap());
         assert!(team_of(&snap, other).is_none());
         let m = cost_meta(&snap).unwrap();
+        assert!(m.orphan.is_none() && m.removed.is_empty());
         assert_eq!(
-            json::dumps(&V::Dict(m), json::Fmt::new().utf8().compact()),
+            json::dumps(&V::Dict(m.base), json::Fmt::new().utf8().compact()),
             format!(r#"{{"prices_date":"2026-11-01","updated":{},"unattributed":346}}"#, (NOW - 60.0) as i64)
         );
         assert!(cost_meta(&dict! { "cost_total" => V::None }).is_none(), "折合金额关着");
@@ -2531,12 +2651,15 @@ mod tests {
         total.set("devices", vec![device("SHA256:me", true), device("SHA256:x", false)]);
         total.dict("unattributed").unwrap().set("cost", cost_fx(2, 2));
         let meta = cost_meta(&snap).unwrap();
-        assert_eq!(meta.str("me").unwrap().to_string(), dev_tag("SHA256:me"));
-        let o = meta.dict("orphan").unwrap();
+        assert_eq!(meta.base.str("me").unwrap().to_string(), dev_tag("SHA256:me"));
+        let o = &meta.orphan.as_ref().unwrap()[0];
         assert_eq!((o.str("name").as_deref(), o.str("day_date").as_deref()), (Some("studio"), Some("2026-11-02")));
-        assert_eq!((ints(&o, "weeks"), ints(&o, "week_hours"), ints(&o, "sum")), (vec![0, 50], vec![168, 168], vec![1235, 150]));
-        assert_eq!((ints(&o, "days").len(), compact(&o.get("cache_hit").unwrap())), (30, "[0.9,null]".to_string()));
-        assert!(o.get("models").is_none() && o.get("devices").is_none() && o.get("hit_tokens").is_none(), "只要那一台的几个数");
+        assert_eq!((ints(o, "weeks"), ints(o, "week_hours"), ints(o, "sum")), (vec![0, 50], vec![168, 168], vec![1235, 150]));
+        assert_eq!((ints(o, "days").len(), compact(&o.get("cache_hit").unwrap())), (30, "[0.9,null]".to_string()));
+        assert!(o.get("devices").is_none() && o.get("sync").is_none(), "只要那一台的几个数");
+        // 读缓存的和输入的 token、按模型的：那一台的按模型的那几行（手机把它和账号的一起算合计的缓存命中率、按模型的）
+        assert_eq!(compact(&o.get("hit_tokens").unwrap()), "[[18,20],[9,10]]");
+        assert_eq!(compact(&o.list("models").unwrap().get(0).unwrap()).split(',').next(), Some("[\"claude-opus-5-5\""));
         let c = Ctx {
             salt: None,
             machine: "box",
@@ -2550,15 +2673,87 @@ mod tests {
         };
         assert!(doc_for(&P, &refs, &c, full(1)).dict("cost").unwrap().dict("orphan").is_some());
         let brief = doc_for(&P, &refs, &c, Fit { weeks: true, cost: CostFit::Brief, n: 1, sessions: SessFit::Off });
-        assert!(brief.dict("cost").unwrap().get("orphan").is_none(), "太长时和按设备的一起去掉");
-        assert!(meta.dict("orphan").is_some(), "不改 cca 给的那一份");
+        // 太长时（brief）照旧带着（算进合计），和账号的一样不带按模型的
+        let bo = brief.dict("cost").unwrap().dict("orphan").unwrap();
+        assert!(bo.get("models").is_none() && bo.get("hit_tokens").is_some() && bo.get("sum").is_some());
+        assert!(meta.base.get("orphan").is_none() && meta.base.get("brief").is_none(), "不改先算好的那一份");
         // 这台没有认不出账号的用量：cost.devices 里没有它
         let theirs = cost_fx(2, 2);
         let rest: Vec<V> =
             theirs.list("devices").unwrap().items().into_iter().filter(|d| !flag(&d.as_dict().unwrap(), "me")).collect();
         theirs.set("devices", rest);
         total.dict("unattributed").unwrap().set("cost", theirs);
-        assert!(cost_meta(&snap).unwrap().get("orphan").is_none());
+        assert!(cost_meta(&snap).unwrap().orphan.is_none());
+    }
+
+    fn meta_of(base: Dict) -> CostMeta {
+        CostMeta { base, orphan: None, removed: Vec::new() }
+    }
+
+    /// 不在账号表里的账号（cost_total.removed）：有这个 Team 的盐时按账号分开，认得出邮箱的带 aid（和账号的 aid 一样算：手机照它去重），
+    /// 记不出邮箱的并成一项；没有盐、cca 没给按账号分开的、认得出邮箱的太多时一种工具并成一项。只有这台设备的（不带 devices、sync）；
+    /// 太长时和账号的一样少放
+    #[test]
+    fn removed_for_the_phone() {
+        let salt = "ab".repeat(16);
+        let part = |email: V, n: i64| V::Dict(dict! { "email" => email, "accounts" => n, "cost" => cost_fx(13, 1) });
+        let entry = |each: Option<Vec<V>>| {
+            let e =
+                dict! { "tool" => "claude", "emails" => vec![V::from("a@example.com")], "accounts" => 3, "cost" => cost_fx(13, 1) };
+            if let Some(each) = each {
+                e.set("each", each);
+            }
+            V::Dict(e)
+        };
+        let meta_with =
+            |r: V| cost_meta(&dict! { "cost_total" => dict! { "prices_date" => "2026-11-01", "removed" => vec![r] } }).unwrap();
+        let accts = accts_of(&[acct(w(10.0, None), V::None)]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let removed = |meta: &CostMeta, salt: Option<&str>, fit: Fit| -> Vec<Dict> {
+            let d = doc_for(&P, &refs, &Ctx { cost: Some(meta), ..cx(salt) }, fit);
+            let l = d.dict("cost").unwrap().list("removed").unwrap().items();
+            l.into_iter().map(|x| x.as_dict().unwrap()).collect()
+        };
+        let meta = meta_with(entry(Some(vec![part(V::from("a@example.com"), 1), part(V::None, 2)])));
+        let per = removed(&meta, Some(&salt), full(1));
+        assert_eq!(per.len(), 2);
+        let aid = per[0].str("aid").map(|s| s.to_string());
+        assert_eq!(aid, far::aid_of(&salt, "claude", "a(a@example.com)"), "和账号的 aid 一样算");
+        assert!(aid.is_some() && per[1].get("aid").is_none());
+        assert_eq!(
+            (per[0].at("n").as_int(), per[1].at("n").as_int(), per[0].str("tool").as_deref()),
+            (Some(1), Some(2), Some("claude"))
+        );
+        let c0 = per[0].dict("cost").unwrap();
+        assert!(["devices", "sync", "missing", "missing_names"].iter().all(|k| c0.get(k).is_none()), "只有这台设备的");
+        assert!(c0.get("models").is_some() && c0.get("tk").is_some() && c0.get("hit_tokens").is_some());
+        assert!(!compact(&V::Dict(per[0].clone())).contains("example.com"), "明文里没有邮箱");
+        // 没有盐：并成一项，不带 aid
+        let whole = removed(&meta, None, full(1));
+        assert_eq!((whole.len(), whole[0].at("n").as_int(), whole[0].get("aid").is_none()), (1, Some(3), true));
+        // 太长：和账号的一样不带每一项的 token、按模型的
+        let brief = removed(&meta, Some(&salt), Fit { weeks: true, cost: CostFit::Brief, n: 1, sessions: SessFit::Off });
+        assert!(brief.len() == 2 && brief.iter().all(|r| r.dict("cost").unwrap().get("models").is_none()));
+        // 认得出邮箱的太多、cca 没给按账号分开的（_gui state 的那一份）：并成一项
+        let many: Vec<V> = (0..=COST_REMOVED).map(|i| part(V::from(format!("u{i}@example.com")), 1)).collect();
+        for meta in [meta_with(entry(Some(many))), meta_with(entry(None))] {
+            let one = removed(&meta, Some(&salt), full(1));
+            assert_eq!((one.len(), one[0].at("n").as_int(), one[0].get("aid").is_none()), (1, Some(3), true));
+        }
+        // 折合金额不带时没有；没有用量（cost_of 是 None）的不要
+        let off = doc_for(
+            &P,
+            &refs,
+            &Ctx { cost: Some(&meta), ..cx(Some(&salt)) },
+            Fit { weeks: false, cost: CostFit::Off, n: 1, sessions: SessFit::Off },
+        );
+        assert_eq!(off.get("cost").unwrap().as_bool(), Some(false));
+        let empty = meta_with(V::Dict(
+            dict! { "tool" => "claude", "accounts" => 1, "cost" => dict! { "weeks" => List::new(), "days" => List::new() } },
+        ));
+        assert!(empty.removed.is_empty());
+        let d = doc_for(&P, &refs, &Ctx { cost: Some(&empty), ..cx(Some(&salt)) }, full(1));
+        assert!(d.dict("cost").unwrap().get("removed").is_none());
     }
 
     /// 手机的「会话用量」每种工具各算各的（照给的先后，最后一条回复新的在前）：用得多的工具不把别的挤掉
@@ -2665,7 +2860,7 @@ mod tests {
             (0, 1, 2, 0)
         );
         // 在那一份里：全带时有，太长时 false，折合金额关着时没有
-        let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
+        let meta = meta_of(dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 });
         let c = Ctx {
             salt: None,
             machine: "box",
@@ -2748,7 +2943,7 @@ mod tests {
             [(500, 10 * 86400), (200, 30), (200, 60), (100, 240), (50, 120)],
             "金额多的在前、一样多时最后使用的在前；14 天以前的、只用过别的账号的不要，重的只一个"
         );
-        let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
+        let meta = meta_of(dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 });
         let c = Ctx {
             salt: None,
             machine: "box",
@@ -2822,7 +3017,7 @@ mod tests {
             })
             .collect();
         a.set("usage_weeks", dict! { "since_epoch" => 1.0, "weeks" => weeks, "summary" => dict! { "weeks" => 12, "average_percent" => 50, "maxed" => 0, "under_half" => 0 } });
-        let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
+        let meta = meta_of(dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 });
         let c = Ctx {
             salt: None,
             machine: "box",
@@ -2906,7 +3101,7 @@ mod tests {
         let many = noisy(&a, 13);
         let accts = accts_of(&many);
         let refs: Vec<&Acct> = accts.iter().collect();
-        let meta = dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 };
+        let meta = meta_of(dict! { "prices_date" => "2026-11-01", "updated" => NOW as i64 });
         let c = Ctx {
             salt: None,
             machine: "box",

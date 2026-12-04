@@ -24,6 +24,7 @@ if fullMode {
     hubFixtureTests()
     teamFixtureTests()
     costUnitTests()
+    costRemovedTests()
     await costModelTests()
     await apiKeyTests()
     environmentTests()

@@ -87,7 +87,7 @@ struct CostStatsContent: View {
                     message: "按 Anthropic、OpenAI、Google 官方 API 的价格，把每个账号用掉的 token 折算成美元，方便比较哪个账号用得多；订阅并不按此收费。"
                         + "右上角可以选择设备（所有设备、本机或其他设备），以及按周或按天查看。"
                         + "每个账号一行，一根竖条代表一周（或一天），颜色较浅的表示那一项开始时还没有记录；查看所有设备时，用过多台设备的账号会分设备列出。"
-                        + "无法识别账号的用量不计入合计，单独列在下面。"
+                        + "不在列表里的账号（删掉的、不经 cca 登录的）和无法识别账号的用量也计入合计，分别列在各组最后和最下面。"
                         + "点击一行查看这个账号的柱状图。每个会话各折合多少在侧栏的「会话用量」里。")
             if model.state == nil {
                 HStack(spacing: 8) {
@@ -150,7 +150,8 @@ struct CostStatsContent: View {
             Text(Texts.costNoAccounts(scope, total: total))
                 .foregroundStyle(.secondary)
         } else {
-            let scale = CostStatsScale.make(groups.flatMap(\.accounts), extra: orphan.map { [$0] } ?? [], scope: scope,
+            let removed = groups.compactMap { CostChart.removed(total, tool: $0.department.tool, scope: scope)?.cost }
+            let scale = CostStatsScale.make(groups.flatMap(\.accounts), extra: (orphan.map { [$0] } ?? []) + removed, scope: scope,
                                             granularity: model.costGranularity, now: now)
             let charts = tableWidth.wrappedValue.map { CostStatsColumns.fitsChart(tableWidth: $0) } ?? true
             VStack(alignment: .leading, spacing: 8) {
@@ -160,7 +161,8 @@ struct CostStatsContent: View {
                 }
                 CostStatsHeader(scale: scale, now: now, charts: charts)
                 ForEach(groups) { g in
-                    CostStatsGroup(group: g, scale: scale, now: now, charts: charts)
+                    CostStatsGroup(group: g, removed: CostChart.removed(total, tool: g.department.tool, scope: scope), scale: scale, now: now,
+                                   charts: charts)
                 }
                 if let orphan, let total {
                     CostOrphanGroup(cost: orphan, total: total, scale: scale, now: now, charts: charts)
@@ -178,7 +180,7 @@ private struct CostStatsScale {
     let domain: ClosedRange<Double>
     let top: Double
 
-    /// extra：不是哪个账号的那几份（「认不出账号」），和账号那几行一起定纵轴、横轴
+    /// extra：不是哪个账号的那几份（「认不出账号」、各组的「不在列表里的账号」），和账号那几行一起定纵轴、横轴
     static func make(_ accounts: [Account], extra: [AccountCost] = [], scope: CostScope, granularity g: CostGranularity,
                      now: Double) -> CostStatsScale {
         let costs = accounts.compactMap(\.cost) + extra
@@ -227,7 +229,8 @@ private enum CostStatsColumns {
 /// 顶上的合计：三个数（按周：本周、平均每周、近 12 周合计；按日：今天、平均每天、近 30 天合计；启用了两种工具时下面按工具分开列），
 /// cca 给了缓存命中率（3.7.6 起，合计的不是 null）时多一栏（按周是近 12 周的、按日是近 30 天的；按工具的那几行没有的写「—」），
 /// 按日时再下面是最近 30 天每天的柱子（cca 给的 `days`，各账号加起来；各账号的周期不一样，所以按周时没有加起来的柱子）。
-/// 鼠标指着一天时下面那一行换成那一天的。看本机时都是 cca 给的 `me` 里的（旧版 cca 没有，写「—」），看另一台设备时是 `devices` 里那一台的
+/// 鼠标指着一天时下面那一行换成那一天的。看本机时都是 cca 给的 `me` 里的（旧版 cca 没有，写「—」），看另一台设备时是 `devices` 里那一台的。
+/// cca 把认不出是哪个账号的算进了合计（3.9.8 起）、分工具列时，最后多一行「无法识别账号」：它不分工具，几行加起来才是合计
 private struct CostTotalTile: View {
     let total: CostTotal
     /// 分开列的工具（`by_tool` 里有的、启用了的）；只有一种时不分开列
@@ -294,11 +297,13 @@ private struct CostTotalTile: View {
         v.map { Texts.money($0, currency: total.currency) } ?? "—"
     }
 
-    /// 三个数（和缓存命中率）：上面一行是说明，下面是金额；分开列时左边多一栏写合计和各个工具（Claude、ChatGPT、Antigravity）
+    /// 三个数（和缓存命中率）：上面一行是说明，下面是金额；分开列时左边多一栏写合计和各个工具（Claude、ChatGPT、Antigravity），
+    /// 再加上算进了合计的「无法识别账号」
     private func figures(_ part: CostTotalPart?) -> some View {
         let split = tools.count >= 2
         let titles = titles
         let hits = hit(part?.summary) != nil
+        let orphan = split ? CostChart.orphanCounted(total, scope: scope) : nil
         return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 28, verticalSpacing: 6) {
             // 读屏：每个金额自己说是哪一项（标签）和多少（值），表头、行头就不再单独读一遍
             GridRow {
@@ -354,6 +359,28 @@ private struct CostTotalTile: View {
                     }
                 }
             }
+            if let orphan {
+                GridRow {
+                    Text("无法识别账号").font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+                    let vs = values(orphan)
+                    ForEach(titles.indices, id: \.self) { i in
+                        let v = money(vs[i])
+                        Text(v)
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("无法识别账号 " + titles[i])
+                            .accessibilityValue(v)
+                    }
+                    if hits {
+                        let v = hit(orphan) ?? "—"
+                        Text(v)
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("无法识别账号 " + hitTitle)
+                            .accessibilityValue(v)
+                    }
+                }
+            }
         }
     }
 }
@@ -386,9 +413,10 @@ private struct CostStatsHeader: View {
 }
 
 /// 一组（Claude / ChatGPT）：组名和一块底色上的几行（看另一台设备时只有它用过的账号，AppModel.costGroups）；
-/// 看所有设备时，有两台以上设备的账号下面紧跟着各台设备
+/// 看所有设备时，有两台以上设备的账号下面紧跟着各台设备。最后是「不在列表里的账号」（cca 给的 `removed`，这台设备的；有才列）
 private struct CostStatsGroup: View {
     let group: AccountGroup
+    var removed: CostRemoved? = nil
     let scale: CostStatsScale
     let now: Double
     var charts = true
@@ -412,10 +440,57 @@ private struct CostStatsGroup: View {
                         .padding(.bottom, 6)
                     }
                 }
+                if let removed {
+                    if !group.accounts.isEmpty { Divider().padding(.horizontal, CostStatsColumns.inset) }
+                    CostRemovedRow(removed: removed, scale: scale, now: now, charts: charts)
+                }
             }
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
         }
+    }
+}
+
+/// 一组最后的「不在列表里的账号」：不在账号列表里的账号（删掉的、收起来的、不经 cca 登录的）在这台设备上的用量，cca 算进了合计。
+/// 和账号那一行一样的几栏，左边是一个人形（没有账号的头像），名字下面是邮箱。没有账号页，点了不跳转
+private struct CostRemovedRow: View {
+    let removed: CostRemoved
+    let scale: CostStatsScale
+    let now: Double
+    var charts = true
+
+    var body: some View {
+        let c = removed.cost
+        let summary = CostChart.summary(c, scope: scale.scope)
+        let lines = [Texts.costCaption(summary, granularity: scale.granularity, currency: c.currency), Texts.costRemovedNote(removed)]
+        HStack(spacing: CostStatsColumns.spacing) {
+            HStack(spacing: 10) {
+                Image(systemName: "person")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(Texts.costRemovedName).font(.body.weight(.medium)).lineLimit(1)
+                    Text(Texts.costRemovedEmails(removed)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .frame(width: CostStatsColumns.name, alignment: .leading)
+            if charts {
+                CostStatsChart(bars: CostChart.bars(c, granularity: scale.granularity, scope: scale.scope), currency: c.currency,
+                               requests: scale.scope == .all, scale: scale, now: now)
+            } else {
+                Spacer(minLength: 0)
+            }
+            CostStatsFigures(summary: summary, currency: c.currency, scale: scale)
+        }
+        .padding(.horizontal, CostStatsColumns.inset)
+        .padding(.vertical, 10)
+        .help(lines.joined(separator: "\n"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Texts.costRemovedName + "：" + Texts.costRemovedEmails(removed))
+        .accessibilityValue(lines.joined(separator: "；"))
     }
 }
 
@@ -603,7 +678,7 @@ private struct CostDeviceRow: View {
 }
 
 /// 「认不出账号」（cca 给的 `unattributed.cost`，3.6.8 起）：会话记录里认不出是哪个账号的用量，
-/// 没算进上面的合计，单独一组放在最下面：一行是看的那一方的（所有设备 / 这台设备 / 那台设备），看所有设备、有两台以上设备有这种用量时
+/// 3.9.8 起算进了上面的合计（以前的 cca 没算进），单独一组放在最下面：一行是看的那一方的（所有设备 / 这台设备 / 那台设备），看所有设备、有两台以上设备有这种用量时
 /// 下面分台列出。小图、数字和账号那几行同一个纵轴、横轴。不是哪个账号的，点了不跳转
 private struct CostOrphanGroup: View {
     let cost: AccountCost
@@ -636,7 +711,7 @@ private struct CostOrphanGroup: View {
 }
 
 /// 「认不出账号」那一组的第一行：看的那一方（所有设备 / 这台设备 / 那台设备）认不出是哪个账号的用量。和账号那一行一样的几栏，
-/// 左边是一个问号（没有账号的头像）和「没算进合计」
+/// 左边是一个问号（没有账号的头像）和「已计入合计」（以前的 cca 没算进：「未计入合计」）
 private struct CostOrphanRow: View {
     let cost: AccountCost
     let total: CostTotal
@@ -661,7 +736,7 @@ private struct CostOrphanRow: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name).font(.body.weight(.medium)).lineLimit(1)
-                    Text("未计入合计").font(.caption).foregroundStyle(.secondary)
+                    Text(total.unattributed?.counted == true ? "已计入合计" : "未计入合计").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .frame(width: CostStatsColumns.name, alignment: .leading)

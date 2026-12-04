@@ -267,14 +267,32 @@ extension Texts {
         device.map { "所有账号在 " + $0 + " 上的折合金额" } ?? "所有账号的折合金额"
     }
 
-    /// 电脑放了「无法识别账号」那一组时（Mac App 的 costUnattributed）：说没算进合计、单独列在最下面；看一台设备时说那一台的
+    /// 「无法识别账号」那一组、合计里那一行的名字
+    static let costOrphanName = "无法识别账号"
+
+    /// 电脑放了「无法识别账号」那一组时（Mac App 的 costUnattributed，cca 算进了合计时的那一句）：说也算进了合计、单独列在最下面；
+    /// 看一台设备时说那一台的
     static func costOrphanNote(_ device: String?) -> String {
-        (device.map { $0 + " " } ?? "") + "无法识别账号的用量不计入合计，单独列在最下面。"
+        (device.map { $0 + " " } ?? "") + "无法识别账号的用量也计入合计，单独列在最下面。"
     }
 
-    /// 以前的 cca（和账号太多、没放那一组的电脑）只放了近 30 天认不出账号的金额：照旧说多少
+    /// 以前的 cca（和 3.9.8 以前账号太多、没放那一组的电脑）只放了近 30 天认不出账号的金额：照旧说多少，没算进合计（只有这一个数）
     static func costUnattributedOld(_ cents: Int) -> String {
         "近 30 天另有 \(money(cents: cents)) 无法识别属于哪个账号，未计入。"
+    }
+
+    /// 一组最后那一行（电脑放上来的 removed）的名字（Mac App 的 costRemovedName）
+    static let costRemovedName = "不在列表里的账号"
+
+    /// 「不在列表里的账号」名字下面那一行：几个账号，几台电脑时后面写是哪台（Mac App 的 costRemovedEmails 写的是邮箱：电脑不放给手机）
+    static func costRemovedCaption(_ accounts: Int, machine: String?) -> String {
+        "\(accounts) 个账号" + (machine.map { " · " + $0 } ?? "")
+    }
+
+    /// 有「不在列表里的账号」那几行时合计下面那一句（Mac App 的 costRemovedNote：那边鼠标指着那一行时说，手机上写在合计下面）：
+    /// 哪几种账号、也算进了合计；看一台设备时说那一台的
+    static func costRemovedNote(_ device: String?) -> String {
+        (device.map { $0 + " " } ?? "") + "不在列表里的账号（删掉的、收起来的、不经 cca 登录的）在电脑上的用量也计入合计，列在各组最后。"
     }
 
     /// 没有公开价格的模型（Mac App 显示细节时的那一句；手机上写在按模型的那一块下面）：

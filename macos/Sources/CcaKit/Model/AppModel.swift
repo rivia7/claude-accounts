@@ -2737,12 +2737,13 @@ final class AppModel {
     }
 
     /// 折合金额页的分组：有折合金额的工具（`features.cost`）里 `can.cost` 的官方账号，和总览一样按用户排的顺序；
-    /// 看另一台设备时只列它用过的账号（cca 给的 `used`，CostChart.listed）。一个都没有的组不列
+    /// 看另一台设备时只列它用过的账号（cca 给的 `used`，CostChart.listed）。一个都没有、也没有「不在列表里的账号」那一行的组不列
     func costGroups() -> [AccountGroup] {
         let scope = costScopeShown
+        let total = state?.costTotal
         return visibleTools.filter { features($0).cost }.map { Employee.Department.official($0) }
             .map { d in AccountGroup(department: d, accounts: arranged(d).filter { $0.can.cost && CostChart.listed($0.cost, scope: scope) }) }
-            .filter { !$0.accounts.isEmpty }
+            .filter { !$0.accounts.isEmpty || CostChart.removed(total, tool: $0.department.tool, scope: scope) != nil }
     }
 
     /// 用户点「刷新」：马上统计、和别的设备同步（`--now`，不降优先级）

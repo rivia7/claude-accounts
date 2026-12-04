@@ -301,9 +301,9 @@ extension Texts {
         return scan.updatedEpoch.map { agoPhrase(now - $0) + "统计" }
     }
 
-    /// 认不出是哪个账号的用量（折合金额页的合计下面）。cca 给了所有设备的（`unattributed.cost`，3.6.8 起）：说没算进合计、单独列在
-    /// 最下面（本机、另一台设备时说那一台的；它没有这种用量时不说）。旧版 cca 只有这台设备近 30 天的：照旧说这台设备的金额，
-    /// 看另一台设备时不说。不说为什么认不出（cca 给的原因不显示）。没有时是 nil
+    /// 认不出是哪个账号的用量（折合金额页的合计下面）。cca 给了所有设备的（`unattributed.cost`，3.6.8 起）：说算没算进合计（3.9.8 起
+    /// 的 cca 算进了：`counted`）、单独列在最下面（本机、另一台设备时说那一台的；它没有这种用量时不说）。旧版 cca 只有这台设备
+    /// 近 30 天的：照旧说这台设备的金额，看另一台设备时不说。不说为什么认不出（cca 给的原因不显示）。没有时是 nil
     static func costUnattributed(_ u: CostUnattributed?, scope: CostScope = .me, total: CostTotal? = nil, currency: String) -> String? {
         guard let u else { return nil }
         if let c = u.cost {
@@ -314,7 +314,7 @@ extension Texts {
             case .me: who = "这台设备"
             case .device: who = costOrphanRowName(scope, total: total) + " "
             }
-            return who + "无法识别账号的用量不计入合计，单独列在最下面。"
+            return who + (u.counted ? "无法识别账号的用量也计入合计，单独列在最下面。" : "无法识别账号的用量不计入合计，单独列在最下面。")
         }
         guard !scope.isOtherDevice else { return nil }
         let what: String
@@ -338,6 +338,22 @@ extension Texts {
         case .me: return nil
         case .device(let id): return list.first { $0.id == id }.map { $0.name + " 还没有上传无法识别账号的用量，可能 cca 版本太旧。" }
         }
+    }
+
+    /// 一组最后那一行（cca 给的 `removed`）的名字
+    static let costRemovedName = "不在列表里的账号"
+
+    /// 「不在列表里的账号」名字下面那一行：认得出的邮箱，一个就写它，几个「a@example.com 等 3 个」；都记不出邮箱时「2 个账号」
+    static func costRemovedEmails(_ r: CostRemoved) -> String {
+        guard let first = r.emails.first else { return "\(r.accounts) 个账号" }
+        return r.accounts > 1 ? first + " 等 \(r.accounts) 个" : first
+    }
+
+    /// 「不在列表里的账号」那一行是什么（悬停提示、读屏；命令行 `cca cost` 表下面那一句是「不在列表里的账号：」接着它，table.rs 的
+    /// removed_note）：哪几种账号、只有这台设备的、计入了合计，后面列出认得出的邮箱（还有记不出邮箱的时写一共几个）
+    static func costRemovedNote(_ r: CostRemoved) -> String {
+        let who = r.emails.isEmpty ? "" : "：" + r.emails.joined(separator: "、") + (r.accounts > r.emails.count ? " 等 \(r.accounts) 个" : "")
+        return "删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计" + who + "。"
     }
 
     /// 「认不出账号」那一行的名字：看所有设备时「所有设备」，本机「这台设备」，另一台设备是它的名字

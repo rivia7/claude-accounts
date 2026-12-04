@@ -462,6 +462,11 @@ fn against_the_spec(t: &mut Ctx) {
         row('3', "ivy", "claude", "logged_in", patched(usage(win(95.0, now + 60.0), Value::Null), &[("stale", Value::from(true))]));
     let bad = patched(row('9', "bad", "claude", "logged_in", Value::Null), &[("id", Value::from("XYZ"))]);
     // 那台电脑的折合金额那几样（cost_meta，账号太多时带 brief）、这个配对所在的 Team（team_of）
+    let rcost = obj! {
+        "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 0, 0, 312], "week_end" => week_end, "week_hours" => list![168, 168, 168, 168],
+        "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
+        "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "hit_tokens" => list![list![10, 20], list![5, 10]]
+    };
     let sdoc = obj! {
         "v" => 1, "machine" => "box\u{202e}", "more" => 3, "at" => now - 30.0,
         "accounts" => list![alice, bob, carol, dave, gem, bad, fay, gus, hal, ivy],
@@ -473,6 +478,15 @@ fn against_the_spec(t: &mut Ctx) {
                 "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
                 "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "name" => "studio-mac\u{202e}"
             },
+            // 3.9.8 起：不在账号表里的账号（removed_doc：{tool, n: 几个账号, aid, cost}）。没有工具、没有按周按天的不要；aid 不像的当没有，
+            // 没有 n 的算一个
+            "removed" => list![
+                obj! { "tool" => "claude", "n" => 1, "aid" => "c9".repeat(16), "cost" => rcost.clone() },
+                obj! { "tool" => "codex", "aid" => "XYZ", "cost" => rcost.clone() },
+                obj! { "n" => 2, "cost" => rcost.clone() },
+                obj! { "tool" => "agy", "n" => 3 },
+                "bad"
+            ],
             // 3.8.12 起：这台电脑的会话用量（sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分,
             // 没算钱的请求数, 模型]）。不是数组、没有工具、没有最后的时间的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，
             // 负的金额是 0，token 不是四个数的不要，没有记号、认不出的记号是 0；模型（[名字, 美分, 请求数, 没算钱的, 按谁的价格]）只看前 3 项，

@@ -644,6 +644,16 @@ pub fn cmd_gui_state(args: &[String]) -> R<()> {
 /// _gui state 的那一份（不打印）。stdin：读 stdin 上的路由器端代码（算同步摘要）；远程会话给手机的账号状态（remote/status.rs）
 /// 不要同步摘要，不读
 pub fn gui_snapshot(stdin: bool) -> R<Dict> {
+    snapshot(stdin, false)
+}
+
+/// 给手机的账号状态的那一份（remote/status.rs）：不读 stdin，cost_total.removed 另带按账号分开的几份（each：手机照账号摘要去重，
+/// _gui state 不带）
+pub fn gui_snapshot_for_phone() -> R<Dict> {
+    snapshot(false, true)
+}
+
+fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     let now = time();
     let mut errors: Vec<V> = Vec::new();
     let raw = match load_quiet(&CFG) {
@@ -764,6 +774,7 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
     let key_errors: Vec<(HubKind, Option<String>)> = kinds.iter().map(|k| (*k, keyshare_error(*k))).collect();
     // 折合金额：读一次统计好的（cost/ 里的），各账号按时段切
     let mut cv = CostView::new(&c, now, &kinds);
+    cv.removed_each = removed_each;
     let entries = out.list("tools").expect("刚建的");
     let mut enabled_ids: Vec<&'static str> = Vec::new();
     let mut counts: Vec<HubKind> = Vec::new();

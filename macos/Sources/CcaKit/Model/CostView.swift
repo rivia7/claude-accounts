@@ -269,6 +269,22 @@ enum CostChart {
     static func listsOrphanDevices(_ c: AccountCost?, scope: CostScope) -> Bool {
         scope == .all && listsDevices(c)
     }
+
+    /// 合计分工具列时最后那一行「无法识别账号」：cca 把它算进了合计（3.9.8 起的 `counted`）、看的那一方有这种用量时是那一方的几项，
+    /// 不然 nil（以前的 cca 没算进合计，不列）
+    static func orphanCounted(_ total: CostTotal?, scope: CostScope) -> CostSummary? {
+        guard total?.unattributed?.counted == true, let c = orphan(total, scope: scope) else { return nil }
+        return summary(c, scope: scope)
+    }
+
+    // MARK: 不在账号列表里的账号
+
+    /// 一组最后那一行「不在列表里的账号」（cca 给的 `removed` 里这个工具的，3.9.8 起）：只有这台设备的，看所有设备、本机时列，
+    /// 看另一台设备时不列（那台设备的这一部分没有传过来）
+    static func removed(_ total: CostTotal?, tool: ToolID?, scope: CostScope) -> CostRemoved? {
+        guard let tool, let r = total?.removed.first(where: { $0.tool == tool }) else { return nil }
+        return scope == .all || device(r.cost, scope: scope) != nil ? r : nil
+    }
 }
 
 /// 会话用量页怎么排（AppModel.costSessionOrder，记在 App 的设置里，默认按时间）：按时间是 cca 给的 `cost_sessions`（最后一条回复新的在前），

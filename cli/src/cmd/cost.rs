@@ -2561,46 +2561,55 @@ pub fn cost_content(local: &Dict, tool: &Tool, email: &str) -> (Dict, Dict, Vec<
     let (h, hm) = (Dict::new(), Dict::new());
     let mut um: Vec<String> = Vec::new();
     let prefix = format!("{}:", tool.name);
-    // (local.get('acc') or {}).items()
-    let acc = match local.get("acc").filter(|a| a.truthy()) {
-        None => Vec::new(),
-        Some(V::Dict(acc)) => acc.items(),
-        Some(other) => panic!("AttributeError: local.json 的 acc 是 {}", other.py_repr()),
-    };
-    for (ident, rows) in acc {
+    for (ident, rows) in local_acc(local) {
         if ident.starts_with(&prefix) && who.get(&ident).is_some_and(|e| e.as_str() == Some(email)) && cost_rows_ok(Some(&rows)) {
-            for (k, r) in rows.as_dict().expect("cost_rows_ok 核对过").items() {
-                add_counts(&h, &k, &r);
-            }
-            let mrows = local.dict("hm").and_then(|x| x.get(&ident)).filter(|r| cost_mrows_ok(Some(r), usize::MAX));
-            for (k, ms) in mrows.and_then(|r| r.as_dict()).map(|r| r.items()).unwrap_or_default() {
-                let dst = sub_dict(&hm, &k);
-                for (m, r) in ms.as_dict().expect("cost_mrows_ok 核对过").items() {
-                    add_counts(&dst, &m, &r);
-                }
-            }
-            // (local.get('um') or {}).get(ident) or []
-            let models = match local.get("um").filter(|u| u.truthy()) {
-                None => None,
-                Some(V::Dict(u)) => u.get(&ident).filter(|m| m.truthy()),
-                Some(other) => panic!("AttributeError: local.json 的 um 是 {}", other.py_repr()),
-            };
-            let models = match models {
-                None => Vec::new(),
-                Some(V::List(m)) => m.items(),
-                Some(V::Dict(m)) => m.keys().into_iter().map(V::from).collect(),
-                Some(V::Str(m)) => m.chars().map(|c| V::str(c.to_string())).collect(),
-                Some(other) => panic!("TypeError: local.json 的 um 里是 {}", other.py_repr()),
-            };
-            for m in models {
-                if let Some(m) = m.as_str().filter(|m| !um.iter().any(|x| x == m)) {
-                    um.push(m.to_string());
-                }
-            }
+            add_ident(local, &ident, &rows, &h, &hm, &mut um);
         }
     }
     um.sort();
     (h, hm, um)
+}
+
+/// local.json 里各身份的小时数据：`(local.get('acc') or {}).items()`
+fn local_acc(local: &Dict) -> Vec<(std::rc::Rc<str>, V)> {
+    match local.get("acc").filter(|a| a.truthy()) {
+        None => Vec::new(),
+        Some(V::Dict(acc)) => acc.items(),
+        Some(other) => panic!("AttributeError: local.json 的 acc 是 {}", other.py_repr()),
+    }
+}
+
+/// 一个身份（rows 是它核对过的小时数据）的小时数据、按模型分的（local.json 的 hm）、没有标价的模型（um）加进 h、hm、um
+/// （cost_content 一个账号的、CostView::removed 不在账号表里的共用）
+fn add_ident(local: &Dict, ident: &str, rows: &V, h: &Dict, hm: &Dict, um: &mut Vec<String>) {
+    for (k, r) in rows.as_dict().expect("cost_rows_ok 核对过").items() {
+        add_counts(h, &k, &r);
+    }
+    let mrows = local.dict("hm").and_then(|x| x.get(ident)).filter(|r| cost_mrows_ok(Some(r), usize::MAX));
+    for (k, ms) in mrows.and_then(|r| r.as_dict()).map(|r| r.items()).unwrap_or_default() {
+        let dst = sub_dict(hm, &k);
+        for (m, r) in ms.as_dict().expect("cost_mrows_ok 核对过").items() {
+            add_counts(&dst, &m, &r);
+        }
+    }
+    // (local.get('um') or {}).get(ident) or []
+    let models = match local.get("um").filter(|u| u.truthy()) {
+        None => None,
+        Some(V::Dict(u)) => u.get(ident).filter(|m| m.truthy()),
+        Some(other) => panic!("AttributeError: local.json 的 um 是 {}", other.py_repr()),
+    };
+    let models = match models {
+        None => Vec::new(),
+        Some(V::List(m)) => m.items(),
+        Some(V::Dict(m)) => m.keys().into_iter().map(V::from).collect(),
+        Some(V::Str(m)) => m.chars().map(|c| V::str(c.to_string())).collect(),
+        Some(other) => panic!("TypeError: local.json 的 um 里是 {}", other.py_repr()),
+    };
+    for m in models {
+        if let Some(m) = m.as_str().filter(|m| !um.iter().any(|x| x == m)) {
+            um.push(m.to_string());
+        }
+    }
 }
 
 /// 这台设备认不出是哪个账号的小时数据：local.json 的 orphan、按模型分的 om（格式不对的当没有）；和其中没有标价的模型
@@ -3542,6 +3551,32 @@ struct DevMoney {
     money: Money,
 }
 
+/// 不在账号表里的账号（删掉了的、收起来的、不经 cca 直接登录的）在这台设备上的用量，一个工具一份（CostView::removed；
+/// PROTOCOL 2.2 的 cost_total.removed）
+struct Removed {
+    tool: &'static str,
+    /// 认得出邮箱的那几个（小写，排好序）
+    emails: Vec<String>,
+    /// 一共几个账号：认得出邮箱的，加上记不出邮箱的身份（一个身份算一个）
+    accounts: usize,
+    /// 和账号的 cost 一样的样子（按日历周切，只有这台设备）
+    view: Dict,
+    money: Money,
+    shares: Vec<DevMoney>,
+    /// 按账号分开的几份（只在 CostView::removed_each 时算，给手机的那一份用：remote/status.rs 照账号摘要去重）：认得出邮箱的一个邮箱一份
+    /// （照邮箱排），记不出邮箱的身份并成一份（在最后）；几份加起来就是 view
+    each: Vec<RemovedPart>,
+}
+
+/// Removed 按账号分开的一份
+struct RemovedPart {
+    /// 邮箱（小写）；记不出邮箱的那几个身份是 None
+    email: Option<String>,
+    /// 几个账号：认得出邮箱的是 1，记不出的是身份的个数
+    accounts: usize,
+    view: Dict,
+}
+
 /// 一台用得了的同步服务器那边的折合金额：同步的状态（它的 sync.json）、别的设备经它同步来的（它的 remote.json）
 struct HubCost {
     kind: HubKind,
@@ -3563,6 +3598,10 @@ pub struct CostView {
     me_id: String,
     /// [(工具名, 整个账号的各项, 用过它的各台设备的那一份)]（百万分之一美元）：cost_total 加起来
     accounts: Vec<(&'static str, Option<Money>, Vec<DevMoney>)>,
+    /// 列出来的账号（account 看过的）：(工具名, 邮箱小写)。这台设备上别的身份的用量是不在账号表里的（removed）
+    viewed: Vec<(&'static str, String)>,
+    /// cost_total.removed 另带按账号分开的几份（each）：只有给手机的那一份要（gui.rs 的 gui_snapshot_for_phone），_gui state 不带
+    pub removed_each: bool,
 }
 
 impl CostView {
@@ -3588,6 +3627,8 @@ impl CostView {
             me_name,
             me_id,
             accounts: Vec::new(),
+            viewed: Vec::new(),
+            removed_each: false,
         }
     }
 
@@ -3832,6 +3873,7 @@ impl CostView {
         if email.is_empty() {
             return V::None;
         }
+        self.viewed.push((tool.name, email.clone()));
         let slot = format!("{}:{}", tool.name, email);
         let sync = self.sync_view(&slot, kind);
         let share = !matches!(sync.at("state").as_str(), Some("off") | Some("local_only"));
@@ -3958,10 +4000,10 @@ impl CostView {
         Some((out, m, shares))
     }
 
-    /// 认不出是哪个账号的那些（这台设备的，和别的设备经各个 Team 的服务器传来的 COST_ORPHAN）：(PROTOCOL 2.2 的 unattributed.cost，
-    /// 哪台设备都没有记录时是 None；各台设备的那一份；传过这一份的别的设备的 id)。同一台机器经几台服务器传的按机器的标识认成一台
-    /// （按周的时段是本地时间的日历周：没有额度窗口）
-    fn orphan(&self) -> (Option<Dict>, Vec<DevMoney>, Vec<String>) {
+    /// 认不出是哪个账号的那些（这台设备的，和别的设备经各个 Team 的服务器传来的 COST_ORPHAN）：(PROTOCOL 2.2 的 unattributed.cost
+    /// 和它整个的各项，哪台设备都没有记录时是 None；各台设备的那一份；传过这一份的别的设备的 id)。同一台机器经几台服务器传的按机器的
+    /// 标识认成一台（按周的时段是本地时间的日历周：没有额度窗口）
+    fn orphan(&self) -> (Option<(Dict, Money)>, Vec<DevMoney>, Vec<String>) {
         let (h, hm, ums) = orphan_content(&self.local);
         let mut entries = Vec::new();
         if !self.presence_off {
@@ -3972,9 +4014,77 @@ impl CostView {
         let (devs, ums) = self.devices_of(&h, &hm, ums, entries);
         let synced = devs.iter().filter(|d| !d.me).map(|d| d.id.py_str()).collect();
         match self.view(&devs, &ums, &cost_weeks(None, self.now), self.orphan_sync()) {
-            Some((out, _, shares)) => (Some(out), shares, synced),
+            Some((out, m, shares)) => (Some((out, m)), shares, synced),
             None => (None, Vec::new(), synced),
         }
+    }
+
+    /// 不在账号表里的账号（删掉了的、收起来的、不经 cca 直接登录的）在这台设备上的用量：local.json 里启用了的工具（tools）的身份，
+    /// 邮箱不是哪个列出来的账号的（account 看过的）、记不出邮箱的，一个工具并成一份（照 TOOLS 的先后）。只有这台设备的：
+    /// 别的设备不传这一种（各台设备自己的合计里有）。按周的时段是日历周（没有这个账号的额度窗口了）；只算最近 12 周（按周的那几个时段，
+    /// 和 cost_bin 一样按小时的中间认）里有请求的身份，一个都没有的工具没有这一项。removed_each 时另按账号分开算（Removed::each）
+    fn removed(&self, tools: &[&str]) -> Vec<Removed> {
+        let who = cost_who_kept(&[&self.local]);
+        let acc = local_acc(&self.local);
+        let weeks = cost_weeks(None, self.now);
+        let (lo, hi) = (weeks.first().map_or(f64::INFINITY, |p| p.s()), weeks.last().map_or(f64::NEG_INFINITY, |p| p.e()));
+        let used = |rows: &V| {
+            rows.as_dict().expect("cost_rows_ok 核对过").items().iter().any(|(k, r)| {
+                let mid = hour_of(k) + 1800.0;
+                lo <= mid && mid < hi && r.as_list().is_some_and(|r| r.at(1).as_int().is_some_and(|n| n != 0))
+            })
+        };
+        type Ident = (std::rc::Rc<str>, V);
+        let mut out = Vec::new();
+        for tool in crate::core::tool::tools().iter().filter(|t_| t_.has_cost && tools.contains(&t_.name)) {
+            let prefix = format!("{}:", tool.name);
+            // 照邮箱分组（记不出邮箱的身份并成一组，邮箱是 None），照 local.json 里的先后
+            let mut groups: Vec<(Option<String>, Vec<&Ident>)> = Vec::new();
+            for entry in &acc {
+                let (ident, rows) = entry;
+                if !ident.starts_with(&prefix) || !cost_rows_ok(Some(rows)) || !used(rows) {
+                    continue;
+                }
+                let email = who.get(ident).and_then(|e| e.as_str().map(|e| e.to_string()));
+                if email.as_ref().is_some_and(|e| self.viewed.iter().any(|(t_, x)| *t_ == tool.name && x == e)) {
+                    continue;
+                }
+                match groups.iter_mut().find(|(e, _)| *e == email) {
+                    Some((_, members)) => members.push(entry),
+                    None => groups.push((email, vec![entry])),
+                }
+            }
+            let view_of = |members: &[&Ident]| {
+                let (h, hm) = (Dict::new(), Dict::new());
+                let mut um: Vec<String> = Vec::new();
+                for (ident, rows) in members.iter().map(|e| (&e.0, &e.1)) {
+                    add_ident(&self.local, ident, rows, &h, &hm, &mut um);
+                }
+                um.sort();
+                let (devs, ums) = self.devices_of(&h, &hm, um, Vec::new());
+                self.view(&devs, &ums, &weeks, self.sync_view(&prefix, None))
+            };
+            let all: Vec<&Ident> = groups.iter().flat_map(|(_, m)| m.iter().copied()).collect();
+            let Some((view, money, shares)) = (if all.is_empty() { None } else { view_of(&all) }) else { continue };
+            let mut emails: Vec<String> = groups.iter().filter_map(|(e, _)| e.clone()).collect();
+            emails.sort();
+            let unknown = groups.iter().find(|(e, _)| e.is_none()).map_or(0, |(_, m)| m.len());
+            let mut each = Vec::new();
+            if self.removed_each {
+                groups.sort_by(|a, b| a.0.is_none().cmp(&b.0.is_none()).then_with(|| a.0.cmp(&b.0)));
+                for (email, members) in &groups {
+                    if let Some((v, _, _)) = view_of(members) {
+                        each.push(RemovedPart {
+                            email: email.clone(),
+                            accounts: if email.is_some() { 1 } else { members.len() },
+                            view: v,
+                        });
+                    }
+                }
+            }
+            out.push(Removed { tool: tool.name, accounts: emails.len() + unknown, emails, view, money, shares, each });
+        }
+        out
     }
 
     /// 认不出是哪个账号的那一份的 sync：经最近同步过它的那台服务器的（都还没同步过时是第一台；一台都没有时只有这台设备）
@@ -3993,7 +4103,8 @@ impl CostView {
     }
 
     /// 顶层的 cost_total（PROTOCOL 2.2）；tools 是启用了的工具名。折合金额关掉了、没有 Claude、Codex、Antigravity 的官方账号时是 None。
-    /// 顶层是各账号（所有设备）加起来的，me 是各账号里这台设备的那一份加起来的，devices 是按设备分开加起来的（App 的设备菜单）
+    /// 顶层是各账号（所有设备）、不在账号表里的账号（这台设备的）、认不出是哪个账号的（所有设备的）加起来的，me 是其中这台设备的那一份，
+    /// devices 是按设备分开加起来的（App 的设备菜单）
     pub fn total(&self, tools: &[&str]) -> V {
         if !self.on || self.accounts.is_empty() {
             return V::None;
@@ -4054,16 +4165,30 @@ impl CostView {
             orphan_micro += r.at(0).as_int().unwrap_or(0) as i128;
             orphan_requests += r.at(1).as_int().unwrap_or(0) as i128;
         }
-        let whole: Vec<(&'static str, &Money)> =
+        // 3.9.8 起合计里也有不在账号表里的账号（这台设备的，removed）、认不出是哪个账号的（所有设备的，unattributed.cost）：顶层、me、
+        // devices 都含它们；认不出的不分工具，不进 by_tool（工具名写空的）
+        let removed = self.removed(tools);
+        let (orphan, oshares, synced) = self.orphan();
+        let mut whole: Vec<(&'static str, &Money)> =
             self.accounts.iter().filter_map(|(t_, m, _)| m.as_ref().map(|m| (*t_, m))).collect();
-        let mine: Vec<(&'static str, &Money)> =
+        whole.extend(removed.iter().map(|r| (r.tool, &r.money)));
+        if let Some((_, m)) = &orphan {
+            whole.push(("", m));
+        }
+        let mut mine: Vec<(&'static str, &Money)> =
             self.accounts.iter().flat_map(|(t_, _, ds)| ds.iter().filter(|d| d.me).map(move |d| (*t_, &d.money))).collect();
-        // 别的设备按 id 归到一起（同一台在几个账号里的那几份），按 30 天的金额从多到少（一样多按名字，再按 id）
+        mine.extend(removed.iter().flat_map(|r| r.shares.iter().filter(|d| d.me).map(move |d| (r.tool, &d.money))));
+        mine.extend(oshares.iter().filter(|d| d.me).map(|d| ("", &d.money)));
+        // 别的设备按 id 归到一起（同一台在几个账号里的那几份、它认不出账号的那一份；只有认不出的用量的设备也在里面），按 30 天的金额
+        // 从多到少（一样多按名字，再按 id）
         let mut by_id: std::collections::BTreeMap<&str, Vec<(&'static str, &DevMoney)>> = Default::default();
         for (t_, _, ds) in &self.accounts {
             for d in ds.iter().filter(|d| !d.me) {
                 by_id.entry(d.id.as_str()).or_default().push((*t_, d));
             }
+        }
+        for d in oshares.iter().filter(|d| !d.me) {
+            by_id.entry(d.id.as_str()).or_default().push(("", d));
         }
         let mut others: Vec<Vec<(&'static str, &DevMoney)>> = by_id.into_values().collect();
         let days_of = |g: &[(&'static str, &DevMoney)]| g.iter().map(|(_, d)| d.money.days).sum::<i128>();
@@ -4086,15 +4211,6 @@ impl CostView {
             };
             devices.push(device(head, &ms));
         }
-        // 只有认不出是哪个账号的用量的设备也列出来（账号的几项都是 0；按认不出的那 30 天的多少排在后面）：看得到它用了多少
-        let (orphan, oshares, synced) = self.orphan();
-        let mut extra: Vec<&DevMoney> = oshares.iter().filter(|d| !d.me && !others.iter().any(|g| g[0].1.id == d.id)).collect();
-        extra.sort_by(|a, b| b.money.days.cmp(&a.money.days).then_with(|| a.name.cmp(&b.name)));
-        for d in extra {
-            let head =
-                dict! { "id" => d.id.as_str(), "name" => d.name.as_str(), "me" => false, "revoked" => false, "stale" => d.stale };
-            devices.push(device(head, &[]));
-        }
         // 设备菜单里列着、却没传过认不出是哪个账号的那一份的别的设备（cca 太旧，或者还没同步过）
         let unsynced: Vec<V> = others
             .iter()
@@ -4107,6 +4223,29 @@ impl CostView {
         out.set("me", part(&mine));
         out.set("devices", devices);
         out.set("scan", dict! { "state" => self.scan_state(), "updated_epoch" => self.updated });
+        out.set(
+            "removed",
+            removed
+                .iter()
+                .map(|r| {
+                    let emails: Vec<V> = r.emails.iter().map(|e| V::from(e.as_str())).collect();
+                    let e = dict! { "tool" => r.tool, "emails" => emails, "accounts" => r.accounts, "cost" => r.view.clone() };
+                    // 按账号分开的几份（removed_each：只在给手机的那一份里，不在 _gui state 里）
+                    if !r.each.is_empty() {
+                        let each: Vec<V> = r
+                            .each
+                            .iter()
+                            .map(|p| {
+                                let email = p.email.as_deref().map_or(V::None, V::from);
+                                V::Dict(dict! { "email" => email, "accounts" => p.accounts, "cost" => p.view.clone() })
+                            })
+                            .collect();
+                        e.set("each", each);
+                    }
+                    V::Dict(e)
+                })
+                .collect::<Vec<V>>(),
+        );
         // 为什么认不出（这台设备的诊断）、这台设备命令行里最近用的 Claude Code 版本
         let diag = self.diag_view(&cost_diag_ok(self.local.get("diag"), self.now)).unwrap_or_default();
         out.set(
@@ -4115,7 +4254,9 @@ impl CostView {
                 "days_usd" => usd(orphan_micro), "requests" => count_v(orphan_requests),
                 "why" => diag.get("why").unwrap_or_else(|| V::List(List::new())), "claude_code" => diag.get("claude_code").unwrap_or(V::None),
                 "claude_code_old" => diag.get("claude_code_old").unwrap_or(V::Bool(false)),
-                "cost" => orphan.map_or(V::None, V::Dict), "unsynced" => unsynced, "app_hook" => app_hook_view(),
+                "cost" => orphan.as_ref().map_or(V::None, |(d, _)| V::Dict(d.clone())), "unsynced" => unsynced, "app_hook" => app_hook_view(),
+                // 算进了上面的合计（3.9.8 起；以前的 cca 没有这一项：没算进）
+                "counted" => true,
             },
         );
         V::Dict(out)

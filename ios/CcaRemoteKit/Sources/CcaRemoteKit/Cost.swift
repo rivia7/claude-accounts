@@ -120,6 +120,19 @@ public struct CostModelRange: Sendable, Equatable {
     public var isEmpty: Bool { requests == 0 && cents == 0 }
     /// 都没有公开价格：只计了请求数（金额那一栏写「没有公开价格」）
     public var allUnpriced: Bool { cents == 0 && requests > 0 && unpricedRequests >= requests }
+
+    /// 同一个模型在几份（几个账号、一台电脑上的几份）里的这一段加在一起。token：用过的那几份都给了才加（有一份没给：电脑上的 cca 太旧、
+    /// 电脑上的账号太多没放，加出来的会偏小），不然是 nil（不写）；只有 token、没有金额和请求的那几份（没有标价的模型补上的）也加上，
+    /// 和读缓存的、输入的一样；缓存命中率照读缓存的、输入的先加起来再算（没有时只有一份用过才照它的）
+    public static func sum(_ parts: [CostModelRange]) -> CostModelRange {
+        let used = parts.filter { !$0.isEmpty }
+        let base = used.allSatisfy { $0.hitBase != nil } ? parts.compactMap(\.hitBase).reduce(CostHitBase(read: 0, input: 0), +) : nil
+        let hit = base?.ratio ?? (used.count == 1 ? used[0].cacheHit : nil)
+        let tokens = used.allSatisfy { $0.tokens != nil }
+            ? parts.compactMap(\.tokens).reduce(CostTokens(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), +) : nil
+        return CostModelRange(cents: parts.reduce(0) { $0 + $1.cents }, requests: parts.reduce(0) { $0 + $1.requests },
+                              unpricedRequests: parts.reduce(0) { $0 + $1.unpricedRequests }, cacheHit: hit, hitBase: base, tokens: tokens)
+    }
 }
 
 /// 按模型分开的一项（cca 排在前面的几个）
@@ -163,6 +176,35 @@ public struct CostModel: Sendable, Equatable {
 
     public func range(days: Bool) -> CostModelRange { days ? self.days : weeks }
     public func cents(days: Bool) -> Int { range(days: days).cents }
+
+    /// 几份按模型的加在一起（折合金额页合计那一块、「不在列表里的账号」那一行）：同一个模型名的金额、请求数、token 相加
+    /// （CostModelRange.sum）；暂按别的模型的价格估算的照头一个说的。没有按模型记下的那一部分（name 是 nil）也加在一起、在最后；
+    /// 别的按近 12 周的金额、请求数从多到少
+    public static func combined(_ lists: [[CostModel]]) -> [CostModel] {
+        var order: [String] = []
+        var first: [String: CostModel] = [:], weeks: [String: [CostModelRange]] = [:], days: [String: [CostModelRange]] = [:]
+        var priced: [String: String] = [:]
+        for m in lists.joined() {
+            let k = m.name.map { "m:" + $0 } ?? "-"
+            if first[k] == nil {
+                order.append(k)
+                first[k] = m
+            }
+            if priced[k] == nil, let p = m.pricedAs { priced[k] = p }
+            weeks[k, default: []].append(m.weeks)
+            days[k, default: []].append(m.days)
+        }
+        let rows = order.map { k in
+            CostModel(name: first[k]?.name, pricedAs: priced[k], weeks: CostModelRange.sum(weeks[k] ?? []), days: CostModelRange.sum(days[k] ?? []))
+        }
+        let named = rows.enumerated().filter { $0.element.name != nil }.sorted { a, b in
+            let x = a.element.weeks, y = b.element.weeks
+            if x.cents != y.cents { return x.cents > y.cents }
+            if x.requests != y.requests { return x.requests > y.requests }
+            return a.offset < b.offset
+        }
+        return named.map(\.element) + rows.filter { $0.name == nil }
+    }
 }
 
 /// 用过这个账号的一台设备（同一个 Team 里的设备经它的服务器同步过来的）
@@ -366,6 +408,76 @@ public struct AccountCost: Sendable, Equatable {
         guard let d = devices.first(where: { !key.isEmpty && $0.key == key }) else { return nil }
         return d.detail ?? self
     }
+
+    /// 几份加在一起的（combined）：不带同步的状态、按设备的
+    private init(since: Double?, weeks: [CostPeriod], days: [CostPeriod], totals: (Int, Int), averages: (Int?, Int?), averageCounts: (Int, Int),
+                 cacheHits: (Double?, Double?), hitBases: (CostHitBase?, CostHitBase?), unpricedModels: [String], unpricedRequests: Int,
+                 models: [CostModel]?) {
+        sinceEpoch = since
+        self.weeks = weeks
+        self.days = days
+        weeksTotal = totals.0
+        daysTotal = totals.1
+        averageWeek = averages.0
+        averageDay = averages.1
+        averageWeeks = averageCounts.0
+        averageDays = averageCounts.1
+        cacheHitWeeks = cacheHits.0
+        cacheHitDays = cacheHits.1
+        hitBaseWeeks = hitBases.0
+        hitBaseDays = hitBases.1
+        sync = ""
+        missing = 0
+        missingNames = []
+        self.unpricedModels = unpricedModels
+        self.unpricedRequests = unpricedRequests
+        self.models = models
+        devices = []
+    }
+
+    /// 同一台电脑上的几份加在一起（折合金额页「不在列表里的账号」那一行：宿主按账号分开放的几份里没去掉的那几份）：各项照从后往前
+    /// 一一对应（同一台电脑同一个时候算的，起止一样），起止、日期照项数最多的那一份；金额、请求数、token、合计、平均相加（平均算不出来的
+    /// 不算，都算不出来是 nil），平均了几周几天照最多的，开始有记录的时间照最早的；缓存命中率照读缓存的、输入的 token 先加起来再算（有一份
+    /// 没给时只有一份有用量才照它的）；按模型的同名相加（CostModel.combined；有一份没带时不带）。没有同步的状态、按设备的。一份都没有是 nil，
+    /// 只有一份就是它
+    public static func combined(_ parts: [AccountCost]) -> AccountCost? {
+        guard let first = parts.first else { return nil }
+        guard parts.count > 1 else { return first }
+        let since = parts.compactMap(\.sinceEpoch).min()
+        func merge(_ lists: [[CostPeriod]]) -> [CostPeriod] {
+            guard let base = lists.max(by: { $0.count < $1.count }) else { return [] }
+            return base.enumerated().map { i, p in
+                let back = base.count - i
+                let same = lists.compactMap { l in l.count >= back ? l[l.count - back] : nil }
+                let tokens = same.compactMap(\.tokens)
+                return CostPeriod(startEpoch: p.startEpoch, endEpoch: p.endEpoch, cents: same.reduce(0) { $0 + $1.cents }, current: p.current,
+                                  partial: since.map { $0 > p.startEpoch } ?? false, requests: same.reduce(0) { $0 + $1.requests },
+                                  unpricedRequests: same.reduce(0) { $0 + $1.unpricedRequests }, date: p.date,
+                                  tokens: tokens.isEmpty ? nil : tokens.dropFirst().reduce(tokens[0], +))
+            }
+        }
+        func average(_ days: Bool) -> Int? {
+            let l = parts.compactMap { $0.average(days: days) }
+            return l.isEmpty ? nil : l.reduce(0, +)
+        }
+        func hit(_ days: Bool) -> (Double?, CostHitBase?) {
+            let used = parts.filter { $0.total(days: days) > 0 || $0.cacheHit(days: days) != nil }
+            let one = used.count == 1 ? used[0].cacheHit(days: days) : nil
+            guard used.allSatisfy({ $0.hitBase(days: days) != nil }) else { return (one, nil) }
+            let base = parts.compactMap { $0.hitBase(days: days) }.reduce(CostHitBase(read: 0, input: 0), +)
+            return (base.ratio ?? one, base)
+        }
+        var unpriced: [String] = []
+        for m in parts.flatMap(\.unpricedModels) where !unpriced.contains(m) { unpriced.append(m) }
+        let (hw, hd) = (hit(false), hit(true))
+        return AccountCost(since: since, weeks: merge(parts.map(\.weeks)), days: merge(parts.map(\.days)),
+                           totals: (parts.reduce(0) { $0 + $1.weeksTotal }, parts.reduce(0) { $0 + $1.daysTotal }),
+                           averages: (average(false), average(true)),
+                           averageCounts: (parts.map(\.averageWeeks).max() ?? 0, parts.map(\.averageDays).max() ?? 0),
+                           cacheHits: (hw.0, hd.0), hitBases: (hw.1, hd.1), unpricedModels: Array(unpriced.prefix(6)),
+                           unpricedRequests: parts.reduce(0) { $0 + $1.unpricedRequests },
+                           models: parts.allSatisfy({ $0.models != nil }) ? CostModel.combined(parts.map { $0.models ?? [] }) : nil)
+    }
 }
 
 /// 金额（美分，不小于 0）
@@ -397,15 +509,19 @@ public struct HostCost: Sendable, Equatable {
     public let scanning: Bool
     /// 那台电脑近 30 天认不出是哪个账号的（美分，只算它自己的）
     public let unattributed: Int
-    /// 账号太多、放不下：各个账号的折合金额没带按模型、按设备的（「无法识别账号」那一份也没带）
+    /// 账号太多、放不下：各个账号的折合金额没带按模型、按设备的（3.9.8 以前的宿主连「无法识别账号」那一份也不带；起的带着，没有按模型的）
     public let brief: Bool
     /// 那台电脑在设备列表里的编号（和账号的 devices 里同一台的 key 一样）；以前的 cca 没给是空的
     public let me: String
-    /// 那台电脑自己认不出是哪个账号的用量（和账号的折合金额一样的样子，按日历的周切）：「无法识别账号」那一组里一台电脑一行。
-    /// 没有这种用量、以前的 cca、账号太多没带时是 nil
+    /// 那台电脑自己认不出是哪个账号的用量（和账号的折合金额一样的样子，按日历的周切）：「无法识别账号」那一组里一台电脑一行，算进合计。
+    /// 3.9.8 起带着读缓存的、输入的 token 和按模型的（太长时不带按模型的）。没有这种用量、以前的 cca（3.9.8 以前的账号太多时也）没带时是 nil
     public let orphan: AccountCost?
     /// 那台电脑在设备列表里的名字（「无法识别账号」那一行写它）
     public let orphanName: String
+    /// 那台电脑上不在账号表里的账号在它自己那里的用量（3.9.8 起；以前的 cca、没有时是空的）：各组的「不在列表里的账号」，算进合计
+    public let removed: [HostRemoved]
+    /// 最多认几项（三种工具各 status.rs 的 COST_REMOVED 个账号、再加记不出邮箱的那一项还有富余）
+    static let removedMax = 32
     /// 那台电脑上的会话（宿主的 sessions_doc：近 14 天、每种工具最多 20 个，最后一条回复新的在前，宿主排好的；App 的「会话用量」）：
     /// 只在那台电脑上统计，不经 Team 同步，只经配对给这台手机。以前的 cca、一个都没有、太长没放（sessionsLeftOut）时是空的
     public let sessions: [HostSession]
@@ -431,6 +547,7 @@ public struct HostCost: Sendable, Equatable {
         me = AccountCost.deviceKey(j["me"])
         orphan = AccountCost(json: j["orphan"])
         orphanName = clean((j["orphan"] as? [String: Any])?["name"], 48)
+        removed = (j["removed"] as? [Any] ?? []).prefix(Self.removedMax).compactMap { HostRemoved(json: $0) }
         sessions = Self.sessionList(j["sessions"]) ?? []
         sessionsLeftOut = jsonBool(j["sessions"]) == false
         sessionsByUSD = Self.sessionList(j["sessions_by_usd"])
@@ -446,6 +563,35 @@ public struct HostCost: Sendable, Equatable {
             per[s.tool, default: 0] += 1
             return per[s.tool, default: 0] <= recentMax ? s : nil
         }
+    }
+}
+
+/// 那台电脑上不在账号表里的账号（删掉了的、收起来的、不经 cca 登录的）在它自己那里的用量（宿主的 removed_doc，3.9.8 起）：一种工具里
+/// 一个账号的（带 aid）或者并成的一项（不带）。只有那台电脑的那一份（不带按设备的、同步的状态）
+public struct HostRemoved: Sendable, Equatable {
+    /// claude、codex、agy
+    public let tool: String
+    /// 几个账号
+    public let accounts: Int
+    /// 账号摘要（和账号的 aid 一样算：同一个 Team 的盐）：别的电脑列着这个账号、那一行用过它的设备里有这台电脑时，这台的这一份已经在
+    /// 那一行里了，App 不再加（Pages.costRemoved）。并成的一项、那台电脑不在 Team 里时是空的
+    public let aid: String
+    public let cost: AccountCost
+
+    public init(tool: String, accounts: Int, aid: String = "", cost: AccountCost) {
+        self.tool = tool
+        self.accounts = max(accounts, 1)
+        self.aid = aid
+        self.cost = cost
+    }
+
+    /// `{"tool", "n": 几个账号, "aid", "cost": 和账号的一样}`：没有工具、没有按周按天的不要；aid 不是 32 个小写十六进制字符的当没有
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any], let cost = AccountCost(json: j["cost"]) else { return nil }
+        let tool = clean(j["tool"], 16)
+        guard !tool.isEmpty else { return nil }
+        self.init(tool: tool, accounts: roundedInt(j["n"]) ?? 1, aid: (j["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? "",
+                  cost: cost)
     }
 }
 

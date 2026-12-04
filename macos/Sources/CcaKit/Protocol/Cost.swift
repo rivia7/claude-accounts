@@ -690,7 +690,7 @@ struct CostAppHook: KnownValues {
     static let allKnown: [CostAppHook] = [.on, .off]
 }
 
-/// `cost_total.unattributed`：认不出是哪个账号的用量，没算进合计。
+/// `cost_total.unattributed`：认不出是哪个账号的用量；3.9.8 起算进了合计（`counted`），以前的 cca 没算进。
 /// `daysUSD`、`requests` 是这台设备最近 30 天的；为什么认不出、命令行里最近用的 Claude Code 是不是太旧（旧版 cca 没有：why 空的、
 /// claudeCodeOld 是 false）。3.6.8 起还有所有设备的（`cost`：和账号的折合金额一样的样子）和还没传过它的设备（`unsynced`）
 struct CostUnattributed: Decodable, Sendable, Equatable {
@@ -705,10 +705,12 @@ struct CostUnattributed: Decodable, Sendable, Equatable {
     var unsynced: [CostUnsyncedDevice]
     /// 这台设备记不记 Claude App 里 Code 会话的账号（`cca cost hook`）；旧版 cca、不是 macOS 时是 nil
     var appHook: CostAppHook?
+    /// `cost` 算进了 `cost_total` 的合计（顶层、`me`、`devices`；不分工具，不在 `by_tool` 里）：3.9.8 起是 true，以前的 cca 没有这一项
+    var counted: Bool
 
     enum CodingKeys: String, CodingKey {
         case daysUSD = "days_usd"
-        case requests, why, cost, unsynced
+        case requests, why, cost, unsynced, counted
         case claudeCode = "claude_code"
         case claudeCodeOld = "claude_code_old"
         case appHook = "app_hook"
@@ -724,6 +726,43 @@ struct CostUnattributed: Decodable, Sendable, Equatable {
         cost = c.lossy(AccountCost.self, .cost)
         unsynced = c.lossyArray(CostUnsyncedDevice.self, .unsynced) ?? []
         appHook = c.lossy(CostAppHook.self, .appHook)
+        counted = c.bool(.counted) ?? false
+    }
+}
+
+/// `cost_total.removed[]`（3.9.8 起）：不在账号表里的账号（删掉的、收起来的、不经 cca 直接登录的）在这台设备上的用量，一个工具一项，
+/// 算进了合计（顶层、`me`、`devices` 里这台设备的那一项、`by_tool`）。只有这台设备的（别的设备不传这一部分）；按日历周切
+struct CostRemoved: Decodable, Sendable, Equatable, Identifiable {
+    var tool: ToolID
+    /// 认得出的邮箱（排好序）；记不出邮箱的身份不在里面（`accounts` 比它多）
+    var emails: [String]
+    /// 一共几个账号
+    var accounts: Int
+    /// 和账号的折合金额一样的样子（`devices` 只有这台设备）
+    var cost: AccountCost
+    var id: ToolID { tool }
+
+    enum CodingKeys: String, CodingKey {
+        case tool, emails, accounts, cost
+    }
+
+    init(tool: ToolID, emails: [String], accounts: Int, cost: AccountCost) {
+        self.tool = tool
+        self.emails = emails
+        self.accounts = accounts
+        self.cost = cost
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let tool = ToolID(rawValue: c.string(.tool) ?? "")
+        guard tool.isKnown, let cost = c.lossy(AccountCost.self, .cost) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "removed without a known tool or cost"))
+        }
+        self.tool = tool
+        emails = (c.lossyArray(String.self, .emails) ?? []).compactMap { nonEmpty($0) }
+        accounts = max(c.int(.accounts) ?? 0, emails.count, 1)
+        self.cost = cost
     }
 }
 
@@ -735,7 +774,7 @@ struct CostTotalPart: Decodable, Sendable, Equatable {
     var days: [CostPeriod]
     /// 按工具分开的同样几项（只认识的工具：`by_tool` 的键就是数据）
     var byTool: [ToolID: CostSummary]
-    /// 按模型分开的（没有 tokens；不含认不出是哪个账号的）；旧版 cca 没有
+    /// 按模型分开的；3.9.8 起含不在账号表里的、认不出是哪个账号的（和合计一样）。旧版 cca 没有
     var models: [CostModelRow]?
 
     enum CodingKeys: String, CodingKey {
@@ -797,7 +836,8 @@ struct CostTotalDevice: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// `cost_total`（顶层，折合金额页的页头）：所有账号加起来。各账号的周期不一样，没有按周加起来的柱子。
+/// `cost_total`（顶层，折合金额页的页头）：所有账号加起来；3.9.8 起也加上不在账号表里的账号（`removed`）和认不出是哪个账号的
+/// （`unattributed.cost`，`unattributed.counted`）。各账号的周期不一样，没有按周加起来的柱子。
 /// config.json 里关掉了折合金额、没有 Claude、Codex、Antigravity 的官方账号时为 null（旧版 cca 没有这个字段，同样当作 null）。
 struct CostTotal: Decodable, Sendable, Equatable {
     var currency: String
@@ -810,9 +850,11 @@ struct CostTotal: Decodable, Sendable, Equatable {
     var devices: [CostTotalDevice]
     var scan: CostScan
     var unattributed: CostUnattributed?
+    /// 不在账号表里的账号在这台设备上的用量，一个工具一项（3.9.8 起；以前的 cca 没有，是空的）
+    var removed: [CostRemoved]
 
     enum CodingKeys: String, CodingKey {
-        case currency, me, devices, scan, unattributed
+        case currency, me, devices, scan, unattributed, removed
         case pricesDate = "prices_date"
     }
 
@@ -825,6 +867,7 @@ struct CostTotal: Decodable, Sendable, Equatable {
         devices = c.lossyArray(CostTotalDevice.self, .devices) ?? []
         scan = c.lossy(CostScan.self, .scan) ?? CostScan()
         unattributed = c.lossy(CostUnattributed.self, .unattributed)
+        removed = c.lossyArray(CostRemoved.self, .removed) ?? []
     }
 
     /// 看的那一方：所有设备的、这台设备的（旧版 cca 没给时没有），或者另一台设备的（cca 没列这台设备时没有）

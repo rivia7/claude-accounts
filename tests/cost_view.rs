@@ -62,6 +62,7 @@ pub const MODULE: Module = Module {
         case!(models),
         case!(cache_hit_rate),
         case!(unattributed_sync),
+        case!(removed_accounts),
         case!(sync_states),
         case!(scan_state),
         case!(terminal_view),
@@ -2123,11 +2124,15 @@ fn terminal_view(t: &mut Ctx) {
     assert!(cells(&line(&sum, OPUS))[1].starts_with('$'));
     assert_eq!(cells(&line(&sum, "claude-unknown-1"))[1], "没有公开价格");
     assert_eq!(sum.last(), Some(&foot));
-    let orphan = state["cost_total"]["unattributed"]["cost"]["summary"]["weeks_usd"].f64();
-    if orphan > 0.0 {
-        let want = format!("近 12 周另有 {} 无法识别属于哪个账号（不分工具），未计入。", small_money(orphan));
-        assert!(sum.contains(&want), "{want}：{sum:#?}");
-    }
+    let total = &state["cost_total"];
+    let orphan = total["unattributed"]["cost"]["summary"]["weeks_usd"].f64();
+    assert!(orphan > 0.0, "s2 没有 session-owner：认不出是谁的");
+    let want = format!(
+        "近 12 周另有 {} 无法识别属于哪个账号（不分工具）；连同它，所有工具一共 {}。",
+        small_money(orphan),
+        small_money(total["weeks_usd"].f64())
+    );
+    assert!(sum.contains(&want), "认不出的不在这张表里（不分工具），算进了所有工具的合计：{want}：{sum:#?}");
 
     // 带账号：各周一行（第一条记录以前的不列）、按模型的、从什么时候开始有记录
     let one = show("claude", &["table", "120", "week", alice]);
@@ -2181,6 +2186,43 @@ fn terminal_view(t: &mut Ctx) {
             "按 Google 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。"
         ]
     );
+
+    // 删掉 bob：它在这台设备上的用量成了「不在列表里的账号」那一行（数字和删掉以前它那一行一样），和 alice 两行，有合计（算进了它）；
+    // 表下面说是谁的。--json 的 cost_total 里有它
+    let gone_cost = account(bob)["cost"].clone();
+    let table = obj! { alice => "US-A", "kimi" => obj! { "base_url" => "https://api.example.com" } };
+    fsx::write(cca.join("accounts.json"), dumps(&table));
+    let gone = show("claude", &["table", "120", "week"]);
+    let requests: i64 = gone_cost["weeks"].list().iter().map(|w| w["requests"].i64()).sum();
+    assert_eq!(
+        cells(&line(&gone, "不在列表里的账号"))[..4],
+        [
+            "不在列表里的账号".to_string(),
+            small_money(gone_cost["summary"]["current_usd"].f64()),
+            small_money(gone_cost["summary"]["weeks_usd"].f64()),
+            requests.to_string(),
+        ],
+        "{gone:#?}"
+    );
+    let note = "不在列表里的账号：删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计：bob@example.com。";
+    assert!(gone.contains(&note.to_string()), "{gone:#?}");
+    let state = {
+        let r = fx.dev().run(&["gui-state"], &ro("claude"));
+        assert_eq!((r.code, r.err.as_str()), (0, ""));
+        loads(&r.out)
+    };
+    let claude_total = &state["cost_total"]["by_tool"]["claude"];
+    assert_eq!(
+        cells(&line(&gone, "合计"))[1..3],
+        [small_money(claude_total["current_usd"].f64()), small_money(claude_total["weeks_usd"].f64())],
+        "合计就是 cost_total 里 Claude 的（含不在列表里的）：{gone:#?}"
+    );
+    let doc = loads(&said("claude", &["json", "120", "week"]));
+    assert_eq!(
+        cols(&doc["cost_total"]["removed"], &["tool", "emails", "accounts"]),
+        list![list!["claude", list!["bob@example.com"], 1]]
+    );
+    assert_eq!(doc["cost_total"]["removed"][0]["cost"]["summary"]["weeks_usd"], gone_cost["summary"]["weeks_usd"]);
 
     // 折合金额关掉了：退出码 2，stdout 是原因
     fsx::write(cca.join("config.json"), dumps(&obj! { "cost" => false }));
@@ -2650,9 +2692,14 @@ fn account(t: &mut Ctx) {
     let t = cv.total(&["claude", "codex"]);
     assert_eq!(
         list![&t["current_usd"], &t["weeks_usd"], &t["average_usd"], &t["days_usd"], &t["today_usd"]],
-        list![15.0, 24.0, 1.6, 23.0, 5.0]
+        list![15.5, 124.5, 1.6, 23.5, 5.0],
+        "两个账号加上认不出是哪个账号的（11 月 12 日的 0.5、9 月 1 日的 100，按日历周；它的平均从 9 月 1 日以后的整周算，是 0）"
     );
-    assert_eq!(t["average_day_usd"], v(0.4828), "按天的平均：有平均的账号加起来（Codex 只有一天、还没过完的整天）");
+    assert_eq!(
+        t["average_day_usd"],
+        v(0.5),
+        "按天的平均：有平均的加起来（Codex 只有一天、还没过完的整天）：14 / 29 + 认不出的 0.5 / 29"
+    );
     assert_eq!(
         t["by_tool"]["codex"],
         obj! {
@@ -2660,20 +2707,20 @@ fn account(t: &mut Ctx) {
             "days_usd" => 4.0, "today_usd" => 0.0, "weeks_cache_hit" => 0.0, "days_cache_hit" => 0.0,
         }
     );
-    assert_eq!(t["by_tool"]["claude"]["weeks_usd"], v(20.0));
+    assert_eq!(t["by_tool"]["claude"]["weeks_usd"], v(20.0), "认不出的不分工具，不在 by_tool 里");
     assert_eq!(
         list![t["days"].list().len(), &back(&t["days"], 2)["usd"], &last(&t["days"])["current"]],
-        list![30, 6.0, true],
-        "11 月 12 日：bob-mini 的 2 + Codex 的 4"
+        list![30, 6.5, true],
+        "11 月 12 日：bob-mini 的 2 + Codex 的 4 + 认不出的 0.5"
     );
     let me = &t["me"];
     assert_eq!(
         pick(me, &["current_usd", "weeks_usd", "average_usd", "average_day_usd", "days_usd", "today_usd"]),
         obj! {
-            "current_usd" => 12.0, "weeks_usd" => 20.0, "average_usd" => 1.4, "average_day_usd" => 0.3448, "days_usd" => 19.0,
+            "current_usd" => 12.5, "weeks_usd" => 120.5, "average_usd" => 1.4, "average_day_usd" => 0.3621, "days_usd" => 19.5,
             "today_usd" => 5.0,
         },
-        "me：各账号里这台设备的那一份加起来（Claude 的 alice-mbp，Codex 只有这台）"
+        "me：各账号里这台设备的那一份加起来（Claude 的 alice-mbp，Codex 只有这台），加上这台设备认不出账号的"
     );
     assert_eq!(
         me["by_tool"]["claude"],
@@ -2684,8 +2731,8 @@ fn account(t: &mut Ctx) {
     );
     assert_eq!(
         list![me["days"].list().len(), &back(&me["days"], 2)["usd"], &last(&me["days"])["usd"], &last(&me["days"])["date"]],
-        list![30, 4.0, 5.0, "2026-11-13"],
-        "11 月 12 日只有 Codex 的 4（bob-mini 的不算）"
+        list![30, 4.5, 5.0, "2026-11-13"],
+        "11 月 12 日只有 Codex 的 4 和认不出的 0.5（bob-mini 的不算）"
     );
     assert_eq!(col(&me["days"], "start_epoch"), col(&t["days"], "start_epoch"));
     let u = &t["unattributed"];
@@ -2711,6 +2758,11 @@ fn account(t: &mut Ctx) {
         u["unsynced"],
         list![obj! { "id" => BOB, "name" => "bob-mini" }, obj! { "id" => "SHA256:carol", "name" => "carol-air" }],
         "设备菜单里的别的设备都还没传认不出是哪个账号的那一份"
+    );
+    assert_eq!(
+        list![&u["counted"], &t["removed"]],
+        list![true, list![]],
+        "认不出的算进了合计；这台设备记下的身份都是账号表里的账号的：没有不在账号表里的"
     );
     assert_eq!(
         list![&devs[0]["diag"], &devs[1]["diag"]],
@@ -2798,13 +2850,14 @@ fn by_device(t: &mut Ctx) {
     let t = cv.total(&["claude"]);
     assert_eq!(
         cols(&t["devices"], &["name", "revoked", "stale", "days_usd"]),
-        list![list!["alice-mbp", false, false, 15.0], list!["bob-mini", false, false, 3.0], list!["carol-air", false, true, 1.0],]
+        list![list!["alice-mbp", false, false, 15.5], list!["bob-mini", false, false, 3.0], list!["carol-air", false, true, 1.0],],
+        "这台设备的含它认不出账号的 0.5"
     );
-    assert_eq!(t["days_usd"], v(19.0), "合计里也没有移除了的");
+    assert_eq!(t["days_usd"], v(19.5), "合计里也没有移除了的");
     // 不在 Team 里：只有这台设备；没有 device_id（还没同步过路由器、也没别处生成过）时 id 是 local
     let mut lo = fx.view_with(obj! { "cost" => true }, Value::Null);
     lo.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
-    assert_eq!(cols(&lo.total(&["claude"])["devices"], &["id", "me", "days_usd"]), list![list!["local", true, 15.0]]);
+    assert_eq!(cols(&lo.total(&["claude"])["devices"], &["id", "me", "days_usd"]), list![list!["local", true, 15.5]]);
 }
 
 /// 别的设备传来的 dv（那台机器的 device_id）：id 用它，同一台机器的几份（换过 key、改过名字）按它并成一台；这台机器自己以前传的
@@ -2872,6 +2925,8 @@ fn machine_across_accounts(t: &mut Ctx) {
 
 fn me_without_records(t: &mut Ctx) {
     let mut fx = View::new(t);
+    // 认不出账号的也算进这台设备的那一份（unattributed_sync 测）：这里去掉，只看账号的
+    put(&mut fx.local, "orphan", obj! {});
     obj_at(&mut fx.local, &["acc"]).insert(claude(U1), obj! {});
     fx.write();
     let mut cv = fx.view();
@@ -3097,8 +3152,8 @@ fn models(t: &mut Ctx) {
     let t = cv.total(&["claude", "codex"]);
     assert_eq!(
         by_model(&t["models"], "weeks"),
-        list![&opus, &haiku, &unknown, list![Value::Null, 7.0, 4, 0]],
-        "所有账号加起来（Codex 的 4 没有按模型记下）"
+        list![&opus, &haiku, &unknown, list![Value::Null, 107.5, 6, 0]],
+        "所有账号和认不出的加起来（Codex 的 4、认不出的 100.5 没有按模型记下）"
     );
     assert_eq!(
         by_model(&t["me"]["models"], "days"),
@@ -3106,8 +3161,9 @@ fn models(t: &mut Ctx) {
             list!["claude-opus-5-5", 14.0, 4, 0],
             list!["claude-haiku-5-6", 1.0, 1, 0],
             list!["claude-unknown-1", 0.0, 1, 1],
-            list![Value::Null, 4.0, 1, 0],
-        ]
+            list![Value::Null, 4.5, 2, 0],
+        ],
+        "这台设备近 30 天没按模型记下的：Codex 的 4、认不出的 0.5"
     );
     assert_eq!(t["devices"][0]["models"], t["me"]["models"], "这台设备的就是 me 的");
     assert_eq!(
@@ -3183,9 +3239,13 @@ fn cache_hit_rate(t: &mut Ctx) {
     assert_eq!(mhit(&named(&a["devices"], "alice-mbp")["models"], "days"), list![list![OPUS, 0.8]], "设备的按模型的也有");
     cv.account("codex", "alice@example.com", Value::Null, Given::Team);
     let t = cv.total(&["claude", "codex"]);
-    assert_eq!(hits(&t), list![0.35, 0.6], "所有账号的 token 先加起来：2100 / 6000（Codex 的 1000 输入没走缓存）；1800 / 3000");
+    assert_eq!(
+        hits(&t),
+        list![0.2625, 0.45],
+        "所有账号和认不出的 token 先加起来：2100 / 8000（Codex 的 1000、认不出的 2000 输入没走缓存）；1800 / 4000"
+    );
     assert_eq!(list![hits(&t["by_tool"]["claude"]), hits(&t["by_tool"]["codex"])], list![list![0.42, 0.9], list![0.0, 0.0]]);
-    assert_eq!(hits(&t["me"]), list![0.22, 0.4], "这台设备在各账号里的那一份：1100 / 5000；800 / 2000");
+    assert_eq!(hits(&t["me"]), list![0.1571, 0.2667], "这台设备在各账号里的那一份加上认不出的：1100 / 7000；800 / 3000");
     assert_eq!(hits(&t["devices"][0]), hits(&t["me"]));
     assert_eq!(
         list![&t["devices"][1]["name"], hits(&t["devices"][1]), hits(&t["devices"][1]["by_tool"]["codex"])],
@@ -3194,15 +3254,15 @@ fn cache_hit_rate(t: &mut Ctx) {
     );
     assert_eq!(
         mhit(&t["models"], "weeks"),
-        list![list![OPUS, 0.275], list![Value::Null, 0.5]],
-        "没按模型记下的：bob-mini 的 1000 缓存读和 Codex 的 1000 输入并在一起"
+        list![list![OPUS, 0.275], list![Value::Null, 0.25]],
+        "没按模型记下的：bob-mini 的 1000 缓存读、Codex 的 1000 输入、认不出的 2000 输入并在一起"
     );
     assert_eq!(hits(&t["unattributed"]["cost"]["summary"]), list![0.0, 0.0], "认不出是哪个账号的也有（这台设备的没有缓存）");
 }
 
 /// 认不出是哪个账号的（unattributed.cost）：这台设备的，和别的设备经各个 Team 的服务器传来的（remote.json 的 orphan）。同一台机器
 /// 经两个 Team 传的按机器认成一台（新的那份以前的小时才用旧的）；只有认不出的用量的设备也进设备菜单（账号的几项都是 0）；
-/// 菜单里没传过这一份的设备在 unsynced；合计（cost_total 的几项）不含认不出的
+/// 菜单里没传过这一份的设备在 unsynced；合计（cost_total 的几项、me、设备菜单）含认不出的（3.9.8 起），按工具分开的不含
 fn unattributed_sync(t: &mut Ctx) {
     let mut fx = View::new(t);
     let tid2 = "cd".repeat(16);
@@ -3257,13 +3317,24 @@ fn unattributed_sync(t: &mut Ctx) {
     );
     assert_eq!(o["devices"][2]["diag"]["why"][0]["code"], v("claude_app"));
     assert_eq!(o["sync"]["state"], v("pending"), "这台设备还没同步过这一份");
-    assert_eq!(list![&t["days_usd"], &t["by_tool"]["claude"]["days_usd"]], list![19.0, 19.0], "合计不含认不出的");
+    assert_eq!(
+        list![&t["days_usd"], &t["by_tool"]["claude"]["days_usd"], &u["counted"]],
+        list![28.5, 19.0, true],
+        "合计含认不出的 9.5，按工具分开的不含"
+    );
     assert_eq!(
         cols(&t["devices"], &["name", "days_usd"]),
-        list![list!["alice-mbp", 15.0], list!["bob-mini", 3.0], list!["carol-air", 1.0], list!["erin-mini", 0.0]],
-        "只有认不出的用量的设备排在后面，账号的几项都是 0"
+        list![list!["alice-mbp", 15.5], list!["bob-mini", 6.0], list!["erin-mini", 6.0], list!["carol-air", 1.0]],
+        "各台设备含它认不出账号的，按 30 天的多少排（一样多按名字）：bob-mini 账号的 3 + 认不出的 3；只有认不出的用量的 erin-mini 也在里面"
     );
-    assert_eq!(t["devices"][3]["id"], v("e0e0e0e0e0e0e0e0"));
+    let erin = named(&t["devices"], "erin-mini");
+    assert_eq!(
+        list![&erin["id"], &erin["by_tool"]["claude"]["days_usd"]],
+        list!["e0e0e0e0e0e0e0e0", 0.0],
+        "erin-mini 没用过账号表里的账号"
+    );
+    let sum: f64 = t["devices"].list().iter().map(|d| d["days_usd"].f64()).sum();
+    assert_almost(sum, t["days_usd"].f64(), 4, "各台设备加起来是合计");
     assert_eq!(u["unsynced"], list![obj! { "id" => "SHA256:carol", "name" => "carol-air" }], "carol-air 还没传这一份（cca 太旧）");
     obj_at(&mut fx.sync, &["acc"]).insert("orphan", obj! { "checked" => NOW - 100.0 });
     let carol =
@@ -3284,6 +3355,99 @@ fn unattributed_sync(t: &mut Ctx) {
         list![list!["alice-mbp"], "off"],
         "关掉了设备统计：只有这台设备的"
     );
+}
+
+/// 不在账号表里的账号（cost_total.removed，3.9.8 起）：这台设备记下的身份里，邮箱不是账号表里这个工具的哪个账号的（删掉的、收起来的、
+/// 不经 cca 登录的）和记不出邮箱的，一个工具并成一份（照 TOOLS 的先后），算进合计（顶层、按工具、me、设备菜单里这台设备的那一项）。
+/// 只算启用了的工具；最近 12 周没有用量的不列；只有这台设备的（按日历周）
+fn removed_accounts(t: &mut Ctx) {
+    let mut fx = View::new(t);
+    put(&mut fx.local, "orphan", obj! {}); // 只看不在账号表里的（认不出账号的见 unattributed_sync）
+    let unknown = claude("aaaaaaaa-0000-4000-8000-000000000009");
+    let who = obj! {
+        claude(U1) => "alice@example.com", codex(U3) => "alice@example.com",
+        // 删掉的 old：两个身份（换过组织）是一个账号，邮箱大小写不一样也是它
+        claude(U2) => "Old@Example.com", claude(U5) => "old@example.com",
+        "agy:gone@example.com" => "gone@example.com",
+    };
+    put(&mut fx.local, "who", who);
+    let acc = obj_at(&mut fx.local, &["acc"]);
+    acc.insert(claude(U2), obj! { at(2026, 11, 12, 6) => row1(2.0) });
+    acc.insert(claude(U5), obj! { at(2026, 11, 13, 7) => row1(1.0), at(2026, 10, 1, 10) => row1(4.0) });
+    acc.insert(unknown.as_str(), obj! { at(2026, 11, 10, 6) => row1(0.25) }); // 记不出邮箱的（who 里没有）
+    acc.insert(codex(U4), obj! { at(2026, 6, 1, 6) => row1(9.0) }); // 只有 12 周以前的：不算（不列、不算账号数）
+    acc.insert("agy:gone@example.com", obj! { at(2026, 11, 12, 6) => row1(3.0) });
+    put(&mut fx.local, "hm", obj! { claude(U2) => obj! { at(2026, 11, 12, 6) => obj! { OPUS => row1(2.0) } } });
+    put(&mut fx.local, "um", obj! { claude(U1) => list!["claude-unknown-1"], unknown.as_str() => list!["claude-old-1"] });
+    fx.write();
+    let mut cv = fx.view();
+    cv.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
+    cv.account("codex", "alice@example.com", Value::Null, Given::Team);
+    let t = cv.total(&["claude", "codex"]);
+    let r = &t["removed"];
+    assert_eq!(
+        cols(r, &["tool", "emails", "accounts"]),
+        list![list!["claude", list!["old@example.com"], 2]],
+        "Claude：old 的两个身份算一个账号，加上一个记不出邮箱的；Codex 的只有 12 周以前的；Antigravity 没启用"
+    );
+    let c = &r[0]["cost"];
+    let s = &c["summary"];
+    assert_eq!(
+        list![&s["weeks_usd"], &s["days_usd"], &s["current_usd"], &s["today_usd"], &s["requests"]],
+        list![7.25, 3.25, 3.25, 1.0, 4],
+        "近 12 周 2 + 1 + 4 + 0.25；近 30 天、本周不含 10 月 1 日的 4"
+    );
+    assert_eq!(
+        list![&c["since_epoch"], col(&c["devices"], "name"), &c["sync"]["state"], &c["unpriced_models"]],
+        list![at_f(2026, 10, 1, 10), list!["alice-mbp"], "local_only", list!["claude-old-1"]],
+        "只有这台设备的（别的设备不传这一种）"
+    );
+    assert!(c["weeks"].list().iter().all(|w| w["basis"] == v("calendar")), "没有额度窗口：按日历周");
+    assert_eq!(by_model(&c["models"], "weeks"), list![list![OPUS, 2.0, 1, 0], list![Value::Null, 5.25, 3, 0]]);
+    // 没有它时（account 那个用例去掉认不出的）是 15、24、23、5；Claude 的 20、19；me 的 12、20、19
+    assert_eq!(
+        list![&t["current_usd"], &t["weeks_usd"], &t["days_usd"], &t["today_usd"]],
+        list![18.25, 31.25, 26.25, 6.0],
+        "合计含不在账号表里的"
+    );
+    assert_eq!(
+        list![&t["by_tool"]["claude"]["weeks_usd"], &t["by_tool"]["claude"]["days_usd"], &t["by_tool"]["codex"]["weeks_usd"]],
+        list![27.25, 22.25, 4.0],
+        "算在 Claude 里"
+    );
+    assert_eq!(
+        list![&t["me"]["current_usd"], &t["me"]["weeks_usd"], &t["me"]["days_usd"], &t["me"]["by_tool"]["claude"]["days_usd"]],
+        list![15.25, 27.25, 22.25, 18.25],
+        "这台设备的"
+    );
+    let same = ["current_usd", "weeks_usd", "days_usd", "today_usd", "days", "by_tool", "models"];
+    assert_eq!(pick(&t["devices"][0], &same), pick(&t["me"], &same), "设备菜单里这台设备的就是 me");
+    let sum: f64 = t["devices"].list().iter().map(|d| d["weeks_usd"].f64()).sum();
+    assert_almost(sum, t["weeks_usd"].f64(), 4, "各台设备加起来是合计");
+    assert_eq!(
+        by_model(&t["models"], "weeks"),
+        list![list![OPUS, 2.0, 1, 0], list![Value::Null, 29.25, 14, 1]],
+        "按模型的也含它（账号的都没按模型记下：alice 的 10 次、Codex 的 1 次、不在账号表里没按模型记下的 3 次）"
+    );
+    // 账号表里只有 Claude 的 alice、三种工具都启用了：Codex 的 alice 不在账号表里（各工具分开认）；照 TOOLS 的先后
+    let mut cv = fx.view();
+    cv.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
+    let t = cv.total(&["claude", "codex", "agy"]);
+    assert_eq!(
+        cols(&t["removed"], &["tool", "emails", "accounts"]),
+        list![
+            list!["claude", list!["old@example.com"], 2],
+            list!["codex", list!["alice@example.com"], 1],
+            list!["agy", list!["gone@example.com"], 1],
+        ]
+    );
+    assert_eq!(
+        list![&t["by_tool"]["codex"]["weeks_usd"], &t["by_tool"]["agy"]["weeks_usd"], &t["weeks_usd"]],
+        list![4.0, 3.0, 34.25],
+        "Claude 的 alice 20 + 不在账号表里的 7.25 + 4 + 3"
+    );
+    // 关掉了折合金额、账号表里一个官方账号都没有：照旧没有 cost_total
+    assert!(fx.view().total(&["claude", "codex", "agy"]).is_null(), "没有账号：null");
 }
 
 fn sync_states(t: &mut Ctx) {
