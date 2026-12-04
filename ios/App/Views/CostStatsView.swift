@@ -20,12 +20,13 @@ struct CostStatsView: View {
             let rows = Pages.costRows(all)
             let hostList = model.hostStatuses()
             let hosts = hostList.compactMap(\.host.cost)
-            let devices = Pages.costDevices(rows, hosts: hostList)
+            let shares = Pages.removedShares(hostList, all: all)
+            let devices = Pages.costDevices(rows, hosts: hostList, removed: shares)
             let scope = model.costScopeShown(devices)
             let device = scope.key.flatMap { k in devices.first { $0.key == k }?.name }
             let listed = Pages.costListed(rows, scope: scope)
             let orphans = Pages.costOrphans(hostList, scope: scope)
-            let removed = Pages.costRemoved(hostList, all: all, scope: scope)
+            let removed = Pages.costRemoved(shares, hosts: hostList, scope: scope)
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .leading, spacing: 12) {

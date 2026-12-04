@@ -350,10 +350,10 @@ extension Texts {
     }
 
     /// 「不在列表里的账号」那一行是什么（悬停提示、读屏；命令行 `cca cost` 表下面那一句是「不在列表里的账号：」接着它，table.rs 的
-    /// removed_note）：哪几种账号、只有这台设备的、计入了合计，后面列出认得出的邮箱（还有记不出邮箱的时写一共几个）
+    /// removed_note）：哪几种账号、计入了合计、经 Team 同步过的含别的设备上的，后面列出认得出的邮箱（还有记不出邮箱的时写一共几个）
     static func costRemovedNote(_ r: CostRemoved) -> String {
         let who = r.emails.isEmpty ? "" : "：" + r.emails.joined(separator: "、") + (r.accounts > r.emails.count ? " 等 \(r.accounts) 个" : "")
-        return "删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计" + who + "。"
+        return "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）" + who + "。"
     }
 
     /// 「认不出账号」那一行的名字：看所有设备时「所有设备」，本机「这台设备」，另一台设备是它的名字

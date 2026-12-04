@@ -918,8 +918,8 @@ struct Model {
     hit: Option<f64>,
 }
 
-/// 表下面说「不在列表里的账号」那一行是什么：「不在列表里的账号：」接着 Mac 的 Texts.costRemovedNote（哪几种账号、只有这台设备的、
-/// 计入了合计，后面列出认得出的邮箱；还有记不出邮箱的时写一共几个）
+/// 表下面说「不在列表里的账号」那一行是什么：「不在列表里的账号：」接着 Mac 的 Texts.costRemovedNote（哪几种账号、计入了合计、
+/// 经 Team 同步过的含别的设备上的，后面列出认得出的邮箱；还有记不出邮箱的时写一共几个）
 fn removed_note(emails: &[String], accounts: usize) -> String {
     let who = if emails.is_empty() {
         String::new()
@@ -927,7 +927,7 @@ fn removed_note(emails: &[String], accounts: usize) -> String {
         let more = if accounts > emails.len() { format!(" 等 {accounts} 个") } else { String::new() };
         format!("：{}{more}", emails.join("、"))
     };
-    format!("{REMOVED_NAME}：删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计{who}。")
+    format!("{REMOVED_NAME}：删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。")
 }
 
 /// 各行按模型的加起来（不带账号时那一张：各账号的、不在账号表里的）：按金额、请求数从多到少，再按模型名；没按模型记下的在最后

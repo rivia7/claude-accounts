@@ -518,7 +518,8 @@ public struct HostCost: Sendable, Equatable {
     public let orphan: AccountCost?
     /// 那台电脑在设备列表里的名字（「无法识别账号」那一行写它）
     public let orphanName: String
-    /// 那台电脑上不在账号表里的账号在它自己那里的用量（3.9.8 起；以前的 cca、没有时是空的）：各组的「不在列表里的账号」，算进合计
+    /// 那台电脑上不在账号表里的账号的用量（3.9.8 起；以前的 cca、没有时是空的）：它自己的那一份，以前经 Team 同步过的另带别的设备的
+    /// （3.9.11 起）。各组的「不在列表里的账号」，算进合计
     public let removed: [HostRemoved]
     /// 最多认几项（三种工具各 status.rs 的 COST_REMOVED 个账号、再加记不出邮箱的那一项还有富余）
     static let removedMax = 32
@@ -566,8 +567,8 @@ public struct HostCost: Sendable, Equatable {
     }
 }
 
-/// 那台电脑上不在账号表里的账号（删掉了的、收起来的、不经 cca 登录的）在它自己那里的用量（宿主的 removed_doc，3.9.8 起）：一种工具里
-/// 一个账号的（带 aid）或者并成的一项（不带）。只有那台电脑的那一份（不带按设备的、同步的状态）
+/// 那台电脑上不在账号表里的账号（删掉了的、收起来的、不经 cca 登录的）的用量（宿主的 removed_doc，3.9.8 起）：一种工具里一个账号的
+/// （带 aid）或者并成的一项（不带）。cost 是那台电脑自己的那一份；以前经 Team 同步过的账号另带别的设备的那几份（others，3.9.11 起）
 public struct HostRemoved: Sendable, Equatable {
     /// claude、codex、agy
     public let tool: String
@@ -576,22 +577,64 @@ public struct HostRemoved: Sendable, Equatable {
     /// 账号摘要（和账号的 aid 一样算：同一个 Team 的盐）：别的电脑列着这个账号、那一行用过它的设备里有这台电脑时，这台的这一份已经在
     /// 那一行里了，App 不再加（Pages.costRemoved）。并成的一项、那台电脑不在 Team 里时是空的
     public let aid: String
-    public let cost: AccountCost
+    /// 那台电脑自己的那一份（不带按设备的、同步的状态）；它没用过、只有别的设备用过的账号是 nil（3.9.11 起；以前的 App 不认这样的项）
+    public let cost: AccountCost?
+    /// 别的设备经 Team 同步来的那几份（宿主的 others：以前同步过、现在不在它账号表里的账号；Brief 时不放）
+    public let others: [HostRemovedShare]
+    /// 最多认几台别的设备（宿主的 COST_DEVICES 还有富余）
+    static let othersMax = 16
 
-    public init(tool: String, accounts: Int, aid: String = "", cost: AccountCost) {
+    public init(tool: String, accounts: Int, aid: String = "", cost: AccountCost?, others: [HostRemovedShare] = []) {
         self.tool = tool
         self.accounts = max(accounts, 1)
         self.aid = aid
         self.cost = cost
+        self.others = aid.isEmpty ? [] : others
     }
 
-    /// `{"tool", "n": 几个账号, "aid", "cost": 和账号的一样}`：没有工具、没有按周按天的不要；aid 不是 32 个小写十六进制字符的当没有
+    /// `{"tool", "n": 几个账号, "aid", "cost": 和账号的一样, "others": [{"k", "name", "stale", "cost"}]}`：没有工具的、cost 和 others
+    /// 都没有的不要；aid 不是 32 个小写十六进制字符的当没有（没有 aid 的不认 others：去不了重）；others 里坏的、编号重复的不要
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any] else { return nil }
+        let tool = clean(j["tool"], 16)
+        let aid = (j["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? ""
+        var others: [HostRemovedShare] = []
+        if !aid.isEmpty {
+            for o in (j["others"] as? [Any] ?? []).prefix(Self.othersMax) {
+                guard let s = HostRemovedShare(json: o), !others.contains(where: { $0.key == s.key }) else { continue }
+                others.append(s)
+            }
+        }
+        let cost = AccountCost(json: j["cost"])
+        guard !tool.isEmpty, cost != nil || !others.isEmpty else { return nil }
+        self.init(tool: tool, accounts: roundedInt(j["n"]) ?? 1, aid: aid, cost: cost, others: others)
+    }
+}
+
+/// 不在那台电脑账号表里的一个账号在别的一台设备上的那一份（宿主的 removed_doc 的 others 的一项，3.9.11 起）
+public struct HostRemovedShare: Sendable, Equatable {
+    /// 设备的编号（和账号的 devices 里同一台的 key、那台电脑的 HostCost.me 一样）
+    public let key: String
+    /// 设备的名字
+    public let name: String
+    /// 很久没同步了
+    public let stale: Bool
+    /// 那台设备的那一份（不带按设备的、同步的状态）
+    public let cost: AccountCost
+
+    public init(key: String, name: String, stale: Bool = false, cost: AccountCost) {
+        self.key = key
+        self.name = name
+        self.stale = stale
+        self.cost = cost
+    }
+
+    /// `{"k": 设备的编号, "name", "stale": true, "cost"}`：编号不对、没有按周按天的不要
     init?(json x: Any?) {
         guard let j = x as? [String: Any], let cost = AccountCost(json: j["cost"]) else { return nil }
-        let tool = clean(j["tool"], 16)
-        guard !tool.isEmpty else { return nil }
-        self.init(tool: tool, accounts: roundedInt(j["n"]) ?? 1, aid: (j["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? "",
-                  cost: cost)
+        let key = AccountCost.deviceKey(j["k"])
+        guard !key.isEmpty else { return nil }
+        self.init(key: key, name: clean(j["name"], 48), stale: jsonBool(j["stale"]) ?? false, cost: cost)
     }
 }
 

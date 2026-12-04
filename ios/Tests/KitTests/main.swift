@@ -352,11 +352,18 @@ if let st = v["status"] as? [String: Any] {
     check(s?.cost?.me == "fedcba9876543210" && s?.cost?.orphanName == "studio-mac" && orphan?.weeks.map(\.cents) == [0, 0, 0, 312]
           && orphan?.days.map(\.cents) == [0, 12, 300] && orphan?.days.last?.date == "2026-11-01" && orphan?.averageDay == 6
           && orphan?.devices.isEmpty == true, "这台电脑的编号、它自己认不出账号的用量：\(String(describing: s?.cost))")
-    // 不在账号表里的账号（removed_doc，3.9.8 起）：没有工具、没有按周按天的不要；aid 不像的当没有，没有 n 的算一个
+    // 不在账号表里的账号（removed_doc，3.9.8 起）：没有工具、没有按周按天的不要；aid 不像的当没有，没有 n 的算一个。3.9.11 起的 others：
+    // 只有别的设备用过的那个没有 cost；编号不像的、没有按周按天的、编号重复的不要，名字清理过；没有 aid 的不认 others；cost、others 都没有的不要
     let rm = s?.cost?.removed ?? []
-    check(rm.map(\.tool) == ["claude", "codex"] && rm.map(\.accounts) == [1, 1] && rm.map(\.aid) == [String(repeating: "c9", count: 16), ""]
-          && rm.first?.cost.weeks.map(\.cents) == [0, 0, 0, 312] && rm.first?.cost.hitBaseWeeks == CostHitBase(read: 10, input: 20),
+    check(rm.map(\.tool) == ["claude", "claude", "codex"] && rm.map(\.accounts) == [1, 2, 1]
+          && rm.map(\.aid) == [String(repeating: "c9", count: 16), String(repeating: "d8", count: 16), ""]
+          && rm.first?.cost?.weeks.map(\.cents) == [0, 0, 0, 312] && rm.first?.cost?.hitBaseWeeks == CostHitBase(read: 10, input: 20)
+          && rm.map { $0.cost == nil } == [false, true, false] && rm.first?.others == [] && rm.last?.others == [],
           "不在列表里的账号：\(rm)")
+    let shares = rm.dropFirst().first?.others ?? []
+    check(shares.map(\.key) == ["0123456789abcdef", "2123456789abcdef"] && shares.map(\.name) == ["old-air", "lab"] && shares.map(\.stale) == [true, false]
+          && shares.first?.cost.weeks.map(\.cents) == [0, 0, 0, 312] && shares.allSatisfy { $0.cost.devices.isEmpty },
+          "不在列表里的账号在别的设备上的：\(shares)")
     // 一台电脑上的几份加在一起（「不在列表里的账号」那一行）：各项从后往前一一对应相加，合计、平均相加（算不出来的还是 nil），缓存命中率照
     // 读缓存的、输入的 token 先加起来再算；只有一份就是它，没有是 nil
     if let a = rm.first?.cost, let b = rm.last?.cost {

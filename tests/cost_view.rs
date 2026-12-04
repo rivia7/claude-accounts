@@ -63,6 +63,7 @@ pub const MODULE: Module = Module {
         case!(cache_hit_rate),
         case!(unattributed_sync),
         case!(removed_accounts),
+        case!(removed_former),
         case!(sync_states),
         case!(scan_state),
         case!(terminal_view),
@@ -2204,8 +2205,12 @@ fn terminal_view(t: &mut Ctx) {
         ],
         "{gone:#?}"
     );
-    let note = "不在列表里的账号：删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计：bob@example.com。";
-    assert!(gone.contains(&note.to_string()), "{gone:#?}");
+    // 表下面那一句比可用的宽度（120 列留 2 格）长，折成了两行（折在「：」和邮箱之间）：从它开头那一行拼到以「。」结尾的那一行再比
+    let note = "不在列表里的账号：删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：bob@example.com。";
+    let at = gone.iter().position(|l| l.starts_with("不在列表里的账号：")).unwrap_or_else(|| panic!("{gone:#?}"));
+    let end = at + gone[at..].iter().position(|l| l.ends_with('。')).unwrap_or_else(|| panic!("{gone:#?}"));
+    assert_eq!(gone[at..=end].concat(), note, "{gone:#?}");
+    assert!(gone.iter().all(|l| shown_width(l) <= 118), "{gone:#?}");
     let state = {
         let r = fx.dev().run(&["gui-state"], &ro("claude"));
         assert_eq!((r.code, r.err.as_str()), (0, ""));
@@ -3448,6 +3453,123 @@ fn removed_accounts(t: &mut Ctx) {
     );
     // 关掉了折合金额、账号表里一个官方账号都没有：照旧没有 cost_total
     assert!(fx.view().total(&["claude", "codex", "agy"]).is_null(), "没有账号：null");
+}
+
+/// 以前经 Team 同步过、现在不在账号表里的账号（cca 接入过的：cost_former 一直在取）：别的设备经服务器传来的（remote.json 里还有它）也算进
+/// 不在账号表里的账号，和这台设备的同一个邮箱的身份算一个账号；算进合计、按工具、设备菜单里那几台设备；这台设备的 me 只多它自己的那一份。
+/// 账号表里列着的（alice）、最近 12 周哪台设备都没有请求的不算；关掉了设备统计时只有这台设备的。给手机的那一份（each）：这台设备的、
+/// 别的设备的各一份
+fn removed_former(t: &mut Ctx) {
+    let mut fx = View::new(t);
+    put(&mut fx.local, "orphan", obj! {}); // 只看不在账号表里的（认不出账号的见 unattributed_sync）
+    let base = {
+        fx.write();
+        let mut cv = fx.view();
+        cv.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
+        cv.account("codex", "alice@example.com", Value::Null, Given::Team);
+        cv.total(&["claude", "codex"])
+    };
+    put(
+        &mut fx.local,
+        "who",
+        obj! { claude(U1) => "alice@example.com", codex(U3) => "alice@example.com", claude(U2) => "old@example.com" },
+    );
+    obj_at(&mut fx.local, &["acc"]).insert(claude(U2), obj! { at(2026, 11, 12, 6) => row1(2.0) });
+    let old = obj! {
+        // bob-mini 换过密钥：同一台机器的两份照账号的规矩并成一台（旧的只算新的有数据以前的小时）
+        "SHA256:bob" => obj! {
+            "h" => obj! { at(2026, 11, 12, 10) => row1(4.0) },
+            "hm" => obj! { at(2026, 11, 12, 10) => obj! { OPUS => row1(4.0) } }, "um" => list![],
+            "at" => NOW - 600.0, "name" => "bob-mini", "tag" => "f1", "dv" => BOB,
+        },
+        "SHA256:bob-old" => obj! {
+            "h" => obj! { at(2026, 10, 20, 10) => row1(0.5), at(2026, 11, 12, 11) => row1(9.0) }, "um" => list![],
+            "at" => NOW - 30.0 * DAY, "name" => "bob-mini", "tag" => "f2", "dv" => BOB,
+        },
+        "SHA256:carol" => obj! {
+            "h" => obj! { at(2026, 11, 11, 10) => row1(1.5), at(2026, 6, 1, 10) => row1(50.0) }, "um" => list![],
+            "at" => NOW - 3.0 * DAY, "name" => "carol-air", "tag" => "f3",
+        },
+        "SHA256:gone" => obj! {
+            "h" => obj! { at(2026, 11, 13, 8) => row1(8.0) }, "um" => list![], "at" => NOW - 3600.0, "name" => "gone-mini",
+            "revoked" => true, "tag" => "f4", "dv" => "d0d0d0d0d0d0d0d0",
+        },
+    };
+    // quiet：只有 12 周以前的；codex 的 dan：这台设备没用过、Codex 没启用以外照样算（启用了的工具）
+    let quiet = obj! {
+        "SHA256:carol" => obj! { "h" => obj! { at(2026, 6, 1, 10) => row1(7.0) }, "um" => list![], "at" => NOW - DAY, "name" => "carol-air", "tag" => "q1" },
+    };
+    let dan = obj! {
+        "SHA256:carol" => obj! { "h" => obj! { at(2026, 11, 13, 9) => row1(0.75) }, "um" => list![], "at" => NOW - DAY, "name" => "carol-air", "tag" => "d1" },
+    };
+    let acc = obj_at(&mut fx.remote, &["acc"]);
+    acc.insert("claude:old@example.com", old);
+    acc.insert("claude:quiet@example.com", quiet);
+    acc.insert("codex:dan@example.com", dan);
+    fx.write();
+    let view = |fx: &View, c: Value, each: bool| -> Value {
+        let mut cv = fx.view_with(c, v(TID.as_str()));
+        cv.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
+        cv.account("codex", "alice@example.com", Value::Null, Given::Team);
+        cv.ask(&obj! { "tools" => list!["claude", "codex"], "each" => each })["total"].clone()
+    };
+    let t = view(&fx, obj! { "device_id" => DV }, false);
+    let r = &t["removed"];
+    assert_eq!(
+        cols(r, &["tool", "emails", "accounts"]),
+        list![list!["claude", list!["old@example.com"], 1], list!["codex", list!["dan@example.com"], 1]],
+        "old：这台设备的身份和别的设备传来的算一个账号；alice 列着、quiet 只有 12 周以前的：不算；dan 只有别的设备用过"
+    );
+    let c = &r[0]["cost"];
+    assert_eq!(
+        cols(&c["devices"], &["name", "me"]),
+        list![list!["alice-mbp", true], list!["bob-mini", false], list!["carol-air", false]],
+        "这台设备在最前，别的按 30 天的多少；从 Team 里移除了的 gone-mini 不算"
+    );
+    assert_eq!(
+        list![&c["summary"]["weeks_usd"], &c["summary"]["days_usd"], &c["summary"]["requests"]],
+        list![8.0, 8.0, 4],
+        "2 + 4 + 1.5 + bob-mini 旧的那份 10 月 20 日的 0.5；6 月 1 日的、11 月 12 日 11 点（新的那份有数据以后）的不算"
+    );
+    assert_eq!(by_model(&c["models"], "weeks"), list![list![OPUS, 4.0, 1, 0], list![Value::Null, 4.0, 3, 0]]);
+    assert_almost(t["weeks_usd"].f64() - base["weeks_usd"].f64(), 8.75, 4, "合计多了 old 的 8 和 dan 的 0.75");
+    assert_almost(t["me"]["weeks_usd"].f64() - base["me"]["weeks_usd"].f64(), 2.0, 4, "这台设备的只多它自己用 old 的那一份");
+    let tool = |t: &Value, name: &str| t["by_tool"][name]["weeks_usd"].f64();
+    assert_almost(tool(&t, "claude") - tool(&base, "claude"), 8.0, 4, "算在 Claude 里");
+    assert_almost(tool(&t, "codex") - tool(&base, "codex"), 0.75, 4, "dan 算在 Codex 里");
+    let dev = |t: &Value, name: &str| named(&t["devices"], name)["weeks_usd"].f64();
+    assert_almost(dev(&t, "bob-mini") - dev(&base, "bob-mini"), 4.5, 4, "设备菜单里 bob-mini 多了它用 old 的那一份");
+    assert_almost(dev(&t, "carol-air") - dev(&base, "carol-air"), 2.25, 4, "carol-air 多了 old 的 1.5 和 dan 的 0.75");
+    let sum: f64 = t["devices"].list().iter().map(|d| d["weeks_usd"].f64()).sum();
+    assert_almost(sum, t["weeks_usd"].f64(), 4, "各台设备加起来是合计");
+    // 给手机的那一份：这台设备的（mine）、按账号分开的（each：这台设备的 cost、别的设备的 others）
+    let t = view(&fx, obj! { "device_id" => DV }, true);
+    let r = &t["removed"][0];
+    assert_eq!(r["mine"]["summary"]["weeks_usd"], v(2.0), "只有这台设备的");
+    let each = &r["each"][0];
+    assert_eq!(list![&each["email"], &each["accounts"], &each["cost"]["summary"]["weeks_usd"]], list!["old@example.com", 1, 2.0]);
+    let others: Vec<Value> = each["others"]
+        .list()
+        .iter()
+        .map(|o| list![&o["id"], &o["name"], &o["stale"], &o["cost"]["summary"]["weeks_usd"]])
+        .collect();
+    assert_eq!(
+        others,
+        [list![BOB, "bob-mini", false, 4.5], list!["SHA256:carol", "carol-air", true, 1.5]],
+        "别的设备各一份（设备的 id 照 cost_total.devices；carol-air 很久没同步了）"
+    );
+    let dan = &t["removed"][1]["each"][0];
+    assert_eq!(
+        list![&t["removed"][1]["mine"], &dan["cost"], col(&dan["others"], "name")],
+        list![Value::Null, Value::Null, list!["carol-air"]],
+        "dan 这台设备没用过：没有它的那一份"
+    );
+    // 关掉了设备统计：只有这台设备的
+    let t = view(&fx, obj! { "device_id" => DV, "presence" => false }, false);
+    assert_eq!(
+        list![cols(&t["removed"], &["tool", "accounts"]), col(&t["removed"][0]["cost"]["devices"], "name")],
+        list![list![list!["claude", 1]], list!["alice-mbp"]]
+    );
 }
 
 fn sync_states(t: &mut Ctx) {

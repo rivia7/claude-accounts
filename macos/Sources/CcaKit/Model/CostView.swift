@@ -279,8 +279,8 @@ enum CostChart {
 
     // MARK: 不在账号列表里的账号
 
-    /// 一组最后那一行「不在列表里的账号」（cca 给的 `removed` 里这个工具的，3.9.8 起）：只有这台设备的，看所有设备、本机时列，
-    /// 看另一台设备时不列（那台设备的这一部分没有传过来）
+    /// 一组最后那一行「不在列表里的账号」（cca 给的 `removed` 里这个工具的，3.9.8 起）：看所有设备时列，看一台设备时那台用过它们才列
+    /// （以前经 Team 同步过的含别的设备上的；3.9.8～3.9.10 的 cca 只有这台设备的，看另一台设备时不列）
     static func removed(_ total: CostTotal?, tool: ToolID?, scope: CostScope) -> CostRemoved? {
         guard let tool, let r = total?.removed.first(where: { $0.tool == tool }) else { return nil }
         return scope == .all || device(r.cost, scope: scope) != nil ? r : nil

@@ -730,15 +730,16 @@ struct CostUnattributed: Decodable, Sendable, Equatable {
     }
 }
 
-/// `cost_total.removed[]`（3.9.8 起）：不在账号表里的账号（删掉的、收起来的、不经 cca 直接登录的）在这台设备上的用量，一个工具一项，
-/// 算进了合计（顶层、`me`、`devices` 里这台设备的那一项、`by_tool`）。只有这台设备的（别的设备不传这一部分）；按日历周切
+/// `cost_total.removed[]`（3.9.8 起）：不在账号表里的账号（删掉的、收起来的、不经 cca 直接登录的）的用量，一个工具一项，
+/// 算进了合计（顶层、`me`、`devices` 里用过它们的那几台、`by_tool`）。这台设备上的，和以前经 Team 同步过的那几个在别的设备上的
+/// （3.9.8～3.9.10 的 cca 只有这台设备的）；按日历周切
 struct CostRemoved: Decodable, Sendable, Equatable, Identifiable {
     var tool: ToolID
     /// 认得出的邮箱（排好序）；记不出邮箱的身份不在里面（`accounts` 比它多）
     var emails: [String]
     /// 一共几个账号
     var accounts: Int
-    /// 和账号的折合金额一样的样子（`devices` 只有这台设备）
+    /// 和账号的折合金额一样的样子（`devices` 是用过它们的各台设备）
     var cost: AccountCost
     var id: ToolID { tool }
 
@@ -850,7 +851,7 @@ struct CostTotal: Decodable, Sendable, Equatable {
     var devices: [CostTotalDevice]
     var scan: CostScan
     var unattributed: CostUnattributed?
-    /// 不在账号表里的账号在这台设备上的用量，一个工具一项（3.9.8 起；以前的 cca 没有，是空的）
+    /// 不在账号表里的账号的用量，一个工具一项（3.9.8 起；以前的 cca 没有，是空的）
     var removed: [CostRemoved]
 
     enum CodingKeys: String, CodingKey {

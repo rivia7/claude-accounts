@@ -839,6 +839,20 @@ func costRemovedTests() {
           claude?.tool == .claude && CostChart.removed(t, tool: .claude, scope: .me) == claude
           && CostChart.removed(t, tool: .claude, scope: .device(aliceMini)) == nil && CostChart.removed(t, tool: .agy, scope: .all) == nil
           && CostChart.removed(t, tool: nil, scope: .all) == nil && CostChart.removed(old, tool: .claude, scope: .all) == nil)
+    // 3.9.11 起以前经 Team 同步过的账号带着别的设备的那一份（devices 里有别的设备）：看那台设备时也列，看没用过它们的设备时不列
+    if let bob = loadFixture(StateDoc.self, "state.json")?.tools.flatMap(\.accounts).first(where: { $0.key == bobRef.key })?.cost,
+       let other = bob.devices.first(where: { !$0.isMe }) {
+        var wide = t
+        wide.removed = [CostRemoved(tool: .claude, emails: ["old@example.com"], accounts: 1, cost: bob)]
+        let unused = t.devices.first { d in !d.isMe && !bob.devices.contains { $0.id == d.id } }
+        check("「不在列表里的账号」带着别的设备的：看那台设备时也列（金额是那台的），看没用过它们的设备时不列",
+              CostChart.removed(wide, tool: .claude, scope: .device(other.id)) != nil
+              && CostChart.summary(bob, scope: .device(other.id)) == other.summary
+              && (unused.map { CostChart.removed(wide, tool: .claude, scope: .device($0.id)) == nil } ?? true),
+              other.name)
+    } else {
+        check("夹具里 bob 有别的设备", false)
+    }
     check("合计里「无法识别账号」那一行：算进了合计时是看的那一方的；以前的 cca 没算进、看的设备没有这种用量时不列",
           CostChart.orphanCounted(t, scope: .all) != nil && CostChart.orphanCounted(t, scope: .all) == u.cost.map { CostChart.summary($0, scope: .all) }
           && CostChart.orphanCounted(t, scope: .me) == u.cost.map { CostChart.summary($0, scope: .me) }
@@ -853,9 +867,9 @@ func costRemovedTests() {
           Texts.costRemovedEmails(claude) == "old@example.com 等 2 个" && Texts.costRemovedEmails(one) == "a@example.com"
           && Texts.costRemovedEmails(codex) == "1 个账号")
     check("「不在列表里的账号」是什么（悬停、读屏）：哪几种账号、这台设备上的、也计入合计，后面列出认得出的邮箱",
-          Texts.costRemovedNote(claude) == "删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计：old@example.com 等 2 个。"
-          && Texts.costRemovedNote(one) == "删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计：a@example.com。"
-          && Texts.costRemovedNote(codex) == "删掉的、收起来的、不经 cca 登录的账号在这台设备上的用量，也计入合计。")
+          Texts.costRemovedNote(claude) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：old@example.com 等 2 个。"
+          && Texts.costRemovedNote(one) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：a@example.com。"
+          && Texts.costRemovedNote(codex) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）。")
 }
 
 /// state.json 改一改（cost_total 的统计状态、整个去掉）

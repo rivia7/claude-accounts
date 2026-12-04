@@ -413,7 +413,7 @@ private struct CostStatsHeader: View {
 }
 
 /// 一组（Claude / ChatGPT）：组名和一块底色上的几行（看另一台设备时只有它用过的账号，AppModel.costGroups）；
-/// 看所有设备时，有两台以上设备的账号下面紧跟着各台设备。最后是「不在列表里的账号」（cca 给的 `removed`，这台设备的；有才列）
+/// 看所有设备时，有两台以上设备的账号下面紧跟着各台设备。最后是「不在列表里的账号」（cca 给的 `removed`；有才列）
 private struct CostStatsGroup: View {
     let group: AccountGroup
     var removed: CostRemoved? = nil
@@ -451,7 +451,8 @@ private struct CostStatsGroup: View {
     }
 }
 
-/// 一组最后的「不在列表里的账号」：不在账号列表里的账号（删掉的、收起来的、不经 cca 登录的）在这台设备上的用量，cca 算进了合计。
+/// 一组最后的「不在列表里的账号」：不在账号列表里的账号（删掉的、收起来的、不经 cca 登录的）的用量（经 Team 同步过的含别的设备上的），
+/// cca 算进了合计。
 /// 和账号那一行一样的几栏，左边是一个人形（没有账号的头像），名字下面是邮箱。没有账号页，点了不跳转
 private struct CostRemovedRow: View {
     let removed: CostRemoved

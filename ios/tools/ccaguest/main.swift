@@ -112,7 +112,10 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
     let cost: Any = s.cost.map { c -> [String: Any] in
         ["prices_date": c.pricesDate, "updated": c.updatedEpoch ?? NSNull(), "scanning": c.scanning, "unattributed": c.unattributed, "brief": c.brief,
          "me": c.me, "orphan": costJSON(c.orphan), "orphan_name": c.orphanName,
-         "removed": c.removed.map { ["tool": $0.tool, "n": $0.accounts, "aid": $0.aid, "cost": costJSON($0.cost)] as [String: Any] },
+         "removed": c.removed.map { r -> [String: Any] in
+             ["tool": r.tool, "n": r.accounts, "aid": r.aid, "cost": costJSON(r.cost),
+              "others": r.others.map { ["k": $0.key, "name": $0.name, "stale": $0.stale, "cost": costJSON($0.cost)] as [String: Any] }]
+         },
          "sessions": sessions(c.sessions), "sessions_left_out": c.sessionsLeftOut,
          "sessions_by_usd": c.sessionsByUSD.map(sessions) ?? NSNull(), "sessions_by_usd_left_out": c.sessionsByUSDLeftOut]
     } ?? NSNull()

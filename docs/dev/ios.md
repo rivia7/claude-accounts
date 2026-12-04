@@ -135,7 +135,8 @@
   最后一项是 `current`，按天的日期照 `day_date` 往前数；合计、平均、缓存命中率照 cca 给的，几个账号合起来的命中率照 `CostHitBase`（读缓存的、输入的 token）加起来算；
   按模型的 `CostModel`（一段一个 `CostModelRange`：金额、请求数、其中没有公开价格的、命中率、token）、按设备的 `CostDevice`（编号 `key`、两台以上时那台设备自己的 `detail`），
   `scoped(编号)`：看一台设备时用哪一份；`combined` 把一台电脑的几份加成一份：「不在列表里的账号」那一行）、这台电脑的折合金额那几样（`HostCost`：`me` 是它在设备列表里的编号，
-  `orphan` 是它认不出账号的用量，`removed` 是不在它账号表里的账号的（`HostRemoved`：工具、几个账号、账号摘要、用量；3.9.8 起），`sessions` 是会话用量
+  `orphan` 是它认不出账号的用量，`removed` 是不在它账号表里的账号的（`HostRemoved`：工具、几个账号、账号摘要、它自己的用量，3.9.8 起；别的设备的那几份 `others`（`HostRemovedShare`：
+  设备的编号、名字、很久没同步、用量），3.9.11 起，只有别的设备用过的账号没有它自己的用量），`sessions` 是会话用量
   （`HostSession`、`HostSessionModel`：remote.md「手机上的账号」的 `cost.sessions`；解的时候每种工具最多留 `recentMax` 个），`sessionsLeftOut` 是太长没放上来，
   `sessionsByUSD` 是按金额挑的那一份（`cost.sessions_by_usd`，同样的解法 `sessionList`；以前的 cca 没给、太长没放时是 nil，后者 `sessionsByUSDLeftOut`））、
   这个配对所在的 Team（`HostTeam`）；`Status.swift` 里的 `AccountStatus` 另有在用什么（`appOpen`、`cliSessions`、`cliSince`）、`cost`，`HostStatus` 另有 `cost`、
@@ -243,7 +244,7 @@
   合计（`CostTotalTile`：本周、平均每周、近 12 周合计、缓存命中率（宽的时候一栏，窄的时候写在下面一行），按天看时是今天、平均每天、近 30 天合计；有两个以上工具时分工具列，按天看时另有 30 天的合计柱子；下面是按模型合起来的）：3.9.8 起含各组最后的「不在列表里的账号」和最下面的「无法识别账号」（分工具时前者算进它那个工具，合计里另有一行「无法识别账号」；
   以前的 cca 放上来的照旧不算、说一句金额），有「不在列表里的账号」「无法识别账号」、还在统计的各说一句；
   下面按工具分组，一个账号一行：头像、名字、柱子、这一周（今天）的金额（看一台设备时是那台设备的，没用过它的账号不列），看所有设备时用过它的设备有两台以上的底下各台一行小图（`CostDeviceRow`；以前的 cca 只给各台的金额，`CostDeviceLine`），名字后面有橙色三角时原因写在下面；
-  每组最后是「不在列表里的账号」（`CostRemovedRow`：`Pages.costRemoved`，一台电脑一个工具一行，名字下面写几个账号——电脑不放邮箱——几台电脑时写是哪台；已经在别的电脑列着的账号里的那几份不加，
+  每组最后是「不在列表里的账号」（`CostRemovedRow`：`Pages.costRemoved`，一台电脑一个工具一行，名字下面写几个账号——电脑不放邮箱——几台电脑时写是哪台；以前经 Team 同步过的含别的设备上的（`Pages.removedShares`）；已经在别的电脑列着的账号里的那几份不加，
   remote.md「手机上的账号」；没有账号页，点了不跳转）；最下面「无法识别账号」一组（`CostOrphanGroup`：一台电脑一行，看一台设备时只有那台电脑的，写「已计入合计」）；合计上面一行「会话用量」（`CostSessionsEntry`，Mac 侧栏里折合金额下面那一项）；两层的表头、
   最下面各台电脑多久以前上传的，和用量统计一样；点一行进账号页。会话用量（`CostSessionsView`：折合金额页那一行经 `costPath` 推进来的 `CostPage.sessions`，照 Mac App 的「会话用量」）：
   按工具分组（`Pages.costSessions`，组名是程序的名字：Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前，不跟着折合金额页的设备菜单；标题下面

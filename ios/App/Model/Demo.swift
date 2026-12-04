@@ -577,11 +577,14 @@ enum DemoAccounts {
         return o
     }
 
-    /// 那台电脑上不在账号表里的账号在它自己那里的用量（cca 的 removed_doc：一个账号一项、带账号摘要；按日历的周切，没有按设备的）：
-    /// 工作室的 Mac mini 上一个删掉了的 Claude 账号（别的电脑上没有列着它，算进合计）
+    /// 那台电脑上不在账号表里的账号的用量（cca 的 removed_doc：一个账号一项、带账号摘要；按日历的周切，没有按设备的）：工作室的
+    /// Mac mini 上一个删掉了的 Claude 账号（别的电脑上没有列着它，算进合计），以前经 Team 同步过：还有 office-imac 上的那一份（others）
     private static func removed(_ now: Double) -> [[String: Any]] {
         [["tool": "claude", "n": 1, "aid": aid(9),
-          "cost": cost(0.9, weeks: 9, weekEnd: calendarWeekEnd(now), now: now, seed: 2.2, hit: [0.93, 0.91], models: [("claude-opus-5-5", 1, nil)])]]
+          "cost": cost(0.9, weeks: 9, weekEnd: calendarWeekEnd(now), now: now, seed: 2.2, hit: [0.93, 0.91], models: [("claude-opus-5-5", 1, nil)]),
+          "others": [["k": office, "name": "office-imac", "stale": true,
+                      "cost": cost(0.4, weeks: 6, weekEnd: calendarWeekEnd(now), now: now, seed: 4.1, hit: [0.9, 0.88],
+                                   models: [("claude-opus-5-5", 1, nil)])]]]]
     }
 
     /// 按日历切的周（周一 0 点开始）这一周的结束：Antigravity 没有本周的额度，折合金额按日历的周算

@@ -420,7 +420,7 @@ func costInvariants(_ n: String, _ raw: [String: Any], _ c: AccountCost?, now: D
 private typealias CostTotalRow = (tool: ToolID?, s: CostSummary, days: [CostPeriod])
 
 /// `cost_total`（PROTOCOL 2.2）：所有账号加起来（按 start_epoch 对上每一天），by_tool 只列启用了的工具，加起来是总数。3.9.8 起还加上
-/// 不在账号表里的账号（`removed`：这台设备的，算进它那个工具）、认不出是哪个账号的（`unattributed.counted` 时的 `unattributed.cost`：
+/// 不在账号表里的账号（`removed`：算进它那个工具和用过它们的那几台设备）、认不出是哪个账号的（`unattributed.counted` 时的 `unattributed.cost`：
 /// 不分工具，by_tool 里没有它，by_tool 加上它才是总数）
 func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now: Double?) {
     guard let t = doc.costTotal else {
@@ -481,15 +481,17 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
         modelInvariants(label + " models", raw["models"], p.models, summary: p.summary, withRequests: false)
         check("\(label) models 是各账号按模型加起来", sameModels(p.models ?? [], parts))
     }
-    // 3.9.8 起：不在账号表里的账号（removed，只有这台设备的）、算进了合计的认不出账号的（counted；以前的 cca 没算进）
+    // 3.9.8 起：不在账号表里的账号（removed：这台设备的；3.9.11 起还有以前经 Team 同步过的那几个在别的设备上的）、算进了合计的
+    // 认不出账号的（counted；以前的 cca 没算进）
     let removed = t.removed
     let orphan = t.unattributed?.counted == true ? t.unattributed?.cost : nil
     if let rr = raw["removed"] {
         check("\(n) removed 是数组、每一项都解码了", (rr as? [Any])?.count == removed.count, "\((rr as? [Any])?.count ?? -1) vs \(removed.count)")
     }
-    check("\(n) removed：一个工具一项、是启用了的工具，只有这台设备的，邮箱排好序、不重复、不比账号多",
+    check("\(n) removed：一个工具一项、是启用了的工具，有设备、设备不重复、这台设备（有的话）在最前，邮箱排好序、不重复、不比账号多",
           Set(removed.map(\.tool)).count == removed.count && removed.allSatisfy { r in
-              enabled.contains(r.tool.rawValue) && !r.cost.devices.isEmpty && r.cost.devices.allSatisfy(\.isMe)
+              enabled.contains(r.tool.rawValue) && !r.cost.devices.isEmpty && Set(r.cost.devices.map(\.id)).count == r.cost.devices.count
+                  && !r.cost.devices.dropFirst().contains(where: \.isMe)
                   && r.emails == r.emails.sorted() && Set(r.emails).count == r.emails.count && r.accounts >= max(r.emails.count, 1)
           }, removed.map(\.tool.rawValue).joined(separator: ","))
     var whole: [CostTotalRow] = []
@@ -534,7 +536,9 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
         let others = Array(t.devices.dropFirst())
         check("\(n) 别的设备按 30 天的金额从多到少", zip(others, others.dropFirst()).allSatisfy { $0.part.summary.daysUSD >= $1.part.summary.daysUSD - 0.001 })
         for (i, d) in t.devices.enumerated() where !d.isMe {
+            // 3.9.11 起：不在账号表里的账号（removed）在这台设备上的那一份也算在里面
             let shares = accounts.compactMap { a in a.cost.flatMap { c in c.device(d.id).flatMap { x in x.used ? (a.tool, c, x) : nil } } }
+                + removed.compactMap { r in r.cost.device(d.id).map { x in (r.tool, r.cost, x) } }
             // 3.9.8 起：它认不出账号的那一份也算在这台设备里
             let own = orphan?.device(d.id)
             var rows: [CostTotalRow] = []

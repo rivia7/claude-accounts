@@ -86,8 +86,27 @@ struct CostOrphan: Identifiable {
     var id: String { peer.pid }
 }
 
+/// 「不在列表里的账号」的一份（Pages.removedShares 去好了重的）：一台电脑（peer）放上来的一种工具里一个账号（或者它并成的一项）在一台设备
+/// （key）上的用量
+struct RemovedShare {
+    let peer: Peer
+    let tool: String
+    /// 是哪一项：账号摘要；并成的一项是「#」加它在那台电脑的 removed 里排第几（算几个账号时同一项只算一次）
+    let entry: String
+    /// 这一项是几个账号
+    let accounts: Int
+    /// 设备的编号、名字（设备菜单里列它）
+    let key: String
+    let name: String
+    let stale: Bool
+    /// 是那台电脑自己的那一份（不是经 Team 同步来的别的设备的）
+    let own: Bool
+    let cost: AccountCost
+}
+
 /// 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里的账号（删掉的、收起来的、
-/// 不经 cca 登录的）在它自己那里的用量（cca 3.9.8 起放上来的 removed），几个账号并成一行（Pages.costRemoved）
+/// 不经 cca 登录的）的用量（cca 3.9.8 起放上来的 removed：它自己的，3.9.11 起还有以前经 Team 同步过的在别的设备上的），几个账号并成一行
+/// （Pages.costRemoved）
 struct CostRemoved: Identifiable {
     let peer: Peer
     let tool: String
@@ -221,8 +240,9 @@ enum Pages {
     }
 
     /// 折合金额页的设备菜单（Mac App 的 cost_total.devices）：列出来的账号用过的设备（cca 给的编号一样的算一台），加上放了「无法识别账号」、
-    /// 「不在列表里的账号」的那几台电脑；按近 30 天的金额从多到少，一样多按名字。以前的 cca 没给编号的设备不列（认不出是哪一台）
-    static func costDevices(_ rows: [HostedAccount], hosts: [(peer: Peer, host: HostStatus)]) -> [CostDeviceEntry] {
+    /// 「不在列表里的账号」的那几台电脑和「不在列表里的账号」用过的别的设备（removedShares 去好了重的）；按近 30 天的金额（「不在列表里的账号」
+    /// 的也算上）从多到少，一样多按名字。以前的 cca 没给编号的设备不列（认不出是哪一台）
+    static func costDevices(_ rows: [HostedAccount], hosts: [(peer: Peer, host: HostStatus)], removed: [RemovedShare] = []) -> [CostDeviceEntry] {
         var order: [String] = []
         var name: [String: String] = [:], computer: [String: String] = [:], days: [String: Int] = [:]
         var fresh = Set<String>()
@@ -246,6 +266,11 @@ enum Pages {
                 fresh.insert(c.me)
             }
             if name[c.me] != nil { computer[c.me] = p.name }
+        }
+        for s in removed where !s.key.isEmpty {
+            add(s.key, s.name)
+            days[s.key, default: 0] += s.cost.daysTotal
+            if !s.stale { fresh.insert(s.key) }
         }
         return order.enumerated().map { i, k in
             (i, CostDeviceEntry(key: k, name: name[k] ?? "", computer: computer[k], stale: !fresh.contains(k), days: days[k] ?? 0))
@@ -271,33 +296,72 @@ enum Pages {
         return tools.map { t in HostedGroup(tool: t, rows: rows.filter { $0.account.tool == t }) }
     }
 
-    /// 各组最后的「不在列表里的账号」（Mac App 的 CostChart.removed）：各台电脑放上来的不在它账号表里的账号在它自己那里的用量，一台电脑
-    /// 一种工具一行（宿主按账号分开放的几份加在一起：AccountCost.combined）；看一台设备时只有那台电脑的。已经在别的电脑列着的账号里的那几份
-    /// 不再加（listedElsewhere：删掉以前同步上去的）。all：各台电脑放上来的所有账号（去重以前的）
-    static func costRemoved(_ hosts: [(peer: Peer, host: HostStatus)], all: [HostedAccount], scope: CostScope) -> [CostRemoved] {
-        var out: [CostRemoved] = []
+    /// 「不在列表里的账号」的各份（去好了重的）：各台电脑放上来的不在它账号表里的账号，它自己的那一份（own）和以前经 Team 同步过的账号在
+    /// 别的设备上的那几份（宿主的 others，3.9.11 起）。去重：
+    /// - 已经在别的电脑列着的那个账号里的不再加（listedElsewhere：账号摘要一样、那一行的设备里有这一台）；别的设备的那几份是经 Team 同步来的，
+    ///   列着它的那一行没带按设备的（电脑上的账号太多）时当作已经在里面了（它自己的那一份照旧加：可能没同步上去过）
+    /// - 同一个账号在同一台设备上的只算一次（几台电脑都放了它：先认那台设备自己放的，再认先配对的电脑放的）
+    /// - 别的设备是配对着的电脑、它把这种工具不在列表里的账号并成了一项（认不出是哪几个）时，它的那一份当作在那一项里了
+    /// all：各台电脑放上来的所有账号（去重以前的）
+    static func removedShares(_ hosts: [(peer: Peer, host: HostStatus)], all: [HostedAccount]) -> [RemovedShare] {
+        var out: [RemovedShare] = []
+        var seen = Set<String>()
+        func first(_ tool: String, _ aid: String, _ key: String) -> Bool {
+            aid.isEmpty || key.isEmpty || seen.insert(tool + "\u{0}" + aid + "\u{0}" + key).inserted
+        }
         for (p, st) in hosts {
-            guard let c = st.cost, !c.removed.isEmpty else { continue }
-            if let k = scope.key, c.me != k { continue }
-            let kept = c.removed.filter { !listedElsewhere($0, me: c.me, in: all) }
-            var tools: [String] = []
-            for r in kept where !tools.contains(r.tool) { tools.append(r.tool) }
-            for t in tools {
-                let parts = kept.filter { $0.tool == t }
-                guard let cost = AccountCost.combined(parts.map(\.cost)) else { continue }
-                out.append(CostRemoved(peer: p, tool: t, accounts: parts.reduce(0) { $0 + $1.accounts }, cost: cost))
+            guard let c = st.cost else { continue }
+            for (i, r) in c.removed.enumerated() {
+                guard let cost = r.cost, !listedElsewhere(r.tool, aid: r.aid, key: c.me, in: all, unknown: false),
+                      first(r.tool, r.aid, c.me) else { continue }
+                out.append(RemovedShare(peer: p, tool: r.tool, entry: r.aid.isEmpty ? "#\(i)" : r.aid, accounts: r.accounts, key: c.me,
+                                        name: Texts.nonEmpty(c.orphanName) ?? p.name, stale: false, own: true, cost: cost))
+            }
+        }
+        for (p, st) in hosts {
+            guard let c = st.cost else { continue }
+            for r in c.removed where !r.aid.isEmpty {
+                for o in r.others where o.key != c.me {
+                    let merged = hosts.contains { h in
+                        h.host.cost.map { $0.me == o.key && $0.removed.contains { $0.tool == r.tool && $0.aid.isEmpty } } ?? false
+                    }
+                    guard !merged, !listedElsewhere(r.tool, aid: r.aid, key: o.key, in: all, unknown: true), first(r.tool, r.aid, o.key) else { continue }
+                    out.append(RemovedShare(peer: p, tool: r.tool, entry: r.aid, accounts: r.accounts, key: o.key, name: o.name, stale: o.stale,
+                                            own: false, cost: o.cost))
+                }
             }
         }
         return out
     }
 
-    /// 那台电脑（设备编号 me）放上来的一份「不在列表里的账号」已经在别的电脑列着的那个账号里了：账号摘要一样（同一个 Team 里的电脑算的）、
-    /// 那一行用过它的设备里有这台电脑（删掉以前同步上去过）。不经 cca 登录、没同步上去过的，那一行里没有这台，照加；那一行没带按设备的
-    /// （电脑上的账号太多）时认不出，也照加
-    static func listedElsewhere(_ r: HostRemoved, me: String, in all: [HostedAccount]) -> Bool {
-        guard !r.aid.isEmpty, !me.isEmpty else { return false }
+    /// 各组最后的「不在列表里的账号」（Mac App 的 CostChart.removed）：各台电脑放上来的不在它账号表里的账号（去好了重的各份：removedShares），
+    /// 一台电脑一种工具一行（几份加在一起：AccountCost.combined）；看一台设备时只有那台设备上的（它自己放的，别的电脑放的它的那一份）
+    static func costRemoved(_ shares: [RemovedShare], hosts: [(peer: Peer, host: HostStatus)], scope: CostScope) -> [CostRemoved] {
+        let shown = shares.filter { s in scope.key.map { s.key == $0 } ?? true }
+        var out: [CostRemoved] = []
+        for (p, _) in hosts {
+            let mine = shown.filter { $0.peer.pid == p.pid }
+            var tools: [String] = []
+            for s in mine where !tools.contains(s.tool) { tools.append(s.tool) }
+            for t in tools {
+                let parts = mine.filter { $0.tool == t }
+                guard let cost = AccountCost.combined(parts.map(\.cost)) else { continue }
+                var entries: [String: Int] = [:]
+                for s in parts { entries[s.entry] = s.accounts }
+                out.append(CostRemoved(peer: p, tool: t, accounts: entries.values.reduce(0, +), cost: cost))
+            }
+        }
+        return out
+    }
+
+    /// 一个账号（工具、账号摘要）在一台设备（key）上的那一份已经在别的电脑列着的那个账号里了：账号摘要一样（同一个 Team 里的电脑算的）、
+    /// 那一行用过它的设备里有这一台（删掉以前同步上去过）。不经 cca 登录、没同步上去过的，那一行里没有这台，照加；那一行没带按设备的
+    /// （电脑上的账号太多）时认不出，照 unknown
+    static func listedElsewhere(_ tool: String, aid: String, key: String, in all: [HostedAccount], unknown: Bool) -> Bool {
+        guard !aid.isEmpty, !key.isEmpty else { return false }
         return all.contains { h in
-            h.account.tool == r.tool && h.account.aid == r.aid && (h.account.cost?.devices.contains { $0.key == me } ?? false)
+            guard h.account.tool == tool, h.account.aid == aid, let c = h.account.cost else { return false }
+            return c.devices.isEmpty ? unknown : c.devices.contains { $0.key == key }
         }
     }
 

@@ -479,10 +479,22 @@ fn against_the_spec(t: &mut Ctx) {
                 "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "name" => "studio-mac\u{202e}"
             },
             // 3.9.8 起：不在账号表里的账号（removed_doc：{tool, n: 几个账号, aid, cost}）。没有工具、没有按周按天的不要；aid 不像的当没有，
-            // 没有 n 的算一个
+            // 没有 n 的算一个。3.9.11 起以前经 Team 同步过的另带别的设备的 others（{k, name, stale, cost}）：只有别的设备用过的没有 cost；
+            // 编号不像的、没有按周按天的、编号重复的不要，没有 aid 的不认 others；cost、others 都没有的不要
             "removed" => list![
                 obj! { "tool" => "claude", "n" => 1, "aid" => "c9".repeat(16), "cost" => rcost.clone() },
-                obj! { "tool" => "codex", "aid" => "XYZ", "cost" => rcost.clone() },
+                obj! {
+                    "tool" => "claude", "n" => 2, "aid" => "d8".repeat(16),
+                    "others" => list![
+                        obj! { "k" => "0123456789abcdef", "name" => "old-air\u{202e}", "stale" => true, "cost" => rcost.clone() },
+                        obj! { "k" => "0123456789abcdef", "name" => "again", "cost" => rcost.clone() },
+                        obj! { "k" => "BAD", "name" => "bad-key", "cost" => rcost.clone() },
+                        obj! { "k" => "1123456789abcdef", "name" => "no-cost" },
+                        obj! { "k" => "2123456789abcdef", "name" => "lab", "cost" => rcost.clone() }
+                    ]
+                },
+                obj! { "tool" => "agy", "aid" => "e7".repeat(16), "others" => list![obj! { "k" => "BAD", "cost" => rcost.clone() }] },
+                obj! { "tool" => "codex", "aid" => "XYZ", "cost" => rcost.clone(), "others" => list![obj! { "k" => "0123456789abcdef", "cost" => rcost.clone() }] },
                 obj! { "n" => 2, "cost" => rcost.clone() },
                 obj! { "tool" => "agy", "n" => 3 },
                 "bad"

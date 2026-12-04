@@ -59,6 +59,7 @@ pub const MODULE: Module = Module {
         case!(keyshare_force_waits),
         case!(cost_many_accounts),
         case!(cost_sync),
+        case!(cost_sync_former),
         case!(agy_plan_sync),
     ],
 };
@@ -2022,6 +2023,66 @@ fn cost_sync(t: &mut Ctx) {
     for f in ["remote.json", "sync.json"] {
         assert!(!a.cca.join("cost").join(f).exists(), "没有别的服务器的那一份（不带前缀的）");
     }
+}
+
+/// 以前经 Team 同步过、现在不在账号表里的账号（删掉了：cca 接入过的，sync.json 里还记着它）：这台设备照样问服务器别的设备传的、
+/// 不传自己的（以后别的设备看到的这台的那一份不再变）；App 里算进不在账号表里的账号（这台的、别的设备的）。别的设备都没有最近的了
+/// （这里是移除了 bob-mini、服务器删了它传的）：不再问，sync.json、remote.json 里都去掉
+fn cost_sync_former(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    let b = cl.device("bob-mini", Some("u-alice-0005"));
+    cl.machines(&[a, &b]);
+    let (aid, slot) = (cl.aid.as_str(), "claude:alice@example.com");
+    let (remote, sync_file) = (format!("{}remote.json", cl.lane()), format!("{}sync.json", cl.lane()));
+    let hour = last_hour();
+    let (this_hour, day_before) = (hour.to_string(), (hour - 86400).to_string());
+    let (this_hour, day_before) = (this_hour.as_str(), day_before.as_str());
+    a.cost_local("u-alice-0005", &obj! { day_before => list![2000000, 1, 10, 1, 0, 0, 0] });
+    b.cost_local("u-alice-0005", &obj! { day_before => list![3000000, 1, 50, 5, 0, 0, 0] });
+    assert_eq!(a.cost_sync(true)["state"].str(), "ok");
+    assert_eq!(b.cost_sync(true)["state"].str(), "ok");
+    let fa = a.fp().to_string();
+    let a_blob = cl.slots(aid)[fa.as_str()]["blob"].clone();
+    // alice-mbp 上删掉 alice（账号表里只剩 bob），bob-mini 接着用、传上去
+    fsx::write(a.cca.join("accounts.json"), dumps(&obj! { "bob@example.com" => "US-B" }));
+    let b_rows = obj! { day_before => list![3000000, 1, 50, 5, 0, 0, 0], this_hour => list![4000000, 2, 60, 6, 0, 0, 0] };
+    let _ = std::fs::remove_file(b.cca.join("cost").join("scan.json")); // 不然统计照 scan.json 重写 local.json
+    b.cost_local("u-alice-0005", &b_rows);
+    assert_eq!(b.cost_sync(true)["state"].str(), "ok");
+    let n = a.sent(None).len();
+    assert_eq!(a.cost_sync(true)["state"].str(), "ok");
+    let posts = a.sent(None).split_off(n);
+    assert!(posts.iter().any(|p| p["get"].list().iter().any(|x| x.str() == aid)), "照样问 alice 的：{posts:?}");
+    assert!(posts.iter().all(|p| p.get("put").is_none_or(|put| put.get(aid).is_none())), "不传自己的");
+    assert_eq!(cl.slots(aid)[fa.as_str()]["blob"], a_blob, "服务器上这台的那一份没变");
+    let ra = a.cost(&remote);
+    let seen: Vec<(&str, Value)> = ra["acc"][slot].obj().values().map(|e| (e["name"].str(), e["h"].clone())).collect();
+    assert_eq!(seen, [("bob-mini", b_rows.clone())], "取到了 bob-mini 新传的");
+    assert!(a.cost(&sync_file)["acc"].get(slot).is_some());
+    // App 里：账号表里只有 bob（没有用量）；alice 在不在账号表里的账号里，这台的 2 加上 bob-mini 的 7
+    let asked = list![list!["claude", "bob@example.com", Value::Null, false]];
+    let total = a.cost_view(&Value::from(cl.tid()), &asked, &list![])["total"].clone();
+    let r = only(&total["removed"]);
+    let devs: Vec<(&str, f64)> =
+        r["cost"]["devices"].list().iter().map(|d| (d["name"].str(), d["summary"]["weeks_usd"].f64())).collect();
+    assert_eq!(
+        (r["emails"].clone(), devs, total["weeks_usd"].f64(), total["me"]["weeks_usd"].f64()),
+        (list!["alice@example.com"], vec![("alice-mbp", 2.0), ("bob-mini", 7.0)], 9.0, 2.0),
+        "{total}"
+    );
+    // 移除 bob-mini：服务器删了它传的，别的设备都没有了：不再问，两个文件里都去掉
+    cl.machines(&[a]);
+    assert_eq!(a.cost_sync(true)["state"].str(), "ok");
+    assert!(a.cost(&remote)["acc"].get(slot).is_none(), "remote.json 里去掉了");
+    assert!(a.cost(&sync_file)["acc"].get(slot).is_none(), "sync.json 里去掉了");
+    let n = a.sent(None).len();
+    assert_eq!(a.cost_sync(true)["state"].str(), "skipped", "经这个 Team 没有要同步的了");
+    let posts = a.sent(None).split_off(n);
+    assert!(posts.iter().all(|p| p.get("get").is_none_or(|g| !g.list().iter().any(|x| x.str() == aid))), "不再问：{posts:?}");
+    let total = a.cost_view(&Value::from(cl.tid()), &asked, &list![])["total"].clone();
+    let devs: Vec<&str> = only(&total["removed"])["cost"]["devices"].list().iter().map(|d| d["name"].str()).collect();
+    assert_eq!(devs, ["alice-mbp"], "只剩这台自己的");
 }
 
 /// agy 的套餐（agy 1.5 的登录信息里没有，只有开过交互会话的设备的状态栏记得下：账号目录的 agy-plan.json）跟着折合金额的同步走：

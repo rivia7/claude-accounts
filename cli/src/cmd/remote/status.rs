@@ -573,15 +573,27 @@ struct CostMeta {
     removed: Vec<RemovedCost>,
 }
 
-/// 不在账号表里的账号（删掉了的、收起来的、不经 cca 直接登录的）在这台设备上的用量（`cost_total.removed` 的一项）：一种工具的
+/// 不在账号表里的账号（删掉了的、收起来的、不经 cca 直接登录的）的用量（`cost_total.removed` 的一项）：一种工具的
 struct RemovedCost {
     tool: String,
-    /// 一共几个账号
+    /// 一共几个账号（这台设备用过的；按账号分开的只有别的设备的那几个不算）
     accounts: usize,
-    /// 并成一份的（removed_of：Full…Brief 各一份）
-    whole: [Dict; 4],
-    /// 按账号分开的（`each`，gui_snapshot_for_phone 才有）：邮箱（记不出邮箱的那几个身份并成一份，是 None）、几个账号、四份
-    each: Vec<(Option<String>, usize, [Dict; 4])>,
+    /// 这台设备的那几份并成一份（removed_of：Full…Brief 各一份）；这台设备一个都没用过时是 None
+    whole: Option<[Dict; 4]>,
+    /// 按账号分开的（`each`，gui_snapshot_for_phone 才有）
+    each: Vec<RemovedEach>,
+}
+
+/// 不在账号表里的一个账号（记不出邮箱的那几个身份并成一个）：这台设备的那一份、别的设备的各一份
+struct RemovedEach {
+    /// 邮箱；记不出邮箱的是 None
+    email: Option<String>,
+    /// 几个账号
+    accounts: usize,
+    /// 这台设备的那一份（四档）；只有别的设备用过时是 None
+    mine: Option<[Dict; 4]>,
+    /// 别的设备的（以前经 Team 同步过的账号才有）：(设备的编号 dev_tag、名字、很久没同步了、那台设备的那一份的四档)
+    others: Vec<(String, String, bool, [Dict; 4])>,
 }
 
 /// 折合金额那几档在 CostMeta 里先算好的那几份里排第几（Off 不放）
@@ -653,12 +665,14 @@ fn orphan_of(c: &Dict, fit: CostFit) -> Option<Dict> {
     Some(d)
 }
 
-/// `cost_total.removed` 的一项读成 RemovedCost；没有按周、按天的（cost_of 是 None）、认不出的不要
+/// `cost_total.removed` 的一项读成 RemovedCost：这台设备的那一份是 `mine`（gui_snapshot_for_phone 给的；没有这一项的是以前的样子，
+/// `cost` 就是这台设备的），按账号分开的 `each[].cost` 是这台设备的、`each[].others` 是别的设备的。没有按周、按天的（cost_of 是 None）、
+/// 认不出的不要；哪一份都没有时是 None
 fn removed_cost(r: &Dict) -> Option<RemovedCost> {
     let tool = r.str("tool").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
-    let whole = removed_of(&r.dict("cost")?)?;
+    let whole = if r.has("mine") { r.dict("mine") } else { r.dict("cost") }.and_then(|c| removed_of(&c));
     let n = |d: &Dict| d.get("accounts").and_then(|v| v.as_int()).filter(|n| *n > 0).map_or(1, |n| n as usize);
-    let each = r
+    let each: Vec<RemovedEach> = r
         .list("each")
         .map(|l| l.items())
         .unwrap_or_default()
@@ -666,13 +680,32 @@ fn removed_cost(r: &Dict) -> Option<RemovedCost> {
         .filter_map(|p| {
             let p = p.as_dict()?;
             let email = p.str("email").map(|e| e.to_string()).filter(|e| !e.is_empty());
-            Some((email, n(&p), removed_of(&p.dict("cost")?)?))
+            let others: Vec<(String, String, bool, [Dict; 4])> = p
+                .list("others")
+                .map(|l| l.items())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|o| {
+                    let o = o.as_dict()?;
+                    let id = o.str("id").filter(|s| !s.is_empty())?;
+                    Some((dev_tag(&id), text(&o, "name", 48), flag(&o, "stale"), removed_of(&o.dict("cost")?)?))
+                })
+                .take(COST_DEVICES)
+                .collect();
+            let mine = p.dict("cost").and_then(|c| removed_of(&c));
+            (mine.is_some() || !others.is_empty()).then(|| RemovedEach { email, accounts: n(&p), mine, others })
         })
         .collect();
-    Some(RemovedCost { tool, accounts: n(r), whole, each })
+    if whole.is_none() && each.is_empty() {
+        return None;
+    }
+    // 这台设备用过的账号（按账号分开的里有它的那一份的；以前的样子没有 each，照 accounts）
+    let accounts =
+        if each.is_empty() { n(r) } else { each.iter().filter(|p| p.mine.is_some()).map(|p| p.accounts).sum::<usize>().max(1) };
+    Some(RemovedCost { tool, accounts, whole, each })
 }
 
-/// 不在账号表里的账号的一份写成手机要的（cost_of 的四档）：只有这台设备的，不带按设备的、同步的状态（`devices`、`sync`、`missing`）
+/// 不在账号表里的账号的一份写成手机要的（cost_of 的四档）：只有一台设备的，不带按设备的、同步的状态（`devices`、`sync`、`missing`）
 fn removed_of(c: &Dict) -> Option<[Dict; 4]> {
     let one = |fit: CostFit| {
         cost_of(c, fit).inspect(|d| {
@@ -688,25 +721,52 @@ fn removed_of(c: &Dict) -> Option<[Dict; 4]> {
 const COST_REMOVED: usize = 6;
 
 /// 不在账号表里的账号放进一个配对的那一份（`cost.removed`，3.9.8 起，docs/dev/remote.md「手机上的账号」）：
-/// `[{"tool": 工具, "n": 几个账号, "aid": 账号摘要, "cost": cost_of 那样的（没有 devices、sync、missing）}]`。有这个 Team 的盐、这种工具
-/// 认得出邮箱的不超过 COST_REMOVED 个时按账号分开：认得出邮箱的一个一项、带 `aid`（和账号的 aid 一样算：手机照它去重——别的电脑列着
-/// 这个账号、那一行的设备里有这台时，这台的这一份已经在那一行里了，不再加），记不出邮箱的并成一项；不然一种工具并成一项（不带 aid）
+/// `[{"tool": 工具, "n": 几个账号, "aid": 账号摘要, "cost": cost_of 那样的（没有 devices、sync、missing）, "others": [...]}]`。
+/// 有这个 Team 的盐、这种工具认得出邮箱的不超过 COST_REMOVED 个时按账号分开：认得出邮箱的一个一项、带 `aid`（和账号的 aid 一样算：
+/// 手机照它去重——别的电脑列着这个账号、那一行的设备里有这台时，这台的这一份已经在那一行里了，不再加），记不出邮箱的并成一项；`cost` 只是
+/// 这台电脑的那一份（这台没用过的没有：以前的手机不认没有 `cost` 的，不会多算），以前经 Team 同步过的账号另带别的设备的 `others`：
+/// `[{"k": 设备的编号, "name", "stale": true（很久没同步了才有）, "cost": 那台设备的那一份}]`（手机照账号摘要和设备去重：那台设备也配对着、
+/// 别的电脑列着这个账号而那一行里有它、几台电脑都放了它时只算一次；Brief 时不放：账号那几行也没带按设备的，去不了重）。
+/// 不然一种工具并成一项（不带 aid、只有这台电脑的）
 fn removed_doc(list: &[RemovedCost], salt: Option<&str>, fit: CostFit) -> List {
     let out = List::new();
     let i = level(fit);
     for r in list {
-        let known = r.each.iter().filter(|(e, _, _)| e.is_some()).count();
+        let known = r.each.iter().filter(|p| p.email.is_some()).count();
         match salt {
             Some(salt) if !r.each.is_empty() && known <= COST_REMOVED => {
-                for (email, n, cost) in &r.each {
-                    let e = dict! { "tool" => r.tool.as_str(), "n" => *n, "cost" => cost[i].clone() };
-                    if let Some(aid) = email.as_deref().and_then(|x| presence_aid(salt, &r.tool, x).ok()) {
-                        e.set("aid", aid);
+                for p in &r.each {
+                    let e = dict! { "tool" => r.tool.as_str(), "n" => p.accounts };
+                    if let Some(c) = &p.mine {
+                        e.set("cost", c[i].clone());
                     }
-                    out.push(e);
+                    if let Some(aid) = p.email.as_deref().and_then(|x| presence_aid(salt, &r.tool, x).ok()) {
+                        e.set("aid", aid);
+                        if !matches!(fit, CostFit::Brief | CostFit::Off) && !p.others.is_empty() {
+                            let others: Vec<V> = p
+                                .others
+                                .iter()
+                                .map(|(k, name, stale, c)| {
+                                    let o = dict! { "k" => k.as_str(), "name" => name.as_str(), "cost" => c[i].clone() };
+                                    if *stale {
+                                        o.set("stale", true);
+                                    }
+                                    V::Dict(o)
+                                })
+                                .collect();
+                            e.set("others", others);
+                        }
+                    }
+                    if e.has("cost") || e.has("others") {
+                        out.push(e);
+                    }
                 }
             }
-            _ => out.push(dict! { "tool" => r.tool.as_str(), "n" => r.accounts, "cost" => r.whole[i].clone() }),
+            _ => {
+                if let Some(w) = &r.whole {
+                    out.push(dict! { "tool" => r.tool.as_str(), "n" => r.accounts, "cost" => w[i].clone() });
+                }
+            }
         }
     }
     out
@@ -2734,11 +2794,11 @@ mod tests {
         // 太长：和账号的一样不带每一项的 token、按模型的
         let brief = removed(&meta, Some(&salt), Fit { weeks: true, cost: CostFit::Brief, n: 1, sessions: SessFit::Off });
         assert!(brief.len() == 2 && brief.iter().all(|r| r.dict("cost").unwrap().get("models").is_none()));
-        // 认得出邮箱的太多、cca 没给按账号分开的（_gui state 的那一份）：并成一项
+        // 认得出邮箱的太多、cca 没给按账号分开的（_gui state 的那一份）：并成一项（几个账号：有按账号分开的时数这台用过的那几个）
         let many: Vec<V> = (0..=COST_REMOVED).map(|i| part(V::from(format!("u{i}@example.com")), 1)).collect();
-        for meta in [meta_with(entry(Some(many))), meta_with(entry(None))] {
+        for (meta, n) in [(meta_with(entry(Some(many))), COST_REMOVED as i64 + 1), (meta_with(entry(None)), 3)] {
             let one = removed(&meta, Some(&salt), full(1));
-            assert_eq!((one.len(), one[0].at("n").as_int(), one[0].get("aid").is_none()), (1, Some(3), true));
+            assert_eq!((one.len(), one[0].at("n").as_int(), one[0].get("aid").is_none()), (1, Some(n), true));
         }
         // 折合金额不带时没有；没有用量（cost_of 是 None）的不要
         let off = doc_for(
@@ -2754,6 +2814,66 @@ mod tests {
         assert!(empty.removed.is_empty());
         let d = doc_for(&P, &refs, &Ctx { cost: Some(&empty), ..cx(Some(&salt)) }, full(1));
         assert!(d.dict("cost").unwrap().get("removed").is_none());
+    }
+
+    /// 以前经 Team 同步过的不在账号表里的账号（gui_snapshot_for_phone 的 mine、each[].others）：cost 只放这台电脑的那一份，别的设备的
+    /// 放进 others（设备的编号照 dev_tag 算、很久没同步的标着）；只有别的设备用过的那个账号没有 cost（以前的手机不认它，不会多算）；
+    /// Brief 时不放 others；没有盐、并成一项时只有这台电脑的（mine），几个账号只算这台用过的
+    #[test]
+    fn removed_others_for_the_phone() {
+        let salt = "ab".repeat(16);
+        let other = |id: &str, name: &str, stale: bool| {
+            V::Dict(dict! { "id" => id, "name" => name, "stale" => stale, "cost" => cost_fx(13, 1) })
+        };
+        let part = |email: &str, mine: bool, others: Vec<V>| {
+            V::Dict(dict! {
+                "email" => email, "accounts" => 1, "cost" => if mine { V::Dict(cost_fx(13, 1)) } else { V::None }, "others" => others,
+            })
+        };
+        let entry = V::Dict(dict! {
+            "tool" => "claude", "emails" => vec![V::from("a@example.com"), V::from("b@example.com")], "accounts" => 2,
+            "cost" => cost_fx(13, 1), "mine" => cost_fx(13, 1),
+            "each" => vec![
+                part("a@example.com", true, vec![other("dev-1", "studio", false), other("dev-2", "old-air", true)]),
+                part("b@example.com", false, vec![other("dev-1", "studio", false)]),
+            ],
+        });
+        let meta = cost_meta(&dict! { "cost_total" => dict! { "prices_date" => "2026-11-01", "removed" => vec![entry] } }).unwrap();
+        let accts = accts_of(&[acct(w(10.0, None), V::None)]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let removed = |salt: Option<&str>, fit: Fit| -> Vec<Dict> {
+            let d = doc_for(&P, &refs, &Ctx { cost: Some(&meta), ..cx(salt) }, fit);
+            d.dict("cost").unwrap().list("removed").unwrap().items().into_iter().map(|x| x.as_dict().unwrap()).collect()
+        };
+        let per = removed(Some(&salt), full(1));
+        assert_eq!(per.len(), 2);
+        assert!(per[0].get("cost").is_some() && per[1].get("cost").is_none(), "只有别的设备用过的那个没有 cost");
+        assert!(per.iter().all(|p| p.str("aid").is_some()));
+        let others = |p: &Dict| -> Vec<(String, String, bool)> {
+            p.list("others")
+                .map(|l| l.items())
+                .unwrap_or_default()
+                .iter()
+                .map(|o| {
+                    let o = o.as_dict().unwrap();
+                    assert!(o.dict("cost").unwrap().get("devices").is_none(), "一台设备的那一份不带按设备的");
+                    (o.str("k").unwrap().to_string(), o.str("name").unwrap().to_string(), o.get("stale").is_some())
+                })
+                .collect()
+        };
+        assert_eq!(
+            others(&per[0]),
+            [(dev_tag("dev-1"), "studio".to_string(), false), (dev_tag("dev-2"), "old-air".to_string(), true)]
+        );
+        assert_eq!(others(&per[1]), [(dev_tag("dev-1"), "studio".to_string(), false)]);
+        assert!(!compact(&V::Dict(per[0].clone())).contains("dev-1"), "设备的 id 不放，只放编号");
+        // 太长（Brief）：账号那几行没带按设备的，去不了重：不放别的设备的；只剩别的设备的那一个账号整个不放
+        let brief = removed(Some(&salt), Fit { weeks: true, cost: CostFit::Brief, n: 1, sessions: SessFit::Off });
+        assert!(brief.len() == 1 && brief[0].get("others").is_none() && brief[0].get("cost").is_some());
+        // 没有盐：并成一项，只有这台电脑的（mine），几个账号只算这台用过的
+        let whole = removed(None, full(1));
+        assert_eq!((whole.len(), whole[0].at("n").as_int(), whole[0].get("aid").is_none()), (1, Some(1), true));
+        assert!(whole[0].get("others").is_none());
     }
 
     /// 手机的「会话用量」每种工具各算各的（照给的先后，最后一条回复新的在前）：用得多的工具不把别的挤掉
