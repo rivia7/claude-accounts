@@ -314,7 +314,7 @@ private fun PaneHeader(
             )
         }
         if (t.canEnd && ui.isOpen && !ui.ending) {
-            IconButton(onClick = onEnd, modifier = Modifier.semantics { contentDescription = "结束会话" }) { GlyphIcon(Glyph.Stop, tint = Color.White) }
+            IconButton(onClick = onEnd, modifier = Modifier.semantics { endHint(onEnd) }) { GlyphIcon(Glyph.Stop, tint = Color.White) }
         }
         TerminalMenu(model, t, ui, view, fullShown = state.terminalFullScreenShown, onSelect = onSelect)
         if (exitFullScreen) {

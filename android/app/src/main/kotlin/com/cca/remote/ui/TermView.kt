@@ -15,11 +15,15 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.ActionMode
 import android.view.HapticFeedbackConstants
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -115,7 +119,7 @@ class TermView(
     var composing by mutableStateOf("")
         private set
 
-    /** 长按：「选择文字」 */
+    /** 长按弹出的那一小条里的「选择文字」（屏幕上的字放进一个能选的框里） */
     var onSelect: (() -> Unit)? = null
 
     /** 要接键盘（点了终端、刚打开）；点了「收起键盘」就不要了。按键条照它和键盘在不在出来 */
@@ -382,7 +386,7 @@ class TermView(
         if (drag == Drag.None) {
             drag = Drag.Pressed
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            onSelect?.invoke()
+            pressBar(downX, downY)
         }
     }
 
@@ -391,7 +395,8 @@ class TermView(
 
     /**
      * 一个手指上下拖是滚动（像 iPhone：会话开了鼠标上报的是滚轮，备用屏上的是方向键，别的是回滚；只看的、没接着的总是回滚），松手时
-     * 带着速度再滑一段；比屏幕宽时左右拖是平移。两个手指是缩放、平移。点一下：点在网址上打开它，别处接键盘。长按：选择文字
+     * 带着速度再滑一段；比屏幕宽时左右拖是平移。两个手指是缩放、平移。点一下：点在网址上打开它，别处接键盘。长按：在按的地方弹出一小条
+     * （粘贴、选择文字）
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(ev: MotionEvent): Boolean {
@@ -400,6 +405,7 @@ class TermView(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 stopGlide()
+                bar?.finish()
                 drag = Drag.None
                 downX = ev.x
                 downY = ev.y
@@ -580,6 +586,63 @@ class TermView(
         tell("t")
     }
 
+    // ---- 长按的那一小条、粘贴
+
+    /** 长按弹出的那一小条（系统的浮动工具条） */
+    private var bar: ActionMode? = null
+
+    /**
+     * 长按：在按的地方弹出一小条（系统的浮动工具条，和输入框里长按一样；iPhone 上是 SwiftTerm 长按弹的那一条）：粘贴（能粘贴时）、
+     * 选择文字。再按终端、盖上一整页、终端没了就收起来
+     */
+    private fun pressBar(x: Float, y: Float) {
+        bar?.finish()
+        bar = startActionMode(
+            object : ActionMode.Callback2() {
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    if (canPaste) menu.add(Menu.NONE, PASTE, 0, "粘贴")
+                    if (onSelect != null) menu.add(Menu.NONE, SELECT, 1, "选择文字")
+                    return menu.size() > 0
+                }
+
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                    mode.finish()
+                    when (item.itemId) {
+                        PASTE -> paste()
+                        SELECT -> onSelect?.invoke()
+                    }
+                    return true
+                }
+
+                override fun onDestroyActionMode(mode: ActionMode) {
+                    if (bar === mode) bar = null
+                }
+
+                override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                    outRect.set(x.toInt(), y.toInt(), x.toInt() + 1, y.toInt() + 1)
+                }
+            },
+            ActionMode.TYPE_FLOATING,
+        )
+    }
+
+    /** 能粘贴：能打字（不是只看的、接着、没盖着一整页）、剪贴板里有字（只看说明不读内容：Android 12 起读了系统会提示「已粘贴」） */
+    val canPaste: Boolean
+        get() = !session.readOnly && session.isOpen && !covered && pageReady && clipboardHasText(context)
+
+    /**
+     * 粘贴剪贴板里的字（长按的那一小条、终端的菜单、实体键盘的 Ctrl+Alt+V）：交给页面（xterm.js 的 paste：换行换成回车，程序开了括号粘贴
+     * 模式时前后包上，和 iPhone 的 SwiftTerm 一样）。贴了回 true
+     */
+    fun paste(): Boolean {
+        if (session.readOnly || !session.isOpen || covered || !pageReady) return false
+        val text = clipboardText(context) ?: return false
+        tell("p" + text)
+        return true
+    }
+
     // ---- 键盘
 
     private val imm: InputMethodManager? get() = context.getSystemService(InputMethodManager::class.java)
@@ -609,6 +672,7 @@ class TermView(
             if (field == on) return
             field = on
             if (on) {
+                bar?.finish()
                 held = wantsKeyboard && hasFocus()
                 if (held) imm?.hideSoftInputFromWindow(windowToken, 0)
             } else if (held) {
@@ -705,6 +769,12 @@ class TermView(
         val withCtrl = event.isCtrlPressed
         val shift = event.isShiftPressed
         val meta = event.isMetaPressed
+        // Ctrl+Alt+V 粘贴（iPad 的 ⌘V：⌘ 在这边是 Ctrl+Alt，KeyCommand；Termux 也这样），Ctrl+V 照常发给程序（Claude Code 拿它贴图片）
+        if (code == KeyEvent.KEYCODE_V && withCtrl && withAlt && !shift && !meta) {
+            // 按住不放的不连着贴
+            if (event.repeatCount == 0) paste()
+            return true
+        }
         if (c and KeyCharacterMap.COMBINING_ACCENT != 0) {
             // 死键：先记着，和下一个字合成
             val before = dead.press(c and KeyCharacterMap.COMBINING_ACCENT_MASK)
@@ -787,6 +857,7 @@ class TermView(
     fun dispose() {
         main.removeCallbacksAndMessages(null)
         stopGlide()
+        bar?.finish()
         if (session.sink === sinkFn) session.sink = null
         if (session.sizeSink === sizeFn) session.sizeSink = null
         if (session.surface === this) session.surface = null
@@ -797,6 +868,10 @@ class TermView(
 
     companion object {
         private const val TAG = "cca-term"
+
+        /** 长按的那一小条里的两项 */
+        private const val PASTE = 1
+        private const val SELECT = 2
         private const val HOST = "appassets.androidplatform.net"
         private const val ORIGIN = "https://" + HOST
         private val ESC = Char(0x1b).toString()
@@ -868,6 +943,18 @@ class TermView(
 internal fun copyText(c: Context, text: String) {
     c.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("cca", text))
 }
+
+/** 剪贴板里的文字，原样（Android 10 起只有在前台的 App 读得到；12 起系统会提示「cca 已粘贴剪贴板里的内容」）；没有、是空的是 null */
+internal fun clipboardText(c: Context): String? {
+    val cm = c.getSystemService(ClipboardManager::class.java) ?: return null
+    val clip = cm.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0).coerceToText(c)?.toString()?.takeIf { it.isNotEmpty() }
+}
+
+/** 剪贴板里有没有字：只看说明（MIME 类型），不读内容，系统不提示 */
+internal fun clipboardHasText(c: Context): Boolean =
+    c.getSystemService(ClipboardManager::class.java)?.primaryClipDescription?.hasMimeType("text/*") == true
 
 /**
  * 输入法接的那一头（照 Termux 的做法）：编辑框里只放正在拼的字，一提交就整段发出去、清空——输入法要删字时编辑框是空的，

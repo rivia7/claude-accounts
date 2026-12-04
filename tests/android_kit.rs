@@ -22,7 +22,8 @@
 //! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话；小组件（写给它的那一份
 //!   另开一份读得出来，桌面上放一个、点账号那一行打开那一页）；接入会话（照手机排、敲字、按键条和「快捷键」菜单的传统写法和 kitty 键盘协议、
 //!   实体键盘的键、鼠标上报时的滚轮，返回就断开）；直推（后台、待机时弹通知，点它回到会话，两条路来的只弹一次，App 更新以后接着收）；
-//!   关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停，小组件说没配对）。只在 bash android/box.sh e2e 里跑（开着模拟器、
+//!   切到后台再回来（离开一会儿接着、过了 30 秒断开回来再接，换语言重建这一页时接着，被系统关掉以后接回正看着的、先点了链接的照点的，
+//!   接回以后粘贴）；关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停，小组件说没配对）。只在 bash android/box.sh e2e 里跑（开着模拟器、
 //!   CCA_ANDROID_APK 指着 APK），没有时跳过
 
 use kit::case;
@@ -851,18 +852,27 @@ impl AppSays {
         AppSays { token, read: 0, seen: Vec::new(), unread: Vec::new() }
     }
 
-    /// 像别的 App（系统相机、浏览器）那样打开配对链接：不指名，系统照清单里的 intent-filter 交给谁就是谁。说配对那一页在哪一步
+    /// 像别的 App（系统相机、浏览器）那样打开配对链接（先停掉 App）。说配对那一页在哪一步
     fn view(link: &str) -> AppSays {
-        static RUNS: AtomicUsize = AtomicUsize::new(0);
-        let token = format!("view-{}-{}", std::process::id(), RUNS.fetch_add(1, Ordering::SeqCst));
         adb(&["shell", "am", "force-stop", PKG]);
-        let line = format!(
-            "am start -W -a android.intent.action.VIEW -d {} --es run {} --ez phase true",
-            sh_quote(link),
-            sh_quote(&token)
-        );
+        AppSays::link(link, false, &["--ez", "phase", "true"])
+    }
+
+    /// 不停掉 App，打开链接（VIEW）。named：像小组件那样指名交给 MainActivity（GlanceViews 的 actionStartActivity：总览、账号页的
+    /// 链接只这样进得来）；不指名时像别的 App（系统相机、浏览器）那样，系统照清单里的 intent-filter（对外只接配对的链接）交给谁就是谁
+    fn link(link: &str, named: bool, extras: &[&str]) -> AppSays {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let token = format!("link-{}-{}", std::process::id(), RUNS.fetch_add(1, Ordering::SeqCst));
+        let main = format!("{PKG}/.MainActivity");
+        let mut args = vec!["--es", "run", token.as_str()];
+        if named {
+            args.extend(["-n", main.as_str()]);
+        }
+        args.extend(extras);
+        let extras: Vec<String> = args.iter().map(|a| sh_quote(a)).collect();
+        let line = format!("am start -W -a android.intent.action.VIEW -d {} {}", sh_quote(link), extras.join(" "));
         let (ok, out) = adb(&["shell", &line]);
-        assert!(ok && out.contains(&format!("{PKG}/.MainActivity")), "配对链接没交给 App：{out}");
+        assert!(ok && out.contains(&format!("{PKG}/.MainActivity")), "链接没交给 App：{out}");
         AppSays { token, read: 0, seen: Vec::new(), unread: Vec::new() }
     }
 
@@ -1047,6 +1057,8 @@ fn in_the_emulator(t: &mut Ctx) {
     h.expect("<still-here>");
     let sid = listed.rsplit(' ').next().and_then(|s| s.strip_suffix(":on")).expect("列出的会话").to_string();
     direct_push(t, &mut h, &a, &apk, &sid, shots.as_deref());
+    // 直推开着前台服务（进程在后台一直活着，和用户的手机上一样）以后再切到后台再回来
+    back_from_the_background(&mut h, &fx, &a, &sid, shots.as_deref());
     // 关掉再开：配对表、封好的密钥都读得回来，服务器还认这台手机
     let mut app = AppSays::open(&["--ez", "list", "true"]);
     assert_eq!(app.wait(&format!("list {pid} "), 60), listed);
@@ -1066,6 +1078,139 @@ fn in_the_emulator(t: &mut Ctx) {
     if let Some(dir) = &shots {
         screenshot(dir, "e2e-widget-unpaired");
     }
+}
+
+/// 切到后台再回来（照 iPhone 的 back_from_the_background；docs/dev/android.md「终端」）。接着 box 上的会话时：
+/// 1. 回到桌面 10 秒：还没到断开的时候（AppModel.PARK_AFTER_MS，30 秒），宿主一直数着这台手机；回来时连接还接着，没断过、不重新接
+/// 2. 回到桌面 40 秒：过了 30 秒断开了（推送的前台服务让进程一直活着，不断开的话看不见的终端一直收着输出），宿主不再数着它；
+///    回来马上照这块屏幕重新接上（截一张 e2e-back：画面是宿主重放的，没叠在原来的上面）
+/// 3. 换了 App 的语言（系统重建这一页、进程还在：别的配置变了也这样）：终端一直接着（宿主照旧数着这台手机），新的一页照宿主重放的画，
+///    敲的字照样到；系统记下的正看着的终端（下一条用的那个）这时不另接一份
+/// 4. 在后台被系统关掉（进程没了，「最近任务」里还在）以后再打开：照记着的（onSaveInstanceState）接回正看着的那个终端；接回以后
+///    敲的字、粘贴的（像长按的那一小条里点了「粘贴」：剪贴板里的一整行经页面的 paste，换行换成回车）都到了 box 上的会话
+/// 5. 接回的那个正看着时又被系统关掉，再打开时先点了小组件的链接：照用户点的（总览），不接回
+/// 每次回来以后敲的字 box 上的会话都收到了
+fn back_from_the_background(h: &mut Term, fx: &relay::Base, a: &Device, sid: &str, shots: Option<&Path>) {
+    let home = || assert!(adb(&["shell", "input", "keyevent", "KEYCODE_HOME"]).0, "回不到桌面");
+    // 不带参数打开，像从「最近任务」里点回来：TestDriver 照旧跟着（--ez states true）
+    let back = || {
+        let (ok, out) = adb(&["shell", &format!("am start -W -n {PKG}/.MainActivity")]);
+        assert!(ok && !out.contains("Error"), "回不到 App：{out}");
+    };
+    // 推送的前台服务开着（direct_push 开的，App 更新以后自己接着开）：进程在后台一直活着，不会被系统冻住
+    wait_for("直推的前台服务开着", secs(30), service_running);
+    let mut app = AppSays::again(&["--ez", "attach", "true", "--ez", "states", "true"]);
+    assert_eq!(app.wait("session ", 90), format!("session {sid}"));
+    app.wait("state open", 90);
+    wait_for("接上以后宿主数着这台手机", secs(30), || viewers(fx, a, sid) == 1);
+    for (away, word) in [(10, "back-10"), (40, "back-40")] {
+        app.pull();
+        let from = app.seen.len();
+        home();
+        if away == 10 {
+            std::thread::sleep(secs(8));
+            assert_eq!(viewers(fx, a, sid), 1, "回到桌面 8 秒就断开了");
+            std::thread::sleep(secs(2));
+        } else {
+            std::thread::sleep(secs(20));
+            assert_eq!(viewers(fx, a, sid), 1, "回到桌面 20 秒就断开了");
+            wait_for("在后台待了 30 秒断开", secs(25), || viewers(fx, a, sid) == 0);
+        }
+        back();
+        if away == 10 {
+            std::thread::sleep(secs(3));
+            app.pull();
+            let moved: Vec<&String> = app.seen[from..]
+                .iter()
+                .filter(|l| l.starts_with("link drop") || (l.starts_with("state ") && *l != "state open"))
+                .collect();
+            assert!(moved.is_empty(), "离开 {away} 秒回来断过、重新接了：{moved:?}");
+        }
+        wait_for("回来以后宿主又数着这台手机", secs(30), || viewers(fx, a, sid) == 1);
+        let mark = h.mark();
+        let say = format!("say {word}");
+        app = AppSays::again(&["--ez", "attach", "true", "--ez", "states", "true", "--es", "type", &say]);
+        app.wait("typed", 60);
+        h.expect_since(&format!("<{word}>"), mark);
+        if let (40, Some(dir)) = (away, shots) {
+            screenshot(dir, "e2e-back");
+        }
+    }
+    // 换语言：系统重建这一页（事件日志里 MainActivity 又 onCreate 了一次），换回来再重建一次。换成和系统不一样的（模拟器的系统是
+    // en-US，一样的话配置没变，不重建）
+    let created = || {
+        let out = adb(&["shell", "logcat -b events -d | grep -c 'wm_on_create_called.*com.cca.remote.MainActivity'"]).1;
+        out.trim().parse::<usize>().unwrap_or(0)
+    };
+    // 先清掉事件日志，免得等的时候旧的几行转出去（清不掉也不要紧：按前后的差算）
+    adb(&["shell", "logcat", "-b", "events", "-c"]);
+    for (n, locales) in [(1, Some("fr-FR")), (2, None)] {
+        let before = created();
+        let mut args = vec!["shell", "cmd", "locale", "set-app-locales", PKG];
+        args.extend(locales.map(|l| ["--locales", l]).iter().flatten());
+        let (ok, out) = adb(&args);
+        assert!(ok, "换不了 App 的语言：{out}");
+        wait_for("换了语言以后这一页重建了", secs(30), || created() > before);
+        std::thread::sleep(secs(2));
+        assert_eq!(viewers(fx, a, sid), 1, "重建这一页时断开了");
+        let mark = h.mark();
+        let say = format!("say recreated-{n}");
+        let mut app = AppSays::again(&["--ez", "attach", "true", "--es", "type", &say]);
+        app.wait("typed", 60);
+        h.expect_since(&format!("<recreated-{n}>"), mark);
+        assert_eq!(viewers(fx, a, sid), 1, "重建以后另接了一份");
+    }
+    home();
+    std::thread::sleep(secs(3));
+    kill_app();
+    let mark = h.mark();
+    let mut app = AppSays::again(&[
+        "--ez",
+        "restore",
+        "true",
+        "--es",
+        "type",
+        "say restored-on-android",
+        "--es",
+        "paste",
+        "say pasted-on-android",
+    ]);
+    assert_eq!(app.wait("restored ", 90), format!("restored {sid}"));
+    app.wait("state open", 90);
+    app.wait("typed", 30);
+    h.expect_since("<restored-on-android>", mark);
+    app.wait("pasted", 30);
+    h.expect_since("<pasted-on-android>", mark);
+    // 又被系统关掉，回来时先点的是小组件（指名交给 MainActivity 的总览链接）：照点的打开总览，不接回记着的终端
+    home();
+    std::thread::sleep(secs(3));
+    kill_app();
+    assert_eq!(
+        AppSays::link("cca-remote://overview?t=claude", true, &["--ez", "opened", "true"]).wait("opened ", 90),
+        "opened none"
+    );
+}
+
+/// box 上这个会话现在有几处接入（宿主数的：cca remote list --json 的 viewers）；没有这个会话是 -1
+fn viewers(fx: &relay::Base, a: &Device, sid: &str) -> i64 {
+    let r = fx.cca(a, &["remote", "list", "--json"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    relay::parsed(&r.out)["sessions"].list().iter().find(|s| s["id"].str() == sid).map_or(-1, |s| s["viewers"].i64())
+}
+
+/// 像系统在内存紧张时那样关掉 App：进程没了，「最近任务」里还在（系统替它留着这一页的状态）。am kill 关不掉有前台服务的进程：
+/// 调试版用 run-as 以 App 自己的身份发 SIGKILL（SELinux 的 runas_app 对 untrusted_app_all 有 sigkill）。推送的前台服务系统过一会儿
+/// 再开（START_STICKY）
+fn kill_app() {
+    let pids = adb(&["shell", "pidof", PKG]).1;
+    assert!(!pids.trim().is_empty(), "App 没在运行");
+    for pid in pids.split_whitespace() {
+        let (ok, out) = adb(&["shell", "run-as", PKG, "kill", "-9", pid]);
+        assert!(ok, "关不掉 App 的进程 {pid}：{out}");
+    }
+    wait_for("App 的进程没了", secs(30), || {
+        adb(&["shell", "pidof", PKG]).1.split_whitespace().all(|p| !pids.split_whitespace().any(|q| q == p))
+    });
 }
 
 /// 桌面（Launcher3）问要不要加小组件时「添加」那个按钮上的字（几个版本不一样）

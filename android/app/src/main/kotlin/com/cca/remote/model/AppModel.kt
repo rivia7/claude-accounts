@@ -323,6 +323,12 @@ class AppModel(
     /** 到了后台以后过一会儿断开开着的终端（setForeground） */
     private var parkJob: Job? = null
 
+    /** 用户自己要打开的（点了通知、小组件、配对的链接：reopen、open、openAccount、openOverview）有几次：restore 只在这以前接回 */
+    private var asked = 0
+
+    /** 接回过了：restore 只在打开以后头一次 */
+    private var restoreTried = false
+
     /** 同一台手机进同一个启动器的上一次（配对编号 → System.nanoTime）：两次要隔 3 秒（joinGap） */
     private val launcherJoined = HashMap<String, Long>()
 
@@ -550,6 +556,7 @@ class AppModel(
 
     /** 经链接打开 App（系统相机扫了二维码、在别处点了链接、点了小组件）：小组件的（GlanceLink）打开账号的那一页、总览；配对的先问一句再配，正在配对时不打断 */
     fun open(link: String) {
+        asked++
         when (val t = GlanceLink.parse(link)) {
             is GlanceLink.Target.Account -> return openAccount(t.pid, t.account)
             is GlanceLink.Target.Overview -> return openOverview(t.tool)
@@ -667,6 +674,15 @@ class AppModel(
      * 正在查），接上（会话还在、那台电脑在线时）
      */
     fun reopen(pid: String, sid: String, readOnly: Boolean) {
+        asked++
+        bring(pid, sid, readOnly)
+    }
+
+    /**
+     * 回到一个会话的终端（reopen、restore）：正开着它（还没断的）就是它；不然等列表查到它，接上（会话还在、那台电脑在线时）。
+     * restoring：每一步先看用户这期间自己打开了别的没有（untouched），打开了就不接了
+     */
+    private fun bring(pid: String, sid: String, readOnly: Boolean, restoring: Boolean = false) {
         val t = state.value.openTerminal(sid, pid)
         if (t != null && !t.isClosed) {
             show(t)
@@ -675,7 +691,7 @@ class AppModel(
         val b = backend
         scope.launch {
             for (i in 0 until 5) {
-                if (b !== backend) return@launch
+                if (b !== backend || restoring && !untouched()) return@launch
                 val s = state.value
                 val p = s.peers.firstOrNull { it.pid == pid }
                 val r = s.listings[pid]?.sessions?.firstOrNull { it.sid == sid }
@@ -688,6 +704,36 @@ class AppModel(
             }
         }
     }
+
+    // ---- 被系统关掉以后
+
+    /**
+     * 正看着的终端（配对的编号、会话、只看）：MainActivity 记进系统替它留着的状态（onSaveInstanceState，iPhone 的 @SceneStorage）。App 在后台
+     * 被系统关掉（内存紧张时；用户自己从「最近任务」里划掉、强行停止的，系统不留这一份）、下次打开时照它接上、显示出来（restore），像没关过一样。
+     * 没在看终端、演示模式里是空的
+     */
+    val viewedTerminalMark: String
+        get() {
+            val s = state.value
+            val t = s.terminal
+            if (s.demo || !s.viewingTerminal || t == null || t.isClosed) return ""
+            return listOf(t.peer.pid, t.session.sid, if (t.readOnly) "1" else "0").joinToString(" ")
+        }
+
+    /**
+     * 打开以后头一次到前台（MainActivity.onResume）：上次被系统关掉以前正看着的那个终端（viewedTerminalMark）照样接上、显示出来（和点了通知
+     * 一样等列表：bring；会话已经不在了就算了）。用户先自己打开了别的（点了通知、小组件、会话）就不接，等列表的那几秒里点了的也照用户点的
+     */
+    fun restore(mark: String) {
+        if (restoreTried) return
+        restoreTried = true
+        val f = mark.split(' ')
+        if (state.value.demo || f.size != 3 || !untouched()) return
+        bring(f[0], f[1], f[2] == "1", restoring = true)
+    }
+
+    /** 打开以后用户还没自己打开什么：没点过通知、小组件、链接（asked），也没开着终端 */
+    private fun untouched(): Boolean = asked == 0 && state.value.terminals.isEmpty()
 
     /**
      * 显示新接的一个终端（attach、launch）：手机上换掉显示着的那个；平板分栏时放进「远程会话」右边，没满接在后面，满了换掉正在用的那一格
@@ -1128,6 +1174,7 @@ class AppModel(
      * 换到它的工具，筛着的套餐、Team 不是它的就不筛了（还没查到它的照上次的选择）
      */
     fun openAccount(pid: String, id: String) {
+        asked++
         leaveTerminal()
         setTab(AppTab.Overview)
         val ref = AccountRef(pid, id)
@@ -1143,6 +1190,7 @@ class AppModel(
 
     /** 打开总览（点了小组件上账号以外的地方，iPhone 的 openOverview）：从显示着的终端退回来（断开它），换到小组件的那个工具 */
     fun openOverview(tool: String?) {
+        asked++
         leaveTerminal()
         setTab(AppTab.Overview)
         popToRoot(AppTab.Overview)

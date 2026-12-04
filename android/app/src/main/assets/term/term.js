@@ -18,11 +18,11 @@
 
   var fs = /[?&]fs=(\d+)/.exec(location.search);
 
-  // 和 iPhone 的 SwiftTerm 一样：Terminal.app 的 16 色、黑底、浅灰的字，回滚 4000 行，光标不闪
+  // 和 iPhone 的 SwiftTerm 一样：Terminal.app 的 16 色、黑底、浅灰的字，回滚 500 行（SwiftTerm 的默认，Mac App 也是），光标不闪
   var term = new Terminal({
     fontFamily: 'monospace',
     fontSize: fs ? Number(fs[1]) : 12,
-    scrollback: 4000,
+    scrollback: 500,
     cursorBlink: false,
     // 页面从不拿焦点：光标照常画实心的块，不画成没聚焦时的空心框
     cursorInactiveStyle: 'block',

@@ -24,8 +24,8 @@ struct CcaApp: App {
         let model = AppModel(demo: args.contains("-demo"))
         if args.contains("-screen") || args.contains(where: { $0.hasPrefix("-test-") }) {
             model.guide.automatic = false
-            // 截图、界面测试时不照上次的接（-test-restore 测的就是它）
-            model.restorable = args.contains("-test-restore")
+            // 截图、界面测试时不照上次的接（-test-restore 测的就是它，-test-open 测先点了链接的不接）
+            model.restorable = args.contains("-test-restore") || args.contains("-test-open")
         }
         _model = State(initialValue: model)
         Notifier.start(model)

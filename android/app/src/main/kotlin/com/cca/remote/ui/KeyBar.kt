@@ -226,19 +226,24 @@ private val SHORTCUTS = BarKey("快捷键", null, Glyph.Command, null, quiet = t
 fun ShortcutMenu(open: Boolean, tool: String, onDismiss: () -> Unit, onPick: (TermKey) -> Unit) {
     BackHandler(open) { onDismiss() }
     DropdownMenu(open, onDismissRequest = onDismiss, properties = PopupProperties(focusable = false)) {
-        ShortcutItems(tool, onPick)
+        ShortcutItems(tool, onPick = onPick)
     }
 }
 
-/** 快捷键菜单里的那几项（DropdownMenu 里面）：标题、各组（有标题的写标题）、一项一行 */
+/**
+ * 快捷键菜单里的那几项（DropdownMenu 里面）：标题（titled：按键条上的那一份有，终端菜单里的「快捷键」是子菜单、没有，和 iPhone 一样）、
+ * 各组（有标题的写标题）、一项一行
+ */
 @Composable
-fun ShortcutItems(tool: String, onPick: (TermKey) -> Unit) {
-    Text(
-        Texts.cliProduct(tool)?.let { it + " 的快捷键" } ?: "快捷键",
-        style = Type.footnote,
-        color = palette.secondary,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+fun ShortcutItems(tool: String, titled: Boolean = true, onPick: (TermKey) -> Unit) {
+    if (titled) {
+        Text(
+            Texts.cliProduct(tool)?.let { it + " 的快捷键" } ?: "快捷键",
+            style = Type.footnote,
+            color = palette.secondary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
     Shortcuts.groups(tool).forEachIndexed { i, g ->
         if (i > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
         g.title?.let { Text(it, style = Type.caption, color = palette.secondary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)) }

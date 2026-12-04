@@ -1,7 +1,6 @@
 package com.cca.remote.ui
 
 import android.Manifest
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -165,7 +164,7 @@ private fun Choose(model: AppModel) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
-                    val text = clipboardText(ctx)
+                    val text = Texts.nonEmpty(clipboardText(ctx))
                     if (text == null) model.showToast("剪贴板里没有文字", Toast.Style.Warning) else model.scanned(text)
                 },
                 shape = CircleShape,
@@ -193,14 +192,6 @@ private fun Choose(model: AppModel) {
 }
 
 private fun cameraAllowed(ctx: Context) = ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-
-/** 剪贴板里的文字（Android 10 起只有在前台的 App 读得到；12 起系统会提示「cca 已粘贴剪贴板里的内容」）；没有是 null */
-private fun clipboardText(ctx: Context): String? {
-    val cm = ctx.getSystemService(ClipboardManager::class.java) ?: return null
-    val clip = cm.primaryClip ?: return null
-    if (clip.itemCount == 0) return null
-    return Texts.nonEmpty(clip.getItemAt(0).coerceToText(ctx)?.toString())
-}
 
 /** 页面中间的那一块（确认、正在配、配好了、没配成） */
 @Composable

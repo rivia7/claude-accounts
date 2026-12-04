@@ -53,6 +53,9 @@ class MainActivity : ComponentActivity() {
     /** 吞掉了按下去的这个键（快捷键）：它按住连发的、抬起来的那一下也吞掉，不交给终端、系统 */
     private var swallowed: Int? = null
 
+    /** 上次在后台被系统关掉以前正看着的终端（AppModel.viewedTerminalMark）：到前台时（onResume）交给 AppModel.restore，之后是 null */
+    private var restoring: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 内容画到状态栏、导航栏底下（Android 15 起不由 App 选），各页自己让开
@@ -62,6 +65,9 @@ class MainActivity : ComponentActivity() {
         // 系统重建的（换了语言这些；转屏、改窗口大小、换深色不重建），从「最近任务」里重开的（系统带着上一次的 intent），都不再处理
         // 同一个 intent（不然又弹一次配对）
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
+        // 系统在后台关掉 App 以前记下的（onSaveInstanceState）：等到了前台再接回。这期间来的（点了通知、小组件：onNewIntent 在 onResume
+        // 以前到）先算，照用户点的
+        restoring = savedInstanceState?.getString(VIEWED).orEmpty()
         setContent {
             val state by model.state.collectAsState()
             val system = isSystemInDarkTheme()
@@ -153,6 +159,11 @@ class MainActivity : ComponentActivity() {
             KeyboardShortcutInfo(c.title(s), c.keyCode, KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or (if (c.shift) KeyEvent.META_SHIFT_ON else 0))
         }
         data?.add(KeyboardShortcutGroup(getString(R.string.app_name), items))
+        // 终端里的（TermView.key 管的）：粘贴（iPad 上 ⌘V 在系统的「编辑」里）
+        if (s.viewingTerminal) {
+            val paste = KeyboardShortcutInfo("粘贴", KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON)
+            data?.add(KeyboardShortcutGroup("终端", listOf(paste)))
+        }
     }
 
     override fun onStart() {
@@ -165,6 +176,24 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         model.setForeground(false)
         super.onStop()
+    }
+
+    /** 打开以后头一次到前台（iPhone 的头一次 .active）：上次被系统关掉以前正看着的终端照样接上（AppModel.restore，一个进程里只接一次） */
+    override fun onResume() {
+        super.onResume()
+        restoring?.let {
+            restoring = null
+            model.restore(it)
+        }
+    }
+
+    /**
+     * 正看着的终端（AppModel.viewedTerminalMark）：系统在后台关掉 App 时随着这一页留着，下次打开照它接上（iPhone 的 @SceneStorage）；
+     * 用户自己从「最近任务」里划掉、强行停止的，系统不留
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(VIEWED, model.viewedTerminalMark)
     }
 
     private fun handle(intent: Intent?) {
@@ -195,6 +224,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        /** onSaveInstanceState 里记正看着的终端的键（iPhone 的 @SceneStorage("viewedTerminal")） */
+        const val VIEWED = "viewedTerminal"
+
         // 三键导航时导航栏的底色（和 enableEdgeToEdge 默认的一样）
         val LIGHT_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
         val DARK_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)

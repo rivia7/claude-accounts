@@ -48,6 +48,7 @@ import com.cca.remote.model.hostedAccounts
 import com.cca.remote.ui.KeyBarKeys
 import com.cca.remote.ui.TermView
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.copyText
 import com.cca.remote.ui.tap
 import com.cca.remote.widget.AccountsWidgetReceiver
 import com.cca.remote.widget.WidgetGallery
@@ -101,6 +102,7 @@ import kotlin.math.roundToLong
  * - --ez attach true：（配好以后）等会话列出来，接入第一个在线的 → session 会话编号、state connecting|open|retrying|closed 原因（变一次说一次，
  *   接上或者关了为止）。下面几项接上以后照这个先后做（照 iPhone 的 TestDriver，tests/android_kit.rs 的 in_the_emulator）：
  *   - --es type 文字：敲进去（\r 结尾）→ typed
+ *   - --es paste 文字：这一段字加一个换行放进剪贴板（像从别处拷来的一整行），像长按的那一小条里点了「粘贴」那样贴进去 → pasted
  *   - --ez keys true：点按键条的 Esc、Shift Tab、/、上，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→ keys legacy；
  *     然后敲 kitty（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、Shift Tab、换行再敲一个 \r → keys kitty
  *   - --ez wheel true：等会话开了鼠标上报，当成手指往下拖了三行 → wheel（会话那头收到三格往上的滚轮）
@@ -121,13 +123,20 @@ import kotlin.math.roundToLong
  * - --ez sample-note true（截图用）：弹一条和真的一样的通知（演示的电脑和会话）→ note shown
  * - --ez watch true（上面的都做完以后）：换页、全屏、正在用的那一格变一次说一次 → watch 页 full|- 会话编号|none（box.sh 按快捷键对着它看）。
  *   按了快捷键（不管带没带参数）→ key 名字（KeyCommand）
+ * - 切到后台再回来（照 iPhone 的 -test-restore、-test-open，tests/android_kit.rs 的 back_from_the_background）：
+ *   - --ez restore true：当成在后台被系统关掉以后再打开（box 那头杀掉了进程，「最近任务」里还在），等 App 照记着的接回正看着的终端
+ *     （MainActivity.onResume → AppModel.restore）→ restored 会话编号（60 秒还没有是 restore fail none）；之后像 --ez attach true 那样（state open …，
+ *     后面几项照样）
+ *   - --ez opened true：（经链接打开时：小组件的链接先到）10 秒里有没有终端显示出来 → opened 会话编号 / opened none
+ *   - --ez states true（上面的都做完以后，不和 watch 一起用）：开着的那个终端连接的状态变一次说一次，一直跟着到下一次带参数打开 App → state …；
+ *     连接的事（Attachment.spy）另说 link drop 原因、link wake 回到前台时多久没听到对面
  */
 object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
-        "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
+        "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "paste", "keys", "wheel", "sizes", "leave",
         "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note", "watch",
-        "glance", "widget", "where", "step", "tips",
+        "glance", "widget", "where", "step", "tips", "restore", "opened", "states",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -214,11 +223,14 @@ object TestDriver {
         }
         if (e.getBoolean("order")) order(model)
         if (e.getBoolean("phase")) say("phase " + phase(model.state.value.pairing))
+        if (e.getBoolean("opened")) opened(model)
         val launchId = e.getString("launch")
         if (launchId != null) {
             launch(model, e, launchId)?.let { follow(e, model, it) }
         } else if (e.getBoolean("attach")) {
             terminal(e, model)
+        } else if (e.getBoolean("restore")) {
+            restored(model)?.let { follow(e, model, it) }
         } else if (e.getBoolean("leave")) {
             // 单独带着它：开着的那个终端（前一次打开时接上的；tests/android_kit.rs 截完图再带它开一次，不停掉 App）
             val t = model.state.value.terminal ?: return say("left fail no_terminal")
@@ -226,7 +238,37 @@ object TestDriver {
         }
         if (e.getBoolean("sample-note")) sampleNote(ctx)
         if (e.getBoolean("push")) push(ctx as CcaApp, model)
+        if (e.getBoolean("states")) states(model)
         if (e.getBoolean("watch")) watch(model)
+    }
+
+    /** --ez restore true（见最上面）：等 App 自己接回正看着的终端（MainActivity.onResume → AppModel.restore） */
+    private suspend fun restored(model: AppModel): TerminalSession? {
+        repeat(600) {
+            model.state.value.terminal?.let {
+                say("restored " + it.session.sid)
+                return it
+            }
+            delay(100)
+        }
+        say("restore fail none")
+        return null
+    }
+
+    /** --ez opened true（见最上面） */
+    private suspend fun opened(model: AppModel) {
+        repeat(100) {
+            model.state.value.terminal?.let { return say("opened " + it.session.sid) }
+            delay(100)
+        }
+        say("opened none")
+    }
+
+    /** --ez states true（见最上面）：在后台时也说（推送的前台服务让进程一直活着）；连接的事另说 link …（Attachment.spy：断开的原因） */
+    private suspend fun states(model: AppModel) {
+        val t = model.state.value.terminal ?: return say("states fail no_terminal")
+        Attachment.spy = { say("link " + it) }
+        t.ui.map { word(it.state) }.distinctUntilChanged().collect { say("state " + it) }
     }
 
     /** --ez watch true（见最上面）：一直跟着，到下一次带参数打开 App */
@@ -545,6 +587,21 @@ object TestDriver {
             delay(300)
             t.send(utf8(text + "\r"))
             say("typed")
+        }
+        e.getString("paste")?.let { text ->
+            val v = t.surface as? TermView ?: return say("paste fail no_view")
+            copyText(v.context, text + "\n")
+            // 页面好了才贴得进去
+            var pasted = false
+            for (i in 0 until 100) {
+                if (v.paste()) {
+                    pasted = true
+                    break
+                }
+                delay(100)
+            }
+            say(if (pasted) "pasted" else "paste fail")
+            if (!pasted) return
         }
         if (e.getBoolean("keys") && !keys(t)) return
         if (e.getBoolean("wheel")) {

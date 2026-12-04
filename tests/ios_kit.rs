@@ -374,6 +374,7 @@ fn sim_app() -> PathBuf {
 ///    一分钟（DEAD_AFTER）。回来马上重新接上
 ///
 /// 3. 在后台被系统关掉以后再打开（-test-restore）：照场景里记着的接上正看着的那个终端
+/// 4. 被系统关掉以后先点了小组件的链接再打开（-test-open）：照用户点的，不接回记着的终端
 ///
 /// 每次回来以后敲的字 box 上的会话都收到了；1、2 回来一秒多截一张、接上了再截一张（ios/build/shots/e2e-back-离开几秒[-open].png）：
 /// 重新接上的那几秒终端上面不说断了，接上以后是重放的画面、没叠在原来的上面
@@ -467,6 +468,19 @@ fn back_from_the_background(t: &mut Ctx) {
     app_says.wait("state open", 90);
     app_says.wait("typed", 30);
     h.expect_since("<restored>", mark);
+    // 4. 接回的那个正看着时又被系统关掉，再打开时先点了小组件的链接：照用户点的（总览），不接回记着的终端
+    assert!(simctl(&["launch", &udid, SETTINGS]), "开不了设置");
+    app_says.wait("phase background ", 30);
+    std::thread::sleep(secs(3));
+    simctl(&["terminate", &udid, BUNDLE]);
+    let _ = child.stop();
+    let mut cmd = Cmd::new("xcrun");
+    cmd.args(["simctl", "launch", "--console-pty", &udid, BUNDLE]);
+    cmd.args(["-test-open", "cca-remote://overview?t=claude", "-test-note", "-test-watch"]);
+    cmd.env_inherit().stdin(Stdio::Null).stdout(Stdio::Piped).stderr(Stdio::Null);
+    let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{e}"));
+    let mut app_says = Says::new(app_lines(child.stdout.take().expect("管道")));
+    assert_eq!(app_says.wait("opened ", 90), "opened none");
     let _ = child.stop();
     drop(fx);
 }

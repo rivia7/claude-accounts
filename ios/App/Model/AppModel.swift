@@ -492,6 +492,7 @@ final class AppModel {
 
     /// 打开一个账号的那一页（点了额度的通知）：从显示着的终端退回来（断开它），换到「总览」
     func openAccount(peer pid: String, account id: String) {
+        asked += 1
         leaveTerminal()
         tab = .overview
         let ref = AccountRef(pid: pid, id: id)
@@ -513,6 +514,7 @@ final class AppModel {
 
     /// 打开总览（点了小组件上账号以外的地方）：从显示着的终端退回来（断开它），换到小组件的那个工具
     func openOverview(tool: String?) {
+        asked += 1
         leaveTerminal()
         tab = .overview
         accountPath = []
@@ -522,6 +524,7 @@ final class AppModel {
 
     /// 经链接打开 App（系统相机扫了二维码、点了链接、点了小组件）
     func open(_ url: URL) {
+        asked += 1
         // 小组件的（ios/Glance 的 GlanceLink）：cca-remote://account?p=配对&a=账号、cca-remote://overview?t=工具
         if url.scheme == "cca-remote", let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.host == "account" || c.host == "overview" {
             let q = Dictionary((c.queryItems ?? []).compactMap { i in i.value.map { (i.name, $0) } }, uniquingKeysWith: { a, _ in a })
@@ -973,15 +976,22 @@ final class AppModel {
 
     /// 点了通知：回到那个会话的终端。开着它的终端（还接着的）就换过去；没开着、断了的接上（会话还在、那台电脑在线时）
     func reopen(peer pid: String, sid: String, readOnly: Bool) {
+        asked += 1
+        bring(peer: pid, sid: sid, readOnly: readOnly)
+    }
+
+    /// 回到一个会话的终端（reopen、restore）：开着它的终端（还接着的）就换过去；没开着、断了的等列表查到它，接上（会话还在、那台电脑在线时）。
+    /// restoring：每一步先看用户这期间自己打开了别的没有（untouched），打开了就不接了
+    private func bring(peer pid: String, sid: String, readOnly: Bool, restoring: Bool = false) {
         if let t = openTerminal(for: sid, on: pid), !t.isClosed {
             show(t)
             return
         }
         let b = backend
         Task {
-            // 刚启动（点通知把 App 打开的）时列表还没查过、正在查：等一等
+            // 刚启动（点通知把 App 打开的、被系统关掉以后再打开的）时列表还没查过、正在查：等一等
             for i in 0..<5 {
-                guard b === backend else { return }
+                guard b === backend, !restoring || untouched else { return }
                 if let p = peers.first(where: { $0.pid == pid }), let s = listings[pid]?.sessions.first(where: { $0.sid == sid }) {
                     if s.attachable { attach(s, on: p, readOnly: readOnly) }
                     return
@@ -1029,9 +1039,9 @@ final class AppModel {
     // MARK: 被系统关掉以后
 
     /// 正看着的终端（配对的编号、会话、只看）：RootView 记进场景的状态（@SceneStorage）。App 在后台被系统关掉（内存紧张时；用户自己
-    /// 划掉的系统不留这一份）、下次打开时照它接上、显示出来（restore），像没关过一样。没在看终端时是空的
+    /// 划掉的系统不留这一份）、下次打开时照它接上、显示出来（restore），像没关过一样。没在看终端、演示模式里是空的
     var viewedTerminalMark: String {
-        guard viewingTerminal, let t = terminal, !t.isClosed else { return "" }
+        guard !isDemo, viewingTerminal, let t = terminal, !t.isClosed else { return "" }
         return [t.peer.pid, t.session.sid, t.readOnly ? "1" : "0"].joined(separator: " ")
     }
 
@@ -1040,14 +1050,21 @@ final class AppModel {
     @ObservationIgnored private var restoreTried = false
 
     /// 打开以后头一次到前台（RootView）：上次被系统关掉以前正看着的那个终端（viewedTerminalMark）照样接上、显示出来
-    /// （和点了通知一样等列表：reopen；会话已经不在了就算了）
+    /// （和点了通知一样等列表：bring；会话已经不在了就算了）。用户先自己打开了别的（点了通知、小组件、会话）就不接，等列表的那几秒里
+    /// 点了的也照用户点的
     func restore(_ mark: String) {
         guard !restoreTried else { return }
         restoreTried = true
         let f = mark.split(separator: " ").map(String.init)
-        guard restorable, !isDemo, terminals.isEmpty, f.count == 3 else { return }
-        reopen(peer: f[0], sid: f[1], readOnly: f[2] == "1")
+        guard restorable, !isDemo, f.count == 3, untouched else { return }
+        bring(peer: f[0], sid: f[1], readOnly: f[2] == "1", restoring: true)
     }
+
+    /// 用户自己要打开的（点了通知、小组件、配对的链接：reopen、open、openAccount、openOverview）有几次：restore 只在这以前接回
+    @ObservationIgnored private var asked = 0
+
+    /// 打开以后用户还没自己打开什么：没点过通知、小组件、链接（asked），也没开着终端
+    private var untouched: Bool { asked == 0 && terminals.isEmpty }
 }
 
 /// 一个开着的终端：哪个会话、连接的状态、终端的标题。画面（SwiftTerm 的视图）在 TerminalSurface 里，这里只管字节进出

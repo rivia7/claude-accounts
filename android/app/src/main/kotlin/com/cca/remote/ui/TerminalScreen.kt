@@ -56,7 +56,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -247,7 +249,7 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
                 }
             }
             if (t.canEnd && ui.isOpen && !ui.ending) {
-                IconButton(onClick = onEnd, modifier = Modifier.semantics { contentDescription = "结束会话" }) { GlyphIcon(Glyph.Stop) }
+                IconButton(onClick = onEnd, modifier = Modifier.semantics { endHint(onEnd) }) { GlyphIcon(Glyph.Stop) }
             }
             TerminalMenu(model, t, ui, view, fullShown = false, onSelect = onSelect)
         },
@@ -264,13 +266,16 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
 
 /**
  * 终端的菜单（整页终端的右上角；平板分栏里每一格的右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；
- * 只看的、没接着的没有）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、选择文字（Android 才有的：屏幕上的字放进一个能选的框里）、
+ * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
+ * 选择文字、粘贴（Android 才有的，长按终端弹的那一小条里也有：屏幕上的字放进一个能选的框里；能打字、剪贴板里有字时才有粘贴）、
  * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）
  */
 @Composable
 internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view: TermView?, fullShown: Boolean, onSelect: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     var keys by remember { mutableStateOf(false) }
+    // 剪贴板里有没有字：打开菜单时看一次
+    val pasteable = remember(open) { open && view?.canPaste == true }
     BackHandler(open) { if (keys) keys = false else open = false }
     Box {
         IconButton(
@@ -278,11 +283,18 @@ internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view:
                 keys = false
                 open = true
             },
-            modifier = Modifier.semantics { contentDescription = "终端选项" },
+            modifier = Modifier.semantics {
+                contentDescription = "终端选项"
+                onClick(label = "快捷键、全屏显示、选择文字、粘贴、改成只看或可以操作、断开") {
+                    keys = false
+                    open = true
+                    true
+                }
+            },
         ) { GlyphIcon(Glyph.Ellipsis) }
         DropdownMenu(open, onDismissRequest = { open = false }, properties = PopupProperties(focusable = false)) {
             if (keys) {
-                ShortcutItems(ui.session.info.tool) {
+                ShortcutItems(ui.session.info.tool, titled = false) {
                     open = false
                     view?.press(it)
                 }
@@ -297,6 +309,12 @@ internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view:
                         open = false
                         onSelect()
                     }
+                    if (pasteable) {
+                        MenuRow("粘贴", Glyph.Paste) {
+                            open = false
+                            view.paste()
+                        }
+                    }
                 }
                 if (!ui.session.info.viewOnly && !ui.isClosed) {
                     MenuRow(if (t.readOnly) "改成可以操作（重新接入）" else "改成只看（重新接入）", if (t.readOnly) Glyph.Keyboard else Glyph.Eye) {
@@ -310,6 +328,15 @@ internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view:
                 }
             }
         }
+    }
+}
+
+/** 「结束会话」那个按钮的读屏（整页的终端、平板分栏里的每一格）：说它是什么、点两下做什么（iPhone 的 accessibilityHint） */
+internal fun SemanticsPropertyReceiver.endHint(onEnd: () -> Unit) {
+    contentDescription = "结束会话"
+    onClick(label = "关掉电脑上的这个会话") {
+        onEnd()
+        true
     }
 }
 

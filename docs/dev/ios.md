@@ -266,7 +266,9 @@
   终端上面不说「连接已断开，正在重新连接…」（`quietlyReconnecting`；在后台时断了、正在重新接的也不说：`TerminalSession.asleep`，回来那一下的动画里不闪一下）；接上了先把终端复位（CAN、RIS，和网页端 `app.js` 一样，不然宿主重放的叠在原来的画面上），
   画面是宿主重放的：很快接上的话看不出断过。以前没向系统多要那一会儿（切走几秒就挂起了），回来时 25 秒没听到对面就马上当成断了，接上以后重放的又叠在原来的画面上。
   被系统关掉（在后台久了、内存紧张；用户自己划掉的不算）以后再打开：RootView 把正看着的终端记进场景的状态（`@SceneStorage`，`AppModel.viewedTerminalMark`），
-  打开以后头一次到前台照它接上、显示出来（`restore`：和点了通知一样等列表再接，`reopen`；截图、界面测试时不接）。网页端（`core.js`）还是回来时 25 秒没听到就当断了
+  打开以后头一次到前台照它接上、显示出来（`restore`：和点了通知的 `reopen` 一样经 `bring` 等列表再接；截图、界面测试时不接）。用户这期间自己打开了别的（点了通知、
+  小组件、配对链接，接上了别的终端：`asked`、`untouched`）就不接、接的路上也停下，记着的晚到了也不换掉用户点的（2026-12-04，和 Android 一起改的：原来点了通知以后
+  记着的那个晚一点接上，会把点的那个换掉）。网页端（`core.js`）还是回来时 25 秒没听到就当断了
   （页面切到后台几秒连接就没了）。测试是 `back_from_the_background`（下面「测试」）；锁屏睡着、网络换了（Wi-Fi ↔ 蜂窝）要真机上试
 - `Model/Notifier.swift`：会话推来的通知（`TerminalSession` 收到 CcaRemoteKit 解好的 `NOTIFY`，或者 OSC 777 / 9）弹成本地通知，点它回到
   那个会话的终端（关了的重新接上：`AppModel.reopen`）。和 Mac App 的 `RemoteNotifier`（PROTOCOL 9.3）同一套规矩：标题、正文过 `Texts.plainLine`、
@@ -554,6 +556,7 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
   （还在向系统多要的那一会儿里）回来连接还接着、不重新接，回来时多久没听到宿主（`link wake 秒数`，`Attachment.spy`）比 25 秒短——宿主闲着时没说过一声的话
   （3.8.0 和以前的辅助程序）这里是二十几秒，常常过了 25 秒、重新接；离开 110 秒（挂起了，连接被系统收走了）回来马上重新接上；再切到「设置」以后把 App 关掉
   （`simctl terminate`，像系统在后台关掉它）再打开（`-test-restore`）：照场景里记着的接上原来看着的那个会话。每次回来以后敲的字 box 上都收到了。
+  再关掉一次、打开时先点了小组件的链接（`-test-open cca-remote://overview?t=claude`）：照点的，不接回记着的（`opened none`）。
   也查了切到后台时向系统多要到了一会儿、离开 110 秒时在后台真的挂起过（模拟器也照真机那样挂起切走的 App）；回来一秒多、接上以后各截一张
   （`ios/build/shots/e2e-back-20.png`、`e2e-back-110-open.png` 这样的）。模拟器里先前弹过、没点掉的通知权限的那一问会一直盖着（App 删了也在），
   App 回来也到不了 active：重启那台模拟器。`CCA_IOS_SIM_UDID`、`CCA_IOS_SIM_DD`（`in_the_simulator` 也认）：

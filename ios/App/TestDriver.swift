@@ -11,7 +11,9 @@ import UIKit
 ///   接入它（`state open` …，后面几项照样）。那台电脑的 cca 让挑账号时（3.7.10 起）挑 `-test-account <名字>` 给的那个，没给的话能挑的只有
 ///   一个时挑它，挑不出来是 `launch fail no_pick`
 /// - `-test-restore`（不带 -test-pair、-test-attach）：当成被系统关掉以后再打开，照场景里记着的接上（AppModel.restore；别的 -test- 开关在时
-///   不接），等它把终端接上、显示出来 → `restored 会话编号` / `restore fail none`（60 秒没有），接着像 -test-attach 那样（`state open` …，后面几项照样）
+///   不接，-test-open 除外），等它把终端接上、显示出来 → `restored 会话编号` / `restore fail none`（60 秒没有），接着像 -test-attach 那样（`state open` …，后面几项照样）
+/// - `-test-open <链接>`：当成点了小组件、别处的链接（AppModel.open），再看 10 秒有没有终端显示出来 → `opened 会话编号` / `opened none`
+///   （被系统关掉以后再打开时先点了链接的：照用户点的，不接回记着的终端）
 /// - `-test-type <文字>`：接上以后敲进去（\r 结尾）
 /// - `-test-keys`：（敲完以后）点软键盘上面那一排的 Esc、⇧Tab、/、↑，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→
 ///   `keys legacy`；然后敲 `kitty`（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、⇧Tab、换行再敲一个 \r → `keys kitty`
@@ -90,6 +92,15 @@ enum TestDriver {
         }
         if args.contains("-test-glance") {
             Task { await glance(model) }
+        }
+        if let link = value("-test-open") {
+            guard let url = URL(string: link) else { return say("opened fail link") }
+            model.open(url)
+            for _ in 0..<100 {
+                if let t = model.terminal { return say("opened \(t.session.sid)") }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return say("opened none")
         }
         let t: TerminalSession
         if let id = value("-test-launch") {

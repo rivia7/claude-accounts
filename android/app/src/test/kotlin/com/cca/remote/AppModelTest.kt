@@ -21,6 +21,7 @@ import com.cca.remote.model.PageRoute
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.settled
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -287,6 +288,142 @@ class AppModelTest {
             runBlocking(main) { demo.dismissAppUpdate() }
             assertNull("演示的不写进设置", demoPrefs.get("appUpdateSeen"))
             assertNull(demo.state.value.appUpdateBanner)
+        } finally {
+            main.close()
+        }
+    }
+
+    /**
+     * 演示的数据，当成真的；查列表等 gate 放行（像刚打开时网络慢：用户在等列表的那几秒里先点了别的），头一次查到的列表里还没有 hidden
+     * 这个会话（宿主还没放上来）：接回它的要再等一轮
+     */
+    private class Gated(val hidden: String) : Backend by DemoBackend(Dispatchers.Unconfined) {
+        override val isDemo = false
+        val listing = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+
+        @Volatile
+        private var lists = 0
+
+        override fun list(): List<PeerListing> {
+            listing.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            val all = DemoBackend(Dispatchers.Unconfined).list()
+            return if (lists++ > 0) all else all.map { l -> l.copy(sessions = l.sessions.filter { it.sid != hidden }) }
+        }
+    }
+
+    private fun <T> eventually(what: String, get: () -> T?): T {
+        val end = System.nanoTime() + 5_000_000_000
+        while (System.nanoTime() < end) {
+            get()?.let { return it }
+            Thread.sleep(20)
+        }
+        throw AssertionError(what)
+    }
+
+    /** 接得上的会话（演示的各台电脑上的：头一个能操作，第二个只让看） */
+    private fun attachable(model: AppModel, main: CoroutineDispatcher): List<Pair<Peer, RemoteSession>> =
+        runBlocking(main) {
+            model.fetch()
+            val s = model.state.value
+            s.peers.flatMap { p -> s.listings.getValue(p.pid).sessions.filter { it.attachable }.map { p to it } }
+        }
+
+    /**
+     * 被系统关掉以后再打开（MainActivity 记的 viewedTerminalMark，iPhone 的 @SceneStorage）：记的是「配对 会话 只看」，没在看终端、演示模式里是空的；
+     * 新的进程照它接回（接法也一样），只在打开以后头一次接
+     */
+    @Test
+    fun restoresTheViewedTerminalOnce() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val model = AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main)
+            val (p, one) = attachable(model, main).first()
+            assertEquals("没在看终端", "", model.viewedTerminalMark)
+            runBlocking(main) { model.attach(one, p, readOnly = true) }
+            val mark = model.viewedTerminalMark
+            assertEquals(p.pid + " " + one.sid + " 1", mark)
+            runBlocking(main) { model.leaveTerminal() }
+            assertEquals("返回以后", "", model.viewedTerminalMark)
+            val demo = AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main)
+            runBlocking(main) { demo.enterDemo() }
+            val (dp, ds) = attachable(demo, main).first()
+            runBlocking(main) { demo.attach(ds, dp, readOnly = false) }
+            assertTrue(demo.state.value.viewingTerminal)
+            assertEquals("演示模式里不记", "", demo.viewedTerminalMark)
+
+            val again = AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main)
+            runBlocking(main) { again.restore(mark) }
+            val t = eventually("没接回") { again.state.value.terminal }
+            assertEquals(one.sid, t.session.sid)
+            assertTrue("照原来的接法：只看", t.readOnly)
+            runBlocking(main) {
+                again.leaveTerminal()
+                again.restore(mark)
+            }
+            Thread.sleep(1_500)
+            assertNull("只在打开以后头一次接", again.state.value.terminal)
+            for (bad in listOf("", p.pid, p.pid + " " + one.sid)) {
+                val m = AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main)
+                runBlocking(main) { m.restore(bad) }
+                Thread.sleep(300)
+                assertNull("记的不全：「$bad」", m.state.value.terminal)
+            }
+        } finally {
+            main.close()
+        }
+    }
+
+    /**
+     * 等列表的那几秒里用户自己打开了别的：点了小组件（总览）、点了另一个会话的通知、点了列表里的另一个会话，照用户点的，记着的那个晚到了
+     * 也不换掉它；先点了通知再到前台（restore 晚到）的不接（iPhone 也这样）
+     */
+    @Test
+    fun restoreYieldsToTheUser() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val sessions = attachable(AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main), main)
+            assertTrue("演示的数据里要有两个接得上的会话", sessions.size >= 2)
+            val (p, one) = sessions[0]
+            val (q, two) = sessions[1]
+            val mark = p.pid + " " + one.sid + " 0"
+            val opens = listOf<(AppModel) -> Unit>(
+                { it.open("cca-remote://overview?t=claude") },
+                { it.reopen(q.pid, two.sid, false) },
+                { m -> m.attach(m.state.value.listings.getValue(q.pid).sessions.first { it.sid == two.sid }, q, false) },
+            )
+            for ((i, open) in opens.withIndex()) {
+                val b = Gated(hidden = one.sid)
+                val model = AppModel(MemPrefs(), { b }, "我的 Android 手机", main)
+                runBlocking(main) { model.restore(mark) }
+                assertTrue(b.listing.await(5, TimeUnit.SECONDS))
+                if (i == 2) {
+                    // 点列表里的会话：头一次查到列表以后（记着的那个还没列出来，接回它的在等下一轮）
+                    b.gate.countDown()
+                    eventually("列表没查到") { model.state.value.listings[q.pid]?.sessions?.firstOrNull { it.sid == two.sid } }
+                }
+                runBlocking(main) { open(model) }
+                b.gate.countDown()
+                Thread.sleep(1_500)
+                val s = model.state.value
+                if (i == 0) {
+                    assertNull("点了小组件：不接回", s.terminal)
+                    assertEquals(AppTab.Overview, s.tab)
+                } else {
+                    assertEquals("第 $i 种：照用户点的", two.sid, eventually("没接上用户点的") { model.state.value.terminal }.session.sid)
+                    Thread.sleep(1_500)
+                    assertEquals("第 $i 种：记着的晚到了也不换", listOf(two.sid), model.state.value.terminals.map { it.session.sid })
+                }
+            }
+            val model = AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main)
+            runBlocking(main) {
+                model.reopen(q.pid, two.sid, false)
+                model.restore(mark)
+            }
+            assertEquals(two.sid, eventually("没接上点的通知") { model.state.value.terminal }.session.sid)
+            Thread.sleep(1_500)
+            assertEquals("先点了通知：不接回", listOf(two.sid), model.state.value.terminals.map { it.session.sid })
         } finally {
             main.close()
         }
