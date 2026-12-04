@@ -339,11 +339,19 @@ fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
 }
 
 /**
- * 小按钮（iOS 的 .bordered、controlSize(.small)）：浅色底、强调色的字，glyph 在字前面。enabled 是 false 时灰着；hint：读屏说点了做什么
- * （点不了时说为什么）
+ * 小按钮（iOS 的 .bordered、controlSize(.small)）：浅色底、强调色的字，glyph 在字前面；prominent 是实心的（.borderedProminent：强调色底、
+ * 白字）。enabled 是 false 时灰着；hint：读屏说点了做什么（点不了时说为什么）
  */
 @Composable
-fun SmallButton(text: String, onClick: () -> Unit, color: Color = palette.accent, glyph: Glyph? = null, enabled: Boolean = true, hint: String? = null) {
+fun SmallButton(
+    text: String,
+    onClick: () -> Unit,
+    color: Color = palette.accent,
+    glyph: Glyph? = null,
+    enabled: Boolean = true,
+    hint: String? = null,
+    prominent: Boolean = false,
+) {
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -362,8 +370,8 @@ fun SmallButton(text: String, onClick: () -> Unit, color: Color = palette.accent
         shape = CircleShape,
         contentPadding = PaddingValues(horizontal = 14.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = color.copy(alpha = 0.13f),
-            contentColor = color,
+            containerColor = if (prominent) color else color.copy(alpha = 0.13f),
+            contentColor = if (prominent) Color.White else color,
             disabledContainerColor = palette.chip,
             disabledContentColor = palette.tertiary,
         ),

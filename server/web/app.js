@@ -124,9 +124,9 @@ function home() {
     const state = !s.online ? '那台电脑这会儿没连着服务器' : s.access === 'view' ? '只能看，' + ago(s.since) : ago(s.since);
     return h('li', { class: 'branch' },
       h('button', { class: 'session', disabled: !s.online, onclick: () => terminal(peer, s) },
-        h('strong', null, s.name || peer.name),
+        h('strong', null, s.alias || s.name || peer.name),
         s.topic ? h('span', { class: 'topic' }, s.topic) : null,
-        h('span', null, (TOOLS[s.tool] || s.tool || '会话') + '，' + state),
+        h('span', null, (TOOLS[s.tool] || s.tool || '会话') + (s.alias && s.name ? ' · ' + s.name : '') + '，' + state),
         s.cwd ? h('span', { class: 'where' }, '‎' + s.cwd) : null));
   }
 
@@ -333,7 +333,7 @@ function terminal(peer, session) {
   const view = h('div', { class: 'termview' },
     h('div', { class: 'top' },
       h('button', { 'aria-label': '断开，回到列表', onclick: () => home() }, '‹'),
-      h('div', null, session.name || peer.name, h('small', null, readOnly ? '只能看' : where)),
+      h('div', null, session.alias || session.name || peer.name, h('small', null, readOnly ? '只能看' : where)),
       h('button', { 'aria-label': '菜单', onclick: () => menu() }, '⋯')),
     screen, compose,
     readOnly ? null : h('div', { class: 'keys' }, keys));
@@ -347,6 +347,7 @@ function terminal(peer, session) {
   show(view, () => {
     gone = true;
     document.body.classList.remove('in-terminal');
+    document.removeEventListener('keydown', ctrlKey, true);
     att?.detach();
     term?.dispose();
     vv?.removeEventListener('resize', place);
@@ -441,6 +442,28 @@ function terminal(peer, session) {
     },
   });
 
+  // Ctrl+C（docs/dev/remote.md「Ctrl+C 退出」）：按键送不到会话里的程序时（只能看、正在接、断着、结束了）是回到列表，和 cca remote attach、
+  // App 里的一样；送得到时照常送给程序（Claude Code 靠它清空输入、连按两次退出，Codex 靠它中断）。选着字的时候不算（电脑上的浏览器里
+  // Ctrl+C 是复制）。结束了、断着时终端没有焦点，键盘上的 Ctrl+C 在整页上接（ctrlKey）；按键条上粘的 Ctrl 加 c、^C 走 ctrlC
+  const reach = () => !readOnly && att?.state === 'open';
+  const selecting = () => term.hasSelection() || !!window.getSelection()?.toString();
+  function ctrlC() {
+    if (reach()) {
+      typed = Date.now();
+      att.input('\x03');
+    } else if (!selecting()) {
+      home();
+    }
+  }
+  function ctrlKey(e) {
+    if (gone || !e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing || (e.key || '').toLowerCase() !== 'c') return;
+    if (reach() || selecting() || e.target === composeBox) return;
+    e.preventDefault();
+    e.stopPropagation();
+    home();
+  }
+  document.addEventListener('keydown', ctrlKey, true);
+
   // 敲的键。Ctrl 是“粘”的：点一下，下一个键当成 Ctrl 加它
   let ctrl = null;
   let armed = false;
@@ -455,6 +478,7 @@ function terminal(peer, session) {
       else if (d === ' ') d = '\0';
       arm(false);
     }
+    if (d === '\x03') return ctrlC();
     typed = Date.now();
     att.input(d);
   });
@@ -468,7 +492,7 @@ function terminal(peer, session) {
     ctrl = key('Ctrl', () => arm(!armed));
     keys.append(key('Esc', '\x1b'), key('Tab', '\t'), key('⇧Tab', '\x1b[Z', false, 'Shift Tab'), ctrl,
       key('↑', arrow('A'), true, '上'), key('↓', arrow('B'), true, '下'), key('←', arrow('D'), true, '左'), key('→', arrow('C'), true, '右'),
-      key('⏎', '\r', false, '回车'), key('^C', '\x03', false, 'Ctrl C'), key('^D', '\x04', false, 'Ctrl D'),
+      key('⏎', '\r', false, '回车'), key('^C', ctrlC, false, 'Ctrl C'), key('^D', '\x04', false, 'Ctrl D'),
       key('/', '/'), key('@', '@'), key('~', '~'), key('|', '|'), key('-', '-'));
     // 输入框：长一点的话、中文、听写在这里打，发送时整段送过去再回车
     const toggle = h('button', { 'aria-label': '输入框' }, '输入');

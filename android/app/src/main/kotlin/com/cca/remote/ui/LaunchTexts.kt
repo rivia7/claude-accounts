@@ -2,6 +2,7 @@
 // iPhone 的同名函数看（.claude/rules/android-app.md）。写成 Texts 的扩展：用的时候和 iPhone 一样是 Texts.xxx
 package com.cca.remote.ui
 
+import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchTemplate
@@ -13,6 +14,17 @@ import com.cca.remote.model.AliasResetTeam
 /** 模板的第二行：「Claude Code · 工作」；withAccount 是 false（那台电脑的 cca 让起的时候挑账号）时只写工具 */
 fun Texts.templateTool(t: LaunchTemplate, withAccount: Boolean = true): String =
     listOfNotNull(cliProduct(t.tool), if (withAccount) nonEmpty(t.account) else null).joinToString(" · ")
+
+/**
+ * 模板另外设的模型、思考强度、快速模式（和 Mac App 的 Texts.templateKnobs、cca 的 knobs_text 一样的说法）：
+ * 「模型 opus · 思考强度 high · 快速模式 开」；都没设是空的
+ */
+fun Texts.templateKnobs(t: LaunchTemplate): String =
+    listOfNotNull(
+        nonEmpty(t.model)?.let { "模型 " + it },
+        nonEmpty(t.effort)?.let { "思考强度 " + it },
+        t.fast?.let { "快速模式 " + if (it) "开" else "关" },
+    ).joinToString(" · ")
 
 /** 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了） */
 fun Texts.launchNoAccount(tool: String): String =
@@ -67,10 +79,11 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.Usage -> "刷新用量"
         ManageOp.Cost -> "统计折合金额"
         is ManageOp.Remote -> if (op.on) "打开远程会话" else "关闭远程会话"
-        is ManageOp.CostLine -> if (op.on) "打开状态栏里的本次金额" else "关掉状态栏里的本次金额"
+        is ManageOp.CostLine -> if (op.on) "打开状态栏里的本次金额、上下文和额度" else "关掉状态栏里的本次金额、上下文和额度"
         is ManageOp.CostReview -> "更换自动审查的等效模型"
         is ManageOp.Rename -> "改别名"
         is ManageOp.TeamAlias, is ManageOp.TeamAliasAll -> "恢复默认别名"
+        is ManageOp.TeamDropped -> if (op.park) "收起账号" else "留下账号"
         is ManageOp.Reorder -> "调整顺序"
         is ManageOp.Reset -> "重置额度"
         is ManageOp.ExitTz -> if (op.on) "打开时区跟出口" else "关掉时区跟出口"
@@ -89,8 +102,11 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         is ManageOp.Remote ->
             if (op.on) "已打开" + host + "的远程会话：之后在终端里启动的会话可以接入" else "已关闭" + host + "的远程会话：已经开着的会话不受影响"
         // cca 说的那句（折合金额关着时打开了照样不显示）；没说的照这里
-        is ManageOp.CostLine ->
-            host + (nonEmpty(text) ?: if (op.on) "已打开状态栏里的本次金额：之后启动的会话显示" else "已关掉状态栏里的本次金额：之后启动的会话不再显示")
+        is ManageOp.CostLine -> {
+            val said =
+                if (op.on) "已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（自己设置过状态栏的工具不加）" else "已关掉：之后启动的会话的状态栏不再加本次金额、上下文和额度"
+            host + (nonEmpty(text) ?: said)
+        }
         // cca 说的那句（换了、正在后台重新统计）；没说的照这里
         is ManageOp.CostReview -> host + (nonEmpty(text) ?: ("已改成按 " + op.model + " 的价格折算，重新统计完金额照新的算"))
         is ManageOp.Rename -> {
@@ -104,6 +120,9 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
                 else -> who + "的别名改回了「" + teamAlias.name + "」给的「" + teamAlias.alias + "」：登录、资料和端口都不变，以后跟着这个 Team 改"
             }
         is ManageOp.TeamAliasAll -> host + "：" + (nonEmpty(text) ?: "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
+        // cca 说的那句（收起了、还开着命令行会话先不收、留下了）；没说的照这里
+        is ManageOp.TeamDropped ->
+            host + "：" + (nonEmpty(text) ?: if (op.park) "已收起" + who + "，登录还留着，再给回来时不用重新登录" else "已留下" + who + "，以后算这台电脑自己的账号")
         is ManageOp.Reorder -> "已调整" + host + "上账号的顺序"
         is ManageOp.Reset -> "已重置" + who + "的额度（用量本来不需要重置时不扣次数），稍后更新"
         is ManageOp.ExitTz ->
@@ -122,7 +141,8 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "denied" -> "电脑不允许这台手机远程管理。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许远程管理」（或在终端运行 cca remote allow 手机名称 manage on）"
         "rate" -> "操作太频繁，请稍后再试"
         "running" -> "电脑上还有一项操作没有完成，请稍后再试"
-        "no_account" -> "电脑上已没有这个账号，列表已刷新"
+        "no_account" ->
+            if (op is ManageOp.TeamDropped) "这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新" else "电脑上已没有这个账号，列表已刷新"
         "changed" -> if (op is ManageOp.TeamAliasAll) "电脑上的账号有变化，列表已刷新，请重新选择" else "电脑上的账号有变化，列表已刷新，请重新调整"
         "unsupported" ->
             when (op) {
@@ -155,6 +175,13 @@ fun Texts.manageUnreached(code: String): String =
 val Texts.exitTzNote: String
     get() = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
+/** 账号页「Team 不再给」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题 */
+fun Texts.droppedTitle(d: AccountDropped): String = (d.name?.let { "「" + it + "」" } ?: "Team ") + "不再提供这个账号"
+
+/** 同上，标题下面的说明 */
+val Texts.droppedNote: String
+    get() = "它原本就在这台电脑上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；留着就算这台电脑自己的账号，以后不再问。"
+
 /** 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all） */
 val Texts.aliasTeamsTitle: String get() = "优先用哪个 Team 给的别名？"
 
@@ -166,4 +193,4 @@ fun Texts.aliasTeamOption(t: AliasResetTeam): String = t.name + "（给了其中
 
 /** 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑 */
 val Texts.manageHint: String
-    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、收起或留下 Team 不再给的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"

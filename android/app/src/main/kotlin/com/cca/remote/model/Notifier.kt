@@ -74,7 +74,7 @@ class Notifier(private val sink: NoteSink, private val clock: () -> Double = { m
     /** 接着的会话推来的一条（NOTIFY，或者会话里的程序写的 OSC 777 / 9） */
     fun post(n: Note, t: TerminalSession) {
         val machine = Texts.nonEmpty(t.session.info.machine) ?: t.peer.name
-        val what = Texts.nonEmpty(plainLine(n.subtitle, NoteCard.titleMax)) ?: Texts.sessionTitle(t.session)
+        val what = Texts.nonEmpty(plainLine(n.subtitle, NoteCard.titleMax)) ?: Texts.sessionName(t.session)
         val card = NoteCard.of(n.title, n.body, machine, what) ?: return
         if (!allow(t) || !firstTime(n.id)) return
         show(NoteShown(n.id, card.title, card.subtitle, card.body, card.sound, t.peer.pid, t.session.sid, t.readOnly))

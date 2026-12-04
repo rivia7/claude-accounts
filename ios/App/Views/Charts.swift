@@ -227,46 +227,10 @@ enum CostChart {
         return used.count == 1 ? used[0].cacheHit(days: days) : nil
     }
 
-    /// 按模型的：同一个模型名的金额、请求数、token 相加，缓存命中率和上面一样先加 token（没有 token 时只有一个账号用过这个模型才照它的）；
-    /// 暂按别的模型的价格估算的照头一个说的。没有按模型记下的那一部分（name 是 nil）也加在一起、在最后；别的按近 12 周的金额、请求数从多到少
+    /// 按模型的：几个账号的同一个模型加在一起、排好（CostModel.combined：没有按模型记下的那一部分在最后，别的按近 12 周的金额、
+    /// 请求数从多到少）
     static func combinedModels(_ costs: [AccountCost]) -> [CostModel] {
-        var order: [String] = []
-        var first: [String: CostModel] = [:], weeks: [String: [CostModelRange]] = [:], days: [String: [CostModelRange]] = [:]
-        var priced: [String: String] = [:]
-        for c in costs {
-            for m in c.models ?? [] {
-                let k = m.name.map { "m:" + $0 } ?? "-"
-                if first[k] == nil {
-                    order.append(k)
-                    first[k] = m
-                }
-                if priced[k] == nil, let p = m.pricedAs { priced[k] = p }
-                weeks[k, default: []].append(m.weeks)
-                days[k, default: []].append(m.days)
-            }
-        }
-        let rows = order.map { k in
-            CostModel(name: first[k]?.name, pricedAs: priced[k], weeks: sum(weeks[k] ?? []), days: sum(days[k] ?? []))
-        }
-        let named = rows.enumerated().filter { $0.element.name != nil }.sorted { a, b in
-            let x = a.element.weeks, y = b.element.weeks
-            if x.cents != y.cents { return x.cents > y.cents }
-            if x.requests != y.requests { return x.requests > y.requests }
-            return a.offset < b.offset
-        }
-        return named.map(\.element) + rows.filter { $0.name == nil }
-    }
-
-    /// 同一个模型在几个账号里的那几段加在一起。token：用过的那几份都给了才加（有一份没给：电脑上的 cca 太旧、电脑上的账号太多没放，
-    /// 加出来的会偏小），不然是 nil（不写）；只有 token、没有金额和请求的那几份（没有标价的模型补上的）也加上，和读缓存的、输入的一样
-    private static func sum(_ parts: [CostModelRange]) -> CostModelRange {
-        let used = parts.filter { !$0.isEmpty }
-        let base = used.allSatisfy { $0.hitBase != nil } ? parts.compactMap(\.hitBase).reduce(CostHitBase(read: 0, input: 0), +) : nil
-        let hit = base?.ratio ?? (used.count == 1 ? used[0].cacheHit : nil)
-        let tokens = used.allSatisfy { $0.tokens != nil }
-            ? parts.compactMap(\.tokens).reduce(CostTokens(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), +) : nil
-        return CostModelRange(cents: parts.reduce(0) { $0 + $1.cents }, requests: parts.reduce(0) { $0 + $1.requests },
-                              unpricedRequests: parts.reduce(0) { $0 + $1.unpricedRequests }, cacheHit: hit, hitBase: base, tokens: tokens)
+        CostModel.combined(costs.map { $0.models ?? [] })
     }
 
     /// 按模型的那一块里「其他」（美分）：这一段的合计减去列出的各个模型（电脑只放前 12 个：status.rs 的 COST_MODELS）；差几分钱的是

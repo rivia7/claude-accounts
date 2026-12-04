@@ -275,22 +275,40 @@ class SessionInfo(
     canEnd: Boolean = false,
     /** 会话的内容简介（会话的标题）：一行、最多 topicMax 个字；还没有、旧版的宿主不给是空的 */
     val topic: String = "",
+    /**
+     * 会话的别名（在电脑上 cca remote rename、Mac App 和这台手机上改的，宿主记着，变了再报一次说明）：一行、最多 aliasMax 个字；没起过、
+     * 旧版的宿主不给是空的。列表、终端的标题先写它
+     */
+    val alias: String = "",
+    canRename: Boolean = false,
+    canImage: Boolean = false,
 ) {
     /** 这台手机结束得了它（宿主说的 end：远程启动的会话、能操作的配对；只看的总是不能） */
     val canEnd: Boolean = canEnd && !viewOnly
 
+    /** 这台手机改得了它的别名（宿主说的 rename：能操作的配对、cca 3.9.5 起的宿主） */
+    val canRename: Boolean = canRename && !viewOnly
+
+    /** 这台手机贴得了图片（宿主说的 image：能操作的配对、会话里的程序收图片——Claude Code、Codex、Antigravity 都收，cca 3.9.5 起的宿主） */
+    val canImage: Boolean = canImage && !viewOnly
+
     override fun equals(other: Any?): Boolean =
         other is SessionInfo && machine == other.machine && tool == other.tool && name == other.name && cwd == other.cwd &&
-            since == other.since && viewOnly == other.viewOnly && aid == other.aid && canEnd == other.canEnd && topic == other.topic
+            since == other.since && viewOnly == other.viewOnly && aid == other.aid && canEnd == other.canEnd && topic == other.topic &&
+            alias == other.alias && canRename == other.canRename && canImage == other.canImage
 
     override fun hashCode(): Int = listOf(machine, name, cwd, since).hashCode()
 
     override fun toString(): String =
-        "SessionInfo(machine=$machine, tool=$tool, name=$name, cwd=$cwd, since=$since, viewOnly=$viewOnly, aid=$aid, canEnd=$canEnd, topic=$topic)"
+        "SessionInfo(machine=$machine, tool=$tool, name=$name, cwd=$cwd, since=$since, viewOnly=$viewOnly, aid=$aid, canEnd=$canEnd, topic=$topic, " +
+            "alias=$alias, canRename=$canRename, canImage=$canImage)"
 
     companion object {
         /** 内容简介最多几个字（辅助程序的 TOPIC_MAX） */
         const val topicMax = 80
+
+        /** 别名最多几个字（辅助程序的 ALIAS_MAX） */
+        const val aliasMax = 40
     }
 }
 
@@ -303,8 +321,9 @@ fun dirOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): SessionInfo? 
     if (jsonInt(j["v"]) != 1L) return null
     val since = jsonNumber(j["since"])?.takeIf { it.isFinite() } ?: 0.0
     val aid = (j["aid"] as? String)?.takeIf { lowerHex(it, 32) } ?: ""
-    // 内容简介：换行、几个空白并成一个空格（宿主那边也这样做过；别的宿主送来的照样整理）
-    val topic = (j["topic"] as? String)?.let { words(it).joinToString(" ") }
+    // 内容简介、别名：换行、几个空白并成一个空格（宿主那边也这样做过；别的宿主送来的照样整理）
+    val line = { v: Any? -> (v as? String)?.let { words(it).joinToString(" ") } }
+    val topic = line(j["topic"])
     return SessionInfo(
         machine = clean(j["machine"], 48),
         tool = clean(j["tool"], 16),
@@ -315,6 +334,9 @@ fun dirOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): SessionInfo? 
         aid = aid,
         canEnd = jsonBool(j["end"]) == true,
         topic = clean(topic, SessionInfo.topicMax),
+        alias = clean(line(j["alias"]), SessionInfo.aliasMax),
+        canRename = jsonBool(j["rename"]) == true,
+        canImage = jsonBool(j["image"]) == true,
     )
 }
 

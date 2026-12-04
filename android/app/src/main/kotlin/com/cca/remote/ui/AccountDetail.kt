@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.ManageOp
@@ -95,6 +96,8 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
     val (peer, a) = found
     val host = state.listing(peer)?.status
     val costShows = CostSection.shows(a, host)
+    // Team 不再给、还没定收起来还是留着（Mac App 页顶的提示条）：那台电脑让这台手机远程管理时才有；滚到「折合金额」时也要数上它
+    val dropped = a.dropped?.takeIf { state.manageable(peer) }
     val guide by model.guide.state.collectAsState()
     // 滚过了（只在头一次打开时滚：从终端返回时不再滚）
     var focused by rememberSaveable(ref) { mutableStateOf(false) }
@@ -102,13 +105,14 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
         if (!focusCost || focused || !costShows) return@LaunchedEffect
         focused = true
         delay(250)
-        list.animateScrollToItem(AccountDetail.costIndex(a))
+        list.animateScrollToItem(AccountDetail.costIndex(a, dropped = dropped != null))
     }
     // 每周用量的图右边留出和下面折合金额的纵轴一样宽的一栏：同一周的柱子上下对齐（和 Mac App 一样）
     CompositionLocalProvider(LocalWeeklyGutter provides CostChart.gutterLabels(state.costShown(a.cost), state.costDays)) {
         PushedPage(model, state, Texts.nonEmpty(a.name) ?: "账号", back, list = list) {
             tipItem(model, guide, Tip.Account, AccountDetail.tip(a, manage = state.manageable(peer)), top = 8.dp, bottom = 18.dp)
             pageItem("header", top = 8.dp) { AccountHeader(model, state, peer, a, now) }
+            dropped?.let { d -> pageItem("dropped", top = 26.dp) { DroppedSection(model, state, peer, a, d) } }
             pageItem("usage", top = 26.dp) { UsageSection(model, state, a, now, peer) }
             // Antigravity 的额度分几组：每组一节（电脑上的 cca 每组各记一份，和 Mac App 一样）
             if (!a.isAPI) {
@@ -130,8 +134,11 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
 }
 
 object AccountDetail {
-    /** 「折合金额」那一节是这一页的第几项（最前面是提示卡片那一项，关掉了也在、是空的；然后是头、用量、每周用量的一节或几组，再是它） */
-    fun costIndex(a: AccountStatus): Int = 3 + (if (a.isAPI) 0 else a.weeksGroups?.takeIf { it.isNotEmpty() }?.size ?: 1)
+    /**
+     * 「折合金额」那一节是这一页的第几项（iPhone 照它的 id 滚，这边照第几项）：最前面是提示卡片那一项（关掉了也在、是空的），然后是头、
+     * Team 不再提供这个账号的那一块（dropped：那台电脑让这台手机远程管理、还没定时才有）、用量、每周用量的一节或几组，再是它
+     */
+    fun costIndex(a: AccountStatus, dropped: Boolean): Int = 3 + (if (dropped) 1 else 0) + (if (a.isAPI) 0 else a.weeksGroups?.takeIf { it.isNotEmpty() }?.size ?: 1)
 
     /** 顶上的提示卡片（照 iPhone 的同一句）：这一页有哪几节、哪些能请电脑做（那台电脑让这台手机远程管理时：manage） */
     fun tip(a: AccountStatus, manage: Boolean = false): String {
@@ -283,6 +290,30 @@ private fun RenameDialog(peer: Peer, draft: String, onDraft: (String) -> Unit, o
         confirmButton = { TextButton(onClick = onSave) { Text("保存") } },
         dismissButton = { TextButton(onClick = onCancel) { Text("取消") } },
     )
+}
+
+/**
+ * Team 不再给、那台电脑本来就有、还没定收起来还是留着的账号（账号的 dropped，cca 3.9.6 起；Mac App 页顶的那一条提示）：「收起来」「留着」
+ * 请电脑做（ManageOp.TeamDropped，cca team dropped park|keep；结果在底下的提示里说：AppModel.manage），做完了下一轮账号的状态里就没有这一块了。
+ * 电脑在做别的（manageBlocked）时不能点
+ */
+@Composable
+private fun DroppedSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, dropped: AccountDropped) {
+    val blocked = state.manageBlocked(peer)
+    val busy = (state.managingOp(peer) as? ManageOp.TeamDropped)?.account == a.id
+    val hint = blocked ?: "让电脑收起或留下这个账号"
+    Column(Modifier.fillMaxWidth().tile(palette.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlyphIcon(Glyph.PersonMinus, tint = palette.orange, size = 20.dp)
+            Text(Texts.droppedTitle(dropped), style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, modifier = Modifier.weight(1f, fill = false))
+            if (busy) Spinner(16.dp)
+        }
+        Text(Texts.droppedNote, style = Type.caption, color = palette.secondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SmallButton("留着", { model.manage(ManageOp.TeamDropped(a.id, false), peer) }, enabled = blocked == null && !busy, hint = hint)
+            SmallButton("收起来", { model.manage(ManageOp.TeamDropped(a.id, true), peer) }, enabled = blocked == null && !busy, hint = hint, prominent = true)
+        }
+    }
 }
 
 /**

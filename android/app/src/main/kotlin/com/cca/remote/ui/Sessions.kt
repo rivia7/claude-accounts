@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -56,6 +61,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -65,6 +71,7 @@ import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
@@ -339,9 +346,10 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
 }
 
 /**
- * 一个会话：状态点、名字、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。已经开着它的终端的（平板分栏里显示着的：「已接入」）
- * 换过去（和 Mac App 的「切换」一样）。长按弹出菜单（接入、只看，不操作；开着的是切换到它的终端、换一种接法、断开；远程启动的会话还能
- * 结束：先问一句），会话列表里左滑露出「结束」（iPhone 的 swipeActions；账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
+ * 一个会话：状态点、名字（起了别名的是别名，后面灰着写是哪个程序、哪个账号）、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。
+ * 已经开着它的终端的（平板分栏里显示着的：「已接入」）换过去（和 Mac App 的「切换」一样）。长按弹出菜单（接入、只看，不操作；开着的是切换到
+ * 它的终端、换一种接法、断开；起别名（重命名）；远程启动的会话还能结束：先问一句），会话列表里左滑露出「结束」（iPhone 的 swipeActions；
+ * 账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
  * lift：会话列表里长按拖的手势（长按了没挪就放手时由它弹出菜单，见 SessionRows）；null 时长按直接弹出菜单（账号页）。actions：读屏的「上移」「下移」
  */
 @Composable
@@ -363,6 +371,9 @@ internal fun SessionRow(
     val detail = Texts.sessionDetail(s, now, state.sessionCents(s, p))
     val canEnd = s.attachable && s.info.canEnd && !ending
     var confirming by remember(s.sid) { mutableStateOf(false) }
+    // 正在起别名（弹出的框）；宿主说改得了的（能操作、电脑上的 cca 认）、没在等上一次改名的回话时才能改
+    var renaming by remember(s.sid) { mutableStateOf(false) }
+    val canRename = s.attachable && s.info.canRename && s.sid !in state.renamingSessions
     // 这个会话在 App 里开着、还接着的终端（平板分栏里显示着的；手机上看得到列表时一个都没接着）：点一下换过去，不再接一次
     val open = liveTerminal(state, p, s)
     val hint = when {
@@ -406,6 +417,12 @@ internal fun SessionRow(
             } else {
                 add(CustomAccessibilityAction("只看，不操作") {
                     model.attach(s, p, readOnly = true)
+                    true
+                })
+            }
+            if (canRename) {
+                add(CustomAccessibilityAction("重命名…") {
+                    renaming = true
                     true
                 })
             }
@@ -472,13 +489,17 @@ internal fun SessionRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        Texts.sessionTitle(s),
+                        Texts.sessionName(s),
                         style = Type.body.copy(fontWeight = FontWeight.Medium),
                         color = palette.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    // 起了别名的：后面再写是哪个程序、哪个账号（和 Mac App 一样）
+                    Texts.sessionAside(s)?.let {
+                        Text(it, style = Type.subheadline, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    }
                     if (s.info.viewOnly) Tag("只看", Glyph.Eye)
                     if (open != null) Tag("已接入", color = palette.green)
                 }
@@ -540,6 +561,13 @@ internal fun SessionRow(
                     model.attach(s, p, readOnly = true)
                 }
             }
+            // 起别名：记在会话里，电脑上、Mac App、别的手机都照它显示
+            if (canRename) {
+                MenuRow("重命名…", Glyph.Pencil) {
+                    onMenu(false)
+                    renaming = true
+                }
+            }
             if (canEnd) {
                 MenuRow("结束会话…", Glyph.Stop, color = palette.red) {
                     onMenu(false)
@@ -549,6 +577,58 @@ internal fun SessionRow(
         }
     }
     if (confirming) EndSessionDialog(s, onDismiss = { confirming = false }) { model.end(s, p) }
+    if (renaming) {
+        SessionRenameDialog(s, p, onDismiss = { renaming = false }) { alias -> model.rename(s, p, alias) }
+    }
+}
+
+/**
+ * 给会话起个别名（iPhone 的 alert 里一个输入框）：打开时是现在的别名；「去掉别名」（起过的才有）。点了保存、去掉别名先关掉自己再 onRename
+ */
+@Composable
+private fun SessionRenameDialog(s: RemoteSession, p: Peer, onDismiss: () -> Unit, onRename: (String) -> Unit) {
+    var draft by remember(s.sid) { mutableStateOf(s.info.alias) }
+    val focus = remember { FocusRequester() }
+    val save = {
+        onDismiss()
+        onRename(draft)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("给会话起个别名") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "「" + Texts.sessionTitle(s) + "」（在「" + p.name + "」上）。别名记在会话里：电脑、Mac App、手机上都显示这个名字，会话结束后就没了。最多 " +
+                        SessionInfo.aliasMax + " 个字。",
+                )
+                OutlinedTextField(
+                    draft,
+                    { draft = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    singleLine = true,
+                    label = { Text("别名") },
+                    placeholder = { Text("比如「修登录超时」") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { save() }),
+                )
+                // 和输入框在同一个组合里（对话框的窗口另外组合）：输入框装上以后才要焦点
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            }
+        },
+        confirmButton = { TextButton(onClick = save) { Text("保存") } },
+        dismissButton = {
+            Row {
+                if (s.info.alias.isNotEmpty()) {
+                    TextButton(onClick = {
+                        onDismiss()
+                        onRename("")
+                    }) { Text("去掉别名") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    )
 }
 
 /** 这个会话在 App 里开着、还接着的终端：断了、结束了的不算（跟着终端的状态变，不等下一次查列表） */

@@ -34,6 +34,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -170,7 +171,7 @@ internal fun TermSurface(
 ) {
     val tablet = LocalConfiguration.current.isTablet
     var view by remember(t) { mutableStateOf<TermView?>(null) }
-    Box(modifier.semantics { contentDescription = "终端：" + Texts.sessionTitle(t.session) }) {
+    Box(modifier.semantics { contentDescription = "终端：" + Texts.sessionName(t.session) }) {
         if (problem != null) {
             WebProblem(problem)
         } else {
@@ -224,7 +225,7 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusDot(ui.state.dot())
                     Text(
-                        Texts.sessionTitle(ui.session),
+                        Texts.sessionName(ui.session),
                         style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -268,14 +269,25 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
  * 终端的菜单（整页终端的右上角；平板分栏里每一格的右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；
  * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
  * 选择文字、粘贴（Android 才有的，长按终端弹的那一小条里也有：屏幕上的字放进一个能选的框里；能打字、剪贴板里有字时才有粘贴）、
- * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）
+ * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）。
+ * deck：平板分栏里的那几格（整页的终端是 null）：不止一格时最后是「往前挪一格」「往后挪一格」（和前一格、后一格对调；按住标题栏拖到另一格上也行）
  */
 @Composable
-internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view: TermView?, fullShown: Boolean, onSelect: () -> Unit) {
+internal fun TerminalMenu(
+    model: AppModel,
+    t: TerminalSession,
+    ui: TermUi,
+    view: TermView?,
+    fullShown: Boolean,
+    onSelect: () -> Unit,
+    deck: List<TerminalSession>? = null,
+) {
     var open by remember { mutableStateOf(false) }
     var keys by remember { mutableStateOf(false) }
-    // 剪贴板里有没有字：打开菜单时看一次
+    // 剪贴板里有没有字（会话收图片时也看有没有图片）：打开菜单时看一次
     val pasteable = remember(open) { open && view?.canPaste == true }
+    // 在分栏里第几格（不止一格时才有换位置那两项）
+    val at = if (deck != null && deck.size > 1) deck.indexOfFirst { it === t } else -1
     BackHandler(open) { if (keys) keys = false else open = false }
     Box {
         IconButton(
@@ -285,7 +297,7 @@ internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view:
             },
             modifier = Modifier.semantics {
                 contentDescription = "终端选项"
-                onClick(label = "快捷键、全屏显示、选择文字、粘贴、改成只看或可以操作、断开") {
+                onClick(label = "快捷键、全屏显示、选择文字、粘贴、改成只看或可以操作、断开" + if (at >= 0) "、换位置" else "") {
                     keys = false
                     open = true
                     true
@@ -325,6 +337,17 @@ internal fun TerminalMenu(model: AppModel, t: TerminalSession, ui: TermUi, view:
                 MenuRow(if (ui.isClosed) "关闭" else "断开", Glyph.XCircle, sub = if (ui.isClosed) null else "会话仍在电脑上运行") {
                     open = false
                     model.closeTerminal(t)
+                }
+                if (deck != null && at >= 0) {
+                    HorizontalDivider(thickness = 0.5.dp)
+                    MenuRow("往前挪一格", Glyph.ArrowLeft, enabled = at > 0) {
+                        open = false
+                        model.stepTerminal(t, -1)
+                    }
+                    MenuRow("往后挪一格", Glyph.ArrowRight, enabled = at < deck.size - 1) {
+                        open = false
+                        model.stepTerminal(t, 1)
+                    }
                 }
             }
         }

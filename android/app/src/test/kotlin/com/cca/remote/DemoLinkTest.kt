@@ -1,6 +1,7 @@
 package com.cca.remote
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.model.DemoLink
@@ -9,6 +10,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
@@ -37,6 +39,37 @@ class DemoLinkTest {
         assertTrue(script[1].second.contains("● Claude Code"))
         assertTrue(script.last().second.endsWith("›" + e + "[0m "))
         assertTrue(DemoLink.script(session(viewOnly = true)).last().second.contains("（只看：电脑只允许查看这个会话）"))
+    }
+
+    /** 贴图片：接上以后才收；认得的图片一会儿以后在打的这一行里接上「[Image #1] 」、说贴上了；认不出的马上说；只看的不收 */
+    @Test
+    fun pastingImages() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0)
+            val l = DemoLink(session(), false, CoroutineScope(main))
+            val out = StringBuffer()
+            val open = CountDownLatch(1)
+            val pasted = CountDownLatch(1)
+            l.onOutput = { out.append(String(it)) }
+            l.onState = { if (it == Attachment.State.Open) open.countDown() }
+            l.onPasted = { if (it == ImagePaste.Pasted) pasted.countDown() }
+            assertEquals(ImagePaste.Offline, runBlocking(main) { l.pasteImage(png) })
+            runBlocking(main) { l.start() }
+            assertTrue(open.await(5, TimeUnit.SECONDS))
+            assertEquals(ImagePaste.Kind, runBlocking(main) { l.pasteImage("x".toByteArray()) })
+            assertNull(runBlocking(main) { l.pasteImage(png) })
+            assertTrue(pasted.await(5, TimeUnit.SECONDS))
+            assertTrue(out.toString(), out.contains("[Image #1] "))
+            val v = DemoLink(session(viewOnly = true), true, CoroutineScope(main))
+            val vOpen = CountDownLatch(1)
+            v.onState = { if (it == Attachment.State.Open) vOpen.countDown() }
+            runBlocking(main) { v.start() }
+            assertTrue(vOpen.await(5, TimeUnit.SECONDS))
+            assertEquals(ImagePaste.Tool, runBlocking(main) { v.pasteImage(png) })
+        } finally {
+            main.close()
+        }
     }
 
     @Test

@@ -92,7 +92,8 @@ struct StateErrorCode: KnownValues {
 
 /// `notices[].code`（PROTOCOL 2.2）：对账时要做的改动，多半是照 Team 给这台设备的配置（名字里的 `policy` 是以前维护者的映射留下的叫法）；
 /// `nodes_pruned` 是没有路由器的设备上去掉可选节点里没有定义、也没有账号在用的（3.8.8 起）。`team_parked`、`team_busy`（Team 不再给的账号收起来、
-/// 还开着命令行会话先不收）以前的 cca 就有，App 3.8.8 起才认得（以前显示笼统的一句）
+/// 还开着命令行会话先不收）以前的 cca 就有，App 3.8.8 起才认得（以前显示笼统的一句）。`team_dropped`（Team 不再给、这台设备本来就有的账号：
+/// 留着、等你定收起来还是留着）、`team_sorted`（Team 给的账号照 Team 的列表重新排了先后）是 3.9.6 起的
 struct NoticeCode: KnownValues {
     let rawValue: String
     init(rawValue: String) { self.rawValue = rawValue }
@@ -103,7 +104,10 @@ struct NoticeCode: KnownValues {
     static let nodesPruned = NoticeCode(rawValue: "nodes_pruned")
     static let teamParked = NoticeCode(rawValue: "team_parked")
     static let teamBusy = NoticeCode(rawValue: "team_busy")
-    static let allKnown: [NoticeCode] = [.policyAdded, .policyAlias, .policyPinned, .nodesFilled, .nodesPruned, .teamParked, .teamBusy]
+    static let teamDropped = NoticeCode(rawValue: "team_dropped")
+    static let teamSorted = NoticeCode(rawValue: "team_sorted")
+    static let allKnown: [NoticeCode] = [.policyAdded, .policyAlias, .policyPinned, .nodesFilled, .nodesPruned, .teamParked, .teamBusy,
+                                         .teamDropped, .teamSorted]
 }
 
 struct RoutePref: KnownValues {
@@ -331,6 +335,8 @@ struct ResultCode: KnownValues {
     /// 恢复默认别名（`cca [codex|agy] rename KEY --team`、`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.4、4.14）：改好了（本来就是时也是它）；
     /// 一个账号的带着新的键
     static let aliasReset = ResultCode(rawValue: "alias_reset")
+    /// Team 不再给、这台设备本来就有的账号收起来了、留着了（`cca team dropped park|keep`，cca 3.9.6 起，PROTOCOL 4.14）
+    static let teamDropped = ResultCode(rawValue: "team_dropped")
     /// `cca cost hook on|off`：加上、去掉了 Claude App 里的会话记下账号的 hook（本来就是这样时也是它）。
     static let costHook = ResultCode(rawValue: "cost_hook")
     /// `cca cost line on|off`：状态栏里的本次金额改好了（本来就是这样时也是它；PROTOCOL 3.5）。
@@ -345,8 +351,8 @@ struct ResultCode: KnownValues {
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
-                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .costHook, .costLine, .costReview,
-                                         .edition, .exitTz]
+                                         .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .teamDropped, .costHook, .costLine,
+                                         .costReview, .edition, .exitTz]
 }
 
 struct FailCode: KnownValues {

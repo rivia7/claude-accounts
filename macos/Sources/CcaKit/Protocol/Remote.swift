@@ -106,13 +106,21 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     /// 会话的内容简介：会话的标题（Claude Code、Codex 给会话起的标题、/rename 起的名字，Antigravity 的会话标题；宿主记着、清理过，
     /// 最多 80 个字）。还没有、旧版 cca 给的是 nil
     var topic: String?
+    /// 用户给会话起的别名（`cca remote rename`：这台 Mac、别的机器、手机上改的都是这一个，宿主记着；最多 40 个字）。没起、旧版 cca 给的是 nil
+    var alias: String?
+    /// 改得了名（宿主认改名、这台 Mac 能操作它）。旧版 cca 没有这一项：false
+    var canRename: Bool
+    /// 贴得了图片（宿主收图片、里面的程序认图片、这台 Mac 能操作它）。旧版 cca 没有这一项：false
+    var canImage: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic
+        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias
         case place = "where"
         case sinceEpoch = "since_epoch"
         case localTerminal = "local_terminal"
         case hostName = "host_name"
+        case canRename = "can_rename"
+        case canImage = "can_image"
     }
 
     init(from decoder: Decoder) throws {
@@ -138,7 +146,14 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         team = c.string(.team).flatMap { $0.isEmpty ? nil : $0 }
         usd = c.double(.usd).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         topic = nonEmpty(c.string(.topic).map { Texts.plainLine($0, max: 80) })
+        alias = nonEmpty(c.string(.alias).map { Texts.plainLine($0, max: RemoteSession.aliasMax) })
+        // 只看的会话改不了名、贴不了图片（cca 本来就不给 true；再守一道）
+        canRename = c.bool(.canRename) == true && access == .control
+        canImage = c.bool(.canImage) == true && access == .control
     }
+
+    /// 别名最多几个字（cca 的 `ALIAS_MAX`）
+    static let aliasMax = 40
 
     var isLocal: Bool { place == .local }
     /// 现在接得上：宿主有回应、那台机器连着服务器
@@ -332,8 +347,10 @@ struct RemoteTemplatesDoc: CcaDocument, Equatable {
     var kind: String?
     var templates: [RemoteTemplate]
     var launcher: RemoteLauncher?
+    /// 各个工具在模板里能另外设的（工具的名字 → 能挑的，3.9.5 起）；旧版 cca 没有（它也不认 `--model` 这几个：弹层里不给这几项）
+    var choices: [String: RemoteTemplateChoices]
 
-    enum CodingKeys: String, CodingKey { case version, kind, templates, launcher }
+    enum CodingKeys: String, CodingKey { case version, kind, templates, launcher, choices }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -341,9 +358,35 @@ struct RemoteTemplatesDoc: CcaDocument, Equatable {
         kind = c.string(.kind)
         templates = c.lossyArray(RemoteTemplate.self, .templates) ?? []
         launcher = c.lossy(RemoteLauncher.self, .launcher)
+        choices = c.lossyDictionary(RemoteTemplateChoices.self, .choices) ?? [:]
     }
 
     func template(_ id: String) -> RemoteTemplate? { templates.first { $0.id == id } }
+    /// 这个工具在模板里能另外设的；旧版 cca 是 nil
+    func choices(_ tool: ToolID) -> RemoteTemplateChoices? { choices[tool.rawValue] }
+}
+
+/// 一个工具在模板里能另外设的（`choices.<工具>`，PROTOCOL 9.4）：常用的模型（只是给人挑的：也可以填别的，工具自己认）、
+/// 思考强度的档位、有没有快速模式（Antigravity 没有）
+struct RemoteTemplateChoices: Decodable, Sendable, Equatable {
+    var models: [String]
+    var efforts: [String]
+    var fast: Bool
+
+    enum CodingKeys: String, CodingKey { case models, efforts, fast }
+
+    init(models: [String], efforts: [String], fast: Bool) {
+        self.models = models
+        self.efforts = efforts
+        self.fast = fast
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        models = c.lossyArray(String.self, .models) ?? []
+        efforts = c.lossyArray(String.self, .efforts) ?? []
+        fast = c.bool(.fast) ?? false
+    }
 }
 
 /// 一个模板：用哪个工具、在哪个文件夹、带哪些参数起会话。账号不在模板里（3.7.10 起）：起会话的那一头挑（手机、另一台机器）；
@@ -366,9 +409,13 @@ struct RemoteTemplate: Decodable, Sendable, Equatable, Identifiable {
     var line: Bool
     /// 现在用不了的原因；用得了是 nil
     var problem: RemoteTemplateProblem?
+    /// 另外设的模型、思考强度、快速模式（3.9.5 起）；没设是 nil（照工具自己的）
+    var model: String?
+    var effort: String?
+    var fast: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, tool, dir, args, line, problem
+        case id, name, tool, dir, args, line, problem, model, effort, fast
         case argsLine = "args_line"
     }
 
@@ -385,6 +432,9 @@ struct RemoteTemplate: Decodable, Sendable, Equatable, Identifiable {
         argsLine = c.string(.argsLine) ?? args.map(shellQuoteIfNeeded).joined(separator: " ")
         line = c.bool(.line) ?? false
         problem = c.lossy(RemoteTemplateProblem.self, .problem)
+        model = nonEmpty(c.string(.model))
+        effort = nonEmpty(c.string(.effort))
+        fast = c.bool(.fast)
     }
 }
 
@@ -504,9 +554,13 @@ struct RemotePeerTemplate: Decodable, Sendable, Equatable, Identifiable {
     var args: String
     /// 能带一句开场白
     var line: Bool
+    /// 那台机器上另外设的模型、思考强度、快速模式（3.9.5 起）；没设的、那台机器上的 cca 是旧版的是 nil
+    var model: String?
+    var effort: String?
+    var fast: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, digest, name, tool, account, dir, args, line
+        case id, digest, name, tool, account, dir, args, line, model, effort, fast
         case hostAccount = "host_account"
     }
 
@@ -524,6 +578,9 @@ struct RemotePeerTemplate: Decodable, Sendable, Equatable, Identifiable {
         dir = c.string(.dir) ?? ""
         args = c.string(.args) ?? ""
         line = c.bool(.line) ?? false
+        model = nonEmpty(c.string(.model))
+        effort = nonEmpty(c.string(.effort))
+        fast = c.bool(.fast)
     }
 }
 

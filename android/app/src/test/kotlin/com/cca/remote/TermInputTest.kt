@@ -4,10 +4,13 @@ import android.view.KeyEvent
 import com.cca.remote.kit.KeyEncoder
 import com.cca.remote.kit.KeyMode
 import com.cca.remote.kit.TermKey
+import com.cca.remote.ui.ClipImage
 import com.cca.remote.ui.DeadKeys
 import com.cca.remote.ui.TermInput
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 输入法打的、实体键盘按的怎么编（TermInput）：照 iPhone 的 SwiftTerm 加 KeyEncoder */
@@ -94,6 +97,32 @@ class TermInputTest {
         assertEquals(e + "[13;3~", hw(KeyEvent.KEYCODE_F3, alt = true, m = kitty))
         assertEquals(e + "[1;5Q", hw(KeyEvent.KEYCODE_F2, ctrl = true, m = kitty))
         assertEquals("只报按下松开（2）、不消除歧义的还是 SS3", e + "OQ", hw(KeyEvent.KEYCODE_F2, m = KeyMode(kitty = 2)))
+    }
+
+    /** 只看的终端上实体键盘的 Ctrl+C 关掉它：只按着 Ctrl 才算（和 iPhone 的 keyboardShortcut("c", modifiers: .control) 一样） */
+    @Test
+    fun ctrlCOnAViewOnlyTerminal() {
+        assertTrue(TermInput.ctrlC(KeyEvent.KEYCODE_C, ctrl = true, alt = false, shift = false, meta = false))
+        assertFalse("Ctrl+Alt+C", TermInput.ctrlC(KeyEvent.KEYCODE_C, ctrl = true, alt = true, shift = false, meta = false))
+        assertFalse("Ctrl+Shift+C", TermInput.ctrlC(KeyEvent.KEYCODE_C, ctrl = true, alt = false, shift = true, meta = false))
+        assertFalse("只按 C", TermInput.ctrlC(KeyEvent.KEYCODE_C, ctrl = false, alt = false, shift = false, meta = false))
+        assertFalse("Ctrl+V", TermInput.ctrlC(KeyEvent.KEYCODE_V, ctrl = true, alt = false, shift = false, meta = false))
+        // 能操作的终端上编出来的 Ctrl+C 正是 kit 认的那一下（送不到程序时关掉终端：KeyEncoder.isCtrlC）
+        assertTrue(KeyEncoder.isCtrlC(TermInput.hardware(KeyEvent.KEYCODE_C, 'c'.code, 'c'.code, true, false, false, false, legacy)!!))
+        assertTrue(KeyEncoder.isCtrlC(TermInput.typed("c", true, legacy)!!))
+        assertTrue(KeyEncoder.isCtrlC(TermInput.hardware(KeyEvent.KEYCODE_C, 'c'.code, 'c'.code, true, false, false, false, KeyMode(kitty = 1))!!))
+    }
+
+    /** 剪贴板里只有图片（没有字）时「粘贴」贴图片；拖进来的有图片就当图片（和 iPhone、iPad 一样） */
+    @Test
+    fun clipboardImages() {
+        assertTrue(ClipImage.only(listOf("image/png")))
+        assertTrue("图片的地址不算字", ClipImage.only(listOf("image/jpeg", "text/uri-list")))
+        assertFalse("有字照旧贴字", ClipImage.only(listOf("image/png", "text/plain")))
+        assertFalse(ClipImage.only(listOf("text/plain")))
+        assertFalse(ClipImage.only(emptyList()))
+        assertTrue(ClipImage.has(listOf("text/plain", "IMAGE/WEBP")))
+        assertFalse(ClipImage.has(listOf("text/html")))
     }
 
     /** 死键：和下一个字合成；按两下、跟着空格的是这个符号自己；合不成、和 Ctrl 一起按的不合成（外面先打出这个符号） */

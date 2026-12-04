@@ -8,11 +8,11 @@ use super::tool::{acct_json_cached, acct_json_store, t, tools, Tool};
 use crate::dict;
 use crate::py::fs::{load_json, load_quiet, save_json};
 use crate::py::num::ceil_to;
-use crate::py::obj::{Dict, List, V};
+use crate::py::obj::{str_list, Dict, List, V};
 use crate::py::path;
 use crate::py::R;
 use crate::re;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// 端口这类值当整数看（`isinstance(p, int)`：布尔值在 Python 里也是 int）
@@ -48,6 +48,8 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
             st.pop("parked");
         }
     }
+    // 这台设备本来就有的账号 Team 不再给了：不自动收，记下来问（team_drop；要在 team_names 之前：让出别名的记录那时就去掉了）
+    team_drop(table, tool, &st);
     // 别名一起分（team_names）：刚加进来的、只写邮箱的、照 Team 给的用着的，和 Team 起的、现在没人给的让出来的
     let names = team_names(c, table, tool, &st, &added);
     // 刚加进来的账号只说一句「添加了」，用分好别名以后的键（用的是「Team 的名字-别名」时为什么接在后面）
@@ -78,6 +80,8 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
         };
         notice("policy_alias", &said, dict! { "tool" => tool.name, "key" => &n.new, "old_key" => &n.old });
     }
+    // Team 给的账号照 Team 的列表排在一起（别名分好以后：键都是最后的样子）
+    let sorted = team_sort(c, table, tool, &st);
     // 邮箱助手只在 Mac 上有：别处不说转发中转的事（三种工具都有邮箱助手：各说各的，说过的记在各自的状态里）
     if !tool.mail_rules.is_empty() && cfg!(target_os = "macos") {
         team_forwarders_say(&st, tool);
@@ -100,7 +104,7 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
         );
         table.set(k.clone(), want);
     }
-    if (!fixed.is_empty() || !added.is_empty() || !names.is_empty() || parked_now) && !*RO {
+    if (!fixed.is_empty() || !added.is_empty() || !names.is_empty() || parked_now || sorted) && !*RO {
         save_json(&tool.table, &V::Dict(table.clone()), Some(0o600), true)?;
     }
     let errs = table_problems(c, table, tool, &pm);
@@ -222,6 +226,171 @@ fn team_park(table: &Dict, tool: &Tool, st: &Dict, added: &[String]) -> bool {
         st.set("team_added", by);
     }
     changed
+}
+
+/// 这台设备本来就有的账号（不是 Team 加进来的：team_added 里没有）Team 给着的时候记在工具状态的 `team_given`（{账号目录名: {"team": Team 的编号,
+/// "name": Team 的名字}}，3.9.6 起）。Team 不再给了——映射里没有它了（管理员去掉了它、不再给这台设备，退出了那个 Team、被移除了），那个 Team
+/// 又说得准（grant_settled）——不像 Team 加进来的那样自动收起来（team_park）：账号留在账号表里，记进 `team_dropped`（{账号目录名: {"team", "name"}}），
+/// 说一声（notice team_dropped），等用户定收起来还是留着（cmd::team::cmd_team_dropped：终端里 cca team dropped，App、手机上照 _gui state 账号的
+/// team_dropped 问）。定了留着的那一项记上 "kept": true（以后不再问，账号就是这台设备自己的了）；定了收起来的换进 team_added，team_park 照常收。
+/// 又给了：team_dropped 里的去掉，照旧记进 team_given；账号不在账号表里了（删掉了、收起来了）：记录都去掉。3.9.5 及以前没有 team_given：映射里没有了、
+/// 认得出别名是哪个 Team 起的也当那个 Team 不再给了（given_before；有 Team 的配置一时读不出来时不这样认：说不准还给不给）
+fn team_drop(table: &Dict, tool: &Tool, st: &Dict) {
+    let (given, dropped) = (st.dict("team_given").unwrap_or_default(), st.dict("team_dropped").unwrap_or_default());
+    let names = st.dict("team_alias").unwrap_or_default();
+    let gs = super::team::grants();
+    if gs.is_empty() && given.is_empty() && dropped.is_empty() {
+        return; // 没用 Team 的机器：什么都不用读
+    }
+    let added = st.dict("team_added").unwrap_or_default();
+    let src = policy_sources(tool);
+    let ids: HashSet<String> = table.keys().iter().map(|k| acct_id(k, tool)).collect();
+    for rec in [&given, &dropped] {
+        for aid in rec.keys() {
+            if !ids.contains(&*aid) {
+                rec.pop(&aid);
+            }
+        }
+    }
+    let mut sure: Option<bool> = None; // 没有一时读不出来的 Team 配置（用到才查）
+    for (k, v) in table.items() {
+        let (a, e) = parse_key(&k);
+        let el = e.to_lowercase();
+        if is_api(&v) || el.is_empty() {
+            continue;
+        }
+        let aid = acct_id(&k, tool);
+        if added.has(&aid) {
+            continue; // Team 加进来的：team_park 收
+        }
+        if let Some(tid) = src.str(&el) {
+            let now = dict! { "team" => &*tid, "name" => super::team::grant_name(&tid).unwrap_or_default() };
+            if !given.get(&aid).is_some_and(|g| g.py_eq(&V::Dict(now.clone()))) {
+                given.set(&*aid, now);
+            }
+            dropped.pop(&aid);
+            continue;
+        }
+        if dropped.has(&aid) {
+            continue; // 记下了：还没定的、定了留着的
+        }
+        let from = match given.dict(&aid) {
+            Some(g) => {
+                let tid = g.str("team").map(|s| s.to_string()).unwrap_or_default();
+                if !super::team::grant_settled(&tid) {
+                    continue; // 那个 Team 的配置一时读不出来：说不准还给不给
+                }
+                given.pop(&aid);
+                Some((tid, g.str("name").map(|s| s.to_string()).unwrap_or_default()))
+            }
+            None if *sure.get_or_insert_with(|| super::team::unreadable_grants().is_empty()) => {
+                given_before(&gs, names.dict(&aid), &a)
+            }
+            None => None,
+        };
+        let Some((tid, name)) = from else { continue };
+        dropped.set(&*aid, dict! { "team" => tid.as_str(), "name" => name.as_str() });
+        let who = if name.is_empty() { "Team ".to_string() } else { format!("「{name}」") };
+        notice(
+            "team_dropped",
+            &format!(
+                "! {who}不再给这台设备 {} 账号 {}：它原本就在这台设备上，先留着；要收起来（登录还留着）运行 cca team dropped",
+                tool.label,
+                label_of(&k)
+            ),
+            dict! { "tool" => tool.name, "key" => &*k, "team" => tid.as_str(), "team_name" => name.as_str() },
+        );
+    }
+    for (key, rec) in [("team_given", given), ("team_dropped", dropped)] {
+        if rec.is_empty() {
+            st.pop(key);
+        } else {
+            st.set(key, rec);
+        }
+    }
+}
+
+/// 3.9.5 及以前没有 team_given：Team 不再给了的这台设备本来就有的账号，别名（alias）认得出是哪个 Team 起的才当是那个 Team 不再给的，返回
+/// (Team 的编号, 名字)；认不出的当这台设备自己的，不问。team_alias 里记着、没自己改过的（rec：成员设备上 Team 起的别名都记着）照记着的选了的
+/// Team、或者记着的（用着的）是哪个 Team 照位置编的「Team 的名字-N」认；没有记录的只认管理员这台设备上它自己的 Team 照位置编的（以前管理员
+/// 这台不记它自己的 Team 给的）
+fn given_before(gs: &[super::team::Grant], rec: Option<Dict>, alias: &str) -> Option<(String, String)> {
+    if alias.is_empty() {
+        return None;
+    }
+    let found = match rec.filter(|r| r.str("a").as_deref() == Some(alias)) {
+        Some(r) => {
+            let (tid, t) =
+                (r.str("tid").map(|s| s.to_string()).unwrap_or_default(), r.str("t").map(|s| s.to_string()).unwrap_or_default());
+            gs.iter()
+                .find(|g| g.id == tid)
+                .or_else(|| gs.iter().find(|g| team_numbered(&t, &g.name) || team_numbered(alias, &g.name)))
+        }
+        None => gs.iter().find(|g| g.admin && team_numbered(alias, &g.name)),
+    };
+    found.map(|g| (g.id.clone(), g.name.clone()))
+}
+
+/// Team 不再给、还没定收起来还是留着的账号（team_drop 记下的、没有 "kept" 的）：{账号目录名: {"team": 编号, "name": Team 的名字}}
+pub fn team_dropped_open(st: &Dict) -> Dict {
+    let out = Dict::new();
+    for (aid, d) in st.dict("team_dropped").unwrap_or_default().items() {
+        if let Some(d) = d.as_dict().filter(|d| !d.truthy("kept")) {
+            out.set(&*aid, d);
+        }
+    }
+    out
+}
+
+/// Team 给的账号照 Team 的列表（team_order：先加入的 Team 在前，各个 Team 里照管理员列表的先后——默认的别名照它编号）排成一块，放在原来第一个
+/// Team 给的账号的位置；这台设备自己的账号先后不动（3.9.6 起）。排过的先后记在工具状态的 `team_order`（[账号目录名…]，只有账号表里有的）：
+/// 这一份没变（Team 加、去掉、挪动了这台设备的账号才变）就不再排，用户自己调的先后（cca reorder、App 里拖）留着。排之前记下 order_base（和
+/// cca reorder 一样：端口池、路由器的摘要、启动器和头像的颜色照原来的先后，见 base_order）。返回账号表的先后改了没有
+fn team_sort(c: &Dict, table: &Dict, tool: &Tool, st: &Dict) -> bool {
+    let order = team_order(tool);
+    if order.is_empty() && !st.has("team_order") {
+        return false; // 没有 Team 给的账号（没用 Team 的机器都是这样）
+    }
+    let rank: HashMap<&str, usize> = order.iter().enumerate().map(|(i, e)| (&**e, i)).collect();
+    let keys = table.keys();
+    let rank_of = |k: &str| (!is_api(&table.at(k))).then(|| rank.get(parse_key(k).1.to_lowercase().as_str()).copied()).flatten();
+    let mut team: Vec<(usize, Rc<str>)> = keys.iter().filter_map(|k| rank_of(k).map(|r| (r, k.clone()))).collect();
+    if team.is_empty() {
+        st.pop("team_order");
+        return false;
+    }
+    team.sort_by_key(|(r, _)| *r);
+    let sig: Vec<String> = team.iter().map(|(_, k)| acct_id(k, tool)).collect();
+    if st.list("team_order").is_some_and(|h| h.strs().iter().map(|s| &**s).eq(sig.iter().map(String::as_str))) {
+        return false; // 排过了，Team 的列表没变：用户调过的先后留着
+    }
+    st.set("team_order", str_list(sig));
+    let mut out: Vec<Rc<str>> = Vec::with_capacity(keys.len());
+    let mut placed = false;
+    for k in &keys {
+        if rank_of(k).is_none() {
+            out.push(k.clone());
+        } else if !placed {
+            out.extend(team.iter().map(|(_, k)| k.clone()));
+            placed = true;
+        }
+    }
+    if out == keys {
+        return false;
+    }
+    let base: Vec<String> = base_order(c, table, tool).iter().map(|k| acct_id(k, tool)).collect();
+    st.set("order_base", str_list(base));
+    let items: Vec<(Rc<str>, V)> = out.iter().map(|k| (k.clone(), table.at(k))).collect();
+    table.clear();
+    for (k, v) in items {
+        table.set(k, v);
+    }
+    notice(
+        "team_sorted",
+        &format!("• 按 Team 的列表重排了 {} 账号的顺序（Team 给的排在一起）", tool.label),
+        dict! { "tool" => tool.name },
+    );
+    true
 }
 
 /// 账号表的问题（只看，不改）：reconcile、表单都用它
@@ -363,6 +532,8 @@ pub fn reconcile_all(c: &Dict) -> R<()> {
     for tool in tools() {
         tool.clear_errs();
     }
+    // 时区跟出口只给新加的账号默认开：已有的账号记进 exit_tz_off，只做一次（要在照 Team 的配置加账号之前，session.rs 的 exit_tz_old_off）
+    crate::cmd::session::exit_tz_old_off(c);
     policy_nodes_fill(c, false);
     for tool in tools() {
         let Some(table) = tool.tab() else { continue };
@@ -377,6 +548,9 @@ pub fn reconcile_all(c: &Dict) -> R<()> {
     }
     // 没有路由器的机器上，可选节点里哪儿都没有定义、也没有谁要的去掉（和上面补节点相对；账号表都对完了才看得准谁在用）
     crate::cmd::corenet::nodes_prune(c);
+    // 没有路由器的机器上，照内置代理的节点定义记下各可选节点现在的摘要（有路由器的机器在同步路由器时照路由器上的记）：
+    // Team 改了节点的定义，记下的跟着变
+    crate::cmd::corenet::nodes_track(c);
     Ok(())
 }
 
@@ -398,9 +572,22 @@ pub fn cfg_clean(c: &Dict) {
     for tool in tools() {
         let Some(key) = tool.state_key else { continue };
         if let Some(s) = c.dict(key) {
-            let keep = ["ports", "last", "api_ids", "api_keys", "ref_keys", "key_hints", "policy_skip", "parked"]
-                .iter()
-                .any(|k| s.truthy(k));
+            let keep = [
+                "ports",
+                "last",
+                "api_ids",
+                "api_keys",
+                "ref_keys",
+                "key_hints",
+                "policy_skip",
+                "parked",
+                "team_dropped",
+                "team_given",
+                "team_order",
+                "exit_tz_off",
+            ]
+            .iter()
+            .any(|k| s.truthy(k));
             if !keep {
                 c.pop(key);
             }

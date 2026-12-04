@@ -23,7 +23,7 @@
 - 宿主（`cli/src/cmd/remote/host.rs`，`remote-host`）：开一对 pty（`pty.rs`：`posix_openpt` 那一套，musl 没有 `forkpty`），从的那头照用户终端现在的 termios 和大小设好，在上面起客户端（自己一个会话、pty 是它的控制终端、标准输入输出错误都是它；环境、参数、当前目录原样，信号的处理方式都是默认的）。宿主**不给客户端加、减任何环境变量**（它要的工具、账号都从参数拿），自己也什么都不往终端上说。用户的终端另开一份（`reopen_tty`：标准输入那一份是和 shell 共用的，在它上面设不阻塞会连 shell 的也改掉）切到原始模式，按键原样写进 pty，pty 的输出原样写回终端。客户端退出后把它最后的输出读完（pty 关了，或者 0.2 秒没有新的——它起的后台进程可能还开着 pty——最多等 2 秒），还原终端，退出码就是客户端的（被信号杀掉是 128 + 信号）
 - 宿主起不来（不在终端里、开不了 pty、建不了会话目录、终端另开不了）时照原样直接 `exec` 客户端：开关开着也不能让会话启动不了。客户端找不到时退出码 127（和 `env` 一样）
 - 启动它的终端没了（关了窗口、SSH 断了：收到 SIGHUP，或者读写终端出错）：宿主不退出，会话照样运行。bash 那边 `trap ':' INT TERM HUP` 本来就让 cca 接着等，所以收尾照常（这时往终端写的提示写不出去，无妨）。发给宿主的 SIGTERM / SIGINT / SIGQUIT 转给 pty 上的前台进程组
-- 接回去：`cca remote attach [-r] [编号前几位]`（`attach.rs`，`remote-attach`；bash 直接 `exec` 辅助程序，中间不留 bash）是一个普通的终端程序，经会话目录里的 socket 接上宿主。只有一个会话时不用写编号；`-r` 只看不操作。断开（会话接着运行）：先按 Ctrl-\，再按 d 或者 .；连按两次 Ctrl-\ 给会话本身发一个；先按 Ctrl-\ 再按 f（或者 F）是会话照这个终端排（全屏用，见下面「几个终端接着同一个会话」；再按一次照旧）；这个终端被关掉、进程收到 SIGTERM / SIGHUP 也是断开（界面 App 的「断开」以后就用它）。退出码：会话结束了是客户端的退出码，自己断开是 0，64 用法不对或者前缀对上了好几个，65 没有这个会话，66 经服务器接入别的机器上的会话没成（M2），68 宿主没了（没说会话结束连接就断了，或者这边太慢被它断开），69 不在终端里
+- 接回去：`cca remote attach [-r] [编号前几位]`（`attach.rs`，`remote-attach`；bash 直接 `exec` 辅助程序，中间不留 bash）是一个普通的终端程序，经会话目录里的 socket 接上宿主。只有一个会话时不用写编号；`-r` 只看不操作。断开（会话接着运行）：先按 Ctrl-\，再按 d 或者 .；连按两次 Ctrl-\ 给会话本身发一个；先按 Ctrl-\ 再按 f（或者 F）是会话照这个终端排（全屏用，见下面「几个终端接着同一个会话」；再按一次照旧）；这个终端被关掉、进程收到 SIGTERM / SIGHUP 也是断开（界面 App 的「断开」以后就用它）；按键送不到会话里的程序时（只看的、重新接上的那一阵）按 Ctrl+C 也是断开（下面「Ctrl+C 退出」）。退出码：会话结束了是客户端的退出码，自己断开是 0，64 用法不对或者前缀对上了好几个，65 没有这个会话，66 经服务器接入别的机器上的会话没成（M2），68 宿主没了（没说会话结束连接就断了，或者这边太慢被它断开），69 不在终端里，70 按键送不到程序时按了 Ctrl+C（会话接着运行）
 - 会话目录 `~/.cca/remote/`（700，要是自己的、不是链接）：每个会话一个 `<编号前 12 位>.sock`（600）和一份 `.json`（600：`{v, sid, pid, tool, key, name, cwd, since}`，没有密钥，有动静时碰一下修改时间、最多 5 秒一次，以后设备统计算闲置用）。连上来的再核对一遍是不是同一个用户（`SO_PEERCRED` / `getpeereid`）。`~/.cca` 很深、socket 的地址（macOS 最长 104 个字节）放不下整个路径时，先进到目录里用相对路径（`in_dir`：只在还没起客户端、没有别的线程时；先试一下回不回得来，当前目录读得了却进不去时就不去——客户端要在原来的目录里启动）。宿主正常退出时两个文件都删掉；被强行结束留下的由下一次 `cca remote list` / `attach` 清掉（`CCA_RO=1` 时不清）。这里没有凭证，没进 `CCA_DIR_PRIVATE`（挡 Read / Edit 也挡不住连 socket：同一个用户的进程本来就能往彼此的终端里写）；配对的密钥在钥匙串 / `secrets/` 里（`secrets/**` 本来就在 `CCA_DIR_PRIVATE` 里、不进 `cca restore` 的备份），这个目录里的配对表 `peers.json` 没有密钥
 - socket 上的帧：`类型(1) 长度(4，大端) 内容`，最长 1 MB（`local.rs`）。接入方 → 宿主：`HELLO`（版本、标志、列数、行数；标志 1 是只看，2 是不算进窗口大小——别的机器上只让看的接入方带着，转接那头加的；4 是能缩放（iOS 上的 cca App，见下一条）；宿主只认头一个 HELLO，之后再说一遍改不了“只看”）、`INPUT`、`RESIZE`（`列(2) 行(2)`，后面可以多一个字节：1 是照这一处排，`FILL`，见下一条）、`DETACH`、`STATUS_REQ`、`END`（结束这个会话：这台机器上的 socket 上说得了；别的机器上的，只有能操作的配对对远程启动的会话说的转接那头才转，见下面「结束一个会话」）；宿主 → 接入方：`WELCOME`、`OUTPUT`、`EXIT`（退出码）、`STATUS`（JSON：说明里的那些加上现在的大小、有几处接入、启动它的终端还在不在）、`SIZE`（0x17，会话现在的大小 `列(2) 行(2)`：只给说过能缩放的）。不认识的帧不理。中转把同样这几种放进加密的记录里
 - 几个终端接着同一个会话：都能看、都能操作（`-r` 的按键不送过去；最多 8 个）。pty 的大小取**算进去的各处都画得下的**（列、行各取最小）：启动它的终端（没了就不算它）和普通的接入方（`cca remote attach`、界面 App 的终端——它在伪终端里跑的也是 attach、网页端）总算进去；HELLO 带标志 4（能缩放：iOS 上的 cca App，会话比它的屏幕大时缩小了画、双指放大拖着看）的只有**它最后打了字**时才算（`Host::lead`：谁最后打字照谁，像 tmux 的 `window-size latest`；2026-11-26 用户定的），它**一接上就算它打了字**（2026-11-27 用户定的：「iOS 接入会话的时候一定会切换到手机缩放，后续逻辑不变」；只看的——HELLO 的标志 1，别的机器上只让看的标志 2——不算：它打不了字，照它排就让别处平白变窄）。打字是除了鼠标的上报（SGR、urxvt、X10）和焦点进出以外的输入（`vt::typing`）：手机上拖着滚动、Mac 上挪鼠标不抢。所以手机上一打开会话就照手机排、Mac 上的跟着变窄，回到 Mac 上打一个键就变回来（手机缩小了画），手机上再打字又照手机排；手机上只是看着、拖着滚动时不抢回来。3.7.4～3.7.6 开的会话（宿主是那时的）接上时不算打字：手机打了字才照它排。有人接入、断开、改了窗口大小、换了人打字就重算；大小变了告诉能缩放的各处（`SIZE`，接上时也说一次，在回放前面），App 照这个大小排终端。只按最小的算：不模拟屏幕，窗口大的那边客户端只用到左上角那一块。全屏显示时例外（2026-12-02 修 Mac App 全屏只占左上角那一块）：RESIZE 带着 `FILL`（Mac App 全屏显示着的那个终端、iPhone / iPad 全屏时、`cca remote attach` 里先按 Ctrl-\ 再按 f）的那一处是最后打字的那一处时，**只照它排**（`fit`：它一说要就算它打了字，像能缩放的接入时那样），全屏铺得满；比它小的终端（多半是启动它的那个）这一阵画乱了，那边打一个键（又取都画得下的，客户端重画）、这边退出全屏、App 换到后面去都恢复。只看的、不算进窗口大小的说了不算；照它排着的那一处走了照旧。旧的宿主只看前 4 个字节：3.9.2 及以前开的会话全屏照旧只占左上角，重新开一次会话才有。旧的宿主（3.7.3 及以前开的会话）不认标志 4：手机照旧算进去，App 收不到 `SIZE` 就照自己的窗口排
@@ -37,6 +37,25 @@
 - 后接入的看到什么：先是终端现在的模式（`Modes::restore`：光标键、自动换行、光标显隐、备用屏幕、鼠标上报、焦点、括号粘贴……只记 `DEC_TRACKED` 里的，一条乱写的序列占不满这张表，会清屏、换成 VT52 的那几个也不重放；还有 modifyOtherKeys、小键盘模式、光标的样子），再是回放（`Ring`：最近 256 KB，只在内存里；只有普通字节（响铃去掉）、完整的 CSI / ESC 序列和超链接，通知、标题、图片、窗口操作这些不重放；按整段进、整块丢，不会从半条序列或者半个字开始），再是 kitty 键盘协议的标志（`restore_keys`：它是一层层压进去的，回放里又有当时压、弹的那几条，所以放在回放后面，先全弹掉再照现在的压），最后让客户端重画一遍（大小变了它自己会重画；没变就把 pty 的行数减一、80 毫秒后改回来）。回放里的历史是照当时的窗口大小画的，接入的终端大小不一样时可能错位，重画以后界面是对的
 - 断开时接入端把会话在这个终端上打开的模式关掉（`Modes::undo`：最后才离开备用屏幕），终端回到原样
 - 断开的按键（`keys.rs`）：会话里的程序会让终端换一种办法报按键，Ctrl-\ 不再是一个字节。认：0x1c，kitty 键盘协议的 `CSI 92 ; 5 u`（开了“报松开”时松开的那条不打断；大写锁定、数字锁定加在修饰上的 64、128 不算），modifyOtherKeys 的 `CSI 27 ; 5 ; 92 ~`；后面的 d 也认 `CSI 100 u`。按过前缀以后来了半条序列就等它到齐。括号粘贴的两个标记之间原样送过去，里面碰巧有这两个键不算。界面 App 写进终端的 `ESC _ cca;… ESC \`（APC，`APP_SAYS`）整条拿掉：`fill=1` / `fill=0` 设 `Keys::fill`（Ctrl-\ f 也换它），别的说法也不送（以后加的旧版不认，也不该变成按键）
+- Ctrl+C 退出（2026-12-04 维护者要的「为远程会话增加快捷键 control + c 可以退出终端」，选的是「只在按键送不到程序时」）：按键送不到会话里的程序时，
+  四处按 Ctrl+C 都是退出这个终端（会话在那边接着运行）；送得到的时候 Ctrl+C 照常送给程序——Claude Code 靠它清空输入、连按两次退出，Codex 靠它中断，
+  任何时候都拿来退出的话这几样就按不出来了。
+  - 命令行（`keys.rs` 的 `ctrl_c_quits`、`quit`；`attach.rs` 的 `End::Quit`、`EXIT_QUIT`）：`-r` 只看的、那边只让看的（`attached` 照 `read_only` 设）、重新接上的那一阵
+    （`run` 在说「连接断了」以后打开，接上以后 `attached` 照接法重设）。认 0x03、kitty 键盘协议的 `CSI 99 ; 5 u`（报松开时的按下、锁定键加的 64、128 都算）、
+    modifyOtherKeys 的 `CSI 27 ; 5 ; 99 ~`；松开的那条、Ctrl+Shift+C（有的终端里是复制）、粘贴进来的 0x03 不算；按过 Ctrl-\ 以后也是退出。
+    收场和断开一样（告诉宿主 `DETACH`、还原终端、「已断开，会话还在运行」），只是退出码 70：界面 App 照它关掉终端。重连时那一句是「不等了：按 Ctrl+C」，
+    那边只让看的两句后面写着「（按 Ctrl+C 退出）」
+  - Mac App（`SizedTerminalView.watchKeys` 先看一眼 → `TerminalSurface.ctrlC`，`RemoteTerminal.ctrlCCloses`）：还没起、结束了、没起来、只看的终端按 ⌃C 是关掉它
+    （`closeRemoteTerminal`，和那一格的 × 一样；只看的不靠接入端认，旧版 cca 起的接入端也是）；能操作、在运行的照常交给 SwiftTerm 写给接入端，记下按过
+    （`pressedCtrlC`）：接入端在重连的那一阵认它退出（70），App 看到 70、一分钟内在这个终端里按过 ⌃C 就关掉终端（`quitByCtrlC`：重连时问服务器、连、握手是阻塞着做的，
+    最晚半分钟才看到按键）。会话里的程序自己用 70 退出的不关（没按过），照「已断开，会话仍在运行」说。「关闭」按钮的说明里写着 ⌃C
+  - iPhone / iPad（`TerminalSession.keysReach`、`onCtrlC`；CcaRemoteKit 的 `KeyEncoder.isCtrlC`，认的和 `keys.rs` 一样）：只看的、正在接、断着、结束了按 Ctrl+C 是关掉
+    （`closeTerminal`：iPhone 上回到列表，iPad 分栏里拿掉那一格）。终端接着键盘时（软键盘上面那一排粘的 Ctrl 加 c、实体键盘）在 `TerminalSurface.typed` 里认；
+    只看的终端不接键盘，实体键盘的 ⌃C 到不了它，这一页另放一个看不见的按钮接（`ctrlCCloses`：`.keyboardShortcut("c", modifiers: .control)`；送得到时不放，
+    不然它抢在 SwiftTerm 前面；iPad 分栏里只放在正在用的那一格）
+  - 网页端（`app.js` 的 `ctrlC`、`ctrlKey`）：只能看、正在接、断着、结束了按 Ctrl+C 是回到列表（和「回到列表」「断开」一样）。按键条上的 ^C、粘的 Ctrl 加 c 走 `ctrlC`；
+    键盘上的 Ctrl+C 在整页上接（结束了、断着时终端没有焦点），选着字的时候不算（电脑上的浏览器里 Ctrl+C 是复制）、输入框里的不算。网页的文件编在服务端程序里：
+    Team 的服务器更新了才到手机上
 - 慢的不拖住别人：一个接入方还没写出去的超过 2 MB 就断开它（它再接入时重新回放）；启动它的终端太慢时，有别的接入方就照读客户端的输出，它待写的攒到 2 MB 丢掉、等它写得动了从头回放（`LOCAL_DROP`，要比一次回放大得多），只有它一个时和直接运行一样让客户端等着（`LOCAL_HIGH`）。客户端退出以后把 pty 里剩下的都读出来、写给终端（只要还写得动就写完），再告诉别的接入方
 - 结束一个会话：`cca remote end [编号前几位]`（`manage.rs` 的 `remote-end`；只有一个会话时不用写编号，退出码 64 / 65 照 `attach` 的）。
   等于关掉它的终端：辅助程序在 socket 上说一个 `END`，宿主给 pty 上的前台进程组和客户端自己发 SIGHUP（再发一个 SIGCONT：停着的收不到），
@@ -79,6 +98,40 @@
   什么都不说）。宿主变了才记，并把 `TOPIC`（0x1b，同样的内容）写进转接进程的标准输入（`set_topic`；转接进程卡住、写不下时丢掉这一次）；
   转接进程在现在这条控制连接上把会话的说明再 ANNOUNCE 一次（服务器整份换掉），两次至少隔 `TOPIC_GAP`（10 秒：别的机器上最多晚十来秒），
   整个 ANNOUNCE 超过 `ANNOUNCE_MAX`（30 KB，帧的上限 32 KB）时这一次不带它。转接进程不转接入方发来的 `TOPIC_REQ`（`bridge`）：别的机器改不了
+- 会话的别名（2026-12-03 维护者要的「会话列表窗口中，支持……重命名会话别名」，3.9.5）：人给会话起的名字，在哪改都是同一个，各处照它叫这个会话。
+  `cca remote rename 编号 别名`（bash `cmd_remote` 的 `rename)`、辅助程序 `attach.rs` 的 `remote-rename`；别名写 `""` 是去掉）；Mac App 会话那一行右键的「重命名…」；
+  iPhone 上会话列表里长按的「重命名…」（`AppModel.rename` → CcaRemoteKit 的 `RemoteClient.rename`）。网页端只显示、不改。
+  - 记在宿主那里、只在内存里（`Status.alias`，和内容简介一样：不进会话的说明文件，转接进程起来时从宿主的状态里拿），会话结束就没了。`local::alias_text` 清理成一行
+    （几个空白并成一个空格、去掉控制字符和看不见的排版字符）、最多 40 个字（`ALIAS_MAX`）；清理完是空的就是去掉
+  - 怎么说：`RENAME`（0x0c，内容是 UTF-8 的别名）。这台机器上的经宿主的 socket（不用先 HELLO）；别的机器上的经服务器接进会话的通道说（不用先 HELLO、不算接入：
+    说完等回话就断开），转接进程只替能操作的配对转（`bridge`），只看的说了不算。宿主回 `RENAMED`（0x1d，现在的别名），变了的话把 `ALIAS`（0x1e）写进转接进程的
+    标准输入（`set_alias`），转接进程照内容简介那样重新 ANNOUNCE，两次至少隔 `ALIAS_GAP`（1 秒：人改的，改完要马上看到）
+  - 会话的说明里多 `alias`、`rename`（宿主收 RENAME，只给能操作的配对，`far.rs` 的 `dir_doc`），旧版的宿主没有：接入方不给改名。退出码照 `remote-attach` 的：64 用法不对、
+    前缀对上了好几个，65 没有这个会话，66 经服务器没接上，67 改不了（只让看、那边的 cca 旧），1 说了以后没回话；stdout 是宿主回的别名
+  - 显示：`remote list` 一行的开头（`「别名」  `，`far::alias_head`）、PROTOCOL 9.1 的 `sessions[].alias`、`can_rename`；Mac App 的列表、开着的终端那一排、终端上面那一行叫它
+    （后面再写程序和账号，`Texts.remoteName`）；iPhone 的会话列表、终端页的标题（`Texts.sessionName`）；网页端（`core.js` 的 `dirOpen`）。通知里会话叫什么也照它
+    （Mac 的 `RemoteNotifier`、iPhone 的 `Notifier`）
+- 贴图片（2026-12-03 维护者问的「不是从模版启动的会话，是否无法远程复制粘贴图片」，3.9.5）：和模板无关。Claude Code、Codex、Antigravity 贴图片是读**运行它的那台机器**的剪贴板
+  （Ctrl+V），或者认粘贴进来的一个图片文件的路径；接着别的机器上的会话时这台机器的剪贴板、文件它读不到。现在图片经会话的通道送过去：
+  - `IMAGE`（0x0d）：一张图拆成几帧，每帧 `总长(4) 偏移(4) 数据`（大端，数据最多 256 KiB `IMAGE_CHUNK`，总长最多 10 MiB `IMAGE_MAX`；`local::image_frames`）。
+    HELLO 以后、能操作的才收，转接进程只替能操作的配对转。到齐了宿主照开头的几个字节认格式（`image_kind`：PNG、JPEG、GIF、WebP），存成
+    `~/.cca/remote/paste/<会话编号的前 12 位>-<序号>.<格式>`（目录 700、文件 600、新建的，`save_paste`），把路径（要引的照 shell 加单引号）当成一次粘贴敲给里面的程序：
+    程序开着括号粘贴（DEC 2004）时带上两头的标记——三种工具都当是贴了一张图（`takes_images`；没开括号粘贴时 Claude Code 只当是字）。会话结束时删掉它的
+    （`drop_pastes`），宿主被强行结束留下的过了 7 天（`PASTE_KEEP`）下一次有人贴图片时删；`cca restore` 的备份不打包 `remote/paste`
+  - 宿主回 `PASTED`（0x1c，一个字节）：0 贴上了，1 太大，2 不是认得的图片，3 里面的程序不收图片，4 存不下（偏移对不上、半截又从 0 开始也是）。贴上了不说（程序自己显示），
+    没贴上的：`cca remote attach` 在终端上弹一条通知（OSC 777，`paste_failed`），Mac App 照它弹，iPhone 在终端页底下说（`Texts.pasteFailure`）。会话的说明里多 `image`
+    （宿主收、程序收，只给能操作的配对），PROTOCOL 9.1 的 `can_image`
+  - 从哪贴：
+    - 终端里的 `cca remote attach`（接着别的机器上的会话、能操作时，`keys.rs` 的 `grab`）：Ctrl+V 先不送，接入端看这台机器的剪贴板（`attach.rs` 的 `clipboard_image`：macOS 用 osascript
+      把 «class PNGf» 写进一个新建的临时文件，Linux 用 Wayland 的 wl-paste、X 的 xclip 要 image/png）：有图片就贴图片，没有就照原样把 Ctrl+V 送过去；
+      括号粘贴进来的是这台机器上一个图片文件的路径（把图片拖进终端时终端贴的就是它，`pasted_image`：一个路径、后缀是 png / jpg / jpeg / gif / webp、文件在、不太大）时贴文件的内容。
+      这台机器上的会话用不着（里面的程序自己读得到），照常送
+    - Mac App（PROTOCOL 9.3「贴图片」，`hello.remote_image`）：⌘V、右键粘贴时剪贴板里只有图片、拖进来一个图片文件：图片写进临时目录的 `cca-paste/`（目录 700、文件 600），往伪终端里写
+      `ESC _ cca;image=路径 ESC \`（`RemoteTerminal.pasteImage`）；接入端认下（`keys.rs` 的 `APP_SAYS`、`attach.rs` 的 `app_image`：只认那个目录里自己的普通文件、不比 `IMAGE_MAX` 大，读了就删）
+      再发 `IMAGE`。这台 Mac 上的会话也走这条路
+    - iPhone（`TerminalSurface` 的 `paste`、`ImageDrop`）：「粘贴」、⌘V 时剪贴板里只有图片，拖进终端的一张图片（iPad 上常用）；PNG、JPEG、GIF、WebP 原样，HEIC 这类转成 PNG，
+      CcaRemoteKit 的 `Attachment.pasteImage` 拆成帧发
+    - 网页端不贴（页面不发 `IMAGE`）
 - cca 自己带的钩子（`hook.rs`，辅助程序的 `remote-hook`；bash 的 `_remote-hook` 原样交给它、什么都不打印、总是成功）：远程会话开着时
   （`manage.rs` 的 `hooks_on`：`CCA_REMOTE` 有值时照它，没有时看 config.json 的 `remote`）或者这台 Mac 上弹通知时（`popup::on`：macOS 上
   config.json 的 `popup` 不是 false），cca 启动 Claude Code 时经 `--settings` 带上
@@ -335,6 +388,14 @@
   文件夹的最后一段、机器，还分不开的补编号的前 8 位），2026-12-02 维护者要的「缩短会话的名称」，原来是程序 · 账号 · 文件夹；内容简介、程序和账号、
   机器、文件夹在鼠标停上去的说明里，`remoteTabHelp`），点哪个显示哪个，别的照样接着、照样收输出；显示菜单里「下一个 / 上一个远程会话」（⇧⌘] / ⇧⌘[，`cycleRemote`，
   连同会话列表那一格转着换；SwiftTerm 的视图不接带 ⌘ 的键，所以焦点在终端里时菜单照样收得到）。规矩都在 `attachRemote`：
+  - 终端那几格能横着拖着换位置（2026-12-03 维护者要的「页顶那一排终端」拖拽重排序，3.9.6）：按住一格拖，它跟着鼠标走，别的格子往两边让出它要落的地方，
+    它的中线越过哪几格的中线就落到它们那一边，松手挪过去（`AppModel.moveRemoteTerminal`）；右键「左移」「右移」也行（`stepRemoteTerminal`，到头的那一项是灰的）。
+    「全部 N 个」、⇧⌘] / ⇧⌘[ 都照这个先后；先后不记（终端本来就不留到下次打开 App）。手势是 SwiftUI 的 `DragGesture`（`highPriorityGesture`，多挪 4 点才算拖：
+    点一下照旧是换过去、点 × 照旧是关掉，拖起来以后这两个都不算），不是系统的拖放：拖不出窗口、不往剪贴板里放东西、拖到终端上不会敲进会话；拖了多远在滚动的
+    内容的坐标里量（那一格自己在跟着动，在它自己的坐标里量会越拖越乱）。坑：量各格只量宽度（`widths`），落点照宽度和缝一格格排出来算——
+    `.offset` 算进量到的位置里，松手时让开的几格挪回去的和它们排到的新位置正好抵消，量的值不变、`onGeometryChange` 不再报，记着的位置就一直是拖之前的
+    （第一版这样做，第二次拖就落错了格）。拖着的那一格垫一层不透明的底（格子本身的底色是半透明的，压在别的格子上时字会叠在一起）。
+    命令行没有这一排：`cca remote attach` 一个终端接一个会话，标签页是终端程序自己的；iPhone 上一次只显示一个终端，iPad 分栏里那几格能对调（ios.md「App」）
   - 一个会话在这里只开一个终端：已经接着、要的又是同一种接法（操作 / 只看）就换过去，不再接一次（再接一次只是在那边多占一处）；
     它的终端已经断开、结束了，或者换一种接法：原地换成新的，原来的断开
   - 最多 `remoteTerminalLimit`（100）个（3.7.10 起；以前 8 个，下面「一台设备 100 个会话」）：每个是一个进程、在会话那边占一处接入；接着别的机器的那些断线时各自重试，
@@ -383,11 +444,15 @@
     和 ⌘V 一样经 SwiftTerm 的 `paste`，程序开着括号粘贴模式时带上标记），只看的、没在运行的终端不粘（`RemoteTerminal.canPaste`）、
     也不弹菜单。SwiftTerm 的 `allowMouseReporting` 开着时每来一次输出都清掉选区（Claude Code 一直在重画，字选不住、⌘C 也灰着），所以只在
     会话里的程序开着鼠标模式时开它（每次喂完输出看一眼 `mouseMode`，`followMouseMode`）；程序要鼠标时按住 Option（iTerm2 的习惯）或 Shift
-    拖才是在这台 Mac 上选字，选的那一下不报给它，松开后还给它。SwiftTerm 不把右键报给程序，右键粘贴和它不冲突
+    拖才是在这台 Mac 上选字，选的那一下不报给它，松开后还给它。SwiftTerm 不把右键报给程序，右键粘贴和它不冲突。
+    剪贴板里只有图片（截图、拷的图片、在访达里拷的一个图片文件）时 ⌘V、右键粘贴贴的是图片，拖进来的一个图片文件也是（`TerminalSurface` 的
+    `clipboardImage`、`performDragOperation` → `RemoteTerminal.pasteImage`，3.9.5 起、`hello.remote_image` 是 1 的、会话 `can_image` 的：上面「贴图片」）；
+    别的照旧贴字、敲路径
   - 实体键盘的 ⇧⏎（`SizedTerminalView.watchKeys`，2026-11-29）：会话里的程序没开 kitty 键盘协议时 SwiftTerm 照传统的写法发 CR（Claude Code、
     Codex、Antigravity 都当成发出去），换成 LF（和 Ctrl+J 一样，三个工具默认都认作换行）；开了的照协议报 Shift+回车（三个工具都认作换行），不换；
     带别的修饰键的、输入法正在拼字时照 SwiftTerm 的。和手机上的一样（ios.md「按键」）。SwiftTerm 的 `keyDown` 是 public 不是 open，子类换不了：
     App 装一个本地的事件监视（整个 App 一个，第一个终端建好时装上），只管键盘焦点在终端上的那一下
+  - 实体键盘的 ⌃C（同一个事件监视，2026-12-04）：按键送不到程序时关掉终端，送得到时记下按过再照常交给 SwiftTerm（上面「Ctrl+C 退出」）
   - 标题（OSC 0 / 2）显示之前过 `Texts.plainLine`（控制字符、改文字方向的、零宽的去掉）；不响铃；窗口操作、通知不理；
     “报告标题”这类会把对方给的字当成按键送回去的查询 SwiftTerm 本来就不答
   - 终端里的内容只在 SwiftTerm 的缓冲区里，不写文件、不进日志
@@ -488,7 +553,7 @@
     断着的时候敲的键不送、也不攒着；输入框里的字留着，接上了再发
   - 配对放了密文以后没成（没等到、对不上、存不下）：告诉服务器作废（`pair_close`；已经记下了的是 `pair_drop`），电脑那一头马上知道
   - `app.js`、`app.css`：会话的列表（一台电脑是主干、会话从上面分出去：和 Logo 一个意思）、配对、设置、终端。终端那一屏永远纯黑。
-    手机键盘上没有的键在按键条上（Esc、Tab、⇧Tab、Ctrl 是粘的、方向键按住连发、⏎、^C、^D）；这一排比屏幕宽，手指在键上划是滚动它，
+    手机键盘上没有的键在按键条上（Esc、Tab、⇧Tab、Ctrl 是粘的、方向键按住连发、⏎、^C、^D；^C 在按键送不到程序时是回到列表，上面「Ctrl+C 退出」）；这一排比屏幕宽，手指在键上划是滚动它，
     抬起来才算按（`press`：按下时就发的话，划一下就敲出一个键，而且按下时拦掉默认动作会让这一排划不动）。
     「输入」打开一个输入框——中文、听写、长一点的话在那里打，发送时整段送过去（终端开着括号粘贴时带着标记）再回车；
     输入法选字时的回车不算发送（Safari 里那一下 `isComposing` 已经是 false，要看 `keyCode` 是不是 229）。键盘出来时整屏跟着 `visualViewport` 变矮，
@@ -625,6 +690,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     （`usage_tag(P, "team\0" Team 的编号)`：手机只拿来发回去，launch.md「远程管理」），`name` 是 Team 的名字、`alias` 是它给的别名，`same`：账号表里就是它，`locked`：它锁定了别名
   - `tz`（3.9.3 起；只给能远程管理的手机，只在这个账号能开关时区跟出口时带：PROTOCOL 2.2 的 `can.exit_tz`）：时区跟出口开没开（账号的 `exit_tz`），
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
+  - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定收起来还是留着（PROTOCOL 2.2 账号的 `team_dropped`），`{id, name?}`：`id` 是
+    按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有）。手机的账号页照它问「收起来」「留着」，发远程管理的 `team_park` / `team_keep`
   - `cost`（还没有记录、折合金额关着时没有，`cost_of`）：账号的折合金额（PROTOCOL 2.2 的 `cost`），金额都是美分的整数：
     `{"since","weeks":[…],"week_end","week_hours":[…],"days":[…],"day_end","day_date"?,"sum":[按周, 按天],"average":[…],"average_n":[…],"cache_hit":[…],"hit_tokens",
     "sync"?,"missing"?,"missing_names"?,"tk"?,"req"?,"unpriced"?,"unpriced_models"?,"unpriced_n"?,"models"?,"devices"?}`。
@@ -656,11 +723,21 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   - `model`：第三方 API 账号的模型（不给接口的地址）；`team`：给它的 Team 的名字（Team 给的才有；这台电脑已经不在那个 Team 里的不写）；
     `usage` 里另有 `outdated_login_plan`（套餐过时：Claude Code 登录时记下的套餐，PROTOCOL 3.1）
   - `port`（端口池的实况里有问题时才有，下面「电脑那头另查的」）：`closed` 端口连不上（Mac App 的「端口无法连接」）、`drift` 路由器给它选错了节点（「节点选错了」）
-- `cost`：这台电脑的折合金额那几样（PROTOCOL 2.2 的 `cost_total`，`cost_meta`）：`{"prices_date","updated","scanning"?,"unattributed"?,"me"?,"orphan"?,"brief"?,"sessions"?}`
+- `cost`：这台电脑的折合金额那几样（PROTOCOL 2.2 的 `cost_total`，`cost_meta`）：`{"prices_date","updated","scanning"?,"unattributed"?,"me"?,"orphan"?,"removed"?,"brief"?,"sessions"?}`
   （`unattributed`：这台电脑近 30 天认不出是哪个账号的，美分，只算它自己的，几台电脑的加起来不重复；`me`：这台电脑在设备列表里的编号（`dev_tag`）；
   `orphan`（`orphan_of`）：这台电脑自己认不出是哪个账号的用量，和账号的 `cost` 一样的前几样（`since`、按日历周切的 `weeks` 这些、`sum`、`average`、
-  `cache_hit`，没有请求数、token）加上它在设备列表里的名字 `name`：手机的「无法识别账号」那一组一台电脑一行。经 Team 同步来的别的设备的不放：那是几个
-  Team 的混在一起的，这个配对的手机不该看到别的 Team 的设备。`brief`：各账号的 `cost` 没带上面那几样，也不带 `orphan`）；
+  `cache_hit`；3.9.8 起还有 `hit_tokens`（这台电脑的读缓存、输入的 token：手机把它算进合计的命中率）和 `models`（这台电脑的按模型，前 12 个，同账号那一行的
+  token 照少放的那一级）；没有请求数、每一项的 token）加上它在设备列表里的名字 `name`：手机的「无法识别账号」那一组一台电脑一行。经 Team 同步来的别的设备的不放：
+  那是几个 Team 的混在一起的，这个配对的手机不该看到别的 Team 的设备。`brief`：各账号的 `cost` 没带上面那几样，`orphan`、`removed` 也不带按模型的
+  （3.9.7 及以前这时不带 `orphan`）；
+  `removed`（3.9.8 起，`removed_doc`）：这台电脑上不在账号表里的账号（PROTOCOL 2.2 的 `cost_total.removed`）的用量，`[{"tool", "n", "aid"?, "cost"?, "others"?}]`。
+  这个配对有 Team 的盐、一个工具认得出邮箱的不超过 6 个（`COST_REMOVED`）时一个账号一项：`aid` 是照这个 Team 的盐算的账号摘要（`presence_aid`，和账号那一行的
+  `aid` 同一种；不放邮箱），`n` 是 1，记不出邮箱的那几个身份并成一项（没有 `aid`，`n` 是几个）；不然一个工具一项（没有 `aid`，`n` 是这台电脑用过的几个账号，
+  只有这台电脑的）。`cost` 是 `orphan` 那几样（只有这台电脑自己的那一份，没有 `name`），一样照少放的那一级；这台电脑没用过、只有别的设备用过的账号没有 `cost`
+  （3.9.10 及以前的手机不认没有 `cost` 的项，也不认 `others`：它们照旧只加各台电脑自己的那一份，不会多算）。3.9.11 起以前经 Team 同步过的账号（cost.md
+  「不在账号表里的账号」）另带别的设备的 `others`：`[{"k": 设备的编号（dev_tag，和账号的 devices 里同一台的一样）, "name", "stale": true（很久没同步了才有）,
+  "cost": 那台设备的那一份（同 `cost`）}]`，最多 8 台（`COST_DEVICES`），`brief` 时不放（账号那几行没带按设备的，手机去不了重）。按账号分开的几份
+  （`mine`、`each[].cost`、`each[].others`）电脑那头经 `gui_snapshot_for_phone`（`CostView::removed_each`）算，`_gui state` 里没有）；
   折合金额关着（`cost_total` 是 null）时没有这一项，手机的折合金额页不列这台电脑的账号。
   `sessions`（2026-12-01 起，`sessions_of` → `sessions_doc`；cost.md「每个会话的用量」）：这台电脑的会话用量，取自 PROTOCOL 2.2 的 `cost_sessions`（最后一条回复新的在前）里
   近 14 天的，每种工具最多 20 个（`SESS_PHONE`；以前的 cca 是一共 20 个），一项是数组 `[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写], 记号, 其中补上的美分, 没算钱的请求数,
@@ -669,6 +746,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   没有目录），记号（`sess_mark`，Mac App 的 `allUnpriced`、`estimated`）2 是请求都用的没有公开价格的模型、1 是有按同系列估算的新模型、0 是都照标价算的，
   模型（`sess_models`）是金额最多的前 3 个，没写模型名的是 `""`。不放会话的 id（续接要在电脑上）、用过的各个账号是多少。太长时第一个去掉（下面），
   写 `"sessions": false`：手机说那台电脑上的账号较多、会话用量没有上传，不说成没有会话；旧的手机 App 不认这一样
+  `sessions_by_usd`（2026-12-03 起，`sessions_by_usd_of` → `sessions_doc`；「会话用量」的「按金额」）：同样的一项，取自 PROTOCOL 2.2 的 `cost_sessions_by_usd` 和
+  `cost_sessions` 并在一起、去掉重的（`工具:id`），近 14 天的里金额多的在前（一样多时最后使用的在前），每种工具最多 20 个，同样只给这个配对看得到的：
+  按时间挑的那 20 个里没有的贵的会话在这里（手机按金额看时才排得对）。两份都是空的时都不写；太长时比 `sessions` 先去掉（写 `"sessions_by_usd": false`，
+  `sessions` 还带着：手机按金额只排得了最后使用的那几个，照它说一声）；`sessions` 是 `false` 时不写这一项。以前的 cca 没有它，旧的手机 App 不认它
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
   `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）
 - 压缩（3.8.0-beta.5 起，`crypto.rs` 的 `status_plain`）：明文是紧凑的 JSON 用 zlib 压过（级别 9），再用空格补齐到 256 的整数倍；手机解开以后看第一个字节，
@@ -681,10 +762,13 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   密文多约 2,300 个字符（上限的 6%）
   设备那几行加上按模型的 token 以后（2026-12-02 拿维护者的 `_gui state` 量的：16 个账号，12 个有折合金额，两台以上设备的账号里设备那几行按模型的共 66 行；
   没算这台电脑的提示、Team 那几样，账号也没按服务器分开）：带会话用量、全带的密文 22,872 → 24,920 个字符（上限的 61%），全带放得下
+  加上按金额挑的会话以后（2026-12-03 拿维护者的 `_gui state` 量的：16 个账号，两份会话各 60 个——三种工具各 20 个；同样没算提示、Team，没按服务器分开）：
+  密文 26,968 → 30,040 个字符（上限的 66% → 73%），全带放得下；两份会话都不带是 23,552
 - 太大（密文超过 `STATUS_BLOB`）：一级一级少放（`seal_doc` → `seal_within`，测试用小一点的上限）：先不带设备那几行按模型的 token（`CostFit::NoDeviceTokens`，2026-12-02 起：去掉以后和以前的 cca 放的一样长，
-  以前放得下的照旧放得下），再不带会话用量（`cost` 里写 `"sessions": false`；这时设备那几行的 token 放得下就再带上），再不带折合金额里每一项、每个模型的 token（`tk`、按模型那一行的
-  最后一样），再不带按模型、按设备、请求数、没有公开价格的、
-  `orphan`（外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`、`ss`，外面写 `"weeks": false`：手机照它说那台电脑上的
+  以前放得下的照旧放得下），再不带按金额挑的会话（`cost` 里写 `"sessions_by_usd": false`，2026-12-03 起；`SessFit::Recent`，设备那几行的 token 放得下就再带上），
+  再不带会话用量（`cost` 里写 `"sessions": false`，同上再试一次带设备的 token），再不带折合金额里每一项、每个模型的 token（`tk`、按模型那一行的
+  最后一样），再不带按模型、按设备、请求数、没有公开价格的（`orphan`、`removed` 只留合计那几样；3.9.7 及以前连 `orphan` 也不带；
+  外面的 `cost` 写 `"brief": true`），再不带每周用量（各账号的 `weeks` 是 null、不带 `weeks_groups`、`ss`，外面写 `"weeks": false`：手机照它说那台电脑上的
   账号太多、每周用量没放上来，不说成还没有记录），再不带折合金额（各账号没有 `cost`，外面的 `cost` 是 `false`，手机同样照实说），还放不下再少放账号（`more`
   是少放了几个；压过的长短不和账号的个数成正比，二分着找放得下的最多几个）
 
@@ -719,8 +803,16 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 只列一次，留有数据的、放得晚的那一份（iOS 的 `Pages.distinct`），没有 `aid` 的照列。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
 照编号并起来的（`Pages.costDevices`：名字后面写是哪台配对的电脑，照 `me` 认；只在很久没同步上来的那几份里出现的写「很久没同步」），看一台设备时每个账号用
 它那台设备的那一份（只有一台用过它时用整个账号的），没用过的账号不列；几个账号合起来的缓存命中率照 `hit_tokens` 加起来算，cca 给设备的那一份没有 token，
-所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），不计入合计、列在最下面；以前的 cca 没有 `orphan`，照旧说各台
-电脑的 `unattributed` 加起来是多少。按天的合计柱子照最晚结束的那一份的日子把各个账号的加到一起（几台电脑的时区不一样也对得上，`CostChart.sumDays`）。出口检测、那台电脑报的问题这些在手机上怎么说见 ios.md「App」（`AccountMood`、`Advice`、`NetSection`）。
+所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），列在最下面；以前的 cca 没有 `orphan`，照旧说各台
+电脑的 `unattributed` 加起来是多少（没算进合计）。「不在列表里的账号」一台电脑一个工具一行（各台电脑的 `removed`：它自己的 `cost`，3.9.11 起还有 `others` 里别的设备的；去好了重的各份
+（`Pages.removedShares`）照 `AccountCost.combined` 加起来），列在那个工具那一组最后，看一台设备时只有那台设备上的（它自己放的、别的电脑放的它的那一份）；
+`others` 里的设备也进设备菜单（金额算进它那一台）。3.9.8 起合计 = 列着的账号 + 「不在列表里的账号」+「无法识别账号」（`CostTotalTile`；分工具时「不在列表里的账号」
+算进它那个工具，合计里另有一行「无法识别账号」）。去重（`Pages.listedElsewhere`）：`removed` 的一项带 `aid`、任何一台电脑放上来的同一个工具、同一个 `aid` 的账号那一行
+（去重以前的）用过它的设备里有放它的那台电脑（`me`）时不加：删掉以前同步上去过，那一行里已经有它在那台电脑上的用量。没有 `aid`、那一行没带按设备的（账号太多、少放了）
+时认不出，照加，可能重复；删掉以后那台电脑还在用（不经 cca 登录）、又没再同步上去的那部分，别的电脑列着的那一行里还是删掉以前的那一份（标着很久没同步），手机上少算。
+`others` 的一份（别的设备 `k` 的）：别的电脑列着这个账号、那一行的设备里有 `k` 或者那一行没带按设备的时不加（经 Team 同步来的，列着它的那一行里都有）；同一个账号在
+同一台设备上的只算一次（先认那台设备自己放的 `cost`，再认先配对的电脑放的 `others`：几台电脑都删掉了它时各放一份）；`k` 是配对着的电脑、它把这个工具不在列表里的账号
+并成了一项（没有 `aid`）时不加（认不出，当作在那一项里了）。按天的合计柱子照最晚结束的那一份的日子把各个账号的加到一起（几台电脑的时区不一样也对得上，`CostChart.sumDays`）。出口检测、那台电脑报的问题这些在手机上怎么说见 ios.md「App」（`AccountMood`、`Advice`、`NetSection`）。
 
 ## 一台设备 100 个会话（3.7.10）
 
@@ -742,9 +834,14 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - iPhone：会话列表右上角「排序」（ios.md「App」），同一个排法（CcaRemoteKit 的 `SessionOrder`，记在 UserDefaults 的 `sessionOrder`）
 - 测试：`cli/src/server` 的单元测试（默认的上限、限流的桶；会话、票据的上限照改小的 `Limits` 测）、`link.rs` 的 `waits_are_spread_out`；`tests/team.rs`、
   回归里「服务器要更新」那一条（级别 3、原因的字）；`tests/remote_launch.rs` 的 `what_changed_on_the_host`（级别 2 时第 8 个会话是 `busy`、级别 3 照起）；
-  `macos/Tests/ContractTests/RemoteOrderTests.swift`（排法、拖、上移下移、写进设置、演示模式不写）；`ios/Tests/KitTests` 的 `SessionOrder`
+  `macos/Tests/ContractTests/RemoteOrderTests.swift`（排法、拖、上移下移、写进设置、演示模式不写）；`ios/Tests/KitTests` 的 `SessionOrder`；
+  页顶那一排里拖着换位置：`RemoteTests.swift` 的「切换」那一段（`moveRemoteTerminal`：挪过去、显示的照旧、落回原处和拖出头不动、⇧⌘] 照新的先后；
+  `stepRemoteTerminal` 左移右移、到头不动）。拖的手势本身在截图模式的临时副本里用合成的鼠标事件走过一遍（`window.sendEvent` 按下、十几次拖、松开；
+  2026-12-03）：拖过第三格的中线落到它后面、只拖一小段不动、从最后拖到最前、点一下是换过去、从 × 上开始拖是挪不是关、点 × 是关，拖到一半的截图里
+  别的格子让开了
 - 没验证的：真的服务器上一台设备真开 100 个会话、服务器重启以后它们一起重连（宿主那头错开了；接着它们的终端各自照 `RETRY_GAP` 重试、一次两个请求，
-  按设备的限流可能要多等几轮）；Mac App 里拖的手势只在契约测试里走过（调的是同一个 `dropRemoteSession`），没人拖过；iPhone 的「排序」在模拟器的截图里看过，真机上没拖过
+  按设备的限流可能要多等几轮）；Mac App 里拖的手势只在契约测试里走过（调的是同一个 `dropRemoteSession`），没人拖过；iPhone 的「排序」在模拟器的截图里看过，真机上没拖过；
+  页顶那一排的拖动只用合成的鼠标事件走过（上面），没人用真的鼠标、触控板拖过；iPad 分栏里拖标题栏对调两格只编译过，模拟器、真机上都没拖过
 
 ## 测试
 
@@ -784,7 +881,13 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   拿配对的密钥解开：名字是别名、没有邮箱，账号摘要和会话的说明里的一样；没变的回 `same`、也不再放；额度用完了马上推、恢复的那一条服务器到点推、
   同一轮不再推；服务器、推送服务、box 记着的都没有明文；不让接入了盖掉）、`tests/ios_kit.rs` 的 `accounts_reach_the_phone`（同一条路，手机那一头是
   CcaRemoteKit：列会话时带回账号（另有出口检测、是哪个 Team 给的、box 的开关、这台手机能不能操作、box 报的问题）、通知解开、字照手机的时区写，登记推送时不带 usage 就不推）；`cargo test` 的 `remote::status`（算不算用完、
-  Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）
+  Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着；
+  `team_and_host`：`orphan` 带 `hit_tokens`、按模型的，`brief` 时照样带着、没有按模型的；`removed_for_the_phone`：一个账号一项的 `aid` 和手机算的一样、没有邮箱，没有盐、
+  认得出的太多、没有 `each` 时一个工具一项；`removed_others_for_the_phone`：`cost` 只放这台电脑的、只有别的设备用过的没有 `cost`、`others` 的编号照 `dev_tag`、
+  Brief 时不放、并成一项时只有这台的）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
+  手机那一头读 `removed`、几份加在一起（`AccountCost.combined`）在 `ios/Tests/KitTests` 和 `tests/ios_kit.rs` 的 `against_the_spec`（`sdoc` 里那几项：不像的 `aid` 当没有、
+  没有工具的不要；`others` 坏的、编号重复的不要，没有 `aid` 的不认 `others`，`cost`、`others` 都没有的不要）。手机上的去重（`Pages.removedShares`）没有单元测试，
+  照演示数据（工作室的 Mac mini 上删掉的那个账号带着 office-imac 的那一份）截图看
 - 通知：`pair_list_attach` 里会话中的程序（`cca-test fake-client` 的 `run`）运行 `remote-notify`，别的机器上接着的那一端收到 OSC 777，启动它的终端上没有；
   会话外面调是 65、没有字是 64。`cargo test` 的 `remote::attach::note_tests`：序列的写法、别人写的字怎么清理、不拆开一个字、限流。App 里弹出来、点通知回到终端
   没有自动的测试（要通知的权限和真人点）
@@ -800,6 +903,14 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `source`，子代理的不算；Codex 的会话不看终端标题）、`agy_topics_reach_the_other_machine`（宿主里调 cca 的状态栏命令：标题变了才说，这一次没给标题的不算变了，Antigravity 的会话不看终端标题，服务器看不到）、`the_other_implementation_and_what_the_host_enforces`（接入方发的 `TOPIC_REQ` 不转）；
   `tests/ios_kit.rs` 的 `pair_list_attach_type`（手机列出来有）和对照数据（`dir` 的 `topic`：换行、几个空白并成一个，看不见的字符去掉，80 个字），
   `tests/web_relay.rs` 的 `the_same_numbers`（网页端的 `dirOpen` 同样整理）；Mac App 的契约测试（解码、页顶那一排的名字和说明）
+- 会话的别名、贴图片：`tests/remote_relay.rs` 的 `renames_and_images_from_the_other_machine`（laptop 经服务器改名、不用 HELLO，stdout 是清理过的；box 上去掉；没有这个会话 65；
+  照文档另写的接入方看到说明里的 `rename`、`image`，贴图片拆成几帧、宿主存好把路径敲给程序，开着括号粘贴时带标记；不是图片、太大、偏移不对的不贴、说原因；
+  只让看的说明里没有这两项、硬发了也不转；会话结束删掉贴来的图片）；`tests/ios_kit.rs` 的 `against_the_spec`（`dir` 的 `alias`：清理、40 个字，只让看的写了 `rename`、`image` 也不算）、
+  `a_phone_renames_and_pastes`（ccaguest 改名、去掉，box 马上照它、手机等再报一次说明；贴图片；不是图片的这一头不送；只让看的）；`tests/web_relay.rs` 的 `the_same_numbers`（`alias`）；
+  回归 3e（`cca remote rename`：列表、`--json`、清理、`result` 事件、去掉、65；hello 的 `remote_rename`、`remote_image`）；单元：`local.rs` 的 `images_by_their_first_bytes`、`images_in_frames`，
+  `keys.rs` 的 `images_from_the_app`、`dropped_image_files`，`far.rs` 的 `dir_doc` 那几条；Mac App 的契约测试（`RemoteTests.swift`：命令、解码、贴图片写的文件和那一句、名字）；
+  iOS：`ios/Tests/KitTests`（`RenameResult`、`ImagePaste`、帧的常量）。没有自动测的：Ctrl+V 读剪贴板（osascript、wl-paste、xclip）、真的三种工具收到贴进来的路径当成图片、
+  Mac App 和 iPhone 上真的点「粘贴」、拖图片进终端
 - Codex、Antigravity 的通知：`tests/remote_relay.rs` 的 `codex_notes_reach_the_other_machine`（宿主当它是 codex 的会话：`cca-test fake-client`
   的 `osc` 写 OSC 9，laptop 上收到推出去的那一条、收不到原来的序列；这台 Mac 上的假 osascript（`kit::fleet` 的 `OSASCRIPT`：suite 里的设备都有，
   不弹真的）记下弹了，弹着时不给启动它的终端；`remote-hook --codex` 推「Codex 做完了」，生成标题的那一个（没有 `thread-id`、回复只有 title）、会话库里是派出去的子代理的（有 sqlite3 时在这台
@@ -851,8 +962,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   标题的过滤；`PtyProcess` 在真的伪终端上（标准输入输出错误都是终端、给的窗口大小、改大小、退出码、断开是 SIGTERM 再 SIGKILL、
   三兆输出一个字节不丢）
 - `bash macos/build.sh`：重编 SwiftTerm 时跑 `macos/tools/swiftterm-check`（图形协议的各种入口都没有回话、临时文件没被删、之后终端照常）。
-  界面上只在用户看着终端时才写剪贴板、链接只开 http / https、选中即复制、右键粘贴、程序要鼠标时 Option 拖着选、⇧⏎ 换行这几条没有自动的测试（要窗口、焦点和
-  鼠标；契约测试只查 `RemoteTerminal.canPaste`；⇧⏎ 2026-11-29 在仓库外把 `SizedTerminalView` 和编好的 SwiftTerm 编在一起核对过：传统的写法、kitty、
+  界面上只在用户看着终端时才写剪贴板、链接只开 http / https、选中即复制、右键粘贴、程序要鼠标时 Option 拖着选、⇧⏎ 换行、按 ⌃C 关掉终端这几条没有自动的测试（要窗口、焦点和
+  鼠标；契约测试只查 `RemoteTerminal.canPaste`，⌃C 只查 `ctrlCCloses`、`quitByCtrlC` 和退出码 70 时关不关；⇧⏎ 2026-11-29 在仓库外把 `SizedTerminalView` 和编好的 SwiftTerm 编在一起核对过：传统的写法、kitty、
   小键盘的 Enter、别的修饰键、拼字、焦点不在终端上，经 `NSApp.sendEvent` 和事件队列都对；接着键盘在真的 App 里按的没试），改 `TerminalSurface` 时自己试
 - `tests/kit/term.rs` 的 `Term::start_app`（`tests/remote_host.rs` 用它）：照 App 的办法起接入端（`posix_spawn`、自己一个会话、标准输入是伪终端从的那头、没有控制终端），
   改窗口大小以后会话那头跟着变——`adopt_tty` 没了这一条就挂
@@ -861,8 +972,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   在契约测试里（`RemoteTests`）。真的终端交互（打字、鼠标、滚动）和全屏显示时窗口进出系统的全屏（`FullScreenWindow`：工具栏悬停才出来、
   绿灯退出）截图模式测不了，要人在调试版里试
 
-- `cargo test`：`remote::vt`（查询和不是查询的各种序列；交出来的字节一个不多一个不少（各种分块）；去掉查询以后前后不会拼出新的序列、太长的绕不过去——这两组是审查时给出的攻击输入，别删；半路接进来的不收长序列的后半截；模式只记认识的、补和还原、kitty 的层数；什么进回放、回放整块丢）、`remote::keys`（断开的按键：一个字节的、kitty 的按下 / 松开 / 锁定键、modifyOtherKeys、分两次到的、粘贴的内容不算）、`remote::pty`（真的 pty：客户端有控制终端和给的大小、原始模式还原、另开的终端不改共用的那一份）、`remote::local`（帧、说明、socket 的权限和状态；没回应的宿主照列、文件不删，没人听的才清）
-- `tests/remote_host.rs`（回归的 unit 一节；单独跑：先 `cargo build --release`，再 `cd cli && cargo test --profile kit -p cca-tests --test suite -- remote_host`）：在真的伪终端上（`tests/kit/term.rs`）把辅助程序当黑盒跑。客户端是 `cca-test fake-client`（`tests/tool/fake_client.rs`，一行一条命令）。测：客户端的参数、环境（一个不多一个不少）、退出码原样，窗口大小跟着变；被信号杀掉、发给宿主的信号转过去；不在终端里时直接运行；终端很慢、客户端写了两兆多就退出时一行不丢；客户端关了终端还在跑时等它真的退出、不空转；关掉终端后会话还在、列表里看得到、接回去先看到回放、断开、按编号前缀再接入、会话结束时接入端的退出码；两个终端共用（大小取都画得下的、查询只给最近有输入的、只看的不能操作）；全屏时照这一处排（`fullscreen_takes_the_whole_size`：App 写的那一句不送给会话、Ctrl-\ f、别处打了字照旧、这边再打字又照它、窗口变了跟着、只看的不算、走了照旧）；那组攻击输入端到端走一遍（主的逐字节一样，另一个终端和回放里没有拼出来的写剪贴板）、写剪贴板只给主的；后接入的补上模式、断开时还原；各种接不上的退出码、被强行结束的宿主留下的文件被清掉、被挂起（SIGSTOP）的宿主不被清掉；`remote-end`（没有会话 65、两个会话要说哪个 64、`--show` 只找不动、结束以后接着的各处拿到 129、不理 SIGHUP 的五秒后被强行结束 137、命令等到真的结束才回来）；每个用例跑两遍（子用例 `RemoteHost`、`DeepHome`）：平常的 `~/.cca`，和很深的 `CCA_HOME`（socket 用相对路径）。客户端的 pty 是行模式：它写的 `\r\n` 出来是 `\r\r\n`
+- `cargo test`：`remote::vt`（查询和不是查询的各种序列；交出来的字节一个不多一个不少（各种分块）；去掉查询以后前后不会拼出新的序列、太长的绕不过去——这两组是审查时给出的攻击输入，别删；半路接进来的不收长序列的后半截；模式只记认识的、补和还原、kitty 的层数；什么进回放、回放整块丢）、`remote::keys`（断开的按键：一个字节的、kitty 的按下 / 松开 / 锁定键、modifyOtherKeys、分两次到的、粘贴的内容不算；Ctrl+C 退出只在 `ctrl_c_quits` 时、那几种写法都认、松开的 / Ctrl+Shift+C / Alt+C / 粘贴的不算）、`remote::pty`（真的 pty：客户端有控制终端和给的大小、原始模式还原、另开的终端不改共用的那一份）、`remote::local`（帧、说明、socket 的权限和状态；没回应的宿主照列、文件不删，没人听的才清）
+- `tests/remote_host.rs`（回归的 unit 一节；单独跑：先 `cargo build --release`，再 `cd cli && cargo test --profile kit -p cca-tests --test suite -- remote_host`）：在真的伪终端上（`tests/kit/term.rs`）把辅助程序当黑盒跑。客户端是 `cca-test fake-client`（`tests/tool/fake_client.rs`，一行一条命令）。测：客户端的参数、环境（一个不多一个不少）、退出码原样，窗口大小跟着变；被信号杀掉、发给宿主的信号转过去；不在终端里时直接运行；终端很慢、客户端写了两兆多就退出时一行不丢；客户端关了终端还在跑时等它真的退出、不空转；关掉终端后会话还在、列表里看得到、接回去先看到回放、断开、按编号前缀再接入、会话结束时接入端的退出码；两个终端共用（大小取都画得下的、查询只给最近有输入的、只看的不能操作）；只看的终端按 Ctrl+C（0x03、kitty 的写法）退出码 70、会话接着运行，能操作的照常送给程序（`ctrl_c_quits_where_keys_do_not_reach`；重连那一阵的在 `remote_relay.rs` 服务器停了那一段，只看的换过去以后的也在那里）；全屏时照这一处排（`fullscreen_takes_the_whole_size`：App 写的那一句不送给会话、Ctrl-\ f、别处打了字照旧、这边再打字又照它、窗口变了跟着、只看的不算、走了照旧）；那组攻击输入端到端走一遍（主的逐字节一样，另一个终端和回放里没有拼出来的写剪贴板）、写剪贴板只给主的；后接入的补上模式、断开时还原；各种接不上的退出码、被强行结束的宿主留下的文件被清掉、被挂起（SIGSTOP）的宿主不被清掉；`remote-end`（没有会话 65、两个会话要说哪个 64、`--show` 只找不动、结束以后接着的各处拿到 129、不理 SIGHUP 的五秒后被强行结束 137、命令等到真的结束才回来）；每个用例跑两遍（子用例 `RemoteHost`、`DeepHome`）：平常的 `~/.cca`，和很深的 `CCA_HOME`（socket 用相对路径）。客户端的 pty 是行模式：它写的 `\r\n` 出来是 `\r\r\n`
 - regress.sh 3e：`rs_pty` 在真的终端里（`script`）运行 `cca @alice --version`。开关没开、不在终端里、`CCA_REMOTE=0` 时没有会话目录（直接运行）；在宿主里时假 claude 记下的 `ARGS`、`ENV` 两行和直接运行时逐字一样；`$T/hold` 让会话开着时 `cca remote list` / `cca remote` 列得出来；`cca remote on|off`、不认识的子命令、`cca help`；`cca remote end`（终端里先说是哪个会话再问、答否不结束；界面 App 那样运行时发同意事件、别的会话的同意不算、带着同意重跑才结束，假 claude 是被 SIGHUP 结束的）和 `hello.remote_end`。第 12 节：直接起一个辅助程序的 `remote-host`（客户端是 `sleep`）开着时 `cca restore` 先停下（别在更早的节里跑 `cca restore`：它会挨个工具查账号）
 - Linux：`tests/linux.sh`（宿主机模式）跑测试程序 `suite` 的 `remote_host`、`remote_relay` 两个模块（辅助程序、`cca-test`、`suite` 都是 musl 的那一份）；
   移成 Rust 以后这两个模块还没在 Linux 上实跑过。原来 Python 的那两份发 3.5.2-beta.2 时在 x86_64 的 Ubuntu 上实跑过：两份都过（照 App 的办法起接入端那一条在 Linux 上本来就有控制终端，`adopt_tty` 什么都不做）。

@@ -7,6 +7,7 @@ import com.cca.remote.kit.Channel
 import com.cca.remote.kit.ChannelException
 import com.cca.remote.kit.Frame
 import com.cca.remote.kit.Identity
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
@@ -15,6 +16,7 @@ import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
+import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.clean
 import com.cca.remote.kit.codeBytes
@@ -136,7 +138,44 @@ fun kitTests(input: File, output: File): Int {
             "说明里 end 是 true（远程启动的会话、能操作的配对）才结束得了",
         )
         check(listOf("ends_view", "ends_odd", "ends_one").all { dirOpen(keys, pid, sid, d[it])?.canEnd == false }, "只让看的、end 不是 true 的：结束不了")
+        check(
+            info?.alias == w["alias"] as? String && control?.alias == "",
+            "会话的别名：和内容简介一样清理，最多 40 个字；没有是空的：${info?.alias}",
+        )
+        val tools = dirOpen(keys, pid, sid, d["tools"])
+        val odd = dirOpen(keys, pid, sid, d["tools_odd"])
+        check(
+            tools?.canRename == true && tools?.canImage == true && info?.canRename == false && info?.canImage == false &&
+                control?.canRename == false && control?.canImage == false && odd?.canRename == false && odd?.canImage == false,
+            "说明里 rename、image 是 true（能操作的配对）才改得了名、贴得了图片；只让看的写了也不算，不是 true 的不算",
+        )
     }
+
+    // 改名、贴图片的帧（和辅助程序 local.rs 的 RENAME、RENAMED、IMAGE、PASTED 一样）；RENAMED 的内容照别名清理；贴图片这一头先看格式、大小
+    check(Frame.rename == 0x0c && Frame.renamed == 0x1d && Frame.image == 0x0d && Frame.pasted == 0x1c, "改名、贴图片的帧的类型")
+    check(Frame.imageMax == 10 shl 20 && Frame.imageChunk == 256 shl 10 && ImagePaste.max == Frame.imageMax, "一张图片最大 10 MB，一帧最多 256 KB")
+    check(
+        RenameResult.parse(utf8(" 修\t登录\u0007 ")) == RenameResult.Done("修 登录") && RenameResult.parse(ByteArray(0)) == RenameResult.Done(""),
+        "RENAMED：现在的别名（清理过），空的是去掉了",
+    )
+    fun bytesOf(vararg b: Int) = ByteArray(b.size) { b[it].toByte() }
+    check(
+        ImagePaste.format(bytesOf(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0)) == "png" &&
+            ImagePaste.format(bytesOf(0xff, 0xd8, 0xff, 0xe0)) == "jpg" && ImagePaste.format(utf8("GIF89a…")) == "gif" &&
+            ImagePaste.format(utf8("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ")) == "webp" && ImagePaste.format(utf8("just text")) == null &&
+            ImagePaste.format(utf8("RIFF\u0000\u0000\u0000\u0000WAVE")) == null,
+        "图片的格式照开头的几个字节认（和辅助程序的 image_kind 一样）",
+    )
+    check(
+        ImagePaste.check(utf8("GIF87a")) == null && ImagePaste.check(utf8("text")) == ImagePaste.Kind &&
+            ImagePaste.check(bytesOf(0xff, 0xd8, 0xff) + ByteArray(Frame.imageMax)) == ImagePaste.Big,
+        "送之前先看：不是图片、太大的不送",
+    )
+    check(
+        (0..5).map { ImagePaste.reply(it) } ==
+            listOf(ImagePaste.Pasted, ImagePaste.Big, ImagePaste.Kind, ImagePaste.Tool, ImagePaste.Save, ImagePaste.Save),
+        "PASTED 的那个字节",
+    )
 
     // 握手和记录：kit::spec 扮演宿主
     val c = jsonObject(v["chan"])
@@ -252,6 +291,10 @@ fun kitTests(input: File, output: File): Int {
                     t.account == x["a"] as? String && t.aid == (x["aid"] as? String ?: "") && t.dir == x["d"] as? String &&
                     t.args == x["x"] as? String && t.line == jsonBool(x["l"]),
                 "模板：${t}",
+            )
+            check(
+                t.model == (x["mo"] as? String ?: "") && t.effort == (x["ef"] as? String ?: "") && t.fast == jsonBool(x["fa"]),
+                "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil）：${t.model} ${t.effort} ${t.fast}",
             )
         }
         // 能挑的账号（3.7.10 起）：编号、工具不对的、重复的丢掉，名字清理过
@@ -426,6 +469,14 @@ fun kitTests(input: File, output: File): Int {
         "MANAGE：开关时区跟出口（编号不对的不发）",
     )
     exitTzChecks(macc)
+    // Team 不再给、还没定收起来还是留着：MANAGE（cca team dropped park|keep），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
+    check(
+        mp(ManageOp.TeamDropped(macc, true)) == """{"v":1,"op":"team_park","a":"0011223344556677"}""" &&
+            mp(ManageOp.TeamDropped(macc, false)) == """{"v":1,"op":"team_keep","a":"0011223344556677"}""" &&
+            mp(ManageOp.TeamDropped("8899AABBCCDDEEFF", true)) == null && mp(ManageOp.TeamDropped("x", false)) == null,
+        "MANAGE：Team 不再给的账号收起来、留着（编号不对的不发）",
+    )
+    droppedChecks(macc)
     check(ManageOp.aliasOK("长".repeat(64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u007f"), "别名：64 个字以内、没有控制字符")
     check(ManageOp.trimmed("\u3000 x \n") == "x", "别名：去掉首尾的空白")
     check(ManageResult.parse(utf8("""{"v":1,"ok":true}""")) == ManageResult.Done(""), "MANAGED：做了")

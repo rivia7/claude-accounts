@@ -366,6 +366,38 @@ class LaunchManageTest {
         }
     }
 
+    /**
+     * Team 不再给的账号（「备用」：书房组不给了）：留着的以后不再问，收起来的从列表里拿掉（登录还留着）；已经定过的再请，电脑回 no_account，
+     * 说不用再选了（顺手刷新）
+     */
+    @Test
+    fun droppedAccountKeptOrParked() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            fun spare() = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "备用" }
+            val a = spare() ?: throw AssertionError("没有「备用」")
+            assertEquals("书房组", a.dropped?.name)
+            model.manage(ManageOp.TeamDropped(a.id, false), p)
+            val kept = waitFor("留下了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
+            assertEquals("「" + p.name + "」：留下了 1 个账号", kept.text)
+            runBlocking(main) { model.fetch() }
+            assertNull("留着的不再问", spare()?.dropped)
+            model.manage(ManageOp.TeamDropped(a.id, true), p)
+            val again = waitFor("不用再选了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
+            assertEquals("这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新", again.text)
+            assertTrue("还在列表里", spare() != null)
+        }
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            val a = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "备用" } ?: throw AssertionError("没有「备用」")
+            model.manage(ManageOp.TeamDropped(a.id, true), p)
+            val parked = waitFor("收起了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
+            assertEquals("「" + p.name + "」：收起了 1 个账号（登录还留着，再给回来时不用重新登录）", parked.text)
+            runBlocking(main) { model.fetch() }
+            assertNull("收起来的从列表里拿掉", model.state.value.status(p)?.accounts?.firstOrNull { it.id == a.id })
+        }
+    }
+
     /** 结束远程启动的会话：没开着它的终端时在后台接上它（照远程启动的大小，不显示），接上了请宿主结束，结束了断开、底下说 */
     @Test
     fun endingASessionInTheBackground() {
@@ -383,7 +415,7 @@ class LaunchManageTest {
             waitFor("请宿主结束") { link.calls.toList().takeIf { "end" in it } }
             link.onState(Attachment.State.Closed("ended"))
             val done = waitFor("结束了") { model.state.value.toast }
-            assertEquals("已结束「" + Texts.sessionTitle(one) + "」", done.text)
+            assertEquals("已结束「" + Texts.sessionName(one) + "」", done.text)
             assertTrue(model.state.value.endingSessions.isEmpty())
             assertEquals("detach", link.calls.last())
         }

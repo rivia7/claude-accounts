@@ -1,11 +1,18 @@
 package com.cca.remote
 
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountCost
+import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.Peer
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AccountMood
 import com.cca.remote.model.AccountTrouble
 import com.cca.remote.model.AppState
+import com.cca.remote.model.CostRemoved
 import com.cca.remote.model.CostScope
+import com.cca.remote.model.CostSessionOrder
+import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.Pages
 import com.cca.remote.model.hostStatuses
@@ -13,6 +20,7 @@ import com.cca.remote.model.hostedAccounts
 import com.cca.remote.ui.AccountDetail
 import com.cca.remote.ui.AccountSessions
 import com.cca.remote.ui.Advice
+import com.cca.remote.ui.CostChart
 import com.cca.remote.ui.CostScale
 import com.cca.remote.ui.CostSection
 import com.cca.remote.ui.CostSessions
@@ -27,6 +35,7 @@ import com.cca.remote.ui.UploadedLine
 import com.cca.remote.ui.UsageStats
 import com.cca.remote.ui.canWhy
 import com.cca.remote.ui.costOrphanNote
+import com.cca.remote.ui.costRemovedNote
 import com.cca.remote.ui.launchCommand
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -120,9 +129,13 @@ class AccountPagesTest {
     @Test
     fun accountPageScrollsToCost() {
         // 提示卡片那一项（关掉了也在、是空的）、头、用量、每周用量（Antigravity 每组一节），然后是折合金额
-        assertEquals(4, AccountDetail.costIndex(named("工作").account))
-        assertEquals(5, AccountDetail.costIndex(named("Gemini").account))
-        assertEquals(3, AccountDetail.costIndex(named("API").account))
+        assertEquals(4, AccountDetail.costIndex(named("工作").account, dropped = false))
+        assertEquals(5, AccountDetail.costIndex(named("Gemini").account, dropped = false))
+        assertEquals(3, AccountDetail.costIndex(named("API").account, dropped = false))
+        // 书房组不再给的「备用」：那台电脑让这台手机远程管理时头下面多一块（问收起来还是留着），折合金额往后挪一项
+        val spare = named("备用").account
+        assertEquals("书房组", spare.dropped?.name)
+        assertEquals(5, AccountDetail.costIndex(spare, dropped = true))
         // 第三方 API 账号没有折合金额那一节；用过「工作」的两台设备在菜单里（这台电脑在前）
         val api = named("API")
         assertFalse(CostSection.shows(api.account, api.host))
@@ -136,21 +149,149 @@ class AccountPagesTest {
         val rows = Pages.costRows(all)
         val hostList = state.hostStatuses()
         val orphans = Pages.costOrphans(hostList, CostScope.All)
-        // 第一台电脑放了「无法识别账号」那一组：说单独列在最下面
-        assertEquals(listOf(Texts.costOrphanNote(null)), CostStats.notes(rows, hostList, orphans, CostScope.All, null))
-        // 合计那一行是下面按工具分开的几行加起来（Claude、ChatGPT、Gemini）
-        for (days in listOf(false, true)) {
-            val total = CostTotal.figures(CostTotal.shown(rows, CostScope.All), days)
-            val perTool = Pages.groups(rows).map { CostTotal.figures(CostTotal.shown(it.rows, CostScope.All), days) }
-            assertEquals(3, perTool.size)
-            for (i in 0..2) assertEquals("$days $i", total[i], perTool.mapNotNull { it[i] }.sum())
-        }
+        val removed = Pages.costRemoved(Pages.removedShares(hostList, all), hostList, CostScope.All)
+        // 第一台电脑放了「不在列表里的账号」「无法识别账号」：说都算进了合计，分别列在各组最后、最下面
+        assertEquals(listOf(Texts.costRemovedNote(null), Texts.costOrphanNote(null)), CostStats.notes(rows, hostList, orphans, removed, CostScope.All, null))
         // 没有账号：金额是 0，平均算不出来
         assertEquals(listOf(0L, null, 0L), CostTotal.figures(emptyList(), true))
         assertTrue(CostScale.make(rows, orphans, CostScope.All, false, now).machines)
         val what = "按官方 API 价格把每个账号用掉的 token 折算成美元，不是实际花费。"
         assertEquals(what, CostStats.subtitle(emptyList(), now))
         assertTrue(CostStats.subtitle(hostList.mapNotNull { it.second.cost }, now).let { it.startsWith(what + "电脑上") && it.endsWith("统计。") })
+    }
+
+    /**
+     * 「不在列表里的账号」：工作室的 Mac mini 上删掉了的那个 Claude 账号，它自己的那一份和以前经 Team 同步过的 office-imac 上的那一份并成
+     * 一行（一个账号），算进合计；office-imac 是一台能选的设备，只看它时只有那一份；Claude 那一组照旧在
+     */
+    @Test
+    fun removedAccountsAreCounted() {
+        val hostList = state.hostStatuses()
+        val rows = Pages.costRows(all)
+        val shares = Pages.removedShares(hostList, all)
+        assertEquals(listOf(true, false), shares.map { it.own })
+        assertEquals("office-imac", shares.last().name)
+        val removed = Pages.costRemoved(shares, hostList, CostScope.All)
+        assertEquals(listOf("claude" to 1L), removed.map { it.tool to it.accounts })
+        assertEquals(shares.sumOf { it.cost.total(false) }, removed.single().cost.total(false))
+        val office = Pages.costDevices(rows, hostList, shares).first { it.name == "office-imac" }
+        val only = Pages.costRemoved(shares, hostList, CostScope.Device(office.key))
+        assertEquals(listOf(shares.last().cost.total(false)), only.map { it.cost.total(false) })
+        assertEquals(listOf("claude", "codex", "agy"), Pages.costGroups(rows, removed).map { it.tool })
+        // 合计里有它和「无法识别账号」：比只算列着的账号多
+        val listed = CostTotal.figures(CostTotal.shown(rows, CostScope.All), false)[2] ?: 0L
+        val orphans = Pages.costOrphans(hostList, CostScope.All)
+        assertTrue(orphans.isNotEmpty())
+        val extra = removed.sumOf { it.cost.total(false) } + orphans.sumOf { it.cost.total(false) }
+        assertTrue(extra > 0)
+        assertEquals(listed + extra, CostTotal.figures(CostTotal.parts(rows, removed, orphans, CostScope.All).costs, false)[2])
+        // 别的电脑上没有列着这个账号：照加；列着它、那一行用过的设备里有这一台的，已经在里面了
+        assertFalse(Pages.listedElsewhere("claude", shares.first().entry, shares.first().key, all, unknown = false))
+        val work = named("工作").account
+        assertTrue(Pages.listedElsewhere("claude", work.aid, work.cost!!.devices.first().key, all, unknown = false))
+    }
+
+    /**
+     * 合计那一块（CostTotal.parts）：列着的账号、「不在列表里的账号」、「无法识别账号」都算进合计；分工具列时各工具那一行（带着它的「不在
+     * 列表里的账号」）加上「无法识别账号」那一行就是合计。看所有设备、只看工作室的 Mac mini、只看 office-imac（没和这台手机配对的）都是
+     */
+    @Test
+    fun costTotalIsItsLinesAddedUp() {
+        val hostList = state.hostStatuses()
+        val rows = Pages.costRows(all)
+        val shares = Pages.removedShares(hostList, all)
+        for (scope in listOf(CostScope.All, CostScope.Device(DemoAccounts.STUDIO), CostScope.Device(DemoAccounts.OFFICE))) {
+            val p = CostTotal.parts(Pages.costListed(rows, scope), Pages.costRemoved(shares, hostList, scope), Pages.costOrphans(hostList, scope), scope)
+            assertTrue("$scope 有金额", p.costs.isNotEmpty())
+            if (p.tools.isEmpty()) {
+                assertTrue("$scope：只有一种工具时不分开列，也没有单独的「无法识别账号」那一行", p.orphan.isEmpty())
+                continue
+            }
+            for (days in listOf(false, true)) {
+                val total = CostTotal.figures(p.costs, days)
+                val lines = p.tools.map { CostTotal.figures(it.second, days) } + listOf(CostTotal.figures(p.orphan, days))
+                for (i in 0..2) assertEquals("$scope $days $i", total[i] ?: 0L, lines.sumOf { it[i] ?: 0L })
+            }
+        }
+        // 所有设备：三种工具分开列，Claude 那一行带着「不在列表里的账号」，「无法识别账号」单独一行
+        val removed = Pages.costRemoved(shares, hostList, CostScope.All)
+        val p = CostTotal.parts(rows, removed, Pages.costOrphans(hostList, CostScope.All), CostScope.All)
+        assertEquals(listOf("claude", "codex", "agy"), p.tools.map { it.first })
+        assertEquals(rows.count { it.account.tool == "claude" && it.account.cost != null } + removed.size, p.tools.first().second.size)
+        assertTrue(p.orphan.isNotEmpty())
+    }
+
+    /** 一份折合金额（宿主给的样子）：这一周、今天各一项，都是 cents 美分 */
+    private fun costDoc(cents: Long): Map<String, Any?> =
+        mapOf("week_end" to now + 3600, "day_end" to now + 3600, "weeks" to listOf(cents), "days" to listOf(cents), "sum" to listOf(cents, cents))
+
+    /**
+     * 「不在列表里的账号」去重（Pages.removedShares）：同一个账号在同一台设备上的只算一次（两台电脑都放了它）；别的设备是配对着的电脑、
+     * 它把这种工具不在列表里的账号并成了一项（认不出是哪几个）时，那台设备的那一份当作在那一项里了。图的纵轴也照这几行的柱子
+     */
+    @Test
+    fun removedSharesCountOnce() {
+        val (one, two) = state.hostStatuses()
+        val ka = "a1".repeat(8)
+        val kb = "b2".repeat(8)
+        val kd = "d4".repeat(8)
+        val aid = "c9".repeat(16)
+        fun share(k: String, cents: Long) = mapOf("k" to k, "name" to "设备 " + k.take(2), "cost" to costDoc(cents))
+        fun account(cents: Long, vararg others: Map<String, Any?>) =
+            mapOf("tool" to "claude", "n" to 1, "aid" to aid, "cost" to costDoc(cents), "others" to others.toList())
+        fun host(h: Pair<Peer, HostStatus>, me: String, vararg removed: Map<String, Any?>) =
+            h.first to h.second.copy(cost = HostCost.fromJson(mapOf("me" to me, "removed" to removed.toList())))
+        // 第二台电脑把它不在列表里的 Claude 账号并成了一项：第一台放的这个账号在第二台上的那一份（30 美分）已经在那一项里了
+        val merged = listOf(
+            host(one, ka, account(100, share(kb, 30), share(kd, 7))),
+            host(two, kb, mapOf("tool" to "claude", "n" to 2, "cost" to costDoc(50))),
+        )
+        val s1 = Pages.removedShares(merged, emptyList())
+        assertEquals(listOf(ka to 100L, kb to 50L, kd to 7L), s1.map { it.key to it.cost.total(false) })
+        assertEquals(listOf(1L, 2L), Pages.costRemoved(s1, merged, CostScope.All).map { it.accounts })
+        // 两台电脑都放了这个账号（各带着另一台上的那一份）：每台设备上的那一份只算一次
+        val both = listOf(
+            host(one, ka, account(100, share(kb, 30), share(kd, 7))),
+            host(two, kb, account(30, share(ka, 100), share(kd, 7))),
+        )
+        val s2 = Pages.removedShares(both, emptyList())
+        assertEquals(listOf(ka to 100L, kb to 30L, kd to 7L), s2.map { it.key to it.cost.total(false) })
+        assertEquals(137L, Pages.costRemoved(s2, both, CostScope.All).sumOf { it.cost.total(false) })
+        // 纵轴照画出来的最高的柱子：「不在列表里的账号」那一行的也算
+        val rows = Pages.costRows(all)
+        val orphans = Pages.costOrphans(state.hostStatuses(), CostScope.All)
+        val plain = CostScale.make(rows, orphans, CostScope.All, false, now)
+        val big = CostRemoved(one.first, "claude", 1, AccountCost.fromJson(costDoc(100_000_000)) ?: throw AssertionError("读不了"))
+        val tall = CostScale.make(rows, orphans, CostScope.All, false, now, removed = listOf(big))
+        assertTrue(tall.top > plain.top)
+        assertTrue(tall.top >= CostChart.maxUSD(listOf(big.cost.weeks)))
+    }
+
+    /** 会话用量按金额：各台电脑放上来的按金额挑的那一份，金额多的在前；都没放（以前的 cca）不给选，按金额时说只排得了最后使用的几个 */
+    @Test
+    fun costSessionsByUsd() {
+        val hosts = state.hostStatuses()
+        assertTrue(Pages.costSessionsOfferUSD(hosts))
+        val byTime = Pages.costSessions(hosts)
+        val byUSD = Pages.costSessions(hosts, CostSessionOrder.Usd)
+        assertTrue(byUSD.partial.isEmpty())
+        for (g in byUSD.groups) {
+            val cents = g.items.map { it.session.cents }
+            assertEquals(cents.sortedDescending(), cents)
+            assertTrue(g.items.all { it.byUSD })
+        }
+        for (g in byTime.groups) {
+            val last = g.items.map { it.session.lastEpoch }
+            assertEquals(last.sortedDescending(), last)
+        }
+        // 展开了的按编号记：两种排法的编号不一样，换了排法不串
+        val timeIds = byTime.groups.flatMap { g -> g.items.map { it.id } }.toSet()
+        assertTrue(byUSD.groups.flatMap { g -> g.items.map { it.id } }.none { it in timeIds })
+        // 以前的 cca：只放了按时间的那一份
+        val oldCost = HostCost.fromJson(mapOf("prices_date" to "2026-11-01", "sessions" to listOf(listOf("claude", null, "~/srv", now - 600, now - 60, 1.5, 3))))
+        val old = hosts.map { (p, st) -> p to st.copy(cost = oldCost) }
+        assertFalse(Pages.costSessionsOfferUSD(old))
+        assertEquals(hosts.map { it.first }, Pages.costSessions(old, CostSessionOrder.Usd).partial)
     }
 
     @Test

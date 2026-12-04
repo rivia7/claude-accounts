@@ -31,13 +31,16 @@ pub const MODULE: Module = Module {
         case!(linked_receipt_is_not_trusted_or_written_through).needs(&[Need::MacOs]),
         case!(profile_path_cannot_be_replaced_by_another_account).needs(&[Need::MacOs]),
         case!(timezone_is_read_back_from_the_process).needs(&[Need::MacOs]),
+        case!(timezone_of_a_browser_that_hides_its_environment).needs(&[Need::MacOs]),
     ],
 };
 
-/// 假的 ps：-o pid=,lstart= 给启动时间，-o pid=,command= 给命令行（文件不在就是没有这个进程）
+/// 假的 ps：-o pid=,lstart= 给启动时间，-o pid=,command= 给命令行（文件不在就是没有这个进程）；-E 时是 ps-env（环境接在
+/// 命令行后面），没有它时和不带 -E 一样：读不到这个进程的环境（真的 Chrome 就是这样）
 const PS: &str = r#"#!/bin/sh
 case "$*" in
   *lstart*) cat "$HOME/ps-lstart" 2>/dev/null ;;
+  -E*) cat "$HOME/ps-env" 2>/dev/null || cat "$HOME/ps-command" 2>/dev/null ;;
   *command*) cat "$HOME/ps-command" 2>/dev/null ;;
   *) printf '%s\n' "$0 $*" >> "$HOME/unexpected-commands.log"; exit 127 ;;
 esac
@@ -86,6 +89,8 @@ struct Fx {
     started: i64,
     /// 进程 123 的命令行
     command: String,
+    /// 进程 123 的环境（ps -E 接在命令行后面的那一段）；None：读不到它的环境（真的 Chrome：ps -E 只给命令行，2026-12-04 实测）
+    env: Option<String>,
     /// runtime-record 的参数（launch 给的）
     args: Vec<String>,
     /// 账号目录：资料目录的上一层，在沙箱的 ~/.cca/accounts 里
@@ -109,6 +114,7 @@ fn fixture(t: &mut Ctx) -> Fx {
         app,
         started: 1234567890,
         command: String::new(),
+        env: None,
         args: Vec::new(),
         account: PathBuf::new(),
     };
@@ -158,6 +164,13 @@ impl Fx {
         let lstart = if self.started != 0 { format!("  123 {}\n", lstart(self.started)) } else { String::new() };
         fsx::write(self.root.join("ps-lstart"), lstart);
         fsx::write(self.root.join("ps-command"), format!("  123 {}\n", self.command));
+        let env = self.root.join("ps-env");
+        match &self.env {
+            Some(e) => fsx::write(&env, format!("  123 {} {e}\n", self.command)),
+            None => {
+                let _ = std::fs::remove_file(&env);
+            }
+        }
         let mut cmd = Cmd::new(harness::helper());
         cmd.args(argv)
             .env("HOME", &self.root)
@@ -338,8 +351,8 @@ fn profile_path_cannot_be_replaced_by_another_account(t: &mut Ctx) {
     fx.refused("write", Some(&args), "客户端资料目录与账号不符");
 }
 
-/// 时区跟出口（runtime-record 的第 11 个参数）：write 时进程的环境里（ps -E，假的 ps 把它接在命令行后面）必须就是这个时区；
-/// check 时别的启动条件照旧要一样，只有时区对不上是退出码 3、什么都不说（cca 提示退出重开）
+/// 时区跟出口（runtime-record 的第 11 个参数）：读得到进程的环境时（ps -E，假的 ps 把 env 接在命令行后面），write 时那里面
+/// 必须就是这个时区；check 时别的启动条件照旧要一样，只有时区对不上是退出码 3、什么都不说（cca 提示退出重开）
 fn timezone_is_read_back_from_the_process(t: &mut Ctx) {
     let mut fx = fixture(t);
     let with = |tz: &str| {
@@ -348,17 +361,13 @@ fn timezone_is_read_back_from_the_process(t: &mut Ctx) {
         args
     };
     let (la, tokyo) = (with("America/Los_Angeles"), with("Asia/Tokyo"));
+    fx.env = Some("HOME=/Users/alice".to_string());
     fx.refused("write", Some(&la), "没能把时区（America/Los_Angeles）交给这次打开的实例");
     fx.refused("write", Some(&with("../../etc/passwd")), "时区不对");
-    let plain = fx.command.clone();
-    fx.command = format!("{plain} TZ=America/Los_Angeles");
+    fx.env = Some("HOME=/Users/alice TZ=America/Los_Angeles".to_string());
     fx.record("write", Some(&la));
     fx.record("check", Some(&la));
     assert_eq!(fsx::read_json(&fx.account.join("browser-runtime.json"))["tz"], Value::from("America/Los_Angeles"));
-    |args: &[String]| {
-        let r = fx.helper(&fx.argv("check", Some(args)));
-        (r.status.py(), r.out(), r.err())
-    };
     assert_eq!(check3(&fx, &tokyo), (3, String::new(), String::new()), "出口换了地方");
     assert_eq!(check3(&fx, &with("")), (3, String::new(), String::new()), "开关关了：实例还用着 cca 给的时区");
     // 时区对不上的同时节点也换了：还是要退出重开（退出码 1）
@@ -366,7 +375,7 @@ fn timezone_is_read_back_from_the_process(t: &mut Ctx) {
     fx.refused("check", Some(&tokyo), CHANGED);
     fx.node("US-A");
     // 以前的版本写的记录（没有 tz）、开关关着打开的实例：时区不该有也没有，照旧通过
-    fx.command = plain;
+    fx.env = Some("HOME=/Users/alice".to_string());
     fx.record("write", None);
     fx.record("check", Some(&with("")));
     let p = fx.account.join("browser-runtime.json");
@@ -376,6 +385,36 @@ fn timezone_is_read_back_from_the_process(t: &mut Ctx) {
     std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     fx.record("check", None);
     // 旧记录、实例没有时区，而现在该有：照样能用，只是提示重开
+    assert_eq!(check3(&fx, &la), (3, String::new(), String::new()));
+}
+
+/// 真的 Chrome 不让别的进程读它的环境（ps -E 只给命令行，2026-12-04 实测 Chrome 159；假的 ps 没有 env 时就是这样）：write 记下
+/// 这次交给它的时区（这个实例是 cca 刚经 open -n --env 起的），不因为读不回来就停（3.9.11 以前停在这里，账号的 Chrome 停在
+/// about:blank、登录页打不开）；check 照记下的比，别的启动条件照旧要一样
+fn timezone_of_a_browser_that_hides_its_environment(t: &mut Ctx) {
+    let fx = fixture(t);
+    let with = |tz: &str| {
+        let mut args = fx.args.clone();
+        args.push(tz.to_string());
+        args
+    };
+    let (la, tokyo, off) = (with("America/Los_Angeles"), with("Asia/Tokyo"), with(""));
+    let recorded = || fsx::read_json(&fx.account.join("browser-runtime.json"))["tz"].clone();
+    fx.record("write", Some(&la));
+    assert_eq!(recorded(), Value::from("America/Los_Angeles"));
+    fx.record("check", Some(&la));
+    assert_eq!(check3(&fx, &tokyo), (3, String::new(), String::new()), "出口换了地方");
+    assert_eq!(check3(&fx, &off), (3, String::new(), String::new()), "开关关了：实例还用着 cca 给的时区");
+    fx.refused("write", Some(&with("Mars/Olympus_Mons")), "时区不对");
+    // 时区对不上的同时节点也换了：还是要退出重开（退出码 1）
+    fx.node("US-B");
+    fx.refused("check", Some(&tokyo), CHANGED);
+    fx.node("US-A");
+    // 开关关着打开的：记下的是空的；现在该有了，提示重开
+    fx.record("write", Some(&off));
+    assert_eq!(recorded(), Value::from(""));
+    fx.record("check", Some(&off));
+    fx.record("check", None);
     assert_eq!(check3(&fx, &la), (3, String::new(), String::new()));
 }
 

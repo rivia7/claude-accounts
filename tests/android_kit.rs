@@ -14,8 +14,8 @@
 //!   不比 VERSION 新，「更新了什么」（model/WhatsNew.kt）最前面那一条就是它；下载的固定链接（App 里的、两份 README、cca remote pair --web 说的）是同一个，release.sh 附上 box.sh 签好的那一份；
 //!   签好的安装包要的权限（box.sh 的 APK_PERMISSIONS，box.sh release 拿签好的核对）正好是 PERMISSIONS 加上依赖带进来的 LIBRARY_PERMISSIONS
 //! - shared_cases：kit::phone 里和 iPhone 共用的用例，tests/ios_kit.rs、这里都登记了、都转给了它（只在一边加的话另一边不跑也不报）
-//! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_launches_a_session、a_phone_manages_the_host、
-//!   pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
+//! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_launches_a_session、
+//!   a_phone_manages_the_host、pushes_reach_the_phone、accounts_reach_the_phone：和 iPhone 共用的那几个（kit::phone，说明在那里）：协议核心 android/kit 对照 kit::spec，
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
@@ -62,6 +62,7 @@ pub const MODULE: Module = Module {
         case!(pair_list_attach_type).needs(GUEST).timeout(600),
         case!(wrong_pin_and_used_code).needs(GUEST).timeout(600),
         case!(session_ends).needs(GUEST).timeout(600),
+        case!(a_phone_renames_and_pastes).needs(GUEST).timeout(600),
         case!(a_phone_launches_a_session).needs(GUEST).timeout(600),
         case!(a_phone_manages_the_host).needs(GUEST).timeout(600),
         case!(pushes_reach_the_phone).needs(GUEST).timeout(600),
@@ -537,7 +538,7 @@ fn same_sounds(_t: &mut Ctx) {
     }
 }
 
-/// 终端那一页（android/app/src/main/assets/term/）用的 xterm.js 和网页端的是同一份：换版本时一起换（.claude/rules/android-app.md）。
+/// 终端那一页（android/app/src/main/assets/term/）用的 xterm.js 和网页端的是同一份：换版本时一起换（.claude/rules/android-terminal.md）。
 /// 页面目录里只有 TermView.serve 给的那几个文件（FILES：别的一律 404）
 fn same_xterm(_t: &mut Ctx) {
     let web = harness::repo().join("server/web");
@@ -702,6 +703,10 @@ fn wrong_pin_and_used_code(t: &mut Ctx) {
 
 fn session_ends(t: &mut Ctx) {
     phone::session_ends(t, &guest());
+}
+
+fn a_phone_renames_and_pastes(t: &mut Ctx) {
+    phone::a_phone_renames_and_pastes(t, &guest());
 }
 
 fn a_phone_launches_a_session(t: &mut Ctx) {

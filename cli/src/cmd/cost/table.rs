@@ -2,13 +2,14 @@
 //! （gui_snapshot 里各账号的 `cost`、`cost_total`，PROTOCOL 2.2），和 Mac App、iPhone 上看到的一样；金额、token 数、缓存命中率的写法照 App
 //! （fmt.rs），几句话照 Mac 的 CostTexts.swift（.claude/rules/cost.md 列着要一起改的）。
 //! 不带账号：这个工具的官方账号一个一行（本周 / 今天、近 12 周 / 近 30 天的金额，近 12 周 / 近 30 天的请求数、四种 token、缓存命中率），
-//! 两个以上时加一行合计，下面是按模型的（各账号加起来）；带账号：那个账号按周（按天）一项一行、按模型、两台以上设备用过时按设备。
+//! 不在账号表里的账号（这台设备的，cost_total.removed）一行，两行以上时加一行合计，下面是按模型的（各行加起来）；带账号：那个账号按周
+//! （按天）一项一行、按模型、两台以上设备用过时按设备。
 //! 列宽照终端的宽度收：先收起有别名的账号的邮箱，再依次去掉缓存写、输入、请求、输出、缓存读、命中率几列，最后截短名字。
 //! 只读：bash 带着 CCA_RO=1 调（同 _gui state），不现读会话记录；打印完在后台统计一次（cost_kick，最多 COST_EVERY 一次）
 
 use super::fmt::{grouped, hit, money, tokens};
 use super::review::REVIEW_MODEL;
-use super::sessions::{sessions_view, SESS_PUBLISH};
+use super::sessions::{sessions_view, SessOrder, SESS_PUBLISH};
 use super::{cache_hit, cost_kick, cost_on};
 use crate::cmd::arity;
 use crate::cmd::gui::gui_snapshot;
@@ -106,15 +107,17 @@ fn unavailable() -> R<()> {
     exit(2)
 }
 
-/// cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：`cost-sessions 方式 终端宽度 最多几个 [账号的键…]`（方式：table | json）。
-/// 会话是这台设备上的（cost/session-usage.json，sessions_view；不经 Team 同步），只要这个工具的，带账号时只要用过这几个账号的；
+/// cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]：`cost-sessions 方式 终端宽度 最多几个 排序 [账号的键…]`
+/// （方式：table | json；排序：time 最后使用的在前，usd 金额多的在前，SessOrder）。会话是这台设备上的（cost/session-usage.json，
+/// sessions_view；不经 Team 同步），只要这个工具的，带账号时只要用过这几个账号的；按金额排的是近 30 天全部里金额最多的（不只是最近的那些）。
 /// 统计的时间、价格表的日期照 _gui state 的 cost_total（同 cost-show）。看完在后台统计一次
 pub fn cmd_cost_sessions(args: &[String]) -> R<()> {
-    arity("cmd_cost_sessions", args, 3, usize::MAX)?;
+    arity("cmd_cost_sessions", args, 4, usize::MAX)?;
+    let Some(order) = SessOrder::parse(&args[3]) else { return die(format!("不认识的排序: {}（time 或 usd）", args[3])) };
     let snap = gui_snapshot(false)?;
     let now = time();
-    let rows = sessions_view(&[t().name], SESS_PUBLISH, now);
-    sessions_show(&snap, &rows, now, &args[0], &args[1], &args[2], &args[3..])?;
+    let rows = sessions_view(&[t().name], SESS_PUBLISH, now, order);
+    sessions_show(&snap, &rows, now, &args[0], &args[1], &args[2], order, &args[4..])?;
     cost_kick();
     Ok(())
 }
@@ -124,8 +127,18 @@ fn session_keys(r: &Dict) -> Vec<String> {
     items(r, "accounts").iter().filter_map(|a| a.str("account").map(|k| k.to_string())).collect()
 }
 
-/// 挑出要看的会话，打印表格或者 JSON（PROTOCOL 3.5：sessions 是 _gui state 的 cost_sessions 那样的几项，more 是没列出的个数）
-fn sessions_show(snap: &Dict, rows: &[V], now: f64, mode: &str, cols: &str, limit: &str, keys: &[String]) -> R<()> {
+/// 挑出要看的会话（rows 是照 order 排好的），打印表格或者 JSON（PROTOCOL 3.5：sessions 是 _gui state 的 cost_sessions 那样的几项，
+/// more 是没列出的个数，sort 是怎么排的）
+fn sessions_show(
+    snap: &Dict,
+    rows: &[V],
+    now: f64,
+    mode: &str,
+    cols: &str,
+    limit: &str,
+    order: SessOrder,
+    keys: &[String],
+) -> R<()> {
     let tool = t();
     let Some(total) = snap.dict("cost_total") else { return unavailable() };
     let limit = limit.parse::<usize>().ok().filter(|n| *n > 0).unwrap_or(SESS_LIST).min(SESS_PUBLISH);
@@ -139,14 +152,15 @@ fn sessions_show(snap: &Dict, rows: &[V], now: f64, mode: &str, cols: &str, limi
     if mode == "json" {
         let list: Vec<V> = shown.iter().map(|r| V::Dict(r.clone())).collect();
         let doc = dict! {
-            "version" => 1, "kind" => "cost_sessions", "tool" => tool.name, "generated_epoch" => now, "sessions" => list, "more" => more,
+            "version" => 1, "kind" => "cost_sessions", "tool" => tool.name, "generated_epoch" => now, "sort" => order.name(),
+            "sessions" => list, "more" => more,
         };
         out!("{}", json::dumps(&V::Dict(doc), json::FILE));
         return Ok(());
     }
     let room = (cols_of(cols)?.max(40) - 2) as usize; // 留 2 格，同 cca usage
     let v = View { tool, span: Span::Week, total, now };
-    for l in v.sessions(shown, more, limit, keys, room)?.iter().flat_map(|l| wrap(l, room)) {
+    for l in v.sessions(shown, more, limit, order, keys, room)?.iter().flat_map(|l| wrap(l, room)) {
         out!("{l}");
     }
     io::flush_out();
@@ -191,6 +205,16 @@ fn account_cell(r: &Dict) -> String {
     } else {
         s
     }
+}
+
+/// 不在账号表里的账号那一行的名字（Mac 的 Texts.costRemovedName）
+const REMOVED_NAME: &str = "不在列表里的账号";
+
+/// 不在账号表里的账号（cost_total.removed 里这个工具的那一项，这台设备的）：认得出的邮箱、一共几个账号、它的 cost
+struct Removed {
+    emails: Vec<String>,
+    accounts: usize,
+    cost: Dict,
 }
 
 /// 一个账号：别名、邮箱和它的 cost（还没有记录是 None）
@@ -484,16 +508,17 @@ struct View<'a> {
 }
 
 impl View<'_> {
-    /// 不带账号：标题、各账号一行（两个以上加合计）、按模型的（各账号加起来）、几句说明
+    /// 不带账号：标题、各账号一行、不在账号表里的账号一行（两行以上加合计）、按模型的（各行加起来）、几句说明
     fn summary(&self, accounts: &[Acct], room: usize) -> R<Vec<String>> {
         let span = self.span;
         let mut out = vec![self.title(&format!("{} 账号的折合金额", self.tool.label))?];
-        if accounts.is_empty() {
+        let removed = self.removed();
+        if accounts.is_empty() && removed.is_none() {
             out.push(format!("还没有 {} 的官方账号（{} add）。", self.tool.label, self.tool.cmd));
             return Ok(out);
         }
         let used: Vec<(&Acct, &Dict)> = accounts.iter().filter_map(|a| a.cost.as_ref().map(|c| (a, c))).collect();
-        if used.is_empty() {
+        if used.is_empty() && removed.is_none() {
             out.push(self.empty_text());
         } else {
             // 账号一格：别名、邮箱各占一小列（和 cca usage 一样）；放不下时有别名的只写别名
@@ -506,21 +531,28 @@ impl View<'_> {
                 format!("{}{}{}", fit(&a.alias, aw, true), " ".repeat(GAP), fit(&a.email, ew, false))
             };
             let [cur_k, total_k, _, _, hit_k] = span.summary_keys();
+            // 各行：(名字一格, 它的 cost)；不在账号表里的那一行在最后（同 App 各组最后那一行）
+            let rows = |emails: bool| -> Vec<(String, &Dict)> {
+                let mut rows: Vec<(String, &Dict)> = used.iter().map(|(a, c)| (label(a, emails), *c)).collect();
+                rows.extend(removed.as_ref().map(|r| (REMOVED_NAME.to_string(), &r.cost)));
+                rows
+            };
             let grid = |emails: bool| -> Grid {
                 let mut g = Grid::figures("账号", &[span.now_word(), span.range_word()]);
                 let mut all = Sum::default();
                 let (mut cur_all, mut total_all) = (0.0, 0.0);
-                for (a, c) in &used {
+                let rows = rows(emails);
+                for (name, c) in &rows {
                     let s = c.dict("summary").unwrap_or_default();
                     let sum = range_sum(c, span);
                     all.add(&sum);
                     cur_all += num(&s, cur_k);
                     total_all += num(&s, total_k);
-                    let mut row = vec![label(a, emails), money(num(&s, cur_k)), money(num(&s, total_k))];
+                    let mut row = vec![name.clone(), money(num(&s, cur_k)), money(num(&s, total_k))];
                     row.extend(sum.cells(num_opt(&s, hit_k)));
                     g.rows.push(row);
                 }
-                if used.len() >= 2 {
+                if rows.len() >= 2 {
                     let mut row = vec!["合计".to_string(), money(cur_all), money(total_all)];
                     row.extend(all.cells(all.hit()));
                     g.rows.push(row);
@@ -536,11 +568,16 @@ impl View<'_> {
                 if span == Span::Day { "每天" } else { "每周" },
                 self.tool.cmd
             ));
+            if let Some(r) = &removed {
+                out.push(removed_note(&r.emails, r.accounts));
+            }
             let fresh: Vec<&str> = accounts.iter().filter(|a| a.cost.is_none()).map(Acct::short).collect();
             if !fresh.is_empty() {
                 out.push(format!("还没有记录：{}。", names(&fresh)));
             }
-            let models = combined(&used, span);
+            let mut costs: Vec<&Dict> = used.iter().map(|(_, c)| *c).collect();
+            costs.extend(removed.as_ref().map(|r| &r.cost));
+            let models = combined(&costs, span);
             if !models.is_empty() {
                 out.push(String::new());
                 out.extend(self.models(&models, room));
@@ -704,21 +741,47 @@ impl View<'_> {
         out
     }
 
-    /// 认不出是哪个账号的用量（所有设备的，不分工具）：有时说一句（Mac 的 Texts.costUnattributed 以前那一句）
+    /// cost_total.removed 里这个工具的那一项（这台设备上不在账号表里的账号）；没有、格式不对时是 None
+    fn removed(&self) -> Option<Removed> {
+        let r = items(&self.total, "removed").into_iter().find(|r| r.str("tool").as_deref() == Some(self.tool.name))?;
+        let cost = r.dict("cost")?;
+        let emails: Vec<String> =
+            r.list("emails").map(|l| l.items()).unwrap_or_default().iter().filter_map(|e| e.as_str().map(String::from)).collect();
+        let accounts = (int(&r, "accounts") as usize).max(emails.len()).max(1);
+        Some(Removed { emails, accounts, cost })
+    }
+
+    /// 认不出是哪个账号的用量（所有设备的，不分工具）：有时说一句。3.9.8 起 cca 把它算进了 cost_total 的合计（counted）：
+    /// 说连同它所有工具一共多少（这张表只有这个工具，它不在里面）
     fn unattributed(&self) -> Option<String> {
-        let s = self.total.dict("unattributed")?.dict("cost")?.dict("summary")?;
-        let usd = num(&s, self.span.summary_keys()[1]);
-        (usd > 0.0).then(|| format!("{}另有 {} 无法识别属于哪个账号（不分工具），未计入。", self.span.range_word(), money(usd)))
+        let u = self.total.dict("unattributed")?;
+        let s = u.dict("cost")?.dict("summary")?;
+        let key = self.span.summary_keys()[1];
+        let usd = num(&s, key);
+        if usd <= 0.0 {
+            return None;
+        }
+        let head = format!("{}另有 {} 无法识别属于哪个账号（不分工具）", self.span.range_word(), money(usd));
+        Some(if u.truthy("counted") {
+            format!("{head}；连同它，所有工具一共 {}。", money(num(&self.total, key)))
+        } else {
+            format!("{head}，未计入。")
+        })
     }
 
     /// 这台设备上的会话用量（cost sessions，App、手机上叫「会话用量」：别叫「最近的会话」，免得当成能接入的远程会话）：标题、一个会话一行、几句说明（没列出的、补上的用量、估算的模型、按谁的价格折算）
-    fn sessions(&self, rows: &[Dict], more: usize, limit: usize, keys: &[String], room: usize) -> R<Vec<String>> {
+    fn sessions(&self, rows: &[Dict], more: usize, limit: usize, order: SessOrder, keys: &[String], room: usize) -> R<Vec<String>> {
+        // 默认最后使用的在前（第一列就是它，不再说）；按金额排时写明
+        let span = match order {
+            SessOrder::Recent => "（这台设备，近 30 天）",
+            SessOrder::Usd => "（这台设备，近 30 天，金额多的在前）",
+        };
         let what = if keys.is_empty() {
-            format!("{} 账号的会话用量（这台设备，近 30 天）", self.tool.label)
+            format!("{} 账号的会话用量{span}", self.tool.label)
         } else {
             let name = keys.iter().map(|k| key_name(k)).collect::<Vec<String>>().join("、");
             let sep = if name.ends_with('）') { "" } else { " " };
-            format!("{name}{sep}的会话用量（这台设备，近 30 天）")
+            format!("{name}{sep}的会话用量{span}")
         };
         let fresh = self.freshness()?;
         // 「（这台设备，近 30 天）· 刚刚统计」：全角的括号后面不再空一格（同 title）
@@ -855,10 +918,22 @@ struct Model {
     hit: Option<f64>,
 }
 
-/// 各账号按模型的加起来（不带账号时那一张）：按金额、请求数从多到少，再按模型名；没按模型记下的在最后
-fn combined(used: &[(&Acct, &Dict)], span: Span) -> Vec<Model> {
+/// 表下面说「不在列表里的账号」那一行是什么：「不在列表里的账号：」接着 Mac 的 Texts.costRemovedNote（哪几种账号、计入了合计、
+/// 经 Team 同步过的含别的设备上的，后面列出认得出的邮箱；还有记不出邮箱的时写一共几个）
+fn removed_note(emails: &[String], accounts: usize) -> String {
+    let who = if emails.is_empty() {
+        String::new()
+    } else {
+        let more = if accounts > emails.len() { format!(" 等 {accounts} 个") } else { String::new() };
+        format!("：{}{more}", emails.join("、"))
+    };
+    format!("{REMOVED_NAME}：删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。")
+}
+
+/// 各行按模型的加起来（不带账号时那一张：各账号的、不在账号表里的）：按金额、请求数从多到少，再按模型名；没按模型记下的在最后
+fn combined(costs: &[&Dict], span: Span) -> Vec<Model> {
     let mut by: BTreeMap<Option<String>, (Sum, Option<String>)> = BTreeMap::new();
-    for (_, c) in used {
+    for c in costs {
         for m in items(c, "models") {
             let name = m.get("model").and_then(|x| x.as_str().map(String::from));
             let e = by.entry(name).or_default();

@@ -3,6 +3,7 @@ package com.cca.remote.model
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchTemplate
@@ -16,8 +17,10 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.clean
 import com.cca.remote.kit.hex
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.random
@@ -44,6 +47,9 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     /** 远程管理改过的 */
     private val tweaks = DemoTweaks()
+
+    /** 在列表里给会话起的别名（会话编号 → 别名，空的是去掉了）：列出来的会话照它 */
+    private val aliases = HashMap<String, String>()
 
     /** 「新建会话」起的（哪台电脑、会话、开场白）：和写好的那几个一起列 */
     private val launched = ArrayList<Launched>()
@@ -74,7 +80,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         // 照模板远程启动的（这台手机结束得了）
                         RemoteSession(
                             "1".repeat(32),
-                            SessionInfo(p.name, "claude", "工作", "~/srv/api", t - 2 * 3600 - 640, false, aid(1), canEnd = true, topic = "看部署脚本为什么失败"),
+                            SessionInfo(p.name, "claude", "工作", "~/srv/api", t - 2 * 3600 - 640, false, aid(1), canEnd = true, topic = "看部署脚本为什么失败", alias = "部署排查"),
                             online = true,
                             viewers = 0,
                         ),
@@ -103,7 +109,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     )
                     else -> emptyList()
                 }
-            val listed = synchronized(this) { (sessions + launched.filter { it.pid == p.pid }.map { it.session }).filter { it.sid !in ended } }
+            val listed = synchronized(this) { (sessions + launched.filter { it.pid == p.pid }.map { it.session }).filter { it.sid !in ended }.map { dressed(it) } }
             PeerListing(p, gone = false, sessions = listed, failure = null, status = statusOf(p), statusServed = true, launcher = DemoLaunch.launcher(p))
         }
     }
@@ -127,6 +133,25 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     }
 
     override fun fingerprint(server: ServerRef): String = "SHA256:demo"
+
+    /** 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）。调用时已经锁着 */
+    private fun dressed(s: RemoteSession): RemoteSession {
+        val i = s.info
+        val info = SessionInfo(
+            i.machine, i.tool, i.name, i.cwd, i.since, i.viewOnly, i.aid, canEnd = i.canEnd, topic = i.topic, alias = aliases[s.sid] ?: i.alias,
+            canRename = true, canImage = true,
+        )
+        return RemoteSession(s.sid, info, online = s.online, viewers = s.viewers, busy = s.busy)
+    }
+
+    /** 起别名：和宿主一样清理（空白并成一个、去掉控制字符、最多 40 个字），一下就改好 */
+    override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult {
+        Thread.sleep(500)
+        if (!session.attachable) return RenameResult.Failed(RemoteFailure("nohost"))
+        val now = clean(alias.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" "), SessionInfo.aliasMax)
+        synchronized(this) { aliases[session.sid] = now }
+        return RenameResult.Done(now)
+    }
 
     override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink {
         val sid = session.sid
@@ -182,6 +207,12 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     tweaks.resets[op.account] = nowEpoch()
                 }
                 is ManageOp.TeamAliasAll -> return aliasResetAll(peer, op.team, op.scope)
+                is ManageOp.TeamDropped -> {
+                    // 还没定的才能定（和真的 cca team dropped 一样：别的回 no_account）；收起来的从列表里拿掉
+                    if (statusOf(peer)?.accounts?.firstOrNull { it.id == op.account }?.dropped == null) return ManageResult.Refused("no_account", "")
+                    tweaks.dropped[op.account] = op.park
+                    return ManageResult.Done(if (op.park) "收起了 1 个账号（登录还留着，再给回来时不用重新登录）" else "留下了 1 个账号")
+                }
                 is ManageOp.ExitTz -> {
                     // 能切换的才有 tz（第三方 API 账号没有）：和真的启动器一样回 unsupported
                     val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
@@ -244,6 +275,10 @@ class DemoLink(
     override var onState: (Attachment.State) -> Unit = {}
     override var onExit: (Int) -> Unit = {}
     override var onNote: (Note) -> Unit = {}
+    override var onPasted: (ImagePaste) -> Unit = {}
+
+    /** 贴了几张图片（演示的那一行照它编号，像 Claude Code 写的「[Image #1]」） */
+    private var images = 0
     private val line = StringBuilder()
     private var closed = false
     private var opened = false
@@ -323,6 +358,23 @@ class DemoLink(
         if (closed) return
         closed = true
         onState(Attachment.State.Closed("detached"))
+    }
+
+    /** 贴图片：和真的一样先看是不是认得的图片、大不大，一会儿以后「贴上了」，在打的这一行里接上一个记号（演示不送到任何地方） */
+    override fun pasteImage(data: ByteArray): ImagePaste? {
+        if (!opened || closed) return ImagePaste.Offline
+        if (readOnly) return ImagePaste.Tool
+        ImagePaste.check(data)?.let { return it }
+        scope.launch {
+            delay(400)
+            if (closed) return@launch
+            images++
+            val mark = "[Image #" + images + "] "
+            line.append(mark)
+            say(mark)
+            onPasted(ImagePaste.Pasted)
+        }
+        return null
     }
 
     /** 结束会话：和真的一样，里面的程序收到 SIGHUP 退出（128 + 1），一会儿以后连接关上 */
@@ -420,8 +472,11 @@ object DemoLaunch {
             LauncherInfo(
                 p.name,
                 listOf(
-                    LaunchTemplate("0a1b2c3d", "0123456789abcdef", "修 api 的 bug", "claude", "启动时选账号", "", "~/srv/api", "--model opus", line = true),
-                    LaunchTemplate("1b2c3d4e", "123456789abcdef0", "整理笔记", "codex", "个人", DemoAccounts.aid(2), "~/notes", "", line = true),
+                    LaunchTemplate(
+                        "0a1b2c3d", "0123456789abcdef", "修 api 的 bug", "claude", "启动时选账号", "", "~/srv/api", "--append-system-prompt '说中文'",
+                        line = true, model = "opus", effort = "high",
+                    ),
+                    LaunchTemplate("1b2c3d4e", "123456789abcdef0", "整理笔记", "codex", "个人", DemoAccounts.aid(2), "~/notes", "", line = true, fast = true),
                     LaunchTemplate("2c3d4e5f", "23456789abcdef01", "看看网站", "claude", "启动时选账号", "", "~/Projects/site", "--permission-mode plan", line = false),
                 ),
                 accounts = listOf(

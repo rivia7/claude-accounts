@@ -6,16 +6,18 @@
 //!
 //! 断开（会话在那边接着运行）：先按 Ctrl-\，再按 d 或者 .；要给会话本身发一个 Ctrl-\ 就连按两次。这个终端被关掉、
 //! 这个进程收到 SIGTERM / SIGHUP 也是断开。退出前把会话在这个终端上打开的模式（备用屏幕、括号粘贴、鼠标上报……）关掉。
+//! 按键送不到会话里的程序时（只看的、重新接上的那一阵），按 Ctrl+C 也是断开（退出码 70：界面 App 照它把终端关掉）；
+//! 送得到的时候 Ctrl+C 照常送给程序。
 //!
 //! 照这个终端排（全屏用）：先按 Ctrl-\，再按 f，会话照这个终端的大小排，不管别处画不画得下（宿主只在最后打字的是这里时这样排）；
 //! 再按一次照旧。界面 App 的终端不按键，往终端里写一句（`keys.rs` 的 `APP_SAYS`）。
 //!
 //! 别的机器上的会话，连接断了（网络断了、这台机器睡了一觉、服务器重启）自己重新接上（`reconnect`）：在终端上说一句，
-//! 隔一阵试一次，一共试 `RETRY_FOR` 那么久；接上以后那边照新接入的补上模式和回放。等的时候断开的键照样管用。
+//! 隔一阵试一次，一共试 `RETRY_FOR` 那么久；接上以后那边照新接入的补上模式和回放。等的时候断开的键、Ctrl+C 照样管用。
 //!
 //! 退出码：会话结束了是客户端的退出码；自己断开的是 0；64 用法不对或者前缀对上了好几个，65 没有这个会话，
 //! 66 经服务器接入没成（连不上服务器、那台机器不在线、对不上配对的密钥），68 宿主没了或者连接断了（没说会话结束
-//! 就断了；别的机器上的是试了一阵没重新接上），69 不在终端里。
+//! 就断了；别的机器上的是试了一阵没重新接上），69 不在终端里，70 按键送不到程序时按了 Ctrl+C（会话接着运行）。
 
 use super::far::{self, Far};
 use super::host::{NOTE_BURST, NOTE_GAP};
@@ -52,6 +54,8 @@ pub const EXIT_NOT_FOUND: i32 = 65;
 pub const EXIT_RELAY: i32 = 66;
 pub const EXIT_HOST_GONE: i32 = 68;
 pub const EXIT_NO_TTY: i32 = 69;
+/// 按键送不到会话里的程序时（只看的、重新接上的那一阵）按了 Ctrl+C：和自己断开一样（会话接着运行），界面 App 照它把终端关掉
+pub const EXIT_QUIT: i32 = 70;
 
 /// 要接入的会话
 enum Target {
@@ -145,6 +149,11 @@ fn server_for(f: &Far, all: &[Peer]) -> R<Option<Server>> {
 /// 给一个前缀，找出要接入的会话：这台机器上有对得上的就是它（不联网）；没有才看配对过的机器上的。
 /// Err(退出码)：说明已经写到 stderr
 fn pick(prefix: Option<&str>, all: &[Peer]) -> R<Result<(Target, Option<Server>), i32>> {
+    pick_for(prefix, all, "接入", "cca remote attach 编号")
+}
+
+/// 同 [`pick`]；对上了好几个时说“说一下{verb}哪个：{how}”
+fn pick_for(prefix: Option<&str>, all: &[Peer], verb: &str, how: &str) -> R<Result<(Target, Option<Server>), i32>> {
     let prefix = prefix.map(|p| p.to_ascii_lowercase());
     let hit = |sid: &str| prefix.as_deref().is_none_or(|p| sid.starts_with(p));
     let near: Vec<Status> = local::sessions(!*RO).into_iter().filter(|s| hit(&s.meta.sid)).collect();
@@ -170,7 +179,7 @@ fn pick(prefix: Option<&str>, all: &[Peer]) -> R<Result<(Target, Option<Server>)
             EXIT_NOT_FOUND
         }
         (n, _) => {
-            crate::err!("有 {n} 个会话，说一下接入哪个：cca remote attach 编号");
+            crate::err!("有 {n} 个会话，说一下{verb}哪个：{how}");
             for s in &near {
                 crate::err!("  {}", super::manage::row(s));
             }
@@ -224,6 +233,8 @@ enum End {
     Exited(i32),
     /// 自己断开的；true：终端还在，可以说一句
     Detached(bool),
+    /// 按键送不到程序时按了 Ctrl+C：和 `Detached(true)` 一样收场，退出码是 `EXIT_QUIT`
+    Quit,
     HostGone,
     /// 别的机器上的会话，连接断了以后没重新接上（原因）
     Lost(String),
@@ -344,6 +355,80 @@ fn clip_text(seq: &[u8]) -> Option<String> {
     String::from_utf8(raw).ok()
 }
 
+/// 这台机器的剪贴板里的图片（Ctrl+V 时看：接着别的机器上的会话，里面的程序读不到这台机器的剪贴板）。macOS：osascript 把
+/// «class PNGf» 写进一个新建的临时文件（Claude Code 自己贴图片也是这样读）；Linux：Wayland 的 wl-paste、X 的 xclip 要 image/png。
+/// 没有图片、读不出来（没有图形界面、没装这两个命令）是 None
+fn clipboard_image() -> Option<Vec<u8>> {
+    use crate::py::proc::{Cmd, Out};
+    if cfg!(target_os = "macos") {
+        let file = crate::py::path::join(&crate::py::fs::gettempdir(), &format!("cca-clip-{}.png", crate::py::rand::token_hex(8)));
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).ok()?;
+        }
+        let script = [
+            format!("set f to POSIX file \"{file}\""),
+            "set png to (the clipboard as «class PNGf»)".into(),
+            "set fp to open for access f with write permission".into(),
+            "set eof fp to 0".into(),
+            "write png to fp".into(),
+            "close access fp".into(),
+        ];
+        let mut argv = vec!["osascript".to_string()];
+        for line in script {
+            argv.push("-e".into());
+            argv.push(line);
+        }
+        let ok = Cmd::new(argv).stdout(Out::Null).stderr(Out::Null).timeout(5.0).run().is_ok_and(|d| d.rc == 0);
+        let data = if ok { std::fs::read(&file).ok() } else { None };
+        let _ = std::fs::remove_file(&file);
+        return data.filter(|d| local::image_kind(d).is_some());
+    }
+    let tries: &[(&str, &[&str])] = &[
+        ("WAYLAND_DISPLAY", &["wl-paste", "--no-newline", "--type", "image/png"]),
+        ("DISPLAY", &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]),
+    ];
+    for (env, argv) in tries {
+        if std::env::var_os(env).is_none_or(|v| v.is_empty()) {
+            continue;
+        }
+        let got = Cmd::new(argv.iter().copied()).stdout(Out::Capture).stderr(Out::Null).timeout(5.0).run();
+        if let Ok(d) = got {
+            if d.rc == 0 && local::image_kind(&d.stdout).is_some() && d.stdout.len() <= local::IMAGE_MAX {
+                return Some(d.stdout);
+            }
+        }
+    }
+    None
+}
+
+/// 界面 App 交来的图片（`ESC _ cca;image=路径 ESC \`）：只认 App 放图片的那种地方（`…/cca-paste/名字`，名字只有字母、数字、`._-`），
+/// 是自己的普通文件（不是链接）、不比 `IMAGE_MAX` 大。读了就删（App 每次都另存一个）
+fn app_image(p: &str) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let (dir, name) = p.rsplit_once('/')?;
+    let named = |s: &str| !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if !p.starts_with('/') || !dir.ends_with("/cca-paste") || !named(name) || name.starts_with('.') {
+        return None;
+    }
+    let m = std::fs::symlink_metadata(p).ok()?;
+    // SAFETY: geteuid 没有参数、不会失败
+    let mine = m.uid() == unsafe { libc::geteuid() };
+    let data = (m.is_file() && mine && m.len() as usize <= local::IMAGE_MAX).then(|| std::fs::read(p).ok()).flatten();
+    let _ = std::fs::remove_file(p);
+    data
+}
+
+/// 宿主说图片没贴上（`PASTED` 不是 0）、这一头就没发出去时，弹的那一条的正文
+fn paste_failed(code: u8) -> &'static str {
+    match code {
+        local::PASTE_BIG => "图片太大了（最大 10 MB）",
+        local::PASTE_KIND => "只能贴 PNG、JPEG、GIF、WebP 的图片",
+        local::PASTE_TOOL => "这个会话里的程序不收图片",
+        _ => "那台机器上存不下这张图片",
+    }
+}
+
 /// 通知写成终端认的序列：iTerm2 认 OSC 9（只有一段字），别的（Ghostty、WezTerm、kitty 的新版、cca App 里的终端……）
 /// 认 OSC 777 的 notify（标题、正文两段）。字已经过了 `Note::parse`（没有控制字符）；分号是 OSC 777 的分隔，标题里的换成全角的
 pub fn note_seq(n: &Note, term_program: &str) -> Vec<u8> {
@@ -413,8 +498,8 @@ fn say_raw(side: &mut Side, text: &str) -> bool {
     write_out(side.tty, &mut side.to_tty, 1.0)
 }
 
-/// 重连的那一阵等 secs 秒（0：只看一眼）。这期间按了断开的键、终端没了、进程被叫停：Some(怎么完的)；别的按键不要
-/// （会话那头收不到，攒着等接上了再送会变成一串迟到的按键）
+/// 重连的那一阵等 secs 秒（0：只看一眼）。这期间按了断开的键、Ctrl+C（`Keys::ctrl_c_quits`，重连前打开）、终端没了、
+/// 进程被叫停：Some(怎么完的)；别的按键不要（会话那头收不到，攒着等接上了再送会变成一串迟到的按键）
 fn idle(side: &mut Side, secs: f64) -> Option<End> {
     let until = monotonic() + secs;
     let mut buf = [0u8; 1024];
@@ -443,7 +528,9 @@ fn idle(side: &mut Side, secs: f64) -> Option<End> {
             loop {
                 match pty::read_some(side.tty, &mut buf) {
                     Some(Ok(0)) | Some(Err(_)) => return Some(End::Detached(false)), // 终端没了
-                    Some(Ok(n)) if side.keys.feed(&buf[..n], &mut Vec::new()) => return Some(End::Detached(true)),
+                    Some(Ok(n)) if side.keys.feed(&buf[..n], &mut Vec::new()) => {
+                        return Some(if side.keys.quit { End::Quit } else { End::Detached(true) });
+                    }
                     Some(Ok(_)) => {}
                     None => break,
                 }
@@ -552,6 +639,106 @@ pub fn cmd_remote_attach(args: &[String]) -> R<()> {
     run(target, srv, read_only, &all)
 }
 
+/// 那边改不了名：只让看，或者那边的 cca 是旧版（宿主不认 RENAME）
+pub const EXIT_CANT: i32 = 67;
+
+/// `remote-rename 会话编号的前几位 别名`：给一个会话起别名（`local::alias_text` 清理；清理完是空的就是去掉别名）。这台机器上的经宿主的
+/// socket；别的机器上的经服务器（这台机器要能操作它、那边的宿主要认 RENAME：说明里的 `rename`），不用接进会话。会话在哪都一样：
+/// 别名记在宿主那里，各处的列表、界面 App、手机上都照它显示。stdout：宿主回的别名（空行是去掉了）。
+/// 退出码照 `remote-attach` 的：64 用法不对、前缀对上了好几个，65 没有这个会话，66 经服务器没接上，67 改不了（只让看、那边的 cca 旧），
+/// 1 说了以后没回话
+pub fn cmd_remote_rename(args: &[String]) -> R<()> {
+    let [prefix, alias] = args else {
+        crate::err!("用法：cca remote rename 会话编号的前几位 别名（别名是空的就是去掉）");
+        return exit(EXIT_USAGE);
+    };
+    if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        crate::err!("用法：cca remote rename 会话编号的前几位 别名（别名是空的就是去掉）");
+        return exit(EXIT_USAGE);
+    }
+    let all = peers::load();
+    let (target, srv) = match pick_for(Some(prefix), &all, "改", "cca remote rename 编号 别名")? {
+        Ok(t) => t,
+        Err(code) => return exit(code),
+    };
+    let alias = local::alias_text(alias);
+    let mut wire = match &target {
+        Target::Near(s) => {
+            if !s.rename {
+                crate::err!("这个会话的宿主是旧版的 cca，改不了名（之后启动的会话可以）");
+                return exit(EXIT_CANT);
+            }
+            let conn = local::connect(&local::dir(), &format!("{}.sock", local::short(&s.meta.sid))).and_then(Conn::new);
+            let Ok(conn) = conn else {
+                crate::err!("连不上这个会话（它可能刚结束）");
+                return exit(EXIT_NOT_FOUND);
+            };
+            Wire::Near(conn)
+        }
+        Target::Far(f) => {
+            if f.view_only {
+                crate::err!("「{}」只让这台机器看这个会话，改不了名", f.peer);
+                return exit(EXIT_CANT);
+            }
+            if !f.rename {
+                crate::err!("「{}」上的 cca 是旧版，改不了会话的名字", f.peer);
+                return exit(EXIT_CANT);
+            }
+            let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
+            let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
+                crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
+                return exit(EXIT_RELAY);
+            };
+            match dial_far(f, peer, &secret, srv)? {
+                Ok(t) => Wire::Far(Box::new(t)),
+                Err(m) => {
+                    crate::err!("{}{}", if m.dialed { "没接上：" } else { "" }, m.why);
+                    return exit(m.code);
+                }
+            }
+        }
+    };
+    wire.send(&local::frame(local::RENAME, alias.as_bytes()));
+    let got = wait_for(&mut wire, local::RENAMED, 15.0);
+    wire.close();
+    match got {
+        Some(now) => {
+            crate::out!("{}", String::from_utf8_lossy(&now));
+            Ok(())
+        }
+        None => die("说了以后没有回话：会话可能刚结束，或者那台机器没有回应（cca remote list 看它还在不在）"),
+    }
+}
+
+/// 说完以后等宿主回一帧 kind（最多 secs 秒），交出它的内容；连接断了、没等到是 None。别的帧不管
+fn wait_for(wire: &mut Wire, kind: u8, secs: f64) -> Option<Vec<u8>> {
+    let deadline = monotonic() + secs;
+    let mut dec = Decoder::default();
+    const BAD: libc::c_short = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+    while monotonic() < deadline {
+        wire.flush().ok()?;
+        let mut p =
+            libc::pollfd { fd: wire.fd(), events: libc::POLLIN | if wire.pending() == 0 { 0 } else { libc::POLLOUT }, revents: 0 };
+        // SAFETY: p 是有效的一项
+        unsafe { libc::poll(&mut p, 1, 200) };
+        if !wire.tick() {
+            return None;
+        }
+        if p.revents & (libc::POLLIN | BAD) != 0 {
+            dec.push(&wire.recv().ok()??);
+        }
+        loop {
+            match dec.next() {
+                Ok(Some((k, payload))) if k == kind => return Some(payload),
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(()) => return None,
+            }
+        }
+    }
+    None
+}
+
 /// 远程启动起好的会话接进来（start.rs：它已经查过是在终端里、等到了服务器上有这个会话）
 pub(super) fn attach_launched(f: Far, srv: Server) -> R<()> {
     let all = peers::load();
@@ -577,7 +764,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         Target::Far(f) => {
             let srv = srv.as_ref().expect("别的机器上的会话是问服务器问来的");
             if f.view_only && !read_only {
-                crate::err!("「{}」只让这台机器看这个会话，不能操作", f.peer);
+                crate::err!("「{}」只让这台机器看这个会话，不能操作（按 Ctrl+C 退出）", f.peer);
                 read_only = true;
             }
             let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
@@ -637,14 +824,16 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
         side.to_tty.clear();
         side.to_tty.push_back(0x18);
         side.to_tty.extend(side.modes.undo());
-        if !say_raw(&mut side, "\r\n连接断了，正在重新接上…（不等了：先按 Ctrl-\\，再按 d）") {
+        if !say_raw(&mut side, "\r\n连接断了，正在重新接上…（不等了：按 Ctrl+C）") {
             break End::Detached(false);
         }
+        // 这一阵按键送不过去：Ctrl+C 是不等了（接上以后 `attached` 照接法重设）
+        side.keys.ctrl_c_quits = true;
         // 那边会照新接入的来（补模式、回放、重画）：这边认序列、记模式的也从头来
         (side.dec, side.scan, side.modes) = (Decoder::default(), Scanner::default(), Modes::default());
         match reconnect(f, srv, &mut side, window, flaps) {
             Ok((t, view_only)) => {
-                let note = format!("「{}」现在只让这台机器看这个会话，不能操作", f.peer);
+                let note = format!("「{}」现在只让这台机器看这个会话，不能操作（按 Ctrl+C 退出）", f.peer);
                 if view_only && !side.read_only && !say_raw(&mut side, &note) {
                     break End::Detached(false);
                 }
@@ -658,7 +847,7 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
     };
 
     // 收场：告诉宿主断开了、把这个终端还原
-    if matches!(end, End::Detached(_)) {
+    if matches!(end, End::Detached(_) | End::Quit) {
         wire.send(&local::frame(local::DETACH, b""));
         wire.drain(1.0);
     }
@@ -685,6 +874,10 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
             }
             Ok(())
         }
+        End::Quit => {
+            crate::err!("已断开，会话还在运行（再接入：cca remote attach {short}）");
+            exit(EXIT_QUIT)
+        }
         End::Lost(why) => {
             crate::err!("没重新接上：{why}（cca remote list 看它还在不在，再接入：cca remote attach {short}）");
             exit(EXIT_HOST_GONE)
@@ -706,6 +899,10 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
     let far = matches!(wire, Wire::Far(_));
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
     let (tty_fd, wake, read_only) = (*tty_fd, *wake, *read_only);
+    // 别的机器上的会话：Ctrl+V、拖进来的图片文件由这一头贴（里面的程序读不到这台机器的剪贴板、文件）
+    keys.grab = far && !read_only;
+    // 只看的：按键送不到程序，Ctrl+C 是退出；能操作的照常送给程序
+    keys.ctrl_c_quits = read_only;
     tell_fill(tty_fd, keys, read_only, filled, wire); // 重新接上的：重连的那一阵按过、App 说过要照这里排
     let mut buf = vec![0u8; 4096];
     let mut clip = Clip::default();
@@ -752,8 +949,56 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
                 Some(Ok(0)) | Some(Err(_)) => break End::Detached(false), // 终端没了
                 Some(Ok(n)) => {
                     let mut send = Vec::with_capacity(n);
-                    if keys.feed(&buf[..n], &mut send) {
-                        break End::Detached(true);
+                    let mut input: &[u8] = &buf[..n];
+                    // 按键里可能夹着要贴的图片（界面 App 交来的、拖进来的、Ctrl+V）：之前的按键先送，图片接着发，之后的再接着认
+                    let quit = loop {
+                        let quit = keys.feed(input, &mut send);
+                        input = &[];
+                        let images: Vec<Result<Vec<u8>, u8>> = keys
+                            .images
+                            .drain(..)
+                            .map(|p| app_image(&p).ok_or(local::PASTE_SAVE))
+                            .chain(keys.dropped.drain(..).map(|p| std::fs::read(p).map_err(|_| local::PASTE_SAVE)))
+                            .collect();
+                        // Ctrl+V：剪贴板里有图片就贴图片，没有就照原样送过去；之后那一批里剩下的按键接着认（`more`）
+                        let more = keys.ctrl_v.is_some();
+                        let pasted = match keys.ctrl_v.take() {
+                            Some(tok) => match (!read_only && !quit).then(clipboard_image).flatten() {
+                                Some(img) => Some(img),
+                                None => {
+                                    send.extend_from_slice(&tok);
+                                    None
+                                }
+                            },
+                            None => None,
+                        };
+                        for img in images.into_iter().chain(pasted.map(Ok)) {
+                            if read_only || quit {
+                                continue;
+                            }
+                            if !send.is_empty() {
+                                wire.send(&local::frame(local::INPUT, &std::mem::take(&mut send)));
+                            }
+                            let frames = img.and_then(|d| match local::image_kind(&d) {
+                                Some(_) => local::image_frames(&d).ok_or(local::PASTE_BIG),
+                                None => Err(local::PASTE_KIND),
+                            });
+                            match frames {
+                                Ok(frames) => frames.iter().for_each(|f| wire.send(f)),
+                                Err(code) => {
+                                    if notes.len() < NOTES_HELD {
+                                        notes.push_back(Note::new("没贴上图片", "", paste_failed(code)));
+                                    }
+                                }
+                            }
+                            clip.typed = monotonic();
+                        }
+                        if quit || !more {
+                            break quit;
+                        }
+                    };
+                    if quit {
+                        break if keys.quit { End::Quit } else { End::Detached(true) };
                     }
                     tell_fill(tty_fd, keys, read_only, filled, wire);
                     if !send.is_empty() && !read_only {
@@ -794,6 +1039,14 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
                         if let Some(n) = Note::parse(&payload) {
                             if notes.len() < NOTES_HELD && note_budget.take() {
                                 notes.push_back(n);
+                            }
+                        }
+                    }
+                    // 图片没贴上：弹一条说为什么（贴上了的，会话里的程序自己会显示）
+                    Ok(Some((local::PASTED, payload))) => {
+                        if let Some(&code) = payload.first().filter(|c| **c != local::PASTE_OK) {
+                            if notes.len() < NOTES_HELD {
+                                notes.push_back(Note::new("没贴上图片", "", paste_failed(code)));
                             }
                         }
                     }

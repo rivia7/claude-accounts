@@ -365,6 +365,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// 时区跟出口开没开（cca tz；ManageOp.exitTz 开关它）：那台电脑让这台手机远程管理、这个账号能切换时（Mac 上的官方账号）才给；
     /// 不给是 nil（不显示这个开关）
     public let exitTz: Bool?
+    /// Team 不再给了、那台电脑本来就有、还没定收起来还是留着（cca 3.9.6 起；ManageOp.teamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
+    /// 才给；别的账号、旧版的宿主是 nil
+    public let dropped: AccountDropped?
 
     /// 最多认几个会话的金额（status.rs 的 SS_MAX）
     static let sessionsMax = 20
@@ -409,6 +412,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         teamAliases = (j["team_aliases"] as? [Any] ?? []).prefix(AccountTeamAlias.max).compactMap { AccountTeamAlias(json: $0) }
             .filter { teams.insert($0.id).inserted }
         exitTz = jsonBool(j["tz"])
+        dropped = AccountDropped(json: j["dropped"])
     }
 
     /// 第三方 API 账号（没有订阅的用量）
@@ -484,6 +488,25 @@ public struct AccountTeamAlias: Sendable, Equatable, Identifiable {
         guard !alias.isEmpty else { return nil }
         self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)) ?? "Team", alias: alias, same: jsonBool(j["same"]) ?? false,
                   locked: jsonBool(j["locked"]) ?? false)
+    }
+}
+
+/// 账号的 `dropped`（辅助程序 status.rs 的 doc_for）：Team 不再给了、那台电脑本来就有、还没定收起来还是留着
+public struct AccountDropped: Sendable, Equatable {
+    /// 按配对算的 Team 的编号（16 个十六进制字符）
+    public let id: String
+    /// Team 的名字（那台电脑读不出来时没有：nil）
+    public let name: String?
+
+    public init(id: String, name: String? = nil) {
+        self.id = id
+        self.name = name
+    }
+
+    /// 编号不对的不要
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
+        self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)))
     }
 }
 

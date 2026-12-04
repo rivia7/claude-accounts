@@ -1,9 +1,12 @@
 #!/bin/bash
 # iOS App 传到 TestFlight（App Store Connect）。要 Xcode，「设置 → Accounts」里登录着付费的开发者账号（免费的个人团队传不了）。
 # 见 docs/dev/ios.md「TestFlight」。
-#   bash ios/testflight.sh [--team 团队ID]            先跑 test.sh --build 的检查，再归档、签名、导出 .ipa 并查它的签名（ios/build/testflight/），不上传
-#   bash ios/testflight.sh [--team 团队ID] --upload   同上，查过以后再导出一次、直接传到 App Store Connect（那里要先有套装 ID 是 com.cca.remote 的 App）
+#   bash ios/testflight.sh [--team 团队ID] [--asc 目录]            先跑 test.sh --build 的检查，再归档、签名、导出 .ipa 并查它的签名（ios/build/testflight/），不上传
+#   bash ios/testflight.sh [--team 团队ID] [--asc 目录] --upload   同上，查过以后再导出一次、直接传到 App Store Connect（那里要先有套装 ID 是 com.cca.remote 的 App）
 # 团队没写时用 Xcode 里登录着的付费团队（只有一个时）。
+# --asc：cca-core testflight-key 写出来的目录（AuthKey.p8、key-id、issuer-id）。xcodebuild 用这把 App Store Connect 的 API 密钥
+# 拿描述文件、签名、上传（-authenticationKeyPath 那三个参数），不靠 Xcode 里登录着的账号（它掉了会报 No Accounts）。
+# 传完以后等处理完、写「测试内容」、答出口合规、加进内部测试组：cca-core testflight-finish（这一步不用在这台 Mac 上跑）。
 # 经 SSH 在别的 Mac 上跑时先解开登录钥匙串（security unlock-keychain），不然签名时报 errSecInternalComponent。
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -13,14 +16,25 @@ BUNDLE=com.cca.remote
 fail() { echo "✗ $*" >&2; exit 1; }
 ok() { echo "✓ $*"; }
 
-TEAM="" UPLOAD=""
+TEAM="" UPLOAD="" ASC=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--team) [ $# -ge 2 ] && [ -n "$2" ] || fail "--team 后面写团队 ID（Xcode「设置 → Accounts」里看得到）"; TEAM="$2"; shift 2 ;;
+		--asc) [ $# -ge 2 ] && [ -n "$2" ] || fail "--asc 后面写 cca-core testflight-key 写出来的目录"; ASC="$2"; shift 2 ;;
 		--upload) UPLOAD=1; shift ;;
-		*) fail "用法：bash ios/testflight.sh [--team 团队ID] [--upload]" ;;
+		*) fail "用法：bash ios/testflight.sh [--team 团队ID] [--asc 目录] [--upload]" ;;
 	esac
 done
+# API 密钥：三个文件都在、私钥只有自己读得了；xcodebuild 要绝对路径
+AUTH=()
+if [ -n "$ASC" ]; then
+	[ -d "$ASC" ] && [ -f "$ASC/AuthKey.p8" ] && [ -s "$ASC/key-id" ] && [ -s "$ASC/issuer-id" ] ||
+		fail "${ASC} 里要有 AuthKey.p8、key-id、issuer-id（cca-core testflight-key --env .env --out 目录 写的）"
+	ASC=$(cd "$ASC" && pwd)
+	case "$(stat -f %Lp "$ASC/AuthKey.p8")" in 600 | 400) ;; *) fail "${ASC}/AuthKey.p8 别人也读得到：先 chmod 600" ;; esac
+	AUTH=(-authenticationKeyPath "$ASC/AuthKey.p8" -authenticationKeyID "$(tr -d ' \n' <"$ASC/key-id")"
+		-authenticationKeyIssuerID "$(tr -d ' \n' <"$ASC/issuer-id")")
+fi
 command -v xcodebuild >/dev/null && xcodebuild -version >/dev/null 2>&1 || fail "要 Xcode（只有命令行工具编不了 iOS App）"
 
 # 团队：Xcode 里登录着的付费团队。defaults 打出来的每个团队的键按字母排：isFreeProvisioningTeam 在 teamID 前面
@@ -29,7 +43,7 @@ if [ -z "$TEAM" ]; then
 	set -- $(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null |
 		awk '/isFreeProvisioningTeam =/ { free = $3 } /teamID =/ { id = $3; gsub(/[";]/, "", id); if (free == "0;") print id }' | sort -u)
 	case $# in
-		0) fail "Xcode 里没有登录着的付费开发者团队（「设置 → Accounts」；免费的个人团队传不了 TestFlight）" ;;
+		0) fail "Xcode 里没有登录着的付费开发者团队（「设置 → Accounts」；免费的个人团队传不了 TestFlight；用 --asc 时可以用 --team 写团队 ID）" ;;
 		1) TEAM=$1 ;;
 		*) fail "Xcode 里有几个付费团队，用 --team 选一个：$*" ;;
 	esac
@@ -44,7 +58,7 @@ bash "$HERE/test.sh" --build
 rm -rf "$OUT/cca.xcarchive"
 mkdir -p "$OUT"
 xcodebuild -project "$HERE/cca.xcodeproj" -scheme cca -configuration Release -destination 'generic/platform=iOS' \
-	-archivePath "$OUT/cca.xcarchive" -derivedDataPath "$DD" -allowProvisioningUpdates \
+	-archivePath "$OUT/cca.xcarchive" -derivedDataPath "$DD" -allowProvisioningUpdates ${AUTH[@]+"${AUTH[@]}"} \
 	DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$BUILD" archive >"$OUT/archive.log" 2>&1 ||
 	{ grep -E "error:|errSec" "$OUT/archive.log" | sort -u | head -20 >&2; fail "没归档成（全部输出在 ${OUT}/archive.log）"; }
 APP="$OUT/cca.xcarchive/Products/Applications/cca.app"
@@ -74,7 +88,7 @@ export_as() {   # export|upload：照 App Store 的分发签名（Xcode 管的�
 EOF
 	rm -rf "$OUT/$1"
 	xcodebuild -exportArchive -archivePath "$OUT/cca.xcarchive" -exportOptionsPlist "$OUT/ExportOptions.plist" \
-		-exportPath "$OUT/$1" -allowProvisioningUpdates >"$OUT/$1.log" 2>&1 ||
+		-exportPath "$OUT/$1" -allowProvisioningUpdates ${AUTH[@]+"${AUTH[@]}"} >"$OUT/$1.log" 2>&1 ||
 		{ grep -iE "error|errSec" "$OUT/$1.log" | sort -u | head -20 >&2; fail "没导出成（${1}；全部输出在 ${OUT}/${1}.log）"; }
 }
 
@@ -117,4 +131,5 @@ if [ -z "$UPLOAD" ]; then
 fi
 
 export_as upload
-ok "传到 App Store Connect 了：${VERSION}（${BUILD}）。处理完（一般十几分钟到半小时）在 TestFlight 里回答出口合规，内部测试组就能装"
+ok "传到 App Store Connect 了：${VERSION}（${BUILD}）"
+echo "接着：cca-core testflight-finish --env .env --build ${BUILD} --notes ios/App/Model/WhatsNew.swift（等处理完、写「测试内容」、答出口合规、加进内部测试组；在有 .env 的那台 Mac 上跑），或者处理完以后在 App Store Connect 的网页上做"

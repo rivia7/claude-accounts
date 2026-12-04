@@ -15,6 +15,7 @@ import com.cca.remote.kit.CostPeriod
 import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.Listener
@@ -29,6 +30,7 @@ import com.cca.remote.kit.PushedNote
 import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteStore
+import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.UsageWindow
 import com.cca.remote.kit.hex
@@ -129,20 +131,29 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "team" to a.team, "outdated_login_plan" to a.usage?.outdatedLoginPlan, "port" to a.port,
             "team_aliases" to a.teamAliases.map { mapOf("id" to it.id, "name" to it.name, "alias" to it.alias, "same" to it.same, "locked" to it.locked) },
             "tz" to a.exitTz,
+            "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name) },
         )
     }
+    fun sessions(l: List<HostSession>): List<List<Any?>> =
+        l.map { x ->
+            listOf(
+                x.tool, x.account, x.dir, x.firstEpoch, x.lastEpoch, x.cents, x.requests,
+                x.tokens?.let { listOf(it.input, it.output, it.cacheRead, it.cacheWrite) }, x.mark, x.gapCents, x.unpricedRequests,
+                x.models.map { listOf(it.name, it.cents, it.requests, it.unpricedRequests, it.pricedAs) },
+            )
+        }
     val cost = s.cost?.let { c ->
         mapOf(
             "prices_date" to c.pricesDate, "updated" to c.updatedEpoch, "scanning" to c.scanning, "unattributed" to c.unattributed, "brief" to c.brief,
             "me" to c.me, "orphan" to costJSON(c.orphan), "orphan_name" to c.orphanName,
-            "sessions" to c.sessions.map { x ->
-                listOf(
-                    x.tool, x.account, x.dir, x.firstEpoch, x.lastEpoch, x.cents, x.requests,
-                    x.tokens?.let { listOf(it.input, it.output, it.cacheRead, it.cacheWrite) }, x.mark, x.gapCents, x.unpricedRequests,
-                    x.models.map { listOf(it.name, it.cents, it.requests, it.unpricedRequests, it.pricedAs) },
+            "removed" to c.removed.map { r ->
+                mapOf(
+                    "tool" to r.tool, "n" to r.accounts, "aid" to r.aid, "cost" to costJSON(r.cost),
+                    "others" to r.others.map { mapOf("k" to it.key, "name" to it.name, "stale" to it.stale, "cost" to costJSON(it.cost)) },
                 )
             },
-            "sessions_left_out" to c.sessionsLeftOut,
+            "sessions" to sessions(c.sessions), "sessions_left_out" to c.sessionsLeftOut,
+            "sessions_by_usd" to c.sessionsByUSD?.let { sessions(it) }, "sessions_by_usd_left_out" to c.sessionsByUSDLeftOut,
         )
     }
     val team = s.team?.let { t ->
@@ -177,7 +188,10 @@ fun netJSON(n: AccountNet?): Any? {
 /** list 里一台机器的启动器：解开、清理以后的样子（测试照它核对） */
 fun launcherJSON(l: HostLauncher): Map<String, Any?> {
     val t = l.info.templates.map { x ->
-        mapOf("i" to x.id, "h" to x.digest, "n" to x.name, "k" to x.tool, "a" to x.account, "aid" to x.aid, "d" to x.dir, "x" to x.args, "l" to x.line)
+        mapOf(
+            "i" to x.id, "h" to x.digest, "n" to x.name, "k" to x.tool, "a" to x.account, "aid" to x.aid, "d" to x.dir, "x" to x.args, "l" to x.line,
+            "mo" to x.model, "ef" to x.effort, "fa" to x.fast,
+        )
     }
     val accounts = l.info.accounts?.map { a -> mapOf("i" to a.id, "k" to a.tool, "n" to a.name, "aid" to a.aid) }
     return mapOf(
@@ -327,7 +341,8 @@ fun main(argv: Array<String>) {
                     val j = base + mapOf(
                         "sid" to s.sid, "machine" to s.info.machine, "tool" to s.info.tool, "name" to s.info.name, "cwd" to s.info.cwd,
                         "online" to s.online, "busy" to s.busy, "view" to s.info.viewOnly, "viewers" to s.viewers, "aid" to s.info.aid,
-                        "end" to s.info.canEnd, "topic" to s.info.topic,
+                        "end" to s.info.canEnd, "topic" to s.info.topic, "alias" to s.info.alias, "rename" to s.info.canRename,
+                        "image" to s.info.canImage,
                     )
                     put(jsonLine(j))
                 }
@@ -403,10 +418,15 @@ fun main(argv: Array<String>) {
             att.onSize = { c, r -> say("size ${c} ${r}") }
             if ("--fill" in args) att.fill(true)
             att.onExit = { say("exit ${it}") }
+            att.onPasted = { say("pasted ${it.raw}") }
             att.onNote = { n ->
                 val j = mutableMapOf("title" to n.title, "subtitle" to n.subtitle, "body" to n.body)
                 if (n.id.isNotEmpty()) j["id"] = n.id
                 say("note " + jsonLine(j))
+            }
+            // --image：要贴的图片（stdin 头一块送出去以后贴）；读不出的当作空的（送不出去：不是图片）
+            var image: ByteArray? = args.indexOf("--image").takeIf { it >= 0 }?.let { i ->
+                if (i + 1 < args.size) runCatching { File(args[i + 1]).readBytes() }.getOrNull() ?: ByteArray(0) else null
             }
             var reading = false
             att.onState = { st ->
@@ -424,7 +444,13 @@ fun main(argv: Array<String>) {
                                     val k = input.read(buf)
                                     if (k <= 0) break
                                     val d = buf.copyOf(k)
-                                    main.execute { att.input(d) }
+                                    main.execute {
+                                        att.input(d)
+                                        image?.let { img ->
+                                            image = null
+                                            say(att.pasteImage(img)?.let { "image not_sent ${it.raw}" } ?: "image sent")
+                                        }
+                                    }
                                 }
                                 main.execute { att.detach() }
                             }
@@ -440,6 +466,23 @@ fun main(argv: Array<String>) {
             }
             main.execute { att.start() }
             CountDownLatch(1).await()
+        }
+        "rename" -> {
+            val peer = client.peers().firstOrNull { it.pid == args.getOrNull(1) }
+            if (args.size != 4 || peer == null) {
+                put("fail usage")
+                finish(1)
+            }
+            when (val r = client.rename(peer, args[2], args[3])) {
+                is RenameResult.Done -> {
+                    put("renamed ${r.alias}")
+                    finish(0)
+                }
+                is RenameResult.Failed -> {
+                    put("fail ${r.failure.code}")
+                    finish(1)
+                }
+            }
         }
         "launch" -> {
             if (args.size < 3) {
@@ -482,7 +525,7 @@ fun main(argv: Array<String>) {
 /**
  * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
- *   exit_tz 编号 on|off
+ *   exit_tz 编号 on|off | team_park 编号 | team_keep 编号
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
  * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
  */
@@ -506,10 +549,11 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "reorder" -> if (rest.size >= 2) ManageOp.Reorder(rest[0], rest.drop(1)) else null
         "reset" -> rest.firstOrNull()?.let { ManageOp.Reset(it, "--granted" in rest) }
         "exit_tz" -> if (rest.size >= 2 && rest[1] in listOf("on", "off")) ManageOp.ExitTz(rest[0], rest[1] == "on") else null
+        "team_park", "team_keep" -> rest.firstOrNull()?.let { ManageOp.TeamDropped(it, args[2] == "team_park") }
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_park|team_keep …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

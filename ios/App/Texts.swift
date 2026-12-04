@@ -36,11 +36,21 @@ enum Texts {
         nonEmpty(sessionTitle(s.info)) ?? String(s.sid.prefix(8))
     }
 
+    /// 会话叫什么（Mac App 的 remoteName）：起了别名的是别名，没起的是 sessionTitle（程序 · 账号，都没有的是编号的前 8 位）
+    static func sessionName(_ s: RemoteSession) -> String {
+        nonEmpty(s.info.alias) ?? sessionTitle(s)
+    }
+
+    /// 起了别名的会话名字后面再写的那一截：是哪个程序、哪个账号（Mac App 列表里别名后面灰着的那一段）；没起别名的是 nil
+    static func sessionAside(_ s: RemoteSession) -> String? {
+        nonEmpty(s.info.alias) == nil ? nil : nonEmpty(sessionTitle(s.info))
+    }
+
     /// 终端标题下面那一行（和 Mac App 终端上面那一行一样）：哪台电脑、哪个 Team、文件夹、会话的标题；演示模式时最前面写着「演示模式」
-    /// （终端那一页的标题是自己画的，demoSubtitle 不管用）
+    /// （终端那一页的标题是自己画的，demoSubtitle 不管用）。起了别名的（标题写的是别名）先写是哪个程序、哪个账号
     @MainActor
     static func terminalPlace(_ t: TerminalSession, demo: Bool) -> String {
-        [demo ? "演示模式" : nil, t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.title)]
+        [demo ? "演示模式" : nil, sessionAside(t.session), t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.title)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -412,6 +422,29 @@ enum Texts {
         }
     }
 
+    /// 没改成名（RemoteClient.rename 的 RemoteFailure）：等不到回话多半是电脑上的 cca 还是旧版、会话刚结束
+    static func renameFailure(_ code: String) -> String {
+        switch code {
+        case "timeout": return "电脑没有回应。会话可能刚结束，或电脑上的 cca 需要更新到最新版"
+        case "bad_ask": return "别名太长了"
+        case "cancelled": return "已取消等待"
+        case "pin", "unreachable", "denied", "unknown_device", "no_key", "rate", "busy", "clock": return listFailure(code)
+        default: return closed(code)
+        }
+    }
+
+    /// 图片没贴上（ImagePaste：这一头没送出去的、宿主说没贴上的），和电脑上 cca remote attach 弹的那一条说法一样
+    static func pasteFailure(_ r: ImagePaste) -> String {
+        switch r {
+        case .pasted: return "已贴上图片"
+        case .big: return "图片太大了（最大 10 MB）"
+        case .kind: return "只能贴 PNG、JPEG、GIF、WebP 的图片"
+        case .tool: return "这个会话里的程序不收图片"
+        case .save: return "那台机器上存不下这张图片"
+        case .offline: return "这个终端现在贴不了图片"
+        }
+    }
+
     /// 结束会话之前问的那一句的说明
     static func endSessionWarning(_ s: RemoteSession) -> String {
         let what = cliProduct(s.info.tool).map { "电脑上的 \($0) 会被关掉" } ?? "电脑上的这个程序会被关掉"
@@ -451,6 +484,13 @@ enum Texts {
     /// 模板的第二行：「Claude Code · 工作」；withAccount 是 false（那台电脑的 cca 让起的时候挑账号）时只写工具
     static func templateTool(_ t: LaunchTemplate, withAccount: Bool = true) -> String {
         [cliProduct(t.tool), withAccount ? nonEmpty(t.account) : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 模板另外设的模型、思考强度、快速模式（和 Mac App 的 `Texts.templateKnobs`、cca 的 `knobs_text` 一样的说法）：
+    /// 「模型 opus · 思考强度 high · 快速模式 开」；都没设是空的
+    static func templateKnobs(_ t: LaunchTemplate) -> String {
+        [nonEmpty(t.model).map { "模型 \($0)" }, nonEmpty(t.effort).map { "思考强度 \($0)" }, t.fast.map { "快速模式 \($0 ? "开" : "关")" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了）
@@ -503,10 +543,11 @@ enum Texts {
         case .usage: return "刷新用量"
         case .cost: return "统计折合金额"
         case .remote(let on): return on ? "打开远程会话" : "关闭远程会话"
-        case .costLine(let on): return on ? "打开状态栏里的本次金额" : "关掉状态栏里的本次金额"
+        case .costLine(let on): return on ? "打开状态栏里的本次金额、上下文和额度" : "关掉状态栏里的本次金额、上下文和额度"
         case .costReview: return "更换自动审查的等效模型"
         case .rename: return "改别名"
         case .teamAlias, .teamAliasAll: return "恢复默认别名"
+        case .teamDropped(_, let park): return park ? "收起账号" : "留下账号"
         case .reorder: return "调整顺序"
         case .reset: return "重置额度"
         case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
@@ -524,7 +565,7 @@ enum Texts {
             return on ? "已打开「\(machine)」的远程会话：之后在终端里启动的会话可以接入" : "已关闭「\(machine)」的远程会话：已经开着的会话不受影响"
         case .costLine(let on):
             // cca 说的那句（折合金额关着时打开了照样不显示）；没说的照这里
-            let said = on ? "已打开状态栏里的本次金额：之后启动的会话显示" : "已关掉状态栏里的本次金额：之后启动的会话不再显示"
+            let said = on ? "已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（自己设置过状态栏的工具不加）" : "已关掉：之后启动的会话的状态栏不再加本次金额、上下文和额度"
             return "「\(machine)」" + (nonEmpty(text) ?? said)
         case .costReview(let m):
             // cca 说的那句（换了、正在后台重新统计）；没说的照这里
@@ -538,6 +579,9 @@ enum Texts {
                 : "\(who)的别名改回了「\(t.name)」给的「\(t.alias)」：登录、资料和端口都不变，以后跟着这个 Team 改"
         case .teamAliasAll:
             return "「\(machine)」：" + (nonEmpty(text) ?? "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
+        case .teamDropped(_, let park):
+            // cca 说的那句（收起了、还开着命令行会话先不收、留下了）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? (park ? "已收起\(who)，登录还留着，再给回来时不用重新登录" : "已留下\(who)，以后算这台电脑自己的账号"))
         case .reorder: return "已调整「\(machine)」上账号的顺序"
         case .reset: return "已重置\(who)的额度（用量本来不需要重置时不扣次数），稍后更新"
         case .exitTz(_, let on):
@@ -559,7 +603,9 @@ enum Texts {
             return "电脑不允许这台手机远程管理。请在 Mac 上打开 cca App 的「远程会话」，在「已配对的机器」中为这台手机打开「允许远程管理」（或在终端运行 cca remote allow 手机名称 manage on）"
         case "rate": return "操作太频繁，请稍后再试"
         case "running": return "电脑上还有一项操作没有完成，请稍后再试"
-        case "no_account": return "电脑上已没有这个账号，列表已刷新"
+        case "no_account":
+            if case .teamDropped = op { return "这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新" }
+            return "电脑上已没有这个账号，列表已刷新"
         case "changed":
             if case .teamAliasAll = op { return "电脑上的账号有变化，列表已刷新，请重新选择" }
             return "电脑上的账号有变化，列表已刷新，请重新调整"
@@ -591,6 +637,13 @@ enum Texts {
         }
     }
 
+    /// 账号页「Team 不再给」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题和说明
+    static func droppedTitle(_ d: AccountDropped) -> String {
+        (d.name.map { "「\($0)」" } ?? "Team ") + "不再提供这个账号"
+    }
+
+    static let droppedNote = "它原本就在这台电脑上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；留着就算这台电脑自己的账号，以后不再问。"
+
     /// 「恢复默认别名」：只有一个 Team 给了别名时那一项下面的一行（改回谁给的什么）
     static func teamAliasOne(_ t: AccountTeamAlias) -> String {
         "「\(t.name)」给的 \(t.alias)" + (t.same ? "（现在用的就是它）" : "") + (t.locked ? "，管理员锁定了别名" : "")
@@ -617,5 +670,5 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、收起或留下 Team 不再给的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

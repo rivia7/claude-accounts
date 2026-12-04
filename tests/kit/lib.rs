@@ -3,6 +3,7 @@
 
 pub mod acmefake;
 pub mod apnsfake;
+pub mod ascfake;
 pub mod bash;
 pub mod cca_src;
 pub mod crypto;

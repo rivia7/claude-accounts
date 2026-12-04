@@ -279,6 +279,9 @@ struct TopBanners: View {
                         .buttonStyle(.bordered)
                 }
             }
+            if !model.droppedAccounts.isEmpty {
+                DroppedBanner(accounts: model.droppedAccounts)
+            }
             ForEach(model.visibleTools, id: \.self) { t in
                 if let problems = model.toolState(t)?.settingsProblems, !problems.isEmpty {
                     Banner(systemImage: "gearshape.2", tint: .orange,
@@ -327,9 +330,42 @@ struct TopBanners: View {
 
     private var hasBanners: Bool {
         model.availableUpdate != nil || model.versionMismatch || model.privateTokenTrouble != nil || !model.invalidTables.isEmpty
-            || !(model.state?.errors ?? []).isEmpty
+            || !model.droppedAccounts.isEmpty || !(model.state?.errors ?? []).isEmpty
             || !model.usageNeedsConsent.isEmpty || !model.usageFailure.isEmpty || model.stateError != nil || model.coreTrouble != nil
             || model.visibleTools.contains { !(model.toolState($0)?.settingsProblems ?? []).isEmpty }
+    }
+}
+
+/// Team 不再给、这台 Mac 本来就有、还没定收起来还是留着的账号（账号的 `team_dropped`，cca 3.9.6 起）：「收起来」「留着」照全部的做，
+/// 几个账号时另有「逐个选」的菜单（`cca team dropped park|keep 工具:邮箱…`）。终端里是 cca team sync、退出 Team 后、选账号以前问的那一题
+struct DroppedBanner: View {
+    @Environment(AppModel.self) private var model
+    let accounts: [Account]
+
+    var body: some View {
+        let many = accounts.count > 1
+        Banner(systemImage: "person.crop.circle.badge.minus", tint: .orange,
+               title: Texts.droppedTitle(accounts), message: Texts.droppedMessage(accounts)) {
+            if many {
+                Menu("逐个选") {
+                    ForEach(accounts) { a in
+                        Menu(Texts.droppedItem(a)) {
+                            Button("收起来") { model.resolveDropped([a], park: true) }
+                            Button("留着") { model.resolveDropped([a], park: false) }
+                        }
+                    }
+                }
+                .menuStyle(.button)
+                .fixedSize()
+                .disabled(model.teamBusy)
+            }
+            Button(many ? "都留着" : "留着") { model.resolveDropped(accounts, park: false) }
+                .buttonStyle(.bordered)
+                .disabled(model.teamBusy)
+            Button(many ? "都收起来" : "收起来") { model.resolveDropped(accounts, park: true) }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.teamBusy)
+        }
     }
 }
 

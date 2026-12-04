@@ -84,7 +84,26 @@ if let d = v["dir"] as? [String: Any] {
           "说明里 end 是 true（远程启动的会话、能操作的配对）才结束得了")
     check(["ends_view", "ends_odd", "ends_one"].allSatisfy { dirOpen(keys, pid: pid, sid: sid, d[$0])?.canEnd == false },
           "只让看的、end 不是 true 的：结束不了")
+    check(info?.alias == w["alias"] as? String && control?.alias == "",
+          "会话的别名：和内容简介一样清理，最多 40 个字；没有是空的：\(String(describing: info?.alias))")
+    let tools = dirOpen(keys, pid: pid, sid: sid, d["tools"]), odd = dirOpen(keys, pid: pid, sid: sid, d["tools_odd"])
+    check(tools?.canRename == true && tools?.canImage == true && info?.canRename == false && info?.canImage == false
+          && control?.canRename == false && control?.canImage == false && odd?.canRename == false && odd?.canImage == false,
+          "说明里 rename、image 是 true（能操作的配对）才改得了名、贴得了图片；只让看的写了也不算，不是 true 的不算")
 }
+
+// 改名、贴图片的帧（和辅助程序 local.rs 的 RENAME、RENAMED、IMAGE、PASTED 一样）；RENAMED 的内容照别名清理；贴图片这一头先看格式、大小
+check(Frame.rename == 0x0c && Frame.renamed == 0x1d && Frame.image == 0x0d && Frame.pasted == 0x1c, "改名、贴图片的帧的类型")
+check(Frame.imageMax == 10 << 20 && Frame.imageChunk == 256 << 10 && ImagePaste.max == Frame.imageMax, "一张图片最大 10 MB，一帧最多 256 KB")
+check(RenameResult.parse(Bytes(utf8: " 修\t登录\u{7} ")) == .done(alias: "修 登录") && RenameResult.parse([]) == .done(alias: ""),
+      "RENAMED：现在的别名（清理过），空的是去掉了")
+check(ImagePaste.format([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]) == "png" && ImagePaste.format([0xff, 0xd8, 0xff, 0xe0]) == "jpg"
+      && ImagePaste.format(Bytes(utf8: "GIF89a…")) == "gif" && ImagePaste.format(Bytes(utf8: "RIFF\0\0\0\0WEBPVP8 ")) == "webp"
+      && ImagePaste.format(Bytes(utf8: "just text")) == nil && ImagePaste.format(Bytes(utf8: "RIFF\0\0\0\0WAVE")) == nil,
+      "图片的格式照开头的几个字节认（和辅助程序的 image_kind 一样）")
+check(ImagePaste.check(Bytes(utf8: "GIF87a")) == nil && ImagePaste.check(Bytes(utf8: "text")) == .kind
+      && ImagePaste.check([0xff, 0xd8, 0xff] + Bytes(repeating: 0, count: Frame.imageMax)) == .big, "送之前先看：不是图片、太大的不送")
+check((0...5).map { ImagePaste.reply(UInt8($0)) } == [.pasted, .big, .kind, .tool, .save, .save], "PASTED 的那个字节")
 
 // 握手和记录：kit::spec 扮演宿主
 if let c = v["chan"] as? [String: Any], let ch = Channel(p: hx(c["p"]), pid: c["pid"] as? String ?? "", sid: c["sid"] as? String ?? "",
@@ -333,6 +352,29 @@ if let st = v["status"] as? [String: Any] {
     check(s?.cost?.me == "fedcba9876543210" && s?.cost?.orphanName == "studio-mac" && orphan?.weeks.map(\.cents) == [0, 0, 0, 312]
           && orphan?.days.map(\.cents) == [0, 12, 300] && orphan?.days.last?.date == "2026-11-01" && orphan?.averageDay == 6
           && orphan?.devices.isEmpty == true, "这台电脑的编号、它自己认不出账号的用量：\(String(describing: s?.cost))")
+    // 不在账号表里的账号（removed_doc，3.9.8 起）：没有工具、没有按周按天的不要；aid 不像的当没有，没有 n 的算一个。3.9.11 起的 others：
+    // 只有别的设备用过的那个没有 cost；编号不像的、没有按周按天的、编号重复的不要，名字清理过；没有 aid 的不认 others；cost、others 都没有的不要
+    let rm = s?.cost?.removed ?? []
+    check(rm.map(\.tool) == ["claude", "claude", "codex"] && rm.map(\.accounts) == [1, 2, 1]
+          && rm.map(\.aid) == [String(repeating: "c9", count: 16), String(repeating: "d8", count: 16), ""]
+          && rm.first?.cost?.weeks.map(\.cents) == [0, 0, 0, 312] && rm.first?.cost?.hitBaseWeeks == CostHitBase(read: 10, input: 20)
+          && rm.map { $0.cost == nil } == [false, true, false] && rm.first?.others == [] && rm.last?.others == [],
+          "不在列表里的账号：\(rm)")
+    let shares = rm.dropFirst().first?.others ?? []
+    check(shares.map(\.key) == ["0123456789abcdef", "2123456789abcdef"] && shares.map(\.name) == ["old-air", "lab"] && shares.map(\.stale) == [true, false]
+          && shares.first?.cost.weeks.map(\.cents) == [0, 0, 0, 312] && shares.allSatisfy { $0.cost.devices.isEmpty },
+          "不在列表里的账号在别的设备上的：\(shares)")
+    // 一台电脑上的几份加在一起（「不在列表里的账号」那一行）：各项从后往前一一对应相加，合计、平均相加（算不出来的还是 nil），缓存命中率照
+    // 读缓存的、输入的 token 先加起来再算；只有一份就是它，没有是 nil
+    if let a = rm.first?.cost, let b = rm.last?.cost {
+        let c = AccountCost.combined([a, b])
+        check(c?.weeks.map(\.cents) == [0, 0, 0, 624] && c?.days.map(\.cents) == [0, 24, 600] && c?.weeksTotal == 624 && c?.averageDay == 12
+              && c?.averageWeek == nil && c?.hitBaseWeeks == CostHitBase(read: 20, input: 40) && c?.cacheHitWeeks == 0.5
+              && c?.weeks.last?.endEpoch == a.weeks.last?.endEpoch && c?.devices.isEmpty == true
+              && AccountCost.combined([a]) == a && AccountCost.combined([]) == nil, "几份加在一起：\(String(describing: c))")
+    } else {
+        check(false, "不在列表里的账号：没读出来")
+    }
     // 这台电脑的会话用量（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
     // token 不是四个数的不要，没有记号、认不出的记号是 0；模型只看前 3 项、不像样的不要（"bad"、["x", 1]），名字清理过；补上的、没算钱的
     // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）
@@ -366,8 +408,31 @@ if let st = v["status"] as? [String: Any] {
     check(many.filter { $0.tool == "agy" }.count == HostCost.recentMax && many.last?.tool == "claude" && many.last?.index == 25 && many.count == 21,
           "每种工具最多 \(HostCost.recentMax) 个：\(many.map(\.tool))")
     let nosess = statusOpen(statusKeys(p), pid: pid, st["nosess"], age: 0, received: now)
-    check(nosess != nil && nosess?.cost?.sessions == [] && nosess?.cost?.sessionsLeftOut == true && nosess?.cost?.pricesDate == "2026-11-01",
+    check(nosess != nil && nosess?.cost?.sessions == [] && nosess?.cost?.sessionsLeftOut == true && nosess?.cost?.pricesDate == "2026-11-01"
+          && nosess?.cost?.sessionsByUSD == nil && nosess?.cost?.sessionsByUSDLeftOut == false,
           "太长时不带会话用量：\(String(describing: nosess?.cost?.sessionsLeftOut))")
+    // 按金额挑的那一份（sessions_by_usd）：同样的一项、同样的规矩，编号是在这一份里第几个；以前的宿主没给是 nil；太长时比最后使用的那一份先去掉
+    // （"sessions_by_usd": false）
+    let wantByUSD = [
+        HostSession(tool: "claude", account: String(repeating: "b", count: 16), dir: "~/old", firstEpoch: now - 9 * 86400 - 600, lastEpoch: now - 9 * 86400,
+                    cents: 4200, requests: 300, tokens: CostTokens(input: 1, output: 2, cacheRead: 3, cacheWrite: 4), index: 0),
+        HostSession(tool: "claude", account: String(repeating: "a", count: 16), dir: "~/work/app", firstEpoch: now - 7200, lastEpoch: now - 60,
+                    cents: 1243, requests: 186, tokens: CostTokens(input: 41230, output: 98211, cacheRead: 8233190, cacheWrite: 412003), mark: 1,
+                    gapCents: 41, unpricedRequests: 2,
+                    models: [HostSessionModel(name: "claude-sonnet-5-6", cents: 900, requests: 20, pricedAs: "claude-sonnet-5-5")],
+                    index: 1),
+        HostSession(tool: "codex", account: nil, dir: nil, firstEpoch: now - 90000, lastEpoch: now - 86400, cents: 185, requests: 40,
+                    tokens: CostTokens(input: 30000, output: 12000, cacheRead: 50000, cacheWrite: 0), index: 3),
+    ]
+    check(s?.cost?.sessionsByUSD == wantByUSD && s?.cost?.sessionsByUSDLeftOut == false, "按金额的会话：\(String(describing: s?.cost?.sessionsByUSD))")
+    let nousd = statusOpen(statusKeys(p), pid: pid, st["nousd"], age: 0, received: now)
+    check(nousd != nil && nousd?.cost?.sessions == wantSessions && nousd?.cost?.sessionsByUSD == nil && nousd?.cost?.sessionsByUSDLeftOut == true,
+          "太长时先不带按金额的那一份：\(String(describing: nousd?.cost?.sessionsByUSDLeftOut))")
+    let oldHost = HostCost(json: ["prices_date": "2026-11-01", "sessions": manyRows] as [String: Any])
+    let usdMany = HostCost(json: ["prices_date": "2026-11-01", "sessions": [] as [Any], "sessions_by_usd": manyRows] as [String: Any])?.sessionsByUSD
+    check(oldHost?.sessionsByUSD == nil && oldHost?.sessionsByUSDLeftOut == false
+          && usdMany?.filter { $0.tool == "agy" }.count == HostCost.recentMax && usdMany?.last?.index == 25,
+          "以前的宿主没给按金额的：nil；按金额的也是每种工具最多 \(HostCost.recentMax) 个")
     // 以前的 cca 放的没压过的照样认；解出来超过 4 MiB 的不要
     let plain = statusOpen(statusKeys(p), pid: pid, st["plain"], age: 0, received: now)
     check(plain != nil && plain?.accounts.map(\.name) == s?.accounts.map(\.name) && plain?.cost == s?.cost, "没压过的：\(String(describing: plain?.machine))")
@@ -425,6 +490,8 @@ if let ln = v["launch"] as? [String: Any] {
         check(t.id == x["i"] as? String && t.digest == x["h"] as? String && t.name == x["n"] as? String && t.tool == x["k"] as? String
               && t.account == x["a"] as? String && t.aid == (x["aid"] as? String ?? "") && t.dir == x["d"] as? String
               && t.args == x["x"] as? String && t.line == jsonBool(x["l"]), "模板：\(t)")
+        check(t.model == (x["mo"] as? String ?? "") && t.effort == (x["ef"] as? String ?? "") && t.fast == jsonBool(x["fa"]),
+              "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil）：\(t.model) \(t.effort) \(String(describing: t.fast))")
     }
     // 能挑的账号（3.7.10 起）：编号、工具不对的、重复的丢掉，名字清理过
     let wa = w["accounts"] as? [[String: Any]] ?? []
@@ -566,6 +633,23 @@ do {
           && row(1)?.exitTz == nil && row("on")?.exitTz == nil && row(NSNull())?.exitTz == nil,
           "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）")
 }
+// Team 不再给、还没定收起来还是留着：MANAGE（cca team dropped park|keep），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
+check(mp(.teamDropped(account: macc, park: true)) == #"{"v":1,"op":"team_park","a":"0011223344556677"}"#
+      && mp(.teamDropped(account: macc, park: false)) == #"{"v":1,"op":"team_keep","a":"0011223344556677"}"#
+      && mp(.teamDropped(account: "8899AABBCCDDEEFF", park: true)) == nil && mp(.teamDropped(account: "x", park: false)) == nil,
+      "MANAGE：Team 不再给的账号收起来、留着（编号不对的不发）")
+do {
+    let row = { (d: Any?) -> AccountStatus? in
+        var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+        if let d { j["dropped"] = d }
+        return AccountStatus(json: j)
+    }
+    check(row(["id": "1234567890abcdef", "name": " 书房\u{7}组 "])?.dropped == AccountDropped(id: "1234567890abcdef", name: "书房组")
+          && row(["id": "1234567890abcdef"])?.dropped == AccountDropped(id: "1234567890abcdef")
+          && row(["id": "1234567890ABCDEF"])?.dropped == nil && row(["name": "x"])?.dropped == nil && row(true)?.dropped == nil
+          && row(nil)?.dropped == nil,
+          "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil）；没有、样子不对的是 nil")
+}
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")
 check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true}"#)) == .done(text: ""), "MANAGED：做了")
@@ -646,6 +730,15 @@ do {
     check(KeyEncoder.hardware(.char("."), [], command: true, .legacy) == .esc && KeyEncoder.hardware(.char("."), [], command: true, kitty) == .esc
           && KeyEncoder.hardware(.char("."), [], command: false, .legacy) == nil && KeyEncoder.hardware(.char("."), .shift, command: true, .legacy) == nil
           && KeyEncoder.hardware(.char(","), [], command: true, .legacy) == nil, "实体键盘：⌘. 是 Esc")
+    // Ctrl+C（按键送不到程序时 App 照它关掉终端）：编出来的几种写法都认，和 cca remote attach 的 keys.rs 一样
+    let ctrlCs: [Bytes] = [KeyEncoder.bytes(.ctrl("c"), .legacy), KeyEncoder.bytes(.ctrl("C"), .legacy), KeyEncoder.bytes(.ctrl("c"), kitty),
+                           KeyEncoder.bytes(.ctrl("c"), codex), KeyEncoder.bytes(.ctrl("c"), everyText),
+                           Bytes("\u{1b}[99;5:1u".utf8), Bytes("\u{1b}[99;69u".utf8), Bytes("\u{1b}[27;5;99~".utf8)]
+    check(ctrlCs.allSatisfy(KeyEncoder.isCtrlC), "Ctrl+C：传统的、kitty 的几种、modifyOtherKeys 的都认 " + ctrlCs.map { String(decoding: $0, as: UTF8.self) }.description)
+    let notCtrlCs: [Bytes] = [Bytes("c".utf8), Bytes("\u{1b}[99;5:3u".utf8), Bytes("\u{1b}[99;6u".utf8), Bytes("\u{1b}[99;3u".utf8),
+                              Bytes("\u{1b}[100;5u".utf8), Bytes("\u{1b}[99u".utf8), [0x03, 0x03], KeyEncoder.bytes(.ctrl("d"), .legacy),
+                              KeyEncoder.bytes(TermKey(.char("c"), [.ctrl, .shift]), .legacy), Bytes("\u{1b}[27;5;100~".utf8)]
+    check(!notCtrlCs.contains(where: KeyEncoder.isCtrlC), "Ctrl+C：松开的、Ctrl+Shift+C、Alt+C、别的键、两下连在一起的都不算")
     check(TermKey.shiftTab.label == "Shift+Tab" && TermKey.newline.label == "Ctrl+J" && TermKey.alt("p").label == "Alt+P"
           && shiftUp.label == "Shift+↑" && TermKey.esc.label == "Esc" && TermKey(.char("?")).label == "?", "按键：写出来的样子")
     // 「快捷键」菜单：三个工具都先是切换模式、中断、换行；一个工具里不重复；不放会退出、挂起程序的键（Ctrl+C、Ctrl+D、Ctrl+Z）

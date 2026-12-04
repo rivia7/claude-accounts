@@ -439,6 +439,11 @@ data class AccountStatus(
      * 不给是 null（不显示这个开关）
      */
     val exitTz: Boolean?,
+    /**
+     * Team 不再给了、那台电脑本来就有、还没定收起来还是留着（cca 3.9.6 起；ManageOp.TeamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
+     * 才给；别的账号、旧版的宿主是 null
+     */
+    val dropped: AccountDropped? = null,
 ) {
     /** exhausted、blocking 的一项（Swift 那边是元组 (slot:, resetsEpoch:)）：用完了的窗口、它的重置时间（不知道是 null） */
     data class SlotReset(val slot: QuotaSlot, val resetsEpoch: Double?)
@@ -551,6 +556,7 @@ data class AccountStatus(
                     .mapNotNull { AccountTeamAlias.fromJson(it) }
                     .filter { teams.add(it.id) },
                 exitTz = jsonBool(j["tz"]),
+                dropped = AccountDropped.fromJson(j["dropped"]),
             )
         }
 
@@ -590,6 +596,23 @@ data class AccountTeamAlias(
                 same = jsonBool(j["same"]) ?: false,
                 locked = jsonBool(j["locked"]) ?: false,
             )
+        }
+    }
+}
+
+/** 账号的 dropped（辅助程序 status.rs 的 doc_for）：Team 不再给了、那台电脑本来就有、还没定收起来还是留着 */
+data class AccountDropped(
+    /** 按配对算的 Team 的编号（16 个十六进制字符） */
+    val id: String,
+    /** Team 的名字（那台电脑读不出来时没有：null） */
+    val name: String? = null,
+) {
+    companion object {
+        /** 编号不对的不要 */
+        fun fromJson(x: Any?): AccountDropped? {
+            val j = jsonObject(x) ?: return null
+            val id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) } ?: return null
+            return AccountDropped(id, Texts0.nonEmpty(clean(j["name"], 64)))
         }
     }
 }

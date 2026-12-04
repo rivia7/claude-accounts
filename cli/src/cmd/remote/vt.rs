@@ -529,6 +529,11 @@ const DEC_TRACKED: &[u32] =
 const KITTY_MAX: usize = 16;
 
 impl Modes {
+    /// 这个 DEC 私有模式（`DEC_TRACKED` 里的）现在开着吗：像括号粘贴（2004）
+    pub fn dec_on(&self, n: u32) -> bool {
+        self.dec.iter().any(|(m, on)| *m == n && *on)
+    }
+
     /// 看一条完整的序列（`Scanner` 交出来的 `Class::Seq`）
     pub fn observe(&mut self, seq: &[u8]) {
         let seq = &clean(seq);
@@ -1075,6 +1080,10 @@ mod tests {
         m.observe(b"\x1b[?1003l");
         assert_eq!(m.restore(), b"\x1b[?1049h\x1b[?25h\x1b[?2004h\x1b[?1003l");
         assert_eq!(m.undo(), b"\x1b[?2004l\x1b[0m\x1b[?1049l");
+        // 括号粘贴开没开（贴图片时看它）
+        assert!(m.dec_on(2004) && !m.dec_on(1003) && !m.dec_on(3000));
+        m.observe(b"\x1b[?2004l");
+        assert!(!m.dec_on(2004));
         // 三种备用屏幕都认
         let mut m = Modes::default();
         m.observe(b"\x1b[?47h");

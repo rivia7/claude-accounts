@@ -863,7 +863,7 @@ pub fn core_missing(c: &Dict) -> Vec<V> {
 ///   本机 UDP 走的节点；自定义节点也不动（`cca node rm` 才删）
 /// - 拿不准时不动：有 Team 的配置一时读不出来、别的工具的账号表读不了、`core/nodes.json` 或 `core/custom-nodes.json` 在却读不出来
 pub fn nodes_prune(c: &Dict) -> Vec<String> {
-    if router_host(c) || !core_eligible(c) {
+    if !builtin_only(c) {
         return Vec::new();
     }
     let Some(list) = c.list("nodes") else {
@@ -920,6 +920,34 @@ pub fn nodes_prune(c: &Dict) -> Vec<String> {
         );
     }
     gone
+}
+
+/// 没配置路由器、在外面会走内置代理的机器：节点的定义都在 cca 手里（自定义节点、以前从路由器拷来的、Team 的配置带的），
+/// 内置代理里的那一份就是这台机器用的
+pub fn builtin_only(c: &Dict) -> bool {
+    !router_host(c) && core_eligible(c)
+}
+
+/// 没有路由器的机器上，照内置代理的节点定义记下各可选节点现在的摘要：和同步路由器时照路由器上的节点列表记的同一套
+/// （`nodes_record`：叫这个名字的那一个，自定义节点照它自己的；这台机器上没有定义的留着以前记的）。`reconcile_all` 在
+/// `nodes_prune` 之后调。记下的摘要是认节点用的：`core_names` 按它认出改了名的节点，服务器上登录时 login-page 的 `--node-id`
+/// 也是它（`node_fp_here`）。3.9.4 及以前没有路由器的机器上只在加节点时记一次：Team 后来改了节点的定义（换了服务器、端口），
+/// 摘要还是原来的，login-page 说两边不是同一个节点；Team 再把原来的地址给了另一个节点时，内置代理还会按旧的摘要把这个节点
+/// 认成那一个（悄悄换了出口）
+pub fn nodes_track(c: &Dict) {
+    if !builtin_only(c) || c.list("nodes").is_none_or(|l| l.is_empty()) {
+        return;
+    }
+    super::router::nodes_record(c, &fps_of(&core_defs()));
+}
+
+/// 没有路由器的机器上可选节点 n 现在的摘要（和 `nodes_track` 记的同一套，不靠记下的：Team 刚改了节点、还没对账时也对）。
+/// 有路由器的机器、本机客户端不是内置代理的，或者这台机器上没有 n 的定义：None
+pub fn local_fp(c: &Dict, n: &str) -> Option<V> {
+    if !builtin_only(c) {
+        return None;
+    }
+    super::router::node_fp_now(n, &fps_of(&core_defs()), &core_custom())
 }
 
 /// 内置代理里放哪些节点定义：可选节点（按内置代理里的叫法）和它们经 dialer-proxy 用到的

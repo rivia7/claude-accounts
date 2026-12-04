@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再给的账号收起来还是留着、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样），
 //! 回 MANAGED。
 //!
@@ -76,6 +76,9 @@ enum Op {
     /// 这个配对看得到的账号一起恢复默认别名（`cca team reset-aliases [Team] --hub 这台服务器`）：team 是优先用的那个 Team（按配对算的编号；
     /// 有账号在几个 Team 里都有别名时要有）；scope：手机上同意了 cca 问的 alias_reset，那张单子的编号
     TeamAliasAll { team: Option<String>, scope: Option<String> },
+    /// Team 不再给、这台电脑本来就有的账号收起来（park）还是留着（`cca team dropped park|keep 工具:邮箱`）：账号的编号
+    /// （账号的状态里带着 dropped 的那几个）
+    TeamDropped { account: String, park: bool },
     /// 排序：工具、这个配对看得到的那几个账号的新先后（编号）；看不到的留在原来的位置上
     Reorder { tool: String, order: Vec<String> },
     /// 重置额度（Codex）：账号的编号；granted：手机上同意了 cca 问的 reset_credit
@@ -120,6 +123,8 @@ impl Op {
             }
             "exit_tz" => Op::ExitTz { account: account()??, on: d.get("on")?.as_bool()? },
             "team_alias" => Op::TeamAlias { account: account()??, team: tag(&val("t")?)? },
+            "team_park" => Op::TeamDropped { account: account()??, park: true },
+            "team_keep" => Op::TeamDropped { account: account()??, park: false },
             "team_alias_all" => {
                 let opt = |k: &str| match val(k) {
                     None => Some(None),
@@ -161,6 +166,8 @@ impl Op {
             Op::Rename { .. } => "改别名",
             Op::TeamAlias { .. } => "恢复默认别名",
             Op::TeamAliasAll { .. } => "恢复所有账号的默认别名",
+            Op::TeamDropped { park: true, .. } => "收起 Team 不再给的账号",
+            Op::TeamDropped { park: false, .. } => "留下 Team 不再给的账号",
             Op::Reorder { .. } => "排序",
             Op::Reset { .. } => "重置额度",
         }
@@ -265,6 +272,16 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             args.extend(["--hub", &here]);
             // 和 bash 的 consent 一样：项:范围，范围是 cca 列出的那张单子的编号（手机带回来的，十六进制，没有逗号）
             (vec![cca("claude", &args)], scope.as_ref().map(|s| format!("alias_reset:{s}")))
+        }
+        Op::TeamDropped { account, park } => {
+            let x = one(account)?;
+            let email = parse_key(&x.key).1;
+            // 第三方 API 账号不是 Team 给的那种（没有邮箱）；还是不是没定的那几个由 cca 看（不是的话它说 no_account）
+            if email.is_empty() || api_keys(x.tool).contains(&x.key) {
+                return Err("no_account");
+            }
+            let spec = format!("{}:{email}", x.tool.name);
+            (vec![cca("claude", &["team", "dropped", if *park { "park" } else { "keep" }, &spec])], None)
         }
         Op::Reorder { tool, order } => {
             let here = visible(hub, Some(tool));
@@ -555,13 +572,19 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             };
             d.set("text", tidy(&text, 300));
         }
-        // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）
-        if let (Op::CostLine(_) | Op::CostReview(_), Some(msg)) = (op, &said.done) {
+        // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
+        // Team 不再给的账号：收起来了、还开着命令行会话先不收、留着了
+        if let (Op::CostLine(_) | Op::CostReview(_) | Op::TeamDropped { .. }, Some(msg)) = (op, &said.done) {
             d.set("text", tidy(msg, 300));
         }
         return d;
     }
     match &said.fail {
+        // Team 不再给的账号已经不用定了（Team 又给回来了、在电脑上定过了）：cca 说的是 team_no_account，手机照 no_account 刷新一下
+        Some((code, msg)) if code == "team_no_account" && matches!(op, Op::TeamDropped { .. }) => {
+            let text = if msg.trim().is_empty() { fail_text("no_account").to_string() } else { tidy(msg, 200) };
+            dict! { "v" => 1, "ok" => false, "code" => "no_account", "text" => text }
+        }
         Some((code, msg)) if code_ok(code) => {
             let text = if msg.trim().is_empty() { "没有做成".to_string() } else { tidy(msg, 200) };
             dict! { "v" => 1, "ok" => false, "code" => code.as_str(), "text" => text }
@@ -682,6 +705,14 @@ mod tests {
             op(&format!(r#"{{"v":1,"op":"team_alias_all","s":"{a}"}}"#)),
             Some(Op::TeamAliasAll { team: None, scope: Some(a.into()) })
         );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"team_park","a":"{a}"}}"#)),
+            Some(Op::TeamDropped { account: a.into(), park: true })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"team_keep","a":"{a}"}}"#)),
+            Some(Op::TeamDropped { account: a.into(), park: false })
+        );
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),
@@ -712,6 +743,8 @@ mod tests {
             r#"{"v":1,"op":"team_alias_all","t":"FEDCBA9876543210"}"#.into(),
             r#"{"v":1,"op":"team_alias_all","s":"alias_reset"}"#.into(),
             r#"{"v":1,"op":"team_alias_all","s":true}"#.into(),
+            r#"{"v":1,"op":"team_park"}"#.into(),
+            r#"{"v":1,"op":"team_keep","a":"ABCDEF0123456789"}"#.into(),
             format!(r#"{{"v":1,"op":"reorder","o":["{a}"]}}"#),
             r#"{"v":1,"op":"reorder","k":"claude","o":[]}"#.into(),
             r#"{"v":1,"op":"reorder","k":"claude","o":["ABCDEF0123456789"]}"#.into(),
@@ -798,6 +831,23 @@ mod tests {
             answer(&Op::CostReview("gpt-6-sol"), Some(0), &review).str("text").as_deref(),
             Some("已改成按 gpt-6-sol 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算")
         );
+        // Team 不再给的账号：做完照 cca 说的那句；已经不用定了（cca 的 team_no_account）手机照 no_account 刷新，别的照原样
+        let dropped = |park| Op::TeamDropped { account: "0".repeat(16), park };
+        let mut parked = said(None, None);
+        parked.done = Some("收起了 1 个账号（登录还留着，再给回来时不用重新登录）".into());
+        assert_eq!(
+            answer(&dropped(true), Some(0), &parked).str("text").as_deref(),
+            Some("收起了 1 个账号（登录还留着，再给回来时不用重新登录）")
+        );
+        let gone = said(Some(("team_no_account", "Claude 账号 alice@example.com 不是要你决定收起来还是留着的账号")), None);
+        let d = answer(&dropped(false), Some(1), &gone);
+        assert_eq!(
+            (d.str("code").as_deref(), d.str("text").as_deref()),
+            (Some("no_account"), Some("Claude 账号 alice 不是要你决定收起来还是留着的账号"))
+        );
+        assert_eq!(answer(&ren, Some(1), &gone).str("code").as_deref(), Some("team_no_account"), "别的照原样");
+        let d = answer(&dropped(true), Some(1), &said(Some(("team_usage", "用法")), None));
+        assert_eq!(d.str("code").as_deref(), Some("team_usage"));
     }
 
     #[test]

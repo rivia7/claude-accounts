@@ -2,6 +2,7 @@ package com.cca.remote
 
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchTemplate
@@ -12,15 +13,18 @@ import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.model.AccountRef
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.Backend
+import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.settled
+import com.cca.remote.ui.Texts
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -76,6 +80,58 @@ class AppModelTest {
             throw AssertionError("没远程启动")
 
         override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
+
+        override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = throw AssertionError("没起别名")
+    }
+
+    /**
+     * 给会话起别名：请电脑改（演示的电脑照宿主那样整理：空白并成一个），改好了提示、过一会儿再查一次列表，列表里是新的别名；去掉别名时说
+     * 原来的名字；改不了的（只看的）不请
+     */
+    @Test
+    fun renamingASession() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val model = AppModel(MemPrefs(), { Listed() }, "我的 Android 手机", main)
+            runBlocking(main) { model.fetch() }
+            val s = model.state.value
+            val p = s.peers.first()
+            // 远程启动的那个（演示里起了别名「部署排查」）：接得上、改得了名
+            val one = s.listings.getValue(p.pid).sessions.first { it.attachable && it.info.canRename }
+            runBlocking(main) { model.rename(one, p, "  修   登录超时 ") }
+            assertTrue("等着回话", one.sid in model.state.value.renamingSessions)
+            eventually("改好了的提示") { model.state.value.toast?.text?.takeIf { it == "已改名为「修 登录超时」" } }
+            assertFalse(one.sid in model.state.value.renamingSessions)
+            eventually("列表里是新的别名") {
+                model.state.value.listings.getValue(p.pid).sessions.firstOrNull { it.sid == one.sid && it.info.alias == "修 登录超时" }
+            }
+            val named = model.state.value.listings.getValue(p.pid).sessions.first { it.sid == one.sid }
+            runBlocking(main) { model.rename(named, p, "") }
+            eventually("去掉了的提示") { model.state.value.toast?.text?.takeIf { it.startsWith("已去掉「") && it.endsWith("」的别名") } }
+            // 只看的会话改不了：不请
+            val viewOnly = model.state.value.listings.values.flatMap { it.sessions }.first { it.info.viewOnly }
+            runBlocking(main) { model.rename(viewOnly, p, "x") }
+            assertTrue(model.state.value.renamingSessions.isEmpty())
+        } finally {
+            main.close()
+        }
+    }
+
+    /** 会话用量按时间还是按金额：记在设置里，重开 App 还是它；默认按时间 */
+    @Test
+    fun costSessionOrderIsKept() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val prefs = MemPrefs()
+            val model = AppModel(prefs, { Listed() }, "我的 Android 手机", main)
+            assertEquals(CostSessionOrder.Time, model.state.value.costSessionOrder)
+            runBlocking(main) { model.setCostSessionOrder(CostSessionOrder.Usd) }
+            assertEquals(CostSessionOrder.Usd, model.state.value.costSessionOrder)
+            assertEquals(CostSessionOrder.Usd, AppModel(prefs, { Listed() }, "我的 Android 手机", main).state.value.costSessionOrder)
+            assertEquals("认不出的照默认", CostSessionOrder.Time, CostSessionOrder.of("cost"))
+        } finally {
+            main.close()
+        }
     }
 
     /** 点了「取消」：阻塞着等电脑的那条线程被中断（kit 的 pair 照没配成的收尾，不再存配对），页面回到没在配对 */
@@ -150,6 +206,35 @@ class AppModelTest {
             runBlocking(main) { model.leaveTerminal() }
             assertNull(model.state.value.terminal)
             assertFalse(model.state.value.terminalFullScreen)
+        } finally {
+            main.close()
+        }
+    }
+
+    /** 终端交给 AppModel 的两样（present 接上的）：贴图片的结果，贴上了不说、没贴上的底下说为什么；键送不到程序时的 Ctrl+C 关掉这个终端 */
+    @Test
+    fun pasteResultsAndCtrlC() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val b = Linked()
+            val model = AppModel(MemPrefs(), { b }, "我的 Android 手机", main)
+            runBlocking(main) { model.fetch() }
+            val s = model.state.value
+            val p = s.peers.first()
+            val one = s.listings.getValue(p.pid).sessions.first { it.attachable }
+            val t = runBlocking(main) {
+                model.attach(one, p, readOnly = true)
+                val t = model.state.value.terminal ?: throw AssertionError("没打开终端")
+                t.sized(80, 24)
+                t
+            }
+            runBlocking(main) { t.onPasted?.invoke(ImagePaste.Pasted) ?: throw AssertionError("没接上贴图片的结果") }
+            assertNull("贴上了不说", model.state.value.toast)
+            runBlocking(main) { t.onPasted?.invoke(ImagePaste.Big) }
+            assertEquals(Texts.pasteFailure(ImagePaste.Big), model.state.value.toast?.text)
+            runBlocking(main) { t.onCtrlC?.invoke() ?: throw AssertionError("没接上 Ctrl+C") }
+            assertNull("Ctrl+C 关掉了只看的终端", model.state.value.terminal)
+            assertEquals("detach", b.links.made.single().calls.last())
         } finally {
             main.close()
         }

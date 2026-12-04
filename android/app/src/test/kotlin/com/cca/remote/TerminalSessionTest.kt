@@ -2,6 +2,7 @@ package com.cca.remote
 
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.HostLauncher
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.LaunchTemplate
@@ -13,6 +14,7 @@ import com.cca.remote.kit.PairStep
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.model.Backend
@@ -67,6 +69,17 @@ internal class FakeLink(val cols: Int, val rows: Int, val readOnly: Boolean, val
         calls += "end"
         return true
     }
+
+    override var onPasted: (ImagePaste) -> Unit = {}
+
+    /** 送出去了的图片（和 kit 的 Attachment 一样先查一遍：太大的、认不出的不送，回原因） */
+    val images = ArrayList<ByteArray>()
+
+    override fun pasteImage(data: ByteArray): ImagePaste? {
+        ImagePaste.check(data)?.let { return it }
+        images += data
+        return null
+    }
 }
 
 /** 只会接入的后端：接入的都是 FakeLink，记在 made 里 */
@@ -92,6 +105,8 @@ internal class Links : Backend {
         throw AssertionError("没远程启动")
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
+
+    override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = throw AssertionError("没起别名")
 }
 
 /** TerminalSession：头一次排好版才接入、之后是改大小；断了又接上时先复位终端；App 断开了的不再接；只看的什么都不发 */
@@ -100,8 +115,67 @@ class TerminalSessionTest {
     private val peer = Peer("p".repeat(32), "SHA256:x", "工作室的 Mac", 0.0, server, "示例 Team")
     private val scope = CoroutineScope(Dispatchers.Unconfined)
 
-    private fun session(canEnd: Boolean = false, viewers: Int = 0) =
-        RemoteSession("ab".repeat(16), SessionInfo("m", "claude", "工作", "~/srv/api", 0.0, false, canEnd = canEnd), true, viewers)
+    private fun session(canEnd: Boolean = false, viewers: Int = 0, image: Boolean = false) =
+        RemoteSession("ab".repeat(16), SessionInfo("m", "claude", "工作", "~/srv/api", 0.0, false, canEnd = canEnd, canImage = image), true, viewers)
+
+    private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0)
+
+    /**
+     * 贴图片：会话收图片、接着时交给接入（宿主说的结果经 onPasted 来）；还没接上、程序不收、只看的马上说原因，不送；太大的、认不出的接入那一头
+     * 先查（kit 的 Attachment.pasteImage），也马上说
+     */
+    @Test
+    fun pastingImages() {
+        val b = Links()
+        val said = ArrayList<ImagePaste>()
+        val t = TerminalSession(b, peer, session(image = true), false, scope)
+        t.onPasted = { said += it }
+        assertFalse(t.canPasteImage)
+        t.pasteImage(png)
+        assertEquals("还没接上", listOf(ImagePaste.Offline), said)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.onState(Attachment.State.Open)
+        assertTrue(t.canPasteImage)
+        t.pasteImage(png)
+        assertEquals(1, l.images.size)
+        assertEquals("送出去了：等宿主说", 1, said.size)
+        l.onPasted(ImagePaste.Pasted)
+        t.pasteImage(ByteArray(ImagePaste.max + 1))
+        t.pasteImage("not an image".toByteArray())
+        assertEquals(listOf(ImagePaste.Offline, ImagePaste.Pasted, ImagePaste.Big, ImagePaste.Kind), said)
+        assertEquals(1, l.images.size)
+        // 程序不收图片的、只看的：不送
+        for (other in listOf(TerminalSession(b, peer, session(), false, scope), TerminalSession(b, peer, session(image = true), true, scope))) {
+            val got = ArrayList<ImagePaste>()
+            other.onPasted = { got += it }
+            other.sized(80, 24)
+            b.made.last().onState(Attachment.State.Open)
+            assertFalse(other.canPasteImage)
+            other.pasteImage(png)
+            assertEquals(listOf(ImagePaste.Tool), got)
+            assertTrue(b.made.last().images.isEmpty())
+        }
+    }
+
+    /** 按键送不送得到会话里的程序（送不到时 Ctrl+C 是关掉终端）：能操作、接着的才送得到 */
+    @Test
+    fun keysReachOnlyAnOpenControllingTerminal() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope)
+        assertFalse("还没接上", t.keysReach)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.onState(Attachment.State.Open)
+        assertTrue(t.keysReach)
+        l.onExit(0)
+        l.onState(Attachment.State.Closed("ended"))
+        assertFalse("结束了", t.keysReach)
+        val v = TerminalSession(b, peer, session(), true, scope)
+        v.sized(80, 24)
+        b.made.last().onState(Attachment.State.Open)
+        assertFalse("只看的", v.keysReach)
+    }
 
     @Test
     fun firstLayoutAttachesThenResizes() {

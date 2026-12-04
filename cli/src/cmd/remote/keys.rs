@@ -6,12 +6,18 @@
 //! 时松开是 `CSI 92 ; 5 : 3 u`，大写锁定、数字锁定开着时修饰那一项还要再加 64、128），modifyOtherKeys 是
 //! `CSI 27 ; 5 ; 92 ~`；d 也可能报成 `CSI 100 u`。这几种都认。粘贴的内容（括号粘贴的两个标记之间）原样送过去，
 //! 里面碰巧有这两个键也不算。
+//!
+//! 按键送不到会话里的程序时（只看的、重新接上的那一阵：接入端打开 `ctrl_c_quits`），Ctrl+C 是退出（`quit`）：
+//! 一个字节 0x03，kitty 键盘协议的 `CSI 99 ; 5 u`，modifyOtherKeys 的 `CSI 27 ; 5 ; 99 ~`。送得到的时候 Ctrl+C 照常送给程序
+//! （Claude Code 靠它清空输入、连按两次退出，Codex 靠它中断）。
 
-/// 界面 App 说的话（APC）的开头：`ESC _ cca;fill=1 ESC \` 照这个终端排、`fill=0` 不要。`ESC _ cca;` 开头的整条都不送给会话
-/// （以后加的说法旧版不认，也不该变成按键）
+/// 界面 App 说的话（APC）的开头：`ESC _ cca;fill=1 ESC \` 照这个终端排、`fill=0` 不要；`ESC _ cca;image=路径 ESC \` 贴一张图片
+/// （App 存在 `…/cca-paste/` 里的文件，接入端读了就删）。`ESC _ cca;` 开头的整条都不送给会话（以后加的说法旧版不认，也不该变成按键）
 const APP_SAYS: &[u8] = b"\x1b_cca;";
 /// 一条最多这么长：到这么长还没有结尾（ESC \）的不是它，照原样送
-const APP_MAX: usize = 64;
+const APP_MAX: usize = 1024;
+/// 接别的机器上的会话时，括号粘贴进来的字攒到这么长还没完，就不会是一个图片文件的路径了：原样送过去
+const PASTE_HOLD: usize = 4096;
 /// 括号粘贴的开头、结尾
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -50,6 +56,11 @@ impl Key {
         matches!(self.code, 102 | 70) && self.bits() & !SHIFT == 0
     }
 
+    /// Ctrl+C（只带 Ctrl：Ctrl+Shift+C 是有的终端里的复制）
+    fn is_ctrl_c(&self) -> bool {
+        self.code == 99 && self.bits() == CTRL
+    }
+
     fn released(&self) -> bool {
         self.event == 3
     }
@@ -79,8 +90,18 @@ enum App {
     No,
     /// 是，还没到齐（只有 `ESC _ c` 以后才这样等：单独的 Esc、Alt-_ 照常马上送过去）
     Partial,
-    /// 整条多长、说的是要不要照这个终端排（不认识的说法是 None）
-    Whole(usize, Option<bool>),
+    /// 整条多长、说的是什么
+    Whole(usize, Said),
+}
+
+/// 界面 App 说的
+enum Said {
+    /// 要不要照这个终端排
+    Fill(bool),
+    /// 贴这张图片（App 存好的文件）
+    Image(String),
+    /// 不认识的说法
+    Other,
 }
 
 fn app_at(input: &[u8]) -> App {
@@ -94,16 +115,56 @@ fn app_at(input: &[u8]) -> App {
     let body = &input[APP_SAYS.len()..];
     match body.windows(2).position(|w| w == b"\x1b\\") {
         Some(end) if APP_SAYS.len() + end + 2 <= APP_MAX => {
-            let fill = match &body[..end] {
-                b"fill=1" => Some(true),
-                b"fill=0" => Some(false),
-                _ => None,
+            let said = match &body[..end] {
+                b"fill=1" => Said::Fill(true),
+                b"fill=0" => Said::Fill(false),
+                s => match s.strip_prefix(b"image=").map(std::str::from_utf8) {
+                    Some(Ok(p)) => Said::Image(p.to_string()),
+                    _ => Said::Other,
+                },
             };
-            App::Whole(APP_SAYS.len() + end + 2, fill)
+            App::Whole(APP_SAYS.len() + end + 2, said)
         }
         None if input.len() < APP_MAX => App::Partial,
         _ => App::No,
     }
+}
+
+/// 括号粘贴进来的一段字是不是这台机器上一张图片的路径（把图片文件拖进终端时终端贴的就是它）：只有一个路径（可以带引号、
+/// 空格这些用 \ 转义的、前后的空白）、绝对路径或者 ~/ 开头、后缀是 png、jpg、jpeg、gif、webp、文件在、不比 `IMAGE_MAX` 大。
+/// 是的话交出路径（展开了 ~、去掉了转义）
+pub fn pasted_image(body: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(body).ok()?.trim();
+    let s = match (s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')), s.strip_prefix('"').and_then(|x| x.strip_suffix('"'))) {
+        (Some(q), _) | (_, Some(q)) => q.to_string(),
+        _ => {
+            // 没加引号的：\ 后面的字照字面（终端把空格、括号这些转义了）；没转义的空白说明不止一个路径
+            let mut out = String::new();
+            let mut it = s.chars();
+            while let Some(c) = it.next() {
+                match c {
+                    '\\' => out.push(it.next()?),
+                    c if c.is_whitespace() => return None,
+                    c => out.push(c),
+                }
+            }
+            out
+        }
+    };
+    if s.contains('\n') || s.contains('\0') {
+        return None;
+    }
+    let path = match s.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", crate::core::base::HOME.as_str()),
+        None if s.starts_with('/') => s,
+        None => return None,
+    };
+    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+        return None;
+    }
+    let m = std::fs::metadata(&path).ok()?;
+    (m.is_file() && m.len() > 0 && m.len() <= super::local::IMAGE_MAX as u64).then_some(path)
 }
 
 #[derive(Default)]
@@ -116,6 +177,22 @@ pub struct Keys {
     paste: Option<usize>,
     /// 照这个终端排（先按 Ctrl-\ 再按 f 换；界面 App 的 `ESC _ cca;fill=… ESC \` 直接设）：接入端照它告诉宿主（RESIZE 的 `FILL`）
     pub fill: bool,
+    /// 贴图片由接入端来（接着别的机器上的会话、能操作时接入端打开）：Ctrl+V 先不送（`ctrl_v`，接入端看这台机器的剪贴板里有没有图片），
+    /// 括号粘贴进来的一段是这台机器上的图片文件的路径时不送（`dropped`）。这台机器上的会话用不着：里面的程序自己读得到这台机器的剪贴板、文件
+    pub grab: bool,
+    /// 界面 App 要贴的图片（`ESC _ cca;image=路径 ESC \`；接入端核对路径）
+    pub images: Vec<String>,
+    /// 拖进来、贴进来的这台机器上的图片文件（`grab` 时；`pasted_image`）
+    pub dropped: Vec<String>,
+    /// 按了 Ctrl+V（`grab` 时，按下去的原样）：接入端看剪贴板，有图片就贴图片，没有就把它照原样送过去。这一批后面的按键等它处理完
+    /// 再接着认（`feed` 一个空的）
+    pub ctrl_v: Option<Vec<u8>>,
+    /// 括号粘贴进来、还没完的那一段（`grab` 时攒着看是不是图片的路径）
+    held: Option<Vec<u8>>,
+    /// 按键送不到会话里的程序（只看的、重新接上的那一阵）：Ctrl+C 是退出，不送（接入端照现在的状态设）
+    pub ctrl_c_quits: bool,
+    /// `feed` 交出的“要断开”是按了 Ctrl+C（`ctrl_c_quits` 时）：接入端照它用退出码 70，界面 App 照它关掉终端
+    pub quit: bool,
 }
 
 impl Keys {
@@ -132,9 +209,12 @@ impl Keys {
         while i < input.len() {
             let rest = &input[i..];
             if let Some(matched) = self.paste {
-                // 粘贴的内容原样过去，到结尾的标记为止
+                // 粘贴的内容原样过去，到结尾的标记为止；攒着看是不是图片路径的，到结尾再定
                 let b = rest[0];
-                out.push(b);
+                match self.held.as_mut() {
+                    Some(h) => h.push(b),
+                    None => out.push(b),
+                }
                 i += 1;
                 let matched = if b == PASTE_END[matched] {
                     matched + 1
@@ -144,20 +224,45 @@ impl Keys {
                     0
                 };
                 self.paste = (matched < PASTE_END.len()).then_some(matched);
+                match self.held.take() {
+                    Some(h) if self.paste.is_none() => match pasted_image(&h[..h.len() - PASTE_END.len()]) {
+                        Some(p) => self.dropped.push(p),
+                        None => {
+                            out.extend_from_slice(PASTE_START);
+                            out.extend_from_slice(&h);
+                        }
+                    },
+                    Some(h) if h.len() > PASTE_HOLD => {
+                        out.extend_from_slice(PASTE_START);
+                        out.extend_from_slice(&h);
+                    }
+                    h => self.held = h,
+                }
                 continue;
+            }
+            // 贴图片由接入端来时：括号粘贴的开头只到了一半（ESC [ 以后），等下一批到齐再看（拖进来的图片路径要整段认）
+            if self.grab && rest.len() >= 2 && rest.len() < PASTE_START.len() && PASTE_START.starts_with(rest) {
+                self.partial = rest.to_vec();
+                return false;
             }
             if rest.starts_with(PASTE_START) {
                 out.extend(self.armed.take().unwrap_or_default());
-                out.extend_from_slice(PASTE_START);
+                if self.grab {
+                    self.held = Some(Vec::new());
+                } else {
+                    out.extend_from_slice(PASTE_START);
+                }
                 i += PASTE_START.len();
                 self.paste = Some(0);
                 continue;
             }
             // 界面 App 说的话：整条拿掉（按过的前缀照样等着下一个键）；只到了一半的等下一批
             match app_at(rest) {
-                App::Whole(len, fill) => {
-                    if let Some(on) = fill {
-                        self.fill = on;
+                App::Whole(len, said) => {
+                    match said {
+                        Said::Fill(on) => self.fill = on,
+                        Said::Image(p) => self.images.push(p),
+                        Said::Other => {}
                     }
                     i += len;
                     continue;
@@ -184,6 +289,25 @@ impl Keys {
                 }
                 None => (tok[0] == 0x1c, matches!(tok[0], b'd' | b'D' | b'.'), matches!(tok[0], b'f' | b'F'), false),
             };
+            // 按键送不到程序时的 Ctrl+C：退出（按过前缀也是）
+            let ctrl_c = match &key {
+                Some(k) => k.is_ctrl_c() && !k.released(),
+                None => tok[0] == 0x03,
+            };
+            if ctrl_c && self.ctrl_c_quits {
+                self.quit = true;
+                return true;
+            }
+            // Ctrl+V（没按前缀时）：先停在这里，等接入端看完剪贴板
+            let paste_key = match &key {
+                Some(k) => k.code == 118 && k.bits() == CTRL && !k.released(),
+                None => tok[0] == 0x16,
+            };
+            if paste_key && self.grab && self.armed.is_none() {
+                self.ctrl_v = Some(tok.to_vec());
+                self.partial = rest[tok.len()..].to_vec();
+                return false;
+            }
             match self.armed.take() {
                 Some(held) if release => self.armed = Some(held), // 前缀松开了：不算一个键
                 Some(_) if detach => return true,
@@ -299,6 +423,35 @@ mod tests {
         assert_eq!(run(&[b"\x1c\x1b[200~d\x1b[201~"]), (b"\x1c\x1b[200~d\x1b[201~".to_vec(), false));
     }
 
+    #[test]
+    fn ctrl_c_quits_only_when_keys_cannot_reach() {
+        // 平常（能操作、接着）：Ctrl+C 照常送给程序
+        assert_eq!(run(&[b"a\x03b"]), (b"a\x03b".to_vec(), false));
+        assert_eq!(run(&[b"\x1b[99;5u"]), (b"\x1b[99;5u".to_vec(), false));
+        // 按键送不到程序时：Ctrl+C 是退出，几种写法都认（开了“报松开”的按下、大写锁定开着的）；前面的照常交出去
+        for c in [&b"\x03"[..], b"\x1b[99;5u", b"\x1b[99;5:1u", b"\x1b[99;69u", b"\x1b[27;5;99~"] {
+            let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+            let mut out = Vec::new();
+            assert!(k.feed(&[b"x", c].concat(), &mut out), "{c:?}");
+            assert!(k.quit, "{c:?}");
+            assert_eq!(out, b"x");
+        }
+        // 不是 Ctrl+C 的：Ctrl+Shift+C、Alt+C、松开的那条、粘贴进来的 0x03、c 本身
+        for c in [&b"\x1b[99;6u"[..], b"\x1b[99;3u", b"\x1b[99;5:3u", b"\x1b[200~\x03\x1b[201~", b"c"] {
+            let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+            assert!(!k.feed(c, &mut Vec::new()), "{c:?}");
+            assert!(!k.quit, "{c:?}");
+        }
+        // 分两次到的也认；按过前缀以后也是退出；断开的键照旧是断开（不算 quit）
+        let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+        assert!(!k.feed(b"\x1c\x1b[99", &mut Vec::new()));
+        assert!(k.feed(b";5u", &mut Vec::new()) && k.quit);
+        let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+        assert!(k.feed(b"\x1c\x03", &mut Vec::new()) && k.quit);
+        let mut k = Keys { ctrl_c_quits: true, ..Keys::default() };
+        assert!(k.feed(b"\x1cd", &mut Vec::new()) && !k.quit);
+    }
+
     /// 一批批喂进去：送给会话的、最后要不要照这个终端排
     fn fill_after(batches: &[&[u8]]) -> (Vec<u8>, bool) {
         let mut k = Keys::default();
@@ -333,12 +486,99 @@ mod tests {
         k.feed(b"\x1b_", &mut out);
         assert_eq!(out, b"\x1b\x1b_");
         // 太长、没有结尾的：不是它，原样送
-        let long = [&b"\x1b_cca;"[..], &[b'x'; 70]].concat();
+        let long = [&b"\x1b_cca;"[..], &[b'x'; APP_MAX + 6]].concat();
         assert_eq!(fill_after(&[&long]), (long.clone(), false));
         // 粘贴的内容里的：原样过去
         let pasted = b"\x1b[200~\x1b_cca;fill=1\x1b\\\x1b[201~";
         assert_eq!(fill_after(&[pasted]), (pasted.to_vec(), false));
         // 按了前缀以后 App 说了一句：前缀照样等着下一个键
         assert_eq!(run(&[b"\x1c\x1b_cca;fill=1\x1b\\", b"d"]), (b"".to_vec(), true));
+    }
+
+    #[test]
+    fn images_from_the_app() {
+        let mut k = Keys::default();
+        let mut out = Vec::new();
+        let path = "/var/folders/ab/T/cca-paste/3F2A-11.png";
+        k.feed(format!("a\x1b_cca;image={path}\x1b\\b").as_bytes(), &mut out);
+        assert_eq!((out.as_slice(), k.images.as_slice()), (&b"ab"[..], &[path.to_string()][..]), "整条拿掉，路径交给接入端");
+        // 分几次到、路径长：等到齐
+        let mut k = Keys::default();
+        let long = format!("/{}/cca-paste/x.png", "d".repeat(300));
+        let said = format!("\x1b_cca;image={long}\x1b\\");
+        let (a, b) = said.as_bytes().split_at(200);
+        let mut out = Vec::new();
+        k.feed(a, &mut out);
+        k.feed(b, &mut out);
+        assert_eq!((out.len(), k.images.len()), (0, 1));
+    }
+
+    /// 接着别的机器上的会话（grab）：Ctrl+V 停下来等接入端看剪贴板，后面的按键留着；这台机器上的照常送
+    #[test]
+    fn ctrl_v_waits_for_the_clipboard() {
+        let mut k = Keys { grab: true, ..Keys::default() };
+        let mut out = Vec::new();
+        k.feed(b"ab\x16cd", &mut out);
+        assert_eq!((out.as_slice(), k.ctrl_v.as_deref()), (&b"ab"[..], Some(&b"\x16"[..])));
+        k.ctrl_v = None;
+        k.feed(b"", &mut out);
+        assert_eq!(out, b"abcd", "剩下的接着认");
+        for (keys, what) in
+            [(&b"\x1b[118;5u"[..], "kitty"), (b"\x1b[27;5;118~", "modifyOtherKeys"), (b"\x1b[118;69u", "大写锁定开着")]
+        {
+            let mut k = Keys { grab: true, ..Keys::default() };
+            let mut out = Vec::new();
+            k.feed(keys, &mut out);
+            assert_eq!((out.len(), k.ctrl_v.as_deref()), (0, Some(keys)), "{what}");
+        }
+        // 松开的、带 Shift 的、按了前缀以后的、粘贴里的：不是
+        for keys in [&b"\x1b[118;5:3u"[..], b"\x1b[118;6u", b"\x1c\x16", b"\x1b[200~\x16\x1b[201~"] {
+            let mut k = Keys { grab: true, ..Keys::default() };
+            let mut out = Vec::new();
+            k.feed(keys, &mut out);
+            assert!(k.ctrl_v.is_none(), "{keys:?}");
+        }
+        // 这台机器上的会话：照常送
+        assert_eq!(run(&[b"a\x16b"]), (b"a\x16b".to_vec(), false));
+    }
+
+    /// 接着别的机器上的会话：括号粘贴进来的是这台机器上一张图片的路径（拖进终端的）时交给接入端，不送；别的照原样送
+    #[test]
+    fn dropped_image_files() {
+        let dir = crate::py::path::join(&crate::py::fs::gettempdir(), &format!("ccak-{}", crate::py::rand::token_hex(4)));
+        std::fs::create_dir(&dir).unwrap();
+        let img = format!("{dir}/Screen Shot (1).PNG");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n....").unwrap();
+        let escaped = img.replace(' ', "\\ ").replace('(', "\\(").replace(')', "\\)");
+        for pasted in [format!("{escaped} "), format!("'{img}'"), format!("\"{img}\"\n")] {
+            let mut k = Keys { grab: true, ..Keys::default() };
+            let mut out = Vec::new();
+            k.feed(format!("x\x1b[200~{pasted}\x1b[201~y").as_bytes(), &mut out);
+            assert_eq!((out.as_slice(), k.dropped.as_slice()), (&b"xy"[..], &[img.clone()][..]), "{pasted:?}");
+        }
+        // 分几次到也认
+        let mut k = Keys { grab: true, ..Keys::default() };
+        let mut out = Vec::new();
+        let all = format!("\x1b[200~{escaped}\x1b[201~");
+        for part in all.as_bytes().chunks(5) {
+            k.feed(part, &mut out);
+        }
+        assert_eq!((out.len(), k.dropped.len()), (0, 1));
+        // 不是图片、不在、不止一个、相对路径、太长的：原样送
+        let txt = format!("{dir}/a.txt");
+        std::fs::write(&txt, b"hi").unwrap();
+        let long = "x".repeat(PASTE_HOLD + 10);
+        for pasted in [txt.clone(), format!("{dir}/nope.png"), format!("{escaped} {escaped}"), "a.png".into(), long, "hello".into()]
+        {
+            let mut k = Keys { grab: true, ..Keys::default() };
+            let mut out = Vec::new();
+            let raw = format!("\x1b[200~{pasted}\x1b[201~");
+            k.feed(raw.as_bytes(), &mut out);
+            assert_eq!((out, k.dropped.len()), (raw.into_bytes(), 0));
+        }
+        // 这台机器上的会话（不 grab）：图片的路径也原样送（里面的程序自己读得到）
+        let raw = format!("\x1b[200~{escaped}\x1b[201~");
+        assert_eq!(run(&[raw.as_bytes()]), (raw.clone().into_bytes(), false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

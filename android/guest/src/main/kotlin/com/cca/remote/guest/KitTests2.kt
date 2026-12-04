@@ -2,6 +2,8 @@
 // KitTests.kt 的 kitTests 照 Swift 里的先后调这几个（v 是 kit::spec 出的输入）
 package com.cca.remote.guest
 
+import com.cca.remote.kit.AccountCost
+import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
@@ -9,6 +11,7 @@ import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionModel
 import com.cca.remote.kit.KeyEncoder
@@ -315,6 +318,40 @@ internal fun statusChecks(v: Map<String, Any?>) {
             orphan?.devices?.isEmpty() == true,
         "这台电脑的编号、它自己认不出账号的用量：${s?.cost}",
     )
+    // 不在账号表里的账号（removed_doc，3.9.8 起）：没有工具、没有按周按天的不要；aid 不像的当没有，没有 n 的算一个。3.9.11 起的 others：
+    // 只有别的设备用过的那个没有 cost；编号不像的、没有按周按天的、编号重复的不要，名字清理过；没有 aid 的不认 others；cost、others 都没有的不要
+    val rm = s?.cost?.removed ?: emptyList()
+    check(
+        rm.map { it.tool } == listOf("claude", "claude", "codex") && rm.map { it.accounts } == listOf(1L, 2L, 1L) &&
+            rm.map { it.aid } == listOf("c9".repeat(16), "d8".repeat(16), "") &&
+            rm.firstOrNull()?.cost?.weeks?.map { it.cents } == listOf(0L, 0L, 0L, 312L) &&
+            rm.firstOrNull()?.cost?.hitBaseWeeks == CostHitBase(10, 20) && rm.map { it.cost == null } == listOf(false, true, false) &&
+            rm.firstOrNull()?.others == emptyList<HostRemovedShare>() && rm.lastOrNull()?.others == emptyList<HostRemovedShare>(),
+        "不在列表里的账号：${rm}",
+    )
+    val shares = rm.drop(1).firstOrNull()?.others ?: emptyList()
+    check(
+        shares.map { it.key } == listOf("0123456789abcdef", "2123456789abcdef") && shares.map { it.name } == listOf("old-air", "lab") &&
+            shares.map { it.stale } == listOf(true, false) && shares.firstOrNull()?.cost?.weeks?.map { it.cents } == listOf(0L, 0L, 0L, 312L) &&
+            shares.all { it.cost.devices.isEmpty() },
+        "不在列表里的账号在别的设备上的：${shares}",
+    )
+    // 一台电脑上的几份加在一起（「不在列表里的账号」那一行）：各项从后往前一一对应相加，合计、平均相加（算不出来的还是 nil），缓存命中率照
+    // 读缓存的、输入的 token 先加起来再算；只有一份就是它，没有是 nil
+    val ra = rm.firstOrNull()?.cost
+    val rb = rm.lastOrNull()?.cost
+    if (ra != null && rb != null) {
+        val c = AccountCost.combined(listOf(ra, rb))
+        check(
+            c?.weeks?.map { it.cents } == listOf(0L, 0L, 0L, 624L) && c?.days?.map { it.cents } == listOf(0L, 24L, 600L) && c?.weeksTotal == 624L &&
+                c?.averageDay == 12L && c?.averageWeek == null && c?.hitBaseWeeks == CostHitBase(20, 40) && c?.cacheHitWeeks == 0.5 &&
+                c?.weeks?.lastOrNull()?.endEpoch == ra.weeks.lastOrNull()?.endEpoch && c?.devices?.isEmpty() == true &&
+                AccountCost.combined(listOf(ra)) == ra && AccountCost.combined(emptyList()) == null,
+            "几份加在一起：${c}",
+        )
+    } else {
+        check(false, "不在列表里的账号：没读出来")
+    }
     // 这台电脑的会话用量（sessions_doc）：坏的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，负的金额是 0，
     // token 不是四个数的不要，没有记号、认不出的记号是 0；模型只看前 3 项、不像样的不要（"bad"、["x", 1]），名字清理过；补上的、没算钱的
     // 不是数、负的是 0。太长时最先去掉（"sessions": false：手机说一声，不说成没有会话）
@@ -363,8 +400,39 @@ internal fun statusChecks(v: Map<String, Any?>) {
     val nosess = statusOpen(statusKeys(p), pid, st["nosess"], 0.0, now)
     check(
         nosess != null && nosess.cost?.sessions == emptyList<HostSession>() && nosess.cost?.sessionsLeftOut == true &&
-            nosess.cost?.pricesDate == "2026-11-01",
+            nosess.cost?.pricesDate == "2026-11-01" && nosess.cost?.sessionsByUSD == null && nosess.cost?.sessionsByUSDLeftOut == false,
         "太长时不带会话用量：${nosess?.cost?.sessionsLeftOut}",
+    )
+    // 按金额挑的那一份（sessions_by_usd）：同样的一项、同样的规矩，编号是在这一份里第几个；以前的宿主没给是 null；太长时比最后使用的那一份先去掉
+    // （"sessions_by_usd": false）
+    val wantByUSD = listOf(
+        HostSession(
+            tool = "claude", account = "b".repeat(16), dir = "~/old", firstEpoch = now - 9 * 86400 - 600, lastEpoch = now - 9 * 86400, cents = 4200,
+            requests = 300, tokens = CostTokens(input = 1, output = 2, cacheRead = 3, cacheWrite = 4), index = 0,
+        ),
+        HostSession(
+            tool = "claude", account = "a".repeat(16), dir = "~/work/app", firstEpoch = now - 7200, lastEpoch = now - 60, cents = 1243, requests = 186,
+            tokens = CostTokens(input = 41230, output = 98211, cacheRead = 8233190, cacheWrite = 412003), mark = 1, gapCents = 41, unpricedRequests = 2,
+            models = listOf(HostSessionModel(name = "claude-sonnet-5-6", cents = 900, requests = 20, pricedAs = "claude-sonnet-5-5")), index = 1,
+        ),
+        HostSession(
+            tool = "codex", account = null, dir = null, firstEpoch = now - 90000, lastEpoch = now - 86400, cents = 185, requests = 40,
+            tokens = CostTokens(input = 30000, output = 12000, cacheRead = 50000, cacheWrite = 0), index = 3,
+        ),
+    )
+    check(s?.cost?.sessionsByUSD == wantByUSD && s?.cost?.sessionsByUSDLeftOut == false, "按金额的会话：${s?.cost?.sessionsByUSD}")
+    val nousd = statusOpen(statusKeys(p), pid, st["nousd"], 0.0, now)
+    check(
+        nousd != null && nousd.cost?.sessions == wantSessions && nousd.cost?.sessionsByUSD == null && nousd.cost?.sessionsByUSDLeftOut == true,
+        "太长时先不带按金额的那一份：${nousd?.cost?.sessionsByUSDLeftOut}",
+    )
+    val oldHost = HostCost.fromJson(mapOf("prices_date" to "2026-11-01", "sessions" to manyRows))
+    val usdMany =
+        HostCost.fromJson(mapOf("prices_date" to "2026-11-01", "sessions" to emptyList<Any?>(), "sessions_by_usd" to manyRows))?.sessionsByUSD
+    check(
+        oldHost?.sessionsByUSD == null && oldHost?.sessionsByUSDLeftOut == false &&
+            usdMany?.count { it.tool == "agy" } == HostCost.recentMax && usdMany?.lastOrNull()?.index == 25L,
+        "以前的宿主没给按金额的：nil；按金额的也是每种工具最多 ${HostCost.recentMax} 个",
     )
     // 以前的 cca 放的没压过的照样认；解出来超过 4 MiB 的不要
     val plain = statusOpen(statusKeys(p), pid, st["plain"], 0.0, now)
@@ -432,6 +500,22 @@ internal fun exitTzChecks(macc: String) {
         row(true)?.exitTz == true && row(false)?.exitTz == false && row(null, has = false)?.exitTz == null && row(1L)?.exitTz == null &&
             row("on")?.exitTz == null && row(null)?.exitTz == null,
         "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）",
+    )
+}
+
+/** 账号的状态里的 dropped（Team 不再给、还没定收起来还是留着；status.rs 的 doc_for：只给能远程管理的手机） */
+internal fun droppedChecks(macc: String) {
+    fun row(d: Any?): AccountStatus? {
+        val j = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a")
+        if (d != null) j["dropped"] = d
+        return AccountStatus.fromJson(j)
+    }
+    check(
+        row(mapOf("id" to "1234567890abcdef", "name" to " 书房\u0007组 "))?.dropped == AccountDropped("1234567890abcdef", "书房组") &&
+            row(mapOf("id" to "1234567890abcdef"))?.dropped == AccountDropped("1234567890abcdef") &&
+            row(mapOf("id" to "1234567890ABCDEF"))?.dropped == null && row(mapOf("name" to "x"))?.dropped == null && row(true)?.dropped == null &&
+            row(null)?.dropped == null,
+        "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil）；没有、样子不对的是 nil",
     )
 }
 
@@ -505,6 +589,19 @@ internal fun keyChecks() {
             KeyEncoder.hardware(TermKey.Base.Char(','.code), none, true, KeyMode.legacy) == null,
         "实体键盘：⌘. 是 Esc",
     )
+    // Ctrl+C（按键送不到程序时 App 照它关掉终端）：编出来的几种写法都认，和 cca remote attach 的 keys.rs 一样
+    val ctrlC = TermKey.ctrl('c'.code)
+    val ctrlCs = listOf(
+        KeyEncoder.bytes(ctrlC, KeyMode.legacy), KeyEncoder.bytes(TermKey.ctrl('C'.code), KeyMode.legacy), KeyEncoder.bytes(ctrlC, kitty),
+        KeyEncoder.bytes(ctrlC, codex), KeyEncoder.bytes(ctrlC, everyText), utf8("${e}[99;5:1u"), utf8("${e}[99;69u"), utf8("${e}[27;5;99~"),
+    )
+    check(ctrlCs.all { KeyEncoder.isCtrlC(it) }, "Ctrl+C：传统的、kitty 的几种、modifyOtherKeys 的都认 " + ctrlCs.map { String(it, Charsets.UTF_8) })
+    val notCtrlCs = listOf(
+        utf8("c"), utf8("${e}[99;5:3u"), utf8("${e}[99;6u"), utf8("${e}[99;3u"), utf8("${e}[100;5u"), utf8("${e}[99u"), byteArrayOf(3, 3),
+        KeyEncoder.bytes(TermKey.ctrl('d'.code), KeyMode.legacy),
+        KeyEncoder.bytes(TermKey(TermKey.Base.Char('c'.code), TermKey.Mods.ctrl + TermKey.Mods.shift), KeyMode.legacy), utf8("${e}[27;5;100~"),
+    )
+    check(notCtrlCs.none { KeyEncoder.isCtrlC(it) }, "Ctrl+C：松开的、Ctrl+Shift+C、Alt+C、别的键、两下连在一起的都不算")
     check(
         TermKey.shiftTab.label == "Shift+Tab" && TermKey.newline.label == "Ctrl+J" && TermKey.alt('p'.code).label == "Alt+P" && shiftUp.label == "Shift+↑" &&
             TermKey.esc.label == "Esc" && q.label == "?",

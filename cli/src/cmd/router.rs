@@ -532,17 +532,23 @@ pub fn nodes_rename(c: &Dict, ren: &[(String, String)], alias: bool) -> R<Vec<(S
     Ok(hit)
 }
 
-/// 记下各可选节点现在的摘要；暂时找不到的保留以前记的（它回来了、或者改了名都还认得出）
+/// 节点 n 现在的摘要：自定义节点（own）照它自己的定义（路由器上同名的可能是别的节点：写不进去，账号的端口宁可断开），别的照
+/// 节点列表 have=[(名字, 摘要)] 里叫这个名字的（是字典：同名的后一个盖掉前一个）。都没有是 None
+pub fn node_fp_now(n: &str, have: &[(String, String)], own: &[Dict]) -> Option<V> {
+    own.iter()
+        .find(|p| p.str("name").is_some_and(|m| &*m == n))
+        .map(|p| V::from(fill_fp(p)))
+        .or_else(|| have.iter().rev().find(|(m, f)| m == n && !f.is_empty()).map(|(_, f)| V::from(f)))
+}
+
+/// 记下各可选节点现在的摘要（node_fp_now）；暂时找不到的保留以前记的（它回来了、或者改了名都还认得出）。have 是路由器上的
+/// 节点列表（同步路由器时），没有路由器的机器上是内置代理的节点定义（对账时，corenet 的 nodes_track）
 pub fn nodes_record(c: &Dict, have: &[(String, String)]) {
-    // fp 是字典：同名的后一个盖掉前一个
-    let fp = |n: &str| have.iter().rev().find(|(m, f)| m == n && !f.is_empty()).map(|(_, f)| V::from(f));
     let old = node_ids(c);
     let ids = Dict::new();
-    // 自定义节点记它自己的摘要（路由器上同名的可能是别的节点：写不进去，账号的端口宁可断开）
     let own = super::corenet::core_custom();
-    let own_fp = |n: &str| own.iter().find(|p| p.str("name").is_some_and(|m| &*m == n)).map(|p| V::from(fill_fp(p)));
     for n in c.at("nodes").as_list().map(|l| l.strs()).unwrap_or_default() {
-        if let Some(f) = own_fp(&n).or_else(|| fp(&n)).or_else(|| old.get(&n).filter(|v| v.truthy())) {
+        if let Some(f) = node_fp_now(&n, have, &own).or_else(|| old.get(&n).filter(|v| v.truthy())) {
             ids.set(n, f);
         }
     }

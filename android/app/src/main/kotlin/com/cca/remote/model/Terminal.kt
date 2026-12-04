@@ -1,6 +1,7 @@
 package com.cca.remote.model
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
@@ -44,6 +45,12 @@ interface TerminalLink {
 
     /** 结束会话（只给 SessionInfo.canEnd 的会话用）。回：送出去了没有；结束了照会话自己退出那样来 onExit、Closed("ended") */
     fun end(): Boolean
+
+    /** 宿主说贴来的图片贴没贴上（PASTED） */
+    var onPasted: (ImagePaste) -> Unit
+
+    /** 贴一张图片（PNG、JPEG、GIF、WebP 的原样字节）：送出去了是 null（结果经 onPasted 来），没送出去的回原因 */
+    fun pasteImage(data: ByteArray): ImagePaste?
 }
 
 /** kit 的 Attachment 当 TerminalLink 用（Swift 里是 extension Attachment: TerminalLink） */
@@ -91,6 +98,14 @@ class AttachmentLink(private val a: Attachment) : TerminalLink {
     override fun detach() = a.detach()
 
     override fun end(): Boolean = a.end()
+
+    override var onPasted: (ImagePaste) -> Unit
+        get() = a.onPasted
+        set(v) {
+            a.onPasted = v
+        }
+
+    override fun pasteImage(data: ByteArray): ImagePaste? = a.pasteImage(data)
 }
 
 /** 终端那一页看的：接着的会话（列表里新查到的说明换上）、连接的状态、退出码、终端的标题 */
@@ -197,6 +212,35 @@ class TerminalSession(
     /** 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说） */
     val canEnd: Boolean get() = !readOnly && session.info.canEnd
 
+    /**
+     * 按键送得到会话里的程序：能操作、接着。送不到的时候（只看的、正在接、断了在重新连接、结束了）按 Ctrl+C 是关掉这个终端
+     * （onCtrlC，和 Mac App、iPhone、cca remote attach 一样：docs/dev/remote.md「Ctrl+C 退出」）；送得到的照常送给程序
+     */
+    val keysReach: Boolean get() = !readOnly && isOpen
+
+    /** 按键送不到程序时按了 Ctrl+C：关掉这个终端（AppModel 设：closeTerminal） */
+    var onCtrlC: (() -> Unit)? = null
+
+    /** 能贴图片：能操作、宿主说收图片（里面的程序认图片：SessionInfo.canImage）、接着 */
+    val canPasteImage: Boolean get() = !readOnly && session.info.canImage && isOpen
+
+    /** 贴图片的结果（AppModel.pasted）：这一头没送出去的原因、宿主回的贴没贴上 */
+    var onPasted: ((ImagePaste) -> Unit)? = null
+
+    /**
+     * 贴一张图片（剪贴板里的、拖进来的：TermView 给，PNG、JPEG、GIF、WebP 的原样字节）：经会话的通道送给宿主，宿主存下来、把路径
+     * 当成粘贴敲给里面的程序。没送出去的（不收图片、断着、太大、不是图片）马上说原因
+     */
+    fun pasteImage(data: ByteArray) {
+        val l = link
+        val refused = when {
+            readOnly || !session.info.canImage -> ImagePaste.Tool
+            l != null && isOpen -> l.pasteImage(data)
+            else -> ImagePaste.Offline
+        }
+        refused?.let { onPasted?.invoke(it) }
+    }
+
     /** 列表里新查到的这个会话的说明（同一个会话）：换上 */
     fun adopt(s: RemoteSession) {
         if (s.sid != session.sid || s == session) return
@@ -233,6 +277,7 @@ class TerminalSession(
         l.onState = { s -> if (link === l) changed(s) }
         l.onExit = { c -> if (link === l) mutable.update { it.copy(exitCode = c) } }
         l.onNote = { n -> if (link === l) noted(n) }
+        l.onPasted = { r -> if (link === l) onPasted?.invoke(r) }
         link = l
         if (filling) l.fill(true)
         l.start()

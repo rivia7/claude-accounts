@@ -2,6 +2,7 @@ import CcaRemoteKit
 import SwiftTerm
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // 这个文件是 App 里唯一 import SwiftTerm 的地方（它有自己的 Color、Terminal 等名字，别的文件不用知道）。
 // SwiftTerm 的来历和怎么编见 ios/Vendor/SwiftTerm-iOS/README.md（大部分源码和 Mac App 共用 macos/Vendor/SwiftTerm）。
@@ -20,6 +21,8 @@ final class TerminalSurface {
     let view: SizedTerminalView
     private weak var session: TerminalSession?
     private let bridge = TerminalBridge()
+    /// 拖进终端的图片（ImageDrop）
+    private let drop = ImageDrop()
     private var reported: (cols: Int, rows: Int)?
     private var sizing: DispatchWorkItem?
     /// 软键盘上面那一排（只看的没有：不弹键盘）
@@ -79,6 +82,18 @@ final class TerminalSurface {
             keyBar = bar
         }
         view.onKey = { [weak self] k in self?.sendKey(k) }
+        // 贴图片（docs/dev/remote.md「贴图片」，和 Mac App 一样）：剪贴板里只有图片时「粘贴」、⌘V 贴的是图片；拖进来的一张图片也贴。
+        // 经会话的通道送给宿主，宿主存下来、把路径敲给里面的程序。会话收图片（SessionInfo.canImage）、能操作、接着时才贴
+        view.pasteImage = { [weak self] in
+            guard let s = self?.session, s.canPasteImage, let data = Self.clipboardImage() else { return false }
+            s.pasteImage(Bytes(data))
+            return true
+        }
+        if !s.readOnly {
+            drop.accepts = { [weak self] in self?.session?.canPasteImage == true }
+            drop.onImage = { [weak self] data in self?.session?.pasteImage(Bytes(data)) }
+            view.addInteraction(UIDropInteraction(delegate: drop))
+        }
         box.onLayout = { [weak self] in self?.measure() }
         s.sink = { [weak view] b in view?.feed(byteArray: b[...]) }
         s.sizeSink = { [weak box] c, r in box?.hostSized(cols: c, rows: r) }
@@ -119,8 +134,14 @@ final class TerminalSurface {
 
     // MARK: SwiftTerm 的回调（经 TerminalBridge）
 
+    /// 打的字（软键盘、那一排粘的 Ctrl 加一个字、接着键盘时的实体键盘）送给会话；按键送不到程序时的 Ctrl+C 是关掉这个终端
     fileprivate func typed(_ data: ArraySlice<UInt8>) {
-        session?.send(Array(data))
+        guard let s = session else { return }
+        if !s.keysReach, KeyEncoder.isCtrlC(Array(data)) {
+            s.onCtrlC?()
+            return
+        }
+        s.send(Array(data))
     }
 
     /// 按了一个键（软键盘上面那一排、「快捷键」菜单、实体键盘上 App 换掉的那两个）：照会话里的程序现在要的写法编（kitty 键盘协议
@@ -165,6 +186,17 @@ final class TerminalSurface {
         view.keyMode.kitty != 0
     }
     #endif
+
+    /// 剪贴板里的图片（只在用户点了「粘贴」、按了 ⌘V 时读）：剪贴板里有字的不算（照旧贴字）；PNG、JPEG、GIF、WebP 原样取，别的格式
+    /// （HEIC 这类）转成 PNG。和 Mac App 的 TerminalSurface.clipboardImage 一样
+    static func clipboardImage() -> Data? {
+        let pb = UIPasteboard.general
+        guard pb.hasImages, !pb.hasStrings else { return nil }
+        for type in [UTType.png, .jpeg, .gif, .webP] {
+            if let d = pb.data(forPasteboardType: type.identifier), ImagePaste.format(Bytes(d)) != nil { return d }
+        }
+        return pb.image?.pngData()
+    }
 
     /// 会话里的程序要往剪贴板放东西（OSC 52）：只在 App 在前台、键盘焦点在这块终端上时放（不然那台机器上的任何输出都能在背后
     /// 把这台手机的剪贴板换掉）。读剪贴板不给
@@ -304,6 +336,13 @@ final class TerminalBox: UIScrollView, UIScrollViewDelegate {
 /// 就滚不动了：不要它（`mouseModeChanged` 不调 super）
 final class SizedTerminalView: TerminalView {
     var readOnly = false
+    /// 「粘贴」（长按的菜单）、⌘V：剪贴板里只有图片、会话收图片时交给它（TerminalSurface：贴图片），回 true 是贴了图片；不然照旧贴字
+    var pasteImage: (() -> Bool)?
+
+    override func paste(_ sender: Any?) {
+        if pasteImage?() == true { return }
+        super.paste(sender)
+    }
 
     enum ScrollTarget { case native, wheel, arrows }
 
@@ -600,5 +639,35 @@ extension TerminalSession {
     /// 发一个键（终端菜单里的「快捷键」）：和键盘上面那一排的键一样编（TerminalSurface.sendKey）
     func sendKey(_ k: TermKey) {
         (surface as? TerminalSurface)?.sendKey(k)
+    }
+}
+
+/// 拖进终端的一张图片（从「照片」「文件」、别的 App 里拖来的；iPad 上常用）：会话收图片、能操作、接着时才接住（accepts），
+/// PNG、JPEG、GIF、WebP 原样取，别的格式（HEIC 这类）转成 PNG，交给 onImage（贴图片）。和 Mac App 把图片文件拖进终端一样
+@MainActor
+final class ImageDrop: NSObject, UIDropInteractionDelegate {
+    var accepts: () -> Bool = { false }
+    var onImage: (Data) -> Void = { _ in }
+    private static let raw: [UTType] = [.png, .jpeg, .gif, .webP]
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        session.items.count == 1 && session.hasItemsConforming(toTypeIdentifiers: [UTType.image.identifier]) && accepts()
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        UIDropProposal(operation: accepts() ? .copy : .cancel)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        guard let item = session.items.first?.itemProvider else { return }
+        let deliver: (Data?) -> Void = { [weak self] data in
+            guard let data else { return }
+            DispatchQueue.main.async { self?.onImage(data) }
+        }
+        if let type = Self.raw.first(where: { item.hasItemConformingToTypeIdentifier($0.identifier) }) {
+            item.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in deliver(data) }
+        } else if item.canLoadObject(ofClass: UIImage.self) {
+            item.loadObject(ofClass: UIImage.self) { obj, _ in deliver((obj as? UIImage)?.pngData()) }
+        }
     }
 }

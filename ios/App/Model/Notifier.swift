@@ -55,7 +55,7 @@ enum Notifier {
 
     static func post(_ n: Note, from t: TerminalSession) {
         let machine = Texts.nonEmpty(t.session.info.machine) ?? t.peer.name
-        let what = Texts.nonEmpty(Texts.plainLine(n.subtitle, max: NoteCard.titleMax)) ?? Texts.sessionTitle(t.session)
+        let what = Texts.nonEmpty(Texts.plainLine(n.subtitle, max: NoteCard.titleMax)) ?? Texts.sessionName(t.session)
         guard let card = NoteCard(title: n.title, body: n.body, machine: machine, what: what), allow(t.id), firstTime(n.id) else { return }
         let c = Card(id: n.id, title: card.title, subtitle: card.subtitle, body: card.body, peer: t.peer.pid, sid: t.session.sid,
                      sound: card.sound.file, readOnly: t.readOnly)

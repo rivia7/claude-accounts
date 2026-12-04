@@ -52,7 +52,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 297;
+pub const KIT_CHECKS: u32 = 317;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -115,9 +115,11 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     let cwd = format!("~/srv/{}", "x".repeat(300));
     // 会话的内容简介：换行、几个空白并成一个空格，看不见的字符去掉，最多 80 个字
     let topic = format!("修\n  登录\u{202e}{}", "长".repeat(100));
+    // 别名：一样清理，最多 40 个字；只让看的说明里写了能改名、贴图片也不算
+    let alias = format!("部署\t  脚本\u{202e}{}", "名".repeat(60));
     let doc = obj! {
         "v" => 1, "machine" => "box\u{202e}\u{1b}", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd, "since" => 1763800000.5,
-        "access" => "view", "topic" => &topic
+        "access" => "view", "topic" => &topic, "alias" => &alias, "rename" => true, "image" => true
     };
     v.insert(
         "dir",
@@ -130,9 +132,13 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "ends_view" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "view", "end" => true }),
             "ends_odd" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "end" => "yes" }),
             "ends_one" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "end" => 1 }),
+            // 能操作的配对：改得了名、贴得了图片；不是 true 的（字、数）不算
+            "tools" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "control", "rename" => true, "image" => true }),
+            "tools_odd" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "rename" => "yes", "image" => 1 }),
             "want" => obj! {
                 "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd[..200], "since" => 1763800000.5, "view" => true,
-                "topic" => format!("修 登录{}", "长".repeat(76))
+                "topic" => format!("修 登录{}", "长".repeat(76)),
+                "alias" => format!("部署 脚本{}", "名".repeat(35))
             }
         },
     );
@@ -386,6 +392,11 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         row('3', "ivy", "claude", "logged_in", patched(usage(win(95.0, now + 60.0), Value::Null), &[("stale", Value::from(true))]));
     let bad = patched(row('9', "bad", "claude", "logged_in", Value::Null), &[("id", Value::from("XYZ"))]);
     // 那台电脑的折合金额那几样（cost_meta，账号太多时带 brief）、这个配对所在的 Team（team_of）
+    let rcost = obj! {
+        "since" => week_end - 432.0 * 3600.0, "weeks" => list![0, 0, 0, 312], "week_end" => week_end, "week_hours" => list![168, 168, 168, 168],
+        "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
+        "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "hit_tokens" => list![list![10, 20], list![5, 10]]
+    };
     let sdoc = obj! {
         "v" => 1, "machine" => "box\u{202e}", "more" => 3, "at" => now - 30.0,
         "accounts" => list![alice, bob, carol, dave, gem, bad, fay, gus, hal, ivy],
@@ -397,6 +408,27 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "days" => list![0, 12, 300], "day_end" => day_end, "day_date" => "2026-11-01", "sum" => list![312, 312],
                 "average" => list![Value::Null, 6], "average_n" => list![0, 2], "cache_hit" => list![0.5, 0.5], "name" => "studio-mac\u{202e}"
             },
+            // 3.9.8 起：不在账号表里的账号（removed_doc：{tool, n: 几个账号, aid, cost}）。没有工具、没有按周按天的不要；aid 不像的当没有，
+            // 没有 n 的算一个。3.9.11 起以前经 Team 同步过的另带别的设备的 others（{k, name, stale, cost}）：只有别的设备用过的没有 cost；
+            // 编号不像的、没有按周按天的、编号重复的不要，没有 aid 的不认 others；cost、others 都没有的不要
+            "removed" => list![
+                obj! { "tool" => "claude", "n" => 1, "aid" => "c9".repeat(16), "cost" => rcost.clone() },
+                obj! {
+                    "tool" => "claude", "n" => 2, "aid" => "d8".repeat(16),
+                    "others" => list![
+                        obj! { "k" => "0123456789abcdef", "name" => "old-air\u{202e}", "stale" => true, "cost" => rcost.clone() },
+                        obj! { "k" => "0123456789abcdef", "name" => "again", "cost" => rcost.clone() },
+                        obj! { "k" => "BAD", "name" => "bad-key", "cost" => rcost.clone() },
+                        obj! { "k" => "1123456789abcdef", "name" => "no-cost" },
+                        obj! { "k" => "2123456789abcdef", "name" => "lab", "cost" => rcost.clone() }
+                    ]
+                },
+                obj! { "tool" => "agy", "aid" => "e7".repeat(16), "others" => list![obj! { "k" => "BAD", "cost" => rcost.clone() }] },
+                obj! { "tool" => "codex", "aid" => "XYZ", "cost" => rcost.clone(), "others" => list![obj! { "k" => "0123456789abcdef", "cost" => rcost.clone() }] },
+                obj! { "n" => 2, "cost" => rcost.clone() },
+                obj! { "tool" => "agy", "n" => 3 },
+                "bad"
+            ],
             // 3.8.12 起：这台电脑的会话用量（sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分,
             // 没算钱的请求数, 模型]）。不是数组、没有工具、没有最后的时间的不要；账号编号不像的当作认不出，目录清理过，开始晚于最后的当作同一刻，
             // 负的金额是 0，token 不是四个数的不要，没有记号、认不出的记号是 0；模型（[名字, 美分, 请求数, 没算钱的, 按谁的价格]）只看前 3 项，
@@ -413,6 +445,17 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 list!["claude", "a".repeat(16), "~/x", now - 5.0, Value::Null, 1, 1, list![0, 0, 0, 0]],
                 list!["agy", "XYZ", "", now - 50.0, now - 100.0, -5, 2, list![1, 2], 2],
                 list!["claude", Value::Null, "~/y", now - 300.0, now - 200.0, 7, 1, list![0, 0, 0, 0], 9, -3, "x", "not-a-list"]
+            ],
+            // 按金额挑的那一份（sessions_by_usd，2026-12 起：同样的一项，金额多的在前、宿主排好的；「会话用量」的「按金额」）：坏的照样不要，
+            // 编号是在这一份里第几个
+            "sessions_by_usd" => list![
+                list!["claude", "b".repeat(16), "~/old", now - 9.0 * 86400.0 - 600.0, now - 9.0 * 86400.0, 4200, 300, list![1, 2, 3, 4]],
+                list![
+                    "claude", "a".repeat(16), "~/work/app\u{202e}", now - 7200.0, now - 60.0, 1243, 186, list![41230, 98211, 8233190, 412003], 1,
+                    41, 2, list![list!["claude-sonnet-5-6\u{202e}", 900, 20, 0, "claude-sonnet-5-5"]]
+                ],
+                "bad",
+                list!["codex", Value::Null, Value::Null, now - 90000.0, now - 86400.0, 185, 40, list![30000, 12000, 50000, 0]]
             ]
         },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
@@ -442,8 +485,12 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     };
     // 放不下时：不带折合金额、每周用量（"cost": false、"weeks": false），旧版的宿主不给 Team
     let lean = patched(sdoc.clone(), &[("cost", Value::from(false)), ("weeks", Value::from(false)), ("team", Value::Null)]);
-    // 再长一点时最先去掉的：会话用量（"sessions": false）
-    let nosess = patched(sdoc.clone(), &[("cost", patched(sdoc["cost"].clone(), &[("sessions", Value::from(false))]))]);
+    // 再长一点时最先去掉的：按金额挑的会话（"sessions_by_usd": false），再是会话用量（"sessions": false，这时不写 sessions_by_usd）
+    let nousd = patched(sdoc.clone(), &[("cost", patched(sdoc["cost"].clone(), &[("sessions_by_usd", Value::from(false))]))]);
+    let nosess = patched(
+        sdoc.clone(),
+        &[("cost", patched(sdoc["cost"].clone(), &[("sessions", Value::from(false)), ("sessions_by_usd", Value::Null)]))],
+    );
     let id = |c: char| c.to_string().repeat(16);
     v.insert(
         "status",
@@ -457,6 +504,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "v2" => spec::status_seal(&p, &pid, &patched(sdoc.clone(), &[("v", Value::from(2))])),
             "lean" => spec::status_seal(&p, &pid, &lean),
             "nosess" => spec::status_seal(&p, &pid, &nosess),
+            "nousd" => spec::status_seal(&p, &pid, &nousd),
             // 以前的 cca 放的没压过的 JSON（照样认）；解出来超过 4 MiB 的（不要）
             "plain" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &{
                 let mut b = sdoc.compact().into_bytes();
@@ -604,7 +652,9 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             },
             obj! {
                 "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(60), "k" => "codex", "a" => "bob", "aid" => "XYZ",
-                "d" => format!("~/{}", "y".repeat(250)), "x" => "z".repeat(400), "l" => false
+                "d" => format!("~/{}", "y".repeat(250)), "x" => "z".repeat(400), "l" => false,
+                // 另外设的模型、思考强度、快速模式（3.9.5 起）：照样清理、限长度
+                "mo" => format!("gpt\u{202e}-{}", "m".repeat(80)), "ef" => "xhigh\u{1b}", "fa" => true
             },
             tpl("XYZ12345", "0123456789abcdef", "编号不对", "claude"),
             tpl("00000000", "0123", "摘要不对", "claude"),
@@ -644,7 +694,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                     },
                     obj! {
                         "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(40), "k" => "codex", "a" => "bob", "aid" => "",
-                        "d" => format!("~/{}", "y".repeat(198)), "x" => "z".repeat(300), "l" => false
+                        "d" => format!("~/{}", "y".repeat(198)), "x" => "z".repeat(300), "l" => false,
+                        "mo" => format!("gpt-{}", "m".repeat(60)), "ef" => "xhigh", "fa" => true
                     }
                 ],
                 "accounts" => list![
@@ -1007,6 +1058,71 @@ pub fn session_ends(t: &mut Ctx, phone: &Phone) {
     assert!(r2.err.contains("closed gone"), "{}", r2.err);
 }
 
+/// 改别名、贴图片（docs/dev/remote.md「会话的别名」「贴图片」）：手机（ccaguest，和 App 同一份协议核心）列出来的会话说它改得了名、贴得了
+/// 图片；改名不用接进会话（RENAME 是头一帧），box 上的列表、手机再列一次都照它（宿主清理过）。接进去贴一张图片（比一帧大：拆成两帧）：
+/// 宿主存进 ~/.cca/remote/paste/、把路径敲给会话里的程序，回 pasted；不是图片的这一头就不送。只让看的：说明里没有，硬发了宿主那头也不理
+pub fn a_phone_renames_and_pastes(t: &mut Ctx, phone: &Phone) {
+    let (fx, a) = guest_fx(t);
+    let g = Guest::new(&fx, phone, phone.name);
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let _h = relay::session(&a, Device::KEY, "alice", &[]);
+    let r = one_session(&g);
+    assert_eq!(relay::cols(&r, &["alias", "rename", "image"]), list!["", true, true], "{r}");
+    let sid = r["sid"].str().to_string();
+    let local = || relay::parsed(&a.ok(&["remote-list", "--json", "--local"]));
+    // 改名：宿主回清理过的别名；box 上马上照它，手机等转接进程再报一次说明
+    let done = g.run(&["rename", &pid, &sid, "  修\t登录\u{7}  "]);
+    assert_eq!((done.code, done.out.as_str()), (0, "renamed 修 登录\n"), "{}", done.err);
+    assert_eq!(relay::only(&local()["sessions"])["alias"], Value::from("修 登录"));
+    wait_for("手机看到别名", secs(30), || g.rows().into_iter().any(|r| r.get("alias").is_some_and(|a| a.str() == "修 登录")));
+    // 去掉
+    assert_eq!(g.ok(&["rename", &pid, &sid, ""]), "renamed \n");
+    assert_eq!(relay::only(&local()["sessions"])["alias"], Value::Null);
+
+    // 贴图片：先敲 say 和空格，图片的路径接在后面，回车以后程序把这一行说回来
+    let png = [&b"\x89PNG\r\n\x1a\n"[..], &[5u8; 300_000][..]].concat();
+    let shot = fx.d.join("shot.png");
+    fsx::write(&shot, &png);
+    let mut p = g.attach(&pid, &sid, &["--image", &text(&shot)]);
+    p.wait_open();
+    p.type_in(b"say ");
+    wait_for("送出去了", secs(10), || has(&p.err(), "image sent"));
+    wait_for("宿主贴上了", secs(20), || has(&p.err(), "pasted pasted"));
+    p.type_in(b"\r");
+    let paste_dir = a.cca.join("remote/paste");
+    let said = wait_for("程序收到图片的路径", secs(20), || {
+        let out = String::from_utf8_lossy(&p.out()).to_string();
+        out.split('<')
+            .find_map(|s| s.split_once(".png>").map(|(path, _)| format!("{path}.png")))
+            .filter(|s| s.contains("/remote/paste/"))
+    });
+    assert!(said.starts_with(&text(&paste_dir)) && said.contains(&sid[..12]), "{said}");
+    assert_eq!(fsx::read(&said), png);
+    assert_eq!(p.finish(), 0);
+    // 不是图片的：这一头就不送
+    let note = fx.d.join("note.png");
+    fsx::write(&note, "not an image");
+    let mut p = g.attach(&pid, &sid, &["--image", &text(&note)]);
+    p.wait_open();
+    p.type_in(b" ");
+    wait_for("没送", secs(10), || has(&p.err(), "image not_sent kind"));
+    assert_eq!(p.finish(), 0);
+
+    // 只让看：说明里没有 rename、image；硬发了宿主那头也不理（改名等不到回话，贴图片宿主不回）
+    a.ok(&["remote-allow", &pid, "view"]);
+    let r = wait_for("说明里改成只看", secs(30), || {
+        g.rows().into_iter().find(|r| r.get("sid").is_some() && r["view"] == Value::Bool(true))
+    });
+    assert_eq!(relay::cols(&r, &["rename", "image"]), list![false, false], "{r}");
+    let mut p = g.attach(&pid, &sid, &["--image", &text(&shot), "--view"]);
+    p.wait_open();
+    p.type_in(b" ");
+    wait_for("只看的不送", secs(10), || has(&p.err(), "image not_sent tool"));
+    assert_eq!(p.finish(), 0);
+    assert_eq!(std::fs::read_dir(&paste_dir).map(|d| d.count()).unwrap_or(0), 1, "存下的只有贴上的那一张");
+}
+
 /// 远程启动（docs/dev/launch.md）：手机（ccaguest，和 App 同一份协议核心）列出来那台机器的启动器和模板，照模板起一个会话，
 /// 马上接进去（刚起的会话服务器可能还不知道：--fresh 接着问）。启动器起的会话里的“cca”是假客户端（CCA_SELF 指着它）
 pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
@@ -1016,7 +1132,9 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
     let work = relay::work(&a);
     let dir = work.to_str().expect("临时目录的路径是 UTF-8");
-    let added = a.ok(&["remote-template", "add", "修 bug", "claude", dir, "--", "--model", "opus"]);
+    // 另外设了思考强度、快速模式（模型写在参数里）：手机上看得到，起的会话带着它们（在模板的参数前面）
+    let added =
+        a.ok(&["remote-template", "add", "修 bug", "claude", dir, "--effort", "high", "--fast", "on", "--", "--model", "opus"]);
     let tid = added.split('\t').next().expect("编号").to_string();
     a.ok(&["remote-allow", &pid, "launch", "on"]);
     let mut cmd = relay::helper_cmd(&a, &["remote-launcher", "serve"]);
@@ -1029,8 +1147,8 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     assert_eq!(launcher["online"], Value::Bool(true), "{row}");
     let first = &launcher["t"].list()[0];
     assert_eq!(
-        relay::cols(first, &["i", "n", "k", "a", "d", "x", "l"]),
-        list![&tid, "修 bug", "claude", "alice", "~/work", "--model opus", true]
+        relay::cols(first, &["i", "n", "k", "a", "d", "x", "l", "mo", "ef", "fa"]),
+        list![&tid, "修 bug", "claude", "alice", "~/work", "--model opus", true, "", "high", true]
     );
     let accts = launcher["accounts"].list();
     assert_eq!(accts.len(), 1, "{launcher}");
@@ -1044,7 +1162,9 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     let sid = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
     let mut p = g.attach(&pid, &sid, &["--fresh", "--size", "120x40"]);
     p.wait_open();
-    wait_for("手机看到会话里的客户端", secs(20), || has(&p.out(), "'--model', 'opus', '--', '看一下 README']>"));
+    wait_for("手机看到会话里的客户端", secs(20), || {
+        has(&p.out(), "'--effort', 'high', '--fast-mode', 'on', '--model', 'opus', '--', '看一下 README']>")
+    });
     p.type_in(b"exit 0\r");
     assert_eq!(p.wait(), 0, "{}", String::from_utf8_lossy(&p.err()));
     assert!(has(&p.err(), "closed ended"), "{}", String::from_utf8_lossy(&p.err()));
@@ -1144,7 +1264,12 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     gap();
     // 状态栏里的本次金额：那台机器运行 cca cost line on，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "cost_line", "on"]);
-    assert_eq!((r.code, r.out.trim()), (0, "done 已打开：之后启动的会话显示本次金额、上下文和额度（开着的会话不变）"), "{}", r.err);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done 已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（你自己配了状态栏的不加；开着的会话不变）"),
+        "{}",
+        r.err
+    );
     assert!(said().contains("cost line on |grant= |"), "{}", said());
     gap();
     // 自动审查的等效模型：那台机器运行 cca cost review 那个模型，做完说 cca 说的那句
@@ -1216,6 +1341,42 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
+    gap();
+    // Team 不再给、那台机器本来就有、还没定收起来还是留着的账号（快照里账号的 team_dropped；这里直接写进 Codex 的 bob 的状态，哪个 Team 都没给它）：
+    // 账号的状态里带着 dropped（能远程管理的手机才有：Team 是按配对算的编号、名字），手机说收起来 / 留着，那台机器运行 cca team dropped park|keep 工具:邮箱
+    let bob_dir = crate::sandbox::ident("bob@example.com");
+    a.config_edit(|c| {
+        let rec = obj! { &bob_dir => obj! { "team" => fx.team.id.as_str(), "name" => "测试组" } };
+        match c.get_mut("codex").and_then(|x| x.as_obj_mut()) {
+            Some(cx) => {
+                cx.insert("team_dropped", rec);
+            }
+            None => {
+                c.insert("codex", obj! { "team_dropped" => rec });
+            }
+        }
+    });
+    relay::publish(&a);
+    let row = wait_for("账号的状态里有 dropped", secs(30), || {
+        g.rows().into_iter().find(|r| {
+            r["pid"].str() == pid
+                && r.get("sid").is_none()
+                && r["status"]["accounts"].list().iter().any(|x| x["dropped"].as_obj().is_some())
+        })
+    });
+    let st = &row["status"];
+    let dropped: Vec<&Value> = st["accounts"].list().iter().filter(|x| x["dropped"].as_obj().is_some()).collect();
+    assert_eq!(dropped.len(), 1, "只有 bob：{st}");
+    assert_eq!(dropped[0]["id"].str(), bob, "{st}");
+    assert_eq!((dropped[0]["dropped"]["name"].str(), dropped[0]["dropped"]["id"].str().len()), ("测试组", 16), "{st}");
+    assert!(!st.compact().contains(&fx.team.id), "不给 Team 的编号：{st}");
+    let r = g.run(&["manage", &pid, "team_park", &bob]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("team dropped park codex:bob@example.com |grant= |"), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "team_keep", &bob]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("team dropped keep codex:bob@example.com |grant= |"), "{}", said());
     gap();
     // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
     a.ok(&["remote-allow", &pid, "manage", "off"]);

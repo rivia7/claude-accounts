@@ -397,6 +397,11 @@ enum Texts {
         [s.tool.map { cliProduct($0) }, nonEmpty(s.name)].compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// 会话叫什么：起了别名（`alias`）的是别名，没起的是 `remoteTitle`，都没有的是编号的前 8 位
+    static func remoteName(_ s: RemoteSession) -> String {
+        s.alias ?? nonEmpty(remoteTitle(s)) ?? s.short
+    }
+
     /// 账号的短名字：别名；没起别名的（名字是邮箱）只要 @ 前面那一截（和 cca 给别的机器看的一样）
     static func remoteAccountName(_ s: RemoteSession) -> String? {
         guard let n = nonEmpty(s.name) else { return nil }
@@ -404,11 +409,11 @@ enum Texts {
         return n
     }
 
-    /// 开着的终端那一排里各个会话的名字（和 sessions 一一对应）：只写账号的短名字（「工作」）。几个开着的终端名字一样时，只给这几个
+    /// 开着的终端那一排里各个会话的名字（和 sessions 一一对应）：起了别名的写别名，没起的只写账号的短名字（「工作」）。几个开着的终端名字一样时，只给这几个
     /// 依次补上分得开它们的那一项：程序（「工作 · Codex」）、文件夹的最后一段、在哪台机器，还分不开的最后补上编号的前 8 位（这几个
     /// 都一样的那一项不补：补了也分不开）。程序、机器、文件夹、内容简介都在鼠标停上去的说明里（`remoteTabHelp`）
     static func remoteTabs(_ sessions: [RemoteSession]) -> [String] {
-        var names = sessions.map { remoteAccountName($0) ?? $0.short }
+        var names = sessions.map { $0.alias ?? remoteAccountName($0) ?? $0.short }
         let more: [(RemoteSession) -> String?] = [
             { $0.tool.map { cliProduct($0) } },
             { s in nonEmpty(s.cwd)?.split(separator: "/").last.map(String.init).flatMap { $0 == "~" ? nil : $0 } },
@@ -501,6 +506,7 @@ enum Texts {
         case 66: return "无法经服务器连接那台机器"
         case 68: return "连接已断开，重新连接失败（原因见终端的最后一行）"
         case 64, 69: return "接入失败（退出码 \(code)）"
+        case 70: return "已断开，会话仍在运行"   // 按键送不到程序时按了 Ctrl+C（多半已经照它关掉了这个终端）
         default: return listed ? "已断开，会话仍在运行" : (code == 0 ? "会话已结束" : "会话已结束（退出码 \(code)）")
         }
     }
@@ -529,13 +535,22 @@ enum Texts {
 
     /// 模板的第二行：「~/projects/site · --model opus」（dir 是给人看的那样；账号不在模板里：起会话时挑）
     static func remoteTemplateDetail(_ t: RemoteTemplate, dir: String) -> String {
-        [nonEmpty(dir), nonEmpty(t.argsLine)].compactMap { $0 }.joined(separator: " · ")
+        [nonEmpty(dir), nonEmpty(t.argsLine), nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast))]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// 另一台机器上的模板的第二行（PROTOCOL 9.5）：那台机器上的文件夹、参数；withAccount（那台机器上的 cca 是旧版、模板带着账号时）
-    /// 前面还有账号（这台 Mac 上的名字）
+    /// 另一台机器上的模板的第二行（PROTOCOL 9.5）：那台机器上的文件夹、参数、另外设的模型这些；withAccount（那台机器上的 cca 是旧版、
+    /// 模板带着账号时）前面还有账号（这台 Mac 上的名字）
     static func remotePeerTemplateDetail(_ t: RemotePeerTemplate, withAccount: Bool = true) -> String {
-        [withAccount ? nonEmpty(t.account) ?? t.hostAccount : nil, nonEmpty(t.dir), nonEmpty(t.args)].compactMap { $0 }.joined(separator: " · ")
+        [withAccount ? nonEmpty(t.account) ?? t.hostAccount : nil, nonEmpty(t.dir), nonEmpty(t.args),
+         nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast))].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 模板另外设的模型、思考强度、快速模式（和 cca 的 `knobs_text`、iOS 的 `Texts.templateKnobs` 一样的说法）：
+    /// 「模型 opus · 思考强度 high · 快速模式 开」；都没设是空的
+    static func templateKnobs(model: String?, effort: String?, fast: Bool?) -> String {
+        [model.map { "模型 \($0)" }, effort.map { "思考强度 \($0)" }, fast.map { "快速模式 \($0 ? "开" : "关")" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 在别的机器上起会话时能挑的一个账号：这台 Mac 上的名字，和那台机器上叫的不一样时括号里说一声
@@ -715,6 +730,24 @@ enum Texts {
             + "里都有别名，先选用哪个，以后跟着那个 Team 改（登录、资料和端口都不变）"
     }
 
+    /// 页顶「Team 不再给的账号」提示条（账号的 `team_dropped`，cca 3.9.6 起）的标题：都是一个 Team 的写它的名字
+    static func droppedTitle(_ list: [Account]) -> String {
+        let names = Set(list.map { $0.teamDropped?.name ?? "" })
+        let who = names.count == 1 ? nonEmpty(names.first ?? "").map { "「\($0)」" } ?? "Team " : "Team "
+        if list.count == 1, let a = list.first { return "\(who)不再提供 \(product(a.tool)) 账号 \(a.displayName)" }
+        return "\(who)不再提供 \(list.count) 个账号"
+    }
+
+    /// 提示条的说明：几个账号时先列出来，再说收起来、留着各会怎样
+    static func droppedMessage(_ list: [Account]) -> String {
+        let who = list.count > 1 ? list.map { "\(product($0.tool)) 账号 \($0.displayName)" }.joined(separator: "、") + "：它们" : "它"
+        return who + "原本就在这台 Mac 上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；"
+            + "留着就算这台 Mac 自己的账号，以后不再问。"
+    }
+
+    /// 提示条里「逐个选」的菜单项：哪个工具的哪个账号
+    static func droppedItem(_ a: Account) -> String { "\(product(a.tool)) 账号 \(a.displayName)" }
+
     /// 「时区跟出口」（账号的 `can.exit_tz`）：右键菜单、账号页「网络出口」一节的开关和说明
     static let exitTzTitle = "时区跟出口"
     static let exitTzHelp = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
@@ -756,6 +789,8 @@ enum Texts {
         case .nodesPruned: return "节点 \(n.node ?? "") 在这台 Mac 上没有定义、也没有账号在用，会从可选节点里去掉"
         case .teamParked: return "Team 不再给这台设备账号 \(who)，会收起来（登录还留着，以后再给这台设备时不用重新登录）"
         case .teamBusy: return "Team 不再给这台设备账号 \(who)，它还开着命令行会话，等会话结束再收起来"
+        case .teamDropped: return "Team 不再给这台设备账号 \(who)：它原本就在这台 Mac 上，会先留着，等你决定收起来还是留着"
+        case .teamSorted: return "Team 给的\(n.tool.map { " " + product($0) + " " } ?? "")账号会按 Team 的列表重新排序"
         default: return "下次运行 cca 时会有改动"
         }
     }

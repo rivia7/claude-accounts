@@ -31,6 +31,7 @@ import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.CostScope
+import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.FileStore
 import com.cca.remote.model.GlanceSnapshot
 import com.cca.remote.model.GlanceStore
@@ -74,8 +75,9 @@ import kotlin.math.roundToLong
  *   （sorting 是会话列表在排序，sessions 是不在排序：都换到底下的「远程会话」）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
  *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready；deck|deck-full：（平板分栏）最多两格，接入各台
  *   电脑能接的头两个会话（后接的那一格是正在用的），deck-full 再全屏显示 → terminal ready（不够宽是 terminal fail narrow）
- * - --es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing（照 iPhone 的 -screen）：换到底下那一页（accounts 是总览，
- *   account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，cost-sessions 是折合金额页上点进去的「会话用量」、展开一个）
+ * - --es screen accounts|account|account-cost|stats|cost|cost-sessions|cost-sessions-usd|sharing（照 iPhone 的 -screen）：换到底下那一页
+ *   （accounts 是总览，account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，cost-sessions 是折合金额页上点进去的
+ *   「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排）
  *   → screen ready（找不到那个账号是 screen fail no_account）。另带 --es tool 工具、--es plan 套餐、--es team outside|team:名字、
  *   --es layout compact：总览看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；--ez days true：折合金额按天看；--es scope d:设备编号：
  *   只看一台设备；--ei account 第几个（从 0 数，各台电脑的账号接着数）：哪个账号。带了 --es screen 时这几样没写的照默认（上次记下的不算）
@@ -186,7 +188,7 @@ object TestDriver {
                 model.setTab(AppTab.Sessions)
                 model.setSorting(false)
             }
-            "accounts", "account", "account-cost", "stats", "cost", "cost-sessions", "sharing", "manage-ask", "alias-teams", "alias-ask" ->
+            "accounts", "account", "account-cost", "stats", "cost", "cost-sessions", "cost-sessions-usd", "sharing", "manage-ask", "alias-teams", "alias-ask" ->
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full" -> demoDeck(model, screen)
@@ -322,7 +324,7 @@ object TestDriver {
         val tab = when (screen) {
             "accounts", "account", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
             "stats" -> AppTab.Stats
-            "cost", "cost-sessions", "account-cost" -> AppTab.Cost
+            "cost", "cost-sessions", "cost-sessions-usd", "account-cost" -> AppTab.Cost
             else -> AppTab.Sharing
         }
         model.setTab(tab)
@@ -335,7 +337,14 @@ object TestDriver {
                 model.push(tab, PageRoute.Account(ref, cost = screen == "account-cost"))
             }
             "cost-sessions" -> {
+                // 按时间排（按金额的那一张截过以后记着的是按金额）
+                model.setCostSessionOrder(CostSessionOrder.Time)
                 model.setCostSessionsOpenOne(true)
+                model.push(tab, PageRoute.CostSessions)
+            }
+            "cost-sessions-usd" -> {
+                // 同一页按金额排
+                model.setCostSessionOrder(CostSessionOrder.Usd)
                 model.push(tab, PageRoute.CostSessions)
             }
             "manage-ask" -> {
@@ -462,7 +471,7 @@ object TestDriver {
                 model.setSorting(false)
                 val p = s.peers.firstOrNull() ?: return say("screen fail no_peer")
                 val x = s.listing(p)?.sessions?.firstOrNull() ?: return say("screen fail no_session")
-                model.showToast("没能结束「" + Texts.sessionTitle(x) + "」：电脑没有响应，请稍后再试", Toast.Style.Warning)
+                model.showToast("没能结束「" + Texts.sessionName(x) + "」：电脑没有响应，请稍后再试", Toast.Style.Warning)
             }
         }
         say("screen ready")

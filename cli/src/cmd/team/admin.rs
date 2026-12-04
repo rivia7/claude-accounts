@@ -4,7 +4,7 @@
 //! admin.json（600，只有管理员的设备有）：
 //! ```text
 //! {"v": 1, "master": 主密钥（64 个十六进制字符）, "salt": 这个 Team 的盐, "next": 下一台设备的序数, "gen": 服务器上这一份记录的编号,
-//!  "alias_n": {工具: 默认的别名编到了第几号（「Team 的名字-N」的 N）}（各工具各编各的，用过的号不再用；3.5.3-beta.5 是一个数）,
+//!  （3.9.5 及以前还有 "alias_n"：{工具: 默认的别名编到了第几号}，用过的号不再用；3.9.6 起默认的别名照位置编，下次改配置时去掉）
 //!  "config": {"accounts": {工具: {邮箱: 节点}}, "tool_aliases": {工具: {邮箱: 别名}}, "aliases": {邮箱: 别名}（照 tool_aliases 算的，
 //!             给旧版本用：每个邮箱用它最前面那个工具里的）, "alias_lock": true（锁定了别名；没锁定时没有）, "install_node": 节点,
 //!             "mail_forwarders": [域名…]（给每个账号信任的转发中转；没设时没有）, "account_forwarders": {邮箱: [域名…]}（单独给
@@ -326,91 +326,62 @@ fn find_device(a: &Dict, sel: &str) -> Result<String, String> {
 
 // --- 每台设备的那一份配置 ---------------------------------------------------------------------------------------------------
 
-/// 各工具的别名算出来是什么样（alias_plan）：tool_aliases、按邮箱的 aliases、alias_n
+/// 各工具的别名算出来是什么样（alias_plan）：tool_aliases 和按邮箱的 aliases
 struct AliasPlan {
     by_tool: Dict,
     flat: Dict,
-    counters: Dict,
 }
 
-/// 配置里每个账号都有别名，按工具记（{工具: {邮箱: 别名}}）：没有的（不合规的、在这个工具里和前面的账号撞了的）编成「Team 的名字-1」
-/// 「Team 的名字-2」……（team_default_alias；书房组-1）——各工具（Claude、Codex、Antigravity）各编各的，各自的第一个账号都是 1 号；
-/// 同一个邮箱在两个工具里是两个账号，各有各的别名。以前（3.7.10 及以前）默认编的 team-N 换成「Team 的名字-N」（号不变；换成的那个被这个
-/// 工具里别的账号占着就留着 team-N）：换过一次以后再算还是一样，所以不用记换没换过，下一次发布时各台设备跟着换（policy::team_names）。
-/// alias_n（{工具: 编到第几}）记着各工具编到第几了，用过的号不再用（去掉的账号在各台设备上收起来了，再给回来时照原来的键：号给了别的账号
-/// 就撞了）；已经不在 Team 里的账号的别名去掉。照工具的先后、各工具里账号加进来的先后编，别名也照这个先后排（每一次算出来的一样：配置的
-/// 摘要不会白变）。按邮箱、各工具通用的 aliases 照它算：每个邮箱用它最前面那个工具里的（给 3.5.3-beta.5 及以前的 cca：旧版本的设备、
-/// 管理员这台换回旧版本时）。没有 tool_aliases 的（3.5.3-beta.5 及以前的 Team）照 aliases 给它在的每个工具；3.5.3-beta.5 的 alias_n 是
-/// 一个数（那时各工具一起编）：那时编的 team-N 都去掉，照各工具重新编。team：这个 Team 现在的名字。只算，不改 admin.json
+/// 配置里每个账号都有别名，按工具记（{工具: {邮箱: 别名}}）。管理员起的照它；别的——没起过的、不合规的、在这个工具里和前面的账号撞了的、
+/// 默认编的样子的（「Team 的名字-N」，以前的 team-N 也算：team_default_n）——照它在这个工具里排第几编成「Team 的名字-第几」
+/// （team_default_alias；书房组-1）。3.9.6 起号就是现在的位置：去掉、插进、挪动了账号，后面默认编的跟着重新编号，各台设备照 team_names
+/// 跟着改（以前用过的号不再用，admin.json 的 alias_n 记着编到第几：不再要了，default_aliases 去掉它）。默认编的样子的不当管理员起的，所以和
+/// 管理员起的撞不了，同一个工具里不重复；照名字重新拼一遍一模一样的就是（不另记），算过一次以后再算还是一样（配置的摘要不会白变）。
+/// 各工具（Claude、Codex、Antigravity）各编各的：同一个邮箱在两个工具里是两个账号，各有各的别名、各排各的位置。按邮箱、各工具通用的
+/// aliases 照它算：每个邮箱用它最前面那个工具里的（给 3.5.3-beta.5 及以前的 cca：旧版本的设备、管理员这台换回旧版本时）。没有 tool_aliases
+/// 的（3.5.3-beta.5 及以前的 Team）照 aliases 给它在的每个工具。team：这个 Team 现在的名字。只算，不改 admin.json
 fn alias_plan(a: &Dict, team: &str) -> AliasPlan {
     let config = a.dict("config").unwrap_or_default();
     let accounts = config.dict("accounts").unwrap_or_default();
-    let legacy = a.get("alias_n").is_some_and(|v| v.as_dict().is_none());
-    let counters = if legacy { Dict::new() } else { a.dict("alias_n").unwrap_or_default() };
     let (have, flat) = (config.dict("tool_aliases"), config.dict("aliases").unwrap_or_default());
-    let plan = AliasPlan { by_tool: Dict::new(), flat: Dict::new(), counters: Dict::new() };
+    let plan = AliasPlan { by_tool: Dict::new(), flat: Dict::new() };
     for tool in tools().iter() {
-        let emails: Vec<String> = accounts.dict(tool.name).unwrap_or_default().keys().iter().map(|e| e.to_string()).collect();
         let old = match &have {
             Some(h) => h.dict(tool.name).unwrap_or_default(),
             None => flat.clone(),
         };
         let mut used: HashSet<String> = HashSet::new();
-        let mut kept: HashMap<&str, String> = HashMap::new();
-        for e in &emails {
-            let Some(x) = old.get(e).filter(alias_ok).map(|x| x.py_str()) else { continue };
-            if !(have.is_none() && legacy && legacy_n(&x).is_some()) && used.insert(x.clone()) {
-                kept.insert(e, x);
-            }
-        }
-        for e in &emails {
-            let Some(k) = kept.get(e.as_str()).and_then(|x| legacy_n(x)) else { continue };
-            let y = team_default_alias(team, k);
-            if !used.contains(&y) {
-                used.remove(&kept[e.as_str()]);
-                used.insert(y.clone());
-                kept.insert(e, y);
-            }
-        }
-        let mut n = counters.get(tool.name).and_then(|v| v.as_int()).filter(|n| *n >= 0).unwrap_or(0);
-        n = kept.values().filter_map(|x| team_default_n(x, team)).fold(n, i64::max);
         let m = Dict::new();
-        for e in &emails {
-            let x = kept.remove(e.as_str()).unwrap_or_else(|| loop {
-                n += 1;
-                let cand = team_default_alias(team, n);
-                if used.insert(cand.clone()) {
-                    break cand;
-                }
-            });
+        for (i, e) in accounts.dict(tool.name).unwrap_or_default().keys().iter().enumerate() {
+            let own = old.get(e).filter(alias_ok).map(|x| x.py_str()).filter(|x| team_default_n(x, team).is_none());
+            let x = match own {
+                Some(x) if used.insert(x.clone()) => x,
+                _ => team_default_alias(team, i as i64 + 1),
+            };
             if !plan.flat.has(e) {
-                plan.flat.set(e.as_str(), x.as_str());
+                plan.flat.set(&**e, x.as_str());
             }
-            m.set(e.as_str(), x);
+            m.set(&**e, x);
         }
         if !m.is_empty() {
             plan.by_tool.set(tool.name, m);
-        }
-        if n > 0 {
-            plan.counters.set(tool.name, n);
         }
     }
     plan
 }
 
-/// 照 alias_plan 改 admin.json 里的 config 和 alias_n（没存盘）
+/// 照 alias_plan 改 admin.json 里的 config（没存盘）；以前记着编到第几的 alias_n 去掉
 fn default_aliases(a: &Dict, team: &str) {
     let plan = alias_plan(a, team);
     let config = a.dict("config").unwrap_or_default();
     config.set("tool_aliases", plan.by_tool);
     config.set("aliases", plan.flat);
     a.set("config", config);
-    a.set("alias_n", plan.counters);
+    a.pop("alias_n");
 }
 
-/// Team 改了名字：照原来的名字默认编的别名（「旧名字-N」）换成「新名字-N」（号不变）；换成的那个被这个工具里别的账号占着就留着原来的
-/// （以后它看起来就像管理员起的，不再跟着改名）。以前的 team-N 不在这里换，之后的 default_aliases 照新名字换：先换「旧名字-N」，原来占着
-/// 第几号的账号改了名字以后还是它占着。只改 tool_aliases（没存盘）：之后要 default_aliases
+/// Team 改了名字：照原来的名字默认编的别名（「旧名字-N」）换成「新名字-N」，之后的 default_aliases 照位置重新编号（不换的话「旧名字-N」看起来
+/// 就像管理员起的，不再跟着位置走）。以前的 team-N 不在这里换：它本来就算默认编的。只改 tool_aliases（没存盘）：之后要 default_aliases
 fn rename_defaults(a: &Dict, old: &str, new: &str) {
     let config = a.dict("config").unwrap_or_default();
     // 很早的 Team（3.5.3-beta.5 及以前）只有按邮箱的 aliases：不补出空的 tool_aliases（alias_plan 见到它就不看 aliases 了，管理员起的
@@ -420,10 +391,7 @@ fn rename_defaults(a: &Dict, old: &str, new: &str) {
         let Some(names) = names.as_dict() else { continue };
         for (e, x) in names.items() {
             let Some(k) = x.as_str().filter(|x| legacy_n(x).is_none()).and_then(|x| team_default_n(x, old)) else { continue };
-            let y = team_default_alias(new, k);
-            if x.as_str() != Some(y.as_str()) && alias_holder(&names, &e, &y).is_none() {
-                names.set(&*e, y.as_str());
-            }
+            names.set(&*e, team_default_alias(new, k));
         }
         by_tool.set(&*tool, names);
     }
@@ -1303,9 +1271,6 @@ pub fn cmd_team_new(args: &[String]) -> R<()> {
             "v" => 1, "master" => master, "salt" => token_hex(16), "next" => 1, "config" => held.at("config"),
             "devices" => dict! { dev.as_str() => me },
         };
-        if let Some(n) = held.get("alias_n") {
-            admin.set("alias_n", n);
-        }
         save_json(&path::join(&tmp, "admin.json"), &V::Dict(admin), Some(0o600), true)?;
         Ok(Some(tid))
     })();
@@ -2076,9 +2041,9 @@ pub fn cmd_team_map(args: &[String]) -> R<()> {
 }
 
 /// py team-alias Team 账号 新别名：改一个账号在这个 Team 里的别名，再发布。别名按工具记：账号写 工具:邮箱 只改这个工具里的，只写邮箱
-/// 改它在的每个工具里的。各台设备上照 Team 给的用着的下次同步配置时跟着改，自己改过的不动（policy::team_names）；管理员这台设备上的账号表
-/// 不跟着改。同一个工具里别的账号已经叫这个的不行（别的工具里的可以：Claude、Codex 各有各的 1 号）；team-数字 不行（以前默认编号的
-/// 写法：发布时会换成「Team 的名字-数字」，名字里一个能用的字都没有的 Team 除外）。stdout：原来的别名（几个工具里
+/// 改它在的每个工具里的。各台设备上（3.9.6 起管理员这台也是）照 Team 给的用着的下次同步配置时跟着改，自己改过的不动（policy::team_names）。
+/// 同一个工具里别的账号已经叫这个的不行（别的工具里的可以：Claude、Codex 各有各的 1 号）；默认编的样子（「Team 的名字-数字」、以前的
+/// team-数字）只能是它现在的位置的那一个（改回默认的）：别的号发布时会照位置换掉。stdout：原来的别名（几个工具里
 /// 不一样时用「、」连起来）、存上了几台的配置。原因码：no_team、not_admin、alias、no_account、publish
 pub fn cmd_team_alias(args: &[String]) -> R<()> {
     arity("team-alias", args, 3, 3)?;
@@ -2087,10 +2052,6 @@ pub fn cmd_team_alias(args: &[String]) -> R<()> {
         return fail("alias", "别名不能是空的，不能有空格、引号、括号、反斜杠或 @，最多 12 个汉字或 24 个字母");
     }
     let (t, a, _lk) = admin_of(&args[0])?;
-    if let Some(k) = legacy_n(&alias).filter(|k| team_default_alias(&t.name, *k) != alias) {
-        let want = team_default_alias(&t.name, k);
-        return fail("alias", &format!("「{alias}」是以前默认编号的写法，发布时会换成「{want}」：直接写「{want}」，或者换一个"));
-    }
     let sel = args[1].trim().to_lowercase();
     let (only, email) = match sel.split_once(':') {
         Some((tool, e)) if tools().iter().any(|x| x.name == tool) => (Some(tool.to_string()), e.trim().to_string()),
@@ -2111,6 +2072,15 @@ pub fn cmd_team_alias(args: &[String]) -> R<()> {
     }
     let mut old: Vec<String> = Vec::new();
     for x in &targets {
+        // 默认编的样子（「Team 的名字-N」、以前的 team-N）照位置编：不是它现在的位置的号，发布时会换掉
+        let pos = accounts.dict(x.name).unwrap_or_default().keys().iter().position(|e| **e == *email).unwrap_or(0) as i64 + 1;
+        let want = team_default_alias(&t.name, pos);
+        if team_default_n(&alias, &t.name).is_some() && alias != want {
+            return fail(
+                "alias",
+                &format!("「{alias}」和 Team 按位置自动编的别名格式一样：{} 里 {email} 排第 {pos} 个，默认别名是「{want}」（要改回默认就写它）；自己起名请换一个", x.label),
+            );
+        }
         let names = by_tool.dict(x.name).unwrap_or_default();
         if let Some(other) = alias_holder(&names, &email, &alias) {
             return fail("alias", &format!("「{}」里 {} 账号 {other} 已经叫「{alias}」：换一个", t.name, x.label));
@@ -2134,7 +2104,7 @@ pub fn cmd_team_alias(args: &[String]) -> R<()> {
 }
 
 /// py team-alias-lock Team on|off：锁定（解开）这个 Team 里账号的别名，再发布。锁定了：各台设备上照 Team 给的别名用，自己改过的
-/// 换回来（policy::team_names），cca rename 改不了（alias_locked）；管理员这台设备的账号表照旧不管。改别名（cca team alias）照样能改，
+/// 换回来（policy::team_names），cca rename 改不了（alias_locked）；管理员这台设备不锁（照样跟着 Team 给的改）。改别名（cca team alias）照样能改，
 /// 各台设备跟着换。stdout 一行一项：Team 的名字、存上了几台的配置。原因码：no_team、not_admin、server、publish
 pub fn cmd_team_alias_lock(args: &[String]) -> R<()> {
     arity("team-alias-lock", args, 2, 2)?;
@@ -2546,7 +2516,7 @@ pub fn cmd_team_admin(args: &[String]) -> R<()> {
 mod tests {
     use super::*;
 
-    /// 很早的 Team（3.5.3-beta.5 及以前，只有按邮箱的 aliases）改名：不补出空的 tool_aliases，管理员起的别名留着、没起的照新名字编
+    /// 很早的 Team（3.5.3-beta.5 及以前，只有按邮箱的 aliases）改名：不补出空的 tool_aliases，管理员起的别名留着、没起的照新名字、照位置编
     #[test]
     fn rename_keeps_flat_aliases() {
         let a = crate::py::json::loads(
@@ -2561,7 +2531,7 @@ mod tests {
         let claude = alias_plan(&a, "New").by_tool.dict("claude").unwrap();
         assert_eq!(
             (claude.str("alice@example.com").as_deref(), claude.str("bob@example.com").as_deref()),
-            (Some("alice"), Some("New-1"))
+            (Some("alice"), Some("New-2"))
         );
     }
 }

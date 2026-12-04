@@ -220,6 +220,33 @@ object KeyEncoder {
         return null
     }
 
+    /**
+     * 这几个字节是不是一下 Ctrl+C（终端、那一排粘的 Ctrl 编出来的样子）：传统的 0x03，kitty 键盘协议的 `CSI 99 ; 5 u`（开了报按下松开的
+     * 按下 `:1`、大写锁定和数字锁定加的 64、128 都算；松开的 `:3` 不算），modifyOtherKeys 的 `CSI 27 ; 5 ; 99 ~`。按键送不到会话里的程序时
+     * （只看的、断着、结束了）App 照它关掉终端，和 `cca remote attach` 认的一样（cli 的 keys.rs）
+     */
+    fun isCtrlC(b: ByteArray): Boolean {
+        if (b.size == 1 && b[0] == 0x03.toByte()) return true
+        // 后面只认 ASCII（Swift 的 String(bytes:encoding: .ascii) 遇到 0x80 以上的就不认）
+        if (b.size <= 3 || b[0] != esc || b[1] != 0x5b.toByte() || (2 until b.size).any { b[it] < 0 }) return false
+        val s = String(b, 2, b.size - 2, Charsets.US_ASCII)
+        fun ctrlOnly(mod: String): Boolean {
+            val m = mod.toLongOrNull() ?: return false
+            return m >= 1 && ((m - 1) and (64L or 128L).inv()) == 4L
+        }
+        val fields = s.dropLast(1).split(";")
+        return when (s.last()) {
+            'u' -> {
+                // 码位那一项里的 `:` 后面是别的写法（Swift 的 split 不要空的段）
+                if (fields.size < 2 || fields[0].split(":").firstOrNull { it.isNotEmpty() } != "99") return false
+                val mod = fields[1].split(":")
+                ctrlOnly(mod[0]) && (mod.size < 2 || mod[1] != "3")
+            }
+            '~' -> fields.size == 3 && fields[0] == "27" && ctrlOnly(fields[1]) && fields[2] == "99"
+            else -> false
+        }
+    }
+
     private fun csiU(code: Int, mod: Int, text: Int? = null): ByteArray {
         var body = "$code"
         if (mod != 0) body += ";${mod + 1}"

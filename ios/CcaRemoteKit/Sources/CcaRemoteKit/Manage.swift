@@ -1,7 +1,7 @@
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（`cca remote allow 手机 manage on`；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
-// （一个账号的、这台手机看得到的账号一起的）、排序、重置额度、开关时区跟出口。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
+// （一个账号的、这台手机看得到的账号一起的）、Team 不再给的账号收起来还是留着、排序、重置额度、开关时区跟出口。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
 /// 要那台电脑做的一样（MANAGE 的内容）。账号是账号的状态里的编号（AccountStatus.id：按配对算的，和启动器的说明里能挑的账号一样）
@@ -23,6 +23,9 @@ public enum ManageOp: Equatable, Sendable {
     /// 这台手机看得到的账号一起恢复默认别名（cca team reset-aliases，cca 3.8.6 起）：team 是优先用的那个 Team（`teamAliases` 的 id；有账号在几个
     /// Team 里都有别名时要有，没有那台电脑回 changed）；scope：手机上同意了那台电脑问的（alias_reset），它给的那张单子的编号
     case teamAliasAll(team: String?, scope: String?)
+    /// Team 不再给、那台电脑本来就有的账号（账号的状态里 `dropped` 不是 nil）收起来（park：从账号表拿掉，登录还留着，Team 再给回来时加回来）
+    /// 还是留着（以后就是那台电脑自己的账号，不再问）：cca team dropped park|keep（cca 3.9.6 起）
+    case teamDropped(account: String, park: Bool)
     /// 排先后：这个工具的、这台手机看得到的那几个账号排好的先后（看不到的在那台电脑的账号表里不动）
     case reorder(tool: String, order: [String])
     /// 重置额度（ChatGPT 账号）；granted：手机上已经同意了那台电脑问的（reset_credit）
@@ -103,6 +106,9 @@ public enum ManageOp: Equatable, Sendable {
                 guard lowerHex(scope, 16) else { return nil }
                 s += ",\"s\":\"\(scope)\""
             }
+        case .teamDropped(let account, let park):
+            guard lowerHex(account, 16) else { return nil }
+            s += (park ? "\"team_park\"" : "\"team_keep\"") + ",\"a\":\"\(account)\""
         case .reorder(let tool, let order):
             guard LaunchTemplate.tools.contains(tool), (1...Self.orderMax).contains(order.count), order.allSatisfy({ lowerHex($0, 16) }),
                   Set(order).count == order.count

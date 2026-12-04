@@ -50,6 +50,13 @@ func remoteLaunchProtocolTests() {
                                 "--dir", "/Users/me/srv/jobs", "--replace", "5e6f7a8b", "--args-line", ""], "\(replace.arguments)")
     check("参数那一行是 --、以 - 开头的也原样是 --args-line 的值",
           CcaCommand.remoteTemplateSave(name: "n", tool: .claude, dir: "/d", argsLine: "-- -x", replace: nil).arguments.suffix(2) == ["--args-line", "-- -x"])
+    let knobbed = CcaCommand.remoteTemplateSave(name: "队列", tool: .codex, dir: "/x", argsLine: "--search", replace: "5e6f7a8b", model: "gpt-6.2-sol",
+                                                effort: "high", fast: false)
+    check("另外设的模型、思考强度、快速模式：在 --args-line 前面，快速模式是 on / off；没设的不带",
+          knobbed.arguments == ["remote", "template", "add", "--name", "队列", "--tool", "codex", "--dir", "/x", "--replace", "5e6f7a8b",
+                                "--model", "gpt-6.2-sol", "--effort", "high", "--fast", "off", "--args-line", "--search"]
+          && CcaCommand.remoteTemplateSave(name: "n", tool: .claude, dir: "/d", argsLine: "", replace: nil, fast: true).arguments.suffix(4)
+              == ["--fast", "on", "--args-line", ""], "\(knobbed.arguments)")
     check("删模板：按编号", CcaCommand.remoteTemplateRemove(id: "1a2b3c4d").arguments == ["remote", "template", "rm", "1a2b3c4d"])
     check("允许、不允许远程启动：按配对的 id", CcaCommand.remoteLaunch(peer: pid, on: true).arguments == ["remote", "allow", pid, "launch", "on"]
           && CcaCommand.remoteLaunch(peer: pid, on: false).arguments == ["remote", "allow", pid, "launch", "off"])
@@ -88,6 +95,14 @@ func remoteLaunchProtocolTests() {
           t.map(\.argsLine) == ["--model opus --append-system-prompt '说中文，改完跑一遍测试'", "", "--permission-mode plan"], "\(t.map(\.argsLine))")
     check("启动器：在跑、几个模板、几台手机", doc.launcher == RemoteLauncher(running: true, templates: 3, peers: 1))
     check("按编号找", doc.template("5e6f7a8b")?.name == "任务队列" && doc.template("nope") == nil)
+    check("另外设的模型、思考强度、快速模式：没设的是 nil", t[0].model == nil && t[0].effort == nil && t[0].fast == nil
+          && t[1].model == "gpt-6.2-sol" && t[1].effort == "high" && t[1].fast == false && t[2].model == "sonnet" && t[2].effort == nil && t[2].fast == true)
+    check("各个工具能另外设的（choices）：常用的模型、思考强度的档位、有没有快速模式（Antigravity 没有）",
+          doc.choices(.claude)?.models.first == "fable" && doc.choices(.claude)?.efforts == ["low", "medium", "high", "xhigh", "max"]
+          && doc.choices(.claude)?.fast == true && doc.choices(.codex)?.fast == true && doc.choices(.agy)?.fast == false
+          && doc.choices(.agy)?.models == ["gemini-4-neon"])
+    check("另外设的说法和 cca 的 knobs_text 一样", Texts.templateKnobs(model: "opus", effort: "high", fast: true) == "模型 opus · 思考强度 high · 快速模式 开"
+          && Texts.templateKnobs(model: nil, effort: nil, fast: nil).isEmpty)
     let odd = try? DocumentDecoder.decode(RemoteTemplatesDoc.self, from: Data(#"""
         {"version":1,"kind":"remote_templates","templates":[{"id":"aa","name":"x","tool":"zz_new","account":"a@example.com","dir":"/x",
          "args":["--a",1,"b"],"problem":"zz_new"},{"name":"没有编号"}]}
@@ -109,6 +124,8 @@ func remoteLaunchProtocolTests() {
     check("3.7.9 及以前的 cca 写的（模板带着账号、缺了 args_line）：照样读；参数照 shell 的写法拼（要引的才引，不然改模板时参数会被清空）",
           older?.templates.first?.argsLine == #"--append-system-prompt 'it'\''s 中文' ''"# && older?.templates.first?.dir == "/x",
           older?.templates.first?.argsLine ?? "nil")
+    check("3.9.4 及以前的 cca 写的：没有 choices（弹层里不给模型这几项：它不认 --model 这几个），模板没有另外设的",
+          older?.choices.isEmpty == true && older?.choices(.claude) == nil && older?.templates.first?.model == nil && older?.templates.first?.fast == nil)
 
     // 列表里的：哪台手机能远程启动、启动器
     guard let ld = fixture("remote_list.json"), let rl = try? DocumentDecoder.decode(RemoteDoc.self, from: ld) else {
@@ -127,6 +144,11 @@ func remoteLaunchProtocolTests() {
           && pl[0].templates[0].digest == "0a1b2c3d4e5f6a7b" && pl[0].templates[0].account == "启动时选账号" && pl[1].templates[0].account == "个人"
           && pl[0].templates[0].dir == "~/srv/api" && pl[0].templates[0].args == "--model opus" && pl[1].more == 2 && pl[0].more == 0
           && rl.peerLauncher("c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2")?.machine == "home-mini" && rl.peerLauncher("zz") == nil)
+    let far = pl[0].templates
+    check("那台机器上另外设的模型、思考强度、快速模式（3.9.5 起）：没设是 nil；第二行里照样写出来",
+          far[0].model == nil && far[0].effort == nil && far[0].fast == nil && far[1].model == "gpt-6.2-sol" && far[1].effort == "xhigh" && far[1].fast == true
+          && Texts.remotePeerTemplateDetail(far[1], withAccount: false) == "~/srv/jobs · '看看昨晚失败的任务' · 模型 gpt-6.2-sol · 思考强度 xhigh · 快速模式 开",
+          Texts.remotePeerTemplateDetail(far[1], withAccount: false))
     check("peer_launchers 的 accounts（3.7.10 起：起会话时挑）：编号、工具、这台 Mac 上的名字、那台机器上的名字；那台机器上的 cca 是旧版时是 null",
           pl[0].accounts?.map(\.id) == ["a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2", "a3a3a3a3a3a3a3a3"] && pl[0].accounts?.map(\.tool) == [.claude, .claude, .codex]
           && pl[0].accounts?.first?.name == "工作" && pl[0].accounts?.first?.hostName == "主力" && pl[1].accounts == nil)
@@ -165,16 +187,40 @@ func remoteLaunchProtocolTests() {
           pl[0].accounts?.map(Texts.remotePeerAccount) == ["工作（那台机器上叫「主力」）", "carol", "dave"], "\(pl[0].accounts?.map(Texts.remotePeerAccount) ?? [])")
 
     // 文字
-    check("模板的第二行：文件夹、参数（照 shell 的写法）",
+    check("模板的第二行：文件夹、参数（照 shell 的写法）、另外设的模型这些",
           Texts.remoteTemplateDetail(t[0], dir: "~/projects/site") == "~/projects/site · --model opus --append-system-prompt '说中文，改完跑一遍测试'"
-          && Texts.remoteTemplateDetail(t[1], dir: "~/srv/jobs") == "~/srv/jobs"
-          && Texts.remoteTemplateDetail(t[2], dir: "~/notes") == "~/notes · --permission-mode plan", Texts.remoteTemplateDetail(t[0], dir: "~/projects/site"))
+          && Texts.remoteTemplateDetail(t[1], dir: "~/srv/jobs") == "~/srv/jobs · 模型 gpt-6.2-sol · 思考强度 high · 快速模式 关"
+          && Texts.remoteTemplateDetail(t[2], dir: "~/notes") == "~/notes · --permission-mode plan · 模型 sonnet · 快速模式 开",
+          Texts.remoteTemplateDetail(t[2], dir: "~/notes"))
     check("用不了的原因：短的标在名字后面，不认识的也有一句", Texts.remoteTemplateProblem(.noAccount) == "没有账号" && Texts.remoteTemplateProblem(.noRelay) == "不经中转"
           && Texts.remoteTemplateProblem(RemoteTemplateProblem(rawValue: "zz_new")) == "暂不可用"
           && RemoteTemplateProblem.allKnown.allSatisfy { !Texts.remoteTemplateProblemHelp($0).isEmpty && Texts.remoteTemplateProblem($0) != "现在用不了" })
 }
 
+/// 新建、修改模板的弹层里的模型、思考强度、快速模式（草稿）
+@MainActor func remoteTemplateDraftTests() {
+    section("远程启动：模板另外设的模型、思考强度、快速模式")
+    guard let d = fixture("remote_templates.json"), let doc = try? DocumentDecoder.decode(RemoteTemplatesDoc.self, from: d) else {
+        check("夹具 remote_templates.json", false)
+        return
+    }
+    let draft = RemoteTemplateDraft(original: doc.template("5e6f7a8b"), name: "x", tool: .codex, dir: "/x", args: "", model: " gpt-6.2-sol ",
+                                    effort: "xhigh", fast: true)
+    check("草稿：存的时候模型去掉前后的空白，空的是不设", draft.modelToSave == "gpt-6.2-sol"
+          && RemoteTemplateDraft(original: nil, name: "x", tool: .claude, dir: "/x", args: "", model: "  ").modelToSave == nil)
+    draft.switchTool(.agy, choices: doc.choices(.agy))
+    check("换工具：模型清掉；思考强度新的工具也有就留着；新的工具没有快速模式就不设",
+          draft.tool == .agy && draft.model.isEmpty && draft.effort == "xhigh" && draft.fast == nil)
+    draft.effort = "ultra"
+    draft.fast = true
+    draft.switchTool(.claude, choices: doc.choices(.claude))
+    check("换工具：新的工具没有这一档的思考强度不设；有快速模式的留着", draft.effort == nil && draft.fast == true)
+    draft.switchTool(.codex, choices: nil)
+    check("换工具：cca 是旧版（没有 choices）：都不设", draft.effort == nil && draft.fast == nil && draft.model.isEmpty)
+}
+
 @MainActor func remoteLaunchModelTests() async {
+    remoteTemplateDraftTests()
     section("远程启动：模板和「允许远程启动」")
     guard let helloData = fixture("hello.json"), let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }),
           let list = fixture("remote_list.json").map({ String(decoding: $0, as: UTF8.self) }),

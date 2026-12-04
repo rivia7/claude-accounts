@@ -51,6 +51,12 @@ pub fn policy_sources(tool: &Tool) -> Dict {
     out
 }
 
+/// 映射里这个工具的官方账号的先后：[邮箱（小写）]。照加入 Team 的先后，各个 Team 照它配置里的先后（管理员列表的先后：默认的别名照它编号），
+/// 同一个账号算在先出现的那里。reconcile 照它排账号表里 Team 给的账号（team_sort）
+pub fn team_order(tool: &Tool) -> Vec<Rc<str>> {
+    mapping(tool).into_iter().map(|(e, _, _)| e).collect()
+}
+
 /// 这个账号的节点是谁定的，写进给人看的话里：「「Team 的名字」的配置」（名字一时读不出来是「「Team」的配置」）；
 /// 映射里没有它是「Team 的配置」
 pub fn by_whom(tool: &Tool, email: &str) -> String {
@@ -109,8 +115,6 @@ pub struct AliasFrom {
     /// 哪个 Team（编号、名字）给的
     pub tid: String,
     pub team: String,
-    /// 这台设备是那个 Team 的管理员
-    pub admin: bool,
     /// 那个 Team 的管理员锁定了别名（配置里的 alias_lock）：这台设备上不能自己改，改过的换回来。管理员自己的设备上是 false
     pub locked: bool,
 }
@@ -134,7 +138,7 @@ pub fn alias_candidates(tool: &Tool) -> Vec<(String, Vec<AliasFrom>)> {
                 continue;
             }
             let e = e.to_lowercase();
-            let f = AliasFrom { alias: a.py_str(), tid: g.id.clone(), team: g.name.clone(), admin: g.admin, locked };
+            let f = AliasFrom { alias: a.py_str(), tid: g.id.clone(), team: g.name.clone(), locked };
             match at.get(&e) {
                 Some(&i) if out[i].1.iter().any(|o| o.tid == f.tid) => {}
                 Some(&i) => out[i].1.push(f),
@@ -150,7 +154,7 @@ pub fn alias_candidates(tool: &Tool) -> Vec<(String, Vec<AliasFrom>)> {
 
 /// 一个账号用哪个 Team 给的别名：fs 是给了它别名的几个 Team（alias_candidates，照加入的先后），want 是这台设备上「恢复默认别名」时选的
 /// （chosen_team）。照加入的先后第一个；选过的、那个 Team 还给着别名的优先，先加入的那个锁定了别名时还是先加入的。
-/// 返回 (用哪个, 是不是选过的那个)：选过的那个这台设备是它的管理员也照它（team_names 平时不管管理员的 Team 给的）
+/// 返回 (用哪个, 是不是选过的那个)
 pub fn alias_pick<'a>(fs: &'a [AliasFrom], want: Option<&str>) -> Option<(&'a AliasFrom, bool)> {
     let first = fs.first()?;
     let f = if first.locked { first } else { want.and_then(|w| fs.iter().find(|f| f.tid == w)).unwrap_or(first) };
@@ -379,10 +383,10 @@ pub struct NameSlot {
 /// 分别名时一个账号算哪一种
 #[derive(Clone, Debug)]
 pub enum NameRole {
-    /// 别名是这台设备上自己起的，或者不归 Team 管（第三方 API 账号、键里没有邮箱的；管理员这台设备上它自己的 Team 给的）：不动，占着
+    /// 别名是这台设备上自己起的，或者不归 Team 管（第三方 API 账号、键里没有邮箱的）：不动，占着
     Fixed,
-    /// 别名是 Team 起的（team_alias 里记着、没自己改过），可现在没有 Team 给它别名了：没人要就留着，Team 现在把它给了别的账号就让出来、
-    /// 改回只写邮箱
+    /// 别名是 Team 起的（team_alias 里记着、没自己改过，或者管理员这台设备上它自己的 Team 照位置编的「Team 的名字-N」），可现在没有 Team 给它
+    /// 别名了：没人要就留着，Team 现在把它给了别的账号就让出来、改回只写邮箱
     Stale,
     /// 要用 Team 给的 want，被占着了换成 fallback（「Team 的名字-别名」；None 是不退一步，照旧）。几个账号要同一个别名时 rank 小的先挑
     /// （先加入的 Team 给的），一样的照账号表里的先后
@@ -485,12 +489,19 @@ pub fn team_rank() -> HashMap<String, usize> {
     super::team::grants().iter().enumerate().map(|(i, g)| (g.id.clone(), i)).collect()
 }
 
-/// 账号（账号目录名 aid、现在的别名、邮箱）的别名是不是 Team 起的、现在却没有 Team 给它别名了（NameRole::Stale）：team_alias（rec）里记着的
-/// 就是它（没自己改过），哪个 Team 都没给这个邮箱别名（管理员这台设备上它自己的 Team 给的也算给了）
+/// 这个别名是不是这个 Team 照位置编的「Team 的名字-N」（team_default_n；以前的 team-N 不算：几个 Team 都这样编过，说不准是哪个的）
+pub fn team_numbered(alias: &str, team: &str) -> bool {
+    legacy_n(alias).is_none() && team_default_n(alias, team).is_some()
+}
+
+/// 账号（账号目录名 aid、现在的别名、邮箱）的别名是不是 Team 起的、现在却没有 Team 给它别名了（NameRole::Stale）：哪个 Team 都没给这个邮箱别名，
+/// team_alias（rec）里记着的就是它（没自己改过），或者这台设备是管理员、别名是它自己的 Team 照位置编的「Team 的名字-N」（admin_numbered：
+/// 3.9.5 及以前管理员这台设备上它自己的 Team 给的不记，Team 去掉了它、后面的跟着挪了号，它还占着）
 pub fn name_stale(rec: &Dict, aid: &str, alias: &str, email: &str, cands: &HashMap<String, Vec<AliasFrom>>) -> bool {
     !alias.is_empty()
         && !cands.contains_key(&email.to_lowercase())
-        && rec.dict(aid).is_some_and(|r| r.str("a").as_deref() == Some(alias))
+        && (rec.dict(aid).is_some_and(|r| r.str("a").as_deref() == Some(alias))
+            || super::team::grants().iter().any(|g| g.admin && team_numbered(alias, &g.name)))
 }
 
 /// 有 Team 的配置一时读不出来（unreadable_grants）时说不准它还给不给那些账号别名：这一次 Stale 的都当不动的
@@ -518,20 +529,23 @@ pub struct NameChange {
 /// 哪个别名是 Team 给的记在工具状态的 `team_alias`（{账号目录名: {"a": 账号表里用着的别名, "t": 那时 Team 给的别名, "tid": 这台设备上选了的 Team}}）：
 /// 分到 Team 给的（或者撞了以后的「Team 的名字-别名」）时记下；以后账号表里的还是记着的那个，就照 Team 现在给的分（Team 改了别名跟着改，
 /// 撞了以后的那个，Team 给的空出来了换回去）；不一样了是这台设备上自己改过（cca rename），不再跟着（选了的 Team 也一起忘掉）。
-/// 要用 Team 给的（NameRole::Team）：别名是记着的那个；只写邮箱的（映射里有它；刚加进来的用先加入的那个 Team 给的，管理员这台设备上它自己的
-/// Team 给的也用）；锁定了别名的（自己改过的也换回来）；没有记录、就是 Team 给的（或者撞了以后的那个）；没有记录的以前默认的 team-N（Team 给的
-/// 是默认编的「Team 的名字-N」，或者还是 team-N：3.5.3-beta.5 各工具一起编的号，旧版本补上时不记）。在几个 Team 里的照 alias_pick（照加入的先后，
-/// 「恢复默认别名」时选了的优先）；这台设备是管理员的那个 Team 给的不记、不跟（刚加进来的除外），这台设备上选了它的除外。别的账号都不动
-/// （自己起的占着，Team 给的撞上了用「Team 的名字-别名」）；记着是 Team 起的、现在没有 Team 给它别名的（Team 不再给这台设备了：这台设备本来就有的
-/// 账号留着）没人要就留着，Team 现在把这个别名给了别的账号就让出来、改回只写邮箱。账号不在账号表里（也没收起来）、最后只写邮箱的，记着的那一项去掉
+/// 要用 Team 给的（NameRole::Team）：别名是记着的那个；只写邮箱的（映射里有它）；锁定了别名的（自己改过的也换回来）；没有记录、就是 Team 给的（或者撞了
+/// 以后的那个）；没有记录的以前默认的 team-N（Team 给的是默认编的「Team 的名字-N」，或者还是 team-N：3.5.3-beta.5 各工具一起编的号，旧版本补上时
+/// 不记）；这台设备是管理员、别名是它自己的 Team 照位置编的「Team 的名字-N」（3.9.6 起号就是位置：管理员去掉、插进了账号跟着换。3.9.5 及以前
+/// 管理员这台设备上它自己的 Team 给的不记，号又是照计数编的，这样认出来；成员设备上 Team 起的都记着，自己起的这个样子的不动）。在几个 Team 里的照
+/// alias_pick（照加入的先后，「恢复默认别名」时选了的优先）。3.9.6 起管理员这台设备上它自己的 Team 给的也一样记、跟
+/// （以前不跟：管理员去掉、加了账号，自己这台的别名和各台设备的对不上）。别的账号都不动（自己起的占着，Team 给的撞上了用「Team 的名字-别名」）；
+/// Team 起的、现在没有 Team 给它别名的（name_stale：Team 不再给这台设备了，这台设备本来就有的账号留着）没人要就留着，Team 现在把这个别名给了
+/// 别的账号就让出来、改回只写邮箱。账号不在账号表里（也没收起来）、最后只写邮箱的，记着的那一项去掉
 pub fn team_names(c: &Dict, table: &Dict, tool: &Tool, st: &Dict, added: &[String]) -> Vec<NameChange> {
     let rec = st.dict("team_alias").unwrap_or_default();
     let cands: HashMap<String, Vec<AliasFrom>> = alias_candidates(tool).into_iter().collect();
-    if added.is_empty() && rec.is_empty() && cands.values().all(|fs| fs.first().is_none_or(|f| f.admin)) {
-        return Vec::new(); // 没有 Team 给的别名（管理员的 Team 给的不算）、没记着的、没新加的（没用 Team 的机器都是这样）
+    if added.is_empty() && rec.is_empty() && cands.is_empty() {
+        return Vec::new(); // 没有 Team 给的别名、没记着的、没新加的（没用 Team 的机器都是这样）
     }
     let fresh: HashSet<String> = added.iter().map(|k| acct_id(k, tool)).collect();
     let rank = team_rank();
+    let admin: HashSet<String> = super::team::grants().iter().filter(|g| g.admin).map(|g| g.id.clone()).collect();
     let mut mapped: Option<Dict> = None;
     let items = table.items();
     let (mut slots, mut picks, mut ids) = (Vec::new(), Vec::new(), Vec::new());
@@ -545,11 +559,7 @@ pub fn team_names(c: &Dict, table: &Dict, tool: &Tool, st: &Dict, added: &[Strin
             let el = e.to_lowercase();
             let new = a.is_empty() && fresh.contains(&aid);
             let want = r.as_ref().and_then(|r| r.str("tid")).map(|s| s.to_string());
-            pick = cands
-                .get(&el)
-                .and_then(|fs| alias_pick(fs, want.as_deref()))
-                .filter(|(f, chosen)| new || !f.admin || *chosen)
-                .map(|(f, chosen)| (f.clone(), chosen));
+            pick = cands.get(&el).and_then(|fs| alias_pick(fs, want.as_deref())).map(|(f, chosen)| (f.clone(), chosen));
             let managed = !a.is_empty() && r.as_ref().is_some_and(|r| r.str("a").as_deref() == Some(a.as_str()));
             role = match &pick {
                 Some((f, _)) => {
@@ -557,7 +567,9 @@ pub fn team_names(c: &Dict, table: &Dict, tool: &Tool, st: &Dict, added: &[Strin
                     let given = a == f.alias || fb.as_deref() == Some(a.as_str());
                     let legacy = legacy_n(&a).is_some() && team_default_n(&f.alias, &f.team).is_some();
                     let bare = a.is_empty() && (new || mapped.get_or_insert_with(|| policy_raw(tool)).has(&el));
-                    if f.locked || bare || managed || (r.is_none() && (given || legacy)) {
+                    // 管理员这台设备上、它自己的 Team 照位置编的「Team 的名字-N」（3.9.5 及以前不记）：照 Team 给的
+                    let numbered = cands[&el].iter().any(|g| admin.contains(&g.tid) && team_numbered(&a, &g.team));
+                    if f.locked || bare || managed || numbered || (r.is_none() && (given || legacy)) {
                         NameRole::Team {
                             want: f.alias.clone(),
                             fallback: fb,
@@ -596,13 +608,11 @@ pub fn team_names(c: &Dict, table: &Dict, tool: &Tool, st: &Dict, added: &[Strin
         }
         match (&picks[i], g) {
             (Some((f, chosen)), NameGot::Want | NameGot::Fallback { .. }) => {
-                if !f.admin || *chosen {
-                    let d = dict! { "a" => fin.as_str(), "t" => f.alias.as_str() };
-                    if *chosen {
-                        d.set("tid", f.tid.as_str());
-                    }
-                    rec.set(aid, d);
+                let d = dict! { "a" => fin.as_str(), "t" => f.alias.as_str() };
+                if *chosen {
+                    d.set("tid", f.tid.as_str());
                 }
+                rec.set(aid, d);
             }
             (_, NameGot::Stuck { .. }) => {} // 换不成：记着的照旧，下次再看
             _ => {
@@ -1000,34 +1010,25 @@ mod tests {
 
     #[test]
     fn alias_picks() {
-        let f = |tid: &str, admin: bool, locked: bool| AliasFrom {
-            alias: format!("{tid}-1"),
-            tid: tid.into(),
-            team: tid.to_uppercase(),
-            admin,
-            locked,
-        };
+        let f =
+            |tid: &str, locked: bool| AliasFrom { alias: format!("{tid}-1"), tid: tid.into(), team: tid.to_uppercase(), locked };
         let pick = |fs: &[AliasFrom], want: Option<&str>| alias_pick(fs, want).map(|(f, chosen)| (f.tid.clone(), chosen));
-        let two = [f("a", false, false), f("b", false, false)];
+        let two = [f("a", false), f("b", false)];
         // 照加入的先后第一个；这台设备上选过的优先
         assert_eq!(pick(&two, None), Some(("a".into(), false)));
         assert_eq!(pick(&two, Some("b")), Some(("b".into(), true)));
-        assert_eq!(pick(&two, Some("a")), Some(("a".into(), true)), "选的就是先加入的：也算选过（管理员的 Team 也跟）");
+        assert_eq!(pick(&two, Some("a")), Some(("a".into(), true)), "选的就是先加入的：也算选过");
         assert_eq!(pick(&two, Some("gone")), Some(("a".into(), false)), "选的 Team 不再给别名：照加入的先后");
         assert_eq!(alias_choices(&two).len(), 2);
         // 先加入的锁定了别名：还是它，也只能选它
-        let first_locked = [f("a", false, true), f("b", false, false)];
+        let first_locked = [f("a", true), f("b", false)];
         assert_eq!(pick(&first_locked, Some("b")), Some(("a".into(), false)));
         assert_eq!(alias_choices(&first_locked).iter().map(|f| f.tid.as_str()).collect::<Vec<_>>(), ["a"]);
         // 后加入的锁定了：选了它才照它的锁定；两个都能选
-        let later_locked = [f("a", false, false), f("b", false, true)];
+        let later_locked = [f("a", false), f("b", true)];
         assert!(!alias_pick(&later_locked, None).expect("有").0.locked);
         assert!(alias_pick(&later_locked, Some("b")).expect("有").0.locked);
         assert_eq!(alias_choices(&later_locked).len(), 2);
-        // 这台设备是管理员的 Team：照样能选，选了的算选过（team_names 只跟选过的）
-        let admin = [f("a", true, false)];
-        assert_eq!(alias_pick(&admin, Some("a")).map(|(f, chosen)| (f.admin, chosen)), Some((true, true)));
-        assert_eq!(alias_pick(&admin, None).map(|(f, chosen)| (f.admin, chosen)), Some((true, false)));
         assert_eq!(pick(&[], Some("a")), None);
         assert!(alias_choices(&[]).is_empty());
     }

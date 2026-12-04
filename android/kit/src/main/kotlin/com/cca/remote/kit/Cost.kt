@@ -132,6 +132,25 @@ class CostModelRange(
 
     override fun toString(): String =
         "CostModelRange(cents=$cents, requests=$requests, unpricedRequests=$unpricedRequests, cacheHit=$cacheHit, hitBase=$hitBase, tokens=$tokens)"
+
+    companion object {
+        /**
+         * 同一个模型在几份（几个账号、一台电脑上的几份）里的这一段加在一起。token：用过的那几份都给了才加（有一份没给：电脑上的 cca 太旧、
+         * 电脑上的账号太多没放，加出来的会偏小），不然是 null（不写）；只有 token、没有金额和请求的那几份（没有标价的模型补上的）也加上，
+         * 和读缓存的、输入的一样；缓存命中率照读缓存的、输入的先加起来再算（没有时只有一份用过才照它的）
+         */
+        fun sum(parts: List<CostModelRange>): CostModelRange {
+            val used = parts.filter { !it.isEmpty }
+            val base = if (used.all { it.hitBase != null }) parts.mapNotNull { it.hitBase }.fold(CostHitBase(0, 0)) { a, b -> a + b } else null
+            val hit = base?.ratio ?: if (used.size == 1) used[0].cacheHit else null
+            val tokens =
+                if (used.all { it.tokens != null }) parts.mapNotNull { it.tokens }.fold(CostTokens(0, 0, 0, 0)) { a, b -> a + b } else null
+            return CostModelRange(
+                cents = parts.sumOf { it.cents }, requests = parts.sumOf { it.requests }, unpricedRequests = parts.sumOf { it.unpricedRequests },
+                cacheHit = hit, hitBase = base, tokens = tokens,
+            )
+        }
+    }
 }
 
 /** 按模型分开的一项（cca 排在前面的几个） */
@@ -179,6 +198,45 @@ data class CostModel(
                 weeks = range(r[1], 0),
                 days = range(r[2], 1),
             )
+        }
+
+        /**
+         * 几份按模型的加在一起（折合金额页合计那一块、「不在列表里的账号」那一行）：同一个模型名的金额、请求数、token 相加
+         * （CostModelRange.sum）；暂按别的模型的价格估算的照头一个说的。没有按模型记下的那一部分（name 是 null）也加在一起、在最后；
+         * 别的按近 12 周的金额、请求数从多到少
+         */
+        fun combined(lists: List<List<CostModel>>): List<CostModel> {
+            val order = ArrayList<String>()
+            val first = HashMap<String, CostModel>()
+            val weeks = HashMap<String, MutableList<CostModelRange>>()
+            val days = HashMap<String, MutableList<CostModelRange>>()
+            val priced = HashMap<String, String>()
+            for (m in lists.flatten()) {
+                val k = m.name?.let { "m:$it" } ?: "-"
+                if (k !in first) {
+                    order.add(k)
+                    first[k] = m
+                }
+                if (k !in priced) m.pricedAs?.let { priced[k] = it }
+                weeks.getOrPut(k) { ArrayList() }.add(m.weeks)
+                days.getOrPut(k) { ArrayList() }.add(m.days)
+            }
+            val rows = order.map { k ->
+                CostModel(
+                    name = first[k]?.name, pricedAs = priced[k],
+                    weeks = CostModelRange.sum(weeks[k] ?: emptyList()), days = CostModelRange.sum(days[k] ?: emptyList()),
+                )
+            }
+            val named = rows.withIndex().filter { it.value.name != null }.sortedWith { a, b ->
+                val x = a.value.weeks
+                val y = b.value.weeks
+                when {
+                    x.cents != y.cents -> y.cents.compareTo(x.cents)
+                    x.requests != y.requests -> y.requests.compareTo(x.requests)
+                    else -> a.index.compareTo(b.index)
+                }
+            }
+            return named.map { it.value } + rows.filter { it.name == null }
         }
     }
 }
@@ -454,6 +512,59 @@ class AccountCost private constructor(
 
         /** 设备的编号：16 个小写十六进制字符，不是的不要 */
         fun deviceKey(x: Any?): String = (x as? String)?.takeIf { lowerHex(it, 16) } ?: ""
+
+        /**
+         * 同一台电脑上的几份加在一起（折合金额页「不在列表里的账号」那一行：宿主按账号分开放的几份里没去掉的那几份）：各项照从后往前
+         * 一一对应（同一台电脑同一个时候算的，起止一样），起止、日期照项数最多的那一份；金额、请求数、token、合计、平均相加（平均算不出来的
+         * 不算，都算不出来是 null），平均了几周几天照最多的，开始有记录的时间照最早的；缓存命中率照读缓存的、输入的 token 先加起来再算（有一份
+         * 没给时只有一份有用量才照它的）；按模型的同名相加（CostModel.combined；有一份没带时不带）。没有同步的状态、按设备的。一份都没有是 null，
+         * 只有一份就是它
+         */
+        fun combined(parts: List<AccountCost>): AccountCost? {
+            val first = parts.firstOrNull() ?: return null
+            if (parts.size == 1) return first
+            val since = parts.mapNotNull { it.sinceEpoch }.minOrNull()
+            fun merge(lists: List<List<CostPeriod>>): List<CostPeriod> {
+                val base = lists.maxByOrNull { it.size } ?: return emptyList()
+                return base.mapIndexed { i, p ->
+                    val back = base.size - i
+                    val same = lists.mapNotNull { l -> if (l.size >= back) l[l.size - back] else null }
+                    val tokens = same.mapNotNull { it.tokens }
+                    CostPeriod(
+                        startEpoch = p.startEpoch, endEpoch = p.endEpoch, cents = same.sumOf { it.cents }, current = p.current,
+                        partial = since?.let { it > p.startEpoch } ?: false, requests = same.sumOf { it.requests },
+                        unpricedRequests = same.sumOf { it.unpricedRequests }, date = p.date,
+                        tokens = if (tokens.isEmpty()) null else tokens.drop(1).fold(tokens[0]) { a, b -> a + b },
+                    )
+                }
+            }
+            fun avg(days: Boolean): Long? {
+                val l = parts.mapNotNull { it.average(days) }
+                return if (l.isEmpty()) null else l.sum()
+            }
+            fun hitOf(days: Boolean): Pair<Double?, CostHitBase?> {
+                val used = parts.filter { it.total(days) > 0 || it.cacheHit(days) != null }
+                val one = if (used.size == 1) used[0].cacheHit(days) else null
+                if (!used.all { it.hitBase(days) != null }) return Pair(one, null)
+                val base = parts.mapNotNull { it.hitBase(days) }.fold(CostHitBase(0, 0)) { a, b -> a + b }
+                return Pair(base.ratio ?: one, base)
+            }
+            val unpriced = ArrayList<String>()
+            for (m in parts.flatMap { it.unpricedModels }) if (m !in unpriced) unpriced.add(m)
+            val hw = hitOf(false)
+            val hd = hitOf(true)
+            return AccountCost(
+                sinceEpoch = since, weeks = merge(parts.map { it.weeks }), days = merge(parts.map { it.days }),
+                weeksTotal = parts.sumOf { it.weeksTotal }, daysTotal = parts.sumOf { it.daysTotal },
+                averageWeek = avg(false), averageDay = avg(true),
+                averageWeeks = parts.maxOf { it.averageWeeks }, averageDays = parts.maxOf { it.averageDays },
+                cacheHitWeeks = hw.first, cacheHitDays = hd.first, hitBaseWeeks = hw.second, hitBaseDays = hd.second,
+                sync = "", missing = 0, missingNames = emptyList(),
+                unpricedModels = unpriced.take(6), unpricedRequests = parts.sumOf { it.unpricedRequests },
+                models = if (parts.all { it.models != null }) CostModel.combined(parts.map { it.models ?: emptyList() }) else null,
+                devices = emptyList(),
+            )
+        }
     }
 }
 
@@ -497,17 +608,22 @@ class HostCost private constructor(
     val scanning: Boolean,
     /** 那台电脑近 30 天认不出是哪个账号的（美分，只算它自己的） */
     val unattributed: Long,
-    /** 账号太多、放不下：各个账号的折合金额没带按模型、按设备的（「无法识别账号」那一份也没带） */
+    /** 账号太多、放不下：各个账号的折合金额没带按模型、按设备的（3.9.8 以前的宿主连「无法识别账号」那一份也不带；起的带着，没有按模型的） */
     val brief: Boolean,
     /** 那台电脑在设备列表里的编号（和账号的 devices 里同一台的 key 一样）；以前的 cca 没给是空的 */
     val me: String,
     /**
-     * 那台电脑自己认不出是哪个账号的用量（和账号的折合金额一样的样子，按日历的周切）：「无法识别账号」那一组里一台电脑一行。
-     * 没有这种用量、以前的 cca、账号太多没带时是 null
+     * 那台电脑自己认不出是哪个账号的用量（和账号的折合金额一样的样子，按日历的周切）：「无法识别账号」那一组里一台电脑一行，算进合计。
+     * 3.9.8 起带着读缓存的、输入的 token 和按模型的（太长时不带按模型的）。没有这种用量、以前的 cca（3.9.8 以前的账号太多时也）没带时是 null
      */
     val orphan: AccountCost?,
     /** 那台电脑在设备列表里的名字（「无法识别账号」那一行写它） */
     val orphanName: String,
+    /**
+     * 那台电脑上不在账号表里的账号的用量（3.9.8 起；以前的 cca、没有时是空的）：它自己的那一份，以前经 Team 同步过的另带别的设备的
+     * （3.9.11 起）。各组的「不在列表里的账号」，算进合计
+     */
+    val removed: List<HostRemoved>,
     /**
      * 那台电脑上的会话（宿主的 sessions_doc：近 14 天、每种工具最多 20 个，最后一条回复新的在前，宿主排好的；App 的「会话用量」）：
      * 只在那台电脑上统计，不经 Team 同步，只经配对给这台手机。以前的 cca、一个都没有、太长没放（sessionsLeftOut）时是空的
@@ -515,19 +631,32 @@ class HostCost private constructor(
     val sessions: List<HostSession>,
     /** 太长、放不下，没带会话用量（宿主给的 `"sessions": false`）：照它说一声，不说成没有会话 */
     val sessionsLeftOut: Boolean,
+    /**
+     * 同上，按金额挑的（宿主给的 sessions_by_usd：近 14 天的会话里每种工具金额最多的 20 个，金额多的在前，宿主排好的；「会话用量」的
+     * 「按金额」）。以前的 cca 没给、太长没放（sessionsByUSDLeftOut）、会话用量都没放时是 null：按金额看时只排得了 sessions 里的那几个
+     */
+    val sessionsByUSD: List<HostSession>?,
+    /** 太长、放不下，没带按金额挑的那一份（宿主给的 `"sessions_by_usd": false`；最后使用的那一份还带着） */
+    val sessionsByUSDLeftOut: Boolean,
 ) {
     override fun equals(other: Any?): Boolean =
         other is HostCost && pricesDate == other.pricesDate && updatedEpoch == other.updatedEpoch && scanning == other.scanning &&
             unattributed == other.unattributed && brief == other.brief && me == other.me && orphan == other.orphan &&
-            orphanName == other.orphanName && sessions == other.sessions && sessionsLeftOut == other.sessionsLeftOut
+            orphanName == other.orphanName && removed == other.removed && sessions == other.sessions && sessionsLeftOut == other.sessionsLeftOut &&
+            sessionsByUSD == other.sessionsByUSD && sessionsByUSDLeftOut == other.sessionsByUSDLeftOut
 
-    override fun hashCode(): Int = listOf(pricesDate, scanning, unattributed, brief, me, orphan, orphanName, sessions, sessionsLeftOut).hashCode()
+    override fun hashCode(): Int =
+        listOf(pricesDate, scanning, unattributed, brief, me, orphan, orphanName, removed, sessions, sessionsLeftOut, sessionsByUSD).hashCode()
 
     override fun toString(): String =
         "HostCost(pricesDate=$pricesDate, updatedEpoch=$updatedEpoch, scanning=$scanning, unattributed=$unattributed, brief=$brief, me=$me, " +
-            "orphan=$orphan, orphanName=$orphanName, sessions=$sessions, sessionsLeftOut=$sessionsLeftOut)"
+            "orphan=$orphan, orphanName=$orphanName, removed=$removed, sessions=$sessions, sessionsLeftOut=$sessionsLeftOut, " +
+            "sessionsByUSD=$sessionsByUSD, sessionsByUSDLeftOut=$sessionsByUSDLeftOut)"
 
     companion object {
+        /** 最多认几项（三种工具各 status.rs 的 COST_REMOVED 个账号、再加记不出邮箱的那一项还有富余） */
+        const val removedMax = 32
+
         /** 每种工具最多认几个会话（宿主的 SESS_PHONE：每种工具各算各的，App 按工具分组；3.8.13 以前的宿主是一共 20 个，照样认） */
         const val recentMax = 20
 
@@ -536,13 +665,6 @@ class HostCost private constructor(
 
         fun fromJson(x: Any?): HostCost? {
             val j = jsonObject(x) ?: return null
-            val per = HashMap<String, Int>()
-            val sessions = (jsonArray(j["sessions"]) ?: emptyList()).take(scanMax).withIndex().mapNotNull { (i, row) ->
-                val s = HostSession.fromJson(row, i.toLong()) ?: return@mapNotNull null
-                val n = (per[s.tool] ?: 0) + 1
-                per[s.tool] = n
-                if (n <= recentMax) s else null
-            }
             return HostCost(
                 pricesDate = clean(j["prices_date"], 16),
                 updatedEpoch = finiteNumber(j["updated"]),
@@ -552,9 +674,104 @@ class HostCost private constructor(
                 me = AccountCost.deviceKey(j["me"]),
                 orphan = AccountCost.fromJson(j["orphan"]),
                 orphanName = clean(jsonObject(j["orphan"])?.get("name"), 48),
-                sessions = sessions,
+                removed = (jsonArray(j["removed"]) ?: emptyList()).take(removedMax).mapNotNull { HostRemoved.fromJson(it) },
+                sessions = sessionList(j["sessions"]) ?: emptyList(),
                 sessionsLeftOut = jsonBool(j["sessions"]) == false,
+                sessionsByUSD = sessionList(j["sessions_by_usd"]),
+                sessionsByUSDLeftOut = jsonBool(j["sessions_by_usd"]) == false,
             )
+        }
+
+        /** 宿主给的一份会话（sessions、sessions_by_usd）：前 scanMax 项里坏的不要，每种工具最多 recentMax 个，照宿主排好的先后；不是数组的是 null */
+        fun sessionList(x: Any?): List<HostSession>? {
+            val l = jsonArray(x) ?: return null
+            val per = HashMap<String, Int>()
+            return l.take(scanMax).withIndex().mapNotNull { (i, row) ->
+                val s = HostSession.fromJson(row, i.toLong()) ?: return@mapNotNull null
+                val n = (per[s.tool] ?: 0) + 1
+                per[s.tool] = n
+                if (n <= recentMax) s else null
+            }
+        }
+    }
+}
+
+/**
+ * 那台电脑上不在账号表里的账号（删掉了的、收起来的、不经 cca 登录的）的用量（宿主的 removed_doc，3.9.8 起）：一种工具里一个账号的
+ * （带 aid）或者并成的一项（不带）。cost 是那台电脑自己的那一份；以前经 Team 同步过的账号另带别的设备的那几份（others，3.9.11 起）
+ */
+class HostRemoved(
+    /** claude、codex、agy */
+    val tool: String,
+    accounts: Long,
+    /**
+     * 账号摘要（和账号的 aid 一样算：同一个 Team 的盐）：别的电脑列着这个账号、那一行用过它的设备里有这台电脑时，这台的这一份已经在
+     * 那一行里了，App 不再加（Pages.costRemoved）。并成的一项、那台电脑不在 Team 里时是空的
+     */
+    val aid: String = "",
+    /** 那台电脑自己的那一份（不带按设备的、同步的状态）；它没用过、只有别的设备用过的账号是 null（3.9.11 起；以前的 App 不认这样的项） */
+    val cost: AccountCost?,
+    others: List<HostRemovedShare> = emptyList(),
+) {
+    /** 几个账号 */
+    val accounts: Long = maxOf(accounts, 1L)
+
+    /** 别的设备经 Team 同步来的那几份（宿主的 others：以前同步过、现在不在它账号表里的账号；Brief 时不放） */
+    val others: List<HostRemovedShare> = if (aid.isEmpty()) emptyList() else others
+
+    override fun equals(other: Any?): Boolean =
+        other is HostRemoved && tool == other.tool && accounts == other.accounts && aid == other.aid && cost == other.cost &&
+            others == other.others
+
+    override fun hashCode(): Int = listOf(tool, accounts, aid, cost, others).hashCode()
+
+    override fun toString(): String = "HostRemoved(tool=$tool, accounts=$accounts, aid=$aid, cost=$cost, others=$others)"
+
+    companion object {
+        /** 最多认几台别的设备（宿主的 COST_DEVICES 还有富余） */
+        const val othersMax = 16
+
+        /**
+         * {"tool", "n": 几个账号, "aid", "cost": 和账号的一样, "others": [{"k", "name", "stale", "cost"}]}：没有工具的、cost 和 others
+         * 都没有的不要；aid 不是 32 个小写十六进制字符的当没有（没有 aid 的不认 others：去不了重）；others 里坏的、编号重复的不要
+         */
+        fun fromJson(x: Any?): HostRemoved? {
+            val j = jsonObject(x) ?: return null
+            val tool = clean(j["tool"], 16)
+            val aid = (j["aid"] as? String)?.takeIf { lowerHex(it, 32) } ?: ""
+            val others = ArrayList<HostRemovedShare>()
+            if (aid.isNotEmpty()) {
+                for (o in (jsonArray(j["others"]) ?: emptyList()).take(othersMax)) {
+                    val s = HostRemovedShare.fromJson(o) ?: continue
+                    if (others.none { it.key == s.key }) others.add(s)
+                }
+            }
+            val cost = AccountCost.fromJson(j["cost"])
+            if (tool.isEmpty() || (cost == null && others.isEmpty())) return null
+            return HostRemoved(tool, roundedInt(j["n"]) ?: 1L, aid, cost, others)
+        }
+    }
+}
+
+/** 不在那台电脑账号表里的一个账号在别的一台设备上的那一份（宿主的 removed_doc 的 others 的一项，3.9.11 起） */
+data class HostRemovedShare(
+    /** 设备的编号（和账号的 devices 里同一台的 key、那台电脑的 HostCost.me 一样） */
+    val key: String,
+    /** 设备的名字 */
+    val name: String,
+    /** 很久没同步了 */
+    val stale: Boolean = false,
+    /** 那台设备的那一份（不带按设备的、同步的状态） */
+    val cost: AccountCost,
+) {
+    companion object {
+        /** {"k": 设备的编号, "name", "stale": true, "cost"}：编号不对、没有按周按天的不要 */
+        fun fromJson(x: Any?): HostRemovedShare? {
+            val j = jsonObject(x) ?: return null
+            val cost = AccountCost.fromJson(j["cost"]) ?: return null
+            val key = AccountCost.deviceKey(j["k"])
+            if (key.isEmpty()) return null
+            return HostRemovedShare(key, clean(j["name"], 48), jsonBool(j["stale"]) ?: false, cost)
         }
     }
 }
@@ -582,7 +799,7 @@ class HostSession(
     unpricedRequests: Long = 0,
     /** 金额最多的几个模型（cca 给的，最多 3 个，金额多的在前） */
     val models: List<HostSessionModel> = emptyList(),
-    /** 在那台电脑给的列表里第几个（宿主排好的先后） */
+    /** 在那台电脑给的列表（sessions 或者 sessions_by_usd）里第几个（宿主排好的先后） */
     val index: Long,
 ) {
     /** 第一条、最后一条回复的时间（那台电脑的钟）；开始晚于最后的当作同一刻（Swift 的 min(firstEpoch, lastEpoch)） */

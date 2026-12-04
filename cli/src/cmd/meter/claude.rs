@@ -6,9 +6,10 @@
 //! 状态栏的 JSON 从 stdin 进；退出码是 0 才显示它的输出（每行去掉两头的空白，空行不要）。它做两件事：
 //! - 记下这次会话花了多少（live.rs 的 `live/cli-<进程号>.json`：第一次见到这个会话 id、重新算起、本次的分数变了才写）；本次变了时
 //!   叫手机那边更新（最多每分钟一次，被挡住的那一次排到时候补上）
-//! - 输出 cca 的那一段（cost/fmt.rs 的 `segment`：本次金额、上下文用了多少、5 小时 / 每周的额度）。用户自己配了状态栏的（`user_line`：--settings 里的
-//!   这一份顶掉了它）用同一份 JSON、同样用 bash 接着运行它，它的第一行接在 cca 的那一段后面（`│` 隔开），别的行照旧；它的退出码不是
-//!   0 时照 Claude Code 的规矩不显示它的输出，只有 cca 的那一段
+//! - 输出 cca 的那一段（cost/fmt.rs 的 `segment`：本次金额、上下文用了多少、5 小时 / 每周的额度）。用户自己配了状态栏时 cca 不加
+//!   statusLine（`status_line`：--settings 里的这一份会顶掉用户的；2026-12-03 起，以前 cca 的那一段在前、用户的接在后面）；在用户配好以前、
+//!   或者由旧版 cca 启动的会话里看到用户的（`user_line`），只用同一份 JSON、同样用 bash 原样运行用户的（meter.rs 的 `run_through`：输出、
+//!   退出码照它），cca 的那一段不输出，本次照样记下
 //!
 //! 出什么错都不说话、退出 0：状态栏上少一段比显示一堆错好
 
@@ -26,37 +27,28 @@ use std::io::{Read, Seek, SeekFrom};
 
 /// 状态栏的 JSON 最多读这么多（agy 的那一份也是）
 const INPUT_MAX: u64 = 256 << 10;
-/// 用户自己的状态栏命令最多等这么久（秒）：Claude Code 自己不限，可新的一次开始时就不要这一次了，这里只是别让卡住的一直挂着
-const USER_WAIT: f64 = 10.0;
 /// 会话记录最后这么多字节里找 cost-state（Claude Code 退出时写在最后一行，一行一两 KB）
 const TAIL: u64 = 256 << 10;
-/// 用户的 statusLine 里照抄的几项（Claude Code 2.1.332 认的：留白、每隔几秒再刷新、藏起 vim 模式的提示）
-const COPIED: [&str; 3] = ["padding", "refreshInterval", "hideVimModeIndicator"];
 
 /// 经 --settings 交给 Claude Code 的 statusLine（accounts.rs 的 `run_args`，只给官方账号）：状态栏开着（`line_on`）、bash 给了 CCA_PID
-/// （`run_pid`）才有。--settings 里的 statusLine 顶掉用户自己的那一份，所以
-/// 它的命令由 `claude-status` 接着运行（`user_line`），留白这些照抄启动的这个文件夹里看得到的那一份
+/// （`run_pid`）、用户自己没配状态栏（`user_line`，照启动的这个文件夹里看得到的那几份）才有。--settings 里的 statusLine 顶掉用户自己的
+/// 那一份，所以用户配了的不加（不顶掉它；这样的会话也就不记本次金额）
 pub fn status_line(key: &str) -> Option<Dict> {
     if !super::line_on() {
         return None;
     }
     let pid = super::run_pid()?;
-    let command = super::status_command("_claude-status", "claude-status", &[acct_id(key, t()), pid.to_string()]);
-    let line = dict! { "type" => "command", "command" => command };
     let here = std::env::current_dir().ok().and_then(|d| d.to_str().map(str::to_string)).unwrap_or_default();
-    if let Some(u) = user_line(&t().master, &here) {
-        for k in COPIED {
-            if let Some(v) = u.get(k).filter(|v| v.as_num().is_some() || v.is_bool()) {
-                line.set(k, v);
-            }
-        }
+    if user_line(&t().master, &here).is_some() {
+        return None;
     }
-    Some(line)
+    let command = super::status_command("_claude-status", "claude-status", &[acct_id(key, t()), pid.to_string()]);
+    Some(dict! { "type" => "command", "command" => command })
 }
 
 /// 用户自己的状态栏：Claude Code 照项目的 .claude/settings.local.json、.claude/settings.json、用户的 settings.json（config_dir 下：
-/// 共享的 ~/.claude，账号的配置目录里的 settings.json 链到它）的先后只认一个。type 是 command（没写也算）、命令不空、不是 cca 自己的
-/// （`_claude-status`；3.7.6 的 `_claude-statusline` 也带着这几个字）才算；都没有是 None
+/// 共享的 ~/.claude，账号的配置目录里的 settings.json 链到它）的先后只认一个。type 是 command（没写也算）的要命令不空、不是 cca 自己的
+/// （`_claude-status`；3.7.6 的 `_claude-statusline` 也带着这几个字）；别的 type 不知道是什么，也算用户的（cca 不顶掉它）；都没有是 None
 pub fn user_line(config_dir: &str, project: &str) -> Option<Dict> {
     let mut files = Vec::new();
     if !project.is_empty() {
@@ -66,10 +58,17 @@ pub fn user_line(config_dir: &str, project: &str) -> Option<Dict> {
     files.push(path::join(config_dir, "settings.json"));
     files.iter().find_map(|f| {
         let line = load_quiet(f)?.as_dict()?.dict("statusLine")?;
-        let cmd = line.str("command")?;
-        let command = line.get("type").is_none_or(|x| x.is_none() || x.as_str() == Some("command"));
-        (command && !cmd.trim().is_empty() && !cmd.contains("_claude-status")).then_some(line)
+        match command_of(&line) {
+            Some(cmd) if cmd.trim().is_empty() || cmd.contains("_claude-status") => None,
+            _ => Some(line),
+        }
     })
+}
+
+/// statusLine 的命令：type 是 command（没写也算）时是 command（没写是空的），别的 type 是 None
+fn command_of(line: &Dict) -> Option<String> {
+    let command = line.get("type").is_none_or(|x| x.is_none() || x.as_str() == Some("command"));
+    command.then(|| line.str("command").map(|c| c.to_string()).unwrap_or_default())
 }
 
 /// 一份状态栏的 JSON 里 cca 要的
@@ -136,11 +135,14 @@ pub fn cmd_claude_status(args: &[String]) -> R<()> {
         (Some(dir), Some(pid)) => meter(&dir, &args[0], pid, &seen, time()),
         _ => None,
     };
-    let ours = fmt::segment(usd, seen.ctx, seen.five, seen.week);
-    let theirs = user_line(&t().master, &seen.project)
-        .and_then(|l| l.str("command"))
-        .and_then(|cmd| super::run_user("bash", &cmd, (!tty).then_some(raw.as_slice()), USER_WAIT));
-    let text = super::join(&ours, theirs.as_deref().unwrap_or(""));
+    // 用户自己配了状态栏（这个会话是在那以前、或者由旧版 cca 启动的）：本次照样记下（上面），状态栏上只有用户的（原样运行它）
+    if let Some(mine) = user_line(&t().master, &seen.project) {
+        return match command_of(&mine) {
+            Some(cmd) => super::run_through("bash", &cmd, (!tty).then_some(raw)),
+            None => Ok(()),
+        };
+    }
+    let text = fmt::segment(usd, seen.ctx, seen.five, seen.week);
     if !text.is_empty() {
         out_raw!("{text}\n");
     }
@@ -340,6 +342,14 @@ mod tests {
             .unwrap();
         assert_eq!(user_line(c, p).and_then(|l| l.str("command")).as_deref(), Some("echo local"));
         assert_eq!(user_line(c, "").and_then(|l| l.str("command")).as_deref(), Some("echo user"));
+        // 命令是空的不算；别的 type 不知道是什么，也算用户的（cca 不顶掉它），只是没有能接着运行的命令
+        std::fs::write(proj.join(".claude/settings.local.json"), r#"{"statusLine":{"type":"command","command":"  "}}"#).unwrap();
+        assert_eq!(user_line(c, p).and_then(|l| l.str("command")).as_deref(), Some("echo project"));
+        std::fs::write(proj.join(".claude/settings.local.json"), r#"{"statusLine":{"type":"widget","name":"x"}}"#).unwrap();
+        let other = user_line(c, p).unwrap();
+        assert_eq!(other.str("type").as_deref(), Some("widget"));
+        assert_eq!(command_of(&other), None);
+        assert_eq!(command_of(&user_line(c, "").unwrap()).as_deref(), Some("echo user"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

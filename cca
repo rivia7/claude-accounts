@@ -57,7 +57,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-VERSION="3.9.4"
+VERSION="3.9.12"
 ANDROID_APP="3.9.4"   # Android 上的 cca App 最近一次改动的那一版（正式版的号；改了 android/ 里进安装包的东西就改成要发的那一版，release.sh 查）：
                       # 配对的手机上的 App 比它旧时提示有新版本（docs/dev/android.md「新版本的提示」）
 UPDATE_REPO="https://github.com/rivia7/claude-accounts"
@@ -2743,10 +2743,11 @@ cmd_rename() {   # cca [codex] rename <账号> <新别名>：改别名（新别�
 	printf '%s\n' "$new"
 }
 
-cmd_tz() {   # cca [codex|agy] tz <账号> [on|off]：这个账号的 Chrome、桌面 App 用不用出口所在地的时区（默认用，docs/dev/isolation.md
-	# 「时区跟出口」）。工具的 state 里关掉的账号记在 exit_tz_off（py exit-tz）；之后打开的才照它，开着的实例 cca 打开时提示退出重开。
+cmd_tz() {   # cca [codex|agy] tz <账号> [on|off]：这个账号的 Chrome、桌面 App 用不用出口所在地的时区（新加的账号默认用；升级到 3.9.12
+	# 时已有的账号关掉，只做一次，docs/dev/isolation.md「时区跟出口」）。工具的 state 里关掉的账号记在 exit_tz_off（py exit-tz）；
+	# 之后打开的才照它，开着的实例 cca 打开时提示退出重开。
 	# 不交互（图形界面、远程管理用它）；看的时候 stdout 打印 on / off
-	local key out msg usage="用法: ${CMD} tz <账号> [on | off]（账号的浏览器和 App 用出口所在地的时区，默认开）"
+	local key out msg usage="用法: ${CMD} tz <账号> [on | off]（账号的浏览器和 App 用出口所在地的时区，新加的账号默认开）"
 	[ $# -ge 1 ] && [ $# -le 2 ] || die "$usage"
 	case "${2:-}" in ''|on|off) ;; *) die "$usage" ;; esac
 	key=$(py resolve "$1") || FAIL_CODE=account_missing die "没找到账号：$1"
@@ -4079,7 +4080,36 @@ cmd_limit_resets() {   # cca limit-resets [账号]：claude.ai 的用量页。Cl
 	cmd_web "${1:-}" https://claude.ai/settings/usage 用量页 mail
 }
 
-cmd_browser() {   # Claude Code 登录时经 BROWSER 调用：在当前账号的浏览器实例里打开，登录地址没带邮箱时补上
+cmd_browser() {   # Claude Code 经 BROWSER 调用（登录页、会话里点开的链接；Codex、agy 账号登录时 cca 自己调）：在当前账号的浏览器实例里
+	# 打开（browser_open）。回调它的工具多半不看它说了什么：Claude Code（2.1.336）把它的 stdin、stdout、stderr 都接到 /dev/null，没打开时
+	# 用户什么都看不到（3.9.3–3.9.11 账号的 Chrome 停在 about:blank 就没人看见为什么）。这时 stderr 不是终端：有控制终端的话（Claude Code
+	# 起它时没有另开会话）先把要说的记下来，没打开（退出码不是 0）时连同一句开头写到终端上（browser_tell）；打开了照旧什么都不说
+	local said rc
+	if [ -t 2 ] || ! { : >/dev/tty; } 2>/dev/null || ! said=$(mktemp "${TMPDIR:-/tmp}/cca-browser.XXXXXX" 2>/dev/null); then
+		browser_open "$@"
+		return
+	fi
+	( browser_open "$@" ) 2>"$said"; rc=$?
+	[ "$rc" -eq 0 ] || browser_tell "$said"
+	rm -f "$said"
+	return "$rc"
+}
+
+browser_tell() {   # browser_tell 文件：cca _browser 没打开时，把它说的话（文件里）写到控制终端上。工具可能把终端设成了原始模式（\n
+	# 不回到行首）：每行用 \r\n 结尾；先换一行，不接在工具的提示后面
+	local line who="账号"
+	[ -z "${CCA_ACCOUNT:-}" ] || who=" ${CCA_ACCOUNT%%"("*} "
+	{
+		if [ -s "$1" ]; then
+			printf '\r\n✗ 没能在%s专属的浏览器里打开网页：\r\n' "$who"
+			while IFS= read -r line || [ -n "$line" ]; do printf '%s\r\n' "$line"; done < "$1"
+		else
+			printf '\r\n✗ 没能在%s专属的浏览器里打开网页\r\n' "$who"
+		fi
+	} >/dev/tty 2>/dev/null
+}
+
+browser_open() {   # cmd_browser 的正文：登录地址没带邮箱时补上，在当前账号的浏览器实例里打开
 	local key="${CCA_ACCOUNT:-$(py get last)}" url
 	eval "$(py env "$key")" || exit 1
 	[ -n "${CCA_PROXY:-}" ] && ACC_PROXY="$CCA_PROXY"   # 启动它的 cca 选好的出口（在外面时是本机 Clash 的端口）
@@ -5792,13 +5822,20 @@ cmd_remote() {
 			esac
 			out=$(py remote-end "$code" 2>&1) || die "${out:-没有结束成}"
 			okay "会话 ${code:0:8} 已经结束"; gui_done remote_updated "会话已经结束" ;;
-		*) die "用法：cca remote [status|on|off|list|attach [-r] [会话编号]|end [会话编号]|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		rename)   # 给一个会话起别名（这台机器上的、配对过的机器上能操作的；别名记在会话的宿主那里，各处都照它显示）。空的别名是去掉。
+			        # 找会话、改名都在辅助程序（remote-rename：退出码 64 / 65 / 66 照 attach 的，67 改不了）；stdout 是改好的别名
+			[ $# -eq 3 ] || die "用法：cca remote rename 会话编号 别名（别名写 \"\" 是去掉）"
+			out=$(py remote-rename "$2" "$3" 2>&1); rc=$?   # 成了只有 stdout 那一行（stderr 什么都不说），没成只有 stderr 的原因
+			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }   # 和 die 一样说，退出码照辅助程序的
+			if [ -n "$out" ]; then okay "会话 ${2:0:8} 的别名改成了「${out}」"; gui_done remote_updated "已改名"
+			else okay "会话 ${2:0:8} 的别名去掉了"; gui_done remote_updated "已去掉别名"; fi ;;
+		*) die "用法：cca remote [status|on|off|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
 	esac
 }
 
 remote_template() {   # cca remote template …：远程启动用的模板（docs/dev/launch.md）。list [--json]、add、rm；存取、校验都在辅助程序（remote-template）
-	local name="" tool="" dir="" replace="" out line="" byline=""
-	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--replace 编号] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
+	local name="" tool="" dir="" replace="" out line="" byline="" model="" effort="" fast=""
+	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--replace 编号] [--model 模型] [--effort low|medium|high|xhigh|max] [--fast on|off] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
 	case "${1:-list}" in
 		list|ls)
 			case "$#:${2:-}" in 0:|1:|2:--json) ;; *) die "$usage" ;; esac
@@ -5807,15 +5844,16 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			if [ -z "$out" ]; then info "还没有模板（加一个：cca remote template add）"; return 0; fi
 			printf '%s\n' "$out"
 			if ! py remote-launcher wanted launch; then say "  还没有配对的设备能用它们：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi ;;
-		add)   # 没写的在终端里问（App 都给全）。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理；
+		add)   # 没写的在终端里问（App 都给全；模型、思考强度、快速模式不问：不写是照工具自己的）。账号不在模板里（3.7.10 起：起会话时挑），3.7.9 及以前的 App 还会给 --account：收下、不理；
 		       # 模板不分 Team，3.7.12～3.9.0 的 App 还会给 --team：也收下、不理
 			shift
 			while [ $# -gt 0 ]; do
 				case "$1" in
 					--) shift; break ;;
-					--name|--tool|--account|--dir|--team|--replace|--args-line)   # --args-line：照 shell 的写法写成的一行参数（App 给的），辅助程序拆
+					--name|--tool|--account|--dir|--team|--replace|--model|--effort|--fast|--args-line)   # --args-line：照 shell 的写法写成的一行参数（App 给的），辅助程序拆
 						[ $# -ge 2 ] || die "$usage"
-						case "$1" in --name) name=$2 ;; --tool) tool=$2 ;; --account|--team) ;; --dir) dir=$2 ;; --replace) replace=$2 ;; *) line=$2 byline=1 ;; esac
+						case "$1" in --name) name=$2 ;; --tool) tool=$2 ;; --account|--team) ;; --dir) dir=$2 ;; --replace) replace=$2 ;;
+							--model) model=$2 ;; --effort) effort=$2 ;; --fast) fast=$2 ;; *) line=$2 byline=1 ;; esac
 						shift 2 ;;
 					*) die "$usage" ;;
 				esac
@@ -5826,7 +5864,9 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			[ -n "$dir" ] || dir=$(ask "在哪个文件夹里启动: " "$PWD")
 			[ -n "$name" ] || { say "已取消"; gui_cancelled; return 1; }
 			if [ -n "$byline" ]; then set -- --args-line "$line"; else set -- -- "$@"; fi
-			out=$(py remote-template add "$name" "$tool" "$dir" ${replace:+--replace "$replace"} "$@" 2>&1) || die "${out:-没有存成}"
+			# 模型、思考强度、快速模式：另外设的（docs/dev/launch.md「模型、思考强度、快速模式」），空的等于没写；对不对、和参数重不重复辅助程序查
+			out=$(py remote-template add "$name" "$tool" "$dir" ${replace:+--replace "$replace"} ${model:+--model "$model"} \
+				${effort:+--effort "$effort"} ${fast:+--fast "$fast"} "$@" 2>&1) || die "${out:-没有存成}"
 			IFS=$'\t' read -r replace name <<<"$out"
 			okay "已存好模板「${name}」（编号 ${replace}）"
 			if ! py remote-launcher wanted launch; then say "  配对的设备要能用它：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi
@@ -6061,6 +6101,7 @@ launch() {
 		sel=$(py resolve "$OPT_ACCOUNT") || exit 1
 	elif [ -z "$sel" ]; then
 		if interactive; then
+			team_dropped_ask   # Team 不再给、这台设备本来就有的这个工具的账号：先问收起来还是留着
 			sel=$(menu) || exit 0
 		else
 			sel=$(py get last)
@@ -6682,7 +6723,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -6910,7 +6951,7 @@ team_bg_sync() {   # cca _team-sync（team_hook 在后台起的）：各个 Team
 
 cmd_cost() {   # cca cost sync [--now] [--json]：统计折合金额（读新增的会话记录、和别的设备同步），三种工具一起；--json 给 App（PROTOCOL 3.5）。
 	# cca cost hook [on|off]：Claude App 里的 Code 会话记下账号（cost_hook）；cca cost line [on|off]：状态栏里的本次金额（cost_line）；
-	# cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：会话用量，这台设备上的会话各花了多少（cost_sessions）；
+	# cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]：会话用量，这台设备上的会话各花了多少（cost_sessions）；
 	# cca [codex] cost review [模型 | default]：Codex 的自动审查按哪个模型的价格折算（cost_review）；
 	# 别的（cca [codex|agy] cost [账号…] [--days] [--json]）：在终端里看折合金额（cost_show）
 	local a out rc
@@ -6957,9 +6998,10 @@ cost_show() {   # cca [codex|agy] cost [账号…] [--days] [--json]：在终端
 	esac
 }
 
-cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--json]：会话用量，这台设备上的会话各花了多少（辅助程序的 cost-sessions，
-	# docs/dev/cost.md「每个会话的用量」）：只读（CCA_RO=1，同 cost_show），看完在后台统计一次；--json 给脚本（PROTOCOL 3.5）
-	local key out rc json="" limit=20 use="用法: ${CMD} cost sessions [账号…] [--limit N] [--json]"
+cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]：会话用量，这台设备上的会话各花了多少（辅助程序的
+	# cost-sessions，docs/dev/cost.md「每个会话的用量」）：默认最后使用的在前，--sort usd 金额多的在前（近 30 天全部里金额最多的）；
+	# 只读（CCA_RO=1，同 cost_show），看完在后台统计一次；--json 给脚本（PROTOCOL 3.5）
+	local key out rc json="" limit=20 sort=time use="用法: ${CMD} cost sessions [账号…] [--limit N] [--sort time|usd] [--json]"
 	local -a keys=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -6967,6 +7009,9 @@ cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--j
 			--limit)
 				case "${2:-}" in ''|*[!0-9]*) die "--limit 后面要写个数（${use}）" ;; esac
 				limit=$2; shift ;;
+			--sort)
+				case "${2:-}" in time|usd) ;; *) die "--sort 后面写 time（最后使用的在前）或 usd（金额多的在前）（${use}）" ;; esac
+				sort=$2; shift ;;
 			-h|--help) say "$use"; return 0 ;;
 			-*) die "不认识的参数: ${1}（${use}）" ;;
 			*)
@@ -6979,7 +7024,7 @@ cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--j
 	done
 	[ "$limit" -gt 0 ] 2>/dev/null || die "--limit 要大于 0（${use}）"
 	[ -f "$CFG" ] || { fail_warn cost_off "还没安装：请在终端里运行 $SELF install"; return 2; }
-	out=$(CCA_RO=1 py cost-sessions "${json:-table}" "$(term_cols)" "$limit" "${keys[@]}"); rc=$?
+	out=$(CCA_RO=1 py cost-sessions "${json:-table}" "$(term_cols)" "$limit" "$sort" "${keys[@]}"); rc=$?
 	case $rc in
 		0) printf '%s\n' "$out" ;;
 		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有官方账号（同 cost_show）
@@ -7034,23 +7079,24 @@ cost_hook() {   # cca cost hook [on|off]：Claude App 里的 Code 会话（会�
 	esac
 }
 
-cost_line() {   # cca cost line [on|off]：cca 启动的会话显示本次金额、上下文和额度（默认开；Claude Code、agy 在状态栏里，用户自己的状态栏接在
-	# 后面；Codex 0.172 起底栏只显示这一段，更早的底栏只显示上下文和额度；Codex 的金额照会话记录算）。config.json 的 cost_line（py cost-line-set：关是写 false，开是去掉这一项）；之后启动的会话才照它。第三方 API 账号的会话不显示
+cost_line() {   # cca cost line [on|off]：cca 启动的会话在状态栏里显示本次金额、上下文和额度（默认开；Claude Code、agy 在状态栏里，
+	# Codex 0.172 起底栏只显示这一段，更早的底栏只显示上下文和额度；Codex 的金额照会话记录算）。用户自己配了状态栏的工具不加，照用户的
+	# （docs/dev/cost.md「状态栏里的本次金额」）。config.json 的 cost_line（py cost-line-set：关是写 false，开是去掉这一项）；之后启动的会话才照它。第三方 API 账号的会话不显示
 	local out
 	case "${1:-}" in
 		"")
 			out=$(py cost-line-set status) || die "没能读 config.json"
 			case "$out" in
-				on) okay "开着：cca 启动的会话显示本次金额、上下文和额度（Claude Code、Antigravity 在状态栏里，你自己的状态栏接在后面；Codex 在底栏里）。不要：${CMD} cost line off" ;;
+				on) okay "开着：cca 启动的会话在状态栏里显示本次金额、上下文和额度（Claude Code、Antigravity 在状态栏里，Codex 在底栏里；你自己配了状态栏的不加，照你的）。不要：${CMD} cost line off" ;;
 				cost_off) info "开着，可折合金额关掉了（config.json 里写着 \"cost\": false）：状态栏里照样不显示" ;;
-				*) info "关着：cca 启动的会话不显示本次金额、上下文和额度。要显示：${CMD} cost line on" ;;
+				*) info "关着：cca 启动的会话的状态栏照旧，不加本次金额、上下文和额度。要显示：${CMD} cost line on" ;;
 			esac ;;
 		on|off)
 			out=$(py cost-line-set "$1") || die "没能改 config.json"
 			case "$1:$out" in
 				on:cost_off) out="已打开；不过折合金额关着（config.json 里写着 \"cost\": false），状态栏里照样不显示" ;;
-				on:*) out="已打开：之后启动的会话显示本次金额、上下文和额度（开着的会话不变）" ;;
-				*) out="已关掉：之后启动的会话不再显示本次金额、上下文和额度（开着的会话不变）" ;;
+				on:*) out="已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（你自己配了状态栏的不加；开着的会话不变）" ;;
+				*) out="已关掉：之后启动的会话的状态栏不再加本次金额、上下文和额度（开着的会话不变）" ;;
 			esac
 			okay "$out"; gui_done cost_line "$out" ;;
 		*) die "用法: ${CMD} cost line [on | off]" ;;
@@ -7096,6 +7142,8 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
       cca team leave [Team]                        退出（管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器，--keep-server 不卸）
       cca team reset-aliases [Team]                这台设备上的账号都改回 Team 给的别名，以后跟着 Team 改（有账号在几个 Team 里时问
                                                    优先用哪个 Team 的；写了 Team 就优先用它的）。只改一个账号：cca rename 账号 --team
+      cca team dropped [park|keep all|工具:邮箱…]   这台设备原本就有、Team 不再给的账号：收起来（登录还留着）还是留着
+                                                   （不带参数时列出来问你）
     管理员：
       cca team new 名字 [--device 这台设备的名字] [--accounts all|none|工具:邮箱,…]
                                                    建一个 Team（接着部署它的同步服务器）。这台设备上哪些账号放进去：不写 --accounts 时问你
@@ -7124,7 +7172,8 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
                                                    加（粘贴代理链接或 Clash 节点配置）/ 照一个节点复制（换名字、端口）/ 去掉节点
       cca team node Team test [节点…] [--tool 工具] [--json]   起一个临时内核实测这些节点的出口（不写是全部）
       cca team node Team install 节点|-            各台设备经内置代理安装客户端时用哪个节点（- 是不再指定）
-      cca team alias Team 账号 新别名              改一个账号在这个 Team 里的别名（没起过的各工具各自编成「Team 的名字-1」「Team 的名字-2」……；
+      cca team alias Team 账号 新别名              改一个账号在这个 Team 里的别名（没起过的按它在这个工具里的位置编成「Team 的名字-1」
+                                                   「Team 的名字-2」……，增减账号时后面的跟着重新编号；
                                                    账号写 工具:邮箱 只改这个工具里的，只写邮箱改它在的每个工具里的）
       cca team alias Team --lock | --unlock        锁定（解开）账号的别名：锁定了，各台设备上照 Team 给的用、不能自己改
       cca team forwarder Team [账号] [域名… | off]
@@ -7180,6 +7229,7 @@ cmd_team() {
 		leave) team_leave "$@" ;;
 		new) team_new "$@" ;;
 		reset-aliases) team_reset_aliases "$@" ;;
+		dropped) team_dropped "$@" ;;
 		deploy) team_deploy "$@" ;;
 		hosted) team_hosted "$@" ;;
 		attach) team_attach "$@" ;;
@@ -7372,7 +7422,7 @@ team_alias_lock() {   # cca team alias Team --lock|--unlock：锁定（解开）
 	{ IFS= read -r name; IFS= read -r stored; } <<< "$out"
 	if [ "$on" = on ]; then
 		okay "已锁定「${name}」里账号的别名；$(team_stored "$stored")"
-		say "  各台设备下次同步配置时换成 Team 给的别名（自己改过的也换回来），之后在设备上改不了；这台设备的账号表不动"
+		say "  各台设备下次同步配置时换成 Team 给的别名（自己改过的也换回来），之后在设备上改不了（这台设备除外）"
 	else
 		okay "已解开「${name}」里账号的别名；$(team_stored "$stored")"
 		say "  各台设备上又能自己改别名了（现在用着的不变）"
@@ -7921,7 +7971,99 @@ team_sync() {   # cca team sync [Team]：同步一次配置，说每个 Team 的
 		fi
 	done <<< "$out"
 	team_settle
+	team_dropped_ask all   # Team 不再给、这台设备本来就有的账号：问收起来还是留着
 	return $bad
+}
+
+TEAM_DROPPED_USAGE="用法: cca team dropped [park|keep all|工具:邮箱…]（工具是 claude、codex、agy）"
+
+team_dropped() {   # cca team dropped [park|keep all|工具:邮箱…]（3.9.6 起）：Team 不再给、这台设备本来就有的账号（不像 Team 加进来的那样自动收起来），
+	# 收起来（从账号表拿掉，登录还留着，Team 再给回来时加回来）还是留着（以后就是这台设备自己的账号，不再问）。不写时列出还没定的、在终端里问
+	# （team_dropped_ask）；写了的照着做（App 的提示条、手机上的远程管理用）。收起来了就同步路由器、改启动器（team_settle）
+	local out st tool key tid tl label name np=0 nb=0 nk=0 n=0 lines="" msg=""
+	case "${1:-}" in
+		"")
+			[ $# -eq 0 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE"
+			out=$(py team-dropped list) || team_fail "$out" "没查成"
+			[ -n "$out" ] || { say "没有要你决定收起来还是留着的账号"; return 0; }
+			if [ -z "$PROMPT_GUI" ] && interactive; then team_dropped_ask all "$out"; return 0; fi
+			# 不能交互：列出来，说怎么定
+			while IFS=$'\t' read -r tool key tid tl label name; do
+				lines="${lines}    ${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"$'\n'
+				n=$((n + 1))
+			done <<< "$out"
+			team_dropped_head "$n" say
+			printf '%s' "$lines" >&2
+			if [ "$n" -eq 1 ]; then
+				say "要收起来运行 cca team dropped park all，要留着运行 cca team dropped keep all"
+			else
+				say "要都收起来运行 cca team dropped park all，要都留着运行 cca team dropped keep all（只处理其中一个时把 all 换成 工具:邮箱）"
+			fi
+			return 0 ;;
+		park|keep) [ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
+		*) FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
+	esac
+	out=$(py team-dropped "$@") || team_fail "$out" "没改成"
+	while IFS=$'\t' read -r st tool key tl label; do
+		case "$st" in
+			parked) np=$((np + 1)) ;;   # 收起来的、开着会话先不收的，对账时辅助程序已经一个个说了
+			busy) nb=$((nb + 1)) ;;
+			kept) nk=$((nk + 1)); okay "留下了 ${tl} 账号 ${label}：以后算这台设备自己的账号，不再问" ;;
+		esac
+	done <<< "$out"
+	[ "$np" -eq 0 ] || msg="收起了 ${np} 个账号（登录还留着，再给回来时不用重新登录）"
+	[ "$nb" -eq 0 ] || msg="${msg:+${msg}；}${nb} 个账号还开着命令行会话，等会话结束再收起来"
+	[ "$nk" -eq 0 ] || msg="${msg:+${msg}；}留下了 ${nk} 个账号"
+	[ "$np" -eq 0 ] || team_settle
+	gui_done team_dropped "$msg"
+}
+
+team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再给、还没定收起来还是留着的账号，在终端里问（没写 all 只问当前工具的：启动账号的菜单之前；
+	# cca team sync、leave 以后问全部的；列表是已经查好的 py team-dropped list）。没有要问的什么都不说；App 的提问会话里不问（App 照 _gui state 账号的
+	# team_dropped 在提示条里问），不能交互时不问（对账时已经说了「要收起来运行 cca team dropped」）。一个账号：收起来 / 留着 / 以后再说；几个：都收起来 /
+	# 都留着 / 逐个选 / 以后再说；默认（直接回车、答案读到头）是以后再说：要去掉账号的默认不去掉。照着做没成不退出（启动账号的路上）。返回 0
+	local out="${2-}" tool key tid tl label name e n=0 i a tab=$'\t'
+	local -a specs labels parks keeps
+	[ -z "$PROMPT_GUI" ] && interactive || return 0
+	[ -n "$out" ] || out=$(py team-dropped list 2>/dev/null) || return 0
+	while IFS=$'\t' read -r tool key tid tl label name; do
+		[ -n "$key" ] || continue
+		[ "${1:-}" = all ] || [ "$tool" = "$TOOL" ] || continue
+		e=${key##*(}
+		specs[n]="${tool}:${e%)}"
+		labels[n]="${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"
+		n=$((n + 1))
+	done <<< "$out"
+	[ "$n" -gt 0 ] || return 0
+	local w_park="从账号表里拿掉，登录还留着（再给回来时不用重新登录）" w_keep="以后算这台设备自己的账号，不再问"
+	local p_park="park${tab}收起来${tab}${w_park}" p_keep="keep${tab}留着${tab}${w_keep}" p_later="later${tab}以后再说${tab}下次再问"
+	say ""
+	team_dropped_head "$n" warn
+	for ((i = 0; i < n; i++)); do say "    ${labels[i]}"; done
+	if [ "$n" -eq 1 ]; then
+		a=$(ask_choice "收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
+	else
+		a=$(ask_choice "这 ${n} 个账号收起来还是留着？" later "opt=park${tab}都收起来${tab}${w_park}" "opt=keep${tab}都留着${tab}${w_keep}" \
+			"opt=each${tab}逐个选" "opt=${p_later}")
+	fi
+	case "$a" in
+		park) parks=("${specs[@]}") ;;
+		keep) keeps=("${specs[@]}") ;;
+		each)
+			for ((i = 0; i < n; i++)); do
+				a=$(ask_choice "${labels[i]}：收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
+				case "$a" in park) parks+=("${specs[i]}") ;; keep) keeps+=("${specs[i]}") ;; esac
+			done ;;
+	esac
+	[ "${#parks[@]}" -eq 0 ] || ( team_dropped park "${parks[@]}" ) || :
+	[ "${#keeps[@]}" -eq 0 ] || ( team_dropped keep "${keeps[@]}" ) || :
+	return 0
+}
+
+team_dropped_head() {   # team_dropped_head 个数 say|warn：列出 Team 不再给、等你定的账号以前的那一句（一个、几个说法不同）
+	local them=这些 it=它们
+	[ "$1" -ne 1 ] || { them=这个; it=它; }
+	"$2" "Team 不再给这台设备下面${them}账号；${it}原本就在这台设备上，所以还留在账号表里："
 }
 
 team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台设备上 Team 给了别名的账号（三种工具的）都改回 Team 给的别名（登录、资料、端口都不变），
@@ -8106,6 +8248,7 @@ team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移
 	else done_msg="已删除「${name}」"; fi
 	okay "$done_msg"
 	team_settle   # 它给的账号收起来
+	team_dropped_ask all   # 这台设备本来就有的、它给过的账号：问收起来还是留着
 	gui_done team_left "${done_msg}${note:+。${note}}"
 }
 
@@ -9234,7 +9377,8 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# policy 的目录）；备份目录（backup/）是用户自己的配置文件，照样打包。登录凭证（Codex 的 auth.json、Linux 上
 	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
-	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包
+	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
+	# 宿主没收场的留到 7 天）也不打包
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
@@ -9242,7 +9386,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
-		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' . 2>/dev/null )
+		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -9312,9 +9456,10 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              近 12 周的请求数、输入 / 输出 / 缓存读 / 缓存写的 token 和缓存命中率，下面是按模型的；
                              写了账号时列出它每周的、按模型的和按设备的；--days 按天（今天、近 30 天）。
                              cca codex cost、cca agy cost 看 ChatGPT、Gemini 的账号
-  cca cost sessions [账号…] [--limit N] [--json]
+  cca cost sessions [账号…] [--limit N] [--sort usd] [--json]
                              会话用量：这台设备上近 30 天的每个会话各花了多少（最后使用的时间、账号、目录、
-                             金额、请求数和 token、用的模型）；只在这台设备上，不和别的设备同步（默认列 20 个）
+                             金额、请求数和 token、用的模型）；只在这台设备上，不和别的设备同步（默认列 20 个，
+                             最后使用的在前；--sort usd 列金额最多的）
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -9334,17 +9479,17 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
   cca reorder <账号>…        按这个顺序排账号表（没写到的接在后面）：菜单、编号跟着变，端口、路由器都不动
   cca ls                     列出账号、登录状态和端口
   cca rm <账号>              删除账号（退出登录，删${KEYSTORE_CRED}${mac:+和浏览器资料}）
-  cca cost line [on|off]     cca 启动的会话显示本次金额、上下文和额度（默认开）：Claude Code、Antigravity 在状态栏里（你
-                             自己的状态栏接在后面），Codex 在底栏里（0.172 起；更早的只显示上下文和额度）；会话结束
-                             时终端里说一句这次花了多少（第三方 API 账号不显示）。off 关掉
+  cca cost line [on|off]     cca 启动的会话在状态栏里显示本次金额、上下文和额度（默认开）：Claude Code、Antigravity 在
+                             状态栏里，Codex 在底栏里（0.172 起；更早的只显示上下文和额度）；你自己配了状态栏的工具不
+                             加，照你的；会话结束时终端里说一句这次花了多少（第三方 API 账号不显示）。off 关掉
   cca cost review [模型]     Codex 的自动审查（codex-auto-review）官方没有公开价格，折合金额按哪个模型的价格估算（默认
                              gpt-6-luna）：不写模型是看现在按哪个、能选哪些，default 改回默认；换了在后台从头重新统计一遍
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
   cca web [账号] [网址]      用该账号的浏览器实例打开 claude.ai（或指定网址，如 https://ip.net.coffee/claude/）；
                              只用于官方账号
-  cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（默认开，网页里的时间和出口 IP 对得上；终端里的
-                             会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
+  cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（新加的账号默认开，网页里的时间和出口 IP 对得上；
+                             终端里的会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
   cca billing [账号]       用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
   cca cost hook [on|off]     Claude App 里的 Code 会话开始时记下它登录的账号（不开时折合金额认不出这些会话是谁的）：
                              在共享的 ~/.claude/settings.json 里加一条 SessionStart hook（会先问你）；off 去掉
@@ -9510,9 +9655,14 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
   cca remote [list]          开关开没开、这台机器上（和配对过的机器上）现在有哪些可以接入的会话
   cca remote attach [-r] [编号]
                              把这个终端接到会话上（只有一个时不用写编号；-r 只看不操作）。断开：先按 Ctrl-\\ 再按 d。
+                             只看的、正在重新接上时按 Ctrl+C 也是断开（退出码 70；能操作时 Ctrl+C 照常送给会话）。
                              全屏用：先按 Ctrl-\\ 再按 f，会话照这个终端的大小排（别处比它小的会画乱；再按一次照旧）。
                              接着别的机器上的会话时网络断了会自己重新接上
   cca remote end [编号]      结束这台机器上的一个会话（等于关掉它的终端；先问）
+  cca remote rename 编号 别名
+                             给会话起个别名（这台机器上的、配对过的机器上能操作的都行；各处的列表、cca App、手机上都照它
+                             显示，会话结束就没了）。别名写 "" 是去掉。接着别的机器上的会话时，Ctrl+V 贴的是这台机器剪贴板
+                             里的图片，拖进终端的图片文件也贴过去
   cca remote pair | join    两台机器配对：要被接入的那台 pair（显示配对码），另一台 join（输入）。之后 join 的那台能经
                              Team 的服务器接入 pair 的那台上的会话（两头之间加密，服务器看不到内容）。每个 Team 的账号的
                              会话走这个 Team 自己的服务器中转，别的账号（自己的、第三方 API 的）走加入的第一个 Team 的。
@@ -9524,7 +9674,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
   cca remote template [add|rm]
                              远程启动用的模板（工具、文件夹、参数）：允许远程启动的手机（cca App）、电脑（cca remote
                              launch，Mac 上的 cca App）挑一个模板、一个账号，这台机器照它新建会话，那边接着接进去（add 没写的
-                             在终端里问；rm 名字或编号）
+                             在终端里问；rm 名字或编号）。add 还可以另外设模型、思考强度、快速模式：--model 模型、--effort
+                             low|medium|high|xhigh|max、--fast on|off（Antigravity 没有快速模式；不写的照工具自己的）
   cca remote allow 名字 launch on|off
                              让这台配对的设备（手机、电脑）能 / 不能用模板新建会话（打开要同意；会装一个登录以后自己起来的
                              后台进程等它来：cca remote launcher 看它的状态，cca remote launcher log 看哪台设备什么时候起过会话）
@@ -9544,7 +9695,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              和它链到 ~/.claude 里共享的目录）、
                              leak_check（设成 false：启动前不测 ${leaks}）、
                              cost（设成 false：不统计按 API 标价折算的金额，App 里也不显示）、
-                             cost_line（设成 false：cca 启动的会话不显示本次金额、上下文和额度，同 cca cost line off）、
+                             cost_line（设成 false：cca 启动的会话的状态栏不加本次金额、上下文和额度，同 cca cost line off）、
                              cost_review_as（Codex 的自动审查按哪个模型的价格折算，默认 gpt-6-luna，同 cca cost review）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF

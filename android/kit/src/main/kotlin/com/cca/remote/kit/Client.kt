@@ -476,6 +476,20 @@ class RemoteClient(
         }
     }
 
+    /**
+     * 给一个会话起别名（alias：空的是去掉；宿主清理：空白并成一个、去掉控制字符、最多 SessionInfo.aliasMax 个字）：进这个会话（票据、开场白、
+     * 握手都和接入一样），头一帧就是 RENAME（不发 HELLO：不算接进了会话、不改它的大小），等宿主回 RENAMED，从要票据算起最多 25 秒。
+     * 只给说明里说了改得了的会话（SessionInfo.canRename：能操作的配对、cca 3.9.5 起的宿主；别的宿主不回，等到时限）。别名记在那台电脑的
+     * 宿主里：电脑上的列表、Mac App、别的手机都照它显示，这台手机下次刷新会话的列表时看到
+     */
+    fun rename(peer: Peer, sid: String, alias: String): RenameResult {
+        val b = utf8(alias)
+        if (b.size > 4096) return RenameResult.Failed(RemoteFailure("bad_ask"))
+        return awaitReply(RenameResult.timeout, RenameResult::parse, { RenameResult.Failed(it) }) { events ->
+            link(peer, sid, 80, 24, readOnly = false, queue = SerialQueue("cca.remote.rename"), events = events, first = Frame.make(Frame.rename, b))
+        }
+    }
+
     companion object {
         const val peerName = 48
     }

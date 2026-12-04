@@ -130,8 +130,8 @@ final class AppModel {
     /// 换下来、断开的那一格拿掉，换到别的页时都断开（tab）。切到别的 App、锁屏不算离开：照样接着（wentBackground）
     private(set) var terminals: [TerminalSession] = [] {
         didSet {
-            // 「已关闭的会话也推送」关着时，服务器上登记的只推开着的这些会话：开了、关了一个跟着改
-            if oldValue.map(\.id) != terminals.map(\.id) { Pusher.shared.openChanged() }
+            // 「已关闭的会话也推送」关着时，服务器上登记的只推开着的这些会话：开了、关了一个跟着改（iPad 分栏里只换了位置的不算）
+            if Set(oldValue.map(\.id)) != Set(terminals.map(\.id)) { Pusher.shared.openChanged() }
             syncFill()
         }
     }
@@ -199,6 +199,8 @@ final class AppModel {
     private(set) var launchFailure: [String: String] = [:]
     /// 正在后台结束的会话（列表里点了「结束会话」、没开着它能操作的终端的，见 end）
     private(set) var endingSessions: Set<String> = []
+    /// 正在等电脑回话的改名（会话编号，见 rename）
+    private(set) var renamingSessions: Set<String> = []
     /// 正在请哪几台电脑做什么（远程管理，配对的 pid → 那一样）：一台一次一样（电脑上也是一次只做一样）
     private(set) var managingOps: [String: ManageOp] = [:]
     /// 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）：弹出来问（RootView）
@@ -240,6 +242,11 @@ final class AppModel {
     /// 折合金额看哪台设备（所有设备，或者其中一台：CostScope）：账号页的「折合金额」、折合金额页共用（Mac App 的 costScope），记着
     var costScope: CostScope {
         didSet { UserDefaults.standard.set(costScope.rawValue, forKey: "costScope") }
+    }
+    /// 会话用量页按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
+    /// （Pages.costSessionsOfferUSD）
+    var costSessionOrder: CostSessionOrder {
+        didSet { UserDefaults.standard.set(costSessionOrder.rawValue, forKey: "costSessionOrder") }
     }
     /// 演示模式截图（-screen cost-sessions）：会话用量页一出来就展开一个（展开以后那一页把它放回 false）
     var costSessionsOpenOne = false
@@ -297,6 +304,7 @@ final class AppModel {
         costDays = d.bool(forKey: "costDays")
         deckCells = Self.deckChoices.contains(d.integer(forKey: "deckCells")) ? d.integer(forKey: "deckCells") : 2
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
+        costSessionOrder = CostSessionOrder(rawValue: d.string(forKey: "costSessionOrder") ?? "") ?? .time
         let name = Texts.nonEmpty(d.string(forKey: "deviceName")) ?? Self.defaultName
         deviceName = name
         let b: Backend = demo ? DemoBackend() : LiveBackend(deviceName: name)
@@ -332,6 +340,7 @@ final class AppModel {
         launching = []
         launchFailure = [:]
         endingSessions = []
+        renamingSessions = []
         managingOps = [:]
         manageAsk = nil
         aliasResetAsk = nil
@@ -779,7 +788,7 @@ final class AppModel {
         let id: String?
         switch op {
         case .usage(_, let a): id = a
-        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _): id = a
+        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _): id = a
         case .cost, .remote, .reorder, .teamAliasAll, .costLine, .costReview: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
@@ -832,6 +841,10 @@ final class AppModel {
     /// 显示新接的一个终端（attach、launch）：iPhone 上换掉显示着的那个；iPad 分栏时放进「远程会话」右边，没满接在后面，满了换掉正在用的
     /// 那一格（没有正在用的换最后一格）。replacing：这个会话原来的终端（换一种接法、断了以后再点）：原地换上。换下来的都断开
     private func present(_ t: TerminalSession, replacing old: TerminalSession? = nil) {
+        // 贴图片的结果（没贴上的原因）在底下的提示里说
+        t.onPasted = { [weak self] r in self?.pasted(r) }
+        // 按键送不到程序时按了 Ctrl+C（只看的、断着、结束了）：关掉它，和菜单里的「断开」「关闭」一样
+        t.onCtrlC = { [weak self, weak t] in if let t { self?.closeTerminal(t) } }
         var next = terminals
         if let old, let i = next.firstIndex(where: { $0 === old }) {
             next[i] = t
@@ -891,6 +904,39 @@ final class AppModel {
 
     /// 有可换的终端（⇧⌘] / ⇧⌘[）：iPad 分栏里显示着不止一个
     var canCycleTerminals: Bool { wide && terminals.count > 1 }
+
+    /// iPad 分栏里两格对调位置（按住一格的标题栏拖到另一格上；Mac App 是在页顶那一排里拖着换位置）：先后就是位置，正在用的那一格
+    /// 照旧是它、照样接着。只在分栏时有（iPhone 上只有一个）
+    func swapTerminals(_ a: TerminalSession, _ b: TerminalSession) {
+        guard wide, a !== b, let i = terminals.firstIndex(where: { $0 === a }), let j = terminals.firstIndex(where: { $0 === b }) else { return }
+        var next = terminals
+        next.swapAt(i, j)
+        terminals = next
+    }
+
+    /// 和前一格（-1）、后一格（+1）对调（每一格的菜单里的「往前挪一格」「往后挪一格」：不用拖也排得了，和 Mac App 的「左移」「右移」一样）；
+    /// 到头了不动
+    func stepTerminal(_ t: TerminalSession, by step: Int) {
+        guard step != 0, let i = terminals.firstIndex(where: { $0 === t }), terminals.indices.contains(i + step) else { return }
+        swapTerminals(t, terminals[i + step])
+    }
+
+    /// iPad 分栏里正拖着换位置的那一格（开始拖时记下，`DeckDraggable`）：只有拖着它的时候别的格子才亮、才收（别的 App 拖来的字、拖回它自己身上的不算）。
+    /// 拖到半路取消的不会告诉谁，留下的可能是上一回的：落下时照拖着的字再核对一遍（dropDeck），所以它只管亮不亮
+    @ObservationIgnored var deckDragging: UUID?
+
+    /// 拖着的那一格带的字（`DeckDrag.tag`）是开着的哪一格：别的字、已经关掉了的是 nil
+    func deckTerminal(tagged text: String) -> TerminalSession? {
+        guard let id = DeckDrag.id(text) else { return nil }
+        return terminals.first { $0.id == id }
+    }
+
+    /// 拖着的一格落到了 target 那一格上：两格对调。带的字不是拖着的一格的、拖的是它自己、已经关掉了的不动
+    func dropDeck(_ text: String?, on target: UUID) {
+        deckDragging = nil
+        guard let text, let from = deckTerminal(tagged: text), let to = terminals.first(where: { $0.id == target }) else { return }
+        swapTerminals(from, to)
+    }
 
     /// 全屏显示看着的终端，或者退出全屏（terminalFullScreen）。没在看终端时不能全屏
     func setTerminalFullScreen(_ on: Bool) {
@@ -967,11 +1013,40 @@ final class AppModel {
             endingSessions.remove(s.sid)
             refresh()
             if done {
-                showToast("已结束「\(Texts.sessionTitle(s))」", .success)
+                showToast("已结束「\(Texts.sessionName(s))」", .success)
             } else {
-                showToast("没能结束「\(Texts.sessionTitle(s))」：" + (why.map(Texts.closed) ?? "电脑没有响应，请稍后再试"), .warning)
+                showToast("没能结束「\(Texts.sessionName(s))」：" + (why.map(Texts.closed) ?? "电脑没有响应，请稍后再试"), .warning)
             }
         }
+    }
+
+    /// 给会话起别名（列表里长按的「重命名…」，和 Mac App 的 renameRemote 一样）：经服务器接上它那台电脑上的宿主说一句（不接进会话），
+    /// 宿主改好了回话；别名记在会话里，电脑上的列表、Mac App、别的手机都照它显示。空的是去掉别名。改好了再查一次列表（宿主那头的说明
+    /// 一秒以内重新放上来）
+    func rename(_ s: RemoteSession, on peer: Peer, alias: String) {
+        guard s.info.canRename, !renamingSessions.contains(s.sid) else { return }
+        renamingSessions.insert(s.sid)
+        let b = backend
+        Task {
+            let r = await b.rename(peer: peer, session: s, alias: alias)
+            guard b === backend else { return }
+            renamingSessions.remove(s.sid)
+            switch r {
+            case .done(let now):
+                showToast(now.isEmpty ? "已去掉「\(Texts.sessionTitle(s))」的别名" : "已改名为「\(now)」", .success)
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard b === backend else { return }
+                refresh()
+            case .failed(let f):
+                showToast("没能改名：" + Texts.renameFailure(f.code), .warning)
+            }
+        }
+    }
+
+    /// 宿主说贴来的图片怎么样了、这一头没送出去的原因：贴上了不说（会话里的程序自己显示贴了一张图），没贴上的说为什么（和 Mac App 一样）
+    func pasted(_ r: ImagePaste) {
+        guard r != .pasted else { return }
+        showToast(Texts.pasteFailure(r), .warning)
     }
 
     /// 点了通知：回到那个会话的终端。开着它的终端（还接着的）就换过去；没开着、断了的接上（会话还在、那台电脑在线时）
@@ -1118,6 +1193,12 @@ final class TerminalSession: Identifiable, Hashable {
 
     var isOpen: Bool { state == .open }
 
+    /// 按键送得到会话里的程序：能操作、接着。送不到的时候（只看的、正在接、断了在重新连接、结束了）按 Ctrl+C 是关掉这个终端
+    /// （`onCtrlC`，和 Mac App、`cca remote attach` 一样：docs/dev/remote.md「Ctrl+C 退出」）；送得到的照常送给程序
+    var keysReach: Bool { !readOnly && isOpen }
+    /// 按键送不到程序时按了 Ctrl+C：关掉这个终端（AppModel 设：closeTerminal）
+    @ObservationIgnored var onCtrlC: (() -> Void)?
+
     /// 列表里新查到的这个会话的说明（同一个会话）：换上
     func adopt(_ s: RemoteSession) {
         guard s.sid == session.sid, s != session else { return }
@@ -1126,6 +1207,24 @@ final class TerminalSession: Identifiable, Hashable {
 
     /// 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说）
     var canEnd: Bool { !readOnly && session.info.canEnd }
+    /// 能贴图片：能操作、宿主说收图片（里面的程序认图片：SessionInfo.canImage）、接着
+    var canPasteImage: Bool { !readOnly && session.info.canImage && isOpen }
+    /// 贴图片的结果（AppModel.pasted）：这一头没送出去的原因、宿主回的贴没贴上
+    @ObservationIgnored var onPasted: ((ImagePaste) -> Void)?
+
+    /// 贴一张图片（剪贴板里的、拖进来的：TerminalSurface 给，PNG、JPEG、GIF、WebP 的原样字节）：经会话的通道送给宿主，宿主存下来、
+    /// 把路径当成粘贴敲给里面的程序。没送出去的（不收图片、断着、太大、不是图片）马上说原因
+    func pasteImage(_ data: Bytes) {
+        let refused: ImagePaste?
+        if readOnly || !session.info.canImage {
+            refused = .tool
+        } else if let link, isOpen {
+            refused = link.pasteImage(data)
+        } else {
+            refused = .offline
+        }
+        if let refused { onPasted?(refused) }
+    }
     /// 点了「结束会话」、送出去了：结束时不说退出码（是这台手机让它结束的）
     private(set) var ending = false
 
@@ -1167,6 +1266,7 @@ final class TerminalSession: Identifiable, Hashable {
         l.onState = { [weak self, weak l] s in if let self, self.link === l { self.changed(s) } }
         l.onExit = { [weak self, weak l] c in if let self, self.link === l { self.exitCode = c } }
         l.onNote = { [weak self, weak l] n in if let self, self.link === l { self.noted(n) } }
+        l.onPasted = { [weak self, weak l] r in if let self, self.link === l { self.onPasted?(r) } }
         link = l
         if filling { l.fill(true) }
         l.start()

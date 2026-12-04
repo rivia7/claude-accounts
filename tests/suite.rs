@@ -28,6 +28,7 @@ mod router_merge;
 mod shared_state;
 mod team;
 mod team_relay;
+mod testflight;
 mod usage_view;
 mod web_relay;
 
@@ -61,6 +62,7 @@ fn main() {
             acme::MODULE,
             web_relay::MODULE,
             push_gateway::MODULE,
+            testflight::MODULE,
             ios_kit::MODULE,
             android_kit::MODULE,
             isolation_chrome_native::MODULE,

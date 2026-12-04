@@ -1,11 +1,16 @@
 package com.cca.remote
 
+import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.ImagePaste
+import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.droppedTitle
+import com.cca.remote.ui.templateKnobs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -38,6 +43,29 @@ class TextsTest {
         assertEquals("服务器繁忙，请稍后再试", Texts.closed("sessions"))
         assertEquals("接入失败（weird）", Texts.closed("weird"))
         assertEquals("会话已结束（退出码 2）", Texts.exited(2))
+    }
+
+    /** 起了别名的会话：列表、终端的标题写别名，后面灰着写是哪个程序、哪个账号（和 Mac App 一样）；改名、贴图片没成的说法 */
+    @Test
+    fun aliasesAndImages() {
+        val server = ServerRef.of("https://example.com", emptyList()) ?: throw AssertionError("服务器")
+        val p = Peer("p".repeat(32), "SHA256:x", "工作室的 Mac", 0.0, server, null)
+        val plain = RemoteSession("ab".repeat(16), SessionInfo("m", "claude", "工作", "~/srv/api", 0.0, false), true, 0)
+        val named = RemoteSession("ab".repeat(16), SessionInfo("m", "claude", "工作", "~/srv/api", 0.0, false, alias = "修登录超时"), true, 0)
+        assertEquals("Claude Code · 工作", Texts.sessionName(plain))
+        assertNull(Texts.sessionAside(plain))
+        assertEquals("修登录超时", Texts.sessionName(named))
+        assertEquals("Claude Code · 工作", Texts.sessionAside(named))
+        assertEquals("Claude Code · 工作 · 工作室的 Mac · ~/srv/api", Texts.terminalPlace(p, named, "", demo = false))
+        assertEquals("电脑没有回应。会话可能刚结束，或电脑上的 cca 需要更新到最新版", Texts.renameFailure("timeout"))
+        assertEquals("别名太长了", Texts.renameFailure("bad_ask"))
+        assertEquals("图片太大了（最大 10 MB）", Texts.pasteFailure(ImagePaste.Big))
+        assertEquals("这个会话里的程序不收图片", Texts.pasteFailure(ImagePaste.Tool))
+        val t = LaunchTemplate("1".repeat(8), "2".repeat(16), "修 bug", "claude", "工作", dir = "~/srv", args = "", line = false, model = "opus", effort = "high", fast = true)
+        assertEquals("模型 opus · 思考强度 high · 快速模式 开", Texts.templateKnobs(t))
+        assertEquals("", Texts.templateKnobs(LaunchTemplate("1".repeat(8), "2".repeat(16), "x", "codex", "", dir = "", args = "", line = false)))
+        assertEquals("「书房组」不再提供这个账号", Texts.droppedTitle(AccountDropped("3".repeat(16), "书房组")))
+        assertEquals("Team 不再提供这个账号", Texts.droppedTitle(AccountDropped("3".repeat(16))))
     }
 
     @Test

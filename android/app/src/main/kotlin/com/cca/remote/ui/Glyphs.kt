@@ -41,8 +41,9 @@ enum class Glyph {
     // 底下的五个位置（square.grid.2x2、chart.bar、dollarsign.circle、terminal、person.3）
     Grid, ChartBar, Dollar, Terminal, People,
 
-    // 账号的几页：头像（person.fill、key.fill）、菜单里选着的（checkmark）、筛选的胶囊（chevron.up.chevron.down）、紧凑的样子（list.bullet）
-    PersonFill, KeyFill, Check, UpDown, List,
+    // 账号的几页：头像（person.fill、key.fill）、菜单里选着的（checkmark）、筛选的胶囊（chevron.up.chevron.down）、紧凑的样子（list.bullet）、
+    // 折合金额页「不在列表里的账号」那一行（person）、账号页「Team 不再提供这个账号」那一块（person.crop.circle.badge.minus）
+    PersonFill, KeyFill, Check, UpDown, List, Person, PersonMinus,
 
     // 记号（clock、clock.badge.exclamationmark、ticket、ticket.fill、hourglass、hourglass.circle.fill、macwindow、moon.zzz.fill、
     // bolt.circle.fill、key.horizontal、hand.raised、questionmark、person.crop.circle、person.crop.circle.badge.questionmark、
@@ -452,6 +453,12 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         Glyph.PersonCircle -> {
             ring(12f, 12f, 9.2f)
             person(12f, 9.6f, 3.1f, 15.2f, 6f)
+        }
+        Glyph.Person -> person(12f, 8.2f, 3.8f, 15.6f, 7f)
+        Glyph.PersonMinus -> {
+            ring(10.4f, 13.4f, 8f)
+            person(10.4f, 11.4f, 2.7f, 16.2f, 5.2f)
+            drawPath(poly(17.2f, 4.4f, 22f, 4.4f), c, style = line)
         }
         Glyph.PersonQuestion -> {
             ring(10.4f, 13.4f, 8f)

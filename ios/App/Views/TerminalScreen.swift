@@ -26,7 +26,7 @@ struct TerminalScreen: View {
                 TerminalStatusBar(session: session, closable: full)
                 TerminalHost(session: session)
                     .background(Color(uiColor: TerminalSurface.background))
-                    .accessibilityLabel("终端：" + Texts.sessionTitle(session.session))
+                    .accessibilityLabel("终端：" + Texts.sessionName(session.session))
             }
             .overlay {
                 if full, let ear { FullScreenControls(session: session, ear: ear, insets: geo.safeAreaInsets) }
@@ -51,7 +51,7 @@ struct TerminalScreen: View {
                 VStack(spacing: 1) {
                     HStack(spacing: 6) {
                         StatusDot(kind: session.dot)
-                        Text(Texts.sessionTitle(session.session)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(Texts.sessionName(session.session)).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if session.readOnly { Image(systemName: "eye").font(.caption).accessibilityLabel("只看") }
                     }
                     Text(Texts.terminalPlace(session, demo: model.isDemo)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -77,6 +77,7 @@ struct TerminalScreen: View {
             }
         }
         .endSessionDialog(session, isPresented: $confirmingEnd)
+        .ctrlCCloses(session)
     }
 }
 
@@ -125,11 +126,20 @@ struct TerminalMenu: View {
                     }
                 }
             }
+            // iPad 分栏里不止一格：和前一格、后一格对调（按住标题栏拖到另一格上也行）
+            if inDeck, model.terminals.count > 1, let i = model.terminals.firstIndex(where: { $0 === session }) {
+                Section {
+                    Button { model.stepTerminal(session, by: -1) } label: { Label("往前挪一格", systemImage: "arrow.backward") }
+                        .disabled(i == 0)
+                    Button { model.stepTerminal(session, by: 1) } label: { Label("往后挪一格", systemImage: "arrow.forward") }
+                        .disabled(i == model.terminals.count - 1)
+                }
+            }
         } label: {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint("快捷键、全屏显示、改成只看或可以操作、断开")
+        .accessibilityHint(inDeck && model.terminals.count > 1 ? "快捷键、全屏显示、改成只看或可以操作、断开、换位置" : "快捷键、全屏显示、改成只看或可以操作、断开")
     }
 
     /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）
@@ -264,6 +274,21 @@ struct TerminalStatusBar: View {
 }
 
 extension View {
+    /// 接着键盘时的 Ctrl+C（docs/dev/remote.md「Ctrl+C 退出」）：按键送不到会话里的程序时（只看的、正在接、断着、结束了）关掉这个终端。
+    /// 终端接着键盘时 TerminalSurface 自己认（打的字里的 Ctrl+C）；只看的终端不接键盘（不弹软键盘），实体键盘的键到不了它，所以这一页另放
+    /// 一个看不见的按钮接这个键。送得到时不放：Ctrl+C 照常经 SwiftTerm 送给程序。iPad 分栏里只放在正在用的那一格（active）
+    func ctrlCCloses(_ session: TerminalSession, active: Bool = true) -> some View {
+        background {
+            if active, !session.keysReach {
+                Button("关闭终端") { session.onCtrlC?() }
+                    .keyboardShortcut("c", modifiers: .control)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     /// 「结束会话」前问的那一句（远程启动的会话：电脑上的程序会被关掉）
     func endSessionDialog(_ session: TerminalSession, isPresented: Binding<Bool>) -> some View {
         confirmationDialog("结束这个会话？", isPresented: isPresented, titleVisibility: .visible) {

@@ -1,0 +1,39 @@
+---
+paths:
+  - "android/app/src/main/kotlin/com/cca/remote/ui/Term*.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/KeyBar.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/Sessions.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/model/Terminal.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/model/AppModel.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/model/KeyCommand.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/MainActivity.kt"
+  - "android/app/src/main/assets/term/**"
+  - "ios/App/Terminal/**"
+  - "ios/App/Views/Terminal*.swift"
+  - "ios/App/Views/SessionsView.swift"
+  - "ios/App/Model/AppModel.swift"
+  - "ios/App/CcaApp.swift"
+  - "docs/dev/android.md"
+---
+
+# Android App 的终端、会话列表、平板的成对修改
+
+`android/app` 的终端、会话列表、平板的分栏照 iPhone / iPad（`ios/App`）做（docs/dev/android.md「终端」「平板、键盘快捷键」）：改了 iPhone 的这几样 Android 跟着改，反过来也一样。
+别的几页、推送、小组件、新手引导在 `android-app.md`；协议核心在 `android.md`；会话的别名、贴图片的帧在 `rename-paste.md`。
+
+- 终端（docs/dev/android.md「终端」）：`assets/term/` 的 `xterm.js`、`xterm.css` 和 `res/raw/xterm.txt` ↔ `server/web` 的同一份（一个字节不差，`same_xterm` 查；换版本一起换，
+  `server/web/README.md` 的表）；`index.html` 的 `text-spacing-trim` ↔ `server/web/app.css` 同一句；`term.js` 的消息 ↔ `ui/TermView.kt` 的 `heard` / `tell`，页面目录里的文件 ↔ `TermView` 的 `FILES`；
+  `term.js` 记的 kitty 键盘协议的标志、DECSET 1007、OSC 52 ↔ SwiftTerm 的做法；`model/Terminal.kt` 的 `TerminalSession` ↔ iOS `Model/AppModel.swift` 的 `TerminalSession`（`RESUME_GRACE_MS` ↔ `resumeGrace`）、
+  `AppModel.kt` 的 `DETACH_SETTLE_MS` ↔ `detachSettle`；`ui/KeyBar.kt` ↔ `Terminal/KeyBar.swift`（键、先后、连发的间隔）；`ui/TermGeometry.kt` ↔ `Terminal/TerminalSurface.swift` 的 `TerminalBox`；
+  `ui/TermInput.kt`（kit 没有的功能键、PageUp / PageDown 翻回滚）↔ SwiftTerm 的 `KittyKeyboardEncoder`、`pageUp`；`ui/TerminalScreen.kt` ↔ `Views/TerminalScreen.swift`（菜单、读屏的提示、断了时那一句、结束会话前问的、全屏的两个小按钮）；`model/Demo.kt` 的 `DemoLink` ↔ `Demo.swift` 的 `DemoLink`（演示的输出、回显）
+- 切到后台再回来（docs/dev/android.md「终端」）：`AppModel` 的 `viewedTerminalMark`、`restore`、`bring`、`asked`（用户点的先算）两边同名，`@SceneStorage`、头一次 `.active` ↔ `MainActivity` 的
+  `onSaveInstanceState`、`onResume`；`-test-restore`、`-test-open` ↔ `--ez restore`、`--ez opened`（两边的 `back_from_the_background`）
+- 平板、键盘快捷键（docs/dev/android.md 那一节）：`Views/TerminalDeck.swift` ↔ `ui/TerminalDeck.kt`（`SessionsSplit`、`DeckLayout` 的摆法、每一格的标题栏、选几格）；`Model/AppModel.swift` 的 `wide`、`terminals`、`deckCells`（键 `deckCells`）、
+  `present` / `show` / `focus` / `cycleTerminals` / `fitDeck` / `detach`、`syncFill` ↔ `model/AppModel.kt` 同名的（`fitDeck` 是 `setDeckCells`）；`CcaApp.swift` 的 `.commands`（键、名字、什么时候灰着）↔ `model/KeyCommand.kt`、
+  `MainActivity` 的 `dispatchKeyEvent` / `onProvideKeyboardShortcuts`；`RootView` 的 `wide` ↔ `Design.kt` 的 `isWide`；`TestDriver` 的 `--es screen deck|deck-full` ↔ iPhone 的 `-screen deck|deck-full`，`--ez watch`、`key 名字` ↔ `box.sh` 的 `keys_check`
+- 两格对调（iPad 3.9.6）：iPad 拖标题栏的 `DeckDrop`、`dropTarget` ↔ `ui/TerminalDeck.kt` 的 `DeckDrag`、`DeckLayout.at`；每一格菜单里的「往前挪一格」「往后挪一格」；
+  `AppModel` 的 `swapTerminals`、`stepTerminal` 两边同名（只换位置：不重新接，正在用的还是那一格）
+- 会话的别名、贴图片、Ctrl+C（3.9.5、3.9.9）：`SessionsView` 的「重命名…」和它的对话框 ↔ `ui/Sessions.kt` 的 `SessionRenameDialog`（字一样）；`TerminalSurface` 的 `clipboardImage`
+  （只有图片时贴图片：PNG、JPEG、GIF、WebP 原样，别的转 PNG）、拖进来的图片 ↔ `ui/TermView.kt` 的 `paste`、`imageBytes`、`dispatchDragEvent`，`ui/TermInput.kt` 的 `ClipImage`；
+  键送不到程序时 Ctrl+C 关掉终端：`TerminalSurface.typed`（按键条、「快捷键」菜单的也经它）、`ctrlCCloses` ↔ `TermView` 的 `typedKeys`、`key`（`TermInput.ctrlC`）；
+  `TerminalSession` 的 `canPasteImage`、`pasteImage`、`keysReach`、`onCtrlC`，`AppModel` 的 `rename`、`renamingSessions`、`pasted` 两边同名

@@ -10,7 +10,7 @@ use super::{arg, arity, Cmd};
 use crate::core::base::Lock;
 use crate::core::ctx::ctx;
 use crate::core::model::*;
-use crate::core::tool::{t, Kind};
+use crate::core::tool::{t, tools, Kind};
 use crate::py::fs::{self, load_json, load_quiet, save_json};
 use crate::py::obj::{repr_str, Dict, List, V};
 use crate::py::path;
@@ -36,6 +36,9 @@ pub const CMDS: &[Cmd] = &[
 /// 工具的 state（`Tool::state`）里关掉了「时区跟出口」的账号：账号目录名（`acct_id`，改别名不变）的列表。不在里面的都开着（默认开）
 const TZ_OFF: &str = "exit_tz_off";
 
+/// config.json 里的这一项（true）：已有的账号已经记进各工具的 exit_tz_off 了（`exit_tz_old_off`，只做一次）
+const TZ_OLD_OFF: &str = "exit_tz_old_off";
+
 /// 这个账号的 Chrome、桌面 App 的时区跟不跟出口（默认跟；第三方 API 账号没有账号专属的浏览器和 App，照样记着开关）
 pub fn exit_tz_on(c: &Dict, key: &str) -> bool {
     exit_tz_of(t(), c, key)
@@ -45,6 +48,32 @@ pub fn exit_tz_on(c: &Dict, key: &str) -> bool {
 pub fn exit_tz_of(tool: &crate::core::tool::Tool, c: &Dict, key: &str) -> bool {
     let id = acct_id(key, tool);
     !tool.state(c, false).list(TZ_OFF).is_some_and(|l| l.has_str(&id))
+}
+
+/// 时区跟出口只给新加的账号默认开（3.9.12 起，2026-12-04 维护者定的：已有的账号不用跟着出口改时区）。还没做过的 config.json
+/// （没有 exit_tz_old_off）把各工具账号表里已有的官方账号记进各自的 exit_tz_off，只做一次：之后加进来的照旧默认开，用户自己
+/// 打开的也不会再被关掉。每条命令开头对账时调（ctx.rs 的 reconcile_all，在照 Team 的配置加账号之前：这一次才加进来的算新的）；
+/// 只读（CCA_RO）时只改内存里的那一份，界面上看到的和之后真的记下的一样。只在 macOS 上做（Linux 上没有账号专属的浏览器和 App）
+pub fn exit_tz_old_off(c: &Dict) {
+    if !cfg!(target_os = "macos") || c.has(TZ_OLD_OFF) {
+        return;
+    }
+    for tool in tools() {
+        let Some(table) = tool.tab() else { continue };
+        let ids: Vec<String> = table.items().into_iter().filter(|(_, v)| !is_api(v)).map(|(k, _)| acct_id(&k, tool)).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let st = tool.state(c, true);
+        let off = st.list(TZ_OFF).unwrap_or_default();
+        for id in &ids {
+            if !off.has_str(id) {
+                off.push(id.as_str());
+            }
+        }
+        st.set(TZ_OFF, off);
+    }
+    c.set(TZ_OLD_OFF, true);
 }
 
 /// 出口检测拿到的 ip.net.coffee iprisk（JSON）里的时区：IANA 的名字、这台机器的时区库里有它才算，不然 None
@@ -108,13 +137,20 @@ pub fn cmd_exit_tz(args: &[String]) -> R<()> {
     }
 }
 
-/// 进程的环境里的 TZ（`ps -E`：同一个用户的进程才看得到环境，跟在命令行后面）：没有时是空的。只取 TZ，环境里别的不读不记
-fn proc_tz(pid: i64) -> String {
+/// 进程的环境里的 TZ（`ps -E`：同一个用户的进程才看得到环境，跟在命令行后面）：没有 TZ 是空的；读不到这个进程的环境时是 None。
+/// 真的 Chrome 就读不到（2026-12-04 实测 Chrome 159、macOS 27：`ps -E` 只给命令行，一个环境变量都没有；`open --env TZ=…` 照样
+/// 交到了它手上，页面里的 `Intl` 就是那个时区），Claude App、ChatGPT App 读得到。command 是同一个进程不带 -E 时的那一行。
+/// 只取 TZ，环境里别的不读不记
+fn proc_tz(pid: i64, command: &str) -> Option<String> {
     let pid_text = pid.to_string();
     let rows = ps_rows(&["-E", "-ww", "-o", "pid=,command=", "-p", &pid_text], 5.0, None);
     let line = rows.into_iter().find(|(p, _)| *p == pid).map_or(String::new(), |(_, s)| s);
+    // 命令行后面什么都没接：读不到（不是没有 TZ：图形界面的程序总有 HOME、PATH 这些）
+    if line.is_empty() || line == command {
+        return None;
+    }
     // 环境接在命令行后面：取最后一个 TZ=（命令行里的网址不带空格，不会冒出「 TZ=」）
-    Re::new(r"(?:^|\s)TZ=(\S*)").findall(&line).last().map_or(String::new(), |m| m.to_string())
+    Some(Re::new(r"(?:^|\s)TZ=(\S*)").findall(&line).last().map_or(String::new(), |m| m.to_string()))
 }
 
 /// ps 的 lstart（C 语言环境的写法：Sat Nov  7 12:08:55 2026，本地时间）换成时间戳；读不懂返回 0
@@ -353,7 +389,7 @@ fn runtime_snapshot(
     route: &str,
     bypass: &str,
     no_proxy: &str,
-) -> R<Dict> {
+) -> R<(Dict, Option<String>)> {
     let (_, table, _) = ctx()?;
     need(&table, key)?;
     let pid = int_arg(pid)?;
@@ -392,12 +428,13 @@ fn runtime_snapshot(
     };
     let mtime_ns = |m: &std::fs::Metadata| m.mtime() * 1_000_000_000 + m.mtime_nsec();
     let version = crate::list![st.size() as i64, mtime_ns(&st), binary_st.size() as i64, mtime_ns(&binary_st)];
-    Ok(dict! {
+    // 时区（记录里的 tz）由调用方放：读不到进程的环境时要看是 write 还是 check
+    let snapshot = dict! {
         "v" => 1, "tool" => t().name, "id" => acct_id(key, t()), "kind" => kind, "pid" => pid, "started" => started,
         "profile" => expected, "config" => path::realpath(&cdir(key)), "app" => app, "app_version" => version, "proxy" => proxy,
         "route" => route, "node" => node_of(&table.at(key)), "bypass" => bypass, "no_proxy" => no_proxy, "launch_policy" => 1,
-        "tz" => proc_tz(pid),
-    })
+    };
+    Ok((snapshot, proc_tz(pid, &command)))
 }
 
 /// 记录里除了时区（`tz`）以外的启动条件
@@ -408,9 +445,11 @@ fn without_tz(d: &Dict) -> V {
 }
 
 /// `runtime-record write|check 账号 app|browser 进程号 资料目录 程序 代理 [路由 例外 NO_PROXY [时区]]`：时区是这次该交给
-/// 客户端的 TZ（时区跟出口开着、拿到了出口的时区；不然是空的）。write：有时区时进程的环境里必须就是它（不然退出码 1）。
+/// 客户端的 TZ（时区跟出口开着、拿到了出口的时区；不然是空的）。write：读得到进程的环境时那里面必须就是它（不然退出码 1）；
+/// 读不到（Chrome）时记下它：这个实例是 cca 刚经 `open -n --env` 起的（起之前核对过没有开着的，拿着启动锁）。3.9.11 以前
+/// 读不回来就停，账号的 Chrome 停在 about:blank、登录页和网页版都打不开。
 /// check：别的启动条件和记下的一样，只是时区对不上（出口换了地方、开关改了、以前的版本打开的）时退出码 3、什么都不说，
-/// 由 cca 提示退出后重开才用新的时区
+/// 由 cca 提示退出后重开才用新的时区；读不到环境时照记下的比
 pub fn cmd_runtime_record(args: &[String]) -> R<()> {
     arity("cmd_runtime_record", args, 7, 11)?;
     let (action, key, kind) = (args[0].as_str(), args[1].as_str(), args[2].as_str());
@@ -422,14 +461,18 @@ pub fn cmd_runtime_record(args: &[String]) -> R<()> {
         return die(format!("时区不对：{wanted}"));
     }
     let _lock = Lock::acquire()?;
-    let current =
+    let (current, seen) =
         runtime_snapshot(key, kind, &args[3], &args[4], &args[5], &args[6], arg(args, 7, ""), arg(args, 8, ""), arg(args, 9, ""))?;
-    let actual = current.str("tz").map_or(String::new(), |s| s.to_string());
     let p = path::join(&adir(key), &format!("{kind}-runtime.json"));
     if action == "write" {
-        if !wanted.is_empty() && actual != wanted {
-            return die(format!("没能把时区（{wanted}）交给这次打开的实例；已停止，请退出它后再用 cca 打开"));
-        }
+        let tz = match seen {
+            Some(actual) if !wanted.is_empty() && actual != wanted => {
+                return die(format!("没能把时区（{wanted}）交给这次打开的实例；已停止，请退出它后再用 cca 打开"));
+            }
+            Some(actual) => actual,
+            None => wanted.to_string(),
+        };
+        current.set("tz", tz);
         save_json(&p, &V::Dict(current), Some(0o600), false)?;
         return Ok(());
     }
@@ -437,9 +480,10 @@ pub fn cmd_runtime_record(args: &[String]) -> R<()> {
     let Some(saved) = saved.filter(|s| without_tz(s).py_eq(&without_tz(&current))) else {
         return die("客户端的运行记录、账号节点或启动条件已变化；请先退出该实例，再用 cca 重新打开");
     };
-    // 该有时区却不是它；或者不该有了（开关关了、拿不到出口的时区），实例还用着 cca 当时给的那个
-    let stale =
-        if wanted.is_empty() { saved.str("tz").is_some_and(|s| !s.is_empty()) && !actual.is_empty() } else { actual != wanted };
+    // 该有时区却不是它；或者不该有了（开关关了、拿不到出口的时区），实例还用着 cca 当时给的那个。读不到环境的（Chrome）照记下的算
+    let recorded = saved.str("tz").map_or(String::new(), |s| s.to_string());
+    let actual = seen.unwrap_or_else(|| recorded.clone());
+    let stale = if wanted.is_empty() { !recorded.is_empty() && !actual.is_empty() } else { actual != wanted };
     if stale {
         return crate::py::exit(3);
     }

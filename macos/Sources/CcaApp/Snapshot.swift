@@ -157,6 +157,12 @@ enum Snapshot {
             // 会话用量页（侧栏「折合金额」下面那一页，按工具分组）：展开第二个会话（两个账号、补上的、估算的都有）
             Scene(name: "cost-sessions") { m in
                 CostSessionsPage.openAtStart = Set(m.state?.costSessions?.dropFirst().prefix(1).map(\.id) ?? [])
+                m.costSessionOrder = .time
+                m.selection = .costSessions
+            },
+            // 同一页按金额排（cca 给的 cost_sessions_by_usd：演示数据里最前面是 20 天以前的一个会话，按时间排在最后）
+            Scene(name: "cost-sessions-usd") { m in
+                m.costSessionOrder = .usd
                 m.selection = .costSessions
             },
             Scene(name: "account-cost") { m in
@@ -276,6 +282,7 @@ enum Snapshot {
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
             if scene.name == "cost-sessions" { CostSessionsPage.openAtStart = [] }
+            if scene.name == "cost-sessions-usd" { model.costSessionOrder = .time }
             if scene.name == "office-compact" { model.officeLayout = .cards }
         }
         // 显示细节时的账号页、分流页
@@ -324,6 +331,25 @@ enum Snapshot {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if let sheet = window.attachedSheet {
                         await capture(sheet, to: dir.appendingPathComponent("remote-launch-\(label).png"))
+                    }
+                }
+                model.dismissSheet()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+        }
+        // 改远程启动的模板（PROTOCOL 9.4）：另外设了模型、思考强度、快速模式的那一个（没有就第一个）的「修改…」弹层
+        if only.isEmpty || only.contains("remote-template") {
+            model.selection = .remoteSessions
+            if model.remoteTemplates.doc == nil { model.refreshRemoteTemplates() }
+            for _ in 0..<30 where model.remoteTemplates.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            let templates = model.remoteTemplates.doc?.templates ?? []
+            if let t = templates.first(where: { $0.model != nil && $0.effort != nil }) ?? templates.first {
+                model.editRemoteTemplate(t)
+                for (label, appearance) in appearances {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let sheet = window.attachedSheet {
+                        await capture(sheet, to: dir.appendingPathComponent("remote-template-\(label).png"))
                     }
                 }
                 model.dismissSheet()

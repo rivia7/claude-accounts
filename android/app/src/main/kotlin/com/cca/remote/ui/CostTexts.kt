@@ -252,11 +252,34 @@ fun Texts.costNoAccounts(device: String): String = device + " 最近没有用过
 /** 折合金额页合计那一块的读屏标签（Mac App 的 costTotalLabel） */
 fun Texts.costTotalLabel(device: String?): String = device?.let { "所有账号在 " + it + " 上的折合金额" } ?: "所有账号的折合金额"
 
-/** 电脑放了「无法识别账号」那一组时（Mac App 的 costUnattributed）：说没算进合计、单独列在最下面；看一台设备时说那一台的 */
-fun Texts.costOrphanNote(device: String?): String = (device?.let { "$it " } ?: "") + "无法识别账号的用量不计入合计，单独列在最下面。"
+/** 「无法识别账号」那一组、合计里那一行的名字 */
+val Texts.costOrphanName: String get() = "无法识别账号"
 
-/** 以前的 cca（和账号太多、没放那一组的电脑）只放了近 30 天认不出账号的金额：照旧说多少 */
+/**
+ * 电脑放了「无法识别账号」那一组时（Mac App 的 costUnattributed，cca 算进了合计时的那一句）：说也算进了合计、单独列在最下面；看一台设备时
+ * 说那一台的
+ */
+fun Texts.costOrphanNote(device: String?): String = (device?.let { "$it " } ?: "") + "无法识别账号的用量也计入合计，单独列在最下面。"
+
+/** 以前的 cca（和 3.9.8 以前账号太多、没放那一组的电脑）只放了近 30 天认不出账号的金额：照旧说多少，没算进合计（只有这一个数） */
 fun Texts.costUnattributedOld(cents: Long): String = "近 30 天另有 " + money(cents) + " 无法识别属于哪个账号，未计入。"
+
+/** 一组最后那一行（电脑放上来的 removed）的名字（Mac App 的 costRemovedName） */
+val Texts.costRemovedName: String get() = "不在列表里的账号"
+
+/** 「不在列表里的账号」名字下面那一行：几个账号，几台电脑时后面写是哪台（Mac App 的 costRemovedEmails 写的是邮箱：电脑不放给手机） */
+fun Texts.costRemovedCaption(accounts: Long, machine: String?): String = accounts.toString() + " 个账号" + (machine?.let { " · $it" } ?: "")
+
+/**
+ * 有「不在列表里的账号」那几行时合计下面那一句（Mac App 的 costRemovedNote：那边鼠标指着那一行时说，手机上写在合计下面）：哪几种账号、
+ * 也算进了合计（经 Team 同步过的含别的设备上的）；看一台设备时说那一台的
+ */
+fun Texts.costRemovedNote(device: String?): String =
+    if (device == null) {
+        "不在列表里的账号（删掉的、收起来的、不经 cca 登录的）的用量也计入合计（经 Team 同步过的账号含别的设备上的），列在各组最后。"
+    } else {
+        device + " 上不在列表里的账号（删掉的、收起来的、不经 cca 登录的）的用量也计入合计，列在各组最后。"
+    }
 
 /** 没有公开价格的模型（Mac App 显示细节时的那一句；手机上写在按模型的那一块下面）：「这些模型没有公开价格，只统计了请求数：x、y（近 12 周 4 次请求）」 */
 fun Texts.costUnpriced(models: List<String>, requests: Long): String? {
@@ -300,9 +323,10 @@ fun Texts.costSessionsSubtitle(hosts: List<HostCost>, now: Double): String {
     return what + "电脑上" + agoPhrase(now - at) + "统计。"
 }
 
-/** 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组，以及这里接不进会话（接入在「远程会话」） */
+/** 「这一页怎么看」（Mac App 的 costSessionsTip）：怎么分的组、怎么排，以及这里接不进会话（接入在「远程会话」） */
 val Texts.costSessionsTip: String
-    get() = "按 Claude Code、Codex、Antigravity 分组，各台电脑的会话放在一起，最后使用的在前；点击一个会话查看时间、token 和模型。" +
+    get() = "按 Claude Code、Codex、Antigravity 分组，各台电脑的会话放在一起，默认最后使用的在前，选「按金额」改为近 14 天金额最多的在前；" +
+        "点击一个会话查看时间、token 和模型。" +
         "这里只是用量的记录，不能接入会话：要接入正在运行的会话，请打开「远程会话」。"
 
 /**
@@ -313,6 +337,10 @@ val Texts.costSessionsEmpty: String get() = "近 14 天各台电脑上还没有�
 
 /** 太长、那几台电脑没放上来（同折合金额页上「账号较多」那两句） */
 fun Texts.costSessionsLeftOut(names: List<String>): String = names.joinToString("、") + " 上的账号较多，会话用量没有上传（请在电脑上的 cca App 中查看）。"
+
+/** 按金额看时，没放上来按金额挑的那一份的电脑（Pages.costSessions 的 partial：以前的 cca、太长没放） */
+fun Texts.costSessionsPartial(names: List<String>): String =
+    names.joinToString("、") + " 没有上传按金额挑的会话（电脑上的 cca 较旧，或者内容太多放不下），这里只按金额排了它最后使用的几个。"
 
 /**
  * 会话那一行的名字（Mac App 的 costSessionAccount）：用过的账号（用过几个的是金额最多的那个）；认不出是哪个账号的写「无法识别账号」，

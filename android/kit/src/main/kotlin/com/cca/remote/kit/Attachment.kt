@@ -160,6 +160,10 @@ class Link(
         val launched: (ByteArray) -> Unit = {},
         /** 启动器的回话（MANAGED 帧的内容；只在进启动器的连接上） */
         val managed: (ByteArray) -> Unit = {},
+        /** 宿主说图片贴上了没有（PASTED 的那个字节，ImagePaste.reply） */
+        val pasted: (Int) -> Unit = {},
+        /** 宿主说别名改好了（RENAMED 的内容：现在的别名） */
+        val renamed: (ByteArray) -> Unit = {},
         val close: (String) -> Unit = {},
     )
 
@@ -304,6 +308,12 @@ class Link(
             } else if (kind == Frame.managed && first != null) {
                 events.managed(payload)
                 finish("managed")
+            } else if (kind == Frame.pasted && payload.isNotEmpty()) {
+                events.pasted(payload[0].toInt() and 0xff)
+            } else if (kind == Frame.renamed) {
+                // 改别名（RemoteClient.rename：头一帧就是 RENAME）的回话：回完这一头就收了
+                events.renamed(payload)
+                if (first != null) finish("renamed")
             }
             // 别的帧（宿主那头已经滤掉了）不理
         }
@@ -328,6 +338,24 @@ class Link(
                 while (at < data.size) {
                     val end = minOf(at + 8192, data.size)
                     write(Frame.make(Frame.input, data.copyOfRange(at, end)))
+                    at = end
+                }
+            }
+        }
+    }
+
+    /**
+     * 贴一张图片（原样的字节）：拆成 IMAGE 帧（每帧的数据最多 Frame.imageChunk）发出去。只在接进了会话、能操作的连接上（HELLO 以后：
+     * 还没接上的不发，调用方先看 Attachment 的状态）
+     */
+    fun image(data: ByteArray) {
+        queue.async {
+            if (readOnly || first != null || data.isEmpty() || data.size > Frame.imageMax) return@async
+            guarded {
+                var at = 0
+                while (at < data.size) {
+                    val end = minOf(at + Frame.imageChunk, data.size)
+                    write(Frame.make(Frame.image, u32be(data.size) + u32be(at) + data.copyOfRange(at, end)))
                     at = end
                 }
             }
@@ -459,6 +487,10 @@ class Attachment(
     @Volatile
     var onNote: (Note) -> Unit = {}
 
+    /** 宿主说贴来的图片贴上了没有（pasteImage 送出去的一张一个回话；旧版的宿主不回；主线程上） */
+    @Volatile
+    var onPasted: (ImagePaste) -> Unit = {}
+
     /** 开始接（回调都设好以后调一次） */
     fun start() {
         queue.async {
@@ -483,6 +515,7 @@ class Attachment(
             size = { c, r -> queue.async { if (attempt == me) mainExecutor.execute { onSize(c, r) } } },
             exit = { code -> queue.async { if (attempt == me) mainExecutor.execute { onExit(code) } } },
             note = { n -> queue.async { if (attempt == me && notes.take()) mainExecutor.execute { onNote(n) } } },
+            pasted = { code -> queue.async { if (attempt == me) mainExecutor.execute { onPasted(ImagePaste.reply(code)) } } },
             close = { why -> queue.async { closed(me, why) } },
         )
         val cols = this.cols
@@ -644,6 +677,25 @@ class Attachment(
     }
 
     /**
+     * 贴一张图片（PNG、JPEG、GIF、WebP 的原样字节，最大 10 MB）：经会话的通道送给宿主，宿主存进那台电脑的 ~/.cca/remote/paste/、把路径
+     * 当成粘贴敲给会话里的程序（Claude Code、Codex、Antigravity 照它贴上这张图），贴没贴上经 onPasted 回来。只给说明里说了收图片的会话
+     * （SessionInfo.canImage）。回：null 是送出去了；不然是没送的原因（不是图片、太大、断着或者还没接上、只看）
+     */
+    fun pasteImage(data: ByteArray): ImagePaste? {
+        if (readOnly) return ImagePaste.Tool
+        ImagePaste.check(data)?.let { return it }
+        return queue.sync {
+            val l = link
+            if (stateNow != State.Open || l == null) {
+                ImagePaste.Offline
+            } else {
+                l.image(data)
+                null
+            }
+        }
+    }
+
+    /**
      * 结束会话：只给说明里说了结束得了的（SessionInfo.canEnd：远程启动的、能操作的；别的宿主不理）。回：送出去了没有
      * （断着、还没接上、只看时不送）。宿主结束了它以后和会话自己退出一样：onExit，状态是 Closed("ended")
      */
@@ -687,5 +739,77 @@ class Attachment(
          */
         @Volatile
         var spy: ((String) -> Unit)? = null
+    }
+}
+
+/** 贴图片（Attachment.pasteImage）：这一头送没送出去、宿主贴没贴上（PASTED 的那个字节：辅助程序 local.rs 的 PASTE_OK…PASTE_SAVE） */
+enum class ImagePaste(val raw: String) {
+    /** 宿主贴上了：存下来、把路径当成粘贴敲给了会话里的程序 */
+    Pasted("pasted"),
+
+    /** 太大（最大 Frame.imageMax：10 MB） */
+    Big("big"),
+
+    /** 不是 PNG、JPEG、GIF、WebP */
+    Kind("kind"),
+
+    /** 会话里的程序不收图片，或者这个会话贴不了（只看的） */
+    Tool("tool"),
+
+    /** 那台电脑上存不下（别的没贴上的原因也算这一种） */
+    Save("save"),
+
+    /** 断着、还没接上：没送出去 */
+    Offline("offline"),
+    ;
+
+    companion object {
+        /** 一张图片最多多大（字节） */
+        const val max = Frame.imageMax
+
+        /** 宿主回的那个字节 */
+        fun reply(b: Int): ImagePaste =
+            when (b) {
+                0 -> Pasted
+                1 -> Big
+                2 -> Kind
+                3 -> Tool
+                else -> Save
+            }
+
+        /** 图片的格式（照开头的几个字节认，和辅助程序的 image_kind 一样）：png、jpg、gif、webp；别的是 null */
+        fun format(data: ByteArray): String? {
+            fun at(i: Int, p: ByteArray): Boolean = data.size >= i + p.size && p.indices.all { data[i + it] == p[it] }
+            val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+            if (at(0, png)) return "png"
+            if (at(0, byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte()))) return "jpg"
+            if (at(0, utf8("GIF87a")) || at(0, utf8("GIF89a"))) return "gif"
+            if (data.size >= 12 && at(0, utf8("RIFF")) && at(8, utf8("WEBP"))) return "webp"
+            return null
+        }
+
+        /** 送之前这一头先看一遍：太大、不是认得的图片的不送（null 是能送） */
+        fun check(data: ByteArray): ImagePaste? {
+            if (data.size > max) return Big
+            return if (format(data) == null) Kind else null
+        }
+    }
+}
+
+/** 给会话起别名的结果（RemoteClient.rename） */
+sealed class RenameResult {
+    /** 改好了：宿主清理过的别名（空的是去掉了） */
+    data class Done(val alias: String) : RenameResult()
+
+    /** 没等到回话：RemoteFailure 的原因（另有 timeout：旧版的宿主不回、会话刚结束；cancelled、bad_ask） */
+    data class Failed(val failure: RemoteFailure) : RenameResult()
+
+    companion object {
+        /** 从要票据算起最多等多久（秒）：比辅助程序 remote-rename 说了以后等的 15 秒长 */
+        const val timeout = 25.0
+
+        /** RENAMED 的内容（现在的别名，UTF-8）：照说明里的别名那样整理 */
+        fun parse(payload: ByteArray): RenameResult? =
+            Done(clean(words(String(payload, Charsets.UTF_8)).joinToString(" "), SessionInfo.aliasMax))
     }
 }

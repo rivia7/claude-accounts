@@ -155,7 +155,8 @@ pub struct Grant {
     pub id: String,
     pub name: String,
     pub doc: Dict,
-    /// 这台设备是这个 Team 的管理员（它给的别名不往这台设备上已有的账号上改：policy::team_names）
+    /// 这台设备是建这个 Team 的那台（转发中转的说法不说给它听：policy::team_forwarders_say；3.9.5 及以前它给的别名这台不记，没有记录、照位置编的
+    /// 样子的认作它给的：policy::team_names、name_stale，ctx.rs 的 given_before）
     pub admin: bool,
 }
 

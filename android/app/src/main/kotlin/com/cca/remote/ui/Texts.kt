@@ -4,6 +4,7 @@ package com.cca.remote.ui
 
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.SessionInfo
@@ -31,6 +32,12 @@ object Texts {
 
     /** 说明里什么都没写的：会话编号的前 8 位 */
     fun sessionTitle(s: RemoteSession): String = nonEmpty(sessionTitle(s.info)) ?: s.sid.take(8)
+
+    /** 会话叫什么（Mac App 的 remoteName）：起了别名的是别名，没起的是 sessionTitle（程序 · 账号，都没有的是编号的前 8 位） */
+    fun sessionName(s: RemoteSession): String = nonEmpty(s.info.alias) ?: sessionTitle(s)
+
+    /** 起了别名的会话名字后面再写的那一截：是哪个程序、哪个账号（Mac App 列表里别名后面灰着的那一段）；没起别名的是 null */
+    fun sessionAside(s: RemoteSession): String? = if (nonEmpty(s.info.alias) == null) null else nonEmpty(sessionTitle(s.info))
 
     /** 会话的第二行：「~/srv/api · 已运行 2 小时 · 本次 $1.25 · 另有 1 处接入」。cents 是这次花了多少，不知道是 null */
     fun sessionDetail(s: RemoteSession, now: Double, cents: Long? = null): String {
@@ -192,10 +199,40 @@ object Texts {
 
     // ---- 终端
 
-    /** 终端标题下面那一行：哪台电脑、哪个 Team、文件夹、会话里的程序设的终端标题；演示模式时最前面写着「演示模式」 */
+    /**
+     * 终端标题下面那一行：哪台电脑、哪个 Team、文件夹、会话里的程序设的终端标题；演示模式时最前面写着「演示模式」。起了别名的（标题写的是
+     * 别名）先写是哪个程序、哪个账号
+     */
     fun terminalPlace(peer: Peer, session: RemoteSession, title: String, demo: Boolean): String =
-        listOfNotNull(if (demo) "演示模式" else null, peer.name, peer.team?.let { "「" + it + "」" }, nonEmpty(session.info.cwd), nonEmpty(title))
-            .joinToString(" · ")
+        listOfNotNull(
+            if (demo) "演示模式" else null,
+            sessionAside(session),
+            peer.name,
+            peer.team?.let { "「" + it + "」" },
+            nonEmpty(session.info.cwd),
+            nonEmpty(title),
+        ).joinToString(" · ")
+
+    /** 没改成名（RemoteClient.rename 的 RemoteFailure）：等不到回话多半是电脑上的 cca 还是旧版、会话刚结束 */
+    fun renameFailure(code: String): String =
+        when (code) {
+            "timeout" -> "电脑没有回应。会话可能刚结束，或电脑上的 cca 需要更新到最新版"
+            "bad_ask" -> "别名太长了"
+            "cancelled" -> "已取消等待"
+            "pin", "unreachable", "denied", "unknown_device", "no_key", "rate", "busy", "clock" -> listFailure(code)
+            else -> closed(code)
+        }
+
+    /** 图片没贴上（ImagePaste：这一头没送出去的、宿主说没贴上的），和电脑上 cca remote attach 弹的那一条说法一样 */
+    fun pasteFailure(r: ImagePaste): String =
+        when (r) {
+            ImagePaste.Pasted -> "已贴上图片"
+            ImagePaste.Big -> "图片太大了（最大 10 MB）"
+            ImagePaste.Kind -> "只能贴 PNG、JPEG、GIF、WebP 的图片"
+            ImagePaste.Tool -> "这个会话里的程序不收图片"
+            ImagePaste.Save -> "那台机器上存不下这张图片"
+            ImagePaste.Offline -> "这个终端现在贴不了图片"
+        }
 
     /** 结束会话之前问的那一句的说明 */
     fun endSessionWarning(s: RemoteSession): String =

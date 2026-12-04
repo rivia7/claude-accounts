@@ -1,12 +1,17 @@
 package com.cca.remote.ui
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.res.AssetManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
@@ -16,6 +21,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.ActionMode
+import android.view.DragEvent
 import android.view.HapticFeedbackConstants
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -42,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.cca.remote.BuildConfig
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.KeyEncoder
 import com.cca.remote.kit.KeyMode
@@ -125,6 +132,9 @@ class TermView(
     /** 要接键盘（点了终端、刚打开）；点了「收起键盘」就不要了。按键条照它和键盘在不在出来 */
     var wantsKeyboard by mutableStateOf(false)
         private set
+
+    /** 在这一格按下、还没松开的实体键盘的键（键码）：按住时焦点换了过来的，连发不算是在这一格按的（onKeyDown） */
+    private var downKey = 0
 
     /** 拿到了焦点（点了它、接了键盘）：平板分栏里算正在用的那一格（AppModel.focus；iPhone 的 SizedTerminalView.onFocus） */
     var onFocus: (() -> Unit)? = null
@@ -628,19 +638,72 @@ class TermView(
         )
     }
 
-    /** 能粘贴：能打字（不是只看的、接着、没盖着一整页）、剪贴板里有字（只看说明不读内容：Android 12 起读了系统会提示「已粘贴」） */
+    /**
+     * 能粘贴：能打字（不是只看的、接着、没盖着一整页）、剪贴板里有字，或者只有图片、会话收图片（只看说明不读内容：Android 12 起读了系统会
+     * 提示「已粘贴」）
+     */
     val canPaste: Boolean
-        get() = !session.readOnly && session.isOpen && !covered && pageReady && clipboardHasText(context)
+        get() = !session.readOnly && session.isOpen && !covered && pageReady &&
+            (clipboardHasText(context) || session.canPasteImage && clipboardImageOnly(context))
 
     /**
-     * 粘贴剪贴板里的字（长按的那一小条、终端的菜单、实体键盘的 Ctrl+Alt+V）：交给页面（xterm.js 的 paste：换行换成回车，程序开了括号粘贴
-     * 模式时前后包上，和 iPhone 的 SwiftTerm 一样）。贴了回 true
+     * 粘贴（长按的那一小条、终端的菜单、实体键盘的 Ctrl+Alt+V）：剪贴板里只有图片、会话收图片时贴图片（pasteImage）；不然贴字，交给页面
+     * （xterm.js 的 paste：换行换成回车，程序开了括号粘贴模式时前后包上，和 iPhone 的 SwiftTerm 一样）。贴了回 true
      */
     fun paste(): Boolean {
         if (session.readOnly || !session.isOpen || covered || !pageReady) return false
+        if (session.canPasteImage) clipboardImageUri(context)?.let {
+            pasteImage(it)
+            return true
+        }
         val text = clipboardText(context) ?: return false
         tell("p" + text)
         return true
+    }
+
+    // ---- 贴图片（docs/dev/remote.md「贴图片」，和 Mac App、iPhone 一样）
+
+    /**
+     * 贴一张图片（剪贴板里的、拖进来的）：在后台读出它的内容（PNG、JPEG、GIF、WebP 原样取，别的格式——HEIC 这类——转成 PNG：imageBytes），
+     * 读好了在主线程上交给会话（TerminalSession.pasteImage：经会话的通道送给宿主，宿主存下来、把路径敲给里面的程序；没送出去的马上说原因）。
+     * 读不出来的不贴（和 iPhone 一样不说）。done：读完了（拖进来的放开读的权限）
+     */
+    private fun pasteImage(uri: Uri, done: () -> Unit = {}) {
+        val resolver = context.applicationContext.contentResolver
+        Thread {
+            val data = imageBytes(resolver, uri)
+            main.post {
+                done()
+                if (data != null) session.pasteImage(data)
+            }
+        }.start()
+    }
+
+    /**
+     * 拖进终端的一张图片（从「文件」「相册」、别的 App 里拖来的；平板上分屏时常用，和 iPad、Mac App 把图片拖进终端一样）：会话收图片、
+     * 能操作、接着、没盖着一整页时才接（拖着的里有图片）；放下时只认一张，请系统给读它的权限，读完放开。别的拖动照常交给里面的页面
+     */
+    override fun dispatchDragEvent(event: DragEvent): Boolean {
+        val d = event.clipDescription
+        val wanted = d != null && !covered && session.canPasteImage && ClipImage.has(List(d.mimeTypeCount) { d.getMimeType(it) })
+        if (!wanted) return super.dispatchDragEvent(event)
+        if (event.action == DragEvent.ACTION_DROP) {
+            val clip = event.clipData
+            val uri = clip?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri ?: return false
+            val grant = activity()?.requestDragAndDropPermissions(event)
+            pasteImage(uri) { grant?.release() }
+        }
+        return true
+    }
+
+    /** 这个终端所在的那一页（拖进来的图片要它向系统要读的权限） */
+    private fun activity(): Activity? {
+        var c: Context? = context
+        while (c is ContextWrapper) {
+            if (c is Activity) return c
+            c = c.baseContext
+        }
+        return null
     }
 
     // ---- 键盘
@@ -709,6 +772,7 @@ class TermView(
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        downKey = 0
         if (gainFocus) onFocus?.invoke()
     }
 
@@ -725,12 +789,25 @@ class TermView(
         return Input(this)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = key(event) || super.onKeyDown(keyCode, event)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.repeatCount == 0) {
+            downKey = keyCode
+        } else if (keyCode != downKey && TermInput.ctrlC(keyCode, event.isCtrlPressed, event.isAltPressed, event.isShiftPressed, event.isMetaPressed)) {
+            // 按住 Ctrl+C 关掉了上一格、焦点到了这一格：后面的连发不是在这一格按的，吞掉（不然这一格的程序收到一串 Ctrl+C，Claude Code 两下就退出了）
+            return true
+        }
+        return key(event) || super.onKeyDown(keyCode, event)
+    }
 
-    /** 按键条、「快捷键」菜单按的键：照会话里的程序现在要的写法编（kitty 键盘协议开没开、方向键用不用 SS3）。只看的不发 */
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == downKey) downKey = 0
+        return super.onKeyUp(keyCode, event)
+    }
+
+    /** 按键条、「快捷键」菜单按的键：照会话里的程序现在要的写法编（kitty 键盘协议开没开、方向键用不用 SS3），和打的字一样经 typedKeys。只看的不发 */
     fun press(k: TermKey) {
         if (session.readOnly || covered) return
-        typedBytes(KeyEncoder.bytes(k, mode()))
+        typedKeys(KeyEncoder.bytes(k, mode()))
     }
 
     private fun mode() = KeyMode(kittyFlags, appCursor)
@@ -749,7 +826,19 @@ class TermView(
         if (session.readOnly || covered || text.isEmpty()) return
         val b = TermInput.typed(text, ctrl, mode())
         ctrl = false
-        if (b == null) tell("p" + text) else typedBytes(b)
+        if (b == null) tell("p" + text) else typedKeys(b)
+    }
+
+    /**
+     * 打的字、实体键盘的键、按键条和「快捷键」菜单按的键（iPhone 的这几样都经 SwiftTerm 的 send 到 typed）：按键送不到会话里的程序时
+     * （正在接、断了在重新连接、结束了）的 Ctrl+C 是关掉这个终端（TerminalSession.onCtrlC），别的照常发
+     */
+    private fun typedKeys(b: ByteArray) {
+        if (!session.keysReach && KeyEncoder.isCtrlC(b)) {
+            session.onCtrlC?.invoke()
+            return
+        }
+        typedBytes(b)
     }
 
     internal fun composingNow(text: String) {
@@ -759,7 +848,13 @@ class TermView(
     /** 一个按键事件（实体键盘、输入法发的退格和回车）：不归终端的（返回键、音量键、单按的修饰键……）回 false */
     internal fun key(event: KeyEvent): Boolean {
         val code = event.keyCode
-        if (session.readOnly || covered || KeyEvent.isModifierKey(code)) return false
+        if (covered || KeyEvent.isModifierKey(code)) return false
+        // 只看的终端不接键盘（不弹软键盘），实体键盘的键到不了程序：Ctrl+C 是关掉这个终端（docs/dev/remote.md「Ctrl+C 退出」），别的键不归终端
+        if (session.readOnly) {
+            if (!TermInput.ctrlC(code, event.isCtrlPressed, event.isAltPressed, event.isShiftPressed, event.isMetaPressed)) return false
+            if (event.repeatCount == 0) session.onCtrlC?.invoke()
+            return true
+        }
         val ms = event.metaState
         val keep = ms and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv()
         // 右边的 Alt 在有 AltGr 的键盘布局里是打字用的（德文键盘的 AltGr+Q 是 @）：连着它取得到字就是这个字，取不到（美式键盘）才算 Alt
@@ -805,7 +900,7 @@ class TermView(
             return true
         }
         if (latched) ctrl = false
-        typedBytes(b)
+        typedKeys(b)
         return true
     }
 
@@ -955,6 +1050,51 @@ internal fun clipboardText(c: Context): String? {
 /** 剪贴板里有没有字：只看说明（MIME 类型），不读内容，系统不提示 */
 internal fun clipboardHasText(c: Context): Boolean =
     c.getSystemService(ClipboardManager::class.java)?.primaryClipDescription?.hasMimeType("text/*") == true
+
+/** 剪贴板里只有图片、没有字（ClipImage.only）：只看说明，不读内容，系统不提示 */
+internal fun clipboardImageOnly(c: Context): Boolean {
+    val d = c.getSystemService(ClipboardManager::class.java)?.primaryClipDescription ?: return false
+    return ClipImage.only(List(d.mimeTypeCount) { d.getMimeType(it) })
+}
+
+/** 剪贴板里只有图片时那张图片的地址（读了剪贴板：只在用户点了「粘贴」、按了 Ctrl+Alt+V 时调）；不是只有图片、没有地址是 null */
+internal fun clipboardImageUri(c: Context): Uri? {
+    if (!clipboardImageOnly(c)) return null
+    val clip = c.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return null
+    return (0 until clip.itemCount).firstNotNullOfOrNull { clip.getItemAt(it).uri }
+}
+
+/**
+ * 一张图片的内容（在后台调）：最多读到比上限（ImagePaste.max）多一个字节，超过上限的送之前 ImagePaste.check 说太大。PNG、JPEG、GIF、
+ * WebP 原样取；别的格式（HEIC 这类，系统解得开的）转成 PNG，和 iPhone 的 clipboardImage 一样（原图就超过上限的不转：压缩过的图转成 PNG
+ * 只会更大）；解不开的原样交出去，check 说只能贴那几种。读不出来是 null（不贴，和 iPhone 一样不说）
+ */
+internal fun imageBytes(resolver: ContentResolver, uri: Uri): ByteArray? {
+    val raw = try {
+        resolver.openInputStream(uri)?.use { input -> readUpTo(input, ImagePaste.max) }
+    } catch (e: Exception) {
+        null
+    } ?: return null
+    if (ImagePaste.format(raw) != null || raw.size > ImagePaste.max) return raw
+    return try {
+        val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return raw
+        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    } catch (e: OutOfMemoryError) {
+        raw
+    }
+}
+
+/** 从流里读，最多读到 max + 1 个字节（超过 max 就不再读） */
+private fun readUpTo(input: java.io.InputStream, max: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    while (out.size() <= max) {
+        val n = input.read(buf, 0, minOf(buf.size, max + 1 - out.size()))
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
 
 /**
  * 输入法接的那一头（照 Termux 的做法）：编辑框里只放正在拼的字，一提交就整段发出去、清空——输入法要删字时编辑框是空的，

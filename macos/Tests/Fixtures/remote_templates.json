@@ -21,7 +21,10 @@
       "digest": "3f9a0c1d2e4b5a69",
       "team": null,
       "team_name": null,
-      "problem": null
+      "problem": null,
+      "model": null,
+      "effort": null,
+      "fast": null
     },
     {
       "id": "5e6f7a8b",
@@ -37,7 +40,10 @@
       "digest": "a1b2c3d4e5f60718",
       "team": null,
       "team_name": null,
-      "problem": null
+      "problem": null,
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "fast": false
     },
     {
       "id": "9c0d1e2f",
@@ -56,7 +62,10 @@
       "digest": "0f1e2d3c4b5a6978",
       "team": null,
       "team_name": null,
-      "problem": "no_dir"
+      "problem": "no_dir",
+      "model": "sonnet",
+      "effort": null,
+      "fast": true
     }
   ],
   "teams": null,
@@ -64,5 +73,10 @@
     "running": true,
     "templates": 3,
     "peers": 1
+  },
+  "choices": {
+    "claude": {"models": ["fable", "opus", "sonnet", "haiku"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
+    "codex": {"models": ["gpt-6.2-sol", "gpt-6.2-astra"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
+    "agy": {"models": ["gemini-4-neon"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": false}
   }
 }

@@ -33,6 +33,10 @@ data class LaunchTemplate(
     val args: String,
     /** 能不能带开场白（会话起来以后当作头一句话） */
     val line: Boolean,
+    /** 那台电脑上另外设的模型、思考强度（清理过；没设的、那台电脑上的 cca 是旧版的是空的）、快速模式（没设是 null）：3.9.5 起 */
+    val model: String = "",
+    val effort: String = "",
+    val fast: Boolean? = null,
 ) {
     companion object {
         /** 模板的工具只能是这几个 */
@@ -99,7 +103,8 @@ fun launchKeys(p: ByteArray): SealKeys = SealKeys(Mac(hmac(p, utf8("cca-remote/v
 
 /**
  * 解开启动器的说明：认证带着配对编号、启动器的编号（别的配对的、别的密钥封的、会话的说明都解不开）；不是 v1 的是 null。
- * 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。
+ * 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。另外设的
+ * 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。
  * 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 null，不是列表的当作空的
  * （和辅助程序 far.rs 的 launcher_of 一样）。launch 是 false 的不能起会话（只让远程管理），m 是 true 的能管理那台电脑
  */
@@ -120,6 +125,7 @@ fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherIn
             LaunchTemplate(
                 id = id, digest = h, name = clean(t["n"], 40), tool = k, account = clean(t["a"], 64), aid = aid,
                 dir = clean(t["d"], 200), args = clean(t["x"], 300), line = jsonBool(t["l"]) == true,
+                model = clean(t["mo"], 64), effort = clean(t["ef"], 16), fast = jsonBool(t["fa"]),
             ),
         )
     }
@@ -246,14 +252,15 @@ fun codeWord(s: String): Boolean {
 private val waitTimers = SerialQueue("cca.remote.wait")
 
 /**
- * 起一条进启动器的连接（open：要票据、起 Link，头一帧是 LAUNCH 或者 MANAGE），等它回话：先到的那一个算数——它的回话（read 读成的，
+ * 起一条进启动器的连接（open：要票据、起 Link，头一帧是 LAUNCH 或者 MANAGE；改别名时进的是会话，头一帧是 RENAME），等它回话：
+ * 先到的那一个算数——它的回话（read 读成的，
  * 读不懂是 error）、连接关了、timeout 秒到了（从调用算起）、调用的线程被打断了（cancelled）。failed：没等到时的结果
  * （Swift 的 LauncherReply.failed）。阻塞到有结果
  */
 fun <R : Any> awaitReply(timeout: Double, read: (ByteArray) -> R?, failed: (RemoteFailure) -> R, open: (Link.Events) -> Link): R {
     val wait = ReplyWait<R>()
     val got: (ByteArray) -> Unit = { b -> wait.end(read(b) ?: failed(RemoteFailure("error"))) }
-    val events = Link.Events(launched = got, managed = got, close = { why -> wait.end(failed(RemoteFailure(why))) })
+    val events = Link.Events(launched = got, managed = got, renamed = got, close = { why -> wait.end(failed(RemoteFailure(why))) })
     wait.begin(timeout) { wait.end(failed(RemoteFailure("timeout"))) }
     kitIO.execute {
         try {

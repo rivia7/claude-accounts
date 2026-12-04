@@ -5,6 +5,7 @@ import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
+import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchResult
@@ -17,6 +18,7 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteSession
+import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
@@ -164,6 +166,11 @@ data class AppState(
     /** 折合金额看哪台设备（所有设备，或者其中一台：CostScope）：账号页的「折合金额」、折合金额页共用（Mac App 的 costScope），记着 */
     val costScope: CostScope = CostScope.All,
     /**
+     * 会话用量页按时间还是按金额排（Mac App 的 costSessionOrder，默认按时间），记着；电脑都没放上来按金额挑的那一份时照样按时间
+     * （Pages.costSessionsOfferUSD）
+     */
+    val costSessionOrder: CostSessionOrder = CostSessionOrder.Time,
+    /**
      * 总览看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）、按 Team 筛：记着，
      * 下次打开还是它们。记着的已经没有账号了时照默认的看（AccountShelf）
      */
@@ -180,6 +187,8 @@ data class AppState(
     val launchFailure: Map<String, String> = emptyMap(),
     /** 正在结束的会话（编号）：列表里那一行转圈、写「正在结束…」 */
     val endingSessions: Set<String> = emptySet(),
+    /** 正在等电脑回话的改名（会话编号，AppModel.rename） */
+    val renamingSessions: Set<String> = emptySet(),
     /** 正在等电脑做完的那一样（配对编号 → 哪一样）：按钮转圈，同一台电脑一次只请一样 */
     val managingOps: Map<String, ManageOp> = emptyMap(),
     /** 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）：弹出来问 */
@@ -351,6 +360,7 @@ class AppModel(
                 peers = peersOf(live), order = storedOrder(), appearance = Appearance.of(prefs.get(APPEARANCE)), deviceName = name,
                 appVersion = appVersion, appUpdateSeen = prefs.get(UPDATE_SEEN),
                 tab = AppTab.of(prefs.get(TAB)), costDays = prefs.get(COST_DAYS) == "1", costScope = CostScope.of(prefs.get(COST_SCOPE)) ?: CostScope.All,
+                costSessionOrder = CostSessionOrder.of(prefs.get(COST_SESSION_ORDER)),
                 accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
                 deckCells = prefs.get(DECK_CELLS)?.toIntOrNull()?.takeIf { it in DECK_CHOICES } ?: 2,
@@ -387,7 +397,8 @@ class AppModel(
             AppState(
                 demo = b.isDemo, peers = peersOf(b), order = if (b.isDemo) emptyList() else storedOrder(), appearance = it.appearance,
                 deviceName = it.deviceName, appVersion = it.appVersion, appUpdateSeen = it.appUpdateSeen, appUpdateShown = it.appUpdateShown,
-                tab = it.tab, costDays = it.costDays, costScope = it.costScope, accountTool = it.accountTool, accountPlan = it.accountPlan,
+                tab = it.tab, costDays = it.costDays, costScope = it.costScope, costSessionOrder = it.costSessionOrder, accountTool = it.accountTool,
+                accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
             )
         }
@@ -740,6 +751,10 @@ class AppModel(
      * （没有正在用的换最后一格）。replacing：这个会话原来的终端（换一种接法、断了以后再点）：原地换上。换下来的都断开
      */
     private fun present(t: TerminalSession, replacing: TerminalSession? = null) {
+        // 贴图片的结果（没贴上的原因）在底下的提示里说
+        t.onPasted = { pasted(it) }
+        // 按键送不到程序时按了 Ctrl+C（只看的、断着、结束了）：关掉它，和菜单里的「断开」「关闭」一样
+        t.onCtrlC = { closeTerminal(t) }
         val s = state.value
         val next = s.terminals.toMutableList()
         val at = replacing?.let { r -> next.indexOfFirst { it === r } } ?: -1
@@ -787,11 +802,41 @@ class AppModel(
             mutable.update { it.copy(endingSessions = it.endingSessions - s.sid) }
             refresh()
             if (done) {
-                showToast("已结束「" + Texts.sessionTitle(s) + "」", Toast.Style.Success)
+                showToast("已结束「" + Texts.sessionName(s) + "」", Toast.Style.Success)
             } else {
-                showToast("没能结束「" + Texts.sessionTitle(s) + "」：" + (why?.let { Texts.closed(it) } ?: "电脑没有响应，请稍后再试"), Toast.Style.Warning)
+                showToast("没能结束「" + Texts.sessionName(s) + "」：" + (why?.let { Texts.closed(it) } ?: "电脑没有响应，请稍后再试"), Toast.Style.Warning)
             }
         }
+    }
+
+    /**
+     * 给会话起别名（列表里长按的「重命名…」，和 Mac App 的 renameRemote、iPhone 一样）：经服务器接上它那台电脑上的宿主说一句（不接进会话），
+     * 宿主改好了回话；别名记在会话里，电脑上的列表、Mac App、别的手机都照它显示。空的是去掉别名。改好了再查一次列表（宿主那头的说明
+     * 一秒以内重新放上来）
+     */
+    fun rename(s: RemoteSession, peer: Peer, alias: String) {
+        if (!s.info.canRename || s.sid in state.value.renamingSessions) return
+        mutable.update { it.copy(renamingSessions = it.renamingSessions + s.sid) }
+        val b = backend
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { b.rename(peer, s, alias) }
+            if (b !== backend) return@launch
+            mutable.update { it.copy(renamingSessions = it.renamingSessions - s.sid) }
+            when (r) {
+                is RenameResult.Done -> {
+                    showToast(if (r.alias.isEmpty()) "已去掉「" + Texts.sessionTitle(s) + "」的别名" else "已改名为「" + r.alias + "」", Toast.Style.Success)
+                    delay(RENAME_SETTLE_MS)
+                    if (b === backend) refresh()
+                }
+                is RenameResult.Failed -> showToast("没能改名：" + Texts.renameFailure(r.failure.code), Toast.Style.Warning)
+            }
+        }
+    }
+
+    /** 宿主说贴来的图片怎么样了、这一头没送出去的原因：贴上了不说（会话里的程序自己显示贴了一张图），没贴上的说为什么（和 Mac App 一样） */
+    fun pasted(r: ImagePaste) {
+        if (r == ImagePaste.Pasted) return
+        showToast(Texts.pasteFailure(r), Toast.Style.Warning)
     }
 
     /**
@@ -834,6 +879,32 @@ class AppModel(
         val n = s.terminals.size
         val now = s.terminals.indexOfFirst { it === s.terminal }
         show(s.terminals[if (now >= 0) ((now + step) % n + n) % n else if (step > 0) 0 else n - 1])
+    }
+
+    /**
+     * 平板分栏里两格对调位置（按住一格的标题栏拖到另一格上；Mac App 是在页顶那一排里拖着换位置）：先后就是位置，正在用的那一格照旧是它、
+     * 照样接着。只在分栏时有（手机上只有一个）
+     */
+    fun swapTerminals(a: TerminalSession, b: TerminalSession) {
+        val s = state.value
+        val i = s.terminals.indexOfFirst { it === a }
+        val j = s.terminals.indexOfFirst { it === b }
+        if (!s.wide || a === b || i < 0 || j < 0) return
+        val next = s.terminals.toMutableList()
+        next[i] = b
+        next[j] = a
+        mutable.update { it.copy(terminals = next) }
+    }
+
+    /**
+     * 和前一格（-1）、后一格（+1）对调（每一格的菜单里的「往前挪一格」「往后挪一格」：不用拖也排得了，和 Mac App 的「左移」「右移」一样）；
+     * 到头了不动
+     */
+    fun stepTerminal(t: TerminalSession, step: Int) {
+        val ts = state.value.terminals
+        val i = ts.indexOfFirst { it === t }
+        if (step == 0 || i < 0 || i + step !in ts.indices) return
+        swapTerminals(t, ts[i + step])
     }
 
     /** 分栏里最多同时显示几个（1、2、4，右上角选的）：记着。格子少了留下正在用的那一格和前面的几格，别的断开 */
@@ -1118,6 +1189,7 @@ class AppModel(
             is ManageOp.Reset -> op.account
             is ManageOp.TeamAlias -> op.account
             is ManageOp.ExitTz -> op.account
+            is ManageOp.TeamDropped -> op.account
             else -> null
         } ?: return null
         return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
@@ -1208,6 +1280,11 @@ class AppModel(
         mutable.update { it.copy(costScope = s) }
     }
 
+    fun setCostSessionOrder(o: CostSessionOrder) {
+        prefs.set(COST_SESSION_ORDER, o.raw)
+        mutable.update { it.copy(costSessionOrder = o) }
+    }
+
     fun setAccountTool(t: String) {
         prefs.set(ACCOUNT_TOOL, t)
         mutable.update { it.copy(accountTool = t) }
@@ -1292,6 +1369,9 @@ class AppModel(
         /** 断开终端以后等多久再查列表（detach）：服务器要看到这一头的连接关了，才不再算它那一处接入 */
         const val DETACH_SETTLE_MS = 1_000L
 
+        /** 改好了别名以后等多久再查列表（rename）：宿主那头的说明一秒以内重新放上来 */
+        const val RENAME_SETTLE_MS = 1_500L
+
         /** 到了后台多久以后断开开着的终端（iPhone 切到后台时向系统多要的那一会儿，30 秒上下） */
         const val PARK_AFTER_MS = 30_000L
 
@@ -1319,6 +1399,7 @@ class AppModel(
         val DECK_CHOICES = listOf(1, 2, 4)
         const val COST_DAYS = "costDays"
         const val COST_SCOPE = "costScope"
+        const val COST_SESSION_ORDER = "costSessionOrder"
         const val ACCOUNT_TOOL = "accountTool"
         const val ACCOUNT_PLAN = "accountPlan"
         const val ACCOUNT_TEAM = "accountTeam"

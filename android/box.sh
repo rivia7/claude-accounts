@@ -664,12 +664,17 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 			drag_up
 		done
 		shot "$d-cost-rows"
+		# 再往上拖一下：Claude 那一组最后的「不在列表里的账号」（工作室的 Mac mini 放上来的 removed）
+		drag_up
+		shot "$d-cost-removed"
 		# 折合金额页点进去的那一页（滚到「折合金额」）、会话用量（展开一个）；按天看、只看一台设备（工作室的 Mac mini：演示数据的编号在
 		# DemoAccounts）；总览紧凑的样子、ChatGPT 的、Gemini 的；出口有问题的账号（MacBook Air 上的「副号」）、路由器选错了节点的那一个的那一页
 		page "$d" account-cost
 		shot "$d-account-cost"
 		page "$d" cost-sessions
 		shot "$d-cost-sessions"
+		page "$d" cost-sessions-usd
+		shot "$d-cost-sessions-usd"
 		page "$d" cost --ez days true
 		shot "$d-cost-days"
 		page "$d" cost --es scope d:5e1f0a2b3c4d6e7f
@@ -718,6 +723,12 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-account-rename-dialog"
 		page "$d" account --ei account 1 --es tips off
 		shot "$d-account-manage"
+		# 书房组不再给的「备用」（工作室的 Mac mini 让这台手机远程管理）：账号页头下面问留着还是收起来
+		page "$d" account --ei account 2 --es tips off
+		shot "$d-account-dropped"
+		# 同一页从折合金额点进来（滚到「折合金额」）：头下面多了上面那一块，也要滚到它（AccountDetail.costIndex）
+		page "$d" account-cost --ei account 2 --es tips off
+		shot "$d-account-dropped-cost"
 		row_shots "$d"
 		reorder_drag "$d"
 		# 深色（Android 10 起系统才有深色模式）

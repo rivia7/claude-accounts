@@ -1239,6 +1239,9 @@ fn the_same_numbers(t: &mut Ctx) {
         "since" => 1794000000,
         "access" => "view",
         "topic" => format!("修\n  登录\u{202e}{}", "长".repeat(100)),
+        "alias" => format!("部署\t  脚本\u{202e}{}", "名".repeat(60)),
+        "rename" => true,
+        "image" => true,
     };
     let (blob, key) = (crypto::random(1000), crypto::random(32));
     let text = spec::code_text(&code);
@@ -1269,7 +1272,8 @@ fn the_same_numbers(t: &mut Ctx) {
         Some(obj! { "v" => 1, "fp" => &fpb, "n" => crypto::hex(&nb), "name" => "我的 iPhone" })
     );
     assert_eq!(unb64(&j["msg_b"]["c"]).len(), 256, "补齐到 256 的整数倍（按字节算，不是按字）");
-    // 会话的说明：控制字符去掉、太长的截掉（内容简介里的换行、几个空白并成一个空格）；换一个会话编号就打不开
+    // 会话的说明：控制字符去掉、太长的截掉（内容简介、别名里的换行、几个空白并成一个空格，别名最多 40 个字）；改名、贴图片这一页不做：
+    // rename、image 不读；换一个会话编号就打不开
     assert_eq!(
         j["dir"],
         obj! {
@@ -1280,6 +1284,7 @@ fn the_same_numbers(t: &mut Ctx) {
             "since" => 1794000000,
             "access" => "view",
             "topic" => format!("修 登录{}", "长".repeat(76)),
+            "alias" => format!("部署 脚本{}", "名".repeat(35)),
         }
     );
     assert_eq!(j["dir_bad"], Value::Null);

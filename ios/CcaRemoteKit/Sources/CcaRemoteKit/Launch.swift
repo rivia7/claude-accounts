@@ -26,9 +26,13 @@ public struct LaunchTemplate: Sendable, Equatable, Hashable, Identifiable {
     public let args: String
     /// 能不能带开场白（会话起来以后当作头一句话）
     public let line: Bool
+    /// 那台电脑上另外设的模型、思考强度（清理过；没设的、那台电脑上的 cca 是旧版的是空的）、快速模式（没设是 nil）：3.9.5 起
+    public let model: String
+    public let effort: String
+    public let fast: Bool?
 
     public init(id: String, digest: String, name: String, tool: String, account: String, aid: String = "", dir: String, args: String,
-                line: Bool) {
+                line: Bool, model: String = "", effort: String = "", fast: Bool? = nil) {
         self.id = id
         self.digest = digest
         self.name = name
@@ -38,6 +42,9 @@ public struct LaunchTemplate: Sendable, Equatable, Hashable, Identifiable {
         self.dir = dir
         self.args = args
         self.line = line
+        self.model = model
+        self.effort = effort
+        self.fast = fast
     }
 
     /// 模板的工具只能是这几个
@@ -118,7 +125,8 @@ func launchKeys(_ p: Bytes) -> SealKeys {
 }
 
 /// 解开启动器的说明：认证带着配对编号、启动器的编号（别的配对的、别的密钥封的、会话的说明都解不开）；不是 v1 的是 nil。
-/// 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。
+/// 模板：编号、摘要、工具不是那个样子的不要，编号和前面留下的重复的不要（留头一个）；字照会话的说明那样清理、限长度。另外设的
+/// 模型、思考强度、快速模式（mo、ef、fa，3.9.5 起）：不是字的、不是真假的当没设。
 /// 能挑的账号（accounts）同样：编号、工具不是那个样子的、编号重复的不要；没有这一项（旧版的 cca）是 nil，不是列表的当作空的
 /// （和辅助程序 far.rs 的 launcher_of 一样）。`launch` 是 false 的不能起会话（只让远程管理），`m` 是 true 的能管理那台电脑
 func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> LauncherInfo? {
@@ -132,7 +140,8 @@ func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Lau
         seen.insert(id)
         let aid = (t["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? ""
         rows.append(LaunchTemplate(id: id, digest: h, name: clean(t["n"], 40), tool: k, account: clean(t["a"], 64), aid: aid,
-                                   dir: clean(t["d"], 200), args: clean(t["x"], 300), line: jsonBool(t["l"]) == true))
+                                   dir: clean(t["d"], 200), args: clean(t["x"], 300), line: jsonBool(t["l"]) == true,
+                                   model: clean(t["mo"], 64), effort: clean(t["ef"], 16), fast: jsonBool(t["fa"])))
     }
     var accounts: [LaunchAccount]?
     if let raw = j["accounts"] {
@@ -248,7 +257,7 @@ protocol LauncherReply: Sendable {
     static func failed(_ f: RemoteFailure) -> Self
 }
 
-/// 起一条进启动器的连接（open：要票据、起 Link，头一帧是 LAUNCH 或者 MANAGE），等它回话：先到的那一个算数——它的回话（read 读成的，
+/// 起一条进启动器的连接（open：要票据、起 Link，头一帧是 LAUNCH 或者 MANAGE；改别名时进的是会话，头一帧是 RENAME），等它回话：先到的那一个算数——它的回话（read 读成的，
 /// 读不懂是 error）、连接关了、timeout 秒到了（从调用算起）、调用方的 Task 取消了（cancelled）
 func awaitReply<R: LauncherReply>(timeout: Double, read: @escaping (Bytes) -> R?,
                                   _ open: @escaping (Link.Events) async throws -> Link) async -> R {
@@ -258,6 +267,7 @@ func awaitReply<R: LauncherReply>(timeout: Double, read: @escaping (Bytes) -> R?
         let got: (Bytes) -> Void = { b in wait.end(read(b) ?? .failed(RemoteFailure("error"))) }
         e.launched = got
         e.managed = got
+        e.renamed = got
         e.close = { why in wait.end(.failed(RemoteFailure(why))) }
         return e
     }()

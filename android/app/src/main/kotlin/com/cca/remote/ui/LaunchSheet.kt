@@ -322,6 +322,8 @@ private fun TemplateRow(t: LaunchTemplate, account: AccountStatus?, withAccount:
             Texts.nonEmpty(t.args)?.let {
                 Text(it, style = Type.caption2.copy(fontFamily = FontFamily.Monospace), color = palette.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
+            // 另外设的模型、思考强度、快速模式
+            Texts.nonEmpty(Texts.templateKnobs(t))?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         Check(picked, Modifier.align(Alignment.CenterVertically))
     }

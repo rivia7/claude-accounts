@@ -13,7 +13,8 @@ import kotlin.math.sin
 
 /**
  * 演示模式里两台电脑放上来的账号（ios/App/Model/Demo.swift 的 DemoAccounts）：数据和 iPhone 的一样（截图、文档照它），
- * 和真的一样经 JSON 读一遍（数、true / false 的样子和服务器给的一样）
+ * 和真的一样经 JSON 读一遍（数、true / false 的样子和服务器给的一样）。工作室的 Mac mini 有一些认不出是哪个账号的用量（「无法识别账号」）
+ * 和一个不在它账号列表里的 Claude 账号（「不在列表里的账号」），备用（Claude）是书房组以前给过、现在不给了的
  */
 object DemoAccounts {
     /** 第 n 个账号的编号、会话说明里的账号摘要 */
@@ -50,7 +51,7 @@ object DemoAccounts {
             val o = orphan(now, "studio-mac")
             doc["cost"] = mapOf(
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 240), "unattributed" to ((o["sum"] as? List<*>)?.lastOrNull() ?: 0),
-                "me" to STUDIO, "orphan" to o, "sessions" to sessions(pid, now),
+                "me" to STUDIO, "orphan" to o, "removed" to removed(now), "sessions" to sessions(pid, now), "sessions_by_usd" to sessionsByUSD(pid, now),
             )
             doc["team"] = mapOf(
                 "name" to "示例 Team", "role" to "admin", "state" to "ok", "seq" to 12, "accounts" to 3, "device" to "studio-mac", "host" to host,
@@ -64,7 +65,10 @@ object DemoAccounts {
             doc["cost_line"] = tweaks.costLine[pid] ?: true
             doc["cost_review"] = tweaks.reviewDoc(pid)
         } else {
-            doc["cost"] = mapOf("prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now))
+            doc["cost"] = mapOf(
+                "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now),
+                "sessions_by_usd" to sessionsByUSD(pid, now),
+            )
             doc["team"] = mapOf(
                 "name" to "示例 Team", "role" to "member", "state" to "pending", "seq" to 11, "accounts" to 3, "device" to "macbook-air",
                 "host" to host, "joined" to roundAway(now - 9 * 86400),
@@ -183,12 +187,17 @@ object DemoAccounts {
         )
     }
 
-    /** 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的），还没检测过出口 */
+    /**
+     * 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的：书房组以前给过它，现在不给了，还没定收起来还是留着），
+     * 还没检测过出口
+     */
     private fun spare(now: Double): Map<String, Any?> {
         val weekly = now + 20 * 3600
         return mapOf(
             "id" to id(3), "aid" to aid(3), "tool" to "claude", "name" to "备用", "kind" to "oauth", "login" to "logged_in", "plan" to "Pro",
             "tier" to "standard", "busy" to false, "color" to "#0A84FF", "badge" to "备", "net" to emptyMap<String, Any?>(),
+            // 书房组不再给了（能远程管理的电脑上才有：账号页问收起来还是留着）
+            "dropped" to mapOf("id" to team(2), "name" to "书房组"),
             // 时区跟出口关着
             "tz" to false,
             "cost" to cost(
@@ -374,8 +383,8 @@ object DemoAccounts {
 
     /**
      * 那台电脑上的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
-     * 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上四个（有一个按同系列估算的新模型、一个认不出是
-     * 哪个账号的），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
+     * 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上五个（有一个按同系列估算的新模型、一个认不出是
+     * 哪个账号的，最早的那个金额最多：按金额排在最前面），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
      */
     private fun sessions(pid: String, now: Double): List<List<Any?>> {
         fun row(
@@ -397,6 +406,10 @@ object DemoAccounts {
                     models = listOf(model("claude-sonnet-5-6", 300, 50, pricedAs = "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)),
                 ),
                 row("claude", null, null, 9 * 86400.0, 9 * 86400 - 300.0, 2, 3, listOf(3000, 300, 0, 0), models = listOf(model("claude-haiku-4-5", 2, 3))),
+                row(
+                    "claude", 1, "~/srv/migrate", 10 * 86400 + 5400.0, 10 * 86400.0, 4820, 412, listOf(120_400, 301_822, 30_210_988, 1_288_410),
+                    models = listOf(model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)),
+                ),
             )
         }
         return listOf(
@@ -415,15 +428,44 @@ object DemoAccounts {
         )
     }
 
-    /** 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、token） */
+    /**
+     * 同上，按金额挑的（宿主的 sessions_by_usd：近 14 天的会话里每种工具金额最多的 20 个）：演示的都不到 20 个，是同样那几个，金额多的在前
+     * （一样多的最后使用的在前）
+     */
+    private fun sessionsByUSD(pid: String, now: Double): List<List<Any?>> =
+        sessions(pid, now).sortedWith(
+            compareByDescending<List<Any?>> { (it[5] as Number).toLong() }.thenByDescending { (it[4] as Number).toDouble() },
+        )
+
+    /**
+     * 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、每一项的 token；3.9.8 起带着读缓存的、
+     * 输入的 token 和按模型的）
+     */
     private fun orphan(now: Double, name: String): Map<String, Any?> {
-        val o = cost(1.4, 7, calendarWeekEnd(now), now, 5.3, listOf(0.71, 0.69))
+        val o = cost(1.4, 7, calendarWeekEnd(now), now, 5.3, listOf(0.71, 0.69), models = listOf(DemoModel("claude-sonnet-5-5", 0.8), DemoModel(null, 0.2)))
         o.remove("req")
-        o.remove("hit_tokens")
         o.remove("tk")
         o["name"] = name
         return o
     }
+
+    /**
+     * 那台电脑上不在账号表里的账号的用量（cca 的 removed_doc：一个账号一项、带账号摘要；按日历的周切，没有按设备的）：工作室的
+     * Mac mini 上一个删掉了的 Claude 账号（别的电脑上没有列着它，算进合计），以前经 Team 同步过：还有 office-imac 上的那一份（others）
+     */
+    private fun removed(now: Double): List<Map<String, Any?>> =
+        listOf(
+            mapOf(
+                "tool" to "claude", "n" to 1, "aid" to aid(9),
+                "cost" to cost(0.9, 9, calendarWeekEnd(now), now, 2.2, listOf(0.93, 0.91), models = listOf(DemoModel("claude-opus-5-5", 1.0))),
+                "others" to listOf(
+                    mapOf(
+                        "k" to OFFICE, "name" to "office-imac", "stale" to true,
+                        "cost" to cost(0.4, 6, calendarWeekEnd(now), now, 4.1, listOf(0.9, 0.88), models = listOf(DemoModel("claude-opus-5-5", 1.0))),
+                    ),
+                ),
+            ),
+        )
 
     /** 按日历切的周（周一 0 点开始）这一周的结束：Antigravity 没有本周的额度，折合金额按日历的周算 */
     private fun calendarWeekEnd(now: Double): Double {
@@ -498,7 +540,8 @@ object DemoAccounts {
 /**
  * 演示里远程管理改过的（iPhone 的 DemoTweaks）：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 →
  * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、
- * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）
+ * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）、Team 不再给的账号定了的（账号的编号 → 收起来了没有：
+ * 收起来的从列表里拿掉，留着的不再问）
  */
 class DemoTweaks {
     val names = HashMap<String, String>()
@@ -508,6 +551,7 @@ class DemoTweaks {
     val costLine = HashMap<String, Boolean>()
     val costReview = HashMap<String, String>()
     val exitTz = HashMap<String, Boolean>()
+    val dropped = HashMap<String, Boolean>()
 
     /** 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的 */
     fun reviewDoc(pid: String): Map<String, Any?> {
@@ -531,6 +575,7 @@ class DemoTweaks {
             val id = a["id"] as? String ?: ""
             names[id]?.let { a["name"] = it }
             if (a["tz"] != null) exitTz[id]?.let { a["tz"] = it }
+            if (dropped[id] != null) a.remove("dropped")
             // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
             (a["team_aliases"] as? List<*>)?.let { ts ->
                 val name = a["name"] as? String
@@ -551,7 +596,7 @@ class DemoTweaks {
                 a["usage"] = u
             }
             a as Map<String, Any?>
-        }
+        }.filter { dropped[it["id"] as? String ?: ""] != true }
         // 排过的工具：照排好的先后，没排到的接在后面（和 cca reorder 一样）
         for ((key, ids) in order) {
             if (!key.startsWith("$pid|")) continue

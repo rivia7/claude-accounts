@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// 会话用量（侧栏「折合金额」下面那一页；cca 给的 `cost_sessions`，PROTOCOL 2.2）：这台 Mac 上近 30 天每个会话折合多少，按工具分组
-/// （Claude、ChatGPT、Antigravity，和折合金额页一样只列显示着的、有折合金额的工具），组里一个会话一行，最后一条回复新的在前（cca 排好的）。
+/// （Claude、ChatGPT、Antigravity，和折合金额页一样只列显示着的、有折合金额的工具），组里一个会话一行，默认最后一条回复新的在前；页头的
+/// 「按金额」换成 cca 给的 `cost_sessions_by_usd`（近 30 天全部会话里金额最多的在前，记在 App 的设置里）。两份都是 cca 挑好、排好的。
 /// 每组先列 `initial` 个，「显示全部」列出 cca 给的这个工具的全部（每种工具最多 100 个）。点一行展开：起止时间、token、模型、用过的几个账号、
 /// 补上的和估算的说明，「复制会话 ID」「在访达中显示」。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，免得当成「远程会话」。
 /// 会话只记在这台 Mac 上、不同步，所以不跟着折合金额页选的设备走。数字都是 cca 给的，App 只排版
@@ -37,22 +38,39 @@ struct CostSessionsPage: View {
         .navigationTitle(Texts.costSessionsTitle)
     }
 
-    /// 标题、「刷新」（和折合金额页的一样：统计一遍，会话也跟着更新）和一句说明（数字是什么、多久以前统计的）
+    /// 标题、「按时间」「按金额」、「刷新」（和折合金额页的一样：统计一遍，会话也跟着更新）和一句说明（数字是什么、多久以前统计的）。
+    /// 窗口窄、一行放不下时切换和「刷新」换到标题下面一行（同折合金额页）
     private func header(now: Double) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                StatsPageTitle(text: Texts.costSessionsTitle)
-                Spacer(minLength: 8)
-                if model.costEnabled {
-                    SectionAction(model.costRefreshing ? "刷新中…" : "刷新", systemImage: "arrow.clockwise") { model.refreshCost() }
-                        .disabled(model.costRefreshing)
-                        .help("立即统计，并与各账号的其他设备同步")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    StatsPageTitle(text: Texts.costSessionsTitle)
+                    Spacer(minLength: 8)
+                    controls
+                }
+                VStack(alignment: .trailing, spacing: 10) {
+                    StatsPageTitle(text: Texts.costSessionsTitle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 10) { controls }
                 }
             }
             Text(Texts.costSessionsSubtitle(model.state?.costTotal?.scan, scanning: model.costScanning, now: now))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 「按时间」「按金额」（cca 给了按金额的那一份时才有）和「刷新」
+    @ViewBuilder
+    private var controls: some View {
+        if model.state?.costSessionsByUSD != nil {
+            CostSessionOrderPicker()
+        }
+        if model.costEnabled {
+            SectionAction(model.costRefreshing ? "刷新中…" : "刷新", systemImage: "arrow.clockwise") { model.refreshCost() }
+                .disabled(model.costRefreshing)
+                .help("立即统计，并与各账号的其他设备同步")
         }
     }
 
@@ -74,7 +92,7 @@ struct CostSessionsPage: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 }
-                if let sessions = model.state?.costSessions {
+                if let sessions = model.state?.costSessions(model.costSessionOrderShown) {
                     let groups = CostSessionGroup.make(sessions, tools: tools)
                     if groups.isEmpty {
                         if let empty = Texts.costSessionsEmpty(total.scan) {
@@ -127,6 +145,22 @@ struct CostSessionsPage: View {
                 .font(.callout)
             }
         }
+    }
+}
+
+/// 会话用量页的「按时间」「按金额」（AppModel.costSessionOrder）：样子同折合金额页的「周」「日」
+private struct CostSessionOrderPicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Picker("会话的排序", selection: Binding(get: { model.costSessionOrder }, set: { model.costSessionOrder = $0 })) {
+            Text("按时间").tag(CostSessionOrder.time)
+            Text("按金额").tag(CostSessionOrder.usd)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("按时间：最后使用的在前；按金额：近 30 天金额最多的在前")
     }
 }
 

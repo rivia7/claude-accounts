@@ -36,7 +36,7 @@
 | 折合金额（含经 Team 同步） | ✓ | ✓ | ✓（只认得出经 cca 启动的；Linux 上要 `sqlite3`） |
 | 在终端里看折合金额（按账号、按模型的请求数、token、金额，cost.md「在终端里看」） | ✓（`cca cost`） | ✓（`cca codex cost`） | ✓（`cca agy cost`） |
 | 会话用量（这台设备上每个会话各花了多少：App 里按工具分组的单独一页、手机、终端，cost.md「每个会话的用量」） | ✓（`cca cost sessions`） | ✓（`cca codex cost sessions`） | ✓（`cca agy cost sessions`；会话库里没有工作目录，账号同上只认得出经 cca 启动的） |
-| 状态栏里的本次金额、上下文和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数，上下文照它给的最近一次请求；第三方 API 账号不带） | ✓（0.172 起底栏由 cca 画：本次 cca 照会话记录算，上下文、额度照 Codex 给的快照；更早的版本底栏只有上下文和额度，金额在 App、手机、`cca remote list` 和结束时那一句里） | ✓（本次 cca 照会话库算，上下文照 agy 给的 `used_percentage`，5 小时、每周的额度照现在这个模型那一组） |
+| 状态栏里的本次金额、上下文和 5 小时 / 每周的额度（cca 启动的会话，`cca cost line`，cost.md「状态栏里的本次金额」） | ✓（Claude Code 自己算的那个数，上下文照它给的最近一次请求；第三方 API 账号不带；用户自己配了状态栏的不加，这样的会话不记本次） | ✓（0.172 起底栏由 cca 画：本次 cca 照会话记录算，上下文、额度照 Codex 给的快照；更早的版本底栏只有上下文和额度，金额在 App、手机、`cca remote list` 和结束时那一句里；用户自己配了底栏的不动，本次照样记） | ✓（本次 cca 照会话库算，上下文照 agy 给的 `used_percentage`，5 小时、每周的额度照现在这个模型那一组；用户自己配了状态栏的只显示用户的，本次照样记） |
 | 没有公开价格的自动审查按哪个模型估算（`cca cost review`，cost.md「自动审查的等效模型」） | —（没有这种请求） | ✓（`codex-auto-review`，默认按 GPT-6 Luna） | —（没有这种请求） |
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
@@ -48,8 +48,12 @@
 | 远程会话的内容简介（会话的标题，会话列表里写在名字下面：remote.md「会话的内容简介」） | ✓（终端标题） | ✓（notify：生成的标题、会话库里的名字） | ✓（状态栏命令里的 `conversation_title`） |
 | 这台 Mac 上弹通知（`popup`） | ✓（cca 带的钩子；用户自己的钩子已经会弹的那一种不弹） | ✓ | ✓ |
 | 在等你等一会儿再推：马上答了的不推，一件事一条（remote.md「Codex、Antigravity 的通知」「cca 自己带的钩子」） | ✓（Claude Code 自己：确认、提问没人答 6 秒后才发 `Notification`；它停着等你，这一轮不会先「做完了」） | ✓（在等你只在宿主里：宿主照 OSC 7501 压着 6 秒；这一轮停在等你决定上时「做完了」咽下；子代理、生成标题这些另起的会话做完了不推） | ✓（`AGY_ASK_WAIT` 6 秒；要你确认时排着的「做完了」撤掉） |
+| 远程会话的别名（`cca remote rename`、App 和手机上的「重命名…」，3.9.5 起：remote.md「会话的别名」） | ✓ | ✓ | ✓（记在宿主那里，和工具无关） |
+| 远程会话里贴图片（别的机器、App、手机上的剪贴板、拖进来的图片，3.9.5 起：remote.md「贴图片」） | ✓（贴进来的图片路径） | ✓（同左） | ✓（同左） |
 | 远程启动（模板） | ✓ | ✓ | ✓ |
 | 远程启动带开场白（`line`） | ✓（`-- 开场白`） | ✓（同左） | ✓（`--prompt-interactive=开场白`，launch.md） |
+| 模板另外设模型、思考强度（3.9.5 起，launch.md「模型、思考强度、快速模式」） | ✓（`--model`、`--effort`） | ✓（`-m`、`-c model_reasoning_effort=…`） | ✓（`--model`、`--effort`） |
+| 模板另外设快速模式 | ✓（`--fast-mode on\|off`） | ✓（`-c service_tier=…`） | ✗（agy 没有快速模式：`Tool.has_fast` 是 false，`choices.agy.fast` 是 false，App 不给这一项，`--fast` 说「Antigravity 没有快速模式」） |
 | Team：账号表、别名、固定节点、给了马上加进来 | ✓ | ✓（马上加进来：3.7.13 起） | ✓（同左） |
 | Team：恢复默认别名（在几个 Team 里时选用哪个的，以后跟着它改） | ✓ | ✓ | ✓（没有启动器要跟着改名） |
 | 配置向导、`cca install` 先问加哪种 | ✓ | ✓ | ✓ |
@@ -75,6 +79,8 @@
 - **Antigravity 的第三方 API 账号**：`api_problems` 拒收对象，`AGY_INHERITED_RE` 挡着 `GEMINI_*`、`GOOGLE_API_KEY`。agy 要是只从环境变量读 key，就违反「密钥绝不进命令行和环境变量」：先核实它有没有像 Claude 的 `apiKeyHelper`、Codex 的 `auth.command` 那样从命令里拿 key 的办法，有才做
 - **Antigravity 记下的 key 经 Team 同步**：派生密钥要一个只有登录了这个账号的设备才知道的身份（`Tool.share_ident`：Claude 的 `accountUuid`、Codex 的 `chatgpt_user_id`）；agy 的登录文件里 cca 只读邮箱、不碰 token，没有这样的身份（presence.md）
 - **Antigravity 的重置额度**：Google 没有重置次数（`limit-resets` 回 `unsupported`）
+- **Antigravity 的快速模式**（远程启动的模板，3.9.5 起）：agy 1.5.22 没有快速模式（没有 `--fast-mode` 这类参数、设置），模板只能设模型、思考强度（`Tool.has_fast` 是 false，
+  `cca remote template add --fast` 说「Antigravity 没有快速模式」，App 的弹层里写着这一句）。agy 加了再补
 - **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号；同一个账号同一秒起的几个 agy 共用一份日志、互相盖掉，交互的会话靠状态栏记下的会话补上，打印模式、ACP 只能靠日志里剩下的）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补

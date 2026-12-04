@@ -81,6 +81,13 @@ object TermInput {
         return KeyEncoder.bytes(TermKey(base, mods), m)
     }
 
+    /**
+     * 实体键盘上的这一下是不是 Ctrl+C（只按着 Ctrl）：只看的终端不接键盘，这一下是关掉它（iPhone 放了一个看不见的按钮接
+     * keyboardShortcut("c", modifiers: .control)，也是只按着 Ctrl 才算）
+     */
+    fun ctrlC(keyCode: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, meta: Boolean): Boolean =
+        keyCode == KeyEvent.KEYCODE_C && ctrl && !alt && !shift && !meta
+
     /** 不是字的码位（代理项）：kit 的 TermKey.Base.Char 不收 */
     private val SURROGATES = 0xD800..0xDFFF
 
@@ -120,6 +127,17 @@ object TermInput {
         }
         return (ESC + s).toByteArray(Charsets.UTF_8)
     }
+}
+
+/**
+ * 剪贴板里的、拖进来的是不是只有图片（照说明里的 MIME 类型）：有图片（image/…）、没有字（text/… 里除了 text/uri-list：图片的地址
+ * 不算字）时贴图片，和 iPhone 的「剪贴板里只有图片、没有字」一样；有字的照旧贴字
+ */
+object ClipImage {
+    fun only(types: List<String>): Boolean = has(types) && types.none { it.lowercase().let { t -> t.startsWith("text/") && t != "text/uri-list" } }
+
+    /** 拖进来的里有图片（iPad 的 UIDropInteraction 也只看有没有图片：带着字的图片——浏览器里拖的——也当图片） */
+    fun has(types: List<String>): Boolean = types.any { it.lowercase().startsWith("image/") }
 }
 
 /**

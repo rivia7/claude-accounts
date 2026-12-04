@@ -54,6 +54,8 @@ const NOTES_KEPT: usize = 8;
 const NOTE_KEEP: f64 = 60.0;
 /// 会话的内容简介变了以后在原来的控制连接上把说明再说一遍：两次之间至少隔这么久（秒）。这中间又变了的，到点说最新的
 const TOPIC_GAP: f64 = 10.0;
+/// 会话的别名变了（人改的，改完要马上看到）：说明再说一遍，两次之间至少隔这么久（秒）。服务器不限 ANNOUNCE 的次数
+const ALIAS_GAP: f64 = 1.0;
 /// 一帧 ANNOUNCE 最多这么大（服务器的 `CTL_FRAME` 是 32 KB）：带上内容简介放不下时（配对多、名字和路径都长）不带它，别让整条说明都发不出去
 const ANNOUNCE_MAX: usize = 30 * 1024;
 
@@ -89,12 +91,12 @@ struct Kid {
     access: Incoming,
 }
 
-/// 这个会话在哪：宿主的 socket；它的内容简介（宿主记着的会话的标题：起来时从状态里拿，之后宿主变了就说 `TOPIC`）
+/// 这个会话在哪：宿主的 socket；它的内容简介、别名（宿主记着的：起来时从状态里拿，之后宿主变了就说 `TOPIC`、`ALIAS`）和宿主的本事
 struct Session {
     meta: Meta,
     dir: String,
     sock: String,
-    topic: String,
+    said: far::Said,
 }
 
 /// 这个会话走 hub 这台服务器：只有记在它上面的配对看得到这个会话
@@ -123,22 +125,22 @@ fn shape(a: &[Allowed]) -> Vec<(String, Incoming)> {
 }
 
 /// 把会话的说明（`far::dir_doc`）封给每个允许接入的配对，一帧 ANNOUNCE。太大时不带内容简介再封一遍（`ANNOUNCE_MAX`）
-fn announce(meta: &Meta, topic: &str, allowed: &[Allowed]) -> Vec<u8> {
+fn announce(meta: &Meta, said: &far::Said, allowed: &[Allowed]) -> Vec<u8> {
     // 这几个配对都在同一台服务器（同一个 Team）上：盐只要找一次
     let salt = allowed.first().and_then(|a| far::team_salt(a.peer.hub));
-    let sealed = |topic: &str| {
+    let sealed = |said: &far::Said| {
         let blobs = Dict::new();
         for a in allowed {
-            let doc = far::dir_doc(meta, topic, a.peer.incoming, salt.as_deref());
+            let doc = far::dir_doc(meta, said, a.peer.incoming, salt.as_deref());
             if let Ok(b) = crypto::dir_seal(&a.secret, &a.peer.pid, &meta.sid, &doc) {
                 blobs.set(a.peer.pid.as_str(), b);
             }
         }
         json::dumps(&V::Dict(blobs), json::Fmt::new().utf8().compact())
     };
-    let mut payload = sealed(topic);
-    if payload.len() > ANNOUNCE_MAX && !topic.is_empty() {
-        payload = sealed("");
+    let mut payload = sealed(said);
+    if payload.len() > ANNOUNCE_MAX && !said.topic.is_empty() {
+        payload = sealed(&far::Said { topic: String::new(), ..said.clone() });
     }
     ctl_frame(relay::F_ANNOUNCE, payload.as_bytes())
 }
@@ -258,7 +260,8 @@ fn bridge(j: &Join, at: &Session) -> io::Result<()> {
         }
         // 接入方发来的：只让看的，按键、改窗口大小的不转（它的窗口多小都不该影响会话）；问宿主状态的谁都不转；结束会话的（END）只转
         // 能操作的、无头的会话的（远程启动的：这台机器上没有它的终端，那一头起的也要结束得了；终端里起的只在这台机器上 cca remote end）；
-        // 起会话的（LAUNCH）、远程管理的（MANAGE）：只在启动器的通道上有用（launch.rs、ops.rs），也不转
+        // 起会话的（LAUNCH）、远程管理的（MANAGE）：只在启动器的通道上有用（launch.rs、ops.rs），也不转。改别名（RENAME）只转能操作的
+        // （不用先 HELLO：手机改个名字不用接进会话），贴图片（IMAGE）只转能操作的、接进来了的
         if fds[0].revents & (libc::POLLIN | BAD) != 0 {
             match tun.recv() {
                 Ok(Some(data)) => from_far.push(&data),
@@ -273,9 +276,10 @@ fn bridge(j: &Join, at: &Session) -> io::Result<()> {
                         }
                         conn.send(&local::frame(local::HELLO, &p));
                     }
-                    Ok(Some((kind @ (local::INPUT | local::RESIZE), p))) if greeted && control => {
+                    Ok(Some((kind @ (local::INPUT | local::RESIZE | local::IMAGE), p))) if greeted && control => {
                         conn.send(&local::frame(kind, &p))
                     }
+                    Ok(Some((local::RENAME, p))) if control => conn.send(&local::frame(local::RENAME, &p)),
                     Ok(Some((local::DETACH, p))) if greeted => conn.send(&local::frame(local::DETACH, &p)),
                     Ok(Some((local::END, p))) if greeted && control && at.meta.headless => conn.send(&local::frame(local::END, &p)),
                     Ok(Some(_)) => {}
@@ -284,7 +288,8 @@ fn bridge(j: &Join, at: &Session) -> io::Result<()> {
                 }
             }
         }
-        // 宿主发来的：只转输出、“会话结束了”、通知（会话里的钩子推的，宿主清理过）和会话的大小（给能缩放的接入方）
+        // 宿主发来的：只转输出、“会话结束了”、通知（会话里的钩子推的，宿主清理过）、会话的大小（给能缩放的接入方）和给这一处的回话
+        // （图片贴进去了没有、现在的别名）
         if fds[1].revents & (libc::POLLIN | BAD) != 0 {
             match conn.recv() {
                 Ok(Some(data)) => from_host.push(&data),
@@ -292,9 +297,10 @@ fn bridge(j: &Join, at: &Session) -> io::Result<()> {
             }
             loop {
                 match from_host.next() {
-                    Ok(Some((kind @ (local::OUTPUT | local::EXIT | local::NOTIFY | local::SIZE), p))) => {
-                        tun.send(&local::frame(kind, &p))
-                    }
+                    Ok(Some((
+                        kind @ (local::OUTPUT | local::EXIT | local::NOTIFY | local::SIZE | local::PASTED | local::RENAMED),
+                        p,
+                    ))) => tun.send(&local::frame(kind, &p)),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(()) => return host_gone(&mut tun),
@@ -322,7 +328,7 @@ fn find_session(sid: &str) -> Option<Session> {
     let (dir, sock) = (local::dir(), format!("{}.sock", local::short(sid)));
     for _ in 0..10 {
         match local::ask_status(&dir, &sock) {
-            Asked::Alive(st) if st.meta.sid == sid => return Some(Session { meta: st.meta, dir, sock, topic: st.topic }),
+            Asked::Alive(st) if st.meta.sid == sid => return Some(Session { said: far::Said::of(&st), meta: st.meta, dir, sock }),
             Asked::Alive(_) | Asked::Gone => return None,
             Asked::Busy => sleep(0.1),
         }
@@ -344,19 +350,19 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
     let mut link = Link::new(srv, &at.meta.sid)?;
     let (mut from_host, mut notes) = (Decoder::default(), VecDeque::<(f64, Note)>::new());
     let mut buf = [0u8; 4096];
-    // 现在的控制连接上说过的内容简介、什么时候说的（`TOPIC_GAP`）
-    let (mut told, mut told_at) = (String::new(), f64::NEG_INFINITY);
+    // 现在的控制连接上说过的内容简介、别名，什么时候说的（`TOPIC_GAP`）
+    let (mut told, mut told_at) = (far::Said::default(), f64::NEG_INFINITY);
     loop {
         let now = monotonic();
         link.reap();
         link.refresh(now, || allowed_now(hub));
-        // 连上以后先说 ANNOUNCE（带着现在的内容简介），攒着的通知下面接着推
+        // 连上以后先说 ANNOUNCE（带着现在的内容简介、别名），攒着的通知下面接着推
         let was = link.ctl.is_some();
-        if !link.connect_if_due(now, |allowed| announce(&at.meta, &at.topic, allowed))? {
+        if !link.connect_if_due(now, |allowed| announce(&at.meta, &at.said, allowed))? {
             return exit(EXIT_OFF);
         }
         if !was && link.ctl.is_some() {
-            (told, told_at) = (at.topic.clone(), now);
+            (told, told_at) = (at.said.clone(), now);
         }
         let Some(woke) = link.wait() else { break };
         // 宿主交来的通知；读到头（出错、帧不对）是宿主不在了：这一轮的推完再走
@@ -374,7 +380,8 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                             notes.push_back((now, n));
                         }
                     }
-                    Ok(Some((local::TOPIC, p))) => at.topic = local::topic_text(&String::from_utf8_lossy(&p)),
+                    Ok(Some((local::TOPIC, p))) => at.said.topic = local::topic_text(&String::from_utf8_lossy(&p)),
+                    Ok(Some((local::ALIAS, p))) => at.said.alias = local::alias_text(&String::from_utf8_lossy(&p)),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(()) => {
@@ -392,10 +399,12 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                 for (_, n) in notes.drain(..) {
                     push_note(c, &at.meta, &link.allowed, &n);
                 }
-                // 内容简介变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔 TOPIC_GAP 秒
-                if at.topic != told && now - told_at >= TOPIC_GAP {
-                    c.out.extend(announce(&at.meta, &at.topic, &link.allowed));
-                    (told, told_at) = (at.topic.clone(), now);
+                // 内容简介、别名变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔 TOPIC_GAP 秒——别名是人改的，
+                // 隔得够久了马上说（`ALIAS_GAP`）
+                let gap = if at.said.alias != told.alias { ALIAS_GAP } else { TOPIC_GAP };
+                if at.said != told && now - told_at >= gap {
+                    c.out.extend(announce(&at.meta, &at.said, &link.allowed));
+                    (told, told_at) = (at.said.clone(), now);
                 }
             }
             None => notes.retain(|(t, _)| now - t < NOTE_KEEP),

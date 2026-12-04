@@ -12,14 +12,12 @@
 //! - 回的（`judge`）：200 是送到了；410、BadDeviceToken、DeviceTokenNotForTopic、Unregistered、ExpiredToken 是这个令牌没用了（Team 的
 //!   服务器拿掉那个登记）；429 是这台手机推得太多了；ExpiredProviderToken 换令牌再试；5xx 换一条连接再试；别的不再试
 
-use crate::py::base64::urlsafe_b64encode;
 use crate::py::json::{self, Fmt};
 use crate::py::obj::V;
+use crate::server::jwt;
 use crate::server::wire::Blob;
 use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::PrivateKeyDer;
+use ring::signature::EcdsaKeyPair;
 use std::sync::{Mutex, PoisonError};
 
 /// 正式、开发两种环境的推送服务
@@ -36,10 +34,6 @@ const TOKEN_MIN: f64 = 60.0;
 const FALLBACK_TITLE: &str = "cca";
 const FALLBACK_BODY: &str = "远程会话里有新的通知";
 
-fn b64url(data: &[u8]) -> String {
-    urlsafe_b64encode(data).trim_end_matches('=').to_string()
-}
-
 /// 签令牌的：.p8 里的私钥、它的编号（Key ID）、开发者账号的 Team ID
 pub struct Signer {
     key: EcdsaKeyPair,
@@ -51,24 +45,14 @@ pub struct Signer {
 impl Signer {
     /// pem 是 .p8 文件的内容（PKCS#8 的 P-256 私钥）。读不了、用不了是 Err（给人看的一句话，不带私钥的内容）
     pub fn new(pem: &[u8], key_id: &str, team_id: &str) -> Result<Signer, String> {
-        let der = match PrivateKeyDer::from_pem_slice(pem) {
-            Ok(PrivateKeyDer::Pkcs8(der)) => der,
-            Ok(_) => return Err("不是 PKCS#8 的私钥（.p8 的开头是 -----BEGIN PRIVATE KEY-----）".into()),
-            Err(_) => return Err("读不出私钥（要的是开发者账号里建的那个 .p8 文件）".into()),
-        };
-        let rng = SystemRandom::new();
-        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der.secret_pkcs8_der(), &rng)
-            .map_err(|e| format!("私钥用不了（{e}）：要的是 P-256 的"))?;
-        Ok(Signer { key, key_id: key_id.to_string(), team_id: team_id.to_string(), rng })
+        let key = jwt::p8_key(pem)?;
+        Ok(Signer { key, key_id: key_id.to_string(), team_id: team_id.to_string(), rng: SystemRandom::new() })
     }
 
     /// iat（签的时间，秒）签的令牌
     pub fn token(&self, iat: i64) -> Result<String, String> {
-        let head = json::dumps(&V::Dict(crate::dict! { "alg" => "ES256", "kid" => self.key_id.as_str() }), Fmt::new().compact());
-        let claims = json::dumps(&V::Dict(crate::dict! { "iss" => self.team_id.as_str(), "iat" => iat }), Fmt::new().compact());
-        let input = format!("{}.{}", b64url(head.as_bytes()), b64url(claims.as_bytes()));
-        let sig = self.key.sign(&self.rng, input.as_bytes()).map_err(|_| "签不了令牌".to_string())?;
-        Ok(format!("{input}.{}", b64url(sig.as_ref())))
+        let head = crate::dict! { "alg" => "ES256", "kid" => self.key_id.as_str() };
+        jwt::es256(&self.key, &self.rng, &head, &crate::dict! { "iss" => self.team_id.as_str(), "iat" => iat })
     }
 }
 

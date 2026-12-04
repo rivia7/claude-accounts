@@ -743,7 +743,8 @@ fn agy_session(args: &[String], own_settings: bool) -> bool {
 
 /// 交给 agy 的 statusLine：用户自己没配（或者停用了、命令是空的）时只有 cca 的，叠在 agy 自己的状态栏上（stack_with_default；
 /// cca 的是本次金额、上下文、5 小时和每周额度那一段，状态栏关着时什么都不输出）；用户配了命令时照用户的那一份（padding 这些都留着），命令换成 cca 的、后面经
-/// `--then` 接着运行用户的（同一份 JSON，它的输出就是状态栏）。args 是 cca 的状态栏命令的参数（`cmd_agy_statusline`），命令照
+/// `--then` 原样运行用户的（同一份 JSON，它的输出就是状态栏；cca 的那一段不加，不顶掉用户的。cca 的命令还得在：它兼做通知、记下套餐
+/// 和这次用过的会话）。args 是 cca 的状态栏命令的参数（`cmd_agy_statusline`），命令照
 /// meter.rs 的 `status_command`（辅助程序在就直接起它）。type 不是 command 的（不知道是什么）不动它：返回 None。user 不改
 fn statusline_for(user: Option<&V>, args: &[String]) -> Option<Dict> {
     let command = |then: Option<&str>| {
@@ -774,7 +775,7 @@ fn statusline_for(user: Option<&V>, args: &[String]) -> Option<Dict> {
 /// - 干活的会话（交互的、打印模式：`agy_agent`）带上 permissions：用户自己的那一份，deny 加上 ~/.cca 里的登录凭证（guard.rs 的
 ///   `agy_permissions`）
 /// - 交互的会话再带上 cca 的状态栏命令（statusLine），用来记下套餐：agy 1.5 的登录文件里没有档位了，只有状态栏的 JSON 里有（plan_tier）；
-///   本次金额开着时它还显示本次金额、上下文、5 小时和每周的额度；折合金额开着时都记下这次用过的会话（`--pid`、`--quiet`，见 `cmd_agy_statusline`）
+///   本次金额开着时它还显示本次金额、上下文、5 小时和每周的额度（用户自己配了状态栏时不显示，原样运行用户的）；折合金额开着时都记下这次用过的会话（`--pid`、`--quiet`，见 `cmd_agy_statusline`）
 ///
 /// 自己带了 --settings 的什么都不加（用户的那一份原样生效），说一句；共享的 settings.json 读不了、不是 JSON 对象时也不加（不知道
 /// 用户配了什么，别把它的状态栏、权限盖掉），说一句
@@ -829,13 +830,12 @@ pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<Strin
 /// 经 --settings 交给 agy；辅助程序在时 agy 直接起 `agy-statusline`，参数一样）。状态变了 agy 就用 sh -c 起它，JSON 从 stdin 进（1.5.18：
 /// 最多 300 毫秒一次，5 秒不完就杀掉，连着 30 次失败就不再起）：里面的 plan_tier（套餐的叫法）连同 email 记进账号目录（`plan_note`），
 /// 和这个会话上一次的状态比、该推的通知推出去（`agy_turn`）。
-/// - 没有 --pid（`meter_mode` 是 Off：折合金额关着、这一次 CCA_COST=off；换版本以前启动的会话）：自己什么都不输出。--then 是用户自己的状态栏命令：用同一份 JSON 接着运行它，它的
-///   输出和退出码就是这一次的（agy 照它画状态栏）
-/// - 带着 --pid：记下这次运行用过的会话、照会话库算花了多少（meter/agy.rs），输出「本次 $4.50 · 上下文 149K/1M 14% · 5h 10% · 周 41%」
-///   （上下文、额度照这一份 JSON：`ctx_of`、`limits_of`；没有的那一项不写）；用户自己的状态栏的输出接在后面（第一行接在同一行，`│` 隔开，meter.rs
-///   的 `join`；它失败了、超过 4 秒只显示 cca 的），总是成功
-/// - 带着 --pid … --quiet（本次金额关着）：只记下这次运行用过的会话（折合金额认账号用，cost/agy.rs），金额不记；输出、退出码和没有
-///   --pid 的一样
+/// - 没有 --pid（`meter_mode` 是 Off：折合金额关着、这一次 CCA_COST=off；换版本以前启动的会话）：只做上面那些
+/// - 带着 --pid：再记下这次运行用过的会话、照会话库算花了多少（meter/agy.rs），输出「本次 $4.50 · 上下文 149K/1M 14% · 5h 10% · 周 41%」
+///   （上下文、额度照这一份 JSON：`ctx_of`、`limits_of`；没有的那一项不写），总是成功
+/// - 带着 --pid … --quiet（本次金额关着）：只记下这次运行用过的会话（折合金额认账号用，cost/agy.rs），金额不记，什么都不输出
+/// - --then 是用户自己的状态栏命令（`statusline_for`）：照上面记下，cca 的那一段不输出（不顶掉用户的；2026-12-03 起，以前接在 cca 的
+///   那一段后面），用同一份 JSON 原样运行用户的（meter.rs 的 `run_through`），它的输出和退出码就是这一次的（agy 照它画状态栏）
 ///
 /// 也认没有会话标记的（3.7.6 以前启动、还开着的会话）：只记套餐
 fn cmd_agy_statusline(args: &[String]) -> R<()> {
@@ -868,23 +868,15 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
             }
         }
     }
-    if a.pid.is_some() && !a.quiet {
-        let ours = crate::cmd::cost::fmt::segment(usd, ctx, five, week);
-        let input = (!tty).then_some(raw.as_slice());
-        let theirs = a.then.and_then(|cmd| crate::cmd::meter::run_user("sh", cmd, input, crate::cmd::meter::agy::USER_WAIT));
-        let text = crate::cmd::meter::join(&ours, theirs.as_deref().unwrap_or(""));
+    if a.pid.is_some() && !a.quiet && a.then.is_none() {
+        let text = crate::cmd::cost::fmt::segment(usd, ctx, five, week);
         if !text.is_empty() {
             out_raw!("{text}\n");
         }
         return Ok(());
     }
     let Some(cmd) = a.then else { return Ok(()) };
-    let p = Proc::new(["sh", "-c", cmd]);
-    match if tty { p } else { p.input(raw) }.run() {
-        Ok(d) if d.rc == 0 => Ok(()),
-        Ok(d) => exit(if d.rc < 0 { 128 - d.rc } else { d.rc }),
-        Err(_) => exit(127),
-    }
+    crate::cmd::meter::run_through("sh", cmd, (!tty).then_some(raw))
 }
 
 /// 状态栏命令的参数：账号目录名 [会话标记] [--pid 进程号 [--quiet]] [--then 命令]

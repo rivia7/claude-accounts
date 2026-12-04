@@ -185,7 +185,8 @@ private struct LaunchRow: View {
 }
 
 /// 一个会话：状态点、名字、在哪个文件夹、开了多久；点一下接入（那台电脑只让看的只能看），已经开着它的终端的（iPad 分栏里显示着的：
-/// 「已接入」）换过去（和 Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开，远程启动的会话还能结束（先问一句，列表里左滑也行）。
+/// 「已接入」）换过去（和 Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开、起别名（重命名），远程启动的会话还能结束（先问一句，
+/// 列表里左滑也行）。
 /// 账号的那一页也用它
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
@@ -194,6 +195,9 @@ struct SessionRow: View {
     let session: RemoteSession
     let now: Double
     @State private var confirmingEnd = false
+    /// 正在起别名（弹出的框）、框里的字
+    @State private var renaming = false
+    @State private var aliasDraft = ""
 
     var body: some View {
         let detail = Texts.sessionDetail(session, now: now, cents: model.sessionCents(session, on: peer))
@@ -210,7 +214,11 @@ struct SessionRow: View {
                 StatusDot(kind: session.attachable ? .on : session.busy ? .busy : .off)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(Texts.sessionTitle(session)).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                        Text(Texts.sessionName(session)).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                        // 起了别名的：后面再写是哪个程序、哪个账号（和 Mac App 一样）
+                        if let aside = Texts.sessionAside(session) {
+                            Text(aside).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        }
                         if session.info.viewOnly { Tag(text: "只看", systemImage: "eye") }
                         if open != nil { Tag(text: "已接入", color: .green) }
                     }
@@ -255,10 +263,27 @@ struct SessionRow: View {
                     }
                     Button { model.attach(session, on: peer, readOnly: true) } label: { Label("只看，不操作", systemImage: "eye") }
                 }
+                // 起别名：记在会话里，电脑上、Mac App、别的手机都照它显示（宿主说改得了的：能操作、电脑上的 cca 认）
+                if session.info.canRename, !model.renamingSessions.contains(session.sid) {
+                    Button {
+                        aliasDraft = session.info.alias
+                        renaming = true
+                    } label: { Label("重命名…", systemImage: "pencil") }
+                }
                 if session.info.canEnd, !ending {
                     Button(role: .destructive) { confirmingEnd = true } label: { Label("结束会话…", systemImage: "stop.circle") }
                 }
             }
+        }
+        .alert("给会话起个别名", isPresented: $renaming) {
+            TextField("别名", text: $aliasDraft, prompt: Text("比如「修登录超时」"))
+            Button("保存") { model.rename(session, on: peer, alias: aliasDraft) }
+            if !session.info.alias.isEmpty {
+                Button("去掉别名") { model.rename(session, on: peer, alias: "") }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("「\(Texts.sessionTitle(session))」（在「\(peer.name)」上）。别名记在会话里：电脑、Mac App、手机上都显示这个名字，会话结束后就没了。最多 \(SessionInfo.aliasMax) 个字。")
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if session.attachable, session.info.canEnd, !ending {

@@ -269,9 +269,40 @@ enum CostChart {
     static func listsOrphanDevices(_ c: AccountCost?, scope: CostScope) -> Bool {
         scope == .all && listsDevices(c)
     }
+
+    /// 合计分工具列时最后那一行「无法识别账号」：cca 把它算进了合计（3.9.8 起的 `counted`）、看的那一方有这种用量时是那一方的几项，
+    /// 不然 nil（以前的 cca 没算进合计，不列）
+    static func orphanCounted(_ total: CostTotal?, scope: CostScope) -> CostSummary? {
+        guard total?.unattributed?.counted == true, let c = orphan(total, scope: scope) else { return nil }
+        return summary(c, scope: scope)
+    }
+
+    // MARK: 不在账号列表里的账号
+
+    /// 一组最后那一行「不在列表里的账号」（cca 给的 `removed` 里这个工具的，3.9.8 起）：看所有设备时列，看一台设备时那台用过它们才列
+    /// （以前经 Team 同步过的含别的设备上的；3.9.8～3.9.10 的 cca 只有这台设备的，看另一台设备时不列）
+    static func removed(_ total: CostTotal?, tool: ToolID?, scope: CostScope) -> CostRemoved? {
+        guard let tool, let r = total?.removed.first(where: { $0.tool == tool }) else { return nil }
+        return scope == .all || device(r.cost, scope: scope) != nil ? r : nil
+    }
 }
 
-/// 会话用量页的一组：一种工具的会话（cca 给的 `cost_sessions` 里这个工具的，照 cca 排好的先后：最后一条回复新的在前；每种工具 cca 最多给 100 个）
+/// 会话用量页怎么排（AppModel.costSessionOrder，记在 App 的设置里，默认按时间）：按时间是 cca 给的 `cost_sessions`（最后一条回复新的在前），
+/// 按金额是 `cost_sessions_by_usd`（近 30 天的会话里金额最多的在前，不只是最后使用的那些）。两份都是 cca 挑好、排好的，App 不重排
+enum CostSessionOrder: String, Sendable, CaseIterable {
+    case time, usd
+}
+
+extension StateDoc {
+    /// 会话用量页照 order 列的那一份：按金额是 `cost_sessions_by_usd`，cca 没给（旧版 cca）时还是最后使用的那一份
+    /// （页面这时不给「按金额」：AppModel.costSessionOrderShown）
+    func costSessions(_ order: CostSessionOrder) -> [CostSession]? {
+        order == .usd ? costSessionsByUSD ?? costSessions : costSessions
+    }
+}
+
+/// 会话用量页的一组：一种工具的会话（cca 给的 `cost_sessions` 或者 `cost_sessions_by_usd` 里这个工具的，照 cca 排好的先后：最后一条回复新的在前，
+/// 或者金额多的在前；每种工具 cca 最多给 100 个）
 struct CostSessionGroup: Identifiable {
     let tool: ToolID
     let sessions: [CostSession]

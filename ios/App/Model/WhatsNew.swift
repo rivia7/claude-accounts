@@ -22,6 +22,34 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 22, date: "12 月 4 日", title: "删掉的账号在别的设备上的用量也算进合计", points: [
+            .init(symbol: "dollarsign.circle", text: "折合金额页「不在列表里的账号」也算上它们在 Team 里别的设备上的用量（以前经 Team 同步过、后来电脑上删掉或收起来的账号），同一个账号在同一台设备上的只算一次；选一台设备时那台用过的也列出来。"),
+            .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.11，没更新的电脑照以前的算。"),
+        ], art: "stats"),
+        ReleaseNote(n: 21, date: "12 月 4 日", title: "远程会话的终端按 Ctrl+C 就能关掉", points: [
+            .init(symbol: "keyboard", text: "只看的、正在接、断开了、结束了的终端，用外接键盘或者键盘上面那一排的 Ctrl 按 Ctrl+C 就关掉它（iPad 分栏里拿掉那一格），会话在电脑上照常运行。"),
+            .init(symbol: "terminal", text: "能操作、接着的终端照旧把 Ctrl+C 送给 Claude Code、Codex、Antigravity。"),
+        ], art: "sessions"),
+        ReleaseNote(n: 20, date: "12 月 4 日", title: "删掉的账号、无法识别账号的用量也算进折合金额的合计", points: [
+            .init(symbol: "dollarsign.circle", text: "折合金额页的合计也算上电脑上不在账号列表里的账号（删掉的、收起来的、不经 cca 登录的）和无法识别账号的用量：前者列在各组最后一行「不在列表里的账号」，后者单独列在最下面。"),
+            .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.8，没更新的电脑照以前的算。"),
+        ], art: "stats"),
+        ReleaseNote(n: 19, date: "12 月 4 日", title: "电脑上自己设置过的状态栏照你的", points: [
+            .init(symbol: "ellipsis.circle", text: "那台电脑名字右边的「⋯」里，「在状态栏里显示本次金额、上下文和额度」管电脑上 cca 启动的会话；你在电脑上自己设置过状态栏的工具不加，照你的。"),
+            .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.7，之后启动的会话才照这个。"),
+        ]),
+        ReleaseNote(n: 18, date: "12 月 3 日", title: "Team 不再给的账号能在手机上收起或留着，iPad 分栏能对调两格", points: [
+            .init(symbol: "person.crop.circle.badge.questionmark", text: "Team 不再给电脑上原本就有的账号时，账号页名字下面多一块：点「收起来」或「留着」，由电脑去做；收起来的登录还留着，Team 再给时不用重新登录。"),
+            .init(symbol: "list.number", text: "Team 给的账号照 Team 的列表排在一起，默认的别名照排第几编号，加、去掉账号后跟着重新编号；总览、账号页照电脑上的先后。"),
+            .init(symbol: "rectangle.split.2x1", text: "iPad 分栏里按住一格的标题拖到另一格上，两格对调；每一格的菜单里也能往前、往后挪一格。"),
+            .init(symbol: "desktopcomputer", text: "前两样要电脑上的 cca 更新到 3.9.6，收起来、留着还要那台电脑允许远程管理。"),
+        ], art: "office"),
+        ReleaseNote(n: 17, date: "12 月 3 日", title: "远程会话能贴图片、起别名，会话用量能按金额排", points: [
+            .init(symbol: "photo.on.rectangle", text: "接着远程会话时能贴图片：剪贴板里是图片时点「粘贴」，或者把图片拖进终端；Claude Code、Codex、Antigravity 都收得到。"),
+            .init(symbol: "pencil", text: "长按会话选「重命名…」给它起个别名：电脑、Mac App、手机上都显示这个名字，会话结束后就没了。"),
+            .init(symbol: "arrow.up.arrow.down", text: "「会话用量」页能选「按时间」「按金额」，按金额是近 14 天花得最多的会话在前。"),
+            .init(symbol: "desktopcomputer", text: "这几样都要电脑上的 cca 更新到 3.9.5；贴图片、起别名只对更新后新开的会话有效。"),
+        ], art: "sessions"),
         ReleaseNote(n: 16, date: "12 月 3 日", title: "远程会话写出每个会话在做什么", points: [
             .init(symbol: "text.bubble", text: "远程会话列表里，名字下面写着这个会话在做什么：Claude Code、Codex、Antigravity 给会话起的标题，/rename 改的也算。"),
             .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.4，只对更新后新开的会话有效；标题变了，手机上最多晚十来秒更新。"),

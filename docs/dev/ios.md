@@ -10,7 +10,7 @@
 |---|---|---|
 | 1 | 服务器认手机不再要网页端（`guest`、`--no-guests`）；二维码改成给 App 的链接（带配对码）；协议核心 `ios/CcaRemoteKit`；测试用的手机 `ios/tools/ccaguest`；`tests/ios_kit.rs` | 做完了，随 3.7.0 发布（2026-11-25） |
 | 2 | Xcode 工程、SwiftUI 界面（沿用 Mac App 的样子）、终端（SwiftTerm 的 iOS 视图）、扫码、钥匙串、演示模式 | 做完了，在模拟器里端到端测过（2026-11-25）；真机第一次试（第一个 TestFlight 构建）扫码必定「连不上服务器」：ATS，见下面「App」的 `Info.plist`；修好的第二个构建（20261125.183806）真机上配对、接入都成了（2026-11-26）。用户在真机上试出来的两处改了：接着的会话做完了手机不响（`Notifier`）、Claude Code 的屏幕拖不动（`SizedTerminalView`）；又加了推送（下面「推送」，模拟器里端到端测过）。这些在第三个构建里（20261126.54245，2026-11-26 传的）：真机上锁屏推送收到了、显示的是解开的字（2026-11-26，通知扩展、真的推送服务、Team 的服务器转都对）。之后用户提的两处改了：会话照最后打字的那一处排（手机接上不再让 Mac 上的变窄；下面「App」的 `TerminalBox`）、「已关闭的会话也推送」开关（下面「推送」）。这两处随 cca 3.7.4 发布、在第四个构建里（20261126.72224，2026-11-26 传的），两个 Team 的服务器也部署成了 3.7.4（认 `sids`）；真机上还没试。3.7.5：「账号」页（下面「App」，像 Mac App 的总览和账号页）、额度用完 / 恢复的通知（下面「推送」）：协议核心和真的服务器、真的 cca 端到端测过，演示模式里截图看过；随 cca 3.7.5 发布、在第五个构建里（20261126.101645，2026-11-26 传的），两个 Team 的服务器也部署成了 3.7.5（level 2）；真机上还没试。远程启动（会话列表里的「新建会话」，下面「新建会话（远程启动）」）：协议核心、App、演示模式做好了：协议核心和真的 cca 的启动器、真的服务器端到端测过（`tests/ios_kit.rs` 的 `a_phone_launches_a_session`），演示模式里截图看过、模拟器里起过；随 cca 3.7.6 发布、在第六个构建里（20261126.183151，2026-11-27 传的），真机上还没试。「账号」页照 Mac App 侧栏按工具分开（Claude / ChatGPT / Gemini）、按套餐档位筛（2026-11-27，下面「App」的 `AccountsView`）：演示模式里截图看过，在第七个构建里（20261127.21638，2026-11-27 传的），真机上还没看。套餐改照 cca 给的原名筛（Pro / Max / Ultra……，不起中文的档位名）、两个 App 的文案改得简短统一（2026-11-27，d8b1c7b）：演示模式里截图看过，在第八个构建里（20261127.40727，2026-11-27 传的），真机上还没看。照 Mac App 的侧栏补上「总览」「用量统计」「折合金额」「共享与同步」（2026-11-27，用户要的：这几页都放到 iOS 上、设计语言和 Mac 一致；下面「App」）：总览一个账号一张带插画的卡片（和 Mac 的总览一样），用量统计、折合金额两页的图和 Mac 的同样的规矩，账号页加上折合金额，共享与同步说每台电脑在 Team 里怎样；明文里加了折合金额、Team、在用什么（remote.md「手机上的账号」，线上的格式、上限没变）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`），演示模式里截图看过；随 cca 3.7.9 发布、在第九个构建里（20261127.81145，2026-11-27 传的），真机上还没看。远程启动时挑账号（模板不带账号：「新建会话」里选了模板再选账号）、远程会话的「排序」（拖着排先后，记在这台手机上）（2026-11-27）：协议核心和真的 cca 的启动器、真的服务器端到端测过，演示模式里截图看过；随 cca 3.7.10 发布。通知的提示音换成自己合成的两声（「做完了」「在等你」各一声，2026-11-27，下面「App」的 `ios/Sounds/`）：随 cca 3.7.11 发布。这两处在第十个构建里（20261127.132527，2026-11-27 传的），真机上还没试。远程启动的会话在手机上结束（终端页右上角的「结束会话」，2026-11-27，下面「App」）：协议核心和真的 cca 的启动器、真的服务器端到端测过，演示模式里截图看过、模拟器里端到端测过；随 cca 3.7.12 发布、在第十一个构建里（20261127.162027，2026-11-28 传的），真机上还没试。和 Mac App 对齐（下面「和 Mac App 的对照」：两份对不上的十处、总览和账号页的标记和说法、底下标签的角标、用量统计和折合金额的表头和说明、同时接着几个终端、列表上结束会话、账号页新建会话，2026-11-28）：演示模式里截图看过、模拟器里端到端测过（`tests/ios_kit.rs` 的 `in_the_simulator`）；随 cca 3.8.0-beta.1（测试版）发布、在第十二个构建里（20261128.24349，2026-11-28 传的），真机上还没看。新手教程、「更新了什么」、提示卡片、底下浮出的提示和读屏的播报、每一页写着演示模式、账号页两张图对齐（下面「新手引导」，2026-11-28）：演示模式里截图看过（iPhone 浅色 / 深色，两张图对齐在 iPad 上看的）。总览、账号页照 Mac 的口径说出口的问题（「有问题」、满头大汗的插画、右上角的小标记、「下一步」那句话、账号页的「网络出口」一节）、按 Team 筛、第三方 API 的模型、套餐过时，那台电脑报的问题、cca 的版本、「远程会话」的开关、这台手机能不能操作（明文里加的，remote.md「手机上的账号」；原来「和 Mac App 的对照」里「还没补的」第一项，2026-11-28）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`），演示模式里截图看过。端口无法连接 / 节点选错了、电脑上的 cca 有新版本、Mac 页顶查用量和内置代理的那几条、会话和启动器的「无响应」（原来「还没补的」第一项剩下的，2026-11-28；都是明文里加的，「无响应」另要 Team 的服务器更新到 3.8.0-beta.2）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`：新版本、后台刷新没查成、那台电脑的 App 关了就不算），演示模式里截图看过（`accounts-agy`、`account-node`、会话列表里的「无响应」）；随 cca 3.8.0-beta.2（测试版）发布。这三处在第十三个构建里（20261128.65254，2026-11-28 传的，不含 3.8.0-beta.3 手机上的 Antigravity 每组的每周用量）；加上它的是同一天传的第十四个构建（20261128.71735）。真机上都还没看。折合金额补齐（原来「还没补的」第一项，2026-11-28：设备菜单（所有设备 / 各台设备）、各台设备自己的小图、合计里的缓存命中率和按模型、每一项和按模型的请求数、没有公开价格的模型、「无法识别账号」一组；明文先用 zlib 压过才放得下，remote.md「手机上的账号」）：协议核心和真的 cca 端到端测过（`accounts_reach_the_phone`、`in_the_simulator`），演示模式里截图看过（iPhone、iPad）；旧的 TestFlight 构建解不开压过的明文，cca 的这一版要和新的构建一起发；随 cca 3.8.0-beta.5（测试版）发布、在第十五个构建里（20261128.143038，2026-11-28 传的），真机上还没看。远程管理（下面「远程管理」：那台电脑在 cca App 里为这台手机打开了「允许远程管理」时，手机上请它刷新用量、统计折合金额、开关远程会话、改别名、调整顺序、重置额度，2026-11-29；做法是 Claude 提的，维护者还没看过）：协议核心和真的 cca 的启动器、真的服务器端到端测过（`tests/ios_kit.rs` 的 `a_phone_manages_the_host`，cca 是假的），演示模式里截图看过。iPad 的分栏和键盘快捷键（下面「App」的 `TerminalDeck.swift`、`CcaApp.swift`，2026-11-29；做法是 Claude 提的，维护者还没看过）：iPad（13 英寸）的模拟器里截图看过（竖着的；模拟器转不了屏，横过来左右并排的没看过），iPhone 上照旧（`in_the_simulator` 过了）；快捷键没接键盘试过。小组件「账号额度」（下面「小组件」，2026-11-29；做法是 Claude 提的，维护者还没看过）：模拟器里截了照小组件的尺寸画的样子（不是主屏幕上真的小组件）、查了它登记上了，`in_the_simulator` 里 App 取到 box 放上来的账号以后写的那一份像小组件那样读得到；主屏幕、锁屏上真的小组件、点它、到点换字没看过。这三样随 cca 3.8.0-beta.7（测试版）发布、在第十六个构建里（20261128.183933，2026-11-29 传的），真机上都还没看。终端的按键（下面「按键」：键盘上面那一排、「快捷键」菜单、实体键盘的 ⇧⏎ 和 ⌘.，2026-11-29，用户要的；Mac App 的终端同一次也把 ⇧⏎ 换成换行）：模拟器里端到端测过（`in_the_simulator` 的 `-test-keys`），演示模式里截图看过。维护者 2026-11-29 报的几处改了：切出去再回来会话断开（下面「App」的「切到后台再回来」；根子是宿主闲着时一声都没说出去过，辅助程序的 bug，remote.md）、按 Team 筛和看哪台设备的菜单是蓝的（`FilterChipLabel`）、总览的红色角标（不放了）、电脑那头误说没装 Claude App（cca 的 `gui_env`，remote.md「手机上的账号」）：切出去再回来、被系统关掉以后再打开在模拟器里端到端测过（`back_from_the_background`），菜单、角标演示模式里截图看过。这两样和总览的紧凑样子（下面「App」的 `LayoutMenu`，2026-11-29，和 Mac 的一起）随 cca 3.8.1 发布、在第十七个构建里（20261129.55203，2026-11-29 传的），真机上都还没试（切出去再回来不断开要电脑上的 cca 也是 3.8.1：根子在宿主那头）。维护者 2026-11-29 定的：离开终端就断开（返回列表、换到别的页；切到别的 App、锁屏不算），不再有「已打开的终端」那一组和「远程会话」的角标，iPad 分栏里接着的就是显示着的那几格（下面「App」的 `AppModel`；推翻了对齐 Mac 时做的「同时接着几个终端」）。顺带修了一个以前就有的毛病：断开的终端在返回的动画里一排版（键盘收起来）又悄悄接上一条，服务器上一直算着这台手机（`TerminalSession` 的 `dropped`）。模拟器里端到端测过（`in_the_simulator` 的 `-test-leave`、`back_from_the_background`），演示模式里截图看过；随 cca 3.8.3 发布、在第十八个构建里（20261129.114852，2026-11-29 传的），真机上还没试。恢复默认别名（下面「远程管理」：账号页的「恢复默认别名」、那台电脑一组的「⋯」里所有账号一起，2026-11-30，维护者要的：和 Mac App、命令行同一次做）：协议核心和真的服务器、真的启动器端到端测过（`a_phone_manages_the_host`，cca 是假的），演示模式里截图看过；随 cca 3.8.6 发布、在第十九个构建里（20261129.202115，2026-11-30 传的），真机上还没试 |
-| 3 | TestFlight（`ios/testflight.sh`，见下面「TestFlight」）、App Store 审核（隐私清单、出口合规） | 上传脚本做好了；第一次上传 2026-11-25（1.0，构建号 20261125.110017，在一台登录着付费开发者账号的测试 Mac 上），到 2026-12-03 一共传了二十七个构建（最近一个 20261202.161643：3.9.4 的远程会话写出每个会话在做什么，「更新了什么」第 16 条）；App Store 审核没开始 |
+| 3 | TestFlight（`ios/testflight.sh`，见下面「TestFlight」）、App Store 审核（隐私清单、出口合规） | 上传脚本做好了；第一次上传 2026-11-25（1.0，构建号 20261125.110017，在一台登录着付费开发者账号的测试 Mac 上），到 2026-12-04 一共传了三十三个构建（最近一个 20261204.114806：3.9.11 的折合金额「不在列表里的账号」算上以前经 Team 同步过的账号在别的设备上的用量，「更新了什么」第 22 条；第一个经 API 密钥签名、上传的是 20261203.75030，`testflight.sh --asc`）；传完以后的几步（出口合规、测试内容、内部和外部测试组）可以经 App Store Connect 的 API 做（`cca-core testflight-finish`，2026-12-03 起；第一次对真的用：3.9.4 的构建 20261202.161643）；App Store 审核没开始 |
 | 4 | 去掉网页端，服务器重新部署（每台都先问） | 等 App 上架 |
 
 定下来的（别重新讨论）：
@@ -59,6 +59,8 @@
   - 连不上时 Mac 分「无响应」「那台机器离线」「暂时无法连接」（`remote list --json` 的 `state`），手机也分「无响应」（服务器列会话时给的 `busy`：3.8.0 起的 Team 服务器才给，旧的照旧只说「离线」）和「离线」，连不上服务器的在那台电脑一组的顶上说；启动器（「新建会话」）一样。电脑上「远程会话」的开关（关着、又没有会话时照 Mac 说先打开它）、这台手机在那台电脑上是只看还是能操作（只看的组头写「只看」）有了；电脑允许远程管理时手机上能开关「远程会话」（组头的「⋯」，关着时一组里多一行「打开远程会话」）
   - 不算差的：手机当不了宿主，也就没有开关、没有本机那一组；配对只扫码、粘贴链接（总是输入配对码的那一头）；没有设备连进手机，所以没有「已配对的机器」里的权限、「允许远程启动」「允许远程管理」；模板只在电脑上管。手机上接着的只有显示着的终端（2026-11-29 维护者定的：离开终端就断开，会话在电脑上照常运行；iPhone 上一个，iPad 分栏时是右边的那几格；切到别的 App、锁屏不算离开），所以没有 Mac 页顶那一排（换页以后还接着的那几个）、没有「切换到」别的终端；关掉显示着的终端回到列表（Mac 显示旁边那个）
   - 全屏显示（Mac 的「全屏显示远程会话」⌘⏎）两边都有：iPhone 的终端页收起导航栏、状态栏，iPad 分栏收起会话列表、那一排页、导航栏（下面「App」的 `Views/`）。不一样的：Mac 的窗口进系统的全屏、工具栏要鼠标移到顶上才出来，所以进去时提示一句「按 ⌘⏎ 退出全屏」；手机上「退出全屏」一直看得见（灵动岛、刘海旁边空着的那一截，iPad 是右上角那一格的标题栏），不提示。全屏时两边都叫会话照全屏的大小排（Mac 是往终端里写一句、手机是 RESIZE 的第 5 个字节；iPad 上每一格照自己的大小）
+  - 会话的别名、贴图片（3.9.5 起）两边都有：Mac 是会话那一行右键的「重命名…」，手机是长按的「重命名…」；贴图片 Mac 是 ⌘V、右键粘贴、把图片文件拖进终端，
+    手机是「粘贴」、⌘V、把图片拖进终端。不一样的：Mac 经 `cca remote rename`、经接入端（往伪终端里写一句），手机直接说 `RENAME`、`IMAGE`（手机上没有 cca）
 - 共享与同步：〔操作〕Team 的操作（粘贴邀请链接、同步配置、新建、部署、邀请设备、给设备分账号和节点、改名、设管理员、移除、信任的转发中转、收登录邮件的 Gmail、登录密码、更新和搬服务器、导出导入配置、退出、删除）都只在电脑上
 - 设置和外壳
   - iPad：横着、竖着够宽时（`horizontalSizeClass` 是 regular；分屏分窄了照手机的样子）那几页能放进侧栏（顶上那一排左边的按钮换成侧栏，和 Mac 的侧栏一样的先后），「远程会话」左边是会话列表、右边同时显示几个终端（下面「只有手机有的」）；接着键盘时的快捷键照 Mac App 的菜单（「刷新」⌘R、「外观」、「下一个 / 上一个远程会话」⇧⌘] / ⇧⌘[、「全屏显示远程会话」⌘⏎、「新手教程」⇧⌘/、「更新说明」「重新显示提示卡片」、「设置…」⌘,），手机上的「刷新」是重新取一次放上来的（和下拉一样）。没接键盘试过：终端接着键盘时带 ⌘ 的按键 SwiftTerm 不收（`pressesBegan` 里跳过），照理到得了菜单（⌘. 例外：App 换成 Esc，下面「按键」）
@@ -80,7 +82,9 @@
 - 捏合缩放、手指拖着滚动、键盘上那一排键和「快捷键」菜单（下面「按键」）、实体键盘的 ⌘. 当 Esc（妙控键盘没有 Esc 键；⇧⏎ 换行两边都有）；终端页上看得到正在接入、正在重连
 - 几台电脑上的同一个账号在用量统计、折合金额里只列一次（`aid`）；新建会话里的账号带着头像、套餐、现在怎样；开场白发出去之前就查
 - 演示模式（给审核看）、通知权限的状态和去系统设置的按钮
-- iPad 的分栏里同时看几个终端（1、2、4 格；Mac App 一次显示一个，页顶那一排换着看：窗口开大时 Mac 要不要也分格没定）、⌘1～⌘5 换页
+- iPad 的分栏里同时看几个终端（1、2、4 格；Mac App 一次显示一个，页顶那一排换着看：窗口开大时 Mac 要不要也分格没定）、⌘1～⌘5 换页；
+  先后两边都能调（2026-12-03）：Mac 页顶那一排横着拖、右键左移右移，iPad 按住一格的标题拖到另一格上两格对调、菜单里往前往后挪一格（格子是摆好的位置，
+  对调比插进去好懂）；iPhone 上一次只显示一个终端，没有先后可调
 
 ### 两份对不上的
 2026-11-28 核对出的十处都改了：受托的管理员（`HostTeam.isAdmin` 认 `coadmin`，`tests/ios_kit.rs` 用 cca 真给的 member 加 coadmin）；折合金额按模型列「其他」（合计减去列出来的，多出列出的行数那么几分钱才列）；账号页按设备照 cca 放上来的列（一台、但很久没同步上来的也列；折合金额页照 Mac 两台以上才列；后来账号页换成了和 Mac 一样的设备菜单，很久没同步的写在提示里）；`statsTicks` 的 `edge` 18；会话照 `since` 先起的在前；只有一个模板时才先选上；通知的副标题没有机器名时「来自「另一台机器」」、机器名不另截（和配对表里的名字一样长）、会话没有名字时用编号的前 8 位；账号的颜色（状态那句话灰字，颜色只在小记号上）、名字下面的标签（「Claude」「ChatGPT」、登录状态）、沙漏（「建议先用」）照 Mac；文案照 Mac；Mac 的配对那一行「手机在浏览器里接入」改成「用手机扫码」（3.7.0 起是 iPhone 上的 cca App），Mac 账号页那句话额度用完了几个窗口时照最晚恢复的那个说（`blocking`：和工位上的几点恢复一样，原来说的是先用完的那个）。
@@ -130,8 +134,11 @@
 - `Cost.swift`：账号的折合金额（`AccountCost`：各项的起止照 `week_end`、`week_hours`、`day_end` 往前推，开始时还没有记录的（`since` 晚于开始）算 `partial`，
   最后一项是 `current`，按天的日期照 `day_date` 往前数；合计、平均、缓存命中率照 cca 给的，几个账号合起来的命中率照 `CostHitBase`（读缓存的、输入的 token）加起来算；
   按模型的 `CostModel`（一段一个 `CostModelRange`：金额、请求数、其中没有公开价格的、命中率、token）、按设备的 `CostDevice`（编号 `key`、两台以上时那台设备自己的 `detail`），
-  `scoped(编号)`：看一台设备时用哪一份）、这台电脑的折合金额那几样（`HostCost`：`me` 是它在设备列表里的编号，`orphan` 是它认不出账号的用量，`sessions` 是会话用量
-  （`HostSession`、`HostSessionModel`：remote.md「手机上的账号」的 `cost.sessions`；解的时候每种工具最多留 `recentMax` 个），`sessionsLeftOut` 是太长没放上来）、
+  `scoped(编号)`：看一台设备时用哪一份；`combined` 把一台电脑的几份加成一份：「不在列表里的账号」那一行）、这台电脑的折合金额那几样（`HostCost`：`me` 是它在设备列表里的编号，
+  `orphan` 是它认不出账号的用量，`removed` 是不在它账号表里的账号的（`HostRemoved`：工具、几个账号、账号摘要、它自己的用量，3.9.8 起；别的设备的那几份 `others`（`HostRemovedShare`：
+  设备的编号、名字、很久没同步、用量），3.9.11 起，只有别的设备用过的账号没有它自己的用量），`sessions` 是会话用量
+  （`HostSession`、`HostSessionModel`：remote.md「手机上的账号」的 `cost.sessions`；解的时候每种工具最多留 `recentMax` 个），`sessionsLeftOut` 是太长没放上来，
+  `sessionsByUSD` 是按金额挑的那一份（`cost.sessions_by_usd`，同样的解法 `sessionList`；以前的 cca 没给、太长没放时是 nil，后者 `sessionsByUSDLeftOut`））、
   这个配对所在的 Team（`HostTeam`）；`Status.swift` 里的 `AccountStatus` 另有在用什么（`appOpen`、`cliSessions`、`cliSince`）、`cost`，`HostStatus` 另有 `cost`、
   `costLeftOut`（`"cost": false`：账号太多没带）、`team`；旧版的宿主不给这几样，照没有
 - `Attachment.swift`：`Link`（一条连接：开场白、握手、20 秒一次心跳、60 秒没听到对面算断、输入按 8192 字节切）、`Attachment`（断了重新接：
@@ -204,11 +211,17 @@
   Mac mini 上「工作」那个会话和「新建会话」起的算远程启动的（`canEnd`）：终端页有「结束会话」，结束了不再列出来；账号的出口检测各样都有（正常、受限的地区和 WebRTC 泄露、
   纯净度低、过期、从没测过、第三方 API 的接口正常），一个套餐过时、几个是 Team 给的，MacBook Air 报共享设置有问题、「远程会话」的开关关着
 - `Views/`：欢迎页（没配对过）、远程会话（`SessionsView`：一台电脑一组，点一下接入（iPad 分栏里已经显示着它的终端时
-  换到那一格：「已接入」；iPhone 上看得到列表时一个都没接着），长按选只看、换一种接法、断开、结束远程启动的会话（左滑「结束」也行，先问一句）；会话那一行记下了本次花了多少的接上「本次 $x」（账号状态的 `ss`，cost.md「状态栏里的本次金额」）；名字下面是内容简介（会话的说明里的 `topic`：会话的标题，有才有；CcaRemoteKit 的 `SessionInfo.topic`，和 Mac 一样放在名字下面，remote.md「会话的内容简介」）；电脑不让这台手机接入（`off`）时照实说，只让看时组头写「只看」，电脑上「远程会话」的开关关着、又没有会话时照 Mac 说先打开它；右上角「排序」是列表的编辑状态：拖右边的把手排先后，只能挪、不能删，读屏的用「上移」「下移」）、终端页（`TerminalScreen`：标题下面写哪台电脑、哪个 Team、文件夹；右上角的菜单：快捷键（下面「按键」）、全屏显示、改成只看 / 可以操作（重新接入）、断开（会话仍在电脑上运行；返回列表也是断开）；
+  换到那一格：「已接入」；iPhone 上看得到列表时一个都没接着），长按选只看、换一种接法、断开、「重命名…」（给会话起别名，3.9.5 起：电脑上的 cca 认、能操作的会话才有；`AppModel.rename` 经 `RemoteClient.rename` 接上那台电脑的宿主说一句 `RENAME`，
+  不接进会话；别名记在会话里，电脑上的列表、Mac App、别的手机都照它叫这个会话，名字后面再写程序和账号，remote.md「会话的别名」）、结束远程启动的会话（左滑「结束」也行，先问一句）；会话那一行记下了本次花了多少的接上「本次 $x」（账号状态的 `ss`，cost.md「状态栏里的本次金额」）；名字下面是内容简介（会话的说明里的 `topic`：会话的标题，有才有；CcaRemoteKit 的 `SessionInfo.topic`，和 Mac 一样放在名字下面，remote.md「会话的内容简介」）；电脑不让这台手机接入（`off`）时照实说，只让看时组头写「只看」，电脑上「远程会话」的开关关着、又没有会话时照 Mac 说先打开它；右上角「排序」是列表的编辑状态：拖右边的把手排先后，只能挪、不能删，读屏的用「上移」「下移」）、终端页（`TerminalScreen`：标题下面写哪台电脑、哪个 Team、文件夹；右上角的菜单：快捷键（下面「按键」）、全屏显示、改成只看 / 可以操作（重新接入）、断开（会话仍在电脑上运行；返回列表也是断开）；
   全屏显示时导航栏、状态栏收起来（底下那道横条过一会儿自己淡掉），只留终端和两个小按钮（`FullScreenControls`：收起键盘（能打字时）、退出全屏），放在状态栏收起来以后空着的那一截里、不挡终端：
   有灵动岛、刘海的 iPhone 竖着时在灵动岛、刘海的右边，横着时在右边那一截里竖着排（离开圆角）；旁边没有空着的（没有刘海的 iPhone、iPad 上窄的那种）放在终端上面细的一条里；
   断了、结束了时终端上面那一句另有「关闭」（菜单收起来了；和 Mac 全屏时那一行一样）；远程启动的会话、能操作时右上角另有「结束会话」，
-  先问一句「结束这个会话？」——电脑上的程序会被关掉，和关掉它的终端一样，没保存的会丢；结束了照会话自己退出那样说「会话已结束」，不说被 SIGHUP 结束的退出码；`TerminalSession.canEnd`、`end()`）、iPad 的分栏（`TerminalDeck.swift`：`SessionsSplit` 左边是会话列表、右边是 `TerminalDeck`，一格一个终端，`DeckLayout` 摆：一个整块，两个左右并排（竖着窄长时上下），三个左一右二，四个二乘二；右上角选最多几格；每一格 `TerminalPane` 上面一行是状态点、名字、在哪台电脑，右边结束会话和菜单（快捷键、改成只看 / 可以操作、断开：拿掉这一格），正在用的那一格四周一圈强调色，点它就在它里面打字；菜单 `TerminalMenu`、断了时那一句 `TerminalStatusBar`、「结束会话」前问的 `endSessionDialog` 和整页的终端共用；导航栏最右边「全屏显示」（每一格的菜单里也有）：会话列表（分栏的左边一栏，退出后照原来开着、收着）、那一排页（标签栏）、导航栏收起来（状态栏不收：收起来以后顶上让出的反而更高，模拟器里 iPadOS 27.2 量的 31pt → 62pt；分屏分窄了的整页终端也一样，只有 iPhone 收），几格照样摆、铺满屏幕、四周是终端的黑底，右上角那一格（`DeckLayout.topTrailing`）的标题栏最右边是「退出全屏」；那几页在 iPad 上能放进侧栏：RootView 的 `.sidebarAdaptable`）、配对（相机扫码用 VisionKit，扫不了时粘贴；
+  先问一句「结束这个会话？」——电脑上的程序会被关掉，和关掉它的终端一样，没保存的会丢；结束了照会话自己退出那样说「会话已结束」，不说被 SIGHUP 结束的退出码；`TerminalSession.canEnd`、`end()`）、iPad 的分栏（`TerminalDeck.swift`：`SessionsSplit` 左边是会话列表、右边是 `TerminalDeck`，一格一个终端，`DeckLayout` 摆：一个整块，两个左右并排（竖着窄长时上下），三个左一右二，四个二乘二；右上角选最多几格；每一格 `TerminalPane` 上面一行是状态点、名字、在哪台电脑，右边结束会话和菜单（快捷键、改成只看 / 可以操作、断开：拿掉这一格），正在用的那一格四周一圈强调色，点它就在它里面打字；
+按住一格的标题（名字那一块）拖到另一格上，两格对调（`AppModel.swapTerminals`，2026-12-03）：开始拖时记下是哪一格（`onDrag` 里设 `deckDragging`），
+只有这时别的格子才亮（盖一层强调色）、才收（`DeckDrop`；拖回它自己身上、别的 App 拖来的字都不亮。不用 `.dropDestination(for: String.self)`：
+它认所有的字，拖起来的那一格自己马上就亮了）；拖到半路取消的不会告诉谁，记下的可能是上一回的，所以落下时照拖着的字（`cca-deck:` 加终端编号，`DeckDrag`）
+再核对一遍才换（`dropDeck`）。拖到别的 App 里放下的话它收到的就是这一段字；终端本身不收文字的拖放（SwiftTerm 的 iOS 视图没接，贴图片的 `ImageDrop` 只认图片）。
+菜单里「往前挪一格」「往后挪一格」（`stepTerminal`，只有一格的时候没有）；`terminals` 的 `didSet` 只在开着的那几个变了时才同步推送，换先后不算；菜单 `TerminalMenu`、断了时那一句 `TerminalStatusBar`、「结束会话」前问的 `endSessionDialog` 和整页的终端共用；导航栏最右边「全屏显示」（每一格的菜单里也有）：会话列表（分栏的左边一栏，退出后照原来开着、收着）、那一排页（标签栏）、导航栏收起来（状态栏不收：收起来以后顶上让出的反而更高，模拟器里 iPadOS 27.2 量的 31pt → 62pt；分屏分窄了的整页终端也一样，只有 iPhone 收），几格照样摆、铺满屏幕、四周是终端的黑底，右上角那一格（`DeckLayout.topTrailing`）的标题栏最右边是「退出全屏」；那几页在 iPad 上能放进侧栏：RootView 的 `.sidebarAdaptable`）、配对（相机扫码用 VisionKit，扫不了时粘贴；
   经链接打开 App 时先问一句再配）、新建会话（`LaunchSheet`）、远程管理（`ManageViews.swift`：那台电脑一组的「⋯」`MachineMenu`、一节标题右边的 `ManageAction`、调整顺序 `ReorderSheet`；下面「远程管理」）、设置（外观、这台手机的名称、已配对的电脑（那台电脑上 cca 的版本、这台手机能不能操作、能不能远程管理；下面说怎么让电脑允许）和取消配对、通知、演示模式、帮助、开源许可）。
   每一页左上角是 Mac App 侧栏里这一页的图标，内容放在和 Mac 一样的实心圆角块里（`Surface.tile`）；总览、账号页、用量统计、折合金额顶上是提示卡片，演示模式时标题下面写着「演示模式」（下面「新手引导」）。
   总览（`AccountsView`，原来的「账号」页，照 Mac App 的总览）：上面是工具切换（Claude / ChatGPT / Gemini 的分段，只有一个工具有账号时不放）和
@@ -228,11 +241,15 @@
   那几项淡一些，看所有设备时点一根还写那一项的请求数，下面一行是这一周 / 今天（点了柱子时是那一项）的 token（`Texts.costPeriodTokens`，看所有设备时；Mac 显示细节时那一行）；设备菜单 `CostScopePicker`（用过它的设备有两台以上时，和折合金额页共用一个设置 `AppModel.costScope`，选的那台没用过这个账号时看所有设备）；按模型（金额、请求数、缓存命中率，cca 只放前 12 个，其余的算「其他」）、没有公开价格的模型、很久没同步上来的设备、同步没成的说明；第三方 API 没有）、网络出口（`NetSection`，照 Mac 账号页「网络出口」里出口检测的那一部分：结果、纯净度、DNS / WebRTC，多久以前测的、是不是启动时测的；过期、不适用时灰着，从没测过时照实说；线路、出口 IP 不放上来）、这个账号的会话（点一下接入）和「新建会话」（那台电脑让这台手机远程启动、有用得了这个账号的模板时：先选好这个账号；没有会话时照实说为什么接不上：终端里的命令没装、电脑上「远程会话」的开关关着）；从折合金额页点进来时滚到折合金额。
   用量统计（`UsageStatsView`，照 Mac App 的「用量统计」）：`Pages.statsRows` 的账号按工具分组，一个账号一行（Antigravity 的每组额度一行：`Pages.statsLines`）：头像、名字、平均每周和几周用完 / 不到一半，下面 13 周的小柱子、这一周用了多少；上面两层的表头
   （账号、平均每周；共用的时间刻度 `StatsTimeScale`、本周）；最下面各台电脑多久以前上传的（`UploadedLine`）；点一行进账号页。折合金额（`CostStatsView`，照 Mac App 的「折合金额」）：上面是多久以前统计的、设备菜单（`CostScopePicker`：所有设备、各台设备，`Pages.costDevices` 把各台电脑放上来的照编号并起来）、按周 / 按天的切换（`CostGranularityPicker`），
-  合计（`CostTotalTile`：本周、平均每周、近 12 周合计、缓存命中率（宽的时候一栏，窄的时候写在下面一行），按天看时是今天、平均每天、近 30 天合计；有两个以上工具时分工具列，按天看时另有 30 天的合计柱子；下面是按模型合起来的），「无法识别账号」不计入合计、还在统计的各说一句；
+  合计（`CostTotalTile`：本周、平均每周、近 12 周合计、缓存命中率（宽的时候一栏，窄的时候写在下面一行），按天看时是今天、平均每天、近 30 天合计；有两个以上工具时分工具列，按天看时另有 30 天的合计柱子；下面是按模型合起来的）：3.9.8 起含各组最后的「不在列表里的账号」和最下面的「无法识别账号」（分工具时前者算进它那个工具，合计里另有一行「无法识别账号」；
+  以前的 cca 放上来的照旧不算、说一句金额），有「不在列表里的账号」「无法识别账号」、还在统计的各说一句；
   下面按工具分组，一个账号一行：头像、名字、柱子、这一周（今天）的金额（看一台设备时是那台设备的，没用过它的账号不列），看所有设备时用过它的设备有两台以上的底下各台一行小图（`CostDeviceRow`；以前的 cca 只给各台的金额，`CostDeviceLine`），名字后面有橙色三角时原因写在下面；
-  最下面「无法识别账号」一组（`CostOrphanGroup`：一台电脑一行，看一台设备时只有那台电脑的）；合计上面一行「会话用量」（`CostSessionsEntry`，Mac 侧栏里折合金额下面那一项）；两层的表头、
+  每组最后是「不在列表里的账号」（`CostRemovedRow`：`Pages.costRemoved`，一台电脑一个工具一行，名字下面写几个账号——电脑不放邮箱——几台电脑时写是哪台；以前经 Team 同步过的含别的设备上的（`Pages.removedShares`）；已经在别的电脑列着的账号里的那几份不加，
+  remote.md「手机上的账号」；没有账号页，点了不跳转）；最下面「无法识别账号」一组（`CostOrphanGroup`：一台电脑一行，看一台设备时只有那台电脑的，写「已计入合计」）；合计上面一行「会话用量」（`CostSessionsEntry`，Mac 侧栏里折合金额下面那一项）；两层的表头、
   最下面各台电脑多久以前上传的，和用量统计一样；点一行进账号页。会话用量（`CostSessionsView`：折合金额页那一行经 `costPath` 推进来的 `CostPage.sessions`，照 Mac App 的「会话用量」）：
-  按工具分组（`Pages.costSessions`，组名是程序的名字：Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前，不跟着折合金额页的设备菜单；每组先列 5 个、「显示全部」；一行是账号的头像和名字、
+  按工具分组（`Pages.costSessions`，组名是程序的名字：Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前，不跟着折合金额页的设备菜单；标题下面
+  「按时间」「按金额」（2026-12-03，Mac 页头的那两个；`AppModel.costSessionOrder` 记着，默认按时间；有电脑放上来 `sessions_by_usd` 时才给，`Pages.costSessionsOfferUSD`）：
+  按金额时用各台电脑按金额挑的那一份、放在一起照金额排（一样多的最后使用的在前），没放上来那一份的电脑（以前的 cca、太长没放）只排得了它最后使用的几个，说一句（`costSessionsPartial`）；每组先列 5 个、「显示全部」；一行是账号的头像和名字、
   哪台电脑（几台电脑时）和目录（长的折成两行）、金额（估算的带「≈」、都没算钱的写「没有公开价格」）、最后使用的时间（一周以前的只写日期），点一下展开时间、请求、token、模型和
   几句说明：补上的、没算钱的、估算的新模型；太长没放上来的那几台电脑说一句；提示卡片说这里接不进会话、接入在「远程会话」；一个都没有时说近 14 天还没有、
   电脑上的 cca 要 3.8.12 以上（没有会话时电脑不写这一项，手机分不出是没有还是 cca 太旧）。共享与同步（`SharingView`，照 Mac App 的
@@ -243,7 +260,10 @@
   同样的规矩）、`CostBarChart`、`CostModelList`（一个模型两三行：名字、占多少、金额，下面一行请求数和缓存命中率，再下面一行这一段的 token：几个账号合起来的照模型加起来（`CostChart.combinedModels`），有一份没给就不写；电脑上的 cca 3.9.1 及以前只给整个账号的，看一台设备、几个账号合起来时没有）、`CostScopePicker`、`CostDeviceName`（设备名和后面的「（这台电脑）」分开画：窄的时候只截名字）；`CostChart.gutterLabels`：账号页每周用量的图右边留多宽（折合金额那张图的刻度，经环境值 `weeklyGutter` 交给 `WeeklyChart`）
 - `Terminal/TerminalSurface.swift`：唯一 `import SwiftTerm` 的文件，规矩和 Mac App 的同名文件一样：图形协议编的时候就去掉了，
   软键盘上面那一排是 App 自己的（`Terminal/KeyBar.swift`，下面「按键」），
-  不认 OSC 1337、不报 sixel，链接只开 http / https，剪贴板只在 App 在前台、键盘焦点在终端上时写、不给读，不响铃；终端固定黑底，
+  不认 OSC 1337、不报 sixel，链接只开 http / https，剪贴板只在 App 在前台、键盘焦点在终端上时写、不给读，不响铃；
+  贴图片（3.9.5 起，remote.md「贴图片」，和 Mac App 一样）：用户点「粘贴」、按 ⌘V 时剪贴板里只有图片（`clipboardImage`：有字的照旧贴字），拖进终端的一张图片（`ImageDrop`，
+  iPad 上从「照片」「文件」拖），PNG、JPEG、GIF、WebP 原样、HEIC 这类转成 PNG，交给 `TerminalSession.pasteImage` → CcaRemoteKit 的 `Attachment.pasteImage`
+  拆成 `IMAGE` 帧；会话收图片（`SessionInfo.canImage`）、能操作、接着时才贴。没贴上的（这一头没送、宿主说没贴上）在终端页底下说（`Texts.pasteFailure`）；终端固定黑底，
   这一页的导航栏也是深色；只看的不弹键盘（iPad 的分栏里只有正在用的那一格一出来就接键盘：`TerminalHost` 的 `autofocus`；哪一格接了键盘经 `SizedTerminalView.onFocus` 告诉 `AppModel.focus`）；会话里的程序自己写的通知（OSC 777 的 notify、OSC 9，数字开头的是进度条不算）交给 `Notifier`。
   上下拖（`SizedTerminalView`，照 Mac 上 SwiftTerm 的 `scrollWheel` 分）：会话开着鼠标上报时发滚轮（SGR 64 / 65，手指往下是往上滚，
   每移一格的高度发一格，按手指所在的格子报位置），备用屏幕没开鼠标上报时（less、man）发方向键，别的是 SwiftTerm 自己的回滚；松手时还在动的
@@ -305,7 +325,8 @@
 
 bundle id 是 `com.cca.remote`（2026-11-23 用户定的；SwiftTerm 那个目标是 `com.cca.remote.swiftterm`）。
 TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号先和 cca 分开走（见「TestFlight」）。
-还没定的（要用户定）：出口合规怎么报（HTTPS 之外还有自己的端到端加密：HMAC-SHA256 做的流密码）；上 App Store 时用哪个团队。
+出口合规（2026-12-03 维护者定的）：「代替在 Apple 操作系统中使用或访问加密，或与这些操作同时使用的标准加密算法」（HTTPS 之外还有自己的端到端加密：HMAC-SHA256 做的流密码），「你的 App 是否会在法国分发？」选否；App Store Connect 把它记成 `usesNonExemptEncryption false`、不连加密说明（2026-12-03 实测：网页上这样答过的构建都是这样，这个 App 一份加密说明也没有），`cca-core testflight-finish` 照它答（见「TestFlight」）。
+还没定的（要用户定）：上 App Store 时用哪个团队。
 
 ## 按键
 
@@ -329,9 +350,14 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   开了 kitty 的照协议报 Shift+回车（三个工具都认作换行），不换。⌘. 是 Esc（iPad 的妙控键盘没有 Esc 键）。输入法正在拼字时照 SwiftTerm 的。
   SwiftTerm 的 `pressesEnded` 是 public 不是 open，换掉的那一下松开照样到它那里：只在程序要所有键都报（kitty 的 8）时多报一个松开。
   Mac App 的终端 ⇧⏎ 也这样换（`SizedTerminalView.watchKeys`，remote.md「界面 App」），⌘. 不换（Mac 的键盘有 Esc）
+- Ctrl+C 关掉终端（2026-12-04，remote.md「Ctrl+C 退出」）：按键送不到会话里的程序时（只看的、正在接、断着、结束了：`TerminalSession.keysReach` 是假）
+  Ctrl+C 是关掉这个终端（`onCtrlC` → `closeTerminal`：iPhone 上回到列表，iPad 分栏里拿掉那一格），和 Mac App、`cca remote attach`、网页端一样；送得到时照常送给程序。
+  接着键盘时（那一排粘的 Ctrl 加 c、实体键盘）`TerminalSurface.typed` 照 `KeyEncoder.isCtrlC` 认（0x03、kitty 的、modifyOtherKeys 的写法，松开的不算）；
+  只看的终端不接键盘，实体键盘的 ⌃C 到不了 SwiftTerm，终端页另放一个看不见的按钮接（`ctrlCCloses`，`.keyboardShortcut("c", modifiers: .control)`，
+  送得到时不放、iPad 分栏里只放在正在用的那一格）
 - 演示模式（`DemoLink.input`）：转义序列不显示，换行另起一行、不发出去
-- 测试：KitTests 对编码（传统的写法、kitty 的几种标志、DECCKM）、`hardware`、清单（三个工具都先是那三个、不重复、不放 Ctrl+C / D / Z）；
-  `in_the_simulator` 的 `-test-keys`（下面「测试」）。实体键盘、手指划那一截、按住连发、菜单本身没有自动的测试（模拟器里注入不了），要真机上试
+- 测试：KitTests 对编码（传统的写法、kitty 的几种标志、DECCKM）、`hardware`、`isCtrlC`（认的几种写法，松开的、Ctrl+Shift+C、Alt+C 不算）、清单（三个工具都先是那三个、不重复、不放 Ctrl+C / D / Z）；
+  `in_the_simulator` 的 `-test-keys`（下面「测试」）。实体键盘、手指划那一截、按住连发、菜单本身、Ctrl+C 关掉终端没有自动的测试（模拟器里注入不了），要真机上试
 
 ## 新手引导
 
@@ -376,7 +402,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   接上过一次以后和别的会话一样。App 只给头一次接入用，点「重新接入」时不用
 - App：会话列表里有启动器的电脑下面多一行「新建会话」（启动器不在线、没有模板时点不了）；账号页也有一个，先选好那个账号，只列用得了它的模板
   （`AppModel.launchTemplates`）。点了弹出 `LaunchSheet`：上面说一句文件夹、参数照模板（在电脑上改），一个模板一行（名字、工具、
-  文件夹、参数；那台电脑的 cca 是 3.7.9 及以前的、模板自己定了账号时是账号的头像和「工具 · 账号」），说明里放不下的说「另有 N 个模板未显示」；只有一个模板时先选上（和 Mac 一样，PROTOCOL 9.5），不能带开场白的模板（参数里已经有一句话了）下面说一句。
+  文件夹、参数，模板另外设了模型、思考强度、快速模式的再一行（`Texts.templateKnobs`：和 Mac、cca 一样的说法，3.9.5 起，launch.md「模型、思考强度、快速模式」；
+  只看、不改：模板只在电脑上改）；那台电脑的 cca 是 3.7.9 及以前的、模板自己定了账号时是账号的头像和「工具 · 账号」），说明里放不下的说「另有 N 个模板未显示」；只有一个模板时先选上（和 Mac 一样，PROTOCOL 9.5），不能带开场白的模板（参数里已经有一句话了）下面说一句。
   选了模板、要挑账号时下面一节「用哪个账号」：这个模板的工具能挑的，一个一行（头像、名字、套餐、现在怎样：照「账号」页里同一个账号——编号一样，
   对不上再照账号摘要——找；找不到的是灰圆、只有名字），只有一个时先选上，换了模板、刷新以后选着的不在能挑的里面了就不选；一个都没有时说一句
   （`Texts.launchNoAccount`），「启动」点不了。选着的模板能带开场白时下面有「开场白」（可以不写；换行换成空格），点「启动」等那台电脑回话。
@@ -410,7 +437,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   `same`、`locked`，最多 8 个）：能改回的那几个 Team 给的别名，只有能远程管理的手机拿得到（remote.md「手机上的账号」）
 - App（`AppModel` 的「远程管理」一节、`Views/ManageViews.swift`）：让这台手机远程管理的电脑（`manageable`：账号的状态里的 `manage` 或者启动器说明里的 `m`）上才有这些按钮：
   总览、远程会话两页那台电脑一组的标题右边「⋯」（`MachineMenu`：刷新用量（这台手机看得到的这台电脑上的账号）、统计折合金额、调整这个工具的账号的顺序（总览上；这个工具有两个以上的账号、
-  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额（账号的状态里有 `cost_line` 的电脑）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
+  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、在状态栏里显示 / 关掉状态栏里的本次金额、上下文和额度（账号的状态里有 `cost_line` 的电脑；副标题说自己设置过状态栏的工具不加）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
   ChatGPT 的账号还能重置时那一行右边「重置额度…」、「折合金额」右边「刷新」（`ManageAction`）；账号带着 `teamAliases` 时名字右边的笔换成菜单（「改别名…」、「恢复默认别名」：一个 Team 时直接改回，
   几个时选用哪个 Team 给的，下面写着别名、现在就是的打勾：`AliasResetItems`）；折合金额页的「刷新」（请各台能管理的电脑一起）；远程会话页那台电脑「远程会话」的开关关着时
   一组里一行「打开远程会话」。设置里「已配对的电脑」下面说怎么让电脑允许（`Texts.manageHint`），那台电脑那一行写着「可以远程管理」
@@ -426,12 +453,16 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   说是哪几个账号）；头一次不带 `s`，电脑上的 cca 不交互、说要先同意（`alias_reset`，范围是它列出的要改的那张单子的编号），App 照它问（问的几句、要改的那张单子都是 cca 的；
   「改回」「取消」），点了「改回」带着编号再请一次。这中间单子变了（账号刚改过）、没说优先哪个又有账号在几个 Team 里（手机看到的过时了），电脑说 `changed`：App 刷新、
   请用户重新选。做完了底下浮出 cca 说的那句（改了几个、本来就是的、这次没改成的）
+- Team 不再给的账号（3.9.6 起，Mac App 页顶的那一条提示）：账号的状态里带着 `dropped` 的账号，账号页名字下面一块（`DroppedSection`）说哪个 Team 不再给了、
+  收起来和留着各是什么，「留着」「收起来」请电脑运行 `cca team dropped keep|park`（`ManageOp.teamDropped`）；做完了底下浮出 cca 说的那句，下一轮账号的状态里没有这一块了
+  （收起来的账号从列表里没了）。电脑说 `no_account`（Team 又给回来了、在电脑上定过了）：App 刷新
 - 调整顺序（`ReorderSheet`）：订阅的账号、第三方 API 分两节，各节里拖（Mac 侧栏也是这样分的）；没改的点不了「完成」；电脑那头只排这台手机看得到的这几个，看不到的在账号表里的位置不动。
   少放了账号（`more`）时不给排：排出来的不是全部，电脑会说 `changed`
 - 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名照着改演示数据（`DemoTweaks`），
-  只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改
-- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`）；
-  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset …`；
+  只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改；
+  「备用」是书房组不再给了的（`dropped`）：收起来从列表里拿掉，留着去掉那一块
+- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped` 和 `ManageOp.teamDropped`）；
+  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_park|team_keep …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
   重置额度先问再带同意、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
   关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
@@ -493,7 +524,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 ## TestFlight
 
-`bash ios/testflight.sh [--team 团队ID] [--upload]`：先跑 `test.sh --build` 的检查，再归档（Release、真机、自动签名、`-allowProvisioningUpdates`），
+`bash ios/testflight.sh [--team 团队ID] [--asc 目录] [--upload]`：先跑 `test.sh --build` 的检查，再归档（Release、真机、自动签名、`-allowProvisioningUpdates`），
 归档是另编的，用 `test.sh --check` 把查正式版的那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）再查一遍；导出成 .ipa 查签名（Apple Distribution 签的、App Store 的描述文件不带设备列表、
 `get-task-allow` 是 false）；`--upload` 时查过以后再导出一次、直接传到 App Store Connect（`ExportOptions.plist` 的 `destination` 是 `upload`）。
 东西都在 `ios/build/testflight/`（日志：`archive.log`、`export.log`、`upload.log`；查过的 .ipa 在 `export/`，解开的在 `ipa/`）。
@@ -503,7 +534,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 版本号是工程里的 `MARKETING_VERSION`（现在 1.0）；构建号是运行时的 UTC 时间 `年月日.时分秒`（时分秒去掉开头的 0，每一段都是整数），
   每次上传都比上次大（同一个版本号下 App Store Connect 不收重复的构建号）
 - 传之前：这一次有用户看得到的改动时，在 `ios/App/Model/WhatsNew.swift` 最前面加一条（`n` 比上一条大 1，`date` 写上传的那一天；见「新手引导」）
-- 最近传的构建：`20261202.161643`，从 `6b900d1` 编的
+- 最近传的构建：`20261204.114806`，从 `88862a81` 编的
 - 传完照实改上面这一行（构建号；测试 Mac 上那一份是从哪个提交 `git archive` 出来的），和阶段表里一共传了几个构建一起提交：`/release` 照它判断这次要不要再传
   （`.claude/skills/release/testflight-check.sh`：那以后会编进 App 的改动，`ios/` 下除了测试、脚本、文档的，加上 Xcode 工程从 `ios/` 外面拿的 Logo 字形、SwiftTerm 的核心、换掉图形协议的脚本）
 - 签名都由 Xcode 管：归档用开发证书和通配的描述文件（`iOS Team Provisioning Profile: *`），导出时 Xcode 从云端拿分发证书、建
@@ -513,16 +544,61 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 经 SSH 在别的 Mac 上运行：先 `security unlock-keychain` 解开登录钥匙串，不然 Xcode 读不了账号、签名报 `errSecInternalComponent`。
   那台 Mac 的登录密码可以放在主检出根目录的 `.env`（`TEST_MAC_PASSWORD=密码` 一行；`.gitignore` 里有它）：`/release` 从那里读，经 ssh 的标准输入交给 `security`（不进命令行、环境变量），没有这一行才问
 - 上传前 App Store Connect 里要先有这个 App 的记录（只能在网页上建，API 建不了）：平台 iOS、套装 ID `com.cca.remote`、名称要在整个 App Store 里唯一。
-  传上去处理完（十几分钟到半小时），每个构建要先回答出口合规才能给测试员装；内部测试（App Store Connect 的成员，最多 100 人）不用审核，
+  传上去处理完（十几分钟到半小时），每个构建要先回答出口合规才能给测试员装（`testflight-finish` 自动答，见下面）；内部测试（App Store Connect 的成员，最多 100 人）不用审核，
   外部测试的第一个构建要过 Beta 审核（审核员用演示模式）。构建 90 天后过期
 - 实测（2026-11-25，测试 Mac 上的 Xcode 27.2）：检查、归档、导出、查签名一共两分半，.ipa 约 1.7 MB；`--upload` 再多十几秒，
   第一次上传（1.0，20261125.110017）上传时没有警告，日志最后是 `Upload succeeded`、`** EXPORT SUCCEEDED **`
+
+### 经 App Store Connect 的 API（2026-12-03）
+
+传之前的签名、上传和传之后在网页上做的那几步（等处理完、写「测试内容」、答出口合规、加进内部测试组、交外部测试的审核加进外部测试组）都可以经 App Store Connect 的 API 做，
+不靠 Xcode 里登录着的账号（它掉了导出时报 `No Accounts`，要人在测试 Mac 上重新登录）。三条子命令在辅助程序里（`cli/src/cmd/testflight.rs`，
+和 `pack` 一样不是这台机器上 cca 的一部分：不认当前是哪种工具、不读 HOME 下 cca 的文件），维护者发布时用（`.claude/skills/release/SKILL.md`）。
+
+- API 密钥：App Store Connect 的「用户和访问 → 集成 → App Store Connect API」里建团队密钥（.p8 只能下载一次），三项写进主检出根目录的 `.env`
+  （`.gitignore` 里有它；权限要是 600，别的用户读得到的辅助程序不用）：
+
+  ```text
+  ASC_KEY_ID=编号（10 个大写字母、数字）
+  ASC_ISSUER_ID=Issuer ID（那一页上方的 UUID）
+  ASC_KEY_P8="-----BEGIN PRIVATE KEY-----
+  …下载的 AuthKey_编号.p8 原样几行…
+  -----END PRIVATE KEY-----"
+  ```
+
+  `ASC_KEY_P8` 也可以写成一行（换行写成 `\n`）或者只写中间那段 base64。辅助程序只读这三项（同一项写了几次的认最后一个），不执行这个文件；
+  私钥不进命令行、环境变量：请求经 curl，令牌和要发的内容写在它从 stdin 读的配置里（`-K -`）。令牌是 ES256 的 JWT（`aud` 是
+  `appstoreconnect-v1`，15 分钟过期，每个请求现签一个；签名和推送网关共用 `cli/src/server/jwt.rs`）。
+  角色：传（xcodebuild 拿描述文件、用云端的分发证书签名）要 Admin；只做传完以后那几步，App Manager 就够
+- `cca-core testflight-key --env .env --out 目录`：查过 `.env` 里的三项，写成 xcodebuild 要的样子（`AuthKey.p8`、`key-id`、`issuer-id`；
+  目录 700、文件 600），打出目录的绝对路径。拷到测试 Mac（`scp -rp`），`bash ios/testflight.sh --asc 目录 --upload`：归档、导出都带
+  `-authenticationKeyPath`、`-authenticationKeyID`、`-authenticationKeyIssuerID`（私钥别人读得到的不用）。传完删掉测试 Mac 上和本机的那一份
+- `cca-core testflight-finish --env .env --build 构建号 [--notes ios/App/Model/WhatsNew.swift] [--wait 秒] [--every 秒]`：在有 `.env` 的那台 Mac 上跑
+  （不用在测试 Mac 上）。等这个构建出现、处理完（默认最多 1 小时，30 秒看一次；`FAILED`、`INVALID` 停下）；「测试内容」（What to Test）写成
+  `--notes` 里最前面那条「更新了什么」（标题，空一行，一点一行；写在 App 的主语言下，主语言下已经有别的改掉，一样的不动）；回答出口合规；
+  加进不自动拿新构建的内部测试组；等内部测试的状态变成 `READY_FOR_BETA_TESTING`（答完以后最多再等 3 分钟），说「可以装了：…」。
+  外部测试组（公开链接进来的测试者在里面；2026-12-03 维护者要的）：交苹果的 Beta 审核（构建的外部测试的状态是 `READY_FOR_BETA_SUBMISSION` 时；
+  先交再加进组），把构建加进去，审核最多等 3 分钟，第二行说外部测试组也可以装了，或者还在审（退出码还是 0，过一会儿再跑同一条命令看）；
+  没过、交不了（像网页上 TestFlight 的「测试信息」没填）退出码 1；没有外部测试组的不交审核。2026-12-03 实测：版本 1.0 审过以后的构建，交了马上就过
+  退出码：0 成了；1 出错（说清楚是哪一步、苹果回的什么）；2 等到 `--wait` 还没处理完（再跑一次同一条命令接着等）。做过的再跑一遍不重复做
+- 出口合规怎么答：照维护者定的（「App」那一节最后）。App Store Connect 把网页上这样答的记成 `usesNonExemptEncryption false`、不连加密说明
+  （2026-12-03 实测：网页上答过的 17 个构建都是 false），`testflight-finish` 给没答的构建改这一项（PATCH 构建）。最近在网页上答过的构建答的是 true
+  （以后用了别的加密、改成在法国分发，网页上重新答过），或者构建传上来时说用到了要报备的加密，就停下来，不照旧的答；传上来时就答了的
+  （Info.plist 里的 `ITSAppUsesNonExemptEncryption`，现在没写）不动，和定下来的不一样时说一句。不建加密说明，不改别的构建
+- `cca-core testflight-status --env .env [--limit N]`：只读（只发 GET），列出 App、最近几个构建（处理到哪、内部和外部测试的状态、出口合规、测试内容的头一行）、
+  加密说明、测试组（外部的写出公开链接）。2026-12-03 第一次对真的跑过：API 认这把密钥；规范（4.6.1）里还有的 `/v1/apps/{id}/appEncryptionDeclarations` 线上已经不认了
+  （404 `PATH_ERROR`），加密说明改用 `/v1/appEncryptionDeclarations?filter[app]=…` 列
+- 测试：辅助程序的单元测试（`cmd/testflight.rs`：`.env` 的写法、.p8、令牌、「更新了什么」的解析、JSON:API 的文档）和 suite 的 `testflight`
+  （`tests/testflight.rs`，对着 `tests/kit/ascfake.rs`：照苹果的 OpenAPI 规范 4.6 写的假 App Store Connect，核对令牌、参数、请求体；PATH 上放一个记参数和环境的
+  curl，查令牌、私钥没进去）。对真的 App Store Connect（2026-12-03）：`testflight-status` 跑过；`testflight-finish` 处理了 3.9.4 的构建 20261202.161643
+  （写了测试内容、答了出口合规，约 20 秒后可以装；再跑一次交了外部测试的审核、加进外部测试组，马上就过了）；`ios/testflight.sh --asc`（拿 API 密钥签名、上传）第一次对真的跑：3.9.5 的构建 20261203.75030（2026-12-03，
+  测试 Mac 上 Xcode 的账号还登录着，归档、导出、上传都过了，`upload.log` 没有警告）
 
 ## 测试
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
 装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。
@@ -537,6 +613,9 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
   终端里起的会话说明里 `end` 是 false，硬发 `END`（`attach --end`）宿主那头不转、会话照常；`a_phone_launches_a_session` 的最后再起一个、`attach --end` 结束它（`exit 129`、`closed ended`，再接是 `gone`）
   接入时说自己能缩放（ccaguest 的 `--size 40x20`）：一接上会话就照它排（`size 40 20`），box 上打了字照 box 排（`size 80 24`），手机再打字又照它排
 - `a_phone_manages_the_host`：远程管理（ccaguest 对着真的启动器，cca 是假的；上面「远程管理」的「测试」）
+- `a_phone_renames_and_pastes`（3.9.5 起）：ccaguest 给 box 上的会话起别名（`rename`：宿主回清理过的，box 上马上照它，手机等转接进程再报一次说明）、去掉；
+  接进去贴一张图片（`attach --image`：宿主存好、把路径敲给程序，程序把那一行说回来）、不是图片的这一头不送；只让看的说明里没有 `rename`、`image`，硬发了宿主也不理。
+  `against_the_spec` 里另有说明的 `alias`（清理、40 个字）、`rename` / `image`（只看的不算）和 `RenameResult`、`ImagePaste`、帧的常量
 - `accounts_reach_the_phone`：总览和额度的通知那一条路（remote.md「手机上的账号」）：box 上 alice 的 5 小时额度用完了，ccaguest 列会话时带回
   box 上的账号（名字、用量、`exhausted`；没在用时没有 `app`、`cli`、`since`；从没检测过出口：`checked`、`current` 都是 false；是哪个 Team 给的：Team 的名字）、
   box 在这个 Team 里的状态（角色、分给它几个账号）和 box 自己的几样（这台手机能操作、「远程会话」的开关关着、box 上没有节点时 Claude 的账号表校验不过的那一条：只有原因码，不带说明）；登记推送时带 `--usage`，用完的那一条 box 马上推、恢复的那一条服务器到点推，像通知扩展那样解开、

@@ -283,6 +283,19 @@ final class AppModel {
         }
     }
 
+    /// 会话用量页按时间还是按金额排（默认按时间）。界面上用 costSessionOrderShown
+    var costSessionOrder: CostSessionOrder = .time {
+        didSet {
+            guard costSessionOrder != oldValue else { return }
+            defaults.set(costSessionOrder.rawValue, forKey: Prefs.costSessionOrder)
+        }
+    }
+
+    /// 实际显示的：cca 没给按金额的那一份（旧版 cca）时按时间、页面不给切换，设置里的不改
+    var costSessionOrderShown: CostSessionOrder {
+        state?.costSessionsByUSD == nil ? .time : costSessionOrder
+    }
+
     /// 总览怎么排：卡片（默认）还是紧凑（一个账号一行），总览标题右边换
     var officeLayout: OfficeLayout = .cards {
         didSet {
@@ -383,6 +396,8 @@ final class AppModel {
         /// 折合金额按周还是按天（CostGranularity）、看哪台设备（CostScope：all、me、d:设备 id）：账号页、折合金额页共用
         static let costGranularity = "cost.period"
         static let costScope = "cost.scope"
+        /// 会话用量页怎么排（CostSessionOrder：time、usd）
+        static let costSessionOrder = "cost.sessions.order"
         /// 按 Team 筛选账号（TeamFilter.stored）：侧栏、总览、菜单栏面板共用
         static let teamFilter = "team.filter"
         /// 总览怎么排（OfficeLayout：cards、compact）
@@ -427,6 +442,7 @@ final class AppModel {
         teamFilter = TeamFilter(stored: defaults.string(forKey: Prefs.teamFilter))
         if let g = defaults.string(forKey: Prefs.costGranularity).flatMap(CostGranularity.init(rawValue:)) { costGranularity = g }
         if let v = defaults.string(forKey: Prefs.costScope).flatMap(CostScope.init(rawValue:)) { costScope = v }
+        if let o = defaults.string(forKey: Prefs.costSessionOrder).flatMap(CostSessionOrder.init(rawValue:)) { costSessionOrder = o }
         if let l = defaults.string(forKey: Prefs.officeLayout).flatMap(OfficeLayout.init(rawValue:)) { officeLayout = l }
         updateDismissed = defaults.string(forKey: Prefs.updateDismissed)
         self.scheduler.onUsageTick = { [weak self] in
@@ -1863,6 +1879,18 @@ final class AppModel {
         runTeam(.teamSync, failureTitle: "同步 Team 的配置失败", success: "已同步", refresh: nil)
     }
 
+    /// Team 不再给、这台 Mac 本来就有、还没定收起来还是留着的账号（账号的 `team_dropped`，cca 3.9.6 起；旧版 cca 没有：空的）：页顶的提示条问
+    var droppedAccounts: [Account] { visibleTools.flatMap { accounts($0) }.filter { $0.teamDropped != nil } }
+
+    /// 收起来（park：从账号表拿掉，登录还留着，Team 再给回来时加回来）还是留着（以后就是这台 Mac 自己的账号，不再问）这几个账号
+    /// （`cca team dropped park|keep 工具:邮箱…`）。开着命令行会话的 cca 先不收，等会话结束（它会说）
+    func resolveDropped(_ list: [Account], park: Bool) {
+        let specs = list.filter { $0.teamDropped != nil }.map { "\($0.tool.rawValue):\($0.email ?? $0.key)" }
+        guard !specs.isEmpty else { return }
+        runTeam(.teamDropped(park: park, accounts: specs), failureTitle: park ? "收起账号失败" : "留下账号失败",
+                success: park ? "已收起" : "已留下", refresh: nil)
+    }
+
     /// 退出一个 Team（cca 先问同意：`consent.team_leave`）。管理员是删除：提问会话（`Handoff.teamDelete`，`consent.team_delete`——先经 SSH 卸掉
     /// 它的同步服务器，登录不了时问密码、卸不掉时问要不要照样删，这台设备上的根密钥跟着没了）
     func leaveTeam(_ t: TeamEntry) {
@@ -2080,8 +2108,8 @@ final class AppModel {
     private(set) var remoteLoading = false
     /// 正在改开关、改某台机器能做什么、取消配对（按钮先停用）
     private(set) var remoteBusy = false
-    /// 界面里开着的终端：可以同时接着几个会话，各是各的 `cca remote attach`，按接入的先后排（一个会话在这里只开一个）。
-    /// 断开、会话结束以后还留着（看得到最后的输出），关掉才没有
+    /// 界面里开着的终端：可以同时接着几个会话，各是各的 `cca remote attach`，按接入的先后排（一个会话在这里只开一个）；页顶那一排里
+    /// 拖动、右键「左移」「右移」换位置（`moveRemoteTerminal`）。断开、会话结束以后还留着（看得到最后的输出），关掉才没有
     private(set) var remoteTerminals: [RemoteTerminal] = [] {
         didSet { syncRemoteFill() }
     }
@@ -2110,6 +2138,8 @@ final class AppModel {
     var remoteFullScreenShown: Bool { remoteFullScreen && canRemoteFullScreen }
     /// cca 的接入端认得「照这个终端排」（`hello.remote_fill`，PROTOCOL 9.3；3.9.2 及以前没有）
     var remoteFillAvailable: Bool { hello?.remoteFill == 1 }
+    /// cca 的接入端认得 App 贴来的图片（`hello.remote_image`，PROTOCOL 9.3；3.9.4 及以前没有）
+    var remoteImageAvailable: Bool { hello?.remoteImage == 1 }
     /// App 在前台（`becameActive` / `resignedActive`）
     private(set) var appActive = true {
         didSet { syncRemoteFill() }
@@ -2191,6 +2221,18 @@ final class AppModel {
     func endRemote(_ session: RemoteSession) {
         guard remoteEndAvailable, session.isLocal else { return }
         runRemote(.remoteEnd(session: session.id), failureTitle: "结束会话失败")
+    }
+
+    /// cca 能给会话起别名（`hello.remote_rename`；旧版 cca 没有：不给「重命名…」）
+    var remoteRenameAvailable: Bool { remoteAvailable && hello?.remoteRename == 1 }
+
+    /// 给一个会话起别名（空的是去掉）：这台 Mac 上的、别的机器上能操作的（`can_rename`）都行。别名记在会话的宿主那里，各处（别的机器、
+    /// 手机、终端里的 `cca remote list`）都照它显示，会话结束就没了。cca 清理（一行、最多 40 个字），改好了再查一次列表
+    func renameRemote(_ session: RemoteSession, alias: String) {
+        guard remoteRenameAvailable, session.canRename else { return }
+        let clean = Texts.plainLine(alias, max: RemoteSession.aliasMax)
+        guard clean != (session.alias ?? "") else { return }
+        runRemote(.remoteRename(session: session.id, alias: clean), failureTitle: "改名失败")
     }
 
     /// 开关、对方能做什么、取消配对、结束会话（只有它 cca 要先问同意，走平时的重跑流程）：做完显示 cca 说的那句话，再查一次
@@ -2321,9 +2363,11 @@ final class AppModel {
         let tools = remoteTemplateTools
         let d: RemoteTemplateDraft
         if let t {
-            // 工具没启用了：换成能选的
+            // 工具没启用了：换成能选的（另外设的模型这些是原来那个工具的，不带过去）
             let tool = t.tool.flatMap { tools.contains($0) ? $0 : nil }
-            d = RemoteTemplateDraft(original: t, name: t.name, tool: tool ?? tools.first ?? .claude, dir: t.dir, args: t.argsLine)
+            d = tool == nil ? RemoteTemplateDraft(original: t, name: t.name, tool: tools.first ?? .claude, dir: t.dir, args: t.argsLine)
+                : RemoteTemplateDraft(original: t, name: t.name, tool: tool ?? .claude, dir: t.dir, args: t.argsLine, model: t.model ?? "",
+                                      effort: t.effort, fast: t.fast)
         } else {
             let tool = tools.contains(self.tool) ? self.tool : tools.first ?? .claude
             d = RemoteTemplateDraft(original: nil, name: "", tool: tool, dir: sessionDirectories.first ?? "", args: "")
@@ -2331,11 +2375,13 @@ final class AppModel {
         present(.remoteTemplate(d))
     }
 
-    /// 弹层里换了工具
+    /// 弹层里换了工具（模型清掉，思考强度、快速模式新的工具没有的不设）
     func setRemoteTemplateTool(_ d: RemoteTemplateDraft, _ tool: ToolID) {
-        guard d.tool != tool else { return }
-        d.tool = tool
+        d.switchTool(tool, choices: remoteTemplateChoices(tool))
     }
+
+    /// 这个工具在模板里能另外设的（模型、思考强度、快速模式）；cca 是旧版（模板的文档里没有 `choices`）时是 nil：弹层里不给这几项
+    func remoteTemplateChoices(_ tool: ToolID) -> RemoteTemplateChoices? { remoteTemplates.doc?.choices(tool) }
 
     /// 选模板的文件夹（面板从现在填的、最近用的文件夹开始）
     func chooseRemoteTemplateDirectory(_ d: RemoteTemplateDraft) {
@@ -2346,14 +2392,18 @@ final class AppModel {
         }
     }
 
-    /// 存好弹层里的模板（`cca remote template add … [--replace <编号>] --args-line <参数那一行>`）。参数那一行原样交给 cca 拆；
-    /// cca 说不行（拆不开、校验不过）时把原因写在弹层里，接着改；存好了关掉弹层、说一句、再查一次列表和模板
+    /// 存好弹层里的模板（`cca remote template add … [--replace <编号>] [--model …] [--effort …] [--fast on|off] --args-line <参数那一行>`）。
+    /// 参数那一行原样交给 cca 拆；cca 说不行（拆不开、校验不过）时把原因写在弹层里，接着改；存好了关掉弹层、说一句、再查一次列表和模板。
+    /// 模型这几项只在 cca 给了这个工具的 `choices` 时给（旧版 cca 不认）
     func saveRemoteTemplate(_ d: RemoteTemplateDraft) {
         guard phase == .ready, remoteLaunchAvailable, let client, d.canSave else { return }
         d.error = nil
         d.saving = true
+        let knobs = remoteTemplateChoices(d.tool)
         let command = CcaCommand.remoteTemplateSave(name: d.name.trimmingCharacters(in: .whitespacesAndNewlines), tool: d.tool,
-                                                    dir: d.dir, argsLine: d.args, replace: d.original?.id)
+                                                    dir: d.dir, argsLine: d.args, replace: d.original?.id,
+                                                    model: knobs == nil ? nil : d.modelToSave, effort: knobs == nil ? nil : d.effort,
+                                                    fast: knobs?.fast == true ? d.fast : nil)
         let prompter = hooks.prompter
         Task { [weak self] in
             let r = await client.execute(command, prompter: prompter)
@@ -2453,11 +2503,19 @@ final class AppModel {
             showToast("最多同时打开 \(AppModel.remoteTerminalLimit) 个终端：请先关闭一个再接入", .warning)
             return
         }
-        let t = RemoteTerminal(session: session, readOnly: viewing, fills: remoteFillAvailable) { [weak self] arguments, cols, rows, onEvent in
+        let t = RemoteTerminal(session: session, readOnly: viewing, fills: remoteFillAvailable, images: remoteImageAvailable) { [weak self] arguments, cols, rows, onEvent in
             self?.remoteLaunchSize = (cols, rows)   // 在别的机器上新起的会话照这个大小起
             return try client.startTerminal(arguments, cols: cols, rows: rows, onEvent: onEvent)
         }
-        t.onEnd = { [weak self] _ in self?.refreshRemote(manual: true) }
+        t.onEnd = { [weak self] t in
+            guard let self else { return }
+            // 按键送不到程序时按了 Ctrl+C（接入端在重连的那一阵退出）：关掉这个终端（已经结束了的，它自己再查一次列表）
+            if t.quitByCtrlC(), self.remoteTerminals.contains(where: { $0 === t }) {
+                self.closeRemoteTerminal(t)
+            } else {
+                self.refreshRemote(manual: true)
+            }
+        }
         if let old, let i = remoteTerminals.firstIndex(where: { $0 === old }) {
             old.close()
             remoteTerminals[i] = t
@@ -2501,6 +2559,32 @@ final class AppModel {
         remoteOrder.record(g)
         guard !isFixtureMode else { return }
         defaults.set(remoteOrder.stored, forKey: Prefs.remoteOrder)
+    }
+
+    // MARK: 开着的终端的先后（页顶那一排里拖动排的）
+
+    /// 把开着的一个终端挪到页顶那一排的第 index 格（从 0 数，不算钉在最左边的「会话列表」；拖到哪就是哪，别的往两边让）。
+    /// 「全部 N 个」、⇧⌘] / ⇧⌘[ 都照这个先后。只在这次开着时有：终端不留到下次打开 App，先后也不记
+    @discardableResult
+    func moveRemoteTerminal(_ terminal: RemoteTerminal, to index: Int) -> Bool {
+        guard let from = remoteTerminals.firstIndex(where: { $0 === terminal }) else { return false }
+        let to = min(max(index, 0), remoteTerminals.count - 1)
+        guard from != to else { return false }
+        var next = remoteTerminals
+        next.insert(next.remove(at: from), at: to)
+        remoteTerminals = next
+        return true
+    }
+
+    /// 往左（-1）、往右（+1）挪一格（右键菜单里的「左移」「右移」：不用拖也排得了）；到头了不动
+    func stepRemoteTerminal(_ terminal: RemoteTerminal, by step: Int) {
+        guard step != 0, let from = remoteTerminals.firstIndex(where: { $0 === terminal }), remoteTerminals.indices.contains(from + step) else { return }
+        moveRemoteTerminal(terminal, to: from + step)
+    }
+
+    /// 这个终端接着的会话在最近一次查到的列表里的样子（别名、内容简介会变）；列表里已经没有了的用接入时的
+    func remoteSessionNow(_ terminal: RemoteTerminal) -> RemoteSession {
+        remote.doc?.session(terminal.session.id) ?? terminal.session
     }
 
     /// 换到一个开着的终端（别的照样接着）
@@ -2609,14 +2693,14 @@ final class AppModel {
         return s == .scanning || (s == .never && costSyncing)
     }
 
-    /// cca 有「状态栏里的本次金额」的开关（`hello.cost_line`），state 里也读到了它（`config.cost_line`）：设置里才给
+    /// cca 有「状态栏里的本次金额、上下文和额度」的开关（`hello.cost_line`），state 里也读到了它（`config.cost_line`）：设置里才给「状态栏」那一节
     var costLineAvailable: Bool { hello?.costLine == 1 && state?.config?.costLine != nil }
     /// 正在改的话是改成的样子（改完、读回 state 以后照 cca 的）
     private(set) var costLinePending: Bool?
-    /// 开着没有：cca 启动的会话显示本次金额、上下文和额度
+    /// 开着没有：cca 启动的会话在状态栏里显示本次金额、上下文和额度（用户自己设置过状态栏的工具不加）
     var costLineOn: Bool { costLinePending ?? state?.config?.costLine ?? true }
 
-    /// 开关状态栏里的本次金额（`cca cost line on|off`，PROTOCOL 3.5）：只改 config.json，之后启动的会话才照它
+    /// 开关状态栏里的本次金额、上下文和额度（`cca cost line on|off`，PROTOCOL 3.5）：只改 config.json，之后启动的会话才照它
     func setCostLine(_ on: Bool) {
         guard phase == .ready, costLineAvailable, let client, costLinePending == nil, on != costLineOn else { return }
         costLinePending = on
@@ -2624,7 +2708,7 @@ final class AppModel {
         Task { [weak self] in
             let r = await client.execute(.costLine(on: on), prompter: prompter)
             guard let self else { return }
-            self.finish(r, failureTitle: on ? "打开状态栏里的本次金额失败" : "关掉状态栏里的本次金额失败",
+            self.finish(r, failureTitle: on ? "打开状态栏里的本次金额、上下文和额度失败" : "关掉状态栏里的本次金额、上下文和额度失败",
                         success: nonEmpty(r.resultEvent?.message) ?? "已修改")
             await self.loadState()
             self.costLinePending = nil
@@ -2661,12 +2745,13 @@ final class AppModel {
     }
 
     /// 折合金额页的分组：有折合金额的工具（`features.cost`）里 `can.cost` 的官方账号，和总览一样按用户排的顺序；
-    /// 看另一台设备时只列它用过的账号（cca 给的 `used`，CostChart.listed）。一个都没有的组不列
+    /// 看另一台设备时只列它用过的账号（cca 给的 `used`，CostChart.listed）。一个都没有、也没有「不在列表里的账号」那一行的组不列
     func costGroups() -> [AccountGroup] {
         let scope = costScopeShown
+        let total = state?.costTotal
         return visibleTools.filter { features($0).cost }.map { Employee.Department.official($0) }
             .map { d in AccountGroup(department: d, accounts: arranged(d).filter { $0.can.cost && CostChart.listed($0.cost, scope: scope) }) }
-            .filter { !$0.accounts.isEmpty }
+            .filter { !$0.accounts.isEmpty || CostChart.removed(total, tool: $0.department.tool, scope: scope) != nil }
     }
 
     /// 用户点「刷新」：马上统计、和别的设备同步（`--now`，不降优先级）

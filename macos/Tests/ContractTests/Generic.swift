@@ -416,7 +416,12 @@ func costInvariants(_ n: String, _ raw: [String: Any], _ c: AccountCost?, now: D
     if c.sync?.state == .error { check("\(n) 没同步成（error）就有原因", c.sync?.message != nil) }
 }
 
-/// `cost_total`（PROTOCOL 2.2）：所有账号加起来（按 start_epoch 对上每一天），by_tool 只列启用了的工具，加起来是总数
+/// costTotalInvariants 里一份的一项：工具（认不出是哪个账号的那一份不分工具，是 nil）、几项统计、30 天
+private typealias CostTotalRow = (tool: ToolID?, s: CostSummary, days: [CostPeriod])
+
+/// `cost_total`（PROTOCOL 2.2）：所有账号加起来（按 start_epoch 对上每一天），by_tool 只列启用了的工具，加起来是总数。3.9.8 起还加上
+/// 不在账号表里的账号（`removed`：算进它那个工具和用过它们的那几台设备）、认不出是哪个账号的（`unattributed.counted` 时的 `unattributed.cost`：
+/// 不分工具，by_tool 里没有它，by_tool 加上它才是总数）
 func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now: Double?) {
     guard let t = doc.costTotal else {
         check("\(n) 解码", false)
@@ -426,8 +431,9 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
     check("\(n) prices_date 是 YYYY-MM-DD", (raw["prices_date"] as? String).flatMap { Texts.costDateParts($0) } != nil)
     let accounts = doc.tools.flatMap(\.accounts)
     let enabled = Set(doc.tools.filter(\.enabled).map(\.id.rawValue))
-    /// 一份（顶层：所有设备；me：这台设备）：rows 是各账号的那一份（工具、统计、30 天），加起来应该是 part
-    func part(_ label: String, _ raw: [String: Any], _ p: CostTotalPart, _ rows: [(tool: ToolID, s: CostSummary, days: [CostPeriod])]) {
+    /// 一份（顶层：所有设备；me：这台设备）：rows 是各账号的那一份（工具、统计、30 天；3.9.8 起还有不在账号表里的、认不出账号的），
+    /// 加起来应该是 part
+    func part(_ label: String, _ raw: [String: Any], _ p: CostTotalPart, _ rows: [CostTotalRow]) {
         check("\(label) 金额的类型", ["current_usd", "weeks_usd", "days_usd", "today_usd"].allSatisfy { nonNegative(raw[$0]) }
               && (nonNegative(raw["average_usd"]) || isNull(raw["average_usd"])) && (nonNegative(raw["average_day_usd"]) || isNull(raw["average_day_usd"])))
         thirtyDays(label, p.days, raw["days"] as? [[String: Any]], now: now)
@@ -462,8 +468,8 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
             sums(rows.filter { $0.tool == tool }.map(\.s), s, "\(label) by_tool.\(tool.rawValue)")
         }
         if !p.byTool.isEmpty {
-            let parts = Array(p.byTool.values)
-            check("\(label) by_tool 加起来是总数", near(p.summary.currentUSD, parts.map(\.currentUSD).reduce(0, +), terms: parts.count)
+            let parts = Array(p.byTool.values) + rows.filter { $0.tool == nil }.map(\.s)
+            check("\(label) by_tool（和认不出账号的）加起来是总数", near(p.summary.currentUSD, parts.map(\.currentUSD).reduce(0, +), terms: parts.count)
                   && near(p.summary.weeksUSD, parts.map(\.weeksUSD).reduce(0, +), terms: parts.count)
                   && near(p.summary.daysUSD, parts.map(\.daysUSD).reduce(0, +), terms: parts.count)
                   && near(p.summary.todayUSD, parts.map(\.todayUSD).reduce(0, +), terms: parts.count))
@@ -475,8 +481,25 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
         modelInvariants(label + " models", raw["models"], p.models, summary: p.summary, withRequests: false)
         check("\(label) models 是各账号按模型加起来", sameModels(p.models ?? [], parts))
     }
-    part(n, raw, t.all, accounts.compactMap { a in a.cost.map { (a.tool, $0.summary, $0.days) } })
-    models(n, raw, t.all, accounts.compactMap { $0.cost?.models })
+    // 3.9.8 起：不在账号表里的账号（removed：这台设备的；3.9.11 起还有以前经 Team 同步过的那几个在别的设备上的）、算进了合计的
+    // 认不出账号的（counted；以前的 cca 没算进）
+    let removed = t.removed
+    let orphan = t.unattributed?.counted == true ? t.unattributed?.cost : nil
+    if let rr = raw["removed"] {
+        check("\(n) removed 是数组、每一项都解码了", (rr as? [Any])?.count == removed.count, "\((rr as? [Any])?.count ?? -1) vs \(removed.count)")
+    }
+    check("\(n) removed：一个工具一项、是启用了的工具，有设备、设备不重复、这台设备（有的话）在最前，邮箱排好序、不重复、不比账号多",
+          Set(removed.map(\.tool)).count == removed.count && removed.allSatisfy { r in
+              enabled.contains(r.tool.rawValue) && !r.cost.devices.isEmpty && Set(r.cost.devices.map(\.id)).count == r.cost.devices.count
+                  && !r.cost.devices.dropFirst().contains(where: \.isMe)
+                  && r.emails == r.emails.sorted() && Set(r.emails).count == r.emails.count && r.accounts >= max(r.emails.count, 1)
+          }, removed.map(\.tool.rawValue).joined(separator: ","))
+    var whole: [CostTotalRow] = []
+    for a in accounts { if let c = a.cost { whole.append((a.tool, c.summary, c.days)) } }
+    for r in removed { whole.append((r.tool, r.cost.summary, r.cost.days)) }
+    if let o = orphan { whole.append((nil, o.summary, o.days)) }
+    part(n, raw, t.all, whole)
+    models(n, raw, t.all, accounts.compactMap { $0.cost?.models } + removed.compactMap(\.cost.models) + ((orphan?.models).map { [$0] } ?? []))
     // me：各账号里这台设备的那一份加起来（这台设备没有记录的账号不算）；按工具分开的工具和顶层一样
     guard let rawMe = raw["me"] as? [String: Any], let me = t.me else {
         check("\(n) 有 me", false)
@@ -488,13 +511,18 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
             CostPeriod(startEpoch: p.startEpoch, endEpoch: p.endEpoch, date: p.date, current: p.current, usd: i < d.daysUSD.count ? d.daysUSD[i] : 0)
         }
     }
-    part(n + " me", rawMe, me, accounts.compactMap { a in a.cost.flatMap { c in c.me.map { d in (a.tool, d.summary, deviceDays(c, d)) } } })
-    models(n + " me", rawMe, me, accounts.compactMap { $0.cost?.me?.models })
+    var mine: [CostTotalRow] = []
+    for a in accounts { if let c = a.cost, let d = c.me { mine.append((a.tool, d.summary, deviceDays(c, d))) } }
+    for r in removed { if let d = r.cost.me { mine.append((r.tool, d.summary, deviceDays(r.cost, d))) } }
+    if let o = orphan, let d = o.me { mine.append((nil, d.summary, deviceDays(o, d))) }
+    part(n + " me", rawMe, me, mine)
+    models(n + " me", rawMe, me, accounts.compactMap { $0.cost?.me?.models } + removed.compactMap { $0.cost.me?.models }
+           + ((orphan?.me?.models).map { [$0] } ?? []))
     check("\(n) me 和顶层的工具一样、天一样", Set(me.byTool.keys) == Set(t.all.byTool.keys) && me.days.map(\.startEpoch) == t.all.days.map(\.startEpoch))
     check("\(n) 这台设备的不比所有设备的多", me.summary.weeksUSD <= t.all.summary.weeksUSD + 0.01 && me.summary.daysUSD <= t.all.summary.daysUSD + 0.01
           && zip(me.days, t.all.days).allSatisfy { $0.usd <= $1.usd + 0.01 })
-    // devices：按设备分开加起来（旧版 cca 没有，是空的）。这台设备在第一项、和 me 一样；别的设备按 id 归到一起（只算账号里 used 的那一份），
-    // 按 30 天的金额从多到少；用过账号的设备都在里面，各台加起来是顶层的
+    // devices：按设备分开加起来（旧版 cca 没有，是空的）。这台设备在第一项、和 me 一样；别的设备按 id 归到一起（只算账号里 used 的那一份，
+    // 3.9.8 起还有它认不出账号的那一份），按 30 天的金额从多到少；用过账号的设备都在里面，各台加起来是顶层的
     if raw["devices"] != nil {
         let rawDevices = raw["devices"] as? [[String: Any]]
         check("\(n) devices 是对象数组，每一台都解码了", rawDevices?.count == t.devices.count, "\(rawDevices?.count ?? -1) vs \(t.devices.count)")
@@ -508,22 +536,33 @@ func costTotalInvariants(_ n: String, _ raw: [String: Any], _ doc: StateDoc, now
         let others = Array(t.devices.dropFirst())
         check("\(n) 别的设备按 30 天的金额从多到少", zip(others, others.dropFirst()).allSatisfy { $0.part.summary.daysUSD >= $1.part.summary.daysUSD - 0.001 })
         for (i, d) in t.devices.enumerated() where !d.isMe {
+            // 3.9.11 起：不在账号表里的账号（removed）在这台设备上的那一份也算在里面
             let shares = accounts.compactMap { a in a.cost.flatMap { c in c.device(d.id).flatMap { x in x.used ? (a.tool, c, x) : nil } } }
-            part("\(n) devices[\(i)]", rawDevices?[i] ?? [:], d.part, shares.map { ($0.0, $0.2.summary, deviceDays($0.1, $0.2)) })
-            models("\(n) devices[\(i)]", rawDevices?[i] ?? [:], d.part, shares.map { $0.2.models ?? [] })
+                + removed.compactMap { r in r.cost.device(d.id).map { x in (r.tool, r.cost, x) } }
+            // 3.9.8 起：它认不出账号的那一份也算在这台设备里
+            let own = orphan?.device(d.id)
+            var rows: [CostTotalRow] = []
+            for (tool, c, x) in shares { rows.append((tool, x.summary, deviceDays(c, x))) }
+            if let o = orphan, let x = own { rows.append((nil, x.summary, deviceDays(o, x))) }
+            part("\(n) devices[\(i)]", rawDevices?[i] ?? [:], d.part, rows)
+            models("\(n) devices[\(i)]", rawDevices?[i] ?? [:], d.part, shares.map { $0.2.models ?? [] } + ((own?.models).map { [$0] } ?? []))
             if shares.isEmpty, let o = t.unattributed?.cost?.device(d.id) {
-                // 3.6.8 起：只有认不出是哪个账号的用量的设备（账号的几项都是 0）
+                // 3.6.8 起：只有认不出是哪个账号的用量的设备（3.9.8 以前账号的几项都是 0）
                 check("\(n) devices[\(i)] 只有认不出账号的用量：没撤销，很久没同步和它传来的那一份一样", !d.revoked && d.stale == o.stale, d.name)
             } else {
-                check("\(n) devices[\(i)] 用过账号，撤销了（哪个账号里说了就算）、很久没同步（每个账号里都是）", !shares.isEmpty
-                      && d.revoked == shares.contains { $0.2.revoked } && d.stale == shares.allSatisfy { $0.2.stale }, d.name)
+                check("\(n) devices[\(i)] 用过账号，撤销了（哪个账号里说了就算）、很久没同步（每个账号里都是，算进了合计的认不出账号的那一份也是）",
+                      !shares.isEmpty && d.revoked == shares.contains { $0.2.revoked }
+                          && d.stale == (shares.allSatisfy { $0.2.stale } && (own?.stale ?? true)), d.name)
             }
             check("\(n) devices[\(i)] 和顶层的工具一样、天一样", Set(d.part.byTool.keys) == Set(t.all.byTool.keys)
                   && d.part.days.map(\.startEpoch) == t.all.days.map(\.startEpoch))
         }
-        let orphanOnly = t.devices.map { d in !d.isMe && !accounts.contains { $0.cost?.device(d.id)?.used == true } }
-        check("\(n) 只有认不出账号的用量的设备排在最后", !zip(orphanOnly, orphanOnly.dropFirst()).contains { $0 && !$1 },
-              t.devices.map(\.name).joined(separator: ","))
+        // 以前的 cca 没把认不出账号的算进合计：只有这种用量的设备（几项都是 0）排在最后；3.9.8 起它们照金额排（上面查过）
+        if orphan == nil {
+            let orphanOnly = t.devices.map { d in !d.isMe && !accounts.contains { $0.cost?.device(d.id)?.used == true } }
+            check("\(n) 只有认不出账号的用量的设备排在最后", !zip(orphanOnly, orphanOnly.dropFirst()).contains { $0 && !$1 },
+                  t.devices.map(\.name).joined(separator: ","))
+        }
         let listed = Set(t.devices.map(\.id))
         check("\(n) 在账号里用过（used）的设备都在 devices 里", accounts.allSatisfy { a in a.cost?.devices.allSatisfy { !$0.used || listed.contains($0.id) } ?? true })
         let parts = t.devices.map(\.part.summary)
@@ -581,19 +620,43 @@ func costSessionsInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
           && Dictionary(grouping: s, by: \.tool).values.allSatisfy { $0.count <= 100 }, "\(list?.count ?? -1) vs \(s.count)")
     check("\(n) 不是 null 时 cost_total 也不是", doc.costTotal != nil)
     check("\(n) 最后一条回复新的在前、不重复", zip(s, s.dropFirst()).allSatisfy { $0.lastEpoch >= $1.lastEpoch } && Set(s.map(\.id)).count == s.count)
-    for x in s {
-        let p = "\(n) \(x.id)"
-        check("\(p) 工具是启用了的", doc.tool(x.tool)?.enabled == true)
-        check("\(p) 开始不晚于最后，没算钱的请求不比请求多，补上的不比金额多",
-              x.firstEpoch <= x.lastEpoch && x.unpricedRequests <= x.requests && x.gapUSD <= x.usd + 0.0001)
-        check("\(p) 账号的请求加起来是会话的，金额对得上", x.accounts.map(\.requests).reduce(0, +) == x.requests
-              && abs(x.accounts.map(\.usd).reduce(0, +) - x.usd) <= 0.0001 * Double(x.accounts.count + 1), "\(x.accounts)")
-        check("\(p) 账号、模型都是金额多的在前，模型最多 3 个", x.models.count <= 3
-              && zip(x.accounts, x.accounts.dropFirst()).allSatisfy { $0.usd >= $1.usd } && zip(x.models, x.models.dropFirst()).allSatisfy { $0.usd >= $1.usd })
-        check("\(p) 账号表里的键是这个工具的官方账号，有键的有邮箱", x.accounts.allSatisfy { a in
-            (a.account.map { k in doc.account(AccountRef(tool: x.tool, key: k)).map { !$0.isAPI } ?? false } ?? true) && (a.account == nil || a.email != nil)
-        })
+    for x in s { costSessionInvariants("\(n) \(x.id)", x, doc) }
+}
+
+/// `cost_sessions_by_usd`（PROTOCOL 2.2）：同一个窗口里每种工具金额最多的 100 个，金额多的在前；和 `cost_sessions` 一起是 null。
+/// 每一项同 cost_sessions 的（costSessionInvariants），两份里都有的会话一模一样；一种工具两份一样多（不到 100 个时是同样几个会话）
+func costSessionsByUSDInvariants(_ n: String, _ raw: Any, _ doc: StateDoc) {
+    if isNull(raw) {
+        check("\(n) 是 null 时 cost_sessions 也是 null", doc.costSessions == nil)
+        return
     }
+    let list = raw as? [Any]
+    let s = doc.costSessionsByUSD ?? [], recent = doc.costSessions ?? []
+    check("\(n) 是对象数组、都解码了，每种工具最多 100 个", list != nil && list?.count == s.count
+          && Dictionary(grouping: s, by: \.tool).values.allSatisfy { $0.count <= 100 }, "\(list?.count ?? -1) vs \(s.count)")
+    check("\(n) 不是 null 时 cost_sessions 也不是", doc.costSessions != nil)
+    check("\(n) 金额多的在前、不重复", zip(s, s.dropFirst()).allSatisfy { $0.usd >= $1.usd } && Set(s.map(\.id)).count == s.count)
+    let same = Dictionary(recent.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    check("\(n) 两份里都有的会话一模一样", s.allSatisfy { x in same[x.id].map { $0 == x } ?? true })
+    for t in Set(s.map(\.tool)).union(recent.map(\.tool)) {
+        let a = Set(recent.filter { $0.tool == t }.map(\.id)), b = Set(s.filter { $0.tool == t }.map(\.id))
+        check("\(n) \(t.rawValue) 两份一样多，不到 100 个时是同样几个会话", a.count == b.count && (a.count >= 100 || a == b), "\(a.count) vs \(b.count)")
+    }
+    for x in s where same[x.id] == nil { costSessionInvariants("\(n) \(x.id)", x, doc) }
+}
+
+/// 会话用量里的一项（cost_sessions、cost_sessions_by_usd 的）：数字自洽、账号和模型的先后、账号表里的键
+private func costSessionInvariants(_ p: String, _ x: CostSession, _ doc: StateDoc) {
+    check("\(p) 工具是启用了的", doc.tool(x.tool)?.enabled == true)
+    check("\(p) 开始不晚于最后，没算钱的请求不比请求多，补上的不比金额多",
+          x.firstEpoch <= x.lastEpoch && x.unpricedRequests <= x.requests && x.gapUSD <= x.usd + 0.0001)
+    check("\(p) 账号的请求加起来是会话的，金额对得上", x.accounts.map(\.requests).reduce(0, +) == x.requests
+          && abs(x.accounts.map(\.usd).reduce(0, +) - x.usd) <= 0.0001 * Double(x.accounts.count + 1), "\(x.accounts)")
+    check("\(p) 账号、模型都是金额多的在前，模型最多 3 个", x.models.count <= 3
+          && zip(x.accounts, x.accounts.dropFirst()).allSatisfy { $0.usd >= $1.usd } && zip(x.models, x.models.dropFirst()).allSatisfy { $0.usd >= $1.usd })
+    check("\(p) 账号表里的键是这个工具的官方账号，有键的有邮箱", x.accounts.allSatisfy { a in
+        (a.account.map { k in doc.account(AccountRef(tool: x.tool, key: k)).map { !$0.isAPI } ?? false } ?? true) && (a.account == nil || a.email != nil)
+    })
 }
 
 /// `cca cost sync --json`（PROTOCOL 3.5）：统计和同步得怎么样（金额本身在 `_gui state` 里）
@@ -984,6 +1047,10 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
     if let rs = raw["cost_sessions"] {
         costSessionsInvariants(name + " cost_sessions", rs, doc)
     }
+    // cost_sessions_by_usd（PROTOCOL 2.2）：旧版 cca 没有
+    if let ru = raw["cost_sessions_by_usd"] {
+        costSessionsByUSDInvariants(name + " cost_sessions_by_usd", ru, doc)
+    }
     var secrets: [String] = []
     walkStrings(raw) { if looksSecret($0) { secrets.append($0) } }
     check("\(name) 没有像密钥的字符串", secrets.isEmpty, secrets.joined(separator: ", "))
@@ -1259,6 +1326,25 @@ func genericRemoteTemplates(_ name: String, _ d: Data) -> RemoteTemplatesDoc? {
         if let h = r["digest"] {
             check("\(name) \(t.id) 的摘要是 16 个十六进制字符", (h as? String).map { $0.count == 16 && $0.allSatisfy(\.isHexDigit) } == true)
         }
+        // 另外设的模型、思考强度、快速模式（3.9.5 起；没有这几项的是旧版 cca）：没设是 null，设了的在这个工具能挑的里面
+        if r.keys.contains("model") || r.keys.contains("effort") || r.keys.contains("fast") {
+            check("\(name) \(t.id) 的 model、effort 是 null 或不空的字符串，fast 是 null 或布尔",
+                  (isNull(r["model"]) || (r["model"] as? String)?.isEmpty == false) && (isNull(r["effort"]) || (r["effort"] as? String)?.isEmpty == false)
+                  && (isNull(r["fast"]) || isBool(r["fast"])))
+            if let tool = t.tool, let c = doc.choices(tool) {
+                check("\(name) \(t.id) 的思考强度是这个工具的一档，快速模式只有有它的工具才设",
+                      (t.effort.map { c.efforts.contains($0) } ?? true) && (t.fast == nil || c.fast), "\(t.effort ?? "-") \(String(describing: t.fast))")
+            }
+        }
+    }
+    if let c = raw["choices"] as? [String: Any] {
+        check("\(name) choices：三种工具都有，常用的模型、思考强度是字符串的列表，fast 是布尔",
+              ToolID.allKnown.allSatisfy { c[$0.rawValue] != nil } && c.values.allSatisfy { v in
+                  let o = v as? [String: Any] ?? [:]
+                  return o["models"] is [String] && (o["efforts"] as? [String])?.isEmpty == false && isBool(o["fast"])
+              })
+    } else {
+        check("\(name) choices 没有（旧版 cca）或是对象", raw["choices"] == nil || isNull(raw["choices"]))
     }
     // 模板不分 Team：3.7.12～3.9.0 的 cca 给的 teams、team、team_name，现在的总是 null（App 不读）
     check("\(name) teams 是 null（模板不分 Team）", isNull(raw["teams"]) || raw["teams"] == nil)
@@ -1396,7 +1482,7 @@ func genericEvents(_ name: String, _ d: Data) -> [CcaEvent] {
 
 /// 给每个对象加不认识的字段（can_why、hello 的 tools 是字典：键就是数据，不往里加）。
 /// 键是数据（邮箱、工具名）的那几个对象：往里塞一个键就成了一条数据，不塞（连它里面的也不塞）。只认值是对象的：别处同名的数组照塞
-private let dataKeyedObjects: Set<String> = ["accounts", "aliases", "tool_aliases", "grants", "account_gmail"]
+private let dataKeyedObjects: Set<String> = ["accounts", "aliases", "tool_aliases", "grants", "account_gmail", "choices"]
 
 func injectUnknown(_ x: Any, parentKey: String? = nil, inData: Bool = false) -> Any {
     if var d = x as? [String: Any] {
@@ -1561,7 +1647,7 @@ func stateCounts(_ s: StateDoc) -> [Int] {
 /// 每个会话的用量（cost_sessions）：几个会话，账号、模型一共几项（拆出来：一个式子里太多，编译器推不动类型）
 private func sessionCounts(_ s: StateDoc) -> [Int] {
     let parts: [Int] = (s.costSessions ?? []).map { $0.accounts.count + $0.models.count }
-    return [s.costSessions?.count ?? -1, parts.reduce(0, +)]
+    return [s.costSessions?.count ?? -1, parts.reduce(0, +), s.costSessionsByUSD?.count ?? -1]
 }
 
 /// 目录里每个文件按 kind（usage 旧版没有 kind 时看文件名）分派。
@@ -1748,6 +1834,7 @@ func auditState(_ s: StateDoc) -> [String] {
     }
     a.add("cost_total.scan.state", s.costTotal?.scan.state)
     for (i, x) in (s.costSessions ?? []).enumerated() { a.add("cost_sessions[\(i)].tool", x.tool) }
+    for (i, x) in (s.costSessionsByUSD ?? []).enumerated() { a.add("cost_sessions_by_usd[\(i)].tool", x.tool) }
     a.add("cost_total.unattributed.app_hook", s.costTotal?.unattributed?.appHook)
     if let c = s.costTotal?.unattributed?.cost {
         for (i, w) in c.weeks.enumerated() { a.add("cost_total.unattributed.cost.weeks[\(i)].basis", w.basis) }

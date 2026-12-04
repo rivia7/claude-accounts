@@ -9,6 +9,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,6 +44,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,9 +56,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -65,6 +75,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import com.cca.remote.model.AppModel
@@ -72,11 +83,13 @@ import com.cca.remote.model.AppState
 import com.cca.remote.model.Appearance
 import com.cca.remote.model.TermUi
 import com.cca.remote.model.TerminalSession
+import kotlin.math.roundToInt
 
 // 平板的分栏（够宽时，AppState.wide；iPad 的 TerminalDeck.swift）：「远程会话」一页左边是会话列表（和手机上同一页），右边同时显示几个终端
 // （1、2、4 格，右上角选；Mac App 是一次显示一个，平板的屏幕放得下几个）。从别的页接入的终端也放到这里（和 Mac App 一样，终端都在
 // 「远程会话」页里）。接着的就是这几格：点一格就在它里面打字（四周一圈强调色的那一格）；格子不够时新开的换掉正在用的那一格，换下来的、
-// 菜单里断开的、格子改少了放不下的断开，换到别的页时都断开（AppState.terminals）。
+// 菜单里断开的、格子改少了放不下的断开，换到别的页时都断开（AppState.terminals）。按住一格的标题栏拖到另一格上，两格对调位置（每一格的
+// 菜单里也能往前、往后挪一格：AppModel.swapTerminals；Mac App 是在页顶那一排里拖着换位置）。
 // 全屏显示（AppState.terminalFullScreen：右上角的按钮、每一格的菜单、接着键盘时的快捷键）：左边的会话列表、旁边那一排页、上面那一栏、
 // 系统的状态栏和导航栏都收起来（iPad 留着状态栏：收起来以后顶上让出的反而更高；Android 收起来就是铺满），几格照样摆、铺满屏幕；
 // 右上角那一格的标题栏最右边是「退出全屏」
@@ -124,6 +137,9 @@ private fun TerminalDeck(model: AppModel, state: AppState, listShown: Boolean, o
     val terms = state.terminals
     // 各格的画面：按键条接正在用的那一格的
     val views = remember { mutableStateMapOf<TerminalSession, TermView>() }
+    // 按住一格的标题栏拖着换位置
+    val drag = remember { DeckDrag() }
+    drag.density = LocalDensity.current.density
     BackHandler(full) { model.setTerminalFullScreen(false) }
     // 全屏：几格之间、四周是终端的黑底（和 Mac App 全屏时一样）
     Column(modifier.background(if (full) Color.Black else palette.page).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -131,9 +147,12 @@ private fun TerminalDeck(model: AppModel, state: AppState, listShown: Boolean, o
         if (terms.isEmpty()) {
             DeckEmpty(state.deckCells, Modifier.weight(1f).fillMaxWidth())
         } else {
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp)) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp).onGloballyPositioned { drag.box = it }) {
                 val frames = DeckLayout.frames(terms.size, maxWidth.value, maxHeight.value, 8f)
                 val corner = DeckLayout.topTrailing(frames)
+                drag.terms = terms
+                drag.frames = frames
+                val target = drag.target
                 terms.forEachIndexed { i, t ->
                     val f = frames.getOrNull(i) ?: return@forEachIndexed
                     key(t) {
@@ -142,11 +161,15 @@ private fun TerminalDeck(model: AppModel, state: AppState, listShown: Boolean, o
                             focused = state.terminal === t,
                             single = terms.size == 1,
                             exitFullScreen = full && i == corner,
+                            drag = drag,
+                            dropTarget = target === t,
                             onView = { v -> if (v != null) views[t] = v else views.remove(t) },
                             modifier = Modifier.offset(f.x.dp, f.y.dp).size(f.w.dp, f.h.dp),
                         )
                     }
                 }
+                // 跟着手指的是拖着的那个会话的名字
+                drag.from?.let { DragLabel(it, drag.at) }
             }
             val t = state.terminal
             val v = t?.let { views[it] }
@@ -222,9 +245,77 @@ private fun DeckEmpty(cells: Int, modifier: Modifier) {
 }
 
 /**
+ * 分栏里按住一格的标题栏拖着换位置（iPad 的 DeckDraggable、DeckDrop；Mac App 是在页顶那一排里拖着换位置）：拖着哪一格、手指在格子那一块里的
+ * 哪儿（像素）。手指底下的另一格亮（target），松手两格对调（AppModel.swapTerminals）；拖回它自己身上、拖到格子外面的不动
+ */
+@Stable
+private class DeckDrag {
+    /** 拖着的那一格；null 是没在拖 */
+    var from by mutableStateOf<TerminalSession?>(null)
+
+    /** 手指在格子那一块里的哪儿（像素） */
+    var at by mutableStateOf(Offset.Zero)
+
+    // 每次组合时更新：几格、各格摆在哪（dp）、一个 dp 几个像素、格子那一块
+    var terms: List<TerminalSession> = emptyList()
+    var frames: List<DeckFrame> = emptyList()
+    var density = 1f
+    var box: LayoutCoordinates? = null
+
+    /** 手指底下的那一格（拖着的那一格自己不算） */
+    val target: TerminalSession?
+        get() {
+            val f = from ?: return null
+            val i = DeckLayout.at(frames, at.x / density, at.y / density) ?: return null
+            return terms.getOrNull(i)?.takeIf { it !== f }
+        }
+
+    /** 开始拖（长按了标题栏）：header 是那一行，local 是手指在那一行里的哪儿 */
+    fun start(t: TerminalSession, header: LayoutCoordinates?, local: Offset) {
+        val b = box?.takeIf { it.isAttached } ?: return
+        val h = header?.takeIf { it.isAttached } ?: return
+        at = b.localPositionOf(h, local)
+        from = t
+    }
+
+    fun move(delta: Offset) {
+        if (from != null) at += delta
+    }
+
+    /** 松手：落在另一格上就两格对调 */
+    fun end(model: AppModel) {
+        val f = from
+        val to = target
+        from = null
+        if (f != null && to != null) model.swapTerminals(f, to)
+    }
+
+    fun cancel() {
+        from = null
+    }
+}
+
+/** 拖着一格换位置时跟着手指的那个名字（iPad 拖着时的预览：会话的名字和终端的图标） */
+@Composable
+private fun DragLabel(t: TerminalSession, at: Offset) {
+    val ui by t.ui.collectAsState()
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.offset { IntOffset(at.x.roundToInt() + 12, at.y.roundToInt() + 12) }
+            .shadow(6.dp, shape).background(palette.card, shape).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        GlyphIcon(Glyph.Terminal, size = 16.dp)
+        Text(Texts.sessionName(ui.session), style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, maxLines = 1)
+    }
+}
+
+/**
  * 分栏里的一格：上面一行是哪个会话（状态点、名字，只看的有眼睛；下面一行哪台电脑、文件夹）和它的按钮（结束会话、菜单），断了、结束了
  * 说一句，下面是终端。正在用的那一格四周一圈强调色（键盘打的字进它）；点这一格就用它（只看的点上面那一行）。single：只有这一格，不用标出
- * 正在用的；exitFullScreen：全屏时右上角的那一格，标题栏最右边是「退出全屏」（全屏前那个按钮在上面一栏的同一处）
+ * 正在用的，也没得换位置；exitFullScreen：全屏时右上角的那一格，标题栏最右边是「退出全屏」（全屏前那个按钮在上面一栏的同一处）。
+ * 不止一格时按住上面那一行能拖（drag），拖到另一格上两格对调（那一格这时整格罩一层强调色：dropTarget）
  */
 @Composable
 private fun TerminalPane(
@@ -234,6 +325,8 @@ private fun TerminalPane(
     focused: Boolean,
     single: Boolean,
     exitFullScreen: Boolean,
+    drag: DeckDrag,
+    dropTarget: Boolean,
     onView: (TermView?) -> Unit,
     modifier: Modifier,
 ) {
@@ -256,12 +349,16 @@ private fun TerminalPane(
             modifier.clip(shape).background(Color.Black)
                 .border(if (marked) 2.dp else 1.dp, if (marked) palette.accent else Color.White.copy(alpha = 0.12f), shape),
         ) {
-            PaneHeader(model, state, t, ui, focused, marked, exitFullScreen, view, onEnd = { confirmingEnd = true }, onSelect = select)
+            PaneHeader(model, state, t, ui, focused, marked, exitFullScreen, view, drag.takeIf { !single }, onEnd = { confirmingEnd = true }, onSelect = select)
             if (problem == null) StatusBar(model, t, ui, closable = false)
             TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), autofocus = focused, onFocus = { model.focus(t) }, covered = state.overlaid, onSelect = select) {
                 view = it
                 onView(it)
             }
+        }
+        // 别的一格拖到这里（松手就对调）：整格罩一层强调色
+        if (dropTarget) {
+            Box(modifier.clip(shape).background(palette.accent.copy(alpha = 0.18f)).border(3.dp, palette.accent, shape))
         }
     }
     if (confirmingEnd) EndSessionDialog(ui.session, onDismiss = { confirmingEnd = false }) { t.end() }
@@ -279,9 +376,30 @@ private fun PaneHeader(
     marked: Boolean,
     exitFullScreen: Boolean,
     view: TermView?,
+    drag: DeckDrag?,
     onEnd: () -> Unit,
     onSelect: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
+    var header by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // 不止一格时：按住这一行拖到另一格上，两格对调（在 clickable 里面：拖完放手不算点了这一格）
+    val dragging = if (drag == null) {
+        Modifier
+    } else {
+        Modifier.onGloballyPositioned { header = it }.pointerInput(t, drag) {
+            detectDragGesturesAfterLongPress(
+                onDragStart = { p ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    drag.start(t, header, p)
+                },
+                onDragEnd = { drag.end(model) },
+                onDragCancel = { drag.cancel() },
+            ) { change, delta ->
+                change.consume()
+                drag.move(delta)
+            }
+        }
+    }
     Row(
         Modifier.fillMaxWidth().background(Color.White.copy(alpha = if (marked) 0.1f else 0.05f)).padding(start = 12.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -290,13 +408,14 @@ private fun PaneHeader(
             Modifier.weight(1f)
                 .semantics(mergeDescendants = true) { selected = focused }
                 .clickable(onClickLabel = if (focused) null else "在这一格里打字", role = Role.Button) { model.focus(t) }
+                .then(dragging)
                 .padding(vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusDot(ui.state.dot())
                 Text(
-                    Texts.sessionTitle(ui.session),
+                    Texts.sessionName(ui.session),
                     style = Type.subheadline.copy(fontWeight = FontWeight.SemiBold),
                     color = Color.White,
                     maxLines = 1,
@@ -316,7 +435,7 @@ private fun PaneHeader(
         if (t.canEnd && ui.isOpen && !ui.ending) {
             IconButton(onClick = onEnd, modifier = Modifier.semantics { endHint(onEnd) }) { GlyphIcon(Glyph.Stop, tint = Color.White) }
         }
-        TerminalMenu(model, t, ui, view, fullShown = state.terminalFullScreenShown, onSelect = onSelect)
+        TerminalMenu(model, t, ui, view, fullShown = state.terminalFullScreenShown, onSelect = onSelect, deck = state.terminals)
         if (exitFullScreen) {
             IconButton(onClick = { model.setTerminalFullScreen(false) }, modifier = Modifier.semantics { contentDescription = "退出全屏" }) {
                 GlyphIcon(Glyph.Contract, tint = Color.White)
@@ -342,6 +461,10 @@ data class DeckFrame(val x: Float, val y: Float, val w: Float, val h: Float)
 
 /** 几格怎么摆在这块地方里（iPad 的 DeckLayout；gap：格子之间留的缝） */
 object DeckLayout {
+    /** 这一点（dp，从格子那一块的左上角量）落在哪一格里；落在缝里、外面是 null */
+    fun at(frames: List<DeckFrame>, x: Float, y: Float): Int? =
+        frames.indexOfFirst { x >= it.x && x < it.x + it.w && y >= it.y && y < it.y + it.h }.takeIf { it >= 0 }
+
     /** 右上角的那一格（顶上一排最右边的）：全屏时「退出全屏」放在它的标题栏里 */
     fun topTrailing(frames: List<DeckFrame>): Int? = frames.indices.filter { frames[it].y == 0f }.maxByOrNull { frames[it].x + frames[it].w }
 

@@ -67,9 +67,7 @@ import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.CostDevice
 import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModel
-import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostPeriod
-import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.UsageWeek
 import com.cca.remote.kit.roundAway
 import com.cca.remote.model.CostScope
@@ -317,51 +315,10 @@ object CostChart {
     }
 
     /**
-     * 按模型的：同一个模型名的金额、请求数、token 相加，缓存命中率和上面一样先加 token（没有 token 时只有一个账号用过这个模型才照它的）；
-     * 暂按别的模型的价格估算的照头一个说的。没有按模型记下的那一部分（name 是 null）也加在一起、在最后；别的按近 12 周的金额、请求数从多到少
+     * 按模型的：几个账号的同一个模型加在一起、排好（CostModel.combined：没有按模型记下的那一部分在最后，别的按近 12 周的金额、
+     * 请求数从多到少）
      */
-    fun combinedModels(costs: List<AccountCost>): List<CostModel> {
-        val order = ArrayList<String>()
-        val first = HashMap<String, CostModel>()
-        val weeks = HashMap<String, MutableList<CostModelRange>>()
-        val days = HashMap<String, MutableList<CostModelRange>>()
-        val priced = HashMap<String, String>()
-        for (c in costs) {
-            for (m in c.models ?: emptyList()) {
-                val k = m.name?.let { "m:$it" } ?: "-"
-                if (k !in first) {
-                    order.add(k)
-                    first[k] = m
-                }
-                if (k !in priced) m.pricedAs?.let { priced[k] = it }
-                weeks.getOrPut(k) { ArrayList() }.add(m.weeks)
-                days.getOrPut(k) { ArrayList() }.add(m.days)
-            }
-        }
-        val rows = order.map { k -> CostModel(first[k]?.name, priced[k], sum(weeks[k] ?: emptyList()), sum(days[k] ?: emptyList())) }
-        val named = rows.withIndex().filter { it.value.name != null }.sortedWith { a, b ->
-            val x = a.value.weeks
-            val y = b.value.weeks
-            when {
-                x.cents != y.cents -> y.cents.compareTo(x.cents)
-                x.requests != y.requests -> y.requests.compareTo(x.requests)
-                else -> a.index.compareTo(b.index)
-            }
-        }
-        return named.map { it.value } + rows.filter { it.name == null }
-    }
-
-    /**
-     * 同一个模型在几个账号里的那几段加在一起。token：用过的那几份都给了才加（有一份没给：电脑上的 cca 太旧、电脑上的账号太多没放，
-     * 加出来的会偏小），不然是 null（不写）；只有 token、没有金额和请求的那几份（没有标价的模型补上的）也加上，和读缓存的、输入的一样
-     */
-    private fun sum(parts: List<CostModelRange>): CostModelRange {
-        val used = parts.filter { !it.isEmpty }
-        val base = if (used.all { it.hitBase != null }) parts.mapNotNull { it.hitBase }.fold(CostHitBase(0, 0)) { a, b -> a + b } else null
-        val hit = base?.ratio ?: (if (used.size == 1) used[0].cacheHit else null)
-        val tokens = if (used.all { it.tokens != null }) parts.mapNotNull { it.tokens }.fold(CostTokens(0, 0, 0, 0)) { a, b -> a + b } else null
-        return CostModelRange(parts.sumOf { it.cents }, parts.sumOf { it.requests }, parts.sumOf { it.unpricedRequests }, hit, base, tokens)
-    }
+    fun combinedModels(costs: List<AccountCost>): List<CostModel> = CostModel.combined(costs.map { it.models ?: emptyList() })
 
     /**
      * 按模型的那一块里「其他」（美分）：这一段的合计减去列出的各个模型（电脑只放前 12 个：status.rs 的 COST_MODELS）；差几分钱的是
@@ -696,13 +653,17 @@ fun CostScopePicker(options: List<CostScopeOption>, shown: CostScope, onPick: (C
 
 /** 按周还是按天看（账号页「折合金额」、折合金额页共用一个设置：AppState.costDays） */
 @Composable
-fun CostGranularityPicker(days: Boolean, onChange: (Boolean) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.height(32.dp).semantics { contentDescription = "按周还是按天" }) {
-        listOf(false to "周", true to "日").forEachIndexed { i, (v, t) ->
+fun CostGranularityPicker(days: Boolean, onChange: (Boolean) -> Unit) = SegmentedChoice(listOf(false to "周", true to "日"), days, "按周还是按天", onChange)
+
+/** 一排分段按钮（「周」「日」，会话用量的「按时间」「按金额」）：options 是值和按钮上的字，spoken 是读屏说的这一排管什么 */
+@Composable
+fun <T> SegmentedChoice(options: List<Pair<T, String>>, selected: T, spoken: String, onChange: (T) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.height(32.dp).semantics { contentDescription = spoken }) {
+        options.forEachIndexed { i, (v, t) ->
             SegmentedButton(
-                selected = days == v,
+                selected = selected == v,
                 onClick = { onChange(v) },
-                shape = SegmentedButtonDefaults.itemShape(i, 2),
+                shape = SegmentedButtonDefaults.itemShape(i, options.size),
                 icon = {},
             ) { Text(t, style = Type.footnote) }
         }

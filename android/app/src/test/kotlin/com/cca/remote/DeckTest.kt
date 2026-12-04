@@ -105,6 +105,34 @@ class DeckTest {
         assertFalse(detached(v))
     }
 
+    /** 两格对调位置（按住标题栏拖到另一格上、菜单里的「往前挪一格」「往后挪一格」）：正在用的那一格照旧，都不重新接；到头了不动；窄的时候没得换 */
+    @Test
+    fun swappingCells() {
+        setUp()
+        onMain { model.setDeckCells(4) }
+        val a = open(session(1))
+        val c = open(session(2))
+        val d = open(session(3))
+        onMain { model.swapTerminals(a, d) }
+        assertEquals(listOf("3", "2", "1"), shown())
+        assertSame("正在用的照旧", d, model.state.value.terminal)
+        onMain { model.stepTerminal(c, -1) }
+        assertEquals(listOf("2", "3", "1"), shown())
+        onMain { model.stepTerminal(c, -1) }
+        assertEquals("到头了不动", listOf("2", "3", "1"), shown())
+        onMain { model.stepTerminal(a, 1) }
+        assertEquals(listOf("2", "3", "1"), shown())
+        onMain { model.swapTerminals(a, a) }
+        assertEquals(listOf("2", "3", "1"), shown())
+        assertTrue("都没重新接", b.links.values.all { it.size == 1 } && listOf(a, c, d).none { detached(it) })
+        // 推送登记的那几个会话照编号排：换位置不用重新登记
+        assertEquals(mapOf(peer.server.url to listOf("1", "2", "3").map { it.repeat(32) }), Pusher.openOf(model.state.value))
+        onMain { model.setWide(false) }
+        val only = model.state.value.terminals.single()
+        onMain { model.swapTerminals(only, only) }
+        assertEquals(1, model.state.value.terminals.size)
+    }
+
     @Test
     fun cyclingWrapsAroundOnlyWhenWide() {
         setUp()
@@ -231,5 +259,35 @@ class DeckTest {
         assertEquals(1, DeckLayout.topTrailing(DeckLayout.frames(3, 600f, 800f, 8f)))
         assertEquals(1, DeckLayout.topTrailing(four))
         assertNull(DeckLayout.topTrailing(emptyList()))
+    }
+
+    /** 拖到哪一格（DeckLayout.at：两格对调时找手指下面那一格）：格子里是那一格（左上边沿算、右下边沿不算），缝里、外面不算 */
+    @Test
+    fun whereADropLands() {
+        val one = DeckLayout.frames(1, 800f, 600f, 8f)
+        assertEquals(0, DeckLayout.at(one, 0f, 0f))
+        assertEquals(0, DeckLayout.at(one, 400f, 300f))
+        assertNull(DeckLayout.at(one, 800f, 300f))
+        assertNull(DeckLayout.at(one, -1f, 300f))
+        // 左右两格：[0, 396)、[404, 800)，中间 8 的缝
+        val two = DeckLayout.frames(2, 800f, 600f, 8f)
+        assertEquals(0, DeckLayout.at(two, 198f, 300f))
+        assertEquals(1, DeckLayout.at(two, 602f, 300f))
+        assertEquals(1, DeckLayout.at(two, 404f, 0f))
+        assertNull(DeckLayout.at(two, 396f, 0f))
+        assertNull(DeckLayout.at(two, 400f, 300f))
+        // 竖着：上下两格
+        val tall = DeckLayout.frames(2, 600f, 800f, 8f)
+        assertEquals(1, DeckLayout.at(tall, 300f, 602f))
+        assertNull(DeckLayout.at(tall, 300f, 400f))
+        // 三个：左边一个、右边上下两个
+        val three = DeckLayout.frames(3, 800f, 600f, 8f)
+        assertEquals(listOf(0, 1, 2), listOf(DeckLayout.at(three, 100f, 500f), DeckLayout.at(three, 600f, 100f), DeckLayout.at(three, 600f, 500f)))
+        assertNull(DeckLayout.at(three, 600f, 300f))
+        val four = DeckLayout.frames(4, 800f, 600f, 8f)
+        assertEquals(listOf(0, 1, 2, 3), four.map { f -> DeckLayout.at(four, f.x + f.w / 2, f.y + f.h / 2) })
+        assertNull(DeckLayout.at(four, 400f, 300f))
+        assertNull(DeckLayout.at(four, 900f, 100f))
+        assertNull(DeckLayout.at(emptyList(), 0f, 0f))
     }
 }

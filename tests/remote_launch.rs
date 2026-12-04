@@ -58,19 +58,33 @@ fn template(a: &Device, name: &str, dir: &str, args: &[&str]) -> (String, String
 
 /// 同 [`template`]，带着 3.7.12～3.9.0 的 App 给的 `--team`（模板归属的 Team）：现在模板不分 Team，认得、不理
 fn template_in(a: &Device, name: &str, dir: &str, args: &[&str], team: Option<&str>) -> (String, String) {
-    template_add(a, "claude", name, dir, args, team)
+    template_add(a, "claude", name, dir, args, team, &[])
 }
 
 /// 同 [`template`]，是 tool（claude、codex、agy）的模板
 fn template_for(a: &Device, tool: &str, name: &str, dir: &str, args: &[&str]) -> (String, String) {
-    template_add(a, tool, name, dir, args, None)
+    template_add(a, tool, name, dir, args, None, &[])
 }
 
-fn template_add(a: &Device, tool: &str, name: &str, dir: &str, args: &[&str], team: Option<&str>) -> (String, String) {
+/// 同 [`template_for`]，另外设了模型、思考强度、快速模式（knobs：`--effort low` 这样的，放在 `--` 前面；docs/dev/launch.md「模型、思考强度、快速模式」）
+fn template_knobs(a: &Device, tool: &str, name: &str, dir: &str, knobs: &[&str], args: &[&str]) -> (String, String) {
+    template_add(a, tool, name, dir, args, None, knobs)
+}
+
+fn template_add(
+    a: &Device,
+    tool: &str,
+    name: &str,
+    dir: &str,
+    args: &[&str],
+    team: Option<&str>,
+    knobs: &[&str],
+) -> (String, String) {
     let mut argv = vec!["remote-template", "add", name, tool, dir];
     if let Some(t) = team {
         argv.extend(["--team", t]);
     }
+    argv.extend(knobs);
     argv.push("--");
     argv.extend(args);
     let out = a.ok(&argv);
@@ -497,12 +511,16 @@ fn an_agy_template_takes_the_line_as_an_option(t: &mut Ctx) {
     fsx::write_json(a.cca.join("agy.json"), &obj! { "carol(carol@example.com)" => "US-A" });
     let work = relay::work(&a);
     let dir = work.to_str().expect("UTF-8");
-    let (id, digest) = template_for(&a, "agy", "问问 agy", dir, &["--model", "gemini-x"]);
+    // 另外设了思考强度（模型写在参数里）：说明里写着，起的会话在模板的参数前面带上 --effort
+    let (id, digest) = template_knobs(&a, "agy", "问问 agy", dir, &["--effort", "low"], &["--model", "gemini-x"]);
     let (iid, idigest) = template_for(&a, "agy", "带话", dir, &["-i", "说中文"]);
     let _l = launcher(&a);
     let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 2));
     let rows: Vec<Value> = doc["t"].list().iter().map(|r| cols(r, &["n", "k", "l"])).collect();
     assert_eq!(rows, [list!["问问 agy", "agy", true], list!["带话", "agy", false]]);
+    let set: Vec<Option<&str>> = doc["t"].list().iter().map(|r| r.get("ef").map(|v| v.str())).collect();
+    assert_eq!(set, [Some("low"), None], "另外设的思考强度在说明里（ef）；没设的不放");
+    assert!(doc["t"].list().iter().all(|r| r.get("mo").is_none() && r.get("fa").is_none()), "没设的不放：{doc}");
     let carol = account_id(&doc, "carol");
     // 参数里已经有 -i 的带了开场白：不起
     let got = peer.launch(&lsid, &ask_as(&iid, &idigest, Some("再说一句"), &carol));
@@ -517,7 +535,7 @@ fn an_agy_template_takes_the_line_as_an_option(t: &mut Ctx) {
     let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
     r.send(&frame(HELLO, &[1, 0, 0, 200, 0, 30]));
     // 客户端（cca agy）收到的：工具、账号、--、模板的参数，开场白是一项 --prompt-interactive=…（以 - 开头的也不会被当成选项）
-    let want = "args=['agy', '@carol(carol@example.com)', '--', '--model', 'gemini-x', '--prompt-interactive=-看看 README']>";
+    let want = "args=['agy', '@carol(carol@example.com)', '--', '--effort', 'low', '--model', 'gemini-x', '--prompt-interactive=-看看 README']>";
     r.until(|out| has(out, want));
     r.send(&frame(INPUT, b"exit 0\n"));
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));

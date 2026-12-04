@@ -80,6 +80,23 @@ pub const OUTPUT: u8 = 0x12;
 pub const EXIT: u8 = 0x13;
 /// 会话现在的大小（列数、行数，各两个字节）：只给 HELLO 的标志带了 4（能缩放）的接入方
 pub const SIZE: u8 = 0x17;
+/// 接入方 → 宿主：给会话起别名（UTF-8，空的是去掉；不用先 HELLO）。只有能操作的配对的转接那头才转
+pub const RENAME: u8 = 0x0c;
+/// 接入方 → 宿主：贴图片的一帧（`总长(4) 偏移(4) 数据`，大端；HELLO 以后）。只有能操作的配对的转接那头才转
+pub const IMAGE: u8 = 0x0d;
+/// 宿主 → 接入方：图片贴上了没有（一个字节：0 贴上了、1 太大、2 不是认得的图片、3 会话里的程序不收图片、4 存不下）
+pub const PASTED: u8 = 0x1c;
+/// 宿主 → 接入方：改好了，内容是现在的别名
+pub const RENAMED: u8 = 0x1d;
+
+/// 一张图片拆成的 IMAGE 帧（每帧最多 chunk 个字节的数据）：照 server/README.md 自己拼的
+pub fn image_frames(data: &[u8], chunk: usize) -> Vec<Vec<u8>> {
+    let total = (data.len() as u32).to_be_bytes();
+    data.chunks(chunk.max(1))
+        .enumerate()
+        .map(|(i, part)| frame(IMAGE, &[&total[..], &((i * chunk) as u32).to_be_bytes()[..], part].concat()))
+        .collect()
+}
 /// 接入方 → 启动器：照模板起一个会话（JSON，3.7.6 起）
 pub const LAUNCH: u8 = 0x09;
 /// 接入方 → 启动器：要那台机器做一样事（远程管理，JSON）
@@ -988,7 +1005,7 @@ case "$*" in
 		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"x","grant":"x","title":"t","question":"q","detail":"d","severity":"warn","default":"yes"}'
 		exit 1 ;;
 	"cost line on")
-		ev '{"v":1,"ev":"result","code":"cost_line","tool":"claude","key":null,"message":"已打开：之后启动的会话显示本次金额、上下文和额度（开着的会话不变）"}'
+		ev '{"v":1,"ev":"result","code":"cost_line","tool":"claude","key":null,"message":"已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（你自己配了状态栏的不加；开着的会话不变）"}'
 		exit 0 ;;
 	"cost review gpt-6-astra")
 		ev '{"v":1,"ev":"result","code":"cost_review","tool":"claude","key":null,"message":"已改成按 gpt-6-astra 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算"}'

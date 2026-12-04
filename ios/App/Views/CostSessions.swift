@@ -2,7 +2,8 @@ import CcaRemoteKit
 import SwiftUI
 
 /// 会话用量（Mac App 的 CostSessionsPage；折合金额页上那一行点进来）：各台电脑放上来的会话（cost.sessions：近 14 天、每台电脑每种工具
-/// 最多 20 个）按工具分组（Claude、ChatGPT、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；每组先列
+/// 最多 20 个）按工具分组（Claude、ChatGPT、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；「按金额」
+/// 换成各台电脑按金额挑的 cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列
 /// `initial` 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，
 /// 免得当成「远程会话」。会话只记在那台电脑上，不经 Team 同步；数字都是电脑上的 cca 算好的，这里只排版
 struct CostSessionsView: View {
@@ -18,7 +19,8 @@ struct CostSessionsView: View {
         TimelineView(.periodic(from: .now, by: 60)) { ctx in
             let now = ctx.date.timeIntervalSince1970
             let hostList = model.hostStatuses()
-            let found = Pages.costSessions(hostList)
+            let offerUSD = Pages.costSessionsOfferUSD(hostList)
+            let found = Pages.costSessions(hostList, order: offerUSD ? model.costSessionOrder : .time)
             let machines = Set(found.groups.flatMap { $0.items.map(\.peer.pid) }).count > 1
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -26,12 +28,24 @@ struct CostSessionsView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if offerUSD {
+                        HStack {
+                            Spacer(minLength: 0)
+                            CostSessionOrderPicker()
+                        }
+                    }
                     TipCard(id: .costSessions, message: Texts.costSessionsTip)
                     if model.fetchedAt == nil, hostList.isEmpty {
                         HStack(spacing: 8) { ProgressView(); Text("正在查询…").foregroundStyle(.secondary) }
                     } else {
                         if !found.leftOut.isEmpty {
                             Label(Texts.costSessionsLeftOut(found.leftOut.map(\.name)), systemImage: "info.circle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !found.partial.isEmpty {
+                            Label(Texts.costSessionsPartial(found.partial.map(\.name)), systemImage: "info.circle")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -97,6 +111,21 @@ struct CostSessionsView: View {
                 .font(.callout)
             }
         }
+    }
+}
+
+/// 会话用量页的「按时间」「按金额」（Mac App 的 CostSessionOrderPicker；AppModel.costSessionOrder）：样子同折合金额页的「周」「日」
+private struct CostSessionOrderPicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Picker("会话的排序", selection: Binding(get: { model.costSessionOrder }, set: { model.costSessionOrder = $0 })) {
+            Text("按时间").tag(CostSessionOrder.time)
+            Text("按金额").tag(CostSessionOrder.usd)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 }
 

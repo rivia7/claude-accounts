@@ -34,7 +34,10 @@
       "access": "control",
       "team": "0123456789abcdef0123456789abcdef",
       "usd": 1.25,
-      "topic": "修复登录超时"
+      "topic": "修复登录超时",
+      "alias": null,
+      "can_rename": true,
+      "can_image": true
     },
     {
       "id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
@@ -52,7 +55,10 @@
       "state": "ok",
       "access": "control",
       "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b",
-      "topic": "看部署脚本为什么失败"
+      "topic": "看部署脚本为什么失败",
+      "alias": null,
+      "can_rename": true,
+      "can_image": true
     },
     {
       "id": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
@@ -85,7 +91,10 @@
       "local_terminal": null,
       "state": "offline",
       "access": "control",
-      "team": "0123456789abcdef0123456789abcdef"
+      "team": "0123456789abcdef0123456789abcdef",
+      "alias": "读书笔记",
+      "can_rename": true,
+      "can_image": true
     }
   ],
   "peers": [
@@ -165,7 +174,10 @@
           "host_account": "启动时选账号",
           "dir": "~/srv/api",
           "args": "--model opus",
-          "line": true
+          "line": true,
+          "model": null,
+          "effort": null,
+          "fast": null
         },
         {
           "id": "4d4d4d4d",
@@ -176,7 +188,10 @@
           "host_account": "dave",
           "dir": "~/srv/jobs",
           "args": "'看看昨晚失败的任务'",
-          "line": false
+          "line": false,
+          "model": "gpt-6.2-sol",
+          "effort": "xhigh",
+          "fast": true
         }
       ],
       "accounts": [

@@ -6,7 +6,7 @@
 //! 邮箱助手、记下的 API key）、端口池、内置代理、设备统计。
 
 use super::corenet::{local_info, local_names, local_want, slot_orders, udp_view};
-use super::cost::{sessions_view, CostView, SESS_STATE};
+use super::cost::{sessions_views, CostView, SessOrder, SESS_STATE};
 use super::hub::{hub_entries, hub_of, hubs, mapped, Hub, HubKind};
 use super::keyshare::keyshare_error;
 use super::launchers::{launcher_badges, launcher_names};
@@ -17,7 +17,7 @@ use super::usage::{parse_ts, usage_cached, usage_entry, usage_row, usage_weeks_g
 use super::{arg, arity, Cmd};
 use crate::cmd::secrets::{kc_hints, kc_list, kc_slot, py_in};
 use crate::core::base::{sh, CCA_HOME, CFG, FIRST_PORT, HINT_RE, NOTICES, RO, RO_BAD};
-use crate::core::ctx::{cfg_save, ctx, pool_size, reconcile_all};
+use crate::core::ctx::{cfg_save, ctx, pool_size, reconcile_all, team_dropped_open};
 use crate::core::model::{
     acct_id, adir, api_host, cfg_fill, cfg_load, is_api, key_hint, label_of, name_of, node_of, parse_key, pool, secret_ok,
 };
@@ -619,6 +619,15 @@ fn gui_account(
     if let Some(tid) = src.str(&lower).filter(|_| !api) {
         d.set("team", &*tid);
     }
+    // Team 不再给了、这台设备本来就有的账号，还没定收起来还是留着（3.9.6 起，ctx.rs 的 team_drop）：{team: 编号, name: Team 的名字}
+    // （名字读不出来——退出了那个 Team——时不写 name）；App 问收起来还是留着（cca team dropped park|keep）。定了的、别的账号没有这一项
+    if let Some(dr) = team_dropped_open(&tool.state(c, false)).dict(&acct_id(k, tool)).filter(|_| !api) {
+        let e = dict! { "team" => dr.at("team") };
+        if dr.str("name").is_some_and(|n| !n.is_empty()) {
+            e.set("name", dr.at("name"));
+        }
+        d.set("team_dropped", e);
+    }
     Ok(d)
 }
 
@@ -635,6 +644,16 @@ pub fn cmd_gui_state(args: &[String]) -> R<()> {
 /// _gui state 的那一份（不打印）。stdin：读 stdin 上的路由器端代码（算同步摘要）；远程会话给手机的账号状态（remote/status.rs）
 /// 不要同步摘要，不读
 pub fn gui_snapshot(stdin: bool) -> R<Dict> {
+    snapshot(stdin, false)
+}
+
+/// 给手机的账号状态的那一份（remote/status.rs）：不读 stdin，cost_total.removed 另带按账号分开的几份（each：手机照账号摘要去重，
+/// _gui state 不带）
+pub fn gui_snapshot_for_phone() -> R<Dict> {
+    snapshot(false, true)
+}
+
+fn snapshot(stdin: bool, removed_each: bool) -> R<Dict> {
     let now = time();
     let mut errors: Vec<V> = Vec::new();
     let raw = match load_quiet(&CFG) {
@@ -755,6 +774,7 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
     let key_errors: Vec<(HubKind, Option<String>)> = kinds.iter().map(|k| (*k, keyshare_error(*k))).collect();
     // 折合金额：读一次统计好的（cost/ 里的），各账号按时段切
     let mut cv = CostView::new(&c, now, &kinds);
+    cv.removed_each = removed_each;
     let entries = out.list("tools").expect("刚建的");
     let mut enabled_ids: Vec<&'static str> = Vec::new();
     let mut counts: Vec<HubKind> = Vec::new();
@@ -832,11 +852,17 @@ pub fn gui_snapshot(stdin: bool) -> R<Dict> {
     out.set("errors", errors);
     out.set("notices", NOTICES.with(|n| n.borrow().iter().cloned().map(V::Dict).collect::<Vec<V>>()));
     let total = cv.total(&enabled_ids);
-    // 这台设备上的会话各花了多少（PROTOCOL 2.2 的 cost_sessions，App 的「会话用量」，cost/sessions.rs；只在本机，不经 Team 同步；
-    // 每种工具最多 SESS_STATE 个）：折合金额用不了时和 cost_total 一样是 null
-    let sessions = if matches!(total, V::None) { V::None } else { V::from(sessions_view(&enabled_ids, SESS_STATE, now)) };
+    // 这台设备上的会话各花了多少（PROTOCOL 2.2 的 cost_sessions：最后使用的在前，cost_sessions_by_usd：金额多的在前；App 的「会话用量」
+    // 按时间、按金额，cost/sessions.rs；只在本机，不经 Team 同步；每种工具各最多 SESS_STATE 个）：折合金额用不了时和 cost_total 一样是 null
+    let (sessions, by_usd) = if matches!(total, V::None) {
+        (V::None, V::None)
+    } else {
+        let mut two = sessions_views(&enabled_ids, SESS_STATE, now, &[SessOrder::Recent, SessOrder::Usd]).into_iter().map(V::from);
+        (two.next().unwrap_or(V::None), two.next().unwrap_or(V::None))
+    };
     out.set("cost_total", total);
     out.set("cost_sessions", sessions);
+    out.set("cost_sessions_by_usd", by_usd);
     Ok(out)
 }
 

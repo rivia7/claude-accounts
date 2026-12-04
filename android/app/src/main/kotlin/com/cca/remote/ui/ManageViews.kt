@@ -129,8 +129,8 @@ fun ManageAction(
 /**
  * 一台电脑的标题右边的「⋯」（iPhone 的 MachineMenu；那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到
  * 的账号）、统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
- * 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉 Claude Code 状态栏里的本次金额（Mac App 设置里的那一项）、Codex 自动审查的
- * 等效模型（同上，点开换成能选的那几个）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+ * 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
+ * Codex 自动审查的等效模型（同上，点开换成能选的那几个）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
  */
 @Composable
 fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: String? = null) {
@@ -199,7 +199,12 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                     MenuRow(if (on) "关闭远程会话" else "打开远程会话", if (on) Glyph.Pause else Glyph.Play, enabled = ok) { act(ManageOp.Remote(!on)) }
                 }
                 st?.costLine?.let { on ->
-                    MenuRow(if (on) "关掉状态栏里的本次金额" else "打开状态栏里的本次金额", if (on) Glyph.EyeSlash else Glyph.Eye, sub = "之后启动的会话", enabled = ok) {
+                    MenuRow(
+                        if (on) "关掉状态栏里的本次金额、上下文和额度" else "在状态栏里显示本次金额、上下文和额度",
+                        if (on) Glyph.EyeSlash else Glyph.Eye,
+                        sub = "之后启动的会话；自己设置过状态栏的工具不加",
+                        enabled = ok,
+                    ) {
                         act(ManageOp.CostLine(!on))
                     }
                 }

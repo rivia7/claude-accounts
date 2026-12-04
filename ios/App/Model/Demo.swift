@@ -13,6 +13,8 @@ final class DemoBackend: Backend {
     private var ended: Set<String> = []
     /// 远程管理改过的（改别名、恢复默认别名、排序、重置额度、远程会话的开关）：列出来的账号状态照它改
     private var tweaks = DemoTweaks()
+    /// 在列表里给会话起的别名（会话编号 → 别名，空的是去掉了）：列出来的会话照它
+    private var aliases: [String: String] = [:]
 
     init() {
         let server = ServerRef(url: "https://demo.example.com", pins: [])!
@@ -39,7 +41,7 @@ final class DemoBackend: Backend {
                     // 照模板远程启动的（这台手机结束得了）
                     RemoteSession(sid: String(repeating: "1", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "claude", name: "工作", cwd: "~/srv/api", since: t - 2 * 3600 - 640, viewOnly: false,
-                                                    aid: DemoAccounts.aid(1), canEnd: true, topic: "看部署脚本为什么失败"),
+                                                    aid: DemoAccounts.aid(1), canEnd: true, topic: "看部署脚本为什么失败", alias: "部署排查"),
                                   online: true, viewers: 0),
                     RemoteSession(sid: String(repeating: "2", count: 32),
                                   info: SessionInfo(machine: p.name, tool: "codex", name: "个人", cwd: "~/notes", since: t - 25 * 60, viewOnly: true,
@@ -62,7 +64,7 @@ final class DemoBackend: Backend {
                 sessions = []
             }
             let listed = sessions + launched.filter { $0.pid == p.pid }.map(\.session)
-            return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }, failure: nil,
+            return PeerListing(peer: p, gone: false, sessions: listed.filter { !ended.contains($0.sid) }.map(dressed), failure: nil,
                                status: DemoAccounts.status(p.pid, machine: p.name, now: Date().timeIntervalSince1970, tweaks: tweaks), statusServed: true,
                                launcher: DemoLaunch.launcher(p))
         }
@@ -117,6 +119,12 @@ final class DemoBackend: Backend {
             tweaks.resets[a] = Date().timeIntervalSince1970
         case .teamAliasAll(let team, let scope):
             return aliasResetAll(peer: peer, team: team, scope: scope)
+        case .teamDropped(let a, let park):
+            // 还没定的才能定（和真的 cca team dropped 一样：别的回 no_account）；收起来的从列表里拿掉
+            let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
+            guard st?.accounts.first(where: { $0.id == a })?.dropped != nil else { return .refused(code: "no_account", text: "") }
+            tweaks.dropped[a] = park
+            return .done(text: park ? "收起了 1 个账号（登录还留着，再给回来时不用重新登录）" : "留下了 1 个账号")
         case .exitTz(let a, let on):
             // 能切换的才有 tz（第三方 API 账号没有）：和真的启动器一样回 unsupported
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
@@ -167,6 +175,23 @@ final class DemoBackend: Backend {
         return true
     }
 
+    /// 列出来的会话换上在列表里改过的别名；能操作的都改得了名、贴得了图片（演示的终端里贴了只显示一行字）
+    private func dressed(_ s: RemoteSession) -> RemoteSession {
+        let i = s.info
+        let info = SessionInfo(machine: i.machine, tool: i.tool, name: i.name, cwd: i.cwd, since: i.since, viewOnly: i.viewOnly, aid: i.aid,
+                               canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true)
+        return RemoteSession(sid: s.sid, info: info, online: s.online, viewers: s.viewers, busy: s.busy)
+    }
+
+    /// 起别名：和宿主一样清理（空白并成一个、去掉控制字符、最多 40 个字），一下就改好
+    func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult {
+        try? await Task.sleep(for: .milliseconds(500))
+        guard session.attachable else { return .failed(RemoteFailure("nohost")) }
+        let clean = CcaRemoteKit.clean(alias.split(whereSeparator: \.isWhitespace).joined(separator: " "), SessionInfo.aliasMax)
+        aliases[session.sid] = clean
+        return .done(alias: clean)
+    }
+
     func link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Bool, fresh: Bool) -> TerminalLink {
         let mine = launched.first { $0.session.sid == session.sid }
         let l = DemoLink(session: session, readOnly: readOnly || session.info.viewOnly, launched: mine != nil, line: mine?.line)
@@ -193,9 +218,10 @@ enum DemoLaunch {
         case "a1":
             let t = [
                 LaunchTemplate(id: "0a1b2c3d", digest: "0123456789abcdef", name: "修 api 的 bug", tool: "claude", account: "启动时选账号",
-                               aid: "", dir: "~/srv/api", args: "--model opus", line: true),
+                               aid: "", dir: "~/srv/api", args: "--append-system-prompt '说中文'", line: true,
+                               model: "opus", effort: "high"),
                 LaunchTemplate(id: "1b2c3d4e", digest: "123456789abcdef0", name: "整理笔记", tool: "codex", account: "个人",
-                               aid: DemoAccounts.aid(2), dir: "~/notes", args: "", line: true),
+                               aid: DemoAccounts.aid(2), dir: "~/notes", args: "", line: true, fast: true),
                 LaunchTemplate(id: "2c3d4e5f", digest: "23456789abcdef01", name: "看看网站", tool: "claude", account: "启动时选账号",
                                aid: "", dir: "~/Projects/site", args: "--permission-mode plan", line: false),
             ]
@@ -225,7 +251,8 @@ enum DemoLaunch {
 /// 建议先用的、登录失效的、Antigravity 的几组额度、Codex 还能重置额度、第三方 API 的，各有一个；四个档位的套餐都有（按套餐筛：Claude 有
 /// Pro、Max、Ultra），ChatGPT 的两台电脑上都有。两台电脑在同一个 Team 里（工作室的 Mac mini 是建 Team 的管理员，MacBook Air 的配置
 /// 还没同步）；折合金额：每个账号带着用过它的设备（编号是 studio、lab、air、office），用过两台设备的两个账号各台分开（有一台很久没同步上来），
-/// 个人（ChatGPT）有一个没有公开价格的模型，工作室的 Mac mini 有一些认不出是哪个账号的用量（「无法识别账号」）
+/// 个人（ChatGPT）有一个没有公开价格的模型，工作室的 Mac mini 有一些认不出是哪个账号的用量（「无法识别账号」）和一个不在它账号列表里的
+/// Claude 账号（「不在列表里的账号」）
 enum DemoAccounts {
     /// 第 n 个账号的编号、会话说明里的账号摘要
     static func id(_ n: Int) -> String { String(repeating: String(format: "%x", n), count: 16) }
@@ -249,7 +276,8 @@ enum DemoAccounts {
             // 这台电脑在设备列表里的编号、它自己认不出是哪个账号的用量（「无法识别账号」那一组；unattributed 是它近 30 天的）
             let o = orphan(now, name: "studio-mac")
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 240).rounded(), "unattributed": (o["sum"] as? [Int])?.last ?? 0,
-                           "me": studio, "orphan": o, "sessions": sessions(pid, now: now)]
+                           "me": studio, "orphan": o, "removed": removed(now), "sessions": sessions(pid, now: now),
+                           "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "admin", "state": "ok", "seq": 12, "accounts": 3, "device": "studio-mac", "host": host,
                            "joined": (now - 40 * 86400).rounded()]
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
@@ -260,7 +288,8 @@ enum DemoAccounts {
             doc["cost_line"] = tweaks.costLine[pid] ?? true
             doc["cost_review"] = tweaks.reviewDoc(pid)
         default:
-            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now)]
+            doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
+                           "sessions_by_usd": sessionsByUSD(pid, now: now)]
             doc["team"] = ["name": "示例 Team", "role": "member", "state": "pending", "seq": 11, "accounts": 3, "device": "macbook-air",
                            "host": host, "joined": (now - 9 * 86400).rounded()]
             // 旧一点的 cca（有新版本：总览上一条提示）；「远程会话」的开关关着（之前起的会话照样接得上）；共享设置里有一项会盖掉账号的
@@ -341,11 +370,14 @@ enum DemoAccounts {
                 "weeks": weeks([45, 62, 80, 57, 91], current: 71, end: weekly.rounded())]
     }
 
-    /// 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的），还没检测过出口
+    /// 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的：书房组以前给过它，现在不给了，还没定收起来还是留着），
+    /// 还没检测过出口
     private static func spare(_ now: Double) -> [String: Any] {
         let weekly = now + 20 * 3600
         return ["id": id(3), "aid": aid(3), "tool": "claude", "name": "备用", "kind": "oauth", "login": "logged_in", "plan": "Pro",
                 "tier": "standard", "busy": false, "color": "#0A84FF", "badge": "备", "net": [String: Any](),
+                // 书房组不再给了（能远程管理的电脑上才有：账号页问收起来还是留着）
+                "dropped": ["id": team(2), "name": "书房组"],
                 // 时区跟出口关着
                 "tz": false,
                 "cost": cost(7.5, weeks: 3, weekEnd: weekly, now: now, seed: 2.0, hit: [0.968, 0.9702],
@@ -492,8 +524,8 @@ enum DemoAccounts {
     }
 
     /// 那台电脑上的会话（宿主的 sessions_doc：[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, token, 记号, 补上的美分, 没算钱的请求数,
-    /// 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上四个（有一个按同系列估算的新模型、一个认不出是
-    /// 哪个账号的），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
+    /// 模型]，最后使用的在前；会话用量页按工具分组、两台电脑的放在一起）：工作室的 Mac mini 上五个（有一个按同系列估算的新模型、一个认不出是
+    /// 哪个账号的，最早的那个金额最多：按金额排在最前面），MacBook Air 上三个（Antigravity 的一个，一个补上了一部分、一个都没有公开价格）
     private static func sessions(_ pid: String, now: Double) -> [[Any]] {
         func row(_ tool: String, _ account: Int?, _ dir: String?, _ first: Double, _ last: Double, _ cents: Int, _ requests: Int,
                  _ tokens: [Int], mark: Int = 0, gap: Int = 0, unpriced: Int = 0, models: [[Any]]) -> [Any] {
@@ -511,6 +543,8 @@ enum DemoAccounts {
                 row("claude", 3, "~/Projects/docs", 50 * 60, 1200, 320, 54, [120_000, 45000, 2_400_000, 160_000], mark: 1,
                     models: [model("claude-sonnet-5-6", 300, 50, pricedAs: "claude-sonnet-5-5"), model("claude-haiku-4-5", 20, 4)]),
                 row("claude", nil, nil, 9 * 86400, 9 * 86400 - 300, 2, 3, [3000, 300, 0, 0], models: [model("claude-haiku-4-5", 2, 3)]),
+                row("claude", 1, "~/srv/migrate", 10 * 86400 + 5400, 10 * 86400, 4820, 412, [120_400, 301_822, 30_210_988, 1_288_410],
+                    models: [model("claude-opus-5-5", 4710, 380), model("claude-haiku-4-5", 110, 32)]),
             ]
         }
         return [
@@ -523,14 +557,34 @@ enum DemoAccounts {
         ]
     }
 
-    /// 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、token）
+    /// 同上，按金额挑的（宿主的 sessions_by_usd：近 14 天的会话里每种工具金额最多的 20 个）：演示的都不到 20 个，是同样那几个，金额多的在前
+    /// （一样多的最后使用的在前）
+    private static func sessionsByUSD(_ pid: String, now: Double) -> [[Any]] {
+        sessions(pid, now: now).sorted { a, b in
+            let (x, y) = (a[5] as? Int ?? 0, b[5] as? Int ?? 0)
+            return x != y ? x > y : (a[4] as? Double ?? 0) > (b[4] as? Double ?? 0)
+        }
+    }
+
+    /// 那台电脑自己认不出是哪个账号的用量（cca 的 cost_meta 给的 orphan：按日历的周切，没有请求数、每一项的 token；3.9.8 起带着读缓存的、
+    /// 输入的 token 和按模型的）
     private static func orphan(_ now: Double, name: String) -> [String: Any] {
-        var o = cost(1.4, weeks: 7, weekEnd: calendarWeekEnd(now), now: now, seed: 5.3, hit: [0.71, 0.69])
+        var o = cost(1.4, weeks: 7, weekEnd: calendarWeekEnd(now), now: now, seed: 5.3, hit: [0.71, 0.69],
+                     models: [("claude-sonnet-5-5", 0.8, nil), (nil, 0.2, nil)])
         o["req"] = nil
-        o["hit_tokens"] = nil
         o["tk"] = nil
         o["name"] = name
         return o
+    }
+
+    /// 那台电脑上不在账号表里的账号的用量（cca 的 removed_doc：一个账号一项、带账号摘要；按日历的周切，没有按设备的）：工作室的
+    /// Mac mini 上一个删掉了的 Claude 账号（别的电脑上没有列着它，算进合计），以前经 Team 同步过：还有 office-imac 上的那一份（others）
+    private static func removed(_ now: Double) -> [[String: Any]] {
+        [["tool": "claude", "n": 1, "aid": aid(9),
+          "cost": cost(0.9, weeks: 9, weekEnd: calendarWeekEnd(now), now: now, seed: 2.2, hit: [0.93, 0.91], models: [("claude-opus-5-5", 1, nil)]),
+          "others": [["k": office, "name": "office-imac", "stale": true,
+                      "cost": cost(0.4, weeks: 6, weekEnd: calendarWeekEnd(now), now: now, seed: 4.1, hit: [0.9, 0.88],
+                                   models: [("claude-opus-5-5", 1, nil)])]]]]
     }
 
     /// 按日历切的周（周一 0 点开始）这一周的结束：Antigravity 没有本周的额度，折合金额按日历的周算
@@ -596,6 +650,8 @@ struct DemoTweaks {
     var costReview: [String: String] = [:]
     /// 时区跟出口（账号的编号 → 开没开）
     var exitTz: [String: Bool] = [:]
+    /// Team 不再给的账号定了的（账号的编号 → 收起来了没有：收起来的从列表里拿掉，留着的不再问）
+    var dropped: [String: Bool] = [:]
 
     /// 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的
     func reviewDoc(_ pid: String) -> [String: Any] {
@@ -613,6 +669,7 @@ struct DemoTweaks {
             let id = a["id"] as? String ?? ""
             if let n = names[id] { a["name"] = n }
             if a["tz"] != nil, let on = exitTz[id] { a["tz"] = on }
+            if dropped[id] != nil { a["dropped"] = nil }
             // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
             if let ts = a["team_aliases"] as? [[String: Any]] {
                 let name = a["name"] as? String
@@ -638,6 +695,7 @@ struct DemoTweaks {
             }
             return a
         }
+        out.removeAll { dropped[$0["id"] as? String ?? ""] == true }
         // 排过的工具：照排好的先后，没排到的接在后面（和 cca reorder 一样）
         for (key, ids) in order where key.hasPrefix(pid + "|") {
             let tool = String(key.dropFirst(pid.count + 1))
@@ -659,6 +717,9 @@ final class DemoLink: TerminalLink {
     var onState: (Attachment.State) -> Void = { _ in }
     var onExit: (Int32) -> Void = { _ in }
     var onNote: (Note) -> Void = { _ in }
+    var onPasted: (ImagePaste) -> Void = { _ in }
+    /// 贴了几张图片（演示的那一行照它编号，像 Claude Code 写的「[Image #1]」）
+    private var images = 0
     private let session: RemoteSession
     private let readOnly: Bool
     private let launched: Bool
@@ -764,6 +825,23 @@ final class DemoLink: TerminalLink {
             }
         }
         return true
+    }
+
+    /// 贴图片：和真的一样先看是不是认得的图片、大不大，一会儿以后「贴上了」，在打的这一行里接上一个记号（演示不送到任何地方）
+    func pasteImage(_ data: Bytes) -> ImagePaste? {
+        guard opened, !closed else { return .offline }
+        guard !readOnly else { return .tool }
+        if let bad = ImagePaste.check(data) { return bad }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !closed else { return }
+            images += 1
+            let mark = "[Image #\(images)] "
+            line += mark
+            say(mark)
+            onPasted(.pasted)
+        }
+        return nil
     }
 
     /// 键盘上面那一排、「快捷键」菜单发来的转义序列（Esc、⇧Tab、方向键、Alt 加字……）演示里不理，不把后半截当成字显示出来

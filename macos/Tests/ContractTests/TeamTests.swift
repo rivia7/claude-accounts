@@ -497,6 +497,75 @@ func teamFixtureTests() {
 }
 
 
+/// Team 不再给、这台 Mac 本来就有的账号（PROTOCOL 2.2 账号的 `team_dropped`、4.14 `cca team dropped`，cca 3.9.6 起）：页顶的提示条问
+/// 收起来还是留着，照着运行 `cca team dropped park|keep 工具:邮箱…`；旧版 cca（没有这一项）没有提示条
+@MainActor func droppedTests() async {
+    section("Team：不再给的账号收起来还是留着")
+    func account(_ j: String) -> Account? { try? JSONDecoder().decode(Account.self, from: Data(j.utf8)) }
+    let a = account(#"{"key":"a@example.com","email":"a@example.com","kind":"oauth","login":"logged_in","team_dropped":{"team":"\#(teamA)","name":"书房组"}}"#)
+    let b = account(#"{"key":"乙(b@example.com)","email":"b@example.com","name":"乙","kind":"oauth","login":"logged_in","team_dropped":{"team":"\#(teamB)"}}"#)
+    let none = account(#"{"key":"c@example.com","kind":"oauth","login":"logged_in","team_dropped":{"team":""}}"#)
+    let old = account(#"{"key":"d@example.com","kind":"oauth","login":"logged_in"}"#)
+    check("state：team_dropped 带 Team 的编号和名字（名字读不出来时没有）；没有编号的、旧版 cca 没有这一项的是 nil",
+          a?.teamDropped?.team == teamA && a?.teamDropped?.name == "书房组" && b?.teamDropped?.team == teamB && b?.teamDropped?.name == nil
+          && none != nil && none?.teamDropped == nil && old?.teamDropped == nil)
+    let park = CcaCommand.teamDropped(park: true, accounts: ["claude:a@example.com", "codex:b@example.com"])
+    let keep = CcaCommand.teamDropped(park: false, accounts: ["agy:c@example.com"])
+    check("命令：cca team dropped park|keep 工具:邮箱…（跑完、和同步路由器排队）；结果码、对账的提示认得",
+          park.arguments == ["team", "dropped", "park", "claude:a@example.com", "codex:b@example.com"] && keep.arguments == ["team", "dropped", "keep", "agy:c@example.com"]
+          && park.runsToCompletion && park.gate == "router-sync" && park.tool == nil && park.key == nil
+          && ResultCode.allKnown.contains(.teamDropped) && NoticeCode.allKnown.contains(.teamDropped) && NoticeCode.allKnown.contains(.teamSorted))
+    if var a, var b {
+        a.tool = .claude
+        b.tool = .codex
+        check("提示条的字：一个账号写 Team 的名字、哪个工具的哪个账号；几个、不是一个 Team 的写个数，说明里逐个列出来",
+              Texts.droppedTitle([a]) == "「书房组」不再提供 Claude 账号 a@example.com" && Texts.droppedTitle([b]) == "Team 不再提供 ChatGPT 账号 乙"
+              && Texts.droppedTitle([a, b]) == "Team 不再提供 2 个账号" && Texts.droppedMessage([a, b]).hasPrefix("Claude 账号 a@example.com、ChatGPT 账号 乙：它们原本就在这台 Mac 上")
+              && Texts.droppedMessage([a]).hasPrefix("它原本就在这台 Mac 上") && Texts.droppedItem(b) == "ChatGPT 账号 乙",
+              Texts.droppedTitle([b]) + " / " + Texts.droppedMessage([a, b]))
+    }
+    func notice(_ j: String) -> StateNotice { try! JSONDecoder().decode(StateNotice.self, from: Data(j.utf8)) }
+    let dn = notice(#"{"code":"team_dropped","tool":"claude","key":"carol@example.com"}"#)
+    let sn = notice(#"{"code":"team_sorted","tool":"codex"}"#)
+    check("对账的提示：先留着、等你定；按 Team 的列表重新排序", dn.code == .teamDropped && sn.code == .teamSorted
+          && Texts.notice(dn) == "Team 不再给这台设备账号 carol@example.com：它原本就在这台 Mac 上，会先留着，等你决定收起来还是留着"
+          && Texts.notice(sn) == "Team 给的 ChatGPT 账号会按 Team 的列表重新排序", Texts.notice(sn))
+
+    guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }),
+          let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }) else {
+        check("夹具都在", false)
+        return
+    }
+    let carolRef = AccountRef(tool: .claude, key: "carol@example.com")
+    let marked = state.replacingOccurrences(of: #""id": "carol-example-com-4d5e6f","#,
+                                            with: #""id": "carol-example-com-4d5e6f", "team_dropped": {"team": "\#(teamA)", "name": "书房组"},"#)
+    let current = TextBox(marked)
+    let said = "收起了 1 个账号（登录还留着，再给回来时不用重新登录）"
+    let t = ScriptedTransport { r, _ in
+        let args = r.arguments
+        if args == ["_gui", "hello"] { return response(0, stdout: hello) }
+        if args == ["_gui", "state"] { return response(0, stdout: current.value) }
+        if args == ["team", "dropped", "park", "claude:carol@example.com"] {
+            current.set(state)   // 收起来了：没有 team_dropped 了（夹具里账号还在，只看提示条）
+            return response(0, [.result(ResultEvent(code: .teamDropped, route: nil, node: nil, port: nil, message: said, tool: nil, key: nil))])
+        }
+        return response(0, stdout: SampleDocs.clientUpdates)
+    }
+    let m = makeModel(t)
+    await m.start()
+    check("有账号带着 team_dropped：提示条列它（别的账号不列）", m.droppedAccounts.map(\.ref) == [carolRef], "\(m.droppedAccounts.map(\.key))")
+    m.resolveDropped([], park: true)
+    try? await Task.sleep(nanoseconds: 60_000_000)
+    check("没有要定的账号：不运行", !t.requests.contains { $0.arguments.first == "team" })
+    m.resolveDropped(m.droppedAccounts, park: true)
+    check("「收起来」：运行 cca team dropped park claude:邮箱，提示 cca 的原话，提示条没了",
+          await waitUntil { m.droppedAccounts.isEmpty && m.toast?.text == said }
+          && t.requests.contains { $0.arguments == ["team", "dropped", "park", "claude:carol@example.com"] }, m.toast?.text ?? "")
+    m.shutdown()
+    let s2 = loadFixture(StateDoc.self, "state.json")
+    check("夹具（像旧版 cca 那样没有 team_dropped）：没有提示条", s2?.allAccounts.allSatisfy { $0.teamDropped == nil } == true)
+}
+
 /// 恢复默认别名（PROTOCOL 2.2 的 `team_aliases`、4.4、4.14，cca 3.8.6 起）：只有一个 Team 给了别名时带着它的编号直接改（选中着的跟到新的键），
 /// 几个时走提问会话（cca 问用哪个），全部一起改是提问会话；旧版 cca（没有这一项）不给按钮、不运行
 @MainActor func aliasResetTests() async {

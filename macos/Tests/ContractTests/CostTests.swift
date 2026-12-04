@@ -803,6 +803,75 @@ private final class CostReply: @unchecked Sendable {
     }
 }
 
+/// 3.9.8 起的 cost_total：不在账号表里的账号（`removed`，这台设备的，一个工具一项）、认不出是哪个账号的算进了合计（`unattributed.counted`）。
+/// 手写的 state.json 是以前的样子（都没有）：拿它改一份，bob 的 cost 只留这台设备当不在列表里的那一份
+func costRemovedTests() {
+    section("折合金额 · 不在列表里的账号、算进合计的无法识别账号")
+    guard let old = loadFixture(StateDoc.self, "state.json")?.costTotal else { return }
+    let text = costState { root in
+        let tools = root["tools"] as? [[String: Any]] ?? []
+        guard var t = root["cost_total"] as? [String: Any], var u = t["unattributed"] as? [String: Any],
+              var c = tools.flatMap({ ($0["accounts"] as? [[String: Any]]) ?? [] }).first(where: { $0["key"] as? String == bobRef.key })?["cost"]
+                  as? [String: Any] else { return }
+        c["devices"] = (c["devices"] as? [[String: Any]] ?? []).filter { $0["me"] as? Bool == true }
+        u["counted"] = true
+        t["unattributed"] = u
+        // 认识的工具、带 cost 的才要：kimi、没有 cost 的、不是对象的不要
+        t["removed"] = [
+            ["tool": "claude", "emails": ["old@example.com"], "accounts": 2, "cost": c] as [String: Any],
+            ["tool": "codex", "emails": [String](), "accounts": 0, "cost": c],
+            ["tool": "kimi", "emails": [String](), "accounts": 1, "cost": c],
+            ["tool": "agy", "emails": ["x@example.com"]],
+            "bad",
+        ] as [Any]
+        root["cost_total"] = t
+    }
+    guard let t = (try? JSONDecoder().decode(StateDoc.self, from: Data(text.utf8)))?.costTotal, let u = t.unattributed else {
+        check("改过的 state.json 解码", false)
+        return
+    }
+    check("以前的样子（手写的 state.json）：没有 removed，认不出账号的没算进合计", old.removed.isEmpty && old.unattributed?.counted == false)
+    check("removed：认识的工具、带 cost 的才要；账号数不比邮箱少、至少 1；cost 只有这台设备", t.removed.map(\.tool) == [.claude, .codex]
+          && t.removed.map(\.accounts) == [2, 1] && t.removed.map(\.emails) == [["old@example.com"], []]
+          && t.removed.allSatisfy { $0.cost.devices.count == 1 && $0.cost.me != nil } && u.counted, "\(t.removed.map(\.tool.rawValue))")
+    let claude = CostChart.removed(t, tool: .claude, scope: .all)
+    check("「不在列表里的账号」那一行：看所有设备、本机时列，看另一台设备时不列；没有这个工具的、以前的 cca 不列",
+          claude?.tool == .claude && CostChart.removed(t, tool: .claude, scope: .me) == claude
+          && CostChart.removed(t, tool: .claude, scope: .device(aliceMini)) == nil && CostChart.removed(t, tool: .agy, scope: .all) == nil
+          && CostChart.removed(t, tool: nil, scope: .all) == nil && CostChart.removed(old, tool: .claude, scope: .all) == nil)
+    // 3.9.11 起以前经 Team 同步过的账号带着别的设备的那一份（devices 里有别的设备）：看那台设备时也列，看没用过它们的设备时不列
+    if let bob = loadFixture(StateDoc.self, "state.json")?.tools.flatMap(\.accounts).first(where: { $0.key == bobRef.key })?.cost,
+       let other = bob.devices.first(where: { !$0.isMe }) {
+        var wide = t
+        wide.removed = [CostRemoved(tool: .claude, emails: ["old@example.com"], accounts: 1, cost: bob)]
+        let unused = t.devices.first { d in !d.isMe && !bob.devices.contains { $0.id == d.id } }
+        check("「不在列表里的账号」带着别的设备的：看那台设备时也列（金额是那台的），看没用过它们的设备时不列",
+              CostChart.removed(wide, tool: .claude, scope: .device(other.id)) != nil
+              && CostChart.summary(bob, scope: .device(other.id)) == other.summary
+              && (unused.map { CostChart.removed(wide, tool: .claude, scope: .device($0.id)) == nil } ?? true),
+              other.name)
+    } else {
+        check("夹具里 bob 有别的设备", false)
+    }
+    check("合计里「无法识别账号」那一行：算进了合计时是看的那一方的；以前的 cca 没算进、看的设备没有这种用量时不列",
+          CostChart.orphanCounted(t, scope: .all) != nil && CostChart.orphanCounted(t, scope: .all) == u.cost.map { CostChart.summary($0, scope: .all) }
+          && CostChart.orphanCounted(t, scope: .me) == u.cost.map { CostChart.summary($0, scope: .me) }
+          && CostChart.orphanCounted(old, scope: .all) == nil && CostChart.orphanCounted(t, scope: .device(officeImac)) == nil)
+    check("算进了合计时，合计下面说也计入合计、单独列在最下面（本机时说这台设备的）",
+          Texts.costUnattributed(u, scope: .all, total: t, currency: "USD") == "无法识别账号的用量也计入合计，单独列在最下面。"
+          && Texts.costUnattributed(u, currency: "USD") == "这台设备无法识别账号的用量也计入合计，单独列在最下面。",
+          "\(String(describing: Texts.costUnattributed(u, scope: .all, total: t, currency: "USD")))")
+    guard let claude, let codex = t.removed.last else { return }
+    let one = CostRemoved(tool: .claude, emails: ["a@example.com"], accounts: 1, cost: claude.cost)
+    check("「不在列表里的账号」名字下面：一个邮箱写它，几个写「等 N 个」，都记不出邮箱时写几个账号",
+          Texts.costRemovedEmails(claude) == "old@example.com 等 2 个" && Texts.costRemovedEmails(one) == "a@example.com"
+          && Texts.costRemovedEmails(codex) == "1 个账号")
+    check("「不在列表里的账号」是什么（悬停、读屏）：哪几种账号、这台设备上的、也计入合计，后面列出认得出的邮箱",
+          Texts.costRemovedNote(claude) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：old@example.com 等 2 个。"
+          && Texts.costRemovedNote(one) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：a@example.com。"
+          && Texts.costRemovedNote(codex) == "删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）。")
+}
+
 /// state.json 改一改（cost_total 的统计状态、整个去掉）
 private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
     var root = (fixture("state.json").flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] ?? [:]
@@ -994,9 +1063,24 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
           && groups.last?.accounts.map(\.key) == ["frank@example.com"], "\(groups.map { $0.accounts.map(\.key) })")
     m.costGranularity = .day
     check("按周 / 按天记在设置里", prefs.string(forKey: "cost.period") == "day")
+    check("会话用量页默认按时间", m.costSessionOrder == .time && m.costSessionOrderShown == .time && prefs.string(forKey: "cost.sessions.order") == nil)
+    m.costSessionOrder = .usd
+    check("会话用量页换成按金额：记在设置里，cca 给了按金额的那一份就照它列", prefs.string(forKey: "cost.sessions.order") == "usd"
+          && m.costSessionOrderShown == .usd && m.state?.costSessions(m.costSessionOrderShown)?.first?.usd == 48.2035)
     m.shutdown()
     let (_, again) = model(prefs: prefs)
-    check("下次打开还是按天、本机", again.costGranularity == .day && again.costScope == .me)
+    check("下次打开还是按天、本机，会话按金额", again.costGranularity == .day && again.costScope == .me && again.costSessionOrder == .usd)
+    do {
+        let (_, o) = model(state: costState { $0.removeValue(forKey: "cost_sessions_by_usd") }, prefs: prefs)
+        await o.start()
+        _ = await waitUntil { o.state != nil }
+        check("旧版 cca（没有 cost_sessions_by_usd）：设置里是按金额也按时间列（不给切换），设置不改",
+              o.state != nil && o.costSessionOrder == .usd && o.costSessionOrderShown == .time && prefs.string(forKey: "cost.sessions.order") == "usd")
+        o.shutdown()
+    }
+    prefs.set("price", forKey: "cost.sessions.order")
+    let (_, oddOrder) = model(prefs: prefs)
+    check("会话的排法不认识：按时间", oddOrder.costSessionOrder == .time)
     prefs.set("everyone", forKey: "cost.scope")
     let (_, odd) = model(prefs: prefs)
     check("设置里的值不认识：看所有设备", odd.costScope == .all)
@@ -1072,36 +1156,45 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
 
 func costSessionTests() {
     section("折合金额 · 每个会话的用量")
-    guard let s = loadFixture(StateDoc.self, "state.json"), let list = s.costSessions, list.count == 5 else {
-        check("state.json 有 5 个会话（cost_sessions）", false)
+    guard let s = loadFixture(StateDoc.self, "state.json"), let list = s.costSessions, list.count == 6 else {
+        check("state.json 有 6 个会话（cost_sessions）", false)
         return
     }
-    let (s1, s2, s3, s4, s5) = (list[0], list[1], list[2], list[3], list[4])
-    check("最后一条回复新的在前（cca 排好的），工具、编号照给的", list.map(\.tool) == [.claude, .claude, .codex, .claude, .claude]
+    let (s1, s2, s3, s4, s5, s6) = (list[0], list[1], list[2], list[3], list[4], list[5])
+    check("最后一条回复新的在前（cca 排好的），工具、编号照给的", list.map(\.tool) == [.claude, .claude, .codex, .claude, .claude, .claude]
           && s1.sessionID == "5f3c2a10-8d4e-4b7a-9c21-0e6f1a2b3c4d" && s3.id == "codex:019a7c3e-1111-7000-8000-000000000003")
     let name = { (x: CostSession) in { (key: String) in s.account(AccountRef(tool: x.tool, key: key))?.displayName } }
     check("账号那一栏：别名、邮箱，用过两个的「等 2 个」，认不出的「无法识别账号」，不在账号表里的写邮箱（同 cca cost sessions）",
           list.map { Texts.costSessionAccount($0, name: name($0)) }
-              == ["工作", "carol@example.com 等 2 个", "frank@example.com", "无法识别账号", "heidi@example.com"])
+              == ["工作", "carol@example.com 等 2 个", "frank@example.com", "无法识别账号", "heidi@example.com", "工作"])
     let tilde = { (p: String) in p.hasPrefix("/Users/demo/") ? "~" + p.dropFirst("/Users/demo".count) : p }
     check("名字下面那一行：目录（主目录写成 ~）、请求数；没有目录的不写，不写工具（按工具分组了）",
           [s1, s3, s4].map { Texts.costSessionLine($0, path: tilde) }
               == ["~/work/app · 186 次请求", "~/work/api · 40 次请求", "3 次请求"])
     let groups = CostSessionGroup.make(list, tools: [.claude, .codex, .agy])
     check("会话用量页按工具分组：照给的工具的先后，组里照 cca 排好的先后，没有会话的工具不列",
-          groups.map(\.tool) == [.claude, .codex] && groups.first?.sessions.map(\.id) == [s1, s2, s4, s5].map(\.id)
+          groups.map(\.tool) == [.claude, .codex] && groups.first?.sessions.map(\.id) == [s1, s2, s4, s5, s6].map(\.id)
               && groups.last?.sessions.map(\.id) == [s3.id])
+    // 按金额（cost_sessions_by_usd）：cca 挑好、排好的，App 照它的先后分组，不重排
+    let byUSD = s.costSessionsByUSD ?? []
+    check("按金额的那一份：金额多的在前（cca 排好的；都不到 100 个，和最后使用的那一份是同样几个会话）",
+          byUSD.map(\.id) == [s6, s1, s2, s3, s4, s5].map(\.id) && s.costSessions(.usd)?.map(\.id) == byUSD.map(\.id)
+              && s.costSessions(.time)?.map(\.id) == list.map(\.id), "\(byUSD.map(\.id))")
+    let usdGroups = CostSessionGroup.make(byUSD, tools: [.claude, .codex, .agy])
+    check("按金额分组：组里照 cca 排好的先后（20 天以前的那个在最前面）", usdGroups.map(\.tool) == [.claude, .codex]
+          && usdGroups.first?.sessions.map(\.id) == [s6, s1, s2, s4, s5].map(\.id) && usdGroups.last?.sessions.map(\.id) == [s3.id])
     check("不在列着的工具里的会话不列（关掉了、没有折合金额的工具）",
           CostSessionGroup.make(list, tools: [.agy, .codex]).map(\.tool) == [.codex] && CostSessionGroup.make([], tools: [.claude]).isEmpty)
     check("页面下面那一句：只记在这台 Mac 上；正在统计时说一声", Texts.costSessionsSubtitle(CostScan(state: .scanning), scanning: true, now: generatedAt)
           .hasSuffix("不和别的设备同步。正在统计…") && Texts.costSessionsSubtitle(nil, scanning: false, now: generatedAt).hasPrefix("这台 Mac 上近 30 天每个会话"))
     check("叫「会话用量」，提示里说接不进会话、接入在「远程会话」", Texts.costSessionsTitle == "会话用量"
-          && Texts.costSessionsTip.contains("不能接入会话") && Texts.costSessionsTip.contains("「远程会话」"))
+          && Texts.costSessionsTip.contains("不能接入会话") && Texts.costSessionsTip.contains("「远程会话」")
+          && Texts.costSessionsTip.contains("「按金额」"))
     check("金额：估算的新模型前面加 ≈，都没有公开价格的照说", list.map { Texts.costSessionMoney($0, currency: "USD") }
-          == ["$12.43", "≈ $3.20", "$1.85", "$0.02", "没有公开价格"])
+          == ["$12.43", "≈ $3.20", "$1.85", "$0.02", "没有公开价格", "$48.20"])
     check("最后使用的时间：今天的写几点，昨天、一周以前的带上是哪天（一周以前的也写几点）",
           list.map { Texts.costSessionTime($0.lastEpoch, now: generatedAt, calendar: shanghai) }
-              == ["16:58", "12:00", "昨天 14:00", "10 月 29 日 17:00", "10 月 26 日 17:00"])
+              == ["16:58", "12:00", "昨天 14:00", "10 月 29 日 17:00", "10 月 26 日 17:00", "10 月 18 日 16:30"])
     check("展开以后的时间：开始和最后；同一分钟的只写一个", Texts.costSessionSpan(s1, now: generatedAt, calendar: shanghai) == "14:00 开始，最后使用 16:58"
           && Texts.costSessionSpan(s4, now: generatedAt, calendar: shanghai) == "10 月 29 日 17:00")
     check("展开以后的 token（和缓存命中率）", Texts.costSessionTokens(s1) == "输入 41.2K · 输出 98.2K · 缓存读 8.2M · 缓存写 412K · 缓存命中 94.7%"
@@ -1139,6 +1232,10 @@ func costSessionTests() {
               && o.last?.tool.rawValue == "future-tool", "\(o)")
     let none = try? DocumentDecoder.decode(StateDoc.self, from: Data(#"{"version": 1, "kind": "state", "tools": [], "cost_sessions": null}"#.utf8))
     let old = try? DocumentDecoder.decode(StateDoc.self, from: Data(#"{"version": 1, "kind": "state", "tools": []}"#.utf8))
-    check("关掉了（null）、旧版 cca（没有这个字段）：nil", none != nil && none?.costSessions == nil && old != nil && old?.costSessions == nil)
+    check("关掉了（null）、旧版 cca（没有这个字段）：nil", none != nil && none?.costSessions == nil && old != nil && old?.costSessions == nil
+          && none?.costSessionsByUSD == nil && old?.costSessionsByUSD == nil)
+    let noUSD = try? DocumentDecoder.decode(StateDoc.self, from: Data(odd.utf8))
+    check("没有按金额的那一份（旧版 cca）：按金额看的还是最后使用的那一份", noUSD?.costSessionsByUSD == nil
+          && noUSD?.costSessions(.usd)?.map(\.sessionID) == ["s-1", "s-2"])
     check("没有名字的模型写「未记录模型名」", o.first.flatMap { Texts.costSessionModels($0, currency: "USD") } == "未记录模型名 $1.00（2 次）")
 }

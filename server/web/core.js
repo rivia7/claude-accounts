@@ -262,16 +262,24 @@ export function clean(s, max) {
 
 /** 会话的内容简介最多几个字（辅助程序的 TOPIC_MAX） */
 const TOPIC_MAX = 80;
+/** 会话的别名最多几个字（辅助程序的 ALIAS_MAX） */
+const ALIAS_MAX = 40;
 
-/** 会话的说明（宿主封给这个配对的）；打不开是 null。topic 是会话的内容简介（会话的标题：换行、几个空白并成一个空格），没有是空的 */
+/** 一行字：换行、几个空白并成一个空格 */
+const oneLine = (s) => (typeof s === 'string' ? s.split(/\s+/).filter(Boolean).join(' ') : '');
+
+/**
+ * 会话的说明（宿主封给这个配对的）；打不开是 null。topic 是会话的内容简介（会话的标题），alias 是用户给会话起的别名（3.9.5 起，
+ * 在电脑、Mac App、iPhone 上起的），都清理成一行，没有是空的。这一页只显示别名，不改名、不贴图片（说明里的 rename、image 不管）
+ */
 export function dirOpen(kd, pid, sid, blob) {
   const pt = unseal('cca-remote-dir', kd, [pid, sid], blob);
   const j = pt && parsed(pt);
   if (!j || j.v !== 1) return null;
-  const topic = typeof j.topic === 'string' ? j.topic.split(/\s+/).filter(Boolean).join(' ') : '';
   return {
     machine: clean(j.machine, 48), tool: clean(j.tool, 16), name: clean(j.name, 48), cwd: clean(j.cwd, 200),
-    since: Number.isFinite(j.since) ? j.since : 0, access: j.access === 'view' ? 'view' : 'control', topic: clean(topic, TOPIC_MAX),
+    since: Number.isFinite(j.since) ? j.since : 0, access: j.access === 'view' ? 'view' : 'control',
+    topic: clean(oneLine(j.topic), TOPIC_MAX), alias: clean(oneLine(j.alias), ALIAS_MAX),
   };
 }
 

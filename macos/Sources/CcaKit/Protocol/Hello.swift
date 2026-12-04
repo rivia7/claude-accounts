@@ -51,6 +51,12 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 全屏显示的终端能叫会话照它排（3.9.3 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;fill=1 ESC \`，PROTOCOL 9.3）。
     /// 旧版 cca 没有这个字段：App 不写（旧的接入端会把这一句当成按键送给会话），全屏时会话照旧取各处都画得下的大小
     var remoteFill: Int?
+    /// 能给会话起别名（3.9.5 起：`cca remote rename`、`remote list --json` 的 `alias`、`can_rename`，PROTOCOL 9.1、9.2）。旧版 cca 没有这个字段：
+    /// App 不给「重命名…」
+    var remoteRename: Int?
+    /// 界面里的终端能贴图片（3.9.5 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;image=路径 ESC \`，PROTOCOL 9.3）。旧版 cca 没有这个字段：
+    /// App 不写（旧的接入端会把这一句当成按键送给会话），⌘V 照旧只贴字
+    var remoteImage: Int?
     /// 有 Team（`cca team …`，PROTOCOL 4.14；state 的 `config.teams`、账号的 `team`）；旧版 cca 没有这个字段，App 不显示 Team 的那一块、
     /// 不按 Team 筛选、不调 `cca team`（版本不是 TeamAPI.version 时也一样）
     var team: Int?
@@ -83,6 +89,8 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteLaunchMachines = "remote_launch_machines"
         case remoteManage = "remote_manage"
         case remoteFill = "remote_fill"
+        case remoteRename = "remote_rename"
+        case remoteImage = "remote_image"
         case teamConfig = "team_config"
         case edition
         case editionSwitch = "edition_switch"
@@ -114,6 +122,8 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteLaunchMachines = c.int(.remoteLaunchMachines)
         remoteManage = c.int(.remoteManage)
         remoteFill = c.int(.remoteFill)
+        remoteRename = c.int(.remoteRename)
+        remoteImage = c.int(.remoteImage)
         team = c.int(.team)
         teamConfig = c.int(.teamConfig)
         edition = c.string(.edition)

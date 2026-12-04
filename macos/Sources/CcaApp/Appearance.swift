@@ -80,7 +80,7 @@ struct AppearanceMenu: View {
     }
 }
 
-/// 设置窗口（⌘,）：外观、终端、通知、新手引导。
+/// 设置窗口（⌘,）：外观、终端、状态栏、折合金额、通知、新手引导。
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppearanceSetting.self) private var appearance
@@ -108,30 +108,32 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if model.costLineAvailable || model.costReview != nil {
+            if model.costLineAvailable {
                 Section {
-                    if model.costLineAvailable {
-                        Toggle("状态栏里显示本次金额", isOn: Binding(get: { model.costLineOn }, set: { model.setCostLine($0) }))
-                            .neutralSwitch()
-                            .disabled(model.costLinePending != nil)
-                        Text("cca 启动的会话（官方账号）显示这次花了多少（按 API 标价折算）：Claude Code 的状态栏里还有上下文用了多少（占模型上限的百分比）和 5 小时、每周额度的用量，Antigravity 的状态栏里是金额、上下文和 5 小时、每周额度的用量，你自己设置的状态栏接在后面；Codex 的底栏里也是这几样（Codex 0.172 起；更早的版本只有上下文和额度）。会话结束时终端里也会说一句。之后启动的会话生效。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let review = model.costReview {
-                        Picker(Texts.costReviewLabel, selection: Binding(get: { model.costReviewAs ?? review.pricedAs },
-                                                                       set: { model.setCostReview($0) })) {
-                            ForEach(review.choices) { c in
-                                Text(Texts.costReviewChoice(c, default: review.defaultModel)).tag(c.id)
-                            }
+                    Toggle("在状态栏里显示本次金额、上下文和额度", isOn: Binding(get: { model.costLineOn }, set: { model.setCostLine($0) }))
+                        .neutralSwitch()
+                        .disabled(model.costLinePending != nil)
+                    Text("cca 启动的会话（官方账号）在状态栏里显示这次花了多少（按 API 标价折算）、上下文用了多少和 5 小时、每周额度的用量：Claude Code、Antigravity 在状态栏里，Codex 在底栏里（Codex 0.172 起；更早的版本只有上下文和额度）。你自己设置过状态栏的工具不加，照你自己的（这时 Claude Code 的会话不记本次金额）。会话结束时终端里也会说一句。之后启动的会话生效。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("状态栏")
+                }
+            }
+            if let review = model.costReview {
+                Section {
+                    Picker(Texts.costReviewLabel, selection: Binding(get: { model.costReviewAs ?? review.pricedAs },
+                                                                   set: { model.setCostReview($0) })) {
+                        ForEach(review.choices) { c in
+                            Text(Texts.costReviewChoice(c, default: review.defaultModel)).tag(c.id)
                         }
-                        .disabled(model.costReviewPending != nil)
-                        Text(Texts.costReviewCaption(review))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .disabled(model.costReviewPending != nil)
+                    Text(Texts.costReviewCaption(review))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } header: {
                     Text("折合金额")
                 }

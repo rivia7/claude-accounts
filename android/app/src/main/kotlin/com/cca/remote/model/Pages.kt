@@ -88,12 +88,61 @@ data class CostOrphan(
     val cost: AccountCost,
 )
 
+/**
+ * 「不在列表里的账号」的一份（Pages.removedShares 去好了重的）：一台电脑（peer）放上来的一种工具里一个账号（或者它并成的一项）在一台设备
+ * （key）上的用量
+ */
+data class RemovedShare(
+    val peer: Peer,
+    val tool: String,
+    /** 是哪一项：账号摘要；并成的一项是「#」加它在那台电脑的 removed 里排第几（算几个账号时同一项只算一次） */
+    val entry: String,
+    /** 这一项是几个账号 */
+    val accounts: Long,
+    /** 设备的编号、名字（设备菜单里列它） */
+    val key: String,
+    val name: String,
+    val stale: Boolean,
+    /** 是那台电脑自己的那一份（不是经 Team 同步来的别的设备的） */
+    val own: Boolean,
+    val cost: AccountCost,
+)
+
+/**
+ * 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里的账号（删掉的、收起来的、
+ * 不经 cca 登录的）的用量（cca 3.9.8 起放上来的 removed：它自己的，3.9.11 起还有以前经 Team 同步过的在别的设备上的），几个账号并成一行
+ * （Pages.costRemoved）
+ */
+data class CostRemoved(
+    val peer: Peer,
+    val tool: String,
+    /** 几个账号 */
+    val accounts: Long,
+    val cost: AccountCost,
+) {
+    val id: String get() = peer.pid + ":" + tool
+}
+
 /** 「折合金额」那一页推进去的（AppState.costPath 里除了账号还有它）：会话用量页 */
 enum class CostPage { Sessions }
 
 /**
+ * 会话用量页怎么排（Mac App 的 CostSessionOrder；AppState.costSessionOrder 记着，默认按时间）：按时间是各台电脑的 cost.sessions
+ * （最后使用的在前），按金额是 cost.sessions_by_usd（近 14 天的会话里金额最多的在前，不只是最后使用的那些）
+ */
+enum class CostSessionOrder(val raw: String) {
+    Time("time"),
+    Usd("usd"),
+    ;
+
+    companion object {
+        fun of(raw: String?): CostSessionOrder = entries.firstOrNull { it.raw == raw } ?: Time
+    }
+}
+
+/**
  * 会话用量页的一组（iPhone 的 CostSessionGroup、Mac App 的 CostSessionGroup）：一种工具的会话（Claude、ChatGPT、Antigravity 各一组），
- * 各台电脑放上来的放在一起，最后使用的在前
+ * 各台电脑放上来的放在一起，最后使用的在前（按金额时金额多的在前）
  */
 data class CostSessionGroup(val tool: String, val items: List<CostSessionItem>)
 
@@ -104,8 +153,10 @@ data class CostSessionItem(
     val account: AccountStatus?,
     /** Codex 的自动审查用的模型（那台电脑的 cost_review 给的）：展开以后的说明里估算的说法和新模型分开 */
     val review: String? = null,
+    /** 取自那台电脑按金额挑的那一份（cost.sessions_by_usd；session.index 是在那一份里第几个） */
+    val byUSD: Boolean = false,
 ) {
-    val id: String get() = peer.pid + ":" + session.index
+    val id: String get() = peer.pid + (if (byUSD) ":u" else ":") + session.index
 }
 
 /** 一组：一个工具的账号（Mac App 的 AccountGroup：Claude、ChatGPT、Antigravity 各一组） */
@@ -195,10 +246,11 @@ object Pages {
         distinct(all.filter { !it.account.isAPI && (it.host.cost != null || it.host.costLeftOut) }) { it.account.cost != null }
 
     /**
-     * 折合金额页的设备菜单（Mac App 的 cost_total.devices）：列出来的账号用过的设备（cca 给的编号一样的算一台），加上放了「无法识别账号」的
-     * 那几台电脑；按近 30 天的金额从多到少，一样多按名字。以前的 cca 没给编号的设备不列（认不出是哪一台）
+     * 折合金额页的设备菜单（Mac App 的 cost_total.devices）：列出来的账号用过的设备（cca 给的编号一样的算一台），加上放了「无法识别账号」、
+     * 「不在列表里的账号」的那几台电脑和「不在列表里的账号」用过的别的设备（removedShares 去好了重的）；按近 30 天的金额（「不在列表里的账号」
+     * 的也算上）从多到少，一样多按名字。以前的 cca 没给编号的设备不列（认不出是哪一台）
      */
-    fun costDevices(rows: List<HostedAccount>, hosts: List<Pair<Peer, HostStatus>>): List<CostDeviceEntry> {
+    fun costDevices(rows: List<HostedAccount>, hosts: List<Pair<Peer, HostStatus>>, removed: List<RemovedShare> = emptyList()): List<CostDeviceEntry> {
         val order = ArrayList<String>()
         val name = HashMap<String, String>()
         val computer = HashMap<String, String>()
@@ -221,11 +273,17 @@ object Pages {
         for ((p, st) in hosts) {
             val c = st.cost ?: continue
             if (c.me.isEmpty()) continue
-            if (c.orphan != null) {
+            if (c.orphan != null || c.removed.isNotEmpty()) {
                 add(c.me, Texts.nonEmpty(c.orphanName) ?: p.name)
                 fresh.add(c.me)
             }
             if (name.containsKey(c.me)) computer[c.me] = p.name
+        }
+        for (s in removed) {
+            if (s.key.isEmpty()) continue
+            add(s.key, s.name)
+            days[s.key] = (days[s.key] ?: 0L) + s.cost.daysTotal
+            if (!s.stale) fresh.add(s.key)
         }
         return order.mapIndexed { i, k -> i to CostDeviceEntry(k, name[k] ?: "", computer[k], k !in fresh, days[k] ?: 0L) }
             .sortedWith { (ia, a), (ib, b) ->
@@ -244,6 +302,86 @@ object Pages {
         return rows.filter { it.account.cost?.used(k) == true }
     }
 
+    /** 折合金额页的分组（Mac App 的 costGroups）：有列出来的账号、或者有「不在列表里的账号」那一行的工具，先后和 groups 一样 */
+    fun costGroups(rows: List<HostedAccount>, removed: List<CostRemoved>): List<HostedGroup> {
+        val tools = AccountShelf.knownTools.filter { t -> rows.any { it.account.tool == t } || removed.any { it.tool == t } }.toMutableList()
+        for (t in rows.map { it.account.tool } + removed.map { it.tool }) if (t !in tools) tools.add(t)
+        return tools.map { t -> HostedGroup(t, rows.filter { it.account.tool == t }) }
+    }
+
+    /**
+     * 「不在列表里的账号」的各份（去好了重的）：各台电脑放上来的不在它账号表里的账号，它自己的那一份（own）和以前经 Team 同步过的账号在
+     * 别的设备上的那几份（宿主的 others，3.9.11 起）。去重：
+     * - 已经在别的电脑列着的那个账号里的不再加（listedElsewhere：账号摘要一样、那一行的设备里有这一台）；别的设备的那几份是经 Team 同步来的，
+     *   列着它的那一行没带按设备的（电脑上的账号太多）时当作已经在里面了（它自己的那一份照旧加：可能没同步上去过）
+     * - 同一个账号在同一台设备上的只算一次（几台电脑都放了它：先认那台设备自己放的，再认先配对的电脑放的）
+     * - 别的设备是配对着的电脑、它把这种工具不在列表里的账号并成了一项（认不出是哪几个）时，它的那一份当作在那一项里了
+     *
+     * all：各台电脑放上来的所有账号（去重以前的）
+     */
+    fun removedShares(hosts: List<Pair<Peer, HostStatus>>, all: List<HostedAccount>): List<RemovedShare> {
+        val out = ArrayList<RemovedShare>()
+        val seen = HashSet<String>()
+        fun first(tool: String, aid: String, key: String): Boolean = aid.isEmpty() || key.isEmpty() || seen.add(tool + Char(0) + aid + Char(0) + key)
+        for ((p, st) in hosts) {
+            val c = st.cost ?: continue
+            for ((i, r) in c.removed.withIndex()) {
+                val cost = r.cost ?: continue
+                if (listedElsewhere(r.tool, r.aid, c.me, all, unknown = false) || !first(r.tool, r.aid, c.me)) continue
+                val entry = if (r.aid.isEmpty()) "#" + i else r.aid
+                out.add(RemovedShare(p, r.tool, entry, r.accounts, c.me, Texts.nonEmpty(c.orphanName) ?: p.name, stale = false, own = true, cost = cost))
+            }
+        }
+        for ((p, st) in hosts) {
+            val c = st.cost ?: continue
+            for (r in c.removed) {
+                if (r.aid.isEmpty()) continue
+                for (o in r.others) {
+                    if (o.key == c.me) continue
+                    val merged = hosts.any { (_, h) -> h.cost?.let { hc -> hc.me == o.key && hc.removed.any { it.tool == r.tool && it.aid.isEmpty() } } == true }
+                    if (merged || listedElsewhere(r.tool, r.aid, o.key, all, unknown = true) || !first(r.tool, r.aid, o.key)) continue
+                    out.add(RemovedShare(p, r.tool, r.aid, r.accounts, o.key, o.name, o.stale, own = false, cost = o.cost))
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * 各组最后的「不在列表里的账号」（Mac App 的 CostChart.removed）：各台电脑放上来的不在它账号表里的账号（去好了重的各份：removedShares），
+     * 一台电脑一种工具一行（几份加在一起：AccountCost.combined）；看一台设备时只有那台设备上的（它自己放的，别的电脑放的它的那一份）
+     */
+    fun costRemoved(shares: List<RemovedShare>, hosts: List<Pair<Peer, HostStatus>>, scope: CostScope): List<CostRemoved> {
+        val k = scope.key
+        val shown = shares.filter { k == null || it.key == k }
+        val out = ArrayList<CostRemoved>()
+        for ((p, _) in hosts) {
+            val mine = shown.filter { it.peer.pid == p.pid }
+            val tools = mine.map { it.tool }.distinct()
+            for (t in tools) {
+                val parts = mine.filter { it.tool == t }
+                val cost = AccountCost.combined(parts.map { it.cost }) ?: continue
+                val entries = HashMap<String, Long>()
+                for (s in parts) entries[s.entry] = s.accounts
+                out.add(CostRemoved(p, t, entries.values.sum(), cost))
+            }
+        }
+        return out
+    }
+
+    /**
+     * 一个账号（工具、账号摘要）在一台设备（key）上的那一份已经在别的电脑列着的那个账号里了：账号摘要一样（同一个 Team 里的电脑算的）、
+     * 那一行用过它的设备里有这一台（删掉以前同步上去过）。不经 cca 登录、没同步上去过的，那一行里没有这台，照加；那一行没带按设备的
+     * （电脑上的账号太多）时认不出，照 unknown
+     */
+    fun listedElsewhere(tool: String, aid: String, key: String, all: List<HostedAccount>, unknown: Boolean): Boolean {
+        if (aid.isEmpty() || key.isEmpty()) return false
+        return all.any { h ->
+            val c = h.account.cost
+            if (h.account.tool != tool || h.account.aid != aid || c == null) false else if (c.devices.isEmpty()) unknown else c.devices.any { it.key == key }
+        }
+    }
+
     /**
      * 「无法识别账号」那一组（Mac App 的 CostChart.orphan）：各台电脑放上来的它自己认不出账号的用量，一台电脑一行；看一台设备时只有
      * 那台电脑的（别的设备的这种用量电脑没有：只在它自己那里）
@@ -256,31 +394,49 @@ object Pages {
             if (k != null && c.me != k) null else CostOrphan(p, Texts.nonEmpty(c.orphanName) ?: p.name, o)
         }
 
-    /** 会话用量页的结果：按工具分的组、太长没放上来会话的电脑 */
-    data class CostSessions(val groups: List<CostSessionGroup>, val leftOut: List<Peer>)
+    /** 会话用量页的结果：按工具分的组、太长没放上来会话的电脑、按金额时没放上来按金额挑的那一份的电脑 */
+    data class CostSessions(val groups: List<CostSessionGroup>, val leftOut: List<Peer>, val partial: List<Peer> = emptyList())
 
     /**
-     * 会话用量页（各台电脑放上来的 cost.sessions）：按工具分组（Claude、ChatGPT、Antigravity 的先后，认不出的新工具照出现的先后排在后面；
-     * 没有会话的工具不列），各台电脑的放在一起、最后使用的在前（一样新的照配对的先后、电脑排好的先后）。会话只在那台电脑上，不跟着折合金额页
-     * 选的设备走（Mac App 的会话用量页也不跟）。leftOut：太长、没放上来会话的电脑
+     * 会话用量页（各台电脑放上来的 cost.sessions，按金额时是 cost.sessions_by_usd）：按工具分组（Claude、ChatGPT、Antigravity 的先后，
+     * 认不出的新工具照出现的先后排在后面；没有会话的工具不列），各台电脑的放在一起：按时间是最后使用的在前，按金额是金额多的在前（一样多的
+     * 最后使用的在前）；再一样的照配对的先后、电脑排好的先后。会话只在那台电脑上，不跟着折合金额页选的设备走（Mac App 的会话用量页也不跟）。
+     * leftOut：太长、没放上来会话的电脑；partial：按金额时没放上来按金额挑的那一份的电脑（以前的 cca、太长没放）：只排得了它最后使用的那几个
      */
-    fun costSessions(hosts: List<Pair<Peer, HostStatus>>): CostSessions {
+    fun costSessions(hosts: List<Pair<Peer, HostStatus>>, order: CostSessionOrder = CostSessionOrder.Time): CostSessions {
+        val usd = order == CostSessionOrder.Usd
         val items = ArrayList<CostSessionItem>()
         val leftOut = ArrayList<Peer>()
+        val partial = ArrayList<Peer>()
         for ((p, st) in hosts) {
             val c = st.cost ?: continue
             if (c.sessionsLeftOut) leftOut.add(p)
-            for (s in c.sessions) {
-                items.add(CostSessionItem(p, s, s.account?.let { id -> st.accounts.firstOrNull { it.id == id } }, st.costReview?.model))
+            val byUSD = if (usd) c.sessionsByUSD else null
+            if (usd && byUSD == null && c.sessions.isNotEmpty()) partial.add(p)
+            for (s in byUSD ?: c.sessions) {
+                items.add(CostSessionItem(p, s, s.account?.let { id -> st.accounts.firstOrNull { it.id == id } }, st.costReview?.model, byUSD = byUSD != null))
             }
         }
         val sorted = items.withIndex().sortedWith { a, b ->
-            if (a.value.session.lastEpoch != b.value.session.lastEpoch) b.value.session.lastEpoch.compareTo(a.value.session.lastEpoch) else a.index.compareTo(b.index)
+            val x = a.value.session
+            val y = b.value.session
+            when {
+                usd && x.cents != y.cents -> y.cents.compareTo(x.cents)
+                x.lastEpoch != y.lastEpoch -> y.lastEpoch.compareTo(x.lastEpoch)
+                else -> a.index.compareTo(b.index)
+            }
         }.map { it.value }
         val tools = AccountShelf.knownTools.filter { t -> sorted.any { it.session.tool == t } }.toMutableList()
         for (x in sorted) if (x.session.tool !in tools) tools.add(x.session.tool)
-        return CostSessions(tools.map { t -> CostSessionGroup(t, sorted.filter { it.session.tool == t }) }, leftOut)
+        return CostSessions(tools.map { t -> CostSessionGroup(t, sorted.filter { it.session.tool == t }) }, leftOut, partial)
     }
+
+    /**
+     * 会话用量页给不给「按金额」：有电脑放上来了按金额挑的那一份（太长没放的也算：那几台只排得了最后使用的，页面说一声）。
+     * 都是以前的 cca 时不给、按时间排（Mac App 遇到以前的 cca 也不给）
+     */
+    fun costSessionsOfferUSD(hosts: List<Pair<Peer, HostStatus>>): Boolean =
+        hosts.any { (_, st) -> st.cost?.let { it.sessionsByUSD != null || it.sessionsByUSDLeftOut } == true }
 
     /** 列出来的账号里有几台电脑：两台以上时每一行写上是哪台电脑的（几台电脑上都有的那几个不写） */
     fun machines(rows: List<HostedAccount>): Int = rows.map { it.peer.pid }.toSet().size

@@ -2,8 +2,8 @@
 //! （docs/dev/ios.md「测试」）。和 Android 那一份共用的用例在 kit::phone（对照 kit::spec、整条路，说明在那里）：这里编出 iPhone 的
 //! KitTests、ios/tools/ccaguest 交给它。
 //! - against_the_spec：kit::spec 出数据，ios/Tests/KitTests 逐项核对，它封的、发的再拿回这边核对
-//! - pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_launches_a_session、a_phone_manages_the_host、
-//!   pushes_reach_the_phone、accounts_reach_the_phone：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
+//! - pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、a_phone_launches_a_session、
+//!   a_phone_manages_the_host、pushes_reach_the_phone、accounts_reach_the_phone：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
 //! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（软键盘上面那一排、
 //!   「快捷键」菜单：传统的写法、kitty 键盘协议）、通知、滚动，
 //!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到，
@@ -47,6 +47,7 @@ pub const MODULE: Module = Module {
         case!(pair_list_attach_type).needs(SWIFT).timeout(600),
         case!(wrong_pin_and_used_code).needs(SWIFT).timeout(600),
         case!(session_ends).needs(SWIFT).timeout(600),
+        case!(a_phone_renames_and_pastes).needs(SWIFT).timeout(600),
         case!(a_phone_launches_a_session).needs(SWIFT).timeout(600),
         case!(a_phone_manages_the_host).needs(SWIFT).timeout(600),
         case!(pushes_reach_the_phone).needs(SWIFT).timeout(600),
@@ -101,7 +102,12 @@ fn build(name: &str, main: &Path) -> PathBuf {
     let r = cmd.output().unwrap_or_else(|e| panic!("起不了 swiftc：{e}"));
     if !r.status.success() {
         let err = r.err();
-        panic!("编不过：\n{}", &err[err.len().saturating_sub(4000)..]);
+        // 最后 4000 个字节左右（从一个字的开头切：swiftc 的出错里有源码里的中文）
+        let mut at = err.len().saturating_sub(4000);
+        while !err.is_char_boundary(at) {
+            at += 1;
+        }
+        panic!("编不过：\n{}", &err[at..]);
     }
     std::fs::rename(&tmp, &out).unwrap_or_else(|e| panic!("{e}"));
     out
@@ -134,6 +140,10 @@ fn wrong_pin_and_used_code(t: &mut Ctx) {
 
 fn session_ends(t: &mut Ctx) {
     phone::session_ends(t, &guest());
+}
+
+fn a_phone_renames_and_pastes(t: &mut Ctx) {
+    phone::a_phone_renames_and_pastes(t, &guest());
 }
 
 fn a_phone_launches_a_session(t: &mut Ctx) {

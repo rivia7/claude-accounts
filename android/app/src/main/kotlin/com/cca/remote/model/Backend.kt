@@ -15,6 +15,7 @@ import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteClient
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RemoteStore
+import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.ServerRef
 
@@ -52,6 +53,12 @@ interface Backend {
     /** 请那台电脑做一样（远程管理：刷新用量、改别名……）：在电脑上运行 cca 的同一条命令，回它做没做、为什么 */
     fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult
 
+    /**
+     * 给会话起别名（列表里长按的「重命名…」）：经服务器接上它那台电脑上的宿主说一句（不接进会话），宿主改好了回清理过的别名。
+     * 空的是去掉别名
+     */
+    fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult
+
     /** 直推（Pusher）用的那一头：真的才有（演示的不联网） */
     val push: PushLink? get() = null
 }
@@ -84,6 +91,8 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         client.launch(peer, launcher.sid, template, cols, rows, line, account?.id)
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
+
+    override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = client.rename(peer, session.sid, alias)
 
     /** 收通知的连接（kit 的 Listener）的事件都在这一个队列上出来 */
     private val listenQueue = SerialQueue("cca.listen")

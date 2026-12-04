@@ -1,6 +1,6 @@
 // 会话用量（iPhone 的 CostSessionsView，照 Mac App 的 CostSessionsPage；折合金额页上那一行点进来）：各台电脑放上来的会话（cost.sessions：近 14 天、
 // 每台电脑每种工具最多 20 个）按工具分组（Claude Code、Codex、Antigravity），各台电脑的放在一起、最后使用的在前（几台电脑时每一行写上是哪台的）；
-// 每组先列 initial 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，
+// 「按金额」换成各台电脑按金额挑的 cost.sessions_by_usd（近 14 天金额最多的在前，记着选的）；每组先列 initial 个，「显示全部」列出全部。点一行展开：起止时间、请求、token、模型。只是用量的记录，接不进会话：叫「会话用量」不叫「最近的会话」，
 // 免得当成「远程会话」。会话只记在那台电脑上，不经 Team 同步；数字都是电脑上的 cca 算好的，这里只排版。顶上的提示卡片在 A11
 package com.cca.remote.ui
 
@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -34,6 +35,7 @@ import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.CostSessionGroup
 import com.cca.remote.model.CostSessionItem
+import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.Pages
 import com.cca.remote.model.Tip
 import com.cca.remote.model.hostStatuses
@@ -42,7 +44,9 @@ import com.cca.remote.model.hostStatuses
 fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
     val now by rememberNow(state.fetchedAt)
     val hostList = state.hostStatuses()
-    val found = Pages.costSessions(hostList)
+    // 电脑都没放上来按金额挑的那一份时照样按时间、不给选
+    val offerUSD = Pages.costSessionsOfferUSD(hostList)
+    val found = Pages.costSessions(hostList, if (offerUSD) state.costSessionOrder else CostSessionOrder.Time)
     val machines = found.groups.flatMap { g -> g.items.map { it.peer.pid } }.toSet().size > 1
     // 展开了的会话（CostSessionItem.id）、列出全部的组（工具）
     var open by rememberSaveable { mutableStateOf(listOf<String>()) }
@@ -60,12 +64,22 @@ fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
         pageItem("subtitle", top = 8.dp) {
             Text(Texts.costSessionsSubtitle(hostList.mapNotNull { it.second.cost }, now), style = Type.callout, color = palette.secondary)
         }
+        // 「按时间」「按金额」：有电脑放了按金额挑的那一份才有，靠右，和 iPhone 一样另起一项（上下隔 22）
+        if (offerUSD) {
+            pageItem("order", top = 22.dp) {
+                Row(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    CostSessionOrderPicker(state.costSessionOrder) { model.setCostSessionOrder(it) }
+                }
+            }
+        }
         tipItem(model, guide, Tip.CostSessions, Texts.costSessionsTip, top = 22.dp)
         if (state.fetchedAt == null && hostList.isEmpty()) {
             pageItem("querying", top = 22.dp) { Querying() }
             return@PushedPage
         }
         if (found.leftOut.isNotEmpty()) pageItem("left-out", top = 22.dp) { InfoLabel(Texts.costSessionsLeftOut(found.leftOut.map { it.name })) }
+        if (found.partial.isNotEmpty()) pageItem("partial", top = 22.dp) { InfoLabel(Texts.costSessionsPartial(found.partial.map { it.name })) }
         if (found.groups.isEmpty()) {
             pageItem("empty", top = 22.dp) {
                 Text(
@@ -96,6 +110,11 @@ fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
         pageItem("uploaded", top = 22.dp) { UploadedLine(state, now) }
     }
 }
+
+/** 会话用量页的「按时间」「按金额」（Mac App 的 CostSessionOrderPicker；AppState.costSessionOrder）：样子同折合金额页的「周」「日」 */
+@Composable
+private fun CostSessionOrderPicker(order: CostSessionOrder, onChange: (CostSessionOrder) -> Unit) =
+    SegmentedChoice(listOf(CostSessionOrder.Time to "按时间", CostSessionOrder.Usd to "按金额"), order, "会话的排序", onChange)
 
 object CostSessions {
     /** 每组先列几个（Mac 是 8 个；手机窄，同 iPhone 一样先列 5 个） */
