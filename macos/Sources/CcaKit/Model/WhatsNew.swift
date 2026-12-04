@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.8", title: "删掉的账号、无法识别账号的用量也算进折合金额的合计", points: [
+            .init(symbol: "person.crop.circle.badge.minus",
+                  text: "不在账号列表里的账号（删掉的、Team 不再给而收起来的、不经 cca 登录的）在这台 Mac 上的用量算进合计，列在各组最后一行「不在列表里的账号」，名字下面是邮箱。"),
+            .init(symbol: "questionmark.circle",
+                  text: "无法识别账号的用量也算进合计：合计按工具分开列时多一行「无法识别账号」，最下面那一组写「已计入合计」。"),
+            .init(symbol: "terminal",
+                  text: "终端里的 cca cost 也一样：表的最后一行是「不在列表里的账号」，再加一行合计。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上等 App 更新后，折合金额页也这样算。"),
+        ]),
         ReleaseNote(version: "3.9.7", title: "自己设置过的状态栏照你的，开关单独放在「状态栏」一节", points: [
             .init(symbol: "rectangle.bottomthird.inset.filled",
                   text: "Claude Code、Codex、Antigravity 里你自己设置过状态栏（Codex 是底栏）的，cca 不再往里加本次金额、上下文和额度，照你自己的。"),
