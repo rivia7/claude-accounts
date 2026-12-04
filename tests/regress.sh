@@ -285,7 +285,7 @@ m=$(run CCA_TTY="$(ans q)" cca 2>&1)
 ok "菜单：别名、邮箱分两列，没有别名的别名列留空" 'printf "%s" "$m" | grep -q "1\. *alice@example.com   未登录" && printf "%s" "$m" | grep -q "2\. 工作   bob@example.com     未登录"'
 run CCA_TTY="$(ans)" cca web 小号 >/dev/null 2>&1
 ok "web：没登录时先用账号邮箱登录（登录页预填），再打开 claude.ai" 'grep -q "ARGS: auth login --claudeai --email carol@example.com" claude.log && grep -q "https://claude.ai/" open.log'
-ok "时区跟出口：账号的 Chrome（登录时 Claude Code 经 BROWSER 回调 cca _browser 打开的也一样）经 open --env 带上出口所在地的时区" '[ -n "$(grep -F "[about:blank]" open.log)" ] && [ -z "$(grep -F "[about:blank]" open.log | grep -vF "[--env] [TZ=America/Los_Angeles] [--args]")" ] && grep -q "\"tz\": \"America/Los_Angeles\"" "$(ls -d "$H"/.cca/accounts/carol-example-com-*)/browser-runtime.json"'
+ok "时区跟出口：账号的 Chrome（登录时 Claude Code 经 BROWSER 回调 cca _browser 打开的也一样）经 open --env 带上出口所在地的时区；Chrome 的环境读不回来（假的 ps -E 照真的什么都不给），记下的是交给它的那个，网址照样交过去" '[ -n "$(grep -F "[about:blank]" open.log)" ] && [ -z "$(grep -F "[about:blank]" open.log | grep -vF "[--env] [TZ=America/Los_Angeles] [--args]")" ] && grep -q "\"tz\": \"America/Los_Angeles\"" "$(ls -d "$H"/.cca/accounts/carol-example-com-*)/browser-runtime.json"'
 run CCA_TTY="$(ans y)" cca rm 小号 >/dev/null 2>&1
 
 fi
@@ -563,6 +563,14 @@ out=$(run cca tz 副号 on 2>&1); rc=$?
 ok "cca tz 账号 on：从 exit_tz_off 里去掉（空了整项去掉）" '[ $rc -eq 0 ] && cfgok "\"exit_tz_off\" not in c" && printf "%s" "$out" | grep -q "改用出口所在地的时区"'
 out=$(run cca tz 没这个人 off 2>&1); rc=$?; out2=$(run cca tz 副号 maybe 2>&1); rc2=$?
 ok "cca tz：没有的账号、不认识的开关都停下，config.json 不动" '[ $rc -ne 0 ] && [ $rc2 -ne 0 ] && printf "%s" "$out" | grep -q "没找到账号" && printf "%s" "$out2" | grep -q "用法" && cfgok "\"exit_tz_off\" not in c"'
+# 3.9.12 起时区跟出口只给新加的账号默认开：升级上来时（config.json 里还没有 exit_tz_old_off）已有的官方账号记进 exit_tz_off，只做一次
+cp "$H/.cca/config.json" "$T/config.tz"
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("exit_tz_old_off")'
+out=$(run cca tz 副号 2>/dev/null); rc=$?
+ok "升级上来时已有的账号：时区跟出口关掉（记进 exit_tz_off，config.json 记下做过了），_gui state 里也是关着的" '[ $rc -eq 0 ] && [ "$out" = off ] && cfgok "c[\"exit_tz_old_off\"] == True and \"$bid\" in c[\"exit_tz_off\"]" && gj state | jok "not any(a[\"exit_tz\"] for a in d[\"tools\"][0][\"accounts\"] if a[\"kind\"] == \"oauth\")"'
+run cca tz 副号 on >/dev/null 2>&1; out=$(run cca tz 副号 2>/dev/null)
+ok "只做一次：之后自己打开的不会再被关掉" '[ "$out" = on ] && cfgok "\"$bid\" not in c.get(\"exit_tz_off\", [])"'
+cp "$T/config.tz" "$H/.cca/config.json"
 mkdir -p "$T/risk"; printf '{"countryCode":"us","trust_score":97}' > "$T/risk/203.0.113.2.json"
 out=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc=$?; rm -f "$T/risk/203.0.113.2.json"
 ok "出口检测没给时区：说一句这次用这台 Mac 的时区，照样打开、不带 TZ" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "没拿到出口所在地的时区，这次 副号 的浏览器和 App 用这台 Mac 的时区" && ! grep -F -- "[$T/Claude.app]" open.log | tail -n 1 | grep -qF "TZ="'
@@ -588,6 +596,18 @@ n_open=$(grep -c "user-data-dir=$BD/desktop" open.log)
 out2=$(run CCA_TTY="$(ans)" cca app 副号 2>&1); rc2=$?
 ok "cca app：本次启动有运行记录，PID、启动时间、账号目录与代理一致时复用实例" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && printf "%s" "$out2" | grep -q "副号 的 Claude App 已经开着，已切到前面" && [ "$(grep -c "user-data-dir=$BD/desktop" open.log)" = "$n_open" ] && [ "$(stat -f %Lp "$BD/app-runtime.json")" = 600 ]'
 rm -f "$T/app-owner" "$T/app-open/$((900000000 + $$))"
+# cca _browser 没打开时在终端里说一声（docs/dev/isolation.md「启动前后的检查」）：Claude Code 起它时 stdin、stdout、stderr 都接到 /dev/null，
+# 它说什么用户都看不到。账号的 Chrome 开着（owner 是这个回归）、启动记录没了（像 3.9.11 以前核对不过去时开着的那个）：拒绝接着用
+brkey="副号(bob@example.com)"; printf '%s\n' "$$" > "$T/app-owner"
+run CCA_ACCOUNT="$brkey" cca _browser https://example.com/cca-br-first >/dev/null 2>&1; rc=$?
+rm -f "$BD/browser-runtime.json"
+sl_pty 'cca _browser https://example.com/cca-br-hidden </dev/null >/dev/null 2>&1' CCA_ACCOUNT="$brkey" CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0
+ok "cca _browser 没打开、stdout 和 stderr 都接到 /dev/null 时（Claude Code 就这样调它）：把原因写到它的终端上，网址没交给开着的那个" '[ $rc -eq 0 ] && grep -q "cca-br-first" open.log && grep -q "没能在 副号 专属的浏览器里打开网页：" "$T/sl.log" && grep -q "请退出这个账号的 Chrome" "$T/sl.log" && ! grep -q "cca-br-hidden" open.log'
+sl_pty 'cca _browser https://example.com/cca-br-shown' CCA_ACCOUNT="$brkey" CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0
+ok "cca _browser 的 stderr 就是终端时照常说，只说一遍" '[ "$(grep -c "请退出这个账号的 Chrome" "$T/sl.log")" = 1 ] && ! grep -q "没能在 副号 专属的浏览器里打开网页" "$T/sl.log"'
+rm -f "$T/app-owner" "$T/app-open/$((900000000 + $$))"
+sl_pty 'cca _browser https://example.com/cca-br-quiet </dev/null >/dev/null 2>&1' CCA_ACCOUNT="$brkey" CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0
+ok "cca _browser 打开了就什么都不说（和以前一样）" 'grep -q "cca-br-quiet" open.log && ! grep -q "没能在" "$T/sl.log"'
 touch "$T/open_noprofile"
 out=$(run CCA_APP_WAIT=1 CCA_TTY="$(ans)" cca app alice 2>&1); rc=$?   # 等不到的：只等 1 秒
 ok "cca app：Claude App 不认独立资料目录时关掉并说明" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "本次正在使用 alice@example.com 自己的资料目录"'

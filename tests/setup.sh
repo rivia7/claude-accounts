@@ -570,7 +570,7 @@ esac
 # 在后台打开界面 App（--args --core：内置代理要内核）：像 App 那样在后台运行 cca _core run（App 托管内核）；core/app_dead 时 App 起不来内核
 case " $* " in *" --core "*) [ -f "$CCA_T/core/app_dead" ] || ( cca _core run >> "$CCA_T/core/app.log" 2>&1 </dev/null & ); exit 0 ;; esac
 # 像 Chromium/Electron 一样在 --user-data-dir 里建资料（open_noprofile：模拟 Claude App 不认这个参数）；open 的 --env 是给实例的环境变量
-# （记在第 5 行，假的 ps -E 接在命令行后面）
+# （记在第 5 行，假的 ps -E 接在命令行后面；Chrome 的不接：真的 Chrome 不让别的进程读它的环境）
 app="" profile="" previous="" arguments="" args_started="" envs=""
 for a in "$@"; do
 	[ -n "$args_started" ] || [ "$previous" != --env ] || envs="${envs:+$envs }$a"
@@ -700,7 +700,9 @@ for record in "$CCA_T"/app-open/*; do
 		'-axo pid=,ppid=') printf '%s %s\n' "$pid" "$owner" ;;
 		'-o pid=,lstart= -p '*) printf '%s %s\n' "$pid" "$started" ;;
 		'-ww -o pid=,command= -p '*|'-axww -o pid=,command=') printf '%s %s\n' "$pid" "$command" ;;
-		'-E -ww -o pid=,command= -p '*) printf '%s %s%s\n' "$pid" "$command" "${envs:+ $envs}" ;;   # ps -E：环境接在命令行后面
+		'-E -ww -o pid=,command= -p '*)   # ps -E：环境接在命令行后面。真的 Chrome 读不到（ps -E 只给命令行，2026-12-04 实测），App 读得到
+			case "$command" in *"/Contents/MacOS/Google Chrome "*) envs="" ;; esac
+			printf '%s %s%s\n' "$pid" "$command" "${envs:+ $envs}" ;;
 		*) continue ;;
 	esac
 	matched=1

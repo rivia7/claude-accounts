@@ -245,7 +245,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `alias_locked`：这个账号的别名是 Team 给的，那个 Team 的管理员锁定了别名（3.5.3-beta.7 起，4.14）：`cca rename` 改不了（`alias_locked`），
   App 里不提供改别名。几个 Team 都给了它别名时看的是这台设备照的那个（「恢复默认别名」选过的，没选过是先加入的那个）。没有这个字段（旧版 cca）当作 false。
 - `exit_tz`（3.9.3 起）：时区跟出口开没开（4.4a）：开着时 cca 打开这个账号专属的 Chrome、Claude App / ChatGPT App 带上出口所在地的时区（`TZ`，
-  取自出口检测），网页里的时间和出口 IP 对得上；终端里的会话不受影响。默认开（true）。没有这个字段（旧版 cca）当作 true；能不能开关看 `can.exit_tz`。
+  取自出口检测），网页里的时间和出口 IP 对得上；终端里的会话不受影响。新加的账号默认开（true）；3.9.12 起升级上来时已有的官方账号关掉（false，只做一次，4.4a）。
+  没有这个字段（旧版 cca）当作 true；能不能开关看 `can.exit_tz`。
 - `team_aliases`（3.8.6 起）：「恢复默认别名」能改回哪几个 Team 给的别名，`[{team: Team 的编号, name: Team 的名字, alias: 别名, locked?: true}]`，照加入 Team 的先后
   （先加入的那个锁定了别名时只有它；这台设备是管理员的 Team 给的也在里面）。`locked` 只在是 true 时有：那个 Team 的管理员锁定了别名（选了它以后这台设备上改不了，cca 问用哪个时也这样说）。没有 Team 给它别名（第三方 API 账号、键里没有邮箱的也是）时是 `[]`，
   App 不给「恢复默认别名」；只有一个时 App 带着它的 `team` 直接运行 `cca [codex|agy] rename KEY --team <编号>`，几个时走提问会话（`alias.team`，4.4）。
@@ -1104,7 +1105,9 @@ App 弹原生对话框，用户同意后，带上 `CCA_GRANT=<grant>[,<grant>…
 
 ### 4.4a 时区跟出口：`cca [codex|agy] tz KEY [on|off]`（3.9.3 起）
 
-- 开关一个官方账号的「时区跟出口」（2.2 账号的 `exit_tz`、`can.exit_tz`）。默认开；`off` 把账号记进这个工具的 `exit_tz_off`，`on` 去掉。不交互、不联网、不用同意。
+- 开关一个官方账号的「时区跟出口」（2.2 账号的 `exit_tz`、`can.exit_tz`）。新加的账号默认开；`off` 把账号记进这个工具的 `exit_tz_off`，`on` 去掉。不交互、不联网、不用同意。
+- 3.9.12 起升级上来时（config.json 里还没有 `exit_tz_old_off`）已有的官方账号记进各自工具的 `exit_tz_off`，只做一次：之后自己打开的不会再被关掉；
+  在那之前读的 `state`（只读）也已经照这样给。
 - 只管以后打开的：开着的 Chrome、App 要退出后再经 cca 打开才换（cca 打开已经开着、时区不一样的实例时说一句，照样切到前面）。出口检测没给时区时这次用这台 Mac 的时区，说一句。
 - 改好了：退出码 0，stdout 没有输出，`result` 的 `exit_tz`（带 `tool`、`key`），`message` 是给人看的那句话，App 原样显示、再读一次 `state`。
   不带 `on|off`：只在 stdout 说 `on` 或 `off`（没有事件）。退出码非 0 时 `fail` 的 `code`：`account_missing`（没有这个账号）、`unsupported`（第三方 API 账号）；写错了开关的没有 `code`。

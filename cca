@@ -2741,10 +2741,11 @@ cmd_rename() {   # cca [codex] rename <账号> <新别名>：改别名（新别�
 	printf '%s\n' "$new"
 }
 
-cmd_tz() {   # cca [codex|agy] tz <账号> [on|off]：这个账号的 Chrome、桌面 App 用不用出口所在地的时区（默认用，docs/dev/isolation.md
-	# 「时区跟出口」）。工具的 state 里关掉的账号记在 exit_tz_off（py exit-tz）；之后打开的才照它，开着的实例 cca 打开时提示退出重开。
+cmd_tz() {   # cca [codex|agy] tz <账号> [on|off]：这个账号的 Chrome、桌面 App 用不用出口所在地的时区（新加的账号默认用；升级到 3.9.12
+	# 时已有的账号关掉，只做一次，docs/dev/isolation.md「时区跟出口」）。工具的 state 里关掉的账号记在 exit_tz_off（py exit-tz）；
+	# 之后打开的才照它，开着的实例 cca 打开时提示退出重开。
 	# 不交互（图形界面、远程管理用它）；看的时候 stdout 打印 on / off
-	local key out msg usage="用法: ${CMD} tz <账号> [on | off]（账号的浏览器和 App 用出口所在地的时区，默认开）"
+	local key out msg usage="用法: ${CMD} tz <账号> [on | off]（账号的浏览器和 App 用出口所在地的时区，新加的账号默认开）"
 	[ $# -ge 1 ] && [ $# -le 2 ] || die "$usage"
 	case "${2:-}" in ''|on|off) ;; *) die "$usage" ;; esac
 	key=$(py resolve "$1") || FAIL_CODE=account_missing die "没找到账号：$1"
@@ -4077,7 +4078,36 @@ cmd_limit_resets() {   # cca limit-resets [账号]：claude.ai 的用量页。Cl
 	cmd_web "${1:-}" https://claude.ai/settings/usage 用量页 mail
 }
 
-cmd_browser() {   # Claude Code 登录时经 BROWSER 调用：在当前账号的浏览器实例里打开，登录地址没带邮箱时补上
+cmd_browser() {   # Claude Code 经 BROWSER 调用（登录页、会话里点开的链接；Codex、agy 账号登录时 cca 自己调）：在当前账号的浏览器实例里
+	# 打开（browser_open）。回调它的工具多半不看它说了什么：Claude Code（2.1.336）把它的 stdin、stdout、stderr 都接到 /dev/null，没打开时
+	# 用户什么都看不到（3.9.3–3.9.11 账号的 Chrome 停在 about:blank 就没人看见为什么）。这时 stderr 不是终端：有控制终端的话（Claude Code
+	# 起它时没有另开会话）先把要说的记下来，没打开（退出码不是 0）时连同一句开头写到终端上（browser_tell）；打开了照旧什么都不说
+	local said rc
+	if [ -t 2 ] || ! { : >/dev/tty; } 2>/dev/null || ! said=$(mktemp "${TMPDIR:-/tmp}/cca-browser.XXXXXX" 2>/dev/null); then
+		browser_open "$@"
+		return
+	fi
+	( browser_open "$@" ) 2>"$said"; rc=$?
+	[ "$rc" -eq 0 ] || browser_tell "$said"
+	rm -f "$said"
+	return "$rc"
+}
+
+browser_tell() {   # browser_tell 文件：cca _browser 没打开时，把它说的话（文件里）写到控制终端上。工具可能把终端设成了原始模式（\n
+	# 不回到行首）：每行用 \r\n 结尾；先换一行，不接在工具的提示后面
+	local line who="账号"
+	[ -z "${CCA_ACCOUNT:-}" ] || who=" ${CCA_ACCOUNT%%"("*} "
+	{
+		if [ -s "$1" ]; then
+			printf '\r\n✗ 没能在%s专属的浏览器里打开网页：\r\n' "$who"
+			while IFS= read -r line || [ -n "$line" ]; do printf '%s\r\n' "$line"; done < "$1"
+		else
+			printf '\r\n✗ 没能在%s专属的浏览器里打开网页\r\n' "$who"
+		fi
+	} >/dev/tty 2>/dev/null
+}
+
+browser_open() {   # cmd_browser 的正文：登录地址没带邮箱时补上，在当前账号的浏览器实例里打开
 	local key="${CCA_ACCOUNT:-$(py get last)}" url
 	eval "$(py env "$key")" || exit 1
 	[ -n "${CCA_PROXY:-}" ] && ACC_PROXY="$CCA_PROXY"   # 启动它的 cca 选好的出口（在外面时是本机 Clash 的端口）
@@ -9455,8 +9485,8 @@ EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
   cca web [账号] [网址]      用该账号的浏览器实例打开 claude.ai（或指定网址，如 https://ip.net.coffee/claude/）；
                              只用于官方账号
-  cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（默认开，网页里的时间和出口 IP 对得上；终端里的
-                             会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
+  cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（新加的账号默认开，网页里的时间和出口 IP 对得上；
+                             终端里的会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
   cca billing [账号]       用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
   cca cost hook [on|off]     Claude App 里的 Code 会话开始时记下它登录的账号（不开时折合金额认不出这些会话是谁的）：
                              在共享的 ~/.claude/settings.json 里加一条 SessionStart hook（会先问你）；off 去掉

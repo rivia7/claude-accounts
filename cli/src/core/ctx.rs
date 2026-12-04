@@ -532,6 +532,8 @@ pub fn reconcile_all(c: &Dict) -> R<()> {
     for tool in tools() {
         tool.clear_errs();
     }
+    // 时区跟出口只给新加的账号默认开：已有的账号记进 exit_tz_off，只做一次（要在照 Team 的配置加账号之前，session.rs 的 exit_tz_old_off）
+    crate::cmd::session::exit_tz_old_off(c);
     policy_nodes_fill(c, false);
     for tool in tools() {
         let Some(table) = tool.tab() else { continue };
@@ -582,6 +584,7 @@ pub fn cfg_clean(c: &Dict) {
                 "team_dropped",
                 "team_given",
                 "team_order",
+                "exit_tz_off",
             ]
             .iter()
             .any(|k| s.truthy(k));
