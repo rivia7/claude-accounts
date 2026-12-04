@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.7", title: "自己设置过的状态栏照你的，开关单独放在「状态栏」一节", points: [
+            .init(symbol: "rectangle.bottomthird.inset.filled",
+                  text: "Claude Code、Codex、Antigravity 里你自己设置过状态栏（Codex 是底栏）的，cca 不再往里加本次金额、上下文和额度，照你自己的。"),
+            .init(symbol: "switch.2",
+                  text: "设置里单独一节「状态栏」：开关「在状态栏里显示本次金额、上下文和额度」管 cca 启动的会话，之后启动的会话生效。"),
+            .init(symbol: "dollarsign.circle",
+                  text: "自己设置过状态栏的 Claude Code 会话不记本次金额；Codex、Antigravity 的照样记，「在用」和会话结束时那一句照旧。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上等 App 更新后，远程管理「⋯」里的这一项也改成这个说法。"),
+        ]),
         ReleaseNote(version: "3.9.6", title: "Team 的账号照它的列表排，不再给的会问你，终端能拖着换位置", points: [
             .init(symbol: "person.crop.circle.badge.questionmark",
                   text: "Team 不再给这台 Mac 上原本就有的账号时会问你收起来还是留着：App 在页顶的提示条里问，终端里在同步 Team、选账号时问。收起来的登录还留着。"),

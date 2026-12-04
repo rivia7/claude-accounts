@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 19, date: "12 月 4 日", title: "电脑上自己设置过的状态栏照你的", points: [
+            .init(symbol: "ellipsis.circle", text: "那台电脑名字右边的「⋯」里，「在状态栏里显示本次金额、上下文和额度」管电脑上 cca 启动的会话；你在电脑上自己设置过状态栏的工具不加，照你的。"),
+            .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.7，之后启动的会话才照这个。"),
+        ]),
         ReleaseNote(n: 18, date: "12 月 3 日", title: "Team 不再给的账号能在手机上收起或留着，iPad 分栏能对调两格", points: [
             .init(symbol: "person.crop.circle.badge.questionmark", text: "Team 不再给电脑上原本就有的账号时，账号页名字下面多一块：点「收起来」或「留着」，由电脑去做；收起来的登录还留着，Team 再给时不用重新登录。"),
             .init(symbol: "list.number", text: "Team 给的账号照 Team 的列表排在一起，默认的别名照排第几编号，加、去掉账号后跟着重新编号；总览、账号页照电脑上的先后。"),
