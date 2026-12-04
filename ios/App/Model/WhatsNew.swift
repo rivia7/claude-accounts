@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 23, date: "12 月 4 日", title: "折合金额的合计不再重复算，只算经 cca 登录的账号", points: [
+            .init(symbol: "dollarsign.circle", text: "电脑经几个 Team 和这台手机配对时，它的「不在列表里的账号」「无法识别账号」和会话用量里认不出账号的会话只算一份，合计不再偏多。"),
+            .init(symbol: "questionmark.circle", text: "「无法识别账号」照旧单独列在最下面，写「未计入合计」，不再算进合计。"),
+            .init(symbol: "desktopcomputer", text: "「不在列表里的账号」只算经 cca 登录的（删掉的、收起来的），直接在 Claude Code、Codex、Antigravity 里登录的不算：要电脑上的 cca 更新到 3.9.13，没更新的电脑照以前的算。"),
+        ], art: "stats"),
         ReleaseNote(n: 22, date: "12 月 4 日", title: "删掉的账号在别的设备上的用量也算进合计", points: [
             .init(symbol: "dollarsign.circle", text: "折合金额页「不在列表里的账号」也算上它们在 Team 里别的设备上的用量（以前经 Team 同步过、后来电脑上删掉或收起来的账号），同一个账号在同一台设备上的只算一次；选一台设备时那台用过的也列出来。"),
             .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.11，没更新的电脑照以前的算。"),

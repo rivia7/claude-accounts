@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.13", title: "折合金额的合计只算经 cca 登录的账号", points: [
+            .init(symbol: "person.crop.circle.badge.checkmark",
+                  text: "合计只算经 cca 登录的账号：删掉的、收起来的照旧算进去，列在各组最后一行「不在列表里的账号」；直接在 Claude Code、Codex、Antigravity 里登录的不算。"),
+            .init(symbol: "questionmark.circle",
+                  text: "「无法识别账号」的用量照旧单独列在最下面，但不再算进合计；合计按工具分开列时也不再多它一行。"),
+            .init(symbol: "clock.arrow.circlepath",
+                  text: "这一版起 cca 记下经它登录过的账号；升级前就删掉、没经 Team 同步过的 Claude、ChatGPT 账号没有记录，不再算进合计。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上等 App 更新后也这样算；电脑经几个 Team 和手机配对时，它的「不在列表里的账号」「无法识别账号」只算一份。"),
+        ]),
         ReleaseNote(version: "3.9.12", title: "账号专属的 Chrome 不再停在空白页", points: [
             .init(symbol: "globe",
                   text: "3.9.3 起开着「时区跟出口」时，账号专属的 Chrome 一直停在空白页（about:blank），登录页、网页版都没打开；现在照常打开，网页里的时区照样跟出口一致。"),
