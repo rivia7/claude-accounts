@@ -238,7 +238,7 @@ private fun CardSheet(model: AppModel, name: String, pages: List<CardPage>, step
 @Composable
 private fun CardPageView(p: CardPage) {
     Column(
-        Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 8.dp),
+        Modifier.widthIn(max = PageColumn.width).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Box(

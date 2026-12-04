@@ -50,7 +50,7 @@ fun Welcome(model: AppModel, demo: Boolean, openSettings: () -> Unit) {
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
             Column(
-                Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 30.dp),
+                Modifier.widthIn(max = PageColumn.width).fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 30.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(28.dp),
             ) {

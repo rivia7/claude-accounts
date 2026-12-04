@@ -265,7 +265,7 @@ fun ReorderScreen(model: AppModel, state: AppState, target: ReorderTarget) {
         },
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
+            Column(Modifier.widthIn(max = PageColumn.width).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = PageColumn.margin).padding(bottom = 28.dp)) {
                 if (official.value.isNotEmpty()) {
                     GroupHeader(Texts.toolName(target.tool))
                     DragGroup(official)

@@ -5,6 +5,13 @@
 // 画面参考办公室，界面上的字照实说（在用、空闲、额度用完、几点恢复、未登录、账号不符），不用比喻的词
 package com.cca.remote.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
@@ -19,10 +26,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -47,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.UsageText
 import com.cca.remote.kit.nowEpoch
@@ -132,15 +143,39 @@ data class DeskLook(val pose: DeskPose, val screen: DeskScreen, val drowsy: Bool
     }
 }
 
-/** 系统允许画动画（没在系统设置里关掉动画、没开省电模式）：不然画静止的那一帧（iPhone 的减少动态效果、低电量模式） */
+/**
+ * 系统允许画动画（没在系统设置里关掉动画、没开省电模式）：不然画静止的那一帧（iPhone 的减少动态效果、低电量模式）。
+ * 开着这一页时改了也马上跟着（iPhone 的环境值一样）：听省电模式变了的广播、系统设置里动画时长的那一项
+ */
 @Composable
 fun rememberMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
-        val scale = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        val saving = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
-        scale > 0f && !saving
+    var allowed by remember(context) { mutableStateOf(motionAllowed(context)) }
+    DisposableEffect(context) {
+        val saver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                allowed = motionAllowed(context)
+            }
+        }
+        val scale = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                allowed = motionAllowed(context)
+            }
+        }
+        ContextCompat.registerReceiver(context, saver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        context.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, scale)
+        onDispose {
+            context.unregisterReceiver(saver)
+            context.contentResolver.unregisterContentObserver(scale)
+        }
     }
+    return allowed
+}
+
+private fun motionAllowed(context: Context): Boolean {
+    val scale = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    val saving = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+    return scale > 0f && !saving
 }
 
 object DeskScene {

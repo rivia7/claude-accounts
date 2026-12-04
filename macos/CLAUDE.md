@@ -1,6 +1,6 @@
 # 界面 App（macos/）
 
-App 只经 `macos/PROTOCOL.md` 写的接口和 cca 打交道：不读 `~/.cca` 里的文件、不解析中文、不在 Swift 里重算 cca 的规则。cca 那边的接口规矩在 `docs/dev/gui-contract.md`，改接口前先读。App 怎么搭的（进程、闸门、定时器、后台运行、终端交接、内核……）、界面的规矩、工具链的坑在 `macos/README.md`「结构」「界面的规矩」「这套工具链的坑」；各功能在 App 里的那一部分在 `docs/dev/` 对应的那一份（用量和套餐档位 usage.md、内置代理 local-proxy.md、配置向导和表单 onboarding.md、Team team.md、检查更新和 `cca gui` release.md）。这边加了、改了页面、字段、提示、通知、操作，iOS 同一次做好、一起测（根目录 CLAUDE.md「几端一起做」、`ios/CLAUDE.md`「和 Mac App 对齐」）。
+App 只经 `macos/PROTOCOL.md` 写的接口和 cca 打交道：不读 `~/.cca` 里的文件、不解析中文、不在 Swift 里重算 cca 的规则。cca 那边的接口规矩在 `docs/dev/gui-contract.md`，改接口前先读。App 怎么搭的（进程、闸门、定时器、后台运行、终端交接、内核……）、界面的规矩、工具链的坑在 `macos/README.md`「结构」「界面的规矩」「这套工具链的坑」；各功能在 App 里的那一部分在 `docs/dev/` 对应的那一份（用量和套餐档位 usage.md、内置代理 local-proxy.md、配置向导和表单 onboarding.md、Team team.md、检查更新和 `cca gui` release.md）。这边加了、改了页面、字段、提示、通知、操作，iPhone、Android 同一次做好、一起测（根目录 CLAUDE.md「几端一起做」、`ios/CLAUDE.md`「和 Mac App 对齐」）。
 
 ## 命令
 - `bash macos/build.sh [--version V] [--arch universal|arm64|native] [--debug] [--out 路径.app]` — 编 App（默认 `macos/build/cca.app`，版本号取 `cca` 的 VERSION）；`bash macos/test.sh [夹具目录]` — 契约测试（解码 cca 的真实输出；源码、架构、编译器都没变时用上次编好的）。只要苹果的命令行工具，不用 Xcode

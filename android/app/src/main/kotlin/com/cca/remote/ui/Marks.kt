@@ -85,8 +85,20 @@ fun Palette.leak(s: String?): Color =
 val Palette.track: Color get() = primary.copy(alpha = 0.09f)
 val Palette.dim: Color get() = secondary.copy(alpha = 0.6f)
 
-/** 内容的版心：平板、横屏时不铺满整个宽度（iPhone 的 pageColumn） */
-fun Modifier.pageColumn(): Modifier = fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 640.dp)
+/** 内容的版心：平板、横屏时不铺满整个宽度、放在中间（iPhone 的 pageColumn）；四周的空白写在它后面，算在 640 里面 */
+fun Modifier.pageColumn(): Modifier = fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = PageColumn.width)
+
+/**
+ * 版心多宽（iPhone 的 pageColumn：最宽 640，两边的页边也算在里面，iPad 上放内容的是 600）。页边 iPhone 是 20，这边的标签页、推进去的页、设置是 16：
+ * 常见的 Android 手机最窄 360dp，放内容的 328 和最窄的 iPhone（375 − 40 = 335）差不多
+ */
+object PageColumn {
+    val width = 640.dp
+    val margin = 16.dp
+
+    /** 页边在列表外面（LazyColumn 的 contentPadding）时，里面的一项最宽多少 */
+    val inner = width - margin * 2
+}
 
 /** 用量条（Mac App 的 Meter）：灰色的底槽，按用了多少填上颜色；数据旧了填灰色（不靠透明度） */
 @Composable

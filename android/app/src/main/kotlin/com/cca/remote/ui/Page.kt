@@ -1,6 +1,6 @@
 // 账号的几页和会话列表共用的骨架（iPhone 的 PageToolbar、各页的 ScrollView）：底下五个位置的一页是大标题，左上角是这一页的图标（和 Mac App
 // 侧栏里的一样），右上角是这一页自己的按钮、配对、设置；推进去的一页（账号页、会话用量）左上角是返回。都能下拉刷新（再查一次）。内容是一列，
-// 宽屏时居中、最宽 640（iPhone 的 pageColumn）。还有几页共用的小东西：一台电脑的标题行、一块带图标的说明、两三种排法里挑放得下的那一种
+// 宽屏时居中、最宽照版心（`PageColumn`：640，含两边的页边，iPhone 的 pageColumn）。还有几页共用的小东西：一台电脑的标题行、一块带图标的说明、两三种排法里挑放得下的那一种
 package com.cca.remote.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -126,8 +126,8 @@ private fun PageList(model: AppModel, state: AppState, pad: PaddingValues, list:
             Modifier.fillMaxSize(),
             state = list,
             contentPadding = PaddingValues(
-                start = pad.calculateStartPadding(dir) + 16.dp,
-                end = pad.calculateEndPadding(dir) + 16.dp,
+                start = pad.calculateStartPadding(dir) + PageColumn.margin,
+                end = pad.calculateEndPadding(dir) + PageColumn.margin,
                 top = 4.dp,
                 bottom = pad.calculateBottomPadding() + 28.dp,
             ),
@@ -137,9 +137,9 @@ private fun PageList(model: AppModel, state: AppState, pad: PaddingValues, list:
     }
 }
 
-/** 一列里的一项：宽屏时居中、最宽 640；top：和上一项隔多远 */
+/** 一列里的一项：宽屏时居中、照版心最宽多少（`PageColumn.inner`）；top：和上一项隔多远 */
 fun LazyListScope.pageItem(key: Any, top: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) =
-    item(key) { Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(top = top), content = content) }
+    item(key) { Column(Modifier.widthIn(max = PageColumn.inner).fillMaxWidth().padding(top = top), content = content) }
 
 /** 演示模式的提示条（会话列表、总览的最上面） */
 @Composable

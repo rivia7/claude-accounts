@@ -170,7 +170,7 @@ fun LaunchSheet(model: AppModel, state: AppState, target: LaunchTarget) {
         },
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
+            Column(Modifier.widthIn(max = PageColumn.width).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = PageColumn.margin).padding(bottom = 20.dp)) {
                 if (launcher != null && !launcher.usable) {
                     Spacer(Modifier.height(14.dp))
                     Group {

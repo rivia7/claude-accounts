@@ -24,8 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -125,8 +123,8 @@ private fun Choose(model: AppModel) {
         onPauseOrDispose {}
     }
     Column(
-        // 宽屏（平板、横着）时内容最宽 640dp、放在中间：wrapContentWidth 先放开 fillMaxSize 定死的宽，widthIn 才管用
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp).wrapContentWidth().widthIn(max = 640.dp),
+        // 宽屏（平板、横着）时照版心最宽 640dp（四周的空白算在里面）、放在中间：pageColumn 的 wrapContentWidth 先放开 fillMaxSize 定死的宽，widthIn 才管用
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).pageColumn().padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
@@ -197,7 +195,7 @@ private fun cameraAllowed(ctx: Context) = ctx.checkSelfPermission(Manifest.permi
 @Composable
 private fun Centered(content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).wrapContentWidth().widthIn(max = 640.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).pageColumn().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
     ) { content() }

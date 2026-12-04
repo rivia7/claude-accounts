@@ -29,3 +29,5 @@ paths:
   `RootView` 的 `guideReady` ↔ `AppState.guideReady`；各页顶上那一句：`AccountsView` 的 `cardsTip` / `compactTip`、`AccountDetailView.tip`、`UsageStatsView`、`CostStatsView` 的 `TipCard`、`Texts.costSessionsTip` ↔ `Overview.kt` 同名的、`AccountDetail.tip`、`UsageStats.tip`、`CostStats.tip`、`CostTexts.kt` 同名的；
   `SettingsView` 的「帮助」↔ `Settings.kt` 的「帮助」；iPad「帮助」菜单的「新手教程」⇧⌘/ ↔ `KeyCommand.Tutorial`；Mac App 的 `WhatsNew.onLaunch`（CcaKit）↔ `model/WhatsNew.kt`；
   `TestDriver` 的 `--es screen tutorial|whatsnew`、`--ei step`、`--es tips off` ↔ iPhone 同名的 `-screen`、`-step`、`-tips`；App 改过的那次发布：`model/WhatsNew.kt` 最前面一条 ↔ `cca` 的 `ANDROID_APP`（`tests/android_kit.rs` 的 `released` 查）
+- 和 iPhone 的对照（docs/dev/android.md 那一节）：补上一项、改出新的差别时改它；版心 iOS `Design.swift` 的 `pageColumn`（最宽 640，含两边的页边）↔ `ui/Marks.kt` 的 `PageColumn`、`Modifier.pageColumn`；
+  动画只在系统允许时动：iOS 的减少动态效果、低电量模式 ↔ `DeskArt.kt` 的 `rememberMotion`（省电模式、动画时长，开着时改了也跟着）

@@ -83,8 +83,9 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val animate = rememberMotion()
     val guide by model.guide.state.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // 一行几张卡片（iPhone 的 LazyVGrid(.adaptive(minimum: 150, maximum: 300), spacing: 12)）：照这一页的宽度（两边各留 16、最宽 640）
-        val columns = Overview.columns(minOf(maxWidth - 32.dp, 640.dp))
+        // 一行几张卡片（iPhone 的 LazyVGrid(.adaptive(minimum: 150, maximum: 300), spacing: 12)）：照这一页放内容的宽（两边留出页边、最宽照版心：
+        // 平板上三张，和 iPad 一样）
+        val columns = Overview.columns(minOf(maxWidth - PageColumn.margin * 2, PageColumn.inner))
         TabPage(model, state, "总览", openSettings, mark = { OverviewMark(22.dp) }, extra = { LayoutMenu(model, state.accountLayout) }) {
             if (state.demo) pageItem("demo", top = 4.dp) { DemoBanner(model, "账号") }
             state.appUpdateBanner?.let { v -> pageItem("app-update", top = 4.dp) { AppUpdateBanner(model, v) } }

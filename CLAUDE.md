@@ -55,7 +55,7 @@
 - 三种工具一样的地位：Claude 有的功能，Codex、agy 能做的都要做，一起做、一起测，列工具的文案三种都列；做不了的用开关和 `unsupported` 说清楚，记进 docs/dev/parity.md（补上一项就改它）
 
 ### 几端一起做
-- 一个功能有三端：命令行（macOS、Linux）、Mac App、iPhone App（数据是配对的电脑放上来的，操作经远程管理在电脑那头运行 cca）。新功能、改了的行为同一次三端都做好、一起测，不往以后放；手机上的操作怎么加见 ios/CLAUDE.md；真做不了的（要电脑上的浏览器、终端、钥匙串）写进 docs/dev/ios.md「做不了、不做的」并说清楚为什么
+- 一个功能有四端：命令行（macOS、Linux）、Mac App、iPhone App、Android App（两个手机 App 的数据是配对的电脑放上来的，操作经远程管理在电脑那头运行 cca）。新功能、改了的行为同一次四端都做好、一起测，不往以后放；手机上的操作怎么加见 ios/CLAUDE.md，Android 照 iPhone 做（android/CLAUDE.md）；真做不了的（要电脑上的浏览器、终端、钥匙串）写进 docs/dev/ios.md「做不了、不做的」并说清楚为什么，只是 Android 做不了的写进 docs/dev/android.md「和 iPhone 的对照」
 
 ### 界面 App 的接口
 - App 只经 `macos/PROTOCOL.md` 和 cca 打交道。改了 `_gui hello|state|live`、`--json` 输出、`health.json`、事件，同时改 PROTOCOL.md、Swift 模型（`macos/Sources/CcaKit/Protocol`）和 regress 的 10g；只能加字段，删改要升 `GUI_API`
@@ -112,7 +112,7 @@
 - `remote.md` — 远程会话：宿主、配对、中转、加密、App 的「远程会话」页、网页端、手机上的账号、Codex / agy 的通知、证书助手
 - `launch.md` — 远程启动（`cca remote launch` / `template`）、后台的启动器、无头的宿主、远程管理
 - `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ios/CcaRemoteKit`、`ios/test.sh`、`ccaguest`、TestFlight
-- `android.md` — Android App：阶段表、测试机上的环境和版本（`android/box.sh`）、结构、版本号、测试
+- `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号、测试
 - `push.md` — 推送（APNs）：宿主封给手机、Team 的服务器转、推送网关 `cca-core team-push`、部署
 - `desktop.md` — 程序坞整理、Claude App 多开、启动器图标
 - `uninstall.md` — 卸载（`cca uninstall` / `cca restore`）：先后、要清掉的、不删的、测试的坑

@@ -104,15 +104,15 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = pad.calculateStartPadding(dir) + 16.dp,
-                end = pad.calculateEndPadding(dir) + 16.dp,
+                start = pad.calculateStartPadding(dir) + PageColumn.margin,
+                end = pad.calculateEndPadding(dir) + PageColumn.margin,
                 top = pad.calculateTopPadding(),
                 bottom = pad.calculateBottomPadding() + 28.dp,
             ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             item(key = "appearance") {
-                Column(Modifier.widthIn(max = 640.dp)) {
+                Column(Modifier.widthIn(max = PageColumn.inner)) {
                     GroupHeader("外观")
                     Group {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -129,7 +129,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                 }
             }
             item(key = "name") {
-                Column(Modifier.widthIn(max = 640.dp)) {
+                Column(Modifier.widthIn(max = PageColumn.inner)) {
                     GroupHeader("这台手机的名称")
                     Group {
                         TextField(
@@ -156,7 +156,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                 }
             }
             item(key = "peers") {
-                Column(Modifier.widthIn(max = 640.dp)) {
+                Column(Modifier.widthIn(max = PageColumn.inner)) {
                     GroupHeader("已配对的电脑")
                     Group {
                         if (state.peers.isEmpty()) {
@@ -178,7 +178,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                 }
             }
             item(key = "push") {
-                Column(Modifier.widthIn(max = 640.dp)) {
+                Column(Modifier.widthIn(max = PageColumn.inner)) {
                     GroupHeader("通知")
                     Group {
                         ValueRow("推送", Texts.pushState(push, state.demo))
@@ -211,7 +211,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                 }
             }
             item(key = "demo") {
-                Column(Modifier.widthIn(max = 640.dp)) {
+                Column(Modifier.widthIn(max = PageColumn.inner)) {
                     Spacer(Modifier.height(22.dp))
                     Group {
                         if (state.demo) {
@@ -227,7 +227,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                 }
             }
             item(key = "help") {
-                Column(Modifier.widthIn(max = 640.dp)) {
+                Column(Modifier.widthIn(max = PageColumn.inner)) {
                     GroupHeader("帮助")
                     Group {
                         ActionRow("新手教程", onClick = { model.guide.openTutorial() }, glyph = Glyph.Book)
@@ -243,7 +243,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                 }
             }
             item(key = "about") {
-                Column(Modifier.widthIn(max = 640.dp)) {
+                Column(Modifier.widthIn(max = PageColumn.inner)) {
                     GroupHeader("关于")
                     Group {
                         ValueRow("版本", BuildConfig.VERSION_NAME)
