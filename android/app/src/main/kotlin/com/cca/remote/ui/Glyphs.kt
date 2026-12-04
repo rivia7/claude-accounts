@@ -57,6 +57,9 @@ enum class Glyph {
 
     // 平板的分栏（rectangle、rectangle.split.2x1、sidebar.left、arrow.right.circle：切换到它的终端）
     Rect, Split, Sidebar, ArrowCircle,
+
+    // 新手引导：教程的要点、设置里的「帮助」、提示卡片（lock.shield、hand.tap、hand.pinch、calendar、bell.badge、book、lightbulb）
+    LockShield, HandTap, HandPinch, Calendar, Bell, Book, Lightbulb,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -577,6 +580,115 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             ring(12f, 12f, 9.2f)
             drawPath(poly(7.4f, 12f, 16.4f, 12f), c, style = line)
             drawPath(poly(12.6f, 8.2f, 16.4f, 12f, 12.6f, 15.8f), c, style = line)
+        }
+        Glyph.LockShield -> {
+            // 盾（上边平、两边往下收成尖），里面一把锁：锁身实心，锁梁一道弧
+            val s = Path().apply {
+                moveTo(12f * u, 2.6f * u)
+                lineTo(19.6f * u, 5.4f * u)
+                lineTo(19.6f * u, 11f * u)
+                cubicTo(19.6f * u, 15.8f * u, 16.4f * u, 19.4f * u, 12f * u, 21.4f * u)
+                cubicTo(7.6f * u, 19.4f * u, 4.4f * u, 15.8f * u, 4.4f * u, 11f * u)
+                lineTo(4.4f * u, 5.4f * u)
+                close()
+            }
+            drawPath(s, c, style = line)
+            box(9f, 10.8f, 15f, 15.8f, 1f, fill = true)
+            drawArc(c, 180f, 180f, false, pt(10.1f, 7.4f), Size(3.8f * u, 6.8f * u), style = Stroke(width = 1.5f * u, cap = StrokeCap.Round))
+        }
+        Glyph.HandTap -> {
+            // 竖着的食指点下去（指尖上面两道短弧），后面几个指节、手掌
+            val h = Path().apply {
+                moveTo(9.2f * u, 14.6f * u)
+                lineTo(9.2f * u, 6.6f * u)
+                cubicTo(9.2f * u, 5.8f * u, 9.8f * u, 5.2f * u, 10.6f * u, 5.2f * u)
+                cubicTo(11.4f * u, 5.2f * u, 12f * u, 5.8f * u, 12f * u, 6.6f * u)
+                lineTo(12f * u, 11.8f * u)
+                cubicTo(12f * u, 10.7f * u, 14.6f * u, 10.7f * u, 14.6f * u, 11.9f * u)
+                cubicTo(14.6f * u, 11f * u, 17.2f * u, 11f * u, 17.2f * u, 12.4f * u)
+                lineTo(17.2f * u, 16.2f * u)
+                cubicTo(17.2f * u, 19.2f * u, 15.2f * u, 21.2f * u, 12.4f * u, 21.2f * u)
+                lineTo(11.8f * u, 21.2f * u)
+                cubicTo(10.2f * u, 21.2f * u, 9f * u, 20.4f * u, 8.2f * u, 19.1f * u)
+                lineTo(6.6f * u, 16.3f * u)
+                cubicTo(6.1f * u, 15.4f * u, 6.6f * u, 14.4f * u, 7.5f * u, 14.3f * u)
+                cubicTo(8.2f * u, 14.2f * u, 8.8f * u, 14.6f * u, 9.2f * u, 15.3f * u)
+            }
+            drawPath(h, c, style = line)
+            val tap = Stroke(width = 1.5f * u, cap = StrokeCap.Round)
+            drawArc(c, 200f, 45f, false, pt(6.6f, 2f), Size(8f * u, 8f * u), style = tap)
+            drawArc(c, 295f, 45f, false, pt(6.6f, 2f), Size(8f * u, 8f * u), style = tap)
+        }
+        Glyph.HandPinch -> {
+            // 侧着的一只手，食指弯下来和大拇指捏着（食指、指缝、大拇指、手掌、手背一笔，中指的指节另一笔），左边两道短弧
+            val h = Path().apply {
+                moveTo(15.6f * u, 8.4f * u)
+                cubicTo(14.9f * u, 6.6f * u, 13.6f * u, 5.4f * u, 12f * u, 5.8f * u)
+                lineTo(7.8f * u, 6.8f * u)
+                cubicTo(6.5f * u, 7.2f * u, 6.6f * u, 9.1f * u, 7.9f * u, 8.9f * u)
+                lineTo(11.8f * u, 8.2f * u)
+                cubicTo(13.3f * u, 7.9f * u, 14.4f * u, 10.1f * u, 14.4f * u, 11.8f * u)
+                cubicTo(14.4f * u, 13.6f * u, 12.5f * u, 14.8f * u, 10.7f * u, 13.8f * u)
+                lineTo(7.6f * u, 11.6f * u)
+                cubicTo(6.6f * u, 10.9f * u, 5.2f * u, 11.8f * u, 5.8f * u, 13f * u)
+                lineTo(8.9f * u, 16.3f * u)
+                cubicTo(10.7f * u, 18.2f * u, 12.6f * u, 19.1f * u, 15f * u, 19.1f * u)
+                cubicTo(18.6f * u, 19.1f * u, 21.2f * u, 16.7f * u, 21.2f * u, 13.4f * u)
+                cubicTo(21.2f * u, 11.5f * u, 20.6f * u, 9.6f * u, 20.2f * u, 8f * u)
+                cubicTo(19.8f * u, 6.8f * u, 18.5f * u, 6.5f * u, 17.9f * u, 7.6f * u)
+            }
+            drawPath(h, c, style = line)
+            drawPath(curve(14.6f, 6.5f, 15.7f, 5.5f, 17.4f, 5.8f, 18f, 7.9f), c, style = line)
+            for (start in listOf(135f, 194f)) drawArc(c, start, 31f, false, pt(2.5f, 2.4f), Size(16.6f * u, 16.6f * u), style = line)
+        }
+        Glyph.Calendar -> {
+            box(3.5f, 5f, 20.5f, 20.5f, 2.6f)
+            drawPath(poly(3.5f, 9.6f, 20.5f, 9.6f), c, style = line)
+            drawPath(poly(8f, 3f, 8f, 6.6f), c, style = line)
+            drawPath(poly(16f, 3f, 16f, 6.6f), c, style = line)
+            for (y in listOf(13.2f, 16.8f)) for (x in listOf(8f, 12f, 16f)) dot(x, y, 1.05f)
+        }
+        Glyph.Bell -> {
+            // 铃（右上角挖掉一圈，放实心的角标）
+            val bell = Path().apply {
+                moveTo(4.8f * u, 17.2f * u)
+                lineTo(6.6f * u, 15f * u)
+                lineTo(6.6f * u, 10.6f * u)
+                cubicTo(6.6f * u, 7.1f * u, 8.9f * u, 4.6f * u, 12f * u, 4.6f * u)
+                cubicTo(15.1f * u, 4.6f * u, 17.4f * u, 7.1f * u, 17.4f * u, 10.6f * u)
+                lineTo(17.4f * u, 15f * u)
+                lineTo(19.2f * u, 17.2f * u)
+                close()
+            }
+            val hole = Path().apply { addOval(androidx.compose.ui.geometry.Rect(pt(13.6f, 0.6f), Size(9.6f * u, 9.6f * u))) }
+            clipPath(hole, ClipOp.Difference) {
+                drawPath(bell, c, style = line)
+                drawArc(c, 0f, 180f, false, pt(9.8f, 17.6f), Size(4.4f * u, 3.6f * u), style = line)
+            }
+            dot(18.4f, 5.4f, 3f)
+        }
+        Glyph.Book -> {
+            // 打开的书：左右两页，中间书脊
+            drawPath(curve(12f, 6.4f, 10f, 4.9f, 6.6f, 4.6f, 3f, 5.4f), c, style = line)
+            drawPath(poly(3f, 5.4f, 3f, 18.6f), c, style = line)
+            drawPath(curve(3f, 18.6f, 6.6f, 17.8f, 10f, 18.1f, 12f, 19.6f), c, style = line)
+            drawPath(curve(12f, 6.4f, 14f, 4.9f, 17.4f, 4.6f, 21f, 5.4f), c, style = line)
+            drawPath(poly(21f, 5.4f, 21f, 18.6f), c, style = line)
+            drawPath(curve(21f, 18.6f, 17.4f, 17.8f, 14f, 18.1f, 12f, 19.6f), c, style = line)
+            drawPath(poly(12f, 6.4f, 12f, 19.6f), c, style = line)
+        }
+        Glyph.Lightbulb -> {
+            val b = Path().apply {
+                moveTo(9.3f * u, 16.2f * u)
+                cubicTo(9.3f * u, 14.2f * u, 5.8f * u, 12.6f * u, 5.8f * u, 9.2f * u)
+                cubicTo(5.8f * u, 5.6f * u, 8.6f * u, 2.8f * u, 12f * u, 2.8f * u)
+                cubicTo(15.4f * u, 2.8f * u, 18.2f * u, 5.6f * u, 18.2f * u, 9.2f * u)
+                cubicTo(18.2f * u, 12.6f * u, 14.7f * u, 14.2f * u, 14.7f * u, 16.2f * u)
+                close()
+            }
+            drawPath(b, c, style = line)
+            drawPath(poly(9.4f, 18.9f, 14.6f, 18.9f), c, style = line)
+            drawPath(poly(10.4f, 21.5f, 13.6f, 21.5f), c, style = line)
         }
     }
 }

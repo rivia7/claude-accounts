@@ -188,6 +188,8 @@ data class AppState(
     val aliasResetAsk: AliasResetAsk? = null,
     /** 「调整顺序」那一页（null 是没开） */
     val reorderFor: ReorderTarget? = null,
+    /** 新手教程、更新说明弹着（AppModel.guide 说的）：和配对、新建会话那几页一样盖在上面 */
+    val guideOpen: Boolean = false,
 ) {
     fun listing(p: Peer): PeerListing? = listings[p.pid]
 
@@ -250,11 +252,20 @@ data class AppState(
     /** 现在全屏显示着终端：界面照它收起别的 */
     val terminalFullScreenShown: Boolean get() = terminalFullScreen && viewingTerminal
 
-    /** 盖在最上面的一整页（配对、新建会话、调整顺序）：下面的终端不收按键（TermView.covered：实体键盘打的字不进被盖住的会话） */
-    val overlaid: Boolean get() = pairing != null || launchFor != null || reorderFor != null
+    /** 盖在最上面的一整页（配对、新建会话、调整顺序、新手引导）：下面的终端不收按键（TermView.covered：实体键盘打的字不进被盖住的会话） */
+    val overlaid: Boolean get() = pairing != null || launchFor != null || reorderFor != null || guideOpen
 
-    /** 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序那一整页）：底下那几页摸不到（Root），设置的快捷键不管用（KeyCommand） */
+    /**
+     * 盖在底下那几页上面的（手机上的终端、配对、新建会话、调整顺序、新手引导那一整页）：底下那几页摸不到（Root），设置、新手教程的快捷键
+     * 不管用（KeyCommand）
+     */
     val covered: Boolean get() = (!wide && terminal != null) || overlaid
+
+    /**
+     * 能自己弹新手教程、更新了什么了（iPhone RootView 的 guideReady）：底下那几页出来了（配对过；home：不在设置那一页），上面没盖着别的
+     * （配对、新建会话、调整顺序、已经弹着的引导），没在问电脑上的 cca 要先问的，没在看终端（点了通知进来的先看会话）
+     */
+    fun guideReady(home: Boolean): Boolean = peers.isNotEmpty() && home && !overlaid && manageAsk == null && aliasResetAsk == null && !viewingTerminal
 
     /** 有可换的终端（下一个 / 上一个远程会话）：平板分栏里显示着不止一个；手机上只接着显示着的那一个，没得换 */
     val canCycleTerminals: Boolean get() = wide && terminals.size > 1
@@ -342,6 +353,9 @@ class AppModel(
         state = mutable.asStateFlow()
     }
 
+    /** 新手引导（新手教程、更新了什么、提示卡片）：弹着时 AppState.guideOpen；演示模式里另一份，只记在内存里（switchBackend） */
+    val guide = Guide(prefs, appVersion) { open -> mutable.update { it.copy(guideOpen = open) } }
+
     val isDemo: Boolean get() = backend.isDemo
 
     /** 直推（Pusher）用的：总是真的那一头（演示模式里推送照真的配对一直收） */
@@ -361,6 +375,7 @@ class AppModel(
         for (t in state.value.terminals) t.close()
         launcherJoined.clear()
         backend = b
+        guide.reset(b.isDemo)
         // 选着的那一页、筛选、折合金额怎么看照旧（iPhone 也只清掉推进去的那几页）
         mutable.update {
             AppState(
@@ -830,6 +845,7 @@ class AppModel(
             KeyCommand.NextTerminal -> cycleTerminals(1)
             KeyCommand.PreviousTerminal -> cycleTerminals(-1)
             KeyCommand.FullScreen -> toggleTerminalFullScreen()
+            KeyCommand.Tutorial -> guide.openTutorial()
             else -> c.tab?.let { setTab(it) }
         }
     }

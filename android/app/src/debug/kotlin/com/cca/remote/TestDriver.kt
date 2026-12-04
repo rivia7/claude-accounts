@@ -42,6 +42,7 @@ import com.cca.remote.model.NoteShown
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.TerminalSession
+import com.cca.remote.model.Tip
 import com.cca.remote.model.Toast
 import com.cca.remote.model.hostedAccounts
 import com.cca.remote.ui.KeyBarKeys
@@ -79,6 +80,8 @@ import kotlin.math.roundToLong
  *   只看一台设备；--ei account 第几个（从 0 数，各台电脑的账号接着数）：哪个账号。带了 --es screen 时这几样没写的照默认（上次记下的不算）
  * - --es screen widgets|widgets-more（照 iPhone 的 -screen）：照小组件的尺寸画的几个小组件（widget/WidgetGallery，演示模式的账号照写给小组件的
  *   那一套算）→ screen ready
+ * - --es screen tutorial|whatsnew（照 iPhone 的 -screen）：总览上面盖着新手教程（--ei step 第几步，从 0 数）、更新说明 → screen ready；
+ *   --es tips off：各页顶上的提示卡片都关掉（演示模式里只记在内存里）。带参数打开的 App 都不自己弹新手教程、更新了什么（Guide.automatic）
  * - --es name 名字：这台手机的名称（配对时告诉电脑）
  * - --es update 版本：当成配对的电脑说了 App 有这个新版本（会话列表上面的提示条、设置的「关于」里的那一行；截图用）
  * - --es pair 链接：直接配对（不问那一句）→ pair ok 配对编号 / pair fail App 说的那句话
@@ -124,7 +127,7 @@ object TestDriver {
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
         "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note", "watch",
-        "glance", "widget", "where",
+        "glance", "widget", "where", "step", "tips",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -133,6 +136,7 @@ object TestDriver {
     fun handle(activity: Activity, intent: Intent, model: AppModel): String? {
         val e = intent.extras ?: return null
         if (e.keySet().none { it in keys }) return null
+        model.guide.automatic = false
         e.getString("run")?.let { say("run " + it) }
         this.activity = (activity as? ComponentActivity)?.let { WeakReference(it) }
         TermView.sizeSpy = if (e.getBoolean("sizes")) ({ say(it) }) else null
@@ -159,6 +163,7 @@ object TestDriver {
         }
         e.getString("update")?.let { model.showAppUpdate(it) }
         e.getString("screen")?.let { pages(model, e) }
+        if (e.getString("tips") == "off") for (t in Tip.entries) model.guide.dismiss(t)
         when (val screen = e.getString("screen")) {
             "pair" -> model.startPairing()
             "pair-confirm" -> model.open(demoLink())
@@ -178,6 +183,7 @@ object TestDriver {
             "deck", "deck-full" -> demoDeck(model, screen)
             "launch", "reorder", "list-manage", "toast" -> remotePage(model, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
+            "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
         e.getString("pair")?.let { link ->
             val inv = PairInvite.parse(link) ?: return say("pair fail link")
@@ -362,6 +368,15 @@ object TestDriver {
             else -> "other"
         }
         say("where " + s.tab.raw + " " + top + " " + s.accountTool)
+    }
+
+    /** 截图用：总览上面盖着新手教程（--ei step 第几步）、更新说明 → screen ready */
+    private suspend fun guidePage(model: AppModel, e: Bundle, screen: String) {
+        if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
+        model.setTab(AppTab.Overview)
+        model.popToRoot(AppTab.Overview)
+        if (screen == "tutorial") model.guide.openTutorial(e.getInt("step", 0)) else model.guide.openWhatsNew()
+        if (model.state.value.guideOpen) say("screen ready") else say("screen fail no_guide")
     }
 
     /** 等到 ok（最多 cap 毫秒，每 100 毫秒看一次） */

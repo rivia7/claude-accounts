@@ -99,12 +99,30 @@ class AccountPagesTest {
         )
     }
 
+    /** 账号页顶上的提示卡片（照 iPhone 的 AccountDetailView.tip）：说这一页有哪几节、哪些能请电脑做 */
+    @Test
+    fun accountTipLikeTheIphone() {
+        val head = "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做"
+        val usage = "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）"
+        val tail = "最下面是这个账号在电脑上的会话，点击一个接入。"
+        val net = all.firstNotNullOf { it.account.net }
+        val claude = named("工作").account.copy(net = null, exitTz = null)
+        assertEquals(head + "）。" + usage + "；" + tail, AccountDetail.tip(claude))
+        assertEquals(head + "；刷新用量、改别名可以在这一页请电脑做）。" + usage + "；" + tail, AccountDetail.tip(claude, manage = true))
+        val codex = claude.copy(tool = "codex", net = net, exitTz = false)
+        assertEquals(head + "；刷新用量、改别名、重置额度、时区跟出口可以在这一页请电脑做）。" + usage + "和网络出口；" + tail, AccountDetail.tip(codex, manage = true))
+        assertEquals("没让远程管理：不说能请电脑做的", head + "）。" + usage + "和网络出口；" + tail, AccountDetail.tip(codex))
+        val api = named("API").account
+        assertEquals(head + "）。" + tail, AccountDetail.tip(api.copy(net = null)))
+        assertEquals(head + "）。下方是接口的连接检测；" + tail, AccountDetail.tip(api.copy(net = net)))
+    }
+
     @Test
     fun accountPageScrollsToCost() {
-        // 头、用量、每周用量（Antigravity 每组一节），然后是折合金额
-        assertEquals(3, AccountDetail.costIndex(named("工作").account))
-        assertEquals(4, AccountDetail.costIndex(named("Gemini").account))
-        assertEquals(2, AccountDetail.costIndex(named("API").account))
+        // 提示卡片那一项（关掉了也在、是空的）、头、用量、每周用量（Antigravity 每组一节），然后是折合金额
+        assertEquals(4, AccountDetail.costIndex(named("工作").account))
+        assertEquals(5, AccountDetail.costIndex(named("Gemini").account))
+        assertEquals(3, AccountDetail.costIndex(named("API").account))
         // 第三方 API 账号没有折合金额那一节；用过「工作」的两台设备在菜单里（这台电脑在前）
         val api = named("API")
         assertFalse(CostSection.shows(api.account, api.host))

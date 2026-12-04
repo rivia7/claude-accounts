@@ -69,9 +69,11 @@ import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.Appearance
 import com.cca.remote.model.Pusher
+import com.cca.remote.model.Toast
 
 /**
- * 设置（iPhone 的 SettingsView）：外观、这台手机叫什么、配对过的电脑（取消配对）、通知（推送）、演示模式、关于。帮助（A11）以后加
+ * 设置（iPhone 的 SettingsView）：外观、这台手机叫什么、配对过的电脑（取消配对）、通知（推送）、演示模式、帮助（新手教程、更新说明、
+ * 重新显示提示卡片：ui/Guide.kt）、关于
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -222,6 +224,22 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                         }
                     }
                     GroupFooter("演示模式中的电脑和会话都是模拟的，不会联网，也不影响这台手机上真实的配对。")
+                }
+            }
+            item(key = "help") {
+                Column(Modifier.widthIn(max = 640.dp)) {
+                    GroupHeader("帮助")
+                    Group {
+                        ActionRow("新手教程", onClick = { model.guide.openTutorial() }, glyph = Glyph.Book)
+                        RowDivider(start = 48.dp)
+                        ActionRow("更新说明", onClick = { model.guide.openWhatsNew() }, glyph = Glyph.Sparkles)
+                        RowDivider(start = 48.dp)
+                        ActionRow("重新显示提示卡片", onClick = {
+                            model.guide.resetTips()
+                            model.showToast("各页的提示卡片已重新显示", Toast.Style.Success)
+                        }, glyph = Glyph.Lightbulb)
+                    }
+                    GroupFooter("提示卡片在总览、账号页、用量统计、折合金额的顶上，点「知道了」后不再显示。")
                 }
             }
             item(key = "about") {

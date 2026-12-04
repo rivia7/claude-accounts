@@ -1,0 +1,60 @@
+package com.cca.remote.model
+
+import com.cca.remote.ui.Glyph
+
+// Android 上 cca App 的「更新了什么」（Mac App 的 WhatsNew，CcaKit；iPhone 的照编号 n 认先后，这边和 Mac 一样照版本号）：App 改了的那一版一条，
+// 最新的在前；升级后第一次打开时给没看过的（Guide.startIfNeeded），设置里的「更新说明」能再看。
+// version 写 cca 的 ANDROID_APP（App 改了的那一版，正式版的号）：发布时 App 改过、ANDROID_APP 改成了这一版，就在最前面加一条；
+// tests/android_kit.rs 查最前面那一条就是 ANDROID_APP，没写回归不过、发不了（docs/dev/android.md「新手引导」）。
+// 写的时候顺便看看新手教程（ui/Guide.kt 的 TutorialCard）要不要跟着改。界面上的文字照实说，不用办公室、员工这类比喻
+
+/** 卡片上的小图（新手教程的一步、更新说明的一张；ui/Guide.kt 的 CardArtView 照它画，iPhone 的 TutorialCard.Art） */
+enum class CardArt { Pair, Office, Stats, Sessions, Notify, Logo }
+
+/** 卡片上带图标的一条要点 */
+data class CardPoint(val glyph: Glyph, val text: String)
+
+/** 一个版本的更新说明：标题和几条带图标的要点，卡片上那幅小图 */
+data class ReleaseNote(val version: String, val title: String, val points: List<CardPoint>, val art: CardArt = CardArt.Logo)
+
+object WhatsNew {
+    /** 最新的在前 */
+    val all: List<ReleaseNote> = listOf(
+        ReleaseNote(
+            version = "3.9.4",
+            title = "Android 版的第一版",
+            points = listOf(
+                CardPoint(Glyph.Grid, "和 iPhone 版一样的五页：总览、用量统计、折合金额、远程会话、共享与同步；和电脑上的 cca 配对一次（扫电脑上的二维码）就能看。"),
+                CardPoint(Glyph.Terminal, "在手机上接着用电脑上的 Claude Code、Codex、Antigravity：点一个会话接入，可以操作，也可以只看；平板上右边能同时显示几个终端。"),
+                CardPoint(Glyph.Bell, "会话做完了、在等你时会通知你，账号的额度用完、恢复时也会通知；经 Team 的服务器直接推送，不用 Google 的推送服务。"),
+                CardPoint(Glyph.Window, "桌面上可以放「账号额度」小组件，不打开 App 也能看各个账号的额度。"),
+            ),
+        ),
+    )
+
+    /** 打开 App 时给哪几条（show，最新的在前）、要记下看到了哪一版（seen；null 是不改） */
+    data class Launch(val show: List<ReleaseNote>, val seen: String?)
+
+    /**
+     * 打开 App 时（Guide.startIfNeeded；和 Mac App 的 WhatsNew.onLaunch 一个规矩）：比上次看到的那一版新就记下现在这一版；新手教程还没看过的
+     * 不给（教程里都讲了）；给比上次看到的新、不比现在新的那几条，不知道上次看到哪一版（没记下、认不出）只给现在这一版的；没升级、降级了不给也不改。
+     * current 是 App 的版本号（versionName：cca 的 VERSION，App 没改的版本也带着新的号），各条的是 App 改了的那一版：照先后比，不要正好相等
+     */
+    fun onLaunch(tutorialDone: Boolean, lastSeen: String?, current: String, notes: List<ReleaseNote> = all): Launch {
+        val cur = AppVersion.of(current) ?: return Launch(emptyList(), null)
+        val floor = lastSeen?.let { AppVersion.of(it) }
+        val seen = if (floor == null || cur > floor) current else null
+        if (!tutorialDone) return Launch(emptyList(), seen)
+        val show = notes.filter { n ->
+            val v = AppVersion.of(n.version)
+            v != null && v <= cur && (if (floor != null) v > floor else v == cur)
+        }
+        return Launch(show, seen)
+    }
+
+    /** 设置里的「更新说明」：不比现在新的都给（最新的在前） */
+    fun history(current: String, notes: List<ReleaseNote> = all): List<ReleaseNote> {
+        val cur = AppVersion.of(current) ?: return notes
+        return notes.filter { n -> AppVersion.of(n.version)?.let { it <= cur } ?: false }
+    }
+}

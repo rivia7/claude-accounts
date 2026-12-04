@@ -18,7 +18,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A8 | 推送的客户端：前台服务一直连着每台配对的 Team 服务器 | 做完了（2026-12-03）：会话里的通知弹成系统的通知（接着的会话推来的、会话里的程序写的 OSC 777 / 9、直推收到的，同一条只弹一次），点了回到那个会话、额度的打开那个账号；直推的登记照 iPhone 的规矩，前台服务连着每台服务器、闹钟叫醒说 PING、断了越等越久地重连，开机、更新以后接着连；终端在后台待 30 秒就断开、回到前台重新接上；设置里「通知」那一节、总览最下面那一句（「推送」）。`bash android/box.sh test` 单元测试 106 个（`:kit` 12、App 94：多了 `PushTest` 16 个，钟和定时器拨着走）、截图 68 张（多了设置里「通知」那一节、拉下来的通知栏）；`bash android/box.sh e2e` 19 个都过（多了静态的 `same_sounds`；`in_the_emulator` 多了直推：后台、深度待机时弹通知，点它回到会话，两条路来的只弹一次，更新以后接着收，取消配对后前台服务停了）。端到端里看出来、一起修了的：点通知带的 `account` 撞上调试版 TestDriver 认的键，点了以后它停了在跑的那一项（点通知带的键都加上包名）；模拟器默认没开深度待机（`force-idle` 只说没开）。审查里看出来、一起修了的：设置里「推送」那一行要等连完服务器才跟着通知的开关变（读到就先说）；重连、闹钟叫醒的测试用了真的时间、等回音的那一条测不出来（换成拨着走的钟，补上退避、待机时补连、旧连接再来的事件、取消配对、演示模式）；换了声音没有东西逼着换渠道的编号（编号带上采样的指纹，`same_sounds` 查）。Team 的服务器还没升到级别 4，真机没试过（「推送」的「没验证的」） |
 | A9 | 平板的排法、键盘快捷键 | 做完了（2026-12-04）：宽的时候（平板、宽 720dp 以上）五个标签换成左边一竖排，「远程会话」分两栏：左边会话列表、右边一格一个终端（照 iPad 的 `TerminalDeck` 摆，最多一个、两个、四个），全屏时几格铺满；接着键盘时的快捷键照 iPad 的 `.commands`，⌘ 换成 Ctrl+Alt（Android 把带 Meta 的组合键留给系统，App 收不到）（「平板、键盘快捷键」）。`bash android/box.sh test` 单元测试 116 个（`:kit` 12、App 104：多了 `DeckTest` 8 个、`KeyCommandTest` 2 个）、截图 76 张（多了平板模拟器上的 8 张：横着竖着的分栏、全屏、账号页，按一遍快捷键对着 App 说的看）；`bash android/box.sh e2e` 19 个都过。审查里看出来、一起修了的：平板全屏时状态栏、导航栏的图标还照浅色主题；盖着新建会话、配对、调整顺序那一整页时实体键盘打的字还进下面的终端（`TermView.covered`）；换到只看的那一格时软键盘还弹着；手机上整页的终端盖着设置时「全屏显示」的快捷键用不了。真的平板、接实体键盘的真机没试过；帮助的那三项跟新手引导（A11），main 上的贴图片、起别名、iPad 分栏两格对调（合进 main 以后）往后放 |
 | A10 | 小组件 | 做完了（2026-12-04）：桌面上的「账号额度」小组件，照 iPhone 的（「小组件」）：看哪个工具的账号加的时候选（Android 12 起可以不选、以后长按再改）；窄的头几个账号各两行，宽的一个账号一行，高的一个账号两行、右边两条用量上下排，最多 6 个，放不下的写「另有 N 个账号」；点一行打开那个账号的那一页，点别处打开总览。画的是 App 取到用量时照 iPhone 的口径算好、用同一把钥匙封着存的那一份，到时间线上的下一个时候（额度恢复、用量重置、「几分钟前更新」换字）闹钟叫它重画。`bash android/box.sh test` 单元测试 125 个（`:kit` 12、App 113：多了 `GlanceTest` 9 个）、截图 80 张（多了照小组件的尺寸画的 4 张：api37 的两页和深色的一页、api26 的一页；第一页最底下、截图外另画着最满的一个）；`bash android/box.sh e2e` 19 个都过（`in_the_emulator` 多了小组件：App 写的那一份另开读得出来，像在桌面上加的那样放一个、桌面上画出 alice 那一行，点它打开 App 里 alice 的那一页，取消配对后说没配对）；`bash android/box.sh release` 验过（新的依赖没多要权限，签好的 3.9 MB）。截图、审查里看出来、一起修了的：App 一开就崩（Glance 带进来的 WorkManager、Room 自带的 R8 规则在完整模式下留不住反射要用的构造函数，`proguard-rules.pro` 补了两句；box.sh 等不到 App 说话时打出崩溃的日志）；Android 12 以前右边的百分比、那句话比同一行的字高一点；账号多了 Glance 的视图超了上限就整个画不出来（最多 6 个，空白不用 `Spacer`，圆点、小条是着色的图）；Android 12 以前换了深浅色要等下次重画（App 在跑时马上重画）；密钥库一时出错时一直画成没配对；量的和画的尺寸各写一份（合成 `SmallSize`、`LineSize`、`TallSize`）。App 关着时不在后台取用量、没有锁屏上的那一种、Android 15 以前加的时候没有画好的预览（「和 iPhone 不一样的」「没验证的」） |
-| A11 | 新手引导、演示模式、「更新了什么」 | |
+| A11 | 新手引导、演示模式、「更新了什么」 | 做完了（2026-12-04）：新手教程（五张，字照 iPhone）、「更新了什么」（照 Mac 按版本号认先后，最前面一条就是 `ANDROID_APP`：`tests/android_kit.rs` 的 `released` 查，发布的 skill 第 2 步写上了）、各页顶上的提示卡片、设置里的「帮助」，平板上 Ctrl+Alt+Shift+/ 打开新手教程（「新手引导」）；演示模式 iPhone 和引导一起补的那几样前几个阶段已经照着做了。`bash android/box.sh test` 单元测试 136 个（`:kit` 12、App 124：多了 `GuideTest` 10 个、`AccountPagesTest` 1 个）、截图 89 张（多了 9 张：新手教程的第一张、最后一张、更新说明，不带提示卡片的总览和账号页，深色的教程，api26 的教程和更新说明，平板上用快捷键打开的教程）；`bash android/box.sh e2e` 19 个都过。审查里看出来、一起修了的：引导弹着时按返回可能先退了下面那一页（平板全屏的终端、从设置回来以后推进去的账号页：引导一直登记着返回键，排到了后来重新登记的后面；改成弹出来时才登记，`keys_check` 在全屏的终端上打开引导、按返回看）；点「知道了」时提示卡片在原地淡出、下面的一下子跳上来叠在一起（照 iPhone 淡出、收起，下面的跟着挪）；自己弹的条件只写在界面里、没测（挪进 `AppState.guideReady`，`GuideTest` 一样一样盖上去看）；远程会话那张最后一条的小图是键盘（照 iPhone 的 hand.pinch 画了一个）；测试里同一个假的后端写了三份（合成 `Listed`）。顺手修了小组件的 `GlanceTest` 偶尔不过（演示的数据照查的那一刻算，两次查之间「1 小时 5 分」可能变成「1 小时 4 分」，App 照理该再写一次：照第二次查到的比） |
 | A12 | 切到后台再回来这些；和 iPhone 逐项对照，然后加进「几端一起做」 | |
 
 定下来的（维护者 2026-12-03，别重新讨论）：
@@ -145,11 +145,12 @@ android/
 ### App
 `:app`（`app/src/main/kotlin/com/cca/remote/`）照 iPhone App（`ios/App`）的分法，样子、口径、说法照它（成对修改见 `.claude/rules/android-app.md`）：
 - `model/`：`AppModel.kt`（整个 App 一份，放在 `CcaApp` 里，进程活着就在：状态是一个 `StateFlow<AppState>`，界面只读它、只调它的方法；配对的几步、15 秒查一次、会话的先后都在这里）、
-  `Backend.kt`（真的经 `:kit` 的 `RemoteClient`，演示的不联网）、`Demo.kt`（演示的数据，和 iPhone 的 `Demo.swift` 一样）、`Store.kt` 和 `Keystore.kt`（下面「存的东西、权限」）、`Terminal.kt`（接着的终端，下面「终端」）
+  `Backend.kt`（真的经 `:kit` 的 `RemoteClient`，演示的不联网）、`Demo.kt`（演示的数据，和 iPhone 的 `Demo.swift` 一样）、`Store.kt` 和 `Keystore.kt`（下面「存的东西、权限」）、`Terminal.kt`（接着的终端，下面「终端」）、
+  `Guide.kt` 和 `WhatsNew.kt`（新手引导，下面「新手引导」）
 - `ui/`：一页一个文件（`Welcome.kt` ↔ `RootView.swift` 的 `WelcomeView`、`Sessions.kt`、`Pair.kt`、`Settings.kt`，账号的几页见下面「账号的几页」，终端那几个见下面「终端」）；`Root.kt`（Navigation Compose：
   底下五个标签的那一页 → 设置 → 开源许可，配对是盖在上面的一层，跟着 `AppState.pairing` 走；终端在手机上也是盖在上面的一层，跟着 `AppState.terminal` 从右边滑进来，平板分栏时在「远程会话」右边：「平板、键盘快捷键」）；
   `Texts.kt`（界面上的字，照 `Texts.swift`）；`Design.kt`（颜色、字号、几样小部件：照 iPhone 的样子，不用 Material 默认的）；`Glyphs.kt`（自己画的十几个图标，不带 Material Icons 那个大包）；
-  `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）
+  `Scanner.kt`（CameraX 取景）、`Qr.kt`（ZXing 认，正的、反色的都认）；`Guide.kt`（新手教程、更新说明的卡片，各页顶上的提示卡片：下面「新手引导」）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
   （账号的几页：`--es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
@@ -157,11 +158,12 @@ android/
   说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
   `src/debug` 的 `widget/WidgetGallery.kt`，和 iPhone 的 `GlanceGallery` 同名的两页），`--ez glance true` 说 App 写给小组件的那一份（`glance 几个账号 工具:名字:标签=百分比,…`，和 iPhone 的 `-test-glance` 一样），
-  `--ez widget true` 请桌面放一个，`--ez where true` 说 App 在哪一页），
+  `--ez widget true` 请桌面放一个，`--ez where true` 说 App 在哪一页；新手引导：`--es screen tutorial|whatsnew`（`--ei step 第几步`）、`--es tips off` 关掉提示卡片，和 iPhone 的
+  `-screen tutorial|whatsnew`、`-step`、`-tips off` 一样；带参数打开的都不自己弹新手教程、「更新了什么」），
   说的话打到 logcat（标签 `cca-test`，先说 `run 记号`：读的只认那一句往后的，不靠 `logcat -c`，它时不时清不掉）；`src/release` 的那一份什么都不做
 
 和 iPhone 不一样的、往后放的：
-- 设置里还没有帮助（A11）。账号的几页、远程启动和远程管理、终端、推送和 iPhone 不一样的在下面「账号的几页」「远程启动、远程管理」「终端」「推送」
+- 账号的几页、远程启动和远程管理、终端、推送、新手引导和 iPhone 不一样的在下面「账号的几页」「远程启动、远程管理」「终端」「推送」「新手引导」
 - 排序：iPhone 是列表的编辑模式，Android 拖每一行右边的把手；两边都是不点「排序」也能长按一行拖。读屏：Android 用这一行的「上移」「下移」，
   「排序」按钮说双击以后做什么（「调整会话的先后」「结束排序」；iPhone 的提示是「拖动会话右边的把手调整先后」）。拖的时候列表刷新了不打断，
   放手时对上现在的列表（没了的去掉、新来的照它现在的位置插回去：`AppModel.kt` 的 `settled`）；拉下来刷新、开关、对话框是 Material 的样子
@@ -179,7 +181,7 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
 - 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
-- 往后放的：新手的提示卡（A11）。小组件是 A10 做的，见下面「小组件」；平板上的样子见下面「平板、键盘快捷键」；账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
+- 各页顶上的提示卡片是 A11 做的，见下面「新手引导」；小组件是 A10 做的，见下面「小组件」；平板上的样子见下面「平板、键盘快捷键」；账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
 
 ### 远程启动、远程管理
 A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账号页上的那几个按钮做，样子、口径、说法照它（iPhone 照 Mac App）。请电脑做的都经那台电脑的启动器
@@ -263,11 +265,11 @@ A9：照 iPad（ios.md「App」的 `TerminalDeck.swift`、`CcaApp.swift` 的 `.c
 - 接着键盘时的快捷键（`model/KeyCommand.kt` ↔ iPad 的 `.commands`，名字、什么时候灰着照它）：iPad 的 ⌘ 在这边是 Ctrl+Alt。Android 把带 Meta（Mac 键盘的 ⌘、PC 键盘的 Windows 键）的组合键
   留给系统，普通的 App 收不到（`PhoneWindowManager` 的「Reserve all the META modifier combos」，要系统才有的权限才放行；模拟器里按过，一个都没到）；Ctrl 加一个键在终端里另有用处
   （Ctrl+R 是 shell 往回搜），Ctrl+Alt 和 Android 上的终端 Termux 一样。Ctrl+Alt+, 设置…、Ctrl+Alt+R 刷新、Ctrl+Alt+Shift+] / Ctrl+Alt+Shift+[ 下一个 / 上一个远程会话（分栏里两格以上时）、
-  Ctrl+Alt+Enter 全屏显示远程会话 / 退出全屏显示、Ctrl+Alt+1～5 五个标签页（在设置里时先回到底下那几页）。
+  Ctrl+Alt+Enter 全屏显示远程会话 / 退出全屏显示、Ctrl+Alt+1～5 五个标签页（在设置里时先回到底下那几页）、Ctrl+Alt+Shift+/ 新手教程（iPad「帮助」菜单的 ⇧⌘/）。
   `MainActivity.dispatchKeyEvent` 在终端以前先看，用得了的吞掉（按住的重复、松开的也吞），别的照旧给终端；系统列快捷键的那一页（Meta+/）里有这几项（`onProvideKeyboardShortcuts`）
 - 和 iPad 不一样的：快捷键是 Ctrl+Alt 加一个键（上面）；五个标签在左边一竖排（iPad 是顶上那一排、能放进侧栏）；全屏时状态栏、导航栏也收起来（和手机的全屏一样，从边上划一下暂时出来；iPad 不收是因为收了顶上让出的反而更高）；
   盖在上面的页（配对、新建会话、调整顺序，手机上还有整页的终端）开着时「设置…」用不了（iPad 的设置是再盖一层）；没有「外观」（Android 列的只有带键的，在设置里改）；
-  「新手教程」「更新说明」「重新显示提示卡片」跟新手引导一起做（A11）；设置是推进导航的一页（手机上也是；iPad 是再盖一层），在设置里时分栏的几格照样接着，
+  iPad「帮助」菜单的三项只有新手教程带快捷键，更新说明、重新显示提示卡片在设置的「帮助」里（Android 没有菜单栏）；设置是推进导航的一页（手机上也是；iPad 是再盖一层），在设置里时分栏的几格照样接着，
   回来时重新画（宿主重放屏幕；捏合的大小、滚到的地方从头来）
 
 ### 推送
@@ -340,6 +342,28 @@ A10：照 iPhone 的「账号额度」（ios.md「小组件」）：主屏幕上
   Android 12 以前换了深浅色，App 不在跑时要等下一次重画才换（上面「画法」）
 - 没验证的：真机的桌面（各家给的大小、圆角、深浅色不一样）、Android 12 以前真的桌面上的样子（api26 只截了照尺寸画的那一页）、Android 15 以前加小组件时的样子；到点换字只在单元测试里测了
 
+### 新手引导
+A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 Mac App 的 `Guide.swift`、CcaKit 的 `WhatsNew`）：新手教程、「更新了什么」、各页顶上的提示卡片、设置里的「帮助」。
+- 新手教程（`ui/Guide.kt` 的 `TutorialCard`）：iPhone 的五张（配对、总览、用量统计和折合金额、远程会话、通知和设置），字照抄，只改了说 iPad 的两处（「底下五页（平板上在左边）」「平板上右边能同时显示几个终端」）；
+  上面的小图（`CardArtView`）用 App 里真的部件画，要点前面的小图标照 iPhone 用的 SF Symbols 画（`Glyphs.kt`），总览那张是演示模式里的三个账号（在用、额度用完、未登录或登录失效：`GuideArt.officePicks`）。左右划、点按钮、点下面的点翻（`CardSheet`：`HorizontalPager`；
+  `PageDots` 超过 12 页写「3 / 37」）；「跳过」「开始使用」、返回、平板上点卡片外面都算看过（`Guide.finishTutorial`）；字放大了放不下时最后一张不要「上一步」
+- 「更新了什么」（`model/WhatsNew.kt`）：照 Mac 按版本号认先后（iPhone 照编号 `n`：它的版本号一直是 1.0；这边的 `versionName` 是 cca 的 `VERSION`，下面「版本号」）。一条的 `version` 写 cca 的 `ANDROID_APP`：
+  发布时 App 改过、`ANDROID_APP` 改成了这一版，就在最前面加一条（维护者 2026-12-04 定的）；卡片上那行小字是「3.9.4 更新了什么」（Mac 的写法，iPhone 写日期）。`tests/android_kit.rs` 的 `released`
+  查最前面那一条就是 `ANDROID_APP`，没加的话回归不过、发不了。打开时给哪几条（`WhatsNew.onLaunch`，和 Mac 的一个规矩，`GuideTest` 用 Mac 的那张表）：比上次看到的新就记下现在这一版；
+  教程还没看过的不给（教程里都讲了）；上次看到哪一版不知道时只给这一版的；看过的给比它新、不比现在新的几条。第一条「Android 版的第一版」先写着现在的 `ANDROID_APP`（3.9.4），第一次正式发 Android 版时跟着改成那一版。
+  测试版的安装包（versionName 是 3.9.7-beta.1，`ANDROID_APP` 写 3.9.7）装上时这一条比自己新，不给、更新说明里也没有，正式版装上才有
+- 没有 iPhone 那条「有引导以前就配对过的算看过教程」：Android 版一开始就有引导
+- 什么时候自己弹（`AppState.guideReady`；`ui/Root.kt` 等一会儿再 `Guide.startIfNeeded`）：有配对、在底下那几页（不在设置、开源许可）、没在配对、没开新建会话、调整顺序、电脑上的 cca 问的那几句、没在看终端（点了通知进来的先看会话），
+  再等 0.7 秒（让刚关的那一页收起来）；打开 App 以后（进出演示也算一次）只看一次。调试版的 TestDriver 带参数打开的不自己弹（`Guide.automatic`）。从设置里打开的盖在设置上面
+- 样子：手机上盖住整个屏幕、从下面滑上来（`GuideOverlay`）；平板上（`isTablet`）是中间一张卡片（最大 540 × 720dp，离边上至少 24dp），外面一层半透明的、点了收起（iPad 弹出的那种）。
+  弹着时和配对、新建会话那几页一样盖在上面（`AppState.guideOpen` 算进 `overlaid`）：下面那几页读屏不念、摸不到，终端不收按键，「设置…」「新手教程」的快捷键用不了；返回键收起（弹出来时才登记返回键：后登记的先收到，排在底下那几页、平板全屏的终端前面）
+- 提示卡片（`ui/Guide.kt` 的 `TipCard`、`tipItem`）：总览（卡片、紧凑两种样子各一句）、账号页（`AccountDetail.tip`：那台电脑让这台手机远程管理时说能请电脑做的那几样）、用量统计、折合金额、
+  会话用量顶上的「这一页怎么看」，字照 iPhone；点「知道了」淡出、收起，下面的跟着挪上来（iPhone 的 `withAnimation`），以后不再出现；那一项一直在列表里（关掉了是空的），后面的是第几项不跟着变（`AccountDetail.costIndex`）；编号（`model/Guide.kt` 的 `Tip`）和 iPhone、Mac 的一样
+- 记在设置里：`guide.tutorialDone`、`guide.dismissedTips`、`guide.whatsNewSeen`（和 iPhone、Mac 同名）；演示模式只记在内存里，每次进演示都像刚装好（会弹教程），退出演示照真的那一份
+- 设置里的「帮助」：新手教程、更新说明（全部的，新的在前）、重新显示提示卡片（底下说一句「各页的提示卡片已重新显示」）
+- iPhone 和引导一起补的另外几样，这边前几个阶段就照着做了：演示模式时各页的标题下面写着「演示模式」（`Design.kt` 的页头；终端页的写在第二行最前面），浮出的提示
+  （`ToastHost`，同时让读屏播报），账号页「每周用量」右边留出「折合金额」的刻度宽（`LocalWeeklyGutter`）。用量统计、折合金额最下面那句说明 iPhone 挪进了卡片，这边本来就没搬那两句
+
 ### 版本号
 `versionName` 就是 `cca` 的 `VERSION`（App 的编译脚本读仓库根 `cca` 里的那一行）。`versionCode` 照它算：主 × 10⁸ + 次 × 10⁶ + 修订 × 10⁴ + 测试版的号（正式版是 999）× 10 + 私有版的编号，
 先后和 `ver_gt` 一样（测试版排在同一版的正式版前面，私有版 X.Y.Z.1 排在 X.Y.Z 后面）。次、修订号到 99，测试版的号到 998，私有版的编号到 9：超出了编译就报错（到时候换算法，只能往大里换：Android 不让 versionCode 往回走）。
@@ -366,7 +390,7 @@ A10：照 iPhone 的「账号额度」（ios.md「小组件」）：主屏幕上
 
 ## 测试
 - 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标、终端用的 xterm.js 和网页端的是同一份、
-  发布用的（`released`：R8 开着、不改名字，证书的摘要和这里写的一样，`ANDROID_APP` 是不比 `VERSION` 新的正式版，下载的固定链接各处一样），
+  发布用的（`released`：R8 开着、不改名字，证书的摘要和这里写的一样，`ANDROID_APP` 是不比 `VERSION` 新的正式版、「更新了什么」最前面那一条就是它，下载的固定链接各处一样），
   `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
@@ -390,8 +414,12 @@ A10：照 iPhone 的「账号额度」（ios.md「小组件」）：主屏幕上
   配对变了重新登记、取消了的不再连着、都取消了停前台服务，跟着 App 的状态（演示模式里的不算）；钟和定时器拨着走（`VirtualTime`）：闹钟叫醒时说 PING、听到回音才放开唤醒锁、
   没回音最多醒 25 秒，断了等 1、2、4……300 秒再连、连上了从头算，睡着时定时器不走、闹钟叫醒时到点的马上连，网络换了马上说一声、等着重连的马上连，
   停了的、换下来的那一条再来的事件不算数；终端在后台断开、回到前台照原来的大小重新接上；设置里那几句）），平板的 `DeckTest`（几格怎么放、换、断开，换页、变宽变窄、全屏，记着几格，`DeckLayout` 的位置和 iPad 一样）、`KeyCommandTest`（哪个键是哪一项、什么时候用得了），
+  新手引导的 `GuideTest`（「更新了什么」给哪几条：Mac 的那张表；更新说明、教程的字都在、没有比喻，教程五步；头一次弹教程、只弹一次，升级了给新的，「跳过」、TestDriver 打开的不弹，
+  设置里再打开，提示卡片关掉了记着、重新显示，演示模式另一份只在内存里，总览那张小图的三个账号，弹着时盖着下面那几页、快捷键用不了，
+  什么时候能自己弹（`AppState.guideReady`：配对、新建会话、问着的那几句、看着终端……一样一样盖上去看）），
   再开 api37、api26 两台模拟器：先让 App 把真的密钥库试一遍（TestDriver 的 `--es selftest store`：封了能开、换了实例还能开、对调的开不了、重开以后身份不变，不过就停），再截演示的数据的每一页
-  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步）；api37 另有深色的六张、
+  （欢迎页、会话列表、排序、配对的几步、设置、开源许可、终端（演示的会话：整页、全屏、只看）、账号的几页（总览、账号页、用量统计、折合金额、共享与同步：顶上带着提示卡片）、新手教程的第一张、更新说明；api37 另有深色的七张（多了新手教程）、
+  新手教程的最后一张、不带提示卡片的总览和账号页（照坐标点、照位置滚的那几张都带 `--es tips off`，和 iPhone 的 `ios/test.sh` 一样不带提示卡片）、
   系统画的启动器图标、有新版本时的两张（会话列表上面的提示、设置的「关于」，TestDriver 的 `--es update 版本`）、设置里「通知」那一节、拉下来的通知栏（演示的一条，
   TestDriver 的 `--ez sample-note true`）、账号的几页的别的样子（账号页、折合金额页往下滚的几张，
   滚到「折合金额」的账号页，会话用量展开一个，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
@@ -400,11 +428,12 @@ A10：照 iPhone 的「账号额度」（ios.md「小组件」）：主屏幕上
   远程启动、远程管理的 16 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单，账号页上改别名的菜单和对话框、能管理时的账号页，重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
   `--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
-  api26 十一张：它的终端那张是画不了终端的那一句说明，见「终端」；小组件那张是 Android 12 以前的画法），
+  api26 十三张：它的终端那张是画不了终端的那一句说明，见「终端」；小组件那张是 Android 12 以前的画法），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）；再开平板（`tablet`：Pixel Tablet 的屏幕、Android 17）：
   横着的会话列表、分栏两格、全屏、总览、账号页，竖着的分栏（上下两格）、总览，按一遍快捷键（`keys_check`：`input keycombination` 按 Ctrl+Alt 加一个键，App 说按了哪一项（`key 名字`），
-  之后在哪一页、全不全屏、正在用哪一格（`--ez watch true`）一样一样对，用不了的那一项 App 不该说）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
+  之后在哪一页、全不全屏、正在用哪一格（`--ez watch true`）一样一样对；Ctrl+Alt+Shift+/ 的新手教程先盖在全屏的终端上，按返回要先收起它、全屏不变，最后再打开一次截一张；
+  用不了的那一项 App 不该说）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
   那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 8 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
   结束会话、远程启动、远程管理、推送、账号的状态（Android 的另查新版本的那一项 `android`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
@@ -443,7 +472,8 @@ A10：照 iPhone 的「账号额度」（ios.md「小组件」）：主屏幕上
 
 ### 新版本的提示
 - `cca` 的 `ANDROID_APP` 是 App 最近一次改动的那一版（正式版的号）。改了 `android/` 里进安装包的东西（除了 `guest`、单元测试、调试版才有的 `app/src/debug`、`box.sh`、`docker`、说明），就把它改成要发的那个正式版（发测试版时也写正式版的号）；
-  release.sh 查（`apk_paths`）：上一个正式版以后改过，它就得是这次要发的正式版；没改过的，不能比这次的新
+  release.sh 查（`apk_paths`）：上一个正式版以后改过，它就得是这次要发的正式版；没改过的，不能比这次的新。改了它的那次在 `model/WhatsNew.kt` 最前面加一条「更新了什么」
+  （`version` 写同一个号，`tests/android_kit.rs` 的 `released` 查：上面「新手引导」）
 - 电脑上的 cca 把它放进给手机的状态（`status.rs` 的 `android_of` → `host_of` 的 `android`），只给正式的公开版、不比这台电脑上的 cca 新的：先改好的号在那一版发布以前（测试版、私有版上）不说，
   测试版、私有版的发布不带安装包。iPhone 不经这里更新：Swift 的 `HostStatus` 没有这一项，`:kit` 的 `HostStatus.androidApp` 是 Android 才有的
 - App 拿配对的各台电脑说的里最新的、比自己新的正式公开版（`AppModel.kt` 的 `appUpdateOf`，先后照 `AppVersion.kt`：和 `ver_gt` 一样），会话列表上面一条「App 有新版本 X」：「下载」打开固定链接，

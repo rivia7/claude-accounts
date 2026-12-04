@@ -29,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,7 @@ import com.cca.remote.model.AccountTrouble
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.LaunchTarget
+import com.cca.remote.model.Tip
 import com.cca.remote.model.costShown
 import com.cca.remote.model.sessionsOf
 import kotlinx.coroutines.delay
@@ -93,6 +95,7 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
     val (peer, a) = found
     val host = state.listing(peer)?.status
     val costShows = CostSection.shows(a, host)
+    val guide by model.guide.state.collectAsState()
     // 滚过了（只在头一次打开时滚：从终端返回时不再滚）
     var focused by rememberSaveable(ref) { mutableStateOf(false) }
     LaunchedEffect(ref, focusCost) {
@@ -104,6 +107,7 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
     // 每周用量的图右边留出和下面折合金额的纵轴一样宽的一栏：同一周的柱子上下对齐（和 Mac App 一样）
     CompositionLocalProvider(LocalWeeklyGutter provides CostChart.gutterLabels(state.costShown(a.cost), state.costDays)) {
         PushedPage(model, state, Texts.nonEmpty(a.name) ?: "账号", back, list = list) {
+            tipItem(model, guide, Tip.Account, AccountDetail.tip(a, manage = state.manageable(peer)), top = 8.dp, bottom = 18.dp)
             pageItem("header", top = 8.dp) { AccountHeader(model, state, peer, a, now) }
             pageItem("usage", top = 26.dp) { UsageSection(model, state, a, now, peer) }
             // Antigravity 的额度分几组：每组一节（电脑上的 cca 每组各记一份，和 Mac App 一样）
@@ -126,8 +130,21 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
 }
 
 object AccountDetail {
-    /** 「折合金额」那一节是这一页的第几项（头、用量、每周用量的一节或几组，然后是它） */
-    fun costIndex(a: AccountStatus): Int = 2 + (if (a.isAPI) 0 else a.weeksGroups?.takeIf { it.isNotEmpty() }?.size ?: 1)
+    /** 「折合金额」那一节是这一页的第几项（最前面是提示卡片那一项，关掉了也在、是空的；然后是头、用量、每周用量的一节或几组，再是它） */
+    fun costIndex(a: AccountStatus): Int = 3 + (if (a.isAPI) 0 else a.weeksGroups?.takeIf { it.isNotEmpty() }?.size ?: 1)
+
+    /** 顶上的提示卡片（照 iPhone 的同一句）：这一页有哪几节、哪些能请电脑做（那台电脑让这台手机远程管理时：manage） */
+    fun tip(a: AccountStatus, manage: Boolean = false): String {
+        val net = a.net != null
+        return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做" +
+            (if (manage) "；刷新用量、改别名" + (if (a.tool == "codex") "、重置额度" else "") + (if (a.exitTz != null) "、时区跟出口" else "") + "可以在这一页请电脑做" else "") +
+            "）。" +
+            if (a.isAPI) {
+                (if (net) "下方是接口的连接检测；" else "") + "最下面是这个账号在电脑上的会话，点击一个接入。"
+            } else {
+                "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）" + (if (net) "和网络出口" else "") + "；最下面是这个账号在电脑上的会话，点击一个接入。"
+            }
+    }
 }
 
 /**

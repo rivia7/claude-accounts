@@ -35,6 +35,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +73,7 @@ import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.PageRoute
+import com.cca.remote.model.Tip
 
 @Composable
 fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
@@ -79,6 +81,7 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val all = state.peers.flatMap { state.listing(it)?.status?.accounts ?: emptyList() }
     val shelf = AccountShelf(all, state.accountTool, state.accountPlan, state.accountTeam)
     val animate = rememberMotion()
+    val guide by model.guide.state.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // 一行几张卡片（iPhone 的 LazyVGrid(.adaptive(minimum: 150, maximum: 300), spacing: 12)）：照这一页的宽度（两边各留 16、最宽 640）
         val columns = Overview.columns(minOf(maxWidth - 32.dp, 640.dp))
@@ -86,6 +89,8 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
             if (state.demo) pageItem("demo", top = 4.dp) { DemoBanner(model, "账号") }
             state.appUpdateBanner?.let { v -> pageItem("app-update", top = 4.dp) { AppUpdateBanner(model, v) } }
             if (all.isNotEmpty()) pageItem("shelf", top = 8.dp) { ShelfHeader(model, shelf, now) }
+            val above = state.demo || state.appUpdateBanner != null || all.isNotEmpty()
+            tipItem(model, guide, Tip.Office, if (state.accountLayout == AccountLayout.Compact) Overview.compactTip else Overview.cardsTip, top = if (above) 24.dp else 8.dp)
             for (p in state.peers) machineAccounts(model, state, p, shelf, now, animate, columns)
             pageItem("footnote", top = 24.dp) {
                 Text(
@@ -102,6 +107,13 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
 object Overview {
     /** 放上来超过这么久没更新：那台电脑多半关机了、睡着了（没变的话它半小时放一次） */
     const val oldAfter: Double = 2 * 3600.0
+
+    /** 提示卡片（照 iPhone 的同一句）：卡片的样子、紧凑的样子各一句 */
+    const val cardsTip = "每台电脑一组，每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；" +
+        "椅子空着表示未登录，灰色的人表示登录的不是这个账号。左下角的小票是还能重置额度的次数，右下角的沙漏表示建议先用（本周额度即将重置、" +
+        "还剩不少）。点击卡片查看详情。账号多时，可以在右上角换成紧凑的列表。"
+    const val compactTip = "每台电脑一组，每个账号一行：名字和套餐、当前的状态，右边是 5 小时和本周的用量；头像右下角有绿点表示在用。" +
+        "小票是还能重置额度的次数，沙漏表示建议先用（本周额度即将重置、还剩不少）。点击一行查看详情，右上角可以换回卡片。"
 
     /** 一行放几张卡片：每张至少 150 宽、间隔 12 */
     fun columns(width: Dp): Int = maxOf(1, ((width.value + 12) / (150 + 12)).toInt())

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +72,7 @@ import com.cca.remote.model.HostedAccount
 import com.cca.remote.model.HostedGroup
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.Pages
+import com.cca.remote.model.Tip
 import com.cca.remote.model.costScopeShown
 import com.cca.remote.model.hostStatuses
 import com.cca.remote.model.hostedAccounts
@@ -88,6 +90,7 @@ fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val device = scope.key?.let { k -> devices.firstOrNull { it.key == k }?.name }
     val listed = Pages.costListed(rows, scope)
     val orphans = Pages.costOrphans(hostList, scope)
+    val guide by model.guide.state.collectAsState()
     TabPage(model, state, AppTab.Cost.title, openSettings, mark = { CostMark(22.dp) }) {
         pageItem("subtitle", top = 8.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -112,6 +115,7 @@ fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
                 }
             }
         }
+        tipItem(model, guide, Tip.CostStats, CostStats.tip, top = 22.dp)
         if (state.fetchedAt == null && all.isEmpty()) {
             pageItem("querying", top = 22.dp) { Querying() }
         } else if (rows.isEmpty()) {
@@ -157,6 +161,12 @@ fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
 }
 
 object CostStats {
+    /** 顶上的提示卡片（照 iPhone 的同一句） */
+    const val tip = "按 Anthropic、OpenAI、Google 官方 API 的价格，把每个账号用掉的 token 折算成美元，方便比较哪个账号用得多；" +
+        "订阅并不按此收费。右边可以选择设备（所有设备或其中一台），以及按周或按天查看。每个账号一行，一根竖条代表一周（或一天），" +
+        "颜色较浅的表示那一项开始时还没有记录；查看所有设备时，用过多台设备的账号会分设备列出。无法识别账号的用量不计入合计，" +
+        "单独列在下面。点击一行查看这个账号的柱状图。每个会话各折合多少在下面的「会话用量」里。"
+
     /** 标题下面那一句：数字是什么、多久以前统计的（几台电脑时说最近的那一次；Mac App 的 costFreshness：都还没统计过时照实说） */
     fun subtitle(hosts: List<HostCost>, now: Double): String {
         val what = "按官方 API 价格把每个账号用掉的 token 折算成美元，不是实际花费。"

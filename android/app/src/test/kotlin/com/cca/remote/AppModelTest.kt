@@ -97,11 +97,6 @@ class AppModelTest {
         }
     }
 
-    /** 演示的数据，当成真的（拖完的先后写进设置） */
-    private class Listed : Backend by DemoBackend(Dispatchers.Unconfined) {
-        override val isDemo = false
-    }
-
     /** 演示的数据，当成真的；每台电脑放上来的状态里说 Android App 最近一次改动的那一版是 android */
     private class Advertised(val android: String) : Backend by DemoBackend(Dispatchers.Unconfined) {
         override val isDemo = false

@@ -75,6 +75,7 @@ import com.cca.remote.model.Pusher
 import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalSession
+import kotlinx.coroutines.delay
 
 /** 导航的几页（字符串路由）：首页（没配对过是欢迎页，配对过是底下五页）、设置、开源许可。配对那一页照 AppModel.pairing 盖在上面 */
 object Routes {
@@ -86,7 +87,8 @@ object Routes {
 /**
  * 最外面一层（iPhone 的 RootView）：没配对过是欢迎页，配对过是底下五页（Tabs）；设置、开源许可推进导航里；接入的会话的终端从右边推进来
  * 盖在上面（AppState.terminal，iPhone 是推进当时那一页的导航里：底下那一排也收起来；平板分栏时终端在「远程会话」右边：SessionsSplit）；
- * 配对是盖在上面的一整页（iPhone 是弹出的一页）；底下浮着的提示在最上面（有底下那一排时浮在它上面）。
+ * 配对是盖在上面的一整页（iPhone 是弹出的一页）；新手教程、更新说明盖在最上面（ui/Guide.kt：底下那几页出来了、上面没有别的、
+ * 没在看终端时自己弹，guideReady）；底下浮着的提示在最上面（有底下那一排时浮在它上面）。
  * routeAsk：要打开的那一页（接着键盘时的快捷键要设置、换页时回到底下那几页；调试版的 TestDriver 要设置、开源许可），打开了 routeTaken；
  * onRoute：现在在哪一页（快捷键照它看能不能用）
  */
@@ -160,6 +162,16 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, routeAsk: String?, ro
         AnimatedVisibility(state.pairing != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
             last.value?.let { PairScreen(model, it, state.demo) }
         }
+        // 第一次进来是新手教程，更新以后是更新了什么：等底下那几页出来、上面别的都关了、没在看终端（AppState.guideReady），再等一会儿
+        // （上面那一页收起来的动画）；进出演示也再看一次（Guide.reset）
+        val guide by model.guide.state.collectAsState()
+        val guideReady = state.guideReady(home = at == Routes.HOME)
+        LaunchedEffect(guideReady, state.demo) {
+            if (!guideReady) return@LaunchedEffect
+            delay(700)
+            model.guide.startIfNeeded()
+        }
+        GuideOverlay(model, guide)
         // 底下那一排（NavigationBar 高 80）露着的时候浮在它上面（iPhone 的 toastOverlay(bottom: 64)）；平板分栏时那一排在旁边
         val tabsShown = state.peers.isNotEmpty() && !covered && at == Routes.HOME && !state.wide
         ToastHost(state.toast, lift = if (tabsShown) 80.dp else 0.dp) { model.dismissToast() }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,6 +35,7 @@ import com.cca.remote.model.AppState
 import com.cca.remote.model.CostSessionGroup
 import com.cca.remote.model.CostSessionItem
 import com.cca.remote.model.Pages
+import com.cca.remote.model.Tip
 import com.cca.remote.model.hostStatuses
 
 @Composable
@@ -53,10 +55,12 @@ fun CostSessionsPage(model: AppModel, state: AppState, back: () -> Unit) {
         model.setCostSessionsOpenOne(false)
         open = listOf(pick.id)
     }
+    val guide by model.guide.state.collectAsState()
     PushedPage(model, state, Texts.costSessionsTitle, back) {
         pageItem("subtitle", top = 8.dp) {
             Text(Texts.costSessionsSubtitle(hostList.mapNotNull { it.second.cost }, now), style = Type.callout, color = palette.secondary)
         }
+        tipItem(model, guide, Tip.CostSessions, Texts.costSessionsTip, top = 22.dp)
         if (state.fetchedAt == null && hostList.isEmpty()) {
             pageItem("querying", top = 22.dp) { Querying() }
             return@PushedPage

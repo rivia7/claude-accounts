@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import com.cca.remote.model.HostedGroup
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.Pages
 import com.cca.remote.model.StatsLine
+import com.cca.remote.model.Tip
 import com.cca.remote.model.hostStatuses
 import com.cca.remote.model.hostedAccounts
 
@@ -60,8 +62,10 @@ fun UsageStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val lines = rows.flatMap { Pages.statsLines(it) }
     val lists = lines.map { it.weeks?.weeks ?: emptyList() }
     val scale = StatsScale(WeeklyChart.domain(lists, now), WeeklyChart.scaleTop(lists), machines = Pages.machines(rows) > 1)
+    val guide by model.guide.state.collectAsState()
     TabPage(model, state, AppTab.Stats.title, openSettings, mark = { StatsMark(22.dp) }) {
         pageItem("subtitle", top = 8.dp) { Text(UsageStats.subtitle(lines, now), style = Type.callout, color = palette.secondary) }
+        tipItem(model, guide, Tip.UsageStats, UsageStats.tip, top = 22.dp)
         if (state.fetchedAt == null && all.isEmpty()) {
             pageItem("querying", top = 22.dp) { Querying() }
         } else if (rows.isEmpty()) {
@@ -80,6 +84,10 @@ fun UsageStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
 }
 
 object UsageStats {
+    /** 顶上的提示卡片（照 iPhone 的同一句） */
+    const val tip = "每个账号一行，一根竖条代表一周：填得越满用得越多，填满表示这一周的额度已用完；灰色的那一周最后一天没有数据，" +
+        "实际可能更多。名字右边是平均每周的用量、用完的周数、不到一半的周数，小图右边是本周至今的用量。点击一行查看这个账号的详情。"
+
     /** 标题下面那一句：数字从哪来、从什么时候开始记 */
     fun subtitle(lines: List<StatsLine>, now: Double): String {
         val since = lines.mapNotNull { it.weeks?.sinceEpoch }.minOrNull()

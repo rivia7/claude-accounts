@@ -584,6 +584,11 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		page "$d" "$s"
 		shot "$d-$s"
 	done
+	# 新手教程的第一步、更新说明（盖在总览上面；各页顶上的提示卡片在上面那几张里）
+	for s in tutorial whatsnew; do
+		page "$d" "$s"
+		shot "$d-$s"
+	done
 	app --es screen pair-confirm
 	shot "$d-pair-confirm"
 	# 终端那一页（演示的会话，等演示的输出放完）。api26 是画不了终端的那一句说明：AOSP 的系统镜像带的 WebView（58）没登记成能用的
@@ -627,8 +632,15 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-pair-failed"
 		app --es screen licenses
 		shot "$d-licenses"
+		# 新手教程的最后一步；总览、账号页不带提示卡片（照 iPhone 的 ios/test.sh：下面几张也不带，滚到的地方和以前一样）
+		page "$d" tutorial --ei step 4
+		shot "$d-tutorial-last"
+		page "$d" accounts --es tips off
+		shot "$d-accounts-notips"
+		page "$d" account --es tips off
+		shot "$d-account-notips"
 		# 账号页往下滚（每周用量、折合金额、网络出口、会话）；折合金额页往下滚（各个账号、无法识别账号）
-		page "$d" account
+		page "$d" account --es tips off
 		emu shell input swipe 540 1900 540 300 300
 		sleep 1
 		shot "$d-account-more"
@@ -637,7 +649,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 			sleep 1
 		done
 		shot "$d-account-end"
-		page "$d" cost
+		page "$d" cost --es tips off
 		emu shell input swipe 540 1900 540 300 300
 		sleep 1
 		shot "$d-cost-more"
@@ -647,7 +659,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		done
 		shot "$d-cost-end"
 		# 从头慢慢往上拖两下（停住再松手，每次停在一样的地方）：Claude 那几个账号的行，「工作」下面是用过它的两台设备
-		page "$d" cost
+		page "$d" cost --es tips off
 		for _ in 1 2; do
 			drag_up
 		done
@@ -666,11 +678,11 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-accounts-compact"
 		page "$d" accounts --es tool codex
 		shot "$d-accounts-codex"
-		page "$d" accounts --es tool agy
+		page "$d" accounts --es tool agy --es tips off
 		shot "$d-accounts-agy"
-		page "$d" account --ei account 5
+		page "$d" account --ei account 5 --es tips off
 		shot "$d-account-exit"
-		page "$d" account --ei account 6
+		page "$d" account --ei account 6 --es tips off
 		shot "$d-account-node"
 		# 小组件的第二页：ChatGPT、Antigravity 的，还没配对过时的，最矮的
 		page "$d" widgets-more
@@ -679,7 +691,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、关掉远程会话
 		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；会话的长按菜单、左滑露出的「结束」、点了问的那一句
 		for s in launch manage-ask alias-teams alias-ask reorder toast; do
-			page "$d" "$s"
+			page "$d" "$s" --es tips off
 			shot "$d-$s"
 		done
 		# 点了第一个模板（起的时候挑账号的那个）：多出「用哪个账号」、开场白
@@ -697,14 +709,14 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on content-desc "管理「工作室的 Mac mini」" || die "${d}：会话列表里找不到「⋯」"
 		sleep 1
 		shot "$d-machine-menu"
-		page "$d" account
+		page "$d" account --es tips off
 		tap_on content-desc "改别名" || die "${d}：账号页上找不到改别名的按钮"
 		sleep 1
 		shot "$d-account-rename"
 		tap_on text "改别名…" || die "${d}：改别名的菜单里找不到「改别名…」"
 		sleep 1
 		shot "$d-account-rename-dialog"
-		page "$d" account --ei account 1
+		page "$d" account --ei account 1 --es tips off
 		shot "$d-account-manage"
 		row_shots "$d"
 		reorder_drag "$d"
@@ -714,7 +726,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-dark-welcome"
 		app --ez demo true --es screen sessions
 		shot "$d-dark-sessions"
-		for s in accounts account cost widgets; do
+		for s in accounts account cost widgets tutorial; do
 			page "$d" "$s"
 			shot "$d-dark-$s"
 		done
@@ -752,29 +764,36 @@ tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的�
 	app --ez demo true --es screen deck
 	said 'terminal ready' 30 >/dev/null || die "${d}：竖着的分栏没摆好"
 	shot "$d-portrait-deck"
-	page "$d" accounts
+	page "$d" accounts --es tips off
 	shot "$d-portrait-accounts"
 	emu shell settings put system user_rotation 0
 }
 
 keys_check() { # 接着键盘时的快捷键（KeyCommand）：分栏里按 Ctrl+Alt 加一个键（input keycombination，Android 13 起），App 说按了哪一个（key 名字），
-	# 之后的页、全屏、正在用的那一格（watch）一样一样对；系统先截走了的 App 不说，就停。最后的 Ctrl+Alt+Shift+[ 在没有终端时用不了，App 不该说
+	# 之后的页、全屏、正在用的那一格（watch）一样一样对；系统先截走了的 App 不说，就停。Ctrl+Alt+Shift+/ 打开新手教程：先盖在全屏的终端上，
+	# 按返回该收起它、全屏不变（返回键交给后登记的，引导的要排在全屏的前面；没收起的话「设置…」用不了）；最后再打开一次（平板上是中间一张
+	# 卡片，截一张），Ctrl+Alt+Shift+[ 在没有终端时用不了（新手教程也还盖着），App 不该说
 	local one two got want k
 	one=$(printf '1%.0s' {1..32})
 	two=$(printf '2%.0s' {1..32})
 	app --ez demo true --es screen deck --ez watch true
 	said 'terminal ready' 30 >/dev/null || die "tablet：按快捷键的分栏没摆好"
 	said 'watch ' 10 >/dev/null || die "tablet：App 没说现在在哪一页"
-	for k in 'KEYCODE_SHIFT_LEFT KEYCODE_RIGHT_BRACKET' KEYCODE_ENTER KEYCODE_ENTER KEYCODE_1 KEYCODE_COMMA KEYCODE_4 KEYCODE_R \
-		'KEYCODE_SHIFT_LEFT KEYCODE_LEFT_BRACKET'; do
-		# shellcheck disable=SC2086 # 两个键的拆开
-		emu shell input keycombination KEYCODE_CTRL_LEFT KEYCODE_ALT_LEFT $k
+	for k in 'KEYCODE_SHIFT_LEFT KEYCODE_RIGHT_BRACKET' KEYCODE_ENTER 'KEYCODE_SHIFT_LEFT KEYCODE_SLASH' back KEYCODE_ENTER KEYCODE_1 \
+		KEYCODE_COMMA KEYCODE_4 KEYCODE_R 'KEYCODE_SHIFT_LEFT KEYCODE_SLASH' 'KEYCODE_SHIFT_LEFT KEYCODE_LEFT_BRACKET'; do
+		if [ "$k" = back ]; then
+			emu shell input keyevent KEYCODE_BACK
+		else
+			# shellcheck disable=SC2086 # 两个键的拆开
+			emu shell input keycombination KEYCODE_CTRL_LEFT KEYCODE_ALT_LEFT $k
+		fi
 		sleep 1.5
 		[ "$k" != KEYCODE_COMMA ] || shot tablet-key-settings
 	done
+	shot tablet-key-tutorial
 	got=$(emu logcat -d -v raw -s cca-test:I | tr -d '\r' | awk -v m="run $RUN" '$0 == m { on = 1; next } on' | grep -E '^(key|watch) ' | paste -sd '|' -)
-	want="watch sessions - $two|key NextTerminal|watch sessions - $one|key FullScreen|watch sessions full $one|key FullScreen|watch sessions - $one"
-	want="$want|key Overview|watch accounts - none|key Settings|key Sessions|watch sessions - none|key Refresh"
+	want="watch sessions - $two|key NextTerminal|watch sessions - $one|key FullScreen|watch sessions full $one|key Tutorial|key FullScreen|watch sessions - $one"
+	want="$want|key Overview|watch accounts - none|key Settings|key Sessions|watch sessions - none|key Refresh|key Tutorial"
 	[ "$got" = "$want" ] || die "tablet：快捷键不对：${got}（应该是 ${want}）"
 	say "tablet：快捷键试过了"
 }

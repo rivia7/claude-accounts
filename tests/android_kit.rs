@@ -11,7 +11,7 @@
 //! - same_xterm：终端那一页用的 xterm.js、xterm.css 和许可证原文是网页端 server/web 里的那一份；页面目录里只有 TermView 给的那几个文件；
 //!   页面不挤全角标点（和网页端一样）
 //! - released：发布版压代码（R8）、不改名字；签名证书的摘要 box.sh 钉的和 docs/dev/android.md 写的一样；cca 的 ANDROID_APP 是正式版的号、
-//!   不比 VERSION 新；下载的固定链接（App 里的、两份 README、cca remote pair --web 说的）是同一个，release.sh 附上 box.sh 签好的那一份；
+//!   不比 VERSION 新，「更新了什么」（model/WhatsNew.kt）最前面那一条就是它；下载的固定链接（App 里的、两份 README、cca remote pair --web 说的）是同一个，release.sh 附上 box.sh 签好的那一份；
 //!   签好的安装包要的权限（box.sh 的 APK_PERMISSIONS，box.sh release 拿签好的核对）正好是 PERMISSIONS 加上依赖带进来的 LIBRARY_PERMISSIONS
 //! - shared_cases：kit::phone 里和 iPhone 共用的用例，tests/ios_kit.rs、这里都登记了、都转给了它（只在一边加的话另一边不跑也不报）
 //! - against_the_spec、pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_launches_a_session、a_phone_manages_the_host、
@@ -630,6 +630,16 @@ fn released(_t: &mut Ctx) {
     let v =
         formal(version.split("-beta.").next().unwrap_or_default()).unwrap_or_else(|| panic!("cca 的 VERSION 看不懂：{version}"));
     assert!(a <= v, "cca 的 ANDROID_APP（{app}）比 VERSION（{version}）还新：它是已经发了、或者这次要发的那一版");
+    // App 改了的那次发布（ANDROID_APP 改成这一版）在「更新了什么」最前面加一条：没加的话装了新版的手机上不说改了什么
+    let notes = fsx::read_text(android().join("app/src/main/kotlin/com/cca/remote/model/WhatsNew.kt"));
+    let newest = re(r#"ReleaseNote\(\s*(?:version\s*=\s*)?"([^"]+)""#)
+        .captures(&notes)
+        .map(|c| c[1].to_string())
+        .unwrap_or_else(|| panic!("model/WhatsNew.kt 里没有 ReleaseNote(version = \"…\")"));
+    assert_eq!(
+        newest, app,
+        "model/WhatsNew.kt 最前面那一条「更新了什么」（{newest}）要是 cca 的 ANDROID_APP（{app}）：App 改了的那次发布在最前面加一条"
+    );
 
     let url = format!("{}/releases/latest/download/cca-android.apk", var("UPDATE_REPO"));
     let model = fsx::read_text(android().join("app/src/main/kotlin/com/cca/remote/model/AppModel.kt"));

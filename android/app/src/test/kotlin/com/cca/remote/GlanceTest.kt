@@ -208,11 +208,6 @@ class GlanceTest {
         }
     }
 
-    /** 演示的数据，当成真的 */
-    private class Listed : Backend by DemoBackend(Dispatchers.Unconfined) {
-        override val isDemo = false
-    }
-
     /** 演示的电脑，哪一台的服务器都没问到（没网） */
     private class Unreachable : Backend by DemoBackend(Dispatchers.Unconfined) {
         override val isDemo = false
@@ -244,17 +239,20 @@ class GlanceTest {
             runBlocking(main) { model.fetch() }
             val s = model.state.value
             assertEquals(listOf(GlanceSnapshot.of(s.hostedAccounts(), s.fetchedAt ?: 0.0)), sink.wrote.toList())
-            // 和上次写的一样、不到 5 分钟：不再写（不然每 15 秒重画一次）
+            // 和上次写的一样、不到 5 分钟：不再写（不然每 15 秒重画一次）。演示的数据照查的那一刻算（额度用完的正好 65 分钟后恢复），
+            // 两次查之间「1 小时 5 分」可能正好变成「1 小时 4 分」：那样就该再写。照第二次查到的算一份比一比
             runBlocking(main) { model.fetch() }
-            assertEquals(1, sink.wrote.size)
+            val again = model.state.value.let { GlanceSnapshot.of(it.hostedAccounts(), it.fetchedAt ?: 0.0) }
+            val n = if (again.accounts == sink.wrote[0]?.accounts) 1 else 2
+            assertEquals(n, sink.wrote.size)
             // 取消了一台：剩下那台的账号；都取消了：删掉
             val (first, second) = s.peers
             runBlocking(main) { model.unpair(first) }
-            waitUntil("取消一台以后重写") { sink.wrote.size == 2 }
-            assertEquals(s.hostedAccounts().filter { it.peer.pid == second.pid && !it.account.isAPI }.map { it.account.id }, sink.wrote[1]?.accounts?.map { it.account })
+            waitUntil("取消一台以后重写") { sink.wrote.size == n + 1 }
+            assertEquals(s.hostedAccounts().filter { it.peer.pid == second.pid && !it.account.isAPI }.map { it.account.id }, sink.wrote[n]?.accounts?.map { it.account })
             runBlocking(main) { model.unpair(second) }
-            waitUntil("都取消了以后删掉") { sink.wrote.size == 3 }
-            assertNull(sink.wrote[2])
+            waitUntil("都取消了以后删掉") { sink.wrote.size == n + 2 }
+            assertNull(sink.wrote[n + 1])
         }
 
     @Test

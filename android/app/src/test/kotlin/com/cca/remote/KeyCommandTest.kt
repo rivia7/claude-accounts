@@ -38,6 +38,8 @@ class KeyCommandTest {
         assertEquals(KeyCommand.PreviousTerminal, of(KeyEvent.KEYCODE_LEFT_BRACKET, shift = true))
         assertEquals(KeyCommand.FullScreen, of(KeyEvent.KEYCODE_ENTER))
         assertEquals("小键盘的回车也算", KeyCommand.FullScreen, of(KeyEvent.KEYCODE_NUMPAD_ENTER))
+        assertEquals("iPad「帮助」菜单的新手教程（⇧⌘/）", KeyCommand.Tutorial, of(KeyEvent.KEYCODE_SLASH, shift = true))
+        assertNull(of(KeyEvent.KEYCODE_SLASH))
         assertEquals(
             listOf(AppTab.Overview, AppTab.Stats, AppTab.Cost, AppTab.Sessions, AppTab.Sharing),
             (KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_5).map { of(it)?.tab },
@@ -55,6 +57,11 @@ class KeyCommandTest {
     fun enabledLikeTheIpadMenu() {
         val none = AppState()
         assertTrue("没配对过也能打开设置", KeyCommand.Settings.enabled(none, home = true))
+        assertTrue("没配对过也能看新手教程", KeyCommand.Tutorial.enabled(none, home = false))
+        assertEquals("新手教程", KeyCommand.Tutorial.title(none))
+        assertTrue("新手引导盖着", none.copy(guideOpen = true).covered)
+        assertFalse(KeyCommand.Tutorial.enabled(none.copy(guideOpen = true), home = true))
+        assertFalse(KeyCommand.Settings.enabled(none.copy(guideOpen = true), home = true))
         assertFalse(KeyCommand.Refresh.enabled(none, home = true))
         assertFalse(KeyCommand.Overview.enabled(none, home = true))
         val paired = AppState(peers = listOf(peer))
@@ -67,6 +74,7 @@ class KeyCommandTest {
         assertTrue(KeyCommand.FullScreen.enabled(phone, home = true))
         assertFalse(KeyCommand.NextTerminal.enabled(phone, home = true))
         assertFalse(KeyCommand.Settings.enabled(phone, home = true))
+        assertFalse(KeyCommand.Tutorial.enabled(phone, home = true))
         assertTrue("整页的终端盖在设置那一页上面也看得见", KeyCommand.FullScreen.enabled(phone, home = false))
         assertTrue(phone.covered)
         assertFalse("终端不算盖着终端的那一页", phone.overlaid)
@@ -84,6 +92,8 @@ class KeyCommandTest {
         assertFalse("在别的页：分栏的终端不算看着", KeyCommand.FullScreen.enabled(deck.copy(tab = AppTab.Overview), home = true))
         assertFalse("新建会话那一页盖着", KeyCommand.Settings.enabled(paired.copy(launchFor = LaunchTarget(peer, null)), home = true))
         assertTrue("盖着分栏：终端不收按键", deck.copy(launchFor = LaunchTarget(peer, null)).overlaid)
+        assertTrue("新手引导盖着分栏：终端不收按键", deck.copy(guideOpen = true).overlaid)
+        assertTrue("分栏里也能打开新手教程", KeyCommand.Tutorial.enabled(deck, home = true))
         assertFalse(deck.overlaid)
         assertEquals("总览", KeyCommand.Overview.title(paired))
     }
