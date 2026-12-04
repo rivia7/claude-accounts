@@ -738,7 +738,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   （3.9.10 及以前的手机不认没有 `cost` 的项，也不认 `others`：它们照旧只加各台电脑自己的那一份，不会多算）。3.9.11 起以前经 Team 同步过的账号（cost.md
   「不在账号表里的账号」）另带别的设备的 `others`：`[{"k": 设备的编号（dev_tag，和账号的 devices 里同一台的一样）, "name", "stale": true（很久没同步了才有）,
   "cost": 那台设备的那一份（同 `cost`）}]`，最多 8 台（`COST_DEVICES`），`brief` 时不放（账号那几行没带按设备的，手机去不了重）。按账号分开的几份
-  （`mine`、`each[].cost`、`each[].others`）电脑那头经 `gui_snapshot_for_phone`（`CostView::removed_each`）算，`_gui state` 里没有）；
+  （`mine`、`each[].cost`、`each[].others`）电脑那头经 `gui_snapshot_for_phone`（`CostView::removed_each`）算，照整组的起点算平均（3.9.14 起：各份的平均每周、平均每天加起来是电脑上那一行的，cost.md「不在账号表里的账号」），`_gui state` 里没有）；
   折合金额关着（`cost_total` 是 null）时没有这一项，手机的折合金额页不列这台电脑的账号。
   `sessions`（2026-12-01 起，`sessions_of` → `sessions_doc`；cost.md「每个会话的用量」）：这台电脑的会话用量，取自 PROTOCOL 2.2 的 `cost_sessions`（最后一条回复新的在前）里
   近 14 天的，每种工具最多 20 个（`SESS_PHONE`；以前的 cca 是一共 20 个），一项是数组 `[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写], 记号, 其中补上的美分, 没算钱的请求数,

@@ -64,6 +64,7 @@ pub const MODULE: Module = Module {
         case!(unattributed_sync),
         case!(removed_accounts),
         case!(removed_former),
+        case!(removed_parts_average),
         case!(sync_states),
         case!(scan_state),
         case!(terminal_view),
@@ -3607,6 +3608,73 @@ fn removed_former(t: &mut Ctx) {
         list![cols(&t["removed"], &["tool", "accounts"]), col(&t["removed"][0]["cost"]["devices"], "name")],
         list![list![list!["claude", 1]], list!["alice-mbp"]]
     );
+}
+
+/// 给手机拆开的那几份（each：每个账号这台设备的、别的设备的各一份；mine：只有这台设备的那一份）照整组的起点算平均（3.9.14 起）：
+/// 各份的平均每周、平均每天加起来就是整组的（cost_total 加的是整组的）、这台设备的几份加起来是整组里这台设备的那一份。以前各份从
+/// 自己第一次有记录算起，除的周数、天数各不一样，手机上加起来和电脑上的对不上（这里会是 0.67 + 6 = 6.67，不是 4.17）
+fn removed_parts_average(t: &mut Ctx) {
+    let mut fx = View::new(t);
+    let who = obj! {
+        claude(U1) => "alice@example.com", codex(U3) => "alice@example.com", claude(U2) => "old@example.com", claude(U5) => "new@example.com",
+    };
+    put(&mut fx.local, "who", who);
+    put(
+        &mut fx.local,
+        "managed",
+        obj! { "claude:old@example.com" => NOW - 60.0 * DAY, "claude:new@example.com" => NOW - 30.0 * DAY },
+    );
+    let acc = obj_at(&mut fx.local, &["acc"]);
+    // old 从 10 月 15 日起（整组最早的），new 从 10 月 27 日起：各自起算的话 old 平均三周，new 只平均 11 月 2 日那一周
+    acc.insert(claude(U2), obj! { at(2026, 10, 15, 10) => row1(4.0), at(2026, 11, 3, 10) => row1(2.0) });
+    acc.insert(claude(U5), obj! { at(2026, 10, 27, 10) => row1(3.0), at(2026, 11, 2, 10) => row1(6.0) });
+    // bob-mini 用 new 的那一份 11 月 5 日才开始：自己起算的话一周都没过完、没有平均
+    let bob = obj! {
+        "h" => obj! { at(2026, 11, 5, 10) => row1(1.5) }, "um" => list![], "at" => NOW - 600.0, "name" => "bob-mini", "tag" => "n1", "dv" => BOB,
+    };
+    obj_at(&mut fx.remote, &["acc"]).insert("claude:new@example.com", obj! { "SHA256:bob" => bob });
+    fx.write();
+    let mut cv = fx.view();
+    cv.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
+    let t = cv.ask(&obj! { "tools" => list!["claude"], "each" => true })["total"].clone();
+    let r = &t["removed"][0];
+    assert_eq!(cols(&t["removed"], &["tool", "emails"]), list![list!["claude", list!["new@example.com", "old@example.com"]]]);
+    let (whole, s) = (&r["cost"], &r["cost"]["summary"]);
+    // 10 月 15 日那一周开始以后才有记录：不算。10 月 19 日、26 日、11 月 2 日那三周：0、3、2 + 6 + 1.5；那 28 天里 12.5
+    assert_eq!(list![&whole["since_epoch"], &s["average_weeks"], &s["average_days"]], list![at_f(2026, 10, 15, 10), 3, 28]);
+    assert_almost(s["average_usd"].f64(), 12.5 / 3.0, 4, "整组的平均每周");
+    assert_almost(s["average_day_usd"].f64(), 12.5 / 28.0, 4, "整组的平均每天");
+    let avg = |c: &Value, k: &str| if c.is_null() { 0.0 } else { c["summary"][k].as_f64().unwrap_or(0.0) };
+    let each = r["each"].list();
+    let parts: Vec<&Value> = each
+        .iter()
+        .flat_map(|p| std::iter::once(&p["cost"]).chain(p["others"].list().iter().map(|o| &o["cost"])))
+        .filter(|c| !c.is_null())
+        .collect();
+    assert_eq!(parts.len(), 3, "old、new 在这台设备上的各一份，new 在 bob-mini 上的一份");
+    for c in &parts {
+        assert_eq!(
+            list![&c["since_epoch"], &c["summary"]["average_weeks"], &c["summary"]["average_days"]],
+            list![&whole["since_epoch"], 3, 28],
+            "各份照整组的起点算"
+        );
+    }
+    for k in ["average_usd", "average_day_usd"] {
+        let sum: f64 = parts.iter().map(|c| avg(c, k)).sum();
+        assert_almost(sum, s[k].f64(), 3, &format!("各份的 {k} 加起来是整组的"));
+        let me = named(&whole["devices"], "alice-mbp")["summary"][k].f64();
+        let mine: f64 = each.iter().map(|p| avg(&p["cost"], k)).sum();
+        assert_almost(mine, me, 3, &format!("这台设备的几份的 {k} 加起来是整组里这台设备的"));
+        assert_almost(avg(&r["mine"], k), me, 3, &format!("只有这台设备的那一份的 {k}"));
+    }
+    assert_almost(avg(&each[0]["cost"], "average_usd"), 3.0, 4, "new 在这台设备上的：（0 + 3 + 6）÷ 3，不是只除 11 月 2 日那一周");
+    assert_almost(avg(&each[0]["others"][0]["cost"], "average_usd"), 0.5, 4, "new 在 bob-mini 上的：1.5 ÷ 3");
+    // _gui state 的那一份（不带 each）照旧：整组的
+    let mut cv = fx.view();
+    cv.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
+    let plain = cv.total(&["claude"]);
+    assert_eq!(plain["removed"][0]["cost"], r["cost"], "整组的不变");
+    assert!(plain["removed"][0].get("each").is_none(), "不带给手机的那几份");
 }
 
 fn sync_states(t: &mut Ctx) {

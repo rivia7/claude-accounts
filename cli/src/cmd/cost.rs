@@ -4117,6 +4117,20 @@ impl CostView {
     /// 一个账号（或者认不出是哪个账号的那些）的 cost，PROTOCOL 2.2 的样子：devs 是有数据的设备（devices 给的），ums 是没有标价的模型，
     /// weeks 是按周的时段。还没有任何记录是 None；不然还给整个的各项、用过它的各台设备的那一份（cost_total 按设备加起来）。
     fn view(&self, devs: &[Device], ums: &[String], weeks: &[Period], sync: Dict) -> Option<(Dict, Money, Vec<DevMoney>)> {
+        self.view_from(devs, ums, weeks, sync, None)
+    }
+
+    /// view，from 给了时从它算起（开始有记录的时间、算平均的那几周几天；这几台设备更早就有记录时照更早的）：不在账号表里的账号拆给手机的
+    /// 那几份（removed_each）照整组的起点算，各份的平均加起来才是整组的——cost_total 加的是整组的，各份从自己第一次有记录算起的话除的
+    /// 周数、天数各不一样，手机上加起来和电脑上的对不上（3.9.13 及以前）
+    fn view_from(
+        &self,
+        devs: &[Device],
+        ums: &[String],
+        weeks: &[Period],
+        sync: Dict,
+        from: Option<f64>,
+    ) -> Option<(Dict, Money, Vec<DevMoney>)> {
         let wk: Vec<Vec<Counts>> = devs.iter().map(|d| cost_bin(weeks, &d.h)).collect();
         let dy: Vec<Vec<Counts>> = devs.iter().map(|d| cost_bin(&self.days, &d.h)).collect();
         let requests = |rows: &[Counts]| rows.iter().map(|r| r[1]).sum::<i128>();
@@ -4125,7 +4139,8 @@ impl CostView {
             return None;
         }
         // data 里的设备都有数据
-        let since = data.iter().filter_map(|i| devs[*i].h.keys().next()).min().copied().expect("data 里的设备都有数据") as f64;
+        let first = data.iter().filter_map(|i| devs[*i].h.keys().next()).min().copied().expect("data 里的设备都有数据") as f64;
+        let since = from.map_or(first, |f| f.min(first));
         let good: Vec<usize> = weeks
             .iter()
             .enumerate()
@@ -4251,7 +4266,7 @@ impl CostView {
     ///
     /// 别的设备不传「不在它账号表里的」那一种：不经 Team 同步过的账号只有这台设备的。按周的时段是日历周（没有这个账号的额度窗口了）；只算
     /// 最近 12 周（按周的那几个时段，和 cost_bin 一样按小时的中间认）里有请求的身份和设备，一个都没有的工具没有这一项。removed_each 时
-    /// 另算只有这台设备的那一份（Removed::mine）、按账号分开的（Removed::each）
+    /// 另算只有这台设备的那一份（Removed::mine）、按账号分开的（Removed::each）：都照整组的起点算平均（3.9.14 起），加起来是整组的
     fn removed(&self, tools: &[&str]) -> Vec<Removed> {
         let who = cost_who_kept(&[&self.local]);
         let acc = local_acc(&self.local);
@@ -4344,8 +4359,10 @@ impl CostView {
             };
             let mut emails: Vec<String> = parts.iter().map(|(e, ..)| e.clone()).collect();
             emails.sort();
-            // 只有一台设备的那一份（给手机的）：这台设备的，或者别的某一台的
-            let one = |d: &Device, ums: &[String]| self.view(std::slice::from_ref(d), ums, &weeks, sync()).map(|(v, _, _)| v);
+            // 只有一台设备的那一份（给手机的）：这台设备的，或者别的某一台的。照整组的起点算（view_from）：各份的平均加起来是整组的
+            let from = view.get("since_epoch").and_then(|s| s.as_num());
+            let one =
+                |d: &Device, ums: &[String]| self.view_from(std::slice::from_ref(d), ums, &weeks, sync(), from).map(|(v, _, _)| v);
             let (mut mine, mut each) = (None, Vec::new());
             if self.removed_each {
                 mine = all.first().filter(|d| d.me).and_then(|d| one(d, &all_ums));
