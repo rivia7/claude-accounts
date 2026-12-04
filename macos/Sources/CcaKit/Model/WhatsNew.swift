@@ -20,6 +20,10 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.10", title: "邮箱助手复制了验证码，一定会说一声", points: [
+            .init(symbol: "doc.on.clipboard",
+                  text: "登录 ChatGPT、Gemini 账号时，邮箱助手把验证码放进剪贴板后，就算登录正好在这时结束，也会说完「验证码已复制到剪贴板」、弹完通知再停。"),
+        ]),
         ReleaseNote(version: "3.9.9", title: "远程会话的终端按 ⌃C 就能关掉", points: [
             .init(symbol: "keyboard",
                   text: "「远程会话」页里只看的、已经结束或断开了的终端，按 ⌃C 就关掉，会话照常运行。"),
