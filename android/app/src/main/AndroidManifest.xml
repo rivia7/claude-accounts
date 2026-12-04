@@ -65,6 +65,33 @@
             </intent-filter>
         </receiver>
 
+        <!-- 小组件「账号额度」（docs/dev/android.md「小组件」）：系统的小组件服务叫它更新、改大小、删掉，App 自己的闹钟叫它重画；
+             不对外开放（系统的小组件服务照样发得进来） -->
+        <receiver
+            android:name=".widget.AccountsWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_accounts">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/accounts_widget" />
+        </receiver>
+
+        <!-- 加小组件、改小组件时选看哪个工具（只有一个对话框）：桌面（别的 App）打开它，要对外开放；带的小组件编号不是这个 App 的就直接关掉。
+             自己一个任务、不进最近使用 -->
+        <activity
+            android:name=".widget.WidgetSetup"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <!-- 终端用系统的 WebView 画（只有 App 自带的页面，不连网）：不向 Google 报 WebView 的使用数据，不查 Safe Browsing -->
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
         <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />

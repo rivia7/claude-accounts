@@ -3,6 +3,8 @@ paths:
   - "android/app/**"
   - "android/box.sh"
   - "ios/App/**"
+  - "ios/Glance/**"
+  - "ios/Widgets/**"
   - "ios/Sounds/**"
   - "tests/android_kit.rs"
   - "docs/dev/android.md"
@@ -27,3 +29,6 @@ paths:
 - 平板、键盘快捷键（docs/dev/android.md 那一节）：`Views/TerminalDeck.swift` ↔ `ui/TerminalDeck.kt`（`SessionsSplit`、`DeckLayout` 的摆法、每一格的标题栏、选几格）；`Model/AppModel.swift` 的 `wide`、`terminals`、`deckCells`（键 `deckCells`）、
   `present` / `show` / `focus` / `cycleTerminals` / `fitDeck` / `detach`、`syncFill` ↔ `model/AppModel.kt` 同名的（`fitDeck` 是 `setDeckCells`）；`CcaApp.swift` 的 `.commands`（键、名字、什么时候灰着）↔ `model/KeyCommand.kt`、
   `MainActivity` 的 `dispatchKeyEvent` / `onProvideKeyboardShortcuts`；`RootView` 的 `wide` ↔ `Design.kt` 的 `isWide`；`TestDriver` 的 `--es screen deck|deck-full` ↔ iPhone 的 `-screen deck|deck-full`，`--ez watch`、`key 名字` ↔ `box.sh` 的 `keys_check`
+- 小组件（docs/dev/android.md「小组件」）：`ios/Glance/GlanceSnapshot.swift`、`GlanceSample.swift`、`App/Model/Glance+App.swift` ↔ `model/Glance.kt`（字段、`GlanceTimeline`、`GlanceLink` 的链接、`GlanceText` 的说法；`AppModel` 的 `updateGlance`、`openOverview` 同名）；
+  `GlanceViews.swift` ↔ `widget/GlanceViews.kt`（排法、记号、说法）；`ios/Widgets/CcaWidgets.swift`（名字、说明、「工具」那一项）↔ `widget/AccountsWidget.kt`、`WidgetSetup.kt`、`strings.xml` 的 `widget_accounts*`；
+  `TestDriver` 的 `--ez glance`、`--es screen widgets|widgets-more`（`GlanceGallery` ↔ `src/debug` 的 `widget/WidgetGallery.kt`）↔ iPhone 的 `-test-glance`、`-screen widgets|widgets-more`；说的 `glance …` ↔ `tests/android_kit.rs` 的 `widget`

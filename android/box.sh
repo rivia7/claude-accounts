@@ -11,7 +11,8 @@
 #                         （:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug）
 #   shots [api37|api26|tablet…]
 #                         在模拟器里开 App：先让 App 把密钥库自己试一遍（不过就停），再截图（演示的数据，调试版的 TestDriver 摆好
-#                         每一页；api37 浅色的每一页、深色的几页、终端（整页、全屏、只看）、系统画的图标，api26 浅色的几页和终端：
+#                         每一页；api37 浅色的每一页、深色的几页、终端（整页、全屏、只看）、照小组件的尺寸画的小组件、系统画的图标，
+#                         api26 浅色的几页（小组件是 Android 12 以前的画法）和终端：
 #                         这台的系统里没有能用的 WebView，是画不了终端的那一句说明），放进 android/build/shots/；
 #                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停。
 #                         tablet（Pixel Tablet 的屏幕、Android 17）：横着竖着的分栏（会话列表和几格终端、全屏）、总览，再按一遍快捷键
@@ -343,7 +344,10 @@ page() { # page 设备 哪一页 [am start 的参数…]：演示模式里开账
 	local d=$1 s=$2
 	shift 2
 	app --ez demo true --es screen "$s" "$@"
-	said 'screen ready' 20 >/dev/null || die "${d}：${s} 那一页没摆好"
+	said 'screen ready' 20 >/dev/null || {
+		crashes
+		die "${d}：${s} 那一页没摆好"
+	}
 	# 推进去的那一页滑进来、总览的插画动起来
 	sleep 1
 }
@@ -377,10 +381,17 @@ said() { # said 开头 秒：等这一次开的 App 在 logcat 里说以它开�
 	return 1
 }
 
+crashes() { # App 没说话时（多半是一开就崩了）：打出 logcat 里崩溃的最后几十行
+	emu logcat -d -b crash | tr -d '\r' | tail -n 60 >&2 || true
+}
+
 store_check() { # store_check 设备：Android 的密钥库、封好的密钥文件在这台上自己试一遍（TestDriver 的 storeTest），没过就停
 	local r
 	app --es selftest store
-	r=$(said 'selftest ' 30) || die "${1}：App 没说密钥库试得怎么样"
+	r=$(said 'selftest ' 30) || {
+		crashes
+		die "${1}：App 没说密钥库试得怎么样"
+	}
 	[ "$r" = "selftest store ok" ] || die "${1}：密钥库没试过（${r}）"
 	say "${1}：密钥库试过了"
 }
@@ -567,8 +578,9 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	shot "$d-sessions"
 	app --ez demo true --es screen settings
 	shot "$d-settings"
-	# 账号的几页（演示的数据，照 iPhone 的 ios/test.sh）：总览、总览里第一个账号的那一页、用量统计、折合金额、共享与同步
-	for s in accounts account stats cost sharing; do
+	# 账号的几页（演示的数据，照 iPhone 的 ios/test.sh）：总览、总览里第一个账号的那一页、用量统计、折合金额、共享与同步；照小组件的尺寸画的
+	# 几个小组件（widget/WidgetGallery：Claude 的小、中、大，ChatGPT 的小）
+	for s in accounts account stats cost sharing widgets; do
 		page "$d" "$s"
 		shot "$d-$s"
 	done
@@ -660,6 +672,9 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-account-exit"
 		page "$d" account --ei account 6
 		shot "$d-account-node"
+		# 小组件的第二页：ChatGPT、Antigravity 的，还没配对过时的，最矮的
+		page "$d" widgets-more
+		shot "$d-widgets-more"
 		# 远程启动、远程管理（照 iPhone 的 ios/test.sh；演示里工作室的 Mac mini 让这台手机远程启动、远程管理）：新建会话、账号页上管理的
 		# 按钮（第二个账号）、重置额度前电脑上的 cca 问的那几句、一起恢复默认别名先选 Team、选了以后要改的那张单子、调整顺序、关掉远程会话
 		# 以后会话列表里的「打开远程会话」、结束会话没成的那一句；会话的长按菜单、左滑露出的「结束」、点了问的那一句
@@ -699,7 +714,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-dark-welcome"
 		app --ez demo true --es screen sessions
 		shot "$d-dark-sessions"
-		for s in accounts account cost; do
+		for s in accounts account cost widgets; do
 			page "$d" "$s"
 			shot "$d-dark-$s"
 		done

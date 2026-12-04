@@ -1,7 +1,9 @@
 package com.cca.remote
 
 import android.app.Activity
+import android.appwidget.AppWidgetManager
 import androidx.activity.ComponentActivity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -30,6 +32,8 @@ import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.CostScope
 import com.cca.remote.model.FileStore
+import com.cca.remote.model.GlanceSnapshot
+import com.cca.remote.model.GlanceStore
 import com.cca.remote.model.KeyCommand
 import com.cca.remote.model.PageRoute
 import com.cca.remote.model.KeystoreBox
@@ -39,10 +43,13 @@ import com.cca.remote.model.PairPhase
 import com.cca.remote.model.ReorderTarget
 import com.cca.remote.model.TerminalSession
 import com.cca.remote.model.Toast
+import com.cca.remote.model.hostedAccounts
 import com.cca.remote.ui.KeyBarKeys
 import com.cca.remote.ui.TermView
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.tap
+import com.cca.remote.widget.AccountsWidgetReceiver
+import com.cca.remote.widget.WidgetGallery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -55,6 +62,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.lang.ref.WeakReference
 import java.security.KeyStore
+import kotlin.math.roundToLong
 
 /**
  * 只在调试版里（发布版的那一份在 src/release，什么都不做）：android/box.sh 截图、tests/android_kit.rs 的 in_the_emulator 用 am start 带的参数
@@ -69,11 +77,18 @@ import java.security.KeyStore
  *   → screen ready（找不到那个账号是 screen fail no_account）。另带 --es tool 工具、--es plan 套餐、--es team outside|team:名字、
  *   --es layout compact：总览看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；--ez days true：折合金额按天看；--es scope d:设备编号：
  *   只看一台设备；--ei account 第几个（从 0 数，各台电脑的账号接着数）：哪个账号。带了 --es screen 时这几样没写的照默认（上次记下的不算）
+ * - --es screen widgets|widgets-more（照 iPhone 的 -screen）：照小组件的尺寸画的几个小组件（widget/WidgetGallery，演示模式的账号照写给小组件的
+ *   那一套算）→ screen ready
  * - --es name 名字：这台手机的名称（配对时告诉电脑）
  * - --es update 版本：当成配对的电脑说了 App 有这个新版本（会话列表上面的提示条、设置的「关于」里的那一行；截图用）
  * - --es pair 链接：直接配对（不问那一句）→ pair ok 配对编号 / pair fail App 说的那句话
  * - --ez list true：（配好以后）查到每台电脑的会话 → list 配对编号 几个 会话编号:on|busy|off,… / list 配对编号 gone / list 配对编号 fail 原因；
  *   一台都没查到是 list fail none
+ * - --ez glance true：（配好以后）每秒取一次，等写给小组件的那一份里有账号，像小组件那样另开一份读（GlanceStore：从文件读、用密钥库里的钥匙开）
+ *   → glance 几个账号 工具:名字:标签=百分比,…（头一个账号；60 秒还没有是 glance none）
+ * - --ez widget true：请桌面放一个「账号额度」小组件，和在桌面上加的一样（桌面问一句，tests/android_kit.rs 点「添加」）→ widget asked
+ *   （桌面不让 App 请：widget fail unsupported）
+ * - --ez where true：（上面的都做完以后）App 现在在哪一页（点了小组件以后看）→ where 底下那一页 account:配对编号/账号编号|root|other 总览看的工具
  * - --ez unpair true：取消和第一台电脑的配对 → unpaired 配对编号
  * - --es selftest store：密钥库、封好的密钥文件自己试一遍（Store.kt）→ selftest store ok / selftest store fail 哪一步
  * - --ez order true：第一台电脑的会话现在的先后（拖动排过的）→ order 会话编号,…（等查到，最多五秒；没查到是 order fail none）。
@@ -109,6 +124,7 @@ object TestDriver {
     private val keys = setOf(
         "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "keys", "wheel", "sizes", "leave",
         "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note", "watch",
+        "glance", "widget", "where",
     )
     private var activity: WeakReference<ComponentActivity>? = null
     private val scope = MainScope()
@@ -128,7 +144,8 @@ object TestDriver {
         return e.getString("screen")?.takeIf { it == "settings" || it == "licenses" }
     }
 
-    private fun say(line: String) {
+    /** 打一行到 logcat（截图那一页 widget/WidgetGallery 也用） */
+    internal fun say(line: String) {
         Log.i(TAG, line)
     }
 
@@ -160,6 +177,7 @@ object TestDriver {
             "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full" -> demoDeck(model, screen)
             "launch", "reorder", "list-manage", "toast" -> remotePage(model, screen)
+            "widgets", "widgets-more" -> widgets(model, screen)
         }
         e.getString("pair")?.let { link ->
             val inv = PairInvite.parse(link) ?: return say("pair fail link")
@@ -176,6 +194,9 @@ object TestDriver {
             model.cancelPairing()
         }
         if (e.getBoolean("list")) list(model)
+        if (e.getBoolean("glance")) glance(ctx, model)
+        if (e.getBoolean("widget")) pinWidget(ctx)
+        if (e.getBoolean("where")) where(model)
         if (e.getBoolean("unpair")) {
             val p = model.state.value.peers.firstOrNull() ?: return say("unpair fail none")
             model.unpair(p)
@@ -296,6 +317,51 @@ object TestDriver {
             }
         }
         say("screen ready")
+    }
+
+    /**
+     * 截图用（演示模式）：照小组件的尺寸画的几个小组件（widget/WidgetGallery，iPhone 的 GlanceGallery）：演示的账号照写给小组件的那一套算，
+     * 当是 3 分钟前取的（「3 分钟前更新」）
+     */
+    private suspend fun widgets(model: AppModel, screen: String) {
+        if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
+        val a = activity?.get() ?: return say("screen fail no_activity")
+        val now = nowEpoch()
+        a.startActivity(WidgetGallery.intent(a, screen == "widgets-more", GlanceSnapshot.of(model.state.value.hostedAccounts(), now - 180), now))
+    }
+
+    /** --ez glance true（见最上面）：接上终端以后 App 不再隔一阵取，自己每秒取一次 */
+    private suspend fun glance(ctx: Context, model: AppModel) {
+        val store = GlanceStore(ctx.noBackupFilesDir, KeystoreBox())
+        repeat(60) {
+            model.fetch()
+            val s = withContext(Dispatchers.IO) { store.read() }
+            val a = s?.accounts?.firstOrNull()
+            if (a != null) {
+                val meters = a.meters.joinToString(",") { m -> m.label + "=" + (m.percent?.roundToLong()?.toString() ?: "-") }
+                return say("glance " + s.accounts.size + " " + a.tool + ":" + a.name + ":" + meters)
+            }
+            delay(1_000)
+        }
+        say("glance none")
+    }
+
+    /** --ez widget true（见最上面） */
+    private fun pinWidget(ctx: Context) {
+        val m = ctx.getSystemService(AppWidgetManager::class.java)
+        if (m == null || !m.isRequestPinAppWidgetSupported) return say("widget fail unsupported")
+        say(if (m.requestPinAppWidget(ComponentName(ctx, AccountsWidgetReceiver::class.java), null, null)) "widget asked" else "widget fail refused")
+    }
+
+    /** --ez where true（见最上面） */
+    private fun where(model: AppModel) {
+        val s = model.state.value
+        val top = when (val r = s.path(s.tab).lastOrNull()) {
+            null -> "root"
+            is PageRoute.Account -> "account:" + r.ref.pid + "/" + r.ref.id
+            else -> "other"
+        }
+        say("where " + s.tab.raw + " " + top + " " + s.accountTool)
     }
 
     /** 等到 ok（最多 cap 毫秒，每 100 毫秒看一次） */

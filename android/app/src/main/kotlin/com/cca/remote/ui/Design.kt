@@ -120,7 +120,8 @@ class Palette(
     val red: Color,
 )
 
-private val LightPalette = Palette(
+/** 浅色、深色的两套：界面经 palette 取现在的那一套；小组件（widget/GlanceViews）两套都交给桌面（Android 12 起桌面照深浅色挑，更早的画的时候定） */
+internal val LightPalette = Palette(
     dark = false,
     grouped = Color(0xFFF2F2F7),
     page = Color.White,
@@ -137,7 +138,7 @@ private val LightPalette = Palette(
     red = Color(0xFFFF3B30),
 )
 
-private val DarkPalette = Palette(
+internal val DarkPalette = Palette(
     dark = true,
     grouped = Color.Black,
     page = Color.Black,

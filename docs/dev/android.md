@@ -17,7 +17,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A7 | 远程启动、远程管理 | 做完了（2026-12-03）：新建会话（挑模板、账号，开场白；在 App 这里等回话，起来了打开新会话的终端）、会话列表上结束会话（长按不动松手的菜单、左滑露出的「结束」）、远程管理（电脑名字右边的「⋯」，账号页的改别名、恢复默认别名、刷新用量、重置额度、时区跟出口，折合金额的「刷新」，调整账号的顺序），样子、口径、说法照 iPhone（「远程启动、远程管理」）。`bash android/box.sh test` 单元测试 90 个（`:kit` 12、App 78：多了 `LaunchManageTest`）、截图 66 张（多了 api37 上远程启动、远程管理的 16 张）；`bash android/box.sh e2e` 18 个都过。审查里看出来、一起修了的：长按不动松手的「不动」按挪过的路程算，按久了指尖抖一抖菜单就不弹（改成离按下的地方最远多远）；左滑缩回去的动画没停又拖，和手指抢；改别名的对话框可能在输入框装上以前要焦点；「刷新用量」「重置额度…」的读屏说明可能被盖掉、时区跟出口的开关没说点了做什么；拖动排序、带图标的提示、「结束这个会话？」各写了两份（合成 `DragOrder`、`IconNote`、`EndSessionDialog`）。iPad 的那几样菜单（A9）、main 上 3.9.5 的贴图片、给会话起别名、模板另设模型（合进 main 以后）往后放 |
 | A8 | 推送的客户端：前台服务一直连着每台配对的 Team 服务器 | 做完了（2026-12-03）：会话里的通知弹成系统的通知（接着的会话推来的、会话里的程序写的 OSC 777 / 9、直推收到的，同一条只弹一次），点了回到那个会话、额度的打开那个账号；直推的登记照 iPhone 的规矩，前台服务连着每台服务器、闹钟叫醒说 PING、断了越等越久地重连，开机、更新以后接着连；终端在后台待 30 秒就断开、回到前台重新接上；设置里「通知」那一节、总览最下面那一句（「推送」）。`bash android/box.sh test` 单元测试 106 个（`:kit` 12、App 94：多了 `PushTest` 16 个，钟和定时器拨着走）、截图 68 张（多了设置里「通知」那一节、拉下来的通知栏）；`bash android/box.sh e2e` 19 个都过（多了静态的 `same_sounds`；`in_the_emulator` 多了直推：后台、深度待机时弹通知，点它回到会话，两条路来的只弹一次，更新以后接着收，取消配对后前台服务停了）。端到端里看出来、一起修了的：点通知带的 `account` 撞上调试版 TestDriver 认的键，点了以后它停了在跑的那一项（点通知带的键都加上包名）；模拟器默认没开深度待机（`force-idle` 只说没开）。审查里看出来、一起修了的：设置里「推送」那一行要等连完服务器才跟着通知的开关变（读到就先说）；重连、闹钟叫醒的测试用了真的时间、等回音的那一条测不出来（换成拨着走的钟，补上退避、待机时补连、旧连接再来的事件、取消配对、演示模式）；换了声音没有东西逼着换渠道的编号（编号带上采样的指纹，`same_sounds` 查）。Team 的服务器还没升到级别 4，真机没试过（「推送」的「没验证的」） |
 | A9 | 平板的排法、键盘快捷键 | 做完了（2026-12-04）：宽的时候（平板、宽 720dp 以上）五个标签换成左边一竖排，「远程会话」分两栏：左边会话列表、右边一格一个终端（照 iPad 的 `TerminalDeck` 摆，最多一个、两个、四个），全屏时几格铺满；接着键盘时的快捷键照 iPad 的 `.commands`，⌘ 换成 Ctrl+Alt（Android 把带 Meta 的组合键留给系统，App 收不到）（「平板、键盘快捷键」）。`bash android/box.sh test` 单元测试 116 个（`:kit` 12、App 104：多了 `DeckTest` 8 个、`KeyCommandTest` 2 个）、截图 76 张（多了平板模拟器上的 8 张：横着竖着的分栏、全屏、账号页，按一遍快捷键对着 App 说的看）；`bash android/box.sh e2e` 19 个都过。审查里看出来、一起修了的：平板全屏时状态栏、导航栏的图标还照浅色主题；盖着新建会话、配对、调整顺序那一整页时实体键盘打的字还进下面的终端（`TermView.covered`）；换到只看的那一格时软键盘还弹着；手机上整页的终端盖着设置时「全屏显示」的快捷键用不了。真的平板、接实体键盘的真机没试过；帮助的那三项跟新手引导（A11），main 上的贴图片、起别名、iPad 分栏两格对调（合进 main 以后）往后放 |
-| A10 | 小组件 | |
+| A10 | 小组件 | 做完了（2026-12-04）：桌面上的「账号额度」小组件，照 iPhone 的（「小组件」）：看哪个工具的账号加的时候选（Android 12 起可以不选、以后长按再改）；窄的头几个账号各两行，宽的一个账号一行，高的一个账号两行、右边两条用量上下排，最多 6 个，放不下的写「另有 N 个账号」；点一行打开那个账号的那一页，点别处打开总览。画的是 App 取到用量时照 iPhone 的口径算好、用同一把钥匙封着存的那一份，到时间线上的下一个时候（额度恢复、用量重置、「几分钟前更新」换字）闹钟叫它重画。`bash android/box.sh test` 单元测试 125 个（`:kit` 12、App 113：多了 `GlanceTest` 9 个）、截图 80 张（多了照小组件的尺寸画的 4 张：api37 的两页和深色的一页、api26 的一页；第一页最底下、截图外另画着最满的一个）；`bash android/box.sh e2e` 19 个都过（`in_the_emulator` 多了小组件：App 写的那一份另开读得出来，像在桌面上加的那样放一个、桌面上画出 alice 那一行，点它打开 App 里 alice 的那一页，取消配对后说没配对）；`bash android/box.sh release` 验过（新的依赖没多要权限，签好的 3.9 MB）。截图、审查里看出来、一起修了的：App 一开就崩（Glance 带进来的 WorkManager、Room 自带的 R8 规则在完整模式下留不住反射要用的构造函数，`proguard-rules.pro` 补了两句；box.sh 等不到 App 说话时打出崩溃的日志）；Android 12 以前右边的百分比、那句话比同一行的字高一点；账号多了 Glance 的视图超了上限就整个画不出来（最多 6 个，空白不用 `Spacer`，圆点、小条是着色的图）；Android 12 以前换了深浅色要等下次重画（App 在跑时马上重画）；密钥库一时出错时一直画成没配对；量的和画的尺寸各写一份（合成 `SmallSize`、`LineSize`、`TallSize`）。App 关着时不在后台取用量、没有锁屏上的那一种、Android 15 以前加的时候没有画好的预览（「和 iPhone 不一样的」「没验证的」） |
 | A11 | 新手引导、演示模式、「更新了什么」 | |
 | A12 | 切到后台再回来这些；和 iPhone 逐项对照，然后加进「几端一起做」 | |
 
@@ -44,6 +44,9 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 
 CameraX 的 `camera-view`（取景框 `PreviewView`）带进来 appcompat 1.1.0（连着 fragment 那几个）、`camera-video` 和它要的 media3、guava，`camera-camera2` 带着 dagger：都是 CameraX 自己的依赖。
 CameraX 的 Compose 取景（`camera-compose`）一样要整个 guava（JRE 的那一份），自己画取景框又要自己处理各种机器的旋转、裁切，所以用 `camera-view`；发布版经 R8 去掉用不到的。
+Glance（`glance-appwidget` 1.2.0）带进来 WorkManager 2.7.1（Glance 照它排小组件的重画；带着 Room、androidx.startup，App 起来时它自己初始化）、DataStore（每个小组件存的那一份）、`core-remoteviews`：
+都是 Glance 自己的依赖，要的权限 App 本来就要了（「存的东西、权限」）。Room、WorkManager 这两个旧版自带的 R8 规则没留反射要用的构造函数（R8 的完整模式不再顺带留下），
+`proguard-rules.pro` 里补了两句，不然 App 一开就崩。
 
 Gradle 的依赖校验开着：`android/gradle/verification-metadata.xml` 记着用到的每个文件的 SHA-256，对不上就不编。换了版本跑 `bash android/box.sh deps` 重新生成，看一眼 git diff 里新加的是不是该加的；
 `tests/android_kit.rs` 的 `verified` 查 `libs.versions.toml` 里的都在里面。只从 Google（只问它自己的那几个组）和 Maven Central 拿。
@@ -152,7 +155,9 @@ android/
   （账号的几页：`--es screen accounts|account|account-cost|stats|cost|cost-sessions|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
   远程启动、远程管理：`--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
   说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
-  `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`），
+  `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
+  `src/debug` 的 `widget/WidgetGallery.kt`，和 iPhone 的 `GlanceGallery` 同名的两页），`--ez glance true` 说 App 写给小组件的那一份（`glance 几个账号 工具:名字:标签=百分比,…`，和 iPhone 的 `-test-glance` 一样），
+  `--ez widget true` 请桌面放一个，`--ez where true` 说 App 在哪一页），
   说的话打到 logcat（标签 `cca-test`，先说 `run 记号`：读的只认那一句往后的，不靠 `logcat -c`，它时不时清不掉）；`src/release` 的那一份什么都不做
 
 和 iPhone 不一样的、往后放的：
@@ -174,7 +179,7 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   和 Mac App 的 `CostChart` 同一套）；`ui/UsageViews.kt` ↔ `Views/UsageViews.swift`；`ui/CostTexts.kt` ↔ `CostTexts.swift`，`ui/AccountTexts.kt` 是 `Texts.swift` 里账号的那一半（`Texts` 的同名扩展函数）
 - 这边自己的：`ui/Page.kt`（标签页 `TabPage`：大标题，往下滚收进顶上一栏；推进去的页 `PushedPage`；`FirstThatFits` 是 SwiftUI 的 `ViewThatFits`；`InfoLabel`）、`ui/Marks.kt`（各标签页左上角的小标记）。
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
-- 往后放的：新手的提示卡（A11）、小组件（A10）。平板上的样子见下面「平板、键盘快捷键」；账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
+- 往后放的：新手的提示卡（A11）。小组件是 A10 做的，见下面「小组件」；平板上的样子见下面「平板、键盘快捷键」；账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
 
 ### 远程启动、远程管理
 A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账号页上的那几个按钮做，样子、口径、说法照它（iPhone 照 Mac App）。请电脑做的都经那台电脑的启动器
@@ -303,6 +308,38 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   Android 8～13 前台服务的类型、通知的权限照版本分开处理了，没在那几版上跑过；Android 17 起连局域网里的地址要 `ACCESS_LOCAL_NETWORK`（Team 的服务器在局域网里时），还没加（A8 以前就缺）；
   Team 的服务器还没升到级别 4，升之前设置里说「还不支持推送」
 
+### 小组件
+A10：照 iPhone 的「账号额度」（ios.md「小组件」）：主屏幕上一个工具（加的时候选，默认 Claude）的账号各一行，一眼看到每个账号在用、空闲、额度用完还是有问题，5 小时和本周用了多少。
+用 Glance（Jetpack 的小组件库：照 Compose 的写法排，交给系统画成 RemoteViews）。成对修改见 `.claude/rules/android-app.md`。
+- 数据（`model/Glance.kt` ↔ `ios/Glance/GlanceSnapshot.swift`、`GlanceSample.swift` 和 `App/Model/Glance+App.swift`）：小组件不联网、拿不到配对的密钥，只画 App 写好的那一份 `GlanceSnapshot`。
+  `AppModel.updateGlance` 的规矩和 iPhone 一样：每次取到各台电脑放上来的账号状态就照总览的口径算一份（记号照 `AccountMood`，那句话是 `Texts.mood`，几条用量是 `MiniUsage.rows`；只要官方账号，
+  几台电脑上的同一个账号只留一份），和上次写的一样、上次写的不到 5 分钟时不写，一台电脑都没问到时不写（留着上次的和它的时间），没有配对的电脑了就删掉，演示模式不碰。
+  额度用完的另带恢复以后的样子（`later`），到时候小组件自己换
+- 存在哪：`noBackupFilesDir/glance.bin`，用封配对密钥的那一把钥匙（密钥库的 `cca.remote.store`，不要求解着锁）封着，附带的数据是 `glance`；开不了的、别的版本写的当没有（小组件照没配对过画）。
+  里面只有要显示的字和数，和 iPhone 的一样（iPhone 存在和通知扩展共用的钥匙串分组里）
+- 重画（`widget/GlanceFeed.kt`，`CcaApp.glance`）：进程里一份，App 写了新的就让所有小组件整个重来（`updateAll`）；另外在时间线上的下一个时候（`GlanceTimeline.next`，照 iPhone 的时间线：
+  「几分钟前更新」该换字、用量到了重置时间、额度用完的到了恢复的时候；几个小组件可能各看一个工具，算所有工具的，一天以后每天一次）定一个闹钟（`Ticks`：RTC，不叫醒手机，手机醒着时才到；
+  不要精确闹钟的权限：系统给不精确的闹钟最多晚等待的四分之三，近的照它，远的给 10 分钟的窗口，所以换字最多晚 10 分钟）；没有小组件时不定。
+  App 关着时没有新的用量，小组件上的是 App 上次取到的（写着几分钟前更新）：和 iPhone 一样，后台定期取没做，要维护者定
+- 画法（`widget/GlanceViews.kt` ↔ `GlanceViews.swift`）：照桌面给的大小排（`SizeMode.Exact`）。窄的（宽不到 250dp，像 2×2）头上是工具的叫法和「N 个」，一个账号两行（头像、名字、记号；那句话或者两个百分比），
+  底下是几分钟前更新，整块点了打开总览（和 iPhone 的小号一样）；宽的一个账号一行（右边是那句话或者两个百分比，够宽时带小条），高的（280dp 以上）一个账号两行、右边两条用量。
+  最多 6 个账号（和 iPhone 大的一样），放不下的写「另有 N 个账号」，没配对过、这个工具没有账号的各有一句。颜色、记号、说法照总览的卡片。深浅色：Android 12 起两套颜色都交给桌面，照桌面的换；
+  更早的 Glance 画的时候照当时的定下，App 的进程在时换了深浅色马上重画（`CcaApp.onConfigurationChanged`），不在时等下一次重画（时间线上的下一个时候、App 取到新的）。
+  Glance 的字只能给 sp、没有最小宽度、说不了谁先缩：右边那一块多宽、名字放不放得下先用 `Paint` 量（`Look`）；图标是 `Glyphs.kt` 画成的白色位图，着色是 SRC_ATOP，所以半透明的颜色先和底色混好；
+  Android 12 起底和圆角照系统的（`system_app_widget_background_radius`），更早的是 App 自己的圆角。尺寸（头像、字号、空白）每种行一组常量，排和量都照它们；
+  定宽的字（右边那句话、百分比）放进宽、高（这一行字的高）都定好、靠右上下居中的 `Box`：Android 12 以前 Glance 给只定了宽的外面套一层量尺寸的
+  （`complex_fixed_wrap`：一个空的 `TextView` 照系统默认的字号撑着），里面的贴着上边，和同一行别的字对不齐。
+  Glance 一个小组件最多 500 个视图（`glance_view_id_*`），Android 12 以前定了尺寸的一个占三个，带底图的、能点的另包一层：空白用 padding 不用 `Spacer`，
+  圆点、头像的底、小条是着色的 `Image` 不是底图；最满的（6 个高的账号）Android 12 以前约 300 个，12 起约 190 个
+- 点它：账号那一行打开 App 里这个账号的那一页（`cca-remote://account?p=配对&a=账号`），别的地方打开总览、换到这个工具（`cca-remote://overview?t=工具`）：`GlanceLink`，和 iPhone 的链接一样，
+  `AppModel.open` 认（`openAccount`、`openOverview`），配对的链接照旧
+- 加小组件（`widget/AccountsWidget.kt`、`res/xml/accounts_widget.xml`）：桌面的小组件列表里 cca 的「账号额度」，默认 4×2，最小 2×2，横竖都能拉；不靠系统定时更新（`updatePeriodMillis` 是 0）。
+  看哪个工具在 `widget/WidgetSetup.kt` 里选（iPhone 的「工具」那一项设置）：Android 12 起可以先不选（默认 Claude），长按小组件再改；更早的加的时候先问。记在 Glance 给每个小组件存的那一份里（`AccountsWidget.TOOL`）。
+  加小组件时的预览：Android 15 起是 App 交的画好的（`GlanceSample`，每一版交一次，系统限了次数时下次启动再交），更早的只有名字、说明和图标
+- 和 iPhone 不一样的：没有锁屏上的那一种（iPhone 锁屏上的长条），只放主屏幕；大小不是固定的几种，照桌面给的排，放几个账号照放得下的算，最多 6 个（iPhone 的小、中、大是 2、4、6 个）；
+  Android 12 以前换了深浅色，App 不在跑时要等下一次重画才换（上面「画法」）
+- 没验证的：真机的桌面（各家给的大小、圆角、深浅色不一样）、Android 12 以前真的桌面上的样子（api26 只截了照尺寸画的那一页）、Android 15 以前加小组件时的样子；到点换字只在单元测试里测了
+
 ### 版本号
 `versionName` 就是 `cca` 的 `VERSION`（App 的编译脚本读仓库根 `cca` 里的那一行）。`versionCode` 照它算：主 × 10⁸ + 次 × 10⁶ + 修订 × 10⁴ + 测试版的号（正式版是 999）× 10 + 私有版的编号，
 先后和 `ver_gt` 一样（测试版排在同一版的正式版前面，私有版 X.Y.Z.1 排在 X.Y.Z 后面）。次、修订号到 99，测试版的号到 998，私有版的编号到 9：超出了编译就报错（到时候换算法，只能往大里换：Android 不让 versionCode 往回走）。
@@ -313,11 +350,15 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
 - 不走明文的 HTTP（`usesCleartextTraffic="false"`）
 - 配对表（`peers.json`）、封好的密钥（`secrets.json`：这台手机在每台服务器上的身份、每个配对的密钥，各自 AES-256-GCM 封过，附带的数据是这一项的键，对调、改过的开不了）在 App 的 `noBackupFilesDir/remote/`，
   写的时候先写临时文件、落盘再换名。封的钥匙在 Android 的密钥库里（`cca.remote.store`）：取不出来，不要求屏幕解着锁（锁着屏时直推收到的通知要拿配对的密钥解开），卸载时系统一起删。开不了的当没有：身份重新生成、那台电脑说缺少配对的密钥
-- 设置（深浅色、手机的名称、会话的先后、推送的开关和每台服务器上登记的、点通知用的记号 `noteSecret`）在 SharedPreferences 的 `cca` 里
+- 设置（深浅色、手机的名称、会话的先后、推送的开关和每台服务器上登记的、点通知用的记号 `noteSecret`、交过加小组件时的预览的那一版）在 SharedPreferences 的 `cca` 里
+- 小组件的那一份在 `noBackupFilesDir/glance.bin`（同一把钥匙封着，「小组件」）；Glance 给每个小组件存的（看哪个工具）在 `files/datastore/`，它排重画用的 WorkManager 的数据库在 `noBackupFilesDir`：
+  都在上面不备份、不迁移的规则里
 - 要的权限、对外开放的界面写在 `tests/android_kit.rs` 的 `PERMISSIONS`、`EXPORTED`，说清楚为什么（装的时候、系统设置里用户看得到）：联网；相机（扫码，只在配对那一页、要扫的时候才问，拒绝两次以后系统不再弹，App 让去系统设置里开；没有相机、不给都能「粘贴」）；
   直推的那几样（「推送」）：发通知（Android 13 起要问）、前台服务和它的类型 remoteMessaging、开机以后接着连、唤醒锁、问一句不受省电优化限制（点了才问）、网络的状态（网络换了马上看一眼；CameraX 也带它），
   除了发通知都是普通权限，装的时候不问。依赖的清单带进来的写在 `LIBRARY_PERMISSIONS`：AndroidX core 给 App 自己定的签名级权限；签好的安装包要的正好是这两张表里的（`box.sh` 的 `APK_PERMISSIONS`，`release` 核对）。
-  对外开放的只有 `MainActivity`，也接配对链接（`cca-remote://pair?…`，`singleTask`）：先问一句再配（和 iPhone 一样），转屏、换深色重建时不再处理同一个链接
+  对外开放的是 `MainActivity`，也接配对链接（`cca-remote://pair?…`，`singleTask`）：先问一句再配（和 iPhone 一样），转屏、换深色重建时不再处理同一个链接；
+  还有加小组件时选工具的 `WidgetSetup`（桌面是别的 App，要打得开它；带的小组件编号不是这个 App 的就直接关掉）。小组件的接收器不对外开放（系统的小组件服务照样发得进来）。
+  依赖带进来的对外开放的（WorkManager 的 `SystemJobService`、`DiagnosticsReceiver`，Glance 的 `GlanceRemoteViewsService`，profileinstaller 的接收器）都要只有系统才有的权限，别的 App 用不了
 
 ### 图标
 自适应图标（Android 8.0 起都是）：底是白、往下一点点灰（`ic_launcher_background.xml`，和 `macos/tools/make-icon` 画的一样）；前景是照 `server/web/logo.svg` 原样抄的字形，缩到 0.42 放在中间
@@ -338,6 +379,8 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
   底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）；
   `AppVersionTest`（版本的先后：和 `ver_key`、Swift 的 `AppVersion` 同一组例子，认不出的；配对的几台电脑说的里挑哪一版：只认比自己新的正式公开版）；
+  小组件的 `GlanceTest`（照总览的口径算、额度用完的带着恢复以后的样子，JSON 来回、别的版本和坏了的当没有，封着存、换了钥匙和改过的开不了、删掉，「几分钟前更新」换字的地方正好是时间线、
+  额度恢复和用量重置的时候也重画，链接；AppModel 写了什么、一样的 5 分钟内不再写、取消配对时重写和删掉，演示模式和一台都没问到时不写，点了小组件打开哪一页）；
   终端的：`TerminalSessionTest`（头一次排好版才接入、之后是改大小，输出等终端排好再给，断了又接上时先复位终端、旧连接说的不算，断开了的不再接，只看的什么都不发，
   结束会话、全屏，标题、列表上新的说明，回到前台重新接的几秒不说断了）、`TermGeometryTest`（宽了缩小、高了滚动、捏合时手指下面的字不动、点到哪一格、放得下几列几行）、
   `TermInputTest`（软键盘、实体键盘发的字节：功能键、带修饰键的字、死键）、`DemoLinkTest`（演示的终端：放的输出、回显、按键不显示、结束、只看的、不在线的）；
@@ -352,10 +395,12 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   系统画的启动器图标、有新版本时的两张（会话列表上面的提示、设置的「关于」，TestDriver 的 `--es update 版本`）、设置里「通知」那一节、拉下来的通知栏（演示的一条，
   TestDriver 的 `--ez sample-note true`）、账号的几页的别的样子（账号页、折合金额页往下滚的几张，
   滚到「折合金额」的账号页，会话用量展开一个，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
+  照小组件的尺寸画的小组件（`--es screen widgets|widgets-more`：Claude 的小、中、大和 ChatGPT 的小；ChatGPT、Gemini 的中，没配对过的，最矮的；深色的一张；
+  `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
   远程启动、远程管理的 16 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单，账号页上改别名的菜单和对话框、能管理时的账号页，重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
   `--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
-  api26 十张：它的终端那张是画不了终端的那一句说明，见「终端」），
+  api26 十一张：它的终端那张是画不了终端的那一句说明，见「终端」；小组件那张是 Android 12 以前的画法），
   最后拖几下演示的会话（`drag_check`：uiautomator 找到那几行，`input swipe` 拖排序时的把手、连着三次；api37 再不点「排序」长按一行拖，
   `input motionevent` 要 Android 11 起；每次拖完 App 说出先后（TestDriver 的 `--ez order true`），不对就停）；再开平板（`tablet`：Pixel Tablet 的屏幕、Android 17）：
   横着的会话列表、分栏两格、全屏、总览、账号页，竖着的分栏（上下两格）、总览，按一遍快捷键（`keys_check`：`input keycombination` 按 Ctrl+Alt 加一个键，App 说按了哪一项（`key 名字`），
@@ -367,13 +412,15 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   再加模拟器里真的 App：`in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
   每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑），再经 TestDriver 配对、
   列会话（电脑上记着的是 App 的默认名字；box 把会话的说明封给新配的手机要一会儿，重开 App 查到为止，最多 30 秒），
+  小组件（`widget`：box 放上来 alice 的用量，App 写给小组件的那一份另开一份读得出来（`--ez glance true`）；`--ez widget true` 请桌面放一个，点桌面问的那一句的「添加」，
+  回到桌面画出 alice 那一行，点它打开 App 里 alice 的那一页（`--ez where true`）），
   接入 box 上的会话（照手机排：列数是手机的，App 的终端也照它排；敲的字到了会话；按键条、「快捷键」菜单的传统写法和 kitty 键盘协议；会话开了鼠标上报时手指往下拖三行是
   三格往上的滚轮，会话的大小不跟着手机变；实体键盘的键（`adb shell input` 按的 F5、Ctrl+Shift+A：照 kitty 的写法，单按的修饰键不发什么）；截一张；返回就断开：服务器数的接入里没了这台手机，会话在 box 上照常运行），
   直推（`direct_push`：装好先给上通知的权限；登记、连上、前台服务和常驻的那一条，回到桌面时 box 上的会话说的一条弹成系统的通知（`dumpsys notification` 里的字），
   拉下通知栏点它（uiautomator 找到那一条）接入说话的那个会话，接着这个会话时说的两条路来、只弹一次，拔了电、关了屏、进了深度待机（模拟器默认没开：先 `deviceidle enable deep`，
   再 `force-idle deep`，核对 `get deep` 是 IDLE）照样马上弹，
-  `adb install -r` 更新以后前台服务自己接着开、接着收），关掉重开配对还在，密钥库自检，取消配对后服务器上没了、前台服务停了；
-  截图：列着真会话的那一页、终端、设置里「通知」那一节、拉下来的通知栏（和 shots 一样先关掉动画、状态栏用演示模式）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
+  `adb install -r` 更新以后前台服务自己接着开、接着收），关掉重开配对还在，密钥库自检，取消配对后服务器上没了、前台服务停了、桌面上的小组件说没配对；
+  截图：列着真会话的那一页、桌面上的小组件（配对着的、取消配对以后的）、终端、设置里「通知」那一节、拉下来的通知栏（和 shots 一样先关掉动画、状态栏用演示模式）。结果、日志、截图拿回 `android/build/e2e/`（`results.tsv`、`logs/`、`out.log`、`shots/`）。动了 `android/kit`、`android/guest`、`tests/kit/phone.rs`、协议的格式，或者 App 的配对、存储、终端、TestDriver，提交前跑
 - 发布版：`bash android/box.sh release`（下面「签名和发布」：单元测试、签名和包的核对、在刚开的 api37 里开一次，截欢迎页和配对链接那一句），要这台 Mac 上的签名钥匙；release.sh 每次公开版都跑。
   调试版也开着 R8，压掉了还要用的东西 `test`、`e2e` 已经看得出大半；动了编译脚本、R8 的规则、依赖，提交前再跑一遍它
 

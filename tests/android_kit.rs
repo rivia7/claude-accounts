@@ -19,14 +19,15 @@
 //!   和真的服务器、真的 cca 端到端，手机那一头是 android/guest 的 ccaguest（JVM 上跑，和 App 用同一份 :kit）。要 Java：只在测试机的 Docker
 //!   里跑（bash android/box.sh e2e 编好 ccaguest、用 CCA_ANDROID_GUEST 指给它），没有时跳过
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
-//! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话；接入会话（照手机排、
-//!   敲字、按键条和「快捷键」菜单的传统写法和 kitty 键盘协议、实体键盘的键、鼠标上报时的滚轮，返回就断开）；直推（后台、待机时弹通知，点它回到
-//!   会话，两条路来的只弹一次，App 更新以后接着收）；关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停）。只在
-//!   bash android/box.sh e2e 里跑（开着模拟器、CCA_ANDROID_APK 指着 APK），没有时跳过
+//! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话；小组件（写给它的那一份
+//!   另开一份读得出来，桌面上放一个、点账号那一行打开那一页）；接入会话（照手机排、敲字、按键条和「快捷键」菜单的传统写法和 kitty 键盘协议、
+//!   实体键盘的键、鼠标上报时的滚轮，返回就断开）；直推（后台、待机时弹通知，点它回到会话，两条路来的只弹一次，App 更新以后接着收）；
+//!   关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停，小组件说没配对）。只在 bash android/box.sh e2e 里跑（开着模拟器、
+//!   CCA_ANDROID_APK 指着 APK），没有时跳过
 
 use kit::case;
 use kit::crypto::sha256_hex;
-use kit::fleet::Device;
+use kit::fleet::{self, Device};
 use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module, Need};
 use kit::json::Value;
@@ -111,10 +112,16 @@ const LIBRARY_PERMISSIONS: &[(&str, &str)] = &[(
 )];
 
 /// 对外开放（android:exported="true"）的界面，和为什么：别的 App 能直接打开它们
-const EXPORTED: &[(&str, &str)] = &[(
-    ".MainActivity",
-    "桌面上点开的那一页；也接配对链接（cca-remote://pair?…，系统相机扫的、在别处点的）：打开后先问一句再配，不直接配",
-)];
+const EXPORTED: &[(&str, &str)] = &[
+    (
+        ".MainActivity",
+        "桌面上点开的那一页；也接配对链接（cca-remote://pair?…，系统相机扫的、在别处点的）：打开后先问一句再配，不直接配",
+    ),
+    (
+        ".widget.WidgetSetup",
+        "加小组件、改小组件时选看哪个工具（只有一个对话框）：桌面是别的 App，要能打开它；带的小组件编号不是这个 App 的就直接关掉，什么都不改",
+    ),
+];
 
 fn android() -> PathBuf {
     harness::repo().join("android")
@@ -951,6 +958,9 @@ fn in_the_emulator(t: &mut Ctx) {
     assert_eq!(p.wait(secs(60)), 0);
     let rows: Vec<Value> = relay::peers(&a).obj().values().map(|r| relay::cols(r, &["name", "web"])).collect();
     assert_eq!(rows, [list!["我的 Android 手机", true]]);
+    // box 放上来账号的状态（alice：5 小时用了 40%、本周 41%）：App 取到以后写给小组件（widget 那一段）
+    relay::signed_in(&a, 40, fleet::now().floor() + 3600.0);
+    relay::publish(&a);
     // box 把会话的说明封给新配的这台手机要一会儿：重开 App 查，查到为止（和 phone.rs 的 one_session 一样最多等 30 秒）。
     // 每次重开都是新的进程：配对表、封好的密钥是从存着的读回来的
     let want = re(&format!("^list {pid} 1 [0-9a-f]{{32}}:on$"));
@@ -966,6 +976,7 @@ fn in_the_emulator(t: &mut Ctx) {
     if let Some(dir) = &shots {
         screenshot(dir, "e2e-sessions");
     }
+    widget(&pid, shots.as_deref());
     // 接入 box 上的会话（照 iPhone 的 in_the_simulator）：App 说自己能缩放，一接上会话就照手机排（列数是手机的；行数是两边都画得下的），
     // App 的终端也照它排；敲的字到了 box 上的会话
     let mark = h.mark();
@@ -1040,6 +1051,37 @@ fn in_the_emulator(t: &mut Ctx) {
     let doc = phone::remote(&fx.d);
     assert_eq!((&doc["edges"], &doc["guests"]), (&obj! {}, &obj! {}));
     wait_for("取消配对以后前台服务停了", secs(30), || !service_running());
+    // 桌面上的小组件跟着说没配对（App 删掉了写给它的那一份，让它重画）
+    on_home("取消配对以后小组件说没配对", UNPAIRED);
+    if let Some(dir) = &shots {
+        screenshot(dir, "e2e-widget-unpaired");
+    }
+}
+
+/// 桌面（Launcher3）问要不要加小组件时「添加」那个按钮上的字（几个版本不一样）
+const ADD: &[&str] = &["Add to home screen", "Add automatically", "ADD TO HOME SCREEN", "ADD AUTOMATICALLY"];
+
+/// 没配对时小组件说的（GlanceText.empty）
+const UNPAIRED: &str = "打开 cca 和电脑配对后，这里显示各个账号的额度。";
+
+/// 小组件（docs/dev/android.md「小组件」），接着 in_the_emulator（已经配好对、box 放上来了 alice 的用量）：App 取到以后写给小组件的那一份，
+/// 另开一份读得出来（封着存；照 iPhone 的 -test-glance）。像在桌面上加的那样放一个（App 请桌面放，桌面问一句，点添加），桌面上画出 alice 那一行
+/// （截一张 e2e-widget）；点它打开 App 里 alice 的那一页
+fn widget(pid: &str, shots: Option<&Path>) {
+    assert_eq!(AppSays::open(&["--ez", "glance", "true"]).wait("glance ", 90), "glance 1 claude:alice:5h=40,周=41");
+    AppSays::again(&["--ez", "widget", "true"]).wait("widget asked", 30);
+    tap(wait_for("桌面问要不要加小组件", secs(30), || ui_center_any(ADD)));
+    // 回到桌面：刚开的模拟器上加在第一页
+    let alice = on_home("桌面上的小组件画出 alice 那一行", "alice");
+    if let Some(dir) = shots {
+        screenshot(dir, "e2e-widget");
+    }
+    tap(alice);
+    // 点的那一下经桌面交给 App（不一定比下面这一次打开先到）：说的是账号的那一页为止
+    let w = wait_for("点了小组件打开 App 里的那一页", secs(30), || {
+        Some(AppSays::again(&["--ez", "where", "true"]).wait("where ", 30)).filter(|l| l.starts_with("where accounts account:"))
+    });
+    assert!(w.starts_with(&format!("where accounts account:{pid}/")) && w.ends_with(" claude"), "{w}");
 }
 
 /// 直推（docs/dev/android.md「推送」），接着 in_the_emulator（已经配好对、box 上开着会话 sid）：App 在服务器上登记直推、前台服务一直连着收。
@@ -1071,8 +1113,7 @@ fn direct_push(t: &mut Ctx, h: &mut Term, a: &Device, apk: &str, sid: &str, shot
     if let Some(dir) = shots {
         screenshot(dir, "e2e-notification");
     }
-    let (x, y) = wait_for("通知栏里找到这一条", secs(30), || ui_center("从服务器收到"));
-    assert!(adb(&["shell", "input", "tap", &x.to_string(), &y.to_string()]).0);
+    tap(wait_for("通知栏里找到这一条", secs(30), || ui_center("从服务器收到")));
     app.wait(&format!("terminal {sid} open"), 90);
     // 接着这个会话时说的：接着的会话推来一份（NOTIFY）、直推一份，同一个编号，只弹先到的那一份
     say(h, a, "在等你", "两条路都来");
@@ -1126,16 +1167,37 @@ fn notified(key: &str, value: &str) -> bool {
 
 /// 屏幕上（uiautomator 看到的，拉下来的通知栏也在里面）写着 text 的那一个的中心；这会儿没看到（还在动、没找到）是 None
 fn ui_center(text: &str) -> Option<(u32, u32)> {
+    ui_center_any(&[text])
+}
+
+/// 点屏幕上的这一点
+fn tap((x, y): (u32, u32)) {
+    assert!(adb(&["shell", "input", "tap", &x.to_string(), &y.to_string()]).0, "点不了 ({x}, {y})");
+}
+
+/// 回到桌面，等写着 text 的出现（桌面上的小组件；桌面刚换过来时还在动，一直按 HOME 再看）：回它的中心
+fn on_home(what: &str, text: &str) -> (u32, u32) {
+    wait_for(what, secs(30), || {
+        adb(&["shell", "input", "keyevent", "KEYCODE_HOME"]);
+        ui_center(text)
+    })
+}
+
+/// 写着 texts 里哪一句的那一个的中心（照先后找，只看一次屏幕）
+fn ui_center_any(texts: &[&str]) -> Option<(u32, u32)> {
     let on_device = "/data/local/tmp/cca-test-ui.xml";
     if !adb(&["shell", "uiautomator", "dump", on_device]).0 {
         return None;
     }
     let xml = adb(&["shell", "cat", on_device]).1;
     let bounds = re(r#"bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]""#);
-    let want = format!(r#" text="{text}""#);
-    re(r"<node [^>]*>").find_iter(&xml).map(|m| m.as_str()).filter(|n| n.contains(&want)).find_map(|n| {
-        let c = bounds.captures(n)?;
-        let v: Vec<u32> = (1..=4).map(|i| c[i].parse().unwrap_or(0)).collect();
-        Some(((v[0] + v[2]) / 2, (v[1] + v[3]) / 2))
+    let nodes: Vec<&str> = re(r"<node [^>]*>").find_iter(&xml).map(|m| m.as_str()).collect();
+    texts.iter().find_map(|text| {
+        let want = format!(r#" text="{text}""#);
+        nodes.iter().filter(|n| n.contains(&want)).find_map(|n| {
+            let c = bounds.captures(n)?;
+            let v: Vec<u32> = (1..=4).map(|i| c[i].parse().unwrap_or(0)).collect();
+            Some(((v[0] + v[2]) / 2, (v[1] + v[3]) / 2))
+        })
     })
 }

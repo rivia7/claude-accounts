@@ -44,6 +44,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** 外观：跟随系统、浅色、深色（和 iPhone、Mac App 一样三种）。key 是存着的值（和 iPhone 的一样） */
@@ -291,6 +293,8 @@ class AppModel(
     private val appVersion: String = BuildConfig.VERSION_NAME,
     /** 接着的会话推来的通知交给它弹（CcaApp 给；单元测试里不给就不弹） */
     private val notifier: Notifier? = null,
+    /** 写给小组件的那一份交给它（CcaApp 给的是 widget 的 GlanceFeed；单元测试里不给就不写） */
+    private val glance: GlanceSink? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val live: Backend
@@ -316,6 +320,10 @@ class AppModel(
 
     /** 刚断开了终端：这之前不查列表（System.nanoTime；detach） */
     private var settleUntil: Long? = null
+
+    /** 上次写给小组件的（updateGlance）；查完列表、取消配对的几次一个一个写 */
+    private var glanceWritten: GlanceSnapshot? = null
+    private val glanceLock = Mutex()
 
     init {
         val name = Texts.nonEmpty(prefs.get(NAME)) ?: defaultName
@@ -469,9 +477,32 @@ class AppModel(
             // 开着的终端照新查到的说明更新（像能不能结束：刚远程启动的会话起的时候还不知道）
             val s = state.value
             for (t in s.terminals) s.listings[t.peer.pid]?.sessions?.firstOrNull { it.sid == t.session.sid }?.let { t.adopt(it) }
+            updateGlance()
         }
         inflight = job
         job.join()
+    }
+
+    /**
+     * 小组件的那一份照现在查到的重写，写了让小组件重画（iPhone 的 updateGlance，docs/dev/android.md「小组件」）：和上次写的一样、上次写的不到 5 分钟时
+     * 不写（小组件写着「几分钟前更新」，差几分钟不要紧；不然每 15 秒重画一次）；一台都没问到（没网）时不写，留着上次的和它的时间；
+     * 没有配对的电脑了就删掉。演示模式不碰
+     */
+    private suspend fun updateGlance() {
+        val sink = glance ?: return
+        glanceLock.withLock {
+            if (isDemo) return
+            val s = state.value
+            if (s.peers.isEmpty()) {
+                if (sink.write(null)) glanceWritten = null
+                return
+            }
+            if (s.peers.none { p -> s.listing(p)?.let { it.failure == null } == true }) return
+            val snap = GlanceSnapshot.of(s.hostedAccounts(), s.fetchedAt ?: nowEpoch())
+            val old = glanceWritten
+            if (old != null && old.accounts == snap.accounts && snap.taken - old.taken < GLANCE_SAME_S) return
+            if (sink.write(snap)) glanceWritten = snap
+        }
     }
 
     // ---- 会话的先后
@@ -502,8 +533,13 @@ class AppModel(
 
     fun startPairing() = setPairing(PairPhase.Choosing)
 
-    /** 经链接打开 App（系统相机扫了二维码、在别处点了链接）：先问一句再配；正在配对时不打断 */
+    /** 经链接打开 App（系统相机扫了二维码、在别处点了链接、点了小组件）：小组件的（GlanceLink）打开账号的那一页、总览；配对的先问一句再配，正在配对时不打断 */
     fun open(link: String) {
+        when (val t = GlanceLink.parse(link)) {
+            is GlanceLink.Target.Account -> return openAccount(t.pid, t.account)
+            is GlanceLink.Target.Overview -> return openOverview(t.tool)
+            null -> Unit
+        }
         val inv = PairInvite.parse(link)
         if (inv == null) {
             setPairing(PairPhase.Failed(null, Texts.notPairLink))
@@ -577,6 +613,7 @@ class AppModel(
             if (b !== backend) return@launch
             mutable.update { it.copy(peers = peersOf(b), listings = it.listings - p.pid) }
             showToast("已取消和「" + p.name + "」的配对", Toast.Style.Success)
+            updateGlance()
         }
     }
 
@@ -1088,6 +1125,15 @@ class AppModel(
         refresh()
     }
 
+    /** 打开总览（点了小组件上账号以外的地方，iPhone 的 openOverview）：从显示着的终端退回来（断开它），换到小组件的那个工具 */
+    fun openOverview(tool: String?) {
+        leaveTerminal()
+        setTab(AppTab.Overview)
+        popToRoot(AppTab.Overview)
+        if (tool != null && tool in AccountShelf.knownTools) setAccountTool(tool)
+        refresh()
+    }
+
     fun setCostDays(on: Boolean) {
         prefs.set(COST_DAYS, if (on) "1" else "0")
         mutable.update { it.copy(costDays = on) }
@@ -1187,6 +1233,9 @@ class AppModel(
 
         /** 两次进同一个启动器至少隔多久（iPhone 的 AppModel.joinGap：比电脑上 launch.rs 的 JOIN_GAP 长一点） */
         const val JOIN_GAP_MS = 3_200L
+
+        /** 写给小组件的和上次的一样时，隔多久才再写（秒；updateGlance） */
+        const val GLANCE_SAME_S = 300.0
 
         /** 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，不让启动了，改走别的 Team 了，账号没了，要挑账号了 */
         val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account")

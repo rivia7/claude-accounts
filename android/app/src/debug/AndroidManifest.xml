@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只在调试版里：截图用的那一页（widget/WidgetGallery：照小组件的尺寸画的几个小组件），不对外开放 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <activity
+            android:name=".widget.WidgetGallery"
+            android:exported="false" />
+    </application>
+</manifest>

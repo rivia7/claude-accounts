@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 「账号额度」小组件（docs/dev/android.md「小组件」）：只放主屏幕，默认 4×2，最小 2×2，横竖都能拉；不靠系统定时更新（App 写了新的、闹钟到了才重画）。
+     加的时候选看哪个工具（WidgetSetup）：Android 12 起可以不选（默认 Claude）、以后长按小组件再改 -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="com.cca.remote.widget.WidgetSetup"
+    android:description="@string/widget_accounts_about"
+    android:initialLayout="@layout/glance_default_loading_layout"
+    android:minHeight="110dp"
+    android:minResizeHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minWidth="250dp"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
+    android:targetCellWidth="4"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen"
+    android:widgetFeatures="reconfigurable|configuration_optional" />

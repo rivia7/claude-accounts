@@ -2,4 +2,7 @@
 <resources>
     <!-- 桌面上的名字：和 iPhone 的一样 -->
     <string name="app_name">cca</string>
+    <!-- 小组件的名字、说明（加小组件时看到的；和 iPhone 的一样） -->
+    <string name="widget_accounts">账号额度</string>
+    <string name="widget_accounts_about">配对的电脑上各个账号现在怎样：在用、空闲、额度用完，5 小时和本周用了多少。</string>
 </resources>

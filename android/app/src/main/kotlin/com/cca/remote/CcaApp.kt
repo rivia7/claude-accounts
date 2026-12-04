@@ -3,24 +3,28 @@ package com.cca.remote
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.FileStore
+import com.cca.remote.model.GlanceStore
 import com.cca.remote.model.KeystoreBox
 import com.cca.remote.model.LiveBackend
 import com.cca.remote.model.Notifier
 import com.cca.remote.model.Prefs
 import com.cca.remote.model.Pusher
+import com.cca.remote.widget.GlanceFeed
 import java.io.File
 import java.security.SecureRandom
 import java.util.concurrent.Executor
 
 /**
  * 进程里只有一份的东西：AppModel（配对、会话列表），界面换来换去（转屏、深色）它不跟着重建；会话里的通知（Notifier）、直推（Pusher：
- * 在后台连着服务器收通知，PushService 让进程一直活着）。密钥、配对表存在 App 自己的、不备份的目录（noBackupFilesDir/remote，Store.kt），
- * 设置存在 SharedPreferences「cca」
+ * 在后台连着服务器收通知，PushService 让进程一直活着）、小组件的数据（GlanceFeed）。密钥、配对表存在 App 自己的、不备份的目录
+ * （noBackupFilesDir/remote，Store.kt），小组件的那一份在旁边的 glance.bin（同一把钥匙封着，GlanceStore），设置存在 SharedPreferences「cca」
  */
 class CcaApp : Application() {
     lateinit var model: AppModel
@@ -38,6 +42,13 @@ class CcaApp : Application() {
     lateinit var push: AndroidPush
         private set
 
+    /** 小组件的数据：AppModel 写、小组件读（widget/） */
+    lateinit var glance: GlanceFeed
+        private set
+
+    /** 现在是不是深色（换了的话 Android 12 以前的小组件要重画） */
+    private var night = 0
+
     /** 点通知打开 App 时带的暗号（SystemNotes）：头一次启动时随机生成，存在 App 自己的设置里 */
     lateinit var noteSecret: String
         private set
@@ -48,17 +59,33 @@ class CcaApp : Application() {
         val main = Handler(Looper.getMainLooper())
         com.cca.remote.kit.mainExecutor = Executor { main.post(it) }
         com.cca.remote.kit.monotonicClock = { SystemClock.elapsedRealtimeNanos() / 1e9 }
-        val store = FileStore(File(noBackupFilesDir, "remote"), KeystoreBox())
+        val box = KeystoreBox()
+        val store = FileStore(File(noBackupFilesDir, "remote"), box)
         val prefs = SharedPrefs(getSharedPreferences("cca", Context.MODE_PRIVATE))
         noteSecret = prefs.get(NOTE_SECRET) ?: ByteArray(16).also { SecureRandom().nextBytes(it) }
             .joinToString("") { b -> "%02x".format(b) }
             .also { prefs.set(NOTE_SECRET, it) }
         SystemNotes.channels(this)
         notifier = Notifier(SystemNotes(this) { noteSecret })
-        model = AppModel(prefs, { name -> LiveBackend(store, name) }, defaultName(), notifier = notifier)
+        glance = GlanceFeed(this, GlanceStore(noBackupFilesDir, box))
+        glance.previews(prefs)
+        night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        model = AppModel(prefs, { name -> LiveBackend(store, name) }, defaultName(), notifier = notifier, glance = glance)
         push = AndroidPush(this, prefs)
         pusher = Pusher(prefs, checkNotNull(model.pushLink), push, notifier)
         pusher.follow(model.state)
+    }
+
+    /**
+     * 换了深浅色：Android 12 以前小组件的颜色是 Glance 画的时候照当时的深浅色定下的，进程在就马上重画（不在时等下一次重画：
+     * docs/dev/android.md「小组件」）；12 起两套颜色都交给了桌面，它自己换
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val n = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (n == night) return
+        night = n
+        if (Build.VERSION.SDK_INT < 31) glance.refresh()
     }
 
     /** 没改过时这台手机在电脑那头的名字（iPhone 的是「我的 iPhone」「我的 iPad」）：不取系统里的设备名（可能带着人名） */

@@ -72,5 +72,7 @@ dependencies {
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)
     implementation(libs.zxing.core)
+    // 小组件（桌面上的「账号额度」）：Glance 照 Compose 的写法排、交给系统画（RemoteViews），带着 WorkManager、DataStore
+    implementation(libs.glance.appwidget)
     testImplementation(libs.junit)
 }
