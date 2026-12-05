@@ -35,6 +35,9 @@ class TermRollTest {
 
         /** 程序往回翻了几行（0 是最下面） */
         var back = 0
+
+        /** 程序头一下多翻几行（像 Claude Code 的头几格加速）：用掉就没了 */
+        var boost = 0
         var now = 0.0
         val roll = TermRoll(this)
 
@@ -121,7 +124,11 @@ class TermRollTest {
         private fun arrive(): Boolean {
             val due = coming.filter { it.first <= now }
             coming.removeAll(due)
-            for ((_, n) in due) back = (back + n).coerceIn(0, TOTAL - (ROWS - 2))
+            for ((_, n) in due) {
+                val extra = if (n > 0) boost else -boost
+                boost = 0
+                back = (back + n + extra).coerceIn(0, TOTAL - (ROWS - 2))
+            }
             return due.isNotEmpty()
         }
 
@@ -182,7 +189,10 @@ class TermRollTest {
 
     private fun lines(rolled: String): Int = rolled.substringBefore(' ').toInt()
 
-    /** 停稳了：那头翻到的（这一次拖动从 from 起）和 App 认的、松手停的那一行一样，盖着的那一层摆在那一行上，撤掉以后说到此为止 */
+    /**
+     * 停稳了：那头翻到的（这一次拖动从 from 起）和 App 认的、松手停的那一行一样，盖着的那一层摆在那一行上，撤掉以后说到此为止；
+     * 手指带着走时画面没往回退
+     */
     private fun settled(f: Fake, rolled: String, from: Int = 0) {
         val n = lines(rolled)
         assertEquals(rolled, f.back - from, n)
@@ -193,6 +203,7 @@ class TermRollTest {
         assertEquals(listOf("u", "r0"), f.told.takeLast(2))
         assertFalse(f.framesOn)
         assertEquals("拼的时候页面已经扔了的帧", emptyList<Int>(), f.missing)
+        assertTrue("画面往回退了：" + rolled, num(rolled, "back") <= 0.25)
     }
 
     @Test
@@ -218,6 +229,22 @@ class TermRollTest {
             // 手指带着走的几帧里没跟上的不到 5%（模拟器里查同一项）
             if (i == 1) assertTrue(rolled, num(rolled, "behind") * 20 <= num(rolled, "follow"))
         }
+    }
+
+    @Test
+    fun theFirstCoverStartsWhereTheProgramGot() {
+        // 头一次盖上（没认出过会挪的那一块）时那头已经翻过了手指（像 Claude Code 的头几格加速多翻）：手指从那头翻到的地方算起，
+        // 画面不弹回手指那儿
+        val f = Fake(0.03)
+        f.boost = 2
+        assertTrue(f.roll.began(f.now))
+        repeat(90) {
+            f.roll.dragged(0.05, 400f, 300f, f.now)
+            f.step()
+        }
+        assertTrue("盖上了", f.told.any { it.startsWith("g{") })
+        f.roll.lifted(0.0, false, f.now)
+        settled(f, f.run())
     }
 
     @Test

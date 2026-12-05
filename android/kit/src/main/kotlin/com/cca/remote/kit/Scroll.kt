@@ -423,6 +423,15 @@ class WheelPacer(
         return asked
     }
 
+    /**
+     * 那头翻到的地方比 target 往手指走的方向（heading）多出去几行，没多出去是 0：头一次盖上时画面摆在那头翻到的地方，
+     * 多出去的（多要的、程序加速多翻的）手指从那儿算起，画面不往回退（Swift 的 ahead(of:)）
+     */
+    fun ahead(target: Double): Double {
+        val d = confirmed - target
+        return if (d * heading > 0) d else 0.0
+    }
+
     /** 新的一次拖动：从这一帧算起（rtt、程序翻不翻留着） */
     fun restart() {
         asked = 0
@@ -585,7 +594,8 @@ class ScrollTape(
  * 盖在会挪的那几行上的那一层每一帧摆在哪（position，行，和 WheelPacer 的 target 一样往回看是正）。手指（惯性）挪到哪就跟到哪，
  * 一点不差：拼出来的那一条（lo..hi）还没到、但还有几行在路上时（expect）先走过去，没到的几行露出终端的底色，到了补上；
  * 再往外（那头翻不动了）像列表拉过头那样越拉越费劲，最多再走 stretch 行；那一条长了（新的几行到了）、target 跳了（松手停在整行上、
- * 那头没照着翻退回来）、在路上的不指望了用临界阻尼的弹簧过去，不跳
+ * 那头没照着翻退回来）用临界阻尼的弹簧过去，不跳。在路上的不指望了（指望的少了）时画面已经走过去的那一截留着（reached）：
+ * 手指按着、惯性带着时画面只跟着手指走，不自己往回退
  */
 class ScrollFollow {
     var position = 0.0
@@ -598,11 +608,15 @@ class ScrollFollow {
     private var hi = 0.0
     private var coming: Double? = null
 
+    /** 不指望了时画面已经走到的、拼出来的那一条还没到的地方：再往外从这儿算拉过头；拼出来的赶上来了、手指退回那一条里就不要了 */
+    private var reached: Double? = null
+
     /** 拼出来的那一条能摆到哪：position 在 lo..hi 里时画面上没有空着的行 */
     fun bound(lo: Double, hi: Double) {
         val before = goal
         this.lo = min(lo, hi)
         this.hi = max(lo, hi)
+        reached?.let { r -> if (r >= this.lo && r <= this.hi) reached = null }
         reshaped(before)
     }
 
@@ -612,13 +626,22 @@ class ScrollFollow {
      */
     fun expect(line: Int?) {
         val before = goal
-        coming = line?.toDouble()
+        val next = line?.toDouble()
+        val p = position
+        val c = coming
+        if (c != null && c > hi && p > max(hi, next ?: hi)) {
+            reached = max(reached ?: hi, min(c, p))
+        } else if (c != null && c < lo && p < min(lo, next ?: lo)) {
+            reached = min(reached ?: lo, max(c, p))
+        }
+        coming = next
         reshaped(before)
     }
 
     /** 手指（惯性）挪到了 t */
     fun follow(t: Double) {
         target = t
+        if (reached != null && t >= lo && t <= hi) reached = null
         position = goal + err
     }
 
@@ -658,8 +681,8 @@ class ScrollFollow {
 
     private val goal: Double
         get() {
-            val top = max(hi, coming ?: hi)
-            val bottom = min(lo, coming ?: lo)
+            val top = maxOf(hi, coming ?: hi, reached ?: hi)
+            val bottom = minOf(lo, coming ?: lo, reached ?: lo)
             return when {
                 target > top -> top + pull(target - top)
                 target < bottom -> bottom - pull(bottom - target)

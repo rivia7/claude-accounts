@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.22", title: "滑动远程终端时画面不再自己往回退", points: [
+            .init(symbol: "hand.draw",
+                  text: "在 Claude Code、Codex 的远程会话里用触控板、妙控鼠标上下滑动终端，手指还按着时画面不再自己往最新的内容那边退几行：网络慢一下、程序画得慢时，已经滑到的地方先停着，内容到了再补上。"),
+            .init(symbol: "macwindow",
+                  text: "每个会话头一次滑、窗口改了大小以后头一次滑时也一样，不再先往回跳一两行。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上用手指滑也一样（要 TestFlight 上的新版）；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.9.21", title: "滑动远程终端不再中途顿一下", points: [
             .init(symbol: "hand.draw",
                   text: "在 Claude Code、Codex 的远程会话里用触控板、妙控鼠标上下滑动终端，画面不再滑到一半顿一下：照手指的速度和网络的快慢提前多翻几行，还没传过来的几行先空着，到了就补上。"),

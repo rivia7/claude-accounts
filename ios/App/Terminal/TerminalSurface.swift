@@ -689,10 +689,17 @@ final class SizedTerminalView: TerminalView {
             if let v = r.veil {
                 v.land(image, scale: scale, region: s.region, at: r.pacer.confirmed)
             } else if !r.lost, let base = r.base {
-                // 头一次认出会挪的那一块：上一帧、这一帧拼起来盖上，画面先摆在那头已经翻到的地方（屏幕上正是这一帧），再赶上手指
+                // 头一次认出会挪的那一块：上一帧、这一帧拼起来盖上，画面先摆在那头已经翻到的地方（屏幕上正是这一帧），再赶上手指；
+                // 那头翻过了手指（多要的、加速多翻的）：手指从那头翻到的地方算起，画面不往回退
                 cover(r, base, scale: scale, region: s.region, at: before)
                 r.veil?.land(image, scale: scale, region: s.region, at: r.pacer.confirmed)
                 if let b = r.veil?.bounds { r.follow.bound(lo: b.lo, hi: b.hi) }
+                if !r.released {
+                    let ahead = r.pacer.ahead(of: r.finger)
+                    r.finger += ahead
+                    r.seen += ahead
+                    r.follow.follow(r.finger)
+                }
                 r.follow.hold(Double(r.pacer.confirmed))
             }
             r.base = image
@@ -822,14 +829,16 @@ final class SizedTerminalView: TerminalView {
     #if DEBUG
     /// 上一次拖动的结果（TestDriver 用）：那头翻了几行、处理了几帧、其中自己画的几帧、盖着的那一层摆了几次，后面是 Roll.metrics
     private(set) var rolled: String?
-    /// testSwipe 当成的那一下手指：拖多少行、几秒拖完、松手时每秒还走几行，从什么时候起；松手的那一刻、停稳了告诉谁
-    fileprivate var swipe: (rows: Double, seconds: Double, fling: Double, start: CFTimeInterval, halfway: () -> Void, done: (String) -> Void)?
+    /// testSwipe 当成的那一下手指：拖多少行、几秒拖完、松手时每秒还走几行，从什么时候起、已经拖了几行；松手的那一刻、停稳了告诉谁
+    fileprivate var swipe: (rows: Double, seconds: Double, fling: Double, start: CFTimeInterval, moved: Double, halfway: () -> Void, done: (String) -> Void)?
 
-    /// testSwipe：手指照时间匀速往下拖，拖完松手
+    /// testSwipe：手指照时间匀速往下拖，拖完松手。和手势一样每一帧加上这一帧拖的（头一次盖上时手指会被挪到那头翻到的地方）
     private func swiping(_ r: Roll, now: CFTimeInterval) {
-        guard let s = swipe, r.touching else { return }
+        guard var s = swipe, r.touching else { return }
         let p = min(1, (now - s.start) / s.seconds)
-        r.finger = s.rows * p
+        r.finger += s.rows * p - s.moved
+        s.moved = s.rows * p
+        swipe = s
         r.point = CGPoint(x: bounds.midX, y: bounds.midY)
         guard p >= 1 else { return }
         r.touching = false
@@ -872,7 +881,7 @@ extension SizedTerminalView {
             return
         }
         r.point = CGPoint(x: bounds.midX, y: bounds.midY)
-        swipe = (rows, max(seconds, 0.01), fling, CACurrentMediaTime(), halfway, done)
+        swipe = (rows, max(seconds, 0.01), fling, CACurrentMediaTime(), 0, halfway, done)
     }
 }
 #endif
@@ -930,6 +939,9 @@ private final class Roll {
     var stretch = 0.0
     var follows = 0
     var behind = 0
+    var back = 0.0
+    /// track 上一帧的手指、画面，手指往哪走，往那边最远到过哪
+    private var tracked: (finger: Double, shown: Double, heading: Double, peak: Double)?
     var rested: Int?
     var hitches = 0
     var drawMs = 0.0
@@ -945,18 +957,33 @@ private final class Roll {
     }
 
     #if DEBUG
-    /// 这一帧盖着的那一层摆好了（手指或惯性在 finger）：手指带着走时离手指半行以上的算没跟上（拉过头的几行 tick 里另算）
+    /// 这一帧盖着的那一层摆好了（手指或惯性在 finger）：手指带着走时离手指半行以上的算没跟上（拉过头的几行 tick 里另算）；
+    /// 手指往一个方向走以来画面最远到过哪、又往回退了几行（back：手指按着、惯性带着时画面不该自己往回退）
     func track(finger: Double) {
         guard veil != nil, !released else { return }
         follows += 1
         if abs(follow.position - finger) > 0.5 { behind += 1 }
+        let p = follow.position
+        var t = tracked ?? (finger, p, 0, p)
+        let turn = finger > t.finger + 1e-9 ? 1.0 : finger < t.finger - 1e-9 ? -1.0 : t.heading
+        if turn != t.heading {
+            t.heading = turn
+            t.peak = t.shown
+        }
+        t.peak = t.heading > 0 ? max(t.peak, p) : min(t.peak, p)
+        let d = (t.peak - p) * t.heading
+        if d > back { back = d }
+        t.finger = finger
+        t.shown = p
+        tracked = t
     }
 
     /// rolled 后面那一截（两个 App 一样）：拉过头最多几行（还没拼上、空着的也算），手指带着走的几帧里没跟上的几帧，松手停在哪一行
-    /// （rest），两帧之间隔了一帧半以上的次数（主线程卡住了），SwiftTerm 画一帧、处理一帧最长各几毫秒，估出来的来回（毫秒）
+    /// （rest），两帧之间隔了一帧半以上的次数（主线程卡住了），SwiftTerm 画一帧、处理一帧最长各几毫秒，估出来的来回（毫秒），
+    /// 手指带着走时画面往回退得最多的几行
     var metrics: String {
-        String(format: "stretch %.2f follow %d behind %d rest %d hitch %d draw %.1f absorb %.1f rtt %.0f",
-               stretch, follows, behind, rested ?? 0, hitches, drawMs, absorbMs, pacer.rtt * 1000)
+        String(format: "stretch %.2f follow %d behind %d rest %d hitch %d draw %.1f absorb %.1f rtt %.0f back %.2f",
+               stretch, follows, behind, rested ?? 0, hitches, drawMs, absorbMs, pacer.rtt * 1000, back)
     }
     #endif
 }

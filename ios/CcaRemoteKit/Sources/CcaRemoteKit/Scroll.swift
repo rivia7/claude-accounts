@@ -373,6 +373,13 @@ public struct WheelPacer: Sendable {
         return asked
     }
 
+    /// 那头翻到的地方比 target 往手指走的方向（heading）多出去几行，没多出去是 0：头一次盖上时画面摆在那头翻到的地方，
+    /// 多出去的（多要的、程序加速多翻的）手指从那儿算起，画面不往回退
+    public func ahead(of target: Double) -> Double {
+        let d = Double(confirmed) - target
+        return d * Double(heading) > 0 ? d : 0
+    }
+
     /// 新的一次拖动：从这一帧算起（rtt、程序翻不翻留着）
     public mutating func restart() {
         asked = 0
@@ -480,7 +487,8 @@ public struct ScrollTape: Sendable {
 /// 盖在会挪的那几行上的那一层每一帧摆在哪（position，行，和 WheelPacer 的 target 一样往回看是正）。手指（惯性）挪到哪就跟到哪，
 /// 一点不差：拼出来的那一条（lo...hi）还没到、但还有几行在路上时（expect）先走过去，没到的几行露出终端的底色，到了补上；
 /// 再往外（那头翻不动了）像列表拉过头那样越拉越费劲，最多再走 stretch 行；那一条长了（新的几行到了）、target 跳了（松手停在整行上、
-/// 那头没照着翻退回来）、在路上的不指望了用临界阻尼的弹簧过去，不跳
+/// 那头没照着翻退回来）用临界阻尼的弹簧过去，不跳。在路上的不指望了（指望的少了）时画面已经走过去的那一截留着（reached）：
+/// 手指按着、惯性带着时画面只跟着手指走，不自己往回退
 public struct ScrollFollow: Sendable {
     /// 拉过头最多再走几行
     public static let stretch = 2.0
@@ -493,6 +501,8 @@ public struct ScrollFollow: Sendable {
     private var lo = 0.0
     private var hi = 0.0
     private var coming: Double?
+    /// 不指望了时画面已经走到的、拼出来的那一条还没到的地方：再往外从这儿算拉过头；拼出来的赶上来了、手指退回那一条里就不要了
+    private var reached: Double?
 
     public init() {}
 
@@ -501,6 +511,7 @@ public struct ScrollFollow: Sendable {
         let before = goal
         self.lo = min(lo, hi)
         self.hi = max(lo, hi)
+        if let r = reached, r >= self.lo, r <= self.hi { reached = nil }
         reshaped(from: before)
     }
 
@@ -508,13 +519,20 @@ public struct ScrollFollow: Sendable {
     /// 到了补上（拼出来的长了，画面不动）
     public mutating func expect(_ line: Int?) {
         let before = goal
-        coming = line.map(Double.init)
+        let next = line.map(Double.init), p = position
+        if let c = coming, c > hi, p > max(hi, next ?? hi) {
+            reached = max(reached ?? hi, min(c, p))
+        } else if let c = coming, c < lo, p < min(lo, next ?? lo) {
+            reached = min(reached ?? lo, max(c, p))
+        }
+        coming = next
         reshaped(from: before)
     }
 
     /// 手指（惯性）挪到了 t
     public mutating func follow(_ t: Double) {
         target = t
+        if reached != nil, t >= lo, t <= hi { reached = nil }
         position = goal + err
     }
 
@@ -552,7 +570,7 @@ public struct ScrollFollow: Sendable {
     }
 
     private var goal: Double {
-        let top = max(hi, coming ?? hi), bottom = min(lo, coming ?? lo)
+        let top = max(hi, coming ?? hi, reached ?? hi), bottom = min(lo, coming ?? lo, reached ?? lo)
         if target > top { return top + Self.pull(target - top) }
         if target < bottom { return bottom - Self.pull(bottom - target) }
         return target

@@ -1147,19 +1147,38 @@ do {
     h.follow(-4)
     check(h.position == -4, "跟着手指：往新的那头也一样")
     h.expect(nil)
-    check(h.position == -4, "跟着手指：不指望了，画面不跳")
-    var spring: [Double] = []
-    for _ in 0..<60 {
-        h.step(1.0 / 120)
-        spring.append(h.position)
-    }
-    check(abs(h.position + ScrollFollow.pull(4)) < 0.01 && zip(spring, spring.dropFirst()).allSatisfy { $0.1 >= $0.0 - 1e-9 } && !h.settled,
-          "跟着手指：不指望了，弹回拉过头的地方，一路往回、不冲过头：\(h.position)")
+    for _ in 0..<60 { h.step(1.0 / 120) }
+    check(h.position == -4 && !h.settled, "跟着手指：不指望了，画面留在走到的地方，不自己往回退：\(h.position)")
+    h.follow(-7)
+    check(abs(h.position + 4 + ScrollFollow.pull(3)) < 1e-9, "跟着手指：不指望了，再往外从走到的地方算拉过头：\(h.position)")
+    h.follow(-2)
+    check(h.position == -2, "跟着手指：不指望了，手指往回带画面跟着回来")
+    h.follow(1)
+    h.follow(-4)
+    check(abs(h.position + ScrollFollow.pull(4)) < 1e-9, "跟着手指：手指退回拼出来的那一条里以后，空着的那一截不留了：\(h.position)")
+    // 指望的少了（往回要了、过了时候的不算了）：画面走过去的那一截也留着；拼出来的赶上来了就不要了
+    var k = ScrollFollow()
+    k.bound(lo: 0, hi: 3)
+    k.expect(12)
+    k.follow(10)
+    k.expect(9)
+    for _ in 0..<60 { k.step(1.0 / 120) }
+    check(k.position == 10, "跟着手指：指望的少了，画面留在走到的地方：\(k.position)")
+    k.bound(lo: 0, hi: 11)
+    k.expect(nil)
+    k.follow(14)
+    check(abs(k.position - 11 - ScrollFollow.pull(3)) < 1e-9, "跟着手指：拼出来的赶上来了，从那一条的头算拉过头：\(k.position)")
+    // 头一次盖上：那头翻过了手指多少（往手指走的方向），没翻过是 0
+    var ah = WheelPacer(rtt: 0.1)
+    _ = ah.due(target: 1, velocity: 10, now: 0)
+    ah.moved(3, now: 0.1)
+    check(ah.ahead(of: 1) == 2 && ah.ahead(of: 4) == 0, "头一次盖上：那头翻过了手指 2 行；没翻到手指的是 0")
 
-    // 隔着网络拖：假的那一头 0.08 秒来回（忽长忽短；也试来回长的、中间卡一下的），像 Codex（一格一行），或者像 Claude Code（一次多于
-    // 3 格、隔得近的加速，停了一会儿以后的头一格有时被吞，一次挪得多的分两帧画）；拼、跟、松手、到什么时候撤掉照 App 的做法（每一帧的
-    // 先后和 holdSpeed、holdAfter、settleMax、settleCap 这几个数照 App 抄的）。手指带着走的每一帧盖着的那一层都跟着手指走（这一帧走的和
-    // 手指走的差不到一半），撤掉以后在路上的都到了，那头停在手指停下的那一行；到顶了空着的有数、停在顶上
+    // 隔着网络拖：假的那一头 0.08 秒来回（忽长忽短；也试来回长的、中间卡一下的、时不时晚到一阵的），像 Codex（一格一行），或者像
+    // Claude Code（一次多于 3 格、隔得近的加速，停了一会儿以后的头一格有时被吞，一次挪得多的分两帧画）；拼、跟、松手、到什么时候撤掉照
+    // App 的做法（每一帧的先后，头一次认出会挪的那一块才盖上，holdSpeed、holdAfter、settleMax、settleCap 这几个数照 App 抄的）。手指带着
+    // 走的每一帧盖着的那一层都跟着手指走（这一帧走的和手指走的差不到一半），手指按着、惯性带着时不往回退，撤掉以后在路上的都到了，
+    // 那头停在手指停下的那一行；到顶了空着的有数、停在顶上
     struct Lcg {
         var s: UInt64
         mutating func unit() -> Double {
@@ -1168,15 +1187,19 @@ do {
         }
     }
     func drag(claude: Bool, plan: [(dur: Double, v: Double)], fling: Double = 0, top: Int = 400, rtt: Double = 0.08,
-              stall: (at: Double, dur: Double)? = nil, seed: UInt64)
-        -> (bad: Int, moving: Int, blank: Double, rest: Int, final: Int, ended: Bool) {
+              stall: (at: Double, dur: Double)? = nil, spikes: Double = 0, known: Bool = true, seed: UInt64)
+        -> (bad: Int, moving: Int, blank: Double, rest: Int, final: Int, ended: Bool, back: Double) {
         var rng = Lcg(s: seed &* 7919 &+ 17)
         let region = 1..<34, dt = 1.0 / 120
         var pacer = WheelPacer(rtt: 0.1, leading: true, reach: WheelPacer.reach(rows: 40))
         var follow = ScrollFollow(), tape = ScrollTape(keep: ScrollTape.keep(rows: 40))
         var writes: [(at: Double, n: Int)] = [], frames: [(at: Double, at2: Int)] = []
         var remote = 0, seen = 0, lastUp = 0.0, lastDown = 0.0, lastWrite = -10.0
-        func oneWay() -> Double { rtt / 2 * (1 + 0.3 * (rng.unit() * 2 - 1)) }
+        // spikes：这么多的一次晚到 0.15–0.35 秒（Wi-Fi 时不时卡一下、那头画一帧慢）
+        func oneWay() -> Double {
+            let d = rtt / 2 * (1 + 0.3 * (rng.unit() * 2 - 1))
+            return spikes > 0 && rng.unit() < spikes ? d + 0.15 + 0.2 * rng.unit() : d
+        }
         // 卡住的那一段里该到的（上下行都是）卡完了才到
         func late(_ t: Double) -> Double { stall.map { t >= $0.at && t < $0.at + $0.dur ? $0.at + $0.dur : t } ?? t }
         // 到了的几下那头翻（像 Claude Code 的照它的样子多翻、少翻），画好的一帧（挪得多的分两帧）传回来
@@ -1215,11 +1238,17 @@ do {
             }
             return 0
         }
-        _ = tape.land(region: region, at: 0)
-        if let b = bounds() { follow.bound(lo: b.lo, hi: b.hi) }
+        // 认出过会挪的那一块的一按下就盖上；没认出过的等头一次认出来再盖（App 的 known）
+        var covered = known
+        if known {
+            _ = tape.land(region: region, at: 0)
+            if let b = bounds() { follow.bound(lo: b.lo, hi: b.hi) }
+        }
         var finger = 0.0, v = 0.0, seenFinger = 0.0, movedAt = 0.0, now = 0.0, stoppedAt = 0.0
         var touching = true, gliding = false, released = false, prevFinger = 0.0, prevPos = 0.0
         var bad = 0, moving = 0, blank = 0.0, rest = 0, ended = false
+        // 往回退：手指（惯性）往一个方向走以来盖着的那一层最远到过哪（peak），之后往反方向回来了多少
+        var heading = 0.0, peak = 0.0, back = 0.0
         func settle() {
             released = true
             gliding = false
@@ -1239,9 +1268,25 @@ do {
                 latest = fr.at2
             }
             if let at = latest, at != seen {
+                let before = pacer.confirmed
                 pacer.moved(at - seen, now: now)
                 seen = at
-                _ = tape.land(region: region, at: pacer.confirmed)
+                if covered {
+                    _ = tape.land(region: region, at: pacer.confirmed)
+                } else {
+                    covered = true
+                    _ = tape.land(region: region, at: before)
+                    _ = tape.land(region: region, at: pacer.confirmed)
+                    if let b = bounds() { follow.bound(lo: b.lo, hi: b.hi) }
+                    if !released {
+                        let ahead = pacer.ahead(of: finger)
+                        finger += ahead
+                        seenFinger += ahead
+                        follow.follow(finger)
+                    }
+                    follow.hold(Double(pacer.confirmed))
+                    peak = follow.position
+                }
             }
             if touching {
                 if now >= total {
@@ -1277,13 +1322,20 @@ do {
             follow.expect(pacer.expected(now: now))
             if let b = bounds() { follow.bound(lo: b.lo, hi: b.hi) }
             follow.step(dt)
-            if !released {
+            if !released, covered {
                 if let b = bounds() { blank = max(blank, follow.position - b.hi, b.lo - follow.position) }
                 if abs(finger - prevFinger) >= 0.02 {
                     moving += 1
                     let ratio = (follow.position - prevPos) / (finger - prevFinger)
                     if !(ratio >= 0.5 && ratio <= 1.5) { bad += 1 }
                 }
+                let turn = finger > prevFinger + 1e-9 ? 1.0 : finger < prevFinger - 1e-9 ? -1.0 : heading
+                if turn != heading {
+                    heading = turn
+                    peak = prevPos
+                }
+                peak = heading > 0 ? max(peak, follow.position) : min(peak, follow.position)
+                back = max(back, (peak - follow.position) * heading)
             }
             prevFinger = finger
             prevPos = follow.position
@@ -1295,7 +1347,7 @@ do {
         }
         // 撤掉以后还在路上的照样到：那头最后停在哪
         deliver(until: .infinity)
-        return (bad, moving, blank, rest, remote, ended)
+        return (bad, moving, blank, rest, remote, ended, back)
     }
     let plans: [(name: String, plan: [(dur: Double, v: Double)], fling: Double)] = [
         ("慢慢拖", [(1.5, 12)], 0), ("拖了甩出去", [(1.0, 30)], 30), ("忽快忽慢", [(0.6, 10), (0.5, 35), (0.4, 5), (0.6, 25)], 0),
@@ -1331,6 +1383,38 @@ do {
             off = max(off, abs(s.final - s.rest), abs(far.final - far.rest))
         }
         check(off <= (claude ? 1 : 0), "隔着网络拖（\(claude ? "像 Claude Code" : "像 Codex")）：网络卡了一下、来回长，撤掉以后那头也停在手指停下的那一行（差 \(off)）")
+        // 手指按着、惯性带着时盖着的那一层不往回退（2026-12-05 真机上 Claude Code 里按着时画面自己往最新的那头退几行）：时不时晚到一阵的
+        // （在路上的不指望了）、来回长的、拖了按住的、到顶了按住的、甩出去的；没认出过会挪的那一块的（头一次盖上时那头已经翻过了手指）。
+        // 不晚到的那几种松手以后也照旧停准、没认出过的照旧跟得上
+        let backs: [(name: String, plan: [(dur: Double, v: Double)], fling: Double, top: Int, rtt: Double, spikes: Double, known: Bool)] = [
+            ("晚到一阵", [(1.0, 40)], 0, 400, 0.08, 0.1, true),
+            ("晚到一阵、拖了按住", [(0.5, 30), (0.8, 0)], 0, 400, 0.08, 0.1, true),
+            ("晚到一阵、甩出去", [(1.0, 30)], 30, 400, 0.08, 0.1, true),
+            ("来回 0.3 秒", [(0.8, 50)], 0, 400, 0.3, 0, true),
+            ("到顶按住", [(0.5, 30), (1.0, 0)], 0, 10, 0.08, 0, true),
+            ("头一次盖上、慢慢拖", [(1.2, 8)], 0, 400, 0.08, 0, false),
+            ("头一次盖上、越拖越快", [(0.2, 4), (0.3, 15), (0.6, 30)], 0, 400, 0.08, 0, false),
+            ("头一次盖上、拖了按住", [(0.3, 10), (0.8, 0)], 0, 400, 0.08, 0, false),
+            ("头一次盖上、晚到一阵", [(1.0, 20)], 0, 400, 0.08, 0.1, false),
+        ]
+        for b in backs {
+            let who = "\(claude ? "像 Claude Code" : "像 Codex")，\(b.name)"
+            var back = 0.0, off = 0, bad = 0, moving = 0
+            for seed in UInt64(1)...6 {
+                let r = drag(claude: claude, plan: b.plan, fling: b.fling, top: b.top, rtt: b.rtt, spikes: b.spikes, known: b.known, seed: seed)
+                back = max(back, r.back)
+                off = max(off, abs(r.final - r.rest))
+                bad += r.bad
+                moving += r.moving
+            }
+            check(back <= 0.25, "隔着网络拖（\(who)）：手指按着、惯性带着时画面不往回退（最多退 \(back) 行）")
+            if b.spikes == 0 {
+                check(off <= (claude ? 1 : 0), "隔着网络拖（\(who)）：松手以后那头停在手指停下的那一行（差 \(off)）")
+            }
+            if b.spikes == 0, !b.known {
+                check(bad * 100 <= moving, "隔着网络拖（\(who)）：盖上以后跟着手指走：没跟上的 \(bad) / \(moving) 帧")
+            }
+        }
     }
 }
 

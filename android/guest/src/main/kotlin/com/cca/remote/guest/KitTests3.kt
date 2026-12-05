@@ -347,21 +347,38 @@ internal fun scrollChecks() {
     h.follow(-4.0)
     check(h.position == -4.0, "跟着手指：往新的那头也一样")
     h.expect(null)
-    check(h.position == -4.0, "跟着手指：不指望了，画面不跳")
-    val spring = ArrayList<Double>()
-    repeat(60) {
-        h.step(1.0 / 120)
-        spring.add(h.position)
-    }
-    check(
-        abs(h.position + ScrollFollow.pull(4.0)) < 0.01 && spring.zipWithNext().all { (x, y) -> y >= x - 1e-9 } && !h.settled,
-        "跟着手指：不指望了，弹回拉过头的地方，一路往回、不冲过头：${h.position}",
-    )
+    repeat(60) { h.step(1.0 / 120) }
+    check(h.position == -4.0 && !h.settled, "跟着手指：不指望了，画面留在走到的地方，不自己往回退：${h.position}")
+    h.follow(-7.0)
+    check(abs(h.position + 4 + ScrollFollow.pull(3.0)) < 1e-9, "跟着手指：不指望了，再往外从走到的地方算拉过头：${h.position}")
+    h.follow(-2.0)
+    check(h.position == -2.0, "跟着手指：不指望了，手指往回带画面跟着回来")
+    h.follow(1.0)
+    h.follow(-4.0)
+    check(abs(h.position + ScrollFollow.pull(4.0)) < 1e-9, "跟着手指：手指退回拼出来的那一条里以后，空着的那一截不留了：${h.position}")
+    // 指望的少了（往回要了、过了时候的不算了）：画面走过去的那一截也留着；拼出来的赶上来了就不要了
+    val k = ScrollFollow()
+    k.bound(0.0, 3.0)
+    k.expect(12)
+    k.follow(10.0)
+    k.expect(9)
+    repeat(60) { k.step(1.0 / 120) }
+    check(k.position == 10.0, "跟着手指：指望的少了，画面留在走到的地方：${k.position}")
+    k.bound(0.0, 11.0)
+    k.expect(null)
+    k.follow(14.0)
+    check(abs(k.position - 11 - ScrollFollow.pull(3.0)) < 1e-9, "跟着手指：拼出来的赶上来了，从那一条的头算拉过头：${k.position}")
+    // 头一次盖上：那头翻过了手指多少（往手指走的方向），没翻过是 0
+    val ah = WheelPacer(rtt = 0.1)
+    ah.due(1.0, 10.0, 0.0)
+    ah.moved(3, 0.1)
+    check(ah.ahead(1.0) == 2.0 && ah.ahead(4.0) == 0.0, "头一次盖上：那头翻过了手指 2 行；没翻到手指的是 0")
 
-    // 隔着网络拖：假的那一头 0.08 秒来回（忽长忽短；也试来回长的、中间卡一下的），像 Codex（一格一行），或者像 Claude Code（一次多于
-    // 3 格、隔得近的加速，停了一会儿以后的头一格有时被吞，一次挪得多的分两帧画）；拼、跟、松手、到什么时候撤掉照 App 的做法（每一帧的
-    // 先后和 holdSpeed、holdAfter、settleMax、settleCap 这几个数照 iPhone 的 App 抄的，drag）。手指带着走的每一帧盖着的那一层都跟着手指走
-    // （这一帧走的和手指走的差不到一半），撤掉以后在路上的都到了，那头停在手指停下的那一行；到顶了空着的有数、停在顶上
+    // 隔着网络拖：假的那一头 0.08 秒来回（忽长忽短；也试来回长的、中间卡一下的、时不时晚到一阵的），像 Codex（一格一行），或者像
+    // Claude Code（一次多于 3 格、隔得近的加速，停了一会儿以后的头一格有时被吞，一次挪得多的分两帧画）；拼、跟、松手、到什么时候撤掉照
+    // App 的做法（每一帧的先后，头一次认出会挪的那一块才盖上，holdSpeed、holdAfter、settleMax、settleCap 这几个数照 iPhone 的 App 抄的，
+    // drag）。手指带着走的每一帧盖着的那一层都跟着手指走（这一帧走的和手指走的差不到一半），手指按着、惯性带着时不往回退，撤掉以后在路上的
+    // 都到了，那头停在手指停下的那一行；到顶了空着的有数、停在顶上
     val plans = listOf(
         Triple("慢慢拖", listOf(Stroke(1.5, 12.0)), 0.0),
         Triple("拖了甩出去", listOf(Stroke(1.0, 30.0)), 30.0),
@@ -402,6 +419,41 @@ internal fun scrollChecks() {
             off = maxOf(off, abs(s.final - s.rest), abs(far.final - far.rest))
         }
         check(off <= (if (claude) 1 else 0), "隔着网络拖（${who}）：网络卡了一下、来回长，撤掉以后那头也停在手指停下的那一行（差 ${off}）")
+        // 手指按着、惯性带着时盖着的那一层不往回退（2026-12-05 真机上 Claude Code 里按着时画面自己往最新的那头退几行）：时不时晚到一阵的
+        // （在路上的不指望了）、来回长的、拖了按住的、到顶了按住的、甩出去的；没认出过会挪的那一块的（头一次盖上时那头已经翻过了手指）。
+        // 不晚到的那几种松手以后也照旧停准、没认出过的照旧跟得上
+        val backs = listOf(
+            BackPlan("晚到一阵", listOf(Stroke(1.0, 40.0)), 0.0, 400, 0.08, 0.1, true),
+            BackPlan("晚到一阵、拖了按住", listOf(Stroke(0.5, 30.0), Stroke(0.8, 0.0)), 0.0, 400, 0.08, 0.1, true),
+            BackPlan("晚到一阵、甩出去", listOf(Stroke(1.0, 30.0)), 30.0, 400, 0.08, 0.1, true),
+            BackPlan("来回 0.3 秒", listOf(Stroke(0.8, 50.0)), 0.0, 400, 0.3, 0.0, true),
+            BackPlan("到顶按住", listOf(Stroke(0.5, 30.0), Stroke(1.0, 0.0)), 0.0, 10, 0.08, 0.0, true),
+            BackPlan("头一次盖上、慢慢拖", listOf(Stroke(1.2, 8.0)), 0.0, 400, 0.08, 0.0, false),
+            BackPlan("头一次盖上、越拖越快", listOf(Stroke(0.2, 4.0), Stroke(0.3, 15.0), Stroke(0.6, 30.0)), 0.0, 400, 0.08, 0.0, false),
+            BackPlan("头一次盖上、拖了按住", listOf(Stroke(0.3, 10.0), Stroke(0.8, 0.0)), 0.0, 400, 0.08, 0.0, false),
+            BackPlan("头一次盖上、晚到一阵", listOf(Stroke(1.0, 20.0)), 0.0, 400, 0.08, 0.1, false),
+        )
+        for (b in backs) {
+            val tag = "${who}，${b.name}"
+            var back = 0.0
+            var apart = 0
+            var bad = 0
+            var moving = 0
+            for (seed in 1L..6L) {
+                val r = drag(claude, b.plan, fling = b.fling, top = b.top, rtt = b.rtt, spikes = b.spikes, known = b.known, seed = seed)
+                back = max(back, r.back)
+                apart = max(apart, abs(r.final - r.rest))
+                bad += r.bad
+                moving += r.moving
+            }
+            check(back <= 0.25, "隔着网络拖（${tag}）：手指按着、惯性带着时画面不往回退（最多退 ${back} 行）")
+            if (b.spikes == 0.0) {
+                check(apart <= (if (claude) 1 else 0), "隔着网络拖（${tag}）：松手以后那头停在手指停下的那一行（差 ${apart}）")
+            }
+            if (b.spikes == 0.0 && !b.known) {
+                check(bad * 100 <= moving, "隔着网络拖（${tag}）：盖上以后跟着手指走：没跟上的 ${bad} / ${moving} 帧")
+            }
+        }
     }
 }
 
@@ -417,14 +469,36 @@ private class Lcg(var s: Long) {
 private data class Stroke(val dur: Double, val v: Double)
 
 /**
- * drag 的结果（Swift 的元组）：手指带着走的几帧里没跟上的、一共几帧，拉过头最多几行（还没拼上、空着的也算），松手停在哪一行，
- * 撤掉以后那头最后停在哪一行，撤掉时停稳了没有
+ * 查不往回退的一种拖法（Swift 的元组）：叫什么、手指怎么走、松手时每秒还走几行、那头几行到顶、来回几秒、多少的一次晚到一阵、
+ * 认出过会挪的那一块没有
  */
-private data class Dragged(val bad: Int, val moving: Int, val blank: Double, val rest: Int, val final: Int, val ended: Boolean)
+private data class BackPlan(
+    val name: String,
+    val plan: List<Stroke>,
+    val fling: Double,
+    val top: Int,
+    val rtt: Double,
+    val spikes: Double,
+    val known: Boolean,
+)
+
+/**
+ * drag 的结果（Swift 的元组）：手指带着走的几帧里没跟上的、一共几帧，拉过头最多几行（还没拼上、空着的也算），松手停在哪一行，
+ * 撤掉以后那头最后停在哪一行，撤掉时停稳了没有，手指按着、惯性带着时画面往回退得最多的几行
+ */
+private data class Dragged(
+    val bad: Int,
+    val moving: Int,
+    val blank: Double,
+    val rest: Int,
+    val final: Int,
+    val ended: Boolean,
+    val back: Double,
+)
 
 /**
  * 隔着网络拖一次（KitTests 的 drag，一句对一句）：手指照 plan 走（松手时每秒还走 fling 行就照惯性滑），那头 top 行到顶，来回 rtt 秒，
- * stall（从什么时候起卡多久）里该到的卡完了才到
+ * stall（从什么时候起卡多久）里该到的卡完了才到，spikes 是多少的一次晚到一阵；known：认出过会挪的那一块（一按下就盖上）
  */
 private fun drag(
     claude: Boolean,
@@ -433,6 +507,8 @@ private fun drag(
     top: Int = 400,
     rtt: Double = 0.08,
     stall: Pair<Double, Double>? = null,
+    spikes: Double = 0.0,
+    known: Boolean = true,
     seed: Long,
 ): Dragged {
     val rng = Lcg(seed * 7919 + 17)
@@ -448,7 +524,12 @@ private fun drag(
     var lastUp = 0.0
     var lastDown = 0.0
     var lastWrite = -10.0
-    fun oneWay(): Double = rtt / 2 * (1 + 0.3 * (rng.unit() * 2 - 1))
+
+    // spikes：这么多的一次晚到 0.15–0.35 秒（Wi-Fi 时不时卡一下、那头画一帧慢）
+    fun oneWay(): Double {
+        val d = rtt / 2 * (1 + 0.3 * (rng.unit() * 2 - 1))
+        return if (spikes > 0 && rng.unit() < spikes) d + 0.15 + 0.2 * rng.unit() else d
+    }
 
     // 卡住的那一段里该到的（上下行都是）卡完了才到
     fun late(t: Double): Double = stall?.let { (at, dur) -> if (t >= at && t < at + dur) at + dur else t } ?: t
@@ -491,8 +572,12 @@ private fun drag(
         }
         return 0.0
     }
-    tape.land(region, 0)
-    bounds()?.let { (lo, hi) -> follow.bound(lo, hi) }
+    // 认出过会挪的那一块的一按下就盖上；没认出过的等头一次认出来再盖（App 的 known）
+    var covered = known
+    if (known) {
+        tape.land(region, 0)
+        bounds()?.let { (lo, hi) -> follow.bound(lo, hi) }
+    }
     var finger = 0.0
     var v = 0.0
     var seenFinger = 0.0
@@ -509,6 +594,11 @@ private fun drag(
     var blank = 0.0
     var rest = 0
     var ended = false
+
+    // 往回退：手指（惯性）往一个方向走以来盖着的那一层最远到过哪（peak），之后往反方向回来了多少
+    var heading = 0.0
+    var peak = 0.0
+    var back = 0.0
     fun settle() {
         released = true
         gliding = false
@@ -528,9 +618,25 @@ private fun drag(
         }
         val at = latest
         if (at != null && at != seen) {
+            val before = pacer.confirmed
             pacer.moved(at - seen, now)
             seen = at
-            tape.land(region, pacer.confirmed)
+            if (covered) {
+                tape.land(region, pacer.confirmed)
+            } else {
+                covered = true
+                tape.land(region, before)
+                tape.land(region, pacer.confirmed)
+                bounds()?.let { (lo, hi) -> follow.bound(lo, hi) }
+                if (!released) {
+                    val ahead = pacer.ahead(finger)
+                    finger += ahead
+                    seenFinger += ahead
+                    follow.follow(finger)
+                }
+                follow.hold(pacer.confirmed.toDouble())
+                peak = follow.position
+            }
         }
         if (touching) {
             if (now >= total) {
@@ -567,13 +673,20 @@ private fun drag(
         follow.expect(pacer.expected(now))
         bounds()?.let { (lo, hi) -> follow.bound(lo, hi) }
         follow.step(dt)
-        if (!released) {
+        if (!released && covered) {
             bounds()?.let { (lo, hi) -> blank = maxOf(blank, follow.position - hi, lo - follow.position) }
             if (abs(finger - prevFinger) >= 0.02) {
                 moving += 1
                 val ratio = (follow.position - prevPos) / (finger - prevFinger)
                 if (!(ratio >= 0.5 && ratio <= 1.5)) bad += 1
             }
+            val turn = if (finger > prevFinger + 1e-9) 1.0 else if (finger < prevFinger - 1e-9) -1.0 else heading
+            if (turn != heading) {
+                heading = turn
+                peak = prevPos
+            }
+            peak = if (heading > 0) max(peak, follow.position) else min(peak, follow.position)
+            back = max(back, (peak - follow.position) * heading)
         }
         prevFinger = finger
         prevPos = follow.position
@@ -585,5 +698,5 @@ private fun drag(
     }
     // 撤掉以后还在路上的照样到：那头最后停在哪
     deliver(Double.POSITIVE_INFINITY)
-    return Dragged(bad, moving, blank, rest, remote, ended)
+    return Dragged(bad, moving, blank, rest, remote, ended, back)
 }

@@ -52,8 +52,10 @@ internal class TermRoll(private val host: Host) {
     /** 认出来的会挪的那一块（屏幕上的行）、那时终端多大（Swift 的元组） */
     private class Known(val region: Span, val cols: Int, val rows: Int)
 
-    /** testSwipe 当成的那一下手指（Swift 的元组） */
-    private class Swipe(val rows: Double, val seconds: Double, val fling: Double, val start: Double, val halfway: () -> Unit, val done: (String) -> Unit)
+    /** testSwipe 当成的那一下手指（Swift 的元组）：moved 是已经拖了几行 */
+    private class Swipe(val rows: Double, val seconds: Double, val fling: Double, val start: Double, val halfway: () -> Unit, val done: (String) -> Unit) {
+        var moved = 0.0
+    }
 
     /**
      * 一次拖动：按下到停稳（含松手后的惯性）。按下时屏幕上的那一帧算 0（iPhone 的 Roll；最后那几样是 rolled 后面的统计，iPhone 只在
@@ -107,24 +109,45 @@ internal class TermRoll(private val host: Host) {
         var hitches = 0
         var drawMs = 0.0
         var absorbMs = 0.0
+        var back = 0.0
 
-        /** 这一帧盖着的那一层摆好了（手指或惯性在 finger）：手指带着走时离手指半行以上的算没跟上（拉过头的几行 tick 里另算） */
+        /** track 上一帧的手指、画面，手指往哪走，往那边最远到过哪（Swift 的元组） */
+        private class Tracked(var finger: Double, var shown: Double, var heading: Double, var peak: Double)
+
+        private var tracked: Tracked? = null
+
+        /**
+         * 这一帧盖着的那一层摆好了（手指或惯性在 finger）：手指带着走时离手指半行以上的算没跟上（拉过头的几行 tick 里另算）；
+         * 手指往一个方向走以来画面最远到过哪、又往回退了几行（back：手指按着、惯性带着时画面不该自己往回退）
+         */
         fun track(finger: Double) {
             if (veil == null || released) return
             follows += 1
             if (abs(follow.position - finger) > 0.5) behind += 1
+            val p = follow.position
+            val t = tracked ?: Tracked(finger, p, 0.0, p).also { tracked = it }
+            val turn = if (finger > t.finger + 1e-9) 1.0 else if (finger < t.finger - 1e-9) -1.0 else t.heading
+            if (turn != t.heading) {
+                t.heading = turn
+                t.peak = t.shown
+            }
+            t.peak = if (t.heading > 0) max(t.peak, p) else min(t.peak, p)
+            val d = (t.peak - p) * t.heading
+            if (d > back) back = d
+            t.finger = finger
+            t.shown = p
         }
 
         /**
          * rolled 后面那一截（和 iPhone 的 Roll.metrics 一样）：拉过头最多几行（还没拼上、空着的也算），手指带着走的几帧里没跟上的几帧，
          * 松手停在哪一行（rest），两帧之间隔了一帧半以上的次数（主线程卡住了），页面拷一帧（iPhone 是 SwiftTerm 画一帧）、处理一帧最长
-         * 各几毫秒，估出来的来回（毫秒）
+         * 各几毫秒，估出来的来回（毫秒），手指带着走时画面往回退得最多的几行
          */
         val metrics: String
             get() = String.format(
                 Locale.ROOT,
-                "stretch %.2f follow %d behind %d rest %d hitch %d draw %.1f absorb %.1f rtt %.0f",
-                stretch, follows, behind, rested ?: 0, hitches, drawMs, absorbMs, pacer.rtt * 1000,
+                "stretch %.2f follow %d behind %d rest %d hitch %d draw %.1f absorb %.1f rtt %.0f back %.2f",
+                stretch, follows, behind, rested ?: 0, hitches, drawMs, absorbMs, pacer.rtt * 1000, back,
             )
     }
 
@@ -355,10 +378,17 @@ internal class TermRoll(private val host: Host) {
                     if (v != null) {
                         v.land(d.frame, s.region, r.pacer.confirmed)
                     } else if (!r.lost && base != null) {
-                        // 头一次认出会挪的那一块：上一帧、这一帧拼起来盖上，画面先摆在那头已经翻到的地方（屏幕上正是这一帧），再赶上手指
+                        // 头一次认出会挪的那一块：上一帧、这一帧拼起来盖上，画面先摆在那头已经翻到的地方（屏幕上正是这一帧），再赶上手指；
+                        // 那头翻过了手指（多要的、加速多翻的）：手指从那头翻到的地方算起，画面不往回退
                         cover(r, base, s.region, before)
                         r.veil?.land(d.frame, s.region, r.pacer.confirmed)
                         r.veil?.bounds?.let { (lo, hi) -> r.follow.bound(lo, hi) }
+                        if (!r.released) {
+                            val ahead = r.pacer.ahead(r.finger)
+                            r.finger += ahead
+                            r.seen += ahead
+                            r.follow.follow(r.finger)
+                        }
                         r.follow.hold(r.pacer.confirmed.toDouble())
                     }
                     based(r, d.frame)
@@ -441,12 +471,13 @@ internal class TermRoll(private val host: Host) {
         swipe = Swipe(rows, max(seconds, 0.01), fling, now, halfway, done)
     }
 
-    /** testSwipe：手指照时间匀速往下拖，拖完松手 */
+    /** testSwipe：手指照时间匀速往下拖，拖完松手。和手势一样每一帧加上这一帧拖的（头一次盖上时手指会被挪到那头翻到的地方） */
     private fun swiping(r: Roll, now: Double) {
         val s = swipe ?: return
         if (!r.touching) return
         val p = min(1.0, (now - s.start) / s.seconds)
-        r.finger = s.rows * p
+        r.finger += s.rows * p - s.moved
+        s.moved = s.rows * p
         if (p < 1) return
         r.touching = false
         r.seen = r.finger

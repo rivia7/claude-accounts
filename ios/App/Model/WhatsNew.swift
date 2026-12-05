@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 30, date: "12 月 6 日", title: "滑动远程终端时画面不再自己往回退", points: [
+            .init(symbol: "hand.draw", text: "在 Claude Code、Codex 的远程会话里上下滑动终端，手指还按着时画面不再自己往最新的内容那边退几行：网络慢一下、程序画得慢时，已经滑到的地方先停着，内容到了再补上。"),
+            .init(symbol: "keyboard", text: "每个会话头一次滑、键盘弹出或收起以后头一次滑时也一样，不再先往回跳一两行。电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 29, date: "12 月 5 日", title: "滑动远程终端不再中途顿一下", points: [
             .init(symbol: "hand.draw", text: "在 Claude Code、Codex 的远程会话里上下滑动终端，画面不再滑到一半顿一下：照手指的速度和网络的快慢提前多翻几行，还没传过来的几行先空着，到了就补上。"),
             .init(symbol: "scope", text: "松手后停在手指停下的那一行：网络卡一下、少翻了一格时会自己纠正。电脑上的 cca 不用更新。"),

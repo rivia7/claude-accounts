@@ -27,12 +27,12 @@ iPhone 上手指拖动（docs/dev/ios.md「滚动」）和 Mac 上触控板上�
 - 两份 `SizedTerminalView`（iOS 的「拖动」↔ Mac 的「触控板上下滑」）：三种照 SwiftTerm 的 `scrollWheel` 分（`scrollTarget`）、`holdSpeed`、`holdAfter`、
   `settleMax` / `settleCap`、`WheelPacer` 的 `burst` / `rush`（滚轮 3 / 8，方向键 6 / 12）、`reach`（`WheelPacer.reach(rows:)`）和 `ScrollVeil` 的 `keep`
   （`ScrollTape.keep(rows:)`：多要的比留的少，手指那儿的几行才不会被扔掉）、`rush` 照挪的那一块定、`sendWheel` 攒着一次写出去、`TapLayer`、认出过的那一块
-  （`known`）、tick 里程序自己翻页的那一路每一帧 `follow.expect(pacer.expected(now:))`（Mac 本地的回滚不调）、到此为止的条件（`pacer.arrived(now:)`，
-  松手以后照 `pacer.answeredAt` 等）：一边改了另一边跟着看；KitTests 的 `drag`（隔着网络拖的模拟）照 App 每一帧的先后和 `holdSpeed`、`holdAfter`、
+  （`known`）、头一次认出来盖上时那头翻过了手指就把手指和 `seen` 挪过去（`pacer.ahead(of:)`，松手以后不挪）、tick 里程序自己翻页的那一路每一帧 `follow.expect(pacer.expected(now:))`（Mac 本地的回滚不调）、到此为止的条件（`pacer.arrived(now:)`，
+  松手以后照 `pacer.answeredAt` 等）：一边改了另一边跟着看；KitTests 的 `drag`（隔着网络拖的模拟）照 App 每一帧的先后、头一次盖上和 `holdSpeed`、`holdAfter`、
   `settleMax`、`settleCap` 抄的，这几样改了它跟着改；调试版的统计 `Roll.metrics`（两边一样的那一截）↔ `ScrollCheck`、`tests/ios_kit.rs` 读的那几项
 - Android：协议核心的 `Scroll.kt` 是 `Scroll.swift` 的另一份（行为照 Swift 的，`android.md`），对照项 `android/guest` 的 `KitTests3.kt` ↔ `ios/Tests/KitTests` 最后那一段
   （一项对一项，两边都加了再改 `tests/kit/phone.rs` 的 `KIT_CHECKS`；`drag` 的模拟照 Swift 的一样算，`Lcg` 同样的种子出同样的数）：改了 `Scroll.swift` 这边跟着改。
-  App 那一半 `ui/TermRoll.kt` ↔ iOS 的「拖动」（`touchesBegan` / `letGo`、`panned`、`startRoll`、`settle`、`tick`、`absorb`、`cover`、`endRoll`、`push`：常量、每一帧的先后、
+  App 那一半 `ui/TermRoll.kt` ↔ iOS 的「拖动」（`touchesBegan` / `letGo`、`panned`、`startRoll`、`settle`、`tick`、`absorb`（头一次盖上时挪手指和 `seen`）、`cover`、`endRoll`、`push`：常量、每一帧的先后、
   `Roll.metrics` 一样，`TermRollTest` 照它走），`ui/ScrollVeil.kt` 和 `term.js` 盖着的那一层 ↔ `ScrollVeil.swift`（拷 xterm.js 画好的行，不是位图）；TestDriver 的 `swipe`、
   `fingerDown` ↔ iOS 的 `swipe`、`testDrag`，`tests/android_kit.rs` 的 `swipes` ↔ `tests/ios_kit.rs` 的那一段（同几次拖动、同几项断言）
 - 只有 Mac 有的：系统给的惯性（`TrackpadSwipe` 的 `liftWait`、`glideWait`）、本地的回滚也盖（`LocalFill`、`lineCount`）、本地的事件监听（`watchScroll`：

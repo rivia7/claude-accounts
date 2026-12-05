@@ -106,7 +106,7 @@ enum ScrollCheck {
                 }
                 let gaps = zip(bursts.dropFirst(), bursts).map { $0.0 - $1.0 }
                 let most = bursts.map(\.1).max() ?? 0, first = bursts.first?.1 ?? 0, gap = gaps.min() ?? 1
-                note(n >= 12 && num(r, "veil") > 0 && num(r, "rendered") == 0 && most <= 8 && first <= 3 && gap >= 0.045,
+                note(n >= 12 && num(r, "veil") > 0 && num(r, "rendered") == 0 && num(r, "back") <= 0.25 && most <= 8 && first <= 3 && gap >= 0.045,
                      "wheel \(r) bursts \(bursts.count) most \(most) first \(first) gap " + String(format: "%.3f", gap))
                 let mark = out.count
                 send("q")
@@ -126,7 +126,7 @@ enum ScrollCheck {
             if let r = await swipe(v, rows: 24, seconds: 0.8, fling: 30) {
                 let n = Int(num(r))
                 note(n >= 24 && num(r, "veil") > 0 && num(r, "rendered") == 0 && num(r, "behind") * 20 <= num(r, "follow")
-                     && Int(num(r, "rest")) == n, "lagged \(r)")
+                     && num(r, "back") <= 0.25 && Int(num(r, "rest")) == n, "lagged \(r)")
                 let mark = out.count
                 send("q")
                 note(await until(5, { out.text(since: mark).contains("<scrolled \(n)>") }), "lagged-far <scrolled \(n)>")
