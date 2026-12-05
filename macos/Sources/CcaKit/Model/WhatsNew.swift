@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.18", title: "Team 不再分配的账号可以直接删除", points: [
+            .init(symbol: "trash",
+                  text: "Team 不再分配、这台 Mac 上原本就有的账号，页顶的提示条里改成「删除…」和「保留」：删除和 cca rm 一样，退出登录，删掉登录凭证和浏览器资料，共享的会话和记忆不受影响，删除前会再确认一次。"),
+            .init(symbol: "terminal",
+                  text: "终端里在同步 Team、选账号时问删除、保留还是以后再说，也可以运行 cca team dropped；Team 自己加进来的账号照旧只移出账号列表，登录信息保留。同步时的几句提示也改得更好懂了。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上的账号页也能删除或保留这些账号（要 TestFlight 上的新版，电脑允许远程管理），删除前在手机上确认；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.9.17", title: "账号页能查模型有没有「降智」", points: [
             .init(symbol: "brain.head.profile",
                   text: "账号页多了「模型检测」：给旗舰、次旗舰模型（Claude 的 Fable、Opus，ChatGPT 的 Astra、Sol，Gemini 的 Carbon、Neon）各出三道题，照回复认出是哪个模型，看看有没有被悄悄换成更弱的。"),
