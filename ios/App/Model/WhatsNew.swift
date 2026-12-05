@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 28, date: "12 月 5 日", title: "模型检测显示比例，阈值可以自己调", points: [
+            .init(symbol: "percent", text: "模型检测改说「疑似降智」：结论后面写着回答像要的模型的比例，不到阈值就算疑似降智；阈值在电脑名字右边的「⋯」里按 Claude、ChatGPT、Gemini 分别改，默认 60%。"),
+            .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.20，改阈值还要那台电脑允许远程管理；电脑上一次只检测一个账号，几个账号排队一个一个测。"),
+        ], art: "office"),
         ReleaseNote(n: 27, date: "12 月 5 日", title: "模型检测每天自动做两次，检测完不留对话", points: [
             .init(symbol: "clock.arrow.circlepath", text: "模型检测每天 6 点、18 点以后由电脑各自动做一次；同一个账号 2 小时内只能检测一次，账号页写着上次在哪台电脑上检测、几点以后可以再测。"),
             .init(symbol: "desktopcomputer", text: "检测时问的题问完就删掉，不再出现在会话用量里；要电脑上的 cca 更新到 3.9.19。"),

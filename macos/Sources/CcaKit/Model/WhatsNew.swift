@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.20", title: "模型检测显示比例，阈值可以自己调", points: [
+            .init(symbol: "percent",
+                  text: "模型检测改说「疑似降智」：结论后面写着回答像要的模型的比例，不到阈值就算疑似降智；已有的结果也照现在的阈值说。"),
+            .init(symbol: "slider.horizontal.3",
+                  text: "阈值 Claude、ChatGPT、Gemini 各一个，默认 60%，在设置的「模型检测」里改，终端里是 cca fingerprint threshold 70；iPhone、iPad 上在电脑名字右边的「⋯」里改（要 TestFlight 上的新版，电脑允许远程管理）。"),
+            .init(symbol: "list.number",
+                  text: "这台设备上一次只检测一个账号：点了的、自动的、终端里运行的排一个队，前一个测完随机隔 1～3 分钟再测下一个，排着的写着「排队中…」；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.9.19", title: "模型检测每天自动做两次，检测完不留对话", points: [
             .init(symbol: "clock.arrow.circlepath",
                   text: "每天 6 点、18 点以后，cca 用有空的设备给登录着的官方账号各自动检测一次；同一个账号 2 小时内只能手动检测一次，同一个 Team 里登录了这个账号的设备一起算。"),
