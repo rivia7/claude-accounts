@@ -165,9 +165,10 @@ fn apply_one(key: &str, tid: &str) -> R<()> {
             notice(
                 "policy_alias",
                 &format!(
-                    "• {} 账号 {} 的别名是 Team 起的、现在没有 Team 给它别名了：让给 {}，改回只写邮箱（登录、资料和端口都不变）",
+                    "• {} 账号 {}{}的别名原本由 Team 设置，现在没有 Team 再为它设置别名：已让给 {}，这个账号改为只显示邮箱（登录、资料和端口不变）",
                     t().label,
                     label_of(&old),
+                    label_gap(&label_of(&old)),
                     label_of(&new)
                 ),
                 dict! { "tool" => t().name, "key" => &slots[i].email, "old_key" => &old },
@@ -310,8 +311,9 @@ fn bulk(prefer: Option<&str>, hub: Option<HubKind>, apply: bool) -> R<()> {
                     }
                     let (cur, to) = (&slots[i].cur, label_of(&items[*to].0));
                     gave.push(format!(
-                        "-\t{} 账号 {label}：现在没有 Team 给它别名了，「{cur}」让给 {to}，改回只写邮箱",
-                        tool.label
+                        "-\t{} 账号 {label}：别名「{cur}」原本由 Team 设置，现在没有 Team 再为它设置别名，让给 {to}{}后只显示邮箱",
+                        tool.label,
+                        label_gap(&to)
                     ));
                     ren.push((key, slots[i].email.clone()));
                 }

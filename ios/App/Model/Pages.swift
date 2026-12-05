@@ -104,7 +104,7 @@ struct RemovedShare {
     let cost: AccountCost
 }
 
-/// 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里、cca 管过的账号（删掉的、收起来的；
+/// 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里、cca 管过的账号（删掉的、Team 不再分配而移出的；
 /// 3.9.8～3.9.12 的 cca 还含不经 cca 登录的）的用量（cca 3.9.8 起放上来的 removed：它自己的，3.9.11 起还有以前经 Team 同步过的在别的设备
 /// 上的），几个账号并成一行（Pages.costRemoved）
 struct CostRemoved: Identifiable {

@@ -876,9 +876,9 @@ func costRemovedTests() {
           Texts.costRemovedEmails(claude) == "old@example.com 等 2 个" && Texts.costRemovedEmails(one) == "a@example.com"
           && Texts.costRemovedEmails(codex) == "1 个账号")
     check("「不在列表里的账号」是什么（悬停、读屏）：哪几种账号、也计入合计，后面列出认得出的邮箱，最后说不经 cca 登录的不计入",
-          Texts.costRemovedNote(claude) == "删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：old@example.com 等 2 个。不经 cca 登录的账号不计入。"
-          && Texts.costRemovedNote(one) == "删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：a@example.com。不经 cca 登录的账号不计入。"
-          && Texts.costRemovedNote(codex) == "删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）。不经 cca 登录的账号不计入。",
+          Texts.costRemovedNote(claude) == "删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：old@example.com 等 2 个。不经 cca 登录的账号不计入。"
+          && Texts.costRemovedNote(one) == "删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：a@example.com。不经 cca 登录的账号不计入。"
+          && Texts.costRemovedNote(codex) == "删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）。不经 cca 登录的账号不计入。",
           Texts.costRemovedNote(claude))
 }
 

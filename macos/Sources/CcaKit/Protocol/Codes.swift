@@ -91,9 +91,9 @@ struct StateErrorCode: KnownValues {
 }
 
 /// `notices[].code`（PROTOCOL 2.2）：对账时要做的改动，多半是照 Team 给这台设备的配置（名字里的 `policy` 是以前维护者的映射留下的叫法）；
-/// `nodes_pruned` 是没有路由器的设备上去掉可选节点里没有定义、也没有账号在用的（3.8.8 起）。`team_parked`、`team_busy`（Team 不再给的账号收起来、
-/// 还开着命令行会话先不收）以前的 cca 就有，App 3.8.8 起才认得（以前显示笼统的一句）。`team_dropped`（Team 不再给、这台设备本来就有的账号：
-/// 留着、等你定收起来还是留着）、`team_sorted`（Team 给的账号照 Team 的列表重新排了先后）是 3.9.6 起的
+/// `nodes_pruned` 是没有路由器的设备上去掉可选节点里没有定义、也没有账号在用的（3.8.8 起）。`team_parked`、`team_busy`（Team 不再分配的账号移出账号列表、
+/// 还有命令行会话在运行的先不移）以前的 cca 就有，App 3.8.8 起才认得（以前显示笼统的一句）。`team_dropped`（Team 不再分配、这台设备本来就有的账号：
+/// 暂时留在账号列表中、等你定删除还是保留）、`team_sorted`（Team 分配的账号照 Team 的列表重新排了先后）是 3.9.6 起的
 struct NoticeCode: KnownValues {
     let rawValue: String
     init(rawValue: String) { self.rawValue = rawValue }
@@ -335,7 +335,7 @@ struct ResultCode: KnownValues {
     /// 恢复默认别名（`cca [codex|agy] rename KEY --team`、`cca team reset-aliases`，cca 3.8.6 起，PROTOCOL 4.4、4.14）：改好了（本来就是时也是它）；
     /// 一个账号的带着新的键
     static let aliasReset = ResultCode(rawValue: "alias_reset")
-    /// Team 不再给、这台设备本来就有的账号收起来了、留着了（`cca team dropped park|keep`，cca 3.9.6 起，PROTOCOL 4.14）
+    /// Team 不再分配、这台设备本来就有的账号删除了、保留了（`cca team dropped delete|keep`，3.9.17 及以前的 App 还会请 `park`：移出账号列表了；cca 3.9.6 起，PROTOCOL 4.14）
     static let teamDropped = ResultCode(rawValue: "team_dropped")
     /// `cca cost hook on|off`：加上、去掉了 Claude App 里的会话记下账号的 hook（本来就是这样时也是它）。
     static let costHook = ResultCode(rawValue: "cost_hook")
@@ -481,6 +481,9 @@ struct ConsentItem: KnownValues {
     static let teamLeave = ConsentItem(rawValue: "team_leave")
     /// `cca team leave`（这台设备是管理员）：这台设备上就没有这个 Team 的根密钥了（范围是 Team 的编号，默认不同意）。
     static let teamDelete = ConsentItem(rawValue: "team_delete")
+    /// `cca team dropped delete`（3.9.18 起）：删除 Team 不再分配、这台设备本来就有的账号，和 `cca rm` 一样（范围是账号目录名，几个时照先后用 + 连起来，
+    /// 默认不同意）。
+    static let droppedDelete = ConsentItem(rawValue: "dropped_delete")
     /// `cca team revoke`：管理员从 Team 里移除一台设备（范围是设备在 Team 里的编号，默认不同意）。
     static let teamRevoke = ConsentItem(rawValue: "team_revoke")
     /// `cca team admin add` / `remove`（cca 3.6.15 起）：授予一台设备管理员身份（它拿到这个 Team 的全部设置）/ 收回（范围是设备编号，默认不同意）。
@@ -497,7 +500,8 @@ struct ConsentItem: KnownValues {
     static let costHook = ConsentItem(rawValue: "cost_hook")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
-                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook]
+                                          .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook,
+                                          .droppedDelete]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

@@ -336,8 +336,9 @@ struct TopBanners: View {
     }
 }
 
-/// Team 不再给、这台 Mac 本来就有、还没定收起来还是留着的账号（账号的 `team_dropped`，cca 3.9.6 起）：「收起来」「留着」照全部的做，
-/// 几个账号时另有「逐个选」的菜单（`cca team dropped park|keep 工具:邮箱…`）。终端里是 cca team sync、退出 Team 后、选账号以前问的那一题
+/// Team 不再分配、这台 Mac 本来就有、还没定删除还是保留的账号（账号的 `team_dropped`，cca 3.9.6 起）：「保留」「删除…」照全部的做，
+/// 几个账号时另有「逐个选择」的菜单（`cca team dropped delete|keep 工具:邮箱…`；删除 cca 先弹框问）。终端里是 cca team sync、退出 Team 后、
+/// 选账号以前问的那一题
 struct DroppedBanner: View {
     @Environment(AppModel.self) private var model
     let accounts: [Account]
@@ -347,11 +348,11 @@ struct DroppedBanner: View {
         Banner(systemImage: "person.crop.circle.badge.minus", tint: .orange,
                title: Texts.droppedTitle(accounts), message: Texts.droppedMessage(accounts)) {
             if many {
-                Menu("逐个选") {
+                Menu("逐个选择") {
                     ForEach(accounts) { a in
                         Menu(Texts.droppedItem(a)) {
-                            Button("收起来") { model.resolveDropped([a], park: true) }
-                            Button("留着") { model.resolveDropped([a], park: false) }
+                            Button("保留") { model.resolveDropped([a], delete: false) }
+                            Button("删除…", role: .destructive) { model.resolveDropped([a], delete: true) }
                         }
                     }
                 }
@@ -359,10 +360,10 @@ struct DroppedBanner: View {
                 .fixedSize()
                 .disabled(model.teamBusy)
             }
-            Button(many ? "都留着" : "留着") { model.resolveDropped(accounts, park: false) }
+            Button(many ? "全部保留" : "保留") { model.resolveDropped(accounts, delete: false) }
                 .buttonStyle(.bordered)
                 .disabled(model.teamBusy)
-            Button(many ? "都收起来" : "收起来") { model.resolveDropped(accounts, park: true) }
+            Button(many ? "全部删除…" : "删除…") { model.resolveDropped(accounts, delete: true) }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.teamBusy)
         }

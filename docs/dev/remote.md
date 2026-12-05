@@ -717,8 +717,9 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     （`usage_tag(P, "team\0" Team 的编号)`：手机只拿来发回去，launch.md「远程管理」），`name` 是 Team 的名字、`alias` 是它给的别名，`same`：账号表里就是它，`locked`：它锁定了别名
   - `tz`（3.9.3 起；只给能远程管理的手机，只在这个账号能开关时区跟出口时带：PROTOCOL 2.2 的 `can.exit_tz`）：时区跟出口开没开（账号的 `exit_tz`），
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
-  - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定收起来还是留着（PROTOCOL 2.2 账号的 `team_dropped`），`{id, name?}`：`id` 是
-    按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有）。手机的账号页照它问「收起来」「留着」，发远程管理的 `team_park` / `team_keep`
+  - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定删除还是保留（PROTOCOL 2.2 账号的 `team_dropped`），`{id, del, name?}`：`id` 是
+    按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有），`del`（3.9.18 起，总是 true）说这台电脑上的 cca 能删除。手机的账号页照它问
+    「删除…」「保留」，发远程管理的 `team_rm` / `team_keep`；没有 `del` 的（3.9.17 及以前的电脑）问「移出账号列表」「保留」，发 `team_park` / `team_keep`
   - `fp`（新加的，`fp_of`；检测过才有，给所有手机）：上次模型检测的结论（PROTOCOL 2.2 账号的 `fingerprint`，fingerprint.md），`{at, data?, models: […]}`：`at` 是检测的时间，
     `data` 是参考库的日期（`YYYY-MM-DD`）；每个系列一项（最多 4 个，`FP_MODELS`）`{series, label, verdict, valid, asked, like?, confidence?, top?, tentative?, note?}`：`verdict` 是 cca 的结论码
     （小写字母和下划线，手机不认识的当没检测成），`valid` / `asked` 截到 0～99，`confidence` 是 0～1（两位小数），`top` 是参考库里最像的那个模型的名字，`note` 照远程管理回的话

@@ -921,7 +921,7 @@ fn removed_note(emails: &[String], accounts: usize) -> String {
         format!("：{}{more}", emails.join("、"))
     };
     format!(
-        "{REMOVED_NAME}：删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。不经 cca 登录的账号不计入。"
+        "{REMOVED_NAME}：删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。不经 cca 登录的账号不计入。"
     )
 }
 

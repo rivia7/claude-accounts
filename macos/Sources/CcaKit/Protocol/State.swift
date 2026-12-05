@@ -519,7 +519,7 @@ struct TeamAlias: Decodable, Sendable, Equatable {
     }
 }
 
-/// 账号的 `team_dropped`（PROTOCOL 2.2，cca 3.9.6 起）：Team 不再给了、这台设备本来就有的账号，还没定收起来还是留着（`cca team dropped park|keep`）。
+/// 账号的 `team_dropped`（PROTOCOL 2.2，cca 3.9.6 起）：Team 不再分配了、这台设备本来就有的账号，还没定删除还是保留（`cca team dropped delete|keep`）。
 /// 没有编号的不要
 struct TeamDropped: Decodable, Sendable, Equatable {
     /// Team 的编号
@@ -569,7 +569,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     /// 「恢复默认别名」能改回哪几个 Team 给的别名（`team_aliases`，照加入 Team 的先后；cca 3.8.6 起）：空的（旧版 cca、不是 Team 给了别名的）
     /// 不给这个按钮，一个时直接改回它，几个时由 cca 问用哪个
     var teamAliases: [TeamAlias] = []
-    /// Team 不再给了、这台设备本来就有的账号，还没定收起来还是留着（`team_dropped`，cca 3.9.6 起）：页顶的提示条问；别的账号、旧版 cca 是 nil
+    /// Team 不再分配了、这台设备本来就有的账号，还没定删除还是保留（`team_dropped`，cca 3.9.6 起）：页顶的提示条问；别的账号、旧版 cca 是 nil
     var teamDropped: TeamDropped?
     var isLast: Bool
     /// 设备统计、记下的 API key、折合金额经哪台服务器同步（PROTOCOL 2.2）：某个 Team 的（是哪个看 `team`），不同步、

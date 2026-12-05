@@ -210,7 +210,7 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 走远程启动的那条路：同一个后台进程（启动器）、同一份说明（多一项 `m`）、同样的接法（握手以后头一帧是 MANAGE），服务器不用改
 - 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、`cca cost line on|off`、`cca cost review 模型`、`cca [codex|agy] tz 账号 on|off`（API 账号回 `unsupported`）、
   `cca [codex|agy] rename 账号 新别名|-`、`cca [codex|agy] rename 账号 --team Team 的编号`、`cca team reset-aliases [Team 的编号] --hub 这台服务器的 Team 的编号`、
-  `cca team dropped park|keep 工具:邮箱`（3.9.6 起：Team 不再给、这台机器本来就有的账号收起来还是留着；工具、邮箱由启动器照账号的编号找，第三方 API 账号回 `no_account`，不是还没定的——Team 又给回来了、在电脑上定过了——cca 说的 `team_no_account` 也转成 `no_account`，手机照它刷新）、
+  `cca team dropped delete|keep|park 工具:邮箱`（3.9.6 起，`delete` 3.9.18 起：Team 不再给、这台机器本来就有的账号删除、保留，3.9.17 及以前的手机请的是移出账号列表；删除和 `cca rm` 一样要同意 `dropped_delete`：cca 问的那几句交给手机问，手机上同意了带着 `g` 再来，启动器替它带上 `dropped_delete:账号目录名`；工具、邮箱由启动器照账号的编号找，第三方 API 账号回 `no_account`，不是还没定的——Team 又给回来了、在电脑上定过了——cca 说的 `team_no_account` 也转成 `no_account`，手机照它刷新）、
   `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
 - 检测模型一个账号要几分钟：一般先回 `pending`，这期间 `manage.lock` 拿着，别的管理回 `running`（远程管理一次只做一样）；结论随做完放的那一轮账号的状态（`fp`）
   到手机，一个都没检测成时 cca 的 `fail` 事件（`not_logged_in`、`port_closed`……）照下面的 `answer` 回给手机。手机只在账号的状态里有 `fp_can`（能远程管理、装了这个工具）时给这个按钮

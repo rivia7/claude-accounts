@@ -69,14 +69,22 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
         let team = super::team::grant_name(&n.tid).unwrap_or_else(|| "Team".to_string());
         let alias = parse_key(&n.new).0;
         let said = match &n.yielded_to {
-            Some(to) => format!(
-                "• {} 账号 {} 的别名是 Team 起的、现在没有 Team 给它别名了：按「{team}」的配置让给 {}，改回只写邮箱（登录、资料和端口都不变）",
-                tool.label,
-                label_of(&n.old),
-                label_of(to)
-            ),
-            None if parse_key(&n.old).0.is_empty() => format!("• 按{}给 {} 账号 {} 起了别名 {alias}{}", who(&n.new), tool.label, n.old, n.why),
-            None => format!("• 按「{team}」的配置把 {} 账号 {} 的别名改成 {alias}{}", tool.label, label_of(&n.old), n.why),
+            Some(to) => {
+                let old = label_of(&n.old);
+                format!(
+                    "• {} 账号 {old}{}的别名原本由 Team 设置，现在没有 Team 再为它设置别名：已按「{team}」的配置让给 {}，这个账号改为只显示邮箱（登录、资料和端口不变）",
+                    tool.label,
+                    label_gap(&old),
+                    label_of(to)
+                )
+            }
+            None if parse_key(&n.old).0.is_empty() => {
+                format!("• 已按{}，为 {} 账号 {} 设置别名 {alias}{}", who(&n.new), tool.label, n.old, n.why)
+            }
+            None => {
+                let old = label_of(&n.old);
+                format!("• 已按「{team}」的配置，将 {} 账号 {old}{}的别名改为 {alias}{}", tool.label, label_gap(&old), n.why)
+            }
         };
         notice("policy_alias", &said, dict! { "tool" => tool.name, "key" => &n.new, "old_key" => &n.old });
     }
@@ -169,6 +177,14 @@ pub fn reconcile(c: &Dict, table: &Dict, tool: &Tool, reserved: &HashSet<i64>) -
     Ok(errs)
 }
 
+/// 提示里说是哪个 Team：读得出名字的写「名字」，读不出来的（退出了那个 Team）写「Team 」（后面直接接「不再为这台设备分配……」）
+fn team_who(tid: &str) -> String {
+    match super::team::grant_name(tid).filter(|n| !n.is_empty()) {
+        Some(n) => format!("「{n}」"),
+        None => "Team ".to_string(),
+    }
+}
+
 /// Team 加进来的账号（工具状态里的 `team_added`：{账号目录名: Team 的编号}，policy_merge 照 Team 的配置加的才记；这台机器本来就有的
 /// 账号不记，Team 只管它的节点）：映射里没有它了——管理员不再给这台设备、退出了那个 Team、被移除了——就收起来（记进 `parked`、
 /// 从账号表去掉；登录目录、钥匙串不动，再给回来时 policy_merge 照原来的键加回来，不用重新登录）。正开着命令行会话的先不收
@@ -200,10 +216,15 @@ fn team_park(table: &Dict, tool: &Tool, st: &Dict, added: &[String]) -> bool {
             let pids: Vec<i64> = marks.iter().map(|m| m.at("pid").as_int().unwrap_or(0)).collect();
             !marks.is_empty() && crate::cmd::session::cli_view(&marks, &crate::cmd::session::proc_starts(&pids)).truthy("running")
         };
+        let who = team_who(&tid.py_str());
         if running {
             notice(
                 "team_busy",
-                &format!("! Team 不再给这台设备 {} 账号 {}：它还开着命令行会话，等会话结束再收起来", tool.label, label_of(&k)),
+                &format!(
+                    "! {who}不再为这台设备分配 {} 账号 {}，但它还有命令行会话在运行，会话结束后再从账号列表中移除",
+                    tool.label,
+                    label_of(&k)
+                ),
                 dict! { "tool" => tool.name, "key" => &*k },
             );
             continue;
@@ -216,7 +237,11 @@ fn team_park(table: &Dict, tool: &Tool, st: &Dict, added: &[String]) -> bool {
         changed = true;
         notice(
             "team_parked",
-            &format!("• Team 不再给这台设备 {} 账号 {}：收起来了（登录还留着，再给回来时不用重新登录）", tool.label, label_of(&k)),
+            &format!(
+                "• {who}不再为这台设备分配 {} 账号 {}，已从账号列表中移除（登录信息仍保留，重新分配时无需再次登录）",
+                tool.label,
+                label_of(&k)
+            ),
             dict! { "tool" => tool.name, "key" => &*k },
         );
     }
@@ -231,9 +256,10 @@ fn team_park(table: &Dict, tool: &Tool, st: &Dict, added: &[String]) -> bool {
 /// 这台设备本来就有的账号（不是 Team 加进来的：team_added 里没有）Team 给着的时候记在工具状态的 `team_given`（{账号目录名: {"team": Team 的编号,
 /// "name": Team 的名字}}，3.9.6 起）。Team 不再给了——映射里没有它了（管理员去掉了它、不再给这台设备，退出了那个 Team、被移除了），那个 Team
 /// 又说得准（grant_settled）——不像 Team 加进来的那样自动收起来（team_park）：账号留在账号表里，记进 `team_dropped`（{账号目录名: {"team", "name"}}），
-/// 说一声（notice team_dropped），等用户定收起来还是留着（cmd::team::cmd_team_dropped：终端里 cca team dropped，App、手机上照 _gui state 账号的
-/// team_dropped 问）。定了留着的那一项记上 "kept": true（以后不再问，账号就是这台设备自己的了）；定了收起来的换进 team_added，team_park 照常收。
-/// 又给了：team_dropped 里的去掉，照旧记进 team_given；账号不在账号表里了（删掉了、收起来了）：记录都去掉。3.9.5 及以前没有 team_given：映射里没有了、
+/// 说一声（notice team_dropped），等用户定删除还是保留（cmd::team::cmd_team_dropped、bash 的 team_dropped：终端里 cca team dropped，App、手机上照
+/// _gui state 账号的 team_dropped 问）。定了保留的那一项记上 "kept": true（以后不再问，账号就是这台设备自己的了）；定了删除的照 cca rm 删掉（不在账号表里了，
+/// 记录照下面去掉）；3.9.17 以前的 App、手机请的移出（park）换进 team_added，team_park 照常移出。
+/// 又给了：team_dropped 里的去掉，照旧记进 team_given；账号不在账号表里了（删掉了、移出了）：记录都去掉。3.9.5 及以前没有 team_given：映射里没有了、
 /// 认得出别名是哪个 Team 起的也当那个 Team 不再给了（given_before；有 Team 的配置一时读不出来时不这样认：说不准还给不给）
 fn team_drop(table: &Dict, tool: &Tool, st: &Dict) {
     let (given, dropped) = (st.dict("team_given").unwrap_or_default(), st.dict("team_dropped").unwrap_or_default());
@@ -294,7 +320,7 @@ fn team_drop(table: &Dict, tool: &Tool, st: &Dict) {
         notice(
             "team_dropped",
             &format!(
-                "! {who}不再给这台设备 {} 账号 {}：它原本就在这台设备上，先留着；要收起来（登录还留着）运行 cca team dropped",
+                "! {who}不再为这台设备分配 {} 账号 {}。它原本就在这台设备上，暂时留在账号列表中；运行 cca team dropped 可以选择删除或保留",
                 tool.label,
                 label_of(&k)
             ),
@@ -331,7 +357,7 @@ fn given_before(gs: &[super::team::Grant], rec: Option<Dict>, alias: &str) -> Op
     found.map(|g| (g.id.clone(), g.name.clone()))
 }
 
-/// Team 不再给、还没定收起来还是留着的账号（team_drop 记下的、没有 "kept" 的）：{账号目录名: {"team": 编号, "name": Team 的名字}}
+/// Team 不再分配、还没定删除还是保留的账号（team_drop 记下的、没有 "kept" 的）：{账号目录名: {"team": 编号, "name": Team 的名字}}
 pub fn team_dropped_open(st: &Dict) -> Dict {
     let out = Dict::new();
     for (aid, d) in st.dict("team_dropped").unwrap_or_default().items() {
@@ -387,7 +413,7 @@ fn team_sort(c: &Dict, table: &Dict, tool: &Tool, st: &Dict) -> bool {
     }
     notice(
         "team_sorted",
-        &format!("• 按 Team 的列表重排了 {} 账号的顺序（Team 给的排在一起）", tool.label),
+        &format!("• 已按 Team 的列表重新排列 {} 账号（Team 分配的账号排在一起）", tool.label),
         dict! { "tool" => tool.name },
     );
     true

@@ -100,7 +100,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull(),
                 "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] },
                 "tz": a.exitTz ?? NSNull(),
-                "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull()] as [String: Any] } ?? NSNull(),
+                "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
                 "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
@@ -380,7 +380,8 @@ case "launch":
     }
 case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
-    //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号
+    //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
+    //   team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
@@ -402,12 +403,14 @@ case "manage":
     case "reorder": op = rest.count >= 2 ? .reorder(tool: rest[0], order: Array(rest[1...])) : nil
     case "reset": op = rest.first.map { .reset(account: $0, granted: rest.contains("--granted")) }
     case "exit_tz": op = rest.count >= 2 && ["on", "off"].contains(rest[1]) ? .exitTz(account: rest[0], on: rest[1] == "on") : nil
-    case "team_park", "team_keep": op = rest.first.map { .teamDropped(account: $0, park: args[2] == "team_park") }
+    case "team_rm": op = rest.first.map { .teamDropped(account: $0, choice: .delete(granted: rest.contains("--granted"))) }
+    case "team_keep": op = rest.first.map { .teamDropped(account: $0, choice: .keep) }
+    case "team_park": op = rest.first.map { .teamDropped(account: $0, choice: .park) }
     case "fingerprint": op = rest.first.map { .fingerprint(account: $0) }
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_park|team_keep|fingerprint …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint …")
         exit(64)
     }
     Task {

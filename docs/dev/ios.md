@@ -474,18 +474,20 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   说是哪几个账号）；头一次不带 `s`，电脑上的 cca 不交互、说要先同意（`alias_reset`，范围是它列出的要改的那张单子的编号），App 照它问（问的几句、要改的那张单子都是 cca 的；
   「改回」「取消」），点了「改回」带着编号再请一次。这中间单子变了（账号刚改过）、没说优先哪个又有账号在几个 Team 里（手机看到的过时了），电脑说 `changed`：App 刷新、
   请用户重新选。做完了底下浮出 cca 说的那句（改了几个、本来就是的、这次没改成的）
-- Team 不再给的账号（3.9.6 起，Mac App 页顶的那一条提示）：账号的状态里带着 `dropped` 的账号，账号页名字下面一块（`DroppedSection`）说哪个 Team 不再给了、
-  收起来和留着各是什么，「留着」「收起来」请电脑运行 `cca team dropped keep|park`（`ManageOp.teamDropped`）；做完了底下浮出 cca 说的那句，下一轮账号的状态里没有这一块了
-  （收起来的账号从列表里没了）。电脑说 `no_account`（Team 又给回来了、在电脑上定过了）：App 刷新
+- Team 不再给的账号（3.9.6 起，Mac App 页顶的那一条提示）：账号的状态里带着 `dropped` 的账号，账号页名字下面一块（`DroppedSection`）说哪个 Team 不再分配了、
+  删除和保留各是什么，「保留」「删除…」请电脑运行 `cca team dropped keep|delete`（`ManageOp.teamDropped` 的 `DroppedChoice`）；删除和电脑上的 `cca rm` 一样先问：
+  电脑上的 cca 问的那几句（`dropped_delete`）照样在手机上问（`ManageAsk`，红色的「删除」），同意了带着同意再请一次。做完了底下浮出 cca 说的那句，下一轮账号的状态里
+  没有这一块了（删掉的账号从列表里没了）。电脑上的 cca 还不能删除（3.9.17 及以前：`dropped` 没有 `del`，`AccountDropped.canDelete` 是 false）时是「保留」
+  「移出账号列表」（`cca team dropped park`）。电脑说 `no_account`（Team 又给回来了、在电脑上定过了）：App 刷新
 - 调整顺序（`ReorderSheet`）：订阅的账号、第三方 API 分两节，各节里拖（Mac 侧栏也是这样分的）；没改的点不了「完成」；电脑那头只排这台手机看得到的这几个，看不到的在账号表里的位置不动。
   少放了账号（`more`）时不给排：排出来的不是全部，电脑会说 `changed`
 - 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名、检测模型（请过 25 秒以后换成两个系列都正常的结论）照着改演示数据（`DemoTweaks`），
   只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改；
-  「备用」是书房组不再给了的（`dropped`）：收起来从列表里拿掉，留着去掉那一块
-- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped` 和 `ManageOp.teamDropped`、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要）、`fp_can` 和 `ManageOp.fingerprint`）；
-  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_park|team_keep|fingerprint …`；
+  「备用」是书房组不再给了的（`dropped`，能删除）：删除照真的 cca 先问再从列表里拿掉，保留去掉那一块
+- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped`（`del`）和 `ManageOp.teamDropped`（删除、同意了带 `g`、保留、移出）、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要）、`fp_can` 和 `ManageOp.fingerprint`）；
+  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
-  重置额度先问再带同意、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
+  重置额度先问再带同意、Team 不再给的账号（`dropped` 带着 `del`；移出、保留，删除先问再带同意、做完说的那句）、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
   检测模型（那台机器运行 `cca fingerprint 账号 --json`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
   没测的：真机上点、真的 cca 经启动器跑这几条命令（LaunchAgent 的环境）、「⋯」菜单里点（模拟器里注入不了触摸）
 

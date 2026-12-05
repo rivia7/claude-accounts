@@ -23,7 +23,7 @@ struct AccountDetailView: View {
                         VStack(alignment: .leading, spacing: 26) {
                             TipCard(id: .account, message: Self.tip(found.account, manage: model.manageable(found.peer)))
                             AccountHeader(peer: found.peer, account: found.account, now: now)
-                            // Team 不再给、还没定收起来还是留着（Mac App 页顶的提示条）：那台电脑让这台手机远程管理时才有
+                            // Team 不再分配、还没定删除还是保留（Mac App 页顶的提示条）：那台电脑让这台手机远程管理时才有
                             if model.manageable(found.peer), let d = found.account.dropped {
                                 DroppedSection(peer: found.peer, account: found.account, dropped: d)
                             }
@@ -408,9 +408,10 @@ private struct AccountSessions: View {
     }
 }
 
-/// Team 不再给、那台电脑本来就有、还没定收起来还是留着的账号（账号的 dropped，cca 3.9.6 起；Mac App 页顶的那一条提示）：「收起来」「留着」
-/// 请电脑做（ManageOp.teamDropped，cca team dropped park|keep；结果在底下的提示里说：AppModel.manage），做完了下一轮账号的状态里就没有这一块了。
-/// 电脑在做别的（manageBlocked）时不能点
+/// Team 不再分配、那台电脑本来就有、还没定删除还是保留的账号（账号的 dropped，cca 3.9.6 起；Mac App 页顶的那一条提示）：「保留」「删除…」
+/// 请电脑做（ManageOp.teamDropped，cca team dropped keep|delete；删除先照电脑上的 cca 问一句，和 cca rm 一样：AppModel.manage 的 dropped_delete；
+/// 结果在底下的提示里说），做完了下一轮账号的状态里就没有这一块了。电脑上的 cca 还不能删除（3.9.17 以前，dropped 的 canDelete 是 false）
+/// 时是「保留」「移出账号列表」。电脑在做别的（manageBlocked）时不能点
 private struct DroppedSection: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -429,18 +430,25 @@ private struct DroppedSection: View {
                 Text(Texts.droppedTitle(dropped)).font(.callout.weight(.semibold))
                 if busy { ProgressView().controlSize(.small) }
             }
-            Text(Texts.droppedNote)
+            Text(Texts.droppedNote(dropped))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                Button("留着") { model.manage(.teamDropped(account: account.id, park: false), on: peer) }
+                Button("保留") { model.manage(.teamDropped(account: account.id, choice: .keep), on: peer) }
                     .buttonStyle(.bordered)
-                Button("收起来") { model.manage(.teamDropped(account: account.id, park: true), on: peer) }
+                if dropped.canDelete {
+                    Button("删除…", role: .destructive) {
+                        model.manage(.teamDropped(account: account.id, choice: .delete(granted: false)), on: peer)
+                    }
                     .buttonStyle(.borderedProminent)
+                } else {
+                    Button("移出账号列表") { model.manage(.teamDropped(account: account.id, choice: .park), on: peer) }
+                        .buttonStyle(.borderedProminent)
+                }
             }
             .disabled(blocked != nil || busy)
-            .accessibilityHint(blocked ?? "让电脑收起或留下这个账号")
+            .accessibilityHint(blocked ?? (dropped.canDelete ? "让电脑删除或保留这个账号" : "让电脑把这个账号移出账号列表或保留"))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

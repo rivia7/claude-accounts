@@ -2472,7 +2472,7 @@ ok "_gui hello：接口版本 1、cca 的版本、开发模式、装好了、Cod
 out=$(gj state); rc=$?; printf '%s' "$out" > "$GF/state.json"
 ok "_gui state：Claude、Codex 的账号和账号表一样（顺序也一样），端口和 config.json 一样，账号目录名是 cca 算的" '[ $rc -eq 0 ] && jok "[a[\"key\"] for a in d[\"tools\"][0][\"accounts\"]] == list(tab(\"accounts.json\")) and [a[\"key\"] for a in d[\"tools\"][1][\"accounts\"]] == list(tab(\"codex.json\")) and all(a[\"port\"] == cfg[\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][0][\"accounts\"]) and all(a[\"port\"] == cfg[\"codex\"][\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][1][\"accounts\"]) and acct(0, \"alice@example.com\")[\"id\"] == \"${AD##*/}\"" < "$GF/state.json"'
 ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存），槽位 1；Codex 的 dave 在槽位 3；路由器已同步" 'jok "(lambda a, x: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Max\" and a[\"slot\"] == 1 and a[\"group\"] == \"CCA-1\" and a[\"usage\"][\"source\"] == \"cache\" and a[\"usage\"][\"five_hour\"][\"utilization\"] >= 0 and isinstance(a[\"usage\"][\"five_hour\"][\"resets_epoch\"], float) and a[\"badge\"][\"label\"] == \"A\" and a[\"app\"] == {\"running\": False, \"pid\": None} and x[\"login\"] == \"logged_in\" and x[\"slot\"] == 3)(acct(0, \"alice@example.com\"), acct(1, \"dave@example.com\")) and d[\"routing\"][\"sync\"] == \"ok\" and d[\"routing\"][\"slots\"][2][\"tool\"] == \"codex\" and d[\"routing\"][\"pool_size\"] % 8 == 0" < "$GF/state.json"'
-ok "_gui state：共享默认关着（config.policy 的 state 是 off，账号表里没有共享的账号，没有收起来的）" 'jok "d[\"config\"][\"policy\"] == {\"configured\": False, \"repo\": None, \"next_check_epoch\": None, \"state\": \"off\", \"accounts\": 0, \"parked\": 0}" < "$GF/state.json"'
+ok "_gui state：共享默认关着（config.policy 的 state 是 off，账号表里没有共享的账号，没有移出账号列表的）" 'jok "d[\"config\"][\"policy\"] == {\"configured\": False, \"repo\": None, \"next_check_epoch\": None, \"state\": \"off\", \"accounts\": 0, \"parked\": 0}" < "$GF/state.json"'
 ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
@@ -2775,44 +2775,52 @@ rm -rf "$H/.cca/teams/$AR3"
 run cca ls >/dev/null 2>&1 </dev/null
 ok "（eve 只写邮箱：「阁楼组」给了它「书房-1」就补上，这个 Team 没了以后别名还留着）" '[ "$AR3" = 6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b ] && tblok "\"书房-1(eve@example.com)\" in t and \"客厅-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
 out=$(sess '{"alias.reset_all":[{"v":"y"}]}' -- cca team reset-aliases 书房组 2>&1); rc=$?
-ok "team reset-aliases：新的别名被一个别名是 Team 起的、现在没有 Team 给它别名了的账号用着：那个账号让出来、改回只写邮箱（问的时候单独列出「让出别名的」，做完说让了几个）" '[ $rc -eq 0 ] && [ "$(asks)" = alias.reset_all ] && evq "e.get(\"q\") == \"alias.reset_all\" and \"让出别名的：ChatGPT 账号 书房-1（eve@example.com）：现在没有 Team 给它别名了，「书房-1」让给 客厅-1（dave@example.com），改回只写邮箱。\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"alias_reset\" and \"1 个账号的别名是 Team 起的、现在没有 Team 给它别名了，让了出来\" in e[\"message\"]" && tblok "\"书房-1(dave@example.com)\" in t and \"eve@example.com\" in t" "$H/.cca/codex.json" && tblok "\"书房-1(alice@example.com)\" in t"'
+ok "team reset-aliases：新的别名被一个别名是 Team 起的、现在没有 Team 给它别名了的账号用着：那个账号让出来、改回只写邮箱（问的时候单独列出「让出别名的」，做完说让了几个）" '[ $rc -eq 0 ] && [ "$(asks)" = alias.reset_all ] && evq "e.get(\"q\") == \"alias.reset_all\" and \"让出别名的：ChatGPT 账号 书房-1（eve@example.com）：别名「书房-1」原本由 Team 设置，现在没有 Team 再为它设置别名，让给 客厅-1（dave@example.com）后只显示邮箱。\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"alias_reset\" and \"1 个账号的别名原本由 Team 设置、现在没有 Team 再为它设置别名，已让出并改为只显示邮箱\" in e[\"message\"]" && tblok "\"书房-1(dave@example.com)\" in t and \"eve@example.com\" in t" "$H/.cca/codex.json" && tblok "\"书房-1(alice@example.com)\" in t"'
 rm -rf "$H/.cca/teams"; edit_table 'j.pop("eve@example.com")' "$H/.cca/codex.json"
 run cca rename 书房-1 - >/dev/null 2>&1 </dev/null; run cca codex rename 书房-1 - >/dev/null 2>&1 </dev/null
 cp "$T/ar-accounts.bak" "$H/.cca/accounts.json"; cp "$T/ar-codex.bak" "$H/.cca/codex.json"; cp "$T/ar-config.bak" "$H/.cca/config.json"
 ok "（还原：不在 Team 里了，alice、dave 只有邮箱，启动器回到原来的样子）" 'tblok "list(t)[0] == \"alice@example.com\"" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && [ -d "$L/Claude alice.app" ] && [ ! -e "$L/Claude 书房-1.app" ] && [ ! -e "$L/Claude 客厅-1.app" ]'
 # Team 不再给这台设备本来就有的账号（3.9.6 起；对账的细处在 tests/team.rs 的 dropped_accounts、team_order）：留着、说一声，_gui state 账号的
-# team_dropped；App 的「收起来」「留着」是不交互的 cca team dropped park|keep（result 的 team_dropped），终端里 cca team dropped 列出来问（直接回车是
-# 以后再说），选账号以前问这个工具的。tm_fake 写一个给了 alice、zoe（Claude，zoe 是这一段加在最后的）和 dave（Codex）的 Team，再改成都不给；
-# 测完删掉、三份文件还原
+# team_dropped；App 的「保留」是不交互的 cca team dropped keep，「删除」是 cca team dropped delete（3.9.18 起：和 cca rm 一样，先要同意 dropped_delete，
+# 范围是这几个账号目录名，用 + 连起来），result 的 team_dropped；终端里 cca team dropped 列出来问（直接回车是以后再说），选账号以前问这个工具的。
+# tm_fake 写一个给了 alice、zoe、yan（Claude，zoe、yan 是这一段加在最后的）和 dave（Codex）的 Team，再改成都不给；测完删掉、三份文件还原
 cp "$H/.cca/accounts.json" "$T/td-accounts.bak"; cp "$H/.cca/codex.json" "$T/td-codex.bak"; cp "$H/.cca/config.json" "$T/td-config.bak"
-edit_table 'j["zoe@example.com"] = "'"$anode"'"'
-TD=$(tm_fake 阁楼组 "{\"accounts\": {\"claude\": {\"alice@example.com\": \"$anode\", \"zoe@example.com\": \"$anode\"}, \"codex\": {\"dave@example.com\": \"$dnode\"}}}")
+edit_table 'j["zoe@example.com"] = "'"$anode"'"; j["yan@example.com"] = "'"$anode"'"'
+TD=$(tm_fake 阁楼组 "{\"accounts\": {\"claude\": {\"alice@example.com\": \"$anode\", \"zoe@example.com\": \"$anode\", \"yan@example.com\": \"$anode\"}, \"codex\": {\"dave@example.com\": \"$dnode\"}}}")
 out=$(run cca ls 2>&1 </dev/null)
-ok "Team 给的账号照 Team 的列表排在一起（team_sorted）：zoe 挪到 alice 后面，这台设备自己的账号（第三方 API 的）跟在后面" '[ "$TD" = 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f ] && printf "%s" "$out" | grep -qF "• 按 Team 的列表重排了 Claude 账号的顺序（Team 给的排在一起）" && tblok "list(t)[:2] == [\"alice@example.com\", \"zoe@example.com\"] and len(t) > 2" && cfgok "len(c[\"team_given\"]) == 2 and len(c[\"codex\"][\"team_given\"]) == 1"'
+ok "Team 给的账号照 Team 的列表排在一起（team_sorted）：zoe、yan 挪到 alice 后面，这台设备自己的账号（第三方 API 的）跟在后面" '[ "$TD" = 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f ] && printf "%s" "$out" | grep -qF "• 已按 Team 的列表重新排列 Claude 账号（Team 分配的账号排在一起）" && tblok "list(t)[:3] == [\"alice@example.com\", \"zoe@example.com\", \"yan@example.com\"] and len(t) > 3" && cfgok "len(c[\"team_given\"]) == 3 and len(c[\"codex\"][\"team_given\"]) == 1"'
 tm_fake 阁楼组 '{"accounts": {}}' >/dev/null
 out=$(run cca ls 2>&1 </dev/null); out2=$(run cca ls 2>&1 </dev/null)
-ok "Team 不再给 alice、zoe、dave（原本就在这台设备上）：不自动收，留在账号表里、说一声（只说一次）" 'printf "%s" "$out" | grep -qF "! 「阁楼组」不再给这台设备 Claude 账号 alice@example.com：它原本就在这台设备上，先留着；要收起来（登录还留着）运行 cca team dropped" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再给这台设备 Claude 账号 zoe@example.com：它原本就在这台设备上" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再给这台设备 ChatGPT 账号 dave@example.com：它原本就在这台设备上" && ! printf "%s" "$out2" | grep -q "不再给" && tblok "\"alice@example.com\" in t and \"zoe@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json"'
+ok "Team 不再给 alice、zoe、yan、dave（原本就在这台设备上）：不自动移出，留在账号表里、说一声（只说一次）" 'printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 Claude 账号 alice@example.com。它原本就在这台设备上，暂时留在账号列表中；运行 cca team dropped 可以选择删除或保留" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 Claude 账号 zoe@example.com。它原本就在这台设备上" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 Claude 账号 yan@example.com。它原本就在这台设备上" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 ChatGPT 账号 dave@example.com。它原本就在这台设备上" && ! printf "%s" "$out2" | grep -q "不再为这台设备分配" && tblok "\"alice@example.com\" in t and \"zoe@example.com\" in t and \"yan@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json"'
 s1=$(snap); st=$(gj state); printf '%s' "$st" > "$GF/state_team_dropped.json"
-ok "_gui state：这三个账号带 team_dropped（Team 的编号、名字），别的账号没有；读 state 不写文件" 'printf "%s" "$st" | jok "acct(0, \"alice@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(0, \"zoe@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(1, \"dave@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and sum(1 for t in d[\"tools\"] for a in t[\"accounts\"] if \"team_dropped\" in a) == 3" && [ "$(snap)" = "$s1" ]'
+ok "_gui state：这四个账号带 team_dropped（Team 的编号、名字），别的账号没有；读 state 不写文件" 'printf "%s" "$st" | jok "acct(0, \"alice@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(0, \"zoe@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(0, \"yan@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(1, \"dave@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and sum(1 for t in d[\"tools\"] for a in t[\"accounts\"] if \"team_dropped\" in a) == 4" && [ "$(snap)" = "$s1" ]'
 out=$(runev cca team dropped keep claude:Alice@Example.com 2>&1); rc=$?
-ok "team dropped keep（App 的「留着」，不交互）：alice 留着、以后不再问（记上 kept），result 的 team_dropped 说留下了 1 个" '[ $rc -eq 0 ] && [ "$(lastres)" = team_dropped ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_dropped\" and e[\"message\"] == \"留下了 1 个账号\"" && cfgok "len(c[\"team_dropped\"]) == 2 and sum(1 for v in c[\"team_dropped\"].values() if v.get(\"kept\")) == 1" && gj state | jok "\"team_dropped\" not in acct(0, \"alice@example.com\") and \"team_dropped\" in acct(0, \"zoe@example.com\")"'
+ok "team dropped keep（App 的「保留」，不交互）：alice 留着、以后不再问（记上 kept），result 的 team_dropped 说保留了哪个" '[ $rc -eq 0 ] && [ "$(lastres)" = team_dropped ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_dropped\" and e[\"message\"] == \"已保留 Claude 账号 alice@example.com\"" && cfgok "len(c[\"team_dropped\"]) == 3 and sum(1 for v in c[\"team_dropped\"].values() if v.get(\"kept\")) == 1" && gj state | jok "\"team_dropped\" not in acct(0, \"alice@example.com\") and \"team_dropped\" in acct(0, \"zoe@example.com\")"'
 out=$(runev cca team dropped keep claude:alice@example.com 2>&1); rc=$?
 ok "team dropped keep：不是还没定的账号（alice 定过了）：什么都不改（fail 的 team_no_account）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_account\"" && ! evq "e[\"ev\"] == \"result\""'
 out=$(runev cca team dropped drop all 2>&1); rc=$?
-ok "team dropped 写法不对：说用法（fail 的 team_usage）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_usage\"" && printf "%s" "$out" | grep -qF "用法: cca team dropped [park|keep all|工具:邮箱…]"'
-out=$(run cca team dropped 2>&1 </dev/null); rc=$?; tdl=$(printf "%s\n" "$out" | grep "原来是「阁楼组」给的")
-tdw=$(printf '    Claude 账号 zoe@example.com（原来是「阁楼组」给的）\n    ChatGPT 账号 dave@example.com（原来是「阁楼组」给的）')
-ok "team dropped（不能交互）：列出还没定的（zoe、dave：照工具、账号表的先后，说原来是哪个 Team 给的），说怎么定" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "Team 不再给这台设备下面这些账号；它们原本就在这台设备上，所以还留在账号表里：" && [ "$tdl" = "$tdw" ] && printf "%s" "$out" | grep -qF "要都收起来运行 cca team dropped park all，要都留着运行 cca team dropped keep all（只处理其中一个时把 all 换成 工具:邮箱）"'
+ok "team dropped 写法不对：说用法（fail 的 team_usage）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_usage\"" && printf "%s" "$out" | grep -qF "用法: cca team dropped [delete|keep all|工具:邮箱…]"'
+out=$(run cca team dropped 2>&1 </dev/null); rc=$?; tdl=$(printf "%s\n" "$out" | grep "之前由「阁楼组」分配")
+tdw=$(printf '    Claude 账号 zoe@example.com（之前由「阁楼组」分配）\n    Claude 账号 yan@example.com（之前由「阁楼组」分配）\n    ChatGPT 账号 dave@example.com（之前由「阁楼组」分配）')
+ok "team dropped（不能交互）：列出还没定的（zoe、yan、dave：照工具、账号表的先后，说之前是哪个 Team 分配的），说怎么定" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "Team 不再为这台设备分配以下账号。它们原本就在这台设备上，目前仍留在账号列表中：" && [ "$tdl" = "$tdw" ] && printf "%s" "$out" | grep -qF "全部删除运行 cca team dropped delete all，全部保留运行 cca team dropped keep all；只处理其中一个时，把 all 换成 工具:邮箱"'
+zid="zoe-example-com-$(printf %s zoe@example.com | shasum | cut -c1-6)"; yid="yan-example-com-$(printf %s yan@example.com | shasum | cut -c1-6)"; did="dave-example-com-$(printf %s dave@example.com | shasum | cut -c1-6)"
+mkdir -p "$H/.cca/accounts/$zid" "$H/.cca/accounts/$yid"; : > "$H/.cca/accounts/$zid/td-mark"; : > "$H/.cca/accounts/$yid/td-mark"
+out=$(runev cca team dropped delete all 2>&1); rc=$?
+ok "team dropped delete（App 的「删除」，还没同意）：记一条 consent（dropped_delete，范围是这几个账号目录名用 + 连起来，默认不删，说明里列出账号、删掉什么），什么都不删" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"dropped_delete\" and e[\"scope\"] == \"$zid+$yid+$did\" and e[\"grant\"] == \"dropped_delete:$zid+$yid+$did\" and e[\"default\"] == \"no\" and e[\"question\"] == \"删除这 3 个账号？\" and \"Claude 账号 zoe@example.com、Claude 账号 yan@example.com、ChatGPT 账号 dave@example.com\" in e[\"detail\"] and \"共享的会话、记忆和设置不受影响\" in e[\"detail\"]" && ! evq "e[\"ev\"] == \"result\"" && [ -f "$H/.cca/accounts/$zid/td-mark" ] && [ -f "$H/.cca/accounts/$yid/td-mark" ] && tblok "\"zoe@example.com\" in t and \"yan@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json"'
+out=$(runev CCA_GRANT="dropped_delete:$yid" cca team dropped delete all 2>&1); rc=$?
+ok "team dropped delete：同意的只是删 yan，要删的是三个：不算数，照样只记 consent、什么都不删" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"grant\"] == \"dropped_delete:$zid+$yid+$did\"" && ! evq "e[\"ev\"] == \"result\"" && [ -f "$H/.cca/accounts/$yid/td-mark" ] && tblok "\"yan@example.com\" in t"'
+out=$(runev CCA_GRANT="dropped_delete:$yid" cca team dropped delete claude:yan@example.com 2>&1); rc=$?
+ok "team dropped delete（带着同意再运行）：照 cca rm 删掉 yan（退出登录、删账号目录、从账号表去掉，记录跟着去掉），result 的 team_dropped 说删了哪个；zoe、dave 不动" '[ $rc -eq 0 ] && [ "$(lastres)" = team_dropped ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_dropped\" and e[\"message\"] == \"已删除 Claude 账号 yan@example.com\"" && [ ! -e "$H/.cca/accounts/$yid" ] && [ -f "$H/.cca/accounts/$zid/td-mark" ] && tblok "\"yan@example.com\" not in t and \"zoe@example.com\" in t" && cfgok "not any(\"yan\" in k for k in c[\"team_dropped\"]) and len(c[\"team_dropped\"]) == 2" && [ ! -e "$L/Claude yan.app" ]'
 m=$(run CCA_TTY="$(ans "" q)" cca codex 2>&1); out=$m
-ok "cca codex（终端里选账号以前）：先问这个工具里 Team 不再给的（dave，不问 Claude 的 zoe），直接回车是以后再说（什么都不改），接着是选账号的菜单" 'printf "%s" "$m" | grep -qF "Team 不再给这台设备下面这个账号；它原本就在这台设备上，所以还留在账号表里：" && printf "%s" "$m" | grep -qF "ChatGPT 账号 dave@example.com（原来是「阁楼组」给的）" && ! printf "%s" "$m" | grep -qF "Claude 账号 zoe@example.com（原来是「阁楼组」给的）" && printf "%s" "$m" | grep -qF "收起来还是留着？" && printf "%s" "$m" | grep -qF "3. 以后再说：下次再问" && printf "%s" "$m" | grep -qF "选择编号 [3]" && printf "%s" "$m" | grep -q "选择 ChatGPT 账号" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "len(c[\"codex\"][\"team_dropped\"]) == 1 and not any(v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values())"'
-out=$(run CCA_TTY="$(ans 3 1 2)" cca team dropped 2>&1); rc=$?
-ok "team dropped（终端里）：两个账号时问都收起来 / 都留着 / 逐个选 / 以后再说（默认以后再说）；逐个选：zoe 收起来（从账号表去掉、记进 parked，登录留着），dave 留着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "这 2 个账号收起来还是留着？" && printf "%s" "$out" | grep -qF "3. 逐个选" && printf "%s" "$out" | grep -qF "选择编号 [4]" && printf "%s" "$out" | grep -qF "Claude 账号 zoe@example.com（原来是「阁楼组」给的）：收起来还是留着？" && printf "%s" "$out" | grep -qF "Team 不再给这台设备 Claude 账号 zoe@example.com：收起来了" && printf "%s" "$out" | grep -qF "留下了 ChatGPT 账号 dave@example.com：以后算这台设备自己的账号，不再问" && tblok "\"zoe@example.com\" not in t and \"alice@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "[v for v in c[\"parked\"].values() if \"zoe\" in v[\"key\"]] == [{\"key\": \"zoe@example.com\", \"node\": \"$anode\", \"team\": \"$TD\"}] and [v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values()] == [True]"'
+ok "cca codex（终端里选账号以前）：先问这个工具里 Team 不再给的（dave，不问 Claude 的 zoe），直接回车是以后再说（什么都不改），接着是选账号的菜单" 'printf "%s" "$m" | grep -qF "Team 不再为这台设备分配以下账号。它原本就在这台设备上，目前仍留在账号列表中：" && printf "%s" "$m" | grep -qF "ChatGPT 账号 dave@example.com（之前由「阁楼组」分配）" && ! printf "%s" "$m" | grep -qF "Claude 账号 zoe@example.com（之前由「阁楼组」分配）" && printf "%s" "$m" | grep -qF "这个账号要删除还是保留？" && printf "%s" "$m" | grep -qF "3. 以后再说：下次再问" && printf "%s" "$m" | grep -qF "选择编号 [3]" && printf "%s" "$m" | grep -q "选择 ChatGPT 账号" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "len(c[\"codex\"][\"team_dropped\"]) == 1 and not any(v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values())"'
+out=$(run CCA_TTY="$(ans 3 1 2 y)" cca team dropped 2>&1); rc=$?
+ok "team dropped（终端里）：两个账号时问全部删除 / 全部保留 / 逐个选择 / 以后再说（默认以后再说）；逐个：zoe 删除（再确认一次，默认不删：答 y 才照 cca rm 删掉），dave 保留" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "这 2 个账号要删除还是保留？" && printf "%s" "$out" | grep -qF "3. 逐个选择" && printf "%s" "$out" | grep -qF "选择编号 [4]" && printf "%s" "$out" | grep -qF "Claude 账号 zoe@example.com（之前由「阁楼组」分配）：删除还是保留？" && printf "%s" "$out" | grep -qF "已保留 ChatGPT 账号 dave@example.com，以后作为这台设备自己的账号，不再询问" && printf "%s" "$out" | grep -qF "删除 Claude 账号 zoe@example.com？" && printf "%s" "$out" | grep -qF "已删除 Claude 账号 zoe@example.com" && [ ! -e "$H/.cca/accounts/$zid" ] && tblok "\"zoe@example.com\" not in t and \"alice@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "\"parked\" not in c and not any(\"zoe\" in k for k in c[\"team_dropped\"]) and [v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values()] == [True]"'
 out=$(run CCA_TTY="$(ans)" cca team dropped 2>&1); rc=$?
-ok "team dropped（终端里）：都定了：说没有" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "没有要你决定收起来还是留着的账号" && ! printf "%s" "$out" | grep -q "收起来还是留着？"'
-rm -rf "$H/.cca/teams" "$H"/.cca/accounts/zoe-example-com-*
+ok "team dropped（终端里）：都定了：说没有" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "没有需要处理的账号" && ! printf "%s" "$out" | grep -q "删除还是保留？"'
+rm -rf "$H/.cca/teams" "$H"/.cca/accounts/zoe-example-com-* "$H"/.cca/accounts/yan-example-com-*
 cp "$T/td-accounts.bak" "$H/.cca/accounts.json"; cp "$T/td-codex.bak" "$H/.cca/codex.json"; cp "$T/td-config.bak" "$H/.cca/config.json"
 run cca ls >/dev/null 2>&1 </dev/null
-ok "（还原：不在 Team 里了，没有 zoe，alice 在最前，dave 还在）" 'tblok "list(t)[0] == \"alice@example.com\" and \"zoe@example.com\" not in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "\"team_dropped\" not in c and \"team_given\" not in c and \"parked\" not in c" && [ ! -e "$L/Claude zoe.app" ]'
+ok "（还原：不在 Team 里了，没有 zoe、yan，alice 在最前，dave 还在）" 'tblok "list(t)[0] == \"alice@example.com\" and \"zoe@example.com\" not in t and \"yan@example.com\" not in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "\"team_dropped\" not in c and \"team_given\" not in c and \"parked\" not in c" && [ ! -e "$L/Claude zoe.app" ] && [ ! -e "$L/Claude yan.app" ]'
 run cca router sync >/dev/null 2>&1
 # 办公室（App 的首页）要的两样：套餐档位（plan_tier：cca 按结构化的账号信息算，App 不按套餐名猜）和命令行会话的登记（cli）
 ok "_gui state：每个账号都有 cli（没有会话：不在运行、0 个、since_epoch 为 null）；alice（Max）的档位是 advanced；第三方 API 账号的档位是空的" 'jok "all(a[\"cli\"] == {\"running\": False, \"sessions\": 0, \"since_epoch\": None} for t in d[\"tools\"] for a in t[\"accounts\"]) and acct(0, \"alice@example.com\")[\"plan_tier\"] == \"advanced\" and all(a[\"plan_tier\"] == \"\" for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"kind\"] == \"api\")" < "$GF/state.json"'
@@ -3675,7 +3683,7 @@ fi
 if sect 11b2; then
 # 11b2. 3.6.0 去掉了维护者的映射（cca policy、每台机器一把 deploy key、policy.sh）：Team 是唯一的通道。先是去掉的命令、升级上来的设备上
 #       留下的东西，再是 Team 给这台设备的账号怎么和账号表合并（以前映射的那一套照旧：节点由 Team 定、没有的加进来、别名、删掉的不再
-#       自动加回来；Team 不再给了收起来）。Team「阁楼组」：管理员是照 server/README.md 独立实现的那一头（tm_spec，根密钥 $GLROOT），
+#       自动加回来；Team 不再给了移出账号列表）。Team「阁楼组」：管理员是照 server/README.md 独立实现的那一头（tm_spec，根密钥 $GLROOT），
 #       服务器是真的（辅助程序的 team-server --mode team，127.0.0.1 上固定的端口 $GLPORT）。这台 Mac 加入以后一直在里面：11b2b、11b2c、
 #       11b3c 接着用它（各节开头 gl_up 在同一个端口上重新起服务器），11b3c 结束时退出。这几节 config.json 里写着 "presence": false
 #       （设备统计、记下的 key、折合金额不经它同步，后台不起上报进程），11b3c 再打开
@@ -3791,20 +3799,20 @@ gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliase
 run cca team sync >/dev/null 2>&1; p0=$(cfgv 'c["ports"].get("hank@example.com")')
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"erin@example.com": "E2", "hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1); rc=$?; out2=$(run cca ls 2>&1)
-ok "Team 给账号起了别名：这台机器上还没有别名的补上（端口不变，只说一次）；管理员改了 Team 给的别名（Erin → E2）：这台机器上没自己改过的跟着改" '[ $rc -eq 0 ] && [ "$p0" != None ] && tblok "\"Hank(hank@example.com)\" in t and \"hank@example.com\" not in t and \"E2(erin@example.com)\" in t" && [ "$(cfgv "c[\"ports\"].get(\"Hank(hank@example.com)\")")" = "$p0" ] && printf "%s" "$out" | grep -q "按「阁楼组」的配置给 Claude 账号 hank@example.com 起了别名 Hank" && printf "%s" "$out" | grep -q "按「阁楼组」的配置把 Claude 账号 Erin（erin@example.com） 的别名改成 E2" && ! printf "%s" "$out2" | grep -q "起了别名\|别名改成"'
+ok "Team 给账号起了别名：这台机器上还没有别名的补上（端口不变，只说一次）；管理员改了 Team 给的别名（Erin → E2）：这台机器上没自己改过的跟着改" '[ $rc -eq 0 ] && [ "$p0" != None ] && tblok "\"Hank(hank@example.com)\" in t and \"hank@example.com\" not in t and \"E2(erin@example.com)\" in t" && [ "$(cfgv "c[\"ports\"].get(\"Hank(hank@example.com)\")")" = "$p0" ] && printf "%s" "$out" | grep -qF "• 已按「阁楼组」的配置，为 Claude 账号 hank@example.com 设置别名 Hank" && printf "%s" "$out" | grep -qF "• 已按「阁楼组」的配置，将 Claude 账号 Erin（erin@example.com）的别名改为 E2" && ! printf "%s" "$out2" | grep -q "设置别名\|的别名改为"'
 run cca rename erin@example.com 二号 >/dev/null 2>&1 </dev/null
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"erin@example.com": "E3", "hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1)
 ok "这台机器上自己改过别名的（cca rename）：管理员再改也不跟着改" 'tblok "\"二号(erin@example.com)\" in t" && ! printf "%s" "$out" | grep -q "E3"'
-# Team 不再给的账号：Team 加进来的收起来（登录留着），这台机器本来就有的留着、不再固定出口；再给回来时照原来的键加回来
+# Team 不再给的账号：Team 加进来的移出账号列表（登录留着），这台机器本来就有的留着、不再固定出口；再给回来时照原来的键加回来
 gl_put '{"accounts": {"claude": {"hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1); rc=$?
-ok "Team 不再给这台设备的账号：Team 加进来的（erin）收起来（从账号表去掉、记进 parked，账号目录留着），这台机器本来就有的（alice）留着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "Team 不再给这台设备 Claude 账号 二号（erin@example.com）：收起来了（登录还留着，再给回来时不用重新登录）" && ! grep -q erin "$H/.cca/accounts.json" && cfgok "[v for v in c[\"parked\"].values() if \"erin\" in v[\"key\"]] == [{\"key\": \"二号(erin@example.com)\", \"node\": \"US-D\", \"team\": \"$GLTID\"}]" && tblok "t[\"alice@example.com\"] == \"US-B\"" && ls -d "$H"/.cca/accounts/erin-example-com-* >/dev/null 2>&1'
+ok "Team 不再给这台设备的账号：Team 加进来的（erin）移出账号列表（从账号表去掉、记进 parked，账号目录留着），这台机器本来就有的（alice）留着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "• 「阁楼组」不再为这台设备分配 Claude 账号 二号（erin@example.com），已从账号列表中移除（登录信息仍保留，重新分配时无需再次登录）" && ! grep -q erin "$H/.cca/accounts.json" && cfgok "[v for v in c[\"parked\"].values() if \"erin\" in v[\"key\"]] == [{\"key\": \"二号(erin@example.com)\", \"node\": \"US-D\", \"team\": \"$GLTID\"}]" && tblok "t[\"alice@example.com\"] == \"US-B\"" && ls -d "$H"/.cca/accounts/erin-example-com-* >/dev/null 2>&1'
 edit_table 'j["alice@example.com"] = "US-A"'; out=$(run cca ls 2>&1)
 ok "Team 不再给 alice：出口不再固定（改成 US-A 不被改回）" 'tblok "t[\"alice@example.com\"] == \"US-A\"" && ! printf "%s" "$out" | grep -q "固定为"'
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1)
-ok "再给回来：照收起来时的键加回来（同一个账号目录，不用重新登录），不再算收起来的" 'tblok "t.get(\"二号(erin@example.com)\") == \"US-D\" and t[\"alice@example.com\"] == \"US-B\"" && cfgok "not [v for v in c.get(\"parked\", {}).values() if \"erin\" in v[\"key\"]]"'
+ok "再给回来：照移出时的键加回来（同一个账号目录，不用重新登录），不再算移出的" 'tblok "t.get(\"二号(erin@example.com)\") == \"US-D\" and t[\"alice@example.com\"] == \"US-B\"" && cfgok "not [v for v in c.get(\"parked\", {}).values() if \"erin\" in v[\"key\"]]"'
 # Team 给的 Codex 账号马上加进来，和 Claude 的一样（模拟还没用过 Codex 的机器：先把 Codex 的账号表挪开，测完还原）：还没有 Codex 的账号表时
 # 建出来。3.7.12 及以前要到第一次用 cca codex 时才加
 cp "$H/.cca/config.json" "$T/config.pre"; mv "$H/.cca/codex.json" "$T/codex.pre"
@@ -3848,11 +3856,11 @@ ok "管理员把配置更新成新名字之后：照常" '[ $rc -eq 0 ] && grep 
 lo_make 开着; out=$(run cca ls 2>&1)
 ok "已经在 Team 里的设备（迁过来了）升级上来：留下的照样清掉，不说怎么加入" 'lo_gone && ! printf "%s" "$out" | grep -q "3.6.0 起去掉了"'
 rm -f "$H/.cca/presence/$GLCANARY"
-# 收尾：这台机器上删掉 erin、hank、自己（Team 还给着的先删掉：记进 policy_skip，不会被收起来），Team 只给 alice（HK-A2，11b2b 接着用）
+# 收尾：这台机器上删掉 erin、hank、自己（Team 还给着的先删掉：记进 policy_skip，不会被移出账号列表），Team 只给 alice（HK-A2，11b2b 接着用）
 for a in erin@example.com hank@example.com own@example.com; do run CCA_TTY="$(ans y)" cca rm "$a" >/dev/null 2>&1; done
 gl_put '{"accounts": {"claude": {"alice@example.com": "HK-A2"}}}'; run cca team sync >/dev/null 2>&1
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c.pop('policy_skip', None)"
-ok "（这一节结束：账号表里没有 Team 加进来的了，没有收起来的）" '! grep -q "erin\|hank\|own@" "$H/.cca/accounts.json" && cfgok "not c.get(\"parked\")"'
+ok "（这一节结束：账号表里没有 Team 加进来的了，没有移出账号列表的）" '! grep -q "erin\|hank\|own@" "$H/.cca/accounts.json" && cfgok "not c.get(\"parked\")"'
 gl_down
 fi
 if sect 11b2b; then
@@ -4368,7 +4376,7 @@ fi
 # 退出阁楼组（11b3d 从不在任何 Team 里开始）：服务器上移除这台设备，这台设备上它的配置、同步状态都删掉；alice 是这台 Mac 本来就有的账号，留着
 cp -p "$H/.cca/teams/$GLTID/id_ed25519" "$T/gl-me"; cp -p "$H/.cca/teams/$GLTID/id_ed25519.pub" "$T/gl-me.pub"   # 退出以后拿它问服务器还认不认
 out=$(run CCA_TTY="$(ans y)" cca team leave 阁楼组 2>&1); rc=$?
-ok "cca team leave（成员）：先问（说服务器上移除这台设备、这台设备上它的配置都删掉），退出后服务器不再认这台设备；alice（这台 Mac 本来就有的）留在账号表里（3.9.6 起退出以后接着问它收不收：答案读到头是以后再说，不改）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "127.0.0.1:${GLPORT} 上的服务器移除这台设备，这台设备上「阁楼组」的配置都删掉" && printf "%s" "$out" | grep -q "已退出「阁楼组」" && printf "%s" "$out" | grep -qF "Claude 账号 alice@example.com（原来是「阁楼组」给的）" && printf "%s" "$out" | grep -qF "收起来还是留着？" && [ ! -e "$H/.cca/teams/$GLTID" ] && tblok "t[\"alice@example.com\"] == \"HK-A2\"" && [ "$(tm_spec get x "$T/gl-me" "$GLPORT" 2>/dev/null | cut -d" " -f1,2)" = "403 unknown_device" ]'
+ok "cca team leave（成员）：先问（说服务器上移除这台设备、这台设备上它的配置都删掉），退出后服务器不再认这台设备；alice（这台 Mac 本来就有的）留在账号表里（3.9.6 起退出以后接着问它删除还是保留：答案读到头是以后再说，不改）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "127.0.0.1:${GLPORT} 上的服务器移除这台设备，这台设备上「阁楼组」的配置都删掉" && printf "%s" "$out" | grep -q "已退出「阁楼组」" && printf "%s" "$out" | grep -qF "Claude 账号 alice@example.com（之前由「阁楼组」分配）" && printf "%s" "$out" | grep -qF "这个账号要删除还是保留？" && [ ! -e "$H/.cca/teams/$GLTID" ] && tblok "t[\"alice@example.com\"] == \"HK-A2\"" && [ "$(tm_spec get x "$T/gl-me" "$GLPORT" 2>/dev/null | cut -d" " -f1,2)" = "403 unknown_device" ]'
 gl_down
 cp -p "$T/pres.config.json" "$H/.cca/config.json"; cp -p "$T/pres.accounts.json" "$H/.cca/accounts.json"
 cp -p "$T/pres.aj.json" "$AJ"; rm -rf "$PRD" "$T/keychain/cca-ref-$AAID"
@@ -4435,7 +4443,7 @@ out=$(runev CCA_GRANT="team_config:$TMID:$TMSHA" cca team import 书房组 "$T/t
 ok "带着同意（CCA_GRANT）再运行：换好了、发布（结果事件 team_imported），admin.json 照文件改了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "换好了「书房组」的配置；" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_imported\"" && [ "$st" = "JP-B JP-B 小李 True" ]'
 printf '%s' '{"kind": "cca-team-config", "version": 1, "accounts": {"claude": {"alice@example.com": "JP-B"}}, "nodes": null}' > "$T/tm-conf-rm.json"
 out=$(run CCA_TTY="$(ans "")" cca team import 书房组 "$T/tm-conf-rm.json" 2>&1); rc=$?; st=$(tmst)
-ok "cca team import（终端里）：先列出会改什么；要去掉账号的默认答「不」：直接回车是不换" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "照这份换掉「书房组」的配置会：" && printf "%s" "$out" | grep -qF "去掉 2 个账号：Claude bob@example.com、ChatGPT carol@example.com（各台设备上收起来，登录留着）" && printf "%s" "$out" | grep -q "节点的定义：去掉 JP-A、JP-B" && printf "%s" "$out" | grep -q "已取消" && [ "$st" = "JP-B JP-B 小李 True" ]'
+ok "cca team import（终端里）：先列出会改什么；要去掉账号的默认答「不」：直接回车是不换" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "照这份换掉「书房组」的配置会：" && printf "%s" "$out" | grep -qF "去掉 2 个账号：Claude bob@example.com、ChatGPT carol@example.com（各台设备上移出账号列表，登录信息保留）" && printf "%s" "$out" | grep -q "节点的定义：去掉 JP-A、JP-B" && printf "%s" "$out" | grep -q "已取消" && [ "$st" = "JP-B JP-B 小李 True" ]'
 sed 's/1081/1089/' "$T/tm-conf.json" > "$T/tm-conf-c.json"; echo 1089 > "$T/core/reject_text"
 out=$(runev cca team import 书房组 "$T/tm-conf-c.json" 2>&1); rc=$?; st=$(tmst)
 rm -f "$T/core/reject_text"

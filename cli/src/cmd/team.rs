@@ -761,8 +761,8 @@ pub fn cmd_team_apply(args: &[String]) -> R<()> {
     Ok(())
 }
 
-/// Team 不再给、还没定收起来还是留着的账号（ctx.rs 的 team_dropped_open），照工具的先后、账号表的先后：[(工具, 键, 记录)]。先要 ctx()（账号表读进来、对过账）
-fn open_drops(c: &Dict) -> Vec<(&'static Tool, String, Dict)> {
+/// Team 不再分配、还没定删除还是保留的账号（ctx.rs 的 team_dropped_open），照工具的先后、账号表的先后：[(工具, 键, 记录)]。先要 ctx()（账号表读进来、对过账）
+fn open_drops(c: &Dict) -> Vec<DropRow> {
     let mut out = Vec::new();
     for tool in tools() {
         let Some(table) = tool.tab() else { continue };
@@ -779,14 +779,48 @@ fn open_drops(c: &Dict) -> Vec<(&'static Tool, String, Dict)> {
     out
 }
 
-const DROPPED_USAGE: &str = "用法: cca team dropped [park|keep all|工具:邮箱…]（工具是 claude、codex、agy）";
+const DROPPED_USAGE: &str = "用法: cca team dropped [delete|keep all|工具:邮箱…]（工具是 claude、codex、agy）";
 
-/// py team-dropped [list] | park|keep all|工具:邮箱…（3.9.6 起）：Team 不再给、这台设备本来就有的账号（ctx.rs 的 team_drop 记下的），收起来还是留着。
+/// 还没定的一个账号：(工具, 键, 记录)
+type DropRow = (&'static Tool, String, Dict);
+
+/// 写法对不对：all（只能单写），或者一个个 工具:邮箱
+fn drop_specs_ok(specs: &[String]) -> bool {
+    !specs.is_empty() && (specs.len() == 1 || !specs.iter().any(|s| s == "all"))
+}
+
+/// 写的那几个（all 或者 工具:邮箱…，先过了 drop_specs_ok）是还没定的哪几个：写法不对是 usage，写的账号不是还没定的那些是 no_account
+/// （原因码和说法）
+fn chosen_drops(open: Vec<DropRow>, specs: &[String]) -> Result<Vec<DropRow>, (&'static str, String)> {
+    if specs[0] == "all" {
+        return Ok(open);
+    }
+    let mut chosen: Vec<DropRow> = Vec::new();
+    for s in specs {
+        let want = s.split_once(':').map(|(t, e)| (t.to_string(), e.trim().to_lowercase()));
+        let Some((tname, email)) = want.filter(|(t, e)| tools().iter().any(|x| x.name == t) && e.contains('@')) else {
+            return Err(("usage", DROPPED_USAGE.to_string()));
+        };
+        let hit = open.iter().find(|(tool, k, _)| tool.name == tname && parse_key(k).1.to_lowercase() == email);
+        match hit {
+            Some(x) if !chosen.iter().any(|(t, k, _)| t.name == x.0.name && *k == x.1) => chosen.push(x.clone()),
+            Some(_) => {}
+            None => return Err(("no_account", format!("{s} 不在需要处理的账号里（运行 cca team dropped 查看有哪些）"))),
+        }
+    }
+    Ok(chosen)
+}
+
+/// py team-dropped [list] | pick|park|keep all|工具:邮箱…（3.9.6 起，pick 3.9.18 起）：Team 不再分配、这台设备本来就有的账号（ctx.rs 的
+/// team_drop 记下的），删除还是保留。
 /// list（不写也是它）：还没定的，一行一个「工具\t键\tTeam 的编号\t工具的叫法\t账号的说法\tTeam 的名字」（名字读不出来时是空的：放在最后，
 /// bash 按制表符读时空的栏会被并掉），照工具的先后、账号表的先后。
-/// park：换进 team_added，接着再对一遍账号表——team_park 收起来（登录留着，Team 再给回来时加回来；开着命令行会话的等会话结束：事件 team_busy，
-/// 收的时候都在 stderr 上说）；keep：记上 kept，以后不再问，账号就是这台设备自己的了。拿着锁改。stdout 一行一个定了的：
-/// 「parked|busy|kept\t工具\t键\t工具的叫法\t账号的说法」（键是原来的）。写的账号不是还没定的那些：原因码 no_account（什么都没改）；写法不对：usage
+/// pick：只核对写的是不是还没定的、什么都不改，一行一个「工具\t键\t账号目录名\t工具的叫法\t账号的说法」——删除由 bash 做（cca team dropped
+/// delete：先要同意 dropped_delete，范围是这几个账号目录名，再照 cca rm 一个个删；删掉以后对账时 team_drop 把记录去掉）。
+/// park：换进 team_added，接着再对一遍账号表——team_park 从账号表移除（登录留着，Team 再分配时加回来；开着命令行会话的等会话结束：事件 team_busy，
+/// 移除的时候都在 stderr 上说）；3.9.17 以前的手机、App 还会这样请（界面上不再有这一项）。keep：记上 kept，以后不再问，账号就是这台设备自己的了。
+/// park、keep 拿着锁改，stdout 一行一个定了的：「parked|busy|kept\t工具\t键\t工具的叫法\t账号的说法」（键是原来的）。
+/// 写的账号不是还没定的那些：原因码 no_account（什么都没改）；写法不对：usage
 pub fn cmd_team_dropped(args: &[String]) -> R<()> {
     let (verb, specs) = match args.split_first() {
         None => ("list", &[][..]),
@@ -801,35 +835,28 @@ pub fn cmd_team_dropped(args: &[String]) -> R<()> {
             }
             return Ok(());
         }
+        "pick" | "park" | "keep" if !drop_specs_ok(specs) => return fail("usage", DROPPED_USAGE),
+        "pick" => {
+            let (c, _, _) = ctx()?;
+            let chosen = match chosen_drops(open_drops(&c), specs) {
+                Ok(x) => x,
+                Err((code, why)) => return fail(code, &why),
+            };
+            for (tool, k, _) in &chosen {
+                out!("{}\t{k}\t{}\t{}\t{}", tool.name, acct_id(k, tool), tool.label, label_of(k));
+            }
+            return Ok(());
+        }
         "park" => false,
         "keep" => true,
         _ => return fail("usage", DROPPED_USAGE),
     };
-    if specs.is_empty() || (specs.len() > 1 && specs.iter().any(|s| s == "all")) {
-        return fail("usage", DROPPED_USAGE);
-    }
     let _lk = Lock::acquire()?;
     let (c, _, _) = ctx()?;
-    let open = open_drops(&c);
-    let mut chosen: Vec<(&'static Tool, String, Dict)> = Vec::new();
-    if specs[0] == "all" {
-        chosen = open;
-    } else {
-        for s in specs {
-            let want = s.split_once(':').map(|(t, e)| (t.to_string(), e.trim().to_lowercase()));
-            let Some((tname, email)) = want.filter(|(t, e)| tools().iter().any(|x| x.name == t) && e.contains('@')) else {
-                return fail("usage", DROPPED_USAGE);
-            };
-            let hit = open.iter().find(|(tool, k, _)| tool.name == tname && parse_key(k).1.to_lowercase() == email);
-            match hit {
-                Some(x) if !chosen.iter().any(|(t, k, _)| t.name == x.0.name && *k == x.1) => chosen.push(x.clone()),
-                Some(_) => {}
-                None => {
-                    return fail("no_account", &format!("{s} 不是要你决定收起来还是留着的账号（运行 cca team dropped 看有哪些）"))
-                }
-            }
-        }
-    }
+    let chosen = match chosen_drops(open_drops(&c), specs) {
+        Ok(x) => x,
+        Err((code, why)) => return fail(code, &why),
+    };
     for (tool, k, d) in &chosen {
         let st = tool.state(&c, true);
         let aid = acct_id(k, tool);
@@ -851,10 +878,10 @@ pub fn cmd_team_dropped(args: &[String]) -> R<()> {
     }
     cfg_save(&c)?;
     if !keep && !chosen.is_empty() {
-        ctx()?; // 再对一遍：team_park 收起来（开着命令行会话的先不收）
+        ctx()?; // 再对一遍：team_park 从账号表移除（开着命令行会话的先不移）
     }
     for (tool, k, _) in &chosen {
-        // 还在账号表里（按账号目录名认：再对一遍时别名可能让出去了）是开着命令行会话、先不收
+        // 还在账号表里（按账号目录名认：再对一遍时别名可能让出去了）是开着命令行会话、先不移
         let aid = acct_id(k, tool);
         let state = match keep {
             true => "kept",

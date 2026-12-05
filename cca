@@ -3417,21 +3417,16 @@ mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] 
 }
 
 cmd_rm() {
-	local key pid rc msg wt="" refk=""
+	local key msg wt refk=""
 	key=$(py resolve "${1:-}") || die "用法: ${CMD} rm <账号>"
 	need_tty
 	eval "$(py env "$key")"
-	pid=$(tool app_pid "$ACC_DESKTOP_DIR"); rc=$?
-	[ "$rc" -le 1 ] || die "无法查询 ${APP_LABEL} 进程，已停止删除；请稍后重试"
-	[ -z "$pid" ] || FAIL_CODE=app_running die "${ACC_LABEL} 的 ${APP_LABEL} 还开着：先退出它再删除"
+	wt=$(acct_rm_check) || exit 1
 	[ "$ACC_KIND" = api ] || [ "$(py secret-status "$ACC_KEY")" != ref ] || refk="、记下的 API key"
 	if [ "$ACC_KIND" = api ]; then
 		msg="删除第三方 API 账号 ${ACC_LABEL}？（删除${KEYSTORE}里它的 key 和账号目录；共享的记忆/会话不受影响）"
 	elif [ "$TOOL" = codex ]; then
-		if has_worktrees; then
-			wt="${ACC_HOME}/worktrees 里有这个账号建的 git 工作树，会一起删掉（还没提交的改动先处理好）"
-			warn "$wt"
-		fi
+		[ -z "$wt" ] || warn "$wt"
 		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料和 ChatGPT App 资料；共享的记忆/会话不受影响）"
 	elif [ "$TOOL" = agy ]; then
 		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}和浏览器资料；共享的会话、记忆和设置不受影响）"
@@ -3439,15 +3434,32 @@ cmd_rm() {
 		msg="删除账号 ${ACC_LABEL}？（退出登录、删除它的${KEYSTORE_CRED}${refk}、浏览器资料和 Claude App 资料；共享的记忆/会话不受影响）"
 	fi
 	confirm "$msg" n q=rm.confirm "title=删除账号" "detail=$wt" severity=warn || return 0
-	py link "$key" >/dev/null 2>&1   # 先把会话里新产生的共享内容并回共享主目录（Codex 顺便把会话库里的路径改到 ~/.codex）
-	py sync "$key" >/dev/null 2>&1
-	logout_account
-	rm -rf "${ACC_DIR:?}"
-	py rm "$key"
+	acct_remove "$key"
 	[ -z "$ACC_PORT" ] || router_sync_soon || gui_fail sync_failed "路由器同步没完成：修好后运行 cca router sync"   # 直连的第三方 API 账号不占端口，路由器那边没有要改的
 	launchers_sync
 	info "已删除账号 ${ACC_LABEL}"
 	gui_done removed "已删除账号 ${ACC_LABEL}"
+}
+
+acct_rm_check() {   # 先 eval "$(py env 键)"：删除账号以前（cca rm、cca team dropped delete）查一遍——它的桌面 App 还开着就停下（die）；ChatGPT 账号
+	# 建过 git 工作树时 stdout 给出提醒的那一句（删账号目录时一起删掉）
+	local pid rc
+	pid=$(tool app_pid "$ACC_DESKTOP_DIR"); rc=$?
+	[ "$rc" -le 1 ] || die "无法查询 ${APP_LABEL} 进程，已停止删除；请稍后重试"
+	[ -z "$pid" ] || FAIL_CODE=app_running die "${ACC_LABEL} 的 ${APP_LABEL} 还开着：先退出它再删除"
+	if [ "$TOOL" = codex ] && [ "$ACC_KIND" != api ] && has_worktrees; then
+		printf '%s' "${ACC_HOME}/worktrees 里有这个账号建的 git 工作树，会一起删掉（还没提交的改动先处理好）"
+	fi
+	return 0
+}
+
+acct_remove() {   # acct_remove 键（先 eval "$(py env 键)"、问过同意）：删掉这个账号——先把会话里新产生的共享内容并回共享主目录（Codex 顺便把会话库里的
+	# 路径改到 ~/.codex），退出登录、删掉钥匙串里 cca 存的 key，删账号目录，从账号表去掉。路由器、启动器由调用的一方跟上
+	py link "$1" >/dev/null 2>&1
+	py sync "$1" >/dev/null 2>&1
+	logout_account
+	rm -rf "${ACC_DIR:?}"
+	py rm "$1"
 }
 
 cmd_list() {
@@ -6098,7 +6110,7 @@ launch() {
 		sel=$(py resolve "$OPT_ACCOUNT") || exit 1
 	elif [ -z "$sel" ]; then
 		if interactive; then
-			team_dropped_ask   # Team 不再给、这台设备本来就有的这个工具的账号：先问收起来还是留着
+			team_dropped_ask   # Team 不再分配、这台设备本来就有的这个工具的账号：先问删除还是保留
 			sel=$(menu) || exit 0
 		else
 			sel=$(py get last)
@@ -7257,7 +7269,7 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
       cca team leave [Team]                        退出（管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器，--keep-server 不卸）
       cca team reset-aliases [Team]                这台设备上的账号都改回 Team 给的别名，以后跟着 Team 改（有账号在几个 Team 里时问
                                                    优先用哪个 Team 的；写了 Team 就优先用它的）。只改一个账号：cca rename 账号 --team
-      cca team dropped [park|keep all|工具:邮箱…]   这台设备原本就有、Team 不再给的账号：收起来（登录还留着）还是留着
+      cca team dropped [delete|keep all|工具:邮箱…]  这台设备原本就有、Team 不再分配的账号：删除还是保留
                                                    （不带参数时列出来问你）
     管理员：
       cca team new 名字 [--device 这台设备的名字] [--accounts all|none|工具:邮箱,…]
@@ -8086,59 +8098,126 @@ team_sync() {   # cca team sync [Team]：同步一次配置，说每个 Team 的
 		fi
 	done <<< "$out"
 	team_settle
-	team_dropped_ask all   # Team 不再给、这台设备本来就有的账号：问收起来还是留着
+	team_dropped_ask all   # Team 不再分配、这台设备本来就有的账号：问删除还是保留
 	return $bad
 }
 
-TEAM_DROPPED_USAGE="用法: cca team dropped [park|keep all|工具:邮箱…]（工具是 claude、codex、agy）"
+TEAM_DROPPED_USAGE="用法: cca team dropped [delete|keep all|工具:邮箱…]（工具是 claude、codex、agy）"
 
-team_dropped() {   # cca team dropped [park|keep all|工具:邮箱…]（3.9.6 起）：Team 不再给、这台设备本来就有的账号（不像 Team 加进来的那样自动收起来），
-	# 收起来（从账号表拿掉，登录还留着，Team 再给回来时加回来）还是留着（以后就是这台设备自己的账号，不再问）。不写时列出还没定的、在终端里问
-	# （team_dropped_ask）；写了的照着做（App 的提示条、手机上的远程管理用）。收起来了就同步路由器、改启动器（team_settle）
-	local out st tool key tid tl label name np=0 nb=0 nk=0 n=0 lines="" msg=""
+team_dropped() {   # cca team dropped [delete|keep all|工具:邮箱…]（3.9.6 起，delete 3.9.18 起）：Team 不再分配、这台设备本来就有的账号（不像 Team 加进来的
+	# 那样自动移出账号列表），删除（team_dropped_delete：和 cca rm 一样，先要同意）还是保留（以后就是这台设备自己的账号，不再问）。不写时列出还没定的、
+	# 在终端里问（team_dropped_ask）；写了的照着做（App 的提示条、手机上的远程管理用）。park 是 3.9.17 以前的 App、手机请的：移出账号列表、登录留着
+	# （Team 再分配时加回来）。删了、移出了就同步路由器、改启动器（team_settle）
+	local out st tool key tid tl label name np=0 nb=0 nk=0 n=0 lines="" msg="" one=""
 	case "${1:-}" in
 		"")
 			[ $# -eq 0 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE"
 			out=$(py team-dropped list) || team_fail "$out" "没查成"
-			[ -n "$out" ] || { say "没有要你决定收起来还是留着的账号"; return 0; }
+			[ -n "$out" ] || { say "没有需要处理的账号"; return 0; }
 			if [ -z "$PROMPT_GUI" ] && interactive; then team_dropped_ask all "$out"; return 0; fi
 			# 不能交互：列出来，说怎么定
 			while IFS=$'\t' read -r tool key tid tl label name; do
-				lines="${lines}    ${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"$'\n'
+				lines="${lines}    ${tl} 账号 ${label}${name:+（之前由「${name}」分配）}"$'\n'
 				n=$((n + 1))
 			done <<< "$out"
 			team_dropped_head "$n" say
 			printf '%s' "$lines" >&2
 			if [ "$n" -eq 1 ]; then
-				say "要收起来运行 cca team dropped park all，要留着运行 cca team dropped keep all"
+				say "要删除，运行 cca team dropped delete all；要保留，运行 cca team dropped keep all"
 			else
-				say "要都收起来运行 cca team dropped park all，要都留着运行 cca team dropped keep all（只处理其中一个时把 all 换成 工具:邮箱）"
+				say "全部删除运行 cca team dropped delete all，全部保留运行 cca team dropped keep all；只处理其中一个时，把 all 换成 工具:邮箱"
 			fi
 			return 0 ;;
+		delete)
+			[ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE"
+			shift
+			team_dropped_delete "$@"
+			return ;;
 		park|keep) [ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
 		*) FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
 	esac
 	out=$(py team-dropped "$@") || team_fail "$out" "没改成"
 	while IFS=$'\t' read -r st tool key tl label; do
 		case "$st" in
-			parked) np=$((np + 1)) ;;   # 收起来的、开着会话先不收的，对账时辅助程序已经一个个说了
+			parked) np=$((np + 1)) ;;   # 移出了的、开着会话先不移的，对账时辅助程序已经一个个说了
 			busy) nb=$((nb + 1)) ;;
-			kept) nk=$((nk + 1)); okay "留下了 ${tl} 账号 ${label}：以后算这台设备自己的账号，不再问" ;;
+			kept) nk=$((nk + 1)); one="${tl} 账号 ${label}"; okay "已保留 ${one}，以后作为这台设备自己的账号，不再询问" ;;
 		esac
 	done <<< "$out"
-	[ "$np" -eq 0 ] || msg="收起了 ${np} 个账号（登录还留着，再给回来时不用重新登录）"
-	[ "$nb" -eq 0 ] || msg="${msg:+${msg}；}${nb} 个账号还开着命令行会话，等会话结束再收起来"
-	[ "$nk" -eq 0 ] || msg="${msg:+${msg}；}留下了 ${nk} 个账号"
+	[ "$np" -eq 0 ] || msg="已将 ${np} 个账号移出账号列表（登录信息仍保留，Team 重新分配时无需再次登录）"
+	[ "$nb" -eq 0 ] || msg="${msg:+${msg}；}${nb} 个账号还有命令行会话在运行，会话结束后再移出"
+	if [ "$nk" -eq 1 ]; then
+		msg="${msg:+${msg}；}已保留 ${one}"
+	elif [ "$nk" -gt 1 ]; then
+		msg="${msg:+${msg}；}已保留 ${nk} 个账号"
+	fi
 	[ "$np" -eq 0 ] || team_settle
 	gui_done team_dropped "$msg"
 }
 
-team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再给、还没定收起来还是留着的账号，在终端里问（没写 all 只问当前工具的：启动账号的菜单之前；
+team_dropped_delete() {   # team_dropped_delete all|工具:邮箱…（cca team dropped delete，3.9.18 起）：先核对写的是还没定的（py team-dropped pick）、桌面 App
+	# 都没开着（acct_rm_check，和 cca rm 一样），要同意 dropped_delete（范围是这几个账号目录名，照 pick 的先后用 + 连起来：手机经远程管理删一个时启动器
+	# 照这个样子替它带上），再一个个删（acct_remove，各在一个子 shell 里：换工具、读进来的账号的变量不带出来）。删完 team_settle（对账时 team_drop 把删掉的
+	# 那几个的记录去掉；路由器、启动器跟上）
+	local out tool key aid tl label scope="" note wts="" q list="" what detail them=它 n=0 i nd=0 failed="" msg
+	local -a tools keys names
+	out=$(py team-dropped pick "$@") || team_fail "$out" "没删成"
+	while IFS=$'\t' read -r tool key aid tl label; do
+		[ -n "$key" ] || continue
+		note=$( { use_tool "$tool"; eval "$(py env "$key")"; acct_rm_check; } </dev/null ) || exit 1
+		[ -z "$note" ] || wts="${wts:+${wts}；}${tl} 账号 ${label}：${note}"
+		tools[n]=$tool
+		keys[n]=$key
+		names[n]="${tl} 账号 ${label}"
+		scope="${scope:+${scope}+}${aid}"
+		list="${list:+${list}、}${names[n]}"
+		n=$((n + 1))
+	done <<< "$out"
+	if [ "$n" -eq 0 ]; then
+		say "没有需要处理的账号"
+		gui_done team_dropped "没有需要处理的账号"
+		return 0
+	fi
+	if [ "$n" -eq 1 ]; then q="删除 ${names[0]}？"; else q="删除这 ${n} 个账号？"; them=它们; fi
+	what="会退出登录，删除${them}的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录"
+	detail="${what}。"
+	[ "$n" -eq 1 ] || detail="${list}。${detail}"
+	[ -z "$wts" ] || detail="${detail}${wts}"
+	if [ -z "$PROMPT_GUI" ]; then
+		[ "$n" -eq 1 ] || say "  ${list}"
+		say "  ${what}"
+		[ -z "$wts" ] || warn "$wts"
+	fi
+	consent dropped_delete "$scope" "删除账号" "$q" "$detail" n
+	case $? in
+		0) ;;
+		1) say "已取消"; gui_cancelled; return 1 ;;
+		*) die "要先同意：在终端里运行 cca team dropped（会先问你）" ;;
+	esac
+	for ((i = 0; i < n; i++)); do
+		if ( use_tool "${tools[i]}"; eval "$(py env "${keys[i]}")"; acct_remove "${keys[i]}" ) </dev/null; then
+			okay "已删除 ${names[i]}"
+			nd=$((nd + 1))
+		else
+			failed="${failed:+${failed}、}${names[i]}"
+		fi
+	done
+	team_settle
+	if [ -n "$failed" ]; then
+		[ "$nd" -gt 0 ] || die "没能删除 ${failed}"
+		die "已删除 ${nd} 个账号，但没能删除 ${failed}"
+	fi
+	if [ "$n" -eq 1 ]; then msg="已删除 ${names[0]}"; else msg="已删除 ${nd} 个账号"; fi
+	gui_done team_dropped "$msg"
+}
+
+team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再分配、还没定删除还是保留的账号，在终端里问（没写 all 只问当前工具的：启动账号的菜单之前；
 	# cca team sync、leave 以后问全部的；列表是已经查好的 py team-dropped list）。没有要问的什么都不说；App 的提问会话里不问（App 照 _gui state 账号的
-	# team_dropped 在提示条里问），不能交互时不问（对账时已经说了「要收起来运行 cca team dropped」）。一个账号：收起来 / 留着 / 以后再说；几个：都收起来 /
-	# 都留着 / 逐个选 / 以后再说；默认（直接回车、答案读到头）是以后再说：要去掉账号的默认不去掉。照着做没成不退出（启动账号的路上）。返回 0
+	# team_dropped 在提示条里问），不能交互时不问（对账时已经说了「运行 cca team dropped 可以选择删除或保留」）。一个账号：删除 / 保留 / 以后再说；几个：
+	# 全部删除 / 全部保留 / 逐个选择 / 以后再说；默认（直接回车、答案读到头）是以后再说。选了删除的再照 cca rm 确认一次（team_dropped_delete 的 consent，
+	# 默认不删）。照着做没成不退出（启动账号的路上）。返回 0
 	local out="${2-}" tool key tid tl label name e n=0 i a tab=$'\t'
-	local -a specs labels parks keeps
+	local -a specs labels dels keeps
 	[ -z "$PROMPT_GUI" ] && interactive || return 0
 	[ -n "$out" ] || out=$(py team-dropped list 2>/dev/null) || return 0
 	while IFS=$'\t' read -r tool key tid tl label name; do
@@ -8146,39 +8225,39 @@ team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再给、还�
 		[ "${1:-}" = all ] || [ "$tool" = "$TOOL" ] || continue
 		e=${key##*(}
 		specs[n]="${tool}:${e%)}"
-		labels[n]="${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"
+		labels[n]="${tl} 账号 ${label}${name:+（之前由「${name}」分配）}"
 		n=$((n + 1))
 	done <<< "$out"
 	[ "$n" -gt 0 ] || return 0
-	local w_park="从账号表里拿掉，登录还留着（再给回来时不用重新登录）" w_keep="以后算这台设备自己的账号，不再问"
-	local p_park="park${tab}收起来${tab}${w_park}" p_keep="keep${tab}留着${tab}${w_keep}" p_later="later${tab}以后再说${tab}下次再问"
+	local w_del="退出登录，删除登录凭证和浏览器资料（共享的会话和记忆不受影响）" w_keep="作为这台设备自己的账号继续使用，以后不再询问"
+	local p_del="delete${tab}删除${tab}${w_del}" p_keep="keep${tab}保留${tab}${w_keep}" p_later="later${tab}以后再说${tab}下次再问"
 	say ""
 	team_dropped_head "$n" warn
 	for ((i = 0; i < n; i++)); do say "    ${labels[i]}"; done
 	if [ "$n" -eq 1 ]; then
-		a=$(ask_choice "收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
+		a=$(ask_choice "这个账号要删除还是保留？" later "opt=${p_del}" "opt=${p_keep}" "opt=${p_later}")
 	else
-		a=$(ask_choice "这 ${n} 个账号收起来还是留着？" later "opt=park${tab}都收起来${tab}${w_park}" "opt=keep${tab}都留着${tab}${w_keep}" \
-			"opt=each${tab}逐个选" "opt=${p_later}")
+		a=$(ask_choice "这 ${n} 个账号要删除还是保留？" later "opt=delete${tab}全部删除${tab}${w_del}" "opt=keep${tab}全部保留${tab}${w_keep}" \
+			"opt=each${tab}逐个选择" "opt=${p_later}")
 	fi
 	case "$a" in
-		park) parks=("${specs[@]}") ;;
+		delete) dels=("${specs[@]}") ;;
 		keep) keeps=("${specs[@]}") ;;
 		each)
 			for ((i = 0; i < n; i++)); do
-				a=$(ask_choice "${labels[i]}：收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
-				case "$a" in park) parks+=("${specs[i]}") ;; keep) keeps+=("${specs[i]}") ;; esac
+				a=$(ask_choice "${labels[i]}：删除还是保留？" later "opt=${p_del}" "opt=${p_keep}" "opt=${p_later}")
+				case "$a" in delete) dels+=("${specs[i]}") ;; keep) keeps+=("${specs[i]}") ;; esac
 			done ;;
 	esac
-	[ "${#parks[@]}" -eq 0 ] || ( team_dropped park "${parks[@]}" ) || :
 	[ "${#keeps[@]}" -eq 0 ] || ( team_dropped keep "${keeps[@]}" ) || :
+	[ "${#dels[@]}" -eq 0 ] || ( team_dropped delete "${dels[@]}" ) || :
 	return 0
 }
 
-team_dropped_head() {   # team_dropped_head 个数 say|warn：列出 Team 不再给、等你定的账号以前的那一句（一个、几个说法不同）
-	local them=这些 it=它们
-	[ "$1" -ne 1 ] || { them=这个; it=它; }
-	"$2" "Team 不再给这台设备下面${them}账号；${it}原本就在这台设备上，所以还留在账号表里："
+team_dropped_head() {   # team_dropped_head 个数 say|warn：列出 Team 不再分配、等你定的账号以前的那一句（一个、几个说法不同）
+	local it=它们
+	[ "$1" -ne 1 ] || it=它
+	"$2" "Team 不再为这台设备分配以下账号。${it}原本就在这台设备上，目前仍留在账号列表中："
 }
 
 team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台设备上 Team 给了别名的账号（三种工具的）都改回 Team 给的别名（登录、资料、端口都不变），
@@ -8261,7 +8340,7 @@ team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台
 	if [ "$nren" -gt 0 ]; then
 		msg="${nren} 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"
 		[ "$nsame" -eq 0 ] || msg="${msg}（另有 ${nsame} 个本来就是）"
-		[ "$ngave" -eq 0 ] || msg="${msg}；${ngave} 个账号的别名是 Team 起的、现在没有 Team 给它别名了，让了出来、改回只写邮箱"
+		[ "$ngave" -eq 0 ] || msg="${msg}；${ngave} 个账号的别名原本由 Team 设置、现在没有 Team 再为它设置别名，已让出并改为只显示邮箱"
 	else
 		msg="${nsame} 个账号的别名本来就是 Team 给的：以后跟着 Team 改"
 	fi
@@ -8362,8 +8441,8 @@ team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移
 	elif [ -n "$left" ]; then done_msg="已删除「${name}」：${left} 上的同步服务器没卸掉，要自己卸载（${how}）"
 	else done_msg="已删除「${name}」"; fi
 	okay "$done_msg"
-	team_settle   # 它给的账号收起来
-	team_dropped_ask all   # 这台设备本来就有的、它给过的账号：问收起来还是留着
+	team_settle   # 它分配的账号移出账号列表
+	team_dropped_ask all   # 这台设备本来就有的、它分配过的账号：问删除还是保留
 	gui_done team_left "${done_msg}${note:+。${note}}"
 }
 
@@ -9441,7 +9520,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	say "  · ~/.claude、~/.claude.json、~/.codex 和 ~/.gemini 保持现状（共享主目录本来就是你的数据${backup:+；安装前的备份在打包里}）"
 	[ -z "$wt" ] || say "  · ${C_Y}这些 ChatGPT 账号建的 git 工作树（worktrees）会一起删掉：${wt}。还没提交的改动先处理好${C_0}"
 	[ "$(ask "确认请输入 ${word}: " '')" = "$word" ] || { say "已取消"; return 0; }
-	py unpark || warn "收起来的账号（Team 不再给的、以前关掉维护者的共享时收起来的）没能放回账号表：它们的登录凭证要自己删"
+	py unpark || warn "移出账号列表的账号（Team 不再分配的、以前关闭维护者的共享时移出的）没能放回账号列表：它们的登录凭证需要手动删除"
 	for t in claude codex agy; do
 		use_tool "$t"
 		while IFS= read -r key; do

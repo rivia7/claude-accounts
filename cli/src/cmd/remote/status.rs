@@ -74,8 +74,9 @@ struct Acct {
     /// 账号的浏览器和桌面 App 用不用出口所在地的时区（快照里账号的 exit_tz）：能切换的（can.exit_tz：macOS 上的官方账号）才有；
     /// 只给能远程管理的手机（doc_for 写成 tz）
     tz: Option<bool>,
-    /// Team 不再给了、这台电脑本来就有、还没定收起来还是留着（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
-    /// （doc_for 写成 dropped；远程管理的 team_park / team_keep 照它问）
+    /// Team 不再分配了、这台电脑本来就有、还没定删除还是保留（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
+    /// （doc_for 写成 dropped，带着 `"del": true`：这台电脑的 cca 能删（3.9.18 起），手机照它给「删除」，没有的是旧版、只有「移出」；
+    /// 远程管理的 team_rm / team_keep / team_park 照它问）
     dropped: Option<(String, String)>,
     /// 能检测模型（快照里账号的 can.fingerprint：装了工具）：只给能远程管理的手机（doc_for 写成 fp_can；手机照它给「检测模型」，
     /// 远程管理的 fingerprint）
@@ -1646,9 +1647,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         if a.fp_can && cx.manage {
             row.set("fp_can", true);
         }
-        // Team 不再给、还没定收起来还是留着（远程管理的 team_park / team_keep 照它问）：同样只给能管理的手机；Team 用按配对算的编号
+        // Team 不再分配、还没定删除还是保留（远程管理的 team_rm / team_keep 照它问；del：这台电脑能删）：同样只给能管理的手机；
+        // Team 用按配对算的编号
         if let Some((tid, name)) = a.dropped.as_ref().filter(|_| cx.manage) {
-            let e = dict! { "id" => team_tag(p, tid) };
+            let e = dict! { "id" => team_tag(p, tid), "del" => true };
             if !name.is_empty() {
                 e.set("name", name.as_str());
             }
@@ -2246,8 +2248,8 @@ mod tests {
 
     #[test]
     fn dropped_only_for_managing_phones() {
-        // Team 不再给、还没定收起来还是留着（快照里账号的 team_dropped）：只给能远程管理的手机；Team 用按配对算的编号，名字读不出来时不写；
-        // 没有编号的不算
+        // Team 不再分配、还没定删除还是保留（快照里账号的 team_dropped）：只给能远程管理的手机；Team 用按配对算的编号，名字读不出来时不写，
+        // del 说这台电脑能删；没有编号的不算
         let tid = "ab".repeat(16);
         let one_of = |e: &str| {
             let a = acct(V::None, V::None);
@@ -2270,8 +2272,8 @@ mod tests {
         let managed = rows(&m);
         let at = |i: usize| managed.get(i).unwrap().as_dict().unwrap().dict("dropped");
         let one = |d: Dict| json::dumps(&V::Dict(d), json::Fmt::new().utf8().compact());
-        assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}","name":"测试组"}}"#, team_tag(&P, &tid)));
-        assert_eq!(one(at(1).unwrap()), format!(r#"{{"id":"{}"}}"#, team_tag(&P, &tid)));
+        assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}","del":true,"name":"测试组"}}"#, team_tag(&P, &tid)));
+        assert_eq!(one(at(1).unwrap()), format!(r#"{{"id":"{}","del":true}}"#, team_tag(&P, &tid)));
         assert!(at(2).is_none(), "没有编号：不写");
     }
 

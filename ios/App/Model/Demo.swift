@@ -120,12 +120,27 @@ final class DemoBackend: Backend {
             tweaks.resets[a] = Date().timeIntervalSince1970
         case .teamAliasAll(let team, let scope):
             return aliasResetAll(peer: peer, team: team, scope: scope)
-        case .teamDropped(let a, let park):
-            // 还没定的才能定（和真的 cca team dropped 一样：别的回 no_account）；收起来的从列表里拿掉
+        case .teamDropped(let a, let choice):
+            // 还没定的才能定（和真的 cca team dropped 一样：别的回 no_account）；删除和真的一样先问（默认不删），删了、移出了的从列表里拿掉
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
-            guard st?.accounts.first(where: { $0.id == a })?.dropped != nil else { return .refused(code: "no_account", text: "") }
-            tweaks.dropped[a] = park
-            return .done(text: park ? "收起了 1 个账号（登录还留着，再给回来时不用重新登录）" : "留下了 1 个账号")
+            guard let x = st?.accounts.first(where: { $0.id == a }), x.dropped != nil else { return .refused(code: "no_account", text: "") }
+            let who = "\(Texts.toolName(x.tool)) 账号 \(x.name)"
+            switch choice {
+            case .delete(let granted):
+                guard granted else {
+                    return .consent(item: "dropped_delete", title: "删除账号", question: "删除 \(who)？",
+                                    detail: "会退出登录，删除它的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录。",
+                                    scope: "")
+                }
+                tweaks.dropped[a] = true
+                return .done(text: "已删除 \(who)")
+            case .keep:
+                tweaks.dropped[a] = false
+                return .done(text: "已保留 \(who)")
+            case .park:
+                tweaks.dropped[a] = true
+                return .done(text: "已将 1 个账号移出账号列表（登录信息仍保留，Team 重新分配时无需再次登录）")
+            }
         case .exitTz(let a, let on):
             // 能切换的才有 tz（第三方 API 账号没有）：和真的启动器一样回 unsupported
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
@@ -400,14 +415,14 @@ enum DemoAccounts {
                 "weeks": weeks([45, 62, 80, 57, 91], current: 71, end: weekly.rounded())]
     }
 
-    /// 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的：书房组以前给过它，现在不给了，还没定收起来还是留着），
+    /// 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的：书房组以前给过它，现在不给了，还没定删除还是保留），
     /// 还没检测过出口
     private static func spare(_ now: Double) -> [String: Any] {
         let weekly = now + 20 * 3600
         return ["id": id(3), "aid": aid(3), "tool": "claude", "name": "备用", "kind": "oauth", "login": "logged_in", "plan": "Pro",
                 "tier": "standard", "busy": false, "color": "#0A84FF", "badge": "备", "net": [String: Any](),
-                // 书房组不再给了（能远程管理的电脑上才有：账号页问收起来还是留着）
-                "dropped": ["id": team(2), "name": "书房组"],
+                // 书房组不再给了（能远程管理的电脑上才有：账号页问删除还是保留；这台电脑上的 cca 能删除）
+                "dropped": ["id": team(2), "name": "书房组", "del": true],
                 // 时区跟出口关着；还没检测过模型（能请电脑检测）
                 "tz": false,
                 "fp_can": true,
@@ -683,7 +698,7 @@ struct DemoTweaks {
     var costReview: [String: String] = [:]
     /// 时区跟出口（账号的编号 → 开没开）
     var exitTz: [String: Bool] = [:]
-    /// Team 不再给的账号定了的（账号的编号 → 收起来了没有：收起来的从列表里拿掉，留着的不再问）
+    /// Team 不再给的账号定了的（账号的编号 → 从列表里拿掉了没有：删了、移出了的拿掉，保留的不再问）
     var dropped: [String: Bool] = [:]
     /// 请电脑检测过模型的（账号的编号 → 什么时候请的：过 25 秒换上新的结论）
     var fingerprint: [String: Double] = [:]

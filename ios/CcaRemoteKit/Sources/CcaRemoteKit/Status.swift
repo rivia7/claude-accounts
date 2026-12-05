@@ -365,7 +365,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// 时区跟出口开没开（cca tz；ManageOp.exitTz 开关它）：那台电脑让这台手机远程管理、这个账号能切换时（Mac 上的官方账号）才给；
     /// 不给是 nil（不显示这个开关）
     public let exitTz: Bool?
-    /// Team 不再给了、那台电脑本来就有、还没定收起来还是留着（cca 3.9.6 起；ManageOp.teamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
+    /// Team 不再给了、那台电脑本来就有、还没定删除还是保留（cca 3.9.6 起；ManageOp.teamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
     /// 才给；别的账号、旧版的宿主是 nil
     public let dropped: AccountDropped?
     /// 上次模型检测的结论（cca fingerprint，查「降智」；status.rs 的 fp_of）：哪台手机都给；没检测过、旧版的宿主是 nil
@@ -497,22 +497,25 @@ public struct AccountTeamAlias: Sendable, Equatable, Identifiable {
     }
 }
 
-/// 账号的 `dropped`（辅助程序 status.rs 的 doc_for）：Team 不再给了、那台电脑本来就有、还没定收起来还是留着
+/// 账号的 `dropped`（辅助程序 status.rs 的 doc_for）：Team 不再给了、那台电脑本来就有、还没定删除还是保留
 public struct AccountDropped: Sendable, Equatable {
     /// 按配对算的 Team 的编号（16 个十六进制字符）
     public let id: String
     /// Team 的名字（那台电脑读不出来时没有：nil）
     public let name: String?
+    /// 那台电脑上的 cca 能删除（`del`，cca 3.9.18 起：ManageOp.teamDropped 的 delete）；旧版的只能保留、移出账号列表
+    public let canDelete: Bool
 
-    public init(id: String, name: String? = nil) {
+    public init(id: String, name: String? = nil, canDelete: Bool = false) {
         self.id = id
         self.name = name
+        self.canDelete = canDelete
     }
 
-    /// 编号不对的不要
+    /// 编号不对的不要；del 是 true 才算能删除
     init?(json x: Any?) {
         guard let j = x as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
-        self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)))
+        self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)), canDelete: jsonBool(j["del"]) == true)
     }
 }
 

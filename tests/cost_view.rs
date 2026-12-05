@@ -2221,7 +2221,7 @@ fn terminal_view(t: &mut Ctx) {
         "{gone:#?}"
     );
     // 表下面那一句比可用的宽度（120 列留 2 格）长，折成了几行：从它开头那一行拼到最后那一行再比
-    let note = "不在列表里的账号：删掉的、收起来的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：bob@example.com。不经 cca 登录的账号不计入。";
+    let note = "不在列表里的账号：删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：bob@example.com。不经 cca 登录的账号不计入。";
     let at = gone.iter().position(|l| l.starts_with("不在列表里的账号：")).unwrap_or_else(|| panic!("{gone:#?}"));
     let end = at + gone[at..].iter().position(|l| l.ends_with("不计入。")).unwrap_or_else(|| panic!("{gone:#?}"));
     // 折在空格处时那个空格不留：去掉空格再比

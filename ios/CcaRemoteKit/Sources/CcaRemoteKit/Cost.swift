@@ -583,7 +583,7 @@ extension HostCost {
     }
 }
 
-/// 那台电脑上不在账号表里、cca 管过的账号（删掉了的、收起来的；3.9.8～3.9.12 的 cca 还含不经 cca 登录的）的用量（宿主的 removed_doc，
+/// 那台电脑上不在账号表里、cca 管过的账号（删掉了的、Team 不再分配而移出的；3.9.8～3.9.12 的 cca 还含不经 cca 登录的）的用量（宿主的 removed_doc，
 /// 3.9.8 起）：一种工具里一个账号的
 /// （带 aid）或者并成的一项（不带）。cost 是那台电脑自己的那一份；以前经 Team 同步过的账号另带别的设备的那几份（others，3.9.11 起）
 public struct HostRemoved: Sendable, Equatable {

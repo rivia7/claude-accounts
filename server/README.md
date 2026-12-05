@@ -349,16 +349,17 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     空的是去掉别名）、`exit_tz`（3.9.3 起，`a`、`on`：开关这个账号的时区跟出口，`cca [codex|agy] tz 账号 on|off`；「账号的状态」里这个账号有 `tz` 的才认，
     第三方 API 账号是 `unsupported`）、`team_alias`（3.8.6 起，恢复默认别名：`a`、`t`：「账号的状态」里这个账号的 `team_aliases` 里一项的 `id`，按配对算的 Team 的编号；
     改回那个 Team 给的别名，以后跟着它改）、`team_alias_all`（3.8.6 起，这台手机看得到的账号一起恢复默认别名：`t` 优先用哪个 Team 给的（同上的 `id`；有账号在几个 Team 里
-    都有别名时要有，没有是 `changed`）、`s`：手机上同意了的那张单子的编号，见下）、`team_park` / `team_keep`（3.9.6 起，`a`：Team 不再给、那台机器本来就有的账号收起来、
-    留着，`cca team dropped park|keep 工具:邮箱`；「账号的状态」里这个账号有 `dropped` 的才有意义，不是还没定的那几个回 `no_account`：cca 说的 `team_no_account` 照它转）、`reorder`（`k`、`o`：这台手机看得到的这个工具的账号，排好的先后，1～64 个；看不到的在原来的位置上不动）、`reset`（`a`：ChatGPT 账号重置额度；
+    都有别名时要有，没有是 `changed`）、`s`：手机上同意了的那张单子的编号，见下）、`team_rm` / `team_keep` / `team_park`（3.9.6 起，`team_rm` 3.9.18 起，`a`：Team 不再给、那台机器本来就有的账号删除、保留、移出账号列表，
+    `cca team dropped delete|keep|park 工具:邮箱`；删除和 `cca rm` 一样，要同意：`g`：`"dropped_delete"`，手机上同意了；「账号的状态」里这个账号有 `dropped` 的才有意义
+    （删除要 `dropped.del` 是 true：那台机器上的 cca 能删除），不是还没定的那几个回 `no_account`：cca 说的 `team_no_account` 照它转）、`reorder`（`k`、`o`：这台手机看得到的这个工具的账号，排好的先后，1～64 个；看不到的在原来的位置上不动）、`reset`（`a`：ChatGPT 账号重置额度；
     `g`：`"reset_credit"`，手机上同意了）、`fingerprint`（新加的，`a`：模型检测，`cca [codex|agy] fingerprint 账号 --json`，docs/dev/fingerprint.md；一个账号要几分钟，
     一般先回 `pending`，这期间别的管理回 `running`；结论在「账号的状态」里这个账号的 `fp`，一个都没检测成时回 cca 说的原因码和那句话；「账号的状态」里这个账号有 `fp_can` 的才认）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
   - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、
-    别的同意项）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
+    别的同意项）。删除 Team 不再分配的账号（`team_rm`）一样：`"item":"dropped_delete"`，同意了带 `"g":"dropped_delete"` 再发一次（范围是这个账号的目录名）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
     手机上同意了带着 `"s"` 再发一次；单子变了（账号刚改过）还是对不上，回 `changed`。做完了的那一份可能另有 `"text"`（cca 做完说的那句：一起恢复默认别名（3.8.6 起）是改了几个、本来就是的几个、
-    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`team_park` / `team_keep`（3.9.6 起）是收起来了、开着会话等结束再收、留着了；别的不给）。`code`：`denied`（这台手机现在不能管理）、`rate`、`running`（那台机器上正在做另一样）、`no_account`（没有这个账号了；查用量时一个能查的都没有也是）、
+    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；别的不给）。`code`：`denied`（这台手机现在不能管理）、`rate`、`running`（那台机器上正在做另一样）、`no_account`（没有这个账号了；查用量时一个能查的都没有也是）、
     `changed`（排序时手机说的不是现在这几个：刷新再排；一起恢复默认别名时手机看到的过时了、同意的那张单子不是现在这张：刷新再选）、`unsupported`（这个账号查不了用量、
     重置不了额度）、`alias_no_team`（恢复默认别名时说的那个 Team 现在没给这个账号别名、一起恢复时手机看得到的账号里没有 Team 给了别名的：刷新再选）、`host_consent`（要在那台机器上同意）、`spawn`、`bad`、`failed`，
     还有 cca 自己的原因码（小写字母和下划线，最多 32 个：`alias_locked`、`alias_invalid` 这样的）。`text`、`title`、`question`、`detail` 里的邮箱只留 @ 前面那一截，网址、IP 地址、

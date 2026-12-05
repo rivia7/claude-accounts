@@ -166,9 +166,10 @@ enum CcaCommand: Sendable, Hashable {
     /// 照文件整份换掉这个 Team 的配置（`cca team import <Team> <文件>`）：要同意（team_config，范围是 Team 的编号和文件的摘要；要去掉账号时默认不同意），
     /// 换好以后发布、账号表照它对一遍
     case teamImport(team: String, path: String)
-    /// Team 不再给、这台设备本来就有的账号收起来还是留着（`cca team dropped park|keep 工具:邮箱…`，cca 3.9.6 起，PROTOCOL 4.14）：账号的
-    /// `team_dropped` 不是 nil 才有。收起来：从账号表拿掉（登录还留着，Team 再给回来时加回来），可能同步路由器；留着：以后不再问
-    case teamDropped(park: Bool, accounts: [String])
+    /// Team 不再分配、这台设备本来就有的账号删除还是保留（`cca team dropped delete|keep 工具:邮箱…`，cca 3.9.6 起、delete 3.9.18 起，PROTOCOL 4.14）：
+    /// 账号的 `team_dropped` 不是 nil 才有。删除：cca 先要同意（`consent.dropped_delete`），和 `cca rm` 一样退出登录、删掉登录凭证和账号目录，
+    /// 可能同步路由器；保留：以后算这台设备自己的账号，不再问
+    case teamDropped(delete: Bool, accounts: [String])
 
     var tool: ToolID? {
         switch self {
@@ -284,7 +285,7 @@ enum CcaCommand: Sendable, Hashable {
             return ["team", "forwarder", team] + (account.map { [$0] } ?? []) + (domains.isEmpty ? ["off"] : domains)
         case .teamMailOff(let team, let account): return ["team", "mail", team, account, "off"]
         case .teamPasswordOff(let team, let tool, let email): return ["team", "password", team, "\(tool.rawValue):\(email)", "off"]
-        case .teamDropped(let park, let accounts): return ["team", "dropped", park ? "park" : "keep"] + accounts
+        case .teamDropped(let delete, let accounts): return ["team", "dropped", delete ? "delete" : "keep"] + accounts
         case .teamExport(let team, let path): return ["team", "export", team, path, "--force"]
         case .teamImport(let team, let path): return ["team", "import", team, path]
         }

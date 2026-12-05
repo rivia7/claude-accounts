@@ -730,7 +730,7 @@ struct CostUnattributed: Decodable, Sendable, Equatable {
     }
 }
 
-/// `cost_total.removed[]`（3.9.8 起）：不在账号表里的账号（删掉的、收起来的、不经 cca 直接登录的）的用量，一个工具一项，
+/// `cost_total.removed[]`（3.9.8 起）：不在账号表里的账号（删掉的、Team 不再分配而移出的、不经 cca 直接登录的）的用量，一个工具一项，
 /// 算进了合计（顶层、`me`、`devices` 里用过它们的那几台、`by_tool`）。这台设备上的，和以前经 Team 同步过的那几个在别的设备上的
 /// （3.9.8～3.9.10 的 cca 只有这台设备的）；按日历周切
 struct CostRemoved: Decodable, Sendable, Equatable, Identifiable {

@@ -293,9 +293,9 @@ extension Texts {
     /// 哪几种账号（cca 管过的）、也算进了合计（经 Team 同步过的含别的设备上的），不经 cca 登录的不计入；看一台设备时说那一台的
     static func costRemovedNote(_ device: String?) -> String {
         guard let device else {
-            return "不在列表里的账号（删掉的、收起来的）的用量也计入合计（经 Team 同步过的账号含别的设备上的），列在各组最后；不经 cca 登录的账号不计入。"
+            return "不在列表里的账号（删掉的、Team 不再分配而移出的）的用量也计入合计（经 Team 同步过的账号含别的设备上的），列在各组最后；不经 cca 登录的账号不计入。"
         }
-        return device + " 上不在列表里的账号（删掉的、收起来的）的用量也计入合计，列在各组最后；不经 cca 登录的账号不计入。"
+        return device + " 上不在列表里的账号（删掉的、Team 不再分配而移出的）的用量也计入合计，列在各组最后；不经 cca 登录的账号不计入。"
     }
 
     /// 没有公开价格的模型（Mac App 显示细节时的那一句；手机上写在按模型的那一块下面）：

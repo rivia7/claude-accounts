@@ -547,7 +547,12 @@ enum Texts {
         case .costReview: return "更换自动审查的等效模型"
         case .rename: return "改别名"
         case .teamAlias, .teamAliasAll: return "恢复默认别名"
-        case .teamDropped(_, let park): return park ? "收起账号" : "留下账号"
+        case .teamDropped(_, let choice):
+            switch choice {
+            case .delete: return "删除账号"
+            case .keep: return "保留账号"
+            case .park: return "移出账号列表"
+            }
         case .reorder: return "调整顺序"
         case .reset: return "重置额度"
         case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
@@ -580,9 +585,15 @@ enum Texts {
                 : "\(who)的别名改回了「\(t.name)」给的「\(t.alias)」：登录、资料和端口都不变，以后跟着这个 Team 改"
         case .teamAliasAll:
             return "「\(machine)」：" + (nonEmpty(text) ?? "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
-        case .teamDropped(_, let park):
-            // cca 说的那句（收起了、还开着命令行会话先不收、留下了）；没说的照这里
-            return "「\(machine)」：" + (nonEmpty(text) ?? (park ? "已收起\(who)，登录还留着，再给回来时不用重新登录" : "已留下\(who)，以后算这台电脑自己的账号"))
+        case .teamDropped(_, let choice):
+            // cca 说的那句（已删除、已保留、已移出账号列表、还有命令行会话在运行的会话结束后再移出）；没说的照这里
+            let said: String
+            switch choice {
+            case .delete: said = "已删除\(who)：已退出登录，登录凭证和浏览器资料已删除"
+            case .keep: said = "已保留\(who)，以后作为这台电脑自己的账号"
+            case .park: said = "已将\(who)移出账号列表，登录信息仍保留，Team 重新分配时无需再次登录"
+            }
+            return "「\(machine)」：" + (nonEmpty(text) ?? said)
         case .reorder: return "已调整「\(machine)」上账号的顺序"
         case .reset: return "已重置\(who)的额度（用量本来不需要重置时不扣次数），稍后更新"
         case .exitTz(_, let on):
@@ -606,7 +617,7 @@ enum Texts {
         case "rate": return "操作太频繁，请稍后再试"
         case "running": return "电脑上还有一项操作没有完成，请稍后再试"
         case "no_account":
-            if case .teamDropped = op { return "这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新" }
+            if case .teamDropped = op { return "这个账号已经处理过了（Team 重新分配了它，或者已在电脑上选择过），列表已刷新" }
             return "电脑上已没有这个账号，列表已刷新"
         case "changed":
             if case .teamAliasAll = op { return "电脑上的账号有变化，列表已刷新，请重新选择" }
@@ -642,12 +653,20 @@ enum Texts {
         }
     }
 
-    /// 账号页「Team 不再给」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题和说明
+    /// 账号页「Team 不再分配」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题和说明
     static func droppedTitle(_ d: AccountDropped) -> String {
-        (d.name.map { "「\($0)」" } ?? "Team ") + "不再提供这个账号"
+        (d.name.map { "「\($0)」" } ?? "Team ") + "不再分配这个账号"
     }
 
-    static let droppedNote = "它原本就在这台电脑上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；留着就算这台电脑自己的账号，以后不再问。"
+    /// 说明：删除和电脑上的 cca rm 一样（Mac App 提示条的那句）；电脑上的 cca 还不能删除（canDelete 是 false）时说移出账号列表
+    static func droppedNote(_ d: AccountDropped) -> String {
+        let keep = "保留则作为这台电脑自己的账号继续使用，以后不再询问。"
+        guard d.canDelete else {
+            return "它原本就在这台电脑上，所以还留在账号列表中。移出账号列表后登录信息仍保留，Team 重新分配时无需再次登录；" + keep
+                + "电脑上的 cca 更新后可以直接删除。"
+        }
+        return "它原本就在这台电脑上，所以还留在账号列表中。删除会退出登录，删掉它的登录凭证和浏览器资料（共享的会话和记忆不受影响）；" + keep
+    }
 
     /// 「恢复默认别名」：只有一个 Team 给了别名时那一项下面的一行（改回谁给的什么）
     static func teamAliasOne(_ t: AccountTeamAlias) -> String {
@@ -737,5 +756,5 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、收起或留下 Team 不再给的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

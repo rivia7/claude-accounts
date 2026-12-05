@@ -1410,8 +1410,9 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     );
     assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
     gap();
-    // Team 不再给、那台机器本来就有、还没定收起来还是留着的账号（快照里账号的 team_dropped；这里直接写进 Codex 的 bob 的状态，哪个 Team 都没给它）：
-    // 账号的状态里带着 dropped（能远程管理的手机才有：Team 是按配对算的编号、名字），手机说收起来 / 留着，那台机器运行 cca team dropped park|keep 工具:邮箱
+    // Team 不再给、那台机器本来就有、还没定删除还是保留的账号（快照里账号的 team_dropped；这里直接写进 Codex 的 bob 的状态，哪个 Team 都没给它）：
+    // 账号的状态里带着 dropped（能远程管理的手机才有：Team 是按配对算的编号、名字，del 说这台机器能删除），手机说删除 / 保留 / 移出账号列表（3.9.17 以前
+    // 的电脑只能这样），那台机器运行 cca team dropped delete|keep|park 工具:邮箱
     let bob_dir = kit::sandbox::ident("bob@example.com");
     a.config_edit(|c| {
         let rec = obj! { &bob_dir => obj! { "team" => fx.team.id.as_str(), "name" => "测试组" } };
@@ -1436,7 +1437,11 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let dropped: Vec<&Value> = st["accounts"].list().iter().filter(|x| x["dropped"].as_obj().is_some()).collect();
     assert_eq!(dropped.len(), 1, "只有 bob：{st}");
     assert_eq!(dropped[0]["id"].str(), bob, "{st}");
-    assert_eq!((dropped[0]["dropped"]["name"].str(), dropped[0]["dropped"]["id"].str().len()), ("测试组", 16), "{st}");
+    assert_eq!(
+        (dropped[0]["dropped"]["name"].str(), dropped[0]["dropped"]["id"].str().len(), dropped[0]["dropped"]["del"].as_bool()),
+        ("测试组", 16, Some(true)),
+        "{st}"
+    );
     assert!(!st.compact().contains(&fx.team.id), "不给 Team 的编号：{st}");
     let r = g.run(&["manage", &pid, "team_park", &bob]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
@@ -1445,6 +1450,20 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let r = g.run(&["manage", &pid, "team_keep", &bob]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("team dropped keep codex:bob@example.com |grant= |"), "{}", said());
+    gap();
+    // 删除：和重置额度一样先问（那台机器上的 cca 问的几句，邮箱去掉；默认不删），手机上同意了再来：启动器自己带上这个账号的同意，做完说删了哪个
+    let r = g.run(&["manage", &pid, "team_rm", &bob]);
+    assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+    assert_eq!(
+        r.out.trim(),
+        "consent dropped_delete\t删除账号\t删除 ChatGPT 账号 bob？\t会退出登录，删除它的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录。"
+    );
+    assert!(!said().contains("|grant=dropped_delete"), "没同意不带同意：{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "team_rm", &bob, "--granted"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已删除 ChatGPT 账号 bob"), "{}", r.err);
+    let grant = format!("team dropped delete codex:bob@example.com |grant=dropped_delete:{bob_dir} |");
+    assert!(said().contains(&grant), "{}", said());
     gap();
     // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
     a.ok(&["remote-allow", &pid, "manage", "off"]);
