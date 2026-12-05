@@ -372,6 +372,8 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     public let fingerprint: AccountFingerprint?
     /// 能请那台电脑检测模型（ManageOp.fingerprint）：那台电脑让这台手机远程管理、这个账号能检测（装了工具）时才给；旧版的宿主不给
     public let fingerprintCan: Bool
+    /// 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）：没在检测、旧版的宿主是 nil
+    public let fingerprintBusy: AccountFingerprintBusy?
 
     /// 最多认几个会话的金额（status.rs 的 SS_MAX）
     static let sessionsMax = 20
@@ -419,6 +421,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         dropped = AccountDropped(json: j["dropped"])
         fingerprint = AccountFingerprint(json: j["fp"])
         fingerprintCan = jsonBool(j["fp_can"]) ?? false
+        fingerprintBusy = AccountFingerprintBusy(json: j["fpb"])
     }
 
     /// 第三方 API 账号（没有订阅的用量）
@@ -588,11 +591,20 @@ public struct AccountFingerprint: Sendable, Equatable {
     public let checkedEpoch: Double?
     /// 用的参考数据是哪天的（2026-11-20：lm-detector 发布的那一份）
     public let dataDate: String?
+    /// 在哪台设备上检测的（登录了这个账号的设备经 Team 共用一份结论；旧的结论、旧版的宿主是 nil）
+    public let by: String?
+    /// 是自动检测的（每天 6 点、18 点以后各一次）
+    public let auto: Bool
+    /// 主动检测要等到这个时候（电脑上的 cca 给的：上次检测以后 2 小时；能检测了、旧版的宿主是 nil。手机不自己算间隔）
+    public let nextEpoch: Double?
 
-    public init(models: [Model], checkedEpoch: Double? = nil, dataDate: String? = nil) {
+    public init(models: [Model], checkedEpoch: Double? = nil, dataDate: String? = nil, by: String? = nil, auto: Bool = false, nextEpoch: Double? = nil) {
         self.models = models
         self.checkedEpoch = checkedEpoch
         self.dataDate = dataDate
+        self.by = by
+        self.auto = auto
+        self.nextEpoch = nextEpoch
     }
 
     /// 一个系列都认不出时是 nil（同没检测过）
@@ -605,11 +617,32 @@ public struct AccountFingerprint: Sendable, Equatable {
         let digits = { (s: Substring) in !s.isEmpty && s.unicodeScalars.allSatisfy { ("0"..."9").contains($0) } }
         let parts = day.split(separator: "-", omittingEmptySubsequences: false)
         let dateOK = day.count == 10 && parts.count == 3 && parts.map(\.count) == [4, 2, 2] && parts.allSatisfy(digits)
-        self.init(models: models, checkedEpoch: finiteNumber(j["at"]), dataDate: dateOK ? day : nil)
+        self.init(models: models, checkedEpoch: finiteNumber(j["at"]), dataDate: dateOK ? day : nil, by: Texts0.nonEmpty(clean(j["by"], 48)),
+                  auto: jsonBool(j["auto"]) ?? false, nextEpoch: finiteNumber(j["next"]))
     }
 
     /// 有要提醒的（疑似降智、像别家的模型）
     public var alarming: Bool { models.contains(where: \.alarming) }
+}
+
+/// 正在检测这个账号（宿主的 `fpb`，status.rs 取自 PROTOCOL 2.2 账号的 fingerprint_busy）：哪台设备在检测、什么时候开始的、是不是就是那台电脑
+public struct AccountFingerprintBusy: Sendable, Equatable {
+    /// 哪台设备（cca 给的名字；可能是空的）
+    public let by: String
+    public let since: Double?
+    /// 就是放上来这份状态的那台电脑
+    public let here: Bool
+
+    public init(by: String, since: Double? = nil, here: Bool = false) {
+        self.by = by
+        self.since = since
+        self.here = here
+    }
+
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any] else { return nil }
+        self.init(by: clean(j["by"], 48), since: finiteNumber(j["since"]), here: jsonBool(j["here"]) ?? false)
+    }
 }
 
 /// 一台电脑放上来的那一份

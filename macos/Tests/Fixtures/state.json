@@ -4438,9 +4438,13 @@
               "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a": 1.25
             }
           },
+          "fingerprint_busy": null,
           "fingerprint": {
             "checked_epoch": 1794038400.0,
             "data_built_at": "2026-11-20T00:00:00Z",
+            "by": "mini",
+            "auto": false,
+            "next_epoch": 1794045600.0,
             "models": [
               {
                 "series": "fable",
@@ -7261,9 +7265,17 @@
             "sessions": 0,
             "since_epoch": null
           },
+          "fingerprint_busy": {
+            "by": "mini",
+            "since": 1794041800.0,
+            "here": false
+          },
           "fingerprint": {
             "checked_epoch": 1793520000.0,
             "data_built_at": "2026-11-20T00:00:00Z",
+            "by": "air",
+            "auto": true,
+            "next_epoch": null,
             "models": [
               {
                 "series": "fable",
@@ -9652,6 +9664,9 @@
           "fingerprint": {
             "checked_epoch": 1794020000.0,
             "data_built_at": "2026-11-20T00:00:00Z",
+            "by": null,
+            "auto": false,
+            "next_epoch": null,
             "models": [
               {
                 "series": "astra",

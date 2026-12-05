@@ -47,7 +47,8 @@ struct AccountDetailView: View {
                             }
                             // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时
                             // （fp_can）还能请电脑检测
-                            if found.account.fingerprint != nil || (model.manageable(found.peer) && found.account.fingerprintCan) {
+                            if found.account.fingerprint != nil || found.account.fingerprintBusy != nil
+                                || (model.manageable(found.peer) && found.account.fingerprintCan) {
                                 FingerprintSection(peer: found.peer, account: found.account, now: now).id(Focus.fingerprint)
                             }
                             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
@@ -495,9 +496,10 @@ private struct ExitTzSection: View {
     }
 }
 
-/// 模型检测（Mac App 账号页的「模型检测」一节，查「降智」）：旗舰、次旗舰各一项（结论的小标签，下面是像什么、几道题有效），最下面是什么时候
-/// 检测的、用的参考数据。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）标题旁边是「检测模型」：请电脑做（ManageOp.fingerprint，
-/// 几分钟；电脑先回「开始做了」，这一节说「电脑正在检测」，结论在之后的账号状态里）。结论是 cca 判断的，这里只照着说、上色
+/// 模型检测（Mac App 账号页的「模型检测」一节，查「降智」）：旗舰、次旗舰各一项（结论的小标签，下面是像什么），最下面是什么时候在哪台设备上
+/// 检测的、几点以后可以再检测。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）标题旁边是「检测模型」：请电脑做（ManageOp.fingerprint，
+/// 几分钟；电脑先回「开始做了」，这一节说「正在检测」，结论在之后的账号状态里）；正在检测（fpb）、2 小时内检测过（fp 的 next）时灰着。
+/// 结论、间隔都是电脑上的 cca 定的，这里只照着说、上色
 private struct FingerprintSection: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -512,21 +514,24 @@ private struct FingerprintSection: View {
             return false
         }()
         let asked = model.fingerprintAsked(peer, a, now: now)
+        let busy = a.fingerprintBusy
+        let wait = asked != nil ? "这个账号正在检测" : Texts.fingerprintWait(a.fingerprint, busy: busy, now: now)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("模型检测").font(.headline)
                 Spacer(minLength: 8)
                 if canRun {
-                    ManageAction(title: asked == nil ? "检测模型" : "检测中…", busyTitle: "请求中…", systemImage: "brain.head.profile", busy: sending,
-                                 blocked: asked != nil ? "电脑正在检测这个账号" : model.manageBlocked(peer),
-                                 hint: "请电脑检测这个账号的旗舰、次旗舰模型，要几分钟") {
+                    ManageAction(title: asked != nil || busy != nil ? "检测中…" : "检测模型", busyTitle: "请求中…", systemImage: "brain.head.profile",
+                                 busy: sending, blocked: wait ?? model.manageBlocked(peer), hint: "请电脑检测这个账号的模型，要几分钟") {
                         model.manage(.fingerprint(account: a.id), on: peer)
                     }
                 }
             }
             VStack(alignment: .leading, spacing: 12) {
-                if let asked {
-                    Label(Texts.fingerprintAsked(since: asked, now: now), systemImage: "hourglass").foregroundStyle(.secondary)
+                if let busy {
+                    Label(Texts.fingerprintBusy(busy, now: now), systemImage: "hourglass").foregroundStyle(.secondary)
+                } else if let asked {
+                    Label(Texts.fingerprintRunning(since: asked, now: now), systemImage: "hourglass").foregroundStyle(.secondary)
                 }
                 if let f = a.fingerprint {
                     ForEach(f.models) { m in
@@ -543,8 +548,9 @@ private struct FingerprintSection: View {
                         .accessibilityElement(children: .combine)
                     }
                     Text(Texts.fingerprintFooter(f, now: now)).font(.caption).foregroundStyle(.secondary)
-                } else if asked == nil {
-                    Text("尚未检测。" + (canRun ? "" : "在电脑上点「检测模型」（或运行 \(Texts.fingerprintCommand(a))）。") + Texts.fingerprintAbout(a.tool))
+                } else if asked == nil && busy == nil {
+                    Text("还没检测过。" + Texts.fingerprintAbout(a.tool, auto: !a.isAPI)
+                         + (canRun ? "" : "要马上检测，在电脑上点「检测模型」或运行 \(Texts.fingerprintCommand(a))。"))
                         .foregroundStyle(.secondary)
                 }
             }

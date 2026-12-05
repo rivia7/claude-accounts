@@ -829,6 +829,7 @@ fn agent_loop(lock: std::fs::File, agent: &mut Agent) -> R<()> {
                 Ok(_) => {}
             }
             cost_kick(); // 折合金额：在后台统计、和别的设备同步（最多 COST_EVERY 一次）
+            crate::cmd::fingerprint::limit::auto_kick(); // 模型检测：每天 6 点、18 点以后各查一次（这台设备有空就查）
             key_due = monotonic() + KEYSHARE_EVERY;
         }
         let mut pids: Vec<i64> = Vec::new();

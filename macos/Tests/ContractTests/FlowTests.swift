@@ -74,7 +74,7 @@ func flowProtocolTests() async {
           fp.arguments == ["agy", "fingerprint", "工作(bob@example.com)", "--json"]
           && CcaCommand.fingerprint(.claude, key: "k").arguments == ["fingerprint", "k", "--json"]
           && fp.gate == nil && !fp.runsToCompletion && !fp.isBackground && fp.timeout >= 1800 && fp.key == "工作(bob@example.com)" && fp.tool == .agy)
-    check("fp_data 是认得的失败原因", FailCode.allKnown.contains(.fpData))
+    check("fp_data、fp_recent、fp_busy 是认得的失败原因", FailCode.allKnown.contains(.fpData) && FailCode.allKnown.contains(.fpRecent) && FailCode.allKnown.contains(.fpBusy))
     let oldFp = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
     check("旧版 cca 没有 can.fingerprint、fingerprint：当作不能、没检测过", !oldFp.can.fingerprint && oldFp.fingerprint == nil)
     if let s = loadFixture(StateDoc.self, "state.json") {
@@ -82,20 +82,43 @@ func flowProtocolTests() async {
         let bob = all.first { $0.key == "工作(bob@example.com)" }?.fingerprint
         check("state 里账号的 fingerprint：两个系列，旗舰在前；疑似降智的要提醒",
               bob?.models.map(\.series) == ["fable", "opus"] && bob?.alarming == true && bob?.models.first?.shownVerdict == .ok)
-        check("说法：正常的写像什么、最像哪个、几道题有效；额度用完的写 cca 的说明",
-              bob.map { Texts.fingerprintDetail($0.models[0]) } == "像 Fable（98%） · 最像 Claude Fable 5.2 · 有效 3/3"
+        let erin = all.first { $0.key == "erin@example.com" }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        check("说法：比出来的写最像参考库里的哪个模型（只供参考的注明）；额度用完的写 cca 的说明（同终端里的表格）",
+              bob.map { Texts.fingerprintDetail($0.models[0]) } == "像 Claude Fable 5.2"
+              && erin?.fingerprint.map { Texts.fingerprintDetail($0.models[0]) } == "像 Claude Fable 5.1，仅供参考，3 道题里 1 道没答出来"
               && bob.map { Texts.fingerprintToast($0) } == "模型检测：Fable 正常 · Opus 疑似降智"
-              && all.first { $0.key == "erin@example.com" }?.fingerprint.map { Texts.fingerprintDetail($0.models[1]) } == "API Error: Rate limit reached for requests")
+              && erin?.fingerprint.map { Texts.fingerprintDetail($0.models[1]) } == "API Error: Rate limit reached for requests")
+        check("最下面那一行：多久以前在哪台设备上（自动）检测的，2 小时内检测过的说几点以后可以再检测（cca 给的 next_epoch，App 不自己算）",
+              bob.map { Texts.fingerprintFooter($0, now: 1794038400 + 180, calendar: utc) } == "3 分钟前在 mini 上检测，10:00 以后可以再检测"
+              && erin?.fingerprint.map { Texts.fingerprintFooter($0, now: 1794042100, calendar: utc) } == "6 天前在 air 上自动检测"
+              && bob.map { Texts.fingerprintWait($0, busy: nil, now: 1794038400 + 180, calendar: utc) } == "10:00 以后可以再检测"
+              && bob.map { Texts.fingerprintWait($0, busy: nil, now: 1794045600, calendar: utc) } == .some(nil))
+        check("正在别的设备上检测（fingerprint_busy）：按钮灰掉，说哪台设备在检测、检测了多久",
+              erin?.fingerprintBusy == FingerprintBusy.sample(by: "mini", since: 1794041800, here: false)
+              && erin?.fingerprintBusy.map { Texts.fingerprintWait(nil, busy: $0, now: 1794042100) } == "mini 正在检测这个账号"
+              && erin?.fingerprintBusy.map { Texts.fingerprintBusy($0, now: Date(timeIntervalSince1970: 1794041800 + 300)) } == "mini 正在检测（已 5 分钟）…"
+              && all.first { $0.key == "工作(bob@example.com)" }?.fingerprintBusy == nil)
         check("能检测模型的账号都有 can.fingerprint", all.allSatisfy(\.can.fingerprint))
     }
     if let d = loadFixture(FingerprintDoc.self, "fingerprint.json") {
         check("fingerprint --json：检测了的有结论，没检测的说为什么、带着上次的",
-              d.accounts.count == 3 && d.accounts[0].result != nil && d.accounts[1].skipped?.text == "没登录"
-              && d.accounts[2].skipped?.why == "port" && d.accounts[2].last?.models.count == 2)
+              d.accounts.count == 4 && d.accounts[0].result != nil && d.accounts[1].skipped?.text == "没登录"
+              && d.accounts[2].skipped?.why == "port" && d.accounts[2].last?.models.count == 2
+              && d.accounts[3].skipped?.why == "recent" && d.accounts[3].last?.models.count == 1)
     }
     let unknown = FingerprintModel.sampleVerdict("zz_future")
     check("不认识的结论当没检测成（failed）", unknown.shownVerdict == .failed && Texts.fingerprintVerdict(unknown.shownVerdict) == "没检测成"
           && !unknown.shownVerdict.alarming && !unknown.verdict.isKnown)
+}
+
+extension FingerprintBusy {
+    /// 测试用：照 cca 的格式解码
+    static func sample(by: String, since: Double, here: Bool) -> FingerprintBusy {
+        let d = Data(#"{"by":"\#(by)","since":\#(since),"here":\#(here)}"#.utf8)
+        return try! JSONDecoder().decode(FingerprintBusy.self, from: d)
+    }
 }
 
 extension FingerprintModel {

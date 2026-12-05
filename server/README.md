@@ -50,6 +50,14 @@ API key 的密文：密钥由 Team 的盐、邮箱和账号的登录身份（Cla
 传的是 `{"n": nonce, "c": 密文, "t": 认证}`（base64）。谁新谁旧、真的假的由设备按认证过的时间自己判断：别的设备传上来旧的、伪造的，
 登录了这个账号的设备不认，还会把自己的传回去。
 
+模型检测的记录（新加的，也经 op `keys`、和 API key 的存在一起，互不相通；docs/dev/fingerprint.md「频率」）：一个账号一份，账号摘要是
+`HMAC(盐, "cca-fp-v1:" 工具 "\0" 邮箱小写)` 的前 32 个十六进制字符（工具是 `claude`、`codex`、`agy`），密钥整个 Team 共用、只由盐派生
+（`root = HMAC(盐, "cca-fp-v1")`，加密用 `HMAC(root, "enc")`、认证用 `HMAC(root, "mac")`）：Team 给了这个账号的设备都解得开。内容是
+`{"v":1,"at":上次算数的检测的时间（没有是 0）,"by":在哪台设备上检测的,"kind":"manual" 或 "auto","result":那次的结论（PROTOCOL 3.6 的 result）或 null,
+"claim":正在检测的设备 {"by","at","until","kind"} 或 null}`，用空格补齐到 256 字节的整数倍，加密同 API key，认证是
+`HMAC(mac, "cca-fp-v1\0" 账号摘要 "\0" nonce 密文)`。设备开始检测前先写上自己占着（`claim`，`until` 是 30 分钟以后），等几秒再取一次：
+回的 `me` 不是 true（最后写的是别的设备）就让给它；检测完写上结论、去掉占着（这次不算数的只去掉自己占着的）。谁新谁旧由设备按 `at` 判断，解不开的不认。
+
 折合金额的密文（op `ledger`，`/v1/ledger`）：密钥整个 Team 共用、只由盐派生（`root = HMAC(盐, "cca-cost-v2")`，加密用 `HMAC(root, "enc")`、
 认证用 `HMAC(root, "mac")`）：Team 给了这个账号的设备不用登录也解得开，服务器没有盐、解不开；和 API key 的互不相通。3.6.5 及以前的 cca
 用的是标签 `cca-cost-v1`，密钥照上面 API key 的算（`root = HMAC(盐, "cca-cost-v1\0" 工具 "\0" 邮箱小写 "\0" 身份)`），只有登录过这个账号的
@@ -353,7 +361,7 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `cca team dropped delete|keep|park 工具:邮箱`；删除和 `cca rm` 一样，要同意：`g`：`"dropped_delete"`，手机上同意了；「账号的状态」里这个账号有 `dropped` 的才有意义
     （删除要 `dropped.del` 是 true：那台机器上的 cca 能删除），不是还没定的那几个回 `no_account`：cca 说的 `team_no_account` 照它转）、`reorder`（`k`、`o`：这台手机看得到的这个工具的账号，排好的先后，1～64 个；看不到的在原来的位置上不动）、`reset`（`a`：ChatGPT 账号重置额度；
     `g`：`"reset_credit"`，手机上同意了）、`fingerprint`（新加的，`a`：模型检测，`cca [codex|agy] fingerprint 账号 --json`，docs/dev/fingerprint.md；一个账号要几分钟，
-    一般先回 `pending`，这期间别的管理回 `running`；结论在「账号的状态」里这个账号的 `fp`，一个都没检测成时回 cca 说的原因码和那句话；「账号的状态」里这个账号有 `fp_can` 的才认）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
+    一般先回 `pending`，这期间别的管理回 `running`；结论在「账号的状态」里这个账号的 `fp`，一个都没检测成时回 cca 说的原因码和那句话（2 小时内检测过的 `fp_recent`、正在检测的 `fp_busy`）；「账号的状态」里这个账号有 `fp_can` 的才认）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
   - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、

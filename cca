@@ -6307,7 +6307,7 @@ fp_data() {   # fp_data [json]：参考数据（lm-detector 的参考库和检�
 	[ -f "$f" ]
 }
 
-fp_one() {   # 后台：检测一个账号，结果写到 $1.json，跳过的原因写到 $1.skip（原因<TAB>细节）；需要先 eval "$(py env 名称)" 并设好 ACC_PROXY
+fp_one() {   # 后台：检测一个账号，结果写到 $1.json，跳过的原因写到 $1.skip（原因<TAB>细节）；需要先 eval "$(py env 名称)" 并设好 ACC_PROXY、FP_KIND
 	local o="$1" e
 	if [ "$ACC_KIND" = api ]; then
 		if [ -z "$(py secret-status "$ACC_KEY")" ]; then printf 'apikey\t\n' > "$o.skip"; return 0; fi
@@ -6337,19 +6337,21 @@ fp_one() {   # 后台：检测一个账号，结果写到 $1.json，跳过的原
 	if ! { py link "$ACC_KEY" && py device "$ACC_KEY"; } >/dev/null 2>&1; then printf 'prepare\t\n' > "$o.skip"; return 0; fi
 	child_env
 	env "${UNSETS[@]}" -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" \
-		CCA_BIN="$TOOL_BIN" "$HELPER" fp-sample "$TOOL_BIN" "$ACC_KEY" "$o.json" >/dev/null 2>&1
-	# 和会话结束后一样：链接共享目录、在后台统计折合金额（检测的会话也用了额度）、同步 .claude.json
-	py link "$ACC_KEY" cost >/dev/null 2>&1
+		CCA_BIN="$TOOL_BIN" "$HELPER" fp-sample "$TOOL_BIN" "$ACC_KEY" "$o.json" "$FP_KIND" >/dev/null 2>&1
+	# 和会话结束后一样：链接共享目录、同步 .claude.json（检测的会话问完就删了，不统计折合金额）
+	py link "$ACC_KEY" >/dev/null 2>&1
 	py sync "$ACC_KEY" >/dev/null 2>&1
 	return 0
 }
 
 cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]（CCA_FP_JOBS：最多同时检测几个账号，默认 2）
-	local json="" q key i tmp rc bad color="" use="用法: ${CMD} fingerprint [账号…] [--json]"
-	local -a keys=() pids=() wanted=()
+	local json="" q key i tmp rc bad gate go=0 color="" use="用法: ${CMD} fingerprint [账号…] [--json]"
+	local -a keys=() pids=() wanted=() gates=()
+	FP_KIND=manual
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--json) json=json ;;
+			--auto) FP_KIND=auto ;;   # 自动检测（辅助程序的 fp-auto 在后台起的）：这半天查过的不查
 			-h|--help) say "$use"; return 0 ;;
 			-*) die "$use" ;;
 			*) wanted+=("$1") ;;
@@ -6369,13 +6371,20 @@ cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]（CCA_F
 	fi
 	sync_if_changed
 	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
-	fp_data "$json" || FAIL_CODE=fp_data die "下载不了模型检测的参考数据（lm-detector 的参考库）：检查网络后再试"
-	usage_route || warn "账号出口未能核实：经节点的账号这次不检测（检查路由器或本机 Clash 的账号端口池）"
+	# 多久检测一次（登录了这个账号的设备共用，辅助程序的 fingerprint/limit.rs）：先问一遍，不该查的（2 小时内查过、这半天自动查过、
+	# 正在别处查）不准备出口、不起会话；一个账号一行：go，或者 原因<TAB>说法（问不出来的照常查，fp-sample 开始时还会再看）
+	while IFS= read -r gate; do gates+=("$gate"); done < <(py fp-gate "$FP_KIND" "${keys[@]}" 2>/dev/null)
+	for ((i = 0; i < ${#keys[@]}; i++)); do [ "${gates[i]:-go}" != go ] || go=$((go + 1)); done
+	if [ "$go" -gt 0 ] || [ ! -f "$CCA_HOME/fingerprint/data.bin" ]; then
+		fp_data "$json" || FAIL_CODE=fp_data die "下载不了模型检测的参考数据（lm-detector 的参考库）：检查网络后再试"
+	fi
+	[ "$go" -eq 0 ] || usage_route || warn "账号出口未能核实：经节点的账号这次不检测（检查路由器或本机 Clash 的账号端口池）"
 	tmp=$(mktemp -d "$CCA_HOME/fingerprint/run.XXXXXX") || die "建临时目录失败"
 	# Ctrl-C、关掉终端：后台的检测忽略 SIGINT，要自己停掉它们（fp-sample 收到 SIGTERM 会结束它起的会话）。先停子进程，同 cmd_usage
 	trap 'kill_kids "${pids[@]}" 2>/dev/null; kill "${pids[@]}" 2>/dev/null; rm -rf "$tmp"; exit 130' INT TERM HUP
-	[ -n "$json" ] || info "正在经各账号自己的出口检测模型（${#keys[@]} 个账号；旗舰、次旗舰各出 3 道题，一个账号要几分钟）…"
+	[ -n "$json" ] || [ "$go" -eq 0 ] || info "正在检测模型（${go} 个账号，一个要几分钟）…"
 	for ((i = 0; i < ${#keys[@]}; i++)); do   # 同时检测的不超过 CCA_FP_JOBS 个
+		if [ "${gates[i]:-go}" != go ]; then printf '%s\n' "${gates[i]}" > "$tmp/$i.skip"; continue; fi
 		eval "$(py env "${keys[i]}")"
 		ACC_PROXY=""   # 直连的第三方 API 账号没有端口：不走代理（child_env 连继承来的也去掉）
 		[ -z "$ACC_PORT" ] || ACC_PROXY="${USAGE_HOST:+http://${USAGE_HOST}:${ACC_PORT}}"
@@ -9912,7 +9921,7 @@ main() {
 	# 用 cxa、aga 调用：换成 cca codex …、cca agy …。参数里带着工具，自动更新后用新版本重新执行（exec "$SELF" "$@"）才不会变成 cca …
 	case "${0##*/}" in "$CODEX_ALIAS") set -- codex "$@" ;; "$AGY_ALIAS") set -- agy "$@" ;; esac
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
-	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
+	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
 	case "${1:-}" in
 		install) shift; cmd_install "$@" ;;
@@ -9949,6 +9958,7 @@ main() {
 		_presence-agent) CCA_SELF="$SELF" exec "$HELPER" presence-agent ;;   # 后台：这台 Mac 的设备统计上报进程（见 py 的 presence 一节）
 		_key-sync) shift; CCA_SELF="$SELF" exec "$HELPER" key-sync "$@" ;;   # 后台：记下备查的 API key 经设备统计的服务器加密同步（见 py 的 keyshare 一节）
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
+		_fp-auto) CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-auto ;;   # 后台：自动检测模型（每天 6 点、18 点以后各一次，登录了同一个账号的设备共用；辅助程序的 fingerprint/limit.rs）
 		_remote-status) shift; gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" remote-status "$@" ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
 		_dock-tidy) shift; cmd_dock_tidy "$@" ;;   # 后台：cca 打开的 App 实例退出后整理程序坞（见 py 的程序坞一节；终端交接的脚本也调，PROTOCOL 6）
 		_dock-wait) shift; cmd_dock_wait "$@" ;;   # 后台小 App 里：等 cca 打开的实例退出，再整理程序坞

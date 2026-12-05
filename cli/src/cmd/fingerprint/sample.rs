@@ -444,6 +444,7 @@ enum Finder {
     },
     /// 起会话以前就有的不看；工作目录不是这里的不看；带着题目的那一份
     Codex {
+        home: String,
         dirs: Vec<String>,
         skip: HashSet<String>,
         file: Option<String>,
@@ -451,6 +452,7 @@ enum Finder {
         prompt: String,
     },
     Agy {
+        dir: String,
         brain: String,
         skip: HashSet<String>,
         conv: Option<String>,
@@ -459,7 +461,7 @@ enum Finder {
 }
 
 /// Claude Code 存会话记录的目录名：路径里不是字母数字的都换成 -
-fn claude_slug(dir: &str) -> String {
+pub(crate) fn claude_slug(dir: &str) -> String {
     dir.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
@@ -496,7 +498,7 @@ impl Finder {
                 }
                 file.as_deref().map_or(Look::Nothing, |f| claude_look(&lines_of(f)))
             }
-            Finder::Codex { dirs, skip, file, cwd, prompt } => {
+            Finder::Codex { dirs, skip, file, cwd, prompt, .. } => {
                 if file.is_none() {
                     'find: for d in dirs.iter() {
                         for n in listdir(d) {
@@ -520,7 +522,7 @@ impl Finder {
                 }
                 file.as_deref().map_or(Look::Nothing, |f| codex_look(&lines_of(f), prompt))
             }
-            Finder::Agy { brain, skip, conv, prompt } => {
+            Finder::Agy { brain, skip, conv, prompt, .. } => {
                 let log = |c: &str| path::join_all(&[brain, c, ".system_generated", "logs", "transcript_full.jsonl"]);
                 if conv.is_none() {
                     for c in listdir(brain) {
@@ -532,6 +534,8 @@ impl Finder {
                             continue; // 还没写：下次再看
                         }
                         if agy_look(&entries, prompt) != Look::Nothing {
+                            // 马上记下：统计折合金额时不读它（cost/agy.rs；问完才删，这期间统计到了也不算）
+                            super::clean::note(&[format!("agy:{c}")]);
                             *conv = Some(c);
                             break;
                         }
@@ -540,6 +544,22 @@ impl Finder {
                 }
                 conv.as_deref().map_or(Look::Nothing, |c| agy_look(&lines_of(&log(c)), prompt))
             }
+        }
+    }
+}
+
+impl Finder {
+    /// 问完一道题：删掉工具为这个会话记下的（clean.rs）。没找到会话记录的照能确定的删（Claude Code 的会话 id 是 cca 定的），
+    /// 剩下的由 fp-sample 最后的 sweep 照工作目录补删
+    fn forget(&self) {
+        match self {
+            Finder::Claude { projects, name, file, .. } => {
+                let sid = name.strip_suffix(".jsonl").unwrap_or(name);
+                super::clean::claude_session(&path::dirname(projects), sid, file.as_deref());
+            }
+            Finder::Codex { home, file: Some(f), .. } => super::clean::codex_session(home, f),
+            Finder::Agy { dir, conv: Some(c), .. } => super::clean::agy_session(dir, c),
+            _ => {}
         }
     }
 }
@@ -910,7 +930,7 @@ impl Plan {
                 let home = std::env::var("CODEX_HOME").unwrap_or_else(|_| cdir(&self.key));
                 let dirs = codex_dirs(&path::join(&home, "sessions"), time());
                 let skip = dirs.iter().flat_map(|d| listdir(d).into_iter().map(move |n| path::join(d, &n))).collect();
-                Finder::Codex { dirs, skip, file: None, cwd: self.work.clone(), prompt: c.prompt.clone() }
+                Finder::Codex { home, dirs, skip, file: None, cwd: self.work.clone(), prompt: c.prompt.clone() }
             }
             Kind::Agy => {
                 let dir = cdir(&self.key);
@@ -919,10 +939,11 @@ impl Plan {
                 argv.extend(["--model", model, "--effort", "low"].map(String::from));
                 argv.push(format!("--prompt-interactive={}", c.prompt));
                 let brain = path::join_all(&[&dir, "antigravity-cli", "brain"]);
-                Finder::Agy { skip: listdir(&brain).into_iter().collect(), brain, conv: None, prompt: c.prompt.clone() }
+                Finder::Agy { skip: listdir(&brain).into_iter().collect(), dir, brain, conv: None, prompt: c.prompt.clone() }
             }
         };
         let got = session(&argv, &self.env, &self.work, &mut finder, tool.product);
+        finder.forget(); // 回复已经读到了：会话不留在本地（工具的续接列表、cca 的「会话用量」里都不出现）
         let mut s = Sample {
             expected: c.expected_count,
             prompt: c.prompt.clone(),
@@ -950,11 +971,13 @@ fn stops(fail: Option<&str>) -> bool {
     matches!(fail, Some("login" | "unavailable" | "limit" | "switched" | "timeout" | "start" | "interrupted"))
 }
 
-/// `py fp-sample 工具的命令 账号 输出文件`：在账号的环境里（bash 的 fp_one 设好的出口和环境）给旗舰、次旗舰各出三道题，
-/// 每道题一个交互会话；每答完一道就把到这里为止的写进输出文件（JSON，fp-render 读）。登录失效的不再问下一个模型
+/// `py fp-sample 工具的命令 账号 输出文件 [auto|manual]`：在账号的环境里（bash 的 fp_one 设好的出口和环境）给旗舰、次旗舰各出
+/// 三道题，每道题一个交互会话，问完就删掉（clean.rs）；每答完一道就把到这里为止的写进输出文件（JSON，fp-render 读）。登录失效的
+/// 不再问下一个模型。开始前先占住这个账号（limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查）时输出文件里只有 skipped
 pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
-    crate::cmd::arity("cmd_fp_sample", args, 3, 3)?;
+    crate::cmd::arity("cmd_fp_sample", args, 3, 4)?;
     let (bin, key, out) = (&args[0], &args[1], &args[2]);
+    let kind = if args.get(3).is_some_and(|k| k == "auto") { "auto" } else { "manual" };
     trap(libc::SIGTERM, false);
     trap(libc::SIGINT, true);
     trap(libc::SIGHUP, false);
@@ -975,6 +998,15 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
             Ok(())
         }
     };
+    let mut held = match super::limit::claim(tool, key, &value, kind) {
+        Ok(h) => h,
+        Err(g) => {
+            doc.set("skipped", dict! { "why" => g.why(), "text" => g.text(time()) });
+            return save(&doc);
+        }
+    };
+    doc.set("by", held.by.as_str());
+    doc.set("kind", kind);
     let plan = match Plan::new(bin, key, &value) {
         Ok(p) => p,
         Err(e) => {
@@ -1013,7 +1045,11 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
         }
     }
     doc.set("finished_epoch", time());
-    save(&doc)
+    save(&doc)?;
+    // 补删没找到会话记录的那几道题（照工作目录；这台设备上还有别的检测在跑时不扫，它们最后自己扫）
+    drop(held.run.take());
+    super::clean::sweep();
+    Ok(())
 }
 
 #[cfg(test)]

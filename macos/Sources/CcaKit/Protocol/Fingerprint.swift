@@ -105,11 +105,18 @@ struct FingerprintResult: Decodable, Sendable, Equatable {
     /// 参考库的日期（ISO 8601）
     var dataBuiltAt: String?
     var models: [FingerprintModel]
+    /// 在哪台设备上检测的（只在 2.2 里：登录了这个账号的设备经 Team 共用一份结论。旧的结论、旧版 cca 是 nil）
+    var by: String?
+    /// 是自动检测的（每天 6 点、18 点以后各一次）
+    var auto: Bool
+    /// 主动检测要等到这个时候（上次检测以后 2 小时；已经能检测了是 nil。App 不自己算间隔）
+    var nextEpoch: Double?
 
     enum CodingKeys: String, CodingKey {
         case checkedEpoch = "checked_epoch"
         case dataBuiltAt = "data_built_at"
-        case models
+        case models, by, auto
+        case nextEpoch = "next_epoch"
     }
 
     init(from decoder: Decoder) throws {
@@ -117,15 +124,38 @@ struct FingerprintResult: Decodable, Sendable, Equatable {
         checkedEpoch = c.double(.checkedEpoch)
         dataBuiltAt = c.string(.dataBuiltAt)
         models = c.lossyArray(FingerprintModel.self, .models) ?? []
+        by = nonEmpty(c.string(.by))
+        auto = c.bool(.auto) ?? false
+        nextEpoch = c.double(.nextEpoch)
     }
 
     /// 有没有要提醒的系列（疑似降智、疑似换了别家的模型）
     var alarming: Bool { models.contains { $0.shownVerdict.alarming } }
 }
 
+/// 正在检测这个账号（2.2 账号的 `fingerprint_busy`；旧版 cca 没有）：这台电脑上的（终端里、自动检测的）或者登录了这个账号的别的设备
+struct FingerprintBusy: Decodable, Sendable, Equatable {
+    /// 哪台设备在检测（cca 给的名字）
+    var by: String
+    /// 什么时候开始的
+    var since: Double?
+    /// 在这台电脑上
+    var here: Bool
+
+    enum CodingKeys: String, CodingKey { case by, since, here }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        by = c.string(.by) ?? ""
+        since = c.double(.since)
+        here = c.bool(.here) ?? false
+    }
+}
+
 /// 没检测的原因（3.6 的 `skipped`）
 struct FingerprintSkip: Decodable, Sendable, Equatable {
-    /// login | mismatch | route | port | region | trace | apikey | prepare | error（App 只照 `text` 说）
+    /// login | mismatch | route | port | region | trace | apikey | prepare | error | recent（2 小时内检测过）| done（这半天自动检测过）|
+    /// busy（正在别处检测）（App 只照 `text` 说）
     var why: String
     var msg: String?
     /// 给人看的那句话
@@ -165,7 +195,7 @@ struct FingerprintAccount: Decodable, Sendable, Equatable {
     }
 }
 
-/// 这次用的参考数据（3.6 的 `data`）
+/// 这次用的参考数据（3.6 的 `data`；都没检测、还没有参考数据时是 null）
 struct FingerprintData: Decodable, Sendable, Equatable {
     var builtAt: String?
     var sha256: String?

@@ -3,6 +3,7 @@
 
 use super::analysis::analyze_outputs;
 use super::data::{self, Data};
+use super::limit;
 use super::sample::Sample;
 use super::verdict::{judge, targets};
 use crate::cmd::arity;
@@ -45,7 +46,7 @@ fn failure_of(tool: &Tool, samples: &[Sample]) -> (&'static str, String) {
             ("unavailable", format!("{} 改用了 {s}", tool.product))
         }
         Some("limit") => ("limit", first("limit").map(|s| short(&s.detail)).unwrap_or_default()),
-        Some("tools") => ("unscorable", "回复前用了工具，不是模型直接写的".to_string()),
+        Some("tools") => ("unscorable", "回答前用了工具".to_string()),
         Some("timeout") => {
             ("failed", first("timeout").map_or_else(|| "没答完".to_string(), |s| format!("等了 {}没答完", span(s.secs))))
         }
@@ -108,9 +109,8 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data) -> (Dict, Dict) {
         );
     }
     match v.code {
-        "unscorable" => note("有效回复不够（每份至少要有一半多的数）"),
-        "not_model" => note("回复里的数不像模型直接写的（像程序生成、排过序的）"),
-        _ if usable.len() < samples.len() => note(&format!("{} 道题里 {} 道没答出来", samples.len(), samples.len() - usable.len())),
+        "unscorable" => note("有效的回答不够"),
+        "not_model" => note("回答不像模型直接写的"),
         _ => {}
     }
     (summary, detail)
@@ -163,7 +163,7 @@ fn account_result(tool: &Tool, sampled: &Dict, data: &Data, sha: &str, now: f64)
 }
 
 /// 存着的结果里给人看、给界面的那一份（不带打分细节和回复）
-fn summary_of(doc: &Dict) -> V {
+pub(super) fn summary_of(doc: &Dict) -> V {
     V::Dict(dict! {
         "checked_epoch" => doc.at("checked_epoch"),
         "data_built_at" => doc.dict("data").and_then(|d| d.get("built_at")).unwrap_or(V::None),
@@ -171,16 +171,31 @@ fn summary_of(doc: &Dict) -> V {
     })
 }
 
-fn result_file(tool: &Tool, key: &str) -> String {
+pub(super) fn result_file(tool: &Tool, key: &str) -> String {
     path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), FILE])
 }
 
-/// _gui state 里账号的 `fingerprint`（PROTOCOL 2.2）：上次检测的结果，没检测过是 null。只读文件
+/// _gui state 里账号的 `fingerprint`（PROTOCOL 2.2）：上次检测的结果（连着哪台设备查的、是不是自动查的、主动检测要等到什么时候），
+/// 没检测过是 null。只读文件
 pub fn state_view(tool: &Tool, key: &str) -> V {
     match load_quiet(&result_file(tool, key)) {
-        Some(V::Dict(doc)) if doc.get("models").is_some_and(|m| m.is_list()) => summary_of(&doc),
+        Some(V::Dict(doc)) if doc.get("models").is_some_and(|m| m.is_list()) => {
+            let v = summary_of(&doc);
+            let d = v.as_dict().expect("summary_of 给的是字典");
+            let by = doc.str("by").filter(|b| !b.is_empty());
+            d.set("by", by.map_or(V::None, |b| V::from(&*b)));
+            d.set("auto", doc.str("kind").as_deref() == Some("auto"));
+            let at = doc.get("checked_epoch").and_then(|x| x.as_num()).unwrap_or(0.0);
+            d.set("next_epoch", limit::next_manual(at, time()).map_or(V::None, V::Float));
+            v
+        }
         _ => V::None,
     }
+}
+
+/// _gui state 里账号的 `fingerprint_busy`（PROTOCOL 2.2）：正在检测这个账号（这台设备上、别的设备上），没有是 null。只读
+pub fn busy_state(tool: &Tool, key: &str) -> V {
+    limit::busy_view(tool, key, time()).map_or(V::None, V::Dict)
 }
 
 /// 跳过的原因记进 fail 事件时用哪个原因码（PROTOCOL 4.1 已有的那几个：App 照它给补救的按钮，像没登录给「登录」）
@@ -192,6 +207,9 @@ fn skip_code(why: &str) -> &'static str {
         "region" => "region_restricted",
         "trace" => "no_exit_ip",
         "apikey" => "key_missing",
+        // 多久检测一次（limit.rs）：2 小时内查过、这半天自动查过；正在别处查
+        "recent" | "done" => "fp_recent",
+        "busy" => "fp_busy",
         _ => "error",
     }
 }
@@ -217,6 +235,9 @@ fn skip_text(why: &str, msg: &str) -> String {
         "trace" => "出口检测没成：不检测".into(),
         "apikey" => "还没有存 API key".into(),
         "prepare" => "准备账号目录没成".into(),
+        "recent" | "done" | "busy" if !msg.is_empty() => msg.to_string(),
+        "recent" | "done" => "刚检测过".into(),
+        "busy" => "这个账号正在检测".into(),
         _ => {
             if msg.is_empty() {
                 "没检测成".into()
@@ -250,29 +271,23 @@ fn verdict_color(code: &str) -> &'static str {
     }
 }
 
-/// 一个模型那一行最后的说明：像什么（多大把握）、几份有效，或者没检测成的原因
+/// 一个模型那一行最后的说明：回答像哪个模型（只供参考的注明），或者没检测成的原因。Mac、手机的 fingerprintDetail 一个说法
 fn model_line(m: &Dict) -> String {
     let code = m.str("verdict").map(|s| s.to_string()).unwrap_or_default();
     let mut parts: Vec<String> = Vec::new();
-    if let Some(like) = m.str("like").filter(|_| matches!(code.as_str(), "ok" | "downgraded" | "mismatch" | "other_vendor")) {
-        let pct = m.get("confidence").and_then(|c| c.as_num()).map(|p| format!("（{:.0}%）", p * 100.0)).unwrap_or_default();
-        parts.push(format!("像 {like}{pct}"));
-        if let Some(top) = m.dict("top").and_then(|t| t.str("name")) {
-            parts.push(format!("最像 {top}"));
+    if matches!(code.as_str(), "ok" | "downgraded" | "mismatch" | "other_vendor") {
+        let top = m.dict("top").and_then(|t| t.str("name")).filter(|n| !n.is_empty());
+        if let Some(like) = top.or_else(|| m.str("like").filter(|l| !l.is_empty())) {
+            parts.push(format!("像 {like}"));
         }
         if m.truthy("tentative") {
             parts.push("仅供参考".into());
         }
     }
-    let (asked, valid) =
-        (m.get("asked").and_then(|x| x.as_int()).unwrap_or(0), m.get("valid").and_then(|x| x.as_int()).unwrap_or(0));
-    if asked > 0 && valid > 0 {
-        parts.push(format!("有效 {valid}/{asked}"));
-    }
     if let Some(n) = m.str("note").filter(|n| !n.is_empty()) {
         parts.push(n.to_string());
     }
-    parts.join(" · ")
+    parts.join("，")
 }
 
 /// 截到 w 格（超了用 … 结尾），pad：不够的补空格
@@ -302,7 +317,7 @@ struct Row {
     result: Option<Dict>,
 }
 
-fn table(rows: &[Row], cols: i64, color: bool, data: &Data) {
+fn table(rows: &[Row], cols: i64, color: bool, data: Option<&Data>) {
     let paint = |s: &str, code: &str| if color && !code.is_empty() { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() };
     let names: Vec<String> = rows.iter().map(|r| label_of(&r.key)).collect();
     let aw = names.iter().map(|n| uni::width(n)).max().unwrap_or(4).clamp(4, 28);
@@ -323,31 +338,24 @@ fn table(rows: &[Row], cols: i64, color: bool, data: &Data) {
             out!("{lead}  {label}  {}  {}", paint(&vt, verdict_color(&code)), fit(&model_line(&m), rest, false));
         }
     }
-    out!("");
-    out!(
-        "{}",
-        paint(
-            &format!(
-                "参考数据 {}（lm-detector，{} 个模型）· 把握是在参考库收录的模型里比出来的；没收录的模型认不出来",
-                data.built_at.get(..10).unwrap_or(&data.built_at),
-                data.models.len()
-            ),
-            "2"
-        )
-    );
+    // 这次检测了的才说用的参考数据（都跳过了的、还没有参考数据的不说）
+    if let Some(data) = data.filter(|_| rows.iter().any(|r| r.result.is_some())) {
+        let day = data.built_at.get(..10).unwrap_or(&data.built_at);
+        out!("");
+        out!("{}", paint(&format!("参考数据 {day}（lm-detector，{} 个模型）", data.models.len()), "2"));
+    }
 }
 
-/// `py fp-render 临时目录 table|json 终端宽度 颜色 账号…`：fp_one 的结果（临时目录里第 i 个账号的 i.json 或 i.skip）打分、下结论，
-/// 存进各账号的 fingerprint.json（跳过的账号留着上次的），再输出表格或 JSON（PROTOCOL 3.6）。一个都没检测成时退出码 1
+/// `py fp-render 临时目录 table|json 终端宽度 颜色 账号…`：fp_one 的结果（临时目录里第 i 个账号的 i.json 或 i.skip）打分、下结论；
+/// 查成了的（limit::counts）存进各账号的 fingerprint.json、经 Team 告诉登录了这个账号的别的设备（limit::finish），没查成的、跳过的
+/// 留着上次的。再输出表格或 JSON（PROTOCOL 3.6）。一个都没检测成时退出码 1
 pub fn cmd_fp_render(args: &[String]) -> R<()> {
     arity("cmd_fp_render", args, 4, usize::MAX)?;
     let (tmp, mode, cols, color, keys) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str(), &args[4..]);
-    ctx()?;
+    let (_, table_, _) = ctx()?;
     let tool = t();
-    let Some((data, sha)) = std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b)) else {
-        err!("cca: 参考数据读不了：删掉 {} 再试一次", data_file());
-        return exit(1);
-    };
+    // 参考数据：要打分时才非有不可（都跳过了的，bash 不下载它）
+    let loaded = std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b));
     let now = time();
     let mut rows = Vec::new();
     for (i, key) in keys.iter().enumerate() {
@@ -364,9 +372,30 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
             rows.push(Row { key: key.clone(), skipped: Some(("error".into(), "没有拿到结果".into())), result: None });
             continue;
         };
-        let doc = account_result(tool, &sampled, &data, &sha, now);
-        let file = path::join(&adir(key), FILE);
-        fs::save_json(&file, &V::Dict(doc.clone()), Some(0o600), false)?;
+        // 开始时没占住（limit.rs：2 小时内查过、这半天自动查过、正在别处查）
+        if let Some(s) = sampled.dict("skipped") {
+            let why = s.str("why").map(|w| w.to_string()).unwrap_or_else(|| "error".into());
+            let msg = s.str("text").map(|w| w.to_string()).unwrap_or_default();
+            rows.push(Row { key: key.clone(), skipped: Some((why, msg)), result: None });
+            continue;
+        }
+        let Some((data, sha)) = &loaded else {
+            err!("cca: 参考数据读不了：删掉 {} 再试一次", data_file());
+            return exit(1);
+        };
+        let doc = account_result(tool, &sampled, data, sha, now);
+        let by = sampled.str("by").map(|b| b.to_string()).unwrap_or_default();
+        let kind = if sampled.str("kind").as_deref() == Some("auto") { "auto" } else { "manual" };
+        let value = table_.get(key).unwrap_or(V::None);
+        if doc.list("models").is_some_and(|m| limit::counts(&m)) {
+            doc.set("by", by.as_str());
+            doc.set("kind", kind);
+            let file = path::join(&adir(key), FILE);
+            fs::save_json(&file, &V::Dict(doc.clone()), Some(0o600), false)?;
+            limit::finish(tool, key, &value, &by, kind, Some(&doc));
+        } else {
+            limit::finish(tool, key, &value, &by, kind, None);
+        }
         rows.push(Row { key: key.clone(), skipped: None, result: Some(doc) });
     }
     // 一个都没检测成：给界面 App、远程管理（设了 CCA_EVENTS）记下为什么，一个账号一条（PROTOCOL 3.6；最后一条是最终原因）。只检测一个账号时
@@ -391,15 +420,18 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
                 "last" => last,
             }));
         }
+        // 都跳过了、这台设备还没有参考数据时 data 是 null
+        let data_v = loaded.as_ref().map_or(V::None, |(data, sha)| {
+            V::Dict(dict! { "built_at" => data.built_at.as_str(), "sha256" => sha.as_str(), "models" => data.models.len() as i64 })
+        });
         let doc = dict! {
             "version" => 1, "kind" => "fingerprint", "tool" => tool.name, "generated_epoch" => now,
-            "data" => dict! { "built_at" => data.built_at.as_str(), "sha256" => sha.as_str(), "models" => data.models.len() as i64 },
-            "accounts" => V::List(accounts),
+            "data" => data_v, "accounts" => V::List(accounts),
         };
         out!("{}", json::dumps(&V::Dict(doc), json::FILE));
     } else {
         let cols = cols.parse::<i64>().unwrap_or(80);
-        table(&rows, cols, color == "1", &data);
+        table(&rows, cols, color == "1", loaded.as_ref().map(|(d, _)| d));
     }
     crate::py::io::flush_out();
     crate::cmd::remote::status_kick(); // 有手机配对时：在后台给它放账号的状态（手机上的账号页也显示检测结果）
@@ -472,7 +504,10 @@ mod tests {
             "verdict" => "downgraded", "like" => "Sonnet", "confidence" => 0.784, "top" => dict! { "name" => "claude-sonnet-5.5" },
             "tentative" => false, "asked" => 3, "valid" => 3, "note" => V::None,
         };
-        assert_eq!(model_line(&m), "像 Sonnet（78%） · 最像 claude-sonnet-5.5 · 有效 3/3");
+        // 只说像哪个模型（参考库里最像的那一个；没有时说系列），把握、几道题有效这些细节不说
+        assert_eq!(model_line(&m), "像 claude-sonnet-5.5");
+        let t = dict! { "verdict" => "ok", "like" => "Fable", "tentative" => true, "note" => "有效的回答不够" };
+        assert_eq!(model_line(&t), "像 Fable，仅供参考，有效的回答不够");
         let f = dict! { "verdict" => "unavailable", "asked" => 1, "valid" => 0, "note" => "Claude Code 改用了 claude-opus-5-5" };
         assert_eq!(model_line(&f), "Claude Code 改用了 claude-opus-5-5");
         assert_eq!(short(&"字".repeat(200)).chars().count(), 120);

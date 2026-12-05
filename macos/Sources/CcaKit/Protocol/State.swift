@@ -598,6 +598,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var health: Health?
     /// 上次模型检测的结论（PROTOCOL 2.2、3.6）：没检测过、旧版 cca 是 nil
     var fingerprint: FingerprintResult?
+    /// 正在检测这个账号（PROTOCOL 2.2）：没在检测、旧版 cca 是 nil
+    var fingerprintBusy: FingerprintBusy?
 
     var id: AccountRef { ref }
     var ref: AccountRef { AccountRef(tool: tool, key: key) }
@@ -626,6 +628,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case cost
         case health
         case fingerprint
+        case fingerprintBusy = "fingerprint_busy"
     }
 
     init(from decoder: Decoder) throws {
@@ -671,6 +674,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         cost = c.lossy(AccountCost.self, .cost)
         health = c.lossy(Health.self, .health)
         fingerprint = c.lossy(FingerprintResult.self, .fingerprint)
+        fingerprintBusy = c.lossy(FingerprintBusy.self, .fingerprintBusy)
     }
 
     var isAPI: Bool { kind == .api }

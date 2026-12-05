@@ -707,11 +707,15 @@ final class AppModel {
     private(set) var fingerprintAsks: [String: Double] = [:]
     /// 请了多久也没等到新的结论就不再说「正在检测」（秒；电脑那头一道题最多等几分钟，几道题加起来也到不了）
     static let fingerprintAskFor = 1800.0
+    /// 请了这么久以后电脑封的状态里还没在检测（秒；电脑上可能先要下参考数据才开始）
+    static let fingerprintStartIn = 300.0
 
-    /// 这个账号请电脑检测了、还没等到新的结论时是请的时间：账号的状态里的结论比请的时候新了、过了 fingerprintAskFor 都算等到了
+    /// 这个账号请电脑检测了、还没等到新的结论时是请的时间：账号的状态里的结论比请的时候新了、过了 fingerprintAskFor 都算等到了；
+    /// 请了 fingerprintStartIn 以后电脑封的状态里没在检测（fpb）、也没有新的结论的，是电脑这次没检测（同一时刻别的设备先开始了……）
     func fingerprintAsked(_ p: Peer, _ a: AccountStatus, now: Double) -> Double? {
         guard let at = fingerprintAsks[p.pid + "/" + a.id], now - at < Self.fingerprintAskFor else { return nil }
         if let done = a.fingerprint?.checkedEpoch, done >= at { return nil }
+        if a.fingerprintBusy == nil, let st = status(p), st.at >= at + Self.fingerprintStartIn { return nil }
         return at
     }
 

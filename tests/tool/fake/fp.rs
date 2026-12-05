@@ -315,6 +315,36 @@ fn put_lines(file: &str, lines: &[Value]) -> R<()> {
     replace(&format!("{file}.tmp"), file)
 }
 
+/// 用系统的 sqlite3 跑一段（像 fake codex 写会话库）
+fn sql(db: &str, script: &str) -> R<()> {
+    use std::io::Write;
+    makedirs(&dirname(db))?;
+    cloexec_all();
+    let mut child = std::process::Command::new("/usr/bin/sqlite3")
+        .args(["-batch", "-bail", "-init", "/dev/null", db])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| Fail(os_text(&e, Some("/usr/bin/sqlite3"))))?;
+    if let Some(mut si) = child.stdin.take() {
+        si.write_all(format!(".timeout 5000\n{script}").as_bytes())?;
+    }
+    let st = child.wait()?;
+    if !st.success() {
+        return fail(format!("sqlite3.OperationalError: /usr/bin/sqlite3 exited with {st}"));
+    }
+    Ok(())
+}
+
+/// SQL 里的字符串
+fn q(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
 /// 像交互的会话一样开着：等 cca 按 Ctrl+C（终端把它变成 SIGINT，默认就结束进程）；60 秒没人按也退出
 fn stay() -> R<i32> {
     for _ in 0..600 {
@@ -323,7 +353,8 @@ fn stay() -> R<i32> {
     Ok(0)
 }
 
-/// fp-claude 配置目录 参数…：Claude Code 的会话记录 <配置目录>/projects/<工作目录换成 - 的>/<--session-id>.jsonl
+/// fp-claude 配置目录 参数…：Claude Code 的会话记录 <配置目录>/projects/<工作目录换成 - 的>/<--session-id>.jsonl；像 Claude Code，
+/// 交出去的题目在 <配置目录>/history.jsonl 里记一句（project 是工作目录，sessionId 是会话）
 pub fn claude(a: &[String]) -> R<i32> {
     let (home, args) = (super::claude::arg(a, 0)?, &a[1..]);
     let model = after(args, "--model").unwrap_or("").to_string();
@@ -334,6 +365,9 @@ pub fn claude(a: &[String]) -> R<i32> {
     let cwd = getcwd()?;
     let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let file = join(&[home, "projects", &slug, &format!("{sid}.jsonl")]);
+    let shown: String = prompt.chars().take(40).collect();
+    let said = obj! { "display" => shown, "pastedContents" => obj! {}, "timestamp" => now_ms(), "project" => cwd.as_str(), "sessionId" => sid.as_str() };
+    append_text(&join(&[home, "history.jsonl"]), &format!("{}\n", dumps(&said)))?;
     let mut lines = vec![obj! {
         "type" => "user", "sessionId" => sid.as_str(), "cwd" => cwd.as_str(),
         "message" => obj! { "role" => "user", "content" => prompt },
@@ -459,7 +493,8 @@ fn codex_stamp() -> (String, String) {
     (format!("{y:04}/{mo:02}/{d:02}"), format!("{y:04}-{mo:02}-{d:02}T{:02}-{:02}-{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec))
 }
 
-/// fp-codex CODEX_HOME 参数…：Codex 的会话记录 <CODEX_HOME>/sessions/年/月/日/rollout-时间-<id>.jsonl
+/// fp-codex CODEX_HOME 参数…：Codex 的会话记录 <CODEX_HOME>/sessions/年/月/日/rollout-时间-<id>.jsonl；像 Codex，
+/// session_index.jsonl 里记一行，CODEX_SQLITE_HOME 的会话库（state_5.sqlite 的 threads）、日志库（logs_1.sqlite 的 logs）里各记一行
 pub fn codex(a: &[String]) -> R<i32> {
     let (home, args) = (super::claude::arg(a, 0)?, &a[1..]);
     let model = after(args, "-m").unwrap_or("").to_string();
@@ -496,16 +531,56 @@ pub fn codex(a: &[String]) -> R<i32> {
         lines.push(item("event_msg", obj! { "type" => "task_complete", "last_agent_message" => text.as_str() }));
     }
     put_lines(&file, &lines)?;
+    let idx = obj! { "id" => id.as_str(), "thread_name" => "fp", "updated_at" => now_ms() };
+    append_text(&join(&[home, "session_index.jsonl"]), &format!("{}\n", dumps(&idx)))?;
+    let dbhome = env_or("CODEX_SQLITE_HOME", home);
+    sql(
+        &join(&[&dbhome, "state_5.sqlite"]),
+        &format!(
+            "CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, title TEXT);\nINSERT INTO threads VALUES ({}, {}, 'fp');\n",
+            q(&id),
+            q(&file)
+        ),
+    )?;
+    sql(
+        &join(&[&dbhome, "logs_1.sqlite"]),
+        &format!(
+            "CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT, message TEXT);\nINSERT INTO logs (thread_id, message) VALUES ({}, 'turn started');\n",
+            q(&id)
+        ),
+    )?;
     stay()
 }
 
 /// agy 的检测会话（fake-agy 认出 --prompt-interactive= 交过来的）：对话记录
-/// <数据目录>/antigravity-cli/brain/<对话>/.system_generated/logs/transcript_full.jsonl
+/// <数据目录>/antigravity-cli/brain/<对话>/.system_generated/logs/transcript_full.jsonl；像 agy，还有会话库
+/// （conversations/<对话>.db：同 fake agy 的 reply，一直不答的也加：好测检测途中统计折合金额不算它）、批注（annotations/<对话>.pbtxt）、
+/// cache/last_conversations.json 里这个工作目录的最近一次、数据目录的摘要库（conversation_summaries.db）里的一行
 pub fn agy(g: &str, args: &[String], prompt: &str) -> R<i32> {
     let model = after(args, "--model").unwrap_or("").to_string();
     let p = plan_for(&model)?;
     note("agy", &model, &p)?;
     let conv = uuid4();
+    let cli = join(&[g, "antigravity-cli"]);
+    let cwd = getcwd()?;
+    makedirs(&join(&[&cli, "conversations"]))?;
+    super::agy::reply(&cca_t()?, &cli, &conv, false)?;
+    let notes = join(&[&cli, "annotations"]);
+    makedirs(&notes)?;
+    write_text(&join(&[&notes, &format!("{conv}.pbtxt")]), "last_user_view_time: {}\n")?;
+    let lc = join(&[&cli, "cache", "last_conversations.json"]);
+    makedirs(&dirname(&lc))?;
+    let mut j = load_json_or_empty(&lc)?;
+    set_item(&mut j, &cwd, Value::from(conv.as_str()))?;
+    write_text(&lc, &dumps(&j))?;
+    sql(
+        &join(&[&cli, "conversation_summaries.db"]),
+        &format!(
+            "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text, title text NOT NULL DEFAULT '', preview text NOT NULL DEFAULT '', workspace_uris text NOT NULL, PRIMARY KEY (conversation_id));\nINSERT OR REPLACE INTO conversation_summaries (conversation_id, title, preview, workspace_uris) VALUES ({}, 'fp', 'fp', {});\n",
+            q(&conv),
+            q(&format!("[\"file://{cwd}\"]"))
+        ),
+    )?;
     let file = join(&[g, "antigravity-cli", "brain", &conv, ".system_generated", "logs", "transcript_full.jsonl"]);
     let mut lines = vec![obj! { "type" => "USER_INPUT", "content" => format!("<USER_REQUEST>\n{prompt}\n</USER_REQUEST>") }];
     let reply = |status: &str, content: &str, tools: Value| {

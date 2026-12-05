@@ -570,7 +570,12 @@ impl CostScan {
         }
         let mut runs: Option<Vec<Run>> = None;
         let models = self.j.dict("am").expect("scan.json 核对过");
+        // 模型检测的对话（fingerprint/clean.rs：找到时就记下，问完删掉）不算
+        let purged = crate::cmd::fingerprint::clean::purged();
         for (p, conv) in files {
+            if purged.contains(&format!("agy:{conv}")) {
+                continue;
+            }
             live.insert(p.clone());
             let Some(now_stamp) = stamp(&p) else { continue };
             let Ok(st) = std::fs::metadata(&p) else { continue };

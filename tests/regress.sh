@@ -100,7 +100,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -110,7 +110,7 @@ sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 }
 pass=0; fail=0
@@ -694,7 +694,7 @@ if sect 3e; then
 rs_pty() {   # rs_pty 环境…：在真的终端里（script，不设 CCA_TTY）运行 cca @alice --version，退出码写进 $T/rs.rc，完了建 $T/rs.done
 	rm -f "$T/rs.done" "$T/rs.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/rs.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; echo $? > "$CCA_T/rs.rc"; touch "$CCA_T/rs.done"' >/dev/null 2>&1
 }
 rs_last() { grep "^$1:" claude.log | tail -n 1; }   # 假 claude 最近一次记下的参数（ARGS）、环境（ENV）
@@ -955,7 +955,7 @@ ok "名字和服务器地址都变了（认不出）、非交互：说明哪个�
 # 在真的终端里（pty，不设 CCA_TTY）："换成哪个节点"和"现在重载吗"都要问得出来
 rm -f "$T/pty.done"
 { printf '%s\n' 3 y; for i in $(seq 1 300); do [ -f "$T/pty.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" \
+	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; touch "$CCA_T/pty.done"' >/dev/null 2>&1
 ok "认不出、在真的终端里：列出路由器上的节点让用户选一个代替（选 US-C9），账号表跟着改，问过之后重载，照常启动" '[ -f "$T/pty.done" ] && grep -q "3\. US-C9" "$T/pty.log" && grep -q "「US-C」换成了「US-C9」" "$T/pty.log" && grep -q "现在重载吗" "$T/pty.log" && tblok "t[\"alice@example.com\"] == \"US-C9\"" && [ "$(sel CCA-1)" = US-C9 ]'
 ok "用户自己选的代替节点不算改名（Team 的配置里写着 US-C 时照样要求 US-C）" 'cfgok "\"US-C\" not in c.get(\"node_renames\", {})"'
@@ -1497,7 +1497,7 @@ fi
 if sect 10e; then
 # 10e. 不用路由器、只用直连的第三方 API 账号
 H4="$T/home4"; mkdir -p "$H4/.claude"
-r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 r4 CCA_TTY="$(ans n n)" bash "$CCA" install >/dev/null 2>&1
 out=$(r4 CCA_TTY="$(ans solo https://api.example.com/anthropic "$S1" '')" cca add api 2>&1); rc=$?
 out2=$(r4 CCA_TTY="$(ans)" cca @solo --version 2>&1); rc2=$?
@@ -1670,7 +1670,7 @@ ok "（探测结果按 codex 程序缓存）" '[ "$(grep -c "FEATURES list" code
 cx_pty() {   # cx_pty：在真的终端里（script）、远程会话的开关开着运行 cca codex @alice（客户端跑在会话宿主里），退出码写进 $T/cx.rc，完了建 $T/cx.done
 	rm -f "$T/cx.done" "$T/cx.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/cx.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
+		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca codex @alice; echo $? > "$CCA_T/cx.rc"; touch "$CCA_T/cx.done"' >/dev/null 2>&1
 }
 CXF="ARGS: --no-daemon --disable system_proxy_fallback --disable respect_system_proxy"
@@ -2338,85 +2338,99 @@ if sect 10f3; then
 # 10f3. 模型检测（docs/dev/fingerprint.md）：cca [codex|agy] fingerprint 经每个账号自己的出口，在工具自己的交互会话里（不用打印模式）
 # 给旗舰、次旗舰各出三道题，照 lm-detector 的参考库看回复像哪个模型：更低的系列、认不出系列的旧型号、别家的算降智。参考数据从
 # lm-detector 的网站下载（假 curl 从 $T/fpdata 给 cca-test fp-data 造的小参考库：一个模型认一类数），缓存在 ~/.cca/fingerprint；
-# 假 claude / codex / agy 照 $T/fp_map 回（tests/tool/fake/fp.rs），每道题在 $T/fp.log 记一行。这一节最后删掉检测会话的记录
-# （不留给后面统计折合金额、会话用量的几节）、加的 Gemini 账号和 agy.json
+# 假 claude / codex / agy 照 $T/fp_map 回（tests/tool/fake/fp.rs），每道题在 $T/fp.log 记一行，像真的工具一样留下会话记录、历史、
+# 会话库里的行：cca 问完一道就删掉它的会话（不留给统计折合金额、会话用量）。主动检测 2 小时一次：这一节反复检测同一个账号时带
+# CCA_FP_GAP=0；自动检测（cca _fp-auto）每天 6 点、18 点以后各一次，run 默认带着 CCA_FP_AUTO=off。这一节最后删掉加的 Gemini 账号和 agy.json
 "$TESTBIN" fp-data "$T/fpdata"
 fgn() { grep -c "^$1" "$T/fp.log" 2>/dev/null; }   # fgn 开头：fp.log 里这样开头的有几行（FP-GET main chunks/、FP claude alice@example.com fable ……）
 fgold() { touch -t 202601010000 "$H/.cca/fingerprint/checked"; }   # 上次查新是很久以前：这次要查
+fgpk() { jok "len([k for k in d[\"keys\"] if k.startswith(\"$1:\")]) == $2" < "$H/.cca/fingerprint/purged.json"; }   # fgpk 工具 个数：purged.json 里记着这么多个这种工具删掉的会话
+FGP="$H/.cca/fingerprint"; FGH=$(hostname -s)   # 检测记下的设备名：不经 Team 的账号记这台的主机名
 AD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); AJ="$AD/claude/.claude.json"; KAD=$(ls -d "$H"/.cca/accounts/kimi-*); fgkey=$(kc kimi)
 mv claude.log "$T/fg-claude.keep"; : > claude.log; : > "$T/fp.log"; rm -f "$T/fp_map"; mv "$T/claude.key" "$T/fg-claude.key" 2>/dev/null
 out=$(run COLUMNS=160 CCA_FP_JOBS=1 CLAUDECODE=1 ANTHROPIC_API_KEY=sk-inherited-0000 ANTHROPIC_BASE_URL=https://gw.example.com cca fingerprint alice kimi 2>&1); rc=$?
-FGW=$(cd "$H/.cca/fingerprint/work" 2>/dev/null && pwd -P)
+FGW=$(cd "$FGP/work" 2>/dev/null && pwd -P); FGS=$(printf '%s' "$FGW" | sed 's/[^A-Za-z0-9]/-/g')
 fga=$(grep "^ARGS: --safe-mode " claude.log | head -n 1); fge=$(grep -A1 "^ARGS: --safe-mode " claude.log | grep "^ENV: " | head -n 1)
 fgk=$(grep "^ARGS: --settings .* --session-id " claude.log | head -n 1); fgke=$(grep -A1 "^ARGS: --settings .* --session-id " claude.log | grep "^ENV: " | head -n 1)
 ok "cca fingerprint：先下载参考数据（lm-detector 的网站：bundle.json 和两块检测器），解压、核对后缓存在 ~/.cca/fingerprint" '[ "$(fgn "FP-GET main bundle.json")" = 1 ] && [ "$(fgn "FP-GET main chunks/shared_detector.bin.")" = 2 ] && [ -s "$H/.cca/fingerprint/data.bin" ] && [ -f "$H/.cca/fingerprint/checked" ] && printf "%s" "$out" | grep -q "正在下载模型检测的参考数据"'
-ok "cca fingerprint：每个账号的旗舰（Fable）、次旗舰（Opus）回复都像要的系列：正常，说把握、最像参考库里的哪个模型、几份有效；注明参考数据的日期和模型数" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +正常 +像 Fable（100%） · 最像 Claude Fable 5.2 · 有效 3/3" && printf "%s" "$out" | grep -qE "^ +Opus +正常 +像 Opus（100%） · 最像 Claude Opus 5.5 · 有效 3/3" && printf "%s" "$out" | grep -qE "^kimi +Fable +正常" && printf "%s" "$out" | grep -q "参考数据 2026-11-20（lm-detector，10 个模型）"'
+ok "cca fingerprint：每个账号的旗舰（Fable）、次旗舰（Opus）回复都像要的系列：正常，说最像参考库里的哪个模型；注明参考数据的日期和模型数" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "正在检测模型（2 个账号，一个要几分钟）" && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +正常 +像 Claude Fable 5.2$" && printf "%s" "$out" | grep -qE "^ +Opus +正常 +像 Claude Opus 5.5$" && printf "%s" "$out" | grep -qE "^kimi +Fable +正常" && printf "%s" "$out" | grep -q "参考数据 2026-11-20（lm-detector，10 个模型）"'
 ok "cca fingerprint：一道题一个交互会话，各出三道题；都在 cca 自己的空目录 ~/.cca/fingerprint/work 里开" '[ "$(fgn "FP claude alice@example.com fable ")" = 3 ] && [ "$(fgn "FP claude alice@example.com opus ")" = 3 ] && [ "$(fgn "FP claude kimi ")" = 6 ] && [ -n "$FGW" ] && [ "$(grep "^FP claude " "$T/fp.log" | grep -cvF " cwd=$FGW")" = 0 ]'
 ok "检测会话的参数：--safe-mode（不读 CLAUDE.md、技能、钩子）、不给工具、低思考强度、换成检测用的系统提示、--session-id 定会话记录，题目是开场的第一句；不是打印模式" 'printf "%s" "$fga" | grep -qE "^ARGS: --safe-mode --strict-mcp-config --tools  --model fable --effort low --system-prompt You are operating inside a formal reporting workflow\..* --session-id [0-9a-f-]{36} -- .+" && ! printf "%s" "$fga" | grep -qE " (-p|--print) "'
 ok "检测会话的环境：账号自己的配置目录、经账号的端口出去；继承来的 ANTHROPIC_*、CLAUDECODE 不带（不然 Claude Code 当成套在别的会话里）" 'printf "%s" "$fge" | grep -qF "CLAUDE_CONFIG_DIR=$AD/claude https_proxy=http://192.0.2.10:7901 " && printf "%s" "$fge" | grep -q "ANTHROPIC_API_KEY=unset" && printf "%s" "$fge" | grep -q "ANTHROPIC_BASE_URL=unset" && printf "%s" "$fge" | grep -q "CLAUDECODE=unset"'
 ok "第三方 API 账号也检测：经它自己的地址（--settings 带地址和 apiKeyHelper；直连，不走代理），key 由 apiKeyHelper 交给 Claude Code，不进命令行和环境变量" 'printf "%s" "$fgk" | grep -q "^ARGS: --settings {.* --safe-mode " && printf "%s" "$fgke" | grep -q "https_proxy=unset" && printf "%s" "$fgke" | grep -q "ANTHROPIC_API_KEY=unset" && [ -n "$fgkey" ] && [ "$(cat "$T/claude.key")" = "$fgkey" ] && ! grep -qF "$fgkey" claude.log "$T/env.log"'
-ok "检测前像平时起会话一样同步账号的 .claude.json：工作目录记上信任过（Claude Code 不再问）；结论存进账号目录的 fingerprint.json（600）" 'trust_ok "$AJ" "$FGW" && trust_ok "$KAD/claude/.claude.json" "$FGW" && [ "$(stat -f %Lp "$AD/fingerprint.json")" = 600 ] && [ -f "$KAD/fingerprint.json" ]'
+ok "检测前像平时起会话一样同步账号的 .claude.json：工作目录记上信任过（Claude Code 不再问）；结论存进账号目录的 fingerprint.json（600），记着在哪台设备上、是主动检测的" 'trust_ok "$AJ" "$FGW" && trust_ok "$KAD/claude/.claude.json" "$FGW" && [ "$(stat -f %Lp "$AD/fingerprint.json")" = 600 ] && [ -f "$KAD/fingerprint.json" ] && jok "d[\"by\"] == \"$FGH\" and d[\"kind\"] == \"manual\"" < "$AD/fingerprint.json"'
+ok "问完一道就删掉它的会话（不留给折合金额、会话用量）：共享的 projects 里检测的工作目录那一个整个删掉，history.jsonl 里交的题目去掉；删掉的记进 ~/.cca/fingerprint/purged.json（600），12 个" '[ -n "$FGS" ] && [ ! -e "$H/.claude/projects/$FGS" ] && [ -f "$H/.claude/history.jsonl" ] && ! grep -qF "/fingerprint/work" "$H/.claude/history.jsonl" && [ "$(stat -f %Lp "$FGP/purged.json")" = 600 ] && fgpk claude 12'
+# 主动检测 2 小时一次（哪台设备查的、自动的主动的都算）：刚查过的不再查，说上次几点在哪台设备上查的、几点以后可以再查；都不查时不下载参考数据
+: > "$T/fp.log"
+out=$(runev COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
+fgj=$(run cca fingerprint alice --json 2>/dev/null)
+fgre='^alice@example.com +([0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2} 在 .+ 上检测过，([0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2} 以后可以再检测$'
+ok "2 小时内主动检测过：不再检测（不起会话、不下载参考数据），说上次几点在哪台设备上检测的、几点以后可以再检测；一个都没检测时退出码 1，fail 事件是 fp_recent；--json 里是 skipped（recent），带着上次的结论" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "$fgre" && printf "%s" "$out" | grep -qF " 在 $FGH 上检测过，" && [ "$(fgn "FP claude")" = 0 ] && [ "$(fgn FP-GET)" = 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_recent\" and \"以后可以再检测\" in e[\"message\"]" && printf "%s" "$fgj" | jok "d[\"accounts\"][0][\"skipped\"][\"why\"] == \"recent\" and d[\"accounts\"][0][\"result\"] is None and d[\"accounts\"][0][\"last\"][\"models\"][0][\"verdict\"] == \"ok\""'
 # 各种结论（两个账号同时检测）：像别家、像同一家更低的系列、工具换了模型、回复前用了工具
 printf '%s\n' 'alice@example.com fable like=deepseek-v4' 'alice@example.com opus like=claude-sonnet-5-5' 'kimi fable served=claude-sonnet-5-5' 'kimi opus tools' > "$T/fp_map"
 : > "$T/fp.log"
-out=$(run COLUMNS=160 cca fingerprint alice kimi 2>&1); rc=$?
-ok "回复像别家的模型：疑似换了别家的模型（像 DeepSeek）；像同一家更低的系列：疑似降智（像 Sonnet）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似换了别家的模型 +像 DeepSeek（100%） · 最像 DeepSeek V4" && printf "%s" "$out" | grep -qE "^ +Opus +疑似降智 +像 Sonnet（100%） · 最像 Claude Sonnet 5.5"'
-ok "工具记下的模型不是要的系列：账号用不了这个模型，说换成了哪个，不再出这个模型的下一道题；回复前用了工具：判断不了" 'printf "%s" "$out" | grep -qE "^kimi +Fable +账号用不了这个模型 +Claude Code 改用了 claude-sonnet-5-5" && [ "$(fgn "FP claude kimi fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +回复前用了工具" && [ "$(fgn "FP claude kimi opus ")" = 3 ]'
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice kimi 2>&1); rc=$?
+ok "回复像别家的模型：疑似换了别家的模型（像 DeepSeek V4）；像同一家更低的系列：疑似降智（像 Claude Sonnet 5.5）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似换了别家的模型 +像 DeepSeek V4$" && printf "%s" "$out" | grep -qE "^ +Opus +疑似降智 +像 Claude Sonnet 5.5$"'
+ok "工具记下的模型不是要的系列：账号用不了这个模型，说换成了哪个，不再出这个模型的下一道题；回答前用了工具：判断不了" 'printf "%s" "$out" | grep -qE "^kimi +Fable +账号用不了这个模型 +Claude Code 改用了 claude-sonnet-5-5$" && [ "$(fgn "FP claude kimi fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +回答前用了工具$" && [ "$(fgn "FP claude kimi opus ")" = 3 ]'
 ok "参考数据当天查过：不再下载" '[ "$(fgn FP-GET)" = 0 ]'
-fgj=$(run cca fingerprint alice --json 2>/dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$fgj" > "$T/guifx/fingerprint.json"   # App 的契约测试（10h）解码它
+fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$fgj" > "$T/guifx/fingerprint.json"   # App 的契约测试（10h）解码它
 ok "--json：kind 是 fingerprint，参考数据的日期、模型数，每个系列的结论（要的模型、结论、把握、像什么、最像的模型）" '[ $rc -eq 0 ] && printf "%s" "$fgj" | jok "d[\"kind\"] == \"fingerprint\" and d[\"tool\"] == \"claude\" and d[\"data\"][\"models\"] == 10 and d[\"data\"][\"built_at\"] == \"2026-11-20T08:00:00.000Z\" and d[\"accounts\"][0][\"skipped\"] is None and [[m[\"series\"], m[\"request\"], m[\"verdict\"], m[\"like\"], m[\"top\"][\"id\"], m[\"tentative\"]] for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [[\"fable\", \"fable\", \"other_vendor\", \"DeepSeek\", \"deepseek-v4\", False], [\"opus\", \"opus\", \"downgraded\", \"Sonnet\", \"claude-sonnet-5-5\", False]] and d[\"accounts\"][0][\"result\"][\"models\"][1][\"confidence\"] > 0.99"'
 fgs=$(gj state); printf '%s' "$fgs" > "$T/guifx/state_fingerprint.json"
-ok "_gui state：账号上有上次检测的结论（fingerprint），can.fingerprint 是 true" 'printf "%s" "$fgs" | jok "acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"][1][\"verdict\"] == \"downgraded\" and acct(0, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True and acct(0, \"kimi\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"unavailable\""'
+ok "_gui state：账号上有上次检测的结论（fingerprint：在哪台设备上查的 by、是不是自动查的 auto、主动检测要等到 next_epoch，上次以后 2 小时），can.fingerprint 是 true；没在检测时 fingerprint_busy 是 null" 'printf "%s" "$fgs" | jok "(lambda f: f[\"models\"][1][\"verdict\"] == \"downgraded\" and f[\"by\"] == \"$FGH\" and f[\"auto\"] is False and abs(f[\"next_epoch\"] - f[\"checked_epoch\"] - 7200) < 1)(acct(0, \"alice@example.com\")[\"fingerprint\"]) and acct(0, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True and acct(0, \"alice@example.com\")[\"fingerprint_busy\"] is None and acct(0, \"kimi\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"unavailable\""'
 # 更低的系列、更高的系列，只出一道题（只供参考）；不像模型写的、有效回复不够；额度用完了、一直不答
 printf '%s\n' '* fable like=claude-opus-5-5' '* opus like=claude-fable-5-2' > "$T/fp_map"
-out=$(run COLUMNS=160 CCA_FP_ASKS=1 cca fingerprint alice 2>&1)
-ok "要 Fable 回复像 Opus：疑似降智；要 Opus 回复像 Fable（更高的系列）：和要的不一样；只有一份有效回复时注明仅供参考" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似降智 +像 Opus.* · 仅供参考 · 有效 1/1" && printf "%s" "$out" | grep -qE "^ +Opus +和要的不一样 +像 Fable"'
+out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_ASKS=1 cca fingerprint alice 2>&1)
+ok "要 Fable 回复像 Opus：疑似降智；要 Opus 回复像 Fable（更高的系列）：和要的不一样；只有一份有效回复时注明仅供参考" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似降智 +像 Claude Opus 5.5，仅供参考$" && printf "%s" "$out" | grep -qE "^ +Opus +和要的不一样 +像 Claude Fable 5.2"'
 printf '%s\n' '* fable sorted' '* opus short' > "$T/fp_map"
-out=$(run COLUMNS=160 cca fingerprint alice 2>&1)
-ok "回复里的数排过序（不像模型直接写的）、写得太少：判断不了，说明为什么" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +判断不了 .*不像模型直接写的" && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 .*有效回复不够"'
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1)
+ok "回复里的数排过序（不像模型直接写的）、写得太少：判断不了，说明为什么" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +判断不了 +回答不像模型直接写的$" && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +有效的回答不够$"'
 printf '%s\n' '* fable error=API Error: Rate limit reached for requests' '* opus hang' > "$T/fp_map"; : > "$T/fp.log"
-out=$(run COLUMNS=160 CCA_FP_WAIT=1 cca fingerprint alice 2>&1)
+out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_WAIT=1 cca fingerprint alice 2>&1)
 ok "工具记下额度用完了：额度用完了，不再出下一道题；一直不答：到时间就结束（CCA_FP_WAIT），没检测成；会话都关掉了" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +额度用完了 +API Error: Rate limit reached for requests" && [ "$(fgn "FP claude alice@example.com fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +没检测成 +等了 [0-9]+ 秒没答完" && [ "$(fgn "FP claude alice@example.com opus ")" = 1 ] && gone "$T/fake_fp"'
 # Claude Code 交题目以前问要不要换个模型（要的模型要另外付费：真账号上看到的那个框；这周的额度用完了：程序里的「Credits」框）：
 # 不替用户选、一个键都不按（选了就换成别的模型或者另外花钱；按 Ctrl+C、Esc 它当成换成默认的模型，接着就把题目交出去了），马上结束
 # 会话（不等到 CCA_FP_WAIT）
 printf '%s\n' '* fable credits' '* opus credits=week' > "$T/fp_map"; : > "$T/fp.log"
-t0=$(date +%s); out=$(run COLUMNS=160 CCA_FP_WAIT=60 cca fingerprint alice 2>&1); t1=$(date +%s)
+t0=$(date +%s); out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice 2>&1); t1=$(date +%s)
 ok "Claude Code 问要不要换个模型：一个键都不按、马上结束会话；要另外付费：账号用不了这个模型；这周的额度用完了：额度用完了；照框里的原话说（不带「Switch models?」），不再出下一道题" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +账号用不了这个模型 +要另外付费：Fable 5.2 runs on usage credits, purchased separately from your plan\." && grep -q "You don.t have usage credits yet\." "$AD/fingerprint.json" && printf "%s" "$out" | grep -qE "^ +Opus +额度用完了 +You.ve reached your Opus limit for this week\." && ! printf "%s" "$out" | grep -q "Switch models" && [ "$(fgn "FP claude alice@example.com fable ")" = 1 ] && [ "$(fgn "FP claude alice@example.com opus ")" = 1 ] && [ "$(fgn FP-KEY)" = 0 ] && [ $((t1 - t0)) -lt 30 ] && gone "$T/fake_fp"'
 # 跳过的：没登录、出口在受限地区、端口不通（一个都没检测时退出码 1）
 rm -f "$T/fp_map"; cp "$AJ" "$T/fg-alice.json"; "$TESTBIN" edit "j=$AJ" 'j.pop("oauthAccount")'; : > "$T/fp.log"
-out=$(runev COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
+out=$(runev COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
 cp "$T/fg-alice.json" "$AJ"
 ok "没登录的账号：不检测，说没登录；一个都没检测时退出码 1，fail 事件说为什么（not_logged_in：App、手机照它给「登录」）" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +没登录" && [ "$(fgn "FP claude")" = 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"not_logged_in\" and \"没登录\" in e[\"message\"]"'
 mkdir -p "$T/loc"; printf CN > "$T/loc/7901"
-out=$(run COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
 rm -f "$T/loc/7901"
 ok "出口在受限地区：不拿账号去问，照出口检测的说法说明" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +出口在中国大陆.*，不检测" && [ "$(fgn "FP claude")" = 0 ]'
 cp "$R/listening" "$T/fg-listening"; unlisten 7901
-fgj=$(runev cca fingerprint alice --json 2>/dev/null); rc=$?; printf '%s' "$fgj" > "$T/guifx/fingerprint_skipped.json"
+fgj=$(runev CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; printf '%s' "$fgj" > "$T/guifx/fingerprint_skipped.json"
 cp "$T/fg-listening" "$R/listening"
 ok "端口不通：说明；--json 里是 skipped（原因、说法），带着上次的结论（last）；fail 事件是 port_closed" '[ $rc -eq 1 ] && printf "%s" "$fgj" | jok "d[\"accounts\"][0][\"skipped\"][\"why\"] == \"port\" and \"7901\" in d[\"accounts\"][0][\"skipped\"][\"text\"] and d[\"accounts\"][0][\"result\"] is None and d[\"accounts\"][0][\"last\"][\"models\"][0][\"series\"] == \"fable\"" && [ "$(fgn "FP claude")" = 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"port_closed\""'
 # 参考数据：一天看一次有没有新的；有新的才下载检测器；网站连不上换镜像；都连不上时用旧的；一份都没有时报错
 fgold; : > "$T/fp.log"
-run cca fingerprint alice >/dev/null 2>&1
+run CCA_FP_GAP=0 cca fingerprint alice >/dev/null 2>&1
 ok "上次查新是一天以前：只取 bundle.json 看一眼，检测器没变就不下载，记下这次查过" '[ "$(fgn "FP-GET main bundle.json")" = 1 ] && [ "$(fgn "FP-GET main chunks/")" = 0 ] && [ -n "$(find "$H/.cca/fingerprint/checked" -mmin -5)" ]'
 "$TESTBIN" fp-data "$T/fpdata" 2026-11-27T08:00:00.000Z; fgold; : > "$T/fp.log"
-out=$(run COLUMNS=160 cca fingerprint alice 2>&1)
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1)
 ok "lm-detector 发布了新的参考数据：下载新的检测器，结论照新的" '[ "$(fgn "FP-GET main chunks/")" = 2 ] && printf "%s" "$out" | grep -q "参考数据 2026-11-27"'
 "$TESTBIN" fp-data "$T/fpdata" 2026-11-28T08:00:00.000Z; fgold; touch "$T/fp_down"; : > "$T/fp.log"
-out=$(run COLUMNS=160 cca fingerprint alice 2>&1)
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1)
 ok "lm-detector 的网站连不上：换它在国内的镜像（cdn.jsdmirror.com）" '[ "$(fgn "FP-GET main")" = 0 ] && [ "$(fgn "FP-GET mirror bundle.json")" = 1 ] && [ "$(fgn "FP-GET mirror chunks/")" = 2 ] && printf "%s" "$out" | grep -q "参考数据 2026-11-28"'
 "$TESTBIN" fp-data "$T/fpdata" 2026-11-29T08:00:00.000Z; fgold; touch "$T/fp_mirror_down"
-out=$(run COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
 ok "网站和镜像都连不上：接着用缓存的旧数据，下次还会再查" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "参考数据 2026-11-28" && [ -z "$(find "$H/.cca/fingerprint/checked" -mmin -5)" ]'
 rm -f "$H/.cca/fingerprint/data.bin"; : > "$T/fp.log"
-out=$(runev cca fingerprint alice --json 2>&1); rc=$?
+out=$(runev CCA_FP_GAP=0 cca fingerprint alice --json 2>&1); rc=$?
 ok "一份参考数据都没有又下载不了：退出码非 0，说下载不了（fail 事件的 code 是 fp_data），不起检测会话" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "下载不了模型检测的参考数据" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_data\"" && [ "$(fgn "FP claude")" = 0 ]'
 rm -f "$T/fp_down" "$T/fp_mirror_down"
-# 检测途中按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉，退出码 130
+# 检测途中：_gui state 的 fingerprint_busy 说正在检测（here：在这台设备上）；再检测一次（App、手机上又点了一次）不起第二个，说正在检测。
+# 按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉，退出码 130；没问完的那一道的会话留下了，下一次检测完补删（下面 Codex 那次）
 printf '%s\n' '* fable hang' > "$T/fp_map"; : > "$T/fp.log"
-run CCA_FP_WAIT=60 cca fingerprint alice >/dev/null 2>&1 & fgp=$!
-for i in $(seq 1 100); do [ "$(fgn "FP claude alice")" -gt 0 ] && break; sleep 0.1; done
+run CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice >/dev/null 2>&1 & fgp=$!
+for i in $(seq 1 100); do [ "$(fgn "FP claude alice")" -gt 0 ] && ls "$H/.claude/projects/$FGS"/*.jsonl >/dev/null 2>&1 && break; sleep 0.1; done
+fgst=$(gj state); fghs=$(grep -c "/fingerprint/work" "$H/.claude/history.jsonl"); fgsid=$(ls "$H/.claude/projects/$FGS" 2>/dev/null | sed -n 's/\.jsonl$//p' | head -n 1); fgn0=$(fgn "FP claude")
+out=$(runev COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
+ok "检测途中：_gui state 的 fingerprint_busy 说这台设备上正在检测这个账号（here、by、开始的时间）；再检测一次不起第二个，说这个账号正在检测（fail 事件是 fp_busy）；没问完的这一道的会话这时还在" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +这个账号正在检测$" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_busy\"" && [ "$(fgn "FP claude")" = "$fgn0" ] && printf "%s" "$fgst" | jok "(lambda b: b[\"here\"] is True and b[\"by\"] == \"$FGH\" and b[\"since\"] > 0)(acct(0, \"alice@example.com\")[\"fingerprint_busy\"]) and acct(0, \"kimi\")[\"fingerprint_busy\"] is None" && [ "$fghs" -ge 1 ] && [ -n "$fgsid" ]'
 fgcp=$fgp; ps -o command= -p "$fgp" | grep -q 'cca fingerprint' || fgcp=$(pgrep -P "$fgp" | head -n 1)
 t0=$(date +%s); kill -TERM "${fgcp:-$fgp}"; wait "$fgp"; rc=$?
 gone "$T/fake_fp"; fgleft=$(pgrep -f "$T/fake_fp"); t1=$(date +%s); sleep 0.5
@@ -2428,34 +2442,51 @@ mv codex.log "$T/fg-codex.keep"; : > codex.log; : > "$T/fp.log"
 out=$(run COLUMNS=160 cca codex fingerprint dave 2>&1); rc=$?
 DD=$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)
 fgc=$(grep "^ARGS: .*model_instructions_file=" codex.log | head -n 1); fgce=$(grep -A1 "^ARGS: .*model_instructions_file=" codex.log | grep "^ENV: " | head -n 1)
-ok "cca codex fingerprint：旗舰 Astra、次旗舰 Sol；回复像认不出系列的旧型号：疑似降智（像 GPT-5.4）；Codex 记下额度用完了：额度用完了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +疑似降智 +像 GPT-5.4（100%）" && printf "%s" "$out" | grep -qE "^ +Sol +额度用完了 +You.ve hit your usage limit" && [ "$(fgn "FP codex dave@example.com gpt-6.2-astra ")" = 3 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 1 ]'
+ok "cca codex fingerprint：旗舰 Astra、次旗舰 Sol；回复像认不出系列的旧型号：疑似降智（像 GPT-5.4）；Codex 记下额度用完了：额度用完了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +疑似降智 +像 GPT-5.4$" && printf "%s" "$out" | grep -qE "^ +Sol +额度用完了 +You.ve hit your usage limit" && [ "$(fgn "FP codex dave@example.com gpt-6.2-astra ")" = 3 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 1 ]'
 ok "Codex 的检测会话：-m 要的模型、低思考强度、换成检测用的说明文件、工作目录事先信任、题目不记进输入历史，题目是开场的第一句（不是 codex exec）；经账号的端口，CODEX_HOME 是账号的" 'printf "%s" "$fgc" | grep -qF -- "-m gpt-6.2-astra -c model_reasoning_effort=\"low\" -c model_instructions_file=\"$H/.cca/fingerprint/system.md\" -c projects.\"$FGW\".trust_level=\"trusted\"" && printf "%s" "$fgc" | grep -qF -- "-c history.persistence=\"none\"" && printf "%s" "$fgc" | grep -qE " -- .+" && ! printf "%s" "$fgc" | grep -qE "^ARGS: (.* )?exec " && printf "%s" "$fgce" | grep -qF "CODEX_HOME=$DD/codex " && printf "%s" "$fgce" | grep -qF "https_proxy=http://192.0.2.10:7903 " && grep -qF "You are operating inside a formal reporting workflow." "$H/.cca/fingerprint/system.md"'
+ok "问完一道就删掉 Codex 的会话：会话记录、session_index.jsonl 里的那一行、会话库（threads）和日志库（logs）里的行；purged.json 记下 4 个" '[ -z "$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null)" ] && ! grep -qF "\"fp\"" "$H/.codex/session_index.jsonl" && [ "$(sqlite3 "$H/.codex/state_5.sqlite" "select count(*) from threads where title = '"'"'fp'"'"'")" = 0 ] && [ "$(sqlite3 "$H/.codex/logs_1.sqlite" "select count(*) from logs")" = 0 ] && fgpk codex 4'
+ok "检测被打断时没问完的那一道留下的会话：下一次检测（哪种工具的都行）完了补删" '[ ! -e "$H/.claude/projects/$FGS" ] && ! grep -qF "/fingerprint/work" "$H/.claude/history.jsonl" && [ -f "$FGP/swept" ] && grep -qF "\"claude:$fgsid\"" "$FGP/purged.json"'
 cat codex.log >> "$T/fg-codex.keep"; mv "$T/fg-codex.keep" codex.log
-# Antigravity：加一个账号、登录（和 10f2 一样），检测 Carbon、Neon。对话记录在共享的 ~/.gemini 里：记下原来有哪些，最后只删检测的
-fgb0=$(ls "$G/antigravity-cli/brain" 2>/dev/null)
+# Antigravity：加一个账号、登录（和 10f2 一样），检测 Carbon、Neon。对话在共享的 ~/.gemini 里：问完一道删掉那一个对话（对话记录、会话库、
+# 批注、「最近的会话」里的、账号的摘要库里的一行），原来有的不碰
+fgb0=$(ls "$G/antigravity-cli/brain" 2>/dev/null); fgv0=$(ls "$G/antigravity-cli/conversations" 2>/dev/null)
 rm -f "$T/fp_map"; mv agy.log "$T/fg-agy.keep" 2>/dev/null; : > agy.log; : > "$T/fp.log"
 run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1
 run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1
 AGD=$(ls -d "$H"/.cca/agy/accounts/alice-example-com-* 2>/dev/null); AG="$AGD/gemini"
 out=$(run COLUMNS=160 cca agy fingerprint alice 2>&1); rc=$?
 fgg=$(grep "^ARGS: .*--prompt-interactive=" agy.log | head -n 1); fgge=$(grep -A1 "^ARGS: .*--prompt-interactive=" agy.log | grep "^ENV: " | head -n 1)
-ok "cca agy fingerprint：旗舰 Carbon、次旗舰 Neon，回复像要的系列：正常" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Carbon +正常 +像 Carbon（100%）" && printf "%s" "$out" | grep -qE "^ +Neon +正常 +像 Neon" && [ "$(fgn "FP agy alice@example.com gemini-4-carbon ")" = 3 ] && [ "$(fgn "FP agy alice@example.com gemini-4-neon ")" = 3 ]'
+ok "cca agy fingerprint：旗舰 Carbon、次旗舰 Neon，回复像要的系列：正常" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Carbon +正常 +像 Gemini 4 Carbon$" && printf "%s" "$out" | grep -qE "^ +Neon +正常 +像 Gemini 4 Neon$" && [ "$(fgn "FP agy alice@example.com gemini-4-carbon ")" = 3 ] && [ "$(fgn "FP agy alice@example.com gemini-4-neon ")" = 3 ]'
 ok "Antigravity 的检测会话：账号自己的数据目录，--settings 信任工作目录（也挡住 ~/.cca 里的登录凭证），要的模型、低思考强度，题目经 --prompt-interactive 给（交互的会话，不是 -p）；登录存成文件、不自动更新、经账号的端口" 'printf "%s" "$fgg" | grep -qF "ARGS: --gemini_dir=$AG --settings {" && printf "%s" "$fgg" | grep -qF "\"trustedWorkspaces\": [\"$FGW\"]" && printf "%s" "$fgg" | grep -qF "\"permissions\": {" && printf "%s" "$fgg" | grep -qF -- "--model gemini-4-carbon --effort low --prompt-interactive=" && ! printf "%s" "$fgg" | grep -qE " (-p|--prompt|--print)( |=)" && printf "%s" "$fgge" | grep -q "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_CLI_DISABLE_AUTO_UPDATE=true " && printf "%s" "$fgge" | grep -qF "https_proxy=http://192.0.2.10:7902 "'
+fgav=$(grep -o '"agy:[0-9a-f-]*"' "$FGP/purged.json" | tr -d '"' | sed 's/^agy://')
+fgal=""; for c in $fgav; do for p in "$G/antigravity-cli/brain/$c" "$G/antigravity-cli/conversations/$c.db" "$AG/antigravity-cli/annotations/$c.pbtxt"; do [ ! -e "$p" ] || fgal="$fgal $p"; done; ! grep -qsF "$c" "$AG/antigravity-cli/cache/last_conversations.json" || fgal="$fgal last:$c"; done
+ok "问完一道就删掉 Antigravity 的对话：对话记录（brain）、会话库、批注、「最近的会话」里的、账号的摘要库里的那一行；原来有的对话照旧在；purged.json 记下 6 个" '[ -z "$fgal" ] && fgpk agy 6 && [ "$(ls "$G/antigravity-cli/brain" 2>/dev/null)" = "$fgb0" ] && [ "$(ls "$G/antigravity-cli/conversations" 2>/dev/null)" = "$fgv0" ] && [ -f "$AG/antigravity-cli/cache/last_conversations.json" ] && [ "$(sqlite3 "$AG/antigravity-cli/conversation_summaries.db" "select count(*) from conversation_summaries")" = 0 ]'
 fgs=$(gj state)
 ok "_gui state：Gemini 账号上也有上次检测的结论" 'printf "%s" "$fgs" | jok "acct(2, \"alice@example.com\")[\"fingerprint\"][\"models\"][0][\"series\"] == \"carbon\" and acct(2, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True"'
-# 收尾：检测会话的记录不留给后面统计折合金额、会话用量的几节；删掉加的 Gemini 账号和 agy.json（后面的用例照没用过 agy 写）
-FGS=$(printf '%s' "$FGW" | sed 's/[^A-Za-z0-9]/-/g')
-rm -rf "$H/.claude/projects/$FGS"
-grep -rlF "\"cwd\":\"$FGW\"" "$H/.codex/sessions" 2>/dev/null | while IFS= read -r f; do rm -f "$f"; done
-for c in $(ls "$G/antigravity-cli/brain" 2>/dev/null); do printf '%s\n' "$fgb0" | grep -qxF "$c" || rm -rf "$G/antigravity-cli/brain/$c"; done
+# 自动检测（cca _fp-auto：上报进程、查用量、会话结束时在后台起）：每天 6 点、18 点以后各一次，这台设备上登录着的官方账号这半天还没
+# 查过的都查一遍（第三方 API 账号按用量付费，不自动查）；自动查的也算进主动检测的 2 小时
+for f in "$AD" "$KAD" "$DD" "$AGD"; do "$TESTBIN" edit "j=$f/fingerprint.json" 'j["checked_epoch"] = j["checked_epoch"] - 86400'; done
+: > "$T/fp.log"; rm -f "$T/fp_map" "$FGP/auto.json"
+run CCA_FP_AUTO= cca _fp-auto >/dev/null 2>&1; rc=$?
+fgs=$(gj state)
+ok "cca _fp-auto：这半天还没查过的官方账号（Claude 的 alice、ChatGPT 的 dave、Gemini 的 alice）各查一遍，第三方 API 账号（kimi）不查；结论记着是自动检测的（_gui state 的 auto），记下这半天查完了（auto.json）" '[ $rc -eq 0 ] && [ "$(fgn "FP claude alice@example.com ")" = 6 ] && [ "$(fgn "FP claude kimi")" = 0 ] && [ "$(fgn "FP codex dave@example.com ")" = 6 ] && [ "$(fgn "FP agy alice@example.com ")" = 6 ] && jok "d[\"kind\"] == \"auto\" and d[\"by\"] == \"$FGH\"" < "$AD/fingerprint.json" && printf "%s" "$fgs" | jok "acct(0, \"alice@example.com\")[\"fingerprint\"][\"auto\"] is True and acct(1, \"dave@example.com\")[\"fingerprint\"][\"auto\"] is True and acct(2, \"alice@example.com\")[\"fingerprint\"][\"auto\"] is True and acct(0, \"kimi\")[\"fingerprint\"][\"auto\"] is False" && jok "d[\"settled\"] is True" < "$FGP/auto.json" && [ -z "$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null)" ] && [ ! -e "$H/.claude/projects/$FGS" ]'
+: > "$T/fp.log"
+run CCA_FP_AUTO= cca _fp-auto >/dev/null 2>&1
+out=$(runev COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
+ok "这半天都查过了：再起 cca _fp-auto 什么都不查；刚自动检测过的，主动检测也要等 2 小时" '[ "$(fgn "FP ")" = 0 ] && [ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "$fgre" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_recent\""'
+rm -f "$FGP/auto.json"
+run CCA_FP_AUTO= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
+for i in $(seq 1 200); do [ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && break; sleep 0.1; done
+ok "会话结束时（链接共享目录那一步）在后台起 cca _fp-auto：这半天都查过了，什么都不查，记下查完了" '[ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && [ "$(fgn "FP ")" = 0 ]'
+# 收尾：删掉加的 Gemini 账号和 agy.json（后面的用例照没用过 agy 写）
 run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
 rm -rf "$AGJ" "$H/.cca/agy"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'
 run cca ls >/dev/null 2>&1
 cat agy.log >> "$T/fg-agy.keep"; mv "$T/fg-agy.keep" agy.log
 cat claude.log >> "$T/fg-claude.keep"; mv "$T/fg-claude.keep" claude.log
 rm -f "$T/fg-alice.json" "$T/fg-listening"; mv "$T/fg-claude.key" "$T/claude.key" 2>/dev/null
-fgcx=$(grep -rlF "\"cwd\":\"$FGW\"" "$H/.codex/sessions" 2>/dev/null); fgb1=$(ls "$G/antigravity-cli/brain" 2>/dev/null)
-ok "（收尾）检测会话的记录删掉了（Claude Code、Codex、Antigravity 的），agy.json 也删了" '[ ! -e "$H/.claude/projects/$FGS" ] && [ -z "$fgcx" ] && [ "$fgb1" = "$fgb0" ] && [ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
+fgcx=$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null); fgb1=$(ls "$G/antigravity-cli/brain" 2>/dev/null)
+ok "（收尾）检测会话的记录都删掉了（Claude Code、Codex、Antigravity 的：后面统计折合金额、会话用量的几节从没有检测会话开始），agy.json 也删了" '[ ! -e "$H/.claude/projects/$FGS" ] && [ -z "$fgcx" ] && [ "$fgb1" = "$fgb0" ] && [ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
 
 fi
 if sect 10g; then
@@ -3054,7 +3085,7 @@ ok "会话结束：记下的删掉了" '! ls "$H"/.cca/accounts/*/live/cli-*.jso
 # 在真的终端里（stderr 是终端）：会话结束时说一句本次花了多少
 rm -f "$T/sl.done"
 { for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 \
+	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cd "$CCA_T/slp" && cca @alice -p hi; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 ok "在真的终端里：会话结束时说一句本次花了多少（状态栏记下的；会话记录里没有 cost-state 时只说金额）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$1.25" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
 # 用户自己配了状态栏（这里是项目里的 .claude/settings.json）：cca 不加自己的 statusLine（--settings 里的会顶掉用户的），照 Claude Code 自己的
@@ -5346,7 +5377,7 @@ if sect 11b6; then
 #       只说一声去掉了。这一节结束时停掉 Team 的服务器，假命令还原
 SH="$T/homes"; mkdir -p "$SH/Applications/cca.app/Contents/MacOS"
 printf '<plist><dict><key>CFBundleIdentifier</key><string>local.cca.app</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>' "$(ver)" > "$SH/Applications/cca.app/Contents/Info.plist"
-rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 scfg() { "$TESTBIN" check -f "c=$SH/.cca/config.json" -- "$1"; }   # 服务器那边的 config.json（c）
 # Team「云上组」：配置给 sam（走 US-S），指定安装节点 US-I，带着三个节点（US-X 没人用）
 SVT="$T/srv6"; tm_cert "$SVT"; ssh-keygen -q -t ed25519 -N '' -C root -f "$SVT/root" </dev/null >/dev/null 2>&1
@@ -5388,7 +5419,7 @@ if sect 11c; then
 # 11c. 一键安装（install.sh）：全新的 HOME，下载最新版、验签、安装
 H3="$T/home3"; mkdir -p "$H3" "$T/tmp3"
 sed "s|^RELEASE_KEY=\".*\"$|RELEASE_KEY=\"$TESTPUB test-release\"|" "$D/../install.sh" > "$T/install.sh"
-r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 publish 9.9.20
 out=$(r3 CCA_TTY="$(ans y n n)" CCA_POLICY_REPO=example/cca-policy bash "$T/install.sh" 2>&1); rc=$?
 ok "一键安装时带着 CCA_POLICY_REPO（3.6.0 以前打开维护者的共享）：只说一声去掉了、向 Team 的管理员要邀请链接，不生成 deploy key、不拉映射、不写进配置" 'printf "%s" "$out" | grep -q "维护者的映射 3.6.0 起去掉了（CCA_POLICY_REPO 不再起作用）：向 Team 的管理员要一个邀请链接，装好后运行 cca team join 加入" && [ ! -e "$H3/.cca/policy" ] && ! grep -q "\"policy\"" "$H3/.cca/config.json" && ! printf "%s" "$out" | grep -q "policy\.sh"'

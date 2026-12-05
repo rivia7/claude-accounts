@@ -228,7 +228,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   "usage_weeks_groups": null,
   "cost": { "…折合金额，见下面…" },
   "health": { "…出口检测结果，见 3.3…" },
-  "fingerprint": { "…上次模型检测的结论，见 3.6…" }
+  "fingerprint": { "…上次模型检测的结论，见 3.6…" },
+  "fingerprint_busy": null
 }
 ```
 
@@ -495,9 +496,14 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 
   App 只排版、不重算：柱的高低、哪一根是浅色（`partial`）、平均和合计都照这里的。
 - `health`：最近一次的出口检测结果（启动、`cca check` 时记下的），从没测过为 null。
-- `fingerprint`（新加的）：上次模型检测的结论（3.6，`cca [codex|agy] fingerprint` 记下的）：`{checked_epoch: 检测的时间, data_built_at: 参考库的日期, models: [...]}`，
-  `models` 的每一项和 3.6 的 `result.models[]` 一样（旗舰在前）。没检测过（旧版 cca 也是）为 null；跳过的那一次（没登录、端口连不上……）不改它。
-  App 在账号页「模型检测」一节照它画；只供参考的、过了很久的照样显示，写上是什么时候检测的。
+- `fingerprint`（新加的）：上次模型检测的结论（3.6，`cca [codex|agy] fingerprint` 记下的）：`{checked_epoch: 检测的时间, data_built_at: 参考库的日期, models: [...],
+  by: 在哪台设备上检测的, auto: 是不是自动检测的, next_epoch: 主动检测最早什么时候能再做}`，`models` 的每一项和 3.6 的 `result.models[]` 一样（旗舰在前）。
+  登录了这个账号的设备经 Team 共用一份结论：别的设备检测的也写在这里（没有 Team 的只有这台设备自己的）。`by` 是设备的名字（Team 里登记的，没有的是主机名；
+  旧的结论是 null），`auto` 是 cca 自己定时检测的（3.6「频率」），`next_epoch` 是上次算数的检测以后 2 小时（现在就能检测是 null）：App 照它灰掉「检测模型」，
+  不自己算间隔。没检测过（旧版 cca 也是）为 null；跳过的那一次（没登录、端口连不上……）不改它。
+  App 在账号页「模型检测」一节照它画；只供参考的、过了很久的照样显示，写上是什么时候、在哪台设备上检测的。
+- `fingerprint_busy`（新加的）：正在检测这个账号时是 `{by: 哪台设备, since: 开始的时间, here: 是不是这台设备}`（这台设备上的：App 点的、终端里的、自动检测的；
+  别的设备的：经 Team 看到它正在检测这个账号），没在检测为 null（旧版 cca 没有这一项）。App 照它说「正在检测」、灰掉「检测模型」。
 
 `config`：
 
@@ -1009,6 +1015,10 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 的参考库看回复像哪个模型（docs/dev/fingerprint.md）。经账号自己的出口、在工具平时用的**交互会话**里问（不用打印模式），会用掉一点额度；一个账号几分钟
 （一道题最多等 4 分钟），App 只查一个账号（`fingerprint KEY --json`），带着事件文件。人看的进度照旧写 stderr，stdout 输出：
 
+频率（docs/dev/fingerprint.md「频率」）：同一个账号主动检测 2 小时内最多一次；cca 每天 6 点、18 点以后各自动检测一次（`--auto`：辅助程序在后台起，
+用登录着的设备里先轮到的那一台；第三方 API 账号不自动检测），App 不用定时跑。登录了这个账号的设备经 Team 共用一份记录（哪台设备检测的、自动的还是主动的都算），
+没有 Team 的只看这台设备。没到时候的、正在检测的不检测（`skipped.why` 是 `recent`、`done`、`busy`）。
+
 ```json
 {
   "version": 1, "kind": "fingerprint", "tool": "claude", "generated_epoch": 1794042100.0,
@@ -1029,10 +1039,13 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 ```
 
 - `data`：这次用的参考数据（lm-detector 的参考库和检测器，cca 缓存在 `~/.cca/fingerprint/data.bin`，一天看一次有没有新的）：`built_at` 是参考库的日期，`models` 是收录了几个模型。
+  都没检测、这台设备还没有参考数据时是 null。
 - `accounts[]`：照给的先后。检测了的有 `result`（存进账号目录的 `fingerprint.json`，2.2 的 `fingerprint` 就是它），`skipped` 是 null；没检测的
   `result` 是 null，`skipped` 说为什么：`why` 是 `login`（没登录）| `mismatch`（登录的不是这个账号，`msg` 是登录的邮箱）| `route`（账号的出口没核实成）|
   `port`（账号的端口连不上，`msg` 是端口）| `region`（出口在受限的地区，`msg` 是出口检测的那句话）| `trace`（出口检测没成）| `apikey`（第三方 API 账号还没存 key）|
-  `prepare`（准备账号目录没成）| `error`（别的，`msg` 是原因），`text` 是给人看的那句话；`last` 是上次的结论（没检测过是 null），不被这次覆盖。
+  `prepare`（准备账号目录没成）| `recent`（新加的：2 小时内检测过）| `done`（新加的，`--auto`：这半天检测过）| `busy`（新加的：这台或别的设备正在检测这个账号）|
+  `error`（别的，`msg` 是原因），`text` 是给人看的那句话（`recent`、`done`、`busy` 的 `msg` 也是它：「11:00 在 mini 上检测过，13:00 以后可以再检测」
+  「mini 正在检测这个账号」）；`last` 是上次的结论（没检测过是 null），不被这次覆盖。
 - `result.models[]`：一个系列一项，旗舰在前。`request` 是让工具用的模型（Claude Code 的别名 `fable`、`opus`；Codex、agy 的模型表里这个系列最新的那个），
   工具的模型表里没有这个系列时是 null（`verdict` 是 `failed`，`note` 说清楚）；`served` 是工具记下的实际用的模型（没记是 null）；`asked`、`valid` 是出了几道题、
   几道题答出了能比的回复。`verdict`：`ok`（像要的那个系列：系列里的版本不细分）| `downgraded`（疑似降智：像同一家更低的系列，或者认不出系列的旧型号）|
@@ -1041,14 +1054,17 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
   App 不认识的值当 `failed`。`like` 是回复像什么（系列名 `Opus`、旧型号 `gpt-5.4`、别家 `DeepSeek`；`ok` 时是要的系列），`confidence` 是那一组在参考库里的概率（0～1，
   没有校准过的概率时 null），`top` 是参考库里最像的那一个模型（`p` 是它自己的概率，可能是 null），这三个只在 `ok`、`downgraded`、`mismatch`、`other_vendor` 时有，
   别的是 null。`tentative`：只供参考（有效回复不到三份、没有校准过的概率、最像的那一组不到 40%）。`note` 是 cca 的说明（没有是 null），App 原样显示。
-  把握是在参考库收录的模型里比出来的：没收录的模型认不出来，App 照这个意思说一句（附 `data.built_at`）。
+  把握是在参考库收录的模型里比出来的：没收录的模型认不出来。
 - 退出码：0 至少检测了一个账号（各系列的结论看 `verdict`）；1 一个都没检测成（JSON 照样输出；设了 `CCA_EVENTS` 时每个账号另有一条 `fail` 事件，`code` 照
   `skipped.why`：`login` → `not_logged_in`、`mismatch` → `login_mismatch`、`port` → `port_closed`、`region` → `region_restricted`、`trace` → `no_exit_ip`、
-  `apikey` → `key_missing`，别的是 `error`；`message` 是那句话，几个账号时前面加「账号：」）。下载不了参考数据时不输出 JSON，退出码 1，`fail` 的 `fp_data`；共享设置里有会盖掉账号设置的配置时
+  `apikey` → `key_missing`、`recent` 和 `done` → `fp_recent`、`busy` → `fp_busy`，别的是 `error`；`message` 是那句话，几个账号时前面加「账号：」）。下载不了参考数据时不输出 JSON，退出码 1，`fail` 的 `fp_data`；共享设置里有会盖掉账号设置的配置时
   `settings_conflict`（同 4.1）。
-- 采样的会话照常算进折合金额和会话用量（和用户自己开的一样：那几道题确实用了额度），工作目录是 `~/.cca/fingerprint/work`。没检测过的账号 2.2 的 `fingerprint` 是 null。
-- App 何时运行：只在用户点账号页「模型检测」一节的「检测模型」时（要 `can.fingerprint`），不定时跑；同一个账号一次一个，跑着的时候不挡这个账号别的操作。
-  做完再读一次 `state`。配对的手机经远程管理请电脑做（`fingerprint`，server/README.md「启动器」），结论在手机上账号的状态里。
+- 每问完一道题就删掉那次会话在本机留下的记录（会话记录、历史、Codex 的线程库、agy 的对话和摘要……，docs/dev/fingerprint.md「检测完清理」），不算进折合金额和会话用量
+  （用掉的额度在 5 小时、每周的用量里照样看得到）。工作目录是 `~/.cca/fingerprint/work`。没检测过的账号 2.2 的 `fingerprint` 是 null。
+- App 何时运行：只在用户点账号页「模型检测」一节的「检测模型」时（要 `can.fingerprint`；`fingerprint_busy` 不是 null、`fingerprint.next_epoch` 还没到时灰着），
+  定时的检测是 cca 自己做的；同一个账号一次一个，跑着的时候不挡这个账号别的操作。做完再读一次 `state`；没检测的（`skipped.why` 是 `recent`、`done`、`busy`）
+  提示 `skipped.text`。配对的手机经远程管理请电脑做（`fingerprint`，server/README.md「启动器」），结论、`by`、`next_epoch` 和 `fingerprint_busy` 在手机上账号的
+  状态里（`fp`、`fpb`，docs/dev/remote.md「手机上的账号」）。
 
 ## 4. 事件和同意（`CCA_EVENTS`、`CCA_GRANT`）
 
@@ -1089,7 +1105,8 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   信任哪些转发中转照 Team 的配置，这台设备上登记不了；3.8.0 起 `mail setup --account`：这个账号收登录邮件的 Gmail 是 Team 给的，这台设备上配不了，4.11）| `node_pinned`（`node use`：Team 的配置锁定了这个账号的节点）|
   `hub_ssh`（`team deploy` 在 App 里问的服务器登录不上：密码错了三次、主机密钥和记下的不一样，4.6 的 `hub.deploy`、`hub.password`；
   删除 Team 时登录不上的不是它：问要不要照样删，`team.keep_server`）|
-  `fp_data`（新加的，`fingerprint`：下载不了模型检测的参考数据，3.6）|
+  `fp_data`（新加的，`fingerprint`：下载不了模型检测的参考数据，3.6）| `fp_recent`（新加的，`fingerprint`：2 小时内检测过，`--auto` 是这半天检测过，3.6）|
+  `fp_busy`（新加的，`fingerprint`：这台或别的设备正在检测这个账号，3.6）|
   `update_token`（3.8.13 起，私有版：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；App 的补救是「重新输入令牌…」）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；

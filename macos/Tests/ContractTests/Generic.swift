@@ -1158,8 +1158,11 @@ func genericFingerprint(_ name: String, _ d: Data) -> FingerprintDoc? {
     let raw = jsonObject(d) as? [String: Any] ?? [:]
     check("\(name) version 1", doc.version == 1)
     check("\(name) kind fingerprint", doc.kind == "fingerprint")
-    check("\(name) 有 generated_epoch、参考数据的日期和模型数", isNumber(raw["generated_epoch"]) && doc.data?.builtAt != nil && (doc.data?.models ?? 0) > 0)
     let rawAccounts = raw["accounts"] as? [[String: Any]] ?? []
+    // 都没检测（2 小时内检测过、正在检测……）、这台设备还没有参考数据时 data 是 null
+    let checked = doc.accounts.contains { $0.result != nil }
+    check("\(name) 有 generated_epoch；检测了的有参考数据的日期和模型数", isNumber(raw["generated_epoch"])
+          && (doc.data.map { $0.builtAt != nil && ($0.models ?? 0) > 0 } ?? (!checked && isNull(raw["data"]))))
     check("\(name) 账号都解码了", rawAccounts.count == doc.accounts.count && !doc.accounts.isEmpty)
     for a in doc.accounts {
         check("\(name) \(a.key) 有结论和没检测的原因正好一个", (a.result == nil) != (a.skipped == nil))

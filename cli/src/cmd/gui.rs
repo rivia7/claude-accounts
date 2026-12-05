@@ -615,6 +615,8 @@ fn gui_account(
         "health" => health_view(k, v, now),
         // 上次模型检测的结论（PROTOCOL 2.2；没检测过是 null）
         "fingerprint" => super::fingerprint::report::state_view(tool, k),
+        // 正在检测这个账号（这台设备上、别的设备上；3.9.18 起，PROTOCOL 2.2），没有是 null
+        "fingerprint_busy" => super::fingerprint::report::busy_state(tool, k),
         "hub" => hub.map(|h| h.name()),
     };
     // 这个账号是哪个 Team 给的（编号；不是 Team 给的没有这一项）：不看它的服务器这台设备用不用得了。第三方 API 账号不是谁给的

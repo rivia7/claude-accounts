@@ -1430,6 +1430,17 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
     if let Some(fp) = a.dict("fingerprint").and_then(|f| fp_of(&f)) {
         d.set("fp", fp);
     }
+    // 正在检测这个账号（快照里的 fingerprint_busy）：哪台设备（here：就是这台电脑）、什么时候开始的；手机照它灰掉「检测模型」
+    if let Some(b) = a.dict("fingerprint_busy") {
+        let e = dict! { "by" => text(&b, "by", 48) };
+        if let V::Int(t) = epoch(&b, "since") {
+            e.set("since", t);
+        }
+        if flag(&b, "here") {
+            e.set("here", true);
+        }
+        d.set("fpb", e);
+    }
     d
 }
 
@@ -1438,7 +1449,8 @@ const FP_MODELS: usize = 4;
 
 /// 上次模型检测的结论（快照里账号的 `fingerprint`，PROTOCOL 2.2）里手机要的：什么时候查的（`at`）、参考数据是哪天的（`data`）、每个系列的 `series`、`label`、`verdict`
 /// （cca 的结论码）、`valid` / `asked`（几道题答出来了），像什么时另有 `like`、`confidence`（0～1）、`top`（参考库里最像的那个模型的名字），
-/// 只供参考的有 `tentative`，cca 的说明有 `note`（不带邮箱、网址、地址：和远程管理回的话一个规矩）。和 Mac App 的「模型检测」一节一个说法
+/// 只供参考的有 `tentative`，cca 的说明有 `note`（不带邮箱、网址、地址：和远程管理回的话一个规矩）；在哪台设备上检测的 `by`、自动检测的
+/// `auto`、主动检测要等到的 `next`（cca 给的 next_epoch：手机照它灰掉「检测模型」，不自己算间隔）。和 Mac App 的「模型检测」一节一个说法
 /// （.claude/rules/fingerprint.md 列着要一起改的）；一个系列都没有（坏了的结果）是 None
 fn fp_of(f: &Dict) -> Option<Dict> {
     let models = List::new();
@@ -1478,6 +1490,16 @@ fn fp_of(f: &Dict) -> Option<Dict> {
     let d = dict! { "models" => models };
     if let V::Int(t) = epoch(f, "checked_epoch") {
         d.set("at", t);
+    }
+    let by = text(f, "by", 48);
+    if !by.is_empty() {
+        d.set("by", by);
+    }
+    if flag(f, "auto") {
+        d.set("auto", true);
+    }
+    if let V::Int(t) = epoch(f, "next_epoch") {
+        d.set("next", t);
     }
     // 用的参考数据是哪天的（data_built_at 的日期：「参考数据 2026-11-20（lm-detector）」）
     let day: String = f.str("data_built_at").map(|s| s.chars().take(10).collect()).unwrap_or_default();
@@ -2285,7 +2307,8 @@ mod tests {
         checked.set(
             "fingerprint",
             dict! {
-                "checked_epoch" => 1_794_000_100.7, "data_built_at" => "2026-11-20T00:00:00Z",
+                "checked_epoch" => 1_794_000_100.7, "data_built_at" => "2026-11-20T00:00:00Z", "by" => "mini", "auto" => true,
+                "next_epoch" => 1_794_007_300.7,
                 "models" => V::List(List::from_vec(vec![
                     V::Dict(dict! { "series" => "fable", "label" => "Fable", "verdict" => "ok", "tentative" => false, "confidence" => 0.987,
                         "like" => "Fable", "top" => dict! { "id" => "claude-fable-5-2", "name" => "Claude Fable 5.2", "p" => 0.9 }, "valid" => 3, "asked" => 3, "note" => V::None }),
@@ -2308,10 +2331,31 @@ mod tests {
             one(fp),
             concat!(
                 r#"{"models":[{"series":"fable","label":"Fable","verdict":"ok","valid":3,"asked":3,"like":"Fable","confidence":0.99,"top":"Claude Fable 5.2"},"#,
-                r#"{"series":"opus","label":"Opus","verdict":"limit","valid":0,"asked":1,"note":"API Error: see … or ask bob"}],"at":1794000100,"data":"2026-11-20"}"#
+                r#"{"series":"opus","label":"Opus","verdict":"limit","valid":0,"asked":1,"note":"API Error: see … or ask bob"}],"at":1794000100,"#,
+                r#""by":"mini","auto":true,"next":1794007300,"data":"2026-11-20"}"#
             )
         );
         assert!(rows.get(1).unwrap().as_dict().unwrap().get("fp").is_none(), "没检测过：不写");
+        assert!(rows.get(0).unwrap().as_dict().unwrap().get("fpb").is_none(), "没在检测：不写");
+    }
+
+    #[test]
+    fn fingerprint_busy_reaches_the_phone() {
+        // 正在检测这个账号（快照里的 fingerprint_busy）：哪台设备、什么时候开始的，在这台电脑上的带 here；手机照它灰掉「检测模型」
+        let busy = acct(V::None, V::None);
+        busy.set("fingerprint_busy", dict! { "by" => "air", "since" => 1_794_000_000.5, "here" => false });
+        let here = acct(V::None, V::None);
+        here.set("key", "b@example.com");
+        here.set("id", "b@example.com");
+        here.set("fingerprint_busy", dict! { "by" => "mini", "since" => 1_794_000_060.0, "here" => true });
+        let accts = accts_of(&[busy, here]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = doc_for(&P, &refs, &cx(None), full(2)).list("accounts").unwrap();
+        let fpb = |i: usize| {
+            json::dumps(&V::Dict(rows.get(i).unwrap().as_dict().unwrap().dict("fpb").unwrap()), json::Fmt::new().compact())
+        };
+        assert_eq!(fpb(0), r#"{"by":"air","since":1794000000}"#);
+        assert_eq!(fpb(1), r#"{"by":"mini","since":1794000060,"here":true}"#);
     }
 
     #[test]

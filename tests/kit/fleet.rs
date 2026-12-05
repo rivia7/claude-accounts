@@ -743,6 +743,7 @@ impl Device {
             ("CCA_SELF", text(&bin.join("cca"))),
             ("CCA_KEYSTORE", "file".to_string()),
             ("CCA_COST", "off".to_string()),
+            ("CCA_FP_AUTO", "off".to_string()),
             ("CCA_COST_LINE", "off".to_string()),
         ] {
             env.insert(k.to_string(), v);

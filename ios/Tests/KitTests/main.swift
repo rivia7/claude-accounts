@@ -690,6 +690,16 @@ do {
           "账号的 fp：一个系列都认不出、样子不对的是 nil（同没检测过）；参考数据的日期样子不对的不认")
     check(row(nil, true)?.fingerprintCan == true && row(nil, nil)?.fingerprintCan == false && row(nil, 1)?.fingerprintCan == false,
           "账号的 fp_can：true 才认（能请电脑检测模型）")
+    let shared = row(["at": 1794000100, "by": " mini\u{7} ", "auto": true, "next": 1794007300, "models": [["series": "fable", "verdict": "ok"]]], nil)?.fingerprint
+    check(shared?.by == "mini" && shared?.auto == true && shared?.nextEpoch == 1794007300
+          && f?.by == nil && f?.auto == false && f?.nextEpoch == nil
+          && row(["by": "", "auto": "yes", "next": "x", "models": [["series": "fable", "verdict": "ok"]]], nil)?.fingerprint.map { [$0.by == nil, !$0.auto, $0.nextEpoch == nil] } == [true, true, true],
+          "账号的 fp：在哪台设备上检测的（清理过）、自动检测的、几点以后可以再检测；没有、样子不对的照没有")
+    var busy: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+    busy["fpb"] = ["by": "air", "since": 1794000000, "here": true]
+    check(AccountStatus(json: busy)?.fingerprintBusy == AccountFingerprintBusy(by: "air", since: 1794000000, here: true)
+          && row(nil, nil)?.fingerprintBusy == nil,
+          "账号的 fpb：正在检测（哪台设备、什么时候开始的、是不是就是那台电脑）；没有是 nil")
 }
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")

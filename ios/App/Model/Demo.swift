@@ -152,7 +152,14 @@ final class DemoBackend: Backend {
             let st = DemoAccounts.status(peer.pid, machine: peer.name, now: Date().timeIntervalSince1970, tweaks: tweaks)
             guard let x = st?.accounts.first(where: { $0.id == a }) else { return .refused(code: "no_account", text: "") }
             guard x.fingerprintCan else { return .refused(code: "unsupported", text: "") }
-            tweaks.fingerprint[a] = Date().timeIntervalSince1970
+            // 正在检测、2 小时内检测过的和真的 cca 一样不检测（回 cca 的原因码和那句话）
+            let now = Date().timeIntervalSince1970
+            if x.fingerprintBusy != nil { return .refused(code: "fp_busy", text: "这个账号正在检测") }
+            if let f = x.fingerprint, let next = f.nextEpoch, next > now {
+                let at = UsageText.clock(f.checkedEpoch ?? now) + (f.by.map { " 在 \($0) 上" } ?? " ")
+                return .refused(code: "fp_recent", text: at + "检测过，" + UsageText.clock(next) + " 以后可以再检测")
+            }
+            tweaks.fingerprint[a] = now
             return .pending
         }
         return .done(text: "")
@@ -290,7 +297,7 @@ enum DemoAccounts {
         case "b2": accounts = [second(now), go(now), gemini(now)]
         default: return nil
         }
-        accounts = tweaks.apply(accounts, pid: pid, now: now)
+        accounts = tweaks.apply(accounts, pid: pid, machine: machine, now: now)
         // 和真的一样经 JSON 读一遍（数、true / false 的样子和服务器给的一样）
         var doc: [String: Any] = ["v": 1, "machine": machine, "accounts": accounts, "at": now - 180]
         let host = "team.example.com:18445"
@@ -334,9 +341,10 @@ enum DemoAccounts {
     }
 
     /// 模型检测的结论（宿主的 fp，status.rs 的 fp_of）：一个系列是（系列、叫法、结论、像什么、把握、最像的模型）；答出来的照 3/3 算，
-    /// 额度用完的是 0/1，tentative 里的系列只供参考（2/3）
-    static func fp(_ models: [(String, String, String, String?, Double?, String?)], at: Double, tentative: Set<String> = []) -> [String: Any] {
-        ["at": at.rounded(), "data": "2026-11-20", "models": models.map { m -> [String: Any] in
+    /// 额度用完的是 0/1，tentative 里的系列只供参考（2/3）；by 是在哪台设备上检测的，auto 是自动检测的，next 是主动检测要等到的时候
+    static func fp(_ models: [(String, String, String, String?, Double?, String?)], at: Double, tentative: Set<String> = [], by: String? = nil,
+                   auto: Bool = false, next: Double? = nil) -> [String: Any] {
+        var d: [String: Any] = ["at": at.rounded(), "data": "2026-11-20", "models": models.map { m -> [String: Any] in
             let limit = m.2 == "limit", unsure = tentative.contains(m.0)
             var e: [String: Any] = ["series": m.0, "label": m.1, "verdict": m.2, "valid": limit ? 0 : unsure ? 2 : 3, "asked": limit ? 1 : 3]
             if let like = m.3 { e["like"] = like }
@@ -346,6 +354,10 @@ enum DemoAccounts {
             if limit { e["note"] = "API Error: Rate limit reached for requests" }
             return e
         }]
+        if let by { d["by"] = by }
+        if auto { d["auto"] = true }
+        if let next { d["next"] = next.rounded() }
+        return d
     }
 
     private static func usage(_ now: Double, _ extra: [String: Any]) -> [String: Any] {
@@ -381,10 +393,10 @@ enum DemoAccounts {
                 "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"], ["id": team(2), "name": "书房组", "alias": "书房-1"]],
                 // 时区跟出口开着（能远程管理的电脑上的官方账号才有）
                 "tz": true,
-                // 昨天检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
+                // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
                 "fp_can": true,
                 "fp": fp([("fable", "Fable", "ok", "Fable", 0.98, "Claude Fable 5.2"), ("opus", "Opus", "downgraded", "Sonnet", 0.86, "Claude Sonnet 5.5")],
-                         at: now - 26 * 3600),
+                         at: now - 26 * 3600, by: "工作室的 Mac mini", auto: true),
                 "net": ["result": "ok", "trust": 97, "trust_label": "极度纯净", "dns": "ok", "webrtc": "ok", "at": (now - 25 * 60).rounded(), "source": "launch"],
                 "cost": cost(160, weeks: 11, weekEnd: weekly, now: now, seed: 0.3, hit: [0.9741, 0.9752],
                              models: [("claude-opus-5-5", 0.66, nil), ("claude-sonnet-5-5", 0.30, nil), ("claude-haiku-5-6", 0.04, "claude-haiku-5-5")],
@@ -402,9 +414,10 @@ enum DemoAccounts {
         return ["id": id(2), "aid": aid(2), "tool": "codex", "name": "个人", "kind": "oauth", "login": "logged_in", "plan": "Plus",
                 "tier": "standard", "busy": false, "color": "#30A46C", "badge": "个", "team": "示例 Team",
                 "tz": true,
-                // 三天前检测过模型：都正常
+                // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
                 "fp_can": true,
-                "fp": fp([("astra", "Astra", "ok", "Astra", 0.95, "GPT-6.2 Astra"), ("sol", "Sol", "ok", "Sol", 0.91, "GPT-6.1 Sol")], at: now - 3 * 86400),
+                "fp": fp([("astra", "Astra", "ok", "Astra", 0.95, "GPT-6.2 Astra"), ("sol", "Sol", "ok", "Sol", 0.91, "GPT-6.1 Sol")], at: now - 40 * 60,
+                         by: "MacBook Air", next: now - 40 * 60 + 7200),
                 "team_aliases": [["id": team(1), "name": "示例 Team", "alias": "示例 Team-1"]],
                 "net": ["result": "ok", "trust": 88, "trust_label": "纯净", "dns": "ok", "webrtc": "ok", "at": (now - 3 * 3600 - 600).rounded(), "source": "check"],
                 "cost": cost(22, weeks: 6, weekEnd: weekly, now: now, seed: 1.1, hit: [0.9093, 0.9107],
@@ -700,7 +713,7 @@ struct DemoTweaks {
     var exitTz: [String: Bool] = [:]
     /// Team 不再给的账号定了的（账号的编号 → 从列表里拿掉了没有：删了、移出了的拿掉，保留的不再问）
     var dropped: [String: Bool] = [:]
-    /// 请电脑检测过模型的（账号的编号 → 什么时候请的：过 25 秒换上新的结论）
+    /// 请电脑检测过模型的（账号的编号 → 什么时候请的：25 秒内是正在检测，过了换上新的结论）
     var fingerprint: [String: Double] = [:]
 
     /// 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的
@@ -713,7 +726,7 @@ struct DemoTweaks {
                 "choices": zip(ids, names).map { ["id": $0, "name": $1] }]
     }
 
-    func apply(_ accounts: [[String: Any]], pid: String, now: Double) -> [[String: Any]] {
+    func apply(_ accounts: [[String: Any]], pid: String, machine: String, now: Double) -> [[String: Any]] {
         var out = accounts.map { a -> [String: Any] in
             var a = a
             let id = a["id"] as? String ?? ""
@@ -724,7 +737,9 @@ struct DemoTweaks {
                 let tool = a["tool"] as? String ?? "claude"
                 let series = tool == "codex" ? [("astra", "Astra"), ("sol", "Sol")] : tool == "agy" ? [("carbon", "Carbon"), ("neon", "Neon")]
                     : [("fable", "Fable"), ("opus", "Opus")]
-                a["fp"] = DemoAccounts.fp(series.map { ($0.0, $0.1, "ok", $0.1, 0.97, nil) }, at: asked + 25)
+                a["fp"] = DemoAccounts.fp(series.map { ($0.0, $0.1, "ok", $0.1, 0.97, nil) }, at: asked + 25, by: machine, next: asked + 25 + 7200)
+            } else if let asked = fingerprint[id] {
+                a["fpb"] = ["by": machine, "since": asked.rounded(), "here": true]
             }
             // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
             if let ts = a["team_aliases"] as? [[String: Any]] {

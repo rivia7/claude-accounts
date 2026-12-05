@@ -235,7 +235,7 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
 /// （conversations/<会话 id>.db，SQLite：用系统的 sqlite3 写）里加一次 Gemini 4 Neon 的回复：gen_metadata 一行（模型编号 1532、
 /// 名字），steps 一行（时间是现在，100 万输入、10 万输出、2 万缓存读：按 3 / 15 / 0.15 美元每百万折合 4.503 美元）。protobuf 的字段号、
 /// 日志里的那几句照 cli/src/cmd/cost/agy.rs
-fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
+pub(super) fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
     reply_at(t, cli, conv, acp, 0)
 }
 

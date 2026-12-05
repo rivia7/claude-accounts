@@ -629,6 +629,9 @@ enum Texts {
         case "alias_no_team":
             if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }
             return "电脑上这个 Team 已没有给这个账号别名，列表已刷新"
+        case "fp_recent", "fp_busy":
+            // 2 小时内检测过、正在检测：电脑上的 cca 说的那句（「11:00 在 mini 上检测过，13:00 以后可以再检测」，和 Mac App 的提示一样）
+            return nonEmpty(text) ?? (code == "fp_busy" ? "这个账号正在检测" : "这个账号刚检测过")
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -698,38 +701,34 @@ enum Texts {
         }
     }
 
-    /// 一个系列下面的说明：像什么（多大把握）、参考库里最像哪个模型、只供参考、几道题有效、cca 的说明
+    /// 一个系列下面的说明：回答最像参考库里的哪个模型（只供参考的注明），或者 cca 的说明（Mac 的 Texts.fingerprintDetail）
     static func fingerprintDetail(_ m: AccountFingerprint.Model) -> String {
         var parts: [String] = []
-        if m.compared, let like = m.like {
-            parts.append("像 \(like)" + (m.confidence.map { "（\(Int(($0 * 100).rounded()))%）" } ?? ""))
-            if let top = m.top { parts.append("最像 \(top)") }
+        if m.compared {
+            if let like = m.top ?? m.like { parts.append("像 \(like)") }
             if m.tentative { parts.append("仅供参考") }
         }
-        if m.asked > 0, m.valid > 0 { parts.append("有效 \(m.valid)/\(m.asked)") }
         if let n = m.note { parts.append(n) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: "，")
     }
 
-    /// 最下面那一行：什么时候检测的、用的参考数据
-    static func fingerprintFooter(_ f: AccountFingerprint, now: Double) -> String {
-        var parts: [String] = []
-        if let at = f.checkedEpoch { parts.append(agoPhrase(now - at) + "检测") }
-        if let d = f.dataDate { parts.append("参考数据 \(d)（lm-detector）") }
-        parts.append("把握是在参考库收录的模型里比出来的，没收录的认不出来")
-        return parts.joined(separator: " · ")
+    /// 最下面那一行：什么时候在哪台设备上检测的（自动检测的注明），主动检测要等到几点（「3 分钟前在 mini 上检测，13:00 以后可以再检测」）
+    static func fingerprintFooter(_ f: AccountFingerprint, now: Double, calendar: Calendar = .current) -> String {
+        guard let at = f.checkedEpoch else { return "" }
+        var s = agoPhrase(now - at) + (f.by.map { "在 \($0) 上" } ?? "") + (f.auto ? "自动检测" : "检测")
+        if let next = f.nextEpoch, next > now { s += "，" + UsageText.backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
+        return s
     }
 
-    /// 检测什么、怎么检测（还没检测过时那一句）
-    static func fingerprintAbout(_ tool: String) -> String {
+    /// 检测什么（还没检测过时那一句）。auto：官方账号每天自动检测两次（第三方 API 账号按用量付费，不自动检测）
+    static func fingerprintAbout(_ tool: String, auto: Bool = true) -> String {
         let series: String
         switch tool {
         case "codex": series = "Astra、Sol"
         case "agy": series = "Carbon、Neon"
         default: series = "Fable、Opus"
         }
-        return "给旗舰、次旗舰模型（\(series)）各出 3 道题，照 lm-detector 的参考库看回复像哪个模型：像同一家更低的系列、认不出系列的旧型号或别家的模型，"
-            + "就是疑似降智。经这个账号的出口、在 \(cliProduct(tool) ?? "工具") 的交互会话里问，会用掉一点额度，要几分钟。"
+        return "看看 \(series) 有没有被偷偷换成别的模型。" + (auto ? "每天自动查两次，也可以手动查；" : "") + "一次要几分钟，会用掉一点额度。"
     }
 
     /// 在电脑上检测的命令（不能请电脑做时，尚未检测那一句里说）
@@ -737,10 +736,23 @@ enum Texts {
         commandPrefix(a.tool) + " fingerprint " + shellWord(nonEmpty(a.name) ?? "账号")
     }
 
-    /// 请电脑检测了、还没等到结论（Mac App 正在检测的那一行）
-    static func fingerprintAsked(since: Double, now: Double) -> String {
+    /// 正在检测的那一行：检测了多久（请电脑检测了、还没等到结论时也这么说）
+    static func fingerprintRunning(since: Double, now: Double) -> String {
         let secs = now - since
-        return "电脑正在检测（已 " + (secs < 60 ? "不到 1 分钟" : "\(Int(secs / 60)) 分钟") + "，一般要几分钟），完成后自动更新…"
+        return secs < 60 ? "正在检测…" : "正在检测（已 \(Int(secs / 60)) 分钟）…"
+    }
+
+    /// 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）
+    static func fingerprintBusy(_ b: AccountFingerprintBusy, now: Double) -> String {
+        let run = fingerprintRunning(since: b.since ?? now, now: now)
+        return b.here || b.by.isEmpty ? run : "\(b.by) " + run
+    }
+
+    /// 「检测模型」按不了的原因：正在检测、2 小时内检测过（电脑上的 cca 给的 next）；能检测是 nil
+    static func fingerprintWait(_ f: AccountFingerprint?, busy: AccountFingerprintBusy?, now: Double, calendar: Calendar = .current) -> String? {
+        if let b = busy { return b.here || b.by.isEmpty ? "这个账号正在检测" : "\(b.by) 正在检测这个账号" }
+        if let next = f?.nextEpoch, next > now { return UsageText.backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
+        return nil
     }
 
     /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）

@@ -2117,8 +2117,9 @@ pub fn codex_step(cur: &Dict, raw: &[u8]) -> R<Option<CodexReq>> {
         if let Some(x) = p.get("cwd").filter(|x| x.is_str()) {
             cur.set("cwd", x);
         }
-        // 第三方的接口（cca 的 API 账号也是）：不是官方账号的用量
-        cur.set("skip", prov.as_ref().and_then(|x| x.as_str()).is_some_and(|x| !x.is_empty() && x != "openai"));
+        // 第三方的接口（cca 的 API 账号也是）：不是官方账号的用量；模型检测的会话（fingerprint/clean.rs）：问完就删，不算
+        let detect = p.get("cwd").and_then(|x| x.as_str().map(crate::cmd::fingerprint::clean::is_work)).unwrap_or(false);
+        cur.set("skip", detect || prov.as_ref().and_then(|x| x.as_str()).is_some_and(|x| !x.is_empty() && x != "openai"));
     } else if has(head, b"\"turn_context\"") {
         let d = line_doc(raw)?;
         let p = d.dict("payload");
@@ -2264,9 +2265,11 @@ fn by_birth(paths: Vec<(String, String)>) -> Vec<(String, String)> {
 fn cost_files() -> Vec<(FileKind, String, String)> {
     let root = path::join(&claude().master, "projects");
     let (mut mains, mut subs) = (Vec::new(), Vec::new());
+    // 模型检测的会话（fingerprint/clean.rs）：问完就删，不算进折合金额、「会话用量」
+    let skip = crate::cmd::fingerprint::clean::claude_work_dirs();
     for project in visible(&root) {
         let pdir = path::join(&root, &project);
-        if !path::isdir(&pdir) {
+        if !path::isdir(&pdir) || skip.contains(&project) {
             continue;
         }
         for name in visible(&pdir) {

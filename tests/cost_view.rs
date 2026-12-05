@@ -69,6 +69,7 @@ pub const MODULE: Module = Module {
         case!(scan_state),
         case!(terminal_view),
         case!(sessions_index),
+        case!(detection_sessions_skipped),
         // Crypto：密文的格式、和别的设备同步
         case!(old_key_later),
         case!(seal_open),
@@ -2249,6 +2250,47 @@ fn terminal_view(t: &mut Ctx) {
     fsx::write(cca.join("config.json"), dumps(&obj! { "cost" => false }));
     let r = fx.dev().run(&["cost-show", "table", "120", "week"], &ro("claude"));
     assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (2, "折合金额关掉了（config.json 里写着 \"cost\": false）\n", ""));
+}
+
+/// 模型检测的会话不算（fingerprint/clean.rs：问完就删；这里是删之前统计碰巧读到的、3.9.17 留下的）：共享的 projects 里检测的工作目录
+/// （~/.cca/fingerprint/work，照真实路径起的名字）那个目录不读；Codex 的 session_meta 的工作目录是它的不算；删掉了的（purged.json 里的
+/// `工具:会话 id`）下次统计时从「会话用量」里去掉
+fn detection_sessions_skipped(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    fx.two_accounts("alice(alice@example.com)", "bob(bob@example.com)", false);
+    let work = fx.dev().cca.join("fingerprint/work");
+    mkdirs(&work);
+    let real = std::fs::canonicalize(&work).expect("工作目录").to_string_lossy().to_string();
+    let slug: String = real.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let dproj = fx.dev().home.join(".claude/projects").join(&slug);
+    mkdirs(&dproj);
+    let sid = "11111111-2222-4333-8444-555555555555";
+    fsx::write(
+        dproj.join(format!("{sid}.jsonl")),
+        jl(&[owner(U1, sid), reply(t0 + 60, "fp1", sid, OPUS, &[("cwd", real.as_str())])]),
+    );
+    // 一模一样的回复在平常的目录里：照算（不然上面那条不算也说明不了什么）
+    fsx::write(fx.proj.join("n1.jsonl"), jl(&[owner(U1, "n1"), reply(t0 + 60, "nn1", "n1", OPUS, &[("cwd", "/work")])]));
+    let usage = obj! {
+        "input_tokens" => 100, "cached_input_tokens" => 0, "output_tokens" => 10, "reasoning_output_tokens" => 0, "total_tokens" => 110,
+    };
+    let rollout = |id: &str, cwd: &str| {
+        let meta = obj! { "id" => id, "creator_user_id" => U3, "model_provider" => "openai", "cwd" => cwd };
+        jl(&[fx.codex(t0 + 40, "session_meta", meta), fx.tokens(t0 + 50, &usage, &usage)])
+    };
+    fsx::write(fx.rollouts.join("rollout-fp.jsonl"), rollout("th-fp", &real));
+    fsx::write(fx.rollouts.join("rollout-n.jsonl"), rollout("th-n", "/work/codex"));
+    let s = fx.scan();
+    assert_eq!(s.records, 2, "只算平常目录里的那两条（Claude、Codex 各一条）");
+    let mut ids = keys(&fx.j["si"]);
+    ids.sort();
+    assert_eq!(ids, ["claude:n1", "codex:th-n"]);
+    // 删掉了的：下次统计时不再列（小时数据里照旧有）
+    let gone = format!(r#"{{"v": 1, "keys": {{"claude:n1": {}}}}}"#, now_secs());
+    fsx::write(fx.dev().cca.join("fingerprint/purged.json"), gone);
+    fx.scan();
+    assert_eq!(keys(&fx.j["si"]), ["codex:th-n"]);
 }
 
 /// 每个会话的用量（cost/sessions.rs）：scan.json 的 si 一个会话一行（子代理的回复记在所在的会话下面：Codex 按 session_meta 的

@@ -57,6 +57,7 @@ pub const MODULE: Module = Module {
         case!(keyshare_before_presence),
         case!(keyshare_bad_files),
         case!(keyshare_force_waits),
+        case!(fingerprint_shared),
         case!(cost_many_accounts),
         case!(cost_sync),
         case!(cost_sync_former),
@@ -1714,6 +1715,94 @@ fn keyshare(t: &mut Ctx) {
     assert_eq!(a.stored(), (0, k1.clone()), "登录以后：按记下的时间比，新的胜出");
     let kicks = wait_for("后台起同步", WAIT, || Some(a.kicks()).filter(|kicks| kicks.len() >= 3));
     assert_eq!(kicks, ["_key-sync force"; 3], "在这台设备上记下、删掉（K1、删掉、K3）各起一次同步；照服务器上的改不起");
+}
+
+/// 模型检测的频率经 Team 共用（docs/dev/fingerprint.md「频率」）：一台设备正在检测、检测过，登录了这个账号的别的设备照服务器上的那一份
+/// 不检测，说是哪台设备、什么时候检测的，结论拿过来存下；最后写的是自己时占着的就是自己的；伪造的不认，占着的过了时候不算。
+/// 服务器上的那一份照 server/README.md「模型检测的记录」独立解开、封好
+fn fingerprint_shared(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    let b = cl.device("bob-mini", Some("u-alice-0001"));
+    let c = cl.device("carol-air", Some("u-alice-0001"));
+    cl.machines(&[a, &b, &c]);
+    a.login(Some("u-alice-0001"));
+    let aid = spec::aid_of(cl.salt(), "cca-fp-v1:claude", "alice@example.com");
+    let keys = spec::team_keys(cl.salt(), "cca-fp-v1");
+    let gate = |d: &Device| d.ok(&["fp-gate", "manual", Device::KEY]).trim_end().to_string();
+    let on_server = || {
+        let pt = spec::unseal("cca-fp-v1", &keys, &[aid.as_str()], &cl.server_blob(&aid)).expect("照文档解得开");
+        json::parse(String::from_utf8(pt).expect("明文是 UTF-8").trim_end()).expect("明文是 JSON")
+    };
+    let put = |d: &Device, rec: &Value| {
+        let blob = spec::seal("cca-fp-v1", &keys, &[aid.as_str()], &spec::keyshare_plain(rec));
+        assert_eq!(d.post(cl.port(), "keys", &obj! { "put" => obj! { aid.as_str() => blob } }).0, 200);
+    };
+    let claims = |d: &Device| fsx::read_json(d.cca.join("fingerprint").join("claims.json"));
+    let slot = format!("claude:{}", Device::acct_ident());
+    assert_eq!((gate(&b), gate(&c)), ("go".to_string(), "go".to_string()), "服务器上还没有：照常检测");
+    // alice-mbp 开始检测（fp-sample 先占住这个账号；工具起不来，一道题也问不了）：服务器上写着它占着
+    let out = a.home.join("fp-0.json");
+    let r = a.run_with(
+        &["fp-sample", "/nonexistent/claude", Device::KEY, &out.to_string_lossy(), "manual"],
+        "",
+        &[("CCA_FP_SETTLE", "0")],
+    );
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(fsx::read_json(&out)["by"].str(), "alice-mbp", "记结论用 Team 里这台设备的名字");
+    let rec = on_server();
+    let claim = &rec["claim"];
+    assert_eq!(
+        (rec["v"].i64(), claim["by"].str(), claim["kind"].str(), rec["result"].is_null()),
+        (1, "alice-mbp", "manual", true),
+        "{rec}"
+    );
+    let now = fleet::now();
+    assert!(
+        (claim["until"].f64() - claim["at"].f64() - 1800.0).abs() < 1.0 && (now - claim["at"].f64()).abs() < 120.0,
+        "占着 30 分钟：{rec}"
+    );
+    // 别的设备：等它，记下它在检测（_gui state 的 fingerprint_busy 照这个说）
+    assert_eq!(gate(&b), "busy\talice-mbp 正在检测这个账号");
+    assert_eq!(claims(&b)[slot.as_str()]["by"].str(), "alice-mbp");
+    // 检测完：结论放上去、不再占着。别的设备不检测，说是哪台设备什么时候检测的，结论拿过来存下
+    let at = (now - 600.0).floor();
+    let model = obj! { "series" => "fable", "label" => "Fable", "verdict" => "ok", "asked" => 3, "valid" => 3, "like" => "Fable", "tentative" => false };
+    let result = obj! { "checked_epoch" => at, "data_built_at" => "2026-11-20T00:00:00Z", "models" => list![model] };
+    put(a, &obj! { "v" => 1, "at" => at, "by" => "alice-mbp", "kind" => "manual", "result" => result, "claim" => Value::Null });
+    let said = gate(&b);
+    assert!(
+        said.starts_with("recent\t") && said.contains(" 在 alice-mbp 上检测过，") && said.ends_with(" 以后可以再检测"),
+        "{said}"
+    );
+    let mine = fsx::read_json(b.acct(Device::KEY).join("fingerprint.json"));
+    assert_eq!(
+        (
+            mine["checked_epoch"].f64(),
+            mine["by"].str(),
+            mine["kind"].str(),
+            mine["models"].list().len(),
+            mine["data"]["built_at"].str()
+        ),
+        (at, "alice-mbp", "manual", 1, "2026-11-20T00:00:00Z"),
+        "结论拿过来存下：{mine}"
+    );
+    assert!(claims(&b).get(&slot).is_none(), "不再记着它在检测");
+    // 伪造的（认证不过）不认：存下的照样算；自己没有记录的照常检测
+    let blob = cl.server_blob(&aid);
+    let forged = obj! { "n" => &blob["n"], "c" => crypto::b64(&crypto::random(256)), "t" => &blob["t"] };
+    assert_eq!(c.post(cl.port(), "keys", &obj! { "put" => obj! { aid.as_str() => forged } }).0, 200);
+    assert_eq!((gate(&b), gate(&c)), (said.clone(), "go".to_string()));
+    // 占着的是自己（服务器说最后写的是这台设备）：照常；别的设备等它。占着的过了时候不算
+    let old = (now - 3.0 * 3600.0).floor();
+    let held = |until: f64| {
+        let claim = obj! { "by" => "carol-air", "at" => now - 60.0, "until" => until, "kind" => "auto" };
+        obj! { "v" => 1, "at" => old, "by" => "alice-mbp", "kind" => "auto", "result" => Value::Null, "claim" => claim }
+    };
+    put(&c, &held(now + 600.0));
+    assert_eq!((gate(&c), gate(a)), ("go".to_string(), "busy\tcarol-air 正在检测这个账号".to_string()));
+    put(&c, &held(now - 1.0));
+    assert_eq!(gate(a), "go", "占着的过了时候；上次检测是 3 小时前");
 }
 
 /// 没开设备统计时记下的（不记 keys.json）、旧版本记下的（key_hints 里没有时间）：开了以后按记下的时间算

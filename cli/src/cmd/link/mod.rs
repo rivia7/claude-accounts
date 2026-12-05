@@ -133,6 +133,9 @@ pub fn cmd_link(args: &[String]) -> R<()> {
     if after == "cost" && t().has_cost {
         super::cost::cost_kick();
     }
+    if after == "cost" {
+        super::fingerprint::limit::auto_kick(); // 会话结束：模型检测每天 6 点、18 点以后各查一次（这台设备有空就查）
+    }
     Ok(())
 }
 

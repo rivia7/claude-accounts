@@ -734,17 +734,15 @@ enum Texts {
         }
     }
 
-    /// 一个系列那一行后面的说明：像什么（多大把握）、参考库里最像哪个模型、只供参考、几道题有效、cca 的说明（同终端里的表格）
+    /// 一个系列那一行后面的说明：回答最像参考库里的哪个模型（只供参考的注明），或者 cca 的说明（同终端里的表格：report.rs 的 model_line）
     static func fingerprintDetail(_ m: FingerprintModel) -> String {
         var parts: [String] = []
-        if m.shownVerdict.compared, let like = m.like {
-            parts.append("像 \(like)" + (m.confidence.map { "（\(Int(($0 * 100).rounded()))%）" } ?? ""))
-            if let top = m.top, !top.name.isEmpty { parts.append("最像 \(top.name)") }
+        if m.shownVerdict.compared {
+            if let like = m.top.flatMap({ nonEmpty($0.name) }) ?? m.like { parts.append("像 \(like)") }
             if m.tentative { parts.append("仅供参考") }
         }
-        if m.asked > 0, m.valid > 0 { parts.append("有效 \(m.valid)/\(m.asked)") }
         if let n = m.note { parts.append(n) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: "，")
     }
 
     /// 检测完的提示：各系列的结论（「模型检测：Fable 正常 · Opus 疑似降智」）
@@ -753,31 +751,42 @@ enum Texts {
         return s.isEmpty ? "模型检测完成" : "模型检测：" + s
     }
 
-    /// 「模型检测」一节最下面那一行：什么时候检测的、用的参考数据
-    static func fingerprintFooter(_ r: FingerprintResult, now: Double) -> String {
-        var parts: [String] = []
-        if let at = r.checkedEpoch { parts.append(agoPhrase(now - at) + "检测") }
-        if let d = r.dataBuiltAt, d.count >= 10 { parts.append("参考数据 \(d.prefix(10))（lm-detector）") }
-        parts.append("把握是在参考库收录的模型里比出来的，没收录的认不出来")
-        return parts.joined(separator: " · ")
+    /// 「模型检测」一节最下面那一行：什么时候在哪台设备上检测的（自动检测的注明），主动检测要等到几点（「3 分钟前在 mini 上检测，13:00 以后可以再检测」）
+    static func fingerprintFooter(_ r: FingerprintResult, now: Double, calendar: Calendar = .current) -> String {
+        guard let at = r.checkedEpoch else { return "" }
+        var s = agoPhrase(now - at) + (r.by.map { "在 \($0) 上" } ?? "") + (r.auto ? "自动检测" : "检测")
+        if let next = r.nextEpoch, next > now { s += "，" + backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
+        return s
     }
 
-    /// 检测什么、怎么检测（还没检测过时那一句，「检测模型」的提示）
-    static func fingerprintAbout(_ tool: ToolID) -> String {
+    /// 检测什么（还没检测过时那一句，「检测模型」的提示）。auto：官方账号每天自动检测两次（第三方 API 账号按用量付费，不自动检测）
+    static func fingerprintAbout(_ tool: ToolID, auto: Bool = true) -> String {
         let series: String
         switch tool {
         case .codex: series = "Astra、Sol"
         case .agy: series = "Carbon、Neon"
         default: series = "Fable、Opus"
         }
-        return "给旗舰、次旗舰模型（\(series)）各出 3 道题，照 lm-detector 的参考库看回复像哪个模型：像同一家更低的系列、认不出系列的旧型号或别家的模型，"
-            + "就是疑似降智。经这个账号的出口、在 \(cliProduct(tool)) 的交互会话里问，会用掉一点额度，要几分钟。"
+        return "看看 \(series) 有没有被偷偷换成别的模型。" + (auto ? "每天自动查两次，也可以手动查；" : "") + "一次要几分钟，会用掉一点额度。"
     }
 
     /// 正在检测的那一行：检测了多久
     static func fingerprintRunning(since: Date, now: Date) -> String {
         let secs = now.timeIntervalSince(since)
-        return "正在检测（已 " + (secs < 60 ? "不到 1 分钟" : "\(Int(secs / 60)) 分钟") + "，一般要几分钟）…"
+        return secs < 60 ? "正在检测…" : "正在检测（已 \(Int(secs / 60)) 分钟）…"
+    }
+
+    /// 别处正在检测这个账号（`fingerprint_busy`：这台 Mac 上终端里的、自动检测的，或者登录了这个账号的别的设备）
+    static func fingerprintBusy(_ b: FingerprintBusy, now: Date) -> String {
+        let run = fingerprintRunning(since: b.since.map { Date(timeIntervalSince1970: $0) } ?? now, now: now)
+        return b.here || b.by.isEmpty ? run : "\(b.by) " + run
+    }
+
+    /// 「检测模型」按不了的原因（按钮的提示）：正在检测、2 小时内检测过（cca 给的 next_epoch）；能检测是 nil
+    static func fingerprintWait(_ r: FingerprintResult?, busy: FingerprintBusy?, now: Double, calendar: Calendar = .current) -> String? {
+        if let b = busy { return b.here || b.by.isEmpty ? "这个账号正在检测" : "\(b.by) 正在检测这个账号" }
+        if let next = r?.nextEpoch, next > now { return backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
+        return nil
     }
 
     /// 「恢复默认别名」（账号的 `team_aliases` 不是空的才有）：几个 Team 都给了别名时带省略号（cca 还要问用哪个）

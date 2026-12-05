@@ -1583,7 +1583,8 @@ final class AppModel {
 
     /// 模型检测（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：经账号的出口在交互会话里给旗舰、次旗舰各出 3 道题，几分钟；
     /// 结论记进账号目录，做完再读一次 state（账号页「模型检测」一节照 `fingerprint` 画）。提示说这一次的结论（有疑似降智的是警告）；
-    /// 没检测（没登录、端口连不上……）照失败说，补救照 cca 记的 fail 事件（没登录给「登录」）
+    /// 刚检测过、正在别处检测（fp_recent、fp_busy：state 还没跟上，别的设备刚查过）只提示 cca 的那句话；别的没检测（没登录、端口连不上……）
+    /// 照失败说，补救照 cca 记的 fail 事件（没登录给「登录」）
     func checkModels(_ ref: AccountRef) {
         guard phase == .ready, let client, let a = account(ref), a.can.fingerprint, fingerprinting[ref] == nil else { return }
         fingerprinting[ref] = Date()
@@ -1595,6 +1596,8 @@ final class AppModel {
             let row = doc?.accounts.first { $0.key == ref.key } ?? doc?.accounts.first
             if r.isSuccess, let res = row?.result {
                 self.showToast(Texts.fingerprintToast(res), res.alarming ? .warning : .success)
+            } else if r.isSuccess, let skip = row?.skipped, ["recent", "done", "busy"].contains(skip.why) {
+                self.showToast(skip.text ?? "这个账号刚检测过", .info)
             } else if r.isSuccess, let skip = row?.skipped {
                 let f = Failure(reason: .command, code: r.last?.events.compactMap(\.fail).last?.code, message: skip.text ?? "这个账号这次没有检测",
                                 stderrTail: r.last?.stderrText.lastLines(12) ?? "", exitCode: r.last?.exitCode, tool: ref.tool, key: ref.key)

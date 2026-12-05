@@ -423,13 +423,17 @@ struct FailCode: KnownValues {
     static let updateToken = FailCode(rawValue: "update_token")
     /// 模型检测（PROTOCOL 3.6）：下载不了参考数据（lm-detector 的参考库）
     static let fpData = FailCode(rawValue: "fp_data")
+    /// 模型检测：2 小时内检测过（主动检测）/ 这半天自动检测过；message 说上次在哪台设备上、几点以后可以再检测
+    static let fpRecent = FailCode(rawValue: "fp_recent")
+    /// 模型检测：这个账号正在检测（这台电脑上的另一个检测，或者登录了这个账号的别的设备）
+    static let fpBusy = FailCode(rawValue: "fp_busy")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
                                        .appProfileUnsupported, .noChrome, .invalidURL, .loginUnsupported,
                                        .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
-                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData]
+                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。

@@ -7,9 +7,11 @@
 
 pub mod analysis;
 pub mod challenge;
+pub mod clean;
 pub mod codec;
 pub mod data;
 pub mod features;
+pub mod limit;
 pub mod ranker;
 pub mod report;
 pub mod sample;
@@ -22,6 +24,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("fp-pack", report::cmd_fp_pack),
     Cmd::all("fp-sample", sample::cmd_fp_sample),
     Cmd::all("fp-render", report::cmd_fp_render),
+    Cmd::all("fp-gate", limit::cmd_fp_gate),
+    Cmd::all("fp-auto", limit::cmd_fp_auto),
 ];
 
 #[cfg(test)]
