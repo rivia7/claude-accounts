@@ -1133,14 +1133,12 @@ class AppModel(
                     followUp(2_000, 8_000)
                 }
                 ManageResult.Pending -> {
-                    showToast(Texts.managePending(op, peer.name), Toast.Style.Info)
-                    // 模型检测要几分钟：记下请了（账号页那一节说「正在检测」，等到新的结论为止），过几分钟多查几次
+                    // 模型检测要几分钟：先记下请了（账号页那一节说「正在检测」，等到新的结论为止；那一句弹出来时已经记着），过几分钟多查几次
                     if (op is ManageOp.Fingerprint) {
                         mutable.update { it.copy(fingerprintAsks = it.fingerprintAsks + (peer.pid + "/" + op.account to nowEpoch())) }
-                        followUp(15_000, 40_000, 120_000, 240_000, 420_000)
-                    } else {
-                        followUp(15_000, 40_000)
                     }
+                    showToast(Texts.managePending(op, peer.name), Toast.Style.Info)
+                    if (op is ManageOp.Fingerprint) followUp(15_000, 40_000, 120_000, 240_000, 420_000) else followUp(15_000, 40_000)
                 }
                 is ManageResult.Consent -> {
                     val ask = when {

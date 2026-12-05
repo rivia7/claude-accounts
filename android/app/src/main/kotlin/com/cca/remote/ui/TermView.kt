@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.ActionMode
+import android.view.Choreographer
 import android.view.DragEvent
 import android.view.HapticFeedbackConstants
 import android.view.KeyCharacterMap
@@ -71,10 +72,13 @@ import kotlin.math.pow
  *
  * 和页面之间经 WebMessagePort，一条消息是一段字，头一个字说是哪一种：
  * - 这里 → 页面：o<base64> 会话的输出；s 列 行 终端照多大排；v 缩放 x y 怎么摆（CSS 像素）；l 行数 回滚（负的往回看）；
- *   b 滚到最下面；w 格数 列 行 滚轮（负的往上）；p<字> 粘贴（括号粘贴模式照终端的）；t 要屏幕上的字；k 列 行 这一格上的网址
+ *   b 滚到最下面；w 格数 列 行 滚轮（负的往上，几格一次交回来）；p<字> 粘贴（括号粘贴模式照终端的）；t 要屏幕上的字；k 列 行 这一格上的网址；
+ *   手指拖着、会话里的程序自己翻页（TermRoll、ScrollVeil）：r 第几次拖动 / r0 开始、停止拷画好的每一帧，f 第几帧 留着这一帧（还没盖上时：
+ *   头一次盖上从它拷），g<JSON> 拼进盖着的那一层，y 行 那一层摆在哪，u 撤掉，z<几句，换行隔开>（一帧里说的这几句一起办完再画）
  * - 页面 → 这里：ready 格宽 格高 像素比；d<字>、B<base64> 要发给会话的（终端回答的查询、滚轮、粘贴）；
  *   m 鼠标上报 备用屏 滚轮换方向键 方向键用SS3 kitty标志；T<标题>；c<base64> 往剪贴板里放（OSC 52）；x<字> 屏幕上的字；
- *   L<网址>（没有是空的）；n<JSON 的 [标题, 正文]> 会话里的程序自己写的通知（OSC 777、9）；e<页面出的错>
+ *   L<网址>（没有是空的）；n<JSON 的 [标题, 正文]> 会话里的程序自己写的通知（OSC 777、9）；e<页面出的错>；
+ *   R第几次 编号 毫秒\n第 0 行的字\n…（r 以后每画好一帧：第几次拖动、拷下来留着的编号、拷它花的毫秒、屏幕上每一行的字）
  *
  * 页面由这里给（shouldInterceptRequest：只给 assets/term/ 里那四个文件，别的一律 404），CSP 不让它连任何地方；WebView 不读文件、
  * 不开新窗口、不跳转、不报 Safe Browsing，手指一个都不交给它。只看的会话不接键盘
@@ -245,6 +249,7 @@ class TermView(
             'x' -> askedText.also { askedText = null }?.invoke(rest)
             'L' -> askedLink.also { askedLink = null }?.invoke(rest)
             'n' -> note(rest)
+            'R' -> drewFrame(rest)
             'e' -> Log.w(TAG, rest)
         }
     }
@@ -405,9 +410,10 @@ class TermView(
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
 
     /**
-     * 一个手指上下拖是滚动（像 iPhone：会话开了鼠标上报的是滚轮，备用屏上的是方向键，别的是回滚；只看的、没接着的总是回滚），松手时
-     * 带着速度再滑一段；比屏幕宽时左右拖是平移。两个手指是缩放、平移。点一下：点在网址上打开它，别处接键盘。长按：在按的地方弹出一小条
-     * （粘贴、选择文字）
+     * 一个手指上下拖是滚动（像 iPhone：会话开了鼠标上报的是滚轮，备用屏上的是方向键，别的是回滚；只看的、没接着的总是回滚）。滚轮、方向键的
+     * 跟着手指走（TermRoll：照节奏发，画面是拼好的那一条跟着手指挪，松手照惯性滑、停在整行上；滑着时按下停住），回滚的一行一行地翻、
+     * 松手时带着速度再滑一段；比屏幕宽时左右拖是平移。两个手指是缩放、平移。点一下：点在网址上打开它，别处接键盘。长按：在按的地方弹出
+     * 一小条（粘贴、选择文字）
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(ev: MotionEvent): Boolean {
@@ -417,7 +423,9 @@ class TermView(
             MotionEvent.ACTION_DOWN -> {
                 stopGlide()
                 bar?.finish()
+                roller.touchDown()
                 drag = Drag.None
+                rollDrag = false
                 downX = ev.x
                 downY = ev.y
                 lastX = ev.x
@@ -427,6 +435,8 @@ class TermView(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 main.removeCallbacks(longPress)
+                if (rollDrag) roller.cancelled(now()) else roller.letGo(now())
+                rollDrag = false
                 drag = Drag.Pinch
                 pinchFrom(ev, -1)
             }
@@ -435,17 +445,19 @@ class TermView(
             MotionEvent.ACTION_UP -> {
                 main.removeCallbacks(longPress)
                 when (drag) {
-                    Drag.None -> tap(ev.x, ev.y)
+                    // 按下停住了跟着手指走的惯性、没拖就松开：停在最近的一行，不算点了一下
+                    Drag.None -> if (!roller.letGo(now())) tap(ev.x, ev.y)
                     Drag.Scroll -> {
                         t.computeCurrentVelocity(1000)
-                        glide(t.yVelocity, ev.x, ev.y)
+                        if (rollDrag) lift(t.yVelocity) else glide(t.yVelocity, ev.x, ev.y)
                     }
-                    else -> {}
+                    else -> roller.letGo(now())
                 }
                 release()
             }
             MotionEvent.ACTION_CANCEL -> {
                 main.removeCallbacks(longPress)
+                if (rollDrag) roller.cancelled(now()) else roller.letGo(now())
                 release()
             }
         }
@@ -454,6 +466,7 @@ class TermView(
 
     private fun release() {
         drag = Drag.None
+        rollDrag = false
         tracker?.recycle()
         tracker = null
     }
@@ -469,6 +482,8 @@ class TermView(
                     if (hypot(dx, dy) < slop) return
                     main.removeCallbacks(longPress)
                     drag = if (abs(dx) > abs(dy) && geo?.wide(frame) == true) Drag.Pan else Drag.Scroll
+                    // 会话要滚轮、方向键：这一次拖动跟着手指走（TermRoll）；不然照旧翻 xterm.js 的回滚
+                    if (drag == Drag.Scroll) rollDrag = roller.began(now())
                 }
                 val dx = ev.x - lastX
                 val dy = ev.y - lastY
@@ -477,6 +492,9 @@ class TermView(
                 if (drag == Drag.Pan) {
                     geo?.let { frame = it.pan(frame, dx, 0f) }
                     show()
+                } else if (rollDrag) {
+                    val step = cellH * dpr * frame.zoom
+                    if (step > 0f) roller.dragged((dy / step).toDouble(), ev.x, ev.y, now())
                 } else {
                     fingerScroll(dy, ev.x, ev.y)
                 }
@@ -523,21 +541,104 @@ class TermView(
         scrollLines(-n.coerceIn(-STEP_MAX, STEP_MAX), x, y)
     }
 
-    /** 滚 lines 行（负的往回看）：照 iPhone 的 scrollTarget 发给会话或者翻回滚 */
+    /** 滚 lines 行（负的往回看）：照 scrollTarget 发给会话（滚轮、方向键）或者翻 xterm.js 的回滚 */
     internal fun scrollLines(lines: Int, x: Float, y: Float) {
-        when {
-            session.readOnly || !session.isOpen -> tell("l $lines")
-            mouse -> {
-                val c = cellAt(x, y) ?: (0 to 0)
-                tell("w " + lines + " " + c.first + " " + c.second)
-            }
-            altScreen && altScroll -> {
-                val one = ESC + (if (appCursor) "O" else "[") + (if (lines < 0) "A" else "B")
-                session.send(utf8(one.repeat(abs(lines))))
-            }
-            else -> tell("l $lines")
+        when (scrollTarget) {
+            ScrollTarget.Wheel -> wheelAt(lines, x, y)
+            ScrollTarget.Arrows -> arrowKeys(lines)
+            ScrollTarget.Native -> tell("l $lines")
         }
     }
+
+    /** lines 格滚轮（负的往上、往回看），报在 x、y 那一格：页面照会话要的写法编好，几格一次交回来发出去 */
+    private fun wheelAt(lines: Int, x: Float, y: Float) {
+        val c = cellAt(x, y) ?: (0 to 0)
+        tell("w " + lines + " " + c.first + " " + c.second)
+    }
+
+    /** lines 下方向键（负的是上），照程序要的写法（DECCKM 开着时是 SS3），一次写出去 */
+    private fun arrowKeys(lines: Int) {
+        val one = ESC + (if (appCursor) "O" else "[") + (if (lines < 0) "A" else "B")
+        session.send(utf8(one.repeat(abs(lines))))
+    }
+
+    // ---- 手指拖着、会话里的程序自己翻页（TermRoll；docs/dev/android.md「终端」）
+
+    /** 现在上下拖是什么（iPhone 的 scrollTarget）：页面没好、只看的、没接着的总是 xterm.js 自己的回滚（发不了键） */
+    internal val scrollTarget: ScrollTarget
+        get() = when {
+            !pageReady || session.readOnly || !session.isOpen -> ScrollTarget.Native
+            mouse -> ScrollTarget.Wheel
+            altScreen && altScroll -> ScrollTarget.Arrows
+            else -> ScrollTarget.Native
+        }
+
+    private val roller = TermRoll(
+        object : TermRoll.Host {
+            override val target: ScrollTarget get() = scrollTarget
+            override val grid: Pair<Int, Int>? get() = this@TermView.grid
+            override val cell: Double get() = cellH.toDouble()
+
+            override fun tell(s: String) = this@TermView.tell(s)
+
+            override fun wheel(n: Int, x: Float, y: Float) = wheelAt(-n, x, y)
+
+            override fun arrows(n: Int) = arrowKeys(-n)
+
+            override fun frames(on: Boolean) = rollFrames(on)
+        },
+    )
+
+    /** 这一次拖动归 roller（拖起来时会话要滚轮、方向键） */
+    private var rollDrag = false
+    private var frameOn = false
+    private val frameCb = Choreographer.FrameCallback { t -> rollFrame(t) }
+
+    /** roller 要每一帧叫它一次（Choreographer：照屏幕的刷新率，iPhone 的 CADisplayLink）的时候开着 */
+    private fun rollFrames(on: Boolean) {
+        if (on == frameOn) return
+        frameOn = on
+        val c = Choreographer.getInstance()
+        if (on) c.postFrameCallback(frameCb) else c.removeFrameCallback(frameCb)
+    }
+
+    private fun rollFrame(nanos: Long) {
+        if (!frameOn) return
+        val rate = display?.refreshRate?.takeIf { it >= 1f } ?: 60f
+        roller.tick(nanos / 1e9, 1.0 / rate)
+        if (frameOn) Choreographer.getInstance().postFrameCallback(frameCb)
+    }
+
+    /** 和 Choreographer 给的帧的时刻一样的钟（秒） */
+    private fun now(): Double = System.nanoTime() / 1e9
+
+    /** 归 roller 的这一次拖动松手了：手指每秒走 v 像素（往下是正），够快（终端原样大小时每秒 FLING_MIN 点）就照惯性滑 */
+    private fun lift(v: Float) {
+        val scale = dpr * frame.zoom
+        val step = cellH * scale
+        if (step <= 0f) return roller.cancelled(now())
+        roller.lifted((v / step).toDouble(), abs(v / scale) > TermRoll.FLING_MIN, now())
+    }
+
+    /** 页面拷下的一帧（拖着的时候每画好一帧一次）：头一行是第几次拖动、编号、拷它花的毫秒，后面一行一行是屏幕上每一行的字 */
+    private fun drewFrame(s: String) {
+        val nl = s.indexOf('\n')
+        if (nl < 0) return
+        val head = s.substring(0, nl).split(' ')
+        val epoch = head.getOrNull(0)?.toIntOrNull() ?: return
+        val id = head.getOrNull(1)?.toIntOrNull() ?: return
+        roller.drew(epoch, id, s.substring(nl + 1).split('\n'), head.getOrNull(2)?.toDoubleOrNull() ?: 0.0)
+    }
+
+    /**
+     * TestDriver 用：当成手指在当中往下拖 rows 行（seconds 秒匀速拖完；负的是往上拖），松手时每秒还走 fling 行，拖动的那一路和手指的一样
+     * （TermRoll.testSwipe）。halfway：松手的那一刻；停稳了交出 TermRoll.rolled（拖不了是 no）
+     */
+    internal fun testSwipe(rows: Double, seconds: Double, fling: Double, halfway: () -> Unit, done: (String) -> Unit) =
+        roller.testSwipe(rows, seconds, fling, width / 2f, height / 2f, now(), halfway, done)
+
+    /** 终端照多大排了（列、行；TestDriver 用） */
+    internal val shownGrid: Pair<Int, Int>? get() = grid
 
     /** 松手时还在滑：照 iPhone 的减速（每毫秒乘 0.996），慢到一定程度停 */
     private fun glide(vy: Float, x: Float, y: Float) {
@@ -757,6 +858,12 @@ class TermView(
         if (autofocus) post { takeKeyboard() }
     }
 
+    /** 离开了窗口：跟着手指走的这一次拖动到此为止（iPhone 的 didMoveToWindow） */
+    override fun onDetachedFromWindow() {
+        roller.end()
+        super.onDetachedFromWindow()
+    }
+
     /** 接键盘；只看的只拿焦点（接着实体键盘时焦点不留在别处），别的格弹着的软键盘收起来（只看的不接）；盖着一整页时等拿掉再接 */
     fun takeKeyboard() {
         if (covered) {
@@ -940,6 +1047,7 @@ class TermView(
     /** 页面的进程没了：换一个新的 WebView，接上以后要宿主重放（画面是空的） */
     private fun rebuild() {
         if (web == null) return
+        roller.end()
         dropPage()
         grid = null
         natural = null
@@ -953,6 +1061,7 @@ class TermView(
     fun dispose() {
         main.removeCallbacksAndMessages(null)
         stopGlide()
+        roller.end()
         bar?.finish()
         if (session.sink === sinkFn) session.sink = null
         if (session.sizeSink === sizeFn) session.sizeSink = null

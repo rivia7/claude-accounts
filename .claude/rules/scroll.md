@@ -11,11 +11,15 @@ paths:
   - "tests/tool/fake_client.rs"
   - "android/kit/src/main/kotlin/com/cca/remote/kit/Scroll.kt"
   - "android/guest/src/main/kotlin/com/cca/remote/guest/KitTests3.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/TermRoll.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/ScrollVeil.kt"
+  - "android/app/src/debug/kotlin/com/cca/remote/TestDriver.kt"
+  - "android/app/src/test/kotlin/com/cca/remote/TermRollTest.kt"
 ---
 
 # 终端里滚动跟着手指走的成对修改
 
-iPhone 上手指拖动（docs/dev/ios.md「滚动」）和 Mac 上触控板上下滑（docs/dev/remote.md「Mac 上用触控板滚动」）是同一套；远程会话别的成对修改在 `remote.md`。
+iPhone 上手指拖动（docs/dev/ios.md「滚动」）和 Mac 上触控板上下滑（docs/dev/remote.md「Mac 上用触控板滚动」）是同一套，Android 上手指拖动（docs/dev/android.md「终端」的「拖动」）照 iPhone 的；远程会话别的成对修改在 `remote.md`。
 
 - 两个 App 共用的两份：CcaRemoteKit 的 `Scroll.swift`（`WheelPacer`、`ScreenWatch`、`ScrollTape`、`ScrollFollow`）、`ios/App/Terminal/ScrollVeil.swift`。Mac App 由
   `macos/build.sh` 编进去（`SOURCES` 后面那几行；和 App 是同一个模块，`ScrollVeil` 的 `import CcaRemoteKit` 包在 `#if canImport` 里）。改了两边一起编、一起测：
@@ -27,8 +31,11 @@ iPhone 上手指拖动（docs/dev/ios.md「滚动」）和 Mac 上触控板上�
   松手以后照 `pacer.answeredAt` 等）：一边改了另一边跟着看；KitTests 的 `drag`（隔着网络拖的模拟）照 App 每一帧的先后和 `holdSpeed`、`holdAfter`、
   `settleMax`、`settleCap` 抄的，这几样改了它跟着改；调试版的统计 `Roll.metrics`（两边一样的那一截）↔ `ScrollCheck`、`tests/ios_kit.rs` 读的那几项
 - Android：协议核心的 `Scroll.kt` 是 `Scroll.swift` 的另一份（行为照 Swift 的，`android.md`），对照项 `android/guest` 的 `KitTests3.kt` ↔ `ios/Tests/KitTests` 最后那一段
-  （一项对一项，两边都加了再改 `tests/kit/phone.rs` 的 `KIT_CHECKS`；`drag` 的模拟照 Swift 的一样算，`Lcg` 同样的种子出同样的数）：改了 `Scroll.swift` 这边跟着改；App 那一半（跟着手指走的画面、节奏、惯性）还没做（docs/dev/android.md「还没补的」）
+  （一项对一项，两边都加了再改 `tests/kit/phone.rs` 的 `KIT_CHECKS`；`drag` 的模拟照 Swift 的一样算，`Lcg` 同样的种子出同样的数）：改了 `Scroll.swift` 这边跟着改。
+  App 那一半 `ui/TermRoll.kt` ↔ iOS 的「拖动」（`touchesBegan` / `letGo`、`panned`、`startRoll`、`settle`、`tick`、`absorb`、`cover`、`endRoll`、`push`：常量、每一帧的先后、
+  `Roll.metrics` 一样，`TermRollTest` 照它走），`ui/ScrollVeil.kt` 和 `term.js` 盖着的那一层 ↔ `ScrollVeil.swift`（拷 xterm.js 画好的行，不是位图）；TestDriver 的 `swipe`、
+  `fingerDown` ↔ iOS 的 `swipe`、`testDrag`，`tests/android_kit.rs` 的 `swipes` ↔ `tests/ios_kit.rs` 的那一段（同几次拖动、同几项断言）
 - 只有 Mac 有的：系统给的惯性（`TrackpadSwipe` 的 `liftWait`、`glideWait`）、本地的回滚也盖（`LocalFill`、`lineCount`）、本地的事件监听（`watchScroll`：
-  SwiftTerm 的 `scrollWheel` 不是 open）；只有 iOS 有的：自己算的惯性（本地的回滚是 UIScrollView 自己的）
+  SwiftTerm 的 `scrollWheel` 不是 open）；iOS、Android 是自己算的惯性（iOS 本地的回滚是 UIScrollView 自己的，Android 的 xterm.js 回滚照旧一行一行地翻：android.md「还没补的」）
 - 假的客户端的 `scroll N [keys] [lag=毫秒]`、`flood`（`tests/tool/fake_client.rs` 开头的说明）↔ `tests/ios_kit.rs` 的 `-test-swipe` 那一段、iOS `TestDriver` 的
   `swipe`（几次拖动的先后：滚轮、隔着网络的滚轮、方向键）↔ Mac 的 `ScrollCheck`（认第 0 行的「scroll ready …」、`<scrolled N>`、`line N of the flood`）

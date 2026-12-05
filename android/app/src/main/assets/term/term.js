@@ -55,12 +55,16 @@
   // xterm.js 头一次拿到焦点（或者进出备用屏）以前不画光标，页面又从不拿焦点：一打开就算它可以画了（藏不藏照会话的 DECTCEM）
   term._core.coreService.isCursorInitialized = true;
 
-  // 终端自己回答的查询（光标在哪、颜色……）、滚轮、粘贴：App 发给会话
+  // 终端自己回答的查询（光标在哪、颜色……）、滚轮、粘贴：App 发给会话。几格滚轮攒在一起一次交过去（wheel）
+  var gathered = null;
+  var gatheredB = null;
   term.onData(function (d) {
-    post('d' + d);
+    if (gathered !== null) gathered += d;
+    else post('d' + d);
   });
   term.onBinary(function (d) {
-    post('B' + btoa(d));
+    if (gatheredB !== null) gatheredB += d;
+    else post('B' + btoa(d));
   });
   term.onTitleChange(function (t) {
     post('T' + t);
@@ -182,22 +186,34 @@
     return a;
   }
 
-  // 手指拖动是滚轮（会话开了鼠标上报时）：n 格，负的往上（往回看）。col、row 是手指下面那一格（从 0 数）
+  // 手指拖动是滚轮（会话开了鼠标上报时）：n 格，负的往上（往回看）。col、row 是手指下面那一格（从 0 数）。几格攒在一起一次交给 App：
+  // 一格一条的话，到了 Claude Code 那里可能算成隔得很近的几下、加速（iPhone 的 sendWheel 也攒着）
   function wheel(n, col, row) {
     var mouse = term._core.coreMouseService;
     var cell = term._core._renderService.dimensions.css.cell;
-    for (var i = 0; i < Math.abs(n); i++) {
-      mouse.triggerMouseEvent({
-        col: col,
-        row: row,
-        x: Math.round(col * cell.width),
-        y: Math.round(row * cell.height),
-        button: 4,
-        action: n < 0 ? 0 : 1,
-        ctrl: false,
-        alt: false,
-        shift: false,
-      });
+    gathered = '';
+    gatheredB = '';
+    try {
+      for (var i = 0; i < Math.abs(n); i++) {
+        mouse.triggerMouseEvent({
+          col: col,
+          row: row,
+          x: Math.round(col * cell.width),
+          y: Math.round(row * cell.height),
+          button: 4,
+          action: n < 0 ? 0 : 1,
+          ctrl: false,
+          alt: false,
+          shift: false,
+        });
+      }
+    } finally {
+      var d = gathered;
+      var b = gatheredB;
+      gathered = null;
+      gatheredB = null;
+      if (d) post('d' + d);
+      if (b) post('B' + btoa(b));
     }
   }
 
@@ -264,6 +280,122 @@
     return u;
   }
 
+  // ---- 手指拖着、会话里的程序自己翻页（Claude Code 的全屏界面收滚轮，less、man 收方向键）时盖在会挪的那几行上的一层：iPhone 的
+  // ScrollVeil.swift（docs/dev/ios.md「滚动」、android.md「终端」）。拼哪几行、摆在哪是 App 定的（ui/TermRoll.kt、ui/ScrollVeil.kt，
+  // 照 :kit 的 Scroll.kt），这里只管拷、拼、挪。App 说开始（r 第几次拖动）以后，xterm.js 每画好一帧（DOM 的画法：屏幕上一行一个 div），
+  // 每一行拷一份留着（最近 KEEP 帧，和上一次拼进来的那一帧），连同每一行的字交给 App（R第几次 编号 毫秒\n第 0 行的字\n第 1 行…；毫秒是
+  // 拷这一帧花的；带着第几次，上一次拖动拷的晚到了 App 认得出来）；App 认出整块挪了几行，说哪一帧的哪几行拼进来（g；还没盖上时先说
+  // 留着哪一帧，f：头一次盖上从它拷），每一帧说摆在哪（y 行）；一帧里说的几句攒成一条（z），一起办完再画，不会先照旧的位置画一帧。拷的是 xterm.js 自己画好的行，字体、颜色、字距照它的
+  // 样式（拼出来的那一条也叫 xterm-rows，行容器上的内联样式照抄），停在整行上时和底下画的一个像素都不差：撤掉（u）时看不出换过。
+  // r0：到此为止，不再拷
+  var screenBox = box.querySelector('.xterm-screen');
+  var rowsBox = box.querySelector('.xterm-rows');
+  // 拷下的只留最近 KEEP 帧和钉住的那一帧（还没盖上时是 App 认过的上一帧，盖上以后是上一次拼进来的那一帧）；TermRollTest 的假页面照它
+  var KEEP = 12;
+  var rolling = 0;
+  var seq = 0;
+  var snaps = {};
+  var pinned = 0;
+  var veil = null;
+  var strip = null;
+  var pieces = {};
+  var region = [0, 0];
+  var place = 0;
+  var lineH = 0;
+  var zoom = 1;
+
+  function snapshot() {
+    if (!rowsBox) return;
+    var t0 = performance.now();
+    var kids = rowsBox.children;
+    var copy = [];
+    for (var i = 0; i < kids.length; i++) copy.push(kids[i].cloneNode(true));
+    var id = ++seq;
+    snaps[id] = copy;
+    for (var k in snaps) if (+k <= id - KEEP && +k !== pinned) delete snaps[k];
+    var b = term.buffer.active;
+    var rows = [];
+    for (var y = 0; y < term.rows; y++) {
+      var line = b.getLine(b.viewportY + y);
+      rows.push(line ? line.translateToString(true) : '');
+    }
+    post('R' + rolling + ' ' + id + ' ' + (performance.now() - t0).toFixed(1) + '\n' + rows.join('\n'));
+  }
+  term.onRender(function () {
+    if (rolling) snapshot();
+  });
+
+  // 一行在页面里占多高：xterm.js 给每一行定的高是小数，布局里取到 1/64 像素、一行一行摞起来；拼出来的几截照摞起来的位置摆
+  // （照定的高乘行数，往下几十行会差出去零点几个像素）。量的是缩放以前的（v 说的缩放）
+  function rowHeight() {
+    var h = term._core._renderService.dimensions.css.cell.height;
+    var kids = rowsBox.children;
+    if (kids.length < 2) return h;
+    var span = kids[kids.length - 1].getBoundingClientRect().top - kids[0].getBoundingClientRect().top;
+    var per = Math.round((span / (kids.length - 1) / zoom) * 64) / 64;
+    return Math.abs(per - h) < 0.5 ? per : h;
+  }
+
+  // 拼进来：o.r 屏幕上在挪的那几行（[头, 尾)），o.d 不要了的几截，o.p 新的几截 [编号, 哪一帧, 头一行, 尾, 那一帧那头翻到了第几行]：
+  // 那一帧屏幕上的第「头一行 + 翻到的」行起，摆在第「头一行」行上（行号照 ScrollTape：开始时屏幕上的第 r 行是 r）
+  function land(o) {
+    if (!screenBox || !rowsBox) return;
+    if (!veil) {
+      lineH = rowHeight();
+      veil = document.createElement('div');
+      veil.style.cssText = 'position:absolute;left:0;right:0;overflow:hidden;background:' + term.options.theme.background;
+      strip = document.createElement('div');
+      strip.className = 'xterm-rows';
+      strip.style.cssText = 'position:absolute;left:0;right:0;top:0';
+      veil.appendChild(strip);
+      screenBox.appendChild(veil);
+    }
+    // xterm.js 给行容器的字距（字宽和量的 W 差的那一点）、行高是内联的：拷的行挪进来照样要
+    strip.style.letterSpacing = rowsBox.style.letterSpacing;
+    strip.style.lineHeight = rowsBox.style.lineHeight;
+    region = o.r;
+    veil.style.top = rowsBox.offsetTop + region[0] * lineH + 'px';
+    veil.style.height = (region[1] - region[0]) * lineH + 'px';
+    o.d.forEach(function (id) {
+      if (pieces[id]) pieces[id].remove();
+      delete pieces[id];
+    });
+    o.p.forEach(function (p) {
+      var rows = snaps[p[1]];
+      if (!rows) return;
+      var piece = document.createElement('div');
+      piece.style.cssText = 'position:absolute;left:0;right:0;top:' + p[2] * lineH + 'px';
+      for (var r = p[2] + p[4]; r < p[3] + p[4]; r++) if (rows[r]) piece.appendChild(rows[r].cloneNode(true));
+      strip.appendChild(piece);
+      pieces[p[0]] = piece;
+    });
+    // 下一次留下的几截从这一帧里拷，新的一截从更新的帧里拷：早的不要了
+    var cur = o.p[o.p.length - 1];
+    if (cur) {
+      pinned = cur[1];
+      for (var k in snaps) if (+k < pinned) delete snaps[k];
+    }
+    show();
+  }
+
+  // 摆在 place（行）：屏幕上的第 r 行（region 里的）露出的是第 r - place 行。挪着的时候对齐到屏幕像素（字不虚）、交给合成器挪
+  // （will-change）；停在整行上时照摞起来的位置摆，和底下的行画在一起
+  function show() {
+    if (!strip) return;
+    var whole = Math.abs(place - Math.round(place)) < 1e-3;
+    var d = window.devicePixelRatio || 1;
+    var y = whole ? Math.round(place) * lineH : Math.round(place * lineH * d) / d;
+    strip.style.transform = 'translateY(' + (y - region[0] * lineH) + 'px)';
+    strip.style.willChange = whole ? 'auto' : 'transform';
+  }
+
+  function uncover() {
+    if (veil) veil.remove();
+    veil = null;
+    strip = null;
+    pieces = {};
+  }
+
   // 一格多大（CSS 像素）、一个 CSS 像素是几个屏幕像素：App 照它算会话排几列几行、怎么缩放
   function measure() {
     var cell = term._core._renderService.dimensions.css.cell;
@@ -286,6 +418,14 @@
       term.paste(rest);
       return;
     }
+    if (kind === 'g') {
+      land(JSON.parse(rest));
+      return;
+    }
+    if (kind === 'z') {
+      rest.split('\n').forEach(handle);
+      return;
+    }
     var a = rest.trim().split(' ').map(Number);
     switch (kind) {
       case 's':
@@ -293,6 +433,7 @@
         check();
         break;
       case 'v':
+        zoom = a[0] > 0 ? a[0] : 1;
         box.style.transform = 'translate(' + a[1] + 'px, ' + a[2] + 'px) scale(' + a[0] + ')';
         break;
       case 'l':
@@ -309,6 +450,26 @@
         break;
       case 'k':
         post('L' + linkAt(a[0], a[1]));
+        break;
+      case 'r':
+        rolling = a[0] > 0 ? a[0] : 0;
+        snaps = {};
+        pinned = 0;
+        place = 0;
+        // 开始：马上重画一遍，拿到现在屏幕上的这一帧
+        if (rolling) term.refresh(0, term.rows - 1);
+        else uncover();
+        break;
+      case 'f':
+        // 还没盖上：头一次盖上要从这一帧（App 认过的上一帧）拷，留着它
+        if (snaps[a[0]]) pinned = a[0];
+        break;
+      case 'y':
+        place = a[0];
+        show();
+        break;
+      case 'u':
+        uncover();
         break;
     }
   }

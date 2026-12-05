@@ -6,8 +6,13 @@ import androidx.activity.ComponentActivity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.view.PixelCopy
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.LaunchAccount
@@ -47,6 +52,7 @@ import com.cca.remote.model.Tip
 import com.cca.remote.model.Toast
 import com.cca.remote.model.hostedAccounts
 import com.cca.remote.ui.KeyBarKeys
+import com.cca.remote.ui.ScrollTarget
 import com.cca.remote.ui.TermView
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.copyText
@@ -54,6 +60,7 @@ import com.cca.remote.ui.glideSpy
 import com.cca.remote.ui.tap
 import com.cca.remote.widget.AccountsWidgetReceiver
 import com.cca.remote.widget.WidgetGallery
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -62,10 +69,13 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.lang.ref.WeakReference
 import java.security.KeyStore
+import kotlin.coroutines.resume
 import kotlin.math.roundToLong
 
 /**
@@ -109,6 +119,13 @@ import kotlin.math.roundToLong
  *   - --ez keys true：点按键条的 Esc、Shift Tab、/、上，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→ keys legacy；
  *     然后敲 kitty（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、Shift Tab、换行再敲一个 \r → keys kitty
  *   - --ez wheel true：等会话开了鼠标上报，当成手指往下拖了三行 → wheel（会话那头收到三格往上的滚轮）
+ *   - --ez swipe true（照 iPhone 的 -test-swipe）：（滚轮以后）等会话里的程序（假的客户端的 scroll：第 0 行是「scroll ready」）画出来，
+ *     当成手指在当中往下拖 12 行（0.4 秒）、松手时每秒还走 40 行（TermView.testSwipe，和手指走的同一路：照节奏发滚轮、拼页面拷下的几帧、
+ *     惯性、停稳）；松手的那一刻、停稳以后各截一张（App 缓存目录里的 swipe-1.png、swipe-2.png）→ swiped 那头翻了几行 frames 几帧
+ *     rendered 0 veil 盖着的那一层摆了几次 stretch …（TermRoll.rolled）。再等第 0 行换成下一个（画面晚 80 毫秒传回来的），往下拖 24 行
+ *     （0.8 秒）、松手时每秒还走 30 行 → swiped …。再等第 0 行换成只比一屏多 9 行、像 less 那样收方向键的，先打一个空格（会话照手机排），
+ *     往下拖 12 行、松手时每秒 60 行（甩到顶）→ swiped …，马上往上拖 20 行、每秒 60 行（甩回最下面）→ swiped …（头一个不是滚轮是
+ *     swiped fail not-wheel，没等到是 not-ready / not-lagged / not-again / not-sized，后面是那时的样子）
  *   - --ez leave true：先自己查一次列表 → attached viewers 几处（服务器数的接入）；再像按了返回那样退出终端页 → left ok（还留着是
  *     left fail 1）；回到列表以后 App 自己再查到的 → left viewers 几处（不是 0 时后面另说返回后几秒查到的、几秒时没了）。
  *     不带 attach、单独带它（不停掉 App 再开一次）时退出的是开着的那个终端
@@ -138,7 +155,7 @@ import kotlin.math.roundToLong
 object TestDriver {
     private const val TAG = "cca-test"
     private val keys = setOf(
-        "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "paste", "keys", "wheel", "sizes", "leave",
+        "run", "demo", "screen", "name", "update", "pair", "list", "unpair", "selftest", "order", "phase", "attach", "type", "paste", "keys", "wheel", "swipe", "sizes", "leave",
         "tool", "plan", "team", "layout", "days", "scope", "account", "launch", "line", "launch-account", "push", "sample-note", "watch",
         "glance", "widget", "where", "step", "tips", "restore", "opened", "states",
     )
@@ -629,7 +646,98 @@ object TestDriver {
             say(if (rolled) "wheel" else "wheel fail")
             if (!rolled) return
         }
+        if (e.getBoolean("swipe") && !swipe(t)) return
         if (e.getBoolean("leave")) leave(model, t)
+    }
+
+    /** --ez swipe true（见最上面） */
+    private suspend fun swipe(t: TerminalSession): Boolean {
+        val v = t.surface as? TermView
+        if (v == null) {
+            say("swiped fail no_view")
+            return false
+        }
+
+        // 屏幕上每一行的字（页面回的：「选择文字」用的那一份，行尾的空白去掉了）
+        suspend fun rows(): List<String> =
+            withTimeoutOrNull(2_000) { suspendCancellableCoroutine<String> { c -> v.screenText { if (c.isActive) c.resume(it) } } }?.split('\n') ?: emptyList()
+
+        suspend fun ready(): Boolean = rows().firstOrNull()?.contains("scroll ready") == true && v.scrollTarget != ScrollTarget.Native
+
+        // 等到 ok（每 0.1 秒看一次），最多等 seconds 秒（照钟算：页面卡住时一次要等两秒）
+        suspend fun until(seconds: Int, ok: suspend () -> Boolean): Boolean {
+            val end = SystemClock.uptimeMillis() + seconds * 1000L
+            while (SystemClock.uptimeMillis() < end) {
+                if (ok()) return true
+                delay(100)
+            }
+            return ok()
+        }
+
+        // 测试那头退出、马上再开下一个（第 0 行写着，和这一个不一样）
+        suspend fun next(why: String): Boolean {
+            val first = rows().firstOrNull()
+            if (until(30) { ready() && rows().firstOrNull() != first }) return true
+            say("swiped fail " + why + " " + v.scrollTarget.name.lowercase() + " [" + (rows().firstOrNull() ?: "") + "]")
+            return false
+        }
+        if (!until(30) { ready() }) {
+            say("swiped fail not-ready")
+            return false
+        }
+        delay(300)
+        if (v.scrollTarget != ScrollTarget.Wheel) {
+            say("swiped fail not-wheel " + v.scrollTarget.name.lowercase())
+            return false
+        }
+        if (!swiped(v, 12.0, 0.4, 40.0, shots = true)) return false
+        // 画面晚 80 毫秒传回来的：认出过会挪的那一块，一按下就盖上
+        if (!next("not-lagged")) return false
+        delay(300)
+        if (!swiped(v, 24.0, 0.8, 30.0, shots = false)) return false
+        // 再一个短的（中间那一下不一定看得到）
+        if (!next("not-again")) return false
+        // 方向键算打字（会话照最后打字的那一处排：列数照手机的）：先打一个空格（那个程序不理它），等会话照手机排好、照新的大小画好再拖
+        t.send(byteArrayOf(0x20))
+        if (!until(30) { v.shownGrid?.first == v.size.first && ready() && rows().lastOrNull()?.startsWith("offset") == true }) {
+            val g = v.shownGrid
+            say("swiped fail not-sized " + g?.first + "x" + g?.second + " [" + (rows().lastOrNull() ?: "") + "]")
+            return false
+        }
+        delay(300)
+        if (!swiped(v, 12.0, 0.3, 60.0, shots = false)) return false
+        return swiped(v, -20.0, 0.3, -60.0, shots = false)
+    }
+
+    /** 拖一下（TermView.testSwipe），停稳了说出来 */
+    private suspend fun swiped(v: TermView, rows: Double, seconds: Double, fling: Double, shots: Boolean): Boolean {
+        val got = CompletableDeferred<String>()
+        v.testSwipe(rows, seconds, fling, halfway = { if (shots) shot("swipe-1") }, done = { got.complete(it) })
+        val s = withTimeoutOrNull(30_000) { got.await() } ?: "no timeout"
+        if (shots) shot("swipe-2")
+        say(if (s.startsWith("no")) "swiped fail " + s else "swiped " + s)
+        return !s.startsWith("no")
+    }
+
+    /**
+     * 截整个窗口（PixelCopy：WebView 里画的、盖在终端上的那一层都在）存成 App 缓存目录里的 名字.png（tests/android_kit.rs 经 run-as 拿走；
+     * iPhone 的 shot）
+     */
+    private fun shot(name: String) {
+        val a = activity?.get() ?: return
+        val w = a.window
+        val d = w.decorView
+        if (d.width <= 0 || d.height <= 0) return
+        val bmp = Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888)
+        val file = File(a.cacheDir, "$name.png")
+        PixelCopy.request(w, bmp, { code ->
+            if (code == PixelCopy.SUCCESS) {
+                scope.launch(Dispatchers.IO) {
+                    // 存不下就少一张图（不让 App 崩）
+                    runCatching { file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }.onFailure { Log.w(TAG, "shot $name: $it") }
+                }
+            }
+        }, Handler(Looper.getMainLooper()))
     }
 
     private fun word(s: Attachment.State): String =
@@ -687,7 +795,7 @@ object TestDriver {
 
     /** 像手指往下拖了 rows 行（往回看）：会话开了鼠标上报时是滚轮（回 true），没开时不动（回 false） */
     private fun TermView.fingerDown(rows: Int): Boolean {
-        if (session.readOnly || !session.isOpen || !mouse || !pageReady) return false
+        if (scrollTarget != ScrollTarget.Wheel) return false
         scrollLines(-rows, width / 2f, height / 2f)
         return true
     }

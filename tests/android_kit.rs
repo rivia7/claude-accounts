@@ -21,7 +21,7 @@
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
 //! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话；小组件（写给它的那一份
 //!   另开一份读得出来，桌面上放一个、点账号那一行打开那一页）；接入会话（照手机排、敲字、按键条和「快捷键」菜单的传统写法和 kitty 键盘协议、
-//!   实体键盘的键、鼠标上报时的滚轮，返回就断开）；直推（后台、待机时弹通知，点它回到会话，两条路来的只弹一次，App 更新以后接着收）；
+//!   实体键盘的键、鼠标上报时的滚轮，手指拖着、会话里的程序自己翻页时跟着手指走（滚轮、隔着网络的滚轮、方向键），返回就断开）；直推（后台、待机时弹通知，点它回到会话，两条路来的只弹一次，App 更新以后接着收）；
 //!   切到后台再回来（离开一会儿接着、过了 30 秒断开回来再接，换语言重建这一页时接着，被系统关掉以后接回正看着的、先点了链接的照点的，
 //!   接回以后粘贴）；关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停，小组件说没配对）。只在 bash android/box.sh e2e 里跑（开着模拟器、
 //!   CCA_ANDROID_APK 指着 APK），没有时跳过
@@ -1006,7 +1006,7 @@ fn in_the_emulator(t: &mut Ctx) {
     // App 的终端也照它排；敲的字到了 box 上的会话
     let mark = h.mark();
     let mut extras = vec!["--es", "type", "say from-the-android"];
-    extras.extend("--ez attach true --ez keys true --ez wheel true --ez sizes true".split(' '));
+    extras.extend("--ez attach true --ez keys true --ez wheel true --ez swipe true --ez sizes true".split(' '));
     let mut app = AppSays::open(&extras);
     app.wait("session ", 90);
     app.wait("state open", 90);
@@ -1051,6 +1051,7 @@ fn in_the_emulator(t: &mut Ctx) {
     if let Some(dir) = &shots {
         screenshot(dir, "e2e-terminal");
     }
+    swipes(&mut h, &mut app, shots.as_deref());
     // 返回会话列表（--ez leave true：像按了返回）就断开，App 不再留着接着的终端：接着时服务器数的接入里算着这台手机，返回以后没有了
     // （App 等服务器看到了才再查列表，不把自己算成「另有 1 处接入」）。会话在 box 上照常运行
     let mut app = AppSays::again(&["--ez", "leave", "true"]);
@@ -1082,6 +1083,70 @@ fn in_the_emulator(t: &mut Ctx) {
     on_home("取消配对以后小组件说没配对", UNPAIRED);
     if let Some(dir) = &shots {
         screenshot(dir, "e2e-widget-unpaired");
+    }
+}
+
+/// 手指拖着、会话里的程序自己翻页（--ez swipe true，照 iPhone 的 in_the_simulator 那一段；docs/dev/android.md「终端」）：假的客户端的 scroll
+/// 照收到的滚轮翻、每次整块重画（像 Claude Code 的全屏界面）；App 照节奏发滚轮、拿页面拷下来的几帧拼成一条跟着手指走，松手以后照惯性滑、
+/// 停在整行上。App 认出来的翻了几行和客户端那头翻到的一样，盖着的那一层用上了。截图：e2e-swipe-1.png（松手的那一刻）、-2（停稳以后），
+/// App 说的那几句在 e2e-swipe.txt
+fn swipes(h: &mut Term, app: &mut AppSays, shots: Option<&Path>) {
+    h.send(b"\nscroll 200\n");
+    let num = |line: &str, word: &str| -> i64 {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = if word.is_empty() { Some(0) } else { words.iter().position(|w| *w == word) };
+        at.and_then(|i| words.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"))
+    };
+    let swiped = app.wait("swiped ", 120);
+    let lines = num(&swiped, "");
+    // 盖着的那一层用的是页面拷下来的 xterm.js 画好的那几帧，没有另外再画（rendered）
+    assert!(lines >= 12 && num(&swiped, "veil") > 0 && num(&swiped, "rendered") == 0, "{swiped}");
+    let back = h.mark();
+    h.send(b"q");
+    h.expect_since(&format!("<scrolled {lines}>"), back);
+    // 同样收滚轮、画面晚 80 毫秒传回来（像隔着网络）：认出过会挪的那一块，一按下就盖上；拖着的时候盖着的那一层一直跟着手指（手指带着走的
+    // 几帧里没跟上的不到 5%：没拼上的几行先空着），停在惯性停下的那一行（rest），那头也翻到那儿
+    let back = h.mark();
+    h.send(b"scroll 200 lag=80\n");
+    let lagged = app.wait("swiped ", 120);
+    let far = num(&lagged, "");
+    assert!(
+        far >= 24
+            && num(&lagged, "veil") > 0
+            && num(&lagged, "rendered") == 0
+            && num(&lagged, "behind") * 20 <= num(&lagged, "follow")
+            && num(&lagged, "rest") == far,
+        "{lagged}"
+    );
+    h.send(b"q");
+    h.expect_since(&format!("<scrolled {far}>"), back);
+    // 像 less 那样收方向键的（不开鼠标上报），只比一屏多 9 行：甩到顶，停在那头翻到的第 9 行；再甩回最下面。方向键算打字：App 先打一个
+    // 空格，会话照手机排了再拖
+    let back = h.mark();
+    h.send(b"scroll +9 keys\n");
+    let top = app.wait("swiped ", 120);
+    assert_eq!(num(&top, ""), 9, "{top}");
+    let bottom = app.wait("swiped ", 120);
+    assert_eq!(num(&bottom, ""), -9, "{bottom}");
+    h.send(b"q");
+    h.expect_since("<scrolled 0>", back);
+    if let Some(dir) = shots {
+        for n in ["1", "2"] {
+            app_file(&format!("swipe-{n}.png"), &dir.join(format!("e2e-swipe-{n}.png")));
+        }
+        fsx::write(dir.join("e2e-swipe.txt"), format!("{swiped}\n{lagged}\n{top}\n{bottom}\n"));
+    }
+}
+
+/// App 缓存目录里的一个文件（调试版用 run-as 读：TestDriver 截的图），存到 to；没有就算了
+fn app_file(name: &str, to: &Path) {
+    let mut cmd = Cmd::new("adb");
+    cmd.args(["exec-out", "run-as", PKG, "cat", &format!("cache/{name}")]);
+    cmd.env_inherit().stdin(Stdio::Null).stderr(Stdio::Piped).timeout(secs(60));
+    if let Ok(r) = cmd.output() {
+        if r.status.success() && !r.stdout.is_empty() {
+            fsx::write(to, &r.stdout);
+        }
     }
 }
 
