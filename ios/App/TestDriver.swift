@@ -16,7 +16,13 @@ import UIKit
 /// - `-test-keys`：（敲完以后）点软键盘上面那一排的 Esc、⇧Tab、/、↑，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→
 ///   `keys legacy`；然后敲 `kitty`（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、⇧Tab、换行再敲一个 \r → `keys kitty`
 /// - `-test-note`：会话推来的通知不真的弹（不要权限），说出来 → `note 标题|副标题|正文`
-/// - `-test-wheel`：（敲完以后）等会话开了鼠标上报，当成手指往下拖了三行 → `wheel`（会话那头收到三格往上的滚轮）
+/// - `-test-wheel`：（敲完以后）等会话开了鼠标上报，当成手指往下拖了三行 → `wheel`（会话那头收到三格往上的滚轮，一次写过去）
+/// - `-test-swipe`：（滚轮以后）等会话里的程序（假的客户端的 scroll：第 0 行是「scroll ready」）画出来，当成手指在当中往下拖 12 行
+///   （0.4 秒）、松手时每秒还走 40 行（SizedTerminalView.testSwipe，和手势走的同一路：照节奏发滚轮、拼传回来的几帧、惯性、停稳）；
+///   松手的那一刻、停稳以后各截一张（App 临时目录里的 swipe-1.png、swipe-2.png）→ `swiped 那头翻了几行 frames 几帧 rendered 其中自己画的
+///   veil 盖着的那一层摆了几次`。接着等第 0 行换成另一个（测试退出那个程序、再开一个只比一屏多 9 行、像 less 那样收方向键的），
+///   手机上打一个空格（会话照手机排），往下拖 12 行、松手时每秒 60 行（甩到顶）→ `swiped …`，马上往上拖 20 行、每秒 60 行（甩回最下面）→
+///   `swiped …`（头一个不是滚轮是 `swiped fail not-wheel`，没等到是 `not-ready` / `not-again` / `not-sized`，后面是那时的样子）
 /// - `-test-sizes`：终端照多大排了 → `shown 列 行`；报给会话的这台手机的窗口大小 → `natural 列 行`
 /// - `-test-push-only`：「已关闭的会话也推送」关掉（只推 App 里开着的会话）
 /// - `-test-push-token <十六进制>`：不向 Apple 要推送令牌，用这个；当作允许发通知、不弹那一问。配好以后在服务器上登记 →
@@ -154,6 +160,9 @@ enum TestDriver {
             say(rolled ? "wheel" : "wheel fail")
             guard rolled else { return }
         }
+        if args.contains("-test-swipe") {
+            guard await swipe(t) else { return }
+        }
         if value("-test-push-token") != nil {
             await openPushed()
         }
@@ -163,6 +172,68 @@ enum TestDriver {
         if args.contains("-test-watch") {
             await watch(t)
         }
+    }
+
+    /// -test-swipe（见最上面）
+    private static func swipe(_ t: TerminalSession) async -> Bool {
+        let v = TerminalSurface.of(t).view
+        let ready = { v.testRows().first?.contains("scroll ready") == true && v.scrollTarget != .native }
+        guard await until(30, ready) else {
+            say("swiped fail not-ready")
+            return false
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard v.scrollTarget == .wheel else {
+            say("swiped fail not-wheel \(v.scrollTarget)")
+            return false
+        }
+        guard await swiped(v, rows: 12, seconds: 0.4, fling: 40, shots: true) else { return false }
+        // 测试那头退出、马上再开一个短的（第 0 行写着有几行，和这一个不一样：中间那一下不一定看得到）
+        let first = v.testRows().first
+        guard await until(30, { ready() && v.testRows().first != first }) else {
+            say("swiped fail not-again \(v.scrollTarget) [\(v.testRows().first ?? "")]")
+            return false
+        }
+        // 方向键算打字（会话照最后打字的那一处排：列数照手机的）：手机上先打一个空格（那个程序不理它），等会话照手机排好、照新的
+        // 大小画好再拖
+        let surface = TerminalSurface.of(t)
+        t.send([0x20])
+        guard await until(30, {
+            v.testSize().cols == surface.size.cols && ready() && v.testRows().last?.hasPrefix("offset") == true
+        }) else {
+            say("swiped fail not-sized \(v.testSize().cols)x\(v.testSize().rows) [\(v.testRows().last ?? "")]")
+            return false
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard await swiped(v, rows: 12, seconds: 0.3, fling: 60, shots: false) else { return false }
+        return await swiped(v, rows: -20, seconds: 0.3, fling: -60, shots: false)
+    }
+
+    /// 拖一下（SizedTerminalView.testSwipe），停稳了说出来
+    private static func swiped(_ v: SizedTerminalView, rows: Double, seconds: Double, fling: Double, shots: Bool) async -> Bool {
+        let got: String = await withCheckedContinuation { c in
+            v.testSwipe(rows: rows, seconds: seconds, fling: fling, halfway: { if shots { shot("swipe-1") } }, done: { c.resume(returning: $0) })
+        }
+        if shots { shot("swipe-2") }
+        say(got.hasPrefix("no") ? "swiped fail " + got : "swiped " + got)
+        return !got.hasPrefix("no")
+    }
+
+    /// 等到 ok（每 0.1 秒看一次），最多等 seconds 秒
+    private static func until(_ seconds: Double, _ ok: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if ok() { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return ok()
+    }
+
+    /// 截整个窗口（照图层画：盖在终端上的那一层也在）放进 App 的临时目录
+    private static func shot(_ name: String) {
+        guard let w = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+        let img = UIGraphicsImageRenderer(bounds: w.bounds).image { ctx in w.layer.render(in: ctx.cgContext) }
+        try? img.pngData()?.write(to: FileManager.default.temporaryDirectory.appendingPathComponent(name + ".png"))
     }
 
     /// -test-watch（见最上面）：每 0.1 秒看一眼；App 挂起时这里也停着，回来以后最长的那一段间隔就是挂起了多久

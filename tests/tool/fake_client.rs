@@ -27,6 +27,13 @@
 //!   sleep 秒   等这么久再回 <slept>（和 ;; 一起用：隔开前后两句）
 //!   alt        进备用屏幕、藏光标、开括号粘贴，再回 <alt>
 //!   mouse      进备用屏幕、开鼠标上报（按下、拖动，SGR 的写法：像 Claude Code 的全屏界面），再回 <mouse>
+//!   scroll N   像 Claude Code 的全屏界面那样翻页（手机上手指拖动的端到端，tests/ios_kit.rs）：进备用屏幕、开鼠标上报、
+//!              终端不回显、有一个字节就读；第 0 行是「── scroll ready N ──」，最后两行是一条线和「offset 翻了几行」，中间是 N 行
+//!              里的一段（翻 0 行时是最后那几行）。一格往上的滚轮（SGR 的 64）往回翻一行、往下的（65）往新的翻一行，到头了不动；
+//!              一次读到的都办完再整块重画（光标挪到每一行开头写，不卷动）。收到 q：退出备用屏幕、关鼠标上报、终端换回来，
+//!              回 <scrolled 翻了几行>
+//!   scroll N keys  同上，像 less 那样：不开鼠标上报、开 DECCKM（方向键是 ESC O A），↑ 往回翻一行、↓ 往新的翻一行。
+//!              N 写成 +M 是比一屏多 M 行（终端改了大小也是：最多往回翻 M 行）。终端改了大小照新的大小重画（不说 <size …>）
 //!   kitty      开 kitty 键盘协议（压一层「消除歧义」：CSI > 1 u，像 Claude Code 那样），再回 <kitty>
 //!   kill       拿 SIGKILL 杀掉自己
 //!   flood      两万行，最后 <flooded>（一次 write）
@@ -113,8 +120,8 @@ fn size() -> (u16, u16) {
     }
 }
 
-/// 把到了的信号办掉。号小的先办，同一种攒了几次只办一次（Python 也是这样）
-fn signals(pipe: libc::c_int) {
+/// 读空信号的管道：收到过 SIGTERM 就说一声退出；回收到过 SIGWINCH 没有
+fn drain(pipe: libc::c_int) -> bool {
     let (mut term, mut winch) = (false, false);
     let mut buf = [0u8; 64];
     loop {
@@ -133,7 +140,12 @@ fn signals(pipe: libc::c_int) {
         // SAFETY: 马上退出，不经收尾（原来是 os._exit）
         unsafe { libc::_exit(5) };
     }
-    if winch {
+    winch
+}
+
+/// 把到了的信号办掉。号小的先办，同一种攒了几次只办一次（Python 也是这样）
+fn signals(pipe: libc::c_int) {
+    if drain(pipe) {
         let (rows, cols) = size();
         say(format!("<size {rows} {cols}>\r\n"));
     }
@@ -275,6 +287,11 @@ fn command(line: &[u8], pipe: libc::c_int) {
         say("\x1b[?1049h\x1b[?25l\x1b[?2004h<alt>\r\n");
     } else if cmd == "mouse" {
         say("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h<mouse>\r\n");
+    } else if let Some(rest) = cmd.strip_prefix("scroll ") {
+        let mut words = rest.split_whitespace();
+        let n = words.next().unwrap_or("200");
+        let total = n.trim_start_matches('+').parse().unwrap_or(200);
+        scroll(Lines { n: total, beyond: n.starts_with('+'), label: n.to_string() }, words.next() == Some("keys"), pipe);
     } else if cmd == "kitty" {
         say("\x1b[>1u<kitty>\r\n");
     } else if cmd == "kill" {
@@ -311,6 +328,111 @@ fn command(line: &[u8], pipe: libc::c_int) {
             libc::_exit(4);
         }
     }
+}
+
+/// scroll 有几行：n 行，或者比一屏多 n 行（beyond）；label 是命令里的写法（写在第 0 行）
+struct Lines {
+    n: usize,
+    beyond: bool,
+    label: String,
+}
+
+/// scroll N [keys]（见最上面）
+fn scroll(total: Lines, keys: bool, pipe: libc::c_int) {
+    // SAFETY: termios 清零后由 tcgetattr 填上；改过的那一份、原来的那一份由 tcsetattr 写回去
+    let saved = unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(0, &mut t) != 0 {
+            os_die();
+        }
+        let mut raw = t;
+        raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        libc::tcsetattr(0, libc::TCSANOW, &raw);
+        t
+    };
+    say(if keys { "\x1b[?1049h\x1b[?1h\x1b=\x1b[?25l" } else { "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l" });
+    let mut offset = 0usize;
+    say(scroll_screen(&total, &mut offset));
+    let mut pending: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut quit = false;
+    while !quit {
+        let ready = readable(&[0, pipe], None);
+        if ready.contains(&pipe) && drain(pipe) {
+            // 改了大小：照新的大小重画（不说 <size …>：写在最后一行会把整屏顶上去一行）
+            say(scroll_screen(&total, &mut offset));
+        }
+        if !ready.contains(&0) {
+            continue;
+        }
+        // SAFETY: 往 buf 里读，不超过它的长度
+        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if n <= 0 {
+            break;
+        }
+        pending.extend_from_slice(&buf[..n as usize]);
+        let mut i = 0;
+        while i < pending.len() {
+            let rest = &pending[i..];
+            if rest[0] == b'q' {
+                quit = true;
+                i += 1;
+            } else if rest.starts_with(b"\x1b[<") {
+                // SGR 的鼠标上报：ESC [ < 键 ; 列 ; 行 M（松开是 m）；没收全的留到下一次
+                let Some(end) = rest[3..].iter().position(|c| *c == b'M' || *c == b'm') else { break };
+                let body = String::from_utf8_lossy(&rest[3..3 + end]).into_owned();
+                match body.split(';').next() {
+                    Some("64") => offset += 1,
+                    Some("65") => offset = offset.saturating_sub(1),
+                    _ => {}
+                }
+                i += 3 + end + 1;
+            } else if rest.len() >= 3 && (rest.starts_with(b"\x1b[") || rest.starts_with(b"\x1bO")) && b"AB".contains(&rest[2]) {
+                // 方向键：↑ 往回翻、↓ 往新的翻（ESC [ A 和 DECCKM 的 ESC O A 都认）
+                if rest[2] == b'A' {
+                    offset += 1;
+                } else {
+                    offset = offset.saturating_sub(1);
+                }
+                i += 3;
+            } else if rest[0] == 0x1b && rest.len() < 3 {
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        pending.drain(..i);
+        say(scroll_screen(&total, &mut offset));
+    }
+    say(if keys { "\x1b[?1l\x1b>\x1b[?25h\x1b[?1049l" } else { "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l" });
+    // SAFETY: 写回进来时的那一份
+    unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
+    say(format!("<scrolled {offset}>\r\n"));
+}
+
+/// scroll 的一屏：翻了 offset 行（到头了改成到头的那个数）
+fn scroll_screen(lines: &Lines, offset: &mut usize) -> String {
+    const WORDS: [&str; 7] =
+        ["alpha bravo", "charlie", "delta echo foxtrot", "golf", "hotel india juliet kilo", "lima mike", "november"];
+    let (rows, cols) = size();
+    let (rows, cols) = (usize::from(rows), usize::from(cols));
+    let region = rows.saturating_sub(3).max(1);
+    let total = if lines.beyond { region + lines.n } else { lines.n };
+    *offset = (*offset).min(total.saturating_sub(region));
+    let top = total.saturating_sub(region + *offset);
+    let mut out = format!("\x1b[1;1H── scroll ready {} ──\x1b[K", lines.label);
+    for r in 0..region {
+        let n = top + r;
+        out.push_str(&format!("\x1b[{};1H{n:04} {}\x1b[K", r + 2, WORDS[n % WORDS.len()]));
+    }
+    out.push_str(&format!("\x1b[{};1H{}\x1b[K", rows - 1, "─".repeat(cols.min(40))));
+    out.push_str(&format!("\x1b[{rows};1Hoffset {}\x1b[K", *offset));
+    out
 }
 
 fn run(args: &[String]) -> i32 {

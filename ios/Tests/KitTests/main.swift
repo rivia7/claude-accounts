@@ -773,5 +773,196 @@ do {
     check(any == ["a1", "b1", "x1", "x2"], "一台电脑经几个 Team 配对：照给的先后，没有折合金额的不要：\(any)")
 }
 
+// 手指拖动终端时的平滑滚动（Scroll.swift，docs/dev/ios.md「滚动」）：照 Claude Code 2.1.336 全屏界面的样子造的几帧（40 行：
+// 往回翻时第 0 行是那一问、第 34 行是「Jump to bottom」，35–39 行是输入框那一截）
+do {
+    func screen(_ first: Int, header: Bool = true, pill: Bool = true) -> [String] {
+        var rows: [String] = []
+        for r in 0..<35 {
+            if r == 0 && header {
+                rows.append("❯ LONG list please")
+            } else if r == 34 && pill {
+                rows.append("                Jump to bottom (click) ↓")
+            } else {
+                let n = first + r
+                rows.append(n % 7 == 3 ? "" : "  - line \(n) \(["alpha", "bravo", "charlie"][n % 3])")
+            }
+        }
+        return rows + ["                                   ◐ medium · /effort", String(repeating: "─", count: 55), "❯", String(repeating: "─", count: 55),
+                       "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    }
+    let s0 = screen(100)
+    check(ScreenShift.find(old: s0, new: screen(97)) == ScreenShift(k: 3, top: 1, bottom: 34), "滚动：往回翻 3 行，挪的是第 1..<34 行（那一问、Jump to bottom 不动）")
+    check(ScreenShift.find(old: s0, new: screen(105)) == ScreenShift(k: -5, top: 1, bottom: 34), "滚动：往新的翻 5 行")
+    check(ScreenShift.find(old: screen(100, header: false, pill: false), new: screen(97, header: false, pill: false)) == ScreenShift(k: 3, top: 0, bottom: 35),
+          "滚动：停在最下面时挪的是第 0..<35 行")
+    check(ScreenShift.find(old: s0, new: s0) == nil, "滚动：没挪")
+    var changed = s0
+    changed[10] = "  - something else"
+    check(ScreenShift.find(old: s0, new: changed) == nil, "滚动：原地改了一行不算挪")
+    let same = Array(repeating: "│ same │", count: 30) + ["fixed"]
+    check(ScreenShift.find(old: same, new: same) == nil, "滚动：几行一模一样的看不出挪没挪")
+    check(ScreenShift.find(old: s0, new: screen(71)) == ScreenShift(k: 29, top: 1, bottom: 34), "滚动：一下挪 29 行，对得上的有字的还有 3 行")
+    check(ScreenShift.find(old: s0, new: screen(70)) == nil, "滚动：对得上的有字的不到 3 行认不出来")
+
+    // 一帧分两次画：先画了上面一半（挪了）、下面还没动。不拿它当上一帧，下一帧（画完了）照没画的那一帧比
+    var w = ScreenWatch(rows: s0, region: 1..<34)
+    var half = screen(97)
+    for r in 18..<34 { half[r] = s0[r] }
+    check(w.see(half) == .unsure, "滚动：画了一半的一帧认不出来")
+    check(w.see(screen(97)) == .moved(ScreenShift(k: 3, top: 1, bottom: 34)) && w.rows == screen(97), "滚动：画完了照上一帧认")
+    var header = screen(97)
+    header[0] = "❯ another question"
+    check(w.see(header) == .same, "滚动：只有那一问换了是没挪")
+    let other = (0..<40).map { "other screen \($0)" }
+    check(w.see(other) == .unsure && w.see(other) == .unsure && w.see(other) == .lost, "滚动：接连三帧认不出来是整屏换了")
+    var fresh = ScreenWatch(rows: screen(100, header: false, pill: false))
+    check(fresh.see(screen(97, header: false, pill: true)) == .moved(ScreenShift(k: 3, top: 0, bottom: 34)) && fresh.region == 0..<34,
+          "滚动：头一次认出来的那一块")
+    // 从最底下往回翻：头一帧整块（0..<35）都挪了，下一帧原地在第 0 行冒出那一问、第 34 行冒出 Jump to bottom：这两行不跟着挪
+    var bottom = ScreenWatch(rows: screen(100, header: false, pill: false))
+    check(bottom.see(screen(97, header: false, pill: false)) == .moved(ScreenShift(k: 3, top: 0, bottom: 35)) && bottom.region == 0..<35,
+          "滚动：从最底下往回翻的头一下整块都挪")
+    check(bottom.see(screen(97)) == .same && bottom.region == 1..<34, "滚动：原地冒出来的那一问、Jump to bottom 从挪动的那一块里去掉：\(String(describing: bottom.region))")
+    check(bottom.see(screen(94)) == .moved(ScreenShift(k: 3, top: 1, bottom: 34)) && bottom.region == 1..<34, "滚动：去掉以后接着认")
+    var inPlace = ScreenWatch(rows: screen(100, header: false, pill: false))
+    _ = inPlace.see(screen(97, header: false, pill: false))
+    var edits = screen(97)
+    edits[17] = "  - changed in place"
+    check(inPlace.see(edits) == .same && inPlace.region == 0..<35, "滚动：中间也有原地变了的，最上面、最下面那几行照旧算挪动的那一块")
+    var lower = screen(97, header: false, pill: false)
+    lower[33] = "  ✻ Thinking…"
+    lower[34] = "  more"
+    _ = inPlace.see(screen(97, header: false, pill: false))
+    check(inPlace.see(lower) == .same && inPlace.region == 0..<33, "滚动：只有最下面两行原地变了，去掉这两行")
+    var small = ScreenWatch(rows: s0)
+    var corner = s0
+    for r in 2..<12 { corner[r] = s0[r - 1] }
+    corner[1] = "new"
+    check(small.see(corner) != .moved(ScreenShift(k: 1, top: 1, bottom: 12)), "滚动：头一次只挪了一小块（不到四成）不算")
+
+    // 节奏：手指每秒 20 行往回拖一秒，那头 0.1 秒以后照着翻（一格一行）
+    var p = WheelPacer()
+    var sent: [(t: Double, n: Int)] = [], arrive: [(t: Double, n: Int)] = []
+    var t = 0.0
+    var okBurst = true, okGap = true, lastT = -1.0
+    while t < 1.6 {
+        let target = min(t, 1.0) * 20
+        for a in arrive where a.t <= t { p.moved(a.n, now: t) }
+        arrive.removeAll { $0.t <= t }
+        let v = t < 1.0 ? 20.0 : 0
+        let n = p.due(target: target, velocity: v, now: t)
+        if n != 0 {
+            okBurst = okBurst && abs(n) <= 3
+            okGap = okGap && (lastT < 0 || t - lastT >= WheelPacer.gap - 1e-9)
+            lastT = t
+            sent.append((t, n))
+            arrive.append((t + 0.1, n))
+        }
+        _ = p.expire(now: t)
+        t += 1.0 / 120
+    }
+    check(okBurst && okGap, "滚动的节奏：一次最多 3 格、隔开 50 毫秒以上")
+    check(p.confirmed == p.asked && p.confirmed >= 20 && p.confirmed <= 22, "滚动的节奏：手指到 20 行，那头停在 20 行出头：\(p.confirmed)")
+    check(abs(p.rtt - 0.1) < 0.03, "滚动的节奏：估出来的来回 \(p.rtt)")
+    check(p.rest(target: 20) == p.asked && p.arrived, "滚动的节奏：松手停在已经要了的那一行")
+    // 松手时还没要够：要到手指最近的那一行；那头翻过了头照那头的；翻不动了停在原地
+    var q = WheelPacer()
+    _ = q.due(target: 2, velocity: 10, now: 0)
+    q.moved(2, now: 0.1)
+    check(q.rest(target: 4.4) == 4 && !q.arrived && q.toward(now: 0.1) == 2 && q.toward(now: 0.12) == 0, "滚动的节奏：松手以后要够")
+    q.moved(3, now: 0.2)
+    check(q.goal == 5 && q.arrived, "滚动的节奏：翻过了头停在那头停下的地方")
+    var stuck = WheelPacer()
+    _ = stuck.due(target: 3, velocity: 10, now: 0)
+    stuck.rest(target: 3)
+    check(stuck.expire(now: 1) && stuck.goal == 0 && stuck.arrived, "滚动的节奏：翻不动了停在原地")
+    // 手指按着不动：提前多要了的退回来
+    var hold = WheelPacer(leading: true)
+    _ = hold.due(target: 1, velocity: 20, now: 0)
+    hold.moved(hold.asked, now: 0.1)
+    let back = hold.due(target: 1.2, velocity: 0, now: 0.2, hold: true)
+    check(hold.asked == 1 && back < 0, "滚动的节奏：按着不动退到手指最近的那一行：\(back)")
+    // 提前多要：画面传回来时手指已经又走了一段，拼出来的那一条要比手指先到（翻过一次以后）
+    var lead = WheelPacer()
+    lead.leading = true
+    let first = lead.due(target: 0.5, velocity: 30, now: 0)
+    check(first == 3, "滚动的节奏：手指在动，提前多要：\(first)")
+    // 那头翻不动（到顶了）：发了没见到的不越攒越多，等一会儿当它停在那儿
+    var top = WheelPacer()
+    var most = 0
+    t = 0
+    while t < 2 {
+        _ = top.due(target: t * 30, velocity: 30, now: t)
+        most = max(most, top.asked - top.confirmed)
+        if top.expire(now: t) { most = max(most, 0) }
+        t += 1.0 / 120
+    }
+    check(most <= 2 * top.burst + Int((30 * top.rtt * 1.5).rounded(.up)), "滚动的节奏：到顶了发出去没见到的有数：\(most)")
+    check(top.expire(now: 10) || !top.pending, "滚动的节奏：等太久当它停在那儿")
+    check(top.asked == top.confirmed && top.confirmed == 0, "滚动的节奏：到顶了停在原地")
+    // 加速了（一格翻了两行）：照那头的
+    var fast = WheelPacer()
+    _ = fast.due(target: 2, velocity: 10, now: 0)
+    fast.moved(5, now: 0.1)
+    check(fast.asked == 5 && fast.confirmed == 5 && !fast.pending, "滚动的节奏：翻得比要的多照那头的")
+    // 那头自己挪的（停在最下面时来了新的输出）：要了的还在后面
+    var own = WheelPacer()
+    _ = own.due(target: 3, velocity: 10, now: 0)
+    own.moved(-1, now: 0.05)
+    check(own.asked == 2 && own.confirmed == -1, "滚动的节奏：那头自己往上挪了一行")
+    check(own.due(target: 1, velocity: -10, now: 0.04) == 0, "滚动的节奏：50 毫秒以内不再发")
+    check(own.due(target: 1, velocity: -10, now: 0.05) == -1 && own.asked == 1, "滚动的节奏：手指往回走，往回要")
+
+    // 拼出来的那一条：第一帧（第 1..<34 行，翻到 0）、往回翻 3 行、再翻 3 行，最下面挪出去的几行留着
+    var tape = ScrollTape(keep: 40)
+    let a = tape.land(region: 1..<34, at: 0)
+    check(a.current.lines == 1..<34 && a.kept.isEmpty && a.dropped.isEmpty, "拼起来：第一帧")
+    let b = tape.land(region: 1..<34, at: 3)
+    check(b.current.lines == -2..<31 && b.kept.map(\.lines) == [31..<34] && b.kept[0].at == 0 && b.dropped == [a.current.id], "拼起来：挪出去的 3 行留着")
+    let c = tape.land(region: 1..<34, at: 6)
+    check(c.current.lines == -5..<28 && c.kept.map(\.lines) == [28..<31] && tape.covered == -5..<34, "拼起来：连着的一段 \(String(describing: tape.covered))")
+    // 原地改了（同一个位置又一帧）：换掉最近的那一截，以前的不动
+    let d = tape.land(region: 1..<34, at: 6)
+    check(d.kept.isEmpty && d.dropped == [c.current.id] && tape.covered == -5..<34, "拼起来：原地又一帧")
+    // 停在最下面时挪的是 0..<35，往回翻以后是 1..<34：盖在上面的那一行（Jump to bottom）不留
+    var tape2 = ScrollTape(keep: 40)
+    _ = tape2.land(region: 0..<35, at: 0)
+    let e = tape2.land(region: 1..<34, at: 3)
+    check(e.kept.map(\.lines) == [31..<34], "拼起来：只留两帧都在挪的那几行：\(e.kept.map(\.lines))")
+    // 往回拖、又往新的拖：拼出来的那一条两头都有，离得远的不留
+    var tape3 = ScrollTape(keep: 10)
+    _ = tape3.land(region: 1..<34, at: 0)
+    for at in stride(from: 3, through: 30, by: 3) { _ = tape3.land(region: 1..<34, at: at) }
+    check(tape3.covered == -29..<16, "拼起来：一头只留 keep 行左右（碰到边的那一截整个留着）：\(String(describing: tape3.covered))")
+    _ = tape3.land(region: 1..<34, at: 25)
+    check(tape3.covered == -29..<16 && tape3.pieces.last?.lines == -24..<9, "拼起来：往回拖用得上以前的：\(String(describing: tape3.covered))")
+
+    // 跟着手指：拼出来的那一条够的地方一点不差；到头了只再走一小段；新的几行到了、松手停在整行上用弹簧过去，不跳
+    var f = ScrollFollow()
+    f.bound(lo: 0, hi: 3)
+    f.follow(2.4)
+    check(f.position == 2.4, "跟着手指：够的地方一点不差")
+    f.follow(10)
+    check(f.position > 3 && f.position < 3 + ScrollFollow.stretch, "跟着手指：到头了只再走一小段：\(f.position)")
+    let before = f.position
+    f.bound(lo: 0, hi: 12)
+    check(abs(f.position - before) < 1e-9, "跟着手指：拼出来的长了，画面不跳")
+    var path: [Double] = []
+    for _ in 0..<60 {
+        f.step(1.0 / 120)
+        path.append(f.position)
+    }
+    check(abs(f.position - 10) < 0.01 && zip(path, path.dropFirst()).allSatisfy { $0.1 >= $0.0 - 1e-9 } && path.allSatisfy { $0 <= 10 + 1e-6 },
+          "跟着手指：0.5 秒以内赶上，一路往前、不冲过头：\(f.position)")
+    f.jump(11)
+    check(abs(f.position - 10) < 0.01, "跟着手指：松手停在整行上，画面不跳")
+    for _ in 0..<60 { f.step(1.0 / 120) }
+    check(f.settled && abs(f.position - 11) < 0.002, "跟着手指：停稳在整行上：\(f.position)")
+    f.jump(14)
+    for _ in 0..<120 { f.step(1.0 / 120) }
+    check(!f.settled && f.position < 12 + ScrollFollow.stretch, "跟着手指：要停的那一行还没拼出来：停不稳，只拉过头一点")
+}
+
 print("通过 \(passed)，失败 \(failed)")
 exit(failed == 0 ? 0 : 1)

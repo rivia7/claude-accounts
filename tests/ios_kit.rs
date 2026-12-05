@@ -1738,7 +1738,7 @@ fn simctl(args: &[&str]) -> bool {
 }
 
 /// 模拟器里真的 App（调试版，ios/test.sh 编、装的那一份）：扫 cca remote pair --web 给的链接配对（启动参数代替点界面，
-/// 见 ios/App/TestDriver.swift）、列出 box 上的会话、接入、敲键，box 上的会话收到；最后截一张接着真会话的终端
+/// 见 ios/App/TestDriver.swift）、列出 box 上的会话、接入、敲键，box 上的会话收到；拖着翻页（滚轮、方向键）；截几张接着真会话的终端
 fn in_the_simulator(t: &mut Ctx) {
     if std::env::var("CCA_IOS_SIM").ok().as_deref() != Some("1") {
         t.skip("模拟器里的端到端要先跑 bash ios/test.sh（建好模拟器、编好 App），再带 CCA_IOS_SIM=1");
@@ -1776,6 +1776,7 @@ fn in_the_simulator(t: &mut Ctx) {
         "-test-keys",
         "-test-note",
         "-test-wheel",
+        "-test-swipe",
         "-test-sizes",
         "-test-push-only",
         "-test-glance",
@@ -1872,6 +1873,38 @@ fn in_the_simulator(t: &mut Ctx) {
     let shots = ios.join("shots");
     let _ = std::fs::create_dir_all(&shots);
     simctl(&["io", &udid, "screenshot", &text(&shots.join("e2e-terminal.png"))]);
+    // 手指拖着、会话里的程序自己翻页（-test-swipe，docs/dev/ios.md「滚动」）：假的客户端的 scroll 照收到的滚轮翻、每次整块重画
+    // （像 Claude Code 的全屏界面）；App 照节奏发滚轮、拿传回来的几帧拼成一条跟着手指走，松手以后照惯性滑、停在整行上。
+    // App 认出来的翻了几行和客户端那头翻到的一样，盖着的那一层用上了。截图：ios/build/shots/e2e-swipe-1.png（松手的那一刻）、-2（停稳以后），
+    // App 说的那几句在 e2e-swipe.txt
+    h.send(b"\nscroll 200\n");
+    let num = |line: &str, word: &str| -> i64 {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = if word.is_empty() { Some(0) } else { words.iter().position(|w| *w == word) };
+        at.and_then(|i| words.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"))
+    };
+    let swiped = said("swiped ");
+    let lines = num(&swiped, "");
+    // 盖着的那一层用的是 SwiftTerm 自己画好的那几帧（TapLayer），没有另外再画（rendered）
+    assert!(lines >= 12 && num(&swiped, "veil") > 0 && num(&swiped, "rendered") == 0, "{swiped}");
+    let back = h.mark();
+    h.send(b"q");
+    h.expect_since(&format!("<scrolled {lines}>"), back);
+    // 像 less 那样收方向键的（不开鼠标上报），只比一屏多 9 行：甩到顶，停在那头翻到的第 9 行；再甩回最下面。方向键算打字：App 先打一个
+    // 空格，会话照手机排了再拖
+    let back = h.mark();
+    h.send(b"scroll +9 keys\n");
+    let top = said("swiped ");
+    assert_eq!(num(&top, ""), 9, "{top}");
+    let bottom = said("swiped ");
+    assert_eq!(num(&bottom, ""), -9, "{bottom}");
+    h.send(b"q");
+    h.expect_since("<scrolled 0>", back);
+    let app_tmp = app_data(&udid).join("tmp");
+    for n in ["1", "2"] {
+        let _ = std::fs::copy(app_tmp.join(format!("swipe-{n}.png")), shots.join(format!("e2e-swipe-{n}.png")));
+    }
+    fsx::write(shots.join("e2e-swipe.txt"), format!("{swiped}\n{top}\n{bottom}\n"));
     // 同一条通知也推了一份（宿主不知道手机在不在前台）：推送服务收到的那一份放进 App 的临时目录，App 像通知扩展那样解开
     let pushed = gw.sandbox.wait_seen(1, secs(30)).remove(0);
     assert_eq!(pushed.token(), token);
@@ -1891,8 +1924,7 @@ fn in_the_simulator(t: &mut Ctx) {
     wait_for("登记里一个会话都不推", secs(30), || {
         remote(&fx.d)["guests"].obj().values().any(|g| g.get("push").and_then(|p| p.get("sids")) == Some(&list![]))
     });
-    // 前面滚轮的那几下还在这一行里（没有换行，假客户端按行读）：先换一行
-    h.send(b"\nsay still-here\n");
+    h.send(b"say still-here\n");
     h.expect("<still-here>");
     let _ = child.stop();
     drop(fx);
