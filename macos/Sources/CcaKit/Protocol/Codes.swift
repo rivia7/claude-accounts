@@ -421,13 +421,15 @@ struct FailCode: KnownValues {
     static let teamLan = FailCode(rawValue: "team_lan")
     /// 私有版（cca 3.8.13 起）：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；补救是重新输入令牌
     static let updateToken = FailCode(rawValue: "update_token")
+    /// 模型检测（PROTOCOL 3.6）：下载不了参考数据（lm-detector 的参考库）
+    static let fpData = FailCode(rawValue: "fp_data")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
                                        .appProfileUnsupported, .noChrome, .invalidURL, .loginUnsupported,
                                        .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
-                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken]
+                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。

@@ -5,7 +5,7 @@ import SwiftUI
 /// Antigravity 的几组）；每周用量的图（Antigravity 每组一张）；折合金额；这个账号在那台电脑上的会话，点一个接入。从折合金额页点进来的（focus 是 cost）
 /// 打开时滚到「折合金额」那一节
 struct AccountDetailView: View {
-    enum Focus { case cost }
+    enum Focus { case cost, fingerprint }
 
     @Environment(AppModel.self) private var model
     let ref: AccountRef
@@ -45,6 +45,11 @@ struct AccountDetailView: View {
                             if let net = found.account.net {
                                 NetSection(account: found.account, net: net, now: now)
                             }
+                            // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时
+                            // （fp_can）还能请电脑检测
+                            if found.account.fingerprint != nil || (model.manageable(found.peer) && found.account.fingerprintCan) {
+                                FingerprintSection(peer: found.peer, account: found.account, now: now).id(Focus.fingerprint)
+                            }
                             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
                             if model.manageable(found.peer), found.account.exitTz != nil {
                                 ExitTzSection(peer: found.peer, account: found.account)
@@ -59,6 +64,14 @@ struct AccountDetailView: View {
                         .environment(\.weeklyGutter, CostChart.gutterLabels(model.costShown(found.account.cost), days: model.costDays))
                     }
                     .task {
+                        // 演示模式截图（-screen account-fp）：滚到「模型检测」那一节
+                        if model.accountScrollToFingerprint {
+                            model.accountScrollToFingerprint = false
+                            focused = true
+                            try? await Task.sleep(for: .milliseconds(250))
+                            withAnimation { proxy.scrollTo(Focus.fingerprint, anchor: .top) }
+                            return
+                        }
                         guard focus == .cost, !focused, CostSection.shows(found.account, host: host) else { return }
                         focused = true
                         try? await Task.sleep(for: .milliseconds(250))
@@ -82,7 +95,8 @@ struct AccountDetailView: View {
     static func tip(_ a: AccountStatus, manage: Bool = false) -> String {
         let net = a.net != nil
         return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做"
-            + (manage ? "；刷新用量、改别名" + (a.tool == "codex" ? "、重置额度" : "") + (a.exitTz != nil ? "、时区跟出口" : "") + "可以在这一页请电脑做" : "") + "）。"
+            + (manage ? "；刷新用量、改别名" + (a.tool == "codex" ? "、重置额度" : "") + (a.exitTz != nil ? "、时区跟出口" : "") + (a.fingerprintCan ? "、检测模型" : "")
+                + "可以在这一页请电脑做" : "") + "）。"
             + (a.isAPI ? (net ? "下方是接口的连接检测；" : "") + "最下面是这个账号在电脑上的会话，点击一个接入。"
                : "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）" + (net ? "和网络出口" : "")
                  + "；最下面是这个账号在电脑上的会话，点击一个接入。")
@@ -470,6 +484,68 @@ private struct ExitTzSection: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+    }
+}
+
+/// 模型检测（Mac App 账号页的「模型检测」一节，查「降智」）：旗舰、次旗舰各一项（结论的小标签，下面是像什么、几道题有效），最下面是什么时候
+/// 检测的、用的参考数据。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）标题旁边是「检测模型」：请电脑做（ManageOp.fingerprint，
+/// 几分钟；电脑先回「开始做了」，这一节说「电脑正在检测」，结论在之后的账号状态里）。结论是 cca 判断的，这里只照着说、上色
+private struct FingerprintSection: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let account: AccountStatus
+    let now: Double
+
+    var body: some View {
+        let a = account
+        let canRun = model.manageable(peer) && a.fingerprintCan
+        let sending: Bool = {
+            if case .fingerprint(let id)? = model.managingOp(on: peer) { return id == a.id }
+            return false
+        }()
+        let asked = model.fingerprintAsked(peer, a, now: now)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("模型检测").font(.headline)
+                Spacer(minLength: 8)
+                if canRun {
+                    ManageAction(title: asked == nil ? "检测模型" : "检测中…", busyTitle: "请求中…", systemImage: "brain.head.profile", busy: sending,
+                                 blocked: asked != nil ? "电脑正在检测这个账号" : model.manageBlocked(peer),
+                                 hint: "请电脑检测这个账号的旗舰、次旗舰模型，要几分钟") {
+                        model.manage(.fingerprint(account: a.id), on: peer)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                if let asked {
+                    Label(Texts.fingerprintAsked(since: asked, now: now), systemImage: "hourglass").foregroundStyle(.secondary)
+                }
+                if let f = a.fingerprint {
+                    ForEach(f.models) { m in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(m.label).font(.callout.weight(.medium))
+                                Tag(text: Texts.fingerprintVerdict(m.shownVerdict), color: Palette.fingerprint(m.shownVerdict, tentative: m.tentative))
+                            }
+                            let detail = Texts.fingerprintDetail(m)
+                            if !detail.isEmpty {
+                                Text(detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    Text(Texts.fingerprintFooter(f, now: now)).font(.caption).foregroundStyle(.secondary)
+                } else if asked == nil {
+                    Text("尚未检测。" + (canRun ? "" : "在电脑上点「检测模型」（或运行 \(Texts.fingerprintCommand(a))）。") + Texts.fingerprintAbout(a.tool))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        }
     }
 }
 

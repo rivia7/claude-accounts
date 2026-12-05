@@ -4438,6 +4438,48 @@
               "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a": 1.25
             }
           },
+          "fingerprint": {
+            "checked_epoch": 1794038400.0,
+            "data_built_at": "2026-11-20T00:00:00Z",
+            "models": [
+              {
+                "series": "fable",
+                "label": "Fable",
+                "request": "fable",
+                "served": "claude-fable-5-2",
+                "asked": 3,
+                "valid": 3,
+                "verdict": "ok",
+                "tentative": false,
+                "confidence": 0.98,
+                "like": "Fable",
+                "top": {
+                  "id": "claude-fable-5-2",
+                  "name": "Claude Fable 5.2",
+                  "p": 0.91
+                },
+                "note": null
+              },
+              {
+                "series": "opus",
+                "label": "Opus",
+                "request": "opus",
+                "served": "claude-opus-5-5",
+                "asked": 3,
+                "valid": 3,
+                "verdict": "downgraded",
+                "tentative": false,
+                "confidence": 0.86,
+                "like": "Sonnet",
+                "top": {
+                  "id": "claude-sonnet-5-5",
+                  "name": "Claude Sonnet 5.5",
+                  "p": 0.8
+                },
+                "note": null
+              }
+            ]
+          },
           "can": {
             "app": true,
             "web": true,
@@ -4452,7 +4494,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": false,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": true,
@@ -6143,7 +6186,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -7162,7 +7206,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -7216,6 +7261,44 @@
             "sessions": 0,
             "since_epoch": null
           },
+          "fingerprint": {
+            "checked_epoch": 1793520000.0,
+            "data_built_at": "2026-11-20T00:00:00Z",
+            "models": [
+              {
+                "series": "fable",
+                "label": "Fable",
+                "request": "fable",
+                "served": null,
+                "asked": 3,
+                "valid": 2,
+                "verdict": "ok",
+                "tentative": true,
+                "confidence": 0.55,
+                "like": "Fable",
+                "top": {
+                  "id": "claude-fable-5-1",
+                  "name": "Claude Fable 5.1",
+                  "p": null
+                },
+                "note": "3 道题里 1 道没答出来"
+              },
+              {
+                "series": "opus",
+                "label": "Opus",
+                "request": "opus",
+                "served": null,
+                "asked": 1,
+                "valid": 0,
+                "verdict": "limit",
+                "tentative": false,
+                "confidence": null,
+                "like": null,
+                "top": null,
+                "note": "API Error: Rate limit reached for requests"
+              }
+            ]
+          },
           "can": {
             "app": true,
             "web": true,
@@ -7229,7 +7312,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -8359,7 +8443,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -9402,7 +9487,8 @@
             "api_key": true,
             "cost": false,
             "custom_proxy": true,
-            "exit_tz": false
+            "exit_tz": false,
+            "fingerprint": true
           },
           "api_key": {
             "saved": true,
@@ -9486,7 +9572,8 @@
             "api_key": true,
             "cost": false,
             "custom_proxy": true,
-            "exit_tz": false
+            "exit_tz": false,
+            "fingerprint": true
           },
           "api_key": {
             "saved": true,
@@ -9562,6 +9649,44 @@
             "sessions": 0,
             "since_epoch": null
           },
+          "fingerprint": {
+            "checked_epoch": 1794020000.0,
+            "data_built_at": "2026-11-20T00:00:00Z",
+            "models": [
+              {
+                "series": "astra",
+                "label": "Astra",
+                "request": "gpt-6.2-astra",
+                "served": "gpt-6.2-astra",
+                "asked": 3,
+                "valid": 3,
+                "verdict": "other_vendor",
+                "tentative": false,
+                "confidence": 0.72,
+                "like": "DeepSeek",
+                "top": {
+                  "id": "deepseek-v4",
+                  "name": "DeepSeek V4",
+                  "p": 0.7
+                },
+                "note": null
+              },
+              {
+                "series": "sol",
+                "label": "Sol",
+                "request": "gpt-6.1-sol",
+                "served": null,
+                "asked": 1,
+                "valid": 0,
+                "verdict": "unavailable",
+                "tentative": false,
+                "confidence": null,
+                "like": null,
+                "top": null,
+                "note": "Codex 改用了 gpt-6-luna"
+              }
+            ]
+          },
           "can": {
             "app": true,
             "web": true,
@@ -9576,7 +9701,8 @@
             "custom_proxy": true,
             "exit_tz": true,
             "mail": false,
-            "mail_code": true
+            "mail_code": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,

@@ -6262,6 +6262,124 @@ cmd_reset() {   # cca codex reset 账号 [--json]
 }
 
 # ---------------------------------------------------------------------------
+# 模型检测（降智检测）：给每个账号的旗舰、次旗舰模型（Claude 的 Fable、Opus，GPT 的 Astra、Sol，Gemini 的 Carbon、Neon）各出
+# 三道题：写三百来个 1～355 之间的数，数的分布和先后像指纹，和 lm-detector 的参考库比，看是不是真的那个模型（降成了同一家更低的
+# 系列、换成了别家的）。经账号自己的出口，在工具平时用的交互会话里问（不用打印模式），回复从工具自己的会话记录里读。
+# 打分、结论在辅助程序（cli/src/cmd/fingerprint/），见 docs/dev/fingerprint.md
+# ---------------------------------------------------------------------------
+FP_SOURCES="https://lm.ikale.io/data/ https://cdn.jsdmirror.com/npm/lmfpd-data@latest/"   # 参考数据：lm-detector 的网站、它在国内的镜像（依次试）
+
+fp_data() {   # fp_data [json]：参考数据（lm-detector 的参考库和检测器）缓存在 ~/.cca/fingerprint/data.bin，一天看一次有没有新的；
+	# 下载不了时接着用旧的，一份都没有时返回 1
+	local dir="$CCA_HOME/fingerprint" src tmp parts p ok=""
+	local f="$dir/data.bin"
+	mkdir -p "$dir" || return 1
+	[ -f "$f" ] && [ -n "$(find "$dir/checked" -mmin -1440 2>/dev/null)" ] && return 0
+	tmp=$(mktemp -d "$dir/dl.XXXXXX") || return 1
+	for src in $FP_SOURCES; do
+		ok=""
+		retry3 curl -fsSL -m 20 "${src}bundle.json" -o "$tmp/bundle.json" 2>/dev/null || continue
+		parts=$(py fp-parts "$tmp/bundle.json" "$f" 2>/dev/null) || continue
+		if [ "$parts" = same ]; then ok=1; break; fi
+		[ -n "${1:-}" ] || info "正在下载模型检测的参考数据（lm-detector 的参考库，几 MB）…"
+		ok=1
+		for p in $parts; do
+			retry3 curl -fsSL -m 180 "${src}chunks/$p" -o "$tmp/$p" 2>/dev/null || { ok=""; break; }
+		done
+		# shellcheck disable=SC2086 # 分块的名字辅助程序核对过（字母数字和 ._-），照先后一个个传
+		[ -n "$ok" ] && py fp-pack "$tmp" "$f" $parts 2>/dev/null && break
+		ok=""
+	done
+	rm -rf "$tmp"
+	[ -z "$ok" ] || touch "$dir/checked"
+	[ -f "$f" ]
+}
+
+fp_one() {   # 后台：检测一个账号，结果写到 $1.json，跳过的原因写到 $1.skip（原因<TAB>细节）；需要先 eval "$(py env 名称)" 并设好 ACC_PROXY
+	local o="$1" e
+	if [ "$ACC_KIND" = api ]; then
+		if [ -z "$(py secret-status "$ACC_KEY")" ]; then printf 'apikey\t\n' > "$o.skip"; return 0; fi
+	else
+		e=$(py email "$ACC_KEY")
+		if [ -z "$e" ]; then printf 'login\t\n' > "$o.skip"; return 0; fi
+		if [ -n "$ACC_EMAIL" ] && [ "$(lower "$e")" != "$(lower "$ACC_EMAIL")" ]; then   # 登错号：不拿别的账号走这个出口
+			printf 'mismatch\t%s\n' "$e" > "$o.skip"; return 0
+		fi
+	fi
+	if [ -n "$ACC_PORT" ]; then   # 直连的第三方 API 账号不经端口
+		if [ -z "$ACC_PROXY" ]; then   # 出口没核实成：不检测（和查用量一样，只探测预期端口，留下端口确实关着这一条诊断）
+			if [ -n "${USAGE_EXPECTED_HOST:-}" ] && ! port_open "$USAGE_EXPECTED_HOST" "$ACC_PORT"; then printf 'port\t%s\n' "$ACC_PORT" > "$o.skip"
+			else printf 'route\t\n' > "$o.skip"; fi
+			return 0
+		fi
+		if ! port_open "$USAGE_HOST" "$ACC_PORT"; then printf 'port\t%s\n' "$ACC_PORT" > "$o.skip"; return 0; fi
+		if [ "$ACC_KIND" != api ] && [ -z "${CCA_SKIP_CHECK:-}" ]; then   # 出口在受限地区时不拿账号去问
+			coffee_check region
+			case $? in
+				2) printf 'region\t%s\n' "$COFFEE_NOTE" > "$o.skip"; return 0 ;;
+				3) printf 'trace\t\n' > "$o.skip"; return 0 ;;
+			esac
+		fi
+	fi
+	# 和平时起会话一样：先链接共享目录、备好账号的设备标识（Claude Code 的 .claude.json 由 fp-sample 同步）
+	if ! { py link "$ACC_KEY" && py device "$ACC_KEY"; } >/dev/null 2>&1; then printf 'prepare\t\n' > "$o.skip"; return 0; fi
+	child_env
+	env "${UNSETS[@]}" -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" \
+		CCA_BIN="$TOOL_BIN" "$HELPER" fp-sample "$TOOL_BIN" "$ACC_KEY" "$o.json" >/dev/null 2>&1
+	# 和会话结束后一样：链接共享目录、在后台统计折合金额（检测的会话也用了额度）、同步 .claude.json
+	py link "$ACC_KEY" cost >/dev/null 2>&1
+	py sync "$ACC_KEY" >/dev/null 2>&1
+	return 0
+}
+
+cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]（CCA_FP_JOBS：最多同时检测几个账号，默认 2）
+	local json="" q key i tmp rc bad color="" use="用法: ${CMD} fingerprint [账号…] [--json]"
+	local -a keys=() pids=() wanted=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--json) json=json ;;
+			-h|--help) say "$use"; return 0 ;;
+			-*) die "$use" ;;
+			*) wanted+=("$1") ;;
+		esac
+		shift
+	done
+	need_bin
+	[ "$TOOL" != agy ] || agy_guard   # agy 读的登录要是账号自己目录里的那一份
+	if [ ${#wanted[@]} -gt 0 ]; then
+		for q in "${wanted[@]}"; do
+			key=$(py resolve "$q") || exit 1
+			keys+=("$key")
+		done
+	else
+		while IFS= read -r key; do [ -n "$key" ] && keys+=("$key"); done < <(py keys)
+		[ ${#keys[@]} -gt 0 ] || { info "还没有账号（${CMD} add）"; return 0; }
+	fi
+	sync_if_changed
+	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
+	fp_data "$json" || FAIL_CODE=fp_data die "下载不了模型检测的参考数据（lm-detector 的参考库）：检查网络后再试"
+	usage_route || warn "账号出口未能核实：经节点的账号这次不检测（检查路由器或本机 Clash 的账号端口池）"
+	tmp=$(mktemp -d "$CCA_HOME/fingerprint/run.XXXXXX") || die "建临时目录失败"
+	# Ctrl-C、关掉终端：后台的检测忽略 SIGINT，要自己停掉它们（fp-sample 收到 SIGTERM 会结束它起的会话）。先停子进程，同 cmd_usage
+	trap 'kill_kids "${pids[@]}" 2>/dev/null; kill "${pids[@]}" 2>/dev/null; rm -rf "$tmp"; exit 130' INT TERM HUP
+	[ -n "$json" ] || info "正在经各账号自己的出口检测模型（${#keys[@]} 个账号；旗舰、次旗舰各出 3 道题，一个账号要几分钟）…"
+	for ((i = 0; i < ${#keys[@]}; i++)); do   # 同时检测的不超过 CCA_FP_JOBS 个
+		eval "$(py env "${keys[i]}")"
+		ACC_PROXY=""   # 直连的第三方 API 账号没有端口：不走代理（child_env 连继承来的也去掉）
+		[ -z "$ACC_PORT" ] || ACC_PROXY="${USAGE_HOST:+http://${USAGE_HOST}:${ACC_PORT}}"
+		fp_one "$tmp/$i" </dev/null 3<&- &
+		pids+=($!)
+		if [ ${#pids[@]} -ge "${CCA_FP_JOBS:-2}" ]; then wait "${pids[0]}"; pids=("${pids[@]:1}"); fi
+	done
+	wait
+	trap - INT TERM HUP
+	[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
+	py fp-render "$tmp" "${json:-table}" "$(term_cols)" "$color" "${keys[@]}"; rc=$?
+	rm -rf "$tmp"
+	return $rc
+}
+
+# ---------------------------------------------------------------------------
 # 自动更新：GitHub Releases 上的 cca + cca.sig，只装签名有效、版本号更新的脚本
 #   · 启动时：有已经下载校验好的新版本（cca.next）就换上，并用新版本重新执行这次命令
 #   · 距上次检查超过一天：在脱离终端的新会话里后台检查和下载，不拖慢启动，Ctrl-C 也打断不了它
@@ -9375,7 +9493,8 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
-	# 宿主没收场的留到 7 天）也不打包
+	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
+	# （各账号的结论 fingerprint.json 照样打包）
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
@@ -9383,7 +9502,8 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
-		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' . 2>/dev/null )
+		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
+		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -9457,6 +9577,11 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              会话用量：这台设备上近 30 天的每个会话各花了多少（最后使用的时间、账号、目录、
                              金额、请求数和 token、用的模型）；只在这台设备上，不和别的设备同步（默认列 20 个，
                              最后使用的在前；--sort usd 列金额最多的）
+  cca fingerprint [账号…] [--json]
+                             模型检测（查「降智」）：给每个账号的旗舰、次旗舰模型（Fable、Opus）各出 3 道题（写三百来个数），
+                             照 lm-detector 的参考库看回复像哪个模型：像同一家更低的系列、认不出系列的旧型号、别家的模型
+                             就是疑似降智。经每个账号自己的出口、在 Claude Code 平时用的交互会话里问（用掉一点额度，一个账号
+                             几分钟）；cca codex fingerprint、cca agy fingerprint 查 ChatGPT（Astra、Sol）、Gemini（Carbon、Neon）
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -9536,7 +9661,7 @@ ChatGPT 账号（OpenAI 的 Codex，命令是 codex；账号表 ~/.cca/codex.jso
                              用掉一次重置机会，把这个账号 5 小时和每周的用量清零（codex 里 /usage 的 Redeem reset）：
                              先经它自己的出口查还能重置几次、各在什么时候过期，问过你再用掉最早过期的那一次；
                              用量还不需要重置时不扣次数
-  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost
+  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost | fingerprint
                              和上面同名的命令一样，作用于 ChatGPT 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页，
                              mail 是邮箱助手：OpenAI 发来的登录验证码复制到剪贴板）}
   cca codex settings         查共享的 ~/.codex/config.toml 里会盖掉每个账号自己设置的配置（接口地址、代理……）；
@@ -9556,7 +9681,7 @@ Gemini 账号（Google 的 Antigravity，命令是 agy；账号表 ~/.cca/agy.js
   aga [agy 参数]             等于 cca agy：aga @<账号>、aga add、aga ls 等都一样（cca install 时和 cca
                              一起建在 ~/.local/bin；添加 Gemini 账号时没有的话也会补上）
   cca agy add                新增 Gemini 账号（用 Google 账号登录，${aglogin}）
-  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost
+  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost | fingerprint
                              和上面同名的命令一样，作用于 Gemini 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
                              福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
                              验证码复制到剪贴板）}；
@@ -9795,6 +9920,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		login) shift; cmd_login "$@" ;;
 		login-page) shift; cmd_login_page "$@" ;;
 		usage) shift; cmd_usage "$@" ;;
+		fingerprint) shift; cmd_fingerprint "$@" ;;
 		reset) shift; cmd_reset "$@" ;;
 		edit) cmd_edit ;;
 		rename) shift; cmd_rename "$@" ;;

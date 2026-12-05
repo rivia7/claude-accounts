@@ -27,6 +27,7 @@
 | 挡住 `~/.cca` 里的凭证（`CCA_DIR_PRIVATE`，isolation.md） | ✓（`--add-dir`、`--disallowedTools`） | ✓（`-c` 定义、选中的权限配置，macOS、Linux 都加；扩展 `:workspace` 的再把 ~/.cca 本身写成只读；用户自己定了沙箱时不加、说一句） | ✓（`--settings` 的 `permissions`；终端里的命令也挡住，2026-11-29 在登录着的会话里核实） |
 | 出口检测、纯净度、DNS / WebRTC 泄露、不可用地区（各家自己的名单，network.md） | ✓（claude.ai 的 trace） | ✓（chatgpt.com） | ✓（www.cloudflare.com） |
 | 时区跟出口（账号的 Chrome、桌面 App 带出口的 `TZ`，`tz`，isolation.md） | ✓（Chrome、Claude App） | ✓（Chrome、ChatGPT App） | ✓（Chrome；没有桌面 App） |
+| 模型检测（旗舰、次旗舰像不像要的那个系列，查「降智」：`fingerprint`，fingerprint.md） | ✓（Fable、Opus；`--safe-mode`、不给工具、换成检测用的系统提示） | ✓（Astra、Sol；换成检测用的说明文件，关不掉的 `exec` 用过的回复不算） | ✓（Carbon、Neon；换不了系统提示、关不了工具：用过工具的回复不算；2026-12-05 真账号上跑通了） |
 | 查用量 | ✓（5 小时、本周、分模型） | ✓（5 小时、本周、重置次数） | ✓（几组额度） |
 | 每周用量统计（`usage_weeks`、用量统计页） | ✓ | ✓ | ✓（每组额度各记一份：`usage_weeks_groups`，usage.md） |
 | 周结算提醒、额度用完 / 恢复的通知 | ✓ | ✓ | ✓（看用得最少的那组） |

@@ -86,6 +86,7 @@
   - `cost.md` — 折合金额、状态栏里的本次金额：`cmd_cost`、`cost_hook`、`cost_line`、`_session-start`、`_claude-status`、`py agy-session-end`、`py session-end-line`
   - `login.md` — Team 给的登录密码、登录时自动填：`cmd_login_page`、`team_password`
   - `rename-paste.md` — 远程会话的别名、往会话里贴图片（`RENAME` / `IMAGE` 帧、App 和手机上的「重命名…」、粘贴图片）：`cmd_remote` 的 `rename)`
+  - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：
@@ -98,6 +99,7 @@
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
 - `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量
+- `fingerprint.md` — 模型检测（查「降智」）：lm-detector 的打分、交互会话里出题、结论、三端
 - `presence.md` — 设备统计、共享记下的 API key
 - `team.md` — Team：命令、邀请、节点、服务器和部署（`cca team deploy`、`cca team hosted`）、本机的状态、3.6.0 的迁移、登录密码、阶段表
 - `fill.md` — 参考节点：Team 的配置带的节点写进路由器

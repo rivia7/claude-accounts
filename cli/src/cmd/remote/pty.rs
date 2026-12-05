@@ -221,6 +221,12 @@ pub fn open(termios: Option<&libc::termios>, size: Size) -> io::Result<(OwnedFd,
 /// 在 pty 上起客户端：自己一个会话，pty 是它的控制终端，标准输入、输出、错误都是它；环境、当前目录原样继承，
 /// 信号的处理方式和直接运行时一样（都是默认的）
 pub fn spawn(argv: &[String], slave: OwnedFd) -> io::Result<Child> {
+    command(argv, slave)?.spawn()
+}
+
+/// spawn 要起的那条命令（还没起）：要另设当前目录、环境的（模型检测的采样，fingerprint/sample.rs）设好再 spawn。
+/// 起完要丢掉它：它拿着 pty 从的那头，不丢的话客户端退出了主的那头也读不到头
+pub fn command(argv: &[String], slave: OwnedFd) -> io::Result<Command> {
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..]);
     c.stdin(Stdio::from(slave.try_clone()?));
@@ -241,7 +247,7 @@ pub fn spawn(argv: &[String], slave: OwnedFd) -> io::Result<Child> {
             Ok(())
         });
     }
-    c.spawn()
+    Ok(c)
 }
 
 /// 用户的终端另开一份（不阻塞）：标准输入那一份是和 shell 共用的，在它上面设不阻塞会连 shell 的也改掉

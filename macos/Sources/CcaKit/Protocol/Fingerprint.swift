@@ -1,0 +1,214 @@
+import Foundation
+
+// 模型检测（查「降智」，PROTOCOL 3.6）：`cca [codex|agy] fingerprint KEY --json` 的文档，和 `_gui state` 里账号的 `fingerprint`（2.2，上次的结论）。
+// 结论由 cca 判断（照 lm-detector 的参考库），App 只照着说、上色，不重算。
+
+/// 一个系列的结论（`verdict`）。不认识的当 `failed`（PROTOCOL 3.6）。
+struct FingerprintVerdict: KnownValues {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    /// 像要的那个系列（系列里的版本不细分）
+    static let ok = FingerprintVerdict(rawValue: "ok")
+    /// 疑似降智：像同一家更低的系列，或者认不出系列的旧型号
+    static let downgraded = FingerprintVerdict(rawValue: "downgraded")
+    /// 像同一家更高的系列：和要的不一样，不算降智
+    static let mismatch = FingerprintVerdict(rawValue: "mismatch")
+    /// 像别家的模型
+    static let otherVendor = FingerprintVerdict(rawValue: "other_vendor")
+    /// 账号用不了这个模型（工具报错，或者改用了别的模型）
+    static let unavailable = FingerprintVerdict(rawValue: "unavailable")
+    /// 额度用完了
+    static let limit = FingerprintVerdict(rawValue: "limit")
+    /// 没登录
+    static let login = FingerprintVerdict(rawValue: "login")
+    /// 有效回复不够、回复前用了工具
+    static let unscorable = FingerprintVerdict(rawValue: "unscorable")
+    /// 回复里的数不像模型直接写的
+    static let notModel = FingerprintVerdict(rawValue: "not_model")
+    /// 别的：超时、出错
+    static let failed = FingerprintVerdict(rawValue: "failed")
+    static let allKnown: [FingerprintVerdict] = [.ok, .downgraded, .mismatch, .otherVendor, .unavailable, .limit, .login, .unscorable, .notModel, .failed]
+
+    /// 回复比出了像什么（这几种才有 `like`、`confidence`、`top`）
+    var compared: Bool { [.ok, .downgraded, .mismatch, .otherVendor].contains(self) }
+    /// 要提醒的（总览、账号页标成红色的）：疑似降智、疑似换了别家的模型
+    var alarming: Bool { self == .downgraded || self == .otherVendor }
+}
+
+/// 参考库里最像的那一个模型（`top`）
+struct FingerprintTop: Decodable, Sendable, Equatable {
+    var id: String
+    var name: String
+    /// 它自己的概率（0～1；没有校准过的概率时 nil）
+    var p: Double?
+
+    enum CodingKeys: String, CodingKey { case id, name, p }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.string(.id) ?? ""
+        name = c.string(.name) ?? ""
+        p = c.double(.p)
+    }
+}
+
+/// 一个系列这一次的结论（`models[]`，旗舰在前）
+struct FingerprintModel: Decodable, Sendable, Equatable, Identifiable {
+    /// cca 的系列名（`fable`、`astra`、`carbon`……）
+    var series: String
+    /// 给人看的写法（Fable）
+    var label: String
+    /// 让工具用的模型；工具的模型表里没有这个系列时 nil
+    var request: String?
+    /// 工具记下的实际用的模型（没记是 nil）
+    var served: String?
+    var asked: Int
+    var valid: Int
+    var verdict: FingerprintVerdict
+    /// 只供参考（有效回复不到三份、没有校准过的概率、最像的那一组不到 40%）
+    var tentative: Bool
+    /// 定结论的那一组的概率（0～1）
+    var confidence: Double?
+    /// 回复像什么：系列名、旧型号、别家
+    var like: String?
+    var top: FingerprintTop?
+    /// cca 的说明，原样显示
+    var note: String?
+
+    var id: String { series.isEmpty ? label : series }
+
+    enum CodingKeys: String, CodingKey { case series, label, request, served, asked, valid, verdict, tentative, confidence, like, top, note }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        series = c.string(.series) ?? ""
+        label = c.string(.label) ?? series.capitalized
+        request = c.string(.request)
+        served = c.string(.served)
+        asked = c.int(.asked) ?? 0
+        valid = c.int(.valid) ?? 0
+        verdict = c.lossy(FingerprintVerdict.self, .verdict) ?? .failed
+        tentative = c.bool(.tentative) ?? false
+        confidence = c.double(.confidence).flatMap { (0...1).contains($0) ? $0 : nil }
+        like = nonEmpty(c.string(.like))
+        top = c.lossy(FingerprintTop.self, .top)
+        note = nonEmpty(c.string(.note))
+    }
+
+    /// 不认识的结论码当 failed（PROTOCOL 3.6）
+    var shownVerdict: FingerprintVerdict { verdict.isKnown ? verdict : .failed }
+}
+
+/// 一次检测的结论（2.2 账号的 `fingerprint`、3.6 的 `result` / `last`）
+struct FingerprintResult: Decodable, Sendable, Equatable {
+    var checkedEpoch: Double?
+    /// 参考库的日期（ISO 8601）
+    var dataBuiltAt: String?
+    var models: [FingerprintModel]
+
+    enum CodingKeys: String, CodingKey {
+        case checkedEpoch = "checked_epoch"
+        case dataBuiltAt = "data_built_at"
+        case models
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        checkedEpoch = c.double(.checkedEpoch)
+        dataBuiltAt = c.string(.dataBuiltAt)
+        models = c.lossyArray(FingerprintModel.self, .models) ?? []
+    }
+
+    /// 有没有要提醒的系列（疑似降智、疑似换了别家的模型）
+    var alarming: Bool { models.contains { $0.shownVerdict.alarming } }
+}
+
+/// 没检测的原因（3.6 的 `skipped`）
+struct FingerprintSkip: Decodable, Sendable, Equatable {
+    /// login | mismatch | route | port | region | trace | apikey | prepare | error（App 只照 `text` 说）
+    var why: String
+    var msg: String?
+    /// 给人看的那句话
+    var text: String?
+
+    enum CodingKeys: String, CodingKey { case why, msg, text }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        why = c.string(.why) ?? "error"
+        msg = c.string(.msg)
+        text = nonEmpty(c.string(.text))
+    }
+}
+
+/// 一个账号这一次（3.6 的 `accounts[]`）
+struct FingerprintAccount: Decodable, Sendable, Equatable {
+    var key: String
+    var label: String?
+    var skipped: FingerprintSkip?
+    var result: FingerprintResult?
+    /// 跳过时上次的结论（没检测过是 nil）
+    var last: FingerprintResult?
+
+    enum CodingKeys: String, CodingKey { case key, label, skipped, result, last }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let key = c.string(.key), !key.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "fingerprint account without key"))
+        }
+        self.key = key
+        label = c.string(.label)
+        skipped = c.lossy(FingerprintSkip.self, .skipped)
+        result = c.lossy(FingerprintResult.self, .result)
+        last = c.lossy(FingerprintResult.self, .last)
+    }
+}
+
+/// 这次用的参考数据（3.6 的 `data`）
+struct FingerprintData: Decodable, Sendable, Equatable {
+    var builtAt: String?
+    var sha256: String?
+    /// 参考库收录了几个模型
+    var models: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case builtAt = "built_at"
+        case sha256, models
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        builtAt = c.string(.builtAt)
+        sha256 = c.string(.sha256)
+        models = c.int(.models)
+    }
+}
+
+/// `cca [codex|agy] fingerprint [账号…] --json`（PROTOCOL 3.6）。退出码 1（一个都没检测成）时照样有这份文档。
+struct FingerprintDoc: CcaDocument, Equatable {
+    static let expectedKind: String? = "fingerprint"
+
+    var version: Int?
+    var kind: String?
+    var tool: ToolID?
+    var generatedEpoch: Double?
+    var data: FingerprintData?
+    var accounts: [FingerprintAccount]
+
+    enum CodingKeys: String, CodingKey {
+        case version, kind, tool
+        case generatedEpoch = "generated_epoch"
+        case data, accounts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = c.int(.version)
+        kind = c.string(.kind)
+        tool = c.lossy(ToolID.self, .tool)
+        generatedEpoch = c.double(.generatedEpoch)
+        data = c.lossy(FingerprintData.self, .data)
+        accounts = c.lossyArray(FingerprintAccount.self, .accounts) ?? []
+    }
+}

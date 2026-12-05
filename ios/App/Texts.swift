@@ -551,6 +551,7 @@ enum Texts {
         case .reorder: return "调整顺序"
         case .reset: return "重置额度"
         case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
+        case .fingerprint: return "检测模型"
         }
     }
 
@@ -587,6 +588,7 @@ enum Texts {
         case .exitTz(_, let on):
             return (on ? "已打开\(who)的时区跟出口：之后打开的浏览器和 App 用出口所在地的时区" : "已关掉\(who)的时区跟出口：之后打开的浏览器和 App 用电脑的时区")
                 + "，开着的要退出后再打开才换"
+        case .fingerprint: return "\(who)的模型检测做完了，结论稍后更新"
         }
     }
 
@@ -619,7 +621,10 @@ enum Texts {
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
-        default: return nonEmpty(text).map { "\(what)失败：\($0)" } ?? "\(what)失败（\(code)）"
+        default:
+            // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
+            if case .fingerprint = op, let t = nonEmpty(text) { return "这次没有检测：\(t)" }
+            return nonEmpty(text).map { "\(what)失败：\($0)" } ?? "\(what)失败（\(code)）"
         }
     }
 
@@ -656,6 +661,68 @@ enum Texts {
 
     /// 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关）
     static let exitTzNote = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
+
+    // MARK: 模型检测（Mac App 账号页的「模型检测」一节：说法和 Mac 的 Texts.fingerprint… 一样）
+
+    /// 结论的说法（不认识的结论码先换成 failed：AccountFingerprint.Model.shownVerdict）
+    static func fingerprintVerdict(_ v: String) -> String {
+        switch v {
+        case "ok": return "正常"
+        case "downgraded": return "疑似降智"
+        case "mismatch": return "和要的不一样"
+        case "other_vendor": return "疑似换了别家的模型"
+        case "unavailable": return "账号用不了这个模型"
+        case "limit": return "额度用完了"
+        case "login": return "没登录"
+        case "unscorable", "not_model": return "判断不了"
+        default: return "没检测成"
+        }
+    }
+
+    /// 一个系列下面的说明：像什么（多大把握）、参考库里最像哪个模型、只供参考、几道题有效、cca 的说明
+    static func fingerprintDetail(_ m: AccountFingerprint.Model) -> String {
+        var parts: [String] = []
+        if m.compared, let like = m.like {
+            parts.append("像 \(like)" + (m.confidence.map { "（\(Int(($0 * 100).rounded()))%）" } ?? ""))
+            if let top = m.top { parts.append("最像 \(top)") }
+            if m.tentative { parts.append("仅供参考") }
+        }
+        if m.asked > 0, m.valid > 0 { parts.append("有效 \(m.valid)/\(m.asked)") }
+        if let n = m.note { parts.append(n) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 最下面那一行：什么时候检测的、用的参考数据
+    static func fingerprintFooter(_ f: AccountFingerprint, now: Double) -> String {
+        var parts: [String] = []
+        if let at = f.checkedEpoch { parts.append(agoPhrase(now - at) + "检测") }
+        if let d = f.dataDate { parts.append("参考数据 \(d)（lm-detector）") }
+        parts.append("把握是在参考库收录的模型里比出来的，没收录的认不出来")
+        return parts.joined(separator: " · ")
+    }
+
+    /// 检测什么、怎么检测（还没检测过时那一句）
+    static func fingerprintAbout(_ tool: String) -> String {
+        let series: String
+        switch tool {
+        case "codex": series = "Astra、Sol"
+        case "agy": series = "Carbon、Neon"
+        default: series = "Fable、Opus"
+        }
+        return "给旗舰、次旗舰模型（\(series)）各出 3 道题，照 lm-detector 的参考库看回复像哪个模型：像同一家更低的系列、认不出系列的旧型号或别家的模型，"
+            + "就是疑似降智。经这个账号的出口、在 \(cliProduct(tool) ?? "工具") 的交互会话里问，会用掉一点额度，要几分钟。"
+    }
+
+    /// 在电脑上检测的命令（不能请电脑做时，尚未检测那一句里说）
+    static func fingerprintCommand(_ a: AccountStatus) -> String {
+        commandPrefix(a.tool) + " fingerprint " + shellWord(nonEmpty(a.name) ?? "账号")
+    }
+
+    /// 请电脑检测了、还没等到结论（Mac App 正在检测的那一行）
+    static func fingerprintAsked(since: Double, now: Double) -> String {
+        let secs = now - since
+        return "电脑正在检测（已 " + (secs < 60 ? "不到 1 分钟" : "\(Int(secs / 60)) 分钟") + "，一般要几分钟），完成后自动更新…"
+    }
 
     /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）
     static let aliasTeamsTitle = "优先用哪个 Team 给的别名？"

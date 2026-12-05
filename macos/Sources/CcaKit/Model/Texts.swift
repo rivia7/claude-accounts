@@ -717,6 +717,69 @@ enum Texts {
         }
     }
 
+    // MARK: 模型检测（PROTOCOL 3.6）
+
+    /// 结论的说法（和终端里 `cca fingerprint` 的表格一样）；不认识的结论码先换成 failed（FingerprintModel.shownVerdict）
+    static func fingerprintVerdict(_ v: FingerprintVerdict) -> String {
+        switch v {
+        case .ok: return "正常"
+        case .downgraded: return "疑似降智"
+        case .mismatch: return "和要的不一样"
+        case .otherVendor: return "疑似换了别家的模型"
+        case .unavailable: return "账号用不了这个模型"
+        case .limit: return "额度用完了"
+        case .login: return "没登录"
+        case .unscorable, .notModel: return "判断不了"
+        default: return "没检测成"
+        }
+    }
+
+    /// 一个系列那一行后面的说明：像什么（多大把握）、参考库里最像哪个模型、只供参考、几道题有效、cca 的说明（同终端里的表格）
+    static func fingerprintDetail(_ m: FingerprintModel) -> String {
+        var parts: [String] = []
+        if m.shownVerdict.compared, let like = m.like {
+            parts.append("像 \(like)" + (m.confidence.map { "（\(Int(($0 * 100).rounded()))%）" } ?? ""))
+            if let top = m.top, !top.name.isEmpty { parts.append("最像 \(top.name)") }
+            if m.tentative { parts.append("仅供参考") }
+        }
+        if m.asked > 0, m.valid > 0 { parts.append("有效 \(m.valid)/\(m.asked)") }
+        if let n = m.note { parts.append(n) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 检测完的提示：各系列的结论（「模型检测：Fable 正常 · Opus 疑似降智」）
+    static func fingerprintToast(_ r: FingerprintResult) -> String {
+        let s = r.models.map { "\($0.label) \(fingerprintVerdict($0.shownVerdict))" }.joined(separator: " · ")
+        return s.isEmpty ? "模型检测完成" : "模型检测：" + s
+    }
+
+    /// 「模型检测」一节最下面那一行：什么时候检测的、用的参考数据
+    static func fingerprintFooter(_ r: FingerprintResult, now: Double) -> String {
+        var parts: [String] = []
+        if let at = r.checkedEpoch { parts.append(agoPhrase(now - at) + "检测") }
+        if let d = r.dataBuiltAt, d.count >= 10 { parts.append("参考数据 \(d.prefix(10))（lm-detector）") }
+        parts.append("把握是在参考库收录的模型里比出来的，没收录的认不出来")
+        return parts.joined(separator: " · ")
+    }
+
+    /// 检测什么、怎么检测（还没检测过时那一句，「检测模型」的提示）
+    static func fingerprintAbout(_ tool: ToolID) -> String {
+        let series: String
+        switch tool {
+        case .codex: series = "Astra、Sol"
+        case .agy: series = "Carbon、Neon"
+        default: series = "Fable、Opus"
+        }
+        return "给旗舰、次旗舰模型（\(series)）各出 3 道题，照 lm-detector 的参考库看回复像哪个模型：像同一家更低的系列、认不出系列的旧型号或别家的模型，"
+            + "就是疑似降智。经这个账号的出口、在 \(cliProduct(tool)) 的交互会话里问，会用掉一点额度，要几分钟。"
+    }
+
+    /// 正在检测的那一行：检测了多久
+    static func fingerprintRunning(since: Date, now: Date) -> String {
+        let secs = now.timeIntervalSince(since)
+        return "正在检测（已 " + (secs < 60 ? "不到 1 分钟" : "\(Int(secs / 60)) 分钟") + "，一般要几分钟）…"
+    }
+
     /// 「恢复默认别名」（账号的 `team_aliases` 不是空的才有）：几个 Team 都给了别名时带省略号（cca 还要问用哪个）
     static func aliasResetTitle(_ a: Account) -> String {
         a.teamAliases.count > 1 ? "恢复默认别名…" : "恢复默认别名"

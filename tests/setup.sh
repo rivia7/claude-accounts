@@ -450,6 +450,17 @@ case "$url" in
 		if [ -f "$CCA_T/install_html" ]; then printf '<html>blocked</html>\n' > "${out:-/dev/stdout}"
 		else sed "s|@T@|$CCA_T|g; s|@N@|$n|g" "$CCA_T/fake_installer.sh" > "${out:-/dev/stdout}"; fi
 		exit 0 ;;
+	https://lm.ikale.io/data/*|https://cdn.jsdmirror.com/npm/lmfpd-data@latest/*)
+		# 模型检测的参考数据（cca fingerprint）：lm-detector 的网站和它的镜像都从 $CCA_T/fpdata 给（cca-test fp-data 造的 bundle.json、chunks/）；
+		# fp_down、fp_mirror_down 模拟连不上。fp.log 记 FP-GET 哪边 文件
+		case "$url" in
+			https://lm.ikale.io/*) side=main; f="${url#https://lm.ikale.io/data/}"; [ ! -f "$CCA_T/fp_down" ] || exit 7 ;;
+			*) side=mirror; f="${url#https://cdn.jsdmirror.com/npm/lmfpd-data@latest/}"; [ ! -f "$CCA_T/fp_mirror_down" ] || exit 7 ;;
+		esac
+		echo "FP-GET $side $f" >> "$CCA_T/fp.log"
+		[ -f "$CCA_T/fpdata/$f" ] || exit 22
+		cat "$CCA_T/fpdata/$f" > "${out:-/dev/stdout}"
+		exit 0 ;;
 esac
 if [ -n "$proxy" ]; then
 	port="${proxy##*:}"; phost="${proxy#*://}"; phost="${phost%:*}"
@@ -881,7 +892,9 @@ cat > "$T/bin/scutil" <<'S'
 if [ -f "$CCA_T/scutil.txt" ]; then cat "$CCA_T/scutil.txt"; else printf '<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  ProxyAutoConfigEnable : 0\n  SOCKSEnable : 0\n}\n'; fi
 S
 # 假的 get_usage（cca-test fake-usage，用 exec -a 起：回归按 $CCA_T/fake_usage 找进程）：按账号目录里登录的邮箱回 $CCA_T/usage/<邮箱>.json
-# （没有这个文件就当没有订阅用量）；usage/unsupported：回"不支持"；usage/hang：卡住不回
+# （没有这个文件就当没有订阅用量）；usage/unsupported：回"不支持"；usage/hang：卡住不回。
+# 模型检测（cca fingerprint）的一道题（--safe-mode … --session-id …）：交给 cca-test fp-claude（tests/tool/fake/fp.rs，用 exec -a 起：
+# 回归按 $CCA_T/fake_fp 找进程），照 $CCA_T/fp_map 写会话记录、等 Ctrl+C
 cat > "$T/bin/claude" <<'S'
 #!/bin/bash
 LOG="$CCA_T/claude.log"
@@ -896,6 +909,7 @@ if [ -n "$settings" ]; then
 	"$CCA_T/cca-test" claude-settings "$settings" "$CCA_T" "$session" >> "$LOG"
 fi
 case " $* " in *" --input-format stream-json "*) exec -a "$CCA_T/fake_usage" "$CCA_T/cca-test" fake-usage ;; esac
+case " $* " in *" --safe-mode "*" --session-id "*) exec -a "$CCA_T/fake_fp" "$CCA_T/cca-test" fp-claude "$CLAUDE_CONFIG_DIR" "$@" ;; esac
 P="$CLAUDE_CONFIG_DIR/.claude.json"
 if [ "$1" = auth ]; then
 	case "$2" in
@@ -940,7 +954,8 @@ S
 # 自定义底栏那个实验功能（像 0.172.0）；
 # codex_osc：会话里像 tui.notifications 设成 osc9 时在等你，往终端里写一条通知（OSC 9，字是这个文件的内容）；codex_perm：这个版本
 # 认权限配置（像 0.172.0）：-c default_permissions 选的不是内置的（: 开头）、又没有 -c permissions.<名字>.… 定义它时报错退出（codex.log 里记
-# PERM-REJECT 名字；没有这个文件时像旧版本，不认、照常运行）；带着 -c default_permissions 的 features list 在 codex.log 里记成 FEATURES-PERM（和问别的分开数）
+# PERM-REJECT 名字；没有这个文件时像旧版本，不认、照常运行）；带着 -c default_permissions 的 features list 在 codex.log 里记成 FEATURES-PERM（和问别的分开数）。
+# 模型检测（cca codex fingerprint）的一道题（-c model_instructions_file=…）：交给 cca-test fp-codex（fp.rs，exec -a "$CCA_T/fake_fp"）
 cat > "$T/bin/codex" <<'S'
 #!/bin/bash
 LOG="$CCA_T/codex.log"
@@ -993,6 +1008,7 @@ for a in "$@"; do [ "$prev" = -c ] && case "$a" in model_providers.cca=*) prov="
 if [ -n "$prov" ]; then
 	"$CCA_T/cca-test" codex-provider "$prov" "$CCA_T" >> "$LOG"
 fi
+case " $* " in *" model_instructions_file="*) exec -a "$CCA_T/fake_fp" "$CCA_T/cca-test" fp-codex "$CODEX_HOME" "$@" ;; esac
 # 当作一次会话
 while [ -e "$CCA_T/hold" ]; do sleep 0.1; done   # 会话一直开着：回归里 touch $CCA_T/hold，删掉它会话才往下走、退出
 [ ! -f "$CCA_T/codex_osc" ] || printf '\033]9;%s\007' "$(cat "$CCA_T/codex_osc")"
@@ -1020,7 +1036,8 @@ S
 # 交互的会话（不是 --version、打印模式、子命令）像 agy 画一次状态栏：--settings 或 settings.json 里的 statusLine.command 用 sh -c 跑（stdin 是状态栏的 JSON，
 # plan_tier 取 $CCA_T/agy_plan_tier；$CCA_T/agy_states 一行画一次，可以带 conv=会话 id、usd=花费、reply（先往会话库里加一次回复）、ctx=、quota=、model=：
 # 见 tests/tool/fake/agy.rs 的 statusline），agy.log 里记 AGY-STATUSLINE-CMD 和
-# AGY-STATUSLINE rc=… out=…；画完以后 $CCA_T/hold_after 在时会话一直开着；退出码 3
+# AGY-STATUSLINE rc=… out=…；画完以后 $CCA_T/hold_after 在时会话一直开着；退出码 3。--prompt-interactive=题目是模型检测（cca agy fingerprint）的
+# 一道题：交给 fp.rs（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）
 cat > "$T/bin/agy" <<'S'
 #!/bin/bash
 LOG="$CCA_T/agy.log"

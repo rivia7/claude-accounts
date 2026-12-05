@@ -64,6 +64,16 @@ enum Palette {
         }
     }
 
+    /// 模型检测的结论（Mac App 的 Palette.fingerprint）：正常绿、疑似降智和像别家的红、说不准的橙；只供参考的不上红绿（橙）
+    static func fingerprint(_ v: String, tentative: Bool = false) -> Color {
+        switch v {
+        case "ok": return tentative ? .orange : .green
+        case "downgraded", "other_vendor": return tentative ? .orange : .red
+        case "mismatch", "unscorable", "not_model", "limit": return .orange
+        default: return .gray
+        }
+    }
+
     /// DNS / WebRTC 的泄露检测（Mac App 的 Palette.leak）
     static func leak(_ s: String?) -> Color {
         switch s {

@@ -351,7 +351,8 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     改回那个 Team 给的别名，以后跟着它改）、`team_alias_all`（3.8.6 起，这台手机看得到的账号一起恢复默认别名：`t` 优先用哪个 Team 给的（同上的 `id`；有账号在几个 Team 里
     都有别名时要有，没有是 `changed`）、`s`：手机上同意了的那张单子的编号，见下）、`team_park` / `team_keep`（3.9.6 起，`a`：Team 不再给、那台机器本来就有的账号收起来、
     留着，`cca team dropped park|keep 工具:邮箱`；「账号的状态」里这个账号有 `dropped` 的才有意义，不是还没定的那几个回 `no_account`：cca 说的 `team_no_account` 照它转）、`reorder`（`k`、`o`：这台手机看得到的这个工具的账号，排好的先后，1～64 个；看不到的在原来的位置上不动）、`reset`（`a`：ChatGPT 账号重置额度；
-    `g`：`"reset_credit"`，手机上同意了）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
+    `g`：`"reset_credit"`，手机上同意了）、`fingerprint`（新加的，`a`：模型检测，`cca [codex|agy] fingerprint 账号 --json`，docs/dev/fingerprint.md；一个账号要几分钟，
+    一般先回 `pending`，这期间别的管理回 `running`；结论在「账号的状态」里这个账号的 `fp`，一个都没检测成时回 cca 说的原因码和那句话；「账号的状态」里这个账号有 `fp_can` 的才认）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
   - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、

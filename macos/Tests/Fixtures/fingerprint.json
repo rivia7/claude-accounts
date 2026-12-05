@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "kind": "fingerprint",
+  "tool": "claude",
+  "generated_epoch": 1794042100.0,
+  "data": {
+    "built_at": "2026-11-20T00:00:00Z",
+    "sha256": "abababababababababababababababababababababababababababababababab",
+    "models": 10
+  },
+  "accounts": [
+    {
+      "key": "工作(bob@example.com)",
+      "label": "工作（bob@example.com）",
+      "skipped": null,
+      "last": null,
+      "result": {
+        "checked_epoch": 1794038400.0,
+        "data_built_at": "2026-11-20T00:00:00Z",
+        "models": [
+          {
+            "series": "fable",
+            "label": "Fable",
+            "request": "fable",
+            "served": "claude-fable-5-2",
+            "asked": 3,
+            "valid": 3,
+            "verdict": "ok",
+            "tentative": false,
+            "confidence": 0.98,
+            "like": "Fable",
+            "top": {
+              "id": "claude-fable-5-2",
+              "name": "Claude Fable 5.2",
+              "p": 0.91
+            },
+            "note": null
+          },
+          {
+            "series": "opus",
+            "label": "Opus",
+            "request": "opus",
+            "served": "claude-opus-5-5",
+            "asked": 3,
+            "valid": 3,
+            "verdict": "downgraded",
+            "tentative": false,
+            "confidence": 0.86,
+            "like": "Sonnet",
+            "top": {
+              "id": "claude-sonnet-5-5",
+              "name": "Claude Sonnet 5.5",
+              "p": 0.8
+            },
+            "note": null
+          }
+        ]
+      }
+    },
+    {
+      "key": "carol@example.com",
+      "label": "carol@example.com",
+      "result": null,
+      "skipped": {
+        "why": "login",
+        "msg": "",
+        "text": "没登录"
+      },
+      "last": null
+    },
+    {
+      "key": "erin@example.com",
+      "label": "erin@example.com",
+      "result": null,
+      "skipped": {
+        "why": "port",
+        "msg": "7904",
+        "text": "账号的端口 7904 连不上"
+      },
+      "last": {
+        "checked_epoch": 1793520000.0,
+        "data_built_at": "2026-11-20T00:00:00Z",
+        "models": [
+          {
+            "series": "fable",
+            "label": "Fable",
+            "request": "fable",
+            "served": null,
+            "asked": 3,
+            "valid": 2,
+            "verdict": "ok",
+            "tentative": true,
+            "confidence": 0.55,
+            "like": "Fable",
+            "top": {
+              "id": "claude-fable-5-1",
+              "name": "Claude Fable 5.1",
+              "p": null
+            },
+            "note": "3 道题里 1 道没答出来"
+          },
+          {
+            "series": "opus",
+            "label": "Opus",
+            "request": "opus",
+            "served": null,
+            "asked": 1,
+            "valid": 0,
+            "verdict": "limit",
+            "tentative": false,
+            "confidence": null,
+            "like": null,
+            "top": null,
+            "note": "API Error: Rate limit reached for requests"
+          }
+        ]
+      }
+    }
+  ]
+}

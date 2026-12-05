@@ -30,13 +30,15 @@ mod ops;
 mod pair;
 mod peers;
 mod popup;
-mod pty;
+/// 伪终端：模型检测的采样（fingerprint/sample.rs）也在上面起工具的交互会话
+pub(crate) mod pty;
 mod relay;
 mod sig;
 mod start;
 mod status;
 mod template;
-mod vt;
+/// 终端输出的识别：模型检测的采样也用它认出查询来替终端答
+pub(crate) mod vt;
 
 pub use hook::{agy_note, deliver as notify_deliver, deliver_to as notify_deliver_to, hooks as notify_hooks, AgyEvent};
 pub use local::activity as hosted_activity;

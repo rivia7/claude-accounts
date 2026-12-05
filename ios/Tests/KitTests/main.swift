@@ -650,6 +650,40 @@ do {
           && row(nil)?.dropped == nil,
           "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil）；没有、样子不对的是 nil")
 }
+// 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）
+check(mp(.fingerprint(account: macc)) == #"{"v":1,"op":"fingerprint","a":"0011223344556677"}"#
+      && mp(.fingerprint(account: "8899AABBCCDDEEFF")) == nil && mp(.fingerprint(account: "x")) == nil,
+      "MANAGE：检测模型（编号不对的不发）")
+do {
+    let row = { (fp: Any?, can: Any?) -> AccountStatus? in
+        var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+        if let fp { j["fp"] = fp }
+        if let can { j["fp_can"] = can }
+        return AccountStatus(json: j)
+    }
+    let good: [String: Any] = ["at": 1794000100, "data": "2026-11-20", "models": [
+        ["series": "fable", "label": "Fable", "verdict": "ok", "valid": 3, "asked": 3, "like": "Fable", "confidence": 0.99, "top": "Claude Fable 5.2"],
+        ["series": "opus", "label": "Opus", "verdict": "downgraded", "valid": 3, "asked": 3, "like": "Sonnet", "confidence": 0.86, "tentative": true],
+        ["series": "neo", "label": "\u{7}Neo ", "verdict": "zz_future", "valid": 500, "asked": -2, "note": " 新的\u{1b}结论 "],
+        ["series": "bad", "verdict": "Not OK"], ["verdict": "ok"], ["series": "fable", "verdict": "ok"],
+    ]]
+    let f = row(good, true)?.fingerprint
+    check(f?.models.map(\.series) == ["fable", "opus", "neo"] && f?.checkedEpoch == 1794000100 && f?.dataDate == "2026-11-20"
+          && f?.models[0] == AccountFingerprint.Model(series: "fable", label: "Fable", verdict: "ok", valid: 3, asked: 3, like: "Fable", confidence: 0.99,
+                                                       top: "Claude Fable 5.2")
+          && f?.models[1].tentative == true && f?.alarming == true,
+          "账号的 fp：每个系列的结论、像什么、把握、最像的模型；结论码不像样、没有系列、重复的系列不认")
+    let neo = f?.models[2]
+    check(neo?.label == "Neo" && neo?.verdict == "zz_future" && neo?.shownVerdict == "failed" && neo?.compared == false && neo?.alarming == false
+          && neo?.valid == 99 && neo?.asked == 0 && neo?.note == "新的结论",
+          "账号的 fp：认不出的结论照没检测成说（不提醒），个数夹在 0～99，字清理过")
+    check(row(["models": []], nil)?.fingerprint == nil && row(["models": [["series": "x", "verdict": "BAD"]]], nil)?.fingerprint == nil
+          && row(true, nil)?.fingerprint == nil && row(nil, nil)?.fingerprint == nil
+          && row(["models": [["series": "fable", "verdict": "ok"]], "data": "2026-1-20", "at": "x"], nil)?.fingerprint?.dataDate == nil,
+          "账号的 fp：一个系列都认不出、样子不对的是 nil（同没检测过）；参考数据的日期样子不对的不认")
+    check(row(nil, true)?.fingerprintCan == true && row(nil, nil)?.fingerprintCan == false && row(nil, 1)?.fingerprintCan == false,
+          "账号的 fp_can：true 才认（能请电脑检测模型）")
+}
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")
 check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":true}"#)) == .done(text: ""), "MANAGED：做了")

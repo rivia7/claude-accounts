@@ -29,7 +29,7 @@
 |---|---|---|
 | 数据 | 本机的 cca（PROTOCOL：`_gui state`、`usage`、`live`、`remote list`……），App 自己定时查 | 配对的电脑放上来的账号状态（变了才放，没变的隔半小时）和会话的说明；跑不了 cca，在前台、没在看终端时 15 秒取一次（Mac 只在「远程会话」页看得见时 15 秒查一次） |
 | 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步；设置、配对、教程和提示卡片 |
-| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束远程启动的会话、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度 |
+| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束远程启动的会话、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型 |
 
 ### 两边都有的页，iOS 差的
 - 总览
@@ -39,6 +39,9 @@
   - 〔数据〕「上次在终端里用的」、用量里的小项（`credits`、`extra_usage`、Opus / Sonnet 的每周额度）、线路（节点、端口）、连着哪些设备、API key 那一行。折合金额按设备看、按模型的请求数和缓存命中率、没有公开价格的模型、套餐过时、出口检测（「网络出口」一节）、桌面 App 和终端里的命令没装（`can_why` 的 `app`、`cli`）有了；别的按钮手机上没有，用不着它们的 `can_why`
   - 「有问题」「建议先用」照 Mac `Diagnosis.all` 的先后和口径（端口的问题排在出口前面；端口、出口、纯净度、泄露有问题时不建议先用）
   - 刷新用量、改别名、恢复默认别名、重置额度、折合金额的「刷新」、排序（总览上那台电脑一组的「⋯」）：电脑允许远程管理时手机上请电脑做（下面「远程管理」），没允许的电脑上没有这几个按钮
+  - 模型检测（新加的，fingerprint.md）：「模型检测」一节两边一样（每个系列的结论、像什么和把握、仅供参考、有效几份、cca 的说明，什么时候检测的、参考数据的日期），
+    结论哪台手机都看得到；「检测模型」电脑允许远程管理、账号能检测（`fp_can`）时手机上请电脑做。不算差的：Mac 同时检测几个账号各自显示已等了多久；手机经远程管理，电脑一次只做一样，
+    请过以后写着「电脑正在检测」（手机自己记着请的时间，等到账号的状态里来了新的结论，最多 30 分钟）；不能请的手机写上在电脑上运行的命令
   - 〔操作〕登录、打开 App / 网页版、置顶、删除、在 claude.ai / 控制台查看、检测出口、同步路由器、邮箱助手：现在都只在电脑上做
   - 定下来不给的：邮箱、用量出错时的说明（只给原因码：说明里有端口号）、出口检测的出口 IP、运营商和说明（只给结果、受限的地区、纯净度、DNS / WebRTC 的结论）
   - 不算差的：「下一步」那句话（`Advice`）里登录的问题写在电脑上运行哪条命令（`Texts.loginCommand`；Mac 是点「登录…」「重新登录…」，跑的是同一条），一切正常时不说「可以打开使用」；折合金额「从几月几日开始有记录」、token（这一项的，按模型每一行的缓存读、缓存写；按模型的输入、输出 Mac 也总是写着）Mac 在「显示细节」里，手机总是写着
@@ -238,7 +241,7 @@
   账号页（`AccountDetailView`）：名字下面的标签（工具、套餐或「第三方 API」和它的模型、登录有问题时的登录状态）、电脑那一行后面是哪个 Team 给的、在用时开着什么（桌面 App、命令行里几个会话）、
   「下一步」那句话（`Advice` / `AdviceLine`，照 Mac 的，取 `Diagnosis.all` 的头一条：登录的问题写在电脑上运行哪条命令；出口有问题时说在电脑上点「检测出口」或者运行哪条命令重新检测；哪个窗口的额度用完了几点恢复、快用完了用了多少几点重置；套餐过时、没装桌面 App、纯净度低、有泄露、从没检测过；建议先用（没有挡着它的问题时排最前）；一切正常）、额度（`UsageViews`：5 小时、本周、按模型、Codex 还能重置几次、
   Antigravity 的几组）、每周用量的图（13 周，点一根看那一周；右边留出折合金额那张图的刻度宽，同一周的柱子上下对齐；Antigravity 每组额度一张，第三方 API 没有）、折合金额（`CostSection`：按周 / 按天的柱子，点一根看那一项，开始时还没有记录的
-  那几项淡一些，看所有设备时点一根还写那一项的请求数，下面一行是这一周 / 今天（点了柱子时是那一项）的 token（`Texts.costPeriodTokens`，看所有设备时；Mac 显示细节时那一行）；设备菜单 `CostScopePicker`（用过它的设备有两台以上时，和折合金额页共用一个设置 `AppModel.costScope`，选的那台没用过这个账号时看所有设备）；按模型（金额、请求数、缓存命中率，cca 只放前 12 个，其余的算「其他」）、没有公开价格的模型、很久没同步上来的设备、同步没成的说明；第三方 API 没有）、网络出口（`NetSection`，照 Mac 账号页「网络出口」里出口检测的那一部分：结果、纯净度、DNS / WebRTC，多久以前测的、是不是启动时测的；过期、不适用时灰着，从没测过时照实说；线路、出口 IP 不放上来）、这个账号的会话（点一下接入）和「新建会话」（那台电脑让这台手机远程启动、有用得了这个账号的模板时：先选好这个账号；没有会话时照实说为什么接不上：终端里的命令没装、电脑上「远程会话」的开关关着）；从折合金额页点进来时滚到折合金额。
+  那几项淡一些，看所有设备时点一根还写那一项的请求数，下面一行是这一周 / 今天（点了柱子时是那一项）的 token（`Texts.costPeriodTokens`，看所有设备时；Mac 显示细节时那一行）；设备菜单 `CostScopePicker`（用过它的设备有两台以上时，和折合金额页共用一个设置 `AppModel.costScope`，选的那台没用过这个账号时看所有设备）；按模型（金额、请求数、缓存命中率，cca 只放前 12 个，其余的算「其他」）、没有公开价格的模型、很久没同步上来的设备、同步没成的说明；第三方 API 没有）、网络出口（`NetSection`，照 Mac 账号页「网络出口」里出口检测的那一部分：结果、纯净度、DNS / WebRTC，多久以前测的、是不是启动时测的；过期、不适用时灰着，从没测过时照实说；线路、出口 IP 不放上来）、模型检测（`FingerprintSection`，照 Mac 账号页的「模型检测」：每个系列一行，结论的标签（颜色同 Mac 的 `Palette.fingerprint`）、像什么和把握、仅供参考、有效几份、cca 的说明，下面是多久以前检测的、参考数据的日期；检测过、或者能请电脑检测时才有）、这个账号的会话（点一下接入）和「新建会话」（那台电脑让这台手机远程启动、有用得了这个账号的模板时：先选好这个账号；没有会话时照实说为什么接不上：终端里的命令没装、电脑上「远程会话」的开关关着）；从折合金额页点进来时滚到折合金额。
   用量统计（`UsageStatsView`，照 Mac App 的「用量统计」）：`Pages.statsRows` 的账号按工具分组，一个账号一行（Antigravity 的每组额度一行：`Pages.statsLines`）：头像、名字、平均每周和几周用完 / 不到一半，下面 13 周的小柱子、这一周用了多少；上面两层的表头
   （账号、平均每周；共用的时间刻度 `StatsTimeScale`、本周）；最下面各台电脑多久以前上传的（`UploadedLine`）；点一行进账号页。折合金额（`CostStatsView`，照 Mac App 的「折合金额」）：上面是多久以前统计的、设备菜单（`CostScopePicker`：所有设备、各台设备，`Pages.costDevices` 把各台电脑放上来的照编号并起来）、按周 / 按天的切换（`CostGranularityPicker`），
   合计（`CostTotalTile`：本周、平均每周、近 12 周合计、缓存命中率（宽的时候一栏，窄的时候写在下面一行），按天看时是今天、平均每天、近 30 天合计；有两个以上工具时分工具列，按天看时另有 30 天的合计柱子；下面是按模型合起来的）：3.9.8 起含各组最后的「不在列表里的账号」（分工具时算进它那个工具）；最下面的「无法识别账号」不含（2026-12-04 起和 Mac、cca 3.9.13 一样；以前的手机含它，分工具时合计里另有一行「无法识别账号」；
@@ -455,13 +458,14 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - App（`AppModel` 的「远程管理」一节、`Views/ManageViews.swift`）：让这台手机远程管理的电脑（`manageable`：账号的状态里的 `manage` 或者启动器说明里的 `m`）上才有这些按钮：
   总览、远程会话两页那台电脑一组的标题右边「⋯」（`MachineMenu`：刷新用量（这台手机看得到的这台电脑上的账号）、统计折合金额、调整这个工具的账号的顺序（总览上；这个工具有两个以上的账号、
   账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、在状态栏里显示 / 关掉状态栏里的本次金额、上下文和额度（账号的状态里有 `cost_line` 的电脑；副标题说自己设置过状态栏的工具不加）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
+「模型检测」右边「检测模型」（账号的状态里有 `fp_can` 的账号；一个账号要几分钟：电脑回「开始做了」以后这一节写着「电脑正在检测」，直到账号的状态里来了更新的结论，最多 30 分钟）、
   ChatGPT 的账号还能重置时那一行右边「重置额度…」、「折合金额」右边「刷新」（`ManageAction`）；账号带着 `teamAliases` 时名字右边的笔换成菜单（「改别名…」、「恢复默认别名」：一个 Team 时直接改回，
   几个时选用哪个 Team 给的，下面写着别名、现在就是的打勾：`AliasResetItems`）；折合金额页的「刷新」（请各台能管理的电脑一起）；远程会话页那台电脑「远程会话」的开关关着时
   一组里一行「打开远程会话」。设置里「已配对的电脑」下面说怎么让电脑允许（`Texts.manageHint`），那台电脑那一行写着「可以远程管理」
 - 请不了时（`manageBlocked`：启动器不在线、无响应、这台电脑正在做上一样）按钮灰着、菜单最上面一行说为什么，读屏也说；一台电脑同一时间只做一样（`managingOps`），正在做的按钮写
   「刷新中…」「重置中…」、「⋯」换成转圈
 - 发出去以后在 App 里等（那一页关了也等），结果在底下浮出一句（`Texts.manageDone`、`managePending`、`manageFailure`、`manageUnreached`；认识的原因码 App 自己说，`alias_locked` 这类照电脑写的那句）；
-  做了的过 2、8 秒再取一次列表，开始做了的 15、40 秒（电脑做完马上放一轮账号的状态，放上来要几秒）；`changed`、`no_account`、`denied`、`unsupported` 顺手刷新。
+  做了的过 2、8 秒再取一次列表，开始做了的 15、40 秒（检测模型是 15、40、120、240、420 秒；电脑做完马上放一轮账号的状态，放上来要几秒）；`changed`、`no_account`、`denied`、`unsupported` 顺手刷新。
   同一个启动器两次接进来要隔 3 秒（启动器的 `JOIN_GAP`，接得太勤是 `rate`）：App 记着上次接这台电脑的启动器的时间，不够 3.2 秒先等（`joinGap`，远程启动也经它）
 - 重置额度：头一次不带同意，电脑上的 cca 不交互、说要先同意（`consent`，问的几句是 cca 的，去掉了邮箱、地址），App 照它问（「重置」「取消」，默认不重置）；点了「重置」再请一次、
   带上同意（`g`），电脑那头的启动器自己算范围（这个账号）。每次在手机上问、手机上点了就算同意：这一条在电脑上打开远程管理时就说清楚、同意过（launch.md「远程管理」），
@@ -475,14 +479,14 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   （收起来的账号从列表里没了）。电脑说 `no_account`（Team 又给回来了、在电脑上定过了）：App 刷新
 - 调整顺序（`ReorderSheet`）：订阅的账号、第三方 API 分两节，各节里拖（Mac 侧栏也是这样分的）；没改的点不了「完成」；电脑那头只排这台手机看得到的这几个，看不到的在账号表里的位置不动。
   少放了账号（`more`）时不给排：排出来的不是全部，电脑会说 `changed`
-- 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名照着改演示数据（`DemoTweaks`），
+- 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名、检测模型（请过 25 秒以后换成两个系列都正常的结论）照着改演示数据（`DemoTweaks`），
   只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改；
   「备用」是书房组不再给了的（`dropped`）：收起来从列表里拿掉，留着去掉那一块
-- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped` 和 `ManageOp.teamDropped`）；
-  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_park|team_keep …`；
+- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped` 和 `ManageOp.teamDropped`、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要）、`fp_can` 和 `ManageOp.fingerprint`）；
+  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_park|team_keep|fingerprint …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
   重置额度先问再带同意、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
-  关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
+  检测模型（那台机器运行 `cca fingerprint 账号 --json`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
   没测的：真机上点、真的 cca 经启动器跑这几条命令（LaunchAgent 的环境）、「⋯」菜单里点（模拟器里注入不了触摸）
 
 ## 推送
@@ -615,7 +619,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），模型检测的 `account-fp`（「工作」：疑似降智、能请电脑再检测）、`account-fp-view`（MacBook Air 上的「账号 2」：仅供参考、额度用完了，这台手机不能请），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
 装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。

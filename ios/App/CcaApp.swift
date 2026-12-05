@@ -2,8 +2,9 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|widgets|widgets-more` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|widgets|widgets-more|account-fp` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
+/// account-fp 是同一页滚到「模型检测」，
 /// cost-sessions 是折合金额页上点进去的「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排；
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
@@ -141,12 +142,13 @@ struct CcaApp: App {
             for t in TipCard.ID.allCases { model.guide.dismiss(t) }
         }
         switch screen {
-        case "account", "account-cost":
+        case "account", "account-cost", "account-fp":
             // -account 第几个（从 0 数，各台电脑的账号接着数）：默认第一个
             let all = model.peers.flatMap { p in (model.status(p)?.accounts ?? []).map { AccountRef(pid: p.pid, id: $0.id) } }
             let n = args.firstIndex(of: "-account").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 0
             if all.indices.contains(n) {
-                if screen == "account" { model.accountPath = [all[n]] } else { model.costPath = NavigationPath([all[n]]) }
+                if screen == "account-cost" { model.costPath = NavigationPath([all[n]]) } else { model.accountPath = [all[n]] }
+                model.accountScrollToFingerprint = screen == "account-fp"
             }
         case "cost-sessions":
             // 折合金额页上点进去的「会话用量」，展开一个（按时间排：按金额的那一张截过以后记着的是按金额）
@@ -230,7 +232,7 @@ struct CcaApp: App {
     /// 截图的那一页在底下哪一页里
     private static func tab(_ screen: String) -> AppTab {
         switch screen {
-        case "accounts", "account", "manage-ask", "alias-teams", "alias-ask": return .overview
+        case "accounts", "account", "account-fp", "manage-ask", "alias-teams", "alias-ask": return .overview
         case "stats": return .stats
         case "cost", "cost-sessions", "cost-sessions-usd", "account-cost": return .cost
         case "sharing": return .sharing

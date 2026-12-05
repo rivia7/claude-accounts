@@ -250,6 +250,8 @@ final class AppModel {
     }
     /// 演示模式截图（-screen cost-sessions）：会话用量页一出来就展开一个（展开以后那一页把它放回 false）
     var costSessionsOpenOne = false
+    /// 演示模式截图（-screen account-fp）：账号页一出来就滚到「模型检测」那一节（滚过以后那一页把它放回 false）
+    var accountScrollToFingerprint = false
     /// 「账号」页看哪个工具的账号（claude、codex、agy）、只看哪种套餐（cca 给的原名，如 Pro、Max、Plus，空的是全部）：记着，
     /// 下次打开还是它们。记着的已经没有账号了时照默认的看（AccountShelf）
     var accountTool: String {
@@ -701,6 +703,18 @@ final class AppModel {
     /// 这台电脑正在做的那一样（按钮上写「刷新中…」这类）
     func managingOp(on p: Peer) -> ManageOp? { managingOps[p.pid] }
 
+    /// 请电脑检测模型、它回了「开始做了」的时候（电脑|账号的编号 → 那时的时间）：检测要几分钟，账号页那一节照它说「电脑正在检测」
+    private(set) var fingerprintAsks: [String: Double] = [:]
+    /// 请了多久也没等到新的结论就不再说「正在检测」（秒；电脑那头一道题最多等几分钟，几道题加起来也到不了）
+    static let fingerprintAskFor = 1800.0
+
+    /// 这个账号请电脑检测了、还没等到新的结论时是请的时间：账号的状态里的结论比请的时候新了、过了 fingerprintAskFor 都算等到了
+    func fingerprintAsked(_ p: Peer, _ a: AccountStatus, now: Double) -> Double? {
+        guard let at = fingerprintAsks[p.pid + "/" + a.id], now - at < Self.fingerprintAskFor else { return nil }
+        if let done = a.fingerprint?.checkedEpoch, done >= at { return nil }
+        return at
+    }
+
     /// 请那台电脑做一样（远程管理）：在 App 这里等回话（那一页关了也照样等），结果在底下的提示里说；要先同意的（重置额度）弹出来问。
     /// 做完了、开始做了的过一会儿多查几次列表：电脑做完会马上放一轮账号的状态（放上来要几秒）。和 Mac App 里点的是同一条 cca 命令
     func manage(_ op: ManageOp, on peer: Peer) {
@@ -728,7 +742,13 @@ final class AppModel {
                 followUp(after: [2, 8])
             case .pending:
                 showToast(Texts.managePending(op, machine: peer.name), .info)
-                followUp(after: [15, 40])
+                // 模型检测要几分钟：记下请了（账号页那一节说「电脑正在检测」，等到新的结论为止），过几分钟多查几次
+                if case .fingerprint(let a) = op {
+                    fingerprintAsks[peer.pid + "/" + a] = Date().timeIntervalSince1970
+                    followUp(after: [15, 40, 120, 240, 420])
+                } else {
+                    followUp(after: [15, 40])
+                }
             case .consent(let item, let title, let question, let detail, let scope):
                 if item == "reset_credit", case .reset(let a, false) = op {
                     manageAsk = ManageAsk(peer: peer, op: .reset(account: a, granted: true), title: title, question: question, detail: detail)
@@ -785,7 +805,7 @@ final class AppModel {
         let id: String?
         switch op {
         case .usage(_, let a): id = a
-        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _): id = a
+        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a): id = a
         case .cost, .remote, .reorder, .teamAliasAll, .costLine, .costReview: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }

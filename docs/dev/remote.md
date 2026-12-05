@@ -697,7 +697,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号
-- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?}`
+- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?,"dropped"?,"fp"?,"fp_can"?}`
   - `id`：这个配对里的账号编号，`usage_tag(P, "acct\0" 工具 "\0" 账号目录名)`（`usage_tag(P, x)` 是 `hex(HMAC(P, "cca-remote/v1/usage\0" x))` 的前 16 个字符）：
     换别名不变，别的配对、服务器认不出是哪个账号。`aid`：会话的说明里的同一个账号摘要（这个 Team 的盐、账号表的键，`far::aid_of`），手机照它把会话
     放到账号下面
@@ -719,6 +719,12 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
   - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定收起来还是留着（PROTOCOL 2.2 账号的 `team_dropped`），`{id, name?}`：`id` 是
     按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有）。手机的账号页照它问「收起来」「留着」，发远程管理的 `team_park` / `team_keep`
+  - `fp`（新加的，`fp_of`；检测过才有，给所有手机）：上次模型检测的结论（PROTOCOL 2.2 账号的 `fingerprint`，fingerprint.md），`{at, data?, models: […]}`：`at` 是检测的时间，
+    `data` 是参考库的日期（`YYYY-MM-DD`）；每个系列一项（最多 4 个，`FP_MODELS`）`{series, label, verdict, valid, asked, like?, confidence?, top?, tentative?, note?}`：`verdict` 是 cca 的结论码
+    （小写字母和下划线，手机不认识的当没检测成），`valid` / `asked` 截到 0～99，`confidence` 是 0～1（两位小数），`top` 是参考库里最像的那个模型的名字，`note` 照远程管理回的话
+    那样去掉邮箱、地址、端口号（`tidy`，最多 120 个字）。没有邮箱、账号表的键，不在少放的先后里（一个账号一两百字节）
+  - `fp_can`（新加的；只给能远程管理的手机，只在这个账号能检测时带：PROTOCOL 2.2 的 `can.fingerprint`，装了这个工具）：手机照它给「检测模型」，发远程管理的 `fingerprint`
+    （launch.md「远程管理」）
   - `cost`（还没有记录、折合金额关着时没有，`cost_of`）：账号的折合金额（PROTOCOL 2.2 的 `cost`），金额都是美分的整数：
     `{"since","weeks":[…],"week_end","week_hours":[…],"days":[…],"day_end","day_date"?,"sum":[按周, 按天],"average":[…],"average_n":[…],"cache_hit":[…],"hit_tokens",
     "sync"?,"missing"?,"missing_names"?,"tk"?,"req"?,"unpriced"?,"unpriced_models"?,"unpriced_n"?,"models"?,"devices"?}`。

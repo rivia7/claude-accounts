@@ -1352,6 +1352,11 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("codex tz bob@example.com on |grant= |"), "{}", said());
     gap();
+    // 模型检测：那台机器运行 cca [codex] fingerprint 账号 --json（真的要几分钟，先回 pending；假的 cca 马上做完）
+    let r = g.run(&["manage", &pid, "fingerprint", &alice]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("fingerprint alice(alice@example.com) --json |grant= |"), "{}", said());
+    gap();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);
@@ -1364,6 +1369,8 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     });
     let st = &row["status"];
     let acct = st["accounts"].list().iter().find(|x| x["id"].str() == alice).unwrap_or_else(|| panic!("没有 alice：{st}"));
+    // 模型检测：没检测过（fp 是 null）；能远程管理的手机知道能不能请电脑检测（fp_can）
+    assert!(acct["fp"].is_null() && acct["fp_can"].as_bool().is_some(), "{acct}");
     let tas = acct["team_aliases"].list();
     let got: Vec<Value> = tas.iter().map(|x| relay::cols(x, &["name", "alias", "same", "locked"])).collect();
     assert_eq!(got, vec![list!["测试组", "测试-1", false, false], list!["设计组", "设计-1", false, false]], "{acct}");

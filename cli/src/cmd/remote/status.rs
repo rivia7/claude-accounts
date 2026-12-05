@@ -77,6 +77,9 @@ struct Acct {
     /// Team 不再给了、这台电脑本来就有、还没定收起来还是留着（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
     /// （doc_for 写成 dropped；远程管理的 team_park / team_keep 照它问）
     dropped: Option<(String, String)>,
+    /// 能检测模型（快照里账号的 can.fingerprint：装了工具）：只给能远程管理的手机（doc_for 写成 fp_can；手机照它给「检测模型」，
+    /// 远程管理的 fingerprint）
+    fp_can: bool,
 }
 
 /// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
@@ -1422,7 +1425,65 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
     if !model.is_empty() {
         d.set("model", model);
     }
+    // 上次模型检测的结论（账号页「模型检测」一节、远程管理的 fingerprint 做完以后看的）：检测过才写
+    if let Some(fp) = a.dict("fingerprint").and_then(|f| fp_of(&f)) {
+        d.set("fp", fp);
+    }
     d
+}
+
+/// 一次模型检测最多几个系列（cca 查旗舰、次旗舰两个）
+const FP_MODELS: usize = 4;
+
+/// 上次模型检测的结论（快照里账号的 `fingerprint`，PROTOCOL 2.2）里手机要的：什么时候查的（`at`）、参考数据是哪天的（`data`）、每个系列的 `series`、`label`、`verdict`
+/// （cca 的结论码）、`valid` / `asked`（几道题答出来了），像什么时另有 `like`、`confidence`（0～1）、`top`（参考库里最像的那个模型的名字），
+/// 只供参考的有 `tentative`，cca 的说明有 `note`（不带邮箱、网址、地址：和远程管理回的话一个规矩）。和 Mac App 的「模型检测」一节一个说法
+/// （.claude/rules/fingerprint.md 列着要一起改的）；一个系列都没有（坏了的结果）是 None
+fn fp_of(f: &Dict) -> Option<Dict> {
+    let models = List::new();
+    for m in f.list("models").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(FP_MODELS) {
+        let verdict = text(&m, "verdict", 24);
+        if verdict.is_empty() || !verdict.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            continue;
+        }
+        let count = |k: &str| number(&m, k).map_or(0, |n| n.clamp(0.0, 99.0) as i64);
+        let e = dict! {
+            "series" => text(&m, "series", 16), "label" => text(&m, "label", 16), "verdict" => verdict,
+            "valid" => count("valid"), "asked" => count("asked"),
+        };
+        let like = text(&m, "like", 32);
+        if !like.is_empty() {
+            e.set("like", like);
+        }
+        if let Some(c) = number(&m, "confidence").filter(|c| (0.0..=1.0).contains(c)) {
+            e.set("confidence", (c * 100.0).round() / 100.0);
+        }
+        let top = m.dict("top").map(|t| text(&t, "name", 48)).unwrap_or_default();
+        if !top.is_empty() {
+            e.set("top", top);
+        }
+        if flag(&m, "tentative") {
+            e.set("tentative", true);
+        }
+        let note = super::ops::tidy(&m.str("note").map(|s| s.to_string()).unwrap_or_default(), 120);
+        if !note.is_empty() {
+            e.set("note", note);
+        }
+        models.push(e);
+    }
+    if models.is_empty() {
+        return None;
+    }
+    let d = dict! { "models" => models };
+    if let V::Int(t) = epoch(f, "checked_epoch") {
+        d.set("at", t);
+    }
+    // 用的参考数据是哪天的（data_built_at 的日期：「参考数据 2026-11-20（lm-detector）」）
+    let day: String = f.str("data_built_at").map(|s| s.chars().take(10).collect()).unwrap_or_default();
+    if re!(r"\d{4}-\d{2}-\d{2}").fullmatch(&day).is_some() {
+        d.set("data", day);
+    }
+    Some(d)
 }
 
 /// 快照里的账号（三个工具的，照账号表的先后）
@@ -1485,6 +1546,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                     let tid = d.str("team").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
                     Some((tid, text(&d, "name", 64)))
                 }),
+                fp_can: a.dict("can").is_some_and(|c| flag(&c, "fingerprint")),
             });
         }
     }
@@ -1579,6 +1641,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 时区跟出口开没开（远程管理的 exit_tz 照它切换）：同样只给能管理的手机
         if let Some(on) = a.tz.filter(|_| cx.manage) {
             row.set("tz", on);
+        }
+        // 能请这台电脑检测模型（远程管理的 fingerprint）：同样只给能管理的手机；结论（fp）哪台手机都给
+        if a.fp_can && cx.manage {
+            row.set("fp_can", true);
         }
         // Team 不再给、还没定收起来还是留着（远程管理的 team_park / team_keep 照它问）：同样只给能管理的手机；Team 用按配对算的编号
         if let Some((tid, name)) = a.dropped.as_ref().filter(|_| cx.manage) {
@@ -2207,6 +2273,63 @@ mod tests {
         assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}","name":"测试组"}}"#, team_tag(&P, &tid)));
         assert_eq!(one(at(1).unwrap()), format!(r#"{{"id":"{}"}}"#, team_tag(&P, &tid)));
         assert!(at(2).is_none(), "没有编号：不写");
+    }
+
+    #[test]
+    fn fingerprint_results_reach_every_phone() {
+        // 上次模型检测的结论（快照里账号的 fingerprint）：哪台手机都给（和出口检测的结果一样是账号的状态）；结论码不像样的那一项不要，
+        // 说明里的邮箱只留 @ 前面那一截、网址换成「…」，没检测过的不写
+        let checked = acct(V::None, V::None);
+        checked.set(
+            "fingerprint",
+            dict! {
+                "checked_epoch" => 1_794_000_100.7, "data_built_at" => "2026-11-20T00:00:00Z",
+                "models" => V::List(List::from_vec(vec![
+                    V::Dict(dict! { "series" => "fable", "label" => "Fable", "verdict" => "ok", "tentative" => false, "confidence" => 0.987,
+                        "like" => "Fable", "top" => dict! { "id" => "claude-fable-5-2", "name" => "Claude Fable 5.2", "p" => 0.9 }, "valid" => 3, "asked" => 3, "note" => V::None }),
+                    V::Dict(dict! { "series" => "opus", "label" => "Opus", "verdict" => "limit", "tentative" => false, "confidence" => V::None,
+                        "like" => V::None, "top" => V::None, "valid" => 0, "asked" => 1, "note" => "API Error: see https://example.com/limits or ask bob@example.com" }),
+                    V::Dict(dict! { "series" => "x", "label" => "X", "verdict" => "Bad Code" }),
+                ])),
+            },
+        );
+        let never = acct(V::None, V::None);
+        never.set("key", "b@example.com");
+        never.set("id", "b@example.com");
+        never.set("fingerprint", V::None);
+        let accts = accts_of(&[checked, never]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = doc_for(&P, &refs, &cx(None), full(2)).list("accounts").unwrap();
+        let fp = rows.get(0).unwrap().as_dict().unwrap().dict("fp").unwrap();
+        let one = |d: Dict| json::dumps(&V::Dict(d), json::Fmt::new().utf8().compact());
+        assert_eq!(
+            one(fp),
+            concat!(
+                r#"{"models":[{"series":"fable","label":"Fable","verdict":"ok","valid":3,"asked":3,"like":"Fable","confidence":0.99,"top":"Claude Fable 5.2"},"#,
+                r#"{"series":"opus","label":"Opus","verdict":"limit","valid":0,"asked":1,"note":"API Error: see … or ask bob"}],"at":1794000100,"data":"2026-11-20"}"#
+            )
+        );
+        assert!(rows.get(1).unwrap().as_dict().unwrap().get("fp").is_none(), "没检测过：不写");
+    }
+
+    #[test]
+    fn fingerprint_button_only_for_managing_phones() {
+        // 能检测模型（can.fingerprint）：只告诉能远程管理的手机（fp_can，手机照它给「检测模型」）；检测不了的账号不写
+        let can = acct(V::None, V::None);
+        can.set("can", dict! { "fingerprint" => true });
+        let cannot = acct(V::None, V::None);
+        cannot.set("key", "b@example.com");
+        cannot.set("id", "b@example.com");
+        cannot.set("can", dict! { "fingerprint" => false });
+        let accts = accts_of(&[can, cannot]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(2)).list("accounts").unwrap();
+        assert!(rows(&cx(None)).items().iter().all(|r| r.as_dict().unwrap().get("fp_can").is_none()), "不能远程管理的手机：不给");
+        let mut m = cx(None);
+        m.manage = true;
+        let managed = rows(&m);
+        assert!(matches!(managed.get(0).unwrap().as_dict().unwrap().get("fp_can"), Some(V::Bool(true))));
+        assert!(managed.get(1).unwrap().as_dict().unwrap().get("fp_can").is_none(), "检测不了的账号：不写");
     }
 
     #[test]

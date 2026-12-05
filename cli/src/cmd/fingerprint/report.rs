@@ -1,0 +1,503 @@
+//! 结果：给采样的回复打分、下结论，存进账号目录的 fingerprint.json；终端里的表格、`--json`（PROTOCOL 3.6）和 _gui state 里账号的
+//! `fingerprint`（PROTOCOL 2.2）都照这一份说。
+
+use super::analysis::analyze_outputs;
+use super::data::{self, Data};
+use super::sample::Sample;
+use super::verdict::{judge, targets};
+use crate::cmd::arity;
+use crate::core::ctx::ctx;
+use crate::core::model::{acct_id, adir, label_of};
+use crate::core::tool::{t, Tool};
+use crate::dict;
+use crate::py::fs::{self, load_quiet};
+use crate::py::json;
+use crate::py::obj::{Dict, List, V};
+use crate::py::path;
+use crate::py::time::time;
+use crate::py::uni;
+use crate::py::{exit, R};
+use crate::{err, out};
+
+/// 账号目录里存结果的文件
+pub const FILE: &str = "fingerprint.json";
+
+/// 参考数据的缓存（bash 的 fp_data 下载、核对后放的）
+pub fn data_file() -> String {
+    path::join_all(&[&crate::core::base::CCA_HOME, "fingerprint", "data.bin"])
+}
+
+/// 没答出来的原因：几道题里挑最要紧的那一个说（登录、用不了这个模型最要紧，再是额度……）
+const FAIL_ORDER: &[&str] = &["login", "unavailable", "switched", "limit", "tools", "timeout", "error", "start", "interrupted"];
+
+/// 一份有效回复都没有时的结论和说明（不用打分）
+fn failure_of(tool: &Tool, samples: &[Sample]) -> (&'static str, String) {
+    let worst = FAIL_ORDER.iter().find(|f| samples.iter().any(|s| s.fail == Some(**f)));
+    let first = |f: &str| samples.iter().find(|s| s.fail == Some(f)).cloned();
+    match worst.copied() {
+        // 前一个模型就发现没登录：这一个没问
+        None if samples.is_empty() => ("login", String::new()),
+        None => ("failed", "没有拿到回复".to_string()),
+        Some("login") => ("login", String::new()),
+        Some("unavailable") => ("unavailable", first("unavailable").map(|s| short(&s.detail)).unwrap_or_default()),
+        Some("switched") => {
+            let s = first("switched").map(|s| s.served).unwrap_or_default();
+            ("unavailable", format!("{} 改用了 {s}", tool.product))
+        }
+        Some("limit") => ("limit", first("limit").map(|s| short(&s.detail)).unwrap_or_default()),
+        Some("tools") => ("unscorable", "回复前用了工具，不是模型直接写的".to_string()),
+        Some("timeout") => {
+            ("failed", first("timeout").map_or_else(|| "没答完".to_string(), |s| format!("等了 {}没答完", span(s.secs))))
+        }
+        Some("interrupted") => ("failed", "检测被打断了".to_string()),
+        Some(f) => ("failed", first(f).map(|s| short(&s.detail)).unwrap_or_default()),
+    }
+}
+
+/// 一个系列的结果：(给人看、给界面的那一份，连着打分细节和回复的那一份)
+fn model_result(tool: &Tool, entry: &Dict, data: &Data) -> (Dict, Dict) {
+    let series = entry.str("series").map(|s| s.to_string()).unwrap_or_default();
+    let label = entry.str("label").map(|s| s.to_string()).unwrap_or_default();
+    let request = entry.get("request").unwrap_or(V::None);
+    let samples: Vec<Sample> =
+        entry.list("samples").map(|l| l.items()).unwrap_or_default().iter().filter_map(Sample::from_v).collect();
+    let usable: Vec<&Sample> = samples.iter().filter(|s| s.usable()).collect();
+    let served = usable
+        .first()
+        .map(|s| s.served.clone())
+        .or_else(|| samples.iter().find(|s| !s.served.is_empty()).map(|s| s.served.clone()));
+    let summary = dict! {
+        "series" => series.as_str(), "label" => label.as_str(), "request" => &request,
+        "served" => served.as_deref().filter(|s| !s.is_empty()).map_or(V::None, V::from),
+        "asked" => samples.len() as i64, "valid" => usable.len() as i64,
+        "verdict" => "failed", "tentative" => false, "confidence" => V::None, "like" => V::None, "top" => V::None, "note" => V::None,
+    };
+    let detail = dict! { "series" => series.as_str(), "analysis" => V::None,
+    "samples" => V::List(List::from_vec(samples.iter().map(Sample::to_v).collect())) };
+    let note = |s: &str| summary.set("note", s);
+    if request.is_none() {
+        note(&format!("{} 的模型表里没有 {label}", tool.product));
+        return (summary, detail);
+    }
+    if usable.is_empty() {
+        let (code, why) = failure_of(tool, &samples);
+        summary.set("verdict", code);
+        if !why.is_empty() {
+            note(&why);
+        }
+        return (summary, detail);
+    }
+    let outputs: Vec<(String, u64)> = usable.iter().map(|s| (s.text.clone().unwrap_or_default(), s.expected)).collect();
+    let analysis = match analyze_outputs(&outputs, data, false) {
+        Ok(a) => a,
+        Err(e) => {
+            note(&e);
+            return (summary, detail);
+        }
+    };
+    detail.set("analysis", analysis.to_v());
+    let v = judge(tool.kind, &series, &analysis);
+    summary.set("verdict", v.code);
+    summary.set("tentative", v.tentative);
+    summary.set("confidence", v.confidence.map_or(V::None, V::Float));
+    summary.set("like", if v.like.is_empty() { V::None } else { V::from(v.like.as_str()) });
+    if let Some(r) = analysis.results.first() {
+        summary.set(
+            "top",
+            dict! { "id" => r.model.as_str(), "name" => r.display_name.as_str(), "p" => r.probability.map_or(V::None, V::Float) },
+        );
+    }
+    match v.code {
+        "unscorable" => note("有效回复不够（每份至少要有一半多的数）"),
+        "not_model" => note("回复里的数不像模型直接写的（像程序生成、排过序的）"),
+        _ if usable.len() < samples.len() => note(&format!("{} 道题里 {} 道没答出来", samples.len(), samples.len() - usable.len())),
+        _ => {}
+    }
+    (summary, detail)
+}
+
+/// 等了多久：一分半以内说秒，再长说分钟
+fn span(secs: f64) -> String {
+    if secs < 90.0 {
+        format!("{:.0} 秒", secs.max(1.0))
+    } else {
+        format!("{:.0} 分钟", secs / 60.0)
+    }
+}
+
+/// 工具说的错误留一小段（一行，最多 120 个字）
+fn short(s: &str) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = one.chars().collect();
+    if chars.len() > 120 {
+        chars[..119].iter().collect::<String>() + "…"
+    } else {
+        one
+    }
+}
+
+/// 一个账号这一次的结果（fp-sample 写的那一份 → fingerprint.json 的内容）
+fn account_result(tool: &Tool, sampled: &Dict, data: &Data, sha: &str, now: f64) -> Dict {
+    let models = List::new();
+    let detail = List::new();
+    for e in sampled.list("models").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
+        let (s, d) = model_result(tool, &e, data);
+        models.push(V::Dict(s));
+        detail.push(V::Dict(d));
+    }
+    // 一个模型都没采到（建不了工作目录……）：照两个系列都说没检测成
+    if models.is_empty() {
+        let why = sampled.str("error").map(|s| s.to_string()).unwrap_or_else(|| "没有拿到回复".into());
+        for target in targets(tool.kind) {
+            models.push(V::Dict(dict! {
+                "series" => target.series, "label" => target.label, "request" => V::None, "served" => V::None, "asked" => 0, "valid" => 0,
+                "verdict" => "failed", "tentative" => false, "confidence" => V::None, "like" => V::None, "top" => V::None, "note" => why.as_str(),
+            }));
+        }
+    }
+    dict! {
+        "version" => 1, "tool" => tool.name, "checked_epoch" => now,
+        "data" => dict! { "built_at" => data.built_at.as_str(), "sha256" => sha },
+        "models" => V::List(models), "detail" => V::List(detail),
+    }
+}
+
+/// 存着的结果里给人看、给界面的那一份（不带打分细节和回复）
+fn summary_of(doc: &Dict) -> V {
+    V::Dict(dict! {
+        "checked_epoch" => doc.at("checked_epoch"),
+        "data_built_at" => doc.dict("data").and_then(|d| d.get("built_at")).unwrap_or(V::None),
+        "models" => doc.get("models").unwrap_or_else(|| V::List(List::new())),
+    })
+}
+
+fn result_file(tool: &Tool, key: &str) -> String {
+    path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), FILE])
+}
+
+/// _gui state 里账号的 `fingerprint`（PROTOCOL 2.2）：上次检测的结果，没检测过是 null。只读文件
+pub fn state_view(tool: &Tool, key: &str) -> V {
+    match load_quiet(&result_file(tool, key)) {
+        Some(V::Dict(doc)) if doc.get("models").is_some_and(|m| m.is_list()) => summary_of(&doc),
+        _ => V::None,
+    }
+}
+
+/// 跳过的原因记进 fail 事件时用哪个原因码（PROTOCOL 4.1 已有的那几个：App 照它给补救的按钮，像没登录给「登录」）
+fn skip_code(why: &str) -> &'static str {
+    match why {
+        "login" => "not_logged_in",
+        "mismatch" => "login_mismatch",
+        "port" => "port_closed",
+        "region" => "region_restricted",
+        "trace" => "no_exit_ip",
+        "apikey" => "key_missing",
+        _ => "error",
+    }
+}
+
+/// 给界面 App 跑的（设了 CCA_EVENTS）记一条 fail 事件（PROTOCOL 4.1）；写不了不影响命令本身
+fn fail_event(code: &str, message: &str) {
+    let Some(events) = crate::py::proc::getenv("CCA_EVENTS").filter(|s| !s.is_empty()) else { return };
+    let ev = dict! { "v" => 1, "ev" => "fail", "code" => code, "message" => message };
+    let line = json::dumps(&V::Dict(ev), json::Fmt::new().utf8().compact()) + "\n";
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(events) {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+}
+
+/// 跳过的原因（bash 的 fp_one 写的 `原因\t细节`）给人看的说法
+fn skip_text(why: &str, msg: &str) -> String {
+    match why {
+        "login" => "没登录".into(),
+        "mismatch" => format!("登录的是 {msg}，不是这个账号"),
+        "route" => "账号的出口没核实成：不检测".into(),
+        "port" => format!("账号的端口 {msg} 连不上"),
+        "region" => format!("{}，不检测", if msg.is_empty() { "出口在受限地区" } else { msg }),
+        "trace" => "出口检测没成：不检测".into(),
+        "apikey" => "还没有存 API key".into(),
+        "prepare" => "准备账号目录没成".into(),
+        _ => {
+            if msg.is_empty() {
+                "没检测成".into()
+            } else {
+                msg.to_string()
+            }
+        }
+    }
+}
+
+pub fn verdict_text(code: &str) -> &'static str {
+    match code {
+        "ok" => "正常",
+        "downgraded" => "疑似降智",
+        "mismatch" => "和要的不一样",
+        "other_vendor" => "疑似换了别家的模型",
+        "unavailable" => "账号用不了这个模型",
+        "limit" => "额度用完了",
+        "login" => "没登录",
+        "unscorable" | "not_model" => "判断不了",
+        _ => "没检测成",
+    }
+}
+
+fn verdict_color(code: &str) -> &'static str {
+    match code {
+        "ok" => "32",
+        "downgraded" | "other_vendor" => "31",
+        "mismatch" | "unscorable" | "not_model" | "limit" => "33",
+        _ => "2",
+    }
+}
+
+/// 一个模型那一行最后的说明：像什么（多大把握）、几份有效，或者没检测成的原因
+fn model_line(m: &Dict) -> String {
+    let code = m.str("verdict").map(|s| s.to_string()).unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(like) = m.str("like").filter(|_| matches!(code.as_str(), "ok" | "downgraded" | "mismatch" | "other_vendor")) {
+        let pct = m.get("confidence").and_then(|c| c.as_num()).map(|p| format!("（{:.0}%）", p * 100.0)).unwrap_or_default();
+        parts.push(format!("像 {like}{pct}"));
+        if let Some(top) = m.dict("top").and_then(|t| t.str("name")) {
+            parts.push(format!("最像 {top}"));
+        }
+        if m.truthy("tentative") {
+            parts.push("仅供参考".into());
+        }
+    }
+    let (asked, valid) =
+        (m.get("asked").and_then(|x| x.as_int()).unwrap_or(0), m.get("valid").and_then(|x| x.as_int()).unwrap_or(0));
+    if asked > 0 && valid > 0 {
+        parts.push(format!("有效 {valid}/{asked}"));
+    }
+    if let Some(n) = m.str("note").filter(|n| !n.is_empty()) {
+        parts.push(n.to_string());
+    }
+    parts.join(" · ")
+}
+
+/// 截到 w 格（超了用 … 结尾），pad：不够的补空格
+fn fit(s: &str, w: usize, pad: bool) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    let total = uni::width(s);
+    for c in s.chars() {
+        let cw = uni::width(&c.to_string());
+        if total > w && used + cw + 1 > w {
+            out.push('…');
+            used += 1;
+            break;
+        }
+        out.push(c);
+        used += cw;
+    }
+    if pad && used < w {
+        out.push_str(&" ".repeat(w - used));
+    }
+    out
+}
+
+struct Row {
+    key: String,
+    skipped: Option<(String, String)>,
+    result: Option<Dict>,
+}
+
+fn table(rows: &[Row], cols: i64, color: bool, data: &Data) {
+    let paint = |s: &str, code: &str| if color && !code.is_empty() { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() };
+    let names: Vec<String> = rows.iter().map(|r| label_of(&r.key)).collect();
+    let aw = names.iter().map(|n| uni::width(n)).max().unwrap_or(4).clamp(4, 28);
+    let total = (cols.max(40) - 2) as usize;
+    for (r, name) in rows.iter().zip(&names) {
+        let head = fit(name, aw, true);
+        if let Some((why, msg)) = &r.skipped {
+            out!("{head}  {}", paint(&fit(&skip_text(why, msg), total.saturating_sub(aw + 2), false), "2"));
+            continue;
+        }
+        let models = r.result.as_ref().and_then(|d| d.list("models")).map(|l| l.items()).unwrap_or_default();
+        for (i, m) in models.iter().filter_map(V::as_dict).enumerate() {
+            let lead = if i == 0 { head.clone() } else { " ".repeat(aw) };
+            let label = fit(&m.str("label").unwrap_or_default(), 7, true);
+            let code = m.str("verdict").map(|s| s.to_string()).unwrap_or_default();
+            let vt = fit(verdict_text(&code), 18, true);
+            let rest = total.saturating_sub(aw + 2 + 7 + 2 + 18 + 2);
+            out!("{lead}  {label}  {}  {}", paint(&vt, verdict_color(&code)), fit(&model_line(&m), rest, false));
+        }
+    }
+    out!("");
+    out!(
+        "{}",
+        paint(
+            &format!(
+                "参考数据 {}（lm-detector，{} 个模型）· 把握是在参考库收录的模型里比出来的；没收录的模型认不出来",
+                data.built_at.get(..10).unwrap_or(&data.built_at),
+                data.models.len()
+            ),
+            "2"
+        )
+    );
+}
+
+/// `py fp-render 临时目录 table|json 终端宽度 颜色 账号…`：fp_one 的结果（临时目录里第 i 个账号的 i.json 或 i.skip）打分、下结论，
+/// 存进各账号的 fingerprint.json（跳过的账号留着上次的），再输出表格或 JSON（PROTOCOL 3.6）。一个都没检测成时退出码 1
+pub fn cmd_fp_render(args: &[String]) -> R<()> {
+    arity("cmd_fp_render", args, 4, usize::MAX)?;
+    let (tmp, mode, cols, color, keys) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str(), &args[4..]);
+    ctx()?;
+    let tool = t();
+    let Some((data, sha)) = std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b)) else {
+        err!("cca: 参考数据读不了：删掉 {} 再试一次", data_file());
+        return exit(1);
+    };
+    let now = time();
+    let mut rows = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        let skip = std::fs::read_to_string(path::join(tmp, &format!("{i}.skip"))).ok();
+        if let Some(said) = skip {
+            let (why, msg) = said.trim_end_matches('\n').split_once('\t').unwrap_or((said.trim(), ""));
+            // 细节只要第一行（出口检测的说明可能有好几行）
+            let msg = msg.lines().next().unwrap_or("").trim();
+            rows.push(Row { key: key.clone(), skipped: Some((why.to_string(), msg.to_string())), result: None });
+            continue;
+        }
+        let sampled = load_quiet(&path::join(tmp, &format!("{i}.json"))).and_then(|v| v.as_dict());
+        let Some(sampled) = sampled else {
+            rows.push(Row { key: key.clone(), skipped: Some(("error".into(), "没有拿到结果".into())), result: None });
+            continue;
+        };
+        let doc = account_result(tool, &sampled, &data, &sha, now);
+        let file = path::join(&adir(key), FILE);
+        fs::save_json(&file, &V::Dict(doc.clone()), Some(0o600), false)?;
+        rows.push(Row { key: key.clone(), skipped: None, result: Some(doc) });
+    }
+    // 一个都没检测成：给界面 App、远程管理（设了 CCA_EVENTS）记下为什么，一个账号一条（PROTOCOL 3.6；最后一条是最终原因）。只检测一个账号时
+    // 不带账号的名字（App、手机知道是哪个账号），几个的前面写上是哪个
+    if rows.iter().all(|r| r.skipped.is_some()) {
+        let one = rows.len() == 1;
+        for r in &rows {
+            if let Some((why, msg)) = &r.skipped {
+                let text = skip_text(why, msg);
+                fail_event(skip_code(why), &if one { text } else { format!("{}：{text}", label_of(&r.key)) });
+            }
+        }
+    }
+    if mode == "json" {
+        let accounts = List::new();
+        for r in &rows {
+            let last = if r.skipped.is_some() { state_view(tool, &r.key) } else { V::None };
+            accounts.push(V::Dict(dict! {
+                "key" => r.key.as_str(), "label" => label_of(&r.key),
+                "skipped" => r.skipped.as_ref().map_or(V::None, |(w, m)| V::Dict(dict! { "why" => w.as_str(), "msg" => m.as_str(), "text" => skip_text(w, m) })),
+                "result" => r.result.as_ref().map_or(V::None, summary_of),
+                "last" => last,
+            }));
+        }
+        let doc = dict! {
+            "version" => 1, "kind" => "fingerprint", "tool" => tool.name, "generated_epoch" => now,
+            "data" => dict! { "built_at" => data.built_at.as_str(), "sha256" => sha.as_str(), "models" => data.models.len() as i64 },
+            "accounts" => V::List(accounts),
+        };
+        out!("{}", json::dumps(&V::Dict(doc), json::FILE));
+    } else {
+        let cols = cols.parse::<i64>().unwrap_or(80);
+        table(&rows, cols, color == "1", &data);
+    }
+    crate::py::io::flush_out();
+    crate::cmd::remote::status_kick(); // 有手机配对时：在后台给它放账号的状态（手机上的账号页也显示检测结果）
+    exit(if rows.iter().any(|r| r.skipped.is_none()) { 0 } else { 1 })
+}
+
+/// `py fp-parts bundle.json [缓存文件]`：检测器分成哪几块下载（一行一个文件名）；缓存文件好好的、里面的检测器就是 bundle.json
+/// 说的那一个时只输出 same（不用再下载）。bundle.json 读不了、格式这一版 cca 不认识：退出码 1，stderr 说原因
+pub fn cmd_fp_parts(args: &[String]) -> R<()> {
+    arity("cmd_fp_parts", args, 1, 2)?;
+    let bundle = std::fs::read(&args[0]).unwrap_or_default();
+    let (sha, parts) = match data::bundle_parts(&bundle) {
+        Ok(p) => p,
+        Err(msg) => {
+            err!("cca: {msg}");
+            return exit(1);
+        }
+    };
+    let cached = args.get(1).and_then(|c| std::fs::read(c).ok()).and_then(|b| data::unpack(&b)).map(|(_, s)| s);
+    if cached.as_deref() == Some(sha.as_str()) {
+        out!("same");
+        return Ok(());
+    }
+    for p in parts {
+        out!("{p}");
+    }
+    Ok(())
+}
+
+/// `py fp-pack 下载目录 缓存文件 分块…`：下载目录里的 bundle.json 和各分块（照给的先后接起来是 zstd 压缩的检测器）解压、核对
+/// （大小、sha256 和 bundle.json 说的一样，参考库和检测器对得上、读得了）后写进缓存文件（先写旁边的临时文件，再改名换上）。
+/// 不对：退出码 1，stderr 说原因
+pub fn cmd_fp_pack(args: &[String]) -> R<()> {
+    arity("cmd_fp_pack", args, 3, usize::MAX)?;
+    let (dir, out_file) = (&args[0], &args[1]);
+    let bundle = std::fs::read(path::join(dir, "bundle.json")).unwrap_or_default();
+    let mut compressed = Vec::new();
+    for p in &args[2..] {
+        match std::fs::read(path::join(dir, p)) {
+            Ok(b) => compressed.extend_from_slice(&b),
+            Err(e) => {
+                err!("cca: 读不了下载的 {p}：{e}");
+                return exit(1);
+            }
+        }
+    }
+    let packed = match data::pack(&bundle, &compressed) {
+        Ok(b) => b,
+        Err(msg) => {
+            err!("cca: {msg}");
+            return exit(1);
+        }
+    };
+    let tmp = format!("{out_file}.tmp");
+    fs::put(&tmp, &packed, 0o644)?;
+    std::fs::rename(&tmp, out_file)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fitting_and_lines() {
+        assert_eq!(fit("abc", 5, true), "abc  ");
+        assert_eq!(fit("中文中文", 5, false), "中文…");
+        assert_eq!(uni::width(&fit("中文中文", 5, true)), 5);
+        let m = dict! {
+            "verdict" => "downgraded", "like" => "Sonnet", "confidence" => 0.784, "top" => dict! { "name" => "claude-sonnet-5.5" },
+            "tentative" => false, "asked" => 3, "valid" => 3, "note" => V::None,
+        };
+        assert_eq!(model_line(&m), "像 Sonnet（78%） · 最像 claude-sonnet-5.5 · 有效 3/3");
+        let f = dict! { "verdict" => "unavailable", "asked" => 1, "valid" => 0, "note" => "Claude Code 改用了 claude-opus-5-5" };
+        assert_eq!(model_line(&f), "Claude Code 改用了 claude-opus-5-5");
+        assert_eq!(short(&"字".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn failures_pick_the_most_important_reason() {
+        let tool = crate::core::tool::claude();
+        let sample = |fail: &'static str, served: &str, detail: &str| Sample {
+            expected: 300,
+            prompt: String::new(),
+            text: None,
+            served: served.into(),
+            fail: Some(fail),
+            detail: detail.into(),
+            secs: 1.0,
+        };
+        let r = failure_of(tool, &[sample("timeout", "", ""), sample("switched", "claude-opus-5-5", "")]);
+        assert_eq!(r, ("unavailable", "Claude Code 改用了 claude-opus-5-5".to_string()));
+        assert_eq!(
+            failure_of(tool, &[sample("limit", "", "You've hit  your\nusage limit")]),
+            ("limit", "You've hit your usage limit".into())
+        );
+        assert_eq!(failure_of(tool, &[]).0, "login");
+        assert_eq!(failure_of(tool, &[sample("tools", "m", "")]).0, "unscorable");
+        assert_eq!(failure_of(tool, &[sample("error", "", "boom"), sample("login", "", "")]).0, "login");
+    }
+}

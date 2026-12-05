@@ -368,6 +368,10 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     /// Team 不再给了、那台电脑本来就有、还没定收起来还是留着（cca 3.9.6 起；ManageOp.teamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
     /// 才给；别的账号、旧版的宿主是 nil
     public let dropped: AccountDropped?
+    /// 上次模型检测的结论（cca fingerprint，查「降智」；status.rs 的 fp_of）：哪台手机都给；没检测过、旧版的宿主是 nil
+    public let fingerprint: AccountFingerprint?
+    /// 能请那台电脑检测模型（ManageOp.fingerprint）：那台电脑让这台手机远程管理、这个账号能检测（装了工具）时才给；旧版的宿主不给
+    public let fingerprintCan: Bool
 
     /// 最多认几个会话的金额（status.rs 的 SS_MAX）
     static let sessionsMax = 20
@@ -413,6 +417,8 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
             .filter { teams.insert($0.id).inserted }
         exitTz = jsonBool(j["tz"])
         dropped = AccountDropped(json: j["dropped"])
+        fingerprint = AccountFingerprint(json: j["fp"])
+        fingerprintCan = jsonBool(j["fp_can"]) ?? false
     }
 
     /// 第三方 API 账号（没有订阅的用量）
@@ -508,6 +514,99 @@ public struct AccountDropped: Sendable, Equatable {
         guard let j = x as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
         self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)))
     }
+}
+
+/// 账号上次模型检测的结论（宿主的 `fp`，status.rs 的 fp_of，取自 PROTOCOL 2.2 账号的 fingerprint、3.6）：旗舰、次旗舰各一项，什么时候检测的。
+/// 结论是 cca 判断的，手机只照着说、上色（Mac App 的「模型检测」一节）
+public struct AccountFingerprint: Sendable, Equatable {
+    /// 一个系列
+    public struct Model: Sendable, Equatable, Identifiable {
+        /// 系列（fable、opus、astra、sol、carbon、neon）和叫法（Fable）
+        public let series: String
+        public let label: String
+        /// 结论码：ok、downgraded、mismatch、other_vendor、unavailable、limit、login、unscorable、not_model、failed（PROTOCOL 3.6）；
+        /// 认不出的（更新的 cca 加的）照 failed 说
+        public let verdict: String
+        /// 几道题答出来了、问了几道
+        public let valid: Int
+        public let asked: Int
+        /// 回复像哪个系列、多大把握（0～1）、参考库里最像的模型的名字：比出来的时候才有
+        public let like: String?
+        public let confidence: Double?
+        public let top: String?
+        /// 只供参考（有效回复少、没校准、把握不大）
+        public let tentative: Bool
+        /// cca 的说明（额度用完、换了模型、等了多久没答完……；清理过）
+        public let note: String?
+
+        public var id: String { series }
+
+        public init(series: String, label: String, verdict: String, valid: Int, asked: Int, like: String? = nil, confidence: Double? = nil,
+                    top: String? = nil, tentative: Bool = false, note: String? = nil) {
+            self.series = series
+            self.label = label.isEmpty ? series.capitalized : label
+            self.verdict = verdict
+            self.valid = valid
+            self.asked = asked
+            self.like = like
+            self.confidence = confidence
+            self.top = top
+            self.tentative = tentative
+            self.note = note
+        }
+
+        /// 结论码不像样（不是小写字母和下划线）、没有系列的不要
+        init?(json x: Any?) {
+            guard let j = x as? [String: Any] else { return nil }
+            let series = clean(j["series"], 16), verdict = clean(j["verdict"], 24)
+            guard !series.isEmpty, !verdict.isEmpty, verdict.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || $0 == "_" }) else { return nil }
+            let count = { (k: String) in min(max(roundedInt(j[k]) ?? 0, 0), 99) }
+            self.init(series: series, label: clean(j["label"], 16), verdict: verdict, valid: count("valid"), asked: count("asked"),
+                      like: Texts0.nonEmpty(clean(j["like"], 32)), confidence: finiteNumber(j["confidence"]).flatMap { (0...1).contains($0) ? $0 : nil },
+                      top: Texts0.nonEmpty(clean(j["top"], 48)), tentative: jsonBool(j["tentative"]) ?? false, note: Texts0.nonEmpty(clean(j["note"], 120)))
+        }
+
+        /// 认得的结论码（PROTOCOL 3.6）
+        public static let verdicts: Set<String> = ["ok", "downgraded", "mismatch", "other_vendor", "unavailable", "limit", "login", "unscorable",
+                                                   "not_model", "failed"]
+        /// 照着说的结论码：认不出的当 failed（没检测成）
+        public var shownVerdict: String { Self.verdicts.contains(verdict) ? verdict : "failed" }
+        /// 比出来了（像什么、把握才有意义）：正常、疑似降智、和要的不一样、像别家的
+        public var compared: Bool { ["ok", "downgraded", "mismatch", "other_vendor"].contains(shownVerdict) }
+        /// 要提醒的：疑似降智、像别家的模型
+        public var alarming: Bool { ["downgraded", "other_vendor"].contains(shownVerdict) }
+    }
+
+    /// 最多认几个系列（status.rs 的 FP_MODELS）
+    static let modelsMax = 4
+
+    public let models: [Model]
+    /// 什么时候检测的（旧的结果可能没有）
+    public let checkedEpoch: Double?
+    /// 用的参考数据是哪天的（2026-11-20：lm-detector 发布的那一份）
+    public let dataDate: String?
+
+    public init(models: [Model], checkedEpoch: Double? = nil, dataDate: String? = nil) {
+        self.models = models
+        self.checkedEpoch = checkedEpoch
+        self.dataDate = dataDate
+    }
+
+    /// 一个系列都认不出时是 nil（同没检测过）
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any] else { return nil }
+        var seen = Set<String>()
+        let models = (j["models"] as? [Any] ?? []).prefix(Self.modelsMax).compactMap { Model(json: $0) }.filter { seen.insert($0.series).inserted }
+        guard !models.isEmpty else { return nil }
+        let day = clean(j["data"], 10)
+        let digits = { (s: Substring) in !s.isEmpty && s.unicodeScalars.allSatisfy { ("0"..."9").contains($0) } }
+        let parts = day.split(separator: "-", omittingEmptySubsequences: false)
+        let dateOK = day.count == 10 && parts.count == 3 && parts.map(\.count) == [4, 2, 2] && parts.allSatisfy(digits)
+        self.init(models: models, checkedEpoch: finiteNumber(j["at"]), dataDate: dateOK ? day : nil)
+    }
+
+    /// 有要提醒的（疑似降智、像别家的模型）
+    public var alarming: Bool { models.contains(where: \.alarming) }
 }
 
 /// 一台电脑放上来的那一份

@@ -200,7 +200,7 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 ## 远程管理（`cca remote allow 手机的名字 manage on|off`）
 
 手机（iOS 上的 cca App）让这台机器做 Mac 上的 cca App 做的那几样：马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额（2026-11-30 起，和这个功能同一次做）、开关账号的时区跟出口（3.9.3 起，isolation.md「时区跟出口」）、改账号的别名、恢复默认别名（一个账号、所有账号一起：3.8.6 起，2026-11-30 维护者要的、和 Mac App 同一次做）、排账号的先后、
-重置 ChatGPT 账号的额度。
+重置 ChatGPT 账号的额度、检测模型（新加的，fingerprint.md：和这个功能同一次做）。
 2026-11-28 维护者让做（「这几项继续做」，对着 ios.md「还没补的」里的〔操作〕：先是查用量、统计折合金额、开关远程会话，再往后是重置额度、改别名、排序）；
 下面的做法是 Claude 提的，维护者还没看过。辅助程序、cca、Mac 上的 App 这一半有测试（下面「测试」），手机那一半（iOS 上的 App：哪里有这几个按钮、等回话、重置额度前在手机上问）见 ios.md「远程管理」。
 
@@ -211,7 +211,9 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 启动器在这台机器上运行 Mac 上的 App 用的同一条 cca 命令：`cca [codex|agy] usage 账号… --json`、`cca cost sync --now --json`、`cca remote on|off`、`cca cost line on|off`、`cca cost review 模型`、`cca [codex|agy] tz 账号 on|off`（API 账号回 `unsupported`）、
   `cca [codex|agy] rename 账号 新别名|-`、`cca [codex|agy] rename 账号 --team Team 的编号`、`cca team reset-aliases [Team 的编号] --hub 这台服务器的 Team 的编号`、
   `cca team dropped park|keep 工具:邮箱`（3.9.6 起：Team 不再给、这台机器本来就有的账号收起来还是留着；工具、邮箱由启动器照账号的编号找，第三方 API 账号回 `no_account`，不是还没定的——Team 又给回来了、在电脑上定过了——cca 说的 `team_no_account` 也转成 `no_account`，手机照它刷新）、
-  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
+  `cca [codex|agy] reorder 账号…`、`cca codex reset 账号 --json`、`cca [codex|agy] fingerprint 账号 --json`。能不能改（Team 锁定的别名、要不要同意）照 cca 自己的规矩，不另写一份
+- 检测模型一个账号要几分钟：一般先回 `pending`，这期间 `manage.lock` 拿着，别的管理回 `running`（远程管理一次只做一样）；结论随做完放的那一轮账号的状态（`fp`）
+  到手机，一个都没检测成时 cca 的 `fail` 事件（`not_logged_in`、`port_closed`……）照下面的 `answer` 回给手机。手机只在账号的状态里有 `fp_can`（能远程管理、装了这个工具）时给这个按钮
 - 账号只认这台手机看得到的（会话走这台服务器的，和「账号的状态」里的一样），用按配对算的编号：手机拿不到账号表的键、邮箱。排序只排这几个，看不到的（别的 Team 给的）在账号表里的位置不动；
   查用量不查第三方 API 账号（没有订阅的用量）
 - 重置额度要同意（会用掉一次机会）：cca 不交互时记一条 consent 事件、不做；启动器把问的几句交给手机（`code` 是 `consent`），手机上同意了再来一次（`g`），

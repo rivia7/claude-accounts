@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再给的账号收起来还是留着、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再给的账号收起来还是留着、排序、重置额度（Codex）、模型检测。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样），
 //! 回 MANAGED。
 //!
@@ -10,7 +10,7 @@
 //!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做。一起恢复默认别名（`alias_reset`）也是这样问，
 //!   范围是 cca 列出来的那张单子的编号：启动器把它连同问的那几句交给手机（`s`），手机同意了带回来；单子变了（账号刚变过）cca 重问，回 `changed`
 //! - 回给手机的字（cca 说的原因、问的那句话）里的邮箱只留 @ 前面那一截（和手机上的账号名字一样）
-//! - 跑得久的（查用量、统计折合金额）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）
+//! - 跑得久的（查用量、统计折合金额、模型检测）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）
 
 use super::far::clean;
 use super::launch::{log_line, KEEP_ENV};
@@ -83,6 +83,9 @@ enum Op {
     Reorder { tool: String, order: Vec<String> },
     /// 重置额度（Codex）：账号的编号；granted：手机上同意了 cca 问的 reset_credit
     Reset { account: String, granted: bool },
+    /// 模型检测（`cca [codex|agy] fingerprint 账号 --json`）：账号的编号。一个账号几分钟（这期间别的管理回 `running`），先回 `pending`；
+    /// 结论在账号的状态里（`fp`），一个都没检测成时回 cca 说的原因
+    Fingerprint { account: String },
 }
 
 impl Op {
@@ -125,6 +128,7 @@ impl Op {
             "team_alias" => Op::TeamAlias { account: account()??, team: tag(&val("t")?)? },
             "team_park" => Op::TeamDropped { account: account()??, park: true },
             "team_keep" => Op::TeamDropped { account: account()??, park: false },
+            "fingerprint" => Op::Fingerprint { account: account()?? },
             "team_alias_all" => {
                 let opt = |k: &str| match val(k) {
                     None => Some(None),
@@ -170,6 +174,7 @@ impl Op {
             Op::TeamDropped { park: false, .. } => "留下 Team 不再给的账号",
             Op::Reorder { .. } => "排序",
             Op::Reset { .. } => "重置额度",
+            Op::Fingerprint { .. } => "模型检测",
         }
     }
 }
@@ -313,6 +318,11 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let grant = granted.then(|| format!("reset_credit:{}", acct_id(&x.key, x.tool).replace(',', "_")));
             (vec![cca("codex", &["reset", &x.key, "--json"])], grant)
         }
+        // 官方账号、第三方 API 账号都能查（和 Mac App 的 can.fingerprint 一样）；没登录这些由 cca 说（fail 事件，回给手机）
+        Op::Fingerprint { account } => {
+            let x = one(account)?;
+            (vec![cca(x.tool.name, &["fingerprint", &x.key, "--json"])], None)
+        }
     })
 }
 
@@ -353,7 +363,7 @@ fn alias_team(x: &Pick, p: &[u8], team: &str) -> Option<String> {
 
 /// 回给手机的字：邮箱只留 @ 前面那一截（手机上的账号名字就是这样：far.rs 的 short_name），网址、IP 地址、带端口的地址、端口号换成「…」
 /// （和账号的状态的明文一个规矩：不带邮箱、服务器地址、带端口号的说明；钟点那样的「14:30」不动），控制字符去掉、截短
-fn tidy(s: &str, n: usize) -> String {
+pub(super) fn tidy(s: &str, n: usize) -> String {
     let at = crate::re!(r"([A-Za-z0-9._%+-]+)@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+");
     let url = crate::re!(r"[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9._~:/?#@!$&'*+,;=%\[\]-]+");
     let addr = crate::re!(
@@ -713,6 +723,9 @@ mod tests {
             op(&format!(r#"{{"v":1,"op":"team_keep","a":"{a}"}}"#)),
             Some(Op::TeamDropped { account: a.into(), park: false })
         );
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"fingerprint","a":"{a}"}}"#)), Some(Op::Fingerprint { account: a.into() }));
+        assert_eq!(op(r#"{"v":1,"op":"fingerprint"}"#), None, "没说哪个账号");
+        assert_eq!(op(r#"{"v":1,"op":"fingerprint","a":"0123"}"#), None);
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),

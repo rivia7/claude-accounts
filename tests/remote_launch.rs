@@ -781,8 +781,18 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(ok(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => alice.as_str(), "on" => false })));
     assert!(ok(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => bob.as_str(), "on" => true })));
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => alice.as_str() })).0, "bad");
+    // 模型检测（cca [codex|agy] fingerprint 账号 --json，几分钟：先回 pending；假的 cca 马上做完）：按账号的编号找回是哪个工具的哪个账号；
+    // 没说哪个账号的不收
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "fingerprint", "a" => alice.as_str() })));
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "fingerprint", "a" => bob.as_str() })));
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "fingerprint" })).0, "bad");
     let log = said();
-    for want in ["tz alice(alice@example.com) off |", "codex tz bob@example.com on |"] {
+    for want in [
+        "tz alice(alice@example.com) off |",
+        "codex tz bob@example.com on |",
+        "fingerprint alice(alice@example.com) --json |",
+        "codex fingerprint bob@example.com --json |",
+    ] {
         assert!(log.contains(want), "{want}：{log}");
     }
     for want in [

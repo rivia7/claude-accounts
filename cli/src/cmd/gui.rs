@@ -566,6 +566,7 @@ fn gui_account(
     can.set("policy_lock", false); // 以前是请维护者把节点锁进映射（cca policy request）：3.6.0 起没有映射了，总是 false（接口只加不删）
     can.set("devices", hub.is_some()); // 账号页的「设备」（PROTOCOL 3.4）
     can.set("api_key", true); // 记下 / 显示 / 复制 API key（cca [codex] key，PROTOCOL 4.10）
+    can.set("fingerprint", !why.has("cli")); // 模型检测（cca [codex|agy] fingerprint，PROTOCOL 3.6）：官方、第三方 API 账号都能查，要装了工具
 
     // 时区跟出口（cca [codex|agy] tz，PROTOCOL 4.4a）：官方账号在 macOS 上才有账号专属的浏览器和桌面 App
     can.set("exit_tz", !api && cfg!(target_os = "macos"));
@@ -612,6 +613,8 @@ fn gui_account(
         "usage" => usage, "usage_weeks" => weeks, "usage_weeks_groups" => group_weeks.map_or(V::None, V::from),
         "cost" => cost,
         "health" => health_view(k, v, now),
+        // 上次模型检测的结论（PROTOCOL 2.2；没检测过是 null）
+        "fingerprint" => super::fingerprint::report::state_view(tool, k),
         "hub" => hub.map(|h| h.name()),
     };
     // 这个账号是哪个 Team 给的（编号；不是 Team 给的没有这一项）：不看它的服务器这台设备用不用得了。第三方 API 账号不是谁给的

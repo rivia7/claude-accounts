@@ -68,6 +68,42 @@ func flowProtocolTests() async {
     let oldTz = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
     check("旧版 cca 没有 exit_tz、can.exit_tz：当作开着、不给开关", oldTz.exitTz && !oldTz.can.exitTz)
     check("node_pinned 是认得的失败原因", FailCode.allKnown.contains(.nodePinned))
+    // 模型检测（PROTOCOL 3.6）：命令、结论的说法；旧版 cca 没有 can.fingerprint、fingerprint
+    let fp = CcaCommand.fingerprint(.agy, key: "工作(bob@example.com)")
+    check("命令：[codex|agy] fingerprint KEY --json（不占闸门、不跑完为止、等得久）",
+          fp.arguments == ["agy", "fingerprint", "工作(bob@example.com)", "--json"]
+          && CcaCommand.fingerprint(.claude, key: "k").arguments == ["fingerprint", "k", "--json"]
+          && fp.gate == nil && !fp.runsToCompletion && !fp.isBackground && fp.timeout >= 1800 && fp.key == "工作(bob@example.com)" && fp.tool == .agy)
+    check("fp_data 是认得的失败原因", FailCode.allKnown.contains(.fpData))
+    let oldFp = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
+    check("旧版 cca 没有 can.fingerprint、fingerprint：当作不能、没检测过", !oldFp.can.fingerprint && oldFp.fingerprint == nil)
+    if let s = loadFixture(StateDoc.self, "state.json") {
+        let all = s.tools.flatMap(\.accounts)
+        let bob = all.first { $0.key == "工作(bob@example.com)" }?.fingerprint
+        check("state 里账号的 fingerprint：两个系列，旗舰在前；疑似降智的要提醒",
+              bob?.models.map(\.series) == ["fable", "opus"] && bob?.alarming == true && bob?.models.first?.shownVerdict == .ok)
+        check("说法：正常的写像什么、最像哪个、几道题有效；额度用完的写 cca 的说明",
+              bob.map { Texts.fingerprintDetail($0.models[0]) } == "像 Fable（98%） · 最像 Claude Fable 5.2 · 有效 3/3"
+              && bob.map { Texts.fingerprintToast($0) } == "模型检测：Fable 正常 · Opus 疑似降智"
+              && all.first { $0.key == "erin@example.com" }?.fingerprint.map { Texts.fingerprintDetail($0.models[1]) } == "API Error: Rate limit reached for requests")
+        check("能检测模型的账号都有 can.fingerprint", all.allSatisfy(\.can.fingerprint))
+    }
+    if let d = loadFixture(FingerprintDoc.self, "fingerprint.json") {
+        check("fingerprint --json：检测了的有结论，没检测的说为什么、带着上次的",
+              d.accounts.count == 3 && d.accounts[0].result != nil && d.accounts[1].skipped?.text == "没登录"
+              && d.accounts[2].skipped?.why == "port" && d.accounts[2].last?.models.count == 2)
+    }
+    let unknown = FingerprintModel.sampleVerdict("zz_future")
+    check("不认识的结论当没检测成（failed）", unknown.shownVerdict == .failed && Texts.fingerprintVerdict(unknown.shownVerdict) == "没检测成"
+          && !unknown.shownVerdict.alarming && !unknown.verdict.isKnown)
+}
+
+extension FingerprintModel {
+    /// 测试用：只有结论码的一项（照 cca 的格式解码）
+    static func sampleVerdict(_ v: String) -> FingerprintModel {
+        let d = Data(#"{"series":"fable","label":"Fable","verdict":"\#(v)","asked":3,"valid":3}"#.utf8)
+        return try! JSONDecoder().decode(FingerprintModel.self, from: d)
+    }
 }
 
 @MainActor func flowModelTests() async {

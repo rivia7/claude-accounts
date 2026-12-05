@@ -596,6 +596,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     /// 折合金额（PROTOCOL 2.2；只给 `can.cost` 为真的账号，还没有任何记录、旧版 cca 是 nil）
     var cost: AccountCost?
     var health: Health?
+    /// 上次模型检测的结论（PROTOCOL 2.2、3.6）：没检测过、旧版 cca 是 nil
+    var fingerprint: FingerprintResult?
 
     var id: AccountRef { ref }
     var ref: AccountRef { AccountRef(tool: tool, key: key) }
@@ -623,6 +625,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case usageWeeksGroups = "usage_weeks_groups"
         case cost
         case health
+        case fingerprint
     }
 
     init(from decoder: Decoder) throws {
@@ -667,6 +670,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         usageWeeksGroups = c.lossyArray(GroupWeeks.self, .usageWeeksGroups).flatMap { $0.isEmpty ? nil : $0 }
         cost = c.lossy(AccountCost.self, .cost)
         health = c.lossy(Health.self, .health)
+        fingerprint = c.lossy(FingerprintResult.self, .fingerprint)
     }
 
     var isAPI: Bool { kind == .api }
@@ -864,6 +868,9 @@ struct Can: Decodable, Sendable, Equatable {
     /// 账号页、右键菜单里有没有「时区跟出口」的开关（`cca [codex|agy] tz KEY on|off`；macOS 上的官方账号，cca 3.9.3 起）。
     /// 旧版 cca 没有这一项，当作没有
     var exitTz: Bool = false
+    /// 账号页有没有「模型检测」一节、能不能点「检测模型」（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：官方账号、第三方 API 账号
+    /// 都有，要装了 claude / codex / agy。旧版 cca 没有这一项，当作没有
+    var fingerprint: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case app, web, billing, usage, check, cli, devices, cost, mail
@@ -872,6 +879,7 @@ struct Can: Decodable, Sendable, Equatable {
         case apiKey = "api_key"
         case customProxy = "custom_proxy"
         case exitTz = "exit_tz"
+        case fingerprint
     }
 
     init() {}
@@ -892,6 +900,7 @@ struct Can: Decodable, Sendable, Equatable {
         mailCode = c.bool(.mailCode) ?? false
         customProxy = c.bool(.customProxy) ?? false
         exitTz = c.bool(.exitTz) ?? false
+        fingerprint = c.bool(.fingerprint) ?? false
     }
 
     /// 账号页有没有「邮箱」一节（交出去的是链接、验证码的都算）
