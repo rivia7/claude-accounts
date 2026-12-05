@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -242,9 +244,9 @@ private fun Tabs(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val pages: @Composable (Modifier) -> Unit = { m -> TabPages(model, state, tab, path, holder, openSettings, m) }
     if (state.wide) {
         val full = state.terminalFullScreenShown
-        Row(Modifier.fillMaxSize()) {
-            if (!full) TabRail(model, state)
-            pages(Modifier.weight(1f).fillMaxHeight().then(if (full) Modifier else Modifier.consumeWindowInsets(RAIL_INSETS.only(WindowInsetsSides.Start))))
+        // 全屏显示终端时旁边那一排跟着动画滑出去，右边的几页一下子换成新的宽度（Motion.kt 的 SlideAway）
+        SlideAway(!full, BarSide.Start, Modifier.fillMaxSize(), bar = { TabRail(model, state) }) {
+            pages(Modifier.fillMaxSize().then(if (full) Modifier else Modifier.consumeWindowInsets(RAIL_INSETS.only(WindowInsetsSides.Start))))
         }
     } else {
         Scaffold(containerColor = Color.Transparent, contentWindowInsets = WindowInsets(0, 0, 0, 0), bottomBar = { TabBar(model, state) }) { pad ->
@@ -331,9 +333,13 @@ private fun TabBar(model: AppModel, state: AppState) {
     }
 }
 
-/** 平板分栏时旁边那一排（iPad 的侧栏）让开的系统栏、挖孔：上下、左边 */
+/**
+ * 平板分栏时旁边那一排（iPad 的侧栏）让开的系统栏、挖孔：上下、左边。照系统栏在的时候让：退出全屏时这一排滑进来、状态栏和导航栏还在动画里出来，
+ * 这一排、右边的几页不跟着一帧一帧变（Motion.kt）
+ */
+@OptIn(ExperimentalLayoutApi::class)
 private val RAIL_INSETS: WindowInsets
-    @Composable get() = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    @Composable get() = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
 
 /** 平板分栏时左边竖着的那一排（iPad 是侧栏、上面的标签栏）：和底下那一排一样的几页、图标、角标，右边一条细线 */
 @Composable

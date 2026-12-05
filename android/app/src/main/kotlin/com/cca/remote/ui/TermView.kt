@@ -311,6 +311,7 @@ class TermView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (BuildConfig.DEBUG) sizeSpy?.invoke("view " + w + " " + h)
         measureSoon()
     }
 
@@ -992,7 +993,7 @@ class TermView(
         /** xterm.js 5.5 要的最低的 Chromium（WebView）大版本 */
         const val MIN_WEBVIEW = 80
 
-        /** TestDriver 用（只在调试版里说）：终端照多大排了（shown 列 行）、报给会话的这块屏幕的大小（natural 列 行） */
+        /** TestDriver 用（只在调试版里说）：终端照多大排了（shown 列 行）、报给会话的这块屏幕的大小（natural 列 行）、这一块改了大小（view 宽 高，像素） */
         @Volatile
         var sizeSpy: ((String) -> Unit)? = null
 

@@ -12,11 +12,12 @@
 #   shots [api37|api26|tablet…]
 #                         在模拟器里开 App：先让 App 把密钥库自己试一遍（不过就停），再截图（演示的数据，调试版的 TestDriver 摆好
 #                         每一页；api37 浅色的每一页、深色的几页、终端（整页、全屏、只看）、照小组件的尺寸画的小组件、系统画的图标，
-#                         api26 浅色的几页（小组件是 Android 12 以前的画法）和终端：
+#                         api26 浅色的几页（小组件是 Android 12 以前的画法）和终端（整页、全屏：没有挖孔，全屏的两个小按钮在细的那一条里；
 #                         这台的系统里没有能用的 WebView，是画不了终端的那一句说明），放进 android/build/shots/；
-#                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停。
-#                         tablet（Pixel Tablet 的屏幕、Android 17）：横着竖着的分栏（会话列表和几格终端、全屏）、总览，再按一遍快捷键
-#                         （Ctrl+Alt 加一个键），App 说的不对就停
+#                         最后在演示的会话列表里拖几下（排序时拖把手，api37 再试长按一行拖），App 说的先后不对就停；api37 开着动画
+#                         进出一次全屏（motion_check：终端只改一次大小）。
+#                         tablet（Pixel Tablet 的屏幕、Android 17；先等任务栏换成在 App 里的样子：taskbar_settled）：横着竖着的分栏（会话列表和几格终端、全屏）、总览，再按一遍快捷键
+#                         （Ctrl+Alt 加一个键），App 说的不对就停；开着动画进出一次全屏，每一格的终端只改一次大小
 #   e2e                   端到端（tests/android_kit.rs，和 iPhone 共用 kit::phone）：这台 Mac 上照测试机的芯片交叉编好辅助程序、测试程序
 #                         （musl），连同源码送过去；那头编 guest、调试版的 APK，开 api37 的模拟器，在和它共用网络的容器里跑 suite 的
 #                         android_kit（in_the_emulator 开真的 App）。结果、日志、截图拿回 android/build/e2e/
@@ -596,13 +597,23 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	app --ez demo true --es screen terminal
 	said 'terminal ready' 30 >/dev/null || die "${d}：终端那一页没摆好"
 	shot "$d-terminal"
+	if [ "$d" = api26 ]; then
+		# 没有挖孔的屏幕：全屏时两个小按钮在终端上面空出来的细的那一条里（api37 的在挖孔旁边空着的那一截里）
+		app --ez demo true --es screen terminal-full
+		said 'terminal ready' 30 >/dev/null || die "${d}：全屏的终端没摆好"
+		shot "$d-terminal-full"
+	fi
 	if [ "$d" = api37 ]; then
 		app --ez demo true --es screen terminal-full
 		said 'terminal ready' 30 >/dev/null || die "${d}：全屏的终端没摆好"
+		# 单按一下 Shift（不发给会话）：按键条出来。键盘出来着（接着实体键盘，不占地方）时导航栏收不起来，看终端、按键条在它上面
+		emu shell input keyevent KEYCODE_SHIFT_LEFT
+		sleep 1
 		shot "$d-terminal-full"
 		app --ez demo true --es screen terminal-view
 		said 'terminal ready' 30 >/dev/null || die "${d}：只看的终端没摆好"
 		shot "$d-terminal-view"
+		motion_check "$d" 1
 		app --ez demo true --es screen sorting
 		shot "$d-sorting"
 		# 配对的电脑说 App 有新版本（TestDriver 的 --es update）：会话列表上面的提示条；设置滚到底，「关于」里下载的那一行
@@ -753,11 +764,12 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 	emu_down
 }
 
-tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的）的分栏：会话列表、两格终端、全屏，总览、账号页，按快捷键（keys_check）；
+tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的）的分栏：会话列表、两格终端、全屏，总览、账号页，按快捷键（keys_check），进出全屏的动画（motion_check）；
 	# 竖着的分栏（两格上下摆）、总览
 	local d=tablet s
 	emu shell settings put system accelerometer_rotation 0
 	emu shell settings put system user_rotation 0
+	taskbar_settled
 	app --ez demo true --es screen sessions
 	shot "$d-sessions"
 	for s in deck deck-full; do
@@ -770,6 +782,7 @@ tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的�
 		shot "$d-$s"
 	done
 	keys_check
+	motion_check tablet 2
 	emu shell settings put system user_rotation 1
 	sleep 2
 	app --ez demo true --es screen deck
@@ -778,6 +791,51 @@ tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的�
 	page "$d" accounts --es tips off
 	shot "$d-portrait-accounts"
 	emu shell settings put system user_rotation 0
+}
+
+taskbar_settled() { # 平板截图前：模拟器刚开机的十来秒里，桌面（Launcher3）开着 App 也还当自己露在外面（任务栏的 launcherState 是
+	# HOME），任务栏的三个键往上挪去对齐桌面的程序坞（91 像素），给 App 让的地方还是任务栏的高度（112 像素）：截出来三个键压在 App 的下沿上，
+	# 哪个 App 都一样，从桌面点开的真机上没有。开着 App 等任务栏换成在 App 里的样子（TaskbarStashController 的 appliedState=FLAG_IN_APP），
+	# 每 10 秒重开一次 App，40 秒等不到就停（换了版本的 Launcher3 说法变了的话，照 dumpsys 改这一句）
+	local i
+	for ((i = 0; i < 40; i++)); do
+		[ $((i % 10)) = 0 ] && app --ez demo true --es screen sessions
+		emu shell dumpsys activity service TouchInteractionService | grep -q 'appliedState=FLAG_IN_APP' && return 0
+		sleep 1
+	done
+	die "tablet：任务栏一直当桌面露在外面（TouchInteractionService 的 dumpsys 里没有 appliedState=FLAG_IN_APP），截出来三个键会压在 App 上"
+}
+
+motion_check() { # motion_check 设备 几格：进出全屏的过渡动画（ui/Motion.kt）。系统的动画照常开着（quiet 关掉的动画时长先放回 1 倍），按两下
+	# Ctrl+Alt+Enter（进、出全屏）：每按一下挪过去的动画开始过、挪完了（TestDriver --ez sizes true 的 glide、glide end），挪完了框是最后的大小
+	# （没有 glide stuck），每一格的终端只改一次大小（view 宽 高；跟着动画一帧一帧改的话是十几次）。手机上是整页的终端（terminal），
+	# 平板上是分栏里的两格（deck）
+	local d=$1 n=$2 screen=terminal got
+	[ "$n" = 1 ] || screen=deck
+	emu shell settings put global animator_duration_scale 1
+	app --ez demo true --es screen "$screen" --ez sizes true
+	said 'terminal ready' 30 >/dev/null || die "${d}：看过渡动画的终端没摆好"
+	# 先单按一下 Shift（不发给会话）、等一会儿：跟着按键出来的（按键条）先摆好，再开始数
+	emu shell input keyevent KEYCODE_SHIFT_LEFT
+	sleep 2
+	emu shell log -t cca-test "motion $RUN"
+	emu shell input keycombination KEYCODE_CTRL_LEFT KEYCODE_ALT_LEFT KEYCODE_ENTER
+	sleep 2
+	emu shell input keycombination KEYCODE_CTRL_LEFT KEYCODE_ALT_LEFT KEYCODE_ENTER
+	sleep 2
+	emu shell settings put global animator_duration_scale 0
+	got=$(emu logcat -d -v raw -s cca-test:I | tr -d '\r' | awk -v m="motion $RUN" '
+		$0 == m { on = 1; next }
+		!on { next }
+		$0 == "key FullScreen" { k++; next }
+		k && /^view / { v[k]++ }
+		k && $0 == "glide" { g[k]++ }
+		k && $0 == "glide end" { e[k]++ }
+		k && /^glide stuck/ { s[k]++ }
+		END { for (i = 1; i <= k; i++) printf "%d:%d:%d:%d ", v[i], (g[i] > 0 ? 1 : 0), (e[i] > 0 ? 1 : 0), s[i] }')
+	[ "$got" = "${n}:1:1:0 ${n}:1:1:0 " ] ||
+		die "${d}：进出全屏时（每按一下：终端改了几次大小:动画开始过没有:挪完了没有:框没量成最后大小的几处）是「${got}」，应该是「${n}:1:1:0 ${n}:1:1:0 」"
+	say "${d}：进出全屏的过渡动画看过了"
 }
 
 keys_check() { # 接着键盘时的快捷键（KeyCommand）：分栏里按 Ctrl+Alt 加一个键（input keycombination，Android 13 起），App 说按了哪一个（key 名字），

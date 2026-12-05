@@ -2,6 +2,8 @@
 paths:
   - "android/app/src/main/kotlin/com/cca/remote/ui/Term*.kt"
   - "android/app/src/main/kotlin/com/cca/remote/ui/KeyBar.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/Motion.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/Root.kt"
   - "android/app/src/main/kotlin/com/cca/remote/ui/Sessions.kt"
   - "android/app/src/main/kotlin/com/cca/remote/model/Terminal.kt"
   - "android/app/src/main/kotlin/com/cca/remote/model/AppModel.kt"
@@ -31,6 +33,8 @@ paths:
 - 平板、键盘快捷键（docs/dev/android.md 那一节）：`Views/TerminalDeck.swift` ↔ `ui/TerminalDeck.kt`（`SessionsSplit`、`DeckLayout` 的摆法、每一格的标题栏、选几格）；`Model/AppModel.swift` 的 `wide`、`terminals`、`deckCells`（键 `deckCells`）、
   `present` / `show` / `focus` / `cycleTerminals` / `fitDeck` / `detach`、`syncFill` ↔ `model/AppModel.kt` 同名的（`fitDeck` 是 `setDeckCells`）；`CcaApp.swift` 的 `.commands`（键、名字、什么时候灰着）↔ `model/KeyCommand.kt`、
   `MainActivity` 的 `dispatchKeyEvent` / `onProvideKeyboardShortcuts`；`RootView` 的 `wide` ↔ `Design.kt` 的 `isWide`；`TestDriver` 的 `--es screen deck|deck-full` ↔ iPhone 的 `-screen deck|deck-full`，`--ez watch`、`key 名字` ↔ `box.sh` 的 `keys_check`
+- 过渡动画（docs/dev/android.md「终端」「平板、键盘快捷键」）：`Views/TerminalScreen.swift`、`Views/TerminalDeck.swift` 的 `.animation(.snappy(duration: 0.25), value: …)`（时长、哪些变化带动画）
+  ↔ `ui/Motion.kt` 的 `snappy`、`SlideAway`、`glide`、`appear`（`TerminalScreen.kt`、`TerminalDeck.kt` 的 `PaneColumn`、`Root.kt` 的 `TabRail` 用）；终端只照最后的大小排一次 ↔ `box.sh` 的 `motion_check`（TestDriver `--ez sizes true` 的 `view`、`glide`、`glide end`、`glide stuck`，照 `key FullScreen` 分段）
 - 两格对调（iPad 3.9.6）：iPad 拖标题栏的 `DeckDrop`、`dropTarget` ↔ `ui/TerminalDeck.kt` 的 `DeckDrag`、`DeckLayout.at`；每一格菜单里的「往前挪一格」「往后挪一格」；
   `AppModel` 的 `swapTerminals`、`stepTerminal` 两边同名（只换位置：不重新接，正在用的还是那一格）
 - 会话的别名、贴图片、Ctrl+C（3.9.5、3.9.9）：`SessionsView` 的「重命名…」和它的对话框 ↔ `ui/Sessions.kt` 的 `SessionRenameDialog`（字一样）；`TerminalSurface` 的 `clipboardImage`

@@ -50,6 +50,7 @@ import com.cca.remote.ui.KeyBarKeys
 import com.cca.remote.ui.TermView
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.copyText
+import com.cca.remote.ui.glideSpy
 import com.cca.remote.ui.tap
 import com.cca.remote.widget.AccountsWidgetReceiver
 import com.cca.remote.widget.WidgetGallery
@@ -111,7 +112,8 @@ import kotlin.math.roundToLong
  *   - --ez leave true：先自己查一次列表 → attached viewers 几处（服务器数的接入）；再像按了返回那样退出终端页 → left ok（还留着是
  *     left fail 1）；回到列表以后 App 自己再查到的 → left viewers 几处（不是 0 时后面另说返回后几秒查到的、几秒时没了）。
  *     不带 attach、单独带它（不停掉 App 再开一次）时退出的是开着的那个终端
- * - --ez sizes true：终端照多大排了 → shown 列 行；报给会话的这台手机的窗口大小 → natural 列 行
+ * - --ez sizes true：终端照多大排了 → shown 列 行；报给会话的这台手机的窗口大小 → natural 列 行；终端那一块改了大小 → view 宽 高（像素）；
+ *   换布局时开始挪了（进出全屏的过渡动画，ui/Motion.kt）→ glide，挪完了 → glide end（框没量成最后的大小：glide stuck …；box.sh 的 motion_check 对着它们数）
  * - 远程启动、远程管理（演示模式，照 iPhone 的 -screen）→ screen ready：--es screen launch：头一台有启动器的电脑的「新建会话」；reorder：头一台
  *   能管理的电脑上这个工具（--es tool）的账号的「调整顺序」；manage-ask：重置额度前电脑上的 cca 问的那几句（在那个 ChatGPT 账号的页上问）；
  *   alias-teams：一起恢复默认别名，先问优先用哪个 Team 给的；alias-ask：选了 Team 以后要改的那张单子；list-manage：请它关掉「远程会话」，
@@ -151,6 +153,7 @@ object TestDriver {
         e.getString("run")?.let { say("run " + it) }
         this.activity = (activity as? ComponentActivity)?.let { WeakReference(it) }
         TermView.sizeSpy = if (e.getBoolean("sizes")) ({ say(it) }) else null
+        glideSpy = TermView.sizeSpy
         e.getString("name")?.let { model.setDeviceName(it) }
         if (e.getBoolean("demo")) model.enterDemo()
         val ctx = activity.applicationContext

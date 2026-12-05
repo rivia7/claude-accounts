@@ -3,6 +3,9 @@ package com.cca.remote.ui
 import android.content.Context
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,14 +16,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -97,11 +101,14 @@ private val NO_RECONNECT = setOf("ended", "gone", "unpaired", "refused", "versio
 /** 全屏时那两个小按钮放在哪：竖着时顶上摄像头那一条的右边、横着时右边那一截里（系统栏收起来以后空着的那一截） */
 private enum class Ear { Top, End }
 
+/** 全屏、没有挖孔时终端上面空出来的细的那一条：两个小按钮（28）加上下各 4 */
+private val THIN_BAR = 36.dp
+
 /**
  * 一个会话的终端（iPhone 的 TerminalScreen）：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，
  * 可以重新接入。返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里有快捷键、全屏显示、选择文字、换一种接法
  * （只看 / 操作：重新接入）、断开。远程启动的会话另有「结束会话」（先问一句）。全屏显示（AppState.terminalFullScreen）时顶上那一栏、
- * 系统的状态栏和导航栏都收起来，只留终端和右上角的两个小按钮。整页总是深色（和 Mac App 里的终端一样）
+ * 系统的状态栏和导航栏都收起来，只留终端和右上角的两个小按钮（进出全屏的动画见 Motion.kt）。整页总是深色（和 Mac App 里的终端一样）
  */
 @Composable
 fun TerminalScreen(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean, covered: Boolean) {
@@ -124,8 +131,11 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
     val writable = !t.readOnly && ui.isOpen
     val density = LocalDensity.current
     val cut = WindowInsets.displayCutout
+    // 挖孔、刘海旁边空着的那一截（全屏时两个小按钮放这里；没有时放在终端上面细的一条里）。分屏、自由窗口里状态栏收不起来、
+    // 挖孔旁边是状态栏：也放在细的那一条里
+    val stay = barsStay()
     val ear = when {
-        !full -> null
+        stay -> null
         with(density) { cut.getTop(density).toDp() } >= 32.dp -> Ear.Top
         with(density) { cut.getRight(density, LocalLayoutDirection.current).toDp() } >= 32.dp -> Ear.End
         else -> null
@@ -133,22 +143,42 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
     // 这一层盖在会话列表上面：点在没有控件的地方（状态那一行、按键条的空隙、说明）也算这一层的，不漏到下面那一页
     // （Box 自己不接手指，Compose 会接着往下面找）
     Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {}) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            if (!full) TopBar(model, t, ui, demo, view, onEnd = { confirmingEnd = true }, onSelect = select)
-            // 全屏、旁边没有空着的那一截（没有挖孔的屏幕）：顶上一条细的放那两个小按钮
-            if (full && ear == null) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+        // 进出全屏：顶上那一栏跟着动画滑上去、滑下来，终端一下子换成最后的大小、从原来的地方挪过去（Motion.kt，iPhone 的 .snappy(duration: 0.25)）
+        SlideAway(
+            !full,
+            BarSide.Top,
+            Modifier.fillMaxSize().windowInsetsPadding(termInsets(full)),
+            bar = { TopBar(model, t, ui, demo, view, onEnd = { confirmingEnd = true }, onSelect = select) },
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // 全屏、旁边没有空着的那一截（没有挖孔的屏幕）：顶上空出细的一条放那两个小按钮（按钮另外盖在上面）
+                if (full && ear == null) Spacer(Modifier.height(THIN_BAR))
+                Column(Modifier.weight(1f).fillMaxWidth().glide(full)) {
+                    if (problem == null) StatusBar(model, t, ui, closable = full)
+                    TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), covered = covered, onSelect = select) { view = it }
+                    // 按键条：能打字、要了键盘、软键盘出来了（接着实体键盘时没有软键盘，按键条照样在下面）
+                    val hardKeys = config.keyboard != Configuration.KEYBOARD_NOKEYS && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+                    val v = view
+                    if (writable && v != null && v.wantsKeyboard && (WindowInsets.isImeVisible || hardKeys)) KeyBar(v, ui.session.info.tool, tablet)
+                }
+            }
+        }
+        // 两个小按钮跟着进出全屏淡入淡出（iPhone 一样）：在挖孔、刘海旁边空着的那一截里，没有时在终端上面空出来的细的那一条里（盖在上面、
+        // 不占地方：退出全屏时淡出，终端照样一下子换成最后的大小）
+        AnimatedVisibility(full, enter = fadeIn(snappy()), exit = fadeOut(snappy())) {
+            if (ear != null) {
+                EarButtons(model, writable, view, ear)
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().windowInsetsPadding(termInsets(true).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .height(THIN_BAR).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     FullScreenButtons(model, writable, view)
                 }
             }
-            if (problem == null) StatusBar(model, t, ui, closable = full)
-            TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), covered = covered, onSelect = select) { view = it }
-            // 按键条：能打字、要了键盘、软键盘出来了（接着实体键盘时没有软键盘，按键条照样在下面）
-            val hardKeys = config.keyboard != Configuration.KEYBOARD_NOKEYS && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-            val v = view
-            if (writable && v != null && v.wantsKeyboard && (WindowInsets.isImeVisible || hardKeys)) KeyBar(v, ui.session.info.tool, tablet)
         }
-        if (ear != null) EarButtons(model, writable, view, ear)
     }
     if (confirmingEnd) EndSessionDialog(ui.session, onDismiss = { confirmingEnd = false }) { t.end() }
     selecting?.let { text -> SelectText(LocalContext.current, text) { selecting = null } }

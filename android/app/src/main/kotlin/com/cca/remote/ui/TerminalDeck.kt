@@ -2,10 +2,7 @@ package com.cca.remote.ui
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +41,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -56,12 +54,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -75,7 +76,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import com.cca.remote.model.AppModel
@@ -105,12 +108,12 @@ fun SessionsSplit(model: AppModel, state: AppState, openSettings: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val listWidth = (maxWidth * 0.32f).coerceIn(320.dp, 400.dp)
         val listVisible = !full && listShown
-        Row(Modifier.fillMaxSize()) {
-            AnimatedVisibility(
-                listVisible,
-                enter = expandHorizontally(tween(250), expandFrom = Alignment.Start),
-                exit = shrinkHorizontally(tween(250), shrinkTowards = Alignment.Start),
-            ) {
+        // 收起、打开会话列表（全屏时也收起来）：终端那一栏一下子换成新的宽度，列表盖在上面滑出去、滑进来，几格的框跟着动画挪（Motion.kt）
+        SlideAway(
+            listVisible,
+            BarSide.Start,
+            Modifier.fillMaxSize(),
+            bar = {
                 Row(Modifier.fillMaxHeight()) {
                     // 这一栏不挨着右边的屏幕边：右边的系统栏、挖孔归终端那一栏让开
                     Box(Modifier.width(listWidth).fillMaxHeight().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End))) {
@@ -118,10 +121,12 @@ fun SessionsSplit(model: AppModel, state: AppState, openSettings: () -> Unit) {
                     }
                     VerticalDivider(thickness = 0.5.dp, color = palette.hairline)
                 }
-            }
+            },
+        ) {
             // 左边有会话列表时终端那一栏不挨着左边的屏幕边
-            val side = if (listVisible) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier
-            TerminalDeck(model, state, listShown, onList = { listShown = !listShown }, Modifier.weight(1f).fillMaxHeight().then(side))
+            // （照系统栏在的时候让：退出全屏时状态栏、导航栏还在动画里出来，终端不跟着一帧一帧变）
+            val side = if (listVisible) Modifier.consumeWindowInsets(termInsets(false).only(WindowInsetsSides.Start)) else Modifier
+            TerminalDeck(model, state, listShown, onList = { listShown = !listShown }, Modifier.fillMaxSize().then(side))
         }
     }
 }
@@ -140,40 +145,56 @@ private fun TerminalDeck(model: AppModel, state: AppState, listShown: Boolean, o
     // 按住一格的标题栏拖着换位置
     val drag = remember { DeckDrag() }
     drag.density = LocalDensity.current.density
+    // 头一次摆出来时就在的几格（换到这一页、变宽时放进来的）不淡入，之后放进来的淡入（在这里算：几格是在量大小时才排的，
+    // 那时候这一次的 SideEffect 已经记下它们了）
+    val seen = remember { HashSet<TerminalSession>(terms) }
+    val fresh = terms.filterTo(HashSet()) { it !in seen }
+    SideEffect { seen.addAll(terms) }
+    // 换布局（几格、先后、全屏、会话列表）时几格的框跟着动画挪（Motion.kt 的 glide）；键盘弹出、转屏一下子换过去
+    val layout = Triple(terms, full, listShown)
     BackHandler(full) { model.setTerminalFullScreen(false) }
-    // 全屏：几格之间、四周是终端的黑底（和 Mac App 全屏时一样）
-    Column(modifier.background(if (full) Color.Black else palette.page).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        if (!full) DeckBar(model, state, listShown, onList)
-        if (terms.isEmpty()) {
-            DeckEmpty(state.deckCells, Modifier.weight(1f).fillMaxWidth())
-        } else {
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp).onGloballyPositioned { drag.box = it }) {
-                val frames = DeckLayout.frames(terms.size, maxWidth.value, maxHeight.value, 8f)
-                val corner = DeckLayout.topTrailing(frames)
-                drag.terms = terms
-                drag.frames = frames
-                val target = drag.target
-                terms.forEachIndexed { i, t ->
-                    val f = frames.getOrNull(i) ?: return@forEachIndexed
-                    key(t) {
-                        TerminalPane(
-                            model, state, t,
-                            focused = state.terminal === t,
-                            single = terms.size == 1,
-                            exitFullScreen = full && i == corner,
-                            drag = drag,
-                            dropTarget = target === t,
-                            onView = { v -> if (v != null) views[t] = v else views.remove(t) },
-                            modifier = Modifier.offset(f.x.dp, f.y.dp).size(f.w.dp, f.h.dp),
-                        )
+    // 全屏：几格之间、四周是终端的黑底（和 Mac App 全屏时一样），跟着动画变过去；上面一栏滑上去、淡掉
+    val bg by animateColorAsState(if (full) Color.Black else palette.page, snappy(), label = "deck")
+    SlideAway(
+        !full,
+        BarSide.Top,
+        modifier.drawBehind { drawRect(bg) }.windowInsetsPadding(termInsets(full)),
+        bar = { DeckBar(model, state, listShown, onList) },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            if (terms.isEmpty()) {
+                DeckEmpty(state.deckCells, Modifier.weight(1f).fillMaxWidth())
+            } else {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp).onGloballyPositioned { drag.box = it }) {
+                    val frames = DeckLayout.frames(terms.size, maxWidth.value, maxHeight.value, 8f)
+                    val corner = DeckLayout.topTrailing(frames)
+                    drag.terms = terms
+                    drag.frames = frames
+                    val target = drag.target
+                    terms.forEachIndexed { i, t ->
+                        val f = frames.getOrNull(i) ?: return@forEachIndexed
+                        key(t) {
+                            TerminalPane(
+                                model, state, t,
+                                focused = state.terminal === t,
+                                single = terms.size == 1,
+                                exitFullScreen = full && i == corner,
+                                drag = drag,
+                                dropTarget = target === t,
+                                onView = { v -> if (v != null) views[t] = v else views.remove(t) },
+                                frame = f,
+                                layout = layout,
+                                fresh = remember { t in fresh },
+                            )
+                        }
                     }
+                    // 跟着手指的是拖着的那个会话的名字
+                    drag.from?.let { DragLabel(it, drag.at) }
                 }
-                // 跟着手指的是拖着的那个会话的名字
-                drag.from?.let { DragLabel(it, drag.at) }
+                val t = state.terminal
+                val v = t?.let { views[it] }
+                if (t != null && v != null) DeckKeys(t, v)
             }
-            val t = state.terminal
-            val v = t?.let { views[it] }
-            if (t != null && v != null) DeckKeys(t, v)
         }
     }
 }
@@ -315,7 +336,8 @@ private fun DragLabel(t: TerminalSession, at: Offset) {
  * 分栏里的一格：上面一行是哪个会话（状态点、名字，只看的有眼睛；下面一行哪台电脑、文件夹）和它的按钮（结束会话、菜单），断了、结束了
  * 说一句，下面是终端。正在用的那一格四周一圈强调色（键盘打的字进它）；点这一格就用它（只看的点上面那一行）。single：只有这一格，不用标出
  * 正在用的，也没得换位置；exitFullScreen：全屏时右上角的那一格，标题栏最右边是「退出全屏」（全屏前那个按钮在上面一栏的同一处）。
- * 不止一格时按住上面那一行能拖（drag），拖到另一格上两格对调（那一格这时整格罩一层强调色：dropTarget）
+ * 不止一格时按住上面那一行能拖（drag），拖到另一格上两格对调（那一格这时整格罩一层强调色：dropTarget）。frame：摆在哪、多大；layout 变了
+ * （换布局）时从原来的地方、原来的大小跟着动画挪过去，终端照最后的大小排（PaneColumn）；fresh：后放进来的，淡入
  */
 @Composable
 private fun TerminalPane(
@@ -328,7 +350,9 @@ private fun TerminalPane(
     drag: DeckDrag,
     dropTarget: Boolean,
     onView: (TermView?) -> Unit,
-    modifier: Modifier,
+    frame: DeckFrame,
+    layout: Any,
+    fresh: Boolean,
 ) {
     val ui by t.ui.collectAsState()
     val problem = remember { TermView.webProblem() }
@@ -343,26 +367,65 @@ private fun TerminalPane(
         if (focused && !was) t.showKeyboard()
         was = focused
     }
+    // 这一格最后多大（像素，和 size() 一样取整）：终端照它排
+    val final = with(LocalDensity.current) { IntSize(frame.w.dp.roundToPx(), frame.h.dp.roundToPx()) }
     CcaTheme(Appearance.Dark) {
         val shape = RoundedCornerShape(12.dp)
-        Column(
-            modifier.clip(shape).background(Color.Black)
-                .border(if (marked) 2.dp else 1.dp, if (marked) palette.accent else Color.White.copy(alpha = 0.12f), shape),
+        Box(
+            Modifier.offset(frame.x.dp, frame.y.dp).size(frame.w.dp, frame.h.dp).glide(layout, resize = true)
+                .then(if (fresh) Modifier.appear() else Modifier),
         ) {
-            PaneHeader(model, state, t, ui, focused, marked, exitFullScreen, view, drag.takeIf { !single }, onEnd = { confirmingEnd = true }, onSelect = select)
-            if (problem == null) StatusBar(model, t, ui, closable = false)
-            TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), autofocus = focused, onFocus = { model.focus(t) }, covered = state.overlaid, onSelect = select) {
-                view = it
-                onView(it)
+            PaneColumn(
+                final,
+                Modifier.fillMaxSize().clip(shape).background(Color.Black)
+                    .border(if (marked) 2.dp else 1.dp, if (marked) palette.accent else Color.White.copy(alpha = 0.12f), shape),
+            ) {
+                PaneHeader(model, state, t, ui, focused, marked, exitFullScreen, view, drag.takeIf { !single }, onEnd = { confirmingEnd = true }, onSelect = select)
+                if (problem == null) StatusBar(model, t, ui, closable = false)
+                TermSurface(t, problem, Modifier.layoutId(PANE_TERM), autofocus = focused, onFocus = { model.focus(t) }, covered = state.overlaid, onSelect = select) {
+                    view = it
+                    onView(it)
+                }
             }
-        }
-        // 别的一格拖到这里（松手就对调）：整格罩一层强调色
-        if (dropTarget) {
-            Box(modifier.clip(shape).background(palette.accent.copy(alpha = 0.18f)).border(3.dp, palette.accent, shape))
+            // 别的一格拖到这里（松手就对调）：整格罩一层强调色
+            if (dropTarget) {
+                Box(Modifier.matchParentSize().clip(shape).background(palette.accent.copy(alpha = 0.18f)).border(3.dp, palette.accent, shape))
+            }
         }
     }
     if (confirmingEnd) EndSessionDialog(ui.session, onDismiss = { confirmingEnd = false }) { t.end() }
     selecting?.let { text -> SelectText(LocalContext.current, text) { selecting = null } }
+}
+
+/** PaneColumn 里的终端那一块（layoutId） */
+private const val PANE_TERM = "term"
+
+/**
+ * 一格里面竖着排：上面几行（标题栏、断了时说的那一句）照这一格现在画的大小排，终端（layoutId 是 PANE_TERM）照这一格最后的大小
+ * （final，像素）排、从左上角摆，超出去的由外面剪掉：换布局的动画里框、标题栏一帧一帧变，终端只改一次大小。终端多高照上面几行在
+ * 最后的宽度下多高算：框已经是最后的宽度（没在动画里，或者只变了高度）时就是量出来的；动画里宽度还没到时问它们在最后的宽度下要多高
+ * （minIntrinsicHeight：断了时那一句在窄的时候折成两行，动画里终端也不跟着变），所以上面几行里不能用 SubcomposeLayout
+ * （BoxWithConstraints、LazyRow 这些问不了）
+ */
+@Composable
+private fun PaneColumn(final: IntSize, modifier: Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { ms, c ->
+        val term = ms.firstOrNull { it.layoutId == PANE_TERM }
+        val rest = ms.filter { it !== term }
+        val settled = c.maxWidth == final.width
+        val guess = if (settled) 0 else rest.sumOf { it.minIntrinsicHeight(final.width) }
+        val top = rest.map { it.measure(c.copy(minHeight = 0)) }
+        val used = if (settled) top.sumOf { it.height } else guess
+        val shown = term?.measure(Constraints.fixed(final.width, (final.height - used).coerceAtLeast(0)))
+        layout(c.maxWidth, c.maxHeight) {
+            var y = 0
+            for (p in top) {
+                p.place(0, y)
+                y += p.height
+            }
+            shown?.place(0, y)
+        }
+    }
 }
 
 /** 一格上面那一行：点了用这一格（读屏说「在这一格里打字」）；正在用的那一格底色亮一点 */
