@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 25, date: "12 月 5 日", title: "账号页能查模型有没有「降智」", points: [
+            .init(symbol: "brain.head.profile", text: "账号页多了「模型检测」：给旗舰、次旗舰模型（Claude 的 Fable、Opus，ChatGPT 的 Astra、Sol，Gemini 的 Carbon、Neon）各出三道题，看回复像不像那个模型，有没有被悄悄换成更弱的。"),
+            .init(symbol: "desktopcomputer", text: "点「检测模型」由电脑去做，一个账号要几分钟、会用掉一点额度；要电脑上的 cca 更新到 3.9.17，还要那台电脑允许远程管理。"),
+        ], art: "office"),
         ReleaseNote(n: 24, date: "12 月 5 日", title: "滑动远程终端更跟手", points: [
             .init(symbol: "hand.draw", text: "上下滑动远程会话的终端，画面跟着手指走，高刷屏上每秒 120 帧；松手后带惯性滑一段再停下，滑到头会拉过头再弹回。"),
             .init(symbol: "terminal", text: "Claude Code 的全屏界面不再一下跳好几行、要等一下才动，less、man 这类自己翻页的程序也一样。电脑上的 cca 不用更新。"),

@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.17", title: "账号页能查模型有没有「降智」", points: [
+            .init(symbol: "brain.head.profile",
+                  text: "账号页多了「模型检测」：给旗舰、次旗舰模型（Claude 的 Fable、Opus，ChatGPT 的 Astra、Sol，Gemini 的 Carbon、Neon）各出三道题，照回复认出是哪个模型，看看有没有被悄悄换成更弱的。"),
+            .init(symbol: "terminal",
+                  text: "题目在 Claude Code、Codex、Antigravity 平时的交互会话里问，走这个账号自己的出口；一个账号要几分钟，会用掉一点额度，要另外付费的模型不会替你付费。终端里用 cca fingerprint 检测。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上的账号页也能看结论、点「检测模型」（要 TestFlight 上的新版，电脑允许远程管理）；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.9.16", title: "Mac 上用触控板滑远程终端更跟手", points: [
             .init(symbol: "hand.draw",
                   text: "Mac 上用触控板、妙控鼠标上下滑动远程会话的终端，画面跟着手指走；松手后照系统的惯性滑一段再停下，滑到头会拉过头再弹回。"),
