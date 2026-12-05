@@ -27,6 +27,8 @@
             "valid": 3,
             "verdict": "ok",
             "tentative": false,
+            "share": 0.98,
+            "threshold": 60,
             "confidence": 0.98,
             "like": "Fable",
             "top": {
@@ -45,6 +47,8 @@
             "valid": 3,
             "verdict": "downgraded",
             "tentative": false,
+            "share": 0.12,
+            "threshold": 60,
             "confidence": 0.86,
             "like": "Sonnet",
             "top": {
@@ -138,6 +142,8 @@
             "valid": 3,
             "verdict": "ok",
             "tentative": false,
+            "share": 0.97,
+            "threshold": 60,
             "confidence": 0.97,
             "like": "Fable",
             "top": {

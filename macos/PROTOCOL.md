@@ -42,6 +42,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `remote allow … launch on|off` 和别的 `remote allow` 一样 40 秒（还要装上、卸掉启动器）。
   `remote launch … --json` 100 秒（问服务器、进那台机器的启动器、等它回话最多 25 秒，再等新会话在服务器上登记好最多 45 秒，9.5）。
   `cost hook on|off` 60 秒（改共享的设置前要等别的命令同步完账号），一次一个。`cost line on|off` 30 秒（只改 config.json），一次一个。`cost review <模型>` 30 秒（只改 config.json，统计在后台），一次一个。
+  `fingerprint KEY --json` 6 小时（一个账号要几分钟，可这台设备上一次只检测一个账号：排在别的检测后面要等它们，3.6「排队」），同一个账号一次一个；
+  `fingerprint threshold <百分比>` 30 秒（只改 config.json）。
 - `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
   可能 App 没打开、路由器同步了却没记下；重置额度用掉了一次却没记下重置后的用量）。所以这几条命令的 stdout / stderr 接到文件，跑完再读，不限时；
   进度和结果看事件文件。
@@ -49,7 +51,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   但允许了自动更新（文档的 `auto_install` 为 true，见 8）时检查完可能马上安装，要和 `install` 一样运行至完成。检查建议超时 900 秒，
   安装的下载/事务超时由后端控制，`clients status` 30 秒（要现跑 `claude --version`、`codex --version`，刚更新完第一次启动较慢），`clients mode`、`clients auto-install` 30 秒。
 - App 侧的刷新提示（不读内容，只当作“该重新跑一次 `_gui state`”的信号）：cca 保证这些文件的位置不变——`~/.cca` 下的 `accounts.json`、
-  `codex.json`、`agy.json`、`config.json`、各账号目录里的 `usage.json`、`health.json`、`cli-<数字>.json`（命令行会话的登记，见 2.2 的
+  `codex.json`、`agy.json`、`config.json`、各账号目录里的 `usage.json`、`health.json`、`fingerprint.json`（模型检测的结论，2.2 的 `fingerprint`）、`fingerprint.lock`（这台设备上正在检测、排着队：
+  2.2 的 `fingerprint_busy`，开始排队、轮到了、结束时改写）、`cli-<数字>.json`（命令行会话的登记，见 2.2 的
   `cli`：出现、消失都要重新读 `state`；只认这个文件名，`*.tmp` 不算），`live/cli-<数字>.json`（cca 启动的 Claude Code 会话这次花了多少，见 2.2 的
   `cli.usd`：会话里金额每变一分改写一次，App 因为它重新读 `state` 最少隔 20 秒、最后一次变了以后照样读一次；同样只认这个文件名），`core/config.yaml`（内置代理的配置，见 7：
   App 看不见时也要马上重新读 `state`），`cost/local.json`、`cost/session-usage.json`（这台设备上每个会话各花了多少，App 的「会话用量」，见 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）和各个 Team 的
@@ -111,7 +114,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   不再只认 `peers[].web`），这台 Mac 也能用配对过的另一台机器上的模板在那台机器上新建会话（`remote list --json` 的 `peer_launchers`、
   `cca remote launch … --json`）。没有这个字段（3.7.6 及更早）时 App 只给手机那一行「允许远程启动」，不给「新建会话…」。
 - `remote_manage`：有远程管理（9.2）：手机上的 cca App 能让这台 Mac 马上查一次用量、统计折合金额、开关远程会话和状态栏里的本次金额、改账号的别名和顺序、重置额度
-  （有 `cost_line` 的 cca 还能开关状态栏里的本次金额，state 里有 `config.cost_review` 的还能换 Codex 自动审查的等效模型）
+  （有 `cost_line` 的 cca 还能开关状态栏里的本次金额，state 里有 `config.cost_review` 的还能换 Codex 自动审查的等效模型，有 `config.fingerprint_threshold` 的还能改模型检测的阈值）
   （`cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`；同一个启动器替它运行同样的 cca 命令）。没有这个字段
   （3.8.0-beta.6 及更早）时 App 不给「允许远程管理」。
 - `remote_fill`（3.9.3 起）：全屏显示的终端能叫会话照它排（9.3「全屏」：App 往伪终端里写 `ESC _ cca;fill=1 ESC \`）。没有这个字段（3.9.2 及更早）时
@@ -156,6 +159,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     "min_trust": 50, "leak_check": true, "update": "auto", "cost_line": true,
     "cost_review": {"model": "codex-auto-review", "as": "gpt-6-luna", "default": "gpt-6-luna",
                     "choices": [{"id": "gpt-6.2-astra", "name": "GPT-6.2 Astra"}, …, {"id": "gpt-6-luna", "name": "GPT-6 Luna"}, …]},
+    "fingerprint_threshold": {"default": 60, "min": 1, "max": 99, "choices": [30, 35, 40, …, 95], "tools": {"claude": 70, "codex": 60, "agy": 60}},
     "private_token": {"saved": false, "hint": null, "saved_epoch": null, "bad": false},
     "policy": {"configured": false, "repo": null, "next_check_epoch": null, "state": "off", "accounts": 0, "parked": 0},
     "hubs": [
@@ -498,12 +502,15 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `health`：最近一次的出口检测结果（启动、`cca check` 时记下的），从没测过为 null。
 - `fingerprint`（新加的）：上次模型检测的结论（3.6，`cca [codex|agy] fingerprint` 记下的）：`{checked_epoch: 检测的时间, data_built_at: 参考库的日期, models: [...],
   by: 在哪台设备上检测的, auto: 是不是自动检测的, next_epoch: 主动检测最早什么时候能再做}`，`models` 的每一项和 3.6 的 `result.models[]` 一样（旗舰在前）。
+  结论照现在的阈值说（3.9.20 起，`config.fingerprint_threshold`，3.6「阈值」）：改了阈值，下一次读的 `state` 里已有的结论就跟着变（存着的文件不改）。
   登录了这个账号的设备经 Team 共用一份结论：别的设备检测的也写在这里（没有 Team 的只有这台设备自己的）。`by` 是设备的名字（Team 里登记的，没有的是主机名；
   旧的结论是 null），`auto` 是 cca 自己定时检测的（3.6「频率」），`next_epoch` 是上次算数的检测以后 2 小时（现在就能检测是 null）：App 照它灰掉「检测模型」，
   不自己算间隔。没检测过（旧版 cca 也是）为 null；跳过的那一次（没登录、端口连不上……）不改它。
   App 在账号页「模型检测」一节照它画；只供参考的、过了很久的照样显示，写上是什么时候、在哪台设备上检测的。
 - `fingerprint_busy`（新加的）：正在检测这个账号时是 `{by: 哪台设备, since: 开始的时间, here: 是不是这台设备}`（这台设备上的：App 点的、终端里的、自动检测的；
   别的设备的：经 Team 看到它正在检测这个账号），没在检测为 null（旧版 cca 没有这一项）。App 照它说「正在检测」、灰掉「检测模型」。
+  3.9.20 起这台设备上一次只检测一个账号（3.6「排队」）：排着队等着检测的多一个 `queued: true`（`here` 是 true，`since` 是开始排队的时间；轮到它开始检测时
+  去掉 `queued`、`since` 换成开始检测的时间），App 说「排队等待检测」、照样灰掉「检测模型」。旧版 cca 没有 `queued`：当作 false。
 
 `config`：
 
@@ -528,6 +535,10 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   现在是 "codex-auto-review"）, "as": 现在按哪个, "default": 默认按哪个（现在是 "gpt-6-luna"）, "choices": [{"id": 模型名, "name": 好读的名字}…]}`，`choices` 照价格表的先后，
   `as` 一定在里面。App 在设置的「折合金额」里给一个选择栏（选项和名字照 `choices`，`default` 那一项后面写「（默认）」），选了运行 `cca cost review <id>`；
   `models[]` 里 `model` 是它的那一行，估算的说法也照它认。只管这台设备统计的那一份（别的设备的金额照它们自己的设置算）。旧版 cca 没有这个字段：App 不显示这一栏。
+- `fingerprint_threshold`（3.9.20 起）：模型检测的阈值（3.6「阈值」）：`{"default": 60, "min": 1, "max": 99, "choices": [30, 35, …, 95], "tools": {"claude": 60, "codex": 60, "agy": 60}}`。
+  `tools` 是三种工具现在的阈值（百分比的整数：回答像要的模型的比例不到它算疑似降智），三种都有；`min`、`max` 是能设的范围，`choices` 是给选的几档。
+  App 在设置里给「模型检测」一节，App 里显示的工具各一个下拉（选项照 `choices`，再加上现在的值：终端里能设成别的数；`default` 那一项后面写「（默认）」），
+  选了运行 `cca [codex|agy] fingerprint threshold <百分比>`。旧版 cca 没有这个字段：App 不显示这一节。
 - `private_token`（3.8.13 起）：私有版（hello 的 `edition`）从私有仓库更新用的 GitHub 令牌：`saved`（存着没有）、`hint`（掩码，像 `github_pat_…wxyz`；
   没存是 null）、`saved_epoch`（什么时候存的）、`bad`（GitHub 不认它了：过期了、被撤销了、看不到私有仓库了，自动更新、检查更新时发现的；重新输入、
   GitHub 又认了就是 false）。只读 `~/.cca/update` 里记下的，不读钥匙串、不联网。令牌本身不进 state。私有版上 `bad` 是 true、或者 `saved` 是 false 时
@@ -1019,6 +1030,10 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 用登录着的设备里先轮到的那一台；第三方 API 账号不自动检测），App 不用定时跑。登录了这个账号的设备经 Team 共用一份记录（哪台设备检测的、自动的还是主动的都算），
 没有 Team 的只看这台设备。没到时候的、正在检测的不检测（`skipped.why` 是 `recent`、`done`、`busy`）。
 
+排队（3.9.20 起，docs/dev/fingerprint.md「排队」）：这台设备上一次只检测一个账号：三种工具的、自动和主动的、终端里和 App、手机上点的排一个队，先来的先查，
+上一个查完随机隔 1～3 分钟再开始下一个（3.9.19 及更早几个账号同时查）。排着队的账号 2.2 的 `fingerprint_busy` 带 `queued`，再检测它是 `busy`；
+命令排到、查完才退出（前面有几个账号时要等好一阵），排着的时候被结束（App 关掉、SIGTERM、Ctrl-C）就不等了、退出码 130，这个账号不再算在排队。
+
 ```json
 {
   "version": 1, "kind": "fingerprint", "tool": "claude", "generated_epoch": 1794042100.0,
@@ -1027,10 +1042,10 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
     {"key": "alice@example.com", "label": "alice@example.com", "skipped": null, "last": null,
      "result": {"checked_epoch": 1794042100.0, "data_built_at": "2026-11-20T00:00:00Z", "models": [
        {"series": "fable", "label": "Fable", "request": "fable", "served": "claude-fable-5-2", "asked": 3, "valid": 3,
-        "verdict": "ok", "tentative": false, "confidence": 0.98, "like": "Fable",
+        "verdict": "ok", "tentative": false, "share": 0.98, "threshold": 60, "confidence": 0.98, "like": "Fable",
         "top": {"id": "claude-fable-5-2", "name": "Claude Fable 5.2", "p": 0.91}, "note": null},
        {"series": "opus", "label": "Opus", "request": "opus", "served": "claude-opus-5-5", "asked": 3, "valid": 3,
-        "verdict": "downgraded", "tentative": false, "confidence": 0.86, "like": "Sonnet",
+        "verdict": "downgraded", "tentative": false, "share": 0.11, "threshold": 60, "confidence": 0.86, "like": "Sonnet",
         "top": {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "p": 0.8}, "note": null}]}},
     {"key": "工作(bob@example.com)", "label": "工作（bob@example.com）", "result": null,
      "skipped": {"why": "port", "msg": "7902", "text": "账号的端口 7902 连不上"}, "last": { "…上次的结论，同 result…" }}
@@ -1048,12 +1063,16 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
   「mini 正在检测这个账号」）；`last` 是上次的结论（没检测过是 null），不被这次覆盖。
 - `result.models[]`：一个系列一项，旗舰在前。`request` 是让工具用的模型（Claude Code 的别名 `fable`、`opus`；Codex、agy 的模型表里这个系列最新的那个），
   工具的模型表里没有这个系列时是 null（`verdict` 是 `failed`，`note` 说清楚）；`served` 是工具记下的实际用的模型（没记是 null）；`asked`、`valid` 是出了几道题、
-  几道题答出了能比的回复。`verdict`：`ok`（像要的那个系列：系列里的版本不细分）| `downgraded`（疑似降智：像同一家更低的系列，或者认不出系列的旧型号）|
-  `mismatch`（像同一家更高的系列：和要的不一样，不算降智）| `other_vendor`（像别家的模型）| `unavailable`（账号用不了这个模型：工具报错，或者改用了别的模型，`note` 说是哪个）|
+  几道题答出了能比的回复。`verdict`：`ok`（回答像要的那个系列的比例不低于阈值：系列里的版本不细分）| `downgraded`（疑似降智：比例不到阈值，除了要的系列
+  最像的是同一家更低的系列、认不出系列的旧型号或者别家的模型）| `mismatch`（比例不到阈值，除了要的系列最像的是同一家更高的系列：和要的不一样，不算降智）|
+  `other_vendor`（3.9.19 及更早：像别家的模型。3.9.20 起不再给，像别家的也是 `downgraded`；别的设备以前记下的还可能读到，App 当疑似降智说）| `unavailable`（账号用不了这个模型：工具报错，或者改用了别的模型，`note` 说是哪个）|
   `limit`（额度用完了）| `login`（没登录）| `unscorable`（有效回复不够、回复前用了工具）| `not_model`（回复里的数不像模型直接写的）| `failed`（别的：超时、出错，`note` 是原因）。
-  App 不认识的值当 `failed`。`like` 是回复像什么（系列名 `Opus`、旧型号 `gpt-5.4`、别家 `DeepSeek`；`ok` 时是要的系列），`confidence` 是那一组在参考库里的概率（0～1，
-  没有校准过的概率时 null），`top` 是参考库里最像的那一个模型（`p` 是它自己的概率，可能是 null），这三个只在 `ok`、`downgraded`、`mismatch`、`other_vendor` 时有，
-  别的是 null。`tentative`：只供参考（有效回复不到三份、没有校准过的概率、最像的那一组不到 40%）。`note` 是 cca 的说明（没有是 null），App 原样显示。
+  App 不认识的值当 `failed`。`like` 是结论说的那一组（`ok` 时是要的系列；别的是除了要的系列概率最大的那一组：系列名 `Sonnet`、旧型号 `gpt-5.4`、别家 `DeepSeek`），`confidence` 是那一组在参考库里的概率（0～1，
+  没有校准过的概率时 null），`top` 是那一组里最像的模型（`p` 是它自己的概率，可能是 null），这三个只在 `ok`、`downgraded`、`mismatch`、`other_vendor` 时有，
+  别的是 null。`share`（3.9.20 起）是回答像要的那个系列的比例（要的系列那一组在参考库里的概率，0～1；没有校准过的概率时、别的设备 3.9.19 及以前记下的不正常的结论是 null），
+  `threshold`（3.9.20 起）是下这个结论用的阈值（百分比的整数）。有 `share` 的结论是读的时候照现在的阈值下的：`share` 乘 100 四舍五入，不低于阈值是 `ok`，
+  不到的看除了要的系列概率最大的那一组（同一家更高的系列 `mismatch`，别的 `downgraded`）；没有校准过的概率时照最像的那一组（不管阈值）。
+  App 把比例写成百分之几放在结论后面（「正常 92%」「疑似降智 22%」），不正常的再说阈值和 `confidence`（「阈值 60%，另有 78% 像 Claude Sonnet 5.5」），没有 `share` 的只写结论。`tentative`：只供参考（有效回复不到三份、没有校准过的概率、最像的那一组不到 40%）。`note` 是 cca 的说明（没有是 null），App 原样显示。
   把握是在参考库收录的模型里比出来的：没收录的模型认不出来。
 - 退出码：0 至少检测了一个账号（各系列的结论看 `verdict`）；1 一个都没检测成（JSON 照样输出；设了 `CCA_EVENTS` 时每个账号另有一条 `fail` 事件，`code` 照
   `skipped.why`：`login` → `not_logged_in`、`mismatch` → `login_mismatch`、`port` → `port_closed`、`region` → `region_restricted`、`trace` → `no_exit_ip`、
@@ -1062,16 +1081,21 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 - 每问完一道题就删掉那次会话在本机留下的记录（会话记录、历史、Codex 的线程库、agy 的对话和摘要……，docs/dev/fingerprint.md「检测完清理」），不算进折合金额和会话用量
   （用掉的额度在 5 小时、每周的用量里照样看得到）。工作目录是 `~/.cca/fingerprint/work`。没检测过的账号 2.2 的 `fingerprint` 是 null。
 - App 何时运行：只在用户点账号页「模型检测」一节的「检测模型」时（要 `can.fingerprint`；`fingerprint_busy` 不是 null、`fingerprint.next_epoch` 还没到时灰着），
-  定时的检测是 cca 自己做的；同一个账号一次一个，跑着的时候不挡这个账号别的操作。做完再读一次 `state`；没检测的（`skipped.why` 是 `recent`、`done`、`busy`）
+  定时的检测是 cca 自己做的；同一个账号一次一个，跑着的时候不挡这个账号别的操作；别的账号正在检测时照样能点（cca 排着队等，`fingerprint_busy.queued`，见上面的「排队」）。做完再读一次 `state`；没检测的（`skipped.why` 是 `recent`、`done`、`busy`）
   提示 `skipped.text`。配对的手机经远程管理请电脑做（`fingerprint`，server/README.md「启动器」），结论、`by`、`next_epoch` 和 `fingerprint_busy` 在手机上账号的
-  状态里（`fp`、`fpb`，docs/dev/remote.md「手机上的账号」）。
+  状态里（`fp`、`fpb`，docs/dev/remote.md「手机上的账号」）；手机也能改阈值（远程管理的 `fp_threshold`）。
+
+阈值（3.9.20 起，docs/dev/fingerprint.md「阈值」）：`cca [codex|agy] fingerprint threshold <百分比>|default`：回答像要的模型的比例（`share`）不到多少算疑似降智，每种工具一个。
+百分比是 1～99 的整数（可以带 `%`），`default` 改回默认（60）。写进 config.json（`fp_threshold`，默认的不写），已有的结论读的时候照新的说（2.2 的 `fingerprint`、
+`--json` 的 `last`），不用再检测。不用同意；成了 `result` 的 `fp_threshold`（本来就是这样也是它），`message` 是给人看的那句话，App 原样显示、再读一次 `state`。
+不认得的值 `fail`（`error`，`message` 说能写什么），退出码 1，什么都不改。现在是多少看 2.2 的 `config.fingerprint_threshold`；不带参数的在终端里说现在是多少、怎么改。
 
 ## 4. 事件和同意（`CCA_EVENTS`、`CCA_GRANT`）
 
 ### 4.1 事件文件
 
 运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
-`key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）、模型检测（`fingerprint --json`，3.6）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
+`key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`、`fingerprint threshold`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）、模型检测（`fingerprint --json`，3.6）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
 cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；写不了也不影响命令本身。cca 的退出码、stderr 和不设时完全一样。
 提问会话另有 `ask` 事件（见 4.6）。
 
@@ -1084,7 +1108,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -1106,7 +1130,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   `hub_ssh`（`team deploy` 在 App 里问的服务器登录不上：密码错了三次、主机密钥和记下的不一样，4.6 的 `hub.deploy`、`hub.password`；
   删除 Team 时登录不上的不是它：问要不要照样删，`team.keep_server`）|
   `fp_data`（新加的，`fingerprint`：下载不了模型检测的参考数据，3.6）| `fp_recent`（新加的，`fingerprint`：2 小时内检测过，`--auto` 是这半天检测过，3.6）|
-  `fp_busy`（新加的，`fingerprint`：这台或别的设备正在检测这个账号，3.6）|
+  `fp_busy`（新加的，`fingerprint`：这台或别的设备正在检测这个账号，3.9.20 起也是这台设备上它在排队等着检测，3.6）|
   `update_token`（3.8.13 起，私有版：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；App 的补救是「重新输入令牌…」）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；
@@ -1363,7 +1387,8 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex] rm` | 账号页「…」、右键菜单 | 提问会话 |
 | `[codex] rename` | 账号页的名字 | 无交互命令（4.4） |
 | `[codex\|agy] tz 账号 on\|off` | 账号页「网络出口」一节和账号菜单里的「时区跟出口」（要 `can.exit_tz`） | 无交互命令（4.4a）；`result` 的 `exit_tz` |
-| `[codex\|agy] fingerprint 账号 --json` | 账号页「模型检测」一节的「检测模型」（要 `can.fingerprint`） | 无交互命令（3.6），几分钟；做完再读一次 `state` |
+| `[codex\|agy] fingerprint 账号 --json` | 账号页「模型检测」一节的「检测模型」（要 `can.fingerprint`） | 无交互命令（3.6），几分钟（这台设备上别的账号在检测时排着队等，3.6「排队」）；做完再读一次 `state` |
+| `[codex\|agy] fingerprint threshold <百分比>\|default` | 设置里「模型检测」那一节各工具的阈值（要 state 的 `config.fingerprint_threshold`） | 无交互命令（3.6「阈值」）；`result` 的 `fp_threshold`；不带参数的在终端里自己运行 |
 | `[codex\|agy] rename KEY --team [Team]` | 账号页「…」、右键菜单的「恢复默认别名」，改别名弹层里的「恢复默认别名」（账号的 `team_aliases` 不是空的才有） | 只有一个 Team 给了它别名时带着它的编号，无交互命令；几个时提问会话（`alias.team`）；做完 `result` 的 `alias_reset`，带 `key`（4.4） |
 | `team reset-aliases` | 「共享与同步」页 Team 那一块的「恢复默认别名…」（有账号的 `team_aliases` 不是空的时才有） | 提问会话（`alias.team_all`、`alias.reset_all`）；做完 `result` 的 `alias_reset`（4.14） |
 | `team dropped delete\|keep 工具:邮箱…` | 页顶的提示条「「Team 的名字」不再分配 …」的「删除…」「保留」（几个账号时「全部删除…」「全部保留」），几个账号时「逐个选择」的菜单（有账号带着 `team_dropped` 时才有） | 无交互命令，跑完为止；删除先 `consent.dropped_delete`（4.2），同意后带 `CCA_GRANT` 重跑（4.3）；做完 `result` 的 `team_dropped`（4.14） |

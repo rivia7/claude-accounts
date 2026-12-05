@@ -12,9 +12,11 @@ pub mod codec;
 pub mod data;
 pub mod features;
 pub mod limit;
+pub mod queue;
 pub mod ranker;
 pub mod report;
 pub mod sample;
+pub mod threshold;
 pub mod verdict;
 
 use crate::cmd::Cmd;
@@ -26,6 +28,8 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("fp-render", report::cmd_fp_render),
     Cmd::all("fp-gate", limit::cmd_fp_gate),
     Cmd::all("fp-auto", limit::cmd_fp_auto),
+    Cmd::all("fp-threshold", threshold::cmd_fp_threshold),
+    Cmd::all("fp-queue", queue::cmd_fp_queue),
 ];
 
 #[cfg(test)]

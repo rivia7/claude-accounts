@@ -1,8 +1,8 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
 //! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
-//! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样），
-//! 回 MANAGED。
+//! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
+//! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱
 //! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
@@ -93,9 +93,11 @@ enum Op {
     Reorder { tool: String, order: Vec<String> },
     /// 重置额度（Codex）：账号的编号；granted：手机上同意了 cca 问的 reset_credit
     Reset { account: String, granted: bool },
-    /// 模型检测（`cca [codex|agy] fingerprint 账号 --json`）：账号的编号。一个账号几分钟（这期间别的管理回 `running`），先回 `pending`；
-    /// 结论在账号的状态里（`fp`），一个都没检测成时回 cca 说的原因
+    /// 模型检测（`cca [codex|agy] fingerprint 账号 --json`）：账号的编号。一个账号几分钟（那台电脑上一次只检测一个账号，前面有在查的要排队），
+    /// 先回 `pending`，不占着远程管理（别的照样能做：run 不拿 manage.lock）；结论在账号的状态里（`fp`），一个都没检测成时回 cca 说的原因
     Fingerprint { account: String },
+    /// 模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`）：工具、百分之几（fingerprint/threshold.rs 的 MIN～MAX）
+    FpThreshold { tool: String, pct: i64 },
 }
 
 impl Op {
@@ -147,6 +149,10 @@ impl Op {
                 Op::TeamDropped { account: account()??, how: Dropped::Delete { granted } }
             }
             "fingerprint" => Op::Fingerprint { account: account()?? },
+            "fp_threshold" => {
+                use crate::cmd::fingerprint::threshold::{MAX, MIN};
+                Op::FpThreshold { tool: tool()??, pct: d.get("p")?.as_int().filter(|p| (MIN..=MAX).contains(p))? }
+            }
             "team_alias_all" => {
                 let opt = |k: &str| match val(k) {
                     None => Some(None),
@@ -194,6 +200,7 @@ impl Op {
             Op::Reorder { .. } => "排序",
             Op::Reset { .. } => "重置额度",
             Op::Fingerprint { .. } => "模型检测",
+            Op::FpThreshold { .. } => "改模型检测的阈值",
         }
     }
 }
@@ -350,6 +357,7 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let x = one(account)?;
             (vec![cca(x.tool.name, &["fingerprint", &x.key, "--json"])], None)
         }
+        Op::FpThreshold { tool, pct } => (vec![cca(tool, &["fingerprint", "threshold", &pct.to_string()])], None),
     })
 }
 
@@ -529,12 +537,12 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
     let (Ok(_), Ok(exe)) = (made, std::env::current_exe()) else { return refused("spawn") };
     let list: Vec<V> = cmds.iter().map(|c| V::from(c.iter().map(|a| V::from(a.as_str())).collect::<Vec<V>>())).collect();
     // 事件文件不经环境交给它（每条命令另给一个：cca usage 结束时照它记这一次的结果，几条混在一起就记错了）
-    let mut argv = vec![
-        exe.to_string_lossy().into_owned(),
-        "remote-manage-run".into(),
-        events.clone(),
-        json::dumps(&V::from(list), json::Fmt::new().utf8().compact()),
-    ];
+    let mut argv = vec![exe.to_string_lossy().into_owned(), "remote-manage-run".into()];
+    // 模型检测不占着远程管理：cca 自己排队（这台机器上一次只检测一个账号，前面有在查的要等好一阵），同一个账号不会查两次
+    if matches!(op, Op::Fingerprint { .. }) {
+        argv.push("--free".into());
+    }
+    argv.extend([events.clone(), json::dumps(&V::from(list), json::Fmt::new().utf8().compact())]);
     // 同意不放进它自己的环境：只交给那几条 cca 命令（它放账号的状态时起的 cca 不该带着）
     argv.extend(grant);
     let mut env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| KEEP_ENV.contains(&k.as_str())).collect();
@@ -612,7 +620,8 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         }
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
         // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）
-        if let (Op::CostLine(_) | Op::CostReview(_) | Op::TeamDropped { .. }, Some(msg)) = (op, &said.done) {
+        if let (Op::CostLine(_) | Op::CostReview(_) | Op::TeamDropped { .. } | Op::FpThreshold { .. }, Some(msg)) = (op, &said.done)
+        {
             d.set("text", tidy(msg, 300));
         }
         return d;
@@ -631,13 +640,18 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
     }
 }
 
-/// `remote-manage-run 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码 EXIT_BUSY）
+/// `remote-manage-run [--free] 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码
+/// EXIT_BUSY；--free 的不拿：模型检测）
 /// 一条条运行这几条 cca 命令（标准输入输出都没有：cca 不交互；几条的只有查用量，一个工具一条，一条没成照样查下一个），带着 CCA_GRANT=同意
 /// （有的话）；完了放一轮账号的状态。退出码是最后一条没成的那条的（都成了是 0）。起它的子进程已经不在了（等不及先回了话）的话事件文件
 /// 没人读：删掉
 pub fn cmd_remote_manage_run(args: &[String]) -> R<()> {
+    let (free, args) = match args.first().map(String::as_str) {
+        Some("--free") => (true, &args[1..]),
+        _ => (false, args),
+    };
     arity("remote-manage-run", args, 2, 3)?;
-    let usage = "用法：remote-manage-run 事件文件 '[[\"cca\",…],…]' [同意]";
+    let usage = "用法：remote-manage-run [--free] 事件文件 '[[\"cca\",…],…]' [同意]";
     let Some(cmds) = json::loads(&args[1]).ok().and_then(|v| v.as_list()) else { return die(usage) };
     let mut list: Vec<Vec<String>> = Vec::new();
     for c in cmds.items() {
@@ -651,10 +665,15 @@ pub fn cmd_remote_manage_run(args: &[String]) -> R<()> {
     // SAFETY: getppid 没有参数、不会失败
     let parent = unsafe { libc::getppid() };
     let dir = local::ensure_dir()?;
-    let lock = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path::join(&dir, "manage.lock"))?;
-    if !flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
-        return exit(EXIT_BUSY);
-    }
+    let lock = if free {
+        None
+    } else {
+        let f = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path::join(&dir, "manage.lock"))?;
+        if !flock(&f, libc::LOCK_EX | libc::LOCK_NB) {
+            return exit(EXIT_BUSY);
+        }
+        Some(f)
+    };
     let mut rc = 0;
     for (i, argv) in list.iter().enumerate() {
         // 这一条自己的事件文件：跑完接到总的那一份后面（起它的子进程读那一份）
@@ -762,6 +781,21 @@ mod tests {
         assert_eq!(op(&format!(r#"{{"v":1,"op":"fingerprint","a":"{a}"}}"#)), Some(Op::Fingerprint { account: a.into() }));
         assert_eq!(op(r#"{"v":1,"op":"fingerprint"}"#), None, "没说哪个账号");
         assert_eq!(op(r#"{"v":1,"op":"fingerprint","a":"0123"}"#), None);
+        assert_eq!(
+            op(r#"{"v":1,"op":"fp_threshold","k":"codex","p":70}"#),
+            Some(Op::FpThreshold { tool: "codex".into(), pct: 70 })
+        );
+        assert_eq!(op(r#"{"v":1,"op":"fp_threshold","k":"agy","p":1}"#), Some(Op::FpThreshold { tool: "agy".into(), pct: 1 }));
+        for bad in [
+            r#"{"v":1,"op":"fp_threshold","k":"codex","p":0}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"codex","p":100}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"codex","p":"70"}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"codex"}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"gemini","p":70}"#,
+            r#"{"v":1,"op":"fp_threshold","p":70}"#,
+        ] {
+            assert_eq!(op(bad), None, "阈值不在 1～99、不是整数，工具不认得、没说：{bad}");
+        }
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),

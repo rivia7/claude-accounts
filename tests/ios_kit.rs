@@ -538,6 +538,12 @@ fn against_the_spec(t: &mut Ctx) {
                 obj! { "id" => "gpt-6.2-astra", "name" => "dup" }, "bad"
             ]
         },
+        // 模型检测的阈值（host_of 的 fp_threshold，同 config.fingerprint_threshold）：不在 1～99 的、重复的、不是数的选项不要（四舍五入），
+        // 不认得的工具、样子不对的照默认
+        "fp_threshold" => obj! {
+            "default" => 60, "min" => 1, "max" => 99, "choices" => list![95, 30, 60, 0, 100, 60, "x", 70.4],
+            "tools" => obj! { "claude" => 70, "codex" => 0, "agy" => "x", "zz" => 50 }
+        },
         "problems" => list![
             obj! { "code" => "table_invalid", "tool" => "claude" },
             obj! { "code" => "settings_problems", "tool" => "codex", "items" => list!["settings.json:OPENAI_BASE_URL", "", "x".repeat(80)] },
@@ -1357,6 +1363,16 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("fingerprint alice(alice@example.com) --json |grant= |"), "{}", said());
     gap();
+    // 模型检测的阈值：那台机器运行 cca [codex|agy] fingerprint threshold 百分比，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "fp_threshold", "codex", "70"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done 已改好：ChatGPT 的回答像要的模型的比例不到 70% 算疑似降智，已有的结果也照这个说"),
+        "{}",
+        r.err
+    );
+    assert!(said().contains("codex fingerprint threshold 70 |grant= |"), "{}", said());
+    gap();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);
@@ -1617,6 +1633,14 @@ fn accounts_reach_the_phone(t: &mut Ctx) {
     let rv = &st["cost_review"];
     assert_eq!((rv["model"].str(), rv["as"].str(), rv["default"].str()), ("codex-auto-review", "gpt-6-luna", "gpt-6-luna"), "{st}");
     assert!(rv["choices"].list().iter().any(|c| c["id"].str() == "gpt-6-luna" && c["name"].str() == "GPT-6 Luna"), "{st}");
+    // 模型检测的阈值（config.json 里没写：三种工具都是默认的 60%；能选的照 cca 的 CHOICES）
+    let ft = &st["fp_threshold"];
+    assert_eq!(
+        (ft["default"].f64(), ft["tools"]["claude"].f64(), ft["tools"]["codex"].f64(), ft["tools"]["agy"].f64()),
+        (60.0, 60.0, 60.0, 60.0),
+        "{st}"
+    );
+    assert!(ft["choices"].list().iter().any(|c| c.f64() == 60.0) && ft["choices"].list().len() > 5, "{st}");
     assert_eq!(acct["ss"], obj! {}, "没在用：没有哪个远程会话的金额 {acct}");
     assert_eq!(st["problems"], list![obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" }], "{st}");
     assert!(!head.compact().contains("可选节点"), "不给账号表校验的说明：{head}");

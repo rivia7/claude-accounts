@@ -6344,9 +6344,30 @@ fp_one() {   # 后台：检测一个账号，结果写到 $1.json，跳过的原
 	return 0
 }
 
-cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]（CCA_FP_JOBS：最多同时检测几个账号，默认 2）
-	local json="" q key i tmp rc bad gate go=0 color="" use="用法: ${CMD} fingerprint [账号…] [--json]"
+fp_threshold() {   # cca [codex|agy] fingerprint threshold [百分比 | default]：回答像要的模型的比例不到多少算疑似降智（每种工具一个，默认 60%；
+	# config.json 的 fp_threshold，py fp-threshold：默认的不写）。改了以后已有的结果也照新的阈值说（辅助程序读的时候重新判断，不用再检测）
+	local out rc use="用法: ${CMD} fingerprint threshold [百分比 | default]"
+	[ $# -le 1 ] || die "$use"
+	case "${1:-}" in
+		"") out=$(py fp-threshold status) || die "没能读 config.json"; say "$out" ;;
+		-h|--help) say "$use" ;;
+		-*) die "不认识的参数: ${1}（${use}）" ;;
+		*)
+			out=$(py fp-threshold "$1"); rc=$?
+			case $rc in
+				0) okay "$out"; gui_done fp_threshold "$out" ;;
+				3) die "$out" ;;   # 不认得的值（说了能设哪些）
+				*) die "没能改 config.json" ;;
+			esac ;;
+	esac
+}
+
+cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几个账号一个一个检测（这台设备上的检测排一个队、账号之间随机隔一会儿：
+	# 辅助程序的 fingerprint/queue.rs）；cca [codex|agy] fingerprint threshold [百分比 | default]：阈值（fp_threshold）
+	local json="" q key i tmp rc bad gate go=0 ahead color=""
+	local use="用法: ${CMD} fingerprint [账号…] [--json] | ${CMD} fingerprint threshold [百分比 | default]"
 	local -a keys=() pids=() wanted=() gates=()
+	if [ "${1:-}" = threshold ]; then shift; fp_threshold "$@"; return; fi
 	FP_KIND=manual
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -6382,17 +6403,23 @@ cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]（CCA_F
 	tmp=$(mktemp -d "$CCA_HOME/fingerprint/run.XXXXXX") || die "建临时目录失败"
 	# Ctrl-C、关掉终端：后台的检测忽略 SIGINT，要自己停掉它们（fp-sample 收到 SIGTERM 会结束它起的会话）。先停子进程，同 cmd_usage
 	trap 'kill_kids "${pids[@]}" 2>/dev/null; kill "${pids[@]}" 2>/dev/null; rm -rf "$tmp"; exit 130' INT TERM HUP
-	[ -n "$json" ] || [ "$go" -eq 0 ] || info "正在检测模型（${go} 个账号，一个要几分钟）…"
-	for ((i = 0; i < ${#keys[@]}; i++)); do   # 同时检测的不超过 CCA_FP_JOBS 个
+	if [ -z "$json" ] && [ "$go" -gt 0 ]; then
+		if [ "$go" -gt 1 ]; then info "正在检测模型：${go} 个账号一个一个来，每个要几分钟，中间随机隔一会儿…"
+		else info "正在检测模型（要几分钟）…"; fi
+		ahead=$(py fp-queue 2>/dev/null)
+		case $ahead in ''|*[!0-9]*) ahead=0 ;; esac
+		[ "$ahead" -eq 0 ] || info "这台设备上还有 ${ahead} 个模型检测在做或排着队，排在它们后面"
+	fi
+	for ((i = 0; i < ${#keys[@]}; i++)); do   # 一个一个来（排队、隔一会儿在辅助程序的 fp-sample 里：别的 cca 起的检测也排同一个队）
 		if [ "${gates[i]:-go}" != go ]; then printf '%s\n' "${gates[i]}" > "$tmp/$i.skip"; continue; fi
 		eval "$(py env "${keys[i]}")"
 		ACC_PROXY=""   # 直连的第三方 API 账号没有端口：不走代理（child_env 连继承来的也去掉）
 		[ -z "$ACC_PORT" ] || ACC_PROXY="${USAGE_HOST:+http://${USAGE_HOST}:${ACC_PORT}}"
 		fp_one "$tmp/$i" </dev/null 3<&- &
-		pids+=($!)
-		if [ ${#pids[@]} -ge "${CCA_FP_JOBS:-2}" ]; then wait "${pids[0]}"; pids=("${pids[@]:1}"); fi
+		pids=($!)
+		wait "${pids[0]}"
 	done
-	wait
+	pids=()
 	trap - INT TERM HUP
 	[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
 	py fp-render "$tmp" "${json:-table}" "$(term_cols)" "$color" "${keys[@]}"; rc=$?
@@ -9591,7 +9618,8 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
-		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' . 2>/dev/null )
+		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
+		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -9667,9 +9695,12 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              最后使用的在前；--sort usd 列金额最多的）
   cca fingerprint [账号…] [--json]
                              模型检测（查「降智」）：给每个账号的旗舰、次旗舰模型（Fable、Opus）各出 3 道题（写三百来个数），
-                             照 lm-detector 的参考库看回复像哪个模型：像同一家更低的系列、认不出系列的旧型号、别家的模型
-                             就是疑似降智。经每个账号自己的出口、在 Claude Code 平时用的交互会话里问（用掉一点额度，一个账号
-                             几分钟）；cca codex fingerprint、cca agy fingerprint 查 ChatGPT（Astra、Sol）、Gemini（Carbon、Neon）
+                             照 lm-detector 的参考库看回复像要的模型的比例，不到阈值就是疑似降智。经每个账号自己的出口、在
+                             Claude Code 平时用的交互会话里问（用掉一点额度，一个账号几分钟）；几个账号一个一个检测，中间随机
+                             隔 1～3 分钟（这台设备上的检测都排一个队）；cca codex fingerprint、cca agy fingerprint 查 ChatGPT
+                             （Astra、Sol）、Gemini（Carbon、Neon）
+  cca fingerprint threshold [百分比 | default]
+                             阈值：回答像要的模型的比例不到多少算疑似降智（每种工具一个，默认 60%）；不写是看现在的
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；

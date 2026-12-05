@@ -268,6 +268,13 @@ if let st = v["status"] as? [String: Any] {
           && rv?.choices.map(\.id) == ["gpt-6.2-astra", "gpt-6-luna", "gpt-6-astra"] && rv?.choices.first?.name == "GPT-6.2 Astra"
           && rv?.choices[1].name == "gpt-6-luna" && rv.map { Texts0.nonEmpty($0.choices[2].name) } == "gpt-6-astra",
           "自动审查的等效模型（不像模型名的、重复的不要；没写名字的用模型名；现在按的那个不在能选的里面时补上）：\(String(describing: rv))")
+    let ft = s?.fpThreshold
+    check(ft?.defaultValue == 60 && ft?.choices == [30, 60, 70, 95] && ft?.tools == ["claude": 70] && ft?.percent("claude") == 70
+          && ft?.percent("codex") == 60 && ft?.options(current: 72) == [30, 60, 70, 72, 95] && ft?.options(current: 60) == ft?.choices,
+          "模型检测的阈值（不在 1～99 的、重复的、不是数的不要，四舍五入；不认得的工具、样子不对的照默认）：\(String(describing: ft))")
+    check(HostFpThreshold(json: ["default": 0, "choices": "x"])?.defaultValue == 60 && HostFpThreshold(json: ["default": 0])?.choices == []
+          && HostFpThreshold(json: "x") == nil && HostFpThreshold(json: nil) == nil,
+          "模型检测的阈值：默认的不像样时照 60；不是对象的不认（旧版的宿主不给：菜单里没有这一项）")
     if let c = first?.cost {
         check(c.weeks.map(\.cents) == [0, 1250, 4800, 483] && c.weeks.map(\.partial) == [true, true, false, false]
               && c.weeks.map(\.current) == [false, false, false, true] && c.weeks.last?.endEpoch == we && c.weeks[2].startEpoch == we - 288 * 3600
@@ -445,7 +452,8 @@ if let st = v["status"] as? [String: Any] {
     check(lean != nil && lean?.cost == nil && lean?.costLeftOut == true && lean?.weeksLeftOut == true && lean?.team == nil,
           "放不下时不带折合金额、每周用量：\(String(describing: lean?.costLeftOut))")
     check(lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view"
-          && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview,
+          && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview
+          && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold,
           "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
     for bad in ["forged", "dir", "note", "v2"] {
@@ -661,6 +669,12 @@ do {
 check(mp(.fingerprint(account: macc)) == #"{"v":1,"op":"fingerprint","a":"0011223344556677"}"#
       && mp(.fingerprint(account: "8899AABBCCDDEEFF")) == nil && mp(.fingerprint(account: "x")) == nil,
       "MANAGE：检测模型（编号不对的不发）")
+check(mp(.fpThreshold(tool: "claude", percent: 70)) == #"{"v":1,"op":"fp_threshold","k":"claude","p":70}"#
+      && mp(.fpThreshold(tool: "agy", percent: 1)) == #"{"v":1,"op":"fp_threshold","k":"agy","p":1}"#
+      && mp(.fpThreshold(tool: "codex", percent: 99)) == #"{"v":1,"op":"fp_threshold","k":"codex","p":99}"#
+      && mp(.fpThreshold(tool: "codex", percent: 0)) == nil && mp(.fpThreshold(tool: "codex", percent: 100)) == nil
+      && mp(.fpThreshold(tool: "gemini", percent: 60)) == nil,
+      "MANAGE：改模型检测的阈值（工具不认得、不在 1～99 的不发）")
 do {
     let row = { (fp: Any?, can: Any?) -> AccountStatus? in
         var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
@@ -669,21 +683,26 @@ do {
         return AccountStatus(json: j)
     }
     let good: [String: Any] = ["at": 1794000100, "data": "2026-11-20", "models": [
-        ["series": "fable", "label": "Fable", "verdict": "ok", "valid": 3, "asked": 3, "like": "Fable", "confidence": 0.99, "top": "Claude Fable 5.2"],
-        ["series": "opus", "label": "Opus", "verdict": "downgraded", "valid": 3, "asked": 3, "like": "Sonnet", "confidence": 0.86, "tentative": true],
-        ["series": "neo", "label": "\u{7}Neo ", "verdict": "zz_future", "valid": 500, "asked": -2, "note": " 新的\u{1b}结论 "],
+        ["series": "fable", "label": "Fable", "verdict": "ok", "valid": 3, "asked": 3, "like": "Fable", "confidence": 0.99, "top": "Claude Fable 5.2",
+         "share": 0.99, "threshold": 60],
+        ["series": "opus", "label": "Opus", "verdict": "downgraded", "valid": 3, "asked": 3, "like": "Sonnet", "confidence": 0.86, "tentative": true,
+         "share": 0.125, "threshold": 70.4],
+        ["series": "neo", "label": "\u{7}Neo ", "verdict": "zz_future", "valid": 500, "asked": -2, "note": " 新的\u{1b}结论 ", "share": 1.5, "threshold": 0],
         ["series": "bad", "verdict": "Not OK"], ["verdict": "ok"], ["series": "fable", "verdict": "ok"],
     ]]
     let f = row(good, true)?.fingerprint
     check(f?.models.map(\.series) == ["fable", "opus", "neo"] && f?.checkedEpoch == 1794000100 && f?.dataDate == "2026-11-20"
           && f?.models[0] == AccountFingerprint.Model(series: "fable", label: "Fable", verdict: "ok", valid: 3, asked: 3, like: "Fable", confidence: 0.99,
-                                                       top: "Claude Fable 5.2")
+                                                       top: "Claude Fable 5.2", share: 0.99, threshold: 60)
           && f?.models[1].tentative == true && f?.alarming == true,
           "账号的 fp：每个系列的结论、像什么、把握、最像的模型；结论码不像样、没有系列、重复的系列不认")
     let neo = f?.models[2]
     check(neo?.label == "Neo" && neo?.verdict == "zz_future" && neo?.shownVerdict == "failed" && neo?.compared == false && neo?.alarming == false
           && neo?.valid == 99 && neo?.asked == 0 && neo?.note == "新的结论",
           "账号的 fp：认不出的结论照没检测成说（不提醒），个数夹在 0～99，字清理过")
+    check(f?.models.map(\.sharePercent) == [99, 13, nil] && f?.models.map(\.threshold) == [60, 70, nil] && f?.models[1].share == 0.125
+          && row(["models": [["series": "fable", "verdict": "ok", "share": "x", "threshold": 100]]], nil)?.fingerprint?.models.first.map { [$0.share == nil, $0.threshold == nil] } == [true, true],
+          "账号的 fp：回答像要的模型的比例（0～1，百分之几四舍五入）、阈值（1～99，四舍五入）；不在范围里、不是数的照没有（旧版的宿主不给）")
     check(row(["models": []], nil)?.fingerprint == nil && row(["models": [["series": "x", "verdict": "BAD"]]], nil)?.fingerprint == nil
           && row(true, nil)?.fingerprint == nil && row(nil, nil)?.fingerprint == nil
           && row(["models": [["series": "fable", "verdict": "ok"]], "data": "2026-1-20", "at": "x"], nil)?.fingerprint?.dataDate == nil,
@@ -700,6 +719,11 @@ do {
     check(AccountStatus(json: busy)?.fingerprintBusy == AccountFingerprintBusy(by: "air", since: 1794000000, here: true)
           && row(nil, nil)?.fingerprintBusy == nil,
           "账号的 fpb：正在检测（哪台设备、什么时候开始的、是不是就是那台电脑）；没有是 nil")
+    busy["fpb"] = ["by": "mini", "since": 1794000000, "here": true, "queued": true]
+    let queued = AccountStatus(json: busy)?.fingerprintBusy
+    busy["fpb"] = ["by": "mini", "queued": "yes"]
+    check(queued?.queued == true && queued?.here == true && AccountStatus(json: busy)?.fingerprintBusy?.queued == false,
+          "账号的 fpb：还在排队（那台电脑上一次只检测一个账号）；不是 true 的照没在排队")
 }
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")

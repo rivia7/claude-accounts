@@ -975,6 +975,10 @@ fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option
     if let Some(r) = snap.dict("config").and_then(|c| c.dict("cost_review")) {
         d.set("cost_review", V::Dict(r));
     }
+    // 模型检测的阈值（fingerprint/threshold.rs；PROTOCOL 2.2 的 config.fingerprint_threshold）：手机上远程管理能改
+    if let Some(r) = snap.dict("config").and_then(|c| c.dict("fingerprint_threshold")) {
+        d.set("fp_threshold", V::Dict(r));
+    }
     if let Some(u) = update {
         d.set("update", u);
     }
@@ -1439,6 +1443,10 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
         if flag(&b, "here") {
             e.set("here", true);
         }
+        // 还在排队（这台电脑上一次只检测一个账号）
+        if flag(&b, "queued") {
+            e.set("queued", true);
+        }
         d.set("fpb", e);
     }
     d
@@ -1448,7 +1456,8 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
 const FP_MODELS: usize = 4;
 
 /// 上次模型检测的结论（快照里账号的 `fingerprint`，PROTOCOL 2.2）里手机要的：什么时候查的（`at`）、参考数据是哪天的（`data`）、每个系列的 `series`、`label`、`verdict`
-/// （cca 的结论码）、`valid` / `asked`（几道题答出来了），像什么时另有 `like`、`confidence`（0～1）、`top`（参考库里最像的那个模型的名字），
+/// （cca 的结论码，照那台电脑现在的阈值）、`valid` / `asked`（几道题答出来了），像什么时另有 `like`、`confidence`（0～1）、`top`（参考库里
+/// 那一组最像的那个模型的名字），有比例时另有 `share`（像要的模型的比例，0～1）、`threshold`（下结论用的阈值，百分之几），
 /// 只供参考的有 `tentative`，cca 的说明有 `note`（不带邮箱、网址、地址：和远程管理回的话一个规矩）；在哪台设备上检测的 `by`、自动检测的
 /// `auto`、主动检测要等到的 `next`（cca 给的 next_epoch：手机照它灰掉「检测模型」，不自己算间隔）。和 Mac App 的「模型检测」一节一个说法
 /// （.claude/rules/fingerprint.md 列着要一起改的）；一个系列都没有（坏了的结果）是 None
@@ -1470,6 +1479,13 @@ fn fp_of(f: &Dict) -> Option<Dict> {
         }
         if let Some(c) = number(&m, "confidence").filter(|c| (0.0..=1.0).contains(c)) {
             e.set("confidence", (c * 100.0).round() / 100.0);
+        }
+        // 像要的模型的比例（和 confidence 一样到 0.01：手机照它显示百分之几，和电脑上的一样）、下结论用的阈值（百分之几）
+        if let Some(s) = number(&m, "share").filter(|s| (0.0..=1.0).contains(s)) {
+            e.set("share", (s * 100.0).round() / 100.0);
+        }
+        if let Some(t) = number(&m, "threshold").filter(|t| (1.0..=99.0).contains(t)) {
+            e.set("threshold", t.round() as i64);
         }
         let top = m.dict("top").map(|t| text(&t, "name", 48)).unwrap_or_default();
         if !top.is_empty() {
@@ -2302,7 +2318,7 @@ mod tests {
     #[test]
     fn fingerprint_results_reach_every_phone() {
         // 上次模型检测的结论（快照里账号的 fingerprint）：哪台手机都给（和出口检测的结果一样是账号的状态）；结论码不像样的那一项不要，
-        // 说明里的邮箱只留 @ 前面那一截、网址换成「…」，没检测过的不写
+        // 说明里的邮箱只留 @ 前面那一截、网址换成「…」，没检测过的不写；回答像要的模型的比例到 0.01、阈值是整数，不在范围里的不写
         let checked = acct(V::None, V::None);
         checked.set(
             "fingerprint",
@@ -2311,9 +2327,11 @@ mod tests {
                 "next_epoch" => 1_794_007_300.7,
                 "models" => V::List(List::from_vec(vec![
                     V::Dict(dict! { "series" => "fable", "label" => "Fable", "verdict" => "ok", "tentative" => false, "confidence" => 0.987,
-                        "like" => "Fable", "top" => dict! { "id" => "claude-fable-5-2", "name" => "Claude Fable 5.2", "p" => 0.9 }, "valid" => 3, "asked" => 3, "note" => V::None }),
+                        "like" => "Fable", "top" => dict! { "id" => "claude-fable-5-2", "name" => "Claude Fable 5.2", "p" => 0.9 }, "valid" => 3, "asked" => 3, "note" => V::None,
+                        "share" => 0.987, "threshold" => 70 }),
                     V::Dict(dict! { "series" => "opus", "label" => "Opus", "verdict" => "limit", "tentative" => false, "confidence" => V::None,
-                        "like" => V::None, "top" => V::None, "valid" => 0, "asked" => 1, "note" => "API Error: see https://example.com/limits or ask bob@example.com" }),
+                        "like" => V::None, "top" => V::None, "valid" => 0, "asked" => 1, "note" => "API Error: see https://example.com/limits or ask bob@example.com",
+                        "share" => 1.5, "threshold" => 0 }),
                     V::Dict(dict! { "series" => "x", "label" => "X", "verdict" => "Bad Code" }),
                 ])),
             },
@@ -2330,7 +2348,8 @@ mod tests {
         assert_eq!(
             one(fp),
             concat!(
-                r#"{"models":[{"series":"fable","label":"Fable","verdict":"ok","valid":3,"asked":3,"like":"Fable","confidence":0.99,"top":"Claude Fable 5.2"},"#,
+                r#"{"models":[{"series":"fable","label":"Fable","verdict":"ok","valid":3,"asked":3,"like":"Fable","confidence":0.99,"share":0.99,"threshold":70,"#,
+                r#""top":"Claude Fable 5.2"},"#,
                 r#"{"series":"opus","label":"Opus","verdict":"limit","valid":0,"asked":1,"note":"API Error: see … or ask bob"}],"at":1794000100,"#,
                 r#""by":"mini","auto":true,"next":1794007300,"data":"2026-11-20"}"#
             )
@@ -2341,13 +2360,14 @@ mod tests {
 
     #[test]
     fn fingerprint_busy_reaches_the_phone() {
-        // 正在检测这个账号（快照里的 fingerprint_busy）：哪台设备、什么时候开始的，在这台电脑上的带 here；手机照它灰掉「检测模型」
+        // 正在检测这个账号（快照里的 fingerprint_busy）：哪台设备、什么时候开始的，在这台电脑上的带 here，还在排队的带 queued；
+        // 手机照它灰掉「检测模型」
         let busy = acct(V::None, V::None);
         busy.set("fingerprint_busy", dict! { "by" => "air", "since" => 1_794_000_000.5, "here" => false });
         let here = acct(V::None, V::None);
         here.set("key", "b@example.com");
         here.set("id", "b@example.com");
-        here.set("fingerprint_busy", dict! { "by" => "mini", "since" => 1_794_000_060.0, "here" => true });
+        here.set("fingerprint_busy", dict! { "by" => "mini", "since" => 1_794_000_060.0, "here" => true, "queued" => true });
         let accts = accts_of(&[busy, here]);
         let refs: Vec<&Acct> = accts.iter().collect();
         let rows = doc_for(&P, &refs, &cx(None), full(2)).list("accounts").unwrap();
@@ -2355,7 +2375,7 @@ mod tests {
             json::dumps(&V::Dict(rows.get(i).unwrap().as_dict().unwrap().dict("fpb").unwrap()), json::Fmt::new().compact())
         };
         assert_eq!(fpb(0), r#"{"by":"air","since":1794000000}"#);
-        assert_eq!(fpb(1), r#"{"by":"mini","since":1794000060,"here":true}"#);
+        assert_eq!(fpb(1), r#"{"by":"mini","since":1794000060,"here":true,"queued":true}"#, "还在排队的带 queued");
     }
 
     #[test]
@@ -3648,6 +3668,14 @@ mod tests {
         );
         let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
         assert_eq!(json_of(&host_of(&old, false, &[], None)), r#"{"cca":"3.8.13.1","remote":false}"#, "旧版 cca 没有这一项");
+        // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值，原样给
+        let cfg = dict! {
+            "config" => dict! { "cost_line" => false, "fingerprint_threshold" => dict! { "default" => 60, "tools" => dict! { "claude" => 70 } } }
+        };
+        assert_eq!(
+            json_of(&host_of(&cfg, false, &[], None)),
+            r#"{"remote":false,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}}}"#
+        );
         let c = Ctx {
             salt: None,
             machine: "box",

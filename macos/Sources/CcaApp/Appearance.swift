@@ -138,6 +138,26 @@ struct SettingsView: View {
                     Text("折合金额")
                 }
             }
+            if let fp = model.fingerprintThreshold {
+                Section {
+                    ForEach(model.visibleTools, id: \.rawValue) { t in
+                        let now = model.fingerprintThresholdValue(t) ?? fp.percent(t)
+                        Picker(Texts.fingerprintThresholdLabel(t), selection: Binding(get: { model.fingerprintThresholdValue(t) ?? fp.percent(t) },
+                                                                                     set: { model.setFingerprintThreshold(t, percent: $0) })) {
+                            ForEach(fp.options(current: now), id: \.self) { p in
+                                Text(Texts.fingerprintThresholdChoice(p, default: fp.defaultValue)).tag(p)
+                            }
+                        }
+                        .disabled(model.fingerprintThresholdPending[t] != nil)
+                    }
+                    Text(Texts.fingerprintThresholdCaption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("模型检测")
+                }
+            }
             Section {
                 Toggle("额度用完、恢复时通知", isOn: Binding(get: { UsageNotifier.shared.enabled }, set: { UsageNotifier.shared.enabled = $0 }))
                     .neutralSwitch()

@@ -705,7 +705,8 @@ final class AppModel {
 
     /// 请电脑检测模型、它回了「开始做了」的时候（电脑|账号的编号 → 那时的时间）：检测要几分钟，账号页那一节照它说「电脑正在检测」
     private(set) var fingerprintAsks: [String: Double] = [:]
-    /// 请了多久也没等到新的结论就不再说「正在检测」（秒；电脑那头一道题最多等几分钟，几道题加起来也到不了）
+    /// 请了多久也没等到新的结论就不再说「正在检测」（秒；电脑那头一道题最多等几分钟，几道题加起来也到不了。前面有别的账号在检测、排着队的，
+    /// 电脑封的状态里有 fpb，这一节照它说，不看这个）
     static let fingerprintAskFor = 1800.0
     /// 请了这么久以后电脑封的状态里还没在检测（秒；电脑上可能先要下参考数据才开始）
     static let fingerprintStartIn = 300.0
@@ -814,7 +815,7 @@ final class AppModel {
         switch op {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a): id = a
-        case .cost, .remote, .reorder, .teamAliasAll, .costLine, .costReview: id = nil
+        case .cost, .remote, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }

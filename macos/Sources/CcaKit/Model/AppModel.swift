@@ -1581,7 +1581,8 @@ final class AppModel {
     /// 正在检测模型的账号和开始的时间（「模型检测」一节照它说检测了多久、灰掉按钮）：一次要几分钟，不占 activities（不挡这个账号别的操作）
     private(set) var fingerprinting: [AccountRef: Date] = [:]
 
-    /// 模型检测（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：经账号的出口在交互会话里给旗舰、次旗舰各出 3 道题，几分钟；
+    /// 模型检测（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：经账号的出口在交互会话里给旗舰、次旗舰各出 3 道题，几分钟
+    /// （这台电脑上一次只检测一个账号：前面有在检测的，cca 排着队等，state 的 `fingerprint_busy.queued` 说在排队）；
     /// 结论记进账号目录，做完再读一次 state（账号页「模型检测」一节照 `fingerprint` 画）。提示说这一次的结论（有疑似降智的是警告）；
     /// 刚检测过、正在别处检测（fp_recent、fp_busy：state 还没跟上，别的设备刚查过）只提示 cca 的那句话；别的没检测（没登录、端口连不上……）
     /// 照失败说，补救照 cca 记的 fail 事件（没登录给「登录」）
@@ -1606,6 +1607,29 @@ final class AppModel {
                 self.finish(r, failureTitle: "模型检测失败", success: "模型检测完成")
             }
             await self.loadState()
+        }
+    }
+
+    /// 模型检测的阈值（state 的 `config.fingerprint_threshold`；旧版 cca 没有：nil，设置里不给这一节）
+    var fingerprintThreshold: FingerprintThresholdSetting? { state?.config?.fingerprintThreshold }
+    /// 正在改的工具和改成的（改完、读回 state 以后照 cca 的）
+    private(set) var fingerprintThresholdPending: [ToolID: Int] = [:]
+    /// 这种工具现在的阈值（正在改的是改成的那个）
+    func fingerprintThresholdValue(_ t: ToolID) -> Int? { fingerprintThresholdPending[t] ?? fingerprintThreshold?.percent(t) }
+
+    /// 改一种工具的模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`，PROTOCOL 3.6）：只改 config.json；已有的结论 cca 读的时候
+    /// 照新的阈值说，读回 state 就是新的
+    func setFingerprintThreshold(_ t: ToolID, percent p: Int) {
+        guard phase == .ready, let client, let s = fingerprintThreshold, fingerprintThresholdPending[t] == nil,
+              p != fingerprintThresholdValue(t), (s.min...s.max).contains(p) else { return }
+        fingerprintThresholdPending[t] = p
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.fpThreshold(t, percent: p), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改模型检测的阈值失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.fingerprintThresholdPending[t] = nil
         }
     }
 

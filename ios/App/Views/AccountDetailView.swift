@@ -496,10 +496,11 @@ private struct ExitTzSection: View {
     }
 }
 
-/// 模型检测（Mac App 账号页的「模型检测」一节，查「降智」）：旗舰、次旗舰各一项（结论的小标签，下面是像什么），最下面是什么时候在哪台设备上
-/// 检测的、几点以后可以再检测。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）标题旁边是「检测模型」：请电脑做（ManageOp.fingerprint，
-/// 几分钟；电脑先回「开始做了」，这一节说「正在检测」，结论在之后的账号状态里）；正在检测（fpb）、2 小时内检测过（fp 的 next）时灰着。
-/// 结论、间隔都是电脑上的 cca 定的，这里只照着说、上色
+/// 模型检测（Mac App 账号页的「模型检测」一节，查「降智」）：旗舰、次旗舰各一项（结论和回答像要的模型的比例的小标签，下面是阈值、像什么），
+/// 再下面是百分比是什么、什么时候在哪台设备上检测的、几点以后可以再检测。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）标题旁边是
+/// 「检测模型」：请电脑做（ManageOp.fingerprint，几分钟；那台电脑上一次只检测一个账号，前面有在检测的要排队；电脑先回「开始做了」，这一节说
+/// 「正在检测」，结论在之后的账号状态里）；正在检测、排着队（fpb）、2 小时内检测过（fp 的 next）时灰着。
+/// 结论、阈值、间隔都是电脑上的 cca 定的，这里只照着说、上色
 private struct FingerprintSection: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -515,13 +516,16 @@ private struct FingerprintSection: View {
         }()
         let asked = model.fingerprintAsked(peer, a, now: now)
         let busy = a.fingerprintBusy
-        let wait = asked != nil ? "这个账号正在检测" : Texts.fingerprintWait(a.fingerprint, busy: busy, now: now)
+        // 电脑说了的（排着队、在检测）以它为准；还没说的（刚请）照请的时候
+        let wait = busy == nil && asked != nil ? "这个账号正在检测" : Texts.fingerprintWait(a.fingerprint, busy: busy, now: now)
+        let threshold = model.status(peer)?.fpThreshold?.percent(a.tool)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("模型检测").font(.headline)
                 Spacer(minLength: 8)
                 if canRun {
-                    ManageAction(title: asked != nil || busy != nil ? "检测中…" : "检测模型", busyTitle: "请求中…", systemImage: "brain.head.profile",
+                    ManageAction(title: busy?.queued == true ? "排队中…" : asked != nil || busy != nil ? "检测中…" : "检测模型", busyTitle: "请求中…",
+                                 systemImage: "brain.head.profile",
                                  busy: sending, blocked: wait ?? model.manageBlocked(peer), hint: "请电脑检测这个账号的模型，要几分钟") {
                         model.manage(.fingerprint(account: a.id), on: peer)
                     }
@@ -529,7 +533,7 @@ private struct FingerprintSection: View {
             }
             VStack(alignment: .leading, spacing: 12) {
                 if let busy {
-                    Label(Texts.fingerprintBusy(busy, now: now), systemImage: "hourglass").foregroundStyle(.secondary)
+                    Label(Texts.fingerprintBusy(busy, now: now), systemImage: busy.queued ? "clock" : "hourglass").foregroundStyle(.secondary)
                 } else if let asked {
                     Label(Texts.fingerprintRunning(since: asked, now: now), systemImage: "hourglass").foregroundStyle(.secondary)
                 }
@@ -538,7 +542,7 @@ private struct FingerprintSection: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
                                 Text(m.label).font(.callout.weight(.medium))
-                                Tag(text: Texts.fingerprintVerdict(m.shownVerdict), color: Palette.fingerprint(m.shownVerdict, tentative: m.tentative))
+                                Tag(text: Texts.fingerprintLabel(m), color: Palette.fingerprint(m.shownVerdict, tentative: m.tentative))
                             }
                             let detail = Texts.fingerprintDetail(m)
                             if !detail.isEmpty {
@@ -547,9 +551,12 @@ private struct FingerprintSection: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
+                    if let scale = Texts.fingerprintScale(f, manage: model.manageable(peer) && model.status(peer)?.fpThreshold != nil) {
+                        Text(scale).font(.caption).foregroundStyle(.secondary)
+                    }
                     Text(Texts.fingerprintFooter(f, now: now)).font(.caption).foregroundStyle(.secondary)
                 } else if asked == nil && busy == nil {
-                    Text("还没检测过。" + Texts.fingerprintAbout(a.tool, auto: !a.isAPI)
+                    Text("还没检测过。" + Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: threshold)
                          + (canRun ? "" : "要马上检测，在电脑上点「检测模型」或运行 \(Texts.fingerprintCommand(a))。"))
                         .foregroundStyle(.secondary)
                 }

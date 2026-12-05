@@ -723,9 +723,8 @@ enum Texts {
     static func fingerprintVerdict(_ v: FingerprintVerdict) -> String {
         switch v {
         case .ok: return "正常"
-        case .downgraded: return "疑似降智"
+        case .downgraded, .otherVendor: return "疑似降智"   // other_vendor：3.9.19 及以前的 cca 记下的「像别家的模型」，现在也算疑似降智
         case .mismatch: return "和要的不一样"
-        case .otherVendor: return "疑似换了别家的模型"
         case .unavailable: return "账号用不了这个模型"
         case .limit: return "额度用完了"
         case .login: return "没登录"
@@ -734,21 +733,39 @@ enum Texts {
         }
     }
 
-    /// 一个系列那一行后面的说明：回答最像参考库里的哪个模型（只供参考的注明），或者 cca 的说明（同终端里的表格：report.rs 的 model_line）
+    /// 结论的小标签：比出来的带着回答像要的模型的比例（「正常 92%」「疑似降智 22%」，同终端里表格的 verdict_label）；没有比例的（旧的结论）只有结论
+    static func fingerprintLabel(_ m: FingerprintModel) -> String {
+        let v = fingerprintVerdict(m.shownVerdict)
+        guard m.shownVerdict.compared, let p = m.sharePercent else { return v }
+        return "\(v) \(p)%"
+    }
+
+    /// 一个系列那一行后面的说明（同终端里的表格：report.rs 的 model_line）：正常的说回答最像参考库里的哪个模型；不正常的说阈值、除了要的模型
+    /// 最像什么（「阈值 60%，另有 78% 像 Claude Sonnet 5.5」）；只供参考的注明；没比出来的是 cca 的说明
     static func fingerprintDetail(_ m: FingerprintModel) -> String {
         var parts: [String] = []
-        if m.shownVerdict.compared {
-            if let like = m.top.flatMap({ nonEmpty($0.name) }) ?? m.like { parts.append("像 \(like)") }
+        let v = m.shownVerdict
+        if v.compared {
+            if v != .ok, m.share != nil, let t = m.threshold { parts.append("阈值 \(t)%") }
+            if let like = m.top.flatMap({ nonEmpty($0.name) }) ?? m.like {
+                if v != .ok, let p = m.confidence { parts.append("另有 \(Int((p * 100).rounded()))% 像 \(like)") } else { parts.append("像 \(like)") }
+            }
             if m.tentative { parts.append("仅供参考") }
         }
         if let n = m.note { parts.append(n) }
         return parts.joined(separator: "，")
     }
 
-    /// 检测完的提示：各系列的结论（「模型检测：Fable 正常 · Opus 疑似降智」）
+    /// 检测完的提示：各系列的结论（「模型检测：Fable 正常 92% · Opus 疑似降智 22%」）
     static func fingerprintToast(_ r: FingerprintResult) -> String {
-        let s = r.models.map { "\($0.label) \(fingerprintVerdict($0.shownVerdict))" }.joined(separator: " · ")
+        let s = r.models.map { "\($0.label) \(fingerprintLabel($0))" }.joined(separator: " · ")
         return s.isEmpty ? "模型检测完成" : "模型检测：" + s
+    }
+
+    /// 结论下面说百分比是什么、阈值多少（有比例时才有；同终端里表格最后一行）
+    static func fingerprintScale(_ r: FingerprintResult) -> String? {
+        guard let t = r.models.first(where: { $0.share != nil && $0.threshold != nil })?.threshold else { return nil }
+        return "百分比是回答像要的模型的比例，不到 \(t)% 算疑似降智（在设置里改）"
     }
 
     /// 「模型检测」一节最下面那一行：什么时候在哪台设备上检测的（自动检测的注明），主动检测要等到几点（「3 分钟前在 mini 上检测，13:00 以后可以再检测」）
@@ -759,15 +776,17 @@ enum Texts {
         return s
     }
 
-    /// 检测什么（还没检测过时那一句，「检测模型」的提示）。auto：官方账号每天自动检测两次（第三方 API 账号按用量付费，不自动检测）
-    static func fingerprintAbout(_ tool: ToolID, auto: Bool = true) -> String {
+    /// 检测什么（还没检测过时那一句，「检测模型」的提示）。auto：官方账号每天自动检测两次（第三方 API 账号按用量付费，不自动检测）；
+    /// threshold：这种工具现在的阈值（旧版 cca 没有：不说数）
+    static func fingerprintAbout(_ tool: ToolID, auto: Bool = true, threshold: Int? = nil) -> String {
         let series: String
         switch tool {
         case .codex: series = "Astra、Sol"
         case .agy: series = "Carbon、Neon"
         default: series = "Fable、Opus"
         }
-        return "看看 \(series) 有没有被偷偷换成别的模型。" + (auto ? "每天自动查两次，也可以手动查；" : "") + "一次要几分钟，会用掉一点额度。"
+        return "看看 \(series) 是否疑似降智（回答像要的模型的比例不到\(threshold.map { " \($0)% " } ?? "阈值")算）。"
+            + (auto ? "每天自动查两次，也可以手动查；" : "") + "一次要几分钟，会用掉一点额度。"
     }
 
     /// 正在检测的那一行：检测了多久
@@ -776,18 +795,33 @@ enum Texts {
         return secs < 60 ? "正在检测…" : "正在检测（已 \(Int(secs / 60)) 分钟）…"
     }
 
-    /// 别处正在检测这个账号（`fingerprint_busy`：这台 Mac 上终端里的、自动检测的，或者登录了这个账号的别的设备）
+    /// 正在检测这个账号（`fingerprint_busy`：这台 Mac 上终端里的、自动检测的、App 里点的，或者登录了这个账号的别的设备）；这台 Mac 上
+    /// 排着队的（一次只检测一个账号）说在排队
     static func fingerprintBusy(_ b: FingerprintBusy, now: Date) -> String {
+        if b.queued { return "排队等待检测（一次只检测一个账号）…" }
         let run = fingerprintRunning(since: b.since.map { Date(timeIntervalSince1970: $0) } ?? now, now: now)
         return b.here || b.by.isEmpty ? run : "\(b.by) " + run
     }
 
     /// 「检测模型」按不了的原因（按钮的提示）：正在检测、2 小时内检测过（cca 给的 next_epoch）；能检测是 nil
     static func fingerprintWait(_ r: FingerprintResult?, busy: FingerprintBusy?, now: Double, calendar: Calendar = .current) -> String? {
-        if let b = busy { return b.here || b.by.isEmpty ? "这个账号正在检测" : "\(b.by) 正在检测这个账号" }
+        if let b = busy {
+            if b.queued { return "这个账号在排队等着检测" }
+            return b.here || b.by.isEmpty ? "这个账号正在检测" : "\(b.by) 正在检测这个账号"
+        }
         if let next = r?.nextEpoch, next > now { return backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
         return nil
     }
+
+    // MARK: 模型检测的阈值（config.fingerprint_threshold，设置里的「模型检测」）
+
+    /// 一种工具那一栏的名字（模型的名字：Claude、ChatGPT、Gemini）
+    static func fingerprintThresholdLabel(_ t: ToolID) -> String { "\(product(t)) 的阈值" }
+
+    /// 选项：默认的注明
+    static func fingerprintThresholdChoice(_ p: Int, default d: Int) -> String { p == d ? "\(p)%（默认）" : "\(p)%" }
+
+    static let fingerprintThresholdCaption = "模型检测时，回答像要的模型的比例不到阈值算疑似降智（最像的是同一家更高的系列时说和要的不一样）。每种模型一个，默认 60%；改了以后已有的结果也照新的阈值说，不用重新检测。"
 
     /// 「恢复默认别名」（账号的 `team_aliases` 不是空的才有）：几个 Team 都给了别名时带省略号（cca 还要问用哪个）
     static func aliasResetTitle(_ a: Account) -> String {

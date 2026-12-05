@@ -1171,6 +1171,11 @@ func genericFingerprint(_ name: String, _ d: Data) -> FingerprintDoc? {
             check("\(name) \(a.key) 结论有检测的时间、至少一个系列", r.checkedEpoch != nil && !r.models.isEmpty)
             check("\(name) \(a.key) 每个系列都有名字，问了几道、有效几道说得通", r.models.allSatisfy { !$0.series.isEmpty && !$0.label.isEmpty && $0.valid <= $0.asked })
             check("\(name) \(a.key) 像什么、把握只在比出来的时候有", r.models.allSatisfy { $0.shownVerdict.compared || ($0.like == nil && $0.confidence == nil && $0.top == nil) })
+            check("\(name) \(a.key) 比例、阈值只在比出来的时候有；有比例的照阈值下结论（够阈值的正常，不够的疑似降智或和要的不一样）",
+                  r.models.allSatisfy { m in
+                      guard let p = m.sharePercent, let t = m.threshold else { return m.shownVerdict.compared || (m.share == nil && m.threshold == nil) }
+                      return p >= t ? m.shownVerdict == .ok : [.downgraded, .mismatch].contains(m.shownVerdict)
+                  })
         }
     }
     knownEnums(name, auditFingerprint(doc))

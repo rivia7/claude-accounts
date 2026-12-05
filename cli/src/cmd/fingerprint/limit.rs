@@ -144,18 +144,19 @@ pub enum Gate {
     Done {
         last: Last,
     },
-    /// 正在查：别的设备（here：这台设备上另一个检测）
+    /// 正在查：别的设备（here：这台设备上另一个检测；queued：它还在排队，queue.rs）
     Busy {
         by: String,
         since: f64,
         here: bool,
+        queued: bool,
     },
 }
 
 /// kind 是 auto | manual；claim 是服务器上占着的（mine：是这台设备自己的，上次没查完就停了）
 pub fn decide(kind: &str, last: &Last, claim: Option<&Claim>, mine: bool, now: f64) -> Gate {
     if let Some(c) = claim.filter(|c| c.until > now && !mine) {
-        return Gate::Busy { by: c.by.clone(), since: c.at, here: false };
+        return Gate::Busy { by: c.by.clone(), since: c.at, here: false, queued: false };
     }
     if kind == "auto" {
         if last.at >= slot_start(now) {
@@ -194,6 +195,7 @@ impl Gate {
             Gate::Go => String::new(),
             Gate::Recent { last, next } => format!("{}，{} 以后可以再检测", at_by(last), clock(*next, now)),
             Gate::Done { last } => at_by(last),
+            Gate::Busy { here: true, queued: true, .. } => "这个账号在排队等着检测".to_string(),
             Gate::Busy { here: true, .. } => "这个账号正在检测".to_string(),
             Gate::Busy { by, .. } if by.is_empty() => "这个账号正在别的设备上检测".to_string(),
             Gate::Busy { by, .. } => format!("{by} 正在检测这个账号"),
@@ -215,7 +217,8 @@ fn lock_path(tool: &Tool, key: &str) -> String {
     path::join(&path::dirname(&result_file(tool, key)), LOCK)
 }
 
-/// 这台设备上正在查这个账号（fp-sample 拿着账号目录里 LOCK 的锁）：它写的 {"at", "kind", "by"}。只读、不建文件
+/// 这台设备上正在查这个账号（fp-sample 拿着账号目录里 LOCK 的锁，排着队的也算）：它写的 {"at", "kind", "by", "queued"}（排着队时
+/// queued 是 true、at 是开始排队的时间）。只读、不建文件
 pub fn running_here(tool: &Tool, key: &str) -> Option<Dict> {
     let p = lock_path(tool, key);
     let f = std::fs::File::open(&p).ok()?;
@@ -281,11 +284,17 @@ pub fn next_manual(checked: f64, now: f64) -> Option<f64> {
     (checked > 0.0 && now - checked < gap()).then(|| checked + gap())
 }
 
-/// _gui state 的 fingerprint_busy（PROTOCOL 2.2）：正在检测这个账号（这台设备上的、看到的别的设备上的），没有是 None。只读
+/// _gui state 的 fingerprint_busy（PROTOCOL 2.2）：正在检测这个账号（这台设备上的、看到的别的设备上的；这台设备上排着队的带
+/// queued），没有是 None。只读
 pub fn busy_view(tool: &Tool, key: &str, now: f64) -> Option<Dict> {
     if let Some(r) = running_here(tool, key) {
         let since = r.get("at").and_then(|x| x.as_num()).unwrap_or(now);
-        return Some(dict! { "by" => r.str("by").map(|s| s.to_string()).unwrap_or_default(), "since" => since, "here" => true });
+        let d = dict! { "by" => r.str("by").map(|s| s.to_string()).unwrap_or_default(), "since" => since, "here" => true };
+        // 还在排队（queue.rs：这台设备上一次只检测一个账号）
+        if r.truthy("queued") {
+            d.set("queued", true);
+        }
+        return Some(d);
     }
     running_elsewhere(tool, key, now).map(|c| dict! { "by" => c.by.as_str(), "since" => c.at, "here" => false })
 }
@@ -392,11 +401,38 @@ fn merge(tool: &Tool, key: &str, mine: Last, rec: Option<&Rec>) -> Last {
 
 // --- fp-sample：占住 -----------------------------------------------------------------------------------------------------
 
-/// 占着这个账号（fp-sample 拿着到它结束）：账号目录里 LOCK 的锁、检测的共享锁（clean::run_lock），记结论时写的设备名
+/// 占着这个账号（fp-sample 拿着到它结束）：账号目录里 LOCK 的锁、检测的共享锁（clean::run_lock，占住以后才有），记结论时写的设备名
 pub struct Held {
-    _lock: Option<std::fs::File>,
+    lock: Option<std::fs::File>,
     pub run: Option<std::fs::File>,
     pub by: String,
+    kind: String,
+}
+
+impl Held {
+    /// 排到了、隔够了，开始问：LOCK 里换成开始的时间（不再排着队）
+    pub fn start(&mut self) {
+        let rec = dict! { "at" => time(), "kind" => self.kind.as_str(), "by" => self.by.as_str() };
+        note_lock(self.lock.as_mut(), &rec);
+    }
+}
+
+impl Drop for Held {
+    /// 放开锁以前清空 LOCK：App 看着账号目录里的这个文件，变了就重新读 state（不再说正在检测、排着队）
+    fn drop(&mut self) {
+        if let Some(f) = self.lock.as_mut() {
+            let _ = f.set_len(0);
+        }
+    }
+}
+
+/// LOCK 里写上这一份（从头写）
+fn note_lock(f: Option<&mut std::fs::File>, rec: &Dict) {
+    use std::io::{Seek, SeekFrom};
+    let Some(f) = f else { return };
+    let _ = f.set_len(0);
+    let _ = f.seek(SeekFrom::Start(0));
+    let _ = f.write_all(json::dumps(&V::Dict(rec.clone()), json::LINE).as_bytes());
 }
 
 /// 拿账号目录里 LOCK 的锁：别的检测拿着是 Err。_gui state、fp-gate 偶尔拿一下共享锁看有没有在查，所以多试几次；开不了文件的不锁
@@ -410,15 +446,26 @@ fn lock_account(tool: &Tool, key: &str) -> Result<Option<std::fs::File>, Gate> {
         }
         sleep(0.05);
     }
-    let since = fs::load_quiet(&lock_path(tool, key)).and_then(|v| v.as_dict()).and_then(|d| d.get("at")?.as_num());
-    Err(Gate::Busy { by: here(), since: since.unwrap_or_else(time), here: true })
+    let rec = fs::load_quiet(&lock_path(tool, key)).and_then(|v| v.as_dict()).unwrap_or_default();
+    let since = rec.get("at").and_then(|x| x.as_num()).unwrap_or_else(time);
+    Err(Gate::Busy { by: here(), since, here: true, queued: rec.truthy("queued") })
 }
 
-/// fp-sample 开始时占住这个账号：这台设备上一次只有一个检测在查它，Team 里一次只有一台设备查（见这个文件开头）。不该查时 Err。
-/// 服务器联不上时照这台设备上的查（不挡检测）
-pub fn claim(tool: &'static Tool, key: &str, v: &V, kind: &str) -> Result<Held, Gate> {
-    let now = time();
+/// fp-sample 一开始：拿住账号目录里 LOCK 的锁（这台设备上同一个账号一次只有一个检测在查它，排着队的也算），写上排着队（queue.rs）。
+/// 别的检测拿着是 Err
+pub fn hold(tool: &Tool, key: &str, kind: &str) -> Result<Held, Gate> {
     let mut lock = lock_account(tool, key)?;
+    let by = here();
+    note_lock(lock.as_mut(), &dict! { "at" => time(), "kind" => kind, "by" => by.as_str(), "queued" => true });
+    Ok(Held { lock, run: None, by, kind: kind.to_string() })
+}
+
+/// 排到了以后占住这个账号：Team 里一次只有一台设备查（见这个文件开头）。不该查（排队的时候别的设备查过了、正在查……）时 Err。
+/// 服务器联不上时照这台设备上的查（不挡检测）
+pub fn claim(tool: &'static Tool, key: &str, v: &V, held: &mut Held) -> Result<(), Gate> {
+    let now = time();
+    let kind = held.kind.clone();
+    let kind = kind.as_str();
     let (mine, doc) = local(tool, key);
     let hs = hubs().unwrap_or_default();
     let mut by = here();
@@ -466,12 +513,9 @@ pub fn claim(tool: &'static Tool, key: &str, v: &V, kind: &str) -> Result<Held, 
             }
         }
     }
-    if let Some(f) = lock.as_mut() {
-        let _ = f.set_len(0);
-        let _ =
-            f.write_all(json::dumps(&V::Dict(dict! { "at" => now, "kind" => kind, "by" => by.as_str() }), json::LINE).as_bytes());
-    }
-    Ok(Held { _lock: lock, run: clean::run_lock(false), by })
+    held.by = by;
+    held.run = clean::run_lock(false);
+    Ok(())
 }
 
 /// summary_of 的那一份（字典）
@@ -522,7 +566,8 @@ fn gates(items: &[(&'static Tool, String, V)], kind: &str) -> Vec<Gate> {
     let mut out = Vec::new();
     for ((tool, key, _), s) in items.iter().zip(&sh) {
         if let Some(r) = running_here(tool, key) {
-            out.push(Gate::Busy { by: here(), since: r.get("at").and_then(|x| x.as_num()).unwrap_or(now), here: true });
+            let since = r.get("at").and_then(|x| x.as_num()).unwrap_or(now);
+            out.push(Gate::Busy { by: here(), since, here: true, queued: r.truthy("queued") });
             continue;
         }
         let (mine, _) = local(tool, key);
@@ -665,7 +710,7 @@ mod tests {
         let c = Claim { by: "mini".into(), at: now - 60.0, until: now + 600.0, kind: "auto".into() };
         assert_eq!(
             decide("manual", &Last::default(), Some(&c), false, now),
-            Gate::Busy { by: "mini".into(), since: now - 60.0, here: false }
+            Gate::Busy { by: "mini".into(), since: now - 60.0, here: false, queued: false }
         );
         assert_eq!(decide("manual", &Last::default(), Some(&c), true, now), Gate::Go);
         let old = Claim { until: now - 1.0, ..c };
@@ -674,8 +719,9 @@ mod tests {
         let r = decide("manual", &last(11), None, false, now);
         assert_eq!(r.why(), "recent");
         assert_eq!(r.text(now), "11:00 在 mini 上检测过，13:00 以后可以再检测");
-        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: false }.text(now), "mini 正在检测这个账号");
-        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: true }.text(now), "这个账号正在检测");
+        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: false, queued: false }.text(now), "mini 正在检测这个账号");
+        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: true, queued: false }.text(now), "这个账号正在检测");
+        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: true, queued: true }.text(now), "这个账号在排队等着检测");
     }
 
     #[test]

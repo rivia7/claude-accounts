@@ -217,7 +217,7 @@ esac
 exec "$REAL" "$@"
 S
 chmod 755 "$D/bin/curl"
-export HOME="$H" PATH="$D/bin:$H/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" LANG=C.UTF-8 CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off
+export HOME="$H" PATH="$D/bin:$H/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" LANG=C.UTF-8 CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_COST_LINE=off
 unset CCA_HOME XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CACHE_HOME DISPLAY WAYLAND_DISPLAY   # XDG_CACHE_HOME：辅助程序解在它里面，不清掉就解到沙箱外面去了
 echo "  bash ${BASH_VERSION%%(*}，$(curl --version 2>/dev/null | head -n 1 | cut -d' ' -f1-2)，nc：$(readlink -f "$(command -v nc)" 2>/dev/null || echo 无)，ps：$(readlink -f "$(command -v ps)" 2>/dev/null || echo 无)，ruby：$(ruby -e 'print RUBY_VERSION' 2>/dev/null || echo 无)"
 ans() { local f; f=$(mktemp "$D/ans.XXXXXX"); printf '%s\n' "$@" > "$f"; printf '%s' "$f"; }

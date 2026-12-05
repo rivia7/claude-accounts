@@ -135,6 +135,9 @@ struct StateConfig: Decodable, Sendable, Equatable {
     /// Codex 的自动审查按哪个模型的价格折算（`cca cost review`，PROTOCOL 2.2 的 `config.cost_review`）；旧版 cca 没有这个字段：nil，
     /// 不给选择栏
     var costReview: CostReviewSetting?
+    /// 模型检测的阈值：三种工具各是多少（`cca [codex|agy] fingerprint threshold`，PROTOCOL 2.2 的 `config.fingerprint_threshold`）；
+    /// 旧版 cca 没有这个字段：nil，设置里不给这一节
+    var fingerprintThreshold: FingerprintThresholdSetting?
     /// 私有版从私有仓库更新用的 GitHub 令牌（PROTOCOL 2.2 的 `config.private_token`，cca 3.8.13 起）：只有记下的，令牌本身不在 state 里；
     /// 旧版 cca 没有这个字段：nil（当作没存、不提示）
     var privateToken: PrivateToken?
@@ -154,6 +157,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case leakCheck = "leak_check"
         case costLine = "cost_line"
         case costReview = "cost_review"
+        case fingerprintThreshold = "fingerprint_threshold"
         case privateToken = "private_token"
         case update, hubs, teams, onboarded
     }
@@ -168,6 +172,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         leakCheck = c.bool(.leakCheck)
         costLine = c.bool(.costLine)
         costReview = c.lossy(CostReviewSetting.self, .costReview)
+        fingerprintThreshold = c.lossy(FingerprintThresholdSetting.self, .fingerprintThreshold)
         privateToken = c.lossy(PrivateToken.self, .privateToken)
         update = c.stringish(.update)
         hubs = (c.lossyArray(HubEntry.self, .hubs) ?? []).filter { $0.kind.isKnown }

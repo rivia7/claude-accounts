@@ -82,8 +82,8 @@ final class DemoBackend: Backend {
     }
 
     /// 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
-    /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关照着改；重置额度、一起恢复默认别名先问一句（和真的 cca 问的一样），同意了才做；
-    /// 检测模型先回「开始做了」，过一会儿换上新的结论
+    /// （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值照着改；重置额度、一起恢复默认别名先问一句（和真的 cca
+    /// 问的一样），同意了才做；检测模型先回「开始做了」，排一会儿队（前面有在检测的话）、过一会儿换上新的结论
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
         try? await Task.sleep(for: .milliseconds(800))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
@@ -98,6 +98,12 @@ final class DemoBackend: Backend {
             tweaks.costLine[peer.pid] = on
         case .costReview(let m):
             tweaks.costReview[peer.pid] = m
+        case .fpThreshold(let tool, let p):
+            // 和真的 cca 一样说一句（改回默认的 60% 说「已改回默认」，本来就是的只说一句）
+            let key = peer.pid + "|" + tool, before = tweaks.fpThreshold[key] ?? 60
+            guard before != p else { return .done(text: "\(Texts.toolName(tool)) 的阈值本来就是 \(p)%") }
+            tweaks.fpThreshold[key] = p == 60 ? nil : p
+            return .done(text: (p == 60 ? "已改回默认" : "已改好") + "：\(Texts.toolName(tool)) 的回答像要的模型的比例不到 \(p)% 算疑似降智，已有的结果也照这个说")
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
             tweaks.names[a] = t.isEmpty ? nil : t
@@ -154,7 +160,7 @@ final class DemoBackend: Backend {
             guard x.fingerprintCan else { return .refused(code: "unsupported", text: "") }
             // 正在检测、2 小时内检测过的和真的 cca 一样不检测（回 cca 的原因码和那句话）
             let now = Date().timeIntervalSince1970
-            if x.fingerprintBusy != nil { return .refused(code: "fp_busy", text: "这个账号正在检测") }
+            if let b = x.fingerprintBusy { return .refused(code: "fp_busy", text: b.queued ? "这个账号在排队等着检测" : "这个账号正在检测") }
             if let f = x.fingerprint, let next = f.nextEpoch, next > now {
                 let at = UsageText.clock(f.checkedEpoch ?? now) + (f.by.map { " 在 \($0) 上" } ?? " ")
                 return .refused(code: "fp_recent", text: at + "检测过，" + UsageText.clock(next) + " 以后可以再检测")
@@ -317,6 +323,7 @@ enum DemoAccounts {
             doc["manage"] = true
             doc["cost_line"] = tweaks.costLine[pid] ?? true
             doc["cost_review"] = tweaks.reviewDoc(pid)
+            doc["fp_threshold"] = tweaks.thresholdDoc(pid)
         default:
             doc["cost"] = ["prices_date": "2026-11-01", "updated": (now - 3600).rounded(), "me": air, "sessions": sessions(pid, now: now),
                            "sessions_by_usd": sessionsByUSD(pid, now: now)]
@@ -330,6 +337,7 @@ enum DemoAccounts {
             doc["allow"] = "control"
             doc["problems"] = [["code": "settings_problems", "tool": "claude", "items": ["settings.json:ANTHROPIC_BASE_URL"]],
                                ["code": "usage_failed", "tool": "codex"]]
+            doc["fp_threshold"] = tweaks.thresholdDoc(pid)
         }
         guard let d = try? JSONSerialization.data(withJSONObject: doc),
               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
@@ -341,15 +349,20 @@ enum DemoAccounts {
     }
 
     /// 模型检测的结论（宿主的 fp，status.rs 的 fp_of）：一个系列是（系列、叫法、结论、像什么、把握、最像的模型）；答出来的照 3/3 算，
-    /// 额度用完的是 0/1，tentative 里的系列只供参考（2/3）；by 是在哪台设备上检测的，auto 是自动检测的，next 是主动检测要等到的时候
+    /// 额度用完的是 0/1，tentative 里的系列只供参考（2/3）；by 是在哪台设备上检测的，auto 是自动检测的，next 是主动检测要等到的时候。
+    /// 比出来的带着回答像要的模型的比例（shares 里的，没写的正常的照把握）和阈值（默认 60%；改过的 DemoTweaks.apply 照改过的重新下结论）
     static func fp(_ models: [(String, String, String, String?, Double?, String?)], at: Double, tentative: Set<String> = [], by: String? = nil,
-                   auto: Bool = false, next: Double? = nil) -> [String: Any] {
+                   auto: Bool = false, next: Double? = nil, shares: [String: Double] = [:]) -> [String: Any] {
         var d: [String: Any] = ["at": at.rounded(), "data": "2026-11-20", "models": models.map { m -> [String: Any] in
             let limit = m.2 == "limit", unsure = tentative.contains(m.0)
             var e: [String: Any] = ["series": m.0, "label": m.1, "verdict": m.2, "valid": limit ? 0 : unsure ? 2 : 3, "asked": limit ? 1 : 3]
             if let like = m.3 { e["like"] = like }
             if let c = m.4 { e["confidence"] = c }
             if let top = m.5 { e["top"] = top }
+            if let s = shares[m.0] ?? (m.2 == "ok" ? m.4 : nil) {
+                e["share"] = s
+                e["threshold"] = 60
+            }
             if unsure { e["tentative"] = true; e["note"] = "3 道题里 1 道没答出来" }
             if limit { e["note"] = "API Error: Rate limit reached for requests" }
             return e
@@ -396,7 +409,7 @@ enum DemoAccounts {
                 // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
                 "fp_can": true,
                 "fp": fp([("fable", "Fable", "ok", "Fable", 0.98, "Claude Fable 5.2"), ("opus", "Opus", "downgraded", "Sonnet", 0.86, "Claude Sonnet 5.5")],
-                         at: now - 26 * 3600, by: "工作室的 Mac mini", auto: true),
+                         at: now - 26 * 3600, by: "工作室的 Mac mini", auto: true, shares: ["opus": 0.12]),
                 "net": ["result": "ok", "trust": 97, "trust_label": "极度纯净", "dns": "ok", "webrtc": "ok", "at": (now - 25 * 60).rounded(), "source": "launch"],
                 "cost": cost(160, weeks: 11, weekEnd: weekly, now: now, seed: 0.3, hit: [0.9741, 0.9752],
                              models: [("claude-opus-5-5", 0.66, nil), ("claude-sonnet-5-5", 0.30, nil), ("claude-haiku-5-6", 0.04, "claude-haiku-5-5")],
@@ -453,7 +466,7 @@ enum DemoAccounts {
                 "tier": "advanced", "busy": false, "color": "#E5484D", "badge": "2", "team": "示例 Team",
                 "net": ["result": "ok", "trust": 90, "trust_label": "纯净", "dns": "ok", "webrtc": "ok", "stale": true, "at": (now - 2 * 86400).rounded()],
                 // 在那台电脑上检测过模型（这台手机只能看）：Fable 只有两道题答出来（仅供参考），Opus 额度用完了
-                "fp": fp([("fable", "Fable", "ok", "Fable", 0.55, "Claude Fable 5.1"), ("opus", "Opus", "limit", nil, nil, nil)], at: now - 5 * 86400, tentative: ["fable"]),
+                "fp": fp([("fable", "Fable", "ok", "Fable", 0.72, "Claude Fable 5.1"), ("opus", "Opus", "limit", nil, nil, nil)], at: now - 5 * 86400, tentative: ["fable"]),
                 "cost": cost(48, weeks: 4, weekEnd: weekly, now: now, seed: 2.7, hit: [0.9712, 0.9718],
                              models: [("claude-opus-5-5", 0.58, nil), ("claude-sonnet-5-5", 0.42, nil)],
                              devices: [("macbook-air", air, true, 0.64, false, now - 600),
@@ -713,8 +726,45 @@ struct DemoTweaks {
     var exitTz: [String: Bool] = [:]
     /// Team 不再给的账号定了的（账号的编号 → 从列表里拿掉了没有：删了、移出了的拿掉，保留的不再问）
     var dropped: [String: Bool] = [:]
-    /// 请电脑检测过模型的（账号的编号 → 什么时候请的：25 秒内是正在检测，过了换上新的结论）
+    /// 请电脑检测过模型的（账号的编号 → 什么时候请的）：和真的 cca 一样一台电脑上一次只检测一个账号，前面有在检测的先排队（DemoTweaks.apply）
     var fingerprint: [String: Double] = [:]
+    /// 模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）
+    var fpThreshold: [String: Int] = [:]
+
+    /// 一个账号检测要多久、检测完到下一个开始隔多久（秒：演示里缩短了）
+    static let fpTakes = 20.0, fpPause = 5.0
+
+    /// 那台电脑上模型检测的阈值（宿主的 fp_threshold，同 cca 的 config.fingerprint_threshold），演示里改过的照改过的
+    func thresholdDoc(_ pid: String) -> [String: Any] {
+        ["default": 60, "min": 1, "max": 99, "choices": Array(stride(from: 30, through: 95, by: 5)),
+         "tools": Dictionary(uniqueKeysWithValues: AccountShelf.knownTools.map { ($0, fpThreshold[pid + "|" + $0] ?? 60) })]
+    }
+
+    /// 照阈值重新下结论（和真的 cca 一样：改了阈值已有的结果也照新的说）：比例到了阈值的正常，不到的疑似降智
+    static func rejudge(_ fp: [String: Any], threshold: Int) -> [String: Any] {
+        var fp = fp
+        fp["models"] = (fp["models"] as? [[String: Any]] ?? []).map { m -> [String: Any] in
+            guard let share = m["share"] as? Double, let v = m["verdict"] as? String, ["ok", "downgraded"].contains(v) else { return m }
+            var m = m
+            m["threshold"] = threshold
+            let now = Int((share * 100).rounded()) >= threshold ? "ok" : "downgraded"
+            guard now != v else { return m }
+            m["verdict"] = now
+            if now == "ok" {
+                // 正常了：最像的就是要的模型
+                m["like"] = m["label"]
+                m["confidence"] = share
+                m["top"] = nil
+            } else {
+                // 不正常了：演示里不编别的模型像什么
+                m["like"] = nil
+                m["confidence"] = nil
+                m["top"] = nil
+            }
+            return m
+        }
+        return fp
+    }
 
     /// 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的
     func reviewDoc(_ pid: String) -> [String: Any] {
@@ -727,19 +777,32 @@ struct DemoTweaks {
     }
 
     func apply(_ accounts: [[String: Any]], pid: String, machine: String, now: Double) -> [[String: Any]] {
+        // 这台电脑上请检测的账号照请的先后排队：一个检测完、隔一会儿才开始下一个（账号的编号 → 开始、检测完的时候）
+        var slots: [String: (start: Double, end: Double)] = [:]
+        var free = -Double.infinity
+        for (id, asked) in accounts.compactMap({ a in (a["id"] as? String).flatMap { i in fingerprint[i].map { (i, $0) } } }).sorted(by: { $0.1 < $1.1 }) {
+            let start = max(asked, free)
+            slots[id] = (start, start + Self.fpTakes)
+            free = start + Self.fpTakes + Self.fpPause
+        }
         var out = accounts.map { a -> [String: Any] in
             var a = a
             let id = a["id"] as? String ?? ""
+            let tool = a["tool"] as? String ?? "claude"
             if let n = names[id] { a["name"] = n }
             if a["tz"] != nil, let on = exitTz[id] { a["tz"] = on }
             if dropped[id] != nil { a["dropped"] = nil }
-            if let asked = fingerprint[id], now - asked >= 25 {
-                let tool = a["tool"] as? String ?? "claude"
+            if let s = slots[id], now >= s.end {
                 let series = tool == "codex" ? [("astra", "Astra"), ("sol", "Sol")] : tool == "agy" ? [("carbon", "Carbon"), ("neon", "Neon")]
                     : [("fable", "Fable"), ("opus", "Opus")]
-                a["fp"] = DemoAccounts.fp(series.map { ($0.0, $0.1, "ok", $0.1, 0.97, nil) }, at: asked + 25, by: machine, next: asked + 25 + 7200)
-            } else if let asked = fingerprint[id] {
-                a["fpb"] = ["by": machine, "since": asked.rounded(), "here": true]
+                a["fp"] = DemoAccounts.fp(series.map { ($0.0, $0.1, "ok", $0.1, 0.97, nil) }, at: s.end, by: machine, next: s.end + 7200)
+            } else if let s = slots[id], let asked = fingerprint[id] {
+                // 还没轮到的在排队（since 是请的时候），轮到了的正在检测（since 是开始的时候）
+                a["fpb"] = now < s.start ? ["by": machine, "since": asked.rounded(), "here": true, "queued": true]
+                    : ["by": machine, "since": s.start.rounded(), "here": true]
+            }
+            if let fp = a["fp"] as? [String: Any] {
+                a["fp"] = Self.rejudge(fp, threshold: fpThreshold[pid + "|" + tool] ?? 60)
             }
             // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
             if let ts = a["team_aliases"] as? [[String: Any]] {

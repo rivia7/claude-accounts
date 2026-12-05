@@ -9,11 +9,11 @@ struct FingerprintVerdict: KnownValues {
     init(rawValue: String) { self.rawValue = rawValue }
     /// 像要的那个系列（系列里的版本不细分）
     static let ok = FingerprintVerdict(rawValue: "ok")
-    /// 疑似降智：像同一家更低的系列，或者认不出系列的旧型号
+    /// 疑似降智：回答像要的模型的比例不到阈值（像同一家更低的系列、认不出系列的旧型号、别家的模型）
     static let downgraded = FingerprintVerdict(rawValue: "downgraded")
-    /// 像同一家更高的系列：和要的不一样，不算降智
+    /// 比例不到阈值、最像的是同一家更高的系列：和要的不一样，不算降智
     static let mismatch = FingerprintVerdict(rawValue: "mismatch")
-    /// 像别家的模型
+    /// 像别家的模型：3.9.19 及以前的 cca 记下的结论（现在算疑似降智，说法一样）
     static let otherVendor = FingerprintVerdict(rawValue: "other_vendor")
     /// 账号用不了这个模型（工具报错，或者改用了别的模型）
     static let unavailable = FingerprintVerdict(rawValue: "unavailable")
@@ -29,9 +29,9 @@ struct FingerprintVerdict: KnownValues {
     static let failed = FingerprintVerdict(rawValue: "failed")
     static let allKnown: [FingerprintVerdict] = [.ok, .downgraded, .mismatch, .otherVendor, .unavailable, .limit, .login, .unscorable, .notModel, .failed]
 
-    /// 回复比出了像什么（这几种才有 `like`、`confidence`、`top`）
+    /// 回复比出了像什么（这几种才有 `like`、`confidence`、`top`、`share`、`threshold`）
     var compared: Bool { [.ok, .downgraded, .mismatch, .otherVendor].contains(self) }
-    /// 要提醒的（总览、账号页标成红色的）：疑似降智、疑似换了别家的模型
+    /// 要提醒的（总览、账号页标成红色的）：疑似降智（旧的「像别家的模型」也是）
     var alarming: Bool { self == .downgraded || self == .otherVendor }
 }
 
@@ -67,7 +67,11 @@ struct FingerprintModel: Decodable, Sendable, Equatable, Identifiable {
     var verdict: FingerprintVerdict
     /// 只供参考（有效回复不到三份、没有校准过的概率、最像的那一组不到 40%）
     var tentative: Bool
-    /// 定结论的那一组的概率（0～1）
+    /// 回答像要的模型的比例（0～1，cca 3.9.20 起）：不到阈值就不正常。没有校准过的概率、更早的 cca 记下的结论没有：nil（不显示比例）
+    var share: Double?
+    /// 下结论用的阈值（百分之几，cca 3.9.20 起）：照那台电脑现在的设置（`config.fingerprint_threshold`），改了设置马上照新的说
+    var threshold: Int?
+    /// 结论说的那一组的概率（0～1）：正常的是要的那一组（就是比例），别的是除了要的最像的那一组
     var confidence: Double?
     /// 回复像什么：系列名、旧型号、别家
     var like: String?
@@ -77,7 +81,7 @@ struct FingerprintModel: Decodable, Sendable, Equatable, Identifiable {
 
     var id: String { series.isEmpty ? label : series }
 
-    enum CodingKeys: String, CodingKey { case series, label, request, served, asked, valid, verdict, tentative, confidence, like, top, note }
+    enum CodingKeys: String, CodingKey { case series, label, request, served, asked, valid, verdict, tentative, share, threshold, confidence, like, top, note }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -89,6 +93,8 @@ struct FingerprintModel: Decodable, Sendable, Equatable, Identifiable {
         valid = c.int(.valid) ?? 0
         verdict = c.lossy(FingerprintVerdict.self, .verdict) ?? .failed
         tentative = c.bool(.tentative) ?? false
+        share = c.double(.share).flatMap { (0...1).contains($0) ? $0 : nil }
+        threshold = c.int(.threshold).flatMap { (1...99).contains($0) ? $0 : nil }
         confidence = c.double(.confidence).flatMap { (0...1).contains($0) ? $0 : nil }
         like = nonEmpty(c.string(.like))
         top = c.lossy(FingerprintTop.self, .top)
@@ -97,6 +103,9 @@ struct FingerprintModel: Decodable, Sendable, Equatable, Identifiable {
 
     /// 不认识的结论码当 failed（PROTOCOL 3.6）
     var shownVerdict: FingerprintVerdict { verdict.isKnown ? verdict : .failed }
+
+    /// 比例的百分数：和 cca 一样四舍五入（显示 60% 的不会被说成不到 60%）
+    var sharePercent: Int? { share.map { Int(($0 * 100).rounded()) } }
 }
 
 /// 一次检测的结论（2.2 账号的 `fingerprint`、3.6 的 `result` / `last`）
@@ -141,15 +150,52 @@ struct FingerprintBusy: Decodable, Sendable, Equatable {
     var since: Double?
     /// 在这台电脑上
     var here: Bool
+    /// 还在排队（这台电脑上一次只检测一个账号，cca 3.9.20 起）：since 是开始排队的时间
+    var queued: Bool
 
-    enum CodingKeys: String, CodingKey { case by, since, here }
+    enum CodingKeys: String, CodingKey { case by, since, here, queued }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         by = c.string(.by) ?? ""
         since = c.double(.since)
         here = c.bool(.here) ?? false
+        queued = here && (c.bool(.queued) ?? false)
     }
+}
+
+/// 模型检测的阈值（PROTOCOL 2.2 的 `config.fingerprint_threshold`，cca 3.9.20 起）：回答像要的模型的比例不到多少算疑似降智，每种工具一个。
+/// 旧版 cca 没有：nil，设置里不给这一节
+struct FingerprintThresholdSetting: Decodable, Sendable, Equatable {
+    /// 默认的（60）
+    var defaultValue: Int
+    var min: Int
+    var max: Int
+    /// 设置里给选的（百分之几，从小到大）
+    var choices: [Int]
+    /// 各工具现在的（cca 的工具名 → 百分之几）
+    var tools: [String: Int]
+
+    enum CodingKeys: String, CodingKey {
+        case defaultValue = "default"
+        case min, max, choices, tools
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lo = c.int(.min) ?? 1, hi = c.int(.max) ?? 99
+        min = lo
+        max = Swift.max(lo, hi)
+        defaultValue = c.int(.defaultValue).map { Swift.min(Swift.max($0, lo), hi) } ?? 60
+        choices = Array(Set((c.lossyArray(Int.self, .choices) ?? []).filter { (lo...Swift.max(lo, hi)).contains($0) })).sorted()
+        tools = (try? c.decode([String: Int].self, forKey: .tools)) ?? [:]
+    }
+
+    /// 这种工具现在的阈值
+    func percent(_ t: ToolID) -> Int { tools[t.rawValue] ?? defaultValue }
+
+    /// 设置里给选的：cca 给的，加上现在的（在终端里改成了别的数时）
+    func options(current: Int) -> [Int] { Array(Set(choices + [current])).sorted() }
 }
 
 /// 没检测的原因（3.6 的 `skipped`）

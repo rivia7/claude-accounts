@@ -15,7 +15,7 @@
 //!   换个模型——模型要另外付费（真账号上看到的那个框）/ 这周的额度用完了（程序里的「Credits」框）；终端设成原始模式，收到的键在
 //!   fp.log 记 `FP-KEY 键`，cca 一个都不该按）、
 //!   `error=说法`（工具记下一个错误；这一项写在最后，后面整行都是说法）。
-//!   `$CCA_T/fp.log` 每道题记一行：`FP 工具 账号 要的模型 怎么回 cwd=工作目录`
+//!   `$CCA_T/fp.log` 每道题记一行：`FP 工具 账号 要的模型 怎么回 cwd=工作目录 t=开始的时间（秒，到毫秒）`（回归照 t= 查两个账号之间隔了多久）
 
 use super::*;
 use kit::crypto::sha256_hex;
@@ -303,7 +303,8 @@ fn prompt_of(args: &[String]) -> R<String> {
 }
 
 fn note(tool: &str, model: &str, p: &Plan) -> R<()> {
-    let line = format!("FP {tool} {} {model} {} cwd={}\n", env_or("CCA_ACCOUNT", "-"), p.how, getcwd()?);
+    let t = now_ms() as f64 / 1000.0;
+    let line = format!("FP {tool} {} {model} {} cwd={} t={t:.3}\n", env_or("CCA_ACCOUNT", "-"), p.how, getcwd()?);
     append_text(&join(&[&cca_t()?, "fp.log"]), &line)
 }
 

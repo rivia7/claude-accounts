@@ -530,8 +530,8 @@ public struct AccountFingerprint: Sendable, Equatable {
         /// 系列（fable、opus、astra、sol、carbon、neon）和叫法（Fable）
         public let series: String
         public let label: String
-        /// 结论码：ok、downgraded、mismatch、other_vendor、unavailable、limit、login、unscorable、not_model、failed（PROTOCOL 3.6）；
-        /// 认不出的（更新的 cca 加的）照 failed 说
+        /// 结论码：ok、downgraded、mismatch、other_vendor（3.9.19 及以前的 cca 记下的，现在也算疑似降智）、unavailable、limit、login、unscorable、
+        /// not_model、failed（PROTOCOL 3.6）；认不出的（更新的 cca 加的）照 failed 说
         public let verdict: String
         /// 几道题答出来了、问了几道
         public let valid: Int
@@ -544,11 +544,15 @@ public struct AccountFingerprint: Sendable, Equatable {
         public let tentative: Bool
         /// cca 的说明（额度用完、换了模型、等了多久没答完……；清理过）
         public let note: String?
+        /// 回答像要的模型的比例（0～1，到 0.01）和下结论用的阈值（百分之几：那台电脑上这种工具现在的，比例不到它算疑似降智）：比出来的才有，
+        /// 旧的结论（3.9.19 及以前别的设备检测的）、旧版的宿主没有
+        public let share: Double?
+        public let threshold: Int?
 
         public var id: String { series }
 
         public init(series: String, label: String, verdict: String, valid: Int, asked: Int, like: String? = nil, confidence: Double? = nil,
-                    top: String? = nil, tentative: Bool = false, note: String? = nil) {
+                    top: String? = nil, tentative: Bool = false, note: String? = nil, share: Double? = nil, threshold: Int? = nil) {
             self.series = series
             self.label = label.isEmpty ? series.capitalized : label
             self.verdict = verdict
@@ -559,6 +563,8 @@ public struct AccountFingerprint: Sendable, Equatable {
             self.top = top
             self.tentative = tentative
             self.note = note
+            self.share = share
+            self.threshold = threshold
         }
 
         /// 结论码不像样（不是小写字母和下划线）、没有系列的不要
@@ -569,17 +575,22 @@ public struct AccountFingerprint: Sendable, Equatable {
             let count = { (k: String) in min(max(roundedInt(j[k]) ?? 0, 0), 99) }
             self.init(series: series, label: clean(j["label"], 16), verdict: verdict, valid: count("valid"), asked: count("asked"),
                       like: Texts0.nonEmpty(clean(j["like"], 32)), confidence: finiteNumber(j["confidence"]).flatMap { (0...1).contains($0) ? $0 : nil },
-                      top: Texts0.nonEmpty(clean(j["top"], 48)), tentative: jsonBool(j["tentative"]) ?? false, note: Texts0.nonEmpty(clean(j["note"], 120)))
+                      top: Texts0.nonEmpty(clean(j["top"], 48)), tentative: jsonBool(j["tentative"]) ?? false, note: Texts0.nonEmpty(clean(j["note"], 120)),
+                      share: finiteNumber(j["share"]).flatMap { (0...1).contains($0) ? $0 : nil },
+                      threshold: roundedInt(j["threshold"]).flatMap { ManageOp.thresholdRange.contains($0) ? $0 : nil })
         }
+
+        /// 回答像要的模型的比例是百分之几（四舍五入，同电脑上的 cca、Mac App）：没有比例时是 nil
+        public var sharePercent: Int? { share.map { Int(($0 * 100).rounded()) } }
 
         /// 认得的结论码（PROTOCOL 3.6）
         public static let verdicts: Set<String> = ["ok", "downgraded", "mismatch", "other_vendor", "unavailable", "limit", "login", "unscorable",
                                                    "not_model", "failed"]
         /// 照着说的结论码：认不出的当 failed（没检测成）
         public var shownVerdict: String { Self.verdicts.contains(verdict) ? verdict : "failed" }
-        /// 比出来了（像什么、把握才有意义）：正常、疑似降智、和要的不一样、像别家的
+        /// 比出来了（像什么、把握、比例才有意义）：正常、疑似降智、和要的不一样（other_vendor 是旧的疑似降智）
         public var compared: Bool { ["ok", "downgraded", "mismatch", "other_vendor"].contains(shownVerdict) }
-        /// 要提醒的：疑似降智、像别家的模型
+        /// 要提醒的：疑似降智（other_vendor 是旧的疑似降智）
         public var alarming: Bool { ["downgraded", "other_vendor"].contains(shownVerdict) }
     }
 
@@ -621,27 +632,31 @@ public struct AccountFingerprint: Sendable, Equatable {
                   auto: jsonBool(j["auto"]) ?? false, nextEpoch: finiteNumber(j["next"]))
     }
 
-    /// 有要提醒的（疑似降智、像别家的模型）
+    /// 有要提醒的（疑似降智）
     public var alarming: Bool { models.contains(where: \.alarming) }
 }
 
-/// 正在检测这个账号（宿主的 `fpb`，status.rs 取自 PROTOCOL 2.2 账号的 fingerprint_busy）：哪台设备在检测、什么时候开始的、是不是就是那台电脑
+/// 正在检测这个账号（宿主的 `fpb`，status.rs 取自 PROTOCOL 2.2 账号的 fingerprint_busy）：哪台设备在检测、什么时候开始的、是不是就是那台电脑、
+/// 是不是还在排队
 public struct AccountFingerprintBusy: Sendable, Equatable {
     /// 哪台设备（cca 给的名字；可能是空的）
     public let by: String
     public let since: Double?
     /// 就是放上来这份状态的那台电脑
     public let here: Bool
+    /// 还在排队：那台电脑上一次只检测一个账号，前面有在检测的（旧版的宿主不给是 false）
+    public let queued: Bool
 
-    public init(by: String, since: Double? = nil, here: Bool = false) {
+    public init(by: String, since: Double? = nil, here: Bool = false, queued: Bool = false) {
         self.by = by
         self.since = since
         self.here = here
+        self.queued = queued
     }
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any] else { return nil }
-        self.init(by: clean(j["by"], 48), since: finiteNumber(j["since"]), here: jsonBool(j["here"]) ?? false)
+        self.init(by: clean(j["by"], 48), since: finiteNumber(j["since"]), here: jsonBool(j["here"]) ?? false, queued: jsonBool(j["queued"]) ?? false)
     }
 }
 
@@ -683,6 +698,9 @@ public struct HostStatus: Sendable, Equatable {
     /// 那台电脑上 Codex 的自动审查按哪个模型的价格折算（PROTOCOL 2.2 的 config.cost_review）：远程管理的菜单里换它；旧版的宿主不给是 nil
     /// （不放这一项）
     public let costReview: HostCostReview?
+    /// 那台电脑上模型检测的阈值（PROTOCOL 2.2 的 config.fingerprint_threshold）：账号页「模型检测」一节照它说，远程管理的菜单里改它；
+    /// 旧版的宿主不给是 nil（不放这一项）
+    public let fpThreshold: HostFpThreshold?
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
     public let problems: [HostProblem]
     /// 那台电脑封它的时间（那台电脑的钟）
@@ -708,6 +726,7 @@ public struct HostStatus: Sendable, Equatable {
         manage = jsonBool(j["manage"]) == true
         costLine = jsonBool(j["cost_line"])
         costReview = HostCostReview(json: j["cost_review"])
+        fpThreshold = HostFpThreshold(json: j["fp_threshold"])
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
         accounts = (j["accounts"] as? [Any] ?? []).prefix(Self.maxAccounts).compactMap { AccountStatus(json: $0) }.filter { seen.insert($0.id).inserted }
@@ -719,6 +738,47 @@ public struct HostStatus: Sendable, Equatable {
 
     /// 放到服务器上的时间（照这台手机的钟：拿到的时间减去在服务器上放了多久）
     public var putAt: Double { received - age }
+}
+
+/// 那台电脑上模型检测的阈值（宿主的 fp_threshold，同 PROTOCOL 2.2 的 config.fingerprint_threshold）：回答像要的模型的比例不到它算疑似降智，
+/// 每种工具一个（默认 60%）。改了以后已有的结果也照新的阈值说（电脑上的 cca 重新下结论，下一轮账号的状态里就是）。远程管理的菜单里改它
+/// （ManageOp.fpThreshold）
+public struct HostFpThreshold: Equatable, Sendable {
+    /// 默认的（百分之几）
+    public let defaultValue: Int
+    /// 能选的（百分之几，从小到大，都在 ManageOp.thresholdRange 里）
+    public let choices: [Int]
+    /// 各工具现在的（工具名 → 百分之几；没给的照默认）
+    public let tools: [String: Int]
+
+    /// 最多认几个选项
+    static let choicesMax = 99
+
+    public init(defaultValue: Int, choices: [Int], tools: [String: Int]) {
+        self.defaultValue = defaultValue
+        self.choices = choices
+        self.tools = tools
+    }
+
+    /// 不在 1～99 的、重复的选项不要；默认的不像样时照 60
+    init?(json: Any?) {
+        guard let d = json as? [String: Any] else { return nil }
+        let range = ManageOp.thresholdRange
+        let ok = { (n: Int?) in n.flatMap { range.contains($0) ? $0 : nil } }
+        let picks = (d["choices"] as? [Any] ?? []).prefix(Self.choicesMax).compactMap { ok(roundedInt($0)) }
+        let now = d["tools"] as? [String: Any] ?? [:]
+        var tools: [String: Int] = [:]
+        for t in LaunchTemplate.tools {
+            if let v = ok(roundedInt(now[t])) { tools[t] = v }
+        }
+        self.init(defaultValue: ok(roundedInt(d["default"])) ?? 60, choices: Array(Set(picks)).sorted(), tools: tools)
+    }
+
+    /// 这种工具现在的阈值
+    public func percent(_ tool: String) -> Int { tools[tool] ?? defaultValue }
+
+    /// 菜单里给选的：电脑给的，加上现在的（在电脑上改成了别的数时）
+    public func options(current: Int) -> [Int] { Array(Set(choices + [current])).sorted() }
 }
 
 /// 那台电脑上 Codex 的自动审查按哪个模型的价格折算（宿主的 cost_review，同 PROTOCOL 2.2 的 config.cost_review）：自动审查用的模型官方没有

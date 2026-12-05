@@ -1,11 +1,13 @@
 //! 结果：给采样的回复打分、下结论，存进账号目录的 fingerprint.json；终端里的表格、`--json`（PROTOCOL 3.6）和 _gui state 里账号的
-//! `fingerprint`（PROTOCOL 2.2）都照这一份说。
+//! `fingerprint`（PROTOCOL 2.2）都照这一份说。结论照现在的阈值（threshold.rs）说：存着像要的模型的比例和两边最像的那一组，读的时候
+//! 重新判断（view_of），阈值改了不用再检测。
 
-use super::analysis::analyze_outputs;
+use super::analysis::{analyze_outputs, Decision, Ranked};
 use super::data::{self, Data};
 use super::limit;
 use super::sample::Sample;
-use super::verdict::{judge, targets};
+use super::threshold::threshold;
+use super::verdict::{code_for, judge, judge_ranked, percent, targets, Side, Verdict};
 use crate::cmd::arity;
 use crate::core::ctx::ctx;
 use crate::core::model::{acct_id, adir, label_of};
@@ -55,8 +57,8 @@ fn failure_of(tool: &Tool, samples: &[Sample]) -> (&'static str, String) {
     }
 }
 
-/// 一个系列的结果：(给人看、给界面的那一份，连着打分细节和回复的那一份)
-fn model_result(tool: &Tool, entry: &Dict, data: &Data) -> (Dict, Dict) {
+/// 一个系列的结果：(给人看、给界面的那一份，连着打分细节和回复的那一份)；threshold 是这种工具现在的阈值
+fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict, Dict) {
     let series = entry.str("series").map(|s| s.to_string()).unwrap_or_default();
     let label = entry.str("label").map(|s| s.to_string()).unwrap_or_default();
     let request = entry.get("request").unwrap_or(V::None);
@@ -97,23 +99,107 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data) -> (Dict, Dict) {
         }
     };
     detail.set("analysis", analysis.to_v());
-    let v = judge(tool.kind, &series, &analysis);
+    let v = judge(tool.kind, &series, &analysis, threshold);
     summary.set("verdict", v.code);
     summary.set("tentative", v.tentative);
-    summary.set("confidence", v.confidence.map_or(V::None, V::Float));
-    summary.set("like", if v.like.is_empty() { V::None } else { V::from(v.like.as_str()) });
-    if let Some(r) = analysis.results.first() {
-        summary.set(
-            "top",
-            dict! { "id" => r.model.as_str(), "name" => r.display_name.as_str(), "p" => r.probability.map_or(V::None, V::Float) },
-        );
-    }
+    scores(&summary, &v, threshold);
     match v.code {
         "unscorable" => note("有效的回答不够"),
         "not_model" => note("回答不像模型直接写的"),
         _ => {}
     }
     (summary, detail)
+}
+
+/// 合成的一组存成的样子：{like, p, dir, top: {id, name, p}}
+fn side_dict(s: &Side) -> Dict {
+    dict! {
+        "like" => s.like.as_str(), "p" => s.p.map_or(V::None, V::Float), "dir" => s.dir,
+        "top" => dict! { "id" => s.top.id.as_str(), "name" => s.top.name.as_str(), "p" => s.top.p.map_or(V::None, V::Float) },
+    }
+}
+
+/// 一个系列的结论里存的比例（share）、两边最像的那一组（own：要的系列；alt：别的组里最像的）和下结论用的阈值（读的时候照现在的
+/// 阈值重新判断要用：rejudge），连着结论说的那一组（show）
+fn scores(m: &Dict, v: &Verdict, threshold: i64) {
+    m.set("share", v.share.map_or(V::None, V::Float));
+    m.set("own", v.own.as_ref().map_or(V::None, |s| V::Dict(side_dict(s))));
+    m.set("alt", v.alt.as_ref().map_or(V::None, |s| V::Dict(side_dict(s))));
+    m.set("threshold", threshold);
+    show(m, v.side().map(side_dict));
+}
+
+/// 结论说的那一组：像什么（like）、那一组的概率（confidence）、组里最像的模型（top）。正常的说要的系列，别的说除了它最像的那一组
+fn show(m: &Dict, side: Option<Dict>) {
+    let s = side.unwrap_or_default();
+    for (k, from) in [("like", "like"), ("confidence", "p"), ("top", "top")] {
+        m.set(k, s.get(from).unwrap_or(V::None));
+    }
+}
+
+/// 比出来了的结论码（有像什么、比例）
+fn compared(code: &str) -> bool {
+    matches!(code, "ok" | "downgraded" | "mismatch" | "other_vendor")
+}
+
+/// 照现在的阈值重新判断一个系列存着的结论（有比例的、比出来了的才判断）：结论、像什么、把握、最像的模型、阈值跟着换
+pub(super) fn rejudge(m: &Dict, threshold: i64) {
+    let Some(share) = m.get("share").and_then(|x| x.as_num()) else { return };
+    if !m.str("verdict").is_some_and(|c| compared(&c)) {
+        return;
+    }
+    let alt = m.dict("alt");
+    let code = code_for(share, threshold, alt.as_ref().and_then(|a| a.str("dir")).as_deref());
+    m.set("verdict", code);
+    m.set("threshold", threshold);
+    show(m, if code == "ok" { m.dict("own") } else { alt });
+}
+
+/// 存着的打分细节里的一个模型
+fn ranked_of(v: &V) -> Option<Ranked> {
+    let d = v.as_dict()?;
+    let s = |k: &str| d.str(k).map(|x| x.to_string()).unwrap_or_default();
+    Some(Ranked {
+        model: d.str("model")?.to_string(),
+        display_name: s("display_name"),
+        family: s("family"),
+        family_name: s("family_name"),
+        score: d.get("score").and_then(|x| x.as_num()).unwrap_or(0.0),
+        probability: d.get("probability").and_then(|x| x.as_num()),
+    })
+}
+
+/// 3.9.19 以前存的结论没有比例：这台设备上检测的（有打分细节）照细节重新算；没有细节的（别的设备检测的、经 Team 拿过来的）正常的
+/// 把把握当比例（那时候正常的把握就是要的系列那一组的概率），别的照存着的说（不显示比例）
+fn upgrade(tool: &Tool, doc: &Dict, m: &Dict, threshold: i64) {
+    if m.get("share").is_some_and(|x| x.as_num().is_some()) || !m.str("verdict").is_some_and(|c| compared(&c)) {
+        return;
+    }
+    let series = m.str("series").map(|s| s.to_string()).unwrap_or_default();
+    let detail = doc.list("detail").map(|l| l.items()).unwrap_or_default();
+    let mine = detail.iter().filter_map(V::as_dict).find(|d| d.str("series").as_deref() == Some(series.as_str()));
+    if let Some(a) = mine.and_then(|d| d.dict("analysis")) {
+        let decision = match a.str("decision").as_deref() {
+            Some("scored") => Decision::Scored,
+            Some("partial") => Decision::Partial,
+            _ => return,
+        };
+        let results: Vec<Ranked> = a.list("results").map(|l| l.items()).unwrap_or_default().iter().filter_map(ranked_of).collect();
+        let v = judge_ranked(tool.kind, &series, decision, &results, threshold);
+        if v.share.is_some() {
+            m.set("verdict", v.code);
+            m.set("tentative", v.tentative);
+            scores(m, &v, threshold);
+        }
+        return;
+    }
+    let confidence = m.get("confidence").and_then(|x| x.as_num());
+    if let (Some("ok"), Some(c)) = (m.str("verdict").as_deref(), confidence) {
+        let like = m.get("like").filter(|l| l.truthy()).unwrap_or_else(|| m.get("label").unwrap_or(V::None));
+        m.set("share", c);
+        m.set("own", dict! { "like" => like, "p" => c, "dir" => "same", "top" => m.get("top").unwrap_or(V::None) });
+        m.set("alt", V::None);
+    }
 }
 
 /// 等了多久：一分半以内说秒，再长说分钟
@@ -136,12 +222,12 @@ fn short(s: &str) -> String {
     }
 }
 
-/// 一个账号这一次的结果（fp-sample 写的那一份 → fingerprint.json 的内容）
-fn account_result(tool: &Tool, sampled: &Dict, data: &Data, sha: &str, now: f64) -> Dict {
+/// 一个账号这一次的结果（fp-sample 写的那一份 → fingerprint.json 的内容）；threshold 是这种工具现在的阈值
+fn account_result(tool: &Tool, sampled: &Dict, data: &Data, sha: &str, now: f64, threshold: i64) -> Dict {
     let models = List::new();
     let detail = List::new();
     for e in sampled.list("models").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict) {
-        let (s, d) = model_result(tool, &e, data);
+        let (s, d) = model_result(tool, &e, data, threshold);
         models.push(V::Dict(s));
         detail.push(V::Dict(d));
     }
@@ -162,7 +248,8 @@ fn account_result(tool: &Tool, sampled: &Dict, data: &Data, sha: &str, now: f64)
     }
 }
 
-/// 存着的结果里给人看、给界面的那一份（不带打分细节和回复）
+/// 存着的结果里给人看、给界面的那一份（不带打分细节和回复；各系列照存着的说：经 Team 共用的就是这一份，拿到的设备照它自己的
+/// 阈值重新判断）
 pub(super) fn summary_of(doc: &Dict) -> V {
     V::Dict(dict! {
         "checked_epoch" => doc.at("checked_epoch"),
@@ -171,16 +258,38 @@ pub(super) fn summary_of(doc: &Dict) -> V {
     })
 }
 
+/// 同 summary_of，各系列照这种工具现在的阈值重新判断（3.9.19 以前存的先补上比例：upgrade）。存着的文件不动
+pub(super) fn view_of(tool: &Tool, doc: &Dict, threshold: i64) -> V {
+    let models = List::new();
+    for m in doc.list("models").map(|l| l.items()).unwrap_or_default() {
+        match m.as_dict() {
+            Some(d) => {
+                let m = d.copy();
+                upgrade(tool, doc, &m, threshold);
+                rejudge(&m, threshold);
+                // 两边的细节（own、alt）只给重新判断用：App、手机看 verdict、share、threshold 和照结论挑好的 like、confidence、top
+                let _ = m.pop("own");
+                let _ = m.pop("alt");
+                models.push(V::Dict(m));
+            }
+            None => models.push(m),
+        }
+    }
+    let v = summary_of(doc);
+    v.as_dict().expect("summary_of 给的是字典").set("models", V::List(models));
+    v
+}
+
 pub(super) fn result_file(tool: &Tool, key: &str) -> String {
     path::join_all(&[&tool.sroot, "accounts", &acct_id(key, tool), FILE])
 }
 
-/// _gui state 里账号的 `fingerprint`（PROTOCOL 2.2）：上次检测的结果（连着哪台设备查的、是不是自动查的、主动检测要等到什么时候），
-/// 没检测过是 null。只读文件
+/// _gui state 里账号的 `fingerprint`（PROTOCOL 2.2）：上次检测的结果，照现在的阈值说（连着哪台设备查的、是不是自动查的、主动检测
+/// 要等到什么时候），没检测过是 null。只读文件
 pub fn state_view(tool: &Tool, key: &str) -> V {
     match load_quiet(&result_file(tool, key)) {
         Some(V::Dict(doc)) if doc.get("models").is_some_and(|m| m.is_list()) => {
-            let v = summary_of(&doc);
+            let v = view_of(tool, &doc, threshold(tool.name));
             let d = v.as_dict().expect("summary_of 给的是字典");
             let by = doc.str("by").filter(|b| !b.is_empty());
             d.set("by", by.map_or(V::None, |b| V::from(&*b)));
@@ -251,9 +360,9 @@ fn skip_text(why: &str, msg: &str) -> String {
 pub fn verdict_text(code: &str) -> &'static str {
     match code {
         "ok" => "正常",
-        "downgraded" => "疑似降智",
+        // other_vendor：3.9.19 及以前记下的「像别家的模型」，现在也算疑似降智（经 Team 拿来、没有打分细节的旧结论还会有）
+        "downgraded" | "other_vendor" => "疑似降智",
         "mismatch" => "和要的不一样",
-        "other_vendor" => "疑似换了别家的模型",
         "unavailable" => "账号用不了这个模型",
         "limit" => "额度用完了",
         "login" => "没登录",
@@ -271,14 +380,35 @@ fn verdict_color(code: &str) -> &'static str {
     }
 }
 
-/// 一个模型那一行最后的说明：回答像哪个模型（只供参考的注明），或者没检测成的原因。Mac、手机的 fingerprintDetail 一个说法
+/// 结论那一栏：结论的说法，比出来了、有比例的后面跟着像要的模型的比例（「疑似降智 47%」）。Mac、手机的 fingerprintVerdictLabel 一个说法
+fn verdict_label(m: &Dict) -> String {
+    let code = m.str("verdict").map(|s| s.to_string()).unwrap_or_default();
+    let text = verdict_text(&code);
+    match m.get("share").and_then(|x| x.as_num()) {
+        Some(share) if compared(&code) => format!("{text} {}%", percent(share)),
+        _ => text.to_string(),
+    }
+}
+
+/// 一个模型那一行最后的说明：正常的说回答最像参考库里的哪个模型；不正常的说阈值、除了要的模型最像什么（「阈值 60%，另有 44% 像
+/// Gemini 3 Hydrogen」）；只供参考的注明，没检测成的说原因。Mac、手机的 fingerprintDetail 一个说法
 fn model_line(m: &Dict) -> String {
     let code = m.str("verdict").map(|s| s.to_string()).unwrap_or_default();
     let mut parts: Vec<String> = Vec::new();
-    if matches!(code.as_str(), "ok" | "downgraded" | "mismatch" | "other_vendor") {
+    if compared(&code) {
         let top = m.dict("top").and_then(|t| t.str("name")).filter(|n| !n.is_empty());
-        if let Some(like) = top.or_else(|| m.str("like").filter(|l| !l.is_empty())) {
-            parts.push(format!("像 {like}"));
+        let like = top.or_else(|| m.str("like").filter(|l| !l.is_empty()));
+        if code != "ok" {
+            if let Some(t) =
+                m.get("threshold").and_then(|x| x.as_int()).filter(|_| m.get("share").is_some_and(|s| s.as_num().is_some()))
+            {
+                parts.push(format!("阈值 {t}%"));
+            }
+        }
+        match (like, m.get("confidence").and_then(|x| x.as_num())) {
+            (Some(like), Some(p)) if code != "ok" => parts.push(format!("另有 {}% 像 {like}", percent(p))),
+            (Some(like), _) => parts.push(format!("像 {like}")),
+            _ => {}
         }
         if m.truthy("tentative") {
             parts.push("仅供参考".into());
@@ -333,16 +463,22 @@ fn table(rows: &[Row], cols: i64, color: bool, data: Option<&Data>) {
             let lead = if i == 0 { head.clone() } else { " ".repeat(aw) };
             let label = fit(&m.str("label").unwrap_or_default(), 7, true);
             let code = m.str("verdict").map(|s| s.to_string()).unwrap_or_default();
-            let vt = fit(verdict_text(&code), 18, true);
+            let vt = fit(&verdict_label(&m), 18, true);
             let rest = total.saturating_sub(aw + 2 + 7 + 2 + 18 + 2);
             out!("{lead}  {label}  {}  {}", paint(&vt, verdict_color(&code)), fit(&model_line(&m), rest, false));
         }
     }
-    // 这次检测了的才说用的参考数据（都跳过了的、还没有参考数据的不说）
+    // 这次检测了的才说用的参考数据（都跳过了的、还没有参考数据的不说）和百分比是什么、阈值是多少
     if let Some(data) = data.filter(|_| rows.iter().any(|r| r.result.is_some())) {
         let day = data.built_at.get(..10).unwrap_or(&data.built_at);
         out!("");
         out!("{}", paint(&format!("参考数据 {day}（lm-detector，{} 个模型）", data.models.len()), "2"));
+        let tool = t();
+        let thr = threshold(tool.name);
+        out!(
+            "{}",
+            paint(&format!("百分比是回答像要的模型的比例，不到 {thr}% 算疑似降智（{} fingerprint threshold 改）", tool.cmd), "2")
+        );
     }
 }
 
@@ -357,6 +493,7 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
     // 参考数据：要打分时才非有不可（都跳过了的，bash 不下载它）
     let loaded = std::fs::read(data_file()).ok().and_then(|b| data::unpack(&b));
     let now = time();
+    let thr = threshold(tool.name);
     let mut rows = Vec::new();
     for (i, key) in keys.iter().enumerate() {
         let skip = std::fs::read_to_string(path::join(tmp, &format!("{i}.skip"))).ok();
@@ -383,7 +520,7 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
             err!("cca: 参考数据读不了：删掉 {} 再试一次", data_file());
             return exit(1);
         };
-        let doc = account_result(tool, &sampled, data, sha, now);
+        let doc = account_result(tool, &sampled, data, sha, now, thr);
         let by = sampled.str("by").map(|b| b.to_string()).unwrap_or_default();
         let kind = if sampled.str("kind").as_deref() == Some("auto") { "auto" } else { "manual" };
         let value = table_.get(key).unwrap_or(V::None);
@@ -416,7 +553,7 @@ pub fn cmd_fp_render(args: &[String]) -> R<()> {
             accounts.push(V::Dict(dict! {
                 "key" => r.key.as_str(), "label" => label_of(&r.key),
                 "skipped" => r.skipped.as_ref().map_or(V::None, |(w, m)| V::Dict(dict! { "why" => w.as_str(), "msg" => m.as_str(), "text" => skip_text(w, m) })),
-                "result" => r.result.as_ref().map_or(V::None, summary_of),
+                "result" => r.result.as_ref().map_or(V::None, |d| view_of(tool, d, thr)),
                 "last" => last,
             }));
         }
@@ -502,15 +639,68 @@ mod tests {
         assert_eq!(uni::width(&fit("中文中文", 5, true)), 5);
         let m = dict! {
             "verdict" => "downgraded", "like" => "Sonnet", "confidence" => 0.784, "top" => dict! { "name" => "claude-sonnet-5.5" },
-            "tentative" => false, "asked" => 3, "valid" => 3, "note" => V::None,
+            "tentative" => false, "asked" => 3, "valid" => 3, "note" => V::None, "share" => 0.216, "threshold" => 60,
         };
-        // 只说像哪个模型（参考库里最像的那一个；没有时说系列），把握、几道题有效这些细节不说
-        assert_eq!(model_line(&m), "像 claude-sonnet-5.5");
+        // 不正常的：阈值、除了要的模型最像哪个（参考库里那一组最像的那一个；没有时说系列）和那一组的比例；几道题有效这些细节不说
+        assert_eq!(model_line(&m), "阈值 60%，另有 78% 像 claude-sonnet-5.5");
+        assert_eq!(verdict_label(&m), "疑似降智 22%");
         let t = dict! { "verdict" => "ok", "like" => "Fable", "tentative" => true, "note" => "有效的回答不够" };
         assert_eq!(model_line(&t), "像 Fable，仅供参考，有效的回答不够");
+        assert_eq!(verdict_label(&t), "正常", "没有比例（3.9.19 以前的、没校准过的）：不写百分比");
+        // 3.9.19 以前存的、没有比例的疑似降智：不说阈值
+        let old = dict! { "verdict" => "downgraded", "like" => "Sonnet", "confidence" => 0.784, "top" => V::None };
+        assert_eq!(model_line(&old), "另有 78% 像 Sonnet");
         let f = dict! { "verdict" => "unavailable", "asked" => 1, "valid" => 0, "note" => "Claude Code 改用了 claude-opus-5-5" };
         assert_eq!(model_line(&f), "Claude Code 改用了 claude-opus-5-5");
         assert_eq!(short(&"字".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn verdicts_follow_the_threshold_when_read() {
+        let tool = crate::core::tool::agy();
+        let side = |like: &str, p: f64, dir: &str, top: &str| {
+            V::Dict(dict! { "like" => like, "p" => p, "dir" => dir, "top" => dict! { "id" => top, "name" => top, "p" => p } })
+        };
+        let m = dict! {
+            "series" => "neon", "label" => "Neon", "verdict" => "ok", "tentative" => false, "share" => 0.467, "threshold" => 40,
+            "own" => side("Neon", 0.467, "same", "gemini-4-neon"), "alt" => side("Hydrogen", 0.439, "lower", "gemini-3-hydrogen"),
+            "like" => "Neon", "confidence" => 0.467, "top" => dict! { "name" => "gemini-4-neon" },
+        };
+        let doc = dict! { "tool" => "agy", "checked_epoch" => 1.0, "models" => V::List(List::from_vec(vec![V::Dict(m.clone())])) };
+        let at = |thr: i64| view_of(tool, &doc, thr).as_dict().unwrap().list("models").unwrap().get(0).unwrap().as_dict().unwrap();
+        let strict = at(60);
+        assert_eq!(strict.str("verdict").as_deref(), Some("downgraded"), "阈值改严了：照新的说");
+        assert_eq!(model_line(&strict), "阈值 60%，另有 44% 像 gemini-3-hydrogen");
+        assert_eq!(verdict_label(&strict), "疑似降智 47%");
+        assert_eq!(strict.get("threshold").and_then(|x| x.as_int()), Some(60));
+        let loose = at(45);
+        assert_eq!((loose.str("verdict").as_deref(), loose.str("like").as_deref()), (Some("ok"), Some("Neon")));
+        assert_eq!(model_line(&loose), "像 gemini-4-neon");
+        assert_eq!(m.str("verdict").as_deref(), Some("ok"), "存着的不动");
+        // 3.9.19 以前存的：正常的把把握当比例；有打分细节的照细节算
+        let old = dict! { "series" => "neon", "label" => "Neon", "verdict" => "ok", "like" => "Neon", "confidence" => 0.71, "top" => V::None };
+        let doc = dict! { "checked_epoch" => 1.0, "models" => V::List(List::from_vec(vec![V::Dict(old)])) };
+        let v = view_of(tool, &doc, 75).as_dict().unwrap().list("models").unwrap().get(0).unwrap().as_dict().unwrap();
+        assert_eq!((v.str("verdict").as_deref(), v.get("share").and_then(|x| x.as_num())), (Some("downgraded"), Some(0.71)));
+        let ranked = |model: &str, p: f64| {
+            V::Dict(
+                dict! { "model" => model, "display_name" => model, "family" => "gemini", "family_name" => "Gemini", "score" => 0.0, "probability" => p },
+            )
+        };
+        let analysis = dict! { "decision" => "scored", "results" => V::List(List::from_vec(vec![ranked("gemini-3-argon", 0.5), ranked("gemini-4-carbon", 0.5)])) };
+        let old =
+            dict! { "series" => "carbon", "label" => "Carbon", "verdict" => "downgraded", "like" => "Argon", "confidence" => 0.5 };
+        let doc = dict! {
+            "checked_epoch" => 1.0,
+            "models" => V::List(List::from_vec(vec![V::Dict(old)])),
+            "detail" => V::List(List::from_vec(vec![V::Dict(dict! { "series" => "carbon", "analysis" => analysis })])),
+        };
+        let v = view_of(tool, &doc, 50).as_dict().unwrap().list("models").unwrap().get(0).unwrap().as_dict().unwrap();
+        assert_eq!((v.str("verdict").as_deref(), v.get("share").and_then(|x| x.as_num())), (Some("ok"), Some(0.5)));
+        // 没检测成的不管阈值
+        let failed = dict! { "series" => "neon", "verdict" => "limit", "share" => V::None };
+        rejudge(&failed, 99);
+        assert_eq!(failed.str("verdict").as_deref(), Some("limit"));
     }
 
     #[test]

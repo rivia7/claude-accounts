@@ -88,6 +88,9 @@ enum CcaCommand: Sendable, Hashable {
     /// 模型检测（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：要账号的 `can.fingerprint`。经账号的出口在交互会话里出几道题，
     /// 一个账号几分钟、用掉一点额度；不用同意，结论记进账号目录（之后的 `state` 里账号的 `fingerprint`）
     case fingerprint(ToolID, key: String)
+    /// 模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`，cca 3.9.20 起）：回答像要的模型的比例不到多少算疑似降智，每种工具一个；
+    /// 只改 config.json，emit `fp_threshold`。要 state 的 `config.fingerprint_threshold`
+    case fpThreshold(ToolID, percent: Int)
     /// 可以接入的会话和配对过的机器（`cca remote list [--local] --json`，PROTOCOL 9.1）：只读。local：只要这台 Mac 上的（不联网）；
     /// auto 是这一页开着时的定时刷新（低优先级）。和工具无关，没有前缀。
     case remoteList(local: Bool, auto: Bool)
@@ -173,7 +176,7 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _): return t
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
              .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
@@ -187,7 +190,7 @@ enum CcaCommand: Sendable, Hashable {
         case .usage(_, let k), .check(_, let k): return k
         case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k): return k
         case .mailForget(_, let k, _): return k
-        case .usagePoll, .checkPoll, .reorder, .devicesAll, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
+        case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
@@ -252,6 +255,7 @@ enum CcaCommand: Sendable, Hashable {
         case .mailTrustForwarderOff(_, let k): return prefix + ["mail", "trust-forwarder", k, "off"]
         case .exitTz(_, let k, let on): return prefix + ["tz", k, on ? "on" : "off"]
         case .fingerprint(_, let k): return prefix + ["fingerprint", k, "--json"]
+        case .fpThreshold(_, let p): return prefix + ["fingerprint", "threshold", String(p)]
         case .remoteList(let local, _): return ["remote", "list"] + (local ? ["--local"] : []) + ["--json"]
         case .remoteSwitch(let on): return ["remote", on ? "on" : "off"]
         case .remoteAllow(let peer, let access): return ["remote", "allow", peer, access.rawValue]
@@ -299,7 +303,10 @@ enum CcaCommand: Sendable, Hashable {
         case .checkPoll: return 300
         case .app, .web, .billing, .limitResets, .mailOpen: return 120
         case .mailForget, .mailTrustForwarderOff, .exitTz: return 60
-        case .fingerprint: return 2400   // 两个系列各 3 道题，一道最多等 4 分钟（加上起会话、下载参考数据）
+        // 两个系列各 3 道题，一道最多等 4 分钟（加上起会话、下载参考数据）；这台电脑上一次只检测一个账号，前面有在检测、排着队的要等它们
+        // （每个之间还随机隔 1～3 分钟）
+        case .fingerprint: return 21600
+        case .fpThreshold: return 30   // 只改 config.json
         case .routerSync: return 180
         case .guiUpdate, .update, .updatePublic: return 300
         case .rename, .renameTeam, .reorder: return 60
@@ -333,7 +340,7 @@ enum CcaCommand: Sendable, Hashable {
         case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall: return true
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
-             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint,
+             .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold,
              .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return false
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped: return true   // 改账号表、同步路由器：半路杀掉会留下一半
@@ -360,6 +367,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costHook: return "cost-hook"
         case .costLine: return "cost-line"
         case .costReview: return "cost-review"
+        case .fpThreshold: return "fp-threshold"
         case .remoteList, .remoteTemplates: return nil   // AppModel 保证一次一个
         case .remoteStart: return "remote-start"   // 在别的机器上起会话：一个接一个（那台机器的启动器 3 秒内只认同一台的一次），不和改配对表的排队
         case .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove:

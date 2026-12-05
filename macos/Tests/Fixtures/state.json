@@ -41,6 +41,17 @@
     "leak_check": true,
     "update": "auto",
     "cost_line": true,
+    "fingerprint_threshold": {
+      "default": 60,
+      "min": 1,
+      "max": 99,
+      "choices": [30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95],
+      "tools": {
+        "claude": 60,
+        "codex": 70,
+        "agy": 60
+      }
+    },
     "cost_review": {
       "model": "codex-auto-review",
       "as": "gpt-6-luna",
@@ -4455,6 +4466,8 @@
                 "valid": 3,
                 "verdict": "ok",
                 "tentative": false,
+                "share": 0.98,
+                "threshold": 60,
                 "confidence": 0.98,
                 "like": "Fable",
                 "top": {
@@ -4473,6 +4486,8 @@
                 "valid": 3,
                 "verdict": "downgraded",
                 "tentative": false,
+                "share": 0.12,
+                "threshold": 60,
                 "confidence": 0.86,
                 "like": "Sonnet",
                 "top": {
@@ -7196,6 +7211,12 @@
             "running": false,
             "sessions": 0,
             "since_epoch": null
+          },
+          "fingerprint_busy": {
+            "by": "this-mac",
+            "since": 1794041900.0,
+            "here": true,
+            "queued": true
           },
           "can": {
             "app": true,

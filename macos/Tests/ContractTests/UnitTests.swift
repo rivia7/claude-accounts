@@ -235,6 +235,11 @@ func watcherTests() async {
         ("/Users/me/.cca/agy.json", .state), ("/Users/me/.cca/agy/accounts/gina-1/cli-7.json", .state),
         ("/Users/me/.cca/agy/accounts/gina-1/health.json", .state), ("/Users/me/.cca/agy.json.tmp1", nil),
         ("/Users/me/.cca/agy/accounts/gina-1/gemini/antigravity-cli/antigravity-oauth-token", nil),
+        // 模型检测：结论、这台设备上正在检测 / 排着队（账号目录里的锁：开始排队、开始问、结束各写一次）；工作目录、别处的同名文件不看
+        ("/Users/me/.cca/accounts/bob-1/fingerprint.json", .state), ("/Users/me/.cca/accounts/bob-1/fingerprint.lock", .state),
+        ("/Users/me/.cca/codex/accounts/frank-1/fingerprint.lock", .state), ("/Users/me/.cca/agy/accounts/gina-1/fingerprint.json", .state),
+        ("/Users/me/.cca/accounts/bob-1/fingerprint.json.cca-9.tmp", nil), ("/Users/me/.cca/fingerprint/queue.lock", nil),
+        ("/Users/me/.cca/fingerprint/queue/00000001794041900000-123", nil), ("/Users/me/.cca/fingerprint/work/x.json", nil),
     ]
     var bad: [String] = []
     for (p, want) in cases where CcaWatcher.classify(path: p, homes: homes) != want { bad.append(p) }

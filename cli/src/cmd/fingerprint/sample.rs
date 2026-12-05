@@ -973,7 +973,8 @@ fn stops(fail: Option<&str>) -> bool {
 
 /// `py fp-sample 工具的命令 账号 输出文件 [auto|manual]`：在账号的环境里（bash 的 fp_one 设好的出口和环境）给旗舰、次旗舰各出
 /// 三道题，每道题一个交互会话，问完就删掉（clean.rs）；每答完一道就把到这里为止的写进输出文件（JSON，fp-render 读）。登录失效的
-/// 不再问下一个模型。开始前先占住这个账号（limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查）时输出文件里只有 skipped
+/// 不再问下一个模型。开始前先拿住这个账号、排队（queue.rs：这台设备上一次只检测一个账号，上一个查完随机隔一会儿），排到了再占住
+/// （limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查）时输出文件里只有 skipped
 pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
     crate::cmd::arity("cmd_fp_sample", args, 3, 4)?;
     let (bin, key, out) = (&args[0], &args[1], &args[2]);
@@ -998,15 +999,33 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
             Ok(())
         }
     };
-    let mut held = match super::limit::claim(tool, key, &value, kind) {
+    // 先拿住这个账号（排着队的也算：这台设备上同一个账号不排两次），再排队（queue.rs：这台设备上一次只检测一个账号，先来的先查）
+    let mut held = match super::limit::hold(tool, key, kind) {
         Ok(h) => h,
         Err(g) => {
             doc.set("skipped", dict! { "why" => g.why(), "text" => g.text(time()) });
             return save(&doc);
         }
     };
+    crate::cmd::remote::status_kick(); // 手机上照它说排着队（App 看着账号目录里的 LOCK）
+    let Some(mut turn) = super::queue::wait_turn(&interrupted) else {
+        doc.set("error", if interrupted() { "检测被打断了" } else { "排不了队：~/.cca/fingerprint 写不了" });
+        return save(&doc);
+    };
+    // 排到了才占住（排着队的时候别的设备可能查过了、正在查）
+    if let Err(g) = super::limit::claim(tool, key, &value, &mut held) {
+        doc.set("skipped", dict! { "why" => g.why(), "text" => g.text(time()) });
+        return save(&doc);
+    }
     doc.set("by", held.by.as_str());
     doc.set("kind", kind);
+    // 上一个检测完以后随机隔一会儿再开始
+    if !super::queue::pause_after_last(&interrupted) {
+        doc.set("error", "检测被打断了");
+        return save(&doc);
+    }
+    held.start();
+    crate::cmd::remote::status_kick(); // 手机上照它说正在检测
     let plan = match Plan::new(bin, key, &value) {
         Ok(p) => p,
         Err(e) => {
@@ -1035,6 +1054,7 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
             continue;
         }
         for c in generate(asks()) {
+            turn.asked = true; // 起了会话：查完以后下一个隔一会儿再开始（一道都没问的不让后面的等）
             let s = plan.ask(&target, &model, &c);
             samples.push(s.to_v());
             save(&doc)?;
@@ -1046,7 +1066,8 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
     }
     doc.set("finished_epoch", time());
     save(&doc)?;
-    // 补删没找到会话记录的那几道题（照工作目录；这台设备上还有别的检测在跑时不扫，它们最后自己扫）
+    // 轮到下一个（它先隔一会儿），再补删没找到会话记录的那几道题（照工作目录；这台设备上还有别的检测在跑时不扫，它们最后自己扫）
+    drop(turn);
     drop(held.run.take());
     super::clean::sweep();
     Ok(())
