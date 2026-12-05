@@ -20,9 +20,10 @@ import UIKit
 /// - `-test-swipe`：（滚轮以后）等会话里的程序（假的客户端的 scroll：第 0 行是「scroll ready」）画出来，当成手指在当中往下拖 12 行
 ///   （0.4 秒）、松手时每秒还走 40 行（SizedTerminalView.testSwipe，和手势走的同一路：照节奏发滚轮、拼传回来的几帧、惯性、停稳）；
 ///   松手的那一刻、停稳以后各截一张（App 临时目录里的 swipe-1.png、swipe-2.png）→ `swiped 那头翻了几行 frames 几帧 rendered 其中自己画的
-///   veil 盖着的那一层摆了几次`。接着等第 0 行换成另一个（测试退出那个程序、再开一个只比一屏多 9 行、像 less 那样收方向键的），
+///   veil 盖着的那一层摆了几次 …`（后面几项见 SizedTerminalView 的 Roll.metrics）。接着等第 0 行换成另一个（测试退出那个程序、再开一个
+///   画面晚 80 毫秒传回来的），往下拖 24 行（0.8 秒）、松手时每秒还走 30 行 → `swiped …`。再等第 0 行换成只比一屏多 9 行、像 less 那样收方向键的，
 ///   手机上打一个空格（会话照手机排），往下拖 12 行、松手时每秒 60 行（甩到顶）→ `swiped …`，马上往上拖 20 行、每秒 60 行（甩回最下面）→
-///   `swiped …`（头一个不是滚轮是 `swiped fail not-wheel`，没等到是 `not-ready` / `not-again` / `not-sized`，后面是那时的样子）
+///   `swiped …`（头一个不是滚轮是 `swiped fail not-wheel`，没等到是 `not-ready` / `not-lagged` / `not-again` / `not-sized`，后面是那时的样子）
 /// - `-test-sizes`：终端照多大排了 → `shown 列 行`；报给会话的这台手机的窗口大小 → `natural 列 行`
 /// - `-test-push-only`：「已关闭的会话也推送」关掉（只推 App 里开着的会话）
 /// - `-test-push-token <十六进制>`：不向 Apple 要推送令牌，用这个；当作允许发通知、不弹那一问。配好以后在服务器上登记 →
@@ -187,13 +188,22 @@ enum TestDriver {
             say("swiped fail not-wheel \(v.scrollTarget)")
             return false
         }
-        guard await swiped(v, rows: 12, seconds: 0.4, fling: 40, shots: true) else { return false }
-        // 测试那头退出、马上再开一个短的（第 0 行写着有几行，和这一个不一样：中间那一下不一定看得到）
-        let first = v.testRows().first
-        guard await until(30, { ready() && v.testRows().first != first }) else {
-            say("swiped fail not-again \(v.scrollTarget) [\(v.testRows().first ?? "")]")
-            return false
+        // 测试那头退出、马上再开下一个（第 0 行写着，和这一个不一样）
+        func next(_ why: String) async -> Bool {
+            let first = v.testRows().first
+            guard await until(30, { ready() && v.testRows().first != first }) else {
+                say("swiped fail \(why) \(v.scrollTarget) [\(v.testRows().first ?? "")]")
+                return false
+            }
+            return true
         }
+        guard await swiped(v, rows: 12, seconds: 0.4, fling: 40, shots: true) else { return false }
+        // 画面晚 80 毫秒传回来的：认出过会挪的那一块，一按下就盖上
+        guard await next("not-lagged") else { return false }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard await swiped(v, rows: 24, seconds: 0.8, fling: 30, shots: false) else { return false }
+        // 再一个短的（中间那一下不一定看得到）
+        guard await next("not-again") else { return false }
         // 方向键算打字（会话照最后打字的那一处排：列数照手机的）：手机上先打一个空格（那个程序不理它），等会话照手机排好、照新的
         // 大小画好再拖
         let surface = TerminalSurface.of(t)

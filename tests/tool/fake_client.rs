@@ -28,12 +28,15 @@
 //!   alt        进备用屏幕、藏光标、开括号粘贴，再回 <alt>
 //!   mouse      进备用屏幕、开鼠标上报（按下、拖动，SGR 的写法：像 Claude Code 的全屏界面），再回 <mouse>
 //!   scroll N   像 Claude Code 的全屏界面那样翻页（手机上手指拖动的端到端，tests/ios_kit.rs）：进备用屏幕、开鼠标上报、
-//!              终端不回显、有一个字节就读；第 0 行是「── scroll ready N ──」，最后两行是一条线和「offset 翻了几行」，中间是 N 行
-//!              里的一段（翻 0 行时是最后那几行）。一格往上的滚轮（SGR 的 64）往回翻一行、往下的（65）往新的翻一行，到头了不动；
+//!              终端不回显、有一个字节就读；第 0 行是「── scroll ready N ──」（N 连着后面的照写：「── scroll ready +9 keys ──」），
+//!              最后两行是一条线和「offset 翻了几行」，中间是 N 行里的一段（翻 0 行时是最后那几行）。
+//!              一格往上的滚轮（SGR 的 64）往回翻一行、往下的（65）往新的翻一行，到头了不动；
 //!              一次读到的都办完再整块重画（光标挪到每一行开头写，不卷动）。收到 q：退出备用屏幕、关鼠标上报、终端换回来，
 //!              回 <scrolled 翻了几行>
 //!   scroll N keys  同上，像 less 那样：不开鼠标上报、开 DECCKM（方向键是 ESC O A），↑ 往回翻一行、↓ 往新的翻一行。
 //!              N 写成 +M 是比一屏多 M 行（终端改了大小也是：最多往回翻 M 行）。终端改了大小照新的大小重画（不说 <size …>）
+//!   scroll N lag=毫秒  （可以带着 keys）每次重画晚这么久才写出去，像隔着网络传回来：收到的滚轮、方向键照样马上翻，画好的几屏按先后
+//!              排着、到点写出去，退出前排着的先写完
 //!   kitty      开 kitty 键盘协议（压一层「消除歧义」：CSI > 1 u，像 Claude Code 那样），再回 <kitty>
 //!   kill       拿 SIGKILL 杀掉自己
 //!   flood      两万行，最后 <flooded>（一次 write）
@@ -51,6 +54,7 @@
 
 use crate::fake::os_text;
 use kit::py::{self, repr_str};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -288,10 +292,12 @@ fn command(line: &[u8], pipe: libc::c_int) {
     } else if cmd == "mouse" {
         say("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h<mouse>\r\n");
     } else if let Some(rest) = cmd.strip_prefix("scroll ") {
-        let mut words = rest.split_whitespace();
-        let n = words.next().unwrap_or("200");
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let n = words.first().copied().unwrap_or("200");
         let total = n.trim_start_matches('+').parse().unwrap_or(200);
-        scroll(Lines { n: total, beyond: n.starts_with('+'), label: n.to_string() }, words.next() == Some("keys"), pipe);
+        let lag = words.iter().find_map(|w| w.strip_prefix("lag=")?.parse().ok()).map_or(Duration::ZERO, Duration::from_millis);
+        let lines = Lines { n: total, beyond: n.starts_with('+'), label: words.join(" ") };
+        scroll(lines, words.contains(&"keys"), lag, pipe);
     } else if cmd == "kitty" {
         say("\x1b[>1u<kitty>\r\n");
     } else if cmd == "kill" {
@@ -330,15 +336,15 @@ fn command(line: &[u8], pipe: libc::c_int) {
     }
 }
 
-/// scroll 有几行：n 行，或者比一屏多 n 行（beyond）；label 是命令里的写法（写在第 0 行）
+/// scroll 有几行：n 行，或者比一屏多 n 行（beyond）；label 是命令里 scroll 后面的那一句（写在第 0 行）
 struct Lines {
     n: usize,
     beyond: bool,
     label: String,
 }
 
-/// scroll N [keys]（见最上面）
-fn scroll(total: Lines, keys: bool, pipe: libc::c_int) {
+/// scroll N [keys] [lag=毫秒]（见最上面）
+fn scroll(total: Lines, keys: bool, lag: Duration, pipe: libc::c_int) {
     // SAFETY: termios 清零后由 tcgetattr 填上；改过的那一份、原来的那一份由 tcsetattr 写回去
     let saved = unsafe {
         let mut t: libc::termios = std::mem::zeroed();
@@ -355,14 +361,19 @@ fn scroll(total: Lines, keys: bool, pipe: libc::c_int) {
     say(if keys { "\x1b[?1049h\x1b[?1h\x1b=\x1b[?25l" } else { "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l" });
     let mut offset = 0usize;
     say(scroll_screen(&total, &mut offset));
+    // 晚 lag 才写出去的那几屏（到点的时刻、画好的那一屏），按先后排着
+    let mut later: VecDeque<(Instant, String)> = VecDeque::new();
     let mut pending: Vec<u8> = Vec::new();
     let mut buf = [0u8; 4096];
     let mut quit = false;
     while !quit {
-        let ready = readable(&[0, pipe], None);
+        let ready = readable(&[0, pipe], later.front().map(|(at, _)| at.saturating_duration_since(Instant::now())));
+        while let Some((_, screen)) = later.pop_front_if(|(at, _)| *at <= Instant::now()) {
+            say(screen);
+        }
         if ready.contains(&pipe) && drain(pipe) {
             // 改了大小：照新的大小重画（不说 <size …>：写在最后一行会把整屏顶上去一行）
-            say(scroll_screen(&total, &mut offset));
+            show(scroll_screen(&total, &mut offset), lag, &mut later);
         }
         if !ready.contains(&0) {
             continue;
@@ -407,12 +418,24 @@ fn scroll(total: Lines, keys: bool, pipe: libc::c_int) {
             }
         }
         pending.drain(..i);
-        say(scroll_screen(&total, &mut offset));
+        show(scroll_screen(&total, &mut offset), lag, &mut later);
+    }
+    for (_, screen) in later {
+        say(screen);
     }
     say(if keys { "\x1b[?1l\x1b>\x1b[?25h\x1b[?1049l" } else { "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l" });
     // SAFETY: 写回进来时的那一份
     unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
     say(format!("<scrolled {offset}>\r\n"));
+}
+
+/// scroll 画好的一屏：lag 是 0 时马上写出去，不然排在 later 的最后，到点再写
+fn show(screen: String, lag: Duration, later: &mut VecDeque<(Instant, String)>) {
+    if lag.is_zero() {
+        say(screen);
+    } else {
+        later.push_back((Instant::now() + lag, screen));
+    }
 }
 
 /// scroll 的一屏：翻了 offset 行（到头了改成到头的那个数）

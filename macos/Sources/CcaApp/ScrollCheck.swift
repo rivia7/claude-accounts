@@ -9,6 +9,8 @@ import AppKit
 /// - `scroll 200`（像 Claude Code 的全屏界面那样收滚轮）：拖 12 行带惯性，App 认出来的翻了几行和那头翻到的一样；一次写过去的不超过 8 格、头一次
 ///   不超过 3 格，两次之间隔开 50 毫秒左右；盖着的那一层用的是 SwiftTerm 画好的那几帧（rendered 0）。截 wheel-1.png（松手的那一刻）、wheel-2.png
 ///   （停稳以后）
+/// - `scroll 200 lag=80`（同上，画面晚 80 毫秒传回来，像隔着网络）：认出过会挪的那一块，一放上去就盖上；拖 24 行带惯性，盖着的那一层
+///   一直跟着手指（手指带着走的几帧里没跟上的不到 5%：没拼上的几行先空着），停在手指（惯性）停下的那一行，那头也翻到那儿
 /// - `scroll +9 keys`（像 less 那样收方向键）：甩到顶停在第 9 行，甩回最下面
 /// - `flood` 以后的本地回滚：拖 30 行带惯性，屏幕最上面那一行正好往回翻了那么多行，要的那几行是 SwiftTerm 画的（draws），没另外画；截 native-1、-2；
 ///   再甩回最下面、拉过头，停在最下面
@@ -114,6 +116,25 @@ enum ScrollCheck {
             }
         } else {
             note(false, "wheel not-ready \(v.scrollTarget()) [\(v.testRows.first ?? "")]")
+        }
+
+        // 同样收滚轮、画面晚 80 毫秒传回来（像隔着网络）：拖着的时候一直跟着手指，松手停在手指停下的那一行
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        send("scroll 200 lag=80\r")
+        if await until(10, { v.testRows.first?.contains("scroll ready 200 lag=80") == true && v.scrollTarget() == .wheel }) {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if let r = await swipe(v, rows: 24, seconds: 0.8, fling: 30) {
+                let n = Int(num(r))
+                note(n >= 24 && num(r, "veil") > 0 && num(r, "rendered") == 0 && num(r, "behind") * 20 <= num(r, "follow")
+                     && Int(num(r, "rest")) == n, "lagged \(r)")
+                let mark = out.count
+                send("q")
+                note(await until(5, { out.text(since: mark).contains("<scrolled \(n)>") }), "lagged-far <scrolled \(n)>")
+            } else {
+                note(false, "lagged 没停下")
+            }
+        } else {
+            note(false, "lagged not-ready \(v.scrollTarget()) [\(v.testRows.first ?? "")]")
         }
 
         // 程序自己翻页、收方向键（像 less）：甩到顶、甩回最下面

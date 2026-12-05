@@ -11,7 +11,7 @@ import QuartzCore
 /// 一层翻转了坐标的图层里（和这里一样从上往下摆）
 @MainActor
 final class ScrollVeil {
-    /// 盖住会挪的那几行；底色是终端的底色：拼出来的那一条到头以后（拉过头）露出来的就是它
+    /// 盖住会挪的那几行；底色是终端的底色：还没拼上的几行（在路上没到的、拉过头的）露出来的就是它
     let layer = CALayer()
     /// 拼出来的那一条：每一截一个图层，摆在「行号 × 行高」上
     private let strip = CALayer()

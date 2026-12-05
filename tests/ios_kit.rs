@@ -1940,6 +1940,22 @@ fn in_the_simulator(t: &mut Ctx) {
     let back = h.mark();
     h.send(b"q");
     h.expect_since(&format!("<scrolled {lines}>"), back);
+    // 同样收滚轮、画面晚 80 毫秒传回来（像隔着网络）：认出过会挪的那一块，一按下就盖上；拖着的时候盖着的那一层一直跟着手指（手指带着走的
+    // 几帧里没跟上的不到 5%：没拼上的几行先空着），停在惯性停下的那一行（rest），那头也翻到那儿
+    let back = h.mark();
+    h.send(b"scroll 200 lag=80\n");
+    let lagged = said("swiped ");
+    let far = num(&lagged, "");
+    assert!(
+        far >= 24
+            && num(&lagged, "veil") > 0
+            && num(&lagged, "rendered") == 0
+            && num(&lagged, "behind") * 20 <= num(&lagged, "follow")
+            && num(&lagged, "rest") == far,
+        "{lagged}"
+    );
+    h.send(b"q");
+    h.expect_since(&format!("<scrolled {far}>"), back);
     // 像 less 那样收方向键的（不开鼠标上报），只比一屏多 9 行：甩到顶，停在那头翻到的第 9 行；再甩回最下面。方向键算打字：App 先打一个
     // 空格，会话照手机排了再拖
     let back = h.mark();
@@ -1954,7 +1970,7 @@ fn in_the_simulator(t: &mut Ctx) {
     for n in ["1", "2"] {
         let _ = std::fs::copy(app_tmp.join(format!("swipe-{n}.png")), shots.join(format!("e2e-swipe-{n}.png")));
     }
-    fsx::write(shots.join("e2e-swipe.txt"), format!("{swiped}\n{top}\n{bottom}\n"));
+    fsx::write(shots.join("e2e-swipe.txt"), format!("{swiped}\n{lagged}\n{top}\n{bottom}\n"));
     // 同一条通知也推了一份（宿主不知道手机在不在前台）：推送服务收到的那一份放进 App 的临时目录，App 像通知扩展那样解开
     let pushed = gw.sandbox.wait_seen(1, secs(30)).remove(0);
     assert_eq!(pushed.token(), token);
