@@ -1,10 +1,14 @@
+#if canImport(CcaRemoteKit)
 import CcaRemoteKit
-import UIKit
+#endif
+import QuartzCore
 
 /// 手指拖着、会话里的程序自己翻页时（Claude Code 的全屏界面收滚轮，less、man 收方向键）盖在终端会挪的那几行上的一层
 /// （docs/dev/ios.md「滚动」）：拿 SwiftTerm 画好的几帧拼成一条（ScrollTape 记着每一截是哪几行），照 ScrollFollow 算的位置挪
 /// （只改一个图层的位置，每秒 120 帧也不费事）。不挪的那几行（输入框、顶上那一问）露着底下的终端。那头翻到了、停稳了就撤掉：
-/// 底下 SwiftTerm 画的是同一帧，看不出换过。只在 SizedTerminalView 里用，摆在终端的图层上（跟着缩放）
+/// 底下 SwiftTerm 画的是同一帧，看不出换过。两个 App 共用这一份（Mac App 由 macos/build.sh 编进去，触控板上下滑时用，本地的回滚也用它：
+/// docs/dev/remote.md「Mac 上用触控板滚动」），都只在 SizedTerminalView 里用：iOS 的摆在终端的图层上（跟着缩放），Mac 的摆在终端图层上
+/// 一层翻转了坐标的图层里（和这里一样从上往下摆）
 @MainActor
 final class ScrollVeil {
     /// 盖住会挪的那几行；底色是终端的底色：拼出来的那一条到头以后（拉过头）露出来的就是它
@@ -59,7 +63,7 @@ final class ScrollVeil {
     }
 
     /// 摆在 position（行）：屏幕上的第 r 行（region 里的）露出的是第 r - position 行。origin：终端视图的 bounds 原点（UIScrollView
-    /// 滚过的距离），width：终端多宽
+    /// 滚过的距离；Mac 上是 0），width：终端多宽
     func show(_ position: Double, origin: CGPoint, width: CGFloat) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)

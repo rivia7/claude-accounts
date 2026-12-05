@@ -79,6 +79,12 @@ done
 SOURCES=()
 while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$HERE/Sources/CcaKit" "$HERE/Sources/CcaApp" -name '*.swift' | LC_ALL=C sort)
 [ ${#SOURCES[@]} -gt 0 ] || die "没找到源文件"
+# 远程会话的终端用触控板上下滑时跟着手指走的那一套和 iOS App 同一份（docs/dev/remote.md「Mac 上用触控板滚动」）：发滚轮、方向键的节奏，
+# 认画面挪了几行、拼画面（iOS 的协议核心里的 Scroll.swift，只用 Foundation），盖在终端上的那一层（iOS App 里的 ScrollVeil.swift）
+for f in "$HERE/../ios/CcaRemoteKit/Sources/CcaRemoteKit/Scroll.swift" "$HERE/../ios/App/Terminal/ScrollVeil.swift"; do
+	[ -f "$f" ] || die "没找到和 iOS App 共用的 $f"
+	SOURCES+=("$f")
+done
 
 OBJ="$BUILD/obj"
 mkdir -p "$OBJ" "$BUILD/icon"

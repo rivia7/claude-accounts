@@ -529,7 +529,8 @@ enum Snapshot {
         return panel
     }
 
-    private static func capture(_ window: NSWindow, to url: URL) async {
+    /// 截一个窗口存成 PNG（ScrollCheck 也用）
+    static func capture(_ window: NSWindow, to url: URL) async {
         do {
             let content = try await SCShareableContent.currentProcess
             guard let sw = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {

@@ -286,6 +286,8 @@
     SwiftTerm 画的一个像素都不差，停稳了撤掉。认出过的那一块记着，同样大小的终端下一次一按下就盖上
   - 松手时每秒还走 150 点以上的照惯性滑（每毫秒剩 0.998，和 UIScrollView 的 `.normal` 一样），慢到每秒 30 点停；停在那头最后翻到的那一行，最多再盖 1.5 秒
     （或者 4 个来回）；手指一按下就停。拖着的时候会话改了大小（方向键算打字，会话改成照手机排：宿主的 `vt::typing`）、程序换了：这一次到此为止，照新的画面接着拖
+  - Mac App 的触控板上下滑用的是同一套：`Scroll.swift`、`ScrollVeil.swift` 由 `macos/build.sh` 编进 Mac App（惯性是系统给的，本地的回滚也盖），
+    见 remote.md「Mac 上用触控板滚动」；改这两份两边一起编、一起测（`.claude/rules/scroll.md`）
   终端放在 `TerminalBox`（UIScrollView）里，照会话的大小排：HELLO 说自己能缩放（标志 4），宿主说会话多大（`SIZE` → CcaRemoteKit 的 `onSize` →
   `TerminalSession.hostSize`），终端定成正好那么多列、行（一格多大照 `getOptimalFrameSize` 算，多给半个点免得 SwiftTerm 取整差一；排完马上
   `layoutIfNeeded`，之后到的输出照新的大小画）。比这块地方宽时缩小到正好放得下宽度（放不下时看最下面那一截），双指捏着放大（最大到平常的字号）、

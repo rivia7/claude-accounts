@@ -32,8 +32,11 @@ bash macos/test.sh 目录           # 真实的 cca 输出（tests/regress.sh 10
 ```
 
 - `Tests/ContractTests/` 是不用测试框架的小程序（`main.swift` 是入口，其它文件按节分：Harness、Generic、FixtureAssertions、Doubles、
-  ProtocolTests、UnitTests、ModelTests、OfficeTests、FeatureTests、TerminalTests、PollingTests、ClientUpdateTests、FlowTests、AccountListTests、DevicesTests、APIKeyTests、WeeklyUsageTests、CostTests）：`check(名字, 条件)` 打印 PASS / FAIL，有失败就非 0 退出。只和 CcaKit 一起编（本机架构）。
+  ProtocolTests、UnitTests、ModelTests、OfficeTests、FeatureTests、TerminalTests、PollingTests、ClientUpdateTests、FlowTests、AccountListTests、DevicesTests、APIKeyTests、WeeklyUsageTests、CostTests、TrackpadTests）：`check(名字, 条件)` 打印 PASS / FAIL，有失败就非 0 退出。只和 CcaKit 一起编（本机架构）。
 - `test.sh` 还检查 CcaKit 没有 `import SwiftUI / AppKit`。临时文件都在 `macos/build/tmp`。
+- 触控板上下滑的端到端只在调试版里（`ScrollCheck.swift`，docs/dev/remote.md「Mac 上用触控板滚动」）：先 `cd cli && cargo build --profile kit -p cca-tests`（假的客户端），再
+  `CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SCROLL_CHECK=/tmp/scroll CCA_GUI_SCROLL_CLIENT="$PWD/cli/target/kit/cca-test" macos/build/cca.app/Contents/MacOS/cca`，
+  约 20 秒，结果在 `scroll.txt`（`ok` / `FAIL` 一项一行，都过了退出码 0），截图要屏幕醒着。和截图模式一样只读演示数据，自己的窗口放在别的窗口后面
 - 通用不变量（两种模式都跑）：每个文件都能解码、`version`/`kind` 对、槽位的端口 = 7900 + 槽位、空槽位是 REJECT、每个工具的账号键不重复、
   第三方 API 账号的 `api` 对象不带 key、`usage` 只给登录着的官方账号、`usage_weeks` 自洽（按时间排好、还没过完的最多一周且是最后一项、统计的是过完的那几周）、折合金额 `cost` 自洽（周期按时间排好、首尾相接、最多 13 项、`current` 只有最后一项，`days` 正好 30 天，每台设备的 `weeks_usd` / `days_usd` 和周期一一对应，数字不是负的，同步状态和扫描状态的值认识或者能降级显示）、`summary` 和槽位一致、事件逐行解析、consent 的 grant 是 `item:scope`……；
   再把每个文件改一改（加不认识的字段、整数和浮点数互换、不认识的枚举值、类型不对的字段）确认照样解码、不丢元素。
@@ -197,12 +200,14 @@ Sources/CcaKit/        只用 Foundation / Observation / CoreServices（可测�
                        Texts（文字、颜色档、补救、标记）、Diagnosis（一个账号的问题，按要紧程度排好）、Employee（总览里一个账号的状态、点名）、
                        WhatsNew（每个版本更新了什么、版本号的先后）、APIKey（API key 的明文只在这里：KeyReveal、机密剪贴板）、
                        CostView / CostTexts（折合金额的图怎么排：纵轴的刻度、横轴的范围、写哪些日期；金额、token 数和提示的文字）、
-                       RemoteTerminal（界面里开着的一个终端：什么时候起进程、字节进出、断开）
+                       RemoteTerminal（界面里开着的一个终端：什么时候起进程、字节进出、断开）、TrackpadScroll（触控板上下滑：一次滑动的几个阶段、
+                       本地的回滚翻到哪一行画一帧）
 Sources/CcaApp/        SwiftUI + AppKit：入口和生命周期（CcaApp）、主窗口和提示条（MainWindow）、侧栏（Sidebar）、总览（OfficePage；插画 DeskArt）、
                        套餐徽章（PlanBadge）、账号页（AccountDetail：页头；
                        UsageCard：用量；WeeklyUsage：每周用量的图（一排竖着的用量条）；CostSection：折合金额的一节和柱状图（CostBarChart）；SlotChart：按时间排的柱状图的骨架（每周用量、折合金额共用）和纵轴那一栏（AxisColumn）；APIKeySection：API key 那一行和第三方 API 账号的一节；RouteSection：线路与出口检测；DevicesSection：连着哪些设备）、用量统计（UsageStatsPage）、折合金额（CostStats）、分流页和分流图（RoutingPage）、菜单栏（MenuBarContent）、对话框和弹层（Prompter）、
-                       可见性（Visibility）、颜色和小部件（Format）、玻璃和内容层的组件、版心和两栏（Glass）、新手引导（Guide）、外观和设置窗口（Appearance）、调试版的截图模式（Snapshot）、
-                       远程会话（RemoteSessionsPage：列表、已配对的机器、接入会话时的终端；TerminalSurface：SwiftTerm 的视图，App 里只有它 import SwiftTerm）
+                       可见性（Visibility）、颜色和小部件（Format）、玻璃和内容层的组件、版心和两栏（Glass）、新手引导（Guide）、外观和设置窗口（Appearance）、调试版的截图模式（Snapshot）和触控板上下滑的端到端（ScrollCheck）、
+                       远程会话（RemoteSessionsPage：列表、已配对的机器、接入会话时的终端；TerminalSurface：SwiftTerm 的视图，App 里只有它 import SwiftTerm；
+                       触控板上下滑用和 iOS App 共用的 ios/CcaRemoteKit 的 Scroll.swift、ios/App/Terminal/ScrollVeil.swift，build.sh 编进来）
 Vendor/SwiftTerm/      终端的显示（MIT，上游的源码原样放着，单独编成一个模块；来历和更新的办法见里面的 README.md）
 Tests/ContractTests/   契约测试
 Tests/Fixtures/        手写的样例（假数据：US-A…US-D、HK-A、192.0.2.10、203.0.113.x、example.com）
