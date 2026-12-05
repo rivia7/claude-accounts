@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.21", title: "滑动远程终端不再中途顿一下", points: [
+            .init(symbol: "hand.draw",
+                  text: "在 Claude Code、Codex 的远程会话里用触控板、妙控鼠标上下滑动终端，画面不再滑到一半顿一下：照手指的速度和网络的快慢提前多翻几行，还没传过来的几行先空着，到了就补上。"),
+            .init(symbol: "scope",
+                  text: "松手后停在手指停下的那一行：网络卡一下、少翻了一格时会自己纠正，不再多翻几行，也不会停得离手指很远。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 上用手指滑也一样（要 TestFlight 上的新版）；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.9.20", title: "模型检测显示比例，阈值可以自己调", points: [
             .init(symbol: "percent",
                   text: "模型检测改说「疑似降智」：结论后面写着回答像要的模型的比例，不到阈值就算疑似降智；已有的结果也照现在的阈值说。"),

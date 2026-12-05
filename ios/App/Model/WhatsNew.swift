@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 29, date: "12 月 5 日", title: "滑动远程终端不再中途顿一下", points: [
+            .init(symbol: "hand.draw", text: "在 Claude Code、Codex 的远程会话里上下滑动终端，画面不再滑到一半顿一下：照手指的速度和网络的快慢提前多翻几行，还没传过来的几行先空着，到了就补上。"),
+            .init(symbol: "scope", text: "松手后停在手指停下的那一行：网络卡一下、少翻了一格时会自己纠正。电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 28, date: "12 月 5 日", title: "模型检测显示比例，阈值可以自己调", points: [
             .init(symbol: "percent", text: "模型检测改说「疑似降智」：结论后面写着回答像要的模型的比例，不到阈值就算疑似降智；阈值在电脑名字右边的「⋯」里按 Claude、ChatGPT、Gemini 分别改，默认 60%。"),
             .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.20，改阈值还要那台电脑允许远程管理；电脑上一次只检测一个账号，几个账号排队一个一个测。"),
