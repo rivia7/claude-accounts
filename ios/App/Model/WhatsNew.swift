@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 24, date: "12 月 5 日", title: "滑动远程终端更跟手", points: [
+            .init(symbol: "hand.draw", text: "上下滑动远程会话的终端，画面跟着手指走，高刷屏上每秒 120 帧；松手后带惯性滑一段再停下，滑到头会拉过头再弹回。"),
+            .init(symbol: "terminal", text: "Claude Code 的全屏界面不再一下跳好几行、要等一下才动，less、man 这类自己翻页的程序也一样。电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 23, date: "12 月 4 日", title: "折合金额的合计不再重复算，只算经 cca 登录的账号", points: [
             .init(symbol: "dollarsign.circle", text: "电脑经几个 Team 和这台手机配对时，它的「不在列表里的账号」「无法识别账号」和会话用量里认不出账号的会话只算一份，合计不再偏多。"),
             .init(symbol: "questionmark.circle", text: "「无法识别账号」照旧单独列在最下面，写「未计入合计」，不再算进合计。"),
