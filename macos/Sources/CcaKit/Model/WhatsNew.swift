@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "3.9.19", title: "模型检测每天自动做两次，检测完不留对话", points: [
+            .init(symbol: "clock.arrow.circlepath",
+                  text: "每天 6 点、18 点以后，cca 用有空的设备给登录着的官方账号各自动检测一次；同一个账号 2 小时内只能手动检测一次，同一个 Team 里登录了这个账号的设备一起算。"),
+            .init(symbol: "trash",
+                  text: "检测时问的那几道题，问完就从 Claude Code、Codex、Antigravity 的会话记录里删掉，不再出现在会话用量里，也不算进折合金额；3.9.17 检测时留下的也会清掉。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "Mac 和 iPhone、iPad 上的账号页都写着上次在哪台设备上检测、几点以后可以再测（手机上要 TestFlight 上的新版），说明也改得更简短了；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "3.9.18", title: "Team 不再分配的账号可以直接删除", points: [
             .init(symbol: "trash",
                   text: "Team 不再分配、这台 Mac 上原本就有的账号，页顶的提示条里改成「删除…」和「保留」：删除和 cca rm 一样，退出登录，删掉登录凭证和浏览器资料，共享的会话和记忆不受影响，删除前会再确认一次。"),

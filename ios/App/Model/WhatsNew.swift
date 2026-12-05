@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 27, date: "12 月 5 日", title: "模型检测每天自动做两次，检测完不留对话", points: [
+            .init(symbol: "clock.arrow.circlepath", text: "模型检测每天 6 点、18 点以后由电脑各自动做一次；同一个账号 2 小时内只能检测一次，账号页写着上次在哪台电脑上检测、几点以后可以再测。"),
+            .init(symbol: "desktopcomputer", text: "检测时问的题问完就删掉，不再出现在会话用量里；要电脑上的 cca 更新到 3.9.19。"),
+        ], art: "office"),
         ReleaseNote(n: 26, date: "12 月 5 日", title: "Team 不再分配的账号可以直接删除", points: [
             .init(symbol: "trash", text: "Team 不再分配电脑上原本就有的账号时，账号页名字下面那一块改成「保留」和「删除…」：删除和电脑上的 cca rm 一样，会退出登录、删掉登录凭证和浏览器资料，删除前在手机上确认。"),
             .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.18，还要那台电脑允许远程管理；没更新的电脑上仍是「移出账号列表」。"),
