@@ -4,6 +4,8 @@ package com.cca.remote.guest
 
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountDropped
+import com.cca.remote.kit.AccountFingerprint
+import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
@@ -11,6 +13,7 @@ import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostTokens
 import com.cca.remote.kit.HostCost
+import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostRemovedShare
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostSessionModel
@@ -169,6 +172,18 @@ internal fun statusChecks(v: Map<String, Any?>) {
             rv?.choices?.map { it.id } == listOf("gpt-6.2-astra", "gpt-6-luna", "gpt-6-astra") && rv?.choices?.firstOrNull()?.name == "GPT-6.2 Astra" &&
             rv?.choices?.getOrNull(1)?.name == "gpt-6-luna" && rv?.let { Texts0.nonEmpty(it.choices.getOrNull(2)?.name) } == "gpt-6-astra",
         "自动审查的等效模型（不像模型名的、重复的不要；没写名字的用模型名；现在按的那个不在能选的里面时补上）：${rv}",
+    )
+    val ft = s?.fpThreshold
+    check(
+        ft != null && ft.defaultValue == 60 && ft.choices == listOf(30, 60, 70, 95) && ft.tools == mapOf("claude" to 70) && ft.percent("claude") == 70 &&
+            ft.percent("codex") == 60 && ft.options(72) == listOf(30, 60, 70, 72, 95) && ft.options(60) == ft.choices,
+        "模型检测的阈值（不在 1～99 的、重复的、不是数的不要，四舍五入；不认得的工具、样子不对的照默认）：${ft}",
+    )
+    check(
+        HostFpThreshold.fromJson(mapOf("default" to 0L, "choices" to "x"))?.defaultValue == 60 &&
+            HostFpThreshold.fromJson(mapOf("default" to 0L))?.choices == emptyList<Int>() &&
+            HostFpThreshold.fromJson("x") == null && HostFpThreshold.fromJson(null) == null,
+        "模型检测的阈值：默认的不像样时照 60；不是对象的不认（旧版的宿主不给：菜单里没有这一项）",
     )
     val c = first?.cost
     if (c != null) {
@@ -450,7 +465,8 @@ internal fun statusChecks(v: Map<String, Any?>) {
     check(
         lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.androidApp == wm["android"] as? String &&
             lean?.remoteOn == true && lean?.allow == "view" &&
-            lean?.problems?.size == 5 && lean?.costLine == true && lean?.costReview != null && lean?.costReview == s?.costReview,
+            lean?.problems?.size == 5 && lean?.costLine == true && lean?.costReview != null && lean?.costReview == s?.costReview &&
+            lean?.fpThreshold != null && lean?.fpThreshold == s?.fpThreshold,
         "放不下时那台电脑那几样照样带着",
     )
     check(statusOpen(statusKeys(p), st["other_pid"] as? String ?: "", st["blob"], 0.0, now) == null, "配对编号不对解不开")
@@ -503,7 +519,7 @@ internal fun exitTzChecks(macc: String) {
     )
 }
 
-/** 账号的状态里的 dropped（Team 不再给、还没定收起来还是留着；status.rs 的 doc_for：只给能远程管理的手机） */
+/** 账号的状态里的 dropped（Team 不再给、还没定删除还是保留；status.rs 的 doc_for：只给能远程管理的手机） */
 internal fun droppedChecks(macc: String) {
     fun row(d: Any?): AccountStatus? {
         val j = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a")
@@ -513,10 +529,117 @@ internal fun droppedChecks(macc: String) {
     check(
         row(mapOf("id" to "1234567890abcdef", "name" to " 书房\u0007组 "))?.dropped == AccountDropped("1234567890abcdef", "书房组") &&
             row(mapOf("id" to "1234567890abcdef"))?.dropped == AccountDropped("1234567890abcdef") &&
+            row(mapOf("id" to "1234567890abcdef", "del" to true))?.dropped == AccountDropped("1234567890abcdef", canDelete = true) &&
+            row(mapOf("id" to "1234567890abcdef", "del" to 1L))?.dropped?.canDelete == false &&
+            row(mapOf("id" to "1234567890abcdef", "del" to "true"))?.dropped?.canDelete == false &&
             row(mapOf("id" to "1234567890ABCDEF"))?.dropped == null && row(mapOf("name" to "x"))?.dropped == null && row(true)?.dropped == null &&
             row(null)?.dropped == null,
-        "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil）；没有、样子不对的是 nil",
+        "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil；del 是 true 才算能删除）；没有、样子不对的是 nil",
     )
+}
+
+/** 模型检测：账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）、fpb（正在检测） */
+internal fun fingerprintChecks(macc: String) {
+    fun row(fp: Any?, can: Any?): AccountStatus? {
+        val j = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a")
+        if (fp != null) j["fp"] = fp
+        if (can != null) j["fp_can"] = can
+        return AccountStatus.fromJson(j)
+    }
+    val good = mapOf(
+        "at" to 1794000100L,
+        "data" to "2026-11-20",
+        "models" to listOf(
+            mapOf(
+                "series" to "fable", "label" to "Fable", "verdict" to "ok", "valid" to 3L, "asked" to 3L, "like" to "Fable", "confidence" to 0.99,
+                "top" to "Claude Fable 5.2", "share" to 0.99, "threshold" to 60L,
+            ),
+            mapOf(
+                "series" to "opus", "label" to "Opus", "verdict" to "downgraded", "valid" to 3L, "asked" to 3L, "like" to "Sonnet", "confidence" to 0.86,
+                "tentative" to true, "share" to 0.125, "threshold" to 70.4,
+            ),
+            mapOf(
+                "series" to "neo", "label" to "\u0007Neo ", "verdict" to "zz_future", "valid" to 500L, "asked" to -2L, "note" to " 新的\u001b结论 ",
+                "share" to 1.5, "threshold" to 0L,
+            ),
+            mapOf("series" to "bad", "verdict" to "Not OK"), mapOf("verdict" to "ok"), mapOf("series" to "fable", "verdict" to "ok"),
+        ),
+    )
+    val f = row(good, true)?.fingerprint
+    check(
+        f != null && f.models.map { it.series } == listOf("fable", "opus", "neo") && f.checkedEpoch == 1794000100.0 && f.dataDate == "2026-11-20" &&
+            f.models[0] == AccountFingerprint.Model(
+                "fable", "Fable", "ok", 3, 3, like = "Fable", confidence = 0.99, top = "Claude Fable 5.2", share = 0.99, threshold = 60,
+            ) &&
+            f.models[1].tentative && f.alarming,
+        "账号的 fp：每个系列的结论、像什么、把握、最像的模型；结论码不像样、没有系列、重复的系列不认",
+    )
+    val neo = f?.models?.getOrNull(2)
+    check(
+        neo != null && neo.label == "Neo" && neo.verdict == "zz_future" && neo.shownVerdict == "failed" && !neo.compared && !neo.alarming &&
+            neo.valid == 99 && neo.asked == 0 && neo.note == "新的结论",
+        "账号的 fp：认不出的结论照没检测成说（不提醒），个数夹在 0～99，字清理过",
+    )
+    val oddShare = listOf(mapOf("series" to "fable", "verdict" to "ok", "share" to "x", "threshold" to 100L))
+    check(
+        f != null && f.models.map { it.sharePercent } == listOf(99, 13, null) && f.models.map { it.threshold } == listOf(60, 70, null) &&
+            f.models[1].share == 0.125 &&
+            row(mapOf("models" to oddShare), null)?.fingerprint?.models?.firstOrNull()?.let { listOf(it.share == null, it.threshold == null) } == listOf(true, true),
+        "账号的 fp：回答像要的模型的比例（0～1，百分之几四舍五入）、阈值（1～99，四舍五入）；不在范围里、不是数的照没有（旧版的宿主不给）",
+    )
+    val one = listOf(mapOf("series" to "fable", "verdict" to "ok"))
+    check(
+        row(mapOf("models" to emptyList<Any?>()), null)?.fingerprint == null &&
+            row(mapOf("models" to listOf(mapOf("series" to "x", "verdict" to "BAD"))), null)?.fingerprint == null &&
+            row(true, null)?.fingerprint == null && row(null, null)?.fingerprint == null &&
+            row(mapOf("models" to one, "data" to "2026-1-20", "at" to "x"), null)?.fingerprint?.dataDate == null,
+        "账号的 fp：一个系列都认不出、样子不对的是 nil（同没检测过）；参考数据的日期样子不对的不认",
+    )
+    check(
+        row(null, true)?.fingerprintCan == true && row(null, null)?.fingerprintCan == false && row(null, 1L)?.fingerprintCan == false,
+        "账号的 fp_can：true 才认（能请电脑检测模型）",
+    )
+    val shared = row(mapOf("at" to 1794000100L, "by" to " mini\u0007 ", "auto" to true, "next" to 1794007300L, "models" to one), null)?.fingerprint
+    val odd = row(mapOf("by" to "", "auto" to "yes", "next" to "x", "models" to one), null)?.fingerprint
+    check(
+        shared != null && shared.by == "mini" && shared.auto && shared.nextEpoch == 1794007300.0 &&
+            f != null && f.by == null && !f.auto && f.nextEpoch == null &&
+            odd?.let { listOf(it.by == null, !it.auto, it.nextEpoch == null) } == listOf(true, true, true),
+        "账号的 fp：在哪台设备上检测的（清理过）、自动检测的、几点以后可以再检测；没有、样子不对的照没有",
+    )
+    val busy = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a", "fpb" to mapOf("by" to "air", "since" to 1794000000L, "here" to true))
+    check(
+        AccountStatus.fromJson(busy)?.fingerprintBusy == AccountFingerprintBusy("air", 1794000000.0, true) && row(null, null)?.fingerprintBusy == null,
+        "账号的 fpb：正在检测（哪台设备、什么时候开始的、是不是就是那台电脑）；没有是 nil",
+    )
+    busy["fpb"] = mapOf("by" to "mini", "since" to 1794000000L, "here" to true, "queued" to true)
+    val queued = AccountStatus.fromJson(busy)?.fingerprintBusy
+    busy["fpb"] = mapOf("by" to "mini", "queued" to "yes")
+    check(
+        queued != null && queued.queued && queued.here && AccountStatus.fromJson(busy)?.fingerprintBusy?.queued == false,
+        "账号的 fpb：还在排队（那台电脑上一次只检测一个账号）；不是 true 的照没在排队",
+    )
+}
+
+/**
+ * 一台电脑经几个 Team 配对时放上来几份（HostCost.perMachine）：这台电脑自己的那几样（认不出账号的、不在列表里的账号……）一台电脑只认
+ * 一份——me 一样的算一台，照给的先后取头一份有它的；以前的 cca 没给 me 的认不出，一份算一台；没有折合金额的不要
+ */
+internal fun perMachineChecks() {
+    fun host(me: String?, cents: Long): HostCost? {
+        val j = hashMapOf<String, Any?>("prices_date" to "2026-11-01", "unattributed" to cents)
+        if (me != null) j["me"] = me
+        return HostCost.fromJson(j)
+    }
+    val a = "0123456789abcdef"
+    val b = "fedcba9876543210"
+    val hosts: List<Pair<String, HostCost?>> = listOf(
+        "a1" to host(a, 0), "a2" to host(a, 312), "b1" to host(b, 5), "a3" to host(a, 312), "x1" to host(null, 7), "x2" to host("不像编号", 7), "n" to null,
+    )
+    val picked = HostCost.perMachine(hosts, { it.second }, { it.unattributed > 0 }).map { it.first }
+    check(picked == listOf("a2", "b1", "x1", "x2"), "一台电脑经几个 Team 配对：同一台只认头一份有它的，没给 me 的一份算一台：${picked}")
+    val any = HostCost.perMachine(hosts, { it.second }, { true }).map { it.first }
+    check(any == listOf("a1", "b1", "x1", "x2"), "一台电脑经几个 Team 配对：照给的先后，没有折合金额的不要：${any}")
 }
 
 /**

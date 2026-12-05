@@ -21,7 +21,7 @@ use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::arity;
 use crate::cmd::gui::{gui_snapshot_for_phone, is_private_ver, update_check_file, ver_key};
-use crate::cmd::hub::HubKind;
+use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, presence_aid, spawn_background};
 use crate::cmd::settings::home_tilde;
 use crate::core::model::parse_key;
@@ -74,9 +74,13 @@ struct Acct {
     /// 账号的浏览器和桌面 App 用不用出口所在地的时区（快照里账号的 exit_tz）：能切换的（can.exit_tz：macOS 上的官方账号）才有；
     /// 只给能远程管理的手机（doc_for 写成 tz）
     tz: Option<bool>,
-    /// Team 不再给了、这台电脑本来就有、还没定收起来还是留着（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
-    /// （doc_for 写成 dropped；远程管理的 team_park / team_keep 照它问）
+    /// Team 不再分配了、这台电脑本来就有、还没定删除还是保留（快照里账号的 team_dropped：Team 的编号、名字）：只给能远程管理的手机
+    /// （doc_for 写成 dropped，带着 `"del": true`：这台电脑的 cca 能删（3.9.18 起），手机照它给「删除」，没有的是旧版、只有「移出」；
+    /// 远程管理的 team_rm / team_keep / team_park 照它问）
     dropped: Option<(String, String)>,
+    /// 能检测模型（快照里账号的 can.fingerprint：装了工具）：只给能远程管理的手机（doc_for 写成 fp_can；手机照它给「检测模型」，
+    /// 远程管理的 fingerprint）
+    fp_can: bool,
 }
 
 /// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
@@ -561,7 +565,8 @@ fn cost_of(c: &Dict, fit: CostFit) -> Option<Dict> {
 }
 
 /// 这台电脑的折合金额里手机要的那几样（PROTOCOL 2.2 的 `cost_total`）：base 照原样放进明文，「无法识别账号」、不在账号表里的账号
-/// 照 CostFit 先算好几档（doc_for 照放多少挑一档）
+/// 照 CostFit 先算好几档（doc_for 照放多少挑一档）。这几样是整台电脑的：经几个 Team 配对的手机每个配对都收到一份，手机照 `me` 认成
+/// 一台、只认一份（Pages.machineHosts）
 struct CostMeta {
     /// 价格表的日期、上次统计的时间（还在做第一次统计时 `scanning`）、这台设备近 30 天认不出是哪个账号的（美分，`unattributed`：只算
     /// 这台设备自己的，几台电脑的加起来不会重复）、这台电脑在设备列表里的编号（`me`：手机看一台设备时照它认出「无法识别账号」、
@@ -573,7 +578,7 @@ struct CostMeta {
     removed: Vec<RemovedCost>,
 }
 
-/// 不在账号表里的账号（删掉了的、收起来的、不经 cca 直接登录的）的用量（`cost_total.removed` 的一项）：一种工具的
+/// 不在账号表里、cca 管过的账号（删掉了的、收起来的）的用量（`cost_total.removed` 的一项）：一种工具的
 struct RemovedCost {
     tool: String,
     /// 一共几个账号（这台设备用过的；按账号分开的只有别的设备的那几个不算）
@@ -584,10 +589,13 @@ struct RemovedCost {
     each: Vec<RemovedEach>,
 }
 
-/// 不在账号表里的一个账号（记不出邮箱的那几个身份并成一个）：这台设备的那一份、别的设备的各一份
+/// 不在账号表里的一个账号（3.9.12 以前的 cca 还给记不出邮箱的那几个身份并成的一个）：这台设备的那一份、别的设备的各一份
 struct RemovedEach {
     /// 邮箱；记不出邮箱的是 None
     email: Option<String>,
+    /// 算账号摘要用的盐：这个账号经哪个 Team 同步过（cca 给的 `hub`）就用那个 Team 的（和列着它的电脑算的一样，不管经哪个配对给手机）；
+    /// 没经 Team 同步过、这台电脑已经不在那个 Team 里时是 None（用这个配对的 Team 的）
+    salt: Option<String>,
     /// 几个账号
     accounts: usize,
     /// 这台设备的那一份（四档）；只有别的设备用过时是 None
@@ -608,6 +616,11 @@ fn level(fit: CostFit) -> usize {
 
 /// 折合金额关着、没有官方账号（`cost_total` 是 null）时是 None
 fn cost_meta(snap: &Dict) -> Option<CostMeta> {
+    cost_meta_with(snap, &|tid| TeamTag::new(tid).and_then(|t| far::team_salt(HubKind::Team(t))))
+}
+
+/// 同 cost_meta，salt_of 是 Team 的编号 → 那个 Team 的盐（测试换成自己的）
+fn cost_meta_with(snap: &Dict, salt_of: &dyn Fn(&str) -> Option<String>) -> Option<CostMeta> {
     let t = snap.dict("cost_total")?;
     let scan = t.dict("scan").unwrap_or_default();
     let d = dict! { "prices_date" => text(&t, "prices_date", 16), "updated" => epoch(&scan, "updated_epoch") };
@@ -638,7 +651,7 @@ fn cost_meta(snap: &Dict) -> Option<CostMeta> {
         .unwrap_or_default()
         .iter()
         .filter_map(|x| x.as_dict())
-        .filter_map(|r| removed_cost(&r))
+        .filter_map(|r| removed_cost(&r, salt_of))
         .collect();
     Some(CostMeta { base: d, orphan, removed })
 }
@@ -646,7 +659,7 @@ fn cost_meta(snap: &Dict) -> Option<CostMeta> {
 /// 这台电脑自己认不出是哪个账号的用量（`cost_total.unattributed.cost` 的 devices 里这台的那一项，PROTOCOL 2.2）：和账号的 cost 一样的样子
 /// （spans、figures；按日历周切），加上这台设备在设备列表里的名字（`name`）、读缓存的和输入的 token（`hit_tokens`：这台的按模型的
 /// 那几行加起来，手机把它和账号的一起算合计的缓存命中率）；fit 不是 Brief 时另带这台的按模型的（`models`：前 COST_MODELS 个，
-/// model_row，token 带几样和账号的一样）。手机的「无法识别账号」那一组一台电脑一行，也算进合计（3.9.8 起）；别的设备的不放（那是经
+/// model_row，token 带几样和账号的一样）。手机的「无法识别账号」那一组一台电脑一行，不算进合计（3.9.13 起；3.9.8～3.9.12 的手机算进了）；别的设备的不放（那是经
 /// Team 同步来的，几个 Team 的都在一起：只放这台自己的，这个配对的手机不会看到别的 Team 的设备）。这台没有这种用量时是 None
 fn orphan_of(c: &Dict, fit: CostFit) -> Option<Dict> {
     let items =
@@ -666,9 +679,9 @@ fn orphan_of(c: &Dict, fit: CostFit) -> Option<Dict> {
 }
 
 /// `cost_total.removed` 的一项读成 RemovedCost：这台设备的那一份是 `mine`（gui_snapshot_for_phone 给的；没有这一项的是以前的样子，
-/// `cost` 就是这台设备的），按账号分开的 `each[].cost` 是这台设备的、`each[].others` 是别的设备的。没有按周、按天的（cost_of 是 None）、
-/// 认不出的不要；哪一份都没有时是 None
-fn removed_cost(r: &Dict) -> Option<RemovedCost> {
+/// `cost` 就是这台设备的），按账号分开的 `each[].cost` 是这台设备的、`each[].others` 是别的设备的、`each[].hub` 是经哪个 Team 同步过
+/// （salt_of 换成那个 Team 的盐）。没有按周、按天的（cost_of 是 None）、认不出的不要；哪一份都没有时是 None
+fn removed_cost(r: &Dict, salt_of: &dyn Fn(&str) -> Option<String>) -> Option<RemovedCost> {
     let tool = r.str("tool").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
     let whole = if r.has("mine") { r.dict("mine") } else { r.dict("cost") }.and_then(|c| removed_of(&c));
     let n = |d: &Dict| d.get("accounts").and_then(|v| v.as_int()).filter(|n| *n > 0).map_or(1, |n| n as usize);
@@ -693,7 +706,8 @@ fn removed_cost(r: &Dict) -> Option<RemovedCost> {
                 .take(COST_DEVICES)
                 .collect();
             let mine = p.dict("cost").and_then(|c| removed_of(&c));
-            (mine.is_some() || !others.is_empty()).then(|| RemovedEach { email, accounts: n(&p), mine, others })
+            let salt = p.str("hub").and_then(|h| salt_of(&h));
+            (mine.is_some() || !others.is_empty()).then(|| RemovedEach { email, salt, accounts: n(&p), mine, others })
         })
         .collect();
     if whole.is_none() && each.is_empty() {
@@ -723,7 +737,8 @@ const COST_REMOVED: usize = 6;
 /// 不在账号表里的账号放进一个配对的那一份（`cost.removed`，3.9.8 起，docs/dev/remote.md「手机上的账号」）：
 /// `[{"tool": 工具, "n": 几个账号, "aid": 账号摘要, "cost": cost_of 那样的（没有 devices、sync、missing）, "others": [...]}]`。
 /// 有这个 Team 的盐、这种工具认得出邮箱的不超过 COST_REMOVED 个时按账号分开：认得出邮箱的一个一项、带 `aid`（和账号的 aid 一样算：
-/// 手机照它去重——别的电脑列着这个账号、那一行的设备里有这台时，这台的这一份已经在那一行里了，不再加），记不出邮箱的并成一项；`cost` 只是
+/// 手机照它去重——别的电脑列着这个账号、那一行的设备里有这台时，这台的这一份已经在那一行里了，不再加；3.9.13 起经 Team 同步过的账号用
+/// 那个 Team 的盐算，和列着它的电脑经那个 Team 的配对给的一样，几个配对给的也一样），记不出邮箱的并成一项；`cost` 只是
 /// 这台电脑的那一份（这台没用过的没有：以前的手机不认没有 `cost` 的，不会多算），以前经 Team 同步过的账号另带别的设备的 `others`：
 /// `[{"k": 设备的编号, "name", "stale": true（很久没同步了才有）, "cost": 那台设备的那一份}]`（手机照账号摘要和设备去重：那台设备也配对着、
 /// 别的电脑列着这个账号而那一行里有它、几台电脑都放了它时只算一次；Brief 时不放：账号那几行也没带按设备的，去不了重）。
@@ -740,6 +755,7 @@ fn removed_doc(list: &[RemovedCost], salt: Option<&str>, fit: CostFit) -> List {
                     if let Some(c) = &p.mine {
                         e.set("cost", c[i].clone());
                     }
+                    let salt = p.salt.as_deref().unwrap_or(salt);
                     if let Some(aid) = p.email.as_deref().and_then(|x| presence_aid(salt, &r.tool, x).ok()) {
                         e.set("aid", aid);
                         if !matches!(fit, CostFit::Brief | CostFit::Off) && !p.others.is_empty() {
@@ -959,6 +975,10 @@ fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option
     // Codex 的自动审查按哪个模型折算（cost/review.rs；PROTOCOL 2.2 的 config.cost_review）：手机上远程管理能换
     if let Some(r) = snap.dict("config").and_then(|c| c.dict("cost_review")) {
         d.set("cost_review", V::Dict(r));
+    }
+    // 模型检测的阈值（fingerprint/threshold.rs；PROTOCOL 2.2 的 config.fingerprint_threshold）：手机上远程管理能改
+    if let Some(r) = snap.dict("config").and_then(|c| c.dict("fingerprint_threshold")) {
+        d.set("fp_threshold", V::Dict(r));
     }
     if let Some(u) = update {
         d.set("update", u);
@@ -1427,7 +1447,99 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
     if !model.is_empty() {
         d.set("model", model);
     }
+    // 上次模型检测的结论（账号页「模型检测」一节、远程管理的 fingerprint 做完以后看的）：检测过才写
+    if let Some(fp) = a.dict("fingerprint").and_then(|f| fp_of(&f)) {
+        d.set("fp", fp);
+    }
+    // 正在检测这个账号（快照里的 fingerprint_busy）：哪台设备（here：就是这台电脑）、什么时候开始的；手机照它灰掉「检测模型」
+    if let Some(b) = a.dict("fingerprint_busy") {
+        let e = dict! { "by" => text(&b, "by", 48) };
+        if let V::Int(t) = epoch(&b, "since") {
+            e.set("since", t);
+        }
+        if flag(&b, "here") {
+            e.set("here", true);
+        }
+        // 还在排队（这台电脑上一次只检测一个账号）
+        if flag(&b, "queued") {
+            e.set("queued", true);
+        }
+        d.set("fpb", e);
+    }
     d
+}
+
+/// 一次模型检测最多几个系列（cca 查旗舰、次旗舰两个）
+const FP_MODELS: usize = 4;
+
+/// 上次模型检测的结论（快照里账号的 `fingerprint`，PROTOCOL 2.2）里手机要的：什么时候查的（`at`）、参考数据是哪天的（`data`）、每个系列的 `series`、`label`、`verdict`
+/// （cca 的结论码，照那台电脑现在的阈值）、`valid` / `asked`（几道题答出来了），像什么时另有 `like`、`confidence`（0～1）、`top`（参考库里
+/// 那一组最像的那个模型的名字），有比例时另有 `share`（像要的模型的比例，0～1）、`threshold`（下结论用的阈值，百分之几），
+/// 只供参考的有 `tentative`，cca 的说明有 `note`（不带邮箱、网址、地址：和远程管理回的话一个规矩）；在哪台设备上检测的 `by`、自动检测的
+/// `auto`、主动检测要等到的 `next`（cca 给的 next_epoch：手机照它灰掉「检测模型」，不自己算间隔）。和 Mac App 的「模型检测」一节一个说法
+/// （.claude/rules/fingerprint.md 列着要一起改的）；一个系列都没有（坏了的结果）是 None
+fn fp_of(f: &Dict) -> Option<Dict> {
+    let models = List::new();
+    for m in f.list("models").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).take(FP_MODELS) {
+        let verdict = text(&m, "verdict", 24);
+        if verdict.is_empty() || !verdict.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            continue;
+        }
+        let count = |k: &str| number(&m, k).map_or(0, |n| n.clamp(0.0, 99.0) as i64);
+        let e = dict! {
+            "series" => text(&m, "series", 16), "label" => text(&m, "label", 16), "verdict" => verdict,
+            "valid" => count("valid"), "asked" => count("asked"),
+        };
+        let like = text(&m, "like", 32);
+        if !like.is_empty() {
+            e.set("like", like);
+        }
+        if let Some(c) = number(&m, "confidence").filter(|c| (0.0..=1.0).contains(c)) {
+            e.set("confidence", (c * 100.0).round() / 100.0);
+        }
+        // 像要的模型的比例（和 confidence 一样到 0.01：手机照它显示百分之几，和电脑上的一样）、下结论用的阈值（百分之几）
+        if let Some(s) = number(&m, "share").filter(|s| (0.0..=1.0).contains(s)) {
+            e.set("share", (s * 100.0).round() / 100.0);
+        }
+        if let Some(t) = number(&m, "threshold").filter(|t| (1.0..=99.0).contains(t)) {
+            e.set("threshold", t.round() as i64);
+        }
+        let top = m.dict("top").map(|t| text(&t, "name", 48)).unwrap_or_default();
+        if !top.is_empty() {
+            e.set("top", top);
+        }
+        if flag(&m, "tentative") {
+            e.set("tentative", true);
+        }
+        let note = super::ops::tidy(&m.str("note").map(|s| s.to_string()).unwrap_or_default(), 120);
+        if !note.is_empty() {
+            e.set("note", note);
+        }
+        models.push(e);
+    }
+    if models.is_empty() {
+        return None;
+    }
+    let d = dict! { "models" => models };
+    if let V::Int(t) = epoch(f, "checked_epoch") {
+        d.set("at", t);
+    }
+    let by = text(f, "by", 48);
+    if !by.is_empty() {
+        d.set("by", by);
+    }
+    if flag(f, "auto") {
+        d.set("auto", true);
+    }
+    if let V::Int(t) = epoch(f, "next_epoch") {
+        d.set("next", t);
+    }
+    // 用的参考数据是哪天的（data_built_at 的日期：「参考数据 2026-11-20（lm-detector）」）
+    let day: String = f.str("data_built_at").map(|s| s.chars().take(10).collect()).unwrap_or_default();
+    if re!(r"\d{4}-\d{2}-\d{2}").fullmatch(&day).is_some() {
+        d.set("data", day);
+    }
+    Some(d)
 }
 
 /// 快照里的账号（三个工具的，照账号表的先后）
@@ -1490,6 +1602,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                     let tid = d.str("team").map(|t| t.to_string()).filter(|t| !t.is_empty())?;
                     Some((tid, text(&d, "name", 64)))
                 }),
+                fp_can: a.dict("can").is_some_and(|c| flag(&c, "fingerprint")),
             });
         }
     }
@@ -1585,9 +1698,14 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         if let Some(on) = a.tz.filter(|_| cx.manage) {
             row.set("tz", on);
         }
-        // Team 不再给、还没定收起来还是留着（远程管理的 team_park / team_keep 照它问）：同样只给能管理的手机；Team 用按配对算的编号
+        // 能请这台电脑检测模型（远程管理的 fingerprint）：同样只给能管理的手机；结论（fp）哪台手机都给
+        if a.fp_can && cx.manage {
+            row.set("fp_can", true);
+        }
+        // Team 不再分配、还没定删除还是保留（远程管理的 team_rm / team_keep 照它问；del：这台电脑能删）：同样只给能管理的手机；
+        // Team 用按配对算的编号
         if let Some((tid, name)) = a.dropped.as_ref().filter(|_| cx.manage) {
-            let e = dict! { "id" => team_tag(p, tid) };
+            let e = dict! { "id" => team_tag(p, tid), "del" => true };
             if !name.is_empty() {
                 e.set("name", name.as_str());
             }
@@ -1609,7 +1727,8 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
             if fit.cost == CostFit::Brief {
                 c.set("brief", true);
             }
-            // 「无法识别账号」、不在账号表里的账号：手机算进合计（3.9.8 起），太长时和账号的一样少放（Brief 时没有按模型的）
+            // 「无法识别账号」（3.9.13 起手机不算进合计，3.9.8～3.9.12 的算进了）、不在账号表里的账号（算进合计）：太长时和账号的一样少放
+            // （Brief 时没有按模型的）
             if let Some(o) = &m.orphan {
                 c.set("orphan", o[level(fit.cost)].clone());
             }
@@ -2184,8 +2303,8 @@ mod tests {
 
     #[test]
     fn dropped_only_for_managing_phones() {
-        // Team 不再给、还没定收起来还是留着（快照里账号的 team_dropped）：只给能远程管理的手机；Team 用按配对算的编号，名字读不出来时不写；
-        // 没有编号的不算
+        // Team 不再分配、还没定删除还是保留（快照里账号的 team_dropped）：只给能远程管理的手机；Team 用按配对算的编号，名字读不出来时不写，
+        // del 说这台电脑能删；没有编号的不算
         let tid = "ab".repeat(16);
         let one_of = |e: &str| {
             let a = acct(V::None, V::None);
@@ -2208,9 +2327,92 @@ mod tests {
         let managed = rows(&m);
         let at = |i: usize| managed.get(i).unwrap().as_dict().unwrap().dict("dropped");
         let one = |d: Dict| json::dumps(&V::Dict(d), json::Fmt::new().utf8().compact());
-        assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}","name":"测试组"}}"#, team_tag(&P, &tid)));
-        assert_eq!(one(at(1).unwrap()), format!(r#"{{"id":"{}"}}"#, team_tag(&P, &tid)));
+        assert_eq!(one(at(0).unwrap()), format!(r#"{{"id":"{}","del":true,"name":"测试组"}}"#, team_tag(&P, &tid)));
+        assert_eq!(one(at(1).unwrap()), format!(r#"{{"id":"{}","del":true}}"#, team_tag(&P, &tid)));
         assert!(at(2).is_none(), "没有编号：不写");
+    }
+
+    #[test]
+    fn fingerprint_results_reach_every_phone() {
+        // 上次模型检测的结论（快照里账号的 fingerprint）：哪台手机都给（和出口检测的结果一样是账号的状态）；结论码不像样的那一项不要，
+        // 说明里的邮箱只留 @ 前面那一截、网址换成「…」，没检测过的不写；回答像要的模型的比例到 0.01、阈值是整数，不在范围里的不写
+        let checked = acct(V::None, V::None);
+        checked.set(
+            "fingerprint",
+            dict! {
+                "checked_epoch" => 1_794_000_100.7, "data_built_at" => "2026-11-20T00:00:00Z", "by" => "mini", "auto" => true,
+                "next_epoch" => 1_794_007_300.7,
+                "models" => V::List(List::from_vec(vec![
+                    V::Dict(dict! { "series" => "fable", "label" => "Fable", "verdict" => "ok", "tentative" => false, "confidence" => 0.987,
+                        "like" => "Fable", "top" => dict! { "id" => "claude-fable-5-2", "name" => "Claude Fable 5.2", "p" => 0.9 }, "valid" => 3, "asked" => 3, "note" => V::None,
+                        "share" => 0.987, "threshold" => 70 }),
+                    V::Dict(dict! { "series" => "opus", "label" => "Opus", "verdict" => "limit", "tentative" => false, "confidence" => V::None,
+                        "like" => V::None, "top" => V::None, "valid" => 0, "asked" => 1, "note" => "API Error: see https://example.com/limits or ask bob@example.com",
+                        "share" => 1.5, "threshold" => 0 }),
+                    V::Dict(dict! { "series" => "x", "label" => "X", "verdict" => "Bad Code" }),
+                ])),
+            },
+        );
+        let never = acct(V::None, V::None);
+        never.set("key", "b@example.com");
+        never.set("id", "b@example.com");
+        never.set("fingerprint", V::None);
+        let accts = accts_of(&[checked, never]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = doc_for(&P, &refs, &cx(None), full(2)).list("accounts").unwrap();
+        let fp = rows.get(0).unwrap().as_dict().unwrap().dict("fp").unwrap();
+        let one = |d: Dict| json::dumps(&V::Dict(d), json::Fmt::new().utf8().compact());
+        assert_eq!(
+            one(fp),
+            concat!(
+                r#"{"models":[{"series":"fable","label":"Fable","verdict":"ok","valid":3,"asked":3,"like":"Fable","confidence":0.99,"share":0.99,"threshold":70,"#,
+                r#""top":"Claude Fable 5.2"},"#,
+                r#"{"series":"opus","label":"Opus","verdict":"limit","valid":0,"asked":1,"note":"API Error: see … or ask bob"}],"at":1794000100,"#,
+                r#""by":"mini","auto":true,"next":1794007300,"data":"2026-11-20"}"#
+            )
+        );
+        assert!(rows.get(1).unwrap().as_dict().unwrap().get("fp").is_none(), "没检测过：不写");
+        assert!(rows.get(0).unwrap().as_dict().unwrap().get("fpb").is_none(), "没在检测：不写");
+    }
+
+    #[test]
+    fn fingerprint_busy_reaches_the_phone() {
+        // 正在检测这个账号（快照里的 fingerprint_busy）：哪台设备、什么时候开始的，在这台电脑上的带 here，还在排队的带 queued；
+        // 手机照它灰掉「检测模型」
+        let busy = acct(V::None, V::None);
+        busy.set("fingerprint_busy", dict! { "by" => "air", "since" => 1_794_000_000.5, "here" => false });
+        let here = acct(V::None, V::None);
+        here.set("key", "b@example.com");
+        here.set("id", "b@example.com");
+        here.set("fingerprint_busy", dict! { "by" => "mini", "since" => 1_794_000_060.0, "here" => true, "queued" => true });
+        let accts = accts_of(&[busy, here]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = doc_for(&P, &refs, &cx(None), full(2)).list("accounts").unwrap();
+        let fpb = |i: usize| {
+            json::dumps(&V::Dict(rows.get(i).unwrap().as_dict().unwrap().dict("fpb").unwrap()), json::Fmt::new().compact())
+        };
+        assert_eq!(fpb(0), r#"{"by":"air","since":1794000000}"#);
+        assert_eq!(fpb(1), r#"{"by":"mini","since":1794000060,"here":true,"queued":true}"#, "还在排队的带 queued");
+    }
+
+    #[test]
+    fn fingerprint_button_only_for_managing_phones() {
+        // 能检测模型（can.fingerprint）：只告诉能远程管理的手机（fp_can，手机照它给「检测模型」）；检测不了的账号不写
+        let can = acct(V::None, V::None);
+        can.set("can", dict! { "fingerprint" => true });
+        let cannot = acct(V::None, V::None);
+        cannot.set("key", "b@example.com");
+        cannot.set("id", "b@example.com");
+        cannot.set("can", dict! { "fingerprint" => false });
+        let accts = accts_of(&[can, cannot]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(2)).list("accounts").unwrap();
+        assert!(rows(&cx(None)).items().iter().all(|r| r.as_dict().unwrap().get("fp_can").is_none()), "不能远程管理的手机：不给");
+        let mut m = cx(None);
+        m.manage = true;
+        let managed = rows(&m);
+        assert!(matches!(managed.get(0).unwrap().as_dict().unwrap().get("fp_can"), Some(V::Bool(true))));
+        assert!(managed.get(1).unwrap().as_dict().unwrap().get("fp_can").is_none(), "检测不了的账号：不写");
     }
 
     #[test]
@@ -2893,6 +3095,42 @@ mod tests {
         assert!(whole[0].get("others").is_none());
     }
 
+    /// 经 Team 同步过的不在账号表里的账号（each[].hub）：账号摘要用那个 Team 的盐算，不管经哪个配对给手机（几个配对给的一样，和列着它的
+    /// 电脑经那个 Team 的配对给的也一样）；没经 Team 同步过的、认不出那个 Team 的（这台电脑不在里面了）照这个配对的盐
+    #[test]
+    fn removed_aid_by_team() {
+        let (home, other) = ("ab".repeat(16), "cd".repeat(16));
+        let tid = "0123456789abcdef0123456789abcdef";
+        let part = |email: &str, hub: Option<&str>| {
+            V::Dict(dict! { "email" => email, "accounts" => 1, "cost" => cost_fx(13, 1), "hub" => hub.map_or(V::None, V::from) })
+        };
+        let entry = V::Dict(dict! {
+            "tool" => "claude", "emails" => vec![V::from("a@example.com"), V::from("b@example.com")], "accounts" => 2,
+            "cost" => cost_fx(13, 1), "mine" => cost_fx(13, 1),
+            "each" => vec![part("a@example.com", Some(tid)), part("b@example.com", None)],
+        });
+        let snap = dict! { "cost_total" => dict! { "prices_date" => "2026-11-01", "removed" => vec![entry] } };
+        let accts = accts_of(&[acct(w(10.0, None), V::None)]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let aids = |meta: &CostMeta, salt: &str| -> Vec<String> {
+            let d = doc_for(&P, &refs, &Ctx { cost: Some(meta), ..cx(Some(salt)) }, full(1));
+            let l = d.dict("cost").unwrap().list("removed").unwrap().items();
+            l.iter().map(|x| x.as_dict().unwrap().str("aid").unwrap().to_string()).collect()
+        };
+        let meta = cost_meta_with(&snap, &|t| (t == tid).then(|| home.clone())).unwrap();
+        let (via_home, via_other) = (aids(&meta, &home), aids(&meta, &other));
+        assert_eq!(via_home[0], via_other[0], "经 Team 同步过的：哪个配对给的都一样");
+        assert_eq!(Some(via_home[0].clone()), far::aid_of(&home, "claude", "a(a@example.com)"), "和那个 Team 的配对里列着它的一样");
+        assert_eq!(
+            Some(via_other[1].clone()),
+            far::aid_of(&other, "claude", "b(b@example.com)"),
+            "没经 Team 同步过的：这个配对的盐"
+        );
+        assert_ne!(via_home[1], via_other[1]);
+        let lost = cost_meta_with(&snap, &|_| None).unwrap();
+        assert_eq!(Some(aids(&lost, &other)[0].clone()), far::aid_of(&other, "claude", "a(a@example.com)"), "认不出那个 Team");
+    }
+
     /// 手机的「会话用量」每种工具各算各的（照给的先后，最后一条回复新的在前）：用得多的工具不把别的挤掉
     #[test]
     fn phone_sessions_capped_per_tool() {
@@ -3447,6 +3685,14 @@ mod tests {
         );
         let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
         assert_eq!(json_of(&host_of(&old, false, &[], None, None)), r#"{"cca":"3.8.13.1","remote":false}"#, "旧版 cca 没有这一项");
+        // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值，原样给
+        let cfg = dict! {
+            "config" => dict! { "cost_line" => false, "fingerprint_threshold" => dict! { "default" => 60, "tools" => dict! { "claude" => 70 } } }
+        };
+        assert_eq!(
+            json_of(&host_of(&cfg, false, &[], None, None)),
+            r#"{"remote":false,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}}}"#
+        );
         let c = Ctx {
             salt: None,
             machine: "box",

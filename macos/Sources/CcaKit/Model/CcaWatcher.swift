@@ -3,6 +3,7 @@ import Foundation
 
 /// 看着 `hello.home`（~/.cca）的变化，只当作“该重新跑一次 `_gui state` / `_gui hello`”的信号：从不读那些文件。
 /// 收：accounts.json、codex.json、agy.json、config.json、*/usage.json、*/health.json、accounts/*/cli-<数字>.json（命令行会话的登记）、
+/// accounts/*/fingerprint.json、fingerprint.lock（模型检测的结论、这台设备上正在检测 / 排着队）、
 /// cost/ 里的 local.json、session-usage.json（会话用量：每个会话各花了多少）和各个 Team 的 team.<编号>.remote.json、team.<编号>.sync.json
 /// （折合金额，cost/ 里别的文件不算）、
 /// presence/team.<编号>.status.json（设备统计报没报上去）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
@@ -60,6 +61,10 @@ final class CcaWatcher: @unchecked Sendable {
         // 会话这次花了多少：accounts/<账号目录>/live/cli-<进程号>.json（限着频率读，见 liveChanged）；临时文件、live 这个目录本身不算
         if comps.count >= 4, comps[comps.count - 4] == "accounts", comps[comps.count - 2] == "live", let last = comps.last, isSessionMark(last) {
             return .live
+        }
+        // 模型检测：账号目录里的 fingerprint.json（结论）、fingerprint.lock（这台设备上正在检测、排着队：PROTOCOL 2.2 的 fingerprint_busy）
+        if comps.count >= 3, comps[comps.count - 3] == "accounts", let last = comps.last, last == "fingerprint.json" || last == "fingerprint.lock" {
+            return .state
         }
         // 命令行会话的登记：accounts/<账号目录>/cli-<进程号>.json（Codex、Antigravity 的在 codex/accounts/、agy/accounts/ 下）；临时文件不算
         if comps.count >= 3, comps[comps.count - 3] == "accounts", let last = comps.last, isSessionMark(last) { return .state }

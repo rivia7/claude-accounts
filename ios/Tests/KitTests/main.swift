@@ -268,6 +268,13 @@ if let st = v["status"] as? [String: Any] {
           && rv?.choices.map(\.id) == ["gpt-6.2-astra", "gpt-6-luna", "gpt-6-astra"] && rv?.choices.first?.name == "GPT-6.2 Astra"
           && rv?.choices[1].name == "gpt-6-luna" && rv.map { Texts0.nonEmpty($0.choices[2].name) } == "gpt-6-astra",
           "自动审查的等效模型（不像模型名的、重复的不要；没写名字的用模型名；现在按的那个不在能选的里面时补上）：\(String(describing: rv))")
+    let ft = s?.fpThreshold
+    check(ft?.defaultValue == 60 && ft?.choices == [30, 60, 70, 95] && ft?.tools == ["claude": 70] && ft?.percent("claude") == 70
+          && ft?.percent("codex") == 60 && ft?.options(current: 72) == [30, 60, 70, 72, 95] && ft?.options(current: 60) == ft?.choices,
+          "模型检测的阈值（不在 1～99 的、重复的、不是数的不要，四舍五入；不认得的工具、样子不对的照默认）：\(String(describing: ft))")
+    check(HostFpThreshold(json: ["default": 0, "choices": "x"])?.defaultValue == 60 && HostFpThreshold(json: ["default": 0])?.choices == []
+          && HostFpThreshold(json: "x") == nil && HostFpThreshold(json: nil) == nil,
+          "模型检测的阈值：默认的不像样时照 60；不是对象的不认（旧版的宿主不给：菜单里没有这一项）")
     if let c = first?.cost {
         check(c.weeks.map(\.cents) == [0, 1250, 4800, 483] && c.weeks.map(\.partial) == [true, true, false, false]
               && c.weeks.map(\.current) == [false, false, false, true] && c.weeks.last?.endEpoch == we && c.weeks[2].startEpoch == we - 288 * 3600
@@ -445,7 +452,8 @@ if let st = v["status"] as? [String: Any] {
     check(lean != nil && lean?.cost == nil && lean?.costLeftOut == true && lean?.weeksLeftOut == true && lean?.team == nil,
           "放不下时不带折合金额、每周用量：\(String(describing: lean?.costLeftOut))")
     check(lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view"
-          && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview,
+          && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview
+          && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold,
           "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
     for bad in ["forged", "dir", "note", "v2"] {
@@ -633,11 +641,16 @@ do {
           && row(1)?.exitTz == nil && row("on")?.exitTz == nil && row(NSNull())?.exitTz == nil,
           "账号的 tz：true / false 才认，没有、不是布尔的是 nil（不显示开关）")
 }
-// Team 不再给、还没定收起来还是留着：MANAGE（cca team dropped park|keep），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
-check(mp(.teamDropped(account: macc, park: true)) == #"{"v":1,"op":"team_park","a":"0011223344556677"}"#
-      && mp(.teamDropped(account: macc, park: false)) == #"{"v":1,"op":"team_keep","a":"0011223344556677"}"#
-      && mp(.teamDropped(account: "8899AABBCCDDEEFF", park: true)) == nil && mp(.teamDropped(account: "x", park: false)) == nil,
-      "MANAGE：Team 不再给的账号收起来、留着（编号不对的不发）")
+// Team 不再给、还没定删除还是保留：MANAGE（cca team dropped delete|keep|park），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
+check(mp(.teamDropped(account: macc, choice: .delete(granted: false))) == #"{"v":1,"op":"team_rm","a":"0011223344556677"}"#
+      && mp(.teamDropped(account: macc, choice: .delete(granted: true))) == #"{"v":1,"op":"team_rm","a":"0011223344556677","g":"dropped_delete"}"#
+      && mp(.teamDropped(account: macc, choice: .keep)) == #"{"v":1,"op":"team_keep","a":"0011223344556677"}"#
+      && mp(.teamDropped(account: macc, choice: .park)) == #"{"v":1,"op":"team_park","a":"0011223344556677"}"#
+      && mp(.teamDropped(account: "8899AABBCCDDEEFF", choice: .delete(granted: true))) == nil && mp(.teamDropped(account: "x", choice: .keep)) == nil,
+      "MANAGE：Team 不再给的账号删除（同意了带 g）、保留、移出账号列表（编号不对的不发）")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":false,"code":"consent","item":"dropped_delete","title":"删除账号","question":"删除 Claude 账号 a？","detail":"会退出登录"}"#))
+      == .consent(item: "dropped_delete", title: "删除账号", question: "删除 Claude 账号 a？", detail: "会退出登录", scope: ""),
+      "MANAGED：删除要先同意（dropped_delete）：照电脑上的 cca 问的那几句")
 do {
     let row = { (d: Any?) -> AccountStatus? in
         var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
@@ -646,9 +659,71 @@ do {
     }
     check(row(["id": "1234567890abcdef", "name": " 书房\u{7}组 "])?.dropped == AccountDropped(id: "1234567890abcdef", name: "书房组")
           && row(["id": "1234567890abcdef"])?.dropped == AccountDropped(id: "1234567890abcdef")
+          && row(["id": "1234567890abcdef", "del": true])?.dropped == AccountDropped(id: "1234567890abcdef", canDelete: true)
+          && row(["id": "1234567890abcdef", "del": 1])?.dropped?.canDelete == false && row(["id": "1234567890abcdef", "del": "true"])?.dropped?.canDelete == false
           && row(["id": "1234567890ABCDEF"])?.dropped == nil && row(["name": "x"])?.dropped == nil && row(true)?.dropped == nil
           && row(nil)?.dropped == nil,
-          "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil）；没有、样子不对的是 nil")
+          "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil；del 是 true 才算能删除）；没有、样子不对的是 nil")
+}
+// 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）
+check(mp(.fingerprint(account: macc)) == #"{"v":1,"op":"fingerprint","a":"0011223344556677"}"#
+      && mp(.fingerprint(account: "8899AABBCCDDEEFF")) == nil && mp(.fingerprint(account: "x")) == nil,
+      "MANAGE：检测模型（编号不对的不发）")
+check(mp(.fpThreshold(tool: "claude", percent: 70)) == #"{"v":1,"op":"fp_threshold","k":"claude","p":70}"#
+      && mp(.fpThreshold(tool: "agy", percent: 1)) == #"{"v":1,"op":"fp_threshold","k":"agy","p":1}"#
+      && mp(.fpThreshold(tool: "codex", percent: 99)) == #"{"v":1,"op":"fp_threshold","k":"codex","p":99}"#
+      && mp(.fpThreshold(tool: "codex", percent: 0)) == nil && mp(.fpThreshold(tool: "codex", percent: 100)) == nil
+      && mp(.fpThreshold(tool: "gemini", percent: 60)) == nil,
+      "MANAGE：改模型检测的阈值（工具不认得、不在 1～99 的不发）")
+do {
+    let row = { (fp: Any?, can: Any?) -> AccountStatus? in
+        var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+        if let fp { j["fp"] = fp }
+        if let can { j["fp_can"] = can }
+        return AccountStatus(json: j)
+    }
+    let good: [String: Any] = ["at": 1794000100, "data": "2026-11-20", "models": [
+        ["series": "fable", "label": "Fable", "verdict": "ok", "valid": 3, "asked": 3, "like": "Fable", "confidence": 0.99, "top": "Claude Fable 5.2",
+         "share": 0.99, "threshold": 60],
+        ["series": "opus", "label": "Opus", "verdict": "downgraded", "valid": 3, "asked": 3, "like": "Sonnet", "confidence": 0.86, "tentative": true,
+         "share": 0.125, "threshold": 70.4],
+        ["series": "neo", "label": "\u{7}Neo ", "verdict": "zz_future", "valid": 500, "asked": -2, "note": " 新的\u{1b}结论 ", "share": 1.5, "threshold": 0],
+        ["series": "bad", "verdict": "Not OK"], ["verdict": "ok"], ["series": "fable", "verdict": "ok"],
+    ]]
+    let f = row(good, true)?.fingerprint
+    check(f?.models.map(\.series) == ["fable", "opus", "neo"] && f?.checkedEpoch == 1794000100 && f?.dataDate == "2026-11-20"
+          && f?.models[0] == AccountFingerprint.Model(series: "fable", label: "Fable", verdict: "ok", valid: 3, asked: 3, like: "Fable", confidence: 0.99,
+                                                       top: "Claude Fable 5.2", share: 0.99, threshold: 60)
+          && f?.models[1].tentative == true && f?.alarming == true,
+          "账号的 fp：每个系列的结论、像什么、把握、最像的模型；结论码不像样、没有系列、重复的系列不认")
+    let neo = f?.models[2]
+    check(neo?.label == "Neo" && neo?.verdict == "zz_future" && neo?.shownVerdict == "failed" && neo?.compared == false && neo?.alarming == false
+          && neo?.valid == 99 && neo?.asked == 0 && neo?.note == "新的结论",
+          "账号的 fp：认不出的结论照没检测成说（不提醒），个数夹在 0～99，字清理过")
+    check(f?.models.map(\.sharePercent) == [99, 13, nil] && f?.models.map(\.threshold) == [60, 70, nil] && f?.models[1].share == 0.125
+          && row(["models": [["series": "fable", "verdict": "ok", "share": "x", "threshold": 100]]], nil)?.fingerprint?.models.first.map { [$0.share == nil, $0.threshold == nil] } == [true, true],
+          "账号的 fp：回答像要的模型的比例（0～1，百分之几四舍五入）、阈值（1～99，四舍五入）；不在范围里、不是数的照没有（旧版的宿主不给）")
+    check(row(["models": []], nil)?.fingerprint == nil && row(["models": [["series": "x", "verdict": "BAD"]]], nil)?.fingerprint == nil
+          && row(true, nil)?.fingerprint == nil && row(nil, nil)?.fingerprint == nil
+          && row(["models": [["series": "fable", "verdict": "ok"]], "data": "2026-1-20", "at": "x"], nil)?.fingerprint?.dataDate == nil,
+          "账号的 fp：一个系列都认不出、样子不对的是 nil（同没检测过）；参考数据的日期样子不对的不认")
+    check(row(nil, true)?.fingerprintCan == true && row(nil, nil)?.fingerprintCan == false && row(nil, 1)?.fingerprintCan == false,
+          "账号的 fp_can：true 才认（能请电脑检测模型）")
+    let shared = row(["at": 1794000100, "by": " mini\u{7} ", "auto": true, "next": 1794007300, "models": [["series": "fable", "verdict": "ok"]]], nil)?.fingerprint
+    check(shared?.by == "mini" && shared?.auto == true && shared?.nextEpoch == 1794007300
+          && f?.by == nil && f?.auto == false && f?.nextEpoch == nil
+          && row(["by": "", "auto": "yes", "next": "x", "models": [["series": "fable", "verdict": "ok"]]], nil)?.fingerprint.map { [$0.by == nil, !$0.auto, $0.nextEpoch == nil] } == [true, true, true],
+          "账号的 fp：在哪台设备上检测的（清理过）、自动检测的、几点以后可以再检测；没有、样子不对的照没有")
+    var busy: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+    busy["fpb"] = ["by": "air", "since": 1794000000, "here": true]
+    check(AccountStatus(json: busy)?.fingerprintBusy == AccountFingerprintBusy(by: "air", since: 1794000000, here: true)
+          && row(nil, nil)?.fingerprintBusy == nil,
+          "账号的 fpb：正在检测（哪台设备、什么时候开始的、是不是就是那台电脑）；没有是 nil")
+    busy["fpb"] = ["by": "mini", "since": 1794000000, "here": true, "queued": true]
+    let queued = AccountStatus(json: busy)?.fingerprintBusy
+    busy["fpb"] = ["by": "mini", "queued": "yes"]
+    check(queued?.queued == true && queued?.here == true && AccountStatus(json: busy)?.fingerprintBusy?.queued == false,
+          "账号的 fpb：还在排队（那台电脑上一次只检测一个账号）；不是 true 的照没在排队")
 }
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")
@@ -754,6 +829,509 @@ do {
     check(Shortcuts.groups(for: "codex").flatMap(\.items).contains(Shortcut("完整记录", .ctrl("t"))), "快捷键 codex：Ctrl+T 完整记录")
     check(Shortcuts.groups(for: "agy").flatMap(\.items).contains(Shortcut("展开工具详情", .ctrl("o"))), "快捷键 agy：Ctrl+O 展开工具详情")
     check(Shortcuts.groups(for: "").flatMap(\.items).count == 3, "快捷键：认不出的工具只有三个都认的那几个")
+}
+
+// 一台电脑经几个 Team 配对时放上来几份（HostCost.perMachine）：这台电脑自己的那几样（认不出账号的、不在列表里的账号……）一台电脑只认
+// 一份——me 一样的算一台，照给的先后取头一份有它的；以前的 cca 没给 me 的认不出，一份算一台；没有折合金额的不要
+do {
+    func host(_ me: String?, _ cents: Int) -> HostCost? {
+        var j: [String: Any] = ["prices_date": "2026-11-01", "unattributed": cents]
+        if let me { j["me"] = me }
+        return HostCost(json: j)
+    }
+    let a = "0123456789abcdef", b = "fedcba9876543210"
+    let hosts: [(String, HostCost?)] = [("a1", host(a, 0)), ("a2", host(a, 312)), ("b1", host(b, 5)), ("a3", host(a, 312)), ("x1", host(nil, 7)),
+                                        ("x2", host("不像编号", 7)), ("n", nil)]
+    let picked = HostCost.perMachine(hosts, cost: { $0.1 }, has: { $0.unattributed > 0 }).map(\.0)
+    check(picked == ["a2", "b1", "x1", "x2"], "一台电脑经几个 Team 配对：同一台只认头一份有它的，没给 me 的一份算一台：\(picked)")
+    let any = HostCost.perMachine(hosts, cost: { $0.1 }, has: { _ in true }).map(\.0)
+    check(any == ["a1", "b1", "x1", "x2"], "一台电脑经几个 Team 配对：照给的先后，没有折合金额的不要：\(any)")
+}
+
+// 手指拖动终端时的平滑滚动（Scroll.swift，docs/dev/ios.md「滚动」）：照 Claude Code 2.1.336 全屏界面的样子造的几帧（40 行：
+// 往回翻时第 0 行是那一问、第 34 行是「Jump to bottom」，35–39 行是输入框那一截）
+do {
+    func screen(_ first: Int, header: Bool = true, pill: Bool = true) -> [String] {
+        var rows: [String] = []
+        for r in 0..<35 {
+            if r == 0 && header {
+                rows.append("❯ LONG list please")
+            } else if r == 34 && pill {
+                rows.append("                Jump to bottom (click) ↓")
+            } else {
+                let n = first + r
+                rows.append(n % 7 == 3 ? "" : "  - line \(n) \(["alpha", "bravo", "charlie"][n % 3])")
+            }
+        }
+        return rows + ["                                   ◐ medium · /effort", String(repeating: "─", count: 55), "❯", String(repeating: "─", count: 55),
+                       "  ⏵⏵ auto mode on (shift+tab to cycle)"]
+    }
+    let s0 = screen(100)
+    check(ScreenShift.find(old: s0, new: screen(97)) == ScreenShift(k: 3, top: 1, bottom: 34), "滚动：往回翻 3 行，挪的是第 1..<34 行（那一问、Jump to bottom 不动）")
+    check(ScreenShift.find(old: s0, new: screen(105)) == ScreenShift(k: -5, top: 1, bottom: 34), "滚动：往新的翻 5 行")
+    check(ScreenShift.find(old: screen(100, header: false, pill: false), new: screen(97, header: false, pill: false)) == ScreenShift(k: 3, top: 0, bottom: 35),
+          "滚动：停在最下面时挪的是第 0..<35 行")
+    check(ScreenShift.find(old: s0, new: s0) == nil, "滚动：没挪")
+    var changed = s0
+    changed[10] = "  - something else"
+    check(ScreenShift.find(old: s0, new: changed) == nil, "滚动：原地改了一行不算挪")
+    let same = Array(repeating: "│ same │", count: 30) + ["fixed"]
+    check(ScreenShift.find(old: same, new: same) == nil, "滚动：几行一模一样的看不出挪没挪")
+    check(ScreenShift.find(old: s0, new: screen(71)) == ScreenShift(k: 29, top: 1, bottom: 34), "滚动：一下挪 29 行，对得上的有字的还有 3 行")
+    check(ScreenShift.find(old: s0, new: screen(70)) == nil, "滚动：对得上的有字的不到 3 行认不出来")
+
+    // 一帧分两次画：先画了上面一半（挪了）、下面还没动。不拿它当上一帧，下一帧（画完了）照没画的那一帧比
+    var w = ScreenWatch(rows: s0, region: 1..<34)
+    var half = screen(97)
+    for r in 18..<34 { half[r] = s0[r] }
+    check(w.see(half) == .unsure, "滚动：画了一半的一帧认不出来")
+    check(w.see(screen(97)) == .moved(ScreenShift(k: 3, top: 1, bottom: 34)) && w.rows == screen(97), "滚动：画完了照上一帧认")
+    var header = screen(97)
+    header[0] = "❯ another question"
+    check(w.see(header) == .same, "滚动：只有那一问换了是没挪")
+    let other = (0..<40).map { "other screen \($0)" }
+    check(w.see(other) == .unsure && w.see(other) == .unsure && w.see(other) == .lost, "滚动：接连三帧认不出来是整屏换了")
+    var fresh = ScreenWatch(rows: screen(100, header: false, pill: false))
+    check(fresh.see(screen(97, header: false, pill: true)) == .moved(ScreenShift(k: 3, top: 0, bottom: 34)) && fresh.region == 0..<34,
+          "滚动：头一次认出来的那一块")
+    // 从最底下往回翻：头一帧整块（0..<35）都挪了，下一帧原地在第 0 行冒出那一问、第 34 行冒出 Jump to bottom：这两行不跟着挪
+    var bottom = ScreenWatch(rows: screen(100, header: false, pill: false))
+    check(bottom.see(screen(97, header: false, pill: false)) == .moved(ScreenShift(k: 3, top: 0, bottom: 35)) && bottom.region == 0..<35,
+          "滚动：从最底下往回翻的头一下整块都挪")
+    check(bottom.see(screen(97)) == .same && bottom.region == 1..<34, "滚动：原地冒出来的那一问、Jump to bottom 从挪动的那一块里去掉：\(String(describing: bottom.region))")
+    check(bottom.see(screen(94)) == .moved(ScreenShift(k: 3, top: 1, bottom: 34)) && bottom.region == 1..<34, "滚动：去掉以后接着认")
+    var inPlace = ScreenWatch(rows: screen(100, header: false, pill: false))
+    _ = inPlace.see(screen(97, header: false, pill: false))
+    var edits = screen(97)
+    edits[17] = "  - changed in place"
+    check(inPlace.see(edits) == .same && inPlace.region == 0..<35, "滚动：中间也有原地变了的，最上面、最下面那几行照旧算挪动的那一块")
+    var lower = screen(97, header: false, pill: false)
+    lower[33] = "  ✻ Thinking…"
+    lower[34] = "  more"
+    _ = inPlace.see(screen(97, header: false, pill: false))
+    check(inPlace.see(lower) == .same && inPlace.region == 0..<33, "滚动：只有最下面两行原地变了，去掉这两行")
+    var small = ScreenWatch(rows: s0)
+    var corner = s0
+    for r in 2..<12 { corner[r] = s0[r - 1] }
+    corner[1] = "new"
+    check(small.see(corner) != .moved(ScreenShift(k: 1, top: 1, bottom: 12)), "滚动：头一次只挪了一小块（不到四成）不算")
+
+    // 节奏：手指每秒 20 行往回拖一秒、按着不动，那头 0.1 秒以后照着翻（一格一行）
+    var p = WheelPacer()
+    var sent: [(t: Double, n: Int)] = [], arrive: [(t: Double, n: Int)] = []
+    var t = 0.0
+    var okBurst = true, okGap = true, lastT = -1.0
+    while t < 1.6 {
+        let target = min(t, 1.0) * 20
+        for a in arrive where a.t <= t { p.moved(a.n, now: t) }
+        arrive.removeAll { $0.t <= t }
+        let v = t < 1.0 ? 20.0 : 0
+        let n = p.due(target: target, velocity: v, now: t, hold: t >= 1.12)
+        if n != 0 {
+            okBurst = okBurst && abs(n) <= 3
+            okGap = okGap && (lastT < 0 || t - lastT >= WheelPacer.gap - 1e-9)
+            lastT = t
+            sent.append((t, n))
+            arrive.append((t + 0.1, n))
+        }
+        _ = p.expire(now: t)
+        t += 1.0 / 120
+    }
+    check(okBurst && okGap, "滚动的节奏：一次最多 3 格、隔开 50 毫秒以上")
+    check(p.confirmed == p.asked && p.confirmed == 20, "滚动的节奏：手指到 20 行按着，那头停在 20 行（提前多要的退回来）：\(p.confirmed)")
+    check(abs(p.rtt - 0.1) < 0.03, "滚动的节奏：估出来的来回 \(p.rtt)")
+    check(p.rest(target: 20) == 20 && p.arrived(now: t), "滚动的节奏：松手停在手指那一行")
+    // 松手时还没要够：要到手指最近的那一行；发过去的翻过了头（加速了）退回来；那头自己挪了（来了新的输出）照那头的；翻不动了停在原地
+    var q = WheelPacer()
+    _ = q.due(target: 2, velocity: 10, now: 0)
+    q.moved(2, now: 0.1)
+    check(q.rest(target: 4.4) == 4 && !q.arrived(now: 0.1) && q.toward(now: 0.1) == 2 && q.toward(now: 0.12) == 0, "滚动的节奏：松手以后要够")
+    q.moved(3, now: 0.2)
+    check(q.goal == 4 && !q.arrived(now: 0.2) && q.toward(now: 0.2) == -1, "滚动的节奏：加速翻过了头，退回手指停下的那一行")
+    q.moved(-1, now: 0.3)
+    check(q.confirmed == 4 && !q.arrived(now: 0.3) && q.arrived(now: 0.5), "滚动的节奏：退回来了（最后发的那一下也该传回来了才算停稳）")
+    q.moved(-2, now: 1)
+    check(q.goal == 2 && q.arrived(now: 1), "滚动的节奏：松手以后那头自己挪了：停在那头停下的地方")
+    var stuck = WheelPacer()
+    _ = stuck.due(target: 3, velocity: 10, now: 0)
+    stuck.rest(target: 3)
+    check(stuck.expire(now: 1) && stuck.goal == 0 && stuck.arrived(now: 1), "滚动的节奏：翻不动了停在原地")
+    // 翻不动的那一头：再往那边发的不指望、松手停在那头停下的地方；那头往那边翻了就接着指望
+    stuck.resume()
+    _ = stuck.due(target: 4, velocity: 10, now: 1)
+    check(stuck.pending && stuck.expected(now: 1) == nil && stuck.rest(target: 4) == 0, "滚动的节奏：翻不动的那一头不指望")
+    stuck.resume()
+    stuck.moved(1, now: 1.05)
+    check(stuck.expected(now: 1.05) == stuck.asked, "滚动的节奏：那头又往那边翻了，接着指望")
+    // 手指按着不动：提前多要了的退回来；往前发的还没见到时先不往回要（两头的混在一起，传回来的一帧分不清是哪一下的）
+    var hold = WheelPacer(leading: true)
+    _ = hold.due(target: 1, velocity: 6, now: 0)
+    check(hold.asked == 3 && hold.due(target: 1.2, velocity: 0, now: 0.06, hold: true) == 0, "滚动的节奏：往前发的还没见到，先不往回要")
+    hold.moved(hold.asked, now: 0.1)
+    let back = hold.due(target: 1.2, velocity: 0, now: 0.2, hold: true)
+    check(hold.asked == 1 && back == -2, "滚动的节奏：按着不动退到手指最近的那一行：\(back)")
+    // 提前多要：画面传回来时手指已经又走了一个多来回，拼出来的那一条要比手指先到（程序翻过一次以后；最多 reach 行）
+    var lead = WheelPacer(rtt: 0.1, reach: WheelPacer.reach(rows: 40))
+    check(lead.reach == 30 && WheelPacer.reach(rows: 10) == 12 && ScrollTape.keep(rows: 10) == 16 && ScrollTape.keep(rows: 40) == 40,
+          "滚动的节奏：最多多要拼出来的那一条两头各留的四分之三")
+    check(lead.lead(for: 30) == 0, "滚动的节奏：程序还没翻过不多要")
+    lead.leading = true
+    check(abs(lead.lead(for: 30) - (30 * (1.5 * 0.1 + 0.1) + 2)) < 1e-9 && lead.lead(for: 500) == 30, "滚动的节奏：照手指的速度和来回多要：\(lead.lead(for: 30))")
+    let first = lead.due(target: 0.5, velocity: 30, now: 0)
+    check(first == 3, "滚动的节奏：那头还没传回来过，一次最多 3 格：\(first)")
+    lead.moved(3, now: 0.1)
+    let second = lead.due(target: 3.5, velocity: 30, now: 0.1)
+    check(second == 8, "滚动的节奏：落后多了一次 8 格：\(second)")
+    // 在路上的：画面先往那儿走；1.5 个来回加 0.1 秒还没传回来的不指望
+    var way = WheelPacer(rtt: 0.1, leading: true)
+    _ = way.due(target: 0.5, velocity: 6, now: 0)
+    check(way.asked == 3 && way.expected(now: 0.2) == 3, "滚动的节奏：在路上的那几下到了，那头翻到第 3 行")
+    check(way.pending && way.expected(now: 0.26) == nil, "滚动的节奏：早该传回来的不指望")
+    way.moved(3, now: 0.3)
+    check(way.expected(now: 0.3) == nil, "滚动的节奏：都到了")
+    // 松手以后往回退时那头吞了一格（停了一会儿以后的头一格）：传回来的少了、那头又静下来了，马上照见到的再要（等太久了再要，
+    // 再要的头一格又是停了一会儿以后的）。被吞了的也许只是晚到（网络卡了）：停稳前等它，到了照那头自己挪的算、多翻的退回来
+    for late in [false, true] {
+        var quiet = WheelPacer(rtt: 0.1)
+        quiet.moved(5, now: 0)
+        quiet.rest(target: 3)
+        let back = quiet.toward(now: 0)
+        quiet.moved(-1, now: 0.1)
+        check(back == -2 && quiet.toward(now: 0.15) == 0 && quiet.toward(now: 0.25) == -1 && quiet.asked == 3, "滚动的节奏：传回来的少了，静下来了马上再要")
+        quiet.moved(-1, now: 0.35)
+        check(quiet.confirmed == 3 && !quiet.arrived(now: 0.45), "滚动的节奏：被吞了的也许还在路上，先不算停稳")
+        if late {
+            quiet.moved(-1, now: 0.5)
+            check(quiet.goal == 3 && quiet.toward(now: 0.5) == 1, "滚动的节奏：被吞了的晚到了，不当那头自己挪的，多翻的退回来")
+            quiet.moved(1, now: 0.6)
+            check(quiet.confirmed == 3 && quiet.arrived(now: 0.85), "滚动的节奏：晚到的退回来了")
+        } else {
+            check(!quiet.expire(now: 0.8) && !quiet.arrived(now: 0.8) && !quiet.expire(now: 0.9) && quiet.arrived(now: 0.9), "滚动的节奏：那头一直没再挪，不等了")
+        }
+    }
+    // 再要的那一下整个被吞了（一下也没传回来）：等太久了再要一次，还不动停在那头停下的地方
+    var deaf = WheelPacer(rtt: 0.1)
+    deaf.moved(5, now: 0)
+    deaf.rest(target: 3)
+    _ = deaf.toward(now: 0)
+    deaf.moved(-1, now: 0.1)
+    check(deaf.toward(now: 0.25) == -1 && !deaf.expire(now: 0.7) && deaf.expire(now: 0.8) && deaf.goal == 3 && deaf.toward(now: 0.8) == -1,
+          "滚动的节奏：再要的也没动静，等太久了再要一次")
+    check(deaf.expire(now: 1.35) && deaf.goal == 4 && deaf.arrived(now: 1.35), "滚动的节奏：还不动，停在那头停下的地方")
+    // 往前发的有一格被吞了（拖动开始的那一下）：松手要往回退时它一直没见到，传回来过以后那头静下来了就不等它，往回退
+    var lost = WheelPacer(rtt: 0.1)
+    _ = lost.due(target: 3, velocity: 10, now: 0)
+    lost.moved(2, now: 0.1)
+    lost.rest(target: 1)
+    check(lost.toward(now: 0.15) == 0 && lost.toward(now: 0.25) == -1 && lost.asked == 1, "滚动的节奏：往前发的有一格一直没见到，不等它，往回退")
+    // 要停的那一行那头没到过（到顶了）：传回来的少了先再要一次，还不动等太久了就停在那头停下的地方
+    var edge = WheelPacer(rtt: 0.1)
+    _ = edge.due(target: 3, velocity: 10, now: 0)
+    edge.moved(2, now: 0.1)
+    edge.rest(target: 3)
+    check(edge.toward(now: 0.25) == 1 && !edge.expire(now: 0.7) && edge.expire(now: 0.8) && edge.goal == 2 && edge.arrived(now: 0.8),
+          "滚动的节奏：要停的那一行那头没到过，停在那头停下的地方")
+    // 往回退：一个来回里能发几次就发几次（每次最多 3 格、隔开 50 毫秒），来回长、退得多也退得快
+    var pipe = WheelPacer(rtt: 0.29)
+    pipe.moved(30, now: 0)
+    pipe.rest(target: 0)
+    var piped: [(t: Double, n: Int)] = []
+    t = 0
+    while t < 0.6 {
+        let n = pipe.toward(now: t)
+        if n != 0 { piped.append((t, n)) }
+        t += 1.0 / 120
+    }
+    check(piped.count == 6 && piped.allSatisfy { $0.n == -3 } && zip(piped, piped.dropFirst()).allSatisfy { $1.t - $0.t >= WheelPacer.gap - 1e-9 },
+          "滚动的节奏：来回 0.29 秒，一个来回里往回发 6 次：\(piped.map(\.n))")
+    // 松手以后发过去的那一下挪得多、分两帧画：后一帧也是照着发的翻的（刚发过），不当那头自己挪的，接着退回手指停下的那一行
+    var tail = WheelPacer(rtt: 0.1)
+    tail.moved(13, now: 0)
+    tail.rest(target: 10)
+    _ = tail.toward(now: 1)
+    tail.moved(-3, now: 1.1)
+    tail.moved(-1, now: 1.12)
+    check(tail.goal == 10 && !tail.arrived(now: 1.15) && tail.toward(now: 1.15) == 1, "滚动的节奏：刚发过的那一下又挪了一帧，不当那头自己挪的")
+    // 那头翻不动（到顶了）：发了没见到的不越攒越多，等一会儿当它停在那儿
+    for leading in [false, true] {
+        var top = WheelPacer(leading: leading)
+        var most = 0
+        t = 0
+        while t < 2 {
+            _ = top.due(target: t * 30, velocity: 30, now: t)
+            most = max(most, top.asked - top.confirmed)
+            _ = top.expire(now: t)
+            t += 1.0 / 120
+        }
+        let cap = Int((top.lead(for: 30) + 30 * top.rtt * 1.5).rounded(.up)) + 2 * top.burst
+        check(most <= cap, "滚动的节奏：到顶了发出去没见到的有数（\(leading ? "多要" : "不多要")）：\(most) / \(cap)")
+        check(top.expire(now: 10) || !top.pending, "滚动的节奏：等太久当它停在那儿")
+        check(top.asked == top.confirmed && top.confirmed == 0, "滚动的节奏：到顶了停在原地")
+    }
+    // 加速了（一格翻了两行）：照那头的
+    var fast = WheelPacer()
+    _ = fast.due(target: 2, velocity: 10, now: 0)
+    fast.moved(5, now: 0.1)
+    check(fast.asked == 5 && fast.confirmed == 5 && !fast.pending, "滚动的节奏：翻得比要的多照那头的")
+    // 那头自己挪的（停在最下面时来了新的输出）：要了的还在后面
+    var own = WheelPacer()
+    _ = own.due(target: 3, velocity: 10, now: 0)
+    own.moved(-1, now: 0.05)
+    check(own.asked == 2 && own.confirmed == -1, "滚动的节奏：那头自己往上挪了一行")
+    check(own.due(target: 1, velocity: -10, now: 0.04) == 0, "滚动的节奏：50 毫秒以内不再发")
+    check(own.due(target: 1, velocity: -10, now: 0.05) == -1 && own.asked == 1, "滚动的节奏：手指往回走，往回要")
+
+    // 拼出来的那一条：第一帧（第 1..<34 行，翻到 0）、往回翻 3 行、再翻 3 行，最下面挪出去的几行留着
+    var tape = ScrollTape(keep: 40)
+    let a = tape.land(region: 1..<34, at: 0)
+    check(a.current.lines == 1..<34 && a.kept.isEmpty && a.dropped.isEmpty, "拼起来：第一帧")
+    let b = tape.land(region: 1..<34, at: 3)
+    check(b.current.lines == -2..<31 && b.kept.map(\.lines) == [31..<34] && b.kept[0].at == 0 && b.dropped == [a.current.id], "拼起来：挪出去的 3 行留着")
+    let c = tape.land(region: 1..<34, at: 6)
+    check(c.current.lines == -5..<28 && c.kept.map(\.lines) == [28..<31] && tape.covered == -5..<34, "拼起来：连着的一段 \(String(describing: tape.covered))")
+    // 原地改了（同一个位置又一帧）：换掉最近的那一截，以前的不动
+    let d = tape.land(region: 1..<34, at: 6)
+    check(d.kept.isEmpty && d.dropped == [c.current.id] && tape.covered == -5..<34, "拼起来：原地又一帧")
+    // 停在最下面时挪的是 0..<35，往回翻以后是 1..<34：盖在上面的那一行（Jump to bottom）不留
+    var tape2 = ScrollTape(keep: 40)
+    _ = tape2.land(region: 0..<35, at: 0)
+    let e = tape2.land(region: 1..<34, at: 3)
+    check(e.kept.map(\.lines) == [31..<34], "拼起来：只留两帧都在挪的那几行：\(e.kept.map(\.lines))")
+    // 往回拖、又往新的拖：拼出来的那一条两头都有，离得远的不留
+    var tape3 = ScrollTape(keep: 10)
+    _ = tape3.land(region: 1..<34, at: 0)
+    for at in stride(from: 3, through: 30, by: 3) { _ = tape3.land(region: 1..<34, at: at) }
+    check(tape3.covered == -29..<16, "拼起来：一头只留 keep 行左右（碰到边的那一截整个留着）：\(String(describing: tape3.covered))")
+    _ = tape3.land(region: 1..<34, at: 25)
+    check(tape3.covered == -29..<16 && tape3.pieces.last?.lines == -24..<9, "拼起来：往回拖用得上以前的：\(String(describing: tape3.covered))")
+
+    // 跟着手指：拼出来的那一条够的地方一点不差；到头了只再走一小段；新的几行到了、松手停在整行上用弹簧过去，不跳
+    var f = ScrollFollow()
+    f.bound(lo: 0, hi: 3)
+    f.follow(2.4)
+    check(f.position == 2.4, "跟着手指：够的地方一点不差")
+    f.follow(10)
+    check(f.position > 3 && f.position < 3 + ScrollFollow.stretch, "跟着手指：到头了只再走一小段：\(f.position)")
+    let before = f.position
+    f.bound(lo: 0, hi: 12)
+    check(abs(f.position - before) < 1e-9, "跟着手指：拼出来的长了，画面不跳")
+    var path: [Double] = []
+    for _ in 0..<60 {
+        f.step(1.0 / 120)
+        path.append(f.position)
+    }
+    check(abs(f.position - 10) < 0.01 && zip(path, path.dropFirst()).allSatisfy { $0.1 >= $0.0 - 1e-9 } && path.allSatisfy { $0 <= 10 + 1e-6 },
+          "跟着手指：0.5 秒以内赶上，一路往前、不冲过头：\(f.position)")
+    f.jump(11)
+    check(abs(f.position - 10) < 0.01, "跟着手指：松手停在整行上，画面不跳")
+    for _ in 0..<60 { f.step(1.0 / 120) }
+    check(f.settled && abs(f.position - 11) < 0.002, "跟着手指：停稳在整行上：\(f.position)")
+    f.jump(14)
+    for _ in 0..<120 { f.step(1.0 / 120) }
+    check(!f.settled && f.position < 12 + ScrollFollow.stretch, "跟着手指：要停的那一行还没拼出来：停不稳，只拉过头一点")
+    // 还有几行在路上：先跟着手指走过去（没到的几行空着），过了那儿才拉过头；到了画面不跳；不指望了弹回拉过头的地方
+    var g = ScrollFollow()
+    g.bound(lo: 0, hi: 3)
+    g.expect(8)
+    g.follow(6.5)
+    check(g.position == 6.5 && !g.settled, "跟着手指：在路上的那几行先走过去")
+    g.follow(10)
+    check(g.position > 8 && g.position < 8 + ScrollFollow.stretch, "跟着手指：过了在路上的那几行才拉过头：\(g.position)")
+    g.follow(6.5)
+    g.bound(lo: 0, hi: 8)
+    g.expect(nil)
+    check(g.position == 6.5, "跟着手指：到了，画面不跳")
+    var h = ScrollFollow()
+    h.bound(lo: 0, hi: 3)
+    h.expect(-6)
+    h.follow(-4)
+    check(h.position == -4, "跟着手指：往新的那头也一样")
+    h.expect(nil)
+    check(h.position == -4, "跟着手指：不指望了，画面不跳")
+    var spring: [Double] = []
+    for _ in 0..<60 {
+        h.step(1.0 / 120)
+        spring.append(h.position)
+    }
+    check(abs(h.position + ScrollFollow.pull(4)) < 0.01 && zip(spring, spring.dropFirst()).allSatisfy { $0.1 >= $0.0 - 1e-9 } && !h.settled,
+          "跟着手指：不指望了，弹回拉过头的地方，一路往回、不冲过头：\(h.position)")
+
+    // 隔着网络拖：假的那一头 0.08 秒来回（忽长忽短；也试来回长的、中间卡一下的），像 Codex（一格一行），或者像 Claude Code（一次多于
+    // 3 格、隔得近的加速，停了一会儿以后的头一格有时被吞，一次挪得多的分两帧画）；拼、跟、松手、到什么时候撤掉照 App 的做法（每一帧的
+    // 先后和 holdSpeed、holdAfter、settleMax、settleCap 这几个数照 App 抄的）。手指带着走的每一帧盖着的那一层都跟着手指走（这一帧走的和
+    // 手指走的差不到一半），撤掉以后在路上的都到了，那头停在手指停下的那一行；到顶了空着的有数、停在顶上
+    struct Lcg {
+        var s: UInt64
+        mutating func unit() -> Double {
+            s = s &* 6364136223846793005 &+ 1442695040888963407
+            return Double(s >> 11) / Double(1 << 53)
+        }
+    }
+    func drag(claude: Bool, plan: [(dur: Double, v: Double)], fling: Double = 0, top: Int = 400, rtt: Double = 0.08,
+              stall: (at: Double, dur: Double)? = nil, seed: UInt64)
+        -> (bad: Int, moving: Int, blank: Double, rest: Int, final: Int, ended: Bool) {
+        var rng = Lcg(s: seed &* 7919 &+ 17)
+        let region = 1..<34, dt = 1.0 / 120
+        var pacer = WheelPacer(rtt: 0.1, leading: true, reach: WheelPacer.reach(rows: 40))
+        var follow = ScrollFollow(), tape = ScrollTape(keep: ScrollTape.keep(rows: 40))
+        var writes: [(at: Double, n: Int)] = [], frames: [(at: Double, at2: Int)] = []
+        var remote = 0, seen = 0, lastUp = 0.0, lastDown = 0.0, lastWrite = -10.0
+        func oneWay() -> Double { rtt / 2 * (1 + 0.3 * (rng.unit() * 2 - 1)) }
+        // 卡住的那一段里该到的（上下行都是）卡完了才到
+        func late(_ t: Double) -> Double { stall.map { t >= $0.at && t < $0.at + $0.dur ? $0.at + $0.dur : t } ?? t }
+        // 到了的几下那头翻（像 Claude Code 的照它的样子多翻、少翻），画好的一帧（挪得多的分两帧）传回来
+        func deliver(until t: Double) {
+            while let w = writes.first, w.at <= t {
+                writes.removeFirst()
+                var lines = abs(w.n)
+                if claude {
+                    let gap = w.at - lastWrite
+                    if lines > 3 { lines += Int((Double(lines - 3) * 0.6).rounded()) }
+                    if gap < 0.04 { lines = Int((Double(lines) * 1.5).rounded()) }
+                    if gap >= 0.3, rng.unit() < 0.5 { lines -= 1 }
+                }
+                lastWrite = w.at
+                let before = remote
+                remote = max(0, min(top, remote + (w.n > 0 ? lines : -lines)))
+                guard remote != before else { continue }
+                let parts = claude && abs(remote - before) > 5 ? 2 : 1
+                for part in 1...parts {
+                    lastDown = max(lastDown, late(w.at + 0.003 * Double(part) + oneWay()))
+                    frames.append((lastDown, part == parts ? remote : before + (remote - before) / 2))
+                }
+            }
+        }
+        func bounds() -> (lo: Double, hi: Double)? {
+            guard let c = tape.covered else { return nil }
+            return (Double(region.upperBound - c.upperBound), Double(region.lowerBound - c.lowerBound))
+        }
+        let total = plan.reduce(0) { $0 + $1.dur }
+        func speed(at t: Double) -> Double {
+            var start = 0.0, prev = 0.0
+            for s in plan {
+                if t < start + s.dur { return t - start < 0.04 ? prev + (s.v - prev) * (t - start) / 0.04 : s.v }
+                start += s.dur
+                prev = s.v
+            }
+            return 0
+        }
+        _ = tape.land(region: region, at: 0)
+        if let b = bounds() { follow.bound(lo: b.lo, hi: b.hi) }
+        var finger = 0.0, v = 0.0, seenFinger = 0.0, movedAt = 0.0, now = 0.0, stoppedAt = 0.0
+        var touching = true, gliding = false, released = false, prevFinger = 0.0, prevPos = 0.0
+        var bad = 0, moving = 0, blank = 0.0, rest = 0, ended = false
+        func settle() {
+            released = true
+            gliding = false
+            v = 0
+            stoppedAt = now
+            finger = Double(pacer.rest(target: finger))
+            rest = Int(finger)
+            follow.jump(finger)
+        }
+        while now < total + 6 {
+            now += dt
+            deliver(until: now)
+            // 画好的一帧下一次才认（SwiftTerm 照每秒 60 帧合并着画）
+            var latest: Int?
+            while let fr = frames.first, fr.at <= now - 1.0 / 60 {
+                frames.removeFirst()
+                latest = fr.at2
+            }
+            if let at = latest, at != seen {
+                pacer.moved(at - seen, now: now)
+                seen = at
+                _ = tape.land(region: region, at: pacer.confirmed)
+            }
+            if touching {
+                if now >= total {
+                    touching = false
+                    if fling != 0 {
+                        gliding = true
+                        v = fling
+                    } else {
+                        settle()
+                    }
+                } else {
+                    finger += speed(at: now) * dt
+                    v += ((finger - seenFinger) / dt - v) * (1 - exp(-dt / 0.05))
+                    if abs(v) >= 0.5 { movedAt = now }
+                }
+            } else if gliding {
+                finger += v * dt
+                v *= pow(0.998, dt * 1000)
+                if abs(v) * 14 < 30 { settle() }
+            }
+            seenFinger = finger
+            if !released { follow.follow(finger) }
+            let n = released ? pacer.toward(now: now) : pacer.due(target: finger, velocity: v, now: now, hold: touching && now - movedAt > 0.12)
+            if n != 0 {
+                lastUp = max(lastUp, late(now + oneWay()))
+                writes.append((lastUp, n))
+            }
+            _ = pacer.expire(now: now)
+            if released, let goal = pacer.goal, Double(goal) != finger {
+                finger = Double(goal)
+                follow.jump(finger)
+            }
+            follow.expect(pacer.expected(now: now))
+            if let b = bounds() { follow.bound(lo: b.lo, hi: b.hi) }
+            follow.step(dt)
+            if !released {
+                if let b = bounds() { blank = max(blank, follow.position - b.hi, b.lo - follow.position) }
+                if abs(finger - prevFinger) >= 0.02 {
+                    moving += 1
+                    let ratio = (follow.position - prevPos) / (finger - prevFinger)
+                    if !(ratio >= 0.5 && ratio <= 1.5) { bad += 1 }
+                }
+            }
+            prevFinger = finger
+            prevPos = follow.position
+            // 停稳了，或者那头这么久没照着发的翻、一共盖了这么久：撤掉（App 的 settleMax、settleCap）
+            if released {
+                ended = pacer.arrived(now: now) && follow.settled
+                if ended || now - max(stoppedAt, pacer.answeredAt) > max(1.5, 6 * pacer.rtt) || now - stoppedAt > 4 { break }
+            }
+        }
+        // 撤掉以后还在路上的照样到：那头最后停在哪
+        deliver(until: .infinity)
+        return (bad, moving, blank, rest, remote, ended)
+    }
+    let plans: [(name: String, plan: [(dur: Double, v: Double)], fling: Double)] = [
+        ("慢慢拖", [(1.5, 12)], 0), ("拖了甩出去", [(1.0, 30)], 30), ("忽快忽慢", [(0.6, 10), (0.5, 35), (0.4, 5), (0.6, 25)], 0),
+        ("拖过去又拖回来", [(0.8, 20), (0.8, -20)], 0),
+    ]
+    for claude in [false, true] {
+        for plan in plans {
+            var bad = 0, moving = 0, off = 0, ended = true
+            for seed in UInt64(1)...6 {
+                let r = drag(claude: claude, plan: plan.plan, fling: plan.fling, seed: seed)
+                bad += r.bad
+                moving += r.moving
+                off = max(off, abs(r.final - r.rest))
+                ended = ended && r.ended
+            }
+            let who = claude ? "像 Claude Code" : "像 Codex"
+            check(moving > 0 && bad * 100 <= moving, "隔着网络拖（\(who)，\(plan.name)）：跟着手指走：没跟上的 \(bad) / \(moving) 帧")
+            check(ended && off <= (claude ? 1 : 0), "隔着网络拖（\(who)，\(plan.name)）：松手以后那头停在手指停下的那一行（差 \(off)）、停稳了")
+        }
+        var blank = 0.0, stops: Set<Int> = []
+        for seed in UInt64(1)...6 {
+            let r = drag(claude: claude, plan: [(1.0, 30)], top: 10, seed: seed)
+            blank = max(blank, r.blank)
+            stops.insert(r.rest)
+            stops.insert(r.final)
+        }
+        check(blank <= 6 && stops == [10], "隔着网络拖（\(claude ? "像 Claude Code" : "像 Codex")）到顶：空着的最多 \(blank) 行，停在顶上：\(stops.sorted())")
+        // 松手后 0.1 秒起网络卡了 0.25 秒（上下行都晚到）、来回 0.3 秒时快拖急停：晚到的不当被吞了再要一遍，往回退得多也退得完
+        var off = 0
+        for seed in UInt64(1)...6 {
+            let s = drag(claude: claude, plan: [(1.0, 30)], stall: (1.1, 0.25), seed: seed)
+            let far = drag(claude: claude, plan: [(0.8, 50)], rtt: 0.3, seed: seed)
+            off = max(off, abs(s.final - s.rest), abs(far.final - far.rest))
+        }
+        check(off <= (claude ? 1 : 0), "隔着网络拖（\(claude ? "像 Claude Code" : "像 Codex")）：网络卡了一下、来回长，撤掉以后那头也停在手指停下的那一行（差 \(off)）")
+    }
 }
 
 print("通过 \(passed)，失败 \(failed)")

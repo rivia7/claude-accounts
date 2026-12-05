@@ -174,6 +174,14 @@ impl CostScan {
 pub(super) fn prune(j: &Dict, now: f64) {
     let lo = now - SESS_KEEP_FOR;
     let si = j.dict("si").expect("scan.json 核对过");
+    // 模型检测的会话（fingerprint/clean.rs）：删掉了的、工作目录是检测的（3.9.17 统计到的）不列
+    let purged = crate::cmd::fingerprint::clean::purged();
+    for (k, r) in si.items() {
+        let cwd = r.as_dict().and_then(|r| r.str("c"));
+        if purged.contains(&*k) || cwd.is_some_and(|c| crate::cmd::fingerprint::clean::is_work(&c)) {
+            si.pop(&k);
+        }
+    }
     let mut rows: Vec<(i64, std::rc::Rc<str>)> =
         si.items().into_iter().map(|(k, r)| (r.as_dict().and_then(|r| r.get("z")?.as_int()).unwrap_or(0), k)).collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));

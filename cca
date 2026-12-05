@@ -57,7 +57,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-VERSION="3.9.12"
+VERSION="3.9.21"
 ANDROID_APP="3.9.4"   # Android 上的 cca App 最近一次改动的那一版（正式版的号；改了 android/ 里进安装包的东西就改成要发的那一版，release.sh 查）：
                       # 配对的手机上的 App 比它旧时提示有新版本（docs/dev/android.md「新版本的提示」）
 UPDATE_REPO="https://github.com/rivia7/claude-accounts"
@@ -3419,21 +3419,16 @@ mail_open_cmd() {   # cca [codex|agy] mail open [账号] [--wait 秒] [--again] 
 }
 
 cmd_rm() {
-	local key pid rc msg wt="" refk=""
+	local key msg wt refk=""
 	key=$(py resolve "${1:-}") || die "用法: ${CMD} rm <账号>"
 	need_tty
 	eval "$(py env "$key")"
-	pid=$(tool app_pid "$ACC_DESKTOP_DIR"); rc=$?
-	[ "$rc" -le 1 ] || die "无法查询 ${APP_LABEL} 进程，已停止删除；请稍后重试"
-	[ -z "$pid" ] || FAIL_CODE=app_running die "${ACC_LABEL} 的 ${APP_LABEL} 还开着：先退出它再删除"
+	wt=$(acct_rm_check) || exit 1
 	[ "$ACC_KIND" = api ] || [ "$(py secret-status "$ACC_KEY")" != ref ] || refk="、记下的 API key"
 	if [ "$ACC_KIND" = api ]; then
 		msg="删除第三方 API 账号 ${ACC_LABEL}？（删除${KEYSTORE}里它的 key 和账号目录；共享的记忆/会话不受影响）"
 	elif [ "$TOOL" = codex ]; then
-		if has_worktrees; then
-			wt="${ACC_HOME}/worktrees 里有这个账号建的 git 工作树，会一起删掉（还没提交的改动先处理好）"
-			warn "$wt"
-		fi
+		[ -z "$wt" ] || warn "$wt"
 		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料和 ChatGPT App 资料；共享的记忆/会话不受影响）"
 	elif [ "$TOOL" = agy ]; then
 		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}和浏览器资料；共享的会话、记忆和设置不受影响）"
@@ -3441,15 +3436,32 @@ cmd_rm() {
 		msg="删除账号 ${ACC_LABEL}？（退出登录、删除它的${KEYSTORE_CRED}${refk}、浏览器资料和 Claude App 资料；共享的记忆/会话不受影响）"
 	fi
 	confirm "$msg" n q=rm.confirm "title=删除账号" "detail=$wt" severity=warn || return 0
-	py link "$key" >/dev/null 2>&1   # 先把会话里新产生的共享内容并回共享主目录（Codex 顺便把会话库里的路径改到 ~/.codex）
-	py sync "$key" >/dev/null 2>&1
-	logout_account
-	rm -rf "${ACC_DIR:?}"
-	py rm "$key"
+	acct_remove "$key"
 	[ -z "$ACC_PORT" ] || router_sync_soon || gui_fail sync_failed "路由器同步没完成：修好后运行 cca router sync"   # 直连的第三方 API 账号不占端口，路由器那边没有要改的
 	launchers_sync
 	info "已删除账号 ${ACC_LABEL}"
 	gui_done removed "已删除账号 ${ACC_LABEL}"
+}
+
+acct_rm_check() {   # 先 eval "$(py env 键)"：删除账号以前（cca rm、cca team dropped delete）查一遍——它的桌面 App 还开着就停下（die）；ChatGPT 账号
+	# 建过 git 工作树时 stdout 给出提醒的那一句（删账号目录时一起删掉）
+	local pid rc
+	pid=$(tool app_pid "$ACC_DESKTOP_DIR"); rc=$?
+	[ "$rc" -le 1 ] || die "无法查询 ${APP_LABEL} 进程，已停止删除；请稍后重试"
+	[ -z "$pid" ] || FAIL_CODE=app_running die "${ACC_LABEL} 的 ${APP_LABEL} 还开着：先退出它再删除"
+	if [ "$TOOL" = codex ] && [ "$ACC_KIND" != api ] && has_worktrees; then
+		printf '%s' "${ACC_HOME}/worktrees 里有这个账号建的 git 工作树，会一起删掉（还没提交的改动先处理好）"
+	fi
+	return 0
+}
+
+acct_remove() {   # acct_remove 键（先 eval "$(py env 键)"、问过同意）：删掉这个账号——先把会话里新产生的共享内容并回共享主目录（Codex 顺便把会话库里的
+	# 路径改到 ~/.codex），退出登录、删掉钥匙串里 cca 存的 key，删账号目录，从账号表去掉。路由器、启动器由调用的一方跟上
+	py link "$1" >/dev/null 2>&1
+	py sync "$1" >/dev/null 2>&1
+	logout_account
+	rm -rf "${ACC_DIR:?}"
+	py rm "$1"
 }
 
 cmd_list() {
@@ -6101,7 +6113,7 @@ launch() {
 		sel=$(py resolve "$OPT_ACCOUNT") || exit 1
 	elif [ -z "$sel" ]; then
 		if interactive; then
-			team_dropped_ask   # Team 不再给、这台设备本来就有的这个工具的账号：先问收起来还是留着
+			team_dropped_ask   # Team 不再分配、这台设备本来就有的这个工具的账号：先问删除还是保留
 			sel=$(menu) || exit 0
 		else
 			sel=$(py get last)
@@ -6262,6 +6274,160 @@ cmd_reset() {   # cca codex reset 账号 [--json]
 	[ -z "$RC_CODE" ] || FAIL_CODE="$RC_CODE" die "$RC_MSG"
 	if [ "$RC_OUTCOME" = nothing_to_reset ]; then info "$RC_MSG"; else okay "$RC_MSG"; fi
 	[ -z "$json" ] || printf '%s\n' "$RC_DOC"
+}
+
+# ---------------------------------------------------------------------------
+# 模型检测（降智检测）：给每个账号的旗舰、次旗舰模型（Claude 的 Fable、Opus，GPT 的 Astra、Sol，Gemini 的 Carbon、Neon）各出
+# 三道题：写三百来个 1～355 之间的数，数的分布和先后像指纹，和 lm-detector 的参考库比，看是不是真的那个模型（降成了同一家更低的
+# 系列、换成了别家的）。经账号自己的出口，在工具平时用的交互会话里问（不用打印模式），回复从工具自己的会话记录里读。
+# 打分、结论在辅助程序（cli/src/cmd/fingerprint/），见 docs/dev/fingerprint.md
+# ---------------------------------------------------------------------------
+FP_SOURCES="https://lm.ikale.io/data/ https://cdn.jsdmirror.com/npm/lmfpd-data@latest/"   # 参考数据：lm-detector 的网站、它在国内的镜像（依次试）
+
+fp_data() {   # fp_data [json]：参考数据（lm-detector 的参考库和检测器）缓存在 ~/.cca/fingerprint/data.bin，一天看一次有没有新的；
+	# 下载不了时接着用旧的，一份都没有时返回 1
+	local dir="$CCA_HOME/fingerprint" src tmp parts p ok=""
+	local f="$dir/data.bin"
+	mkdir -p "$dir" || return 1
+	[ -f "$f" ] && [ -n "$(find "$dir/checked" -mmin -1440 2>/dev/null)" ] && return 0
+	tmp=$(mktemp -d "$dir/dl.XXXXXX") || return 1
+	for src in $FP_SOURCES; do
+		ok=""
+		retry3 curl -fsSL -m 20 "${src}bundle.json" -o "$tmp/bundle.json" 2>/dev/null || continue
+		parts=$(py fp-parts "$tmp/bundle.json" "$f" 2>/dev/null) || continue
+		if [ "$parts" = same ]; then ok=1; break; fi
+		[ -n "${1:-}" ] || info "正在下载模型检测的参考数据（lm-detector 的参考库，几 MB）…"
+		ok=1
+		for p in $parts; do
+			retry3 curl -fsSL -m 180 "${src}chunks/$p" -o "$tmp/$p" 2>/dev/null || { ok=""; break; }
+		done
+		# shellcheck disable=SC2086 # 分块的名字辅助程序核对过（字母数字和 ._-），照先后一个个传
+		[ -n "$ok" ] && py fp-pack "$tmp" "$f" $parts 2>/dev/null && break
+		ok=""
+	done
+	rm -rf "$tmp"
+	[ -z "$ok" ] || touch "$dir/checked"
+	[ -f "$f" ]
+}
+
+fp_one() {   # 后台：检测一个账号，结果写到 $1.json，跳过的原因写到 $1.skip（原因<TAB>细节）；需要先 eval "$(py env 名称)" 并设好 ACC_PROXY、FP_KIND
+	local o="$1" e
+	if [ "$ACC_KIND" = api ]; then
+		if [ -z "$(py secret-status "$ACC_KEY")" ]; then printf 'apikey\t\n' > "$o.skip"; return 0; fi
+	else
+		e=$(py email "$ACC_KEY")
+		if [ -z "$e" ]; then printf 'login\t\n' > "$o.skip"; return 0; fi
+		if [ -n "$ACC_EMAIL" ] && [ "$(lower "$e")" != "$(lower "$ACC_EMAIL")" ]; then   # 登错号：不拿别的账号走这个出口
+			printf 'mismatch\t%s\n' "$e" > "$o.skip"; return 0
+		fi
+	fi
+	if [ -n "$ACC_PORT" ]; then   # 直连的第三方 API 账号不经端口
+		if [ -z "$ACC_PROXY" ]; then   # 出口没核实成：不检测（和查用量一样，只探测预期端口，留下端口确实关着这一条诊断）
+			if [ -n "${USAGE_EXPECTED_HOST:-}" ] && ! port_open "$USAGE_EXPECTED_HOST" "$ACC_PORT"; then printf 'port\t%s\n' "$ACC_PORT" > "$o.skip"
+			else printf 'route\t\n' > "$o.skip"; fi
+			return 0
+		fi
+		if ! port_open "$USAGE_HOST" "$ACC_PORT"; then printf 'port\t%s\n' "$ACC_PORT" > "$o.skip"; return 0; fi
+		if [ "$ACC_KIND" != api ] && [ -z "${CCA_SKIP_CHECK:-}" ]; then   # 出口在受限地区时不拿账号去问
+			coffee_check region
+			case $? in
+				2) printf 'region\t%s\n' "$COFFEE_NOTE" > "$o.skip"; return 0 ;;
+				3) printf 'trace\t\n' > "$o.skip"; return 0 ;;
+			esac
+		fi
+	fi
+	# 和平时起会话一样：先链接共享目录、备好账号的设备标识（Claude Code 的 .claude.json 由 fp-sample 同步）
+	if ! { py link "$ACC_KEY" && py device "$ACC_KEY"; } >/dev/null 2>&1; then printf 'prepare\t\n' > "$o.skip"; return 0; fi
+	child_env
+	env "${UNSETS[@]}" -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT "${SETS[@]}" CCA_SELF="$SELF" CCA_TOOL="$TOOL" \
+		CCA_BIN="$TOOL_BIN" "$HELPER" fp-sample "$TOOL_BIN" "$ACC_KEY" "$o.json" "$FP_KIND" >/dev/null 2>&1
+	# 和会话结束后一样：链接共享目录、同步 .claude.json（检测的会话问完就删了，不统计折合金额）
+	py link "$ACC_KEY" >/dev/null 2>&1
+	py sync "$ACC_KEY" >/dev/null 2>&1
+	return 0
+}
+
+fp_threshold() {   # cca [codex|agy] fingerprint threshold [百分比 | default]：回答像要的模型的比例不到多少算疑似降智（每种工具一个，默认 60%；
+	# config.json 的 fp_threshold，py fp-threshold：默认的不写）。改了以后已有的结果也照新的阈值说（辅助程序读的时候重新判断，不用再检测）
+	local out rc use="用法: ${CMD} fingerprint threshold [百分比 | default]"
+	[ $# -le 1 ] || die "$use"
+	case "${1:-}" in
+		"") out=$(py fp-threshold status) || die "没能读 config.json"; say "$out" ;;
+		-h|--help) say "$use" ;;
+		-*) die "不认识的参数: ${1}（${use}）" ;;
+		*)
+			out=$(py fp-threshold "$1"); rc=$?
+			case $rc in
+				0) okay "$out"; gui_done fp_threshold "$out" ;;
+				3) die "$out" ;;   # 不认得的值（说了能设哪些）
+				*) die "没能改 config.json" ;;
+			esac ;;
+	esac
+}
+
+cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几个账号一个一个检测（这台设备上的检测排一个队、账号之间随机隔一会儿：
+	# 辅助程序的 fingerprint/queue.rs）；cca [codex|agy] fingerprint threshold [百分比 | default]：阈值（fp_threshold）
+	local json="" q key i tmp rc bad gate go=0 ahead color=""
+	local use="用法: ${CMD} fingerprint [账号…] [--json] | ${CMD} fingerprint threshold [百分比 | default]"
+	local -a keys=() pids=() wanted=() gates=()
+	if [ "${1:-}" = threshold ]; then shift; fp_threshold "$@"; return; fi
+	FP_KIND=manual
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--json) json=json ;;
+			--auto) FP_KIND=auto ;;   # 自动检测（辅助程序的 fp-auto 在后台起的）：这半天查过的不查
+			-h|--help) say "$use"; return 0 ;;
+			-*) die "$use" ;;
+			*) wanted+=("$1") ;;
+		esac
+		shift
+	done
+	need_bin
+	[ "$TOOL" != agy ] || agy_guard   # agy 读的登录要是账号自己目录里的那一份
+	if [ ${#wanted[@]} -gt 0 ]; then
+		for q in "${wanted[@]}"; do
+			key=$(py resolve "$q") || exit 1
+			keys+=("$key")
+		done
+	else
+		while IFS= read -r key; do [ -n "$key" ] && keys+=("$key"); done < <(py keys)
+		[ ${#keys[@]} -gt 0 ] || { info "还没有账号（${CMD} add）"; return 0; }
+	fi
+	sync_if_changed
+	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
+	# 多久检测一次（登录了这个账号的设备共用，辅助程序的 fingerprint/limit.rs）：先问一遍，不该查的（2 小时内查过、这半天自动查过、
+	# 正在别处查）不准备出口、不起会话；一个账号一行：go，或者 原因<TAB>说法（问不出来的照常查，fp-sample 开始时还会再看）
+	while IFS= read -r gate; do gates+=("$gate"); done < <(py fp-gate "$FP_KIND" "${keys[@]}" 2>/dev/null)
+	for ((i = 0; i < ${#keys[@]}; i++)); do [ "${gates[i]:-go}" != go ] || go=$((go + 1)); done
+	if [ "$go" -gt 0 ] || [ ! -f "$CCA_HOME/fingerprint/data.bin" ]; then
+		fp_data "$json" || FAIL_CODE=fp_data die "下载不了模型检测的参考数据（lm-detector 的参考库）：检查网络后再试"
+	fi
+	[ "$go" -eq 0 ] || usage_route || warn "账号出口未能核实：经节点的账号这次不检测（检查路由器或本机 Clash 的账号端口池）"
+	tmp=$(mktemp -d "$CCA_HOME/fingerprint/run.XXXXXX") || die "建临时目录失败"
+	# Ctrl-C、关掉终端：后台的检测忽略 SIGINT，要自己停掉它们（fp-sample 收到 SIGTERM 会结束它起的会话）。先停子进程，同 cmd_usage
+	trap 'kill_kids "${pids[@]}" 2>/dev/null; kill "${pids[@]}" 2>/dev/null; rm -rf "$tmp"; exit 130' INT TERM HUP
+	if [ -z "$json" ] && [ "$go" -gt 0 ]; then
+		if [ "$go" -gt 1 ]; then info "正在检测模型：${go} 个账号一个一个来，每个要几分钟，中间随机隔一会儿…"
+		else info "正在检测模型（要几分钟）…"; fi
+		ahead=$(py fp-queue 2>/dev/null)
+		case $ahead in ''|*[!0-9]*) ahead=0 ;; esac
+		[ "$ahead" -eq 0 ] || info "这台设备上还有 ${ahead} 个模型检测在做或排着队，排在它们后面"
+	fi
+	for ((i = 0; i < ${#keys[@]}; i++)); do   # 一个一个来（排队、隔一会儿在辅助程序的 fp-sample 里：别的 cca 起的检测也排同一个队）
+		if [ "${gates[i]:-go}" != go ]; then printf '%s\n' "${gates[i]}" > "$tmp/$i.skip"; continue; fi
+		eval "$(py env "${keys[i]}")"
+		ACC_PROXY=""   # 直连的第三方 API 账号没有端口：不走代理（child_env 连继承来的也去掉）
+		[ -z "$ACC_PORT" ] || ACC_PROXY="${USAGE_HOST:+http://${USAGE_HOST}:${ACC_PORT}}"
+		fp_one "$tmp/$i" </dev/null 3<&- &
+		pids=($!)
+		wait "${pids[0]}"
+	done
+	pids=()
+	trap - INT TERM HUP
+	[ -t 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
+	py fp-render "$tmp" "${json:-table}" "$(term_cols)" "$color" "${keys[@]}"; rc=$?
+	rm -rf "$tmp"
+	return $rc
 }
 
 # ---------------------------------------------------------------------------
@@ -7142,7 +7308,7 @@ TEAM_USAGE="用法: cca team [ls [--json]]                    这台设备在哪
       cca team leave [Team]                        退出（管理员的设备上是删除这个 Team：先经 SSH 卸掉它的同步服务器，--keep-server 不卸）
       cca team reset-aliases [Team]                这台设备上的账号都改回 Team 给的别名，以后跟着 Team 改（有账号在几个 Team 里时问
                                                    优先用哪个 Team 的；写了 Team 就优先用它的）。只改一个账号：cca rename 账号 --team
-      cca team dropped [park|keep all|工具:邮箱…]   这台设备原本就有、Team 不再给的账号：收起来（登录还留着）还是留着
+      cca team dropped [delete|keep all|工具:邮箱…]  这台设备原本就有、Team 不再分配的账号：删除还是保留
                                                    （不带参数时列出来问你）
     管理员：
       cca team new 名字 [--device 这台设备的名字] [--accounts all|none|工具:邮箱,…]
@@ -7971,59 +8137,126 @@ team_sync() {   # cca team sync [Team]：同步一次配置，说每个 Team 的
 		fi
 	done <<< "$out"
 	team_settle
-	team_dropped_ask all   # Team 不再给、这台设备本来就有的账号：问收起来还是留着
+	team_dropped_ask all   # Team 不再分配、这台设备本来就有的账号：问删除还是保留
 	return $bad
 }
 
-TEAM_DROPPED_USAGE="用法: cca team dropped [park|keep all|工具:邮箱…]（工具是 claude、codex、agy）"
+TEAM_DROPPED_USAGE="用法: cca team dropped [delete|keep all|工具:邮箱…]（工具是 claude、codex、agy）"
 
-team_dropped() {   # cca team dropped [park|keep all|工具:邮箱…]（3.9.6 起）：Team 不再给、这台设备本来就有的账号（不像 Team 加进来的那样自动收起来），
-	# 收起来（从账号表拿掉，登录还留着，Team 再给回来时加回来）还是留着（以后就是这台设备自己的账号，不再问）。不写时列出还没定的、在终端里问
-	# （team_dropped_ask）；写了的照着做（App 的提示条、手机上的远程管理用）。收起来了就同步路由器、改启动器（team_settle）
-	local out st tool key tid tl label name np=0 nb=0 nk=0 n=0 lines="" msg=""
+team_dropped() {   # cca team dropped [delete|keep all|工具:邮箱…]（3.9.6 起，delete 3.9.18 起）：Team 不再分配、这台设备本来就有的账号（不像 Team 加进来的
+	# 那样自动移出账号列表），删除（team_dropped_delete：和 cca rm 一样，先要同意）还是保留（以后就是这台设备自己的账号，不再问）。不写时列出还没定的、
+	# 在终端里问（team_dropped_ask）；写了的照着做（App 的提示条、手机上的远程管理用）。park 是 3.9.17 以前的 App、手机请的：移出账号列表、登录留着
+	# （Team 再分配时加回来）。删了、移出了就同步路由器、改启动器（team_settle）
+	local out st tool key tid tl label name np=0 nb=0 nk=0 n=0 lines="" msg="" one=""
 	case "${1:-}" in
 		"")
 			[ $# -eq 0 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE"
 			out=$(py team-dropped list) || team_fail "$out" "没查成"
-			[ -n "$out" ] || { say "没有要你决定收起来还是留着的账号"; return 0; }
+			[ -n "$out" ] || { say "没有需要处理的账号"; return 0; }
 			if [ -z "$PROMPT_GUI" ] && interactive; then team_dropped_ask all "$out"; return 0; fi
 			# 不能交互：列出来，说怎么定
 			while IFS=$'\t' read -r tool key tid tl label name; do
-				lines="${lines}    ${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"$'\n'
+				lines="${lines}    ${tl} 账号 ${label}${name:+（之前由「${name}」分配）}"$'\n'
 				n=$((n + 1))
 			done <<< "$out"
 			team_dropped_head "$n" say
 			printf '%s' "$lines" >&2
 			if [ "$n" -eq 1 ]; then
-				say "要收起来运行 cca team dropped park all，要留着运行 cca team dropped keep all"
+				say "要删除，运行 cca team dropped delete all；要保留，运行 cca team dropped keep all"
 			else
-				say "要都收起来运行 cca team dropped park all，要都留着运行 cca team dropped keep all（只处理其中一个时把 all 换成 工具:邮箱）"
+				say "全部删除运行 cca team dropped delete all，全部保留运行 cca team dropped keep all；只处理其中一个时，把 all 换成 工具:邮箱"
 			fi
 			return 0 ;;
+		delete)
+			[ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE"
+			shift
+			team_dropped_delete "$@"
+			return ;;
 		park|keep) [ $# -ge 2 ] || FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
 		*) FAIL_CODE=team_usage die "$TEAM_DROPPED_USAGE" ;;
 	esac
 	out=$(py team-dropped "$@") || team_fail "$out" "没改成"
 	while IFS=$'\t' read -r st tool key tl label; do
 		case "$st" in
-			parked) np=$((np + 1)) ;;   # 收起来的、开着会话先不收的，对账时辅助程序已经一个个说了
+			parked) np=$((np + 1)) ;;   # 移出了的、开着会话先不移的，对账时辅助程序已经一个个说了
 			busy) nb=$((nb + 1)) ;;
-			kept) nk=$((nk + 1)); okay "留下了 ${tl} 账号 ${label}：以后算这台设备自己的账号，不再问" ;;
+			kept) nk=$((nk + 1)); one="${tl} 账号 ${label}"; okay "已保留 ${one}，以后作为这台设备自己的账号，不再询问" ;;
 		esac
 	done <<< "$out"
-	[ "$np" -eq 0 ] || msg="收起了 ${np} 个账号（登录还留着，再给回来时不用重新登录）"
-	[ "$nb" -eq 0 ] || msg="${msg:+${msg}；}${nb} 个账号还开着命令行会话，等会话结束再收起来"
-	[ "$nk" -eq 0 ] || msg="${msg:+${msg}；}留下了 ${nk} 个账号"
+	[ "$np" -eq 0 ] || msg="已将 ${np} 个账号移出账号列表（登录信息仍保留，Team 重新分配时无需再次登录）"
+	[ "$nb" -eq 0 ] || msg="${msg:+${msg}；}${nb} 个账号还有命令行会话在运行，会话结束后再移出"
+	if [ "$nk" -eq 1 ]; then
+		msg="${msg:+${msg}；}已保留 ${one}"
+	elif [ "$nk" -gt 1 ]; then
+		msg="${msg:+${msg}；}已保留 ${nk} 个账号"
+	fi
 	[ "$np" -eq 0 ] || team_settle
 	gui_done team_dropped "$msg"
 }
 
-team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再给、还没定收起来还是留着的账号，在终端里问（没写 all 只问当前工具的：启动账号的菜单之前；
+team_dropped_delete() {   # team_dropped_delete all|工具:邮箱…（cca team dropped delete，3.9.18 起）：先核对写的是还没定的（py team-dropped pick）、桌面 App
+	# 都没开着（acct_rm_check，和 cca rm 一样），要同意 dropped_delete（范围是这几个账号目录名，照 pick 的先后用 + 连起来：手机经远程管理删一个时启动器
+	# 照这个样子替它带上），再一个个删（acct_remove，各在一个子 shell 里：换工具、读进来的账号的变量不带出来）。删完 team_settle（对账时 team_drop 把删掉的
+	# 那几个的记录去掉；路由器、启动器跟上）
+	local out tool key aid tl label scope="" note wts="" q list="" what detail them=它 n=0 i nd=0 failed="" msg
+	local -a tools keys names
+	out=$(py team-dropped pick "$@") || team_fail "$out" "没删成"
+	while IFS=$'\t' read -r tool key aid tl label; do
+		[ -n "$key" ] || continue
+		note=$( { use_tool "$tool"; eval "$(py env "$key")"; acct_rm_check; } </dev/null ) || exit 1
+		[ -z "$note" ] || wts="${wts:+${wts}；}${tl} 账号 ${label}：${note}"
+		tools[n]=$tool
+		keys[n]=$key
+		names[n]="${tl} 账号 ${label}"
+		scope="${scope:+${scope}+}${aid}"
+		list="${list:+${list}、}${names[n]}"
+		n=$((n + 1))
+	done <<< "$out"
+	if [ "$n" -eq 0 ]; then
+		say "没有需要处理的账号"
+		gui_done team_dropped "没有需要处理的账号"
+		return 0
+	fi
+	if [ "$n" -eq 1 ]; then q="删除 ${names[0]}？"; else q="删除这 ${n} 个账号？"; them=它们; fi
+	what="会退出登录，删除${them}的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录"
+	detail="${what}。"
+	[ "$n" -eq 1 ] || detail="${list}。${detail}"
+	[ -z "$wts" ] || detail="${detail}${wts}"
+	if [ -z "$PROMPT_GUI" ]; then
+		[ "$n" -eq 1 ] || say "  ${list}"
+		say "  ${what}"
+		[ -z "$wts" ] || warn "$wts"
+	fi
+	consent dropped_delete "$scope" "删除账号" "$q" "$detail" n
+	case $? in
+		0) ;;
+		1) say "已取消"; gui_cancelled; return 1 ;;
+		*) die "要先同意：在终端里运行 cca team dropped（会先问你）" ;;
+	esac
+	for ((i = 0; i < n; i++)); do
+		if ( use_tool "${tools[i]}"; eval "$(py env "${keys[i]}")"; acct_remove "${keys[i]}" ) </dev/null; then
+			okay "已删除 ${names[i]}"
+			nd=$((nd + 1))
+		else
+			failed="${failed:+${failed}、}${names[i]}"
+		fi
+	done
+	team_settle
+	if [ -n "$failed" ]; then
+		[ "$nd" -gt 0 ] || die "没能删除 ${failed}"
+		die "已删除 ${nd} 个账号，但没能删除 ${failed}"
+	fi
+	if [ "$n" -eq 1 ]; then msg="已删除 ${names[0]}"; else msg="已删除 ${nd} 个账号"; fi
+	gui_done team_dropped "$msg"
+}
+
+team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再分配、还没定删除还是保留的账号，在终端里问（没写 all 只问当前工具的：启动账号的菜单之前；
 	# cca team sync、leave 以后问全部的；列表是已经查好的 py team-dropped list）。没有要问的什么都不说；App 的提问会话里不问（App 照 _gui state 账号的
-	# team_dropped 在提示条里问），不能交互时不问（对账时已经说了「要收起来运行 cca team dropped」）。一个账号：收起来 / 留着 / 以后再说；几个：都收起来 /
-	# 都留着 / 逐个选 / 以后再说；默认（直接回车、答案读到头）是以后再说：要去掉账号的默认不去掉。照着做没成不退出（启动账号的路上）。返回 0
+	# team_dropped 在提示条里问），不能交互时不问（对账时已经说了「运行 cca team dropped 可以选择删除或保留」）。一个账号：删除 / 保留 / 以后再说；几个：
+	# 全部删除 / 全部保留 / 逐个选择 / 以后再说；默认（直接回车、答案读到头）是以后再说。选了删除的再照 cca rm 确认一次（team_dropped_delete 的 consent，
+	# 默认不删）。照着做没成不退出（启动账号的路上）。返回 0
 	local out="${2-}" tool key tid tl label name e n=0 i a tab=$'\t'
-	local -a specs labels parks keeps
+	local -a specs labels dels keeps
 	[ -z "$PROMPT_GUI" ] && interactive || return 0
 	[ -n "$out" ] || out=$(py team-dropped list 2>/dev/null) || return 0
 	while IFS=$'\t' read -r tool key tid tl label name; do
@@ -8031,39 +8264,39 @@ team_dropped_ask() {   # team_dropped_ask [all [列表]]：Team 不再给、还�
 		[ "${1:-}" = all ] || [ "$tool" = "$TOOL" ] || continue
 		e=${key##*(}
 		specs[n]="${tool}:${e%)}"
-		labels[n]="${tl} 账号 ${label}${name:+（原来是「${name}」给的）}"
+		labels[n]="${tl} 账号 ${label}${name:+（之前由「${name}」分配）}"
 		n=$((n + 1))
 	done <<< "$out"
 	[ "$n" -gt 0 ] || return 0
-	local w_park="从账号表里拿掉，登录还留着（再给回来时不用重新登录）" w_keep="以后算这台设备自己的账号，不再问"
-	local p_park="park${tab}收起来${tab}${w_park}" p_keep="keep${tab}留着${tab}${w_keep}" p_later="later${tab}以后再说${tab}下次再问"
+	local w_del="退出登录，删除登录凭证和浏览器资料（共享的会话和记忆不受影响）" w_keep="作为这台设备自己的账号继续使用，以后不再询问"
+	local p_del="delete${tab}删除${tab}${w_del}" p_keep="keep${tab}保留${tab}${w_keep}" p_later="later${tab}以后再说${tab}下次再问"
 	say ""
 	team_dropped_head "$n" warn
 	for ((i = 0; i < n; i++)); do say "    ${labels[i]}"; done
 	if [ "$n" -eq 1 ]; then
-		a=$(ask_choice "收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
+		a=$(ask_choice "这个账号要删除还是保留？" later "opt=${p_del}" "opt=${p_keep}" "opt=${p_later}")
 	else
-		a=$(ask_choice "这 ${n} 个账号收起来还是留着？" later "opt=park${tab}都收起来${tab}${w_park}" "opt=keep${tab}都留着${tab}${w_keep}" \
-			"opt=each${tab}逐个选" "opt=${p_later}")
+		a=$(ask_choice "这 ${n} 个账号要删除还是保留？" later "opt=delete${tab}全部删除${tab}${w_del}" "opt=keep${tab}全部保留${tab}${w_keep}" \
+			"opt=each${tab}逐个选择" "opt=${p_later}")
 	fi
 	case "$a" in
-		park) parks=("${specs[@]}") ;;
+		delete) dels=("${specs[@]}") ;;
 		keep) keeps=("${specs[@]}") ;;
 		each)
 			for ((i = 0; i < n; i++)); do
-				a=$(ask_choice "${labels[i]}：收起来还是留着？" later "opt=${p_park}" "opt=${p_keep}" "opt=${p_later}")
-				case "$a" in park) parks+=("${specs[i]}") ;; keep) keeps+=("${specs[i]}") ;; esac
+				a=$(ask_choice "${labels[i]}：删除还是保留？" later "opt=${p_del}" "opt=${p_keep}" "opt=${p_later}")
+				case "$a" in delete) dels+=("${specs[i]}") ;; keep) keeps+=("${specs[i]}") ;; esac
 			done ;;
 	esac
-	[ "${#parks[@]}" -eq 0 ] || ( team_dropped park "${parks[@]}" ) || :
 	[ "${#keeps[@]}" -eq 0 ] || ( team_dropped keep "${keeps[@]}" ) || :
+	[ "${#dels[@]}" -eq 0 ] || ( team_dropped delete "${dels[@]}" ) || :
 	return 0
 }
 
-team_dropped_head() {   # team_dropped_head 个数 say|warn：列出 Team 不再给、等你定的账号以前的那一句（一个、几个说法不同）
-	local them=这些 it=它们
-	[ "$1" -ne 1 ] || { them=这个; it=它; }
-	"$2" "Team 不再给这台设备下面${them}账号；${it}原本就在这台设备上，所以还留在账号表里："
+team_dropped_head() {   # team_dropped_head 个数 say|warn：列出 Team 不再分配、等你定的账号以前的那一句（一个、几个说法不同）
+	local it=它们
+	[ "$1" -ne 1 ] || it=它
+	"$2" "Team 不再为这台设备分配以下账号。${it}原本就在这台设备上，目前仍留在账号列表中："
 }
 
 team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台设备上 Team 给了别名的账号（三种工具的）都改回 Team 给的别名（登录、资料、端口都不变），
@@ -8146,7 +8379,7 @@ team_reset_aliases() {   # cca team reset-aliases [Team] [--hub 编号]：这台
 	if [ "$nren" -gt 0 ]; then
 		msg="${nren} 个账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变"
 		[ "$nsame" -eq 0 ] || msg="${msg}（另有 ${nsame} 个本来就是）"
-		[ "$ngave" -eq 0 ] || msg="${msg}；${ngave} 个账号的别名是 Team 起的、现在没有 Team 给它别名了，让了出来、改回只写邮箱"
+		[ "$ngave" -eq 0 ] || msg="${msg}；${ngave} 个账号的别名原本由 Team 设置、现在没有 Team 再为它设置别名，已让出并改为只显示邮箱"
 	else
 		msg="${nsame} 个账号的别名本来就是 Team 给的：以后跟着 Team 改"
 	fi
@@ -8247,8 +8480,8 @@ team_leave() {   # cca team leave [Team …]：退出。成员：服务器上移
 	elif [ -n "$left" ]; then done_msg="已删除「${name}」：${left} 上的同步服务器没卸掉，要自己卸载（${how}）"
 	else done_msg="已删除「${name}」"; fi
 	okay "$done_msg"
-	team_settle   # 它给的账号收起来
-	team_dropped_ask all   # 这台设备本来就有的、它给过的账号：问收起来还是留着
+	team_settle   # 它分配的账号移出账号列表
+	team_dropped_ask all   # 这台设备本来就有的、它分配过的账号：问删除还是保留
 	gui_done team_left "${done_msg}${note:+。${note}}"
 }
 
@@ -9326,7 +9559,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	say "  · ~/.claude、~/.claude.json、~/.codex 和 ~/.gemini 保持现状（共享主目录本来就是你的数据${backup:+；安装前的备份在打包里}）"
 	[ -z "$wt" ] || say "  · ${C_Y}这些 ChatGPT 账号建的 git 工作树（worktrees）会一起删掉：${wt}。还没提交的改动先处理好${C_0}"
 	[ "$(ask "确认请输入 ${word}: " '')" = "$word" ] || { say "已取消"; return 0; }
-	py unpark || warn "收起来的账号（Team 不再给的、以前关掉维护者的共享时收起来的）没能放回账号表：它们的登录凭证要自己删"
+	py unpark || warn "移出账号列表的账号（Team 不再分配的、以前关闭维护者的共享时移出的）没能放回账号列表：它们的登录凭证需要手动删除"
 	for t in claude codex agy; do
 		use_tool "$t"
 		while IFS= read -r key; do
@@ -9378,7 +9611,8 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
-	# 宿主没收场的留到 7 天）也不打包
+	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
+	# （各账号的结论 fingerprint.json 照样打包）
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
@@ -9386,7 +9620,9 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
-		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' . 2>/dev/null )
+		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
+		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
+		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"
@@ -9460,6 +9696,14 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              会话用量：这台设备上近 30 天的每个会话各花了多少（最后使用的时间、账号、目录、
                              金额、请求数和 token、用的模型）；只在这台设备上，不和别的设备同步（默认列 20 个，
                              最后使用的在前；--sort usd 列金额最多的）
+  cca fingerprint [账号…] [--json]
+                             模型检测（查「降智」）：给每个账号的旗舰、次旗舰模型（Fable、Opus）各出 3 道题（写三百来个数），
+                             照 lm-detector 的参考库看回复像要的模型的比例，不到阈值就是疑似降智。经每个账号自己的出口、在
+                             Claude Code 平时用的交互会话里问（用掉一点额度，一个账号几分钟）；几个账号一个一个检测，中间随机
+                             隔 1～3 分钟（这台设备上的检测都排一个队）；cca codex fingerprint、cca agy fingerprint 查 ChatGPT
+                             （Astra、Sol）、Gemini（Carbon、Neon）
+  cca fingerprint threshold [百分比 | default]
+                             阈值：回答像要的模型的比例不到多少算疑似降智（每种工具一个，默认 60%）；不写是看现在的
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -9539,7 +9783,7 @@ ChatGPT 账号（OpenAI 的 Codex，命令是 codex；账号表 ~/.cca/codex.jso
                              用掉一次重置机会，把这个账号 5 小时和每周的用量清零（codex 里 /usage 的 Redeem reset）：
                              先经它自己的出口查还能重置几次、各在什么时候过期，问过你再用掉最早过期的那一次；
                              用量还不需要重置时不扣次数
-  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost
+  cca codex ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | cost | fingerprint
                              和上面同名的命令一样，作用于 ChatGPT 账号${mac:+（web 打开 chatgpt.com，billing 打开 OpenAI 控制台的账单页，
                              mail 是邮箱助手：OpenAI 发来的登录验证码复制到剪贴板）}
   cca codex settings         查共享的 ~/.codex/config.toml 里会盖掉每个账号自己设置的配置（接口地址、代理……）；
@@ -9559,7 +9803,7 @@ Gemini 账号（Google 的 Antigravity，命令是 agy；账号表 ~/.cca/agy.js
   aga [agy 参数]             等于 cca agy：aga @<账号>、aga add、aga ls 等都一样（cca install 时和 cca
                              一起建在 ~/.local/bin；添加 Gemini 账号时没有的话也会补上）
   cca agy add                新增 Gemini 账号（用 Google 账号登录，${aglogin}）
-  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost
+  cca agy ls | edit | rm | key | login${mac:+ | web | billing | mail} | check | usage | cost | fingerprint
                              和上面同名的命令一样，作用于 Gemini 账号${mac:+（web 打开 gemini.google.com，billing 打开 Google Builders Hub 的
                              福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
                              验证码复制到剪贴板）}；
@@ -9711,7 +9955,7 @@ main() {
 	# 用 cxa、aga 调用：换成 cca codex …、cca agy …。参数里带着工具，自动更新后用新版本重新执行（exec "$SELF" "$@"）才不会变成 cca …
 	case "${0##*/}" in "$CODEX_ALIAS") set -- codex "$@" ;; "$AGY_ALIAS") set -- agy "$@" ;; esac
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
-	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
+	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
 	case "${1:-}" in
 		install) shift; cmd_install "$@" ;;
@@ -9748,6 +9992,7 @@ main() {
 		_presence-agent) CCA_SELF="$SELF" exec "$HELPER" presence-agent ;;   # 后台：这台 Mac 的设备统计上报进程（见 py 的 presence 一节）
 		_key-sync) shift; CCA_SELF="$SELF" exec "$HELPER" key-sync "$@" ;;   # 后台：记下备查的 API key 经设备统计的服务器加密同步（见 py 的 keyshare 一节）
 		_cost-sync) shift; CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" cost-worker "$@" ;;   # 后台：统计折合金额、和别的设备同步（见 py 的折合金额一节）
+		_fp-auto) CCA_SELF="$SELF" CCA_VERSION="$VERSION" exec "$HELPER" fp-auto ;;   # 后台：自动检测模型（每天 6 点、18 点以后各一次，登录了同一个账号的设备共用；辅助程序的 fingerprint/limit.rs）
 		_remote-status) shift; gui_env; CCA_RO=1 CCA_SELF="$SELF" CCA_VERSION="$VERSION" CCA_ANDROID_APP="$ANDROID_APP" exec "$HELPER" remote-status "$@" ;;   # 后台：给配对的手机放这台机器上账号的状态、推额度用完的通知（辅助程序的 remote/status.rs；只读快照，CCA_RO=1；装没装照 gui_env）
 		_dock-tidy) shift; cmd_dock_tidy "$@" ;;   # 后台：cca 打开的 App 实例退出后整理程序坞（见 py 的程序坞一节；终端交接的脚本也调，PROTOCOL 6）
 		_dock-wait) shift; cmd_dock_wait "$@" ;;   # 后台小 App 里：等 cca 打开的实例退出，再整理程序坞
@@ -9798,6 +10043,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		login) shift; cmd_login "$@" ;;
 		login-page) shift; cmd_login_page "$@" ;;
 		usage) shift; cmd_usage "$@" ;;
+		fingerprint) shift; cmd_fingerprint "$@" ;;
 		reset) shift; cmd_reset "$@" ;;
 		edit) cmd_edit ;;
 		rename) shift; cmd_rename "$@" ;;

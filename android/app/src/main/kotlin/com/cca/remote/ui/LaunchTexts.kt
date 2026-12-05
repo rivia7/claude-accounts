@@ -4,6 +4,7 @@ package com.cca.remote.ui
 
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountTeamAlias
+import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
@@ -83,10 +84,17 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.CostReview -> "更换自动审查的等效模型"
         is ManageOp.Rename -> "改别名"
         is ManageOp.TeamAlias, is ManageOp.TeamAliasAll -> "恢复默认别名"
-        is ManageOp.TeamDropped -> if (op.park) "收起账号" else "留下账号"
+        is ManageOp.TeamDropped ->
+            when (op.choice) {
+                is DroppedChoice.Delete -> "删除账号"
+                DroppedChoice.Keep -> "保留账号"
+                DroppedChoice.Park -> "移出账号列表"
+            }
         is ManageOp.Reorder -> "调整顺序"
         is ManageOp.Reset -> "重置额度"
         is ManageOp.ExitTz -> if (op.on) "打开时区跟出口" else "关掉时区跟出口"
+        is ManageOp.Fingerprint -> "检测模型"
+        is ManageOp.FpThreshold -> "改模型检测的阈值"
     }
 
 /**
@@ -120,14 +128,24 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
                 else -> who + "的别名改回了「" + teamAlias.name + "」给的「" + teamAlias.alias + "」：登录、资料和端口都不变，以后跟着这个 Team 改"
             }
         is ManageOp.TeamAliasAll -> host + "：" + (nonEmpty(text) ?: "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
-        // cca 说的那句（收起了、还开着命令行会话先不收、留下了）；没说的照这里
-        is ManageOp.TeamDropped ->
-            host + "：" + (nonEmpty(text) ?: if (op.park) "已收起" + who + "，登录还留着，再给回来时不用重新登录" else "已留下" + who + "，以后算这台电脑自己的账号")
+        // cca 说的那句（已删除、已保留、已移出账号列表、还有命令行会话在运行的会话结束后再移出）；没说的照这里
+        is ManageOp.TeamDropped -> {
+            val said = when (op.choice) {
+                is DroppedChoice.Delete -> "已删除" + who + "：已退出登录，登录凭证和浏览器资料已删除"
+                DroppedChoice.Keep -> "已保留" + who + "，以后作为这台电脑自己的账号"
+                DroppedChoice.Park -> "已将" + who + "移出账号列表，登录信息仍保留，Team 重新分配时无需再次登录"
+            }
+            host + "：" + (nonEmpty(text) ?: said)
+        }
         is ManageOp.Reorder -> "已调整" + host + "上账号的顺序"
         is ManageOp.Reset -> "已重置" + who + "的额度（用量本来不需要重置时不扣次数），稍后更新"
         is ManageOp.ExitTz ->
             (if (op.on) "已打开" + who + "的时区跟出口：之后打开的浏览器和 App 用出口所在地的时区" else "已关掉" + who + "的时区跟出口：之后打开的浏览器和 App 用电脑的时区") +
                 "，开着的要退出后再打开才换"
+        is ManageOp.Fingerprint -> who + "的模型检测做完了，结论稍后更新"
+        // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
+        is ManageOp.FpThreshold ->
+            host + (nonEmpty(text) ?: ("已改好：" + toolName(op.tool) + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说"))
     }
 }
 
@@ -142,7 +160,7 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "rate" -> "操作太频繁，请稍后再试"
         "running" -> "电脑上还有一项操作没有完成，请稍后再试"
         "no_account" ->
-            if (op is ManageOp.TeamDropped) "这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新" else "电脑上已没有这个账号，列表已刷新"
+            if (op is ManageOp.TeamDropped) "这个账号已经处理过了（Team 重新分配了它，或者已在电脑上选择过），列表已刷新" else "电脑上已没有这个账号，列表已刷新"
         "changed" -> if (op is ManageOp.TeamAliasAll) "电脑上的账号有变化，列表已刷新，请重新选择" else "电脑上的账号有变化，列表已刷新，请重新调整"
         "unsupported" ->
             when (op) {
@@ -152,10 +170,16 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
             }
         "alias_no_team" ->
             if (op is ManageOp.TeamAliasAll) "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" else "电脑上这个 Team 已没有给这个账号别名，列表已刷新"
+        // 2 小时内检测过、正在检测：电脑上的 cca 说的那句（「11:00 在 mini 上检测过，13:00 以后可以再检测」，和 Mac App 的提示一样）
+        "fp_recent", "fp_busy" -> nonEmpty(text) ?: if (code == "fp_busy") "这个账号正在检测" else "这个账号刚检测过"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
-        else -> nonEmpty(text)?.let { what + "失败：" + it } ?: (what + "失败（" + code + "）")
+        else -> {
+            // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
+            val t = nonEmpty(text)
+            if (op is ManageOp.Fingerprint && t != null) "这次没有检测：" + t else t?.let { what + "失败：" + it } ?: (what + "失败（" + code + "）")
+        }
     }
 }
 
@@ -175,12 +199,17 @@ fun Texts.manageUnreached(code: String): String =
 val Texts.exitTzNote: String
     get() = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
-/** 账号页「Team 不再给」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题 */
-fun Texts.droppedTitle(d: AccountDropped): String = (d.name?.let { "「" + it + "」" } ?: "Team ") + "不再提供这个账号"
+/** 账号页「Team 不再分配」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题 */
+fun Texts.droppedTitle(d: AccountDropped): String = (d.name?.let { "「" + it + "」" } ?: "Team ") + "不再分配这个账号"
 
-/** 同上，标题下面的说明 */
-val Texts.droppedNote: String
-    get() = "它原本就在这台电脑上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；留着就算这台电脑自己的账号，以后不再问。"
+/** 同上，标题下面的说明：删除和电脑上的 cca rm 一样（Mac App 提示条的那句）；电脑上的 cca 还不能删除（canDelete 是 false）时说移出账号列表 */
+fun Texts.droppedNote(d: AccountDropped): String {
+    val keep = "保留则作为这台电脑自己的账号继续使用，以后不再询问。"
+    if (!d.canDelete) {
+        return "它原本就在这台电脑上，所以还留在账号列表中。移出账号列表后登录信息仍保留，Team 重新分配时无需再次登录；" + keep + "电脑上的 cca 更新后可以直接删除。"
+    }
+    return "它原本就在这台电脑上，所以还留在账号列表中。删除会退出登录，删掉它的登录凭证和浏览器资料（共享的会话和记忆不受影响）；" + keep
+}
 
 /** 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all） */
 val Texts.aliasTeamsTitle: String get() = "优先用哪个 Team 给的别名？"
@@ -193,4 +222,4 @@ fun Texts.aliasTeamOption(t: AliasResetTeam): String = t.name + "（给了其中
 
 /** 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑 */
 val Texts.manageHint: String
-    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、收起或留下 Team 不再给的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"

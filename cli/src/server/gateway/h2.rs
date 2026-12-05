@@ -145,6 +145,16 @@ impl Wire for StreamOwned<ClientConnection, TcpStream> {
     }
 }
 
+/// 读写前设好最多等多久。对面关了（Unix 套接字）、重置了（TCP）以后，macOS 上这一步的 setsockopt 一律回 EINVAL（套接字两个方向
+/// 都关了）：不算出错，照常读写，由读写说出真正的原因——读的先交出缓冲里剩下的（对面回完就关的那一份不丢）、再是 EOF，写的是
+/// EPIPE，都不会卡住。Linux 上这一步照样成（mail/route.rs 的 set_timeouts 是同一回事）。时长是 0 这种 Rust 自己拦下的错照旧
+fn arm(io: &mut impl Wire, wait: Duration) -> io::Result<()> {
+    match io.set_wait(wait) {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        r => r,
+    }
+}
+
 #[cfg(test)]
 impl Wire for std::os::unix::net::UnixStream {
     fn set_wait(&mut self, wait: Duration) -> io::Result<()> {
@@ -183,7 +193,7 @@ pub fn connect(host: &str, port: u16, config: &Arc<ClientConfig>, wait: Duration
     let name = ServerName::try_from(host.to_string()).map_err(|_| io::Error::other(format!("{host} 不是主机名")))?;
     let tls = ClientConnection::new(Arc::clone(config), name).map_err(io::Error::other)?;
     let mut io = StreamOwned::new(tls, sock);
-    io.set_wait(wait)?;
+    arm(&mut io, wait)?;
     while io.conn.is_handshaking() {
         io.conn.complete_io(&mut io.sock)?;
     }
@@ -233,7 +243,7 @@ impl<W: Wire> Conn<W> {
     pub fn start(mut io: W, wait: Duration) -> io::Result<Conn<W>> {
         let mut hello = PREFACE.to_vec();
         hello.extend(frame(SETTINGS, 0, 0, &[setting(ENABLE_PUSH, 0), setting(HEADER_TABLE_SIZE, 0)].concat()));
-        io.set_wait(wait.max(Duration::from_millis(1)))?;
+        arm(&mut io, wait.max(Duration::from_millis(1)))?;
         io.write_all(&hello)?;
         io.flush()?;
         Ok(Conn {
@@ -254,7 +264,7 @@ impl<W: Wire> Conn<W> {
     }
 
     fn send(&mut self, bytes: &[u8], deadline: Instant) -> Result<(), Fail> {
-        self.io.set_wait(left(deadline)?).map_err(Fail::Io)?;
+        arm(&mut self.io, left(deadline)?).map_err(Fail::Io)?;
         self.io.write_all(bytes).and_then(|()| self.io.flush()).map_err(Fail::Io)
     }
 
@@ -276,7 +286,7 @@ impl<W: Wire> Conn<W> {
             if let Some(f) = self.take_frame()? {
                 return Ok(f);
             }
-            self.io.set_wait(left(deadline)?).map_err(Fail::Io)?;
+            arm(&mut self.io, left(deadline)?).map_err(Fail::Io)?;
             match self.io.read(&mut buf) {
                 Ok(0) => return Err(Fail::Io(io::ErrorKind::UnexpectedEof.into())),
                 Ok(n) => self.inbuf.extend_from_slice(buf.get(..n).unwrap_or_default()),
@@ -862,7 +872,8 @@ mod tests {
         let h = ask(c, b"x", WAIT);
         peer.request(1);
         drop(peer);
-        assert!(matches!(h.join().unwrap().1, Err(Fail::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof));
+        let r = h.join().unwrap().1;
+        assert!(matches!(r, Err(Fail::Io(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof), "{:?}", r.err());
         // 一直不回：等到 wait 就不等了
         let (c, mut peer) = pair();
         let t0 = Instant::now();
@@ -870,6 +881,23 @@ mod tests {
         peer.request(1);
         assert!(matches!(h.join().unwrap().1, Err(Fail::Io(_))));
         assert!(t0.elapsed() < Duration::from_secs(3));
+    }
+
+    /// 对面发完就关了：缓冲里的那一帧照样交出来，再读是 EOF，再写是 EPIPE。macOS 上对面关了（TCP 是被重置了）以后 setsockopt
+    /// 一律回 EINVAL：以前读写前设时限失败就报 Invalid argument，对面回完就关的那一份丢了，broken_peers 里「对面关了」那一条
+    /// 也看先后偶尔不过（对面关在我们设时限之前）
+    #[test]
+    fn closed_right_after_sending() {
+        let (mut c, mut peer) = pair();
+        let deadline = Instant::now() + WAIT;
+        peer.send(&frame(PING, 0, 0, b"12345678"));
+        drop(peer);
+        let got = c.read_frame(deadline).map_err(|e| e.to_string());
+        assert_eq!(got.ok(), Some(Frame { kind: PING, flags: 0, stream: 0, payload: b"12345678".to_vec() }));
+        let eof = c.read_frame(deadline);
+        assert!(matches!(eof, Err(Fail::Io(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof), "{:?}", eof.err());
+        let sent = c.send(b"x", deadline);
+        assert!(matches!(sent, Err(Fail::Io(ref e)) if e.kind() == io::ErrorKind::BrokenPipe), "{:?}", sent.err());
     }
 
     /// 回的 :status 各种写法：RFC 7541 附录 C 的例子（C.5.1 不压缩、C.6.1 和 C.6.2 压缩过的 302、307）和别的几种

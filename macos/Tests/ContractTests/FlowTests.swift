@@ -68,6 +68,99 @@ func flowProtocolTests() async {
     let oldTz = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
     check("旧版 cca 没有 exit_tz、can.exit_tz：当作开着、不给开关", oldTz.exitTz && !oldTz.can.exitTz)
     check("node_pinned 是认得的失败原因", FailCode.allKnown.contains(.nodePinned))
+    // 模型检测（PROTOCOL 3.6）：命令、结论的说法；旧版 cca 没有 can.fingerprint、fingerprint
+    let fp = CcaCommand.fingerprint(.agy, key: "工作(bob@example.com)")
+    check("命令：[codex|agy] fingerprint KEY --json（不占闸门、不跑完为止；排着队时要等前面的账号，等得很久）",
+          fp.arguments == ["agy", "fingerprint", "工作(bob@example.com)", "--json"]
+          && CcaCommand.fingerprint(.claude, key: "k").arguments == ["fingerprint", "k", "--json"]
+          && fp.gate == nil && !fp.runsToCompletion && !fp.isBackground && fp.timeout >= 6 * 3600 && fp.key == "工作(bob@example.com)" && fp.tool == .agy)
+    let ft = CcaCommand.fpThreshold(.codex, percent: 70)
+    check("命令：[codex|agy] fingerprint threshold 百分比（只改 config.json：闸门 fp-threshold、等得不久）；fp_threshold 是认得的结果码",
+          ft.arguments == ["codex", "fingerprint", "threshold", "70"] && CcaCommand.fpThreshold(.claude, percent: 45).arguments == ["fingerprint", "threshold", "45"]
+          && ft.gate == "fp-threshold" && ft.timeout <= 60 && !ft.runsToCompletion && !ft.isBackground && ft.tool == .codex && ft.key == nil
+          && ResultCode.allKnown.contains(.fpThreshold))
+    check("fp_data、fp_recent、fp_busy 是认得的失败原因", FailCode.allKnown.contains(.fpData) && FailCode.allKnown.contains(.fpRecent) && FailCode.allKnown.contains(.fpBusy))
+    let oldFp = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
+    check("旧版 cca 没有 can.fingerprint、fingerprint：当作不能、没检测过", !oldFp.can.fingerprint && oldFp.fingerprint == nil)
+    if let s = loadFixture(StateDoc.self, "state.json") {
+        let all = s.tools.flatMap(\.accounts)
+        let bob = all.first { $0.key == "工作(bob@example.com)" }?.fingerprint
+        check("state 里账号的 fingerprint：两个系列，旗舰在前；疑似降智的要提醒",
+              bob?.models.map(\.series) == ["fable", "opus"] && bob?.alarming == true && bob?.models.first?.shownVerdict == .ok)
+        let erin = all.first { $0.key == "erin@example.com" }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        check("说法：比出来的写最像参考库里的哪个模型（只供参考的注明）；额度用完的写 cca 的说明（同终端里的表格）",
+              bob.map { Texts.fingerprintDetail($0.models[0]) } == "像 Claude Fable 5.2"
+              && erin?.fingerprint.map { Texts.fingerprintDetail($0.models[0]) } == "像 Claude Fable 5.1，仅供参考，3 道题里 1 道没答出来"
+              && bob.map { Texts.fingerprintToast($0) } == "模型检测：Fable 正常 98% · Opus 疑似降智 12%"
+              && erin?.fingerprint.map { Texts.fingerprintDetail($0.models[1]) } == "API Error: Rate limit reached for requests")
+        check("结论带着回答像要的模型的比例（和 cca 一样四舍五入）；不正常的说阈值、另外的像什么；下面说百分比是什么、阈值多少；旧的结论没有比例：只有结论",
+              bob.map { Texts.fingerprintLabel($0.models[0]) } == "正常 98%"
+              && bob.map { Texts.fingerprintLabel($0.models[1]) } == "疑似降智 12%"
+              && bob.map { Texts.fingerprintDetail($0.models[1]) } == "阈值 60%，另有 86% 像 Claude Sonnet 5.5"
+              && bob.flatMap { Texts.fingerprintScale($0) } == "百分比是回答像要的模型的比例，不到 60% 算疑似降智（在设置里改）"
+              && erin?.fingerprint.map { Texts.fingerprintLabel($0.models[0]) } == "正常"
+              && erin?.fingerprint.flatMap { Texts.fingerprintScale($0) } == nil
+              && FingerprintModel.sampleShare(0.625).sharePercent == 63 && FingerprintModel.sampleShare(0.6249).sharePercent == 62
+              && Texts.fingerprintAbout(.claude, threshold: 70) == "看看 Fable、Opus 是否疑似降智（回答像要的模型的比例不到 70% 算）。每天自动查两次，也可以手动查；一次要几分钟，会用掉一点额度。")
+        let frank = all.first { $0.key == "frank@example.com" }?.fingerprint
+        check("3.9.19 及以前记下的「像别家的模型」（other_vendor）也说疑似降智、要提醒",
+              frank.map { Texts.fingerprintVerdict($0.models[0].shownVerdict) } == "疑似降智" && frank?.alarming == true)
+        let thr = s.config?.fingerprintThreshold
+        check("config.fingerprint_threshold：三种工具各自的阈值、默认的、能选的；设置里的选项注明默认的，终端里改成了别的数也列上",
+              thr?.percent(.claude) == 60 && thr?.percent(.codex) == 70 && thr?.percent(.agy) == 60 && thr?.defaultValue == 60
+              && thr?.choices.first == 30 && thr?.choices.last == 95 && thr.map { $0.options(current: 62).contains(62) && $0.options(current: 60) == $0.choices } == true
+              && Texts.fingerprintThresholdChoice(60, default: 60) == "60%（默认）" && Texts.fingerprintThresholdChoice(70, default: 60) == "70%"
+              && Texts.fingerprintThresholdLabel(.codex) == "ChatGPT 的阈值")
+        check("最下面那一行：多久以前在哪台设备上（自动）检测的，2 小时内检测过的说几点以后可以再检测（cca 给的 next_epoch，App 不自己算）",
+              bob.map { Texts.fingerprintFooter($0, now: 1794038400 + 180, calendar: utc) } == "3 分钟前在 mini 上检测，10:00 以后可以再检测"
+              && erin?.fingerprint.map { Texts.fingerprintFooter($0, now: 1794042100, calendar: utc) } == "6 天前在 air 上自动检测"
+              && bob.map { Texts.fingerprintWait($0, busy: nil, now: 1794038400 + 180, calendar: utc) } == "10:00 以后可以再检测"
+              && bob.map { Texts.fingerprintWait($0, busy: nil, now: 1794045600, calendar: utc) } == .some(nil))
+        check("正在别的设备上检测（fingerprint_busy）：按钮灰掉，说哪台设备在检测、检测了多久",
+              erin?.fingerprintBusy == FingerprintBusy.sample(by: "mini", since: 1794041800, here: false)
+              && erin?.fingerprintBusy.map { Texts.fingerprintWait(nil, busy: $0, now: 1794042100) } == "mini 正在检测这个账号"
+              && erin?.fingerprintBusy.map { Texts.fingerprintBusy($0, now: Date(timeIntervalSince1970: 1794041800 + 300)) } == "mini 正在检测（已 5 分钟）…"
+              && all.first { $0.key == "工作(bob@example.com)" }?.fingerprintBusy == nil && erin?.fingerprintBusy?.queued == false)
+        let dave = all.first { $0.key == "测试(dave@example.com)" }
+        check("这台 Mac 上排着队的检测（fingerprint_busy.queued：一次只检测一个账号）：按钮灰掉，说在排队",
+              dave?.fingerprintBusy?.queued == true && dave?.fingerprintBusy?.here == true
+              && dave?.fingerprintBusy.map { Texts.fingerprintWait(nil, busy: $0, now: 1794042100) } == "这个账号在排队等着检测"
+              && dave?.fingerprintBusy.map { Texts.fingerprintBusy($0, now: Date(timeIntervalSince1970: 1794042100)) } == "排队等待检测（一次只检测一个账号）…")
+        check("能检测模型的账号都有 can.fingerprint", all.allSatisfy(\.can.fingerprint))
+    }
+    if let d = loadFixture(FingerprintDoc.self, "fingerprint.json") {
+        check("fingerprint --json：检测了的有结论，没检测的说为什么、带着上次的",
+              d.accounts.count == 4 && d.accounts[0].result != nil && d.accounts[1].skipped?.text == "没登录"
+              && d.accounts[2].skipped?.why == "port" && d.accounts[2].last?.models.count == 2
+              && d.accounts[3].skipped?.why == "recent" && d.accounts[3].last?.models.count == 1)
+    }
+    let unknown = FingerprintModel.sampleVerdict("zz_future")
+    check("不认识的结论当没检测成（failed）", unknown.shownVerdict == .failed && Texts.fingerprintVerdict(unknown.shownVerdict) == "没检测成"
+          && !unknown.shownVerdict.alarming && !unknown.verdict.isKnown)
+}
+
+extension FingerprintBusy {
+    /// 测试用：照 cca 的格式解码
+    static func sample(by: String, since: Double, here: Bool) -> FingerprintBusy {
+        let d = Data(#"{"by":"\#(by)","since":\#(since),"here":\#(here)}"#.utf8)
+        return try! JSONDecoder().decode(FingerprintBusy.self, from: d)
+    }
+}
+
+extension FingerprintModel {
+    /// 测试用：正常、只有比例的一项（照 cca 的格式解码）
+    static func sampleShare(_ s: Double) -> FingerprintModel {
+        let d = Data(#"{"series":"fable","label":"Fable","verdict":"ok","asked":3,"valid":3,"share":\#(s),"threshold":60}"#.utf8)
+        return try! JSONDecoder().decode(FingerprintModel.self, from: d)
+    }
+
+    /// 测试用：只有结论码的一项（照 cca 的格式解码）
+    static func sampleVerdict(_ v: String) -> FingerprintModel {
+        let d = Data(#"{"series":"fable","label":"Fable","verdict":"\#(v)","asked":3,"valid":3}"#.utf8)
+        return try! JSONDecoder().decode(FingerprintModel.self, from: d)
+    }
 }
 
 @MainActor func flowModelTests() async {

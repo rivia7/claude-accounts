@@ -547,10 +547,17 @@ enum Texts {
         case .costReview: return "更换自动审查的等效模型"
         case .rename: return "改别名"
         case .teamAlias, .teamAliasAll: return "恢复默认别名"
-        case .teamDropped(_, let park): return park ? "收起账号" : "留下账号"
+        case .teamDropped(_, let choice):
+            switch choice {
+            case .delete: return "删除账号"
+            case .keep: return "保留账号"
+            case .park: return "移出账号列表"
+            }
         case .reorder: return "调整顺序"
         case .reset: return "重置额度"
         case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
+        case .fingerprint: return "检测模型"
+        case .fpThreshold: return "改模型检测的阈值"
         }
     }
 
@@ -579,14 +586,24 @@ enum Texts {
                 : "\(who)的别名改回了「\(t.name)」给的「\(t.alias)」：登录、资料和端口都不变，以后跟着这个 Team 改"
         case .teamAliasAll:
             return "「\(machine)」：" + (nonEmpty(text) ?? "账号的别名改回了 Team 给的，以后跟着 Team 改：登录、资料和端口都不变")
-        case .teamDropped(_, let park):
-            // cca 说的那句（收起了、还开着命令行会话先不收、留下了）；没说的照这里
-            return "「\(machine)」：" + (nonEmpty(text) ?? (park ? "已收起\(who)，登录还留着，再给回来时不用重新登录" : "已留下\(who)，以后算这台电脑自己的账号"))
+        case .teamDropped(_, let choice):
+            // cca 说的那句（已删除、已保留、已移出账号列表、还有命令行会话在运行的会话结束后再移出）；没说的照这里
+            let said: String
+            switch choice {
+            case .delete: said = "已删除\(who)：已退出登录，登录凭证和浏览器资料已删除"
+            case .keep: said = "已保留\(who)，以后作为这台电脑自己的账号"
+            case .park: said = "已将\(who)移出账号列表，登录信息仍保留，Team 重新分配时无需再次登录"
+            }
+            return "「\(machine)」：" + (nonEmpty(text) ?? said)
         case .reorder: return "已调整「\(machine)」上账号的顺序"
         case .reset: return "已重置\(who)的额度（用量本来不需要重置时不扣次数），稍后更新"
         case .exitTz(_, let on):
             return (on ? "已打开\(who)的时区跟出口：之后打开的浏览器和 App 用出口所在地的时区" : "已关掉\(who)的时区跟出口：之后打开的浏览器和 App 用电脑的时区")
                 + "，开着的要退出后再打开才换"
+        case .fingerprint: return "\(who)的模型检测做完了，结论稍后更新"
+        case .fpThreshold(let tool, let p):
+            // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
+            return "「\(machine)」" + (nonEmpty(text) ?? "已改好：\(toolName(tool)) 的回答像要的模型的比例不到 \(p)% 算疑似降智，已有的结果也照这个说")
         }
     }
 
@@ -604,7 +621,7 @@ enum Texts {
         case "rate": return "操作太频繁，请稍后再试"
         case "running": return "电脑上还有一项操作没有完成，请稍后再试"
         case "no_account":
-            if case .teamDropped = op { return "这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新" }
+            if case .teamDropped = op { return "这个账号已经处理过了（Team 重新分配了它，或者已在电脑上选择过），列表已刷新" }
             return "电脑上已没有这个账号，列表已刷新"
         case "changed":
             if case .teamAliasAll = op { return "电脑上的账号有变化，列表已刷新，请重新选择" }
@@ -616,10 +633,16 @@ enum Texts {
         case "alias_no_team":
             if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }
             return "电脑上这个 Team 已没有给这个账号别名，列表已刷新"
+        case "fp_recent", "fp_busy":
+            // 2 小时内检测过、正在检测：电脑上的 cca 说的那句（「11:00 在 mini 上检测过，13:00 以后可以再检测」，和 Mac App 的提示一样）
+            return nonEmpty(text) ?? (code == "fp_busy" ? "这个账号正在检测" : "这个账号刚检测过")
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
-        default: return nonEmpty(text).map { "\(what)失败：\($0)" } ?? "\(what)失败（\(code)）"
+        default:
+            // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
+            if case .fingerprint = op, let t = nonEmpty(text) { return "这次没有检测：\(t)" }
+            return nonEmpty(text).map { "\(what)失败：\($0)" } ?? "\(what)失败（\(code)）"
         }
     }
 
@@ -637,12 +660,20 @@ enum Texts {
         }
     }
 
-    /// 账号页「Team 不再给」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题和说明
+    /// 账号页「Team 不再分配」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题和说明
     static func droppedTitle(_ d: AccountDropped) -> String {
-        (d.name.map { "「\($0)」" } ?? "Team ") + "不再提供这个账号"
+        (d.name.map { "「\($0)」" } ?? "Team ") + "不再分配这个账号"
     }
 
-    static let droppedNote = "它原本就在这台电脑上，所以还留在账号表里。收起来会从账号表里拿掉，登录还留着，再给回来时不用重新登录；留着就算这台电脑自己的账号，以后不再问。"
+    /// 说明：删除和电脑上的 cca rm 一样（Mac App 提示条的那句）；电脑上的 cca 还不能删除（canDelete 是 false）时说移出账号列表
+    static func droppedNote(_ d: AccountDropped) -> String {
+        let keep = "保留则作为这台电脑自己的账号继续使用，以后不再询问。"
+        guard d.canDelete else {
+            return "它原本就在这台电脑上，所以还留在账号列表中。移出账号列表后登录信息仍保留，Team 重新分配时无需再次登录；" + keep
+                + "电脑上的 cca 更新后可以直接删除。"
+        }
+        return "它原本就在这台电脑上，所以还留在账号列表中。删除会退出登录，删掉它的登录凭证和浏览器资料（共享的会话和记忆不受影响）；" + keep
+    }
 
     /// 「恢复默认别名」：只有一个 Team 给了别名时那一项下面的一行（改回谁给的什么）
     static func teamAliasOne(_ t: AccountTeamAlias) -> String {
@@ -657,6 +688,114 @@ enum Texts {
     /// 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关）
     static let exitTzNote = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
+    // MARK: 模型检测（Mac App 账号页的「模型检测」一节：说法和 Mac 的 Texts.fingerprint… 一样）
+
+    /// 结论的说法（不认识的结论码先换成 failed：AccountFingerprint.Model.shownVerdict）
+    static func fingerprintVerdict(_ v: String) -> String {
+        switch v {
+        case "ok": return "正常"
+        case "downgraded", "other_vendor": return "疑似降智"   // other_vendor：3.9.19 及以前的 cca 记下的「像别家的模型」，现在也算疑似降智
+        case "mismatch": return "和要的不一样"
+        case "unavailable": return "账号用不了这个模型"
+        case "limit": return "额度用完了"
+        case "login": return "没登录"
+        case "unscorable", "not_model": return "判断不了"
+        default: return "没检测成"
+        }
+    }
+
+    /// 结论的小标签：比出来的带着回答像要的模型的比例（「正常 92%」「疑似降智 22%」，Mac 的 Texts.fingerprintLabel）；没有比例的（旧的结论、
+    /// 旧版的宿主）只有结论
+    static func fingerprintLabel(_ m: AccountFingerprint.Model) -> String {
+        let v = fingerprintVerdict(m.shownVerdict)
+        guard m.compared, let p = m.sharePercent else { return v }
+        return "\(v) \(p)%"
+    }
+
+    /// 一个系列下面的说明（Mac 的 Texts.fingerprintDetail）：正常的说回答最像参考库里的哪个模型；不正常的说阈值、除了要的模型最像什么
+    /// （「阈值 60%，另有 78% 像 Claude Sonnet 5.5」）；只供参考的注明；没比出来的是 cca 的说明
+    static func fingerprintDetail(_ m: AccountFingerprint.Model) -> String {
+        var parts: [String] = []
+        if m.compared {
+            let ok = m.shownVerdict == "ok"
+            if !ok, m.share != nil, let t = m.threshold { parts.append("阈值 \(t)%") }
+            if let like = m.top ?? m.like {
+                if !ok, let p = m.confidence { parts.append("另有 \(Int((p * 100).rounded()))% 像 \(like)") } else { parts.append("像 \(like)") }
+            }
+            if m.tentative { parts.append("仅供参考") }
+        }
+        if let n = m.note { parts.append(n) }
+        return parts.joined(separator: "，")
+    }
+
+    /// 结论下面说百分比是什么、阈值多少（有比例时才有；Mac 的 Texts.fingerprintScale）。manage：这台手机能远程管理那台电脑（菜单里能改阈值）
+    static func fingerprintScale(_ f: AccountFingerprint, manage: Bool) -> String? {
+        guard let t = f.models.first(where: { $0.share != nil && $0.threshold != nil })?.threshold else { return nil }
+        return "百分比是回答像要的模型的比例，不到 \(t)% 算疑似降智（" + (manage ? "可在电脑名字右边的「⋯」里改" : "在电脑上的 cca 设置里改") + "）"
+    }
+
+    /// 最下面那一行：什么时候在哪台设备上检测的（自动检测的注明），主动检测要等到几点（「3 分钟前在 mini 上检测，13:00 以后可以再检测」）
+    static func fingerprintFooter(_ f: AccountFingerprint, now: Double, calendar: Calendar = .current) -> String {
+        guard let at = f.checkedEpoch else { return "" }
+        var s = agoPhrase(now - at) + (f.by.map { "在 \($0) 上" } ?? "") + (f.auto ? "自动检测" : "检测")
+        if let next = f.nextEpoch, next > now { s += "，" + UsageText.backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
+        return s
+    }
+
+    /// 检测什么（还没检测过时那一句，Mac 的 Texts.fingerprintAbout）。auto：官方账号每天自动检测两次（第三方 API 账号按用量付费，不自动检测）；
+    /// threshold：那台电脑上这种工具现在的阈值（旧版的宿主不给：不说数）
+    static func fingerprintAbout(_ tool: String, auto: Bool = true, threshold: Int? = nil) -> String {
+        let series: String
+        switch tool {
+        case "codex": series = "Astra、Sol"
+        case "agy": series = "Carbon、Neon"
+        default: series = "Fable、Opus"
+        }
+        return "看看 \(series) 是否疑似降智（回答像要的模型的比例不到\(threshold.map { " \($0)% " } ?? "阈值")算）。"
+            + (auto ? "每天自动查两次，也可以手动查；" : "") + "一次要几分钟，会用掉一点额度。"
+    }
+
+    /// 在电脑上检测的命令（不能请电脑做时，尚未检测那一句里说）
+    static func fingerprintCommand(_ a: AccountStatus) -> String {
+        commandPrefix(a.tool) + " fingerprint " + shellWord(nonEmpty(a.name) ?? "账号")
+    }
+
+    /// 正在检测的那一行：检测了多久（请电脑检测了、还没等到结论时也这么说）
+    static func fingerprintRunning(since: Double, now: Double) -> String {
+        let secs = now - since
+        return secs < 60 ? "正在检测…" : "正在检测（已 \(Int(secs / 60)) 分钟）…"
+    }
+
+    /// 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）；那台电脑上排着队的（一次只检测一个账号）说在排队
+    static func fingerprintBusy(_ b: AccountFingerprintBusy, now: Double) -> String {
+        if b.queued { return "排队等待检测（一次只检测一个账号）…" }
+        let run = fingerprintRunning(since: b.since ?? now, now: now)
+        return b.here || b.by.isEmpty ? run : "\(b.by) " + run
+    }
+
+    /// 「检测模型」按不了的原因：正在检测、排着队、2 小时内检测过（电脑上的 cca 给的 next）；能检测是 nil
+    static func fingerprintWait(_ f: AccountFingerprint?, busy: AccountFingerprintBusy?, now: Double, calendar: Calendar = .current) -> String? {
+        if let b = busy {
+            if b.queued { return "这个账号在排队等着检测" }
+            return b.here || b.by.isEmpty ? "这个账号正在检测" : "\(b.by) 正在检测这个账号"
+        }
+        if let next = f?.nextEpoch, next > now { return UsageText.backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
+        return nil
+    }
+
+    // MARK: 模型检测的阈值（宿主的 fp_threshold，远程管理的菜单里改；Mac App 设置里的「模型检测」）
+
+    /// 一种工具那一项的名字（模型的名字：Claude、ChatGPT、Gemini）
+    static func fingerprintThresholdLabel(_ tool: String) -> String { "\(toolName(tool)) 的阈值" }
+
+    /// 选项：默认的注明（Mac 的 Texts.fingerprintThresholdChoice）
+    static func fingerprintThresholdChoice(_ p: Int, default d: Int) -> String { p == d ? "\(p)%（默认）" : "\(p)%" }
+
+    /// 菜单里「模型检测的阈值」下面那一行：这几种工具现在各是多少（「Claude 60%、ChatGPT 70%」）
+    static func fingerprintThresholdNow(_ t: HostFpThreshold, tools: [String]) -> String {
+        tools.map { "\(toolName($0)) \(t.percent($0))%" }.joined(separator: "、")
+    }
+
     /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）
     static let aliasTeamsTitle = "优先用哪个 Team 给的别名？"
 
@@ -670,5 +809,5 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、收起或留下 Team 不再给的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

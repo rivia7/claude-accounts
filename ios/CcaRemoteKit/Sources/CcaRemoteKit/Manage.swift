@@ -1,7 +1,7 @@
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（`cca remote allow 手机 manage on`；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
-// （一个账号的、这台手机看得到的账号一起的）、Team 不再给的账号收起来还是留着、排序、重置额度、开关时区跟出口。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
+// （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
 /// 要那台电脑做的一样（MANAGE 的内容）。账号是账号的状态里的编号（AccountStatus.id：按配对算的，和启动器的说明里能挑的账号一样）
@@ -23,15 +23,22 @@ public enum ManageOp: Equatable, Sendable {
     /// 这台手机看得到的账号一起恢复默认别名（cca team reset-aliases，cca 3.8.6 起）：team 是优先用的那个 Team（`teamAliases` 的 id；有账号在几个
     /// Team 里都有别名时要有，没有那台电脑回 changed）；scope：手机上同意了那台电脑问的（alias_reset），它给的那张单子的编号
     case teamAliasAll(team: String?, scope: String?)
-    /// Team 不再给、那台电脑本来就有的账号（账号的状态里 `dropped` 不是 nil）收起来（park：从账号表拿掉，登录还留着，Team 再给回来时加回来）
-    /// 还是留着（以后就是那台电脑自己的账号，不再问）：cca team dropped park|keep（cca 3.9.6 起）
-    case teamDropped(account: String, park: Bool)
+    /// Team 不再给、那台电脑本来就有的账号（账号的状态里 `dropped` 不是 nil）删除、保留，还是移出账号列表：cca team dropped delete|keep|park
+    /// （cca 3.9.6 起；删除 3.9.18 起，账号的状态里 dropped 的 canDelete）
+    case teamDropped(account: String, choice: DroppedChoice)
     /// 排先后：这个工具的、这台手机看得到的那几个账号排好的先后（看不到的在那台电脑的账号表里不动）
     case reorder(tool: String, order: [String])
     /// 重置额度（ChatGPT 账号）；granted：手机上已经同意了那台电脑问的（reset_credit）
     case reset(account: String, granted: Bool)
     /// 时区跟出口（cca tz 账号 on|off）：开着时那台电脑给这个账号开的浏览器和桌面 App 用出口所在地的时区；账号的状态里有 tz 时才有
     case exitTz(account: String, on: Bool)
+    /// 模型检测（cca fingerprint 账号）：给旗舰、次旗舰各出几道题，看是不是「降智」了；几分钟（那台电脑上一次只检测一个账号，前面有在检测的
+    /// 要排队），那台电脑先回 pending（3.9.19 的 cca 这期间别的远程管理回 running，之后的照样能做），结论在账号的状态里
+    /// （AccountStatus.fingerprint，排队、检测中是 fingerprintBusy）；账号的状态里有 fp_can 时才有（旧版的宿主不给）
+    case fingerprint(account: String)
+    /// 模型检测的阈值（cca [codex|agy] fingerprint threshold 百分比）：tool 这种工具的回答像要的模型的比例不到 percent% 算疑似降智，
+    /// 已有的结果也照新的说；那台电脑的账号的状态里有 fp_threshold 时才有（旧版的宿主不给）
+    case fpThreshold(tool: String, percent: Int)
 
     /// 别名最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样）
     public static let aliasMax = 64
@@ -39,6 +46,8 @@ public enum ManageOp: Equatable, Sendable {
     public static let orderMax = 64
     /// MANAGE 的内容最长多少个字节
     static let payloadMax = 4096
+    /// 模型检测的阈值能设多少（百分之几：辅助程序 fingerprint/threshold.rs 的 MIN～MAX）
+    public static let thresholdRange = 1...99
 
     /// 模型名能不能发（cost_review 的 m）：小写字母或数字开头，只有小写字母、数字、「.」「-」，最多 48 个字符（那台电脑上的 cca 还会照
     /// 它的价格表查一遍）
@@ -106,9 +115,15 @@ public enum ManageOp: Equatable, Sendable {
                 guard lowerHex(scope, 16) else { return nil }
                 s += ",\"s\":\"\(scope)\""
             }
-        case .teamDropped(let account, let park):
+        case .teamDropped(let account, let choice):
             guard lowerHex(account, 16) else { return nil }
-            s += (park ? "\"team_park\"" : "\"team_keep\"") + ",\"a\":\"\(account)\""
+            switch choice {
+            case .delete(let granted):
+                s += "\"team_rm\",\"a\":\"\(account)\""
+                if granted { s += ",\"g\":\"dropped_delete\"" }
+            case .keep: s += "\"team_keep\",\"a\":\"\(account)\""
+            case .park: s += "\"team_park\",\"a\":\"\(account)\""
+            }
         case .reorder(let tool, let order):
             guard LaunchTemplate.tools.contains(tool), (1...Self.orderMax).contains(order.count), order.allSatisfy({ lowerHex($0, 16) }),
                   Set(order).count == order.count
@@ -121,6 +136,12 @@ public enum ManageOp: Equatable, Sendable {
         case .exitTz(let account, let on):
             guard lowerHex(account, 16) else { return nil }
             s += "\"exit_tz\",\"a\":\"\(account)\",\"on\":\(on)"
+        case .fingerprint(let account):
+            guard lowerHex(account, 16) else { return nil }
+            s += "\"fingerprint\",\"a\":\"\(account)\""
+        case .fpThreshold(let tool, let percent):
+            guard LaunchTemplate.tools.contains(tool), Self.thresholdRange.contains(percent) else { return nil }
+            s += "\"fp_threshold\",\"k\":\"\(tool)\",\"p\":\(percent)"
         }
         let b = Bytes(utf8: s + "}")
         return b.count <= Self.payloadMax ? b : nil
@@ -130,6 +151,17 @@ public enum ManageOp: Equatable, Sendable {
     public var frame: Bytes? { payload.map { Frame.make(Frame.manage, $0) } }
 }
 
+/// Team 不再给的账号怎么定（ManageOp.teamDropped）
+public enum DroppedChoice: Equatable, Sendable {
+    /// 删除（team_rm，cca 3.9.18 起）：和电脑上的 cca rm 一样，退出登录，删掉登录凭证、浏览器资料和账号目录。那台电脑先要同意（dropped_delete，
+    /// 默认不删）：granted 是手机上已经同意了它问的那一句（启动器自己算这个账号的范围）
+    case delete(granted: Bool)
+    /// 保留（team_keep）：以后就是那台电脑自己的账号，不再问
+    case keep
+    /// 移出账号列表（team_park）：登录信息留着，Team 再分配时加回来。电脑上的 cca 还不能删除（3.9.6～3.9.17）时只能这样
+    case park
+}
+
 /// 远程管理的结果（RemoteClient.manage）
 public enum ManageResult: Equatable, Sendable {
     /// 做完了（查用量的话，各个账号查没查成看账号的状态）；text：那台电脑上的 cca 做完说的那句（一起恢复默认别名：改了几个、这次没改的；
@@ -137,8 +169,8 @@ public enum ManageResult: Equatable, Sendable {
     case done(text: String)
     /// 那台电脑开始做了，一时没做完：它照样做完，结果在账号的状态里
     case pending
-    /// 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；
-    /// 同意了带上同意再做一次（重置额度是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
+    /// 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset；删除 Team 不再分配的账号：dropped_delete）：那台电脑上的
+    /// cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上同意再做一次（重置额度、删除是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
     case consent(item: String, title: String, question: String, detail: String, scope: String)
     /// 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、host_consent、spawn、bad、failed，
     /// 还有 cca 自己的，像 alias_locked；App 的 Texts.manageFailure 照它说）、那台电脑写的原因（清理过，可能是空的）

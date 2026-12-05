@@ -834,7 +834,7 @@ fn changes(a: &Dict, b: &Dict, here: &Option<List>, team: &str) -> Changes {
         lines.push(format!("加 {} 个账号：{}", added.len(), listed(&added)));
     }
     if !removed.is_empty() {
-        lines.push(format!("去掉 {} 个账号：{}（各台设备上收起来，登录留着）", removed.len(), listed(&removed)));
+        lines.push(format!("去掉 {} 个账号：{}（各台设备上移出账号列表，登录信息保留）", removed.len(), listed(&removed)));
     }
     if !moved.is_empty() {
         lines.push(format!("换节点：{}", listed(&moved)));
@@ -1120,7 +1120,7 @@ mod tests {
             ch.lines,
             [
                 "加 1 个账号：Claude d@x.com（JP-Z）",
-                "去掉 1 个账号：Claude c@x.com（各台设备上收起来，登录留着）",
+                "去掉 1 个账号：Claude c@x.com（各台设备上移出账号列表，登录信息保留）",
                 "改别名：Claude b@x.com：小王 → Lab-2",
                 "锁定别名（各台设备上照 Team 给的别名用，自己改不了）",
                 "! 节点「JP-Z」：这份配置里没有它的定义，这台设备上也没有：各台设备上要有同名的节点才连得上",
@@ -1138,7 +1138,7 @@ mod tests {
         assert_eq!(
             ch.lines,
             [
-                "去掉 2 个账号：Claude b@x.com、Claude c@x.com（各台设备上收起来，登录留着）",
+                "去掉 2 个账号：Claude b@x.com、Claude c@x.com（各台设备上移出账号列表，登录信息保留）",
                 "节点的定义：加 JP-A、JP-C",
                 "安装客户端用的节点：不指定 → JP-C",
                 "! 节点「JP-A」和这台设备上已有的节点同名：有同名节点的设备照它自己的那个走，不用这份配置里的定义",
@@ -1352,7 +1352,7 @@ mod tests {
         );
         let b2 = candidate(&a, &p2, "Lab");
         assert!(!b2.dict("config").expect("有").has("account_forwarders"));
-        assert_eq!(changes(&a, &b2, &None, "Lab").lines, ["去掉 1 个账号：Claude b@x.com（各台设备上收起来，登录留着）"]);
+        assert_eq!(changes(&a, &b2, &None, "Lab").lines, ["去掉 1 个账号：Claude b@x.com（各台设备上移出账号列表，登录信息保留）"]);
     }
 
     #[test]
@@ -1435,7 +1435,7 @@ mod tests {
         assert_eq!(
             changes(&a, &b2, &None, "Lab").lines,
             [
-                "去掉 1 个账号：Claude a@x.com（各台设备上收起来，登录留着）",
+                "去掉 1 个账号：Claude a@x.com（各台设备上移出账号列表，登录信息保留）",
                 "改别名：Claude b@x.com：Lab-2 → Lab-1",
                 "账号 b@x.com 收登录邮件的 Gmail：inbox.b@example.com → 没有"
             ],
@@ -1534,7 +1534,7 @@ mod tests {
         assert!(!b2.dict("config").and_then(|c| c.dict("login_passwords")).is_some_and(|m| m.has("agy")));
         assert_eq!(
             changes(&b, &b2, &None, "Lab").lines,
-            ["去掉 2 个账号：Gemini f@x.com、Gemini e@x.com（各台设备上收起来，登录留着）"]
+            ["去掉 2 个账号：Gemini f@x.com、Gemini e@x.com（各台设备上移出账号列表，登录信息保留）"]
         );
     }
 

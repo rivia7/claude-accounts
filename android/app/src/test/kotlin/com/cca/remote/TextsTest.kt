@@ -1,7 +1,10 @@
 package com.cca.remote
 
 import com.cca.remote.kit.AccountDropped
+import com.cca.remote.kit.AccountFingerprint
+import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.Peer
@@ -9,7 +12,20 @@ import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.droppedNote
 import com.cca.remote.ui.droppedTitle
+import com.cca.remote.ui.fingerprintAbout
+import com.cca.remote.ui.fingerprintBusy
+import com.cca.remote.ui.fingerprintDetail
+import com.cca.remote.ui.fingerprintFooter
+import com.cca.remote.ui.fingerprintLabel
+import com.cca.remote.ui.fingerprintRunning
+import com.cca.remote.ui.fingerprintScale
+import com.cca.remote.ui.fingerprintThresholdChoice
+import com.cca.remote.ui.fingerprintThresholdLabel
+import com.cca.remote.ui.fingerprintThresholdNow
+import com.cca.remote.ui.fingerprintVerdict
+import com.cca.remote.ui.fingerprintWait
 import com.cca.remote.ui.templateKnobs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,8 +80,90 @@ class TextsTest {
         val t = LaunchTemplate("1".repeat(8), "2".repeat(16), "修 bug", "claude", "工作", dir = "~/srv", args = "", line = false, model = "opus", effort = "high", fast = true)
         assertEquals("模型 opus · 思考强度 high · 快速模式 开", Texts.templateKnobs(t))
         assertEquals("", Texts.templateKnobs(LaunchTemplate("1".repeat(8), "2".repeat(16), "x", "codex", "", dir = "", args = "", line = false)))
-        assertEquals("「书房组」不再提供这个账号", Texts.droppedTitle(AccountDropped("3".repeat(16), "书房组")))
-        assertEquals("Team 不再提供这个账号", Texts.droppedTitle(AccountDropped("3".repeat(16))))
+        assertEquals("「书房组」不再分配这个账号", Texts.droppedTitle(AccountDropped("3".repeat(16), "书房组")))
+        assertEquals("Team 不再分配这个账号", Texts.droppedTitle(AccountDropped("3".repeat(16))))
+        // 说明：电脑上的 cca 能删除时说删除会怎样；还不能（3.9.17 以前）时说移出账号列表、更新后能删除
+        val keep = "保留则作为这台电脑自己的账号继续使用，以后不再询问。"
+        assertEquals(
+            "它原本就在这台电脑上，所以还留在账号列表中。删除会退出登录，删掉它的登录凭证和浏览器资料（共享的会话和记忆不受影响）；" + keep,
+            Texts.droppedNote(AccountDropped("3".repeat(16), "书房组", canDelete = true)),
+        )
+        assertEquals(
+            "它原本就在这台电脑上，所以还留在账号列表中。移出账号列表后登录信息仍保留，Team 重新分配时无需再次登录；" + keep + "电脑上的 cca 更新后可以直接删除。",
+            Texts.droppedNote(AccountDropped("3".repeat(16), "书房组")),
+        )
+    }
+
+    /**
+     * 模型检测那一节的字（照 iPhone、Mac App 的 Texts.fingerprint…）：结论（带比例）、阈值、像什么、百分比是什么、什么时候在哪检测的、
+     * 几点以后可以再检测、正在检测、排着队
+     */
+    @Test
+    fun fingerprintTexts() {
+        assertEquals("正常", Texts.fingerprintVerdict("ok"))
+        assertEquals("疑似降智", Texts.fingerprintVerdict("downgraded"))
+        assertEquals("旧的「像别家的模型」也算疑似降智", "疑似降智", Texts.fingerprintVerdict("other_vendor"))
+        assertEquals("判断不了", Texts.fingerprintVerdict("not_model"))
+        assertEquals("没检测成", Texts.fingerprintVerdict("failed"))
+        fun model(
+            verdict: String,
+            like: String? = null,
+            top: String? = null,
+            tentative: Boolean = false,
+            note: String? = null,
+            confidence: Double? = null,
+            share: Double? = null,
+            threshold: Int? = null,
+        ) = AccountFingerprint.Model(
+            "opus", "Opus", verdict, 3, 3, like = like, confidence = confidence, top = top, tentative = tentative, note = note, share = share, threshold = threshold,
+        )
+        assertEquals("像 Claude Sonnet 5.5，仅供参考", Texts.fingerprintDetail(model("downgraded", like = "Sonnet", top = "Claude Sonnet 5.5", tentative = true)))
+        assertEquals("像 Sonnet", Texts.fingerprintDetail(model("mismatch", like = "Sonnet")))
+        assertEquals("比不出来的不说像什么", "API Error", Texts.fingerprintDetail(model("limit", like = "Sonnet", note = "API Error")))
+        // 比出来的：标签带比例；不正常的说阈值、另有多少像别的
+        val low = model("downgraded", like = "Sonnet", top = "Claude Sonnet 5.5", confidence = 0.78, share = 0.22, threshold = 60)
+        assertEquals("疑似降智 22%", Texts.fingerprintLabel(low))
+        assertEquals("阈值 60%，另有 78% 像 Claude Sonnet 5.5", Texts.fingerprintDetail(low))
+        val fine = model("ok", like = "Opus", top = "Claude Opus 5.5", confidence = 0.92, share = 0.92, threshold = 60)
+        assertEquals("正常 92%", Texts.fingerprintLabel(fine))
+        assertEquals("像 Claude Opus 5.5", Texts.fingerprintDetail(fine))
+        assertEquals("没有比例的（旧的结论）只有结论", "疑似降智", Texts.fingerprintLabel(model("downgraded", like = "Sonnet")))
+        assertEquals("没比出来的不带比例", "额度用完了", Texts.fingerprintLabel(model("limit", share = 0.5, threshold = 60)))
+        assertEquals(
+            "百分比是回答像要的模型的比例，不到 60% 算疑似降智（可在电脑名字右边的「⋯」里改）",
+            Texts.fingerprintScale(AccountFingerprint(listOf(model("limit"), fine)), manage = true),
+        )
+        assertEquals(
+            "百分比是回答像要的模型的比例，不到 60% 算疑似降智（在电脑上的 cca 设置里改）",
+            Texts.fingerprintScale(AccountFingerprint(listOf(low)), manage = false),
+        )
+        assertNull("没有比例的不说", Texts.fingerprintScale(AccountFingerprint(listOf(model("downgraded", like = "Sonnet"))), manage = true))
+        val now = at("2026-12-05T10:00:00Z")
+        val f = AccountFingerprint(listOf(model("ok")), checkedEpoch = now - 180, by = "mini", nextEpoch = now + 3 * 3600)
+        assertEquals("3 分钟前在 mini 上检测，13:00 以后可以再检测", Texts.fingerprintFooter(f, now, utc))
+        assertEquals("3 分钟前自动检测", Texts.fingerprintFooter(f.copy(by = null, auto = true, nextEpoch = now - 1), now, utc))
+        assertEquals("", Texts.fingerprintFooter(f.copy(checkedEpoch = null), now, utc))
+        assertEquals("看看 Astra、Sol 是否疑似降智（回答像要的模型的比例不到阈值算）。每天自动查两次，也可以手动查；一次要几分钟，会用掉一点额度。", Texts.fingerprintAbout("codex"))
+        assertEquals("看看 Fable、Opus 是否疑似降智（回答像要的模型的比例不到阈值算）。一次要几分钟，会用掉一点额度。", Texts.fingerprintAbout("claude", auto = false))
+        assertEquals(
+            "看看 Carbon、Neon 是否疑似降智（回答像要的模型的比例不到 70% 算）。每天自动查两次，也可以手动查；一次要几分钟，会用掉一点额度。",
+            Texts.fingerprintAbout("agy", threshold = 70),
+        )
+        assertEquals("正在检测…", Texts.fingerprintRunning(now - 30, now))
+        assertEquals("正在检测（已 2 分钟）…", Texts.fingerprintRunning(now - 150, now))
+        assertEquals("正在检测…", Texts.fingerprintBusy(AccountFingerprintBusy("mini", now - 10, here = true), now))
+        assertEquals("MacBook Air 正在检测（已 4 分钟）…", Texts.fingerprintBusy(AccountFingerprintBusy("MacBook Air", now - 250), now))
+        assertEquals("排队等待检测（一次只检测一个账号）…", Texts.fingerprintBusy(AccountFingerprintBusy("mini", now - 10, here = true, queued = true), now))
+        assertEquals("这个账号在排队等着检测", Texts.fingerprintWait(f, AccountFingerprintBusy("mini", here = true, queued = true), now, utc))
+        assertEquals("这个账号正在检测", Texts.fingerprintWait(f, AccountFingerprintBusy("mini", here = true), now, utc))
+        assertEquals("MacBook Air 正在检测这个账号", Texts.fingerprintWait(null, AccountFingerprintBusy("MacBook Air"), now, utc))
+        assertEquals("13:00 以后可以再检测", Texts.fingerprintWait(f, null, now, utc))
+        assertNull("能检测", Texts.fingerprintWait(f.copy(nextEpoch = now - 1), null, now, utc))
+        // 远程管理的菜单里的阈值（模型的名字；默认的注明；现在各是多少）
+        assertEquals("ChatGPT 的阈值", Texts.fingerprintThresholdLabel("codex"))
+        assertEquals("60%（默认）", Texts.fingerprintThresholdChoice(60, 60))
+        assertEquals("70%", Texts.fingerprintThresholdChoice(70, 60))
+        assertEquals("Claude 60%、ChatGPT 70%", Texts.fingerprintThresholdNow(HostFpThreshold(60, listOf(30, 60, 70), mapOf("codex" to 70)), listOf("claude", "codex")))
     }
 
     @Test

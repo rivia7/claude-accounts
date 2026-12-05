@@ -1151,6 +1151,37 @@ func genericCheck(_ name: String, _ d: Data) -> CheckDoc? {
     return doc
 }
 
+/// `cca [codex|agy] fingerprint --json`（PROTOCOL 3.6）：每个账号要么有结论、要么说了为什么没检测；结论里每个系列都有名字，像什么、把握只在比出来的时候有
+@discardableResult
+func genericFingerprint(_ name: String, _ d: Data) -> FingerprintDoc? {
+    guard let doc = decodeOrFail(FingerprintDoc.self, name, d) else { return nil }
+    let raw = jsonObject(d) as? [String: Any] ?? [:]
+    check("\(name) version 1", doc.version == 1)
+    check("\(name) kind fingerprint", doc.kind == "fingerprint")
+    let rawAccounts = raw["accounts"] as? [[String: Any]] ?? []
+    // 都没检测（2 小时内检测过、正在检测……）、这台设备还没有参考数据时 data 是 null
+    let checked = doc.accounts.contains { $0.result != nil }
+    check("\(name) 有 generated_epoch；检测了的有参考数据的日期和模型数", isNumber(raw["generated_epoch"])
+          && (doc.data.map { $0.builtAt != nil && ($0.models ?? 0) > 0 } ?? (!checked && isNull(raw["data"]))))
+    check("\(name) 账号都解码了", rawAccounts.count == doc.accounts.count && !doc.accounts.isEmpty)
+    for a in doc.accounts {
+        check("\(name) \(a.key) 有结论和没检测的原因正好一个", (a.result == nil) != (a.skipped == nil))
+        if let s = a.skipped { check("\(name) \(a.key) 没检测的原因有给人看的话", nonEmpty(s.text) != nil && !s.why.isEmpty) }
+        for r in [a.result, a.last].compactMap({ $0 }) {
+            check("\(name) \(a.key) 结论有检测的时间、至少一个系列", r.checkedEpoch != nil && !r.models.isEmpty)
+            check("\(name) \(a.key) 每个系列都有名字，问了几道、有效几道说得通", r.models.allSatisfy { !$0.series.isEmpty && !$0.label.isEmpty && $0.valid <= $0.asked })
+            check("\(name) \(a.key) 像什么、把握只在比出来的时候有", r.models.allSatisfy { $0.shownVerdict.compared || ($0.like == nil && $0.confidence == nil && $0.top == nil) })
+            check("\(name) \(a.key) 比例、阈值只在比出来的时候有；有比例的照阈值下结论（够阈值的正常，不够的疑似降智或和要的不一样）",
+                  r.models.allSatisfy { m in
+                      guard let p = m.sharePercent, let t = m.threshold else { return m.shownVerdict.compared || (m.share == nil && m.threshold == nil) }
+                      return p >= t ? m.shownVerdict == .ok : [.downgraded, .mismatch].contains(m.shownVerdict)
+                  })
+        }
+    }
+    knownEnums(name, auditFingerprint(doc))
+    return doc
+}
+
 @discardableResult
 func genericReset(_ name: String, _ d: Data) -> ResetDoc? {
     guard let doc = decodeOrFail(ResetDoc.self, name, d) else { return nil }
@@ -1642,6 +1673,7 @@ func stateCounts(_ s: StateDoc) -> [Int] {
            costs.map { $0.models?.count ?? -1 }.reduce(0, +), s.costTotal?.all.models?.count ?? -1,
            s.costTotal?.unattributed?.cost?.devices.count ?? -1, s.costTotal?.unattributed?.unsynced.count ?? -1]
         + sessionCounts(s)
+        + [s.tools.flatMap(\.accounts).reduce(0) { $0 + ($1.fingerprint?.models.count ?? 0) }]
 }
 
 /// 每个会话的用量（cost_sessions）：几个会话，账号、模型一共几项（拆出来：一个式子里太多，编译器推不动类型）
@@ -1677,6 +1709,9 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
         case "check":
             genericCheck(f, d)
             tolerance(CheckDoc.self, f, d) { [$0.accounts.count, $0.sharedExitIPs.count] }
+        case "fingerprint":
+            genericFingerprint(f, d)
+            tolerance(FingerprintDoc.self, f, d) { [$0.accounts.count, $0.accounts.reduce(0) { $0 + ($1.result?.models.count ?? 0) + ($1.last?.models.count ?? 0) }] }
         case "reset":
             genericReset(f, d)
             tolerance(ResetDoc.self, f, d) { [$0.usage == nil ? 0 : 1, $0.usage?.modelScoped.count ?? 0] }
@@ -1826,6 +1861,7 @@ func auditState(_ s: StateDoc) -> [String] {
             for (k, w) in acc.canWhy { a.add(p + ".can_why." + k, w) }
             a.usage(p + ".usage", acc.usage)
             a.health(p + ".health", acc.health)
+            for (i, m) in (acc.fingerprint?.models ?? []).enumerated() { a.add(p + ".fingerprint.models[\(i)].verdict", m.verdict) }
             if let c = acc.cost {
                 for (i, w) in c.weeks.enumerated() { a.add(p + ".cost.weeks[\(i)].basis", w.basis) }
                 a.add(p + ".cost.sync.state", c.sync?.state)
@@ -1902,6 +1938,16 @@ func auditRemoteTemplates(_ doc: RemoteTemplatesDoc) -> [String] {
     for t in doc.templates {
         a.add("templates[\(t.id)].tool", t.tool)
         a.add("templates[\(t.id)].problem", t.problem)
+    }
+    return a.unknown
+}
+
+func auditFingerprint(_ doc: FingerprintDoc) -> [String] {
+    let a = EnumAudit()
+    a.add("tool", doc.tool)
+    for acc in doc.accounts {
+        for (i, m) in (acc.result?.models ?? []).enumerated() { a.add("[\(acc.key)].result.models[\(i)].verdict", m.verdict) }
+        for (i, m) in (acc.last?.models ?? []).enumerated() { a.add("[\(acc.key)].last.models[\(i)].verdict", m.verdict) }
     }
     return a.unknown
 }

@@ -218,6 +218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         if let dir = Snapshot.directory {
             Task { await Snapshot.run(model: model, guide: guide, into: dir) }
+        } else if let dir = ScrollCheck.directory {
+            Task { await ScrollCheck.run(into: dir) }
         }
         #endif
     }

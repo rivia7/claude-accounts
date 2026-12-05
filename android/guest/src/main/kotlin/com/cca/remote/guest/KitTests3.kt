@@ -1,0 +1,589 @@
+// 协议核心的对照测试：ios/Tests/KitTests/main.swift 最后那一段——手指拖动终端时的平滑滚动（Scroll.kt / Scroll.swift，
+// docs/dev/ios.md「滚动」），一项对一项。KitTests.kt 的 kitTests 最后调它
+package com.cca.remote.guest
+
+import com.cca.remote.kit.ScreenShift
+import com.cca.remote.kit.ScreenWatch
+import com.cca.remote.kit.ScrollFollow
+import com.cca.remote.kit.ScrollTape
+import com.cca.remote.kit.Span
+import com.cca.remote.kit.WheelPacer
+import com.cca.remote.kit.roundAway
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/**
+ * 照 Claude Code 2.1.336 全屏界面的样子造的几帧（40 行：往回翻时第 0 行是那一问、第 34 行是「Jump to bottom」，35–39 行是输入框那一截）
+ * 认不认得出挪了几行、几帧拼成的一条、什么时候发几格、盖着的那一层摆在哪
+ */
+internal fun scrollChecks() {
+    fun screen(first: Int, header: Boolean = true, pill: Boolean = true): List<String> {
+        val rows = ArrayList<String>()
+        for (r in 0 until 35) {
+            if (r == 0 && header) {
+                rows.add("❯ LONG list please")
+            } else if (r == 34 && pill) {
+                rows.add("                Jump to bottom (click) ↓")
+            } else {
+                val n = first + r
+                rows.add(if (n % 7 == 3) "" else "  - line ${n} ${listOf("alpha", "bravo", "charlie")[n % 3]}")
+            }
+        }
+        return rows + listOf("                                   ◐ medium · /effort", "─".repeat(55), "❯", "─".repeat(55), "  ⏵⏵ auto mode on (shift+tab to cycle)")
+    }
+    val moved = { k: Int, top: Int, bottom: Int -> ScreenWatch.Seen.Moved(ScreenShift(k, top, bottom)) }
+    val same = ScreenWatch.Seen.Same
+    val s0 = screen(100)
+    check(ScreenShift.find(s0, screen(97)) == ScreenShift(3, 1, 34), "滚动：往回翻 3 行，挪的是第 1..<34 行（那一问、Jump to bottom 不动）")
+    check(ScreenShift.find(s0, screen(105)) == ScreenShift(-5, 1, 34), "滚动：往新的翻 5 行")
+    check(
+        ScreenShift.find(screen(100, header = false, pill = false), screen(97, header = false, pill = false)) == ScreenShift(3, 0, 35),
+        "滚动：停在最下面时挪的是第 0..<35 行",
+    )
+    check(ScreenShift.find(s0, s0) == null, "滚动：没挪")
+    val changed = s0.toMutableList()
+    changed[10] = "  - something else"
+    check(ScreenShift.find(s0, changed) == null, "滚动：原地改了一行不算挪")
+    val alike = List(30) { "│ same │" } + listOf("fixed")
+    check(ScreenShift.find(alike, alike) == null, "滚动：几行一模一样的看不出挪没挪")
+    check(ScreenShift.find(s0, screen(71)) == ScreenShift(29, 1, 34), "滚动：一下挪 29 行，对得上的有字的还有 3 行")
+    check(ScreenShift.find(s0, screen(70)) == null, "滚动：对得上的有字的不到 3 行认不出来")
+
+    // 一帧分两次画：先画了上面一半（挪了）、下面还没动。不拿它当上一帧，下一帧（画完了）照没画的那一帧比
+    val w = ScreenWatch(s0, Span(1, 34))
+    val half = screen(97).toMutableList()
+    for (r in 18 until 34) half[r] = s0[r]
+    check(w.see(half) == ScreenWatch.Seen.Unsure, "滚动：画了一半的一帧认不出来")
+    check(w.see(screen(97)) == moved(3, 1, 34) && w.rows == screen(97), "滚动：画完了照上一帧认")
+    val header = screen(97).toMutableList()
+    header[0] = "❯ another question"
+    check(w.see(header) == same, "滚动：只有那一问换了是没挪")
+    val other = (0 until 40).map { "other screen ${it}" }
+    check(
+        w.see(other) == ScreenWatch.Seen.Unsure && w.see(other) == ScreenWatch.Seen.Unsure && w.see(other) == ScreenWatch.Seen.Lost,
+        "滚动：接连三帧认不出来是整屏换了",
+    )
+    val fresh = ScreenWatch(screen(100, header = false, pill = false))
+    check(fresh.see(screen(97, header = false, pill = true)) == moved(3, 0, 34) && fresh.region == Span(0, 34), "滚动：头一次认出来的那一块")
+    // 从最底下往回翻：头一帧整块（0..<35）都挪了，下一帧原地在第 0 行冒出那一问、第 34 行冒出 Jump to bottom：这两行不跟着挪
+    val bottom = ScreenWatch(screen(100, header = false, pill = false))
+    check(bottom.see(screen(97, header = false, pill = false)) == moved(3, 0, 35) && bottom.region == Span(0, 35), "滚动：从最底下往回翻的头一下整块都挪")
+    check(bottom.see(screen(97)) == same && bottom.region == Span(1, 34), "滚动：原地冒出来的那一问、Jump to bottom 从挪动的那一块里去掉：${bottom.region}")
+    check(bottom.see(screen(94)) == moved(3, 1, 34) && bottom.region == Span(1, 34), "滚动：去掉以后接着认")
+    val inPlace = ScreenWatch(screen(100, header = false, pill = false))
+    inPlace.see(screen(97, header = false, pill = false))
+    val edits = screen(97).toMutableList()
+    edits[17] = "  - changed in place"
+    check(inPlace.see(edits) == same && inPlace.region == Span(0, 35), "滚动：中间也有原地变了的，最上面、最下面那几行照旧算挪动的那一块")
+    val lower = screen(97, header = false, pill = false).toMutableList()
+    lower[33] = "  ✻ Thinking…"
+    lower[34] = "  more"
+    inPlace.see(screen(97, header = false, pill = false))
+    check(inPlace.see(lower) == same && inPlace.region == Span(0, 33), "滚动：只有最下面两行原地变了，去掉这两行")
+    val small = ScreenWatch(s0)
+    val corner = s0.toMutableList()
+    for (r in 2 until 12) corner[r] = s0[r - 1]
+    corner[1] = "new"
+    check(small.see(corner) != moved(1, 1, 12), "滚动：头一次只挪了一小块（不到四成）不算")
+
+    // 节奏：手指每秒 20 行往回拖一秒、按着不动，那头 0.1 秒以后照着翻（一格一行）
+    val p = WheelPacer()
+    val arrive = ArrayList<Pair<Double, Int>>()
+    var t = 0.0
+    var okBurst = true
+    var okGap = true
+    var lastT = -1.0
+    while (t < 1.6) {
+        val target = min(t, 1.0) * 20
+        for (a in arrive) if (a.first <= t) p.moved(a.second, t)
+        arrive.removeAll { it.first <= t }
+        val v = if (t < 1.0) 20.0 else 0.0
+        val n = p.due(target, v, t, hold = t >= 1.12)
+        if (n != 0) {
+            okBurst = okBurst && abs(n) <= 3
+            okGap = okGap && (lastT < 0 || t - lastT >= WheelPacer.gap - 1e-9)
+            lastT = t
+            arrive.add(t + 0.1 to n)
+        }
+        p.expire(t)
+        t += 1.0 / 120
+    }
+    check(okBurst && okGap, "滚动的节奏：一次最多 3 格、隔开 50 毫秒以上")
+    check(p.confirmed == p.asked && p.confirmed == 20, "滚动的节奏：手指到 20 行按着，那头停在 20 行（提前多要的退回来）：${p.confirmed}")
+    check(abs(p.rtt - 0.1) < 0.03, "滚动的节奏：估出来的来回 ${p.rtt}")
+    check(p.rest(20.0) == 20 && p.arrived(t), "滚动的节奏：松手停在手指那一行")
+    // 松手时还没要够：要到手指最近的那一行；发过去的翻过了头（加速了）退回来；那头自己挪了（来了新的输出）照那头的；翻不动了停在原地
+    val q = WheelPacer()
+    q.due(2.0, 10.0, 0.0)
+    q.moved(2, 0.1)
+    check(q.rest(4.4) == 4 && !q.arrived(0.1) && q.toward(0.1) == 2 && q.toward(0.12) == 0, "滚动的节奏：松手以后要够")
+    q.moved(3, 0.2)
+    check(q.goal == 4 && !q.arrived(0.2) && q.toward(0.2) == -1, "滚动的节奏：加速翻过了头，退回手指停下的那一行")
+    q.moved(-1, 0.3)
+    check(q.confirmed == 4 && !q.arrived(0.3) && q.arrived(0.5), "滚动的节奏：退回来了（最后发的那一下也该传回来了才算停稳）")
+    q.moved(-2, 1.0)
+    check(q.goal == 2 && q.arrived(1.0), "滚动的节奏：松手以后那头自己挪了：停在那头停下的地方")
+    val stuck = WheelPacer()
+    stuck.due(3.0, 10.0, 0.0)
+    stuck.rest(3.0)
+    check(stuck.expire(1.0) && stuck.goal == 0 && stuck.arrived(1.0), "滚动的节奏：翻不动了停在原地")
+    // 翻不动的那一头：再往那边发的不指望、松手停在那头停下的地方；那头往那边翻了就接着指望
+    stuck.resume()
+    stuck.due(4.0, 10.0, 1.0)
+    check(stuck.pending && stuck.expected(1.0) == null && stuck.rest(4.0) == 0, "滚动的节奏：翻不动的那一头不指望")
+    stuck.resume()
+    stuck.moved(1, 1.05)
+    check(stuck.expected(1.05) == stuck.asked, "滚动的节奏：那头又往那边翻了，接着指望")
+    // 手指按着不动：提前多要了的退回来；往前发的还没见到时先不往回要（两头的混在一起，传回来的一帧分不清是哪一下的）
+    val hold = WheelPacer(leading = true)
+    hold.due(1.0, 6.0, 0.0)
+    check(hold.asked == 3 && hold.due(1.2, 0.0, 0.06, hold = true) == 0, "滚动的节奏：往前发的还没见到，先不往回要")
+    hold.moved(hold.asked, 0.1)
+    val back = hold.due(1.2, 0.0, 0.2, hold = true)
+    check(hold.asked == 1 && back == -2, "滚动的节奏：按着不动退到手指最近的那一行：${back}")
+    // 提前多要：画面传回来时手指已经又走了一个多来回，拼出来的那一条要比手指先到（程序翻过一次以后；最多 reach 行）
+    val lead = WheelPacer(rtt = 0.1, reach = WheelPacer.reach(40))
+    check(
+        lead.reach == 30 && WheelPacer.reach(10) == 12 && ScrollTape.keep(10) == 16 && ScrollTape.keep(40) == 40,
+        "滚动的节奏：最多多要拼出来的那一条两头各留的四分之三",
+    )
+    check(lead.lead(30.0) == 0.0, "滚动的节奏：程序还没翻过不多要")
+    lead.leading = true
+    check(
+        abs(lead.lead(30.0) - (30 * (1.5 * 0.1 + 0.1) + 2)) < 1e-9 && lead.lead(500.0) == 30.0,
+        "滚动的节奏：照手指的速度和来回多要：${lead.lead(30.0)}",
+    )
+    val first = lead.due(0.5, 30.0, 0.0)
+    check(first == 3, "滚动的节奏：那头还没传回来过，一次最多 3 格：${first}")
+    lead.moved(3, 0.1)
+    val second = lead.due(3.5, 30.0, 0.1)
+    check(second == 8, "滚动的节奏：落后多了一次 8 格：${second}")
+    // 在路上的：画面先往那儿走；1.5 个来回加 0.1 秒还没传回来的不指望
+    val way = WheelPacer(rtt = 0.1, leading = true)
+    way.due(0.5, 6.0, 0.0)
+    check(way.asked == 3 && way.expected(0.2) == 3, "滚动的节奏：在路上的那几下到了，那头翻到第 3 行")
+    check(way.pending && way.expected(0.26) == null, "滚动的节奏：早该传回来的不指望")
+    way.moved(3, 0.3)
+    check(way.expected(0.3) == null, "滚动的节奏：都到了")
+    // 松手以后往回退时那头吞了一格（停了一会儿以后的头一格）：传回来的少了、那头又静下来了，马上照见到的再要（等太久了再要，
+    // 再要的头一格又是停了一会儿以后的）。被吞了的也许只是晚到（网络卡了）：停稳前等它，到了照那头自己挪的算、多翻的退回来
+    for (late in listOf(false, true)) {
+        val quiet = WheelPacer(rtt = 0.1)
+        quiet.moved(5, 0.0)
+        quiet.rest(3.0)
+        val backed = quiet.toward(0.0)
+        quiet.moved(-1, 0.1)
+        check(
+            backed == -2 && quiet.toward(0.15) == 0 && quiet.toward(0.25) == -1 && quiet.asked == 3,
+            "滚动的节奏：传回来的少了，静下来了马上再要",
+        )
+        quiet.moved(-1, 0.35)
+        check(quiet.confirmed == 3 && !quiet.arrived(0.45), "滚动的节奏：被吞了的也许还在路上，先不算停稳")
+        if (late) {
+            quiet.moved(-1, 0.5)
+            check(quiet.goal == 3 && quiet.toward(0.5) == 1, "滚动的节奏：被吞了的晚到了，不当那头自己挪的，多翻的退回来")
+            quiet.moved(1, 0.6)
+            check(quiet.confirmed == 3 && quiet.arrived(0.85), "滚动的节奏：晚到的退回来了")
+        } else {
+            check(
+                !quiet.expire(0.8) && !quiet.arrived(0.8) && !quiet.expire(0.9) && quiet.arrived(0.9),
+                "滚动的节奏：那头一直没再挪，不等了",
+            )
+        }
+    }
+    // 再要的那一下整个被吞了（一下也没传回来）：等太久了再要一次，还不动停在那头停下的地方
+    val deaf = WheelPacer(rtt = 0.1)
+    deaf.moved(5, 0.0)
+    deaf.rest(3.0)
+    deaf.toward(0.0)
+    deaf.moved(-1, 0.1)
+    check(
+        deaf.toward(0.25) == -1 && !deaf.expire(0.7) && deaf.expire(0.8) && deaf.goal == 3 && deaf.toward(0.8) == -1,
+        "滚动的节奏：再要的也没动静，等太久了再要一次",
+    )
+    check(deaf.expire(1.35) && deaf.goal == 4 && deaf.arrived(1.35), "滚动的节奏：还不动，停在那头停下的地方")
+    // 往前发的有一格被吞了（拖动开始的那一下）：松手要往回退时它一直没见到，传回来过以后那头静下来了就不等它，往回退
+    val lost = WheelPacer(rtt = 0.1)
+    lost.due(3.0, 10.0, 0.0)
+    lost.moved(2, 0.1)
+    lost.rest(1.0)
+    check(lost.toward(0.15) == 0 && lost.toward(0.25) == -1 && lost.asked == 1, "滚动的节奏：往前发的有一格一直没见到，不等它，往回退")
+    // 要停的那一行那头没到过（到顶了）：传回来的少了先再要一次，还不动等太久了就停在那头停下的地方
+    val edge = WheelPacer(rtt = 0.1)
+    edge.due(3.0, 10.0, 0.0)
+    edge.moved(2, 0.1)
+    edge.rest(3.0)
+    check(
+        edge.toward(0.25) == 1 && !edge.expire(0.7) && edge.expire(0.8) && edge.goal == 2 && edge.arrived(0.8),
+        "滚动的节奏：要停的那一行那头没到过，停在那头停下的地方",
+    )
+    // 往回退：一个来回里能发几次就发几次（每次最多 3 格、隔开 50 毫秒），来回长、退得多也退得快
+    val pipe = WheelPacer(rtt = 0.29)
+    pipe.moved(30, 0.0)
+    pipe.rest(0.0)
+    val piped = ArrayList<Pair<Double, Int>>()
+    t = 0.0
+    while (t < 0.6) {
+        val n = pipe.toward(t)
+        if (n != 0) piped.add(t to n)
+        t += 1.0 / 120
+    }
+    check(
+        piped.size == 6 && piped.all { it.second == -3 } && piped.zipWithNext().all { (x, y) -> y.first - x.first >= WheelPacer.gap - 1e-9 },
+        "滚动的节奏：来回 0.29 秒，一个来回里往回发 6 次：${piped.map { it.second }}",
+    )
+    // 松手以后发过去的那一下挪得多、分两帧画：后一帧也是照着发的翻的（刚发过），不当那头自己挪的，接着退回手指停下的那一行
+    val tail = WheelPacer(rtt = 0.1)
+    tail.moved(13, 0.0)
+    tail.rest(10.0)
+    tail.toward(1.0)
+    tail.moved(-3, 1.1)
+    tail.moved(-1, 1.12)
+    check(tail.goal == 10 && !tail.arrived(1.15) && tail.toward(1.15) == 1, "滚动的节奏：刚发过的那一下又挪了一帧，不当那头自己挪的")
+    // 那头翻不动（到顶了）：发了没见到的不越攒越多，等一会儿当它停在那儿
+    for (leading in listOf(false, true)) {
+        val top = WheelPacer(leading = leading)
+        var most = 0
+        t = 0.0
+        while (t < 2) {
+            top.due(t * 30, 30.0, t)
+            most = max(most, top.asked - top.confirmed)
+            top.expire(t)
+            t += 1.0 / 120
+        }
+        val cap = ceil(top.lead(30.0) + 30 * top.rtt * 1.5).toInt() + 2 * top.burst
+        check(most <= cap, "滚动的节奏：到顶了发出去没见到的有数（${if (leading) "多要" else "不多要"}）：${most} / ${cap}")
+        check(top.expire(10.0) || !top.pending, "滚动的节奏：等太久当它停在那儿")
+        check(top.asked == top.confirmed && top.confirmed == 0, "滚动的节奏：到顶了停在原地")
+    }
+    // 加速了（一格翻了两行）：照那头的
+    val fast = WheelPacer()
+    fast.due(2.0, 10.0, 0.0)
+    fast.moved(5, 0.1)
+    check(fast.asked == 5 && fast.confirmed == 5 && !fast.pending, "滚动的节奏：翻得比要的多照那头的")
+    // 那头自己挪的（停在最下面时来了新的输出）：要了的还在后面
+    val own = WheelPacer()
+    own.due(3.0, 10.0, 0.0)
+    own.moved(-1, 0.05)
+    check(own.asked == 2 && own.confirmed == -1, "滚动的节奏：那头自己往上挪了一行")
+    check(own.due(1.0, -10.0, 0.04) == 0, "滚动的节奏：50 毫秒以内不再发")
+    check(own.due(1.0, -10.0, 0.05) == -1 && own.asked == 1, "滚动的节奏：手指往回走，往回要")
+
+    // 拼出来的那一条：第一帧（第 1..<34 行，翻到 0）、往回翻 3 行、再翻 3 行，最下面挪出去的几行留着
+    val tape = ScrollTape(40)
+    val a = tape.land(Span(1, 34), 0)
+    check(a.current.lines == Span(1, 34) && a.kept.isEmpty() && a.dropped.isEmpty(), "拼起来：第一帧")
+    val b = tape.land(Span(1, 34), 3)
+    check(
+        b.current.lines == Span(-2, 31) && b.kept.map { it.lines } == listOf(Span(31, 34)) && b.kept[0].at == 0 && b.dropped == listOf(a.current.id),
+        "拼起来：挪出去的 3 行留着",
+    )
+    val c = tape.land(Span(1, 34), 6)
+    check(
+        c.current.lines == Span(-5, 28) && c.kept.map { it.lines } == listOf(Span(28, 31)) && tape.covered == Span(-5, 34),
+        "拼起来：连着的一段 ${tape.covered}",
+    )
+    // 原地改了（同一个位置又一帧）：换掉最近的那一截，以前的不动
+    val d = tape.land(Span(1, 34), 6)
+    check(d.kept.isEmpty() && d.dropped == listOf(c.current.id) && tape.covered == Span(-5, 34), "拼起来：原地又一帧")
+    // 停在最下面时挪的是 0..<35，往回翻以后是 1..<34：盖在上面的那一行（Jump to bottom）不留
+    val tape2 = ScrollTape(40)
+    tape2.land(Span(0, 35), 0)
+    val e = tape2.land(Span(1, 34), 3)
+    check(e.kept.map { it.lines } == listOf(Span(31, 34)), "拼起来：只留两帧都在挪的那几行：${e.kept.map { it.lines }}")
+    // 往回拖、又往新的拖：拼出来的那一条两头都有，离得远的不留
+    val tape3 = ScrollTape(10)
+    tape3.land(Span(1, 34), 0)
+    for (at in 3..30 step 3) tape3.land(Span(1, 34), at)
+    check(tape3.covered == Span(-29, 16), "拼起来：一头只留 keep 行左右（碰到边的那一截整个留着）：${tape3.covered}")
+    tape3.land(Span(1, 34), 25)
+    check(tape3.covered == Span(-29, 16) && tape3.pieces.lastOrNull()?.lines == Span(-24, 9), "拼起来：往回拖用得上以前的：${tape3.covered}")
+
+    // 跟着手指：拼出来的那一条够的地方一点不差；到头了只再走一小段；新的几行到了、松手停在整行上用弹簧过去，不跳
+    val f = ScrollFollow()
+    f.bound(0.0, 3.0)
+    f.follow(2.4)
+    check(f.position == 2.4, "跟着手指：够的地方一点不差")
+    f.follow(10.0)
+    check(f.position > 3 && f.position < 3 + ScrollFollow.stretch, "跟着手指：到头了只再走一小段：${f.position}")
+    val before = f.position
+    f.bound(0.0, 12.0)
+    check(abs(f.position - before) < 1e-9, "跟着手指：拼出来的长了，画面不跳")
+    val path = ArrayList<Double>()
+    repeat(60) {
+        f.step(1.0 / 120)
+        path.add(f.position)
+    }
+    check(
+        abs(f.position - 10) < 0.01 && path.zipWithNext().all { (x, y) -> y >= x - 1e-9 } && path.all { it <= 10 + 1e-6 },
+        "跟着手指：0.5 秒以内赶上，一路往前、不冲过头：${f.position}",
+    )
+    f.jump(11.0)
+    check(abs(f.position - 10) < 0.01, "跟着手指：松手停在整行上，画面不跳")
+    repeat(60) { f.step(1.0 / 120) }
+    check(f.settled && abs(f.position - 11) < 0.002, "跟着手指：停稳在整行上：${f.position}")
+    f.jump(14.0)
+    repeat(120) { f.step(1.0 / 120) }
+    check(!f.settled && f.position < 12 + ScrollFollow.stretch, "跟着手指：要停的那一行还没拼出来：停不稳，只拉过头一点")
+    // 还有几行在路上：先跟着手指走过去（没到的几行空着），过了那儿才拉过头；到了画面不跳；不指望了弹回拉过头的地方
+    val g = ScrollFollow()
+    g.bound(0.0, 3.0)
+    g.expect(8)
+    g.follow(6.5)
+    check(g.position == 6.5 && !g.settled, "跟着手指：在路上的那几行先走过去")
+    g.follow(10.0)
+    check(g.position > 8 && g.position < 8 + ScrollFollow.stretch, "跟着手指：过了在路上的那几行才拉过头：${g.position}")
+    g.follow(6.5)
+    g.bound(0.0, 8.0)
+    g.expect(null)
+    check(g.position == 6.5, "跟着手指：到了，画面不跳")
+    val h = ScrollFollow()
+    h.bound(0.0, 3.0)
+    h.expect(-6)
+    h.follow(-4.0)
+    check(h.position == -4.0, "跟着手指：往新的那头也一样")
+    h.expect(null)
+    check(h.position == -4.0, "跟着手指：不指望了，画面不跳")
+    val spring = ArrayList<Double>()
+    repeat(60) {
+        h.step(1.0 / 120)
+        spring.add(h.position)
+    }
+    check(
+        abs(h.position + ScrollFollow.pull(4.0)) < 0.01 && spring.zipWithNext().all { (x, y) -> y >= x - 1e-9 } && !h.settled,
+        "跟着手指：不指望了，弹回拉过头的地方，一路往回、不冲过头：${h.position}",
+    )
+
+    // 隔着网络拖：假的那一头 0.08 秒来回（忽长忽短；也试来回长的、中间卡一下的），像 Codex（一格一行），或者像 Claude Code（一次多于
+    // 3 格、隔得近的加速，停了一会儿以后的头一格有时被吞，一次挪得多的分两帧画）；拼、跟、松手、到什么时候撤掉照 App 的做法（每一帧的
+    // 先后和 holdSpeed、holdAfter、settleMax、settleCap 这几个数照 iPhone 的 App 抄的，drag）。手指带着走的每一帧盖着的那一层都跟着手指走
+    // （这一帧走的和手指走的差不到一半），撤掉以后在路上的都到了，那头停在手指停下的那一行；到顶了空着的有数、停在顶上
+    val plans = listOf(
+        Triple("慢慢拖", listOf(Stroke(1.5, 12.0)), 0.0),
+        Triple("拖了甩出去", listOf(Stroke(1.0, 30.0)), 30.0),
+        Triple("忽快忽慢", listOf(Stroke(0.6, 10.0), Stroke(0.5, 35.0), Stroke(0.4, 5.0), Stroke(0.6, 25.0)), 0.0),
+        Triple("拖过去又拖回来", listOf(Stroke(0.8, 20.0), Stroke(0.8, -20.0)), 0.0),
+    )
+    for (claude in listOf(false, true)) {
+        val who = if (claude) "像 Claude Code" else "像 Codex"
+        for ((name, plan, fling) in plans) {
+            var bad = 0
+            var moving = 0
+            var off = 0
+            var ended = true
+            for (seed in 1L..6L) {
+                val r = drag(claude, plan, fling = fling, seed = seed)
+                bad += r.bad
+                moving += r.moving
+                off = max(off, abs(r.final - r.rest))
+                ended = ended && r.ended
+            }
+            check(moving > 0 && bad * 100 <= moving, "隔着网络拖（${who}，${name}）：跟着手指走：没跟上的 ${bad} / ${moving} 帧")
+            check(ended && off <= (if (claude) 1 else 0), "隔着网络拖（${who}，${name}）：松手以后那头停在手指停下的那一行（差 ${off}）、停稳了")
+        }
+        var blank = 0.0
+        val stops = HashSet<Int>()
+        for (seed in 1L..6L) {
+            val r = drag(claude, listOf(Stroke(1.0, 30.0)), top = 10, seed = seed)
+            blank = max(blank, r.blank)
+            stops.add(r.rest)
+            stops.add(r.final)
+        }
+        check(blank <= 6 && stops == setOf(10), "隔着网络拖（${who}）到顶：空着的最多 ${blank} 行，停在顶上：${stops.sorted()}")
+        // 松手后 0.1 秒起网络卡了 0.25 秒（上下行都晚到）、来回 0.3 秒时快拖急停：晚到的不当被吞了再要一遍，往回退得多也退得完
+        var off = 0
+        for (seed in 1L..6L) {
+            val s = drag(claude, listOf(Stroke(1.0, 30.0)), stall = 1.1 to 0.25, seed = seed)
+            val far = drag(claude, listOf(Stroke(0.8, 50.0)), rtt = 0.3, seed = seed)
+            off = maxOf(off, abs(s.final - s.rest), abs(far.final - far.rest))
+        }
+        check(off <= (if (claude) 1 else 0), "隔着网络拖（${who}）：网络卡了一下、来回长，撤掉以后那头也停在手指停下的那一行（差 ${off}）")
+    }
+}
+
+/** 隔着网络拖用的伪随机数（Swift 的 Lcg：64 位的线性同余，乘、加照 2 的 64 次方绕回，取高 53 位） */
+private class Lcg(var s: Long) {
+    fun unit(): Double {
+        s = s * 6364136223846793005L + 1442695040888963407L
+        return (s ushr 11).toDouble() / (1L shl 53).toDouble()
+    }
+}
+
+/** 一段手指：拖多久（秒）、每秒走几行（Swift 的元组） */
+private data class Stroke(val dur: Double, val v: Double)
+
+/**
+ * drag 的结果（Swift 的元组）：手指带着走的几帧里没跟上的、一共几帧，拉过头最多几行（还没拼上、空着的也算），松手停在哪一行，
+ * 撤掉以后那头最后停在哪一行，撤掉时停稳了没有
+ */
+private data class Dragged(val bad: Int, val moving: Int, val blank: Double, val rest: Int, val final: Int, val ended: Boolean)
+
+/**
+ * 隔着网络拖一次（KitTests 的 drag，一句对一句）：手指照 plan 走（松手时每秒还走 fling 行就照惯性滑），那头 top 行到顶，来回 rtt 秒，
+ * stall（从什么时候起卡多久）里该到的卡完了才到
+ */
+private fun drag(
+    claude: Boolean,
+    plan: List<Stroke>,
+    fling: Double = 0.0,
+    top: Int = 400,
+    rtt: Double = 0.08,
+    stall: Pair<Double, Double>? = null,
+    seed: Long,
+): Dragged {
+    val rng = Lcg(seed * 7919 + 17)
+    val region = Span(1, 34)
+    val dt = 1.0 / 120
+    val pacer = WheelPacer(rtt = 0.1, leading = true, reach = WheelPacer.reach(40))
+    val follow = ScrollFollow()
+    val tape = ScrollTape(ScrollTape.keep(40))
+    val writes = ArrayList<Pair<Double, Int>>()
+    val frames = ArrayList<Pair<Double, Int>>()
+    var remote = 0
+    var seen = 0
+    var lastUp = 0.0
+    var lastDown = 0.0
+    var lastWrite = -10.0
+    fun oneWay(): Double = rtt / 2 * (1 + 0.3 * (rng.unit() * 2 - 1))
+
+    // 卡住的那一段里该到的（上下行都是）卡完了才到
+    fun late(t: Double): Double = stall?.let { (at, dur) -> if (t >= at && t < at + dur) at + dur else t } ?: t
+
+    // 到了的几下那头翻（像 Claude Code 的照它的样子多翻、少翻），画好的一帧（挪得多的分两帧）传回来
+    fun deliver(until: Double) {
+        while (writes.isNotEmpty() && writes[0].first <= until) {
+            val w = writes.removeAt(0)
+            var lines = abs(w.second)
+            if (claude) {
+                val gap = w.first - lastWrite
+                if (lines > 3) lines += roundAway((lines - 3) * 0.6).toInt()
+                if (gap < 0.04) lines = roundAway(lines * 1.5).toInt()
+                if (gap >= 0.3 && rng.unit() < 0.5) lines -= 1
+            }
+            lastWrite = w.first
+            val before = remote
+            remote = max(0, min(top, remote + if (w.second > 0) lines else -lines))
+            if (remote == before) continue
+            val parts = if (claude && abs(remote - before) > 5) 2 else 1
+            for (part in 1..parts) {
+                lastDown = max(lastDown, late(w.first + 0.003 * part + oneWay()))
+                frames.add(lastDown to if (part == parts) remote else before + (remote - before) / 2)
+            }
+        }
+    }
+
+    fun bounds(): Pair<Double, Double>? {
+        val c = tape.covered ?: return null
+        return (region.upperBound - c.upperBound).toDouble() to (region.lowerBound - c.lowerBound).toDouble()
+    }
+    val total = plan.sumOf { it.dur }
+    fun speed(t: Double): Double {
+        var start = 0.0
+        var prev = 0.0
+        for (s in plan) {
+            if (t < start + s.dur) return if (t - start < 0.04) prev + (s.v - prev) * (t - start) / 0.04 else s.v
+            start += s.dur
+            prev = s.v
+        }
+        return 0.0
+    }
+    tape.land(region, 0)
+    bounds()?.let { (lo, hi) -> follow.bound(lo, hi) }
+    var finger = 0.0
+    var v = 0.0
+    var seenFinger = 0.0
+    var movedAt = 0.0
+    var now = 0.0
+    var stoppedAt = 0.0
+    var touching = true
+    var gliding = false
+    var released = false
+    var prevFinger = 0.0
+    var prevPos = 0.0
+    var bad = 0
+    var moving = 0
+    var blank = 0.0
+    var rest = 0
+    var ended = false
+    fun settle() {
+        released = true
+        gliding = false
+        v = 0.0
+        stoppedAt = now
+        finger = pacer.rest(finger).toDouble()
+        rest = finger.toInt()
+        follow.jump(finger)
+    }
+    while (now < total + 6) {
+        now += dt
+        deliver(now)
+        // 画好的一帧下一次才认（SwiftTerm 照每秒 60 帧合并着画）
+        var latest: Int? = null
+        while (frames.isNotEmpty() && frames[0].first <= now - 1.0 / 60) {
+            latest = frames.removeAt(0).second
+        }
+        val at = latest
+        if (at != null && at != seen) {
+            pacer.moved(at - seen, now)
+            seen = at
+            tape.land(region, pacer.confirmed)
+        }
+        if (touching) {
+            if (now >= total) {
+                touching = false
+                if (fling != 0.0) {
+                    gliding = true
+                    v = fling
+                } else {
+                    settle()
+                }
+            } else {
+                finger += speed(now) * dt
+                v += ((finger - seenFinger) / dt - v) * (1 - exp(-dt / 0.05))
+                if (abs(v) >= 0.5) movedAt = now
+            }
+        } else if (gliding) {
+            finger += v * dt
+            v *= 0.998.pow(dt * 1000)
+            if (abs(v) * 14 < 30) settle()
+        }
+        seenFinger = finger
+        if (!released) follow.follow(finger)
+        val n = if (released) pacer.toward(now) else pacer.due(finger, v, now, hold = touching && now - movedAt > 0.12)
+        if (n != 0) {
+            lastUp = max(lastUp, late(now + oneWay()))
+            writes.add(lastUp to n)
+        }
+        pacer.expire(now)
+        val goal = pacer.goal
+        if (released && goal != null && goal.toDouble() != finger) {
+            finger = goal.toDouble()
+            follow.jump(finger)
+        }
+        follow.expect(pacer.expected(now))
+        bounds()?.let { (lo, hi) -> follow.bound(lo, hi) }
+        follow.step(dt)
+        if (!released) {
+            bounds()?.let { (lo, hi) -> blank = maxOf(blank, follow.position - hi, lo - follow.position) }
+            if (abs(finger - prevFinger) >= 0.02) {
+                moving += 1
+                val ratio = (follow.position - prevPos) / (finger - prevFinger)
+                if (!(ratio >= 0.5 && ratio <= 1.5)) bad += 1
+            }
+        }
+        prevFinger = finger
+        prevPos = follow.position
+        // 停稳了，或者那头这么久没照着发的翻、一共盖了这么久：撤掉（App 的 settleMax、settleCap）
+        if (released) {
+            ended = pacer.arrived(now) && follow.settled
+            if (ended || now - max(stoppedAt, pacer.answeredAt) > max(1.5, 6 * pacer.rtt) || now - stoppedAt > 4) break
+        }
+    }
+    // 撤掉以后还在路上的照样到：那头最后停在哪
+    deliver(Double.POSITIVE_INFINITY)
+    return Dragged(bad, moving, blank, rest, remote, ended)
+}

@@ -3,6 +3,7 @@ package com.cca.remote.model
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.GroupWeeks
+import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Peer
@@ -80,7 +81,7 @@ data class CostDeviceEntry(
     val option: CostScopeOption get() = CostScopeOption(key, Texts.costMenuName(this), name)
 }
 
-/** 「无法识别账号」那一组的一行：一台电脑自己认不出是哪个账号的用量（cca 3.8.0 起放上来的 orphan） */
+/** 「无法识别账号」那一组的一行：一台电脑自己认不出是哪个账号的用量（cca 3.8.0 起放上来的 orphan），不算进合计 */
 data class CostOrphan(
     val peer: Peer,
     /** 那台电脑在设备列表里的名字（cca 给的；没给时是配对时的名字） */
@@ -109,9 +110,9 @@ data class RemovedShare(
 )
 
 /**
- * 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里的账号（删掉的、收起来的、
- * 不经 cca 登录的）的用量（cca 3.9.8 起放上来的 removed：它自己的，3.9.11 起还有以前经 Team 同步过的在别的设备上的），几个账号并成一行
- * （Pages.costRemoved）
+ * 一组最后的「不在列表里的账号」那一行（Mac App 的 CostRemovedRow）：一台电脑上一种工具不在账号表里、cca 管过的账号（删掉的、Team 不再
+ * 分配而移出的；3.9.8～3.9.12 的 cca 还含不经 cca 登录的）的用量（cca 3.9.8 起放上来的 removed：它自己的，3.9.11 起还有以前经 Team 同步过的
+ * 在别的设备上的），几个账号并成一行（Pages.costRemoved）
  */
 data class CostRemoved(
     val peer: Peer,
@@ -310,8 +311,16 @@ object Pages {
     }
 
     /**
+     * 一台电脑经几个 Team 配对时放上来几份（一个配对一份）：这台电脑自己的那几样（认不出账号的用量、不在列表里的账号、认不出账号的会话、
+     * 以前的 cca 给的近 30 天认不出账号的金额）每一份里都一样，一台电脑只认一份：照配对的先后取头一份有它的（HostCost.perMachine）
+     */
+    fun perMachine(hosts: List<Pair<Peer, HostStatus>>, has: (HostCost) -> Boolean): List<Pair<Peer, HostStatus>> =
+        HostCost.perMachine(hosts, { it.second.cost }, has)
+
+    /**
      * 「不在列表里的账号」的各份（去好了重的）：各台电脑放上来的不在它账号表里的账号，它自己的那一份（own）和以前经 Team 同步过的账号在
      * 别的设备上的那几份（宿主的 others，3.9.11 起）。去重：
+     * - 一台电脑经几个 Team 配对时几份里的一样（经 Team 同步过的账号摘要照那个 Team 的盐算，3.9.13 起）：只认一份（perMachine）
      * - 已经在别的电脑列着的那个账号里的不再加（listedElsewhere：账号摘要一样、那一行的设备里有这一台）；别的设备的那几份是经 Team 同步来的，
      *   列着它的那一行没带按设备的（电脑上的账号太多）时当作已经在里面了（它自己的那一份照旧加：可能没同步上去过）
      * - 同一个账号在同一台设备上的只算一次（几台电脑都放了它：先认那台设备自己放的，再认先配对的电脑放的）
@@ -319,7 +328,8 @@ object Pages {
      *
      * all：各台电脑放上来的所有账号（去重以前的）
      */
-    fun removedShares(hosts: List<Pair<Peer, HostStatus>>, all: List<HostedAccount>): List<RemovedShare> {
+    fun removedShares(paired: List<Pair<Peer, HostStatus>>, all: List<HostedAccount>): List<RemovedShare> {
+        val hosts = perMachine(paired) { it.removed.isNotEmpty() }
         val out = ArrayList<RemovedShare>()
         val seen = HashSet<String>()
         fun first(tool: String, aid: String, key: String): Boolean = aid.isEmpty() || key.isEmpty() || seen.add(tool + Char(0) + aid + Char(0) + key)
@@ -383,11 +393,11 @@ object Pages {
     }
 
     /**
-     * 「无法识别账号」那一组（Mac App 的 CostChart.orphan）：各台电脑放上来的它自己认不出账号的用量，一台电脑一行；看一台设备时只有
-     * 那台电脑的（别的设备的这种用量电脑没有：只在它自己那里）
+     * 「无法识别账号」那一组（Mac App 的 CostChart.orphan）：各台电脑放上来的它自己认不出账号的用量，一台电脑一行（经几个 Team 配对的
+     * 只认一份：perMachine），不算进合计；看一台设备时只有那台电脑的（别的设备的这种用量电脑没有：只在它自己那里）
      */
     fun costOrphans(hosts: List<Pair<Peer, HostStatus>>, scope: CostScope): List<CostOrphan> =
-        hosts.mapNotNull { (p, st) ->
+        perMachine(hosts) { it.orphan != null }.mapNotNull { (p, st) ->
             val c = st.cost ?: return@mapNotNull null
             val o = c.orphan ?: return@mapNotNull null
             val k = scope.key
@@ -401,19 +411,23 @@ object Pages {
      * 会话用量页（各台电脑放上来的 cost.sessions，按金额时是 cost.sessions_by_usd）：按工具分组（Claude、ChatGPT、Antigravity 的先后，
      * 认不出的新工具照出现的先后排在后面；没有会话的工具不列），各台电脑的放在一起：按时间是最后使用的在前，按金额是金额多的在前（一样多的
      * 最后使用的在前）；再一样的照配对的先后、电脑排好的先后。会话只在那台电脑上，不跟着折合金额页选的设备走（Mac App 的会话用量页也不跟）。
-     * leftOut：太长、没放上来会话的电脑；partial：按金额时没放上来按金额挑的那一份的电脑（以前的 cca、太长没放）：只排得了它最后使用的那几个
+     * leftOut：太长、没放上来会话的电脑；partial：按金额时没放上来按金额挑的那一份的电脑（以前的 cca、太长没放）：只排得了它最后使用的那几个。
+     * 认不出账号的会话（account 是 null：认不出是谁的、不经 cca 登录的）一台电脑经几个 Team 配对时每一份里都有：只认一份（perMachine）
      */
     fun costSessions(hosts: List<Pair<Peer, HostStatus>>, order: CostSessionOrder = CostSessionOrder.Time): CostSessions {
         val usd = order == CostSessionOrder.Usd
         val items = ArrayList<CostSessionItem>()
         val leftOut = ArrayList<Peer>()
         val partial = ArrayList<Peer>()
+        val list = { c: HostCost -> (if (usd) c.sessionsByUSD else null) ?: c.sessions }
+        val own = perMachine(hosts) { c -> list(c).any { it.account == null } }.map { it.first.pid }.toSet()
         for ((p, st) in hosts) {
             val c = st.cost ?: continue
             if (c.sessionsLeftOut) leftOut.add(p)
             val byUSD = if (usd) c.sessionsByUSD else null
             if (usd && byUSD == null && c.sessions.isNotEmpty()) partial.add(p)
-            for (s in byUSD ?: c.sessions) {
+            for (s in list(c)) {
+                if (s.account == null && p.pid !in own) continue
                 items.add(CostSessionItem(p, s, s.account?.let { id -> st.accounts.firstOrNull { it.id == id } }, st.costReview?.model, byUSD = byUSD != null))
             }
         }

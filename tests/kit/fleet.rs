@@ -743,6 +743,8 @@ impl Device {
             ("CCA_SELF", text(&bin.join("cca"))),
             ("CCA_KEYSTORE", "file".to_string()),
             ("CCA_COST", "off".to_string()),
+            ("CCA_FP_AUTO", "off".to_string()),
+            ("CCA_FP_PAUSE", "0".to_string()), // 模型检测排着队时不随机隔一会儿（fingerprint/queue.rs）
             ("CCA_COST_LINE", "off".to_string()),
         ] {
             env.insert(k.to_string(), v);

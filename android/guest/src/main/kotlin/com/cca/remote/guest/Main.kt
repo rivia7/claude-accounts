@@ -7,13 +7,17 @@
 package com.cca.remote.guest
 
 import com.cca.remote.kit.AccountCost
+import com.cca.remote.kit.AccountFingerprint
+import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostPeriod
 import com.cca.remote.kit.CostTokens
+import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostCostReview
+import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostSession
 import com.cca.remote.kit.HostStatus
@@ -131,7 +135,8 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "team" to a.team, "outdated_login_plan" to a.usage?.outdatedLoginPlan, "port" to a.port,
             "team_aliases" to a.teamAliases.map { mapOf("id" to it.id, "name" to it.name, "alias" to it.alias, "same" to it.same, "locked" to it.locked) },
             "tz" to a.exitTz,
-            "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name) },
+            "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name, "del" to it.canDelete) },
+            "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fpb" to busyJSON(a.fingerprintBusy),
         )
     }
     fun sessions(l: List<HostSession>): List<List<Any?>> =
@@ -167,9 +172,32 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "machine" to s.machine, "off" to s.off, "more" to s.more, "at" to s.at, "age" to s.age, "accounts" to accounts, "weeks_left_out" to s.weeksLeftOut,
         "cost" to cost, "cost_left_out" to s.costLeftOut, "team" to team, "cca" to s.ccaVersion, "remote" to s.remoteOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
-        "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview),
+        "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
     )
 }
+
+/**
+ * 账号上次模型检测的结论：读成模型以后的样子（每个系列是 [系列, 叫法, 结论, 照着说的结论, 有效, 问了, 像什么, 把握, 最像的, 只供参考, 说明,
+ * 比例, 阈值, 百分之几]；没检测过是 null）
+ */
+fun fingerprintJSON(f: AccountFingerprint?): Any? {
+    if (f == null) return null
+    return mapOf(
+        "at" to f.checkedEpoch, "data" to f.dataDate, "alarming" to f.alarming, "by" to f.by, "auto" to f.auto, "next" to f.nextEpoch,
+        "models" to f.models.map { m ->
+            listOf(
+                m.series, m.label, m.verdict, m.shownVerdict, m.valid, m.asked, m.like, m.confidence, m.top, m.tentative, m.note, m.share, m.threshold,
+                m.sharePercent,
+            )
+        },
+    )
+}
+
+/** 正在检测这个账号：解开、清理以后的样子（没在检测是 null） */
+fun busyJSON(b: AccountFingerprintBusy?): Any? = b?.let { mapOf("by" to it.by, "since" to it.since, "here" to it.here, "queued" to it.queued) }
+
+/** 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null） */
+fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.defaultValue, "choices" to it.choices, "tools" to it.tools) }
 
 /** 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun reviewJSON(r: HostCostReview?): Any? =
@@ -525,7 +553,7 @@ fun main(argv: Array<String>) {
 /**
  * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
- *   exit_tz 编号 on|off | team_park 编号 | team_keep 编号
+ *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
  * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
  */
@@ -549,11 +577,15 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "reorder" -> if (rest.size >= 2) ManageOp.Reorder(rest[0], rest.drop(1)) else null
         "reset" -> rest.firstOrNull()?.let { ManageOp.Reset(it, "--granted" in rest) }
         "exit_tz" -> if (rest.size >= 2 && rest[1] in listOf("on", "off")) ManageOp.ExitTz(rest[0], rest[1] == "on") else null
-        "team_park", "team_keep" -> rest.firstOrNull()?.let { ManageOp.TeamDropped(it, args[2] == "team_park") }
+        "team_rm" -> rest.firstOrNull()?.let { ManageOp.TeamDropped(it, DroppedChoice.Delete("--granted" in rest)) }
+        "team_keep" -> rest.firstOrNull()?.let { ManageOp.TeamDropped(it, DroppedChoice.Keep) }
+        "team_park" -> rest.firstOrNull()?.let { ManageOp.TeamDropped(it, DroppedChoice.Park) }
+        "fingerprint" -> rest.firstOrNull()?.let { ManageOp.Fingerprint(it) }
+        "fp_threshold" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.FpThreshold(rest[0], it) } else null
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_park|team_keep …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

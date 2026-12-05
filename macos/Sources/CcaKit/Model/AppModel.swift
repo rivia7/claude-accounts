@@ -1576,6 +1576,63 @@ final class AppModel {
         }
     }
 
+    // MARK: 模型检测
+
+    /// 正在检测模型的账号和开始的时间（「模型检测」一节照它说检测了多久、灰掉按钮）：一次要几分钟，不占 activities（不挡这个账号别的操作）
+    private(set) var fingerprinting: [AccountRef: Date] = [:]
+
+    /// 模型检测（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：经账号的出口在交互会话里给旗舰、次旗舰各出 3 道题，几分钟
+    /// （这台电脑上一次只检测一个账号：前面有在检测的，cca 排着队等，state 的 `fingerprint_busy.queued` 说在排队）；
+    /// 结论记进账号目录，做完再读一次 state（账号页「模型检测」一节照 `fingerprint` 画）。提示说这一次的结论（有疑似降智的是警告）；
+    /// 刚检测过、正在别处检测（fp_recent、fp_busy：state 还没跟上，别的设备刚查过）只提示 cca 的那句话；别的没检测（没登录、端口连不上……）
+    /// 照失败说，补救照 cca 记的 fail 事件（没登录给「登录」）
+    func checkModels(_ ref: AccountRef) {
+        guard phase == .ready, let client, let a = account(ref), a.can.fingerprint, fingerprinting[ref] == nil else { return }
+        fingerprinting[ref] = Date()
+        let prompter = hooks.prompter
+        track { [weak self] in
+            let (doc, r) = await client.document(.fingerprint(ref.tool, key: ref.key), as: FingerprintDoc.self, prompter: prompter)
+            guard let self else { return }
+            self.fingerprinting[ref] = nil
+            let row = doc?.accounts.first { $0.key == ref.key } ?? doc?.accounts.first
+            if r.isSuccess, let res = row?.result {
+                self.showToast(Texts.fingerprintToast(res), res.alarming ? .warning : .success)
+            } else if r.isSuccess, let skip = row?.skipped, ["recent", "done", "busy"].contains(skip.why) {
+                self.showToast(skip.text ?? "这个账号刚检测过", .info)
+            } else if r.isSuccess, let skip = row?.skipped {
+                let f = Failure(reason: .command, code: r.last?.events.compactMap(\.fail).last?.code, message: skip.text ?? "这个账号这次没有检测",
+                                stderrTail: r.last?.stderrText.lastLines(12) ?? "", exitCode: r.last?.exitCode, tool: ref.tool, key: ref.key)
+                self.present(.failure(FailureInfo(title: "模型检测没做成", failure: f)))
+            } else {
+                self.finish(r, failureTitle: "模型检测失败", success: "模型检测完成")
+            }
+            await self.loadState()
+        }
+    }
+
+    /// 模型检测的阈值（state 的 `config.fingerprint_threshold`；旧版 cca 没有：nil，设置里不给这一节）
+    var fingerprintThreshold: FingerprintThresholdSetting? { state?.config?.fingerprintThreshold }
+    /// 正在改的工具和改成的（改完、读回 state 以后照 cca 的）
+    private(set) var fingerprintThresholdPending: [ToolID: Int] = [:]
+    /// 这种工具现在的阈值（正在改的是改成的那个）
+    func fingerprintThresholdValue(_ t: ToolID) -> Int? { fingerprintThresholdPending[t] ?? fingerprintThreshold?.percent(t) }
+
+    /// 改一种工具的模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`，PROTOCOL 3.6）：只改 config.json；已有的结论 cca 读的时候
+    /// 照新的阈值说，读回 state 就是新的
+    func setFingerprintThreshold(_ t: ToolID, percent p: Int) {
+        guard phase == .ready, let client, let s = fingerprintThreshold, fingerprintThresholdPending[t] == nil,
+              p != fingerprintThresholdValue(t), (s.min...s.max).contains(p) else { return }
+        fingerprintThresholdPending[t] = p
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.fpThreshold(t, percent: p), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改模型检测的阈值失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.fingerprintThresholdPending[t] = nil
+        }
+    }
+
     /// 账号页“没装 X 命令”旁边的「安装」：终端打不开是因为没装命令、cca 也有辅助安装时才有。
     func installCLIHandoff(for a: Account) -> Handoff? {
         guard installCLISupported, !a.can.cli, a.canWhy["cli"] == .toolMissing else { return nil }
@@ -1879,16 +1936,16 @@ final class AppModel {
         runTeam(.teamSync, failureTitle: "同步 Team 的配置失败", success: "已同步", refresh: nil)
     }
 
-    /// Team 不再给、这台 Mac 本来就有、还没定收起来还是留着的账号（账号的 `team_dropped`，cca 3.9.6 起；旧版 cca 没有：空的）：页顶的提示条问
+    /// Team 不再分配、这台 Mac 本来就有、还没定删除还是保留的账号（账号的 `team_dropped`，cca 3.9.6 起；旧版 cca 没有：空的）：页顶的提示条问
     var droppedAccounts: [Account] { visibleTools.flatMap { accounts($0) }.filter { $0.teamDropped != nil } }
 
-    /// 收起来（park：从账号表拿掉，登录还留着，Team 再给回来时加回来）还是留着（以后就是这台 Mac 自己的账号，不再问）这几个账号
-    /// （`cca team dropped park|keep 工具:邮箱…`）。开着命令行会话的 cca 先不收，等会话结束（它会说）
-    func resolveDropped(_ list: [Account], park: Bool) {
+    /// 删除（和 `cca rm` 一样：退出登录，删掉登录凭证、浏览器资料和账号目录；cca 先问同意 `consent.dropped_delete`，对话框里的话都是 cca 给的）
+    /// 还是保留（以后就是这台 Mac 自己的账号，不再问）这几个账号（`cca team dropped delete|keep 工具:邮箱…`）
+    func resolveDropped(_ list: [Account], delete: Bool) {
         let specs = list.filter { $0.teamDropped != nil }.map { "\($0.tool.rawValue):\($0.email ?? $0.key)" }
         guard !specs.isEmpty else { return }
-        runTeam(.teamDropped(park: park, accounts: specs), failureTitle: park ? "收起账号失败" : "留下账号失败",
-                success: park ? "已收起" : "已留下", refresh: nil)
+        runTeam(.teamDropped(delete: delete, accounts: specs), failureTitle: delete ? "删除账号失败" : "保留账号失败",
+                success: delete ? "已删除" : "已保留", refresh: nil)
     }
 
     /// 退出一个 Team（cca 先问同意：`consent.team_leave`）。管理员是删除：提问会话（`Handoff.teamDelete`，`consent.team_delete`——先经 SSH 卸掉

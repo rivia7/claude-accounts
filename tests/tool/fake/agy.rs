@@ -10,6 +10,7 @@
 //! 没有就用一份默认的，重置时间按现在算），agy.log 里记 AGY-USAGE（有没有控制终端、自动更新关没关、工作目录）；没有 token 或者
 //! $CCA_T/agy_usage_auth 时像没登录一样在 stderr 上打出登录网址、等 60 秒；$CCA_T/agy_usage_error（内容是原因）回 ERROR；
 //! $CCA_T/agy_usage_old 像不认 /usage 的旧版本，当成一句话回答（没有 command）；$CCA_T/agy_usage_hang 一直不回。
+//! --prompt-interactive=题目是模型检测（cca agy fingerprint）的一道题：交给 fp.rs 的 `agy`（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）。
 //! 其余（包括 cca 带着 --gemini_dir 传进来的 --version）当作一次会话：装机标识不是正好 36 个字符就重新生成（像真的），写共享的会话、历史、技能，
 //! 设置用临时文件 + 改名保存；交互的会话（不是 --version、打印模式、子命令）像 agy 画状态栏（`statusline`：--settings 或者 settings.json
 //! 里的 statusLine.command 用 sh -c 跑，stdin 是状态栏的 JSON，plan_tier 取 $CCA_T/agy_plan_tier；状态取 $CCA_T/agy_states，一行画一次；
@@ -56,6 +57,10 @@ pub fn run(a: &[String]) -> R<i32> {
     }
     if args.len() >= 2 && args[0] == "-p" && args[1] == "/usage" {
         return usage(&t, &g, &cli, &log);
+    }
+    // 模型检测（cca agy fingerprint）的一道题：交互的会话，题目经 --prompt-interactive= 给（fp.rs）
+    if let Some(prompt) = args.iter().find_map(|x| x.strip_prefix("--prompt-interactive=")) {
+        return super::fp::agy(&g, &args, prompt);
     }
     // 会话一直开着：回归里 touch $CCA_T/hold，删掉它会话才往下走、退出
     while exists(&join(&[&t, "hold"])) {
@@ -230,7 +235,7 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
 /// （conversations/<会话 id>.db，SQLite：用系统的 sqlite3 写）里加一次 Gemini 4 Neon 的回复：gen_metadata 一行（模型编号 1532、
 /// 名字），steps 一行（时间是现在，100 万输入、10 万输出、2 万缓存读：按 3 / 15 / 0.15 美元每百万折合 4.503 美元）。protobuf 的字段号、
 /// 日志里的那几句照 cli/src/cmd/cost/agy.rs
-fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
+pub(super) fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
     reply_at(t, cli, conv, acp, 0)
 }
 

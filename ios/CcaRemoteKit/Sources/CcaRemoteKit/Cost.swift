@@ -513,13 +513,15 @@ public struct HostCost: Sendable, Equatable {
     public let brief: Bool
     /// 那台电脑在设备列表里的编号（和账号的 devices 里同一台的 key 一样）；以前的 cca 没给是空的
     public let me: String
-    /// 那台电脑自己认不出是哪个账号的用量（和账号的折合金额一样的样子，按日历的周切）：「无法识别账号」那一组里一台电脑一行，算进合计。
+    /// 那台电脑自己认不出是哪个账号的用量（和账号的折合金额一样的样子，按日历的周切）：「无法识别账号」那一组里一台电脑一行，不算进合计
+    /// （一台电脑经几个 Team 配对时每一份里都有：App 只认一份）。
     /// 3.9.8 起带着读缓存的、输入的 token 和按模型的（太长时不带按模型的）。没有这种用量、以前的 cca（3.9.8 以前的账号太多时也）没带时是 nil
     public let orphan: AccountCost?
     /// 那台电脑在设备列表里的名字（「无法识别账号」那一行写它）
     public let orphanName: String
-    /// 那台电脑上不在账号表里的账号的用量（3.9.8 起；以前的 cca、没有时是空的）：它自己的那一份，以前经 Team 同步过的另带别的设备的
-    /// （3.9.11 起）。各组的「不在列表里的账号」，算进合计
+    /// 那台电脑上不在账号表里、cca 管过的账号的用量（3.9.8 起；3.9.8～3.9.12 的 cca 还含不经 cca 登录的；以前的 cca、没有时是空的）：它自己
+    /// 的那一份，以前经 Team 同步过的另带别的设备的（3.9.11 起）。各组的「不在列表里的账号」，算进合计（一台电脑经几个 Team 配对时每一份里
+    /// 都有：App 只认一份）
     public let removed: [HostRemoved]
     /// 最多认几项（三种工具各 status.rs 的 COST_REMOVED 个账号、再加记不出邮箱的那一项还有富余）
     static let removedMax = 32
@@ -567,14 +569,30 @@ public struct HostCost: Sendable, Equatable {
     }
 }
 
-/// 那台电脑上不在账号表里的账号（删掉了的、收起来的、不经 cca 登录的）的用量（宿主的 removed_doc，3.9.8 起）：一种工具里一个账号的
+extension HostCost {
+    /// 一台电脑经几个 Team 配对时放上来几份（一个配对一份）：账号按 Team 分开放、各份里不重复；这台电脑自己的那几样（认不出账号的用量、
+    /// 不在列表里的账号、认不出账号的会话、以前的 cca 给的近 30 天认不出账号的金额）每一份里都一样，加几遍就多算几遍。这几样一台电脑
+    /// 只认一份：照给的先后（配对的先后）取头一份有它的（has）。me 一样的算一台电脑；以前的 cca 没给 me 的认不出，一份算一台。
+    /// cost 取一项的那台电脑的折合金额那几样，没有的不要
+    public static func perMachine<T>(_ items: [T], cost: (T) -> HostCost?, has: (HostCost) -> Bool) -> [T] {
+        var seen = Set<String>()
+        return items.filter { x in
+            guard let c = cost(x), has(c) else { return false }
+            return c.me.isEmpty || seen.insert(c.me).inserted
+        }
+    }
+}
+
+/// 那台电脑上不在账号表里、cca 管过的账号（删掉了的、Team 不再分配而移出的；3.9.8～3.9.12 的 cca 还含不经 cca 登录的）的用量（宿主的 removed_doc，
+/// 3.9.8 起）：一种工具里一个账号的
 /// （带 aid）或者并成的一项（不带）。cost 是那台电脑自己的那一份；以前经 Team 同步过的账号另带别的设备的那几份（others，3.9.11 起）
 public struct HostRemoved: Sendable, Equatable {
     /// claude、codex、agy
     public let tool: String
     /// 几个账号
     public let accounts: Int
-    /// 账号摘要（和账号的 aid 一样算：同一个 Team 的盐）：别的电脑列着这个账号、那一行用过它的设备里有这台电脑时，这台的这一份已经在
+    /// 账号摘要（和账号的 aid 一样算：经 Team 同步过的用那个 Team 的盐，3.9.13 起不管经哪个配对放上来；没经 Team 同步过的用这个配对的盐）：
+    /// 别的电脑列着这个账号、那一行用过它的设备里有这台电脑时，这台的这一份已经在
     /// 那一行里了，App 不再加（Pages.costRemoved）。并成的一项、那台电脑不在 Team 里时是空的
     public let aid: String
     /// 那台电脑自己的那一份（不带按设备的、同步的状态）；它没用过、只有别的设备用过的账号是 nil（3.9.11 起；以前的 App 不认这样的项）

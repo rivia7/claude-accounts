@@ -66,6 +66,7 @@ import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
+import com.cca.remote.model.AccountShelf
 import com.cca.remote.model.AliasResetAsk
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
@@ -130,7 +131,8 @@ fun ManageAction(
  * 一台电脑的标题右边的「⋯」（iPhone 的 MachineMenu；那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到
  * 的账号）、统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
  * 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
- * Codex 自动审查的等效模型（同上，点开换成能选的那几个）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+ * Codex 自动审查的等效模型（同上，点开换成能选的那几个）、模型检测的阈值（设置里「模型检测」那几项：点开是这台手机看得到账号的那几种工具，
+ * 再点开是能选的百分比；iPhone 是子菜单里每种工具一个 Picker）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
  */
 @Composable
 fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: String? = null) {
@@ -141,10 +143,13 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
     var open by remember { mutableStateOf(false) }
     // 点了「Codex 自动审查的等效模型」：菜单换成能选的那几个（iPhone 的子菜单）
     var reviewing by remember { mutableStateOf(false) }
+    // 点了「模型检测的阈值」：null 没点，"" 是那几种工具，工具名是这种工具能选的百分比（iPhone 的子菜单、子菜单里的 Picker）
+    var fpPage by remember { mutableStateOf<String?>(null) }
     Box {
         IconButton(
             onClick = {
                 reviewing = false
+                fpPage = null
                 open = true
             },
             modifier = Modifier.size(40.dp).semantics {
@@ -160,7 +165,30 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 model.manage(op, peer)
             }
             val review = st?.costReview
-            if (reviewing && review != null) {
+            val fp = st?.fpThreshold
+            val fpTools = MachineMenu.thresholdTools(st)
+            val fpAt = fpPage
+            if (fpAt != null && fp != null && fpAt.isEmpty()) {
+                MenuRow("模型检测的阈值", Glyph.Back) { fpPage = null }
+                for (t in fpTools) {
+                    MenuRow(Texts.fingerprintThresholdLabel(t), Glyph.Gauge, sub = Texts.fingerprintThresholdChoice(fp.percent(t), fp.defaultValue), more = true, enabled = ok) {
+                        fpPage = t
+                    }
+                }
+            } else if (fpAt != null && fp != null) {
+                val now = fp.percent(fpAt)
+                MenuRow(Texts.fingerprintThresholdLabel(fpAt), Glyph.Back) { fpPage = "" }
+                for (pct in fp.options(now)) {
+                    val on = pct == now
+                    DropdownMenuItem(
+                        text = { Text(Texts.fingerprintThresholdChoice(pct, fp.defaultValue), style = Type.callout) },
+                        onClick = { if (on) open = false else act(ManageOp.FpThreshold(fpAt, pct)) },
+                        enabled = ok,
+                        leadingIcon = { Box(Modifier.size(18.dp)) { if (on) GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) } },
+                        modifier = Modifier.semantics { selected = on },
+                    )
+                }
+            } else if (reviewing && review != null) {
                 MenuRow(Texts.costReviewLabel, Glyph.Back) { reviewing = false }
                 for (c in review.choices) {
                     val on = c.id == review.pricedAs
@@ -211,13 +239,20 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 if (review != null) {
                     MenuRow(Texts.costReviewLabel, Glyph.Equal, sub = Texts.costReviewNow(review), more = true, enabled = ok) { reviewing = true }
                 }
+                // 模型检测的阈值（Mac App 设置里的「模型检测」）：这台手机看得到账号的那几种工具各一项，选了就请电脑改（cca fingerprint threshold）
+                if (fp != null && fpTools.isNotEmpty()) {
+                    MenuRow("模型检测的阈值", Glyph.Gauge, sub = Texts.fingerprintThresholdNow(fp, fpTools), more = true, enabled = ok) { fpPage = "" }
+                }
             }
         }
     }
 }
 
-/** 「⋯」里的两样放不放（单元测试照它们查） */
+/** 「⋯」里的几样放不放、放哪几项（单元测试照它们查） */
 object MachineMenu {
+    /** 菜单里给哪几种工具改模型检测的阈值：这台手机看得到账号的（照 cca 的工具先后） */
+    fun thresholdTools(st: HostStatus?): List<String> = AccountShelf.knownTools.filter { t -> st?.accounts?.any { it.tool == t } == true }
+
     /** 能不能一起恢复默认别名：这台电脑上有 Team 给了别名的账号（那台电脑让这台手机远程管理时才给 team_aliases；旧版的 cca 不给：没有这一项） */
     fun canResetAliases(st: HostStatus?): Boolean = st?.accounts?.any { it.teamAliases.isNotEmpty() } == true
 

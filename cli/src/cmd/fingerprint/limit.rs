@@ -1,0 +1,762 @@
+//! 多久检测一次（docs/dev/fingerprint.md「多久检测一次」）。一个账号：
+//! - 自动：每天 6 点、18 点（这台设备的本地时间，AUTO_HOURS）以后各查一次，这半天里查过（自动、主动都算）的就不再查；哪台设备先有空
+//!   哪台查（\`cca _fp-auto\`：上报进程、查用量、会话结束时 auto_kick 隔一会儿在后台起它）。只查官方账号：第三方 API 账号按用量付费，
+//!   只在用户点了才查；
+//! - 主动（cca fingerprint、App、手机上的「检测模型」）：上次查完 2 小时以内不再查（MANUAL_GAP）。
+//!
+//! 登录了这个账号的各台设备共用一份：经 Team 的同步服务器（keys，每个账号一份密文 \`Rec\`：上次查的时间、哪台设备、自动还是主动、
+//! 结论的摘要，正在查时还有哪台设备占着）；不经 Team 的账号只看这台设备的（账号目录的 fingerprint.json）。占（\`claim\`，fp-sample
+//! 开始时）：写上自己的名字，等一会儿（SETTLE）再看，最后写的那台查——几台同时来时只有一台查；占着的过了 CLAIM_FOR 不算数（那台设备
+//! 没查完就关了）。只有查出结论的才算（\`counts\`：至少一个系列有结论；没登录、没检测成的不算也不存，别的设备接着查）。
+
+use super::clean;
+use super::report::{result_file, summary_of};
+use crate::cmd::arity;
+use crate::cmd::hub::{hub_of, hubs, Hub};
+use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, team_keys, Keys, KEYSHARE_PAD};
+use crate::cmd::presence::{presence_aid, presence_post, spawn_background};
+use crate::core::base::{CCA_HOME, CFG, SELF_PATH};
+use crate::core::model::{is_api, parse_key};
+use crate::core::policy::policy_sources;
+use crate::core::tool::{t, tools, Tool, Using};
+use crate::dict;
+use crate::out;
+use crate::py::fs;
+use crate::py::json;
+use crate::py::obj::{Dict, List, V};
+use crate::py::path;
+use crate::py::proc::{Cmd as Proc, In, Out};
+use crate::py::time::{localtime, mktime, sleep, strftime_local, time};
+use crate::py::R;
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::io::AsRawFd;
+
+/// 主动检测：上次查完多久以后才能再查（CCA_FP_GAP 只给测试用）
+pub const MANUAL_GAP: f64 = 2.0 * 3600.0;
+/// 自动检测：每天这几个钟点以后各查一次（本地时间）
+pub const AUTO_HOURS: [i32; 2] = [6, 18];
+/// 占着的最多算多久：一次检测最长的时间（两个系列 × 3 道 × SESSION_MAX）再留点余量
+pub const CLAIM_FOR: f64 = 30.0 * 60.0;
+/// 占的时候写完等这么久再看一眼（CCA_FP_SETTLE 只给测试用）
+const SETTLE: f64 = 4.0;
+/// 服务器上那一份的编号、密钥、认证的标签
+const LABEL: &str = "cca-fp-v1";
+/// fp-auto：这半天还有没查成的（别的设备占着）时，隔多久再来
+const AUTO_RETRY: f64 = 30.0 * 60.0;
+/// ~/.cca/fingerprint 里：fp-auto 上次的情况 {"slot": 这半天从什么时候起, "settled": 查完了没有, "tried": 上次来的时间}
+const AUTO_FILE: &str = "auto.json";
+/// ~/.cca/fingerprint 里：看到别的设备正在查的账号 {"工具:账号目录名": {"by", "at", "until", "kind"}}（_gui state 照它说「正在查」）
+const CLAIMS_FILE: &str = "claims.json";
+/// 账号目录里：这台设备正在查这个账号时 fp-sample 拿着它的锁，里面是 {"at", "kind", "by"}
+pub const LOCK: &str = "fingerprint.lock";
+
+fn env_secs(name: &str, default: f64) -> f64 {
+    std::env::var(name).ok().and_then(|s| s.parse::<f64>().ok()).filter(|s| *s >= 0.0).unwrap_or(default)
+}
+
+pub fn gap() -> f64 {
+    env_secs("CCA_FP_GAP", MANUAL_GAP)
+}
+
+fn fp_file(name: &str) -> String {
+    path::join_all(&[&CCA_HOME, "fingerprint", name])
+}
+
+/// 这半天从什么时候起：now 以前最近的一个 AUTO_HOURS 钟点
+pub fn slot_start(now: f64) -> f64 {
+    let tm = localtime(now);
+    for h in AUTO_HOURS.iter().rev() {
+        let s = mktime(tm.year, tm.mon, tm.mday, *h, 0, 0, -1);
+        if s <= now {
+            return s;
+        }
+    }
+    mktime(tm.year, tm.mon, tm.mday - 1, AUTO_HOURS[AUTO_HOURS.len() - 1], 0, 0, -1)
+}
+
+/// 上次查（算数的那一次）：什么时候（没有过是 0）、哪台设备、auto | manual
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Last {
+    pub at: f64,
+    pub by: String,
+    pub kind: String,
+}
+
+impl Last {
+    fn of(d: &Dict, at: &str) -> Last {
+        Last {
+            at: d.get(at).and_then(|v| v.as_num()).unwrap_or(0.0),
+            by: d.str("by").map(|s| s.to_string()).unwrap_or_default(),
+            kind: d.str("kind").map(|s| s.to_string()).unwrap_or_default(),
+        }
+    }
+
+    fn newer(self, o: &Last) -> Last {
+        if o.at > self.at {
+            o.clone()
+        } else {
+            self
+        }
+    }
+}
+
+/// 正在查的那台设备占着的
+#[derive(Clone, Debug, PartialEq)]
+pub struct Claim {
+    pub by: String,
+    pub at: f64,
+    pub until: f64,
+    pub kind: String,
+}
+
+impl Claim {
+    fn of(d: &Dict) -> Option<Claim> {
+        let num = |k: &str| d.get(k).and_then(|v| v.as_num());
+        Some(Claim {
+            by: d.str("by").map(|s| s.to_string()).unwrap_or_default(),
+            at: num("at")?,
+            until: num("until")?,
+            kind: d.str("kind").map(|s| s.to_string()).unwrap_or_default(),
+        })
+    }
+
+    fn to_v(&self) -> V {
+        V::Dict(dict! { "by" => self.by.as_str(), "at" => self.at, "until" => self.until, "kind" => self.kind.as_str() })
+    }
+}
+
+/// 一次检测算不算数：至少一个系列有结论（没登录、没检测成的不算：换一台设备可能就查得成）
+pub fn counts(models: &List) -> bool {
+    models.items().iter().filter_map(V::as_dict).any(|m| !matches!(m.str("verdict").as_deref(), Some("login" | "failed") | None))
+}
+
+/// 该不该查
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gate {
+    Go,
+    /// 主动检测：上次查完还不到 2 小时，next 以后可以再查
+    Recent {
+        last: Last,
+        next: f64,
+    },
+    /// 自动检测：这半天查过了
+    Done {
+        last: Last,
+    },
+    /// 正在查：别的设备（here：这台设备上另一个检测；queued：它还在排队，queue.rs）
+    Busy {
+        by: String,
+        since: f64,
+        here: bool,
+        queued: bool,
+    },
+}
+
+/// kind 是 auto | manual；claim 是服务器上占着的（mine：是这台设备自己的，上次没查完就停了）
+pub fn decide(kind: &str, last: &Last, claim: Option<&Claim>, mine: bool, now: f64) -> Gate {
+    if let Some(c) = claim.filter(|c| c.until > now && !mine) {
+        return Gate::Busy { by: c.by.clone(), since: c.at, here: false, queued: false };
+    }
+    if kind == "auto" {
+        if last.at >= slot_start(now) {
+            return Gate::Done { last: last.clone() };
+        }
+    } else if last.at > 0.0 && now - last.at < gap() {
+        return Gate::Recent { last: last.clone(), next: last.at + gap() };
+    }
+    Gate::Go
+}
+
+/// 时刻：今天的只说几点几分，别的天带上日期
+fn clock(at: f64, now: f64) -> String {
+    let fmt = if strftime_local("%Y%m%d", at) == strftime_local("%Y%m%d", now) { "%H:%M" } else { "%m-%d %H:%M" };
+    strftime_local(fmt, at)
+}
+
+impl Gate {
+    /// 跳过的原因（fp-render 的 skip_text、PROTOCOL 3.6 的 skipped.why）
+    pub fn why(&self) -> &'static str {
+        match self {
+            Gate::Go => "",
+            Gate::Recent { .. } => "recent",
+            Gate::Done { .. } => "done",
+            Gate::Busy { .. } => "busy",
+        }
+    }
+
+    /// 给人看的说法（一行）
+    pub fn text(&self, now: f64) -> String {
+        let at_by = |l: &Last| {
+            let place = if l.by.is_empty() { String::new() } else { format!("在 {} 上", l.by) };
+            format!("{} {place}检测过", clock(l.at, now))
+        };
+        match self {
+            Gate::Go => String::new(),
+            Gate::Recent { last, next } => format!("{}，{} 以后可以再检测", at_by(last), clock(*next, now)),
+            Gate::Done { last } => at_by(last),
+            Gate::Busy { here: true, queued: true, .. } => "这个账号在排队等着检测".to_string(),
+            Gate::Busy { here: true, .. } => "这个账号正在检测".to_string(),
+            Gate::Busy { by, .. } if by.is_empty() => "这个账号正在别的设备上检测".to_string(),
+            Gate::Busy { by, .. } => format!("{by} 正在检测这个账号"),
+        }
+    }
+}
+
+// --- 这台设备上的 --------------------------------------------------------------------------------------------------------
+
+/// 存着的结论（fingerprint.json）和它的上次检测
+fn local(tool: &Tool, key: &str) -> (Last, Option<Dict>) {
+    match fs::load_quiet(&result_file(tool, key)).and_then(|v| v.as_dict()) {
+        Some(d) if d.get("models").is_some_and(|m| m.is_list()) => (Last::of(&d, "checked_epoch"), Some(d)),
+        _ => (Last::default(), None),
+    }
+}
+
+fn lock_path(tool: &Tool, key: &str) -> String {
+    path::join(&path::dirname(&result_file(tool, key)), LOCK)
+}
+
+/// 这台设备上正在查这个账号（fp-sample 拿着账号目录里 LOCK 的锁，排着队的也算）：它写的 {"at", "kind", "by", "queued"}（排着队时
+/// queued 是 true、at 是开始排队的时间）。只读、不建文件
+pub fn running_here(tool: &Tool, key: &str) -> Option<Dict> {
+    let p = lock_path(tool, key);
+    let f = std::fs::File::open(&p).ok()?;
+    // SAFETY: f 开着，fd 有效
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return None;
+    }
+    Some(fs::load_quiet(&p).and_then(|v| v.as_dict()).unwrap_or_default())
+}
+
+/// 看到的别的设备正在查的（CLAIMS_FILE；过了 until 的不算）。只读
+pub fn running_elsewhere(tool: &Tool, key: &str, now: f64) -> Option<Claim> {
+    let j = fs::load_quiet(&fp_file(CLAIMS_FILE))?.as_dict()?;
+    let c = Claim::of(&j.dict(&slot_of(tool, key))?)?;
+    (c.until > now).then_some(c)
+}
+
+fn slot_of(tool: &Tool, key: &str) -> String {
+    format!("{}:{}", tool.name, path::basename(&path::dirname(&result_file(tool, key))))
+}
+
+/// 记下（claim 是 None：去掉）看到的别的设备正在查
+fn note_claim(tool: &Tool, key: &str, claim: Option<&Claim>) {
+    let file = fp_file(CLAIMS_FILE);
+    let j = fs::load_quiet(&file).and_then(|v| v.as_dict()).unwrap_or_default();
+    let now = time();
+    for (k, v) in j.items() {
+        if v.as_dict().and_then(|d| Claim::of(&d)).is_none_or(|c| c.until <= now) {
+            j.pop(&k);
+        }
+    }
+    let slot = slot_of(tool, key);
+    match claim {
+        Some(c) => j.set(slot.as_str(), c.to_v()),
+        None => {
+            j.pop(&slot);
+        }
+    }
+    if j.is_empty() && !path::exists(&file) {
+        return;
+    }
+    let _ = fs::save_json(&file, &V::Dict(j), Some(0o600), false);
+}
+
+/// 别的设备查的结论比这台设备上的新：写进 fingerprint.json（不带打分细节）。账号目录不在就不写
+fn import(tool: &Tool, key: &str, rec: &Rec) {
+    let Some(r) = &rec.result else { return };
+    let file = result_file(tool, key);
+    if !path::isdir(&path::dirname(&file)) {
+        return;
+    }
+    let doc = dict! {
+        "version" => 1, "tool" => tool.name, "checked_epoch" => rec.last.at, "by" => rec.last.by.as_str(),
+        "kind" => rec.last.kind.as_str(),
+        "data" => dict! { "built_at" => r.get("data_built_at").unwrap_or(V::None) },
+        "models" => r.get("models").unwrap_or_else(|| V::List(List::new())),
+    };
+    let _ = fs::save_json(&file, &V::Dict(doc), Some(0o600), false);
+}
+
+/// _gui state（PROTOCOL 2.2）、给手机的：主动检测要等到什么时候（上次检测后 MANUAL_GAP；已经能查是 None）。只读
+pub fn next_manual(checked: f64, now: f64) -> Option<f64> {
+    (checked > 0.0 && now - checked < gap()).then(|| checked + gap())
+}
+
+/// _gui state 的 fingerprint_busy（PROTOCOL 2.2）：正在检测这个账号（这台设备上的、看到的别的设备上的；这台设备上排着队的带
+/// queued），没有是 None。只读
+pub fn busy_view(tool: &Tool, key: &str, now: f64) -> Option<Dict> {
+    if let Some(r) = running_here(tool, key) {
+        let since = r.get("at").and_then(|x| x.as_num()).unwrap_or(now);
+        let d = dict! { "by" => r.str("by").map(|s| s.to_string()).unwrap_or_default(), "since" => since, "here" => true };
+        // 还在排队（queue.rs：这台设备上一次只检测一个账号）
+        if r.truthy("queued") {
+            d.set("queued", true);
+        }
+        return Some(d);
+    }
+    running_elsewhere(tool, key, now).map(|c| dict! { "by" => c.by.as_str(), "since" => c.at, "here" => false })
+}
+
+// --- 经 Team 共用的 ------------------------------------------------------------------------------------------------------
+
+/// 服务器上的那一份（明文）：{"v": 1, "at", "by", "kind", "result": 结论的摘要（summary_of）| null, "claim": Claim | null}
+#[derive(Clone, Debug, Default)]
+struct Rec {
+    last: Last,
+    result: Option<Dict>,
+    claim: Option<Claim>,
+}
+
+impl Rec {
+    fn of(d: &Dict) -> Option<Rec> {
+        if !d.get("v").is_some_and(|v| v.py_eq(&V::Int(1))) {
+            return None;
+        }
+        Some(Rec { last: Last::of(d, "at"), result: d.dict("result"), claim: d.dict("claim").and_then(|c| Claim::of(&c)) })
+    }
+
+    fn to_dict(&self) -> Dict {
+        dict! {
+            "v" => 1, "at" => self.last.at, "by" => self.last.by.as_str(), "kind" => self.last.kind.as_str(),
+            "result" => self.result.clone().map_or(V::None, V::Dict),
+            "claim" => self.claim.as_ref().map_or(V::None, Claim::to_v),
+        }
+    }
+}
+
+/// 经 Team 共用的账号：走哪台服务器（route 给的那个 Team），这个账号在上面的编号和密钥（Team 共用的：只由盐派生，服务器解不开）
+struct Shared<'a> {
+    hub: &'a Hub,
+    aid: String,
+    keys: Keys,
+}
+
+fn shared<'a>(hubs: &'a [Hub], tool: &'static Tool, key: &str, v: &V) -> Option<Shared<'a>> {
+    let _using = Using::tool(tool);
+    let h = hub_of(hubs, &policy_sources(tool), key, v)?;
+    let salt = h.salt();
+    let aid = presence_aid(&salt, &format!("{LABEL}:{}", tool.name), &parse_key(key).1).ok()?;
+    let keys = team_keys(&salt, LABEL).ok()?;
+    Some(Shared { hub: h, aid, keys })
+}
+
+fn seal(s: &Shared, rec: &Rec) -> Option<Dict> {
+    let mut pt = json::dumps(&V::Dict(rec.to_dict()), json::Fmt::new().utf8().compact()).into_bytes();
+    let pad = (KEYSHARE_PAD - pt.len() % KEYSHARE_PAD) % KEYSHARE_PAD;
+    pt.extend(std::iter::repeat_n(b' ', pad));
+    Some(blob_seal(&s.keys, &blob_ad(&[LABEL, &s.aid]).ok()?, &pt))
+}
+
+fn open(s: &Shared, blob: &V) -> Option<Rec> {
+    let pt = blob_open(&s.keys, &blob_ad(&[LABEL, &s.aid]).ok()?, blob)?;
+    Rec::of(&json::loads(std::str::from_utf8(&pt).ok()?.trim_end()).ok()?.as_dict()?)
+}
+
+/// 服务器上的一份：解开的记录（解不开、没有是 None）、最后写的是不是这台设备。记录里占着的（claim）总是最后写的那台的（写的时候
+/// 要么写上自己占着、要么不占），所以 me 就是「占着的是这台设备自己」
+struct Got {
+    rec: Option<Rec>,
+    me: bool,
+}
+
+/// 问一台服务器上这几个账号的（aid → Got），和这台设备在上面叫什么。联不上、不认是 None
+fn fetch(hub: &Hub, list: &[&Shared], timeout: i64) -> Option<(HashMap<String, Got>, String)> {
+    let get: Vec<V> = list.iter().map(|s| V::from(s.aid.as_str())).collect();
+    let (code, r) = presence_post(&hub.cfg, "keys", &dict! { "get" => get }, timeout).ok()?;
+    let keys = r.dict("keys").filter(|_| code == 200)?;
+    let mut out = HashMap::new();
+    for s in list {
+        if let Some(e) = keys.dict(&s.aid) {
+            let rec = open(s, &e.get("blob").unwrap_or(V::None));
+            out.insert(s.aid.clone(), Got { rec, me: matches!(e.get("me"), Some(V::Bool(true))) });
+        }
+    }
+    Some((out, r.str("me_name").map(|n| n.to_string()).unwrap_or_default()))
+}
+
+fn put(s: &Shared, rec: &Rec, timeout: i64) -> bool {
+    let Some(blob) = seal(s, rec) else { return false };
+    let puts = Dict::new();
+    puts.set(s.aid.as_str(), blob);
+    matches!(presence_post(&s.hub.cfg, "keys", &dict! { "put" => puts }, timeout), Ok((200, _)))
+}
+
+/// 这台设备的名字（不经 Team 的账号记这个）
+fn here() -> String {
+    crate::cmd::remote::machine_name()
+}
+
+/// 服务器上的和这台设备上的比：别的设备查的新就拿过来（import），返回合起来的上次检测
+fn merge(tool: &Tool, key: &str, mine: Last, rec: Option<&Rec>) -> Last {
+    match rec {
+        Some(r) if r.last.at > mine.at => {
+            import(tool, key, r);
+            mine.newer(&r.last)
+        }
+        _ => mine,
+    }
+}
+
+// --- fp-sample：占住 -----------------------------------------------------------------------------------------------------
+
+/// 占着这个账号（fp-sample 拿着到它结束）：账号目录里 LOCK 的锁、检测的共享锁（clean::run_lock，占住以后才有），记结论时写的设备名
+pub struct Held {
+    lock: Option<std::fs::File>,
+    pub run: Option<std::fs::File>,
+    pub by: String,
+    kind: String,
+}
+
+impl Held {
+    /// 排到了、隔够了，开始问：LOCK 里换成开始的时间（不再排着队）
+    pub fn start(&mut self) {
+        let rec = dict! { "at" => time(), "kind" => self.kind.as_str(), "by" => self.by.as_str() };
+        note_lock(self.lock.as_mut(), &rec);
+    }
+}
+
+impl Drop for Held {
+    /// 放开锁以前清空 LOCK：App 看着账号目录里的这个文件，变了就重新读 state（不再说正在检测、排着队）
+    fn drop(&mut self) {
+        if let Some(f) = self.lock.as_mut() {
+            let _ = f.set_len(0);
+        }
+    }
+}
+
+/// LOCK 里写上这一份（从头写）
+fn note_lock(f: Option<&mut std::fs::File>, rec: &Dict) {
+    use std::io::{Seek, SeekFrom};
+    let Some(f) = f else { return };
+    let _ = f.set_len(0);
+    let _ = f.seek(SeekFrom::Start(0));
+    let _ = f.write_all(json::dumps(&V::Dict(rec.clone()), json::LINE).as_bytes());
+}
+
+/// 拿账号目录里 LOCK 的锁：别的检测拿着是 Err。_gui state、fp-gate 偶尔拿一下共享锁看有没有在查，所以多试几次；开不了文件的不锁
+fn lock_account(tool: &Tool, key: &str) -> Result<Option<std::fs::File>, Gate> {
+    let opened = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path(tool, key));
+    let Ok(f) = opened else { return Ok(None) };
+    for _ in 0..20 {
+        // SAFETY: f 开着，fd 有效
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(f));
+        }
+        sleep(0.05);
+    }
+    let rec = fs::load_quiet(&lock_path(tool, key)).and_then(|v| v.as_dict()).unwrap_or_default();
+    let since = rec.get("at").and_then(|x| x.as_num()).unwrap_or_else(time);
+    Err(Gate::Busy { by: here(), since, here: true, queued: rec.truthy("queued") })
+}
+
+/// fp-sample 一开始：拿住账号目录里 LOCK 的锁（这台设备上同一个账号一次只有一个检测在查它，排着队的也算），写上排着队（queue.rs）。
+/// 别的检测拿着是 Err
+pub fn hold(tool: &Tool, key: &str, kind: &str) -> Result<Held, Gate> {
+    let mut lock = lock_account(tool, key)?;
+    let by = here();
+    note_lock(lock.as_mut(), &dict! { "at" => time(), "kind" => kind, "by" => by.as_str(), "queued" => true });
+    Ok(Held { lock, run: None, by, kind: kind.to_string() })
+}
+
+/// 排到了以后占住这个账号：Team 里一次只有一台设备查（见这个文件开头）。不该查（排队的时候别的设备查过了、正在查……）时 Err。
+/// 服务器联不上时照这台设备上的查（不挡检测）
+pub fn claim(tool: &'static Tool, key: &str, v: &V, held: &mut Held) -> Result<(), Gate> {
+    let now = time();
+    let kind = held.kind.clone();
+    let kind = kind.as_str();
+    let (mine, doc) = local(tool, key);
+    let hs = hubs().unwrap_or_default();
+    let mut by = here();
+    let fetched = shared(&hs, tool, key, v).and_then(|s| fetch(s.hub, &[&s], 8).map(|f| (s, f)));
+    match fetched {
+        Some((s, (got, me_name))) => {
+            if !me_name.is_empty() {
+                by = me_name;
+            }
+            let g0 = got.get(&s.aid);
+            let rec = g0.and_then(|g| g.rec.clone());
+            let mine_at = mine.at;
+            let last = merge(tool, key, mine, rec.as_ref());
+            let claim0 = rec.as_ref().and_then(|r| r.claim.clone());
+            let g = decide(kind, &last, claim0.as_ref(), g0.is_some_and(|g| g.me), now);
+            if g != Gate::Go {
+                note_claim(tool, key, if matches!(g, Gate::Busy { .. }) { claim0.as_ref() } else { None });
+                return Err(g);
+            }
+            // 放上去的结论：两边新的那一份
+            let result = match &rec {
+                Some(r) if r.last.at >= mine_at && r.result.is_some() => r.result.clone(),
+                _ => doc.as_ref().map(summary_dict),
+            };
+            let c = Claim { by: by.clone(), at: now, until: now + CLAIM_FOR, kind: kind.to_string() };
+            if put(&s, &Rec { last: last.clone(), result, claim: Some(c) }, 8) {
+                sleep(env_secs("CCA_FP_SETTLE", SETTLE));
+                // 等的这一会儿里别的设备也来占了（最后写的是它）：让它查
+                if let Some((got, _)) = fetch(s.hub, &[&s], 8) {
+                    if let Some(g) = got.get(&s.aid).filter(|g| !g.me) {
+                        let r = g.rec.clone().unwrap_or_default();
+                        let g2 = decide(kind, &r.last.clone().newer(&last), r.claim.as_ref(), false, time());
+                        if g2 != Gate::Go {
+                            note_claim(tool, key, if matches!(g2, Gate::Busy { .. }) { r.claim.as_ref() } else { None });
+                            return Err(g2);
+                        }
+                    }
+                }
+            }
+        }
+        None => {
+            let g = decide(kind, &mine, None, false, now);
+            if g != Gate::Go {
+                return Err(g);
+            }
+        }
+    }
+    held.by = by;
+    held.run = clean::run_lock(false);
+    Ok(())
+}
+
+/// summary_of 的那一份（字典）
+fn summary_dict(doc: &Dict) -> Dict {
+    summary_of(doc).as_dict().unwrap_or_default()
+}
+
+// --- fp-render：放上去 ---------------------------------------------------------------------------------------------------
+
+/// fp-render 存好结论以后：经 Team 共用的账号把这次的结论放上去、放开占着的；doc 是 None（这次不算数）时只放开（是这台设备占着的话）
+pub fn finish(tool: &'static Tool, key: &str, v: &V, by: &str, kind: &str, doc: Option<&Dict>) {
+    note_claim(tool, key, None);
+    let hs = hubs().unwrap_or_default();
+    let Some(s) = shared(&hs, tool, key, v) else { return };
+    if let Some(d) = doc {
+        let last = Last { at: d.get("checked_epoch").and_then(|x| x.as_num()).unwrap_or(0.0), by: by.into(), kind: kind.into() };
+        put(&s, &Rec { last, result: Some(summary_dict(d)), claim: None }, 8);
+        return;
+    }
+    // 这次不算数：放开占着的（最后写的还是这台设备时，占着的就是它自己的）
+    if let Some((got, _)) = fetch(s.hub, &[&s], 8) {
+        if let Some(mut r) = got.get(&s.aid).filter(|g| g.me).and_then(|g| g.rec.clone()) {
+            if r.claim.take().is_some() {
+                put(&s, &r, 8);
+            }
+        }
+    }
+}
+
+// --- 这次该查哪些 --------------------------------------------------------------------------------------------------------
+
+/// 一组账号（当前工具或者各工具的）该不该查：问各自走的服务器（一台一次），别的设备查的新的顺手拿过来。(工具, 账号, 结果)
+fn gates(items: &[(&'static Tool, String, V)], kind: &str) -> Vec<Gate> {
+    let now = time();
+    let hs = hubs().unwrap_or_default();
+    let sh: Vec<Option<Shared>> = items.iter().map(|(tool, key, v)| shared(&hs, tool, key, v)).collect();
+    // 一台服务器问一次
+    let mut answers: HashMap<String, Got> = HashMap::new();
+    for h in hs.iter() {
+        let list: Vec<&Shared> = sh.iter().flatten().filter(|s| std::ptr::eq(s.hub, h)).collect();
+        if list.is_empty() {
+            continue;
+        }
+        if let Some((got, _)) = fetch(h, &list, 8) {
+            answers.extend(got);
+        }
+    }
+    let mut out = Vec::new();
+    for ((tool, key, _), s) in items.iter().zip(&sh) {
+        if let Some(r) = running_here(tool, key) {
+            let since = r.get("at").and_then(|x| x.as_num()).unwrap_or(now);
+            out.push(Gate::Busy { by: here(), since, here: true, queued: r.truthy("queued") });
+            continue;
+        }
+        let (mine, _) = local(tool, key);
+        let got = s.as_ref().and_then(|s| answers.get(&s.aid));
+        let rec = got.and_then(|g| g.rec.clone());
+        let last = merge(tool, key, mine, rec.as_ref());
+        let claim0 = rec.as_ref().and_then(|r| r.claim.clone());
+        let g = decide(kind, &last, claim0.as_ref(), got.is_some_and(|g| g.me), now);
+        note_claim(tool, key, if matches!(g, Gate::Busy { .. }) { claim0.as_ref() } else { None });
+        out.push(g);
+    }
+    out
+}
+
+/// \`py fp-gate manual|auto 账号…\`（当前工具的）：这次该不该查，一个账号一行：go，或者 原因<TAB>说法（recent：2 小时内查过；
+/// done：这半天自动查过了；busy：别的设备、这台设备上的另一个检测正在查）。顺带把别的设备查的结论拿过来（比这台的新时写进 fingerprint.json）
+pub fn cmd_fp_gate(args: &[String]) -> R<()> {
+    arity("cmd_fp_gate", args, 1, usize::MAX)?;
+    let kind = if args[0] == "auto" { "auto" } else { "manual" };
+    let (_, table, _) = crate::core::ctx::ctx()?;
+    let tool = t();
+    let items: Vec<(&'static Tool, String, V)> =
+        args[1..].iter().map(|k| (tool, k.clone(), table.get(k).unwrap_or(V::None))).collect();
+    let now = time();
+    for g in gates(&items, kind) {
+        match g {
+            Gate::Go => out!("go"),
+            g => out!("{}\t{}", g.why(), g.text(now)),
+        }
+    }
+    Ok(())
+}
+
+// --- 自动检测 ------------------------------------------------------------------------------------------------------------
+
+fn auto_state() -> Dict {
+    fs::load_quiet(&fp_file(AUTO_FILE)).and_then(|v| v.as_dict()).unwrap_or_default()
+}
+
+fn save_auto(slot: f64, settled: bool, tried: f64) {
+    let _ = fs::makedirs(&path::dirname(&fp_file(AUTO_FILE)));
+    let _ = fs::save_json(
+        &fp_file(AUTO_FILE),
+        &V::Dict(dict! { "slot" => slot, "settled" => settled, "tried" => tried }),
+        Some(0o600),
+        false,
+    );
+}
+
+/// 隔一会儿在后台起一次自动检测（上报进程、查用量、会话结束时调）：这半天查完了、AUTO_RETRY 以内来过就不起。CCA_FP_AUTO=off
+/// 时不起（回归里默认关着）。静默
+pub fn auto_kick() {
+    if std::env::var("CCA_FP_AUTO").as_deref() == Ok("off") || !path::isfile(&CFG) {
+        return;
+    }
+    let st = auto_state();
+    let now = time();
+    let num = |k: &str| st.get(k).and_then(|v| v.as_num()).unwrap_or(0.0);
+    if (num("slot") == slot_start(now) && st.truthy("settled")) || (0.0..AUTO_RETRY).contains(&(now - num("tried"))) {
+        return;
+    }
+    spawn_background(&["_fp-auto"]);
+}
+
+/// \`cca _fp-auto\`（auto_kick 在后台起的）：补删以前留下的检测会话，再把这半天还没查过的官方账号（这台设备上登录着的）查一遍
+/// （一种工具一次 \`cca [codex|agy] fingerprint --auto 账号…\`）。别的设备占着的过一会儿再来（AUTO_RETRY）；同时只有一个
+pub fn cmd_fp_auto(args: &[String]) -> R<()> {
+    arity("cmd_fp_auto", args, 0, 0)?;
+    let _ = fs::makedirs(&path::dirname(&fp_file(AUTO_FILE)));
+    let Ok(lock) = std::fs::OpenOptions::new().append(true).create(true).open(fp_file("auto.lock")) else { return Ok(()) };
+    // SAFETY: lock 开着，fd 有效
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Ok(());
+    }
+    let now = time();
+    let slot = slot_start(now);
+    save_auto(slot, false, now);
+    clean::sweep();
+    let mut items: Vec<(&'static Tool, String, V)> = Vec::new();
+    for tool in tools() {
+        let Some(table) = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()) else { continue };
+        let _using = Using::tool(tool);
+        for (k, v) in table.items() {
+            if is_api(&v) || tool.email(&k).map_or(true, |e| e.is_empty()) {
+                continue; // 第三方 API 账号按用量付费：不自动查；这台设备上没登录的：别的设备查
+            }
+            items.push((tool, k.to_string(), v));
+        }
+    }
+    let gs = gates(&items, "auto");
+    let busy = gs.iter().any(|g| matches!(g, Gate::Busy { .. }));
+    for tool in tools() {
+        let keys: Vec<String> = items
+            .iter()
+            .zip(&gs)
+            .filter(|((t2, _, _), g)| std::ptr::eq(*t2, tool) && **g == Gate::Go)
+            .map(|((_, k, _), _)| k.clone())
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let mut argv: Vec<String> = vec![SELF_PATH.to_string()];
+        if tool.name != "claude" {
+            argv.push(tool.name.to_string());
+        }
+        argv.extend(["fingerprint".to_string(), "--auto".to_string()]);
+        argv.extend(keys);
+        let _ = Proc::new(argv).stdin(In::Null).stdout(Out::Null).stderr(Out::Null).timeout(6.0 * 3600.0).run();
+    }
+    drop(lock);
+    save_auto(slot, !busy, time());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_are_six_and_eighteen() {
+        let at = |d: i32, h: i32, m: i32| mktime(2026, 12, d, h, m, 0, -1);
+        assert_eq!(slot_start(at(5, 12, 30)), at(5, 6, 0));
+        assert_eq!(slot_start(at(5, 6, 0)), at(5, 6, 0));
+        assert_eq!(slot_start(at(5, 18, 1)), at(5, 18, 0));
+        assert_eq!(slot_start(at(5, 5, 59)), at(4, 18, 0));
+    }
+
+    #[test]
+    fn who_gets_to_check() {
+        let now = mktime(2026, 12, 5, 12, 0, 0, -1);
+        let last = |h: i32| Last { at: mktime(2026, 12, 5, h, 0, 0, -1), by: "mini".into(), kind: "auto".into() };
+        // 主动：2 小时一次，自动、主动的都算
+        assert_eq!(decide("manual", &Last::default(), None, false, now), Gate::Go);
+        assert_eq!(decide("manual", &last(9), None, false, now), Gate::Go);
+        assert_eq!(decide("manual", &last(11), None, false, now), Gate::Recent { last: last(11), next: last(13).at });
+        // 自动：这半天（6 点起）查过的不再查
+        assert_eq!(decide("auto", &last(5), None, false, now), Gate::Go);
+        assert_eq!(decide("auto", &last(7), None, false, now), Gate::Done { last: last(7) });
+        // 别的设备占着：等它；占着的过时了、是这台自己的：照常
+        let c = Claim { by: "mini".into(), at: now - 60.0, until: now + 600.0, kind: "auto".into() };
+        assert_eq!(
+            decide("manual", &Last::default(), Some(&c), false, now),
+            Gate::Busy { by: "mini".into(), since: now - 60.0, here: false, queued: false }
+        );
+        assert_eq!(decide("manual", &Last::default(), Some(&c), true, now), Gate::Go);
+        let old = Claim { until: now - 1.0, ..c };
+        assert_eq!(decide("auto", &last(5), Some(&old), false, now), Gate::Go);
+        // 说法
+        let r = decide("manual", &last(11), None, false, now);
+        assert_eq!(r.why(), "recent");
+        assert_eq!(r.text(now), "11:00 在 mini 上检测过，13:00 以后可以再检测");
+        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: false, queued: false }.text(now), "mini 正在检测这个账号");
+        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: true, queued: false }.text(now), "这个账号正在检测");
+        assert_eq!(Gate::Busy { by: "mini".into(), since: now, here: true, queued: true }.text(now), "这个账号在排队等着检测");
+    }
+
+    #[test]
+    fn counted_checks() {
+        let models = |vs: &[&str]| List::from_vec(vs.iter().map(|v| V::Dict(dict! { "verdict" => *v })).collect());
+        assert!(counts(&models(&["ok", "failed"])));
+        assert!(counts(&models(&["limit", "login"])));
+        assert!(counts(&models(&["unavailable", "unavailable"])));
+        assert!(!counts(&models(&["login", "failed"])));
+        assert!(!counts(&models(&[])));
+    }
+
+    #[test]
+    fn records_round_trip() {
+        let salt = "ab".repeat(16);
+        let s = Shared {
+            hub: &Hub {
+                kind: crate::cmd::hub::HubKind::Team(crate::cmd::hub::TeamTag::new(&"0".repeat(32)).unwrap()),
+                cfg: Dict::new(),
+            },
+            aid: "0".repeat(32),
+            keys: team_keys(&salt, LABEL).unwrap(),
+        };
+        let rec = Rec {
+            last: Last { at: 1.5, by: "mini".into(), kind: "manual".into() },
+            result: Some(dict! { "checked_epoch" => 1.5, "models" => List::new() }),
+            claim: Some(Claim { by: "air".into(), at: 2.0, until: 3.0, kind: "auto".into() }),
+        };
+        let blob = seal(&s, &rec).unwrap();
+        assert_eq!(blob.str("c").unwrap().len() % 4, 0);
+        let back = open(&s, &V::Dict(blob.clone())).unwrap();
+        assert_eq!(back.last, rec.last);
+        assert_eq!(back.claim, rec.claim);
+        // 别的账号的编号解不开
+        let other = Shared { aid: "1".repeat(32), ..s };
+        assert!(open(&other, &V::Dict(blob)).is_none());
+    }
+}

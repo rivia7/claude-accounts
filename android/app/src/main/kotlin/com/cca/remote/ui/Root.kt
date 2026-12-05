@@ -289,7 +289,7 @@ private fun TabPages(
 private fun TabScreen(model: AppModel, state: AppState, top: TabTop, openSettings: () -> Unit) {
     val back = { model.pop(top.tab) }
     when (val r = top.route) {
-        is PageRoute.Account -> AccountDetail(model, state, r.ref, r.cost, back)
+        is PageRoute.Account -> AccountDetail(model, state, r.ref, r.cost, back, focusFingerprint = r.fingerprint)
         PageRoute.CostSessions -> CostSessionsPage(model, state, back)
         null -> when (top.tab) {
             AppTab.Overview -> Overview(model, state, openSettings)

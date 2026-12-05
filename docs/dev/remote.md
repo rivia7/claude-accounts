@@ -93,7 +93,7 @@
   - Codex：notify（`codex_hook`）一轮做完了时说：生成标题那一次的回复里的 `title`（`title_reply`）；会话库里主会话的 `name`（0.167 起 Codex
     给每个会话起的标题，`/rename` 改的也是它；`codex.rs` 的 `thread_row` 和 `source` 一起查，旧版的库没有这一列时只有 `source`）；派出去的子代理、
     Codex 内部另起的会话不算（`side_turn`）；没装 sqlite3 时只有生成标题的那一个。Codex 的会话不看终端标题（它不在标题里写主题）
-  - Antigravity：状态栏的命令（`cmd_agy_statusline`）看到 `conversation_title` 变了、不是空的时说（`agy_turn` 的 `Noted.topic`）
+  - Antigravity：状态栏的命令（`cmd_agy_statusline`）看到会话的标题变了时说（`agy_turn` 的 `Noted.topic`：先看状态栏 JSON 的 `conversation_title`；agy 1.5.24 新开会话时状态栏 JSON 不更新标题，按 `conversation_id` 查 `annotations/<会话 id>.pbtxt` 里后台生成的 `title` 和 `conversation_summaries.db` 的 `title` / `preview`）
   后两种是会话里的程序经 `manage.rs` 的 `topic_host` 在宿主的 socket 上说 `TOPIC_REQ`（0x0b，内容是 UTF-8 的标题；不在哪个宿主里什么都不做、
   什么都不说）。宿主变了才记，并把 `TOPIC`（0x1b，同样的内容）写进转接进程的标准输入（`set_topic`；转接进程卡住、写不下时丢掉这一次）；
   转接进程在现在这条控制连接上把会话的说明再 ANNOUNCE 一次（服务器整份换掉），两次至少隔 `TOPIC_GAP`（10 秒：别的机器上最多晚十来秒），
@@ -214,7 +214,7 @@
     16 个十六进制字）。agy 状态一变就起它（最多 300 毫秒一次），`agy.rs` 的 `agy_turn` 拿这一次的 JSON 和这个会话上一次的比（`turn_step`），
     该推的先排上，等一会儿再推：
     - `agent_state` 是 working、tool_use、reviewing 时算干活。干过活以后停下（回到 idle、到了 error），后台没事、也不在等你确认时排上
-      「Antigravity 做完了」/「Antigravity 出错了」（正文是 `conversation_title`：状态栏的 JSON 里没有最后一条回复；没有标题时「这一轮做完了」
+      「Antigravity 做完了」/「Antigravity 出错了」（正文是会话的标题：`conversation_title` 或按 `conversation_id` 从 `annotations/<会话 id>.pbtxt`、`conversation_summaries.db` 读到的：状态栏的 JSON 里没有最后一条回复；没有标题时「这一轮做完了」
       「这一轮没做完」）；`tool_confirmation_pending` 变成 true 排上「Antigravity 在等你」+「要你确认一个操作」。会话头一次（还没有上一次）只记下
     - 后台有事时停下不算做完（`agy_bg`：`task_count` 大于 0——在跑的后台任务；`subagents` 里有 status 是 running 的；`pending_input_count`
       大于 0——排着的消息）：不排，干的活记着，都完了再停下时才排。agy 等后台的命令、子代理的时候会停下，它们完了接着干
@@ -229,7 +229,7 @@
       也接着干了）：推了以后 1～176 秒又干活，其中 38 条不到 30 秒；同一次执行里状态栏也会说 idle（推了以后几秒 agy 又调了工具和模型）。停得更久的
       多半在等后台的事（上一条）。等一会儿再推随 3.7.12 发布
     - 上一次记在账号目录的 `agy-turns/<会话标记>`：一行 JSON（`state`、`ask`、`worked`（排上以后干过活没有）、`due`（排着的：done、failed、
-      ask 或 null）、`mark`、`topic`（会话的标题，最多 400 个字）、`cwd`），目录 700、文件 600、原子写；新的会话头一次记的时候删掉一天以前的。
+      ask 或 null）、`mark`、`topic`（会话的标题，最多 400 个字）、`cwd`；有 `conversation_id` 时还记 `conv`、`stamp`，盘上摘要没变就不重读），目录 700、文件 600、原子写；新的会话头一次记的时候删掉一天以前的。
       3.7.11 及以前写的一行「状态 在不在等确认 推了以后干过活没有」接着认（换版本以前启动、还开着的会话）。没有会话标记的旧写法（更早启动、
       还开着的会话）照样认，只记套餐
   - 推到哪：`hook.rs` 的 `deliver`——在会话宿主里时（`host_of_me`）推给接着它的各处（`NOTIFY_REQ`），这台 Mac 上弹一个（`popup.rs`：
@@ -488,6 +488,35 @@
   App 不自己拼。连接断了以后的重连全在接入端里（终端上那几句话就是它说的），App 没有“正在重连”的状态，也不自己再起一个
 - 显示配对码的那一页不显示还剩多久过期
 
+### Mac 上用触控板滚动
+
+2026-12-05：远程会话的终端里用触控板、妙控鼠标上下滑，画面跟着手指走（照屏幕的刷新率），松手后照系统给的惯性滑，到头了拉过头再弹回，停在整行上。
+和 iPhone 上手指拖动是同一套（ios.md「滚动」：为什么、Claude Code 实测的那些数）。原来是 SwiftTerm 的 `scrollWheel`：程序自己翻页的手指每过一行发一格，
+Claude Code 把连着来的几格加速、过一个来回才跳过去；本地的回滚一行一行地跳。都在 `TerminalSurface.swift` 的 `SizedTerminalView`「触控板上下滑」：
+
+- 接在哪：SwiftTerm 的 `scrollWheel` 是 public 不是 open，子类换不了，装一个本地的事件监听拦在它前面（`watchScroll`：进了窗口装上、离开拿掉）。
+  和 AppKit 一样，一次手势的事件都归开始时手指在的那个视图：手指刚放上、开始拖（mayBegin、began）和鼠标的滚轮照落在哪个视图上（`hitTest`），
+  在终端上开始的那一次接着收（手指挪出了终端也收，含惯性），在别处开始的划进来不抢。交给 `trackpadScroll`；鼠标的滚轮（没有手势的阶段）照旧交给 SwiftTerm
+- 分三种，照 SwiftTerm 的 `scrollWheel` 分（`scrollTarget`）：会话开着鼠标上报时发滚轮（Claude Code 的全屏界面、Codex），备用屏幕没开鼠标上报时发方向键
+  （less、man），别的是 SwiftTerm 自己的回滚（Claude Code 不开全屏时、Antigravity；只看的、没在运行的也是：发不了键）。按着 Shift、程序没要 Shift 的鼠标时
+  不报给程序，和 SwiftTerm 一样
+- 程序自己翻页的两种和 iOS 一样（ios.md「滚动」：照来回多要、还有几下在路上时先走过去、松手以后怎么退回来）：
+  发的节奏、认画面、盖着的那一层用 CcaRemoteKit 的 `Scroll.swift` 和 iOS App 的 `ScrollVeil.swift`（`macos/build.sh`
+  把这两个文件编进 App），几格滚轮攒着一次写出去（`sendWheel`）。SwiftTerm 画好的帧：终端视图换成自己的图层（`makeBackingLayer` → `TapLayer`，只在滑动时
+  接上）。自己给的图层 AppKit 不管重画（默认 `.never`，改回平常的 `.duringViewResize`）、不管画多细（`contentsScale` 跟着窗口所在的屏幕），格式和 SwiftTerm
+  在 Big Sur 以后设的一样是 8 位的（`RGBA8Uint`：只重画变了的那一块，`makeImage` 交出来的还是整帧；不设的话每次都整个重画）。盖着的那一层放在一层
+  翻转了坐标的图层里（`isGeometryFlipped`）：Mac 的视图从下往上，`ScrollVeil` 照「第几行 × 行高」从上往下摆，不用改
+- 本地的回滚：iOS 上 SwiftTerm 的视图本身是 UIScrollView，滑起来本来就跟手；Mac 上它只会一行一行地翻，就让它翻到要的那几行画一帧拼进盖着的那一层
+  （CcaKit 的 `LocalFill`：缺哪一边、往手指走的方向多翻半屏，一帧最多画两次），停下时 `scrollTo` 停的那一行、同一次提交里撤掉盖着的。行号从开始那一刻
+  屏幕最上面那一行在缓冲区里是第几行算（`totalLinesTrimmed + yDisp`：缓冲区满了挤掉最早的一行时 SwiftTerm 把 `yDisp` 减一，加起来不变），来了新的输出
+  也对得上；拉过头照真的头尾（缓冲区一共几行 SwiftTerm 没开放，照 `bufferLine(atRow:)` 二分找到头）
+- 手指和惯性（CcaKit 的 `TrackpadSwipe`）：惯性是系统给的（momentum 的那几下），不像 iOS 自己算。按住不动再抬起的，ended 以后等 0.08 秒没等到惯性算停下
+  （之后才来的惯性照样接着滑）；惯性滑着时手指又放上去（mayBegin）画面停住，没拖就抬起是 cancelled；惯性隔 0.25 秒没报下一下也算停了
+- 到此为止：停稳了、程序不翻了或者换了一种、终端改了大小、点了终端、视图离开了窗口、鼠标的滚轮、这边打了字（`TerminalSurface.typed` → `sentOut`；
+  这一次滑动自己发的滚轮、方向键和 SwiftTerm 替程序回答的查询、报的鼠标不算：`pushing`、`engineSending`）
+
+没试过的：真的触控板、妙控鼠标没滑过（端到端是合成的事件、直接交给 `trackpadScroll`，本地的事件监听那一段没走到）；真的 Claude Code、Codex 里没滑过；高刷屏上没看过。
+
 ## 每个 Team 各用各的中转服务器（M6）
 
 用户定的：**每个 Team 的会话走这个 Team 自己的服务器中转**（2026-11-22）。Team 的同步服务器本来就是这个 Team 的管理员自己部署的，
@@ -661,16 +690,17 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 记着的在 `~/.cca/remote/status.json`（600）：`{"v":1,"pids":{配对编号:{"sum","put","old","noted"}}}`，`noted` 是推过的“用完了”
   （`{账号编号/窗口: 这一轮的时间}`）；没有邮箱、名字。配对表里没有了的配对下一轮忘掉
 
-**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"off"?,"at"}`
+**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"off"?,"at"}`
 - `machine`：和会话的说明里的一样（短主机名，`peers::machine_name`）；`at`：放的时间；`off`：不让接入了（`accounts` 是空的）
 - 这台电脑的几样（`host_of`；少放账号时照样带着）：`cca`（cca 的版本）、`update`（有新版本：下面「电脑那头另查的」）、`android`（Android 上的 App 最近一次改动的那一版：cca 的 `ANDROID_APP`，只给不比这台的 cca 新的正式公开版，`android_of`；Android 的 App 比它旧时提示有新版本，docs/dev/android.md「新版本的提示」；iPhone 不看它）、`remote`（「远程会话」的开关：之后启动的会话放不放进
   会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`cost_line`（「状态栏里显示本次金额」的开关，PROTOCOL 2.2 的
   `config.cost_line`：远程管理的「⋯」里开关它，docs/dev/cost.md「状态栏里的本次金额」；旧版的 cca 不给）、`cost_review`（Codex 的自动审查按哪个模型的价格折算，PROTOCOL 2.2 的
-  `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
+  `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`fp_threshold`（3.9.20 起，模型检测的阈值，PROTOCOL 2.2 的 `config.fingerprint_threshold`：
+  `{default, choices, tools}`；给所有手机：账号页「模型检测」照它说阈值，能远程管理的在「⋯」里改它，fingerprint.md「阈值」；旧版的 cca 不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号
-- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?}`
+- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?,"dropped"?,"fp"?,"fp_can"?,"fpb"?}`
   - `id`：这个配对里的账号编号，`usage_tag(P, "acct\0" 工具 "\0" 账号目录名)`（`usage_tag(P, x)` 是 `hex(HMAC(P, "cca-remote/v1/usage\0" x))` 的前 16 个字符）：
     换别名不变，别的配对、服务器认不出是哪个账号。`aid`：会话的说明里的同一个账号摘要（这个 Team 的盐、账号表的键，`far::aid_of`），手机照它把会话
     放到账号下面
@@ -690,8 +720,22 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     （`usage_tag(P, "team\0" Team 的编号)`：手机只拿来发回去，launch.md「远程管理」），`name` 是 Team 的名字、`alias` 是它给的别名，`same`：账号表里就是它，`locked`：它锁定了别名
   - `tz`（3.9.3 起；只给能远程管理的手机，只在这个账号能开关时区跟出口时带：PROTOCOL 2.2 的 `can.exit_tz`）：时区跟出口开没开（账号的 `exit_tz`），
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
-  - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定收起来还是留着（PROTOCOL 2.2 账号的 `team_dropped`），`{id, name?}`：`id` 是
-    按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有）。手机的账号页照它问「收起来」「留着」，发远程管理的 `team_park` / `team_keep`
+  - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定删除还是保留（PROTOCOL 2.2 账号的 `team_dropped`），`{id, del, name?}`：`id` 是
+    按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有），`del`（3.9.18 起，总是 true）说这台电脑上的 cca 能删除。手机的账号页照它问
+    「删除…」「保留」，发远程管理的 `team_rm` / `team_keep`；没有 `del` 的（3.9.17 及以前的电脑）问「移出账号列表」「保留」，发 `team_park` / `team_keep`
+  - `fp`（新加的，`fp_of`；检测过才有，给所有手机）：上次模型检测的结论（PROTOCOL 2.2 账号的 `fingerprint`，fingerprint.md），`{at, by?, auto?, next?, data?, models: […]}`：
+    `at` 是检测的时间，`by` 是在哪台设备上检测的（最多 48 个字），`auto`（只在是 true 时有）是自动检测的，`next` 是主动检测最早什么时候能再做（cca 给的 `next_epoch`，
+    取整；手机照它灰掉「检测模型」，不自己算间隔），`data` 是参考库的日期（`YYYY-MM-DD`）；每个系列一项（最多 4 个，`FP_MODELS`）`{series, label, verdict, valid, asked, like?, confidence?, share?, threshold?, top?, tentative?, note?}`：`verdict` 是 cca 的结论码
+    （小写字母和下划线，手机不认识的当没检测成），`valid` / `asked` 截到 0～99，`confidence` 是 0～1（两位小数），`share`（3.9.20 起）是回答像要的模型的比例（0～1，两位小数），
+    `threshold`（3.9.20 起）是下结论用的阈值（1～99：结论已经照电脑现在的阈值判断过，PROTOCOL 2.2；不在范围里的不给），两样都有时手机把比例写在结论后面，没有的（旧版 cca、
+    没有比例的旧结论）只写结论，`top` 是结论说的那一组里最像的模型的名字，`note` 照远程管理回的话
+    那样去掉邮箱、地址、端口号（`tidy`，最多 120 个字）。没有邮箱、账号表的键，不在少放的先后里（一个账号一两百字节）
+  - `fp_can`（新加的；只给能远程管理的手机，只在这个账号能检测时带：PROTOCOL 2.2 的 `can.fingerprint`，装了这个工具）：手机照它给「检测模型」，发远程管理的 `fingerprint`
+    （launch.md「远程管理」）
+  - `fpb`（新加的；正在检测这个账号时才有，给所有手机）：PROTOCOL 2.2 账号的 `fingerprint_busy`，`{by, since?, here?, queued?}`：`by` 是哪台设备（最多 48 个字），`since` 是开始的时间
+    （取整），`here`（只在是 true 时有）是就在这台电脑上，`queued`（只在是 true 时有，3.9.20 起）是在这台电脑上排着队等着检测（一次只检测一个账号，fingerprint.md「排队」；
+    `since` 是开始排队的时间）。手机照它说「正在检测」「排队等待检测」、灰掉「检测模型」。请电脑检测、电脑先回了 `pending` 以后，手机自己记着请了（最多 30 分钟，
+    `AppModel.fingerprintAskFor`；排着队的时候 `fpb` 一直在，等得再久也照它说）；请了 5 分钟以后电脑封的状态里既没有 `fpb` 也没有新的结论，就当这次没检测（`fingerprintStartIn`）
   - `cost`（还没有记录、折合金额关着时没有，`cost_of`）：账号的折合金额（PROTOCOL 2.2 的 `cost`），金额都是美分的整数：
     `{"since","weeks":[…],"week_end","week_hours":[…],"days":[…],"day_end","day_date"?,"sum":[按周, 按天],"average":[…],"average_n":[…],"cache_hit":[…],"hit_tokens",
     "sync"?,"missing"?,"missing_names"?,"tk"?,"req"?,"unpriced"?,"unpriced_models"?,"unpriced_n"?,"models"?,"devices"?}`。
@@ -731,13 +775,15 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   那是几个 Team 的混在一起的，这个配对的手机不该看到别的 Team 的设备。`brief`：各账号的 `cost` 没带上面那几样，`orphan`、`removed` 也不带按模型的
   （3.9.7 及以前这时不带 `orphan`）；
   `removed`（3.9.8 起，`removed_doc`）：这台电脑上不在账号表里的账号（PROTOCOL 2.2 的 `cost_total.removed`）的用量，`[{"tool", "n", "aid"?, "cost"?, "others"?}]`。
-  这个配对有 Team 的盐、一个工具认得出邮箱的不超过 6 个（`COST_REMOVED`）时一个账号一项：`aid` 是照这个 Team 的盐算的账号摘要（`presence_aid`，和账号那一行的
-  `aid` 同一种；不放邮箱），`n` 是 1，记不出邮箱的那几个身份并成一项（没有 `aid`，`n` 是几个）；不然一个工具一项（没有 `aid`，`n` 是这台电脑用过的几个账号，
+  这个配对有 Team 的盐、一个工具认得出邮箱的不超过 6 个（`COST_REMOVED`）时一个账号一项：`aid` 是账号摘要（`presence_aid`，和账号那一行的
+  `aid` 同一种；不放邮箱）：经 Team 同步过的账号用那个 Team 的盐（3.9.13 起，`removed_cost` 照 `each[].hub` 认，`cost_meta_with` 的 `salt_of`：经哪个配对
+  放上来都一样，和列着它的电脑经那个 Team 给的那一行对得上），别的用这个配对的 Team 的盐，`n` 是 1（3.9.8～3.9.12 还有记不出邮箱的那几个身份并成的一项：
+  没有 `aid`，`n` 是几个）；不然一个工具一项（没有 `aid`，`n` 是这台电脑用过的几个账号，
   只有这台电脑的）。`cost` 是 `orphan` 那几样（只有这台电脑自己的那一份，没有 `name`），一样照少放的那一级；这台电脑没用过、只有别的设备用过的账号没有 `cost`
   （3.9.10 及以前的手机不认没有 `cost` 的项，也不认 `others`：它们照旧只加各台电脑自己的那一份，不会多算）。3.9.11 起以前经 Team 同步过的账号（cost.md
   「不在账号表里的账号」）另带别的设备的 `others`：`[{"k": 设备的编号（dev_tag，和账号的 devices 里同一台的一样）, "name", "stale": true（很久没同步了才有）,
   "cost": 那台设备的那一份（同 `cost`）}]`，最多 8 台（`COST_DEVICES`），`brief` 时不放（账号那几行没带按设备的，手机去不了重）。按账号分开的几份
-  （`mine`、`each[].cost`、`each[].others`）电脑那头经 `gui_snapshot_for_phone`（`CostView::removed_each`）算，`_gui state` 里没有）；
+  （`mine`、`each[].cost`、`each[].others`）电脑那头经 `gui_snapshot_for_phone`（`CostView::removed_each`）算，照整组的起点算平均（3.9.14 起：各份的平均每周、平均每天加起来是电脑上那一行的，cost.md「不在账号表里的账号」），`_gui state` 里没有）；
   折合金额关着（`cost_total` 是 null）时没有这一项，手机的折合金额页不列这台电脑的账号。
   `sessions`（2026-12-01 起，`sessions_of` → `sessions_doc`；cost.md「每个会话的用量」）：这台电脑的会话用量，取自 PROTOCOL 2.2 的 `cost_sessions`（最后一条回复新的在前）里
   近 14 天的，每种工具最多 20 个（`SESS_PHONE`；以前的 cca 是一共 20 个），一项是数组 `[工具, 账号编号, 目录, 开始, 最后, 美分, 请求数, [输入, 输出, 缓存读, 缓存写], 记号, 其中补上的美分, 没算钱的请求数,
@@ -803,11 +849,15 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 只列一次，留有数据的、放得晚的那一份（iOS 的 `Pages.distinct`），没有 `aid` 的照列。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
 照编号并起来的（`Pages.costDevices`：名字后面写是哪台配对的电脑，照 `me` 认；只在很久没同步上来的那几份里出现的写「很久没同步」），看一台设备时每个账号用
 它那台设备的那一份（只有一台用过它时用整个账号的），没用过的账号不列；几个账号合起来的缓存命中率照 `hit_tokens` 加起来算，cca 给设备的那一份没有 token，
-所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），列在最下面；以前的 cca 没有 `orphan`，照旧说各台
+所以看一台设备时只有一个账号有数时才写。「无法识别账号」一台电脑一行（各台电脑的 `orphan`），列在最下面、不算进合计；以前的 cca 没有 `orphan`，照旧说各台
 电脑的 `unattributed` 加起来是多少（没算进合计）。「不在列表里的账号」一台电脑一个工具一行（各台电脑的 `removed`：它自己的 `cost`，3.9.11 起还有 `others` 里别的设备的；去好了重的各份
 （`Pages.removedShares`）照 `AccountCost.combined` 加起来），列在那个工具那一组最后，看一台设备时只有那台设备上的（它自己放的、别的电脑放的它的那一份）；
-`others` 里的设备也进设备菜单（金额算进它那一台）。3.9.8 起合计 = 列着的账号 + 「不在列表里的账号」+「无法识别账号」（`CostTotalTile`；分工具时「不在列表里的账号」
-算进它那个工具，合计里另有一行「无法识别账号」）。去重（`Pages.listedElsewhere`）：`removed` 的一项带 `aid`、任何一台电脑放上来的同一个工具、同一个 `aid` 的账号那一行
+`others` 里的设备也进设备菜单（金额算进它那一台）。合计 = 列着的账号 + 「不在列表里的账号」（`CostTotalTile`；分工具时「不在列表里的账号」
+算进它那个工具）；2026-12-04 以前的手机还加上「无法识别账号」（合计里另有一行），之后和 Mac、cca 3.9.13 一样不加（维护者定的：只算 cca 管过的账号）。
+一台电脑经几个 Team 配对时放上来几份（一个配对一份，账号按 Team 分开放、各份里不重复），这台电脑自己的那几样——`orphan`、`removed`、以前的 cca 的
+`unattributed`、账号编号是 null 的会话——每一份里都一样，手机一台电脑只认一份（`HostCost.perMachine`，`Pages.perMachine`：照 `me` 认是不是同一台、
+照配对的先后取头一份有它的；以前的 cca 没给 `me` 的认不出，照加）。以前的手机把它们加了几遍：同一台 Mac 经两个 Team 配对时「无法识别账号」「不在列表里的账号」
+各算两遍，合计比 Mac 多（2026-12-04 维护者报的）。去重（`Pages.listedElsewhere`）：`removed` 的一项带 `aid`、任何一台电脑放上来的同一个工具、同一个 `aid` 的账号那一行
 （去重以前的）用过它的设备里有放它的那台电脑（`me`）时不加：删掉以前同步上去过，那一行里已经有它在那台电脑上的用量。没有 `aid`、那一行没带按设备的（账号太多、少放了）
 时认不出，照加，可能重复；删掉以后那台电脑还在用（不经 cca 登录）、又没再同步上去的那部分，别的电脑列着的那一行里还是删掉以前的那一份（标着很久没同步），手机上少算。
 `others` 的一份（别的设备 `k` 的）：别的电脑列着这个账号、那一行的设备里有 `k` 或者那一行没带按设备的时不加（经 Team 同步来的，列着它的那一行里都有）；同一个账号在
@@ -884,9 +934,10 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着；
   `team_and_host`：`orphan` 带 `hit_tokens`、按模型的，`brief` 时照样带着、没有按模型的；`removed_for_the_phone`：一个账号一项的 `aid` 和手机算的一样、没有邮箱，没有盐、
   认得出的太多、没有 `each` 时一个工具一项；`removed_others_for_the_phone`：`cost` 只放这台电脑的、只有别的设备用过的没有 `cost`、`others` 的编号照 `dev_tag`、
-  Brief 时不放、并成一项时只有这台的）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
+  Brief 时不放、并成一项时只有这台的；`removed_aid_by_team`：经 Team 同步过的账号的 `aid` 用那个 Team 的盐，几个配对给的一样，没经 Team 的、认不出的 Team 用这个配对的盐）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
   手机那一头读 `removed`、几份加在一起（`AccountCost.combined`）在 `ios/Tests/KitTests` 和 `tests/ios_kit.rs` 的 `against_the_spec`（`sdoc` 里那几项：不像的 `aid` 当没有、
-  没有工具的不要；`others` 坏的、编号重复的不要，没有 `aid` 的不认 `others`，`cost`、`others` 都没有的不要）。手机上的去重（`Pages.removedShares`）没有单元测试，
+  没有工具的不要；`others` 坏的、编号重复的不要，没有 `aid` 的不认 `others`，`cost`、`others` 都没有的不要；一台电脑只认一份的 `HostCost.perMachine`：
+  同一个 `me` 只取头一份有它的、没给 `me` 的一份算一台、没有折合金额的不要）。手机上的去重（`Pages.removedShares`）没有单元测试，
   照演示数据（工作室的 Mac mini 上删掉的那个账号带着 office-imac 的那一份）截图看
 - 通知：`pair_list_attach` 里会话中的程序（`cca-test fake-client` 的 `run`）运行 `remote-notify`，别的机器上接着的那一端收到 OSC 777，启动它的终端上没有；
   会话外面调是 65、没有字是 64。`cargo test` 的 `remote::attach::note_tests`：序列的写法、别人写的字怎么清理、不拆开一个字、限流。App 里弹出来、点通知回到终端
@@ -965,6 +1016,14 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   界面上只在用户看着终端时才写剪贴板、链接只开 http / https、选中即复制、右键粘贴、程序要鼠标时 Option 拖着选、⇧⏎ 换行、按 ⌃C 关掉终端这几条没有自动的测试（要窗口、焦点和
   鼠标；契约测试只查 `RemoteTerminal.canPaste`，⌃C 只查 `ctrlCCloses`、`quitByCtrlC` 和退出码 70 时关不关；⇧⏎ 2026-11-29 在仓库外把 `SizedTerminalView` 和编好的 SwiftTerm 编在一起核对过：传统的写法、kitty、
   小键盘的 Enter、别的修饰键、拼字、焦点不在终端上，经 `NSApp.sendEvent` 和事件队列都对；接着键盘在真的 App 里按的没试），改 `TerminalSurface` 时自己试
+- 触控板上下滑（上面「Mac 上用触控板滚动」）：`macos/test.sh` 的 `TrackpadTests.swift` 测 `TrackpadSwipe`（几个阶段、什么时候算停下、晚来的惯性、按住、惯性不报了）
+  和 `LocalFill`（缺哪一边、多翻半屏、到头）。端到端在调试版里（`ScrollCheck.swift`，命令在 `macos/README.md`「测试」）：本机的伪终端上起假的客户端，接上真的
+  `RemoteTerminal`、`TerminalSurface`，照触控板的样子合成事件（每秒 120 个：放上去、拖、抬起、系统的惯性）交给 `trackpadScroll`：没有回滚时拉过头弹回 0；
+  `scroll 200` 拖 12 行带惯性，翻的行数和那头一样、头一次不超过 3 格、一次最多 8 格、隔开 50 毫秒、用的是 SwiftTerm 画好的帧；`scroll 200 lag=80`（每一屏晚 80 毫秒
+  才写出去，像隔着网络）拖 24 行带惯性，盖着的那一层一直跟着手指（手指带着走的几帧里没跟上的不到 5%）、停在惯性停下的那一行（`rest`），那头也翻到那儿；
+  `scroll +9 keys` 甩到顶停在 9、甩回最下面；`flood` 以后本地的回滚拖 30 行带惯性，最上面那一行正好往回翻了那么多，再甩回最下面、拉过头；鼠标的滚轮照旧交给
+  SwiftTerm。结果在 `scroll.txt`（拖过的那几项后面带着 `Roll.metrics` 的统计），截图 `wheel-1`、`native-1` 是松手的那一刻，`-2` 是停稳以后。2026-12-05 全过（滚轮
+  25 行 21 帧、一次最多 3 格、最短隔 0.050 秒；隔 80 毫秒的 34 行，跟着走的 360 帧里没跟上的 0 帧，改以前同一步 375 帧里 110 帧；本地的回滚 40 行让 SwiftTerm 画了 3 次）
 - `tests/kit/term.rs` 的 `Term::start_app`（`tests/remote_host.rs` 用它）：照 App 的办法起接入端（`posix_spawn`、自己一个会话、标准输入是伪终端从的那头、没有控制终端），
   改窗口大小以后会话那头跟着变——`adopt_tty` 没了这一条就挂
 - 看界面：`bash macos/build.sh --debug` 以后用截图模式的 `remote`、`remote-terminal`、`remote-terminal-view`、`remote-tabs-list`、`remote-tabs-many`、

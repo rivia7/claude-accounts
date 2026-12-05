@@ -212,6 +212,15 @@ pub fn name_of(key: &str) -> String {
     }
 }
 
+/// 账号的说法（label_of）后面直接接汉字（「的」）时中间隔不隔空格：以全角括号结尾的（「别名（邮箱）」）不隔，只写邮箱的隔一个（中文和英文之间留空格）
+pub fn label_gap(label: &str) -> &'static str {
+    if label.ends_with('）') {
+        ""
+    } else {
+        " "
+    }
+}
+
 pub fn label_of(key: &str) -> String {
     let (a, e) = parse_key(key);
     if !a.is_empty() && !e.is_empty() {

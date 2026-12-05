@@ -160,7 +160,7 @@ services:
 
 ## 测试
 
-- 辅助程序的单元测试：`server/push.rs`、`gateway.rs`、`gateway/apns.rs`（JWT、推送的内容）、`gateway/h2.rs`（HPACK、帧）、`cmd/remote/crypto.rs`
+- 辅助程序的单元测试：`server/push.rs`、`gateway.rs`、`gateway/apns.rs`（JWT、推送的内容）、`gateway/h2.rs`（HPACK、帧；对面发完就关、macOS 上设时限回 EINVAL 时照常读写：`closed_right_after_sending`）、`cmd/remote/crypto.rs`
   （`note_seal` 的向量）、`cmd/hub/deploy.rs`（`--push` 的参数、结果行的 `push`）
 - `tests/push_gateway.rs`：网关对着假的推送服务（`kit::apnsfake`：照 RFC 9113 / 7541 自己写的 HTTP/2 服务端，照苹果的文档核对每个请求——
   ALPN、头、JWT 的签名、内容；故意用几种写法回头；回的结果由令牌的最后两个十六进制字符定）

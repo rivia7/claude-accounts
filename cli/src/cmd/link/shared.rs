@@ -86,10 +86,16 @@ pub fn claude_sync(key: &str) -> R<()> {
     save_json(&bj, &V::Dict(base), Some(0o600), true)
 }
 
-/// 要在 projects 里记上信任过的目录：交给 Claude Code 的每个 --add-dir（accounts::add_dirs），和它的真实路径（不一样时），去重
+/// 要在 projects 里记上信任过的目录：交给 Claude Code 的每个 --add-dir（accounts::add_dirs）、模型检测起 Claude Code 的工作目录
+/// （检测过才有：没用过这个功能的不往 .claude.json 里加），和它们的真实路径（不一样时），去重
 fn trusted_dirs(key: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for d in crate::cmd::accounts::add_dirs(key) {
+    let mut dirs = crate::cmd::accounts::add_dirs(key);
+    let fp = crate::cmd::fingerprint::sample::work_dir();
+    if path::isdir(&fp) {
+        dirs.push(fp);
+    }
+    for d in dirs {
         let real = path::realpath(&d);
         for p in [d, real] {
             if !out.contains(&p) {

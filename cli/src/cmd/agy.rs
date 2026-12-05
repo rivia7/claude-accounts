@@ -967,7 +967,8 @@ const AGY_TOPIC_MAX: usize = 400;
 
 /// 一个会话上一次的状态：agent_state、在不在等你确认（tool_confirmation_pending）、上次排上通知以后干过活没有；排着等推的那一条
 /// （`due`，没有是 None）和它的编号（`mark`：每排上、撤掉一次加一，等着推的进程醒来时编号没变才推）；会话的标题、agy 启动的文件夹
-/// （推的时候用最新记下的）
+/// （推的时候用最新记下的）；状态栏 JSON 没给 `conversation_title` 时按 `conv`（`conversation_id`）和 `stamp`（盘上摘要文件的大小、
+/// 修改时间）缓存查到的标题，没变就不重读
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Turn {
     state: String,
@@ -977,6 +978,8 @@ struct Turn {
     mark: u64,
     topic: String,
     cwd: String,
+    conv: String,
+    stamp: String,
 }
 
 impl Turn {
@@ -994,6 +997,8 @@ impl Turn {
                 mark: d.get("mark").and_then(|v| v.as_int()).and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
                 topic: text("topic"),
                 cwd: text("cwd"),
+                conv: text("conv"),
+                stamp: text("stamp"),
             });
         }
         let mut w = s.split_whitespace();
@@ -1007,6 +1012,12 @@ impl Turn {
             "due" => self.due.map_or(V::None, |e| V::from(due_word(e))), "mark" => i64::try_from(self.mark).unwrap_or(i64::MAX),
             "topic" => self.topic.as_str(), "cwd" => self.cwd.as_str()
         };
+        if !self.conv.is_empty() {
+            d.set("conv", self.conv.as_str());
+        }
+        if !self.stamp.is_empty() {
+            d.set("stamp", self.stamp.as_str());
+        }
         json::dumps(&V::Dict(d), json::LINE) + "\n"
     }
 
@@ -1058,7 +1069,7 @@ fn turn_step(prev: Option<&Turn>, d: &Dict) -> Turn {
     let topic = d.str("conversation_title").map(|t| t.chars().take(AGY_TOPIC_MAX).collect()).unwrap_or_default();
     let cwd = d.str("cwd").map(|c| c.to_string()).unwrap_or_default();
     let Some(p) = prev else { return Turn { state, ask, worked: busy, topic, cwd, ..Turn::default() } };
-    let mut t = Turn { state, ask, worked: p.worked || busy, due: p.due, mark: p.mark, topic, cwd };
+    let mut t = Turn { state, ask, worked: p.worked || busy, due: p.due, mark: p.mark, topic, cwd, ..Turn::default() };
     match t.due {
         Some(AgyEvent::Done | AgyEvent::Failed) if busy || bg || ask => {
             t.queue(None);
@@ -1081,7 +1092,7 @@ fn turn_step(prev: Option<&Turn>, d: &Dict) -> Turn {
 struct Noted {
     /// 这一次新排上了通知：记下的这一份（`agy_queue` 接着办）
     queued: Option<Turn>,
-    /// 会话的标题和上一次记下的不一样了：新的标题（这一次没有标题的不算变了：别为了一次没给就让列表里的内容简介没了又有）
+    /// 会话的标题和上一次记下的不一样了：新的标题（换到还没有标题的新会话时是空串，让宿主清掉旧的）
     topic: Option<String>,
 }
 
@@ -1095,18 +1106,209 @@ fn agy_turn(dir: &str, run: &str, d: &Dict) -> Noted {
     let turns = path::join(dir, AGY_TURNS);
     let file = path::join(&turns, run);
     let prev = std::fs::read_to_string(&file).ok().and_then(|s| Turn::parse(&s));
-    let now = turn_step(prev.as_ref(), d);
+    let mut now = turn_step(prev.as_ref(), d);
     if now.state.is_empty() {
         return Noted::default();
     }
+    (now.topic, now.conv, now.stamp) = resolve_topic(dir, prev.as_ref(), d);
     if prev.as_ref() != Some(&now) {
         // 新会话头一次记时删掉一天以前的（早就结束了的会话留下的）
         crate::py::fs::note_file(&turns, &file, &now.line(), prev.is_none());
     }
-    let changed = !now.topic.is_empty() && prev.as_ref().map(|p| p.topic.as_str()) != Some(now.topic.as_str());
+    let changed = prev.as_ref().map_or("", |p| p.topic.as_str()) != now.topic.as_str();
     let topic = changed.then(|| now.topic.clone());
     let queued = prev.is_some_and(|p| p.mark != now.mark) && now.due.is_some();
     Noted { queued: queued.then_some(now), topic }
+}
+
+/// 会话的标题（内容简介）：先看状态栏 JSON 里的 `conversation_title`（`/rename`、`--resume`、以后修好的 agy 会给）；没有时按
+/// `conversation_id` 查 `annotations/<会话 id>.pbtxt`（agy 交互会话第一轮后台生成的标题、`/rename` 写在这里）和账号目录的
+/// `conversation_summaries.db`（`title`，没有时 `preview`）。盘上两处的大小、修改时间（`stamp`）和 `conv` 都没变时直接沿用上一次
+/// 记下的，不为最多 300ms 一次的状态栏反复读盘、起 sqlite3；换了另一个 `conversation_id`（`/new`、`/resume`）时按新的会话重取
+fn resolve_topic(dir: &str, prev: Option<&Turn>, d: &Dict) -> (String, String, String) {
+    let raw_conv = crate::cmd::meter::agy::conv_of(d);
+    let eff_conv = if raw_conv.is_empty() { prev.map(|p| p.conv.clone()).unwrap_or_default() } else { raw_conv };
+    let switched = prev.is_some_and(|p| !p.conv.is_empty() && !eff_conv.is_empty() && p.conv != eff_conv);
+    let (pb, db, pb_s, db_s, stamp) = if eff_conv.is_empty() {
+        (String::new(), String::new(), String::new(), String::new(), String::new())
+    } else {
+        let cli = path::join_all(&[dir, "gemini", "antigravity-cli"]);
+        let pb = path::join_all(&[&cli, "annotations", &format!("{eff_conv}.pbtxt")]);
+        let db = path::join(&cli, "conversation_summaries.db");
+        let pb_s = file_stamp(&pb);
+        let db_s = crate::cmd::cost::agy::stamp(&db).unwrap_or_default();
+        let stamp = if pb_s.is_empty() && db_s.is_empty() { String::new() } else { format!("{pb_s}|{db_s}") };
+        (pb, db, pb_s, db_s, stamp)
+    };
+    if let Some(given) = d.str("conversation_title").and_then(|t| clean_topic(&t)) {
+        return (given, eff_conv, stamp);
+    }
+    if eff_conv.is_empty() {
+        return (prev.map(|p| p.topic.clone()).unwrap_or_default(), String::new(), String::new());
+    }
+    if !switched && prev.is_some_and(|p| p.conv == eff_conv && p.stamp == stamp) {
+        return (prev.map(|p| p.topic.clone()).unwrap_or_default(), eff_conv, stamp);
+    }
+    let from_pb = (!pb_s.is_empty()).then(|| pbtxt_file_title(&pb)).flatten();
+    let from_db = || {
+        (!db_s.is_empty())
+            .then(|| crate::cmd::cost::agy::summary_row(&db, &eff_conv))
+            .flatten()
+            .and_then(|(t, p)| clean_topic(&t).or_else(|| clean_topic(&p)))
+    };
+    if let Some(found) = from_pb.or_else(from_db) {
+        return (found, eff_conv, stamp);
+    }
+    let fallback = if switched { String::new() } else { prev.map(|p| p.topic.clone()).unwrap_or_default() };
+    (fallback, eff_conv, stamp)
+}
+
+fn clean_topic(s: &str) -> Option<String> {
+    let trimmed = text::strip(s);
+    (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("(untitled)")).then(|| s.chars().take(AGY_TOPIC_MAX).collect())
+}
+
+fn file_stamp(p: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).ok().map_or_else(String::new, |m| format!("{}:{}:{}", m.size(), m.mtime(), m.mtime_nsec()))
+}
+
+fn pbtxt_file_title(p: &str) -> Option<String> {
+    let mut raw = Vec::new();
+    std::fs::File::open(p).ok()?.take(64 << 10).read_to_end(&mut raw).ok()?;
+    pbtxt_title(&raw).and_then(|t| clean_topic(&t))
+}
+
+/// `ConversationAnnotations`（`prototext.Marshal` 写的 `.pbtxt`）顶层的 `title: "..."`；嵌套消息（`{…}` / `<…>`）里的同名字段不算
+fn pbtxt_title(b: &[u8]) -> Option<String> {
+    let mut i = 0;
+    let mut depth = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | b'\r' | b'\n' | b',' | b';' => i += 1,
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'{' | b'<' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b'>' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' | b'\'' => {
+                let _ = pbtxt_str(b, &mut i)?;
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                let name = &b[start..i];
+                pbtxt_ws(b, &mut i);
+                if depth == 0 && name == b"title" && b.get(i) == Some(&b':') {
+                    i += 1;
+                    pbtxt_ws(b, &mut i);
+                    if matches!(b.get(i), Some(b'"' | b'\'')) {
+                        let mut out = Vec::new();
+                        while matches!(b.get(i), Some(b'"' | b'\'')) {
+                            out.extend_from_slice(&pbtxt_str(b, &mut i)?);
+                            pbtxt_ws(b, &mut i);
+                        }
+                        return Some(String::from_utf8_lossy(&out).into_owned());
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn pbtxt_ws(b: &[u8], i: &mut usize) {
+    while *i < b.len() {
+        match b[*i] {
+            b' ' | b'\t' | b'\r' | b'\n' => *i += 1,
+            b'#' => {
+                while *i < b.len() && b[*i] != b'\n' {
+                    *i += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
+fn pbtxt_str(b: &[u8], i: &mut usize) -> Option<Vec<u8>> {
+    let q = *b.get(*i)?;
+    *i += 1;
+    let mut out = Vec::new();
+    while *i < b.len() {
+        let c = b[*i];
+        *i += 1;
+        if c == q {
+            return Some(out);
+        }
+        if c == b'\n' || c == 0 {
+            return None;
+        }
+        if c != b'\\' {
+            out.push(c);
+            continue;
+        }
+        let esc = *b.get(*i)?;
+        *i += 1;
+        match esc {
+            b'a' => out.push(0x07),
+            b'b' => out.push(0x08),
+            b'f' => out.push(0x0c),
+            b'n' => out.push(b'\n'),
+            b'r' => out.push(b'\r'),
+            b't' => out.push(b'\t'),
+            b'v' => out.push(0x0b),
+            b'\\' | b'\'' | b'"' | b'?' => out.push(esc),
+            b'0'..=b'7' => {
+                let mut v = u32::from(esc - b'0');
+                for _ in 0..2 {
+                    let Some(&d @ b'0'..=b'7') = b.get(*i) else { break };
+                    *i += 1;
+                    v = (v << 3) | u32::from(d - b'0');
+                }
+                out.push(v as u8);
+            }
+            b'x' | b'X' => {
+                let mut v = 0u32;
+                let mut n = 0;
+                while n < 2 {
+                    let Some(d) = b.get(*i).and_then(|x| (*x as char).to_digit(16)) else { break };
+                    *i += 1;
+                    v = (v << 4) | d;
+                    n += 1;
+                }
+                if n == 0 {
+                    return None;
+                }
+                out.push(v as u8);
+            }
+            b'u' | b'U' => {
+                let need = if esc == b'u' { 4 } else { 8 };
+                let mut v = 0u32;
+                for _ in 0..need {
+                    let d = (*b.get(*i)? as char).to_digit(16)?;
+                    *i += 1;
+                    v = (v << 4) | d;
+                }
+                let ch = char::from_u32(v)?;
+                let mut u = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut u).as_bytes());
+            }
+            _ => out.push(esc),
+        }
+    }
+    None
 }
 
 /// 排上了一条通知：等一会儿再推（起 `agy-turn-wait`）；不用等（`wait_for` 是 0）、起不来时当场推（remote 的 `notify_deliver`）
@@ -1451,8 +1653,12 @@ mod tests {
             mark: 7,
             topic: "a \"b\"\n".into(),
             cwd: "/x y".into(),
+            ..Turn::default()
         };
         assert_eq!(Turn::parse(&t.line()), Some(t.clone()));
+        assert!(!t.line().contains("\"conv\""), "空的 conv/stamp 不写进 JSON");
+        let with_cs = Turn { conv: "c1".into(), stamp: "1:2:3|".into(), ..t.clone() };
+        assert_eq!(Turn::parse(&with_cs.line()), Some(with_cs));
         assert!(t.line().ends_with("}\n") && t.line().matches('\n').count() == 1, "一行");
         assert_eq!(Turn::parse("idle 0 1\n"), Some(Turn { state: "idle".into(), worked: true, ..Turn::default() }));
         for bad in ["garbage", "{}", r#"{"state": ""}"#, "[1, 2]"] {
@@ -1488,8 +1694,95 @@ mod tests {
         assert_eq!(n.topic, None, "这一次没给标题：不算变了");
         assert_eq!(still_due(&dir, run, 1, AgyEvent::Done), None, "这中间又干活了：不推");
         let again = agy_turn(&dir, run, &d(r#"{"agent_state": "idle"}"#)).queued.expect("再停下：再排上");
-        assert_eq!((again.mark, still_due(&dir, run, 3, AgyEvent::Done).is_some()), (3, true));
+        assert_eq!(
+            (again.mark, still_due(&dir, run, 3, AgyEvent::Done).map(|t| t.topic)),
+            (3, Some("修好了".into())),
+            "中途状态栏没给 conversation_title 时，之前记下的标题照样留给通知"
+        );
         assert!(hex_of(run, 16) && !hex_of("0123456789ABCDEF", 16) && !hex_of(run, 32));
+    }
+
+    #[test]
+    fn pbtxt_parses_top_level_title() {
+        assert_eq!(pbtxt_title(b"title: \"\\344\\277\\256 \\\"bug\\\"\\n\""), Some("修 \"bug\"\n".into()));
+        assert_eq!(pbtxt_title("starred: true\ntitle: \"直接 UTF-8 标题\"\n".as_bytes()), Some("直接 UTF-8 标题".into()));
+        assert_eq!(pbtxt_title(b"# title: \"comment\"\ncli_settings { title: \"inner\" }\ntitle: 'outer'"), Some("outer".into()));
+        assert_eq!(pbtxt_title(b"meta: < title: \"nested\" > title: \"\\u4fee\\xe5\\xa4\\x8d\""), Some("修复".into()));
+        assert_eq!(pbtxt_title(b"title: \"part1\" \"part2\""), Some("part1part2".into()));
+        assert_eq!(pbtxt_title(b"starred: true\n"), None);
+        assert_eq!(pbtxt_title(b"title: \"unterminated\n"), None);
+    }
+
+    #[test]
+    fn topic_from_annotations_and_summary_db() {
+        let tmp = TemporaryDirectory::new("cca-agy-topic.", &crate::py::fs::gettempdir()).unwrap();
+        let dir = tmp.name.clone();
+        let cli = path::join_all(&[&dir, "gemini", "antigravity-cli"]);
+        let ann = path::join(&cli, "annotations");
+        std::fs::create_dir_all(&ann).unwrap();
+        let run = "0123456789abcdef";
+        let c1 = "11111111-2222-3333-4444-555555555555";
+        let c2 = "22222222-3333-4444-5555-666666666666";
+        let c3 = "33333333-4444-5555-6666-777777777777";
+        let d = |j: &str| json::loads(j).unwrap().as_dict().unwrap();
+
+        let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#)));
+        assert_eq!(n.topic, None, "盘上还没有摘要");
+
+        if crate::cmd::cost::agy::have_sqlite3() {
+            let db = path::join(&cli, "conversation_summaries.db");
+            let exec = |sql: &str| {
+                let done = Proc::new(["sqlite3", &db]).input(sql.as_bytes()).stdout(Out::Null).stderr(Out::Null).run().unwrap();
+                assert_eq!(done.rc, 0);
+            };
+            exec(&format!(
+                "create table conversation_summaries (conversation_id text primary key, title text, preview text);\n\
+                 insert into conversation_summaries values ('{c1}', '', '先有第一句摘要'), ('{c3}', '(untitled)', '第三个会话');\n"
+            ));
+            let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#)));
+            assert_eq!(n.topic.as_deref(), Some("先有第一句摘要"), "title 空着时退回 preview");
+            let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "tool_use", "conversation_id": "{c1}"}}"#)));
+            assert_eq!(n.topic, None, "stamp 没变：沿用缓存、不再报变化");
+
+            // 库里的 title 生成好了（加几行让库文件大小变化，不靠秒级 mtime）
+            let pad = "x".repeat(8192);
+            exec(&format!(
+                "update conversation_summaries set title = '库里的精炼标题' where conversation_id = '{c1}';\n\
+                 insert into conversation_summaries values ('00000000-0000-0000-0000-000000000000', '{pad}', '');\n"
+            ));
+            let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#)));
+            assert_eq!(n.topic.as_deref(), Some("库里的精炼标题"), "title 出来后换掉 preview");
+        }
+
+        // agy 交互会话第一轮后台直接写 annotations/<id>.pbtxt：比摘要库优先，也不用 sqlite3
+        let pb1 = path::join(&ann, &format!("{c1}.pbtxt"));
+        std::fs::write(&pb1, "title: \"(untitled)\"\n").unwrap();
+        let _ = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#)));
+        std::fs::write(&pb1, "starred: true\ntitle: \"注解里的标题\"\n").unwrap();
+        let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "idle", "conversation_id": "{c1}"}}"#)));
+        assert_eq!(n.topic.as_deref(), Some("注解里的标题"));
+        assert_eq!(still_due(&dir, run, 1, AgyEvent::Done).map(|t| t.topic), Some("注解里的标题".into()), "做完了通知也拿到标题");
+
+        // 状态栏 JSON 自己给了 conversation_title（如 /rename）时以它为准
+        let n = agy_turn(
+            &dir,
+            run,
+            &d(&format!(r#"{{"agent_state": "working", "conversation_id": "{c1}", "conversation_title": "手动改名"}}"#)),
+        );
+        assert_eq!(n.topic.as_deref(), Some("手动改名"));
+        let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#)));
+        assert_eq!(n.topic, None, "盘上 stamp 未变时保留刚记下的标题");
+
+        // 同一个 agy 进程里 /new 换到还没有标题的新会话：清掉旧标题，不串到新会话
+        let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "idle", "conversation_id": "{c2}"}}"#)));
+        assert_eq!(n.topic.as_deref(), Some(""));
+        let saved = Turn::parse(&std::fs::read_to_string(path::join_all(&[&dir, AGY_TURNS, run])).unwrap()).unwrap();
+        assert_eq!((saved.topic.as_str(), saved.conv.as_str()), ("", c2));
+
+        if crate::cmd::cost::agy::have_sqlite3() {
+            let n = agy_turn(&dir, run, &d(&format!(r#"{{"agent_state": "idle", "conversation_id": "{c3}"}}"#)));
+            assert_eq!(n.topic.as_deref(), Some("第三个会话"), "(untitled) 当空，退回 preview");
+        }
     }
 
     #[test]

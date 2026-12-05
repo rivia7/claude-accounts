@@ -41,7 +41,7 @@ struct ManageAction: View {
 /// 一台电脑的标题右边的「⋯」（那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到的账号）、
 /// 统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
 /// 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的
-/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）、模型检测的阈值（设置里「模型检测」那几项：每种工具一个子菜单）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
 struct MachineMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -52,6 +52,7 @@ struct MachineMenu: View {
         let blocked = model.manageBlocked(peer)
         let st = model.status(peer)
         let running = model.managingOp(on: peer)
+        let fpTools = Self.thresholdTools(st)
         Menu {
             if let blocked { Text(blocked) }
             Section {
@@ -96,6 +97,26 @@ struct MachineMenu: View {
                         Label { Text(Texts.costReviewLabel); Text(Texts.costReviewNow(review)) } icon: { Image(systemName: "equal.circle") }
                     }
                 }
+                if let fp = st?.fpThreshold, !fpTools.isEmpty {
+                    // 模型检测的阈值（Mac App 设置里的「模型检测」）：这台手机看得到账号的那几种工具各一项，选了就请电脑改（cca fingerprint threshold）
+                    Menu {
+                        ForEach(fpTools, id: \.self) { t in
+                            let now = fp.percent(t)
+                            Picker(Texts.fingerprintThresholdLabel(t), selection: Binding(get: { now }, set: { p in
+                                if p != now { model.manage(.fpThreshold(tool: t, percent: p), on: peer) }
+                            })) {
+                                ForEach(fp.options(current: now), id: \.self) { p in
+                                    Text(Texts.fingerprintThresholdChoice(p, default: fp.defaultValue)).tag(p)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                        }
+                    } label: {
+                        Label { Text("模型检测的阈值"); Text(Texts.fingerprintThresholdNow(fp, tools: fpTools)) } icon: {
+                            Image(systemName: "gauge.with.dots.needle.50percent")
+                        }
+                    }
+                }
             }
             .disabled(blocked != nil)
         } label: {
@@ -112,6 +133,11 @@ struct MachineMenu: View {
         }
         .accessibilityLabel("管理「\(peer.name)」")
         .accessibilityValue(running.map { "正在" + Texts.manageWhat($0) } ?? "")
+    }
+
+    /// 菜单里给哪几种工具改模型检测的阈值：这台手机看得到账号的（照 cca 的工具先后）
+    static func thresholdTools(_ st: HostStatus?) -> [String] {
+        AccountShelf.knownTools.filter { t in st?.accounts.contains { $0.tool == t } == true }
     }
 
     /// 能不能一起恢复默认别名：这台电脑上有 Team 给了别名的账号（那台电脑让这台手机远程管理时才给 team_aliases；旧版的 cca 不给：没有这一项）

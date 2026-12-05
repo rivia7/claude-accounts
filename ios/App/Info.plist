@@ -14,6 +14,10 @@
 	</dict>
 	<!-- 通知密钥（CcaRemoteKit 的 NoteKeychain）、写给小组件的那一份（ios/Glance 的 GlanceStore）在哪个钥匙串分组里：和三份 .entitlements
 	     的 keychain-access-groups 里那一项一样，通知扩展、小组件的 Info.plist（ios/Notify、ios/Widgets）里也有 -->
+	<!-- ProMotion 的 iPhone 上自己的 CADisplayLink 要它才能每秒 120 帧（不然最多 60）：终端里拖动时盖着的那一层每一帧挪一次
+	     （SizedTerminalView 的「拖动」，docs/dev/ios.md「滚动」）。系统自己的滚动、动画不用它也是 120 帧 -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CcaKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)com.cca.remote.shared</string>
 	<key>CFBundleURLTypes</key>

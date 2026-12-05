@@ -1,6 +1,7 @@
 package com.cca.remote.model
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
@@ -20,6 +21,7 @@ import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.UsageText
 import com.cca.remote.kit.clean
 import com.cca.remote.kit.hex
 import com.cca.remote.kit.nowEpoch
@@ -172,7 +174,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
 
     /**
      * 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
-     * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关照着改；重置额度、一起恢复默认别名先问一句（和真的 cca 问的一样），同意了才做
+     * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值照着改；重置额度、一起恢复默认别名、删除 Team 不再分配的
+     * 账号先问一句（和真的 cca 问的一样），同意了才做；检测模型先回「开始做了」，排一会儿队（前面有在检测的话）、过一会儿换上新的结论
      */
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult {
         Thread.sleep(800)
@@ -185,6 +188,17 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                 is ManageOp.Remote -> tweaks.remote[peer.pid] = op.on
                 is ManageOp.CostLine -> tweaks.costLine[peer.pid] = op.on
                 is ManageOp.CostReview -> tweaks.costReview[peer.pid] = op.model
+                is ManageOp.FpThreshold -> {
+                    // 和真的 cca 一样说一句（改回默认的 60% 说「已改回默认」，本来就是的只说一句）
+                    val key = peer.pid + "|" + op.tool
+                    val before = tweaks.fpThreshold[key] ?: 60
+                    val tool = Texts.toolName(op.tool)
+                    if (before == op.percent) return ManageResult.Done(tool + " 的阈值本来就是 " + op.percent + "%")
+                    if (op.percent == 60) tweaks.fpThreshold.remove(key) else tweaks.fpThreshold[key] = op.percent
+                    return ManageResult.Done(
+                        (if (op.percent == 60) "已改回默认" else "已改好") + "：" + tool + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说",
+                    )
+                }
                 is ManageOp.Rename -> {
                     val t = ManageOp.trimmed(op.alias)
                     if (t.isEmpty()) tweaks.names.remove(op.account) else tweaks.names[op.account] = t
@@ -208,16 +222,52 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                 }
                 is ManageOp.TeamAliasAll -> return aliasResetAll(peer, op.team, op.scope)
                 is ManageOp.TeamDropped -> {
-                    // 还没定的才能定（和真的 cca team dropped 一样：别的回 no_account）；收起来的从列表里拿掉
-                    if (statusOf(peer)?.accounts?.firstOrNull { it.id == op.account }?.dropped == null) return ManageResult.Refused("no_account", "")
-                    tweaks.dropped[op.account] = op.park
-                    return ManageResult.Done(if (op.park) "收起了 1 个账号（登录还留着，再给回来时不用重新登录）" else "留下了 1 个账号")
+                    // 还没定的才能定（和真的 cca team dropped 一样：别的回 no_account）；删除和真的一样先问（默认不删），删了、移出了的从列表里拿掉
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account }?.takeIf { it.dropped != null }
+                        ?: return ManageResult.Refused("no_account", "")
+                    val who = Texts.toolName(x.tool) + " 账号 " + x.name
+                    return when (val c = op.choice) {
+                        is DroppedChoice.Delete -> {
+                            if (!c.granted) {
+                                return ManageResult.Consent(
+                                    "dropped_delete", "删除账号", "删除 " + who + "？",
+                                    "会退出登录，删除它的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录。", "",
+                                )
+                            }
+                            tweaks.dropped[op.account] = true
+                            ManageResult.Done("已删除 " + who)
+                        }
+                        DroppedChoice.Keep -> {
+                            tweaks.dropped[op.account] = false
+                            ManageResult.Done("已保留 " + who)
+                        }
+                        DroppedChoice.Park -> {
+                            tweaks.dropped[op.account] = true
+                            ManageResult.Done("已将 1 个账号移出账号列表（登录信息仍保留，Team 重新分配时无需再次登录）")
+                        }
+                    }
                 }
                 is ManageOp.ExitTz -> {
                     // 能切换的才有 tz（第三方 API 账号没有）：和真的启动器一样回 unsupported
                     val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
                     if (x.exitTz == null) return ManageResult.Refused("unsupported", "")
                     tweaks.exitTz[op.account] = op.on
+                }
+                is ManageOp.Fingerprint -> {
+                    // 要几分钟：和真的启动器一样先回「开始做了」，过一会儿账号的状态里换上新的结论（DemoTweaks.apply）
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
+                    if (!x.fingerprintCan) return ManageResult.Refused("unsupported", "")
+                    // 正在检测、2 小时内检测过的和真的 cca 一样不检测（回 cca 的原因码和那句话）
+                    val now = nowEpoch()
+                    x.fingerprintBusy?.let { b -> return ManageResult.Refused("fp_busy", if (b.queued) "这个账号在排队等着检测" else "这个账号正在检测") }
+                    val f = x.fingerprint
+                    val next = f?.nextEpoch
+                    if (f != null && next != null && next > now) {
+                        val at = UsageText.clock(f.checkedEpoch ?: now) + (f.by?.let { " 在 $it 上" } ?: " ")
+                        return ManageResult.Refused("fp_recent", at + "检测过，" + UsageText.clock(next) + " 以后可以再检测")
+                    }
+                    tweaks.fingerprint[op.account] = now
+                    return ManageResult.Pending
                 }
             }
         }

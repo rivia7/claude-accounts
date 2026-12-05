@@ -751,22 +751,15 @@ impl View<'_> {
         Some(Removed { emails, accounts, cost })
     }
 
-    /// 认不出是哪个账号的用量（所有设备的，不分工具）：有时说一句。3.9.8 起 cca 把它算进了 cost_total 的合计（counted）：
-    /// 说连同它所有工具一共多少（这张表只有这个工具，它不在里面）
+    /// 认不出是哪个账号的用量（所有设备的，不分工具）：有时说一句，不算进合计（3.9.13 起；3.9.8～3.9.12 算进了 cost_total 的合计，这张表
+    /// 读的总是同一个 cca 给的 _gui state，不用照 counted 分开说）
     fn unattributed(&self) -> Option<String> {
-        let u = self.total.dict("unattributed")?;
-        let s = u.dict("cost")?.dict("summary")?;
-        let key = self.span.summary_keys()[1];
-        let usd = num(&s, key);
+        let s = self.total.dict("unattributed")?.dict("cost")?.dict("summary")?;
+        let usd = num(&s, self.span.summary_keys()[1]);
         if usd <= 0.0 {
             return None;
         }
-        let head = format!("{}另有 {} 无法识别属于哪个账号（不分工具）", self.span.range_word(), money(usd));
-        Some(if u.truthy("counted") {
-            format!("{head}；连同它，所有工具一共 {}。", money(num(&self.total, key)))
-        } else {
-            format!("{head}，未计入。")
-        })
+        Some(format!("{}另有 {} 无法识别属于哪个账号（不分工具），未计入。", self.span.range_word(), money(usd)))
     }
 
     /// 这台设备上的会话用量（cost sessions，App、手机上叫「会话用量」：别叫「最近的会话」，免得当成能接入的远程会话）：标题、一个会话一行、几句说明（没列出的、补上的用量、估算的模型、按谁的价格折算）
@@ -919,7 +912,7 @@ struct Model {
 }
 
 /// 表下面说「不在列表里的账号」那一行是什么：「不在列表里的账号：」接着 Mac 的 Texts.costRemovedNote（哪几种账号、计入了合计、
-/// 经 Team 同步过的含别的设备上的，后面列出认得出的邮箱；还有记不出邮箱的时写一共几个）
+/// 经 Team 同步过的含别的设备上的，后面列出邮箱；不经 cca 登录的账号不算）
 fn removed_note(emails: &[String], accounts: usize) -> String {
     let who = if emails.is_empty() {
         String::new()
@@ -927,7 +920,9 @@ fn removed_note(emails: &[String], accounts: usize) -> String {
         let more = if accounts > emails.len() { format!(" 等 {accounts} 个") } else { String::new() };
         format!("：{}{more}", emails.join("、"))
     };
-    format!("{REMOVED_NAME}：删掉的、收起来的、不经 cca 登录的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。")
+    format!(
+        "{REMOVED_NAME}：删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。不经 cca 登录的账号不计入。"
+    )
 }
 
 /// 各行按模型的加起来（不带账号时那一张：各账号的、不在账号表里的）：按金额、请求数从多到少，再按模型名；没按模型记下的在最后

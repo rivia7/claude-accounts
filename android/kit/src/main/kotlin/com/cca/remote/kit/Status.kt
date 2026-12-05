@@ -440,10 +440,16 @@ data class AccountStatus(
      */
     val exitTz: Boolean?,
     /**
-     * Team 不再给了、那台电脑本来就有、还没定收起来还是留着（cca 3.9.6 起；ManageOp.TeamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
+     * Team 不再给了、那台电脑本来就有、还没定删除还是保留（cca 3.9.6 起；ManageOp.TeamDropped 照它请电脑做）：那台电脑让这台手机远程管理时
      * 才给；别的账号、旧版的宿主是 null
      */
     val dropped: AccountDropped? = null,
+    /** 上次模型检测的结论（cca fingerprint，查「降智」；status.rs 的 fp_of）：哪台手机都给；没检测过、旧版的宿主是 null */
+    val fingerprint: AccountFingerprint? = null,
+    /** 能请那台电脑检测模型（ManageOp.Fingerprint）：那台电脑让这台手机远程管理、这个账号能检测（装了工具）时才给；旧版的宿主不给 */
+    val fingerprintCan: Boolean = false,
+    /** 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）：没在检测、旧版的宿主是 null */
+    val fingerprintBusy: AccountFingerprintBusy? = null,
 ) {
     /** exhausted、blocking 的一项（Swift 那边是元组 (slot:, resetsEpoch:)）：用完了的窗口、它的重置时间（不知道是 null） */
     data class SlotReset(val slot: QuotaSlot, val resetsEpoch: Double?)
@@ -557,6 +563,9 @@ data class AccountStatus(
                     .filter { teams.add(it.id) },
                 exitTz = jsonBool(j["tz"]),
                 dropped = AccountDropped.fromJson(j["dropped"]),
+                fingerprint = AccountFingerprint.fromJson(j["fp"]),
+                fingerprintCan = jsonBool(j["fp_can"]) ?: false,
+                fingerprintBusy = AccountFingerprintBusy.fromJson(j["fpb"]),
             )
         }
 
@@ -600,19 +609,192 @@ data class AccountTeamAlias(
     }
 }
 
-/** 账号的 dropped（辅助程序 status.rs 的 doc_for）：Team 不再给了、那台电脑本来就有、还没定收起来还是留着 */
+/** 账号的 dropped（辅助程序 status.rs 的 doc_for）：Team 不再给了、那台电脑本来就有、还没定删除还是保留 */
 data class AccountDropped(
     /** 按配对算的 Team 的编号（16 个十六进制字符） */
     val id: String,
     /** Team 的名字（那台电脑读不出来时没有：null） */
     val name: String? = null,
+    /** 那台电脑上的 cca 能删除（del，cca 3.9.18 起：ManageOp.TeamDropped 的 Delete）；旧版的只能保留、移出账号列表 */
+    val canDelete: Boolean = false,
 ) {
     companion object {
-        /** 编号不对的不要 */
+        /** 编号不对的不要；del 是 true 才算能删除 */
         fun fromJson(x: Any?): AccountDropped? {
             val j = jsonObject(x) ?: return null
             val id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) } ?: return null
-            return AccountDropped(id, Texts0.nonEmpty(clean(j["name"], 64)))
+            return AccountDropped(id, Texts0.nonEmpty(clean(j["name"], 64)), jsonBool(j["del"]) == true)
+        }
+    }
+}
+
+/**
+ * 账号上次模型检测的结论（宿主的 fp，status.rs 的 fp_of，取自 PROTOCOL 2.2 账号的 fingerprint、3.6）：旗舰、次旗舰各一项，什么时候检测的。
+ * 结论是 cca 判断的，手机只照着说、上色（Mac App 的「模型检测」一节）
+ */
+data class AccountFingerprint(
+    val models: List<Model>,
+    /** 什么时候检测的（旧的结果可能没有） */
+    val checkedEpoch: Double? = null,
+    /** 用的参考数据是哪天的（2026-11-20：lm-detector 发布的那一份） */
+    val dataDate: String? = null,
+    /** 在哪台设备上检测的（登录了这个账号的设备经 Team 共用一份结论；旧的结论、旧版的宿主是 null） */
+    val by: String? = null,
+    /** 是自动检测的（每天 6 点、18 点以后各一次） */
+    val auto: Boolean = false,
+    /** 主动检测要等到这个时候（电脑上的 cca 给的：上次检测以后 2 小时；能检测了、旧版的宿主是 null。手机不自己算间隔） */
+    val nextEpoch: Double? = null,
+) {
+    /** 一个系列。叫法空的照系列写（Swift 的 init 里补；这里 of 补，fromJson 经它） */
+    data class Model(
+        /** 系列（fable、opus、astra、sol、carbon、neon） */
+        val series: String,
+        /** 叫法（Fable） */
+        val label: String,
+        /**
+         * 结论码：ok、downgraded、mismatch、other_vendor（3.9.19 及以前的 cca 记下的，现在也算疑似降智）、unavailable、limit、login、unscorable、
+         * not_model、failed（PROTOCOL 3.6）；认不出的（更新的 cca 加的）照 failed 说
+         */
+        val verdict: String,
+        /** 几道题答出来了 */
+        val valid: Int,
+        /** 问了几道 */
+        val asked: Int,
+        /** 回复像哪个系列：比出来的时候才有 */
+        val like: String? = null,
+        /** 多大把握（0～1）：比出来的时候才有 */
+        val confidence: Double? = null,
+        /** 参考库里最像的模型的名字：比出来的时候才有 */
+        val top: String? = null,
+        /** 只供参考（有效回复少、没校准、把握不大） */
+        val tentative: Boolean = false,
+        /** cca 的说明（额度用完、换了模型、等了多久没答完……；清理过） */
+        val note: String? = null,
+        /**
+         * 回答像要的模型的比例（0～1，到 0.01）：比出来的才有，旧的结论（3.9.19 及以前别的设备检测的）、旧版的宿主没有
+         */
+        val share: Double? = null,
+        /** 下结论用的阈值（百分之几：那台电脑上这种工具现在的，比例不到它算疑似降智）：同 share，比出来的才有 */
+        val threshold: Int? = null,
+    ) {
+        val id: String get() = series
+
+        /** 回答像要的模型的比例是百分之几（四舍五入，同电脑上的 cca、Mac App）：没有比例时是 null */
+        val sharePercent: Int? get() = share?.let { roundAway(it * 100).toInt() }
+
+        /** 照着说的结论码：认不出的当 failed（没检测成） */
+        val shownVerdict: String get() = if (verdict in verdicts) verdict else "failed"
+
+        /** 比出来了（像什么、把握、比例才有意义）：正常、疑似降智、和要的不一样（other_vendor 是旧的疑似降智） */
+        val compared: Boolean get() = shownVerdict in setOf("ok", "downgraded", "mismatch", "other_vendor")
+
+        /** 要提醒的：疑似降智（other_vendor 是旧的疑似降智） */
+        val alarming: Boolean get() = shownVerdict in setOf("downgraded", "other_vendor")
+
+        companion object {
+            /** 认得的结论码（PROTOCOL 3.6） */
+            val verdicts: Set<String> =
+                setOf("ok", "downgraded", "mismatch", "other_vendor", "unavailable", "limit", "login", "unscorable", "not_model", "failed")
+
+            /** 叫法空的照系列写（Foundation 的 capitalized：每个词头一个字大写、别的小写） */
+            fun of(
+                series: String,
+                label: String,
+                verdict: String,
+                valid: Int,
+                asked: Int,
+                like: String? = null,
+                confidence: Double? = null,
+                top: String? = null,
+                tentative: Boolean = false,
+                note: String? = null,
+                share: Double? = null,
+                threshold: Int? = null,
+            ) = Model(series, label.ifEmpty { capitalized(series) }, verdict, valid, asked, like, confidence, top, tentative, note, share, threshold)
+
+            /** 结论码不像样（不是小写字母和下划线）、没有系列的不要 */
+            fun fromJson(x: Any?): Model? {
+                val j = jsonObject(x) ?: return null
+                val series = clean(j["series"], 16)
+                val verdict = clean(j["verdict"], 24)
+                if (series.isEmpty() || verdict.isEmpty() || !verdict.all { it in 'a'..'z' || it == '_' }) return null
+                fun count(k: String) = (roundedInt(j[k]) ?: 0L).coerceIn(0L, 99L).toInt()
+                return of(
+                    series, clean(j["label"], 16), verdict, count("valid"), count("asked"),
+                    like = Texts0.nonEmpty(clean(j["like"], 32)),
+                    confidence = finiteNumber(j["confidence"])?.takeIf { it in 0.0..1.0 },
+                    top = Texts0.nonEmpty(clean(j["top"], 48)),
+                    tentative = jsonBool(j["tentative"]) ?: false,
+                    note = Texts0.nonEmpty(clean(j["note"], 120)),
+                    share = finiteNumber(j["share"])?.takeIf { it in 0.0..1.0 },
+                    threshold = ManageOp.threshold(j["threshold"]),
+                )
+            }
+
+            /** Foundation 的 capitalized：词（空格、制表符、换行隔开的）头一个字大写，别的小写 */
+            private fun capitalized(s: String): String {
+                val out = StringBuilder()
+                var head = true
+                for (c in s) {
+                    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                        out.append(c)
+                        head = true
+                    } else {
+                        out.append(if (head) c.titlecase() else c.lowercase())
+                        head = false
+                    }
+                }
+                return out.toString()
+            }
+        }
+    }
+
+    /** 有要提醒的（疑似降智） */
+    val alarming: Boolean get() = models.any { it.alarming }
+
+    companion object {
+        /** 最多认几个系列（status.rs 的 FP_MODELS） */
+        const val modelsMax = 4
+
+        /** 一个系列都认不出时是 null（同没检测过） */
+        fun fromJson(x: Any?): AccountFingerprint? {
+            val j = jsonObject(x) ?: return null
+            val seen = HashSet<String>()
+            val models = (jsonArray(j["models"]) ?: emptyList()).take(modelsMax).mapNotNull { Model.fromJson(it) }.filter { seen.add(it.series) }
+            if (models.isEmpty()) return null
+            val day = clean(j["data"], 10)
+            val parts = day.split("-")
+            val dateOK = day.length == 10 && parts.size == 3 && parts.map { it.length } == listOf(4, 2, 2) &&
+                parts.all { p -> p.isNotEmpty() && p.all { it in '0'..'9' } }
+            return AccountFingerprint(
+                models = models,
+                checkedEpoch = finiteNumber(j["at"]),
+                dataDate = if (dateOK) day else null,
+                by = Texts0.nonEmpty(clean(j["by"], 48)),
+                auto = jsonBool(j["auto"]) ?: false,
+                nextEpoch = finiteNumber(j["next"]),
+            )
+        }
+    }
+}
+
+/**
+ * 正在检测这个账号（宿主的 fpb，status.rs 取自 PROTOCOL 2.2 账号的 fingerprint_busy）：哪台设备在检测、什么时候开始的、是不是就是那台电脑、
+ * 是不是还在排队
+ */
+data class AccountFingerprintBusy(
+    /** 哪台设备（cca 给的名字；可能是空的） */
+    val by: String,
+    val since: Double? = null,
+    /** 就是放上来这份状态的那台电脑 */
+    val here: Boolean = false,
+    /** 还在排队：那台电脑上一次只检测一个账号，前面有在检测的（旧版的宿主不给是 false） */
+    val queued: Boolean = false,
+) {
+    companion object {
+        fun fromJson(x: Any?): AccountFingerprintBusy? {
+            val j = jsonObject(x) ?: return null
+            return AccountFingerprintBusy(clean(j["by"], 48), finiteNumber(j["since"]), jsonBool(j["here"]) ?: false, jsonBool(j["queued"]) ?: false)
         }
     }
 }
@@ -664,6 +846,11 @@ data class HostStatus(
      * （不放这一项）
      */
     val costReview: HostCostReview?,
+    /**
+     * 那台电脑上模型检测的阈值（PROTOCOL 2.2 的 config.fingerprint_threshold）：账号页「模型检测」一节照它说，远程管理的菜单里改它；
+     * 旧版的宿主不给是 null（不放这一项）
+     */
+    val fpThreshold: HostFpThreshold?,
     /** 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题） */
     val problems: List<HostProblem>,
     /** 那台电脑封它的时间（那台电脑的钟） */
@@ -709,11 +896,49 @@ data class HostStatus(
                 manage = jsonBool(j["manage"]) == true,
                 costLine = jsonBool(j["cost_line"]),
                 costReview = HostCostReview.fromJson(j["cost_review"]),
+                fpThreshold = HostFpThreshold.fromJson(j["fp_threshold"]),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,
                 age = maxOf(age, 0.0),
                 received = received,
             )
+        }
+    }
+}
+
+/**
+ * 那台电脑上模型检测的阈值（宿主的 fp_threshold，同 PROTOCOL 2.2 的 config.fingerprint_threshold）：回答像要的模型的比例不到它算疑似降智，
+ * 每种工具一个（默认 60%）。改了以后已有的结果也照新的阈值说（电脑上的 cca 重新下结论，下一轮账号的状态里就是）。远程管理的菜单里改它
+ * （ManageOp.FpThreshold）
+ */
+data class HostFpThreshold(
+    /** 默认的（百分之几） */
+    val defaultValue: Int,
+    /** 能选的（百分之几，从小到大，都在 ManageOp.thresholdRange 里） */
+    val choices: List<Int>,
+    /** 各工具现在的（工具名 → 百分之几；没给的照默认） */
+    val tools: Map<String, Int>,
+) {
+    /** 这种工具现在的阈值 */
+    fun percent(tool: String): Int = tools[tool] ?: defaultValue
+
+    /** 菜单里给选的：电脑给的，加上现在的（在电脑上改成了别的数时） */
+    fun options(current: Int): List<Int> = (choices + current).distinct().sorted()
+
+    companion object {
+        /** 最多认几个选项 */
+        const val choicesMax = 99
+
+        /** 不在 1～99 的、重复的选项不要；默认的不像样时照 60 */
+        fun fromJson(json: Any?): HostFpThreshold? {
+            val d = jsonObject(json) ?: return null
+            val picks = (jsonArray(d["choices"]) ?: emptyList()).take(choicesMax).mapNotNull { ManageOp.threshold(it) }
+            val now = jsonObject(d["tools"]) ?: emptyMap()
+            val tools = LinkedHashMap<String, Int>()
+            for (t in LaunchTemplate.tools) {
+                ManageOp.threshold(now[t])?.let { tools[t] = it }
+            }
+            return HostFpThreshold(ManageOp.threshold(d["default"]) ?: 60, picks.distinct().sorted(), tools)
         }
     }
 }

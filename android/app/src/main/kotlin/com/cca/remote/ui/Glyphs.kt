@@ -42,7 +42,7 @@ enum class Glyph {
     Grid, ChartBar, Dollar, Terminal, People,
 
     // 账号的几页：头像（person.fill、key.fill）、菜单里选着的（checkmark）、筛选的胶囊（chevron.up.chevron.down）、紧凑的样子（list.bullet）、
-    // 折合金额页「不在列表里的账号」那一行（person）、账号页「Team 不再提供这个账号」那一块（person.crop.circle.badge.minus）
+    // 折合金额页「不在列表里的账号」那一行（person）、账号页「Team 不再分配这个账号」那一块（person.crop.circle.badge.minus）
     PersonFill, KeyFill, Check, UpDown, List, Person, PersonMinus,
 
     // 记号（clock、clock.badge.exclamationmark、ticket、ticket.fill、hourglass、hourglass.circle.fill、macwindow、moon.zzz.fill、
@@ -61,6 +61,9 @@ enum class Glyph {
 
     // 新手引导：教程的要点、设置里的「帮助」、提示卡片（lock.shield、hand.tap、hand.pinch、calendar、bell.badge、book、lightbulb）
     LockShield, HandTap, HandPinch, Calendar, Bell, Book, Lightbulb,
+
+    // 账号页「模型检测」的「检测模型」（brain.head.profile）、电脑名字右边的「⋯」里的「模型检测的阈值」（gauge.with.dots.needle.50percent）
+    Brain, Gauge,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -696,6 +699,47 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             drawPath(b, c, style = line)
             drawPath(poly(9.4f, 18.9f, 14.6f, 18.9f), c, style = line)
             drawPath(poly(10.4f, 21.5f, 13.6f, 21.5f), c, style = line)
+        }
+        Glyph.Gauge -> {
+            // 一圈，左右和上半圈几个刻度点，指针朝上（50%）
+            ring(12f, 12f, 9.2f)
+            for (deg in listOf(180.0, 225.0, 315.0, 360.0)) {
+                val a = deg * PI / 180
+                dot(12f + 6f * cos(a).toFloat(), 12f + 6f * sin(a).toFloat(), 1.1f)
+            }
+            drawPath(poly(12f, 12f, 12f, 6.2f), c, style = line)
+            dot(12f, 12f, 1.6f)
+        }
+        Glyph.Brain -> {
+            // 侧面的头（脸朝右：后脑、头顶、额头、鼻子、下巴、脖子），里面一个脑子（细一点的线：小图标上不糊成一团）
+            val head = Path().apply {
+                moveTo(7.6f * u, 21.4f * u)
+                lineTo(7.6f * u, 17.6f * u)
+                cubicTo(4.9f * u, 15.8f * u, 3.9f * u, 12.8f * u, 4.1f * u, 9.8f * u)
+                cubicTo(4.4f * u, 5.6f * u, 7.7f * u, 2.8f * u, 11.7f * u, 2.8f * u)
+                cubicTo(15.8f * u, 2.8f * u, 18.9f * u, 5.7f * u, 19f * u, 9.4f * u)
+                lineTo(20.7f * u, 12.7f * u)
+                lineTo(19.3f * u, 13.4f * u)
+                lineTo(19.3f * u, 15.6f * u)
+                cubicTo(19.3f * u, 16.6f * u, 18.5f * u, 17.3f * u, 17.5f * u, 17.3f * u)
+                lineTo(15.4f * u, 17.3f * u)
+                lineTo(15.4f * u, 21.4f * u)
+            }
+            drawPath(head, c, style = line)
+            val thin = Stroke(width = 1.35f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val brain = Path().apply {
+                moveTo(8.6f * u, 11.6f * u)
+                cubicTo(7.4f * u, 11.4f * u, 7.1f * u, 9.7f * u, 8.1f * u, 9.1f * u)
+                cubicTo(7.9f * u, 7.4f * u, 9.6f * u, 6.4f * u, 10.9f * u, 7.1f * u)
+                cubicTo(11.6f * u, 5.9f * u, 13.6f * u, 5.9f * u, 14.2f * u, 7.2f * u)
+                cubicTo(15.6f * u, 6.9f * u, 16.8f * u, 8.1f * u, 16.2f * u, 9.4f * u)
+                cubicTo(17f * u, 10.2f * u, 16.5f * u, 11.8f * u, 15.2f * u, 11.7f * u)
+                cubicTo(14.6f * u, 12.7f * u, 13f * u, 12.8f * u, 12.4f * u, 11.9f * u)
+                cubicTo(11.6f * u, 12.9f * u, 9.6f * u, 12.8f * u, 8.6f * u, 11.6f * u)
+                close()
+            }
+            drawPath(brain, c, style = thin)
+            drawPath(poly(12.4f, 7.4f, 12.4f, 11.9f), c, style = thin)
         }
     }
 }

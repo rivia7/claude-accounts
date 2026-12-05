@@ -43,6 +43,8 @@ object DemoAccounts {
                 else -> return null
             },
             pid,
+            machine,
+            now,
         )
         val doc = linkedMapOf<String, Any?>("v" to 1, "machine" to machine, "accounts" to accounts, "at" to now - 180)
         val host = "team.example.com:18445"
@@ -64,6 +66,7 @@ object DemoAccounts {
             doc["manage"] = true
             doc["cost_line"] = tweaks.costLine[pid] ?: true
             doc["cost_review"] = tweaks.reviewDoc(pid)
+            doc["fp_threshold"] = tweaks.thresholdDoc(pid)
         } else {
             doc["cost"] = mapOf(
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now),
@@ -83,6 +86,7 @@ object DemoAccounts {
                 mapOf("code" to "settings_problems", "tool" to "claude", "items" to listOf("settings.json:ANTHROPIC_BASE_URL")),
                 mapOf("code" to "usage_failed", "tool" to "codex"),
             )
+            doc["fp_threshold"] = tweaks.thresholdDoc(pid)
         }
         val j = jsonObject(Json.parse(Json.encode(doc))) ?: return null
         return HostStatus.fromJson(j, age = 175.0, received = now)
@@ -90,6 +94,53 @@ object DemoAccounts {
 
     private fun window(used: Double, seconds: Double, now: Double): Map<String, Any?> =
         mapOf("utilization" to used, "resets_epoch" to roundAway(now + seconds), "reset" to false)
+
+    /**
+     * 模型检测的结论（宿主的 fp，status.rs 的 fp_of）：一个系列是 DemoFp（系列、叫法、结论、像什么、把握、最像的模型）；答出来的照 3/3 算，
+     * 额度用完的是 0/1，tentative 里的系列只供参考（2/3）；by 是在哪台设备上检测的，auto 是自动检测的，next 是主动检测要等到的时候。
+     * 比出来的带着回答像要的模型的比例（shares 里的，没写的正常的照把握）和阈值（默认 60%；改过的 DemoTweaks.apply 照改过的重新下结论）
+     */
+    fun fp(
+        models: List<DemoFp>,
+        at: Double,
+        tentative: Set<String> = emptySet(),
+        by: String? = null,
+        auto: Boolean = false,
+        next: Double? = null,
+        shares: Map<String, Double> = emptyMap(),
+    ): Map<String, Any?> {
+        val d = linkedMapOf<String, Any?>(
+            "at" to roundAway(at), "data" to "2026-11-20",
+            "models" to models.map { m ->
+                val limit = m.verdict == "limit"
+                val unsure = m.series in tentative
+                val e = linkedMapOf<String, Any?>(
+                    "series" to m.series, "label" to m.label, "verdict" to m.verdict, "valid" to (if (limit) 0 else if (unsure) 2 else 3),
+                    "asked" to (if (limit) 1 else 3),
+                )
+                m.like?.let { e["like"] = it }
+                m.confidence?.let { e["confidence"] = it }
+                m.top?.let { e["top"] = it }
+                (shares[m.series] ?: if (m.verdict == "ok") m.confidence else null)?.let {
+                    e["share"] = it
+                    e["threshold"] = 60
+                }
+                if (unsure) {
+                    e["tentative"] = true
+                    e["note"] = "3 道题里 1 道没答出来"
+                }
+                if (limit) e["note"] = "API Error: Rate limit reached for requests"
+                e
+            },
+        )
+        by?.let { d["by"] = it }
+        if (auto) d["auto"] = true
+        next?.let { d["next"] = roundAway(it) }
+        return d
+    }
+
+    /** 模型检测里的一个系列（fp）：系列、叫法、结论、像什么、把握、最像的模型 */
+    data class DemoFp(val series: String, val label: String, val verdict: String, val like: String? = null, val confidence: Double? = null, val top: String? = null)
 
     private fun usage(now: Double, extra: Map<String, Any?>): Map<String, Any?> =
         mapOf<String, Any?>("source" to "live", "fetched_epoch" to now - 200, "stale" to false) + extra
@@ -135,6 +186,12 @@ object DemoAccounts {
             ),
             // 时区跟出口开着（能远程管理的电脑上的官方账号才有）
             "tz" to true,
+            // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
+            "fp_can" to true,
+            "fp" to fp(
+                listOf(DemoFp("fable", "Fable", "ok", "Fable", 0.98, "Claude Fable 5.2"), DemoFp("opus", "Opus", "downgraded", "Sonnet", 0.86, "Claude Sonnet 5.5")),
+                at = now - 26 * 3600, by = "工作室的 Mac mini", auto = true, shares = mapOf("opus" to 0.12),
+            ),
             "net" to mapOf(
                 "result" to "ok", "trust" to 97, "trust_label" to "极度纯净", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 25 * 60),
                 "source" to "launch",
@@ -165,6 +222,12 @@ object DemoAccounts {
             "id" to id(2), "aid" to aid(2), "tool" to "codex", "name" to "个人", "kind" to "oauth", "login" to "logged_in", "plan" to "Plus",
             "tier" to "standard", "busy" to false, "color" to "#30A46C", "badge" to "个", "team" to "示例 Team",
             "tz" to true,
+            // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
+            "fp_can" to true,
+            "fp" to fp(
+                listOf(DemoFp("astra", "Astra", "ok", "Astra", 0.95, "GPT-6.2 Astra"), DemoFp("sol", "Sol", "ok", "Sol", 0.91, "GPT-6.1 Sol")),
+                at = now - 40 * 60, by = "MacBook Air", next = now - 40 * 60 + 7200,
+            ),
             "team_aliases" to listOf(mapOf("id" to team(1), "name" to "示例 Team", "alias" to "示例 Team-1")),
             "net" to mapOf(
                 "result" to "ok", "trust" to 88, "trust_label" to "纯净", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 3 * 3600 - 600),
@@ -188,7 +251,7 @@ object DemoAccounts {
     }
 
     /**
-     * 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的：书房组以前给过它，现在不给了，还没定收起来还是留着），
+     * 空闲，本周快重置了、还剩不少：建议先用；这台电脑自己的（不是 Team 给的：书房组以前给过它，现在不给了，还没定删除还是保留），
      * 还没检测过出口
      */
     private fun spare(now: Double): Map<String, Any?> {
@@ -196,10 +259,11 @@ object DemoAccounts {
         return mapOf(
             "id" to id(3), "aid" to aid(3), "tool" to "claude", "name" to "备用", "kind" to "oauth", "login" to "logged_in", "plan" to "Pro",
             "tier" to "standard", "busy" to false, "color" to "#0A84FF", "badge" to "备", "net" to emptyMap<String, Any?>(),
-            // 书房组不再给了（能远程管理的电脑上才有：账号页问收起来还是留着）
-            "dropped" to mapOf("id" to team(2), "name" to "书房组"),
-            // 时区跟出口关着
+            // 书房组不再给了（能远程管理的电脑上才有：账号页问删除还是保留；这台电脑上的 cca 能删除）
+            "dropped" to mapOf("id" to team(2), "name" to "书房组", "del" to true),
+            // 时区跟出口关着；还没检测过模型（能请电脑检测）
             "tz" to false,
+            "fp_can" to true,
             "cost" to cost(
                 7.5, 3, weekly, now, 2.0, listOf(0.968, 0.9702),
                 models = listOf(DemoModel("claude-sonnet-5-5", 0.81), DemoModel("claude-opus-5-5", 0.19)),
@@ -225,6 +289,11 @@ object DemoAccounts {
             "net" to mapOf(
                 "result" to "ok", "trust" to 90, "trust_label" to "纯净", "dns" to "ok", "webrtc" to "ok", "stale" to true,
                 "at" to roundAway(now - 2 * 86400),
+            ),
+            // 在那台电脑上检测过模型（这台手机只能看）：Fable 只有两道题答出来（仅供参考），Opus 额度用完了
+            "fp" to fp(
+                listOf(DemoFp("fable", "Fable", "ok", "Fable", 0.72, "Claude Fable 5.1"), DemoFp("opus", "Opus", "limit")),
+                at = now - 5 * 86400, tentative = setOf("fable"),
             ),
             "cost" to cost(
                 48.0, 4, weekly, now, 2.7, listOf(0.9712, 0.9718),
@@ -540,8 +609,9 @@ object DemoAccounts {
 /**
  * 演示里远程管理改过的（iPhone 的 DemoTweaks）：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 →
  * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、
- * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）、Team 不再给的账号定了的（账号的编号 → 收起来了没有：
- * 收起来的从列表里拿掉，留着的不再问）
+ * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）、Team 不再分配的账号定了的（账号的编号 → 从列表里拿掉了没有：
+ * 删了、移出了的拿掉，保留的不再问）、请电脑检测模型的时候（账号的编号 → 什么时候请的：和真的 cca 一样一台电脑上一次只检测一个账号，
+ * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）
  */
 class DemoTweaks {
     val names = HashMap<String, String>()
@@ -552,6 +622,15 @@ class DemoTweaks {
     val costReview = HashMap<String, String>()
     val exitTz = HashMap<String, Boolean>()
     val dropped = HashMap<String, Boolean>()
+    val fingerprint = HashMap<String, Double>()
+    val fpThreshold = HashMap<String, Int>()
+
+    /** 那台电脑上模型检测的阈值（宿主的 fp_threshold，同 cca 的 config.fingerprint_threshold），演示里改过的照改过的 */
+    fun thresholdDoc(pid: String): Map<String, Any?> =
+        mapOf(
+            "default" to 60, "min" to 1, "max" to 99, "choices" to (30..95 step 5).toList(),
+            "tools" to AccountShelf.knownTools.associateWith { fpThreshold[pid + "|" + it] ?: 60 },
+        )
 
     /** 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的 */
     fun reviewDoc(pid: String): Map<String, Any?> {
@@ -569,13 +648,43 @@ class DemoTweaks {
         )
     }
 
-    fun apply(accounts: List<Map<String, Any?>>, pid: String): List<Map<String, Any?>> {
+    fun apply(accounts: List<Map<String, Any?>>, pid: String, machine: String, now: Double): List<Map<String, Any?>> {
+        // 这台电脑上请检测的账号照请的先后排队：一个检测完、隔一会儿才开始下一个（账号的编号 → 开始、检测完的时候）
+        val slots = HashMap<String, Pair<Double, Double>>()
+        var free = Double.NEGATIVE_INFINITY
+        val asks = accounts.mapNotNull { a -> (a["id"] as? String)?.let { i -> fingerprint[i]?.let { i to it } } }.sortedBy { it.second }
+        for ((id, asked) in asks) {
+            val start = maxOf(asked, free)
+            slots[id] = start to start + fpTakes
+            free = start + fpTakes + fpPause
+        }
         var out = accounts.map { a0 ->
             val a = LinkedHashMap(a0)
             val id = a["id"] as? String ?: ""
+            val tool = a["tool"] as? String ?: "claude"
             names[id]?.let { a["name"] = it }
             if (a["tz"] != null) exitTz[id]?.let { a["tz"] = it }
             if (dropped[id] != null) a.remove("dropped")
+            val slot = slots[id]
+            val asked = fingerprint[id]
+            if (slot != null && now >= slot.second) {
+                val series = when (tool) {
+                    "codex" -> listOf("astra" to "Astra", "sol" to "Sol")
+                    "agy" -> listOf("carbon" to "Carbon", "neon" to "Neon")
+                    else -> listOf("fable" to "Fable", "opus" to "Opus")
+                }
+                a["fp"] = DemoAccounts.fp(
+                    series.map { DemoAccounts.DemoFp(it.first, it.second, "ok", it.second, 0.97) }, at = slot.second, by = machine, next = slot.second + 7200,
+                )
+            } else if (slot != null && asked != null) {
+                // 还没轮到的在排队（since 是请的时候），轮到了的正在检测（since 是开始的时候）
+                a["fpb"] = if (now < slot.first) {
+                    mapOf("by" to machine, "since" to roundAway(asked), "here" to true, "queued" to true)
+                } else {
+                    mapOf("by" to machine, "since" to roundAway(slot.first), "here" to true)
+                }
+            }
+            (a["fp"] as? Map<*, *>)?.let { fp -> a["fp"] = rejudge(fp.entries.associate { it.key as String to it.value }, fpThreshold[pid + "|" + tool] ?: 60) }
             // 和现在的别名一样的那个 Team 给的：「现在用的就是它」（电脑上照账号表算的）
             (a["team_aliases"] as? List<*>)?.let { ts ->
                 val name = a["name"] as? String
@@ -607,5 +716,39 @@ class DemoTweaks {
             out = out.map { a -> if (a["tool"] == tool && it.hasNext()) it.next() else a }
         }
         return out
+    }
+
+    companion object {
+        /** 一个账号检测要多久、检测完到下一个开始隔多久（秒：演示里缩短了） */
+        const val fpTakes = 20.0
+        const val fpPause = 5.0
+
+        /** 照阈值重新下结论（和真的 cca 一样：改了阈值已有的结果也照新的说）：比例到了阈值的正常，不到的疑似降智 */
+        fun rejudge(fp: Map<String, Any?>, threshold: Int): Map<String, Any?> {
+            val out = LinkedHashMap(fp)
+            out["models"] = (fp["models"] as? List<*>).orEmpty().map { x ->
+                val m0 = (x as? Map<*, *>)?.entries?.associate { it.key as String to it.value } ?: return@map x
+                val share = m0["share"] as? Double
+                val v = m0["verdict"] as? String
+                if (share == null || v == null || v !in setOf("ok", "downgraded")) return@map m0
+                val m = LinkedHashMap(m0)
+                m["threshold"] = threshold
+                val now = if (roundAway(share * 100).toInt() >= threshold) "ok" else "downgraded"
+                if (now == v) return@map m
+                m["verdict"] = now
+                if (now == "ok") {
+                    // 正常了：最像的就是要的模型
+                    m["like"] = m["label"]
+                    m["confidence"] = share
+                } else {
+                    // 不正常了：演示里不编别的模型像什么
+                    m.remove("like")
+                    m.remove("confidence")
+                }
+                m.remove("top")
+                m
+            }
+            return out
+        }
     }
 }

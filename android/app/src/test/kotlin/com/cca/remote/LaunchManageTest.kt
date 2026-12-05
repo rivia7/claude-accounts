@@ -1,6 +1,7 @@
 package com.cca.remote
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchAsk
@@ -35,6 +36,7 @@ import com.cca.remote.ui.launchUnreached
 import com.cca.remote.ui.manageDone
 import com.cca.remote.ui.manageFailure
 import com.cca.remote.ui.manageUnreached
+import com.cca.remote.ui.manageWhat
 import com.cca.remote.ui.moodLineText
 import com.cca.remote.ui.templateTool
 import com.cca.remote.ui.toolName
@@ -197,6 +199,12 @@ class LaunchManageTest {
         assertFalse(MachineMenu.canReorder(st, "agy"))
         assertFalse(MachineMenu.canReorder(null, "claude"))
         assertFalse("有没放上来的账号：排出来的不是全部", MachineMenu.canReorder(st.copy(more = 1L), "claude"))
+        // 模型检测的阈值：这台手机看得到账号的那几种工具（工作室的 Mac mini 上是 Claude、ChatGPT），没改过的都是默认的 60%
+        assertEquals(listOf("claude", "codex"), MachineMenu.thresholdTools(st))
+        assertEquals(emptyList<String>(), MachineMenu.thresholdTools(null))
+        val fp = st.fpThreshold ?: throw AssertionError("没给模型检测的阈值")
+        assertEquals(listOf(60, 60), MachineMenu.thresholdTools(st).map { fp.percent(it) })
+        assertEquals((30..95 step 5).toList(), fp.choices)
     }
 
     @Test
@@ -245,6 +253,35 @@ class LaunchManageTest {
         assertEquals("电脑上的账号有变化，列表已刷新，请重新调整", Texts.manageFailure(ManageOp.Reorder("claude", emptyList()), "changed", ""))
         assertEquals("这个请求无法发送：别名最多 " + ManageOp.aliasMax + " 个字、不能有换行、不能以「-」开头", Texts.manageUnreached("bad_ask"))
         assertEquals("书房组（给了其中 2 个别名）", Texts.aliasTeamOption(AliasResetTeam("t", "书房组", 2)))
+        // Team 不再分配的账号：删除、保留、移出账号列表（cca 说了的照它说的）；已经定过的说处理过了
+        assertEquals("删除账号", Texts.manageWhat(ManageOp.TeamDropped("x", DroppedChoice.Delete(true))))
+        assertEquals("保留账号", Texts.manageWhat(ManageOp.TeamDropped("x", DroppedChoice.Keep)))
+        assertEquals("移出账号列表", Texts.manageWhat(ManageOp.TeamDropped("x", DroppedChoice.Park)))
+        assertEquals("「" + m + "」：已删除「备用」：已退出登录，登录凭证和浏览器资料已删除", Texts.manageDone(ManageOp.TeamDropped("x", DroppedChoice.Delete(true)), m, "备用"))
+        assertEquals("「" + m + "」：已保留「备用」，以后作为这台电脑自己的账号", Texts.manageDone(ManageOp.TeamDropped("x", DroppedChoice.Keep), m, "备用"))
+        assertEquals(
+            "「" + m + "」：已将「备用」移出账号列表，登录信息仍保留，Team 重新分配时无需再次登录",
+            Texts.manageDone(ManageOp.TeamDropped("x", DroppedChoice.Park), m, "备用"),
+        )
+        assertEquals("「" + m + "」：已删除 Claude 账号 备用", Texts.manageDone(ManageOp.TeamDropped("x", DroppedChoice.Delete(true)), m, "备用", text = "已删除 Claude 账号 备用"))
+        assertEquals("这个账号已经处理过了（Team 重新分配了它，或者已在电脑上选择过），列表已刷新", Texts.manageFailure(ManageOp.TeamDropped("x", DroppedChoice.Keep), "no_account", ""))
+        assertEquals("电脑上已没有这个账号，列表已刷新", Texts.manageFailure(ManageOp.Reset("x", false), "no_account", ""))
+        // 检测模型：开始做了以后做完的那一句；2 小时内检测过、正在检测照 cca 说的；没检测成的说「这次没有检测」
+        assertEquals("检测模型", Texts.manageWhat(ManageOp.Fingerprint("x")))
+        assertEquals("「工作」的模型检测做完了，结论稍后更新", Texts.manageDone(ManageOp.Fingerprint("x"), m, "工作"))
+        assertEquals("11:00 在 mini 上检测过，13:00 以后可以再检测", Texts.manageFailure(ManageOp.Fingerprint("x"), "fp_recent", "11:00 在 mini 上检测过，13:00 以后可以再检测"))
+        assertEquals("这个账号刚检测过", Texts.manageFailure(ManageOp.Fingerprint("x"), "fp_recent", ""))
+        assertEquals("这个账号正在检测", Texts.manageFailure(ManageOp.Fingerprint("x"), "fp_busy", " "))
+        assertEquals("这次没有检测：账号没有登录", Texts.manageFailure(ManageOp.Fingerprint("x"), "fp_failed", "账号没有登录"))
+        assertEquals("检测模型失败（weird）", Texts.manageFailure(ManageOp.Fingerprint("x"), "weird", ""))
+        assertEquals("这个账号不能检测模型", Texts.manageFailure(ManageOp.Fingerprint("x"), "unsupported", ""))
+        // 模型检测的阈值：cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
+        assertEquals("改模型检测的阈值", Texts.manageWhat(ManageOp.FpThreshold("codex", 70)))
+        assertEquals(
+            "「" + m + "」已改好：ChatGPT 的回答像要的模型的比例不到 70% 算疑似降智，已有的结果也照这个说",
+            Texts.manageDone(ManageOp.FpThreshold("codex", 70), m, null),
+        )
+        assertEquals("「" + m + "」ChatGPT 的阈值本来就是 70%", Texts.manageDone(ManageOp.FpThreshold("codex", 70), m, null, text = "ChatGPT 的阈值本来就是 70%"))
     }
 
     /** 新建会话：照新会话的大小、带着开场白请电脑起；起来了关掉那一页，打开新会话的终端（fresh：服务器上可能还没有它） */
@@ -367,34 +404,142 @@ class LaunchManageTest {
     }
 
     /**
-     * Team 不再给的账号（「备用」：书房组不给了）：留着的以后不再问，收起来的从列表里拿掉（登录还留着）；已经定过的再请，电脑回 no_account，
-     * 说不用再选了（顺手刷新）
+     * Team 不再分配的账号（「备用」：书房组不给了，那台电脑上的 cca 能删除）：保留的以后不再问；已经定过的再请，电脑回 no_account，说已经处理
+     * 过了（顺手刷新）。删除先照电脑上的 cca 问一句（和 cca rm 一样：红的「删除」），不同意什么都不做，同意了带着同意再请、从列表里拿掉；
+     * 移出账号列表（以前的 cca 只能这样）也从列表里拿掉
      */
     @Test
-    fun droppedAccountKeptOrParked() {
+    fun droppedAccountKeptDeletedOrParked() {
+        val who = Texts.toolName("claude") + " 账号 备用"
         withModel(Hosted()) { model, main ->
             val p = model.state.value.peers.first()
             fun spare() = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "备用" }
             val a = spare() ?: throw AssertionError("没有「备用」")
             assertEquals("书房组", a.dropped?.name)
-            model.manage(ManageOp.TeamDropped(a.id, false), p)
-            val kept = waitFor("留下了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
-            assertEquals("「" + p.name + "」：留下了 1 个账号", kept.text)
+            assertTrue("那台电脑上的 cca 能删除", a.dropped?.canDelete == true)
+            model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Keep), p)
+            val kept = waitFor("保留了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
+            assertEquals("「" + p.name + "」：已保留 " + who, kept.text)
             runBlocking(main) { model.fetch() }
-            assertNull("留着的不再问", spare()?.dropped)
-            model.manage(ManageOp.TeamDropped(a.id, true), p)
-            val again = waitFor("不用再选了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
-            assertEquals("这个账号已经不用再选了（Team 又给回来了，或者在电脑上选过了），列表已刷新", again.text)
+            assertNull("保留的不再问", spare()?.dropped)
+            model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Park), p)
+            val again = waitFor("已经处理过了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
+            assertEquals("这个账号已经处理过了（Team 重新分配了它，或者已在电脑上选择过），列表已刷新", again.text)
             assertTrue("还在列表里", spare() != null)
         }
         withModel(Hosted()) { model, main ->
             val p = model.state.value.peers.first()
+            fun listed(id: String) = model.state.value.status(p)?.accounts?.any { it.id == id } == true
             val a = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "备用" } ?: throw AssertionError("没有「备用」")
-            model.manage(ManageOp.TeamDropped(a.id, true), p)
-            val parked = waitFor("收起了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
-            assertEquals("「" + p.name + "」：收起了 1 个账号（登录还留着，再给回来时不用重新登录）", parked.text)
+            model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Delete(false)), p)
+            val ask = waitFor("电脑问的那一句") { model.state.value.manageAsk }
+            assertEquals(ManageOp.TeamDropped(a.id, DroppedChoice.Delete(true)), ask.op)
+            assertEquals("删除账号", ask.title)
+            assertEquals("删除 $who？", ask.question)
+            assertEquals("删除", ask.confirm)
+            assertTrue("删了要重新登录：红的", ask.destructive)
+            assertNull(model.state.value.managingOp(p))
+            model.answer(ask, yes = false)
+            assertNull(model.state.value.manageAsk)
+            assertNull("不同意：不再请电脑", model.state.value.managingOp(p))
             runBlocking(main) { model.fetch() }
-            assertNull("收起来的从列表里拿掉", model.state.value.status(p)?.accounts?.firstOrNull { it.id == a.id })
+            assertTrue("不同意：还在列表里", listed(a.id))
+            model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Delete(false)), p)
+            model.answer(waitFor("再问一次") { model.state.value.manageAsk }, yes = true)
+            val deleted = waitFor("删了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
+            assertEquals("「" + p.name + "」：已删除 " + who, deleted.text)
+            runBlocking(main) { model.fetch() }
+            assertFalse("删了的从列表里拿掉", listed(a.id))
+        }
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            val a = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "备用" } ?: throw AssertionError("没有「备用」")
+            model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Park), p)
+            val parked = waitFor("移出了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
+            assertEquals("「" + p.name + "」：已将 1 个账号移出账号列表（登录信息仍保留，Team 重新分配时无需再次登录）", parked.text)
+            runBlocking(main) { model.fetch() }
+            assertNull("移出的从列表里拿掉", model.state.value.status(p)?.accounts?.firstOrNull { it.id == a.id })
+        }
+    }
+
+    /**
+     * 检测模型：电脑先回「开始做了」（底下说正在检测），记下请的时候（账号页那一节照它说「正在检测」），下一轮账号的状态里电脑正在检测（fpb）；
+     * 正在检测、2 小时内检测过的再请，电脑不检测，照 cca 说的那句说；不能检测的（第三方 API 账号）电脑回 unsupported
+     */
+    @Test
+    fun fingerprintStartsAndWaits() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
+            // 每次等新的那一句（上一句还浮着时别拿错）
+            var seen = model.state.value.toast?.id
+            fun warned(what: String): String {
+                val t = waitFor(what) { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning && it.id != seen } }
+                seen = t.id
+                return t.text
+            }
+            val spare = acct("备用")
+            assertNull("还没检测过", spare.fingerprint)
+            assertTrue(spare.fingerprintCan)
+            assertNull(model.state.value.fingerprintAsked(p, spare, nowEpoch()))
+            model.manage(ManageOp.Fingerprint(spare.id), p)
+            assertEquals(ManageOp.Fingerprint(spare.id), model.state.value.managingOp(p))
+            val pending = waitFor("开始做了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Info } }
+            assertEquals("「" + p.name + "」正在检测模型，完成后会自动更新", pending.text)
+            val at = model.state.value.fingerprintAsks[p.pid + "/" + spare.id] ?: throw AssertionError("没记下请的时候")
+            assertEquals(at, model.state.value.fingerprintAsked(p, spare, nowEpoch()))
+            runBlocking(main) { model.fetch() }
+            val busy = acct("备用")
+            assertEquals("电脑正在检测", p.name, busy.fingerprintBusy?.by)
+            assertTrue(busy.fingerprintBusy?.here == true)
+            assertEquals(at, model.state.value.fingerprintAsked(p, busy, nowEpoch()))
+            model.manage(ManageOp.Fingerprint(spare.id), p)
+            assertEquals("正在检测的不再检测", "这个账号正在检测", warned("正在检测"))
+            // 「个人」40 分钟前在 MacBook Air 上检测过：2 小时内不再检测（cca 说几点在哪台设备上检测过、几点以后可以再检测）
+            val personal = acct("个人")
+            model.manage(ManageOp.Fingerprint(personal.id), p)
+            val recent = warned("刚检测过")
+            assertTrue(recent, recent.contains(" 在 MacBook Air 上检测过，") && recent.endsWith(" 以后可以再检测"))
+            assertNull("没开始的不记", model.state.value.fingerprintAsks[p.pid + "/" + personal.id])
+            model.manage(ManageOp.Fingerprint(acct("API").id), p)
+            assertEquals("这个账号不能检测模型", warned("不能检测"))
+        }
+    }
+
+    /**
+     * 远程管理的「模型检测的阈值」：请电脑改（演示的和真的 cca 说一样的话：改好了、本来就是、改回默认了），下一轮账号的状态里那台电脑的阈值
+     * 变了，已有的结果也照新的说（「工作」的 Opus 回答像要的模型的比例是 12%：阈值改成 10% 就正常了）
+     */
+    @Test
+    fun fingerprintThresholdChanges() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            var seen = model.state.value.toast?.id
+            fun done(what: String): String {
+                val t = waitFor(what) { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.id != seen } }
+                seen = t.id
+                return t.text
+            }
+            fun work() = model.state.value.status(p)?.accounts?.firstOrNull { it.name == "工作" }?.fingerprint ?: throw AssertionError("「工作」没检测过")
+            assertEquals(listOf("ok", "downgraded"), work().models.map { it.verdict })
+            model.manage(ManageOp.FpThreshold("codex", 70), p)
+            assertEquals("「" + p.name + "」已改好：ChatGPT 的回答像要的模型的比例不到 70% 算疑似降智，已有的结果也照这个说", done("改好了"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(70, model.state.value.status(p)?.fpThreshold?.percent("codex"))
+            model.manage(ManageOp.FpThreshold("codex", 70), p)
+            assertEquals("「" + p.name + "」ChatGPT 的阈值本来就是 70%", done("本来就是"))
+            model.manage(ManageOp.FpThreshold("claude", 10), p)
+            done("改成 10%")
+            runBlocking(main) { model.fetch() }
+            val low = work()
+            assertEquals(listOf("ok", "ok"), low.models.map { it.verdict })
+            assertEquals(listOf(10, 10), low.models.map { it.threshold })
+            assertEquals("Opus", low.models[1].like)
+            model.manage(ManageOp.FpThreshold("claude", 60), p)
+            assertEquals("「" + p.name + "」已改回默认：Claude 的回答像要的模型的比例不到 60% 算疑似降智，已有的结果也照这个说", done("改回默认"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(listOf("ok", "downgraded"), work().models.map { it.verdict })
+            assertEquals("Sonnet", work().models[1].like)
         }
     }
 

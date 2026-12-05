@@ -52,7 +52,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 317;
+pub const KIT_CHECKS: u32 = 435;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -467,6 +467,12 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 obj! { "id" => "gpt-6.2-astra", "name" => "GPT-6.2 Astra" }, obj! { "id" => "gpt-6-luna" }, obj! { "id" => "GPT 6", "name" => "x" },
                 obj! { "id" => "gpt-6.2-astra", "name" => "dup" }, "bad"
             ]
+        },
+        // 模型检测的阈值（host_of 的 fp_threshold，同 config.fingerprint_threshold）：不在 1～99 的、重复的、不是数的选项不要（四舍五入），
+        // 不认得的工具、样子不对的照默认
+        "fp_threshold" => obj! {
+            "default" => 60, "min" => 1, "max" => 99, "choices" => list![95, 30, 60, 0, 100, 60, "x", 70.4],
+            "tools" => obj! { "claude" => 70, "codex" => 0, "agy" => "x", "zz" => 50 }
         },
         "problems" => list![
             obj! { "code" => "table_invalid", "tool" => "claude" },
@@ -1291,6 +1297,21 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("codex tz bob@example.com on |grant= |"), "{}", said());
     gap();
+    // 模型检测：那台机器运行 cca [codex] fingerprint 账号 --json（真的要几分钟，先回 pending；假的 cca 马上做完）
+    let r = g.run(&["manage", &pid, "fingerprint", &alice]);
+    assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
+    assert!(said().contains("fingerprint alice(alice@example.com) --json |grant= |"), "{}", said());
+    gap();
+    // 模型检测的阈值：那台机器运行 cca [codex|agy] fingerprint threshold 百分比，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "fp_threshold", "codex", "70"]);
+    assert_eq!(
+        (r.code, r.out.trim()),
+        (0, "done 已改好：ChatGPT 的回答像要的模型的比例不到 70% 算疑似降智，已有的结果也照这个说"),
+        "{}",
+        r.err
+    );
+    assert!(said().contains("codex fingerprint threshold 70 |grant= |"), "{}", said());
+    gap();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);
@@ -1303,6 +1324,8 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     });
     let st = &row["status"];
     let acct = st["accounts"].list().iter().find(|x| x["id"].str() == alice).unwrap_or_else(|| panic!("没有 alice：{st}"));
+    // 模型检测：没检测过（fp 是 null）；能远程管理的手机知道能不能请电脑检测（fp_can）
+    assert!(acct["fp"].is_null() && acct["fp_can"].as_bool().is_some(), "{acct}");
     let tas = acct["team_aliases"].list();
     let got: Vec<Value> = tas.iter().map(|x| relay::cols(x, &["name", "alias", "same", "locked"])).collect();
     assert_eq!(got, vec![list!["测试组", "测试-1", false, false], list!["设计组", "设计-1", false, false]], "{acct}");
@@ -1342,8 +1365,9 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     );
     assert!(said().contains(&format!("{run}alias_reset:0123456789abcdef |")), "{}", said());
     gap();
-    // Team 不再给、那台机器本来就有、还没定收起来还是留着的账号（快照里账号的 team_dropped；这里直接写进 Codex 的 bob 的状态，哪个 Team 都没给它）：
-    // 账号的状态里带着 dropped（能远程管理的手机才有：Team 是按配对算的编号、名字），手机说收起来 / 留着，那台机器运行 cca team dropped park|keep 工具:邮箱
+    // Team 不再给、那台机器本来就有、还没定删除还是保留的账号（快照里账号的 team_dropped；这里直接写进 Codex 的 bob 的状态，哪个 Team 都没给它）：
+    // 账号的状态里带着 dropped（能远程管理的手机才有：Team 是按配对算的编号、名字，del 说这台机器能删除），手机说删除 / 保留 / 移出账号列表（3.9.17 以前
+    // 的电脑只能这样），那台机器运行 cca team dropped delete|keep|park 工具:邮箱
     let bob_dir = crate::sandbox::ident("bob@example.com");
     a.config_edit(|c| {
         let rec = obj! { &bob_dir => obj! { "team" => fx.team.id.as_str(), "name" => "测试组" } };
@@ -1368,7 +1392,11 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let dropped: Vec<&Value> = st["accounts"].list().iter().filter(|x| x["dropped"].as_obj().is_some()).collect();
     assert_eq!(dropped.len(), 1, "只有 bob：{st}");
     assert_eq!(dropped[0]["id"].str(), bob, "{st}");
-    assert_eq!((dropped[0]["dropped"]["name"].str(), dropped[0]["dropped"]["id"].str().len()), ("测试组", 16), "{st}");
+    assert_eq!(
+        (dropped[0]["dropped"]["name"].str(), dropped[0]["dropped"]["id"].str().len(), dropped[0]["dropped"]["del"].as_bool()),
+        ("测试组", 16, Some(true)),
+        "{st}"
+    );
     assert!(!st.compact().contains(&fx.team.id), "不给 Team 的编号：{st}");
     let r = g.run(&["manage", &pid, "team_park", &bob]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
@@ -1377,6 +1405,20 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let r = g.run(&["manage", &pid, "team_keep", &bob]);
     assert_eq!((r.code, r.out.trim()), (0, "done"), "{}", r.err);
     assert!(said().contains("team dropped keep codex:bob@example.com |grant= |"), "{}", said());
+    gap();
+    // 删除：和重置额度一样先问（那台机器上的 cca 问的几句，邮箱去掉；默认不删），手机上同意了再来：启动器自己带上这个账号的同意，做完说删了哪个
+    let r = g.run(&["manage", &pid, "team_rm", &bob]);
+    assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+    assert_eq!(
+        r.out.trim(),
+        "consent dropped_delete\t删除账号\t删除 ChatGPT 账号 bob？\t会退出登录，删除它的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录。"
+    );
+    assert!(!said().contains("|grant=dropped_delete"), "没同意不带同意：{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "team_rm", &bob, "--granted"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已删除 ChatGPT 账号 bob"), "{}", r.err);
+    let grant = format!("team dropped delete codex:bob@example.com |grant=dropped_delete:{bob_dir} |");
+    assert!(said().contains(&grant), "{}", said());
     gap();
     // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
     a.ok(&["remote-allow", &pid, "manage", "off"]);
@@ -1530,6 +1572,14 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     let rv = &st["cost_review"];
     assert_eq!((rv["model"].str(), rv["as"].str(), rv["default"].str()), ("codex-auto-review", "gpt-6-luna", "gpt-6-luna"), "{st}");
     assert!(rv["choices"].list().iter().any(|c| c["id"].str() == "gpt-6-luna" && c["name"].str() == "GPT-6 Luna"), "{st}");
+    // 模型检测的阈值（config.json 里没写：三种工具都是默认的 60%；能选的照 cca 的 CHOICES）
+    let ft = &st["fp_threshold"];
+    assert_eq!(
+        (ft["default"].f64(), ft["tools"]["claude"].f64(), ft["tools"]["codex"].f64(), ft["tools"]["agy"].f64()),
+        (60.0, 60.0, 60.0, 60.0),
+        "{st}"
+    );
+    assert!(ft["choices"].list().iter().any(|c| c.f64() == 60.0) && ft["choices"].list().len() > 5, "{st}");
     assert_eq!(acct["ss"], obj! {}, "没在用：没有哪个远程会话的金额 {acct}");
     assert_eq!(st["problems"], list![obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" }], "{st}");
     assert!(!head.compact().contains("可选节点"), "不给账号表校验的说明：{head}");

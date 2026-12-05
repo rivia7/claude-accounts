@@ -1,16 +1,16 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再给的账号收起来还是留着、排序、重置额度（Codex）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
-//! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样），
-//! 回 MANAGED。
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
+//! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱
-//! - 要同意的（重置额度会用掉一次机会：`reset_credit`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
+//! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
 //!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号）由启动器自己算，手机说不了别的账号、别的同意项。
 //!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做。一起恢复默认别名（`alias_reset`）也是这样问，
 //!   范围是 cca 列出来的那张单子的编号：启动器把它连同问的那几句交给手机（`s`），手机同意了带回来；单子变了（账号刚变过）cca 重问，回 `changed`
 //! - 回给手机的字（cca 说的原因、问的那句话）里的邮箱只留 @ 前面那一截（和手机上的账号名字一样）
-//! - 跑得久的（查用量、统计折合金额）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）
+//! - 跑得久的（查用量、统计折合金额、模型检测）等 WAIT 秒还没完就先回 `pending`：命令照样跑完，账号的状态照常放上去（手机照它看结果）
 
 use super::far::clean;
 use super::launch::{log_line, KEEP_ENV};
@@ -54,6 +54,17 @@ const EXIT_BUSY: i32 = 75;
 /// 事件文件留多久还没人删（启动器的子进程等不到命令跑完、命令那头又没删掉的）：之后的管理顺手删掉
 const STALE: f64 = 3600.0;
 
+/// Team 不再分配的账号怎么办（MANAGE 的 `team_rm`、`team_keep`、`team_park`）
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Dropped {
+    /// 删除（`team_rm`，3.9.18 起）：和 cca rm 一样退出登录、删掉登录凭证和账号目录。granted：手机上同意了 cca 问的 dropped_delete
+    Delete { granted: bool },
+    /// 保留（`team_keep`）：以后算这台电脑自己的账号
+    Keep,
+    /// 移出账号列表、登录留着（`team_park`）：3.9.17 以前的手机只有这一样和保留
+    Park,
+}
+
 /// 手机要做的（MANAGE 的内容，server/README.md「启动器」）
 #[derive(Debug, PartialEq)]
 enum Op {
@@ -76,17 +87,21 @@ enum Op {
     /// 这个配对看得到的账号一起恢复默认别名（`cca team reset-aliases [Team] --hub 这台服务器`）：team 是优先用的那个 Team（按配对算的编号；
     /// 有账号在几个 Team 里都有别名时要有）；scope：手机上同意了 cca 问的 alias_reset，那张单子的编号
     TeamAliasAll { team: Option<String>, scope: Option<String> },
-    /// Team 不再给、这台电脑本来就有的账号收起来（park）还是留着（`cca team dropped park|keep 工具:邮箱`）：账号的编号
-    /// （账号的状态里带着 dropped 的那几个）
-    TeamDropped { account: String, park: bool },
+    /// Team 不再分配、这台电脑本来就有的账号怎么办（`cca team dropped delete|keep|park 工具:邮箱`）：账号的编号（账号的状态里带着 dropped 的那几个）
+    TeamDropped { account: String, how: Dropped },
     /// 排序：工具、这个配对看得到的那几个账号的新先后（编号）；看不到的留在原来的位置上
     Reorder { tool: String, order: Vec<String> },
     /// 重置额度（Codex）：账号的编号；granted：手机上同意了 cca 问的 reset_credit
     Reset { account: String, granted: bool },
+    /// 模型检测（`cca [codex|agy] fingerprint 账号 --json`）：账号的编号。一个账号几分钟（那台电脑上一次只检测一个账号，前面有在查的要排队），
+    /// 先回 `pending`，不占着远程管理（别的照样能做：run 不拿 manage.lock）；结论在账号的状态里（`fp`），一个都没检测成时回 cca 说的原因
+    Fingerprint { account: String },
+    /// 模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`）：工具、百分之几（fingerprint/threshold.rs 的 MIN～MAX）
+    FpThreshold { tool: String, pct: i64 },
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit","s":单子的编号}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete","s":单子的编号}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -123,8 +138,21 @@ impl Op {
             }
             "exit_tz" => Op::ExitTz { account: account()??, on: d.get("on")?.as_bool()? },
             "team_alias" => Op::TeamAlias { account: account()??, team: tag(&val("t")?)? },
-            "team_park" => Op::TeamDropped { account: account()??, park: true },
-            "team_keep" => Op::TeamDropped { account: account()??, park: false },
+            "team_park" => Op::TeamDropped { account: account()??, how: Dropped::Park },
+            "team_keep" => Op::TeamDropped { account: account()??, how: Dropped::Keep },
+            "team_rm" => {
+                let granted = match val("g") {
+                    None => false,
+                    Some(v) if v.as_str() == Some("dropped_delete") => true,
+                    Some(_) => return None,
+                };
+                Op::TeamDropped { account: account()??, how: Dropped::Delete { granted } }
+            }
+            "fingerprint" => Op::Fingerprint { account: account()?? },
+            "fp_threshold" => {
+                use crate::cmd::fingerprint::threshold::{MAX, MIN};
+                Op::FpThreshold { tool: tool()??, pct: d.get("p")?.as_int().filter(|p| (MIN..=MAX).contains(p))? }
+            }
             "team_alias_all" => {
                 let opt = |k: &str| match val(k) {
                     None => Some(None),
@@ -166,10 +194,13 @@ impl Op {
             Op::Rename { .. } => "改别名",
             Op::TeamAlias { .. } => "恢复默认别名",
             Op::TeamAliasAll { .. } => "恢复所有账号的默认别名",
-            Op::TeamDropped { park: true, .. } => "收起 Team 不再给的账号",
-            Op::TeamDropped { park: false, .. } => "留下 Team 不再给的账号",
+            Op::TeamDropped { how: Dropped::Delete { .. }, .. } => "删除 Team 不再分配的账号",
+            Op::TeamDropped { how: Dropped::Keep, .. } => "保留 Team 不再分配的账号",
+            Op::TeamDropped { how: Dropped::Park, .. } => "移出 Team 不再分配的账号",
             Op::Reorder { .. } => "排序",
             Op::Reset { .. } => "重置额度",
+            Op::Fingerprint { .. } => "模型检测",
+            Op::FpThreshold { .. } => "改模型检测的阈值",
         }
     }
 }
@@ -273,15 +304,23 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             // 和 bash 的 consent 一样：项:范围，范围是 cca 列出的那张单子的编号（手机带回来的，十六进制，没有逗号）
             (vec![cca("claude", &args)], scope.as_ref().map(|s| format!("alias_reset:{s}")))
         }
-        Op::TeamDropped { account, park } => {
+        Op::TeamDropped { account, how } => {
             let x = one(account)?;
             let email = parse_key(&x.key).1;
-            // 第三方 API 账号不是 Team 给的那种（没有邮箱）；还是不是没定的那几个由 cca 看（不是的话它说 no_account）
+            // 第三方 API 账号不是 Team 分配的那种（没有邮箱）；还是不是没定的那几个由 cca 看（不是的话它说 no_account）
             if email.is_empty() || api_keys(x.tool).contains(&x.key) {
                 return Err("no_account");
             }
             let spec = format!("{}:{email}", x.tool.name);
-            (vec![cca("claude", &["team", "dropped", if *park { "park" } else { "keep" }, &spec])], None)
+            let verb = match how {
+                Dropped::Delete { .. } => "delete",
+                Dropped::Keep => "keep",
+                Dropped::Park => "park",
+            };
+            // 和 bash 的 consent 一样：项:范围（范围里的逗号换成下划线），删一个账号时范围是它的账号目录名（acct_id）
+            let grant = matches!(how, Dropped::Delete { granted: true })
+                .then(|| format!("dropped_delete:{}", acct_id(&x.key, x.tool).replace(',', "_")));
+            (vec![cca("claude", &["team", "dropped", verb, &spec])], grant)
         }
         Op::Reorder { tool, order } => {
             let here = visible(hub, Some(tool));
@@ -313,6 +352,12 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             let grant = granted.then(|| format!("reset_credit:{}", acct_id(&x.key, x.tool).replace(',', "_")));
             (vec![cca("codex", &["reset", &x.key, "--json"])], grant)
         }
+        // 官方账号、第三方 API 账号都能查（和 Mac App 的 can.fingerprint 一样）；没登录这些由 cca 说（fail 事件，回给手机）
+        Op::Fingerprint { account } => {
+            let x = one(account)?;
+            (vec![cca(x.tool.name, &["fingerprint", &x.key, "--json"])], None)
+        }
+        Op::FpThreshold { tool, pct } => (vec![cca(tool, &["fingerprint", "threshold", &pct.to_string()])], None),
     })
 }
 
@@ -353,7 +398,7 @@ fn alias_team(x: &Pick, p: &[u8], team: &str) -> Option<String> {
 
 /// 回给手机的字：邮箱只留 @ 前面那一截（手机上的账号名字就是这样：far.rs 的 short_name），网址、IP 地址、带端口的地址、端口号换成「…」
 /// （和账号的状态的明文一个规矩：不带邮箱、服务器地址、带端口号的说明；钟点那样的「14:30」不动），控制字符去掉、截短
-fn tidy(s: &str, n: usize) -> String {
+pub(super) fn tidy(s: &str, n: usize) -> String {
     let at = crate::re!(r"([A-Za-z0-9._%+-]+)@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+");
     let url = crate::re!(r"[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9._~:/?#@!$&'*+,;=%\[\]-]+");
     let addr = crate::re!(
@@ -492,12 +537,12 @@ fn run(tun: &mut Tunnel, parent: libc::pid_t, op: &Op, cmds: &[Vec<String>], gra
     let (Ok(_), Ok(exe)) = (made, std::env::current_exe()) else { return refused("spawn") };
     let list: Vec<V> = cmds.iter().map(|c| V::from(c.iter().map(|a| V::from(a.as_str())).collect::<Vec<V>>())).collect();
     // 事件文件不经环境交给它（每条命令另给一个：cca usage 结束时照它记这一次的结果，几条混在一起就记错了）
-    let mut argv = vec![
-        exe.to_string_lossy().into_owned(),
-        "remote-manage-run".into(),
-        events.clone(),
-        json::dumps(&V::from(list), json::Fmt::new().utf8().compact()),
-    ];
+    let mut argv = vec![exe.to_string_lossy().into_owned(), "remote-manage-run".into()];
+    // 模型检测不占着远程管理：cca 自己排队（这台机器上一次只检测一个账号，前面有在查的要等好一阵），同一个账号不会查两次
+    if matches!(op, Op::Fingerprint { .. }) {
+        argv.push("--free".into());
+    }
+    argv.extend([events.clone(), json::dumps(&V::from(list), json::Fmt::new().utf8().compact())]);
     // 同意不放进它自己的环境：只交给那几条 cca 命令（它放账号的状态时起的 cca 不该带着）
     argv.extend(grant);
     let mut env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| KEEP_ENV.contains(&k.as_str())).collect();
@@ -550,6 +595,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         };
         return match op {
             Op::Reset { granted: false, .. } if c.item == "reset_credit" => ask(),
+            Op::TeamDropped { how: Dropped::Delete { granted: false }, .. } if c.item == "dropped_delete" => ask(),
             // 范围是 cca 列出的那张单子的编号：交给手机，同意了它带回来（只认这个样子的；别的同意项手机替不了）
             Op::TeamAliasAll { scope: None, .. } if c.item == "alias_reset" && peers::lower_hex(&c.scope, 16) => {
                 let d = ask();
@@ -573,14 +619,15 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             d.set("text", tidy(&text, 300));
         }
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
-        // Team 不再给的账号：收起来了、还开着命令行会话先不收、留着了
-        if let (Op::CostLine(_) | Op::CostReview(_) | Op::TeamDropped { .. }, Some(msg)) = (op, &said.done) {
+        // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）
+        if let (Op::CostLine(_) | Op::CostReview(_) | Op::TeamDropped { .. } | Op::FpThreshold { .. }, Some(msg)) = (op, &said.done)
+        {
             d.set("text", tidy(msg, 300));
         }
         return d;
     }
     match &said.fail {
-        // Team 不再给的账号已经不用定了（Team 又给回来了、在电脑上定过了）：cca 说的是 team_no_account，手机照 no_account 刷新一下
+        // Team 不再分配的账号已经不用定了（Team 又分配回来了、在电脑上定过了）：cca 说的是 team_no_account，手机照 no_account 刷新一下
         Some((code, msg)) if code == "team_no_account" && matches!(op, Op::TeamDropped { .. }) => {
             let text = if msg.trim().is_empty() { fail_text("no_account").to_string() } else { tidy(msg, 200) };
             dict! { "v" => 1, "ok" => false, "code" => "no_account", "text" => text }
@@ -593,13 +640,18 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
     }
 }
 
-/// `remote-manage-run 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码 EXIT_BUSY）
+/// `remote-manage-run [--free] 事件文件 '[[命令…]…]' [同意]`（启动器的子进程起的）：拿着 manage.lock（同一时间只做一样；拿不到退出码
+/// EXIT_BUSY；--free 的不拿：模型检测）
 /// 一条条运行这几条 cca 命令（标准输入输出都没有：cca 不交互；几条的只有查用量，一个工具一条，一条没成照样查下一个），带着 CCA_GRANT=同意
 /// （有的话）；完了放一轮账号的状态。退出码是最后一条没成的那条的（都成了是 0）。起它的子进程已经不在了（等不及先回了话）的话事件文件
 /// 没人读：删掉
 pub fn cmd_remote_manage_run(args: &[String]) -> R<()> {
+    let (free, args) = match args.first().map(String::as_str) {
+        Some("--free") => (true, &args[1..]),
+        _ => (false, args),
+    };
     arity("remote-manage-run", args, 2, 3)?;
-    let usage = "用法：remote-manage-run 事件文件 '[[\"cca\",…],…]' [同意]";
+    let usage = "用法：remote-manage-run [--free] 事件文件 '[[\"cca\",…],…]' [同意]";
     let Some(cmds) = json::loads(&args[1]).ok().and_then(|v| v.as_list()) else { return die(usage) };
     let mut list: Vec<Vec<String>> = Vec::new();
     for c in cmds.items() {
@@ -613,10 +665,15 @@ pub fn cmd_remote_manage_run(args: &[String]) -> R<()> {
     // SAFETY: getppid 没有参数、不会失败
     let parent = unsafe { libc::getppid() };
     let dir = local::ensure_dir()?;
-    let lock = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path::join(&dir, "manage.lock"))?;
-    if !flock(&lock, libc::LOCK_EX | libc::LOCK_NB) {
-        return exit(EXIT_BUSY);
-    }
+    let lock = if free {
+        None
+    } else {
+        let f = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path::join(&dir, "manage.lock"))?;
+        if !flock(&f, libc::LOCK_EX | libc::LOCK_NB) {
+            return exit(EXIT_BUSY);
+        }
+        Some(f)
+    };
     let mut rc = 0;
     for (i, argv) in list.iter().enumerate() {
         // 这一条自己的事件文件：跑完接到总的那一份后面（起它的子进程读那一份）
@@ -707,12 +764,38 @@ mod tests {
         );
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"team_park","a":"{a}"}}"#)),
-            Some(Op::TeamDropped { account: a.into(), park: true })
+            Some(Op::TeamDropped { account: a.into(), how: Dropped::Park })
         );
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"team_keep","a":"{a}"}}"#)),
-            Some(Op::TeamDropped { account: a.into(), park: false })
+            Some(Op::TeamDropped { account: a.into(), how: Dropped::Keep })
         );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"team_rm","a":"{a}"}}"#)),
+            Some(Op::TeamDropped { account: a.into(), how: Dropped::Delete { granted: false } })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"team_rm","a":"{a}","g":"dropped_delete"}}"#)),
+            Some(Op::TeamDropped { account: a.into(), how: Dropped::Delete { granted: true } })
+        );
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"fingerprint","a":"{a}"}}"#)), Some(Op::Fingerprint { account: a.into() }));
+        assert_eq!(op(r#"{"v":1,"op":"fingerprint"}"#), None, "没说哪个账号");
+        assert_eq!(op(r#"{"v":1,"op":"fingerprint","a":"0123"}"#), None);
+        assert_eq!(
+            op(r#"{"v":1,"op":"fp_threshold","k":"codex","p":70}"#),
+            Some(Op::FpThreshold { tool: "codex".into(), pct: 70 })
+        );
+        assert_eq!(op(r#"{"v":1,"op":"fp_threshold","k":"agy","p":1}"#), Some(Op::FpThreshold { tool: "agy".into(), pct: 1 }));
+        for bad in [
+            r#"{"v":1,"op":"fp_threshold","k":"codex","p":0}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"codex","p":100}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"codex","p":"70"}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"codex"}"#,
+            r#"{"v":1,"op":"fp_threshold","k":"gemini","p":70}"#,
+            r#"{"v":1,"op":"fp_threshold","p":70}"#,
+        ] {
+            assert_eq!(op(bad), None, "阈值不在 1～99、不是整数，工具不认得、没说：{bad}");
+        }
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),
@@ -745,6 +828,9 @@ mod tests {
             r#"{"v":1,"op":"team_alias_all","s":true}"#.into(),
             r#"{"v":1,"op":"team_park"}"#.into(),
             r#"{"v":1,"op":"team_keep","a":"ABCDEF0123456789"}"#.into(),
+            r#"{"v":1,"op":"team_rm"}"#.into(),
+            format!(r#"{{"v":1,"op":"team_rm","a":"{a}","g":"reset_credit"}}"#),
+            format!(r#"{{"v":1,"op":"team_rm","a":"{a}","g":true}}"#),
             format!(r#"{{"v":1,"op":"reorder","o":["{a}"]}}"#),
             r#"{"v":1,"op":"reorder","k":"claude","o":[]}"#.into(),
             r#"{"v":1,"op":"reorder","k":"claude","o":["ABCDEF0123456789"]}"#.into(),
@@ -777,6 +863,14 @@ mod tests {
         assert_eq!(d.str("detail").as_deref(), Some("还剩 2 次"));
         // 同意过了还问、问的是别的：要在电脑上做
         assert_eq!(answer(&reset(true), Some(1), &said(None, Some("reset_credit"))).str("code").as_deref(), Some("host_consent"));
+        // 删除 Team 不再分配的账号：cca 问的 dropped_delete 交给手机；同意过了还问、问的是别的同意项：要在电脑上做
+        let rm = |granted| Op::TeamDropped { account: "0".repeat(16), how: Dropped::Delete { granted } };
+        let d = answer(&rm(false), Some(1), &said(None, Some("dropped_delete")));
+        assert_eq!((d.str("code").as_deref(), d.str("item").as_deref()), (Some("consent"), Some("dropped_delete")));
+        assert_eq!(answer(&rm(true), Some(1), &said(None, Some("dropped_delete"))).str("code").as_deref(), Some("host_consent"));
+        assert_eq!(answer(&rm(false), Some(1), &said(None, Some("reset_credit"))).str("code").as_deref(), Some("host_consent"));
+        let keep = Op::TeamDropped { account: "0".repeat(16), how: Dropped::Keep };
+        assert_eq!(answer(&keep, Some(1), &said(None, Some("dropped_delete"))).str("code").as_deref(), Some("host_consent"));
         assert_eq!(answer(&Op::Cost, Some(1), &said(None, Some("router_reload"))).str("code").as_deref(), Some("host_consent"));
         assert_eq!(answer(&Op::Cost, Some(EXIT_BUSY), &said(None, None)).str("code").as_deref(), Some("running"));
         assert_eq!(answer(&Op::Cost, Some(0), &said(None, None)).get("ok").and_then(|v| v.as_bool()), Some(true));
@@ -831,22 +925,31 @@ mod tests {
             answer(&Op::CostReview("gpt-6-sol"), Some(0), &review).str("text").as_deref(),
             Some("已改成按 gpt-6-sol 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算")
         );
-        // Team 不再给的账号：做完照 cca 说的那句；已经不用定了（cca 的 team_no_account）手机照 no_account 刷新，别的照原样
-        let dropped = |park| Op::TeamDropped { account: "0".repeat(16), park };
-        let mut parked = said(None, None);
-        parked.done = Some("收起了 1 个账号（登录还留着，再给回来时不用重新登录）".into());
+        // Team 不再分配的账号：做完照 cca 说的那句（邮箱只留 @ 前面那一截）；已经不用定了（cca 的 team_no_account）手机照 no_account 刷新，别的照原样
+        let dropped = |how| Op::TeamDropped { account: "0".repeat(16), how };
+        let mut deleted = said(None, None);
+        deleted.done = Some("已删除 Claude 账号 alice@example.com".into());
         assert_eq!(
-            answer(&dropped(true), Some(0), &parked).str("text").as_deref(),
-            Some("收起了 1 个账号（登录还留着，再给回来时不用重新登录）")
+            answer(&dropped(Dropped::Delete { granted: true }), Some(0), &deleted).str("text").as_deref(),
+            Some("已删除 Claude 账号 alice")
         );
-        let gone = said(Some(("team_no_account", "Claude 账号 alice@example.com 不是要你决定收起来还是留着的账号")), None);
-        let d = answer(&dropped(false), Some(1), &gone);
+        let mut parked = said(None, None);
+        parked.done = Some("已将 1 个账号移出账号列表（登录信息仍保留，Team 重新分配时无需再次登录）".into());
+        assert_eq!(
+            answer(&dropped(Dropped::Park), Some(0), &parked).str("text").as_deref(),
+            Some("已将 1 个账号移出账号列表（登录信息仍保留，Team 重新分配时无需再次登录）")
+        );
+        let gone = said(
+            Some(("team_no_account", "claude:alice@example.com 不在需要处理的账号里（运行 cca team dropped 查看有哪些）")),
+            None,
+        );
+        let d = answer(&dropped(Dropped::Keep), Some(1), &gone);
         assert_eq!(
             (d.str("code").as_deref(), d.str("text").as_deref()),
-            (Some("no_account"), Some("Claude 账号 alice 不是要你决定收起来还是留着的账号"))
+            (Some("no_account"), Some("claude:alice 不在需要处理的账号里（运行 cca team dropped 查看有哪些）"))
         );
         assert_eq!(answer(&ren, Some(1), &gone).str("code").as_deref(), Some("team_no_account"), "别的照原样");
-        let d = answer(&dropped(true), Some(1), &said(Some(("team_usage", "用法")), None));
+        let d = answer(&dropped(Dropped::Park), Some(1), &said(Some(("team_usage", "用法")), None));
         assert_eq!(d.str("code").as_deref(), Some("team_usage"));
     }
 

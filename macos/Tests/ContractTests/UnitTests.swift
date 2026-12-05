@@ -54,13 +54,13 @@ func textTests() {
     let pruned = try! JSONDecoder().decode(StateNotice.self, from: Data(#"{"code":"nodes_pruned","node":"HK-Z"}"#.utf8))
     check("对账要去掉的节点", pruned.code == .nodesPruned && pruned.code.isKnown && pruned.tool == nil
           && Texts.notice(pruned) == "节点 HK-Z 在这台 Mac 上没有定义、也没有账号在用，会从可选节点里去掉", Texts.notice(pruned))
-    // Team 不再给的账号：收起来（team_parked）、还开着命令行会话先不收（team_busy）；以前的 cca 就有，以前显示的是笼统的一句
+    // Team 不再分配的账号：移出账号列表（team_parked）、还有命令行会话在运行的先不移（team_busy）；以前的 cca 就有，以前显示的是笼统的一句
     func notice(_ j: String) -> StateNotice { try! JSONDecoder().decode(StateNotice.self, from: Data(j.utf8)) }
     let parked = notice(#"{"code":"team_parked","tool":"codex","key":"bob@example.com"}"#)
     let busy = notice(#"{"code":"team_busy","tool":"claude","key":"工作(bob@example.com)"}"#)
-    check("Team 不再给的账号：收起来、开着会话先不收", parked.code == .teamParked && busy.code == .teamBusy && parked.tool == .codex
-          && Texts.notice(parked) == "Team 不再给这台设备账号 bob@example.com，会收起来（登录还留着，以后再给这台设备时不用重新登录）"
-          && Texts.notice(busy) == "Team 不再给这台设备账号 工作(bob@example.com)，它还开着命令行会话，等会话结束再收起来", Texts.notice(busy))
+    check("Team 不再分配的账号：移出账号列表、还有会话在运行的先不移", parked.code == .teamParked && busy.code == .teamBusy && parked.tool == .codex
+          && Texts.notice(parked) == "Team 不再为这台设备分配账号 bob@example.com，会将它移出账号列表（登录信息仍保留，重新分配时无需再次登录）"
+          && Texts.notice(busy) == "Team 不再为这台设备分配账号 工作(bob@example.com)，但它还有命令行会话在运行，会话结束后再移出账号列表", Texts.notice(busy))
     // 本机 UDP 走节点（config.local.udp，PROTOCOL 7.1）：旧版 cca、Linux 上没有；认不出的状态照原样留着，不当作没开
     func local(_ j: String) -> LocalConfig { try! JSONDecoder().decode(LocalConfig.self, from: Data(j.utf8)) }
     let lu = local(#"{"configured":true,"client":"builtin","name":"内置代理","udp":{"node":"US-A","state":"ok","installed":true,"running":true}}"#).udp
@@ -235,6 +235,11 @@ func watcherTests() async {
         ("/Users/me/.cca/agy.json", .state), ("/Users/me/.cca/agy/accounts/gina-1/cli-7.json", .state),
         ("/Users/me/.cca/agy/accounts/gina-1/health.json", .state), ("/Users/me/.cca/agy.json.tmp1", nil),
         ("/Users/me/.cca/agy/accounts/gina-1/gemini/antigravity-cli/antigravity-oauth-token", nil),
+        // 模型检测：结论、这台设备上正在检测 / 排着队（账号目录里的锁：开始排队、开始问、结束各写一次）；工作目录、别处的同名文件不看
+        ("/Users/me/.cca/accounts/bob-1/fingerprint.json", .state), ("/Users/me/.cca/accounts/bob-1/fingerprint.lock", .state),
+        ("/Users/me/.cca/codex/accounts/frank-1/fingerprint.lock", .state), ("/Users/me/.cca/agy/accounts/gina-1/fingerprint.json", .state),
+        ("/Users/me/.cca/accounts/bob-1/fingerprint.json.cca-9.tmp", nil), ("/Users/me/.cca/fingerprint/queue.lock", nil),
+        ("/Users/me/.cca/fingerprint/queue/00000001794041900000-123", nil), ("/Users/me/.cca/fingerprint/work/x.json", nil),
     ]
     var bad: [String] = []
     for (p, want) in cases where CcaWatcher.classify(path: p, homes: homes) != want { bad.append(p) }

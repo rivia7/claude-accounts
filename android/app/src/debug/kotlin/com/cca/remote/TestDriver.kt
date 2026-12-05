@@ -76,9 +76,9 @@ import kotlin.math.roundToLong
  *   （sorting 是会话列表在排序，sessions 是不在排序：都换到底下的「远程会话」）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
  *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready；deck|deck-full：（平板分栏）最多两格，接入各台
  *   电脑能接的头两个会话（后接的那一格是正在用的），deck-full 再全屏显示 → terminal ready（不够宽是 terminal fail narrow）
- * - --es screen accounts|account|account-cost|stats|cost|cost-sessions|cost-sessions-usd|sharing（照 iPhone 的 -screen）：换到底下那一页
- *   （accounts 是总览，account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，cost-sessions 是折合金额页上点进去的
- *   「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排）
+ * - --es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|sharing（照 iPhone 的 -screen）：换到底下那一页
+ *   （accounts 是总览，account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，account-fp 是同一页滚到「模型检测」，
+ *   cost-sessions 是折合金额页上点进去的「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排）
  *   → screen ready（找不到那个账号是 screen fail no_account）。另带 --es tool 工具、--es plan 套餐、--es team outside|team:名字、
  *   --es layout compact：总览看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；--ez days true：折合金额按天看；--es scope d:设备编号：
  *   只看一台设备；--ei account 第几个（从 0 数，各台电脑的账号接着数）：哪个账号。带了 --es screen 时这几样没写的照默认（上次记下的不算）
@@ -191,7 +191,8 @@ object TestDriver {
                 model.setTab(AppTab.Sessions)
                 model.setSorting(false)
             }
-            "accounts", "account", "account-cost", "stats", "cost", "cost-sessions", "cost-sessions-usd", "sharing", "manage-ask", "alias-teams", "alias-ask" ->
+            "accounts", "account", "account-cost", "account-fp", "stats", "cost", "cost-sessions", "cost-sessions-usd", "sharing", "manage-ask",
+            "alias-teams", "alias-ask" ->
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full" -> demoDeck(model, screen)
@@ -325,7 +326,7 @@ object TestDriver {
             delay(100)
         }
         val tab = when (screen) {
-            "accounts", "account", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
+            "accounts", "account", "account-fp", "manage-ask", "alias-teams", "alias-ask" -> AppTab.Overview
             "stats" -> AppTab.Stats
             "cost", "cost-sessions", "cost-sessions-usd", "account-cost" -> AppTab.Cost
             else -> AppTab.Sharing
@@ -333,11 +334,11 @@ object TestDriver {
         model.setTab(tab)
         model.popToRoot(tab)
         when (screen) {
-            "account", "account-cost" -> {
+            "account", "account-cost", "account-fp" -> {
                 val s = model.state.value
                 val all = s.peers.flatMap { p -> (s.listing(p)?.status?.accounts ?: emptyList()).map { AccountRef(p.pid, it.id) } }
                 val ref = all.getOrNull(e.getInt("account", 0)) ?: return say("screen fail no_account")
-                model.push(tab, PageRoute.Account(ref, cost = screen == "account-cost"))
+                model.push(tab, PageRoute.Account(ref, cost = screen == "account-cost", fingerprint = screen == "account-fp"))
             }
             "cost-sessions" -> {
                 // 按时间排（按金额的那一张截过以后记着的是按金额）

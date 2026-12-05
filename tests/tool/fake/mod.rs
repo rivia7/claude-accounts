@@ -19,6 +19,7 @@ mod codex;
 mod codex_server;
 mod core_load;
 mod dock;
+mod fp;
 mod gh;
 mod launchd;
 mod linux_claude;
@@ -64,6 +65,10 @@ pub const CMDS: &[(&str, crate::Run)] = &[
     ("fake-codex-server", role!(codex_server::run)), // [--write-auth]：app-server
     // 假 agy（$T/bin/agy）
     ("fake-agy", role!(agy::run)), // agy 的参数…
+    // 模型检测（cca fingerprint）：参考数据、三种工具的检测会话（fp.rs）
+    ("fp-data", role!(fp::data)),     // 目录 [built_at]：照 lm-detector 的格式造的小参考数据
+    ("fp-claude", role!(fp::claude)), // 配置目录 参数…：一道题的会话记录，等 Ctrl+C
+    ("fp-codex", role!(fp::codex)),   // CODEX_HOME 参数…：同上
     // 别的
     ("stun", role!(stun::run)),           // 沙箱目录：假的 STUN 服务器
     ("core-load", role!(core_load::run)), // 配置文件：假内核读配置（原来的 $T/core_load）

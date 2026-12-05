@@ -2,18 +2,23 @@ package com.cca.remote
 
 import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountCost
+import com.cca.remote.kit.AccountFingerprint
+import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostCost
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.nowEpoch
+import com.cca.remote.kit.roundAway
 import com.cca.remote.model.AccountMood
 import com.cca.remote.model.AccountTrouble
+import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.CostRemoved
 import com.cca.remote.model.CostScope
 import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
+import com.cca.remote.model.DemoTweaks
 import com.cca.remote.model.Pages
 import com.cca.remote.model.hostStatuses
 import com.cca.remote.model.hostedAccounts
@@ -36,10 +41,12 @@ import com.cca.remote.ui.UsageStats
 import com.cca.remote.ui.canWhy
 import com.cca.remote.ui.costOrphanNote
 import com.cca.remote.ui.costRemovedNote
+import com.cca.remote.ui.costUnattributedOld
 import com.cca.remote.ui.launchCommand
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,11 +122,15 @@ class AccountPagesTest {
         val usage = "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）"
         val tail = "最下面是这个账号在电脑上的会话，点击一个接入。"
         val net = all.firstNotNullOf { it.account.net }
-        val claude = named("工作").account.copy(net = null, exitTz = null)
+        // 演示的「工作」能检测模型（fp_can）：先当它不能
+        val claude = named("工作").account.copy(net = null, exitTz = null, fingerprintCan = false)
         assertEquals(head + "）。" + usage + "；" + tail, AccountDetail.tip(claude))
         assertEquals(head + "；刷新用量、改别名可以在这一页请电脑做）。" + usage + "；" + tail, AccountDetail.tip(claude, manage = true))
         val codex = claude.copy(tool = "codex", net = net, exitTz = false)
         assertEquals(head + "；刷新用量、改别名、重置额度、时区跟出口可以在这一页请电脑做）。" + usage + "和网络出口；" + tail, AccountDetail.tip(codex, manage = true))
+        // 能请电脑检测模型的（fp_can）
+        assertEquals(head + "；刷新用量、改别名、检测模型可以在这一页请电脑做）。" + usage + "；" + tail, AccountDetail.tip(claude.copy(fingerprintCan = true), manage = true))
+        assertEquals("没让远程管理：不说", head + "）。" + usage + "；" + tail, AccountDetail.tip(claude.copy(fingerprintCan = true)))
         assertEquals("没让远程管理：不说能请电脑做的", head + "）。" + usage + "和网络出口；" + tail, AccountDetail.tip(codex))
         val api = named("API").account
         assertEquals(head + "）。" + tail, AccountDetail.tip(api.copy(net = null)))
@@ -132,10 +143,14 @@ class AccountPagesTest {
         assertEquals(4, AccountDetail.costIndex(named("工作").account, dropped = false))
         assertEquals(5, AccountDetail.costIndex(named("Gemini").account, dropped = false))
         assertEquals(3, AccountDetail.costIndex(named("API").account, dropped = false))
-        // 书房组不再给的「备用」：那台电脑让这台手机远程管理时头下面多一块（问收起来还是留着），折合金额往后挪一项
+        // 书房组不再分配的「备用」：那台电脑让这台手机远程管理时头下面多一块（问删除还是保留），折合金额往后挪一项
         val spare = named("备用").account
         assertEquals("书房组", spare.dropped?.name)
         assertEquals(5, AccountDetail.costIndex(spare, dropped = true))
+        // 「模型检测」在折合金额、网络出口后面（截图的 account-fp 滚到它）
+        assertEquals(6, AccountDetail.fingerprintIndex(named("工作").account, dropped = false, cost = true))
+        assertEquals(7, AccountDetail.fingerprintIndex(spare, dropped = true, cost = true))
+        assertEquals(4, AccountDetail.fingerprintIndex(named("API").account, dropped = false, cost = false))
         // 第三方 API 账号没有折合金额那一节；用过「工作」的两台设备在菜单里（这台电脑在前）
         val api = named("API")
         assertFalse(CostSection.shows(api.account, api.host))
@@ -150,7 +165,7 @@ class AccountPagesTest {
         val hostList = state.hostStatuses()
         val orphans = Pages.costOrphans(hostList, CostScope.All)
         val removed = Pages.costRemoved(Pages.removedShares(hostList, all), hostList, CostScope.All)
-        // 第一台电脑放了「不在列表里的账号」「无法识别账号」：说都算进了合计，分别列在各组最后、最下面
+        // 第一台电脑放了「不在列表里的账号」「无法识别账号」：说前者算进了合计、列在各组最后，后者不算进、单独列在最下面
         assertEquals(listOf(Texts.costRemovedNote(null), Texts.costOrphanNote(null)), CostStats.notes(rows, hostList, orphans, removed, CostScope.All, null))
         // 没有账号：金额是 0，平均算不出来
         assertEquals(listOf(0L, null, 0L), CostTotal.figures(emptyList(), true))
@@ -178,13 +193,13 @@ class AccountPagesTest {
         val only = Pages.costRemoved(shares, hostList, CostScope.Device(office.key))
         assertEquals(listOf(shares.last().cost.total(false)), only.map { it.cost.total(false) })
         assertEquals(listOf("claude", "codex", "agy"), Pages.costGroups(rows, removed).map { it.tool })
-        // 合计里有它和「无法识别账号」：比只算列着的账号多
+        // 合计里有它（比只算列着的账号多），没有「无法识别账号」（cca 3.9.13 起不算进合计）
         val listed = CostTotal.figures(CostTotal.shown(rows, CostScope.All), false)[2] ?: 0L
         val orphans = Pages.costOrphans(hostList, CostScope.All)
-        assertTrue(orphans.isNotEmpty())
-        val extra = removed.sumOf { it.cost.total(false) } + orphans.sumOf { it.cost.total(false) }
+        assertTrue(orphans.sumOf { it.cost.total(false) } > 0)
+        val extra = removed.sumOf { it.cost.total(false) }
         assertTrue(extra > 0)
-        assertEquals(listed + extra, CostTotal.figures(CostTotal.parts(rows, removed, orphans, CostScope.All).costs, false)[2])
+        assertEquals(listed + extra, CostTotal.figures(CostTotal.parts(rows, removed, CostScope.All).costs, false)[2])
         // 别的电脑上没有列着这个账号：照加；列着它、那一行用过的设备里有这一台的，已经在里面了
         assertFalse(Pages.listedElsewhere("claude", shares.first().entry, shares.first().key, all, unknown = false))
         val work = named("工作").account
@@ -192,8 +207,8 @@ class AccountPagesTest {
     }
 
     /**
-     * 合计那一块（CostTotal.parts）：列着的账号、「不在列表里的账号」、「无法识别账号」都算进合计；分工具列时各工具那一行（带着它的「不在
-     * 列表里的账号」）加上「无法识别账号」那一行就是合计。看所有设备、只看工作室的 Mac mini、只看 office-imac（没和这台手机配对的）都是
+     * 合计那一块（CostTotal.parts）：列着的账号、「不在列表里的账号」算进合计，「无法识别账号」不算进（cca 3.9.13 起）；分工具列时各工具
+     * 那一行（带着它的「不在列表里的账号」）加起来就是合计。看所有设备、只看工作室的 Mac mini、只看 office-imac（没和这台手机配对的）都是
      */
     @Test
     fun costTotalIsItsLinesAddedUp() {
@@ -201,24 +216,23 @@ class AccountPagesTest {
         val rows = Pages.costRows(all)
         val shares = Pages.removedShares(hostList, all)
         for (scope in listOf(CostScope.All, CostScope.Device(DemoAccounts.STUDIO), CostScope.Device(DemoAccounts.OFFICE))) {
-            val p = CostTotal.parts(Pages.costListed(rows, scope), Pages.costRemoved(shares, hostList, scope), Pages.costOrphans(hostList, scope), scope)
+            val p = CostTotal.parts(Pages.costListed(rows, scope), Pages.costRemoved(shares, hostList, scope), scope)
             assertTrue("$scope 有金额", p.costs.isNotEmpty())
-            if (p.tools.isEmpty()) {
-                assertTrue("$scope：只有一种工具时不分开列，也没有单独的「无法识别账号」那一行", p.orphan.isEmpty())
-                continue
-            }
+            val orphans = Pages.costOrphans(hostList, scope).map { it.cost }
+            assertTrue("$scope：「无法识别账号」不算进合计", orphans.none { o -> p.costs.any { it === o } })
+            if (p.tools.isEmpty()) continue
             for (days in listOf(false, true)) {
                 val total = CostTotal.figures(p.costs, days)
-                val lines = p.tools.map { CostTotal.figures(it.second, days) } + listOf(CostTotal.figures(p.orphan, days))
+                val lines = p.tools.map { CostTotal.figures(it.second, days) }
                 for (i in 0..2) assertEquals("$scope $days $i", total[i] ?: 0L, lines.sumOf { it[i] ?: 0L })
             }
         }
-        // 所有设备：三种工具分开列，Claude 那一行带着「不在列表里的账号」，「无法识别账号」单独一行
+        // 所有设备：三种工具分开列，Claude 那一行带着「不在列表里的账号」
         val removed = Pages.costRemoved(shares, hostList, CostScope.All)
-        val p = CostTotal.parts(rows, removed, Pages.costOrphans(hostList, CostScope.All), CostScope.All)
+        val p = CostTotal.parts(rows, removed, CostScope.All)
         assertEquals(listOf("claude", "codex", "agy"), p.tools.map { it.first })
         assertEquals(rows.count { it.account.tool == "claude" && it.account.cost != null } + removed.size, p.tools.first().second.size)
-        assertTrue(p.orphan.isNotEmpty())
+        assertEquals(p.costs.size, p.tools.sumOf { it.second.size })
     }
 
     /** 一份折合金额（宿主给的样子）：这一周、今天各一项，都是 cents 美分 */
@@ -265,6 +279,132 @@ class AccountPagesTest {
         val tall = CostScale.make(rows, orphans, CostScope.All, false, now, removed = listOf(big))
         assertTrue(tall.top > plain.top)
         assertTrue(tall.top >= CostChart.maxUSD(listOf(big.cost.weeks)))
+    }
+
+    /**
+     * 一台电脑经几个 Team 配对（同一台电脑放上来两份，me 一样）：它自己的那几样只认一份（Pages.perMachine：照配对的先后取头一份）——「无法识别
+     * 账号」那一行、「不在列表里的账号」的各份、认不出账号的会话、以前的 cca 给的近 30 天认不出账号的金额；认得出账号的会话照旧都列
+     */
+    @Test
+    fun oneMachineCountsOnce() {
+        val (one, two) = state.hostStatuses()
+        val again = one.first.copy(pid = "c3".repeat(16), name = "工作室的 Mac mini（书房组）") to one.second
+        val single = listOf(one, two)
+        val twice = listOf(one, again, two)
+        val orphans = Pages.costOrphans(twice, CostScope.All)
+        assertEquals(Pages.costOrphans(single, CostScope.All).map { it.peer.pid }, orphans.map { it.peer.pid })
+        assertTrue("头一份的那台", orphans.none { it.peer.pid == again.first.pid })
+        val shares = { hosts: List<Pair<Peer, HostStatus>> -> Pages.removedShares(hosts, all).map { Triple(it.peer.pid, it.key, it.cost.total(false)) } }
+        assertEquals(shares(single), shares(twice))
+        for (order in CostSessionOrder.entries) {
+            fun items(hosts: List<Pair<Peer, HostStatus>>) = Pages.costSessions(hosts, order).groups.flatMap { it.items }
+            val unknown = items(single).count { it.session.account == null }
+            assertTrue("演示里有认不出账号的会话", unknown > 0)
+            assertEquals("$order：认不出账号的只认一份", unknown, items(twice).count { it.session.account == null })
+            assertEquals(
+                "$order：认得出账号的照旧都列",
+                items(single).count { it.session.account != null && it.peer.pid == one.first.pid },
+                items(twice).count { it.session.account != null && it.peer.pid == again.first.pid },
+            )
+        }
+        // 以前的 cca（只放了近 30 天认不出账号的金额）：同一台电脑的两份只算一次
+        val old = HostCost.fromJson(mapOf("me" to DemoAccounts.STUDIO, "unattributed" to 500))
+        val olds = listOf(one, again).map { (p, st) -> p to st.copy(cost = old) }
+        assertEquals(listOf(Texts.costUnattributedOld(500)), CostStats.notes(emptyList(), olds, emptyList(), emptyList(), CostScope.All, null))
+    }
+
+    /**
+     * 请电脑检测模型以后「正在检测」说到什么时候（AppState.fingerprintAsked）：等到比请的时候新的结论、请了 30 分钟、请了 5 分钟以后电脑封的
+     * 状态里还没在检测（这次没检测）都不再说；电脑正在检测（fpb）的照旧说
+     */
+    @Test
+    fun fingerprintAskedUntilAnswered() {
+        val p = state.peers.first()
+        val a = named("备用").account
+        val at = now - 60
+        val asked = state.copy(fingerprintAsks = mapOf(p.pid + "/" + a.id to at))
+        assertEquals(null, state.fingerprintAsked(p, a, now))
+        assertEquals(at, asked.fingerprintAsked(p, a, now))
+        assertEquals("请了 30 分钟", null, asked.fingerprintAsked(p, a, at + AppModel.FINGERPRINT_ASK_FOR))
+        // 演示里请了 20 秒以后换上新的结论（DemoTweaks.apply，fpTakes）：比请的时候新，算等到了
+        val tweaks = DemoTweaks().apply { fingerprint[a.id] = at }
+        val done = DemoAccounts.status(p.pid, p.name, now, tweaks)?.accounts?.first { it.id == a.id } ?: throw AssertionError("没有「备用」")
+        assertEquals(roundAway(at + DemoTweaks.fpTakes), done.fingerprint?.checkedEpoch)
+        assertEquals(listOf("ok", "ok"), done.fingerprint?.models?.map { it.verdict })
+        assertEquals(null, asked.fingerprintAsked(p, done, now))
+        val running = DemoAccounts.status(p.pid, p.name, at + 10, tweaks)?.accounts?.first { it.id == a.id } ?: throw AssertionError("没有「备用」")
+        assertTrue("20 秒内是正在检测", running.fingerprintBusy?.here == true && running.fingerprintBusy?.queued == false && running.fingerprint == null)
+        // 请了 5 分钟以后电脑封的状态（at）里没在检测：这次没检测；正在检测的照旧
+        val l = state.listing(p) ?: throw AssertionError("没有列表")
+        val late = asked.copy(listings = asked.listings + (p.pid to l.copy(status = l.status?.copy(at = at + AppModel.FINGERPRINT_START_IN))))
+        assertEquals(null, late.fingerprintAsked(p, a, now))
+        assertEquals(at, late.fingerprintAsked(p, running, now))
+    }
+
+    /**
+     * 演示的模型检测和真的 cca 一样一台电脑上一次只检测一个账号：后请的排队（since 是请的时候），前一个检测完隔一会儿（fpPause）才开始，
+     * 开始以后 since 是开始的时候
+     */
+    @Test
+    fun demoFingerprintQueue() {
+        val p = state.peers.first()
+        val spare = named("备用").account
+        val work = named("工作").account
+        val at = now - 600
+        val tweaks = DemoTweaks().apply {
+            fingerprint[spare.id] = at
+            fingerprint[work.id] = at + 1
+        }
+        fun busy(t: Double, a: AccountStatus) = DemoAccounts.status(p.pid, p.name, t, tweaks)?.accounts?.first { it.id == a.id } ?: throw AssertionError("没有「" + a.name + "」")
+        val first = busy(at + 10, spare).fingerprintBusy
+        val queued = busy(at + 10, work).fingerprintBusy
+        assertTrue("先请的在检测：" + first, first != null && !first.queued && first.since == roundAway(at))
+        assertTrue("后请的排队：" + queued, queued != null && queued.queued && queued.since == roundAway(at + 1))
+        val start = at + DemoTweaks.fpTakes + DemoTweaks.fpPause
+        val running = busy(start + 1, work).fingerprintBusy
+        assertTrue("前一个检测完、隔一会儿才开始：" + running, running != null && !running.queued && running.since == roundAway(start))
+        assertEquals(roundAway(start + DemoTweaks.fpTakes), busy(start + DemoTweaks.fpTakes, work).fingerprint?.checkedEpoch)
+    }
+
+    /**
+     * 改了模型检测的阈值，演示里已有的结果也照新的说（和真的 cca 一样）：比例到了阈值的正常（像要的模型），不到的疑似降智（不编像什么）；
+     * 比出来的都带着比例、阈值
+     */
+    @Test
+    fun demoThresholdRejudges() {
+        val p = state.peers.first()
+        fun work(threshold: Int?): AccountFingerprint {
+            val tweaks = DemoTweaks().apply { threshold?.let { fpThreshold[p.pid + "|claude"] = it } }
+            return DemoAccounts.status(p.pid, p.name, now, tweaks)?.accounts?.first { it.name == "工作" }?.fingerprint ?: throw AssertionError("「工作」没检测过")
+        }
+        val base = work(null)
+        assertEquals(listOf("ok", "downgraded"), base.models.map { it.verdict })
+        assertEquals(listOf(98, 12), base.models.map { it.sharePercent })
+        assertEquals(listOf(60, 60), base.models.map { it.threshold })
+        val low = work(10)
+        assertEquals(listOf("ok", "ok"), low.models.map { it.verdict })
+        assertEquals("Opus", low.models[1].like)
+        assertEquals(listOf(10, 10), low.models.map { it.threshold })
+        val high = work(99)
+        assertEquals(listOf("downgraded", "downgraded"), high.models.map { it.verdict })
+        assertNull(high.models[0].like)
+    }
+
+    /** 演示的模型检测：「工作」Opus 疑似降智（红的），「账号 2」Fable 只供参考、Opus 额度用完了，「个人」2 小时内不能再检测，「备用」还没检测过 */
+    @Test
+    fun demoFingerprints() {
+        val work = named("工作").account.fingerprint ?: throw AssertionError("「工作」没检测过")
+        assertTrue(work.alarming && work.auto)
+        assertEquals("工作室的 Mac mini", work.by)
+        assertEquals(listOf("ok", "downgraded"), work.models.map { it.shownVerdict })
+        val second = named("账号 2").account.fingerprint ?: throw AssertionError("「账号 2」没检测过")
+        assertFalse(second.alarming)
+        assertEquals(listOf(true, false), second.models.map { it.tentative })
+        assertEquals(listOf("ok", "limit"), second.models.map { it.shownVerdict })
+        assertFalse("在只看的电脑上：不能请", named("账号 2").account.fingerprintCan)
+        val personal = named("个人").account.fingerprint ?: throw AssertionError("「个人」没检测过")
+        assertTrue((personal.nextEpoch ?: 0.0) > now)
+        assertTrue(named("备用").account.let { it.fingerprint == null && it.fingerprintCan })
     }
 
     /** 会话用量按金额：各台电脑放上来的按金额挑的那一份，金额多的在前；都没放（以前的 cca）不给选，按金额时说只排得了最后使用的几个 */

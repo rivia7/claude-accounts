@@ -725,6 +725,13 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		tap_on content-desc "管理「工作室的 Mac mini」" || die "${d}：会话列表里找不到「⋯」"
 		sleep 1
 		shot "$d-machine-menu"
+		# 「⋯」里的「模型检测的阈值」：这台手机看得到账号的那几种工具（工作室的 Mac mini 上是 Claude、ChatGPT）；再点 Claude 的：能选的百分比
+		tap_on text "模型检测的阈值" || die "${d}：「⋯」里找不到「模型检测的阈值」"
+		sleep 1
+		shot "$d-machine-fp"
+		tap_on text "Claude 的阈值" || die "${d}：阈值那一页找不到「Claude 的阈值」"
+		sleep 1
+		shot "$d-machine-fp-claude"
 		page "$d" account --es tips off
 		tap_on content-desc "改别名" || die "${d}：账号页上找不到改别名的按钮"
 		sleep 1
@@ -734,12 +741,18 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		shot "$d-account-rename-dialog"
 		page "$d" account --ei account 1 --es tips off
 		shot "$d-account-manage"
-		# 书房组不再给的「备用」（工作室的 Mac mini 让这台手机远程管理）：账号页头下面问留着还是收起来
+		# 书房组不再分配的「备用」（工作室的 Mac mini 让这台手机远程管理）：账号页头下面问删除还是保留（「保留」「删除…」）
 		page "$d" account --ei account 2 --es tips off
 		shot "$d-account-dropped"
 		# 同一页从折合金额点进来（滚到「折合金额」）：头下面多了上面那一块，也要滚到它（AccountDetail.costIndex）
 		page "$d" account-cost --ei account 2 --es tips off
 		shot "$d-account-dropped-cost"
+		# 模型检测（照 iPhone 的 account-fp）：「工作」（Fable 正常、Opus 疑似降智，能请电脑再检测）、MacBook Air 上只看的「账号 2」
+		# （Fable 仅供参考、Opus 额度用完了）
+		page "$d" account-fp --es tips off
+		shot "$d-account-fp"
+		page "$d" account-fp --ei account 4 --es tips off
+		shot "$d-account-fp-view"
 		row_shots "$d"
 		reorder_drag "$d"
 		# 深色（Android 10 起系统才有深色模式）

@@ -45,6 +45,8 @@ struct AccountDetail: View {
                             }
                             RouteSection(account: a)
                         }
+                        // 模型检测（查「降智」，整行）：cca 有这个功能、或者留着上次的结论时
+                        if a.can.fingerprint || a.fingerprint != nil { FingerprintSection(account: a) }
                         // Team 给的账号：在哪些设备上用（整行，不进并排的两栏）
                         if a.can.devices { DevicesSection(account: a) }
                         // 邮箱助手：收登录邮件的 Gmail、最近的登录邮件、在浏览器里打开 / 复制验证码（整行）

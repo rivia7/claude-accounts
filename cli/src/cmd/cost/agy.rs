@@ -487,12 +487,16 @@ fn uri_path(p: &str) -> String {
 
 /// 只读地问一个会话库：有 -wal（可能有还没并回去的）时 -readonly，开不了（没有 -shm）或者没有 -wal 时 immutable。起不来、出错是 None
 fn query(db: &str, script: &str) -> Option<String> {
+    query_for(db, script, 30.0)
+}
+
+fn query_for(db: &str, script: &str, secs: f64) -> Option<String> {
     let run = |target: &str| -> Option<String> {
         let done = Proc::new(["sqlite3", "-readonly", "-batch", "-bail", target])
             .input(script.as_bytes())
             .stdout(Out::Capture)
             .stderr(Out::Null)
-            .timeout(30.0)
+            .timeout(secs)
             .run()
             .ok()?;
         (done.rc == 0).then(|| done.out())
@@ -504,6 +508,22 @@ fn query(db: &str, script: &str) -> Option<String> {
         }
     }
     run(&format!("file:{}?immutable=1", uri_path(db)))
+}
+
+/// 账号目录的摘要库（`conversation_summaries.db`）里某个会话的 `(title, preview)`；没有这一行、没装 sqlite3 或读不了是 None
+pub(crate) fn summary_row(db: &str, conv: &str) -> Option<(String, String)> {
+    let ok = !conv.is_empty() && conv.len() <= 128 && conv.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !ok || !have_sqlite3() {
+        return None;
+    }
+    let script = format!(
+        ".timeout 1000\n.mode list\n\
+         select hex(coalesce(title, '')), hex(coalesce(preview, '')) from conversation_summaries where conversation_id = '{conv}' limit 1;\n"
+    );
+    let out = query_for(db, &script, 2.0)?;
+    let line = out.lines().next()?;
+    let (t, p) = line.split_once('|')?;
+    Some((String::from_utf8(unhex(t)?).ok()?, String::from_utf8(unhex(p)?).ok()?))
 }
 
 /// 系统的 sqlite3 在不在（PATH 上有可执行的那一个）：没有时读不了会话库（Linux 上可能没装），状态栏里的本次金额不知道
@@ -550,7 +570,12 @@ impl CostScan {
         }
         let mut runs: Option<Vec<Run>> = None;
         let models = self.j.dict("am").expect("scan.json 核对过");
+        // 模型检测的对话（fingerprint/clean.rs：找到时就记下，问完删掉）不算
+        let purged = crate::cmd::fingerprint::clean::purged();
         for (p, conv) in files {
+            if purged.contains(&format!("agy:{conv}")) {
+                continue;
+            }
             live.insert(p.clone());
             let Some(now_stamp) = stamp(&p) else { continue };
             let Ok(st) = std::fs::metadata(&p) else { continue };

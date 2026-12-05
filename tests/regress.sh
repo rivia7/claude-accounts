@@ -100,7 +100,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -110,7 +110,7 @@ sl_wait() { local i; for i in $(seq 1 200); do grep -qF -- "$1" "$2" 2>/dev/null
 sl_pty() {   # sl_pty 命令 [环境…]：在真的终端里（script）运行 cca 的这条命令（状态栏开着），完了建 $T/sl.done；输出在 $T/sl.log
 	local c="$1"; shift; rm -f "$T/sl.done"
 	{ for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb SL_CMD="$c" /bin/bash -c 'eval "$SL_CMD"; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 }
 pass=0; fail=0
@@ -694,7 +694,7 @@ if sect 3e; then
 rs_pty() {   # rs_pty 环境…：在真的终端里（script，不设 CCA_TTY）运行 cca @alice --version，退出码写进 $T/rs.rc，完了建 $T/rs.done
 	rm -f "$T/rs.done" "$T/rs.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/rs.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
+		script -q "$T/rs.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 "$@" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; echo $? > "$CCA_T/rs.rc"; touch "$CCA_T/rs.done"' >/dev/null 2>&1
 }
 rs_last() { grep "^$1:" claude.log | tail -n 1; }   # 假 claude 最近一次记下的参数（ARGS）、环境（ENV）
@@ -955,7 +955,7 @@ ok "名字和服务器地址都变了（认不出）、非交互：说明哪个�
 # 在真的终端里（pty，不设 CCA_TTY）："换成哪个节点"和"现在重载吗"都要问得出来
 rm -f "$T/pty.done"
 { printf '%s\n' 3 y; for i in $(seq 1 300); do [ -f "$T/pty.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" \
+	script -q "$T/pty.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca @alice --version; touch "$CCA_T/pty.done"' >/dev/null 2>&1
 ok "认不出、在真的终端里：列出路由器上的节点让用户选一个代替（选 US-C9），账号表跟着改，问过之后重载，照常启动" '[ -f "$T/pty.done" ] && grep -q "3\. US-C9" "$T/pty.log" && grep -q "「US-C」换成了「US-C9」" "$T/pty.log" && grep -q "现在重载吗" "$T/pty.log" && tblok "t[\"alice@example.com\"] == \"US-C9\"" && [ "$(sel CCA-1)" = US-C9 ]'
 ok "用户自己选的代替节点不算改名（Team 的配置里写着 US-C 时照样要求 US-C）" 'cfgok "\"US-C\" not in c.get(\"node_renames\", {})"'
@@ -1497,7 +1497,7 @@ fi
 if sect 10e; then
 # 10e. 不用路由器、只用直连的第三方 API 账号
 H4="$T/home4"; mkdir -p "$H4/.claude"
-r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r4() { env -i LANG=en_US.UTF-8 HOME="$H4" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" PATH="$T/bin:$H4/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 r4 CCA_TTY="$(ans n n)" bash "$CCA" install >/dev/null 2>&1
 out=$(r4 CCA_TTY="$(ans solo https://api.example.com/anthropic "$S1" '')" cca add api 2>&1); rc=$?
 out2=$(r4 CCA_TTY="$(ans)" cca @solo --version 2>&1); rc2=$?
@@ -1670,7 +1670,7 @@ ok "（探测结果按 codex 程序缓存）" '[ "$(grep -c "FEATURES list" code
 cx_pty() {   # cx_pty：在真的终端里（script）、远程会话的开关开着运行 cca codex @alice（客户端跑在会话宿主里），退出码写进 $T/cx.rc，完了建 $T/cx.done
 	rm -f "$T/cx.done" "$T/cx.rc"
 	{ for i in $(seq 1 300); do [ -f "$T/cx.done" ] && break; sleep 0.1; done; } |
-		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
+		script -q "$T/cx.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 CCA_REMOTE=1 CCA_TTY="$(ans)" \
 		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cca codex @alice; echo $? > "$CCA_T/cx.rc"; touch "$CCA_T/cx.done"' >/dev/null 2>&1
 }
 CXF="ARGS: --no-daemon --disable system_proxy_fallback --disable respect_system_proxy"
@@ -2334,6 +2334,201 @@ run cca ls >/dev/null 2>&1
 ok "（收尾）删掉 agy.json：后面的用例照没用过 agy 写" '[ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
 
 fi
+if sect 10f3; then
+# 10f3. 模型检测（docs/dev/fingerprint.md）：cca [codex|agy] fingerprint 经每个账号自己的出口，在工具自己的交互会话里（不用打印模式）
+# 给旗舰、次旗舰各出三道题，照 lm-detector 的参考库看回复像哪个模型：更低的系列、认不出系列的旧型号、别家的算降智。参考数据从
+# lm-detector 的网站下载（假 curl 从 $T/fpdata 给 cca-test fp-data 造的小参考库：一个模型认一类数），缓存在 ~/.cca/fingerprint；
+# 假 claude / codex / agy 照 $T/fp_map 回（tests/tool/fake/fp.rs），每道题在 $T/fp.log 记一行，像真的工具一样留下会话记录、历史、
+# 会话库里的行：cca 问完一道就删掉它的会话（不留给统计折合金额、会话用量）。主动检测 2 小时一次：这一节反复检测同一个账号时带
+# CCA_FP_GAP=0；自动检测（cca _fp-auto）每天 6 点、18 点以后各一次，run 默认带着 CCA_FP_AUTO=off。回答像要的模型的比例不到阈值（每种工具一个，
+# 默认 60%，cca [codex|agy] fingerprint threshold）算疑似降智，改了阈值已有的结果照新的说。这台设备上的检测排一个队、一个一个来，上一个查完
+# 随机隔一会儿（run 带着 CCA_FP_PAUSE=0，查间隔的用例另设）。这一节最后删掉加的 Gemini 账号和 agy.json
+"$TESTBIN" fp-data "$T/fpdata"
+fgn() { grep -c "^$1" "$T/fp.log" 2>/dev/null; }   # fgn 开头：fp.log 里这样开头的有几行（FP-GET main chunks/、FP claude alice@example.com fable ……）
+fgold() { touch -t 202601010000 "$H/.cca/fingerprint/checked"; }   # 上次查新是很久以前：这次要查
+fgpk() { jok "len([k for k in d[\"keys\"] if k.startswith(\"$1:\")]) == $2" < "$H/.cca/fingerprint/purged.json"; }   # fgpk 工具 个数：purged.json 里记着这么多个这种工具删掉的会话
+FGP="$H/.cca/fingerprint"; FGH=$(hostname -s)   # 检测记下的设备名：不经 Team 的账号记这台的主机名
+AD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); AJ="$AD/claude/.claude.json"; KAD=$(ls -d "$H"/.cca/accounts/kimi-*); fgkey=$(kc kimi)
+mv claude.log "$T/fg-claude.keep"; : > claude.log; : > "$T/fp.log"; rm -f "$T/fp_map"; mv "$T/claude.key" "$T/fg-claude.key" 2>/dev/null
+out=$(run COLUMNS=160 CLAUDECODE=1 ANTHROPIC_API_KEY=sk-inherited-0000 ANTHROPIC_BASE_URL=https://gw.example.com cca fingerprint alice kimi 2>&1); rc=$?
+FGW=$(cd "$FGP/work" 2>/dev/null && pwd -P); FGS=$(printf '%s' "$FGW" | sed 's/[^A-Za-z0-9]/-/g')
+fga=$(grep "^ARGS: --safe-mode " claude.log | head -n 1); fge=$(grep -A1 "^ARGS: --safe-mode " claude.log | grep "^ENV: " | head -n 1)
+fgk=$(grep "^ARGS: --settings .* --session-id " claude.log | head -n 1); fgke=$(grep -A1 "^ARGS: --settings .* --session-id " claude.log | grep "^ENV: " | head -n 1)
+ok "cca fingerprint：先下载参考数据（lm-detector 的网站：bundle.json 和两块检测器），解压、核对后缓存在 ~/.cca/fingerprint" '[ "$(fgn "FP-GET main bundle.json")" = 1 ] && [ "$(fgn "FP-GET main chunks/shared_detector.bin.")" = 2 ] && [ -s "$H/.cca/fingerprint/data.bin" ] && [ -f "$H/.cca/fingerprint/checked" ] && printf "%s" "$out" | grep -q "正在下载模型检测的参考数据"'
+ok "cca fingerprint：每个账号的旗舰（Fable）、次旗舰（Opus）回复都像要的系列：正常，带着回答像要的模型的比例，说最像参考库里的哪个模型；几个账号一个一个来；注明参考数据的日期和模型数、百分比是什么、阈值多少" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "正在检测模型：2 个账号一个一个来，每个要几分钟，中间随机隔一会儿" && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +正常 100% +像 Claude Fable 5.2$" && printf "%s" "$out" | grep -qE "^ +Opus +正常 100% +像 Claude Opus 5.5$" && printf "%s" "$out" | grep -qE "^kimi +Fable +正常 100%" && printf "%s" "$out" | grep -q "参考数据 2026-11-20（lm-detector，10 个模型）" && printf "%s" "$out" | grep -qF "百分比是回答像要的模型的比例，不到 60% 算疑似降智（cca fingerprint threshold 改）"'
+ok "cca fingerprint：一道题一个交互会话，各出三道题；都在 cca 自己的空目录 ~/.cca/fingerprint/work 里开" '[ "$(fgn "FP claude alice@example.com fable ")" = 3 ] && [ "$(fgn "FP claude alice@example.com opus ")" = 3 ] && [ "$(fgn "FP claude kimi ")" = 6 ] && [ -n "$FGW" ] && [ "$(grep "^FP claude " "$T/fp.log" | grep -cvF " cwd=$FGW")" = 0 ]'
+ok "检测会话的参数：--safe-mode（不读 CLAUDE.md、技能、钩子）、不给工具、低思考强度、换成检测用的系统提示、--session-id 定会话记录，题目是开场的第一句；不是打印模式" 'printf "%s" "$fga" | grep -qE "^ARGS: --safe-mode --strict-mcp-config --tools  --model fable --effort low --system-prompt You are operating inside a formal reporting workflow\..* --session-id [0-9a-f-]{36} -- .+" && ! printf "%s" "$fga" | grep -qE " (-p|--print) "'
+ok "检测会话的环境：账号自己的配置目录、经账号的端口出去；继承来的 ANTHROPIC_*、CLAUDECODE 不带（不然 Claude Code 当成套在别的会话里）" 'printf "%s" "$fge" | grep -qF "CLAUDE_CONFIG_DIR=$AD/claude https_proxy=http://192.0.2.10:7901 " && printf "%s" "$fge" | grep -q "ANTHROPIC_API_KEY=unset" && printf "%s" "$fge" | grep -q "ANTHROPIC_BASE_URL=unset" && printf "%s" "$fge" | grep -q "CLAUDECODE=unset"'
+ok "第三方 API 账号也检测：经它自己的地址（--settings 带地址和 apiKeyHelper；直连，不走代理），key 由 apiKeyHelper 交给 Claude Code，不进命令行和环境变量" 'printf "%s" "$fgk" | grep -q "^ARGS: --settings {.* --safe-mode " && printf "%s" "$fgke" | grep -q "https_proxy=unset" && printf "%s" "$fgke" | grep -q "ANTHROPIC_API_KEY=unset" && [ -n "$fgkey" ] && [ "$(cat "$T/claude.key")" = "$fgkey" ] && ! grep -qF "$fgkey" claude.log "$T/env.log"'
+ok "检测前像平时起会话一样同步账号的 .claude.json：工作目录记上信任过（Claude Code 不再问）；结论存进账号目录的 fingerprint.json（600），记着在哪台设备上、是主动检测的" 'trust_ok "$AJ" "$FGW" && trust_ok "$KAD/claude/.claude.json" "$FGW" && [ "$(stat -f %Lp "$AD/fingerprint.json")" = 600 ] && [ -f "$KAD/fingerprint.json" ] && jok "d[\"by\"] == \"$FGH\" and d[\"kind\"] == \"manual\"" < "$AD/fingerprint.json"'
+ok "问完一道就删掉它的会话（不留给折合金额、会话用量）：共享的 projects 里检测的工作目录那一个整个删掉，history.jsonl 里交的题目去掉；删掉的记进 ~/.cca/fingerprint/purged.json（600），12 个" '[ -n "$FGS" ] && [ ! -e "$H/.claude/projects/$FGS" ] && [ -f "$H/.claude/history.jsonl" ] && ! grep -qF "/fingerprint/work" "$H/.claude/history.jsonl" && [ "$(stat -f %Lp "$FGP/purged.json")" = 600 ] && fgpk claude 12'
+# 主动检测 2 小时一次（哪台设备查的、自动的主动的都算）：刚查过的不再查，说上次几点在哪台设备上查的、几点以后可以再查；都不查时不下载参考数据
+: > "$T/fp.log"
+out=$(runev COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
+fgj=$(run cca fingerprint alice --json 2>/dev/null)
+fgre='^alice@example.com +([0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2} 在 .+ 上检测过，([0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2} 以后可以再检测$'
+ok "2 小时内主动检测过：不再检测（不起会话、不下载参考数据），说上次几点在哪台设备上检测的、几点以后可以再检测；一个都没检测时退出码 1，fail 事件是 fp_recent；--json 里是 skipped（recent），带着上次的结论" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "$fgre" && printf "%s" "$out" | grep -qF " 在 $FGH 上检测过，" && [ "$(fgn "FP claude")" = 0 ] && [ "$(fgn FP-GET)" = 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_recent\" and \"以后可以再检测\" in e[\"message\"]" && printf "%s" "$fgj" | jok "d[\"accounts\"][0][\"skipped\"][\"why\"] == \"recent\" and d[\"accounts\"][0][\"result\"] is None and d[\"accounts\"][0][\"last\"][\"models\"][0][\"verdict\"] == \"ok\""'
+# 各种结论（两个账号同时检测）：像别家、像同一家更低的系列、工具换了模型、回复前用了工具
+printf '%s\n' 'alice@example.com fable like=deepseek-v4' 'alice@example.com opus like=claude-sonnet-5-5' 'kimi fable served=claude-sonnet-5-5' 'kimi opus tools' > "$T/fp_map"
+: > "$T/fp.log"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice kimi 2>&1); rc=$?
+ok "回复像别家的模型、像同一家更低的系列：像要的模型的比例不到阈值，疑似降智，说阈值和另外的像什么（DeepSeek V4、Claude Sonnet 5.5）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似降智 0% +阈值 60%，另有 100% 像 DeepSeek V4$" && printf "%s" "$out" | grep -qE "^ +Opus +疑似降智 0% +阈值 60%，另有 100% 像 Claude Sonnet 5.5$"'
+ok "工具记下的模型不是要的系列：账号用不了这个模型，说换成了哪个，不再出这个模型的下一道题；回答前用了工具：判断不了" 'printf "%s" "$out" | grep -qE "^kimi +Fable +账号用不了这个模型 +Claude Code 改用了 claude-sonnet-5-5$" && [ "$(fgn "FP claude kimi fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +回答前用了工具$" && [ "$(fgn "FP claude kimi opus ")" = 3 ]'
+ok "参考数据当天查过：不再下载" '[ "$(fgn FP-GET)" = 0 ]'
+fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$fgj" > "$T/guifx/fingerprint.json"   # App 的契约测试（10h）解码它
+ok "--json：kind 是 fingerprint，参考数据的日期、模型数，每个系列的结论（要的模型、结论、像要的模型的比例 share、阈值、把握、像什么、最像的模型）" '[ $rc -eq 0 ] && printf "%s" "$fgj" | jok "d[\"kind\"] == \"fingerprint\" and d[\"tool\"] == \"claude\" and d[\"data\"][\"models\"] == 10 and d[\"data\"][\"built_at\"] == \"2026-11-20T08:00:00.000Z\" and d[\"accounts\"][0][\"skipped\"] is None and [[m[\"series\"], m[\"request\"], m[\"verdict\"], m[\"like\"], m[\"top\"][\"id\"], m[\"tentative\"], m[\"threshold\"]] for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [[\"fable\", \"fable\", \"downgraded\", \"DeepSeek\", \"deepseek-v4\", False, 60], [\"opus\", \"opus\", \"downgraded\", \"Sonnet\", \"claude-sonnet-5-5\", False, 60]] and d[\"accounts\"][0][\"result\"][\"models\"][1][\"confidence\"] > 0.99 and all(m[\"share\"] < 0.01 for m in d[\"accounts\"][0][\"result\"][\"models\"])"'
+fgs=$(gj state); printf '%s' "$fgs" > "$T/guifx/state_fingerprint.json"
+ok "_gui state：账号上有上次检测的结论（fingerprint：在哪台设备上查的 by、是不是自动查的 auto、主动检测要等到 next_epoch，上次以后 2 小时），can.fingerprint 是 true；没在检测时 fingerprint_busy 是 null" 'printf "%s" "$fgs" | jok "(lambda f: f[\"models\"][1][\"verdict\"] == \"downgraded\" and f[\"by\"] == \"$FGH\" and f[\"auto\"] is False and abs(f[\"next_epoch\"] - f[\"checked_epoch\"] - 7200) < 1)(acct(0, \"alice@example.com\")[\"fingerprint\"]) and acct(0, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True and acct(0, \"alice@example.com\")[\"fingerprint_busy\"] is None and acct(0, \"kimi\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"unavailable\""'
+# 阈值（每种工具一个，默认 60%）：config.json 的 fp_threshold 只写不是默认的；改了以后已有的结果照新的阈值说（读的时候重新判断，不用再检测）。
+# 拿 alice 的 Fable 当例子：把存下的比例改成 65%（60% 时正常，70% 时疑似降智）
+"$TESTBIN" edit "j=$AD/fingerprint.json" 'j["models"][0]["share"] = 0.65'
+fgt0=$(run cca fingerprint threshold 2>&1); fgs0=$(gj state)
+out=$(runev cca fingerprint threshold 70 2>&1); rc=$?; fgs=$(gj state)
+ok "cca fingerprint threshold：不写是说现在的阈值（默认 60%）和怎么改；改成 70%：存进 config.json 的 fp_threshold，result 事件 fp_threshold 带着那句话" 'printf "%s" "$fgt0" | grep -qF "Claude 的模型检测：回答像要的模型的比例不到 60% 算疑似降智（默认）" && printf "%s" "$fgt0" | grep -qF "cca fingerprint threshold default" && [ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已改好：Claude 的回答像要的模型的比例不到 70% 算疑似降智，已有的结果也照这个说" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"fp_threshold\" and \"70%\" in e[\"message\"]" && cfgok "c[\"fp_threshold\"] == {\"claude\": 70}"'
+ok "改了阈值，已有的结果照新的说：像要的模型的比例 65%，60% 时正常，70% 时疑似降智（threshold 记着照哪个说的）；_gui state 的 config.fingerprint_threshold 是三种工具各自的阈值、默认的、能选的" 'printf "%s" "$fgs0" | jok "(lambda m: m[\"verdict\"] == \"ok\" and m[\"threshold\"] == 60 and m[\"share\"] == 0.65)(acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"][0])" && printf "%s" "$fgs" | jok "(lambda m: m[\"verdict\"] == \"downgraded\" and m[\"threshold\"] == 70 and m[\"share\"] == 0.65)(acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"][0]) and (lambda t: t[\"tools\"] == {\"claude\": 70, \"codex\": 60, \"agy\": 60} and t[\"default\"] == 60 and t[\"min\"] == 1 and t[\"max\"] == 99 and 60 in t[\"choices\"])(d[\"config\"][\"fingerprint_threshold\"])"'
+out=$(run cca fingerprint threshold 100 2>&1); rc=$?
+ok "阈值不是 1～99 的整数：不改，说能写什么" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "阈值要是 1～99 之间的整数（百分比），比如 70；改回默认的 60% 用 default" && cfgok "c[\"fp_threshold\"] == {\"claude\": 70}"'
+run cca codex fingerprint threshold 45% >/dev/null 2>&1
+out=$(run cca fingerprint threshold default 2>&1); rc=$?; fgs=$(gj state)
+ok "每种工具一个阈值（cca codex fingerprint threshold 45% 只改 ChatGPT 的）；改回默认的：config.json 里不再写，结果照 60% 说" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已改回默认：Claude 的回答像要的模型的比例不到 60% 算疑似降智" && cfgok "c[\"fp_threshold\"] == {\"codex\": 45}" && printf "%s" "$fgs" | jok "d[\"config\"][\"fingerprint_threshold\"][\"tools\"] == {\"claude\": 60, \"codex\": 45, \"agy\": 60} and acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"ok\""'
+run cca codex fingerprint threshold default >/dev/null 2>&1
+ok "三种工具都是默认的：config.json 里没有 fp_threshold" 'cfgok "\"fp_threshold\" not in c"'
+# 更低的系列、更高的系列，只出一道题（只供参考）；不像模型写的、有效回复不够；额度用完了、一直不答
+printf '%s\n' '* fable like=claude-opus-5-5' '* opus like=claude-fable-5-2' > "$T/fp_map"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_ASKS=1 cca fingerprint alice 2>&1)
+ok "要 Fable 回复像 Opus：疑似降智；要 Opus 回复像 Fable（更高的系列）：和要的不一样；只有一份有效回复时没有校准过的概率：只看最像的那一个，不说比例、阈值，注明仅供参考" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似降智 +像 Claude Opus 5.5，仅供参考$" && printf "%s" "$out" | grep -qE "^ +Opus +和要的不一样 +像 Claude Fable 5.2，仅供参考$"'
+printf '%s\n' '* fable sorted' '* opus short' > "$T/fp_map"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1)
+ok "回复里的数排过序（不像模型直接写的）、写得太少：判断不了，说明为什么" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +判断不了 +回答不像模型直接写的$" && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +有效的回答不够$"'
+printf '%s\n' '* fable error=API Error: Rate limit reached for requests' '* opus hang' > "$T/fp_map"; : > "$T/fp.log"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_WAIT=1 cca fingerprint alice 2>&1)
+ok "工具记下额度用完了：额度用完了，不再出下一道题；一直不答：到时间就结束（CCA_FP_WAIT），没检测成；会话都关掉了" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +额度用完了 +API Error: Rate limit reached for requests" && [ "$(fgn "FP claude alice@example.com fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +没检测成 +等了 [0-9]+ 秒没答完" && [ "$(fgn "FP claude alice@example.com opus ")" = 1 ] && gone "$T/fake_fp"'
+# Claude Code 交题目以前问要不要换个模型（要的模型要另外付费：真账号上看到的那个框；这周的额度用完了：程序里的「Credits」框）：
+# 不替用户选、一个键都不按（选了就换成别的模型或者另外花钱；按 Ctrl+C、Esc 它当成换成默认的模型，接着就把题目交出去了），马上结束
+# 会话（不等到 CCA_FP_WAIT）
+printf '%s\n' '* fable credits' '* opus credits=week' > "$T/fp_map"; : > "$T/fp.log"
+t0=$(date +%s); out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice 2>&1); t1=$(date +%s)
+ok "Claude Code 问要不要换个模型：一个键都不按、马上结束会话；要另外付费：账号用不了这个模型；这周的额度用完了：额度用完了；照框里的原话说（不带「Switch models?」），不再出下一道题" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +账号用不了这个模型 +要另外付费：Fable 5.2 runs on usage credits, purchased separately from your plan\." && grep -q "You don.t have usage credits yet\." "$AD/fingerprint.json" && printf "%s" "$out" | grep -qE "^ +Opus +额度用完了 +You.ve reached your Opus limit for this week\." && ! printf "%s" "$out" | grep -q "Switch models" && [ "$(fgn "FP claude alice@example.com fable ")" = 1 ] && [ "$(fgn "FP claude alice@example.com opus ")" = 1 ] && [ "$(fgn FP-KEY)" = 0 ] && [ $((t1 - t0)) -lt 30 ] && gone "$T/fake_fp"'
+# 跳过的：没登录、出口在受限地区、端口不通（一个都没检测时退出码 1）
+rm -f "$T/fp_map"; cp "$AJ" "$T/fg-alice.json"; "$TESTBIN" edit "j=$AJ" 'j.pop("oauthAccount")'; : > "$T/fp.log"
+out=$(runev COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
+cp "$T/fg-alice.json" "$AJ"
+ok "没登录的账号：不检测，说没登录；一个都没检测时退出码 1，fail 事件说为什么（not_logged_in：App、手机照它给「登录」）" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +没登录" && [ "$(fgn "FP claude")" = 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"not_logged_in\" and \"没登录\" in e[\"message\"]"'
+mkdir -p "$T/loc"; printf CN > "$T/loc/7901"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
+rm -f "$T/loc/7901"
+ok "出口在受限地区：不拿账号去问，照出口检测的说法说明" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +出口在中国大陆.*，不检测" && [ "$(fgn "FP claude")" = 0 ]'
+cp "$R/listening" "$T/fg-listening"; unlisten 7901
+fgj=$(runev CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; printf '%s' "$fgj" > "$T/guifx/fingerprint_skipped.json"
+cp "$T/fg-listening" "$R/listening"
+ok "端口不通：说明；--json 里是 skipped（原因、说法），带着上次的结论（last）；fail 事件是 port_closed" '[ $rc -eq 1 ] && printf "%s" "$fgj" | jok "d[\"accounts\"][0][\"skipped\"][\"why\"] == \"port\" and \"7901\" in d[\"accounts\"][0][\"skipped\"][\"text\"] and d[\"accounts\"][0][\"result\"] is None and d[\"accounts\"][0][\"last\"][\"models\"][0][\"series\"] == \"fable\"" && [ "$(fgn "FP claude")" = 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"port_closed\""'
+# 参考数据：一天看一次有没有新的；有新的才下载检测器；网站连不上换镜像；都连不上时用旧的；一份都没有时报错
+fgold; : > "$T/fp.log"
+run CCA_FP_GAP=0 cca fingerprint alice >/dev/null 2>&1
+ok "上次查新是一天以前：只取 bundle.json 看一眼，检测器没变就不下载，记下这次查过" '[ "$(fgn "FP-GET main bundle.json")" = 1 ] && [ "$(fgn "FP-GET main chunks/")" = 0 ] && [ -n "$(find "$H/.cca/fingerprint/checked" -mmin -5)" ]'
+"$TESTBIN" fp-data "$T/fpdata" 2026-11-27T08:00:00.000Z; fgold; : > "$T/fp.log"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1)
+ok "lm-detector 发布了新的参考数据：下载新的检测器，结论照新的" '[ "$(fgn "FP-GET main chunks/")" = 2 ] && printf "%s" "$out" | grep -q "参考数据 2026-11-27"'
+"$TESTBIN" fp-data "$T/fpdata" 2026-11-28T08:00:00.000Z; fgold; touch "$T/fp_down"; : > "$T/fp.log"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1)
+ok "lm-detector 的网站连不上：换它在国内的镜像（cdn.jsdmirror.com）" '[ "$(fgn "FP-GET main")" = 0 ] && [ "$(fgn "FP-GET mirror bundle.json")" = 1 ] && [ "$(fgn "FP-GET mirror chunks/")" = 2 ] && printf "%s" "$out" | grep -q "参考数据 2026-11-28"'
+"$TESTBIN" fp-data "$T/fpdata" 2026-11-29T08:00:00.000Z; fgold; touch "$T/fp_mirror_down"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
+ok "网站和镜像都连不上：接着用缓存的旧数据，下次还会再查" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "参考数据 2026-11-28" && [ -z "$(find "$H/.cca/fingerprint/checked" -mmin -5)" ]'
+rm -f "$H/.cca/fingerprint/data.bin"; : > "$T/fp.log"
+out=$(runev CCA_FP_GAP=0 cca fingerprint alice --json 2>&1); rc=$?
+ok "一份参考数据都没有又下载不了：退出码非 0，说下载不了（fail 事件的 code 是 fp_data），不起检测会话" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "下载不了模型检测的参考数据" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_data\"" && [ "$(fgn "FP claude")" = 0 ]'
+rm -f "$T/fp_down" "$T/fp_mirror_down"
+# 检测途中：_gui state 的 fingerprint_busy 说正在检测（here：在这台设备上）；再检测一次（App、手机上又点了一次）不起第二个，说正在检测。
+# 按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉，退出码 130；没问完的那一道的会话留下了，下一次检测完补删（下面 Codex 那次）
+printf '%s\n' '* fable hang' > "$T/fp_map"; : > "$T/fp.log"
+run CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice >/dev/null 2>&1 & fgp=$!
+for i in $(seq 1 100); do [ "$(fgn "FP claude alice")" -gt 0 ] && ls "$H/.claude/projects/$FGS"/*.jsonl >/dev/null 2>&1 && break; sleep 0.1; done
+fgst=$(gj state); fghs=$(grep -c "/fingerprint/work" "$H/.claude/history.jsonl"); fgsid=$(ls "$H/.claude/projects/$FGS" 2>/dev/null | sed -n 's/\.jsonl$//p' | head -n 1); fgn0=$(fgn "FP claude")
+out=$(runev COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
+ok "检测途中：_gui state 的 fingerprint_busy 说这台设备上正在检测这个账号（here、by、开始的时间）；再检测一次不起第二个，说这个账号正在检测（fail 事件是 fp_busy）；没问完的这一道的会话这时还在" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +这个账号正在检测$" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_busy\"" && [ "$(fgn "FP claude")" = "$fgn0" ] && printf "%s" "$fgst" | jok "(lambda b: b[\"here\"] is True and b[\"by\"] == \"$FGH\" and b[\"since\"] > 0 and \"queued\" not in b)(acct(0, \"alice@example.com\")[\"fingerprint_busy\"]) and acct(0, \"kimi\")[\"fingerprint_busy\"] is None" && [ "$fghs" -ge 1 ] && [ -n "$fgsid" ]'
+fgcp=$fgp; ps -o command= -p "$fgp" | grep -q 'cca fingerprint' || fgcp=$(pgrep -P "$fgp" | head -n 1)
+t0=$(date +%s); kill -TERM "${fgcp:-$fgp}"; wait "$fgp"; rc=$?
+gone "$T/fake_fp"; fgleft=$(pgrep -f "$T/fake_fp"); t1=$(date +%s); sleep 0.5
+ok "检测途中按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉（不等 60 秒），退出码 130，不留临时目录" '[ "$rc" = 130 ] && [ "$(fgn "FP claude alice")" -gt 0 ] && [ -z "$fgleft" ] && [ $((t1 - t0)) -lt 6 ] && [ -z "$(ls -d "$H"/.cca/fingerprint/run.* 2>/dev/null)" ]'
+pkill -f "$T/fake_fp"; rm -f "$T/fp_map"
+# Codex：dave（官方账号，7903）。回复像认不出系列的旧型号算降智；额度用完了
+printf '%s\n' '* gpt-6.2-astra like=gpt-5.4' "* gpt-6.2-sol error=You've hit your usage limit." > "$T/fp_map"
+mv codex.log "$T/fg-codex.keep"; : > codex.log; : > "$T/fp.log"
+out=$(run COLUMNS=160 cca codex fingerprint dave 2>&1); rc=$?
+DD=$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)
+fgc=$(grep "^ARGS: .*model_instructions_file=" codex.log | head -n 1); fgce=$(grep -A1 "^ARGS: .*model_instructions_file=" codex.log | grep "^ENV: " | head -n 1)
+ok "cca codex fingerprint：旗舰 Astra、次旗舰 Sol；回复像认不出系列的旧型号：疑似降智（像 GPT-5.4）；Codex 记下额度用完了：额度用完了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +疑似降智 0% +阈值 60%，另有 100% 像 GPT-5.4$" && printf "%s" "$out" | grep -qE "^ +Sol +额度用完了 +You.ve hit your usage limit" && [ "$(fgn "FP codex dave@example.com gpt-6.2-astra ")" = 3 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 1 ]'
+ok "Codex 的检测会话：-m 要的模型、低思考强度、换成检测用的说明文件、工作目录事先信任、题目不记进输入历史，题目是开场的第一句（不是 codex exec）；经账号的端口，CODEX_HOME 是账号的" 'printf "%s" "$fgc" | grep -qF -- "-m gpt-6.2-astra -c model_reasoning_effort=\"low\" -c model_instructions_file=\"$H/.cca/fingerprint/system.md\" -c projects.\"$FGW\".trust_level=\"trusted\"" && printf "%s" "$fgc" | grep -qF -- "-c history.persistence=\"none\"" && printf "%s" "$fgc" | grep -qE " -- .+" && ! printf "%s" "$fgc" | grep -qE "^ARGS: (.* )?exec " && printf "%s" "$fgce" | grep -qF "CODEX_HOME=$DD/codex " && printf "%s" "$fgce" | grep -qF "https_proxy=http://192.0.2.10:7903 " && grep -qF "You are operating inside a formal reporting workflow." "$H/.cca/fingerprint/system.md"'
+ok "问完一道就删掉 Codex 的会话：会话记录、session_index.jsonl 里的那一行、会话库（threads）和日志库（logs）里的行；purged.json 记下 4 个" '[ -z "$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null)" ] && ! grep -qF "\"fp\"" "$H/.codex/session_index.jsonl" && [ "$(sqlite3 "$H/.codex/state_5.sqlite" "select count(*) from threads where title = '"'"'fp'"'"'")" = 0 ] && [ "$(sqlite3 "$H/.codex/logs_1.sqlite" "select count(*) from logs")" = 0 ] && fgpk codex 4'
+ok "检测被打断时没问完的那一道留下的会话：下一次检测（哪种工具的都行）完了补删" '[ ! -e "$H/.claude/projects/$FGS" ] && ! grep -qF "/fingerprint/work" "$H/.claude/history.jsonl" && [ -f "$FGP/swept" ] && grep -qF "\"claude:$fgsid\"" "$FGP/purged.json"'
+cat codex.log >> "$T/fg-codex.keep"; mv "$T/fg-codex.keep" codex.log
+# 排队：这台设备上一次只检测一个账号（三种工具的、自动的主动的、终端里和 App、手机上点的排同一个队，先来的先查），上一个查完随机隔一会儿
+# 再开始下一个。排着队的：_gui state 的 fingerprint_busy 带 queued，再检测一次说在排队；按 Ctrl-C 收回号、不再算在排队
+fgqgone() { for i in $(seq 1 40); do [ -z "$(ls "$FGP/queue" 2>/dev/null | grep '^[0-9]')" ] && return 0; sleep 0.1; done; return 1; }   # 排着的号都没了
+fgqhas() { for i in $(seq 1 100); do ls "$FGP/queue" 2>/dev/null | grep -q '^[0-9]' && return 0; sleep 0.1; done; return 1; }   # 有人排着
+fgkill() { local p=$1 c=$1; ps -o command= -p "$p" | grep -q 'cca fingerprint' || c=$(pgrep -P "$p" | head -n 1); kill -TERM "${c:-$p}"; wait "$p"; }   # 停掉后台的 cca fingerprint，返回它的退出码
+printf '%s\n' 'alice@example.com fable hang' > "$T/fp_map"; : > "$T/fp.log"
+run CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice >/dev/null 2>&1 & fgp=$!
+for i in $(seq 1 100); do [ "$(fgn "FP claude alice")" -gt 0 ] && break; sleep 0.1; done
+run CCA_FP_GAP=0 cca fingerprint kimi > "$T/fgq.out" 2>&1 & fgq=$!
+fgqhas; fgst=$(gj state); fgn0=$(fgn "FP claude kimi")
+out=$(runev COLUMNS=160 CCA_FP_GAP=0 cca fingerprint kimi 2>&1); rc=$?
+ok "前面有检测在做：后来的排着队（不起会话）；_gui state 的 fingerprint_busy 带 queued（正在做的那个不带）；排着队的账号再检测一次，说在排队（fail 事件是 fp_busy）" '[ "$fgn0" = 0 ] && printf "%s" "$fgst" | jok "acct(0, \"kimi\")[\"fingerprint_busy\"][\"queued\"] is True and acct(0, \"kimi\")[\"fingerprint_busy\"][\"here\"] is True and \"queued\" not in acct(0, \"alice@example.com\")[\"fingerprint_busy\"]" && [ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^kimi +这个账号在排队等着检测$" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_busy\""'
+fgkill "$fgq"; rc=$?; fgqgone; fgst=$(gj state)
+ok "排着队时按 Ctrl-C：不等了，退出码 130，号收回，这个账号不再算在排队、一道题都没问" '[ "$rc" = 130 ] && fgqgone && printf "%s" "$fgst" | jok "acct(0, \"kimi\")[\"fingerprint_busy\"] is None" && [ "$(fgn "FP claude kimi")" = 0 ]'
+run CCA_FP_GAP=0 cca fingerprint kimi > "$T/fgq.out" 2>&1 & fgq=$!
+fgqhas; fgkill "$fgp"; wait "$fgq"; rc=$?; pkill -f "$T/fake_fp"
+ok "前面的检测结束了：排着的接着检测（没有和它一起问）；开始前说要排在几个检测后面" '[ $rc -eq 0 ] && [ "$(fgn "FP claude kimi")" = 6 ] && grep "^FP claude " "$T/fp.log" | head -n 1 | grep -q " alice@example.com " && grep -qF "这台设备上还有 1 个模型检测在做或排着队，排在它们后面" "$T/fgq.out" && grep -qE "^kimi +Fable +正常 100%" "$T/fgq.out"'
+rm -f "$T/fp_map"; : > "$T/fp.log"
+run CCA_FP_GAP=0 CCA_FP_PAUSE=2 cca fingerprint alice >/dev/null 2>&1 & fgp=$!
+run CCA_FP_GAP=0 CCA_FP_PAUSE=2 cca fingerprint kimi >/dev/null 2>&1 & fgq=$!
+wait "$fgp"; fgr1=$?; wait "$fgq"; fgr2=$?
+fgseq=$(grep "^FP claude " "$T/fp.log" | awk '{ print $3 }' | uniq | wc -l | tr -d ' ')
+fggap=$(grep "^FP claude " "$T/fp.log" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^t=/) t = substr($i, 3); if (NR > 1 && $3 != a) print t - p; a = $3; p = t }')
+ok "两条命令同时检测两个账号：一个一个来（问题不交错），上一个查完随机隔一会儿（CCA_FP_PAUSE=2）再开始下一个" '[ $fgr1 -eq 0 ] && [ $fgr2 -eq 0 ] && [ "$(grep -c "^FP claude " "$T/fp.log")" = 12 ] && [ "$fgseq" = 2 ] && awk "BEGIN { exit !($fggap >= 2) }"'
+# Antigravity：加一个账号、登录（和 10f2 一样），检测 Carbon、Neon。对话在共享的 ~/.gemini 里：问完一道删掉那一个对话（对话记录、会话库、
+# 批注、「最近的会话」里的、账号的摘要库里的一行），原来有的不碰
+fgb0=$(ls "$G/antigravity-cli/brain" 2>/dev/null); fgv0=$(ls "$G/antigravity-cli/conversations" 2>/dev/null)
+rm -f "$T/fp_map"; mv agy.log "$T/fg-agy.keep" 2>/dev/null; : > agy.log; : > "$T/fp.log"
+run CCA_TTY="$(ans alice@example.com '' 1)" cca agy add >/dev/null 2>&1
+run CCA_TTY="$(ans good-ag1)" cca agy @alice --version >/dev/null 2>&1
+AGD=$(ls -d "$H"/.cca/agy/accounts/alice-example-com-* 2>/dev/null); AG="$AGD/gemini"
+out=$(run COLUMNS=160 cca agy fingerprint alice 2>&1); rc=$?
+fgg=$(grep "^ARGS: .*--prompt-interactive=" agy.log | head -n 1); fgge=$(grep -A1 "^ARGS: .*--prompt-interactive=" agy.log | grep "^ENV: " | head -n 1)
+ok "cca agy fingerprint：旗舰 Carbon、次旗舰 Neon，回复像要的系列：正常" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Carbon +正常 100% +像 Gemini 4 Carbon$" && printf "%s" "$out" | grep -qE "^ +Neon +正常 100% +像 Gemini 4 Neon$" && [ "$(fgn "FP agy alice@example.com gemini-4-carbon ")" = 3 ] && [ "$(fgn "FP agy alice@example.com gemini-4-neon ")" = 3 ]'
+ok "Antigravity 的检测会话：账号自己的数据目录，--settings 信任工作目录（也挡住 ~/.cca 里的登录凭证），要的模型、低思考强度，题目经 --prompt-interactive 给（交互的会话，不是 -p）；登录存成文件、不自动更新、经账号的端口" 'printf "%s" "$fgg" | grep -qF "ARGS: --gemini_dir=$AG --settings {" && printf "%s" "$fgg" | grep -qF "\"trustedWorkspaces\": [\"$FGW\"]" && printf "%s" "$fgg" | grep -qF "\"permissions\": {" && printf "%s" "$fgg" | grep -qF -- "--model gemini-4-carbon --effort low --prompt-interactive=" && ! printf "%s" "$fgg" | grep -qE " (-p|--prompt|--print)( |=)" && printf "%s" "$fgge" | grep -q "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_CLI_DISABLE_AUTO_UPDATE=true " && printf "%s" "$fgge" | grep -qF "https_proxy=http://192.0.2.10:7902 "'
+fgav=$(grep -o '"agy:[0-9a-f-]*"' "$FGP/purged.json" | tr -d '"' | sed 's/^agy://')
+fgal=""; for c in $fgav; do for p in "$G/antigravity-cli/brain/$c" "$G/antigravity-cli/conversations/$c.db" "$AG/antigravity-cli/annotations/$c.pbtxt"; do [ ! -e "$p" ] || fgal="$fgal $p"; done; ! grep -qsF "$c" "$AG/antigravity-cli/cache/last_conversations.json" || fgal="$fgal last:$c"; done
+ok "问完一道就删掉 Antigravity 的对话：对话记录（brain）、会话库、批注、「最近的会话」里的、账号的摘要库里的那一行；原来有的对话照旧在；purged.json 记下 6 个" '[ -z "$fgal" ] && fgpk agy 6 && [ "$(ls "$G/antigravity-cli/brain" 2>/dev/null)" = "$fgb0" ] && [ "$(ls "$G/antigravity-cli/conversations" 2>/dev/null)" = "$fgv0" ] && [ -f "$AG/antigravity-cli/cache/last_conversations.json" ] && [ "$(sqlite3 "$AG/antigravity-cli/conversation_summaries.db" "select count(*) from conversation_summaries")" = 0 ]'
+fgs=$(gj state)
+ok "_gui state：Gemini 账号上也有上次检测的结论" 'printf "%s" "$fgs" | jok "acct(2, \"alice@example.com\")[\"fingerprint\"][\"models\"][0][\"series\"] == \"carbon\" and acct(2, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True"'
+# 自动检测（cca _fp-auto：上报进程、查用量、会话结束时在后台起）：每天 6 点、18 点以后各一次，这台设备上登录着的官方账号这半天还没
+# 查过的都查一遍（第三方 API 账号按用量付费，不自动查）；自动查的也算进主动检测的 2 小时
+for f in "$AD" "$KAD" "$DD" "$AGD"; do "$TESTBIN" edit "j=$f/fingerprint.json" 'j["checked_epoch"] = j["checked_epoch"] - 86400'; done
+: > "$T/fp.log"; rm -f "$T/fp_map" "$FGP/auto.json"
+run CCA_FP_AUTO= cca _fp-auto >/dev/null 2>&1; rc=$?
+fgs=$(gj state)
+ok "cca _fp-auto：这半天还没查过的官方账号（Claude 的 alice、ChatGPT 的 dave、Gemini 的 alice）各查一遍，第三方 API 账号（kimi）不查；结论记着是自动检测的（_gui state 的 auto），记下这半天查完了（auto.json）" '[ $rc -eq 0 ] && [ "$(fgn "FP claude alice@example.com ")" = 6 ] && [ "$(fgn "FP claude kimi")" = 0 ] && [ "$(fgn "FP codex dave@example.com ")" = 6 ] && [ "$(fgn "FP agy alice@example.com ")" = 6 ] && jok "d[\"kind\"] == \"auto\" and d[\"by\"] == \"$FGH\"" < "$AD/fingerprint.json" && printf "%s" "$fgs" | jok "acct(0, \"alice@example.com\")[\"fingerprint\"][\"auto\"] is True and acct(1, \"dave@example.com\")[\"fingerprint\"][\"auto\"] is True and acct(2, \"alice@example.com\")[\"fingerprint\"][\"auto\"] is True and acct(0, \"kimi\")[\"fingerprint\"][\"auto\"] is False" && jok "d[\"settled\"] is True" < "$FGP/auto.json" && [ -z "$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null)" ] && [ ! -e "$H/.claude/projects/$FGS" ]'
+: > "$T/fp.log"
+run CCA_FP_AUTO= cca _fp-auto >/dev/null 2>&1
+out=$(runev COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
+ok "这半天都查过了：再起 cca _fp-auto 什么都不查；刚自动检测过的，主动检测也要等 2 小时" '[ "$(fgn "FP ")" = 0 ] && [ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "$fgre" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_recent\""'
+rm -f "$FGP/auto.json"
+run CCA_FP_AUTO= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
+for i in $(seq 1 200); do [ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && break; sleep 0.1; done
+ok "会话结束时（链接共享目录那一步）在后台起 cca _fp-auto：这半天都查过了，什么都不查，记下查完了" '[ -f "$FGP/auto.json" ] && jok "d[\"settled\"] is True" < "$FGP/auto.json" && [ "$(fgn "FP ")" = 0 ]'
+# 收尾：删掉加的 Gemini 账号和 agy.json（后面的用例照没用过 agy 写）
+run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
+rm -rf "$AGJ" "$H/.cca/agy"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'
+run cca ls >/dev/null 2>&1
+cat agy.log >> "$T/fg-agy.keep"; mv "$T/fg-agy.keep" agy.log
+cat claude.log >> "$T/fg-claude.keep"; mv "$T/fg-claude.keep" claude.log
+rm -f "$T/fg-alice.json" "$T/fg-listening"; mv "$T/fg-claude.key" "$T/claude.key" 2>/dev/null
+fgcx=$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null); fgb1=$(ls "$G/antigravity-cli/brain" 2>/dev/null)
+ok "（收尾）检测会话的记录都删掉了（Claude Code、Codex、Antigravity 的：后面统计折合金额、会话用量的几节从没有检测会话开始），agy.json 也删了" '[ ! -e "$H/.claude/projects/$FGS" ] && [ -z "$fgcx" ] && [ "$fgb1" = "$fgb0" ] && [ ! -e "$AGJ" ] && [ "$(cfgv "\"agy\" in c")" = False ]'
+
+fi
 if sect 10g; then
 # 10g. 图形界面（cca App）的接口（macos/PROTOCOL.md）：只读的 cca _gui hello / state / live（JSON；不写文件、不经过自动更新），
 #      事件文件和带范围的同意（CCA_EVENTS / CCA_GRANT），出口检测结果（health.json、check --json），usage --json 的新字段。
@@ -2348,7 +2543,7 @@ ok "_gui hello：接口版本 1、cca 的版本、开发模式、装好了、Cod
 out=$(gj state); rc=$?; printf '%s' "$out" > "$GF/state.json"
 ok "_gui state：Claude、Codex 的账号和账号表一样（顺序也一样），端口和 config.json 一样，账号目录名是 cca 算的" '[ $rc -eq 0 ] && jok "[a[\"key\"] for a in d[\"tools\"][0][\"accounts\"]] == list(tab(\"accounts.json\")) and [a[\"key\"] for a in d[\"tools\"][1][\"accounts\"]] == list(tab(\"codex.json\")) and all(a[\"port\"] == cfg[\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][0][\"accounts\"]) and all(a[\"port\"] == cfg[\"codex\"][\"ports\"].get(a[\"key\"]) for a in d[\"tools\"][1][\"accounts\"]) and acct(0, \"alice@example.com\")[\"id\"] == \"${AD##*/}\"" < "$GF/state.json"'
 ok "_gui state：alice 登录着、套餐 Max、有上次的用量（缓存），槽位 1；Codex 的 dave 在槽位 3；路由器已同步" 'jok "(lambda a, x: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Max\" and a[\"slot\"] == 1 and a[\"group\"] == \"CCA-1\" and a[\"usage\"][\"source\"] == \"cache\" and a[\"usage\"][\"five_hour\"][\"utilization\"] >= 0 and isinstance(a[\"usage\"][\"five_hour\"][\"resets_epoch\"], float) and a[\"badge\"][\"label\"] == \"A\" and a[\"app\"] == {\"running\": False, \"pid\": None} and x[\"login\"] == \"logged_in\" and x[\"slot\"] == 3)(acct(0, \"alice@example.com\"), acct(1, \"dave@example.com\")) and d[\"routing\"][\"sync\"] == \"ok\" and d[\"routing\"][\"slots\"][2][\"tool\"] == \"codex\" and d[\"routing\"][\"pool_size\"] % 8 == 0" < "$GF/state.json"'
-ok "_gui state：共享默认关着（config.policy 的 state 是 off，账号表里没有共享的账号，没有收起来的）" 'jok "d[\"config\"][\"policy\"] == {\"configured\": False, \"repo\": None, \"next_check_epoch\": None, \"state\": \"off\", \"accounts\": 0, \"parked\": 0}" < "$GF/state.json"'
+ok "_gui state：共享默认关着（config.policy 的 state 是 off，账号表里没有共享的账号，没有移出账号列表的）" 'jok "d[\"config\"][\"policy\"] == {\"configured\": False, \"repo\": None, \"next_check_epoch\": None, \"state\": \"off\", \"accounts\": 0, \"parked\": 0}" < "$GF/state.json"'
 ok "_gui hello 没有 hub 了（3.5.3 去掉了自己的同步服务器），说有 Team（team 是 1）；_gui state：共享关着、不在 Team 里时 config.hubs 是空的，账号都不经服务器同步（hub 是 null，没有「设备」）" 'jok "\"hub\" not in d and d[\"team\"] == 1 and d[\"team_config\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"hubs\"] == [] and all(a[\"hub\"] is None and not a[\"can\"][\"devices\"] for t in d[\"tools\"] for a in t[\"accounts\"])" < "$GF/state.json"'
 ok "_gui hello：公开版（edition 是 public），能在 App 里换成私有版（edition_switch 是 1）；_gui state：还没有私有仓库的 GitHub 令牌（config.private_token 只有记下的，不带令牌）" 'jok "d[\"edition\"] == \"public\" and d[\"edition_switch\"] == 1" < "$GF/hello.json" && jok "d[\"config\"][\"private_token\"] == {\"saved\": False, \"hint\": None, \"saved_epoch\": None, \"bad\": False}" < "$GF/state.json"'
 ok "_gui state：不联网、不写文件（~/.cca 里一个文件都没变），也不经过自动更新" '[ "$(snap)" = "$s0" ] && ! grep -q "GH " gh.log 2>/dev/null'
@@ -2431,7 +2626,7 @@ ok "_gui state / hello：没有 codex.json 时 Codex 算没启用，也不会把
 mv "$T/codex.gui" "$H/.cca/codex.json"
 edit_table 'j["kimi2"] = {"base_url": "https://api.example.com/anthropic", "model": "m1", "node": "", "key": "sk-GUI-SECRET-1234", "id": "kimi2"}'
 out=$(gj state)
-ok "_gui state：第三方 API 账号只给接口的域名和模型，绝不带 key；没有 App、网页版、用量、邮箱助手" '! printf "%s" "$out" | grep -q sk-GUI-SECRET && printf "%s" "$out" | jok "(lambda a: a[\"kind\"] == \"api\" and a[\"login\"] == \"api\" and a[\"api\"] == {\"host\": \"api.example.com\", \"model\": \"m1\"} and a[\"port\"] is None and a[\"usage\"] is None and a[\"can\"] == {\"app\": False, \"web\": False, \"billing\": False, \"limit_resets\": False, \"usage\": False, \"check\": True, \"cli\": True, \"policy_lock\": False, \"devices\": False, \"api_key\": True, \"mail\": False, \"mail_code\": False, \"cost\": False, \"custom_proxy\": True, \"exit_tz\": False} and a[\"can_why\"][\"app\"] == \"api_account\" and a[\"mail\"] is None and a[\"api_key\"] == {\"saved\": True, \"hint\": \"\", \"source\": \"table\", \"shared\": False, \"saved_epoch\": None, \"from_device\": None, \"sync_error\": None})(acct(0, \"kimi2\"))"'
+ok "_gui state：第三方 API 账号只给接口的域名和模型，绝不带 key；没有 App、网页版、用量、邮箱助手" '! printf "%s" "$out" | grep -q sk-GUI-SECRET && printf "%s" "$out" | jok "(lambda a: a[\"kind\"] == \"api\" and a[\"login\"] == \"api\" and a[\"api\"] == {\"host\": \"api.example.com\", \"model\": \"m1\"} and a[\"port\"] is None and a[\"usage\"] is None and a[\"can\"] == {\"app\": False, \"web\": False, \"billing\": False, \"limit_resets\": False, \"usage\": False, \"check\": True, \"cli\": True, \"policy_lock\": False, \"devices\": False, \"api_key\": True, \"fingerprint\": True, \"mail\": False, \"mail_code\": False, \"cost\": False, \"custom_proxy\": True, \"exit_tz\": False} and a[\"can_why\"][\"app\"] == \"api_account\" and a[\"mail\"] is None and a[\"api_key\"] == {\"saved\": True, \"hint\": \"\", \"source\": \"table\", \"shared\": False, \"saved_epoch\": None, \"from_device\": None, \"sync_error\": None})(acct(0, \"kimi2\"))"'
 ok "_gui state：能不能打开账单页，条件和网页版一样（入口的显示由 cca 说了算）" 'printf "%s" "$out" | jok "all(a[\"can\"][\"billing\"] == a[\"can\"][\"web\"] for t in d[\"tools\"] for a in t[\"accounts\"])"'
 ok "_gui state：用量页入口只给 Claude 账号，其余条件和网页版一样" 'printf "%s" "$out" | jok "all(a[\"can\"][\"limit_resets\"] == (i == 0 and a[\"can\"][\"web\"]) for i, t in enumerate(d[\"tools\"]) for a in t[\"accounts\"])"'
 # 账号页的「邮箱」一节（PROTOCOL 4.11）：配了默认 Gmail（直接写 config.json，不用连 Gmail），state 只读 config.json、不碰钥匙串
@@ -2651,44 +2846,52 @@ rm -rf "$H/.cca/teams/$AR3"
 run cca ls >/dev/null 2>&1 </dev/null
 ok "（eve 只写邮箱：「阁楼组」给了它「书房-1」就补上，这个 Team 没了以后别名还留着）" '[ "$AR3" = 6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b ] && tblok "\"书房-1(eve@example.com)\" in t and \"客厅-1(dave@example.com)\" in t" "$H/.cca/codex.json"'
 out=$(sess '{"alias.reset_all":[{"v":"y"}]}' -- cca team reset-aliases 书房组 2>&1); rc=$?
-ok "team reset-aliases：新的别名被一个别名是 Team 起的、现在没有 Team 给它别名了的账号用着：那个账号让出来、改回只写邮箱（问的时候单独列出「让出别名的」，做完说让了几个）" '[ $rc -eq 0 ] && [ "$(asks)" = alias.reset_all ] && evq "e.get(\"q\") == \"alias.reset_all\" and \"让出别名的：ChatGPT 账号 书房-1（eve@example.com）：现在没有 Team 给它别名了，「书房-1」让给 客厅-1（dave@example.com），改回只写邮箱。\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"alias_reset\" and \"1 个账号的别名是 Team 起的、现在没有 Team 给它别名了，让了出来\" in e[\"message\"]" && tblok "\"书房-1(dave@example.com)\" in t and \"eve@example.com\" in t" "$H/.cca/codex.json" && tblok "\"书房-1(alice@example.com)\" in t"'
+ok "team reset-aliases：新的别名被一个别名是 Team 起的、现在没有 Team 给它别名了的账号用着：那个账号让出来、改回只写邮箱（问的时候单独列出「让出别名的」，做完说让了几个）" '[ $rc -eq 0 ] && [ "$(asks)" = alias.reset_all ] && evq "e.get(\"q\") == \"alias.reset_all\" and \"让出别名的：ChatGPT 账号 书房-1（eve@example.com）：别名「书房-1」原本由 Team 设置，现在没有 Team 再为它设置别名，让给 客厅-1（dave@example.com）后只显示邮箱。\" in e[\"fields\"][0][\"detail\"]" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"alias_reset\" and \"1 个账号的别名原本由 Team 设置、现在没有 Team 再为它设置别名，已让出并改为只显示邮箱\" in e[\"message\"]" && tblok "\"书房-1(dave@example.com)\" in t and \"eve@example.com\" in t" "$H/.cca/codex.json" && tblok "\"书房-1(alice@example.com)\" in t"'
 rm -rf "$H/.cca/teams"; edit_table 'j.pop("eve@example.com")' "$H/.cca/codex.json"
 run cca rename 书房-1 - >/dev/null 2>&1 </dev/null; run cca codex rename 书房-1 - >/dev/null 2>&1 </dev/null
 cp "$T/ar-accounts.bak" "$H/.cca/accounts.json"; cp "$T/ar-codex.bak" "$H/.cca/codex.json"; cp "$T/ar-config.bak" "$H/.cca/config.json"
 ok "（还原：不在 Team 里了，alice、dave 只有邮箱，启动器回到原来的样子）" 'tblok "list(t)[0] == \"alice@example.com\"" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && [ -d "$L/Claude alice.app" ] && [ ! -e "$L/Claude 书房-1.app" ] && [ ! -e "$L/Claude 客厅-1.app" ]'
 # Team 不再给这台设备本来就有的账号（3.9.6 起；对账的细处在 tests/team.rs 的 dropped_accounts、team_order）：留着、说一声，_gui state 账号的
-# team_dropped；App 的「收起来」「留着」是不交互的 cca team dropped park|keep（result 的 team_dropped），终端里 cca team dropped 列出来问（直接回车是
-# 以后再说），选账号以前问这个工具的。tm_fake 写一个给了 alice、zoe（Claude，zoe 是这一段加在最后的）和 dave（Codex）的 Team，再改成都不给；
-# 测完删掉、三份文件还原
+# team_dropped；App 的「保留」是不交互的 cca team dropped keep，「删除」是 cca team dropped delete（3.9.18 起：和 cca rm 一样，先要同意 dropped_delete，
+# 范围是这几个账号目录名，用 + 连起来），result 的 team_dropped；终端里 cca team dropped 列出来问（直接回车是以后再说），选账号以前问这个工具的。
+# tm_fake 写一个给了 alice、zoe、yan（Claude，zoe、yan 是这一段加在最后的）和 dave（Codex）的 Team，再改成都不给；测完删掉、三份文件还原
 cp "$H/.cca/accounts.json" "$T/td-accounts.bak"; cp "$H/.cca/codex.json" "$T/td-codex.bak"; cp "$H/.cca/config.json" "$T/td-config.bak"
-edit_table 'j["zoe@example.com"] = "'"$anode"'"'
-TD=$(tm_fake 阁楼组 "{\"accounts\": {\"claude\": {\"alice@example.com\": \"$anode\", \"zoe@example.com\": \"$anode\"}, \"codex\": {\"dave@example.com\": \"$dnode\"}}}")
+edit_table 'j["zoe@example.com"] = "'"$anode"'"; j["yan@example.com"] = "'"$anode"'"'
+TD=$(tm_fake 阁楼组 "{\"accounts\": {\"claude\": {\"alice@example.com\": \"$anode\", \"zoe@example.com\": \"$anode\", \"yan@example.com\": \"$anode\"}, \"codex\": {\"dave@example.com\": \"$dnode\"}}}")
 out=$(run cca ls 2>&1 </dev/null)
-ok "Team 给的账号照 Team 的列表排在一起（team_sorted）：zoe 挪到 alice 后面，这台设备自己的账号（第三方 API 的）跟在后面" '[ "$TD" = 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f ] && printf "%s" "$out" | grep -qF "• 按 Team 的列表重排了 Claude 账号的顺序（Team 给的排在一起）" && tblok "list(t)[:2] == [\"alice@example.com\", \"zoe@example.com\"] and len(t) > 2" && cfgok "len(c[\"team_given\"]) == 2 and len(c[\"codex\"][\"team_given\"]) == 1"'
+ok "Team 给的账号照 Team 的列表排在一起（team_sorted）：zoe、yan 挪到 alice 后面，这台设备自己的账号（第三方 API 的）跟在后面" '[ "$TD" = 4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f ] && printf "%s" "$out" | grep -qF "• 已按 Team 的列表重新排列 Claude 账号（Team 分配的账号排在一起）" && tblok "list(t)[:3] == [\"alice@example.com\", \"zoe@example.com\", \"yan@example.com\"] and len(t) > 3" && cfgok "len(c[\"team_given\"]) == 3 and len(c[\"codex\"][\"team_given\"]) == 1"'
 tm_fake 阁楼组 '{"accounts": {}}' >/dev/null
 out=$(run cca ls 2>&1 </dev/null); out2=$(run cca ls 2>&1 </dev/null)
-ok "Team 不再给 alice、zoe、dave（原本就在这台设备上）：不自动收，留在账号表里、说一声（只说一次）" 'printf "%s" "$out" | grep -qF "! 「阁楼组」不再给这台设备 Claude 账号 alice@example.com：它原本就在这台设备上，先留着；要收起来（登录还留着）运行 cca team dropped" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再给这台设备 Claude 账号 zoe@example.com：它原本就在这台设备上" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再给这台设备 ChatGPT 账号 dave@example.com：它原本就在这台设备上" && ! printf "%s" "$out2" | grep -q "不再给" && tblok "\"alice@example.com\" in t and \"zoe@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json"'
+ok "Team 不再给 alice、zoe、yan、dave（原本就在这台设备上）：不自动移出，留在账号表里、说一声（只说一次）" 'printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 Claude 账号 alice@example.com。它原本就在这台设备上，暂时留在账号列表中；运行 cca team dropped 可以选择删除或保留" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 Claude 账号 zoe@example.com。它原本就在这台设备上" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 Claude 账号 yan@example.com。它原本就在这台设备上" && printf "%s" "$out" | grep -qF "! 「阁楼组」不再为这台设备分配 ChatGPT 账号 dave@example.com。它原本就在这台设备上" && ! printf "%s" "$out2" | grep -q "不再为这台设备分配" && tblok "\"alice@example.com\" in t and \"zoe@example.com\" in t and \"yan@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json"'
 s1=$(snap); st=$(gj state); printf '%s' "$st" > "$GF/state_team_dropped.json"
-ok "_gui state：这三个账号带 team_dropped（Team 的编号、名字），别的账号没有；读 state 不写文件" 'printf "%s" "$st" | jok "acct(0, \"alice@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(0, \"zoe@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(1, \"dave@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and sum(1 for t in d[\"tools\"] for a in t[\"accounts\"] if \"team_dropped\" in a) == 3" && [ "$(snap)" = "$s1" ]'
+ok "_gui state：这四个账号带 team_dropped（Team 的编号、名字），别的账号没有；读 state 不写文件" 'printf "%s" "$st" | jok "acct(0, \"alice@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(0, \"zoe@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(0, \"yan@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and acct(1, \"dave@example.com\")[\"team_dropped\"] == {\"team\": \"$TD\", \"name\": \"阁楼组\"} and sum(1 for t in d[\"tools\"] for a in t[\"accounts\"] if \"team_dropped\" in a) == 4" && [ "$(snap)" = "$s1" ]'
 out=$(runev cca team dropped keep claude:Alice@Example.com 2>&1); rc=$?
-ok "team dropped keep（App 的「留着」，不交互）：alice 留着、以后不再问（记上 kept），result 的 team_dropped 说留下了 1 个" '[ $rc -eq 0 ] && [ "$(lastres)" = team_dropped ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_dropped\" and e[\"message\"] == \"留下了 1 个账号\"" && cfgok "len(c[\"team_dropped\"]) == 2 and sum(1 for v in c[\"team_dropped\"].values() if v.get(\"kept\")) == 1" && gj state | jok "\"team_dropped\" not in acct(0, \"alice@example.com\") and \"team_dropped\" in acct(0, \"zoe@example.com\")"'
+ok "team dropped keep（App 的「保留」，不交互）：alice 留着、以后不再问（记上 kept），result 的 team_dropped 说保留了哪个" '[ $rc -eq 0 ] && [ "$(lastres)" = team_dropped ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_dropped\" and e[\"message\"] == \"已保留 Claude 账号 alice@example.com\"" && cfgok "len(c[\"team_dropped\"]) == 3 and sum(1 for v in c[\"team_dropped\"].values() if v.get(\"kept\")) == 1" && gj state | jok "\"team_dropped\" not in acct(0, \"alice@example.com\") and \"team_dropped\" in acct(0, \"zoe@example.com\")"'
 out=$(runev cca team dropped keep claude:alice@example.com 2>&1); rc=$?
 ok "team dropped keep：不是还没定的账号（alice 定过了）：什么都不改（fail 的 team_no_account）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_no_account\"" && ! evq "e[\"ev\"] == \"result\""'
 out=$(runev cca team dropped drop all 2>&1); rc=$?
-ok "team dropped 写法不对：说用法（fail 的 team_usage）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_usage\"" && printf "%s" "$out" | grep -qF "用法: cca team dropped [park|keep all|工具:邮箱…]"'
-out=$(run cca team dropped 2>&1 </dev/null); rc=$?; tdl=$(printf "%s\n" "$out" | grep "原来是「阁楼组」给的")
-tdw=$(printf '    Claude 账号 zoe@example.com（原来是「阁楼组」给的）\n    ChatGPT 账号 dave@example.com（原来是「阁楼组」给的）')
-ok "team dropped（不能交互）：列出还没定的（zoe、dave：照工具、账号表的先后，说原来是哪个 Team 给的），说怎么定" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "Team 不再给这台设备下面这些账号；它们原本就在这台设备上，所以还留在账号表里：" && [ "$tdl" = "$tdw" ] && printf "%s" "$out" | grep -qF "要都收起来运行 cca team dropped park all，要都留着运行 cca team dropped keep all（只处理其中一个时把 all 换成 工具:邮箱）"'
+ok "team dropped 写法不对：说用法（fail 的 team_usage）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"team_usage\"" && printf "%s" "$out" | grep -qF "用法: cca team dropped [delete|keep all|工具:邮箱…]"'
+out=$(run cca team dropped 2>&1 </dev/null); rc=$?; tdl=$(printf "%s\n" "$out" | grep "之前由「阁楼组」分配")
+tdw=$(printf '    Claude 账号 zoe@example.com（之前由「阁楼组」分配）\n    Claude 账号 yan@example.com（之前由「阁楼组」分配）\n    ChatGPT 账号 dave@example.com（之前由「阁楼组」分配）')
+ok "team dropped（不能交互）：列出还没定的（zoe、yan、dave：照工具、账号表的先后，说之前是哪个 Team 分配的），说怎么定" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "Team 不再为这台设备分配以下账号。它们原本就在这台设备上，目前仍留在账号列表中：" && [ "$tdl" = "$tdw" ] && printf "%s" "$out" | grep -qF "全部删除运行 cca team dropped delete all，全部保留运行 cca team dropped keep all；只处理其中一个时，把 all 换成 工具:邮箱"'
+zid="zoe-example-com-$(printf %s zoe@example.com | shasum | cut -c1-6)"; yid="yan-example-com-$(printf %s yan@example.com | shasum | cut -c1-6)"; did="dave-example-com-$(printf %s dave@example.com | shasum | cut -c1-6)"
+mkdir -p "$H/.cca/accounts/$zid" "$H/.cca/accounts/$yid"; : > "$H/.cca/accounts/$zid/td-mark"; : > "$H/.cca/accounts/$yid/td-mark"
+out=$(runev cca team dropped delete all 2>&1); rc=$?
+ok "team dropped delete（App 的「删除」，还没同意）：记一条 consent（dropped_delete，范围是这几个账号目录名用 + 连起来，默认不删，说明里列出账号、删掉什么），什么都不删" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"dropped_delete\" and e[\"scope\"] == \"$zid+$yid+$did\" and e[\"grant\"] == \"dropped_delete:$zid+$yid+$did\" and e[\"default\"] == \"no\" and e[\"question\"] == \"删除这 3 个账号？\" and \"Claude 账号 zoe@example.com、Claude 账号 yan@example.com、ChatGPT 账号 dave@example.com\" in e[\"detail\"] and \"共享的会话、记忆和设置不受影响\" in e[\"detail\"]" && ! evq "e[\"ev\"] == \"result\"" && [ -f "$H/.cca/accounts/$zid/td-mark" ] && [ -f "$H/.cca/accounts/$yid/td-mark" ] && tblok "\"zoe@example.com\" in t and \"yan@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json"'
+out=$(runev CCA_GRANT="dropped_delete:$yid" cca team dropped delete all 2>&1); rc=$?
+ok "team dropped delete：同意的只是删 yan，要删的是三个：不算数，照样只记 consent、什么都不删" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"grant\"] == \"dropped_delete:$zid+$yid+$did\"" && ! evq "e[\"ev\"] == \"result\"" && [ -f "$H/.cca/accounts/$yid/td-mark" ] && tblok "\"yan@example.com\" in t"'
+out=$(runev CCA_GRANT="dropped_delete:$yid" cca team dropped delete claude:yan@example.com 2>&1); rc=$?
+ok "team dropped delete（带着同意再运行）：照 cca rm 删掉 yan（退出登录、删账号目录、从账号表去掉，记录跟着去掉），result 的 team_dropped 说删了哪个；zoe、dave 不动" '[ $rc -eq 0 ] && [ "$(lastres)" = team_dropped ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_dropped\" and e[\"message\"] == \"已删除 Claude 账号 yan@example.com\"" && [ ! -e "$H/.cca/accounts/$yid" ] && [ -f "$H/.cca/accounts/$zid/td-mark" ] && tblok "\"yan@example.com\" not in t and \"zoe@example.com\" in t" && cfgok "not any(\"yan\" in k for k in c[\"team_dropped\"]) and len(c[\"team_dropped\"]) == 2" && [ ! -e "$L/Claude yan.app" ]'
 m=$(run CCA_TTY="$(ans "" q)" cca codex 2>&1); out=$m
-ok "cca codex（终端里选账号以前）：先问这个工具里 Team 不再给的（dave，不问 Claude 的 zoe），直接回车是以后再说（什么都不改），接着是选账号的菜单" 'printf "%s" "$m" | grep -qF "Team 不再给这台设备下面这个账号；它原本就在这台设备上，所以还留在账号表里：" && printf "%s" "$m" | grep -qF "ChatGPT 账号 dave@example.com（原来是「阁楼组」给的）" && ! printf "%s" "$m" | grep -qF "Claude 账号 zoe@example.com（原来是「阁楼组」给的）" && printf "%s" "$m" | grep -qF "收起来还是留着？" && printf "%s" "$m" | grep -qF "3. 以后再说：下次再问" && printf "%s" "$m" | grep -qF "选择编号 [3]" && printf "%s" "$m" | grep -q "选择 ChatGPT 账号" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "len(c[\"codex\"][\"team_dropped\"]) == 1 and not any(v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values())"'
-out=$(run CCA_TTY="$(ans 3 1 2)" cca team dropped 2>&1); rc=$?
-ok "team dropped（终端里）：两个账号时问都收起来 / 都留着 / 逐个选 / 以后再说（默认以后再说）；逐个选：zoe 收起来（从账号表去掉、记进 parked，登录留着），dave 留着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "这 2 个账号收起来还是留着？" && printf "%s" "$out" | grep -qF "3. 逐个选" && printf "%s" "$out" | grep -qF "选择编号 [4]" && printf "%s" "$out" | grep -qF "Claude 账号 zoe@example.com（原来是「阁楼组」给的）：收起来还是留着？" && printf "%s" "$out" | grep -qF "Team 不再给这台设备 Claude 账号 zoe@example.com：收起来了" && printf "%s" "$out" | grep -qF "留下了 ChatGPT 账号 dave@example.com：以后算这台设备自己的账号，不再问" && tblok "\"zoe@example.com\" not in t and \"alice@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "[v for v in c[\"parked\"].values() if \"zoe\" in v[\"key\"]] == [{\"key\": \"zoe@example.com\", \"node\": \"$anode\", \"team\": \"$TD\"}] and [v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values()] == [True]"'
+ok "cca codex（终端里选账号以前）：先问这个工具里 Team 不再给的（dave，不问 Claude 的 zoe），直接回车是以后再说（什么都不改），接着是选账号的菜单" 'printf "%s" "$m" | grep -qF "Team 不再为这台设备分配以下账号。它原本就在这台设备上，目前仍留在账号列表中：" && printf "%s" "$m" | grep -qF "ChatGPT 账号 dave@example.com（之前由「阁楼组」分配）" && ! printf "%s" "$m" | grep -qF "Claude 账号 zoe@example.com（之前由「阁楼组」分配）" && printf "%s" "$m" | grep -qF "这个账号要删除还是保留？" && printf "%s" "$m" | grep -qF "3. 以后再说：下次再问" && printf "%s" "$m" | grep -qF "选择编号 [3]" && printf "%s" "$m" | grep -q "选择 ChatGPT 账号" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "len(c[\"codex\"][\"team_dropped\"]) == 1 and not any(v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values())"'
+out=$(run CCA_TTY="$(ans 3 1 2 y)" cca team dropped 2>&1); rc=$?
+ok "team dropped（终端里）：两个账号时问全部删除 / 全部保留 / 逐个选择 / 以后再说（默认以后再说）；逐个：zoe 删除（再确认一次，默认不删：答 y 才照 cca rm 删掉），dave 保留" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "这 2 个账号要删除还是保留？" && printf "%s" "$out" | grep -qF "3. 逐个选择" && printf "%s" "$out" | grep -qF "选择编号 [4]" && printf "%s" "$out" | grep -qF "Claude 账号 zoe@example.com（之前由「阁楼组」分配）：删除还是保留？" && printf "%s" "$out" | grep -qF "已保留 ChatGPT 账号 dave@example.com，以后作为这台设备自己的账号，不再询问" && printf "%s" "$out" | grep -qF "删除 Claude 账号 zoe@example.com？" && printf "%s" "$out" | grep -qF "已删除 Claude 账号 zoe@example.com" && [ ! -e "$H/.cca/accounts/$zid" ] && tblok "\"zoe@example.com\" not in t and \"alice@example.com\" in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "\"parked\" not in c and not any(\"zoe\" in k for k in c[\"team_dropped\"]) and [v.get(\"kept\") for v in c[\"codex\"][\"team_dropped\"].values()] == [True]"'
 out=$(run CCA_TTY="$(ans)" cca team dropped 2>&1); rc=$?
-ok "team dropped（终端里）：都定了：说没有" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "没有要你决定收起来还是留着的账号" && ! printf "%s" "$out" | grep -q "收起来还是留着？"'
-rm -rf "$H/.cca/teams" "$H"/.cca/accounts/zoe-example-com-*
+ok "team dropped（终端里）：都定了：说没有" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "没有需要处理的账号" && ! printf "%s" "$out" | grep -q "删除还是保留？"'
+rm -rf "$H/.cca/teams" "$H"/.cca/accounts/zoe-example-com-* "$H"/.cca/accounts/yan-example-com-*
 cp "$T/td-accounts.bak" "$H/.cca/accounts.json"; cp "$T/td-codex.bak" "$H/.cca/codex.json"; cp "$T/td-config.bak" "$H/.cca/config.json"
 run cca ls >/dev/null 2>&1 </dev/null
-ok "（还原：不在 Team 里了，没有 zoe，alice 在最前，dave 还在）" 'tblok "list(t)[0] == \"alice@example.com\" and \"zoe@example.com\" not in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "\"team_dropped\" not in c and \"team_given\" not in c and \"parked\" not in c" && [ ! -e "$L/Claude zoe.app" ]'
+ok "（还原：不在 Team 里了，没有 zoe、yan，alice 在最前，dave 还在）" 'tblok "list(t)[0] == \"alice@example.com\" and \"zoe@example.com\" not in t and \"yan@example.com\" not in t" && tblok "\"dave@example.com\" in t" "$H/.cca/codex.json" && cfgok "\"team_dropped\" not in c and \"team_given\" not in c and \"parked\" not in c" && [ ! -e "$L/Claude zoe.app" ] && [ ! -e "$L/Claude yan.app" ]'
 run cca router sync >/dev/null 2>&1
 # 办公室（App 的首页）要的两样：套餐档位（plan_tier：cca 按结构化的账号信息算，App 不按套餐名猜）和命令行会话的登记（cli）
 ok "_gui state：每个账号都有 cli（没有会话：不在运行、0 个、since_epoch 为 null）；alice（Max）的档位是 advanced；第三方 API 账号的档位是空的" 'jok "all(a[\"cli\"] == {\"running\": False, \"sessions\": 0, \"since_epoch\": None} for t in d[\"tools\"] for a in t[\"accounts\"]) and acct(0, \"alice@example.com\")[\"plan_tier\"] == \"advanced\" and all(a[\"plan_tier\"] == \"\" for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"kind\"] == \"api\")" < "$GF/state.json"'
@@ -2811,13 +3014,13 @@ ok "cost sync --json：第一次全读会话记录，算进来 5 次请求（同
 ok "统计好的只给自己读（cost/ 700，里面的文件 600），只有用量的数字，没有会话的内容" '[ "$(stat -f %Lp "$H/.cca/cost")" = 700 ] && [ "$(stat -f %Lp "$H/.cca/cost/local.json")" = 600 ] && [ "$(stat -f %Lp "$H/.cca/cost/scan.json")" = 600 ] && ! grep -rq SECRET-PROMPT-TEXT "$H/.cca/cost"'
 s2=$(snap); out=$(gj state); printf '%s' "$out" > "$GF/state_cost.json"
 ok "_gui state：alice 三次请求（一次没有标价）折合 0.02 美元、dave 0.053；只有这台设备（没开设备统计），按周 13 项、按天 30 项；读 state 不写文件" '[ "$(snap)" = "$s2" ] && printf "%s" "$out" | jok "(lambda a, x: a[\"summary\"][\"days_usd\"] == 0.02 and a[\"summary\"][\"requests\"] == 3 and a[\"summary\"][\"unpriced_requests\"] == 1 and a[\"unpriced_models\"] == [\"claude-new-9\"] and [(v[\"id\"], v[\"me\"]) for v in a[\"devices\"]] == [(cfg.get(\"device_id\") or \"local\", True)] and a[\"sync\"][\"state\"] == \"local_only\" and len(a[\"weeks\"]) == 13 and len(a[\"days\"]) == 30 and a[\"currency\"] == \"USD\" and x[\"summary\"][\"days_usd\"] == 0.053)(acct(0, \"alice@example.com\")[\"cost\"], acct(1, \"dave@example.com\")[\"cost\"])"'
-ok "_gui state：cost_total 把各账号和认不出是谁的（没有 session-owner 的旧会话；3.9.8 起算进合计，counted）加起来、按工具分开（认不出的不分工具，不在 by_tool 里）；没有不在账号表里的账号（removed 是空的）" 'printf "%s" "$out" | jok "(lambda t: t[\"days_usd\"] == 0.079 and t[\"removed\"] == [] and t[\"by_tool\"][\"claude\"][\"days_usd\"] == 0.02 and t[\"by_tool\"][\"codex\"][\"days_usd\"] == 0.053 and dict({k: v for k, v in t[\"unattributed\"].items() if k not in (\"cost\", \"unsynced\")}, why=[w[\"code\"] for w in t[\"unattributed\"][\"why\"]]) == {\"days_usd\": 0.006, \"requests\": 1, \"why\": [\"unknown\"], \"claude_code\": None, \"claude_code_old\": False, \"app_hook\": \"off\", \"counted\": True} and t[\"scan\"][\"state\"] == \"ready\" and len(t[\"days\"]) == 30)(d[\"cost_total\"])"'
+ok "_gui state：cost_total 把各账号加起来、按工具分开；认不出是谁的（没有 session-owner 的旧会话）单列、不算进合计（counted 是 false：3.9.13 起；3.9.8～3.9.12 算了）；没有不在账号表里的账号（removed 是空的）" 'printf "%s" "$out" | jok "(lambda t: t[\"days_usd\"] == 0.073 and t[\"removed\"] == [] and t[\"by_tool\"][\"claude\"][\"days_usd\"] == 0.02 and t[\"by_tool\"][\"codex\"][\"days_usd\"] == 0.053 and dict({k: v for k, v in t[\"unattributed\"].items() if k not in (\"cost\", \"unsynced\")}, why=[w[\"code\"] for w in t[\"unattributed\"][\"why\"]]) == {\"days_usd\": 0.006, \"requests\": 1, \"why\": [\"unknown\"], \"claude_code\": None, \"claude_code_old\": False, \"app_hook\": \"off\", \"counted\": False} and t[\"scan\"][\"state\"] == \"ready\" and len(t[\"days\"]) == 30)(d[\"cost_total\"])"'
 ok "_gui state：按天也有平均（average_day_usd、average_days；账号、设备都有，设备的平均按整个账号的那几周、那几天算）；cost_total.me 是各账号里这台设备的那一份（只有这台设备时和顶层一样）" 'printf "%s" "$out" | jok "(lambda t, a: set(t[\"me\"]) == {\"current_usd\", \"weeks_usd\", \"average_usd\", \"average_day_usd\", \"days_usd\", \"today_usd\", \"weeks_cache_hit\", \"days_cache_hit\", \"days\", \"by_tool\", \"models\"} and all(t[\"me\"][k] == t[k] for k in t[\"me\"]) and \"average_day_usd\" in t and all(k in a[\"summary\"] for k in (\"average_day_usd\", \"average_days\")) and all(v[\"summary\"][k] == a[\"summary\"][k] for v in a[\"devices\"] for k in (\"average_weeks\", \"average_days\", \"average_day_usd\")))(d[\"cost_total\"], acct(0, \"alice@example.com\")[\"cost\"])"'
 ok "_gui state：cost_total.devices（App 的设备菜单）只有这台设备（没开设备统计；id 是 config.json 的 device_id，没有时是 local），数字和 me 一样；账号里的设备都标着用过（used）" 'printf "%s" "$out" | jok "(lambda t: [(x[\"id\"], x[\"me\"], x[\"revoked\"], x[\"stale\"]) for x in t[\"devices\"]] == [(cfg.get(\"device_id\") or \"local\", True, False, False)] and all(t[\"devices\"][0][k] == t[\"me\"][k] for k in t[\"me\"]))(d[\"cost_total\"]) and all(x[\"used\"] is True for t in d[\"tools\"] for a in t[\"accounts\"] if a[\"cost\"] for x in a[\"cost\"][\"devices\"])"'
 ok "_gui state：设备的诊断（PROTOCOL 2.2 的 devices[].diag）：这台设备的 cca 版本、命令行里最近用的 Claude Code（会话记录里没写版本：null）、认不出账号的原因（没有 session-owner、也没有会话开始的记录：unknown，没有条数）" 'printf "%s" "$out" | jok "(lambda g: set(g) == {\"cca\", \"claude_code\", \"claude_code_old\", \"why\"} and g[\"cca\"] == \"$VER\" and g[\"claude_code\"] is None and g[\"claude_code_old\"] is False and [sorted(w) for w in g[\"why\"]] == [[\"claude_code\", \"code\", \"last_epoch\"]] and g[\"why\"][0][\"code\"] == \"unknown\" and isinstance(g[\"why\"][0][\"last_epoch\"], float))(acct(0, \"alice@example.com\")[\"cost\"][\"devices\"][0][\"diag\"])"'
 ok "_gui state：按模型（3.6.8 起，PROTOCOL 2.2 的 models）：alice 三个模型（名字小写、去掉 [1m]；没有标价的只计请求数，排在最后；价格表里还没有的新版本按同系列的估算，带 priced_as），加起来是合计；账号的、设备的都带 tokens（只有这台设备：设备的和账号的一样）；cost_total、me、设备菜单的也有（只有这台设备时一样）" 'printf "%s" "$out" | jok "(lambda a, t: sorted(m[\"model\"] for m in a[\"models\"]) == [\"claude-new-9\", \"claude-opus-5-5\", \"claude-sonnet-5-6\"] and [(m[\"model\"], m.get(\"priced_as\")) for m in a[\"models\"]] == [(\"claude-sonnet-5-6\", \"claude-sonnet-5-5\"), (\"claude-opus-5-5\", None), (\"claude-new-9\", None)] and a[\"models\"][0][\"weeks\"][\"usd\"] == 0.014 and [(m[\"model\"], m[\"weeks\"][\"usd\"], m[\"weeks\"][\"requests\"], m[\"weeks\"][\"unpriced_requests\"]) for m in a[\"models\"]][-1] == (\"claude-new-9\", 0, 1, 1) and sum(m[\"weeks\"][\"requests\"] for m in a[\"models\"]) == 3 and abs(sum(m[\"weeks\"][\"usd\"] for m in a[\"models\"]) - a[\"summary\"][\"weeks_usd\"]) < 0.0101 and all(set(m[x][\"tokens\"]) == {\"input\", \"output\", \"cache_read\", \"cache_write\"} for m in a[\"models\"] for x in (\"weeks\", \"days\")) and a[\"devices\"][0][\"models\"] == a[\"models\"] and sorted(m[\"model\"] for m in t[\"models\"]) == [\"claude-new-9\", \"claude-opus-5-5\", \"claude-sonnet-5-6\", \"gpt-6-astra\"] and t[\"me\"][\"models\"] == t[\"models\"] == t[\"devices\"][0][\"models\"])(acct(0, \"alice@example.com\")[\"cost\"], d[\"cost_total\"])"'
-ok "_gui state：认不出是谁的那些（3.6.8 起 unattributed.cost，所有设备的；没开设备统计时只有这台设备）：和账号的一样的样子，按日历周切、按模型，诊断是这台设备的；3.9.8 起算进了合计（counted）；unsynced 是空的" 'printf "%s" "$out" | jok "(lambda u, a: u[\"counted\"] is True and u[\"unsynced\"] == [] and u[\"cost\"][\"summary\"][\"days_usd\"] == 0.006 and u[\"cost\"][\"summary\"][\"requests\"] == 1 and [(v[\"id\"], v[\"me\"]) for v in u[\"cost\"][\"devices\"]] == [(cfg.get(\"device_id\") or \"local\", True)] and len(u[\"cost\"][\"weeks\"]) == 13 and {w[\"basis\"] for w in u[\"cost\"][\"weeks\"]} == {\"calendar\"} and len(u[\"cost\"][\"days\"]) == 30 and u[\"cost\"][\"sync\"][\"state\"] == a[\"sync\"][\"state\"] and u[\"cost\"][\"sync\"][\"missing\"] == [] and [(m[\"model\"], m[\"weeks\"][\"requests\"]) for m in u[\"cost\"][\"models\"]] == [(\"claude-opus-5-5\", 1)] and u[\"cost\"][\"devices\"][0][\"diag\"] == a[\"devices\"][0][\"diag\"])(d[\"cost_total\"][\"unattributed\"], acct(0, \"alice@example.com\")[\"cost\"])"'
-ok "_gui state：缓存命中率（3.7.6 起，PROTOCOL 2.2 的 weeks_cache_hit、days_cache_hit、models[].cache_hit）：缓存读 ÷（输入 + 缓存读 + 缓存写），各项的 token 先加起来再算；dave 的 Codex 进 10000（缓存 8000）是 0.8，alice、认不出是谁的没有缓存读是 0，cost_total 是 8000 / 14010（3.9.8 起含认不出是谁的那 1000 输入）；设备、按模型、按工具、me 的也有" 'printf "%s" "$out" | jok "(lambda a, x, t: a[\"summary\"][\"weeks_cache_hit\"] == 0.0 and a[\"summary\"][\"days_cache_hit\"] == 0.0 and x[\"summary\"][\"days_cache_hit\"] == 0.8 and x[\"devices\"][0][\"summary\"][\"weeks_cache_hit\"] == 0.8 and [(m[\"model\"], m[\"weeks\"][\"cache_hit\"], m[\"days\"][\"cache_hit\"]) for m in x[\"models\"]] == [(\"gpt-6-astra\", 0.8, 0.8)] and t[\"weeks_cache_hit\"] == 0.571 and t[\"days_cache_hit\"] == 0.571 and t[\"by_tool\"][\"codex\"][\"days_cache_hit\"] == 0.8 and t[\"by_tool\"][\"claude\"][\"weeks_cache_hit\"] == 0.0 and t[\"me\"][\"days_cache_hit\"] == 0.571 and t[\"unattributed\"][\"cost\"][\"summary\"][\"days_cache_hit\"] == 0.0)(acct(0, \"alice@example.com\")[\"cost\"], acct(1, \"dave@example.com\")[\"cost\"], d[\"cost_total\"])"'
+ok "_gui state：认不出是谁的那些（3.6.8 起 unattributed.cost，所有设备的；没开设备统计时只有这台设备）：和账号的一样的样子，按日历周切、按模型，诊断是这台设备的；不算进合计（3.9.13 起 counted 是 false）；unsynced 是空的" 'printf "%s" "$out" | jok "(lambda u, a: u[\"counted\"] is False and u[\"unsynced\"] == [] and u[\"cost\"][\"summary\"][\"days_usd\"] == 0.006 and u[\"cost\"][\"summary\"][\"requests\"] == 1 and [(v[\"id\"], v[\"me\"]) for v in u[\"cost\"][\"devices\"]] == [(cfg.get(\"device_id\") or \"local\", True)] and len(u[\"cost\"][\"weeks\"]) == 13 and {w[\"basis\"] for w in u[\"cost\"][\"weeks\"]} == {\"calendar\"} and len(u[\"cost\"][\"days\"]) == 30 and u[\"cost\"][\"sync\"][\"state\"] == a[\"sync\"][\"state\"] and u[\"cost\"][\"sync\"][\"missing\"] == [] and [(m[\"model\"], m[\"weeks\"][\"requests\"]) for m in u[\"cost\"][\"models\"]] == [(\"claude-opus-5-5\", 1)] and u[\"cost\"][\"devices\"][0][\"diag\"] == a[\"devices\"][0][\"diag\"])(d[\"cost_total\"][\"unattributed\"], acct(0, \"alice@example.com\")[\"cost\"])"'
+ok "_gui state：缓存命中率（3.7.6 起，PROTOCOL 2.2 的 weeks_cache_hit、days_cache_hit、models[].cache_hit）：缓存读 ÷（输入 + 缓存读 + 缓存写），各项的 token 先加起来再算；dave 的 Codex 进 10000（缓存 8000）是 0.8，alice、认不出是谁的没有缓存读是 0，cost_total 是 8000 / 13010（认不出是谁的那 1000 输入不算）；设备、按模型、按工具、me 的也有" 'printf "%s" "$out" | jok "(lambda a, x, t: a[\"summary\"][\"weeks_cache_hit\"] == 0.0 and a[\"summary\"][\"days_cache_hit\"] == 0.0 and x[\"summary\"][\"days_cache_hit\"] == 0.8 and x[\"devices\"][0][\"summary\"][\"weeks_cache_hit\"] == 0.8 and [(m[\"model\"], m[\"weeks\"][\"cache_hit\"], m[\"days\"][\"cache_hit\"]) for m in x[\"models\"]] == [(\"gpt-6-astra\", 0.8, 0.8)] and t[\"weeks_cache_hit\"] == 0.6149 and t[\"days_cache_hit\"] == 0.6149 and t[\"by_tool\"][\"codex\"][\"days_cache_hit\"] == 0.8 and t[\"by_tool\"][\"claude\"][\"weeks_cache_hit\"] == 0.0 and t[\"me\"][\"days_cache_hit\"] == 0.6149 and t[\"unattributed\"][\"cost\"][\"summary\"][\"days_cache_hit\"] == 0.0)(acct(0, \"alice@example.com\")[\"cost\"], acct(1, \"dave@example.com\")[\"cost\"], d[\"cost_total\"])"'
 ok "_gui state：每个会话的用量（PROTOCOL 2.2 的 cost_sessions，只在这台设备上、不同步）：各工具的会话放在一起，最后一条回复新的在前：alice 的 s-cost-1（3 次请求，一次没有标价；按模型最多 3 个，估算的带 priced_as）、dave 的 Codex 会话（命中率 0.8）、认不出是谁的旧会话（账号、邮箱是 null）；会话记录里没写目录：cwd 是 null；金额和账号的对得上；session-usage.json 600，经 Team 同步的 local.json 里没有会话" 'printf "%s" "$out" | jok "(lambda s, a, x, u: [(v[\"tool\"], v[\"id\"], v[\"requests\"], v[\"unpriced_requests\"], v[\"cwd\"], [(w[\"account\"], w[\"email\"], w[\"requests\"]) for w in v[\"accounts\"]]) for v in s] == [(\"claude\", \"s-cost-1\", 3, 1, None, [(a[\"key\"], \"alice@example.com\", 3)]), (\"codex\", \"th-cost\", 1, 0, None, [(x[\"key\"], \"dave@example.com\", 1)]), (\"claude\", \"s-cost-0\", 1, 0, None, [(None, None, 1)])] and abs(s[0][\"usd\"] - a[\"cost\"][\"summary\"][\"days_usd\"]) < 0.0011 and abs(s[1][\"usd\"] - x[\"cost\"][\"summary\"][\"days_usd\"]) < 0.0011 and abs(s[2][\"usd\"] - u) < 0.0011 and s[1][\"cache_hit\"] == 0.8 and s[1][\"tokens\"] == {\"input\": 2000, \"output\": 500, \"cache_read\": 8000, \"cache_write\": 0} and [(m[\"model\"], m.get(\"priced_as\")) for m in s[0][\"models\"]] == [(\"claude-sonnet-5-6\", \"claude-sonnet-5-5\"), (\"claude-opus-5-5\", None), (\"claude-new-9\", None)] and abs(s[0][\"last_epoch\"] - s[0][\"first_epoch\"] - 169200) <= 1 and s[0][\"gap_usd\"] == 0)(d[\"cost_sessions\"], acct(0, \"alice@example.com\"), acct(1, \"dave@example.com\"), d[\"cost_total\"][\"unattributed\"][\"days_usd\"])" && [ "$(stat -f %Lp "$H/.cca/cost/session-usage.json")" = 600 ] && ! grep -q s-cost "$H/.cca/cost/local.json"'
 ok "_gui state：按金额挑的会话用量（cost_sessions_by_usd，会话用量页的「按金额」）：同样这几个会话（每种工具都不到 100 个）、每一项和 cost_sessions 里的一模一样，金额多的在前" 'printf "%s" "$out" | jok "(lambda s, u: len(u) == len(s) == 3 and all(x in s for x in u) and all(a[\"usd\"] >= b[\"usd\"] for a, b in zip(u, u[1:])))(d[\"cost_sessions\"], d[\"cost_sessions_by_usd\"])"'
 costlog "$H" more
@@ -2922,7 +3125,7 @@ ok "会话结束：记下的删掉了" '! ls "$H"/.cca/accounts/*/live/cli-*.jso
 # 在真的终端里（stderr 是终端）：会话结束时说一句本次花了多少
 rm -f "$T/sl.done"
 { for i in $(seq 1 300); do [ -f "$T/sl.done" ] && break; sleep 0.1; done; } |
-	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 \
+	script -q "$T/sl.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_RETRY_WAIT=0 \
 	PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb /bin/bash -c 'cd "$CCA_T/slp" && cca @alice -p hi; touch "$CCA_T/sl.done"' >/dev/null 2>&1
 ok "在真的终端里：会话结束时说一句本次花了多少（状态栏记下的；会话记录里没有 cost-state 时只说金额）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$1.25" "$T/sl.log" && ! grep -qF "输入" "$T/sl.log"'
 # 用户自己配了状态栏（这里是项目里的 .claude/settings.json）：cca 不加自己的 statusLine（--settings 里的会顶掉用户的），照 Claude Code 自己的
@@ -3551,7 +3754,7 @@ fi
 if sect 11b2; then
 # 11b2. 3.6.0 去掉了维护者的映射（cca policy、每台机器一把 deploy key、policy.sh）：Team 是唯一的通道。先是去掉的命令、升级上来的设备上
 #       留下的东西，再是 Team 给这台设备的账号怎么和账号表合并（以前映射的那一套照旧：节点由 Team 定、没有的加进来、别名、删掉的不再
-#       自动加回来；Team 不再给了收起来）。Team「阁楼组」：管理员是照 server/README.md 独立实现的那一头（tm_spec，根密钥 $GLROOT），
+#       自动加回来；Team 不再给了移出账号列表）。Team「阁楼组」：管理员是照 server/README.md 独立实现的那一头（tm_spec，根密钥 $GLROOT），
 #       服务器是真的（辅助程序的 team-server --mode team，127.0.0.1 上固定的端口 $GLPORT）。这台 Mac 加入以后一直在里面：11b2b、11b2c、
 #       11b3c 接着用它（各节开头 gl_up 在同一个端口上重新起服务器），11b3c 结束时退出。这几节 config.json 里写着 "presence": false
 #       （设备统计、记下的 key、折合金额不经它同步，后台不起上报进程），11b3c 再打开
@@ -3667,20 +3870,20 @@ gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliase
 run cca team sync >/dev/null 2>&1; p0=$(cfgv 'c["ports"].get("hank@example.com")')
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"erin@example.com": "E2", "hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1); rc=$?; out2=$(run cca ls 2>&1)
-ok "Team 给账号起了别名：这台机器上还没有别名的补上（端口不变，只说一次）；管理员改了 Team 给的别名（Erin → E2）：这台机器上没自己改过的跟着改" '[ $rc -eq 0 ] && [ "$p0" != None ] && tblok "\"Hank(hank@example.com)\" in t and \"hank@example.com\" not in t and \"E2(erin@example.com)\" in t" && [ "$(cfgv "c[\"ports\"].get(\"Hank(hank@example.com)\")")" = "$p0" ] && printf "%s" "$out" | grep -q "按「阁楼组」的配置给 Claude 账号 hank@example.com 起了别名 Hank" && printf "%s" "$out" | grep -q "按「阁楼组」的配置把 Claude 账号 Erin（erin@example.com） 的别名改成 E2" && ! printf "%s" "$out2" | grep -q "起了别名\|别名改成"'
+ok "Team 给账号起了别名：这台机器上还没有别名的补上（端口不变，只说一次）；管理员改了 Team 给的别名（Erin → E2）：这台机器上没自己改过的跟着改" '[ $rc -eq 0 ] && [ "$p0" != None ] && tblok "\"Hank(hank@example.com)\" in t and \"hank@example.com\" not in t and \"E2(erin@example.com)\" in t" && [ "$(cfgv "c[\"ports\"].get(\"Hank(hank@example.com)\")")" = "$p0" ] && printf "%s" "$out" | grep -qF "• 已按「阁楼组」的配置，为 Claude 账号 hank@example.com 设置别名 Hank" && printf "%s" "$out" | grep -qF "• 已按「阁楼组」的配置，将 Claude 账号 Erin（erin@example.com）的别名改为 E2" && ! printf "%s" "$out2" | grep -q "设置别名\|的别名改为"'
 run cca rename erin@example.com 二号 >/dev/null 2>&1 </dev/null
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"erin@example.com": "E3", "hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1)
 ok "这台机器上自己改过别名的（cca rename）：管理员再改也不跟着改" 'tblok "\"二号(erin@example.com)\" in t" && ! printf "%s" "$out" | grep -q "E3"'
-# Team 不再给的账号：Team 加进来的收起来（登录留着），这台机器本来就有的留着、不再固定出口；再给回来时照原来的键加回来
+# Team 不再给的账号：Team 加进来的移出账号列表（登录留着），这台机器本来就有的留着、不再固定出口；再给回来时照原来的键加回来
 gl_put '{"accounts": {"claude": {"hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1); rc=$?
-ok "Team 不再给这台设备的账号：Team 加进来的（erin）收起来（从账号表去掉、记进 parked，账号目录留着），这台机器本来就有的（alice）留着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "Team 不再给这台设备 Claude 账号 二号（erin@example.com）：收起来了（登录还留着，再给回来时不用重新登录）" && ! grep -q erin "$H/.cca/accounts.json" && cfgok "[v for v in c[\"parked\"].values() if \"erin\" in v[\"key\"]] == [{\"key\": \"二号(erin@example.com)\", \"node\": \"US-D\", \"team\": \"$GLTID\"}]" && tblok "t[\"alice@example.com\"] == \"US-B\"" && ls -d "$H"/.cca/accounts/erin-example-com-* >/dev/null 2>&1'
+ok "Team 不再给这台设备的账号：Team 加进来的（erin）移出账号列表（从账号表去掉、记进 parked，账号目录留着），这台机器本来就有的（alice）留着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "• 「阁楼组」不再为这台设备分配 Claude 账号 二号（erin@example.com），已从账号列表中移除（登录信息仍保留，重新分配时无需再次登录）" && ! grep -q erin "$H/.cca/accounts.json" && cfgok "[v for v in c[\"parked\"].values() if \"erin\" in v[\"key\"]] == [{\"key\": \"二号(erin@example.com)\", \"node\": \"US-D\", \"team\": \"$GLTID\"}]" && tblok "t[\"alice@example.com\"] == \"US-B\"" && ls -d "$H"/.cca/accounts/erin-example-com-* >/dev/null 2>&1'
 edit_table 'j["alice@example.com"] = "US-A"'; out=$(run cca ls 2>&1)
 ok "Team 不再给 alice：出口不再固定（改成 US-A 不被改回）" 'tblok "t[\"alice@example.com\"] == \"US-A\"" && ! printf "%s" "$out" | grep -q "固定为"'
 gl_put '{"accounts": {"claude": {'"$GLA"', "hank@example.com": "US-B"}}, "aliases": {"hank@example.com": "Hank"}}'
 out=$(run cca team sync 2>&1)
-ok "再给回来：照收起来时的键加回来（同一个账号目录，不用重新登录），不再算收起来的" 'tblok "t.get(\"二号(erin@example.com)\") == \"US-D\" and t[\"alice@example.com\"] == \"US-B\"" && cfgok "not [v for v in c.get(\"parked\", {}).values() if \"erin\" in v[\"key\"]]"'
+ok "再给回来：照移出时的键加回来（同一个账号目录，不用重新登录），不再算移出的" 'tblok "t.get(\"二号(erin@example.com)\") == \"US-D\" and t[\"alice@example.com\"] == \"US-B\"" && cfgok "not [v for v in c.get(\"parked\", {}).values() if \"erin\" in v[\"key\"]]"'
 # Team 给的 Codex 账号马上加进来，和 Claude 的一样（模拟还没用过 Codex 的机器：先把 Codex 的账号表挪开，测完还原）：还没有 Codex 的账号表时
 # 建出来。3.7.12 及以前要到第一次用 cca codex 时才加
 cp "$H/.cca/config.json" "$T/config.pre"; mv "$H/.cca/codex.json" "$T/codex.pre"
@@ -3724,11 +3927,11 @@ ok "管理员把配置更新成新名字之后：照常" '[ $rc -eq 0 ] && grep 
 lo_make 开着; out=$(run cca ls 2>&1)
 ok "已经在 Team 里的设备（迁过来了）升级上来：留下的照样清掉，不说怎么加入" 'lo_gone && ! printf "%s" "$out" | grep -q "3.6.0 起去掉了"'
 rm -f "$H/.cca/presence/$GLCANARY"
-# 收尾：这台机器上删掉 erin、hank、自己（Team 还给着的先删掉：记进 policy_skip，不会被收起来），Team 只给 alice（HK-A2，11b2b 接着用）
+# 收尾：这台机器上删掉 erin、hank、自己（Team 还给着的先删掉：记进 policy_skip，不会被移出账号列表），Team 只给 alice（HK-A2，11b2b 接着用）
 for a in erin@example.com hank@example.com own@example.com; do run CCA_TTY="$(ans y)" cca rm "$a" >/dev/null 2>&1; done
 gl_put '{"accounts": {"claude": {"alice@example.com": "HK-A2"}}}'; run cca team sync >/dev/null 2>&1
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c.pop('policy_skip', None)"
-ok "（这一节结束：账号表里没有 Team 加进来的了，没有收起来的）" '! grep -q "erin\|hank\|own@" "$H/.cca/accounts.json" && cfgok "not c.get(\"parked\")"'
+ok "（这一节结束：账号表里没有 Team 加进来的了，没有移出账号列表的）" '! grep -q "erin\|hank\|own@" "$H/.cca/accounts.json" && cfgok "not c.get(\"parked\")"'
 gl_down
 fi
 if sect 11b2b; then
@@ -4044,13 +4247,13 @@ v=$(dcost oget)
 ok "认不出是哪个账号的那一份（3.6.8 起）也传了：固定的账号摘要、同一把密钥，dan-air 解得开：1 次请求、折合 0.006 美元，按模型的也在" 'printf "%s" "$v" | jok "d == {\"usd\": 0.006, \"requests\": 1, \"name\": \"$ME\", \"models\": [\"claude-opus-5-5\"]}"'
 dcost put "$("$TESTBIN" val 'time.time() - 86400')" 2.5; rc=$?
 run cca cost sync --now --json >/dev/null 2>&1 </dev/null; out=$(gj state); printf '%s' "$out" > "$T/guifx3/state_cost_sync.json"
-ok "dan-air 传了自己的那一份（2.5 美元）：同步后 alice 有两台设备（这台在前），合计 2.526 美元（cost_total 是 2.585：还有 dave 的 Codex、这台设备认不出是谁的 0.006），同步好了" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "(lambda a: [(x[\"name\"], x[\"me\"], x[\"revoked\"]) for x in a[\"devices\"]] == [(\"$ME\", True, False), (\"dan-air\", False, False)] and a[\"summary\"][\"days_usd\"] == 2.526 and a[\"sync\"][\"state\"] == \"ok\" and isinstance(a[\"sync\"][\"checked_epoch\"], float))(acct(0, \"alice@example.com\")[\"cost\"]) and d[\"cost_total\"][\"by_tool\"][\"claude\"][\"days_usd\"] == 2.526 and d[\"cost_total\"][\"days_usd\"] == 2.585"'
-ok "cost_total.me 只算这台设备的那一份：2.585 减去 dan-air 的 2.5 是 0.085（alice 0.026，dave 0.053，认不出是谁的 0.006）" 'printf "%s" "$out" | jok "(lambda m: m[\"days_usd\"] == 0.085 and m[\"by_tool\"][\"claude\"][\"days_usd\"] == 0.026 and m[\"by_tool\"][\"codex\"][\"days_usd\"] == 0.053 and len(m[\"days\"]) == 30)(d[\"cost_total\"][\"me\"])"'
-ok "cost_total.devices（设备菜单）：这台设备在前（和 me 一样），dan-air 只用过 alice（2.5 美元，id 和账号里的一样）；各台加起来是顶层的" 'printf "%s" "$out" | jok "(lambda t, a: [(x[\"name\"], x[\"me\"], x[\"days_usd\"]) for x in t[\"devices\"]] == [(\"$ME\", True, 0.085), (\"dan-air\", False, 2.5)] and [x[\"id\"] for x in t[\"devices\"]] == [x[\"id\"] for x in a[\"devices\"]] and t[\"devices\"][1][\"by_tool\"][\"codex\"][\"days_usd\"] == 0 and abs(sum(x[\"days_usd\"] for x in t[\"devices\"]) - t[\"days_usd\"]) < 1e-9)(d[\"cost_total\"], acct(0, \"alice@example.com\")[\"cost\"])"'
+ok "dan-air 传了自己的那一份（2.5 美元）：同步后 alice 有两台设备（这台在前），合计 2.526 美元（全部账号 2.579：还有 dave 的 Codex；这台设备认不出是谁的 0.006 不算），同步好了" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "(lambda a: [(x[\"name\"], x[\"me\"], x[\"revoked\"]) for x in a[\"devices\"]] == [(\"$ME\", True, False), (\"dan-air\", False, False)] and a[\"summary\"][\"days_usd\"] == 2.526 and a[\"sync\"][\"state\"] == \"ok\" and isinstance(a[\"sync\"][\"checked_epoch\"], float))(acct(0, \"alice@example.com\")[\"cost\"]) and d[\"cost_total\"][\"by_tool\"][\"claude\"][\"days_usd\"] == 2.526 and d[\"cost_total\"][\"days_usd\"] == 2.579"'
+ok "cost_total.me 只算这台设备的那一份：全部账号 2.579 减去 dan-air 的 2.5 是 0.079（alice 0.026，dave 0.053）" 'printf "%s" "$out" | jok "(lambda m: m[\"days_usd\"] == 0.079 and m[\"by_tool\"][\"claude\"][\"days_usd\"] == 0.026 and m[\"by_tool\"][\"codex\"][\"days_usd\"] == 0.053 and len(m[\"days\"]) == 30)(d[\"cost_total\"][\"me\"])"'
+ok "cost_total.devices（设备菜单）：这台设备在前（和 me 一样），dan-air 只用过 alice（2.5 美元，id 和账号里的一样）；各台加起来是顶层的" 'printf "%s" "$out" | jok "(lambda t, a: [(x[\"name\"], x[\"me\"], x[\"days_usd\"]) for x in t[\"devices\"]] == [(\"$ME\", True, 0.079), (\"dan-air\", False, 2.5)] and [x[\"id\"] for x in t[\"devices\"]] == [x[\"id\"] for x in a[\"devices\"]] and t[\"devices\"][1][\"by_tool\"][\"codex\"][\"days_usd\"] == 0 and abs(sum(x[\"days_usd\"] for x in t[\"devices\"]) - t[\"days_usd\"]) < 1e-9)(d[\"cost_total\"], acct(0, \"alice@example.com\")[\"cost\"])"'
 ok "认不出账号的（3.6.8 起）：dan-air 还没传它的那一份（cca 太旧，或者还没同步）：unsynced 里有它，unattributed.cost 只有这台设备的，同步好了" 'printf "%s" "$out" | jok "(lambda u: [x[\"name\"] for x in u[\"unsynced\"]] == [\"dan-air\"] and [(x[\"name\"], x[\"me\"]) for x in u[\"cost\"][\"devices\"]] == [(\"$ME\", True)] and u[\"cost\"][\"summary\"][\"days_usd\"] == 0.006 and u[\"cost\"][\"sync\"][\"state\"] == \"ok\" and u[\"cost\"][\"sync\"][\"hub\"] == \"team\")(d[\"cost_total\"][\"unattributed\"])"'
 dcost oput "$("$TESTBIN" val 'time.time() - 7200')" 1.5; rc=$?
 run cca cost sync --now --json >/dev/null 2>&1 </dev/null; out=$(gj state); printf '%s' "$out" > "$T/guifx3/state_cost_orphan.json"
-ok "dan-air 传了它认不出账号的那一份（1.5 美元）：unattributed.cost 两台设备（这台在前），合计 1.506，按模型合起来；都传了，unsynced 空了；顶层的合计含两台的（4.085），me 只含这台的（0.085），设备菜单里 dan-air 是 4.0（alice 2.5 加上它认不出的 1.5）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "(lambda t, u: [(x[\"name\"], x[\"me\"]) for x in u[\"devices\"]] == [(\"$ME\", True), (\"dan-air\", False)] and u[\"summary\"][\"days_usd\"] == 1.506 and u[\"summary\"][\"requests\"] == 2 and [(m[\"model\"], m[\"days\"][\"requests\"]) for m in u[\"models\"]] == [(\"claude-opus-5-5\", 2)] and [(m[\"model\"], m[\"days\"][\"usd\"]) for m in u[\"devices\"][1][\"models\"]] == [(\"claude-opus-5-5\", 1.5)] and t[\"unattributed\"][\"unsynced\"] == [] and t[\"days_usd\"] == 4.085 and t[\"me\"][\"days_usd\"] == 0.085 and [x[\"days_usd\"] for x in t[\"devices\"]] == [0.085, 4.0])(d[\"cost_total\"], d[\"cost_total\"][\"unattributed\"][\"cost\"])"'
+ok "dan-air 传了它认不出账号的那一份（1.5 美元）：unattributed.cost 两台设备（这台在前），合计 1.506，按模型合起来；都传了，unsynced 空了；顶层、me、设备菜单的合计都不含它（3.9.13 起；3.9.8～3.9.12 含过）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "(lambda t, u: [(x[\"name\"], x[\"me\"]) for x in u[\"devices\"]] == [(\"$ME\", True), (\"dan-air\", False)] and u[\"summary\"][\"days_usd\"] == 1.506 and u[\"summary\"][\"requests\"] == 2 and [(m[\"model\"], m[\"days\"][\"requests\"]) for m in u[\"models\"]] == [(\"claude-opus-5-5\", 2)] and [(m[\"model\"], m[\"days\"][\"usd\"]) for m in u[\"devices\"][1][\"models\"]] == [(\"claude-opus-5-5\", 1.5)] and t[\"unattributed\"][\"unsynced\"] == [] and t[\"days_usd\"] == 2.579 and t[\"me\"][\"days_usd\"] == 0.079 and [x[\"days_usd\"] for x in t[\"devices\"]] == [0.079, 2.5])(d[\"cost_total\"], d[\"cost_total\"][\"unattributed\"][\"cost\"])"'
 # 远程会话的配对（docs/dev/remote.md；服务器开着中转）：这里只测 cca remote pair / join / peers / allow / unpair 这几条命令怎么问、怎么说，
 # 配对、列表、接入、加密本身在 tests/remote_relay.rs（unit 一节）。另一台机器还是 dan-air，照 server/README.md 的格式自己说话
 dpair() {   # dpair join 配对码 | show 文件：dan-air 输入这台 Mac 显示的配对码 / 自己显示一个（写进文件），等对方输入。配好打印“配对编号 密钥”
@@ -4244,7 +4447,7 @@ fi
 # 退出阁楼组（11b3d 从不在任何 Team 里开始）：服务器上移除这台设备，这台设备上它的配置、同步状态都删掉；alice 是这台 Mac 本来就有的账号，留着
 cp -p "$H/.cca/teams/$GLTID/id_ed25519" "$T/gl-me"; cp -p "$H/.cca/teams/$GLTID/id_ed25519.pub" "$T/gl-me.pub"   # 退出以后拿它问服务器还认不认
 out=$(run CCA_TTY="$(ans y)" cca team leave 阁楼组 2>&1); rc=$?
-ok "cca team leave（成员）：先问（说服务器上移除这台设备、这台设备上它的配置都删掉），退出后服务器不再认这台设备；alice（这台 Mac 本来就有的）留在账号表里（3.9.6 起退出以后接着问它收不收：答案读到头是以后再说，不改）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "127.0.0.1:${GLPORT} 上的服务器移除这台设备，这台设备上「阁楼组」的配置都删掉" && printf "%s" "$out" | grep -q "已退出「阁楼组」" && printf "%s" "$out" | grep -qF "Claude 账号 alice@example.com（原来是「阁楼组」给的）" && printf "%s" "$out" | grep -qF "收起来还是留着？" && [ ! -e "$H/.cca/teams/$GLTID" ] && tblok "t[\"alice@example.com\"] == \"HK-A2\"" && [ "$(tm_spec get x "$T/gl-me" "$GLPORT" 2>/dev/null | cut -d" " -f1,2)" = "403 unknown_device" ]'
+ok "cca team leave（成员）：先问（说服务器上移除这台设备、这台设备上它的配置都删掉），退出后服务器不再认这台设备；alice（这台 Mac 本来就有的）留在账号表里（3.9.6 起退出以后接着问它删除还是保留：答案读到头是以后再说，不改）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "127.0.0.1:${GLPORT} 上的服务器移除这台设备，这台设备上「阁楼组」的配置都删掉" && printf "%s" "$out" | grep -q "已退出「阁楼组」" && printf "%s" "$out" | grep -qF "Claude 账号 alice@example.com（之前由「阁楼组」分配）" && printf "%s" "$out" | grep -qF "这个账号要删除还是保留？" && [ ! -e "$H/.cca/teams/$GLTID" ] && tblok "t[\"alice@example.com\"] == \"HK-A2\"" && [ "$(tm_spec get x "$T/gl-me" "$GLPORT" 2>/dev/null | cut -d" " -f1,2)" = "403 unknown_device" ]'
 gl_down
 cp -p "$T/pres.config.json" "$H/.cca/config.json"; cp -p "$T/pres.accounts.json" "$H/.cca/accounts.json"
 cp -p "$T/pres.aj.json" "$AJ"; rm -rf "$PRD" "$T/keychain/cca-ref-$AAID"
@@ -4311,7 +4514,7 @@ out=$(runev CCA_GRANT="team_config:$TMID:$TMSHA" cca team import 书房组 "$T/t
 ok "带着同意（CCA_GRANT）再运行：换好了、发布（结果事件 team_imported），admin.json 照文件改了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "换好了「书房组」的配置；" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"team_imported\"" && [ "$st" = "JP-B JP-B 小李 True" ]'
 printf '%s' '{"kind": "cca-team-config", "version": 1, "accounts": {"claude": {"alice@example.com": "JP-B"}}, "nodes": null}' > "$T/tm-conf-rm.json"
 out=$(run CCA_TTY="$(ans "")" cca team import 书房组 "$T/tm-conf-rm.json" 2>&1); rc=$?; st=$(tmst)
-ok "cca team import（终端里）：先列出会改什么；要去掉账号的默认答「不」：直接回车是不换" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "照这份换掉「书房组」的配置会：" && printf "%s" "$out" | grep -qF "去掉 2 个账号：Claude bob@example.com、ChatGPT carol@example.com（各台设备上收起来，登录留着）" && printf "%s" "$out" | grep -q "节点的定义：去掉 JP-A、JP-B" && printf "%s" "$out" | grep -q "已取消" && [ "$st" = "JP-B JP-B 小李 True" ]'
+ok "cca team import（终端里）：先列出会改什么；要去掉账号的默认答「不」：直接回车是不换" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "照这份换掉「书房组」的配置会：" && printf "%s" "$out" | grep -qF "去掉 2 个账号：Claude bob@example.com、ChatGPT carol@example.com（各台设备上移出账号列表，登录信息保留）" && printf "%s" "$out" | grep -q "节点的定义：去掉 JP-A、JP-B" && printf "%s" "$out" | grep -q "已取消" && [ "$st" = "JP-B JP-B 小李 True" ]'
 sed 's/1081/1089/' "$T/tm-conf.json" > "$T/tm-conf-c.json"; echo 1089 > "$T/core/reject_text"
 out=$(runev cca team import 书房组 "$T/tm-conf-c.json" 2>&1); rc=$?; st=$(tmst)
 rm -f "$T/core/reject_text"
@@ -5214,7 +5417,7 @@ if sect 11b6; then
 #       只说一声去掉了。这一节结束时停掉 Team 的服务器，假命令还原
 SH="$T/homes"; mkdir -p "$SH/Applications/cca.app/Contents/MacOS"
 printf '<plist><dict><key>CFBundleIdentifier</key><string>local.cca.app</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>' "$(ver)" > "$SH/Applications/cca.app/Contents/Info.plist"
-rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+rs() { env -i LANG=en_US.UTF-8 HOME="$SH" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" CCA_REMOTE_LOGIN=1 CCA_RETRY_WAIT=0 CCA_STUN=127.0.0.1:9 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 TMPDIR="$TI" PATH="$T/bin:$SH/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 scfg() { "$TESTBIN" check -f "c=$SH/.cca/config.json" -- "$1"; }   # 服务器那边的 config.json（c）
 # Team「云上组」：配置给 sam（走 US-S），指定安装节点 US-I，带着三个节点（US-X 没人用）
 SVT="$T/srv6"; tm_cert "$SVT"; ssh-keygen -q -t ed25519 -N '' -C root -f "$SVT/root" </dev/null >/dev/null 2>&1
@@ -5256,7 +5459,7 @@ if sect 11c; then
 # 11c. 一键安装（install.sh）：全新的 HOME，下载最新版、验签、安装
 H3="$T/home3"; mkdir -p "$H3" "$T/tmp3"
 sed "s|^RELEASE_KEY=\".*\"$|RELEASE_KEY=\"$TESTPUB test-release\"|" "$D/../install.sh" > "$T/install.sh"
-r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_COST=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+r3() { env -i LANG=en_US.UTF-8 HOME="$H3" TMPDIR="$T/tmp3" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_COST_LINE=off CCA_GATEWAY= CCA_HELPER="$HELPERWRAP" SHELL=/bin/zsh PATH="$T/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 publish 9.9.20
 out=$(r3 CCA_TTY="$(ans y n n)" CCA_POLICY_REPO=example/cca-policy bash "$T/install.sh" 2>&1); rc=$?
 ok "一键安装时带着 CCA_POLICY_REPO（3.6.0 以前打开维护者的共享）：只说一声去掉了、向 Team 的管理员要邀请链接，不生成 deploy key、不拉映射、不写进配置" 'printf "%s" "$out" | grep -q "维护者的映射 3.6.0 起去掉了（CCA_POLICY_REPO 不再起作用）：向 Team 的管理员要一个邀请链接，装好后运行 cca team join 加入" && [ ! -e "$H3/.cca/policy" ] && ! grep -q "\"policy\"" "$H3/.cca/config.json" && ! printf "%s" "$out" | grep -q "policy\.sh"'

@@ -100,7 +100,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "team": a.team ?? NSNull(), "outdated_login_plan": a.usage?.outdatedLoginPlan ?? NSNull(), "port": a.port ?? NSNull(),
                 "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] },
                 "tz": a.exitTz ?? NSNull(),
-                "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull()] as [String: Any] } ?? NSNull()]
+                "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
+                "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fpb": busyJSON(a.fingerprintBusy)]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
         l.map { x -> [Any] in
@@ -127,7 +128,29 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
     return ["machine": s.machine, "off": s.off, "more": s.more, "at": s.at, "age": s.age, "accounts": accounts, "weeks_left_out": s.weeksLeftOut,
             "cost": cost, "cost_left_out": s.costLeftOut, "team": team, "cca": s.ccaVersion ?? NSNull(), "remote": s.remoteOn ?? NSNull(),
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
-            "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview)]
+            "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold)]
+}
+
+/// 账号上次模型检测的结论：读成模型以后的样子（每个系列是 [系列, 叫法, 结论, 照着说的结论, 有效, 问了, 像什么, 把握, 最像的, 只供参考, 说明,
+/// 比例, 阈值, 百分之几]；没检测过是 null）
+func fingerprintJSON(_ f: AccountFingerprint?) -> Any {
+    guard let f else { return NSNull() }
+    return ["at": f.checkedEpoch ?? NSNull(), "data": f.dataDate ?? NSNull(), "alarming": f.alarming, "by": f.by ?? NSNull(), "auto": f.auto,
+            "next": f.nextEpoch ?? NSNull(),
+            "models": f.models.map { m -> [Any] in
+                [m.series, m.label, m.verdict, m.shownVerdict, m.valid, m.asked, m.like ?? NSNull(), m.confidence ?? NSNull(), m.top ?? NSNull(),
+                 m.tentative, m.note ?? NSNull(), m.share ?? NSNull(), m.threshold ?? NSNull(), m.sharePercent ?? NSNull()]
+            }] as [String: Any]
+}
+
+/// 正在检测这个账号：解开、清理以后的样子（没在检测是 null）
+func busyJSON(_ b: AccountFingerprintBusy?) -> Any {
+    b.map { ["by": $0.by, "since": $0.since ?? NSNull(), "here": $0.here, "queued": $0.queued] as [String: Any] } ?? NSNull()
+}
+
+/// 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null）
+func thresholdJSON(_ t: HostFpThreshold?) -> Any {
+    t.map { ["default": $0.defaultValue, "choices": $0.choices, "tools": $0.tools] as [String: Any] } ?? NSNull()
 }
 
 /// 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null）
@@ -368,7 +391,8 @@ case "launch":
     }
 case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
-    //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off
+    //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
+    //   fp_threshold 工具 百分比 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
@@ -390,11 +414,15 @@ case "manage":
     case "reorder": op = rest.count >= 2 ? .reorder(tool: rest[0], order: Array(rest[1...])) : nil
     case "reset": op = rest.first.map { .reset(account: $0, granted: rest.contains("--granted")) }
     case "exit_tz": op = rest.count >= 2 && ["on", "off"].contains(rest[1]) ? .exitTz(account: rest[0], on: rest[1] == "on") : nil
-    case "team_park", "team_keep": op = rest.first.map { .teamDropped(account: $0, park: args[2] == "team_park") }
+    case "team_rm": op = rest.first.map { .teamDropped(account: $0, choice: .delete(granted: rest.contains("--granted"))) }
+    case "team_keep": op = rest.first.map { .teamDropped(account: $0, choice: .keep) }
+    case "team_park": op = rest.first.map { .teamDropped(account: $0, choice: .park) }
+    case "fingerprint": op = rest.first.map { .fingerprint(account: $0) }
+    case "fp_threshold": op = rest.count >= 2 ? Int(rest[1]).map { .fpThreshold(tool: rest[0], percent: $0) } : nil
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_park|team_keep …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
         exit(64)
     }
     Task {

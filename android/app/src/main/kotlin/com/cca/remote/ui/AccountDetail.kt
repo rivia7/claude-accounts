@@ -1,7 +1,7 @@
 // 一个账号的那一页（iPhone 的 AccountDetailView，照 Mac App 的账号页）：头像、名字、套餐、在哪台电脑、现在怎么样和下一步做什么；用量（5 小时、
 // 本周、分模型的，Antigravity 的几组）；每周用量的图（Antigravity 每组一张）；折合金额；网络出口；这个账号在那台电脑上的会话，点一个接入。
 // 从折合金额页点进来的（PageRoute.Account 的 cost）打开时滚到「折合金额」那一节。那台电脑让这台手机远程管理时：名字右边的笔改别名（Team 给了
-// 别名的还能恢复默认别名），「刷新用量」「重置额度…」、折合金额的「刷新」、时区跟出口；让这台手机远程启动时会话下面是「新建会话」
+// 别名的还能恢复默认别名），「刷新用量」「重置额度…」、折合金额的「刷新」、「检测模型」、时区跟出口；让这台手机远程启动时会话下面是「新建会话」
 package com.cca.remote.ui
 
 import androidx.compose.foundation.background
@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
+import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.QuotaSlot
@@ -72,7 +73,7 @@ import com.cca.remote.model.sessionsOf
 import kotlinx.coroutines.delay
 
 @Composable
-fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: Boolean, back: () -> Unit) {
+fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: Boolean, back: () -> Unit, focusFingerprint: Boolean = false) {
     val now by rememberNow(state.fetchedAt)
     val list = rememberLazyListState()
     val found = state.account(ref)
@@ -96,13 +97,23 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
     val (peer, a) = found
     val host = state.listing(peer)?.status
     val costShows = CostSection.shows(a, host)
-    // Team 不再给、还没定收起来还是留着（Mac App 页顶的提示条）：那台电脑让这台手机远程管理时才有；滚到「折合金额」时也要数上它
+    // Team 不再分配、还没定删除还是保留（Mac App 页顶的提示条）：那台电脑让这台手机远程管理时才有；滚到「折合金额」时也要数上它
     val dropped = a.dropped?.takeIf { state.manageable(peer) }
+    // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时（fp_can）还能请电脑检测
+    val fpShows = a.fingerprint != null || a.fingerprintBusy != null || (state.manageable(peer) && a.fingerprintCan)
     val guide by model.guide.state.collectAsState()
     // 滚过了（只在头一次打开时滚：从终端返回时不再滚）
     var focused by rememberSaveable(ref) { mutableStateOf(false) }
-    LaunchedEffect(ref, focusCost) {
-        if (!focusCost || focused || !costShows) return@LaunchedEffect
+    LaunchedEffect(ref, focusCost, focusFingerprint) {
+        if (focused) return@LaunchedEffect
+        // 截图（调试版 TestDriver 的 account-fp）：滚到「模型检测」那一节
+        if (focusFingerprint && fpShows) {
+            focused = true
+            delay(250)
+            list.animateScrollToItem(AccountDetail.fingerprintIndex(a, dropped = dropped != null, cost = costShows))
+            return@LaunchedEffect
+        }
+        if (!focusCost || !costShows) return@LaunchedEffect
         focused = true
         delay(250)
         list.animateScrollToItem(AccountDetail.costIndex(a, dropped = dropped != null))
@@ -126,6 +137,7 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
             if (costShows) pageItem("cost", top = 26.dp) { CostSection(model, state, a, host, now, peer) }
             // 出口检测（Mac App 账号页的「网络出口」；旧版的 cca 不放上来，没有这一节）
             a.net?.let { net -> pageItem("net", top = 26.dp) { NetSection(a, net, now) } }
+            if (fpShows) pageItem("fingerprint", top = 26.dp) { FingerprintSection(model, state, peer, a, now) }
             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
             if (state.manageable(peer) && a.exitTz != null) pageItem("tz", top = 26.dp) { ExitTzSection(model, state, peer, a) }
             pageItem("sessions", top = 26.dp) { AccountSessions(model, state, peer, a, now) }
@@ -136,15 +148,18 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
 object AccountDetail {
     /**
      * 「折合金额」那一节是这一页的第几项（iPhone 照它的 id 滚，这边照第几项）：最前面是提示卡片那一项（关掉了也在、是空的），然后是头、
-     * Team 不再提供这个账号的那一块（dropped：那台电脑让这台手机远程管理、还没定时才有）、用量、每周用量的一节或几组，再是它
+     * Team 不再分配这个账号的那一块（dropped：那台电脑让这台手机远程管理、还没定时才有）、用量、每周用量的一节或几组，再是它
      */
     fun costIndex(a: AccountStatus, dropped: Boolean): Int = 3 + (if (dropped) 1 else 0) + (if (a.isAPI) 0 else a.weeksGroups?.takeIf { it.isNotEmpty() }?.size ?: 1)
+
+    /** 「模型检测」那一节是第几项（截图滚到它）：折合金额那一节的位置，再数上折合金额（cost：有这一节时）、网络出口（有出口检测时） */
+    fun fingerprintIndex(a: AccountStatus, dropped: Boolean, cost: Boolean): Int = costIndex(a, dropped) + (if (cost) 1 else 0) + (if (a.net != null) 1 else 0)
 
     /** 顶上的提示卡片（照 iPhone 的同一句）：这一页有哪几节、哪些能请电脑做（那台电脑让这台手机远程管理时：manage） */
     fun tip(a: AccountStatus, manage: Boolean = false): String {
         val net = a.net != null
         return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做" +
-            (if (manage) "；刷新用量、改别名" + (if (a.tool == "codex") "、重置额度" else "") + (if (a.exitTz != null) "、时区跟出口" else "") + "可以在这一页请电脑做" else "") +
+            (if (manage) "；刷新用量、改别名" + (if (a.tool == "codex") "、重置额度" else "") + (if (a.exitTz != null) "、时区跟出口" else "") + (if (a.fingerprintCan) "、检测模型" else "") + "可以在这一页请电脑做" else "") +
             "）。" +
             if (a.isAPI) {
                 (if (net) "下方是接口的连接检测；" else "") + "最下面是这个账号在电脑上的会话，点击一个接入。"
@@ -293,25 +308,99 @@ private fun RenameDialog(peer: Peer, draft: String, onDraft: (String) -> Unit, o
 }
 
 /**
- * Team 不再给、那台电脑本来就有、还没定收起来还是留着的账号（账号的 dropped，cca 3.9.6 起；Mac App 页顶的那一条提示）：「收起来」「留着」
- * 请电脑做（ManageOp.TeamDropped，cca team dropped park|keep；结果在底下的提示里说：AppModel.manage），做完了下一轮账号的状态里就没有这一块了。
- * 电脑在做别的（manageBlocked）时不能点
+ * Team 不再分配、那台电脑本来就有、还没定删除还是保留的账号（账号的 dropped，cca 3.9.6 起；Mac App 页顶的那一条提示）：「保留」「删除…」
+ * 请电脑做（ManageOp.TeamDropped，cca team dropped keep|delete；删除先照电脑上的 cca 问一句，和 cca rm 一样：AppModel.manage 的 dropped_delete；
+ * 结果在底下的提示里说），做完了下一轮账号的状态里就没有这一块了。电脑上的 cca 还不能删除（3.9.17 以前，dropped 的 canDelete 是 false）时是
+ * 「保留」「移出账号列表」。电脑在做别的（manageBlocked）时不能点
  */
 @Composable
 private fun DroppedSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, dropped: AccountDropped) {
     val blocked = state.manageBlocked(peer)
     val busy = (state.managingOp(peer) as? ManageOp.TeamDropped)?.account == a.id
-    val hint = blocked ?: "让电脑收起或留下这个账号"
+    val hint = blocked ?: if (dropped.canDelete) "让电脑删除或保留这个账号" else "让电脑把这个账号移出账号列表或保留"
     Column(Modifier.fillMaxWidth().tile(palette.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlyphIcon(Glyph.PersonMinus, tint = palette.orange, size = 20.dp)
             Text(Texts.droppedTitle(dropped), style = Type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.primary, modifier = Modifier.weight(1f, fill = false))
             if (busy) Spinner(16.dp)
         }
-        Text(Texts.droppedNote, style = Type.caption, color = palette.secondary)
+        Text(Texts.droppedNote(dropped), style = Type.caption, color = palette.secondary)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SmallButton("留着", { model.manage(ManageOp.TeamDropped(a.id, false), peer) }, enabled = blocked == null && !busy, hint = hint)
-            SmallButton("收起来", { model.manage(ManageOp.TeamDropped(a.id, true), peer) }, enabled = blocked == null && !busy, hint = hint, prominent = true)
+            val enabled = blocked == null && !busy
+            SmallButton("保留", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Keep), peer) }, enabled = enabled, hint = hint)
+            if (dropped.canDelete) {
+                // 红的（iPhone 的 role: .destructive）：删了要重新登录；点了先问（电脑上的 cca 问的那几句）
+                SmallButton(
+                    "删除…", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Delete(false)), peer) }, color = palette.red, enabled = enabled, hint = hint,
+                    prominent = true,
+                )
+            } else {
+                SmallButton("移出账号列表", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Park), peer) }, enabled = enabled, hint = hint, prominent = true)
+            }
+        }
+    }
+}
+
+/**
+ * 模型检测（Mac App 账号页的「模型检测」一节，查「降智」；iPhone 的 FingerprintSection）：旗舰、次旗舰各一项（结论和回答像要的模型的比例的小标签，
+ * 下面是阈值、像什么），再下面是百分比是什么、什么时候在哪台设备上检测的、几点以后可以再检测。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）
+ * 标题旁边是「检测模型」：请电脑做（ManageOp.Fingerprint，几分钟；那台电脑上一次只检测一个账号，前面有在检测的要排队；电脑先回「开始做了」，
+ * 这一节说「正在检测」，结论在之后的账号状态里）；正在检测、排着队（fpb）、2 小时内检测过（fp 的 next）时灰着。结论、阈值、间隔都是电脑上的
+ * cca 定的，这里只照着说、上色
+ */
+@Composable
+private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, now: Double) {
+    val p = palette
+    val canRun = state.manageable(peer) && a.fingerprintCan
+    val sending = (state.managingOp(peer) as? ManageOp.Fingerprint)?.account == a.id
+    val asked = state.fingerprintAsked(peer, a, now)
+    val busy = a.fingerprintBusy
+    // 电脑说了的（排着队、在检测）以它为准；还没说的（刚请）照请的时候
+    val wait = if (busy == null && asked != null) "这个账号正在检测" else Texts.fingerprintWait(a.fingerprint, busy, now)
+    val threshold = state.status(peer)?.fpThreshold?.percent(a.tool)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionTitle("模型检测", Modifier.weight(1f))
+            if (canRun) {
+                ManageAction(
+                    if (busy?.queued == true) "排队中…" else if (asked != null || busy != null) "检测中…" else "检测模型", "请求中…", Glyph.Brain,
+                    busy = sending,
+                    blocked = wait ?: state.manageBlocked(peer),
+                    hint = "请电脑检测这个账号的模型，要几分钟",
+                ) { model.manage(ManageOp.Fingerprint(a.id), peer) }
+            }
+        }
+        Column(Modifier.fillMaxWidth().tile(p.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (busy != null) {
+                InfoLabel(Texts.fingerprintBusy(busy, now), if (busy.queued) Glyph.Clock else Glyph.Hourglass, tint = p.secondary, style = Type.callout)
+            } else if (asked != null) {
+                InfoLabel(Texts.fingerprintRunning(asked, now), Glyph.Hourglass, tint = p.secondary, style = Type.callout)
+            }
+            val f = a.fingerprint
+            if (f != null) {
+                for (m in f.models) {
+                    // 一个系列读屏念成一句（iPhone 的 accessibilityElement(children: .combine)）
+                    Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(m.label, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary)
+                            Tag(Texts.fingerprintLabel(m), color = p.fingerprint(m.shownVerdict, m.tentative))
+                        }
+                        val detail = Texts.fingerprintDetail(m)
+                        if (detail.isNotEmpty()) Text(detail, style = Type.caption, color = p.secondary)
+                    }
+                }
+                Texts.fingerprintScale(f, manage = state.manageable(peer) && state.status(peer)?.fpThreshold != null)?.let {
+                    Text(it, style = Type.caption, color = p.secondary)
+                }
+                Text(Texts.fingerprintFooter(f, now), style = Type.caption, color = p.secondary)
+            } else if (asked == null && busy == null) {
+                Text(
+                    "还没检测过。" + Texts.fingerprintAbout(a.tool, auto = !a.isAPI, threshold = threshold) +
+                        (if (canRun) "" else "要马上检测，在电脑上点「检测模型」或运行 " + Texts.fingerprintCommand(a) + "。"),
+                    style = Type.callout,
+                    color = p.secondary,
+                )
+            }
         }
     }
 }

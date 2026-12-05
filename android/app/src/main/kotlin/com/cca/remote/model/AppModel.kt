@@ -3,6 +3,7 @@ package com.cca.remote.model
 import com.cca.remote.BuildConfig
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
@@ -81,8 +82,8 @@ enum class AppTab(val raw: String, val title: String) {
 
 /** 总览、用量统计、折合金额那几页推进去的一页（iPhone 的 accountPath、statsPath、costPath 里的）：一个账号，或者会话用量页 */
 sealed interface PageRoute {
-    /** 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块） */
-    data class Account(val ref: AccountRef, val cost: Boolean = false) : PageRoute
+    /** 一个账号的那一页；cost：从折合金额页点进来的（滚到折合金额那一块）；fingerprint：截图用的（调试版 TestDriver 的 account-fp：滚到模型检测那一节） */
+    data class Account(val ref: AccountRef, val cost: Boolean = false, val fingerprint: Boolean = false) : PageRoute
 
     /** 会话用量页（折合金额页上那一行点进来的） */
     data object CostSessions : PageRoute
@@ -191,7 +192,9 @@ data class AppState(
     val renamingSessions: Set<String> = emptySet(),
     /** 正在等电脑做完的那一样（配对编号 → 哪一样）：按钮转圈，同一台电脑一次只请一样 */
     val managingOps: Map<String, ManageOp> = emptyMap(),
-    /** 电脑上的 cca 要先问的（重置额度、一起恢复默认别名）：弹出来问 */
+    /** 请电脑检测模型、它回了「开始做了」的时候（配对编号/账号的编号 → 那时的时间，秒）：检测要几分钟，账号页那一节照它说「正在检测」 */
+    val fingerprintAsks: Map<String, Double> = emptyMap(),
+    /** 电脑上的 cca 要先问的（重置额度、一起恢复默认别名、删除 Team 不再分配的账号）：弹出来问 */
     val manageAsk: ManageAsk? = null,
     /** 一起恢复默认别名之前问优先用哪个 Team 给的 */
     val aliasResetAsk: AliasResetAsk? = null,
@@ -236,6 +239,21 @@ data class AppState(
 
     /** 这台电脑正在做的那一样（按钮上写「刷新中…」这类） */
     fun managingOp(p: Peer): ManageOp? = managingOps[p.pid]
+
+    /**
+     * 这个账号请电脑检测了、还没等到新的结论时是请的时间（iPhone 的 AppModel.fingerprintAsked）：账号的状态里的结论比请的时候新了、过了
+     * FINGERPRINT_ASK_FOR 都算等到了；请了 FINGERPRINT_START_IN 以后电脑封的状态里没在检测（fpb）、也没有新的结论的，是电脑这次没检测
+     * （同一时刻别的设备先开始了……）
+     */
+    fun fingerprintAsked(p: Peer, a: AccountStatus, now: Double): Double? {
+        val at = fingerprintAsks[p.pid + "/" + a.id] ?: return null
+        if (now - at >= AppModel.FINGERPRINT_ASK_FOR) return null
+        val done = a.fingerprint?.checkedEpoch
+        if (done != null && done >= at) return null
+        val st = status(p)
+        if (a.fingerprintBusy == null && st != null && st.at >= at + AppModel.FINGERPRINT_START_IN) return null
+        return at
+    }
 
     /** 这个 App 有新版本时是哪个（配对的电脑上的 cca 说的，appUpdateOf）；没有是 null。设置的「关于」里一直说 */
     val appUpdate: String? get() = appUpdateShown ?: appUpdateOf(listings.values, appVersion)
@@ -1080,7 +1098,7 @@ class AppModel(
     // ---- 远程管理
 
     /**
-     * 请那台电脑做一样（远程管理）：在 App 这里等回话（那一页关了也照样等），结果在底下的提示里说；要先同意的（重置额度）弹出来问。
+     * 请那台电脑做一样（远程管理）：在 App 这里等回话（那一页关了也照样等），结果在底下的提示里说；要先同意的（重置额度、删除账号）弹出来问。
      * 做完了、开始做了的过一会儿多查几次列表：电脑做完会马上放一轮账号的状态（放上来要几秒）。和 Mac App 里点的是同一条 cca 命令
      */
     fun manage(op: ManageOp, peer: Peer) {
@@ -1116,12 +1134,21 @@ class AppModel(
                 }
                 ManageResult.Pending -> {
                     showToast(Texts.managePending(op, peer.name), Toast.Style.Info)
-                    followUp(15_000, 40_000)
+                    // 模型检测要几分钟：记下请了（账号页那一节说「正在检测」，等到新的结论为止），过几分钟多查几次
+                    if (op is ManageOp.Fingerprint) {
+                        mutable.update { it.copy(fingerprintAsks = it.fingerprintAsks + (peer.pid + "/" + op.account to nowEpoch())) }
+                        followUp(15_000, 40_000, 120_000, 240_000, 420_000)
+                    } else {
+                        followUp(15_000, 40_000)
+                    }
                 }
                 is ManageResult.Consent -> {
                     val ask = when {
                         r.item == "reset_credit" && op is ManageOp.Reset && !op.granted ->
                             ManageAsk(peer, ManageOp.Reset(op.account, true), r.title, r.question, r.detail)
+                        // 删除 Team 不再分配的账号：和电脑上的 cca rm 一样先问（默认不删），同意了带着同意再请一次（启动器自己算这个账号的范围）
+                        r.item == "dropped_delete" && op is ManageOp.TeamDropped && op.choice == DroppedChoice.Delete(false) ->
+                            ManageAsk(peer, ManageOp.TeamDropped(op.account, DroppedChoice.Delete(true)), r.title, r.question, r.detail, confirm = "删除")
                         // 电脑上的 cca 列出的要改的那张单子：同意了带着它的编号再请一次（单子变了的话电脑回 changed）
                         r.item == "alias_reset" && op is ManageOp.TeamAliasAll && op.scope == null && r.scope.isNotEmpty() ->
                             ManageAsk(peer, ManageOp.TeamAliasAll(op.team, r.scope), r.title, r.question, r.detail, confirm = "改回", destructive = false)
@@ -1181,7 +1208,7 @@ class AppModel(
     /** 打开「调整顺序」那一页；null 是关掉 */
     fun openReorder(t: ReorderTarget?) = mutable.update { it.copy(reorderFor = t) }
 
-    /** 提示里说的账号名字（改别名、恢复默认别名、重置额度、时区跟出口、查一个账号的用量）：手机上看到的那个 */
+    /** 提示里说的账号名字（改别名、恢复默认别名、重置额度、时区跟出口、Team 不再分配的、检测模型、查一个账号的用量）：手机上看到的那个 */
     private fun manageAccountName(op: ManageOp, p: Peer): String? {
         val id = when (op) {
             is ManageOp.Usage -> op.account
@@ -1190,6 +1217,7 @@ class AppModel(
             is ManageOp.TeamAlias -> op.account
             is ManageOp.ExitTz -> op.account
             is ManageOp.TeamDropped -> op.account
+            is ManageOp.Fingerprint -> op.account
             else -> null
         } ?: return null
         return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
@@ -1383,6 +1411,15 @@ class AppModel(
 
         /** 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，不让启动了，改走别的 Team 了，账号没了，要挑账号了 */
         val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account")
+
+        /**
+         * 请了检测模型多久也没等到新的结论就不再说「正在检测」（秒；电脑那头一道题最多等几分钟，几道题加起来也到不了。前面有别的账号在检测、
+         * 排着队的，电脑封的状态里有 fpb，这一节照它说，不看这个）
+         */
+        const val FINGERPRINT_ASK_FOR = 1800.0
+
+        /** 请了检测模型这么久以后电脑封的状态里还没在检测（秒；电脑上可能先要下参考数据才开始） */
+        const val FINGERPRINT_START_IN = 300.0
 
         /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了 */
         val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team")

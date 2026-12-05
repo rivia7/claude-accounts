@@ -12,9 +12,9 @@ import com.cca.remote.kit.Peer
 data class LaunchTarget(val peer: Peer, val account: String? = null)
 
 /**
- * 电脑上的 cca 要先问的（远程管理的重置额度：会用掉一次重置机会；一起恢复默认别名：要改的那张单子）：它问的几句原样在手机上问，同意了
- * 带上同意再请一次。op：同意了要发的那一样（重置额度：granted 是 true 的；恢复默认别名：带着那张单子的编号）；confirm、destructive：同意的
- * 那个按钮怎么写、是不是红的（重置额度用掉的机会回不来）
+ * 电脑上的 cca 要先问的（远程管理的重置额度：会用掉一次重置机会；一起恢复默认别名：要改的那张单子；删除 Team 不再分配的账号：和 cca rm
+ * 一样）：它问的几句原样在手机上问，同意了带上同意再请一次。op：同意了要发的那一样（重置额度、删除账号：granted 是 true 的；恢复默认别名：
+ * 带着那张单子的编号）；confirm、destructive：同意的那个按钮怎么写、是不是红的（重置额度用掉的机会回不来，删了的账号要重新登录）
  */
 data class ManageAsk(
     val peer: Peer,

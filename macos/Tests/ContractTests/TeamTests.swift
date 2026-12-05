@@ -498,9 +498,10 @@ func teamFixtureTests() {
 
 
 /// Team 不再给、这台 Mac 本来就有的账号（PROTOCOL 2.2 账号的 `team_dropped`、4.14 `cca team dropped`，cca 3.9.6 起）：页顶的提示条问
-/// 收起来还是留着，照着运行 `cca team dropped park|keep 工具:邮箱…`；旧版 cca（没有这一项）没有提示条
+/// 删除还是保留，照着运行 `cca team dropped delete|keep 工具:邮箱…`（删除 cca 3.9.18 起：和 cca rm 一样，cca 先问同意 `dropped_delete`，
+/// 范围是这几个账号目录名）；旧版 cca（没有这一项）没有提示条
 @MainActor func droppedTests() async {
-    section("Team：不再给的账号收起来还是留着")
+    section("Team：不再分配的账号删除还是保留")
     func account(_ j: String) -> Account? { try? JSONDecoder().decode(Account.self, from: Data(j.utf8)) }
     let a = account(#"{"key":"a@example.com","email":"a@example.com","kind":"oauth","login":"logged_in","team_dropped":{"team":"\#(teamA)","name":"书房组"}}"#)
     let b = account(#"{"key":"乙(b@example.com)","email":"b@example.com","name":"乙","kind":"oauth","login":"logged_in","team_dropped":{"team":"\#(teamB)"}}"#)
@@ -509,27 +510,30 @@ func teamFixtureTests() {
     check("state：team_dropped 带 Team 的编号和名字（名字读不出来时没有）；没有编号的、旧版 cca 没有这一项的是 nil",
           a?.teamDropped?.team == teamA && a?.teamDropped?.name == "书房组" && b?.teamDropped?.team == teamB && b?.teamDropped?.name == nil
           && none != nil && none?.teamDropped == nil && old?.teamDropped == nil)
-    let park = CcaCommand.teamDropped(park: true, accounts: ["claude:a@example.com", "codex:b@example.com"])
-    let keep = CcaCommand.teamDropped(park: false, accounts: ["agy:c@example.com"])
-    check("命令：cca team dropped park|keep 工具:邮箱…（跑完、和同步路由器排队）；结果码、对账的提示认得",
-          park.arguments == ["team", "dropped", "park", "claude:a@example.com", "codex:b@example.com"] && keep.arguments == ["team", "dropped", "keep", "agy:c@example.com"]
-          && park.runsToCompletion && park.gate == "router-sync" && park.tool == nil && park.key == nil
+    let del = CcaCommand.teamDropped(delete: true, accounts: ["claude:a@example.com", "codex:b@example.com"])
+    let keep = CcaCommand.teamDropped(delete: false, accounts: ["agy:c@example.com"])
+    check("命令：cca team dropped delete|keep 工具:邮箱…（跑完、和同步路由器排队）；同意项、结果码、对账的提示认得",
+          del.arguments == ["team", "dropped", "delete", "claude:a@example.com", "codex:b@example.com"] && keep.arguments == ["team", "dropped", "keep", "agy:c@example.com"]
+          && del.runsToCompletion && del.gate == "router-sync" && del.tool == nil && del.key == nil && keep.runsToCompletion && keep.gate == "router-sync"
+          && ConsentItem.allKnown.contains(.droppedDelete) && ConsentItem.droppedDelete.rawValue == "dropped_delete"
           && ResultCode.allKnown.contains(.teamDropped) && NoticeCode.allKnown.contains(.teamDropped) && NoticeCode.allKnown.contains(.teamSorted))
     if var a, var b {
         a.tool = .claude
         b.tool = .codex
-        check("提示条的字：一个账号写 Team 的名字、哪个工具的哪个账号；几个、不是一个 Team 的写个数，说明里逐个列出来",
-              Texts.droppedTitle([a]) == "「书房组」不再提供 Claude 账号 a@example.com" && Texts.droppedTitle([b]) == "Team 不再提供 ChatGPT 账号 乙"
-              && Texts.droppedTitle([a, b]) == "Team 不再提供 2 个账号" && Texts.droppedMessage([a, b]).hasPrefix("Claude 账号 a@example.com、ChatGPT 账号 乙：它们原本就在这台 Mac 上")
-              && Texts.droppedMessage([a]).hasPrefix("它原本就在这台 Mac 上") && Texts.droppedItem(b) == "ChatGPT 账号 乙",
+        check("提示条的字：一个账号写 Team 的名字、哪个工具的哪个账号；几个、不是一个 Team 的写个数，说明里逐个列出来，再说删除、保留各会怎样",
+              Texts.droppedTitle([a]) == "「书房组」不再分配 Claude 账号 a@example.com" && Texts.droppedTitle([b]) == "Team 不再分配 ChatGPT 账号 乙"
+              && Texts.droppedTitle([a, b]) == "Team 不再分配 2 个账号" && Texts.droppedMessage([a, b]).hasPrefix("Claude 账号 a@example.com、ChatGPT 账号 乙：它们原本就在这台 Mac 上")
+              && Texts.droppedMessage([a, b]).contains("删掉它们的登录凭证和浏览器资料")
+              && Texts.droppedMessage([a]).hasPrefix("它原本就在这台 Mac 上") && Texts.droppedMessage([a]).contains("删除会退出登录") && Texts.droppedMessage([a]).contains("保留则")
+              && Texts.droppedItem(b) == "ChatGPT 账号 乙",
               Texts.droppedTitle([b]) + " / " + Texts.droppedMessage([a, b]))
     }
     func notice(_ j: String) -> StateNotice { try! JSONDecoder().decode(StateNotice.self, from: Data(j.utf8)) }
     let dn = notice(#"{"code":"team_dropped","tool":"claude","key":"carol@example.com"}"#)
     let sn = notice(#"{"code":"team_sorted","tool":"codex"}"#)
-    check("对账的提示：先留着、等你定；按 Team 的列表重新排序", dn.code == .teamDropped && sn.code == .teamSorted
-          && Texts.notice(dn) == "Team 不再给这台设备账号 carol@example.com：它原本就在这台 Mac 上，会先留着，等你决定收起来还是留着"
-          && Texts.notice(sn) == "Team 给的 ChatGPT 账号会按 Team 的列表重新排序", Texts.notice(sn))
+    check("对账的提示：暂时留在账号列表中、由你决定删除还是保留；按 Team 的列表重新排序", dn.code == .teamDropped && sn.code == .teamSorted
+          && Texts.notice(dn) == "Team 不再为这台设备分配账号 carol@example.com：它原本就在这台 Mac 上，会暂时留在账号列表中，由你决定删除还是保留"
+          && Texts.notice(sn) == "Team 分配的 ChatGPT 账号会按 Team 的列表重新排序", Texts.notice(dn) + " / " + Texts.notice(sn))
 
     guard let hello = fixture("hello.json").map({ String(decoding: $0, as: UTF8.self) }),
           let state = fixture("state.json").map({ String(decoding: $0, as: UTF8.self) }) else {
@@ -537,30 +541,49 @@ func teamFixtureTests() {
         return
     }
     let carolRef = AccountRef(tool: .claude, key: "carol@example.com")
-    let marked = state.replacingOccurrences(of: #""id": "carol-example-com-4d5e6f","#,
-                                            with: #""id": "carol-example-com-4d5e6f", "team_dropped": {"team": "\#(teamA)", "name": "书房组"},"#)
+    let carolID = "carol-example-com-4d5e6f"
+    let marked = state.replacingOccurrences(of: #""id": "\#(carolID)","#,
+                                            with: #""id": "\#(carolID)", "team_dropped": {"team": "\#(teamA)", "name": "书房组"},"#)
     let current = TextBox(marked)
-    let said = "收起了 1 个账号（登录还留着，再给回来时不用重新登录）"
+    let kept = "已保留 Claude 账号 carol@example.com"
+    let deleted = "已删除 Claude 账号 carol@example.com"
     let t = ScriptedTransport { r, _ in
         let args = r.arguments
         if args == ["_gui", "hello"] { return response(0, stdout: hello) }
         if args == ["_gui", "state"] { return response(0, stdout: current.value) }
-        if args == ["team", "dropped", "park", "claude:carol@example.com"] {
-            current.set(state)   // 收起来了：没有 team_dropped 了（夹具里账号还在，只看提示条）
-            return response(0, [.result(ResultEvent(code: .teamDropped, route: nil, node: nil, port: nil, message: said, tool: nil, key: nil))])
+        if args == ["team", "dropped", "keep", "claude:carol@example.com"] {
+            return response(0, [.result(ResultEvent(code: .teamDropped, route: nil, node: nil, port: nil, message: kept, tool: nil, key: nil))])
+        }
+        if args == ["team", "dropped", "delete", "claude:carol@example.com"] {
+            // 删除先要同意（和 cca rm 一样，默认不删）：带着这个账号目录名的同意再运行才删
+            guard r.grants == ["dropped_delete:\(carolID)"] else { return response(1, [consentEvent("dropped_delete", carolID, yes: false)]) }
+            current.set(state)   // 删掉了：没有 team_dropped 了（夹具里账号还在，只看提示条）
+            return response(0, [.result(ResultEvent(code: .teamDropped, route: nil, node: nil, port: nil, message: deleted, tool: nil, key: nil))])
         }
         return response(0, stdout: SampleDocs.clientUpdates)
     }
-    let m = makeModel(t)
+    let prompter = ScriptedPrompter([false, true])
+    let m = makeModel(t, prompter: prompter)
     await m.start()
+    let runs = { t.requests.filter { $0.arguments.prefix(2) == ["team", "dropped"] } }
     check("有账号带着 team_dropped：提示条列它（别的账号不列）", m.droppedAccounts.map(\.ref) == [carolRef], "\(m.droppedAccounts.map(\.key))")
-    m.resolveDropped([], park: true)
+    m.resolveDropped([], delete: true)
     try? await Task.sleep(nanoseconds: 60_000_000)
     check("没有要定的账号：不运行", !t.requests.contains { $0.arguments.first == "team" })
-    m.resolveDropped(m.droppedAccounts, park: true)
-    check("「收起来」：运行 cca team dropped park claude:邮箱，提示 cca 的原话，提示条没了",
-          await waitUntil { m.droppedAccounts.isEmpty && m.toast?.text == said }
-          && t.requests.contains { $0.arguments == ["team", "dropped", "park", "claude:carol@example.com"] }, m.toast?.text ?? "")
+    m.resolveDropped(m.droppedAccounts, delete: false)
+    check("「保留」：运行 cca team dropped keep claude:邮箱（不用同意），提示 cca 的原话",
+          await waitUntil { m.toast?.text == kept && !m.teamBusy }
+          && runs().map(\.arguments) == [["team", "dropped", "keep", "claude:carol@example.com"]] && prompter.asked.isEmpty, m.toast?.text ?? "")
+    m.resolveDropped(m.droppedAccounts, delete: true)
+    check("「删除」：cca 先要同意 dropped_delete（范围是账号目录名，默认不删）；没同意：不再运行、什么都没删，提示条还在",
+          await waitUntil { prompter.asked.count == 1 && !m.teamBusy && m.toast?.text == "没有同意，没有做任何改动" }
+          && prompter.asked.first?.item == .droppedDelete && prompter.asked.first?.grant == "dropped_delete:\(carolID)" && prompter.asked.first?.defaultYes == false
+          && runs().count == 2 && runs().last?.grants.isEmpty == true && m.droppedAccounts.map(\.ref) == [carolRef], m.toast?.text ?? "")
+    m.resolveDropped(m.droppedAccounts, delete: true)
+    check("「删除」同意了：带着 dropped_delete:账号目录名 再运行，提示 cca 的原话，提示条没了",
+          await waitUntil { m.droppedAccounts.isEmpty && m.toast?.text == deleted }
+          && runs().count == 4 && runs()[2].grants.isEmpty && runs()[3].grants == ["dropped_delete:\(carolID)"]
+          && runs()[3].arguments == ["team", "dropped", "delete", "claude:carol@example.com"], m.toast?.text ?? "")
     m.shutdown()
     let s2 = loadFixture(StateDoc.self, "state.json")
     check("夹具（像旧版 cca 那样没有 team_dropped）：没有提示条", s2?.allAccounts.allSatisfy { $0.teamDropped == nil } == true)

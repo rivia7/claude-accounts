@@ -77,6 +77,7 @@ final class TerminalSurface {
         view.canPasteImage = { [weak terminal] in terminal?.canPasteImage ?? false }
         view.onImage = { [weak self] data in self?.pasted(image: data) }
         view.onCtrlC = { [weak self] in self?.ctrlC() ?? false }
+        view.canSend = { [weak terminal] in terminal?.canPaste ?? false }
         view.followMouseMode()
         terminal.sink = { [weak view] data in
             view?.feed(byteArray: [UInt8](data)[...])
@@ -117,6 +118,7 @@ final class TerminalSurface {
     // MARK: SwiftTerm 的回调（经 TerminalBridge）
 
     fileprivate func typed(_ data: Data) {
+        view.sentOut()
         terminal?.write(data)
     }
 
@@ -173,7 +175,7 @@ final class TerminalSurface {
 }
 
 /// SwiftTerm 的终端视图，多做几件事：大小变了报一声；选中即复制、右键粘贴；会话里的程序不要鼠标时，选区不被它的输出冲掉；
-/// ⇧⏎ 在程序没开 kitty 键盘协议时是换行（watchKeys）。
+/// ⇧⏎ 在程序没开 kitty 键盘协议时是换行（watchKeys）；触控板上下滑时画面跟着手指走（下面「触控板上下滑」）。
 final class SizedTerminalView: TerminalView {
     var onLayout: (() -> Void)?
     /// 用鼠标选好了字（拖、双击选词、三击选行、Shift 点击扩展）：松开时交出去放进剪贴板
@@ -196,6 +198,7 @@ final class SizedTerminalView: TerminalView {
 
     /// 程序不要鼠标时拖着就是选字；要鼠标时按住 Option（iTerm2 的习惯）或 Shift 拖才是在这台 Mac 上选字，选的这一下不报给它
     override func mouseDown(with event: NSEvent) {
+        endRoll()   // 点在看着的那一行上：跟着手指走的先停下
         selecting = !programWantsMouse || !event.modifierFlags.isDisjoint(with: [.option, .shift])
         allowMouseReporting = !selecting
         super.mouseDown(with: event)
@@ -294,17 +297,556 @@ final class SizedTerminalView: TerminalView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { endRoll(keep: true) }   // 终端要重新排：跟着手指走的到此为止
         super.setFrameSize(newSize)
         onLayout?()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        watchScroll()
         if window != nil {
+            layer?.contentsScale = window?.backingScaleFactor ?? 2
             registerDrops()
             onLayout?()
+        } else {
+            endRoll()
         }
     }
+
+    // MARK: 触控板上下滑（docs/dev/remote.md「Mac 上用触控板滚动」）
+    //
+    // 触控板、妙控鼠标上下滑：画面跟着手指走（照屏幕的刷新率，高刷屏上一秒一百多帧），松手后照系统给的惯性滑，到头了拉过头再弹回，
+    // 停在整行上。和 iPhone 上手指拖动是同一套（ScrollVeil、Scroll.swift 两边共用），分三种（scrollTarget，照 SwiftTerm 的 scrollWheel 分）：
+    // 会话开着鼠标上报时（Claude Code 的全屏界面）发滚轮，备用屏幕、没开鼠标上报（less、man）发方向键——这两种是程序自己翻页：WheelPacer
+    // 定什么时候发几格（Claude Code 隔得近的滚轮会加速），SwiftTerm 每画好一帧 TapLayer 交过来，ScreenWatch 认出整块挪了几行，图拼进
+    // ScrollVeil 盖在会挪的那几行上，ScrollFollow 定它每一帧摆在哪；别的时候是 SwiftTerm 自己的回滚：它只会一行一行地翻，就让它翻到要的
+    // 那几行画出来拼进 ScrollVeil（LocalFill），停下时翻到停的那一行、撤掉盖着的。手指的几个阶段、什么时候算松手见 TrackpadSwipe。
+    // 鼠标的滚轮照 SwiftTerm 的（一格几行）
+
+    enum ScrollTarget { case native, wheel, arrows }
+
+    /// 手指每秒走不到这么多行、按着不动这么久（秒）算停住了（那头退到手指最近的那一行）
+    static let holdSpeed = 0.5
+    static let holdAfter = 0.12
+    /// 松手以后盖到什么时候：那头这么久（秒，或者 6 个来回）没照着发的翻就不等了，一共最多 settleCap 秒（往回退得多、来回长时
+    /// 一直在翻就接着等；那头一直在动——停在最下面时一直有新的输出——也不一直盖着）
+    static let settleMax = 1.5
+    static let settleCap = 4.0
+
+    /// 能往会话里发滚轮、方向键（在运行、不是只看的：RemoteTerminal.canPaste）；不能的照本地的回滚翻
+    var canSend: () -> Bool = { false }
+    /// 这一次滑动（开始拖到停稳，含惯性）
+    private var roll: Roll?
+    /// 上一次认出来的会挪的那一块（屏幕上的行）、那时终端多大：下一次一开始就能盖上，不用等头一帧传回来
+    private var known: (region: Range<Int>, cols: Int, rows: Int)?
+    /// 上一次估出来的来回要多久、程序是不是照着翻（同一个会话里差不多）
+    private var rttSeen = 0.15
+    private var leadSeen = false
+    /// 一次发几格滚轮时攒在一起一次写出去：SwiftTerm 一格写一次，分开写的几格到了 Claude Code 那里可能算成隔得很近的几下，加速
+    private var gathered: [UInt8]?
+    /// 正在发这一次滑动自己的滚轮、方向键；SwiftTerm 正在替程序发（回答查询、报鼠标）：都不是这边的人在打字（sentOut）
+    private var pushing = false
+    private var engineSending = false
+
+    /// 自己的图层：SwiftTerm 画好的每一帧拿得到（TapLayer）。和 SwiftTerm 在 Big Sur 以后设的一样用 8 位的格式（只重画变了的那一块，
+    /// 交出来的还是整帧）
+    override func makeBackingLayer() -> CALayer {
+        let l = TapLayer()
+        l.contentsFormat = .RGBA8Uint
+        return l
+    }
+
+    /// 自己给的图层 AppKit 默认不重画（.never）：照视图平常的来
+    override var layerContentsRedrawPolicy: NSView.LayerContentsRedrawPolicy {
+        get { .duringViewResize }
+        set {}
+    }
+
+    /// 自己给的图层 AppKit 不管画多细：跟着窗口所在的屏幕
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        layer?.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    /// 拦在 SwiftTerm 前面的本地事件监听（它的 scrollWheel 不让重写）：落在这个终端上的滚动先给 trackpadScroll，它不要的照常往下传。
+    /// 和 AppKit 一样，一次手势的事件都归开始时手指在的那个视图：新的一下（手指刚放上、开始拖，鼠标的滚轮）照落在哪，在这个终端上开始的
+    /// 那一次接着收（手指挪出了终端也收，含惯性），在别处开始的划到这里也不抢
+    private var scrollMonitor: Any?
+    private var gestureHere = false
+
+    private func watchScroll() {
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+        gestureHere = false
+        scrollMonitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+            guard let self, e.window === self.window else { return e }
+            if !e.phase.isDisjoint(with: [.mayBegin, .began]) || e.phase.isEmpty && e.momentumPhase.isEmpty {
+                let hit = window?.contentView?.hitTest(e.locationInWindow)
+                gestureHere = hit.map { $0 === self || $0.isDescendant(of: self) } ?? false
+            }
+            guard gestureHere else { return e }
+            return trackpadScroll(e) ? nil : e
+        }
+    }
+
+    /// 一个滚动事件（本地的事件监听交过来的；调试版的 ScrollCheck 直接调）。true 是这边处理了，false 照常交给 SwiftTerm
+    @discardableResult
+    func trackpadScroll(_ event: NSEvent) -> Bool {
+        // 鼠标的滚轮（一格一格的，不带手势的阶段）：照 SwiftTerm 的；正跟着手指走的先停下
+        guard event.hasPreciseScrollingDeltas, !event.phase.isEmpty || !event.momentumPhase.isEmpty else {
+            endRoll()
+            return false
+        }
+        guard let step = Self.step(event) else { return true }
+        let now = CACurrentMediaTime()
+        var current = roll
+        if current == nil {
+            // 开始拖、拖着时才起头。抬起、惯性、按住是上一次的（它停了：程序换了、终端改了大小、打了字）剩下的：不跟，也不交给 SwiftTerm
+            // （不然一下子翻好几行、给程序发一串滚轮）；左右滑的不管（SwiftTerm 也不管）
+            switch step {
+            case .begin, .move: break
+            default: return true
+            }
+            guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return true }
+            current = startRoll(event)
+            if current == nil { return false }
+        }
+        guard let r = current else { return true }
+        r.mods = event.modifierFlags
+        r.point = topLeftPoint(event)
+        switch r.swipe.apply(step, cell: Double(r.cell.height), now: now) {
+        case .settle: settle(r, now: now)
+        case .hold: r.speed = 0
+        case .resume: r.pacer.resume()
+        case .none: break
+        }
+        return true
+    }
+
+    /// 滚动事件的阶段换成 TrackpadSwipe 的一步（手指的、惯性的；手指搁着没动的不算）
+    private static func step(_ e: NSEvent) -> TrackpadSwipe.Step? {
+        let d = Double(e.scrollingDeltaY)
+        let m = e.momentumPhase
+        if !m.isEmpty {
+            if m.contains(.began) { return .glideBegin(d) }
+            if m.contains(.changed) { return .glide(d) }
+            if m.contains(.ended) || m.contains(.cancelled) { return .glideEnd }
+            return nil
+        }
+        let p = e.phase
+        if p.contains(.mayBegin) { return .touch }
+        if p.contains(.began) { return .begin(d) }
+        if p.contains(.changed) { return .move(d) }
+        if p.contains(.ended) { return .lift(d) }
+        if p.contains(.cancelled) { return .cancel }
+        return nil
+    }
+
+    /// 事件在终端里的位置，从左上角算（点）；不是这个窗口的事件（调试版合成的）算在正中
+    private func topLeftPoint(_ e: NSEvent) -> CGPoint {
+        guard e.window != nil, e.window === window else { return CGPoint(x: bounds.midX, y: bounds.midY) }
+        let p = convert(e.locationInWindow, from: nil)
+        return CGPoint(x: p.x, y: bounds.height - p.y)
+    }
+
+    /// 现在上下滑是什么（照 SwiftTerm 的 scrollWheel 分）。shift：按着 Shift、程序没要 Shift 的鼠标（这一下不报给程序，SwiftTerm 的习惯）
+    func scrollTarget(shift: Bool = false) -> ScrollTarget {
+        let t = getTerminal()
+        guard canSend() else { return .native }   // 只看的、没在运行的：发不了键
+        if allowMouseReporting && !shift && t.mouseMode != .off { return .wheel }
+        if t.isCurrentBufferAlternate && t.alternateScrollMode { return .arrows }
+        return .native
+    }
+
+    /// 开始拖的那一刻：照现在屏幕上的这一帧算起
+    private func startRoll(_ event: NSEvent) -> Roll? {
+        let shift = event.modifierFlags.contains(.shift) && !getTerminal().mouseShiftCapture
+        let target = scrollTarget(shift: shift)
+        let t = getTerminal()
+        guard window != nil, let cell = exactCell() else { return nil }
+        let wheel = target == .wheel
+        let r = Roll(target: target, shift: shift, cols: t.cols, rows: t.rows, cell: cell,
+                     pacer: WheelPacer(burst: wheel ? 3 : 6, rush: wheel ? 8 : 12, rtt: rttSeen, leading: leadSeen,
+                                       reach: WheelPacer.reach(rows: t.rows)))
+        if target == .native { r.anchor = t.buffer.totalLinesTrimmed + t.buffer.yDisp }
+        roll = r
+        (layer as? TapLayer)?.onDraw = { [weak self] image in self?.drew(image) }
+        // 现在屏幕上的这一帧：马上画一遍拿到图（本地的回滚、上一次认出过会挪的那一块的，这就盖上）
+        needsDisplay = true
+        displayIfNeeded()
+        r.last = CACurrentMediaTime()
+        r.movedAt = r.last
+        absorb(r, now: r.last)
+        let link = displayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        r.link = link
+        return r
+    }
+
+    /// 松手停下了（惯性也停了）：停在哪一行（程序自己翻页的由 WheelPacer 定，本地的回滚是手指最近的那一行），画面用弹簧过去
+    private func settle(_ r: Roll, now: CFTimeInterval) {
+        r.speed = 0
+        r.stoppedAt = now
+        if r.target == .native {
+            let b = localBounds(r)
+            r.swipe.finger = Double(min(max(Int(r.swipe.finger.rounded()), b.lo), b.hi))
+        } else {
+            r.swipe.finger = Double(r.pacer.rest(target: r.swipe.finger))
+            #if DEBUG
+            r.rested = Int(r.swipe.finger)
+            #endif
+        }
+        r.follow.jump(r.swipe.finger)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard let r = roll else {
+            link.invalidate()
+            return
+        }
+        let now = link.timestamp
+        #if DEBUG
+        if r.last > 0, now - r.last > 1.5 * (link.targetTimestamp - link.timestamp) { r.hitches += 1 }
+        #endif
+        let dt = min(max(now - r.last, 0), 0.05)
+        r.last = now
+        // 程序不翻了（关了鼠标上报、离开了备用屏幕）、换了一种、终端换了大小：到此为止，露出底下 SwiftTerm 画的
+        let t = getTerminal()
+        guard window != nil, scrollTarget(shift: r.shift) == r.target, t.cols == r.cols, t.rows == r.rows else {
+            endRoll()
+            return
+        }
+        if r.swipe.tick(now: now) == .settle { settle(r, now: now) }
+        absorb(r, now: now)
+        if !r.swipe.released, dt > 0 {
+            // 手指（惯性）的速度：照这一帧走了多少平滑一下
+            let inst = (r.swipe.finger - r.seen) / dt
+            r.speed += (inst - r.speed) * (1 - exp(-dt / 0.05))
+            if abs(r.speed) >= Self.holdSpeed { r.movedAt = now }
+        }
+        r.seen = r.swipe.finger
+        if !r.swipe.released { r.follow.follow(r.swipe.finger) }
+        if r.target == .native {
+            let b = localBounds(r)
+            r.follow.bound(lo: Double(b.lo), hi: Double(b.hi))
+            r.follow.step(dt)
+            fill(r, bounds: b)
+            #if DEBUG
+            r.stretch = max(r.stretch, r.follow.position - Double(b.hi), Double(b.lo) - r.follow.position)
+            #endif
+        } else {
+            let n = r.swipe.released ? r.pacer.toward(now: now)
+                : r.pacer.due(target: r.swipe.finger, velocity: r.speed, now: now, hold: r.swipe.touching && now - r.movedAt > Self.holdAfter)
+            if n != 0 { push(n, r) }
+            _ = r.pacer.expire(now: now)
+            // 松手以后 goal 改了（到顶翻不动了、那头自己挪了）：照 goal 停（多要了的、加速翻过了头的由 toward 退回手指停下的那一行）
+            if r.swipe.released, let g = r.pacer.goal, Double(g) != r.swipe.finger {
+                r.swipe.finger = Double(g)
+                r.follow.jump(r.swipe.finger)
+            }
+            // 还在路上的那几行：画面先照手指走过去（没到的空着，到了补上）
+            r.follow.expect(r.pacer.expected(now: now))
+            if let b = r.veil?.bounds { r.follow.bound(lo: b.lo, hi: b.hi) }
+            r.follow.step(dt)
+            #if DEBUG
+            if let b = r.veil?.bounds { r.stretch = max(r.stretch, r.follow.position - b.hi, b.lo - r.follow.position) }
+            #endif
+        }
+        r.veil?.show(r.follow.position, origin: .zero, width: CGFloat(r.cols) * r.cell.width)
+        #if DEBUG
+        if r.veil != nil { r.shown += 1 }
+        r.track(finger: r.swipe.finger)
+        #endif
+        guard r.swipe.released else { return }
+        let done = r.target == .native ? r.follow.settled : r.pacer.arrived(now: now) && (r.veil == nil || r.follow.settled)
+        let quiet = now - max(r.stoppedAt, r.pacer.answeredAt)
+        if done || quiet > max(Self.settleMax, 6 * r.pacer.rtt) || now - r.stoppedAt > Self.settleCap { endRoll() }
+    }
+
+    /// 刚画好的一帧（TapLayer 交过来的；在 SwiftTerm 画的那一刻读每一行的字、本地的回滚翻到了哪，和图对得上）
+    private func drew(_ image: CGImage?) {
+        guard let r = roll else { return }
+        let native = r.target == .native
+        r.drawn = (image, image == nil || native ? [] : screenRows(), native ? localAt(r) : 0)
+        #if DEBUG
+        r.drawMs = max(r.drawMs, (layer as? TapLayer)?.drawMs ?? 0)
+        #endif
+    }
+
+    /// 处理刚画好的那一帧：本地的回滚照翻到的那一行拼进去；程序自己翻页的认出挪了几行再拼
+    private func absorb(_ r: Roll, now: CFTimeInterval) {
+        guard let d = r.drawn else { return }
+        r.drawn = nil
+        #if DEBUG
+        let began = CACurrentMediaTime()
+        defer { r.absorbMs = max(r.absorbMs, (CACurrentMediaTime() - began) * 1000) }
+        #endif
+        var image = d.image, rows = d.rows
+        if image == nil {
+            // 拿不到 SwiftTerm 画好的那一张（图层给的不是位图）：自己照现在的样子再画一张
+            image = renderNow()
+            if r.target != .native { rows = screenRows() }
+            #if DEBUG
+            r.rendered += 1
+            #endif
+        }
+        guard let image else { return }
+        #if DEBUG
+        r.frames += 1
+        #endif
+        let scale = layer?.contentsScale ?? 2
+        if r.target == .native {
+            if let v = r.veil {
+                v.land(image, scale: scale, region: 0..<r.rows, at: d.at)
+            } else {
+                cover(r, image, scale: scale, region: 0..<r.rows, at: d.at)
+            }
+            return
+        }
+        guard var w = r.watch else {
+            let start = known.flatMap { $0.cols == r.cols && $0.rows == r.rows ? $0.region : nil }
+            let w = ScreenWatch(rows: rows, region: start)
+            r.watch = w
+            r.base = image
+            if let region = w.region { cover(r, image, scale: scale, region: region) }
+            return
+        }
+        let seen = w.see(rows)
+        r.watch = w
+        switch seen {
+        case .moved(let s):
+            let before = r.pacer.confirmed
+            r.pacer.moved(s.k, now: now)
+            r.pacer.rush = max(r.pacer.burst, min(r.target == .wheel ? 8 : 12, s.region.count / 4))
+            if let v = r.veil {
+                v.land(image, scale: scale, region: s.region, at: r.pacer.confirmed)
+            } else if !r.lost, let base = r.base {
+                // 头一次认出会挪的那一块：上一帧、这一帧拼起来盖上，画面先摆在那头已经翻到的地方（屏幕上正是这一帧），再赶上手指
+                cover(r, base, scale: scale, region: s.region, at: before)
+                r.veil?.land(image, scale: scale, region: s.region, at: r.pacer.confirmed)
+                if let b = r.veil?.bounds { r.follow.bound(lo: b.lo, hi: b.hi) }
+                r.follow.hold(Double(r.pacer.confirmed))
+            }
+            r.base = image
+        case .same:
+            // 原地冒出来、不跟着挪的那几行（ScreenWatch 去掉了）露出底下 SwiftTerm 画的
+            if let v = r.veil { v.land(image, scale: scale, region: w.region ?? v.region, at: r.pacer.confirmed) }
+            r.base = image
+        case .unsure:
+            break
+        case .lost:
+            // 整屏换了：不盖了，这一次滑动照旧发滚轮、方向键
+            r.lost = true
+            r.base = nil
+            uncover(r)
+        }
+    }
+
+    /// 盖上：从这一帧起拼。ScrollVeil 照「第几行 × 行高」从上往下摆（和 iOS 一样）：放进一层翻转了坐标的图层里，叠在终端上
+    private func cover(_ r: Roll, _ image: CGImage, scale: CGFloat, region: Range<Int>, at: Int = 0) {
+        guard let host = layer else { return }
+        let v = ScrollVeil(cell: r.cell.height, keep: ScrollTape.keep(rows: r.rows), background: nativeBackgroundColor.cgColor)
+        v.land(image, scale: scale, region: region, at: at)
+        let holder = CALayer()
+        holder.isGeometryFlipped = true
+        holder.masksToBounds = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        holder.frame = bounds
+        holder.addSublayer(v.layer)
+        host.addSublayer(holder)
+        CATransaction.commit()
+        r.veil = v
+        r.holder = holder
+        if r.target != .native, let b = v.bounds { r.follow.bound(lo: b.lo, hi: b.hi) }
+        v.show(r.follow.position, origin: .zero, width: CGFloat(r.cols) * r.cell.width)
+    }
+
+    private func uncover(_ r: Roll) {
+        guard let holder = r.holder else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        holder.removeFromSuperlayer()
+        CATransaction.commit()
+        r.veil = nil
+        r.holder = nil
+    }
+
+    /// 这一次滑动到此为止（停稳了、程序不翻了、视图不在了、点了、打了字、改了大小）：撤掉盖着的，记下认出来的那一块、估出来的来回。
+    /// 本地的回滚先翻到看着的那一行（停稳了的就是停的那一行，和盖着的那一层一模一样：同一次提交，看不出换过）；keep 的不动
+    /// （打字时 SwiftTerm 已经滚到最下面，改了大小的要重新排）
+    private func endRoll(keep: Bool = false) {
+        guard let r = roll else { return }
+        roll = nil
+        r.link?.invalidate()   // displayLink 留着 self：停的时候一定放掉
+        r.link = nil
+        (layer as? TapLayer)?.onDraw = nil
+        if r.target == .native, !keep, window != nil {
+            let b = localBounds(r)
+            let p = min(max(Int((r.swipe.released ? r.swipe.finger : r.follow.position).rounded()), b.lo), b.hi)
+            let row = r.anchor - getTerminal().buffer.totalLinesTrimmed - p
+            if row != getTerminal().buffer.yDisp { scrollTo(row: row) }
+            displayIfNeeded()
+        }
+        uncover(r)
+        if r.target != .native {
+            if let region = r.watch?.region { known = (region, r.cols, r.rows) }
+            rttSeen = r.pacer.rtt
+            leadSeen = r.pacer.leading
+        }
+        #if DEBUG
+        let moved = r.target == .native ? localAt(r) : r.pacer.confirmed
+        rolled = "\(moved) frames \(r.frames) rendered \(r.rendered) veil \(r.shown) draws \(r.drawsAsked) " + r.metrics
+        #endif
+    }
+
+    /// 往会话里发了字节（TerminalSurface.typed）：是这边的人打字、粘贴时（不是这一次滑动自己发的滚轮、方向键，不是 SwiftTerm 替程序
+    /// 回答的查询、报的鼠标），这一次滑动到此为止：SwiftTerm 打字时滚到最下面，程序也照按键重画
+    func sentOut() {
+        guard roll != nil, !pushing, !engineSending else { return }
+        endRoll(keep: true)
+    }
+
+    /// 发 n 格（往回看是正）：滚轮在手指那一格（带着按着的 ⌥、⌃，和 SwiftTerm 的一样），方向键照程序要的写法；一次写出去
+    private func push(_ n: Int, _ r: Roll) {
+        pushing = true
+        defer { pushing = false }
+        if r.target == .wheel {
+            sendWheel(n, at: r.point, mods: r.mods)
+        } else {
+            let t = getTerminal()
+            let key = n > 0 ? (t.applicationCursor ? EscapeSequences.moveUpApp : EscapeSequences.moveUpNormal)
+                : (t.applicationCursor ? EscapeSequences.moveDownApp : EscapeSequences.moveDownNormal)
+            send(data: Array(Array(repeating: key, count: abs(n)).joined())[...])
+        }
+    }
+
+    /// n 格滚轮（往上是正）：手指在哪一格（程序可能按位置认滚的是哪一块）。point 从左上角算
+    private func sendWheel(_ n: Int, at point: CGPoint, mods: NSEvent.ModifierFlags) {
+        guard n != 0, let cell = exactCell() else { return }
+        let t = getTerminal()
+        let x = max(0, min(point.x, CGFloat(t.cols) * cell.width - 1))
+        let y = max(0, min(point.y, CGFloat(t.rows) * cell.height - 1))
+        let col = min(t.cols - 1, Int(x / cell.width)), row = min(t.rows - 1, Int(y / cell.height))
+        let flags = t.encodeButton(button: n > 0 ? 4 : 5, release: false, shift: mods.contains(.shift), meta: mods.contains(.option),
+                                   control: mods.contains(.control))
+        gathered = []
+        for _ in 0..<abs(n) {
+            t.sendEvent(buttonFlags: flags, x: col, y: row, pixelX: Int(x), pixelY: Int(y))
+        }
+        let bytes = gathered ?? []
+        gathered = nil
+        if !bytes.isEmpty { super.send(source: t, data: bytes[...]) }
+    }
+
+    override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        if gathered != nil {
+            gathered?.append(contentsOf: data)
+            return
+        }
+        engineSending = true
+        defer { engineSending = false }
+        super.send(source: source, data: data)
+    }
+
+    // 本地的回滚（SwiftTerm 自己的）：P 是往回翻了几行，开始那一刻是 0（anchor：那时屏幕最上面那一行在缓冲区里是第几行，算上挤掉的；
+    // 缓冲区满了以后来了新的输出、挤掉最早的一行时 SwiftTerm 把 yDisp 减一，加起来不变）
+
+    /// 本地的回滚现在翻到了第几行
+    private func localAt(_ r: Roll) -> Int {
+        let b = getTerminal().buffer
+        return r.anchor - (b.totalLinesTrimmed + b.yDisp)
+    }
+
+    /// 本地的回滚能翻到哪：lo 是最新那一屏（最下面），hi 是最早那一屏
+    private func localBounds(_ r: Roll) -> (lo: Int, hi: Int) {
+        let t = getTerminal()
+        let top = r.anchor - t.buffer.totalLinesTrimmed
+        return (top - max(0, lineCount() - t.rows), top)
+    }
+
+    /// 缓冲区里一共几行（SwiftTerm 没开放：照 bufferLine 找到头）
+    private func lineCount() -> Int {
+        let t = getTerminal()
+        guard t.bufferLine(atRow: 0) != nil else { return 0 }
+        var have = 0, none = 1
+        while t.bufferLine(atRow: none) != nil {
+            have = none
+            none *= 2
+        }
+        while none - have > 1 {
+            let m = (have + none) / 2
+            if t.bufferLine(atRow: m) != nil { have = m } else { none = m }
+        }
+        return have + 1
+    }
+
+    /// 本地的回滚：盖着的那一层摆到现在的位置还缺的几行，让 SwiftTerm 翻过去画出来（LocalFill；一帧里最多画两次）。拼好的那一段从
+    /// ScrollVeil 能摆到哪倒推（整屏都在挪：屏幕上的第 r 行露出的是第 r - 位置 行）
+    private func fill(_ r: Roll, bounds b: (lo: Int, hi: Int)) {
+        let heading = r.swipe.released ? 0 : r.speed > Self.holdSpeed ? 1 : r.speed < -Self.holdSpeed ? -1 : 0
+        for _ in 0..<2 {
+            let covered = r.veil?.bounds.map { Int((-$0.hi).rounded())..<(r.rows - Int($0.lo.rounded())) }
+            guard let at = LocalFill.next(position: r.follow.position, heading: heading, covered: covered, lo: b.lo, hi: b.hi, rows: r.rows)
+            else { return }
+            let row = r.anchor - getTerminal().buffer.totalLinesTrimmed - at
+            if row != getTerminal().buffer.yDisp { scrollTo(row: row) }
+            needsDisplay = true
+            displayIfNeeded()
+            absorb(r, now: CACurrentMediaTime())
+            #if DEBUG
+            r.drawsAsked += 1
+            #endif
+        }
+    }
+
+    /// 一格多大（点）：和 SwiftTerm 画的一样（行从上往下在「行号 × 行高」点上）。它给的最合适的大小里带着右边滚动条的宽（显示着的话）
+    private func exactCell() -> CGSize? {
+        let t = getTerminal(), f = getOptimalFrameSize()
+        let bar = subviews.lazy.compactMap { $0 as? NSScroller }.first
+        let reserved = bar.map { $0.isHidden ? 0 : NSScroller.scrollerWidth(for: .regular, scrollerStyle: $0.scrollerStyle) } ?? 0
+        guard t.cols > 0, t.rows > 0, f.width - reserved > 0, f.height > 0 else { return nil }
+        return CGSize(width: (f.width - reserved) / CGFloat(t.cols), height: f.height / CGFloat(t.rows))
+    }
+
+    /// 屏幕上每一行的字（行尾的空白去掉）
+    private func screenRows() -> [String] {
+        let t = getTerminal()
+        return (0..<t.rows).map { t.getLine(row: $0)?.translateToString(trimRight: true, skipNullCellsFollowingWide: true) ?? "" }
+    }
+
+    /// 照现在的样子画一张（和 SwiftTerm 画进图层的一样：同样的缩放，最上面一行在图的最上面）
+    private func renderNow() -> CGImage? {
+        let s = layer?.contentsScale ?? 2
+        let w = Int((bounds.width * s).rounded(.up)), h = Int((bounds.height * s).rounded(.up))
+        let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                               space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info) else { return nil }
+        ctx.scaleBy(x: s, y: s)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        draw(bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
+    }
+
+    #if DEBUG
+    /// 上一次滑动的结果（ScrollCheck 用）：那头翻了几行（本地的回滚：停在第几行）、处理了几帧、其中自己画的几帧、盖着的那一层摆了几次、
+    /// 本地的回滚让 SwiftTerm 翻过去画了几次，后面是 Roll.metrics
+    private(set) var rolled: String?
+    /// 正在跟着手指走
+    var rolling: Bool { roll != nil }
+    /// 盖着的那一层现在摆在哪（行）：截图挑一个停在两行之间的时候
+    var rollPosition: Double? { roll?.veil == nil ? nil : roll?.follow.position }
+    /// 屏幕上每一行的字、一行多高（点）
+    var testRows: [String] { screenRows() }
+    var testCell: CGFloat { exactCell()?.height ?? 0 }
+    /// 本地的回滚：屏幕最上面那一行在缓冲区里是第几行，翻到最新时是第几行
+    var testScroll: (top: Int, bottom: Int) {
+        let t = getTerminal()
+        return (t.buffer.yDisp, max(0, lineCount() - t.rows))
+    }
+    #endif
 
     /// ⇧⏎：会话里的程序没开 kitty 键盘协议时，SwiftTerm 照传统的写法发 CR（Claude Code、Codex、Antigravity 都当成发出去），换成换行
     /// （LF，和 Ctrl+J 一样，三个工具默认都认）；开了的照协议报 Shift+回车（三个工具都认作换行），不换。输入法正在拼字时照 SwiftTerm 的。
@@ -332,6 +874,101 @@ final class SizedTerminalView: TerminalView {
         v.selectNone()   // 和打字一样：选区不留着；send 滚到最下面，经 TerminalBridge 写给会话（只看的由接入端不理）
         v.send(data: [0x0a][...])
         return true
+    }
+}
+
+/// 触控板上下滑的一次：开始拖到停稳（含惯性）。行数往回看是正，开始时屏幕上的那一帧算 0
+private final class Roll {
+    let target: SizedTerminalView.ScrollTarget
+    /// 开始时按着 Shift、程序没要 Shift 的鼠标（不报给程序）
+    let shift: Bool
+    let cols: Int
+    let rows: Int
+    /// 一格多大（点）
+    let cell: CGSize
+    var pacer: WheelPacer
+    var follow = ScrollFollow()
+    var swipe = TrackpadSwipe()
+    /// 认过的上一帧（程序自己翻页的）
+    var watch: ScreenWatch?
+    /// 盖着的那一层、放它的那一层（翻转了坐标）：程序自己翻页的认出会挪的那一块以后才有，整屏换了（lost）就不盖了
+    var veil: ScrollVeil?
+    var holder: CALayer?
+    var lost = false
+    /// 认过的上一帧的图：还没盖上时，认出会挪的那一块以后它是拼出来的那一条的头一截
+    var base: CGImage?
+    /// 手指（惯性）每秒走几行；上一帧时手指在哪；最近一次在动、停下是什么时候
+    var speed = 0.0
+    var seen = 0.0
+    var movedAt: CFTimeInterval = 0
+    var stoppedAt: CFTimeInterval = 0
+    /// 滚轮报在哪（手指在哪：从左上角算的点）、按着哪几个键
+    var point = CGPoint.zero
+    var mods: NSEvent.ModifierFlags = []
+    var last: CFTimeInterval = 0
+    /// 本地的回滚：开始时屏幕最上面那一行在缓冲区里是第几行（算上挤掉的）
+    var anchor = 0
+    /// SwiftTerm 刚画好的一帧（下一次 tick 里处理）：图（拿不到是 nil）、每一行的字、本地的回滚翻到了哪
+    var drawn: (image: CGImage?, rows: [String], at: Int)?
+    var link: CADisplayLink?
+    #if DEBUG
+    var frames = 0
+    var rendered = 0
+    var shown = 0
+    var drawsAsked = 0
+    var stretch = 0.0
+    var follows = 0
+    var behind = 0
+    var rested: Int?
+    var hitches = 0
+    var drawMs = 0.0
+    var absorbMs = 0.0
+    #endif
+
+    init(target: SizedTerminalView.ScrollTarget, shift: Bool, cols: Int, rows: Int, cell: CGSize, pacer: WheelPacer) {
+        self.target = target
+        self.shift = shift
+        self.cols = cols
+        self.rows = rows
+        self.cell = cell
+        self.pacer = pacer
+    }
+
+    #if DEBUG
+    /// 这一帧盖着的那一层摆好了（手指或惯性在 finger）：手指带着走时离手指半行以上的算没跟上（拉过头的几行 tick 里另算）
+    func track(finger: Double) {
+        guard veil != nil, !swipe.released else { return }
+        follows += 1
+        if abs(follow.position - finger) > 0.5 { behind += 1 }
+    }
+
+    /// rolled 后面那一截（两个 App 一样）：拉过头最多几行（还没拼上、空着的也算），手指带着走的几帧里没跟上的几帧，松手停在哪一行
+    /// （rest），两帧之间隔了一帧半以上的次数（主线程卡住了），SwiftTerm 画一帧、处理一帧最长各几毫秒，估出来的来回（毫秒）
+    var metrics: String {
+        String(format: "stretch %.2f follow %d behind %d rest %d hitch %d draw %.1f absorb %.1f rtt %.0f",
+               stretch, follows, behind, rested ?? 0, hitches, drawMs, absorbMs, pacer.rtt * 1000)
+    }
+    #endif
+}
+
+/// 终端视图的图层（makeBackingLayer）：SwiftTerm 画完一帧时把画好的那一张交给 onDraw（只在上下滑时接上，见 ScrollVeil）。拿不到图
+/// （图层给的不是位图）交 nil
+private final class TapLayer: CALayer {
+    var onDraw: ((CGImage?) -> Void)?
+    #if DEBUG
+    /// 刚才 SwiftTerm 画那一帧花了几毫秒
+    private(set) var drawMs = 0.0
+    #endif
+
+    override func draw(in ctx: CGContext) {
+        #if DEBUG
+        let began = CACurrentMediaTime()
+        super.draw(in: ctx)
+        drawMs = (CACurrentMediaTime() - began) * 1000
+        #else
+        super.draw(in: ctx)
+        #endif
+        if let onDraw { onDraw(ctx.makeImage()) }
     }
 }
 

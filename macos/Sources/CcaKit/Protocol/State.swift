@@ -135,6 +135,9 @@ struct StateConfig: Decodable, Sendable, Equatable {
     /// Codex 的自动审查按哪个模型的价格折算（`cca cost review`，PROTOCOL 2.2 的 `config.cost_review`）；旧版 cca 没有这个字段：nil，
     /// 不给选择栏
     var costReview: CostReviewSetting?
+    /// 模型检测的阈值：三种工具各是多少（`cca [codex|agy] fingerprint threshold`，PROTOCOL 2.2 的 `config.fingerprint_threshold`）；
+    /// 旧版 cca 没有这个字段：nil，设置里不给这一节
+    var fingerprintThreshold: FingerprintThresholdSetting?
     /// 私有版从私有仓库更新用的 GitHub 令牌（PROTOCOL 2.2 的 `config.private_token`，cca 3.8.13 起）：只有记下的，令牌本身不在 state 里；
     /// 旧版 cca 没有这个字段：nil（当作没存、不提示）
     var privateToken: PrivateToken?
@@ -154,6 +157,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         case leakCheck = "leak_check"
         case costLine = "cost_line"
         case costReview = "cost_review"
+        case fingerprintThreshold = "fingerprint_threshold"
         case privateToken = "private_token"
         case update, hubs, teams, onboarded
     }
@@ -168,6 +172,7 @@ struct StateConfig: Decodable, Sendable, Equatable {
         leakCheck = c.bool(.leakCheck)
         costLine = c.bool(.costLine)
         costReview = c.lossy(CostReviewSetting.self, .costReview)
+        fingerprintThreshold = c.lossy(FingerprintThresholdSetting.self, .fingerprintThreshold)
         privateToken = c.lossy(PrivateToken.self, .privateToken)
         update = c.stringish(.update)
         hubs = (c.lossyArray(HubEntry.self, .hubs) ?? []).filter { $0.kind.isKnown }
@@ -519,7 +524,7 @@ struct TeamAlias: Decodable, Sendable, Equatable {
     }
 }
 
-/// 账号的 `team_dropped`（PROTOCOL 2.2，cca 3.9.6 起）：Team 不再给了、这台设备本来就有的账号，还没定收起来还是留着（`cca team dropped park|keep`）。
+/// 账号的 `team_dropped`（PROTOCOL 2.2，cca 3.9.6 起）：Team 不再分配了、这台设备本来就有的账号，还没定删除还是保留（`cca team dropped delete|keep`）。
 /// 没有编号的不要
 struct TeamDropped: Decodable, Sendable, Equatable {
     /// Team 的编号
@@ -569,7 +574,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     /// 「恢复默认别名」能改回哪几个 Team 给的别名（`team_aliases`，照加入 Team 的先后；cca 3.8.6 起）：空的（旧版 cca、不是 Team 给了别名的）
     /// 不给这个按钮，一个时直接改回它，几个时由 cca 问用哪个
     var teamAliases: [TeamAlias] = []
-    /// Team 不再给了、这台设备本来就有的账号，还没定收起来还是留着（`team_dropped`，cca 3.9.6 起）：页顶的提示条问；别的账号、旧版 cca 是 nil
+    /// Team 不再分配了、这台设备本来就有的账号，还没定删除还是保留（`team_dropped`，cca 3.9.6 起）：页顶的提示条问；别的账号、旧版 cca 是 nil
     var teamDropped: TeamDropped?
     var isLast: Bool
     /// 设备统计、记下的 API key、折合金额经哪台服务器同步（PROTOCOL 2.2）：某个 Team 的（是哪个看 `team`），不同步、
@@ -596,6 +601,10 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     /// 折合金额（PROTOCOL 2.2；只给 `can.cost` 为真的账号，还没有任何记录、旧版 cca 是 nil）
     var cost: AccountCost?
     var health: Health?
+    /// 上次模型检测的结论（PROTOCOL 2.2、3.6）：没检测过、旧版 cca 是 nil
+    var fingerprint: FingerprintResult?
+    /// 正在检测这个账号（PROTOCOL 2.2）：没在检测、旧版 cca 是 nil
+    var fingerprintBusy: FingerprintBusy?
 
     var id: AccountRef { ref }
     var ref: AccountRef { AccountRef(tool: tool, key: key) }
@@ -623,6 +632,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case usageWeeksGroups = "usage_weeks_groups"
         case cost
         case health
+        case fingerprint
+        case fingerprintBusy = "fingerprint_busy"
     }
 
     init(from decoder: Decoder) throws {
@@ -667,6 +678,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         usageWeeksGroups = c.lossyArray(GroupWeeks.self, .usageWeeksGroups).flatMap { $0.isEmpty ? nil : $0 }
         cost = c.lossy(AccountCost.self, .cost)
         health = c.lossy(Health.self, .health)
+        fingerprint = c.lossy(FingerprintResult.self, .fingerprint)
+        fingerprintBusy = c.lossy(FingerprintBusy.self, .fingerprintBusy)
     }
 
     var isAPI: Bool { kind == .api }
@@ -864,6 +877,9 @@ struct Can: Decodable, Sendable, Equatable {
     /// 账号页、右键菜单里有没有「时区跟出口」的开关（`cca [codex|agy] tz KEY on|off`；macOS 上的官方账号，cca 3.9.3 起）。
     /// 旧版 cca 没有这一项，当作没有
     var exitTz: Bool = false
+    /// 账号页有没有「模型检测」一节、能不能点「检测模型」（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：官方账号、第三方 API 账号
+    /// 都有，要装了 claude / codex / agy。旧版 cca 没有这一项，当作没有
+    var fingerprint: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case app, web, billing, usage, check, cli, devices, cost, mail
@@ -872,6 +888,7 @@ struct Can: Decodable, Sendable, Equatable {
         case apiKey = "api_key"
         case customProxy = "custom_proxy"
         case exitTz = "exit_tz"
+        case fingerprint
     }
 
     init() {}
@@ -892,6 +909,7 @@ struct Can: Decodable, Sendable, Equatable {
         mailCode = c.bool(.mailCode) ?? false
         customProxy = c.bool(.customProxy) ?? false
         exitTz = c.bool(.exitTz) ?? false
+        fingerprint = c.bool(.fingerprint) ?? false
     }
 
     /// 账号页有没有「邮箱」一节（交出去的是链接、验证码的都算）

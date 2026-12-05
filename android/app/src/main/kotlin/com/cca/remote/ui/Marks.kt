@@ -72,6 +72,15 @@ fun Palette.health(r: String): Color =
         else -> SystemGray
     }
 
+/** 模型检测的结论（Mac App 的 Palette.fingerprint）：正常绿、疑似降智和像别家的红、说不准的橙；只供参考的不上红绿（橙） */
+fun Palette.fingerprint(v: String, tentative: Boolean = false): Color =
+    when (v) {
+        "ok" -> if (tentative) orange else green
+        "downgraded", "other_vendor" -> if (tentative) orange else red
+        "mismatch", "unscorable", "not_model", "limit" -> orange
+        else -> SystemGray
+    }
+
 /** DNS / WebRTC 的泄露检测（Mac App 的 Palette.leak） */
 fun Palette.leak(s: String?): Color =
     when (s) {

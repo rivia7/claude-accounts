@@ -5,6 +5,7 @@ package com.cca.remote.guest
 
 import com.cca.remote.kit.Channel
 import com.cca.remote.kit.ChannelException
+import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.Frame
 import com.cca.remote.kit.Identity
 import com.cca.remote.kit.ImagePaste
@@ -469,14 +470,36 @@ fun kitTests(input: File, output: File): Int {
         "MANAGE：开关时区跟出口（编号不对的不发）",
     )
     exitTzChecks(macc)
-    // Team 不再给、还没定收起来还是留着：MANAGE（cca team dropped park|keep），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
+    // Team 不再给、还没定删除还是保留：MANAGE（cca team dropped delete|keep|park），账号的状态里的 dropped（status.rs 的 doc_for：只给能远程管理的手机）
     check(
-        mp(ManageOp.TeamDropped(macc, true)) == """{"v":1,"op":"team_park","a":"0011223344556677"}""" &&
-            mp(ManageOp.TeamDropped(macc, false)) == """{"v":1,"op":"team_keep","a":"0011223344556677"}""" &&
-            mp(ManageOp.TeamDropped("8899AABBCCDDEEFF", true)) == null && mp(ManageOp.TeamDropped("x", false)) == null,
-        "MANAGE：Team 不再给的账号收起来、留着（编号不对的不发）",
+        mp(ManageOp.TeamDropped(macc, DroppedChoice.Delete(false))) == """{"v":1,"op":"team_rm","a":"0011223344556677"}""" &&
+            mp(ManageOp.TeamDropped(macc, DroppedChoice.Delete(true))) == """{"v":1,"op":"team_rm","a":"0011223344556677","g":"dropped_delete"}""" &&
+            mp(ManageOp.TeamDropped(macc, DroppedChoice.Keep)) == """{"v":1,"op":"team_keep","a":"0011223344556677"}""" &&
+            mp(ManageOp.TeamDropped(macc, DroppedChoice.Park)) == """{"v":1,"op":"team_park","a":"0011223344556677"}""" &&
+            mp(ManageOp.TeamDropped("8899AABBCCDDEEFF", DroppedChoice.Delete(true))) == null && mp(ManageOp.TeamDropped("x", DroppedChoice.Keep)) == null,
+        "MANAGE：Team 不再给的账号删除（同意了带 g）、保留、移出账号列表（编号不对的不发）",
+    )
+    val dropAsk = """{"v":1,"ok":false,"code":"consent","item":"dropped_delete","title":"删除账号","question":"删除 Claude 账号 a？","detail":"会退出登录"}"""
+    check(
+        ManageResult.parse(utf8(dropAsk)) == ManageResult.Consent("dropped_delete", "删除账号", "删除 Claude 账号 a？", "会退出登录", ""),
+        "MANAGED：删除要先同意（dropped_delete）：照电脑上的 cca 问的那几句",
     )
     droppedChecks(macc)
+    // 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）
+    check(
+        mp(ManageOp.Fingerprint(macc)) == """{"v":1,"op":"fingerprint","a":"0011223344556677"}""" &&
+            mp(ManageOp.Fingerprint("8899AABBCCDDEEFF")) == null && mp(ManageOp.Fingerprint("x")) == null,
+        "MANAGE：检测模型（编号不对的不发）",
+    )
+    check(
+        mp(ManageOp.FpThreshold("claude", 70)) == """{"v":1,"op":"fp_threshold","k":"claude","p":70}""" &&
+            mp(ManageOp.FpThreshold("agy", 1)) == """{"v":1,"op":"fp_threshold","k":"agy","p":1}""" &&
+            mp(ManageOp.FpThreshold("codex", 99)) == """{"v":1,"op":"fp_threshold","k":"codex","p":99}""" &&
+            mp(ManageOp.FpThreshold("codex", 0)) == null && mp(ManageOp.FpThreshold("codex", 100)) == null &&
+            mp(ManageOp.FpThreshold("gemini", 60)) == null,
+        "MANAGE：改模型检测的阈值（工具不认得、不在 1～99 的不发）",
+    )
+    fingerprintChecks(macc)
     check(ManageOp.aliasOK("长".repeat(64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u007f"), "别名：64 个字以内、没有控制字符")
     check(ManageOp.trimmed("\u3000 x \n") == "x", "别名：去掉首尾的空白")
     check(ManageResult.parse(utf8("""{"v":1,"ok":true}""")) == ManageResult.Done(""), "MANAGED：做了")
@@ -543,6 +566,9 @@ fun kitTests(input: File, output: File): Int {
 
     // 按键（KitTests2.kt）
     keyChecks()
+    // 一台电脑经几个 Team 配对时放上来几份（KitTests2.kt）、手指拖动终端时的平滑滚动（KitTests3.kt）
+    perMachineChecks()
+    scrollChecks()
 
     put("通过 ${passed}，失败 ${failed}")
     return if (failed == 0) 0 else 1

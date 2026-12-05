@@ -2,9 +2,12 @@
 // 改了这里对着 iPhone 的同名函数看（.claude/rules/android-app.md）。写成 Texts 的扩展：用的时候和 iPhone 一样是 Texts.xxx
 package com.cca.remote.ui
 
+import com.cca.remote.kit.AccountFingerprint
+import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.AccountUsage
+import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostProblem
 import com.cca.remote.kit.ModelWindow
 import com.cca.remote.kit.ResetCredits
@@ -299,3 +302,115 @@ fun Texts.weeksSummary(s: UsageWeeksSummary): String? {
     val notes = (if (s.maxed > 0) listOf(s.maxed.toString() + " 周用完") else emptyList()) + (if (s.underHalf > 0) listOf(s.underHalf.toString() + " 周不到一半") else emptyList())
     return (listOf(head) + notes).joinToString(" · ")
 }
+
+// ---- 模型检测（Mac App 账号页的「模型检测」一节：说法和 Mac 的 Texts.fingerprint… 一样）
+
+/** 结论的说法（不认识的结论码先换成 failed：AccountFingerprint.Model.shownVerdict） */
+fun Texts.fingerprintVerdict(v: String): String =
+    when (v) {
+        "ok" -> "正常"
+        "downgraded", "other_vendor" -> "疑似降智" // other_vendor：3.9.19 及以前的 cca 记下的「像别家的模型」，现在也算疑似降智
+        "mismatch" -> "和要的不一样"
+        "unavailable" -> "账号用不了这个模型"
+        "limit" -> "额度用完了"
+        "login" -> "没登录"
+        "unscorable", "not_model" -> "判断不了"
+        else -> "没检测成"
+    }
+
+/**
+ * 结论的小标签：比出来的带着回答像要的模型的比例（「正常 92%」「疑似降智 22%」，Mac 的 Texts.fingerprintLabel）；没有比例的（旧的结论、
+ * 旧版的宿主）只有结论
+ */
+fun Texts.fingerprintLabel(m: AccountFingerprint.Model): String {
+    val v = fingerprintVerdict(m.shownVerdict)
+    val p = m.sharePercent
+    return if (m.compared && p != null) "$v $p%" else v
+}
+
+/**
+ * 一个系列下面的说明（Mac 的 Texts.fingerprintDetail）：正常的说回答最像参考库里的哪个模型；不正常的说阈值、除了要的模型最像什么
+ * （「阈值 60%，另有 78% 像 Claude Sonnet 5.5」）；只供参考的注明；没比出来的是 cca 的说明
+ */
+fun Texts.fingerprintDetail(m: AccountFingerprint.Model): String {
+    val parts = ArrayList<String>()
+    if (m.compared) {
+        val ok = m.shownVerdict == "ok"
+        val t = m.threshold
+        if (!ok && m.share != null && t != null) parts.add("阈值 $t%")
+        (m.top ?: m.like)?.let { like ->
+            val p = m.confidence
+            parts.add(if (!ok && p != null) "另有 " + roundAway(p * 100).toInt() + "% 像 " + like else "像 " + like)
+        }
+        if (m.tentative) parts.add("仅供参考")
+    }
+    m.note?.let { parts.add(it) }
+    return parts.joinToString("，")
+}
+
+/** 结论下面说百分比是什么、阈值多少（有比例时才有；Mac 的 Texts.fingerprintScale）。manage：这台手机能远程管理那台电脑（菜单里能改阈值） */
+fun Texts.fingerprintScale(f: AccountFingerprint, manage: Boolean): String? {
+    val t = f.models.firstOrNull { it.share != null && it.threshold != null }?.threshold ?: return null
+    return "百分比是回答像要的模型的比例，不到 $t% 算疑似降智（" + (if (manage) "可在电脑名字右边的「⋯」里改" else "在电脑上的 cca 设置里改") + "）"
+}
+
+/** 最下面那一行：什么时候在哪台设备上检测的（自动检测的注明），主动检测要等到几点（「3 分钟前在 mini 上检测，13:00 以后可以再检测」） */
+fun Texts.fingerprintFooter(f: AccountFingerprint, now: Double, zone: ZoneId = ZoneId.systemDefault()): String {
+    val at = f.checkedEpoch ?: return ""
+    var s = agoPhrase(now - at) + (f.by?.let { "在 " + it + " 上" } ?: "") + (if (f.auto) "自动检测" else "检测")
+    val next = f.nextEpoch
+    if (next != null && next > now) s += "，" + UsageText.backTime(next, now, zone) + " 以后可以再检测"
+    return s
+}
+
+/**
+ * 检测什么（还没检测过时那一句，Mac 的 Texts.fingerprintAbout）。auto：官方账号每天自动检测两次（第三方 API 账号按用量付费，不自动检测）；
+ * threshold：那台电脑上这种工具现在的阈值（旧版的宿主不给：不说数）
+ */
+fun Texts.fingerprintAbout(tool: String, auto: Boolean = true, threshold: Int? = null): String {
+    val series = when (tool) {
+        "codex" -> "Astra、Sol"
+        "agy" -> "Carbon、Neon"
+        else -> "Fable、Opus"
+    }
+    return "看看 " + series + " 是否疑似降智（回答像要的模型的比例不到" + (threshold?.let { " $it% " } ?: "阈值") + "算）。" +
+        (if (auto) "每天自动查两次，也可以手动查；" else "") + "一次要几分钟，会用掉一点额度。"
+}
+
+/** 在电脑上检测的命令（不能请电脑做时，尚未检测那一句里说） */
+fun Texts.fingerprintCommand(a: AccountStatus): String = commandPrefix(a.tool) + " fingerprint " + shellWord(nonEmpty(a.name) ?: "账号")
+
+/** 正在检测的那一行：检测了多久（请电脑检测了、还没等到结论时也这么说） */
+fun Texts.fingerprintRunning(since: Double, now: Double): String {
+    val secs = now - since
+    return if (secs < 60) "正在检测…" else "正在检测（已 " + (secs / 60).toInt() + " 分钟）…"
+}
+
+/** 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）；那台电脑上排着队的（一次只检测一个账号）说在排队 */
+fun Texts.fingerprintBusy(b: AccountFingerprintBusy, now: Double): String {
+    if (b.queued) return "排队等待检测（一次只检测一个账号）…"
+    val run = fingerprintRunning(b.since ?: now, now)
+    return if (b.here || b.by.isEmpty()) run else b.by + " " + run
+}
+
+/** 「检测模型」按不了的原因：正在检测、排着队、2 小时内检测过（电脑上的 cca 给的 next）；能检测是 null */
+fun Texts.fingerprintWait(f: AccountFingerprint?, busy: AccountFingerprintBusy?, now: Double, zone: ZoneId = ZoneId.systemDefault()): String? {
+    if (busy != null) {
+        if (busy.queued) return "这个账号在排队等着检测"
+        return if (busy.here || busy.by.isEmpty()) "这个账号正在检测" else busy.by + " 正在检测这个账号"
+    }
+    val next = f?.nextEpoch
+    if (next != null && next > now) return UsageText.backTime(next, now, zone) + " 以后可以再检测"
+    return null
+}
+
+// ---- 模型检测的阈值（宿主的 fp_threshold，远程管理的菜单里改；Mac App 设置里的「模型检测」）
+
+/** 一种工具那一项的名字（模型的名字：Claude、ChatGPT、Gemini） */
+fun Texts.fingerprintThresholdLabel(tool: String): String = toolName(tool) + " 的阈值"
+
+/** 选项：默认的注明（Mac 的 Texts.fingerprintThresholdChoice） */
+fun Texts.fingerprintThresholdChoice(p: Int, default: Int): String = if (p == default) "$p%（默认）" else "$p%"
+
+/** 菜单里「模型检测的阈值」下面那一行：这几种工具现在各是多少（「Claude 60%、ChatGPT 70%」） */
+fun Texts.fingerprintThresholdNow(t: HostFpThreshold, tools: List<String>): String = tools.joinToString("、") { toolName(it) + " " + t.percent(it) + "%" }

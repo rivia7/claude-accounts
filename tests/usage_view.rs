@@ -97,7 +97,11 @@ impl Fx {
         write_json(sb.cca.join("config.json"), &obj! {}, None);
         let (cca, path) = (sb.cca.clone(), format!("{}:/usr/bin:/bin", sb.bin().display()));
         sb.set_env("CCA_HOME", &cca).set_env("CCA_TOOL", "claude").set_env("PATH", path);
-        sb.set_env("CCA_KEYSTORE", "file").set_env("CCA_COST", "off").set_env("CCA_COST_LINE", "off");
+        sb.set_env("CCA_KEYSTORE", "file")
+            .set_env("CCA_COST", "off")
+            .set_env("CCA_FP_AUTO", "off")
+            .set_env("CCA_FP_PAUSE", "0")
+            .set_env("CCA_COST_LINE", "off");
         if let Some(tz) = std::env::var_os("TZ") {
             sb.set_env("TZ", tz);
         }

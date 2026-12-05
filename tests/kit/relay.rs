@@ -978,8 +978,8 @@ pub fn helper(dev: &Device) -> PathBuf {
 }
 
 /// 远程管理的测试里启动器替手机运行的「cca」（tests/remote_launch.rs、tests/ios_kit.rs 的 a_phone_manages_the_host）：参数、带没带同意、
-/// 用的哪个事件文件记进 ~/manage.log；重置 bob 的额度没同意时记一条 consent 事件，别名是 locked 时说 alias_locked，remote off 要别的同意，打开状态栏里的本次金额时说 cca 说的那句，
-/// ~/slow 在时统计折合金额要 8 秒
+/// 用的哪个事件文件记进 ~/manage.log；重置 bob 的额度、删除 Team 不再分配的 bob 没同意时记一条 consent 事件，别名是 locked 时说 alias_locked，remote off 要别的同意，打开状态栏里的本次金额、
+/// 改 ChatGPT 的模型检测阈值时说 cca 说的那句，~/slow 在时统计折合金额、检测 alice 的模型要 8 秒
 pub const MANAGE_CCA: &str = r#"printf '%s |grant=%s |events=%s\n' "$*" "${CCA_GRANT:-}" "${CCA_EVENTS##*.}" >> "$HOME/manage.log"
 ev() { printf '%s\n' "$1" >> "$CCA_EVENTS"; }
 case "$*" in
@@ -991,6 +991,15 @@ case "$*" in
 	*" locked")
 		ev '{"v":1,"ev":"fail","code":"alias_locked","message":"alice(alice@example.com) 的别名是 Team 定的"}'
 		exit 4 ;;
+	"team dropped delete codex:bob@example.com")
+		# 删除 Team 不再分配的账号：和 cca rm 一样，cca 不交互时要同意 dropped_delete（范围是账号目录名）；带着同意来了才删，做完说删了哪个
+		if [ -n "${CCA_GRANT:-}" ]; then
+			ev '{"v":1,"ev":"result","code":"team_dropped","tool":null,"key":null,"message":"已删除 ChatGPT 账号 bob@example.com"}'
+			exit 0
+		fi
+		ev '{"v":1,"ev":"consent","item":"dropped_delete","scope":"s","grant":"g","title":"删除账号","question":"删除 ChatGPT 账号 bob@example.com？","detail":"会退出登录，删除它的登录凭证、浏览器资料等账号专属的数据；共享的会话、记忆和设置不受影响。以后 Team 再分配时需要重新登录。","severity":"warn","default":"no"}'
+		ev '{"v":1,"ev":"fail","code":"error","message":"要先同意：在终端里运行 cca team dropped（会先问你）"}'
+		exit 1 ;;
 	"team reset-aliases "*" --hub "*)
 		# 一起恢复默认别名：cca 不交互时要同意 alias_reset（范围是那张单子的编号）；带着这个范围的同意来了才改（有一个这次没改成）
 		if [ "${CCA_GRANT:-}" = alias_reset:0123456789abcdef ]; then
@@ -1010,7 +1019,10 @@ case "$*" in
 	"cost review gpt-6-astra")
 		ev '{"v":1,"ev":"result","code":"cost_review","tool":"claude","key":null,"message":"已改成按 gpt-6-astra 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算"}'
 		exit 0 ;;
-	"cost sync --now --json") [ -f "$HOME/slow" ] && sleep 8 ;;
+	"codex fingerprint threshold 70")
+		ev '{"v":1,"ev":"result","code":"fp_threshold","tool":"codex","key":null,"message":"已改好：ChatGPT 的回答像要的模型的比例不到 70% 算疑似降智，已有的结果也照这个说"}'
+		exit 0 ;;
+	"cost sync --now --json"|"fingerprint alice(alice@example.com) --json") [ -f "$HOME/slow" ] && sleep 8 ;;
 esac
 exit 0
 "#;

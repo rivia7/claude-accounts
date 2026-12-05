@@ -270,8 +270,8 @@ enum CostChart {
         scope == .all && listsDevices(c)
     }
 
-    /// 合计分工具列时最后那一行「无法识别账号」：cca 把它算进了合计（3.9.8 起的 `counted`）、看的那一方有这种用量时是那一方的几项，
-    /// 不然 nil（以前的 cca 没算进合计，不列）
+    /// 合计分工具列时最后那一行「无法识别账号」：cca 把它算进了合计（3.9.8～3.9.12 的 `counted`）、看的那一方有这种用量时是那一方的几项，
+    /// 不然 nil（以前的、3.9.13 起的 cca 不算进合计，不列）
     static func orphanCounted(_ total: CostTotal?, scope: CostScope) -> CostSummary? {
         guard total?.unattributed?.counted == true, let c = orphan(total, scope: scope) else { return nil }
         return summary(c, scope: scope)

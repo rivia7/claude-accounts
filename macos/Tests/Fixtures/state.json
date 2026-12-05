@@ -41,6 +41,17 @@
     "leak_check": true,
     "update": "auto",
     "cost_line": true,
+    "fingerprint_threshold": {
+      "default": 60,
+      "min": 1,
+      "max": 99,
+      "choices": [30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95],
+      "tools": {
+        "claude": 60,
+        "codex": 70,
+        "agy": 60
+      }
+    },
     "cost_review": {
       "model": "codex-auto-review",
       "as": "gpt-6-luna",
@@ -4438,6 +4449,56 @@
               "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a": 1.25
             }
           },
+          "fingerprint_busy": null,
+          "fingerprint": {
+            "checked_epoch": 1794038400.0,
+            "data_built_at": "2026-11-20T00:00:00Z",
+            "by": "mini",
+            "auto": false,
+            "next_epoch": 1794045600.0,
+            "models": [
+              {
+                "series": "fable",
+                "label": "Fable",
+                "request": "fable",
+                "served": "claude-fable-5-2",
+                "asked": 3,
+                "valid": 3,
+                "verdict": "ok",
+                "tentative": false,
+                "share": 0.98,
+                "threshold": 60,
+                "confidence": 0.98,
+                "like": "Fable",
+                "top": {
+                  "id": "claude-fable-5-2",
+                  "name": "Claude Fable 5.2",
+                  "p": 0.91
+                },
+                "note": null
+              },
+              {
+                "series": "opus",
+                "label": "Opus",
+                "request": "opus",
+                "served": "claude-opus-5-5",
+                "asked": 3,
+                "valid": 3,
+                "verdict": "downgraded",
+                "tentative": false,
+                "share": 0.12,
+                "threshold": 60,
+                "confidence": 0.86,
+                "like": "Sonnet",
+                "top": {
+                  "id": "claude-sonnet-5-5",
+                  "name": "Claude Sonnet 5.5",
+                  "p": 0.8
+                },
+                "note": null
+              }
+            ]
+          },
           "can": {
             "app": true,
             "web": true,
@@ -4452,7 +4513,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": false,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": true,
@@ -6143,7 +6205,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -7149,6 +7212,12 @@
             "sessions": 0,
             "since_epoch": null
           },
+          "fingerprint_busy": {
+            "by": "this-mac",
+            "since": 1794041900.0,
+            "here": true,
+            "queued": true
+          },
           "can": {
             "app": true,
             "web": true,
@@ -7162,7 +7231,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -7216,6 +7286,52 @@
             "sessions": 0,
             "since_epoch": null
           },
+          "fingerprint_busy": {
+            "by": "mini",
+            "since": 1794041800.0,
+            "here": false
+          },
+          "fingerprint": {
+            "checked_epoch": 1793520000.0,
+            "data_built_at": "2026-11-20T00:00:00Z",
+            "by": "air",
+            "auto": true,
+            "next_epoch": null,
+            "models": [
+              {
+                "series": "fable",
+                "label": "Fable",
+                "request": "fable",
+                "served": null,
+                "asked": 3,
+                "valid": 2,
+                "verdict": "ok",
+                "tentative": true,
+                "confidence": 0.55,
+                "like": "Fable",
+                "top": {
+                  "id": "claude-fable-5-1",
+                  "name": "Claude Fable 5.1",
+                  "p": null
+                },
+                "note": "3 道题里 1 道没答出来"
+              },
+              {
+                "series": "opus",
+                "label": "Opus",
+                "request": "opus",
+                "served": null,
+                "asked": 1,
+                "valid": 0,
+                "verdict": "limit",
+                "tentative": false,
+                "confidence": null,
+                "like": null,
+                "top": null,
+                "note": "API Error: Rate limit reached for requests"
+              }
+            ]
+          },
           "can": {
             "app": true,
             "web": true,
@@ -7229,7 +7345,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -8359,7 +8476,8 @@
             "cost": true,
             "mail": true,
             "custom_proxy": true,
-            "exit_tz": true
+            "exit_tz": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,
@@ -9402,7 +9520,8 @@
             "api_key": true,
             "cost": false,
             "custom_proxy": true,
-            "exit_tz": false
+            "exit_tz": false,
+            "fingerprint": true
           },
           "api_key": {
             "saved": true,
@@ -9486,7 +9605,8 @@
             "api_key": true,
             "cost": false,
             "custom_proxy": true,
-            "exit_tz": false
+            "exit_tz": false,
+            "fingerprint": true
           },
           "api_key": {
             "saved": true,
@@ -9562,6 +9682,47 @@
             "sessions": 0,
             "since_epoch": null
           },
+          "fingerprint": {
+            "checked_epoch": 1794020000.0,
+            "data_built_at": "2026-11-20T00:00:00Z",
+            "by": null,
+            "auto": false,
+            "next_epoch": null,
+            "models": [
+              {
+                "series": "astra",
+                "label": "Astra",
+                "request": "gpt-6.2-astra",
+                "served": "gpt-6.2-astra",
+                "asked": 3,
+                "valid": 3,
+                "verdict": "other_vendor",
+                "tentative": false,
+                "confidence": 0.72,
+                "like": "DeepSeek",
+                "top": {
+                  "id": "deepseek-v4",
+                  "name": "DeepSeek V4",
+                  "p": 0.7
+                },
+                "note": null
+              },
+              {
+                "series": "sol",
+                "label": "Sol",
+                "request": "gpt-6.1-sol",
+                "served": null,
+                "asked": 1,
+                "valid": 0,
+                "verdict": "unavailable",
+                "tentative": false,
+                "confidence": null,
+                "like": null,
+                "top": null,
+                "note": "Codex 改用了 gpt-6-luna"
+              }
+            ]
+          },
           "can": {
             "app": true,
             "web": true,
@@ -9576,7 +9737,8 @@
             "custom_proxy": true,
             "exit_tz": true,
             "mail": false,
-            "mail_code": true
+            "mail_code": true,
+            "fingerprint": true
           },
           "api_key": {
             "saved": false,

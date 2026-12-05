@@ -198,6 +198,9 @@ for mode in light dark; do
 	# 远程管理（工作室的 Mac mini 让这台手机管理它）：ChatGPT 账号「个人」那一页（改别名的笔、刷新用量、重置额度…）、重置前问的那几句、
 	# 调整 Claude 账号的顺序、请它关掉「远程会话」以后的会话列表（底下说做好了，多一行「打开远程会话」）
 	shot account-manage -screen account -account 1 -tips off
+	# 模型检测：「工作」（Fable 正常、Opus 疑似降智，能请电脑再检测）、MacBook Air 上只看的那个（仅供参考、额度用完了）
+	shot account-fp -screen account-fp -tips off
+	shot account-fp-view -screen account-fp -account 4 -tips off
 	shot manage-ask -screen manage-ask -tips off
 	shot alias-teams -screen alias-teams -tips off
 	shot alias-ask -screen alias-ask -tips off

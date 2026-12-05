@@ -19,7 +19,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A9 | 平板的排法、键盘快捷键 | 做完了（2026-12-04）：宽的时候（平板、宽 720dp 以上）五个标签换成左边一竖排，「远程会话」分两栏：左边会话列表、右边一格一个终端（照 iPad 的 `TerminalDeck` 摆，最多一个、两个、四个），全屏时几格铺满；接着键盘时的快捷键照 iPad 的 `.commands`，⌘ 换成 Ctrl+Alt（Android 把带 Meta 的组合键留给系统，App 收不到）（「平板、键盘快捷键」）。`bash android/box.sh test` 单元测试 116 个（`:kit` 12、App 104：多了 `DeckTest` 8 个、`KeyCommandTest` 2 个）、截图 76 张（多了平板模拟器上的 8 张：横着竖着的分栏、全屏、账号页，按一遍快捷键对着 App 说的看）；`bash android/box.sh e2e` 19 个都过。审查里看出来、一起修了的：平板全屏时状态栏、导航栏的图标还照浅色主题；盖着新建会话、配对、调整顺序那一整页时实体键盘打的字还进下面的终端（`TermView.covered`）；换到只看的那一格时软键盘还弹着；手机上整页的终端盖着设置时「全屏显示」的快捷键用不了。真的平板、接实体键盘的真机没试过；帮助的那三项跟新手引导（A11），main 上的贴图片、起别名、iPad 分栏两格对调（合进 main 以后）往后放 |
 | A10 | 小组件 | 做完了（2026-12-04）：桌面上的「账号额度」小组件，照 iPhone 的（「小组件」）：看哪个工具的账号加的时候选（Android 12 起可以不选、以后长按再改）；窄的头几个账号各两行，宽的一个账号一行，高的一个账号两行、右边两条用量上下排，最多 6 个，放不下的写「另有 N 个账号」；点一行打开那个账号的那一页，点别处打开总览。画的是 App 取到用量时照 iPhone 的口径算好、用同一把钥匙封着存的那一份，到时间线上的下一个时候（额度恢复、用量重置、「几分钟前更新」换字）闹钟叫它重画。`bash android/box.sh test` 单元测试 125 个（`:kit` 12、App 113：多了 `GlanceTest` 9 个）、截图 80 张（多了照小组件的尺寸画的 4 张：api37 的两页和深色的一页、api26 的一页；第一页最底下、截图外另画着最满的一个）；`bash android/box.sh e2e` 19 个都过（`in_the_emulator` 多了小组件：App 写的那一份另开读得出来，像在桌面上加的那样放一个、桌面上画出 alice 那一行，点它打开 App 里 alice 的那一页，取消配对后说没配对）；`bash android/box.sh release` 验过（新的依赖没多要权限，签好的 3.9 MB）。截图、审查里看出来、一起修了的：App 一开就崩（Glance 带进来的 WorkManager、Room 自带的 R8 规则在完整模式下留不住反射要用的构造函数，`proguard-rules.pro` 补了两句；box.sh 等不到 App 说话时打出崩溃的日志）；Android 12 以前右边的百分比、那句话比同一行的字高一点；账号多了 Glance 的视图超了上限就整个画不出来（最多 6 个，空白不用 `Spacer`，圆点、小条是着色的图）；Android 12 以前换了深浅色要等下次重画（App 在跑时马上重画）；密钥库一时出错时一直画成没配对；量的和画的尺寸各写一份（合成 `SmallSize`、`LineSize`、`TallSize`）。App 关着时不在后台取用量、没有锁屏上的那一种、Android 15 以前加的时候没有画好的预览（「和 iPhone 不一样的」「没验证的」） |
 | A11 | 新手引导、演示模式、「更新了什么」 | 做完了（2026-12-04）：新手教程（五张，字照 iPhone）、「更新了什么」（照 Mac 按版本号认先后，最前面一条就是 `ANDROID_APP`：`tests/android_kit.rs` 的 `released` 查，发布的 skill 第 2 步写上了）、各页顶上的提示卡片、设置里的「帮助」，平板上 Ctrl+Alt+Shift+/ 打开新手教程（「新手引导」）；演示模式 iPhone 和引导一起补的那几样前几个阶段已经照着做了。`bash android/box.sh test` 单元测试 136 个（`:kit` 12、App 124：多了 `GuideTest` 10 个、`AccountPagesTest` 1 个）、截图 89 张（多了 9 张：新手教程的第一张、最后一张、更新说明，不带提示卡片的总览和账号页，深色的教程，api26 的教程和更新说明，平板上用快捷键打开的教程）；`bash android/box.sh e2e` 19 个都过。审查里看出来、一起修了的：引导弹着时按返回可能先退了下面那一页（平板全屏的终端、从设置回来以后推进去的账号页：引导一直登记着返回键，排到了后来重新登记的后面；改成弹出来时才登记，`keys_check` 在全屏的终端上打开引导、按返回看）；点「知道了」时提示卡片在原地淡出、下面的一下子跳上来叠在一起（照 iPhone 淡出、收起，下面的跟着挪）；自己弹的条件只写在界面里、没测（挪进 `AppState.guideReady`，`GuideTest` 一样一样盖上去看）；远程会话那张最后一条的小图是键盘（照 iPhone 的 hand.pinch 画了一个）；测试里同一个假的后端写了三份（合成 `Listed`）。顺手修了小组件的 `GlanceTest` 偶尔不过（演示的数据照查的那一刻算，两次查之间「1 小时 5 分」可能变成「1 小时 4 分」，App 照理该再写一次：照第二次查到的比） |
-| A12 | 切到后台再回来这些；和 iPhone 逐项对照，然后加进「几端一起做」 | 分四次提交。①做完了（2026-12-04）：被系统关掉以后再打开，接回正看着的那个终端（`viewedTerminalMark` 记进这一页的状态，头一次 `onResume` 时 `restore`）；用户先点了通知、小组件、链接的，或者等列表的那几秒里自己打开了别的，照用户点的（`asked`、`untouched`；iPhone 同一次改成一样的，跟下一个 TestFlight）；粘贴（长按终端弹的那一小条、终端的菜单、实体键盘的 Ctrl+Alt+V）；回滚 4000 → 500 行（照 SwiftTerm、Mac）；读屏的提示（结束会话、终端选项）；终端菜单里「快捷键」那一层不带标题；配对页和 iPhone 不一样的几处写进文档。`bash android/box.sh test` 单元测试 138 个（App 126：多了接回终端的两个）、截图 89 张；`bash android/box.sh e2e` 19 个都过（`in_the_emulator` 多了切到后台再回来：10 秒、40 秒、换语言重建这一页、被关掉以后接回再粘贴、先点小组件的不接回，60 → 132 秒）；`ios/test.sh` 过了，`CCA_IOS_SIM=1` 的 `ios_kit` 10 个都过（`back_from_the_background` 多了先点链接的那一步）。审查和 e2e 里看出来、一起修了的：e2e 里总览的链接没指名（清单对外只接配对链接，系统找不到这一页）、换成和系统一样的语言不重建、按住 Ctrl+Alt+V 连着贴、剪贴板里只有空白时贴不出去（iPhone 照原样贴）。②做完了（2026-12-04）：合进 main（3.9.12），补上 3.9.5 以后手机上的那几样：贴图片（剪贴板里的、从别的 App 拖进来的）、给会话起别名（「重命名…」）、模板另设的模型、思考强度、快速模式，会话用量按时间 / 按金额，平板上两格对调，Team 不再提供的账号（留着、收起来），电脑「⋯」里状态栏那一项的新说法，折合金额算上「不在列表里的账号」和「无法识别账号」（照 3.9.12），键送不到程序时 Ctrl+C 关掉终端；终端、会话列表、平板的成对修改拆进 `.claude/rules/android-terminal.md`。`bash android/box.sh test` 单元测试 154 个（`:kit` 12、App 142）、截图 93 张（多了「不在列表里的账号」、按金额排的会话用量、Team 不再提供的账号的账号页和从折合金额点进来的那一张）；`bash android/box.sh e2e` 20 个都过（对照的 317 项两边一样）；回归 1347 个都过。审查里看出来、一起修了的：账号页带着 Team 不再提供的那一块时，从折合金额点进来少滚一项（`AccountDetail.costIndex`）；按键条、「快捷键」菜单按的 Ctrl+C 没走键送不到时关掉终端的那一步（`press` 也经 `typedKeys`）；平板上按住 Ctrl+C 关掉一格以后，连发的落进下一格（`downKey`）；会话用量的「按时间」「按金额」和说明挤在一项里（照 iPhone 另起一项）；合计的几份挪进 `CostTotal.parts`，补了测试（分开列的几行加起来是合计、去重、图的纵轴、留着 / 收起来、拖到哪一格、贴图片的结果和 Ctrl+C 交到 AppModel）。③做完了（2026-12-04）：和 iPhone 逐项对照（两个只读的子代理分页对，再一样一样核对：上面「和 iPhone 的对照」），对不上的两处改了：平板上的版心（放内容的有 640 宽、总览一行四张卡片：改成和 iPhone 一样 640 含两边的页边，一行三张，`PageColumn`），开着 App 时开关省电模式、系统设置里的动画，总览的画不跟着（`rememberMotion` 听着它们）；加进根目录 CLAUDE.md「几端一起做」（macos、ios、android 的 CLAUDE.md 跟着说，README 的 Android 那一条照现在能做的写）。`bash android/box.sh test` 单元测试 154 个、截图 93 张（平板上的总览一行三张）；`bash android/box.sh e2e` 20 个都过。④做完了（2026-12-05）：过渡动画（原来「还没补的」那两项；照 iPhone、iPad 的 `.snappy(duration: 0.25)`，`ui/Motion.kt`）：手机上整页的终端、平板的分栏进出全屏，平板上收起和打开会话列表、几格变了（多了、少了、对调、格数改了）。栏、框跟着动画走，终端只照最后的大小排一次（分栏里每一格是 `PaneColumn`）；让开的系统栏照它们在的时候算，系统不让收起的（分屏、自由窗口里的状态栏和导航栏，键盘出来时的导航栏）全屏时照样让开。`box.sh` 加了 `motion_check`（开着动画按两下 Ctrl+Alt+Enter：每按一下终端改几次大小、动画开始过没有、挪完了没有、框是不是最后的大小；api37 的整页终端、平板的两格）和 api26 全屏的终端那张（没有挖孔：两个小按钮在细的那一条里），api37 全屏的那张先按一下 Shift（按键条在导航栏上面）。`bash android/box.sh test` 单元测试 154 个、截图 94 张；`bash android/box.sh e2e` 20 个都过。截图、审查里看出来、一起修了的：平板进全屏以后几格的框停在原来的大小（挪的动画开始以后没重新量框：动画改成状态，`motion_check` 加了「挪完了是最后的大小」）；断了时那一句在动画里折行变了，终端跟着变高（照最后的宽度算）；没有挖孔的屏幕上退出全屏时两个小按钮一下子没了（改成盖在上面淡出）；全屏时不再让开系统栏以后，分屏里、键盘出来时收不起来的栏会盖住终端（照样让开；分屏没在模拟器里试）；平板的截图里任务栏的三个键压在分栏上（模拟器刚开机时桌面还当自己露在外面，不是 App 的：截图前等它换过来，`taskbar_settled`） |
+| A12 | 切到后台再回来这些；和 iPhone 逐项对照，然后加进「几端一起做」 | 分五次提交。①做完了（2026-12-04）：被系统关掉以后再打开，接回正看着的那个终端（`viewedTerminalMark` 记进这一页的状态，头一次 `onResume` 时 `restore`）；用户先点了通知、小组件、链接的，或者等列表的那几秒里自己打开了别的，照用户点的（`asked`、`untouched`；iPhone 同一次改成一样的，跟下一个 TestFlight）；粘贴（长按终端弹的那一小条、终端的菜单、实体键盘的 Ctrl+Alt+V）；回滚 4000 → 500 行（照 SwiftTerm、Mac）；读屏的提示（结束会话、终端选项）；终端菜单里「快捷键」那一层不带标题；配对页和 iPhone 不一样的几处写进文档。`bash android/box.sh test` 单元测试 138 个（App 126：多了接回终端的两个）、截图 89 张；`bash android/box.sh e2e` 19 个都过（`in_the_emulator` 多了切到后台再回来：10 秒、40 秒、换语言重建这一页、被关掉以后接回再粘贴、先点小组件的不接回，60 → 132 秒）；`ios/test.sh` 过了，`CCA_IOS_SIM=1` 的 `ios_kit` 10 个都过（`back_from_the_background` 多了先点链接的那一步）。审查和 e2e 里看出来、一起修了的：e2e 里总览的链接没指名（清单对外只接配对链接，系统找不到这一页）、换成和系统一样的语言不重建、按住 Ctrl+Alt+V 连着贴、剪贴板里只有空白时贴不出去（iPhone 照原样贴）。②做完了（2026-12-04）：合进 main（3.9.12），补上 3.9.5 以后手机上的那几样：贴图片（剪贴板里的、从别的 App 拖进来的）、给会话起别名（「重命名…」）、模板另设的模型、思考强度、快速模式，会话用量按时间 / 按金额，平板上两格对调，Team 不再提供的账号（留着、收起来），电脑「⋯」里状态栏那一项的新说法，折合金额算上「不在列表里的账号」和「无法识别账号」（照 3.9.12），键送不到程序时 Ctrl+C 关掉终端；终端、会话列表、平板的成对修改拆进 `.claude/rules/android-terminal.md`。`bash android/box.sh test` 单元测试 154 个（`:kit` 12、App 142）、截图 93 张（多了「不在列表里的账号」、按金额排的会话用量、Team 不再提供的账号的账号页和从折合金额点进来的那一张）；`bash android/box.sh e2e` 20 个都过（对照的 317 项两边一样）；回归 1347 个都过。审查里看出来、一起修了的：账号页带着 Team 不再提供的那一块时，从折合金额点进来少滚一项（`AccountDetail.costIndex`）；按键条、「快捷键」菜单按的 Ctrl+C 没走键送不到时关掉终端的那一步（`press` 也经 `typedKeys`）；平板上按住 Ctrl+C 关掉一格以后，连发的落进下一格（`downKey`）；会话用量的「按时间」「按金额」和说明挤在一项里（照 iPhone 另起一项）；合计的几份挪进 `CostTotal.parts`，补了测试（分开列的几行加起来是合计、去重、图的纵轴、留着 / 收起来、拖到哪一格、贴图片的结果和 Ctrl+C 交到 AppModel）。③做完了（2026-12-04）：和 iPhone 逐项对照（两个只读的子代理分页对，再一样一样核对：上面「和 iPhone 的对照」），对不上的两处改了：平板上的版心（放内容的有 640 宽、总览一行四张卡片：改成和 iPhone 一样 640 含两边的页边，一行三张，`PageColumn`），开着 App 时开关省电模式、系统设置里的动画，总览的画不跟着（`rememberMotion` 听着它们）；加进根目录 CLAUDE.md「几端一起做」（macos、ios、android 的 CLAUDE.md 跟着说，README 的 Android 那一条照现在能做的写）。`bash android/box.sh test` 单元测试 154 个、截图 93 张（平板上的总览一行三张）；`bash android/box.sh e2e` 20 个都过。④做完了（2026-12-05）：过渡动画（原来「还没补的」那两项；照 iPhone、iPad 的 `.snappy(duration: 0.25)`，`ui/Motion.kt`）：手机上整页的终端、平板的分栏进出全屏，平板上收起和打开会话列表、几格变了（多了、少了、对调、格数改了）。栏、框跟着动画走，终端只照最后的大小排一次（分栏里每一格是 `PaneColumn`）；让开的系统栏照它们在的时候算，系统不让收起的（分屏、自由窗口里的状态栏和导航栏，键盘出来时的导航栏）全屏时照样让开。`box.sh` 加了 `motion_check`（开着动画按两下 Ctrl+Alt+Enter：每按一下终端改几次大小、动画开始过没有、挪完了没有、框是不是最后的大小；api37 的整页终端、平板的两格）和 api26 全屏的终端那张（没有挖孔：两个小按钮在细的那一条里），api37 全屏的那张先按一下 Shift（按键条在导航栏上面）。`bash android/box.sh test` 单元测试 154 个、截图 94 张；`bash android/box.sh e2e` 20 个都过。截图、审查里看出来、一起修了的：平板进全屏以后几格的框停在原来的大小（挪的动画开始以后没重新量框：动画改成状态，`motion_check` 加了「挪完了是最后的大小」）；断了时那一句在动画里折行变了，终端跟着变高（照最后的宽度算）；没有挖孔的屏幕上退出全屏时两个小按钮一下子没了（改成盖在上面淡出）；全屏时不再让开系统栏以后，分屏里、键盘出来时收不起来的栏会盖住终端（照样让开；分屏没在模拟器里试）；平板的截图里任务栏的三个键压在分栏上（模拟器刚开机时桌面还当自己露在外面，不是 App 的：截图前等它换过来，`taskbar_settled`）。⑤做完了（2026-12-05）：合进 main（3.9.21），补上 3.9.13 以后手机上的那几样（照 iPhone）：折合金额只算经 cca 登录的账号、「无法识别账号」单独列着不算进合计，一台电脑经几个 Team 配对时它自己的那几样只算一份（`HostCost.perMachine`）；账号页的「模型检测」（3.9.17～3.9.20：上次的结论和回答像要的模型的比例、阈值，在哪台设备上检测的、几点以后能再检测，能远程管理时请电脑检测、排队、等着结论）和电脑「⋯」里各种工具的「模型检测的阈值」（3.9.20）；Team 不再分配的账号能直接删除（3.9.18：「保留」「删除…」，删除前在手机上问）；协议核心补上 `Scroll.kt`（iPhone 3.9.15、3.9.21 手指拖动终端时跟手的那一半），对照的多了 118 项（`KIT_CHECKS` 317 → 435，两边一样；滚动的在 `KitTests3.kt`，含隔着网络拖的模拟 `drag`）。App 那一半（跟着手指走的画面、节奏、惯性）是下一步（「还没补的」）。`bash android/box.sh test` 单元测试 162 个（`:kit` 12、App 150）、截图 98 张（多了账号页滚到「模型检测」的两张：能请电脑检测的、只能看的，「⋯」里「模型检测的阈值」的两层）；`bash android/box.sh e2e` 20 个都过；`ios_kit` 9 个都过；回归 1399 个都过。合 3.9.19、3.9.21 时各开两个只读的子代理，分别对照 App 那一层、协议核心和测试用的手机：只看出阈值那一层每种工具下面 iPhone 显示选中的那一项「60%（默认）」，这边照改了。截图、测试里看出来、一起修了的：演示的「工作」能检测模型以后，账号页提示那一句的旧断言跟着改；合并时两边各自加的规则合在一起超了大小上限（`phone-accounts.md`、`team.md`：去掉重复的指向、压了一句；`fingerprint.md` 里 Android 的那几处换成一句指向 `android.md`、`android-app.md`） |
 
 定下来的（维护者 2026-12-03，别重新讨论）：
 - 范围：做到和 iPhone App 一样（不只是远程会话），分阶段
@@ -87,7 +87,11 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
 有意不一样的：会话列表正在查时又要查，iPhone 直接回，这边等正在查的那一次查完（`AppModel.fetch`：下拉刷新转圈转到真的查完）。新发现的写在这里。
 
 ### 还没补的
-现在没有（进出全屏、平板分栏里几格挪位置的过渡动画 2026-12-05 补上了：「终端」「平板、键盘快捷键」）。
+- 终端里手指上下拖时跟手（iPhone 3.9.15、3.9.21，ios.md「滚动」）：发的节奏（`WheelPacer`）、跟着手指走的画面（`ScrollVeil`，每秒 120 帧）、自己算的惯性。协议核心那一半（`:kit` 的 `Scroll.kt`）
+  2026-12-05 合 main 时补上了（3.9.21 改的照样跟上：照手指速度和来回提前多要、还在路上的几行先走过去、松手以后照那头翻到的停准），和 `Scroll.swift` 一项对一项，App 那一半是下一步；
+  现在照旧手指每移一行发一格（「终端」）
+
+进出全屏、平板分栏里几格挪位置的过渡动画 2026-12-05 补上了（「终端」「平板、键盘快捷键」）。
 
 ### 做不了、不做的
 - iPhone 做不了、不做的这边一样（ios.md「做不了、不做的」：当宿主、在手机上运行三种工具，要电脑上的浏览器、终端、钥匙串的，明文定下来不给的，显示、输入配对码，换私有版，会话用量里的「复制会话 ID」「在访达中显示」）
@@ -183,7 +187,7 @@ android/
 
 - `:kit` 是配对、握手、记录、帧的第五份实现（辅助程序、`tests/kit/spec.rs`、`server/web/core.js`、`ios/CcaRemoteKit`）：格式改了五处一起改（`.claude/rules/remote.md`）。
   一个 Swift 文件对一个 Kotlin 文件、名字一样（`Bytes.swift` ↔ `Bytes.kt`），行为照 Swift 的（像 `unb64` 不收没补齐的，Java 自己的解码收）；和 iPhone 的成对修改见 `.claude/rules/android.md`。
-  Swift 的对照测试（`ios/Tests/KitTests`）一项对一项搬成 `ccaguest kit-tests`（`guest/` 的 `KitTests.kt`、`KitTests2.kt`），`kit::phone` 的 `against_the_spec` 拿 `kit::spec` 出的数据跑它；
+  Swift 的对照测试（`ios/Tests/KitTests`）一项对一项搬成 `ccaguest kit-tests`（`guest/` 的 `KitTests.kt`、`KitTests2.kt`、`KitTests3.kt`），`kit::phone` 的 `against_the_spec` 拿 `kit::spec` 出的数据跑它；
   `:kit` 自己的 JUnit（`kit/src/test`）只测 Kotlin 这边才有的（像 Base64、十六进制的严格解码，`Listen.kt` 对着假的服务器）
 - Android 才有、没有对应的 Swift 文件的：`Listen.kt`（直推：连着 Team 的服务器收通知，push.md「直推」；iPhone 的通知经推送服务）；Swift 有、这边多一项的：
   `Status.kt` 的 `HostStatus.androidApp`（电脑上的 cca 说的 Android 的 App 最近一次改动的那一版，「新版本的提示」；iPhone 经 TestFlight 更新，不看它）
@@ -215,7 +219,7 @@ android/
   `Motion.kt`（进出全屏、平板分栏换布局的过渡动画：下面「终端」「平板、键盘快捷键」）
 - App 有新版本时会话列表上面提示、设置的「关于」里能下载（`AppVersion.kt`、`AppModel.kt` 的 `appUpdateOf`；iPhone 经 TestFlight 更新，没有这一样）：下面「新版本的提示」
 - `src/debug` 的 `TestDriver.kt`（iPhone 的 `TestDriver.swift`）：只在调试版里，`am start` 带的参数（`--es pair 链接`、`--ez demo true`、`--es screen 哪一页`……，说明在文件开头）让 App 自己走一遍、不点界面
-  （账号的几页：`--es screen accounts|account|account-cost|stats|cost|cost-sessions|cost-sessions-usd|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
+  （账号的几页：`--es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|sharing`，筛选照默认的、或者 `--es tool|plan|team|layout|days|scope` 给的，`--ei account N` 是照配对的先后第几个账号，摆好了说 `screen ready`；
   远程启动、远程管理：`--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，和 iPhone 的 `-screen` 同名；`--es launch 模板编号`（再给 `--es line`、`--es launch-account`）照「新建会话」那样起一个、接着接入，
   说 `launch size 列 行`、`launch ok 会话编号` / `launch fail 原因码 那句话`，和 iPhone 的 `-test-launch` 一样；平板的分栏：`--es screen deck|deck-full`（和 iPhone 的同名：接入两个会话、再全屏），
   `--ez watch true` 一直说在哪一页、全不全屏、正在用哪一格（`watch 页 full|- 会话编号|none`），按了快捷键说 `key 名字`；小组件：`--es screen widgets|widgets-more`（照小组件的尺寸画的几个，
@@ -250,8 +254,14 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   SwiftUI 的 `Grid`（折合金额的合计、会话用量展开以后的几行）在这边是 `FigureGrid`：每栏照最宽的那一格，按第一行字的基线对齐，最后一栏拿剩下的宽。演示模式的提示条和 iPhone 一样只在总览、远程会话上
 - 各页顶上的提示卡片是 A11 做的，见下面「新手引导」；小组件是 A10 做的，见下面「小组件」；平板上的样子见下面「平板、键盘快捷键」；账号页上的操作是 A7 做的，见下面「远程启动、远程管理」；总览最下面说通知的那一句是 A8 补的
 - A12 补的（main 上 3.9.5～3.9.12 的，照 iPhone）：会话用量那一页右上角选「按时间」「按金额」（`CostSessionOrder`，记在设置里，默认按时间；有电脑放上来按金额挑的那一份才给选，
-  都是以前的 cca 时不给、照时间排，有的电脑没放上来时下面说一句 `costSessionsPartial`）；折合金额的合计、各组算上「不在列表里的账号」（删掉的、收起来的、不经 cca 登录的，
-  经 Team 同步过的含别的设备上的：各台电脑放上来的 `removed`，`Pages.removedShares` 去掉重复的，`costRemoved` 每种工具一行，列在各组最后）和「无法识别账号」（列在最下面，3.9.12 起也算进合计）；算进合计的几份、分开列的几行是 `CostTotal.parts`
+  都是以前的 cca 时不给、照时间排，有的电脑没放上来时下面说一句 `costSessionsPartial`）；折合金额的合计、各组算上「不在列表里的账号」（删掉的、Team 不再分配而移出的，
+  经 Team 同步过的含别的设备上的：各台电脑放上来的 `removed`，`Pages.removedShares` 去掉重复的，`costRemoved` 每种工具一行，列在各组最后；3.9.13 起不经 cca 登录的不算）和「无法识别账号」（列在最下面，写「未计入合计」：3.9.12 算进合计，3.9.13 起不算）；算进合计的几份、分开列的几行是 `CostTotal.parts`
+- A12 ⑤ 补的（main 上 3.9.13～3.9.21 的，照 iPhone）：一台电脑经几个 Team 和这台手机配对时放上来几份，它自己的那几样（不在列表里的账号、无法识别账号、会话用量里认不出账号的会话、以前的 cca 给的近 30 天认不出账号的金额）
+  只算一份（`:kit` 的 `HostCost.perMachine`，App 里经 `Pages.perMachine`）；账号页「网络出口」下面一节「模型检测」（`AccountDetail.kt` 的 `FingerprintSection`）：上次检测的每个模型一行（结论的颜色 `Palette.fingerprint`，
+  仅供参考的是橙色；3.9.20 起结论带回答像要的模型的比例：「正常 92%」「疑似降智 22%」，不正常的下面说阈值、另有多少像别的，最下面说百分比是什么：`Texts.fingerprintLabel`、`fingerprintScale`）、
+  什么时候在哪台设备上检测的、几点以后能再检测，还没检测过的说每天自动检测两次、阈值多少；正在检测（`fpb`，或者这台手机请了还没有结论：`AppState.fingerprintAsked`）时写「正在检测…」，
+  那台电脑上排着队的（一次只检测一个账号：`fpb` 的 `queued`）写「排队等待检测（一次只检测一个账号）…」、按钮是「排队中…」；
+  能请电脑检测时标题旁边是「检测模型」（下面「远程启动、远程管理」）。TestDriver 的 `account-fp` 一打开就滚到这一节（`fingerprintIndex`，和 iPhone 的 `-screen account-fp` 一样）
 
 ### 远程启动、远程管理
 A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账号页上的那几个按钮做，样子、口径、说法照它（iPhone 照 Mac App）。请电脑做的都经那台电脑的启动器
@@ -270,8 +280,15 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   一起恢复默认别名要改的那张单子）照它问的原样问（`ManageAskDialog`），一起恢复默认别名时有账号在几个 Team 里都有别名的先问用哪个 Team 的（`AliasTeamsDialog`）；
   做完了底下说一句，过几秒多查两次列表。设置里「已配对的电脑」下面说怎么让手机管理电脑（`Texts.manageHint`）
 - A12 补的（照 iPhone）：模板另设了模型、思考强度、快速模式的，新建会话那一页模板那一行下面写着（`Texts.templateKnobs`）；电脑的「⋯」里本次金额那一项改叫「在状态栏里显示本次金额、上下文和额度」
-  （下面一行「之后启动的会话；自己设置过状态栏的工具不加」）；电脑上的 cca 有 Team 不再提供、还没定收起来还是留着的账号时，那个账号的账号页头下面多一块
-  （`AccountDetail.kt` 的 `DroppedSection`：哪个 Team 不再提供，「留着」「收起来」；那台电脑让这台手机远程管理时才有，请电脑做的是 `ManageOp.TeamDropped`；从折合金额点进来时滚到第几项也数上它：`AccountDetail.costIndex`）
+  （下面一行「之后启动的会话；自己设置过状态栏的工具不加」）；电脑上的 cca 有 Team 不再分配、还没定怎么处理的账号时，那个账号的账号页头下面多一块
+  （`AccountDetail.kt` 的 `DroppedSection`：哪个 Team 不再分配，「保留」「删除…」（3.9.18 起，`dropped.del`；删除前照电脑上的 cca 问的那一句在手机上问，同意项 `dropped_delete`），以前的 cca 是「保留」「移出账号列表」；
+  那台电脑让这台手机远程管理时才有，请电脑做的是 `ManageOp.TeamDropped`（`DroppedChoice`）；从折合金额点进来时滚到第几项也数上它：`AccountDetail.costIndex`）
+- A12 ⑤ 补的（照 iPhone 3.9.17、3.9.19、3.9.20）：账号页「模型检测」的「检测模型」（`ManageOp.Fingerprint`，账号能检测时才有：`fp_can`）。电脑过 15 秒回 `pending` 以后记下请求的时间（`AppState.fingerprintAsks`），
+  显示正在检测，直到账号的状态里来了更新的结论（最多 30 分钟，`FINGERPRINT_ASK_FOR`；请了 5 分钟电脑那边既没在检测、也没有新的结论，当这次没检测：`FINGERPRINT_START_IN`），隔 15、40、120、240、420 秒各查一次；
+  刚检测过、别处正在检测照电脑上的 cca 说的那一句说（`fp_recent`、`fp_busy`），别的没检测成前面加「这次没有检测：」；演示的照 `Demo.kt` 回话（和真的一样一台电脑一次只检测一个账号，后请的排队：一个 20 秒、隔 5 秒开始下一个，`DemoTweaks.apply`）
+- 电脑「⋯」里的「模型检测的阈值」（照 iPhone 3.9.20；`ManageOp.FpThreshold`，宿主给了 `fp_threshold` 才有）：点开是这台手机看得到账号的那几种工具（`MachineMenu.thresholdTools`），
+  再点开是能选的百分比（`HostFpThreshold.options`，默认的注明），选了请电脑改，cca 说的那一句照说（改好了、改回默认了、本来就是）；改了以后已有的结论照新的阈值说（电脑上的 cca 重判，
+  演示的 `DemoTweaks.rejudge`）。iPhone 是子菜单里每种工具一个 Picker，这边和「Codex 自动审查的等效模型」一样在同一个菜单里换一层（`fpPage`）
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
   远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
 - 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；
@@ -504,11 +521,11 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
-  `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号、无法识别账号；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、Team 不再提供时滚到折合金额是第几项、
+  `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、
   会话用量展开的几行、按时间 / 按金额排、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
-  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再提供的账号留着、收起来、定过了再请，在后台结束会话），
+  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），在后台结束会话），
   `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、给会话起别名（清理过的、做完了那一句、再查的列表里是新的别名、去掉别名、只看的不请）、终端交给 AppModel 的两样（贴图片的结果：贴上了不说、没贴上说为什么；键送不到时的 Ctrl+C 关掉它）、会话用量的排法记进设置、
   新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
   底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）、
@@ -537,7 +554,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   滚到「折合金额」的账号页，Claude 那一组最后的「不在列表里的账号」，会话用量展开一个、按金额排的，按天、只看一台设备，紧凑的总览、ChatGPT 的、Gemini 的，出口有问题、路由器选错了节点的账号页），
   照小组件的尺寸画的小组件（`--es screen widgets|widgets-more`：Claude 的小、中、大和 ChatGPT 的小；ChatGPT、Gemini 的中，没配对过的，最矮的；深色的一张；
   `widgets` 那一页最底下、截图里看不到的地方另画一个最满的，视图超了 Glance 的上限就摆不好），
-  远程启动、远程管理的 18 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再提供的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），重置额度、一起恢复默认别名先问的、选 Team 的，
+  远程启动、远程管理的 22 张（新建会话那一页、挑了模板以后的，电脑的「⋯」菜单和里面「模型检测的阈值」的两层，账号页上改别名的菜单和对话框、能管理时的账号页、Team 不再分配的账号的账号页（还有从折合金额点进来、滚到「折合金额」的），滚到「模型检测」的账号页（能请电脑检测的、只能看的），重置额度、一起恢复默认别名先问的、选 Team 的，
   调整顺序、拖了一行以后的，关了远程会话以后的列表、没结束成的提示，长按一行的菜单、左滑露出的「结束」、点了以后问的那一句：TestDriver 的
   `--es screen launch|reorder|manage-ask|alias-teams|alias-ask|list-manage|toast`，别的是 box.sh 经 uiautomator 找到那一处点、拖），
   api26 十四张：它的终端那两张（整页、全屏）是画不了终端的那一句说明，见「终端」，全屏那张看没有挖孔时两个小按钮放在细的那一条里；小组件那张是 Android 12 以前的画法），

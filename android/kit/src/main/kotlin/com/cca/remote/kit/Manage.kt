@@ -1,8 +1,8 @@
 // 远程管理（Manage.swift；docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（cca remote allow 手机 manage on；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关状态栏里的本次金额、
-// 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再给的账号收起来还是留着、排序、
-// 重置额度、开关时区跟出口。
+// 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
+// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值。
 // 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
@@ -36,10 +36,10 @@ sealed class ManageOp {
     data class TeamAliasAll(val team: String?, val scope: String?) : ManageOp()
 
     /**
-     * Team 不再给、那台电脑本来就有的账号（账号的状态里 dropped 不是 null）收起来（park：从账号表拿掉，登录还留着，Team 再给回来时加回来）
-     * 还是留着（以后就是那台电脑自己的账号，不再问）：cca team dropped park|keep（cca 3.9.6 起）
+     * Team 不再给、那台电脑本来就有的账号（账号的状态里 dropped 不是 null）删除、保留，还是移出账号列表：cca team dropped delete|keep|park
+     * （cca 3.9.6 起；删除 3.9.18 起，账号的状态里 dropped 的 canDelete）
      */
-    data class TeamDropped(val account: String, val park: Boolean) : ManageOp()
+    data class TeamDropped(val account: String, val choice: DroppedChoice) : ManageOp()
 
     /** 排先后：这个工具的、这台手机看得到的那几个账号排好的先后（看不到的在那台电脑的账号表里不动） */
     data class Reorder(val tool: String, val order: List<String>) : ManageOp()
@@ -49,6 +49,19 @@ sealed class ManageOp {
 
     /** 时区跟出口（cca tz 账号 on|off）：开着时那台电脑给这个账号开的浏览器和桌面 App 用出口所在地的时区；账号的状态里有 tz 时才有 */
     data class ExitTz(val account: String, val on: Boolean) : ManageOp()
+
+    /**
+     * 模型检测（cca fingerprint 账号）：给旗舰、次旗舰各出几道题，看是不是「降智」了；几分钟（那台电脑上一次只检测一个账号，前面有在检测的
+     * 要排队），那台电脑先回 pending（3.9.19 的 cca 这期间别的远程管理回 running，之后的照样能做），结论在账号的状态里
+     * （AccountStatus.fingerprint，排队、检测中是 fingerprintBusy）；账号的状态里有 fp_can 时才有（旧版的宿主不给）
+     */
+    data class Fingerprint(val account: String) : ManageOp()
+
+    /**
+     * 模型检测的阈值（cca [codex|agy] fingerprint threshold 百分比）：tool 这种工具的回答像要的模型的比例不到 percent% 算疑似降智，
+     * 已有的结果也照新的说；那台电脑的账号的状态里有 fp_threshold 时才有（旧版的宿主不给）
+     */
+    data class FpThreshold(val tool: String, val percent: Int) : ManageOp()
 
     /**
      * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
@@ -98,7 +111,14 @@ sealed class ManageOp {
                 }
                 is TeamDropped -> {
                     if (!lowerHex(account, 16)) return null
-                    s.append(if (park) "\"team_park\"" else "\"team_keep\"").append(",\"a\":\"$account\"")
+                    when (choice) {
+                        is DroppedChoice.Delete -> {
+                            s.append("\"team_rm\",\"a\":\"$account\"")
+                            if (choice.granted) s.append(",\"g\":\"dropped_delete\"")
+                        }
+                        DroppedChoice.Keep -> s.append("\"team_keep\",\"a\":\"$account\"")
+                        DroppedChoice.Park -> s.append("\"team_park\",\"a\":\"$account\"")
+                    }
                 }
                 is Reorder -> {
                     if (tool !in LaunchTemplate.tools || order.size !in 1..orderMax || !order.all { lowerHex(it, 16) } ||
@@ -117,6 +137,14 @@ sealed class ManageOp {
                     if (!lowerHex(account, 16)) return null
                     s.append("\"exit_tz\",\"a\":\"$account\",\"on\":$on")
                 }
+                is Fingerprint -> {
+                    if (!lowerHex(account, 16)) return null
+                    s.append("\"fingerprint\",\"a\":\"$account\"")
+                }
+                is FpThreshold -> {
+                    if (tool !in LaunchTemplate.tools || percent !in thresholdRange) return null
+                    s.append("\"fp_threshold\",\"k\":\"$tool\",\"p\":$percent")
+                }
             }
             val b = utf8(s.append("}").toString())
             return if (b.size <= payloadMax) b else null
@@ -134,6 +162,12 @@ sealed class ManageOp {
 
         /** MANAGE 的内容最长多少个字节 */
         const val payloadMax = 4096
+
+        /** 模型检测的阈值能设多少（百分之几：辅助程序 fingerprint/threshold.rs 的 MIN～MAX） */
+        val thresholdRange = 1..99
+
+        /** JSON 里的阈值（百分之几，四舍五入同 Swift 的 roundedInt）：不在 thresholdRange 里的、不是数的是 null */
+        fun threshold(x: Any?): Int? = roundedInt(x)?.takeIf { it in thresholdRange.first.toLong()..thresholdRange.last.toLong() }?.toInt()
 
         /**
          * 模型名能不能发（cost_review 的 m）：小写字母或数字开头，只有小写字母、数字、「.」「-」，最多 48 个字符（那台电脑上的 cca 还会照
@@ -168,6 +202,21 @@ sealed class ManageOp {
     }
 }
 
+/** Team 不再给的账号怎么定（ManageOp.TeamDropped） */
+sealed class DroppedChoice {
+    /**
+     * 删除（team_rm，cca 3.9.18 起）：和电脑上的 cca rm 一样，退出登录，删掉登录凭证、浏览器资料和账号目录。那台电脑先要同意（dropped_delete，
+     * 默认不删）：granted 是手机上已经同意了它问的那一句（启动器自己算这个账号的范围）
+     */
+    data class Delete(val granted: Boolean) : DroppedChoice()
+
+    /** 保留（team_keep）：以后就是那台电脑自己的账号，不再问 */
+    data object Keep : DroppedChoice()
+
+    /** 移出账号列表（team_park）：登录信息留着，Team 再分配时加回来。电脑上的 cca 还不能删除（3.9.6～3.9.17）时只能这样 */
+    data object Park : DroppedChoice()
+}
+
 /** 远程管理的结果（RemoteClient.manage） */
 sealed class ManageResult {
     /**
@@ -180,8 +229,8 @@ sealed class ManageResult {
     data object Pending : ManageResult()
 
     /**
-     * 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；
-     * 同意了带上同意再做一次（重置额度是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
+     * 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset；删除 Team 不再分配的账号：dropped_delete）：那台电脑上的
+     * cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上同意再做一次（重置额度、删除是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
      */
     data class Consent(val item: String, val title: String, val question: String, val detail: String, val scope: String) : ManageResult()
 

@@ -83,6 +83,16 @@ enum Palette {
         }
     }
 
+    /// 模型检测的结论（PROTOCOL 3.6）：正常绿、疑似降智和别家的红、说不准的橙；只供参考的不上红绿（橙）
+    static func fingerprint(_ v: FingerprintVerdict, tentative: Bool = false) -> Color {
+        switch v {
+        case .ok: return tentative ? .orange : .green
+        case .downgraded, .otherVendor: return tentative ? .orange : .red
+        case .mismatch, .unscorable, .notModel, .limit: return .orange
+        default: return .gray
+        }
+    }
+
     static func leak(_ s: LeakState?) -> Color {
         switch s {
         case .some(.ok): return .green

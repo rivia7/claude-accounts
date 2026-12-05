@@ -3,8 +3,9 @@
 // 设备（所有设备，或者其中一台：和账号页的「折合金额」共用一个设置）和按周 / 按日。顶上是所有账号加起来的（按周：本周、平均每周、近 12 周合计；
 // 按日：今天、平均每天、近 30 天合计和最近 30 天每天一根柱子；缓存命中率、按模型的；有两种以上工具时分开列），下面每个账号一行（几台电脑上
 // 都有的只列一次；看一台设备时只列它用过的）：名字、平均、合计，最近 12 周每周一根（或者最近 30 天每天一根）的小柱子（所有行同一个时间范围、
-// 同一个纵轴）和本周（今天）；看所有设备、用过它的设备有两台以上时下面缩进列出各台设备。各组最后是各台电脑上不在列表里的账号的用量
-// （「不在列表里的账号」），最下面是各台电脑认不出是哪个账号的用量（「无法识别账号」），都算进合计。点一行打开账号页的「折合金额」。
+// 同一个纵轴）和本周（今天）；看所有设备、用过它的设备有两台以上时下面缩进列出各台设备。各组最后是各台电脑上不在列表里、cca 管过的账号的
+// 用量（「不在列表里的账号」，算进合计），最下面是各台电脑认不出是哪个账号的用量（「无法识别账号」，不算进合计；一台电脑经几个 Team 配对时
+// 这两样只认一份：Pages.perMachine）。点一行打开账号页的「折合金额」。
 // 数字都是电脑上的 cca 给的（各台设备之间经 Team 的服务器同步过），这里只把几个账号的加起来、排版。「刷新」请每台让这台手机远程管理的电脑
 // 立即统计；顶上的提示卡片在 A11
 package com.cca.remote.ui
@@ -135,7 +136,7 @@ fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
             pageItem("sessions-entry", top = 22.dp) { CostSessionsEntry(model) }
             pageItem("total", top = 22.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CostTotalTile(listed, removed, orphans, scope, device, days, now, hostList.firstNotNullOfOrNull { it.second.costReview?.model })
+                    CostTotalTile(listed, removed, scope, device, days, now, hostList.firstNotNullOfOrNull { it.second.costReview?.model })
                     if (hosts.any { it.scanning }) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Spinner(14.dp)
@@ -172,7 +173,8 @@ object CostStats {
     const val tip = "按 Anthropic、OpenAI、Google 官方 API 的价格，把每个账号用掉的 token 折算成美元，方便比较哪个账号用得多；" +
         "订阅并不按此收费。右边可以选择设备（所有设备或其中一台），以及按周或按天查看。每个账号一行，一根竖条代表一周（或一天），" +
         "颜色较浅的表示那一项开始时还没有记录；查看所有设备时，用过多台设备的账号会分设备列出。不在列表里的账号（删掉的、" +
-        "不经 cca 登录的）和无法识别账号的用量也计入合计，分别列在各组最后和最下面。点击一行查看这个账号的柱状图。" +
+        "Team 不再分配而移出的）的用量也计入合计，列在各组最后；无法识别账号的用量单独列在最下面，不计入合计；不经 cca 登录的账号不计入。" +
+        "点击一行查看这个账号的柱状图。" +
         "每个会话各折合多少在下面的「会话用量」里。"
 
     /** 标题下面那一句：数字是什么、多久以前统计的（几台电脑时说最近的那一次；Mac App 的 costFreshness：都还没统计过时照实说） */
@@ -185,8 +187,8 @@ object CostStats {
 
     /**
      * 合计下面的几句（Mac App 的 costUnattributed、「不在列表里的账号」那一行的提示、账号太多没放的）：有「不在列表里的账号」的说那是什么、
-     * 也算进了合计（Mac 上鼠标指着那一行时说），放了「无法识别账号」那一组的说也算进了合计、单独列在最下面；以前的 cca、账号太多没放那一组的
-     * 电脑只放了近 30 天的金额，照旧说多少、没算进（看一台设备时不说：认不出是哪台的）
+     * 也算进了合计（Mac 上鼠标指着那一行时说），放了「无法识别账号」那一组的说不算进合计、单独列在最下面；以前的 cca、账号太多没放那一组的
+     * 电脑只放了近 30 天的金额，照旧说多少、没算进（一台电脑经几个 Team 配对时只算一份；看一台设备时不说：认不出是哪台的）
      */
     fun notes(
         rows: List<HostedAccount>,
@@ -196,7 +198,11 @@ object CostStats {
         scope: CostScope,
         device: String?,
     ): List<String> {
-        val old = if (scope == CostScope.All) hostList.sumOf { (_, h) -> h.cost?.let { if (it.orphan == null) it.unattributed else 0L } ?: 0L } else 0L
+        val old = if (scope == CostScope.All) {
+            Pages.perMachine(hostList) { it.orphan == null && it.unattributed > 0 }.sumOf { (_, h) -> h.cost?.unattributed ?: 0L }
+        } else {
+            0L
+        }
         return buildList {
             if (removed.isNotEmpty()) add(Texts.costRemovedNote(device))
             if (orphans.isNotEmpty()) add(Texts.costOrphanNote(device))
@@ -265,14 +271,13 @@ object CostColumns {
  * 顶上的合计（Mac App 的 CostTotalTile）：三个数（按周：本周、平均每周、近 12 周合计；按日：今天、平均每天、近 30 天合计）和缓存命中率
  * （几个账号的照 token 先加起来再算：CostChart.combinedHit；算不出来时不写），有两种以上工具时下面按工具分开列；手机窄、四栏放不下时缓存
  * 命中率写在下面一行。按日时再下面是最近 30 天每天的柱子（各账号加起来；各账号的周期不一样，所以按周时没有加起来的柱子），点一天，下面那一行
- * 换成那一天的；最下面是按模型的（各账号加起来：CostChart.combinedModels）。看一台设备时都是那一台的。「不在列表里的账号」「无法识别账号」
- * 也算进合计（Mac App 的 cost_total 一样，3.9.8 起）：前者算进它那个工具，后者不分工具，分工具列时最后多一行「无法识别账号」（几行加起来才是合计）
+ * 换成那一天的；最下面是按模型的（各账号加起来：CostChart.combinedModels）。看一台设备时都是那一台的。「不在列表里的账号」也算进合计、
+ * 算进它那个工具（Mac App 的 cost_total 一样，3.9.8 起）；「无法识别账号」不算进合计（cca 3.9.13 起的 cost_total 一样）
  */
 @Composable
 private fun CostTotalTile(
     rows: List<HostedAccount>,
     removed: List<CostRemoved>,
-    orphans: List<CostOrphan>,
     scope: CostScope,
     device: String?,
     days: Boolean,
@@ -282,7 +287,7 @@ private fun CostTotalTile(
     val p = palette
     // 点了的那一天：换了按周 / 按天、换了设备就不算了
     var picked by remember(days, scope) { mutableStateOf<Double?>(null) }
-    val (costs, tools, orphan) = CostTotal.parts(rows, removed, orphans, scope)
+    val (costs, tools) = CostTotal.parts(rows, removed, scope)
     val hit = Texts.costCacheHit(CostChart.combinedHit(costs, days))
     val bars = if (days) CostChart.sumDays(costs.map { it.days }) else emptyList()
     val pickedBar = bars.firstOrNull { it.id == picked }
@@ -293,11 +298,11 @@ private fun CostTotalTile(
     ) {
         FirstThatFits(
             Modifier.fillMaxWidth(),
-            { FigureGrid(CostTotal.cells(costs, tools, orphan, hit, days, hitColumn = true)) },
+            { FigureGrid(CostTotal.cells(costs, tools, hit, days, hitColumn = true)) },
             {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FigureGrid(CostTotal.cells(costs, tools, orphan, hit, days, hitColumn = false))
-                    if (hit != null) HitLine(hit, tools, orphan, days)
+                    FigureGrid(CostTotal.cells(costs, tools, hit, days, hitColumn = false))
+                    if (hit != null) HitLine(hit, tools, days)
                 }
             },
         )
@@ -329,16 +334,16 @@ object CostTotal {
 
     /**
      * 合计那一块加的几份（iPhone 的 CostTotalTile 里算的）：costs 是都算进合计的（列着的账号，看一台设备时是那一台的那一份；「不在列表里的
-     * 账号」；「无法识别账号」）。两种以上工具时按工具分开列（tools：每种工具列着的账号加上它的「不在列表里的账号」），「无法识别账号」不分
-     * 工具，分开列时单独一行（orphan；不分开列时是空的）：分开列时 tools 的几行加上 orphan 就是 costs
+     * 账号」；「无法识别账号」不算进，cca 3.9.13 起）。两种以上工具时按工具分开列（tools：每种工具列着的账号加上它的「不在列表里的账号」）：
+     * 分开列时 tools 的几行加起来就是 costs
      */
-    data class Parts(val costs: List<AccountCost>, val tools: List<Pair<String, List<AccountCost>>>, val orphan: List<AccountCost>)
+    data class Parts(val costs: List<AccountCost>, val tools: List<Pair<String, List<AccountCost>>>)
 
-    fun parts(rows: List<HostedAccount>, removed: List<CostRemoved>, orphans: List<CostOrphan>, scope: CostScope): Parts {
-        val costs = shown(rows, scope) + removed.map { it.cost } + orphans.map { it.cost }
+    fun parts(rows: List<HostedAccount>, removed: List<CostRemoved>, scope: CostScope): Parts {
+        val costs = shown(rows, scope) + removed.map { it.cost }
         val groups = Pages.costGroups(rows, removed).filter { g -> g.rows.any { it.account.cost != null } || removed.any { it.tool == g.tool } }
         val tools = if (groups.size > 1) groups.map { g -> g.tool to shown(g.rows, scope) + removed.filter { it.tool == g.tool }.map { it.cost } } else emptyList()
-        return Parts(costs, tools, if (tools.isEmpty()) emptyList() else orphans.map { it.cost })
+        return Parts(costs, tools)
     }
 
     /** 几个账号加起来的三个数（美分；平均都算不出来时是 null） */
@@ -348,13 +353,11 @@ object CostTotal {
     }
 
     /**
-     * 三个数（hitColumn 时和缓存命中率一共四栏）：上面一行是说明，下面是金额；分开列时左边多一栏写合计和各个工具，再加上算进了合计的
-     * 「无法识别账号」（orphan：各台电脑的那一份，不分开列时是空的）。读屏：每个数自己说是哪一项
+     * 三个数（hitColumn 时和缓存命中率一共四栏）：上面一行是说明，下面是金额；分开列时左边多一栏写合计和各个工具。读屏：每个数自己说是哪一项
      */
     fun cells(
         costs: List<AccountCost>,
         tools: List<Pair<String, List<AccountCost>>>,
-        orphan: List<AccountCost>,
         hit: String?,
         days: Boolean,
         hitColumn: Boolean,
@@ -375,8 +378,8 @@ object CostTotal {
                 titles.forEachIndexed { i, t -> add { FigureValue(vs[i]?.let { Texts.money(it) } ?: "—", (if (split) "合计 " else "") + t, big = true) } }
                 if (hits) add { FigureValue(hit ?: "—", (if (split) "合计 " else "") + hitTitle, big = true) }
             })
-            val sides = tools.map { (tool, cs) -> Texts.toolName(tool) to cs } + (if (orphan.isEmpty()) emptyList() else listOf(Texts.costOrphanName to orphan))
-            for ((name, cs) in sides) {
+            for ((tool, cs) in tools) {
+                val name = Texts.toolName(tool)
                 add(buildList {
                     add { FigureSide(name) }
                     val vs = figures(cs, days)
@@ -410,12 +413,12 @@ private fun FigureValue(v: String, label: String, big: Boolean) {
     )
 }
 
-/** 四栏放不下时缓存命中率写在下面一行：「近 12 周缓存命中 97.3%」，分开列时后面跟着各个工具的、「无法识别账号」的（算不出来的不写） */
+/** 四栏放不下时缓存命中率写在下面一行：「近 12 周缓存命中 97.3%」，分开列时后面跟着各个工具的（算不出来的不写） */
 @Composable
-private fun HitLine(hit: String, tools: List<Pair<String, List<AccountCost>>>, orphan: List<AccountCost>, days: Boolean) {
+private fun HitLine(hit: String, tools: List<Pair<String, List<AccountCost>>>, days: Boolean) {
     val p = palette
     val title = CostTotal.hitTitle(days)
-    val named = tools.map { (t, cs) -> Texts.toolName(t) to cs } + (if (orphan.isEmpty()) emptyList() else listOf(Texts.costOrphanName to orphan))
+    val named = tools.map { (t, cs) -> Texts.toolName(t) to cs }
     val parts = named.mapNotNull { (n, cs) -> Texts.costCacheHit(CostChart.combinedHit(cs, days))?.let { "$n $it" } }
     val more = if (parts.isEmpty()) "" else "（" + parts.joinToString(" · ") + "）"
     Text(
@@ -709,9 +712,9 @@ internal fun QuestionAvatar(glyph: Glyph = Glyph.Question) {
 }
 
 /**
- * 一组最后的「不在列表里的账号」（Mac App 的 CostRemovedRow）：一台电脑上不在它账号表里的账号（删掉的、收起来的、不经 cca 登录的）在它
- * 自己那里的用量，算进了上面的合计。和账号那一行一样的几样，左边是一个人形（没有账号的头像），名字下面是几个账号（几台电脑时后面写是哪台；
- * Mac 上写的是邮箱，电脑不放给手机）。没有账号页，点了不跳转
+ * 一组最后的「不在列表里的账号」（Mac App 的 CostRemovedRow）：一台电脑上不在它账号表里、cca 管过的账号（删掉的、Team 不再分配而移出的）的
+ * 用量（经 Team 同步过的含别的设备上的），算进了上面的合计。和账号那一行一样的几样，左边是一个人形（没有账号的头像），名字下面是几个账号（几台
+ * 电脑时后面写是哪台；Mac 上写的是邮箱，电脑不放给手机）。没有账号页，点了不跳转
  */
 @Composable
 private fun CostRemovedRow(r: CostRemoved, scale: CostScale, now: Double) {
@@ -740,7 +743,7 @@ private fun CostRemovedRow(r: CostRemoved, scale: CostScale, now: Double) {
 }
 
 /**
- * 「无法识别账号」（Mac App 的 CostOrphanGroup）：各台电脑自己认不出是哪个账号的用量，算进了上面的合计，单独一组放在最下面。一台电脑一行
+ * 「无法识别账号」（Mac App 的 CostOrphanGroup）：各台电脑自己认不出是哪个账号的用量，不算进上面的合计，单独一组放在最下面。一台电脑一行
  * （Mac 上是所有设备加起来的一行、下面分台列；手机上每台电脑只放它自己的那一份）；看一台设备时只有那一台的。小图、数字和账号那几行同一个
  * 纵轴、横轴。不是哪个账号的，点了不跳转
  */
@@ -754,7 +757,7 @@ private fun CostOrphanGroup(orphans: List<CostOrphan>, scale: CostScale, now: Do
     }
 }
 
-/** 「无法识别账号」的一行：和账号那一行一样的几样，左边是一个问号（没有账号的头像）和「已计入合计」（几台电脑时后面写是哪台） */
+/** 「无法识别账号」的一行：和账号那一行一样的几样，左边是一个问号（没有账号的头像）和「未计入合计」（几台电脑时后面写是哪台） */
 @Composable
 private fun CostOrphanRow(o: CostOrphan, scale: CostScale, now: Double) {
     val p = palette
@@ -764,7 +767,7 @@ private fun CostOrphanRow(o: CostOrphan, scale: CostScale, now: Double) {
         Modifier.fillMaxWidth()
             .clearAndSetSemantics {
                 contentDescription = Texts.costOrphanName + "：" + o.name
-                stateDescription = Texts.costCaption(c, scale.days) + "；已计入合计"
+                stateDescription = Texts.costCaption(c, scale.days) + "；未计入合计"
             }
             .padding(horizontal = StatsColumns.inset, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -773,7 +776,7 @@ private fun CostOrphanRow(o: CostOrphan, scale: CostScale, now: Double) {
             QuestionAvatar()
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(o.name, style = Type.body, fontWeight = FontWeight.Medium, color = p.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("已计入合计" + machine, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("未计入合计" + machine, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             CostRowFigures(c, scale.days)
         }

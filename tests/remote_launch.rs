@@ -781,8 +781,23 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(ok(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => alice.as_str(), "on" => false })));
     assert!(ok(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => bob.as_str(), "on" => true })));
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "exit_tz", "a" => alice.as_str() })).0, "bad");
+    // 模型检测（cca [codex|agy] fingerprint 账号 --json，几分钟：先回 pending；假的 cca 马上做完）：按账号的编号找回是哪个工具的哪个账号；
+    // 没说哪个账号的不收
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "fingerprint", "a" => alice.as_str() })));
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "fingerprint", "a" => bob.as_str() })));
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "fingerprint" })).0, "bad");
+    // 模型检测的阈值（cca [codex|agy] fingerprint threshold 百分比）：做完把 cca 说的那句交给手机；不在 1～99 的不收
+    let got = ask(obj! { "v" => 1, "op" => "fp_threshold", "k" => "codex", "p" => 70 });
+    assert!(ok(&got) && got["text"].str().starts_with("已改好：ChatGPT 的回答像要的模型的比例不到 70%"), "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "fp_threshold", "k" => "codex", "p" => 0 })).0, "bad");
     let log = said();
-    for want in ["tz alice(alice@example.com) off |", "codex tz bob@example.com on |"] {
+    for want in [
+        "tz alice(alice@example.com) off |",
+        "codex tz bob@example.com on |",
+        "fingerprint alice(alice@example.com) --json |",
+        "codex fingerprint bob@example.com --json |",
+        "codex fingerprint threshold 70 |",
+    ] {
         assert!(log.contains(want), "{want}：{log}");
     }
     for want in [
@@ -879,6 +894,20 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         .then_some(())
     });
     assert!(ok(&ask(obj! { "v" => 1, "op" => "remote", "on" => true })), "做完了就又能做");
+    // 模型检测不占着远程管理（remote-manage-run --free：cca 自己排队，前面有别的账号在检测时要等好一阵）：检测着的时候别的照样做
+    fsx::write(a.home.join("slow"), "");
+    let got = ask(obj! { "v" => 1, "op" => "fingerprint", "a" => alice.as_str() });
+    assert_eq!((got["ok"].as_bool(), got["pending"].as_bool()), (Some(true), Some(true)), "{got}");
+    assert!(ok(&ask(obj! { "v" => 1, "op" => "remote", "on" => true })), "检测模型的时候别的远程管理照样做");
+    std::fs::remove_file(a.home.join("slow")).expect("删掉");
+    wait_for("检测模型那一条做完了", secs(30), || {
+        (!a.cca
+            .join("remote")
+            .read_dir()
+            .expect("目录")
+            .any(|e| e.expect("目录项").file_name().to_string_lossy().ends_with(".events")))
+        .then_some(())
+    });
     // 记在 launch.log 里：哪台手机、做了什么、做没做（不记别名、账号）
     let log = log_of(&a);
     for want in [
@@ -891,6 +920,8 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         "远程管理：恢复所有账号的默认别名  没做（changed）",
         "远程管理：重置额度  没做（consent）",
         "远程管理：统计折合金额  开始做了",
+        "远程管理：模型检测  开始做了",
+        "远程管理：改模型检测的阈值  做了",
         "没做（rate）",
         "没做（running）",
     ] {

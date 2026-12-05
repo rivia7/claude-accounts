@@ -22,6 +22,35 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 29, date: "12 月 5 日", title: "滑动远程终端不再中途顿一下", points: [
+            .init(symbol: "hand.draw", text: "在 Claude Code、Codex 的远程会话里上下滑动终端，画面不再滑到一半顿一下：照手指的速度和网络的快慢提前多翻几行，还没传过来的几行先空着，到了就补上。"),
+            .init(symbol: "scope", text: "松手后停在手指停下的那一行：网络卡一下、少翻了一格时会自己纠正。电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
+        ReleaseNote(n: 28, date: "12 月 5 日", title: "模型检测显示比例，阈值可以自己调", points: [
+            .init(symbol: "percent", text: "模型检测改说「疑似降智」：结论后面写着回答像要的模型的比例，不到阈值就算疑似降智；阈值在电脑名字右边的「⋯」里按 Claude、ChatGPT、Gemini 分别改，默认 60%。"),
+            .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.20，改阈值还要那台电脑允许远程管理；电脑上一次只检测一个账号，几个账号排队一个一个测。"),
+        ], art: "office"),
+        ReleaseNote(n: 27, date: "12 月 5 日", title: "模型检测每天自动做两次，检测完不留对话", points: [
+            .init(symbol: "clock.arrow.circlepath", text: "模型检测每天 6 点、18 点以后由电脑各自动做一次；同一个账号 2 小时内只能检测一次，账号页写着上次在哪台电脑上检测、几点以后可以再测。"),
+            .init(symbol: "desktopcomputer", text: "检测时问的题问完就删掉，不再出现在会话用量里；要电脑上的 cca 更新到 3.9.19。"),
+        ], art: "office"),
+        ReleaseNote(n: 26, date: "12 月 5 日", title: "Team 不再分配的账号可以直接删除", points: [
+            .init(symbol: "trash", text: "Team 不再分配电脑上原本就有的账号时，账号页名字下面那一块改成「保留」和「删除…」：删除和电脑上的 cca rm 一样，会退出登录、删掉登录凭证和浏览器资料，删除前在手机上确认。"),
+            .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.18，还要那台电脑允许远程管理；没更新的电脑上仍是「移出账号列表」。"),
+        ], art: "office"),
+        ReleaseNote(n: 25, date: "12 月 5 日", title: "账号页能查模型有没有「降智」", points: [
+            .init(symbol: "brain.head.profile", text: "账号页多了「模型检测」：给旗舰、次旗舰模型（Claude 的 Fable、Opus，ChatGPT 的 Astra、Sol，Gemini 的 Carbon、Neon）各出三道题，看回复像不像那个模型，有没有被悄悄换成更弱的。"),
+            .init(symbol: "desktopcomputer", text: "点「检测模型」由电脑去做，一个账号要几分钟、会用掉一点额度；要电脑上的 cca 更新到 3.9.17，还要那台电脑允许远程管理。"),
+        ], art: "office"),
+        ReleaseNote(n: 24, date: "12 月 5 日", title: "滑动远程终端更跟手", points: [
+            .init(symbol: "hand.draw", text: "上下滑动远程会话的终端，画面跟着手指走，高刷屏上每秒 120 帧；松手后带惯性滑一段再停下，滑到头会拉过头再弹回。"),
+            .init(symbol: "terminal", text: "Claude Code 的全屏界面不再一下跳好几行、要等一下才动，less、man 这类自己翻页的程序也一样。电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
+        ReleaseNote(n: 23, date: "12 月 4 日", title: "折合金额的合计不再重复算，只算经 cca 登录的账号", points: [
+            .init(symbol: "dollarsign.circle", text: "电脑经几个 Team 和这台手机配对时，它的「不在列表里的账号」「无法识别账号」和会话用量里认不出账号的会话只算一份，合计不再偏多。"),
+            .init(symbol: "questionmark.circle", text: "「无法识别账号」照旧单独列在最下面，写「未计入合计」，不再算进合计。"),
+            .init(symbol: "desktopcomputer", text: "「不在列表里的账号」只算经 cca 登录的（删掉的、收起来的），直接在 Claude Code、Codex、Antigravity 里登录的不算：要电脑上的 cca 更新到 3.9.13，没更新的电脑照以前的算。"),
+        ], art: "stats"),
         ReleaseNote(n: 22, date: "12 月 4 日", title: "删掉的账号在别的设备上的用量也算进合计", points: [
             .init(symbol: "dollarsign.circle", text: "折合金额页「不在列表里的账号」也算上它们在 Team 里别的设备上的用量（以前经 Team 同步过、后来电脑上删掉或收起来的账号），同一个账号在同一台设备上的只算一次；选一台设备时那台用过的也列出来。"),
             .init(symbol: "desktopcomputer", text: "要电脑上的 cca 更新到 3.9.11，没更新的电脑照以前的算。"),
