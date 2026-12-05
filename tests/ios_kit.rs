@@ -1933,10 +1933,16 @@ fn in_the_simulator(t: &mut Ctx) {
         let at = if word.is_empty() { Some(0) } else { words.iter().position(|w| *w == word) };
         at.and_then(|i| words.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"))
     };
+    // 手指带着走时画面往回退得最多的几行（back，小数）
+    let back_of = |line: &str| -> f64 {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = words.iter().position(|w| *w == "back");
+        at.and_then(|i| words.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"))
+    };
     let swiped = said("swiped ");
     let lines = num(&swiped, "");
-    // 盖着的那一层用的是 SwiftTerm 自己画好的那几帧（TapLayer），没有另外再画（rendered）
-    assert!(lines >= 12 && num(&swiped, "veil") > 0 && num(&swiped, "rendered") == 0, "{swiped}");
+    // 盖着的那一层用的是 SwiftTerm 自己画好的那几帧（TapLayer），没有另外再画（rendered）；手指按着、惯性带着时画面不往回退
+    assert!(lines >= 12 && num(&swiped, "veil") > 0 && num(&swiped, "rendered") == 0 && back_of(&swiped) <= 0.25, "{swiped}");
     let back = h.mark();
     h.send(b"q");
     h.expect_since(&format!("<scrolled {lines}>"), back);
@@ -1951,6 +1957,7 @@ fn in_the_simulator(t: &mut Ctx) {
             && num(&lagged, "veil") > 0
             && num(&lagged, "rendered") == 0
             && num(&lagged, "behind") * 20 <= num(&lagged, "follow")
+            && back_of(&lagged) <= 0.25
             && num(&lagged, "rest") == far,
         "{lagged}"
     );

@@ -500,7 +500,7 @@ Claude Code 把连着来的几格加速、过一个来回才跳过去；本地�
 - 分三种，照 SwiftTerm 的 `scrollWheel` 分（`scrollTarget`）：会话开着鼠标上报时发滚轮（Claude Code 的全屏界面、Codex），备用屏幕没开鼠标上报时发方向键
   （less、man），别的是 SwiftTerm 自己的回滚（Claude Code 不开全屏时、Antigravity；只看的、没在运行的也是：发不了键）。按着 Shift、程序没要 Shift 的鼠标时
   不报给程序，和 SwiftTerm 一样
-- 程序自己翻页的两种和 iOS 一样（ios.md「滚动」：照来回多要、还有几下在路上时先走过去、松手以后怎么退回来）：
+- 程序自己翻页的两种和 iOS 一样（ios.md「滚动」：照来回多要、还有几下在路上时先走过去、手指按着时画面不往回退、松手以后怎么退回来）：
   发的节奏、认画面、盖着的那一层用 CcaRemoteKit 的 `Scroll.swift` 和 iOS App 的 `ScrollVeil.swift`（`macos/build.sh`
   把这两个文件编进 App），几格滚轮攒着一次写出去（`sendWheel`）。SwiftTerm 画好的帧：终端视图换成自己的图层（`makeBackingLayer` → `TapLayer`，只在滑动时
   接上）。自己给的图层 AppKit 不管重画（默认 `.never`，改回平常的 `.duringViewResize`）、不管画多细（`contentsScale` 跟着窗口所在的屏幕），格式和 SwiftTerm
@@ -1020,6 +1020,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   `RemoteTerminal`、`TerminalSurface`，照触控板的样子合成事件（每秒 120 个：放上去、拖、抬起、系统的惯性）交给 `trackpadScroll`：没有回滚时拉过头弹回 0；
   `scroll 200` 拖 12 行带惯性，翻的行数和那头一样、头一次不超过 3 格、一次最多 8 格、隔开 50 毫秒、用的是 SwiftTerm 画好的帧；`scroll 200 lag=80`（每一屏晚 80 毫秒
   才写出去，像隔着网络）拖 24 行带惯性，盖着的那一层一直跟着手指（手指带着走的几帧里没跟上的不到 5%）、停在惯性停下的那一行（`rest`），那头也翻到那儿；
+  这两次手指带着走时画面都不往回退（`back` 不到 0.25 行）；
   `scroll +9 keys` 甩到顶停在 9、甩回最下面；`flood` 以后本地的回滚拖 30 行带惯性，最上面那一行正好往回翻了那么多，再甩回最下面、拉过头；鼠标的滚轮照旧交给
   SwiftTerm。结果在 `scroll.txt`（拖过的那几项后面带着 `Roll.metrics` 的统计），截图 `wheel-1`、`native-1` 是松手的那一刻，`-2` 是停稳以后。2026-12-05 全过（滚轮
   25 行 21 帧、一次最多 3 格、最短隔 0.050 秒；隔 80 毫秒的 34 行，跟着走的 360 帧里没跟上的 0 帧，改以前同一步 375 帧里 110 帧；本地的回滚 40 行让 SwiftTerm 画了 3 次）
