@@ -52,6 +52,7 @@ cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编�
 - **密钥不进命令行和环境变量**：经 stdin 交给 `security -i`、经 600 的文件。日志、出错的说明里也不带
 - **不碰真的 `~/.cca`**：单元测试自己建临时目录、把路径当参数传（`cargo test` 起的进程 `CCA_HOME` 指到不存在的目录）；钥匙串在测试里只走 `secrets::testing::set_security` 装的假的
 - **值的语义照 Python**（字典记着键的先后、`True == 1`、`x or 默认值`、按字符不按字节、两种取整……）：`cli/PORTING.md` 的对照表和「容易错的地方」。输出要逐字节稳定的地方（JSON、摘要的输入、给路由器的账号表）尤其要照它
+- **在用着的连接上设时限，EINVAL 不算错**：macOS 上对面关了（Unix 套接字）、重置了（TCP）以后，setsockopt（`set_read_timeout` 这些）一律回 EINVAL；这时直接读写不会卡住，读的先交出缓冲里剩下的、再是 EOF，写的是 EPIPE。每次读写前设时限的，EINVAL 照常往下读写（`mail/route.rs` 的 `set_timeouts`、`server/gateway/h2.rs` 的 `arm`），不然报的是 Invalid argument，对面回完就关的那一份也读不到（推送网关的 `broken_peers` 以前看先后偶尔不过就是它）。只认系统给的 EINVAL（`raw_os_error`），时长是 0 这种 Rust 自己拦下的照旧是错。Linux 上这一步照样成
 - **信号**：处理函数只置一个标记，会阻塞的地方（`signal::sleep`、等子进程、kqueue）醒来以后 `signal::check()?`；常驻的进程（上报、托管内核、盯邮箱）靠它收场
 - **依赖是白名单**（下面）。`unsafe` 只在和系统打交道的地方（`libc`、`dlopen`），每一处写 `// SAFETY:`
 
