@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.5", title: "平板、展开的折叠屏和 iPad 上打开远程会话也不再先弹键盘", points: [
+            .init(symbol: "keyboard.chevron.compact.down",
+                  text: "Android 平板、展开的折叠屏和 iPad 上，整个屏幕显示时打开远程会话也不再自己弹出键盘、盖住下半个屏幕，点一下终端再弹；手机整个屏幕显示时照旧一打开就弹，连着实体键盘时照旧直接打字。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "Android 要新版的 App，iPad 要 TestFlight 上的新版；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.4", title: "手机上新建的远程会话也能直接连", points: [
             .init(symbol: "wifi",
                   text: "在 iPhone、iPad、Android 手机上新建的远程会话（远程启动），手机和这台 Mac 在同一个网络里时也直接连到会话，不经 Team 的服务器中转；以前要等列表刷新、重新点进去才能直接连。"),

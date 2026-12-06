@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 36, date: "12 月 6 日", title: "iPad 上打开远程会话也不再先弹键盘", points: [
+            .init(symbol: "keyboard.chevron.compact.down", text: "iPad 上整个屏幕显示时（左边会话列表、右边终端）打开远程会话也不再自己弹出键盘、盖住下半个屏幕，点一下终端再弹；连着实体键盘时照旧直接打字。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 35, date: "12 月 6 日", title: "新建的远程会话也能直接连", points: [
             .init(symbol: "wifi", text: "在手机上新建的会话（远程启动），手机和电脑在同一个网络里时也直接连接，不经服务器中转；以前要等列表刷新、重新点进去才直接连。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 是 4.0.2 以上就行。"),
