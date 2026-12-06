@@ -73,12 +73,14 @@ import kotlin.math.pow
  * 和页面之间经 WebMessagePort，一条消息是一段字，头一个字说是哪一种：
  * - 这里 → 页面：o<base64> 会话的输出；s 列 行 终端照多大排；v 缩放 x y 怎么摆（CSS 像素）；l 行数 回滚（负的往回看）；
  *   b 滚到最下面；w 格数 列 行 滚轮（负的往上，几格一次交回来）；p<字> 粘贴（括号粘贴模式照终端的）；t 要屏幕上的字；k 列 行 这一格上的网址；
- *   手指拖着、会话里的程序自己翻页（TermRoll、ScrollVeil）：r 第几次拖动 / r0 开始、停止拷画好的每一帧，f 第几帧 留着这一帧（还没盖上时：
- *   头一次盖上从它拷），g<JSON> 拼进盖着的那一层，y 行 那一层摆在哪，u 撤掉，z<几句，换行隔开>（一帧里说的这几句一起办完再画）
+ *   手指拖着跟着走（TermRoll、ScrollVeil）：r 第几次拖动 / r0 开始、停止拷画好的每一帧（翻 xterm.js 自己的回滚时是 r 第几次 1），f 第几帧
+ *   留着这一帧（还没盖上时：头一次盖上从它拷），g<JSON> 拼进盖着的那一层，y 行 那一层摆在哪，u 撤掉，z<几句，换行隔开>（一帧里说的这几句
+ *   一起办完再画）；自己的回滚另有 j 第几行 第几次（翻到那一行重画一遍）、e [第几行]（到此为止：翻到那一行，画好了再撤掉盖着的）
  * - 页面 → 这里：ready 格宽 格高 像素比；d<字>、B<base64> 要发给会话的（终端回答的查询、滚轮、粘贴）；
  *   m 鼠标上报 备用屏 滚轮换方向键 方向键用SS3 kitty标志；T<标题>；c<base64> 往剪贴板里放（OSC 52）；x<字> 屏幕上的字；
  *   L<网址>（没有是空的）；n<JSON 的 [标题, 正文]> 会话里的程序自己写的通知（OSC 777、9）；e<页面出的错>；
- *   R第几次 编号 毫秒\n第 0 行的字\n…（r 以后每画好一帧：第几次拖动、拷下来留着的编号、拷它花的毫秒、屏幕上每一行的字）
+ *   R第几次 编号 毫秒\n第 0 行的字\n…（r 以后每画好一帧：第几次拖动、拷下来留着的编号、拷它花的毫秒、屏幕上每一行的字；自己的回滚是
+ *   R第几次 编号 毫秒 翻到第几行 最新那一屏 最早那一屏 画到了第几次\n，不带字）；X第几次（自己的回滚认不出开始时的那一行了）
  *
  * 页面由这里给（shouldInterceptRequest：只给 assets/term/ 里那四个文件，别的一律 404），CSP 不让它连任何地方；WebView 不读文件、
  * 不开新窗口、不跳转、不报 Safe Browsing，手指一个都不交给它。只看的会话不接键盘
@@ -250,6 +252,7 @@ class TermView(
             'L' -> askedLink.also { askedLink = null }?.invoke(rest)
             'n' -> note(rest)
             'R' -> drewFrame(rest)
+            'X' -> rest.trim().toIntOrNull()?.let { roller.lost(it) }
             'e' -> Log.w(TAG, rest)
         }
     }
@@ -410,10 +413,10 @@ class TermView(
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
 
     /**
-     * 一个手指上下拖是滚动（像 iPhone：会话开了鼠标上报的是滚轮，备用屏上的是方向键，别的是回滚；只看的、没接着的总是回滚）。滚轮、方向键的
-     * 跟着手指走（TermRoll：照节奏发，画面是拼好的那一条跟着手指挪，松手照惯性滑、停在整行上；滑着时按下停住），回滚的一行一行地翻、
-     * 松手时带着速度再滑一段；比屏幕宽时左右拖是平移。两个手指是缩放、平移。点一下：点在网址上打开它，别处接键盘。长按：在按的地方弹出
-     * 一小条（粘贴、选择文字）
+     * 一个手指上下拖是滚动（像 iPhone：会话开了鼠标上报的是滚轮，备用屏上的是方向键，别的是回滚；只看的、没接着的总是回滚），都跟着手指走
+     * （TermRoll：滚轮、方向键照节奏发，回滚让页面翻过去画；画面是拼好的那一条跟着手指挪，松手照惯性滑、停在整行上；滑着时按下停住）；
+     * 页面还没量好时回滚一行一行地翻、松手时带着速度再滑一段。比屏幕宽时左右拖是平移。两个手指是缩放、平移。点一下：点在网址上打开它，
+     * 别处接键盘。长按：在按的地方弹出一小条（粘贴、选择文字）
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(ev: MotionEvent): Boolean {
@@ -482,7 +485,7 @@ class TermView(
                     if (hypot(dx, dy) < slop) return
                     main.removeCallbacks(longPress)
                     drag = if (abs(dx) > abs(dy) && geo?.wide(frame) == true) Drag.Pan else Drag.Scroll
-                    // 会话要滚轮、方向键：这一次拖动跟着手指走（TermRoll）；不然照旧翻 xterm.js 的回滚
+                    // 这一次拖动跟着手指走（TermRoll）；页面还没量好的照旧一行一行地翻 xterm.js 的回滚
                     if (drag == Drag.Scroll) rollDrag = roller.began(now())
                 }
                 val dx = ev.x - lastX
@@ -620,14 +623,23 @@ class TermView(
         roller.lifted((v / step).toDouble(), abs(v / scale) > TermRoll.FLING_MIN, now())
     }
 
-    /** 页面拷下的一帧（拖着的时候每画好一帧一次）：头一行是第几次拖动、编号、拷它花的毫秒，后面一行一行是屏幕上每一行的字 */
+    /**
+     * 页面拷下的一帧（拖着的时候每画好一帧一次）：头一行是第几次拖动、编号、拷它花的毫秒，后面一行一行是屏幕上每一行的字；翻 xterm.js
+     * 自己的回滚时头一行后面还有翻到第几行、能翻到哪、画到了第几次，不带字
+     */
     private fun drewFrame(s: String) {
         val nl = s.indexOf('\n')
         if (nl < 0) return
         val head = s.substring(0, nl).split(' ')
         val epoch = head.getOrNull(0)?.toIntOrNull() ?: return
         val id = head.getOrNull(1)?.toIntOrNull() ?: return
-        roller.drew(epoch, id, s.substring(nl + 1).split('\n'), head.getOrNull(2)?.toDoubleOrNull() ?: 0.0)
+        val ms = head.getOrNull(2)?.toDoubleOrNull() ?: 0.0
+        if (head.size >= 7) {
+            val n = head.subList(3, 7).map { it.toIntOrNull() ?: return }
+            roller.drewLocal(epoch, id, ms, n[0], n[1], n[2], n[3])
+            return
+        }
+        roller.drew(epoch, id, s.substring(nl + 1).split('\n'), ms)
     }
 
     /**
@@ -759,6 +771,8 @@ class TermView(
             return true
         }
         val text = clipboardText(context) ?: return false
+        // 页面滚到最下面：正跟着手指翻的回滚到此为止
+        roller.typed()
         tell("p" + text)
         return true
     }
@@ -920,8 +934,9 @@ class TermView(
 
     private fun mode() = KeyMode(kittyFlags, appCursor)
 
-    /** 敲的发出去，终端滚到最下面（和 iPhone 上一样） */
+    /** 敲的发出去，终端滚到最下面（和 iPhone 上一样）：正跟着手指翻的回滚到此为止 */
     private fun typedBytes(b: ByteArray) {
+        roller.typed()
         session.send(b)
         tell("b")
     }
@@ -934,7 +949,13 @@ class TermView(
         if (session.readOnly || covered || text.isEmpty()) return
         val b = TermInput.typed(text, ctrl, mode())
         ctrl = false
-        if (b == null) tell("p" + text) else typedKeys(b)
+        if (b == null) {
+            // 粘贴：页面滚到最下面
+            roller.typed()
+            tell("p" + text)
+        } else {
+            typedKeys(b)
+        }
     }
 
     /**

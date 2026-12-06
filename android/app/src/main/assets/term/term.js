@@ -287,7 +287,13 @@
   // 拷这一帧花的；带着第几次，上一次拖动拷的晚到了 App 认得出来）；App 认出整块挪了几行，说哪一帧的哪几行拼进来（g；还没盖上时先说
   // 留着哪一帧，f：头一次盖上从它拷），每一帧说摆在哪（y 行）；一帧里说的几句攒成一条（z），一起办完再画，不会先照旧的位置画一帧。拷的是 xterm.js 自己画好的行，字体、颜色、字距照它的
   // 样式（拼出来的那一条也叫 xterm-rows，行容器上的内联样式照抄），停在整行上时和底下画的一个像素都不差：撤掉（u）时看不出换过。
-  // r0：到此为止，不再拷
+  // r0：到此为止，不再拷。
+  // 会话不收滚轮、方向键时翻的是 xterm.js 自己的回滚（r 第几次 1；Mac 的「本地的回滚」）：屏幕整个盖上，App 让翻到哪一行（j 第几行
+  // 第几次：P，开始那一刻是 0，往回是正）就翻过去重画一遍，拷下来交过去时带着这一帧翻到了第几行、能翻到哪（最新那一屏、最早那一屏）、
+  // 画到了 App 让翻的第几次（R第几次 编号 毫秒 P 最新 最早 第几次，不带字）。开始时在回滚里放一个记号（清屏、擦行、滚动区域里插行删行
+  // 只动屏幕上的那几行，碰不到它）：缓冲区满了挤掉最早的几行时它跟着往上挪，开始时屏幕最上面那一行一直认得出来；它跟着挤掉的行没了
+  // （清了回滚）就说 X第几次。到此为止（e 第几行）翻到那一行，等那一帧画好了再撤掉盖着的（同一帧里换过去，看不出换过；不带第几行的
+  // 不翻：打了字、粘贴，停在最新那一屏的跟着 b 滚到最下面）
   var screenBox = box.querySelector('.xterm-screen');
   var rowsBox = box.querySelector('.xterm-rows');
   // 拷下的只留最近 KEEP 帧和钉住的那一帧（还没盖上时是 App 认过的上一帧，盖上以后是上一次拼进来的那一帧）；TermRollTest 的假页面照它
@@ -303,9 +309,55 @@
   var place = 0;
   var lineH = 0;
   var zoom = 1;
+  // 自己的回滚：开始时的记号、它离屏幕最上面那一行几行（没有记号时是那时屏幕最上面那一行）、画到了 App 让翻的第几次；
+  // 到此为止以后等下一帧画好了再撤掉盖着的
+  var local = null;
+  var ending = false;
+  var endTimer = 0;
+
+  function startLocal() {
+    var b = term.buffer.active;
+    // 记号放在回滚里：开始时屏幕最上面那一行在回滚里就放在它上，在最下面时放在回滚的最后一行（屏幕上的行会被程序擦掉、插行时往后挪）；
+    // 还没有回滚时放在第 0 行（没什么可翻的，它没了就到此为止）
+    var at = Math.max(0, Math.min(b.viewportY, b.baseY - 1));
+    var mark = null;
+    try {
+      mark = term.registerMarker(at - b.baseY - b.cursorY);
+    } catch (e) {
+      mark = null;
+    }
+    var l = { epoch: rolling, mark: mark, off: mark ? mark.line - b.viewportY : b.viewportY, filled: 0 };
+    local = l;
+    if (mark) {
+      mark.onDispose(function () {
+        if (local === l) post('X' + l.epoch);
+      });
+    }
+  }
+
+  function dropLocal() {
+    var l = local;
+    local = null;
+    if (l && l.mark) l.mark.dispose();
+  }
+
+  // 开始时屏幕最上面那一行现在在缓冲区里是第几行（认不出来了是 null）
+  function localTop() {
+    if (!local) return null;
+    if (!local.mark) return local.off;
+    return local.mark.isDisposed ? null : local.mark.line - local.off;
+  }
+
+  function finishEnd() {
+    ending = false;
+    clearTimeout(endTimer);
+    uncover();
+  }
 
   function snapshot() {
     if (!rowsBox) return;
+    var top = localTop();
+    if (local && top === null) return;
     var t0 = performance.now();
     var kids = rowsBox.children;
     var copy = [];
@@ -314,6 +366,11 @@
     snaps[id] = copy;
     for (var k in snaps) if (+k <= id - KEEP && +k !== pinned) delete snaps[k];
     var b = term.buffer.active;
+    if (local) {
+      var at = [top - b.viewportY, top - b.baseY, top, local.filled].join(' ');
+      post('R' + rolling + ' ' + id + ' ' + (performance.now() - t0).toFixed(1) + ' ' + at + '\n');
+      return;
+    }
     var rows = [];
     for (var y = 0; y < term.rows; y++) {
       var line = b.getLine(b.viewportY + y);
@@ -322,6 +379,7 @@
     post('R' + rolling + ' ' + id + ' ' + (performance.now() - t0).toFixed(1) + '\n' + rows.join('\n'));
   }
   term.onRender(function () {
+    if (ending) finishEnd();
     if (rolling) snapshot();
   });
 
@@ -456,9 +514,35 @@
         snaps = {};
         pinned = 0;
         place = 0;
+        dropLocal();
+        if (rolling && a[1] === 1) startLocal();
         // 开始：马上重画一遍，拿到现在屏幕上的这一帧
         if (rolling) term.refresh(0, term.rows - 1);
         else uncover();
+        break;
+      case 'j':
+        // 自己的回滚：翻到第 P 行（xterm.js 照能翻到的收住），重画一遍（没翻也画：App 等着这一帧）
+        if (local) {
+          var top = localTop();
+          if (top !== null) term.scrollToLine(top - a[0]);
+          if (a[1] > local.filled) local.filled = a[1];
+          term.refresh(0, term.rows - 1);
+        }
+        break;
+      case 'e':
+        // 自己的回滚到此为止：翻到第 P 行（不带的不翻），这一帧画好了再撤掉盖着的（页面不画的话过一会儿也撤）
+        var end = localTop();
+        if (rest.trim() !== '' && end !== null) term.scrollToLine(end - a[0]);
+        rolling = 0;
+        dropLocal();
+        if (veil) {
+          ending = true;
+          term.refresh(0, term.rows - 1);
+          clearTimeout(endTimer);
+          endTimer = setTimeout(function () {
+            if (ending) finishEnd();
+          }, 250);
+        }
         break;
       case 'f':
         // 还没盖上：头一次盖上要从这一帧（App 认过的上一帧）拷，留着它

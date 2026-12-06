@@ -506,7 +506,7 @@ Claude Code 把连着来的几格加速、过一个来回才跳过去；本地�
   接上）。自己给的图层 AppKit 不管重画（默认 `.never`，改回平常的 `.duringViewResize`）、不管画多细（`contentsScale` 跟着窗口所在的屏幕），格式和 SwiftTerm
   在 Big Sur 以后设的一样是 8 位的（`RGBA8Uint`：只重画变了的那一块，`makeImage` 交出来的还是整帧；不设的话每次都整个重画）。盖着的那一层放在一层
   翻转了坐标的图层里（`isGeometryFlipped`）：Mac 的视图从下往上，`ScrollVeil` 照「第几行 × 行高」从上往下摆，不用改
-- 本地的回滚：iOS 上 SwiftTerm 的视图本身是 UIScrollView，滑起来本来就跟手；Mac 上它只会一行一行地翻，就让它翻到要的那几行画一帧拼进盖着的那一层
+- 本地的回滚：iOS 上 SwiftTerm 的视图本身是 UIScrollView，滑起来本来就跟手；Mac 上它只会一行一行地翻，就让它翻到要的那几行画一帧拼进盖着的那一层（Android 的 xterm.js 同一个做法：android.md「终端」的「拖动」）
   （CcaKit 的 `LocalFill`：缺哪一边、往手指走的方向多翻半屏，一帧最多画两次），停下时 `scrollTo` 停的那一行、同一次提交里撤掉盖着的。行号从开始那一刻
   屏幕最上面那一行在缓冲区里是第几行算（`totalLinesTrimmed + yDisp`：缓冲区满了挤掉最早的一行时 SwiftTerm 把 `yDisp` 减一，加起来不变），来了新的输出
   也对得上；拉过头照真的头尾（缓冲区一共几行 SwiftTerm 没开放，照 `bufferLine(atRow:)` 二分找到头）

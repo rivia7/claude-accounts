@@ -21,7 +21,7 @@
 //! - direct_pushes_reach_the_phone：Android 才有的直推（不经推送服务，手机连着服务器的数据端口收），也是端到端、也只在测试机上跑
 //! - in_the_emulator：模拟器里真的 App（调试版，App 里的 TestDriver 照 am start 带的参数走，不点界面）：配对、列出会话；小组件（写给它的那一份
 //!   另开一份读得出来，桌面上放一个、点账号那一行打开那一页）；接入会话（照手机排、敲字、按键条和「快捷键」菜单的传统写法和 kitty 键盘协议、
-//!   实体键盘的键、鼠标上报时的滚轮，手指拖着、会话里的程序自己翻页时跟着手指走（滚轮、隔着网络的滚轮、方向键），返回就断开）；直推（后台、待机时弹通知，点它回到会话，两条路来的只弹一次，App 更新以后接着收）；
+//!   实体键盘的键、鼠标上报时的滚轮，手指拖着、会话里的程序自己翻页时跟着手指走（滚轮、隔着网络的滚轮、方向键），xterm.js 自己的回滚也是，返回就断开）；直推（后台、待机时弹通知，点它回到会话，两条路来的只弹一次，App 更新以后接着收）；
 //!   切到后台再回来（离开一会儿接着、过了 30 秒断开回来再接，换语言重建这一页时接着，被系统关掉以后接回正看着的、先点了链接的照点的，
 //!   接回以后粘贴）；关掉再开配对还在，密钥库在真的系统上试一遍，取消配对（前台服务跟着停，小组件说没配对）。只在 bash android/box.sh e2e 里跑（开着模拟器、
 //!   CCA_ANDROID_APK 指着 APK），没有时跳过
@@ -1088,8 +1088,8 @@ fn in_the_emulator(t: &mut Ctx) {
 
 /// 手指拖着、会话里的程序自己翻页（--ez swipe true，照 iPhone 的 in_the_simulator 那一段；docs/dev/android.md「终端」）：假的客户端的 scroll
 /// 照收到的滚轮翻、每次整块重画（像 Claude Code 的全屏界面）；App 照节奏发滚轮、拿页面拷下来的几帧拼成一条跟着手指走，松手以后照惯性滑、
-/// 停在整行上。App 认出来的翻了几行和客户端那头翻到的一样，盖着的那一层用上了。截图：e2e-swipe-1.png（松手的那一刻）、-2（停稳以后），
-/// App 说的那几句在 e2e-swipe.txt
+/// 停在整行上。App 认出来的翻了几行和客户端那头翻到的一样，盖着的那一层用上了。最后是 xterm.js 自己的回滚（照 Mac 的 ScrollCheck 的
+/// native）。截图：e2e-swipe-1.png（松手的那一刻）、-2（停稳以后），自己的回滚的 e2e-native-1、-2，App 说的那几句在 e2e-swipe.txt
 fn swipes(h: &mut Term, app: &mut AppSays, shots: Option<&Path>) {
     h.send(b"\nscroll 200\n");
     let num = |line: &str, word: &str| -> i64 {
@@ -1101,6 +1101,12 @@ fn swipes(h: &mut Term, app: &mut AppSays, shots: Option<&Path>) {
     let back_of = |line: &str| -> f64 {
         let words: Vec<&str> = line.split_whitespace().collect();
         let at = words.iter().position(|w| *w == "back");
+        at.and_then(|i| words.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"))
+    };
+    // 小数的那几项（stretch）
+    let real = |line: &str, word: &str| -> f64 {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = words.iter().position(|w| *w == word);
         at.and_then(|i| words.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"))
     };
     let swiped = app.wait("swiped ", 120);
@@ -1137,11 +1143,31 @@ fn swipes(h: &mut Term, app: &mut AppSays, shots: Option<&Path>) {
     assert_eq!(num(&bottom, ""), -9, "{bottom}");
     h.send(b"q");
     h.expect_since("<scrolled 0>", back);
+    // xterm.js 自己的回滚（会话不收滚轮、方向键：Claude Code 平常的样子）：flood 写两万行，往回拖 30 行带惯性，屏幕最上面那一行正好
+    // 往回翻了那么多行，要的那几行是页面翻过去画的（draws），盖着的那一层用上了，手指带着走时画面不往回退；再甩回最下面、拉过头，
+    // 停在最下面（屏幕最上面那一行又是拖以前的那一行）
+    h.send(b"flood\n");
+    h.expect("<flooded>");
+    let native = app.wait("swiped ", 180);
+    let p = num(&native, "");
+    let from = num(&native, "from");
+    assert!(
+        p > 30
+            && num(&native, "top") == from - p
+            && num(&native, "draws") > 0
+            && num(&native, "rendered") == 0
+            && num(&native, "veil") > 0
+            && back_of(&native) <= 0.25,
+        "{native}"
+    );
+    let home = app.wait("swiped ", 120);
+    assert!(num(&home, "") == -p && num(&home, "top") == from && real(&home, "stretch") > 0.3, "{home}");
     if let Some(dir) = shots {
         for n in ["1", "2"] {
             app_file(&format!("swipe-{n}.png"), &dir.join(format!("e2e-swipe-{n}.png")));
+            app_file(&format!("native-{n}.png"), &dir.join(format!("e2e-native-{n}.png")));
         }
-        fsx::write(dir.join("e2e-swipe.txt"), format!("{swiped}\n{lagged}\n{top}\n{bottom}\n"));
+        fsx::write(dir.join("e2e-swipe.txt"), format!("{swiped}\n{lagged}\n{top}\n{bottom}\n{native}\n{home}\n"));
     }
 }
 

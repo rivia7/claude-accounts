@@ -15,6 +15,9 @@ paths:
   - "android/app/src/main/kotlin/com/cca/remote/ui/ScrollVeil.kt"
   - "android/app/src/debug/kotlin/com/cca/remote/TestDriver.kt"
   - "android/app/src/test/kotlin/com/cca/remote/TermRollTest.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/LocalFill.kt"
+  - "android/app/src/test/kotlin/com/cca/remote/LocalFillTest.kt"
+  - "android/app/src/test/kotlin/com/cca/remote/LocalRollTest.kt"
 ---
 
 # 终端里滚动跟着手指走的成对修改
@@ -35,7 +38,10 @@ iPhone 上手指拖动（docs/dev/ios.md「滚动」）和 Mac 上触控板上�
   App 那一半 `ui/TermRoll.kt` ↔ iOS 的「拖动」（`touchesBegan` / `letGo`、`panned`、`startRoll`、`settle`、`tick`、`absorb`（头一次盖上时挪手指和 `seen`）、`cover`、`endRoll`、`push`：常量、每一帧的先后、
   `Roll.metrics` 一样，`TermRollTest` 照它走），`ui/ScrollVeil.kt` 和 `term.js` 盖着的那一层 ↔ `ScrollVeil.swift`（拷 xterm.js 画好的行，不是位图）；TestDriver 的 `swipe`、
   `fingerDown` ↔ iOS 的 `swipe`、`testDrag`，`tests/android_kit.rs` 的 `swipes` ↔ `tests/ios_kit.rs` 的那一段（同几次拖动、同几项断言）
-- 只有 Mac 有的：系统给的惯性（`TrackpadSwipe` 的 `liftWait`、`glideWait`）、本地的回滚也盖（`LocalFill`、`lineCount`）、本地的事件监听（`watchScroll`：
-  SwiftTerm 的 `scrollWheel` 不是 open）；iOS、Android 是自己算的惯性（iOS 本地的回滚是 UIScrollView 自己的，Android 的 xterm.js 回滚照旧一行一行地翻：android.md「还没补的」）
+- 只有 Mac 有的：系统给的惯性（`TrackpadSwipe` 的 `liftWait`、`glideWait`）、本地的事件监听（`watchScroll`：SwiftTerm 的 `scrollWheel` 不是 open）；iOS、Android 是自己算的惯性
+- 本地的回滚也盖的是 Mac 和 Android（iOS 是 UIScrollView 自己的）：Android 的 `ui/LocalFill.kt` ↔ Mac 的 `LocalFill`（一样算，多一个 `ahead`：页面过几帧才交来），
+  `LocalFillTest` 前一半 ↔ `TrackpadTests` 的那几项；`TermRoll` 的 `local`、`fill`、`end` ↔ Mac `tick` 里 native 的那一路、`endRoll`（拉过头照 `localBounds`、停在整行上）；
+  `term.js` 的记号和 `j`、`e`、`X` ↔ Mac 的 `localAt`、`localBounds`、`scrollTo`（`LocalRollTest` 的假页面照 `term.js`）；TestDriver `swipe` 最后两次、
+  `tests/android_kit.rs` 的那几项 ↔ Mac `ScrollCheck` 的 native、native-back（同样的拖法、同几项断言；native-empty 在 `LocalRollTest` 的 `nothingToScrollBack`）
 - 假的客户端的 `scroll N [keys] [lag=毫秒]`、`flood`（`tests/tool/fake_client.rs` 开头的说明）↔ `tests/ios_kit.rs` 的 `-test-swipe` 那一段、iOS `TestDriver` 的
   `swipe`（几次拖动的先后：滚轮、隔着网络的滚轮、方向键）↔ Mac 的 `ScrollCheck`（认第 0 行的「scroll ready …」、`<scrolled N>`、`line N of the flood`）

@@ -72,7 +72,7 @@ class TermRollTest {
                     one.startsWith("g{") -> landed(one)
                     one.startsWith("f") -> one.substring(1).toInt().let { if (it in held) pinned = it }
                     one.length > 1 && one[0] == 'r' -> {
-                        epoch = one.substring(1).toInt()
+                        epoch = one.substring(1).substringBefore(' ').toInt()
                         refreshAt = if (epoch > 0) now + firstDelay else Double.NaN
                         held.clear()
                         pinned = 0
@@ -310,11 +310,15 @@ class TermRollTest {
         assertNotNull(f.roll.rolled)
         assertEquals("r0", f.told.last())
         assertFalse(f.framesOn)
-        // 回滚的不归这里：拖不起来
-        assertFalse(f.roll.began(f.now))
+        // 这以后拖的是 xterm.js 自己的回滚（LocalRollTest）：说 r 第几次 1；正拖着时再拖不起来新的一次
+        assertTrue(f.roll.began(f.now))
+        assertEquals("r2 1", f.told.last())
         var said: String? = null
         f.roll.testSwipe(3.0, 0.1, 0.0, 0f, 0f, f.now, {}, { said = it })
         assertEquals("no", said)
+        f.roll.cancelled(f.now)
+        f.run()
+        assertEquals("e0", f.told.last())
         // 终端换了大小也到此为止
         f.target = ScrollTarget.Arrows
         assertTrue(f.roll.began(f.now))

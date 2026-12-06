@@ -2,6 +2,7 @@
 paths:
   - "android/app/src/main/kotlin/com/cca/remote/ui/Term*.kt"
   - "android/app/src/main/kotlin/com/cca/remote/ui/ScrollVeil.kt"
+  - "android/app/src/main/kotlin/com/cca/remote/ui/LocalFill.kt"
   - "android/app/src/main/kotlin/com/cca/remote/ui/KeyBar.kt"
   - "android/app/src/main/kotlin/com/cca/remote/ui/Motion.kt"
   - "android/app/src/main/kotlin/com/cca/remote/ui/Root.kt"
@@ -28,7 +29,7 @@ paths:
   `server/web/README.md` 的表）；`index.html` 的 `text-spacing-trim` ↔ `server/web/app.css` 同一句；`term.js` 的消息 ↔ `ui/TermView.kt` 的 `heard` / `tell`，页面目录里的文件 ↔ `TermView` 的 `FILES`；
   `term.js` 记的 kitty 键盘协议的标志、DECSET 1007、OSC 52 ↔ SwiftTerm 的做法；`model/Terminal.kt` 的 `TerminalSession` ↔ iOS `Model/AppModel.swift` 的 `TerminalSession`（`RESUME_GRACE_MS` ↔ `resumeGrace`）、
   `AppModel.kt` 的 `DETACH_SETTLE_MS` ↔ `detachSettle`；`ui/KeyBar.kt` ↔ `Terminal/KeyBar.swift`（键、先后、连发的间隔）；`ui/TermGeometry.kt` ↔ `Terminal/TerminalSurface.swift` 的 `TerminalBox`；
-  `ui/TermInput.kt`（kit 没有的功能键、PageUp / PageDown 翻回滚）↔ SwiftTerm 的 `KittyKeyboardEncoder`、`pageUp`；拖动（`ui/TermRoll.kt`、`ui/ScrollVeil.kt`、`term.js` 盖着的那一层和 `r` / `g` / `y` / `u` / `R` 几种消息）↔ iOS 的「拖动」：成对修改在 `scroll.md`；`ui/TerminalScreen.kt` ↔ `Views/TerminalScreen.swift`（菜单、读屏的提示、断了时那一句、结束会话前问的、全屏的两个小按钮）；`model/Demo.kt` 的 `DemoLink` ↔ `Demo.swift` 的 `DemoLink`（演示的输出、回显）
+  `ui/TermInput.kt`（kit 没有的功能键、PageUp / PageDown 翻回滚）↔ SwiftTerm 的 `KittyKeyboardEncoder`、`pageUp`；拖动（`ui/TermRoll.kt`、`ui/ScrollVeil.kt`、`ui/LocalFill.kt`、`term.js` 盖着的那一层和 `r` / `f` / `g` / `y` / `u` / `z` / `j` / `e` / `R` / `X` 几种消息）↔ iOS 的「拖动」、Mac 本地的回滚：成对修改在 `scroll.md`；`ui/TerminalScreen.kt` ↔ `Views/TerminalScreen.swift`（菜单、读屏的提示、断了时那一句、结束会话前问的、全屏的两个小按钮）；`model/Demo.kt` 的 `DemoLink` ↔ `Demo.swift` 的 `DemoLink`（演示的输出、回显）
 - 切到后台再回来（docs/dev/android.md「终端」）：`AppModel` 的 `viewedTerminalMark`、`restore`、`bring`、`asked`（用户点的先算）两边同名，`@SceneStorage`、头一次 `.active` ↔ `MainActivity` 的
   `onSaveInstanceState`、`onResume`；`-test-restore`、`-test-open` ↔ `--ez restore`、`--ez opened`（两边的 `back_from_the_background`）
 - 平板、键盘快捷键（docs/dev/android.md 那一节）：`Views/TerminalDeck.swift` ↔ `ui/TerminalDeck.kt`（`SessionsSplit`、`DeckLayout` 的摆法、每一格的标题栏、选几格）；`Model/AppModel.swift` 的 `wide`、`terminals`、`deckCells`（键 `deckCells`）、

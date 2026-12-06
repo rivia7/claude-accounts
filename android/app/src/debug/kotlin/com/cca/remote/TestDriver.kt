@@ -122,10 +122,13 @@ import kotlin.math.roundToLong
  *   - --ez swipe true（照 iPhone 的 -test-swipe）：（滚轮以后）等会话里的程序（假的客户端的 scroll：第 0 行是「scroll ready」）画出来，
  *     当成手指在当中往下拖 12 行（0.4 秒）、松手时每秒还走 40 行（TermView.testSwipe，和手指走的同一路：照节奏发滚轮、拼页面拷下的几帧、
  *     惯性、停稳）；松手的那一刻、停稳以后各截一张（App 缓存目录里的 swipe-1.png、swipe-2.png）→ swiped 那头翻了几行 frames 几帧
- *     rendered 0 veil 盖着的那一层摆了几次 stretch …（TermRoll.rolled）。再等第 0 行换成下一个（画面晚 80 毫秒传回来的），往下拖 24 行
+ *     rendered 0 veil 盖着的那一层摆了几次 draws 0 blank 0 stretch …（TermRoll.rolled）。再等第 0 行换成下一个（画面晚 80 毫秒传回来的），往下拖 24 行
  *     （0.8 秒）、松手时每秒还走 30 行 → swiped …。再等第 0 行换成只比一屏多 9 行、像 less 那样收方向键的，先打一个空格（会话照手机排），
- *     往下拖 12 行、松手时每秒 60 行（甩到顶）→ swiped …，马上往上拖 20 行、每秒 60 行（甩回最下面）→ swiped …（头一个不是滚轮是
- *     swiped fail not-wheel，没等到是 not-ready / not-lagged / not-again / not-sized，后面是那时的样子）
+ *     往下拖 12 行、松手时每秒 60 行（甩到顶）→ swiped …，马上往上拖 20 行、每秒 60 行（甩回最下面）→ swiped …。再等屏幕上换成假的
+ *     客户端 flood 写的两万行（xterm.js 自己的回滚，Mac 的 ScrollCheck 的 native）：往下拖 30 行（0.5 秒）、松手时每秒还走 30 行，
+ *     松手的那一刻、停稳以后各截一张（native-1.png、native-2.png）→ swiped 翻了几行 frames … draws 让页面翻过去画了几次 blank … top 现在
+ *     屏幕最上面那一行是 flood 的第几行 from 拖以前是第几行；再往上拖回那么多行再多 8 行、每秒 30 行（甩回最下面、拉过头）→ swiped …
+ *     （头一个不是滚轮是 swiped fail not-wheel，没等到是 not-ready / not-lagged / not-again / not-sized / not-flooded，后面是那时的样子）
  *   - --ez leave true：先自己查一次列表 → attached viewers 几处（服务器数的接入）；再像按了返回那样退出终端页 → left ok（还留着是
  *     left fail 1）；回到列表以后 App 自己再查到的 → left viewers 几处（不是 0 时后面另说返回后几秒查到的、几秒时没了）。
  *     不带 attach、单独带它（不停掉 App 再开一次）时退出的是开着的那个终端
@@ -706,7 +709,32 @@ object TestDriver {
         }
         delay(300)
         if (!swiped(v, 12.0, 0.3, 60.0, shots = false)) return false
-        return swiped(v, -20.0, 0.3, -60.0, shots = false)
+        if (!swiped(v, -20.0, 0.3, -60.0, shots = false)) return false
+        // xterm.js 自己的回滚：等屏幕上是 flood 写的那几行（最后一行是 <flooded>）、不收滚轮方向键的普通屏幕
+        fun flooded(s: String?): Int? = s?.let { Regex("^line (\\d{6}) of the flood$").find(it) }?.groupValues?.get(1)?.toInt()
+        if (!until(60) { v.scrollTarget == ScrollTarget.Native && flooded(rows().firstOrNull()) != null && rows().any { it.contains("<flooded>") } }) {
+            say("swiped fail not-flooded " + v.scrollTarget.name.lowercase() + " [" + (rows().firstOrNull() ?: "") + "]")
+            return false
+        }
+        delay(500)
+        val from = flooded(rows().firstOrNull()) ?: -1
+        val native = swipedLocal(v, 30.0, 0.5, 30.0, "native", from) { flooded(rows().firstOrNull()) } ?: return false
+        // 甩回最下面、拉过头：停在最下面（屏幕最上面那一行又是拖以前的那一行）
+        return swipedLocal(v, -(native + 8.0), 0.4, -30.0, null, from) { flooded(rows().firstOrNull()) } != null
+    }
+
+    /** 拖一下 xterm.js 自己的回滚，停稳了说出来，后面带上现在屏幕最上面那一行（top）、拖以前的（from）；回那一次翻了几行（不成是 null） */
+    private suspend fun swipedLocal(v: TermView, rows: Double, seconds: Double, fling: Double, shots: String?, from: Int, top: suspend () -> Int?): Int? {
+        val got = CompletableDeferred<String>()
+        v.testSwipe(rows, seconds, fling, halfway = { if (shots != null) shot("$shots-1") }, done = { got.complete(it) })
+        val s = withTimeoutOrNull(30_000) { got.await() } ?: "no timeout"
+        if (s.startsWith("no")) {
+            say("swiped fail $s")
+            return null
+        }
+        if (shots != null) shot("$shots-2")
+        say("swiped $s top ${top() ?: -1} from $from")
+        return s.substringBefore(' ').toIntOrNull()
     }
 
     /** 拖一下（TermView.testSwipe），停稳了说出来 */
