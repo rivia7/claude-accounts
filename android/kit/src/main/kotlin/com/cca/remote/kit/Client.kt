@@ -123,8 +123,8 @@ class RemoteClient(
     private val statuses = HashMap<String, Pair<String, HostStatus>>()
 
     /**
-     * 会话的说明里宿主在局域网里的地址（配对编号 → 会话编号 → SessionInfo.lan）：列会话时记下，接入时先直接连（Lan.kt）。
-     * 没问到服务器时留着上一次的（服务器连不上、电脑就在这个局域网里时照样接得上）
+     * 会话的说明里宿主在局域网里的地址（配对编号 → 会话编号 → SessionInfo.lan；启动器是空的）：列会话时记下，接入时先直接连（Lan.kt）；
+     * 没有这一项的是还没列到的（learn）。没问到服务器时留着上一次的（服务器连不上、电脑就在这个局域网里时照样接得上）
      */
     private val lans = HashMap<String, Map<String, List<String>>>()
 
@@ -412,6 +412,7 @@ class RemoteClient(
             sessions.sortBy { it.info.since }
             val lan = LinkedHashMap<String, List<String>>()
             for (s in sessions) lan.putIfAbsent(s.sid, s.info.lan)
+            launcher?.let { lan.putIfAbsent(it.sid, emptyList()) } // 启动器的说明里没有地址：记下列到了它（learn）
             synchronized(lock) { lans[peer.pid] = lan }
             val st = if (gone) null else statusOf(peer.pid, p, status[peer.pid], now)
             PeerListing(peer, gone, sessions, null, st, served, launcher)
@@ -456,6 +457,7 @@ class RemoteClient(
         if (!Frame.validSize(cols, rows)) throw RemoteFailure("error")
         val p = store.secret(pKey(peer.pid)) ?: throw RemoteFailure("error")
         val req = requester(peer.server)
+        learn(peer, sid)
         direct(peer, sid, p, req.identity.fp, cols, rows, readOnly, first, queue, events)?.let { return it }
         val t = req.post("relay_attach", mapOf("sid" to sid, "pid" to peer.pid))
         val tid = (t["tid"] as? String)?.takeIf { it.length == 32 && unhex(it) != null } ?: throw RemoteFailure("error")
@@ -465,6 +467,20 @@ class RemoteClient(
         val link = Link(peer.server.host, port.toInt(), Link.Route.Relay(tid, tkey), channel, cols, rows, readOnly, first, queue, events)
         link.start()
         return link
+    }
+
+    /**
+     * 还没列到的会话（刚远程启动的、上次列会话以后才起的）、启动器：先只列这一台电脑，记下会话的说明里宿主在局域网里的地址再接
+     * （命令行的 cca remote launch 也是等列到了新会话才接）。列到了、里面没有它：服务器上还没有它，和 relay_attach 一样说 no_session
+     * （刚远程启动的会话 Attachment 隔一会儿再问：问的次数和以前一样，一次一个请求）。没问到服务器、对方取消了配对的照旧往下接，
+     * 由 relay_attach 说
+     */
+    private fun learn(peer: Peer, sid: String) {
+        if (synchronized(lock) { lans[peer.pid]?.containsKey(sid) == true }) return
+        val got = list(peer.server, listOf(peer)).firstOrNull() ?: return
+        if (got.failure != null || got.gone) return
+        // 照这一次列到的说（同时在列的那一次可能先问的、后回来，盖掉 lans）
+        if (got.sessions.none { it.sid == sid } && got.launcher?.sid != sid) throw RemoteFailure("no_session")
     }
 
     /**

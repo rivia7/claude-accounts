@@ -313,14 +313,17 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
   `lo`，Android 上只认 `wlan`、`eth`、`ap`、`swlan`、`rndis`、`lo`）在同一个网段里的，先直接连：辅助程序连 0.8 秒、握手 1.5 秒，手机一处地址合起来 2.5 秒；没成就照旧经服务器，这个进程（手机上是这台电脑）一分钟里不再先试。
   握手和经中转的一模一样，宿主照样先证明它有配对的密钥：同一个网段里的别的机器（别处的同一个网段、冒充的）证明不了，接入方什么都不再发给它。`cca remote attach` 直接连上时说
   「在同一个局域网里：直接连上了，不经服务器中转」；手机终端的菜单里写着「局域网直连」或者「经服务器中转」。手机列会话时记下说明里的地址（`RemoteClient` 的 `lans`），
-  没问到服务器时留着上一次的：服务器连不上、电脑就在这个局域网里时照样接得上。iPhone 上第一次直接连时系统问要不要让 App 访问本地网络（`NSLocalNetworkUsageDescription`），
+  没问到服务器时留着上一次的：服务器连不上、电脑就在这个局域网里时照样接得上。接入还没列到的会话（刚远程启动的、上次列会话以后才起的）时先只列那一台电脑、
+  拿到地址再接（`RemoteClient.learn`；列到了没有它说 `no_session`，和服务器说的一样，刚远程启动的照旧隔 1.5 秒再问），和 `cca remote launch` 等列到了才接一样
+  （4.0.2 的 App 没有这一步，接刚远程启动的会话总是经服务器）。iPhone 上第一次直接连时系统问要不要让 App 访问本地网络（`NSLocalNetworkUsageDescription`），
   没答应的话直接连马上失败，照旧经服务器。Android 17 起（targetSdk 37）要「附近的设备」那一组里的 `ACCESS_LOCAL_NETWORK`，没同意的连接等满了才放弃：
   App 没同意时不先试、直接经服务器，有能直接连的会话时问一次（`LocalNetwork`，android.md「终端」）
-- 不直接连的：网页端（浏览器开不了 TCP 连接）、远程启动、远程管理（启动器的说明里没有地址）。服务器不知道直接连着的接入方：`relay_list` 的 `viewers`（「另有 N 处接入」）不算它们
+- 不直接连的：网页端（浏览器开不了 TCP 连接）、进启动器的那条连接（远程启动、远程管理：启动器的说明里没有地址；起好的会话照常直接连）。服务器不知道直接连着的接入方：`relay_list` 的 `viewers`（「另有 N 处接入」）不算它们
 - 测试：`CCA_REMOTE_LAN`（逗号隔开的 IPv4 地址，空的是一个都不开）换掉照网卡找的地址。`tests/kit/fleet.rs` 给每台设备设成空的：不然转接进程在这台机器真的局域网地址上开端口，
   同一台机器上的接入方都直接连过去，经服务器的那条路就测不到了；测它的用例换成 `127.0.0.1`。`lan.rs` 的单元测试（哪些地址开端口、同一个网段、防火墙的说法、直接连和握手、
   先读 hello）；`tests/remote_relay.rs` 的 `lan_direct`（照文档说话的那一头和 `cca remote attach` 直接连、不问服务器要票据，不是 hello 的、不认识的配对什么都不回，
-  拿着配对编号握手说不完的最多分出 4 个、5 秒就不等了、这时经服务器照样接得上，关了开关经服务器，开着防火墙时不开）；`tests/kit/phone.rs` 的 `lan_direct_from_the_phone`（iPhone、Android 共用：ccaguest 直接连，关了开关经服务器）；KitTests 的 `Lan`、说明里的 `lan`
+  拿着配对编号握手说不完的最多分出 4 个、5 秒就不等了、这时经服务器照样接得上，关了开关经服务器，开着防火墙时不开）；`tests/kit/phone.rs` 的 `lan_direct_from_the_phone`（iPhone、Android 共用：ccaguest 直接连，关了开关经服务器）、
+  `a_phone_launches_a_session`（刚远程启动、还没列到的会话直接连上：起的会话带着 `CCA_REMOTE_LAN`，`launch.rs` 的 `KEEP_ENV`）；KitTests 的 `Lan`、说明里的 `lan`
 - 没验证的：真的两台机器、真的 iPhone、Android 手机在同一个 Wi-Fi 里（本地网络的权限、拖着看是不是更跟手）；真的 macOS 防火墙开着、关着时；Linux 上开着防火墙时
 
 ## 中转和配对（M2）

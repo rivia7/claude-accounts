@@ -494,7 +494,7 @@ fun main(argv: Array<String>) {
                     }
                 }
             }
-            // --lan：先列一遍会话（App 里总是列过的：说明里宿主在局域网里的地址在手里，先直接连）
+            // --lan：先列一遍所有配对的会话（像 App 那样；不带时接入只列这一台，RemoteClient.link）
             if ("--lan" in args) client.list()
             main.execute { att.start() }
             CountDownLatch(1).await()

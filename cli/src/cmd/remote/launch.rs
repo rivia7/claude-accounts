@@ -82,7 +82,8 @@ const OFF_RETRY: f64 = 600.0;
 /// launch.log 到这么大就换成 launch.log.1
 const LOG_MAX: u64 = 64 * 1024;
 /// 起的会话只带这些环境变量（再加 TERM、CCA_REMOTE、CCA_REMOTE_HOSTED）：后台进程的环境是 launchd / cron 给的，别的不该带进会话。
-/// CCA_KEYSTORE（密钥存成文件，只给测试）要和启动器自己一样：会话的转接进程照它找配对的密钥
+/// CCA_KEYSTORE（密钥存成文件，只给测试）要和启动器自己一样：会话的转接进程照它找配对的密钥；CCA_REMOTE_LAN（只给测试）同理：
+/// 局域网直连照它开端口（lan.rs），不带的话测试里起的会话在这台机器真的网卡上开
 pub(super) const KEEP_ENV: &[&str] = &[
     "HOME",
     "USER",
@@ -98,6 +99,7 @@ pub(super) const KEEP_ENV: &[&str] = &[
     "CCA_HOME",
     "CCA_HELPER",
     "CCA_KEYSTORE",
+    "CCA_REMOTE_LAN",
     "TZ",
     "CCA_HEADLESS_LINGER",
     "CCA_HEADLESS_IDLE",

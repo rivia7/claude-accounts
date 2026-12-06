@@ -212,7 +212,9 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     r.send(&frame(INPUT, b"run /bin/sh -c env>env.txt;pwd>pwd.txt\n"));
     r.until(|out| has(out, "<ran 0>"));
     let env = fsx::read_text(work.join("env.txt"));
-    for line in ["CCA_REMOTE=1", &format!("CCA_REMOTE_HOSTED={sid}"), "TERM=xterm-256color", "CCA_KEYSTORE=file"] {
+    // CCA_REMOTE_LAN（只给测试，fleet 设成空的）也带着：不然起的会话在这台机器真的网卡上开局域网直连的端口
+    let hosted = format!("CCA_REMOTE_HOSTED={sid}");
+    for line in ["CCA_REMOTE=1", &hosted, "TERM=xterm-256color", "CCA_KEYSTORE=file", "CCA_REMOTE_LAN="] {
         assert!(env.lines().any(|l| l == line), "{line}：{env}");
     }
     for word in ["CCA_TEST_CANARY", "CCA_SELF=", "CCA_TOOL="] {

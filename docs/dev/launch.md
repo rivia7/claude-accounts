@@ -35,7 +35,8 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 模板不分 Team（2026-12-02）：不管在哪个 Team 的服务器上配对的设备都看得到、起得了它；能挑的账号照旧只有会话走那台服务器的（下面「模板不分 Team」）
 - 新会话的大小是那一头说的（列 20～500、行 5～300）：iPhone 上的 App 记着在会话里打字那一刻的窗口（新的宿主就是那时照手机排会话）；从没打过字照屏幕算、高只算一半（键盘会弹出来）。
   `cca remote launch` 用这个终端的大小；Mac 上的 App 用上一次在「远程会话」页开的终端的大小，还没开过是 120x36
-- 刚起的会话服务器可能还不知道：手机接入时服务器说 `no_session` 不算会话结束，45 秒内每 1.5 秒再问（CcaRemoteKit `Attachment` 的 `fresh`）；
+- 刚起的会话服务器可能还不知道：手机接入时服务器说 `no_session` 不算会话结束，45 秒内每 1.5 秒再问（CcaRemoteKit `Attachment` 的 `fresh`；
+  还没列到的先只列那一台电脑，列到了拿说明里局域网的地址直接连：`RemoteClient.learn`）；
   `cca remote launch` 是先等它在 `relay_list` 里出现再接（`start.rs` 的 `FRESH_FOR`、`FRESH_GAP`，同样的 45 秒、1.5 秒）
 - 起的会话的环境只带白名单（`KEEP_ENV`，下面「起的会话」）；模板、日志里没有凭证，不进 `CCA_DIR_PRIVATE`
 - macOS 上后台进程是用户的 LaunchAgent，Linux 上是用户 crontab 里的两行（`@reboot` 和每 10 分钟一次 `serve --if-down`）：都不用 root
@@ -158,9 +159,9 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   另外设的那几样见上面「模型、思考强度、快速模式」；开场白：claude、codex 是
   `-- 开场白`，agy 是 `--prompt-interactive=开场白`），当前目录是模板的文件夹，
   自己一个会话（setsid），标准输入输出是 /dev/null
-- 环境只带 `KEEP_ENV`：`HOME USER LOGNAME PATH LANG LC_ALL LC_CTYPE TMPDIR SHELL SSH_AUTH_SOCK __CF_USER_TEXT_ENCODING CCA_HOME CCA_HELPER CCA_KEYSTORE TZ CCA_HEADLESS_LINGER CCA_HEADLESS_IDLE`，
+- 环境只带 `KEEP_ENV`：`HOME USER LOGNAME PATH LANG LC_ALL LC_CTYPE TMPDIR SHELL SSH_AUTH_SOCK __CF_USER_TEXT_ENCODING CCA_HOME CCA_HELPER CCA_KEYSTORE CCA_REMOTE_LAN TZ CCA_HEADLESS_LINGER CCA_HEADLESS_IDLE`，
   再加 `TERM=xterm-256color`、`CCA_REMOTE=1`、`CCA_REMOTE_HOSTED=会话编号`。后台进程的环境是 launchd / cron 给的，别的不该带进会话；`CCA_KEYSTORE`（密钥存成文件，只给测试）
-  要和启动器一样：会话的转接进程照它找配对的密钥。之后 cca 照常 `child_env`（isolation.md），客户端看到的和在终端里启动的一样
+  要和启动器一样：会话的转接进程照它找配对的密钥；`CCA_REMOTE_LAN`（只给测试）同理：转接进程照它开局域网直连的端口（remote.md「局域网直连」）。之后 cca 照常 `child_env`（isolation.md），客户端看到的和在终端里启动的一样
 - bash 的 `remote_prepare`：`CCA_REMOTE_HOSTED` 有值时不再套一层宿主（已经在无头的宿主里了），但算在宿主里（Codex 的 `--hosted`）；这个变量只认这一次，unset 掉、不传给客户端
 - 起的会话总是用普通屏幕（4.0.2 起，不进全屏：手机上拖着看的是本地的回滚，remote.md「普通屏幕」）：`CCA_REMOTE_HOSTED` 有值时辅助程序的 `inline_screen()` 是真，
   三种工具照它加参数；终端里启动的会话照 `cca remote inline` 的开关
@@ -288,7 +289,7 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   只让远程管理的手机起会话是 `denied`、关掉远程管理以后说明里没有 `m`、MANAGE 是 `denied`；改成只看两样都关、启动器退出。单元：`ops.rs` 的 `asks`、`answers`、`events_and_texts`
 - `tests/remote_host.rs` 的 `headless_sessions`：无头的宿主（参数不对、接入、没人接入时留多久、多久结束）
 - `tests/ios_kit.rs`：`against_the_spec` 的 `launch`（启动器的说明解开、清理——能挑的账号也是，旧版的说明没有 `accounts`——，拼 LAUNCH（带 `a`）、读 LAUNCHED，和 `kit::spec` 对）；`a_phone_launches_a_session`：ccaguest
-  对着真的启动器列模板和能挑的账号、挑 alice 起会话、`--fresh` 接进去；`a_phone_manages_the_host`：ccaguest 对着真的启动器远程管理（假的 cca 是 `MANAGE_CCA`）：只让远程管理的说明
+  对着真的启动器列模板和能挑的账号、挑 alice 起会话、`--fresh` 接进去（起的会话在 127.0.0.1 上开局域网直连的端口：直接连上，说 `direct`）；`a_phone_manages_the_host`：ccaguest 对着真的启动器远程管理（假的 cca 是 `MANAGE_CCA`）：只让远程管理的说明
   （`launch` 是 false、`m`）、再开远程启动、查用量、改别名、重置额度先 `consent` 再带同意（启动器算的范围）、`alias_locked`、恢复默认别名和一起恢复（`team_aliases`、先 `consent` 再带 `--scope`、做完了的那句）、关掉以后 `denied`
 - 回归 11b3c 里远程管理的开关：电脑打不开（不问同意）、App 打开先发 `consent.remote_manage`、同意以后打开（后台进程已经在跑：不重装、不重起）、
   `remote_list_manage.json`、hello 的 `remote_manage`、关掉远程启动时后台进程留着、改成只看一起关掉并卸掉、只开远程管理也装上、关掉不用同意；

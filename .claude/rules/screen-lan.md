@@ -45,6 +45,8 @@ paths:
   （`link.rs` 的 `Link::direct`、`room_direct`，另算的名额 `DIRECT_PER_10S`、`YOUNG_FOR` ↔ 握手的总时限 `relay::HOST_WAIT` ↔ `lan_direct` 里握手说不完的那一段；
   分子进程时关掉的 fd：`closing`）↔ `relay.rs` 的 `handshake_host_from`、`handshake_viewer_in` ↔ server/README.md「局域网直连」↔
   `kit/relay.rs` 的 `SpecPeer::attach_direct` ↔ CcaRemoteKit `Link` 的 `Route.direct`、`Lan.dial`（握完手以前关掉的不交出去：`Gate`）
+- 接入以前要有地址：手机列会话时记下的 `RemoteClient` 的 `lans`（启动器记一个空的），还没列到的先只列那一台（`learn`：列到了没有它说 `no_session` ↔
+  `Attachment` 的 `fresh` 接着问）↔ `start.rs` 的 `fresh`（`cca remote launch` 等列到了才接）
 - 同一个网段、先试哪几个：`lan.rs` 的 `near`（虚拟网卡不算、掩码是 0 不算）、`lan_addrs`（私有地址、`NOT_LAN`、`virtual_iface`）↔ `Lan.swift` 的 `ifaces`（`en`、`bridge`、`lo`）↔ `Lan.kt` 的 `prefixes`、
   `near`、`candidates`；等多久、没成以后多久不再试：`CONNECT_WAIT`、`HANDSHAKE_WAIT`、`SKIP_AFTER_MISS` ↔ `Lan.wait`、`Lan.skipAfterMiss`
 - 防火墙：`firewall_on`、`firewall_said_on`（macOS 的 `socketfilterfw`，认不出的算开着）、`FIREWALL_AGAIN` ↔ `tests/remote_relay.rs` 的 `lan_direct` 里假的 `socketfilterfw` ↔
@@ -52,4 +54,5 @@ paths:
 - 直接连上了的说法：`attach.rs` 的「在同一个局域网里：直接连上了，不经服务器中转」↔ iOS、Android 终端菜单的「局域网直连」「经服务器中转」（`TerminalLink.direct`、`Attachment.direct`）↔
   两份 ccaguest 的 `direct`；手机本地网络的权限：`ios/cca.xcodeproj` 里两处 `NSLocalNetworkUsageDescription` ↔ Android 的 `ACCESS_LOCAL_NETWORK`（清单、
   `tests/android_kit.rs` 的 `PERMISSIONS`、`box.sh` 的 `APK_PERMISSIONS`；没同意时不直接连、问一次：`RemoteClient.lanAllowed` / `lanWanted` ↔ `LocalNetwork`，Android 才有）
-- 测试的开关 `CCA_REMOTE_LAN`（`lan.rs` 的 `wanted_addrs`）↔ `tests/kit/fleet.rs` 的 `Device::new` 设成空的（别的用例都经服务器）↔ `lan_direct`、`lan_direct_from_the_phone` 换成 127.0.0.1
+- 测试的开关 `CCA_REMOTE_LAN`（`lan.rs` 的 `wanted_addrs`）↔ `tests/kit/fleet.rs` 的 `Device::new` 设成空的（别的用例都经服务器）↔ `lan_direct`、`lan_direct_from_the_phone`、
+  `a_phone_launches_a_session` 换成 127.0.0.1（起的会话经 `launch.rs` 的 `KEEP_ENV` 带着它 ↔ `tests/remote_launch.rs` 核对）

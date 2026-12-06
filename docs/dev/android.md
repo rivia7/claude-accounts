@@ -345,7 +345,8 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
     画面接上以前攒着的交完以后 `TermView` 再说一次现在的大小（iPhone 接上以后照 `hostSize` 排的那一下）
   - 大小：HELLO 说自己能缩放，宿主说会话多大（`SIZE` → `hostSize`）终端就排成那么大；报给会话的是这块地方照平常的字号放得下几列几行（等宽字，手机 12px、平板 14px）
   - 局域网直连（4.0.2 起，remote.md「局域网直连」）：`:kit` 的 `Lan.kt`（iPhone 的 `Lan.swift`）：说明里的地址、这台手机的网卡（`NetworkInterface`，只认 `wlan`、`eth`、`ap`、`swlan`、
-    `rndis`、`lo`：Wi-Fi、有线、开热点、USB 共享，不认蜂窝、VPN）、同一个网段、直接连（一处地址 2.5 秒）；`RemoteClient.link` 先试它（列会话时记下的地址，没成的这台电脑一分钟里不再试），
+    `rndis`、`lo`：Wi-Fi、有线、开热点、USB 共享，不认蜂窝、VPN）、同一个网段、直接连（一处地址 2.5 秒）；`RemoteClient.link` 先试它（列会话时记下的地址，还没列到的会话先只列那一台电脑：`learn`；
+    没成的这台电脑一分钟里不再试），
     没成再经服务器。接着时终端的菜单里写着「局域网直连」或「经服务器中转」（不能点，`TermUi.direct`）。Android 17 起（targetSdk 37）连局域网里的地址要「附近的设备」那一组里的
     `ACCESS_LOCAL_NETWORK`，没同意的连接等满了才放弃：没同意时不先试（`RemoteClient.lanAllowed`、`lanWanted` 是 Android 才有的），有能直接连的会话时问一次
     （`LocalNetwork`，`MainActivity` 问；问过记在设置的 `localNetworkAsked`，不再问，用户可以在系统设置里打开）

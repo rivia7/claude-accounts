@@ -109,8 +109,8 @@ public final class RemoteClient: @unchecked Sendable {
     private var requesters = [String: Requester]()
     /// 解开过的账号的状态（配对编号 → 那一份的 n 和解开的）：查的时候告诉服务器手里有哪一份（have），一样的它就不再发
     private var statuses = [String: (n: String, status: HostStatus)]()
-    /// 会话的说明里宿主在局域网里的地址（配对编号 → 会话编号 → SessionInfo.lan）：列会话时记下，接入时先直接连（Lan.swift）。
-    /// 没问到服务器时留着上一次的（服务器连不上、电脑就在这个局域网里时照样接得上）
+    /// 会话的说明里宿主在局域网里的地址（配对编号 → 会话编号 → SessionInfo.lan；启动器是空的）：列会话时记下，接入时先直接连（Lan.swift）；
+    /// 没有这一项的是还没列到的（learn）。没问到服务器时留着上一次的（服务器连不上、电脑就在这个局域网里时照样接得上）
     private var lans = [String: [String: [String]]]()
     /// 直接连没成的电脑（配对编号 → 什么时候，单调时钟）：Lan.skipAfterMiss 里不再试
     private var lanMissed = [String: Double]()
@@ -331,7 +331,8 @@ public final class RemoteClient: @unchecked Sendable {
             }
             // 先起的在前（和 cca 的 remote list 一样：Mac App 照它排；拖动排过的另外照 SessionOrder）
             sessions.sort { $0.info.since < $1.info.since }
-            let lan = Dictionary(sessions.map { ($0.sid, $0.info.lan) }, uniquingKeysWith: { a, _ in a })
+            var lan = Dictionary(sessions.map { ($0.sid, $0.info.lan) }, uniquingKeysWith: { a, _ in a })
+            if let l = launcher, lan[l.sid] == nil { lan[l.sid] = [] } // 启动器的说明里没有地址：记下列到了它（learn）
             lock.withLock { lans[peer.pid] = lan }
             let st = known[peer.pid] == nil ? nil : statusOf(peer.pid, p: p, row: status[peer.pid], now: now)
             return PeerListing(peer: peer, gone: known[peer.pid] == nil, sessions: sessions, failure: nil, status: st, statusServed: served,
@@ -368,6 +369,7 @@ public final class RemoteClient: @unchecked Sendable {
               events: Link.Events) async throws -> Link {
         guard Frame.validSize(cols, rows), let p = store.secret(pKey(peer.pid)) else { throw RemoteFailure("error") }
         let req = try requester(peer.server)
+        try await learn(peer, sid: sid)
         if let l = await direct(peer, sid: sid, p: p, me: req.identity.fp, cols: cols, rows: rows, readOnly: readOnly, first: first,
                                 queue: queue, events: events) {
             return l
@@ -381,6 +383,17 @@ public final class RemoteClient: @unchecked Sendable {
                         rows: rows, readOnly: readOnly, first: first, queue: queue, events: events)
         link.start()
         return link
+    }
+
+    /// 还没列到的会话（刚远程启动的、上次列会话以后才起的）、启动器：先只列这一台电脑，记下会话的说明里宿主在局域网里的地址再接
+    /// （命令行的 cca remote launch 也是等列到了新会话才接）。列到了、里面没有它：服务器上还没有它，和 relay_attach 一样说 no_session
+    /// （刚远程启动的会话 Attachment 隔一会儿再问：问的次数和以前一样，一次一个请求）。没问到服务器、对方取消了配对的照旧往下接，
+    /// 由 relay_attach 说
+    private func learn(_ peer: Peer, sid: String) async throws {
+        guard lock.withLock({ lans[peer.pid]?[sid] == nil }) else { return }
+        guard let got = await list(on: peer.server, [peer]).first, got.failure == nil, !got.gone else { return }
+        // 照这一次列到的说（同时在列的那一次可能先问的、后回来，盖掉 lans）
+        if !got.sessions.contains(where: { $0.sid == sid }), got.launcher?.sid != sid { throw RemoteFailure("no_session") }
     }
 
     /// 局域网直连（Lan.swift）：列会话时记下的说明里有宿主在局域网里的地址、这台手机和它在同一个网段里时先直接连，握完手回 Link；

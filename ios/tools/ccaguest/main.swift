@@ -7,7 +7,7 @@
 //                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片；lan：宿主在局域网里的地址）
 //   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end] [--lan]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
 //                           字节；stderr：state open|retrying（接上时直接连着宿主的，后面一行 direct）、size 会话的列 行（宿主说的）、exit 退出码、
-//                           note 通知的 JSON、closed 原因。--lan：先列一遍会话（App 里总是列过的：说明里宿主在局域网里的地址在手里，先直接连）。
+//                           note 通知的 JSON、closed 原因。--lan：先列一遍所有配对的会话（像 App 那样；不带时接入只列这一台，RemoteClient.link）。
 //                           detached、ended 退出码 0，别的 1。--fresh：刚远程启动的会话（服务器说没有它时 45 秒里接着问）。
 //                           --end：头一次接上就请宿主结束会话（不看说明里说没说结束得了：宿主那头不理的照样接着），stderr 说 end sent|end not_sent。
 //                           --fill：像全屏时一样叫会话照这块屏幕排（Attachment.fill，接上之前就说）

@@ -1189,9 +1189,12 @@ pub fn lan_direct_from_the_phone(t: &mut Ctx, phone: &Phone) {
 }
 
 /// 远程启动（docs/dev/launch.md）：手机（ccaguest，和 App 同一份协议核心）列出来那台机器的启动器和模板，照模板起一个会话，
-/// 马上接进去（刚起的会话服务器可能还不知道：--fresh 接着问）。启动器起的会话里的“cca”是假客户端（CCA_SELF 指着它）
+/// 马上接进去（刚起的会话服务器可能还不知道：--fresh 接着问）。启动器起的会话里的“cca”是假客户端（CCA_SELF 指着它）。
+/// 起的会话在 127.0.0.1 上开局域网直连的端口：手机接入时还没列到它，先只列这一台、拿到说明里的地址，直接连上（4.0.2 总是经服务器）
 pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
-    let (fx, a) = guest_fx(t);
+    let (fx, mut a) = guest_fx(t);
+    a.env.insert("CCA_REMOTE_LAN".to_string(), "127.0.0.1".to_string());
+    a.fake("socketfilterfw", "echo 'Firewall is disabled. (State = 0)'\n");
     let g = Guest::new(&fx, phone, phone.name);
     let (out, _) = pair(&a, &g);
     let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
@@ -1227,6 +1230,7 @@ pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
     let sid = r.out.trim().strip_prefix("launched ").unwrap_or_else(|| panic!("{:?}", r.out)).to_string();
     let mut p = g.attach(&pid, &sid, &["--fresh", "--size", "120x40"]);
     p.wait_open();
+    wait_for("手机直接连上了刚起的会话", secs(10), || has(&p.err(), "direct"));
     wait_for("手机看到会话里的客户端", secs(20), || {
         has(&p.out(), "'--effort', 'high', '--fast-mode', 'on', '--model', 'opus', '--', '看一下 README']>")
     });

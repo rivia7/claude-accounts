@@ -129,7 +129,8 @@
 - `PairInvite.swift`、`Net.swift`：链接、钉住证书的请求（`Requester`：时钟偏了服务器回 `clock` 时按它的时间重发一次）、TCP 连接
 - `Lan.swift`：局域网直连（remote.md「局域网直连」）：说明里的地址（`parse`）、这台手机的网卡（`ifaces`：getifaddrs，只认 `en`、`bridge`、`lo`）、同一个网段（`near`、
   `candidates`）、直接连（`dial`：`Link` 的 `direct`，没有开场白、连上就握手，一处地址 2.5 秒；握完手以前关掉的不交给调用方：`Gate`）。`RemoteClient.link` 先试它（列会话时
-  记下的地址，没问到服务器时留着上一次的；没成的这台电脑一分钟里不再试），没成再要票据经服务器；`Attachment.direct`：现在直接连着
+  记下的地址，没问到服务器时留着上一次的；还没列到的会话先只列那一台电脑：`learn`；没成的这台电脑一分钟里不再试），没成再要票据经服务器；
+  `Attachment.direct`：现在直接连着
 - `Client.swift`：`RemoteClient`（配对、取消配对、列会话、接入）、`RemoteStore`（App 里是钥匙串；`ccaguest` 是目录里的文件）。列会话时带着 `have`
   一起取回各台电脑放上来的账号的状态（`PeerListing.status`、`statusServed`；remote.md「手机上的账号」）
 - `Status.swift`：账号的状态（`statusKeys`、`statusOpen`：解开、`statusPlain` 照第一个字节认压过的（zlib，解出来最多 4 MiB）还是以前的 JSON、核对样子，编号不对、样子不对的账号丢掉）：`HostStatus`、`AccountStatus`（`exhausted`：
@@ -478,7 +479,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 测过的（2026-11-26，一次性的脚本，没进仓库）：KitTests 的 `launch` 对着照文档另写的一份封法（不用 CcaRemoteKit 的代码）出的数据；
   进启动器的那条连接对着假的中转和宿主（头一帧是 LAUNCH、不发 HELLO，别的帧、心跳、拆成两条记录的帧不碍事，样子不对的回话、断开、启动器没来、
   到时间了、调用方不等了）；模拟器里演示模式起会话（`-test-launch`）、截图（`-screen launch`）。和真的 cca 的启动器、真的服务器端到端：`tests/ios_kit.rs` 的
-  `a_phone_launches_a_session`（ccaguest 列出模板和能挑的账号、挑一个照模板起会话、`attach --fresh` 接进去；刚起的会话服务器还不知道时的那几次重试不一定碰得上）。2026-11-27 起会话时挑账号同样这几样测过（KitTests、`a_phone_launches_a_session`、演示模式的截图）。没测的：真机
+  `a_phone_launches_a_session`（ccaguest 列出模板和能挑的账号、挑一个照模板起会话、`attach --fresh` 接进去；刚起的会话服务器还不知道时的那几次重试不一定碰得上；起的会话在 127.0.0.1 上开局域网直连的端口，接进去时直接连上、说 `direct`）。2026-11-27 起会话时挑账号同样这几样测过（KitTests、`a_phone_launches_a_session`、演示模式的截图）。没测的：真机
 
 ## 远程管理
 
