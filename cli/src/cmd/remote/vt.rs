@@ -750,8 +750,11 @@ pub fn replay_bytes(seg: Seg, bytes: &[u8]) -> Vec<u8> {
     }
 }
 
-/// 接入方（或者启动它的终端）的一块输入是不是在打字：整块都是鼠标上报（点、拖、移动、滚轮）和焦点进出（`CSI I`、`CSI O`）
-/// 的不算——手机上滚着看、鼠标从窗口上划过、切到这个窗口，都不该让会话改成照它的大小排（宿主的 `lead`）。认不出来的都算打字
+/// 接入方（或者启动它的终端）的一块输入是不是在打字：整块都是终端自己说的不算——鼠标上报（点、拖、移动、滚轮）、焦点进出
+/// （`CSI I`、`CSI O`），和它对程序的查询的回答、窗口改了大小这类上报（`report_len`）。手机上滚着看、鼠标从窗口上划过、切到这个窗口，
+/// 都不该让会话改成照它的大小排（宿主的 `lead`）；程序问了终端一句、主的那个终端答了，也不是谁在那儿打字：Codex 每次改大小都问
+/// 光标在哪（`CSI 6n`），Antigravity 问键盘协议（`CSI ? u`），算打字的话手机一接上、会话照它排了，电脑上的终端一回答又排回电脑的
+/// 大小（手机上缩得很小）。认不出来的都算打字
 pub fn typing(input: &[u8]) -> bool {
     let mut rest = input;
     while !rest.is_empty() {
@@ -763,25 +766,75 @@ pub fn typing(input: &[u8]) -> bool {
     false
 }
 
-/// 开头是一条鼠标上报、焦点进出时它有几个字节。鼠标上报三种写法：SGR（`CSI < 键 ; 列 ; 行` 加 `M` 按下、`m` 松开；
-/// Claude Code 这些用的）、urxvt（`CSI 键 ; 列 ; 行 M`）、X10（`CSI M` 后面三个字节，各是 32 加上键、列、行）
+/// 开头是一条终端自己说的（不是谁按了键）时它有几个字节：CSI 的（`csi_report`）、字符串的（`str_report`）
 fn report_len(b: &[u8]) -> Option<usize> {
-    let body = b.strip_prefix(b"\x1b[")?;
-    match *body.first()? {
-        b'I' | b'O' => Some(3),
-        b'M' => body.get(1..4).filter(|xyz| xyz.iter().all(|c| *c >= 0x20)).map(|_| 6),
-        first @ (b'<' | b'0'..=b'9') => {
-            let sgr = first == b'<';
-            let nums = &body[usize::from(sgr)..];
-            let end = nums.iter().position(|c| !c.is_ascii_digit() && *c != b';')?;
-            let fields = &nums[..end];
-            let three = fields.split(|c| *c == b';').filter(|f| !f.is_empty() && f.len() <= 5).count() == 3
-                && fields.iter().filter(|c| **c == b';').count() == 2;
-            let fin = nums[end];
-            (three && (fin == b'M' || (sgr && fin == b'm'))).then_some(2 + usize::from(sgr) + end + 1)
-        }
+    match b.get(..2)? {
+        b"\x1b[" => csi_report(&b[2..]).map(|n| 2 + n),
+        b"\x1b]" | b"\x1bP" | b"\x1b_" => str_report(b),
         _ => None,
     }
+}
+
+/// 参数正好是 N 个数（各 1～5 位，中间一个分号）时是哪几个
+fn report_nums<const N: usize>(params: &[u8]) -> Option<[u32; N]> {
+    let mut out = [0u32; N];
+    let mut fields = params.split(|c| *c == b';');
+    for slot in &mut out {
+        let f = fields.next()?;
+        if f.is_empty() || f.len() > 5 || !f.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        *slot = f.iter().fold(0, |n, c| n * 10 + u32::from(c - b'0'));
+    }
+    fields.next().is_none().then_some(out)
+}
+
+/// `CSI` 后面是一条终端自己说的时它有几个字节（不算 `CSI`）：
+/// - 焦点进出：`CSI I`、`CSI O`
+/// - 鼠标上报三种写法：SGR（`CSI < 键 ; 列 ; 行` 加 `M` 按下、`m` 松开；Claude Code 这些用的）、urxvt（`CSI 键 ; 列 ; 行 M`）、
+///   X10（`CSI M` 后面三个字节，各是 32 加上键、列、行）
+/// - 对查询的回答（程序问的那些见 `csi_class`）和终端自己报的：带 `?`、`>` 的都是（设备属性 `CSI ? … c`、`CSI > … c`，
+///   键盘协议的标志 `CSI ? … u`，模式 `CSI ? … $ y`，配色 `CSI ? 997 ; … n`……：按键没有带这两个记号的）；不带记号的认这几种：
+///   状态 `CSI 0 n`、窗口的大小和状态 `CSI … t`（窗口改了大小自己报的 `CSI 48 ; … t` 也是）、`CSI … x`、模式 `CSI … $ y`、
+///   光标在哪 `CSI 行 ; 列 R`——只有 `CSI 1 ; 2～16 R` 不算：带着修饰键的 F3 也是这么写的，分不出来的算打字
+fn csi_report(body: &[u8]) -> Option<usize> {
+    let first = *body.first()?;
+    if first == b'M' {
+        return body.get(1..4).filter(|xyz| xyz.iter().all(|c| *c >= 0x20)).map(|_| 4);
+    }
+    let mark = matches!(first, b'<' | b'?' | b'>').then_some(first);
+    let rest = &body[usize::from(mark.is_some())..];
+    let params = &rest[..rest.iter().take_while(|c| c.is_ascii_digit() || matches!(**c, b';' | b':')).count()];
+    let rest = &rest[params.len()..];
+    let inter = &rest[..rest.iter().take_while(|c| (0x20..=0x2f).contains(*c)).count()];
+    let last = *rest.get(inter.len())?;
+    // 不带记号的那几种回答：参数是几个数（没有子参数）
+    let plain = || !params.is_empty() && params.iter().all(|c| c.is_ascii_digit() || *c == b';');
+    let report = match (mark, inter, last) {
+        (None, b"", b'I' | b'O') => params.is_empty(),
+        (Some(b'<'), b"", b'M' | b'm') | (None, b"", b'M') => report_nums::<3>(params).is_some(),
+        (Some(b'?' | b'>'), _, 0x40..=0x7e) => true,
+        (None, b"", b'n' | b't' | b'x') | (None, b"$", b'y') => plain(),
+        (None, b"", b'R') => report_nums::<2>(params).is_some_and(|[row, col]| row != 1 || !(2..=16).contains(&col)),
+        _ => false,
+    };
+    report.then_some(body.len() - rest.len() + inter.len() + 1)
+}
+
+/// 开头是一条完整的字符串序列（OSC、DCS、APC：终端对查询的回答，像背景色 `OSC 11 ; rgb:… ST`、终端的版本 `DCS > | … ST`、
+/// 图片协议的 `APC G … ST`）时它有几个字节。要在这一块里结束（ST，就是 ESC 加反斜杠；OSC 也认 BEL）、里面有字、没有控制字符：
+/// 没结束的不算——Alt+]、Alt+P、Alt+_ 这几个按键就是 `ESC ]`、`ESC P`、`ESC _` 两个字节；一条回答分两块到的也算了打字（认不出来的那一类）
+fn str_report(b: &[u8]) -> Option<usize> {
+    let osc = b.get(1) == Some(&b']');
+    for (i, c) in b.iter().enumerate().skip(2) {
+        match *c {
+            0x07 if osc && i > 2 => return Some(i + 1),
+            0x1b => return (i > 2 && b.get(i + 1) == Some(&b'\\')).then_some(i + 2),
+            0x20..=0x7e | 0x80..=0xff => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1298,6 +1351,56 @@ mod tests {
             (b"\x1b[97;10;5m", true),
             (b"\x1b[M!!", true),
             (b"", false),
+            // 终端对程序的查询的回答、它自己报的：不是谁在打字
+            (b"\x1b[?5u", false),           // 键盘协议的标志（Antigravity 每次改大小都问）
+            (b"\x1b[24;80R", false),        // 光标在哪（Codex 每次改大小都问）
+            (b"\x1b[20;1R\x1b[?1u", false), // 两条回答一起到
+            (b"\x1b[1;1R", false),          // 光标在左上角
+            (b"\x1b[1;17R", false),         // 第 1 行第 17 列：修饰键到不了 17
+            (b"\x1b[?24;80R", false),       // DECXCPR
+            (b"\x1b[?62;22c", false),       // 设备属性
+            (b"\x1b[>0;276;0c", false),     // DA2
+            (b"\x1b[0n", false),            // 状态
+            (b"\x1b[?997;1n", false),       // 系统换了深色、浅色
+            (b"\x1b[?2026;2$y", false),     // 模式开没开
+            (b"\x1b[4;2$y", false),
+            (b"\x1b[>4;2m", false),                       // modifyOtherKeys 现在是几
+            (b"\x1b[8;24;80t", false),                    // 窗口几行几列
+            (b"\x1b[48;24;80;480;800t", false),           // 窗口改了大小，终端自己报的
+            (b"\x1b[2;1;1;128;128;1;0x", false),          // DECREPTPARM
+            (b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\", false), // 背景色
+            (b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07", false),
+            (b"\x1bP>|xterm.js(5.5.0)\x1b\\", false),  // 终端的版本
+            (b"\x1bP1+r544e=787465726d\x1b\\", false), // XTGETTCAP
+            (b"\x1b_Gi=31;OK\x1b\\", false),           // 图片协议
+            (b"\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[>0;276;0c\x1bP>|x\x1b\\\x1b[?1;2c", false), // 一起来时问的几句一起答
+            (b"\x1b[<64;10;5M\x1b[?5u\x1b[I", false),  // 和滚轮、焦点进出混着
+            // 样子像回答、其实是按键的，和认不出来的：算打字
+            (b"\x1b[1;2R", true), // Shift+F3
+            (b"\x1b[1;5R", true), // Ctrl+F3
+            (b"\x1b[1;16R", true),
+            (b"\x1b[1;1:3R", true), // kitty 键盘协议报的松开 F3
+            (b"\x1b[R", true),
+            (b"\x1b[24R", true),
+            (b"\x1b[24;80;1R", true),
+            (b"\x1b[1;2P", true),     // Shift+F1
+            (b"\x1b[1;5A", true),     // Ctrl+↑
+            (b"\x1b[13;2u", true),    // Shift+回车（kitty 键盘协议）
+            (b"\x1b[27;5;13~", true), // Ctrl+回车（modifyOtherKeys）
+            (b"\x1b[?5u\r", true),    // 回答后面跟着按键
+            (b"y\x1b[?5u", true),
+            (b"\x1b[?5", true), // 不完整的
+            (b"\x1b[n", true),
+            (b"\x1b[4:2$y", true),
+            (b"\x1b]", true),                 // Alt+]
+            (b"\x1bP", true),                 // Alt+Shift+P
+            (b"\x1b_", true),                 // Alt+_
+            (b"\x1b]11;rgb:1e1e/1e1e", true), // 没结束的
+            (b"\x1b]\x07", true),             // 空的
+            (b"\x1bP\x1b\\", true),
+            (b"\x1bP>|x\x07", true),           // BEL 只结束 OSC
+            (b"\x1b]11;rgb:\r0000\x07", true), // 里面有控制字符
+            (b"\x1b^note\x1b\\", true),        // PM、SOS：没有终端拿它们回答
         ];
         for (input, typed) in cases {
             assert_eq!(typing(input), *typed, "{:?}", String::from_utf8_lossy(input));

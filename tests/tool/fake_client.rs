@@ -38,6 +38,8 @@
 //!   scroll N lag=毫秒  （可以带着 keys）每次重画晚这么久才写出去，像隔着网络传回来：收到的滚轮、方向键照样马上翻，画好的几屏按先后
 //!              排着、到点写出去，退出前排着的先写完
 //!   kitty      开 kitty 键盘协议（压一层「消除歧义」：CSI > 1 u，像 Claude Code 那样），再回 <kitty>
+//!   asks       回 <asks>；从这以后窗口大小变了，回 <size 行 列> 之前先问终端两件事（光标在哪 CSI 6n、键盘协议开着哪几项 CSI ? u：
+//!              Codex 每次改大小都问前一句，Antigravity 问后一句），和 <size …> 同一次写出去
 //!   kill       拿 SIGKILL 杀掉自己
 //!   flood      两万行，最后 <flooded>（一次 write）
 //!   dump       四万行（两兆多），最后 <dumped>，马上退出，退出码 6
@@ -56,13 +58,16 @@ use crate::fake::os_text;
 use kit::py::{self, repr_str};
 use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CMDS: &[(&str, crate::Run)] = &[("fake-client", run)];
 
 /// 信号处理函数往这个描述符里写一个字节（信号的号）：管道的另一头由主循环来读
 static WAKE: AtomicI32 = AtomicI32::new(-1);
+
+/// 说过 asks：窗口大小变了先问终端（见最上面）
+static ASKS: AtomicBool = AtomicBool::new(false);
 
 /// 这条线程的 errno 在哪
 fn errno_ptr() -> *mut libc::c_int {
@@ -151,7 +156,8 @@ fn drain(pipe: libc::c_int) -> bool {
 fn signals(pipe: libc::c_int) {
     if drain(pipe) {
         let (rows, cols) = size();
-        say(format!("<size {rows} {cols}>\r\n"));
+        let asks = if ASKS.load(Ordering::Relaxed) { "\x1b[6n\x1b[?u" } else { "" };
+        say(format!("{asks}<size {rows} {cols}>\r\n"));
     }
 }
 
@@ -300,6 +306,9 @@ fn command(line: &[u8], pipe: libc::c_int) {
         scroll(lines, words.contains(&"keys"), lag, pipe);
     } else if cmd == "kitty" {
         say("\x1b[>1u<kitty>\r\n");
+    } else if cmd == "asks" {
+        ASKS.store(true, Ordering::Relaxed);
+        say("<asks>\r\n");
     } else if cmd == "kill" {
         // SAFETY: 给自己发 SIGKILL
         unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };

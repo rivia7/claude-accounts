@@ -51,6 +51,7 @@ pub const MODULE: Module = Module {
         case!(the_other_implementation_and_what_the_host_enforces),
         case!(renames_and_images_from_the_other_machine),
         case!(a_phone_takes_the_size_when_it_attaches),
+        case!(terminal_answers_are_not_typing),
         case!(lan_direct),
         case!(the_link_process_is_killed),
         case!(the_server_restarts_and_the_session_ends_meanwhile),
@@ -1525,6 +1526,86 @@ fn a_phone_takes_the_size_when_it_attaches(t: &mut Ctx) {
     r.send(&frame(DETACH, b""));
     h.expect_since("<size 24 80>", mark);
     drop(r);
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
+}
+
+/// 程序在会话改了大小以后问终端（Codex 每次都问光标在哪 `CSI 6n`，Antigravity 问键盘协议 `CSI ? u`；假客户端的 `asks`）：问的是主的那个终端，
+/// 它的回答是终端自己说的、不是谁在那儿打字——手机一接上会话照它排，那个终端回答了也照旧照手机排。算打字的话会话马上排回电脑的大小、手机上
+/// 缩得很小（4.0.6 及以前，Codex、Antigravity 的会话就是这样）。回答的是这边的终端、是别的机器上不能缩放的接入方都一样；真打了字才照它排
+fn terminal_answers_are_not_typing(t: &mut Ctx) {
+    let (fx, a, b, _asked) = client_fx(t);
+    let other = fx.device("other");
+    fx.machines(&[&a, &b, &other]);
+    let mut peer = SpecPeer::new(&fx, &other);
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show"]));
+    let line = p.out_line();
+    peer.join(line.split_whitespace().nth(1).expect("配对码"));
+    let (rc, out, said) = p.communicate(secs(60));
+    assert_eq!((rc, out.as_str()), (0, "peer other\n"), "{said}");
+    let mut h = session(&a);
+    let found = wait_for("会话的说明", secs(30), || Some(peer.sessions()).filter(|found| !found.is_empty()));
+    let sid = found[0]["sid"].str();
+    let re = regex::bytes::Regex::new(r"(?-u)<size (\d+ \d+)>").expect("正则");
+    let sizes = |h: &Term, mark: usize| -> Vec<String> {
+        re.captures_iter(&h.out()[mark..]).map(|c| String::from_utf8_lossy(&c[1]).into_owned()).collect()
+    };
+    h.send("asks\n");
+    h.expect("<asks>");
+
+    // 手机接上：会话照它排，程序问的那两句到了这边的终端（主的那个），手机没收到
+    let mark = h.mark();
+    let (sock, ch) = peer.attach(sid);
+    let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 4, 0, 40, 0, 20])); // 能缩放，窗口 40 列 20 行
+    r.until(|out| has(out, "<size 20 40>"));
+    let sized = h.expect_since("<size 20 40>", mark);
+    assert!(has(&h.out()[mark..], "\x1b[6n\x1b[?u"), "问的是这边的终端");
+    assert!(!has(&r.out, "\x1b[6n") && !has(&r.out, "\x1b[?u"), "手机不是主的那个：没收到查询");
+
+    // 这边的终端回答了（光标在哪、键盘协议的标志，一次写出来）：不算打字。回答到了程序那儿（行模式的终端把它回显出来：宿主已经看过这一块
+    // 了），手机再打一行字——这中间宿主没说过会话改了大小，程序那儿也没再改过
+    let seen = r.out.len();
+    h.send(b"\x1b[20;1R\x1b[?1u");
+    h.expect_since(r"(\^\[|\x1b)\[20;1R", mark);
+    r.send(&frame(INPUT, b"\x15say phone-typed\n")); // 先清掉这一行里回显的那一截（行模式：不清的话这一行不是 say 开头）
+    r.until(|out| has(&out[seen..], "<phone-typed>"));
+    assert!(!has(&r.out[seen..], "<SIZE"), "会话的大小没变过：{:?}", String::from_utf8_lossy(&r.out[seen..]));
+    h.expect_since("<phone-typed>", sized);
+    assert_eq!(sizes(&h, sized), no_rows());
+
+    // 这边真的打了字：照这边的终端排，也告诉手机
+    let (mark, seen) = (h.mark(), r.out.len());
+    h.send("say typed-here\n");
+    h.expect_since("<size 24 80>", mark);
+    r.until(|out| has(&out[seen..], "<SIZE 80 24>"));
+    r.send(&frame(DETACH, b""));
+    drop(r);
+
+    // 别的机器上不能缩放的接入方（电脑上的终端，窗口比这边的大：会话的大小不变）打了字，它成了主的那个。手机再接上：会话又照手机排，
+    // 程序问的到了那个接入方，它回答了也不算打字
+    let (sock, ch) = peer.attach(sid);
+    let mut m = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    m.send(&frame(HELLO, &[1, 0, 0, 100, 0, 30]));
+    m.until(|out| has(out, "<typed-here>")); // 回放
+    m.send(&frame(INPUT, b"say from-the-desk\n"));
+    m.until(|out| has(out, "<from-the-desk>"));
+    let (mark, seen) = (h.mark(), m.out.len());
+    let (sock, ch) = peer.attach(sid);
+    let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 4, 0, 40, 0, 20]));
+    r.until(|out| has(out, "<size 20 40>"));
+    let sized = h.expect_since("<size 20 40>", mark);
+    m.until(|out| has(&out[seen..], "\x1b[6n\x1b[?u"));
+    assert!(!has(&h.out()[mark..sized], "\x1b[6n\x1b[?u<size 20 40>") && !has(&r.out, "\x1b[6n"), "只问主的那个");
+    m.send(&frame(INPUT, b"\x1b[20;1R\x1b[?1u"));
+    m.until(|out| has(&out[seen..], "[20;1R")); // 回显
+    r.send(&frame(INPUT, b"\x15say phone-again\n"));
+    r.until(|out| has(out, "<phone-again>"));
+    assert!(!has(&r.out, "<SIZE 80 24>"), "会话没排回电脑的大小：{:?}", String::from_utf8_lossy(&r.out));
+    h.expect_since("<phone-again>", sized);
+    assert_eq!(sizes(&h, sized), no_rows());
+
     h.send("exit 0\n");
     assert_eq!(h.wait(), 0);
 }
