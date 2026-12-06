@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.3", title: "Android 手机、iPad 分屏时打开远程会话不再先弹键盘", points: [
+            .init(symbol: "keyboard.chevron.compact.down",
+                  text: "Android 手机分屏、开小窗时，iPad 分屏、侧拉、在台前调度里开小窗时，打开远程会话不再自己弹出键盘、占掉大半个窗口，点一下终端再弹；整个屏幕显示时照旧一打开就弹，连着实体键盘时照旧直接打字。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "Android 要新版的 App，iPad 要 TestFlight 上的新版；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.2", title: "手机上翻看远程会话更跟手，同一网络里直接连", points: [
             .init(symbol: "text.alignleft",
                   text: "从手机、其他电脑远程启动的会话改用普通屏幕：Claude Code、Codex 不进全屏，输出留在终端的滚动记录里，在手机上上下滑动不用等服务器来回。在「远程会话」页打开「终端里启动的会话也用普通屏幕」后，终端中用 cca 启动的会话也这样。"),

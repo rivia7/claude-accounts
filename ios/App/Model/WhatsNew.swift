@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 34, date: "12 月 6 日", title: "iPad 分屏时打开远程会话不再先弹键盘", points: [
+            .init(symbol: "keyboard.chevron.compact.down", text: "iPad 分屏、侧拉、在台前调度里开小窗时，打开远程会话不再自己弹出键盘、占掉大半个窗口，点一下终端再弹；整个屏幕显示时照旧一打开就弹，连着实体键盘时照旧直接打字。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 33, date: "12 月 6 日", title: "翻看远程会话更跟手，同一网络里直接连", points: [
             .init(symbol: "hand.draw", text: "远程启动的 Claude Code、Codex 会话改用普通屏幕：上下滑动在手机上直接翻，不用等服务器来回；能往回翻的行数从 500 加到 5000 行，接入时之前的输出照当时的宽度显示。"),
             .init(symbol: "wifi", text: "手机和电脑在同一个网络里时直接连接，不经服务器中转（第一次会问能否连接本地网络上的设备），终端的菜单里写着「局域网直连」或「经服务器中转」；电脑名字右边的「⋯」里可以改这两项。要电脑上的 cca 更新到 4.0.2。"),

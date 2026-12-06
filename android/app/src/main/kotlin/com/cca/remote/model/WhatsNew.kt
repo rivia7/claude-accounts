@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.3",
+            title = "分屏时打开远程会话不再先弹键盘",
+            points = listOf(
+                CardPoint(Glyph.KeyboardDown, "分屏、开小窗时（像折叠屏上左右分屏）打开远程会话，不再自己弹出键盘、占掉大半个窗口，点一下终端再弹；整个屏幕显示时照旧一打开就弹，连着实体键盘时照旧直接打字。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.2",
             title = "翻看远程会话更跟手，同一网络里直接连",
             points = listOf(
