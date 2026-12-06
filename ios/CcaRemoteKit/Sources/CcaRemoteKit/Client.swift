@@ -109,6 +109,11 @@ public final class RemoteClient: @unchecked Sendable {
     private var requesters = [String: Requester]()
     /// 解开过的账号的状态（配对编号 → 那一份的 n 和解开的）：查的时候告诉服务器手里有哪一份（have），一样的它就不再发
     private var statuses = [String: (n: String, status: HostStatus)]()
+    /// 会话的说明里宿主在局域网里的地址（配对编号 → 会话编号 → SessionInfo.lan）：列会话时记下，接入时先直接连（Lan.swift）。
+    /// 没问到服务器时留着上一次的（服务器连不上、电脑就在这个局域网里时照样接得上）
+    private var lans = [String: [String: [String]]]()
+    /// 直接连没成的电脑（配对编号 → 什么时候，单调时钟）：Lan.skipAfterMiss 里不再试
+    private var lanMissed = [String: Double]()
     /// 配对时告诉对方这台设备叫什么
     public var deviceName: String
 
@@ -326,6 +331,8 @@ public final class RemoteClient: @unchecked Sendable {
             }
             // 先起的在前（和 cca 的 remote list 一样：Mac App 照它排；拖动排过的另外照 SessionOrder）
             sessions.sort { $0.info.since < $1.info.since }
+            let lan = Dictionary(sessions.map { ($0.sid, $0.info.lan) }, uniquingKeysWith: { a, _ in a })
+            lock.withLock { lans[peer.pid] = lan }
             let st = known[peer.pid] == nil ? nil : statusOf(peer.pid, p: p, row: status[peer.pid], now: now)
             return PeerListing(peer: peer, gone: known[peer.pid] == nil, sessions: sessions, failure: nil, status: st, statusServed: served,
                                launcher: launcher)
@@ -361,15 +368,42 @@ public final class RemoteClient: @unchecked Sendable {
               events: Link.Events) async throws -> Link {
         guard Frame.validSize(cols, rows), let p = store.secret(pKey(peer.pid)) else { throw RemoteFailure("error") }
         let req = try requester(peer.server)
+        if let l = await direct(peer, sid: sid, p: p, me: req.identity.fp, cols: cols, rows: rows, readOnly: readOnly, first: first,
+                                queue: queue, events: events) {
+            return l
+        }
         let t = try await req.post("relay_attach", ["sid": sid, "pid": peer.pid])
         guard let tid = t["tid"] as? String, tid.count == 32, Bytes.unhex(tid) != nil, let ts = t["tkey"] as? String,
               let tkey = Bytes.unb64(ts), tkey.count == 32, let port = jsonInt(t["port"]), (1...65535).contains(port),
               let channel = Channel(p: p, pid: peer.pid, sid: sid, fpH: peer.fp, fpV: req.identity.fp)
         else { throw RemoteFailure("error") }
-        let link = Link(host: peer.server.host, port: UInt16(port), tid: tid, tkey: tkey, channel: channel, cols: cols, rows: rows,
-                        readOnly: readOnly, first: first, queue: queue, events: events)
+        let link = Link(host: peer.server.host, port: UInt16(port), route: .relay(tid: tid, tkey: tkey), channel: channel, cols: cols,
+                        rows: rows, readOnly: readOnly, first: first, queue: queue, events: events)
         link.start()
         return link
+    }
+
+    /// 局域网直连（Lan.swift）：列会话时记下的说明里有宿主在局域网里的地址、这台手机和它在同一个网段里时先直接连，握完手回 Link；
+    /// 没成回 nil（照旧经服务器），这台电脑 Lan.skipAfterMiss 里不再试。启动器的说明里没有地址：远程启动、远程管理总是经服务器
+    private func direct(_ peer: Peer, sid: String, p: Bytes, me: String, cols: Int, rows: Int, readOnly: Bool, first: Bytes?,
+                        queue: DispatchQueue, events: Link.Events) async -> Link? {
+        let now = monotonic()
+        let addrs = lock.withLock { () -> [String] in
+            if let t = lanMissed[peer.pid], now - t < Lan.skipAfterMiss { return [] }
+            return lans[peer.pid]?[sid] ?? []
+        }
+        guard !addrs.isEmpty else { return nil }
+        let near = Lan.candidates(addrs, mine: Lan.ifaces())
+        guard !near.isEmpty else { return nil }
+        for a in near {
+            guard let channel = Channel(p: p, pid: peer.pid, sid: sid, fpH: peer.fp, fpV: me) else { return nil }
+            if let l = await Lan.dial(host: a.host, port: a.port, channel: channel, cols: cols, rows: rows, readOnly: readOnly,
+                                      first: first, queue: queue, events: events) {
+                return l
+            }
+        }
+        lock.withLock { lanMissed[peer.pid] = monotonic() }
+        return nil
     }
 
     /// 请那台机器上的启动器照模板起一个新的会话（Launch.swift）：进启动器（票据、开场白、握手都和接入会话一样），头一帧说要起哪个

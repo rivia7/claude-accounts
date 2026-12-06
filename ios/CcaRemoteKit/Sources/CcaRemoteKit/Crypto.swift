@@ -251,9 +251,14 @@ public struct SessionInfo: Sendable, Equatable {
     public let canImage: Bool
     /// 别名最多几个字（辅助程序的 ALIAS_MAX）
     public static let aliasMax = 40
+    /// 宿主在局域网里的地址（`a.b.c.d:端口`，照说明里的先后，最多 lanMax 个）：这台手机和它在同一个网段里时，接入先直接连过去（局域网直连，
+    /// Lan.swift）。那台电脑关了局域网直连、开着防火墙、不在局域网里，旧版的宿主不给，都是空的
+    public let lan: [String]
+    /// 说明里最多几个地址（辅助程序 lan.rs 的 MAX_ADDRS）
+    public static let lanMax = 4
 
     public init(machine: String, tool: String, name: String, cwd: String, since: Double, viewOnly: Bool, aid: String = "", canEnd: Bool = false,
-                topic: String = "", alias: String = "", canRename: Bool = false, canImage: Bool = false) {
+                topic: String = "", alias: String = "", canRename: Bool = false, canImage: Bool = false, lan: [String] = []) {
         self.machine = machine
         self.tool = tool
         self.name = name
@@ -266,6 +271,7 @@ public struct SessionInfo: Sendable, Equatable {
         self.alias = alias
         self.canRename = canRename && !viewOnly
         self.canImage = canImage && !viewOnly
+        self.lan = Array(lan.filter { Lan.parse($0) != nil }.prefix(Self.lanMax))
     }
 }
 
@@ -284,5 +290,6 @@ func dirOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Sessio
     return SessionInfo(machine: clean(j["machine"], 48), tool: clean(j["tool"], 16), name: clean(j["name"], 48), cwd: clean(j["cwd"], 200),
                        since: since, viewOnly: j["access"] as? String == "view", aid: aid, canEnd: jsonBool(j["end"]) == true,
                        topic: clean(topic, SessionInfo.topicMax), alias: clean(line(j["alias"]), SessionInfo.aliasMax),
-                       canRename: jsonBool(j["rename"]) == true, canImage: jsonBool(j["image"]) == true)
+                       canRename: jsonBool(j["rename"]) == true, canImage: jsonBool(j["image"]) == true,
+                       lan: (j["lan"] as? [Any] ?? []).compactMap { $0 as? String })
 }

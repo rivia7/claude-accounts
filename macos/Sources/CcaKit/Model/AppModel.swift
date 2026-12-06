@@ -2260,6 +2260,12 @@ final class AppModel {
         runRemote(.remoteSwitch(on: on), failureTitle: on ? "打开远程会话失败" : "关闭远程会话失败")
     }
 
+    /// 「远程会话」页的另外两个开关：在终端里启动的会话也用普通屏幕、局域网直连（9.1 的 `inline` / `lan` 是 nil 的旧版 cca 不给）
+    func setRemoteSetting(_ setting: RemoteSetting, _ on: Bool) {
+        let what = setting == .inline ? "普通屏幕" : "局域网直连"
+        runRemote(.remoteSetting(setting, on: on), failureTitle: on ? "打开\(what)失败" : "关闭\(what)失败")
+    }
+
     /// 配对过的那台机器能对这台 Mac 的会话做什么
     func setRemoteAccess(_ peer: RemotePeer, _ access: RemoteAccess) {
         guard peer.incoming != access else { return }

@@ -2,7 +2,8 @@
 //! 共用（docs/dev/ios.md、docs/dev/android.md「测试」）。两份照同一份文档写，测的也是同一套；[`Phone`] 说测哪一份。
 //! - [`against_the_spec`]：kit::spec（照 server/README.md 独立写的那一份）出数据，那一份的对照程序（iPhone 的 ios/Tests/KitTests、
 //!   Android 的 ccaguest kit-tests）逐项核对；它封的配对消息、发的记录、拼的 LAUNCH、签名再拿回这边核对（签名用 ssh-keygen -Y verify）
-//! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_launches_a_session`]、
+//! - [`pair_list_attach_type`]、[`wrong_pin_and_used_code`]、[`session_ends`]、[`a_phone_renames_and_pastes`]、
+//!   [`lan_direct_from_the_phone`]、[`a_phone_launches_a_session`]、
 //!   [`a_phone_manages_the_host`]、[`pushes_reach_the_phone`]、[`accounts_reach_the_phone`]：整条路。box 上是真的 cca（辅助程序：
 //!   在宿主里运行的会话、remote-pair-show --web），手机那一头是 ccaguest（和 App 用的是同一份协议核心：钉住证书的 HTTPS、TCP 进数据端口）：
 //!   扫二维码（链接）配对、列会话、接入、敲键、只看、取消配对、远程启动、远程管理；登记推送，会话里的通知、额度的通知经服务器、推送网关
@@ -52,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 475;
+pub const KIT_CHECKS: u32 = 487;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -135,10 +136,15 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             // 能操作的配对：改得了名、贴得了图片；不是 true 的（字、数）不算
             "tools" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "control", "rename" => true, "image" => true }),
             "tools_odd" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "rename" => "yes", "image" => 1 }),
+            // 宿主在局域网里的地址（和辅助程序 far.rs 的 lan_of 的测试同一份）：样子不对的、端口是 0 的、不是字的不要，最多 4 个
+            "lan" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "lan" => list![
+                "192.168.1.20:52011", "x", "[::1]:3", "10.0.0.5:0", 5, "192.0.2.10:5", "198.51.100.7:9", "203.0.113.9:9", "192.0.2.11:8"
+            ] }),
             "want" => obj! {
                 "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd[..200], "since" => 1763800000.5, "view" => true,
                 "topic" => format!("修 登录{}", "长".repeat(76)),
-                "alias" => format!("部署 脚本{}", "名".repeat(35))
+                "alias" => format!("部署 脚本{}", "名".repeat(35)),
+                "lan" => list!["192.168.1.20:52011", "192.0.2.10:5", "198.51.100.7:9", "203.0.113.9:9"]
             }
         },
     );
@@ -460,6 +466,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         },
         // 电脑上 cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of；没有原因码的不要，共享设置的那几项清理过）
         "cca" => "3.8.0\u{202e}", "update" => "3.8.1\u{202e}", "android" => "3.7.9\u{202e}", "remote" => true, "allow" => "view", "cost_line" => true,
+        // 普通屏幕、局域网直连的开关（host_of 的 inline、lan）
+        "inline" => true, "lan" => false,
         // 自动审查的等效模型（host_of 的 cost_review）：不像模型名的、重复的不要，没写名字的用模型名，现在按的那个不在能选的里面时补上
         "cost_review" => obj! {
             "model" => "codex-auto-review", "as" => "gpt-6-astra", "default" => "gpt-6-luna",
@@ -1129,6 +1137,57 @@ pub fn a_phone_renames_and_pastes(t: &mut Ctx, phone: &Phone) {
     assert_eq!(std::fs::read_dir(&paste_dir).map(|d| d.count()).unwrap_or(0), 1, "存下的只有贴上的那一张");
 }
 
+/// 局域网直连（docs/dev/remote.md「局域网直连」）：box 的转接进程在 127.0.0.1 上开端口（CCA_REMOTE_LAN 换掉照网卡找的地址）、写进会话的说明；
+/// 手机（ccaguest，和 App 同一份协议核心）列出来看得到这个地址，它的本机网卡和 127.0.0.1 在同一个网段里，接入时先直接连过去
+/// （说 direct），敲的、输出照常。box 关了局域网直连：说明里没了，手机照旧经服务器
+pub fn lan_direct_from_the_phone(t: &mut Ctx, phone: &Phone) {
+    let (fx, mut a) = guest_fx(t);
+    a.env.insert("CCA_REMOTE_LAN".to_string(), "127.0.0.1".to_string());
+    a.fake("socketfilterfw", "echo 'Firewall is disabled. (State = 0)'\n");
+    let g = Guest::new(&fx, phone, phone.name);
+    let (out, _) = pair(&a, &g);
+    let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
+    // 服务器给每台设备的请求限了流：别问得太勤
+    let listed = |want: bool| {
+        wait_for("手机列出来的说明里的地址", secs(40), || {
+            let r = one_session(&g);
+            if r["lan"].list().is_empty() == want {
+                std::thread::sleep(Duration::from_secs(1));
+                return None;
+            }
+            Some(r)
+        })
+    };
+    let r = listed(true);
+    let lan: Vec<&str> = r["lan"].list().iter().map(Value::str).collect();
+    assert!(lan.len() == 1 && relay::matches(r"^127\.0\.0\.1:[0-9]+$", lan[0]), "{r}");
+    let sid = r["sid"].str().to_string();
+
+    let mut p = g.attach(&pid, &sid, &["--lan"]);
+    p.wait_open();
+    wait_for("手机说直接连上了", secs(10), || has(&p.err(), "direct"));
+    let mark = h.mark();
+    p.type_in(b"say over-the-lan\r");
+    h.expect_since("<over-the-lan>", mark);
+    wait_for("手机收到会话的输出", secs(20), || has(&p.out(), "<over-the-lan>"));
+    assert_eq!(p.finish(), 0, "{}", String::from_utf8_lossy(&p.err()));
+
+    // 关了：说明里没有地址了，手机照旧经服务器
+    a.ok(&["remote-set", "lan", "off"]);
+    listed(false);
+    let mut p = g.attach(&pid, &sid, &["--lan"]);
+    p.wait_open();
+    let mark = h.mark();
+    p.type_in(b"say via-the-relay\r");
+    h.expect_since("<via-the-relay>", mark);
+    wait_for("手机收到会话的输出", secs(20), || has(&p.out(), "<via-the-relay>"));
+    assert_eq!(p.finish(), 0);
+    assert!(!has(&p.err(), "direct"), "{}", String::from_utf8_lossy(&p.err()));
+    h.send(b"exit 0\r");
+    assert_eq!(h.wait(), 0);
+}
+
 /// 远程启动（docs/dev/launch.md）：手机（ccaguest，和 App 同一份协议核心）列出来那台机器的启动器和模板，照模板起一个会话，
 /// 马上接进去（刚起的会话服务器可能还不知道：--fresh 接着问）。启动器起的会话里的“cca”是假客户端（CCA_SELF 指着它）
 pub fn a_phone_launches_a_session(t: &mut Ctx, phone: &Phone) {
@@ -1277,6 +1336,15 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
         r.err
     );
     assert!(said().contains("cost line on |grant= |"), "{}", said());
+    gap();
+    // 普通屏幕、局域网直连：那台机器运行 cca remote inline on、cca remote lan off，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "inline", "on"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 之后在终端里启动的会话也用普通屏幕"), "{}", r.err);
+    assert!(said().contains("remote inline on |grant= |"), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "lan", "off"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已关闭局域网直连"), "{}", r.err);
+    assert!(said().contains("remote lan off |grant= |"), "{}", said());
     gap();
     // 自动审查的等效模型：那台机器运行 cca cost review 那个模型，做完说 cca 说的那句
     let r = g.run(&["manage", &pid, "cost_review", "gpt-6-astra"]);
@@ -1566,6 +1634,8 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
     );
     assert_eq!(acct["team"].str(), team["name"].str(), "{acct}");
     assert_eq!((st["allow"].str(), st["remote"].clone()), ("control", Value::Bool(false)), "{st}");
+    // 普通屏幕、局域网直连的开关（config.json 里没写：普通屏幕关着、局域网直连开着，host_of）
+    assert_eq!((st["inline"].clone(), st["lan"].clone()), (Value::Bool(false), Value::Bool(true)), "{st}");
     // 「状态栏里显示本次金额」的开关（config.json 里没写：开着，host_of）；alice 没在用，没有本次金额（row_of）
     assert_eq!((st["cost_line"].clone(), acct["usd"].clone(), acct["usd_n"].f64()), (Value::Bool(true), Value::Null, 0.0), "{st}");
     // 自动审查的等效模型（config.json 里没写：默认的 gpt-6-luna；能选的照 cca 的价格表，名字是 cca 给的）

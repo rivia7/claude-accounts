@@ -88,6 +88,7 @@
   - `login.md` — Team 给的登录密码、登录时自动填：`cmd_login_page`、`team_password`
   - `rename-paste.md` — 远程会话的别名、往会话里贴图片（`RENAME` / `IMAGE` 帧、App 和手机上的「重命名…」、粘贴图片）：`cmd_remote` 的 `rename)`
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
+  - `screen-lan.md` — 远程会话的普通屏幕（不进全屏、回放分段）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：

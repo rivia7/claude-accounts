@@ -55,19 +55,27 @@ pub const CMDS: &[Cmd] = &[
 /// 的 --settings 里挡住 ~/.cca 里的登录凭证，交互的会话再带上 cca 的状态栏命令（记下套餐，做完了、在等你时推通知：`agy_launch_args`）；
 /// Codex 干活的会话（交互的、exec、review）带上挡住登录凭证的权限配置（guard.rs 的 `codex_guard_args`），交互的会话再带上推通知的
 /// notify（`codex_launch_args`）。凭证挡不住时（用户自己指定了沙箱……）LAUNCH_NOTE 是原因，bash 启动前说一句；挡住了、用不着的是空的。
-/// `--hosted`（`py launch-args 账号 --hosted -- …`）：这次放进会话宿主（bash 的 HOSTCMD 不空），Codex 另让它把在等你写成终端的通知序列
+/// `--hosted`（`py launch-args 账号 --hosted -- …`）：这次在会话宿主里（bash 的 HOSTED），Codex 另让它把在等你写成终端的通知序列。
+/// `--inline`：这次用普通屏幕（`py env` 的 ACC_INLINE，remote/manage.rs 的 `inline_screen`）：Codex 加 --no-alt-screen，agy 的
+/// 渲染模式是整个全屏的这一次改回默认的（Claude Code 的在 `py env` 的 ACC_ARGS 里：`run_args`）
 pub fn cmd_launch_args(args: &[String]) -> R<()> {
-    let hosted = args.get(1).is_some_and(|a| a == "--hosted");
-    let at = if hosted { 2 } else { 1 };
-    if args.get(at).map(String::as_str) != Some("--") {
-        return Err(Fail::Die(format!("TypeError: cmd_launch_args 的参数不对（给了 {} 个）", args.len())));
+    let (mut hosted, mut inline) = (false, false);
+    let mut at = 1;
+    loop {
+        match args.get(at).map(String::as_str) {
+            Some("--hosted") => hosted = true,
+            Some("--inline") => inline = true,
+            Some("--") => break,
+            _ => return Err(Fail::Die(format!("TypeError: cmd_launch_args 的参数不对（给了 {} 个）", args.len()))),
+        }
+        at += 1;
     }
     let user = &args[at + 1..];
     let (out, note) = match t().kind {
-        Kind::Agy => super::agy::agy_launch_args(&args[0], user),
+        Kind::Agy => super::agy::agy_launch_args(&args[0], user, inline),
         Kind::Codex => {
             let (mut out, note) = super::guard::codex_guard_args(&args[0], user);
-            out.extend(super::codex::codex_launch_args(&args[0], user, hosted));
+            out.extend(super::codex::codex_launch_args(&args[0], user, hosted, inline));
             (out, note)
         }
         Kind::Claude => (Vec::new(), None),
@@ -147,6 +155,9 @@ pub fn cmd_env(args: &[String]) -> R<()> {
         ("CCA_MIN_TRUST", c.at("min_trust")),
         // 远程会话的开关（cca remote on）：开着时 run_account 把客户端放进会话宿主里运行
         ("CFG_REMOTE", V::from(if super::remote::remote_on(&c) { "1" } else { "" })),
+        // 这次用普通屏幕（remote/manage.rs 的 inline_screen：远程启动的会话、cca remote inline on）：run_account 照它给 py launch-args
+        // 加 --inline（Codex、agy）；Claude Code 的在下面的 ACC_ARGS 里
+        ("ACC_INLINE", V::from(if super::remote::inline_screen() { "1" } else { "" })),
     ]);
     sh_array("ACC_ARGS", &t().run_args(&key, &v));
     sh_array("ACC_FLAGS", &t().flags());
@@ -177,12 +188,17 @@ pub fn api_env(v: &Dict) -> Dict {
 /// 第三方 API 账号的 claude --settings：key 由 apiKeyHelper 现取（回调 cca _api-key，不进环境变量），
 /// 地址、模型写在 env 里。--settings 的优先级高于共享的 settings.json 和进程环境，谁也盖不掉它们。另带着 claude_hooks
 pub fn api_settings(key: &str, v: &Dict) -> String {
+    json::dumps(&V::Dict(api_settings_dict(key, v)), json::LINE)
+}
+
+/// `api_settings` 的那一份，还没写成 JSON（`run_args` 还要往里加）
+fn api_settings_dict(key: &str, v: &Dict) -> Dict {
     let helper = format!("{} _api-key {}", sh_quote(&SELF_PATH), sh_quote(&acct_id(key, t())));
     let settings = dict! { "apiKeyHelper" => helper, "env" => api_env(v) };
     if let Some(h) = claude_hooks(key) {
         settings.set("hooks", h);
     }
-    json::dumps(&V::Dict(settings), json::LINE)
+    settings
 }
 
 /// 经 --settings 交给 Claude Code 的 hooks：SessionStart（会话开始、续接、/clear、压缩以后）回调 cca _session-start 账号目录名，
@@ -1375,11 +1391,12 @@ impl Tool {
         match self.kind {
             // 这个账号自己的目录加成工作目录（cca_dir_args）；再加 --settings：hooks（claude_hooks：记下会话是哪个账号的，
             // 远程会话开着时还有「做完了 / 在等你」），官方账号的还有 cca 的状态栏（meter/claude.rs 的 status_line：本次金额、
-            // 5 小时 / 每周的额度），第三方 API 账号的还有地址、模型和 apiKeyHelper
+            // 5 小时 / 每周的额度），第三方 API 账号的还有地址、模型和 apiKeyHelper；这次用普通屏幕时（remote/manage.rs 的
+            // inline_screen）再加 tui：default 是不进全屏的那一种（盖过共享 settings.json 里的 "tui": "fullscreen"，实测 2.1.337）
             Kind::Claude => {
                 let mut out = cca_dir_args(key);
-                let settings = match v.as_dict() {
-                    Some(d) => Some(api_settings(key, &d)),
+                let s = match v.as_dict() {
+                    Some(d) => api_settings_dict(key, &d),
                     None => {
                         let s = Dict::new();
                         if let Some(h) = claude_hooks(key) {
@@ -1388,12 +1405,15 @@ impl Tool {
                         if let Some(line) = super::meter::claude::status_line(key) {
                             s.set("statusLine", line);
                         }
-                        (!s.is_empty()).then(|| json::dumps(&V::Dict(s), json::LINE))
+                        s
                     }
                 };
-                if let Some(s) = settings {
+                if super::remote::inline_screen() {
+                    s.set("tui", "default");
+                }
+                if !s.is_empty() {
                     out.push("--settings".to_string());
-                    out.push(s);
+                    out.push(json::dumps(&V::Dict(s), json::LINE));
                 }
                 out
             }

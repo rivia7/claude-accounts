@@ -96,6 +96,8 @@ enum CcaCommand: Sendable, Hashable {
     case remoteList(local: Bool, auto: Bool)
     /// 远程会话的开关（`cca remote on|off`）。
     case remoteSwitch(on: Bool)
+    /// 「远程会话」的另外两个开关（`cca remote inline|lan on|off`，PROTOCOL 9.2）：要 9.1 的 `inline` / `lan` 不是 nil（4.0.1 起）。
+    case remoteSetting(RemoteSetting, on: Bool)
     /// 配对的那台机器能对这台 Mac 的会话做什么（`cca remote allow <配对的 id> control|view|none`）。
     case remoteAllow(peer: String, access: RemoteAccess)
     /// 取消配对（`cca remote unpair <配对的 id>`）。
@@ -178,7 +180,7 @@ enum CcaCommand: Sendable, Hashable {
         switch self {
         case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
-             .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
+             .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped: return nil
@@ -191,7 +193,7 @@ enum CcaCommand: Sendable, Hashable {
         case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k): return k
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
-             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
+             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped: return nil
@@ -258,6 +260,7 @@ enum CcaCommand: Sendable, Hashable {
         case .fpThreshold(_, let p): return prefix + ["fingerprint", "threshold", String(p)]
         case .remoteList(let local, _): return ["remote", "list"] + (local ? ["--local"] : []) + ["--json"]
         case .remoteSwitch(let on): return ["remote", on ? "on" : "off"]
+        case .remoteSetting(let s, let on): return ["remote", s.rawValue, on ? "on" : "off"]
         case .remoteAllow(let peer, let access): return ["remote", "allow", peer, access.rawValue]
         case .remoteUnpair(let peer): return ["remote", "unpair", peer]
         case .remoteEnd(let session): return ["remote", "end", session]
@@ -320,7 +323,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costLine: return 30   // 只改 config.json
         case .costReview: return 30   // 只改 config.json（重新统计在后台，不等）
         case .remoteList, .remoteAllow, .remoteUnpair: return 40   // 问一次服务器（签名、直连），取消配对被限流时还要再试两次
-        case .remoteSwitch: return 30
+        case .remoteSwitch, .remoteSetting: return 30   // 只改 config.json
         case .remoteEnd: return 40   // 里面的程序不理会时 cca 等宿主强行结束它（5 秒），再等它收场
         case .remoteRename: return 40   // 别的机器上的会话：问一次服务器、等宿主回话
         case .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove: return 30   // 只读写这台 Mac 上的文件
@@ -341,7 +344,7 @@ enum CcaCommand: Sendable, Hashable {
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold,
-             .remoteList, .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
+             .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
              .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return false
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped: return true   // 改账号表、同步路由器：半路杀掉会留下一半
         }
@@ -370,7 +373,7 @@ enum CcaCommand: Sendable, Hashable {
         case .fpThreshold: return "fp-threshold"
         case .remoteList, .remoteTemplates: return nil   // AppModel 保证一次一个
         case .remoteStart: return "remote-start"   // 在别的机器上起会话：一个接一个（那台机器的启动器 3 秒内只认同一台的一次），不和改配对表的排队
-        case .remoteSwitch, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove:
+        case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove:
             return "remote"   // 改配对表、开关、模板、结束会话、改名：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个

@@ -71,6 +71,10 @@ func remoteProtocolTests() {
           && !CcaCommand.remoteList(local: false, auto: false).isBackground && !auto.runsToCompletion && auto.tool == nil && auto.key == nil)
     check("只要这台 Mac 上的", CcaCommand.remoteList(local: true, auto: false).arguments == ["remote", "list", "--local", "--json"])
     check("开关", CcaCommand.remoteSwitch(on: true).arguments == ["remote", "on"] && CcaCommand.remoteSwitch(on: false).arguments == ["remote", "off"])
+    check("另外两个开关：普通屏幕、局域网直连（和改配对表的排队）",
+          CcaCommand.remoteSetting(.inline, on: true).arguments == ["remote", "inline", "on"]
+          && CcaCommand.remoteSetting(.lan, on: false).arguments == ["remote", "lan", "off"]
+          && CcaCommand.remoteSetting(.lan, on: true).gate == CcaCommand.remoteSwitch(on: true).gate)
     let pid = String(repeating: "b1", count: 16)
     check("改对方能做什么、取消配对：按配对的 id", CcaCommand.remoteAllow(peer: pid, access: .view).arguments == ["remote", "allow", pid, "view"]
           && CcaCommand.remoteUnpair(peer: pid).arguments == ["remote", "unpair", pid])
@@ -123,6 +127,8 @@ func remoteProtocolTests() {
           && Handoff.remotePair.on(nil) == Handoff.remotePair && Handoff.remotePair.on(doc.relayHubs[0]).inApp)
     let old = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"{"version":1,"kind":"remote","relay":{"available":true,"message":null},"sessions":[],"peers":[{"id":"aa"}]}"#.utf8))
     check("旧版 cca 没有这两项：不用选服务器，配对不标是哪个 Team 的", old?.relayHubs.isEmpty == true && old?.peers.first?.team == nil)
+    check("这台 Mac 的另外两个开关（inline、lan，4.0.1 起）照给；旧版 cca 没有时是 nil（不显示）",
+          doc.inline == false && doc.lan == true && old?.inline == nil && old?.lan == nil)
     // 3.6.0 以前的 cca：还列维护者的那台中转服务器（team 是 null）、经它配的配对（team 是 null）
     let before = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"""
         {"version":1,"kind":"remote","relay":{"available":true,"message":null,"hubs":[{"team":"\#(lab)","name":"「研发组」的服务器"},{"team":null,"name":"维护者的服务器"}]},

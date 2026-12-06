@@ -955,19 +955,41 @@ fn team_name(snap: &Dict, id: &str) -> Option<String> {
     Some(if name.is_empty() { far::clean(&id.chars().take(8).collect::<String>(), 8) } else { name })
 }
 
+/// 「远程会话」的几个开关（config.json，manage.rs）：手机上那台电脑一栏照它们说（`host_of`），远程管理能开关
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Switches {
+    /// 之后在终端里启动的会话放不放进会话宿主（`remote_on`）
+    remote: bool,
+    /// 在终端里启动的会话也用普通屏幕（`inline_on`）
+    inline: bool,
+    /// 局域网里直接连（`lan_on`，默认开）
+    lan: bool,
+}
+
+impl Switches {
+    /// config.json 读不了时：都是默认的
+    fn of(c: Option<&Dict>) -> Switches {
+        let c = c.cloned().unwrap_or_default();
+        Switches { remote: super::manage::remote_on(&c), inline: super::manage::inline_on(&c), lan: super::manage::lan_on(&c) }
+    }
+}
+
 /// 这台电脑的几样（手机上那台电脑的一栏）：cca 的版本（`cca`）、有新版本时是哪个（`update`，update_of）、Android 上的 App 最近一次改动的
-/// 那一版（`android`，android_of：App 比它旧时提示有新版本）、「远程会话」的开关（`remote`：
-/// 之后启动的会话放不放进会话宿主，manage.rs 的 `remote_on`）、Mac App 页顶的那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉
+/// 那一版（`android`，android_of：App 比它旧时提示有新版本）、「远程会话」的开关（`remote`：之后启动的会话放不放进会话宿主，manage.rs 的
+/// `remote_on`；`inline`、`lan`：`Switches`）、Mac App 页顶的那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉
 /// 账号代理 / 接口 / 凭证的项、文件读不了，加上 extra：后台查用量要同意、没查成，内置代理停了）。提示只给原因码、哪个工具和共享设置里的项
 /// （来源和配置键，不带值），不给说明：说明里有路径、账号表的键、端口
-fn host_of(snap: &Dict, remote: bool, extra: &[(String, String)], update: Option<&str>, android: Option<&str>) -> Dict {
+fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option<&str>, android: Option<&str>) -> Dict {
     let d = Dict::new();
     let v = text(snap, "cca_version", 32);
     let private = is_private_ver(&v);
     if !v.is_empty() {
         d.set("cca", v);
     }
-    d.set("remote", remote);
+    d.set("remote", sw.remote);
+    // 在终端里启动的会话也用普通屏幕、局域网里直接连（manage.rs 的 inline_on、lan_on）：手机上远程管理能开关（4.0.1 起；旧版 cca 没有）
+    d.set("inline", sw.inline);
+    d.set("lan", sw.lan);
     // 「状态栏里显示本次金额」的开关（meter.rs；PROTOCOL 2.2 的 config.cost_line）：手机上远程管理能开关它
     if let Some(on) = snap.dict("config").and_then(|c| c.get("cost_line")).and_then(|v| v.as_bool()) {
         d.set("cost_line", on);
@@ -2036,8 +2058,7 @@ fn publish(now: f64) -> R<()> {
         let cost = snap.as_ref().and_then(cost_meta);
         let sessions = snap.as_ref().filter(|_| cost.is_some()).map_or_else(Vec::new, |s| sessions_of(s, now));
         let by_usd = snap.as_ref().filter(|_| cost.is_some()).map_or_else(Vec::new, |s| sessions_by_usd_of(s, now));
-        let remote =
-            fs::load_quiet(&crate::core::base::CFG).and_then(|c| c.as_dict()).is_some_and(|c| super::manage::remote_on(&c));
+        let sw = Switches::of(fs::load_quiet(&crate::core::base::CFG).and_then(|c| c.as_dict()).as_ref());
         // Mac App 看得到的那几样：App 开着才给（watched）。端口的问题照记着的实况（查在放完以后，live_refresh）
         let watched = snap.is_some() && watched();
         let live = if watched { live_now(&state, now) } else { Live::default() };
@@ -2052,7 +2073,7 @@ fn publish(now: f64) -> R<()> {
             extra.push(("core_down".to_string(), String::new()));
         }
         let (update, android) = (update_of(now), android_of());
-        let host = snap.as_ref().map(|s| host_of(s, remote, &extra, update.as_deref(), android.as_deref()));
+        let host = snap.as_ref().map(|s| host_of(s, sw, &extra, update.as_deref(), android.as_deref()));
         let mut hubs: Vec<HubKind> = Vec::new();
         for p in &phones {
             if !hubs.contains(&p.hub) {
@@ -3655,43 +3676,54 @@ mod tests {
         };
         // 照 Mac App 页顶的先后：账号表、共享设置（各个工具的），文件读不了，后台查用量的，内置代理停了；有新版本时带着版本号
         let extra = [("usage_consent".to_string(), "codex".to_string()), ("core_down".to_string(), String::new())];
-        let h = host_of(&snap2, true, &extra, Some("3.8.1"), Some("3.7.9"));
+        let h = host_of(&snap2, Switches { remote: true, inline: true, lan: false }, &extra, Some("3.8.1"), Some("3.7.9"));
         assert_eq!(
             json_of(&h),
             concat!(
-                r#"{"cca":"3.8.0-beta.2","remote":true,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
+                r#"{"cca":"3.8.0-beta.2","remote":true,"inline":true,"lan":false,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
                 r#"{"code":"settings_problems","tool":"claude","items":["settings.json:ANTHROPIC_BASE_URL","settings.local.json:env.HTTPS_PROXY"]},"#,
                 r#"{"code":"account_unreadable","tool":"codex"},{"code":"config_unreadable"},{"code":"usage_consent","tool":"codex"},"#,
                 r#"{"code":"core_down"}]}"#
             )
         );
-        assert_eq!(json_of(&host_of(&Dict::new(), false, &[], None, None)), r#"{"remote":false}"#, "没有版本、提示时只有开关");
+        assert_eq!(
+            json_of(&host_of(&Dict::new(), Switches::of(None), &[], None, None)),
+            r#"{"remote":false,"inline":false,"lan":true}"#,
+            "没有版本、提示时只有开关"
+        );
         // 私有版的令牌 GitHub 不认了：私有版上才说（换回公开版以后留着的记录不算）
         let tok = |v: &str| {
             let t = dict! { "saved" => true, "hint" => "github_pat_…wxyz", "bad" => true };
             dict! { "cca_version" => v, "config" => V::Dict(dict! { "private_token" => V::Dict(t) }) }
         };
         assert_eq!(
-            json_of(&host_of(&tok("3.8.13.1"), false, &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"problems":[{"code":"update_token"}]}"#
+            json_of(&host_of(&tok("3.8.13.1"), Switches::of(None), &[], None, None)),
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"problems":[{"code":"update_token"}]}"#
         );
-        assert_eq!(json_of(&host_of(&tok("3.8.13"), false, &[], None, None)), r#"{"cca":"3.8.13","remote":false}"#);
+        assert_eq!(
+            json_of(&host_of(&tok("3.8.13"), Switches::of(None), &[], None, None)),
+            r#"{"cca":"3.8.13","remote":false,"inline":false,"lan":true}"#
+        );
         let gone = dict! { "saved" => false, "bad" => false };
         let gone = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(dict! { "private_token" => V::Dict(gone) }) };
         assert_eq!(
-            json_of(&host_of(&gone, false, &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"problems":[{"code":"update_token"}]}"#,
+            json_of(&host_of(&gone, Switches::of(None), &[], None, None)),
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"problems":[{"code":"update_token"}]}"#,
             "令牌没了"
         );
         let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
-        assert_eq!(json_of(&host_of(&old, false, &[], None, None)), r#"{"cca":"3.8.13.1","remote":false}"#, "旧版 cca 没有这一项");
+        assert_eq!(
+            json_of(&host_of(&old, Switches::of(None), &[], None, None)),
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true}"#,
+            "旧版 cca 没有这一项"
+        );
         // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值，原样给
         let cfg = dict! {
             "config" => dict! { "cost_line" => false, "fingerprint_threshold" => dict! { "default" => 60, "tools" => dict! { "claude" => 70 } } }
         };
         assert_eq!(
-            json_of(&host_of(&cfg, false, &[], None, None)),
-            r#"{"remote":false,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}}}"#
+            json_of(&host_of(&cfg, Switches::of(None), &[], None, None)),
+            r#"{"remote":false,"inline":false,"lan":true,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}}}"#
         );
         let c = Ctx {
             salt: None,

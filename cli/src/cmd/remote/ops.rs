@@ -76,6 +76,10 @@ enum Op {
     Remote(bool),
     /// 开关「状态栏里显示本次金额」（`cca cost line on|off`）
     CostLine(bool),
+    /// 开关「在终端里启动的会话也用普通屏幕」（`cca remote inline on|off`，4.0.1 起）
+    Inline(bool),
+    /// 开关「局域网里直接连」（`cca remote lan on|off`，4.0.1 起）
+    Lan(bool),
     /// Codex 的自动审查按哪个模型的价格折算（`cca cost review 模型`）：价格表里的 OpenAI 模型（cost/review.rs 的 review_choice）
     CostReview(&'static str),
     /// 账号的浏览器和桌面 App 用不用出口所在地的时区（`cca [codex|agy] tz 账号 on|off`）：账号的编号、开或关
@@ -127,6 +131,8 @@ impl Op {
             "cost" => Op::Cost,
             "remote" => Op::Remote(d.get("on")?.as_bool()?),
             "cost_line" => Op::CostLine(d.get("on")?.as_bool()?),
+            "inline" => Op::Inline(d.get("on")?.as_bool()?),
+            "lan" => Op::Lan(d.get("on")?.as_bool()?),
             "cost_review" => Op::CostReview(crate::cmd::cost::review_choice(&d.str("m")?)?),
             "rename" => {
                 let alias = d.str("n")?.trim().to_string();
@@ -188,6 +194,10 @@ impl Op {
             Op::Remote(false) => "关掉远程会话",
             Op::CostLine(true) => "打开状态栏里的本次金额",
             Op::CostLine(false) => "关掉状态栏里的本次金额",
+            Op::Inline(true) => "终端里启动的会话也用普通屏幕：打开",
+            Op::Inline(false) => "终端里启动的会话也用普通屏幕：关掉",
+            Op::Lan(true) => "局域网直连：打开",
+            Op::Lan(false) => "局域网直连：关掉",
             Op::CostReview(_) => "换自动审查的等效模型",
             Op::ExitTz { on: true, .. } => "时区跟出口：打开",
             Op::ExitTz { on: false, .. } => "时区跟出口：关掉",
@@ -266,6 +276,8 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
         Op::Cost => (vec![cca("claude", &["cost", "sync", "--now", "--json"])], None),
         Op::Remote(on) => (vec![cca("claude", &["remote", if *on { "on" } else { "off" }])], None),
         Op::CostLine(on) => (vec![cca("claude", &["cost", "line", if *on { "on" } else { "off" }])], None),
+        Op::Inline(on) => (vec![cca("claude", &["remote", "inline", if *on { "on" } else { "off" }])], None),
+        Op::Lan(on) => (vec![cca("claude", &["remote", "lan", if *on { "on" } else { "off" }])], None),
         Op::CostReview(m) => (vec![cca("claude", &["cost", "review", m])], None),
         Op::Rename { account, alias } => {
             let x = one(account)?;
@@ -620,7 +632,10 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         }
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
         // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）
-        if let (Op::CostLine(_) | Op::CostReview(_) | Op::TeamDropped { .. } | Op::FpThreshold { .. }, Some(msg)) = (op, &said.done)
+        if let (
+            Op::CostLine(_) | Op::Inline(_) | Op::Lan(_) | Op::CostReview(_) | Op::TeamDropped { .. } | Op::FpThreshold { .. },
+            Some(msg),
+        ) = (op, &said.done)
         {
             d.set("text", tidy(msg, 300));
         }
@@ -728,6 +743,8 @@ mod tests {
         assert_eq!(op(r#"{"v":1,"op":"remote","on":false}"#), Some(Op::Remote(false)));
         assert_eq!(op(r#"{"v":1,"op":"cost_line","on":true}"#), Some(Op::CostLine(true)));
         assert_eq!(op(r#"{"v":1,"op":"cost_line","on":false}"#), Some(Op::CostLine(false)));
+        assert_eq!(op(r#"{"v":1,"op":"inline","on":true}"#), Some(Op::Inline(true)));
+        assert_eq!(op(r#"{"v":1,"op":"lan","on":false}"#), Some(Op::Lan(false)));
         assert_eq!(
             op(&format!(r#"{{"v":1,"op":"exit_tz","a":"{a}","on":false}}"#)),
             Some(Op::ExitTz { account: a.into(), on: false })
@@ -811,6 +828,8 @@ mod tests {
             r#"{"v":1,"op":"remote"}"#.into(),
             r#"{"v":1,"op":"remote","on":"yes"}"#.into(),
             r#"{"v":1,"op":"cost_line"}"#.into(),
+            r#"{"v":1,"op":"inline"}"#.into(),
+            r#"{"v":1,"op":"lan","on":1}"#.into(),
             r#"{"v":1,"op":"cost_review"}"#.into(),
             r#"{"v":1,"op":"cost_review","m":"codex-auto-review"}"#.into(),
             r#"{"v":1,"op":"cost_review","m":"claude-opus-5-5"}"#.into(),
@@ -919,6 +938,11 @@ mod tests {
         line.done = Some("已打开；不过折合金额关着".into());
         assert_eq!(answer(&Op::CostLine(true), Some(0), &line).str("text").as_deref(), Some("已打开；不过折合金额关着"));
         assert!(answer(&Op::CostLine(false), Some(0), &said(None, None)).get("text").is_none());
+        // 普通屏幕、局域网直连：cca 说的那句（只管之后新开的会话）照样给手机
+        let mut screen = said(None, None);
+        screen.done = Some("之后在终端里启动的会话也用普通屏幕".into());
+        assert_eq!(answer(&Op::Inline(true), Some(0), &screen).str("text").as_deref(), Some("之后在终端里启动的会话也用普通屏幕"));
+        assert_eq!(answer(&Op::Lan(false), Some(0), &screen).str("text").as_deref(), Some("之后在终端里启动的会话也用普通屏幕"));
         let mut review = said(None, None);
         review.done = Some("已改成按 gpt-6-sol 的价格折算；正在后台从头重新统计一遍，统计完金额照新的算".into());
         assert_eq!(

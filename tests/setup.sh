@@ -952,6 +952,7 @@ S
 # -c notify=[…]（最后一个算，像 codex）的命令，最后一个参数是这个文件里的 JSON（cca-test codex-notify 起、等它结束，codex.log 里记 NOTIFY rc=…；
 # 起完以后 hold_after 在时会话一直开着）；codex_version：--version 报的版本（没有这个文件是 0.161.0）；codex_line：features list 里有
 # 自定义底栏那个实验功能（像 0.172.0）；
+# codex_alt：--help 里有 --no-alt-screen（像 0.173：认普通屏幕，cca 照它加不加）；
 # codex_osc：会话里像 tui.notifications 设成 osc9 时在等你，往终端里写一条通知（OSC 9，字是这个文件的内容）；codex_perm：这个版本
 # 认权限配置（像 0.172.0）：-c default_permissions 选的不是内置的（: 开头）、又没有 -c permissions.<名字>.… 定义它时报错退出（codex.log 里记
 # PERM-REJECT 名字；没有这个文件时像旧版本，不认、照常运行）；带着 -c default_permissions 的 features list 在 codex.log 里记成 FEATURES-PERM（和问别的分开数）。
@@ -964,7 +965,7 @@ echo "ENV: CODEX_HOME=${CODEX_HOME-unset} CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME-
 args=("$@"); i=0; perm=""; perms=" "
 while [ $i -lt ${#args[@]} ]; do   # 跳过 cca 加在前面的全局参数
 	case "${args[$i]}" in
-		--no-daemon) i=$((i + 1)) ;;
+		--no-daemon|--no-alt-screen) i=$((i + 1)) ;;
 		--disable|--enable|-c)
 			if [ "${args[$i]}" = --disable ] && [ -f "$CCA_T/codex_noflags" ]; then echo "Error: Unknown feature flag: ${args[$((i + 1))]}" >&2; exit 1; fi
 			if [ "${args[$i]}" = -c ] && [ -f "$CCA_T/codex_nocfg" ]; then case "${args[$((i + 1))]}" in tui.notification_method=*) echo "Error: failed to load bootstrap configuration" >&2; exit 1 ;; esac; fi
@@ -985,7 +986,10 @@ sub="${args[$i]:-}"
 [ $i -gt 0 ] && case "$sub" in --version|--help) sub=session ;; esac   # 前面带着 cca 的参数：是启动会话（参数原样交给 codex），不是 cca 在探测
 case "$sub" in
 	--version) echo "codex-cli $(cat "$CCA_T/codex_version" 2>/dev/null || echo 0.161.0)"; exit 0 ;;
-	--help) echo "      --no-daemon"; echo "          Run without the shared background server"; exit 0 ;;
+	--help)
+		echo "      --no-daemon"; echo "          Run without the shared background server"
+		[ ! -f "$CCA_T/codex_alt" ] || { echo "      --no-alt-screen"; echo "          Disable alternate screen mode"; }
+		exit 0 ;;
 	features)
 		echo "FEATURES${perm:+-PERM} ${args[*]:$((i + 1))} @ $CODEX_HOME" >> "$LOG"
 		case "${args[$((i + 1))]:-}" in

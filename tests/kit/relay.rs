@@ -80,6 +80,8 @@ pub const OUTPUT: u8 = 0x12;
 pub const EXIT: u8 = 0x13;
 /// 会话现在的大小（列数、行数，各两个字节）：只给 HELLO 的标志带了 4（能缩放）的接入方
 pub const SIZE: u8 = 0x17;
+/// 回放的一段（列数、行数各两个字节，后面是输出）：这一段是会话照这个大小时写的。只给 HELLO 的标志带了 8 的接入方，代替回放的那一个 OUTPUT
+pub const PAST: u8 = 0x1f;
 /// 接入方 → 宿主：给会话起别名（UTF-8，空的是去掉；不用先 HELLO）。只有能操作的配对的转接那头才转
 pub const RENAME: u8 = 0x0c;
 /// 接入方 → 宿主：贴图片的一帧（`总长(4) 偏移(4) 数据`，大端；HELLO 以后）。只有能操作的配对的转接那头才转
@@ -1013,6 +1015,12 @@ case "$*" in
 	"remote off")
 		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"x","grant":"x","title":"t","question":"q","detail":"d","severity":"warn","default":"yes"}'
 		exit 1 ;;
+	"remote inline on")
+		ev '{"v":1,"ev":"result","code":"remote_updated","tool":null,"key":null,"message":"之后在终端里启动的会话也用普通屏幕"}'
+		exit 0 ;;
+	"remote lan off")
+		ev '{"v":1,"ev":"result","code":"remote_updated","tool":null,"key":null,"message":"已关闭局域网直连"}'
+		exit 0 ;;
 	"cost line on")
 		ev '{"v":1,"ev":"result","code":"cost_line","tool":"claude","key":null,"message":"已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（你自己配了状态栏的不加；开着的会话不变）"}'
 		exit 0 ;;
@@ -1201,6 +1209,35 @@ impl<'a> SpecPeer<'a> {
         self.attach_with(sid, &self.p)
     }
 
+    /// 局域网直连（docs/dev/remote.md「局域网直连」）：直接连到会话的说明里的地址 addr（`IP:端口`），不经服务器，握手和经中转的一样
+    pub fn attach_direct(&self, addr: &str, sid: &str) -> (TcpStream, Option<Channel>) {
+        let mut s = TcpStream::connect(addr).unwrap_or_else(|e| panic!("连不上 {addr}：{e}"));
+        s.set_read_timeout(Some(LINE_WAIT)).unwrap_or_else(|e| panic!("设不了读的时限：{e}"));
+        let mut ch = Channel::new("viewer", &self.p, &self.pid, sid, &self.peer_fp, self.dev.fp());
+        sendall(&mut s, &ch.hello());
+        let Some(confirm) = ch.confirm(&read_exact(&mut s, 68)) else { return (s, None) };
+        sendall(&mut s, &confirm);
+        (s, Some(ch))
+    }
+
+    /// 局域网直连只说 hello、不往下说（拿着配对编号、握手说不完的那种）：连上 addr、说 hello，交出连接和对面回的——
+    /// 宿主分出子进程接着握手时是它的 68 个字节，不分就什么都不回、关掉（空的）
+    pub fn hello_direct(&self, addr: &str, sid: &str) -> (TcpStream, Vec<u8>) {
+        let mut s = TcpStream::connect(addr).unwrap_or_else(|e| panic!("连不上 {addr}：{e}"));
+        s.set_read_timeout(Some(LINE_WAIT)).unwrap_or_else(|e| panic!("设不了读的时限：{e}"));
+        let mut ch = Channel::new("viewer", &self.p, &self.pid, sid, &self.peer_fp, self.dev.fp());
+        sendall(&mut s, &ch.hello());
+        let (mut back, mut buf) = (Vec::new(), [0u8; 68]);
+        while back.len() < 68 {
+            match s.read(&mut buf[..68 - back.len()]) {
+                Ok(0) => break,
+                Ok(n) => back.extend_from_slice(&buf[..n]),
+                Err(e) => panic!("{addr} 不回话也不关（{e}），已经回了 {back:?}"),
+            }
+        }
+        (s, back)
+    }
+
     /// 同 [`SpecPeer::attach`]，握手用的密钥是给的 p（原来的 `attach(sid, p=…)`：没有配对密钥的人拿一把随便的）
     pub fn attach_with(&self, sid: &str, p: &[u8]) -> (TcpStream, Option<Channel>) {
         let t = self.fx.good(self.dev, "relay_attach", &obj! { "sid" => sid, "pid" => self.pid.as_str() });
@@ -1216,7 +1253,8 @@ impl<'a> SpecPeer<'a> {
     }
 }
 
-/// 照文档自己说话的接入方：在握过手的通道上收发帧。out 是收到的输出（会话结束记成 `<EXIT 码>`，会话的大小记成 `<SIZE 列 行>`），kinds 是收到过的帧的类型，
+/// 照文档自己说话的接入方：在握过手的通道上收发帧。out 是收到的输出（会话结束记成 `<EXIT 码>`，会话的大小记成 `<SIZE 列 行>`，回放的一段
+/// 记成 `<PAST 列 行>` 加上它的输出），kinds 是收到过的帧的类型，
 /// raw 是解出来的全部明文。连接和通道归它管（`r.s`、`r.ch` 照样拿得到）：它离开作用域连接就关了
 pub struct Reader {
     /// 连接
@@ -1323,9 +1361,13 @@ impl Reader {
                     // 退出码是内容的头 4 个字节（大端）；不够 4 个就是有的那些
                     let code = payload.iter().take(4).fold(0u32, |acc, b| acc << 8 | *b as u32);
                     self.out.extend_from_slice(format!("<EXIT {code}>").as_bytes());
-                } else if kind == SIZE && payload.len() >= 4 {
+                } else if (kind == SIZE || kind == PAST) && payload.len() >= 4 {
                     let (c, r) = (u16::from_be_bytes([payload[0], payload[1]]), u16::from_be_bytes([payload[2], payload[3]]));
-                    self.out.extend_from_slice(format!("<SIZE {c} {r}>").as_bytes());
+                    let what = if kind == SIZE { "SIZE" } else { "PAST" };
+                    self.out.extend_from_slice(format!("<{what} {c} {r}>").as_bytes());
+                    if kind == PAST {
+                        self.out.extend_from_slice(&payload[4..]);
+                    }
                 } else {
                     self.frames.push((kind, payload));
                 }

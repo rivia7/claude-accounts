@@ -123,10 +123,13 @@
 
 没有界面的 Swift 包（iOS 17、macOS 14；只用 Foundation、CryptoKit、CommonCrypto 的 PBKDF2、Network.framework），第四份实现（第五份是 Android 的 `android/kit`，一个文件对一个文件照这里移植的：android.md「结构」）：
 `cli/src/cmd/remote/crypto.rs` ↔ `tests/kit/spec.rs` ↔ `server/web/core.js` ↔ 这一份。
-- `Bytes.swift`、`Crypto.swift`：配对码、配对消息、P、会话的说明（`dirOpen`）、`clean`
+- `Bytes.swift`、`Crypto.swift`：配对码、配对消息、P、会话的说明（`dirOpen`；`SessionInfo.lan`：宿主在局域网里的地址）、`clean`
 - `Channel.swift`：握手、记录、帧、开场白
 - `Identity.swift`：Ed25519 的身份、SSHSIG 签名（命名空间 `cca-presence`）。每台服务器一把（键 `id <地址>`）
 - `PairInvite.swift`、`Net.swift`：链接、钉住证书的请求（`Requester`：时钟偏了服务器回 `clock` 时按它的时间重发一次）、TCP 连接
+- `Lan.swift`：局域网直连（remote.md「局域网直连」）：说明里的地址（`parse`）、这台手机的网卡（`ifaces`：getifaddrs，只认 `en`、`bridge`、`lo`）、同一个网段（`near`、
+  `candidates`）、直接连（`dial`：`Link` 的 `direct`，没有开场白、连上就握手，一处地址 2.5 秒；握完手以前关掉的不交给调用方：`Gate`）。`RemoteClient.link` 先试它（列会话时
+  记下的地址，没问到服务器时留着上一次的；没成的这台电脑一分钟里不再试），没成再要票据经服务器；`Attachment.direct`：现在直接连着
 - `Client.swift`：`RemoteClient`（配对、取消配对、列会话、接入）、`RemoteStore`（App 里是钥匙串；`ccaguest` 是目录里的文件）。列会话时带着 `have`
   一起取回各台电脑放上来的账号的状态（`PeerListing.status`、`statusServed`；remote.md「手机上的账号」）
 - `Status.swift`：账号的状态（`statusKeys`、`statusOpen`：解开、`statusPlain` 照第一个字节认压过的（zlib，解出来最多 4 MiB）还是以前的 JSON、核对样子，编号不对、样子不对的账号丢掉）：`HostStatus`、`AccountStatus`（`exhausted`：
@@ -216,7 +219,7 @@
   纯净度低、过期、从没测过、第三方 API 的接口正常），一个套餐过时、几个是 Team 给的，MacBook Air 报共享设置有问题、「远程会话」的开关关着
 - `Views/`：欢迎页（没配对过）、远程会话（`SessionsView`：一台电脑一组，点一下接入（iPad 分栏里已经显示着它的终端时
   换到那一格：「已接入」；iPhone 上看得到列表时一个都没接着），长按选只看、换一种接法、断开、「重命名…」（给会话起别名，3.9.5 起：电脑上的 cca 认、能操作的会话才有；`AppModel.rename` 经 `RemoteClient.rename` 接上那台电脑的宿主说一句 `RENAME`，
-  不接进会话；别名记在会话里，电脑上的列表、Mac App、别的手机都照它叫这个会话，名字后面再写程序和账号，remote.md「会话的别名」）、结束远程启动的会话（左滑「结束」也行，先问一句）；会话那一行记下了本次花了多少的接上「本次 $x」（账号状态的 `ss`，cost.md「状态栏里的本次金额」）；名字下面是内容简介（会话的说明里的 `topic`：会话的标题，有才有；CcaRemoteKit 的 `SessionInfo.topic`，和 Mac 一样放在名字下面，remote.md「会话的内容简介」）；电脑不让这台手机接入（`off`）时照实说，只让看时组头写「只看」，电脑上「远程会话」的开关关着、又没有会话时照 Mac 说先打开它；右上角「排序」是列表的编辑状态：拖右边的把手排先后，只能挪、不能删，读屏的用「上移」「下移」）、终端页（`TerminalScreen`：标题下面写哪台电脑、哪个 Team、文件夹；右上角的菜单：快捷键（下面「按键」）、全屏显示、改成只看 / 可以操作（重新接入）、断开（会话仍在电脑上运行；返回列表也是断开）；
+  不接进会话；别名记在会话里，电脑上的列表、Mac App、别的手机都照它叫这个会话，名字后面再写程序和账号，remote.md「会话的别名」）、结束远程启动的会话（左滑「结束」也行，先问一句）；会话那一行记下了本次花了多少的接上「本次 $x」（账号状态的 `ss`，cost.md「状态栏里的本次金额」）；名字下面是内容简介（会话的说明里的 `topic`：会话的标题，有才有；CcaRemoteKit 的 `SessionInfo.topic`，和 Mac 一样放在名字下面，remote.md「会话的内容简介」）；电脑不让这台手机接入（`off`）时照实说，只让看时组头写「只看」，电脑上「远程会话」的开关关着、又没有会话时照 Mac 说先打开它；右上角「排序」是列表的编辑状态：拖右边的把手排先后，只能挪、不能删，读屏的用「上移」「下移」）、终端页（`TerminalScreen`：标题下面写哪台电脑、哪个 Team、文件夹；右上角的菜单：快捷键（下面「按键」）、全屏显示、改成只看 / 可以操作（重新接入）、断开（会话仍在电脑上运行；返回列表也是断开）、接着时怎么连着的（「局域网直连」或者「经服务器中转」，不能点；remote.md「局域网直连」，第一次直接连时系统问要不要让 App 访问本地网络，Info.plist 的 `NSLocalNetworkUsageDescription` 说为什么）；
   全屏显示时导航栏、状态栏收起来（底下那道横条过一会儿自己淡掉），只留终端和两个小按钮（`FullScreenControls`：收起键盘（能打字时）、退出全屏），放在状态栏收起来以后空着的那一截里、不挡终端：
   有灵动岛、刘海的 iPhone 竖着时在灵动岛、刘海的右边，横着时在右边那一截里竖着排（离开圆角）；旁边没有空着的（没有刘海的 iPhone、iPad 上窄的那种）放在终端上面细的一条里；
   断了、结束了时终端上面那一句另有「关闭」（菜单收起来了；和 Mac 全屏时那一行一样）；远程启动的会话、能操作时右上角另有「结束会话」，
@@ -271,6 +274,8 @@
   这一页的导航栏也是深色；只看的不弹键盘（iPad 的分栏里只有正在用的那一格一出来就接键盘：`TerminalHost` 的 `autofocus`；哪一格接了键盘经 `SizedTerminalView.onFocus` 告诉 `AppModel.focus`）；会话里的程序自己写的通知（OSC 777 的 notify、OSC 9，数字开头的是进度条不算）交给 `Notifier`。
   上下拖（`SizedTerminalView`，照 Mac 上 SwiftTerm 的 `scrollWheel` 分三种）：会话开着鼠标上报时发滚轮（SGR 64 / 65，手指往下是往上滚，按手指所在的格子
   报位置），备用屏幕没开鼠标上报时（less、man）发方向键，别的是 SwiftTerm 自己的回滚（Claude Code 不开全屏时、Antigravity）；只看的照旧（发不了键）。
+  4.0.1 起远程启动的会话（和电脑上 `cca remote inline on` 以后在终端里启动的）三种工具都不进全屏，拖的都是这一种（remote.md「普通屏幕」）：回滚留 5000 行（`TerminalSurface.scrollback`），
+  接入时的回放按写的时候会话多大一段一段来（CcaRemoteKit 的 `Frame.past`、`Attachment.onPast` → `TerminalSession` 的 `sink` 带着大小 → `SizedTerminalView.past`：先把终端排成那么大再画）。
   Codex（0.174：备用屏幕、开鼠标上报、照 DEC 2026 一帧一帧画，一格滚一行）也是发滚轮。Claude Code 2.1.332 一启动就进备用屏幕、
   开鼠标上报（`?1049h`、`?1000h`、`?1002h`、`?1003h`、`?1006h`），往回翻由它自己做，SwiftTerm 在这时装的手势把拖动当成按住鼠标拖着选字，手机上就滚不动了：
   `mouseModeChanged` 不调 super，不要那个手势（2026-11-26 真机上发现）。滚轮在输入框、状态栏那几行上也滚对话记录。
@@ -478,7 +483,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 ## 远程管理
 
 那台电脑让这台手机远程管理以后（Mac App「远程会话」的「已配对的机器」里的「允许远程管理」，终端里是 `cca remote allow 手机的名字 manage on`：只给能操作的手机），手机上请它做 Mac 上的 cca App 做的那几样：
-马上查一次用量、马上统计折合金额、开关远程会话、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
+马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.1 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
 线上的格式见 launch.md「远程管理」、server/README.md「启动器」。2026-11-29 做的，做法是 Claude 提的，维护者还没看过；恢复默认别名是 2026-11-30 和 Mac App、命令行同一次做的（维护者要的）。
 - 协议核心（`Manage.swift`）：`ManageOp` 出 MANAGE（0x0a）的 JSON（键的先后固定、紧凑、非 ASCII 原样，和辅助程序 `ops.rs` 的 `Op::parse` 认的一样）：工具只认 claude、codex、agy，账号是 16 个小写十六进制的编号
   （账号的状态里的，按配对算），别名去掉两头的空白、最多 64 个字、没有控制字符、不以 `-` 开头（空的是去掉别名），排序 1～64 个、不重复，恢复默认别名的 Team（`teamAlias` 的、`teamAliasAll` 优先的那个）和同意了的那张单子（`teamAliasAll` 的 `s`）也是 16 个小写十六进制的编号，整个最多 4096 字节，不合的不发（`bad_ask`）；
@@ -489,7 +494,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   `same`、`locked`，最多 8 个）：能改回的那几个 Team 给的别名，只有能远程管理的手机拿得到（remote.md「手机上的账号」）
 - App（`AppModel` 的「远程管理」一节、`Views/ManageViews.swift`）：让这台手机远程管理的电脑（`manageable`：账号的状态里的 `manage` 或者启动器说明里的 `m`）上才有这些按钮：
   总览、远程会话两页那台电脑一组的标题右边「⋯」（`MachineMenu`：刷新用量（这台手机看得到的这台电脑上的账号）、统计折合金额、调整这个工具的账号的顺序（总览上；这个工具有两个以上的账号、
-  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、在状态栏里显示 / 关掉状态栏里的本次金额、上下文和额度（账号的状态里有 `cost_line` 的电脑；副标题说自己设置过状态栏的工具不加）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑）、模型检测的阈值（这台手机看得到账号的工具各一个子菜单，选项照那台电脑给的 `choices` 再加上现在的；账号的状态里有 `fp_threshold` 的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
+  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、终端里启动的会话也用普通屏幕 / 照工具自己的设置、打开 / 关闭局域网直连（这两样：账号的状态里有 `inline`、`lan` 的电脑）、在状态栏里显示 / 关掉状态栏里的本次金额、上下文和额度（账号的状态里有 `cost_line` 的电脑；副标题说自己设置过状态栏的工具不加）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑）、模型检测的阈值（这台手机看得到账号的工具各一个子菜单，选项照那台电脑给的 `choices` 再加上现在的；账号的状态里有 `fp_threshold` 的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
 「模型检测」右边「检测模型」（账号的状态里有 `fp_can` 的账号；正在检测、排着队、2 小时内检测过时灰着；一个账号要几分钟，电脑上别的账号在检测时还要排队：电脑回「开始做了」以后这一节写着「正在检测」（电脑放上来的 `fpb` 说排着队时写「排队等待检测」），直到账号的状态里来了更新的结论，最多 30 分钟）、
   ChatGPT 的账号还能重置时那一行右边「重置额度…」、「折合金额」右边「刷新」（`ManageAction`）；账号带着 `teamAliases` 时名字右边的笔换成菜单（「改别名…」、「恢复默认别名」：一个 Team 时直接改回，
   几个时选用哪个 Team 给的，下面写着别名、现在就是的打勾：`AliasResetItems`）；折合金额页的「刷新」（请各台能管理的电脑一起）；远程会话页那台电脑「远程会话」的开关关着时
@@ -517,7 +522,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改；
   「备用」是书房组不再给了的（`dropped`，能删除）：删除照真的 cca 先问再从列表里拿掉，保留去掉那一块
 - 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped`（`del`）和 `ManageOp.teamDropped`（删除、同意了带 `g`、保留、移出）、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要；在哪台设备上、自动的、几点以后能再检测；比例、阈值，不在范围里的不要）、`fpb`（`queued`）、`fp_can` 和 `ManageOp.fingerprint`、那台电脑的 `fp_threshold`（不在 1～99 的档、不认识的工具丢掉，没有的照默认）和 `ManageOp.fpThreshold`（不认识的工具、不在 1～99 的不发））；
-  `ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold …`；
+  `ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
   重置额度先问再带同意、Team 不再给的账号（`dropped` 带着 `del`；移出、保留，删除先问再带同意、做完说的那句）、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
   检测模型（那台机器运行 `cca fingerprint 账号 --json`）、改模型检测的阈值（`cca codex fingerprint threshold 70`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
@@ -671,6 +676,9 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
 - `a_phone_renames_and_pastes`（3.9.5 起）：ccaguest 给 box 上的会话起别名（`rename`：宿主回清理过的，box 上马上照它，手机等转接进程再报一次说明）、去掉；
   接进去贴一张图片（`attach --image`：宿主存好、把路径敲给程序，程序把那一行说回来）、不是图片的这一头不送；只让看的说明里没有 `rename`、`image`，硬发了宿主也不理。
   `against_the_spec` 里另有说明的 `alias`（清理、40 个字）、`rename` / `image`（只看的不算）和 `RenameResult`、`ImagePaste`、帧的常量
+- `lan_direct_from_the_phone`（4.0.1 起，`tests/kit/phone.rs`，Android 也跑）：box 的转接进程在 127.0.0.1 上开端口（`CCA_REMOTE_LAN`），ccaguest 列出来的会话的说明里有这个地址，
+  `attach --lan` 直接连过去（说 `direct`），敲的、输出照常；box 关了局域网直连（`remote-set lan off`）以后说明里没有了，照旧经服务器。
+  `against_the_spec` 里另有说明的 `lan`、`Lan` 认的地址、同一个网段、先试哪几个，回放分段（`Frame.sized`、`PAST`）
 - `accounts_reach_the_phone`：总览和额度的通知那一条路（remote.md「手机上的账号」）：box 上 alice 的 5 小时额度用完了，ccaguest 列会话时带回
   box 上的账号（名字、用量、`exhausted`；没在用时没有 `app`、`cli`、`since`；从没检测过出口：`checked`、`current` 都是 false；是哪个 Team 给的：Team 的名字）、
   box 在这个 Team 里的状态（角色、分给它几个账号）和 box 自己的几样（这台手机能操作、「远程会话」的开关关着、box 上没有节点时 Claude 的账号表校验不过的那一条：只有原因码，不带说明）；登记推送时带 `--usage`，用完的那一条 box 马上推、恢复的那一条服务器到点推，像通知扩展那样解开、

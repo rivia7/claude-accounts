@@ -47,6 +47,7 @@ final class TerminalSurface {
         self.warn = warn
         self.close = close
         view = SizedTerminalView(frame: .zero, font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
+        view.changeScrollback(Self.scrollback)
         view.optionAsMetaKey = true
         view.bellStyle = .none
         let engine = view.getTerminal()
@@ -84,6 +85,10 @@ final class TerminalSurface {
             view?.followMouseMode()
         }
     }
+
+    /// 终端留多少行回滚（SwiftTerm 默认 500）：普通屏幕的会话（远程启动的、cca remote inline on 以后启动的）输出都留在回滚里，
+    /// 触控板往回翻看的就是它。iPhone 上是 5000 行
+    static let scrollback = 10000
 
     /// 终端底色：始终是黑的，不跟 App 的浅色、深色（视图外面那一圈留白用同一个颜色）。会话多半是在深色的终端里启动的，
     /// 里面的程序照那个底色选的颜色，接到白底上有的字认不出来

@@ -37,6 +37,8 @@ protocol TerminalLink: AnyObject {
     var onOutput: (Bytes) -> Void { get set }
     /// 会话现在的大小（新的宿主说的；演示的不说）
     var onSize: (Int, Int) -> Void { get set }
+    /// 回放的一段：会话照这么大（列、行）时写的输出（新的宿主说的，Attachment.onPast；演示的不说）
+    var onPast: ((Int, Int, Bytes) -> Void)? { get set }
     var onState: (Attachment.State) -> Void { get set }
     var onExit: (Int32) -> Void { get set }
     /// 会话推来的通知（演示的没有）
@@ -54,6 +56,8 @@ protocol TerminalLink: AnyObject {
     @discardableResult func end() -> Bool
     /// 贴一张图片（只给 SessionInfo.canImage 的会话用）：nil 是送出去了，不然是没送的原因（Attachment.pasteImage）
     func pasteImage(_ data: Bytes) -> ImagePaste?
+    /// 接着、直接连着那台电脑（局域网直连，Attachment.direct），不经服务器中转；演示的总是 false
+    var direct: Bool { get }
 }
 
 extension Attachment: TerminalLink {}

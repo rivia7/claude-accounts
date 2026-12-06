@@ -704,6 +704,7 @@ rs_pop=$(rs_last ARGS)
 edit_table 'j["popup"] = False' "$H/.cca/config.json"; : > claude.log
 rs_pty CCA_REMOTE=
 rs_args=$(rs_last ARGS); rs_env=$(rs_last ENV)
+rs_inl="${rs_args% --version}"; rs_inl="${rs_inl%?}, \"tui\": \"default\"} --version"   # 用普通屏幕时：--settings 最后多了 tui（Claude Code 不进全屏）
 ok "开关没开、在终端里：照原样直接运行（没有会话目录），退出码透传；config.json 的 popup 是 false 时不带 cca 自己的「做完了 / 在等你」钩子（参数里没有 _remote-hook；--settings 里照旧只有记下会话的那一个）" '[ "$(cat "$T/rs.rc")" = 3 ] && [ -n "$rs_env" ] && [ ! -e "$H/.cca/remote" ] && ! printf "%s" "$rs_args" | grep -q -- "_remote-hook" && [ "$("$TESTBIN" fx hookless "$rs_args" "$(basename "$AD")")" != BAD ]'
 ok "popup 开着（macOS 上的默认）：远程会话没开也带上那三个钩子（这台 Mac 上弹 Claude Code 的「做完了 / 在等你」），别的参数一样" '[ "$("$TESTBIN" fx notifyless "$rs_pop")" = "$rs_args" ] && printf "%s" "$rs_pop" | grep -q -- "_remote-hook"'
 : > claude.log
@@ -720,7 +721,7 @@ rs_bg=$!
 for rs_i in $(seq 1 150); do grep -q "^ENV:" claude.log 2>/dev/null && break; sleep 0.1; done
 rs_rows=$(run cca remote list 2>/dev/null)
 rm -f "$T/hold"; wait "$rs_bg"
-ok "远程启动起的会话（CCA_REMOTE_HOSTED）：已经在启动器起的无头宿主里，在终端里也不再套一层（这台机器上没有多出一个会话）；参数（带着钩子）、环境照旧，这个变量不传给客户端，退出码透传" '[ "$(cat "$T/rs.rc")" = 3 ] && grep -q "^ENV:" claude.log && [ -z "$rs_rows" ] && [ "$("$TESTBIN" fx notifyless "$(rs_last ARGS)")" = "$rs_args" ] && rs_last ARGS | grep -q -- "_remote-hook" && [ "$(rs_last ENV)" = "$rs_env" ] && [ -z "$(ls "$H/.cca/remote")" ]'
+ok "远程启动起的会话（CCA_REMOTE_HOSTED）：已经在启动器起的无头宿主里，在终端里也不再套一层（这台机器上没有多出一个会话）；参数（带着钩子）、环境照旧，这个变量不传给客户端，退出码透传；用普通屏幕（--settings 里多了 tui: default，不进全屏）" '[ "$(cat "$T/rs.rc")" = 3 ] && grep -q "^ENV:" claude.log && [ -z "$rs_rows" ] && [ "$("$TESTBIN" fx notifyless "$(rs_last ARGS)")" = "$rs_inl" ] && rs_last ARGS | grep -q -- "_remote-hook" && [ "$(rs_last ENV)" = "$rs_env" ] && [ -z "$(ls "$H/.cca/remote")" ]'
 touch "$T/hold"
 rs_pty CCA_REMOTE=1 &
 rs_bg=$!
@@ -783,8 +784,26 @@ rs_pty CCA_REMOTE=
 ok "开关开着、在终端里：客户端跑在会话宿主里，参数（带着 cca 自己的钩子）、环境照旧" '[ "$(cat "$T/rs.rc")" = 3 ] && [ -d "$H/.cca/remote" ] && [ "$("$TESTBIN" fx notifyless "$(rs_last ARGS)")" = "$rs_args" ] && [ "$(rs_last ENV)" = "$rs_env" ]'
 out=$(run cca remote off 2>&1); rc=$?
 ok "cca remote off：config.json 里不留这一项" '[ $rc -eq 0 ] && cfgok "\"remote\" not in c" && printf "%s" "$out" | grep -q "已关闭" && run cca remote 2>&1 | grep -q "远程会话：没开"'
+# 普通屏幕（docs/dev/remote.md「普通屏幕」）：远程启动的会话一直用（上面 CCA_REMOTE_HOSTED 那一条），在终端里开的照 cca remote inline（默认关）
+out=$(run cca remote inline 2>&1); rc=$?
+ok "cca remote inline：默认关着，说从手机、别的电脑远程启动的会话用普通屏幕；--json（PROTOCOL 9.1）的 inline 是 false、lan 是 true" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "在终端里启动的会话照各工具自己的设置；从手机、别的电脑远程启动的会话用普通屏幕" && run cca remote list --json 2>/dev/null </dev/null | jok "d[\"inline\"] is False and d[\"lan\"] is True"'
+out=$(runev cca remote inline on 2>&1); rc=$?
+: > claude.log; run cca @alice --version >/dev/null 2>&1
+ok "cca remote inline on：config.json 记 remote_inline，界面 App 那样运行时 result 事件 remote_updated；之后在终端里启动的 Claude Code 的 --settings 里多了 tui: default；cca remote、--json 都说开着" '[ $rc -eq 0 ] && cfgok "c[\"remote_inline\"] is True" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and e[\"message\"] == \"之后在终端里启动的会话也用普通屏幕\"" && [ "$(rs_last ARGS)" = "$rs_inl" ] && run cca remote 2>&1 | grep -q "在终端里启动的会话也用普通屏幕（关掉：cca remote inline off）" && run cca remote list --json 2>/dev/null </dev/null | jok "d[\"inline\"] is True"'
+out=$(run cca remote inline off 2>&1); rc=$?
+: > claude.log; run cca @alice --version >/dev/null 2>&1
+ok "cca remote inline off：config.json 里不留这一项，又照原样（--settings 里没有 tui）" '[ $rc -eq 0 ] && cfgok "\"remote_inline\" not in c" && printf "%s" "$out" | grep -q "已关闭" && [ "$(rs_last ARGS)" = "$rs_args" ] && ! run cca remote 2>&1 | grep -q "普通屏幕（关掉"'
+# 局域网直连（默认开）：关掉时会话不在局域网里开端口
+out=$(run cca remote lan 2>&1); rc=$?
+ok "cca remote lan：默认开着" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "局域网直连开着" && cfgok "\"remote_lan\" not in c"'
+out=$(runev cca remote lan off 2>&1); rc=$?
+ok "cca remote lan off：config.json 记 remote_lan: false，result 事件 remote_updated；cca remote、--json 都说关着" '[ $rc -eq 0 ] && cfgok "c[\"remote_lan\"] is False" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"remote_updated\" and e[\"message\"] == \"已关闭局域网直连\"" && run cca remote 2>&1 | grep -q "局域网直连关着" && run cca remote list --json 2>/dev/null </dev/null | jok "d[\"lan\"] is False"'
+out=$(run cca remote lan on 2>&1); rc=$?
+ok "cca remote lan on：config.json 里不留这一项（默认就是开着）" '[ $rc -eq 0 ] && cfgok "\"remote_lan\" not in c" && printf "%s" "$out" | grep -q "已打开" && ! run cca remote 2>&1 | grep -q "局域网直连关着"'
+out=$(run cca remote inline maybe 2>&1); rc=$?; out2=$(run cca remote lan maybe 2>&1); rc2=$?
+ok "cca remote inline / lan 后面不认识的：说用法，不改设置" '[ $rc -eq 1 ] && [ $rc2 -eq 1 ] && printf "%s" "$out" | grep -q "用法：cca remote inline \[on|off\]" && printf "%s" "$out2" | grep -q "用法：cca remote lan \[on|off\]" && cfgok "\"remote_inline\" not in c and \"remote_lan\" not in c"'
 out=$(run cca remote bogus 2>&1); rc=$?
-ok "cca remote 不认识的子命令：说用法，不当成给 claude 的参数" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "用法：cca remote \[status|on|off|list|attach" && ! grep -q "ARGS: .*bogus" claude.log'
+ok "cca remote 不认识的子命令：说用法，不当成给 claude 的参数" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "用法：cca remote \[status|on|off|inline \[on|off\]|lan \[on|off\]|list|attach" && ! grep -q "ARGS: .*bogus" claude.log'
 ok "cca help 里有远程会话的说明" 'run cca help 2>&1 | grep -q "cca remote attach \[-r\] \[编号\]"'
 rm -rf "$H/.cca/remote" "$T"/rs.*
 edit_table 'j.pop("popup")' "$H/.cca/config.json"
@@ -1711,6 +1730,19 @@ rm -f "$H/.cca/codex/probe.json"; touch "$T/codex_nocfg"; n_f=$(grep -c "FEATURE
 run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; rc=$?; cn10=$(clast ARGS)
 rm -f "$T/codex_nocfg"
 ok "Codex 的通知：这个版本的 codex 不认通知的那几个 -c（探测时报错退出）：再不带它们问一次，启动时不加（加不加通知不能让会话起不来）；探测结果里 notify 是 false" '[ $rc -eq 3 ] && [ "$cn10" = "$CXF" ] && [ "$(grep -c "FEATURES list" codex.log)" = $((n_f + 1)) ] && "$TESTBIN" check -f "j=$H/.cca/codex/probe.json" "j[\"notify\"] is False"'
+# 普通屏幕（cca remote inline on、远程启动的会话）：交互的会话加 --no-alt-screen（这个版本认它时：codex_alt 像 0.173，探测结果的 inline）
+rm -f "$H/.cca/codex/probe.json"; touch "$T/codex_alt"; run cca remote inline on >/dev/null 2>&1
+run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; ci1=$(clast ARGS)
+run CCA_TTY="$(ans)" cca codex @alice --no-alt-screen >/dev/null 2>&1; ci2=$(clast ARGS)
+run CCA_TTY="$(ans)" cca codex @alice exec hi >/dev/null 2>&1; ci3=$(clast ARGS)
+ci_p1=$("$TESTBIN" val -f "j=$H/.cca/codex/probe.json" 'j["inline"]' 2>/dev/null)
+rm -f "$T/codex_alt" "$H/.cca/codex/probe.json"
+run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; ci4=$(clast ARGS)
+ci_p2=$("$TESTBIN" val -f "j=$H/.cca/codex/probe.json" 'j["inline"]' 2>/dev/null)
+run cca remote inline off >/dev/null 2>&1; touch "$T/codex_alt"; rm -f "$H/.cca/codex/probe.json"
+run CCA_TTY="$(ans)" cca codex @alice >/dev/null 2>&1; ci5=$(clast ARGS)
+rm -f "$T/codex_alt"
+ok "Codex 的普通屏幕：cca remote inline on 时交互的会话在用户参数前面加 --no-alt-screen（用户自己写了的不重复，exec 不加）；这个版本的 codex 不认它（--help 里没有）时不加，探测结果的 inline 是 false；关着时不加" 'printf "%s" "$ci1" | grep -Eqx "$CXF --no-alt-screen $cnot" && printf "%s" "$ci2" | grep -Eqx "$CXF $cnot --no-alt-screen" && [ "$ci3" = "$CXF exec hi" ] && [ "$ci_p1" = True ] && printf "%s" "$ci4" | grep -Eqx "$CXF $cnot" && [ "$ci_p2" = False ] && printf "%s" "$ci5" | grep -Eqx "$CXF $cnot"'
 rm -f "$H/.cca/codex/probe.json"; cp "$T/codex-config.bak" "$X/config.toml"   # 用户自己的 notify 放回去
 # Codex 的凭证防护（辅助程序的 guard.rs）：这个版本的 codex 认权限配置时（codex_perm，像 0.172.0），干活的会话（交互的、exec、review）在
 # 用户参数前面经 -c 定义一份 cca 的权限配置：扩展 Codex 本来会用的沙箱，~/.cca 里的登录凭证、浏览器资料都是 deny，再 -c default_permissions 选它
@@ -2197,6 +2229,15 @@ cp "$T/agy_set.bak" "$G/antigravity-cli/settings.json"; : > agy.log
 run CCA_TTY="$(ans)" cca agy @alice -p hi >/dev/null 2>&1; agy_a1=$(alast ARGS | agy_noperm)
 run CCA_TTY="$(ans)" cca agy @alice mcp list >/dev/null 2>&1; agy_a2=$(alast ARGS)
 out3=$(run CCA_TTY="$(ans)" cca agy @alice --settings '{"x": 1}' 2>&1); agy_a3=$(alast ARGS)
+# 普通屏幕（cca remote inline on、远程启动的会话）：用户把渲染模式设成了整个全屏（altScreenMode: always）时这一次改回 agy 默认的 default；没设、never 的不动
+printf '{"altScreenMode": "always"}' > "$G/antigravity-cli/settings.json"; run cca remote inline on >/dev/null 2>&1
+run CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; agy_i1=$(alast ARGS | agy_noperm)
+printf '{"altScreenMode": "never"}' > "$G/antigravity-cli/settings.json"
+run CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; agy_i2=$(alast ARGS | agy_noperm)
+printf '{"altScreenMode": "always"}' > "$G/antigravity-cli/settings.json"; run cca remote inline off >/dev/null 2>&1
+run CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; agy_i3=$(alast ARGS | agy_noperm)
+cp "$T/agy_set.bak" "$G/antigravity-cli/settings.json"
+ok "agy 的普通屏幕：cca remote inline on、共享的 settings.json 里 altScreenMode 是 always 时，--settings 里这一次改回 default（状态栏照旧）；是 never、开关关着时不动" '[[ "$agy_i1" == *", \"altScreenMode\": \"default\"}" ]] && [[ "$agy_i1" == *"\"statusLine\""* ]] && [[ "$agy_i2" != *altScreenMode* ]] && [[ "$agy_i3" != *altScreenMode* ]] && [[ "$agy_i3" == *"\"statusLine\""* ]]'
 ok "agy 的套餐：打印模式、子命令、自己带了 --settings 的启动不加 cca 的状态栏命令（用户的 --settings 原样生效）；自己带了 --settings 的连挡住登录凭证的 permissions 也不加（agy 只认一个），说一句这次没挡住" '[ "$agy_a1" = "ARGS: --gemini_dir=$AG -p hi" ] && [ "$agy_a2" = "ARGS: --gemini_dir=$AG mcp list" ] && [ "$agy_a3" = "ARGS: --gemini_dir=$AG --settings {\"x\": 1}" ] && printf "%s" "$out3" | grep -q "登录凭证这次没给 Antigravity 挡住：这次带了自己的 --settings"'
 # agy 的凭证防护：干活的会话（交互的、打印模式）的 --settings 里带上 permissions：共享的 settings.json 里用户自己的那一份（--settings 整个顶掉
 # 同名的顶层键），deny 加上 ~/.cca 里的登录凭证（read_file(全路径)：* 换成这台机器上有的那一层，结尾的 /** 是那个目录）

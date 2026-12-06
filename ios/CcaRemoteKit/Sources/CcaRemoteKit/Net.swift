@@ -169,10 +169,12 @@ final class TCPStream: @unchecked Sendable {
     var onClose: (() -> Void)?
     private var closed = false
 
-    init(host: String, port: UInt16, queue: DispatchQueue) {
+    /// local：直接连局域网里的电脑（局域网直连）：不走蜂窝网络
+    init(host: String, port: UInt16, queue: DispatchQueue, local: Bool = false) {
         self.queue = queue
         let params = NWParameters.tcp
         params.preferNoProxies = true
+        if local { params.prohibitedInterfaceTypes = [.cellular] }
         conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 1, using: params)
     }
 

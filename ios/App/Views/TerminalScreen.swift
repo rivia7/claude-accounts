@@ -83,8 +83,8 @@ struct TerminalScreen: View {
 
 /// 终端的菜单（整页终端的右上角；iPad 分栏里每一格的右上角，inDeck）：快捷键（这个会话的工具常用的，和软键盘上面那一排的
 /// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、换一种接法（那台电脑
-/// 只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）。接着的只有显示着的这几个，
-/// 没有可以换过去的别的终端
+/// 只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）、接着时怎么连着的（局域网直连 /
+/// 经服务器中转，不能点）。接着的只有显示着的这几个，没有可以换过去的别的终端
 struct TerminalMenu: View {
     @Environment(AppModel.self) private var model
     let session: TerminalSession
@@ -124,6 +124,12 @@ struct TerminalMenu: View {
                     } else {
                         Label { Text("断开"); Text("会话仍在电脑上运行") } icon: { Image(systemName: "xmark.circle") }
                     }
+                }
+            }
+            // 怎么连着的（和 cca remote attach 接上时说的那一句一样）：局域网直连的不经服务器
+            if session.isOpen {
+                Section {
+                    Label(session.direct ? "局域网直连" : "经服务器中转", systemImage: session.direct ? "wifi" : "server.rack")
                 }
             }
             // iPad 分栏里不止一格：和前一格、后一格对调（按住标题栏拖到另一格上也行）

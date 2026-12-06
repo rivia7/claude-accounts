@@ -22,6 +22,7 @@
 use super::far::{self, Far};
 use super::host::{NOTE_BURST, NOTE_GAP};
 use super::keys::Keys;
+use super::lan;
 use super::local::{self, Conn, Decoder, Note, NoteBudget, Status};
 use super::peers::{self, Peer};
 use super::pty::{self, Raw};
@@ -199,9 +200,18 @@ pub(super) struct Miss {
     pub(super) dialed: bool,
 }
 
-/// 经服务器接到另一台机器上的会话：换票据、连数据端口、握手。什么都不往终端上说（重连时终端在原始模式里）
+/// 经服务器接到另一台机器上的会话：换票据、连数据端口、握手。那台机器和这台在同一个局域网里时先直接连（lan.rs），不成再经服务器。
+/// 什么都不往终端上说（重连时终端在原始模式里）
 fn dial_far(f: &Far, peer: &Peer, secret: &[u8], srv: &Server) -> R<Result<Tunnel, Miss>> {
-    dial(&f.sid, peer, secret, srv)
+    Ok(dial_far_via(f, peer, secret, srv)?.map(|(t, _)| t))
+}
+
+/// 同 [`dial_far`]，另外说是不是在局域网里直接连上的
+fn dial_far_via(f: &Far, peer: &Peer, secret: &[u8], srv: &Server) -> R<Result<(Tunnel, bool), Miss>> {
+    if let Some(t) = lan::dial(&f.lan, &f.sid, peer, secret, &srv.fp) {
+        return Ok(Ok((t, true)));
+    }
+    Ok(dial(&f.sid, peer, secret, srv)?.map(|t| (t, false)))
 }
 
 /// 同 [`dial_far`]：sid 是那台机器上的哪个“会话”（远程启动时是它的启动器，start.rs），peer 是它所在的那个配对
@@ -772,8 +782,13 @@ fn run(target: Target, srv: Option<Server>, mut read_only: bool, all: &[Peer]) -
                 return exit(EXIT_RELAY);
             };
             crate::err!("正在接入「{}」上的会话 {}…", f.peer, &f.sid[..8]);
-            match dial_far(f, peer, &secret, srv)? {
-                Ok(t) => Wire::Far(Box::new(t)),
+            match dial_far_via(f, peer, &secret, srv)? {
+                Ok((t, direct)) => {
+                    if direct {
+                        crate::err!("在同一个局域网里：直接连上了，不经服务器中转");
+                    }
+                    Wire::Far(Box::new(t))
+                }
                 Err(m) => {
                     crate::err!("{}{}", if m.dialed { "没接上：" } else { "" }, m.why);
                     return exit(m.code);

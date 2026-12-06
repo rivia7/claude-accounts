@@ -107,6 +107,11 @@ enum Frame {
     /// HELLO 的标志：只看；能缩放（会话和这块屏幕不一样大时缩小了画、拖着看：新的宿主一接上、这台手机打了字时照它排，别处打了字
     /// 照别处排，会话多大经 `sessionSize` 告诉它。旧的宿主不认，照旧算进去；3.7.4～3.7.6 开的会话等它打了字才照它排）
     static let readOnly: UInt8 = 1, zoom: UInt8 = 4
+    /// HELLO 的标志：回放要按写的时候的大小一段一段给（`past`；cli/src/cmd/remote/local.rs 的 `FLAG_SIZED`）。旧的宿主不认，照旧给一整段 output
+    static let sized: UInt8 = 8
+    /// 回放的一段（宿主 → 接入方，`列(2) 行(2) 输出`）：这一段是会话照这个大小时写的。只给 HELLO 里说了 `sized` 的，代替回放的那一个
+    /// output，按先后一段接一段，最后一段是会话现在的大小（local.rs 的 `PAST`）
+    static let past: UInt8 = 0x1f
     /// RESIZE 的第 5 个字节（可以没有）里的一位：照这一处排——全屏显示时会话照这块屏幕（iPad 上是这一格）的大小排，比电脑上的终端大也照它。
     /// 只在这台手机是最后打字的那一处时算（一说要就算它打了字），别处打了字照旧；旧的宿主只看前 4 个字节（cli/src/cmd/remote/local.rs 的 `FILL`）
     static let fill: UInt8 = 1
@@ -122,6 +127,13 @@ enum Frame {
 
     static func validSize(_ cols: Int, _ rows: Int) -> Bool {
         (2...1000).contains(cols) && (2...1000).contains(rows)
+    }
+
+    /// past 帧的内容：写的时候会话多大（不在范围里的是 nil，这一段照旧画）和这一段输出；不到 4 个字节的不认
+    static func pastPart(_ p: Bytes) -> (size: (cols: Int, rows: Int)?, bytes: Bytes)? {
+        guard p.count >= 4 else { return nil }
+        let c = Int(p[0]) << 8 | Int(p[1]), r = Int(p[2]) << 8 | Int(p[3])
+        return (validSize(c, r) ? (c, r) : nil, Bytes(p[4...]))
     }
 }
 

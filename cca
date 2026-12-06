@@ -5721,7 +5721,41 @@ cmd_remote() {
 				say "  配对过 ${n} 台机器（cca remote peers 看是哪些；连同它们上面的会话一起列：cca remote list；用它们上面的模板新建会话：cca remote launch）"
 			fi
 			if py remote-launcher wanted launch; then say "  远程启动开着：允许了的配对的设备（手机、电脑）能用模板新建会话（cca remote launcher 看后台进程，cca remote template 管模板）"; fi
-			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度（cca remote launcher 看是哪几台）"; fi ;;
+			if py remote-launcher wanted manage; then say "  远程管理开着：允许了的手机能在手机上让这台机器查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、重置额度（cca remote launcher 看是哪几台）"; fi
+			if [ "$(py remote-set inline status)" = on ]; then say "  在终端里启动的会话也用普通屏幕（关掉：cca remote inline off）"; fi
+			if [ "$(py remote-set lan status)" = off ]; then say "  局域网直连关着：同一个网络里的设备也经服务器中转（打开：cca remote lan on）"; fi ;;
+		inline)   # 在终端里启动的会话也用普通屏幕（Claude Code、Codex、Antigravity 不进全屏，输出留在终端自己的滚动历史里：手机上滑动在手机自己的滚动历史里走，
+		          # 不用等这边一屏屏翻）。远程启动的会话一直这样（辅助程序 manage.rs 的 inline_screen）；只管之后新开的会话
+			case "${2:-status}" in
+				on)
+					py remote-set inline on || exit 1
+					info "已打开：之后在终端里启动的会话也用普通屏幕（Claude Code、Codex、Antigravity 不进全屏，输出留在终端自己的滚动历史里），在手机上滑动更跟手"
+					gui_done remote_updated "之后在终端里启动的会话也用普通屏幕" ;;
+				off)
+					py remote-set inline off || exit 1
+					info "已关闭：之后在终端里启动的会话照各工具自己的设置（从手机、别的电脑远程启动的会话照旧用普通屏幕）"
+					gui_done remote_updated "之后在终端里启动的会话照各工具自己的设置" ;;
+				status)
+					if [ "$(py remote-set inline status)" = on ]; then info "在终端里启动的会话也用普通屏幕（关掉：cca remote inline off）"
+					else info "在终端里启动的会话照各工具自己的设置；从手机、别的电脑远程启动的会话用普通屏幕（终端里的也要：cca remote inline on）"; fi ;;
+				*) die "用法：cca remote inline [on|off]" ;;
+			esac ;;
+		lan)   # 局域网直连（默认开）：会话在局域网里开一个端口，同一个网络里配对过的设备直接连过来，不经 Team 的服务器中转（两头之间照样加密）；
+		       # 连不上时照旧经服务器。关掉就不开端口
+			case "${2:-status}" in
+				on)
+					py remote-set lan on || exit 1
+					info "已打开：同一个网络里配对过的设备直接连到这台机器上的会话，不经服务器中转"
+					gui_done remote_updated "已打开局域网直连" ;;
+				off)
+					py remote-set lan off || exit 1
+					info "已关闭：会话不在局域网里开端口，别的设备都经服务器中转"
+					gui_done remote_updated "已关闭局域网直连" ;;
+				status)
+					if [ "$(py remote-set lan status)" = on ]; then info "局域网直连开着：同一个网络里配对过的设备直接连过来（关掉：cca remote lan off）"
+					else info "局域网直连关着：别的设备都经服务器中转（打开：cca remote lan on）"; fi ;;
+				*) die "用法：cca remote lan [on|off]" ;;
+			esac ;;
 		ls|list) shift; py remote-list "$@" ;;   # --json 是给界面 App 的（PROTOCOL 9.1）
 		pair)   # 这台机器显示配对码：输入它的那台机器之后能接入这台机器上的会话，所以先问。--web：和手机配对
 			      # （手机没有 cca：手机上的 cca App（iPhone、Android）扫二维码或者粘贴链接；同意的范围是 web，和两台机器配对分开问）。
@@ -5841,7 +5875,7 @@ cmd_remote() {
 			[ $rc -eq 0 ] || { gui_fail error "${out%%$'\n'*}"; printf '%s\n' "${C_R}✗${C_0} ${out}" >&2; exit $rc; }   # 和 die 一样说，退出码照辅助程序的
 			if [ -n "$out" ]; then okay "会话 ${2:0:8} 的别名改成了「${out}」"; gui_done remote_updated "已改名"
 			else okay "会话 ${2:0:8} 的别名去掉了"; gui_done remote_updated "已去掉别名"; fi ;;
-		*) die "用法：cca remote [status|on|off|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
+		*) die "用法：cca remote [status|on|off|inline [on|off]|lan [on|off]|list|attach [-r] [会话编号]|end [会话编号]|rename 会话编号 别名|notify [--title 标题] [--subtitle 副标题] 正文|pair [--web] [--team 名字]|join [--team 名字]|peers|allow 名字 control|view|none|allow 名字 launch on|off|allow 名字 manage on|off|unpair 名字|template [list|add|rm]|launcher [status|log]|launch [机器] [模板] [--account 账号] [--line 开场白]]" ;;
 	esac
 }
 
@@ -6047,10 +6081,11 @@ run_account() {
 	# agy 的 --settings 里的 deny；挡不住时 LAUNCH_NOTE 是原因，说一句），agy 交互的会话带上 cca 的状态栏命令（记下套餐，做完了、在等你时
 	# 推通知），Codex 交互的会话带上推通知的 notify，放进宿主时再让它把在等你写成终端的通知序列（辅助程序的 guard.rs、agy_launch_args、
 	# codex_launch_args）
+	# 这次用普通屏幕（py env 的 ACC_INLINE：远程启动的会话一直用，在终端里开的照 cca remote inline）：Codex 加 --no-alt-screen，agy 的渲染模式
+	# 是整个全屏的这一次改回默认的；Claude Code 的已经在 ACC_ARGS 的 --settings 里（tui）
 	LAUNCH_ARGS=(); LAUNCH_NOTE=""
 	if [ "$TOOL" != claude ]; then
-		if [ -n "$HOSTED" ]; then eval "$(py launch-args "$key" --hosted -- "$@")"
-		else eval "$(py launch-args "$key" -- "$@")"; fi
+		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} -- "$@")"
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
 	trap ':' INT TERM HUP
@@ -9902,6 +9937,10 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
   cca remote on|off          远程会话：打开以后，在终端里启动的会话放进会话宿主里运行，终端关了（SSH 断了、关了窗口）
                              会话照样运行（只这一次：CCA_REMOTE=1 cca …，这一次不用：CCA_REMOTE=0 cca …）
   cca remote [list]          开关开没开、这台机器上（和配对过的机器上）现在有哪些可以接入的会话
+  cca remote inline on|off   在终端里启动的会话也用普通屏幕（默认关）：Claude Code、Codex、Antigravity 不进全屏，输出留在终端自己的滚动历史里，
+                             在手机上滑动更跟手。从手机、别的电脑远程启动的会话一直这样
+  cca remote lan on|off      局域网直连（默认开）：同一个网络里配对过的设备直接连到这台机器上的会话，不经服务器中转（照样加密）；
+                             关掉就不在局域网里开端口
   cca remote attach [-r] [编号]
                              把这个终端接到会话上（只有一个时不用写编号；-r 只看不操作）。断开：先按 Ctrl-\\ 再按 d。
                              只看的、正在重新接上时按 Ctrl+C 也是断开（退出码 70；能操作时 Ctrl+C 照常送给会话）。
@@ -9946,6 +9985,8 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              cost（设成 false：不统计按 API 标价折算的金额，App 里也不显示）、
                              cost_line（设成 false：cca 启动的会话的状态栏不加本次金额、上下文和额度，同 cca cost line off）、
                              cost_review_as（Codex 的自动审查按哪个模型的价格折算，默认 gpt-6-luna，同 cca cost review）、
+                             remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
+                             remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF

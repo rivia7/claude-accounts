@@ -777,9 +777,13 @@ fn statusline_for(user: Option<&V>, args: &[String]) -> Option<Dict> {
 /// - 交互的会话再带上 cca 的状态栏命令（statusLine），用来记下套餐：agy 1.5 的登录文件里没有档位了，只有状态栏的 JSON 里有（plan_tier）；
 ///   本次金额开着时它还显示本次金额、上下文、5 小时和每周的额度（用户自己配了状态栏时不显示，原样运行用户的）；折合金额开着时都记下这次用过的会话（`--pid`、`--quiet`，见 `cmd_agy_statusline`）
 ///
+/// - 这次用普通屏幕（inline：`py env` 的 ACC_INLINE）、用户又把渲染模式设成了整个全屏（共享 settings.json 的 altScreenMode 是
+///   always）的交互会话，这一次改回 agy 默认的 default（对话留在终端自己的滚动历史里，只有 diff、/help 这些整页的才进备用屏幕）。
+///   没设、default、never 的不动（取值只有这三个，写错了 agy 先停在设置报错的那一页，所以只认 always）
+///
 /// 自己带了 --settings 的什么都不加（用户的那一份原样生效），说一句；共享的 settings.json 读不了、不是 JSON 对象时也不加（不知道
 /// 用户配了什么，别把它的状态栏、权限盖掉），说一句
-pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<String>) {
+pub fn agy_launch_args(key: &str, args: &[String], inline: bool) -> (Vec<String>, Option<String>) {
     if !agy_agent(args) {
         return (Vec::new(), None);
     }
@@ -811,6 +815,9 @@ pub fn agy_launch_args(key: &str, args: &[String]) -> (Vec<String>, Option<Strin
         }
         if let Some(line) = statusline_for(user.get("statusLine").as_ref(), &sl) {
             out.set("statusLine", line);
+        }
+        if inline && user.str("altScreenMode").as_deref() == Some("always") {
+            out.set("altScreenMode", "default");
         }
     }
     let said = match super::guard::agy_permissions(user.get("permissions")) {

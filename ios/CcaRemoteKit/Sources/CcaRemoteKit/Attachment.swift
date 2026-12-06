@@ -2,16 +2,19 @@
 // 常量和 cli/src/cmd/remote/attach.rs、server/web/core.js 的同名常量一样。
 import Foundation
 
-/// 一处接入：一条 TCP 连接进数据端口。事件在 queue 上出来。关掉的原因是一个词：
+/// 一处接入：一条 TCP 连接进数据端口（局域网直连的是直接连到宿主，Lan.swift）。事件在 queue 上出来。关掉的原因是一个词：
 /// detached（自己断开的）、ended（会话结束了）、lost（连接断了）、unreachable（连不上数据端口）、refused（宿主不认这个配对）、
 /// version、auth（对面证明不了它有密钥：什么都没发给它）、nohost（那台机器这会儿没连着服务器）、busy、ticket、error；
 /// 进启动器的（远程启动，Launch.swift；远程管理，Manage.swift）收到回话以后是 launched、managed
 final class Link: @unchecked Sendable {
     struct Events {
-        var open: () -> Void = {}
+        /// 握完手了（direct：直接连着宿主，局域网直连）
+        var open: (_ direct: Bool) -> Void = { _ in }
         var output: (Bytes) -> Void = { _ in }
         /// 会话现在的大小（列数、行数）
         var size: (Int, Int) -> Void = { _, _ in }
+        /// 回放的一段（Frame.past：写的时候会话多大，范围外的是 nil；这一段输出）
+        var past: ((cols: Int, rows: Int)?, Bytes) -> Void = { _, _ in }
         var exit: (Int32) -> Void = { _ in }
         var note: (Note) -> Void = { _ in }
         /// 启动器的回话（LAUNCHED 帧的内容；只在进启动器的连接上）
@@ -26,6 +29,12 @@ final class Link: @unchecked Sendable {
     }
 
     private enum Phase { case line, reply, open }
+
+    /// 经服务器中转（票据：先说开场白那一行，服务器回了 OK 再握手），还是直接连宿主（局域网直连：没有开场白，连上就握手）
+    enum Route {
+        case relay(tid: String, tkey: Bytes)
+        case direct
+    }
 
     private let queue: DispatchQueue
     private let stream: TCPStream
@@ -50,8 +59,10 @@ final class Link: @unchecked Sendable {
     private(set) var heard = monotonic()
     /// 心跳上一次轮到的时候（单调时钟）：隔了好久才轮到的那一下是 App 挂起过
     private var beatAt = 0.0
+    /// 直接连着宿主（局域网直连），不经服务器中转
+    let direct: Bool
 
-    init(host: String, port: UInt16, tid: String, tkey: Bytes, channel: Channel, cols: Int, rows: Int, readOnly: Bool, first: Bytes? = nil,
+    init(host: String, port: UInt16, route: Route, channel: Channel, cols: Int, rows: Int, readOnly: Bool, first: Bytes? = nil,
          queue: DispatchQueue, events: Events) {
         self.queue = queue
         self.channel = channel
@@ -60,15 +71,24 @@ final class Link: @unchecked Sendable {
         self.rows = rows
         self.readOnly = readOnly
         self.first = first
-        (line, expect) = relayLine(tid: tid, tkey: tkey)
-        stream = TCPStream(host: host, port: port, queue: queue)
+        switch route {
+        case let .relay(tid, tkey):
+            (line, expect) = relayLine(tid: tid, tkey: tkey)
+            direct = false
+        case .direct:
+            (line, expect) = ("", "")
+            direct = true
+            phase = .reply
+        }
+        stream = TCPStream(host: host, port: port, queue: queue, local: direct)
     }
 
     func start() {
         queue.async { [self] in
             stream.onReady = { [weak self] in
                 guard let self else { return }
-                self.stream.send(Bytes(utf8: self.line))
+                // 直接连的连上就说 hello（握手）；经中转的先说开场白，服务器回了 OK 再说
+                self.stream.send(self.direct ? self.channel.hello() : Bytes(utf8: self.line))
             }
             stream.onData = { [weak self] b in self?.guarded { try self?.feed(b) } }
             stream.onClose = { [weak self] in
@@ -76,8 +96,8 @@ final class Link: @unchecked Sendable {
                 self.finish(self.phase == .line ? "unreachable" : "lost")
             }
             stream.start()
-            // 等宿主那头连上来（服务器最多等它 10 秒）、握手：太久就算了
-            timer = after(25) { [weak self] in
+            // 等宿主那头连上来（服务器最多等它 10 秒）、握手：太久就算了。直接连的只等 Lan.wait（没成的照旧经服务器）
+            timer = after(direct ? Lan.wait : 25) { [weak self] in
                 guard let self else { return }
                 self.finish(self.phase == .line ? "nohost" : "lost")
             }
@@ -144,7 +164,7 @@ final class Link: @unchecked Sendable {
                 // 进的是启动器：头一帧说要起哪个，一会儿就回话（等多久由调用方定）
                 try write(first)
             } else {
-                try write(Frame.make(Frame.hello, [1, (readOnly ? Frame.readOnly : 0) | Frame.zoom] + Frame.size(cols, rows)))
+                try write(Frame.make(Frame.hello, [1, (readOnly ? Frame.readOnly : 0) | Frame.zoom | Frame.sized] + Frame.size(cols, rows)))
                 if fill { try write(Frame.make(Frame.resize, Frame.size(cols, rows) + [Frame.fill])) }
                 // 两头每 20 秒说一声（空的记录），60 秒没听到对面就算断了。隔了 30 秒以上才轮到的这一下：App 挂起过（切到后台、锁屏），
                 // 挂起时内核替它收着的还没交上来，这一下只说一声、不算账（回到前台时 Attachment.nudge 另外看）
@@ -160,7 +180,7 @@ final class Link: @unchecked Sendable {
                     }
                 }
             }
-            events.open()
+            events.open(direct)
         }
         if phase == .open {
             try records()
@@ -190,6 +210,8 @@ final class Link: @unchecked Sendable {
             } else if kind == Frame.notify {
                 // 会话推来的通知：解不开、什么字都没有的不算
                 if let n = Note.parse(payload) { events.note(n) }
+            } else if kind == Frame.past, let part = Frame.pastPart(payload) {
+                events.past(part.size, part.bytes)
             } else if kind == Frame.sessionSize, payload.count >= 4 {
                 // 会话现在的大小：不在范围里的不理
                 let c = Int(payload[0]) << 8 | Int(payload[1]), r = Int(payload[2]) << 8 | Int(payload[3])
@@ -361,6 +383,8 @@ public final class Attachment: @unchecked Sendable {
     private var missing: Double?
     private var timer: DispatchWorkItem?
     private var stateNow = State.connecting
+    /// 这一次接上的连接直接连着宿主（局域网直连）
+    private var directNow = false
 
     /// 会话推来的通知限流（几次重新接上算一处，和辅助程序的接入端一样）
     private var notes = NoteBudget()
@@ -370,6 +394,10 @@ public final class Attachment: @unchecked Sendable {
     /// 会话现在的大小（列数、行数；主线程上，和终端的字节一样按到的先后）：新的宿主接上时说一次、变了再说。旧的宿主不说——
     /// 它照旧把这台手机的窗口算进会话的大小，会话不会比这块屏幕大
     public var onSize: (Int, Int) -> Void = { _, _ in }
+    /// 回放的一段（主线程上，和终端的字节一样按到的先后）：新的宿主接入时把最近的输出按写的时候会话多大一段一段给（Frame.past），
+    /// 最后一段是会话现在的大小。终端照这一段的大小排好再画，回滚里的历史就和写的时候一样折行。没设的（ccaguest）当成终端的字节交给
+    /// onOutput；旧的宿主照旧给一整段
+    public var onPast: ((Int, Int, Bytes) -> Void)?
     public var onState: (State) -> Void = { _ in }
     public var onExit: (Int32) -> Void = { _ in }
     public var onNote: (Note) -> Void = { _ in }
@@ -401,6 +429,11 @@ public final class Attachment: @unchecked Sendable {
         queue.sync { stateNow }
     }
 
+    /// 接着、直接连着宿主（局域网直连，Lan.swift：和那台电脑在同一个局域网里），不经服务器中转。状态变成 open 时已经定了
+    public var direct: Bool {
+        queue.sync { stateNow == .open && directNow }
+    }
+
     private func set(_ s: State) {
         stateNow = s
         DispatchQueue.main.async { self.onState(s) }
@@ -410,7 +443,7 @@ public final class Attachment: @unchecked Sendable {
         attempt += 1
         let me = attempt
         let events = Link.Events(
-            open: { [weak self] in self?.queue.async { self?.opened(me) } },
+            open: { [weak self] direct in self?.queue.async { self?.opened(me, direct: direct) } },
             output: { [weak self] b in
                 guard let self else { return }
                 self.queue.async {
@@ -423,6 +456,15 @@ public final class Attachment: @unchecked Sendable {
                 self.queue.async {
                     guard self.attempt == me else { return }
                     DispatchQueue.main.async { self.onSize(c, r) }
+                }
+            },
+            past: { [weak self] at, b in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.attempt == me else { return }
+                    DispatchQueue.main.async {
+                        if let at, let past = self.onPast { past(at.cols, at.rows, b) } else { self.onOutput(b) }
+                    }
                 }
             },
             exit: { [weak self] code in
@@ -492,8 +534,9 @@ public final class Attachment: @unchecked Sendable {
         later()
     }
 
-    private func opened(_ me: Int) {
+    private func opened(_ me: Int, direct: Bool) {
         guard attempt == me else { return }
+        directNow = direct
         everOpen = true
         openedAt = monotonic()
         since = nil

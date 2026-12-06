@@ -29,14 +29,14 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
-  随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|allow|unpair|end|rename`、`remote template add|rm`
+  随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename`、`remote template add|rm`
   全局一次一个（都改配对表、开关、模板和会话）；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote launch … --json`（9.5）一次一个，不和改配对表的那几条排队。
 - 建议的超时：`hello` 5 秒、`state` 15 秒、`live` 30 秒、`_gui mail-list` 45 秒（连 Gmail）、`usage` 150 秒、`check` 180 秒（App 定时检测几个账号时 300 秒）、`app` / `web` / `billing` / `limit-resets` / `mail open` 120 秒、`router sync` 180 秒、`gui update` 300 秒、
   `rename`、`reorder` 60 秒、`update --check --json` 150 秒、`update 版本号` 300 秒、`devices --json` 30 秒、
   `key --show` / `key --forget` 40 秒（cca 读钥匙串最多等 30 秒）、`cost sync --json` 300 秒（第一次要把会话记录全读一遍）。
   `cost sync` 全局一次一个。`remote list --json`、`remote allow`、`remote unpair` 40 秒（要问一次中转的服务器；取消配对被限流时 cca 自己再试两次），
-  `remote on|off` 30 秒，`remote end` 40 秒（会话里的程序不理会时 cca 等宿主强行结束它，约 5 秒，再等它收场），
+  `remote on|off`、`remote inline|lan on|off` 30 秒，`remote end` 40 秒（会话里的程序不理会时 cca 等宿主强行结束它，约 5 秒，再等它收场），
   `remote rename` 40 秒（别的机器上的会话要问一次服务器、等那边的宿主回话）。
   `remote template list --json`、`remote template add|rm` 30 秒（只读写这台 Mac 上的文件；`add` 要在模板的文件夹里做一遍启动前的检查），
   `remote allow … launch on|off` 和别的 `remote allow` 一样 40 秒（还要装上、卸掉启动器）。
@@ -1096,7 +1096,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 ### 4.1 事件文件
 
 运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
-`key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`、`fingerprint threshold`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）、模型检测（`fingerprint --json`，3.6）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
+`key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`remote inline|lan on|off`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`、`fingerprint threshold`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）、模型检测（`fingerprint --json`，3.6）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
 cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；写不了也不影响命令本身。cca 的退出码、stderr 和不设时完全一样。
 提问会话另有 `ask` 事件（见 4.6）。
 
@@ -1808,7 +1808,7 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 ```json
 {
   "version": 1, "kind": "remote", "generated_epoch": 1794042000.0,
-  "enabled": true,
+  "enabled": true, "inline": false, "lan": true,
   "relay": {"available": true, "message": null, "hubs": [{"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "「书房组」的服务器"}]},
   "sessions": [
     {"id": "3a3a…（32 个十六进制字符）", "short": "3a3a3a3a", "where": "local", "peer": null, "machine": null,
@@ -1840,6 +1840,11 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 - 退出 0 就有文档。没问到服务器不算失败：原因在 `errors` 里，这台 Mac 上的会话照给。`--local` 只列这台 Mac 上的（不联网，`peers[].state` 都是 `unknown`）。
 - `enabled`：开关（`cca remote on`）。开着时，**之后**在终端里启动的会话才放进宿主里运行、才接得上；已经开着的不受影响。App 启动的桌面 App、
   网页版和它无关；App 发起的终端交接（账号页的「终端」）是普通的终端启动，照这个开关。
+- `inline`（4.0.1 起，旧版 cca 没有：App 不显示这个开关）：在终端里启动的会话也用普通屏幕（`cca remote inline on`，默认关）：Claude Code、Codex、
+  Antigravity 不进全屏（备用屏幕），输出留在终端自己的滚动记录里，手机上滑动时在手机的滚动记录里走。从手机、别的电脑远程启动的会话（9.4、9.5）
+  总是这样，和这个开关无关。只管**之后**启动的会话。
+- `lan`（4.0.1 起，旧版 cca 没有：App 不显示这个开关）：局域网直连（`cca remote lan on|off`，默认开）：同一个网络里配对过的设备直接连到
+  这台 Mac 上的会话，不经 Team 的服务器中转（两头之间照样加密），连不上时照旧经服务器；关着时会话不在局域网里开端口。
 - `relay.available`：这台 Mac 用不用得了中转（`relay.hubs` 不空：加入了 Team、接上了它的服务器）。为 false 时 `message` 说原因
   （还不在哪个 Team 里、Team 的服务器还没接上……），
   不能配对、列不出别的机器上的会话（`sessions` 里只有 `where: "local"` 的）；以前配对过别的机器时 `errors` 里另有一条 `relay_off`。
@@ -1917,6 +1922,8 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 | `cca remote join` | 输入另一台机器显示的配对码；之后这台 Mac 可以接入那台机器上的会话（那台机器接不进这台 Mac，除非再 `allow`） | 提问会话：`remote.code`；配好了 `result` 的 `remote_paired` |
 | `cca remote pair [--web] --team <编号>` | 同上面两条，说清楚在哪台中转服务器上配对（3.6.0 以前还有在维护者的服务器上配的 `--maintainer`，App 不用）。不写时在这台设备的「家」上配（9.1 的 `relay.hubs`）；用得了不止一台时，同意的说明里多一句“这次配对记在哪台服务器上”（不写时还说怎么换一台）。3.5.3-beta.2 及更早的 cca 有好几台时不写就不出配对码（`fail` 的 `message` 列出有哪几台），所以 App 照旧先让用户选 | 同上 |
 | `cca remote on` / `off` | 开关 | 无交互命令；`result` 的 `remote_updated` |
+| `cca remote inline on` / `off` | 在终端里启动的会话也用普通屏幕（9.1 的 `inline`；要它不是 null） | 无交互命令；`result` 的 `remote_updated` |
+| `cca remote lan on` / `off` | 局域网直连（9.1 的 `lan`；要它不是 null） | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote allow <配对的 id> control\|view\|none` | 改 `incoming`。改成只看、不让时，正接着的那一处几秒钟内断开 | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote unpair <配对的 id>` | 取消配对：两边都不能再接入对方，正接着的断开。App 先自己问一句（cca 不发 `consent`） | 无交互命令；`result` 的 `remote_updated` |
 | `cca remote end <会话的 id>` | 结束这台 Mac 上的一个会话（`where` 是 `local` 的）：等于关掉它的终端，里面的程序收到通知后退出，约 5 秒还不退出就被强行结束。会话真的结束了命令才返回。要 `hello.remote_end` | 无交互命令：第一次运行发 `consent.remote_end`（范围是会话的 id，4.2），App 弹框，同意后带 `CCA_GRANT` 重跑（4.3）；`result` 的 `remote_updated` |

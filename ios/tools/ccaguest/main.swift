@@ -4,9 +4,10 @@
 //   list                    一行一个 JSON：配对过的机器（没有 sid；served：服务器转不转账号的状态，status：那台机器放上来的账号的状态，
 //                           没有是 null；launcher：那台机器的启动器 {sid, online, machine, more, t: [模板 {i, h, n, k, a, aid, d, x, l}],
 //                           accounts: [能挑的账号 {i, k, n, aid}]（旧版的 cca 没有：null）}，没有是 null）、它上面的会话（有 sid；
-//                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片）
-//   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
-//                           字节；stderr：state open|retrying、size 会话的列 行（宿主说的）、exit 退出码、note 通知的 JSON、closed 原因。
+//                           end：这台手机结束得了它；alias：别名；rename、image：这台手机改得了名、贴得了图片；lan：宿主在局域网里的地址）
+//   attach 配对编号 会话编号 [--view] [--size 列x行] [--fill] [--fresh] [--end] [--lan]   接入（窗口大小默认 80x24）：stdin 是敲的键（读到头就断开），stdout 是终端的
+//                           字节；stderr：state open|retrying（接上时直接连着宿主的，后面一行 direct）、size 会话的列 行（宿主说的）、exit 退出码、
+//                           note 通知的 JSON、closed 原因。--lan：先列一遍会话（App 里总是列过的：说明里宿主在局域网里的地址在手里，先直接连）。
 //                           detached、ended 退出码 0，别的 1。--fresh：刚远程启动的会话（服务器说没有它时 45 秒里接着问）。
 //                           --end：头一次接上就请宿主结束会话（不看说明里说没说结束得了：宿主那头不理的照样接着），stderr 说 end sent|end not_sent。
 //                           --fill：像全屏时一样叫会话照这块屏幕排（Attachment.fill，接上之前就说）
@@ -127,6 +128,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
     let problems: [[String: Any]] = s.problems.map { ["code": $0.code, "tool": $0.tool ?? NSNull(), "items": $0.items] }
     return ["machine": s.machine, "off": s.off, "more": s.more, "at": s.at, "age": s.age, "accounts": accounts, "weeks_left_out": s.weeksLeftOut,
             "cost": cost, "cost_left_out": s.costLeftOut, "team": team, "cca": s.ccaVersion ?? NSNull(), "remote": s.remoteOn ?? NSNull(),
+            "inline": s.inlineOn ?? NSNull(), "lan": s.lanOn ?? NSNull(),
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold)]
 }
@@ -233,7 +235,7 @@ case "list":
                 let j = base.merging(["sid": s.sid, "machine": s.info.machine, "tool": s.info.tool, "name": s.info.name, "cwd": s.info.cwd,
                                       "online": s.online, "busy": s.busy, "view": s.info.viewOnly, "viewers": s.viewers, "aid": s.info.aid,
                                       "end": s.info.canEnd, "topic": s.info.topic, "alias": s.info.alias, "rename": s.info.canRename,
-                                      "image": s.info.canImage]) { $1 }
+                                      "image": s.info.canImage, "lan": s.info.lan]) { $1 }
                 print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
             }
         }
@@ -317,6 +319,7 @@ case "attach":
         switch st {
         case .open:
             say("state open")
+            if att.direct { say("direct") }
             guard !reading else { return }
             reading = true
             if args.contains("--end") { say(att.end() ? "end sent" : "end not_sent") }
@@ -344,7 +347,14 @@ case "attach":
             finish(why == "detached" || why == "ended" ? 0 : 1)
         }
     }
-    att.start()
+    if args.contains("--lan") {
+        Task {
+            _ = await client.list()
+            att.start()
+        }
+    } else {
+        att.start()
+    }
 case "rename":
     guard args.count == 4, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
         print("fail usage")
@@ -390,7 +400,7 @@ case "launch":
         }
     }
 case "manage":
-    // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
+    // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
     //   fp_threshold 工具 百分比 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
@@ -406,6 +416,8 @@ case "manage":
     case "usage": op = .usage(tool: opt("--tool"), account: opt("--account"))
     case "cost": op = .cost
     case "remote": op = rest.first.map { .remote(on: $0 == "on") }
+    case "inline": op = rest.first.map { .inline(on: $0 == "on") }
+    case "lan": op = rest.first.map { .lan(on: $0 == "on") }
     case "cost_line": op = rest.first.map { .costLine(on: $0 == "on") }
     case "cost_review": op = rest.first.map { .costReview(model: $0) }
     case "rename": op = rest.count >= 2 ? .rename(account: rest[0], alias: rest[1]) : nil
@@ -422,7 +434,7 @@ case "manage":
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
         exit(64)
     }
     Task {

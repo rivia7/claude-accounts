@@ -226,11 +226,20 @@ impl Server {
     }
 }
 
-/// 读够 n 个字节（握手用：流还是阻塞的，带着超时）；对面先关了是 Err，读到的不够的那一截带在错误里看不到
-fn read_exact_or(s: &mut TcpStream, n: usize) -> io::Result<Vec<u8>> {
+/// 握手时宿主等对面最多这么久（hello、证明各算一次）
+pub const HOST_WAIT: f64 = 5.0;
+
+/// 读够 n 个字节（握手用：流还是阻塞的），最多等到 end（`monotonic` 的秒数）：一个字节一个字节慢慢说的也到点不等（不然局域网里
+/// 有人拿着配对编号连上来，就能一直占着一个子进程）。对面先关了、到点了是 Err，读到的不够的那一截带在错误里看不到
+fn read_exact_or(s: &mut TcpStream, n: usize, end: f64) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
     let mut have = 0;
     while have < n {
+        let left = end - monotonic();
+        if left <= 0.0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "握手太久没说完"));
+        }
+        s.set_read_timeout(Some(Duration::from_secs_f64(left.max(0.001))))?;
         match s.read(&mut buf[have..])? {
             0 => break,
             k => have += k,
@@ -264,11 +273,23 @@ fn refuse(s: &mut TcpStream, code: u8) {
 
 /// 接入方的握手：证明自己有配对的密钥，也核对对面有（没有的话什么都不发给它）。sid 是要接入的会话
 pub fn handshake_viewer(s: &mut TcpStream, peer: &Peer, p: &[u8], sid: &str, my_fp: &str) -> io::Result<Channel> {
-    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    handshake_viewer_in(s, peer, p, sid, my_fp, Duration::from_secs(10))
+}
+
+/// 同 [`handshake_viewer`]，对面的回话最多等 wait（局域网直连等得短：lan.rs）
+pub fn handshake_viewer_in(
+    s: &mut TcpStream,
+    peer: &Peer,
+    p: &[u8],
+    sid: &str,
+    my_fp: &str,
+    wait: Duration,
+) -> io::Result<Channel> {
+    let end = monotonic() + wait.as_secs_f64();
     let mut chan =
         Channel::new(Role::Viewer, p, &peer.pid, sid, &peer.fp, my_fp).ok_or_else(|| io::Error::other("会话的编号不对"))?;
     s.write_all(&chan.hello())?;
-    let reply = read_exact_or(s, crypto::REPLY_LEN)?;
+    let reply = read_exact_or(s, crypto::REPLY_LEN, end)?;
     let confirm = chan.confirm(&reply).ok_or_else(|| io::Error::other("对面证明不了它是配对过的那台机器：没有接入"))?;
     s.write_all(&confirm)?;
     Ok(chan)
@@ -282,22 +303,36 @@ pub fn handshake_host<'a>(
     my_fp: &str,
     allowed: impl Fn(&str) -> Option<(&'a Peer, Vec<u8>)>,
 ) -> io::Result<(Channel, &'a Peer)> {
-    s.set_read_timeout(Some(Duration::from_secs(5)))?;
-    s.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let hello = read_exact_or(s, crypto::HELLO_LEN)?;
+    let hello = read_exact_or(s, crypto::HELLO_LEN, monotonic() + HOST_WAIT)?;
+    handshake_host_from(s, &hello, sid, my_fp, allowed)
+}
+
+/// 同 [`handshake_host`]，hello 已经读过了（局域网直连：转接进程先看了一眼它说的是哪个配对，lan.rs）
+pub fn handshake_host_from<'a>(
+    s: &mut TcpStream,
+    hello: &[u8],
+    sid: &str,
+    my_fp: &str,
+    allowed: impl Fn(&str) -> Option<(&'a Peer, Vec<u8>)>,
+) -> io::Result<(Channel, &'a Peer)> {
+    let end = monotonic() + HOST_WAIT;
+    s.set_write_timeout(Some(Duration::from_secs_f64(HOST_WAIT)))?;
+    if hello.len() != crypto::HELLO_LEN {
+        return Err(io::Error::other("hello 不对"));
+    }
     if hello[..3] == [b'C', b'R', 1] && hello[3] != crypto::VER {
         refuse(s, REFUSE_VERSION);
         return Err(io::Error::other("版本不一样"));
     }
-    let Some((peer, p)) = Channel::hello_pid(&hello).and_then(|pid| allowed(&pid)) else {
+    let Some((peer, p)) = Channel::hello_pid(hello).and_then(|pid| allowed(&pid)) else {
         refuse(s, REFUSE_UNKNOWN);
         return Err(io::Error::other("不认识的配对"));
     };
     let mut chan =
         Channel::new(Role::Host, &p, &peer.pid, sid, my_fp, &peer.fp).ok_or_else(|| io::Error::other("会话的编号不对"))?;
-    let reply = chan.reply(&hello).ok_or_else(|| io::Error::other("hello 不对"))?;
+    let reply = chan.reply(hello).ok_or_else(|| io::Error::other("hello 不对"))?;
     s.write_all(&reply)?;
-    let confirm = read_exact_or(s, crypto::CONFIRM_LEN)?;
+    let confirm = read_exact_or(s, crypto::CONFIRM_LEN, end)?;
     if !chan.accept(&confirm) {
         return Err(io::Error::other("对面证明不了它有配对的密钥"));
     }

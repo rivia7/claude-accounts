@@ -6,10 +6,12 @@
 //! - 服务器说有接入方来了（JOIN，带一个令牌）：分出一个子进程，拿令牌另连一条上去和接入方对接，握手（核对它有
 //!   配对的密钥），然后像这台机器上的接入方一样连宿主的 socket，两头对转。一个接入方一个进程：握手是阻塞着做的，
 //!   一个慢的、捣乱的拖不住别人；
+//! - 局域网直连（lan.rs）：开关开着时在这台机器的局域网地址上开端口、写进会话的说明；同一个局域网里的接入方直接连上来，先说握手的
+//!   第一段（hello），是允许接入的配对、名额也够才分出子进程（另算：`DIRECT_PER_10S`、`YOUNG_FOR`），后面和经服务器的一模一样；
 //! - 两个方向的帧都一个个看过再转（`bridge`）。对方能做什么照配对表（`peers.json`）里写的：只让看的，HELLO 上加
 //!   “只看”和“不算进窗口大小”，按键、改窗口大小的都不转；不让接入的不告诉它有这个会话。宿主发给对方的只转输出、
-//!   “会话结束了”、通知和会话的大小（`SIZE`：只有说过能缩放的才收得到）：它的状态里有账号的邮箱、完整的路径、进程号，不给。配对表变了（`cca remote allow`、取消配对）
-//!   几秒钟内照新的来：不该再接着的子进程结束掉；
+//!   “会话结束了”、通知、会话的大小（`SIZE`：只有说过能缩放的才收得到）和分段的回放（`PAST`：只有说过认得的才收得到）：它的状态里有
+//!   账号的邮箱、完整的路径、进程号，不给。配对表变了（`cca remote allow`、取消配对）几秒钟内照新的来：不该再接着的子进程结束掉；
 //! - 会话里推的通知（宿主写进标准输入的 `NOTIFY` 帧）：给每个允许接入的手机（配对表里 `web` 的）封一份、一个配对一帧 PUSH，
 //!   服务器交给推送服务（手机锁着屏、App 没开着也收得到；只有手机解得开）。和服务器断着时攒几条，连上了再推；
 //! - 标准输入是宿主留着的一根管道：宿主不在了（会话结束、宿主被强行结束）读到头，告诉服务器会话结束了就退出。
@@ -20,6 +22,7 @@
 //! 远程启动的转接进程（launch.rs 的 `cmd_launcher_link`）也是这样连服务器、接手机的：公共的部分是这里的 `Link`。
 
 use super::far;
+use super::lan;
 use super::local::{self, Asked, Conn, Decoder, Meta, Note};
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, ctl_frame, ctl_next, Server, Tunnel, DEAD_AFTER, PING_EVERY};
@@ -27,6 +30,8 @@ use super::sig;
 use super::{crypto, pty};
 use crate::cmd::arity;
 use crate::cmd::hub::HubKind;
+use crate::core::base::CFG;
+use crate::py::fs::load_quiet;
 use crate::py::json;
 use crate::py::obj::{Dict, V};
 use crate::py::rand::urandom;
@@ -35,7 +40,7 @@ use crate::py::{exit, R};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::time::Duration;
 
 pub const EXIT_OFF: i32 = 3;
@@ -43,6 +48,11 @@ pub const EXIT_OFF: i32 = 3;
 const MAX_KIDS: usize = 4;
 /// 10 秒里最多为接入方分出这么多个子进程（服务器一个劲地说“有人来了”也不跟着它转）
 const FORKS_PER_10S: usize = 8;
+/// 局域网里直接连上来的另算（lan.rs）：10 秒里最多分出这么多个，同时转接着的（连同还在握手的）到了 MAX_KIDS 个也不分；
+/// 分出以后 YOUNG_FOR 秒内（握手最多 `relay::HOST_WAIT` 秒，再留几秒收走它）不算进经服务器接入的 MAX_KIDS 里。
+/// 同一个局域网里有人拿着偷看到的配对编号一直连（握不了手），挤不掉经服务器的接入
+const DIRECT_PER_10S: usize = 4;
+const YOUNG_FOR: f64 = relay::HOST_WAIT + 3.0;
 /// 一头还没写出去的超过这么多就先不读另一头
 const HIGH: usize = 1024 * 1024;
 /// 隔多久看一眼配对表变了没有
@@ -89,6 +99,8 @@ struct Kid {
     child: libc::pid_t,
     pid: String,
     access: Incoming,
+    /// 局域网里直接连上来的：分出它的时候（`YOUNG_FOR`）
+    direct: Option<f64>,
 }
 
 /// 这个会话在哪：宿主的 socket；它的内容简介、别名（宿主记着的：起来时从状态里拿，之后宿主变了就说 `TOPIC`、`ALIAS`）和宿主的本事
@@ -228,11 +240,11 @@ fn bye(mut ctl: Ctl) {
     let _ = ctl.stream.write_all(a).and_then(|()| ctl.stream.write_all(b));
 }
 
-/// 子进程里：转接一个接入方，到一头断了为止。分出它的那个进程（j.parent）不在了就走
-fn bridge(j: &Join, at: &Session) -> io::Result<()> {
-    let mut tun = j.tunnel()?;
+/// 子进程里：转接一个接入方（tun：和它之间的通道，经服务器的或者局域网里直接连上来的；a：它是哪个配对），到一头断了为止。
+/// 分出它的那个进程（parent）不在了就走
+fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io::Result<()> {
     let mut conn = Conn::new(local::connect(&at.dir, &at.sock)?)?;
-    let control = j.a.peer.incoming == Incoming::Control;
+    let control = a.peer.incoming == Incoming::Control;
     let (mut from_far, mut from_host) = (Decoder::default(), Decoder::default());
     let mut greeted = false;
     const BAD: libc::c_short = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
@@ -255,7 +267,7 @@ fn bridge(j: &Join, at: &Session) -> io::Result<()> {
         // SAFETY: fds 是有效的数组
         unsafe { libc::poll(fds.as_mut_ptr(), 2, 1000) };
         // SAFETY: getppid 没有参数、不会失败
-        if unsafe { libc::getppid() } != j.parent {
+        if unsafe { libc::getppid() } != parent {
             return far_gone(&mut conn);
         }
         // 接入方发来的：只让看的，按键、改窗口大小的不转（它的窗口多小都不该影响会话）；问宿主状态的谁都不转；结束会话的（END）只转
@@ -298,7 +310,13 @@ fn bridge(j: &Join, at: &Session) -> io::Result<()> {
             loop {
                 match from_host.next() {
                     Ok(Some((
-                        kind @ (local::OUTPUT | local::EXIT | local::NOTIFY | local::SIZE | local::PASTED | local::RENAMED),
+                        kind @ (local::OUTPUT
+                        | local::EXIT
+                        | local::NOTIFY
+                        | local::SIZE
+                        | local::PAST
+                        | local::PASTED
+                        | local::RENAMED),
                         p,
                     ))) => tun.send(&local::frame(kind, &p)),
                     Ok(Some(_)) => {}
@@ -336,6 +354,11 @@ fn find_session(sid: &str) -> Option<Session> {
     None
 }
 
+/// config.json 里局域网直连开着（manage.rs 的 `lan_on`；读不了的当默认的：开着）
+fn lan_wanted() -> bool {
+    super::manage::lan_on(&load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default())
+}
+
 /// `remote-link 会话编号`（`remote-link --launcher Team 编号 会话编号`：启动器的转接进程，launch.rs）
 pub fn cmd_remote_link(args: &[String]) -> R<()> {
     if args.first().is_some_and(|a| a == "--launcher") {
@@ -348,6 +371,7 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
     let Some(hub) = relay::session_hub(&at.meta.tool, &at.meta.key) else { return exit(EXIT_OFF) };
     let Ok(srv) = relay::server_of(hub)? else { return exit(EXIT_OFF) };
     let mut link = Link::new(srv, &at.meta.sid)?;
+    let mut lan = lan::Lan::default();
     let (mut from_host, mut notes) = (Decoder::default(), VecDeque::<(f64, Note)>::new());
     let mut buf = [0u8; 4096];
     // 现在的控制连接上说过的内容简介、别名，什么时候说的（`TOPIC_GAP`）
@@ -356,7 +380,11 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
         let now = monotonic();
         link.reap();
         link.refresh(now, || allowed_now(hub));
-        // 连上以后先说 ANNOUNCE（带着现在的内容简介、别名），攒着的通知下面接着推
+        // 局域网直连：开关开着、有允许接入的配对时开端口；开着的地址变了，说明跟着换（连着的话下面再说一遍，没连着的连上了先说）
+        if lan.refresh(now, || !link.allowed.is_empty() && lan_wanted()) {
+            at.said.lan = lan.addrs();
+        }
+        // 连上以后先说 ANNOUNCE（带着现在的内容简介、别名、局域网的地址），攒着的通知下面接着推
         let was = link.ctl.is_some();
         if !link.connect_if_due(now, |allowed| announce(&at.meta, &at.said, allowed))? {
             return exit(EXIT_OFF);
@@ -364,7 +392,8 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
         if !was && link.ctl.is_some() {
             (told, told_at) = (at.said.clone(), now);
         }
-        let Some(woke) = link.wait() else { break };
+        let mut waited = lan.fds();
+        let Some(woke) = link.wait_with(&mut waited) else { break };
         // 宿主交来的通知；读到头（出错、帧不对）是宿主不在了：这一轮的推完再走
         let mut host_gone = false;
         if woke.stdin {
@@ -399,9 +428,10 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                 for (_, n) in notes.drain(..) {
                     push_note(c, &at.meta, &link.allowed, &n);
                 }
-                // 内容简介、别名变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔 TOPIC_GAP 秒——别名是人改的，
-                // 隔得够久了马上说（`ALIAS_GAP`）
-                let gap = if at.said.alias != told.alias { ALIAS_GAP } else { TOPIC_GAP };
+                // 内容简介、别名、局域网的地址变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔 TOPIC_GAP 秒——别名
+                // 是人改的、地址变了旧的就连不上了，隔得够久了马上说（`ALIAS_GAP`）
+                let quick = at.said.alias != told.alias || at.said.lan != told.lan;
+                let gap = if quick { ALIAS_GAP } else { TOPIC_GAP };
                 if at.said != told && now - told_at >= gap {
                     c.out.extend(announce(&at.meta, &at.said, &link.allowed));
                     (told, told_at) = (at.said.clone(), now);
@@ -412,8 +442,18 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
         if host_gone {
             break;
         }
+        // 局域网里直接连上来、说完了 hello 的；子进程里关掉开着的端口、别的连接（`Link::others`）
+        let mut hellos = lan.step(waited.iter().any(|p| p.revents != 0), monotonic());
+        link.others = lan.raw_fds();
+        link.others.extend(hellos.iter().map(|h| h.stream.as_raw_fd()));
         for p in &woke.joins {
-            link.join(p, |_| (), |j, ()| if bridge(j, &at).is_ok() { 0 } else { 1 });
+            link.join(p, |_| (), |j, ()| j.tunnel().and_then(|t| bridge(t, j.a, j.parent, &at)).map_or(1, |()| 0));
+        }
+        while !hellos.is_empty() {
+            let h = hellos.remove(0);
+            let fd = h.stream.as_raw_fd();
+            link.others.retain(|x| *x != fd);
+            link.direct(h, |t, a, parent| bridge(t, a, parent, &at).map_or(1, |()| 0));
         }
     }
     // 收场：告诉服务器会话结束了；子进程把宿主最后说的（“会话结束了”）转完自己会走
@@ -459,8 +499,11 @@ pub(super) struct Link {
     checked: f64,
     pub(super) ctl: Option<Ctl>,
     kids: Vec<Kid>,
-    /// 最近 10 秒里分出子进程的时候
+    /// 最近 10 秒里分出子进程的时候（经服务器接入的；局域网里直接连上来的另记在 direct_forks）
     forks: VecDeque<f64>,
+    direct_forks: VecDeque<f64>,
+    /// 子进程里另外要关掉的（局域网直连开着的端口、别的连接：调用方每一轮照现在的给）。留着的话这个进程关了它们，对面也看不出来
+    pub(super) others: Vec<RawFd>,
     /// 控制连接什么时候再连、接连失败了几次
     next_try: f64,
     fails: u32,
@@ -511,6 +554,8 @@ impl Link {
             ctl: None,
             kids: Vec::new(),
             forks: VecDeque::new(),
+            direct_forks: VecDeque::new(),
+            others: Vec::new(),
             next_try: 0.0,
             fails: 0,
         })
@@ -588,15 +633,24 @@ impl Link {
     /// 等一会儿（最多 1 秒）：信号、标准输入、控制连接。收到要结束的信号是 None。控制连接这一轮照常读写（`ctl_step`），
     /// 断了按退避再连
     pub(super) fn wait(&mut self) -> Option<Woke> {
+        self.wait_with(&mut [])
+    }
+
+    /// 同 [`Link::wait`]，另外一起等 extra（局域网直连的端口、连接：等完了各项的 revents 填好交回去）
+    pub(super) fn wait_with(&mut self, extra: &mut [libc::pollfd]) -> Option<Woke> {
         let ctl_fd = self.ctl.as_ref().map_or(-1, |c| c.stream.as_raw_fd());
         let ctl_out = self.ctl.as_ref().is_some_and(|c| !c.out.is_empty());
-        let mut fds = [
+        let mut fds = vec![
             libc::pollfd { fd: self.wake, events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: ctl_fd, events: libc::POLLIN | if ctl_out { libc::POLLOUT } else { 0 }, revents: 0 },
         ];
-        // SAFETY: fds 是有效的数组；被信号打断就是要它马上回来
-        unsafe { libc::poll(fds.as_mut_ptr(), 3, 1000) };
+        fds.extend_from_slice(extra);
+        // SAFETY: fds 是有效的数组（长度照实给）；被信号打断就是要它马上回来
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 1000) };
+        for (x, got) in extra.iter_mut().zip(&fds[3..]) {
+            x.revents = got.revents;
+        }
         if fds[0].revents != 0 || sig::pending() {
             let got = sig::take(self.wake);
             if [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT].into_iter().any(|s| got.has(s)) {
@@ -618,28 +672,70 @@ impl Link {
         Some(woke)
     }
 
-    /// 服务器说有接入方来了（JOIN：令牌、配对编号）：是允许的配对、转接着的没到 MAX_KIDS 个、10 秒里分出的没到 FORKS_PER_10S 个时，
+    /// 服务器说有接入方来了（JOIN：令牌、配对编号）：是允许的配对、还有余地（`room`）时，
     /// 分出一个子进程做 run（退出码是它返回的；admit 在这一头先看一眼、记一笔，交出给子进程的）。不然不理：接入方那头等一会儿，
     /// 服务器告诉它这边没来
     pub(super) fn join<T>(&mut self, payload: &[u8], admit: impl FnOnce(&Allowed) -> T, run: impl FnOnce(&Join, T) -> i32) {
+        let now = monotonic();
+        if !self.room(now) {
+            return;
+        }
+        let close = self.closing();
         let Some(ctl) = self.ctl.as_ref() else { return };
         let Some(j) = std::str::from_utf8(payload).ok().and_then(|s| json::loads(s).ok()).and_then(|j| j.as_dict()) else { return };
         let (Some(token), Some(pid)) = (j.str("token").filter(|t| peers::hex32(t)), j.str("pid")) else { return };
         let Some(a) = self.allowed.iter().find(|a| *a.peer.pid == *pid) else { return };
-        let now = monotonic();
-        while self.forks.front().is_some_and(|t| now - t > 10.0) {
-            self.forks.pop_front();
-        }
-        if self.kids.len() >= MAX_KIDS || self.forks.len() >= FORKS_PER_10S {
-            return;
-        }
         let given = admit(a);
         self.forks.push_back(now);
         let (srv, sid) = (&self.srv, self.sid.as_str());
         let kid = |parent| run(&Join { srv, ctl, sid, token: &token, a, parent }, given);
-        if let Some(child) = fork_kid(ctl, kid) {
-            self.kids.push(Kid { child, pid: a.peer.pid.clone(), access: a.peer.incoming });
+        if let Some(child) = fork_kid(&close, kid) {
+            self.kids.push(Kid { child, pid: a.peer.pid.clone(), access: a.peer.incoming, direct: None });
         }
+    }
+
+    /// 局域网里直接连上来、说完了 hello 的（lan.rs）：和 JOIN 一样，是允许接入的配对、还有余地（`room_direct`）时分出一个子进程接着握手
+    /// （hello 已经读过了），成了做 run（交给它通道、对上的配对、分出它的进程；退出码是它返回的）。不然直接关掉：接入方照旧经服务器中转
+    pub(super) fn direct(&mut self, h: lan::Hello, run: impl FnOnce(Tunnel, &Allowed, libc::pid_t) -> i32) {
+        let now = monotonic();
+        if !self.room_direct(now) {
+            return;
+        }
+        let close = self.closing();
+        let Some(a) = self.allowed.iter().find(|a| a.peer.pid == h.pid) else { return };
+        self.direct_forks.push_back(now);
+        let (sid, fp) = (self.sid.as_str(), self.srv.fp.as_str());
+        let lan::Hello { stream: mut s, hello, .. } = h;
+        let kid = move |parent| {
+            let allowed = |pid: &str| (pid == a.peer.pid).then(|| (&a.peer, a.secret.clone()));
+            let made = s.set_nonblocking(false).and_then(|()| relay::handshake_host_from(&mut s, &hello, sid, fp, allowed));
+            match made.and_then(|(chan, _)| Tunnel::new(s, chan)) {
+                Ok(t) => run(t, a, parent),
+                Err(_) => 1,
+            }
+        };
+        if let Some(child) = fork_kid(&close, kid) {
+            self.kids.push(Kid { child, pid: a.peer.pid.clone(), access: a.peer.incoming, direct: Some(now) });
+        }
+    }
+
+    /// 经服务器还能再分出一个子进程：转接着的（局域网里直接连上来、分出不到 YOUNG_FOR 秒的不算）没到 MAX_KIDS 个、
+    /// 10 秒里分出的没到 FORKS_PER_10S 个
+    fn room(&mut self, now: f64) -> bool {
+        recent(&mut self.forks, now);
+        let settled = self.kids.iter().filter(|k| !k.direct.is_some_and(|t| now - t < YOUNG_FOR)).count();
+        settled < MAX_KIDS && self.forks.len() < FORKS_PER_10S
+    }
+
+    /// 局域网里直接连上来的还能再分出一个：转接着的（连同还在握手的）没到 MAX_KIDS 个、10 秒里为直接连上来的分出的没到 DIRECT_PER_10S 个
+    fn room_direct(&mut self, now: f64) -> bool {
+        recent(&mut self.direct_forks, now);
+        self.kids.len() < MAX_KIDS && self.direct_forks.len() < DIRECT_PER_10S
+    }
+
+    /// 分出的子进程里要关掉的：控制连接、调用方说的别的（`others`）
+    fn closing(&self) -> Vec<RawFd> {
+        self.ctl.iter().map(|c| c.stream.as_raw_fd()).chain(self.others.iter().copied()).collect()
     }
 
     /// 收场：告诉服务器会话结束了；子进程把手上的做完自己会走，等它们一会儿（3 秒），还没走的结束掉
@@ -656,18 +752,28 @@ impl Link {
     }
 }
 
+/// 分出子进程的时候只留最近 10 秒的
+fn recent(forks: &mut VecDeque<f64>, now: f64) {
+    while forks.front().is_some_and(|t| now - t > 10.0) {
+        forks.pop_front();
+    }
+}
+
 /// 为一个接入方分出一个子进程做 run（交给它的是分出它的那个进程的编号：那个进程不在了，子进程也该走），子进程做完直接 _exit，
-/// 退出码是 run 返回的。分不出来是 None
-fn fork_kid(ctl: &Ctl, run: impl FnOnce(libc::pid_t) -> i32) -> Option<libc::pid_t> {
+/// 退出码是 run 返回的。close：子进程里先关掉的（`Link::closing`）。分不出来是 None
+fn fork_kid(close: &[RawFd], run: impl FnOnce(libc::pid_t) -> i32) -> Option<libc::pid_t> {
     // SAFETY: getpid 没有参数、不会失败
     let me = unsafe { libc::getpid() };
     // SAFETY: 这个进程只有一条线程；子进程里只用自己这一份内存、新开的连接，做完直接 _exit（不跑父进程的收尾）
     match unsafe { libc::fork() } {
         0 => {
             sig::reset();
-            // SAFETY: 关掉从父进程带来的控制连接（父进程那一份不受影响；不关的话父进程断开它时服务器看不到）。
-            // 之后这个子进程不再读写 ctl.stream（只用里面记着的端口和票据密钥），最后是 _exit，不会再关一次
-            unsafe { libc::close(ctl.stream.as_raw_fd()) };
+            // 关掉从父进程带来的控制连接、局域网直连的端口和别的连接（父进程那一份不受影响；不关的话父进程断开它们时对面看不到）。
+            // 之后这个子进程不再读写它们（控制连接只用里面记着的端口和票据密钥），最后是 _exit，不会再关一次
+            for fd in close {
+                // SAFETY: 关的是从父进程带来的、这个子进程不再用的
+                unsafe { libc::close(*fd) };
+            }
             let code = run(me);
             // SAFETY: 子进程到此为止
             unsafe { libc::_exit(code) }

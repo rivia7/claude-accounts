@@ -20,7 +20,7 @@ use kit::relay::{self, connect, ctl, dial, frame, read_all, read_ctl, read_exact
 use kit::relay::{cols, has, matches, named_like, names, only, parsed, rows_of, secs, walk};
 use kit::relay::{Base, Popen, Reader, RelayOpts, RelayServer, SpecPeer};
 use kit::relay::{
-    DETACH, EXIT, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, HELLO, IMAGE, INPUT, OUTPUT, PASTED, RENAME, RENAMED, RESIZE,
+    DETACH, EXIT, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, HELLO, IMAGE, INPUT, OUTPUT, PAST, PASTED, RENAME, RENAMED, RESIZE,
 };
 use kit::term::{self, Term};
 use kit::{case, crypto, list, obj, spec};
@@ -51,6 +51,7 @@ pub const MODULE: Module = Module {
         case!(the_other_implementation_and_what_the_host_enforces),
         case!(renames_and_images_from_the_other_machine),
         case!(a_phone_takes_the_size_when_it_attaches),
+        case!(lan_direct),
         case!(the_link_process_is_killed),
         case!(the_server_restarts_and_the_session_ends_meanwhile),
         case!(local_sessions_never_touch_the_network),
@@ -1422,7 +1423,8 @@ fn renames_and_images_from_the_other_machine(t: &mut Ctx) {
 
 /// 能缩放的接入方（HELLO 的标志 4：iOS 上的 App，会话比它的屏幕大时缩小了画）：一接上就照它排（和它打了字一样），会话多大宿主告诉它
 /// （SIZE，在回放前面）。这边的终端打了字又照这边排；它改窗口大小、滚着看、切进来不算打字，它又打了字再照它排；只看的接上不改
-/// 会话的大小；全屏显示时（RESIZE 的第 5 个字节 `FILL`）照它的整个窗口排，比这边的终端大也照它，只看的说了不算；它走了，回到这边的终端的大小
+/// 会话的大小；全屏显示时（RESIZE 的第 5 个字节 `FILL`）照它的整个窗口排，比这边的终端大也照它，只看的说了不算；它走了，回到这边的终端的大小。
+/// 说了回放要分段的（HELLO 的标志 8）收一段一段的 PAST，各照写的时候会话多大，最后一段是现在的大小；没说的照旧收一整段 OUTPUT
 fn a_phone_takes_the_size_when_it_attaches(t: &mut Ctx) {
     let (fx, a, b, _asked) = client_fx(t);
     let other = fx.device("other");
@@ -1448,6 +1450,7 @@ fn a_phone_takes_the_size_when_it_attaches(t: &mut Ctx) {
     r.send(&frame(HELLO, &[1, 4, 0, 40, 0, 20])); // 能缩放，窗口 40 列 20 行
     let first = r.until(|out| has(out, "<ready 24 80")).to_vec();
     assert!(first.starts_with(b"<SIZE 40 20>"), "{:?}", String::from_utf8_lossy(&first[..first.len().min(60)]));
+    assert!(!has(&first, "<PAST"), "没说要分段：回放是一整段 OUTPUT");
     h.expect_since("<size 20 40>", mark);
 
     // 这边打了字：照这边的终端排，也告诉它
@@ -1475,9 +1478,20 @@ fn a_phone_takes_the_size_when_it_attaches(t: &mut Ctx) {
     let mark = h.mark();
     let (sock, ch) = peer.attach(sid);
     let mut v = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
-    v.send(&frame(HELLO, &[1, 5, 0, 30, 0, 10])); // 只看、能缩放，窗口 30 列 10 行
-    let first = v.until(|out| has(out, "<ready 24 80")).to_vec();
-    assert!(first.starts_with(b"<SIZE 50 24>"), "{:?}", String::from_utf8_lossy(&first[..first.len().min(60)]));
+    v.send(&frame(HELLO, &[1, 5 | 8, 0, 30, 0, 10])); // 只看、能缩放、回放要分段，窗口 30 列 10 行
+    let first = v.until(|out| has(out, "<from-the-phone>")).to_vec();
+    assert!(first.starts_with(b"<SIZE 50 24><PAST 80 24>"), "{:?}", String::from_utf8_lossy(&first[..first.len().min(60)]));
+    // 回放照写的时候的大小分段：起来时这边的终端、手机接上、这边打字、手机打字（现在的大小）
+    let past = regex::bytes::Regex::new(r"(?-u)<PAST (\d+ \d+)>").expect("正则");
+    let parts: Vec<String> = past.captures_iter(&first).map(|c| String::from_utf8_lossy(&c[1]).into_owned()).collect();
+    assert_eq!(parts, ["80 24", "40 20", "80 24", "50 24"], "{:?}", String::from_utf8_lossy(&first));
+    // 回放都在 PAST 里（只看的接上时让客户端重画的那一下是 OUTPUT，跟在回放后面，可能和它一起读到）
+    let replay: Vec<u8> = frames_in(&v.raw, PAST).iter().flat_map(|p| p.get(4..).unwrap_or_default().to_vec()).collect();
+    assert!(
+        has(&replay, "<ready 24 80") && has(&replay, "<from-the-phone>"),
+        "回放都在 PAST 里：{:?}",
+        String::from_utf8_lossy(&first)
+    );
     r.send(&frame(INPUT, b"say view-synced\n"));
     h.expect_since("<view-synced>", mark);
     assert!(sizes(&h, mark).iter().all(|s| s == "23 50" || s == "24 50"), "{:?}", sizes(&h, mark));
@@ -1511,6 +1525,162 @@ fn a_phone_takes_the_size_when_it_attaches(t: &mut Ctx) {
     r.send(&frame(DETACH, b""));
     h.expect_since("<size 24 80>", mark);
     drop(r);
+    h.send("exit 0\n");
+    assert_eq!(h.wait(), 0);
+}
+
+/// 解出来的明文（[`Reader`] 的 raw）里 kind 这一种帧的内容，按到的先后
+fn frames_in(raw: &[u8], kind: u8) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 5 <= raw.len() {
+        let n = u32::from_be_bytes([raw[at + 1], raw[at + 2], raw[at + 3], raw[at + 4]]) as usize;
+        let end = (at + 5 + n).min(raw.len());
+        if raw[at] == kind {
+            out.push(&raw[at + 5..end]);
+        }
+        at = end;
+    }
+    out
+}
+
+/// 连上 addr、说 hello（或者别的），读到对面关掉为止：对面回的（什么都不回就关是空的）
+fn said_back(addr: &str, hello: &[u8]) -> Vec<u8> {
+    let mut s = TcpStream::connect(addr).unwrap_or_else(|e| panic!("连不上 {addr}：{e}"));
+    s.set_read_timeout(Some(secs(10))).expect("设读的时限");
+    sendall(&mut s, hello);
+    let mut back = Vec::new();
+    match s.read_to_end(&mut back) {
+        Ok(_) => back,
+        Err(e) => panic!("{addr} 10 秒没关掉连接（{e}），已经回了 {back:?}"),
+    }
+}
+
+/// 局域网直连（docs/dev/remote.md「局域网直连」）：box 的转接进程在 127.0.0.1 上开端口（CCA_REMOTE_LAN 换掉照网卡找的地址；照网卡找、
+/// 防火墙的说法在辅助程序 lan.rs 的单元测试里）、写进会话的说明。照文档说话的那一头（kit::spec）和 laptop 上的 cca remote attach 都直接
+/// 连过去：不问服务器要票据，后面和经服务器的一样。连上来说的不是 hello、不是允许的配对的：什么都不回就关掉（不分子进程，所以也没有
+/// 「不认这个配对」那 4 个字节）；拿着配对编号一直连、握手说不完的挤不掉经服务器的接入。开关关了：十几秒内端口关掉、说明里不再写，
+/// 照旧经服务器。这台 Mac 开着防火墙时不开
+fn lan_direct(t: &mut Ctx) {
+    let (fx, mut a, b, _asked) = client_fx(t);
+    let other = fx.device("other");
+    fx.machines(&[&a, &b, &other]);
+    a.env.insert("CCA_REMOTE_LAN".to_string(), "127.0.0.1".to_string());
+    let fw_log = a.home.join("fw.log");
+    let firewall = |state: u8| {
+        format!(
+            "echo \"$*\" >> {}\necho 'Firewall is {}. (State = {state})'\n",
+            fw_log.display(),
+            if state == 0 { "disabled" } else { "enabled" }
+        )
+    };
+    a.fake("socketfilterfw", &firewall(0));
+    pair(&a, &b);
+    let mut peer = SpecPeer::new(&fx, &other);
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show"]));
+    let line = p.out_line();
+    peer.join(line.split_whitespace().nth(1).expect("配对码"));
+    let (rc, out, said) = p.communicate(secs(60));
+    assert_eq!((rc, out.as_str()), (0, "peer other\n"), "{said}");
+    let mut h = session(&a);
+    let doc = wait_for("说明里有局域网的地址", secs(30), || peer.sessions().into_iter().find(|d| d.get("lan").is_some()));
+    let sid = doc["sid"].str().to_string();
+    let lan: Vec<&str> = doc["lan"].list().iter().map(Value::str).collect();
+    assert_eq!(lan.len(), 1, "{doc}");
+    let addr = lan[0].to_string();
+    assert!(matches(r"^127\.0\.0\.1:[0-9]+$", &addr), "{addr}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(fsx::read_text(&fw_log), "--getglobalstate\n", "开端口以前问过防火墙");
+    }
+
+    // 照文档说话的那一头直接连过去：握手、帧和经服务器的一样
+    let (sock, ch) = peer.attach_direct(&addr, &sid);
+    let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24]));
+    r.until(|out| has(out, "<ready 24 80"));
+    h.send("say lan-spec\n");
+    r.until(|out| has(out, "<lan-spec>"));
+    r.send(&frame(DETACH, b""));
+    drop(r);
+
+    // laptop 上的 cca remote attach：先直接连，连上了说一句；不问服务器要票据
+    let mut v = relay::term(&b, &["remote-attach", &sid[..8]]);
+    v.expect("在同一个局域网里：直接连上了");
+    v.expect("<ready 24 80");
+    h.send("say lan-cli\n");
+    v.expect("<lan-cli>");
+    v.send(b"\x1cd");
+    assert_eq!(v.wait(), 0);
+    assert_eq!(b.sent(Some("relay_attach")), no_values(), "没经服务器");
+
+    // 不是 hello 的、不认识的配对说的 hello：什么都不回就关掉（不分子进程：分了的话子进程会回「不认这个配对」的 4 个字节）
+    assert_eq!(said_back(&addr, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"), b"");
+    let stranger = spec::Channel::new("viewer", &[3u8; 32], &"cd".repeat(16), &sid, &a.fp(), other.fp()).hello();
+    assert_eq!(said_back(&addr, &stranger), b"");
+    let mut half = TcpStream::connect(&addr).expect("连上");
+    sendall(&mut half, &stranger[..20]);
+
+    // 拿着允许接入的配对编号连上来、握手说不完的（同一个局域网里有人偷看到了配对编号）：10 秒里最多为直接连上来的分出 4 个子进程，
+    // 多的什么都不回就关掉；分出的最多等 5 秒（一个字节一个字节慢慢说也一样），这期间不占经服务器接入的名额：经服务器照样接得上
+    let (forked, refused): (Vec<_>, Vec<_>) =
+        (0..6).map(|_| peer.hello_direct(&addr, &sid)).partition(|(_, back)| back.len() == 68);
+    let lens: Vec<usize> = refused.iter().map(|(_, back)| back.len()).collect();
+    assert!((1..=4).contains(&forked.len()) && lens.iter().all(|n| *n == 0), "分出了 {} 个，别的回了 {lens:?}", forked.len());
+    let drips: Vec<_> = forked
+        .into_iter()
+        .map(|(mut s, _)| {
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                s.set_read_timeout(Some(secs(1))).expect("设读的时限");
+                let mut buf = [0u8; 16];
+                while t0.elapsed() < secs(15) {
+                    let _ = s.write(b"x");
+                    match s.read(&mut buf) {
+                        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                        _ => return Some(t0.elapsed()),
+                    }
+                }
+                None
+            })
+        })
+        .collect();
+    let mut v = relay::term(&b, &["remote-attach", &sid[..8]]);
+    v.expect("<ready 24 80");
+    h.send("say past-the-crowd\n");
+    v.expect("<past-the-crowd>");
+    v.send(b"\x1cd");
+    assert_eq!(v.wait(), 0);
+    assert!(!has(v.out(), "直接连上了"), "局域网里的名额用完了，经服务器");
+    assert_eq!(b.sent(Some("relay_attach")).len(), 1, "经服务器");
+    for d in drips {
+        let closed = d.join().expect("慢慢说的那一头");
+        assert!(closed.is_some_and(|t| t < secs(9)), "一个字节一个字节慢慢说的，宿主 5 秒左右就不等了：{closed:?}");
+    }
+
+    // 开关关了：端口关掉、说明里不再写；照旧经服务器
+    a.ok(&["remote-set", "lan", "off"]);
+    wait_for("说明里没有局域网的地址了", secs(30), || {
+        peer.sessions().iter().all(|d| d.get("lan").is_none()).then_some(())
+    });
+    assert!(TcpStream::connect(&addr).is_err(), "端口关了");
+    let mut v = relay::term(&b, &["remote-attach", &sid[..8]]);
+    v.expect("<ready 24 80");
+    h.send("say via-relay\n");
+    v.expect("<via-relay>");
+    v.send(b"\x1cd");
+    assert_eq!(v.wait(), 0);
+    assert!(!has(v.out(), "直接连上了"));
+    assert_eq!(b.sent(Some("relay_attach")).len(), 2, "经服务器");
+
+    // 这台 Mac 开着防火墙：开关开着也不开端口（问过防火墙）
+    if cfg!(target_os = "macos") {
+        a.fake("socketfilterfw", &firewall(1));
+        a.ok(&["remote-set", "lan", "on"]);
+        wait_for("又问了防火墙", secs(30), || (fsx::read_text(&fw_log).lines().count() >= 2).then_some(()));
+        std::thread::sleep(Duration::from_secs(2)); // 问完以后要是开了端口，说明一两秒内会再说一遍
+        assert!(peer.sessions().iter().all(|d| d.get("lan").is_none()), "{:?}", peer.sessions());
+    }
+    drop(half);
     h.send("exit 0\n");
     assert_eq!(h.wait(), 0);
 }

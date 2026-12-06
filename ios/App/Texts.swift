@@ -543,6 +543,8 @@ enum Texts {
         case .usage: return "刷新用量"
         case .cost: return "统计折合金额"
         case .remote(let on): return on ? "打开远程会话" : "关闭远程会话"
+        case .inline(let on): return on ? "打开普通屏幕" : "关闭普通屏幕"
+        case .lan(let on): return on ? "打开局域网直连" : "关闭局域网直连"
         case .costLine(let on): return on ? "打开状态栏里的本次金额、上下文和额度" : "关掉状态栏里的本次金额、上下文和额度"
         case .costReview: return "更换自动审查的等效模型"
         case .rename: return "改别名"
@@ -570,6 +572,11 @@ enum Texts {
         case .cost: return "「\(machine)」已统计折合金额，稍后更新"
         case .remote(let on):
             return on ? "已打开「\(machine)」的远程会话：之后在终端里启动的会话可以接入" : "已关闭「\(machine)」的远程会话：已经开着的会话不受影响"
+        case .inline(let on):
+            // cca 说的那句；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? (on ? "之后在终端里启动的会话也用普通屏幕" : "之后在终端里启动的会话照各工具自己的设置"))
+        case .lan(let on):
+            return "「\(machine)」：" + (nonEmpty(text) ?? (on ? "已打开局域网直连" : "已关闭局域网直连"))
         case .costLine(let on):
             // cca 说的那句（折合金额关着时打开了照样不显示）；没说的照这里
             let said = on ? "已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（自己设置过状态栏的工具不加）" : "已关掉：之后启动的会话的状态栏不再加本次金额、上下文和额度"

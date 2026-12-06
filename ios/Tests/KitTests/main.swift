@@ -90,7 +90,28 @@ if let d = v["dir"] as? [String: Any] {
     check(tools?.canRename == true && tools?.canImage == true && info?.canRename == false && info?.canImage == false
           && control?.canRename == false && control?.canImage == false && odd?.canRename == false && odd?.canImage == false,
           "说明里 rename、image 是 true（能操作的配对）才改得了名、贴得了图片；只让看的写了也不算，不是 true 的不算")
+    let lanWant = w["lan"] as? [String] ?? []
+    check(lanWant.count == 4 && dirOpen(keys, pid: pid, sid: sid, d["lan"])?.lan == lanWant && info?.lan == [],
+          "宿主在局域网里的地址：IPv4 的 IP:端口，样子不对的、端口是 0 的不要，最多 4 个（和辅助程序 far.rs 的 lan_of 一样）；没有是空的")
 }
+
+// 局域网直连（Lan.swift，和辅助程序 lan.rs 的 near 一样）：说明里的地址的样子、和这台手机的网卡在不在同一个网段
+check(Lan.parse("192.0.2.20:52011").map { [$0.ip, UInt32($0.port)] } == [0xC000_0214, 52011], "地址和端口")
+check(["192.0.2.20", "192.0.2.20:0", "192.0.2.20:65536", "192.0.02.20:5", "192.0.2:5", "a.b.c.d:5", "192.0.2.20:+5", " 192.0.2.20:5",
+       "192.0.2.256:5", ":5", "[::1]:3"].allSatisfy { Lan.parse($0) == nil },
+      "样子不对的地址不认")
+check(SessionInfo(machine: "m", tool: "claude", name: "", cwd: "", since: 0, viewOnly: false,
+                  lan: ["x", "192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8", "192.0.2.24:9"]).lan
+      == ["192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8"], "说明里最多 4 个地址")
+let mine = [Lan.Iface(name: "en0", addr: 0xC000_0205, mask: 0xFFFF_FF00), Lan.Iface(name: "lo0", addr: 0x7F00_0001, mask: 0xFF00_0000),
+            Lan.Iface(name: "en1", addr: 0xC633_6407, mask: 0)]
+check(Lan.near(0xC000_0214, mine) && Lan.near(0x7F00_0001, mine) && !Lan.near(0xC000_0314, mine) && !Lan.near(0xC633_6409, mine),
+      "同一个网段：照网卡的掩码比；掩码是 0 的网卡不算")
+check(Lan.candidates(["198.51.100.9:9", "192.0.2.20:52011", "bad", "127.0.0.1:7"], mine: mine).map { "\($0.host):\($0.port)" }
+      == ["192.0.2.20:52011", "127.0.0.1:7"], "先试哪几个：同一个网段里的，照说明里的先后")
+let here = Lan.ifaces()
+check(here.contains { $0.name.hasPrefix("lo") && $0.addr == 0x7F00_0001 && $0.mask == 0xFF00_0000 }, "这台机器的网卡里有本机的 127.0.0.1/8：\(here)")
+check(here.allSatisfy { ["en", "bridge", "lo"].contains(where: $0.name.hasPrefix) }, "VPN、蜂窝这些网卡不算：\(here)")
 
 // 改名、贴图片的帧（和辅助程序 local.rs 的 RENAME、RENAMED、IMAGE、PASTED 一样）；RENAMED 的内容照别名清理；贴图片这一头先看格式、大小
 check(Frame.rename == 0x0c && Frame.renamed == 0x1d && Frame.image == 0x0d && Frame.pasted == 0x1c, "改名、贴图片的帧的类型")
@@ -156,6 +177,11 @@ if let r = v["relay"] as? [String: Any] {
 // 帧
 check(Frame.make(Frame.hello, [1, 0] + Frame.size(80, 24)) == [1, 0, 0, 0, 6, 1, 0, 0, 80, 0, 24], "HELLO 帧")
 check(Frame.validSize(2, 1000) && !Frame.validSize(1, 24) && !Frame.validSize(80, 1001), "窗口大小的范围")
+check(Frame.sized == 8 && Frame.past == 0x1f, "回放分段：HELLO 的标志 8、PAST 帧 0x1f（local.rs 的 FLAG_SIZED、PAST）")
+let part = Frame.pastPart([0, 160, 0, 48] + Bytes("ab".utf8))
+check(part?.size?.cols == 160 && part?.size?.rows == 48 && part?.bytes == Bytes("ab".utf8), "回放的一段：大小和输出")
+check(Frame.pastPart([0, 1, 0, 24, 7])?.size == nil && Frame.pastPart([0, 1, 0, 24, 7])?.bytes == [7] && Frame.pastPart([0, 80, 0]) == nil,
+      "回放的一段：大小不在范围里的照旧画，不到 4 个字节的不认")
 
 // 证书的公钥指纹（和 openssl 算的一样）
 for s in v["spki"] as? [[String: Any]] ?? [] {
@@ -348,6 +374,7 @@ if let st = v["status"] as? [String: Any] {
     check(s?.accounts.first { $0.name == "dave" }?.net == nil, "旧版的宿主不给 net")
     // 那台电脑：cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of）
     let probs = s?.problems ?? []
+    check(s?.inlineOn == true && s?.lanOn == false, "那台电脑的普通屏幕、局域网直连开关：\(String(describing: s?.inlineOn)) \(String(describing: s?.lanOn))")
     check(s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.remoteOn == true && s?.allow == "view"
           && probs.map(\.code) == ["table_invalid", "settings_problems", "usage_consent", "core_down", "update_token"]
           && probs.map(\.tool) == ["claude", "codex", "codex", nil, nil] && probs.first?.items == [] && probs.dropFirst().first?.items == wm["items"] as? [String],
@@ -593,8 +620,9 @@ check(mp(.usage(tool: nil, account: nil)) == #"{"v":1,"op":"usage"}"#, "MANAGE�
 check(mp(.usage(tool: "codex", account: macc)) == #"{"v":1,"op":"usage","k":"codex","a":"0011223344556677"}"#, "MANAGE：查一个账号的用量")
 check(mp(.cost) == #"{"v":1,"op":"cost"}"# && mp(.remote(on: false)) == #"{"v":1,"op":"remote","on":false}"#
       && mp(.remote(on: true)) == #"{"v":1,"op":"remote","on":true}"#
-      && mp(.costLine(on: true)) == #"{"v":1,"op":"cost_line","on":true}"# && mp(.costLine(on: false)) == #"{"v":1,"op":"cost_line","on":false}"#,
-      "MANAGE：统计折合金额、开关远程会话、开关状态栏里的本次金额")
+      && mp(.costLine(on: true)) == #"{"v":1,"op":"cost_line","on":true}"# && mp(.costLine(on: false)) == #"{"v":1,"op":"cost_line","on":false}"#
+      && mp(.inline(on: true)) == #"{"v":1,"op":"inline","on":true}"# && mp(.lan(on: false)) == #"{"v":1,"op":"lan","on":false}"#,
+      "MANAGE：统计折合金额、开关远程会话、开关状态栏里的本次金额、普通屏幕、局域网直连")
 check(mp(.costReview(model: "gpt-6.2-astra")) == #"{"v":1,"op":"cost_review","m":"gpt-6.2-astra"}"#
       && mp(.costReview(model: "GPT-6")) == nil && mp(.costReview(model: "")) == nil && mp(.costReview(model: "a\"b")) == nil
       && mp(.costReview(model: "-x")) == nil && mp(.costReview(model: String(repeating: "a", count: 49))) == nil,

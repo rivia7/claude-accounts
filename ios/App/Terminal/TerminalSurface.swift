@@ -42,12 +42,16 @@ final class TerminalSurface {
     /// 终端底色：始终是黑的（会话多半是在深色的终端里启动的，里面的程序照那个底色选的颜色）
     static let background = UIColor(red: 0, green: 0, blue: 0, alpha: 1)
     private static let foreground = UIColor(red: 0.88, green: 0.88, blue: 0.9, alpha: 1)
+    /// 终端留多少行回滚（SwiftTerm 默认 500）：普通屏幕的会话（远程启动的、电脑上 cca remote inline on 以后启动的）输出都留在回滚里，
+    /// 手指往回拖看的就是它（会话照电脑的宽度排时一行两百来列，5000 行十几兆）。Mac App 的终端是 10000 行
+    static let scrollback = 5000
     /// 终端的字：等宽的系统字体，iPad 上大一点（新会话照它算多大：TerminalGrid）
     static let font = UIFont.monospacedSystemFont(ofSize: UIDevice.current.userInterfaceIdiom == .pad ? 14 : 12, weight: .regular)
 
     private init(_ s: TerminalSession) {
         session = s
         view = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), font: Self.font)
+        view.changeScrollback(Self.scrollback)
         box = TerminalBox(terminal: view)
         view.readOnly = s.readOnly
         view.keyboardAppearance = .dark
@@ -95,7 +99,10 @@ final class TerminalSurface {
             view.addInteraction(UIDropInteraction(delegate: drop))
         }
         box.onLayout = { [weak self] in self?.measure() }
-        s.sink = { [weak view] b in view?.feed(byteArray: b[...]) }
+        s.sink = { [weak view] b, at in
+            if let at { view?.past(cols: at.cols, rows: at.rows) }
+            view?.feed(byteArray: b[...])
+        }
         s.sizeSink = { [weak box] c, r in box?.hostSized(cols: c, rows: r) }
         if let h = s.hostSize { box.hostSized(cols: h.cols, rows: h.rows) }
     }
@@ -342,6 +349,16 @@ final class SizedTerminalView: TerminalView {
     override func paste(_ sender: Any?) {
         if pasteImage?() == true { return }
         super.paste(sender)
+    }
+
+    /// 回放的一段是会话照 cols×rows 时写的（宿主的 PAST，Attachment.onPast）：先把终端的行列改成这么大再画，回滚里的历史照写的时候那样
+    /// 折行；最后一段是会话现在的大小（和 TerminalBox 排的一样），改回去时 SwiftTerm 照现在的宽度重新折行。只改终端的行列：这一层的大小、
+    /// 缩放不动；也不用 SwiftTerm 的 resize(cols:rows:)，它接着软复位，回放里设好的模式会丢掉
+    func past(cols: Int, rows: Int) {
+        let t = getTerminal()
+        if t.cols != cols || t.rows != rows {
+            t.resize(cols: cols, rows: rows)
+        }
     }
 
     enum ScrollTarget { case native, wheel, arrows }

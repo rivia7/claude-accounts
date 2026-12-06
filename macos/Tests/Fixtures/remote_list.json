@@ -3,6 +3,8 @@
   "kind": "remote",
   "generated_epoch": 1794042000,
   "enabled": true,
+  "inline": false,
+  "lan": true,
   "relay": {
     "available": true,
     "message": null,

@@ -712,7 +712,7 @@ pub struct Device {
     /// ~/.cca
     pub cca: PathBuf,
     /// 在它里面跑辅助程序时的环境（HOME、CCA_HOME、CCA_TOOL=claude、PATH=~/bin:/usr/bin:/bin、CCA_SELF=~/bin/cca、
-    /// CCA_KEYSTORE=file、CCA_COST=off、CCA_COST_LINE=off；这个进程设了 TZ 的话带着）。用例可以直接增删
+    /// CCA_KEYSTORE=file、CCA_COST=off、CCA_COST_LINE=off、CCA_REMOTE_LAN 是空的；这个进程设了 TZ 的话带着）。用例可以直接增删
     pub env: BTreeMap<String, String>,
     first: Option<Membership>,
     lane: Option<String>,
@@ -746,6 +746,9 @@ impl Device {
             ("CCA_FP_AUTO", "off".to_string()),
             ("CCA_FP_PAUSE", "0".to_string()), // 模型检测排着队时不随机隔一会儿（fingerprint/queue.rs）
             ("CCA_COST_LINE", "off".to_string()),
+            // 局域网直连一个端口都不开（lan.rs）：不然转接进程在这台机器真的局域网地址上开端口，同一台机器上的接入方都直接连过去，
+            // 测不到经服务器的那条路。测它的用例换成 127.0.0.1
+            ("CCA_REMOTE_LAN", String::new()),
         ] {
             env.insert(k.to_string(), v);
         }

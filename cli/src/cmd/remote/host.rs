@@ -97,6 +97,8 @@ struct Viewer {
     zoom: bool,
     /// 要照它排（RESIZE 里的 `FILL`：全屏显示着）：最后打字的是它时，会话照它的窗口排（`fit`）
     fill: bool,
+    /// 回放按写的时候的大小一段一段给（`FLAG_SIZED`：`PAST`）
+    sized: bool,
     dead: bool,
     route: Route,
     /// 正在收的一张图片（`IMAGE`）
@@ -446,7 +448,7 @@ impl Host {
             }
             out.clear();
             self.ring_route.take(seg.class.replayed() && seg.part == Part::Whole, seg, &replay_bytes(seg, bytes), &mut out);
-            self.ring.push(&out);
+            self.ring.push(self.size, &out);
         }
         let primary = self.primary();
         if self.local.tty.is_some() && !self.local.resync {
@@ -590,6 +592,31 @@ impl Host {
         let mut out = self.modes.restore();
         out.extend(self.ring.replay());
         out.extend(self.modes.restore_keys());
+        out
+    }
+
+    /// 同样的回放，给说过 `FLAG_SIZED` 的接入方：按写的时候会话多大一段一段的 `PAST` 帧。模式在头一段的最前面；键盘协议的标志在
+    /// 最后一段，它总是会话现在的大小（最近的输出不是照现在的大小写的，就另加一段）
+    fn replay_past(&self) -> Vec<u8> {
+        let mut segs = self.ring.segments();
+        let modes = self.modes.restore();
+        match segs.first_mut() {
+            Some((_, first)) => {
+                first.splice(0..0, modes);
+            }
+            None => segs.push((self.size, modes)),
+        }
+        let keys = self.modes.restore_keys();
+        match segs.last_mut() {
+            Some((at, last)) if *at == self.size => last.extend(keys),
+            _ => segs.push((self.size, keys)),
+        }
+        let mut out = Vec::new();
+        for (at, bytes) in segs {
+            let mut p = local::size_bytes(at).to_vec();
+            p.extend(bytes);
+            out.extend(local::frame(local::PAST, &p));
+        }
         out
     }
 
@@ -790,6 +817,7 @@ impl Host {
                         passive: false,
                         zoom: false,
                         fill: false,
+                        sized: false,
                         dead: false,
                         route: Route::default(),
                         image: local::ImageIn::default(),
@@ -840,6 +868,7 @@ impl Host {
                     self.viewers[i].read_only = payload[1] & local::FLAG_READ_ONLY != 0;
                     self.viewers[i].passive = payload[1] & local::FLAG_PASSIVE != 0;
                     self.viewers[i].zoom = payload[1] & local::FLAG_ZOOM != 0;
+                    self.viewers[i].sized = payload[1] & local::FLAG_SIZED != 0;
                     // 能缩放的（iOS 上的 App）一接上就照它排，和它打了字一样；之后照旧谁最后打字照谁（2026-11-27 用户定的）。
                     // 只看的不算：它打不了字，照它排的话别处平白变窄、又抢不回来以外的人都得先打一个键
                     let v = &self.viewers[i];
@@ -848,9 +877,11 @@ impl Host {
                     }
                     let changed = self.fit();
                     let welcome = local::frame(local::WELCOME, self.status().to_json().as_bytes());
-                    let replay = local::frame(local::OUTPUT, &self.replay());
+                    let replay =
+                        if self.viewers[i].sized { self.replay_past() } else { local::frame(local::OUTPUT, &self.replay()) };
                     push(&mut self.viewers[i].out, &welcome);
-                    // 能缩放的先知道会话多大，再收回放（照这个大小画的）；大小变了的话别的能缩放的也要知道
+                    // 能缩放的先知道会话多大，再收回放（照这个大小画的；说过 `FLAG_SIZED` 的收一段一段的 `PAST`，各照写的时候的大小，最后一段
+                    // 是现在的大小）；大小变了的话别的能缩放的也要知道
                     if changed {
                         self.tell_size();
                     } else if self.viewers[i].zoom {

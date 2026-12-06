@@ -479,7 +479,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = cca;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫电脑上「和手机配对」的二维码";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网里的中转服务器（电脑配对时用的那一台）";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网里的中转服务器；和配对的电脑在同一个局域网里时直接连它，远程会话不经服务器中转";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -505,7 +505,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = cca;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫电脑上「和手机配对」的二维码";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网里的中转服务器（电脑配对时用的那一台）";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网里的中转服务器；和配对的电脑在同一个局域网里时直接连它，远程会话不经服务器中转";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

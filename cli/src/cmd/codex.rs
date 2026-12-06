@@ -142,7 +142,8 @@ pub fn codex_plan_tier(plan: &V) -> &'static str {
 /// notify：认不认 cca 给交互的会话加的通知的那几个 -c（`codex_launch_args`；不认的值 codex 也是直接报错退出）——这一项和上面
 /// 反过来，问不出来时是 false、不加：加不加通知不能让会话起不来。perm：认不认 cca 定义的权限配置（凭证防护，guard.rs 的
 /// `codex_probe_args`），同样问不出来时是 false、不加。line：认不认 cca 的自定义底栏（`codex_provider`），同样问不出来时是 false。
-/// 返回 `{'sig', 'flags', 'no_daemon', 'version', 'notify', 'perm', 'line'}`（问不出来时没有 sig、notify、perm、line）
+/// inline：认不认 --no-alt-screen（普通屏幕，`codex_launch_args`；0.173 起有），同样问不出来时是 false、不加。
+/// 返回 `{'sig', 'flags', 'no_daemon', 'version', 'notify', 'perm', 'line', 'inline'}`（问不出来时没有 sig、notify、perm、line、inline）
 pub fn codex_probe(bin_: &str) -> Dict {
     let full = dict! { "flags" => str_list(CODEX_FLAGS), "no_daemon" => true, "version" => "" };
     if bin_.is_empty() {
@@ -169,7 +170,7 @@ pub fn codex_probe(bin_: &str) -> Dict {
     let cache = path::join(&codex().sroot, "probe.json");
     if let Some(V::Dict(j)) = load_quiet(&cache) {
         let same = j.get("sig").is_some_and(|s| s.as_str() == Some(sig.as_str()));
-        if same && j.list("flags").is_some() && ["notify", "perm", "line"].iter().all(|k| j.get(k).is_some()) {
+        if same && j.list("flags").is_some() && ["notify", "perm", "line", "inline"].iter().all(|k| j.get(k).is_some()) {
             return j;
         }
     }
@@ -248,6 +249,7 @@ pub fn codex_probe(bin_: &str) -> Dict {
         "notify" => notify,
         "perm" => perm,
         "line" => line,
+        "inline" => rc == 0 && help.contains("--no-alt-screen"),
     };
     let _ = save_json(&cache, &V::Dict(j.clone()), Some(0o600), true); // 存不了（OSError）就算了
     j
@@ -355,18 +357,27 @@ fn user_notify(key: &str) -> Result<Option<Vec<String>>, ()> {
 /// - 状态栏开着的官方账号、用户没配过底栏（`footer_of`：配了的不动，照用户的）时再加 `codex_status_line`：底栏带上 Codex 自带的上下文用了
 ///   多少、5 小时、每周额度（金额 Codex 的底栏显示不了）；认得自定义底栏的版本（`codex_probe` 的 line）再加 `codex_provider`：整条底栏由
 ///   cca 画（meter/codex_line.rs），带上金额（底栏选的是存进了 config.toml 的 cca 的那一个时也加，不然 Codex 找不到它）
+/// - 这次用普通屏幕（inline：`py env` 的 ACC_INLINE）时加 --no-alt-screen：不进备用屏幕，输出留在终端自己的滚动历史里（手机上
+///   滑动在手机自己的滚动历史里走）。认它的版本才加（`codex_probe` 的 inline），用户自己写了的不重复
 ///
 /// 这个版本的 codex 不认那几个 -c（`codex_probe` 的 notify）时不加 notify，不是交互的会话时什么都不加
-pub fn codex_launch_args(key: &str, user: &[String], hosted: bool) -> Vec<String> {
+pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool) -> Vec<String> {
     if !codex_interactive(user) {
         return Vec::new();
     }
     let run = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on() && codex_official(key));
-    if !(hosted || super::remote::popup_on() || run.is_some()) {
+    let notify = hosted || super::remote::popup_on() || run.is_some();
+    if !(notify || inline) {
         return Vec::new();
     }
     let probe = codex_probe(&env_or_empty("CCA_BIN"));
     let mut out = Vec::new();
+    if inline && probe.truthy("inline") && !user.iter().any(|a| a == "--no-alt-screen") {
+        out.push("--no-alt-screen".to_string());
+    }
+    if !notify {
+        return out;
+    }
     if probe.get("notify").is_some_and(|v| v.truthy()) {
         if let Ok(mine) = user_notify(key) {
             let mut cmd: Vec<String> = vec![SELF_PATH.to_string(), "_remote-hook".into(), "--codex".into()];

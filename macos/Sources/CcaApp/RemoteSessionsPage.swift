@@ -493,6 +493,16 @@ private struct RemoteSessionList: View {
             }
             .neutralSwitch()
             .disabled(doc == nil || model.remoteBusy)
+            if let inline = doc?.inline {
+                Divider()
+                settingSwitch(.inline, inline, title: "终端里启动的会话也用普通屏幕",
+                              detail: "从手机、其他电脑远程启动的会话总是用普通屏幕：Claude Code、Codex、Antigravity 不进全屏，输出留在终端的滚动记录里，在手机上滑动更跟手。打开后，在终端中用 cca 启动的会话也这样。只影响之后启动的会话。")
+            }
+            if let lan = doc?.lan {
+                Divider()
+                settingSwitch(.lan, lan, title: "局域网直连",
+                              detail: "同一网络里配对过的设备直接连到这台 Mac 上的会话，不经 Team 的服务器中转，仍然端到端加密；连不上时照旧经服务器。关闭后（或者这台 Mac 开着防火墙时）会话不在局域网里开端口。")
+            }
             if let doc, !doc.relayAvailable {
                 Divider()
                 Label(nonEmpty(doc.relayMessage) ?? "这台 Mac 无法使用中转：只能接入这台 Mac 上的会话，无法与其他机器配对。", systemImage: "info.circle")
@@ -502,6 +512,19 @@ private struct RemoteSessionList: View {
                 Text("演示数据：开关、配对不会真的改，终端里是一屏示意。").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// 卡片里的另外两个开关（cca 4.0.1 起才有：9.1 的 `inline` / `lan`）
+    private func settingSwitch(_ setting: RemoteSetting, _ on: Bool, title: String, detail: String) -> some View {
+        Toggle(isOn: Binding(get: { on }, set: { model.setRemoteSetting(setting, $0) })) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .neutralSwitch()
+        .disabled(model.remoteBusy)
     }
 
     @ViewBuilder

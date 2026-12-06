@@ -19,6 +19,7 @@ use crate::py::obj::{Dict, List};
 use crate::py::time::strftime_local;
 use crate::py::R;
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddrV4;
 
 /// 别的机器上的一个会话
 #[derive(Clone, Debug)]
@@ -52,6 +53,8 @@ pub struct Far {
     pub rename: bool,
     /// 这台机器贴得了图片进去（那边的宿主收 `IMAGE`、里面的程序收图片、这台机器能操作）
     pub image: bool,
+    /// 那台机器在局域网里给这个会话开着的地址（说明里的 `lan`，lan.rs：在同一个局域网里时先直接连）；关着、旧版的 cca 是空的
+    pub lan: Vec<SocketAddrV4>,
 }
 
 /// 别的机器上的启动器（远程启动：那台机器允许这台机器用它的模板新建会话，start.rs）
@@ -177,24 +180,25 @@ fn local_names(salt: &str) -> HashMap<(String, String), String> {
 }
 
 /// 会话的说明里宿主记着、会变的那几样：内容简介、用户起的别名，和宿主的本事（认不认 `RENAME`、收不收图片：宿主的状态里说的，
-/// 旧版的宿主不说）
+/// 旧版的宿主不说）；转接进程在局域网里开着的地址（lan.rs 的 `Lan::addrs`，`IP:端口`）
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
     pub topic: String,
     pub alias: String,
     pub rename: bool,
     pub image: bool,
+    pub lan: Vec<String>,
 }
 
 impl Said {
     pub fn of(st: &super::local::Status) -> Said {
-        Said { topic: st.topic.clone(), alias: st.alias.clone(), rename: st.rename, image: st.image }
+        Said { topic: st.topic.clone(), alias: st.alias.clone(), rename: st.rename, image: st.image, lan: Vec::new() }
     }
 }
 
 /// 这台机器上的会话给一个配对看的说明。账号只给短名字（别名；没起别名的给邮箱 @ 前面那一截）和账号摘要（`salt`：这个配对的 Team 的盐；
 /// 接入方用它认出自己那里的同一个账号、显示自己起的别名），不给邮箱；各项和显示时一样限制长度（封好的密文太长的话服务器不收，整条说明都发不出去）。
-/// said：会话的内容简介（宿主记着的会话的标题）、别名，有才写；改得了名、贴得了图片只告诉能操作的配对（只看的那边说了也不转）
+/// said：会话的内容简介（宿主记着的会话的标题）、别名、局域网里开着的地址，有才写；改得了名、贴得了图片只告诉能操作的配对（只看的那边说了也不转）
 pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -> Dict {
     let d = dict! {
         "v" => 1, "machine" => peers::machine_name(), "tool" => clean(&meta.tool, 16), "name" => clean(short_name(&meta.name), 64),
@@ -214,6 +218,14 @@ pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -
     let alias = alias_text(&said.alias);
     if !alias.is_empty() {
         d.set("alias", alias);
+    }
+    // 局域网直连（lan.rs）：同一个局域网里的接入方先直接连这几个地址（只看的也连：握手以后照旧只让看）
+    if !said.lan.is_empty() {
+        let l = List::new();
+        for a in said.lan.iter().take(super::lan::MAX_ADDRS) {
+            l.push(a.as_str());
+        }
+        d.set("lan", l);
     }
     if access == Incoming::Control {
         if said.rename {
@@ -328,6 +340,13 @@ fn launcher_of(doc: &Dict) -> Option<Opened> {
     Some(Opened { templates: rows, more: doc.get("more").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 99), accounts })
 }
 
+/// 说明里的局域网地址（`IP:端口`，最多 lan::MAX_ADDRS 个；不是这个样子的、端口是 0 的不要）
+fn lan_of(doc: &Dict) -> Vec<SocketAddrV4> {
+    let rows = doc.list("lan").map(|l| l.items()).unwrap_or_default();
+    let addrs = rows.iter().filter_map(|v| v.as_str()?.parse::<SocketAddrV4>().ok()).filter(|a| a.port() != 0);
+    addrs.take(super::lan::MAX_ADDRS).collect()
+}
+
 /// 问服务器：配对过的各台机器上现在有哪些可以接入的会话。打不开的说明（不是那台机器用配对的密钥封的）不算
 pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fault>> {
     let pids = List::new();
@@ -401,6 +420,7 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                 alias: doc.str("alias").map(|t| alias_text(&t)).unwrap_or_default(),
                 rename: can("rename"),
                 image: can("image"),
+                lan: lan_of(&doc),
             });
         }
     }
@@ -518,6 +538,7 @@ mod tests {
             alias: String::new(),
             rename: false,
             image: false,
+            lan: Vec::new(),
         };
         let r = row(&f);
         assert_eq!(
@@ -648,6 +669,27 @@ mod tests {
         assert!(d.get("rename").is_none() && d.get("image").is_none(), "只让看的改不了名、贴不了图片");
         let d = dir_doc(&meta, &Said::default(), Incoming::Control, None);
         assert!(d.get("alias").is_none() && d.get("rename").is_none() && d.get("image").is_none(), "旧版的宿主：都不写");
+        assert!(d.get("lan").is_none(), "局域网里没开端口：不写");
+        // 局域网里开着的地址：只看的也给；读的这头只认 IP:端口（最多 lan::MAX_ADDRS 个）
+        let lan = Said { lan: vec!["192.168.1.20:52011".into(), "10.0.0.5:52012".into()], ..Said::default() };
+        let d = dir_doc(&meta, &lan, Incoming::View, None);
+        let got: Vec<String> = d.list("lan").unwrap().items().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        assert_eq!(got, lan.lan);
+        d.set(
+            "lan",
+            crate::py::obj::str_list([
+                "192.168.1.20:52011",
+                "x",
+                "[::1]:3",
+                "10.0.0.5:0",
+                "192.0.2.10:5",
+                "198.51.100.7:9",
+                "203.0.113.9:9",
+                "192.0.2.11:8",
+            ]),
+        );
+        let read: Vec<String> = lan_of(&d).iter().map(|a| a.to_string()).collect();
+        assert_eq!(read, ["192.168.1.20:52011", "192.0.2.10:5", "198.51.100.7:9", "203.0.113.9:9"]);
         // 没起别名的账号，名字就是邮箱：只给 @ 前面那一截
         let d = dir_doc(
             &Meta { name: "alice@example.com".into(), key: "alice@example.com".into(), ..meta.clone() },
@@ -690,6 +732,7 @@ mod tests {
             alias: String::new(),
             rename: false,
             image: false,
+            lan: Vec::new(),
         };
         let names = HashMap::from([(("claude".to_string(), aid.clone()), "这边的名字".to_string())]);
         let mut s = vec![far(&aid, "claude"), far(&aid, "codex"), far("", "claude"), far(&"0".repeat(32), "claude")];

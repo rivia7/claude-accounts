@@ -21,6 +21,25 @@ pub fn remote_on(c: &Dict) -> bool {
     c.get("remote").is_some_and(|v| v.as_bool() == Some(true))
 }
 
+/// config.json 的 `remote_inline` 是 true：在终端里启动的会话也用普通屏幕（`inline_screen`）
+pub fn inline_on(c: &Dict) -> bool {
+    c.get("remote_inline").is_some_and(|v| v.as_bool() == Some(true))
+}
+
+/// config.json 的 `remote_lan` 不是 false（默认开）：会话在局域网里开一个端口，同一个网络里配对过的设备直接连过来，不经服务器中转
+/// （link.rs）。关掉就不开端口
+pub fn lan_on(c: &Dict) -> bool {
+    !matches!(c.get("remote_lan"), Some(V::Bool(false)))
+}
+
+/// 这次启动的会话用不用普通屏幕（不进备用屏幕：Claude Code 的 `tui`、Codex 的 --no-alt-screen、agy 的 altScreenMode），输出留在
+/// 终端自己的滚动历史里：手机上滑动时在手机自己的滚动历史里走，不用等那头一屏屏翻。远程启动的会话（launch.rs 的 `spawn_session` 带着
+/// CCA_REMOTE_HOSTED，bash 的 remote_prepare 用完就去掉）一直用；在终端里开的照 config.json 的 `remote_inline`（2026-12-06 用户定的）
+pub fn inline_screen() -> bool {
+    crate::py::proc::getenv("CCA_REMOTE_HOSTED").is_some_and(|v| !v.is_empty())
+        || crate::py::fs::load_quiet(&crate::core::base::CFG).and_then(|c| c.as_dict()).is_some_and(|c| inline_on(&c))
+}
+
 /// 这次启动的会话会放进宿主里运行（bash `remote_prepare` 的头一个条件）：`CCA_REMOTE` 不空时照它（1 是，别的不是），
 /// 空着照 config.json 的开关。cca 自己带的钩子（hook.rs）照它加不加；在不在终端里这里看不到，不在的话钩子什么都不做
 pub fn hooks_on() -> bool {
@@ -30,17 +49,35 @@ pub fn hooks_on() -> bool {
     }
 }
 
-/// `remote-set on|off`：off 时把这一项删掉（不留一个 false）。读了再写整份 config.json：拿着锁
+/// `remote-set on|off`：远程会话的开关（config.json 的 `remote`）；`remote-set inline on|off`：在终端里启动的会话也用普通屏幕
+/// （`remote_inline`）；`remote-set lan on|off`：局域网里直接连（`remote_lan`，默认开）。和默认一样的那一种把这一项删掉（不留一个
+/// 默认值），另一种写进去。读了再写整份 config.json：拿着锁。`remote-set inline|lan status` 只看，打印 on 或 off
 pub fn cmd_remote_set(args: &[String]) -> R<()> {
-    arity("cmd_remote_set", args, 1, 1)?;
+    arity("cmd_remote_set", args, 1, 2)?;
+    let usage = "用法：remote-set [inline|lan] on|off";
+    let (key, default, word) = match args {
+        [w] => ("remote", false, w.as_str()),
+        [k, w] if k == "inline" => ("remote_inline", false, w.as_str()),
+        [k, w] if k == "lan" => ("remote_lan", true, w.as_str()),
+        _ => return die(usage),
+    };
+    if word == "status" && key != "remote" {
+        let c = crate::py::fs::load_quiet(&crate::core::base::CFG).and_then(|c| c.as_dict()).unwrap_or_default();
+        let on = if key == "remote_lan" { lan_on(&c) } else { inline_on(&c) };
+        crate::out!("{}", if on { "on" } else { "off" });
+        return Ok(());
+    }
+    let on = match word {
+        "on" => true,
+        "off" => false,
+        _ => return die(usage),
+    };
     let _lock = Lock::acquire()?;
     let c = cfg_load()?;
-    match args[0].as_str() {
-        "on" => c.set("remote", true),
-        "off" => {
-            c.pop("remote");
-        }
-        _ => return die("用法：remote-set on|off"),
+    if on == default {
+        c.pop(key);
+    } else {
+        c.set(key, on);
     }
     cfg_save(&c)?;
     super::status::status_kick(); // 手机上那台电脑一栏照新的开关说（remote/status.rs 的 host_of）
@@ -352,9 +389,12 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
     } else {
         dict! { "available" => false, "message" => relay::no_home_why(), "hubs" => hubs }
     };
+    // inline、lan：在终端里启动的会话也用普通屏幕、局域网里直接连这两个开关（4.0.1 起；旧版 cca 没有，App 不显示）
+    let c = cfg_load()?;
     Ok(dict! {
-        "version" => 1, "kind" => "remote", "generated_epoch" => time(), "enabled" => remote_on(&cfg_load()?), "relay" => relay,
-        "sessions" => sessions, "peers" => paired, "errors" => errors, "launcher" => launch::summary(), "peer_launchers" => launchers
+        "version" => 1, "kind" => "remote", "generated_epoch" => time(), "enabled" => remote_on(&c), "relay" => relay,
+        "sessions" => sessions, "peers" => paired, "errors" => errors, "launcher" => launch::summary(), "peer_launchers" => launchers,
+        "inline" => inline_on(&c), "lan" => lan_on(&c)
     })
 }
 

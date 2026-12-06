@@ -12,6 +12,7 @@
 //! 不然去掉中间一条查询以后，前后两截残缺的字节会在别的终端上拼成一条原来没有的序列（比如写剪贴板）。
 //! 状态机照 VT500 的那一套（ESC 在哪都重新开始；CAN、SUB 中止；序列中间的控制字符照常执行、序列接着；字符串遇到 ESC 就结束）。
 
+use super::pty::Size;
 use std::collections::VecDeque;
 
 /// 一段输出是什么
@@ -671,9 +672,10 @@ impl Modes {
 /// 一块最多攒这么多再另起一块（整块整块地丢）
 const CHUNK: usize = 4096;
 
-/// 最近的输出（只在内存里）。进来的都是整段（一条完整的序列，或者一截普通字节），按整块丢：回放不会从半条序列开始
+/// 最近的输出（只在内存里）。进来的都是整段（一条完整的序列，或者一截普通字节），按整块丢：回放不会从半条序列开始。
+/// 每一块记着写它的时候会话多大：会话的大小变了另起一块，回放能一段一段照写的时候的大小给（`segments`）
 pub struct Ring {
-    chunks: VecDeque<Vec<u8>>,
+    chunks: VecDeque<(Size, Vec<u8>)>,
     size: usize,
     cap: usize,
 }
@@ -683,18 +685,18 @@ impl Ring {
         Ring { chunks: VecDeque::new(), size: 0, cap }
     }
 
-    /// 接上一段
-    pub fn push(&mut self, bytes: &[u8]) {
+    /// 接上一段（会话照 at 这么大时写的）
+    pub fn push(&mut self, at: Size, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
         match self.chunks.back_mut() {
-            Some(last) if last.len() + bytes.len() <= CHUNK => last.extend_from_slice(bytes),
-            _ => self.chunks.push_back(bytes.to_vec()),
+            Some((s, last)) if *s == at && last.len() + bytes.len() <= CHUNK => last.extend_from_slice(bytes),
+            _ => self.chunks.push_back((at, bytes.to_vec())),
         }
         self.size += bytes.len();
         while self.size > self.cap && self.chunks.len() > 1 {
-            if let Some(c) = self.chunks.pop_front() {
+            if let Some((_, c)) = self.chunks.pop_front() {
                 self.size -= c.len();
             }
         }
@@ -703,11 +705,28 @@ impl Ring {
     /// 回放给后接入的：开头如果正好是半个 UTF-8 字符的后半截，去掉
     pub fn replay(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.size);
-        for c in &self.chunks {
+        for (_, c) in &self.chunks {
             out.extend_from_slice(c);
         }
-        let skip = out.iter().take(3).take_while(|b| (0x80..=0xbf).contains(*b)).count();
-        out.drain(..skip);
+        skip_half_char(&mut out);
+        out
+    }
+
+    /// 同一份回放，按写的时候会话多大分成几段（挨着的、一样大的合成一段；没有空的段）
+    pub fn segments(&self) -> Vec<(Size, Vec<u8>)> {
+        let mut out: Vec<(Size, Vec<u8>)> = Vec::new();
+        for (s, c) in &self.chunks {
+            match out.last_mut() {
+                Some((at, b)) if at == s => b.extend_from_slice(c),
+                _ => out.push((*s, c.clone())),
+            }
+        }
+        if let Some((_, first)) = out.first_mut() {
+            skip_half_char(first);
+            if first.is_empty() {
+                out.remove(0);
+            }
+        }
         out
     }
 
@@ -715,6 +734,12 @@ impl Ring {
     pub fn len(&self) -> usize {
         self.size
     }
+}
+
+/// 开头如果正好是半个 UTF-8 字符的后半截（最多 3 个字节），去掉
+fn skip_half_char(b: &mut Vec<u8>) {
+    let skip = b.iter().take(3).take_while(|c| (0x80..=0xbf).contains(*c)).count();
+    b.drain(..skip);
 }
 
 /// 一块输出里进回放的那些：普通字节（响铃去掉：回放不该再响一遍）、完整的序列、超链接
@@ -1119,7 +1144,7 @@ mod tests {
         // 很多条“一截字加一条颜色序列”：丢掉前面的以后，回放仍然从一条序列或者一截字的开头开始
         let line = b"\x1b[38;5;200mline of text 0123456789\x1b[0m\r\n";
         for _ in 0..2000 {
-            s.feed(line, &mut |_seg, bytes| r.push(bytes));
+            s.feed(line, &mut |_seg, bytes| r.push(AT, bytes));
         }
         assert!(r.len() <= 10_000 + CHUNK);
         let text = String::from_utf8(r.replay()).unwrap();
@@ -1128,10 +1153,38 @@ mod tests {
         assert!(first.starts_with("\x1b[") || first.starts_with("line") || first.starts_with("\r\n"), "{first:?}");
         // 一段比整个回放还大：留着它（下一块进来时才丢）
         let mut r = Ring::new(100);
-        r.push(&[b'x'; CHUNK + 1]);
+        r.push(AT, &[b'x'; CHUNK + 1]);
         assert_eq!(r.replay().len(), CHUNK + 1);
-        r.push(b"y");
+        r.push(AT, b"y");
         assert_eq!(r.replay(), b"y");
+    }
+
+    const AT: Size = Size { cols: 80, rows: 24 };
+
+    /// 按写的时候的大小分段：大小变了另起一段，挨着的一样大的合成一段，丢的时候整块连着它的大小一起丢；拼起来和 `replay` 一样
+    #[test]
+    fn ring_keeps_the_size_each_part_was_written_at() {
+        let (wide, narrow) = (Size { cols: 160, rows: 48 }, Size { cols: 45, rows: 30 });
+        let mut r = Ring::new(1 << 20);
+        r.push(wide, b"a");
+        r.push(wide, b"b");
+        r.push(narrow, b"c");
+        r.push(wide, b"d");
+        r.push(wide, &[b'e'; CHUNK]); // 一块放不下了另起一块，大小一样还是同一段
+        let segs = r.segments();
+        let sizes: Vec<Size> = segs.iter().map(|(s, _)| *s).collect();
+        assert_eq!(sizes, [wide, narrow, wide]);
+        assert_eq!((&segs[0].1[..], &segs[1].1[..], segs[2].1.len()), (&b"ab"[..], &b"c"[..], 1 + CHUNK));
+        assert_eq!(segs.iter().flat_map(|(_, b)| b.clone()).collect::<Vec<u8>>(), r.replay());
+        // 丢掉前面的整块：头一段的大小跟着走；开头半个字的后半截去掉，去掉以后是空的那一段不要
+        let mut r = Ring::new(CHUNK);
+        r.push(wide, &[b'x'; CHUNK]);
+        r.push(narrow, &"你".as_bytes()[1..]);
+        r.push(wide, b"ok");
+        let segs = r.segments();
+        assert_eq!(segs.len(), 1);
+        assert_eq!((segs[0].0, &segs[0].1[..]), (wide, &b"ok"[..]));
+        assert!(Ring::new(100).segments().is_empty());
     }
 
     /// 进回放的只有普通字节（不带响铃）、完整的序列和超链接：查询、剪贴板、通知、标题、图片、窗口操作、残缺的都不进
@@ -1142,7 +1195,7 @@ mod tests {
         s.feed(stream, &mut |seg, bytes| {
             let mut out = Vec::new();
             route.take(seg.class.replayed() && seg.part == Part::Whole, seg, &replay_bytes(seg, bytes), &mut out);
-            ring.push(&out);
+            ring.push(AT, &out);
         });
         assert_eq!(ring.replay(), b"ab\x1b[1mc\x1b]8;;http://example.com\x1b\\link\x1b]8;;\x1b\\\x1b\\d");
     }
@@ -1150,8 +1203,8 @@ mod tests {
     #[test]
     fn replay_skips_half_a_character() {
         let mut r = Ring::new(100);
-        r.push(&"你".as_bytes()[1..]);
-        r.push(b"ok");
+        r.push(AT, &"你".as_bytes()[1..]);
+        r.push(AT, b"ok");
         assert_eq!(r.replay(), b"ok");
     }
 

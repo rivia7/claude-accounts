@@ -818,7 +818,7 @@ final class AppModel {
         switch op {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a): id = a
-        case .cost, .remote, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold: id = nil
+        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }
@@ -1184,19 +1184,24 @@ final class TerminalSession: Identifiable, Hashable {
     private(set) var session: RemoteSession
     let readOnly: Bool
     private(set) var state: Attachment.State = .connecting
+    /// 接着、直接连着那台电脑（局域网直连）：终端的菜单里说一句
+    private(set) var direct = false
     private(set) var exitCode: Int32?
     var title = ""
     @ObservationIgnored private let backend: Backend
     @ObservationIgnored private var link: TerminalLink?
-    /// 终端的字节交给谁（TerminalSurface 接上以后设）；接上之前来的先攒着
-    @ObservationIgnored var sink: ((Bytes) -> Void)? {
+    /// 终端的字节交给谁（TerminalSurface 接上以后设）：at 不是 nil 的是回放的一段，会话照这么大时写的（Attachment.onPast：终端先排成
+    /// 这么大再画）。接上之前来的照先后攒着（一共最多 1 MB）
+    @ObservationIgnored var sink: ((Bytes, (cols: Int, rows: Int)?) -> Void)? {
         didSet {
             guard let sink, !pending.isEmpty else { return }
-            sink(pending)
+            for p in pending { sink(p.bytes, p.at) }
             pending = []
+            pendingBytes = 0
         }
     }
-    @ObservationIgnored private var pending = Bytes()
+    @ObservationIgnored private var pending: [(bytes: Bytes, at: (cols: Int, rows: Int)?)] = []
+    @ObservationIgnored private var pendingBytes = 0
     /// 刚远程启动的会话：头一次接入时服务器上可能还没有它（Attachment 的 fresh）；重新接入时不算
     @ObservationIgnored private var fresh: Bool
     @ObservationIgnored var surface: AnyObject?
@@ -1292,6 +1297,7 @@ final class TerminalSession: Identifiable, Hashable {
         // 换掉了的那一条（重新接入、关掉以后）再来的事件不算数
         l.onOutput = { [weak self, weak l] b in if let self, self.link === l { self.output(b) } }
         l.onSize = { [weak self, weak l] c, r in if let self, self.link === l { self.hostSized(c, r) } }
+        l.onPast = { [weak self, weak l] c, r, b in if let self, self.link === l { self.output(b, at: (c, r)) } }
         l.onState = { [weak self, weak l] s in if let self, self.link === l { self.changed(s) } }
         l.onExit = { [weak self, weak l] c in if let self, self.link === l { self.exitCode = c } }
         l.onNote = { [weak self, weak l] n in if let self, self.link === l { self.noted(n) } }
@@ -1309,6 +1315,7 @@ final class TerminalSession: Identifiable, Hashable {
             if everOpen { output([0x18, 0x1B, 0x63]) }
             everOpen = true
         }
+        direct = s == .open && link?.direct == true
         state = s
     }
 
@@ -1320,11 +1327,12 @@ final class TerminalSession: Identifiable, Hashable {
         sizeSink?(c, r)
     }
 
-    private func output(_ b: Bytes) {
+    private func output(_ b: Bytes, at: (cols: Int, rows: Int)? = nil) {
         if let sink {
-            sink(b)
-        } else if pending.count < 1 << 20 {
-            pending += b
+            sink(b, at)
+        } else if pendingBytes < 1 << 20 {
+            pending.append((b, at))
+            pendingBytes += b.count
         }
     }
 

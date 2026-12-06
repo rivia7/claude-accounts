@@ -77,6 +77,22 @@ struct MachineMenu: View {
                         Label(on ? "关闭远程会话" : "打开远程会话", systemImage: on ? "pause.circle" : "play.circle")
                     }
                 }
+                if let on = st?.inlineOn {
+                    // Mac App「远程会话」页的「终端里启动的会话也用普通屏幕」
+                    Button { model.manage(.inline(on: !on), on: peer) } label: {
+                        Label { Text(on ? "终端里启动的会话照工具自己的设置" : "终端里启动的会话也用普通屏幕"); Text("之后启动的会话；远程启动的总是用普通屏幕") } icon: {
+                            Image(systemName: on ? "rectangle.inset.filled" : "text.alignleft")
+                        }
+                    }
+                }
+                if let on = st?.lanOn {
+                    // Mac App「远程会话」页的「局域网直连」
+                    Button { model.manage(.lan(on: !on), on: peer) } label: {
+                        Label { Text(on ? "关闭局域网直连" : "打开局域网直连"); Text("同一网络里直接连到这台电脑，不经服务器中转") } icon: {
+                            Image(systemName: on ? "wifi.slash" : "wifi")
+                        }
+                    }
+                }
                 if let on = st?.costLine {
                     Button { model.manage(.costLine(on: !on), on: peer) } label: {
                         Label { Text(on ? "关掉状态栏里的本次金额、上下文和额度" : "在状态栏里显示本次金额、上下文和额度"); Text("之后启动的会话；自己设置过状态栏的工具不加") } icon: {

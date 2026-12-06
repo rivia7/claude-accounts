@@ -15,6 +15,10 @@ struct RemoteDoc: CcaDocument, Equatable {
     var generatedEpoch: Double?
     /// 开关（`cca remote on`）：开着时，之后在终端里启动的会话放进会话宿主里运行，才接得上
     var enabled: Bool
+    /// 在终端里启动的会话也用普通屏幕（`cca remote inline on`；远程启动的会话总是用）。4.0.1 起，旧版 cca 没有：nil，不显示这个开关
+    var inline: Bool?
+    /// 局域网直连（`cca remote lan on|off`，默认开）：同一个网络里配对过的设备直接连到这台 Mac 上的会话。4.0.1 起，旧版 cca 没有：nil，不显示这个开关
+    var lan: Bool?
     /// 这台 Mac 用不用得了中转（在哪个 Team 里、用得了它的服务器）；用不了时 `relayMessage` 说原因
     var relayAvailable: Bool
     var relayMessage: String?
@@ -32,7 +36,7 @@ struct RemoteDoc: CcaDocument, Equatable {
     var peerLaunchers: [RemotePeerLauncher]
 
     enum CodingKeys: String, CodingKey {
-        case version, kind, enabled, relay, sessions, peers, errors, launcher
+        case version, kind, enabled, inline, lan, relay, sessions, peers, errors, launcher
         case generatedEpoch = "generated_epoch"
         case peerLaunchers = "peer_launchers"
     }
@@ -56,6 +60,8 @@ struct RemoteDoc: CcaDocument, Equatable {
         kind = c.string(.kind)
         generatedEpoch = c.double(.generatedEpoch)
         enabled = c.bool(.enabled) ?? false
+        inline = c.bool(.inline)
+        lan = c.bool(.lan)
         let relay = c.lossy(Relay.self, .relay)
         relayAvailable = relay?.available ?? false
         relayMessage = relay?.message
@@ -70,6 +76,14 @@ struct RemoteDoc: CcaDocument, Equatable {
     func session(_ id: String) -> RemoteSession? { sessions.first { $0.id == id } }
     /// 这个配对（`peers[].id`）那一头的启动器
     func peerLauncher(_ peer: String) -> RemotePeerLauncher? { peerLaunchers.first { $0.peer == peer } }
+}
+
+/// 「远程会话」页这台 Mac 的另外两个开关（PROTOCOL 9.2 的 `cca remote inline|lan on|off`）
+enum RemoteSetting: String, Sendable {
+    /// 在终端里启动的会话也用普通屏幕（9.1 的 `inline`）
+    case inline
+    /// 局域网直连（9.1 的 `lan`）
+    case lan
 }
 
 /// 一个可以接入的会话。

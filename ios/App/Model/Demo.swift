@@ -94,6 +94,10 @@ final class DemoBackend: Backend {
             break
         case .remote(let on):
             tweaks.remote[peer.pid] = on
+        case .inline(let on):
+            tweaks.inline[peer.pid] = on
+        case .lan(let on):
+            tweaks.lan[peer.pid] = on
         case .costLine(let on):
             tweaks.costLine[peer.pid] = on
         case .costReview(let m):
@@ -319,6 +323,8 @@ enum DemoAccounts {
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
             doc["cca"] = "3.8.1"
             doc["remote"] = tweaks.remote[pid] ?? true
+            doc["inline"] = tweaks.inline[pid] ?? false
+            doc["lan"] = tweaks.lan[pid] ?? true
             doc["allow"] = "control"
             doc["manage"] = true
             doc["cost_line"] = tweaks.costLine[pid] ?? true
@@ -713,13 +719,15 @@ enum DemoAccounts {
 }
 
 /// 演示里远程管理改过的：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 → 编号的先后）、重置过额度的
-/// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、自动审查的等效模型（电脑 → 模型名）、
+/// （编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、普通屏幕、局域网直连、状态栏里的本次金额的开关（电脑 → 开没开）、自动审查的等效模型（电脑 → 模型名）、
 /// 时区跟出口（账号的编号 → 开没开）、请电脑检测模型的时候
 struct DemoTweaks {
     var names: [String: String] = [:]
     var order: [String: [String]] = [:]
     var resets: [String: Double] = [:]
     var remote: [String: Bool] = [:]
+    var inline: [String: Bool] = [:]
+    var lan: [String: Bool] = [:]
     var costLine: [String: Bool] = [:]
     var costReview: [String: String] = [:]
     /// 时区跟出口（账号的编号 → 开没开）
@@ -848,6 +856,7 @@ struct DemoTweaks {
 final class DemoLink: TerminalLink {
     var onOutput: (Bytes) -> Void = { _ in }
     var onSize: (Int, Int) -> Void = { _, _ in }
+    var onPast: ((Int, Int, Bytes) -> Void)?
     var onState: (Attachment.State) -> Void = { _ in }
     var onExit: (Int32) -> Void = { _ in }
     var onNote: (Note) -> Void = { _ in }
@@ -863,6 +872,8 @@ final class DemoLink: TerminalLink {
     private var opened = false
     /// 结束了（点了「结束会话」）：演示的那一头不再列它
     var ended: () -> Void = {}
+    /// 演示的不连电脑：总是「经服务器中转」那样
+    var direct: Bool { false }
 
     init(session: RemoteSession, readOnly: Bool, launched: Bool = false, line: String? = nil) {
         self.session = session
