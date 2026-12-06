@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 33, date: "12 月 6 日", title: "翻看远程会话更跟手，同一网络里直接连", points: [
+            .init(symbol: "hand.draw", text: "远程启动的 Claude Code、Codex 会话改用普通屏幕：上下滑动在手机上直接翻，不用等服务器来回；能往回翻的行数从 500 加到 5000 行，接入时之前的输出照当时的宽度显示。"),
+            .init(symbol: "wifi", text: "手机和电脑在同一个网络里时直接连接，不经服务器中转（第一次会问能否连接本地网络上的设备），终端的菜单里写着「局域网直连」或「经服务器中转」；电脑名字右边的「⋯」里可以改这两项。要电脑上的 cca 更新到 4.0.2。"),
+        ], art: "sessions"),
         ReleaseNote(n: 32, date: "12 月 6 日", title: "模型检测跳过套餐里没有的模型", points: [
             .init(symbol: "brain.head.profile", text: "账号的套餐里没有的模型不再检测（像 Claude 的 Pro 用 Fable 要另外付费），写着「账号用不了这个模型」和原因；有效的回答不到三份时也写出比例，颜色照结论：正常是绿色、疑似降智是红色。"),
             .init(symbol: "desktopcomputer", text: "回复是空的不再算有效的回答；要电脑上的 cca 更新到 4.0.1。"),

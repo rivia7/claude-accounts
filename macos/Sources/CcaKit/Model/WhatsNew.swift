@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.2", title: "手机上翻看远程会话更跟手，同一网络里直接连", points: [
+            .init(symbol: "text.alignleft",
+                  text: "从手机、其他电脑远程启动的会话改用普通屏幕：Claude Code、Codex 不进全屏，输出留在终端的滚动记录里，在手机上上下滑动不用等服务器来回。在「远程会话」页打开「终端里启动的会话也用普通屏幕」后，终端中用 cca 启动的会话也这样。"),
+            .init(symbol: "wifi",
+                  text: "手机、其他电脑和这台 Mac 在同一个网络里时直接连到会话，不经 Team 的服务器中转，仍然端到端加密；连不上时照旧经服务器。可以在「远程会话」页关掉「局域网直连」。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 要 TestFlight 上的新版（第一次直接连时会问能否连接本地网络上的设备），Android 要新版的 App；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.1", title: "模型检测跳过套餐里没有的模型", points: [
             .init(symbol: "creditcard",
                   text: "账号的套餐里没有的模型不再检测（照三家官方的说明：像 Claude 的 Pro 用 Fable 要另外付费，ChatGPT 的 Free、Go 没有 Astra、Sol），那一行写着「账号用不了这个模型」和原因；两个模型都没有的不开会话、不用额度。"),

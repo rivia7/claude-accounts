@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.2",
+            title = "翻看远程会话更跟手，同一网络里直接连",
+            points = listOf(
+                CardPoint(Glyph.TextLeft, "远程启动的 Claude Code、Codex 会话改用普通屏幕：上下滑动在手机上直接翻，不用等服务器来回；能往回翻的行数从 500 加到 5000 行，接入时之前的输出照当时的宽度显示。"),
+                CardPoint(Glyph.Wifi, "手机和电脑在同一个网络里时直接连接，不经服务器中转（Android 17 起第一次会问能否连接本地网络上的设备），终端的菜单里写着「局域网直连」或「经服务器中转」；电脑名字右边的「⋯」里可以改这两项。要电脑上的 cca 更新到 4.0.2。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.1",
             title = "模型检测跳过套餐里没有的模型",
             points = listOf(
