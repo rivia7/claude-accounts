@@ -297,9 +297,7 @@ pub(super) fn view_of(tool: &Tool, doc: &Dict, threshold: i64) -> V {
     for m in doc.list("models").map(|l| l.items()).unwrap_or_default() {
         match m.as_dict() {
             Some(d) => {
-                let m = d.copy();
-                upgrade(tool, doc, &m, threshold);
-                rejudge(&m, threshold);
+                let m = rejudged(tool, doc, &d, threshold);
                 // 两边的细节（own、alt）只给重新判断用：App、手机看 verdict、share、threshold 和照结论挑好的 like、confidence、top
                 let _ = m.pop("own");
                 let _ = m.pop("alt");
@@ -311,6 +309,15 @@ pub(super) fn view_of(tool: &Tool, doc: &Dict, threshold: i64) -> V {
     let v = summary_of(doc);
     v.as_dict().expect("summary_of 给的是字典").set("models", V::List(models));
     v
+}
+
+/// 存着的一个系列照现在的阈值重新说（`upgrade`、`rejudge`），m 不动、给的是改好的拷贝：界面看的（`view_of`）和状态栏的提醒
+/// （`suspected_in`）是同一个说法
+fn rejudged(tool: &Tool, doc: &Dict, m: &Dict, threshold: i64) -> Dict {
+    let m = m.copy();
+    upgrade(tool, doc, &m, threshold);
+    rejudge(&m, threshold);
+    m
 }
 
 pub(super) fn result_file(tool: &Tool, key: &str) -> String {
@@ -333,6 +340,34 @@ pub fn state_view(tool: &Tool, key: &str) -> V {
         }
         _ => V::None,
     }
+}
+
+/// 说成「疑似降智」的结论码：照 `verdict_text` 认（downgraded，还有 3.9.19 及以前记下的 other_vendor），说法变了这里跟着
+fn suspect(code: &str) -> bool {
+    verdict_text(code) == verdict_text("downgraded")
+}
+
+/// 状态栏里的提醒（meter.rs 的 `suspect_of`：Claude Code、agy 的状态栏，Codex 的自定义底栏）：账号目录 dir 里存着的上次检测，照这种
+/// 工具现在的阈值说（`rejudged`，和 `view_of` 给 _gui state、App 的账号页的一样）是疑似降智的那几个系列的名字（「Opus」），照存着的
+/// 先后；没检测过、读不了、都不是疑似降智时是空的。检测是多久以前的不管：和账号页一样照最近一次说（自动检测每天两次）。只读文件，不说话
+pub fn suspected(tool: &Tool, dir: &str) -> Vec<String> {
+    match load_quiet(&path::join(dir, FILE)) {
+        Some(V::Dict(doc)) => suspected_in(tool, &doc, threshold(tool.name)),
+        _ => Vec::new(),
+    }
+}
+
+/// `suspected`：doc 是 fingerprint.json 的内容，threshold 是这种工具现在的阈值。每个系列照 `rejudged` 说（和 `view_of` 一样），
+/// 不经 `summary_of`：状态栏每次刷新都读，样子不对的文件（缺了 checked_epoch 这些）也不能让它出错
+fn suspected_in(tool: &Tool, doc: &Dict, threshold: i64) -> Vec<String> {
+    let models = doc.list("models").map(|l| l.items()).unwrap_or_default();
+    models
+        .iter()
+        .filter_map(V::as_dict)
+        .map(|m| rejudged(tool, doc, &m, threshold))
+        .filter(|m| m.str("verdict").is_some_and(|c| suspect(&c)))
+        .filter_map(|m| m.str("label").or_else(|| m.str("series")).map(|l| l.to_string()).filter(|l| !l.is_empty()))
+        .collect()
 }
 
 /// _gui state 里账号的 `fingerprint_busy`（PROTOCOL 2.2）：正在检测这个账号（这台设备上、别的设备上），没有是 null。只读
@@ -764,6 +799,45 @@ mod tests {
         let failed = dict! { "series" => "neon", "verdict" => "limit", "share" => V::None };
         rejudge(&failed, 99);
         assert_eq!(failed.str("verdict").as_deref(), Some("limit"));
+    }
+
+    /// 状态栏的提醒：照现在的阈值是疑似降智的系列（以前记下的 other_vendor 也算），照存着的先后；正常、和要的不一样、没检测成的不算
+    #[test]
+    fn suspects_follow_the_threshold() {
+        let tool = crate::core::tool::claude();
+        let side = |dir: &str| {
+            V::Dict(
+                dict! { "like" => "Sonnet", "p" => 0.5, "dir" => dir, "top" => dict! { "id" => "s", "name" => "s", "p" => 0.5 } },
+            )
+        };
+        let fable = dict! { "series" => "fable", "label" => "Fable", "verdict" => "downgraded", "share" => 0.3, "threshold" => 60, "alt" => side("lower") };
+        let opus = dict! { "series" => "opus", "label" => "Opus", "verdict" => "ok", "share" => 0.55, "threshold" => 50, "alt" => side("lower") };
+        let doc = |models: Vec<Dict>| {
+            dict! { "checked_epoch" => 1.0, "models" => V::List(List::from_vec(models.into_iter().map(V::Dict).collect())) }
+        };
+        let both = doc(vec![fable.copy(), opus.copy()]);
+        assert_eq!(suspected_in(tool, &both, 60), ["Fable", "Opus"], "Opus 存的时候阈值是 50：照现在的 60 说");
+        assert_eq!(suspected_in(tool, &both, 50), ["Fable"]);
+        assert!(suspected_in(tool, &both, 30).is_empty(), "阈值改松了：都正常");
+        // 更高的系列（和要的不一样）、额度用完、3.9.19 以前的 other_vendor（没有比例：照存着的说）
+        let higher = dict! { "series" => "opus", "label" => "Opus", "verdict" => "ok", "share" => 0.2, "threshold" => 60, "alt" => side("higher") };
+        let limit = dict! { "series" => "fable", "label" => "Fable", "verdict" => "limit", "share" => V::None };
+        assert!(suspected_in(tool, &doc(vec![limit.copy(), higher]), 60).is_empty());
+        let old = dict! { "series" => "opus", "verdict" => "other_vendor", "like" => "GPT", "confidence" => 0.8 };
+        assert_eq!(suspected_in(tool, &doc(vec![limit, old]), 60), ["opus"], "没有 label 的说系列");
+        assert!(suspected_in(tool, &dict! { "models" => "x" }, 60).is_empty());
+        let bare = dict! { "models" => V::List(List::from_vec(vec![V::Dict(fable.copy()), V::from("x"), V::Int(3)])) };
+        assert_eq!(suspected_in(tool, &bare, 60), ["Fable"], "没有 checked_epoch、里面混着不是字典的也照样说，不出错");
+        // 读文件：没有、不是 JSON 对象时是空的
+        let dir = std::env::temp_dir().join(format!("cca-suspects-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap();
+        assert!(suspected(tool, d).is_empty());
+        std::fs::write(dir.join(FILE), json::dumps(&V::Dict(both), json::LINE)).unwrap();
+        assert_eq!(suspected(tool, d), ["Fable", "Opus"], "单元测试里的阈值是默认的 60%");
+        std::fs::write(dir.join(FILE), "[1]").unwrap();
+        assert!(suspected(tool, d).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

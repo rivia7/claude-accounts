@@ -113,7 +113,7 @@ struct SettingsView: View {
                     Toggle("在状态栏里显示本次金额、上下文和额度", isOn: Binding(get: { model.costLineOn }, set: { model.setCostLine($0) }))
                         .neutralSwitch()
                         .disabled(model.costLinePending != nil)
-                    Text("cca 启动的会话（官方账号）在状态栏里显示这次花了多少（按 API 标价折算）、上下文用了多少和 5 小时、每周额度的用量：Claude Code、Antigravity 在状态栏里，Codex 在底栏里（Codex 0.172 起；更早的版本只有上下文和额度）。你自己设置过状态栏的工具不加，照你自己的（这时 Claude Code 的会话不记本次金额）。会话结束时终端里也会说一句。之后启动的会话生效。")
+                    Text("cca 启动的会话（官方账号）在状态栏里显示这次花了多少（按 API 标价折算）、上下文用了多少和 5 小时、每周额度的用量：Claude Code、Antigravity 在状态栏里，Codex 在底栏里（Codex 0.172 起；更早的版本只有上下文和额度）。账号的模型检测疑似降智时，最前面还会提醒一句（像「Opus 疑似降智」）。你自己设置过状态栏的工具不加，照你自己的（这时 Claude Code 的会话不记本次金额）。会话结束时终端里也会说一句。之后启动的会话生效。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

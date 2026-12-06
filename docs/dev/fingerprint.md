@@ -14,10 +14,13 @@ ChatGPT 查 Astra、Sol，Gemini 查 Carbon、Neon。同一天又定了「禁止
 
 2026-12-06 又要：「对于非最高级订阅，如果不支持旗舰模型调用，则不再测试，对于 Claude / ChatGPT / Gemini 各自查询官方文档构造一个映射表」。照三家的官方文档列了一张表，套餐不含的模型不再检测。见「套餐和模型」。
 
+2026-12-06 又要：「修改 Claude Code / Codex / Antigravity 状态栏数据格式，如果检测结果出现疑似降智，则往状态栏中增加提醒，否则保持不变。」见「界面」的「状态栏」。
+
 四端都有：
 - 命令行：`cca [codex|agy] fingerprint [账号…] [--json]`
 - Mac App：账号页的「模型检测」
 - 手机（iPhone、Android 的 App）：经远程管理请电脑做（`fingerprint`）
+- 状态栏：cca 启动的 Claude Code、Codex、Antigravity 会话，疑似降智时最前面提醒一句（终端里、Mac App 和手机接着的远程会话里都看得到）
 
 接口见 PROTOCOL 2.2（账号的 `fingerprint`、`fingerprint_busy`、`can.fingerprint`，`config.fingerprint_threshold`）、3.6；经 Team 共用的记录见 server/README.md 的「模型检测的记录」那一段。
 
@@ -275,6 +278,12 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - 橙：和要的不一样、判断不了、额度用完了
   - 灰：别的
 
+**状态栏**（cost.md「状态栏里的本次金额」的「模型检测的提醒」）：cca 启动的会话里，cca 的那一段最前面提醒一句上次检测照现在的阈值是疑似降智的系列：「Opus 疑似降智」，几个系列是「Fable、Opus 疑似降智」（不带比例）。
+- Claude Code、Antigravity 的是红的（设了 `NO_COLOR` 时不上色），Codex 0.173 起的底栏也是红的（0.172 和后面那一段同一个颜色）。
+- 没有疑似降智的、没检测过时和以前一样；重新检测了、改了阈值，下一次刷新就照新的。
+- 用户自己配了状态栏的工具没有 cca 的那一段，也就没有提醒；状态栏的开关（`cca cost line`）关着时也没有。
+- 终端里、Mac App 和手机接着的远程会话里看到的是同一个（远程会话传的就是终端），App、手机不另做。
+
 **手机**：
 - 账号的状态里带三样（remote.md「手机上的账号」）：
   - `fp`：上次的结论（带着在哪台设备上、是不是自动的、几点以后能再检测：`by`、`auto`、`next`；每个系列的比例 `share`、阈值 `threshold`），给所有手机
@@ -303,6 +312,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - `queue.rs`：隔多久的范围（`CCA_FP_PAUSE`）。
 - `report.rs` 的 `verdicts_follow_the_threshold_when_read`：阈值改严、改松以后照新的说，存着的不动；3.9.19 以前存的照把握或打分细节算出比例；4.0.0 及以前存的有效回复不到三份的照同一次检测记下的温度补上，没有温度时照存着的说。
 - `ops.rs`：远程管理的 `fp_threshold`（工具、1～99）。
+- 状态栏的提醒：`report.rs` 的 `suspects_follow_the_threshold`、`cost/fmt.rs` 的 `suspect_note_goes_first`、`meter/codex_line.rs` 的 `footer_with_a_suspect_note`、`suspect_note_follows_the_file`；回归在 10f、10f2、10g2 的状态栏那几条后面（cost.md「状态栏里的本次金额」）。
 
 **suite**：
 - `presence::fingerprint_shared`：真的 Team 服务器、三台设备。一台用 `fp-sample` 占住（工具起不来，一道题也问不了），测试照 server/README.md 独立解开服务器上的那一份核对格式；别的设备说它正在检测、记进 `claims.json`。测试照文档封好检测完的那一份放上去：别的设备说「几点在哪台设备上检测过」、把结论存进 `fingerprint.json`。伪造的不认；最后写的是自己时占着的算自己的；占着的过了时候不算。

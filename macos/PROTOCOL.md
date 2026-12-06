@@ -995,6 +995,7 @@ cca 问这个账号走的那台服务器（账号的 `hub`：给它的那个 Tea
 
 `cca cost line on|off`：cca 启动的会话（官方账号；第三方 API 账号的不显示）显示本次金额、上下文和额度：Claude Code 的状态栏里是本次金额、上下文（用了多少 token、占模型上限的百分比）和 5 小时 / 每周的额度、
 Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex 0.172 起的底栏是 cca 画的（只有本次金额、上下文、5 小时 / 每周的额度），更早的版本底栏只显示上下文和 5 小时 / 每周的额度；Codex 的金额 cca 照会话记录算（2.2 的 `cli.usd`、`cli.hosted`）；用户自己配了状态栏（Codex 是底栏）的工具不加、照用户的（这样的 Claude Code 会话不记本次）；
+账号的模型检测（3.6）照现在的阈值是疑似降智时，cca 的那一段最前面加一句提醒（「Opus 疑似降智」；Claude Code、Antigravity 的是红的，Codex 0.173 起是红的），没有时和以前一样；
 会话结束时终端里也说一句这次花了多少。默认开：`off` 在 config.json 里写 `"cost_line": false`，`on` 去掉它；之后启动的会话才照它，开着的不变。
 不用同意；成了 `result` 的 `cost_line`（本来就是这样也是它），`message` 是给人看的那句话（折合金额关着时说一句开着也不显示），App 原样显示、再读一次 `state`。
 现在开没开看 2.2 的 `config.cost_line`；不带参数的 `cost line` 在终端里说现在开没开。

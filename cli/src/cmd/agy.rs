@@ -839,7 +839,8 @@ pub fn agy_launch_args(key: &str, args: &[String], inline: bool) -> (Vec<String>
 /// 和这个会话上一次的状态比、该推的通知推出去（`agy_turn`）。
 /// - 没有 --pid（`meter_mode` 是 Off：折合金额关着、这一次 CCA_COST=off；换版本以前启动的会话）：只做上面那些
 /// - 带着 --pid：再记下这次运行用过的会话、照会话库算花了多少（meter/agy.rs），输出「本次 $4.50 · 上下文 149K/1M 14% · 5h 10% · 周 41%」
-///   （上下文、额度照这一份 JSON：`ctx_of`、`limits_of`；没有的那一项不写），总是成功
+///   （上下文、额度照这一份 JSON：`ctx_of`、`limits_of`；没有的那一项不写；账号的模型检测是疑似降智时最前面加一句红的提醒，
+///   meter.rs 的 `suspect_of`），总是成功
 /// - 带着 --pid … --quiet（本次金额关着）：只记下这次运行用过的会话（折合金额认账号用，cost/agy.rs），金额不记，什么都不输出
 /// - --then 是用户自己的状态栏命令（`statusline_for`）：照上面记下，cca 的那一段不输出（不顶掉用户的；2026-12-03 起，以前接在 cca 的
 ///   那一段后面），用同一份 JSON 原样运行用户的（meter.rs 的 `run_through`），它的输出和退出码就是这一次的（agy 照它画状态栏）
@@ -876,7 +877,10 @@ fn cmd_agy_statusline(args: &[String]) -> R<()> {
         }
     }
     if a.pid.is_some() && !a.quiet && a.then.is_none() {
-        let text = crate::cmd::cost::fmt::segment(usd, ctx, five, week);
+        use crate::cmd::cost::fmt;
+        // 模型检测的结论是疑似降智时最前面加一句提醒（meter.rs 的 `suspect_of`），不然和以前一样
+        let note = agy().account_dir(a.id).and_then(|d| crate::cmd::meter::suspect_of(agy(), &d));
+        let text = fmt::with_note(note.as_deref(), &fmt::segment(usd, ctx, five, week), crate::cmd::meter::color_ok());
         if !text.is_empty() {
             out_raw!("{text}\n");
         }

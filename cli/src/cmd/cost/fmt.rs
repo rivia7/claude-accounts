@@ -1,6 +1,6 @@
 //! 金额、token 数的写法，照 Mac App 的 `Texts.money`、`Texts.tokens`、`Texts.costTokens`（macos/Sources/CcaKit/Model/CostTexts.swift）：
-//! 终端、Mac、iPhone 上看到的是同一种写法。状态栏里 cca 的那一段（`segment`、上下文的 `context`，meter/claude.rs）、会话结束时终端里
-//! 那一句（`end_line`，meter/end.rs）也在这里。只算字，不读文件
+//! 终端、Mac、iPhone 上看到的是同一种写法。状态栏里 cca 的那一段（`segment`、上下文的 `context`，meter/claude.rs；前面模型检测的提醒
+//! `suspect_note`、`with_note`）、会话结束时终端里那一句（`end_line`，meter/end.rs）也在这里。只算字，不读文件
 
 /// 四种 token 的个数（会话记录、cost-state 里的那几项）
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -146,6 +146,27 @@ pub fn segment_with(usd: Option<f64>, ctx: Option<String>, five: Option<f64>, we
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
+/// 模型检测的提醒（fingerprint/report.rs 的 `suspected`：上次检测照现在的阈值说是疑似降智的系列）：「Opus 疑似降智」「Fable、Opus 疑似降智」。
+/// 和 App 做完检测弹的那一句（「Opus 疑似降智 22%」）一个说法，不带比例：状态栏里没地方说这个百分比是什么，挨着额度的百分比容易看错。
+/// 没有疑似降智的系列时是 None
+pub fn suspect_note(labels: &[String]) -> Option<String> {
+    use crate::cmd::fingerprint::report::verdict_text;
+    (!labels.is_empty()).then(|| format!("{} {}", labels.join("、"), verdict_text("downgraded")))
+}
+
+/// Claude Code、agy 状态栏里 cca 的那一行：有模型检测的提醒（`suspect_note`）时放在最前面、标成红色（ANSI 的前景色 31，和
+/// `cca fingerprint` 的表格里疑似降智一个颜色；用完只换回默认的前景色，工具自己给状态栏加的样式不动；color 是 false 时不加：设了 NO_COLOR），
+/// 和后面的那一段（`segment`）用 ` · ` 隔开；没有提醒时就是那一段（和以前一样）
+pub fn with_note(note: Option<&str>, seg: &str, color: bool) -> String {
+    let Some(n) = note else { return seg.to_string() };
+    let n = if color { format!("\x1b[31m{n}\x1b[39m") } else { n.to_string() };
+    if seg.is_empty() {
+        n
+    } else {
+        format!("{n} · {seg}")
+    }
+}
+
 /// 会话结束时终端里那一句（bash 在前面加「本次」）：`$3.42 · 输入 120K · 输出 802K · 缓存读 210M · 缓存写 4M`；
 /// token 数不知道时只有金额
 pub fn end_line(usd: f64, t: Option<&Tokens>) -> String {
@@ -263,6 +284,22 @@ mod tests {
         assert_eq!(segment(None, ctx, None, None), "上下文 312K/1M 31%");
         assert_eq!(segment(Some(1.0), None, None, Some(100.4)), "本次 $1.00 · 周 100%");
         assert_eq!(segment(None, None, None, None), "");
+    }
+
+    /// 模型检测的提醒在最前面（红的；不上色时只是字），没有时那一段原样
+    #[test]
+    fn suspect_note_goes_first() {
+        let one = suspect_note(&["Opus".to_string()]);
+        assert_eq!(one.as_deref(), Some("Opus 疑似降智"));
+        let two = suspect_note(&["Fable".to_string(), "Opus".to_string()]);
+        assert_eq!(two.as_deref(), Some("Fable、Opus 疑似降智"));
+        assert_eq!(suspect_note(&[]), None);
+        let seg = segment(Some(3.42), None, Some(31.6), Some(41.0));
+        assert_eq!(with_note(one.as_deref(), &seg, true), "\x1b[31mOpus 疑似降智\x1b[39m · 本次 $3.42 · 5h 32% · 周 41%");
+        assert_eq!(with_note(two.as_deref(), &seg, false), "Fable、Opus 疑似降智 · 本次 $3.42 · 5h 32% · 周 41%");
+        assert_eq!(with_note(one.as_deref(), "", false), "Opus 疑似降智");
+        assert_eq!(with_note(None, &seg, true), seg);
+        assert_eq!(with_note(None, "", true), "");
     }
 
     /// 上下文：token 数照 App 的写法，百分比照 Claude Code 的 used_percentage（四舍五入到整数）

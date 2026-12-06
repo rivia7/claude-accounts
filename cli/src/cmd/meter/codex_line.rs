@@ -6,14 +6,18 @@
 //! 带着显示的那个对话的快照（`_meta` 的 `com.openai/codex-statusline-state`：对话 id、上下文、5 小时 / 每周的额度……），回一棵 UI 树。一次读要在 1 秒内回，出错、超时 Codex 就不再读（退回它自己的底栏：cca 照旧带着 `tui.status_line`）。
 //!
 //! 只写 cca 的那一段（`fmt::segment_with`，和 Claude Code 状态栏里的一样：「本次 $0.42 · 上下文 81K/475K 15% · 5h 32% · 周 41%」；
-//! 用户在 /statusline 选的几项不写，维护者要的）。本次金额照
+//! 用户在 /statusline 选的几项不写，维护者要的；账号的模型检测是疑似降智时最前面加一句提醒，`render`）。本次金额照
 //! meter/codex.rs 的 `tally` 算（读会话记录，和 notify 的同一份），放在另一个线程里：第一次读一个很长的续接会话也不会让读超时。
 
 use super::codex::tally;
 use crate::cmd::arity;
 use crate::cmd::cost::fmt::{self, Ctx};
+use crate::cmd::fingerprint::report;
+use crate::core::base::CFG;
+use crate::core::tool::codex;
 use crate::py::json;
 use crate::py::obj::{Dict, List, V};
+use crate::py::path;
 use crate::py::R;
 use crate::{dict, list};
 use std::io::{BufRead, Write};
@@ -28,30 +32,66 @@ const TALLY_EVERY: Duration = Duration::from_millis(1000);
 /// 快照的一行最多这么长（Codex 的 UI 树上限 64 KiB，快照小得多）
 const LINE_MAX: usize = 1 << 20;
 
-/// 算本次金额的线程和读的那边共用的：要算的对话、算到的金额
+/// 算本次金额的线程和读的那边共用的：要算的对话、算到的金额、模型检测的提醒
 #[derive(Default)]
 struct Shared {
     thread: Option<String>,
     usd: Option<f64>,
+    /// 账号的模型检测是疑似降智时的提醒（meter.rs 的 `suspect_of`）
+    note: Option<String>,
+}
+
+/// 一个文件的样子（修改时间、大小）：没变就不重读
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(p: &str) -> Stamp {
+    std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))
+}
+
+/// 模型检测的提醒：账号目录的 fingerprint.json、config.json（阈值）都没变时不重读（底栏每秒读一次，一份检测结果有几十 KB）
+#[derive(Default)]
+struct Watch {
+    seen: Option<(Stamp, Stamp)>,
+    note: Option<String>,
+}
+
+impl Watch {
+    fn note(&mut self, dir: &str) -> Option<String> {
+        let now = (stamp(&path::join(dir, report::FILE)), stamp(&CFG));
+        if self.seen.as_ref() != Some(&now) {
+            self.note = super::suspect_of(codex(), dir);
+            self.seen = Some(now);
+        }
+        self.note.clone()
+    }
 }
 
 /// `cca-core codex-statusline 账号目录名 进程号`（Codex 起它，stdin、stdout 是 MCP）
 pub fn cmd_codex_statusline(args: &[String]) -> R<()> {
     arity("cmd_codex_statusline", args, 2, 2)?;
-    let shared = Arc::new(Mutex::new(Shared::default()));
-    if let Some(pid) = args[1].parse::<i64>().ok().filter(|p| *p > 1) {
-        let (id, sh) = (args[0].clone(), shared.clone());
-        std::thread::spawn(move || loop {
-            let thread = sh.lock().ok().and_then(|s| s.thread.clone());
-            if let Some(t) = thread {
-                let usd = tally(&id, pid, &t, false);
-                if let Ok(mut s) = sh.lock() {
-                    s.usd = usd;
-                }
+    let pid = args[1].parse::<i64>().ok().filter(|p| *p > 1);
+    let (id, dir) = (args[0].clone(), codex().account_dir(&args[0]));
+    // 模型检测的提醒先读一次：第一次画底栏就有；之后算本次的线程每秒看一眼，文件变了才重读
+    let mut fp = Watch::default();
+    let note = dir.as_deref().and_then(|d| fp.note(d));
+    let shared = Arc::new(Mutex::new(Shared { note, ..Shared::default() }));
+    let sh = shared.clone();
+    std::thread::spawn(move || loop {
+        let note = dir.as_deref().and_then(|d| fp.note(d));
+        let thread = sh.lock().ok().and_then(|s| s.thread.clone());
+        // 本次金额：进程号对得上这次运行、知道是哪个对话时才算
+        let usd = match (pid, thread) {
+            (Some(pid), Some(t)) => Some(tally(&id, pid, &t, false)),
+            _ => None,
+        };
+        if let Ok(mut s) = sh.lock() {
+            s.note = note;
+            if let Some(usd) = usd {
+                s.usd = usd;
             }
-            std::thread::sleep(TALLY_EVERY);
-        });
-    }
+        }
+        std::thread::sleep(TALLY_EVERY);
+    });
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     let mut buf = Vec::new();
@@ -136,15 +176,15 @@ fn respond(method: &str, params: &Dict, shared: &Mutex<Shared>) -> Option<V> {
         "resources/templates/list" => dict! { "resourceTemplates" => List::new() },
         "resources/read" => {
             let state = params.dict("_meta").and_then(|m| m.dict("com.openai/codex-statusline-state")).unwrap_or_default();
-            let usd = {
+            let (usd, note) = {
                 let mut s = shared.lock().ok()?;
                 let thread = state.dict("thread").and_then(|t| t.str("id")).map(|t| t.to_string()).filter(|t| !t.is_empty());
                 if thread.is_some() && thread != s.thread {
                     s.thread = thread;
                 }
-                s.usd
+                (s.usd, s.note.clone())
             };
-            let tree = render(&state, usd);
+            let tree = render(&state, usd, note.as_deref());
             dict! { "contents" => list![dict! { "uri" => URI, "mimeType" => "application/json", "text" => json::dumps(&tree, json::LINE) }] }
         }
         _ => return None,
@@ -152,9 +192,21 @@ fn respond(method: &str, params: &Dict, shared: &Mutex<Shared>) -> Option<V> {
     Some(V::Dict(r))
 }
 
+/// 认得具名颜色（`red` 这些）的最早的版本：0.173.0、0.174.0 的程序里带的协议（`create-statusline` 技能）列着它们；0.172.0 的没核实过
+/// （树里有一样它不认的，整个底栏就不画了：协议说先看 app.cli_version 再用新东西）
+const NAMED_COLORS_SINCE: &str = "0.173.0";
+
+/// 画底栏的 Codex 认得具名颜色（快照的 app.cli_version 不早于 NAMED_COLORS_SINCE；认不出版本的当不认得）
+fn named_colors(state: &Dict) -> bool {
+    use crate::cmd::gui::ver_key;
+    let v = state.dict("app").and_then(|a| a.str("cli_version")).map(|v| v.to_string()).unwrap_or_default();
+    matches!((ver_key(&v), ver_key(NAMED_COLORS_SINCE)), (Some(a), Some(b)) if a >= b)
+}
+
 /// 底栏只写 cca 那一段（`fmt::segment_with`，和 Claude Code 状态栏里的一样）：用户在 /statusline 选的几项不写（维护者要的：只留这一段）；
-/// 什么都没有时是 null（Codex 清空底栏）
-pub fn render(state: &Dict, usd: Option<f64>) -> V {
+/// 什么都没有时是 null（Codex 清空底栏）。note 是模型检测的提醒（疑似降智时有，`Shared::note`）：放在最前面，认得具名颜色的 Codex 上是
+/// 红的（一行里两段，中间隔一格），别的和那一段同一个颜色；没有提醒时和以前一样
+pub fn render(state: &Dict, usd: Option<f64>, note: Option<&str>) -> V {
     let ctx = state.dict("thread").and_then(|t| t.dict("usage")).and_then(|u| u.dict("context"));
     let num = |k: &str| ctx.as_ref().and_then(|d| super::live::num(d, k)).filter(|x| *x >= 0.0);
     let ctx_text = match (num("used_tokens"), num("context_window_size").filter(|w| *w >= 1.0)) {
@@ -169,10 +221,18 @@ pub fn render(state: &Dict, usd: Option<f64>) -> V {
     };
     let (five, week) = limits(state);
     let ours = fmt::segment_with(usd, ctx_text, five, week);
-    if ours.is_empty() {
-        return V::None;
+    let text =
+        |color: &str, s: String| V::Dict(dict! { "type" => "text", "props" => dict! { "color" => color }, "children" => list![s] });
+    match note {
+        None if ours.is_empty() => V::None,
+        None => text("status-usage", ours),
+        Some(n) if named_colors(state) && ours.is_empty() => text("red", n.to_string()),
+        Some(n) if named_colors(state) => V::Dict(dict! {
+            "type" => "row", "props" => dict! { "gap" => 1 },
+            "children" => list![text("red", n.to_string()), text("status-usage", format!("· {ours}"))],
+        }),
+        Some(n) => text("status-usage", fmt::with_note(Some(n), &ours, false)),
     }
-    V::Dict(dict! { "type" => "text", "props" => dict! { "color" => "status-usage" }, "children" => list![ours] })
 }
 
 /// 5 小时、每周的额度用了百分之几（account.rate_limits：Codex 的那一份，limit_id 是 codex 的，没有就第一份；按窗口长短认哪个是
@@ -218,12 +278,67 @@ mod tests {
             "thread":{"id":"t1","name":"hello","agent":{"state":"ready"},"model":{"display_name":"GPT-6.2-Sol","id":"gpt-6.2-sol","provider":"fake"},
             "workspace":{"cwd":"/Users/me/proj"},"usage":{"context":{"context_window_size":475000,"used_tokens":81000,"used_percentage":15}}}}"#,
         );
-        assert_eq!(text(&render(&s, Some(0.42))), "本次 $0.42 · 上下文 81K/475K 15%");
+        assert_eq!(text(&render(&s, Some(0.42), None)), "本次 $0.42 · 上下文 81K/475K 15%");
         // 还没回复过（used_tokens 是 0）不写上下文；还没算出金额、什么都没有时清空底栏
         let s2 = state(r#"{"thread":{"id":"t","usage":{"context":{"context_window_size":475000,"used_tokens":0}}}}"#);
-        assert_eq!(text(&render(&s2, Some(0.0))), "本次 $0");
-        assert!(matches!(render(&s2, None), V::None));
-        assert!(matches!(render(&state("{}"), None), V::None));
+        assert_eq!(text(&render(&s2, Some(0.0), None)), "本次 $0");
+        assert!(matches!(render(&s2, None, None), V::None));
+        assert!(matches!(render(&state("{}"), None, None), V::None));
+    }
+
+    /// 模型检测是疑似降智：提醒在最前面。认得具名颜色的 Codex（0.173 起）上是红的、和那一段分成一行里的两段；0.172 和认不出的版本上
+    /// 和那一段同一个颜色（不用它可能不认的东西）
+    #[test]
+    fn footer_with_a_suspect_note() {
+        let at = |v: &str| {
+            state(&format!(
+                r#"{{"app":{{"cli_version":"{v}"}},"thread":{{"id":"t","usage":{{"context":{{"context_window_size":400000,"used_tokens":100000,"used_percentage":22}}}}}}}}"#
+            ))
+        };
+        let note = Some("Astra 疑似降智");
+        let tree = render(&at("0.174.0"), Some(1.0), note);
+        let row = tree.as_dict().unwrap();
+        assert_eq!(row.str("type").as_deref(), Some("row"));
+        assert_eq!(row.dict("props").unwrap().get("gap").and_then(|g| g.as_int()), Some(1));
+        let kids = row.list("children").unwrap();
+        let color = |v: &V| v.as_dict().unwrap().dict("props").unwrap().str("color").map(|c| c.to_string());
+        assert_eq!((color(&kids.at(0)).as_deref(), text(&kids.at(0)).as_str()), (Some("red"), "Astra 疑似降智"));
+        assert_eq!(
+            (color(&kids.at(1)).as_deref(), text(&kids.at(1)).as_str()),
+            (Some("status-usage"), "· 本次 $1.00 · 上下文 100K/400K 22%")
+        );
+        // 只有提醒（还没有金额、上下文）：一段红的
+        let alone = render(&state(r#"{"app":{"cli_version":"0.173.0"}}"#), None, note);
+        assert_eq!((color(&alone).as_deref(), text(&alone).as_str()), (Some("red"), "Astra 疑似降智"));
+        for v in ["0.172.0", "0.172.1", "0.173.0-alpha.2", ""] {
+            let t = render(&at(v), Some(1.0), note);
+            assert_eq!(color(&t).as_deref(), Some("status-usage"), "{v}");
+            assert_eq!(text(&t), "Astra 疑似降智 · 本次 $1.00 · 上下文 100K/400K 22%", "{v}");
+        }
+        assert_eq!(text(&render(&state("{}"), None, note)), "Astra 疑似降智");
+        // 没有提醒：和以前一样
+        assert_eq!(text(&render(&at("0.174.0"), Some(1.0), None)), "本次 $1.00 · 上下文 100K/400K 22%");
+    }
+
+    /// 底栏里的提醒跟着账号目录的 fingerprint.json：没有时没有，检测完了（文件变了）重读，照现在的阈值说
+    #[test]
+    fn suspect_note_follows_the_file() {
+        let dir = std::env::temp_dir().join(format!("cca-fpwatch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap();
+        let fp = |verdict: &str, share: &str| {
+            format!(
+                r#"{{"models": [{{"series": "astra", "label": "Astra", "verdict": "{verdict}", "share": {share}, "alt": {{"like": "Terra", "p": 0.5, "dir": "lower", "top": {{"id": "t", "name": "t", "p": 0.4}}}}}}]}}"#
+            )
+        };
+        let mut w = Watch::default();
+        assert_eq!(w.note(d), None);
+        std::fs::write(dir.join(report::FILE), fp("downgraded", "0.31")).unwrap();
+        assert_eq!(w.note(d).as_deref(), Some("Astra 疑似降智"));
+        assert_eq!(w.note(d).as_deref(), Some("Astra 疑似降智"), "没变：照记着的");
+        std::fs::write(dir.join(report::FILE), fp("ok", "0.931")).unwrap();
+        assert_eq!(w.note(d), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -233,7 +348,7 @@ mod tests {
             {"limit_id":"codex","primary_limit":{"used_percent":31.6,"window_minutes":300},"secondary_limit":{"used_percent":41,"window_minutes":10080}}]}}"#,
         );
         assert_eq!(limits(&s), (Some(31.6), Some(41.0)));
-        assert_eq!(text(&render(&s, Some(1.0))), "本次 $1.00 · 5h 32% · 周 41%");
+        assert_eq!(text(&render(&s, Some(1.0), None)), "本次 $1.00 · 5h 32% · 周 41%");
         // 只有每周的（窗口说了算）、不知道窗口时照 primary / secondary
         let s =
             state(r#"{"account":{"rate_limits":[{"limit_id":"x","primary_limit":{"used_percent":7,"window_minutes":10080}}]}}"#);

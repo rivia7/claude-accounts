@@ -5,6 +5,8 @@
 //!   上下文、5 小时和每周的额度（状态栏 JSON 里的）；再带 `--quiet` 时只记用过的会话，给折合金额认账号；
 //!   Codex 的照会话记录算（codex.rs：每一轮做完时 Codex 起的 notify 里算），底栏：认得自定义底栏的 Codex（0.172 起）由 cca 画
 //!   （codex_line.rs：只有本次金额、上下文、额度那一段），更早的只加 Codex 自带的上下文、额度那几项
+//! - 账号的模型检测（fingerprint/）照现在的阈值说是疑似降智时，cca 的那一段最前面加一句提醒（「Opus 疑似降智」，红的：`suspect_of`、
+//!   cost/fmt.rs 的 `with_note`；Codex 的底栏见 codex_line.rs），不然和以前一样
 //! - 用户自己配了状态栏的不加 cca 的那一段（2026-12-03 起；以前 cca 的那一段在前、用户的接在后面）：Claude Code 不加 statusLine
 //!   （claude.rs 的 `user_line`），agy 的状态栏命令（还兼做通知、记下套餐）原样运行用户的（`run_through`），Codex 的底栏不动
 //!   （codex.rs 的 `footer_of`）；agy、Codex 的本次照样记下
@@ -22,11 +24,12 @@ mod end;
 pub mod live;
 
 use super::cost::cost_off_in;
+use super::cost::fmt;
 use super::{arity, Cmd};
 use crate::core::base::{Lock, CFG, SELF_PATH};
 use crate::core::ctx::cfg_save;
 use crate::core::model::cfg_load;
-use crate::core::tool::t;
+use crate::core::tool::{t, Tool};
 use crate::out;
 use crate::py::fs::load_quiet;
 use crate::py::obj::{Dict, V};
@@ -88,6 +91,17 @@ pub fn line_on() -> bool {
 /// bash 给的 CCA_PID（run_account 的进程号：会话的登记 `cli-<进程号>.json`、状态栏记下的 `live/cli-<进程号>.json` 用的都是它）
 pub fn run_pid() -> Option<i64> {
     getenv("CCA_PID").and_then(|p| p.parse::<i64>().ok()).filter(|p| *p > 1)
+}
+
+/// 状态栏里 cca 那一段前面的模型检测提醒（cost/fmt.rs 的 `suspect_note`）：账号目录 dir（tool 的）里存着的上次检测照现在的阈值说是
+/// 疑似降智时有（fingerprint/report.rs 的 `suspected`），不然是 None（状态栏和以前一样）
+pub fn suspect_of(tool: &Tool, dir: &str) -> Option<String> {
+    fmt::suspect_note(&crate::cmd::fingerprint::report::suspected(tool, dir))
+}
+
+/// 状态栏里的提醒上不上色：设了 NO_COLOR（不空）时不上（同 cca 自己在终端里说的）
+pub fn color_ok() -> bool {
+    getenv("NO_COLOR").is_none_or(|v| v.is_empty())
 }
 
 /// 用户的状态栏命令不带的（起辅助程序时加的）

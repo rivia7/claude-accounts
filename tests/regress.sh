@@ -1956,6 +1956,18 @@ cp "$T/slp-config.bak" "$H/.codex/config.toml"; rm -f "$T/slp-config.bak" "$T/co
 slp_last=$(printf '%s\n' "$slp_out" | grep '"id": 4' | tail -n 1)
 ok "Codex 的自定义底栏：认得实验功能时带上打开它的 -c（服务名 cca_status，起 codex-statusline 账号目录名 进程号，omit_tools_from 三种都去掉）；服务回 tools/list、通知不回；读到的只有「本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%」（上下文的百分比照 Codex 给的；用户选的 model 不写）；不认得实验功能时不加；用户自己选了别的底栏时不加，tui.status_line 也不加（照用户的），notify 照样带 --run；底栏选的是 cca 的（会话里用 /statusline 改了再保存的）时照它加上 cca 的服务和那几项" '[[ "$slp_args" == *"features.tui_extensions_statusline=true"* ]] && [[ "$slp_args" == *"mcp_servers.cca_status.omit_tools_from=[\"code_mode\", \"deferred\", \"direct\"]"* ]] && [[ "$slp_args" == *"tui.status_line_provider={server=\"cca_status\", tool=\"statusline\"}"* ]] && printf "%s" "$slp_args" | grep -Eq "codex-statusline $slc_id [0-9]+" && printf "%s" "$slp_out" | grep -q "\"name\": \"statusline\"" && [ "$(printf "%s\n" "$slp_out" | grep -c jsonrpc)" = 4 ] && printf "%s" "$slp_last" | grep -qF "本次 \$3.15 · 上下文 100K/400K 22% · 5h 32% · 周 41%\\\"" && ! printf "%s" "$slp_last" | grep -qF "\\\"M\\\"" && [[ "$slc_a1" != *status_line_provider* ]] && [[ "$slp_a2" != *status_line_provider* ]] && [[ "$slp_a2" != *"tui.status_line="* ]] && [[ "$slp_a2" == *"\"--run\", "* ]] && [[ "$slp_a3" == *"mcp_servers.cca_status.command"* ]] && [[ "$slp_a3" == *"tui.status_line_provider="* ]] && [[ "$slp_a3" == *"tui.status_line=["* ]]'
 rm -f "$H"/.codex/sessions/*/*/*/rollout-*-0199c0de-0000-7000-8000-00000000c004.jsonl
+# 模型检测（docs/dev/fingerprint.md「界面」）：账号的上次检测照现在的阈值是疑似降智时，底栏最前面加一句提醒（第一次读就有）；认得具名颜色的
+# Codex（0.173.0 起）上是红的、和那一段分成一行里的两段，0.172 上和那一段同一个颜色；阈值改松了、没有检测结果时和以前一样
+slq_fp='{"version": 1, "tool": "codex", "checked_epoch": 1, "models": [{"series": "astra", "label": "Astra", "verdict": "downgraded", "share": 0.31, "threshold": 60, "alt": {"like": "Terra", "p": 0.5, "dir": "lower", "top": {"id": "t", "name": "T", "p": 0.4}}}, {"series": "sol", "label": "Sol", "verdict": "ok", "share": 0.93, "threshold": 60}]}'
+slq_read='{"jsonrpc":"2.0","id":%s,"method":"resources/read","params":{"uri":"ui://cca/footer","_meta":{"com.openai/codex-statusline-state":{"app":{"cli_version":"%s"},"thread":{"id":"t-q","usage":{"context":{"context_window_size":400000,"used_tokens":100000,"used_percentage":22}}}}}}}\n'
+slq() { { printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'; printf "$slq_read" 3 0.173.0; printf "$slq_read" 4 0.172.0; } | run CCA_TOOL=codex "$HELPER_BIN" codex-statusline "$slc_id" 0 2>&1; }
+printf '%s' "$slq_fp" > "$slc_d/fingerprint.json"; slq1=$(slq)
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["fp_threshold"] = {"codex": 30}'; slq2=$(slq)
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("fp_threshold")'; rm -f "$slc_d/fingerprint.json"; slq3=$(slq)
+slq_red='{\"type\": \"row\", \"props\": {\"gap\": 1}, \"children\": [{\"type\": \"text\", \"props\": {\"color\": \"red\"}, \"children\": [\"Astra 疑似降智\"]}, {\"type\": \"text\", \"props\": {\"color\": \"status-usage\"}, \"children\": [\"· 上下文 100K/400K 22%\"]}]}'
+slq_one='{\"type\": \"text\", \"props\": {\"color\": \"status-usage\"}, \"children\": [\"Astra 疑似降智 · 上下文 100K/400K 22%\"]}'
+slq_old='{\"type\": \"text\", \"props\": {\"color\": \"status-usage\"}, \"children\": [\"上下文 100K/400K 22%\"]}'
+ok "Codex 的自定义底栏：账号的模型检测照现在的阈值是疑似降智时最前面加一句「Astra 疑似降智」（第一次读就有）：0.173.0 起是红的、和后面那一段分成一行里的两段，0.172.0 上和那一段同一个颜色；阈值改松了（30%）、没有检测结果时和以前一样" 'printf "%s\n" "$slq1" | grep "\"id\": 3," | grep -qF -- "$slq_red" && printf "%s\n" "$slq1" | grep "\"id\": 4," | grep -qF -- "$slq_one" && [ "$(printf "%s\n" "$slq2" "$slq3" | grep -cF -- "$slq_old")" = 4 ] && ! printf "%s\n" "$slq2" "$slq3" | grep -qF "疑似降智"'
 cx_note 0199c0de-0000-7000-8000-00000000c002; : > "$T/codex.log"; touch "$T/hold"
 sl_pty 'cca codex @alice' CCA_TTY="$(ans)" &
 sl_bg=$!
@@ -2321,6 +2333,15 @@ ok "agy：本次照会话库算（这次运行开始以后的回复按价格表�
 printf 'working conv=%s reply\nidle conv=%s\n' "$AGP" "$AGP" > "$T/agy_states"
 sl_pty 'cca agy @alice' CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)"
 ok "agy 在真的终端里：会话结束时说一句本次花了多少，带着几种 token（照会话库再读一遍到最后）" '[ -f "$T/sl.done" ] && grep -q "本次" "$T/sl.log" && grep -qF "\$4.50" "$T/sl.log" && grep -qF "输入 1M" "$T/sl.log" && grep -qF "输出 100K" "$T/sl.log" && grep -qF "缓存读 20K" "$T/sl.log"'
+# 模型检测：账号的上次检测照现在的阈值是疑似降智时，cca 的那一段最前面加一句红的提醒（设了 NO_COLOR 时不上色），没有检测结果时和以前一样
+printf '%s' '{"version": 1, "tool": "agy", "checked_epoch": 1, "models": [{"series": "carbon", "label": "Carbon", "verdict": "ok", "share": 0.9, "threshold": 60}, {"series": "neon", "label": "Neon", "verdict": "downgraded", "share": 0.2, "threshold": 60, "alt": {"like": "Argon", "p": 0.7, "dir": "lower", "top": {"id": "a", "name": "A", "p": 0.6}}}]}' > "$sla_d/fingerprint.json"
+sla_in='{"conversation_id":"c-9","context_window":{"context_window_size":1048576,"used_percentage":14.24,"current_usage":{"input_tokens":5}}}'
+sla_q1=$(printf '%s' "$sla_in" | run cca _agy-statusline "$sla_id" --pid 99999 2>/dev/null)
+sla_q2=$(printf '%s' "$sla_in" | run NO_COLOR=1 cca _agy-statusline "$sla_id" --pid 99999 2>/dev/null)
+rm -f "$sla_d/fingerprint.json"
+sla_q3=$(printf '%s' "$sla_in" | run cca _agy-statusline "$sla_id" --pid 99999 2>/dev/null)
+sla_w1=$(printf '\033[31mNeon 疑似降智\033[39m · 上下文 149K/1M 14%%')
+ok "agy：账号的模型检测照现在的阈值是疑似降智时，状态栏最前面加一句红的「Neon 疑似降智」（设了 NO_COLOR 时不上色），没有检测结果时和以前一样" '[ "$sla_q1" = "$sla_w1" ] && [ "$sla_q2" = "Neon 疑似降智 · 上下文 149K/1M 14%" ] && [ "$sla_q3" = "上下文 149K/1M 14%" ]'
 cp "$T/sla-settings.bak" "$sla_set"; rm -rf "$sla_d/agy-turns"; rm -f "$T/agy_states" "$T/agy_log" "$T/sla-settings.bak" "$T/sl.log" "$T/sl.done" "$G/antigravity-cli/conversations/$AGQ.db" "$G/antigravity-cli/conversations/$AGP.db"
 cat "$T/agy.log" >> "$T/sla-agy.keep"; mv "$T/sla-agy.keep" "$T/agy.log"
 # 折合金额认账号（cost/agy.rs 的 Traces）：本次金额关着、折合金额开着时（这里是 run 默认带的 CCA_COST_LINE=off，加上 CCA_COST=）状态栏的命令带
@@ -3189,6 +3210,7 @@ if sect 10g2; then
 # 第三方 API 账号不带。Codex、Antigravity 的在 10f、10f2 的最后（账号删掉以前）。
 # 别的用例的 run 都带着 CCA_COST_LINE=off
 mkdir -p "$T/slp/.claude"
+sl_fp="$(ls -d "$H"/.cca/accounts/alice-example-com-* | head -n 1)/fingerprint.json"; mv "$sl_fp" "$T/sl-fp.keep" 2>/dev/null   # 10f3 留下的检测结论先放一边（这几条照没检测过的写），这一节最后放回去
 sl_in() { printf '{"session_id":"sl-%s","transcript_path":"","cwd":"%s","workspace":{"project_dir":"%s"},"cost":{"total_cost_usd":%s},"context_window":%s,"rate_limits":{"five_hour":{"used_percentage":31.6},"seven_day":{"used_percentage":41}}}\n' "$1" "$T/slp" "$T/slp" "$2" "$3"; }
 # context_window 照 Claude Code 2.1.334：还没回复过时 current_usage 是 null；回复过以后上下文是它的输入 + 缓存写 + 缓存读（6 + 2450 + 310000）
 sl_c0='{"total_input_tokens":0,"total_output_tokens":0,"context_window_size":1000000,"current_usage":null,"used_percentage":null,"remaining_percentage":null}'
@@ -3220,6 +3242,17 @@ sl_pt=$(sl_in 2 0.5 "$sl_c0" | run cca _claude-status "$sl_adn" 99999 2>/dev/nul
 sl_want=$(printf 'mine\n\nsecond')
 rm -f "$T/slp/.claude/settings.json"
 ok "用户自己配了状态栏（项目里的 settings.json）：会话不带 cca 的 statusLine（不顶掉用户的）；开着的会话里 cca _claude-status 照会话的项目看到用户的：只原样运行用户的，输出、退出码照它（cca 的那一段不输出）" 'grep -q "^ARGS: " "$T/claude.log" && ! grep -qF "_claude-status" "$T/claude.log" && ! grep -q "^STATUS:" "$T/claude.log" && [ "$sl_pt" = "$sl_want" ] && [ $sl_ptrc -eq 3 ]'
+# 模型检测（docs/dev/fingerprint.md「界面」）：账号的上次检测照现在的阈值是疑似降智时，cca 的那一段最前面加一句红的提醒（设了 NO_COLOR 时
+# 不上色）；阈值改松了、没有检测结果时和以前一样
+printf '%s' '{"version": 1, "tool": "claude", "checked_epoch": 1, "models": [{"series": "fable", "label": "Fable", "verdict": "downgraded", "share": 0.3, "threshold": 60, "alt": {"like": "Opus", "p": 0.6, "dir": "lower", "top": {"id": "o", "name": "O", "p": 0.5}}}, {"series": "opus", "label": "Opus", "verdict": "ok", "share": 0.92, "threshold": 60}]}' > "$sl_fp"
+sl_q1=$(sl_in 3 0.5 "$sl_c0" | run cca _claude-status "$sl_adn" 99999 2>/dev/null)
+sl_q2=$(sl_in 3 0.5 "$sl_c0" | run NO_COLOR=1 cca _claude-status "$sl_adn" 99999 2>/dev/null)
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c["fp_threshold"] = {"claude": 25}'
+sl_q3=$(sl_in 3 0.5 "$sl_c0" | run cca _claude-status "$sl_adn" 99999 2>/dev/null)
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("fp_threshold")'; rm -f "$sl_fp"
+sl_q4=$(sl_in 3 0.5 "$sl_c0" | run cca _claude-status "$sl_adn" 99999 2>/dev/null)
+sl_w1=$(printf '\033[31mFable 疑似降智\033[39m · 5h 32%% · 周 41%%')
+ok "状态栏：账号的模型检测照现在的阈值是疑似降智时，cca 的那一段最前面加一句红的「Fable 疑似降智」（设了 NO_COLOR 时不上色）；阈值改松了（25%）、没有检测结果时和以前一样" '[ "$sl_q1" = "$sl_w1" ] && [ "$sl_q2" = "Fable 疑似降智 · 5h 32% · 周 41%" ] && [ "$sl_q3" = "5h 32% · 周 41%" ] && [ "$sl_q4" = "5h 32% · 周 41%" ]'
 # 第三方 API 账号：不带
 : > "$T/claude.log"
 ( cd "$T/slp" && run CCA_COST_LINE= CCA_TTY="$(ans)" cca @kimi -p hi >/dev/null 2>&1 )
@@ -3258,7 +3291,7 @@ out=$(run cca codex cost review default 2>&1); rc=$?
 ok "cca codex cost review default：改回默认（去掉 config.json 里的 cost_review_as）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已改回默认：按 gpt-6-luna 的价格折算" && cfgok "\"cost_review_as\" not in c"'
 out=$(run cca cost review gpt-6-sol extra 2>&1); rc=$?
 ok "cca cost review 多给了参数：说用法、不改" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cost review [模型 | default]" && cfgok "\"cost_review_as\" not in c"'
-rm -rf "$T/slp" "$T/status_feed" "$T/sl.log" "$T/sl.done"
+rm -rf "$T/slp" "$T/status_feed" "$T/sl.log" "$T/sl.done"; mv "$T/sl-fp.keep" "$sl_fp" 2>/dev/null
 fi
 if sect 10h; then
 # 10h. 提问会话（macos/PROTOCOL.md 4.6）：App 开的封闭流程，提问发成 ask 事件，答案从 fd 3 的管道读（cca-test gui-session 扮演 App：tests/kit/gui_session.rs）
