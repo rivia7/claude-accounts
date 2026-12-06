@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.6", title: "模型检测疑似降智时，状态栏里提醒一句", points: [
+            .init(symbol: "exclamationmark.triangle",
+                  text: "账号的模型检测疑似降智时，Claude Code、Codex、Antigravity 状态栏里 cca 那一段最前面多一句红色的「Opus 疑似降智」，不打开 App 也看得到；没有时和以前一样。"),
+            .init(symbol: "slider.horizontal.3",
+                  text: "照现在的阈值说，和账号页的结论一样：重新检测、改了阈值以后，状态栏下一次刷新就跟着变。自己设过状态栏的工具不加；Codex 0.173 起才是红色。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "手机上看远程会话时也看得到；手机上的 App 和 Team 的服务器都不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.5", title: "平板、展开的折叠屏和 iPad 上打开远程会话也不再先弹键盘", points: [
             .init(symbol: "keyboard.chevron.compact.down",
                   text: "Android 平板、展开的折叠屏和 iPad 上，整个屏幕显示时打开远程会话也不再自己弹出键盘、盖住下半个屏幕，点一下终端再弹；手机整个屏幕显示时照旧一打开就弹，连着实体键盘时照旧直接打字。"),
