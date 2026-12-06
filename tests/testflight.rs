@@ -589,7 +589,7 @@ fn status_is_read_only(t: &mut Ctx) {
     assert!(out.ends_with("  外部「外部」，公开链接关着\n"), "{out}");
     let (code, out, err) = run(&fx, "testflight-status", &["--limit", "1"]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains(&format!("最近的 1 个构建")) && out.contains(NEW) && !out.contains(OLD), "{out}");
+    assert!(out.contains("最近的 1 个构建") && out.contains(NEW) && !out.contains(OLD), "{out}");
     let (code, _, err) = run(&fx, "testflight-status", &["--bundle", "com.example.other"]);
     assert_eq!(code, 1, "{err}");
     said(&err, &["没有套装 ID 是 com.example.other 的 App"]);

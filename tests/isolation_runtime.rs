@@ -367,7 +367,7 @@ fn timezone_is_read_back_from_the_process(t: &mut Ctx) {
     fx.env = Some("HOME=/Users/alice TZ=America/Los_Angeles".to_string());
     fx.record("write", Some(&la));
     fx.record("check", Some(&la));
-    assert_eq!(fsx::read_json(&fx.account.join("browser-runtime.json"))["tz"], Value::from("America/Los_Angeles"));
+    assert_eq!(fsx::read_json(fx.account.join("browser-runtime.json"))["tz"], Value::from("America/Los_Angeles"));
     assert_eq!(check3(&fx, &tokyo), (3, String::new(), String::new()), "出口换了地方");
     assert_eq!(check3(&fx, &with("")), (3, String::new(), String::new()), "开关关了：实例还用着 cca 给的时区");
     // 时区对不上的同时节点也换了：还是要退出重开（退出码 1）
@@ -399,7 +399,7 @@ fn timezone_of_a_browser_that_hides_its_environment(t: &mut Ctx) {
         args
     };
     let (la, tokyo, off) = (with("America/Los_Angeles"), with("Asia/Tokyo"), with(""));
-    let recorded = || fsx::read_json(&fx.account.join("browser-runtime.json"))["tz"].clone();
+    let recorded = || fsx::read_json(fx.account.join("browser-runtime.json"))["tz"].clone();
     fx.record("write", Some(&la));
     assert_eq!(recorded(), Value::from("America/Los_Angeles"));
     fx.record("check", Some(&la));

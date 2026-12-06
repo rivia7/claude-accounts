@@ -2113,7 +2113,7 @@ fn terminal_view(t: &mut Ctx) {
     assert_eq!(doc["cost_total"], state["cost_total"]);
 
     // 不带账号：各账号一行、合计、按模型的
-    let foot = format!("按 Anthropic 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。");
+    let foot = "按 Anthropic 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。".to_string();
     assert_eq!(COST_PRICES_DATE, "2026-11-25");
     let sum = show("claude", &["table", "120", "week"]);
     assert!(sum[0].starts_with("Claude 账号的折合金额（按周）· ") && sum[0].ends_with("统计"), "{sum:#?}");
@@ -2379,7 +2379,7 @@ fn sessions_index(t: &mut Ctx) {
     assert_eq!(doc["who"][claude(U2).as_str()].str(), "bob@example.com");
     assert_eq!(mode(&path), 0o600);
     // 只在本机：经 Team 同步的 local.json 里没有会话 id、目录
-    let local = fsx::read_text(&fx.dev().cca.join("cost/local.json"));
+    let local = fsx::read_text(fx.dev().cca.join("cost/local.json"));
     for secret in ["\"s1\"", "th-9", "/work/codex", deep] {
         assert!(!local.contains(secret), "local.json 里有 {secret}");
     }

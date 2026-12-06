@@ -966,7 +966,7 @@ fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));
     assert_eq!(topic(), Value::Null, "还没有标题");
     // agy 1.5.24 新开会话时状态栏 JSON 不带 conversation_title，后台生成的标题写在 annotations/<id>.pbtxt 里
-    fsx::write(&ann_dir.join(format!("{c1}.pbtxt")), "title: \"修 登录\\n超时\"\n");
+    fsx::write(ann_dir.join(format!("{c1}.pbtxt")), "title: \"修 登录\\n超时\"\n");
     status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));
     assert_eq!(topic(), Value::from("修 登录 超时"));
     status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));

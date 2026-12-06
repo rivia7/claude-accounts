@@ -37,9 +37,9 @@ cd cli
 cargo build --release --locked        # cca（仓库里的）用的就是这一份
 cargo test --locked                   # 单元测试（回归的 unit 一节也跑）
 cargo fmt                             # 照 rustfmt.toml 排版（回归里有 cargo fmt --check；生成的数据表标着 #[rustfmt::skip]，不参与）
-cargo clippy --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings   # 连 tests/ 的 cca-tests（不带 --workspace 只查辅助程序：测试代码的警告会积下来）
 . ./musl-env.sh                       # 交叉编译 Linux 的两个目标之前（ring 里有 C 代码：指定编译器和归档工具；在 Linux 上什么都不做）
-cargo clippy --all-targets --target x86_64-unknown-linux-musl -- -D warnings   # Linux 那一半的代码（连测试）也要干净
+cargo clippy --workspace --all-targets --target x86_64-unknown-linux-musl -- -D warnings   # Linux 那一半的代码（连测试）也要干净
 cargo build --release --locked --target x86_64-unknown-linux-musl   # 交叉编译；四个目标先 rustup target add
 ```
 

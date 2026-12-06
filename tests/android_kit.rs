@@ -1192,6 +1192,7 @@ fn app_file(name: &str, to: &Path) {
 /// 4. 在后台被系统关掉（进程没了，「最近任务」里还在）以后再打开：照记着的（onSaveInstanceState）接回正看着的那个终端；接回以后
 ///    敲的字、粘贴的（像长按的那一小条里点了「粘贴」：剪贴板里的一整行经页面的 paste，换行换成回车）都到了 box 上的会话
 /// 5. 接回的那个正看着时又被系统关掉，再打开时先点了小组件的链接：照用户点的（总览），不接回
+///
 /// 每次回来以后敲的字 box 上的会话都收到了
 fn back_from_the_background(h: &mut Term, fx: &relay::Base, a: &Device, sid: &str, shots: Option<&Path>) {
     let home = || assert!(adb(&["shell", "input", "keyevent", "KEYCODE_HOME"]).0, "回不到桌面");

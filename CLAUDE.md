@@ -7,7 +7,7 @@
 ## 命令
 - `bash -n cca && bash -n install.sh` — 快速语法检查
 - 项目的 hook（`.claude/settings.json`）：改完文件跑 `.claude/hooks/quick-lint.sh`（`bash -n`、`cca-test lint`、`rustfmt --check`、CLAUDE.md 的大小，没过把说明交给 Claude）；会话开始时 `tree-status.sh` 说出未提交的改动、在跑的回归和发布、同一份检出里别的会话
-- `cd cli && cargo build --release --locked` — 编辅助程序（仓库里的 `cca` 用 `cli/target/release/cca-core`，改了 `cli/src` 要重编）；`cargo test --locked`、`cargo fmt`、`cargo clippy --all-targets -- -D warnings`（Linux 那一半再加 `--target x86_64-unknown-linux-musl`）。见 docs/dev/rust.md
+- `cd cli && cargo build --release --locked` — 编辅助程序（仓库里的 `cca` 用 `cli/target/release/cca-core`，改了 `cli/src` 要重编）；`cargo test --locked`、`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`（Linux 那一半再加 `--target x86_64-unknown-linux-musl`）。见 docs/dev/rust.md
 - `bash tests/regress.sh` — 全流程回归，约 12 分钟，放到后台跑；只在 macOS 上跑，全用假的，不联网、不碰真实 `~/.cca`。`bash tests/linux.sh [--docker [镜像…]]` — Linux 上的测试，要联网。都见 tests/CLAUDE.md
 - `bash macos/build.sh`、`bash macos/test.sh` — 编界面 App、跑契约测试（只要命令行工具，见 macos/CLAUDE.md）；`bash ios/test.sh [--build]`、`bash ios/testflight.sh [--upload]` — 编 iOS App、截图，传 TestFlight（要 Xcode，见 docs/dev/ios.md）
 - `bash android/box.sh test` — Android App：在测试机的 Docker 里编、跑单元测试、在模拟器里截图（这台 Mac 上什么都不装；测试机的地址放 `.env`，见 docs/dev/android.md）；`bash android/box.sh e2e` — 协议核心、测试用的手机和真的服务器、真的 cca 端到端
