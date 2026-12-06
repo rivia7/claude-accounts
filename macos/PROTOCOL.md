@@ -1840,10 +1840,10 @@ server/README.md）。App 的「远程会话」一页列出可以接入的会话
 - 退出 0 就有文档。没问到服务器不算失败：原因在 `errors` 里，这台 Mac 上的会话照给。`--local` 只列这台 Mac 上的（不联网，`peers[].state` 都是 `unknown`）。
 - `enabled`：开关（`cca remote on`）。开着时，**之后**在终端里启动的会话才放进宿主里运行、才接得上；已经开着的不受影响。App 启动的桌面 App、
   网页版和它无关；App 发起的终端交接（账号页的「终端」）是普通的终端启动，照这个开关。
-- `inline`（4.0.1 起，旧版 cca 没有：App 不显示这个开关）：在终端里启动的会话也用普通屏幕（`cca remote inline on`，默认关）：Claude Code、Codex、
+- `inline`（4.0.2 起，旧版 cca 没有：App 不显示这个开关）：在终端里启动的会话也用普通屏幕（`cca remote inline on`，默认关）：Claude Code、Codex、
   Antigravity 不进全屏（备用屏幕），输出留在终端自己的滚动记录里，手机上滑动时在手机的滚动记录里走。从手机、别的电脑远程启动的会话（9.4、9.5）
   总是这样，和这个开关无关。只管**之后**启动的会话。
-- `lan`（4.0.1 起，旧版 cca 没有：App 不显示这个开关）：局域网直连（`cca remote lan on|off`，默认开）：同一个网络里配对过的设备直接连到
+- `lan`（4.0.2 起，旧版 cca 没有：App 不显示这个开关）：局域网直连（`cca remote lan on|off`，默认开）：同一个网络里配对过的设备直接连到
   这台 Mac 上的会话，不经 Team 的服务器中转（两头之间照样加密），连不上时照旧经服务器；关着时会话不在局域网里开端口。
 - `relay.available`：这台 Mac 用不用得了中转（`relay.hubs` 不空：加入了 Team、接上了它的服务器）。为 false 时 `message` 说原因
   （还不在哪个 Team 里、Team 的服务器还没接上……），

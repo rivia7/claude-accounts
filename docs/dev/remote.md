@@ -273,7 +273,7 @@
   修改时间（最多 5 秒一次），设备统计认出登记的 cca 进程有个子进程是宿主（`local::activity`：宿主的进程号 → 说明的修改时间），
   取终端和它里面晚的那个
 
-## 普通屏幕（4.0.1）
+## 普通屏幕（4.0.2）
 
 2026-12-06 维护者定的：手机上拖着看 Claude Code、Codex 一顿一顿，Antigravity 不卡——它不进全屏（备用屏幕），输出留在终端自己的回滚里，手指拖的是
 SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程序自己做，每一下都要隔着网络等它重画（ios.md「滚动」）。所以让它们也不进全屏：
@@ -294,7 +294,7 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
   `ring_keeps_the_size_each_part_was_written_at`；`tests/remote_relay.rs` 的 `a_phone_takes_the_size_when_it_attaches`（分段的四段、没说要分段的照旧一整段）；KitTests 的 `Frame.pastPart`
 - 没验证的：真机上拖着看；真的 Claude Code 在普通屏幕里改了窗口大小怎么重画（会不会整个重印一遍）、Codex `--no-alt-screen` 时窗口变了已经插进回滚的历史怎样
 
-## 局域网直连（4.0.1）
+## 局域网直连（4.0.2）
 
 2026-12-06 维护者定的：默认开，三端都有开关（`cca remote lan on|off`，config.json 的 `remote_lan`；Mac App「远程会话」页、手机的远程管理 MANAGE 的 `lan`），关着时一个端口都不开。
 手机、别的电脑和会话的那台机器在同一个局域网里时不经 Team 的服务器中转，直接连到会话的转接进程：少走一趟公网，打字、拖着看更跟手（上面「普通屏幕」）。

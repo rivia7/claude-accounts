@@ -514,7 +514,7 @@ private struct RemoteSessionList: View {
         }
     }
 
-    /// 卡片里的另外两个开关（cca 4.0.1 起才有：9.1 的 `inline` / `lan`）
+    /// 卡片里的另外两个开关（cca 4.0.2 起才有：9.1 的 `inline` / `lan`）
     private func settingSwitch(_ setting: RemoteSetting, _ on: Bool, title: String, detail: String) -> some View {
         Toggle(isOn: Binding(get: { on }, set: { model.setRemoteSetting(setting, $0) })) {
             VStack(alignment: .leading, spacing: 5) {

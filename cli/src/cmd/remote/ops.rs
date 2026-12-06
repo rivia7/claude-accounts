@@ -76,9 +76,9 @@ enum Op {
     Remote(bool),
     /// 开关「状态栏里显示本次金额」（`cca cost line on|off`）
     CostLine(bool),
-    /// 开关「在终端里启动的会话也用普通屏幕」（`cca remote inline on|off`，4.0.1 起）
+    /// 开关「在终端里启动的会话也用普通屏幕」（`cca remote inline on|off`，4.0.2 起）
     Inline(bool),
-    /// 开关「局域网里直接连」（`cca remote lan on|off`，4.0.1 起）
+    /// 开关「局域网里直接连」（`cca remote lan on|off`，4.0.2 起）
     Lan(bool),
     /// Codex 的自动审查按哪个模型的价格折算（`cca cost review 模型`）：价格表里的 OpenAI 模型（cost/review.rs 的 review_choice）
     CostReview(&'static str),

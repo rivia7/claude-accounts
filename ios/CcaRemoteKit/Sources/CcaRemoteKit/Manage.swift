@@ -12,9 +12,9 @@ public enum ManageOp: Equatable, Sendable {
     case cost
     /// 打开、关掉远程会话
     case remote(on: Bool)
-    /// 打开、关掉「在终端里启动的会话也用普通屏幕」（cca remote inline on|off）：那台电脑的账号的状态里有 inline 时才有（cca 4.0.1 起）
+    /// 打开、关掉「在终端里启动的会话也用普通屏幕」（cca remote inline on|off）：那台电脑的账号的状态里有 inline 时才有（cca 4.0.2 起）
     case inline(on: Bool)
-    /// 打开、关掉局域网直连（cca remote lan on|off）：那台电脑的账号的状态里有 lan 时才有（cca 4.0.1 起）
+    /// 打开、关掉局域网直连（cca remote lan on|off）：那台电脑的账号的状态里有 lan 时才有（cca 4.0.2 起）
     case lan(on: Bool)
     /// 打开、关掉 cca 启动的会话显示的本次金额（cca cost line on|off）：那台电脑的账号的状态里有 cost_line 时才有
     case costLine(on: Bool)

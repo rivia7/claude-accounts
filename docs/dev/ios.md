@@ -274,7 +274,7 @@
   这一页的导航栏也是深色；只看的不弹键盘（iPad 的分栏里只有正在用的那一格一出来就接键盘：`TerminalHost` 的 `autofocus`；哪一格接了键盘经 `SizedTerminalView.onFocus` 告诉 `AppModel.focus`）；会话里的程序自己写的通知（OSC 777 的 notify、OSC 9，数字开头的是进度条不算）交给 `Notifier`。
   上下拖（`SizedTerminalView`，照 Mac 上 SwiftTerm 的 `scrollWheel` 分三种）：会话开着鼠标上报时发滚轮（SGR 64 / 65，手指往下是往上滚，按手指所在的格子
   报位置），备用屏幕没开鼠标上报时（less、man）发方向键，别的是 SwiftTerm 自己的回滚（Claude Code 不开全屏时、Antigravity）；只看的照旧（发不了键）。
-  4.0.1 起远程启动的会话（和电脑上 `cca remote inline on` 以后在终端里启动的）三种工具都不进全屏，拖的都是这一种（remote.md「普通屏幕」）：回滚留 5000 行（`TerminalSurface.scrollback`），
+  4.0.2 起远程启动的会话（和电脑上 `cca remote inline on` 以后在终端里启动的）三种工具都不进全屏，拖的都是这一种（remote.md「普通屏幕」）：回滚留 5000 行（`TerminalSurface.scrollback`），
   接入时的回放按写的时候会话多大一段一段来（CcaRemoteKit 的 `Frame.past`、`Attachment.onPast` → `TerminalSession` 的 `sink` 带着大小 → `SizedTerminalView.past`：先把终端排成那么大再画）。
   Codex（0.174：备用屏幕、开鼠标上报、照 DEC 2026 一帧一帧画，一格滚一行）也是发滚轮。Claude Code 2.1.332 一启动就进备用屏幕、
   开鼠标上报（`?1049h`、`?1000h`、`?1002h`、`?1003h`、`?1006h`），往回翻由它自己做，SwiftTerm 在这时装的手势把拖动当成按住鼠标拖着选字，手机上就滚不动了：
@@ -483,7 +483,7 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 ## 远程管理
 
 那台电脑让这台手机远程管理以后（Mac App「远程会话」的「已配对的机器」里的「允许远程管理」，终端里是 `cca remote allow 手机的名字 manage on`：只给能操作的手机），手机上请它做 Mac 上的 cca App 做的那几样：
-马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.1 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
+马上查一次用量、马上统计折合金额、开关远程会话、开关终端里启动的会话也用普通屏幕、开关局域网直连（4.0.2 起）、开关状态栏里的本次金额、改账号的别名、恢复默认别名（一个账号、所有账号一起）、调整账号的先后、重置 ChatGPT 账号的额度。电脑那头怎么做（经启动器、运行 Mac App 用的同一条 cca 命令、能不能做照 cca 的规矩）、
 线上的格式见 launch.md「远程管理」、server/README.md「启动器」。2026-11-29 做的，做法是 Claude 提的，维护者还没看过；恢复默认别名是 2026-11-30 和 Mac App、命令行同一次做的（维护者要的）。
 - 协议核心（`Manage.swift`）：`ManageOp` 出 MANAGE（0x0a）的 JSON（键的先后固定、紧凑、非 ASCII 原样，和辅助程序 `ops.rs` 的 `Op::parse` 认的一样）：工具只认 claude、codex、agy，账号是 16 个小写十六进制的编号
   （账号的状态里的，按配对算），别名去掉两头的空白、最多 64 个字、没有控制字符、不以 `-` 开头（空的是去掉别名），排序 1～64 个、不重复，恢复默认别名的 Team（`teamAlias` 的、`teamAliasAll` 优先的那个）和同意了的那张单子（`teamAliasAll` 的 `s`）也是 16 个小写十六进制的编号，整个最多 4096 字节，不合的不发（`bad_ask`）；
@@ -676,7 +676,7 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
 - `a_phone_renames_and_pastes`（3.9.5 起）：ccaguest 给 box 上的会话起别名（`rename`：宿主回清理过的，box 上马上照它，手机等转接进程再报一次说明）、去掉；
   接进去贴一张图片（`attach --image`：宿主存好、把路径敲给程序，程序把那一行说回来）、不是图片的这一头不送；只让看的说明里没有 `rename`、`image`，硬发了宿主也不理。
   `against_the_spec` 里另有说明的 `alias`（清理、40 个字）、`rename` / `image`（只看的不算）和 `RenameResult`、`ImagePaste`、帧的常量
-- `lan_direct_from_the_phone`（4.0.1 起，`tests/kit/phone.rs`，Android 也跑）：box 的转接进程在 127.0.0.1 上开端口（`CCA_REMOTE_LAN`），ccaguest 列出来的会话的说明里有这个地址，
+- `lan_direct_from_the_phone`（4.0.2 起，`tests/kit/phone.rs`，Android 也跑）：box 的转接进程在 127.0.0.1 上开端口（`CCA_REMOTE_LAN`），ccaguest 列出来的会话的说明里有这个地址，
   `attach --lan` 直接连过去（说 `direct`），敲的、输出照常；box 关了局域网直连（`remote-set lan off`）以后说明里没有了，照旧经服务器。
   `against_the_spec` 里另有说明的 `lan`、`Lan` 认的地址、同一个网段、先试哪几个，回放分段（`Frame.sized`、`PAST`）
 - `accounts_reach_the_phone`：总览和额度的通知那一条路（remote.md「手机上的账号」）：box 上 alice 的 5 小时额度用完了，ccaguest 列会话时带回

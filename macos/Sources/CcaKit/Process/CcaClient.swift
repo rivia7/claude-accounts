@@ -96,7 +96,7 @@ enum CcaCommand: Sendable, Hashable {
     case remoteList(local: Bool, auto: Bool)
     /// 远程会话的开关（`cca remote on|off`）。
     case remoteSwitch(on: Bool)
-    /// 「远程会话」的另外两个开关（`cca remote inline|lan on|off`，PROTOCOL 9.2）：要 9.1 的 `inline` / `lan` 不是 nil（4.0.1 起）。
+    /// 「远程会话」的另外两个开关（`cca remote inline|lan on|off`，PROTOCOL 9.2）：要 9.1 的 `inline` / `lan` 不是 nil（4.0.2 起）。
     case remoteSetting(RemoteSetting, on: Bool)
     /// 配对的那台机器能对这台 Mac 的会话做什么（`cca remote allow <配对的 id> control|view|none`）。
     case remoteAllow(peer: String, access: RemoteAccess)

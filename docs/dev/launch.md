@@ -162,7 +162,7 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   再加 `TERM=xterm-256color`、`CCA_REMOTE=1`、`CCA_REMOTE_HOSTED=会话编号`。后台进程的环境是 launchd / cron 给的，别的不该带进会话；`CCA_KEYSTORE`（密钥存成文件，只给测试）
   要和启动器一样：会话的转接进程照它找配对的密钥。之后 cca 照常 `child_env`（isolation.md），客户端看到的和在终端里启动的一样
 - bash 的 `remote_prepare`：`CCA_REMOTE_HOSTED` 有值时不再套一层宿主（已经在无头的宿主里了），但算在宿主里（Codex 的 `--hosted`）；这个变量只认这一次，unset 掉、不传给客户端
-- 起的会话总是用普通屏幕（4.0.1 起，不进全屏：手机上拖着看的是本地的回滚，remote.md「普通屏幕」）：`CCA_REMOTE_HOSTED` 有值时辅助程序的 `inline_screen()` 是真，
+- 起的会话总是用普通屏幕（4.0.2 起，不进全屏：手机上拖着看的是本地的回滚，remote.md「普通屏幕」）：`CCA_REMOTE_HOSTED` 有值时辅助程序的 `inline_screen()` 是真，
   三种工具照它加参数；终端里启动的会话照 `cca remote inline` 的开关
 - 无头的宿主（`host.rs` 的 `--headless`）：没有启动它的终端，大小先照 `--size`，之后照接进来的（remote.md 的「几个终端接着同一个会话」）。客户端退出时还没人接入过：
   留着等人接上来看它最后说了什么（`CCA_HEADLESS_LINGER`，默认 600 秒），接上的那一处收到退出码；一直没人接入：`CCA_HEADLESS_IDLE`（默认 900 秒）后照 `cca remote end` 那样结束

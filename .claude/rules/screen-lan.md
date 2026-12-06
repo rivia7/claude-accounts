@@ -27,7 +27,7 @@ paths:
 
 # 普通屏幕、局域网直连的成对修改
 
-远程会话里让手机拖着看更跟手的两样（4.0.1）：会话不进全屏（普通屏幕），同一个局域网里不经服务器直接连。怎么实现、怎么测见 docs/dev/remote.md「普通屏幕」「局域网直连」；
+远程会话里让手机拖着看更跟手的两样（4.0.2）：会话不进全屏（普通屏幕），同一个局域网里不经服务器直接连。怎么实现、怎么测见 docs/dev/remote.md「普通屏幕」「局域网直连」；
 帧、配对、中转别的成对修改在 `remote.md`，滚动的在 `scroll.md`；写着 CcaRemoteKit 的，`android/kit` 同名的一起改（`android.md`）。
 
 - 开关：config.json 的 `remote_inline`（默认关）、`remote_lan`（默认开）：`manage.rs` 的 `inline_on`、`lan_on` ↔ bash `cmd_remote` 的 `inline)`、`lan)` ↔ `remote list --json` 的

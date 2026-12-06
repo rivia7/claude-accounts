@@ -15,9 +15,9 @@ struct RemoteDoc: CcaDocument, Equatable {
     var generatedEpoch: Double?
     /// 开关（`cca remote on`）：开着时，之后在终端里启动的会话放进会话宿主里运行，才接得上
     var enabled: Bool
-    /// 在终端里启动的会话也用普通屏幕（`cca remote inline on`；远程启动的会话总是用）。4.0.1 起，旧版 cca 没有：nil，不显示这个开关
+    /// 在终端里启动的会话也用普通屏幕（`cca remote inline on`；远程启动的会话总是用）。4.0.2 起，旧版 cca 没有：nil，不显示这个开关
     var inline: Bool?
-    /// 局域网直连（`cca remote lan on|off`，默认开）：同一个网络里配对过的设备直接连到这台 Mac 上的会话。4.0.1 起，旧版 cca 没有：nil，不显示这个开关
+    /// 局域网直连（`cca remote lan on|off`，默认开）：同一个网络里配对过的设备直接连到这台 Mac 上的会话。4.0.2 起，旧版 cca 没有：nil，不显示这个开关
     var lan: Bool?
     /// 这台 Mac 用不用得了中转（在哪个 Team 里、用得了它的服务器）；用不了时 `relayMessage` 说原因
     var relayAvailable: Bool

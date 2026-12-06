@@ -127,7 +127,7 @@ func remoteProtocolTests() {
           && Handoff.remotePair.on(nil) == Handoff.remotePair && Handoff.remotePair.on(doc.relayHubs[0]).inApp)
     let old = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"{"version":1,"kind":"remote","relay":{"available":true,"message":null},"sessions":[],"peers":[{"id":"aa"}]}"#.utf8))
     check("旧版 cca 没有这两项：不用选服务器，配对不标是哪个 Team 的", old?.relayHubs.isEmpty == true && old?.peers.first?.team == nil)
-    check("这台 Mac 的另外两个开关（inline、lan，4.0.1 起）照给；旧版 cca 没有时是 nil（不显示）",
+    check("这台 Mac 的另外两个开关（inline、lan，4.0.2 起）照给；旧版 cca 没有时是 nil（不显示）",
           doc.inline == false && doc.lan == true && old?.inline == nil && old?.lan == nil)
     // 3.6.0 以前的 cca：还列维护者的那台中转服务器（team 是 null）、经它配的配对（team 是 null）
     let before = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"""

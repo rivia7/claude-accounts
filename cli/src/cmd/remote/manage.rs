@@ -389,7 +389,7 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
     } else {
         dict! { "available" => false, "message" => relay::no_home_why(), "hubs" => hubs }
     };
-    // inline、lan：在终端里启动的会话也用普通屏幕、局域网里直接连这两个开关（4.0.1 起；旧版 cca 没有，App 不显示）
+    // inline、lan：在终端里启动的会话也用普通屏幕、局域网里直接连这两个开关（4.0.2 起；旧版 cca 没有，App 不显示）
     let c = cfg_load()?;
     Ok(dict! {
         "version" => 1, "kind" => "remote", "generated_epoch" => time(), "enabled" => remote_on(&c), "relay" => relay,

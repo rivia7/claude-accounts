@@ -987,7 +987,7 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
         d.set("cca", v);
     }
     d.set("remote", sw.remote);
-    // 在终端里启动的会话也用普通屏幕、局域网里直接连（manage.rs 的 inline_on、lan_on）：手机上远程管理能开关（4.0.1 起；旧版 cca 没有）
+    // 在终端里启动的会话也用普通屏幕、局域网里直接连（manage.rs 的 inline_on、lan_on）：手机上远程管理能开关（4.0.2 起；旧版 cca 没有）
     d.set("inline", sw.inline);
     d.set("lan", sw.lan);
     // 「状态栏里显示本次金额」的开关（meter.rs；PROTOCOL 2.2 的 config.cost_line）：手机上远程管理能开关它
