@@ -823,8 +823,13 @@ report_managed() {   # 给 cca team deploy：一行一项（deploy.rs 的 report
 	note "state $STATE"
 	note ok
 }
-push_say() {   # 直接在服务器上运行的：开着推送的话说一声
-	! relay_on || [ -z "$PUSH" ] || say "推送：iPhone 上的 cca App 登记了的，会话里的通知经推送网关 ${PUSH} 推到手机上（只有手机解得开）"
+push_say() {   # 直接在服务器上运行的：开着中转的话说一声推送怎么到手机上（Android 上的 cca App 由这台服务器直接推，iPhone 上的经推送网关；cca team deploy 说的一样）
+	relay_on || return 0
+	if [ -n "$PUSH" ]; then
+		say "推送：iPhone 上的 cca App 登记了的，会话里的通知经推送网关 ${PUSH} 推到手机上；Android 上的 cca App 由这台服务器直接推，不经网关（都只有手机解得开）"
+	else
+		say "推送：Android 上的 cca App 登记了的，会话里的通知由这台服务器直接推到手机上（只有手机解得开）"
+	fi
 }
 web_say() {   # 直接在服务器上运行的：手机的网页端怎么样了
 	if [ -n "$WEBON" ] && [ -n "$CERTOK" ]; then

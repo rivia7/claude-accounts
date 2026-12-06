@@ -8682,7 +8682,12 @@ team_deploy() {   # cca team deploy Team [用户@]主机 [选项]：经 SSH 把�
 	elif [ -n "${relay:-}" ]; then
 		say "  「${name}」的账号的远程会话经这台服务器中转（数据端口 ${relay}，手机上的 cca App 也走它）：云服务商的安全组里要放行 TCP ${port} 和 ${relay}"
 	fi
-	[ -z "$push" ] || say "  推送：iPhone 上的 cca App 登记了的，会话里的通知经推送网关 ${push} 推到手机上（只有手机解得开）"
+	# 推送（开着中转时）：Android 上的 cca App 由这台服务器直接推（级别 4，不要推送网关），iPhone 上的经推送网关（--push）。安装脚本的 push_say 说的一样
+	if [ -n "$push" ]; then
+		say "  推送：iPhone 上的 cca App 登记了的，会话里的通知经推送网关 ${push} 推到手机上；Android 上的 cca App 由这台服务器直接推，不经网关（都只有手机解得开）"
+	elif [ -n "${relay:-}" ]; then
+		say "  推送：Android 上的 cca App 登记了的，会话里的通知由这台服务器直接推到手机上（只有手机解得开）"
+	fi
 	if [ -n "$web" ] && [ "$web_cert" = ok ]; then
 		say "  手机的网页端：${web}（证书是 Let's Encrypt 签的，到期前自己续；以前配的手机用它。新配手机用手机上的 cca App（iPhone、Android）：cca remote pair --web）"
 		webmsg="；手机的网页端：${web}"

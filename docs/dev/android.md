@@ -9,7 +9,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 |---|---|---|
 | A0 | 测试机上的编译环境（Docker）、`android/box.sh`、Gradle 的三个模块（`:kit` 先有 `Bytes.kt`，App 只有一页）、这台 Mac 上的静态检查 `tests/android_kit.rs`、这份文档 | 做完了（2026-12-03）：测试机上编过、单元测试过了、两台模拟器里截图看过 |
 | A1 | 协议核心 `:kit`（和 CcaRemoteKit 一个文件对一个文件）、测试用的手机 `:guest`（`ccaguest`）；对着 `kit::spec` 核对，和真的服务器、真的 cca 端到端（在测试机上）；手机的端到端用例从 `tests/ios_kit.rs` 挪进 `kit::phone`，iPhone、Android 共用 | 做完了（2026-12-03）：`ccaguest kit-tests` 和 `ios/Tests/KitTests` 一项对一项，对着 `kit::spec` 都通过 297 项（`KIT_CHECKS`）；`bash android/box.sh e2e` 14 个都过（和 iPhone 共用的 8 个、静态的 6 个）；iPhone 那边照旧 8 个都过 |
-| A2 | 服务器直接把通知交给 Android（不经 Google）：`push_set` 的 `env: direct`、取票的 `push_listen`、数据端口的 `listen`、每台手机一个信箱；服务器的级别 3 → 4（`SERVER_NEED` 还是 3）。Team 的服务器重新部署另外问 | 做完了（2026-12-03）：服务器那一半（单元测试、`tests/web_relay.rs` 的 `app_guest_gets_direct_pushes`）；`:kit` 的 `Listen.kt`（JUnit 的 `ListenTest`）、`ccaguest` 的 `push-set direct`、`listen`，`bash android/box.sh e2e` 15 个都过（多了 `direct_pushes_reach_the_phone`）。Team 的服务器还没升到级别 4 |
+| A2 | 服务器直接把通知交给 Android（不经 Google）：`push_set` 的 `env: direct`、取票的 `push_listen`、数据端口的 `listen`、每台手机一个信箱；服务器的级别 3 → 4（`SERVER_NEED` 还是 3）。Team 的服务器重新部署另外问 | 做完了（2026-12-03）：服务器那一半（单元测试、`tests/web_relay.rs` 的 `app_guest_gets_direct_pushes`）；`:kit` 的 `Listen.kt`（JUnit 的 `ListenTest`）、`ccaguest` 的 `push-set direct`、`listen`，`bash android/box.sh e2e` 15 个都过（多了 `direct_pushes_reach_the_phone`）。维护者的两台 Team 服务器 2026-12-06 升到了级别 4（4.0.0） |
 | A3 | App 的骨架：存储（Android 的密钥库）、扫码配对、会话列表 | 做完了（2026-12-03）：密钥库在 API 37、API 26 的模拟器里自检过；`bash android/box.sh test` 单元测试 32 个（`:kit` 12、App 20）、截图 17 张，演示的会话在两台模拟器里拖过（`drag_check`）；`bash android/box.sh e2e` 16 个都过（多了 `in_the_emulator`：模拟器里真的 App 经链接打开、配对、列会话、重开、取消配对）。和 iPhone 不一样的、往后放的见「App」 |
 | A4 | 终端：WebView 里的 xterm.js 只管画，输入、按键条、缩放是原生的。第一个能用的版本 | 做完了（2026-12-03）：`bash android/box.sh test` 单元测试 56 个（`:kit` 12、App 44）、截图 21 张（多了终端：整页、全屏、只看；api26 那张是画不了终端的那一句说明）；`bash android/box.sh e2e` 17 个都过（多了 `same_xterm`；`in_the_emulator` 多了接入 box 上的会话：照手机排、敲字、按键条和「快捷键」菜单、实体键盘的键、鼠标上报时的滚轮、返回就断开）。截图里看出来、一起修了的：xterm.js 不画光标（页面不拿焦点）、一行里有中文标点时后面的字往右错开（网页端同一个毛病，`server/web/app.css` 一起改了，部署 Team 的服务器以后才到用户那里）。和 iPhone 不一样的、往后放的见「终端」 |
 | A5 | 签名、发布（GitHub Release 上的 `cca-android.apk`）、有新版本时提示 | 做完了（2026-12-03）：签名的钥匙（RSA 4096，到 2126 年）只在维护者的 Mac 上，证书的摘要钉在 `box.sh` 的 `CERT_SHA256`；`bash android/box.sh release` 编、跑单元测试、在不联网的临时容器里签、另开一个验（签名、证书、对齐、包名和版本号、最低 API 26、不是调试版、要的权限正好是两张表里的），在 api37 里装上开过（2.6 MB）；release.sh 每次公开版在后台跑它、附上（开头先查 `ANDROID_APP`、钥匙、测试机）；R8 发布版、调试版都开着。电脑上的 cca 经状态里的 `android` 说 App 最近一次改动的那一版，App 比它旧时会话列表上面提示、设置的「关于」里能下载：`bash android/box.sh test` 单元测试 61 个（`:kit` 12、App 49：多了 `AppVersionTest`、`AppModelTest` 的新版本提示）、截图 23 张（多了这两处）；`bash android/box.sh e2e` 18 个都过（多了静态的 `released`；`in_the_emulator` 修了一处时序：会话回的那一行夹在按键的回显中间，`tests/ios_kit.rs` 同样改了）。Google 的开发者验证先不做 |
@@ -450,7 +450,7 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   从哪个 IP 连（push.md「直推」）
 - 没验证的：只在 api37 的模拟器里跑过（e2e：后台、Doze、更新以后都收得到）。真机上各家手机厂商自己的后台管理（自启动、省电的名单）可能停掉前台服务，要用户在系统设置里允许；
   Android 8～13 前台服务的类型、通知的权限照版本分开处理了，没在那几版上跑过；Android 17 起连局域网里的地址要 `ACCESS_LOCAL_NETWORK`（Team 的服务器在局域网里时），还没加（A8 以前就缺）；
-  Team 的服务器还没升到级别 4，升之前设置里说「还不支持推送」
+  维护者的两台 Team 服务器 2026-12-06 升到了级别 4（4.0.0），真机上还没经它们收过；还没升的服务器，设置里说「还不支持推送」
 
 ### 小组件
 A10：照 iPhone 的「账号额度」（ios.md「小组件」）：主屏幕上一个工具（加的时候选，默认 Claude）的账号各一行，一眼看到每个账号在用、空闲、额度用完还是有问题，5 小时和本周用了多少。

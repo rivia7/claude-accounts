@@ -2184,7 +2184,8 @@ fn args(t: &mut Ctx) {
 
 /// 推送网关（--push、--push-pin）：记在 .env 里，再运行照旧；开着中转时交给服务端——systemd 的经 EnvironmentFile，Docker 的经
 /// compose 的 environment（假的 docker 查这两样对得上）——它起来时说转给哪个网关；没开中转时记着、不交；--no-push 去掉。写错了、
-/// 和 --no-relay 一起写是 usage，什么都还没动。cca team deploy 照样传过去，结果里有 push，再部署照上次的
+/// 和 --no-relay 一起写是 usage，什么都还没动。说结果时也说 Android 上的 cca App 由服务器直接推（没给网关也说；没开中转时不说推送）。
+/// cca team deploy 照样传过去，结果里有 push，再部署照上次的
 fn push(t: &mut Ctx) {
     let fx = setup(t);
     let (url, pin) = ("https://192.0.2.10:18460", PUSH_PIN);
@@ -2215,6 +2216,7 @@ fn push(t: &mut Ctx) {
     }
     let r = fx.install(&b, &[&base[..], &["--push", url, "--push-pin", pin]].concat());
     assert_in(&format!("推送：iPhone 上的 cca App 登记了的，会话里的通知经推送网关 {url} 推到手机上"), &r.out);
+    assert_in("；Android 上的 cca App 由这台服务器直接推，不经网关（都只有手机解得开）", &r.out);
     assert_eq!(push_env(&b, &d), both);
     assert_eq!(started(&b), 1, "systemd：服务端经 EnvironmentFile 拿到了，起来时说了");
     fx.install(&b, &base);
@@ -2222,6 +2224,7 @@ fn push(t: &mut Ctx) {
     assert_eq!(started(&b), 2);
     let r = fx.install(&b, &[&base[..], &["--no-push"]].concat());
     assert_not_in("推送网关", &r.out);
+    assert_in("推送：Android 上的 cca App 登记了的，会话里的通知由这台服务器直接推到手机上（只有手机解得开）", &r.out);
     assert_eq!(push_env(&b, &d), [None, None]);
     assert_eq!(started(&b), 2, "这一次起来的不用推送");
 
@@ -2235,7 +2238,8 @@ fn push(t: &mut Ctx) {
     assert_in("      CCA_PUSH_URL: ${CCA_PUSH_URL:?}\n      CCA_PUSH_PIN: ${CCA_PUSH_PIN:?}\n", &y);
     assert!(!y.contains('@'), "记号都换掉了");
     assert_eq!(started(&bd), 1, "Docker：服务端经 environment 拿到了");
-    fx.install(&bd, &[&base[..], &["--no-relay"]].concat());
+    let r = fx.install(&bd, &[&base[..], &["--no-relay"]].concat());
+    assert_not_in("推送：", &r.out);
     assert_not_in("CCA_PUSH", &fsx::read_text(dd.join("compose.yaml")));
     assert_eq!(push_env(&bd, &dd), both, "没开中转：记着，再开中转时接着用");
     assert_eq!(started(&bd), 1);
