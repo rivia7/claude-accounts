@@ -21,12 +21,12 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
-            version = "3.9.4",
+            version = "4.0.0",
             title = "Android 版的第一版",
             points = listOf(
                 CardPoint(Glyph.Grid, "和 iPhone 版一样的五页：总览、用量统计、折合金额、远程会话、共享与同步；和电脑上的 cca 配对一次（扫电脑上的二维码）就能看。"),
                 CardPoint(Glyph.Terminal, "在手机上接着用电脑上的 Claude Code、Codex、Antigravity：点一个会话接入，可以操作，也可以只看；平板上右边能同时显示几个终端。"),
-                CardPoint(Glyph.Bell, "会话做完了、在等你时会通知你，账号的额度用完、恢复时也会通知；经 Team 的服务器直接推送，不用 Google 的推送服务。"),
+                CardPoint(Glyph.Bell, "会话做完了、在等你时会通知你，账号的额度用完、恢复时也会通知；经 Team 的服务器直接推送，不用 Google 的推送服务（Team 的服务器要更新到 4.0.0）。"),
                 CardPoint(Glyph.Window, "桌面上可以放「账号额度」小组件，不打开 App 也能看各个账号的额度。"),
             ),
         ),

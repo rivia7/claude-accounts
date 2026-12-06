@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.0", title: "Android 手机上也有 cca App 了", points: [
+            .init(symbol: "qrcode",
+                  text: "Android 上的 cca App 和 iPhone 上的一样：看各台电脑上账号的额度和折合金额，接入远程会话、远程启动、远程管理；在「远程会话」里点「和手机配对…」扫码配对。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "安装包 cca-android.apk 在 GitHub 的发布页上，用手机的浏览器下载安装；终端里运行 cca remote pair --web 也会给出下载链接，以后出了新版本 App 里会提示。"),
+            .init(symbol: "server.rack",
+                  text: "Android 上的通知由 Team 的服务器直接推送，不经 Google 的推送服务，要 Team 的服务器更新到 4.0.0。"),
+        ]),
         ReleaseNote(version: "3.9.22", title: "滑动远程终端时画面不再自己往回退", points: [
             .init(symbol: "hand.draw",
                   text: "在 Claude Code、Codex 的远程会话里用触控板、妙控鼠标上下滑动终端，手指还按着时画面不再自己往最新的内容那边退几行：网络慢一下、程序画得慢时，已经滑到的地方先停着，内容到了再补上。"),

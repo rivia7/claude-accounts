@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 31, date: "12 月 6 日", title: "重新打开时不再被换回上次的终端", points: [
+            .init(symbol: "hand.tap", text: "App 在后台被系统关掉以后再打开，会接回上次正看着的终端；如果你先点了通知、小组件或者一个会话，就打开你点的那个，不再过一会儿被换成上次的终端。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 30, date: "12 月 6 日", title: "滑动远程终端时画面不再自己往回退", points: [
             .init(symbol: "hand.draw", text: "在 Claude Code、Codex 的远程会话里上下滑动终端，手指还按着时画面不再自己往最新的内容那边退几行：网络慢一下、程序画得慢时，已经滑到的地方先停着，内容到了再补上。"),
             .init(symbol: "keyboard", text: "每个会话头一次滑、键盘弹出或收起以后头一次滑时也一样，不再先往回跳一两行。电脑上的 cca 不用更新。"),
