@@ -21,7 +21,7 @@ struct FingerprintVerdict: KnownValues {
     static let limit = FingerprintVerdict(rawValue: "limit")
     /// 没登录
     static let login = FingerprintVerdict(rawValue: "login")
-    /// 有效回复不够、回复前用了工具
+    /// 有效回复不够、回复前用了工具、回复是空的
     static let unscorable = FingerprintVerdict(rawValue: "unscorable")
     /// 回复里的数不像模型直接写的
     static let notModel = FingerprintVerdict(rawValue: "not_model")
@@ -39,7 +39,7 @@ struct FingerprintVerdict: KnownValues {
 struct FingerprintTop: Decodable, Sendable, Equatable {
     var id: String
     var name: String
-    /// 它自己的概率（0～1；没有校准过的概率时 nil）
+    /// 它自己的概率（0～1；没有概率时 nil：参考数据的校准和检测器对不上）
     var p: Double?
 
     enum CodingKeys: String, CodingKey { case id, name, p }
@@ -65,9 +65,10 @@ struct FingerprintModel: Decodable, Sendable, Equatable, Identifiable {
     var asked: Int
     var valid: Int
     var verdict: FingerprintVerdict
-    /// 只供参考（有效回复不到三份、没有校准过的概率、最像的那一组不到 40%）
+    /// 只供参考（有效回复不到三份、没有概率、最像的那一组不到 40%）：只在说明里注明，颜色照结论
     var tentative: Bool
-    /// 回答像要的模型的比例（0～1，cca 3.9.20 起）：不到阈值就不正常。没有校准过的概率、更早的 cca 记下的结论没有：nil（不显示比例）
+    /// 回答像要的模型的比例（0～1，cca 3.9.20 起）：不到阈值就不正常。参考数据的校准对不上时、更早的 cca 记下的结论（4.0.0 及以前别的设备
+    /// 记下的有效回复不到三份的也是）没有：nil（不显示比例）
     var share: Double?
     /// 下结论用的阈值（百分之几，cca 3.9.20 起）：照那台电脑现在的设置（`config.fingerprint_threshold`），改了设置马上照新的说
     var threshold: Int?

@@ -14,12 +14,13 @@
 //! （agy 不答 DA2 不往下走，Codex 问不到光标位置报错退出）。
 
 use super::challenge::{generate, Challenge};
+use super::plans::{Access, AccountPlan};
 use super::verdict::{served_matches, Target};
 use crate::cmd::login::sys::{interrupted, trap};
 use crate::cmd::remote::pty::{self, Size};
 use crate::cmd::remote::vt::{self, Class, Scanner, Seg};
-use crate::core::model::cdir;
-use crate::core::tool::{agy, t, Kind, AGY_FILE_ENV};
+use crate::core::model::{cdir, is_api};
+use crate::core::tool::{agy, t, Kind, Tool, AGY_FILE_ENV};
 use crate::dict;
 use crate::py::fs;
 use crate::py::json;
@@ -90,14 +91,15 @@ pub struct Sample {
     pub text: Option<String>,
     /// 工具记下的模型
     pub served: String,
-    /// 没答出来、不算数的原因：login | unavailable | limit | switched | tools | timeout | error | start | interrupted
+    /// 没答出来、不算数的原因：login | unavailable | limit | switched | tools | empty | timeout | error | start | interrupted
     pub fail: Option<&'static str>,
     /// 原因的细节（工具说的错误、屏幕上最后的字）
     pub detail: String,
     pub secs: f64,
 }
 
-pub const FAILS: &[&str] = &["login", "unavailable", "limit", "switched", "tools", "timeout", "error", "start", "interrupted"];
+pub const FAILS: &[&str] =
+    &["login", "unavailable", "limit", "switched", "tools", "empty", "timeout", "error", "start", "interrupted"];
 
 impl Sample {
     pub fn to_v(&self) -> V {
@@ -126,9 +128,9 @@ impl Sample {
         })
     }
 
-    /// 能拿去打分
+    /// 能拿去打分（空白的回复不算：4.0.0 及以前算，结果是「有效的回答不够」）
     pub fn usable(&self) -> bool {
-        self.fail.is_none() && self.text.is_some()
+        self.fail.is_none() && self.text.as_deref().is_some_and(|t| !t.trim().is_empty())
     }
 }
 
@@ -752,6 +754,12 @@ fn session(argv: &[String], env: &[(String, String)], cwd: &str, finder: &mut Fi
             looked = now;
             match finder.look() {
                 Look::Answered { served, tools: true, .. } => break (Got::fail("tools", &served, "回复前用了工具"), true),
+                // 说答完了，可是一个字都没有（真账号上 ChatGPT 的 Free 账号：Codex 记下这一轮完了，没有回复，连模型都没记下）：
+                // 不算有效回复。屏幕上最后的字留着备查（工具多半在终端里说了为什么）
+                Look::Answered { text, served, .. } if text.trim().is_empty() => {
+                    drain(fd, &mut term, 0.5);
+                    break (Got::fail("empty", &served, term.tail()), true);
+                }
                 Look::Answered { text, served, .. } => {
                     break (Got { text: Some(text), served, fail: None, detail: String::new() }, true)
                 }
@@ -971,10 +979,20 @@ fn stops(fail: Option<&str>) -> bool {
     matches!(fail, Some("login" | "unavailable" | "limit" | "switched" | "timeout" | "start" | "interrupted"))
 }
 
+/// 套餐不含、不检测的一个系列（plans.rs）：not_in_plan 是套餐的叫法，credits 是要另外付费才能用（report.rs 照它们写说明）
+fn not_in_plan(tool: &Tool, target: &Target, plan: &AccountPlan, a: Access) -> Dict {
+    dict! {
+        "series" => target.series, "label" => target.label,
+        "request" => super::verdict::request_model(tool, target.series).map_or(V::None, V::from),
+        "samples" => V::List(List::new()), "not_in_plan" => plan.label.as_str(), "credits" => a == Access::Credits,
+    }
+}
+
 /// `py fp-sample 工具的命令 账号 输出文件 [auto|manual]`：在账号的环境里（bash 的 fp_one 设好的出口和环境）给旗舰、次旗舰各出
 /// 三道题，每道题一个交互会话，问完就删掉（clean.rs）；每答完一道就把到这里为止的写进输出文件（JSON，fp-render 读）。登录失效的
 /// 不再问下一个模型。开始前先拿住这个账号、排队（queue.rs：这台设备上一次只检测一个账号，上一个查完随机隔一会儿），排到了再占住
-/// （limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查）时输出文件里只有 skipped
+/// （limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查）时输出文件里只有 skipped。套餐不含的系列不问（plans.rs），
+/// 两个都不含时不排队、不起会话，直接记下结论
 pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
     crate::cmd::arity("cmd_fp_sample", args, 3, 4)?;
     let (bin, key, out) = (&args[0], &args[1], &args[2]);
@@ -999,6 +1017,22 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
             Ok(())
         }
     };
+    // 套餐不含的模型不检测（plans.rs：照官方文档；最高一档的、认不出的、第三方 API 账号照常检测）。两个都不含时不排队、不起会话，
+    // 照样记下结论（账号页上说是哪个套餐不含），算一次检测
+    let targets = super::verdict::targets(tool.kind);
+    let account_plan = if is_api(&value) { None } else { super::plans::of(tool, key) };
+    let lacks: Vec<Option<Access>> = (0..targets.len())
+        .map(|i| account_plan.as_ref().map(|p| super::plans::access(tool.kind, p, i)).filter(|a| *a != Access::Included))
+        .collect();
+    if let Some(p) = account_plan.as_ref().filter(|_| lacks.iter().all(Option::is_some)) {
+        doc.set("by", super::limit::device_name(tool, key, &value));
+        doc.set("kind", kind);
+        for (target, a) in targets.iter().zip(&lacks) {
+            models.push(V::Dict(not_in_plan(tool, target, p, a.unwrap_or(Access::No))));
+        }
+        doc.set("finished_epoch", time());
+        return save(&doc);
+    }
     // 先拿住这个账号（排着队的也算：这台设备上同一个账号不排两次），再排队（queue.rs：这台设备上一次只检测一个账号，先来的先查）
     let mut held = match super::limit::hold(tool, key, kind) {
         Ok(h) => h,
@@ -1039,7 +1073,12 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
         return save(&doc);
     }
     let mut logged_out = false;
-    for target in super::verdict::targets(tool.kind) {
+    for (target, lack) in targets.iter().zip(&lacks) {
+        if let (Some(a), Some(p)) = (lack, account_plan.as_ref()) {
+            models.push(V::Dict(not_in_plan(tool, target, p, *a)));
+            save(&doc)?;
+            continue;
+        }
         let entry = dict! { "series" => target.series, "label" => target.label };
         let samples = List::new();
         entry.set("samples", V::List(samples.clone()));
@@ -1055,7 +1094,7 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
         }
         for c in generate(asks()) {
             turn.asked = true; // 起了会话：查完以后下一个隔一会儿再开始（一道都没问的不让后面的等）
-            let s = plan.ask(&target, &model, &c);
+            let s = plan.ask(target, &model, &c);
             samples.push(s.to_v());
             save(&doc)?;
             logged_out |= s.fail == Some("login");
@@ -1142,6 +1181,38 @@ mod tests {
             "unavailable"
         );
         assert_eq!(classify("You've reached your Fable limit for this week."), "limit");
+    }
+
+    #[test]
+    fn empty_replies_are_not_usable() {
+        let s = |text: Option<&str>, fail: Option<&'static str>| Sample {
+            expected: 300,
+            prompt: String::new(),
+            text: text.map(String::from),
+            served: String::new(),
+            fail,
+            detail: String::new(),
+            secs: 1.0,
+        };
+        assert!(s(Some("318, 27, 144"), None).usable());
+        assert!(!s(Some(""), None).usable() && !s(Some(" \n\t"), None).usable(), "空白的回复不算有效回复");
+        assert!(!s(None, Some("empty")).usable());
+        // fp-render 读回 fp-sample 写的：empty 是认得的原因（不认得的整道题会丢掉）
+        assert_eq!(Sample::from_v(&s(None, Some("empty")).to_v()).map(|b| b.fail), Some(Some("empty")));
+        // 真账号上 ChatGPT 的 Free 账号：Codex 记下这一轮完了，没有回复，也没记下模型。codex_look 说答完了，session 照空回复记
+        let rollout = entries(&[
+            r#"{"type":"session_meta","payload":{"id":"x","cwd":"/w"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"写 300 个数"}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null}}"#,
+        ]);
+        let got = codex_look(&rollout, "写 300 个数");
+        assert!(matches!(&got, Look::Answered { text, served, tools: false } if text.is_empty() && served.is_empty()));
+        // Claude Code 记下一条空的正文、这一轮完了：一样是空回复
+        let transcript = entries(&[
+            r#"{"type":"user","message":{"role":"user","content":"写 300 个数"}}"#,
+            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","role":"assistant","content":[{"type":"text","text":""}],"stop_reason":"end_turn"}}"#,
+        ]);
+        assert!(matches!(&claude_look(&transcript), Look::Answered { text, tools: false, .. } if text.is_empty()));
     }
 
     #[test]

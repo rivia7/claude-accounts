@@ -149,6 +149,30 @@ pub fn pack(bundle: &[u8], compressed: &[u8]) -> Result<Vec<u8>, String> {
     Ok(packed)
 }
 
+/// 缓存文件（pack 写的那一份）里检测器的 sha256 和校准用的温度：只读开头的参考库和检测器的头，不解码整个检测器（读结论时补算比例
+/// 用：report.rs 的 tau_for）。读不了、校准和检测器对不上时是 None
+pub fn cached_calibration(file: &str) -> Option<(String, f64)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(file).ok()?;
+    let size = f.metadata().ok()?.len();
+    // 一段：u32 小端的长度和那么多字节（长度比文件还大的是坏了的文件，不照它分配）
+    let mut part = || -> Option<Vec<u8>> {
+        let mut n = [0u8; 4];
+        f.read_exact(&mut n).ok()?;
+        let n = u32::from_le_bytes(n);
+        let mut b = vec![0u8; usize::try_from(n).ok().filter(|_| u64::from(n) <= size)?];
+        f.read_exact(&mut b).ok()?;
+        Some(b)
+    };
+    let bundle = part()?;
+    let (sha, _) = bundle_parts(&bundle).ok()?;
+    // 检测器开头是 u32 小端的头长度和 JSON 的头（codec.rs）
+    let head = part()?;
+    let header = crate::py::json::loads(std::str::from_utf8(&head).ok()?).ok()?;
+    let ids = strings(&field(&header, "model_ids")).unwrap_or_default();
+    calibration(&header, &ids).map(|c| (sha, c.tau))
+}
+
 /// 缓存文件的内容：(数据, 检测器的 sha256)。坏了的是 None
 pub fn unpack(bytes: &[u8]) -> Option<(Data, String)> {
     let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;

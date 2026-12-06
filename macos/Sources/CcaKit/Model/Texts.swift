@@ -733,7 +733,8 @@ enum Texts {
         }
     }
 
-    /// 结论的小标签：比出来的带着回答像要的模型的比例（「正常 92%」「疑似降智 22%」，同终端里表格的 verdict_label）；没有比例的（旧的结论）只有结论
+    /// 结论的小标签：比出来的带着回答像要的模型的比例（「正常 92%」「疑似降智 22%」，同终端里表格的 verdict_label；只供参考的也带）；没有比例的
+    /// （旧的结论、参考数据的校准对不上的）只有结论
     static func fingerprintLabel(_ m: FingerprintModel) -> String {
         let v = fingerprintVerdict(m.shownVerdict)
         guard m.shownVerdict.compared, let p = m.sharePercent else { return v }

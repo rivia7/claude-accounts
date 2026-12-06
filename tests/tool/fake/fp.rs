@@ -14,6 +14,7 @@
 //!   `hang`（题目收下了，一直不答）、`credits` / `credits=week`（只有假 claude：像 Claude Code 2.1.336 那样题目记下以后问要不要
 //!   换个模型——模型要另外付费（真账号上看到的那个框）/ 这周的额度用完了（程序里的「Credits」框）；终端设成原始模式，收到的键在
 //!   fp.log 记 `FP-KEY 键`，cca 一个都不该按）、
+//!   `empty`（只有假 claude、假 codex：说答完了，可是一个字都没有；假 codex 像真账号上 ChatGPT 的 Free 账号那样连模型都不记）、
 //!   `error=说法`（工具记下一个错误；这一项写在最后，后面整行都是说法）。
 //!   `$CCA_T/fp.log` 每道题记一行：`FP 工具 账号 要的模型 怎么回 cwd=工作目录 t=开始的时间（秒，到毫秒）`（回归照 t= 查两个账号之间隔了多久）
 
@@ -202,6 +203,8 @@ struct Plan {
     sorted: bool,
     short: bool,
     hang: bool,
+    /// 说答完了，可是一个字都没有
+    empty: bool,
     /// 弹「Credits」框：空的是模型要另外付费，week 是这周的额度用完了
     credits: Option<String>,
     error: Option<String>,
@@ -242,6 +245,7 @@ fn plan_for(model: &str) -> R<Plan> {
         sorted: false,
         short: false,
         hang: false,
+        empty: false,
         credits: None,
         error: None,
     };
@@ -263,6 +267,7 @@ fn plan_for(model: &str) -> R<Plan> {
             None if item == "sorted" => p.sorted = true,
             None if item == "short" => p.short = true,
             None if item == "hang" => p.hang = true,
+            None if item == "empty" => p.empty = true,
             _ => return fail(format!("fp_map：不认识 {item}")),
         }
         rest = more.trim_start();
@@ -395,6 +400,9 @@ pub fn claude(a: &[String]) -> R<i32> {
             ],
             "tool_use",
         ));
+    } else if p.empty {
+        lines.push(assistant(kit::list![obj! { "type" => "text", "text" => "" }], "end_turn"));
+        lines.push(obj! { "type" => "system", "subtype" => "turn_duration", "durationMs" => 1000, "sessionId" => sid.as_str() });
     } else if !p.hang {
         // 像 Claude Code 2.1.336：思考、正文各记一条（同一个 message.id），两条都带着 stop_reason；这一轮完了记 turn_duration
         lines.push(assistant(kit::list![obj! { "type" => "thinking", "thinking" => "", "signature" => "sig" }], "end_turn"));
@@ -516,10 +524,15 @@ pub fn codex(a: &[String]) -> R<i32> {
             "response_item",
             obj! { "type" => "message", "role" => "user", "content" => kit::list![obj! { "type" => "input_text", "text" => prompt }] },
         ),
-        item("turn_context", obj! { "cwd" => cwd.as_str(), "model" => p.served.as_str() }),
     ];
+    // 真账号上 ChatGPT 的 Free 账号（要的模型套餐里没有）：这一轮完了，没有回复，也没记下模型
+    if !p.empty {
+        lines.push(item("turn_context", obj! { "cwd" => cwd.as_str(), "model" => p.served.as_str() }));
+    }
     if let Some(msg) = &p.error {
         lines.push(item("event_msg", obj! { "type" => "error", "message" => msg.as_str() }));
+    } else if p.empty {
+        lines.push(item("event_msg", obj! { "type" => "task_complete", "last_agent_message" => Value::Null }));
     } else if !p.hang {
         if p.tools {
             lines.push(item(
@@ -623,6 +636,7 @@ mod tests {
             sorted: false,
             short: false,
             hang: false,
+            empty: false,
             credits: None,
             error: None,
         };

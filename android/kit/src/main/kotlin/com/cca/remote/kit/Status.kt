@@ -666,7 +666,7 @@ data class AccountFingerprint(
         val confidence: Double? = null,
         /** 参考库里最像的模型的名字：比出来的时候才有 */
         val top: String? = null,
-        /** 只供参考（有效回复少、没校准、把握不大） */
+        /** 只供参考（有效回复不到三份、没有概率、把握不大）：只在说明里注明，颜色照结论 */
         val tentative: Boolean = false,
         /** cca 的说明（额度用完、换了模型、等了多久没答完……；清理过） */
         val note: String? = null,

@@ -388,6 +388,17 @@ fn here() -> String {
     crate::cmd::remote::machine_name()
 }
 
+/// 不用占住时记结论写的设备名（sample.rs：套餐不含、一道题都不问的）：经 Team 共用的账号是 Team 里登记的（同 claim），别的、
+/// 服务器联不上时是这台设备的名字
+pub fn device_name(tool: &'static Tool, key: &str, v: &V) -> String {
+    let hs = hubs().unwrap_or_default();
+    shared(&hs, tool, key, v)
+        .and_then(|s| fetch(s.hub, &[&s], 8))
+        .map(|(_, me)| me)
+        .filter(|me| !me.is_empty())
+        .unwrap_or_else(here)
+}
+
 /// 服务器上的和这台设备上的比：别的设备查的新就拿过来（import），返回合起来的上次检测
 fn merge(tool: &Tool, key: &str, mine: Last, rec: Option<&Rec>) -> Last {
     match rec {

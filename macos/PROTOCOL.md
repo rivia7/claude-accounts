@@ -1065,14 +1065,15 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
   工具的模型表里没有这个系列时是 null（`verdict` 是 `failed`，`note` 说清楚）；`served` 是工具记下的实际用的模型（没记是 null）；`asked`、`valid` 是出了几道题、
   几道题答出了能比的回复。`verdict`：`ok`（回答像要的那个系列的比例不低于阈值：系列里的版本不细分）| `downgraded`（疑似降智：比例不到阈值，除了要的系列
   最像的是同一家更低的系列、认不出系列的旧型号或者别家的模型）| `mismatch`（比例不到阈值，除了要的系列最像的是同一家更高的系列：和要的不一样，不算降智）|
-  `other_vendor`（3.9.19 及更早：像别家的模型。3.9.20 起不再给，像别家的也是 `downgraded`；别的设备以前记下的还可能读到，App 当疑似降智说）| `unavailable`（账号用不了这个模型：工具报错，或者改用了别的模型，`note` 说是哪个）|
-  `limit`（额度用完了）| `login`（没登录）| `unscorable`（有效回复不够、回复前用了工具）| `not_model`（回复里的数不像模型直接写的）| `failed`（别的：超时、出错，`note` 是原因）。
+  `other_vendor`（3.9.19 及更早：像别家的模型。3.9.20 起不再给，像别家的也是 `downgraded`；别的设备以前记下的还可能读到，App 当疑似降智说）| `unavailable`（账号用不了这个模型：工具报错，或者改用了别的模型，`note` 说是哪个；套餐不含的没有问，见下面的 `not_in_plan`）|
+  `limit`（额度用完了）| `login`（没登录）| `unscorable`（有效回复不够、回复前用了工具、回复是空的）| `not_model`（回复里的数不像模型直接写的）| `failed`（别的：超时、出错，`note` 是原因）。
   App 不认识的值当 `failed`。`like` 是结论说的那一组（`ok` 时是要的系列；别的是除了要的系列概率最大的那一组：系列名 `Sonnet`、旧型号 `gpt-5.4`、别家 `DeepSeek`），`confidence` 是那一组在参考库里的概率（0～1，
-  没有校准过的概率时 null），`top` 是那一组里最像的模型（`p` 是它自己的概率，可能是 null），这三个只在 `ok`、`downgraded`、`mismatch`、`other_vendor` 时有，
-  别的是 null。`share`（3.9.20 起）是回答像要的那个系列的比例（要的系列那一组在参考库里的概率，0～1；没有校准过的概率时、别的设备 3.9.19 及以前记下的不正常的结论是 null），
+  没有概率时 null：参考数据的校准和检测器对不上），`top` 是那一组里最像的模型（`p` 是它自己的概率，可能是 null），这三个只在 `ok`、`downgraded`、`mismatch`、`other_vendor` 时有，
+  别的是 null。`share`（3.9.20 起）是回答像要的那个系列的比例（要的系列那一组在参考库里的概率，0～1；有效回复不到三份时是照参考数据校准用的温度从这几份换算的，4.0.0 及以前没有；参考数据的校准和检测器对不上时、别的设备 4.0.0 及以前记下的有效回复不到三份的和 3.9.19 及以前记下的不正常的结论是 null），
   `threshold`（3.9.20 起）是下这个结论用的阈值（百分比的整数）。有 `share` 的结论是读的时候照现在的阈值下的：`share` 乘 100 四舍五入，不低于阈值是 `ok`，
-  不到的看除了要的系列概率最大的那一组（同一家更高的系列 `mismatch`，别的 `downgraded`）；没有校准过的概率时照最像的那一组（不管阈值）。
-  App 把比例写成百分之几放在结论后面（「正常 92%」「疑似降智 22%」），不正常的再说阈值和 `confidence`（「阈值 60%，另有 78% 像 Claude Sonnet 5.5」），没有 `share` 的只写结论。`tentative`：只供参考（有效回复不到三份、没有校准过的概率、最像的那一组不到 40%）。`note` 是 cca 的说明（没有是 null），App 原样显示。
+  不到的看除了要的系列概率最大的那一组（同一家更高的系列 `mismatch`，别的 `downgraded`）；没有概率时照最像的那一组（不管阈值）。
+  App 把比例写成百分之几放在结论后面（「正常 92%」「疑似降智 22%」），不正常的再说阈值和 `confidence`（「阈值 60%，另有 78% 像 Claude Sonnet 5.5」），没有 `share` 的只写结论。`tentative`：只供参考（有效回复不到三份、没有概率、最像的那一组不到 40%），App 只在说明里注明「仅供参考」，颜色照结论。`note` 是 cca 的说明（没有是 null），App 原样显示。
+  `not_in_plan`（4.0.1 起，只在这时有）：账号的套餐不含这个模型，没有问（照三家的官方文档：Claude 的 Pro、Team 标准席位用 Fable 要另外付费，ChatGPT 的 Free、Go 没有 Astra、Sol，Gemini 的 Free、Plus 没有 Carbon、Neon……，docs/dev/fingerprint.md「套餐和模型」），是检测时套餐的叫法；这时 `verdict` 是 `unavailable`，`asked` 是 0，`note` 说「Pro 套餐不含 Fable（要另外付费），不检测」。最高一档的套餐、认不出的套餐、第三方 API 账号照常检测。两个系列都不含的账号不排队、不起会话，照样有 `result`、算一次检测。
   把握是在参考库收录的模型里比出来的：没收录的模型认不出来。
 - 退出码：0 至少检测了一个账号（各系列的结论看 `verdict`）；1 一个都没检测成（JSON 照样输出；设了 `CCA_EVENTS` 时每个账号另有一条 `fail` 事件，`code` 照
   `skipped.why`：`login` → `not_logged_in`、`mismatch` → `login_mismatch`、`port` → `port_closed`、`region` → `region_restricted`、`trace` → `no_exit_ip`、

@@ -21,6 +21,7 @@ use crate::py::time::time;
 use crate::py::uni;
 use crate::py::{exit, R};
 use crate::{err, out};
+use std::sync::OnceLock;
 
 /// 账号目录里存结果的文件
 pub const FILE: &str = "fingerprint.json";
@@ -31,7 +32,8 @@ pub fn data_file() -> String {
 }
 
 /// 没答出来的原因：几道题里挑最要紧的那一个说（登录、用不了这个模型最要紧，再是额度……）
-const FAIL_ORDER: &[&str] = &["login", "unavailable", "switched", "limit", "tools", "timeout", "error", "start", "interrupted"];
+const FAIL_ORDER: &[&str] =
+    &["login", "unavailable", "switched", "limit", "tools", "empty", "timeout", "error", "start", "interrupted"];
 
 /// 一份有效回复都没有时的结论和说明（不用打分）
 fn failure_of(tool: &Tool, samples: &[Sample]) -> (&'static str, String) {
@@ -49,6 +51,8 @@ fn failure_of(tool: &Tool, samples: &[Sample]) -> (&'static str, String) {
         }
         Some("limit") => ("limit", first("limit").map(|s| short(&s.detail)).unwrap_or_default()),
         Some("tools") => ("unscorable", "回答前用了工具".to_string()),
+        // 和用了工具一样算判断不了（算一次检测：不然自动检测每半小时又来一遍，照样是空的）
+        Some("empty") => ("unscorable", "回复是空的".to_string()),
         Some("timeout") => {
             ("failed", first("timeout").map_or_else(|| "没答完".to_string(), |s| format!("等了 {}没答完", span(s.secs))))
         }
@@ -78,6 +82,9 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict
     let detail = dict! { "series" => series.as_str(), "analysis" => V::None,
     "samples" => V::List(List::from_vec(samples.iter().map(Sample::to_v).collect())) };
     let note = |s: &str| summary.set("note", s);
+    if not_in_plan(entry, &label, &summary) {
+        return (summary, detail);
+    }
     if request.is_none() {
         note(&format!("{} 的模型表里没有 {label}", tool.product));
         return (summary, detail);
@@ -99,7 +106,7 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict
         }
     };
     detail.set("analysis", analysis.to_v());
-    let v = judge(tool.kind, &series, &analysis, threshold);
+    let v = judge(tool.kind, &series, &analysis, threshold, data.calibration.as_ref().map(|c| c.tau));
     summary.set("verdict", v.code);
     summary.set("tentative", v.tentative);
     scores(&summary, &v, threshold);
@@ -109,6 +116,16 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict
         _ => {}
     }
     (summary, detail)
+}
+
+/// 套餐不含这个系列、没有问（plans.rs，sample.rs 记下 not_in_plan）：账号用不了这个模型，说明里说是哪个套餐不含；结果里留着
+/// not_in_plan（套餐的叫法，PROTOCOL 3.6）。不是这样的返回 false
+fn not_in_plan(entry: &Dict, label: &str, summary: &Dict) -> bool {
+    let Some(plan) = entry.str("not_in_plan").filter(|p| !p.is_empty()) else { return false };
+    summary.set("verdict", "unavailable");
+    summary.set("note", super::plans::note(&plan, label, entry.truthy("credits")));
+    summary.set("not_in_plan", &*plan);
+    true
 }
 
 /// 合成的一组存成的样子：{like, p, dir, top: {id, name, p}}
@@ -169,8 +186,9 @@ fn ranked_of(v: &V) -> Option<Ranked> {
     })
 }
 
-/// 3.9.19 以前存的结论没有比例：这台设备上检测的（有打分细节）照细节重新算；没有细节的（别的设备检测的、经 Team 拿过来的）正常的
-/// 把把握当比例（那时候正常的把握就是要的系列那一组的概率），别的照存着的说（不显示比例）
+/// 存着的结论没有比例时补上：3.9.19 以前存的都没有，3.9.20～4.0.0 存的有效回复不到三份的也没有（那时只看第一名）。这台设备上检测的
+/// （有打分细节）照细节重新算，有效回复不到三份的要参考数据校准用的温度（tau_for）；没有细节的（别的设备检测的、经 Team 拿过来的）
+/// 正常的把把握当比例（3.9.19 以前正常的把握就是要的系列那一组的概率），别的照存着的说（不显示比例）
 fn upgrade(tool: &Tool, doc: &Dict, m: &Dict, threshold: i64) {
     if m.get("share").is_some_and(|x| x.as_num().is_some()) || !m.str("verdict").is_some_and(|c| compared(&c)) {
         return;
@@ -185,7 +203,8 @@ fn upgrade(tool: &Tool, doc: &Dict, m: &Dict, threshold: i64) {
             _ => return,
         };
         let results: Vec<Ranked> = a.list("results").map(|l| l.items()).unwrap_or_default().iter().filter_map(ranked_of).collect();
-        let v = judge_ranked(tool.kind, &series, decision, &results, threshold);
+        let tau = if results.iter().all(|r| r.probability.is_some()) { None } else { tau_for(doc) };
+        let v = judge_ranked(tool.kind, &series, decision, &results, threshold, tau);
         if v.share.is_some() {
             m.set("verdict", v.code);
             m.set("tentative", v.tentative);
@@ -200,6 +219,20 @@ fn upgrade(tool: &Tool, doc: &Dict, m: &Dict, threshold: i64) {
         m.set("own", dict! { "like" => like, "p" => c, "dir" => "same", "top" => m.get("top").unwrap_or(V::None) });
         m.set("alt", V::None);
     }
+}
+
+/// 补算比例用的温度：同一次检测里打出分的系列记下的（打分细节里的 calibration）；没有时用这台设备缓存的参考数据的，同一份参考数据
+/// （检测器的 sha256 对得上）才用
+fn tau_for(doc: &Dict) -> Option<f64> {
+    let detail = doc.list("detail").map(|l| l.items()).unwrap_or_default();
+    let recorded = detail.iter().filter_map(V::as_dict).find_map(|d| d.dict("analysis")?.dict("calibration")?.get("tau")?.as_num());
+    recorded.or_else(|| {
+        let want = doc.dict("data").and_then(|d| d.str("sha256").map(|s| s.to_string()))?;
+        // 只读一次（_gui state 里几个账号都可能要）
+        static CACHED: OnceLock<Option<(String, f64)>> = OnceLock::new();
+        let (sha, tau) = CACHED.get_or_init(|| data::cached_calibration(&data_file())).as_ref()?;
+        (*sha == want).then_some(*tau)
+    })
 }
 
 /// 等了多久：一分半以内说秒，再长说分钟
@@ -646,7 +679,7 @@ mod tests {
         assert_eq!(verdict_label(&m), "疑似降智 22%");
         let t = dict! { "verdict" => "ok", "like" => "Fable", "tentative" => true, "note" => "有效的回答不够" };
         assert_eq!(model_line(&t), "像 Fable，仅供参考，有效的回答不够");
-        assert_eq!(verdict_label(&t), "正常", "没有比例（3.9.19 以前的、没校准过的）：不写百分比");
+        assert_eq!(verdict_label(&t), "正常", "没有比例（3.9.19 以前的、参考数据的校准对不上的）：不写百分比");
         // 3.9.19 以前存的、没有比例的疑似降智：不说阈值
         let old = dict! { "verdict" => "downgraded", "like" => "Sonnet", "confidence" => 0.784, "top" => V::None };
         assert_eq!(model_line(&old), "另有 78% 像 Sonnet");
@@ -697,10 +730,56 @@ mod tests {
         };
         let v = view_of(tool, &doc, 50).as_dict().unwrap().list("models").unwrap().get(0).unwrap().as_dict().unwrap();
         assert_eq!((v.str("verdict").as_deref(), v.get("share").and_then(|x| x.as_num())), (Some("ok"), Some(0.5)));
+        // 3.9.20～4.0.0 存的有效回复不到三份的（那时只看第一名，没有比例）：照同一次检测里打出分的系列记下的温度补上比例、照阈值说
+        let partial = || {
+            let scored = |model: &str, score: f64| {
+                V::Dict(dict! {
+                    "model" => model, "display_name" => model, "family" => "gemini", "family_name" => "Gemini", "score" => score,
+                    "probability" => V::None,
+                })
+            };
+            let results = vec![scored("gemini-4-carbon", 1.0), scored("gemini-3-argon", 0.9)];
+            V::Dict(
+                dict! { "series" => "carbon", "analysis" => dict! { "decision" => "partial", "results" => V::List(List::from_vec(results)) } },
+            )
+        };
+        let old = dict! { "series" => "carbon", "label" => "Carbon", "verdict" => "ok", "tentative" => true, "like" => "Carbon", "confidence" => V::None };
+        let carbon = |detail: Vec<V>| {
+            let doc = dict! {
+                "checked_epoch" => 1.0,
+                "models" => V::List(List::from_vec(vec![V::Dict(old.copy())])),
+                "detail" => V::List(List::from_vec(detail)),
+            };
+            view_of(tool, &doc, 60).as_dict().unwrap().list("models").unwrap().get(0).unwrap().as_dict().unwrap()
+        };
+        let neon = dict! { "decision" => "scored", "results" => V::List(List::new()), "calibration" => dict! { "tau" => 3.0 } };
+        let v = carbon(vec![partial(), V::Dict(dict! { "series" => "neon", "analysis" => neon })]);
+        // 照温度 3 换算：Carbon 57%、Argon 43%，不到 60%：疑似降智
+        assert_eq!(verdict_label(&v), "疑似降智 57%");
+        assert_eq!(model_line(&v), "阈值 60%，另有 43% 像 gemini-3-argon，仅供参考");
+        // 没有温度（同一次检测里没有打出分的系列，也不是这台设备缓存的那一份参考数据）：照存着的说，不显示比例
+        let v = carbon(vec![partial()]);
+        assert_eq!((v.str("verdict").as_deref(), verdict_label(&v)), (Some("ok"), "正常".to_string()));
         // 没检测成的不管阈值
         let failed = dict! { "series" => "neon", "verdict" => "limit", "share" => V::None };
         rejudge(&failed, 99);
         assert_eq!(failed.str("verdict").as_deref(), Some("limit"));
+    }
+
+    #[test]
+    fn models_the_plan_lacks_are_not_asked() {
+        let summary = dict! { "series" => "fable", "asked" => 0, "valid" => 0, "verdict" => "failed", "note" => V::None };
+        let entry = dict! { "series" => "fable", "label" => "Fable", "not_in_plan" => "Pro", "credits" => true, "samples" => V::List(List::new()) };
+        assert!(not_in_plan(&entry, "Fable", &summary));
+        assert_eq!(summary.str("verdict").as_deref(), Some("unavailable"));
+        assert_eq!(summary.str("not_in_plan").as_deref(), Some("Pro"));
+        assert_eq!(verdict_label(&summary), "账号用不了这个模型");
+        assert_eq!(model_line(&summary), "Pro 套餐不含 Fable（要另外付费），不检测");
+        let free = dict! { "verdict" => "failed" };
+        assert!(not_in_plan(&dict! { "series" => "astra", "not_in_plan" => "Free", "credits" => false }, "Astra", &free));
+        assert_eq!(model_line(&free), "Free 套餐不含 Astra，不检测");
+        // 问了的照常判断
+        assert!(!not_in_plan(&dict! { "series" => "opus", "label" => "Opus" }, "Opus", &dict! {}));
     }
 
     #[test]
@@ -723,6 +802,10 @@ mod tests {
         );
         assert_eq!(failure_of(tool, &[]).0, "login");
         assert_eq!(failure_of(tool, &[sample("tools", "m", "")]).0, "unscorable");
+        // 回复是空的：判断不了；别的原因（额度、用不了这个模型）要紧的先说
+        assert_eq!(failure_of(tool, &[sample("empty", "", "")]), ("unscorable", "回复是空的".to_string()));
+        assert_eq!(failure_of(tool, &[sample("empty", "", ""), sample("limit", "", "usage limit")]).0, "limit");
+        assert_eq!(failure_of(tool, &[sample("empty", "", ""), sample("tools", "m", "")]).1, "回答前用了工具");
         assert_eq!(failure_of(tool, &[sample("error", "", "boom"), sample("login", "", "")]).0, "login");
     }
 }

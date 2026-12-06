@@ -542,7 +542,7 @@ private struct FingerprintSection: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
                                 Text(m.label).font(.callout.weight(.medium))
-                                Tag(text: Texts.fingerprintLabel(m), color: Palette.fingerprint(m.shownVerdict, tentative: m.tentative))
+                                Tag(text: Texts.fingerprintLabel(m), color: Palette.fingerprint(m.shownVerdict))
                             }
                             let detail = Texts.fingerprintDetail(m)
                             if !detail.isEmpty {

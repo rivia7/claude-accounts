@@ -256,7 +256,7 @@ A6：照 iPhone 的 `TabView`，底下五个标签：总览、用量统计、折
   经 Team 同步过的含别的设备上的：各台电脑放上来的 `removed`，`Pages.removedShares` 去掉重复的，`costRemoved` 每种工具一行，列在各组最后；3.9.13 起不经 cca 登录的不算）和「无法识别账号」（列在最下面，写「未计入合计」：3.9.12 算进合计，3.9.13 起不算）；算进合计的几份、分开列的几行是 `CostTotal.parts`
 - A12 ⑤ 补的（main 上 3.9.13～3.9.21 的，照 iPhone）：一台电脑经几个 Team 和这台手机配对时放上来几份，它自己的那几样（不在列表里的账号、无法识别账号、会话用量里认不出账号的会话、以前的 cca 给的近 30 天认不出账号的金额）
   只算一份（`:kit` 的 `HostCost.perMachine`，App 里经 `Pages.perMachine`）；账号页「网络出口」下面一节「模型检测」（`AccountDetail.kt` 的 `FingerprintSection`）：上次检测的每个模型一行（结论的颜色 `Palette.fingerprint`，
-  仅供参考的是橙色；3.9.20 起结论带回答像要的模型的比例：「正常 92%」「疑似降智 22%」，不正常的下面说阈值、另有多少像别的，最下面说百分比是什么：`Texts.fingerprintLabel`、`fingerprintScale`）、
+  只看结论，仅供参考的只在说明里注明（4.0.0 及以前画成橙色）；3.9.20 起结论带回答像要的模型的比例：「正常 92%」「疑似降智 22%」，不正常的下面说阈值、另有多少像别的，最下面说百分比是什么：`Texts.fingerprintLabel`、`fingerprintScale`）、
   什么时候在哪台设备上检测的、几点以后能再检测，还没检测过的说每天自动检测两次、阈值多少；正在检测（`fpb`，或者这台手机请了还没有结论：`AppState.fingerprintAsked`）时写「正在检测…」，
   那台电脑上排着队的（一次只检测一个账号：`fpb` 的 `queued`）写「排队等待检测（一次只检测一个账号）…」、按钮是「排队中…」；
   能请电脑检测时标题旁边是「检测模型」（下面「远程启动、远程管理」）。TestDriver 的 `account-fp` 一打开就滚到这一节（`fingerprintIndex`，和 iPhone 的 `-screen account-fp` 一样）

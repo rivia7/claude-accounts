@@ -83,11 +83,12 @@ enum Palette {
         }
     }
 
-    /// 模型检测的结论（PROTOCOL 3.6）：正常绿、疑似降智和别家的红、说不准的橙；只供参考的不上红绿（橙）
-    static func fingerprint(_ v: FingerprintVerdict, tentative: Bool = false) -> Color {
+    /// 模型检测的结论（PROTOCOL 3.6）：正常绿、疑似降智（以前记下的「像别家的模型」也是）红，和要的不一样、判断不了、额度用完了橙。
+    /// 只看结论：只供参考的也一样（比例照样比过了阈值，只在后面的说明里注明；维护者 2026-12-06 问低于阈值的为什么也是黄的）
+    static func fingerprint(_ v: FingerprintVerdict) -> Color {
         switch v {
-        case .ok: return tentative ? .orange : .green
-        case .downgraded, .otherVendor: return tentative ? .orange : .red
+        case .ok: return .green
+        case .downgraded, .otherVendor: return .red
         case .mismatch, .unscorable, .notModel, .limit: return .orange
         default: return .gray
         }

@@ -700,6 +700,11 @@ do {
     check(neo?.label == "Neo" && neo?.verdict == "zz_future" && neo?.shownVerdict == "failed" && neo?.compared == false && neo?.alarming == false
           && neo?.valid == 99 && neo?.asked == 0 && neo?.note == "新的结论",
           "账号的 fp：认不出的结论照没检测成说（不提醒），个数夹在 0～99，字清理过")
+    let lacking = row(["models": [["series": "fable", "label": "Fable", "verdict": "unavailable", "valid": 0, "asked": 0,
+                                   "note": "Pro 套餐不含 Fable（要另外付费），不检测", "not_in_plan": "Pro"]]], nil)?.fingerprint?.models.first
+    check(lacking?.shownVerdict == "unavailable" && lacking?.asked == 0 && lacking?.compared == false && lacking?.alarming == false
+          && lacking?.note == "Pro 套餐不含 Fable（要另外付费），不检测",
+          "账号的 fp：套餐不含、没有问的系列（not_in_plan）照账号用不了这个模型说，说明照 cca 的，不提醒")
     check(f?.models.map(\.sharePercent) == [99, 13, nil] && f?.models.map(\.threshold) == [60, 70, nil] && f?.models[1].share == 0.125
           && row(["models": [["series": "fable", "verdict": "ok", "share": "x", "threshold": 100]]], nil)?.fingerprint?.models.first.map { [$0.share == nil, $0.threshold == nil] } == [true, true],
           "账号的 fp：回答像要的模型的比例（0～1，百分之几四舍五入）、阈值（1～99，四舍五入）；不在范围里、不是数的照没有（旧版的宿主不给）")

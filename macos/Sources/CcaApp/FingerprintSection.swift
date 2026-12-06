@@ -77,7 +77,7 @@ private struct FingerprintRow: View {
             Text(m.label)
                 .font(.callout.weight(.medium))
                 .frame(minWidth: 56, alignment: .leading)
-            Tag(text: Texts.fingerprintLabel(m), color: Palette.fingerprint(v, tentative: m.tentative))
+            Tag(text: Texts.fingerprintLabel(m), color: Palette.fingerprint(v))
                 .font(.callout)
             Text(Texts.fingerprintDetail(m))
                 .font(.callout)

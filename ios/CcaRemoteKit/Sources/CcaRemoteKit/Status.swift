@@ -540,7 +540,7 @@ public struct AccountFingerprint: Sendable, Equatable {
         public let like: String?
         public let confidence: Double?
         public let top: String?
-        /// 只供参考（有效回复少、没校准、把握不大）
+        /// 只供参考（有效回复不到三份、没有概率、把握不大）：只在说明里注明，颜色照结论
         public let tentative: Bool
         /// cca 的说明（额度用完、换了模型、等了多久没答完……；清理过）
         public let note: String?

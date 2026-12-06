@@ -580,6 +580,16 @@ internal fun fingerprintChecks(macc: String) {
             neo.valid == 99 && neo.asked == 0 && neo.note == "新的结论",
         "账号的 fp：认不出的结论照没检测成说（不提醒），个数夹在 0～99，字清理过",
     )
+    val lackingModel = mapOf(
+        "series" to "fable", "label" to "Fable", "verdict" to "unavailable", "valid" to 0L, "asked" to 0L,
+        "note" to "Pro 套餐不含 Fable（要另外付费），不检测", "not_in_plan" to "Pro",
+    )
+    val lacking = row(mapOf("models" to listOf(lackingModel)), null)?.fingerprint?.models?.firstOrNull()
+    check(
+        lacking != null && lacking.shownVerdict == "unavailable" && lacking.asked == 0 && !lacking.compared && !lacking.alarming &&
+            lacking.note == "Pro 套餐不含 Fable（要另外付费），不检测",
+        "账号的 fp：套餐不含、没有问的系列（not_in_plan）照账号用不了这个模型说，说明照 cca 的，不提醒",
+    )
     val oddShare = listOf(mapOf("series" to "fable", "verdict" to "ok", "share" to "x", "threshold" to 100L))
     check(
         f != null && f.models.map { it.sharePercent } == listOf(99, 13, null) && f.models.map { it.threshold } == listOf(60, 70, null) &&

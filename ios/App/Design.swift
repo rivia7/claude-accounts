@@ -64,11 +64,12 @@ enum Palette {
         }
     }
 
-    /// 模型检测的结论（Mac App 的 Palette.fingerprint）：正常绿、疑似降智和像别家的红、说不准的橙；只供参考的不上红绿（橙）
-    static func fingerprint(_ v: String, tentative: Bool = false) -> Color {
+    /// 模型检测的结论（Mac App 的 Palette.fingerprint）：正常绿、疑似降智（以前记下的「像别家的模型」也是）红，和要的不一样、判断不了、
+    /// 额度用完了橙。只看结论：只供参考的也一样，只在后面的说明里注明
+    static func fingerprint(_ v: String) -> Color {
         switch v {
-        case "ok": return tentative ? .orange : .green
-        case "downgraded", "other_vendor": return tentative ? .orange : .red
+        case "ok": return .green
+        case "downgraded", "other_vendor": return .red
         case "mismatch", "unscorable", "not_model", "limit": return .orange
         default: return .gray
         }

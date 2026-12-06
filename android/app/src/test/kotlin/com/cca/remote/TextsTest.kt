@@ -129,6 +129,10 @@ class TextsTest {
         assertEquals("像 Claude Opus 5.5", Texts.fingerprintDetail(fine))
         assertEquals("没有比例的（旧的结论）只有结论", "疑似降智", Texts.fingerprintLabel(model("downgraded", like = "Sonnet")))
         assertEquals("没比出来的不带比例", "额度用完了", Texts.fingerprintLabel(model("limit", share = 0.5, threshold = 60)))
+        // 套餐不含、没有问的系列（not_in_plan）：说账号用不了这个模型，说明照 cca 的说（Mac 的 FlowTests 同一条）
+        val lacking = AccountFingerprint.Model("fable", "Fable", "unavailable", 0, 0, note = "Pro 套餐不含 Fable（要另外付费），不检测")
+        assertEquals("账号用不了这个模型", Texts.fingerprintLabel(lacking))
+        assertEquals("Pro 套餐不含 Fable（要另外付费），不检测", Texts.fingerprintDetail(lacking))
         assertEquals(
             "百分比是回答像要的模型的比例，不到 60% 算疑似降智（可在电脑名字右边的「⋯」里改）",
             Texts.fingerprintScale(AccountFingerprint(listOf(model("limit"), fine)), manage = true),

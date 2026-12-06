@@ -139,6 +139,11 @@ func flowProtocolTests() async {
     let unknown = FingerprintModel.sampleVerdict("zz_future")
     check("不认识的结论当没检测成（failed）", unknown.shownVerdict == .failed && Texts.fingerprintVerdict(unknown.shownVerdict) == "没检测成"
           && !unknown.shownVerdict.alarming && !unknown.verdict.isKnown)
+    let lacking = try! JSONDecoder().decode(FingerprintModel.self, from: Data(
+        #"{"series":"fable","label":"Fable","verdict":"unavailable","asked":0,"valid":0,"note":"Pro 套餐不含 Fable（要另外付费），不检测","not_in_plan":"Pro"}"#.utf8))
+    check("套餐不含、没有问的系列（not_in_plan）：说账号用不了这个模型，说明照 cca 的说，不提醒",
+          Texts.fingerprintLabel(lacking) == "账号用不了这个模型" && Texts.fingerprintDetail(lacking) == "Pro 套餐不含 Fable（要另外付费），不检测"
+          && !lacking.shownVerdict.alarming && !lacking.shownVerdict.compared)
 }
 
 extension FingerprintBusy {

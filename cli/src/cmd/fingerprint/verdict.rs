@@ -2,13 +2,16 @@
 //!
 //! 查的是每种工具的旗舰和次旗舰两个系列（维护者定的：Claude 是 Fable、Opus，GPT 是 Astra、Sol，Gemini 是 Carbon、Neon）。
 //! 参考库里的模型按系列合成几组：要的那个系列一组，同一家的别的系列各一组（认不出系列的旧型号合成一组），别家的按家分组。
-//! 有校准过的概率时，要的那个系列那一组的概率加起来就是「像要的模型的比例」（share）：四舍五入到百分之几，不低于阈值（每种工具
-//! 一个，默认 60%，threshold.rs）算正常；低于阈值时看除了要的系列以外最像的那一组：同一家更高的系列是「和要的不一样」（不算
-//! 降智），别的（更低的系列、认不出系列的旧型号、别家的模型）是疑似降智。比例和两边最像的那一组都存着，阈值改了以后已有的结果
-//! 照新的阈值说（report.rs 的 rejudge）。没有校准过的概率（有效回复不到三份、校准和检测器对不上）时看排第一的那个模型，结论只供
-//! 参考。系列里的版本不细分（要 Fable、回复像 Fable 5.1 也算正常：维护者说的是系列）。
+//! 要的那个系列那一组的概率加起来就是「像要的模型的比例」（share）：四舍五入到百分之几，不低于阈值（每种工具一个，默认 60%，
+//! threshold.rs）算正常；低于阈值时看除了要的系列以外最像的那一组：同一家更高的系列是「和要的不一样」（不算降智），别的（更低的
+//! 系列、认不出系列的旧型号、别家的模型）是疑似降智。比例和两边最像的那一组都存着，阈值改了以后已有的结果照新的阈值说（report.rs
+//! 的 rejudge）。概率是打分时校准过的（三份有效回复）；有效回复不到三份时 lm-detector 不给概率（analysis.rs 照它），这里照参考
+//! 数据校准用的同一个温度把这几份的排序分换成概率（ranker.rs 的 calibrate），一样算比例、比阈值，结论只供参考（2026-12-06 维护者：
+//! 不到阈值的也要说比例）。参考数据的校准和检测器对不上（没有温度）时只能看排第一的那个模型，没有比例，只供参考。系列里的版本
+//! 不细分（要 Fable、回复像 Fable 5.1 也算正常：维护者说的是系列）。
 
 use super::analysis::{Analysis, Decision, Ranked};
+use super::ranker::calibrate;
 use crate::core::tool::{Kind, Tool};
 
 /// 查的一个系列：参考库里模型名带着的那个词、给人看的写法
@@ -59,7 +62,7 @@ fn series_of(id: &str, display: &str, ranks: &[&'static str]) -> Vec<&'static st
 pub struct Model {
     pub id: String,
     pub name: String,
-    /// 它自己在参考库里的概率（没有校准过的概率时是 None）
+    /// 它自己在参考库里的概率（没有概率时是 None：参考数据的校准和检测器对不上）
     pub p: Option<f64>,
 }
 
@@ -68,7 +71,7 @@ pub struct Model {
 pub struct Side {
     /// 像什么：系列（Opus）、认不出系列的旧型号（gpt-5.4）、别家（DeepSeek）
     pub like: String,
-    /// 这一组的概率加起来（0～1；没有校准过的概率时是 None）
+    /// 这一组的概率加起来（0～1；没有概率时是 None）
     pub p: Option<f64>,
     /// 和要的系列比：same（就是它）| higher（同一家更高的系列）| lower（同一家更低的系列、认不出系列的旧型号）| other（别家）
     pub dir: &'static str,
@@ -81,9 +84,9 @@ pub struct Side {
 pub struct Verdict {
     /// ok | downgraded | mismatch | unscorable | not_model（3.9.19 以前还有 other_vendor：别家的那一组最大，现在算疑似降智）
     pub code: &'static str,
-    /// 只供参考：有效回复不到三份、没有校准过的概率、最像的那一组概率不到 40%
+    /// 只供参考：有效回复不到三份（概率是照温度从这几份换算的）、没有概率（只看了第一名）、最像的那一组概率不到 40%
     pub tentative: bool,
-    /// 像要的系列的比例（那一组的概率加起来，0～1；参考库里没有这个系列的模型时是 0，没有校准过的概率时是 None）
+    /// 像要的系列的比例（那一组的概率加起来，0～1；参考库里没有这个系列的模型时是 0，没有概率时是 None）
     pub share: Option<f64>,
     /// 要的系列那一组（参考库里没有这个系列的模型时是 None）
     pub own: Option<Side>,
@@ -134,13 +137,13 @@ fn label_of(series: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// 给要 series 的这一次下结论（threshold：阈值，百分之几）
-pub fn judge(kind: Kind, series: &str, a: &Analysis, threshold: i64) -> Verdict {
-    judge_ranked(kind, series, a.decision, &a.results, threshold)
+/// 给要 series 的这一次下结论（threshold：阈值，百分之几；tau：参考数据校准用的温度，有效回复不到三份时拿它把排序分换成概率）
+pub fn judge(kind: Kind, series: &str, a: &Analysis, threshold: i64, tau: Option<f64>) -> Verdict {
+    judge_ranked(kind, series, a.decision, &a.results, threshold, tau)
 }
 
 /// 同 judge，照排好的结果（results 按排序分从高到低；存着的打分细节里读回来的也行）
-pub fn judge_ranked(kind: Kind, series: &str, decision: Decision, results: &[Ranked], threshold: i64) -> Verdict {
+pub fn judge_ranked(kind: Kind, series: &str, decision: Decision, results: &[Ranked], threshold: i64, tau: Option<f64>) -> Verdict {
     let none = |code| Verdict { code, tentative: false, share: None, own: None, alt: None };
     match decision {
         Decision::Unscorable => return none("unscorable"),
@@ -165,37 +168,45 @@ pub fn judge_ranked(kind: Kind, series: &str, decision: Decision, results: &[Ran
         Group::Series(_) | Group::Older => "lower",
         Group::Vendor(_) => "other",
     };
-    // 每组的概率（没有概率时只看第一名：它那一组算 1）和组里最像的那个模型（results 已经按排序分从高到低）
-    let calibrated = !results.is_empty() && results.iter().all(|r| r.probability.is_some());
-    let mut groups: Vec<(Group, f64, &Ranked)> = Vec::new();
+    // 每个模型的概率：打分时校准过的（三份有效回复）；没有时照参考数据的温度把排序分换成概率（有效回复不到三份：lm-detector
+    // 不给）；连温度也没有时是 None，只看第一名（它那一组算 1）
+    let probs: Option<Vec<f64>> = if !results.is_empty() && results.iter().all(|r| r.probability.is_some()) {
+        Some(results.iter().map(|r| r.probability.unwrap_or(0.0)).collect())
+    } else {
+        tau.filter(|_| !results.is_empty()).map(|t| calibrate(&results.iter().map(|r| r.score).collect::<Vec<_>>(), t))
+    };
+    // 每组的概率和组里最像的那个模型（在 results 里的位置：results 已经按排序分从高到低，组里先出现的就是）
+    let mut groups: Vec<(Group, f64, usize)> = Vec::new();
     for (i, r) in results.iter().enumerate() {
-        let p = if calibrated {
-            r.probability.unwrap_or(0.0)
-        } else if i == 0 {
-            1.0
-        } else {
-            0.0
+        let p = match &probs {
+            Some(ps) => ps[i],
+            None if i == 0 => 1.0,
+            None => 0.0,
         };
         let g = group_of(r);
         match groups.iter_mut().find(|(x, _, _)| *x == g) {
             Some(e) => e.1 += p,
-            None => groups.push((g, p, r)),
+            None => groups.push((g, p, i)),
         }
     }
     let Some(first) = groups.first() else { return none("unscorable") };
-    let side = |(g, p, r): &(Group, f64, &Ranked)| Side {
-        like: match g {
-            Group::Series(s) => label_of(s),
-            Group::Older => r.display_name.clone(),
-            Group::Vendor(name) => name.clone(),
-        },
-        p: calibrated.then_some(*p),
-        dir: dir_of(g),
-        top: Model { id: r.model.clone(), name: r.display_name.clone(), p: r.probability },
+    let calibrated = probs.is_some();
+    let side = |(g, p, i): &(Group, f64, usize)| {
+        let r = &results[*i];
+        Side {
+            like: match g {
+                Group::Series(s) => label_of(s),
+                Group::Older => r.display_name.clone(),
+                Group::Vendor(name) => name.clone(),
+            },
+            p: calibrated.then_some(*p),
+            dir: dir_of(g),
+            top: Model { id: r.model.clone(), name: r.display_name.clone(), p: probs.as_ref().map(|ps| ps[*i]) },
+        }
     };
     let own = groups.iter().find(|g| dir_of(&g.0) == "same").map(side);
     // 别的组里概率最大的（一样大时先出现的、排序分更高的那一组）
-    let alt = groups.iter().filter(|g| dir_of(&g.0) != "same").fold(None::<&(Group, f64, &Ranked)>, |best, g| match best {
+    let alt = groups.iter().filter(|g| dir_of(&g.0) != "same").fold(None::<&(Group, f64, usize)>, |best, g| match best {
         Some(b) if b.1 >= g.1 => Some(b),
         _ => Some(g),
     });
@@ -203,7 +214,7 @@ pub fn judge_ranked(kind: Kind, series: &str, decision: Decision, results: &[Ran
     let share = calibrated.then(|| own.as_ref().and_then(|o| o.p).unwrap_or(0.0));
     let code = match share {
         Some(s) => code_for(s, threshold, alt.as_ref().map(|a| a.dir)),
-        // 没有概率：排第一的那个模型那一组定
+        // 没有概率（参考数据的校准和检测器对不上）：排第一的那个模型那一组定
         None => match dir_of(&first.0) {
             "same" => "ok",
             "higher" => "mismatch",
@@ -278,33 +289,33 @@ mod tests {
                 ranked("deepseek-v4-pro", "deepseek", Some(0.1)),
             ],
         );
-        let v = judge(Kind::Claude, "fable", &a, 60);
+        let v = judge(Kind::Claude, "fable", &a, 60, None);
         assert_eq!((v.code, v.tentative), ("ok", false));
         assert!((v.share.unwrap() - 0.6).abs() < 1e-12);
         let own = v.side().unwrap();
         assert_eq!((own.like.as_str(), own.dir, own.top.name.as_str()), ("Fable", "same", "claude-fable-5.1"));
         // 比这一份严的阈值：疑似降智，说的是除了 Fable 以外最像的那一组（Opus，更低的系列）
-        let v = judge(Kind::Claude, "fable", &a, 61);
+        let v = judge(Kind::Claude, "fable", &a, 61, None);
         assert_eq!(v.code, "downgraded");
         let alt = v.side().unwrap();
         assert_eq!((alt.like.as_str(), alt.dir, alt.p), ("Opus", "lower", Some(0.3)));
         // 要 Opus：像 Opus 的只有 30%，最像的另一组是更高的 Fable，不算降智
-        let v = judge(Kind::Claude, "opus", &a, 60);
+        let v = judge(Kind::Claude, "opus", &a, 60, None);
         assert_eq!((v.code, v.side().map(|s| s.like.as_str())), ("mismatch", Some("Fable")));
-        assert_eq!(judge(Kind::Claude, "opus", &a, 30).code, "ok", "阈值低：正常");
+        assert_eq!(judge(Kind::Claude, "opus", &a, 30, None).code, "ok", "阈值低：正常");
         // Sonnet 最大：降智
         let b = analysis(
             Decision::Scored,
             vec![ranked("claude-sonnet-5.5", "claude", Some(0.7)), ranked("claude-fable-5.2", "claude", Some(0.3))],
         );
-        let v = judge(Kind::Claude, "fable", &b, 60);
+        let v = judge(Kind::Claude, "fable", &b, 60, None);
         assert_eq!((v.code, v.side().map(|s| s.like.as_str()), v.share), ("downgraded", Some("Sonnet"), Some(0.3)));
         // 别家最大：也算疑似降智（3.9.19 以前是 other_vendor）
         let c = analysis(
             Decision::Scored,
             vec![ranked("deepseek-v4-pro", "deepseek", Some(0.55)), ranked("claude-fable-5.2", "claude", Some(0.45))],
         );
-        let v = judge(Kind::Claude, "fable", &c, 60);
+        let v = judge(Kind::Claude, "fable", &c, 60, None);
         let alt = v.side().unwrap();
         assert_eq!(
             (v.code, alt.like.as_str(), alt.dir, alt.top.name.as_str()),
@@ -319,9 +330,9 @@ mod tests {
                 ranked("gemini-4-carbon", "gemini", Some(0.094)),
             ],
         );
-        let v = judge(Kind::Agy, "neon", &d, 60);
+        let v = judge(Kind::Agy, "neon", &d, 60, None);
         assert_eq!((v.code, v.side().map(|s| s.like.as_str())), ("downgraded", Some("Hydrogen")));
-        assert_eq!(judge(Kind::Agy, "neon", &d, 45).code, "ok", "Gemini 的阈值设低了：正常");
+        assert_eq!(judge(Kind::Agy, "neon", &d, 45, None).code, "ok", "Gemini 的阈值设低了：正常");
     }
 
     #[test]
@@ -340,32 +351,63 @@ mod tests {
     fn merged_labels_and_older_models() {
         // gpt-6-astra 和 gpt-6.1-sol 合在一起收的：要 Astra、要 Sol 都算对得上
         let a = analysis(Decision::Scored, vec![ranked("gpt-6-astra", "gpt", Some(0.8)), ranked("gpt-6-luna", "gpt", Some(0.2))]);
-        assert_eq!(judge(Kind::Codex, "astra", &a, 60).code, "ok");
-        assert_eq!(judge(Kind::Codex, "sol", &a, 60).code, "ok");
+        assert_eq!(judge(Kind::Codex, "astra", &a, 60, None).code, "ok");
+        assert_eq!(judge(Kind::Codex, "sol", &a, 60, None).code, "ok");
         // 认不出系列的旧型号：降智，像的是那个型号
         let b = analysis(Decision::Scored, vec![ranked("gpt-5.4", "gpt", Some(0.9)), ranked("gpt-6.2-sol", "gpt", Some(0.1))]);
-        let v = judge(Kind::Codex, "sol", &b, 60);
+        let v = judge(Kind::Codex, "sol", &b, 60, None);
         assert_eq!((v.code, v.side().map(|s| (s.like.as_str(), s.dir))), ("downgraded", Some(("gpt-5.4", "lower"))));
         let c = analysis(
             Decision::Scored,
             vec![ranked("gemini-3.5-flash", "gemini", Some(0.6)), ranked("gemini-4-carbon", "gemini", Some(0.4))],
         );
-        assert_eq!(judge(Kind::Agy, "carbon", &c, 60).code, "downgraded");
+        assert_eq!(judge(Kind::Agy, "carbon", &c, 60, None).code, "downgraded");
         // 参考库里没有要的系列：比例是 0
-        let v = judge(Kind::Agy, "carbon", &analysis(Decision::Scored, vec![ranked("gemini-4-neon", "gemini", Some(1.0))]), 60);
+        let v =
+            judge(Kind::Agy, "carbon", &analysis(Decision::Scored, vec![ranked("gemini-4-neon", "gemini", Some(1.0))]), 60, None);
         assert_eq!((v.code, v.share, v.own.is_none()), ("downgraded", Some(0.0), true));
     }
 
     #[test]
+    fn fewer_replies_use_the_reference_temperature() {
+        // 有效回复不到三份：lm-detector 不给概率，照参考数据的温度把排序分换成概率，一样算比例、比阈值，只供参考
+        let scored = |model: &str, family: &str, score: f64| Ranked { score, ..ranked(model, family, None) };
+        let a = analysis(
+            Decision::Partial,
+            vec![
+                scored("claude-opus-5.5", "claude", 2.0),
+                scored("claude-fable-5.2", "claude", 1.0),
+                scored("deepseek-v4-pro", "deepseek", 0.0),
+            ],
+        );
+        let p = calibrate(&[2.0, 1.0, 0.0], 3.0);
+        let v = judge(Kind::Claude, "opus", &a, 60, Some(3.0));
+        assert_eq!((v.code, v.tentative, v.share.map(percent)), ("ok", true, Some(95)));
+        assert_eq!(v.side().map(|s| (s.like.as_str(), s.top.p)), Some(("Opus", Some(p[0]))));
+        // 要 Fable：像 Fable 的只有 5%，最像的另一组是更低的 Opus：疑似降智（不再只看第一名、不管阈值）
+        let v = judge(Kind::Claude, "fable", &a, 60, Some(3.0));
+        assert_eq!((v.code, v.share.map(percent)), ("downgraded", Some(5)));
+        assert_eq!(v.side().map(|s| (s.like.as_str(), s.p)), Some(("Opus", Some(p[0]))));
+        assert_eq!(judge(Kind::Claude, "fable", &a, 5, Some(3.0)).code, "ok", "阈值照样管得着");
+        // 打分时校准过的（三份有效回复）照打分的概率，不拿温度重算
+        let b = analysis(
+            Decision::Scored,
+            vec![ranked("claude-fable-5.2", "claude", Some(0.7)), ranked("claude-opus-5.5", "claude", Some(0.3))],
+        );
+        assert_eq!(judge(Kind::Claude, "fable", &b, 60, Some(3.0)).share, Some(0.7));
+    }
+
+    #[test]
     fn without_probabilities_the_first_decides_and_it_is_tentative() {
+        // 参考数据的校准和检测器对不上（没有温度）：只看第一名，没有比例
         let a = analysis(
             Decision::Partial,
             vec![ranked("claude-opus-5.5", "claude", None), ranked("claude-fable-5.2", "claude", None)],
         );
-        let v = judge(Kind::Claude, "fable", &a, 60);
+        let v = judge(Kind::Claude, "fable", &a, 60, None);
         assert_eq!((v.code, v.tentative, v.share), ("downgraded", true, None));
         assert_eq!(v.side().map(|s| (s.like.as_str(), s.p)), Some(("Opus", None)));
-        assert_eq!(judge(Kind::Claude, "fable", &a, 1).code, "downgraded", "没有比例：阈值管不着");
+        assert_eq!(judge(Kind::Claude, "fable", &a, 1, None).code, "downgraded", "没有比例：阈值管不着");
         let low = analysis(
             Decision::Scored,
             vec![
@@ -374,10 +416,10 @@ mod tests {
                 ranked("claude-sonnet-5.5", "claude", Some(0.32)),
             ],
         );
-        let v = judge(Kind::Claude, "fable", &low, 30);
+        let v = judge(Kind::Claude, "fable", &low, 30, None);
         assert_eq!((v.code, v.tentative), ("ok", true), "最像的一组也不到 40%：只供参考");
-        assert_eq!(judge(Kind::Claude, "fable", &analysis(Decision::Unscorable, Vec::new()), 60).code, "unscorable");
-        assert_eq!(judge(Kind::Claude, "fable", &analysis(Decision::NotModel, Vec::new()), 60).code, "not_model");
+        assert_eq!(judge(Kind::Claude, "fable", &analysis(Decision::Unscorable, Vec::new()), 60, None).code, "unscorable");
+        assert_eq!(judge(Kind::Claude, "fable", &analysis(Decision::NotModel, Vec::new()), 60, None).code, "not_model");
     }
 
     #[test]

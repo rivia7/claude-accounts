@@ -319,8 +319,8 @@ fun Texts.fingerprintVerdict(v: String): String =
     }
 
 /**
- * 结论的小标签：比出来的带着回答像要的模型的比例（「正常 92%」「疑似降智 22%」，Mac 的 Texts.fingerprintLabel）；没有比例的（旧的结论、
- * 旧版的宿主）只有结论
+ * 结论的小标签：比出来的带着回答像要的模型的比例（「正常 92%」「疑似降智 22%」，Mac 的 Texts.fingerprintLabel；只供参考的也带）；没有比例的
+ * （旧的结论、参考数据的校准对不上的、旧版的宿主）只有结论
  */
 fun Texts.fingerprintLabel(m: AccountFingerprint.Model): String {
     val v = fingerprintVerdict(m.shownVerdict)

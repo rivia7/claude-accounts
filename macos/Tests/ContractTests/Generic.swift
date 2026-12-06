@@ -1178,6 +1178,19 @@ func genericFingerprint(_ name: String, _ d: Data) -> FingerprintDoc? {
                   })
         }
     }
+    // 套餐不含、没有问的系列（not_in_plan，PROTOCOL 3.6）：一道都没问，账号用不了这个模型，说明里说是哪个套餐不含
+    for (i, a) in doc.accounts.enumerated() {
+        let ra = i < rawAccounts.count ? rawAccounts[i] : [:]
+        for (r, rr) in [(a.result, ra["result"]), (a.last, ra["last"])] {
+            guard let r, let rawModels = (rr as? [String: Any])?["models"] as? [[String: Any]] else { continue }
+            for m in rawModels {
+                guard let plan = m["not_in_plan"] as? String else { continue }
+                let got = r.models.first { $0.series == m["series"] as? String }
+                check("\(name) \(a.key) 套餐不含的 \(got?.label ?? "?")（not_in_plan）一道都没问，说账号用不了这个模型、是哪个套餐不含",
+                      got.map { $0.asked == 0 && $0.shownVerdict == .unavailable && ($0.note ?? "").hasPrefix("\(plan) 套餐不含") } ?? false)
+            }
+        }
+    }
     knownEnums(name, auditFingerprint(doc))
     return doc
 }

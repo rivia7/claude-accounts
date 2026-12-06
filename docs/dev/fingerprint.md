@@ -10,6 +10,10 @@ ChatGPT 查 Astra、Sol，Gemini 查 Carbon、Neon。同一天又定了「禁止
 - 说法是「疑似降智」，不说「有没有被偷偷换成别的模型」；「为 Claude / ChatGPT / Gemini 分别在全局设置中增加一个判断是否正常的阈值, 默认为 60%, 并在最终 GUI 结果中展示比例」。见「结论」「阈值」「界面」。
 - 「模型检测的多个账号之间禁止并行，必须要排队，且保持一定的随机时间间隔」：这台设备上一次只检测一个账号，上一个查完随机隔 1～3 分钟再开始下一个。见「排队」。
 
+2026-12-06 维护者问「检测低于阈值的时候，为什么也是黄色，且不显示比例」（那时有效回复不到三份的只看第一名、不说比例，只供参考的画成橙的）：改成有效回复不到三份的也算比例、比阈值，颜色只看结论。见「结论」「界面」。
+
+2026-12-06 又要：「对于非最高级订阅，如果不支持旗舰模型调用，则不再测试，对于 Claude / ChatGPT / Gemini 各自查询官方文档构造一个映射表」。照三家的官方文档列了一张表，套餐不含的模型不再检测。见「套餐和模型」。
+
 四端都有：
 - 命令行：`cca [codex|agy] fingerprint [账号…] [--json]`
 - Mac App：账号页的「模型检测」
@@ -89,6 +93,46 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 工作目录是 `~/.cca/fingerprint/work`：cca 自己的空目录，几个账号共用，会话记录和用户自己的项目分开。
 
+## 套餐和模型
+
+`plans.rs`。最高一档的套餐（`plan_tier` 是 `premium`：Claude 的 Ultra、ChatGPT 的 Pro 500、Gemini 的 Ultra）照常检测。别的套餐，官方文档说不含、或者要另外付费的那个模型不检测：问了只会是「要另外付费」「用不了这个模型」，白占排队的时间，要另外付费的还可能真的扣钱（Claude Code 在 Pro 上要 Fable 会弹「Fable now runs on usage credits」的框）。
+
+2026-12-06 照官方文档查的（✓ 含在套餐的额度里，付费：要另外付费，✗ 没有）：
+
+| Claude | Fable 5.2 | Opus 5.5 |
+|---|---|---|
+| Free | ✗ | ✗（Free 用不了 Claude Code） |
+| Pro、Team 的标准席位 | 付费（usage credits） | ✓ |
+| Max、Team Premium | ✓（最多每周额度的一半） | ✓ |
+| Ultra | ✓ | ✓ |
+| Enterprise、Edu | 看席位、看管理员开没开：照常检测 | 照常检测 |
+
+| ChatGPT | GPT-6.2 Astra | GPT-6.2 Sol |
+|---|---|---|
+| Free、Go | ✗（只有 GPT-6 Luna） | ✗ |
+| Plus、Pro 100 / 200 / 500、Business、Business Premium | ✓ | ✓ |
+| Enterprise、Edu | 管理员开了才有：照常检测 | 同左 |
+
+| Gemini | Gemini 4 Carbon | Gemini 4 Neon |
+|---|---|---|
+| Free、Plus | ✗（只有 Hydrogen） | ✗ |
+| Pro（付费的）、Ultra | ✓ | ✓ |
+| Pro 的普通试用 | ✗，可是认不出是不是试用：照常检测 | 同左 |
+| Legacy、Standard（Gemini Code Assist 的档位） | 文档没说：照常检测 | 同左 |
+
+来源（2026-12-06 读的）：
+- Claude：[Claude Fable models on your plan](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan)、[Plans & pricing](https://claude.com/pricing)、[What is the Ultra plan?](https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan)
+- ChatGPT：[Codex pricing](https://learn.chatgpt.com/docs/pricing)（「GPT-6.2 Astra and GPT-6.2 Sol are available on Plus, Pro, Business, Enterprise, and Edu」）、[Models](https://learn.chatgpt.com/docs/models)（「On Free and Go plans, choose GPT-6 Luna」）、[ChatGPT Work and Codex](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex)
+- Gemini：[Choose a model](https://antigravity.google/docs/models/)（「Gemini 4 Neon isn’t available on Free and Plus plans」「Gemini 4 Carbon is included on paid Google AI Pro plans」）、[Plans](https://antigravity.google/docs/plans/)
+
+- 套餐和 `_gui state` 的 `plan`、`plan_tier` 一样取：用量缓存里的套餐，没有就用登录身份里的。Claude 照种类和额度档位认（`claude_plan_parts`、`claude_plan_tier`：显示的叫法是官方给的，改了名也认得）；ChatGPT、Gemini 照 cca 显示的叫法（`CODEX_PLANS`、`AGY_TIERS`），叫法改了表跟着改（单元测试查表里的名字 cca 都认得）。
+- 表里没有的套餐、认不出的套餐、第三方 API 账号照常检测（不猜）。
+- 不检测的那个系列：`verdict` 是 `unavailable`（账号用不了这个模型），`asked` 是 0，`note` 是「Pro 套餐不含 Fable（要另外付费），不检测」「Free 套餐不含 Astra，不检测」，结果里多一项 `not_in_plan`（检测时套餐的叫法，PROTOCOL 3.6）。App、手机照 `note` 说，不用改。
+- 两个系列都不含（Claude 的 Free，ChatGPT 的 Free、Go，Gemini 的 Free、Plus）：`fp-sample` 一开始就记下结论、退出，不排队、不占着、不起会话，也不等上一个检测后的间隔（`fp_one` 核实出口那几步在它前面，照旧做）。
+- 这样的结论也存下、算一次检测（2 小时内不再主动查，这半天不再自动查），和别的「账号用不了这个模型」一样：不算数的不存，账号页上就看不到为什么没查。
+- 套餐改了：下一次检测照新的套餐（自动检测每半天一次）；存着的结论照检测时的说。
+- 官方改了套餐、换了模型：照文档改 `PLANS` 和这一节（`.claude/rules/fingerprint.md` 列着）。
+
 ## 频率
 
 `limit.rs`。
@@ -139,7 +183,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - 同一家的别的系列各一组
   - 认不出系列的旧型号合成一组
   - 别家的按家分组
-- 有校准过的概率时，要的那个系列那一组的概率加起来是「回答像要的模型的比例」（`share`），四舍五入到百分之几和阈值比（「阈值」，默认 60%）：
+- 要的那个系列那一组的概率加起来是「回答像要的模型的比例」（`share`），四舍五入到百分之几和阈值比（「阈值」，默认 60%）：
 
   | 比例 | 除了要的系列，概率最大的那一组 | 结论 |
   |---|---|---|
@@ -147,7 +191,10 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   | 低于阈值 | 同一家更高的系列 | `mismatch`（和要的不一样，不算降智） |
   | 低于阈值 | 同一家更低的系列、旧型号、别家 | `downgraded`（疑似降智） |
 
-- 没有校准过的概率时只看第一名：它那一组是要的系列 `ok`，更高的系列 `mismatch`，别的 `downgraded`。没有比例，不管阈值。
+- 概率从哪来：
+  - 三份有效回复：打分时校准过的（lm-detector 的闭集概率）
+  - 一两份有效回复：lm-detector 不给概率（`analysis.rs` 照它，一致性测试逐项对），`verdict.rs` 照参考数据校准用的同一个温度（`data.calibration` 的 `tau`）把这几份的排序分换成概率（`ranker::calibrate`），一样算比例、比阈值。4.0.0 及以前这时只看第一名、不说比例
+  - 参考数据的校准和检测器对不上（没有温度）：只看第一名，它那一组是要的系列 `ok`，更高的系列 `mismatch`，别的 `downgraded`；没有比例，不管阈值
 - `other_vendor`（像别家的模型）是 3.9.19 及以前单列的：现在像别家的也算疑似降智，不再记它；以前记下的照样认，说成「疑似降智」。
 - 两边最像的那一组都存着（`own`：要的系列；`alt`：除了它概率最大的，带着 `dir`：`higher`、`lower`、`other`）。结论照哪一边说 `like`、`confidence`、`top`：正常的说要的系列，别的说 `alt`。
 
@@ -156,18 +203,19 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - Claude：fable > opus > sonnet > haiku
   - GPT：astra > sol > terra > luna
   - Gemini：carbon > neon > argon > hydrogen（只知道 Carbon 在 Neon 上面，别的都当作更低）
-- 下面几种情况结论只供参考（`tentative`）：
-  - 有效回复不到三份
-  - 没有校准过的概率：这时只看第一名
+- 下面几种情况结论只供参考（`tentative`：说明里接「，仅供参考」，颜色照结论）：
+  - 有效回复不到三份（比例是照温度从这几份换算的）
+  - 没有概率：这时只看第一名
   - 概率最大的那一组不到 40%
 
 **没打成分的**：
 - 有效回复不够是 `unscorable`；数像程序生成的是 `not_model`（这两个是 lm-detector 判的）。
 - 一份有效回复都没有时，照最要紧的失败原因（`report.rs` 的 `FAIL_ORDER`）：
   - 没登录：`login`
-  - 工具报错用不了、换成了别的模型：`unavailable`（`note` 写「Codex 改用了 …」）。订阅用不了也算这一种：Claude Code 记下的「can't use your Claude subscription, usually because a payment is past due」（会话记录里 `error` 是 `oauth_org_not_allowed`）
+  - 工具报错用不了、换成了别的模型：`unavailable`（`note` 写「Codex 改用了 …」）。订阅用不了也算这一种：Claude Code 记下的「can't use your Claude subscription, usually because a payment is past due」（会话记录里 `error` 是 `oauth_org_not_allowed`）。套餐不含、没有问的也是这一种（见「套餐和模型」）
   - 额度用完：`limit`
   - 回复前用了工具：`unscorable`
+  - 回复是空的（工具记下这一轮完了，可是一个字都没有：真账号上 ChatGPT 的 Free 账号就是这样，Codex 连模型都没记下）：`unscorable`，`note` 写「回复是空的」，屏幕上最后的字留在这道题的 `detail` 里备查。空白的回复不算有效回复（4.0.0 及以前算，结果是「有效的回答不够」）；不停下，三道照样问完（同回复前用了工具）。算判断不了而不是没检测成：算一次检测，不然自动检测每半小时又来一遍，照样是空的
   - 别的：`failed`
 
 **存在哪**：账号目录的 `fingerprint.json`（600）。
@@ -186,7 +234,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - Mac App：设置里的「模型检测」，每种工具一个下拉（30%～95%，5 一档，`choices`；终端里改成了别的数时也列着它）。
   - 手机：那台电脑名字右边的「⋯」里「模型检测的阈值」，每种工具一个子菜单（Android 在同一个菜单里换一层；远程管理的 `fp_threshold`，launch.md「远程管理」；只列这台手机看得到账号的工具）。
 - 改了以后已有的结果也照新的阈值说，不用再检测：`fingerprint.json` 存着比例和两边的细节，`_gui state`、`--json`、给手机的 `fp` 读的时候照现在的阈值重新下结论（`report.rs` 的 `view_of` → `rejudge`）。存着的文件不改。经 Team 拿到的别的设备的结论也照这台设备的阈值说。改完马上放一轮手机上的账号的状态（`status_kick`）。
-- 3.9.19 以前存的结论没有比例（`upgrade`）：这台设备上检测的（有打分细节）照细节重新算；别的设备检测的，正常的把把握当比例（那时正常的把握就是要的系列那一组的概率），别的照存着的说、不显示比例。
+- 存着的结论没有比例的（`upgrade`）：3.9.19 以前存的，和 3.9.20～4.0.0 存的有效回复不到三份的。这台设备上检测的（有打分细节）照细节重新算，有效回复不到三份的要温度（`tau_for`）：先找同一次检测里打出分的系列记下的（打分细节的 `calibration.tau`），没有时读这台设备缓存的参考数据的开头（`data::cached_calibration`，同一份参考数据才用：`data.sha256` 对得上；一次 `_gui state` 只读一次）；别的设备检测的，正常的把把握当比例（3.9.19 以前正常的把握就是要的系列那一组的概率），别的照存着的说、不显示比例。
 - 界面拿到的：`_gui state` 的 `config.fingerprint_threshold`（PROTOCOL 2.2：默认的、范围、给选的、三种工具现在的）；手机经账号的状态拿到同一份（`fp_threshold`，remote.md「手机上的账号」）。每个系列的结果里也带着下结论用的 `threshold`。
 
 ## 排队
@@ -221,10 +269,10 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 做完弹一句（「模型检测：Fable 正常 92% · Opus 疑似降智 22%」）；有疑似降智时用提醒的样子。没检测的（刚检测过、正在检测）弹 cca 说的那一句（`skipped.text`），一个都没检测成时弹 cca 说的原因。
 - 设置里的「模型检测」：Claude、ChatGPT、Gemini 的阈值各一个下拉（只列 App 里显示的工具），下面一句说阈值是什么（`Texts.fingerprintThresholdCaption`）；选了运行 `cca [codex|agy] fingerprint threshold 百分比`，做完再读一次 `state`。
 - App 不定时跑：自动检测是 cca 自己做的。
-- 颜色（`Palette.fingerprint`）：
+- 颜色（`Palette.fingerprint`，只看结论：只供参考的也一样，4.0.0 及以前的 App 把它画成橙的）：
   - 绿：正常
   - 红：疑似降智（以前记下的「像别家的模型」也是）
-  - 橙：仅供参考的，和要的不一样、判断不了、额度用完了
+  - 橙：和要的不一样、判断不了、额度用完了
   - 灰：别的
 
 **手机**：
@@ -233,7 +281,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - `fp_can`：能检测，只给能远程管理的手机
   - `fpb`：正在检测、排着队（哪台设备、从什么时候、`queued`），给所有手机
   - 那台电脑的 `fp_threshold`（三种工具的阈值、给选的），给所有手机
-- 账号页「模型检测」（iPhone `AccountDetailView` 的 `FingerprintSection`，Android `AccountDetail.kt` 的同名一块）和 Mac 的说法一样（标签带比例、百分比是什么那一行、排着队）；百分比那一行能远程管理时说「可在电脑名字右边的「⋯」里改」，不能时说「在电脑上的 cca 设置里改」。正在检测、排着队、`next` 还没到时「检测模型」灰着。
+- 账号页「模型检测」（iPhone `AccountDetailView` 的 `FingerprintSection`，Android `AccountDetail.kt` 的同名一块）和 Mac 的说法、颜色一样（标签带比例、百分比是什么那一行、排着队）；百分比那一行能远程管理时说「可在电脑名字右边的「⋯」里改」，不能时说「在电脑上的 cca 设置里改」。正在检测、排着队、`next` 还没到时「检测模型」灰着。
 - 能远程管理时，电脑名字右边的「⋯」里有「模型检测的阈值」（「阈值」）。
 - 能远程管理时，点「检测模型」发远程管理的 `fingerprint`（launch.md「远程管理」）：
   - 电脑过 15 秒回 `pending` 以后，手机记下请求的时间，显示「正在检测」，直到账号的状态里来了更新的结论（最多 30 分钟，`fingerprintAskFor`）。请了 5 分钟以后电脑封的状态里既没在检测、也没有新的结论，就当这次没检测（`fingerprintStartIn`：同一时刻别的设备先占住了这一类）。
@@ -245,14 +293,15 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 **单元**（`cargo test`）：
 - `fingerprint/tests.rs`：解析数字的用例照 lm-detector 的 `sdk/conformance/parse.json`。
-- `verdict.rs`：分组、先后、仅供参考。
-- `sample.rs`：三种会话记录、终端查询的回答、「Credits」框和订阅欠费的说法、退出时不会一直等（不理 Ctrl+C 和 SIGTERM、一直往终端里写的进程）。
-- `report.rs`。
+- `verdict.rs`：分组、先后、仅供参考；有效回复不到三份照温度算比例、比阈值，没有温度时只看第一名。
+- `sample.rs`：三种会话记录、终端查询的回答、「Credits」框和订阅欠费的说法、退出时不会一直等（不理 Ctrl+C 和 SIGTERM、一直往终端里写的进程）、空回复（Codex 记下这一轮完了却没有回复、Claude Code 记下空的正文）不算有效回复。
+- `plans.rs`：三家的表（Pro、Team 的 Fable 要另外付费，Free、Go、Plus 两个都没有，Enterprise 这些照常检测），最高一档总是检测，Claude 照种类和额度档位认套餐，表里的名字 cca 都认得。
+- `report.rs`：套餐不含、没有问的系列（`not_in_plan`）说成账号用不了这个模型，说明里说是哪个套餐不含。
 - `limit.rs`：半天从几点起、该不该查（`decide`）、算不算数、记录封好解开（别的账号的编号解不开）。
 - `status.rs`：给手机的 `fp` 带 `by`、`auto`、`next`，比例到 0.01、阈值是整数（不在范围里的不给）；正在检测的 `fpb` 带 `queued`；那台电脑的 `fp_threshold`。
 - `threshold.rs`：认得的写法（`70`、`70%`、`default`），config.json 里不像样的照默认。
 - `queue.rs`：隔多久的范围（`CCA_FP_PAUSE`）。
-- `report.rs` 的 `verdicts_follow_the_threshold_when_read`：阈值改严、改松以后照新的说，存着的不动；3.9.19 以前存的照把握或打分细节算出比例。
+- `report.rs` 的 `verdicts_follow_the_threshold_when_read`：阈值改严、改松以后照新的说，存着的不动；3.9.19 以前存的照把握或打分细节算出比例；4.0.0 及以前存的有效回复不到三份的照同一次检测记下的温度补上，没有温度时照存着的说。
 - `ops.rs`：远程管理的 `fp_threshold`（工具、1～99）。
 
 **suite**：
@@ -268,6 +317,9 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 假的参考数据（`cca-test fp-data`）：照 lm-detector 的格式造的小参考库，第 i 个模型认除以模型个数余 i 的那一类数。
 - 假的 claude / codex / agy 的检测会话（`tests/tool/fake/fp.rs`）：照 `$CCA_T/fp_map` 回答，`fp.log` 记下每道题的参数。
 - 测的有：下载、镜像、缓存，三种工具的参数和环境，各种结论，跳过的原因和事件，Ctrl-C，`_gui state`。
+- 套餐（「套餐和模型」）：Claude 的 alice 改成 Pro，只问 Opus，Fable 说「Pro 套餐不含 Fable（要另外付费），不检测」，state 里有 `not_in_plan`；ChatGPT 的 dave 用量缓存里的套餐改成 free，两个都不问、不排队，不等上一个检测后的间隔（`CCA_FP_PAUSE=30` 也马上结束），结论存下、2 小时内不再查；Gemini 的 alice 登录 token 的档位改成 `g1-plus-tier`，两个都不问。前两个的 `--json` 存成 `guifx/fingerprint_plan.json`、`fingerprint_plan_free.json`，10h 的契约测试查套餐不含的系列一道都没问、说是哪个套餐不含。
+- 空回复（假 codex 的 `empty`，照真账号上 ChatGPT 的 Free 账号记下的样子）：0/3 有效、判断不了、说回复是空的，三道照样问完，结论存下。
+- 只有一份有效回复（`CCA_FP_ASKS=1`）：照参考数据的温度算比例、比阈值，注明仅供参考；拿掉存着的比例再读（4.0.0 及以前存的那样），照缓存的参考数据补上、和检测时算的一样，存着的文件不改；参考数据对不上时照存着的说。
 - 阈值：`cca fingerprint threshold` 说默认的 60% 和怎么改；改成 70 以后 config.json 只记 Claude 的、`result` 事件带着那句话，已有的结果照 70% 说（`_gui state` 里比例 65% 的从正常变成疑似降智），`config.fingerprint_threshold` 是三种工具各自的；`cca codex fingerprint threshold 45%` 只改 ChatGPT 的；`default` 改回去，全是默认的去掉这一项；不在 1～99 的不改、说能写什么。表格最后一行说阈值。
 - 排队：前面有检测在做时后来的排着（不起会话，`fingerprint_busy.queued`），排着队的账号再检测说在排队（`fp_busy`）；排着时 Ctrl-C 退出码 130、号收回；前面的做完接着检测，开始前说排在几个后面；两条命令同时检测两个账号，问题不交错，中间至少隔 `CCA_FP_PAUSE` 秒（假工具在 `fp.log` 每行记 `t=`）。
 - 频率：同一个账号接着检测的用例带 `CCA_FP_GAP=0`。2 小时内再检测：退出码 1、一行「几点在哪台设备上检测过，几点以后可以再检测」、不起会话、`fp_recent` 事件、`--json` 的 `skipped`；`fingerprint.json` 记着 `by`、`kind`，state 的 `next_epoch` 是 2 小时以后。检测卡住时再检测同一个账号：`fp_busy`，state 的 `fingerprint_busy`。
@@ -280,9 +332,9 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 **手机那一头**：
 - `tests/remote_launch.rs`：远程管理的 `fingerprint`、`fp_threshold` 运行哪条命令；检测模型跑着的时候别的远程管理照样做（不回 `running`）。
 - `tests/kit/phone.rs`（`ios_kit`、`android_kit` 共用）：ccaguest 发 `fingerprint`、`fp_threshold`，账号的状态里的 `fp`、`fp_can`，那台电脑的 `fp_threshold`（真的 cca 给的默认值）。
-- `ios/Tests/KitTests`、`android/guest` 的 KitTests（一项对一项）：解析、清理；`fp` 的 `by`、`auto`、`next`、`share`、`threshold`，`fpb` 的 `queued`，`fp_threshold`，`ManageOp.fpThreshold` 出的 JSON。
-- Android 的单元测试：`TextsTest` 的几句说法（标签带比例、详情、百分比那一行、排着队、阈值的几样）；`LaunchManageTest` 请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测，「⋯」里列哪几种工具的阈值，改阈值（改好了、本来就是、改回默认，下一轮的状态里结论照新的阈值说）；`AccountPagesTest` 等结论的几种情况（结论来了、过了 30 分钟、5 分钟还没开始）、演示的几个账号、演示里排队和改了阈值重判。截图：能请电脑检测的账号页滚到「模型检测」（`account-fp`）、只能看的（`account-fp-view`），「⋯」里阈值的两层（`machine-fp`、`machine-fp-claude`）。
-- Mac 的契约测试（`FlowTests`、`UnitTests`）：几句说法（标签带比例、详情、百分比那一行、最下面那一行、灰着的原因、别处在检测、排着队），设置里的阈值（解码、选项、改了运行的命令），`fp_recent`、`fp_busy`、`fp_threshold` 几个码。
+- `ios/Tests/KitTests`、`android/guest` 的 KitTests（一项对一项）：解析、清理，套餐不含的那一项；`fp` 的 `by`、`auto`、`next`、`share`、`threshold`，`fpb` 的 `queued`，`fp_threshold`，`ManageOp.fpThreshold` 出的 JSON。
+- Android 的单元测试：`TextsTest` 的几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、排着队、阈值的几样）；`LaunchManageTest` 请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测，「⋯」里列哪几种工具的阈值，改阈值（改好了、本来就是、改回默认，下一轮的状态里结论照新的阈值说）；`AccountPagesTest` 等结论的几种情况（结论来了、过了 30 分钟、5 分钟还没开始）、演示的几个账号、演示里排队和改了阈值重判。截图：能请电脑检测的账号页滚到「模型检测」（`account-fp`）、只能看的（`account-fp-view`），「⋯」里阈值的两层（`machine-fp`、`machine-fp-claude`）。
+- Mac 的契约测试（`FlowTests`、`UnitTests`）：几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、最下面那一行、灰着的原因、别处在检测、排着队），设置里的阈值（解码、选项、改了运行的命令），`fp_recent`、`fp_busy`、`fp_threshold` 几个码。
 
 **离线实测**（2026-12-04）：临时 HOME，假接口（Messages API、Responses SSE），用 `fp-sample` 起真的 Claude Code 2.1.336 和 Codex 0.174.0 的交互会话。题目交出去了，回复和实际用的模型都从会话记录里读出来了。
 
@@ -295,5 +347,5 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 ## 没核实的
 - 真账号上结论准不准。参考库是直接调接口收的，工具的会话多带了它们自己的东西：Claude Code 加了 `--safe-mode` 以后还剩下的、Codex 关不掉的那几段、agy 的整段系统提示。会不会让回复偏开，还没量过。真账号上 Codex、agy 的四个系列都判成了正常（agy 的把握 47%–71%，比 Codex 低）。
-- 订阅里带不带 Fable：欠费的那个 Max 账号的框说 Fable 5.2「purchased separately from your plan」，Ultra 账号能直接用。不欠费的 Max 账号怎样，还不知道；要另外付费的话，那种账号的旗舰只能说用不了这个模型。
+- 套餐表照的是官方文档（「套餐和模型」），跳过的那一步还没在真账号上跑过。12-05 的结果和表对得上：三个 Pro 的 Claude 账号要 Fable 都是「要另外付费」，Max 账号的 Fable 正常（98%，不欠费的 Max 含 Fable；那个欠费的 Max 账号弹的是「要另外付费」）；Free 的 ChatGPT 账号要 Astra、Sol 拿到的是空回复（那时空的也算有效回复，结果是「有效的回答不够」；现在 Free 照套餐表不检测，别的账号遇到空回复说「回复是空的」）。
 - 参考库里有没有工具现在给的那几个版本：没有的话，只能比到同系列的旧版本（版本不细分，照样算正常），也可能认错。

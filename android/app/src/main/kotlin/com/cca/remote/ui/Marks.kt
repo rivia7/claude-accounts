@@ -72,11 +72,14 @@ fun Palette.health(r: String): Color =
         else -> SystemGray
     }
 
-/** 模型检测的结论（Mac App 的 Palette.fingerprint）：正常绿、疑似降智和像别家的红、说不准的橙；只供参考的不上红绿（橙） */
-fun Palette.fingerprint(v: String, tentative: Boolean = false): Color =
+/**
+ * 模型检测的结论（Mac App 的 Palette.fingerprint）：正常绿、疑似降智（以前记下的「像别家的模型」也是）红，和要的不一样、判断不了、
+ * 额度用完了橙。只看结论：只供参考的也一样，只在后面的说明里注明
+ */
+fun Palette.fingerprint(v: String): Color =
     when (v) {
-        "ok" -> if (tentative) orange else green
-        "downgraded", "other_vendor" -> if (tentative) orange else red
+        "ok" -> green
+        "downgraded", "other_vendor" -> red
         "mismatch", "unscorable", "not_model", "limit" -> orange
         else -> SystemGray
     }

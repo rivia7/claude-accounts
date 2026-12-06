@@ -383,7 +383,7 @@ private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: 
                     Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(m.label, style = Type.callout.copy(fontWeight = FontWeight.Medium), color = p.primary)
-                            Tag(Texts.fingerprintLabel(m), color = p.fingerprint(m.shownVerdict, m.tentative))
+                            Tag(Texts.fingerprintLabel(m), color = p.fingerprint(m.shownVerdict))
                         }
                         val detail = Texts.fingerprintDetail(m)
                         if (detail.isNotEmpty()) Text(detail, style = Type.caption, color = p.secondary)
