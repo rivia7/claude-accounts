@@ -1116,7 +1116,7 @@ fn no_guests(t: &mut Ctx) {
 const NO_NODE: &str = "没有 Node 22 以上：浏览器里跑的那一份（server/web/core.js）这次没测";
 
 /// PATH 上的 Node，22 以上的才算（自带 WebSocket、WebCrypto 的 Ed25519）；没有是 None（回归不要求装 Node）
-fn node_bin() -> Option<PathBuf> {
+pub(crate) fn node_bin() -> Option<PathBuf> {
     static NODE: OnceLock<Option<PathBuf>> = OnceLock::new();
     NODE.get_or_init(|| {
         let node = proc::which("node")?;
@@ -2099,10 +2099,10 @@ fn the_team_name(t: &mut Ctx) {
 
 // ---- 真的那一页在真的浏览器里 ----
 
-const NO_BROWSER: &str = "没有 Node 22 以上或者没有 Chrome：页面这次没在浏览器里走";
+pub(crate) const NO_BROWSER: &str = "没有 Node 22 以上或者没有 Chrome：页面这次没在浏览器里走";
 
-/// Chrome 在哪（`CCA_CHROME` 换路径）
-fn chrome() -> String {
+/// Chrome 在哪（`CCA_CHROME` 换路径；android_kit 的 term_page 也用）
+pub(crate) fn chrome() -> String {
     let given = std::env::var("CCA_CHROME").ok().filter(|path| !path.is_empty());
     given.unwrap_or_else(|| "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_string())
 }

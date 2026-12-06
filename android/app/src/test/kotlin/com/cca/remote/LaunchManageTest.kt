@@ -282,6 +282,13 @@ class LaunchManageTest {
             Texts.manageDone(ManageOp.FpThreshold("codex", 70), m, null),
         )
         assertEquals("「" + m + "」ChatGPT 的阈值本来就是 70%", Texts.manageDone(ManageOp.FpThreshold("codex", 70), m, null, text = "ChatGPT 的阈值本来就是 70%"))
+        // 普通屏幕、局域网直连的开关：cca 说的那句；没说的照这里
+        assertEquals("打开普通屏幕", Texts.manageWhat(ManageOp.Inline(true)))
+        assertEquals("关闭局域网直连", Texts.manageWhat(ManageOp.Lan(false)))
+        assertEquals("「" + m + "」：之后在终端里启动的会话也用普通屏幕", Texts.manageDone(ManageOp.Inline(true), m, null))
+        assertEquals("「" + m + "」：之后在终端里启动的会话照各工具自己的设置", Texts.manageDone(ManageOp.Inline(false), m, null))
+        assertEquals("「" + m + "」：已关闭局域网直连", Texts.manageDone(ManageOp.Lan(false), m, null))
+        assertEquals("「" + m + "」：局域网直连已打开", Texts.manageDone(ManageOp.Lan(true), m, null, text = "局域网直连已打开"))
     }
 
     /** 新建会话：照新会话的大小、带着开场白请电脑起；起来了关掉那一页，打开新会话的终端（fresh：服务器上可能还没有它） */

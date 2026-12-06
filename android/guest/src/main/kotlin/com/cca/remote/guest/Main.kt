@@ -171,6 +171,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
     return mapOf(
         "machine" to s.machine, "off" to s.off, "more" to s.more, "at" to s.at, "age" to s.age, "accounts" to accounts, "weeks_left_out" to s.weeksLeftOut,
         "cost" to cost, "cost_left_out" to s.costLeftOut, "team" to team, "cca" to s.ccaVersion, "remote" to s.remoteOn,
+        "inline" to s.inlineOn, "lan" to s.lanOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
     )
@@ -370,7 +371,7 @@ fun main(argv: Array<String>) {
                         "sid" to s.sid, "machine" to s.info.machine, "tool" to s.info.tool, "name" to s.info.name, "cwd" to s.info.cwd,
                         "online" to s.online, "busy" to s.busy, "view" to s.info.viewOnly, "viewers" to s.viewers, "aid" to s.info.aid,
                         "end" to s.info.canEnd, "topic" to s.info.topic, "alias" to s.info.alias, "rename" to s.info.canRename,
-                        "image" to s.info.canImage,
+                        "image" to s.info.canImage, "lan" to s.info.lan,
                     )
                     put(jsonLine(j))
                 }
@@ -461,6 +462,7 @@ fun main(argv: Array<String>) {
                 when (st) {
                     Attachment.State.Open -> {
                         say("state open")
+                        if (att.direct) say("direct")
                         if (!reading) {
                             reading = true
                             if ("--end" in args) say(if (att.end()) "end sent" else "end not_sent")
@@ -492,6 +494,8 @@ fun main(argv: Array<String>) {
                     }
                 }
             }
+            // --lan：先列一遍会话（App 里总是列过的：说明里宿主在局域网里的地址在手里，先直接连）
+            if ("--lan" in args) client.list()
             main.execute { att.start() }
             CountDownLatch(1).await()
         }
@@ -551,7 +555,8 @@ fun main(argv: Array<String>) {
 }
 
 /**
- * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 |
+ * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 |
+ *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
  *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
@@ -569,6 +574,8 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "usage" -> ManageOp.Usage(opt("--tool"), opt("--account"))
         "cost" -> ManageOp.Cost
         "remote" -> rest.firstOrNull()?.let { ManageOp.Remote(it == "on") }
+        "inline" -> rest.firstOrNull()?.let { ManageOp.Inline(it == "on") }
+        "lan" -> rest.firstOrNull()?.let { ManageOp.Lan(it == "on") }
         "cost_line" -> rest.firstOrNull()?.let { ManageOp.CostLine(it == "on") }
         "cost_review" -> rest.firstOrNull()?.let { ManageOp.CostReview(it) }
         "rename" -> if (rest.size >= 2) ManageOp.Rename(rest[0], rest[1]) else null
@@ -585,7 +592,7 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

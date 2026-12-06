@@ -312,6 +312,7 @@ internal fun statusChecks(v: Map<String, Any?>) {
     check(s?.accounts?.firstOrNull { it.name == "dave" }?.net == null, "旧版的宿主不给 net")
     // 那台电脑：cca 的版本、「远程会话」的开关、这台手机能不能操作、页顶的提示（host_of）
     val probs = s?.problems ?: emptyList()
+    check(s?.inlineOn == true && s?.lanOn == false, "那台电脑的普通屏幕、局域网直连开关：${s?.inlineOn} ${s?.lanOn}")
     check(
         s?.ccaVersion == wm["cca"] as? String && s?.update == wm["update"] as? String && s?.androidApp == wm["android"] as? String &&
             s?.remoteOn == true && s?.allow == "view" &&

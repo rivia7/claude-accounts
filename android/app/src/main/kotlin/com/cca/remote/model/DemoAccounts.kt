@@ -62,6 +62,8 @@ object DemoAccounts {
             // 电脑上 cca 的版本、「远程会话」的开关开着、这台手机能操作、能远程管理
             doc["cca"] = "3.8.1"
             doc["remote"] = tweaks.remote[pid] ?: true
+            doc["inline"] = tweaks.inline[pid] ?: false
+            doc["lan"] = tweaks.lan[pid] ?: true
             doc["allow"] = "control"
             doc["manage"] = true
             doc["cost_line"] = tweaks.costLine[pid] ?: true
@@ -608,7 +610,7 @@ object DemoAccounts {
 
 /**
  * 演示里远程管理改过的（iPhone 的 DemoTweaks）：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 →
- * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、状态栏里的本次金额的开关（电脑 → 开没开）、
+ * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、普通屏幕、局域网直连、状态栏里的本次金额的开关（电脑 → 开没开）、
  * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）、Team 不再分配的账号定了的（账号的编号 → 从列表里拿掉了没有：
  * 删了、移出了的拿掉，保留的不再问）、请电脑检测模型的时候（账号的编号 → 什么时候请的：和真的 cca 一样一台电脑上一次只检测一个账号，
  * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）
@@ -618,6 +620,8 @@ class DemoTweaks {
     val order = HashMap<String, List<String>>()
     val resets = HashMap<String, Double>()
     val remote = HashMap<String, Boolean>()
+    val inline = HashMap<String, Boolean>()
+    val lan = HashMap<String, Boolean>()
     val costLine = HashMap<String, Boolean>()
     val costReview = HashMap<String, String>()
     val exitTz = HashMap<String, Boolean>()

@@ -34,9 +34,11 @@ import java.io.ByteArrayOutputStream
 internal class FakeLink(val cols: Int, val rows: Int, val readOnly: Boolean, val fresh: Boolean) : TerminalLink {
     override var onOutput: (ByteArray) -> Unit = {}
     override var onSize: (Int, Int) -> Unit = { _, _ -> }
+    override var onPast: ((Int, Int, ByteArray) -> Unit)? = null
     override var onState: (Attachment.State) -> Unit = {}
     override var onExit: (Int) -> Unit = {}
     override var onNote: (Note) -> Unit = {}
+    override var direct = false
     val calls = ArrayList<String>()
     val sent = ByteArrayOutputStream()
 
@@ -200,10 +202,47 @@ class TerminalSessionTest {
         l.onOutput("ab".toByteArray())
         l.onOutput("cd".toByteArray())
         val got = ByteArrayOutputStream()
-        t.sink = { got.write(it) }
+        t.sink = { b, _ -> got.write(b) }
         assertEquals("abcd", got.toString())
         l.onOutput("e".toByteArray())
         assertEquals("abcde", got.toString())
+    }
+
+    /** 回放的几段（Attachment.onPast）带着会话当时的大小，和平常的输出照先后交给画面；接上画面以前来的也照先后攒着 */
+    @Test
+    fun pastPartsKeepTheirSizesInOrder() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.onState(Attachment.State.Open)
+        l.onPast?.invoke(160, 48, "a".toByteArray())
+        l.onOutput("b".toByteArray())
+        l.onPast?.invoke(80, 24, "c".toByteArray())
+        val got = ArrayList<String>()
+        t.sink = { bytes, at -> got += (at?.let { "${it.first}x${it.second}:" } ?: "") + String(bytes) }
+        assertEquals(listOf("160x48:a", "b", "80x24:c"), got)
+        l.onPast?.invoke(100, 30, "d".toByteArray())
+        l.onOutput("e".toByteArray())
+        assertEquals(listOf("160x48:a", "b", "80x24:c", "100x30:d", "e"), got)
+    }
+
+    /** 终端的菜单里说的「局域网直连」：接着、接入说是直接连着的时候才是；断了、在重新连接时不是 */
+    @Test
+    fun directOnlyWhileOpen() {
+        val b = Links()
+        val t = TerminalSession(b, peer, session(), false, scope)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.direct = true
+        assertFalse(t.ui.value.direct)
+        l.onState(Attachment.State.Open)
+        assertTrue(t.ui.value.direct)
+        l.onState(Attachment.State.Retrying)
+        assertFalse(t.ui.value.direct)
+        l.direct = false
+        l.onState(Attachment.State.Open)
+        assertFalse("经服务器中转", t.ui.value.direct)
     }
 
     @Test
@@ -211,7 +250,7 @@ class TerminalSessionTest {
         val b = Links()
         val t = TerminalSession(b, peer, session(), false, scope, fresh = true)
         val got = ByteArrayOutputStream()
-        t.sink = { got.write(it) }
+        t.sink = { b, _ -> got.write(b) }
         t.sized(80, 24)
         val first = b.made.single()
         first.onState(Attachment.State.Open)

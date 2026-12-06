@@ -299,7 +299,8 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
  * 终端的菜单（整页终端的右上角；平板分栏里每一格的右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；
  * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
  * 选择文字、粘贴（Android 才有的，长按终端弹的那一小条里也有：屏幕上的字放进一个能选的框里；能打字、剪贴板里有字时才有粘贴）、
- * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）。
+ * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）、
+ * 接着时怎么连着的（局域网直连 / 经服务器中转，不能点）。
  * deck：平板分栏里的那几格（整页的终端是 null）：不止一格时最后是「往前挪一格」「往后挪一格」（和前一格、后一格对调；按住标题栏拖到另一格上也行）
  */
 @Composable
@@ -368,6 +369,11 @@ internal fun TerminalMenu(
                     open = false
                     model.closeTerminal(t)
                 }
+                // 怎么连着的（和 cca remote attach 接上时说的那一句一样）：局域网直连的不经服务器
+                if (ui.isOpen) {
+                    HorizontalDivider(thickness = 0.5.dp)
+                    MenuRow(if (ui.direct) "局域网直连" else "经服务器中转", if (ui.direct) Glyph.Wifi else Glyph.Server, enabled = false) {}
+                }
                 if (deck != null && at >= 0) {
                     HorizontalDivider(thickness = 0.5.dp)
                     MenuRow("往前挪一格", Glyph.ArrowLeft, enabled = at > 0) {
@@ -401,7 +407,8 @@ internal fun MenuRow(text: String, glyph: Glyph, sub: String? = null, more: Bool
             if (sub == null) {
                 Text(text, color = color ?: Color.Unspecified)
             } else {
-                Column {
+                // 上下各留一点（DropdownMenuItem 上下不留、只保证 48dp 高）：小字只有一行的照旧是 48dp 高，字折了行的一项一项分得开
+                Column(Modifier.padding(vertical = 6.dp)) {
                     Text(text, color = color ?: Color.Unspecified)
                     Text(sub, style = Type.caption, color = palette.secondary)
                 }

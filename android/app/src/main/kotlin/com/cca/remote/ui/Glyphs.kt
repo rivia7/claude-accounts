@@ -64,6 +64,10 @@ enum class Glyph {
 
     // 账号页「模型检测」的「检测模型」（brain.head.profile）、电脑名字右边的「⋯」里的「模型检测的阈值」（gauge.with.dots.needle.50percent）
     Brain, Gauge,
+
+    // 终端的菜单里怎么连着的（wifi：局域网直连，server.rack：经服务器中转）；电脑的「⋯」里局域网直连的开关（wifi、wifi.slash）、
+    // 普通屏幕的开关（rectangle.inset.filled、text.alignleft）
+    Wifi, WifiSlash, Server, RectFill, TextLeft,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -709,6 +713,29 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             }
             drawPath(poly(12f, 12f, 12f, 6.2f), c, style = line)
             dot(12f, 12f, 1.6f)
+        }
+        Glyph.Wifi, Glyph.WifiSlash -> {
+            // 底下一个点，往上三道同心的弧；wifi.slash 再加一道斜线
+            for (r in listOf(4.2f, 8.4f, 12.6f)) drawArc(c, 222f, 96f, false, pt(12f - r, 18.5f - r), Size(2 * r * u, 2 * r * u), style = line)
+            dot(12f, 18.5f, 1.5f)
+            if (g == Glyph.WifiSlash) drawPath(poly(4.5f, 4f, 19.5f, 20f), c, style = line)
+        }
+        Glyph.Server -> {
+            // 一个机柜分三格，每格左边一个灯、右边一道
+            box(3f, 3.5f, 21f, 20.5f, 2.5f)
+            drawPath(poly(3f, 9.17f, 21f, 9.17f), c, style = line)
+            drawPath(poly(3f, 14.83f, 21f, 14.83f), c, style = line)
+            for (y in listOf(6.33f, 12f, 17.67f)) {
+                dot(6.8f, y, 1.1f)
+                drawPath(poly(13.5f, y, 17.5f, y), c, style = line)
+            }
+        }
+        Glyph.RectFill -> {
+            box(2.5f, 5f, 21.5f, 19f, 2.5f)
+            box(5.6f, 8.1f, 18.4f, 15.9f, 1f, fill = true)
+        }
+        Glyph.TextLeft -> {
+            for ((y, x) in listOf(6f to 20f, 10f to 14.5f, 14f to 20f, 18f to 12f)) drawPath(poly(4f, y, x, y), c, style = line)
         }
         Glyph.Brain -> {
             // 侧面的头（脸朝右：后脑、头顶、额头、鼻子、下巴、脖子），里面一个脑子（细一点的线：小图标上不糊成一团）

@@ -130,7 +130,7 @@ internal class Buf {
 }
 
 /**
- * 一处接入：一条 TCP 连接进数据端口。事件在 queue 上出来。关掉的原因是一个词：
+ * 一处接入：一条 TCP 连接进数据端口（局域网直连的是直接连到宿主，Lan.kt）。事件在 queue 上出来。关掉的原因是一个词：
  * detached（自己断开的）、ended（会话结束了）、lost（连接断了）、unreachable（连不上数据端口）、refused（宿主不认这个配对）、
  * version、auth（对面证明不了它有密钥：什么都没发给它）、nohost（那台机器这会儿没连着服务器）、busy、ticket、error；
  * 进启动器的（远程启动，Launch.kt；远程管理，Manage.kt）收到回话以后是 launched、managed
@@ -138,8 +138,7 @@ internal class Buf {
 class Link(
     host: String,
     port: Int,
-    tid: String,
-    tkey: ByteArray,
+    route: Route,
     private val channel: Channel,
     private var cols: Int,
     private var rows: Int,
@@ -150,10 +149,13 @@ class Link(
     private var events: Events,
 ) {
     class Events(
-        val open: () -> Unit = {},
+        /** 握完手了（参数：直接连着宿主，局域网直连） */
+        val open: (Boolean) -> Unit = {},
         val output: (ByteArray) -> Unit = {},
         /** 会话现在的大小（列数、行数） */
         val size: (Int, Int) -> Unit = { _, _ -> },
+        /** 回放的一段（Frame.past：写的时候会话多大，范围外的是 null；这一段输出） */
+        val past: (Pair<Int, Int>?, ByteArray) -> Unit = { _, _ -> },
         val exit: (Int) -> Unit = {},
         val note: (Note) -> Unit = {},
         /** 启动器的回话（LAUNCHED 帧的内容；只在进启动器的连接上） */
@@ -165,9 +167,20 @@ class Link(
         /** 宿主说别名改好了（RENAMED 的内容：现在的别名） */
         val renamed: (ByteArray) -> Unit = {},
         val close: (String) -> Unit = {},
-    )
+    ) {
+        /** 换掉握完手、关掉这两样的一份（局域网直连：握完手以前关掉的不交出去，Lan.dial） */
+        fun with(open: (Boolean) -> Unit, close: (String) -> Unit): Events =
+            Events(open, output, size, past, exit, note, launched, managed, pasted, renamed, close)
+    }
 
     private enum class Phase { Line, Reply, Open }
+
+    /** 经服务器中转（票据：先说开场白那一行，服务器回了 OK 再握手），还是直接连宿主（局域网直连：没有开场白，连上就握手） */
+    sealed class Route {
+        class Relay(val tid: String, val tkey: ByteArray) : Route()
+
+        data object Direct : Route()
+    }
 
     private val stream = TCPStream(host, port, queue)
     private val line: String
@@ -189,20 +202,33 @@ class Link(
     /** 心跳上一次轮到的时候（单调时钟）：隔了好久才轮到的那一下是 App 挂起过 */
     private var beatAt = 0.0
 
+    /** 直接连着宿主（局域网直连），不经服务器中转 */
+    val direct: Boolean = route is Route.Direct
+
     init {
-        val (l, e) = relayLine(tid, tkey)
-        line = l
-        expect = e
+        when (route) {
+            is Route.Relay -> {
+                val (l, e) = relayLine(route.tid, route.tkey)
+                line = l
+                expect = e
+            }
+            Route.Direct -> {
+                line = ""
+                expect = ""
+                phase = Phase.Reply
+            }
+        }
     }
 
     fun start() {
         queue.async {
-            stream.onReady = { stream.send(utf8(line)) }
+            // 直接连的连上就说 hello（握手）；经中转的先说开场白，服务器回了 OK 再说
+            stream.onReady = { stream.send(if (direct) channel.hello() else utf8(line)) }
             stream.onData = { b -> guarded { feed(b) } }
             stream.onClose = { finish(if (phase == Phase.Line) "unreachable" else "lost") }
             stream.start()
-            // 等宿主那头连上来（服务器最多等它 10 秒）、握手：太久就算了
-            timer = queue.after(25.0) { finish(if (phase == Phase.Line) "nohost" else "lost") }
+            // 等宿主那头连上来（服务器最多等它 10 秒）、握手：太久就算了。直接连的只等 Lan.wait（没成的照旧经服务器）
+            timer = queue.after(if (direct) Lan.wait else 25.0) { finish(if (phase == Phase.Line) "nohost" else "lost") }
         }
     }
 
@@ -253,7 +279,7 @@ class Link(
                 // 进的是启动器：头一帧说要起哪个，一会儿就回话（等多久由调用方定）
                 write(first)
             } else {
-                write(Frame.make(Frame.hello, byteArrayOf(1, ((if (readOnly) Frame.readOnly else 0) or Frame.zoom).toByte()) + Frame.size(cols, rows)))
+                write(Frame.make(Frame.hello, byteArrayOf(1, ((if (readOnly) Frame.readOnly else 0) or Frame.zoom or Frame.sized).toByte()) + Frame.size(cols, rows)))
                 if (fill) write(Frame.make(Frame.resize, Frame.size(cols, rows) + byteArrayOf(Frame.fill.toByte())))
                 // 两头每 20 秒说一声（空的记录），60 秒没听到对面就算断了。隔了 30 秒以上才轮到的这一下：App 挂起过（切到后台、锁屏），
                 // 挂起时内核替它收着的还没交上来，这一下只说一声、不算账（回到前台时 Attachment.nudge 另外看）
@@ -269,7 +295,7 @@ class Link(
                     }
                 }
             }
-            events.open()
+            events.open(direct)
         }
         if (phase == Phase.Open) records()
     }
@@ -296,6 +322,9 @@ class Link(
             } else if (kind == Frame.notify) {
                 // 会话推来的通知：解不开、什么字都没有的不算
                 Note.parse(payload)?.let { events.note(it) }
+            } else if (kind == Frame.past) {
+                // 回放的一段：不到 4 个字节的不认
+                Frame.pastPart(payload)?.let { events.past(it.size, it.bytes) }
             } else if (kind == Frame.sessionSize && payload.size >= 4) {
                 // 会话现在的大小：不在范围里的不理
                 val c = ((payload[0].toInt() and 0xff) shl 8) or (payload[1].toInt() and 0xff)
@@ -464,6 +493,9 @@ class Attachment(
     private var timer: Future<*>? = null
     private var stateNow: State = State.Connecting
 
+    /** 这一次接上的连接直接连着宿主（局域网直连） */
+    private var directNow = false
+
     /** 会话推来的通知限流（几次重新接上算一处，和辅助程序的接入端一样） */
     private val notes = NoteBudget()
 
@@ -477,6 +509,14 @@ class Attachment(
      */
     @Volatile
     var onSize: (Int, Int) -> Unit = { _, _ -> }
+
+    /**
+     * 回放的一段（主线程上，和终端的字节一样按到的先后）：新的宿主接入时把最近的输出按写的时候会话多大一段一段给（Frame.past），
+     * 最后一段是会话现在的大小。终端照这一段的大小排好再画，回滚里的历史就和写的时候一样折行。没设的（ccaguest）当成终端的字节交给
+     * onOutput；旧的宿主照旧给一整段
+     */
+    @Volatile
+    var onPast: ((Int, Int, ByteArray) -> Unit)? = null
 
     @Volatile
     var onState: (State) -> Unit = {}
@@ -501,6 +541,9 @@ class Attachment(
 
     val state: State get() = queue.sync { stateNow }
 
+    /** 接着、直接连着宿主（局域网直连，Lan.kt：和那台电脑在同一个局域网里），不经服务器中转。状态变成 Open 时已经定了 */
+    val direct: Boolean get() = queue.sync { stateNow == State.Open && directNow }
+
     private fun set(s: State) {
         stateNow = s
         mainExecutor.execute { onState(s) }
@@ -510,9 +553,19 @@ class Attachment(
         attempt += 1
         val me = attempt
         val events = Link.Events(
-            open = { queue.async { opened(me) } },
+            open = { direct -> queue.async { opened(me, direct) } },
             output = { b -> queue.async { if (attempt == me) mainExecutor.execute { onOutput(b) } } },
             size = { c, r -> queue.async { if (attempt == me) mainExecutor.execute { onSize(c, r) } } },
+            past = { at, b ->
+                queue.async {
+                    if (attempt == me) {
+                        mainExecutor.execute {
+                            val p = onPast
+                            if (at != null && p != null) p(at.first, at.second, b) else onOutput(b)
+                        }
+                    }
+                }
+            },
             exit = { code -> queue.async { if (attempt == me) mainExecutor.execute { onExit(code) } } },
             note = { n -> queue.async { if (attempt == me && notes.take()) mainExecutor.execute { onNote(n) } } },
             pasted = { code -> queue.async { if (attempt == me) mainExecutor.execute { onPasted(ImagePaste.reply(code)) } } },
@@ -559,8 +612,9 @@ class Attachment(
         later()
     }
 
-    private fun opened(me: Int) {
+    private fun opened(me: Int, direct: Boolean) {
         if (attempt != me) return
+        directNow = direct
         everOpen = true
         openedAt = monotonic()
         since = null

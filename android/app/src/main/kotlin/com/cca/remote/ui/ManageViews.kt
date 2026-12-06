@@ -130,7 +130,8 @@ fun ManageAction(
 /**
  * 一台电脑的标题右边的「⋯」（iPhone 的 MachineMenu；那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到
  * 的账号）、统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
- * 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
+ * 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、在终端里启动的会话用不用普通屏幕、打开 / 关闭局域网直连（这两项是 Mac App「远程会话」页的；
+ * 那台电脑的 cca 不给这两个开关的没有）、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
  * Codex 自动审查的等效模型（同上，点开换成能选的那几个）、模型检测的阈值（设置里「模型检测」那几项：点开是这台手机看得到账号的那几种工具，
  * 再点开是能选的百分比；iPhone 是子菜单里每种工具一个 Picker）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
  */
@@ -225,6 +226,28 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 }
                 st?.remoteOn?.let { on ->
                     MenuRow(if (on) "关闭远程会话" else "打开远程会话", if (on) Glyph.Pause else Glyph.Play, enabled = ok) { act(ManageOp.Remote(!on)) }
+                }
+                // Mac App「远程会话」页的「终端里启动的会话也用普通屏幕」
+                st?.inlineOn?.let { on ->
+                    MenuRow(
+                        if (on) "终端里启动的会话照工具自己的设置" else "终端里启动的会话也用普通屏幕",
+                        if (on) Glyph.RectFill else Glyph.TextLeft,
+                        sub = "之后启动的会话；远程启动的总是用普通屏幕",
+                        enabled = ok,
+                    ) {
+                        act(ManageOp.Inline(!on))
+                    }
+                }
+                // Mac App「远程会话」页的「局域网直连」
+                st?.lanOn?.let { on ->
+                    MenuRow(
+                        if (on) "关闭局域网直连" else "打开局域网直连",
+                        if (on) Glyph.WifiSlash else Glyph.Wifi,
+                        sub = "同一网络里直接连到这台电脑，不经服务器中转",
+                        enabled = ok,
+                    ) {
+                        act(ManageOp.Lan(!on))
+                    }
                 }
                 st?.costLine?.let { on ->
                     MenuRow(

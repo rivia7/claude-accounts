@@ -10,6 +10,7 @@ import com.cca.remote.kit.Frame
 import com.cca.remote.kit.Identity
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
+import com.cca.remote.kit.Lan
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
 import com.cca.remote.kit.ManageOp
@@ -18,6 +19,7 @@ import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.clean
 import com.cca.remote.kit.codeBytes
@@ -150,7 +152,40 @@ fun kitTests(input: File, output: File): Int {
                 control?.canRename == false && control?.canImage == false && odd?.canRename == false && odd?.canImage == false,
             "说明里 rename、image 是 true（能操作的配对）才改得了名、贴得了图片；只让看的写了也不算，不是 true 的不算",
         )
+        val lanWant = jsonStrings(w["lan"]) ?: emptyList()
+        check(
+            lanWant.size == 4 && dirOpen(keys, pid, sid, d["lan"])?.lan == lanWant && info?.lan == emptyList<String>(),
+            "宿主在局域网里的地址：IPv4 的 IP:端口，样子不对的、端口是 0 的不要，最多 4 个（和辅助程序 far.rs 的 lan_of 一样）；没有是空的",
+        )
     }
+
+    // 局域网直连（Lan.kt，和辅助程序 lan.rs 的 near 一样）：说明里的地址的样子、和这台手机的网卡在不在同一个网段
+    check(Lan.parse("192.0.2.20:52011") == Lan.Addr(0xC0000214L, 52011), "地址和端口")
+    check(
+        listOf(
+            "192.0.2.20", "192.0.2.20:0", "192.0.2.20:65536", "192.0.02.20:5", "192.0.2:5", "a.b.c.d:5", "192.0.2.20:+5", " 192.0.2.20:5",
+            "192.0.2.256:5", ":5", "[::1]:3",
+        ).all { Lan.parse(it) == null },
+        "样子不对的地址不认",
+    )
+    check(
+        SessionInfo("m", "claude", "", "", 0.0, false, lan = listOf("x", "192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8", "192.0.2.24:9")).lan ==
+            listOf("192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8"),
+        "说明里最多 4 个地址",
+    )
+    val mine = listOf(Lan.Iface("wlan0", 0xC0000205L, 0xFFFFFF00L), Lan.Iface("lo", 0x7F000001L, 0xFF000000L), Lan.Iface("eth0", 0xC6336407L, 0L))
+    check(
+        Lan.near(0xC0000214L, mine) && Lan.near(0x7F000001L, mine) && !Lan.near(0xC0000314L, mine) && !Lan.near(0xC6336409L, mine),
+        "同一个网段：照网卡的掩码比；掩码是 0 的网卡不算",
+    )
+    check(
+        Lan.candidates(listOf("198.51.100.9:9", "192.0.2.20:52011", "bad", "127.0.0.1:7"), mine).map { "${it.first}:${it.second}" } ==
+            listOf("192.0.2.20:52011", "127.0.0.1:7"),
+        "先试哪几个：同一个网段里的，照说明里的先后",
+    )
+    val here = Lan.ifaces()
+    check(here.any { it.name.startsWith("lo") && it.addr == 0x7F000001L && it.mask == 0xFF000000L }, "这台机器的网卡里有本机的 127.0.0.1/8：${here}")
+    check(here.all { i -> Lan.prefixes.any { i.name.startsWith(it) } }, "VPN、蜂窝这些网卡不算：${here}")
 
     // 改名、贴图片的帧（和辅助程序 local.rs 的 RENAME、RENAMED、IMAGE、PASTED 一样）；RENAMED 的内容照别名清理；贴图片这一头先看格式、大小
     check(Frame.rename == 0x0c && Frame.renamed == 0x1d && Frame.image == 0x0d && Frame.pasted == 0x1c, "改名、贴图片的帧的类型")
@@ -232,6 +267,14 @@ fun kitTests(input: File, output: File): Int {
         "HELLO 帧",
     )
     check(Frame.validSize(2, 1000) && !Frame.validSize(1, 24) && !Frame.validSize(80, 1001), "窗口大小的范围")
+    check(Frame.sized == 8 && Frame.past == 0x1f, "回放分段：HELLO 的标志 8、PAST 帧 0x1f（local.rs 的 FLAG_SIZED、PAST）")
+    val pastAt = Frame.pastPart(byteArrayOf(0, 160.toByte(), 0, 48) + utf8("ab"))
+    check(pastAt?.size == (160 to 48) && eq(pastAt?.bytes, utf8("ab")), "回放的一段：大小和输出")
+    val pastOdd = Frame.pastPart(byteArrayOf(0, 1, 0, 24, 7))
+    check(
+        pastOdd != null && pastOdd.size == null && eq(pastOdd.bytes, byteArrayOf(7)) && Frame.pastPart(byteArrayOf(0, 80, 0)) == null,
+        "回放的一段：大小不在范围里的照旧画，不到 4 个字节的不认",
+    )
 
     // 证书的公钥指纹（和 openssl 算的一样）
     for (s in objects(v["spki"])) check(pinOf(hx(s["der"])) == s["pin"] as? String, "公钥指纹 ${s["what"] ?: ""}")
@@ -418,8 +461,9 @@ fun kitTests(input: File, output: File): Int {
     check(
         mp(ManageOp.Cost) == """{"v":1,"op":"cost"}""" && mp(ManageOp.Remote(false)) == """{"v":1,"op":"remote","on":false}""" &&
             mp(ManageOp.Remote(true)) == """{"v":1,"op":"remote","on":true}""" &&
-            mp(ManageOp.CostLine(true)) == """{"v":1,"op":"cost_line","on":true}""" && mp(ManageOp.CostLine(false)) == """{"v":1,"op":"cost_line","on":false}""",
-        "MANAGE：统计折合金额、开关远程会话、开关状态栏里的本次金额",
+            mp(ManageOp.CostLine(true)) == """{"v":1,"op":"cost_line","on":true}""" && mp(ManageOp.CostLine(false)) == """{"v":1,"op":"cost_line","on":false}""" &&
+            mp(ManageOp.Inline(true)) == """{"v":1,"op":"inline","on":true}""" && mp(ManageOp.Lan(false)) == """{"v":1,"op":"lan","on":false}""",
+        "MANAGE：统计折合金额、开关远程会话、开关状态栏里的本次金额、普通屏幕、局域网直连",
     )
     check(
         mp(ManageOp.CostReview("gpt-6.2-astra")) == """{"v":1,"op":"cost_review","m":"gpt-6.2-astra"}""" &&

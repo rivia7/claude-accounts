@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 
 /** 接着的一个会话（kit 的 Attachment 或者演示的那种）：事件在主线程上出来（ios/App/Model/Backend.swift 的 TerminalLink） */
 interface TerminalLink {
@@ -22,6 +21,9 @@ interface TerminalLink {
 
     /** 会话现在的大小（新的宿主说的；演示的不说） */
     var onSize: (Int, Int) -> Unit
+
+    /** 回放的一段：会话照这么大（列、行）时写的输出（新的宿主说的，Attachment.onPast；演示的不说） */
+    var onPast: ((Int, Int, ByteArray) -> Unit)?
 
     var onState: (Attachment.State) -> Unit
 
@@ -51,6 +53,9 @@ interface TerminalLink {
 
     /** 贴一张图片（PNG、JPEG、GIF、WebP 的原样字节）：送出去了是 null（结果经 onPasted 来），没送出去的回原因 */
     fun pasteImage(data: ByteArray): ImagePaste?
+
+    /** 接着、直接连着那台电脑（局域网直连，Attachment.direct），不经服务器中转；演示的总是 false */
+    val direct: Boolean
 }
 
 /** kit 的 Attachment 当 TerminalLink 用（Swift 里是 extension Attachment: TerminalLink） */
@@ -65,6 +70,12 @@ class AttachmentLink(private val a: Attachment) : TerminalLink {
         get() = a.onSize
         set(v) {
             a.onSize = v
+        }
+
+    override var onPast: ((Int, Int, ByteArray) -> Unit)?
+        get() = a.onPast
+        set(v) {
+            a.onPast = v
         }
 
     override var onState: (Attachment.State) -> Unit
@@ -106,12 +117,16 @@ class AttachmentLink(private val a: Attachment) : TerminalLink {
         }
 
     override fun pasteImage(data: ByteArray): ImagePaste? = a.pasteImage(data)
+
+    override val direct: Boolean get() = a.direct
 }
 
 /** 终端那一页看的：接着的会话（列表里新查到的说明换上）、连接的状态、退出码、终端的标题 */
 data class TermUi(
     val session: RemoteSession,
     val state: Attachment.State = Attachment.State.Connecting,
+    /** 接着、直接连着那台电脑（局域网直连）：终端的菜单里说一句 */
+    val direct: Boolean = false,
     val exitCode: Int? = null,
     /** 会话里的程序设的终端标题（OSC 0 / 2，清理过） */
     val title: String = "",
@@ -150,16 +165,21 @@ class TerminalSession(
     val ui: StateFlow<TermUi> = mutable.asStateFlow()
 
     private var link: TerminalLink? = null
-    private val pending = ByteArrayOutputStream()
+    private val pending = ArrayList<Pair<ByteArray, Pair<Int, Int>?>>()
+    private var pendingBytes = 0
 
-    /** 终端的字节交给谁（画面接上以后设）；接上之前来的先攒着（最多 1 MiB） */
-    var sink: ((ByteArray) -> Unit)? = null
+    /**
+     * 终端的字节交给谁（画面接上以后设）：第二个参数不是 null 的是回放的一段，会话照这么大（列、行）时写的（Attachment.onPast：终端先排成
+     * 这么大再画）。接上之前来的照先后攒着（一共最多 1 MiB）
+     */
+    var sink: ((ByteArray, Pair<Int, Int>?) -> Unit)? = null
         set(v) {
             field = v
-            if (v != null && pending.size() > 0) {
-                val b = pending.toByteArray()
-                pending.reset()
-                v(b)
+            if (v != null && pending.isNotEmpty()) {
+                val all = pending.toList()
+                pending.clear()
+                pendingBytes = 0
+                for ((b, at) in all) v(b, at)
             }
         }
 
@@ -274,6 +294,7 @@ class TerminalSession(
         // 换掉了的那一条（重新接入、关掉以后）再来的事件不算数
         l.onOutput = { b -> if (link === l) output(b) }
         l.onSize = { c, r -> if (link === l) hostSized(c, r) }
+        l.onPast = { c, r, b -> if (link === l) output(b, c to r) }
         l.onState = { s -> if (link === l) changed(s) }
         l.onExit = { c -> if (link === l) mutable.update { it.copy(exitCode = c) } }
         l.onNote = { n -> if (link === l) noted(n) }
@@ -292,7 +313,8 @@ class TerminalSession(
             if (everOpen) output(byteArrayOf(0x18, 0x1b, 0x63))
             everOpen = true
         }
-        mutable.update { it.copy(state = s) }
+        val direct = s == Attachment.State.Open && link?.direct == true
+        mutable.update { it.copy(state = s, direct = direct) }
     }
 
     private fun hostSized(c: Int, r: Int) {
@@ -300,12 +322,13 @@ class TerminalSession(
         sizeSink?.invoke(c, r)
     }
 
-    private fun output(b: ByteArray) {
+    private fun output(b: ByteArray, at: Pair<Int, Int>? = null) {
         val s = sink
         if (s != null) {
-            s(b)
-        } else if (pending.size() < 1 shl 20) {
-            pending.write(b)
+            s(b, at)
+        } else if (pendingBytes < 1 shl 20) {
+            pending.add(b to at)
+            pendingBytes += b.size
         }
     }
 

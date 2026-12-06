@@ -186,6 +186,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
             when (op) {
                 is ManageOp.Usage, ManageOp.Cost -> {}
                 is ManageOp.Remote -> tweaks.remote[peer.pid] = op.on
+                is ManageOp.Inline -> tweaks.inline[peer.pid] = op.on
+                is ManageOp.Lan -> tweaks.lan[peer.pid] = op.on
                 is ManageOp.CostLine -> tweaks.costLine[peer.pid] = op.on
                 is ManageOp.CostReview -> tweaks.costReview[peer.pid] = op.model
                 is ManageOp.FpThreshold -> {
@@ -322,6 +324,7 @@ class DemoLink(
 ) : TerminalLink {
     override var onOutput: (ByteArray) -> Unit = {}
     override var onSize: (Int, Int) -> Unit = { _, _ -> }
+    override var onPast: ((Int, Int, ByteArray) -> Unit)? = null
     override var onState: (Attachment.State) -> Unit = {}
     override var onExit: (Int) -> Unit = {}
     override var onNote: (Note) -> Unit = {}
@@ -335,6 +338,9 @@ class DemoLink(
 
     /** 结束了（点了「结束会话」）：演示的那一头不再列它 */
     var ended: () -> Unit = {}
+
+    /** 演示的不连电脑：总是「经服务器中转」那样 */
+    override val direct = false
 
     override fun start() {
         onState(Attachment.State.Connecting)

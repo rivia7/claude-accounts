@@ -71,7 +71,7 @@ import kotlin.math.pow
  * 缩放、滚动是这里的（原生的）。
  *
  * 和页面之间经 WebMessagePort，一条消息是一段字，头一个字说是哪一种：
- * - 这里 → 页面：o<base64> 会话的输出；s 列 行 终端照多大排；v 缩放 x y 怎么摆（CSS 像素）；l 行数 回滚（负的往回看）；
+ * - 这里 → 页面：o<base64> 会话的输出；s 列 行 终端照多大排；P 列 行 回放的一段照这么大排（只改行列：接着的 o 是这一段，会话当时这么大）；v 缩放 x y 怎么摆（CSS 像素）；l 行数 回滚（负的往回看）；
  *   b 滚到最下面；w 格数 列 行 滚轮（负的往上，几格一次交回来）；p<字> 粘贴（括号粘贴模式照终端的）；t 要屏幕上的字；k 列 行 这一格上的网址；
  *   手指拖着跟着走（TermRoll、ScrollVeil）：r 第几次拖动 / r0 开始、停止拷画好的每一帧（翻 xterm.js 自己的回滚时是 r 第几次 1），f 第几帧
  *   留着这一帧（还没盖上时：头一次盖上从它拷），g<JSON> 拼进盖着的那一层，y 行 那一层摆在哪，u 撤掉，z<几句，换行隔开>（一帧里说的这几句
@@ -149,7 +149,15 @@ class TermView(
 
     private var askedText: ((String) -> Unit)? = null
     private var askedLink: ((String) -> Unit)? = null
-    private val sinkFn: (ByteArray) -> Unit = { out(it) }
+    private val sinkFn: (ByteArray, Pair<Int, Int>?) -> Unit = { b, at ->
+        if (at != null) {
+            // 回放的一段是会话照这么大时写的（宿主的 PAST）：攒着的先交给页面，终端的行列先改成这么大再画（页面的 P：只改行列，这一层的
+            // 大小、缩放不动）。最后一段是会话现在的大小，改回去时 xterm.js 照现在的宽度重新折行
+            flush()
+            tell("P " + at.first + " " + at.second)
+        }
+        out(b)
+    }
     private val sizeFn: (Int, Int) -> Unit = { _, _ ->
         // 大小和输出按到的先后：攒着的输出先交给页面，再换大小
         flush()
@@ -359,8 +367,13 @@ class TermView(
             next.clamp(frame)
         }
         geo = next
-        // 终端排好了大小再要会话的输出（接上之前攒着的一起来）
-        if (session.sink !== sinkFn) session.sink = sinkFn
+        // 终端排好了大小再要会话的输出（接上之前攒着的一起来）。攒着的里可能有回放的几段（各段照写的时候的大小，sinkFn 的 P）：交完以后
+        // 再说一次现在的大小，页面排在那几段后面改回来（term.js 的 s；iPhone 接上以后照 hostSize 排的那一下）
+        if (session.sink !== sinkFn) {
+            session.sink = sinkFn
+            flush()
+            tell("s " + g.first + " " + g.second)
+        }
         show()
     }
 

@@ -44,7 +44,7 @@ TASKS=(:kit:test :app:testDebugUnitTest :guest:installDist :app:assembleDebug) #
 CERT_SHA256=dde4470b93913a3c2c79ddbe949e251d56a44adb0a4c6d1c4d66959f391461d9
 # 签好的安装包要的权限（并进依赖的清单以后的：装的时候、系统设置里用户看得到的就是这些），按字节排好、空格隔开：正好是 tests/android_kit.rs 的
 # PERMISSIONS 加上 LIBRARY_PERMISSIONS（released 查；表里写着为什么）。依赖换了版本多要了一样，release 就停下
-APK_PERMISSIONS="android.permission.ACCESS_NETWORK_STATE android.permission.CAMERA android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.WAKE_LOCK com.cca.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+APK_PERMISSIONS="android.permission.ACCESS_LOCAL_NETWORK android.permission.ACCESS_NETWORK_STATE android.permission.CAMERA android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.WAKE_LOCK com.cca.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 
 say() { printf '%s\n' "$*" >&2; }
 die() {

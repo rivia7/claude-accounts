@@ -10,6 +10,8 @@
 //! - same_sounds：通知的两声（res/raw 的 WAV）和 iPhone 的 ios/Sounds 是同样的采样；通知渠道的编号带着采样的指纹
 //! - same_xterm：终端那一页用的 xterm.js、xterm.css 和许可证原文是网页端 server/web 里的那一份；页面目录里只有 TermView 给的那几个文件；
 //!   页面不挤全角标点（和网页端一样）
+//! - term_page：终端那一页在真的浏览器里（无界面的 Chrome，tests/android_term.mjs）：回放的几段照各自的大小解析，之后说的大小排在它们后面；
+//!   没有 Node 22 以上、没有 Chrome 时跳过
 //! - released：发布版压代码（R8）、不改名字；签名证书的摘要 box.sh 钉的和 docs/dev/android.md 写的一样；cca 的 ANDROID_APP 是正式版的号、
 //!   不比 VERSION 新，「更新了什么」（model/WhatsNew.kt）最前面那一条就是它；下载的固定链接（App 里的、两份 README、cca remote pair --web 说的）是同一个，release.sh 附上 box.sh 签好的那一份；
 //!   签好的安装包要的权限（box.sh 的 APK_PERMISSIONS，box.sh release 拿签好的核对）正好是 PERMISSIONS 加上依赖带进来的 LIBRARY_PERMISSIONS
@@ -32,9 +34,9 @@ use kit::crypto::sha256_hex;
 use kit::fleet::{self, Device};
 use kit::fsx::{self, wait_for};
 use kit::harness::{self, Ctx, Module, Need};
-use kit::json::Value;
+use kit::json::{self, Value};
 use kit::phone::{self, Attached, Guest, Phone};
-use kit::proc::{Cmd, Stdio};
+use kit::proc::{Cmd, Session, Stdio};
 use kit::relay::{self, has, secs};
 use kit::term::Term;
 use kit::{list, obj};
@@ -56,6 +58,7 @@ pub const MODULE: Module = Module {
         case!(same_logo),
         case!(same_sounds),
         case!(same_xterm),
+        case!(term_page),
         case!(released),
         case!(shared_cases),
         // JVM 每起一次要半秒上下，比 iPhone 的慢
@@ -105,6 +108,10 @@ const PERMISSIONS: &[(&str, &str)] = &[
     (
         "android.permission.ACCESS_NETWORK_STATE",
         "网络换了、断了又回来时马上看一眼收通知的连接（默认网络的回调）；扫码用的 CameraX 也带它；普通权限，装的时候不问",
+    ),
+    (
+        "android.permission.ACCESS_LOCAL_NETWORK",
+        "局域网直连（和电脑在同一个网段里时直接连过去，不经服务器中转）：Android 17 起连局域网里的地址要它（「附近的设备」那一组）；有能直接连的会话时问一次，不给照旧经服务器",
     ),
 ];
 
@@ -567,6 +574,41 @@ fn same_xterm(_t: &mut Ctx) {
     // 往右错开、撑出屏幕。网页端 app.css 同一句，tests/web_page.mjs 在真的 Chrome 里量着
     let page = term.join("index.html");
     assert!(fsx::read_text(&page).contains("text-spacing-trim: space-all"), "{} 里没有 text-spacing-trim: space-all", rel(&page));
+}
+
+/// 终端那一页（term.js）在真的浏览器里（无界面的 Chrome，tests/android_term.mjs）：照 TermView 的消息一下子交过去，回放以前就有的输出照
+/// 那时的大小解析，回放的几段（P）照各自的大小，攒着的交完以后说的大小（s）排在那几段后面。xterm.js 的 write 排着队、过一会儿才解析，
+/// 马上改大小的话几段都照最后的大小解析（docs/dev/android.md「终端」）。没有 Node 22 以上、没有 Chrome 时跳过（和 web_relay 的一样）
+fn term_page(t: &mut Ctx) {
+    let chrome = crate::web_relay::chrome();
+    let node = match crate::web_relay::node_bin() {
+        Some(node) if Path::new(&chrome).exists() => node,
+        _ => t.skip(crate::web_relay::NO_BROWSER),
+    };
+    // 临时目录指着用例自己的：Chrome 的资料目录建在里面（web_relay 的 the_page_in_a_browser 一样）
+    let scratch = t.tmp("cca-term-page-");
+    let mut cmd = Cmd::new(&node);
+    cmd.arg(harness::repo().join("tests/android_term.mjs")).arg(android().join("app/src/main/assets/term"));
+    cmd.pass_env(&["PATH"]).env("CCA_CHROME", &chrome).env("TMPDIR", &scratch);
+    // 自己一个进程组：等不到时连同它起的 Chrome 一起停掉
+    let mut browser = relay::Popen::spawn(cmd.session(Session::New));
+    let end = Instant::now() + secs(120);
+    while browser.poll().is_none() {
+        if Instant::now() >= end {
+            browser.stop();
+            let (out, err) = (browser.out_rest(), browser.err_rest());
+            panic!("浏览器那一头两分钟没走完：{out} {err}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (_rc, out, err) = browser.communicate(secs(10));
+    let Ok(j) = json::parse(&out) else {
+        panic!("浏览器那一头没给结果：{out} {err}");
+    };
+    assert_eq!(j["ok"], Value::Bool(true), "{out}");
+    assert_eq!(j["errors"], list![], "页面报了错：{out}");
+    // 记号在第几列（从 0 数）是解析它时终端有几列减一：80（接入时），100、60（回放的两段），70（之后说的大小）
+    assert_eq!(j["at"], obj! { "W" => 79, "X" => 99, "Y" => 59, "Z" => 69 }, "{out}");
 }
 
 // ---- 和 iPhone 共用的用例（kit::phone） ----

@@ -282,6 +282,7 @@ class SessionInfo(
     val alias: String = "",
     canRename: Boolean = false,
     canImage: Boolean = false,
+    lan: List<String> = emptyList(),
 ) {
     /** 这台手机结束得了它（宿主说的 end：远程启动的会话、能操作的配对；只看的总是不能） */
     val canEnd: Boolean = canEnd && !viewOnly
@@ -292,16 +293,22 @@ class SessionInfo(
     /** 这台手机贴得了图片（宿主说的 image：能操作的配对、会话里的程序收图片——Claude Code、Codex、Antigravity 都收，cca 3.9.5 起的宿主） */
     val canImage: Boolean = canImage && !viewOnly
 
+    /**
+     * 宿主在局域网里的地址（`a.b.c.d:端口`，照说明里的先后，最多 lanMax 个）：这台手机和它在同一个网段里时，接入先直接连过去（局域网直连，
+     * Lan.kt）。那台电脑关了局域网直连、开着防火墙、不在局域网里，旧版的宿主不给，都是空的
+     */
+    val lan: List<String> = lan.filter { Lan.parse(it) != null }.take(lanMax)
+
     override fun equals(other: Any?): Boolean =
         other is SessionInfo && machine == other.machine && tool == other.tool && name == other.name && cwd == other.cwd &&
             since == other.since && viewOnly == other.viewOnly && aid == other.aid && canEnd == other.canEnd && topic == other.topic &&
-            alias == other.alias && canRename == other.canRename && canImage == other.canImage
+            alias == other.alias && canRename == other.canRename && canImage == other.canImage && lan == other.lan
 
     override fun hashCode(): Int = listOf(machine, name, cwd, since).hashCode()
 
     override fun toString(): String =
         "SessionInfo(machine=$machine, tool=$tool, name=$name, cwd=$cwd, since=$since, viewOnly=$viewOnly, aid=$aid, canEnd=$canEnd, topic=$topic, " +
-            "alias=$alias, canRename=$canRename, canImage=$canImage)"
+            "alias=$alias, canRename=$canRename, canImage=$canImage, lan=$lan)"
 
     companion object {
         /** 内容简介最多几个字（辅助程序的 TOPIC_MAX） */
@@ -309,6 +316,9 @@ class SessionInfo(
 
         /** 别名最多几个字（辅助程序的 ALIAS_MAX） */
         const val aliasMax = 40
+
+        /** 说明里最多几个地址（辅助程序 lan.rs 的 MAX_ADDRS） */
+        const val lanMax = 4
     }
 }
 
@@ -337,6 +347,7 @@ fun dirOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): SessionInfo? 
         alias = clean(line(j["alias"]), SessionInfo.aliasMax),
         canRename = jsonBool(j["rename"]) == true,
         canImage = jsonBool(j["image"]) == true,
+        lan = jsonArray(j["lan"])?.mapNotNull { it as? String } ?: emptyList(),
     )
 }
 

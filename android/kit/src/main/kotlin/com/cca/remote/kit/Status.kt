@@ -829,6 +829,13 @@ data class HostStatus(
     val androidApp: String?,
     /** 那台电脑的「远程会话」开关（之后在终端里启动的会话放不放进会话宿主、接不接得上）；旧版的宿主不给是 null */
     val remoteOn: Boolean?,
+    /**
+     * 那台电脑上在终端里启动的会话也用普通屏幕（config.json 的 remote_inline，cca remote inline on；远程启动的会话总是用）：远程管理的菜单里
+     * 开关它；旧版的宿主不给是 null（不放这一项）
+     */
+    val inlineOn: Boolean?,
+    /** 那台电脑的局域网直连（config.json 的 remote_lan，cca remote lan on|off，默认开）：远程管理的菜单里开关它；旧版的宿主不给是 null（不放这一项） */
+    val lanOn: Boolean?,
     /** 这台手机在那台电脑上能做什么：control（看和操作）、view（只看）；旧版的宿主不给是 null */
     val allow: String?,
     /**
@@ -892,6 +899,8 @@ data class HostStatus(
                 update = Texts0.nonEmpty(clean(j["update"], 32)),
                 androidApp = Texts0.nonEmpty(clean(j["android"], 32)),
                 remoteOn = jsonBool(j["remote"]),
+                inlineOn = jsonBool(j["inline"]),
+                lanOn = jsonBool(j["lan"]),
                 allow = Texts0.nonEmpty(clean(j["allow"], 16)),
                 manage = jsonBool(j["manage"]) == true,
                 costLine = jsonBool(j["cost_line"]),

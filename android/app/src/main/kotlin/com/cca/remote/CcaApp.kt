@@ -46,6 +46,10 @@ class CcaApp : Application() {
     lateinit var glance: GlanceFeed
         private set
 
+    /** 局域网直连要的权限（Android 17 起）：kit 照它决定直不直接连，MainActivity 照它问 */
+    lateinit var localNetwork: LocalNetwork
+        private set
+
     /** 现在是不是深色（换了的话 Android 12 以前的小组件要重画） */
     private var night = 0
 
@@ -70,7 +74,15 @@ class CcaApp : Application() {
         glance = GlanceFeed(this, GlanceStore(noBackupFilesDir, box))
         glance.previews(prefs)
         night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        model = AppModel(prefs, { name -> LiveBackend(store, name) }, defaultName(), notifier = notifier, glance = glance)
+        localNetwork = LocalNetwork(this, prefs)
+        val lan = localNetwork
+        val backend = { name: String ->
+            LiveBackend(store, name).also {
+                it.client.lanAllowed = lan::allowed
+                it.client.lanWanted = lan::want
+            }
+        }
+        model = AppModel(prefs, backend, defaultName(), notifier = notifier, glance = glance)
         push = AndroidPush(this, prefs)
         pusher = Pusher(prefs, checkNotNull(model.pushLink), push, notifier)
         pusher.follow(model.state)

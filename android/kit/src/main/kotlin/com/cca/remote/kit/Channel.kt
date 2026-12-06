@@ -144,6 +144,15 @@ object Frame {
     const val readOnly = 1
     const val zoom = 4
 
+    /** HELLO 的标志：回放要按写的时候的大小一段一段给（past；cli/src/cmd/remote/local.rs 的 FLAG_SIZED）。旧的宿主不认，照旧给一整段 output */
+    const val sized = 8
+
+    /**
+     * 回放的一段（宿主 → 接入方，`列(2) 行(2) 输出`）：这一段是会话照这个大小时写的。只给 HELLO 里说了 sized 的，代替回放的那一个
+     * output，按先后一段接一段，最后一段是会话现在的大小（local.rs 的 PAST）
+     */
+    const val past = 0x1f
+
     /**
      * RESIZE 的第 5 个字节（可以没有）里的一位：照这一处排——全屏显示时会话照这块屏幕的大小排，比电脑上的终端大也照它。
      * 只在这台手机是最后打字的那一处时算（一说要就算它打了字）；旧的宿主只看前 4 个字节（cli/src/cmd/remote/local.rs 的 FILL）
@@ -156,7 +165,18 @@ object Frame {
     fun size(cols: Int, rows: Int): ByteArray = u16be(cols) + u16be(rows)
 
     fun validSize(cols: Int, rows: Int): Boolean = cols in 2..1000 && rows in 2..1000
+
+    /** past 帧的内容：写的时候会话多大（不在范围里的是 null，这一段照旧画）和这一段输出；不到 4 个字节的不认 */
+    fun pastPart(p: ByteArray): PastPart? {
+        if (p.size < 4) return null
+        val c = ((p[0].toInt() and 0xff) shl 8) or (p[1].toInt() and 0xff)
+        val r = ((p[2].toInt() and 0xff) shl 8) or (p[3].toInt() and 0xff)
+        return PastPart(if (validSize(c, r)) c to r else null, p.copyOfRange(4, p.size))
+    }
 }
+
+/** 回放的一段（Frame.pastPart）：写的时候会话多大（列、行；不在范围里的是 null）、这一段输出 */
+class PastPart(val size: Pair<Int, Int>?, val bytes: ByteArray)
 
 /**
  * 开场白（中转那一头）：CCA-RELAY/1 <角色> <票据> <cn> <证明>，和服务器该回的那一行。角色：接入会话的是 view；Android 收直推的通知的是

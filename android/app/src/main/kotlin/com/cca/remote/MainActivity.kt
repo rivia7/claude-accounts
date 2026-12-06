@@ -44,6 +44,9 @@ class MainActivity : ComponentActivity() {
     /** Android 13 起发通知要先问：有配对过的电脑（不在演示模式）、还没问过时问一次（iPhone 的 askIfNeeded），答了以后对一遍登记 */
     private val askNotes = registerForActivityResult(ActivityResultContracts.RequestPermission()) { app.pusher.sync() }
 
+    /** 局域网直连要的权限（LocalNetwork，Android 17 起）：答了什么都不用马上做，下次接入时照新的权限 */
+    private val askLan = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
     /** 要打开的那一页（快捷键：设置、换页时回到底下那几页；调试版的 TestDriver：设置、开源许可）：Root 打开了置回 null */
     private var routeAsk by mutableStateOf<String?>(null)
 
@@ -99,6 +102,9 @@ class MainActivity : ComponentActivity() {
             }
             val paired = !state.demo && state.peers.isNotEmpty()
             LaunchedEffect(paired) { if (paired) askIfNeeded() }
+            // 有能局域网直连的会话、还没问过本地网络的权限（LocalNetwork）：问一次
+            val lanWanted by app.localNetwork.wanted.collectAsState()
+            LaunchedEffect(lanWanted) { if (lanWanted) askLanIfNeeded() }
             CcaTheme(state.appearance) {
                 Root(model, app.pusher, state, routeAsk, routeTaken = { routeAsk = null }, onRoute = { route = it })
             }
@@ -221,6 +227,12 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         app.push.asked()
         askNotes.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun askLanIfNeeded() {
+        val lan = app.localNetwork
+        lan.markAsked()
+        if (!lan.allowed()) askLan.launch(LocalNetwork.PERMISSION)
     }
 
     private companion object {

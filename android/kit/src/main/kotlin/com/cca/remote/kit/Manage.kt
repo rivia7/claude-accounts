@@ -1,6 +1,7 @@
 // 远程管理（Manage.swift；docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（cca remote allow 手机 manage on；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
-// （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关状态栏里的本次金额、
+// （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、
+// 开关状态栏里的本次金额、
 // 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
 // 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值。
 // 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
@@ -16,6 +17,12 @@ sealed class ManageOp {
 
     /** 打开、关掉远程会话 */
     data class Remote(val on: Boolean) : ManageOp()
+
+    /** 打开、关掉「在终端里启动的会话也用普通屏幕」（cca remote inline on|off）：那台电脑的账号的状态里有 inline 时才有（cca 4.0.1 起） */
+    data class Inline(val on: Boolean) : ManageOp()
+
+    /** 打开、关掉局域网直连（cca remote lan on|off）：那台电脑的账号的状态里有 lan 时才有（cca 4.0.1 起） */
+    data class Lan(val on: Boolean) : ManageOp()
 
     /** 打开、关掉 cca 启动的会话显示的本次金额（cca cost line on|off）：那台电脑的账号的状态里有 cost_line 时才有 */
     data class CostLine(val on: Boolean) : ManageOp()
@@ -84,6 +91,8 @@ sealed class ManageOp {
                 }
                 Cost -> s.append("\"cost\"")
                 is Remote -> s.append("\"remote\",\"on\":$on")
+                is Inline -> s.append("\"inline\",\"on\":$on")
+                is Lan -> s.append("\"lan\",\"on\":$on")
                 is CostLine -> s.append("\"cost_line\",\"on\":$on")
                 is CostReview -> {
                     if (!modelOK(model)) return null

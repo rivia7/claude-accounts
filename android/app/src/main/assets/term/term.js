@@ -18,11 +18,12 @@
 
   var fs = /[?&]fs=(\d+)/.exec(location.search);
 
-  // 和 iPhone 的 SwiftTerm 一样：Terminal.app 的 16 色、黑底、浅灰的字，回滚 500 行（SwiftTerm 的默认，Mac App 也是），光标不闪
+  // 和 iPhone 的 SwiftTerm 一样：Terminal.app 的 16 色、黑底、浅灰的字，回滚 5000 行（和 iPhone 一样：普通屏幕的会话输出都留在回滚里，
+  // 手指往回拖看的就是它；Mac App 是 10000 行），光标不闪
   var term = new Terminal({
     fontFamily: 'monospace',
     fontSize: fs ? Number(fs[1]) : 12,
-    scrollback: 500,
+    scrollback: 5000,
     cursorBlink: false,
     // 页面从不拿焦点：光标照常画实心的块，不画成没聚焦时的空心框
     cursorInactiveStyle: 'block',
@@ -465,6 +466,24 @@
     check();
   }
 
+  // 排在 xterm.js 的写队列里还没轮到的改大小（回放的几段的 P，和这时来的 s）
+  var resizing = 0;
+
+  // 终端排成几列几行（s、P）
+  function sized(c, r) {
+    if (c !== term.cols || r !== term.rows) term.resize(c, r);
+  }
+
+  // 排进写的队列改大小（空的 write 的回调）：xterm.js 的 write 排着队、过一会儿才解析，这样在前面写的那些解析完以后、后面的以前
+  function sizedInTurn(c, r, then) {
+    resizing++;
+    term.write('', function () {
+      resizing--;
+      sized(c, r);
+      if (then) then();
+    });
+  }
+
   function handle(s) {
     var kind = s.charAt(0);
     var rest = s.slice(1);
@@ -487,8 +506,18 @@
     var a = rest.trim().split(' ').map(Number);
     switch (kind) {
       case 's':
-        if (a[0] !== term.cols || a[1] !== term.rows) term.resize(a[0], a[1]);
-        check();
+        // 还有排着的改大小（回放的几段）：这一次也排进去，照先后，不然先改了的被后面那几段改回去
+        if (resizing > 0) {
+          sizedInTurn(a[0], a[1], check);
+        } else {
+          sized(a[0], a[1]);
+          check();
+        }
+        break;
+      case 'P':
+        // 回放的一段是会话照这么大时写的（宿主的 PAST，TermView 的 sinkFn）：只改终端的行列，这一层的大小、缩放不动；在前面那几段
+        // 写完以后、这一段以前改。最后一段是会话现在的大小（和 s 说的一样）
+        sizedInTurn(a[0], a[1]);
         break;
       case 'v':
         zoom = a[0] > 0 ? a[0] : 1;

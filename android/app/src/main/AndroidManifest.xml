@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 局域网直连：Android 17 起连局域网里的电脑要它（「附近的设备」那一组）；有能直接连的会话时问一次，不给照旧经服务器中转 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- 不备份、换机不迁移（data_extraction_rules.xml）：配对的密钥在 Android 的密钥库里，带不到别的机器上；不走明文的 HTTP -->
     <application

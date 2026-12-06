@@ -122,6 +122,26 @@ class RemoteClient(
     /** 解开过的账号的状态（配对编号 → 那一份的 n 和解开的）：查的时候告诉服务器手里有哪一份（have），一样的它就不再发 */
     private val statuses = HashMap<String, Pair<String, HostStatus>>()
 
+    /**
+     * 会话的说明里宿主在局域网里的地址（配对编号 → 会话编号 → SessionInfo.lan）：列会话时记下，接入时先直接连（Lan.kt）。
+     * 没问到服务器时留着上一次的（服务器连不上、电脑就在这个局域网里时照样接得上）
+     */
+    private val lans = HashMap<String, Map<String, List<String>>>()
+
+    /** 直接连没成的电脑（配对编号 → 什么时候，单调时钟）：Lan.skipAfterMiss 里不再试 */
+    private val lanMissed = HashMap<String, Double>()
+
+    /**
+     * Android 才有的（Swift 没有）：这台手机让不让 App 连局域网里的地址。Android 17 起要用户同意本地网络的权限（ACCESS_LOCAL_NETWORK），
+     * 没同意的连局域网里的地址等满了才放弃：App 设成看权限，没同意时不直接连、照旧经服务器。ccaguest、Android 16 以前总是让
+     */
+    @Volatile
+    var lanAllowed: () -> Boolean = { true }
+
+    /** Android 才有的：有能直接连的（会话的说明里有地址、和这台手机在同一个网段里）而 lanAllowed 说不让时告诉 App（问用户要权限）；在后台线程上调 */
+    @Volatile
+    var lanWanted: () -> Unit = {}
+
     // ---- 身份、配对表
 
     private fun idKey(s: ServerRef): String = "id " + s.url
@@ -390,6 +410,9 @@ class RemoteClient(
             }
             // 先起的在前（和 cca 的 remote list 一样：Mac App 照它排；拖动排过的另外照 SessionOrder）
             sessions.sortBy { it.info.since }
+            val lan = LinkedHashMap<String, List<String>>()
+            for (s in sessions) lan.putIfAbsent(s.sid, s.info.lan)
+            synchronized(lock) { lans[peer.pid] = lan }
             val st = if (gone) null else statusOf(peer.pid, p, status[peer.pid], now)
             PeerListing(peer, gone, sessions, null, st, served, launcher)
         }
@@ -433,14 +456,52 @@ class RemoteClient(
         if (!Frame.validSize(cols, rows)) throw RemoteFailure("error")
         val p = store.secret(pKey(peer.pid)) ?: throw RemoteFailure("error")
         val req = requester(peer.server)
+        direct(peer, sid, p, req.identity.fp, cols, rows, readOnly, first, queue, events)?.let { return it }
         val t = req.post("relay_attach", mapOf("sid" to sid, "pid" to peer.pid))
         val tid = (t["tid"] as? String)?.takeIf { it.length == 32 && unhex(it) != null } ?: throw RemoteFailure("error")
         val tkey = (t["tkey"] as? String)?.let { unb64(it) }?.takeIf { it.size == 32 } ?: throw RemoteFailure("error")
         val port = jsonInt(t["port"])?.takeIf { it in 1..65535 } ?: throw RemoteFailure("error")
         val channel = Channel.create(p, peer.pid, sid, peer.fp, req.identity.fp) ?: throw RemoteFailure("error")
-        val link = Link(peer.server.host, port.toInt(), tid, tkey, channel, cols, rows, readOnly, first, queue, events)
+        val link = Link(peer.server.host, port.toInt(), Link.Route.Relay(tid, tkey), channel, cols, rows, readOnly, first, queue, events)
         link.start()
         return link
+    }
+
+    /**
+     * 局域网直连（Lan.kt）：列会话时记下的说明里有宿主在局域网里的地址、这台手机和它在同一个网段里时先直接连，握完手回 Link；
+     * 没成回 null（照旧经服务器），这台电脑 Lan.skipAfterMiss 里不再试。启动器的说明里没有地址：远程启动、远程管理总是经服务器。
+     * 这台手机不让 App 连局域网（lanAllowed）的不试，告诉 App 一声（lanWanted）
+     */
+    private fun direct(
+        peer: Peer,
+        sid: String,
+        p: ByteArray,
+        me: String,
+        cols: Int,
+        rows: Int,
+        readOnly: Boolean,
+        first: ByteArray?,
+        queue: SerialQueue,
+        events: Link.Events,
+    ): Link? {
+        val now = monotonic()
+        val addrs = synchronized(lock) {
+            val missed = lanMissed[peer.pid]
+            if (missed != null && now - missed < Lan.skipAfterMiss) emptyList() else lans[peer.pid]?.get(sid).orEmpty()
+        }
+        if (addrs.isEmpty()) return null
+        val near = Lan.candidates(addrs, Lan.ifaces())
+        if (near.isEmpty()) return null
+        if (!lanAllowed()) {
+            lanWanted()
+            return null
+        }
+        for ((host, port) in near) {
+            val channel = Channel.create(p, peer.pid, sid, peer.fp, me) ?: return null
+            Lan.dial(host, port, channel, cols, rows, readOnly, first, queue, events)?.let { return it }
+        }
+        synchronized(lock) { lanMissed[peer.pid] = monotonic() }
+        return null
     }
 
     /**

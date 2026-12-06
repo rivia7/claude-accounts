@@ -80,6 +80,8 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.Usage -> "刷新用量"
         ManageOp.Cost -> "统计折合金额"
         is ManageOp.Remote -> if (op.on) "打开远程会话" else "关闭远程会话"
+        is ManageOp.Inline -> if (op.on) "打开普通屏幕" else "关闭普通屏幕"
+        is ManageOp.Lan -> if (op.on) "打开局域网直连" else "关闭局域网直连"
         is ManageOp.CostLine -> if (op.on) "打开状态栏里的本次金额、上下文和额度" else "关掉状态栏里的本次金额、上下文和额度"
         is ManageOp.CostReview -> "更换自动审查的等效模型"
         is ManageOp.Rename -> "改别名"
@@ -115,6 +117,9 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
                 if (op.on) "已打开：之后启动的会话在状态栏里显示本次金额、上下文和额度（自己设置过状态栏的工具不加）" else "已关掉：之后启动的会话的状态栏不再加本次金额、上下文和额度"
             host + (nonEmpty(text) ?: said)
         }
+        // cca 说的那句；没说的照这里
+        is ManageOp.Inline -> host + "：" + (nonEmpty(text) ?: (if (op.on) "之后在终端里启动的会话也用普通屏幕" else "之后在终端里启动的会话照各工具自己的设置"))
+        is ManageOp.Lan -> host + "：" + (nonEmpty(text) ?: (if (op.on) "已打开局域网直连" else "已关闭局域网直连"))
         // cca 说的那句（换了、正在后台重新统计）；没说的照这里
         is ManageOp.CostReview -> host + (nonEmpty(text) ?: ("已改成按 " + op.model + " 的价格折算，重新统计完金额照新的算"))
         is ManageOp.Rename -> {

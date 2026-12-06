@@ -285,9 +285,10 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
   - Codex：`--no-alt-screen`（`codex.rs` 的 `codex_launch_args`；新版才有：`codex_probe` 照 `codex --help` 里有没有它记成 `probe.json` 的 `inline`，没有的照旧全屏；用户自己带了的不重复加）
   - Antigravity：本来就不进全屏（`altScreenMode` 默认是 `default`）；用户共享的设置里写了 `"always"` 时 cca 的 `--settings` 里改回 `"default"`（`agy.rs` 的 `agy_launch_args`；
     值写错了 agy 报错停下，只用它认的 `default`、`always`、`never`）
-- 手机上（iOS App）：终端留 5000 行回滚（Mac App 10000 行；SwiftTerm 默认 500），拖着看的就是它（`SizedTerminalView.scrollTarget` 是 `native`：程序没开鼠标上报、不在备用屏幕）。
+- 手机上（iPhone、Android 的 App）：终端留 5000 行回滚（Mac App 10000 行；SwiftTerm 默认 500，Android 的 xterm.js 原来照它也是 500），拖着看的就是它（`SizedTerminalView.scrollTarget` 是 `native`：程序没开鼠标上报、不在备用屏幕）。
   接入时的回放按写的时候会话多大一段一段给（上面「后接入的看到什么」：HELLO 的标志 8、`PAST`）：App 的 `SizedTerminalView.past` 只改 SwiftTerm 终端的行列再画（不用 SwiftTerm 的
   `resize(cols:rows:)`：它接着软复位，回放里设好的模式会丢），最后一段是会话现在的大小，SwiftTerm 照现在的宽度重新折行：会话照电脑的宽度写的历史在手机上不错位。
+  Android 照着做：`TermView` 先跟页面说 `P 列 行`，`term.js` 只改 xterm.js 的行列再画（排进 xterm.js 的写队列：它的 write 过一会儿才解析；android.md「终端」）。
   还没接上终端时到的照先后攒着（`TerminalSession` 的 `pending`，带着各段的大小）。`cca remote attach`、Mac App（它的终端里跑的也是 attach）、网页端不说这个标志，照旧收一整段
 - 测试：回归 3e（开关的命令、`--json`、Claude Code 的 `--settings`）、Codex 的 `--no-alt-screen`（假 codex 的 `codex_alt`：帮助里有它）、agy 的 `altScreenMode`；`remote::vt` 的
   `ring_keeps_the_size_each_part_was_written_at`；`tests/remote_relay.rs` 的 `a_phone_takes_the_size_when_it_attaches`（分段的四段、没说要分段的照旧一整段）；KitTests 的 `Frame.pastPart`
@@ -297,7 +298,7 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
 
 2026-12-06 维护者定的：默认开，三端都有开关（`cca remote lan on|off`，config.json 的 `remote_lan`；Mac App「远程会话」页、手机的远程管理 MANAGE 的 `lan`），关着时一个端口都不开。
 手机、别的电脑和会话的那台机器在同一个局域网里时不经 Team 的服务器中转，直接连到会话的转接进程：少走一趟公网，打字、拖着看更跟手（上面「普通屏幕」）。
-辅助程序在 `remote/lan.rs`（宿主这头的 `Lan`、接入这头的 `dial`）和 `link.rs`（`Link::direct`），手机上在 CcaRemoteKit 的 `Lan.swift`、`RemoteClient.link`。
+辅助程序在 `remote/lan.rs`（宿主这头的 `Lan`、接入这头的 `dial`）和 `link.rs`（`Link::direct`），手机上在 CcaRemoteKit 的 `Lan.swift`、`RemoteClient.link`（Android 的 `android/kit` 是同名的 `Lan.kt`、`Client.kt`）。
 - 宿主这头：每个会话的转接进程在这台机器物理网卡的私有 IPv4 地址上各开一个端口（系统给的，最多 4 个；虚拟网卡 `virtual_iface`、容器和虚拟机的网桥、苹果设备之间的
   直连网卡 `NOT_LAN` 不开），写进会话的说明的 `lan`（封给各个配对的，只看的也给；服务器看不到），10 秒看一次开关和地址（换了 Wi-Fi、插上网线），变了隔 1 秒再报一次说明；
   开关关了十几秒内关掉端口、说明里不再写。这台 Mac 开着防火墙（`socketfilterfw --getglobalstate`，认不出的说法算开着）时不开：cca-core 是 ad-hoc 签名的，一开端口防火墙就
@@ -308,18 +309,19 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
 - 名额（`link.rs`）：直接连上来的另算，10 秒里最多分出 4 个（`DIRECT_PER_10S`），同时转接着的（连同还在握手的）到了 `MAX_KIDS` 个也不分；分出不到 `YOUNG_FOR` 秒
   （握手最多 `relay::HOST_WAIT` 5 秒，一个字节一个字节慢慢说的也到点不等，再留几秒收走它）的不算进经服务器接入的 `MAX_KIDS`。同一个局域网里有人拿着偷看到的配对编号
   （hello 是明文）一直连，只挤得掉直接连的（照旧经服务器），挤不掉经服务器的接入
-- 接入这头：`cca remote attach`（Mac App 的终端里跑的也是它）、`cca remote rename`、iPhone 的 App。说明里的地址有和自己的哪块网卡（虚拟网卡不算；手机上只认 `en`、`bridge`、
-  `lo`）在同一个网段里的，先直接连：辅助程序连 0.8 秒、握手 1.5 秒，手机一处地址合起来 2.5 秒；没成就照旧经服务器，这个进程（手机上是这台电脑）一分钟里不再先试。
+- 接入这头：`cca remote attach`（Mac App 的终端里跑的也是它）、`cca remote rename`、iPhone、Android 的 App。说明里的地址有和自己的哪块网卡（虚拟网卡不算；iPhone 上只认 `en`、`bridge`、
+  `lo`，Android 上只认 `wlan`、`eth`、`ap`、`swlan`、`rndis`、`lo`）在同一个网段里的，先直接连：辅助程序连 0.8 秒、握手 1.5 秒，手机一处地址合起来 2.5 秒；没成就照旧经服务器，这个进程（手机上是这台电脑）一分钟里不再先试。
   握手和经中转的一模一样，宿主照样先证明它有配对的密钥：同一个网段里的别的机器（别处的同一个网段、冒充的）证明不了，接入方什么都不再发给它。`cca remote attach` 直接连上时说
   「在同一个局域网里：直接连上了，不经服务器中转」；手机终端的菜单里写着「局域网直连」或者「经服务器中转」。手机列会话时记下说明里的地址（`RemoteClient` 的 `lans`），
   没问到服务器时留着上一次的：服务器连不上、电脑就在这个局域网里时照样接得上。iPhone 上第一次直接连时系统问要不要让 App 访问本地网络（`NSLocalNetworkUsageDescription`），
-  没答应的话直接连马上失败，照旧经服务器
+  没答应的话直接连马上失败，照旧经服务器。Android 17 起（targetSdk 37）要「附近的设备」那一组里的 `ACCESS_LOCAL_NETWORK`，没同意的连接等满了才放弃：
+  App 没同意时不先试、直接经服务器，有能直接连的会话时问一次（`LocalNetwork`，android.md「终端」）
 - 不直接连的：网页端（浏览器开不了 TCP 连接）、远程启动、远程管理（启动器的说明里没有地址）。服务器不知道直接连着的接入方：`relay_list` 的 `viewers`（「另有 N 处接入」）不算它们
 - 测试：`CCA_REMOTE_LAN`（逗号隔开的 IPv4 地址，空的是一个都不开）换掉照网卡找的地址。`tests/kit/fleet.rs` 给每台设备设成空的：不然转接进程在这台机器真的局域网地址上开端口，
   同一台机器上的接入方都直接连过去，经服务器的那条路就测不到了；测它的用例换成 `127.0.0.1`。`lan.rs` 的单元测试（哪些地址开端口、同一个网段、防火墙的说法、直接连和握手、
   先读 hello）；`tests/remote_relay.rs` 的 `lan_direct`（照文档说话的那一头和 `cca remote attach` 直接连、不问服务器要票据，不是 hello 的、不认识的配对什么都不回，
   拿着配对编号握手说不完的最多分出 4 个、5 秒就不等了、这时经服务器照样接得上，关了开关经服务器，开着防火墙时不开）；`tests/kit/phone.rs` 的 `lan_direct_from_the_phone`（iPhone、Android 共用：ccaguest 直接连，关了开关经服务器）；KitTests 的 `Lan`、说明里的 `lan`
-- 没验证的：真的两台机器、真的 iPhone 在同一个 Wi-Fi 里（本地网络的权限、拖着看是不是更跟手）；真的 macOS 防火墙开着、关着时；Linux 上开着防火墙时
+- 没验证的：真的两台机器、真的 iPhone、Android 手机在同一个 Wi-Fi 里（本地网络的权限、拖着看是不是更跟手）；真的 macOS 防火墙开着、关着时；Linux 上开着防火墙时
 
 ## 中转和配对（M2）
 

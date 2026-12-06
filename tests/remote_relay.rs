@@ -1615,7 +1615,7 @@ fn lan_direct(t: &mut Ctx) {
 
     // 不是 hello 的、不认识的配对说的 hello：什么都不回就关掉（不分子进程：分了的话子进程会回「不认这个配对」的 4 个字节）
     assert_eq!(said_back(&addr, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"), b"");
-    let stranger = spec::Channel::new("viewer", &[3u8; 32], &"cd".repeat(16), &sid, &a.fp(), other.fp()).hello();
+    let stranger = spec::Channel::new("viewer", &[3u8; 32], &"cd".repeat(16), &sid, a.fp(), other.fp()).hello();
     assert_eq!(said_back(&addr, &stranger), b"");
     let mut half = TcpStream::connect(&addr).expect("连上");
     sendall(&mut half, &stranger[..20]);

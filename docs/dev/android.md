@@ -20,6 +20,7 @@ iPhone App（ios.md）在 Android 上的那一份：和它一样是服务器上�
 | A10 | 小组件 | 做完了（2026-12-04）：桌面上的「账号额度」小组件，照 iPhone 的（「小组件」）：看哪个工具的账号加的时候选（Android 12 起可以不选、以后长按再改）；窄的头几个账号各两行，宽的一个账号一行，高的一个账号两行、右边两条用量上下排，最多 6 个，放不下的写「另有 N 个账号」；点一行打开那个账号的那一页，点别处打开总览。画的是 App 取到用量时照 iPhone 的口径算好、用同一把钥匙封着存的那一份，到时间线上的下一个时候（额度恢复、用量重置、「几分钟前更新」换字）闹钟叫它重画。`bash android/box.sh test` 单元测试 125 个（`:kit` 12、App 113：多了 `GlanceTest` 9 个）、截图 80 张（多了照小组件的尺寸画的 4 张：api37 的两页和深色的一页、api26 的一页；第一页最底下、截图外另画着最满的一个）；`bash android/box.sh e2e` 19 个都过（`in_the_emulator` 多了小组件：App 写的那一份另开读得出来，像在桌面上加的那样放一个、桌面上画出 alice 那一行，点它打开 App 里 alice 的那一页，取消配对后说没配对）；`bash android/box.sh release` 验过（新的依赖没多要权限，签好的 3.9 MB）。截图、审查里看出来、一起修了的：App 一开就崩（Glance 带进来的 WorkManager、Room 自带的 R8 规则在完整模式下留不住反射要用的构造函数，`proguard-rules.pro` 补了两句；box.sh 等不到 App 说话时打出崩溃的日志）；Android 12 以前右边的百分比、那句话比同一行的字高一点；账号多了 Glance 的视图超了上限就整个画不出来（最多 6 个，空白不用 `Spacer`，圆点、小条是着色的图）；Android 12 以前换了深浅色要等下次重画（App 在跑时马上重画）；密钥库一时出错时一直画成没配对；量的和画的尺寸各写一份（合成 `SmallSize`、`LineSize`、`TallSize`）。App 关着时不在后台取用量、没有锁屏上的那一种、Android 15 以前加的时候没有画好的预览（「和 iPhone 不一样的」「没验证的」） |
 | A11 | 新手引导、演示模式、「更新了什么」 | 做完了（2026-12-04）：新手教程（五张，字照 iPhone）、「更新了什么」（照 Mac 按版本号认先后，最前面一条就是 `ANDROID_APP`：`tests/android_kit.rs` 的 `released` 查，发布的 skill 第 2 步写上了）、各页顶上的提示卡片、设置里的「帮助」，平板上 Ctrl+Alt+Shift+/ 打开新手教程（「新手引导」）；演示模式 iPhone 和引导一起补的那几样前几个阶段已经照着做了。`bash android/box.sh test` 单元测试 136 个（`:kit` 12、App 124：多了 `GuideTest` 10 个、`AccountPagesTest` 1 个）、截图 89 张（多了 9 张：新手教程的第一张、最后一张、更新说明，不带提示卡片的总览和账号页，深色的教程，api26 的教程和更新说明，平板上用快捷键打开的教程）；`bash android/box.sh e2e` 19 个都过。审查里看出来、一起修了的：引导弹着时按返回可能先退了下面那一页（平板全屏的终端、从设置回来以后推进去的账号页：引导一直登记着返回键，排到了后来重新登记的后面；改成弹出来时才登记，`keys_check` 在全屏的终端上打开引导、按返回看）；点「知道了」时提示卡片在原地淡出、下面的一下子跳上来叠在一起（照 iPhone 淡出、收起，下面的跟着挪）；自己弹的条件只写在界面里、没测（挪进 `AppState.guideReady`，`GuideTest` 一样一样盖上去看）；远程会话那张最后一条的小图是键盘（照 iPhone 的 hand.pinch 画了一个）；测试里同一个假的后端写了三份（合成 `Listed`）。顺手修了小组件的 `GlanceTest` 偶尔不过（演示的数据照查的那一刻算，两次查之间「1 小时 5 分」可能变成「1 小时 4 分」，App 照理该再写一次：照第二次查到的比） |
 | A12 | 切到后台再回来这些；和 iPhone 逐项对照，然后加进「几端一起做」 | 分八次提交。①做完了（2026-12-04）：被系统关掉以后再打开，接回正看着的那个终端（`viewedTerminalMark` 记进这一页的状态，头一次 `onResume` 时 `restore`）；用户先点了通知、小组件、链接的，或者等列表的那几秒里自己打开了别的，照用户点的（`asked`、`untouched`；iPhone 同一次改成一样的，跟下一个 TestFlight）；粘贴（长按终端弹的那一小条、终端的菜单、实体键盘的 Ctrl+Alt+V）；回滚 4000 → 500 行（照 SwiftTerm、Mac）；读屏的提示（结束会话、终端选项）；终端菜单里「快捷键」那一层不带标题；配对页和 iPhone 不一样的几处写进文档。`bash android/box.sh test` 单元测试 138 个（App 126：多了接回终端的两个）、截图 89 张；`bash android/box.sh e2e` 19 个都过（`in_the_emulator` 多了切到后台再回来：10 秒、40 秒、换语言重建这一页、被关掉以后接回再粘贴、先点小组件的不接回，60 → 132 秒）；`ios/test.sh` 过了，`CCA_IOS_SIM=1` 的 `ios_kit` 10 个都过（`back_from_the_background` 多了先点链接的那一步）。审查和 e2e 里看出来、一起修了的：e2e 里总览的链接没指名（清单对外只接配对链接，系统找不到这一页）、换成和系统一样的语言不重建、按住 Ctrl+Alt+V 连着贴、剪贴板里只有空白时贴不出去（iPhone 照原样贴）。②做完了（2026-12-04）：合进 main（3.9.12），补上 3.9.5 以后手机上的那几样：贴图片（剪贴板里的、从别的 App 拖进来的）、给会话起别名（「重命名…」）、模板另设的模型、思考强度、快速模式，会话用量按时间 / 按金额，平板上两格对调，Team 不再提供的账号（留着、收起来），电脑「⋯」里状态栏那一项的新说法，折合金额算上「不在列表里的账号」和「无法识别账号」（照 3.9.12），键送不到程序时 Ctrl+C 关掉终端；终端、会话列表、平板的成对修改拆进 `.claude/rules/android-terminal.md`。`bash android/box.sh test` 单元测试 154 个（`:kit` 12、App 142）、截图 93 张（多了「不在列表里的账号」、按金额排的会话用量、Team 不再提供的账号的账号页和从折合金额点进来的那一张）；`bash android/box.sh e2e` 20 个都过（对照的 317 项两边一样）；回归 1347 个都过。审查里看出来、一起修了的：账号页带着 Team 不再提供的那一块时，从折合金额点进来少滚一项（`AccountDetail.costIndex`）；按键条、「快捷键」菜单按的 Ctrl+C 没走键送不到时关掉终端的那一步（`press` 也经 `typedKeys`）；平板上按住 Ctrl+C 关掉一格以后，连发的落进下一格（`downKey`）；会话用量的「按时间」「按金额」和说明挤在一项里（照 iPhone 另起一项）；合计的几份挪进 `CostTotal.parts`，补了测试（分开列的几行加起来是合计、去重、图的纵轴、留着 / 收起来、拖到哪一格、贴图片的结果和 Ctrl+C 交到 AppModel）。③做完了（2026-12-04）：和 iPhone 逐项对照（两个只读的子代理分页对，再一样一样核对：上面「和 iPhone 的对照」），对不上的两处改了：平板上的版心（放内容的有 640 宽、总览一行四张卡片：改成和 iPhone 一样 640 含两边的页边，一行三张，`PageColumn`），开着 App 时开关省电模式、系统设置里的动画，总览的画不跟着（`rememberMotion` 听着它们）；加进根目录 CLAUDE.md「几端一起做」（macos、ios、android 的 CLAUDE.md 跟着说，README 的 Android 那一条照现在能做的写）。`bash android/box.sh test` 单元测试 154 个、截图 93 张（平板上的总览一行三张）；`bash android/box.sh e2e` 20 个都过。④做完了（2026-12-05）：过渡动画（原来「还没补的」那两项；照 iPhone、iPad 的 `.snappy(duration: 0.25)`，`ui/Motion.kt`）：手机上整页的终端、平板的分栏进出全屏，平板上收起和打开会话列表、几格变了（多了、少了、对调、格数改了）。栏、框跟着动画走，终端只照最后的大小排一次（分栏里每一格是 `PaneColumn`）；让开的系统栏照它们在的时候算，系统不让收起的（分屏、自由窗口里的状态栏和导航栏，键盘出来时的导航栏）全屏时照样让开。`box.sh` 加了 `motion_check`（开着动画按两下 Ctrl+Alt+Enter：每按一下终端改几次大小、动画开始过没有、挪完了没有、框是不是最后的大小；api37 的整页终端、平板的两格）和 api26 全屏的终端那张（没有挖孔：两个小按钮在细的那一条里），api37 全屏的那张先按一下 Shift（按键条在导航栏上面）。`bash android/box.sh test` 单元测试 154 个、截图 94 张；`bash android/box.sh e2e` 20 个都过。截图、审查里看出来、一起修了的：平板进全屏以后几格的框停在原来的大小（挪的动画开始以后没重新量框：动画改成状态，`motion_check` 加了「挪完了是最后的大小」）；断了时那一句在动画里折行变了，终端跟着变高（照最后的宽度算）；没有挖孔的屏幕上退出全屏时两个小按钮一下子没了（改成盖在上面淡出）；全屏时不再让开系统栏以后，分屏里、键盘出来时收不起来的栏会盖住终端（照样让开；分屏没在模拟器里试）；平板的截图里任务栏的三个键压在分栏上（模拟器刚开机时桌面还当自己露在外面，不是 App 的：截图前等它换过来，`taskbar_settled`）。⑤做完了（2026-12-05）：合进 main（3.9.21），补上 3.9.13 以后手机上的那几样（照 iPhone）：折合金额只算经 cca 登录的账号、「无法识别账号」单独列着不算进合计，一台电脑经几个 Team 配对时它自己的那几样只算一份（`HostCost.perMachine`）；账号页的「模型检测」（3.9.17～3.9.20：上次的结论和回答像要的模型的比例、阈值，在哪台设备上检测的、几点以后能再检测，能远程管理时请电脑检测、排队、等着结论）和电脑「⋯」里各种工具的「模型检测的阈值」（3.9.20）；Team 不再分配的账号能直接删除（3.9.18：「保留」「删除…」，删除前在手机上问）；协议核心补上 `Scroll.kt`（iPhone 3.9.15、3.9.21 手指拖动终端时跟手的那一半），对照的多了 118 项（`KIT_CHECKS` 317 → 435，两边一样；滚动的在 `KitTests3.kt`，含隔着网络拖的模拟 `drag`）。App 那一半（跟着手指走的画面、节奏、惯性）在 ⑥。`bash android/box.sh test` 单元测试 162 个（`:kit` 12、App 150）、截图 98 张（多了账号页滚到「模型检测」的两张：能请电脑检测的、只能看的，「⋯」里「模型检测的阈值」的两层）；`bash android/box.sh e2e` 20 个都过；`ios_kit` 9 个都过；回归 1399 个都过。合 3.9.19、3.9.21 时各开两个只读的子代理，分别对照 App 那一层、协议核心和测试用的手机：只看出阈值那一层每种工具下面 iPhone 显示选中的那一项「60%（默认）」，这边照改了。截图、测试里看出来、一起修了的：演示的「工作」能检测模型以后，账号页提示那一句的旧断言跟着改；合并时两边各自加的规则合在一起超了大小上限（`phone-accounts.md`、`team.md`：去掉重复的指向、压了一句；`fingerprint.md` 里 Android 的那几处换成一句指向 `android.md`、`android-app.md`）。⑥做完了（2026-12-06）：App 那一半，会话里的程序自己翻页时手指拖着跟手（iPhone 3.9.15、3.9.21 的「拖动」，一句对一句：「终端」的「拖动」）：`ui/TermRoll.kt`（每一帧照 Choreographer，节奏、认画面、拼、惯性、停稳）、`ui/ScrollVeil.kt` 和 `term.js` 里盖着的那一层（拷 xterm.js 画好的行拼一条，挪着时对齐到屏幕像素、停在整行上时照摞起来的位置摆；每次拖动带着第几次，页面钉住上一次拼进来的那一帧，还没盖上时钉住 App 认过的上一帧；一帧里说的几句攒成一条）；滚轮几格一次写出去；xterm.js 自己的回滚照旧一行一行地翻（「还没补的」）。`bash android/box.sh test` 单元测试 173 个（`:kit` 12、App 161：多了 `TermRollTest` 11 个）、截图 98 张；`bash android/box.sh e2e` 20 个都过（`in_the_emulator` 多了 `swipes`：照 iPhone 的三种拖动，模拟器里滚轮的那次那头翻了 32 行、盖着的那一层摆了 74 次，隔 80 毫秒的 38 行、手指带着走的 72 帧里 0 帧没跟上，方向键的甩到顶 9 行、甩回 -9 行；截图 `e2e-swipe-1`、`-2`）。测试里看出来、一起修了的：`LaunchManageTest` 的模型检测偶尔不过（弹出「正在检测」那一句时还没记下请的时候：先记再弹）。两个只读的子代理审查（对照 iPhone 的逻辑；测试、文档和约定）里看出来、一起修了的：一帧里说给页面的几句分几条发，页面也许先照旧的位置画一帧（攒成一条 `z`）；拼出来的那一条少了 xterm.js 给行容器设的字距（最右边的字差半个像素）；按下时的那一帧晚到、被后面的顶掉时认的少算（留最早的那一帧，交来以前不发）；头一次盖上要拷的那一帧页面也许已经扔了（还没盖上时说留着它：`f`）；`TestDriver` 的等待照钟算、截图存不下不让 App 崩；`TermRollTest` 补上方向键、整屏换了、按下时的那一帧、一帧一条、App 卡住的几种。这一份照的是 3.9.21，main 上 3.9.22 的 184239fb（拖着时画面不再自己往回退）在 ⑦ 补上。⑦做完了（2026-12-06）：合进 main（3.9.22），照 184239fb 补上拖着时画面不再自己往回退：`:kit` 的 `WheelPacer.ahead`（头一次盖上时那头翻过了手指，手指和 `seen` 从那头翻到的地方算起，松手以后不挪）、`ScrollFollow` 的 `reached`（在路上的几下晚到、不指望了时画面走过去的那一截留着，拼出来的赶上来了、手指退回那一条里才不留）；`TermRoll` 的头一次盖上、`testSwipe` 每一帧加上这一帧拖的、`Roll.metrics` 的 `back`；对照多了 39 项（`KitTests3` 的 `drag` 加了时不时晚到一阵的、头一次才盖上的几种，`KIT_CHECKS` 435 → 474）。冲突只有 `cca` 的 `VERSION` 一处。`bash android/box.sh test` 单元测试 174 个（`:kit` 12、App 162：`TermRollTest` 12 个，`settled` 都查画面不往回退，多了头一次盖上时那头多翻的）、截图 98 张；`bash android/box.sh e2e` 20 个都过（`swipes` 四次拖动画面往回退的都是 0 行：滚轮 32 行，隔 80 毫秒的 39 行、71 帧里 0 帧没跟上，方向键 ±9；方向键甩到顶的那次空着的最多 21 行，以前 10–14 行：不指望了以后走过去的那一截不退回，iPhone 是同一套，松手照旧停在顶上）；`ios_kit` 9 个都过（对照的项数 474）、回归 1399 个都过；只读的子代理逐句对照 iPhone，没看出不一样的。⑧做完了（2026-12-06）：主屏上翻 xterm.js 自己的回滚也跟着手指走（照 Mac 触控板滑本地的回滚：「终端」的「拖动」）：`ui/LocalFill.kt`（Mac 的 `LocalFill`，多一个往前多要的 `ahead`：页面过两三帧才交来），`TermRoll` 的 `local`、`fill`（让页面翻到哪一行画一帧：`j`，一次只等一帧）、拉过头照真的头尾、滑过了头很快停下再弹回、到此为止时页面翻到停的那一行、画好那一帧再撤掉盖着的（`e`）；`term.js` 在开始时在回滚里放一个记号（挤掉最早的几行也认得出开始时的那一行；清屏、擦行、滚动区域里插行删行碰不到它，记号没了说 `X`）；停在最新那一屏的页面滚到最下面（`b`）；打了字、粘贴的到此为止、不翻。`bash android/box.sh test` 单元测试 191 个（`:kit` 12、App 179：多了 `LocalFillTest` 2 个、`LocalRollTest` 15 个）、截图 98 张；`bash android/box.sh e2e` 20 个都过（`swipes` 多了 Mac `ScrollCheck` 的 native 那两次：`flood` 两万行，往回拖 30 行带惯性翻了 45 行，屏幕最上面那一行从第 19978 行到了第 19933 行，让页面翻过去画了 4 次、露出空着的行 1 帧、画面往回退 0 行；甩回最下面拉过头 1.42 行、停在最下面；截图 `e2e-native-1`、`-2`）；回归 1399 个都过。两个只读的子代理审查（对照 Mac 的逻辑；测试、文档和约定）里看出来、一起修了的：记号原来放在光标那一行，会话清屏、擦行、在滚动区域里插行（Codex 不用备用屏时）会让它没了或者挪开（拖到一半撤掉、拼错行：改放在回滚里）；停在最新那一屏时照上一帧的那一行翻，这两三帧里又来了输出的话页面离底差几行、往后的输出也不跟着走（改成滚到最下面）；`LocalRollTest` 补上清屏、滚动区域、拖回最新那一屏时来了输出、停下以后马上又拖、晚到的帧、要再说一次的几种（换回原来的写法，前三种都不过） |
+| A13 | 4.0.1 的普通屏幕、局域网直连（和命令行、Mac App、iPhone 同一次：remote.md「普通屏幕」「局域网直连」） | 做完了（2026-12-06）：`:kit` 补上 `Lan.kt`（iPhone 的 `Lan.swift`）、`Link` 的 `Route`（经中转 / 直接连）、`Frame.sized`、`Frame.past`、`pastPart`、`Attachment.onPast` / `direct`、`SessionInfo.lan`，`RemoteClient` 列会话时记下地址、接入先直接连，`HostStatus.inlineOn` / `lanOn`、`ManageOp.Inline` / `Lan`；`ccaguest` 的 `attach --lan`（说 `direct`）、`manage … inline|lan`、`statusJSON` 的 `inline`、`lan`，对照多了 12 项（`KIT_CHECKS` 474 → 486，两边一样）。App：回滚 500 → 5000 行，回放的几段先照那一段的大小排（`TermView` 跟页面说 `P`），终端的菜单里说「局域网直连」或「经服务器中转」，电脑的「⋯」里两个开关，演示的照着改；Android 17 的本地网络权限 `ACCESS_LOCAL_NETWORK`（`LocalNetwork`：有能直接连的会话时问一次，没同意时不直接连）。`bash android/box.sh test` 单元测试 193 个（`:kit` 12、App 181：`TerminalSessionTest` 多了回放的几段照先后带着大小交给画面、只在接着时才算局域网直连的两个）、截图 98 张（电脑的「⋯」里多了两个开关；菜单里带小字的一项上下各留 6dp，小字折了行的一项一项分得开）；`bash android/box.sh e2e` 的 `android_kit` 通过 21 个（对照两边都是 486 项、`lan_direct_from_the_phone`、远程管理开关普通屏幕和局域网直连、模拟器里的真 App 接入时宿主按段回放），新的 `term_page` 在测试机上跳过（没有 Chrome），在这台 Mac 上的真 Chrome 里过了：`term.js` 收到 `P` 马上改大小的话，回放的几段都照最后的大小解析，所以改大小排进 xterm.js 的写队列 |
 
 定下来的（维护者 2026-12-03，别重新讨论）：
 - 范围：做到和 iPhone App 一样（不只是远程会话），分阶段
@@ -69,6 +70,8 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
   五个标签在左边一竖排，全屏的说明是「会话列表、旁边那一排都收起来」（iPad 是「上面那一排」），全屏时状态栏也收（iPad 不收）；会话列表那一栏的收起、显示是自己画的按钮（整页宽的 32%，320～400dp）；
   两格对调是自己做的拖动（iPad 是系统的拖放）；「外观」不列，更新说明、重新显示提示卡片不带快捷键（在设置的「帮助」里：Android 没有菜单栏）；设置是推进去的一页（iPad 是再盖一层）
 - 远程管理（「远程启动、远程管理」）：「⋯」里自动审查按哪个模型折算，iPhone 是子菜单，这边点了以后菜单换成「返回」和那几个模型；灰着的那几项读屏说为什么（iPhone 是提示）
+- 局域网直连（「终端」）：Android 17 起连局域网里的地址要「附近的设备」那一组里的本地网络权限，App 在有能直接连的会话时问一次（iPhone 是系统在头一次直接连时自己问「本地网络」）；
+  没同意时不先试、直接经服务器（Android 上没同意的连接等满了才放弃，iPhone 马上失败）。只认 Wi-Fi、有线、开热点、USB 共享的网卡（iPhone 只认 `en`、`bridge`、`lo`）
 - 新手引导（「新手引导」）：「更新了什么」照 Mac 按版本号认先后（iPhone 照编号 `n`），卡片上那行小字是「4.0.0 更新了什么」；教程里说 iPad 的两处改说平板；没有「有引导以前就配对过的算看过教程」；
   手机上从下面滑上来盖住整个屏幕，平板上是中间一张卡片
 - 页面的样子：页边 16（iPhone 的滚动页是 20：常见的 Android 手机最窄 360dp，放内容的 328 和最窄的 iPhone 的 335 差不多），版心和 iPhone 一样最宽 640、含两边的页边（`Marks.kt` 的 `PageColumn`）；
@@ -272,7 +275,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 结束会话：会话列表里长按一行、不动就松手弹出的菜单（接入、只看，不操作、结束会话…；读屏是这一行的自定义操作）和往左滑露出的「结束」，问过一句才结束（`AppModel.end`：
   开着它能操作的终端时用那个终端结束，不然在后台照新会话的大小接上它、结束、断开，20 秒还没结束成说一声）；在结束的那一行右边转圈、写「正在结束…」
 - 远程管理（`ui/ManageViews.kt`）：会话列表、总览里每台电脑名字右边的「⋯」（`MachineMenu`：刷新用量、统计折合金额、调整账号的顺序…、恢复默认别名…、打开 / 关闭远程会话、
-  打开 / 关掉状态栏里的本次金额、自动审查按哪个模型折算）；账号页的头（改别名、恢复默认别名）、用量（刷新用量、重置额度…）、折合金额（刷新）、「时区跟出口」的开关；
+  终端里启动的会话也用普通屏幕 / 照工具自己的设置、打开 / 关闭局域网直连（这两样 4.0.1 起：账号的状态里有 `inline`、`lan` 的电脑）、打开 / 关掉状态栏里的本次金额、自动审查按哪个模型折算）；账号页的头（改别名、恢复默认别名）、用量（刷新用量、重置额度…）、折合金额（刷新）、「时区跟出口」的开关；
   折合金额页的「刷新」（请每台能管理的电脑）；关着远程会话的电脑在会话列表里多一行「打开远程会话」。「调整顺序」是盖在上面的一整页（`ReorderScreen`：拖右边的把手，和会话列表一样经 `Design.kt` 的 `DragOrder`；
   读屏用「上移」「下移」）。一台电脑一次只请一样（`AppState.managingOps`）：等着的那个按钮转圈，别的灰着、读屏说为什么（`manageBlocked`）；电脑上的 cca 要先问的（重置额度、
   一起恢复默认别名要改的那张单子）照它问的原样问（`ManageAskDialog`），一起恢复默认别名时有账号在几个 Team 里都有别名的先问用哪个 Team 的（`AliasTeamsDialog`）；
@@ -331,8 +334,17 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   - 长按（`TermView.pressBar`）：在按的地方弹出系统的浮动工具条（和输入框里长按一样；iPhone 是 SwiftTerm 长按弹的那一条）：「粘贴」（能打字、剪贴板里有字时：
     只看剪贴板的说明，点了才读内容）、「选择文字」；再按终端、盖上一整页、终端没了就收起来。粘贴也在右上角的菜单里，实体键盘是 Ctrl+Alt+V（iPad 的 ⌘V；Ctrl+V
     照常发给程序，Claude Code 拿它贴图片），Meta+/ 的快捷键列表里另有「终端」一组列着它
-  - 回滚 500 行（`term.js` 的 `scrollback`：SwiftTerm 的默认，iPhone、Mac App 一样）
+  - 回滚 5000 行（`term.js` 的 `scrollback`，和 iPhone 一样；Mac App 10000 行，4.0.1 以前照 SwiftTerm 的默认是 500）：4.0.1 起远程启动的会话（和电脑上 `cca remote inline on` 以后
+    在终端里启动的）三种工具都不进全屏（remote.md「普通屏幕」），输出都留在回滚里，拖的是上面「拖动」里 xterm.js 自己的回滚。接入时的回放按写的时候会话多大一段一段来
+    （`:kit` 的 `Frame.past`、`Attachment.onPast` → `TerminalSession` 的 `sink` 带着大小，没接上画面时照先后攒着 → `TermView` 先跟页面说 `P 列 行`：`term.js` 只改 xterm.js 的行列再画，
+    改大小排进 xterm.js 的写队列（空的 write 的回调：它的 write 过一会儿才解析），这时来的 `s` 也排进去），最后一段是会话现在的大小，照现在的宽度重新折行；
+    画面接上以前攒着的交完以后 `TermView` 再说一次现在的大小（iPhone 接上以后照 `hostSize` 排的那一下）
   - 大小：HELLO 说自己能缩放，宿主说会话多大（`SIZE` → `hostSize`）终端就排成那么大；报给会话的是这块地方照平常的字号放得下几列几行（等宽字，手机 12px、平板 14px）
+  - 局域网直连（4.0.1 起，remote.md「局域网直连」）：`:kit` 的 `Lan.kt`（iPhone 的 `Lan.swift`）：说明里的地址、这台手机的网卡（`NetworkInterface`，只认 `wlan`、`eth`、`ap`、`swlan`、
+    `rndis`、`lo`：Wi-Fi、有线、开热点、USB 共享，不认蜂窝、VPN）、同一个网段、直接连（一处地址 2.5 秒）；`RemoteClient.link` 先试它（列会话时记下的地址，没成的这台电脑一分钟里不再试），
+    没成再经服务器。接着时终端的菜单里写着「局域网直连」或「经服务器中转」（不能点，`TermUi.direct`）。Android 17 起（targetSdk 37）连局域网里的地址要「附近的设备」那一组里的
+    `ACCESS_LOCAL_NETWORK`，没同意的连接等满了才放弃：没同意时不先试（`RemoteClient.lanAllowed`、`lanWanted` 是 Android 才有的），有能直接连的会话时问一次
+    （`LocalNetwork`，`MainActivity` 问；问过记在设置的 `localNetworkAsked`，不再问，用户可以在系统设置里打开）
   - 剪贴板（OSC 52）：只在 App 在前台、终端接着键盘（点了「收起键盘」就不算，iPhone 是终端不再是第一响应者）时写（最多 1 MiB、要是 UTF-8），不给读；不响铃
   - 光标：xterm.js 头一次拿到焦点（或者进出备用屏）以前不画光标，页面又从不拿焦点：`term.js` 一打开就算它可以画了
   - 不挤全角标点（`index.html` 的 `text-spacing-trim: space-all`）：Chrome 123 起默认把挨着的全角标点挤成半个字宽，xterm.js 一连量 32 个同样的字算字宽，量到的标点
@@ -449,7 +461,7 @@ A8：iPhone 经 Apple 的推送服务和通知扩展收；这边不用推送服�
   省电优化管着 cca 时才有：点了系统问一句让 cca 不受省电优化限制）；iPhone 的通知按会话叠在一起（`threadIdentifier`），这边同一个 App 的几条由系统收成一组；App 自己解开（iPhone 是通知扩展，只拿得到通知密钥）；没有推送令牌，服务器多知道的是这台手机什么时候连着、
   从哪个 IP 连（push.md「直推」）
 - 没验证的：只在 api37 的模拟器里跑过（e2e：后台、Doze、更新以后都收得到）。真机上各家手机厂商自己的后台管理（自启动、省电的名单）可能停掉前台服务，要用户在系统设置里允许；
-  Android 8～13 前台服务的类型、通知的权限照版本分开处理了，没在那几版上跑过；Android 17 起连局域网里的地址要 `ACCESS_LOCAL_NETWORK`（Team 的服务器在局域网里时），还没加（A8 以前就缺）；
+  Android 8～13 前台服务的类型、通知的权限照版本分开处理了，没在那几版上跑过；Android 17 起连局域网里的地址要 `ACCESS_LOCAL_NETWORK`：4.0.1 起清单里有了，有能局域网直连的会话时问一次（「终端」）；Team 的服务器在局域网里、没问过（没有能直接连的会话）或者没同意时照旧连不上（没为它另外问）；
   维护者的两台 Team 服务器 2026-12-06 升到了级别 4（4.0.0），真机上还没经它们收过；还没升的服务器，设置里说「还不支持推送」
 
 ### 小组件
@@ -516,12 +528,12 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 - 不走明文的 HTTP（`usesCleartextTraffic="false"`）
 - 配对表（`peers.json`）、封好的密钥（`secrets.json`：这台手机在每台服务器上的身份、每个配对的密钥，各自 AES-256-GCM 封过，附带的数据是这一项的键，对调、改过的开不了）在 App 的 `noBackupFilesDir/remote/`，
   写的时候先写临时文件、落盘再换名。封的钥匙在 Android 的密钥库里（`cca.remote.store`）：取不出来，不要求屏幕解着锁（锁着屏时直推收到的通知要拿配对的密钥解开），卸载时系统一起删。开不了的当没有：身份重新生成、那台电脑说缺少配对的密钥
-- 设置（深浅色、手机的名称、会话的先后、推送的开关和每台服务器上登记的、点通知用的记号 `noteSecret`、交过加小组件时的预览的那一版）在 SharedPreferences 的 `cca` 里
+- 设置（深浅色、手机的名称、会话的先后、推送的开关和每台服务器上登记的、点通知用的记号 `noteSecret`、交过加小组件时的预览的那一版、问过本地网络的权限没有 `localNetworkAsked`）在 SharedPreferences 的 `cca` 里
 - 小组件的那一份在 `noBackupFilesDir/glance.bin`（同一把钥匙封着，「小组件」）；Glance 给每个小组件存的（看哪个工具）在 `files/datastore/`，它排重画用的 WorkManager 的数据库在 `noBackupFilesDir`：
   都在上面不备份、不迁移的规则里
 - 要的权限、对外开放的界面写在 `tests/android_kit.rs` 的 `PERMISSIONS`、`EXPORTED`，说清楚为什么（装的时候、系统设置里用户看得到）：联网；相机（扫码，只在配对那一页、要扫的时候才问，拒绝两次以后系统不再弹，App 让去系统设置里开；没有相机、不给都能「粘贴」）；
   直推的那几样（「推送」）：发通知（Android 13 起要问）、前台服务和它的类型 remoteMessaging、开机以后接着连、唤醒锁、问一句不受省电优化限制（点了才问）、网络的状态（网络换了马上看一眼；CameraX 也带它），
-  除了发通知都是普通权限，装的时候不问。依赖的清单带进来的写在 `LIBRARY_PERMISSIONS`：AndroidX core 给 App 自己定的签名级权限；签好的安装包要的正好是这两张表里的（`box.sh` 的 `APK_PERMISSIONS`，`release` 核对）。
+  局域网直连的本地网络（Android 17 起，有能直接连的会话时问一次，「终端」）；除了发通知、本地网络都是普通权限，装的时候不问。依赖的清单带进来的写在 `LIBRARY_PERMISSIONS`：AndroidX core 给 App 自己定的签名级权限；签好的安装包要的正好是这两张表里的（`box.sh` 的 `APK_PERMISSIONS`，`release` 核对）。
   对外开放的是 `MainActivity`，也接配对链接（`cca-remote://pair?…`，`singleTask`）：先问一句再配（和 iPhone 一样），转屏、换深色重建时不再处理同一个链接；
   还有加小组件时选工具的 `WidgetSetup`（桌面是别的 App，要打得开它；带的小组件编号不是这个 App 的就直接关掉）。小组件的接收器不对外开放（系统的小组件服务照样发得进来）。
   依赖带进来的对外开放的（WorkManager 的 `SystemJobService`、`DiagnosticsReceiver`，Glance 的 `GlanceRemoteViewsService`，profileinstaller 的接收器）都要只有系统才有的权限，别的 App 用不了
@@ -533,7 +545,8 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
 ## 测试
 - 这台 Mac，回归每次都跑：`cd cli && cargo test --profile kit -p cca-tests --test suite -- android_kit`。只读文件，不用 Java、不连测试机：版本钉死、依赖的校验和、没有钥匙和真实的地址、App 的清单、图标、终端用的 xterm.js 和网页端的是同一份、
   发布用的（`released`：R8 开着、不改名字，证书的摘要和这里写的一样，`ANDROID_APP` 是不比 `VERSION` 新的正式版、「更新了什么」最前面那一条就是它，下载的固定链接各处一样），
-  `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）
+  `kit::phone` 里共用的用例 `tests/ios_kit.rs`、`tests/android_kit.rs` 都登记了（`shared_cases`）；终端那一页在真的浏览器里（`term_page`：无界面的 Chrome，
+  `tests/android_term.mjs` 照 `TermView` 的消息一下子交过去，回放的几段照各自的大小解析、之后说的大小排在它们后面；没有 Node 22 以上、没有 Chrome 时跳过，测试机上也是跳过的）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
   `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、
@@ -550,7 +563,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   小组件的 `GlanceTest`（照总览的口径算、额度用完的带着恢复以后的样子，JSON 来回、别的版本和坏了的当没有，封着存、换了钥匙和改过的开不了、删掉，「几分钟前更新」换字的地方正好是时间线、
   额度恢复和用量重置的时候也重画，链接；AppModel 写了什么、一样的 5 分钟内不再写、取消配对时重写和删掉，演示模式和一台都没问到时不写，点了小组件打开哪一页）；
   终端的：`TerminalSessionTest`（头一次排好版才接入、之后是改大小，输出等终端排好再给，断了又接上时先复位终端、旧连接说的不算，断开了的不再接，只看的什么都不发，
-  结束会话、全屏，标题、列表上新的说明，回到前台重新接的几秒不说断了，贴图片：没接上、送出去、贴上了、太大、认不出、不收图片的、只看的，键送得到程序的时候）、`TermGeometryTest`（宽了缩小、高了滚动、捏合时手指下面的字不动、点到哪一格、放得下几列几行）、
+  结束会话、全屏，标题、列表上新的说明，回到前台重新接的几秒不说断了，贴图片：没接上、送出去、贴上了、太大、认不出、不收图片的、只看的，键送得到程序的时候，回放的几段带着大小照先后交给画面，接着时才说局域网直连）、`TermGeometryTest`（宽了缩小、高了滚动、捏合时手指下面的字不动、点到哪一格、放得下几列几行）、
   `TermRollTest`（拖动：假的程序、假的页面一帧一帧地走：盖上、跟着手指、停在整行上，那头翻到的和认的一样，隔着网络的也是，手指带着走时画面不往回退，
   头一次盖上时那头翻过了手指就从那儿算起；第二次一按下就盖上，滑着时按下停住，
   方向键的一次几下，按下时的那一帧交来以前不发、滚轮报在手指那儿，整屏换了就撤掉、不再盖，程序不翻了、终端换了大小到此为止，上一次拖动拷的帧晚到了不认，
@@ -591,9 +604,9 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   用不了的那一项 App 不该说），再开着动画进出一次全屏（`motion_check`：系统的动画时长放回 1 倍，按两下 Ctrl+Alt+Enter，每按一下动画开始过、挪完了（TestDriver
   `--ez sizes true` 的 `glide`、`glide end`），框挪完了是最后的大小（没有 `glide stuck`），每一格的终端只改一次大小（`view`），api37 的整页终端也这样看一遍）。回归不跑它（要测试机）：动了 `android/`，提交前跑一遍、看截图
 - 端到端：`bash android/box.sh e2e`（几分钟）。这台 Mac 上照测试机的芯片交叉编好辅助程序、`cca-test`、`suite`（musl，和 `tests/linux.sh` 一样的编法），连同源码送过去；
-  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 9 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
-  结束会话、改名和贴图片、远程启动、远程管理、推送、账号的状态（Android 的另查新版本的那一项 `android`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
-  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 10 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
+  那头编 `ccaguest`（`:guest:installDist`），在临时容器里跑 `suite --module android_kit`：`kit::phone` 里和 iPhone 共用的 10 个（对照 `kit::spec`，两份通过的项数都要正好是 `KIT_CHECKS`；配对、列会话、接入、敲键、只看、
+  结束会话、改名和贴图片、局域网直连、远程启动、远程管理（含普通屏幕、局域网直连的开关）、推送、账号的状态（Android 的另查新版本的那一项 `android`）），Android 才有的直推 `direct_pushes_reach_the_phone`（写在 `tests/android_kit.rs` 里，用 `kit::phone` 的 `Guest`）；
+  真的 cca（送去的辅助程序）、真的服务器（`kit::relay`），手机那一头是 `ccaguest`（`CCA_ANDROID_GUEST` 指给它；没有时这 11 个跳过，所以这台 Mac 上的回归里它们是跳过的）。
   再加模拟器里真的 App：`in_the_emulator`（`CCA_ANDROID_APK` 指着调试版，没有时跳过）。suite 的容器和模拟器的容器共用网络（`--network container:`），`adb` 连得上它；App 经 `adb reverse` 连 suite 在 127.0.0.1 上起的服务器。
   每次先卸载再装；配对链接像别的 App 那样打开（系统照清单交给 App，停在「先问一句」，问的是链接里写的那台电脑），再经 TestDriver 配对、
   列会话（电脑上记着的是 App 的默认名字；box 把会话的说明封给新配的手机要一会儿，重开 App 查到为止，最多 30 秒），
