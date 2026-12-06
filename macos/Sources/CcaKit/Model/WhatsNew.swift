@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.7", title: "设置窗口不再超出屏幕，手机上 Codex、Antigravity 会话照手机排", points: [
+            .init(symbol: "macwindow",
+                  text: "「cca 设置」窗口不再比屏幕还高：设置项多的时候，以前下半截到了屏幕外面、够不着，现在窗口不会高过屏幕，多出来的在窗口里滚着看。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "手机上打开 Codex、Antigravity 的会话，画面照手机的屏幕排，和 Claude Code 的一样；以前电脑上的终端还开着这个会话时，马上又排成电脑的大小，手机上字很小。"),
+            .init(symbol: "desktopcomputer",
+                  text: "会话开在哪台电脑上，就更新哪台电脑上的 cca，更新以后新开的会话才照手机排；手机上的 App 和 Team 的服务器都不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.6", title: "模型检测疑似降智时，状态栏里提醒一句", points: [
             .init(symbol: "exclamationmark.triangle",
                   text: "账号的模型检测疑似降智时，Claude Code、Codex、Antigravity 状态栏里 cca 那一段最前面多一句红色的「Opus 疑似降智」，不打开 App 也看得到；没有时和以前一样。"),
