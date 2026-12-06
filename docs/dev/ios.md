@@ -271,7 +271,7 @@
   贴图片（3.9.5 起，remote.md「贴图片」，和 Mac App 一样）：用户点「粘贴」、按 ⌘V 时剪贴板里只有图片（`clipboardImage`：有字的照旧贴字），拖进终端的一张图片（`ImageDrop`，
   iPad 上从「照片」「文件」拖），PNG、JPEG、GIF、WebP 原样、HEIC 这类转成 PNG，交给 `TerminalSession.pasteImage` → CcaRemoteKit 的 `Attachment.pasteImage`
   拆成 `IMAGE` 帧；会话收图片（`SessionInfo.canImage`）、能操作、接着时才贴。没贴上的（这一头没送、宿主说没贴上）在终端页底下说（`Texts.pasteFailure`）；终端固定黑底，
-  这一页的导航栏也是深色；只看的不弹键盘（iPad 的分栏里只有正在用的那一格一出来就接键盘：`TerminalHost` 的 `autofocus`；哪一格接了键盘经 `SizedTerminalView.onFocus` 告诉 `AppModel.focus`）；会话里的程序自己写的通知（OSC 777 的 notify、OSC 9，数字开头的是进度条不算）交给 `Notifier`。
+  这一页的导航栏也是深色；只看的不弹键盘（iPad 的分栏里只有正在用的那一格一出来就接键盘：`TerminalHost` 的 `autofocus`；哪一格接了键盘经 `SizedTerminalView.onFocus` 告诉 `AppModel.focus`）；iPad 的分屏、侧拉、台前调度里（窗口比屏幕小）没接实体键盘（`GCKeyboard`）时，打开会话、分栏里换到一格都不自己弹键盘（`TerminalSurface.autoFocus`：键盘和上面那一排要占掉窗口的一大半），点了终端才弹，键盘已经在别的终端上弹着的照样接过来（`SizedTerminalView.holder`；Android 的分屏、自由窗口一样）；会话里的程序自己写的通知（OSC 777 的 notify、OSC 9，数字开头的是进度条不算）交给 `Notifier`。
   上下拖（`SizedTerminalView`，照 Mac 上 SwiftTerm 的 `scrollWheel` 分三种）：会话开着鼠标上报时发滚轮（SGR 64 / 65，手指往下是往上滚，按手指所在的格子
   报位置），备用屏幕没开鼠标上报时（less、man）发方向键，别的是 SwiftTerm 自己的回滚（Claude Code 不开全屏时、Antigravity）；只看的照旧（发不了键）。
   4.0.2 起远程启动的会话（和电脑上 `cca remote inline on` 以后在终端里启动的）三种工具都不进全屏，拖的都是这一种（remote.md「普通屏幕」）：回滚留 5000 行（`TerminalSurface.scrollback`），

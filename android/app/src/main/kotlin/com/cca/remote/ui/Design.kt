@@ -595,3 +595,7 @@ internal val Configuration.isTablet: Boolean get() = smallestScreenWidthDp >= 60
  * 平板横着竖着一般都够（720 dp 放得下会话列表、旁边那一排页和终端那一栏）；分屏时窄的那一半不算；手机横过来再宽也不算（iPhone 也这样）
  */
 internal val Configuration.isWide: Boolean get() = isTablet && screenWidthDp >= 720
+
+/** 接着实体键盘：软键盘不出来、不占地方，按键条照样在下面（TerminalScreen、TerminalDeck）；分屏里打开会话照旧接键盘（TermView.takeKeyboard） */
+internal val Configuration.hardKeys: Boolean
+    get() = keyboard != Configuration.KEYBOARD_NOKEYS && hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO

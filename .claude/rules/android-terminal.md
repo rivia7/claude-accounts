@@ -43,3 +43,5 @@ paths:
   （只有图片时贴图片：PNG、JPEG、GIF、WebP 原样，别的转 PNG）、拖进来的图片 ↔ `ui/TermView.kt` 的 `paste`、`imageBytes`、`dispatchDragEvent`，`ui/TermInput.kt` 的 `ClipImage`；
   键送不到程序时 Ctrl+C 关掉终端：`TerminalSurface.typed`（按键条、「快捷键」菜单的也经它）、`ctrlCCloses` ↔ `TermView` 的 `typedKeys`、`key`（`TermInput.ctrlC`）；
   `TerminalSession` 的 `canPasteImage`、`pasteImage`、`keysReach`、`onCtrlC`，`AppModel` 的 `rename`、`renamingSessions`、`pasted` 两边同名
+- App 自己接键盘（打开、平板分栏里换一格、盖着的那一页拿掉以后；docs/dev/android.md「终端」）：分屏、小窗里没接实体键盘、键盘没在别的终端上时不弹：
+  `TermView.takeKeyboard`、`TermInput.popsKeyboard`（`isInMultiWindowMode`、`Configuration.hardKeys`）↔ iOS `TerminalSurface.autoFocus`（窗口比屏幕小、`GCKeyboard`、`SizedTerminalView.holder`）

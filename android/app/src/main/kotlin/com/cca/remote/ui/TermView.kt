@@ -48,6 +48,8 @@ import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.cca.remote.BuildConfig
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
@@ -90,7 +92,7 @@ class TermView(
     context: Context,
     val session: TerminalSession,
     tablet: Boolean,
-    /** 一出来就接键盘（只看的只拿焦点）：整页的终端都接；平板分栏里只有正在用的那一格接（iPhone 的 TerminalHost.autofocus） */
+    /** 一出来就接键盘（只看的只拿焦点）：整页的终端都接；平板分栏里只有正在用的那一格接（iPhone 的 TerminalHost.autofocus）；分屏里见 takeKeyboard */
     private val autofocus: Boolean = true,
 ) : FrameLayout(context) {
     private val fontSize = termFontSize(tablet)
@@ -135,7 +137,7 @@ class TermView(
     /** 长按弹出的那一小条里的「选择文字」（屏幕上的字放进一个能选的框里） */
     var onSelect: (() -> Unit)? = null
 
-    /** 要接键盘（点了终端、刚打开）；点了「收起键盘」就不要了。按键条照它和键盘在不在出来 */
+    /** 要接键盘（点了终端、刚打开；分屏里刚打开的不一定：takeKeyboard）；点了「收起键盘」就不要了。按键条照它和键盘在不在出来 */
     var wantsKeyboard by mutableStateOf(false)
         private set
 
@@ -825,7 +827,7 @@ class TermView(
         return true
     }
 
-    /** 这个终端所在的那一页（拖进来的图片要它向系统要读的权限） */
+    /** 这个终端所在的那一页（拖进来的图片要它向系统要读的权限；在不在分屏里） */
     private fun activity(): Activity? {
         var c: Context? = context
         while (c is ContextWrapper) {
@@ -842,7 +844,7 @@ class TermView(
     /** 实体键盘上按了的死键（´ ^ ¨……）：等下一个键合成（DeadKeys） */
     private val dead = DeadKeys(KeyCharacterMap::getDeadChar)
 
-    /** 接键盘（能打字的会话）：点了终端、刚打开时 */
+    /** 接键盘（能打字的会话）：点了终端；App 自己接的（刚打开这些）经 takeKeyboard */
     fun focusKeyboard() {
         if (session.readOnly) return
         wantsKeyboard = true
@@ -869,7 +871,8 @@ class TermView(
                 if (held) imm?.hideSoftInputFromWindow(windowToken, 0)
             } else if (held) {
                 held = false
-                if (current) post { takeKeyboard() }
+                // 盖上以前接着键盘的照样弹回来（分屏里也是：用户自己点出来的）；盖着时 App 要接的照 takeKeyboard（分屏里不一定弹）
+                if (current) post { if (wantsKeyboard) focusKeyboard() else takeKeyboard() }
             }
         }
 
@@ -881,7 +884,8 @@ class TermView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        // 能打字的会话一打开就接键盘（iPhone 也这样）；只看的只拿焦点。平板分栏里不是正在用的那一格不接；盖着一整页时等拿掉再接
+        // 能打字的会话一打开就接键盘（iPhone 也这样）；只看的只拿焦点。平板分栏里不是正在用的那一格不接；盖着一整页时等拿掉再接；
+        // 分屏里没接实体键盘时只拿焦点（takeKeyboard）
         if (autofocus) post { takeKeyboard() }
     }
 
@@ -891,18 +895,36 @@ class TermView(
         super.onDetachedFromWindow()
     }
 
-    /** 接键盘；只看的只拿焦点（接着实体键盘时焦点不留在别处），别的格弹着的软键盘收起来（只看的不接）；盖着一整页时等拿掉再接 */
+    /**
+     * App 自己接键盘（刚打开、平板分栏里换到这一格、盖着的那一页拿掉）：能打字的接键盘；只看的只拿焦点（接着实体键盘时焦点不留在别处），
+     * 别的格弹着的软键盘收起来。分屏、自由窗口里没接实体键盘时也只拿焦点、不弹（TermInput.popsKeyboard：软键盘和按键条要占掉窗口的一大半），
+     * 点了终端才弹；软键盘正在别的终端上弹着的照样接过来（不多占地方）。盖着一整页时等拿掉再接
+     */
     fun takeKeyboard() {
         if (covered) {
             held = true
             return
         }
-        if (session.readOnly) {
+        if (!session.readOnly && TermInput.popsKeyboard(windowed(), resources.configuration.hardKeys, keyboardOnTerminal())) {
+            focusKeyboard()
+        } else {
+            wantsKeyboard = false
             requestFocus()
             imm?.hideSoftInputFromWindow(windowToken, 0)
-        } else {
-            focusKeyboard()
         }
+    }
+
+    /** 在分屏、自由窗口里（isInMultiWindowMode：Motion.kt 的 barsStay 一样看） */
+    private fun windowed(): Boolean = activity()?.isInMultiWindowMode == true
+
+    /**
+     * 键盘已经在这一页的终端上：这一格刚点过、要着键盘（平板分栏里点了这一格的终端，软键盘还在弹出来的路上），或者软键盘正弹着、
+     * 接着它的是别的终端（分栏里换一格时：键盘本来就在）
+     */
+    private fun keyboardOnTerminal(): Boolean {
+        val f = rootView.findFocus() as? TermView ?: return false
+        if (!f.wantsKeyboard) return false
+        return f === this || ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
     }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {

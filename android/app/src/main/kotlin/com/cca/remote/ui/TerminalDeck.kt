@@ -1,6 +1,5 @@
 package com.cca.remote.ui
 
-import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -512,9 +511,7 @@ private fun PaneHeader(
 @Composable
 private fun DeckKeys(t: TerminalSession, v: TermView) {
     val ui by t.ui.collectAsState()
-    val config = LocalConfiguration.current
-    val hardKeys = config.keyboard != Configuration.KEYBOARD_NOKEYS && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-    if (!t.readOnly && ui.isOpen && v.wantsKeyboard && (WindowInsets.isImeVisible || hardKeys)) {
+    if (!t.readOnly && ui.isOpen && v.wantsKeyboard && (WindowInsets.isImeVisible || LocalConfiguration.current.hardKeys)) {
         CcaTheme(Appearance.Dark) { KeyBar(v, ui.session.info.tool, tablet = true) }
     }
 }

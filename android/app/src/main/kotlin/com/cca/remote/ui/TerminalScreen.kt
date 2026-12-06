@@ -1,7 +1,6 @@
 package com.cca.remote.ui
 
 import android.content.Context
-import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -157,9 +156,8 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
                     if (problem == null) StatusBar(model, t, ui, closable = full)
                     TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), covered = covered, onSelect = select) { view = it }
                     // 按键条：能打字、要了键盘、软键盘出来了（接着实体键盘时没有软键盘，按键条照样在下面）
-                    val hardKeys = config.keyboard != Configuration.KEYBOARD_NOKEYS && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
                     val v = view
-                    if (writable && v != null && v.wantsKeyboard && (WindowInsets.isImeVisible || hardKeys)) KeyBar(v, ui.session.info.tool, tablet)
+                    if (writable && v != null && v.wantsKeyboard && (WindowInsets.isImeVisible || config.hardKeys)) KeyBar(v, ui.session.info.tool, tablet)
                 }
             }
         }

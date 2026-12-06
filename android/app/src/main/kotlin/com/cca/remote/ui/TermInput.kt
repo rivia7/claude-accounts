@@ -9,10 +9,17 @@ import java.io.ByteArrayOutputStream
 /**
  * 键盘上打的怎么编成发给会话的字节（iPhone 上是 SwiftTerm 的 insertText、实体键盘的 pressesBegan）。照会话里的程序现在要的写法
  * （KeyMode：kitty 键盘协议的标志、DECCKM），编法在 kit 的 KeyEncoder；kit 没有的 F1～F12、Insert、Delete、PageUp、PageDown 在这里，
- * 照 SwiftTerm 的 KittyKeyboardEncoder。这里只管从 Android 的输入法、按键事件换成 TermKey
+ * 照 SwiftTerm 的 KittyKeyboardEncoder。这里只管从 Android 的输入法、按键事件换成 TermKey，和 App 自己接键盘时弹不弹软键盘（popsKeyboard）
  */
 object TermInput {
     private val ESC = Char(0x1b).toString()
+
+    /**
+     * App 自己接键盘时（刚打开、平板分栏里换到这一格、盖着的那一页拿掉）弹不弹软键盘：分屏、自由窗口里（windowed）软键盘和按键条要占掉窗口的
+     * 一大半（折叠屏分屏时终端只剩几行），没接实体键盘、键盘也不在这一页的终端上（keyboardUp：这一格刚点过，或者软键盘正在别的终端上弹着）
+     * 时不弹，点了终端才弹；接着实体键盘时软键盘不出来，照旧接（打的字一打开就进终端）。iPad 的分屏、小窗一样（TerminalSurface.autoFocus）
+     */
+    fun popsKeyboard(windowed: Boolean, hardKeys: Boolean, keyboardUp: Boolean): Boolean = !windowed || hardKeys || keyboardUp
 
     /**
      * 输入法提交的一段字：单独一个换行是回车（发出去）；带着换行的一段（粘贴）回 null，交给页面照括号粘贴模式发（xterm.js 的 paste）。

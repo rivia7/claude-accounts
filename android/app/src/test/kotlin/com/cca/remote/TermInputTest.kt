@@ -32,6 +32,14 @@ class TermInputTest {
     ) = s(TermInput.hardware(code, char, plain, ctrl, alt, shift, meta, m))
 
     @Test
+    fun splitScreenKeyboard() {
+        assertTrue("整个屏幕：一打开就弹（iPhone 也这样）", TermInput.popsKeyboard(windowed = false, hardKeys = false, keyboardUp = false))
+        assertFalse("分屏、自由窗口里：不弹，点了终端才弹", TermInput.popsKeyboard(windowed = true, hardKeys = false, keyboardUp = false))
+        assertTrue("接着实体键盘：软键盘不出来，照旧接", TermInput.popsKeyboard(windowed = true, hardKeys = true, keyboardUp = false))
+        assertTrue("软键盘正在别的终端上弹着（平板分栏里换一格）：接过来", TermInput.popsKeyboard(windowed = true, hardKeys = false, keyboardUp = true))
+    }
+
+    @Test
     fun typedText() {
         assertEquals("abc 中文", s(TermInput.typed("abc 中文", false, legacy)))
         assertEquals("单独一个换行是回车", "\r", s(TermInput.typed("\n", false, legacy)))
