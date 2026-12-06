@@ -587,7 +587,7 @@ internal class DragOrder<K : Any> {
 /** from 那一项挪到 to */
 internal fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add(to, removeAt(from)) }
 
-/** 平板：最窄的一边有 600 dp（终端的字号、按键条照它变大） */
+/** 平板（展开的折叠屏也算）：最窄的一边有 600 dp（终端的字号、按键条照它变大；App 自己不弹软键盘：TermView.takeKeyboard） */
 internal val Configuration.isTablet: Boolean get() = smallestScreenWidthDp >= 600
 
 /**
@@ -596,6 +596,6 @@ internal val Configuration.isTablet: Boolean get() = smallestScreenWidthDp >= 60
  */
 internal val Configuration.isWide: Boolean get() = isTablet && screenWidthDp >= 720
 
-/** 接着实体键盘：软键盘不出来、不占地方，按键条照样在下面（TerminalScreen、TerminalDeck）；分屏里打开会话照旧接键盘（TermView.takeKeyboard） */
+/** 接着实体键盘：软键盘不出来、不占地方，按键条照样在下面（TerminalScreen、TerminalDeck）；平板、分屏里打开会话照旧接键盘（TermView.takeKeyboard） */
 internal val Configuration.hardKeys: Boolean
     get() = keyboard != Configuration.KEYBOARD_NOKEYS && hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO

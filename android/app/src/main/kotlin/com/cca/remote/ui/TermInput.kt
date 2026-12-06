@@ -15,11 +15,13 @@ object TermInput {
     private val ESC = Char(0x1b).toString()
 
     /**
-     * App 自己接键盘时（刚打开、平板分栏里换到这一格、盖着的那一页拿掉）弹不弹软键盘：分屏、自由窗口里（windowed）软键盘和按键条要占掉窗口的
-     * 一大半（折叠屏分屏时终端只剩几行），没接实体键盘、键盘也不在这一页的终端上（keyboardUp：这一格刚点过，或者软键盘正在别的终端上弹着）
-     * 时不弹，点了终端才弹；接着实体键盘时软键盘不出来，照旧接（打的字一打开就进终端）。iPad 的分屏、小窗一样（TerminalSurface.autoFocus）
+     * App 自己接键盘时（刚打开、平板分栏里换到这一格、盖着的那一页拿掉）弹不弹软键盘：只有手机整个屏幕显示时一打开就弹（iPhone 也这样）。
+     * 平板、展开的折叠屏上（tablet：分栏里软键盘连左边的会话列表一起盖住下半个屏幕，竖着拿、照手机排的整页终端也一样）和分屏、自由窗口里
+     * （windowed：软键盘和按键条要占掉窗口的一大半）没接实体键盘、键盘也不在这一页的终端上（keyboardUp：这一格刚点过，或者软键盘正在别的终端上弹着）
+     * 时不弹，点了终端才弹；接着实体键盘时软键盘不出来，照旧接（打的字一打开就进终端）。iPad 一样（TerminalSurface.autoFocus）
      */
-    fun popsKeyboard(windowed: Boolean, hardKeys: Boolean, keyboardUp: Boolean): Boolean = !windowed || hardKeys || keyboardUp
+    fun popsKeyboard(tablet: Boolean, windowed: Boolean, hardKeys: Boolean, keyboardUp: Boolean): Boolean =
+        !(tablet || windowed) || hardKeys || keyboardUp
 
     /**
      * 输入法提交的一段字：单独一个换行是回车（发出去）；带着换行的一段（粘贴）回 null，交给页面照括号粘贴模式发（xterm.js 的 paste）。

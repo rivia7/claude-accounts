@@ -136,19 +136,13 @@ final class TerminalSurface {
         _ = view.becomeFirstResponder()
     }
 
-    /// App 自己接键盘（一出来、iPad 分栏里换到这一格）：分屏、侧拉、台前调度里（窗口比屏幕小）没接实体键盘、键盘也没在别的终端上弹着时
-    /// 不接，点了终端才弹（键盘和上面那一排要占掉窗口的一大半）；接着实体键盘时软键盘不出来，照旧接（打的字一打开就进终端）。
-    /// Android 的分屏、自由窗口一样（TermView.takeKeyboard）
+    /// App 自己接键盘（一出来、iPad 分栏里换到这一格）：只有 iPhone 一打开就弹。iPad 上（整个屏幕的分栏，分屏、侧拉、台前调度里也是）没接实体键盘、
+    /// 键盘也没在别的终端上弹着时不接，点了终端才弹（键盘和上面那一排要盖住一大片：分栏里连左边的会话列表一起，小窗里是窗口的一大半）；
+    /// 接着实体键盘时软键盘不出来，照旧接（打的字一打开就进终端）。Android 的平板、展开的折叠屏、分屏、自由窗口一样（TermView.takeKeyboard）
     func autoFocus() {
-        guard let w = view.window else { return }
-        if Self.windowed(w), GCKeyboard.coalesced == nil, SizedTerminalView.holder?.isFirstResponder != true { return }
+        guard view.window != nil else { return }
+        if UIDevice.current.userInterfaceIdiom == .pad, GCKeyboard.coalesced == nil, SizedTerminalView.holder?.isFirstResponder != true { return }
         focus()
-    }
-
-    /// 窗口比屏幕小：iPad 的分屏、侧拉、台前调度、窗口化的 App（iPhone 上窗口就是整个屏幕）
-    private static func windowed(_ w: UIWindow) -> Bool {
-        guard let s = w.windowScene?.screen.bounds.size else { return false }
-        return w.bounds.width < s.width - 1 || w.bounds.height < s.height - 1
     }
 
     func hideKeyboard() {
@@ -1079,7 +1073,7 @@ private final class TerminalBridge: TerminalViewDelegate {
 /// 放进 SwiftUI：视图是 TerminalSession 自己留着的那一个
 struct TerminalHost: UIViewRepresentable {
     let session: TerminalSession
-    /// 一出来就接键盘（不是只看的话）：整页的终端总是；iPad 分栏里只有正在用的那一格。分屏、小窗里没接实体键盘时不弹（TerminalSurface.autoFocus）
+    /// 一出来就接键盘（不是只看的话）：整页的终端总是；iPad 分栏里只有正在用的那一格。iPad 上没接实体键盘时不弹（TerminalSurface.autoFocus）
     var autofocus = true
     /// 接了键盘（点了它）时告诉谁：iPad 分栏里那一格算正在用的
     var onFocus: (() -> Void)?
@@ -1101,7 +1095,7 @@ extension TerminalSession {
         (surface as? TerminalSurface)?.size ?? (80, 24)
     }
 
-    /// 显示着它的那一格接键盘（App 自己接的：iPad 分栏里换到它、放进去；分屏、小窗里没接实体键盘时不弹，见 TerminalSurface.autoFocus）
+    /// 显示着它的那一格接键盘（App 自己接的：iPad 分栏里换到它、放进去；iPad 上没接实体键盘时不弹，见 TerminalSurface.autoFocus）
     func showKeyboard() {
         (surface as? TerminalSurface)?.autoFocus()
     }

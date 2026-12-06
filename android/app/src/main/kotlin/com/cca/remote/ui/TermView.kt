@@ -92,7 +92,7 @@ class TermView(
     context: Context,
     val session: TerminalSession,
     tablet: Boolean,
-    /** 一出来就接键盘（只看的只拿焦点）：整页的终端都接；平板分栏里只有正在用的那一格接（iPhone 的 TerminalHost.autofocus）；分屏里见 takeKeyboard */
+    /** 一出来就接键盘（只看的只拿焦点）：整页的终端都接；平板分栏里只有正在用的那一格接（iPhone 的 TerminalHost.autofocus）；平板、分屏里弹不弹见 takeKeyboard */
     private val autofocus: Boolean = true,
 ) : FrameLayout(context) {
     private val fontSize = termFontSize(tablet)
@@ -137,7 +137,7 @@ class TermView(
     /** 长按弹出的那一小条里的「选择文字」（屏幕上的字放进一个能选的框里） */
     var onSelect: (() -> Unit)? = null
 
-    /** 要接键盘（点了终端、刚打开；分屏里刚打开的不一定：takeKeyboard）；点了「收起键盘」就不要了。按键条照它和键盘在不在出来 */
+    /** 要接键盘（点了终端、刚打开；平板、分屏里刚打开的不一定：takeKeyboard）；点了「收起键盘」就不要了。按键条照它和键盘在不在出来 */
     var wantsKeyboard by mutableStateOf(false)
         private set
 
@@ -871,7 +871,7 @@ class TermView(
                 if (held) imm?.hideSoftInputFromWindow(windowToken, 0)
             } else if (held) {
                 held = false
-                // 盖上以前接着键盘的照样弹回来（分屏里也是：用户自己点出来的）；盖着时 App 要接的照 takeKeyboard（分屏里不一定弹）
+                // 盖上以前接着键盘的照样弹回来（平板、分屏里也是：用户自己点出来的）；盖着时 App 要接的照 takeKeyboard（平板、分屏里不一定弹）
                 if (current) post { if (wantsKeyboard) focusKeyboard() else takeKeyboard() }
             }
         }
@@ -884,8 +884,8 @@ class TermView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        // 能打字的会话一打开就接键盘（iPhone 也这样）；只看的只拿焦点。平板分栏里不是正在用的那一格不接；盖着一整页时等拿掉再接；
-        // 分屏里没接实体键盘时只拿焦点（takeKeyboard）
+        // 能打字的会话一打开就接键盘（手机上，iPhone 也这样）；只看的只拿焦点。平板分栏里不是正在用的那一格不接；盖着一整页时等拿掉再接；
+        // 平板、展开的折叠屏上和分屏里没接实体键盘时只拿焦点（takeKeyboard）
         if (autofocus) post { takeKeyboard() }
     }
 
@@ -897,15 +897,16 @@ class TermView(
 
     /**
      * App 自己接键盘（刚打开、平板分栏里换到这一格、盖着的那一页拿掉）：能打字的接键盘；只看的只拿焦点（接着实体键盘时焦点不留在别处），
-     * 别的格弹着的软键盘收起来。分屏、自由窗口里没接实体键盘时也只拿焦点、不弹（TermInput.popsKeyboard：软键盘和按键条要占掉窗口的一大半），
-     * 点了终端才弹；软键盘正在别的终端上弹着的照样接过来（不多占地方）。盖着一整页时等拿掉再接
+     * 别的格弹着的软键盘收起来。平板、展开的折叠屏上和分屏、自由窗口里没接实体键盘时也只拿焦点、不弹（TermInput.popsKeyboard：软键盘要盖住
+     * 一大片），点了终端才弹；软键盘正在别的终端上弹着的照样接过来（不多占地方）。盖着一整页时等拿掉再接
      */
     fun takeKeyboard() {
         if (covered) {
             held = true
             return
         }
-        if (!session.readOnly && TermInput.popsKeyboard(windowed(), resources.configuration.hardKeys, keyboardOnTerminal())) {
+        val config = resources.configuration
+        if (!session.readOnly && TermInput.popsKeyboard(config.isTablet, windowed(), config.hardKeys, keyboardOnTerminal())) {
             focusKeyboard()
         } else {
             wantsKeyboard = false

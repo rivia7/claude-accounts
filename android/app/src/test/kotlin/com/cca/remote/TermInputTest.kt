@@ -32,11 +32,16 @@ class TermInputTest {
     ) = s(TermInput.hardware(code, char, plain, ctrl, alt, shift, meta, m))
 
     @Test
-    fun splitScreenKeyboard() {
-        assertTrue("整个屏幕：一打开就弹（iPhone 也这样）", TermInput.popsKeyboard(windowed = false, hardKeys = false, keyboardUp = false))
-        assertFalse("分屏、自由窗口里：不弹，点了终端才弹", TermInput.popsKeyboard(windowed = true, hardKeys = false, keyboardUp = false))
-        assertTrue("接着实体键盘：软键盘不出来，照旧接", TermInput.popsKeyboard(windowed = true, hardKeys = true, keyboardUp = false))
-        assertTrue("软键盘正在别的终端上弹着（平板分栏里换一格）：接过来", TermInput.popsKeyboard(windowed = true, hardKeys = false, keyboardUp = true))
+    fun appTakesKeyboard() {
+        val pops = { tablet: Boolean, windowed: Boolean -> TermInput.popsKeyboard(tablet, windowed, hardKeys = false, keyboardUp = false) }
+        assertTrue("手机整个屏幕：一打开就弹（iPhone 也这样）", pops(false, false))
+        assertFalse("平板、展开的折叠屏（整个屏幕的分栏、竖着照手机排的整页）：不弹，点了终端才弹", pops(true, false))
+        assertFalse("手机分屏、开小窗：不弹", pops(false, true))
+        assertFalse("平板分屏：不弹", pops(true, true))
+        for (tablet in listOf(false, true)) for (windowed in listOf(false, true)) {
+            assertTrue("接着实体键盘：软键盘不出来，照旧接", TermInput.popsKeyboard(tablet, windowed, hardKeys = true, keyboardUp = false))
+            assertTrue("软键盘正在别的终端上弹着（平板分栏里换一格）：接过来", TermInput.popsKeyboard(tablet, windowed, hardKeys = false, keyboardUp = true))
+        }
     }
 
     @Test
