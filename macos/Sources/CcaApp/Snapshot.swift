@@ -463,13 +463,20 @@ enum Snapshot {
                 panel.close()
             }
         }
-        // 设置窗口（外观、终端、折合金额那一节：状态栏里的本次金额、Codex 自动审查的等效模型、通知……）
+        // 设置窗口（外观、终端、状态栏里的本次金额、Codex 自动审查的等效模型、模型检测的阈值、通知……）。比窗口高的那一截在里面滚着看：
+        // 再截一张滚到底的（settings-more）
         if only.isEmpty || only.contains("settings") {
             for (label, name) in appearances {
                 NSApp.appearance = NSAppearance(named: name)
                 let panel = settingsPanel(model: model, guide: guide)
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 await capture(panel, to: dir.appendingPathComponent("settings-\(label).png"))
+                if let scroll = panel.contentView.flatMap(scrollView(in:)), let doc = scroll.documentView,
+                   doc.frame.height > scroll.contentView.bounds.height + 1 {
+                    doc.scroll(NSPoint(x: 0, y: doc.isFlipped ? doc.frame.height - scroll.contentView.bounds.height : 0))
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    await capture(panel, to: dir.appendingPathComponent("settings-more-\(label).png"))
+                }
                 panel.close()
             }
         }
@@ -506,16 +513,27 @@ enum Snapshot {
         return panel
     }
 
-    /// 设置窗口的近似：SettingsView 放进一个有标题栏的面板（真正的设置窗口由 SwiftUI 的 Settings 场景开；外观的设置用演示的那种，不碰用户的）
+    /// 设置窗口的近似：SettingsView 放进一个有标题栏的面板，多高照它自己要的（`SettingsView.maxHeight` 以内；真正的设置窗口由 SwiftUI 的
+    /// Settings 场景开，也是照这个高度；外观的设置用演示的那种，不碰用户的）
     private static func settingsPanel(model: AppModel, guide: Guide) -> NSPanel {
         let view = SettingsView().environment(model).environment(guide).environment(AppearanceSetting(prefs: MemoryPrefs()))
         let host = NSHostingView(rootView: view)
-        let panel = NSPanel(contentRect: NSRect(x: 60, y: 60, width: 460, height: 900),
+        let fit = host.fittingSize
+        let panel = NSPanel(contentRect: NSRect(x: 60, y: 60, width: fit.width, height: fit.height),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "设置"
         panel.contentView = host
         panel.orderBack(nil)
         return panel
+    }
+
+    /// view 里头一个滚动视图（设置窗口里是那个 Form）
+    private static func scrollView(in view: NSView) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for sub in view.subviews {
+            if let found = scrollView(in: sub) { return found }
+        }
+        return nil
     }
 
     private static func galleryPanel(model: AppModel, guide: Guide) -> NSPanel {

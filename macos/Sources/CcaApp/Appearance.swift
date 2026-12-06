@@ -80,13 +80,19 @@ struct AppearanceMenu: View {
     }
 }
 
-/// 设置窗口（⌘,）：外观、终端、状态栏、折合金额、通知、新手引导。
+/// 设置窗口（⌘,）：外观、终端、状态栏、折合金额、模型检测、通知、cca 版本、新手引导。几节都有时比屏幕还高：窗口最高 `maxHeight`，多出来的在窗口里滚着看。
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppearanceSetting.self) private var appearance
     @Environment(Guide.self) private var guide
     /// 「换回公开版…」的确认
     private let confirmPublic = State(initialValue: false)
+
+    /// 窗口里放内容的那一块最高多少。几节都有时整个设置有一千多点高，照它开窗口的话下半截到了屏幕外面：最高 720，屏幕矮的再让一些——
+    /// 比最矮的那块屏幕能用的高度（`visible`：去掉菜单栏、程序坞的）少 100，留给标题栏和上下的空。内容没这么高时窗口照内容
+    static func maxHeight(visible: CGFloat?) -> CGFloat {
+        min(720, max(320, (visible ?? 800) - 100))
+    }
 
     var body: some View {
         Form {
@@ -186,6 +192,8 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 460)
+        // 先限高、再照自己要的高度定窗口（`fixedSize`）：内容矮就照内容，高过上限的在里面滚。不限的话窗口照整个内容那么高
+        .frame(maxHeight: Self.maxHeight(visible: NSScreen.screens.map(\.visibleFrame.height).min()))
         .onAppear { model.refreshTerminals() }
         .fixedSize(horizontal: false, vertical: true)
         .confirmationDialog("换回公开版？", isPresented: Binding(get: { confirmPublic.wrappedValue }, set: { confirmPublic.wrappedValue = $0 }),

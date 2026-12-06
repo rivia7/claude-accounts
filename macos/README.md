@@ -77,7 +77,7 @@ CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SNAPSHOT=/tmp/shots macos/b
 ```
 
 只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、cost-sessions（会话用量页：按工具分组，展开第二个会话）、cost-sessions-usd（同一页按金额排；截完改回按时间）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-tabs-many / remote-terminal-full / remote-terminal-full-ended / remote-off（远程会话页：列表、接入一个、再接入一个只看的、两个接着时回到列表、开着十几个一排放不下、全屏显示一个（窗口不进系统的全屏）、全屏时断开了）、sharing（共享与同步页）、pinned（有置顶账号的总览和侧栏），
-再加上提问会话每一页的 flow-*、菜单栏面板 menubar、设置窗口 settings（外观、终端、折合金额那一节的开关和「Codex 自动审查的等效模型」、模型检测的阈值……）、显示细节时的 details（账号页、分流页、折合金额）、直接改别名的 rename、在配对过的另一台机器上新建会话的弹层 remote-launch、改远程启动的模板的弹层 remote-template、卡片教程每一步的 tutorial、每个版本“更新了什么”的 whatsnew、
+再加上提问会话每一页的 flow-*、菜单栏面板 menubar、设置窗口 settings（外观、终端、折合金额那一节的开关和「Codex 自动审查的等效模型」、模型检测的阈值……；比窗口高、要滚着看的那一截另截一张滚到底的 settings-more）、显示细节时的 details（账号页、分流页、折合金额）、直接改别名的 rename、在配对过的另一台机器上新建会话的弹层 remote-launch、改远程启动的模板的弹层 remote-template、卡片教程每一步的 tutorial、每个版本“更新了什么”的 whatsnew、
 检查更新找到新版本时顶上的提示条 update、插画画廊 gallery：每种状态 × 几种档位，不依赖演示数据，调插画用；office 是总览页），每个截浅色、深色两张 PNG 后退出。截图时窗口不在前台，插画是静止的那一帧。`CCA_GUI_SNAPSHOT_SCENES=claude,routing` 只截这几个，
 `CCA_GUI_SNAPSHOT_SIZE=1080x1240` 换窗口大小（看整页、看最小的 860 宽、`1900x1080` 看全屏时的两栏）。只截自己的窗口（`SCShareableContent.currentProcess`），
 不要“屏幕录制”权限；窗口放在别的窗口后面、不抢焦点，所以截出来是窗口不在前台时的样子（主按钮是灰的）。菜单栏面板是近似的
@@ -185,7 +185,7 @@ README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷
   “cca”菜单的「检查更新…」、侧栏左下角的版本号随时查。跟着现在装的版本：测试版上也提示更新的测试版；私有版只提示私有版（「cca 有新的私有版 X」），公开版不提示私有版。有新版本时顶上一条提示（版本号、
   更新说明的前两行，「更新说明」打开发布页）：「更新并重新打开」先把 cca 换成它、再换上同版本的 App；「以后再说」这个版本不再提示。
 - 外观（`Appearance.swift`）：跟随系统 / 浅色 / 深色，侧栏右下角的按钮、“显示”菜单、设置窗口（⌘,）里都能换，用 `NSApp.appearance` 套到所有窗口，
-  记在 App 的设置里（`appearance`）。设置窗口里还有新手引导的几个开关和「cca 版本」一节（cca 给 `edition_switch`、不是开发模式时有：现在是公开版还是私有版、私有版的令牌的掩码；「换成私有版…」「重新输入令牌…」走提问会话，「换回公开版…」确认后运行 `cca update public [--forget]`，换了以后照「更新并重新打开」换上同版本的 App；令牌有问题时窗口顶上一条「私有版收不到更新」。docs/dev/release.md「私有版」）。
+  记在 App 的设置里（`appearance`）。设置窗口里放内容的那一块最高 720 点（`SettingsView.maxHeight`；屏幕矮的再让一些：比最矮的那块屏幕能用的高度少 100），几节都有时内容比它高（一千多点），多出来的在窗口里滚着看——不限的话窗口照整个内容开，下半截到了屏幕外面。设置窗口里还有新手引导的几个开关和「cca 版本」一节（cca 给 `edition_switch`、不是开发模式时有：现在是公开版还是私有版、私有版的令牌的掩码；「换成私有版…」「重新输入令牌…」走提问会话，「换回公开版…」确认后运行 `cca update public [--forget]`，换了以后照「更新并重新打开」换上同版本的 App；令牌有问题时窗口顶上一条「私有版收不到更新」。docs/dev/release.md「私有版」）。
 
 ## 结构
 
