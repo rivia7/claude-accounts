@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.4",
+            title = "新建的远程会话也能直接连",
+            points = listOf(
+                CardPoint(Glyph.Wifi, "在手机上新建的会话（远程启动），手机和电脑在同一个网络里时也直接连接，不经服务器中转；以前要等列表刷新、重新点进去才直接连。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 是 4.0.2 以上就行。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.3",
             title = "分屏时打开远程会话不再先弹键盘",
             points = listOf(
