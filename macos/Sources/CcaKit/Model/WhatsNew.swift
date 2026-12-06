@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.1", title: "模型检测跳过套餐里没有的模型", points: [
+            .init(symbol: "creditcard",
+                  text: "账号的套餐里没有的模型不再检测（照三家官方的说明：像 Claude 的 Pro 用 Fable 要另外付费，ChatGPT 的 Free、Go 没有 Astra、Sol），那一行写着「账号用不了这个模型」和原因；两个模型都没有的不开会话、不用额度。"),
+            .init(symbol: "percent",
+                  text: "有效的回答不到三份时也写出比例、照阈值判断，颜色照结论：正常是绿色、疑似降智是红色，「仅供参考」只写在说明里，不再一律是橙色。"),
+            .init(symbol: "exclamationmark.bubble",
+                  text: "空的回复（工具说答完了却一个字都没有）不再算有效的回答。手机上也一样（iPhone、iPad 要 TestFlight 上的新版，Android 要新版的 App）；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.0", title: "Android 手机上也有 cca App 了", points: [
             .init(symbol: "qrcode",
                   text: "Android 上的 cca App 和 iPhone 上的一样：看各台电脑上账号的额度和折合金额，接入远程会话、远程启动、远程管理；在「远程会话」里点「和手机配对…」扫码配对。"),

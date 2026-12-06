@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 32, date: "12 月 6 日", title: "模型检测跳过套餐里没有的模型", points: [
+            .init(symbol: "brain.head.profile", text: "账号的套餐里没有的模型不再检测（像 Claude 的 Pro 用 Fable 要另外付费），写着「账号用不了这个模型」和原因；有效的回答不到三份时也写出比例，颜色照结论：正常是绿色、疑似降智是红色。"),
+            .init(symbol: "desktopcomputer", text: "回复是空的不再算有效的回答；要电脑上的 cca 更新到 4.0.1。"),
+        ], art: "office"),
         ReleaseNote(n: 31, date: "12 月 6 日", title: "重新打开时不再被换回上次的终端", points: [
             .init(symbol: "hand.tap", text: "App 在后台被系统关掉以后再打开，会接回上次正看着的终端；如果你先点了通知、小组件或者一个会话，就打开你点的那个，不再过一会儿被换成上次的终端。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 不用更新。"),

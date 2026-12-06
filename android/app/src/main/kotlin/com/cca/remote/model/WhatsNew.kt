@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.1",
+            title = "模型检测跳过套餐里没有的模型",
+            points = listOf(
+                CardPoint(Glyph.Brain, "账号的套餐里没有的模型不再检测（像 Claude 的 Pro 用 Fable 要另外付费），写着「账号用不了这个模型」和原因；有效的回答不到三份时也写出比例，颜色照结论：正常是绿色、疑似降智是红色。"),
+                CardPoint(Glyph.Computer, "回复是空的不再算有效的回答；要电脑上的 cca 更新到 4.0.1。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.0.0",
             title = "Android 版的第一版",
             points = listOf(
