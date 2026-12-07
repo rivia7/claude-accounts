@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.10", title: "模型检测遇到用不上的回复会再问一道", points: [
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "模型检测时，一道题的回复用不上（比如模型把数一行一行写、每行开头标着「Row1:」）就再问一道，一个模型最多多问两道。以前遇到这样的回复只比两份，结论后面带着「仅供参考」；现在大多能照常比三份。"),
+            .init(symbol: "list.number",
+                  text: "再问也凑不齐三份时，带行首标号的回复去掉标号再读，这样的结论照旧注明「仅供参考」。三道题全没问出来的不多问，不白占额度。"),
+            .init(symbol: "desktopcomputer",
+                  text: "检测在电脑上做：更新电脑上的 cca 以后，下一次检测就照新的办法来，一个账号最长要多久和以前一样。手机上的 App 和 Team 的服务器都不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.9", title: "手机、平板上不弹键盘也按得到方向键", points: [
             .init(symbol: "keyboard",
                   text: "iPhone、iPad、Android 上远程会话的终端里，按键条现在一直在终端下面：不弹键盘也按得到方向键、Esc、Tab 和回车。看 Antigravity 的 /btw 这类要按 ↑ ↓ 翻的内容，不用先把键盘弹出来、盖住下半个屏幕。"),
