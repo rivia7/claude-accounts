@@ -2439,7 +2439,7 @@ printf '%s\n' 'alice@example.com fable like=deepseek-v4' 'alice@example.com opus
 : > "$T/fp.log"
 out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice kimi 2>&1); rc=$?
 ok "回复像别家的模型、像同一家更低的系列：像要的模型的比例不到阈值，疑似降智，说阈值和另外的像什么（DeepSeek V4、Claude Sonnet 5.5）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +疑似降智 0% +阈值 60%，另有 100% 像 DeepSeek V4$" && printf "%s" "$out" | grep -qE "^ +Opus +疑似降智 0% +阈值 60%，另有 100% 像 Claude Sonnet 5.5$"'
-ok "工具记下的模型不是要的系列：账号用不了这个模型，说换成了哪个，不再出这个模型的下一道题；回答前用了工具：判断不了" 'printf "%s" "$out" | grep -qE "^kimi +Fable +账号用不了这个模型 +Claude Code 改用了 claude-sonnet-5-5$" && [ "$(fgn "FP claude kimi fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +回答前用了工具$" && [ "$(fgn "FP claude kimi opus ")" = 3 ]'
+ok "工具记下的模型不是要的系列：账号用不了这个模型，说换成了哪个，不再出这个模型的下一道题；回答前用了工具：判断不了（三道全没问出用得上的回复，凑不齐三份：不补问）" 'printf "%s" "$out" | grep -qE "^kimi +Fable +账号用不了这个模型 +Claude Code 改用了 claude-sonnet-5-5$" && [ "$(fgn "FP claude kimi fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +回答前用了工具$" && [ "$(fgn "FP claude kimi opus ")" = 3 ]'
 ok "参考数据当天查过：不再下载" '[ "$(fgn FP-GET)" = 0 ]'
 fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$fgj" > "$T/guifx/fingerprint.json"   # App 的契约测试（10h）解码它
 ok "--json：kind 是 fingerprint，参考数据的日期、模型数，每个系列的结论（要的模型、结论、像要的模型的比例 share、阈值、把握、像什么、最像的模型）" '[ $rc -eq 0 ] && printf "%s" "$fgj" | jok "d[\"kind\"] == \"fingerprint\" and d[\"tool\"] == \"claude\" and d[\"data\"][\"models\"] == 10 and d[\"data\"][\"built_at\"] == \"2026-11-20T08:00:00.000Z\" and d[\"accounts\"][0][\"skipped\"] is None and [[m[\"series\"], m[\"request\"], m[\"verdict\"], m[\"like\"], m[\"top\"][\"id\"], m[\"tentative\"], m[\"threshold\"]] for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [[\"fable\", \"fable\", \"downgraded\", \"DeepSeek\", \"deepseek-v4\", False, 60], [\"opus\", \"opus\", \"downgraded\", \"Sonnet\", \"claude-sonnet-5-5\", False, 60]] and d[\"accounts\"][0][\"result\"][\"models\"][1][\"confidence\"] > 0.99 and all(m[\"share\"] < 0.01 for m in d[\"accounts\"][0][\"result\"][\"models\"])"'
@@ -2475,9 +2475,19 @@ fgm2=$(fgm "$(gj state)")
 "$TESTBIN" edit "j=$AD/fingerprint.json" 'j["data"]["sha256"] = "0" * 64'
 fgm3=$(fgm "$(gj state)")
 ok "4.0.0 及以前存的有效回复不到三份的结论（没有比例）：读的时候照缓存的参考数据的温度补上，和检测时算的一样，存着的文件不改；不是同一份参考数据时照存着的说、不显示比例" '[ -n "$fgm1" ] && [ "$fgm1" = "$fgm2" ] && printf "%s" "$fgm2" | "$TESTBIN" check -f m=- "[(x[\"verdict\"], x[\"tentative\"], x[\"threshold\"]) for x in m] == [(\"downgraded\", True, 60), (\"mismatch\", True, 60)] and all(x[\"share\"] >= 0 and x[\"share\"] < 0.6 for x in m)" && "$TESTBIN" check -f j="$AD/fingerprint.json" "\"share\" not in j[\"models\"][0]" && printf "%s" "$fgm3" | "$TESTBIN" check -f m=- "[(x[\"verdict\"], x.get(\"share\")) for x in m] == [(\"downgraded\", None), (\"mismatch\", None)]"'
-printf '%s\n' '* fable sorted' '* opus short' > "$T/fp_map"
+printf '%s\n' '* fable sorted' '* opus short' > "$T/fp_map"; : > "$T/fp.log"
 out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1)
 ok "回复里的数排过序（不像模型直接写的）、写得太少：判断不了，说明为什么" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +判断不了 +回答不像模型直接写的$" && printf "%s" "$out" | grep -qE "^ +Opus +判断不了 +有效的回答不够$"'
+ok "写得太少的回复检测器不要：三道全是这样，凑不齐三份，不补问；valid 数的是检测器用上的（0 份，不是答出来的 3 份）。排过序的它读得出来：照常三道" '[ "$(fgn "FP claude alice@example.com fable ")" = 3 ] && [ "$(fgn "FP claude alice@example.com opus ")" = 3 ] && jok "[[m[\"verdict\"], m[\"valid\"], m[\"asked\"]] for m in d[\"models\"]] == [[\"not_model\", 3, 3], [\"unscorable\", 0, 3]] and [[s[\"numbers\"], s[\"minimum\"] > 150, s[\"used\"]] for s in d[\"detail\"][1][\"samples\"]] == [[50, True, False]] * 3" < "$AD/fingerprint.json"'
+# 没问出检测器用得上的回复的题补问（docs/dev/fingerprint.md「出题」的「补问」）。每行开头标着「RowN:」的回复（2026-12-07 真账号上 Opus 的
+# 一份：lm-detector 的解析遇到字母就断开，哪一段都不够长）：Fable 只有第一道这样回，补问一道就有三份用得上的，结论和平时一样；Opus 每一道
+# 都这样回，再补也凑不齐三份（不补问），拿去掉行首标号读得出来的三份去比，结论只供参考。问了几道、用上几份记在结果里（asked、valid）
+printf '%s\n' '* fable rows=1' '* opus rows' > "$T/fp_map"; : > "$T/fp.log"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
+fgs=$(gj state); printf '%s' "$fgs" > "$T/guifx/state_fingerprint_reask.json"   # App 的契约测试（10h）解码它：问了不止三道的
+ok "三道里有一道的回复检测器不要（每行开头标着 RowN:）：补问一道，用补问来的那一份，三份都是它照原样读的，结论和平时一样（不是仅供参考）；一共问了四道" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Fable +正常 100% +像 Claude Fable 5.2$" && [ "$(fgn "FP claude alice@example.com fable ")" = 4 ] && jok "[[s[\"used\"], s.get(\"unlabeled\") is True, s[\"numbers\"] >= s[\"minimum\"]] for s in d[\"detail\"][0][\"samples\"]] == [[False, False, False], [True, False, True], [True, False, True], [True, False, True]] and d[\"detail\"][0][\"samples\"][0][\"numbers\"] == 21 and d[\"detail\"][0][\"analysis\"][\"decision\"] == \"scored\"" < "$AD/fingerprint.json"'
+ok "每一道都这样回：再补也凑不齐三份照原样读得出来的，不补问（三道）；用去掉行首标号读得出来的，结论注明仅供参考；细节里记着哪几份是去掉标号用上的，回复留着模型写的原样" 'printf "%s" "$out" | grep -qE "^ +Opus +正常 100% +像 Claude Opus 5.5，仅供参考$" && [ "$(fgn "FP claude alice@example.com opus ")" = 3 ] && jok "[[s[\"used\"], s.get(\"unlabeled\") is True, s[\"numbers\"]] for s in d[\"detail\"][1][\"samples\"]] == [[True, True, 21]] * 3 and d[\"detail\"][1][\"analysis\"][\"used_outputs\"] == 3 and d[\"detail\"][1][\"samples\"][0][\"text\"].startswith(\"Need 340 numbers\")" < "$AD/fingerprint.json"'
+ok "_gui state：asked 是问了几道（补问的也算），valid 是检测器用上几份，用了去掉标号的那一个 tentative 是 true" 'printf "%s" "$fgs" | jok "[[m[\"verdict\"], m[\"asked\"], m[\"valid\"], m[\"tentative\"]] for m in acct(0, \"alice@example.com\")[\"fingerprint\"][\"models\"]] == [[\"ok\", 4, 3, False], [\"ok\", 3, 3, True]]"'
 printf '%s\n' '* fable error=API Error: Rate limit reached for requests' '* opus hang' > "$T/fp_map"; : > "$T/fp.log"
 out=$(run COLUMNS=160 CCA_FP_GAP=0 CCA_FP_WAIT=1 cca fingerprint alice 2>&1)
 ok "工具记下额度用完了：额度用完了，不再出下一道题；一直不答：到时间就结束（CCA_FP_WAIT），没检测成；会话都关掉了" 'printf "%s" "$out" | grep -qE "^alice@example.com +Fable +额度用完了 +API Error: Rate limit reached for requests" && [ "$(fgn "FP claude alice@example.com fable ")" = 1 ] && printf "%s" "$out" | grep -qE "^ +Opus +没检测成 +等了 [0-9]+ 秒没答完" && [ "$(fgn "FP claude alice@example.com opus ")" = 1 ] && gone "$T/fake_fp"'
@@ -2563,12 +2573,17 @@ out2=$(runev COLUMNS=160 cca codex fingerprint dave 2>&1); rc2=$?
 rm -f "$DD/usage.json"; [ ! -f "$T/fg-dave-usage.bak" ] || mv "$T/fg-dave-usage.bak" "$DD/usage.json"
 ok "ChatGPT 的 Free：Astra、Sol 都不检测（不起 Codex 的会话、不排队，不等上一个检测后的间隔），说 Free 套餐不含；结论照样存下（记着设备、一道都没问），--json 里两个都记着 not_in_plan" '[ $rc -eq 0 ] && [ $((t1 - t0)) -lt 15 ] && [ "$(fgn "FP codex")" = 0 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +账号用不了这个模型 +Free 套餐不含 Astra，不检测$" && printf "%s" "$out" | grep -qE "^ +Sol +账号用不了这个模型 +Free 套餐不含 Sol，不检测$" && jok "d[\"by\"] == \"$FGH\" and [[m[\"asked\"], m[\"not_in_plan\"]] for m in d[\"models\"]] == [[0, \"Free\"], [0, \"Free\"]]" < "$DD/fingerprint.json" && printf "%s" "$fgs" | jok "acct(1, \"dave@example.com\")[\"plan\"] == \"Free\" and [m[\"verdict\"] for m in acct(1, \"dave@example.com\")[\"fingerprint\"][\"models\"]] == [\"unavailable\", \"unavailable\"]" && printf "%s" "$fgj" | jok "[m[\"not_in_plan\"] for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [\"Free\", \"Free\"]"'
 ok "套餐不含的结论也算一次检测：2 小时内再检测说上次几点在哪台设备上检测过（fp_recent），不起会话" '[ $rc2 -eq 1 ] && printf "%s" "$out2" | grep -qF " 在 $FGH 上检测过，" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_recent\"" && [ "$(fgn "FP codex")" = 0 ]'
+# 补问两道（三种工具一个口径，这里拿 Codex 测）：Astra 前两道的回复每行开头标着「RowN:」，后面的照常。原定的三道只问出一份，补问的两道
+# 都问出来了：一共五道，用上的三份都是检测器照原样读的，结论不是仅供参考
+printf '%s\n' '* gpt-6.2-astra rows=2' > "$T/fp_map"; : > "$T/fp.log"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca codex fingerprint dave 2>&1); rc=$?; fgs=$(gj state)
+ok "Codex：原定的三道里两道的回复检测器不要，补问的两道都问出来了（一共五道），用上的三份都是它照原样读的，结论不是仅供参考；Sol 照常三道" '[ $rc -eq 0 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-astra ")" = 5 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 3 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +正常 100% +像 " && printf "%s" "$fgs" | jok "[[m[\"verdict\"], m[\"asked\"], m[\"valid\"], m[\"tentative\"]] for m in acct(1, \"dave@example.com\")[\"fingerprint\"][\"models\"]] == [[\"ok\", 5, 3, False], [\"ok\", 3, 3, False]]" && jok "[s[\"used\"] for s in d[\"detail\"][0][\"samples\"]] == [False, False, True, True, True]" < "$DD/fingerprint.json"'
 # 工具说答完了，可是一个字都没有（真账号上 ChatGPT 的 Free 账号就是这样：Codex 记下这一轮完了，没有回复，也没记下模型）：
 # 不算有效回复（4.0.0 及以前算，结果是「有效的回答不够」），判断不了，说回复是空的；三道照样问完（像回答前用了工具），算一次检测
 printf '%s\n' '* gpt-6.2-astra empty' '* gpt-6.2-sol empty' > "$T/fp_map"; : > "$T/fp.log"
 out=$(run COLUMNS=160 CCA_FP_GAP=0 cca codex fingerprint dave 2>&1); rc=$?; fgs=$(gj state)
 rm -f "$T/fp_map"
-ok "工具说答完了却一个字都没有：不算有效回复（0/3），判断不了，说回复是空的；三道照样问完；结论存下（算一次检测）" '[ $rc -eq 0 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-astra ")" = 3 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 3 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +判断不了 +回复是空的$" && printf "%s" "$out" | grep -qE "^ +Sol +判断不了 +回复是空的$" && printf "%s" "$fgs" | jok "[[m[\"verdict\"], m[\"valid\"], m[\"asked\"], m[\"note\"]] for m in acct(1, \"dave@example.com\")[\"fingerprint\"][\"models\"]] == [[\"unscorable\", 0, 3, \"回复是空的\"], [\"unscorable\", 0, 3, \"回复是空的\"]]"'
+ok "工具说答完了却一个字都没有：不算有效回复（0/3），判断不了，说回复是空的；三道照样问完，全没问出来、不补问；结论存下（算一次检测）" '[ $rc -eq 0 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-astra ")" = 3 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 3 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +判断不了 +回复是空的$" && printf "%s" "$out" | grep -qE "^ +Sol +判断不了 +回复是空的$" && printf "%s" "$fgs" | jok "[[m[\"verdict\"], m[\"valid\"], m[\"asked\"], m[\"note\"]] for m in acct(1, \"dave@example.com\")[\"fingerprint\"][\"models\"]] == [[\"unscorable\", 0, 3, \"回复是空的\"], [\"unscorable\", 0, 3, \"回复是空的\"]]"'
 # 排队：这台设备上一次只检测一个账号（三种工具的、自动的主动的、终端里和 App、手机上点的排同一个队，先来的先查），上一个查完随机隔一会儿
 # 再开始下一个。排着队的：_gui state 的 fingerprint_busy 带 queued，再检测一次说在排队；按 Ctrl-C 收回号、不再算在排队
 fgqgone() { for i in $(seq 1 40); do [ -z "$(ls "$FGP/queue" 2>/dev/null | grep '^[0-9]')" ] && return 0; sleep 0.1; done; return 1; }   # 排着的号都没了
@@ -2611,6 +2626,11 @@ fgs=$(gj state)
 ok "_gui state：Gemini 账号上也有上次检测的结论" 'printf "%s" "$fgs" | jok "acct(2, \"alice@example.com\")[\"fingerprint\"][\"models\"][0][\"series\"] == \"carbon\" and acct(2, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True"'
 out=$(run COLUMNS=200 cca agy ls 2>&1)
 ok "cca agy ls：用量后面是上次模型检测的结论（Carbon、Neon）" 'printf "%s" "$out" | grep -qE "alice@example.com +已登录 .*   Carbon 正常 100% · Neon 正常 100%"'
+# 补问在 Antigravity 上也一样：Carbon 第一道的回复每行开头标着「RowN:」，补问一道；补问的那个对话问完也删掉
+printf '%s\n' '* gemini-4-carbon rows=1' > "$T/fp_map"; : > "$T/fp.log"
+out=$(run COLUMNS=160 CCA_FP_GAP=0 cca agy fingerprint alice 2>&1); rc=$?
+rm -f "$T/fp_map"
+ok "Antigravity：三道里有一道的回复检测器不要，补问一道（Carbon 一共四道），结论和平时一样；补问的对话问完也删掉（purged.json 又记下 7 个，原来有的对话照旧在）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^alice@example.com +Carbon +正常 100% +像 Gemini 4 Carbon$" && [ "$(fgn "FP agy alice@example.com gemini-4-carbon ")" = 4 ] && [ "$(fgn "FP agy alice@example.com gemini-4-neon ")" = 3 ] && fgpk agy 13 && [ "$(ls "$G/antigravity-cli/brain" 2>/dev/null)" = "$fgb0" ] && [ "$(ls "$G/antigravity-cli/conversations" 2>/dev/null)" = "$fgv0" ] && jok "[[m[\"asked\"], m[\"valid\"], m[\"tentative\"]] for m in d[\"models\"]] == [[4, 3, False], [3, 3, False]]" < "$AGD/fingerprint.json"'
 # Gemini 的 Free、Plus 没有 Carbon、Neon（照官方文档）：两个都不问。档位照登录 token 里的 user_tier
 "$TESTBIN" edit "j=$AG/antigravity-cli/antigravity-oauth-token" 'j["user_tier"] = "g1-plus-tier"'
 : > "$T/fp.log"

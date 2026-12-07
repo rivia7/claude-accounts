@@ -15,6 +15,7 @@
 
 use super::challenge::{generate, Challenge};
 use super::plans::{Access, AccountPlan};
+use super::reply::{accepted, ROUND};
 use super::verdict::{served_matches, Target};
 use crate::cmd::login::sys::{interrupted, trap};
 use crate::cmd::remote::pty::{self, Size};
@@ -969,14 +970,42 @@ impl Plan {
     }
 }
 
-/// 每个模型出几道题：3（参考库是三份回复一组比的；CCA_FP_ASKS 只给测试用，1～3）
+/// 每个模型要几份检测器用得上的回复，也就是原定出几道题：3（参考库是三份回复一组比的；CCA_FP_ASKS 只给测试用，1～3）
 fn asks() -> usize {
-    std::env::var("CCA_FP_ASKS").ok().and_then(|s| s.parse().ok()).unwrap_or(3usize).clamp(1, 3)
+    std::env::var("CCA_FP_ASKS").ok().and_then(|s| s.parse().ok()).unwrap_or(ROUND).clamp(1, ROUND)
 }
 
 /// 照这几种原因不再出这个模型的下一道题（再问也一样，白占时间、额度）
 fn stops(fail: Option<&str>) -> bool {
     matches!(fail, Some("login" | "unavailable" | "limit" | "switched" | "timeout" | "start" | "interrupted"))
+}
+
+/// 一个系列最多补问几道。原定的题里有没问出检测器用得上的回复的（回复检测器不要：reply.rs；回复是空的、回答前用了工具、
+/// 工具记下一个错误），一道补一道（凑得齐才补：more）：lm-detector 收录参考库时遇到不要的回复也是再问（最多 3 次），补问来的和
+/// 参考库是一个口径
+const EXTRA: usize = 2;
+
+/// 还出不出这个系列的下一道题。asked 道里 good 道问出了检测器用得上的回复：够 want 份就不出了；原定的 want 道照常出完
+/// （哪一道没问出来都接着出下一道，要停的原因由 stops 管）。还不够的补问，最多 EXTRA 道：
+/// - 还凑得齐 want 份才补：剩下能补的都问出来也不够的不补（原定的几道全没问出来的就是这样：这个账号眼下多半都这样回，
+///   再问只是白占时间、额度，也到不了三份照原样读的）
+/// - 这一道就算等满 each 秒，这个系列也不超过 ROUND 道题的时间（spent 是这个系列已经用掉的秒数）：一个账号最长要多久
+///   不变（两个系列 × ROUND 道 × SESSION_MAX；别的设备占着这个账号多久、手机等结论多久都照它定）
+fn more(asked: usize, good: usize, want: usize, spent: f64, each: f64) -> bool {
+    if good >= want {
+        return false;
+    }
+    if asked < want {
+        return true;
+    }
+    let left = (want + EXTRA).saturating_sub(asked);
+    good + left >= want && spent + each <= ROUND as f64 * each
+}
+
+/// 补问的那一道：要的个数和这个系列出过的都不一样（lm-detector 一轮里几道题要的个数互不相同；counts 是出过的）
+fn another(counts: &[u64]) -> Challenge {
+    let fresh = || generate(1).pop().expect("generate 至少给一道");
+    (0..64).map(|_| fresh()).find(|c| !counts.contains(&c.expected_count)).unwrap_or_else(fresh)
 }
 
 /// 套餐不含、不检测的一个系列（plans.rs）：not_in_plan 是套餐的叫法，credits 是要另外付费才能用（report.rs 照它们写说明）
@@ -989,7 +1018,8 @@ fn not_in_plan(tool: &Tool, target: &Target, plan: &AccountPlan, a: Access) -> D
 }
 
 /// `py fp-sample 工具的命令 账号 输出文件 [auto|manual]`：在账号的环境里（bash 的 fp_one 设好的出口和环境）给旗舰、次旗舰各出
-/// 三道题，每道题一个交互会话，问完就删掉（clean.rs）；每答完一道就把到这里为止的写进输出文件（JSON，fp-render 读）。登录失效的
+/// 三道题（没问出检测器用得上的回复的补问，凑得齐三份才补，一个系列最多补 EXTRA 道：more），每道题一个交互会话，问完就删掉（clean.rs）；每答完
+/// 一道就把到这里为止的写进输出文件（JSON，fp-render 读）。登录失效的
 /// 不再问下一个模型。开始前先拿住这个账号、排队（queue.rs：这台设备上一次只检测一个账号，上一个查完随机隔一会儿），排到了再占住
 /// （limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查）时输出文件里只有 skipped。套餐不含的系列不问（plans.rs），
 /// 两个都不含时不排队、不起会话，直接记下结论
@@ -1092,9 +1122,18 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
         if logged_out || interrupted() {
             continue;
         }
-        for c in generate(asks()) {
+        // 原定的几道题；没问出检测器用得上的回复的补问（more）
+        let want = asks();
+        let mut planned = generate(want).into_iter();
+        let begun = monotonic();
+        let mut counts: Vec<u64> = Vec::new();
+        let mut good = 0;
+        while more(counts.len(), good, want, monotonic() - begun, session_max()) {
+            let c = planned.next().unwrap_or_else(|| another(&counts));
+            counts.push(c.expected_count);
             turn.asked = true; // 起了会话：查完以后下一个隔一会儿再开始（一道都没问的不让后面的等）
             let s = plan.ask(target, &model, &c);
+            good += usize::from(s.usable() && accepted(s.text.as_deref().unwrap_or_default(), s.expected));
             samples.push(s.to_v());
             save(&doc)?;
             logged_out |= s.fail == Some("login");
@@ -1213,6 +1252,63 @@ mod tests {
             r#"{"type":"assistant","message":{"model":"claude-opus-5-5","role":"assistant","content":[{"type":"text","text":""}],"stop_reason":"end_turn"}}"#,
         ]);
         assert!(matches!(&claude_look(&transcript), Look::Answered { text, tools: false, .. } if text.is_empty()));
+    }
+
+    /// 补问：原定的题里没问出检测器用得上的回复的，一道补一道，最多 EXTRA 道；凑不齐三份的不补；一个系列用的时间不超过三道题的
+    #[test]
+    fn questions_without_a_usable_reply_are_asked_again() {
+        let each = SESSION_MAX;
+        // 原定的三道照常问完（哪一道没问出来都接着问下一道；要停的原因由 stops 管）
+        assert!(more(0, 0, 3, 0.0, each) && more(1, 0, 3, 30.0, each) && more(2, 2, 3, 100.0, each) && more(2, 0, 3, 700.0, each));
+        // 三份都用得上：不再问
+        assert!(!more(3, 3, 3, 150.0, each));
+        // 2026-12-07 反馈里的那一次（三道里一道的回复检测器不要）：补一道；补来了就停
+        assert!(more(3, 2, 3, 180.0, each));
+        assert!(!more(4, 3, 3, 240.0, each));
+        // 补来的还是不行：再补一道，最多 EXTRA 道
+        assert!(more(4, 2, 3, 240.0, each) && !more(5, 2, 3, 300.0, each));
+        // 三道里只问出一份：补两道才凑得齐，补的第一道又没问出来就不补了
+        assert!(more(3, 1, 3, 20.0, each) && more(4, 2, 3, 30.0, each) && !more(4, 1, 3, 30.0, each));
+        // 三道全没问出来（回的都是空的、都先用了工具、都出错、每一道都带标号）：再补两道也凑不齐三份，不补
+        assert!(!more(3, 0, 3, 20.0, each));
+        // 每一道问没问出来的所有情形：最多问 3 + EXTRA 道；这几道里够三份的，问到第三份就停；凑不齐的，原定的三道问完以后
+        // 一发现凑不齐就停（一道都不白问）
+        let most = 3 + EXTRA;
+        for answers in 0u32..1 << most {
+            let got = |i: usize| answers >> i & 1 == 1;
+            let count = |n: usize| (0..n).filter(|i| got(*i)).count();
+            let (mut asked, mut good) = (0, 0);
+            while more(asked, good, 3, 0.0, each) {
+                good += usize::from(got(asked));
+                asked += 1;
+            }
+            let stop = if count(most) >= 3 {
+                (0..most).filter(|i| got(*i)).nth(2).unwrap() + 1
+            } else {
+                (3..=most).find(|n| count(*n) + (most - n) < 3).unwrap()
+            };
+            assert_eq!((asked, good), (stop, count(stop)), "{answers:05b}");
+            assert!(asked <= most && (good == 3) == (count(most) >= 3), "{answers:05b}");
+        }
+        // 这个系列已经用了很久（有的题等了很久才答）：补的这一道就算等满，整个系列也不超过三道题的时间
+        assert!(more(3, 2, 3, 2.0 * each, each) && !more(3, 2, 3, 2.0 * each + 1.0, each));
+        assert!(!more(4, 2, 3, 2.5 * each, each));
+        // 所以一个账号最长要的时间没变（两个系列 × 三道 × SESSION_MAX），比别的设备占着这个账号的时间短
+        let series = super::super::verdict::targets(Kind::Claude).len() as f64;
+        assert!(series * ROUND as f64 * SESSION_MAX < super::super::limit::CLAIM_FOR);
+        // CCA_FP_ASKS=1（测试用）：一份就够，没问出来的照样补
+        assert!(more(0, 0, 1, 0.0, each) && !more(1, 1, 1, 5.0, each));
+        assert!(more(1, 0, 1, 5.0, each) && more(2, 0, 1, 9.0, each) && !more(3, 0, 1, 12.0, each));
+        // 补问的题要的个数和出过的都不一样
+        for _ in 0..50 {
+            let mut counts: Vec<u64> = generate(3).iter().map(|c| c.expected_count).collect();
+            for _ in 0..EXTRA {
+                let c = another(&counts);
+                assert!(!counts.contains(&c.expected_count) && (292..=332).contains(&c.expected_count));
+                assert!(c.prompt.contains(&c.expected_count.to_string()));
+                counts.push(c.expected_count);
+            }
+        }
     }
 
     #[test]

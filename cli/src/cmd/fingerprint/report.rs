@@ -4,7 +4,9 @@
 
 use super::analysis::{analyze_outputs, Decision, Ranked};
 use super::data::{self, Data};
+use super::features::minimum_numbers;
 use super::limit;
+use super::reply;
 use super::sample::Sample;
 use super::threshold::threshold;
 use super::verdict::{code_for, judge, judge_ranked, percent, targets, Side, Verdict};
@@ -61,6 +63,39 @@ fn failure_of(tool: &Tool, samples: &[Sample]) -> (&'static str, String) {
     }
 }
 
+/// 一个系列的几道题里挑给检测器的回复（reply.rs 的 `pick`：答出来的里它照原样要的先用，一组最多三份）
+fn picks_of(samples: &[Sample]) -> Vec<reply::Pick> {
+    let replies: Vec<Option<(&str, u64)>> =
+        samples.iter().map(|s| s.text.as_deref().filter(|_| s.usable()).map(|t| (t, s.expected))).collect();
+    reply::pick(&replies)
+}
+
+/// 打分细节里的各道题（fp-sample 记下的），添上检测器怎么读的：答出来的记上它照原样读得出几个数（numbers）、这道题至少要几个
+/// （minimum）；每道题记上用没用上（used），去掉了行首的标号才用上的再记 unlabeled。回复检测完就删了：一次检测为什么补问、
+/// 为什么只供参考，事后只能从这里看
+fn read_samples(samples: &[Sample], picks: &[reply::Pick]) -> List {
+    let rows = samples.iter().enumerate().map(|(i, s)| {
+        let d = s.to_v().as_dict().expect("to_v 给的是字典");
+        if let Some(text) = s.text.as_deref().filter(|_| s.usable()) {
+            d.set("numbers", reply::count(text) as i64);
+            d.set("minimum", minimum_numbers(s.expected) as i64);
+        }
+        let pick = picks.iter().find(|p| p.index == i);
+        d.set("used", pick.is_some());
+        if pick.is_some_and(|p| p.unlabeled) {
+            d.set("unlabeled", true);
+        }
+        V::Dict(d)
+    });
+    List::from_vec(rows.collect())
+}
+
+/// 一个系列的打分细节里有没有去掉行首的标号才用上的回复（read_samples 记的 unlabeled）：有的话比出来的结论只供参考
+/// （参考库里没有这样读出来的回复）
+fn relaxed(detail: &Dict) -> bool {
+    detail.list("samples").map(|l| l.items()).unwrap_or_default().iter().filter_map(V::as_dict).any(|s| s.truthy("unlabeled"))
+}
+
 /// 一个系列的结果：(给人看、给界面的那一份，连着打分细节和回复的那一份)；threshold 是这种工具现在的阈值
 fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict, Dict) {
     let series = entry.str("series").map(|s| s.to_string()).unwrap_or_default();
@@ -73,14 +108,15 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict
         .first()
         .map(|s| s.served.clone())
         .or_else(|| samples.iter().find(|s| !s.served.is_empty()).map(|s| s.served.clone()));
+    // valid 数的是检测器用上的回复，不是答出来的（4.0.9 及以前数的是答出来的：检测器不要的回复也算了进去）
+    let picks = picks_of(&samples);
     let summary = dict! {
         "series" => series.as_str(), "label" => label.as_str(), "request" => &request,
         "served" => served.as_deref().filter(|s| !s.is_empty()).map_or(V::None, V::from),
-        "asked" => samples.len() as i64, "valid" => usable.len() as i64,
+        "asked" => samples.len() as i64, "valid" => picks.len() as i64,
         "verdict" => "failed", "tentative" => false, "confidence" => V::None, "like" => V::None, "top" => V::None, "note" => V::None,
     };
-    let detail = dict! { "series" => series.as_str(), "analysis" => V::None,
-    "samples" => V::List(List::from_vec(samples.iter().map(Sample::to_v).collect())) };
+    let detail = dict! { "series" => series.as_str(), "analysis" => V::None, "samples" => V::List(read_samples(&samples, &picks)) };
     let note = |s: &str| summary.set("note", s);
     if not_in_plan(entry, &label, &summary) {
         return (summary, detail);
@@ -97,7 +133,12 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict
         }
         return (summary, detail);
     }
-    let outputs: Vec<(String, u64)> = usable.iter().map(|s| (s.text.clone().unwrap_or_default(), s.expected)).collect();
+    // 一份检测器要的都没有：照旧把答出来的交给它（一组最多三份），由它说有效的回答不够
+    let outputs: Vec<(String, u64)> = if picks.is_empty() {
+        usable.iter().take(reply::ROUND).map(|s| (s.text.clone().unwrap_or_default(), s.expected)).collect()
+    } else {
+        picks.iter().map(|p| (p.text.clone(), samples[p.index].expected)).collect()
+    };
     let analysis = match analyze_outputs(&outputs, data, false) {
         Ok(a) => a,
         Err(e) => {
@@ -106,9 +147,11 @@ fn model_result(tool: &Tool, entry: &Dict, data: &Data, threshold: i64) -> (Dict
         }
     };
     detail.set("analysis", analysis.to_v());
+    summary.set("valid", analysis.used_outputs as i64);
     let v = judge(tool.kind, &series, &analysis, threshold, data.calibration.as_ref().map(|c| c.tau));
     summary.set("verdict", v.code);
-    summary.set("tentative", v.tentative);
+    // 用上了去掉行首标号才读得出来的回复（检测器照原样要的不够三份：补问以后还不够，或者再补也凑不齐、没补）：比出来的结论只供参考
+    summary.set("tentative", v.tentative || (compared(v.code) && relaxed(&detail)));
     scores(&summary, &v, threshold);
     match v.code {
         "unscorable" => note("有效的回答不够"),
@@ -196,7 +239,7 @@ fn upgrade(tool: &Tool, doc: &Dict, m: &Dict, threshold: i64) {
     let series = m.str("series").map(|s| s.to_string()).unwrap_or_default();
     let detail = doc.list("detail").map(|l| l.items()).unwrap_or_default();
     let mine = detail.iter().filter_map(V::as_dict).find(|d| d.str("series").as_deref() == Some(series.as_str()));
-    if let Some(a) = mine.and_then(|d| d.dict("analysis")) {
+    if let Some(a) = mine.as_ref().and_then(|d| d.dict("analysis")) {
         let decision = match a.str("decision").as_deref() {
             Some("scored") => Decision::Scored,
             Some("partial") => Decision::Partial,
@@ -207,7 +250,7 @@ fn upgrade(tool: &Tool, doc: &Dict, m: &Dict, threshold: i64) {
         let v = judge_ranked(tool.kind, &series, decision, &results, threshold, tau);
         if v.share.is_some() {
             m.set("verdict", v.code);
-            m.set("tentative", v.tentative);
+            m.set("tentative", v.tentative || mine.as_ref().is_some_and(relaxed));
             scores(m, &v, threshold);
         }
         return;
@@ -802,6 +845,18 @@ mod tests {
         };
         let v = view_of(tool, &doc, 50).as_dict().unwrap().list("models").unwrap().get(0).unwrap().as_dict().unwrap();
         assert_eq!((v.str("verdict").as_deref(), v.get("share").and_then(|x| x.as_num())), (Some("ok"), Some(0.5)));
+        assert!(!v.truthy("tentative"));
+        // 补上比例时，细节里记着用了去掉行首标号的回复的（read_samples 的 unlabeled）照样只供参考
+        let carbon = doc.list("detail").unwrap().get(0).unwrap().as_dict().unwrap();
+        carbon.set(
+            "samples",
+            V::List(List::from_vec(vec![
+                V::Dict(dict! { "used" => true }),
+                V::Dict(dict! { "used" => true, "unlabeled" => true }),
+            ])),
+        );
+        let v = view_of(tool, &doc, 50).as_dict().unwrap().list("models").unwrap().get(0).unwrap().as_dict().unwrap();
+        assert_eq!((v.str("verdict").as_deref(), v.truthy("tentative")), (Some("ok"), true));
         // 3.9.20～4.0.0 存的有效回复不到三份的（那时只看第一名，没有比例）：照同一次检测里打出分的系列记下的温度补上比例、照阈值说
         let partial = || {
             let scored = |model: &str, score: f64| {
@@ -935,6 +990,78 @@ mod tests {
         assert_eq!(model_line(&free), "Free 套餐不含 Astra，不检测");
         // 问了的照常判断
         assert!(!not_in_plan(&dict! { "series" => "opus", "label" => "Opus" }, "Opus", &dict! {}));
+    }
+
+    /// 挑给检测器的回复和细节里记的：答出来不等于检测器用得上（2026-12-07 的反馈：每行带「RowN:」的那一份检测器不要，
+    /// 结果里却写着三份有效）
+    #[test]
+    fn details_say_how_each_reply_was_read() {
+        let sample = |text: Option<&str>, fail: Option<&'static str>| Sample {
+            expected: 300,
+            prompt: String::new(),
+            text: text.map(String::from),
+            served: "claude-opus-5-5".into(),
+            fail,
+            detail: String::new(),
+            secs: 1.0,
+        };
+        let numbers = |from: u32| (0..300).map(|k| ((from + k * 97) % 355 + 1).to_string()).collect::<Vec<_>>();
+        let plain = |from: u32| numbers(from).join(", ");
+        let rows = |from: u32| {
+            let lines: Vec<String> =
+                numbers(from).chunks(20).enumerate().map(|(i, row)| format!("Row{}: {}", i + 1, row.join(", "))).collect();
+            format!("Need 300 numbers. I'll produce in rows of ~20.\n{}", lines.join("\n"))
+        };
+        let read = |samples: &[Sample]| {
+            let picks = picks_of(samples);
+            let said = read_samples(samples, &picks).items().iter().filter_map(V::as_dict).collect::<Vec<_>>();
+            let cell = |d: &Dict| {
+                (
+                    d.get("numbers").and_then(|n| n.as_int()),
+                    d.truthy("used"),
+                    d.truthy("unlabeled"),
+                    d.get("minimum").and_then(|n| n.as_int()),
+                )
+            };
+            (picks.len(), said.iter().map(cell).collect::<Vec<_>>())
+        };
+        // 反馈里的那一次再补问一道：带标号的那一份检测器读出 21 个数（至少要 165 个），不用；用上的是另外三份
+        let asked = [
+            sample(Some(&rows(3)), None),
+            sample(Some(&plain(5)), None),
+            sample(Some(&plain(7)), None),
+            sample(Some(&plain(9)), None),
+        ];
+        let (valid, said) = read(&asked);
+        assert_eq!(valid, 3);
+        assert_eq!(said[0], (Some(21), false, false, Some(165)));
+        assert_eq!(said[1..], [(Some(300), true, false, Some(165)); 3]);
+        // 照原样读得出来的不够三份（补问了也不够，或者凑不齐、没补）：带标号的那一份去掉标号用上，记着是去掉标号的；没答出来的、空白的不数个数
+        let short = sample(Some("1, 2, 3"), None);
+        let asked = [
+            sample(Some(&rows(3)), None),
+            sample(None, Some("error")),
+            sample(Some(&plain(5)), None),
+            short,
+            sample(Some(" "), None),
+        ];
+        let (valid, said) = read(&asked);
+        assert_eq!(valid, 2);
+        assert_eq!(
+            said,
+            [
+                (Some(21), true, true, Some(165)),
+                (None, false, false, None),
+                (Some(300), true, false, Some(165)),
+                (Some(3), false, false, Some(165)),
+                (None, false, false, None)
+            ]
+        );
+        // 细节里别的照 fp-sample 记的原样留着（回复还是模型写的那一份，不是去掉标号的）
+        let kept = read_samples(&asked, &picks_of(&asked)).get(0).and_then(|v| Sample::from_v(&v)).unwrap();
+        assert_eq!(kept, asked[0]);
+        // 一道都没问（套餐不含、没登录）：空的
+        assert_eq!(read(&[]), (0, Vec::new()));
     }
 
     #[test]

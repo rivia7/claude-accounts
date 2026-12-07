@@ -3,7 +3,8 @@
 //!
 //! 打分移植自 lm-detector（https://github.com/Ikaleio/lm-detector，MIT 许可，Copyright (c) 2026 xqy2006；许可全文在同目录的
 //! LICENSE-lm-detector，templates.json 是它的原样拷贝）：features、ranker、codec、data、analysis、challenge 照它的 Rust SDK，
-//! 和它的一致性数据逐项对得上（tests.rs）。采样（sample.rs）和结论（verdict.rs、report.rs）是 cca 自己的。见 docs/dev/fingerprint.md。
+//! 和它的一致性数据逐项对得上（tests.rs）。采样（sample.rs）、回复用不用得上（reply.rs）和结论（verdict.rs、report.rs）是 cca
+//! 自己的。见 docs/dev/fingerprint.md。
 
 pub mod analysis;
 pub mod challenge;
@@ -15,6 +16,7 @@ pub mod limit;
 pub mod plans;
 pub mod queue;
 pub mod ranker;
+pub mod reply;
 pub mod report;
 pub mod sample;
 pub mod threshold;

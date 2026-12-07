@@ -1495,7 +1495,7 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
 const FP_MODELS: usize = 4;
 
 /// 上次模型检测的结论（快照里账号的 `fingerprint`，PROTOCOL 2.2）里手机要的：什么时候查的（`at`）、参考数据是哪天的（`data`）、每个系列的 `series`、`label`、`verdict`
-/// （cca 的结论码，照那台电脑现在的阈值）、`valid` / `asked`（几道题答出来了），像什么时另有 `like`、`confidence`（0～1）、`top`（参考库里
+/// （cca 的结论码，照那台电脑现在的阈值）、`valid` / `asked`（检测器用上了几份回复、问了几道），像什么时另有 `like`、`confidence`（0～1）、`top`（参考库里
 /// 那一组最像的那个模型的名字），有比例时另有 `share`（像要的模型的比例，0～1）、`threshold`（下结论用的阈值，百分之几），
 /// 只供参考的有 `tentative`，cca 的说明有 `note`（不带邮箱、网址、地址：和远程管理回的话一个规矩）；在哪台设备上检测的 `by`、自动检测的
 /// `auto`、主动检测要等到的 `next`（cca 给的 next_epoch：手机照它灰掉「检测模型」，不自己算间隔）。和 Mac App 的「模型检测」一节一个说法

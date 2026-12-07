@@ -62,10 +62,11 @@ struct FingerprintModel: Decodable, Sendable, Equatable, Identifiable {
     var request: String?
     /// 工具记下的实际用的模型（没记是 nil）
     var served: String?
+    /// 问了几道（原定 3 道，没问出检测器用得上的回复的补问，最多 5 道）、其中几道的回复检测器用上了（一组最多三份）
     var asked: Int
     var valid: Int
     var verdict: FingerprintVerdict
-    /// 只供参考（有效回复不到三份、没有概率、最像的那一组不到 40%）：只在说明里注明，颜色照结论
+    /// 只供参考（有效回复不到三份、没有概率、最像的那一组不到 40%、用上了去掉行首标号才读得出来的回复）：只在说明里注明，颜色照结论
     var tentative: Bool
     /// 回答像要的模型的比例（0～1，cca 3.9.20 起）：不到阈值就不正常。参考数据的校准对不上时、更早的 cca 记下的结论（4.0.0 及以前别的设备
     /// 记下的有效回复不到三份的也是）没有：nil（不显示比例）

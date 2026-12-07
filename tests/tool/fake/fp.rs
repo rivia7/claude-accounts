@@ -11,6 +11,8 @@
 //!   `*` 是任何账号；先找这个账号的，再找 `*` 的；要的模型是 cca 给工具的那个：fable、gpt-6.2-astra、gemini-4-carbon……）。
 //!   怎么回是空格隔开的几项：`like=参考库里的模型`（回复像它；默认是名字里带着要的模型的那一个）、`served=模型`（会话记录里记的
 //!   模型；默认是要的那个的全名）、`tools`（回复前用了工具）、`sorted`（数排过序：不像模型直接写的）、`short`（只写 50 个数）、
+//!   `rows`（一行 20 个数、每行开头标着「RowN:」：lm-detector 的解析遇到字母就断开，这样的回复它不要；`rows=N` 是这个账号、
+//!   这个模型只有前 N 道这样回，后面的照常：补问来的就用得上了）、
 //!   `hang`（题目收下了，一直不答）、`credits` / `credits=week`（只有假 claude：像 Claude Code 2.1.336 那样题目记下以后问要不要
 //!   换个模型——模型要另外付费（真账号上看到的那个框）/ 这周的额度用完了（程序里的「Credits」框）；终端设成原始模式，收到的键在
 //!   fp.log 记 `FP-KEY 键`，cca 一个都不该按）、
@@ -202,6 +204,8 @@ struct Plan {
     tools: bool,
     sorted: bool,
     short: bool,
+    /// 一行 20 个数、每行开头标着「RowN:」，前面还有一句打算怎么写（lm-detector 的解析遇到字母就断开：哪一段都不够长）
+    rows: bool,
     hang: bool,
     /// 说答完了，可是一个字都没有
     empty: bool,
@@ -244,6 +248,7 @@ fn plan_for(model: &str) -> R<Plan> {
         tools: false,
         sorted: false,
         short: false,
+        rows: false,
         hang: false,
         empty: false,
         credits: None,
@@ -266,6 +271,11 @@ fn plan_for(model: &str) -> R<Plan> {
             None if item == "tools" => p.tools = true,
             None if item == "sorted" => p.sorted = true,
             None if item == "short" => p.short = true,
+            None if item == "rows" => p.rows = true,
+            Some(("rows", n)) => {
+                let first: usize = n.parse().map_err(|_| Fail(format!("fp_map：rows= 后面要一个数：{n}")))?;
+                p.rows = asked_before(&t, model) < first
+            }
             None if item == "hang" => p.hang = true,
             None if item == "empty" => p.empty = true,
             _ => return fail(format!("fp_map：不认识 {item}")),
@@ -283,8 +293,21 @@ fn gcd(a: usize, b: usize) -> usize {
     }
 }
 
+/// 这个账号、这个模型在这一道以前问过几道（fp.log 里已经记下的；`rows=N` 照它定前几道）
+fn asked_before(t: &str, model: &str) -> usize {
+    let acct = env_or("CCA_ACCOUNT", "-");
+    let log = read_text(&join(&[t, "fp.log"])).unwrap_or_default();
+    log.lines()
+        .filter(|l| {
+            let mut it = l.split(' ');
+            it.next() == Some("FP") && it.nth(1) == Some(acct.as_str()) && it.next() == Some(model)
+        })
+        .count()
+}
+
 /// 回复的字：340 个数（比要的最多的 332 个还多：多出来的 cca 不算），全是这个模型那一类的；步子跳得远（相邻两个差 20 以上，
-/// 像模型写的），sorted 时排好序，short 时只要 50 个
+/// 像模型写的），sorted 时排好序，short 时只要 50 个；rows 时一行 20 个、每行开头标着「RowN:」，最前面一句打算怎么写
+/// （2026-12-07 真账号上 Opus 的一份回复的样子：「Need 322 numbers. I'll produce in rows of ~20, count carefully. …」）
 fn answer(p: &Plan) -> String {
     let class = class_values(p.like, MODELS.len());
     let l = class.len();
@@ -294,7 +317,17 @@ fn answer(p: &Plan) -> String {
     if p.sorted {
         numbers.sort_unstable();
     }
-    numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+    let list = |n: &[u32]| n.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+    if !p.rows {
+        return list(&numbers);
+    }
+    let rows = numbers.len().div_ceil(20);
+    let mut text =
+        format!("Need {count} numbers. I'll produce in rows of ~20, count carefully. {rows} rows of 20 = {}.\n", rows * 20);
+    for (i, row) in numbers.chunks(20).enumerate() {
+        text.push_str(&format!("Row{}: {}\n", i + 1, list(row)));
+    }
+    text
 }
 
 /// 参数里某一项后面的那个值
@@ -628,13 +661,14 @@ mod tests {
 
     #[test]
     fn answers_stay_in_their_class_and_jump() {
-        let p = Plan {
+        let mut p = Plan {
             how: "-".into(),
             like: 3,
             served: String::new(),
             tools: false,
             sorted: false,
             short: false,
+            rows: false,
             hang: false,
             empty: false,
             credits: None,
@@ -644,6 +678,20 @@ mod tests {
         assert_eq!(n.len(), 340);
         assert!(n.iter().all(|v| (1..=355).contains(v) && *v as usize % MODELS.len() == 3));
         assert!(n.windows(2).all(|w| w[0].abs_diff(w[1]) > 20));
+        // rows：同样的那些数，一行 20 个、每行开头标着 RowN:，最前面一句打算怎么写（里面也有数）
+        p.rows = true;
+        let text = answer(&p);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("Need 340 numbers. ") && lines[0].ends_with(" 17 rows of 20 = 340."));
+        assert_eq!(lines.len(), 18);
+        let mut back = Vec::new();
+        for (i, line) in lines[1..].iter().enumerate() {
+            let rest = line.strip_prefix(&format!("Row{}: ", i + 1)).expect("每行开头是 RowN:");
+            let row: Vec<u32> = rest.split(", ").map(|x| x.parse().unwrap()).collect();
+            assert_eq!(row.len(), 20);
+            back.extend(row);
+        }
+        assert_eq!(back, n);
     }
 
     #[test]
