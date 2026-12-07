@@ -74,7 +74,7 @@
 - 通知推到接着的别的机器（`cca remote notify [--title 标题] [--subtitle 副标题] 正文`，`manage.rs` 的 `remote-notify`）：给会话里的钩子用
   （cca 自己带的钩子走的也是这一条路，见下一条；用户自己的钩子也可以调它：维护者本机的 `~/.claude/hooks/cca-notify-*.sh` 在 `osascript` 之后调它）。宿主不给客户端加环境变量，
   所以它照进程往上找（`parent_of`：macOS 的 `proc_pidinfo`，Linux 的 `/proc/进程号/stat`），哪一个是某个会话说明里的宿主进程号，就在那个会话的
-  socket 上说一个 `NOTIFY_REQ`（0x08，JSON `{title, subtitle, body}`）；不在哪个宿主里（远程会话没开、不是 cca 启动的）退出码 65、什么都不说，
+  socket 上说一个 `NOTIFY_REQ`（0x08，JSON `{title, subtitle, body}`）；不在哪个宿主里（远程会话没开、不是 cca 启动的，或者在会话里另起的一次没放进宿主的 cca 下面：下面「推到哪」的 `host_in`）退出码 65、什么都不说，
   什么字都没有 64。宿主（`local::Note::parse`：去掉控制字符和看不见的排版字符，标题 64 个字、正文 240 个字；`NoteBudget`：一下子 5 条、之后每 3 秒一条；一模一样的一条 10 秒以内只推一次，`NOTE_SAME`）
   把它变成 `NOTIFY`（0x16）发给说过 HELLO 的各个接入方，启动它的终端不给（这台机器上的钩子自己会弹）。报自己状态的 Codex 的「做完了」
   等一会儿再定、可能咽下：咽下时回说的那一处一个 `NOTIFIED`（0x1a，没有内容：钩子也别弹，见下面「一轮做完了还停在等你决定上」），别的
@@ -138,7 +138,7 @@
   `Stop`、`PermissionRequest`、`Notification` 三个钩子（matcher 是 `MATCHER`：`permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input|worker_permission_prompt`；
   `idle_prompt` 不要，Stop 已经说了），命令都是 `<cca> _remote-hook`、超时 10 秒（`accounts.rs` 的 `claude_hooks` 把它们和记下会话的 SessionStart
   并成一份，官方、第三方 API 账号都带；Claude Code 只认最后一个 `--settings`，见 isolation.md）。启动时不看在不在终端里（界面 App 里启动的、
-  `CCA_REMOTE=1` 但不在终端里的也带上）：钩子里照进程往上找宿主（`host_of_me`，和 `cca remote notify` 同一个），找到了推给接着它的各处；stdin 是终端时不读。
+  `CCA_REMOTE=1` 但不在终端里的也带上）：钩子里照进程往上找宿主（`host_of_me`，和 `cca remote notify` 同一个；套在会话里另起的一次 cca 不算外面那个宿主的，见下面「推到哪」），找到了推给接着它的各处；stdin 是终端时不读。
   总是退出码 0、什么都不打印：Stop 的钩子退出码 2 会拦着 Claude Code 不让它停，有的钩子的 stdout 会进 Claude 的上下文。照维护者本机原来的那两个
   个人钩子（`cca-notify-done.sh`、`cca-notify-ask.sh`）写的，字一模一样：
   - Stop：还有后台任务（`background_tasks`；Claude Code 自己的 `dream`、`auto_mode_scan` 不算：做完不叫醒会话）、到点会醒来的（`session_crons`）时不推
@@ -220,11 +220,23 @@
       大于 0——排着的消息）：不排，干的活记着，都完了再停下时才排。agy 等后台的命令、子代理的时候会停下，它们完了接着干
     - 排上以后等一会儿（`AGY_DONE_WAIT` 30 秒、`AGY_ASK_WAIT` 6 秒），还是排着的那一条才推：这中间又干活了、后台有事了、要你确认了，排着的
       做完了 / 出错了撤掉（干的活留着：再停下时再排）；确认框没了，排着的在等你撤掉。每排上、撤掉一次编号（`mark`）加一。等的是状态栏的命令起的
-      另一个进程（`spawn_waiter` → 辅助程序的 `agy-turn-wait 账号目录名 会话标记 编号 done|failed|ask [会话宿主的编号]`：自己一个会话、标准输入输出
-      都接 /dev/null、不等它，状态栏的命令照样马上返回，agy 5 秒杀掉状态栏的命令时也轮不到它）。它醒来时读这个会话记下的状态（`still_due`），编号、
-      种类都对得上才推（标题、文件夹用最新记下的）。会话宿主由状态栏的命令先找好交给它（`host_of_me`：等着的进程已经不在宿主下面了）：给了宿主、
-      宿主已经不在了（会话结束了）时都不推，这台 Mac 上也不弹（`hook.rs` 的 `deliver_to`）；不在宿主里的会话照样弹（看不出 agy 还在不在）。
-      起不来、`CCA_AGY_NOTE_WAIT`（测试用：两种都等这么多秒）是 0 时当场推
+      另一个进程（`spawn_waiter` → 辅助程序的 `agy-turn-wait 账号目录名 会话标记 编号 done|failed|ask [会话宿主的编号 | 进程号.启动时间]`：自己
+      一个会话、标准输入输出都接 /dev/null、不等它，状态栏的命令照样马上返回，agy 5 秒杀掉状态栏的命令时也轮不到它）。它醒来时读这个会话记下的
+      状态（`still_due`），编号、种类都对得上才推（标题、文件夹用最新记下的）。起不来、`CCA_AGY_NOTE_WAIT`（测试用：两种都等这么多秒）是 0 时当场推
+    - 到点时会话已经结束了的不推（`to_deliver`）。凭什么认这次会话，状态栏的命令先找好交给等着的进程（`waiter_session`：它已经不在会话下面了）。
+      放在会话宿主里的交宿主的编号（`host_of_me`）：宿主已经不在了时都不推，这台 Mac 上也不弹（`hook.rs` 的 `deliver_to`）。不在宿主里的
+      （套在会话里另起、自己没放进宿主的那一次也算不在：下面「推到哪」）交登记了
+      这次会话的 cca（`session.rs` 的 `cli_run_among`：往上各层父进程里头一个在这个账号目录里有登记 `cli-<进程号>.json` 的，写成
+      `进程号.启动时间`；登记见 usage.md「命令行会话登记」）：登记没了（agy 一退出 bash 的 `session_close` 就删）、换成了别的一次的，或者登记还在、
+      进程没了（cca 被 `kill -9`）就不弹（`cli_run_over`；问不到进程时看不出来，照弹）。两样都没有的（不是经 cca 启动的、当时登记不了的，换版本
+      以前起的等着推的进程）照旧只看排着的
+    - 为什么会话结束了不推：2026-12-07 这台 Mac 上有个放在宿主里的 agy 会话分几步做一件事，每一步让脚本一个接一个地另起 agy 会话（开场白里
+      给任务，`CCA_REMOTE=0`，做完就让它退出）。另起的每个会话停下以后 1～9 秒就退出了，30 秒后照样各推一条「Antigravity 做完了」，一天近
+      30 条：它的状态栏命令往上找到的是外面那个会话的宿主（宿主还在），推给了接着外面那个会话的手机，这台 Mac 上也弹，看着像外面那个会话
+      每做完一步推一次。两处一起改了：套着另起的那一次不算外面那个宿主的（下面「推到哪」的 `host_in`），不在宿主里的会话到点时照登记看
+      结束了没有。同一个会话里分步做的本来就没多推：拿会话库里每一步的时间、`agy-turns` 的编号、系统日志里 osascript 起的时间对着看，
+      等后台的命令（55 次）、定时器（8 次）、子代理（2 次，等了 220 秒、35.5 秒）时停下都没弹（`agy_bg` 认的那几项状态栏是给的；没有录下
+      状态栏的 JSON）。Claude Code、Codex 的「做完了」是会话还开着时当场推的，没有「退出以后才推」这一种
     - 为什么要等：2026-11-27 这台 Mac 上一天推出去的 65 条「Antigravity 做完了」有 49 条推在一轮的中途（对着 agy 的日志看，之后没有新的消息
       也接着干了）：推了以后 1～176 秒又干活，其中 38 条不到 30 秒；同一次执行里状态栏也会说 idle（推了以后几秒 agy 又调了工具和模型）。停得更久的
       多半在等后台的事（上一条）。等一会儿再推随 3.7.12 发布
@@ -237,6 +249,11 @@
     通知中心里归在「脚本编辑器」名下，第一次可能要在系统设置里允许它）。宿主自己认出来的（Codex 的 OSC 9）宿主弹（`popups`：主循环里收尸，
     10 秒还没完的结束掉，`POPUP_MAX`）。宿主不为 `NOTIFY_REQ` 弹：Claude Code 的钩子（`cmd_remote_hook`）、Codex、agy 的 `deliver` 自己弹过了；宿主回了 `NOTIFIED` 的
     （上面「一轮做完了还停在等你决定上」）`deliver`、`deliver_to` 不弹。
+    套着另起的会话不算外面那个宿主的（三种工具一样）：会话里的脚本、工具再起一次 cca（不在终端里，或者 `CCA_REMOTE=0`：自己没放进宿主），
+    它的工具起的钩子、状态栏命令往上也找得到外面那个会话的宿主。`host_of_me`（`host_in`）只认宿主直接起的那个进程下面的（宿主起的工具；
+    远程启动的会话是无头的宿主起的 cca）：再往下的各层里有登记了命令行会话的 cca 时（`session.rs` 的 `cli_run_live_among`：三种工具的账号目录里
+    找 `cli-<进程号>.json`，启动时间和进程的对得上才算；宿主下面平常只有工具自己，不用找），这个进程在另起的那一次里，当不在宿主里——
+    通知不推给接着外面那个会话的各处（这台 Mac 上照弹），内容简介、本次金额的 `hs` 也不记到外面那个会话头上。
     config.json 的 `popup` 设成 false 时都不弹（每次现读，`popup::on`）；不是 macOS 时不弹。副标题和 Claude Code 的一样（`subtitle`：
     `CCA_ACCOUNT` 括号前那一段 · 文件夹的名字；Codex 是 notify 的 `cwd`、宿主的工作目录，agy 是状态栏 JSON 的 `cwd`）
   - 实测过的真 Codex（2026-12-01，0.172.0，登录了的账号，装好的 cca 照常启动、包装脚本把它放进新编的宿主，`script -r` 录下 Codex 原样写的、
@@ -261,7 +278,8 @@
   - 没核对过的（要登录了的真会话，每次另问）：子代理（`spawn_agent`）要你确认时 Codex 报不报 blocked、它做完了起不起 notify（起的话照会话库的 `source` 不推：维护者的库里有 44 行
     真的子代理 `{"subagent":{"thread_spawn":{"parent_thread_id",…,"agent_path","agent_nickname",…}}}`，2026-12-01 对过写法；notify 带的是不是
     子代理自己的 `thread-id` 没实测）；agy 真的状态先后（一轮中途会说 idle 是拿日志和
-    推出去的时间对出来的，没有录下真的状态栏 JSON）、等后台的命令和子代理时状态栏给不给 `task_count`、`subagents`，后台的事完了 agy 没接着干时
+    推出去的时间对出来的，没有录下真的状态栏 JSON；等后台的命令、定时器、子代理时停下不推是 2026-12-07 拿会话库和弹出来的时间对过的，见上面
+    「为什么会话结束了不推」）、后台的事完了 agy 没接着干时
     状态栏还起不起（不起的话那一轮的「做完了」就不推了）、`tool_confirmation_pending` 包不包括它问你问题
 
 ### 和直接运行不一样的地方
@@ -1029,13 +1047,19 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   「做完了」照推、照弹，
   popup 是 false 时到点了序列才插给启动它的终端；7501 照给启动它的终端）；
   `cargo test` 的 `remote::hook`（`codex_turns`、`codex_side_turns`、`codex_waits`、`agy_notes`）、`remote::host::codex_wait`（压着的规矩：几种场景，
-  随机的时间线和一格格算的模型对照，做完了咽不咽）、`remote::vt` 的 `notification_text`、`program_state`、`agy` 的 `turns`、`codex` 的 `interactive_codex`；回归 10f（假 codex：`$T/codex_notify` 一轮做完了起 notify、
+  随机的时间线和一格格算的模型对照，做完了咽不咽）、`remote::vt` 的 `notification_text`、`program_state`、`agy` 的 `turns`、`ended_sessions_are_not_told`、`codex` 的 `interactive_codex`；回归 10f（假 codex：`$T/codex_notify` 一轮做完了起 notify、
   `$T/codex_osc` 往终端里写 OSC 9、`$T/codex_nocfg` 不认那几个 -c；交互的才加、用户自己的 notify 经 --then 接着起、popup 是 false、放进宿主时的
   tui.* 和宿主弹了就不给启动它的终端（`cx_pty`：真终端里、`CCA_REMOTE=1`）、探测不认时不加）和 10f2（假 agy：`$T/agy_states` 一行画一次
   状态栏（「状态 [ask] [task] [sub] [queued]」）、`$T/agy_title` 是会话的标题；`CCA_AGY_NOTE_WAIT=0` 当场推：在等你、做完了各弹一次，`agy-turns` 的
-  一行 JSON、权限和清理，popup 是 false 时不弹；`CCA_AGY_NOTE_WAIT=1` 等一秒：又干活了、后台有事、确认框很快没了都不推，一轮只弹最后停下的那一次，
-  等到时候还在等你确认的推「在等你」，等着推的进程都退出了；`turn_step`、旧的一行、`still_due` 在 `cli/src/cmd/agy.rs` 的单元测试里）。沙箱里的 `osascript` 是假的
-  （`tests/setup.sh`：记进 `$T/osascript.log`）
+  一行 JSON、权限和清理，popup 是 false 时不弹；`CCA_AGY_NOTE_WAIT=1` 等一秒，会话开着（`$T/hold_after`：假 agy 画完状态栏不退出）：又干活了、
+  后台有事、确认框很快没了都不推，一轮只弹最后停下的那一次，等到时候还在等你确认的推「在等你」，等着推的进程都退出了；假 agy 画完就退出的
+  （到点时会话已经结束了）排是排上了，做完了、在等你都不弹；`turn_step`、旧的一行、`still_due`、到点时推不推（`ended_sessions_are_not_told`）在
+  `cli/src/cmd/agy.rs` 的单元测试里，照登记看会话结束了没有在 `session.rs` 的 `a_cli_run_is_over_without_its_mark_or_its_process`）。沙箱里的
+  `osascript` 是假的（`tests/setup.sh`：记进 `$T/osascript.log`）。套着另起的会话：`tests/remote_relay.rs` 的
+  `nested_runs_are_not_the_outer_session`（真的宿主里，假客户端的 `run` 起一个 sh 脚本当另起的那次 cca：登记自己、起状态栏的命令、删掉登记；
+  它的「做完了」不到接着外面那个会话的机器、外面那个会话的内容简介不变，做完就退出了的这台 Mac 上也不弹、还开着的弹，里面调
+  `remote-notify` 是 65；外面那个会话自己的前后两次都照推照弹，第二次时宿主直接起的那个进程自己也登记了：远程启动的会话那样）、`remote::manage` 的 `nested_runs_are_not_in_the_outer_host`（`host_in`：放进宿主的、隔着一层 sh 的、远程启动的、
+  套在这两种里另起的、另起的那一次自己放进了宿主的）、`session.rs` 的 `a_live_cli_run_is_found_under_any_tool`
 - `tests/remote_relay.rs`（回归的 unit 一节；单独跑之前先 `cargo build --release`）：真的 Team 的服务器进程（开着中转）、每台设备一个临时 HOME 和
   登记在这个 Team 里的密钥（`team_enroll`）、会话在真的伪终端上。前五条（`pairing` 到 `pairings_survive_a_restart`）两头都照文档自己说话（配对的各种先后和拒绝、票据只能用一次、认证码不对的不算用掉、
   对接后大块的一个字节不丢、宿主说完就关时最后几个字节也到、宿主不来接时接入方等到 `nohost`、取消配对 / 撤销设备后正接着的被断开、

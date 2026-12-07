@@ -2285,16 +2285,30 @@ edit_table 'j["popup"] = False' "$H/.cca/config.json"; : > osascript.log
 run CCA_AGY_NOTE_WAIT=0 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
 edit_table 'j.pop("popup")' "$H/.cca/config.json"
 ok "agy 的通知：config.json 的 popup 是 false 时这台 Mac 上不弹（状态照样记）" '[ $rc -eq 3 ] && [ ! -s osascript.log ] && [ "$(ls "$AGD/agy-turns" | wc -l | tr -d " ")" = 2 ]'
-# 等一会儿再推（CCA_AGY_NOTE_WAIT=1）：状态栏的命令起一个等着推的进程（agy-turn-wait，不等它），醒来时还是排着的那一条才推。停下以后马上又干活了、
-# 停下时后台还有任务（task_count）、子代理（subagents 里在跑的）、排着的消息（pending_input_count）都不推，确认框很快没了也不推：一轮只弹最后那一次
-printf 'working\nidle\nworking\nidle task\nidle sub\nidle queued\ntool_use ask\ntool_use\nidle\n' > "$T/agy_states"; : > osascript.log; : > agy.log
-run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
-agy_w1=$(grep -c "^AGY-STATUSLINE rc=0 out=$" agy.log); waitfor "[Antigravity 做完了]" osascript.log; gone "agy-turn-wait $(basename "$AGD") "
-ok "agy 的通知（等一会儿再推）：停下以后又干活了、停下时后台还有任务 / 子代理 / 排着的消息、确认框很快没了都不推，最后停下的那一次推「做完了」；状态栏的命令不等那个进程" '[ $rc -eq 3 ] && [ "$agy_w1" = 9 ] && grep -qxF -- "$agy_done" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ] && ! pgrep -f "agy-turn-wait $(basename "$AGD") " >/dev/null'
-printf 'working\ntool_use ask\n' > "$T/agy_states"; : > osascript.log
-run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
-waitfor "[Antigravity 在等你]" osascript.log; gone "agy-turn-wait $(basename "$AGD") "
+# 等一会儿再推（CCA_AGY_NOTE_WAIT=1）：状态栏的命令起一个等着推的进程（agy-turn-wait，不等它），醒来时还是排着的那一条、会话还开着（hold_after：
+# 假 agy 画完状态栏不退出）才推。停下以后马上又干活了、停下时后台还有任务（task_count）、子代理（subagents 里在跑的）、排着的消息
+# （pending_input_count）都不推，确认框很快没了也不推：一轮只弹最后那一次
+printf 'working\nidle\nworking\nidle task\nidle sub\nidle queued\ntool_use ask\ntool_use\nidle\n' > "$T/agy_states"; : > osascript.log; : > agy.log; touch "$T/hold_after"
+( run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!; sl_wait "[Antigravity 做完了]" osascript.log; agy_w1=$(grep -c "^AGY-STATUSLINE rc=0 out=$" agy.log)
+rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; rc=$?; gone "agy-turn-wait $(basename "$AGD") "
+ok "agy 的通知（等一会儿再推）：停下以后又干活了、停下时后台还有任务 / 子代理 / 排着的消息、确认框很快没了都不推，最后停下的那一次到点时会话还开着，推「做完了」；状态栏的命令不等那个进程" '[ $rc -eq 3 ] && [ "$agy_w1" = 9 ] && grep -qxF -- "$agy_done" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ] && ! pgrep -f "agy-turn-wait $(basename "$AGD") " >/dev/null'
+printf 'working\ntool_use ask\n' > "$T/agy_states"; : > osascript.log; touch "$T/hold_after"
+( run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!; sl_wait "[Antigravity 在等你]" osascript.log; rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; rc=$?; gone "agy-turn-wait $(basename "$AGD") "
 ok "agy 的通知（等一会儿再推）：等到时候还在等你确认就推「在等你」" '[ $rc -eq 3 ] && grep -qxF -- "$agy_ask" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ]'
+# 到点时会话已经结束了的不推：用脚本一个接一个起的会话（开场白里给任务，做完就让它退出）不该在每个退出以后各弹一次。状态栏的命令替等着推的进程
+# 找好这次会话是哪个 cca 登记的（往上各层父进程里头一个有 cli-<进程号>.json 的；本次金额关着、没有 --pid 时也找得到），它醒来时登记没了
+# （agy 一退出 cca 就删）就不推。排是排上了的（agy-turns 里记着），弹的那一步晚一点才到假的 osascript：等那个进程走了再等半秒才看
+printf 'working\nidle\n' > "$T/agy_states"; : > osascript.log; : > agy.log
+run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
+agy_due="j[\"due\"] == \"done\" and j[\"mark\"] == 1"
+agy_run=$(sed -n 's/^AGY-STATUSLINE-CMD .* _agy-statusline [^ ]* \([0-9a-f]\{16\}\)$/\1/p' agy.log | tail -n 1); gone "agy-turn-wait $(basename "$AGD") "; sleep 0.5
+ok "agy 的通知（等一会儿再推）：到点时会话已经结束了（agy 做完就退出了，这次会话的登记删了）不推「做完了」" '[ $rc -eq 3 ] && [ -n "$agy_run" ] && "$TESTBIN" check -f "j=$AGD/agy-turns/$agy_run" "$agy_due" && [ ! -s osascript.log ] && ! ls "$AGD"/cli-*.json >/dev/null 2>&1 && ! pgrep -f "agy-turn-wait $(basename "$AGD") " >/dev/null'
+printf 'working\ntool_use ask\n' > "$T/agy_states"; : > osascript.log; : > agy.log; agy_due="j[\"due\"] == \"ask\" and j[\"mark\"] == 1"
+run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1; rc=$?
+agy_run=$(sed -n 's/^AGY-STATUSLINE-CMD .* _agy-statusline [^ ]* \([0-9a-f]\{16\}\)$/\1/p' agy.log | tail -n 1); gone "agy-turn-wait $(basename "$AGD") "; sleep 0.5
+ok "agy 的通知（等一会儿再推）：确认框还开着会话就结束了，也不推「在等你」" '[ $rc -eq 3 ] && [ -n "$agy_run" ] && "$TESTBIN" check -f "j=$AGD/agy-turns/$agy_run" "$agy_due" && [ ! -s osascript.log ]'
 rm -rf "$AGD/agy-turns"; rm -f "$T/agy_states" "$T/agy_title"
 ok "agy 的登录 token 从没出现在 cca 写的文件、日志和命令行里（cca 只读里面的邮箱和档位）" '! grep -rqF -e ya29.test -e 1//test --exclude antigravity-oauth-token "$H/.cca" && ! grep -qF -e ya29.test -e 1//test agy.log open.log curl.log "$T/env.log"'
 # Antigravity：cca 的状态栏命令（_agy-statusline，上面推通知的那一个）在状态栏开着时带上 --pid（cca 的进程号）、辅助程序在时直接起它；状态栏上是

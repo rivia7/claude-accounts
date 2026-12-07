@@ -13,7 +13,8 @@
 //! 这台 Mac 上弹一个）。
 
 use super::login::sys::{interrupted, trap};
-use super::remote::{agy_note, host_of_me, notify_deliver, notify_deliver_to, topic_host, AgyEvent};
+use super::remote::{agy_note, ancestors, host_of_me, notify_deliver, notify_deliver_to, topic_host, AgyEvent};
+use super::session::{cli_run_among, cli_run_over, CliRun};
 use super::settings::AGY_VALUES;
 use super::usage::{ago, cols_of, dicts, float_arg, parse_ts, py_round, reset_short, usage_why, Row, WhyTable, AGY_STALE};
 use super::{arity, Cmd};
@@ -1337,21 +1338,40 @@ fn wait_for(due: AgyEvent) -> f64 {
 }
 
 /// 起等着推的那个进程（`agy-turn-wait`）：自己一个会话（agy 杀状态栏的命令时轮不到它）、不接 agy 的管道（状态栏的命令照样马上
-/// 返回）、不等它。它醒来时已经不在会话宿主下面了：宿主在这里先找好交给它。起不来是 false
+/// 返回）、不等它。它醒来时凭什么看这次会话还在不在，在这里先找好交给它（`waiter_session`：它已经不在会话下面了）。起不来是 false
 fn spawn_waiter(dir: &str, run: &str, mark: u64, due: AgyEvent) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut argv = vec![exe.to_string_lossy().into_owned(), "agy-turn-wait".to_string(), path::basename(dir).to_string()];
     argv.extend([run.to_string(), mark.to_string(), due_word(due).to_string()]);
-    argv.extend(host_of_me());
+    argv.extend(waiter_session(dir));
     Proc::new(argv).stdin(In::Null).stdout(Out::Null).stderr(Out::Null).new_session().spawn().is_ok()
 }
 
-/// `agy-turn-wait 账号目录名 会话标记 编号 done|failed|ask [会话宿主的编号]`：状态栏的命令排上一条通知以后起的（`spawn_waiter`）。
-/// 等一会儿（`wait_for`）再看这个会话的状态：排着的还是这一条（`still_due`）才推——给了会话宿主时推给接着它的各处，宿主已经不在了
-/// （会话结束了）就都不推（remote 的 `notify_deliver_to`）；这台 Mac 上弹一个。什么都不说
+/// 状态栏的命令（在这次会话里）替等着推的进程找好的：放在会话宿主里的是宿主的编号；不在的是登记了这次会话的 cca
+/// （`进程号.启动时间`：往上找到的头一个在这个账号目录里登记了的，`cli-<进程号>.json`）。都没有（不是经 cca 启动的、登记不了）是 None
+fn waiter_session(dir: &str) -> Option<String> {
+    let cli = || cli_run_among(dir, agy().name, path::basename(dir), &ancestors());
+    host_of_me().or_else(|| cli().map(cli_run_word))
+}
+
+fn cli_run_word(c: CliRun) -> String {
+    format!("{}.{}", c.pid, c.started)
+}
+
+/// `cli_run_word` 写的 `进程号.启动时间`；会话宿主的编号、认不出的是 None
+fn cli_run_of(word: &str) -> Option<CliRun> {
+    let num = |s: &str| s.parse::<i64>().ok().filter(|_| s.bytes().all(|b| b.is_ascii_digit()));
+    let (pid, started) = word.split_once('.')?;
+    Some(CliRun { pid: num(pid).filter(|p| *p > 1)?, started: num(started)? })
+}
+
+/// `agy-turn-wait 账号目录名 会话标记 编号 done|failed|ask [会话宿主的编号 | 进程号.启动时间]`：状态栏的命令排上一条通知以后起的
+/// （`spawn_waiter`）。等一会儿（`wait_for`）再看这个会话的状态：排着的还是这一条、会话还在（`to_deliver`）才推——给了会话宿主时
+/// 推给接着它的各处，宿主已经不在了（会话结束了）就都不推（remote 的 `notify_deliver_to`）；这台 Mac 上弹一个。什么都不说
 fn cmd_agy_turn_wait(args: &[String]) -> R<()> {
     arity("cmd_agy_turn_wait", args, 4, 5)?;
     let host = args.get(4).filter(|s| hex_of(s, 32)).map(String::as_str);
+    let cli = args.get(4).and_then(|s| cli_run_of(s));
     let (Some(dir), Ok(mark), Some(due)) = (agy().account_dir(&args[0]), args[2].parse::<u64>(), due_of(&args[3])) else {
         return Ok(());
     };
@@ -1359,10 +1379,19 @@ fn cmd_agy_turn_wait(args: &[String]) -> R<()> {
         return Ok(());
     }
     crate::py::time::sleep(wait_for(due));
-    if let Some(t) = still_due(&dir, &args[1], mark, due) {
+    if let Some(t) = to_deliver(&dir, &args[1], mark, due, cli) {
         notify_deliver_to(&agy_note(due, &t.topic, &t.cwd), host);
     }
     Ok(())
+}
+
+/// 等着推的进程醒来时该不该推：排着的还是这一条（`still_due`），不在会话宿主里的会话还要没结束（`cli_run_over`：agy 一退出，
+/// 排着的就不推了——用脚本一个接一个起的会话做完就退出，不然每个都在退出以后弹一次；在宿主里的看宿主在不在）。没给是哪次会话的
+/// （换版本以前起的、找不到登记的）照旧只看排着的。该推时给出记下的那一份
+fn to_deliver(dir: &str, run: &str, mark: u64, due: AgyEvent, cli: Option<CliRun>) -> Option<Turn> {
+    let t = still_due(dir, run, mark, due)?;
+    let over = cli.is_some_and(|c| cli_run_over(dir, agy().name, path::basename(dir), c));
+    (!over).then_some(t)
 }
 
 /// 醒来时这个会话排着的还是不是这一条（编号、种类都对得上：这中间没又干活、没确认过）：是的话给出记下的这一份（标题、文件夹是最新的）
@@ -1711,6 +1740,45 @@ mod tests {
             "中途状态栏没给 conversation_title 时，之前记下的标题照样留给通知"
         );
         assert!(hex_of(run, 16) && !hex_of("0123456789ABCDEF", 16) && !hex_of(run, 32));
+    }
+
+    #[test]
+    fn ended_sessions_are_not_told() {
+        let tmp = TemporaryDirectory::new("cca-agy-over.", &crate::py::fs::gettempdir()).unwrap();
+        let dir = tmp.name.clone();
+        let (run, id) = ("0123456789abcdef", path::basename(&dir).to_string());
+        let d = |j: &str| json::loads(j).unwrap().as_dict().unwrap();
+        agy_turn(&dir, run, &d(r#"{"agent_state": "working"}"#));
+        let q = agy_turn(&dir, run, &d(r#"{"agent_state": "idle"}"#)).queued.expect("排上了");
+        // 这个测试进程当登记了这次会话的 cca：登记在、进程在是会话还开着
+        let me = i64::from(std::process::id());
+        let started = crate::cmd::session::proc_starts(&[me]).get(&me).copied().expect("问得到自己的启动时间");
+        let cli = CliRun { pid: me, started };
+        let file = path::join(&dir, &format!("cli-{me}.json"));
+        let mark = dict! { "v" => 1, "tool" => "agy", "id" => id.as_str(), "pid" => me, "started" => started, "since" => 1.5 };
+        let told = |mark: u64, cli: Option<CliRun>| to_deliver(&dir, run, mark, AgyEvent::Done, cli).map(|t| t.mark);
+        assert_eq!(told(q.mark, None), Some(q.mark), "没给是哪次会话的（换版本以前起的、找不到登记的）：照旧只看排着的");
+        assert_eq!(told(q.mark, Some(cli)), None, "没有登记：会话结束了");
+        save_json(&file, &V::Dict(mark), Some(0o600), true).unwrap();
+        assert_eq!(told(q.mark, Some(cli)), Some(q.mark), "会话还开着：推");
+        assert_eq!(told(q.mark + 1, Some(cli)), None, "排着的不是这一条了");
+        assert_eq!(told(q.mark, Some(CliRun { pid: me, started: started + 60 })), None, "登记换成了别的一次的");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(told(q.mark, Some(cli)), None, "agy 退出了（登记删了）：不推");
+        // 状态栏的命令往上找登记了这次会话的 cca：最近的那一层父进程登记了就是它
+        if let Some(up) = ancestors().first().copied() {
+            let mark = dict! { "v" => 1, "tool" => "agy", "id" => id.as_str(), "pid" => up, "started" => 7, "since" => 1.5 };
+            save_json(&path::join(&dir, &format!("cli-{up}.json")), &V::Dict(mark), Some(0o600), true).unwrap();
+            assert_eq!(cli_run_among(&dir, agy().name, &id, &ancestors()), Some(CliRun { pid: up, started: 7 }));
+        }
+        // 交给等着推的进程的写法：和会话宿主的编号（32 个十六进制字符）分得开，认不出的当没给
+        assert_eq!(cli_run_word(cli), format!("{me}.{started}"));
+        assert_eq!(cli_run_of(&cli_run_word(cli)), Some(cli));
+        assert_eq!(cli_run_of("4321.1765000000"), Some(CliRun { pid: 4321, started: 1_765_000_000 }));
+        let (host, long) = ("0123456789abcdef0123456789abcdef", "99999999999999999999.5");
+        for word in ["", "4321", host, long, "1.5", "0.5", ".5", "5.", "-4.5", "+4.5", "4.-5", "4.5.6", "4.5x"] {
+            assert_eq!(cli_run_of(word), None, "{word}");
+        }
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub const MODULE: Module = Module {
         case!(cca_hooks_reach_the_other_machine),
         case!(codex_notes_reach_the_other_machine),
         case!(agy_topics_reach_the_other_machine),
+        case!(nested_runs_are_not_the_outer_session),
         case!(codex_waits_are_told_when_codex_stops),
         case!(what_the_other_side_may_do),
         case!(the_other_implementation_and_what_the_host_enforces),
@@ -989,6 +990,119 @@ fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     assert_eq!(h.wait(), 0);
     let seen = fx.sniff.snapshot();
     assert!(!has(&seen, "登录") && !has(&seen, "改名"), "服务器看得到内容简介");
+}
+
+/// 放进宿主的 Antigravity 会话里，脚本另起了一次 cca（没放进宿主：不在终端里、`CCA_REMOTE=0`）：那一次不算外面这个会话的
+/// （manage.rs 的 `host_of_me`：宿主和这个进程之间隔着登记了命令行会话的 cca）。它的「做完了」不推给接着外面这个会话的机器，
+/// 外面这个会话的内容简介不跟着它变；它做完就退出了的（到点时登记已经删了）这台 Mac 上也不弹，还开着的只在这台 Mac 上弹
+/// （agy.rs 的 `to_deliver`）。外面这个会话自己的照推、照弹，宿主直接起的那个进程自己登记了的（远程启动的会话：无头的宿主起的是
+/// cca）也一样。这里拿一个 sh 脚本当另起的那次 cca：照 cca 那样登记自己（`session-open`）、起状态栏的命令（干活、停下）、
+/// 等一会儿、删掉登记
+fn nested_runs_are_not_the_outer_session(t: &mut Ctx) {
+    let (fx, mut a, b, asked) = client_fx(t);
+    a.env.insert("CCA_ACCOUNT".into(), "工作(alice@example.com)".into());
+    a.env.insert("CCA_AGY_NOTE_WAIT".into(), "1".into());
+    let mut h = relay::session_as(&a, "agy", Device::KEY, "alice", &[]);
+    pair(&a, &b);
+    let row = asked.listed(&b, "laptop 列出 box 上的会话").remove(0);
+    let mut v = relay::term(&b, &["remote-attach", &row[..8]]);
+    v.expect("<ready 24 80");
+    let acct = Device::acct_ident();
+    let acct_dir = a.cca.join("agy").join("accounts").join(&acct);
+    std::fs::create_dir_all(&acct_dir).unwrap();
+    let helper = relay::helper(&a);
+    let state = |name: &str, state: &str, title: &str| {
+        let f = a.home.join(name);
+        fsx::write(&f, format!(r#"{{"agent_state": "{state}", "cwd": "/x/work", "conversation_title": "{title}"}}"#));
+        f
+    };
+    let osc = |body: &str| format!(r"\x1b\]777;notify;Antigravity 做完了 · 工作 · work;{body}\x1b\\");
+    let pop = |body: &str| format!("OSA [-] [Antigravity 做完了] [工作 · work] [{body}] [Glass]");
+    let pops = || -> Vec<String> {
+        let log = fsx::try_read_text(a.home.join("osascript.log")).unwrap_or_default();
+        log.lines().filter(|l| l.starts_with("OSA ")).map(String::from).collect()
+    };
+    // 这台 Mac 上弹的是推完以后的事（agy 的宿主不回话，等满 1 秒）：等到了再往下，先后才定得下来。不是 macOS 时不弹
+    let mac = cfg!(target_os = "macos");
+    let popped = |n: usize, what: &str| {
+        if mac {
+            wait_for(what, WAIT, || pops().len() >= n);
+        }
+    };
+    let topic = || only(&parsed(&a.ok(&["remote-list", "--json", "--local"]))["sessions"])["topic"].clone();
+    let marks = || -> Vec<String> {
+        let names = std::fs::read_dir(&acct_dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok());
+        names.filter(|n| n.starts_with("cli-") && n.ends_with(".json")).collect()
+    };
+    // 外面这个会话自己的状态栏命令（客户端的子进程）：干活、停下，到点（1 秒）推给接着它的机器，这台 Mac 上弹
+    let outer = |h: &mut Term, title: &str| {
+        for st in ["working", "idle"] {
+            let at = h.mark();
+            let f = state("outer.json", st, title);
+            h.send(format!("runin {} {} agy-statusline {acct} 0123456789abcdef\n", f.display(), helper.display()));
+            h.expect_since("<ran 0>", at);
+        }
+    };
+    // 另起的那一次：$1 是它的会话标记，$2 是停下时的状态栏 JSON，$3 是停下以后还开着几秒。里面的程序自己说一条通知
+    // （cca remote notify，三种工具的钩子都经它找宿主）：不在哪个宿主里，65，记进 nested.codes
+    let (nested, own, codes) = (a.home.join("nested.sh"), a.home.join("own.sh"), a.home.join("nested.codes"));
+    let open = format!("CCA_TOOL=agy '{}' session-open '{}'", helper.display(), Device::KEY);
+    let line = format!("'{}' agy-statusline {acct}", helper.display());
+    let say = format!("'{}' remote-notify --title 里面说的 正文; echo \"$1 $?\" >> '{}'", helper.display(), codes.display());
+    let working = state("inner-working.json", "working", "");
+    fsx::write(
+        &nested,
+        format!(
+            "{open} $$\n{line} \"$1\" < '{}'\n{line} \"$1\" < \"$2\"\n{say}\nsleep \"$3\"\nrm -f '{}/cli-'$$.json\n",
+            working.display(),
+            acct_dir.display()
+        ),
+    );
+    // 宿主直接起的那个进程（这里是假客户端）自己登记了：远程启动的会话是这样的
+    fsx::write(&own, format!("{open} $PPID\n"));
+    let inner = |h: &mut Term, run: &str, title: &str, hold: &str| -> usize {
+        let at = h.mark();
+        let f = state(&format!("inner-{run}.json"), "idle", title);
+        h.send(format!("run /bin/sh {} {run} {} {hold}\n", nested.display(), f.display()));
+        at
+    };
+    let turn = |run: &str| fsx::read_json(acct_dir.join("agy-turns").join(run))["due"].clone();
+    let m = v.mark();
+    outer(&mut h, "外面的任务");
+    v.expect_since(&osc("外面的任务"), m);
+    popped(1, "外面这个会话的这台 Mac 上也弹");
+    assert_eq!(topic(), Value::from("外面的任务"));
+    // 另起的一次，做完就退出
+    let at = inner(&mut h, "1111111111111111", "里面做完就退出的", "0");
+    h.expect_since("<ran 0>", at);
+    assert_eq!((marks(), turn("1111111111111111")), (Vec::new(), Value::from("done")), "排是排上了；退出时登记删了");
+    assert_eq!(topic(), Value::from("外面的任务"), "另起的那一次的标题不是外面这个会话的");
+    // 另起的一次，停下以后还开着 3 秒：到点（1 秒）时还开着
+    let at = inner(&mut h, "2222222222222222", "里面还开着的", "3");
+    wait_for("另起的那一次登记了自己", WAIT, || marks().len() == 1);
+    h.expect_since("<ran 0>", at);
+    popped(2, "另起的那一次还开着：这台 Mac 上弹");
+    assert_eq!((marks(), turn("2222222222222222")), (Vec::new(), Value::from("done")));
+    assert_eq!(topic(), Value::from("外面的任务"));
+    assert_eq!(fsx::read_text(&codes), "1111111111111111 65\n2222222222222222 65\n", "另起的那两次里说的通知不在哪个宿主里");
+    // 外面这个会话接着干、又停下：照推。这时另起的那两次早就到点了；宿主直接起的进程自己登记了也还是这个宿主的
+    let at = h.mark();
+    h.send(format!("run /bin/sh {}\n", own.display()));
+    h.expect_since("<ran 0>", at);
+    assert_eq!(marks().len(), 1, "宿主直接起的那个进程登记了");
+    outer(&mut h, "外面的任务第二步");
+    v.expect_since(&osc("外面的任务第二步"), m);
+    popped(3, "外面这个会话的第二次也弹");
+    let shown = String::from_utf8_lossy(&v.out()[m..]).to_string();
+    assert_eq!(shown.matches("777;notify;").count(), 2, "另起的那一次的也推给了接着外面这个会话的机器：{shown:?}");
+    let want =
+        if mac { vec![pop("外面的任务"), pop("里面还开着的"), pop("外面的任务第二步")] } else { Vec::new() };
+    assert_eq!(pops(), want, "做完就退出了的那一次不弹");
+    assert_eq!(topic(), Value::from("外面的任务第二步"));
+    h.send("exit 0\n");
+    assert_eq!((h.wait(), v.wait()), (0, 0));
+    let seen = fx.sniff.snapshot();
+    assert!(!has(&seen, "外面的任务") && !has(&seen, "里面"), "服务器看得到通知里的字");
 }
 
 /// Codex 报自己的状态（OSC 7501，0.172.0 起）时，在等你的那几种宿主先压着，Codex 停下来等你满一会儿（这里是 2 秒：

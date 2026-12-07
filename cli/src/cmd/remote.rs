@@ -43,7 +43,7 @@ pub(crate) mod vt;
 
 pub use hook::{agy_note, deliver as notify_deliver, deliver_to as notify_deliver_to, hooks as notify_hooks, AgyEvent};
 pub use local::activity as hosted_activity;
-pub use manage::{hooks_on as notify_hooks_on, host_of_me, inline_screen, remote_on, topic_host};
+pub use manage::{ancestors, hooks_on as notify_hooks_on, host_of_me, inline_screen, remote_on, topic_host};
 pub use peers::machine_name;
 pub use popup::on as popup_on;
 

@@ -158,7 +158,9 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - `remote-host --headless --sid 编号 --size 列x行 工具 账号键 名字 -- cca [codex|agy] @账号键 -- [模型、思考强度、快速模式的参数…] 模板的参数… [开场白]`（`spawn_session`；
   另外设的那几样见上面「模型、思考强度、快速模式」；开场白：claude、codex 是
   `-- 开场白`，agy 是 `--prompt-interactive=开场白`），当前目录是模板的文件夹，
-  自己一个会话（setsid），标准输入输出是 /dev/null
+  自己一个会话（setsid），标准输入输出是 /dev/null。宿主直接起 cca（中间不隔别的进程）：会话里的钩子、状态栏命令往上找宿主时
+  （`manage.rs` 的 `host_in`），宿主直接起的那个进程下面的才算这个会话的，再往下还有登记了命令行会话的 cca 的算套着另起的
+  （remote.md「推到哪」）；这里要是隔了一层，远程启动的会话的通知、内容简介、本次金额就都认不到宿主了
 - 环境只带 `KEEP_ENV`：`HOME USER LOGNAME PATH LANG LC_ALL LC_CTYPE TMPDIR SHELL SSH_AUTH_SOCK __CF_USER_TEXT_ENCODING CCA_HOME CCA_HELPER CCA_KEYSTORE CCA_REMOTE_LAN TZ CCA_HEADLESS_LINGER CCA_HEADLESS_IDLE`，
   再加 `TERM=xterm-256color`、`CCA_REMOTE=1`、`CCA_REMOTE_HOSTED=会话编号`。后台进程的环境是 launchd / cron 给的，别的不该带进会话；`CCA_KEYSTORE`（密钥存成文件，只给测试）
   要和启动器一样：会话的转接进程照它找配对的密钥；`CCA_REMOTE_LAN`（只给测试）同理：转接进程照它开局域网直连的端口（remote.md「局域网直连」）。之后 cca 照常 `child_env`（isolation.md），客户端看到的和在终端里启动的一样

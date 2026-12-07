@@ -5580,7 +5580,7 @@ cmd_check() {   # cca check [账号…] [--json]：各账号的出口、纯净�
 # 命令行会话的登记（图形界面据此知道这个账号在工作，见 py session-open）：先 trap 再登记，工具一退出马上删（早于任何输出，
 # 关了终端写不了 stderr 也漏不掉）。登记不上也照常启动。cca 被 kill -9 留下的登记由下一次 session-open 清掉
 session_open() { py session-open "$ACC_KEY" "$$" >/dev/null 2>&1; return 0; }
-session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）
+session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）。要紧跟着工具退出：agy 排着的通知到点时照登记在不在看会话结束了没有（agy.rs 的 to_deliver）
 
 # 远程会话（docs/dev/remote.md）：开关开着（cca remote on，或者这一次 CCA_REMOTE=1；CCA_REMOTE=0 这一次不用）、又是在终端里
 # 启动的，客户端就放进会话宿主里运行（辅助程序的 remote-host）：启动它的终端关了会话照样运行，别的终端能接进来。

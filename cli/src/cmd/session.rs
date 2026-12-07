@@ -500,8 +500,70 @@ fn cli_mark_pid(name: &str) -> Option<i64> {
 
 /// 登记（和跟着它的、状态栏记下的花了多少：meter/live.rs）开头那几项对得上：格式 1、这个工具、这个账号目录名、文件名里的进程号
 pub fn same_run(j: &Dict, id: &str, pid: i64) -> bool {
+    run_mark(j, t().name, id, pid)
+}
+
+/// `same_run`，工具（名字）由调用方给
+fn run_mark(j: &Dict, tool: &str, id: &str, pid: i64) -> bool {
     let eq = |k: &str, want: V| j.get(k).is_some_and(|v| v.py_eq(&want));
-    eq("v", V::Int(1)) && eq("tool", V::from(t().name)) && eq("id", V::from(id)) && eq("pid", V::Int(pid))
+    eq("v", V::Int(1)) && eq("tool", V::from(tool)) && eq("id", V::from(id)) && eq("pid", V::Int(pid))
+}
+
+/// 一次登记了的命令行会话：cca 的进程号和登记的启动时间（进程号会被重用，两样都对得上才是同一次）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CliRun {
+    pub pid: i64,
+    pub started: i64,
+}
+
+/// 账号目录 d 里这个进程号的登记（工具、账号目录名、进程号对得上，启动时间是整数）；没有、对不上是 None
+fn cli_run_at(d: &str, tool: &str, id: &str, pid: i64) -> Option<CliRun> {
+    let j = load_quiet(&path::join(d, &format!("cli-{pid}.json")))?.as_dict()?;
+    let started = j.get("started").filter(|s| s.is_int())?.as_int()?;
+    run_mark(&j, tool, id, pid).then_some(CliRun { pid, started })
+}
+
+/// 这几个进程（一个进程往上的各层父进程，最近的在前）里头一个登记了这个账号的命令行会话的：那个进程就在这次会话里（工具是登记的
+/// 那个 cca 起的，状态栏的命令、钩子是工具起的）。一个也没有（不是经 run_account 启动的、当时登记不了）是 None
+pub fn cli_run_among(d: &str, tool: &str, id: &str, pids: &[i64]) -> Option<CliRun> {
+    pids.iter().find_map(|pid| cli_run_at(d, tool, id, *pid))
+}
+
+/// 这几个进程里有没有哪次登记了的命令行会话的 cca（三种工具的账号目录都找）：登记的启动时间和进程的对得上才算（进程号会被重用）。
+/// 一个进程往上、到会话宿主以前的那几层里有它的话，这个进程在套着另起的那一次会话里（remote 的 `host_of_me`）
+pub fn cli_run_live_among(pids: &[i64]) -> bool {
+    let roots: Vec<(&str, String)> = tools().iter().map(|tool| (tool.name, path::join(&tool.sroot, "accounts"))).collect();
+    cli_run_live_in(&roots, pids)
+}
+
+/// `cli_run_live_among`，各工具放账号目录的地方由调用方给（工具的名字、目录）。一份登记都没找到时不问进程
+fn cli_run_live_in(roots: &[(&str, String)], pids: &[i64]) -> bool {
+    if pids.is_empty() {
+        return false;
+    }
+    let mut found: Vec<CliRun> = Vec::new();
+    for (tool, root) in roots {
+        for id in fs::listdir_sorted(root).unwrap_or_default() {
+            let d = path::join(root, &id);
+            found.extend(pids.iter().filter_map(|pid| cli_run_at(&d, tool, &id, *pid)));
+        }
+    }
+    if found.is_empty() {
+        return false;
+    }
+    let starts = proc_starts(&found.iter().map(|r| r.pid).collect::<Vec<_>>());
+    found.iter().any(|r| cli_alive(r.pid, r.started, &starts))
+}
+
+/// 那次命令行会话结束了没有：登记没了（工具一退出 bash 的 `session_close` 就删）、换成了别的一次的，或者登记还在、进程没了
+/// （cca 被 kill -9，来不及删）。问不到进程（ps 跑不了：连这个进程自己都问不到）时看不出来，算没结束
+pub fn cli_run_over(d: &str, tool: &str, id: &str, run: CliRun) -> bool {
+    if cli_run_at(d, tool, id, run.pid) != Some(run) {
+        return true;
+    }
+    let me = i64::from(std::process::id());
+    let starts = proc_starts(&[run.pid, me]);
+    starts.contains_key(&me) && !cli_alive(run.pid, run.started, &starts)
 }
 
 /// 账号目录里登记的命令行会话（只读）；格式、工具、账号目录名、进程号和文件名对不上的不算
@@ -669,6 +731,86 @@ mod tests {
         assert_eq!(lstart_epoch("  Sat   Nov 7 12:08:55 2026  "), t);
         assert_eq!(lstart_epoch("六 11  7 12:08:55 2026"), 0);
         assert_eq!(lstart_epoch(""), 0);
+    }
+
+    #[test]
+    fn a_cli_run_is_over_without_its_mark_or_its_process() {
+        let root = std::env::temp_dir().join(format!("cca-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (d, tool, id) = (root.to_str().unwrap(), "agy", "acct-1");
+        let file = |pid: i64| path::join(d, &format!("cli-{pid}.json"));
+        let mark = |pid: i64, started: i64| {
+            let j = dict! { "v" => 1, "tool" => tool, "id" => id, "pid" => pid, "started" => started, "since" => 1.5 };
+            save_json(&file(pid), &V::Dict(j), Some(0o600), true).unwrap();
+        };
+        // 这个测试进程当 cca；一个已经结束的进程当被 kill -9 的 cca
+        let me = i64::from(std::process::id());
+        let started = proc_starts(&[me]).get(&me).copied().expect("问得到自己的启动时间");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let gone = i64::from(child.id());
+        child.wait().unwrap();
+        let run = CliRun { pid: me, started };
+        assert_eq!(cli_run_among(d, tool, id, &[gone, me]), None, "都没登记");
+        assert!(cli_run_over(d, tool, id, run), "没有登记：结束了");
+        mark(me, started);
+        assert_eq!(cli_run_among(d, tool, id, &[gone, me]), Some(run));
+        assert_eq!(cli_run_among(d, "codex", id, &[me]), None, "别的工具的");
+        assert_eq!(cli_run_among(d, tool, "acct-2", &[me]), None, "别的账号的");
+        assert!(!cli_run_over(d, tool, id, run), "登记在、进程在：没结束");
+        assert!(cli_run_over(d, tool, id, CliRun { pid: me, started: started + 60 }), "登记换成了别的一次的");
+        // 登记还在、进程没了（cca 被 kill -9，来不及删）
+        mark(gone, started);
+        let dead = CliRun { pid: gone, started };
+        assert!(cli_run_over(d, tool, id, dead));
+        assert_eq!(cli_run_among(d, tool, id, &[gone, me]), Some(dead), "几层都登记了：最近的那一层");
+        assert_eq!(cli_run_among(d, tool, id, &[me, gone]), Some(run));
+        // 进程号被别的进程重用了：启动时间对不上
+        mark(me, started - 3600);
+        assert!(cli_run_over(d, tool, id, CliRun { pid: me, started: started - 3600 }));
+        // 写坏了的、启动时间不是整数的不算登记
+        std::fs::write(file(me), b"{").unwrap();
+        assert_eq!(cli_run_among(d, tool, id, &[me]), None);
+        std::fs::write(file(me), format!(r#"{{"v": 1, "tool": "agy", "id": "acct-1", "pid": {me}, "started": "soon"}}"#)).unwrap();
+        assert_eq!(cli_run_among(d, tool, id, &[me]), None);
+        // 工具一退出登记就删（bash 的 session_close）
+        mark(me, started);
+        std::fs::remove_file(file(me)).unwrap();
+        assert!(cli_run_over(d, tool, id, run));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_live_cli_run_is_found_under_any_tool() {
+        let root = std::env::temp_dir().join(format!("cca-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = |tool: &str| root.join(tool).join("accounts");
+        let roots: Vec<(&str, String)> = ["claude", "codex", "agy"].iter().map(|t| (*t, dir(t).to_str().unwrap().into())).collect();
+        let mark = |tool: &str, id: &str, pid: i64, started: i64| {
+            let d = dir(tool).join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            let j = dict! { "v" => 1, "tool" => tool, "id" => id, "pid" => pid, "started" => started, "since" => 1.5 };
+            save_json(d.join(format!("cli-{pid}.json")).to_str().unwrap(), &V::Dict(j), Some(0o600), true).unwrap();
+        };
+        // 这个测试进程当还开着的那次会话的 cca；一个已经结束的进程当被 kill -9 的
+        let me = i64::from(std::process::id());
+        let started = proc_starts(&[me]).get(&me).copied().expect("问得到自己的启动时间");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let gone = i64::from(child.id());
+        child.wait().unwrap();
+        assert!(!cli_run_live_in(&roots, &[me, gone]), "还没有账号目录");
+        mark("codex", "acct-1", gone, started);
+        assert!(!cli_run_live_in(&roots, &[me, gone]), "登记还在、进程没了的不算");
+        mark("claude", "acct-2", me, started + 60);
+        assert!(!cli_run_live_in(&roots, &[me, gone]), "启动时间对不上的（进程号被重用了）不算");
+        mark("agy", "acct-3", me, started);
+        assert!(cli_run_live_in(&roots, &[gone, me]), "哪种工具的账号目录里登记的都算");
+        assert!(!cli_run_live_in(&roots, &[gone]), "不在这几个进程里");
+        assert!(!cli_run_live_in(&roots, &[]));
+        // 登记里的账号目录名和它所在的目录对不上的不算
+        std::fs::rename(dir("agy").join("acct-3"), dir("agy").join("acct-4")).unwrap();
+        assert!(!cli_run_live_in(&roots, &[me]));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

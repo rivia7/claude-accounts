@@ -249,22 +249,36 @@ pub fn cmd_remote_notify(args: &[String]) -> R<()> {
     }
 }
 
-/// 这个进程在哪个会话宿主里：往上一层层找父进程，是哪个会话的宿主（会话说明里的进程号）就是哪个会话的编号；
-/// 不在哪个会话宿主里（远程会话没开、不是经 cca 启动的）是 None
-pub fn host_of_me() -> Option<String> {
-    let hosts: std::collections::HashMap<i64, String> =
-        local::sessions(false).into_iter().map(|s| (s.meta.pid, s.meta.sid)).collect();
+/// 这个进程往上的各层父进程（最近的在前）：最多 64 层，到 1 号进程、问不到为止
+pub fn ancestors() -> Vec<i64> {
+    let mut up = Vec::new();
     let mut pid = i64::from(std::process::id());
     for _ in 0..64 {
         match parent_of(pid) {
             Some(p) if p > 1 => pid = p,
-            _ => return None,
+            _ => break,
         }
-        if let Some(s) = hosts.get(&pid) {
-            return Some(s.clone());
-        }
+        up.push(pid);
     }
-    None
+    up
+}
+
+/// 这个进程在哪个会话宿主里：往上一层层找父进程，是哪个会话的宿主（会话说明里的进程号）就是哪个会话的编号；
+/// 不在哪个会话宿主里（远程会话没开、不是经 cca 启动的）是 None。套在那个会话里另起的一次 cca（会话里的脚本起的、`CCA_REMOTE=0`：
+/// 自己没放进宿主）下面的进程也不算在这个宿主里（`host_in`）：它的通知、内容简介、花了多少都不是外面那个会话的
+pub fn host_of_me() -> Option<String> {
+    let hosts: std::collections::HashMap<i64, String> =
+        local::sessions(false).into_iter().map(|s| (s.meta.pid, s.meta.sid)).collect();
+    let host = host_in(&ancestors(), |p| hosts.contains_key(&p), crate::cmd::session::cli_run_live_among)?;
+    hosts.get(&host).cloned()
+}
+
+/// up（往上的各层父进程，最近的在前）里最近的那个宿主。宿主直接起的那个进程就是这个会话的（它起的工具；远程启动的会话是无头的
+/// 宿主起的 cca，cca 再起工具）；再往下的进程里有登记了命令行会话的 cca（`runs`）的，这个进程在套着另起的那一次里：不算
+fn host_in(up: &[i64], is_host: impl Fn(i64) -> bool, runs: impl Fn(&[i64]) -> bool) -> Option<i64> {
+    let at = up.iter().position(|p| is_host(*p))?;
+    let nested = at > 0 && runs(&up[..at - 1]);
+    (!nested).then_some(up[at])
 }
 
 /// 在会话宿主的 socket 上说一声：推一条通知（`NOTIFY_REQ`）。宿主把它咽下了（回了 `NOTIFIED`：Codex 一轮做完了、停在等你决定上，
@@ -505,4 +519,24 @@ pub fn cmd_remote_list(args: &[String]) -> R<()> {
         crate::err!("{}上能用模板新建会话：cca remote launch 看有哪些模板", names.join("、"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_runs_are_not_in_the_outer_host() {
+        // 进程号：宿主 50、60；登记了命令行会话的 cca 20、40；别的是工具、脚本、shell
+        let host = |up: &[i64]| host_in(up, |p| p == 50 || p == 60, |below| below.iter().any(|p| *p == 20 || *p == 40));
+        assert_eq!(host(&[]), None);
+        assert_eq!(host(&[10, 11, 12]), None, "上面没有宿主");
+        assert_eq!(host(&[50, 12]), Some(50), "宿主直接起的");
+        assert_eq!(host(&[10, 50, 40, 12]), Some(50), "放进宿主的会话：工具起的钩子（起宿主的那个 cca 在宿主上面，不看）");
+        assert_eq!(host(&[11, 10, 50, 40]), Some(50), "钩子隔着一层 sh");
+        assert_eq!(host(&[10, 40, 50, 1]), Some(50), "远程启动的会话：无头的宿主起 cca，cca 起工具");
+        assert_eq!(host(&[10, 20, 30, 31, 50, 40]), None, "会话里的脚本另起了一次 cca（没放进宿主）：它的工具不算外面那个宿主的");
+        assert_eq!(host(&[10, 20, 30, 40, 50]), None, "套在远程启动的会话里另起的也一样");
+        assert_eq!(host(&[10, 60, 20, 30, 31, 50, 40]), Some(60), "另起的那一次自己放进了宿主：是它自己的宿主");
+    }
 }
