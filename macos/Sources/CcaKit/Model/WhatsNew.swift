@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.9", title: "手机、平板上不弹键盘也按得到方向键", points: [
+            .init(symbol: "keyboard",
+                  text: "iPhone、iPad、Android 上远程会话的终端里，按键条现在一直在终端下面：不弹键盘也按得到方向键、Esc、Tab 和回车。看 Antigravity 的 /btw 这类要按 ↑ ↓ 翻的内容，不用先把键盘弹出来、盖住下半个屏幕。"),
+            .init(symbol: "rectangle.bottomthird.inset.filled",
+                  text: "键盘没弹出来时按键条上多一个回车，选好了、打好了直接发出去。终端的菜单里有「一直显示按键条」，默认开着；关掉以后和以前一样，按键条跟着键盘出来。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad 要 TestFlight 上的新版，Android 要新版的 App；Mac App、命令行和以前一样，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.8", title: "账号总览里看得到模型检测的结论", points: [
             .init(symbol: "brain.head.profile",
                   text: "总览里每个账号的用量下面多了上次模型检测的结论：一个系列一句，像「Fable 正常 92%」「Opus 疑似降智 22%」，绿点是正常、红点是疑似降智；紧凑的列表里在状态下面。鼠标指着能看到细节和什么时候检测的。"),

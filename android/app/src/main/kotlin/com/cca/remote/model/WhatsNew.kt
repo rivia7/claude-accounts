@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.9",
+            title = "不弹键盘也按得到方向键",
+            points = listOf(
+                CardPoint(Glyph.Keyboard, "远程会话的终端里，按键条现在一直在终端下面：不弹键盘也按得到方向键、Esc、Tab 和回车。看 Antigravity 的 /btw 这类要按 ↑ ↓ 翻的内容，不用先把键盘弹出来、盖住下半个屏幕。"),
+                CardPoint(Glyph.BarBottom, "键盘没弹出来时按键条上多一个回车，选好了、打好了直接发出去。终端的菜单里有「一直显示按键条」，默认开着；关掉以后和以前一样，按键条跟着键盘出来。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.8",
             title = "总览里看得到模型检测的结论",
             points = listOf(
