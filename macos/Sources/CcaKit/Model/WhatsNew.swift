@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.11", title: "一步一步做的任务，不再每做完一步就通知一次", points: [
+            .init(symbol: "bell.slash",
+                  text: "在一个会话里让脚本一步一步另起 cca 的会话时（比如 Antigravity 的任务每一步跑一次 cca agy），以前里面每做完一步，都当成外面那个会话「做完了」推到手机、在 Mac 上弹出来。现在里面另起的不算外面那个会话的，Claude Code、Codex 也一样。"),
+            .init(symbol: "timer",
+                  text: "Antigravity 的通知是等一会儿才发的（做完了等半分钟）：到点时那个会话已经结束了，就不发。做完一步就退出的，不再过半分钟弹一条。"),
+            .init(symbol: "desktopcomputer",
+                  text: "「远程会话」里外面那个会话的内容简介和本次金额，也不再被里面另起的会话改掉。更新电脑上的 cca 就行，手机上的 App 和 Team 的服务器都不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.10", title: "模型检测遇到用不上的回复会再问一道", points: [
             .init(symbol: "arrow.triangle.2.circlepath",
                   text: "模型检测时，一道题的回复用不上（比如模型把数一行一行写、每行开头标着「Row1:」）就再问一道，一个模型最多多问两道。以前遇到这样的回复只比两份，结论后面带着「仅供参考」；现在大多能照常比三份。"),
