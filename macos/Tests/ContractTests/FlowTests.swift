@@ -107,6 +107,10 @@ func flowProtocolTests() async {
         let frank = all.first { $0.key == "frank@example.com" }?.fingerprint
         check("3.9.19 及以前记下的「像别家的模型」（other_vendor）也说疑似降智、要提醒",
               frank.map { Texts.fingerprintVerdict($0.models[0].shownVerdict) } == "疑似降智" && frank?.alarming == true)
+        check("总览里放的是比出了结论的系列（concluded）：额度用完了的、账号用不了这个模型的不放；没有比例的旧结论只有结论",
+              bob?.concluded.map(\.series) == ["fable", "opus"] && erin?.fingerprint?.concluded.map(\.series) == ["fable"]
+              && frank?.concluded.map { Texts.fingerprintGlance($0) } == ["Astra 疑似降智"]
+              && erin?.fingerprint.flatMap { Texts.fingerprintGlance($0.concluded) } == "模型检测：Fable 正常")
         let thr = s.config?.fingerprintThreshold
         check("config.fingerprint_threshold：三种工具各自的阈值、默认的、能选的；设置里的选项注明默认的，终端里改成了别的数也列上",
               thr?.percent(.claude) == 60 && thr?.percent(.codex) == 70 && thr?.percent(.agy) == 60 && thr?.defaultValue == 60

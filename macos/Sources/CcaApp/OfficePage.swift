@@ -53,8 +53,8 @@ struct OfficePage: View {
     }
 
     /// 页顶的提示卡片：两种样子各说各的（点过「知道了」两种都不再出现）
-    private static let cardsTip = "每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；椅子空着表示未登录，灰色的人表示登录的不是这个账号。左下角的小票是还能重置额度的次数，右下角的沙漏表示建议先用（本周额度即将重置、还剩不少）。点击卡片查看详情，右键直接打开，拖动可调整顺序。账号多时，可以在标题右边换成紧凑的列表。"
-    private static let compactTip = "每个账号一行：名字和套餐、当前的状态，右边是 5 小时和本周的用量；头像右下角有绿点表示在用。小票是还能重置额度的次数，沙漏表示建议先用（本周额度即将重置、还剩不少）。点击一行查看详情，右键直接打开，拖动可调整顺序。标题右边可以换回卡片。"
+    private static let cardsTip = "每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；椅子空着表示未登录，灰色的人表示登录的不是这个账号。左下角的小票是还能重置额度的次数，右下角的沙漏表示建议先用（本周额度即将重置、还剩不少）。用量下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。点击卡片查看详情，右键直接打开，拖动可调整顺序。账号多时，可以在标题右边换成紧凑的列表。"
+    private static let compactTip = "每个账号一行：名字和套餐、当前的状态，右边是 5 小时和本周的用量；头像右下角有绿点表示在用。状态下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。小票是还能重置额度的次数，沙漏表示建议先用（本周额度即将重置、还剩不少）。点击一行查看详情，右键直接打开，拖动可调整顺序。标题右边可以换回卡片。"
 
     private func header(_ o: Office) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -124,7 +124,8 @@ private struct RoomSection: View {
     private var emptyTitle: String { "还没有 \(Texts.product(room.department.tool ?? .claude)) 账号" }
 }
 
-/// 一个工位：插画、名字和套餐徽章、现在怎么样、几行小用量（5 小时、本周、Claude 的 Fable）。整张卡片是按钮（打开账号页），右键和侧栏一样。
+/// 一个工位：插画、名字和套餐徽章、现在怎么样、几行小用量（5 小时、本周、Claude 的 Fable），下面是上次模型检测的结论（DeskCheckMark）。
+/// 整张卡片是按钮（打开账号页），右键和侧栏一样。
 private struct DeskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(Guide.self) private var guide
@@ -204,9 +205,40 @@ private struct DeskCard: View {
                 }
             }
             .frame(minHeight: 28)
+            DeskCheckMark(employee: e, now: now)
             if guide.showDetails, let n = a.node {
                 Text([n, a.port.map { "端口 \($0)" }, a.group].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+            }
+        }
+    }
+}
+
+/// 上次模型检测的结论（Employee.checked：比出了结论的系列，登录有问题时没有）：一个系列一句「Fable 正常 92%」，前面的小圆点是结论的颜色
+/// （Palette.fingerprint：正常绿、疑似降智红、和要的不一样橙；字照旧是灰的，颜色只在圆点上）。卡片上在用量下面、紧凑的一行里在状态
+/// 下面：几个系列排成一行，放不下时一个系列一行。鼠标指着说各系列的细节、什么时候在哪台设备上检测的
+private struct DeskCheckMark: View {
+    let employee: Employee
+    let now: Double
+
+    var body: some View {
+        let shown = employee.checked
+        if !shown.isEmpty, let result = employee.account.fingerprint {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { items(shown) }
+                VStack(alignment: .leading, spacing: 2) { items(shown) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .help(Texts.fingerprintGlanceHelp(result, models: shown, now: now))
+        }
+    }
+
+    private func items(_ shown: [FingerprintModel]) -> some View {
+        ForEach(shown) { m in
+            HStack(spacing: 5) {
+                Circle().fill(Palette.fingerprint(m.shownVerdict)).frame(width: 6, height: 6)
+                Text(Texts.fingerprintGlance(m)).lineLimit(1)
             }
         }
     }
@@ -344,7 +376,8 @@ private struct DeskUseFirstMark: View {
 }
 
 /// 紧凑的总览里的一行（OfficeLayout.compact）：头像（在用时右下角有绿点）、名字和套餐、现在怎么样（和卡片下面那一行同一句），卡片插画角上的
-/// 那几样（在用什么、头条之外的小标记、还能重置几次、建议先用）跟在后面，右边是几行小用量。整行是按钮（打开账号页），右键、拖动和卡片一样。
+/// 那几样（在用什么、头条之外的小标记、还能重置几次、建议先用）跟在后面，那一句下面是上次模型检测的结论（DeskCheckMark），右边是几行小用量。
+/// 整行是按钮（打开账号页），右键、拖动和卡片一样。
 private struct DeskRow: View {
     @Environment(AppModel.self) private var model
     @Environment(Guide.self) private var guide
@@ -424,7 +457,7 @@ private struct DeskRow: View {
     }
 
     /// 现在怎么样（在做的事：登录、检测……时是它），后面跟着插画角上的那几样；一行放不下时那几样换到下一行，那一句最多折成两行。
-    /// 显示细节时最下面一行是节点、端口、分组
+    /// 下面一行是上次模型检测的结论（和那一句的字对齐）；显示细节时最下面一行是节点、端口、分组
     private func status(_ e: Employee, resets: ResetCredits?) -> some View {
         let a = e.account
         let marked = e.isWorking || !e.flags.isEmpty || e.useFirst != nil
@@ -443,6 +476,8 @@ private struct DeskRow: View {
                     }
                 }
             }
+            DeskCheckMark(employee: e, now: now)
+                .padding(.leading, Self.mark + Self.markGap)
             if guide.showDetails, let n = a.node {
                 Text([n, a.port.map { "端口 \($0)" }, a.group].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.tertiary).lineLimit(1)

@@ -769,10 +769,37 @@ enum Texts {
         return "百分比是回答像要的模型的比例，不到 \(t)% 算疑似降智（在设置里改）"
     }
 
+    /// 总览里一个系列的那一句（卡片上用量下面、紧凑的一行里状态下面；终端里 `cca list` 的那一格也是这个说法：report.rs 的 glance）：
+    /// 「Fable 正常 92%」
+    static func fingerprintGlance(_ m: FingerprintModel) -> String { "\(m.label) \(fingerprintLabel(m))" }
+
+    /// 总览里一个账号的那几句连起来（Employee.checked 的几个系列；整张卡片的悬停提示、读屏念的）：
+    /// 「模型检测：Fable 正常 92% · Opus 疑似降智 22%」；一个都没有是 nil
+    static func fingerprintGlance(_ ms: [FingerprintModel]) -> String? {
+        ms.isEmpty ? nil : "模型检测：" + ms.map { fingerprintGlance($0) }.joined(separator: " · ")
+    }
+
+    /// 鼠标指着总览里那几句时的说明：一个系列一行，带着账号页那一行后面的说明（「Opus 疑似降智 22%，阈值 60%，另有 78% 像 Claude Sonnet 5.5」），
+    /// 最后一行是什么时候在哪台设备上检测的（总览里不写时间，旧的结论在这里看得出来）
+    static func fingerprintGlanceHelp(_ r: FingerprintResult, models: [FingerprintModel], now: Double) -> String {
+        var lines = models.map { m -> String in
+            let detail = fingerprintDetail(m)
+            return fingerprintGlance(m) + (detail.isEmpty ? "" : "，" + detail)
+        }
+        if let when = nonEmpty(fingerprintWhen(r, now: now)) { lines.append(when) }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 什么时候在哪台设备上检测的（自动检测的注明）：「3 分钟前在 mini 上检测」；cca 没给时间时是空的
+    static func fingerprintWhen(_ r: FingerprintResult, now: Double) -> String {
+        guard let at = r.checkedEpoch else { return "" }
+        return agoPhrase(now - at) + (r.by.map { "在 \($0) 上" } ?? "") + (r.auto ? "自动检测" : "检测")
+    }
+
     /// 「模型检测」一节最下面那一行：什么时候在哪台设备上检测的（自动检测的注明），主动检测要等到几点（「3 分钟前在 mini 上检测，13:00 以后可以再检测」）
     static func fingerprintFooter(_ r: FingerprintResult, now: Double, calendar: Calendar = .current) -> String {
-        guard let at = r.checkedEpoch else { return "" }
-        var s = agoPhrase(now - at) + (r.by.map { "在 \($0) 上" } ?? "") + (r.auto ? "自动检测" : "检测")
+        var s = fingerprintWhen(r, now: now)
+        guard !s.isEmpty else { return "" }
         if let next = r.nextEpoch, next > now { s += "，" + backTime(epoch: next, now: now, calendar: calendar) + " 以后可以再检测" }
         return s
     }
@@ -1127,7 +1154,7 @@ enum Texts {
         return (["\(c.total) 个账号"] + rest.filter { $0.0 > 0 }.map { "\($0.0) 个\($0.1)" }).joined(separator: " · ")
     }
 
-    /// 读屏念的一整句：“工作，Claude 账号，Ultra，尊贵套餐，Claude App 开着”。
+    /// 读屏念的一整句：“工作，Claude 账号，Ultra，尊贵套餐，Claude App 开着”。最后是上次模型检测的结论（总览里画的那几个系列）
     static func deskLabel(_ e: Employee, appLabel: String, now: Double, resets: ResetCredits? = nil) -> String {
         let a = e.account
         var parts = [a.displayName, department(e.department)]
@@ -1136,6 +1163,7 @@ enum Texts {
         parts += flags(e.flags, appLabel: appLabel)
         if let f = e.useFirst { parts.append(useFirst(f, now: now)) }
         if let r = resetSummary(resets, now: now) { parts.append(r) }
+        if let c = fingerprintGlance(e.checked) { parts.append(c) }
         return parts.joined(separator: "，")
     }
 }

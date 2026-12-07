@@ -298,6 +298,22 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - 没检测的照电脑上 cca 说的那一句说：`fp_recent`、`fp_busy` 直接说那一句（和 Mac 的提示一样），别的前面加「这次没有检测：」。
 - 不能远程管理的手机，写上在电脑上点「检测模型」或运行的命令。
 
+**总览**：账号的总览里，上次检测的结论和用量放在一起，四端一个口径、一个说法（「Fable 正常 92%」）。成对修改在 `.claude/rules/overview.md`。
+- 放哪些：比出了结论的系列（正常、疑似降智、和要的不一样；照现在的阈值说，带着比例）。没比出来的（账号用不了这个模型、额度用完了、没登录、判断不了、没检测成）不放：那是检测那一刻的事（留着的「额度用完了」会让人以为现在还是，Pro 的账号每个都会多一句「账号用不了这个模型」），只在账号页、`cca fingerprint` 的表格里说。没检测过的账号什么都不多。
+- 登录有问题时不放：那时只说登录的事。App 和手机是没登录、登错号、登录失效；终端里是状态那一格不是「已登录」的官方账号（那一格只有已登录、未登录、邮箱不符三种）。
+- 不用新的数据：Mac 取 `_gui state` 里账号的 `fingerprint`，手机取账号的状态里的 `fp`，接口没变。旧版 cca、旧版的宿主不给这两样时就没有这一行。
+- 命令行：`cca [codex|agy] ls` 和选账号的菜单（同一份 `py rows`：`accounts.rs` 的 `cmd_rows`、`menu_lines`，结论取 `report.rs` 的 `glance`）。
+  - 在用量那一格后面：「Fable 正常 92% · Opus 疑似降智 22%」。不上色（方向键的菜单自己画行）。
+  - 一行放得下才放（宽度是 `term_cols` 给的）：放不下全部时只说不正常的（疑似降智、和要的不一样：`Glance.odd`），都正常的不说（原有的内容不挤掉）；不正常的再放不下，和别的行一样从右边截断。
+  - 有结论的行把用量那一格补齐（最多 `USED_PAD` 32 列：再长的用量不截），各行的结论上下对齐；一行都没有用量时不留这一格。一个账号都没有结论时，输出和以前一个字节都不差。
+- Mac App（`OfficePage.swift` 的 `DeskCheckMark`，取 `Employee.checked`）：卡片上在用量的小条下面，紧凑的一行里在状态那一句下面。
+  - 一个系列一句，前面的小圆点是结论的颜色（`Palette.fingerprint`），字是灰的；几个系列排成一行，放不下时一个系列一行。
+  - 鼠标指着：一个系列一行，带着账号页那一行后面的说明，最后是什么时候在哪台设备上检测的（`Texts.fingerprintGlanceHelp`：总览里不写时间，旧的结论在这里看得出来）。
+  - 整张卡片的悬停提示、读屏念的那一句最后是「模型检测：Fable 正常 92% · Opus 疑似降智 22%」（`Texts.deskLabel`）。
+- iPhone、Android（`AccountsView.swift`、`Overview.kt` 的 `DeskCheckMark`，取 `AccountMood.checked`）：一样的两处，紧凑的一行里在小标记那一行下面；手机上的卡片窄，通常一个系列一行。读屏念的整句最后也是「模型检测：…」。
+- 提示卡片（三个 App 的 `cardsTip`、`compactTip`）各多一句：「用量下面（紧凑的是：状态下面）是上次模型检测的结论：绿点表示正常，红点表示疑似降智。」
+- 没有改的：Mac 的侧栏和菜单栏面板、手机的小组件（地方小，只放用量）、`cca usage` 的表格。
+
 ## 测试
 
 **单元**（`cargo test`）：
@@ -313,6 +329,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - `report.rs` 的 `verdicts_follow_the_threshold_when_read`：阈值改严、改松以后照新的说，存着的不动；3.9.19 以前存的照把握或打分细节算出比例；4.0.0 及以前存的有效回复不到三份的照同一次检测记下的温度补上，没有温度时照存着的说。
 - `ops.rs`：远程管理的 `fp_threshold`（工具、1～99）。
 - 状态栏的提醒：`report.rs` 的 `suspects_follow_the_threshold`、`cost/fmt.rs` 的 `suspect_note_goes_first`、`meter/codex_line.rs` 的 `footer_with_a_suspect_note`、`suspect_note_follows_the_file`；回归在 10f、10f2、10g2 的状态栏那几条后面（cost.md「状态栏里的本次金额」）。
+- 总览里的那一格：`report.rs` 的 `the_overview_cell_holds_the_verdicts`（放哪些、照阈值说、没有比例的旧结论、不像样的文件）；`accounts.rs` 的 `menu_rows_carry_the_last_model_check`（没有结论时和以前一样；宽的终端里对齐；放不下全部时只说不正常的；都正常的不挤掉原有的内容；截断；一行都没有用量；很长的用量不截）。
 
 **suite**：
 - `presence::fingerprint_shared`：真的 Team 服务器、三台设备。一台用 `fp-sample` 占住（工具起不来，一道题也问不了），测试照 server/README.md 独立解开服务器上的那一份核对格式；别的设备说它正在检测、记进 `claims.json`。测试照文档封好检测完的那一份放上去：别的设备说「几点在哪台设备上检测过」、把结论存进 `fingerprint.json`。伪造的不认；最后写的是自己时占着的算自己的；占着的过了时候不算。
@@ -327,6 +344,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 假的参考数据（`cca-test fp-data`）：照 lm-detector 的格式造的小参考库，第 i 个模型认除以模型个数余 i 的那一类数。
 - 假的 claude / codex / agy 的检测会话（`tests/tool/fake/fp.rs`）：照 `$CCA_T/fp_map` 回答，`fp.log` 记下每道题的参数。
 - 测的有：下载、镜像、缓存，三种工具的参数和环境，各种结论，跳过的原因和事件，Ctrl-C，`_gui state`。
+- 总览（`cca ls`）：两个系列都正常时官方账号、第三方 API 账号那一行用量后面有结论，窄的终端（`COLUMNS=60`）里不说；疑似降智的照样跟在后面，没比出结论的不放，把账号改成没登录以后只说未登录；`cca codex ls`（只有比出了结论的 Astra）、`cca agy ls` 各一条。
 - 套餐（「套餐和模型」）：Claude 的 alice 改成 Pro，只问 Opus，Fable 说「Pro 套餐不含 Fable（要另外付费），不检测」，state 里有 `not_in_plan`；ChatGPT 的 dave 用量缓存里的套餐改成 free，两个都不问、不排队，不等上一个检测后的间隔（`CCA_FP_PAUSE=30` 也马上结束），结论存下、2 小时内不再查；Gemini 的 alice 登录 token 的档位改成 `g1-plus-tier`，两个都不问。前两个的 `--json` 存成 `guifx/fingerprint_plan.json`、`fingerprint_plan_free.json`，10h 的契约测试查套餐不含的系列一道都没问、说是哪个套餐不含。
 - 空回复（假 codex 的 `empty`，照真账号上 ChatGPT 的 Free 账号记下的样子）：0/3 有效、判断不了、说回复是空的，三道照样问完，结论存下。
 - 只有一份有效回复（`CCA_FP_ASKS=1`）：照参考数据的温度算比例、比阈值，注明仅供参考；拿掉存着的比例再读（4.0.0 及以前存的那样），照缓存的参考数据补上、和检测时算的一样，存着的文件不改；参考数据对不上时照存着的说。
@@ -345,6 +363,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - `ios/Tests/KitTests`、`android/guest` 的 KitTests（一项对一项）：解析、清理，套餐不含的那一项；`fp` 的 `by`、`auto`、`next`、`share`、`threshold`，`fpb` 的 `queued`，`fp_threshold`，`ManageOp.fpThreshold` 出的 JSON。
 - Android 的单元测试：`TextsTest` 的几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、排着队、阈值的几样）；`LaunchManageTest` 请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测，「⋯」里列哪几种工具的阈值，改阈值（改好了、本来就是、改回默认，下一轮的状态里结论照新的阈值说）；`AccountPagesTest` 等结论的几种情况（结论来了、过了 30 分钟、5 分钟还没开始）、演示的几个账号、演示里排队和改了阈值重判。截图：能请电脑检测的账号页滚到「模型检测」（`account-fp`）、只能看的（`account-fp-view`），「⋯」里阈值的两层（`machine-fp`、`machine-fp-claude`）。
 - Mac 的契约测试（`FlowTests`、`UnitTests`）：几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、最下面那一行、灰着的原因、别处在检测、排着队），设置里的阈值（解码、选项、改了运行的命令），`fp_recent`、`fp_busy`、`fp_threshold` 几个码。
+- 总览里的那一行：Mac 的 `OfficeTests`（一个系列一句、读屏的整句、悬停的说明、没比出来的不放、登录有问题时不放而别的问题照放）和 `FlowTests`（夹具里三个账号的 `concluded`），截图模式的 `office`、`office-compact`；Android 的 `AccountPagesTest.overviewShowsTheLastModelCheck`（同样几条，拿演示的账号查）；iPhone 没有单元测试，看 `ios/test.sh` 的 `accounts`、`accounts-compact`、`accounts-codex` 几张截图。
 
 **离线实测**（2026-12-04）：临时 HOME，假接口（Messages API、Responses SSE），用 `fp-sample` 起真的 Claude Code 2.1.336 和 Codex 0.174.0 的交互会话。题目交出去了，回复和实际用的模型都从会话记录里读出来了。
 

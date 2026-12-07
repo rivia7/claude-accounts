@@ -735,6 +735,15 @@ enum Texts {
         return parts.joined(separator: "，")
     }
 
+    /// 总览里一个系列的那一句（卡片上用量下面、紧凑的一行里状态下面；Mac 的 Texts.fingerprintGlance，终端里 `cca list` 的那一格也是这个说法）：
+    /// 「Fable 正常 92%」
+    static func fingerprintGlance(_ m: AccountFingerprint.Model) -> String { "\(m.label) \(fingerprintLabel(m))" }
+
+    /// 总览里一个账号的那几句连起来（AccountMood.checked 的几个系列；读屏念的）：「模型检测：Fable 正常 92% · Opus 疑似降智 22%」；一个都没有是 nil
+    static func fingerprintGlance(_ ms: [AccountFingerprint.Model]) -> String? {
+        ms.isEmpty ? nil : "模型检测：" + ms.map { fingerprintGlance($0) }.joined(separator: " · ")
+    }
+
     /// 结论下面说百分比是什么、阈值多少（有比例时才有；Mac 的 Texts.fingerprintScale）。manage：这台手机能远程管理那台电脑（菜单里能改阈值）
     static func fingerprintScale(_ f: AccountFingerprint, manage: Bool) -> String? {
         guard let t = f.models.first(where: { $0.share != nil && $0.threshold != nil })?.threshold else { return nil }

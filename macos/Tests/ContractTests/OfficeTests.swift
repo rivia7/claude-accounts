@@ -232,6 +232,47 @@ func officeTests() async {
     check("工位上的短写法", Texts.mood(Employee.make(two, usage: nil, live: nil, now: now0), appLabel: "", now: now0, brief: true)
           == "在用，已 1 分钟")
 
+    // 上次模型检测的结论（Employee.checked）：比出了结论的系列，卡片上用量下面、紧凑的一行里状态下面各一句（终端里 cca list 的那一格
+    // 是同一个说法）；读屏、悬停提示里也有。没比出来的不放，登录有问题时不放
+    let checkedDoc: [String: Any] = ["checked_epoch": now0 - 180, "by": "mini", "auto": true, "models": [
+        ["series": "fable", "label": "Fable", "verdict": "ok", "asked": 3, "valid": 3, "share": 0.924, "threshold": 60,
+         "top": ["id": "claude-fable-5-2", "name": "Claude Fable 5.2", "p": 0.9]],
+        ["series": "opus", "label": "Opus", "verdict": "downgraded", "asked": 3, "valid": 3, "share": 0.216, "threshold": 60,
+         "confidence": 0.784, "like": "Sonnet", "top": ["id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "p": 0.7]],
+    ]]
+    func desk(_ extra: [String: Any], _ u: UsageEntry? = nil, _ live: LiveSlot? = nil) -> Employee {
+        Employee.make(acct(extra), usage: u, live: live, now: now0)
+    }
+    let checkedOne = desk(["fingerprint": checkedDoc])
+    check("总览里的模型检测：一个系列一句，带着比例", checkedOne.checked.map { Texts.fingerprintGlance($0) } == ["Fable 正常 92%", "Opus 疑似降智 22%"]
+          && Texts.fingerprintGlance(checkedOne.checked) == "模型检测：Fable 正常 92% · Opus 疑似降智 22%" && Texts.fingerprintGlance([]) == nil)
+    check("读屏、悬停提示的整句最后是模型检测的结论",
+          Texts.deskLabel(checkedOne, appLabel: "", now: now0) == "a@example.com，Claude 账号，Max 套餐，空闲，模型检测：Fable 正常 92% · Opus 疑似降智 22%",
+          Texts.deskLabel(checkedOne, appLabel: "", now: now0))
+    let checkedHelp = checkedOne.account.fingerprint.map { Texts.fingerprintGlanceHelp($0, models: checkedOne.checked, now: now0) }
+    check("鼠标指着那几句：一个系列一行，带着账号页那一行后面的说明，最后是什么时候在哪台设备上检测的",
+          checkedHelp == "Fable 正常 92%，像 Claude Fable 5.2\nOpus 疑似降智 22%，阈值 60%，另有 78% 像 Claude Sonnet 5.5\n3 分钟前在 mini 上自动检测",
+          checkedHelp ?? "nil")
+    let partlyDoc: [String: Any] = ["checked_epoch": now0 - 180, "models": [
+        ["series": "fable", "label": "Fable", "verdict": "unavailable", "asked": 0, "valid": 0, "note": "Pro 套餐不含 Fable（要另外付费），不检测"],
+        ["series": "opus", "label": "Opus", "verdict": "mismatch", "asked": 3, "valid": 3, "share": 0.31, "threshold": 60],
+    ]]
+    check("没比出来的（账号用不了这个模型、额度用完了、没登录、判断不了、没检测成、不认识的结论）总览里不放；和要的不一样的放",
+          desk(["fingerprint": partlyDoc]).checked.map { Texts.fingerprintGlance($0) } == ["Opus 和要的不一样 31%"]
+          && ["unavailable", "limit", "login", "unscorable", "not_model", "failed", "zz_future"].allSatisfy { v in
+              desk(["fingerprint": ["models": [["series": "fable", "label": "Fable", "verdict": v]]]]).checked.isEmpty
+          }
+          && Texts.deskLabel(desk(["fingerprint": ["models": [["series": "fable", "label": "Fable", "verdict": "limit"]]]]), appLabel: "", now: now0)
+          == "a@example.com，Claude 账号，Max 套餐，空闲")
+    check("登录有问题（没登录、登错号、登录失效；在用着也一样）：只说登录的事，以前的结论不放。别的问题（额度用完、端口连不上）照放",
+          desk(["login": "logged_out", "fingerprint": checkedDoc]).checked.isEmpty
+          && desk(["login": "email_mismatch", "login_email": "eve@example.com", "fingerprint": checkedDoc]).checked.isEmpty
+          && desk(["fingerprint": checkedDoc], usage(five: 10, error: "auth")).checked.isEmpty
+          && desk(["login": "logged_out", "app": ["running": true], "fingerprint": checkedDoc]).checked.isEmpty
+          && desk(["fingerprint": checkedDoc], usage(five: 100), slot("closed")).checked.count == 2
+          && desk(["app": ["running": true], "fingerprint": checkedDoc]).checked.count == 2
+          && desk([:]).checked.isEmpty)
+
     // 手写的演示数据：每种状态都有
     if let d = fixture("state.json"), let s = try? DocumentDecoder.decode(StateDoc.self, from: d) {
         let o = Office.make(tools: s.tools, listed: [.claude, .codex], usage: { $0.usage }, live: { _ in nil }, now: now0)

@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.HostProblem
 import com.cca.remote.kit.HostStatus
@@ -112,8 +113,9 @@ object Overview {
     /** 提示卡片（照 iPhone 的同一句）：卡片的样子、紧凑的样子各一句 */
     const val cardsTip = "每台电脑一组，每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；" +
         "椅子空着表示未登录，灰色的人表示登录的不是这个账号。左下角的小票是还能重置额度的次数，右下角的沙漏表示建议先用（本周额度即将重置、" +
-        "还剩不少）。点击卡片查看详情。账号多时，可以在右上角换成紧凑的列表。"
+        "还剩不少）。用量下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。点击卡片查看详情。账号多时，可以在右上角换成紧凑的列表。"
     const val compactTip = "每台电脑一组，每个账号一行：名字和套餐、当前的状态，右边是 5 小时和本周的用量；头像右下角有绿点表示在用。" +
+        "状态下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。" +
         "小票是还能重置额度的次数，沙漏表示建议先用（本周额度即将重置、还剩不少）。点击一行查看详情，右上角可以换回卡片。"
 
     /** 一行放几张卡片：每张至少 150 宽、间隔 12 */
@@ -160,6 +162,8 @@ internal fun deskLabel(a: AccountStatus, m: AccountMood, now: Double): String {
     m.useFirst?.let { parts += Texts.useFirst(it, now) }
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     a.usage?.resetCredits?.let { rc -> if ((rc.availableCount ?: 0L) > 0) parts += Texts.resetCredits(rc, now) }
+    // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
+    Texts.fingerprintGlance(m.checked)?.let { parts += it }
     return parts.joinToString("，")
 }
 
@@ -365,8 +369,9 @@ private fun DeskCardRow(model: AppModel, p: Peer, chunk: List<AccountStatus>, co
 }
 
 /**
- * 一个账号的卡片（Mac App 总览的 DeskCard）：插画、名字和套餐（第三方 API 账号是它的模型）、现在怎么样、5 小时和本周的小条。整张卡片点了进
- * 这个账号的那一页。插画的左上角是在用什么（桌面 App、命令行里几个会话），右上角是头条之外的小事（额度即将用完、纯净度偏低、可能泄露是
+ * 一个账号的卡片（Mac App 总览的 DeskCard）：插画、名字和套餐（第三方 API 账号是它的模型）、现在怎么样、5 小时和本周的小条，下面是上次模型
+ * 检测的结论（DeskCheckMark）。整张卡片点了进这个账号的那一页。
+ * 插画的左上角是在用什么（桌面 App、命令行里几个会话），右上角是头条之外的小事（额度即将用完、纯净度偏低、可能泄露是
  * 橙色的叹号，没装桌面 App、没检测过出口是灰色的提示），左下角是还能重置几次额度和最早什么时候过期，右下角是建议先用
  */
 @Composable
@@ -392,6 +397,7 @@ private fun DeskCard(model: AppModel, peer: Peer, a: AccountStatus, now: Double,
             // 灰字（和 Mac 一样：颜色只在前面的小记号上）；快用完了、建议先用是插画角上的标记
             MoodText(m, now, mark = null)
             a.usage?.let { u -> if (MiniUsage.rows(u, now).isNotEmpty()) MiniUsage(u, now) }
+            DeskCheckMark(m.checked)
         }
     }
 }
@@ -409,7 +415,8 @@ private fun DeskRows(model: AppModel, p: Peer, rows: List<AccountStatus>, now: D
 
 /**
  * 紧凑的总览里的一个账号（Mac App 的 DeskRow）：头像（在用时右下角有绿点）、名字和套餐、现在怎么样（和卡片上同一句），卡片插画角上的那几样
- * （在用什么、头条之外的小标记、还能重置几次、建议先用）有的话在下面一行，右边是 5 小时、本周的小条。整行点了进这个账号的那一页
+ * （在用什么、头条之外的小标记、还能重置几次、建议先用）有的话在下面一行，再下面是上次模型检测的结论（DeskCheckMark），右边是 5 小时、
+ * 本周的小条。整行点了进这个账号的那一页
  */
 @Composable
 private fun DeskRow(model: AppModel, p: Peer, a: AccountStatus, now: Double) {
@@ -437,6 +444,7 @@ private fun DeskRow(model: AppModel, p: Peer, a: AccountStatus, now: Double) {
                     DeskUseFirstMark(m, MarkPlace.Inline)
                 }
             }
+            DeskCheckMark(m.checked, Modifier.padding(start = DeskRow.mark + DeskRow.markGap))
         }
         a.usage?.let { u -> if (MiniUsage.rows(u, now).isNotEmpty()) MiniUsage(u, now) }
     }
@@ -498,6 +506,29 @@ private fun MoodText(m: AccountMood, now: Double, mark: Dp?) {
             Box(Modifier.height(line).then(if (mark != null) Modifier.width(mark) else Modifier), contentAlignment = Alignment.Center) { DeskMoodMark(m) }
         }
         Text(Texts.mood(m, now), style = Type.caption, color = palette.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * 上次模型检测的结论（AccountMood.checked：比出了结论的系列，登录有问题时没有；iPhone 的 DeskCheckMark）：一个系列一句「Fable 正常 92%」，
+ * 前面的小圆点是结论的颜色（Palette.fingerprint：正常绿、疑似降智红、和要的不一样橙；字照旧是灰的，颜色只在圆点上）。卡片上在用量下面、
+ * 紧凑的一行里在状态下面：几个系列排成一行，放不下时一个系列一行。细节（像什么、阈值、什么时候在哪台设备上检测的）在账号页里
+ */
+@Composable
+private fun DeskCheckMark(models: List<AccountFingerprint.Model>, modifier: Modifier = Modifier) {
+    if (models.isEmpty()) return
+    FirstThatFits(
+        modifier,
+        { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { for (m in models) DeskCheckItem(m) } },
+        { Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { for (m in models) DeskCheckItem(m) } },
+    )
+}
+
+@Composable
+private fun DeskCheckItem(m: AccountFingerprint.Model) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        MoodDot(palette.fingerprint(m.shownVerdict))
+        Text(Texts.fingerprintGlance(m), style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

@@ -9741,7 +9741,7 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              照 lm-detector 的参考库看回复像要的模型的比例，不到阈值就是疑似降智。经每个账号自己的出口、在
                              Claude Code 平时用的交互会话里问（用掉一点额度，一个账号几分钟）；几个账号一个一个检测，中间随机
                              隔 1～3 分钟（这台设备上的检测都排一个队）；cca codex fingerprint、cca agy fingerprint 查 ChatGPT
-                             （Astra、Sol）、Gemini（Carbon、Neon）
+                             （Astra、Sol）、Gemini（Carbon、Neon）。菜单和 cca ls 里用量的后面也会附上上次的结论
   cca fingerprint threshold [百分比 | default]
                              阈值：回答像要的模型的比例不到多少算疑似降智（每种工具一个，默认 60%）；不写是看现在的
 

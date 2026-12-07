@@ -42,6 +42,8 @@ import com.cca.remote.ui.canWhy
 import com.cca.remote.ui.costOrphanNote
 import com.cca.remote.ui.costRemovedNote
 import com.cca.remote.ui.costUnattributedOld
+import com.cca.remote.ui.deskLabel
+import com.cca.remote.ui.fingerprintGlance
 import com.cca.remote.ui.launchCommand
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -405,6 +407,50 @@ class AccountPagesTest {
         val personal = named("个人").account.fingerprint ?: throw AssertionError("「个人」没检测过")
         assertTrue((personal.nextEpoch ?: 0.0) > now)
         assertTrue(named("备用").account.let { it.fingerprint == null && it.fingerprintCan })
+    }
+
+    /**
+     * 总览里的模型检测（卡片上用量下面、紧凑的一行里状态下面：AccountMood.checked，和 iPhone、Mac App 一个口径）：比出了结论的系列各一句，
+     * 没比出来的不放，登录有问题时不放；读屏念的整句最后是它们；两句提示卡片说这一行
+     */
+    @Test
+    fun overviewShowsTheLastModelCheck() {
+        val work = named("工作").account
+        val m = AccountMood(work, now)
+        assertEquals(listOf("Fable 正常 98%", "Opus 疑似降智 12%"), m.checked.map { Texts.fingerprintGlance(it) })
+        assertEquals("模型检测：Fable 正常 98% · Opus 疑似降智 12%", Texts.fingerprintGlance(m.checked))
+        assertTrue(deskLabel(work, m, now), deskLabel(work, m, now).endsWith("，模型检测：Fable 正常 98% · Opus 疑似降智 12%"))
+        // 额度用完了的账号照放（「个人」两个系列都正常）
+        val personal = named("个人").account
+        assertTrue(AccountMood(personal, now).trouble is AccountTrouble.UsedUp)
+        assertEquals("模型检测：Astra 正常 95% · Sol 正常 91%", Texts.fingerprintGlance(AccountMood(personal, now).checked))
+        // 没检测过的：没有这一行，读屏也不念
+        val spare = named("备用").account
+        assertTrue(AccountMood(spare, now).checked.isEmpty())
+        assertNull(Texts.fingerprintGlance(emptyList()))
+        assertFalse(deskLabel(spare, AccountMood(spare, now), now).contains("模型检测"))
+        // 登录失效的（「账号 2」）：只说登录的事，以前的结论不放；登录好了以后放比出来的那个（额度用完了的那个系列不放）
+        val second = named("账号 2").account
+        assertEquals(AccountTrouble.Expired, AccountMood(second, now).trouble)
+        assertTrue(AccountMood(second, now).checked.isEmpty())
+        assertFalse(deskLabel(second, AccountMood(second, now), now).contains("模型检测"))
+        val fixed = second.copy(usage = second.usage?.copy(errorCode = null))
+        assertEquals(listOf("Fable 正常 72%"), AccountMood(fixed, now).checked.map { Texts.fingerprintGlance(it) })
+        // 没登录、登错号也不放
+        assertTrue(AccountMood(work.copy(login = "logged_out"), now).checked.isEmpty())
+        assertTrue(AccountMood(work.copy(login = "email_mismatch"), now).checked.isEmpty())
+
+        // 没比出来的结论（连更新的 cca 加的、这里不认识的）一个都不放；和要的不一样的放；旧的结论没有比例：只有结论
+        fun only(verdict: String, share: Double? = null): AccountStatus =
+            work.copy(fingerprint = AccountFingerprint(listOf(AccountFingerprint.Model("opus", "Opus", verdict, 3, 3, share = share))))
+        for (v in listOf("unavailable", "limit", "login", "unscorable", "not_model", "failed", "zz_future")) {
+            assertTrue(v, AccountMood(only(v), now).checked.isEmpty())
+        }
+        assertEquals(listOf("Opus 和要的不一样 31%"), AccountMood(only("mismatch", 0.31), now).checked.map { Texts.fingerprintGlance(it) })
+        assertEquals(listOf("Opus 疑似降智"), AccountMood(only("other_vendor"), now).checked.map { Texts.fingerprintGlance(it) })
+        // 提示卡片说这一行（和 iPhone 的同一句）
+        assertTrue(Overview.cardsTip.contains("用量下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。"))
+        assertTrue(Overview.compactTip.contains("状态下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。"))
     }
 
     /** 会话用量按金额：各台电脑放上来的按金额挑的那一份，金额多的在前；都没放（以前的 cca）不给选，按金额时说只排得了最后使用的几个 */

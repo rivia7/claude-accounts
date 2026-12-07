@@ -4,6 +4,8 @@
 //! （select-lines、slot-rows、file-replace 登记在 corenet 里，accounts-json 在 table 里。）
 
 use super::codex::codex_probe;
+use super::fingerprint::report::{glance, Glance};
+use super::fingerprint::threshold::threshold_in;
 use super::table::{account_named, need};
 use super::{arg, arity, Cmd};
 use crate::core::base::*;
@@ -693,8 +695,27 @@ fn menu_width(cols: &str) -> usize {
     (n.max(40) - 6) as usize
 }
 
+/// 菜单、`cca list` 里一个账号的那一行
+struct MenuRow {
+    key: Rc<str>,
+    alias: String,
+    /// 邮箱；第三方 API 账号是接口的域名
+    email: String,
+    state: String,
+    node: String,
+    /// 最近一次的用量（usage_cell），没有是空的
+    used: String,
+    /// 上次模型检测的结论，没有是空的
+    checked: Glance,
+}
+
+/// 有检测结论的行，用量那一格最多补到多宽（各行的结论上下对齐）：再长的用量（「5h 已重置 · 周 41%（3 小时前）」）不截，结论跟在后面
+const USED_PAD: usize = 32;
+
 /// 菜单里每个账号一行：别名、邮箱（第三方 API 账号写接口的域名）、状态、出口节点，官方账号再附上最近一次的
-/// 用量（只读缓存，不联网）；按显示宽度对齐（没有别名的账号别名列留空）
+/// 用量（只读缓存，不联网）；按显示宽度对齐（没有别名的账号别名列留空）。用量后面是上次模型检测的结论（`Glance`：
+/// 「Fable 正常 92% · Opus 疑似降智 22%」，只读账号目录里存的那一份）：登录着的官方账号、第三方 API 账号才有，一行放得下才放（窄的终端里
+/// 不挤掉原有的内容），放不下全部时只说不正常的那几个；不正常的总要说（再放不下就和别的行一样截断）。一个账号都没有结论时和以前一样
 pub fn cmd_rows(args: &[String]) -> R<()> {
     arity("cmd_rows", args, 0, 1)?;
     let (c, table, _) = ctx()?;
@@ -703,45 +724,73 @@ pub fn cmd_rows(args: &[String]) -> R<()> {
     }
     let width = menu_width(arg(args, 0, "80"));
     let now = crate::py::time::time();
-    // (键, 别名, 邮箱 / 域名, 状态, 节点, 用量)
-    let mut rows: Vec<(Rc<str>, String, String, String, String, String)> = Vec::new();
+    let threshold = threshold_in(&c, t().name);
+    let mut rows: Vec<MenuRow> = Vec::new();
     for (k, v) in table.items() {
-        let (a, e) = parse_key(&k);
+        let (alias, email) = parse_key(&k);
         if is_api(&v) {
             let node = node_of(&v);
             let node = if node.is_empty() { "直连".to_string() } else { node.to_string() };
-            rows.push((k, a, api_host(&v.as_dict().expect("is_api 说它是字典")), "API".into(), node, String::new()));
+            let email = api_host(&v.as_dict().expect("is_api 说它是字典"));
+            let checked = glance(t(), &k, threshold);
+            rows.push(MenuRow { key: k, alias, email, state: "API".into(), node, used: String::new(), checked });
         } else {
             let st = super::gui::short_state(&k)?;
-            let used = if st == "已登录" { super::usage::usage_cell(&k, now)? } else { String::new() };
-            rows.push((k, a, e, st.to_string(), node_of(&v).to_string(), used));
+            let on = st == "已登录";
+            let used = if on { super::usage::usage_cell(&k, now)? } else { String::new() };
+            // 没登录、登错了号的只说登录的事：以前的结论不是现在这个登录的
+            let checked = if on { glance(t(), &k, threshold) } else { Glance::default() };
+            rows.push(MenuRow { key: k, alias, email, state: st.to_string(), node: node_of(&v).to_string(), used, checked });
         }
     }
-    let widest = |col: fn(&(Rc<str>, String, String, String, String, String)) -> &String| {
-        rows.iter().map(|r| uni::width(col(r))).max().unwrap_or(0)
-    };
-    let (aw, ew, nw) = (widest(|r| &r.1).min(16), widest(|r| &r.2).min(32), widest(|r| &r.4));
     let last = t().state(&c, false).get("last");
-    for (k, a, e, state, node, used) in &rows {
-        let mut cells = Vec::new();
-        if aw != 0 {
-            cells.push(text::fit(a, aw, true));
-        }
-        if ew != 0 {
-            cells.push(text::fit(e, ew, true));
-        }
-        cells.push(text::fit(state, 8, true));
-        cells.push(text::fit(node, nw, true));
-        if !used.is_empty() {
-            cells.push(used.clone());
-        }
-        let mut line = text::rstrip(&cells.join("   ")).to_string();
-        if last.as_ref().is_some_and(|l| l.as_str() == Some(&**k)) {
-            line.push_str("   · 上次使用");
-        }
-        out!("{}", text::fit(&line, width, false));
+    for line in menu_lines(&rows, last.as_ref().and_then(|l| l.as_str()), width) {
+        out!("{line}");
     }
     Ok(())
+}
+
+/// `cmd_rows` 排好的各行：last 是上次使用的账号的键（那一行最后注明），width 是一行最多多宽（超了截断）
+fn menu_lines(rows: &[MenuRow], last: Option<&str>, width: usize) -> Vec<String> {
+    let widest = |col: fn(&MenuRow) -> &String| rows.iter().map(|r| uni::width(col(r))).max().unwrap_or(0);
+    let (aw, ew, nw) = (widest(|r| &r.alias).min(16), widest(|r| &r.email).min(32), widest(|r| &r.node));
+    let uw = widest(|r| &r.used).min(USED_PAD);
+    let mut out = Vec::new();
+    for r in rows {
+        let mut cells = Vec::new();
+        if aw != 0 {
+            cells.push(text::fit(&r.alias, aw, true));
+        }
+        if ew != 0 {
+            cells.push(text::fit(&r.email, ew, true));
+        }
+        cells.push(text::fit(&r.state, 8, true));
+        cells.push(text::fit(&r.node, nw, true));
+        let tail = if last == Some(&*r.key) { "   · 上次使用" } else { "" };
+        // 带着结论的一行：用量那一格补齐（没有用量的空着，一行都没有用量时不留这一格），结论，最后是「上次使用」
+        let with = |said: &str| -> String {
+            let mut cells = cells.clone();
+            if uw != 0 {
+                cells.push(format!("{}{}", r.used, " ".repeat(uw.saturating_sub(uni::width(&r.used)))));
+            }
+            cells.push(said.to_string());
+            cells.join("   ") + tail
+        };
+        let said = [&r.checked.all, &r.checked.odd].into_iter().filter(|s| !s.is_empty());
+        let fits = said.map(|s| with(s)).find(|line| uni::width(line) <= width);
+        let line = match fits {
+            Some(line) => line,
+            None if !r.checked.odd.is_empty() => with(&r.checked.odd),
+            None => {
+                if !r.used.is_empty() {
+                    cells.push(r.used.clone());
+                }
+                text::rstrip(&cells.join("   ")).to_string() + tail
+            }
+        };
+        out.push(text::fit(&line, width, false));
+    }
+    out
 }
 
 /// 记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里套餐那一句：Claude Code 记的套餐过时了才有（login_plan_note），
@@ -1445,6 +1494,73 @@ fn probe_flags(x: &Dict) -> Vec<String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    /// 菜单、`cca list` 的一行：用量后面是上次模型检测的结论，放得下才放；一个账号都没有结论时和以前一个字节都不差
+    #[test]
+    fn menu_rows_carry_the_last_model_check() {
+        let row = |alias: &str, email: &str, state: &str, used: &str, all: &str, odd: &str| MenuRow {
+            key: Rc::from(format!("{alias}({email})")),
+            alias: alias.into(),
+            email: email.into(),
+            state: state.into(),
+            node: "US-A".into(),
+            used: used.into(),
+            checked: Glance { all: all.into(), odd: odd.into() },
+        };
+        let plain = [
+            row("工作", "alice@example.com", "已登录", "5h 13% · 周 41%", "", ""),
+            row("", "bob@example.com", "未登录", "", "", ""),
+        ];
+        // 没有结论：原来的样子（没有用量的行尾不留空格，「上次使用」跟在最后）
+        assert_eq!(
+            menu_lines(&plain, Some("(bob@example.com)"), 154),
+            [
+                "工作   alice@example.com   已登录     US-A   5h 13% · 周 41%",
+                "       bob@example.com     未登录     US-A   · 上次使用"
+            ]
+        );
+        let rows = [
+            row(
+                "工作",
+                "alice@example.com",
+                "已登录",
+                "5h 13% · 周 41%",
+                "Fable 正常 92% · Opus 疑似降智 22%",
+                "Opus 疑似降智 22%",
+            ),
+            row("副号", "bob@example.com", "已登录", "5h 已重置 · 周 9%", "Fable 正常 88% · Opus 正常 97%", ""),
+            row("", "carol@example.com", "未登录", "", "", ""),
+            row("kimi", "api.example.com", "API", "", "Fable 正常 100%", ""),
+        ];
+        // 宽的终端：结论跟在用量后面，用量那一格补到一样宽（各行的结论上下对齐，没有用量的那一格空着），「上次使用」在最后
+        let wide = menu_lines(&rows, Some("工作(alice@example.com)"), 154);
+        assert_eq!(
+            wide,
+            [
+                "工作   alice@example.com   已登录     US-A   5h 13% · 周 41%     Fable 正常 92% · Opus 疑似降智 22%   · 上次使用",
+                "副号   bob@example.com     已登录     US-A   5h 已重置 · 周 9%   Fable 正常 88% · Opus 正常 97%",
+                "       carol@example.com   未登录     US-A",
+                "kimi   api.example.com     API        US-A                       Fable 正常 100%",
+            ]
+        );
+        // 放不下全部：只说不正常的；别的行各看各的（这一行还放得下全部）
+        let narrow = menu_lines(&rows, Some("工作(alice@example.com)"), 96);
+        assert_eq!(narrow[0], "工作   alice@example.com   已登录     US-A   5h 13% · 周 41%     Opus 疑似降智 22%   · 上次使用");
+        assert_eq!(narrow[1..], wide[1..]);
+        // 更窄：都正常的那一行不说（原有的内容不挤掉）；不正常的照样说，放不下的截断（和别的行一样）
+        let tight = menu_lines(&rows, Some("工作(alice@example.com)"), 90);
+        assert_eq!(tight[1], "副号   bob@example.com     已登录     US-A   5h 已重置 · 周 9%");
+        assert_eq!(tight[0], "工作   alice@example.com   已登录     US-A   5h 13% · 周 41%     Opus 疑似降智 22%   · 上…");
+        assert_eq!(tight[2..], wide[2..]);
+        assert!(menu_lines(&rows, None, 44).iter().all(|l| uni::width(l) <= 44));
+        // 一行都没有用量（都是第三方 API 账号）：不留用量那一格
+        assert_eq!(menu_lines(&rows[3..], None, 154), ["kimi   api.example.com   API        US-A   Fable 正常 100%"]);
+        // 很长的用量不截：补齐只到 USED_PAD，结论跟在后面
+        let long = "Gemini 3 Carbon Pro 98%（3 小时前）";
+        assert!(uni::width(long) > USED_PAD);
+        let lines = menu_lines(&[row("a", "a@example.com", "已登录", long, "Carbon 正常 90%", "")], None, 154);
+        assert_eq!(lines, [format!("a   a@example.com   已登录     US-A   {long}   Carbon 正常 90%")]);
+    }
 
     #[test]
     fn shared_dirs_and_memory_dir_follow_links_into_master() {

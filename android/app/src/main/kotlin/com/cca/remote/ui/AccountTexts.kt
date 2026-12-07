@@ -348,6 +348,16 @@ fun Texts.fingerprintDetail(m: AccountFingerprint.Model): String {
     return parts.joinToString("，")
 }
 
+/**
+ * 总览里一个系列的那一句（卡片上用量下面、紧凑的一行里状态下面；Mac 的 Texts.fingerprintGlance，终端里 `cca list` 的那一格也是这个说法）：
+ * 「Fable 正常 92%」
+ */
+fun Texts.fingerprintGlance(m: AccountFingerprint.Model): String = m.label + " " + fingerprintLabel(m)
+
+/** 总览里一个账号的那几句连起来（AccountMood.checked 的几个系列；读屏念的）：「模型检测：Fable 正常 92% · Opus 疑似降智 22%」；一个都没有是 null */
+fun Texts.fingerprintGlance(ms: List<AccountFingerprint.Model>): String? =
+    if (ms.isEmpty()) null else "模型检测：" + ms.joinToString(" · ") { fingerprintGlance(it) }
+
 /** 结论下面说百分比是什么、阈值多少（有比例时才有；Mac 的 Texts.fingerprintScale）。manage：这台手机能远程管理那台电脑（菜单里能改阈值） */
 fun Texts.fingerprintScale(f: AccountFingerprint, manage: Boolean): String? {
     val t = f.models.firstOrNull { it.share != null && it.threshold != null }?.threshold ?: return null

@@ -90,6 +90,15 @@ struct Employee: Equatable, Sendable, Identifiable {
         }
     }
 
+    /// 总览里放的上次模型检测的结论（卡片上用量下面、紧凑的一行里状态下面）：比出了结论的系列（FingerprintResult.concluded）。
+    /// 登录有问题（没登录、登错号、登录失效）时不放：那时只说登录的事，以前的结论不是现在这个登录的
+    var checked: [FingerprintModel] {
+        switch trouble {
+        case .absent, .wrongPerson, .expired: return []
+        default: return account.fingerprint?.concluded ?? []
+        }
+    }
+
     static func department(of a: Account) -> Department {
         a.isAPI ? .contractors : .official(a.tool)
     }

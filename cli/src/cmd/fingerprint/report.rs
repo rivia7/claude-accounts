@@ -370,6 +370,43 @@ fn suspected_in(tool: &Tool, doc: &Dict, threshold: i64) -> Vec<String> {
         .collect()
 }
 
+/// 账号总览里跟在用量后面的那一格（`cca list`、选账号的菜单：accounts.rs 的 `cmd_rows`）：上次检测里比出了结论的系列。
+/// App、手机的总览是同一个说法、同一个取舍（Texts.fingerprintGlance）
+#[derive(Default, Debug, PartialEq)]
+pub struct Glance {
+    /// 各个系列，照存着的先后：「Fable 正常 92% · Opus 疑似降智 22%」；没检测过、一个都没比出来时是空的
+    pub all: String,
+    /// 只有不正常的那几个（疑似降智、和要的不一样）：一行放不下全部时先说它们；都正常时是空的
+    pub odd: String,
+}
+
+/// 账号 key 上次检测的结论（`Glance`），照 threshold（这种工具现在的阈值）说：`rejudged`，和账号页、状态栏的提醒一样。没比出来的
+/// （账号用不了这个模型、额度用完了、没登录、判断不了、没检测成）不放：总览只放结论，那些是检测那一刻的事（额度早恢复了还写着
+/// 「额度用完了」会看错），原因在 `cca fingerprint` 的表格、App 的账号页里。检测是多久以前的不管（自动检测每天两次）。只读文件，不说话
+pub fn glance(tool: &Tool, key: &str, threshold: i64) -> Glance {
+    match load_quiet(&result_file(tool, key)) {
+        Some(V::Dict(doc)) => glance_in(tool, &doc, threshold),
+        _ => Glance::default(),
+    }
+}
+
+/// `glance`：doc 是 fingerprint.json 的内容。和 `suspected_in` 一样不经 `summary_of`：选账号的菜单每次都读，样子不对的文件不能让它出错
+fn glance_in(tool: &Tool, doc: &Dict, threshold: i64) -> Glance {
+    let (mut all, mut odd) = (Vec::new(), Vec::new());
+    let models = doc.list("models").map(|l| l.items()).unwrap_or_default();
+    for m in models.iter().filter_map(V::as_dict).map(|m| rejudged(tool, doc, &m, threshold)) {
+        let code = m.str("verdict").map(|c| c.to_string()).unwrap_or_default();
+        let name = m.str("label").or_else(|| m.str("series")).map(|l| l.to_string()).filter(|l| !l.is_empty());
+        let Some(name) = name.filter(|_| compared(&code)) else { continue };
+        let cell = format!("{name} {}", verdict_label(&m));
+        if code != "ok" {
+            odd.push(cell.clone());
+        }
+        all.push(cell);
+    }
+    Glance { all: all.join(" · "), odd: odd.join(" · ") }
+}
+
 /// _gui state 里账号的 `fingerprint_busy`（PROTOCOL 2.2）：正在检测这个账号（这台设备上、别的设备上），没有是 null。只读
 pub fn busy_state(tool: &Tool, key: &str) -> V {
     limit::busy_view(tool, key, time()).map_or(V::None, V::Dict)
@@ -838,6 +875,50 @@ mod tests {
         std::fs::write(dir.join(FILE), "[1]").unwrap();
         assert!(suspected(tool, d).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 账号总览里的那一格：比出了结论的系列照现在的阈值说，带着比例；没比出来的不放；不正常的另有一份短的
+    #[test]
+    fn the_overview_cell_holds_the_verdicts() {
+        let tool = crate::core::tool::claude();
+        let side = |dir: &str| {
+            V::Dict(
+                dict! { "like" => "Sonnet", "p" => 0.5, "dir" => dir, "top" => dict! { "id" => "s", "name" => "s", "p" => 0.5 } },
+            )
+        };
+        let doc = |models: Vec<Dict>| {
+            dict! { "checked_epoch" => 1.0, "models" => V::List(List::from_vec(models.into_iter().map(V::Dict).collect())) }
+        };
+        let said = |d: &Dict, thr: i64| {
+            let g = glance_in(tool, d, thr);
+            (g.all, g.odd)
+        };
+        let fable = dict! { "series" => "fable", "label" => "Fable", "verdict" => "ok", "share" => 0.924, "threshold" => 60, "alt" => side("lower") };
+        let opus = dict! { "series" => "opus", "label" => "Opus", "verdict" => "ok", "share" => 0.55, "threshold" => 50, "alt" => side("lower") };
+        let both = doc(vec![fable.copy(), opus.copy()]);
+        assert_eq!(said(&both, 50), ("Fable 正常 92% · Opus 正常 55%".to_string(), String::new()), "都正常：短的那一份是空的");
+        assert_eq!(
+            said(&both, 60),
+            ("Fable 正常 92% · Opus 疑似降智 55%".to_string(), "Opus 疑似降智 55%".to_string()),
+            "Opus 存的时候阈值是 50：照现在的 60 说"
+        );
+        // 最像的是更高的系列：和要的不一样，也算不正常的
+        let higher = dict! { "series" => "opus", "label" => "Opus", "verdict" => "ok", "share" => 0.2, "threshold" => 60, "alt" => side("higher") };
+        assert_eq!(said(&doc(vec![fable.copy(), higher]), 60).1, "Opus 和要的不一样 20%");
+        // 没比出来的不放（账号用不了这个模型、额度用完了、没登录、判断不了、没检测成）；一个都没比出来是空的
+        let none = |code: &str| dict! { "series" => "fable", "label" => "Fable", "verdict" => code, "share" => V::None };
+        for code in ["unavailable", "limit", "login", "unscorable", "not_model", "failed", "新的结论码"] {
+            assert_eq!(said(&doc(vec![none(code), opus.copy()]), 50).0, "Opus 正常 55%", "{code}");
+            assert_eq!(glance_in(tool, &doc(vec![none(code)]), 60), Glance::default(), "{code}");
+        }
+        // 3.9.19 以前记下的：像别家的模型算疑似降智，没有比例的只写结论；没有 label 的说系列
+        let old = dict! { "series" => "opus", "verdict" => "other_vendor", "like" => "GPT", "confidence" => 0.8 };
+        assert_eq!(said(&doc(vec![old]), 60), ("opus 疑似降智".to_string(), "opus 疑似降智".to_string()));
+        // 样子不对的文件：照样说，不出错
+        assert_eq!(glance_in(tool, &dict! { "models" => "x" }, 60), Glance::default());
+        let bare =
+            dict! { "models" => V::List(List::from_vec(vec![V::Dict(fable.copy()), V::from("x"), V::Int(3), V::Dict(dict! {})])) };
+        assert_eq!(said(&bare, 60).0, "Fable 正常 92%");
     }
 
     #[test]

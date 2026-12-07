@@ -47,8 +47,9 @@ struct AccountsView: View {
     /// 顶上的提示卡片：两种样子各说各的（点过「知道了」两种都不再出现）
     private static let cardsTip = "每台电脑一组，每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；"
         + "椅子空着表示未登录，灰色的人表示登录的不是这个账号。左下角的小票是还能重置额度的次数，右下角的沙漏表示建议先用（本周额度即将重置、"
-        + "还剩不少）。点击卡片查看详情。账号多时，可以在右上角换成紧凑的列表。"
+        + "还剩不少）。用量下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。点击卡片查看详情。账号多时，可以在右上角换成紧凑的列表。"
     private static let compactTip = "每台电脑一组，每个账号一行：名字和套餐、当前的状态，右边是 5 小时和本周的用量；头像右下角有绿点表示在用。"
+        + "状态下面是上次模型检测的结论：绿点表示正常，红点表示疑似降智。"
         + "小票是还能重置额度的次数，沙漏表示建议先用（本周额度即将重置、还剩不少）。点击一行查看详情，右上角可以换回卡片。"
 }
 
@@ -353,8 +354,9 @@ struct MachineHeader: View {
     }
 }
 
-/// 一个账号的卡片（Mac App 总览的 DeskCard）：插画、名字和套餐（第三方 API 账号是它的模型）、现在怎么样、5 小时和本周的小条。整张卡片点了进
-/// 这个账号的那一页。插画的左上角是在用什么（桌面 App、命令行里几个会话），右上角是头条之外的小事（额度即将用完、纯净度偏低、可能泄露是
+/// 一个账号的卡片（Mac App 总览的 DeskCard）：插画、名字和套餐（第三方 API 账号是它的模型）、现在怎么样、5 小时和本周的小条，下面是上次模型
+/// 检测的结论（DeskCheckMark）。整张卡片点了进这个账号的那一页。
+/// 插画的左上角是在用什么（桌面 App、命令行里几个会话），右上角是头条之外的小事（额度即将用完、纯净度偏低、可能泄露是
 /// 橙色的叹号，没装桌面 App、没检测过出口是灰色的提示：和 Mac App 一样），左下角是还能重置几次额度和最早什么时候过期，右下角是建议先用
 private struct DeskCard: View {
     let peer: Peer
@@ -401,12 +403,14 @@ private struct DeskCard: View {
             if let u = a.usage, !MiniUsage.rows(u, now: now).isEmpty {
                 MiniUsage(usage: u, now: now)
             }
+            DeskCheckMark(models: m.checked)
         }
     }
 }
 
 /// 紧凑的总览里的一个账号（Mac App 的 DeskRow）：头像（在用时右下角有绿点）、名字和套餐、现在怎么样（和卡片上同一句），卡片插画角上的那几样
-/// （在用什么、头条之外的小标记、还能重置几次、建议先用）有的话在下面一行，右边是 5 小时、本周的小条。整行点了进这个账号的那一页
+/// （在用什么、头条之外的小标记、还能重置几次、建议先用）有的话在下面一行，再下面是上次模型检测的结论（DeskCheckMark），右边是 5 小时、
+/// 本周的小条。整行点了进这个账号的那一页
 private struct DeskRow: View {
     let peer: Peer
     let account: AccountStatus
@@ -448,6 +452,7 @@ private struct DeskRow: View {
                         }
                         .padding(.leading, Self.mark + Self.markGap)
                     }
+                    DeskCheckMark(models: m.checked).padding(.leading, Self.mark + Self.markGap)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let u = a.usage, !MiniUsage.rows(u, now: now).isEmpty {
@@ -495,6 +500,33 @@ private struct DeskNameLine: View {
 
     private func name(_ a: AccountStatus) -> some View {
         Text(Texts.nonEmpty(a.name) ?? "账号").font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+    }
+}
+
+/// 上次模型检测的结论（AccountMood.checked：比出了结论的系列，登录有问题时没有；Mac App 的 DeskCheckMark）：一个系列一句「Fable 正常 92%」，
+/// 前面的小圆点是结论的颜色（Palette.fingerprint：正常绿、疑似降智红、和要的不一样橙；字照旧是灰的，颜色只在圆点上）。卡片上在用量下面、
+/// 紧凑的一行里在状态下面：几个系列排成一行，放不下时一个系列一行。细节（像什么、阈值、什么时候在哪台设备上检测的）在账号页里
+private struct DeskCheckMark: View {
+    let models: [AccountFingerprint.Model]
+
+    var body: some View {
+        if !models.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { items }
+                VStack(alignment: .leading, spacing: 2) { items }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var items: some View {
+        ForEach(models) { m in
+            HStack(spacing: 5) {
+                Circle().fill(Palette.fingerprint(m.shownVerdict)).frame(width: 6, height: 6)
+                Text(Texts.fingerprintGlance(m)).lineLimit(1)
+            }
+        }
     }
 }
 
@@ -604,6 +636,8 @@ private func deskLabel(_ a: AccountStatus, _ m: AccountMood, now: Double) -> Str
     if let f = m.useFirst { parts.append(Texts.useFirst(f, now: now)) }
     // 一次都不能重置的不念（Mac App 的 resetSummary 也不说）
     if let rc = a.usage?.resetCredits, (rc.availableCount ?? 0) > 0 { parts.append(Texts.resetCredits(rc, now: now)) }
+    // 上次模型检测的结论（和 Mac App 的 deskLabel 一样放在最后）
+    if let c = Texts.fingerprintGlance(m.checked) { parts.append(c) }
     return parts.joined(separator: "，")
 }
 

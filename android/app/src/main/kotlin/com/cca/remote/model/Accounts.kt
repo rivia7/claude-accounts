@@ -1,5 +1,6 @@
 package com.cca.remote.model
 
+import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
@@ -67,6 +68,12 @@ data class AccountMood(
     /** Claude Code 登录时记下的套餐过时了：记下的那个（不改头条、不加小标记） */
     val outdatedPlan: String?,
     val useFirst: UseFirst?,
+    /**
+     * 总览里放的上次模型检测的结论（卡片上用量下面、紧凑的一行里状态下面；iPhone 的 AccountMood.checked）：比出了结论的系列（正常、疑似降智、
+     * 和要的不一样）。没比出来的（账号用不了这个模型、额度用完了、没登录、判断不了、没检测成）是检测那一刻的事，只在账号页里说；
+     * 登录有问题（没登录、登错号、登录失效）时不放：那时只说登录的事
+     */
+    val checked: List<AccountFingerprint.Model> = emptyList(),
 ) {
     val nearLimit: Boolean get() = AccountFlag.NearLimit in flags
 
@@ -101,7 +108,8 @@ data class AccountMood(
             if (a.net?.checked == false) flags.add(AccountFlag.NeverChecked)
             val blocked = trouble != null || flags.any { it == AccountFlag.NearLimit || it == AccountFlag.LowPurity || it == AccountFlag.Leak }
             val f = a.usage?.useFirst?.takeIf { it.isActive(now) }
-            return AccountMood(a.busy, trouble, flags, outdated, if (!blocked && !a.fiveHourPressed(now)) f else null)
+            val checked = a.fingerprint?.models?.filter { it.compared } ?: emptyList()
+            return AccountMood(a.busy, trouble, flags, outdated, if (!blocked && !a.fiveHourPressed(now)) f else null, checked)
         }
     }
 }

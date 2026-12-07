@@ -56,6 +56,10 @@ struct AccountMood: Equatable {
     /// Claude Code 登录时记下的套餐过时了：记下的那个（不改头条、不加小标记）
     let outdatedPlan: String?
     let useFirst: UseFirst?
+    /// 总览里放的上次模型检测的结论（卡片上用量下面、紧凑的一行里状态下面；Mac App 的 Employee.checked）：比出了结论的系列（正常、疑似降智、
+    /// 和要的不一样）。没比出来的（账号用不了这个模型、额度用完了、没登录、判断不了、没检测成）是检测那一刻的事，只在账号页里说；
+    /// 登录有问题（没登录、登错号、登录失效）时不放：那时只说登录的事
+    let checked: [AccountFingerprint.Model]
 
     var nearLimit: Bool { flags.contains(.nearLimit) }
 
@@ -69,8 +73,10 @@ struct AccountMood: Equatable {
             flags = []
             outdatedPlan = nil
             useFirst = nil
+            checked = []
             return
         }
+        checked = a.fingerprint?.models.filter(\.compared) ?? []
         var trouble: AccountTrouble?
         var flags: [AccountFlag] = []
         // 端口池的实况（那台电脑的界面 App 查的）排在出口检测前面（Mac App 的 Diagnosis 一样）

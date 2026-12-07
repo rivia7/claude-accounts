@@ -141,6 +141,10 @@ struct FingerprintResult: Decodable, Sendable, Equatable {
 
     /// 有没有要提醒的系列（疑似降智、疑似换了别家的模型）
     var alarming: Bool { models.contains { $0.shownVerdict.alarming } }
+
+    /// 比出了结论的系列（正常、疑似降智、和要的不一样）：总览里放的是它们。没比出来的（账号用不了这个模型、额度用完了、没登录、
+    /// 判断不了、没检测成）是检测那一刻的事，只在账号页的「模型检测」里说（终端里 `cca list` 的那一格一样：report.rs 的 glance）
+    var concluded: [FingerprintModel] { models.filter { $0.shownVerdict.compared } }
 }
 
 /// 正在检测这个账号（2.2 账号的 `fingerprint_busy`；旧版 cca 没有）：这台电脑上的（终端里、自动检测的）或者登录了这个账号的别的设备

@@ -2424,6 +2424,10 @@ ok "检测会话的环境：账号自己的配置目录、经账号的端口出�
 ok "第三方 API 账号也检测：经它自己的地址（--settings 带地址和 apiKeyHelper；直连，不走代理），key 由 apiKeyHelper 交给 Claude Code，不进命令行和环境变量" 'printf "%s" "$fgk" | grep -q "^ARGS: --settings {.* --safe-mode " && printf "%s" "$fgke" | grep -q "https_proxy=unset" && printf "%s" "$fgke" | grep -q "ANTHROPIC_API_KEY=unset" && [ -n "$fgkey" ] && [ "$(cat "$T/claude.key")" = "$fgkey" ] && ! grep -qF "$fgkey" claude.log "$T/env.log"'
 ok "检测前像平时起会话一样同步账号的 .claude.json：工作目录记上信任过（Claude Code 不再问）；结论存进账号目录的 fingerprint.json（600），记着在哪台设备上、是主动检测的" 'trust_ok "$AJ" "$FGW" && trust_ok "$KAD/claude/.claude.json" "$FGW" && [ "$(stat -f %Lp "$AD/fingerprint.json")" = 600 ] && [ -f "$KAD/fingerprint.json" ] && jok "d[\"by\"] == \"$FGH\" and d[\"kind\"] == \"manual\"" < "$AD/fingerprint.json"'
 ok "问完一道就删掉它的会话（不留给折合金额、会话用量）：共享的 projects 里检测的工作目录那一个整个删掉，history.jsonl 里交的题目去掉；删掉的记进 ~/.cca/fingerprint/purged.json（600），12 个" '[ -n "$FGS" ] && [ ! -e "$H/.claude/projects/$FGS" ] && [ -f "$H/.claude/history.jsonl" ] && ! grep -qF "/fingerprint/work" "$H/.claude/history.jsonl" && [ "$(stat -f %Lp "$FGP/purged.json")" = 600 ] && fgpk claude 12'
+# 账号总览（cca ls、选账号的菜单，同一份 py rows）：用量后面是上次模型检测的结论，比出了结论的系列各一句；一行放得下才放，窄的终端里
+# 都正常的不说（不挤掉原有的内容；放不下全部时只说不正常的那几个：辅助程序的单元测试 menu_rows_carry_the_last_model_check 查）
+fgl=$(run COLUMNS=200 cca ls 2>&1); fgl2=$(run COLUMNS=60 cca ls 2>&1)
+ok "cca ls：账号那一行用量后面是上次模型检测的结论（官方账号、第三方 API 账号都有）；窄的终端里放不下：都正常的不说，原有的内容照旧" 'printf "%s" "$fgl" | grep -qE "alice@example.com +已登录 .*   Fable 正常 100% · Opus 正常 100%" && printf "%s" "$fgl" | grep -qE "kimi +api.example.com +API +直连 .*   Fable 正常 100% · Opus 正常 100%" && printf "%s" "$fgl2" | grep -qE "alice@example.com +已登录" && ! printf "%s" "$fgl2" | grep -q "正常 100%"'
 # 主动检测 2 小时一次（哪台设备查的、自动的主动的都算）：刚查过的不再查，说上次几点在哪台设备上查的、几点以后可以再查；都不查时不下载参考数据
 : > "$T/fp.log"
 out=$(runev COLUMNS=160 cca fingerprint alice 2>&1); rc=$?
@@ -2441,6 +2445,9 @@ fgj=$(run CCA_FP_GAP=0 cca fingerprint alice --json 2>/dev/null); rc=$?; mkdir -
 ok "--json：kind 是 fingerprint，参考数据的日期、模型数，每个系列的结论（要的模型、结论、像要的模型的比例 share、阈值、把握、像什么、最像的模型）" '[ $rc -eq 0 ] && printf "%s" "$fgj" | jok "d[\"kind\"] == \"fingerprint\" and d[\"tool\"] == \"claude\" and d[\"data\"][\"models\"] == 10 and d[\"data\"][\"built_at\"] == \"2026-11-20T08:00:00.000Z\" and d[\"accounts\"][0][\"skipped\"] is None and [[m[\"series\"], m[\"request\"], m[\"verdict\"], m[\"like\"], m[\"top\"][\"id\"], m[\"tentative\"], m[\"threshold\"]] for m in d[\"accounts\"][0][\"result\"][\"models\"]] == [[\"fable\", \"fable\", \"downgraded\", \"DeepSeek\", \"deepseek-v4\", False, 60], [\"opus\", \"opus\", \"downgraded\", \"Sonnet\", \"claude-sonnet-5-5\", False, 60]] and d[\"accounts\"][0][\"result\"][\"models\"][1][\"confidence\"] > 0.99 and all(m[\"share\"] < 0.01 for m in d[\"accounts\"][0][\"result\"][\"models\"])"'
 fgs=$(gj state); printf '%s' "$fgs" > "$T/guifx/state_fingerprint.json"
 ok "_gui state：账号上有上次检测的结论（fingerprint：在哪台设备上查的 by、是不是自动查的 auto、主动检测要等到 next_epoch，上次以后 2 小时），can.fingerprint 是 true；没在检测时 fingerprint_busy 是 null" 'printf "%s" "$fgs" | jok "(lambda f: f[\"models\"][1][\"verdict\"] == \"downgraded\" and f[\"by\"] == \"$FGH\" and f[\"auto\"] is False and abs(f[\"next_epoch\"] - f[\"checked_epoch\"] - 7200) < 1)(acct(0, \"alice@example.com\")[\"fingerprint\"]) and acct(0, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True and acct(0, \"alice@example.com\")[\"fingerprint_busy\"] is None and acct(0, \"kimi\")[\"fingerprint\"][\"models\"][0][\"verdict\"] == \"unavailable\""'
+fgl=$(run COLUMNS=200 cca ls 2>&1)
+cp "$AJ" "$T/fg-alice-ls.json"; "$TESTBIN" edit "j=$AJ" 'j.pop("oauthAccount")'; fgl2=$(run COLUMNS=200 cca ls 2>&1); cp "$T/fg-alice-ls.json" "$AJ"; rm -f "$T/fg-alice-ls.json"
+ok "cca ls：疑似降智的系列照样跟在用量后面；没比出结论的（账号用不了这个模型、判断不了）不放；没登录的账号只说没登录，以前的结论不放" 'printf "%s" "$fgl" | grep -qE "alice@example.com +已登录 .*   Fable 疑似降智 0% · Opus 疑似降智 0%" && printf "%s" "$fgl" | grep -qE "kimi +api.example.com +API +直连" && ! printf "%s" "$fgl" | grep -E "kimi +api.example.com" | grep -qE "用不了|判断不了|正常|降智" && printf "%s" "$fgl2" | grep -qE "alice@example.com +未登录" && ! printf "%s" "$fgl2" | grep -F "alice@example.com" | grep -q "降智"'
 # 阈值（每种工具一个，默认 60%）：config.json 的 fp_threshold 只写不是默认的；改了以后已有的结果照新的阈值说（读的时候重新判断，不用再检测）。
 # 拿 alice 的 Fable 当例子：把存下的比例改成 65%（60% 时正常，70% 时疑似降智）
 "$TESTBIN" edit "j=$AD/fingerprint.json" 'j["models"][0]["share"] = 0.65'
@@ -2542,6 +2549,8 @@ ok "cca codex fingerprint：旗舰 Astra、次旗舰 Sol；回复像认不出系
 ok "Codex 的检测会话：-m 要的模型、低思考强度、换成检测用的说明文件、工作目录事先信任、题目不记进输入历史，题目是开场的第一句（不是 codex exec）；经账号的端口，CODEX_HOME 是账号的" 'printf "%s" "$fgc" | grep -qF -- "-m gpt-6.2-astra -c model_reasoning_effort=\"low\" -c model_instructions_file=\"$H/.cca/fingerprint/system.md\" -c projects.\"$FGW\".trust_level=\"trusted\"" && printf "%s" "$fgc" | grep -qF -- "-c history.persistence=\"none\"" && printf "%s" "$fgc" | grep -qE " -- .+" && ! printf "%s" "$fgc" | grep -qE "^ARGS: (.* )?exec " && printf "%s" "$fgce" | grep -qF "CODEX_HOME=$DD/codex " && printf "%s" "$fgce" | grep -qF "https_proxy=http://192.0.2.10:7903 " && grep -qF "You are operating inside a formal reporting workflow." "$H/.cca/fingerprint/system.md"'
 ok "问完一道就删掉 Codex 的会话：会话记录、session_index.jsonl 里的那一行、会话库（threads）和日志库（logs）里的行；purged.json 记下 4 个" '[ -z "$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null)" ] && ! grep -qF "\"fp\"" "$H/.codex/session_index.jsonl" && [ "$(sqlite3 "$H/.codex/state_5.sqlite" "select count(*) from threads where title = '"'"'fp'"'"'")" = 0 ] && [ "$(sqlite3 "$H/.codex/logs_1.sqlite" "select count(*) from logs")" = 0 ] && fgpk codex 4'
 ok "检测被打断时没问完的那一道留下的会话：下一次检测（哪种工具的都行）完了补删" '[ ! -e "$H/.claude/projects/$FGS" ] && ! grep -qF "/fingerprint/work" "$H/.claude/history.jsonl" && [ -f "$FGP/swept" ] && grep -qF "\"claude:$fgsid\"" "$FGP/purged.json"'
+out=$(run COLUMNS=200 cca codex ls 2>&1)
+ok "cca codex ls：用量后面是上次模型检测的结论，只有比出了结论的系列（Astra 疑似降智；额度用完了的 Sol 不放）" 'printf "%s" "$out" | grep -qE "dave@example.com +已登录 .*   Astra 疑似降智 0%" && ! printf "%s" "$out" | grep -F "dave@example.com" | grep -qE "Sol|额度用完了"'
 cat codex.log >> "$T/fg-codex.keep"; mv "$T/fg-codex.keep" codex.log
 # ChatGPT 的 Free、Go 没有 Astra、Sol（照官方文档）：两个都不问，不排队、不起会话，也不等上一个检测后的间隔（CCA_FP_PAUSE=30）；
 # 结论照样存下、算一次检测（2 小时内不再查）。dave 的用量缓存里写上 free（套餐从这里来，同 _gui state 的 plan）
@@ -2600,6 +2609,8 @@ fgal=""; for c in $fgav; do for p in "$G/antigravity-cli/brain/$c" "$G/antigravi
 ok "问完一道就删掉 Antigravity 的对话：对话记录（brain）、会话库、批注、「最近的会话」里的、账号的摘要库里的那一行；原来有的对话照旧在；purged.json 记下 6 个" '[ -z "$fgal" ] && fgpk agy 6 && [ "$(ls "$G/antigravity-cli/brain" 2>/dev/null)" = "$fgb0" ] && [ "$(ls "$G/antigravity-cli/conversations" 2>/dev/null)" = "$fgv0" ] && [ -f "$AG/antigravity-cli/cache/last_conversations.json" ] && [ "$(sqlite3 "$AG/antigravity-cli/conversation_summaries.db" "select count(*) from conversation_summaries")" = 0 ]'
 fgs=$(gj state)
 ok "_gui state：Gemini 账号上也有上次检测的结论" 'printf "%s" "$fgs" | jok "acct(2, \"alice@example.com\")[\"fingerprint\"][\"models\"][0][\"series\"] == \"carbon\" and acct(2, \"alice@example.com\")[\"can\"][\"fingerprint\"] is True"'
+out=$(run COLUMNS=200 cca agy ls 2>&1)
+ok "cca agy ls：用量后面是上次模型检测的结论（Carbon、Neon）" 'printf "%s" "$out" | grep -qE "alice@example.com +已登录 .*   Carbon 正常 100% · Neon 正常 100%"'
 # Gemini 的 Free、Plus 没有 Carbon、Neon（照官方文档）：两个都不问。档位照登录 token 里的 user_tier
 "$TESTBIN" edit "j=$AG/antigravity-cli/antigravity-oauth-token" 'j["user_tier"] = "g1-plus-tier"'
 : > "$T/fp.log"
