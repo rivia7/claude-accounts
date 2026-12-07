@@ -1071,10 +1071,11 @@ fn in_the_emulator(t: &mut Ctx) {
     let e = r"(?:\^\[|\x1b)";
     app.wait("keys legacy", 30);
     h.expect_apart(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"), mark, r"<from-the-android>\r*\n");
-    // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u
+    // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u。最后是按键条上的
+    // 回车（「一直显示按键条」：键盘不在时才有的那一个；只要了消除歧义时回车照旧是 CR）：这一行交出去了，终端回显一个换行
     h.expect("<kitty>");
     app.wait("keys kitty", 60);
-    h.expect(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u"));
+    h.expect(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u[\r\n]"));
     // 接着实体键盘（adb 按的键和真的键盘一样先经输入法、再到终端）：F5、Ctrl+Shift+A 照协议写（kitty 的 1：CSI 15~、CSI 97;6u），
     // 单按下去的 Ctrl、Shift 不发什么；回车把这一行交出去（假客户端按行读，不交出去后面敲的 mouse 就对不上了）
     let mark = h.mark();

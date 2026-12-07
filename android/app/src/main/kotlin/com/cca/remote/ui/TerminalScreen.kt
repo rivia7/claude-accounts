@@ -64,6 +64,8 @@ import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -105,18 +107,19 @@ private val THIN_BAR = 36.dp
 
 /**
  * 一个会话的终端（iPhone 的 TerminalScreen）：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，
- * 可以重新接入。返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里有快捷键、全屏显示、选择文字、换一种接法
- * （只看 / 操作：重新接入）、断开。远程启动的会话另有「结束会话」（先问一句）。全屏显示（AppState.terminalFullScreen）时顶上那一栏、
- * 系统的状态栏和导航栏都收起来，只留终端和右上角的两个小按钮（进出全屏的动画见 Motion.kt）。整页总是深色（和 Mac App 里的终端一样）
+ * 可以重新接入。返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里有快捷键、一直显示按键条、全屏显示、选择文字、
+ * 换一种接法（只看 / 操作：重新接入）、断开。远程启动的会话另有「结束会话」（先问一句）。全屏显示（AppState.terminalFullScreen）时顶上那一栏、
+ * 系统的状态栏和导航栏都收起来，只留终端和右上角的两个小按钮（进出全屏的动画见 Motion.kt）。整页总是深色（和 Mac App 里的终端一样）。
+ * pinned 是「一直显示按键条」（AppState.keysPinned）
  */
 @Composable
-fun TerminalScreen(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean, covered: Boolean) {
-    CcaTheme(Appearance.Dark) { TerminalPage(model, t, full, demo, covered) }
+fun TerminalScreen(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean, covered: Boolean, pinned: Boolean) {
+    CcaTheme(Appearance.Dark) { TerminalPage(model, t, full, demo, covered, pinned) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean, covered: Boolean) {
+private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, demo: Boolean, covered: Boolean, pinned: Boolean) {
     val ui by t.ui.collectAsState()
     val config = LocalConfiguration.current
     val tablet = config.isTablet
@@ -147,7 +150,7 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
             !full,
             BarSide.Top,
             Modifier.fillMaxSize().windowInsetsPadding(termInsets(full)),
-            bar = { TopBar(model, t, ui, demo, view, onEnd = { confirmingEnd = true }, onSelect = select) },
+            bar = { TopBar(model, t, ui, demo, view, pinned, onEnd = { confirmingEnd = true }, onSelect = select) },
         ) {
             Column(Modifier.fillMaxSize()) {
                 // 全屏、旁边没有空着的那一截（没有挖孔的屏幕）：顶上空出细的一条放那两个小按钮（按钮另外盖在上面）
@@ -155,9 +158,12 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
                 Column(Modifier.weight(1f).fillMaxWidth().glide(full)) {
                     if (problem == null) StatusBar(model, t, ui, closable = full)
                     TermSurface(t, problem, Modifier.weight(1f).fillMaxWidth(), covered = covered, onSelect = select) { view = it }
-                    // 按键条：能打字、要了键盘、软键盘出来了（接着实体键盘时没有软键盘，按键条照样在下面）
+                    // 按键条（TermInput.keyBar）：「一直显示按键条」开着（默认）时能打字、没关掉的会话一直有，键盘不在时多一个回车；关着时
+                    // 要了键盘、软键盘出来了才有（接着实体键盘时没有软键盘，按键条照样在下面）
                     val v = view
-                    if (writable && v != null && v.wantsKeyboard && (WindowInsets.isImeVisible || config.hardKeys)) KeyBar(v, ui.session.info.tool, tablet)
+                    val typing = v != null && v.wantsKeyboard && (WindowInsets.isImeVisible || config.hardKeys)
+                    val bar = TermInput.keyBar(pinned, t.readOnly, ui.isOpen, ui.isClosed, typing)
+                    if (v != null && bar != TermInput.Bar.None) KeyBar(v, ui.session.info.tool, tablet, enter = bar == TermInput.Bar.KeysAndEnter)
                 }
             }
         }
@@ -246,7 +252,7 @@ internal fun TermSurface(
 /** 顶上那一栏（不全屏时）：返回、哪个会话（状态点、只看的眼睛）、在哪台电脑；收起键盘、结束会话、终端的菜单 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolean, view: TermView?, onEnd: () -> Unit, onSelect: () -> Unit) {
+private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolean, view: TermView?, pinned: Boolean, onEnd: () -> Unit, onSelect: () -> Unit) {
     TopAppBar(
         title = {
             Column(Modifier.semantics(mergeDescendants = true) {}) {
@@ -280,7 +286,7 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
             if (t.canEnd && ui.isOpen && !ui.ending) {
                 IconButton(onClick = onEnd, modifier = Modifier.semantics { endHint(onEnd) }) { GlyphIcon(Glyph.Stop) }
             }
-            TerminalMenu(model, t, ui, view, fullShown = false, onSelect = onSelect)
+            TerminalMenu(model, t, ui, view, fullShown = false, pinned = pinned, onSelect = onSelect)
         },
         windowInsets = WindowInsets(0, 0, 0, 0),
         colors = TopAppBarDefaults.topAppBarColors(
@@ -295,7 +301,8 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
 
 /**
  * 终端的菜单（整页终端的右上角；平板分栏里每一格的右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；
- * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
+ * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、一直显示按键条（pinned：AppState.keysPinned，开着时右边一个勾；
+ * 按键条留在终端下面，收起键盘以后也在；显示着的几个终端一起换，记着）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
  * 选择文字、粘贴（Android 才有的，长按终端弹的那一小条里也有：屏幕上的字放进一个能选的框里；能打字、剪贴板里有字时才有粘贴）、
  * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）、
  * 接着时怎么连着的（局域网直连 / 经服务器中转，不能点）。
@@ -308,6 +315,7 @@ internal fun TerminalMenu(
     ui: TermUi,
     view: TermView?,
     fullShown: Boolean,
+    pinned: Boolean,
     onSelect: () -> Unit,
     deck: List<TerminalSession>? = null,
 ) {
@@ -326,7 +334,7 @@ internal fun TerminalMenu(
             },
             modifier = Modifier.semantics {
                 contentDescription = "终端选项"
-                onClick(label = "快捷键、全屏显示、选择文字、粘贴、改成只看或可以操作、断开" + if (at >= 0) "、换位置" else "") {
+                onClick(label = "快捷键、按键条、全屏显示、选择文字、粘贴、改成只看或可以操作、断开" + if (at >= 0) "、换位置" else "") {
                     keys = false
                     open = true
                     true
@@ -340,7 +348,13 @@ internal fun TerminalMenu(
                     view?.press(it)
                 }
             } else {
-                if (!t.readOnly && ui.isOpen && view != null) MenuRow("快捷键", Glyph.Command, more = true) { keys = true }
+                if (!t.readOnly && ui.isOpen && view != null) {
+                    MenuRow("快捷键", Glyph.Command, more = true) { keys = true }
+                    MenuRow("一直显示按键条", Glyph.BarBottom, checked = pinned) {
+                        open = false
+                        model.setKeysPinned(!pinned)
+                    }
+                }
                 MenuRow(if (fullShown) "退出全屏" else "全屏显示", if (fullShown) Glyph.Contract else Glyph.Expand) {
                     open = false
                     model.toggleTerminalFullScreen()
@@ -397,9 +411,21 @@ internal fun SemanticsPropertyReceiver.endHint(onEnd: () -> Unit) {
     }
 }
 
-/** 菜单里的一项（终端的菜单、电脑的「⋯」、会话的长按菜单）：图标、字、下面一行小字；more：点了换成下一层（右边一个箭头） */
+/**
+ * 菜单里的一项（终端的菜单、电脑的「⋯」、会话的长按菜单）：图标、字、下面一行小字；more：点了换成下一层（右边一个箭头）；
+ * checked：一个开关（开着时右边一个勾，读屏念开着、关着；iPhone 的菜单里是打勾的那种）
+ */
 @Composable
-internal fun MenuRow(text: String, glyph: Glyph, sub: String? = null, more: Boolean = false, enabled: Boolean = true, color: Color? = null, onClick: () -> Unit) {
+internal fun MenuRow(
+    text: String,
+    glyph: Glyph,
+    sub: String? = null,
+    more: Boolean = false,
+    enabled: Boolean = true,
+    color: Color? = null,
+    checked: Boolean? = null,
+    onClick: () -> Unit,
+) {
     DropdownMenuItem(
         text = {
             if (sub == null) {
@@ -415,7 +441,12 @@ internal fun MenuRow(text: String, glyph: Glyph, sub: String? = null, more: Bool
         onClick = onClick,
         enabled = enabled,
         leadingIcon = { GlyphIcon(glyph, size = 20.dp, tint = color ?: LocalContentColor.current) },
-        trailingIcon = if (more) ({ GlyphIcon(Glyph.Chevron, size = 16.dp) }) else null,
+        trailingIcon = when {
+            more -> ({ GlyphIcon(Glyph.Chevron, size = 16.dp) })
+            checked == true -> ({ GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) })
+            else -> null
+        },
+        modifier = if (checked != null) Modifier.semantics { toggleableState = ToggleableState(checked) } else Modifier,
     )
 }
 

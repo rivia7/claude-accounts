@@ -38,6 +38,9 @@ enum class Glyph {
     // arrow.up.left.and.arrow.down.right、arrow.down.right.and.arrow.up.left、xmark.circle、doc.on.doc）
     Command, ArrowLeft, ArrowDown, ArrowUp, ArrowRight, KeyboardDown, Keyboard, Stop, Ellipsis, Expand, Contract, XCircle, Copy,
 
+    // 按键条上的回车（return）、终端的菜单里的「一直显示按键条」（rectangle.bottomthird.inset.filled）
+    Return, BarBottom,
+
     // 底下的五个位置（square.grid.2x2、chart.bar、dollarsign.circle、terminal、person.3）
     Grid, ChartBar, Dollar, Terminal, People,
 
@@ -279,6 +282,17 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
                     drawPath(poly(6f, 13f, 12f, 19f, 18f, 13f), c, style = s)
                 }
             }
+        }
+        Glyph.Return -> {
+            // 回车键上的那个箭头：从右上往下，拐向左
+            val s = Stroke(width = 2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            drawPath(poly(19f, 6f, 19f, 14f, 5f, 14f), c, style = s)
+            drawPath(poly(10f, 9f, 5f, 14f, 10f, 19f), c, style = s)
+        }
+        Glyph.BarBottom -> {
+            // 一块屏幕，下面三分之一是实心的一条
+            box(2.5f, 5f, 21.5f, 19f, 2.5f)
+            box(5.6f, 12.6f, 18.4f, 15.9f, 1f, fill = true)
         }
         Glyph.KeyboardDown -> {
             box(2.5f, 3f, 21.5f, 15f, 2f)

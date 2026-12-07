@@ -2,7 +2,7 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|widgets|widgets-more|account-fp` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
 /// account-fp 是同一页滚到「模型检测」，
 /// cost-sessions 是折合金额页上点进去的「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排；
@@ -10,7 +10,8 @@ import SwiftUI
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
 /// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘；iPhone 上只留后接入的那一个）；
-/// terminal-full、deck-full 是 terminal、deck 再全屏显示；
+/// terminal-full、deck-full 是 terminal、deck 再全屏显示；terminal-keys 是 terminal 再收起键盘（按键条留在终端下面、多一个回车），
+/// deck-keys 是 deck 换到能打字的那一格（按键条在几格下面）；带 `-keysPinned NO` 是「一直显示按键条」关着的样子（那一排贴在键盘上）；
 /// widgets、widgets-more 是照小组件的尺寸画的几个小组件（GlanceGallery，只在调试版里））。
 /// 截图、界面测试（`-test-…`，TestDriver）时不自己弹新手教程、更新了什么
 @main
@@ -159,9 +160,14 @@ struct CcaApp: App {
             // 同一页按金额排
             model.costSessionOrder = .usd
             model.costPath = NavigationPath([CostPage.sessions])
-        case "terminal", "terminal-full":
+        case "terminal", "terminal-full", "terminal-keys":
             if let p = model.peers.first, let s = model.listing(p)?.sessions.first { model.attach(s, on: p, readOnly: false) }
             if screen == "terminal-full" { model.setTerminalFullScreen(true) }
+            if screen == "terminal-keys" {
+                // 等键盘弹出来（iPhone 上一打开就弹）再收起：按键条留在终端下面（「一直显示按键条」），这时多一个回车
+                try? await Task.sleep(for: .seconds(2))
+                model.terminal?.hideKeyboard()
+            }
         case "launch":
             // 新建会话：头一台有启动器的电脑
             model.launchFor = model.peers.first { model.launcher($0) != nil }.map { LaunchTarget(peer: $0) }
@@ -199,7 +205,7 @@ struct CcaApp: App {
                let t = model.status(p)?.accounts.first(where: { $0.teamAliases.count >= 2 })?.teamAliases.last {
                 model.manage(.teamAliasAll(team: t.id, scope: nil), on: p)
             }
-        case "deck", "deck-full":
+        case "deck", "deck-full", "deck-keys":
             // iPad 分栏：右边并排显示两个终端（演示里能接入的头两个会话；iPhone 上是推进去的整页终端，接着的只有后接入的那一个）
             model.deckCells = 2
             var n = 0
@@ -213,6 +219,12 @@ struct CcaApp: App {
             if screen == "deck-full" {
                 try? await Task.sleep(for: .seconds(1))
                 model.setTerminalFullScreen(true)
+            }
+            // 换到能打字的那一格（先接入的）、收起键盘：按键条在几格下面（iPad 上没接实体键盘时本来就不弹键盘，按键条照样在）
+            if screen == "deck-keys", let t = model.terminals.first(where: { !$0.readOnly }) {
+                model.focus(t)
+                try? await Task.sleep(for: .seconds(1))
+                t.hideKeyboard()
             }
         #if DEBUG
         case "widgets", "widgets-more":

@@ -192,7 +192,7 @@ private fun TerminalDeck(model: AppModel, state: AppState, listShown: Boolean, o
                 }
                 val t = state.terminal
                 val v = t?.let { views[it] }
-                if (t != null && v != null) DeckKeys(t, v)
+                if (t != null && v != null) DeckKeys(t, v, state.keysPinned)
             }
         }
     }
@@ -497,7 +497,7 @@ private fun PaneHeader(
         if (t.canEnd && ui.isOpen && !ui.ending) {
             IconButton(onClick = onEnd, modifier = Modifier.semantics { endHint(onEnd) }) { GlyphIcon(Glyph.Stop, tint = Color.White) }
         }
-        TerminalMenu(model, t, ui, view, fullShown = state.terminalFullScreenShown, onSelect = onSelect, deck = state.terminals)
+        TerminalMenu(model, t, ui, view, fullShown = state.terminalFullScreenShown, pinned = state.keysPinned, onSelect = onSelect, deck = state.terminals)
         if (exitFullScreen) {
             IconButton(onClick = { model.setTerminalFullScreen(false) }, modifier = Modifier.semantics { contentDescription = "退出全屏" }) {
                 GlyphIcon(Glyph.Contract, tint = Color.White)
@@ -506,13 +506,18 @@ private fun PaneHeader(
     }
 }
 
-/** 按键条：正在用的那一格能打字、要了键盘、软键盘出来了（接着实体键盘时没有软键盘，按键条照样在下面） */
+/**
+ * 按键条：正在用的那一格的，放在几格下面（TermInput.keyBar，和整页的终端一样）。「一直显示按键条」开着（pinned，默认）时能打字、没关掉的
+ * 一直有，键盘不在时多一个回车；关着时要了键盘、软键盘出来了才有（接着实体键盘时没有软键盘，按键条照样在下面）
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DeckKeys(t: TerminalSession, v: TermView) {
+private fun DeckKeys(t: TerminalSession, v: TermView, pinned: Boolean) {
     val ui by t.ui.collectAsState()
-    if (!t.readOnly && ui.isOpen && v.wantsKeyboard && (WindowInsets.isImeVisible || LocalConfiguration.current.hardKeys)) {
-        CcaTheme(Appearance.Dark) { KeyBar(v, ui.session.info.tool, tablet = true) }
+    val typing = v.wantsKeyboard && (WindowInsets.isImeVisible || LocalConfiguration.current.hardKeys)
+    val bar = TermInput.keyBar(pinned, t.readOnly, ui.isOpen, ui.isClosed, typing)
+    if (bar != TermInput.Bar.None) {
+        CcaTheme(Appearance.Dark) { KeyBar(v, ui.session.info.tool, tablet = true, enter = bar == TermInput.Bar.KeysAndEnter) }
     }
 }
 

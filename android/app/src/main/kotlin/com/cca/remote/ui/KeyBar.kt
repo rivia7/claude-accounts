@@ -70,6 +70,12 @@ object KeyBarKeys {
         BarKey("Tab", "Tab", null, TermKey.tab, quiet = true),
     ) + "/@!?~|-".map { BarKey(it.toString(), it.toString(), null, TermKey(TermKey.Base.Char(it.code)), quiet = false) }
 
+    /**
+     * 回车（发出去；「换行」是 Ctrl+J，不发出去）：按键条在、键盘不在时才有（「一直显示按键条」开着、软键盘没出来、也没接着实体键盘：
+     * TermInput.keyBar），排在中间那一截最前面。键盘在时用键盘上的
+     */
+    val enter = BarKey("回车", null, Glyph.Return, TermKey(TermKey.Base.Enter), quiet = true)
+
     /** 右边钉着的方向键：按下就算，按住连发 */
     val arrows: List<BarKey> = listOf(
         BarKey("左", null, Glyph.ArrowLeft, TermKey(TermKey.Base.Left), quiet = true),
@@ -85,17 +91,20 @@ fun TermView.tap(k: BarKey) {
     if (key == null) ctrl = !ctrl else press(key)
 }
 
-/** 按键条的底色（键盘上面那一条：终端那一页总是深色） */
+/** 按键条的底色（终端下面、键盘上面那一条：终端那一页总是深色；iPhone 放在页面里的那一条是同一个颜色） */
 private val BAR = Color(0xFF26262A)
 
 /**
- * 终端的软键盘上面那一排键（iPhone 的 KeyBar）：手机键盘上没有、三个工具常用的键。左边钉着 Esc、Ctrl，右边钉着「快捷键」（这个会话的
+ * 终端下面的那一排键（iPhone 的 KeyBar）：手机键盘上没有、三个工具常用的键。左边钉着 Esc、Ctrl，右边钉着「快捷键」（这个会话的
  * 工具常用的快捷键：kit 的 Shortcuts）和方向键；中间这一截左右划得动。Ctrl 是粘的：点一下亮起来，下一个在键盘上打的字带上 Ctrl，
  * 用掉就灭；这一排别的键不带它。中间那一截手指在键上划是滚动，抬起来才算按；方向键按下就算、按住 0.45 秒以后连发。
- * 按了什么交给 TermView（tap、press）：照会话里的程序现在要的写法（kitty 键盘协议开没开）编成字节发出去
+ * 按了什么交给 TermView（tap、press）：照会话里的程序现在要的写法（kitty 键盘协议开没开）编成字节发出去。
+ *
+ * 出不出来见 TermInput.keyBar：「一直显示按键条」开着时（默认，终端的菜单里关得掉）软键盘收起来以后也在终端下面，不弹键盘也按得到
+ * 方向键、Esc、Tab（Antigravity 的 /btw、要选一项的那几问都是照方向键翻）；这时没有键盘上的回车，中间那一截最前面多一个回车（enter）
  */
 @Composable
-fun KeyBar(view: TermView, tool: String, tablet: Boolean) {
+fun KeyBar(view: TermView, tool: String, tablet: Boolean, enter: Boolean = false) {
     val host = LocalView.current
     val space = Arrangement.spacedBy(if (tablet) 8.dp else 4.dp)
 
@@ -117,6 +126,7 @@ fun KeyBar(view: TermView, tool: String, tablet: Boolean) {
             horizontalArrangement = space,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (enter) Key(KeyBarKeys.enter, tablet) { hit(KeyBarKeys.enter) }
             for (k in KeyBarKeys.middle) Key(k, tablet) { hit(k) }
         }
         Spacer(Modifier.width(if (tablet) 10.dp else 6.dp))

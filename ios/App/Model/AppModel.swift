@@ -190,6 +190,11 @@ final class AppModel {
         }
     }
     nonisolated static let deckChoices = [1, 2, 4]
+    /// 「一直显示按键条」（终端的菜单里，默认开，记在这台手机上）：按键条放在终端下面，软键盘收起来以后也在（不弹键盘也按得到方向键、
+    /// Esc、Tab、回车）；关掉以后和以前一样，那一排贴在键盘上、跟着键盘出来和收起（TerminalSurface.keysPinned、PinnedKeys）
+    var keysPinned: Bool {
+        didSet { UserDefaults.standard.set(keysPinned, forKey: "keysPinned") }
+    }
     var showSettings = false
     /// 「新建会话」那一页开着的：在哪台电脑上起、先选上哪个账号（nil 是没开）
     var launchFor: LaunchTarget?
@@ -305,6 +310,8 @@ final class AppModel {
         accountLayout = AccountLayout(rawValue: d.string(forKey: "accountLayout") ?? "") ?? .cards
         costDays = d.bool(forKey: "costDays")
         deckCells = Self.deckChoices.contains(d.integer(forKey: "deckCells")) ? d.integer(forKey: "deckCells") : 2
+        // 没记过的照默认（开）；启动参数 -keysPinned NO 也认（截图、测试用）
+        keysPinned = d.object(forKey: "keysPinned") == nil || d.bool(forKey: "keysPinned")
         costScope = CostScope(rawValue: d.string(forKey: "costScope") ?? "") ?? .all
         costSessionOrder = CostSessionOrder(rawValue: d.string(forKey: "costSessionOrder") ?? "") ?? .time
         let name = Texts.nonEmpty(d.string(forKey: "deviceName")) ?? Self.defaultName
@@ -1213,6 +1220,8 @@ final class TerminalSession: Identifiable, Hashable {
     @ObservationIgnored private var everOpen = false
     /// 回到前台以后的几秒（nudge）：挂起时断了的这会儿正重新接上，终端上面先不说「连接已断开，正在重新连接…」（quietlyReconnecting）
     private(set) var resuming = false
+    /// 显示着它的终端接着键盘（软键盘弹着，或者接着实体键盘：SizedTerminalView.onTyping）：这时页面里的那一条按键条不露出回车（PinnedKeys）
+    var typing = false
     /// 叫会话照这块屏幕排（全屏显示着：AppModel.syncFill）
     @ObservationIgnored private var filling = false
     @ObservationIgnored private var resumeTask: Task<Void, Never>?

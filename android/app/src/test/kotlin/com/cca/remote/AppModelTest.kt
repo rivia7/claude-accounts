@@ -134,6 +134,25 @@ class AppModelTest {
         }
     }
 
+    /** 「一直显示按键条」（终端的菜单里）：默认开着；关掉了记在设置里，重开 App 还是关着 */
+    @Test
+    fun keysPinnedIsKept() {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val prefs = MemPrefs()
+            val model = AppModel(prefs, { Listed() }, "我的 Android 手机", main)
+            assertTrue("默认开着", model.state.value.keysPinned)
+            runBlocking(main) { model.setKeysPinned(false) }
+            assertFalse(model.state.value.keysPinned)
+            assertEquals("0", prefs.get(AppModel.KEYS_PINNED))
+            assertFalse("记着", AppModel(prefs, { Listed() }, "我的 Android 手机", main).state.value.keysPinned)
+            runBlocking(main) { model.setKeysPinned(true) }
+            assertTrue(AppModel(prefs, { Listed() }, "我的 Android 手机", main).state.value.keysPinned)
+        } finally {
+            main.close()
+        }
+    }
+
     /** 点了「取消」：阻塞着等电脑的那条线程被中断（kit 的 pair 照没配成的收尾，不再存配对），页面回到没在配对 */
     @Test
     fun cancellingStopsTheWaitingPair() {

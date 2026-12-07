@@ -24,9 +24,10 @@ struct TerminalScreen: View {
                         .padding(.vertical, 4)
                 }
                 TerminalStatusBar(session: session, closable: full)
-                TerminalHost(session: session)
+                TerminalHost(session: session, keysPinned: model.keysPinned)
                     .background(Color(uiColor: TerminalSurface.background))
                     .accessibilityLabel("终端：" + Texts.sessionName(session.session))
+                PinnedKeys(session: session)
             }
             .overlay {
                 if full, let ear { FullScreenControls(session: session, ear: ear, insets: geo.safeAreaInsets) }
@@ -82,7 +83,8 @@ struct TerminalScreen: View {
 }
 
 /// 终端的菜单（整页终端的右上角；iPad 分栏里每一格的右上角，inDeck）：快捷键（这个会话的工具常用的，和软键盘上面那一排的
-/// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、换一种接法（那台电脑
+/// 「快捷键」一样，不弹键盘也能按；只看的、没接着的没有）、一直显示按键条（AppModel.keysPinned：打着勾时按键条在终端下面，收起键盘
+/// 以后也在；所有终端一起改，记着）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、换一种接法（那台电脑
 /// 只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）、接着时怎么连着的（局域网直连 /
 /// 经服务器中转，不能点）。接着的只有显示着的这几个，没有可以换过去的别的终端
 struct TerminalMenu: View {
@@ -103,6 +105,9 @@ struct TerminalMenu: View {
                     }
                 } label: {
                     Label("快捷键", systemImage: "command")
+                }
+                Toggle(isOn: Binding(get: { model.keysPinned }, set: { model.keysPinned = $0 })) {
+                    Label("一直显示按键条", systemImage: "rectangle.bottomthird.inset.filled")
                 }
             }
             Section {
@@ -145,7 +150,7 @@ struct TerminalMenu: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint(inDeck && model.terminals.count > 1 ? "快捷键、全屏显示、改成只看或可以操作、断开、换位置" : "快捷键、全屏显示、改成只看或可以操作、断开")
+        .accessibilityHint(inDeck && model.terminals.count > 1 ? "快捷键、按键条、全屏显示、改成只看或可以操作、断开、换位置" : "快捷键、按键条、全屏显示、改成只看或可以操作、断开")
     }
 
     /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）
@@ -155,6 +160,26 @@ struct TerminalMenu: View {
                 Text(s.title)
                 Text(s.key.label)
             }
+        }
+    }
+}
+
+/// 「一直显示按键条」开着时终端下面的那一条按键条（整页的终端；iPad 分栏里是正在用的那一格的，放在几格下面）：能打字、没关掉的会话
+/// 才有。软键盘弹着时跟着键盘的上沿（这一页让开键盘），收起来以后留在最下面，这时多一个回车（没有键盘上的那个可按）。关着时没有这一条：
+/// 那一排照旧贴在键盘上（TerminalSurface.keysPinned）。Android 一样（ui/TermInput.kt 的 keyBar）
+struct PinnedKeys: View {
+    @Environment(AppModel.self) private var model
+    let session: TerminalSession
+    /// 底色铺到哪几边的安全区外面：整页的终端铺到底、铺到两边（横着拿时刘海那一侧）；iPad 分栏里只铺到底（往两边铺会铺到左边的
+    /// 会话列表下面：那一栏是半透明的，透出一条深色）
+    var edges: Edge.Set = [.bottom, .horizontal]
+
+    var body: some View {
+        if model.keysPinned, !session.readOnly, !session.isClosed {
+            KeyBarHost(session: session, enter: !session.typing)
+                .frame(height: KeyBar.height)
+                .background(Color(uiColor: KeyBar.backdrop).ignoresSafeArea(.container, edges: edges))
+                .id(session.id)
         }
     }
 }

@@ -10,6 +10,10 @@ import UIKit
 /// controlModifier）；这一排别的键不带它。中间那一截手指在键上划是滚动，抬起来才算按（按下就算的话，划一下就敲出一个键）；
 /// 方向键按下就算、按住连发（和键盘的删除键一样）。
 ///
+/// 「一直显示按键条」开着时（默认，终端菜单里关得掉：AppModel.keysPinned）这一排不贴在键盘上，放在终端下面（alone：页面里的一条，
+/// PinnedKeys）：软键盘弹着时跟着键盘的上沿，收起来以后留在最下面，不弹键盘也按得到方向键、Esc、Tab（Antigravity 的 /btw、
+/// 要选一项的那几问都是照方向键翻）。这时没有键盘上的回车，中间那一截最前面多一个 ⏎（enter：键盘弹着时收起来）。
+///
 /// 这个文件不认识 SwiftTerm：按了什么交给 onPress，TerminalSurface 照会话里的程序现在要的写法（kitty 键盘协议开没开）编成字节发出去
 @MainActor
 final class KeyBar: UIInputView, UIInputViewAudioFeedback {
@@ -22,22 +26,38 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
         didSet { ctrlKey?.isSelected = ctrl }
     }
 
+    /// 放在页面里的那一条有回车（⏎）：软键盘没弹着、也没接着实体键盘时才露出来
+    var enter = false {
+        didSet { enterKey?.isHidden = !enter }
+    }
+
+    /// 这一排多高（iPad 上高一点）
+    static var height: CGFloat { UIDevice.current.userInterfaceIdiom != .pad ? 44 : 54 }
+    /// 放在页面里的那一条的底色（贴在键盘上的那一条是键盘的底：UIInputView 自己画）；Android 的按键条是同一个颜色
+    static let backdrop = UIColor(red: 0x26 / 255.0, green: 0x26 / 255.0, blue: 0x2a / 255.0, alpha: 1)
+
     private let tool: String
+    /// 放在页面里的那一条（不是键盘的一部分）
+    private let alone: Bool
     private let phone = UIDevice.current.userInterfaceIdiom != .pad
     private var ctrlKey: UIButton?
+    private var enterKey: UIButton?
     private var repeating: Timer?
+    /// 放在页面里的那一条按了键轻震一下（系统的按键声只给键盘里的视图）
+    private lazy var tick = UIImpactFeedbackGenerator(style: .light)
     #if DEBUG
     private var keys: [String: UIButton] = [:]
     #endif
 
-    private var barHeight: CGFloat { phone ? 44 : 54 }
+    private var barHeight: CGFloat { KeyBar.height }
     private var keyHeight: CGFloat { phone ? 34 : 40 }
 
-    init(tool: String) {
+    init(tool: String, alone: Bool = false) {
         self.tool = tool
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: UIDevice.current.userInterfaceIdiom != .pad ? 44 : 54),
-                   inputViewStyle: .keyboard)
+        self.alone = alone
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: KeyBar.height), inputViewStyle: alone ? .default : .keyboard)
         allowsSelfSizing = true
+        if alone { backgroundColor = KeyBar.backdrop }
         build()
     }
 
@@ -64,7 +84,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
     private func build() {
         let ctrlKey = key("Ctrl", quiet: true) { [weak self] in
             guard let self else { return }
-            UIDevice.current.playInputClick()
+            click()
             ctrl.toggle()
             onCtrl?(ctrl)
         }
@@ -86,9 +106,17 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
         for c in "/@!?~|-".unicodeScalars {
             words.append((String(c), nil, TermKey(.char(c))))
         }
-        let middle = row(words.map { w in
+        var mids = words.map { w in
             key(w.0, spoken: w.1, quiet: w.1 != nil || w.2.base == .tab || w.2 == .newline) { [weak self] in self?.press(w.2) }
-        })
+        }
+        if alone {
+            // 回车（发出去；「换行」是 Ctrl+J，不发出去）：键盘弹着时收起来（enter），键盘上有
+            let k = key(nil, symbol: "return", spoken: "回车", quiet: true) { [weak self] in self?.press(TermKey(.enter)) }
+            k.isHidden = !enter
+            enterKey = k
+            mids.insert(k, at: 0)
+        }
+        let middle = row(mids)
         let scroll = KeyScroll()
         scroll.showsHorizontalScrollIndicator = false
         scroll.delaysContentTouches = false
@@ -130,8 +158,13 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
     }
 
     private func press(_ k: TermKey) {
-        UIDevice.current.playInputClick()
+        click()
         onPress?(k)
+    }
+
+    /// 按了一个键：贴在键盘上的那一条是系统的按键声（照系统的设置），放在页面里的那一条轻震一下；连发的那几下不算
+    private func click() {
+        if alone { tick.impactOccurred() } else { UIDevice.current.playInputClick() }
     }
 
     /// 方向键：按下就算，按住 0.45 秒以后连发
@@ -206,9 +239,9 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback {
 
 #if DEBUG
 extension KeyBar {
-    /// TestDriver 用：像手指那样点一下这个键（按读屏念的找，没有另给的是键上的字；方向键是按下再抬起）
+    /// TestDriver 用：像手指那样点一下这个键（按读屏念的找，没有另给的是键上的字；方向键是按下再抬起）。收起来的键（键盘弹着时的回车）点不到
     func testTap(_ name: String) -> Bool {
-        guard let b = keys[name] else { return false }
+        guard let b = keys[name], !b.isHidden else { return false }
         if ["左", "下", "上", "右"].contains(name) { b.sendActions(for: .touchDown) }   // 方向键按下就算，抬起来停住连发
         b.sendActions(for: .touchUpInside)
         return true

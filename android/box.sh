@@ -613,6 +613,10 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		app --ez demo true --es screen terminal-view
 		said 'terminal ready' 30 >/dev/null || die "${d}：只看的终端没摆好"
 		shot "$d-terminal-view"
+		# 收起键盘以后按键条留在终端下面，多一个回车（「一直显示按键条」，默认开着）
+		app --ez demo true --es screen terminal-keys
+		said 'terminal ready' 30 >/dev/null || die "${d}：收起键盘的终端没摆好"
+		shot "$d-terminal-keys"
 		motion_check "$d" 1
 		app --ez demo true --es screen sorting
 		shot "$d-sorting"
@@ -785,7 +789,8 @@ tablet_shots() { # 平板（tablet）：横着（这台的屏幕本来是横的�
 	taskbar_settled
 	app --ez demo true --es screen sessions
 	shot "$d-sessions"
-	for s in deck deck-full; do
+	# deck-keys：换到能打字的那一格、收起键盘，按键条在几格下面（多一个回车）
+	for s in deck deck-full deck-keys; do
 		app --ez demo true --es screen "$s"
 		said 'terminal ready' 30 >/dev/null || die "${d}：${s} 没摆好"
 		shot "$d-$s"

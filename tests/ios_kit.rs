@@ -5,8 +5,8 @@
 //! - pair_list_attach_type、wrong_pin_and_used_code、session_ends、a_phone_renames_and_pastes、lan_direct_from_the_phone、
 //!   a_phone_launches_a_session、
 //!   a_phone_manages_the_host、pushes_reach_the_phone、accounts_reach_the_phone：整条路，手机那一头是 ios/tools/ccaguest（和 App 用的是同一份 CcaRemoteKit）
-//! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（软键盘上面那一排、
-//!   「快捷键」菜单：传统的写法、kitty 键盘协议）、通知、滚动，
+//! - in_the_simulator：模拟器里真的 App（要 Xcode；先跑 `bash ios/test.sh`，再带 CCA_IOS_SIM=1）：配对、接入、敲键（按键条、
+//!   「快捷键」菜单：传统的写法、kitty 键盘协议，收起键盘以后按键条上的回车）、通知、滚动，
 //!   登记推送、通知密钥在共用的钥匙串分组里、推来的那一份解得开，写给小组件的那一份（box 放上来的账号）在共用的分组里读得到，
 //!   返回会话列表就断开（服务器上不再算着这台手机、只推开着的会话的登记跟着改）
 //! - back_from_the_background：同样在模拟器里（CCA_IOS_SIM=1，三分钟上下）：切到别的 App 20 秒再回来，会话还接着、不重新接（在后台时
@@ -320,16 +320,18 @@ fn in_the_simulator(t: &mut Ctx) {
     said("typed");
     h.expect("<from-the-iphone>"); // box 上的会话收到了手机上敲的
 
-    // 软键盘上面那一排、「快捷键」菜单（-test-keys）：会话没开 kitty 键盘协议时是传统的写法，box 上的会话的终端把收到的回显出来
+    // 按键条、「快捷键」菜单（-test-keys）：会话没开 kitty 键盘协议时是传统的写法，box 上的会话的终端把收到的回显出来
     // （ESC 回显成 ^[）：Esc、⇧Tab（CSI Z）、/、↑（CSI A）、选模型（Claude Code 的 Alt+P：ESC p），换行（Ctrl+J：LF）把这一行交出去。
     // App 敲完那一行接着就按，不等会话回话（真的终端里也一样）：会话回的「<from-the-iphone>」那一行可能夹在这几个键的回显中间，先去掉它再认
     let e = r"(?:\^\[|\x1b)";
     said("keys legacy");
     h.expect_apart(&format!(r"{e}{e}\[Z/{e}\[A{e}p\r?\n"), mark, r"<from-the-iphone>\r*\n");
-    // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u
+    // 手机上敲 kitty：会话开了 kitty 键盘协议（像 Claude Code、Codex 那样），同样的键照协议写，换行是 Ctrl+J 的 CSI u。最后是按键条上的
+    // 回车（「一直显示按键条」：接着键盘时没有，App 收起键盘以后才点得到；只要了消除歧义时回车照旧是 CR）：这一行交出去了，终端回显一个换行。
+    // 收起键盘以后终端高了，会话照手机改一次大小（手机最后打的字）：假客户端说的那一行 <size …> 和回车的回显谁先谁后不一定，先去掉它再认
     h.expect("<kitty>");
     said("keys kitty");
-    h.expect(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u"));
+    h.expect_apart(&format!(r"{e}\[27u{e}\[9;2u{e}\[106;5u[\r\n]"), 0, r"<size \d+ \d+>\r\n");
     let mark = h.mark();
 
     // 会话里的钩子推一条通知：App 弹出来（调试版交给 TestDriver 说出来，不真的弹）；来自哪台机器是 App 自己写在副标题开头的

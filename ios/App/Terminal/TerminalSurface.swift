@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 // SwiftTerm 的来历和怎么编见 ios/Vendor/SwiftTerm-iOS/README.md（大部分源码和 Mac App 共用 macos/Vendor/SwiftTerm）。
 
 /// 终端画在哪：SwiftTerm 的 iOS 视图，加上它和 TerminalSession 之间的线。软键盘上面那一排换成 App 自己的（KeyBar：三个工具常用的键、
-/// 「快捷键」菜单；SwiftTerm 自带的那一排的 F1–F10、触摸模式、换键盘几个键用不上，还容易点错）。
+/// 「快捷键」菜单；SwiftTerm 自带的那一排的 F1–F10、触摸模式、换键盘几个键用不上，还容易点错）；「一直显示按键条」开着时（默认）
+/// 这一排不贴在键盘上，放在终端下面（keysPinned、pinnedBar：收起键盘以后也在）。
 /// 跟着 TerminalSession 活着（放在它的 `surface` 里）。终端里的内容只在 SwiftTerm 的缓冲区里（内存），不写文件、不进日志。
 ///
 /// 内容来自别的机器，不让它动这台手机：图形协议（Kitty、sixel）编 SwiftTerm 的时候就去掉了（和 Mac App 同一个脚本：
@@ -26,8 +27,20 @@ final class TerminalSurface {
     private let drop = ImageDrop()
     private var reported: (cols: Int, rows: Int)?
     private var sizing: DispatchWorkItem?
-    /// 软键盘上面那一排（只看的没有：不弹键盘）
+    /// 软键盘上面那一排（只看的没有：不弹键盘）：「一直显示按键条」关着时贴在键盘上（inputAccessoryView）
     private var keyBar: KeyBar?
+    /// 同样的一排，放在页面里的那一条（「一直显示按键条」开着时用它：KeyBarHost；用到了才建）
+    private var pinned: KeyBar?
+    private let tool: String
+    /// 「一直显示按键条」（AppModel.keysPinned，TerminalHost 照它设）：开着时那一排在页面里（pinnedBar），键盘上不再贴一条；
+    /// 关着时和以前一样贴在键盘上、跟着键盘出来和收起
+    var keysPinned = false {
+        didSet {
+            guard keysPinned != oldValue else { return }
+            view.inputAccessoryView = keysPinned ? nil : keyBar
+            if view.isFirstResponder { view.reloadInputViews() }
+        }
+    }
     #if DEBUG
     /// TestDriver 用：终端照多大排了（`shown 列 行`）、报给会话的这台手机的窗口大小（`natural 列 行`）
     static var sizeSpy: ((String) -> Void)?
@@ -51,6 +64,7 @@ final class TerminalSurface {
 
     private init(_ s: TerminalSession) {
         session = s
+        tool = s.session.info.tool
         view = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), font: Self.font)
         view.changeScrollback(Self.scrollback)
         box = TerminalBox(terminal: view)
@@ -78,15 +92,14 @@ final class TerminalSurface {
         view.terminalDelegate = bridge
         bridge.surface = self
         if !s.readOnly {
-            let bar = KeyBar(tool: s.session.info.tool)
-            bar.onPress = { [weak self] k in self?.sendKey(k) }
-            bar.onCtrl = { [weak view] on in view?.controlModifier = on }
-            // SwiftTerm 用掉了粘着的 Ctrl（软键盘上打了一个字）：那一排的 Ctrl 跟着灭（通知中心不留着 bar，它没了自己就不调了）
-            NotificationCenter.default.addObserver(bar, selector: #selector(KeyBar.ctrlUsed), name: .terminalViewControlModifierReset, object: view)
+            let bar = makeBar(alone: false)
             view.inputAccessoryView = bar
             keyBar = bar
         }
         view.onKey = { [weak self] k in self?.sendKey(k) }
+        view.onTyping = { [weak s] on in
+            if s?.typing != on { s?.typing = on }
+        }
         // 贴图片（docs/dev/remote.md「贴图片」，和 Mac App 一样）：剪贴板里只有图片时「粘贴」、⌘V 贴的是图片；拖进来的一张图片也贴。
         // 经会话的通道送给宿主，宿主存下来、把路径敲给里面的程序。会话收图片（SessionInfo.canImage）、能操作、接着时才贴
         view.pasteImage = { [weak self] in
@@ -106,6 +119,33 @@ final class TerminalSurface {
         }
         s.sizeSink = { [weak box] c, r in box?.hostSized(cols: c, rows: r) }
         if let h = s.hostSize { box.hostSized(cols: h.cols, rows: h.rows) }
+    }
+
+    /// 一条按键条（贴在键盘上的、放在页面里的各一条）：按了什么照会话里的程序现在要的写法发；Ctrl 是粘的，两条一起亮、一起灭
+    private func makeBar(alone: Bool) -> KeyBar {
+        let bar = KeyBar(tool: tool, alone: alone)
+        bar.onPress = { [weak self] k in self?.sendKey(k) }
+        bar.onCtrl = { [weak self] on in self?.latch(on) }
+        // SwiftTerm 用掉了粘着的 Ctrl（软键盘上打了一个字）：那一排的 Ctrl 跟着灭（通知中心不留着 bar，它没了自己就不调了）
+        NotificationCenter.default.addObserver(bar, selector: #selector(KeyBar.ctrlUsed), name: .terminalViewControlModifierReset, object: view)
+        return bar
+    }
+
+    /// 点了 Ctrl（亮、灭）：下一个在键盘上打的字带不带 Ctrl（SwiftTerm 的 controlModifier），两条按键条跟着
+    private func latch(_ on: Bool) {
+        view.controlModifier = on
+        keyBar?.ctrl = on
+        pinned?.ctrl = on
+    }
+
+    /// 放在页面里的那一条按键条（KeyBarHost；只看的没有）
+    var pinnedBar: KeyBar? {
+        guard !view.readOnly else { return nil }
+        if let pinned { return pinned }
+        let bar = makeBar(alone: true)
+        bar.ctrl = view.controlModifier
+        pinned = bar
+        return bar
     }
 
     /// 这块地方的大小定了：告诉 TerminalSession 照平常的字号放得下几列几行（头一次就是接入）。键盘弹出、收起、转屏时一路在变，
@@ -189,13 +229,14 @@ final class TerminalSurface {
         view.testDrag(rows: rows)
     }
 
-    /// TestDriver 用：点软键盘上面那一排的这个键、「快捷键」菜单里的这一项（KeyBar.testTap、testShortcut）
+    /// TestDriver 用：点按键条（现在用着的那一条：贴在键盘上的，「一直显示按键条」开着时是页面里的）的这个键、「快捷键」菜单里的
+    /// 这一项（KeyBar.testTap、testShortcut）
     func testTap(_ name: String) -> Bool {
-        keyBar?.testTap(name) ?? false
+        (keysPinned ? pinnedBar : keyBar)?.testTap(name) ?? false
     }
 
     func testShortcut(_ title: String) -> Bool {
-        keyBar?.testShortcut(title) ?? false
+        (keysPinned ? pinnedBar : keyBar)?.testShortcut(title) ?? false
     }
 
     /// TestDriver 用：会话里的程序开了 kitty 键盘协议
@@ -407,8 +448,10 @@ final class SizedTerminalView: TerminalView {
         super.didMoveToWindow()
         if window != nil {
             installWheel()
+            onTyping?(isFirstResponder)
         } else {
             endRoll()
+            onTyping?(false)   // 不在窗口里了：键盘不在它上面了
         }
     }
 
@@ -421,12 +464,22 @@ final class SizedTerminalView: TerminalView {
     /// 最近接了键盘的那个终端：它还接着时键盘正弹着，App 自己接键盘时照样接过来（TerminalSurface.autoFocus）
     static weak var holder: SizedTerminalView?
 
+    /// 接着键盘（第一响应者：软键盘弹着，或者接着实体键盘）、不接了：页面里的那一条按键条照它露出、收起回车（TerminalSession.typing）
+    var onTyping: ((Bool) -> Void)?
+
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok {
             Self.holder = self
             onFocus?()
+            onTyping?(true)
         }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onTyping?(false) }
         return ok
     }
 
@@ -1075,18 +1128,40 @@ struct TerminalHost: UIViewRepresentable {
     let session: TerminalSession
     /// 一出来就接键盘（不是只看的话）：整页的终端总是；iPad 分栏里只有正在用的那一格。iPad 上没接实体键盘时不弹（TerminalSurface.autoFocus）
     var autofocus = true
+    /// 「一直显示按键条」（AppModel.keysPinned）：开着时键盘上不贴那一排（它在终端下面：PinnedKeys）
+    var keysPinned = false
     /// 接了键盘（点了它）时告诉谁：iPad 分栏里那一格算正在用的
     var onFocus: (() -> Void)?
 
     func makeUIView(context: Context) -> UIView {
         let s = TerminalSurface.of(session)
         s.view.onFocus = onFocus
+        s.keysPinned = keysPinned
         if autofocus { DispatchQueue.main.async { s.autoFocus() } }
         return s.box
     }
 
     func updateUIView(_ view: UIView, context: Context) {
-        TerminalSurface.of(session).view.onFocus = onFocus
+        let s = TerminalSurface.of(session)
+        s.view.onFocus = onFocus
+        s.keysPinned = keysPinned
+    }
+}
+
+/// 按键条放进 SwiftUI（「一直显示按键条」开着时终端下面的那一条：PinnedKeys）：视图是 TerminalSurface 留着的那一个。
+/// enter：软键盘没弹着、也没接着实体键盘（没有回车键可按）时露出 ⏎
+struct KeyBarHost: UIViewRepresentable {
+    let session: TerminalSession
+    var enter = false
+
+    func makeUIView(context: Context) -> UIView {
+        guard let bar = TerminalSurface.of(session).pinnedBar else { return UIView() }
+        bar.enter = enter
+        return bar
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        (view as? KeyBar)?.enter = enter
     }
 }
 

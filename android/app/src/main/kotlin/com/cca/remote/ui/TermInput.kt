@@ -23,6 +23,21 @@ object TermInput {
     fun popsKeyboard(tablet: Boolean, windowed: Boolean, hardKeys: Boolean, keyboardUp: Boolean): Boolean =
         !(tablet || windowed) || hardKeys || keyboardUp
 
+    /** 按键条出不出来（keyBar）：没有；有；有，中间那一截最前面另有一个回车 */
+    enum class Bar { None, Keys, KeysAndEnter }
+
+    /**
+     * 按键条出不出来、带不带回车（iPhone 的 PinnedKeys）。pinned 是「一直显示按键条」（AppState.keysPinned，默认开）；typing 是键盘在
+     * （要了键盘，而且软键盘出来了或者接着实体键盘：有回车可按）。开着时能打字、没关掉的会话一直有（正在接、断了在重新连接时也在：
+     * 不然每断一次终端的大小要变两回），键盘不在时多一个回车（不弹键盘也发得出去）；关着时照以前的：接着、键盘在时才有，没有回车
+     */
+    fun keyBar(pinned: Boolean, readOnly: Boolean, open: Boolean, closed: Boolean, typing: Boolean): Bar =
+        when {
+            readOnly -> Bar.None
+            pinned -> if (closed) Bar.None else if (typing) Bar.Keys else Bar.KeysAndEnter
+            else -> if (open && typing) Bar.Keys else Bar.None
+        }
+
     /**
      * 输入法提交的一段字：单独一个换行是回车（发出去）；带着换行的一段（粘贴）回 null，交给页面照括号粘贴模式发（xterm.js 的 paste）。
      * ctrl：按键条上的 Ctrl 亮着，头一个字带上 Ctrl（用掉就灭，外面管）。程序开了 kitty 的「所有键都用转义序列」（8）时每个字都照协议编

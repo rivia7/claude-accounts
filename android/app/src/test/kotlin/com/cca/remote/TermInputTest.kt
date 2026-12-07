@@ -44,6 +44,24 @@ class TermInputTest {
         }
     }
 
+    /** 按键条出不出来、带不带回车（TermInput.keyBar；iPhone 的 PinnedKeys 一样）：「一直显示按键条」默认开着 */
+    @Test
+    fun keyBarShown() {
+        val bar = { pinned: Boolean, open: Boolean, closed: Boolean, typing: Boolean ->
+            TermInput.keyBar(pinned, readOnly = false, open = open, closed = closed, typing = typing)
+        }
+        assertEquals("开着、键盘没出来：按键条照样在终端下面，多一个回车", TermInput.Bar.KeysAndEnter, bar(true, true, false, false))
+        assertEquals("开着、键盘在：用键盘上的回车", TermInput.Bar.Keys, bar(true, true, false, true))
+        assertEquals("开着、正在接或者断了在重新连接：照样在（终端的大小不跟着变）", TermInput.Bar.KeysAndEnter, bar(true, false, false, false))
+        assertEquals("开着、会话关掉了：没有", TermInput.Bar.None, bar(true, false, true, false))
+        assertEquals("关着、键盘在：和以前一样", TermInput.Bar.Keys, bar(false, true, false, true))
+        assertEquals("关着、键盘没出来：没有", TermInput.Bar.None, bar(false, true, false, false))
+        assertEquals("关着、没接着：没有", TermInput.Bar.None, bar(false, false, false, true))
+        for (pinned in listOf(false, true)) for (typing in listOf(false, true)) {
+            assertEquals("只看的不打字：没有按键条", TermInput.Bar.None, TermInput.keyBar(pinned, readOnly = true, open = true, closed = false, typing = typing))
+        }
+    }
+
     @Test
     fun typedText() {
         assertEquals("abc 中文", s(TermInput.typed("abc 中文", false, legacy)))

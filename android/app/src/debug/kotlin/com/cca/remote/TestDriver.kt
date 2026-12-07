@@ -83,9 +83,10 @@ import kotlin.math.roundToLong
  * 让 App 自己摆好界面、走一遍（不点界面），结果一行一行打到 logcat（标签 cca-test）：
  * - --es run 记号：先说一句 run 记号，读 logcat 的从这一句往后认（不靠清掉 logcat：有的系统上 logcat -c 时不时清不掉）
  * - --ez demo true：进演示模式；--es screen pair|pair-confirm|pair-done|pair-failed|sorting|sessions|settings|licenses：摆出那一页
- *   （sorting 是会话列表在排序，sessions 是不在排序：都换到底下的「远程会话」）；terminal|terminal-full|terminal-view：（演示模式里）接入第一台电脑的会话，
- *   terminal-full 再全屏显示，terminal-view 接的是只让看的那个，等演示的输出放完 → terminal ready；deck|deck-full：（平板分栏）最多两格，接入各台
- *   电脑能接的头两个会话（后接的那一格是正在用的），deck-full 再全屏显示 → terminal ready（不够宽是 terminal fail narrow）
+ *   （sorting 是会话列表在排序，sessions 是不在排序：都换到底下的「远程会话」）；terminal|terminal-full|terminal-view|terminal-keys：（演示模式里）
+ *   接入第一台电脑的会话，terminal-full 再全屏显示，terminal-view 接的是只让看的那个，terminal-keys 再收起键盘（按键条留在终端下面、多一个回车），
+ *   等演示的输出放完 → terminal ready；deck|deck-full|deck-keys：（平板分栏）最多两格，接入各台电脑能接的头两个会话（后接的那一格是正在用的），
+ *   deck-full 再全屏显示，deck-keys 换到能打字的那一格、收起键盘（按键条在几格下面）→ terminal ready（不够宽是 terminal fail narrow）
  * - --es screen accounts|account|account-cost|account-fp|stats|cost|cost-sessions|cost-sessions-usd|sharing（照 iPhone 的 -screen）：换到底下那一页
  *   （accounts 是总览，account 是总览里推进去的一个账号，account-cost 是从折合金额页点进去的那一个，account-fp 是同一页滚到「模型检测」，
  *   cost-sessions 是折合金额页上点进去的「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排）
@@ -214,8 +215,8 @@ object TestDriver {
             "accounts", "account", "account-cost", "account-fp", "stats", "cost", "cost-sessions", "cost-sessions-usd", "sharing", "manage-ask",
             "alias-teams", "alias-ask" ->
                 accountPage(model, e, screen)
-            "terminal", "terminal-full", "terminal-view" -> demoTerminal(model, e.getString("screen") ?: "")
-            "deck", "deck-full" -> demoDeck(model, screen)
+            "terminal", "terminal-full", "terminal-view", "terminal-keys" -> demoTerminal(model, e.getString("screen") ?: "")
+            "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
             "launch", "reorder", "list-manage", "toast" -> remotePage(model, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
@@ -542,7 +543,7 @@ object TestDriver {
         return t
     }
 
-    /** 截图用（演示模式）：接入第一台电脑的一个会话（terminal-view 是只让看的那个），等演示的输出放完 */
+    /** 截图用（演示模式）：接入第一台电脑的一个会话（terminal-view 是只让看的那个），等演示的输出放完；terminal-keys 再收起键盘 */
     private suspend fun demoTerminal(model: AppModel, screen: String) {
         val view = screen == "terminal-view"
         var target: Pair<Peer, RemoteSession>? = null
@@ -558,12 +559,19 @@ object TestDriver {
         if (screen == "terminal-full") model.setTerminalFullScreen(true)
         // 演示的输出一段一段地放，五秒多放完
         delay(6_500)
+        if (screen == "terminal-keys") hideKeys(model)
         say("terminal ready")
+    }
+
+    /** 收起键盘（正在用的那个终端）：按键条留在终端下面（「一直显示按键条」），这时多一个回车；等它排好 */
+    private suspend fun hideKeys(model: AppModel) {
+        (model.state.value.terminal?.surface as? TermView)?.hideKeyboard()
+        delay(1_000)
     }
 
     /**
      * 截图用（演示模式，平板分栏）：最多两格，接入各台电脑能接的会话里头两个（后接的那一格是正在用的），deck-full 再全屏显示，等演示的输出
-     * 放完
+     * 放完；deck-keys 再换到能打字的那一格、收起键盘
      */
     private suspend fun demoDeck(model: AppModel, screen: String) {
         for (i in 0 until 50) {
@@ -583,6 +591,11 @@ object TestDriver {
             model.setTerminalFullScreen(true)
         }
         delay(6_500)
+        if (screen == "deck-keys") {
+            model.state.value.terminals.firstOrNull { !it.readOnly }?.let { model.focus(it) }
+            delay(500)
+            hideKeys(model)
+        }
         say("terminal ready")
     }
 
@@ -801,15 +814,19 @@ object TestDriver {
             say("keys fail no_key")
             return false
         }
-        // 开了 kitty 键盘协议的换行不是 LF：再敲一个回车把这一行交出去（不然留在那头的行缓冲里，后面敲的命令就对不上了）
-        t.send(utf8("\r"))
+        // 开了 kitty 键盘协议的换行不是 LF：再按一下按键条上的回车把这一行交出去（不然留在那头的行缓冲里，后面敲的命令就对不上了）。
+        // 那个回车出不出来是界面照 TermInput.keyBar 定的（TermInputTest），这里像别的键一样直接按
+        if (!v.tapAll("回车")) {
+            say("keys fail no_key")
+            return false
+        }
         say("keys kitty")
         return true
     }
 
     /** 像手指那样依次点按键条上的这几个键（按读屏念的找，没有另给的是键上的字）；有一个找不到回 false */
     private fun TermView.tapAll(vararg names: String): Boolean {
-        val bar = listOf(KeyBarKeys.esc, KeyBarKeys.ctrl) + KeyBarKeys.middle + KeyBarKeys.arrows
+        val bar = listOf(KeyBarKeys.esc, KeyBarKeys.ctrl, KeyBarKeys.enter) + KeyBarKeys.middle + KeyBarKeys.arrows
         for (n in names) tap(bar.firstOrNull { it.name == n } ?: return false)
         return true
     }

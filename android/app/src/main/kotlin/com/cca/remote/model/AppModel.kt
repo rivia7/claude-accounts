@@ -152,6 +152,11 @@ data class AppState(
     val wide: Boolean = false,
     /** 分栏里最多同时显示几个终端（1、2、4：右上角选，记着） */
     val deckCells: Int = 2,
+    /**
+     * 「一直显示按键条」（终端的菜单里，默认开，记着；iPhone 的 keysPinned）：按键条一直在终端下面，软键盘收起来以后也在（不弹键盘也按得到
+     * 方向键、Esc、Tab、回车）；关掉以后和以前一样，要了键盘、软键盘出来了（或者接着实体键盘）才有（TermInput.keyBar）
+     */
+    val keysPinned: Boolean = true,
     /** 这个 App 的版本（BuildConfig.VERSION_NAME）：和配对的电脑说的新版本比（appUpdate） */
     val appVersion: String = "",
     /** 点过「以后再说」的那个新版本（记在设置里）：会话列表上面不再提示它，有更新的再提示 */
@@ -382,6 +387,7 @@ class AppModel(
                 accountTool = prefs.get(ACCOUNT_TOOL) ?: "claude", accountPlan = prefs.get(ACCOUNT_PLAN) ?: "",
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
                 deckCells = prefs.get(DECK_CELLS)?.toIntOrNull()?.takeIf { it in DECK_CHOICES } ?: 2,
+                keysPinned = prefs.get(KEYS_PINNED) != "0",
             ),
         )
         state = mutable.asStateFlow()
@@ -418,6 +424,7 @@ class AppModel(
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, costSessionOrder = it.costSessionOrder, accountTool = it.accountTool,
                 accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
+                keysPinned = it.keysPinned,
             )
         }
         updatePolling()
@@ -1331,6 +1338,12 @@ class AppModel(
         mutable.update { it.copy(accountLayout = l) }
     }
 
+    /** 「一直显示按键条」开、关（终端的菜单里）：记着，显示着的几个终端一起换 */
+    fun setKeysPinned(on: Boolean) {
+        prefs.set(KEYS_PINNED, if (on) "1" else "0")
+        mutable.update { it.copy(keysPinned = on) }
+    }
+
     // ---- 提示
 
     /** 底下浮出一句提示：5 秒后自己消失 */
@@ -1429,6 +1442,7 @@ class AppModel(
         // 底下的几页、总览的筛选、折合金额怎么看、分栏里最多几格（键和 iPhone 的 UserDefaults 一样）
         const val TAB = "tab"
         const val DECK_CELLS = "deckCells"
+        const val KEYS_PINNED = "keysPinned"
 
         /** 分栏里最多同时显示几个终端可以选的（iPhone 的 deckChoices） */
         val DECK_CHOICES = listOf(1, 2, 4)

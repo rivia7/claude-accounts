@@ -145,7 +145,7 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, routeAsk: String?, ro
         val overlay = if (state.wide) null else state.terminal
         overlay?.let { lastTerm.value = it }
         AnimatedVisibility(overlay != null, enter = slideInHorizontally(tween(280)) { it }, exit = slideOutHorizontally(tween(280)) { it }) {
-            lastTerm.value?.let { TerminalScreen(model, it, state.terminalFullScreenShown, state.demo, state.overlaid) }
+            lastTerm.value?.let { TerminalScreen(model, it, state.terminalFullScreenShown, state.demo, state.overlaid, state.keysPinned) }
         }
         // 新建会话、调整顺序：盖在上面的一整页（iPhone 是弹出的一页），收起来的那一段动画里画的还是刚才那一页
         val lastLaunch = remember { mutableStateOf<LaunchTarget?>(null) }

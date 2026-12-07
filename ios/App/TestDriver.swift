@@ -15,8 +15,10 @@ import UIKit
 /// - `-test-open <链接>`：当成点了小组件、别处的链接（AppModel.open），再看 10 秒有没有终端显示出来 → `opened 会话编号` / `opened none`
 ///   （被系统关掉以后再打开时先点了链接的：照用户点的，不接回记着的终端）
 /// - `-test-type <文字>`：接上以后敲进去（\r 结尾）
-/// - `-test-keys`：（敲完以后）点软键盘上面那一排的 Esc、⇧Tab、/、↑，「快捷键」菜单里的「选模型」（Claude Code 的 Alt+P），再点「换行」→
-///   `keys legacy`；然后敲 `kitty`（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，点 Esc、⇧Tab、换行再敲一个 \r → `keys kitty`
+/// - `-test-keys`：（敲完以后）点按键条（「一直显示按键条」默认开着：终端下面的那一条）的 Esc、⇧Tab、/、↑，「快捷键」菜单里的「选模型」
+///   （Claude Code 的 Alt+P），再点「换行」→ `keys legacy`；然后敲 `kitty`（\r 结尾：假的客户端照它开 kitty 键盘协议），等终端开了，
+///   点 Esc、⇧Tab、换行；接着键盘时那一条没有回车（`keys fail enter_shown`），收起键盘以后才有：点它把这一行交出去 → `keys kitty`
+///   （收起键盘以后还点不到是 `keys fail no_enter`）
 /// - `-test-note`：会话推来的通知不真的弹（不要权限），说出来 → `note 标题|副标题|正文`
 /// - `-test-wheel`：（敲完以后）等会话开了鼠标上报，当成手指往下拖了三行 → `wheel`（会话那头收到三格往上的滚轮，一次写过去）
 /// - `-test-swipe`：（滚轮以后）等会话里的程序（假的客户端的 scroll：第 0 行是「scroll ready」）画出来，当成手指在当中往下拖 12 行
@@ -372,7 +374,7 @@ enum TestDriver {
         return out
     }
 
-    /// 软键盘上面那一排、「快捷键」菜单：照会话里的程序现在要的写法发（宿主那头的终端把收到的回显出来，测试照它对）
+    /// 按键条、「快捷键」菜单：照会话里的程序现在要的写法发（宿主那头的终端把收到的回显出来，测试照它对）
     private static func keys(_ t: TerminalSession) async -> Bool {
         let s = TerminalSurface.of(t)
         guard ["Esc", "Shift Tab", "/", "上"].allSatisfy({ s.testTap($0) }), s.testShortcut("选模型"), s.testTap("换行") else {
@@ -394,8 +396,24 @@ enum TestDriver {
             say("keys fail no_key")
             return false
         }
-        // 开了 kitty 键盘协议的换行不是 LF：再敲一个回车把这一行交出去（不然留在那头的行缓冲里，后面敲的命令就对不上了）
-        t.send(Bytes("\r".utf8))
+        // 开了 kitty 键盘协议的换行不是 LF：再按一下回车把这一行交出去（不然留在那头的行缓冲里，后面敲的命令就对不上了）。回车在终端下面的
+        // 那一条按键条上（「一直显示按键条」，默认开着）：接着键盘时没有（键盘上有），收起键盘以后才有
+        t.showKeyboard()
+        try? await Task.sleep(for: .milliseconds(300))
+        guard s.keysPinned, t.typing, !s.testTap("回车") else {
+            say("keys fail enter_shown")
+            return false
+        }
+        t.hideKeyboard()
+        var entered = false
+        for _ in 0..<30 where !entered {
+            try? await Task.sleep(for: .milliseconds(100))
+            entered = !t.typing && s.testTap("回车")
+        }
+        guard entered else {
+            say("keys fail no_enter")
+            return false
+        }
         say("keys kitty")
         return true
     }

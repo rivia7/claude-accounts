@@ -50,7 +50,7 @@
     （`pressedCtrlC`）：接入端在重连的那一阵认它退出（70），App 看到 70、一分钟内在这个终端里按过 ⌃C 就关掉终端（`quitByCtrlC`：重连时问服务器、连、握手是阻塞着做的，
     最晚半分钟才看到按键）。会话里的程序自己用 70 退出的不关（没按过），照「已断开，会话仍在运行」说。「关闭」按钮的说明里写着 ⌃C
   - iPhone / iPad（`TerminalSession.keysReach`、`onCtrlC`；CcaRemoteKit 的 `KeyEncoder.isCtrlC`，认的和 `keys.rs` 一样）：只看的、正在接、断着、结束了按 Ctrl+C 是关掉
-    （`closeTerminal`：iPhone 上回到列表，iPad 分栏里拿掉那一格）。终端接着键盘时（软键盘上面那一排粘的 Ctrl 加 c、实体键盘）在 `TerminalSurface.typed` 里认；
+    （`closeTerminal`：iPhone 上回到列表，iPad 分栏里拿掉那一格）。终端接着键盘时（按键条上粘的 Ctrl 加 c、实体键盘）在 `TerminalSurface.typed` 里认；
     只看的终端不接键盘，实体键盘的 ⌃C 到不了它，这一页另放一个看不见的按钮接（`ctrlCCloses`：`.keyboardShortcut("c", modifiers: .control)`；送得到时不放，
     不然它抢在 SwiftTerm 前面；iPad 分栏里只放在正在用的那一格）
   - 网页端（`app.js` 的 `ctrlC`、`ctrlKey`）：只能看、正在接、断着、结束了按 Ctrl+C 是回到列表（和「回到列表」「断开」一样）。按键条上的 ^C、粘的 Ctrl 加 c 走 `ctrlC`；

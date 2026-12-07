@@ -49,22 +49,26 @@ struct TerminalDeck: View {
                     Text("点左边的会话接入，终端显示在这里；最多同时显示 \(model.deckCells) 个（右上角可以改）。")
                 }
             } else {
-                GeometryReader { geo in
-                    let rects = DeckLayout.frames(count: model.terminals.count, in: geo.size, gap: 8)
-                    let corner = DeckLayout.topTrailing(rects)
-                    ZStack(alignment: .topLeading) {
-                        ForEach(Array(model.terminals.enumerated()), id: \.element.id) { i, t in
-                            if i < rects.count {
-                                TerminalPane(session: t, focused: model.terminal === t, single: model.terminals.count == 1,
-                                             exitFullScreen: full && i == corner)
-                                    .frame(width: rects[i].width, height: rects[i].height)
-                                    .offset(x: rects[i].minX, y: rects[i].minY)
+                VStack(spacing: 0) {
+                    GeometryReader { geo in
+                        let rects = DeckLayout.frames(count: model.terminals.count, in: geo.size, gap: 8)
+                        let corner = DeckLayout.topTrailing(rects)
+                        ZStack(alignment: .topLeading) {
+                            ForEach(Array(model.terminals.enumerated()), id: \.element.id) { i, t in
+                                if i < rects.count {
+                                    TerminalPane(session: t, focused: model.terminal === t, single: model.terminals.count == 1,
+                                                 exitFullScreen: full && i == corner)
+                                        .frame(width: rects[i].width, height: rects[i].height)
+                                        .offset(x: rects[i].minX, y: rects[i].minY)
+                                }
                             }
                         }
+                        .animation(.snappy(duration: 0.25), value: model.terminals.map(\.id))
                     }
-                    .animation(.snappy(duration: 0.25), value: model.terminals.map(\.id))
+                    .padding(8)
+                    // 按键条：正在用的那一格的（「一直显示按键条」开着时；和整页的终端一样）
+                    if let t = model.terminal { PinnedKeys(session: t, edges: .bottom) }
                 }
-                .padding(8)
             }
         }
         // 全屏：几格之间、四周是终端的黑底（和 Mac App 全屏时一样）
@@ -211,7 +215,7 @@ struct TerminalPane: View {
         VStack(spacing: 0) {
             header
             TerminalStatusBar(session: session)
-            TerminalHost(session: session, autofocus: focused, onFocus: { model.focus(session) })
+            TerminalHost(session: session, autofocus: focused, keysPinned: model.keysPinned, onFocus: { model.focus(session) })
                 .background(Color(uiColor: TerminalSurface.background))
                 .accessibilityLabel("终端：" + Texts.sessionName(session.session))
         }

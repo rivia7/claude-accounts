@@ -83,7 +83,7 @@
 不算差距；写了「Mac 也该有」的反过来记着：
 - 推送（锁屏、没开 App 也收到）、照编号去重、按会话叠在一起、点了接回那个会话（Mac 只能回到还开着的终端）、「做完了」「在等你」两声提示音（Mac App 弹的是默认的声音：Mac 也该有）
 - 结束远程启动的会话：Mac App 结束不了它在别的机器上起的会话，`remote list --json` 的 `sessions[]` 没带宿主封好的 `end`（Mac 也该有）
-- 捏合缩放、手指拖着滚动、键盘上那一排键和「快捷键」菜单（下面「按键」）、实体键盘的 ⌘. 当 Esc（妙控键盘没有 Esc 键；⇧⏎ 换行两边都有）；终端页上看得到正在接入、正在重连
+- 捏合缩放、手指拖着滚动、按键条（终端下面那一排键，收起键盘以后也在）和「快捷键」菜单（下面「按键」）、实体键盘的 ⌘. 当 Esc（妙控键盘没有 Esc 键；⇧⏎ 换行两边都有）；终端页上看得到正在接入、正在重连
 - 几台电脑上的同一个账号在用量统计、折合金额里只列一次（`aid`）；新建会话里的账号带着头像、套餐、现在怎样；开场白发出去之前就查
 - 演示模式（给审核看）、通知权限的状态和去系统设置的按钮
 - iPad 的分栏里同时看几个终端（1、2、4 格；Mac App 一次显示一个，页顶那一排换着看：窗口开大时 Mac 要不要也分格没定）、⌘1～⌘5 换页；
@@ -267,7 +267,7 @@
   够用的最小的那个，最高的那根不超过它的九成；横轴到现在和最后一项结束里晚的那个，13 周或者 30 天；日期隔几个写一个、表头的刻度：和 Mac App `CostView.swift` 的 `CostChart`
   同样的规矩）、`CostBarChart`、`CostModelList`（一个模型两三行：名字、占多少、金额，下面一行请求数和缓存命中率，再下面一行这一段的 token：几个账号合起来的照模型加起来（`CostChart.combinedModels`），有一份没给就不写；电脑上的 cca 3.9.1 及以前只给整个账号的，看一台设备、几个账号合起来时没有）、`CostScopePicker`、`CostDeviceName`（设备名和后面的「（这台电脑）」分开画：窄的时候只截名字）；`CostChart.gutterLabels`：账号页每周用量的图右边留多宽（折合金额那张图的刻度，经环境值 `weeklyGutter` 交给 `WeeklyChart`）
 - `Terminal/TerminalSurface.swift`：唯一 `import SwiftTerm` 的文件，规矩和 Mac App 的同名文件一样：图形协议编的时候就去掉了，
-  软键盘上面那一排是 App 自己的（`Terminal/KeyBar.swift`，下面「按键」），
+  按键条（终端下面、软键盘上面那一排）是 App 自己的（`Terminal/KeyBar.swift`，下面「按键」），
   不认 OSC 1337、不报 sixel，链接只开 http / https，剪贴板只在 App 在前台、键盘焦点在终端上时写、不给读，不响铃；
   贴图片（3.9.5 起，remote.md「贴图片」，和 Mac App 一样）：用户点「粘贴」、按 ⌘V 时剪贴板里只有图片（`clipboardImage`：有字的照旧贴字），拖进终端的一张图片（`ImageDrop`，
   iPad 上从「照片」「文件」拖），PNG、JPEG、GIF、WebP 原样、HEIC 这类转成 PNG，交给 `TerminalSession.pasteImage` → CcaRemoteKit 的 `Attachment.pasteImage`
@@ -388,12 +388,20 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 ## 按键
 
-软键盘上面那一排、「快捷键」菜单、实体键盘上换掉的两个键（2026-11-29）：
+按键条（终端下面、软键盘上面那一排）、「快捷键」菜单、实体键盘上换掉的两个键（2026-11-29）：
 - 那一排（`Terminal/KeyBar.swift`，换掉 SwiftTerm 自带的那一排：那边的 F1～F10、切换触摸模式、换键盘几个键用不上，还容易点错）：左边钉着 Esc、Ctrl，
   右边钉着「快捷键」（⌘）和方向键，中间一截左右划得动：⇧Tab、换行、Tab、`/ @ ! ? ~ | -`。Ctrl 是粘的：点一下亮，下一个在键盘上打的字带上 Ctrl
   （SwiftTerm 的 `controlModifier`；它用掉以后发 `terminalViewControlModifierReset`，那一排的 Ctrl 跟着灭），这一排别的键不带它。中间那一截抬起来才算按
   （划着滚动不敲键），方向键按下就算、按住 0.45 秒以后连发。Esc、Tab、⇧Tab、粘的 Ctrl、连发的方向键和网页端的按键条一样（remote.md「网页端」），
   那边的 ⏎、^C、^D 这里不放（键盘上有回车，Ctrl 加 c、d 按得出来）。只看的没有这一排（不弹键盘）
+- 一直显示按键条（2026-12-07，用户要的：展开的折叠屏、平板上打开会话不弹键盘（4.0.5），那一排跟着键盘才出来，看 Antigravity 的 /btw 这类要按 ↑ ↓ 翻的内容
+  得先把键盘弹出来；Android 同一次做的）：终端菜单里的「一直显示按键条」（打勾的一项，默认开着，记在这台手机上：`AppModel.keysPinned`，设置里的键 `keysPinned`）。
+  开着时那一排放在页面里、终端下面（`Views/TerminalScreen.swift` 的 `PinnedKeys` → `KeyBarHost`：`TerminalSurface.pinnedBar` 另建的一条 `KeyBar(alone: true)`；
+  iPad 分栏里放在几格下面、跟着正在用的那一格），键盘弹出来时跟着页面让到键盘上面，键盘上不再贴一条（`TerminalSurface.keysPinned` 把 `inputAccessoryView` 拿掉）。
+  能打字、没关掉的会话才有；正在接、断着等重连时也在（不然每次重连终端都要改两次大小）。终端没接着键盘时（不是第一响应者：`SizedTerminalView.onTyping` →
+  `TerminalSession.typing`）中间那一截最前面多一个回车（和软键盘的回车一样发 CR，开了 kitty 键盘协议的照它的标志）：选好了、打好了不弹键盘也发得出去；接着键盘时不放（键盘上有）。
+  两条的 Ctrl 一起亮、一起灭（`latch`）。关掉以后和以前一样：那一排贴在键盘上（`inputAccessoryView`），收起键盘就没有。
+  Mac App、`cca remote attach` 有键盘，用不着；网页端的按键条本来就一直在（remote.md「网页端」）
 - 「快捷键」菜单：那一排的 ⌘，终端的菜单（`TerminalMenu`，iPad 分栏里每一格的也是）里也有一份「快捷键」，不弹键盘也能按（只看的、没接着的没有）。
   清单在 `CcaRemoteKit/Keys.swift` 的 `Shortcuts`，照会话的工具（`SessionInfo.tool`）列，三个都认的切换模式（⇧Tab）、中断（Esc）、换行（Ctrl+J）
   在最前面，一项下面小字写着键（写法照工具自己的提示）。取自默认键位：Claude Code 2.1.332 程序里的键位表、Codex 0.172.0 的 `codex-rs/tui` 的 keymap.rs、
@@ -415,7 +423,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   送得到时不放、iPad 分栏里只放在正在用的那一格）
 - 演示模式（`DemoLink.input`）：转义序列不显示，换行另起一行、不发出去
 - 测试：KitTests 对编码（传统的写法、kitty 的几种标志、DECCKM）、`hardware`、`isCtrlC`（认的几种写法，松开的、Ctrl+Shift+C、Alt+C 不算）、清单（三个工具都先是那三个、不重复、不放 Ctrl+C / D / Z）；
-  `in_the_simulator` 的 `-test-keys`（下面「测试」）。实体键盘、手指划那一截、按住连发、菜单本身、Ctrl+C 关掉终端没有自动的测试（模拟器里注入不了），要真机上试
+  `in_the_simulator` 的 `-test-keys`（下面「测试」：点的是页面里的那一条，最后收起键盘点它的回车）；演示模式里截图看「一直显示按键条」开着、收起键盘以后的样子
+  （`terminal-keys`、`ipad-deck-keys`）；关着的样子带启动参数 `-keysPinned NO` 看（`ios/test.sh` 不截：和以前一样，那一排贴在键盘上、收起键盘就没有）。实体键盘、手指划那一截、按住连发、菜单本身（「一直显示按键条」关掉以后贴回键盘上的那一路也是）、Ctrl+C 关掉终端没有自动的测试（模拟器里注入不了），要真机上试
 
 ## 新手引导
 
@@ -659,8 +668,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 
 `bash ios/test.sh [--build]`：编（模拟器的调试版、真机的正式版）、查 SwiftTerm 编的是换过的那一份、正式版里没有 TestDriver、两个版本的 Info.plist 都关了 ATS（见「App」）、两个版本里都有通知扩展、提示音是 `make-sounds` 合成的那两声（两个版本的 App、通知扩展里都带着）、两个版本里都有小组件（`widgets_embedded`：版本号、`CcaKeychainGroup` 和 App 的一样）；
 不带 `--build` 时还开一台模拟器（`cca-test iPhone`，没有就建；截完就关，中途出错退出也关：开着要占几 GB 内存，以前开了不关，一开好几天），在里面跑 SwiftTerm 的自检（`macos/tools/swiftterm-check` 链 App 用的那一份
-SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`，远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），模型检测的 `account-fp`（「工作」：疑似降智、能请电脑再检测）、`account-fp-view`（MacBook Air 上的「账号 2」：仅供参考、额度用完了，这台手机不能请），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
-装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-accounts`：
+SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/build/shots/`（`-screen` 的每一种，远程会话的「排序」是 `sort`；总览另有换到 ChatGPT 的 `accounts-codex`、只看 Pro 套餐的 `accounts-pro`、紧凑的样子 `accounts-compact`，折合金额另有按天看的 `cost-days`、点进「会话用量」展开一个的 `cost-sessions`、同一页按金额排的 `cost-sessions-usd`，新手教程另有最后一张 `tutorial-last`，账号页另有关掉提示卡片的 `account-notips`、出口有问题的那个账号的 `account-exit`，总览另有关掉提示卡片的 `accounts-notips`（卡片上的标记、那台电脑报的问题）、换到 Antigravity 的 `accounts-agy`（那台电脑有新版本、路由器选错了节点的账号），那个账号的那一页 `account-node`，终端页另有全屏显示的 `terminal-full`、收起键盘以后的 `terminal-keys`（按键条还在终端下面，多一个回车），远程管理的 `account-manage`（ChatGPT 的「个人」那一页：改别名的笔、刷新用量、重置额度…）、`manage-ask`（重置前问的）、`reorder`（调整顺序）、`list-manage`（请电脑关掉「远程会话」以后的会话列表）、`alias-teams`、`alias-ask`（一起恢复默认别名：问优先哪个 Team、照电脑列出的单子问），模型检测的 `account-fp`（「工作」：疑似降智、能请电脑再检测）、`account-fp-view`（MacBook Air 上的「账号 2」：仅供参考、额度用完了，这台手机不能请），小组件的 `widgets`、`widgets-more`（照小组件的尺寸画的，下面「小组件」）；
+装好后头一次启动慢，先空跑一次再截；装好后先查小组件在模拟器里登记上了：`pluginkit -m -p com.apple.widgetkit-extension`）；另一台模拟器（`cca-test iPad`，13 英寸，没有就建；iPhone 那台关了才开，同时只开一台，截完关掉）上截 iPad 的分栏 `ipad-list`、`ipad-deck`（接入两个，竖着时上下排）、`ipad-deck-full`（再全屏显示）、`ipad-deck-keys`（换到能打字的那一格、收起键盘：按键条在几格下面，多一个回车）、`ipad-accounts`：
 模拟器没有转屏的命令（App 里 `requestGeometryUpdate` 对能分屏的 App 不管用），横过来左右并排的截不了。要 Xcode 和模拟器的运行时（`xcodebuild -downloadPlatform iOS`）。
 `bash ios/test.sh --check 派生数据目录 cca.app` 不编，只查编好的正式版那六项（SwiftTerm、TestDriver、ATS、通知扩展、提示音、小组件）：testflight.sh 拿它查归档。
 
@@ -685,9 +694,9 @@ SwiftTerm，`simctl spawn`），演示模式各页浅色 / 深色截图到 `ios/
   box 在这个 Team 里的状态（角色、分给它几个账号）和 box 自己的几样（这台手机能操作、「远程会话」的开关关着、box 上没有节点时 Claude 的账号表校验不过的那一条：只有原因码，不带说明）；登记推送时带 `--usage`，用完的那一条 box 马上推、恢复的那一条服务器到点推，像通知扩展那样解开、
   字照手机的时区写（测试里是 UTC），用完了响 `ask`、恢复了响 `done`；登记不带 `--usage` 就不推，再带上又推
 - `in_the_simulator`（`CCA_IOS_SIM=1`，先跑过 `bash ios/test.sh`：建好了模拟器、编好了 App；测试自己开那台模拟器，整个模块跑完关掉，`CCA_IOS_SIM_KEEP=1` 时留着）：模拟器里真的 App（调试版），
-  照 `cca remote pair --web` 给的链接配对、接入 box 上真的会话、敲键，box 上收到；点软键盘上面那一排的 Esc、⇧Tab、/、↑ 和「快捷键」里的「选模型」、
+  照 `cca remote pair --web` 给的链接配对、接入 box 上真的会话、敲键，box 上收到；点按键条（「一直显示按键条」默认开着：页面里的那一条）的 Esc、⇧Tab、/、↑ 和「快捷键」里的「选模型」、
   「换行」（`-test-keys`），box 上的会话的终端回显出传统的写法（`^[^[[Z/^[[A^[p`，换行把这一行交出去）；手机上敲 `kitty`（假客户端开 kitty 键盘协议），
-  再点 Esc、⇧Tab、换行，回显出 CSI u 的写法（`^[[27u^[[9;2u^[[106;5u`）；会话里推一条通知，App 要弹的标题、副标题、正文对；
+  再点 Esc、⇧Tab、换行，回显出 CSI u 的写法（`^[[27u^[[9;2u^[[106;5u`）；接着键盘时按键条上没有回车，收起键盘以后有，点它把这一行交出去；会话里推一条通知，App 要弹的标题、副标题、正文对；
   会话开了鼠标上报（假客户端的 `mouse`）以后往下拖三行，box 的终端回显出三格往上的滚轮；截一张 `ios/build/shots/e2e-terminal.png`。
   拖着翻页（`-test-swipe`，假客户端的 `scroll`：像 Claude Code 的全屏界面那样照滚轮翻、每次整块重画）：拖 12 行带惯性，App 认出来的翻了几行和那头翻到的一样，
   盖着的那一层用的是 SwiftTerm 画好的那几帧（`rendered 0`），截 `e2e-swipe-1.png`（松手的那一刻，盖着的那一层正在挪）、`-2`（停稳以后），App 说的那几句在
