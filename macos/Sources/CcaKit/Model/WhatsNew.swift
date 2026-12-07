@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.8", title: "账号总览里看得到模型检测的结论", points: [
+            .init(symbol: "brain.head.profile",
+                  text: "总览里每个账号的用量下面多了上次模型检测的结论：一个系列一句，像「Fable 正常 92%」「Opus 疑似降智 22%」，绿点是正常、红点是疑似降智；紧凑的列表里在状态下面。鼠标指着能看到细节和什么时候检测的。"),
+            .init(symbol: "terminal",
+                  text: "终端里的 cca ls 和选账号的菜单也一样，结论跟在用量后面；窗口窄、一行放不下时只说不正常的。没检测过的账号、登录有问题的账号没有这一句。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、iPad、Android 上的总览里也有：iPhone、iPad 要 TestFlight 上的新版，Android 要新版的 App；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.7", title: "设置窗口不再超出屏幕，手机上 Codex、Antigravity 会话照手机排", points: [
             .init(symbol: "macwindow",
                   text: "「cca 设置」窗口不再比屏幕还高：设置项多的时候，以前下半截到了屏幕外面、够不着，现在窗口不会高过屏幕，多出来的在窗口里滚着看。"),

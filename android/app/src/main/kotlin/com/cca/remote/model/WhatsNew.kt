@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.8",
+            title = "总览里看得到模型检测的结论",
+            points = listOf(
+                CardPoint(Glyph.Brain, "总览里每个账号的用量下面多了上次模型检测的结论：一个系列一句，像「Fable 正常 92%」「Opus 疑似降智 22%」，绿点是正常、红点是疑似降智；紧凑的列表里在状态下面。细节点进账号页看。"),
+                CardPoint(Glyph.Computer, "只放比出了结论的系列，没检测过的账号、登录有问题的账号没有这一句；电脑上的 cca 不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.0.5",
             title = "平板、折叠屏上打开远程会话不再先弹键盘",
             points = listOf(

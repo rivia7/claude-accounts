@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 37, date: "12 月 7 日", title: "总览里看得到模型检测的结论", points: [
+            .init(symbol: "brain.head.profile", text: "总览里每个账号的用量下面多了上次模型检测的结论：一个系列一句，像「Fable 正常 92%」「Opus 疑似降智 22%」，绿点是正常、红点是疑似降智；紧凑的列表里在状态下面。细节点进账号页看。"),
+            .init(symbol: "desktopcomputer", text: "只放比出了结论的系列，没检测过的账号、登录有问题的账号没有这一句；电脑上的 cca 不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 36, date: "12 月 6 日", title: "iPad 上打开远程会话也不再先弹键盘", points: [
             .init(symbol: "keyboard.chevron.compact.down", text: "iPad 上整个屏幕显示时（左边会话列表、右边终端）打开远程会话也不再自己弹出键盘、盖住下半个屏幕，点一下终端再弹；连着实体键盘时照旧直接打字。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 不用更新。"),
