@@ -446,6 +446,9 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
 - 新手教程（`Views/Guide.swift` 的 `TutorialCard`、`TutorialSheet`）：照手机写的五张（配对、总览、用量统计和折合金额、远程会话、通知和设置），上面的小图用 App 里真的部件画；
   左右划或者点按钮翻，「跳过」「开始使用」、往下滑掉都算看过（`finishTutorial`）
 - 「更新了什么」（`Model/WhatsNew.swift`）：一次更新一条，新的写在最前面，`n` 比前一条大 1，`date` 写传到 TestFlight 的那一天（写好那天没传就改）。
+  最前面那条原样写进 TestFlight 的「测试内容」（下面「TestFlight」的 `testflight-finish`），App Store Connect 不收的字别用：✓ ✕ 这类符号、emoji
+  （`cli/src/cmd/testflight.rs` 的 `asc_rejects`：U+2600–U+27BF、U+1F000–U+1FAFF、U+FE0F；2026-12-08 第 40 条的 ✕ ✓ 被它退回，换成了「叉号和勾号」），
+  写成字；↑ ↓ ⋯ … · 「」它收。`cargo test` 的 `release_notes` 查仓库里这一份（回归、release.sh 都跑），`testflight-finish` 一开始也查。
   App 的版本号一直是 1.0（见「TestFlight」），所以照 `n` 认先后，不照版本号。打开时给哪几条（`WhatsNew.onLaunch`，和 Mac 的一个规矩）：总是把最新的记成看过；
   教程还没看过的不给（教程里都讲了）；一条都没看过的只给最新的那一条；看过的给比它新的几条
 - 有它以前就配对过的（打开时已经有配对、教程和「更新了什么」都没记下）：算看过教程，给这一次的「更新了什么」，不从头讲
@@ -661,7 +664,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   `-authenticationKeyPath`、`-authenticationKeyID`、`-authenticationKeyIssuerID`（私钥别人读得到的不用）。传完删掉测试 Mac 上和本机的那一份
 - `cca-core testflight-finish --env .env --build 构建号 [--notes ios/App/Model/WhatsNew.swift] [--wait 秒] [--every 秒]`：在有 `.env` 的那台 Mac 上跑
   （不用在测试 Mac 上）。等这个构建出现、处理完（默认最多 1 小时，30 秒看一次；`FAILED`、`INVALID` 停下）；「测试内容」（What to Test）写成
-  `--notes` 里最前面那条「更新了什么」（标题，空一行，一点一行；写在 App 的主语言下，主语言下已经有别的改掉，一样的不动）；回答出口合规；
+  `--notes` 里最前面那条「更新了什么」（标题，空一行，一点一行；写在 App 的主语言下，主语言下已经有别的改掉，一样的不动；超过 4000 个字、
+  有 App Store Connect 不收的字的一开始就停，说出是哪一处的哪几个字，见「新手引导」）；回答出口合规；
   加进不自动拿新构建的内部测试组；等内部测试的状态变成 `READY_FOR_BETA_TESTING`（答完以后最多再等 3 分钟），说「可以装了：…」。
   外部测试组（公开链接进来的测试者在里面；2026-12-03 维护者要的）：交苹果的 Beta 审核（构建的外部测试的状态是 `READY_FOR_BETA_SUBMISSION` 时；
   先交再加进组），把构建加进去，审核最多等 3 分钟，第二行说外部测试组也可以装了，或者还在审（退出码还是 0，过一会儿再跑同一条命令看）；

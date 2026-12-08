@@ -22,7 +22,8 @@
 //! - testflight-status：只读、只发 GET：App、最近几个构建（处理到哪、内部和外部测试的状态、出口合规、测试内容）、加密说明、测试组
 //!   （外部的写出公开链接）
 //! - testflight-finish：等这个构建处理完（还没出现、PROCESSING 的接着等；FAILED、INVALID 停下）；「测试内容」（What to Test）写成
-//!   iOS App 最新的那条「更新了什么」（[`release_note`]：标题，空一行，一点一行；写在 App 的主语言下）；回答出口合规（[`compliance`]）；
+//!   iOS App 最新的那条「更新了什么」（[`release_note`]：标题，空一行，一点一行；写在 App 的主语言下；有 App Store Connect 不收的字
+//!   （[`asc_rejects`]）、太长的一开始就停）；回答出口合规（[`compliance`]）；
 //!   不自动拿新构建的内部测试组把它加进去；内部测试的状态是 READY_FOR_BETA_TESTING / IN_BETA_TESTING 才说可以装了。外部测试组
 //!   （公开链接进来的测试者在里面；2026-12-03 维护者要的）：交苹果的 Beta 审核（构建的外部测试的状态是 READY_FOR_BETA_SUBMISSION 时；
 //!   先交再加进组），把构建加进去，审核最多等 SETTLE：过了说外部测试组也可以装了，还在审说等审核（退出码还是 0：内部已经能装了，
@@ -773,14 +774,46 @@ fn whats_new(title: &str, points: &[String]) -> String {
     t
 }
 
-/// --notes 那个文件里最新的那条，写成「测试内容」
+/// App Store Connect 不收的字：「测试内容」里有 ✓ ✕ 时它回 409 INVALID_TEXT（2026-12-08，「更新了什么」第 40 条），同一类的一起挡：
+/// 杂项符号、装饰符号（U+2600–U+27BF，✓ ✕ ★ ⚠ 都在这里），emoji 和别的图形符号（U+1F000–U+1FAFF），让前一个字显示成 emoji 的
+/// U+FE0F。以前传成了的用过 ↑ ↓ ⋯ … · 「」，这些它收
+fn asc_rejects(c: char) -> bool {
+    matches!(c, '\u{2600}'..='\u{27BF}' | '\u{1F000}'..='\u{1FAFF}' | '\u{FE0F}')
+}
+
+/// s 里 App Store Connect 不收的字：照出现的先后、一个只说一次，写成「✓（U+2713）」（U+FE0F 这样看不见的也认得出）
+fn asc_odd(s: &str) -> Vec<String> {
+    let mut odd: Vec<char> = Vec::new();
+    for c in s.chars().filter(|&c| asc_rejects(c)) {
+        if !odd.contains(&c) {
+            odd.push(c);
+        }
+    }
+    odd.iter().map(|&c| format!("{c}（U+{:04X}）", u32::from(c))).collect()
+}
+
+/// --notes 那个文件里最新的那条，写成「测试内容」。有 App Store Connect 不收的字、太长的一开始就停（还没发请求，不等处理完）
 fn notes_of(p: &str) -> R<String> {
     let src = std::fs::read_to_string(p).or_else(|e| die(format!("读不了 {p}（{}）", os_error_text(&e))))?;
-    let Some((_, title, points)) = release_note(&src) else {
+    let Some((n, title, points)) = release_note(&src) else {
         return die(format!(
             "{p} 里读不出最前面那条「更新了什么」（要照 ReleaseNote(n:, date:, title:, points: [.init(symbol:, text:), …]) 写）"
         ));
     };
+    let parts = std::iter::once(("标题".to_string(), &title))
+        .chain(points.iter().enumerate().map(|(i, t)| (format!("第 {} 点", i + 1), t)));
+    let odd: Vec<String> = parts
+        .filter_map(|(at, s)| {
+            let o = asc_odd(s);
+            (!o.is_empty()).then(|| format!("{at}的 {}", o.join("、")))
+        })
+        .collect();
+    if !odd.is_empty() {
+        return die(format!(
+            "{p} 里最前面那条「更新了什么」（第 {n} 条）有 App Store Connect 不收的字：{}。「测试内容」照它原样写，在那一条里换成字再跑（✓ ✕ 这类符号、emoji 它都不收）",
+            odd.join("；")
+        ));
+    }
     let text = whats_new(&title, &points);
     if text.chars().count() > WHATS_NEW_MAX {
         return die(format!("「测试内容」最多 {WHATS_NEW_MAX} 个字，这一条有 {} 个", text.chars().count()));
@@ -1213,7 +1246,7 @@ mod tests {
         UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &public).verify(input.as_bytes(), &part(2)).unwrap();
     }
 
-    /// 「更新了什么」：最前面那条的标题和各点（转义照 Swift）；仓库里的那份读得出来
+    /// 「更新了什么」：最前面那条的标题和各点（转义照 Swift）；仓库里的那份读得出来、App Store Connect 收得下
     #[test]
     fn release_notes() {
         let src = r#"enum WhatsNew {
@@ -1236,6 +1269,22 @@ mod tests {
         let real = concat!(env!("CARGO_MANIFEST_DIR"), "/../ios/App/Model/WhatsNew.swift");
         let (n, title, points) = release_note(&std::fs::read_to_string(real).unwrap()).unwrap();
         assert!(n >= 16 && !title.is_empty() && !points.is_empty(), "{n} {title}");
+        // 最前面那条原样写进「测试内容」：有它不收的字、太长的在这里就不过（写好更新说明跑测试时就发现，不等传完）
+        notes_of(real).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// App Store Connect 不收的字：✓ ✕ 那一类的符号和 emoji；以前传成了的那几个符号、中文的标点照收。说的时候按出现的先后、不重复
+    #[test]
+    fn asc_characters() {
+        for c in ['✓', '✕', '✔', '✗', '☑', '★', '⚠', '❌', '➜', '😀', '🚀', '🀄', '🪄', '\u{FE0F}'] {
+            assert!(asc_rejects(c), "{c}");
+        }
+        for c in ['↑', '↓', '⋯', '…', '·', '「', '」', '，', '。', '、', '；', '（', '）', 'a', '字', ' '] {
+            assert!(!asc_rejects(c), "{c}");
+        }
+        assert_eq!(asc_odd("换成系统的 ✕ 和 ✓，还是 ✕"), ["✕（U+2715）", "✓（U+2713）"]);
+        assert_eq!(asc_odd("↑\u{FE0F} 和 😀"), ["\u{FE0F}（U+FE0F）", "😀（U+1F600）"]);
+        assert!(asc_odd("按 ↑ ↓ 翻、「⋯」里的…·").is_empty());
     }
 
     /// 状态里「测试内容」的头一行：跳过开头的空行，最多 24 个字

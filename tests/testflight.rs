@@ -483,7 +483,7 @@ fn processing_outcomes(t: &mut Ctx) {
 }
 
 /// 「测试内容」：主语言下有别的改掉、只有别的语言的加上主语言的、一样的不动、没给 --notes 不动；很长的、带引号和反斜杠的原样到；
-/// 超过 4000 个字、读不出来的不发请求就停
+/// 超过 4000 个字、有 App Store Connect 不收的字（✓ ✕ 这类符号、emoji：说出是哪一处的哪几个）、读不出来的不发请求就停
 fn what_to_test_kept_or_replaced(t: &mut Ctx) {
     let loc = |id: &str, locale: &str, text: &str| Loc { id: id.into(), locale: locale.into(), whats_new: Some(text.into()) };
     let cases: [(&str, Vec<Loc>, bool, &[&str], Vec<Loc>); 4] = [
@@ -540,7 +540,7 @@ fn what_to_test_kept_or_replaced(t: &mut Ctx) {
         assert_eq!(fx.asc.state().build("b2").locs[0].whats_new.as_deref(), Some(want.as_str()));
         clean(&fx);
     });
-    t.sub("超过 4000 个字、读不出来", |t| {
+    t.sub("超过 4000 个字、有不收的字、读不出来", |t| {
         let fx = fx(t, store(0, 0));
         let long = fx.dir.join("TooLong.swift");
         let src = format!(
@@ -548,15 +548,24 @@ fn what_to_test_kept_or_replaced(t: &mut Ctx) {
             "字".repeat(4000)
         );
         fsx::write(&long, src);
+        let odd = fx.dir.join("Odd.swift");
+        fsx::write(
+            &odd,
+            "ReleaseNote(n: 40, date: \"d\", title: \"弹出的页面 ✨\", points: [.init(symbol: \"a\", text: \"按 ↑ ↓ 翻\"), \
+             .init(symbol: \"b\", text: \"角上换成系统的 ✕ 和 ✓，还是 ✕\")], art: \"x\")",
+        );
         let broken = fx.dir.join("Broken.swift");
         fsx::write(&broken, "ReleaseNote(n: 18, date: \"d\", title: \"插值 \\(x)\", points: [], art: \"x\")");
-        for (p, why) in [(&long, "「测试内容」最多 4000 个字"), (&broken, "读不出最前面那条「更新了什么」")]
-        {
+        for (p, why) in [
+            (&long, "「测试内容」最多 4000 个字"),
+            (&odd, "（第 40 条）有 App Store Connect 不收的字：标题的 ✨（U+2728）；第 2 点的 ✕（U+2715）、✓（U+2713）。"),
+            (&broken, "读不出最前面那条「更新了什么」"),
+        ] {
             let (code, _, err) = finish(&fx, &["--notes", &text(p)]);
             assert_eq!(code, 1, "{err}");
             said(&err, &[why]);
         }
-        assert_eq!(fx.asc.log(), Vec::<String>::new(), "读不出「测试内容」还发了请求");
+        assert_eq!(fx.asc.log(), Vec::<String>::new(), "「测试内容」写不了还发了请求");
     });
 }
 
