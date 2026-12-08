@@ -39,7 +39,9 @@ cca App「远程会话」里的终端用它显示（`macos/Sources/CcaApp/Termin
 1. 把上游那个标签里 `Sources/SwiftTerm/` 下要的文件原样取出来换掉这里的（上面“没带的”照旧不带），`LICENSE` 一起换
    （iOS App 带着的那一份 `ios/App/Resources/SwiftTerm.txt` 也换）。iOS 的视图在 `ios/Vendor/SwiftTerm-iOS`，同一个版本，一起换。
 2. 重新生成 `SHA256SUMS`，改 `BuildInfo.swift` 和这一份里的版本、提交。
-3. `bash macos/build.sh` 编一遍；API 变了的地方只会影响 `TerminalSurface.swift`。
+3. `bash macos/build.sh` 编一遍；API 变了的地方只会影响 `TerminalSurface.swift`。两个 App 的 `SizedTerminalView.didAddSubview` 按类名认光标（`CaretView`，
+   让它不进自动布局，docs/dev/remote.md「终端的视图不跟着 SwiftUI 的排版重画」）：改了名字这里编得过但不认了，跟着改。`Terminal.endSynchronizedOutput`
+   还在同步输出结束时整屏重画的话，两个 App 的 `SyncFrames` 照旧要（remote.md「同步输出」）；上游改了做法，看还要不要它。
 4. 它新加的、会让终端里的内容碰到这台 Mac 的功能（打开链接和文件、读文件、剪贴板、往磁盘写东西、通知、新的图形协议、新的 APC / DCS / OSC）
    要对着源码看一遍（`EscapeSequenceParser.swift` 的 `dispatchApc` / `dispatchDcs` / `dispatchOsc`），该关的在 `build.sh`、
    `TerminalSurface.swift`、`tools/swiftterm-check` 里补上：终端里的内容来自别的机器（docs/dev/remote.md「界面 App」）。

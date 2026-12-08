@@ -67,6 +67,7 @@ if fullMode {
     await remoteOrderModelTests()
     await ptyProcessTests()
     trackpadTests()
+    syncFramesTests()
     await mailTests()
     arrangementTests()
     await accountListModelTests()

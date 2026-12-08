@@ -458,6 +458,22 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
 - 终端的大小由视图定：`SizedTerminalView` 每次排版完报一次现在的列数行数（SwiftTerm 自己的 `sizeChanged` 在头一次排出来正好是默认的
   80×25 时不调），`TerminalSurface` 等它停一下（头一次 50 毫秒，之后 120 毫秒）再告诉 `RemoteTerminal`：头一次是起进程（带着这个大小），
   之后是 `TIOCSWINSZ`。拖窗口时不会一路给那台机器发几十次改大小
+- 终端的视图不跟着 SwiftUI 的排版重画（2026-12-08，维护者说更新以后不够丝滑）：SwiftUI 每排一次版（窗口里别处变了也排）都把同样的大小再设一遍，SwiftTerm 的
+  `setFrameSize` 收到就整屏重画（4K 屏上一次 7–11 毫秒），`SizedTerminalView.setFrameSize` 大小没变就不往下传。SwiftTerm 的光标是一个子视图，程序藏起、显示光标时
+  拿掉、加回（Claude Code、Codex 每画一帧都先藏后显示），照默认它的位置换成自动布局的约束：SwiftUI 放终端的那一层（`_NSConstraintBasedLayoutHostingView`）
+  看到约束变了就重新量终端、整个窗口重新排版，一秒几十次，再连上面的整屏重画。`SizedTerminalView.didAddSubview` 让光标（类名 `CaretView`）不进自动布局，
+  位置本来就是 SwiftTerm 设的（改窗口大小前后核对过一样；iOS 的同一处也这样）。照 Claude Code 的输出量过（连同侧栏光晕改用 Core Animation）：12 秒里 App 用的 CPU
+  从 13.7 秒降到 5 秒，主线程每帧提交的中位数从 7.3 毫秒降到 3.2 毫秒。查有没有又犯：Instruments 的 SwiftUI 模板里
+  `InvalidatableLeafLayoutComputer<PlatformViewRepresentableAdaptor<TerminalHost>>`、`RootGeometry` 跟着终端的输出一秒几十次
+- 同步输出（DEC 2026：`CSI ?2026h` 开始、`CSI ?2026l` 结束；Codex、Antigravity 每画一帧都这样包着，Claude Code 不用）：SwiftTerm 每一帧结束时把整屏标成
+  要重画（`Terminal.endSynchronizedOutput` 的 `refresh`），4K 屏上一次 7–16 毫秒、一秒几十次。两个 App 的 `TerminalSurface.received` 经 `SyncFrames`
+  （`ios/App/Terminal/SyncFrames.swift`，Mac App 由 build.sh 编进去，`macos/test.sh` 测）把一帧攒齐了一次交给 SwiftTerm、两个标记拿掉：它照平常只重画
+  变了的行，写到一半的一帧也画不出来；开始了一直没结束的过 1 秒照原样交（和 SwiftTerm 一样），iOS 回放换段时先交。问支不支持（`CSI ?2026$p`）照旧是
+  SwiftTerm 答。Android、网页端的 xterm.js 不认 2026，本来就只画变了的行
+- 终端什么时候画：SwiftTerm 收到输出后攒 16.7 毫秒再画一次（`queuePendingDisplay`），150 毫秒内按过键时收到就画（`interactiveInputDisplayWindowNs`）。
+  2026-12-09 量过（调试版的副本、窗口看得见，照 Claude Code、Codex 的样子输出，各 15 秒两轮；从输出到了 App 到画好交给系统）：按键的回显中位数 6–9 毫秒、
+  p99 11–39 毫秒（4.0.16 是 14–23 毫秒、p99 26–33 毫秒），程序自己的输出 23–25 毫秒（4.0.16 是 15–17 毫秒：上面排版的毛病让每一帧当场整屏重画，
+  画得早，主线程也忙得多）。屏幕上看到还要加系统合成、刷新（160 Hz 时一两帧）和网络
 - 画终端的视图跟着 `RemoteTerminal` 活着（它的 `surface` 留着 `TerminalSurface`），不跟着 SwiftUI 的页面：换到别的页再回来画面还在、
   还接着。主窗口**关了**才断开（被挡住、最小化不算：`WindowObserver` 的 `onClose`），退出 App 也断开——没人看着的终端
   不该一直占着一处接入（会话的窗口大小还得照顾它）

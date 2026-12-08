@@ -33,6 +33,8 @@ command -v swiftc >/dev/null 2>&1 || die "没有 swiftc（先装 Command Line To
 
 SOURCES=()
 while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$HERE/Sources/CcaKit" "$HERE/Tests/ContractTests" -name '*.swift' | LC_ALL=C sort)
+# 和 iOS App 共用、只用 Foundation 的（同步输出攒成一整块：SyncFrames）也在这里测
+SOURCES+=("$HERE/../ios/App/Terminal/SyncFrames.swift")
 [ ${#SOURCES[@]} -gt 1 ] || die "没找到 Sources/CcaKit、Tests/ContractTests 下的源文件"
 
 ARCH=$(uname -m)

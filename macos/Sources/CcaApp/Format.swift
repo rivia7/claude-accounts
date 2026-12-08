@@ -311,18 +311,104 @@ private struct HaloMetrics {
     }
 }
 
-/// 最高档头像的光晕。流动（6 秒一圈）是转整个光晕：除了渐变它都是圆的，转它就是转渐变；
-/// 转的是画好的一层（HaloLayer），每帧只改一个旋转角，不重画模糊。
+/// 最高档头像的光晕。流动（6 秒一圈）是转整个光晕：除了渐变它都是圆的，转它就是转渐变。
+/// 流动时把 HaloLayer 画成一张图（HaloImage）交给 Core Animation 转（SpinningImage）：转在系统的渲染进程里，App 这边每一帧什么都不做。
+/// 以前是 SwiftUI 的 TimelineView 一秒算 24 次，侧栏的列表每一次都把那几行重新交给 AppKit，一路通知上去，整个窗口跟着重新排版
+/// （远程会话的终端在刷新时主线程本来就忙，再加上它就掉帧）
 private struct Halo: View {
     let size: CGFloat
     let flowing: Bool
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !flowing)) { ctx in
-            HaloLayer(size: size)
-                .rotationEffect(.degrees(flowing ? (ctx.date.timeIntervalSinceReferenceDate / 6).truncatingRemainder(dividingBy: 1) * 360 : 0))
+        Group {
+            if flowing, let image = HaloImage.of(size: size, scale: scale) {
+                let box = size + 2 * HaloMetrics(size).room
+                SpinningImage(image: image, scale: scale, period: 6)
+                    .frame(width: box, height: box)
+            } else {
+                HaloLayer(size: size)
+            }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// 画好的光晕，大小、屏幕的倍数各一张：渐变的颜色是固定的（不分浅色、深色），画一次一直用
+@MainActor
+private enum HaloImage {
+    private static var cache: [String: CGImage] = [:]
+
+    static func of(size: CGFloat, scale: CGFloat) -> CGImage? {
+        let key = "\(size)@\(scale)"
+        if let image = cache[key] { return image }
+        let renderer = ImageRenderer(content: HaloLayer(size: size))
+        renderer.scale = scale
+        guard let image = renderer.cgImage else { return nil }
+        cache[key] = image
+        return image
+    }
+}
+
+/// 一张图由 Core Animation 一直转（顺时针，period 秒一圈）。起点照现在的时刻算：几个一起转的转到同一个角度（和以前照时间算角度一样）
+private struct SpinningImage: NSViewRepresentable {
+    let image: CGImage
+    let scale: CGFloat
+    let period: Double
+
+    func makeNSView(context: Context) -> SpinningImageView { SpinningImageView(period: period) }
+
+    func updateNSView(_ view: SpinningImageView, context: Context) {
+        view.show(image, scale: scale)
+    }
+}
+
+final class SpinningImageView: NSView {
+    private let spinner = CALayer()
+    private let period: Double
+
+    init(period: Double) {
+        self.period = period
+        super.init(frame: .zero)
+        wantsLayer = true
+        // 换图、跟着视图改大小时不要隐式动画
+        spinner.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer?.addSublayer(spinner)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// 只是画在那里：点击、悬停都落到下面
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ image: CGImage, scale: CGFloat) {
+        spinner.contents = image
+        spinner.contentsScale = scale
+        spinner.frame = bounds
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        spinner.frame = bounds
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { spinner.removeAnimation(forKey: "spin") } else { spin() }
+    }
+
+    private func spin() {
+        let turn = 2 * Double.pi
+        let phase = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period * turn
+        let a = CABasicAnimation(keyPath: "transform.rotation.z")
+        // 图层的 y 朝上：角度往负的走是顺时针（和 SwiftUI 的 rotationEffect 正的角度一样）
+        a.fromValue = -phase
+        a.toValue = -phase - turn
+        a.duration = period
+        a.repeatCount = .infinity
+        // 6 秒一圈的光，一秒 24 帧就够了（和以前一样）：高刷屏上不用每一帧都重新合成
+        a.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 24, preferred: 24)
+        spinner.add(a, forKey: "spin")
     }
 }
 

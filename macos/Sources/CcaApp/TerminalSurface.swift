@@ -29,6 +29,8 @@ final class TerminalSurface {
     private let close: (RemoteTerminal) -> Void
     private var reported: (cols: Int, rows: Int)?
     private var sizing: DispatchWorkItem?
+    private var frames = SyncFrames()
+    private var holdWatched = 0
 
     /// 这个终端的画面：有就用原来的，没有就建一个
     static func of(_ terminal: RemoteTerminal, openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void,
@@ -80,10 +82,25 @@ final class TerminalSurface {
         view.onCtrlC = { [weak self] in self?.ctrlC() ?? false }
         view.canSend = { [weak terminal] in terminal?.canPaste ?? false }
         view.followMouseMode()
-        terminal.sink = { [weak view] data in
-            view?.feed(byteArray: [UInt8](data)[...])
-            view?.followMouseMode()
+        terminal.sink = { [weak self] data in self?.received(data) }
+    }
+
+    /// 会话的输出：同步输出的一帧攒齐了再交给 SwiftTerm（见 SyncFrames），开始了一直没结束的过一会儿照原样交
+    private func received(_ data: Data) {
+        show(frames.take(data))
+        guard frames.holding, frames.holds != holdWatched else { return }
+        holdWatched = frames.holds
+        let hold = frames.holds
+        DispatchQueue.main.asyncAfter(deadline: .now() + SyncFrames.timeout) { [weak self] in
+            guard let self, self.frames.holding, self.frames.holds == hold else { return }
+            self.show(self.frames.flush())
         }
+    }
+
+    private func show(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        view.feed(byteArray: bytes[...])
+        view.followMouseMode()
     }
 
     /// 终端留多少行回滚（SwiftTerm 默认 500）：普通屏幕的会话（远程启动的、cca remote inline on 以后启动的）输出都留在回滚里，
@@ -297,10 +314,23 @@ final class SizedTerminalView: TerminalView {
         return path.map { special.contains($0) ? "\\\($0)" : String($0) }.joined()
     }
 
+    /// SwiftUI 每排一次版（窗口里别处变了也排）都把同样的大小再设一遍，SwiftTerm 收到就把整个终端重画（4K 屏上一次 7–11 毫秒）：
+    /// 大小没变就到此为止
     override func setFrameSize(_ newSize: NSSize) {
-        if newSize != frame.size { endRoll(keep: true) }   // 终端要重新排：跟着手指走的到此为止
+        guard newSize != frame.size else { return }
+        endRoll(keep: true)   // 终端要重新排：跟着手指走的到此为止
         super.setFrameSize(newSize)
         onLayout?()
+    }
+
+    /// SwiftTerm 的光标是一个子视图（CaretView）：程序藏起光标时拿掉、显示时加回，光标挪了就改它的位置（Claude Code、Codex 每画一帧都先藏后显示）。
+    /// 子视图照默认把位置换成自动布局的约束，一加一拿、一挪都改约束；SwiftUI 放终端的那一层看到约束变了，就重新量终端、整个窗口重新排版
+    /// （一秒几十次，还连着上面的整屏重画）。光标的位置都是 SwiftTerm 自己算好设的，用不着约束。换 SwiftTerm 的版本时看这个类名还对不对
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview.translatesAutoresizingMaskIntoConstraints, String(describing: type(of: subview)) == "CaretView" {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+        }
     }
 
     override func viewDidMoveToWindow() {

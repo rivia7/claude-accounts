@@ -27,6 +27,8 @@ final class TerminalSurface {
     private let drop = ImageDrop()
     private var reported: (cols: Int, rows: Int)?
     private var sizing: DispatchWorkItem?
+    private var frames = SyncFrames()
+    private var holdWatched = 0
     /// 软键盘上面那一排（只看的没有：不弹键盘）：「一直显示按键条」关着时贴在键盘上（inputAccessoryView）
     private var keyBar: KeyBar?
     /// 同样的一排，放在页面里的那一条（「一直显示按键条」开着时用它：KeyBarHost；用到了才建）
@@ -113,12 +115,31 @@ final class TerminalSurface {
             view.addInteraction(UIDropInteraction(delegate: drop))
         }
         box.onLayout = { [weak self] in self?.measure() }
-        s.sink = { [weak view] b, at in
-            if let at { view?.past(cols: at.cols, rows: at.rows) }
-            view?.feed(byteArray: b[...])
-        }
+        s.sink = { [weak self] b, at in self?.received(b, at: at) }
         s.sizeSink = { [weak box] c, r in box?.hostSized(cols: c, rows: r) }
         if let h = s.hostSize { box.hostSized(cols: h.cols, rows: h.rows) }
+    }
+
+    /// 会话的输出（at：回放换了一段，这一段是会话照多大写的）：同步输出的一帧攒齐了再交给 SwiftTerm（见 SyncFrames，和 Mac App 一样），
+    /// 开始了一直没结束的过一会儿照原样交；回放换段时上一段攒着的先交
+    private func received(_ b: Bytes, at: (cols: Int, rows: Int)?) {
+        if let at {
+            show(frames.flush())
+            view.past(cols: at.cols, rows: at.rows)
+        }
+        show(frames.take(b))
+        guard frames.holding, frames.holds != holdWatched else { return }
+        holdWatched = frames.holds
+        let hold = frames.holds
+        DispatchQueue.main.asyncAfter(deadline: .now() + SyncFrames.timeout) { [weak self] in
+            guard let self, self.frames.holding, self.frames.holds == hold else { return }
+            self.show(self.frames.flush())
+        }
+    }
+
+    private func show(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        view.feed(byteArray: bytes[...])
     }
 
     /// 一条按键条（贴在键盘上的、放在页面里的各一条）：按了什么照会话里的程序现在要的写法发；Ctrl 是粘的，两条一起亮、一起灭
@@ -396,6 +417,16 @@ final class SizedTerminalView: TerminalView {
     override func paste(_ sender: Any?) {
         if pasteImage?() == true { return }
         super.paste(sender)
+    }
+
+    /// SwiftTerm 的光标是一个子视图（CaretView）：程序藏起光标时拿掉、显示时加回，光标挪了就改它的位置（Claude Code、Codex 每画一帧都先藏后显示）。
+    /// 子视图照默认把位置换成自动布局的约束，一加一拿、一挪都改约束，SwiftUI 放终端的那一层看到了就重新量终端、把整页重新排版。光标的位置都是
+    /// SwiftTerm 自己算好设的，用不着约束（和 Mac App 的同一处一样）。换 SwiftTerm 的版本时看这个类名还对不对
+    override func didAddSubview(_ subview: UIView) {
+        super.didAddSubview(subview)
+        if subview.translatesAutoresizingMaskIntoConstraints, String(describing: type(of: subview)) == "CaretView" {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+        }
     }
 
     /// 回放的一段是会话照 cols×rows 时写的（宿主的 PAST，Attachment.onPast）：先把终端的行列改成这么大再画，回滚里的历史照写的时候那样

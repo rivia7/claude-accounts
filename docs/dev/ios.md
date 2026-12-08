@@ -278,6 +278,7 @@
   报位置），备用屏幕没开鼠标上报时（less、man）发方向键，别的是 SwiftTerm 自己的回滚（Claude Code 不开全屏时、Antigravity）；只看的照旧（发不了键）。
   4.0.2 起远程启动的会话（和电脑上 `cca remote inline on` 以后在终端里启动的）三种工具都不进全屏，拖的都是这一种（remote.md「普通屏幕」）：回滚留 5000 行（`TerminalSurface.scrollback`），
   接入时的回放按写的时候会话多大一段一段来（CcaRemoteKit 的 `Frame.past`、`Attachment.onPast` → `TerminalSession` 的 `sink` 带着大小 → `SizedTerminalView.past`：先把终端排成那么大再画）。
+  SwiftTerm 的光标子视图不进自动布局（`SizedTerminalView.didAddSubview`，和 Mac App 一样：程序每画一帧都藏起、显示光标，不然每一次都让 SwiftUI 把终端这一页重新排版；remote.md「终端的视图不跟着 SwiftUI 的排版重画」）。Codex、Antigravity 的同步输出攒齐一帧再交给 SwiftTerm（`TerminalSurface.received` 经 `SyncFrames`，和 Mac App 共用一份；remote.md「同步输出」）。
   Codex（0.174：备用屏幕、开鼠标上报、照 DEC 2026 一帧一帧画，一格滚一行）也是发滚轮。Claude Code 2.1.332 一启动就进备用屏幕、
   开鼠标上报（`?1049h`、`?1000h`、`?1002h`、`?1003h`、`?1006h`），往回翻由它自己做，SwiftTerm 在这时装的手势把拖动当成按住鼠标拖着选字，手机上就滚不动了：
   `mouseModeChanged` 不调 super，不要那个手势（2026-11-26 真机上发现）。滚轮在输入框、状态栏那几行上也滚对话记录。

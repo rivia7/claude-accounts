@@ -104,13 +104,15 @@ README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷
   比如“已登录”不显示；提示、建议用系统的强调色），套餐的档位。档位要低调（`PlanBadge.swift`）：徽章和 `Tag` 一样是中性的胶囊、secondary 的字，颜色只在前面的小徽记上，
   一档比一档足——entry 灰色圆圈、standard 蓝色圆点、advanced 紫色菱形、premium（Ultra、Pro 500）Logo 渐变（`Brand.spectrum`：蓝 → 紫 → 玫红 → 琥珀）的四角星。
   这条渐变只给最高档的两样东西：这颗星，和**侧栏**里它头像的光晕（一道细的渐变环，环外很淡的一层柔光，环和头像之间留一道透明的缝；
-  这个账号在用时慢慢流动，6 秒一圈，转的是画好的一层、不每帧重画模糊）。光晕只在侧栏：账号页、总览、菜单栏、分流图的头像都不带；
+  这个账号在用时慢慢流动，6 秒一圈：画好的一张图交给 Core Animation 转（`SpinningImage`），App 每一帧什么都不做）。光晕只在侧栏：账号页、总览、菜单栏、分流图的头像都不带；
   侧栏的一格只到头像的边，画到格子外面的会被裁掉，所以每一行左边都留出光晕的宽度（`sidebarRowPadding`，`BadgeAvatar.haloRoom`）。
   卡片不按档位描边上色，插画也不画档位。画法都在 `TierStyle`。套餐分档由 cca 给（`plan_tier`），App 不按套餐名猜。档位没有中文的叫法：徽章上只写套餐的原名（Pro、Max、Plus……），读屏念「Ultra 套餐」（`Texts.planName`）。
   总览插画里的家具一律中性灰，不带含义。不设全局强调色（按钮、选中跟着用户的系统设置）。开关例外：开着时是中性的灰（`neutralSwitch()`、`Surface.switchOn`，
   App 里的开关都用它；一页里别的控件都是中性的，只有开关一块蓝太跳，维护者 2026-11-29 说的）。勾选框照系统的。
 - 持续的动画（侧栏的光晕流动、总览的插画）只在 `motionAllowed` 时走：主窗口、菜单栏面板的根上 `.motionScope(\.mainVisible / \.panelVisible)`
   按窗口看不看得见、开没开“减少动态效果”设一次（`Visibility.swift`），下面的视图只读它；没设的地方（截图、教程的示意图）不动。
+  只是转、挪的交给 Core Animation（光晕：画好一张图，在系统的渲染进程里转），不用 `TimelineView` 一帧一帧地改 SwiftUI：侧栏这种 List 里的一行每改一次，
+  都要整行重新交给 AppKit、一路通知上去，整个窗口重新排版（4.0.16 以前的光晕一秒 24 次，远程会话的终端在刷新时就掉帧）；要重画内容的（总览的插画）才用 `TimelineView`，也别放进 List。
   一次性的动画（展开细节、换一页、提示出现、终端标签条里那块玻璃滑过去）也一样：`withMotion(motion) { … }`、`.motionAnimation(value:)`，不直接写 `withAnimation`。
 - 用量一律画成用量条（`Meter`）：灰色的底槽是额度，两头圆，数据旧了、不全时填灰色（不靠透明度）；按用量的档上色（绿 / 橙 / 红），
   过去的（每周用量）也一样：同一个百分比在哪儿都是同一个颜色。用量条不填账号色：账号色里也有红、绿、橙，51% 的一周填成红色就像快用完了
@@ -216,7 +218,8 @@ Sources/CcaApp/        SwiftUI + AppKit：入口和生命周期（CcaApp）、�
                        UsageCard：用量；WeeklyUsage：每周用量的图（一排竖着的用量条）；CostSection：折合金额的一节和柱状图（CostBarChart）；SlotChart：按时间排的柱状图的骨架（每周用量、折合金额共用）和纵轴那一栏（AxisColumn）；APIKeySection：API key 那一行和第三方 API 账号的一节；RouteSection：线路与出口检测；DevicesSection：连着哪些设备）、用量统计（UsageStatsPage）、折合金额（CostStats）、分流页和分流图（RoutingPage）、菜单栏（MenuBarContent）、对话框和弹层（Prompter）、
                        可见性（Visibility）、颜色和小部件（Format）、玻璃和内容层的组件、版心和两栏（Glass）、新手引导（Guide）、外观和设置窗口（Appearance）、调试版的截图模式（Snapshot）和触控板上下滑的端到端（ScrollCheck）、
                        远程会话（RemoteSessionsPage：列表、已配对的机器、接入会话时的终端；TerminalSurface：SwiftTerm 的视图，App 里只有它 import SwiftTerm；
-                       触控板上下滑用和 iOS App 共用的 ios/CcaRemoteKit 的 Scroll.swift、ios/App/Terminal/ScrollVeil.swift，build.sh 编进来）
+                       触控板上下滑用和 iOS App 共用的 ios/CcaRemoteKit 的 Scroll.swift、ios/App/Terminal/ScrollVeil.swift，同步输出攒齐一帧再交的
+                       ios/App/Terminal/SyncFrames.swift 也是共用的，build.sh 编进来）
 Vendor/SwiftTerm/      终端的显示（MIT，上游的源码原样放着，单独编成一个模块；来历和更新的办法见里面的 README.md）
 Tests/ContractTests/   契约测试
 Tests/Fixtures/        手写的样例（假数据：US-A…US-D、HK-A、192.0.2.10、203.0.113.x、example.com）
