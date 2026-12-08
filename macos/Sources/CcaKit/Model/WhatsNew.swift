@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.14", title: "远程会话的标签条换成玻璃", points: [
+            .init(symbol: "rectangle.topthird.inset.filled",
+                  text: "远程会话的标签条换成玻璃：正显示的那个终端背后垫一块玻璃，换一个时滑过去。全屏时会话断了，顶上浮着的「重新接入」「关闭」「退出全屏」也是一排玻璃。"),
+            .init(symbol: "text.bubble",
+                  text: "浮着的提示在接着的终端上改到终端的顶上，不再挡住最下面程序的输入框，也不挡标签条；鼠标指着时不会自己收起。"),
+            .init(symbol: "accessibility",
+                  text: "开了「增强对比度」时，淡的底色和细线深一截；开了「减弱动态效果」时动画都不动。Team 不再分配的账号醒目的按钮换成「保留」，取消配对时另一个按钮写「保留配对」。"),
+        ]),
         ReleaseNote(version: "4.0.13", title: "第三方 API 账号也算折合金额", points: [
             .init(symbol: "dollarsign.circle",
                   text: "第三方 API 账号下用掉的 token 也照官方 API 的标价折成美元，算进折合金额的合计。第三方自己的模型没有公开价格，只记请求数和 token。"),

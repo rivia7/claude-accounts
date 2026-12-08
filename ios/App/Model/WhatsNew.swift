@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 40, date: "12 月 8 日", title: "弹出的页面从按钮放大出来", points: [
+            .init(symbol: "arrow.up.left.and.arrow.down.right", text: "配对、设置、新建会话从点的那个按钮放大出来，关的时候缩回去；弹出的页面角上换成系统的 ✕ 和 ✓，读屏念的和以前一样。"),
+            .init(symbol: "rectangle.bottomthird.inset.filled", text: "往下滚时底下的标签栏缩小，往上滚又出来；浮着的提示让开标签栏、键盘和终端下面的按键条。"),
+            .init(symbol: "accessibility", text: "开了「增强对比度」时淡的底色和细线深一些，开了「减弱动态效果」时不再有动画。Team 不再分配的账号，醒目的按钮换成「保留」；取消配对时另一个按钮写「保留配对」。电脑上的 cca 不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 39, date: "12 月 8 日", title: "第三方 API 账号也算折合金额", points: [
             .init(symbol: "dollarsign.circle", text: "折合金额页里，每种工具的官方账号后面列出有记录的第三方 API 账号，也算进合计；第三方 API 账号的账号页也多了「折合金额」一节。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 要更新到 4.0.13：从这一版起它才统计第三方 API 账号下的用量，只算那台电脑上的，点「刷新」也只请那台电脑统计。"),

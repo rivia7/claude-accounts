@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.14",
+            title = "醒目的按钮换成「保留」",
+            points = listOf(
+                CardPoint(Glyph.PersonMinus, "账号页「Team 不再分配这个账号」那一块：能删除时醒目的按钮是「保留」，「删除…」是红字、点了先问；还不能删除时醒目的是「移出账号列表」。"),
+                CardPoint(Glyph.Computer, "取消配对时，另一个按钮写「保留配对」，不再是只差一个字的「不取消」。电脑上的 cca 不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.0.13",
             title = "第三方 API 账号也算折合金额",
             points = listOf(
