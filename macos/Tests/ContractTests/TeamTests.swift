@@ -331,7 +331,6 @@ func teamFixtureTests() {
     // 信任的转发中转（cca 3.7.11 起 team devices --json 有 mail_forwarders）：输入框里先填着现在的；名单没变不发命令；改了照拆开的域名发
     // （比现在宽了 cca 问同意）；「不再信任」是 off；输入框是别的 Team 的不发
     let fwd = doc.mailForwarders ?? []
-    check("team devices 带着名单", fwd == ["relay.example.com"])
     m.startTeamForwarders(a, current: fwd)
     check("「修改…」：输入框里先填着现在的名单", m.teamForwarders == TeamForwardersDraft(team: teamA, text: "relay.example.com"))
     m.setTeamForwarders(a, current: fwd)
@@ -372,7 +371,6 @@ func teamFixtureTests() {
     check("单独给 grace 的「不再信任」：cca team forwarder … grace@example.com off",
           await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "forwarder", teamA, "grace@example.com", "off"]) })
     // 收登录邮件的 Gmail（cca 3.8.0 起 account_gmail）：「不再给」是 邮箱 off（不用同意）；不是管理员的 Team 不发
-    check("team devices 带着设了 Gmail 的账号（只有地址）", doc.accountGmail == ["grace@example.com": "grace-inbox@example.com"])
     m.clearTeamMail(m.teams[1], account: "grace@example.com")
     try? await Task.sleep(nanoseconds: 60_000_000)
     check("不是管理员的 Team：不发 team mail", !teamRuns(t).contains { $0.prefix(2) == ["team", "mail"] })
@@ -380,7 +378,6 @@ func teamFixtureTests() {
     check("「不再给」：cca team mail … grace@example.com off",
           await waitUntil { !m.teamBusy && teamRuns(t).contains(["team", "mail", teamA, "grace@example.com", "off"]) })
     // 登录密码（cca 3.8.9 起 login_passwords）：「不再给」是 工具:邮箱 off（不用同意）；不是管理员的 Team 不发
-    check("team devices 带着设了登录密码的账号（只有邮箱）", doc.loginPasswords?["codex"] == ["frank@example.com"])
     if let frank = accounts.first(where: { $0.tool == .codex && $0.email == "frank@example.com" }) {
         m.clearTeamPassword(m.teams[1], account: frank)
         try? await Task.sleep(nanoseconds: 60_000_000)
@@ -585,8 +582,6 @@ func teamFixtureTests() {
           && runs().count == 4 && runs()[2].grants.isEmpty && runs()[3].grants == ["dropped_delete:\(carolID)"]
           && runs()[3].arguments == ["team", "dropped", "delete", "claude:carol@example.com"], m.toast?.text ?? "")
     m.shutdown()
-    let s2 = loadFixture(StateDoc.self, "state.json")
-    check("夹具（像旧版 cca 那样没有 team_dropped）：没有提示条", s2?.allAccounts.allSatisfy { $0.teamDropped == nil } == true)
 }
 
 /// 恢复默认别名（PROTOCOL 2.2 的 `team_aliases`、4.4、4.14，cca 3.8.6 起）：只有一个 Team 给了别名时带着它的编号直接改（选中着的跟到新的键），

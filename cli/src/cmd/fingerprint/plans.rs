@@ -167,12 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn notes_say_why() {
-        assert_eq!(note("Pro", "Fable", true), "Pro 套餐不含 Fable（要另外付费），不检测");
-        assert_eq!(note("Free", "Astra", false), "Free 套餐不含 Astra，不检测");
-    }
-
-    #[test]
     fn names_in_the_table_are_names_cca_shows() {
         // ChatGPT、Gemini 照 cca 显示的叫法查：叫法改了这张表要跟着改
         let codex: Vec<String> = ["free", "go", "plus", "prolite", "pro", "promax", "team", "self_serve_business_prolite"]

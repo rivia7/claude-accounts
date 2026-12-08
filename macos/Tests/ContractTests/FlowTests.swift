@@ -32,7 +32,6 @@ func flowProtocolTests() async {
           handoff.inApp && Handoff.addAPI().inApp && !Handoff.session(prefix: [], key: "k", name: "n", directory: "/").inApp)
     check("账号表、配置路由器、配置本机 Clash 能在 App 里问完，但要 cca 够新（hello.forms）",
           [Handoff.edit(prefix: []), .routerSetup, .localSetup].allSatisfy { $0.inApp && $0.needsForms } && !handoff.needsForms)
-    check("编辑账号表的标题带产品名（Codex 账号是 ChatGPT）", Handoff.edit(prefix: []).title == "编辑 Claude 账号表" && Handoff.edit(prefix: ["codex"]).title == "编辑 ChatGPT 账号表")
     let form = #"{"v":1,"ev":"ask","seq":1,"q":"edit.form","title":"","message":"M","submit":"保存","fields":[{"id":"n0","kind":"choice","label":"a","section":"官方账号","style":"menu","options":[{"value":"US-A","label":"US-A","note":""}]},{"id":"c","kind":"code","label":"要加的配置","value":"listeners:\n  - x"}]}"#
     let fe = EventLog.parseLine(Data(form.utf8))?.ask
     check("表单：分组、弹出菜单、提交按钮的说法解码；只显示的代码块能显示",

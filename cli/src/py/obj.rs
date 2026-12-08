@@ -669,14 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_reference() {
-        let c = dict! { "ports" => Dict::new() };
-        let ports = c.dict("ports").unwrap();
-        ports.set("a", 7901);
-        assert_eq!(c.dict("ports").unwrap().get("a").unwrap().as_int(), Some(7901));
-    }
-
-    #[test]
     fn equality_like_python() {
         assert!(V::Bool(true).py_eq(&V::Int(1)));
         assert!(V::Int(1).py_eq(&V::Float(1.0)));

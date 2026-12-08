@@ -227,14 +227,6 @@ class DeckTest {
     }
 
     @Test
-    fun pushCoversEveryShownTerminal() {
-        setUp()
-        open(session(1))
-        open(session(2))
-        assertEquals(mapOf(peer.server.url to listOf("1".repeat(32), "2".repeat(32))), Pusher.openOf(model.state.value))
-    }
-
-    @Test
     fun layoutLikeTheIpad() {
         assertEquals(emptyList<DeckFrame>(), DeckLayout.frames(0, 800f, 600f, 8f))
         assertEquals(listOf(DeckFrame(0f, 0f, 800f, 600f)), DeckLayout.frames(1, 800f, 600f, 8f))

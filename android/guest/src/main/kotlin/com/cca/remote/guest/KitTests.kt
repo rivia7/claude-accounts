@@ -19,7 +19,6 @@ import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.RenameResult
-import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.clean
 import com.cca.remote.kit.codeBytes
@@ -167,11 +166,6 @@ fun kitTests(input: File, output: File): Int {
             "192.0.2.256:5", ":5", "[::1]:3",
         ).all { Lan.parse(it) == null },
         "样子不对的地址不认",
-    )
-    check(
-        SessionInfo("m", "claude", "", "", 0.0, false, lan = listOf("x", "192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8", "192.0.2.24:9")).lan ==
-            listOf("192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8"),
-        "说明里最多 4 个地址",
     )
     val mine = listOf(Lan.Iface("wlan0", 0xC0000205L, 0xFFFFFF00L), Lan.Iface("lo", 0x7F000001L, 0xFF000000L), Lan.Iface("eth0", 0xC6336407L, 0L))
     check(

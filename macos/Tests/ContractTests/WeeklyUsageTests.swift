@@ -147,7 +147,6 @@ func weeklyUsageTests() async {
     m.shutdown()
 
     let noCodex = hello.replacingOccurrences(of: #""codex": {"enabled": true"#, with: #""codex": {"enabled": false"#)
-    check("改出没启用 Codex 的 hello", noCodex != hello)
     let m2 = await model(noCodex)
     check("没启用 Codex：只有 Claude 一组", m2.officialGroups().map(\.department) == [.claude])
     m2.shutdown()

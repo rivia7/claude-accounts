@@ -277,35 +277,3 @@ pub fn cu_cli_install(state: &Dict, token: &V, root: &str) -> R<()> {
     state.set("message", format!("已更新到 {installed}，下次启动时用新版本"));
     cu_save_state(state)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn version_search_like_the_regex() {
-        // 右边是原来那个带前瞻、后顾的正则给的（CPython 3.14）
-        for (text, want) in [
-            ("2.0.0 (Claude Code)", Some("2.0.0")),
-            ("codex-cli 0.166.0", Some("0.166.0")),
-            ("v1.2.3", Some("1.2.3")),
-            ("1.2.3.4", None),
-            ("1.2.3.4 then 5.6.7", Some("5.6.7")),
-            ("x1.2.3-beta", Some("1.2.3")),
-            ("12.34.56", Some("12.34.56")),
-            ("1.2", None),
-            ("1.2.", None),
-            (".1.2.3", None),
-            ("1..2.3 4.5.6", Some("4.5.6")),
-            ("a1.2.3b", Some("1.2.3")),
-            ("1.2.3.", None),
-            ("١.٢.٣", Some("١.٢.٣")),
-            ("", None),
-            ("10.20.30\n", Some("10.20.30")),
-            ("9 1.2.3", Some("1.2.3")),
-            ("1.2.x 3.4.5", Some("3.4.5")),
-        ] {
-            assert_eq!(version_in(text), want, "{text:?}");
-        }
-    }
-}

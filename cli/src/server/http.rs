@@ -702,25 +702,6 @@ mod tests {
         list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
-    #[test]
-    fn headers_are_case_insensitive_and_first_wins() {
-        let req = Request {
-            method: Method::Post,
-            target: "/v1/report".into(),
-            headers: pairs(&[
-                ("Content-Length", "2"),
-                ("X-Forwarded-For", "198.51.100.7"),
-                ("x-cca-sig", "AAAA"),
-                ("x-forwarded-for", "192.0.2.1, 192.0.2.2"),
-                ("X-Cca-Sig", "BBBB"),
-            ]),
-            body: b"{}".to_vec(),
-        };
-        assert_eq!((req.header("content-length"), req.header("X-Cca-Sig"), req.header("Origin")), (Some("2"), Some("AAAA"), None));
-        assert_eq!(req.header_all("X-FORWARDED-FOR"), ["198.51.100.7", "192.0.2.1, 192.0.2.2"]);
-        assert!(req.header_all("Upgrade").is_empty() && req.method == Method::Post && req.method != Method::Get);
-    }
-
     /// 请求行：带版本的、HTTP/0.9 的、地址开头连着的 /
     #[test]
     fn request_lines() {

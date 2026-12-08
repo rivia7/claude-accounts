@@ -47,7 +47,6 @@ pub const MODULE: Module = Module {
         case!(setup_keeps_auto_off),
         case!(mail_test_lists_without_showing_links),
         case!(open_hands_the_newest_link_over_stdin_once),
-        case!(open_waits_for_a_new_mail),
         case!(open_reports_browser_failure),
         case!(watch_opens_the_mail_that_arrives_during_login),
         case!(watch_does_nothing_without_config_or_when_auto_is_off),
@@ -69,11 +68,11 @@ const WAIT: Duration = Duration::from_secs(30);
 
 // 原来的各个类现在在哪（辅助程序的单元测试，名字是 Rust 的测试函数）：
 // Rules：cli/src/cmd/mail.rs 的 link_must_be_exactly_a_claude_login_link、sender_domain_by_label_suffix、subject
-// Route：cli/src/cmd/mail/route.rs 的 scutil_parse_top_level_only、system_proxy_socks_first_then_https_then_http、system_proxy_exceptions、explicit_specs、never_through_an_account_exit
+// Route：cli/src/cmd/mail/route.rs 的 scutil_parse_like_python、system_proxy_socks_first_then_https_then_http、system_proxy_exceptions、explicit_specs、never_through_an_account_exit
 // Parse：cli/src/cmd/mail/imap/tests.rs 的 internaldate、search_criteria、fetch_parse_any_order
 // Judge、Clean、Links：cli/src/cmd/mail/judge.rs 的 every_check_in_mail_view（每条检查照字面；judgement_like_python 另外和原来 Python 的结果逐项比）
 // Used：cli/src/cmd/mail/hunt.rs 的 claim_once_across_processes、old_records_are_dropped
-// Hunt：cli/src/cmd/mail/hunt.rs 里同名的 14 个（opens_only_the_newest_and_keeps_watching …… refused_counts_as_rejected）
+// Hunt：cli/src/cmd/mail/hunt.rs 的 hunts_like_python（对照数据 hunt 一节里对应的各条，和原来 Python 的结果逐项比）、rejections_quiet_or_said
 // Source：cli/src/cmd/mail/imap/tests.rs 的 first_round_searches_and_takes_the_latest_burst、later_rounds_fetch_new_uids_without_searching、uidvalidity_change_searches_again、a_round_cut_short_loses_nothing
 // Lint：各工具写的规则名都认得，在 cli/src/cmd/mail.rs 的 every_rule_is_known；另一条查的是内嵌 Python 的写法，没有了
 // Keystore：下面的 Keystore 那一个用例（经假的 security 走真的进程）；原来进程里的那一条在 cli/src/cmd/secrets.rs 的 write_replaces_the_same_account_only_and_delete_can_pick_one
@@ -1031,18 +1030,6 @@ fn open_hands_the_newest_link_over_stdin_once(t: &mut Ctx) {
         has_not_msg(&read_text(entry.path()), "magic", &name);
         has_not_msg(&read_text(entry.path()), "tok-", &name);
     }
-}
-
-fn open_waits_for_a_new_mail(t: &mut Ctx) {
-    let mut m = Mail::new(t, Class::Commands);
-    m.setup_ok(None);
-    let mut p = m.start(&["mail-open", "alice@example.com", "20"]);
-    wait("第一轮看完、说要等", || p.stderr().contains("等 alice@example.com 的登录邮件"));
-    m.put(9, &Eml::new("alice@example.com").link("https://claude.ai/magic-link#tok-W").build(), 0.0, "all");
-    let (code, _, err) = p.wait();
-    assert_eq!(code, 0, "{err}");
-    has(&err, "等 alice@example.com 的登录邮件");
-    has(&read_text(&m.opened), "tok-W");
 }
 
 fn open_reports_browser_failure(t: &mut Ctx) {

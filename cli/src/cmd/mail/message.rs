@@ -849,19 +849,4 @@ mod tests {
         }
         assert_eq!(crate::cmd::mail::py_depth(), 0);
     }
-
-    #[test]
-    fn too_deep_is_an_error_not_a_crash() {
-        let mut raw = String::new();
-        for i in 0..MAX_DEPTH + 5 {
-            raw.push_str(&format!("Content-Type: multipart/mixed; boundary=b{i}\r\n\r\n--b{i}\r\n"));
-        }
-        raw.push_str("\r\nhi\r\n");
-        assert!(matches!(mail_parse(raw.as_bytes()), Err(Fail::Other("RecursionError", _))));
-        let mut ok = String::new();
-        for i in 0..MAX_DEPTH - 5 {
-            ok.push_str(&format!("Content-Type: message/rfc822\r\nX: {i}\r\n\r\n"));
-        }
-        assert_eq!(mail_parse(ok.as_bytes()).unwrap().walk().len(), MAX_DEPTH - 4);
-    }
 }

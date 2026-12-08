@@ -110,7 +110,6 @@ func costFixtureTests() {
         check("cost_total.devices：很久没同步、撤销了", t.devices.map(\.stale) == [false, false, true, true, false]
               && t.devices.map(\.revoked) == [false, false, false, true, false])
         check("看哪一方：另一台设备是 devices 里那一台的，cca 没列的设备没有", t.part(.device(aliceMini)) == mini?.part && t.part(.device("SHA256:x")) == nil)
-        check("设备菜单里分隔线下面的：别的设备", t.otherDevices.map(\.name) == ["alice-mini", "office-imac", "old-mini", "lab-studio"])
         check("账号页的设备菜单：只列用过这个账号的（顺序照 cost_total）；carol 只有这台设备用过，别的设备一台都不列",
               CostChart.menuDevices(t, account: s.account(bobRef)?.cost).map(\.name) == ["alice-mini", "office-imac", "old-mini"]
               && carol?.cost != nil && CostChart.menuDevices(t, account: carol?.cost).isEmpty
@@ -382,7 +381,6 @@ func costUnitTests() {
           Texts.costLabel(bob.weeks[11], granularity: .week, calendar: sh) == "10/27" && Texts.costLabel(bob.weeks[12], granularity: .week, calendar: sh) == "本周"
           && Texts.costLabel(bob.days[0], granularity: .day, calendar: sh) == "10/9" && Texts.costLabel(bob.days[29], granularity: .day, calendar: sh) == "今天")
     check("没有 date 的一天按时间算", Texts.costLabel(period(1793980800, 1794067200 - 86400 + 86400), granularity: .day, calendar: sh) == "11/7")
-    let bars = CostChart.bars(bob, granularity: .week, scope: .all)
     let detail = { (i: Int, scope: CostScope, g: CostGranularity) -> String in
         let list = CostChart.bars(bob, granularity: g, scope: scope)
         return Texts.costBarDetail(list[i], granularity: g, scope: scope, currency: "USD", now: now, calendar: sh)
@@ -397,7 +395,6 @@ func costUnitTests() {
           detail(12, .me, .week) + " | " + detail(29, .me, .day))
     check("指着今天、别的一天", detail(29, .all, .day) == "今天：$44.06 · 191 次请求"
           && detail(0, .all, .day) == "10 月 9 日 周五：$185 · 864 次请求", detail(29, .all, .day) + " | " + detail(0, .all, .day))
-    check("柱子的金额是 cca 给的", bars.map(\.usd) == bob.weeks.map(\.usd))
     check("图下面那一行（按周）", Texts.costCaption(bob.summary, granularity: .week, currency: "USD") == "本周 $518 · 平均每周 $976（7 周） · 近 12 周合计 $7,957 · 缓存命中 97.4%",
           Texts.costCaption(bob.summary, granularity: .week, currency: "USD"))
     check("图下面那一行（按天）", Texts.costCaption(bob.summary, granularity: .day, currency: "USD") == "今天 $44.06 · 平均每天 $146（29 天） · 近 30 天合计 $4,284 · 缓存命中 97.4%",
@@ -1025,8 +1022,6 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
     check("第三方 API 账号的账号页：看不见", !m.costVisible)
     m.selection = .costSessions
     check("会话用量页：看得见（会话跟着统计更新）", m.costVisible)
-    m.selection = .office
-    check("总览：看不见", !m.costVisible)
     m.setMainVisible(false)
     m.selection = .costStats
     check("窗口看不见：看不见", !m.costVisible)

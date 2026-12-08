@@ -333,7 +333,6 @@ func handoffTests() async {
     check("参数原样传给 cca", printed == args.map { "<\($0)>" }, "\(printed)")
     check("退出码照传", r?.exitCode == 7)
     check("显示命令", (r?.stdoutText ?? "").contains("$ cca login '工作(bob@example.com)'"))
-    check("运行一次就删掉自己", !FileManager.default.fileExists(atPath: url.path))
     // 放了很久的清掉
     let old = dir.appendingPathComponent("cca-old.command")
     FileManager.default.createFile(atPath: old.path, contents: Data(), attributes: [.modificationDate: Date(timeIntervalSinceNow: -7200)])

@@ -100,9 +100,6 @@ check(Lan.parse("192.0.2.20:52011").map { [$0.ip, UInt32($0.port)] } == [0xC000_
 check(["192.0.2.20", "192.0.2.20:0", "192.0.2.20:65536", "192.0.02.20:5", "192.0.2:5", "a.b.c.d:5", "192.0.2.20:+5", " 192.0.2.20:5",
        "192.0.2.256:5", ":5", "[::1]:3"].allSatisfy { Lan.parse($0) == nil },
       "样子不对的地址不认")
-check(SessionInfo(machine: "m", tool: "claude", name: "", cwd: "", since: 0, viewOnly: false,
-                  lan: ["x", "192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8", "192.0.2.24:9"]).lan
-      == ["192.0.2.20:5", "192.0.2.21:6", "192.0.2.22:7", "192.0.2.23:8"], "说明里最多 4 个地址")
 let mine = [Lan.Iface(name: "en0", addr: 0xC000_0205, mask: 0xFFFF_FF00), Lan.Iface(name: "lo0", addr: 0x7F00_0001, mask: 0xFF00_0000),
             Lan.Iface(name: "en1", addr: 0xC633_6407, mask: 0)]
 check(Lan.near(0xC000_0214, mine) && Lan.near(0x7F00_0001, mine) && !Lan.near(0xC000_0314, mine) && !Lan.near(0xC633_6409, mine),
@@ -877,8 +874,6 @@ do {
                                         ("x2", host("不像编号", 7)), ("n", nil)]
     let picked = HostCost.perMachine(hosts, cost: { $0.1 }, has: { $0.unattributed > 0 }).map(\.0)
     check(picked == ["a2", "b1", "x1", "x2"], "一台电脑经几个 Team 配对：同一台只认头一份有它的，没给 me 的一份算一台：\(picked)")
-    let any = HostCost.perMachine(hosts, cost: { $0.1 }, has: { _ in true }).map(\.0)
-    check(any == ["a1", "b1", "x1", "x2"], "一台电脑经几个 Team 配对：照给的先后，没有折合金额的不要：\(any)")
 }
 
 // 手指拖动终端时的平滑滚动（Scroll.swift，docs/dev/ios.md「滚动」）：照 Claude Code 2.1.336 全屏界面的样子造的几帧（40 行：

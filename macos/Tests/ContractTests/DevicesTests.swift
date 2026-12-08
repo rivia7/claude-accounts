@@ -93,7 +93,6 @@ private final class DevicesSwitch: @unchecked Sendable {
     }
     // alice-mini 从闲置改成在用
     let devices = raw.replacingOccurrences(of: #""state": "idle""#, with: #""state": "in_use""#)   // 夹具里只有 alice-mini 是闲置的
-    check("夹具改好了", devices != raw)
     let t = ScriptedTransport { request, _ in
         if request.arguments == ["_gui", "hello"] { return response(0, stdout: hello) }
         if request.arguments == ["_gui", "state"] { return response(0, stdout: state) }

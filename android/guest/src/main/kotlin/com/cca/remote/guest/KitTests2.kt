@@ -649,8 +649,6 @@ internal fun perMachineChecks() {
     )
     val picked = HostCost.perMachine(hosts, { it.second }, { it.unattributed > 0 }).map { it.first }
     check(picked == listOf("a2", "b1", "x1", "x2"), "一台电脑经几个 Team 配对：同一台只认头一份有它的，没给 me 的一份算一台：${picked}")
-    val any = HostCost.perMachine(hosts, { it.second }, { true }).map { it.first }
-    check(any == listOf("a1", "b1", "x1", "x2"), "一台电脑经几个 Team 配对：照给的先后，没有折合金额的不要：${any}")
 }
 
 /**

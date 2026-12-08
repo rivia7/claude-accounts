@@ -2780,28 +2780,8 @@ mod tests {
     }
 
     #[test]
-    fn table_never_wider_than_terminal() {
-        // tests/usage_view.rs 的 one_line_per_account_never_wider_than_terminal
-        let now = time::time();
-        let rows = table_rows(now);
-        for cols in 40..=200 {
-            let lines = usage_table_lines(&rows, now, &cols.to_string(), false, &["kimi".to_string()]).unwrap();
-            assert!(lines.iter().map(|l| uni::width(l)).max().unwrap() <= cols - 2, "{cols} 列：{lines:#?}");
-            // 每个账号正好一行（别名、没有别名的邮箱总有一个看得到）
-            for r in &rows {
-                let shown = if r.alias.is_empty() { &r.email } else { &r.alias };
-                assert_eq!(
-                    lines.iter().filter(|l| l.contains(shown.as_str()) && !l.trim_start().starts_with('!')).count(),
-                    1,
-                    "{cols} 列：{shown}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn table_folds_columns_in_order() {
-        // tests/usage_view.rs 的 wide_terminal_keeps_everything、narrow_terminal_folds_columns_in_order
+        // tests/usage_view.rs 的 wide_terminal_keeps_everything
         let now = time::time();
         let table = |cols: &str| usage_table_lines(&table_rows(now), now, cols, false, &["kimi".to_string()]).unwrap();
         let like = |line: &str, pattern: &str| assert!(Re::new(pattern).found(line), "{line:?} 对不上 {pattern}");

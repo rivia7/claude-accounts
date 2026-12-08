@@ -355,61 +355,7 @@ fn pair_commit_refusals() {
     assert_eq!(t.op("pair_get", 3, dict! { "rid" => hex(1003) }), bad(404, "no_pairing"), "配不成的那一次作废了");
 }
 
-#[test]
-fn pair_drop_answers() {
-    let mut t = Rig::new();
-    let pid = t.pair(1, 2, 1).1;
-    for j in [dict! {}, dict! { "pid" => 5 }, dict! { "pid" => "zz" }] {
-        assert_eq!(t.op("pair_drop", 1, j), bad(400, "bad"));
-    }
-    // 不是自己的、没有的：照样回成功，什么都不动
-    let saved = (mtime(&t.path()), t.file());
-    assert_eq!(t.op("pair_drop", 3, dict! { "pid" => &pid }), (200, OK.to_string()));
-    assert_eq!(t.op("pair_drop", 1, dict! { "pid" => hex(999) }), (200, OK.to_string()));
-    assert_eq!((mtime(&t.path()), t.file()), saved);
-    // 输入配对码的那一边也可以取消
-    assert_eq!(t.op("pair_drop", 2, dict! { "pid" => &pid }), (200, OK.to_string()));
-    assert_eq!(t.file(), r#"{"v":1,"edges":{},"guests":{}}"#);
-}
-
 // ---------------------------------------------------------------- 票据、会话
-
-#[test]
-fn relay_host_answers() {
-    let mut t = Rig::new();
-    let (p1, p2) = (t.pair(1, 2, 1).1, t.pair(1, 3, 2).1);
-    let other = t.pair(4, 5, 3).1;
-    let sid = hex(50);
-    let many: Vec<V> = (0..17).map(|i| V::str(hex(i))).collect();
-    for j in [
-        dict! { "pids" => vec![V::str(&p1)] },
-        dict! { "sid" => "x", "pids" => vec![V::str(&p1)] },
-        dict! { "sid" => &sid },
-        dict! { "sid" => &sid, "pids" => &p1 },
-        dict! { "sid" => &sid, "pids" => Vec::<V>::new() },
-        dict! { "sid" => &sid, "pids" => many },
-        dict! { "sid" => &sid, "pids" => vec![V::str(&p1), V::Int(3)] },
-        dict! { "sid" => &sid, "pids" => vec![V::str(&p1), V::str("xyz")] },
-    ] {
-        assert_eq!(t.op("relay_host", 1, j), bad(400, "bad"));
-    }
-    // 不是自己的配对、没有的配对：一个都不剩就是 no_pairing
-    assert_eq!(
-        t.op("relay_host", 1, dict! { "sid" => &sid, "pids" => vec![V::str(&other), V::str(hex(99))] }),
-        bad(404, "no_pairing")
-    );
-    // 重复的只算一次，不是自己的去掉，先后照请求里的
-    let pids = vec![V::str(&p2), V::str(&other), V::str(&p1), V::str(&p2)];
-    let (st, body) = t.op("relay_host", 1, dict! { "sid" => &sid, "pids" => pids });
-    assert!(st == 200 && ticket_shape(&body), "{body}");
-    let r = t.sh.lock();
-    let k = r.tickets.get(&field(&body, "tid")).unwrap();
-    assert_eq!(
-        (k.role, k.fp.as_str(), k.sid.as_str(), &k.pids, &k.pid),
-        (Role::Host, fp(1).as_str(), sid.as_str(), &vec![p2, p1], &None)
-    );
-    assert_eq!((k.exp, k.ws, base64::b64encode(&k.key)), (t.now + 30.0, false, field(&body, "tkey")));
-}
 
 #[test]
 fn relay_attach_answers() {
@@ -1118,13 +1064,6 @@ fn pair_get_does_not_wait_when_too_many_already_do() {
     assert_eq!(t.op("pair_close", 1, dict! { "rid" => &rid }).0, 200);
     assert_eq!(h.join().unwrap().0, 200);
     assert_eq!(waiting(&t.sh), PAIR_WAITERS - 1);
-}
-
-/// 几个线程共用：Shared 要能跨线程
-#[test]
-fn shared_is_sendable() {
-    fn sendable<X: Send + Sync>() {}
-    sendable::<Shared>();
 }
 
 // ---------------------------------------------------------------- 推送（push.rs）

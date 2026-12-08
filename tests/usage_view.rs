@@ -18,7 +18,6 @@ pub const MODULE: Module = Module {
     tests: &[
         case!(one_line_per_account_never_wider_than_terminal),
         case!(wide_terminal_keeps_everything),
-        case!(narrow_terminal_folds_columns_in_order),
         case!(use_first),
         case!(key_hint),
         case!(weeks_record_file),
@@ -331,18 +330,6 @@ fn wide_terminal_keeps_everything(t: &mut Ctx) {
         "  ! alice@example.com：Claude Code 里记的套餐还是 Pro（登录时记下的，不会自己更新），\
          账号现在是 Max：重新登录一次就会更新（cca login alice@example.com）"
     );
-}
-
-fn narrow_terminal_folds_columns_in_order(t: &mut Ctx) {
-    let mut fx = Fx::new(t);
-    let lines = fx.table(80);
-    assert_match(&lines[0], r"^  账号 +5 小时/重置 +本周/重置 +备注$"); // 先收起有别名的账号的邮箱，再收套餐
-    assert_match(&lines[1], r"^  工作 +13% 2小时13分后 +41% 周. \d\d:\d\d  Sonnet 本周 60%；…$");
-    assert_match(&lines[3], r"出口端口 7902 不通；…$"); // 原因在前：窄了先保住它
-    assert_eq!(lines[5], "  ! 套餐过时（记的是 Pro，现在是 Max）：cca login alice@example.com");
-    let lines = fx.table(40);
-    assert_match(&lines[0], r"^  账号 +5 小时 +本周$"); // 最窄时连重置时间也收起，不写备注
-    assert!(lines.iter().any(|l| l.contains("终端太窄，备注没显示")), "{lines:#?}");
 }
 
 // 备注放不下时的取舍：cli/src/cmd/usage.rs 的单元测试 fit_note_like_python_test

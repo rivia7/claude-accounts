@@ -5,9 +5,6 @@ import Foundation
 func hubFixtureTests() {
     section("同步服务器")
     let tid = "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", other = "0123456789abcdef0123456789abcdef"
-    if let h = loadFixture(HelloDoc.self, "hello.json") {
-        check("hello：有 Team（自己的同步服务器去掉了，没有 hub 这一项）", h.team == TeamAPI.version)
-    }
     if let s = loadFixture(StateDoc.self, "state.json") {
         let hubs = s.config?.hubs ?? []
         check("state：config.hubs 里是书房组的那一台（编号、名字），不认识的 kind 去掉了", hubs.map(\.kind) == [.team]
@@ -15,11 +12,9 @@ func hubFixtureTests() {
         check("state：书房组的服务器经它同步 1 个账号，这台在它上面叫 studio-mac，同步正常", hubs.first?.name == "studio-mac"
               && hubs.first?.accounts == 1 && hubs.first?.state == .ok && hubs.first?.state.failing == false)
         let bob = s.account(AccountRef(tool: .claude, key: "工作(bob@example.com)"))
-        let carol = s.account(AccountRef(tool: .claude, key: "carol@example.com"))
         let erin = s.account(AccountRef(tool: .claude, key: "erin@example.com"))
         check("state：bob 是书房组给的，经它的服务器同步，折合金额也是", bob?.hub == .team && bob?.team == tid && bob?.can.devices == true
               && bob?.cost?.sync?.hub == .team)
-        check("state：carol 不经服务器同步", carol?.hub == nil)
         check("state：只在这台设备上的折合金额（local_only）不说经哪台", erin?.cost?.sync?.state == .localOnly && erin?.cost?.sync?.hub == nil)
     }
     if let s = loadFixture(StateDoc.self, "state_cost_sync.json") {

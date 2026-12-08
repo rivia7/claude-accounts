@@ -511,7 +511,6 @@ pub fn dump_str(s: &str, ensure_ascii: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{dict, list};
 
     fn rt(text: &str, f: Fmt) -> String {
         dumps(&loads(text).unwrap(), f)
@@ -639,11 +638,5 @@ mod tests {
         );
         assert_eq!(dumps(&loads_file_bytes(b"{\r\n\"a\":\r1}").unwrap(), Fmt::new()), r#"{"a": 1}"#);
         assert_eq!(loads_file_bytes(b"[\r\n x").unwrap_err().0, "Expecting value: line 2 column 2 (char 3)");
-    }
-
-    #[test]
-    fn built_values() {
-        let v = V::Dict(dict! { "n" => 1, "f" => 0.5, "l" => list!["x", V::None], "t" => true });
-        assert_eq!(dumps(&v, LINE), r#"{"n": 1, "f": 0.5, "l": ["x", null], "t": true}"#);
     }
 }

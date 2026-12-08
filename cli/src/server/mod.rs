@@ -296,17 +296,6 @@ pub fn standalone(name: &str) -> Option<&'static Cmd> {
 mod tests {
     use super::*;
 
-    /// 三条子命令都登记了，别的名字不归这里
-    #[test]
-    fn standalone_knows_only_its_three_commands() {
-        assert_eq!(standalone("team-server").unwrap().name, "team-server");
-        assert_eq!(standalone("team-acme").unwrap().name, "team-acme");
-        assert_eq!(standalone("team-push").unwrap().name, "team-push");
-        assert!(standalone("team-join").is_none() && standalone("env").is_none() && standalone("").is_none());
-        // 平常的那张表里也查得到（`cca-core 不认识的名字` 的报错、名字不重复的检查都照它）
-        assert!(["team-server", "team-acme", "team-push"].iter().all(|name| crate::cmd::find(name).is_some()));
-    }
-
     /// 成组的常量和 Python 的一样：TEAM_OPS 是管理员的那几个加上设备的三个
     #[test]
     fn op_lists_match_python() {

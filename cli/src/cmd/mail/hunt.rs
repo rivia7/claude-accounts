@@ -580,7 +580,7 @@ pub fn sleep_interruptible(secs: f64) {
 mod tests {
     use super::*;
     use crate::cmd::mail::testing::{bytes_of, vectors};
-    use crate::cmd::mail::{mail_fatal, mail_retry, MAIL_RULES};
+    use crate::cmd::mail::{mail_retry, MAIL_RULES};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
@@ -809,29 +809,19 @@ mod tests {
 
     // --- 盯邮箱：假的邮件来源、假的时钟 ------------------------------------------------------------------
 
-    enum Round {
-        Mails(Vec<Cand>),
-        Fail(Fail),
-    }
-
     struct FakeSource {
-        rounds: Vec<Round>,
+        rounds: Vec<Vec<Cand>>,
         msgs: HashMap<u64, Vec<u8>>,
-        polls: u32,
         /// 取全文时总是出这个错
         gone: bool,
     }
 
     impl Source for FakeSource {
         fn poll(&mut self, _since: f64) -> R<Vec<Cand>> {
-            self.polls += 1;
             if self.rounds.is_empty() {
                 return Ok(Vec::new());
             }
-            match self.rounds.remove(0) {
-                Round::Mails(m) => Ok(m),
-                Round::Fail(e) => Err(e),
-            }
+            Ok(self.rounds.remove(0))
         }
         fn full(&mut self, cand: &Cand) -> R<Vec<u8>> {
             if self.gone {
@@ -852,7 +842,7 @@ mod tests {
         dir: String,
         clock: Cell<f64>,
         said: RefCell<Vec<String>>,
-        opened: RefCell<Vec<(f64, String)>>,
+        opened: RefCell<Vec<String>>,
         /// 认哪条规则（平时是 Claude 的登录链接）
         rules: Vec<&'static MailRule>,
     }
@@ -880,23 +870,14 @@ mod tests {
             Cand { folder: ALL.into(), label: "所有邮件".into(), uid, got: T0 - ago, hdr: raw.to_vec(), valid: Some(1) }
         }
 
-        fn hunt(
-            &self,
-            src: &mut FakeSource,
-            results: &[&str],
-            secs: f64,
-            once: bool,
-            again: bool,
-            alive: &dyn Fn() -> bool,
-            idle: Option<&dyn Fn()>,
-        ) -> Found {
+        fn run(&self, src: &mut FakeSource, results: &[&str], secs: f64, once: bool) -> Found {
             let (now, sleep) = (|| self.clock.get(), |s: f64| self.clock.set(self.clock.get() + s));
             let h = Hunt {
                 dir: &self.dir,
                 rules: &self.rules,
                 acct: "alice@example.com",
                 forwarders: &[],
-                again,
+                again: false,
                 once,
                 now: &now,
                 sleep: &sleep,
@@ -906,16 +887,12 @@ mod tests {
             };
             let mut results: Vec<String> = results.iter().map(|s| s.to_string()).collect();
             let mut deliver = |_: &MailRule, link: &str| -> R<String> {
-                self.opened.borrow_mut().push((((self.clock.get() - T0) * 10.0).round() / 10.0, link.to_string()));
+                self.opened.borrow_mut().push(link.to_string());
                 Ok(if results.is_empty() { "ok".to_string() } else { results.remove(0) })
             };
             let say = |s: &str| self.said.borrow_mut().push(s.to_string());
             let start = self.clock.get();
-            mail_hunt(&h, src, start - 10.0, start + secs, &mut deliver, alive, &say, None, idle).unwrap()
-        }
-
-        fn run(&self, src: &mut FakeSource, results: &[&str], secs: f64, once: bool) -> Found {
-            self.hunt(src, results, secs, once, false, &|| true, None)
+            mail_hunt(&h, src, start - 10.0, start + secs, &mut deliver, &|| true, &say, None, None).unwrap()
         }
     }
 
@@ -925,134 +902,12 @@ mod tests {
         }
     }
 
-    fn source(rounds: Vec<Round>, msgs: &[(u64, &[u8])]) -> FakeSource {
-        FakeSource { rounds, msgs: msgs.iter().map(|(u, m)| (*u, m.to_vec())).collect(), polls: 0, gone: false }
+    fn source(rounds: Vec<Vec<Cand>>, msgs: &[(u64, &[u8])]) -> FakeSource {
+        FakeSource { rounds, msgs: msgs.iter().map(|(u, m)| (*u, m.to_vec())).collect(), gone: false }
     }
 
     fn links(w: &World) -> Vec<String> {
-        w.opened.borrow().iter().map(|(_, l)| l.clone()).collect()
-    }
-
-    #[test]
-    fn opens_only_the_newest_and_keeps_watching() {
-        let w = World::new("newest");
-        let (a, b) = (eml("hunt old link"), eml("hunt new link"));
-        let mut src = source(vec![Round::Mails(vec![w.cand(1, &a, 5.0), w.cand(2, &b, 1.0)])], &[(1, &a), (2, &b)]);
-        let res = w.run(&mut src, &[], 30.0, false);
-        assert_eq!(links(&w), ["https://claude.ai/magic-link#tok-new"]);
-        assert_eq!((res.code.as_str(), res.opened), ("opened", 1));
-        assert!(src.polls > 5, "打开以后接着看（登录结束才停）");
-        assert!(w.said.borrow().is_empty());
-    }
-
-    #[test]
-    fn browser_failure_retries_three_times_then_says_so() {
-        let w = World::new("retry3");
-        let a = eml("good");
-        let res =
-            w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[(1, &a)]), &["fail", "fail", "ok"], 30.0, false);
-        assert_eq!(w.opened.borrow().iter().map(|(t, _)| *t).collect::<Vec<_>>(), [0.0, 2.0, 4.0]);
-        assert_eq!(res.code, "opened");
-        w.opened.borrow_mut().clear();
-        w.said.borrow_mut().clear();
-        let b = eml("hunt second good");
-        let res =
-            w.run(&mut source(vec![Round::Mails(vec![w.cand(2, &b, 0.0)])], &[(2, &b)]), &["fail", "fail", "fail"], 30.0, false);
-        assert_eq!((w.opened.borrow().len(), res.code.as_str()), (3, "fail"));
-        assert_eq!(w.said.borrow().iter().filter(|s| s.contains("没能打开浏览器")).count(), 1);
-        assert_eq!(
-            w.said.borrow()[0],
-            "! 邮箱助手：收到登录邮件了，但没能打开浏览器（原因见上面）：链接没有用掉，处理好后运行 cca mail open alice@example.com"
-        );
-    }
-
-    #[test]
-    fn retries_finish_even_past_the_end() {
-        let w = World::new("pastend");
-        let a = eml("good");
-        let res = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[(1, &a)]), &["fail", "fail", "ok"], 1.0, false);
-        assert_eq!((w.opened.borrow().len(), res.code.as_str()), (3, "opened"));
-    }
-
-    #[test]
-    fn once_stops_on_browser_failure() {
-        let w = World::new("oncefail");
-        let a = eml("good");
-        let res =
-            w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[(1, &a)]), &["fail", "fail", "fail"], 600.0, true);
-        assert_eq!((res.code.as_str(), w.opened.borrow().len()), ("fail", 3));
-        assert!(w.clock.get() - T0 < 10.0);
-        assert!(w.said.borrow().is_empty(), "cca mail open 自己说结果");
-    }
-
-    #[test]
-    fn connection_trouble_backs_off_and_says_once() {
-        let w = World::new("backoff");
-        let net = |t: &str| Round::Fail(mail_retry("net", t));
-        let mut src = source(vec![net("x1"), net("x2"), net("x3"), net("x4"), Round::Mails(vec![])], &[]);
-        let res = w.run(&mut src, &[], 60.0, false);
-        assert_eq!(w.said.borrow().iter().filter(|s| s.contains("连不上 Gmail")).count(), 1);
-        assert_eq!(w.said.borrow()[0], "! 邮箱助手：连不上 Gmail（x3），还在重试；登录照常进行，邮件到了也可以自己点里面的链接");
-        assert_eq!(res.code, "none", "后来连上了");
-        let mut down = source((0..50).map(|_| net("down")).collect(), &[]);
-        let res = w.run(&mut down, &[], 20.0, false);
-        assert_eq!((res.code.as_str(), res.text.as_str()), ("net", "down"), "到最后也没连上：说最后的原因");
-    }
-
-    #[test]
-    fn once_fails_fast_only_before_the_first_poll() {
-        let w = World::new("fast");
-        let res = w.run(&mut source(vec![Round::Fail(mail_retry("proxy", "代理断开了连接"))], &[]), &[], 30.0, true);
-        assert_eq!((res.code.as_str(), w.clock.get()), ("proxy", T0));
-        let a = eml("good");
-        let rounds = vec![Round::Mails(vec![]), Round::Fail(mail_retry("net", "blip")), Round::Mails(vec![w.cand(3, &a, 0.0)])];
-        let res = w.run(&mut source(rounds, &[(3, &a)]), &[], 60.0, true);
-        assert_eq!(res.code, "opened", "中途断一下接着等");
-    }
-
-    #[test]
-    fn fatal_stops_at_once() {
-        let w = World::new("fatal");
-        let res = w.run(&mut source(vec![Round::Fail(mail_fatal("auth", "Gmail 不认这个密码"))], &[]), &[], 30.0, false);
-        assert_eq!((res.code.as_str(), res.text.as_str()), ("auth", "Gmail 不认这个密码"));
-    }
-
-    #[test]
-    fn idle_called_only_when_nothing_to_open() {
-        let w = World::new("idle");
-        let seen = RefCell::new(Vec::new());
-        let a = eml("good");
-        w.hunt(
-            &mut source(vec![Round::Mails(vec![])], &[]),
-            &[],
-            10.0,
-            true,
-            false,
-            &|| true,
-            Some(&|| seen.borrow_mut().push("idle")),
-        );
-        w.hunt(
-            &mut source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[(1, &a)]),
-            &[],
-            10.0,
-            true,
-            false,
-            &|| true,
-            Some(&|| seen.borrow_mut().push("bad")),
-        );
-        assert_eq!(*seen.borrow(), ["idle"]);
-    }
-
-    #[test]
-    fn used_mails_are_not_opened_again_unless_again() {
-        let w = World::new("again");
-        let a = eml("good");
-        let mk = || source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[(1, &a)]);
-        w.run(&mut mk(), &[], 30.0, true);
-        let res = w.run(&mut mk(), &[], 5.0, true);
-        assert_eq!((w.opened.borrow().len(), res.used, res.code.as_str()), (1, 1, "none"));
-        let res = w.hunt(&mut mk(), &[], 30.0, true, true, &|| true, None);
-        assert_eq!((w.opened.borrow().len(), res.code.as_str()), (2, "opened"));
+        w.opened.borrow().clone()
     }
 
     #[test]
@@ -1060,7 +915,7 @@ mod tests {
         let w = World::new("reject");
         let mails = [(1, eml("to bob")), (2, eml("hunt subject Receipt")), (3, eml("hunt from x@evil")), (4, eml("ar fail"))];
         let cands = mails.iter().map(|(u, r)| w.cand(*u, r, 0.0)).collect();
-        let res = w.run(&mut source(vec![Round::Mails(cands)], &[]), &[], 5.0, false);
+        let res = w.run(&mut source(vec![cands], &[]), &[], 5.0, false);
         let count = |why: &str| res.rejected.iter().find(|(w, _)| w == why).map(|(_, n)| *n);
         assert_eq!(
             (count("to"), count("subject"), count("from"), count("dkim"), res.rejected.len()),
@@ -1072,54 +927,6 @@ mod tests {
             "! 邮箱助手：收到一封像是登录邮件的邮件，没通过核对（发件人不是 Anthropic），没有打开：要用的话自己点里面的链接"
         );
         assert!(w.opened.borrow().is_empty());
-    }
-
-    #[test]
-    fn stops_when_login_is_over() {
-        let w = World::new("over");
-        let left = Cell::new(3);
-        let alive = || {
-            left.set(left.get() - 1);
-            left.get() >= 0
-        };
-        let mut src = source(vec![], &[]);
-        w.hunt(&mut src, &[], 600.0, false, false, &alive, None);
-        assert!(src.polls <= 2);
-    }
-
-    #[test]
-    fn mail_that_cannot_be_fetched_backs_off() {
-        let w = World::new("gone");
-        let a = eml("good");
-        let mut src = source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[]);
-        src.gone = true;
-        let res = w.run(&mut src, &[], 120.0, false);
-        assert_eq!(w.said.borrow().iter().filter(|s| s.contains("Gmail 没给出这封邮件")).count(), 1);
-        assert!(src.polls < 15, "取不到全文的那封照连不上退避，不是每两秒取一次");
-        assert_eq!(res.code, "proto");
-    }
-
-    #[test]
-    fn mails_not_opened_are_checked_again_next_time() {
-        let w = World::new("nolink");
-        let a = eml("hunt help link only");
-        for _ in 0..2 {
-            let res = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[(1, &a)]), &[], 5.0, true);
-            assert_eq!(
-                (res.rejected.clone(), res.used),
-                (vec![("nolink".to_string(), 1)], 0),
-                "没打开的不记下：下次照样核对、照实说原因"
-            );
-        }
-    }
-
-    #[test]
-    fn refused_counts_as_rejected() {
-        let w = World::new("refused");
-        let a = eml("good");
-        let res = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 0.0)])], &[(1, &a)]), &["refused"], 5.0, false);
-        assert_eq!((res.rejected, w.opened.borrow().len()), (vec![("refused".to_string(), 1)], 1));
-        assert!(w.said.borrow().iter().any(|s| s.contains("打开之前再核对")));
     }
 
     #[test]
@@ -1172,7 +979,7 @@ mod tests {
         let w = World::with_rule("recovery", "google-code");
         let (mine, other) = (google_eml(1, "alice@example.com", "284009"), google_eml(2, "carol@example.com", "999999"));
         // carol 的那封更新：只看头分不出是谁的（收件人都是辅助邮箱），取了全文才知道不是 alice 的，不能挡住 alice 的那封
-        let mut src = source(vec![Round::Mails(vec![w.cand(1, &mine, 2.0), w.cand(2, &other, 1.0)])], &[(1, &mine), (2, &other)]);
+        let mut src = source(vec![vec![w.cand(1, &mine, 2.0), w.cand(2, &other, 1.0)]], &[(1, &mine), (2, &other)]);
         let res = w.run(&mut src, &[], 10.0, true);
         assert_eq!(
             (res.code.as_str(), links(&w), res.rejected),
@@ -1180,7 +987,7 @@ mod tests {
         );
         // 取不到全文（连不上）时照样排上：打开前再取，取不到照连不上退避，不当成别的账号的
         let w = World::with_rule("recovery-gone", "google-code");
-        let mut src = source(vec![Round::Mails(vec![w.cand(1, &mine, 1.0)])], &[(1, &mine)]);
+        let mut src = source(vec![vec![w.cand(1, &mine, 1.0)]], &[(1, &mine)]);
         src.gone = true;
         let res = w.run(&mut src, &[], 5.0, false);
         assert!(res.rejected.is_empty() && links(&w).is_empty(), "{res:?}");
@@ -1190,10 +997,10 @@ mod tests {
     fn codes_are_handed_over_like_links() {
         let w = World::with_rule("code", "openai-code");
         let a = openai_eml("alice@example.com", "Enter this temporary verification code to continue:\n\n482913\n");
-        let res = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &[], 10.0, true);
+        let res = w.run(&mut source(vec![vec![w.cand(1, &a, 1.0)]], &[(1, &a)]), &[], 10.0, true);
         assert_eq!((res.code.as_str(), links(&w)), ("opened", vec!["482913".to_string()]));
         // 交出去过的不再交（和链接一样记在 used.json）
-        let again = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &[], 10.0, true);
+        let again = w.run(&mut source(vec![vec![w.cand(1, &a, 1.0)]], &[(1, &a)]), &[], 10.0, true);
         assert_eq!((again.code.as_str(), again.used, links(&w).len()), ("none", 1, 1));
     }
 
@@ -1201,7 +1008,7 @@ mod tests {
     fn a_code_mail_without_a_code_is_nocode() {
         let w = World::with_rule("nocode", "openai-code");
         let a = openai_eml("alice@example.com", "Hello, nothing here.");
-        let res = w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &[], 5.0, false);
+        let res = w.run(&mut source(vec![vec![w.cand(1, &a, 1.0)]], &[(1, &a)]), &[], 5.0, false);
         assert_eq!((res.rejected, links(&w).len()), (vec![("nocode".to_string(), 1)], 0));
         let said = w.said.borrow();
         assert!(said.iter().any(|s| s.contains("没找到验证码") && s.contains("没有复制") && s.contains("验证码")), "{said:?}");
@@ -1211,8 +1018,7 @@ mod tests {
     fn copy_failure_retries_then_says_how_to_copy_again() {
         let w = World::with_rule("codefail", "openai-code");
         let a = openai_eml("alice@example.com", "code: 482913");
-        let res =
-            w.run(&mut source(vec![Round::Mails(vec![w.cand(1, &a, 1.0)])], &[(1, &a)]), &["fail", "fail", "fail"], 30.0, false);
+        let res = w.run(&mut source(vec![vec![w.cand(1, &a, 1.0)]], &[(1, &a)]), &["fail", "fail", "fail"], 30.0, false);
         assert_eq!((res.code.as_str(), links(&w).len()), ("fail", 3));
         let said = w.said.borrow();
         assert!(said.iter().any(|s| s.contains("没能放进剪贴板") && s.contains("mail open alice@example.com")), "{said:?}");

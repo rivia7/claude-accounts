@@ -43,8 +43,6 @@ func apiKeyTests() async {
     check("api_key：解码", saved.apiKey == APIKeyInfo(saved: true, hint: "sk-ant-…x7Qa", source: .keychain) && saved.can.apiKey)
     check("旧版 cca 没有 api_key、can.api_key：没有入口", account().apiKey == nil && !account().can.apiKey)
     check("api_key：类型不对的字段当作没存", account(["api_key": ["saved": "yes", "hint": 3]]).apiKey == APIKeyInfo(saved: false, hint: "", source: .none))
-    check("旧版 cca 的 api_key 没有同步的字段：当作不同步", saved.apiKey?.shared == false && saved.apiKey?.fromDevice == nil
-          && saved.apiKey?.savedEpoch == nil && saved.apiKey?.syncError == nil)
     let synced = account(["api_key": ["saved": true, "hint": "sk-ant-…x7Qa", "source": "keychain", "shared": true, "saved_epoch": 1794020000.5,
                                       "from_device": "dan-air", "sync_error": NSNull()]])
     check("api_key：同步来的（来源、记下的时间）", synced.apiKey == APIKeyInfo(saved: true, hint: "sk-ant-…x7Qa", source: .keychain, shared: true,

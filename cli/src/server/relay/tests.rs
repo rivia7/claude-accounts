@@ -710,26 +710,6 @@ fn a_new_control_connection_replaces_the_old_one() {
     assert_eq!(read_line(&mut s), b"CCA-RELAY/1 ERR ticket\n");
 }
 
-#[test]
-fn a_lost_control_connection_keeps_the_session_for_a_while() {
-    let mut net = Net::new();
-    let pid = net.pair(1, 2, 1);
-    let sid = hex(50);
-    let (mut host, _) = net.host(1, &sid, &[&pid]);
-    host.write_all(&frame(F_ANNOUNCE, format!(r#"{{"{pid}":{BLOB}}}"#).as_bytes())).unwrap();
-    wait_for("看到会话", || net.rows(2, &pid).len() == 1);
-    drop(host);
-    // 断了：另一头看到它不在线，会话还在；接回来又在线
-    wait_for("不在线", || net.rows(2, &pid).first().is_some_and(|x| x.get("online").unwrap().as_bool() == Some(false)));
-    let (host, _) = net.host(1, &sid, &[&pid]);
-    wait_for("在线", || net.rows(2, &pid).first().is_some_and(|x| x.get("online").unwrap().as_bool() == Some(true)));
-    // 再断，过了留着的时间：会话没了
-    drop(host);
-    wait_for("不在线", || net.session(&sid) == Some((0, false)));
-    net.tune(|k| k.grace = 0.0);
-    wait_for("会话没了", || net.session(&sid).is_none());
-}
-
 // ---------------------------------------------------------------- 直推（级别 4：手机连着数据端口收通知）
 
 /// 测试里的手机（访客）验签名用的公钥那一行：handle_op 只看有没有

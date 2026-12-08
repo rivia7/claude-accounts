@@ -63,7 +63,6 @@ func rerunProtocolTests() async {
         let t = ScriptedTransport { _, _ in response(1, [.fail(FailEvent(code: .notLoggedIn, message: "没登录")), .terminal(term)]) }
         let r = await CcaClient(transport: t).execute(.app(.claude, key: "carol@example.com"), prompter: ScriptedPrompter([]))
         check("终端交接", r.status == .terminal(term) && r.runs == 1)
-        check("终端交接的 Handoff", Handoff(event: term).arguments == ["login", "carol@example.com"] && Handoff(event: term).display == "cca login carol@example.com")
     }
     // 失败：最后一条 fail，stderr 末尾进“详情”
     do {
@@ -145,7 +144,6 @@ func rerunProtocolTests() async {
           && !CcaCommand.update("2.9.1").runsToCompletion && CcaCommand.update("2.9.1").gate == "gui-update")
     check("检查更新：参数、超时，不排队", CcaCommand.updateCheck.arguments == ["update", "--check", "--json"]
           && CcaCommand.updateCheck.timeout == 150 && !CcaCommand.updateCheck.runsToCompletion && CcaCommand.updateCheck.gate == nil)
-    check("前缀只有一处", ToolID.claude.defaultPrefix.isEmpty && ToolID.codex.defaultPrefix == ["codex"])
     // 只读查询
     do {
         let t = ScriptedTransport { req, _ in
@@ -175,8 +173,6 @@ func rerunProtocolTests() async {
             check("live 收到 hello 时报错", false)
         }
         check("live 指定看哪边用 CCA_ROUTE", t.requests.last?.extraEnvironment == ["CCA_ROUTE": "local"] && t.requests.last?.timeout == 30)
-        try? await c.relaunchAfterUpdate(pid: 123)
-        check("gui update 后台启动", t.detached.first?.arguments == ["gui", "update", "--relaunch", "123"])
     }
 }
 

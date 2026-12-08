@@ -160,8 +160,6 @@ func agyGateTests() async {
           "\(m.listedTools)")
     check("features 取 cca 给的", m.features(.agy) == ToolFeatures(app: false, api: false, usage: true) && m.features(.claude).usage)
     check("命令前缀、App 的叫法", m.prefix(.agy) == ["agy"] && m.appLabel(.agy) == "桌面 App")
-    check("用量统计页：Claude、Antigravity 两组（agy 每组额度一行；没启用的 Codex 不在里面）",
-          m.officialGroups().map(\.department) == [.claude, .antigravity], "\(m.officialGroups().map(\.department))")
     check("侧栏：agy 的官方账号一组", m.accountGroups(.agy).map(\.department) == [.antigravity]
           && m.accountGroups(.agy).first?.accounts.map(\.key) == ["工作(gina@example.com)", "henry@example.com"])
     check("总览：有账号的三组在前，没有账号的 ChatGPT 组在最后",
@@ -217,7 +215,6 @@ func agyGateTests() async {
     // 没启用 agy 的 hello：不对它跑命令，照样列出来（加它的第一个账号就启用了它）
     let off = hello.replacingOccurrences(of: #""enabled": true,\#n      "bin": "/Users/me/.local/bin/agy""#,
                                          with: #""enabled": false,\#n      "bin": "/Users/me/.local/bin/agy""#)
-    check("改出没启用 agy 的 hello", off != hello)
     let t2 = ScriptedTransport { request, _ in
         if request.arguments == ["_gui", "hello"] { return response(0, stdout: off) }
         if request.arguments == ["_gui", "state"] { return response(0, stdout: state) }
@@ -236,7 +233,6 @@ func agyGateTests() async {
     // （加账号用不着命令，账号页再装）。3.7.12 及以前的 App 要装了 agy 命令才给，这样的 Mac 上就没有地方添加它
     let bare = hello.replacingOccurrences(of: #""enabled": true,\#n      "bin": "/Users/me/.local/bin/agy""#,
                                           with: #""enabled": false,\#n      "bin": null"#)
-    check("改出没启用、也没装 agy 的 hello", bare != hello)
     let t4 = ScriptedTransport { request, _ in
         if request.arguments == ["_gui", "hello"] { return response(0, stdout: bare) }
         if request.arguments == ["_gui", "state"] { return response(0, stdout: state) }

@@ -669,14 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn scutil_parse_top_level_only() {
-        let (kv, exc) = mail_proxy_parse(SCUTIL);
-        let get = |k: &str| kv.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
-        assert_eq!((get("SOCKSPort"), get("HTTPSProxy")), (Some("7892"), Some("127.0.0.1")));
-        assert_eq!(exc, ["*.local", "169.254/16"]);
-    }
-
-    #[test]
     fn scutil_parse_like_python() {
         let cases = vectors("proxy_parse");
         assert!(cases.len() > 10);

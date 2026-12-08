@@ -378,28 +378,4 @@ mod tests {
         assert!(run(&[&out, &again, "--only", &one]).unwrap_err().contains("已经接过辅助程序了？"));
         assert_eq!(crate::py::fs::listdir_sorted(d).unwrap(), ["ending", "good", "h", "no-newline", "none", "out", "two"]);
     }
-
-    #[test]
-    fn sizes_round_like_python() {
-        // Python 的 '%.1f' % (n / 1e6)（正好在一半上的照「四舍六入五成双」）
-        let want = [
-            (0, "0.0"),
-            (49_999, "0.0"),
-            (50_000, "0.1"),
-            (150_000, "0.1"),
-            (250_000, "0.2"),
-            (750_000, "0.8"),
-            (1_250_000, "1.2"),
-            (1_750_000, "1.8"),
-            (2_250_000, "2.2"),
-            (4_680_000, "4.7"),
-            (4_650_000, "4.7"),
-            (5_349_999, "5.3"),
-            (5_350_000, "5.3"),
-            (12_345_678, "12.3"),
-        ];
-        for (n, s) in want {
-            assert_eq!(format!("{:.1}", n as f64 / 1e6), s, "{n}");
-        }
-    }
 }

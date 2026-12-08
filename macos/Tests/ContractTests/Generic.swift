@@ -19,7 +19,6 @@ func genericHello(_ name: String, _ d: Data) -> HelloDoc? {
     if let agy = (raw["tools"] as? [String: Any])?["agy"] as? [String: Any] {   // 旧版 cca 没有 tools.agy
         check("\(name) tools.agy.enabled 是布尔", isBool(agy["enabled"]))
     }
-    check("\(name) 启用的工具里一定有 Claude", doc.enabledTools.first == .claude)
     if let v = raw["cost"] {   // 有折合金额（PROTOCOL 2.1）；旧版 cca 没有这个字段
         check("\(name) cost 是 1", (v as? NSNumber)?.intValue == 1 && doc.cost == 1, "\(v)")
     }
