@@ -1728,7 +1728,8 @@ fn app_guest_gets_direct_pushes(t: &mut Ctx) {
     let a = fx.device("box");
     fx.machines(&[&a]);
     let app = Web::app(&fx);
-    assert_eq!(app.get("/v1/version", &[]).json()["level"], Value::from(4));
+    // 有直推（级别 4 起）
+    assert!(app.get("/v1/version", &[]).json()["level"].i64() >= 4);
     let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show", "--web"]));
     let (line, _link) = (p.out_line(), p.out_line());
     let code = line.split_whitespace().nth(1).unwrap_or_else(|| panic!("头一行该是 code 配对码：{line:?}")).to_string();

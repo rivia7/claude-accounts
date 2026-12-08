@@ -253,12 +253,10 @@ fn pick(d: &Value, keys: &[&str]) -> Value {
     Value::Obj(Obj::from_pairs(keys.iter().map(|k| (k.to_string(), d[*k].clone())).collect()))
 }
 
-/// d 里有 want 写的那几项、值一样（没有这个键就 panic），d 里别的键不管。给界面的对象只加字段：以后多出来的键不该让断言跟着改，
-/// 所以按工具分开的那几份（by_tool）不拿整份去比
+/// d 里有 want 写的那几项、值一样（没有这个键就 panic），d 里别的键不管（给界面的对象只加字段）
 #[track_caller]
 fn assert_has(d: &Value, want: Value, why: &str) {
-    let keys: Vec<&str> = want.obj().keys().collect();
-    assert_eq!(pick(d, &keys), want, "{why}");
+    assert_eq!(pick(d, &keys(&want)), want, "{why}");
 }
 
 /// `list(x)` / `for p in x`：对象给的是键，数组给的是各项

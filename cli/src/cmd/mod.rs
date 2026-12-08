@@ -114,7 +114,7 @@ pub fn arg<'a>(args: &'a [String], i: usize, default: &'a str) -> &'a str {
     args.get(i).map_or(default, |s| s.as_str())
 }
 
-/// 原来的 `CMDS` 里的名字，先后照它（主干增删子命令时跟着改）；切换以后新加的接在相关的后面（session-start）
+/// 原来的 `CMDS` 里的名字，先后照它（session-start 是切换以后接进来的）：测试拿它核对原来的一个不少，以后新加的子命令不进这里
 #[cfg(test)]
 pub const NAMES: &[&str] = &[
     "init",

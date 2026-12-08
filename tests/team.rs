@@ -550,9 +550,11 @@ fn admin_local(t: &mut Ctx) {
         list!["team_list", list![list![tid, "测试组", "admin", "local", Value::Null, "studio"]]]
     );
     let listed = lines(&admin, &["team-list"]);
-    assert_eq!((listed.len(), cols(&listed[0], 5)), (1, vec![tid, "测试组", "admin", "-", "local"]));
-    let rest: Vec<&str> = listed[0].split('\t').skip(5).collect();
-    assert!(rest.len() >= 4 && rest.iter().all(|c| *c == "-"), "没有的栏写 -：{listed:?}");
+    assert_eq!(
+        (listed.len(), cols(&listed[0], 9)),
+        (1, vec![tid, "测试组", "admin", "-", "local", "-", "-", "-", "-"]),
+        "没有的栏写 -"
+    );
     // 建到一半被打断（目录有了、还没记进 index.json）的也认得出来
     fs::remove_file(&index).expect("删 index.json");
     let ids: Vec<Value> = jl(&admin, &["team-list", "--json"])["teams"].list().iter().map(|r| r["id"].clone()).collect();

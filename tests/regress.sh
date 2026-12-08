@@ -148,8 +148,7 @@ tblok() { "$TESTBIN" check -f "t=${2:-$H/.cca/accounts.json}" -- "$1"; }   # 账
 # 图形界面（cca App）的接口（macos/PROTOCOL.md）：gj = cca _gui …；jok 断言 stdin 的 JSON；事件文件（CCA_EVENTS）的断言
 gj() { run cca _gui "$@" </dev/null 2>/dev/null; }
 jok() {   # jok '条件' < JSON：stdin 的 JSON（d）满足条件。条件里 tab("accounts.json") 读 ~/.cca 里的文件（保持键的顺序），cfg 是 config.json，
-          # acct(工具序号, 键) 是 _gui state 里的账号，uacct(键) 是 usage --json 里的账号；has(对象, {…})：对象里有这几个键、值一样，别的键不管。
-          # 给 App 的接口只加字段：对象别拿整份去比（== {…} 每加一个字段就得跟着改），用 has；「就这几项、不能多」本身要测的才整份比
+          # acct(工具序号, 键) 是 _gui state 里的账号，uacct(键) 是 usage --json 里的账号；has(对象, {…})：对象里有这几个键、值一样，别的键不管
 	"$TESTBIN" jok "$1" "$H/.cca"
 }
 evq() { "$TESTBIN" evq "$T/ev.jsonl" "$1"; }   # 事件文件里有一条（e）满足条件
@@ -2218,7 +2217,7 @@ out3=$(run COLUMNS=160 cca agy cost sessions 2>&1); rc3=$?
 ok "每个会话的用量（_gui state 的 cost_sessions）：agy 的会话按会话库认（id 是会话 id；不知道工作目录），记在 alice 的 agy 账号下，金额和账号的一样；cca agy cost sessions 列出这一个（没有目录那一列）" 'printf "%s" "$out2" | jok "[(s[\"id\"], s[\"cwd\"], s[\"requests\"], [a[\"account\"] for a in s[\"accounts\"]], abs(s[\"usd\"] - 4.503) < 0.001) for s in d[\"cost_sessions\"] if s[\"tool\"] == \"agy\"] == [(\"$AGC\", None, 1, [d[\"tools\"][2][\"accounts\"][0][\"key\"]], True)]" && [ $rc3 -eq 0 ] && printf "%s\n" "$out3" | head -n 1 | grep -q "^Gemini 账号的会话用量（这台设备，近 30 天）· " && printf "%s\n" "$out3" | sed -n 2p | grep -qE "^最后使用 +账号 +金额 +请求 " && printf "%s\n" "$out3" | sed -n 3p | grep -qE " alice.* gemini-4-neon$" && printf "%s\n" "$out3" | sed -n 3p | grep -qF "\$4.50"'
 rm -rf "$H/.cca/cost" "$G/antigravity-cli/conversations/$AGC.db"   # 10g 从还没统计过开始
 GF0="$T/guifx"; mkdir -p "$GF0"; out=$(gj state); printf '%s' "$out" > "$GF0/state_agy.json"; out2=$(gj hello); printf '%s' "$out2" > "$GF0/hello_agy.json"
-ok "_gui state：第三种工具 agy（Gemini，命令前缀 agy），features 说明没有按账号打开的桌面 App、第三方 API，有 App 里显示的用量（usage 是缓存里的几组额度 quota_groups，没有 5 小时、本周这些窗口；每周用量按组记：usage_weeks 是 null，usage_weeks_groups 是有本周额度的那一组）；alice 登录着、档位按 token 里的 user_tier，槽位 2；不能的事 can_why 是 unsupported" 'printf "%s" "$out" | jok "(lambda t: t[\"id\"] == \"agy\" and t[\"label\"] == \"Gemini\" and t[\"cli_prefix\"] == [\"agy\"] and has(t[\"features\"], {\"app\": False, \"api\": False, \"usage\": True, \"cost\": True}) and t[\"enabled\"] is True and t[\"bin\"] and (lambda a: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Pro\" and a[\"plan_tier\"] == \"standard\" and a[\"slot\"] == 2 and a[\"can\"][\"app\"] is False and a[\"can_why\"][\"app\"] == \"unsupported\" and a[\"can\"][\"usage\"] is True and \"usage\" not in a[\"can_why\"] and a[\"usage\"][\"source\"] == \"cache\" and \"five_hour\" not in a[\"usage\"] and a[\"usage\"][\"quota_groups\"][0][\"buckets\"][0][\"slot\"] == \"five_hour\" and a[\"can\"][\"billing\"] is True and a[\"can\"][\"limit_resets\"] is False and a[\"can\"][\"cli\"] is True and a[\"can\"][\"web\"] is True and a[\"usage_weeks\"] is None and [(g[\"id\"], g[\"name\"], g[\"weeks\"][-1][\"current\"], g[\"weeks\"][-1][\"used_percent\"], g[\"summary\"][\"weeks\"]) for g in a[\"usage_weeks_groups\"]] == [(\"gemini-pro-week\", \"Gemini Pro\", True, 75, 0)] and list(a[\"usage_weeks_groups\"][0]) == [\"id\", \"name\", \"since_epoch\", \"weeks\", \"summary\"])(t[\"accounts\"][0]))(d[\"tools\"][2]) and has(d[\"tools\"][0][\"features\"], {\"app\": True, \"api\": True, \"usage\": True, \"cost\": True}) and d[\"routing\"][\"slots\"][1][\"tool\"] == \"agy\""'
+ok "_gui state：第三种工具 agy（Gemini，命令前缀 agy），features 说明没有按账号打开的桌面 App、第三方 API，有 App 里显示的用量（usage 是缓存里的几组额度 quota_groups，没有 5 小时、本周这些窗口；每周用量按组记：usage_weeks 是 null，usage_weeks_groups 是有本周额度的那一组）；alice 登录着、档位按 token 里的 user_tier，槽位 2；不能的事 can_why 是 unsupported" 'printf "%s" "$out" | jok "(lambda t: t[\"id\"] == \"agy\" and t[\"label\"] == \"Gemini\" and t[\"cli_prefix\"] == [\"agy\"] and has(t[\"features\"], {\"app\": False, \"api\": False, \"usage\": True, \"cost\": True}) and t[\"enabled\"] is True and t[\"bin\"] and (lambda a: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Pro\" and a[\"plan_tier\"] == \"standard\" and a[\"slot\"] == 2 and a[\"can\"][\"app\"] is False and a[\"can_why\"][\"app\"] == \"unsupported\" and a[\"can\"][\"usage\"] is True and \"usage\" not in a[\"can_why\"] and a[\"usage\"][\"source\"] == \"cache\" and \"five_hour\" not in a[\"usage\"] and a[\"usage\"][\"quota_groups\"][0][\"buckets\"][0][\"slot\"] == \"five_hour\" and a[\"can\"][\"billing\"] is True and a[\"can\"][\"limit_resets\"] is False and a[\"can\"][\"cli\"] is True and a[\"can\"][\"web\"] is True and a[\"usage_weeks\"] is None and [(g[\"id\"], g[\"name\"], g[\"weeks\"][-1][\"current\"], g[\"weeks\"][-1][\"used_percent\"], g[\"summary\"][\"weeks\"]) for g in a[\"usage_weeks_groups\"]] == [(\"gemini-pro-week\", \"Gemini Pro\", True, 75, 0)] and set(a[\"usage_weeks_groups\"][0]) >= {\"id\", \"name\", \"since_epoch\", \"weeks\", \"summary\"})(t[\"accounts\"][0]))(d[\"tools\"][2]) and has(d[\"tools\"][0][\"features\"], {\"app\": True, \"api\": True, \"usage\": True, \"cost\": True}) and d[\"routing\"][\"slots\"][1][\"tool\"] == \"agy\""'
 ok "_gui hello：agy 已启用，找到了 agy 命令" 'printf "%s" "$out2" | jok "d[\"tools\"][\"agy\"][\"enabled\"] is True and d[\"tools\"][\"agy\"][\"bin\"]"'
 # 套餐：agy 1.5 的登录文件里没有档位（user_tier），cca 启动交互的会话时经 --settings 带上自己的状态栏命令，从状态栏的 JSON 里
 # 记下 plan_tier（账号目录的 agy-plan.json，邮箱对得上才算）；用户自己的状态栏命令经 --then 原样运行（cca 的那一段不加）。token、共享的设置先存一份，最后放回去
@@ -3978,16 +3977,15 @@ ok "cca edit 把 Team 给的账号改成别的节点：改回 Team 的配置定�
 # 服务器要更新（3.7.1 起）：同步成了顺便问服务器的级别（GET /v1/version），记进 sync.json；比这一版 cca 要的低（假装记着的是旧服务器的 0）时
 # team ls 说一声、--json 给 server_update；再同步一次问到这台服务器的（真的服务器：这一版），提示就没了。服务器怎么回、旧服务器照 health
 # 认是不是 3.7.0：tests/team.rs 的 server_level。取值放在断言外面（断言里的命令替换套转义引号，bash 3.2 解析不对）。这台服务器的级别是几
-# 不写死在这里（服务端的 LEVEL 加了一这条不用跟着改）：只看记下的是个正数、team ls 给的就是记下的；cca 要的级别（need）和原因的字是一起改的，照写
+# 不写死在这里（服务端的 LEVEL 加了一这条不用跟着改）：只看记下的比 3.7.0 的 1 高、team ls 给的就是记下的；cca 要的级别（need）和原因的字是一起改的，照写
 glsync="$H/.cca/teams/$GLTID/sync.json"
-run cca team sync >/dev/null 2>&1; lv1=$("$TESTBIN" val -f "j=$glsync" 'j["level"]' 2>/dev/null)
-svjs=$(run cca team ls --json 2>/dev/null); sv1=$(printf '%s' "$svjs" | "$TESTBIN" val -s "lv=$lv1" -f j=- 'j["teams"][0]["server_level"] == int(lv) and j["teams"][0]["server_update"] is None' 2>/dev/null)
-perl -0pi -e 's/("level":\s*)\d+/${1}0/' "$glsync"
+svnow() { run cca team ls --json 2>/dev/null | "$TESTBIN" val -s "lv=$lv1" -f j=- 'j["teams"][0]["server_level"] == int(lv) and j["teams"][0]["server_update"] is None' 2>/dev/null; }   # team ls --json 给的就是记下的级别（lv1），不用更新
+run cca team sync >/dev/null 2>&1; lv1=$("$TESTBIN" val -f "j=$glsync" 'j["level"]' 2>/dev/null); sv1=$(svnow)
+edit_table 'j["level"] = 0' "$glsync"
 out=$(run cca team ls 2>&1)
-svjs=$(run cca team ls --json 2>/dev/null); sv2=$(printf '%s' "$svjs" | "$TESTBIN" val -f j=- 'j["teams"][0]["server_level"] == 0 and j["teams"][0]["server_update"]["level"] == 0 and j["teams"][0]["server_update"]["need"] == 3 and "100" in j["teams"][0]["server_update"]["why"]' 2>/dev/null)
-run cca team sync >/dev/null 2>&1
-svjs=$(run cca team ls --json 2>/dev/null); sv3=$(printf '%s' "$svjs" | "$TESTBIN" val -s "lv=$lv1" -f j=- 'j["teams"][0]["server_level"] == int(lv) and j["teams"][0]["server_update"] is None' 2>/dev/null)
-ok "服务器要更新：同步时记下服务器的级别；记着的是旧服务器的（级别 0）时 cca team ls 说请管理员更新、--json 给 server_update（级别、要的、原因）；再同步问到这台服务器的就没了" '[ "$lv1" -gt 0 ] && [ "$sv1" = True ] && [ "$sv2" = True ] && printf "%s" "$out" | grep -q "「阁楼组」的服务器要更新：3.7.10 以前的服务器一台设备最多只能开 8 个远程会话（更新以后能开 100 个）。请建这个 Team 的管理员更新服务器" && [ "$sv3" = True ]'
+sv2=$(run cca team ls --json 2>/dev/null | "$TESTBIN" val -f j=- 'j["teams"][0]["server_level"] == 0 and j["teams"][0]["server_update"]["level"] == 0 and j["teams"][0]["server_update"]["need"] == 3 and "100" in j["teams"][0]["server_update"]["why"]' 2>/dev/null)
+run cca team sync >/dev/null 2>&1; sv3=$(svnow)
+ok "服务器要更新：同步时记下服务器的级别；记着的是旧服务器的（级别 0）时 cca team ls 说请管理员更新、--json 给 server_update（级别、要的、原因）；再同步问到这台服务器的就没了" '[ "$lv1" -gt 1 ] && [ "$sv1" = True ] && [ "$sv2" = True ] && printf "%s" "$out" | grep -q "「阁楼组」的服务器要更新：3.7.10 以前的服务器一台设备最多只能开 8 个远程会话（更新以后能开 100 个）。请建这个 Team 的管理员更新服务器" && [ "$sv3" = True ]'
 gl_put '{"accounts": {"claude": {"alice@example.com": "US-D"}}}' "$GLD/evil"; out=$(run cca team sync 2>&1); rc=$?
 gl_put '{"accounts": {"claude": {"Not-An-Email": "US-D", "alice@example.com": "US-D"}}}'; out2=$(run cca team sync 2>&1); rc2=$?
 gl_down; out3=$(run cca team sync 2>&1); rc3=$?; gl_up
