@@ -14,6 +14,7 @@ use kit::harness::{Ctx, Module};
 use kit::json::Value;
 use kit::relay::{
     self, cols, frame, has, parsed, secs, Base, Popen, Reader, SpecPeer, DETACH, END, EXIT, HELLO, INPUT, LAUNCH, MANAGE, OUTPUT,
+    TOPIC,
 };
 use kit::{case, crypto, list, obj};
 use std::collections::BTreeSet;
@@ -228,7 +229,7 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     r.send(&frame(MANAGE, br#"{"v":1,"op":"cost"}"#));
     r.send(&frame(INPUT, b"say still-here\n"));
     r.until(|out| has(out, "<still-here>"));
-    assert_eq!(r.kinds, BTreeSet::from([OUTPUT]));
+    assert_eq!(r.kinds, BTreeSet::from([OUTPUT, TOPIC]));
     // 记下了：什么时候、哪台手机、哪个模板、起了哪个会话（不记开场白）
     let log = log_of(&a);
     assert_eq!(log, before);

@@ -17,6 +17,8 @@ final class Link: @unchecked Sendable {
         var past: ((cols: Int, rows: Int)?, Bytes) -> Void = { _, _ in }
         var exit: (Int32) -> Void = { _ in }
         var note: (Note) -> Void = { _ in }
+        /// 宿主说的会话的内容简介（TOPIC 帧的内容，还没整理）
+        var topic: (Bytes) -> Void = { _ in }
         /// 启动器的回话（LAUNCHED 帧的内容；只在进启动器的连接上）
         var launched: (Bytes) -> Void = { _ in }
         /// 启动器的回话（MANAGED 帧的内容；只在进启动器的连接上）
@@ -210,6 +212,9 @@ final class Link: @unchecked Sendable {
             } else if kind == Frame.notify {
                 // 会话推来的通知：解不开、什么字都没有的不算
                 if let n = Note.parse(payload) { events.note(n) }
+            } else if kind == Frame.topic {
+                // 会话的内容简介（空的是没有）：接上时说一次，变了再说
+                events.topic(payload)
             } else if kind == Frame.past, let part = Frame.pastPart(payload) {
                 events.past(part.size, part.bytes)
             } else if kind == Frame.sessionSize, payload.count >= 4 {
@@ -401,6 +406,9 @@ public final class Attachment: @unchecked Sendable {
     public var onState: (State) -> Void = { _ in }
     public var onExit: (Int32) -> Void = { _ in }
     public var onNote: (Note) -> Void = { _ in }
+    /// 会话的内容简介（主线程上；整理过，空的是没有）：新的宿主每次接上时说一次（在回放前面），变了再说。旧的宿主不说——
+    /// 照会话的说明里的 `SessionInfo.topic`
+    public var onTopic: (String) -> Void = { _ in }
     /// 宿主说贴来的图片贴上了没有（pasteImage 送出去的一张一个回话；旧版的宿主不回）
     public var onPasted: (ImagePaste) -> Void = { _ in }
     /// 测试、查问题用（App 的 TestDriver，-test-watch）：断开的原因（`drop lost`：连接断了或者 60 秒没听到对面；`drop quiet`：
@@ -479,6 +487,14 @@ public final class Attachment: @unchecked Sendable {
                 self.queue.async {
                     guard self.attempt == me, self.notes.take() else { return }
                     DispatchQueue.main.async { self.onNote(n) }
+                }
+            },
+            topic: { [weak self] b in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.attempt == me else { return }
+                    let t = SessionInfo.topicText(b)
+                    DispatchQueue.main.async { self.onTopic(t) }
                 }
             },
             pasted: { [weak self] code in

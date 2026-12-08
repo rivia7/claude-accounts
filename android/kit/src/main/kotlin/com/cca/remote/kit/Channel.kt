@@ -133,6 +133,12 @@ object Frame {
     const val image = 0x0d
     const val pasted = 0x1c
 
+    /**
+     * 会话的内容简介（宿主 → 接入方，UTF-8，宿主清理过；空的是没有）：新的宿主在 HELLO 以后说一次（在回放前面），变了再说
+     * （cli/src/cmd/remote/local.rs 的 TOPIC）。终端上面那一行照它写（SessionInfo.topicText 再整理一遍）；旧的宿主不说
+     */
+    const val topic = 0x1b
+
     /** 一张图片最多多大、一帧最多带多少（辅助程序的 IMAGE_MAX、IMAGE_CHUNK） */
     const val imageMax = 10 shl 20
     const val imageChunk = 256 shl 10

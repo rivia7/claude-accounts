@@ -487,7 +487,7 @@ private fun PaneHeader(
                 if (t.readOnly) GlyphIcon(Glyph.Eye, Modifier.semantics { contentDescription = "只看" }, tint = Color.White, size = 14.dp)
             }
             Text(
-                Texts.terminalPlace(t.peer, ui.session, ui.title, state.demo),
+                Texts.terminalPlace(t.peer, ui.session, ui.topic, state.demo),
                 style = Type.caption2,
                 color = palette.secondary,
                 maxLines = 1,

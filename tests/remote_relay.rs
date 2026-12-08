@@ -21,6 +21,7 @@ use kit::relay::{cols, has, matches, named_like, names, only, parsed, rows_of, s
 use kit::relay::{Base, Popen, Reader, RelayOpts, RelayServer, SpecPeer};
 use kit::relay::{
     DETACH, EXIT, F_ANNOUNCE, F_BYE, F_JOIN, F_PING, F_PONG, HELLO, IMAGE, INPUT, OUTPUT, PAST, PASTED, RENAME, RENAMED, RESIZE,
+    TOPIC,
 };
 use kit::term::{self, Term};
 use kit::{case, crypto, list, obj, spec};
@@ -947,9 +948,21 @@ fn codex_notes_reach_the_other_machine(t: &mut Ctx) {
 /// 换到新会话时清掉旧标题；服务器看不到
 fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     let (fx, a, b, asked) = client_fx(t);
+    let other = fx.device("other");
+    fx.machines(&[&a, &b, &other]);
     let mut h = relay::session_as(&a, "agy", Device::KEY, "alice", &[]);
     pair(&a, &b);
     asked.listed(&b, "laptop 列出 box 上的会话");
+    // 照文档另写的接入方接着这个会话（手机那样）：内容简介接上时说一次、变了马上再说（TOPIC，手机终端上面那一行照它写）
+    let mut peer = SpecPeer::new(&fx, &other);
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show"]));
+    peer.join(p.out_line().split_whitespace().nth(1).expect("配对码"));
+    assert_eq!(p.communicate(secs(60)).0, 0);
+    let sid = wait_for("会话的说明", secs(30), || peer.sessions().first().map(|s| s["sid"].str().to_string()));
+    let (sock, ch) = peer.attach(&sid);
+    let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24]));
+    assert_eq!(r.frame_of(TOPIC), b"", "接上时：还没有内容简介");
     // 状态栏的命令只往 cca 自己的账号目录里写：有这个账号的目录才记
     let acct = Device::acct_ident();
     let acct_dir = a.cca.join("agy").join("accounts").join(&acct);
@@ -972,6 +985,7 @@ fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     fsx::write(ann_dir.join(format!("{c1}.pbtxt")), "title: \"修 登录\\n超时\"\n");
     status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));
     assert_eq!(topic(), Value::from("修 登录 超时"));
+    assert_eq!(r.frame_of(TOPIC), "修 登录 超时".as_bytes(), "接着的马上知道");
     status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}"}}"#));
     assert_eq!(topic(), Value::from("修 登录 超时"), "这一次没给标题：不算变了");
     let at = h.mark();
@@ -981,13 +995,18 @@ fn agy_topics_reach_the_other_machine(t: &mut Ctx) {
     wait_for("laptop 看到 Antigravity 会话的内容简介", secs(30), || {
         asked.far(&b).into_iter().find(|r| r.ends_with("  \u{201c}修 登录 超时\u{201d}"))
     });
-    // 状态栏直接给了 conversation_title（/rename、续接）以及 /new 换到还没有标题的新会话
+    // 状态栏直接给了 conversation_title（/rename、续接）以及 /new 换到还没有标题的新会话。接着的照样马上知道；上面没变的、
+    // 终端标题不说（不然下一个先到的是它们）
     status(&mut h, &format!(r#"{{"agent_state": "working", "conversation_id": "{c1}", "conversation_title": "改名以后"}}"#));
     assert_eq!(topic(), Value::from("改名以后"));
+    assert_eq!(r.frame_of(TOPIC), "改名以后".as_bytes());
     status(&mut h, &format!(r#"{{"agent_state": "idle", "conversation_id": "{c2}"}}"#));
     assert_eq!(topic(), Value::Null, "/new 换到新会话后清掉旧标题");
+    assert_eq!(r.frame_of(TOPIC), b"", "接着的也清掉");
     h.send("exit 0\n");
     assert_eq!(h.wait(), 0);
+    assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
+    assert!(!r.frames.iter().any(|(k, _)| *k == TOPIC), "没变的不再说：{:?}", r.frames);
     let seen = fx.sniff.snapshot();
     assert!(!has(&seen, "登录") && !has(&seen, "改名"), "服务器看得到内容简介");
 }
@@ -1332,8 +1351,8 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     h.expect("<size 20 70>");
     r.send(&frame(RESIZE, &[0, 80, 0, 24]));
     h.expect("<size 24 80>");
-    // 宿主的状态（里面有账号的邮箱、完整的路径、进程号）：问了不替它转，宿主自己发的欢迎帧也不转——到接入方的只有输出。
-    // “结束这个会话”（0x07，cca remote end）只有那台机器上说得了：能操作的接入方发了也不转，会话照常
+    // 宿主的状态（里面有账号的邮箱、完整的路径、进程号）：问了不替它转，宿主自己发的欢迎帧也不转——到接入方的只有输出和接上时说的
+    // 内容简介（还没有：空的）。“结束这个会话”（0x07，cca remote end）只有那台机器上说得了：能操作的接入方发了也不转，会话照常
     r.send(&frame(0x06, b""));
     r.send(&frame(0x07, b""));
     // 再说一遍 HELLO 也不转
@@ -1342,9 +1361,16 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     r.send(&frame(0x0b, "接入方改的内容简介".as_bytes()));
     r.send(&frame(INPUT, b"say after-status\n"));
     r.until(|out| has(out, "<after-status>"));
-    assert_eq!(r.kinds, BTreeSet::from([OUTPUT]));
+    assert_eq!(r.kinds, BTreeSet::from([OUTPUT, TOPIC]));
+    assert_eq!(r.frame_of(TOPIC), b"", "接上时说一次现在的内容简介：还没有");
+    assert!(r.frames.is_empty(), "只说了一次（再说的 HELLO 不转）：{:?}", r.frames);
     let mine = parsed(&a.ok(&["remote-list", "--json", "--local"]));
     assert_eq!(only(&mine["sessions"])["topic"], Value::Null, "接入方改不了会话的内容简介");
+    // 内容简介变了（Claude Code 写在终端标题里的）：接着的马上知道（会话的说明里的要等转接那头再报一次）
+    let at = h.mark();
+    h.send("title ✳ 修 登录\n");
+    h.expect_since("<title>", at);
+    assert_eq!(r.frame_of(TOPIC), "修 登录".as_bytes());
     let work = relay::work(&a);
     for word in ["example.com", work.to_str().expect("临时目录的路径是 UTF-8"), "\"pid\""] {
         assert!(!has(&r.raw, word), "{word}");
@@ -1392,7 +1418,8 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     h.send("exit 3\n");
     assert_eq!(h.wait(), 3);
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 3>"));
-    assert_eq!(r.kinds, BTreeSet::from([OUTPUT, EXIT]));
+    assert_eq!(r.kinds, BTreeSet::from([OUTPUT, TOPIC, EXIT]));
+    assert_eq!(r.frame_of(TOPIC), "修 登录".as_bytes(), "只看的也知道内容简介（会话的说明里本来就给了它）");
 }
 
 /// dir 里的文件名（没有这个目录：空的）
@@ -1523,7 +1550,7 @@ fn renames_and_images_from_the_other_machine(t: &mut Ctx) {
     h.send("say host-typed\n");
     r.until(|out| has(out, "<host-typed>"));
     h.expect_since("<host-typed>", mark);
-    assert_eq!(r.kinds, BTreeSet::from([OUTPUT]), "没有 RENAMED、PASTED");
+    assert_eq!(r.kinds, BTreeSet::from([OUTPUT, TOPIC]), "没有 RENAMED、PASTED");
     assert_eq!(local_of("alias"), Value::from("从另一份实现改的"));
     assert_eq!(pastes(&paste_dir).len(), 2);
     drop(r);

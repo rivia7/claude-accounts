@@ -102,6 +102,9 @@ enum Frame {
     /// 贴图片（接入方 → 宿主，`总长(4) 偏移(4) 数据`，大端，HELLO 以后；一张图拆成几帧，每帧的数据最多 `imageChunk`）、贴上了没有
     /// （宿主 → 接入方，一个字节，`ImagePaste.reply`）。只在说明里说了收图片的会话上发（SessionInfo.canImage）
     static let image: UInt8 = 0x0d, pasted: UInt8 = 0x1c
+    /// 会话的内容简介（宿主 → 接入方，UTF-8，宿主清理过；空的是没有）：新的宿主在 HELLO 以后说一次（在回放前面），变了再说
+    /// （cli/src/cmd/remote/local.rs 的 `TOPIC`）。终端上面那一行照它写（`SessionInfo.topicText` 再整理一遍）；旧的宿主不说
+    static let topic: UInt8 = 0x1b
     /// 一张图片最多多大、一帧最多带多少（辅助程序的 IMAGE_MAX、IMAGE_CHUNK）
     static let imageMax = 10 << 20, imageChunk = 256 << 10
     /// HELLO 的标志：只看；能缩放（会话和这块屏幕不一样大时缩小了画、拖着看：新的宿主一接上、这台手机打了字时照它排，别处打了字

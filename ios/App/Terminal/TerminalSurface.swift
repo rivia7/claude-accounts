@@ -208,10 +208,6 @@ final class TerminalSurface {
         view.send(KeyEncoder.bytes(k, view.keyMode))
     }
 
-    fileprivate func titled(_ title: String) {
-        session?.title = Texts.plainLine(title, max: 120)
-    }
-
     /// 只开 http / https 的链接（内容来自另一台机器，不能让它在这台手机上打开别的 App）
     fileprivate func open(_ link: String) {
         guard let url = URL(string: link), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -1102,9 +1098,8 @@ private final class TerminalBridge: TerminalViewDelegate {
         MainActor.assumeIsolated { surface?.typed(data) }
     }
 
-    func setTerminalTitle(source: TerminalView, title: String) {
-        MainActor.assumeIsolated { surface?.titled(title) }
-    }
+    // 会话里的程序设的终端标题不显示：终端上面那一行写的是会话的内容简介（TerminalSession.topic，三种工具一样）
+    func setTerminalTitle(source: TerminalView, title: String) {}
 
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         MainActor.assumeIsolated { surface?.open(link) }

@@ -158,6 +158,8 @@ class Link(
         val past: (Pair<Int, Int>?, ByteArray) -> Unit = { _, _ -> },
         val exit: (Int) -> Unit = {},
         val note: (Note) -> Unit = {},
+        /** 宿主说的会话的内容简介（TOPIC 帧的内容，还没整理） */
+        val topic: (ByteArray) -> Unit = {},
         /** 启动器的回话（LAUNCHED 帧的内容；只在进启动器的连接上） */
         val launched: (ByteArray) -> Unit = {},
         /** 启动器的回话（MANAGED 帧的内容；只在进启动器的连接上） */
@@ -170,7 +172,7 @@ class Link(
     ) {
         /** 换掉握完手、关掉这两样的一份（局域网直连：握完手以前关掉的不交出去，Lan.dial） */
         fun with(open: (Boolean) -> Unit, close: (String) -> Unit): Events =
-            Events(open, output, size, past, exit, note, launched, managed, pasted, renamed, close)
+            Events(open, output, size, past, exit, note, topic, launched, managed, pasted, renamed, close)
     }
 
     private enum class Phase { Line, Reply, Open }
@@ -322,6 +324,9 @@ class Link(
             } else if (kind == Frame.notify) {
                 // 会话推来的通知：解不开、什么字都没有的不算
                 Note.parse(payload)?.let { events.note(it) }
+            } else if (kind == Frame.topic) {
+                // 会话的内容简介（空的是没有）：接上时说一次，变了再说
+                events.topic(payload)
             } else if (kind == Frame.past) {
                 // 回放的一段：不到 4 个字节的不认
                 Frame.pastPart(payload)?.let { events.past(it.size, it.bytes) }
@@ -527,6 +532,13 @@ class Attachment(
     @Volatile
     var onNote: (Note) -> Unit = {}
 
+    /**
+     * 会话的内容简介（主线程上；整理过，空的是没有）：新的宿主每次接上时说一次（在回放前面），变了再说。旧的宿主不说——
+     * 照会话的说明里的 SessionInfo.topic
+     */
+    @Volatile
+    var onTopic: (String) -> Unit = {}
+
     /** 宿主说贴来的图片贴上了没有（pasteImage 送出去的一张一个回话；旧版的宿主不回；主线程上） */
     @Volatile
     var onPasted: (ImagePaste) -> Unit = {}
@@ -568,6 +580,14 @@ class Attachment(
             },
             exit = { code -> queue.async { if (attempt == me) mainExecutor.execute { onExit(code) } } },
             note = { n -> queue.async { if (attempt == me && notes.take()) mainExecutor.execute { onNote(n) } } },
+            topic = { b ->
+                queue.async {
+                    if (attempt == me) {
+                        val t = SessionInfo.topicText(b)
+                        mainExecutor.execute { onTopic(t) }
+                    }
+                }
+            },
             pasted = { code -> queue.async { if (attempt == me) mainExecutor.execute { onPasted(ImagePaste.reply(code)) } } },
             close = { why -> queue.async { closed(me, why) } },
         )

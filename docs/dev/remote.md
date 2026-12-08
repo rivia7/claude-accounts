@@ -98,6 +98,12 @@
   什么都不说）。宿主变了才记，并把 `TOPIC`（0x1b，同样的内容）写进转接进程的标准输入（`set_topic`；转接进程卡住、写不下时丢掉这一次）；
   转接进程在现在这条控制连接上把会话的说明再 ANNOUNCE 一次（服务器整份换掉），两次至少隔 `TOPIC_GAP`（10 秒：别的机器上最多晚十来秒），
   整个 ANNOUNCE 超过 `ANNOUNCE_MAX`（30 KB，帧的上限 32 KB）时这一次不带它。转接进程不转接入方发来的 `TOPIC_REQ`（`bridge`）：别的机器改不了
+  - 接着的各处马上知道（2026-12-08 维护者要的「修复远程会话中 Antigravity 账号详情里没有标题总结的问题……三分对齐」）：宿主也把 `TOPIC`（同一个 0x1b）
+    发给说过 HELLO 的接入方——接上时说一次（欢迎帧后面、回放前面，空的也说：不再用说明里可能旧了的那一份），`set_topic` 变了再说；转接进程照转
+    （`bridge`，只看的也转：说明里本来就有）。iPhone、Android 的终端上面那一行照它写（`TerminalSession.topic` / `TermUi.topic`：宿主说的为准，旧版的宿主
+    不说时照说明里的，看着终端时不再查列表）；Mac App 照「远程会话」页定时查的列表（`AppModel.remotePlace`：Mac App 的终端里跑的是 `cca remote attach`，
+    收不到这一帧，`attach.rs` 不理它）。原来三个 App 写的是会话里的程序设的终端标题：只有 Claude Code 往那里写它的标题（还带着前面的记号），
+    Codex、Antigravity 的会话那一行一直是空的；现在三种工具都是 cca 整理过的这一份
 - 会话的别名（2026-12-03 维护者要的「会话列表窗口中，支持……重命名会话别名」，3.9.5）：人给会话起的名字，在哪改都是同一个，各处照它叫这个会话。
   `cca remote rename 编号 别名`（bash `cmd_remote` 的 `rename)`、辅助程序 `attach.rs` 的 `remote-rename`；别名写 `""` 是去掉）；Mac App 会话那一行右键的「重命名…」；
   iPhone 上会话列表里长按的「重命名…」（`AppModel.rename` → CcaRemoteKit 的 `RemoteClient.rename`）。网页端只显示、不改。
@@ -530,7 +536,7 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
     带别的修饰键的、输入法正在拼字时照 SwiftTerm 的。和手机上的一样（ios.md「按键」）。SwiftTerm 的 `keyDown` 是 public 不是 open，子类换不了：
     App 装一个本地的事件监视（整个 App 一个，第一个终端建好时装上），只管键盘焦点在终端上的那一下
   - 实体键盘的 ⌃C（同一个事件监视，2026-12-04）：按键送不到程序时关掉终端，送得到时记下按过再照常交给 SwiftTerm（上面「Ctrl+C 退出」）
-  - 标题（OSC 0 / 2）显示之前过 `Texts.plainLine`（控制字符、改文字方向的、零宽的去掉）；不响铃；窗口操作、通知不理；
+  - 标题（OSC 0 / 2）不显示（终端上面那一行写的是会话的内容简介：上面「会话的内容简介」，三种工具一样）；不响铃；窗口操作、通知不理；
     “报告标题”这类会把对方给的字当成按键送回去的查询 SwiftTerm 本来就不答
   - 终端里的内容只在 SwiftTerm 的缓冲区里，不写文件、不进日志
 - 对方（配对过的机器）写的说明也不全信（`far.rs`）：文字过 `clean`（控制字符、改文字方向的、零宽的、换行换段的、标签字符）；
@@ -1028,8 +1034,9 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   （字、副标题、声音），后台任务还在跑的、打印模式、popup 是 false 的不弹，用户自己的钩子（共享的 settings.json、项目的 settings.local.json）已经会弹的那一种不弹
 - 会话的内容简介：`tests/remote_relay.rs` 的 `pair_list_attach`（假客户端的 `title` 写 OSC 0：这台机器上马上列出来、laptop 上等到它、服务器看不到；
   换回「Claude Code」就没有了）、`codex_notes_reach_the_other_machine`（生成标题那一次的、会话库里主会话的 `name`，旧版的库没有这一列也查得到
-  `source`，子代理的不算；Codex 的会话不看终端标题）、`agy_topics_reach_the_other_machine`（宿主里调 cca 的状态栏命令：标题变了才说，这一次没给标题的不算变了，Antigravity 的会话不看终端标题，服务器看不到）、`the_other_implementation_and_what_the_host_enforces`（接入方发的 `TOPIC_REQ` 不转）；
-  `tests/ios_kit.rs` 的 `pair_list_attach_type`（手机列出来有）和对照数据（`dir` 的 `topic`：换行、几个空白并成一个，看不见的字符去掉，80 个字），
+  `source`，子代理的不算；Codex 的会话不看终端标题）、`agy_topics_reach_the_other_machine`（宿主里调 cca 的状态栏命令：标题变了才说，这一次没给标题的不算变了，Antigravity 的会话不看终端标题，服务器看不到）、`the_other_implementation_and_what_the_host_enforces`（接入方发的 `TOPIC_REQ` 不转；接上时收到空的 `TOPIC`、只一次，标题变了马上收到，只看的也收到）、
+  `agy_topics_reach_the_other_machine` 里另写的接入方（Antigravity 的标题变了、改名、`/new` 清掉都马上收到，没变的不再说）；
+  `tests/ios_kit.rs` 的 `pair_list_attach_type`（手机接着时接上就说没有、标题变了马上说，`ccaguest` 的 `topic`；手机列出来有）和对照数据（`dir` 的 `topic`：换行、几个空白并成一个，看不见的字符去掉，80 个字），
   `tests/web_relay.rs` 的 `the_same_numbers`（网页端的 `dirOpen` 同样整理）；Mac App 的契约测试（解码、页顶那一排的名字和说明）
 - 会话的别名、贴图片：`tests/remote_relay.rs` 的 `renames_and_images_from_the_other_machine`（laptop 经服务器改名、不用 HELLO，stdout 是清理过的；box 上去掉；没有这个会话 65；
   照文档另写的接入方看到说明里的 `rename`、`image`，贴图片拆成几帧、宿主存好把路径敲给程序，开着括号粘贴时带标记；不是图片、太大、偏移不对的不贴、说原因；

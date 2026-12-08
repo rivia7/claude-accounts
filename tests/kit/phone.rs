@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 485;
+pub const KIT_CHECKS: u32 = 486;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -1015,10 +1015,20 @@ pub fn pair_list_attach_type(t: &mut Ctx, phone: &Phone) {
         (last_size(&f).as_deref() == Some("40 30")).then_some(())
     });
     assert_eq!(f.finish(), 0);
-    // 会话的内容简介：Claude Code 写在终端标题里的；宿主那边的转接进程再报一次会话的说明以后（TOPIC_GAP 以内）手机列出来就有
+    // 会话的内容简介：Claude Code 写在终端标题里的。接着的手机马上知道（TOPIC：接上时说一次，变了再说；ccaguest 说的 topic）；
+    // 宿主那边的转接进程再报一次会话的说明以后（TOPIC_GAP 以内）手机列出来也有
     assert_eq!(one_session(&g)["topic"].str(), "", "还没有标题");
+    let topics = |p: &Attached| -> Vec<String> {
+        let err = String::from_utf8_lossy(&p.err()).into_owned();
+        err.lines().filter_map(|l| l.strip_prefix("topic ").or((l == "topic").then_some(""))).map(str::to_string).collect()
+    };
+    let mut v = g.attach(&pid, &sid, &[]);
+    v.wait_open();
+    wait_for("接上时宿主说现在没有内容简介", secs(20), || (topics(&v) == [""]).then_some(()));
     h.send("title ✳ 修复登录超时\r");
     h.expect("<title>");
+    wait_for("接着的手机马上知道内容简介", secs(20), || (topics(&v) == ["", "修复登录超时"]).then_some(()));
+    assert_eq!(v.finish(), 0);
     wait_for("手机看到会话的内容简介", secs(40), || {
         std::thread::sleep(Duration::from_secs(2)); // 服务器给每台设备的请求限了流：别问得太勤
         (one_session(&g)["topic"].str() == "修复登录超时").then_some(())

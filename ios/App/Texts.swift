@@ -46,11 +46,11 @@ enum Texts {
         nonEmpty(s.info.alias) == nil ? nil : nonEmpty(sessionTitle(s.info))
     }
 
-    /// 终端标题下面那一行（和 Mac App 终端上面那一行一样）：哪台电脑、哪个 Team、文件夹、会话的标题；演示模式时最前面写着「演示模式」
-    /// （终端那一页的标题是自己画的，demoSubtitle 不管用）。起了别名的（标题写的是别名）先写是哪个程序、哪个账号
+    /// 终端标题下面那一行（和 Mac App 终端上面那一行一样）：哪台电脑、哪个 Team、文件夹、会话的内容简介（三种工具一样：TerminalSession.topic）；
+    /// 演示模式时最前面写着「演示模式」（终端那一页的标题是自己画的，demoSubtitle 不管用）。起了别名的（标题写的是别名）先写是哪个程序、哪个账号
     @MainActor
     static func terminalPlace(_ t: TerminalSession, demo: Bool) -> String {
-        [demo ? "演示模式" : nil, sessionAside(t.session), t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.title)]
+        [demo ? "演示模式" : nil, sessionAside(t.session), t.peer.name, t.peer.team.map { "「\($0)」" }, nonEmpty(t.session.info.cwd), nonEmpty(t.topic)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 

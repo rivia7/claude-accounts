@@ -300,8 +300,8 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
                 }
             }
         }
-        // 宿主发来的：只转输出、“会话结束了”、通知（会话里的钩子推的，宿主清理过）、会话的大小（给能缩放的接入方）和给这一处的回话
-        // （图片贴进去了没有、现在的别名）
+        // 宿主发来的：只转输出、“会话结束了”、通知（会话里的钩子推的，宿主清理过）、会话的大小（给能缩放的接入方）、内容简介（会话的说明里
+        // 本来就给了这个配对）和给这一处的回话（图片贴进去了没有、现在的别名）
         if fds[1].revents & (libc::POLLIN | BAD) != 0 {
             match conn.recv() {
                 Ok(Some(data)) => from_host.push(&data),
@@ -314,6 +314,7 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
                         | local::EXIT
                         | local::NOTIFY
                         | local::SIZE
+                        | local::TOPIC
                         | local::PAST
                         | local::PASTED
                         | local::RENAMED),

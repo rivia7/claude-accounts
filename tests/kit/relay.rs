@@ -90,6 +90,8 @@ pub const IMAGE: u8 = 0x0d;
 pub const PASTED: u8 = 0x1c;
 /// 宿主 → 接入方：改好了，内容是现在的别名
 pub const RENAMED: u8 = 0x1d;
+/// 宿主 → 接入方：会话现在的内容简介（UTF-8，宿主清理过；空的是没有）。说过 HELLO 以后说一次，变了再说
+pub const TOPIC: u8 = 0x1b;
 
 /// 一张图片拆成的 IMAGE 帧（每帧最多 chunk 个字节的数据）：照 server/README.md 自己拼的
 pub fn image_frames(data: &[u8], chunk: usize) -> Vec<Vec<u8>> {

@@ -863,6 +863,7 @@ final class DemoLink: TerminalLink {
     var onState: (Attachment.State) -> Void = { _ in }
     var onExit: (Int32) -> Void = { _ in }
     var onNote: (Note) -> Void = { _ in }
+    var onTopic: (String) -> Void = { _ in }
     var onPasted: (ImagePaste) -> Void = { _ in }
     /// 贴了几张图片（演示的那一行照它编号，像 Claude Code 写的「[Image #1]」）
     private var images = 0

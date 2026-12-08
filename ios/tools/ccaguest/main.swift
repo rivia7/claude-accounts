@@ -302,6 +302,7 @@ case "attach":
         FileHandle.standardOutput.write(Data(b))
     }
     att.onSize = { c, r in say("size \(c) \(r)") }
+    att.onTopic = { say("topic \($0)") }
     if args.contains("--fill") { att.fill(true) }
     att.onExit = { say("exit \($0)") }
     att.onPasted = { say("pasted \($0.rawValue)") }

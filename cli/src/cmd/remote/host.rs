@@ -359,6 +359,11 @@ impl Host {
         }
         self.topic = topic;
         self.tell_link(local::TOPIC, self.topic.clone().as_bytes());
+        // 接着的各处（说过 HELLO 的）也说一声：别的机器上的经转接那头转过去，手机终端上面那一行跟着换
+        let f = local::frame(local::TOPIC, self.topic.as_bytes());
+        for v in self.viewers.iter_mut().filter(|v| v.size.is_some() && !v.dead) {
+            push(&mut v.out, &f);
+        }
     }
 
     /// 别名变了：记下，告诉转接进程（`ALIAS`，和内容简介一样）
@@ -880,6 +885,8 @@ impl Host {
                     let replay =
                         if self.viewers[i].sized { self.replay_past() } else { local::frame(local::OUTPUT, &self.replay()) };
                     push(&mut self.viewers[i].out, &welcome);
+                    // 现在的内容简介（空的也说：接入方照它，不再用会话的说明里可能旧了的那一份）。欢迎帧转接那头不转，这一帧转
+                    push(&mut self.viewers[i].out, &local::frame(local::TOPIC, self.topic.as_bytes()));
                     // 能缩放的先知道会话多大，再收回放（照这个大小画的；说过 `FLAG_SIZED` 的收一段一段的 `PAST`，各照写的时候的大小，最后一段
                     // 是现在的大小）；大小变了的话别的能缩放的也要知道
                     if changed {

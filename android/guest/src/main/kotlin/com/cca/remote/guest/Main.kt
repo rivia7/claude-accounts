@@ -445,6 +445,7 @@ fun main(argv: Array<String>) {
                 out.flush()
             }
             att.onSize = { c, r -> say("size ${c} ${r}") }
+            att.onTopic = { say("topic $it") }
             if ("--fill" in args) att.fill(true)
             att.onExit = { say("exit ${it}") }
             att.onPasted = { say("pasted ${it.raw}") }

@@ -1200,7 +1200,7 @@ final class AppModel {
     private var untouched: Bool { asked == 0 && terminals.isEmpty }
 }
 
-/// 一个开着的终端：哪个会话、连接的状态、终端的标题。画面（SwiftTerm 的视图）在 TerminalSurface 里，这里只管字节进出
+/// 一个开着的终端：哪个会话、连接的状态、会话的内容简介。画面（SwiftTerm 的视图）在 TerminalSurface 里，这里只管字节进出
 @MainActor
 @Observable
 final class TerminalSession: Identifiable, Hashable {
@@ -1216,7 +1216,8 @@ final class TerminalSession: Identifiable, Hashable {
     /// 接着、直接连着那台电脑（局域网直连）：终端的菜单里说一句
     private(set) var direct = false
     private(set) var exitCode: Int32?
-    var title = ""
+    /// 宿主说的内容简介（TOPIC：接上时说一次、变了再说）；还没说过（旧版的宿主、正在接）是 nil
+    private(set) var hostTopic: String?
     @ObservationIgnored private let backend: Backend
     @ObservationIgnored private var link: TerminalLink?
     /// 终端的字节交给谁（TerminalSurface 接上以后设）：at 不是 nil 的是回放的一段，会话照这么大时写的（Attachment.onPast：终端先排成
@@ -1269,6 +1270,10 @@ final class TerminalSession: Identifiable, Hashable {
         guard s.sid == session.sid, s != session else { return }
         session = s
     }
+
+    /// 会话的内容简介（终端上面那一行，三种工具一样：Claude Code 的终端标题、Codex 起的标题、Antigravity 的会话标题，cca 整理过的）：
+    /// 宿主接着时说的为准，变了马上跟着换；旧版的宿主不说，用列表里查到的说明里的（看着终端时不再查列表，晚一点）。空的是没有
+    var topic: String { hostTopic ?? session.info.topic }
 
     /// 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说）
     var canEnd: Bool { !readOnly && session.info.canEnd }
@@ -1332,6 +1337,7 @@ final class TerminalSession: Identifiable, Hashable {
         l.onState = { [weak self, weak l] s in if let self, self.link === l { self.changed(s) } }
         l.onExit = { [weak self, weak l] c in if let self, self.link === l { self.exitCode = c } }
         l.onNote = { [weak self, weak l] n in if let self, self.link === l { self.noted(n) } }
+        l.onTopic = { [weak self, weak l] t in if let self, self.link === l { self.hostTopic = t } }
         l.onPasted = { [weak self, weak l] r in if let self, self.link === l { self.onPasted?(r) } }
         link = l
         if filling { l.fill(true) }

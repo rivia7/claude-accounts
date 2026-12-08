@@ -5,7 +5,6 @@ import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Note
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
-import com.cca.remote.kit.plainLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -31,6 +30,9 @@ interface TerminalLink {
 
     /** 会话推来的通知（演示的没有）：TerminalSession 交给 Notifier 弹成这台手机的通知 */
     var onNote: (Note) -> Unit
+
+    /** 会话的内容简介（新的宿主接上时说一次、变了再说，Attachment.onTopic；演示的不说：照说明里的） */
+    var onTopic: (String) -> Unit
 
     fun start()
 
@@ -96,6 +98,12 @@ class AttachmentLink(private val a: Attachment) : TerminalLink {
             a.onNote = v
         }
 
+    override var onTopic: (String) -> Unit
+        get() = a.onTopic
+        set(v) {
+            a.onTopic = v
+        }
+
     override fun start() = a.start()
 
     override fun nudge() = a.nudge()
@@ -121,15 +129,15 @@ class AttachmentLink(private val a: Attachment) : TerminalLink {
     override val direct: Boolean get() = a.direct
 }
 
-/** 终端那一页看的：接着的会话（列表里新查到的说明换上）、连接的状态、退出码、终端的标题 */
+/** 终端那一页看的：接着的会话（列表里新查到的说明换上）、连接的状态、退出码、会话的内容简介 */
 data class TermUi(
     val session: RemoteSession,
     val state: Attachment.State = Attachment.State.Connecting,
     /** 接着、直接连着那台电脑（局域网直连）：终端的菜单里说一句 */
     val direct: Boolean = false,
     val exitCode: Int? = null,
-    /** 会话里的程序设的终端标题（OSC 0 / 2，清理过） */
-    val title: String = "",
+    /** 宿主说的内容简介（TOPIC：接上时说一次、变了再说）；还没说过（旧版的宿主、正在接）是 null */
+    val hostTopic: String? = null,
     /** 回到前台以后的几秒（nudge）：挂起时断了的这会儿正重新接上 */
     val resuming: Boolean = false,
     /** 点了「结束会话」、送出去了：结束时不说退出码（是这台手机让它结束的） */
@@ -139,13 +147,19 @@ data class TermUi(
 
     val isClosed: Boolean get() = state is Attachment.State.Closed
 
+    /**
+     * 会话的内容简介（终端上面那一行，三种工具一样：Claude Code 的终端标题、Codex 起的标题、Antigravity 的会话标题，cca 整理过的）：
+     * 宿主接着时说的为准，变了马上跟着换；旧版的宿主不说，用列表里查到的说明里的（看着终端时不再查列表，晚一点）。空的是没有
+     */
+    val topic: String get() = hostTopic ?: session.info.topic
+
     /** 回到前台以后几秒里正在重新接上：终端上面不说断了（很快接上的话画面照旧、宿主重放，看不出断过；这几秒还没接上才说） */
     val quietlyReconnecting: Boolean
         get() = resuming && (state == Attachment.State.Retrying || state == Attachment.State.Connecting)
 }
 
 /**
- * 一个开着的终端（iPhone 的 TerminalSession）：哪个会话、连接的状态、终端的标题。画面（ui/TermView.kt）只管画，这里只管字节进出：
+ * 一个开着的终端（iPhone 的 TerminalSession）：哪个会话、连接的状态、会话的内容简介。画面（ui/TermView.kt）只管画，这里只管字节进出：
  * 头一次知道了这块屏幕排几列几行（sized）才接入，之后是改大小。都在主线程上调
  */
 class TerminalSession(
@@ -298,6 +312,7 @@ class TerminalSession(
         l.onState = { s -> if (link === l) changed(s) }
         l.onExit = { c -> if (link === l) mutable.update { it.copy(exitCode = c) } }
         l.onNote = { n -> if (link === l) noted(n) }
+        l.onTopic = { t -> if (link === l) mutable.update { it.copy(hostTopic = t) } }
         l.onPasted = { r -> if (link === l) onPasted?.invoke(r) }
         link = l
         if (filling) l.fill(true)
@@ -347,12 +362,6 @@ class TerminalSession(
 
     /** 会话里的程序自己写的通知（OSC 777 / 9，终端的页面认出来的） */
     fun noted(title: String, body: String) = noted(Note(title = title, body = body))
-
-    /** 会话里的程序设的终端标题（OSC 0 / 2）：清理成一行、最多 120 个字 */
-    fun setTitle(t: String) {
-        val clean = plainLine(t, 120)
-        if (clean != ui.value.title) mutable.update { it.copy(title = clean) }
-    }
 
     /** App 到了后台（AppModel.setForeground(false)）：在后台时断了、正在重新接的也不说断了；回到前台以后 nudge 再给几秒 */
     fun asleep() {

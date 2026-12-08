@@ -43,6 +43,8 @@ protocol TerminalLink: AnyObject {
     var onExit: (Int32) -> Void { get set }
     /// 会话推来的通知（演示的没有）
     var onNote: (Note) -> Void { get set }
+    /// 会话的内容简介（新的宿主接上时说一次、变了再说，Attachment.onTopic；演示的不说：照说明里的）
+    var onTopic: (String) -> Void { get set }
     func start()
     func nudge()
     @discardableResult func input(_ data: Bytes) -> Bool

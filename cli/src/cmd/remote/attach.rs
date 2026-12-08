@@ -1065,7 +1065,8 @@ fn attached(side: &mut Side, wire: &mut Wire) -> End {
                             }
                         }
                     }
-                    Ok(Some(_)) => {} // WELCOME、以后加的帧：不用管
+                    // WELCOME、TOPIC（内容简介：终端里不写，cca remote list 列着；界面 App 照它的列表）、以后加的帧：不用管
+                    Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(()) => break 'run End::HostGone,
                 }

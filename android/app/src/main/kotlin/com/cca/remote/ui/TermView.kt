@@ -79,7 +79,7 @@ import kotlin.math.pow
  *   留着这一帧（还没盖上时：头一次盖上从它拷），g<JSON> 拼进盖着的那一层，y 行 那一层摆在哪，u 撤掉，z<几句，换行隔开>（一帧里说的这几句
  *   一起办完再画）；自己的回滚另有 j 第几行 第几次（翻到那一行重画一遍）、e [第几行]（到此为止：翻到那一行，画好了再撤掉盖着的）
  * - 页面 → 这里：ready 格宽 格高 像素比；d<字>、B<base64> 要发给会话的（终端回答的查询、滚轮、粘贴）；
- *   m 鼠标上报 备用屏 滚轮换方向键 方向键用SS3 kitty标志；T<标题>；c<base64> 往剪贴板里放（OSC 52）；x<字> 屏幕上的字；
+ *   m 鼠标上报 备用屏 滚轮换方向键 方向键用SS3 kitty标志；c<base64> 往剪贴板里放（OSC 52）；x<字> 屏幕上的字；
  *   L<网址>（没有是空的）；n<JSON 的 [标题, 正文]> 会话里的程序自己写的通知（OSC 777、9）；e<页面出的错>；
  *   R第几次 编号 毫秒\n第 0 行的字\n…（r 以后每画好一帧：第几次拖动、拷下来留着的编号、拷它花的毫秒、屏幕上每一行的字；自己的回滚是
  *   R第几次 编号 毫秒 翻到第几行 最新那一屏 最早那一屏 画到了第几次\n，不带字）；X第几次（自己的回滚认不出开始时的那一行了）
@@ -256,7 +256,6 @@ class TermView(
             'd' -> session.send(utf8(rest))
             'B' -> unb64(rest)?.let { session.send(it) }
             'm' -> modes(rest)
-            'T' -> session.setTitle(rest)
             'c' -> clip(rest)
             'x' -> askedText.also { askedText = null }?.invoke(rest)
             'L' -> askedLink.also { askedLink = null }?.invoke(rest)

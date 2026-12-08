@@ -314,6 +314,9 @@ class SessionInfo(
         /** 内容简介最多几个字（辅助程序的 TOPIC_MAX） */
         const val topicMax = 80
 
+        /** 宿主说的内容简介（TOPIC 帧的内容，UTF-8）照说明里的 topic 那样整理：换行、几个空白并成一个空格，去掉控制字符，最多 topicMax 个字 */
+        fun topicText(payload: ByteArray): String = clean(words(String(payload, Charsets.UTF_8)).joinToString(" "), topicMax)
+
         /** 别名最多几个字（辅助程序的 ALIAS_MAX） */
         const val aliasMax = 40
 

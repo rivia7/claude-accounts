@@ -115,6 +115,9 @@ check(Frame.rename == 0x0c && Frame.renamed == 0x1d && Frame.image == 0x0d && Fr
 check(Frame.imageMax == 10 << 20 && Frame.imageChunk == 256 << 10 && ImagePaste.max == Frame.imageMax, "一张图片最大 10 MB，一帧最多 256 KB")
 check(RenameResult.parse(Bytes(utf8: " 修\t登录\u{7} ")) == .done(alias: "修 登录") && RenameResult.parse([]) == .done(alias: ""),
       "RENAMED：现在的别名（清理过），空的是去掉了")
+check(Frame.topic == 0x1b && SessionInfo.topicText(Bytes(utf8: " 修\n登录\u{202e}\t超时\u{7} ")) == "修 登录 超时"
+      && SessionInfo.topicText(Bytes(utf8: String(repeating: "长", count: 100))).count == SessionInfo.topicMax && SessionInfo.topicText([]) == "",
+      "TOPIC：会话现在的内容简介（照说明里的 topic 清理、最多 80 个字），空的是没有")
 check(ImagePaste.format([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]) == "png" && ImagePaste.format([0xff, 0xd8, 0xff, 0xe0]) == "jpg"
       && ImagePaste.format(Bytes(utf8: "GIF89a…")) == "gif" && ImagePaste.format(Bytes(utf8: "RIFF\0\0\0\0WEBPVP8 ")) == "webp"
       && ImagePaste.format(Bytes(utf8: "just text")) == nil && ImagePaste.format(Bytes(utf8: "RIFF\0\0\0\0WAVE")) == nil,

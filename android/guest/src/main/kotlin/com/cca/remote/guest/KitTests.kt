@@ -19,6 +19,7 @@ import com.cca.remote.kit.Note
 import com.cca.remote.kit.NoteBudget
 import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.RenameResult
+import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
 import com.cca.remote.kit.clean
 import com.cca.remote.kit.codeBytes
@@ -187,6 +188,11 @@ fun kitTests(input: File, output: File): Int {
     check(
         RenameResult.parse(utf8(" 修\t登录\u0007 ")) == RenameResult.Done("修 登录") && RenameResult.parse(ByteArray(0)) == RenameResult.Done(""),
         "RENAMED：现在的别名（清理过），空的是去掉了",
+    )
+    check(
+        Frame.topic == 0x1b && SessionInfo.topicText(utf8(" 修\n登录\u202e\t超时\u0007 ")) == "修 登录 超时" &&
+            SessionInfo.topicText(utf8("长".repeat(100))).length == SessionInfo.topicMax && SessionInfo.topicText(ByteArray(0)) == "",
+        "TOPIC：会话现在的内容简介（照说明里的 topic 清理、最多 80 个字），空的是没有",
     )
     fun bytesOf(vararg b: Int) = ByteArray(b.size) { b[it].toByte() }
     check(

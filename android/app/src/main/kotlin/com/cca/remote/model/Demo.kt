@@ -328,6 +328,7 @@ class DemoLink(
     override var onState: (Attachment.State) -> Unit = {}
     override var onExit: (Int) -> Unit = {}
     override var onNote: (Note) -> Unit = {}
+    override var onTopic: (String) -> Unit = {}
     override var onPasted: (ImagePaste) -> Unit = {}
 
     /** 贴了几张图片（演示的那一行照它编号，像 Claude Code 写的「[Image #1]」） */

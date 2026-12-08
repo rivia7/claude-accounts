@@ -29,8 +29,6 @@ final class RemoteTerminal: Identifiable {
     /// 起它的 cca 认得 App 贴来的图片（接入时的 `hello.remote_image`）
     let images: Bool
     private(set) var status: Status = .waiting
-    /// 会话里的程序给终端设的标题
-    var title = ""
     /// 是这边要断开的（点了「断开」、关了窗口、退出 App），不是会话自己结束、连接自己断的
     private(set) var closedByUser = false
     /// 界面那一层放它画终端的东西：终端开着就留着，换到别的页再回来画面还在

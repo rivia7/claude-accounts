@@ -28,11 +28,12 @@ struct RemoteSessionsPage: View {
 }
 
 extension AppModel {
-    /// 一个终端在哪：哪台机器、哪个 Team、文件夹、会话里的程序设的标题（终端上面那一行的第二行，全屏时窗口的副标题）
+    /// 一个终端在哪：哪台机器、哪个 Team、文件夹、会话的内容简介（终端上面那一行的第二行，全屏时窗口的副标题）。内容简介三种工具一样：
+    /// cca 整理过的 Claude Code 的终端标题、Codex 起的标题、Antigravity 的会话标题，照这一页定时查的列表（PROTOCOL 9.1 的 `topic`）
     func remotePlace(_ terminal: RemoteTerminal) -> String {
         let s = terminal.session
         let team = s.team.map { t in teams.first { $0.id == t }.map { "「\($0.name)」" } ?? "Team" }
-        return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", team, nonEmpty(s.cwd), nonEmpty(terminal.title)]
+        return [s.isLocal ? "这台 Mac" : nonEmpty(s.machine) ?? "另一台机器", team, nonEmpty(s.cwd), nonEmpty(remoteSessionNow(terminal).topic)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

@@ -194,7 +194,8 @@
   （`TerminalSession.fill` → CcaRemoteKit 的 `Attachment.fill`：RESIZE 带 `Frame.fill`，重新接上的连接 HELLO 以后接着说；只看的不叫；PROTOCOL 9.3「全屏」、docs/dev/remote.md）；
   底下「共享与同步」的角标照 Mac App 侧栏那一行右边的标签（`teamsNeedingAttention`；远程会话、总览不放）；没选过时打开总览；`openAccount`：点了额度的通知打开那个账号（换到总览、它的工具，筛着的套餐不是它的就不筛了）；`open` 另认小组件的两种链接（`openAccount`、`openOverview`），`updateGlance`：取到以后写给小组件的那一份（下面「小组件」）；`accountTool`、`accountPlan`：总览看哪个工具、
   只看哪个套餐，`accountLayout`：总览是卡片还是紧凑的（`AccountLayout`），`costDays`：折合金额按周还是按天看（都记在 UserDefaults）；
-  `TerminalSession`：一个终端的连接状态、标题，字节进出；断开（`close`）以后终端再排版也不再接上（`dropped`：返回的动画里键盘收起来、大小一变，`TerminalSurface.measure` 还会叫 `sized`，
+  `TerminalSession`：一个终端的连接状态、会话的内容简介（`topic`：宿主接着时说的 `TOPIC` 为准，旧版的宿主不说时照说明里的；终端上面那一行 `Texts.terminalPlace` 照它写，
+  三种工具一样，不显示会话里的程序设的终端标题：remote.md「会话的内容简介」），字节进出；断开（`close`）以后终端再排版也不再接上（`dropped`：返回的动画里键盘收起来、大小一变，`TerminalSurface.measure` 还会叫 `sized`，
   不挡住的话又接上一条没人管的连接，服务器上一直算着这台手机）；会话的说明换了（重新列出来的、再点一次时的）照新的（`adopt`：刚远程启动的会话接上以后再取一次列表，
   拿到 `end`）；`launchFor`（`LaunchTarget`：哪台电脑，从账号页来的带着那个账号）、`startLaunch`、`launch`、`TerminalGrid`：新建会话（下面「新建会话（远程启动）」）；
   `end(_:on:)`：列表上结束远程启动的会话（开着它能操作的终端时用它；没开着时另开一个不显示的连接，接上就请宿主结束，20 秒没接上算没成）；

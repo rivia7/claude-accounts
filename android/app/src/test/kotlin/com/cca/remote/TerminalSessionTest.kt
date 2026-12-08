@@ -38,6 +38,7 @@ internal class FakeLink(val cols: Int, val rows: Int, val readOnly: Boolean, val
     override var onState: (Attachment.State) -> Unit = {}
     override var onExit: (Int) -> Unit = {}
     override var onNote: (Note) -> Unit = {}
+    override var onTopic: (String) -> Unit = {}
     override var direct = false
     val calls = ArrayList<String>()
     val sent = ByteArrayOutputStream()
@@ -319,13 +320,25 @@ class TerminalSessionTest {
         assertTrue(t.isClosed)
     }
 
+    /**
+     * 终端上面那一行的内容简介（三种工具一样）：宿主接着时说的为准（空的也算：没有），变了跟着换；还没说过（旧版的宿主、正在接）照列表里
+     * 查到的说明；换掉了的那一条再来的不算
+     */
     @Test
-    fun titlesAndNewerListings() {
-        val t = TerminalSession(Links(), peer, session(), false, scope)
-        t.setTitle("  构建" + Char(7) + "中  ")
-        assertEquals("构建中", t.ui.value.title)
-        t.setTitle("长".repeat(200))
-        assertTrue(t.ui.value.title.length <= 120)
+    fun topicsAndNewerListings() {
+        val b = Links()
+        val listed = RemoteSession("ab".repeat(16), SessionInfo("m", "agy", "工作", "~/srv/api", 0.0, false, topic = "说明里的"), true, 0)
+        val t = TerminalSession(b, peer, listed, false, scope)
+        assertEquals("说明里的", t.ui.value.topic)
+        t.sized(80, 24)
+        val l = b.made.single()
+        l.onTopic("修 登录 超时")
+        assertEquals("修 登录 超时", t.ui.value.topic)
+        assertEquals("说明里的", t.ui.value.session.info.topic)
+        l.onTopic("")
+        assertEquals("宿主说没有：不再用说明里旧了的那一份", "", t.ui.value.topic)
+        t.adopt(RemoteSession("ab".repeat(16), SessionInfo("m", "agy", "工作", "~/srv/api", 0.0, false, topic = "列表里新的"), true, 1))
+        assertEquals("宿主说的为准", "", t.ui.value.topic)
         // 列表里新查到的同一个会话换上（像能不能结束），别的会话不理
         t.adopt(RemoteSession("cd".repeat(16), SessionInfo("m", "codex", "", "", 0.0, false), true, 0))
         assertEquals("ab".repeat(16), t.session.sid)

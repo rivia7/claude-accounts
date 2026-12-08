@@ -268,7 +268,7 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
                     if (t.readOnly) GlyphIcon(Glyph.Eye, Modifier.semantics { contentDescription = "只看" }, size = 14.dp)
                 }
                 Text(
-                    Texts.terminalPlace(t.peer, ui.session, ui.title, demo),
+                    Texts.terminalPlace(t.peer, ui.session, ui.topic, demo),
                     style = Type.caption,
                     color = palette.secondary,
                     maxLines = 1,

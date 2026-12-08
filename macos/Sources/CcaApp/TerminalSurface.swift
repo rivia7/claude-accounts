@@ -127,10 +127,6 @@ final class TerminalSurface {
         terminal?.write(data)
     }
 
-    fileprivate func titled(_ title: String) {
-        terminal?.title = Texts.plainLine(title, max: 120)   // 对方写的：控制字符、改文字方向的先去掉
-    }
-
     /// 终端里的链接（会话里的程序写的，或者认出来的网址）：只开 http / https。别的协议、看着像本机路径的都不开——
     /// 内容来自另一台机器，不能让它在这台 Mac 上打开文件或者别的 App。
     fileprivate func open(_ link: String) {
@@ -1011,9 +1007,8 @@ private final class TerminalBridge: TerminalViewDelegate {
         MainActor.assumeIsolated { surface?.typed(d) }
     }
 
-    func setTerminalTitle(source: TerminalView, title: String) {
-        MainActor.assumeIsolated { surface?.titled(title) }
-    }
+    // 会话里的程序设的终端标题不显示：终端上面那一行写的是会话的内容简介（AppModel.remotePlace，三种工具一样）
+    func setTerminalTitle(source: TerminalView, title: String) {}
 
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         MainActor.assumeIsolated { surface?.open(link) }

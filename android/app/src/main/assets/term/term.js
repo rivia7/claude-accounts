@@ -67,9 +67,6 @@
     if (gatheredB !== null) gatheredB += d;
     else post('B' + btoa(d));
   });
-  term.onTitleChange(function (t) {
-    post('T' + t);
-  });
 
   function num(v, d) {
     if (Array.isArray(v)) v = v[0];

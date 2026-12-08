@@ -200,17 +200,17 @@ object Texts {
     // ---- 终端
 
     /**
-     * 终端标题下面那一行：哪台电脑、哪个 Team、文件夹、会话里的程序设的终端标题；演示模式时最前面写着「演示模式」。起了别名的（标题写的是
-     * 别名）先写是哪个程序、哪个账号
+     * 终端标题下面那一行：哪台电脑、哪个 Team、文件夹、会话的内容简介（三种工具一样：TermUi.topic）；演示模式时最前面写着「演示模式」。
+     * 起了别名的（标题写的是别名）先写是哪个程序、哪个账号
      */
-    fun terminalPlace(peer: Peer, session: RemoteSession, title: String, demo: Boolean): String =
+    fun terminalPlace(peer: Peer, session: RemoteSession, topic: String, demo: Boolean): String =
         listOfNotNull(
             if (demo) "演示模式" else null,
             sessionAside(session),
             peer.name,
             peer.team?.let { "「" + it + "」" },
             nonEmpty(session.info.cwd),
-            nonEmpty(title),
+            nonEmpty(topic),
         ).joinToString(" · ")
 
     /** 没改成名（RemoteClient.rename 的 RemoteFailure）：等不到回话多半是电脑上的 cca 还是旧版、会话刚结束 */
