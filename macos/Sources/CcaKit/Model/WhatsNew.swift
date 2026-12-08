@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.16", title: "这一版只改了发布用的工具", points: [
+            .init(symbol: "hammer",
+                  text: "发布前的测试和传 iPhone 测试版的那一步，都先查手机上最新那条「更新了什么」：有 App Store Connect 不收的字（勾号、叉号这类符号、emoji）就停下，说出是哪几个字，不再等构建处理完才被退回。"),
+            .init(symbol: "checkmark.circle",
+                  text: "Mac App、命令行、iPhone、Android 用起来和 4.0.15 一样，Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.15", title: "Codex、Antigravity 的终端上面也写着会话在做什么", points: [
             .init(symbol: "text.bubble",
                   text: "「远程会话」里开着的终端，上面那一行（全屏时是窗口的副标题）写着会话在做什么，就是会话的标题。以前只有 Claude Code 的会话写着，现在 Codex、Antigravity 的也有。"),
