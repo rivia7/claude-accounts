@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.15",
+            title = "终端上面写着会话在做什么",
+            points = listOf(
+                CardPoint(Glyph.TextLeft, "接着的会话，终端上面那一行写着会话在做什么，就是会话的标题。以前只有 Claude Code 的会话有，现在 Codex、Antigravity 的也有，和会话列表里写的一样。"),
+                CardPoint(Glyph.Computer, "标题一变，上面那一行马上跟着换，这要电脑上的 cca 也是 4.0.15；还是旧版时照会话列表里的写。Claude Code 自己设的终端标题不再照搬，前面的星号也没了。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.14",
             title = "醒目的按钮换成「保留」",
             points = listOf(

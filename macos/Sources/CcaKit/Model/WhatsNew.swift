@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.15", title: "Codex、Antigravity 的终端上面也写着会话在做什么", points: [
+            .init(symbol: "text.bubble",
+                  text: "「远程会话」里开着的终端，上面那一行（全屏时是窗口的副标题）写着会话在做什么，就是会话的标题。以前只有 Claude Code 的会话写着，现在 Codex、Antigravity 的也有。"),
+            .init(symbol: "terminal",
+                  text: "三种工具写的都是 cca 整理过的那一句，和会话列表里名字下面的一样；Claude Code 自己设的终端标题不再原样照搬，前面的星号也没了。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "iPhone、Android 上标题一变，接着的终端上面马上跟着换，电脑上的 cca 也要是这一版。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.14", title: "远程会话的标签条换成玻璃", points: [
             .init(symbol: "rectangle.topthird.inset.filled",
                   text: "远程会话的标签条换成玻璃：正显示的那个终端背后垫一块玻璃，换一个时滑过去。全屏时会话断了，顶上浮着的「重新接入」「关闭」「退出全屏」也是一排玻璃。"),
