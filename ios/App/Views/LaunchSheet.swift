@@ -128,8 +128,10 @@ struct LaunchSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .demoSubtitle()
             .toolbar {
+                // 系统的按钮：等着回话时是关闭（关了照样等），不然是取消；读屏照旧念「关闭」「取消」
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(working ? "关闭" : "取消") { close() }
+                    Button(role: working ? .close : .cancel) { close() }
+                        .accessibilityLabel(working ? "关闭" : "取消")
                         .accessibilityHint(working ? "会话会继续启动：启动后打开它的终端，启动失败会弹出提示" : "")
                 }
             }

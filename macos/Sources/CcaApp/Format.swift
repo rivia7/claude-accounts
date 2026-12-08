@@ -33,15 +33,32 @@ enum Brand {
     static let spectrumLoop: [Color] = spectrum + [blue]
 }
 
-/// 内容层的色块（不是玻璃）：深浅色下都比背景深一点 / 亮一点。
+/// 内容层的色块（不是玻璃）：深浅色下都比背景深一点 / 亮一点；系统设置里开了「增强对比度」时深一截（SurfaceStyle），
+/// 不然这么淡的底色、细线几乎看不出来。
 enum Surface {
     /// 额度砖、分流图的面板、引导卡片
-    static let tile = Color.primary.opacity(0.045)
+    static let tile = SurfaceStyle(0.045, increased: 0.1)
     /// 用量条的底槽
-    static let track = Color.primary.opacity(0.09)
-    static let hairline = Color.primary.opacity(0.12)
+    static let track = SurfaceStyle(0.09, increased: 0.2)
+    static let hairline = SurfaceStyle(0.12, increased: 0.4)
     /// 开着的开关（`neutralSwitch`）：系统的灰，深浅色下都看得出开着
     static let switchOn = Color(nsColor: .systemGray)
+}
+
+/// Surface 的颜色：前景色的几成，照环境里的对比度（`colorSchemeContrast`，系统设置的「增强对比度」）取深浅。是 ShapeStyle 不是 Color：
+/// 用的地方（fill、strokeBorder、background）不用自己读对比度
+struct SurfaceStyle: ShapeStyle {
+    let normal: Double
+    let increased: Double
+
+    init(_ normal: Double, increased: Double) {
+        self.normal = normal
+        self.increased = increased
+    }
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        Color.primary.opacity(environment.colorSchemeContrast == .increased ? increased : normal)
+    }
 }
 
 extension View {

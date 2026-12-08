@@ -9,6 +9,7 @@ import SwiftUI
 /// 会话只记在这台 Mac 上、不同步，所以不跟着折合金额页选的设备走。数字都是 cca 给的，App 只排版
 struct CostSessionsPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motionAllowed) private var motion
     /// 列出全部的组（命令行工具编不了 @State 宏：State 类型直接用）
     private let showAll = State<Set<ToolID>>(initialValue: [])
     /// 展开了的会话（CostSession.id）
@@ -129,14 +130,14 @@ struct CostSessionsPage: View {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, s in
                     if i > 0 { Divider().padding(.horizontal, 14) }
                     CostSessionRow(session: s, currency: currency, now: now, open: open.wrappedValue.contains(s.id)) {
-                        withAnimation(.snappy(duration: 0.2)) {
+                        withMotion(motion, .snappy(duration: 0.2)) {
                             if open.wrappedValue.contains(s.id) { open.wrappedValue.remove(s.id) } else { open.wrappedValue.insert(s.id) }
                         }
                     }
                 }
             }
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             if g.sessions.count > Self.initial {
                 Button(all ? "收起" : "显示全部 \(g.sessions.count) 个会话") {
                     if all { showAll.wrappedValue.remove(g.tool) } else { showAll.wrappedValue.insert(g.tool) }
@@ -258,7 +259,7 @@ private struct CostSessionRow: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .contentShape(Rectangle())
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
                     .fill(hovering.wrappedValue ? Color.primary.opacity(0.05) : .clear)
                     .padding(.horizontal, 4))
             }

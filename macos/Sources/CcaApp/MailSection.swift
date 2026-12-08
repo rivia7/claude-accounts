@@ -7,6 +7,7 @@ import SwiftUI
 /// 只有 cca 够新（`hello.mail`）、这个账号 `can.mail`（Claude）或 `can.mail_code`（ChatGPT、Antigravity，cca 3.8.1 起）时才显示。
 struct MailSection: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motionAllowed) private var motion
     let account: Account
     /// 展开后才按需拉登录邮件（不随开页自动拉，免得翻账号变慢）
     private let expanded = State(initialValue: false)
@@ -92,7 +93,8 @@ struct MailSection: View {
                 Divider()
                 if mail?.trustsForwarder == true {
                     Button("更换信任的转发中转…") { model.mailTrustForwarder(account.ref) }
-                    Button("关闭信任转发中转", role: .destructive) { model.mailTrustForwarderOff(account.ref) }
+                    // 只是关掉一个设置（不删东西），不标成红色的破坏性操作；「改回默认邮箱」会删掉钥匙串里的密码，是红色的
+                    Button("关闭信任转发中转") { model.mailTrustForwarderOff(account.ref) }
                 } else {
                     Button("信任一个转发中转（不安全）…") { model.mailTrustForwarder(account.ref) }
                 }
@@ -266,7 +268,7 @@ struct MailSection: View {
     @ViewBuilder
     private func nonLoginDisclosure(_ rows: [MailRow], now: Double) -> some View {
         Button {
-            withAnimation(.snappy) { showNonLogin.wrappedValue.toggle() }
+            withMotion(motion) { showNonLogin.wrappedValue.toggle() }
         } label: {
             Label(showNonLogin.wrappedValue ? "收起非登录邮件" : "显示 \(rows.count) 封非登录邮件",
                   systemImage: showNonLogin.wrappedValue ? "chevron.down" : "line.3.horizontal.decrease")

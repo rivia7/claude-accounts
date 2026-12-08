@@ -231,6 +231,8 @@ final class AppModel {
     private(set) var coreStatus: CoreHost.Status = .off
     var sheet: Sheet?
     private(set) var toast: Toast?
+    /// 鼠标正指着浮着的提示（ToastHost）：这段时间不算进它的 5 秒
+    @ObservationIgnored var toastHeld = false
 
     // MARK: 终端（记在 UserDefaults 里）
 
@@ -1271,11 +1273,18 @@ final class AppModel {
     func showToast(_ text: String, _ style: Toast.Style) {
         let t = Toast(text: text, style: style)
         toast = t
+        toastHeld = false
         hooks.announce(text)
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            if !Task.isCancelled, self?.toast?.id == t.id { self?.toast = nil }
+            // 5 秒后收起；鼠标指着它的时候不算
+            var left = 5.0
+            while left > 0 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { return }
+                if self?.toastHeld != true { left -= 0.25 }
+            }
+            if self?.toast?.id == t.id { self?.toast = nil }
         }
     }
 

@@ -8,6 +8,7 @@ import SwiftUI
 /// iPad 分栏时不用这一页：终端在「远程会话」右边的格子里（TerminalDeck 的 TerminalPane，用这里的 TerminalStatusBar、TerminalMenu）
 struct TerminalScreen: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
     let session: TerminalSession
     @State private var confirmingEnd = false
 
@@ -42,7 +43,7 @@ struct TerminalScreen: View {
         // 状态栏只在 iPhone 上收：iPad 上（分屏分窄了才用这一页）收起状态栏以后顶上让出的反而更高（SessionsSplit）
         .statusBarHidden(full && UIDevice.current.userInterfaceIdiom == .phone)
         .persistentSystemOverlays(full ? .hidden : .automatic)
-        .animation(.snappy(duration: 0.25), value: full)
+        .animation(motion(.snappy(duration: 0.25)), value: full)
         // 整页是黑底的终端：这一页的导航栏也是深色（App 是浅色时也一样，和 Mac App 里终端固定深色外观是一个道理）
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbarBackground(Color(uiColor: TerminalSurface.background), for: .navigationBar)
@@ -60,24 +61,30 @@ struct TerminalScreen: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                if !session.readOnly, session.isOpen {
-                    Button { session.hideKeyboard() } label: { Image(systemName: "keyboard.chevron.compact.down") }
-                        .accessibilityLabel("收起键盘")
+            // 收起键盘、结束会话是一组（一块玻璃），菜单自己一块；两样都没有时菜单前面也不空出一截
+            let keys = !session.readOnly && session.isOpen
+            let end = session.canEnd && session.isOpen && !session.ending
+            if keys || end {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if keys {
+                        Button { session.hideKeyboard() } label: { Image(systemName: "keyboard.chevron.compact.down") }
+                            .accessibilityLabel("收起键盘")
+                    }
+                    if end {
+                        Button { confirmingEnd = true } label: { Image(systemName: "stop.circle") }
+                            .accessibilityLabel("结束会话")
+                            .accessibilityHint("关掉电脑上的这个会话")
+                            // 问的那一句从这个按钮弹出来；按钮没了（断了、结束了）就不问了，下次出来时也不接着弹
+                            .endSessionDialog(session, isPresented: $confirmingEnd)
+                            .onDisappear { confirmingEnd = false }
+                    }
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if session.canEnd, session.isOpen, !session.ending {
-                    Button { confirmingEnd = true } label: { Image(systemName: "stop.circle") }
-                        .accessibilityLabel("结束会话")
-                        .accessibilityHint("关掉电脑上的这个会话")
-                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 TerminalMenu(session: session)
             }
         }
-        .endSessionDialog(session, isPresented: $confirmingEnd)
         .ctrlCCloses(session)
     }
 }
@@ -174,8 +181,13 @@ struct PinnedKeys: View {
     /// 会话列表下面：那一栏是半透明的，透出一条深色）
     var edges: Edge.Set = [.bottom, .horizontal]
 
+    /// 有没有这一条（一直显示按键条开着、能打字、没关掉）：底下浮着的提示照它让开（ToastOverlay）
+    static func shown(_ session: TerminalSession, pinned: Bool) -> Bool {
+        pinned && !session.readOnly && !session.isClosed
+    }
+
     var body: some View {
-        if model.keysPinned, !session.readOnly, !session.isClosed {
+        if Self.shown(session, pinned: model.keysPinned) {
             KeyBarHost(session: session, enter: !session.typing)
                 .frame(height: KeyBar.height)
                 .background(Color(uiColor: KeyBar.backdrop).ignoresSafeArea(.container, edges: edges))
@@ -189,10 +201,14 @@ struct PinnedKeys: View {
 /// 旁边没有空着的（没有刘海的 iPhone、iPad 上窄的那种）放在终端上面细的一条里（ear 是 nil，TerminalScreen 摆）
 struct FullScreenControls: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
     let session: TerminalSession
     var ear: Edge? = nil
     /// 这一页的安全区（TerminalScreen 量的）：下面铺满整个屏幕的那一层不顾安全区，它自己量到的是 0
     var insets = EdgeInsets()
+    /// 两个按钮的玻璃在一个容器里（GlassEffectContainer），各有各的编号：「收起键盘」出来、收起时从玻璃里化开、化掉。
+    /// 容器的间距是按钮间距的一半：比按钮离得近才连成一块，平时两块分开（和 Mac App 的 GlassRow 一样）
+    @Namespace private var glass
 
     private static let size: CGFloat = 28
     private static let gap: CGFloat = 6
@@ -203,25 +219,29 @@ struct FullScreenControls: View {
     }
 
     var body: some View {
-        if let ear {
-            GeometryReader { geo in
-                let inset = insets
-                let n = CGFloat(typing ? 2 : 1)
-                let long = n * Self.size + (n - 1) * Self.gap
-                if ear == .top {
-                    // 和状态栏右边那几个图标一样高；离右边多远照顶上那一截有多高（屏幕的圆角跟着大：刘海的 44 留 13，灵动岛的 62 留 19），
-                    // 刘海旁边那一截窄（44 的那种只有 80 多宽）也放得下两个
-                    HStack(spacing: Self.gap) { buttons }
-                        .position(x: geo.size.width - inset.trailing - (inset.top * 0.3).rounded() - long / 2, y: inset.top / 2)
-                } else {
-                    VStack(spacing: Self.gap) { buttons }
-                        .position(x: geo.size.width - inset.trailing / 2, y: inset.top + 40 + long / 2)
+        Group {
+            if let ear {
+                GeometryReader { geo in
+                    let inset = insets
+                    let n = CGFloat(typing ? 2 : 1)
+                    let long = n * Self.size + (n - 1) * Self.gap
+                    if ear == .top {
+                        // 和状态栏右边那几个图标一样高；离右边多远照顶上那一截有多高（屏幕的圆角跟着大：刘海的 44 留 13，灵动岛的 62 留 19），
+                        // 刘海旁边那一截窄（44 的那种只有 80 多宽）也放得下两个
+                        GlassEffectContainer(spacing: Self.gap / 2) { HStack(spacing: Self.gap) { buttons } }
+                            .position(x: geo.size.width - inset.trailing - (inset.top * 0.3).rounded() - long / 2, y: inset.top / 2)
+                    } else {
+                        GlassEffectContainer(spacing: Self.gap / 2) { VStack(spacing: Self.gap) { buttons } }
+                            .position(x: geo.size.width - inset.trailing / 2, y: inset.top + 40 + long / 2)
+                    }
                 }
+                .ignoresSafeArea()
+            } else {
+                GlassEffectContainer(spacing: Self.gap / 2) { HStack(spacing: Self.gap) { buttons } }
             }
-            .ignoresSafeArea()
-        } else {
-            HStack(spacing: Self.gap) { buttons }
         }
+        // 接上、断了（能不能打字变了）：「收起键盘」化开、化掉，另一个跟着挪；减弱动态效果时一下子换过去
+        .animation(motion(.snappy(duration: 0.25)), value: typing)
     }
 
     /// 能打字（不是只看的、接着）：和导航栏里一样有「收起键盘」
@@ -231,6 +251,7 @@ struct FullScreenControls: View {
     private var buttons: some View {
         if typing {
             button("keyboard.chevron.compact.down", "收起键盘") { session.hideKeyboard() }
+                .glassEffectTransition(.materialize)
         }
         button("arrow.down.right.and.arrow.up.left", "退出全屏") { model.setTerminalFullScreen(false) }
     }
@@ -246,6 +267,7 @@ struct FullScreenControls: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
+        .glassEffectID(label, in: glass)
         .environment(\.colorScheme, .dark)
         .accessibilityLabel(label)
     }
@@ -255,6 +277,7 @@ struct FullScreenControls: View {
 /// 回到前台以后的几秒里正在重新接上时也没有（TerminalSession.quietlyReconnecting：很快接上的话看不出断过）
 struct TerminalStatusBar: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorSchemeContrast) private var contrast
     let session: TerminalSession
     /// 全屏的整页终端（右上角的菜单收起来了）：断了、结束了的另有「关闭」，和 Mac App 全屏时终端上面那一行一样
     var closable = false
@@ -286,7 +309,8 @@ struct TerminalStatusBar: View {
             .foregroundStyle(.white.opacity(0.85))
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background(.white.opacity(0.08))
+            // 开了「增强对比度」时这一条底色亮一倍，和终端分得开
+            .background(.white.opacity(contrast == .increased ? 0.16 : 0.08))
             .accessibilityElement(children: .combine)
         }
     }

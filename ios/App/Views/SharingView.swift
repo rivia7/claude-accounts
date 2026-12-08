@@ -105,7 +105,7 @@ private struct TeamCard: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
     }
 }
 
@@ -180,6 +180,6 @@ private struct OtherMachines: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
     }
 }

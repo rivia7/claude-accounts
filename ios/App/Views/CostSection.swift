@@ -54,7 +54,7 @@ struct CostSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                    .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             }
             Text([account.cost?.sinceEpoch.map { Texts.costSince($0, tool: account.tool, now: now) },
                   Texts.costFootnote([account.tool], pricesDate: host?.cost?.pricesDate), Texts.costFreshness(host?.cost, now: now)]
@@ -153,6 +153,6 @@ struct CostSection: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
     }
 }

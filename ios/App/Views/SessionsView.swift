@@ -4,6 +4,7 @@ import SwiftUI
 /// 会话列表：一台电脑一组（照配对的先后），组里是它上面这台手机能接入的会话。看得见时 15 秒查一次，下拉也查
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
 
     /// 「排序」：拖动右边的把手调整会话的先后（List 的编辑状态，只能挪、不能删）。不点它也能长按拖动
     private var editing: Bool { model.sortingSessions }
@@ -41,13 +42,11 @@ struct SessionsView: View {
         .navigationTitle("远程会话")
         .refreshable { await model.fetch() }
         .toolbar {
-            PageToolbar(mark: { RemoteMark(size: 22) }, extra: {
-                if editing || sortable {
-                    Button(editing ? "完成" : "排序") {
-                        withAnimation { model.sortingSessions.toggle() }
-                    }
-                    .accessibilityHint(editing ? "结束排序" : "拖动会话右边的把手调整先后")
+            PageToolbar(mark: { RemoteMark(size: 22) }, extraShown: editing || sortable, extra: {
+                Button(editing ? "完成" : "排序") {
+                    withAnimation(motion(.default)) { model.sortingSessions.toggle() }
                 }
+                .accessibilityHint(editing ? "结束排序" : "拖动会话右边的把手调整先后")
             })
         }
     }
@@ -156,15 +155,17 @@ private struct MachineSection: View {
 }
 
 /// 「新建会话」：那台电脑让这台手机远程启动会话时才有（它的启动器在服务器上登记着），点了弹出挑模板的那一页。启动器不在线、
-/// 电脑上还没有模板时点不了（和 Mac App 一样）
+/// 电脑上还没有模板时点不了（和 Mac App 一样）。弹出的那一页从这一行放大出来（SheetSource）
 private struct LaunchRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.sheetZoom) private var zoom
     let peer: Peer
     let launcher: HostLauncher
 
     var body: some View {
         let usable = launcher.usable && !launcher.info.templates.isEmpty
         Button {
+            model.sheetSource = .launch(peer.pid)
             model.launchFor = LaunchTarget(peer: peer)
         } label: {
             HStack(spacing: 12) {
@@ -179,6 +180,7 @@ private struct LaunchRow: View {
             }
         }
         .disabled(!usable)
+        .zoomSource(.launch(peer.pid), in: zoom)
         .accessibilityHint(!launcher.usable ? (launcher.busy ? "电脑没有回应（可能已休眠）" : "电脑暂时没有连接服务器")
                            : usable ? "选择一个模板，在电脑上启动新会话" : "电脑上还没有模板")
     }

@@ -368,7 +368,7 @@ struct AliasTitle: View {
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(on ? 0.06 : 0)))
+                .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(Color.primary.opacity(on ? 0.06 : 0)))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -409,8 +409,8 @@ struct InlineAliasEditor: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .frame(width: 280)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.background))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(.background))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
                         .strokeBorder(model.renameError == nil ? Color.accentColor : Color.red, lineWidth: 1.5))
                     .focused($focused)
                     .disabled(busy)

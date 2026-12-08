@@ -169,7 +169,7 @@ struct MachineMenu: View {
 }
 
 /// 「调整顺序」（Mac App 侧栏里上下拖动账号，cca reorder）：一台电脑上一个工具的账号（这台手机看得到的那几个；订阅的账号在前、第三方 API
-/// 在后，和 Mac App 一样各组里拖），点「完成」请电脑照这个先后写进账号表（这台手机看不到的账号不动）。总览和各页的先后都照账号表；
+/// 在后，和 Mac App 一样各组里拖），点右上角的 ✓（读屏念「完成」）请电脑照这个先后写进账号表（这台手机看不到的账号不动）。总览和各页的先后都照账号表；
 /// 端口、路由器、头像的颜色不变
 struct ReorderSheet: View {
     @Environment(AppModel.self) private var model
@@ -200,7 +200,7 @@ struct ReorderSheet: View {
                 }
                 Section {
                 } footer: {
-                    Text("拖动右边的把手调整先后，点「完成」后「\(target.peer.name)」上的 cca 按这个顺序保存（和在电脑上拖动一样；端口、路由器、头像的颜色都不变）。"
+                    Text("拖动右边的把手调整先后，点右上角的 ✓ 后「\(target.peer.name)」上的 cca 按这个顺序保存（和在电脑上拖动一样；端口、路由器、头像的颜色都不变）。"
                          + (model.manageBlocked(target.peer).map { "\n" + $0 } ?? ""))
                 }
             }
@@ -208,14 +208,17 @@ struct ReorderSheet: View {
             .navigationTitle("调整顺序")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // 系统的取消（✕）、确认（✓）；读屏照旧念「取消」「完成」
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(role: .cancel) { dismiss() }
+                        .accessibilityLabel("取消")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
+                    Button(role: .confirm) {
                         model.manage(.reorder(tool: target.tool, order: (official + api).map(\.id)), on: target.peer)
                         dismiss()
                     }
+                    .accessibilityLabel("完成")
                     .disabled((official + api).map(\.id) == original || model.manageBlocked(target.peer) != nil)
                 }
             }

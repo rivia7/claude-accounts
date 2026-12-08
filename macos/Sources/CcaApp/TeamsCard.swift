@@ -74,7 +74,8 @@ private struct TeamBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            // 一排玻璃（GlassRow）：右边的几个按钮和「更多」挨着
+            GlassRow {
                 Text(nonEmpty(team.name) ?? String(team.id.prefix(8))).font(.body.weight(.medium)).textSelection(.enabled)
                 if team.isAdmin { Tag(text: team.isOwner ? "管理员" : "管理员（受托）") }
                 Spacer(minLength: 8)
@@ -309,9 +310,11 @@ private struct TeamDeviceLine: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 300)
                     .onSubmit { model.renameTeamDevice(team, device) }
-                SectionAction("改好", systemImage: "checkmark", prominent: true) { model.renameTeamDevice(team, device) }
-                    .disabled((model.teamRename?.name ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-                SectionAction("取消", systemImage: "xmark") { model.teamRename = nil }
+                GlassRow(spacing: 10) {
+                    SectionAction("改好", systemImage: "checkmark", prominent: true) { model.renameTeamDevice(team, device) }
+                        .disabled((model.teamRename?.name ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                    SectionAction("取消", systemImage: "xmark") { model.teamRename = nil }
+                }
             }
             .disabled(model.teamBusy || model.flow != nil)
             Text(device.state == .joined
@@ -341,7 +344,8 @@ private struct TeamInviteForm: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text("邀请一台设备").font(.headline)
-            HStack(spacing: 10) {
+            // 一排玻璃（GlassRow）：后面两个按钮挨着
+            GlassRow(spacing: 10) {
                 TextField("给这台设备起个名字（比如 小王的 MacBook）", text: Binding(get: { draft.label }, set: { v in edit { $0.label = v } }))
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 300)
@@ -412,9 +416,11 @@ private struct TeamAccountLine: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 220)
                         .onSubmit { model.setTeamAlias(team, account) }
-                    SectionAction("改好", systemImage: "checkmark", prominent: true) { model.setTeamAlias(team, account) }
-                        .disabled((model.teamAlias?.alias ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-                    SectionAction("取消", systemImage: "xmark") { model.teamAlias = nil }
+                    GlassRow(spacing: 10) {
+                        SectionAction("改好", systemImage: "checkmark", prominent: true) { model.setTeamAlias(team, account) }
+                            .disabled((model.teamAlias?.alias ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                        SectionAction("取消", systemImage: "xmark") { model.teamAlias = nil }
+                    }
                 }
                 .disabled(model.teamBusy || model.flow != nil)
                 Text(locked ? "别名锁定着：各台设备下次同步配置时都换成这个；这台 Mac 的账号表不动。"
@@ -636,9 +642,11 @@ private struct TeamForwardersBlock: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 360)
                     .onSubmit { model.setTeamForwarders(team, current: current) }
-                SectionAction("改好", systemImage: "checkmark", prominent: true) { model.setTeamForwarders(team, current: current) }
-                    .disabled(AppModel.forwarderDomains(model.teamForwarders?.text ?? "").isEmpty)
-                SectionAction("取消", systemImage: "xmark") { model.teamForwarders = nil }
+                GlassRow(spacing: 10) {
+                    SectionAction("改好", systemImage: "checkmark", prominent: true) { model.setTeamForwarders(team, current: current) }
+                        .disabled(AppModel.forwarderDomains(model.teamForwarders?.text ?? "").isEmpty)
+                    SectionAction("取消", systemImage: "xmark") { model.teamForwarders = nil }
+                }
             }
         }
         .disabled(model.teamBusy || model.flow != nil)

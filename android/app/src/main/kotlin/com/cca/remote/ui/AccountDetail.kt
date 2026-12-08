@@ -330,14 +330,15 @@ private fun DroppedSection(model: AppModel, state: AppState, peer: Peer, a: Acco
         Text(Texts.droppedNote(dropped), style = Type.caption, color = palette.secondary)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val enabled = blocked == null && !busy
-            SmallButton("保留", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Keep), peer) }, enabled = enabled, hint = hint)
+            // 醒目的放在后面（和 iPhone、Mac 一样）：能删除时是「保留」（不丢东西的那一个），还不能删除时是「移出账号列表」
             if (dropped.canDelete) {
-                // 红的（iPhone 的 role: .destructive）：删了要重新登录；点了先问（电脑上的 cca 问的那几句）
+                // 红的（iPhone 的 role: .destructive）：删了要重新登录，所以不当醒目的那个；点了先问（电脑上的 cca 问的那几句）
                 SmallButton(
                     "删除…", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Delete(false)), peer) }, color = palette.red, enabled = enabled, hint = hint,
-                    prominent = true,
                 )
+                SmallButton("保留", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Keep), peer) }, enabled = enabled, hint = hint, prominent = true)
             } else {
+                SmallButton("保留", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Keep), peer) }, enabled = enabled, hint = hint)
                 SmallButton("移出账号列表", { model.manage(ManageOp.TeamDropped(a.id, DroppedChoice.Park), peer) }, enabled = enabled, hint = hint, prominent = true)
             }
         }

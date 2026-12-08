@@ -50,6 +50,18 @@ struct SettingsView: View {
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.red)
                                 .font(.callout)
+                                // 问的那一句从这一行的按钮弹出来
+                                .confirmationDialog("取消和「\(p.name)」的配对？",
+                                                    isPresented: Binding(get: { unpairing?.pid == p.pid }, set: { if !$0 { unpairing = nil } }),
+                                                    titleVisibility: .visible) {
+                                    Button("取消配对", role: .destructive) {
+                                        model.unpair(p)
+                                        unpairing = nil
+                                    }
+                                    Button("保留配对", role: .cancel) { unpairing = nil }
+                                } message: {
+                                    Text("取消后，这台手机将无法再接入那台电脑上的会话，正在接入的会断开；之后需要重新配对。")
+                                }
                         }
                     }
                     Button { model.showSettings = false; model.startPairing() } label: {
@@ -111,22 +123,14 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .demoSubtitle()
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { model.showSettings = false }
+                // 系统的「关闭」（✕），在原来「完成」的位置（右上角），读屏照旧念「完成」。不放在 confirmationAction：那个位置系统画成醒目的蓝色，
+                // 关掉设置不是这一页的主操作
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close) { model.showSettings = false }
+                        .accessibilityLabel("完成")
                 }
             }
-            .confirmationDialog(unpairing.map { "取消和「\($0.name)」的配对？" } ?? "",
-                                isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } }),
-                                titleVisibility: .visible) {
-                Button("取消配对", role: .destructive) {
-                    if let p = unpairing { model.unpair(p) }
-                    unpairing = nil
-                }
-                Button("不取消", role: .cancel) { unpairing = nil }
-            } message: {
-                Text("取消后，这台手机将无法再接入那台电脑上的会话，正在接入的会断开；之后需要重新配对。")
-            }
-            .toastOverlay(bottom: 16)
+            .toastOverlay(sheet: true)
         }
         .sheet(item: Binding(get: { model.guide.sheet }, set: { if $0 == nil { model.guide.dismissSheet() } })) { _ in
             GuideSheet()

@@ -67,18 +67,20 @@ struct HandoffSheet: View {
                 .textSelection(.enabled)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6)))
+                .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(.quaternary.opacity(0.6)))
             HStack {
                 Spacer()
-                Button("取消") { model.dismissSheet() }
-                    .keyboardShortcut(.cancelAction)
-                Button("复制命令") { model.copy(handoff.display) }
-                Button(handoff.systemTerminal || model.terminalChoice.isAutomatic ? "在终端里运行" : "打开 \(model.terminalChoice.name) 并复制命令") {
-                    model.runInTerminal(handoff)
-                    model.dismissSheet()
+                SheetButtons {
+                    Button("取消") { model.dismissSheet() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("复制命令") { model.copy(handoff.display) }
+                    Button(handoff.systemTerminal || model.terminalChoice.isAutomatic ? "在终端里运行" : "打开 \(model.terminalChoice.name) 并复制命令") {
+                        model.runInTerminal(handoff)
+                        model.dismissSheet()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.glassProminent)
                 }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.glassProminent)
             }
         }
         .padding(22)
@@ -129,10 +131,11 @@ struct FailureContent: View {
                             .padding(8)
                     }
                     .frame(maxHeight: 180)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6)))
+                    .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(.quaternary.opacity(0.6)))
                 }
             }
-            HStack {
+            // 左边一个、右边一组：一排玻璃从头到尾（中间隔得远，不会连在一起）
+            SheetButtons {
                 if let terminal {
                     Button("改在终端里完成") {
                         done()
@@ -145,7 +148,6 @@ struct FailureContent: View {
                         done()
                         model.apply(remedy)
                     }
-                    .buttonStyle(.glass)
                 }
                 Button("好", action: done)
                     .keyboardShortcut(.defaultAction)

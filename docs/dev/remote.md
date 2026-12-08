@@ -467,7 +467,11 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
     点一下照旧是换过去、点 × 照旧是关掉，拖起来以后这两个都不算），不是系统的拖放：拖不出窗口、不往剪贴板里放东西、拖到终端上不会敲进会话；拖了多远在滚动的
     内容的坐标里量（那一格自己在跟着动，在它自己的坐标里量会越拖越乱）。坑：量各格只量宽度（`widths`），落点照宽度和缝一格格排出来算——
     `.offset` 算进量到的位置里，松手时让开的几格挪回去的和它们排到的新位置正好抵消，量的值不变、`onGeometryChange` 不再报，记着的位置就一直是拖之前的
-    （第一版这样做，第二次拖就落错了格）。拖着的那一格垫一层不透明的底（格子本身的底色是半透明的，压在别的格子上时字会叠在一起）。
+    （第一版这样做，第二次拖就落错了格）。拖着的那一格垫一层不透明的底（格子没有底色、正显示的那一格是半透明的玻璃，压在别的格子上时字会叠在一起）。
+  - 样子（Liquid Glass，2026-12-08 维护者要的「Mac 终端标签条改成玻璃」）：格子本身只有字（正显示的是正文色、加粗，别的是灰字；鼠标指着时垫一层淡底，
+    看得出点得了），正显示的那一格背后垫一块玻璃，换一格时这块玻璃从原来那一格滑过去（`matchedGeometryEffect`，动画只在 `motionAllowed` 时走）；
+    「全部 N 个」是和正显示的那一格一样高的玻璃胶囊（系统的玻璃按钮是圆角矩形、矮一截）。那块玻璃不放进 `GlassEffectContainer`：终端那几格在横着滚的 ScrollView 里，容器画的玻璃不一定照它裁，滚出去的会露在外面。
+    浮着的提示（`ToastHost`）在终端接着时浮在终端那一块的顶上、照深色画（不压着上面这一排和最下面程序的输入框；`ToastHost.overTerminal`），断开了的照常在详情那一栏底下。
     命令行没有这一排：`cca remote attach` 一个终端接一个会话，标签页是终端程序自己的；iPhone 上一次只显示一个终端，iPad 分栏里那几格能对调（ios.md「App」）
   - 一个会话在这里只开一个终端：已经接着、要的又是同一种接法（操作 / 只看）就换过去，不再接一次（再接一次只是在那边多占一处）；
     它的终端已经断开、结束了，或者换一种接法：原地换成新的，原来的断开
@@ -487,7 +491,7 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
   写在窗口的标题里；主窗口进系统的全屏，工具栏要把鼠标移到屏幕顶上才出来（`windowToolbarFullScreenVisibility(.onHover)`），进去时提示一句
   「按 ⌘⏎ 退出全屏」。只在「远程会话」一页、显示着终端时能全屏（`canRemoteFullScreen`，菜单那一项别的时候是灰的）：⇧⌘] / ⇧⌘[ 只在终端之间换
   （不转到会话列表）；关掉正显示的那个，换到的旁边那个照样全屏；一个不剩、回到会话列表、换到别的页、主窗口关了都退出（再回来不自己进去）。
-  全屏时断了、结束了：终端上面一条深色的说一句，「重新接入」「关闭」「退出全屏」
+  全屏时断了、结束了：终端上面浮着一排深色的玻璃说一句，「重新接入」「关闭」「退出全屏」（浮在终端上、不挤占它，终端的行数不变）
   - 系统的全屏由 `MainWindow.swift` 的 `FullScreenWindow`（`FullScreenView`）跟着 `remoteFullScreenShown` 进出：窗口本来就在系统的全屏里的
     不动，退出全屏显示时也不出来（只出自己进的）；用户自己用绿灯、⌃⌘F 出了系统的全屏，算退出全屏显示。进出要动画，动画中途不再动
     （will / did 的通知；系统没有「没进去」的通知，3 秒还没 did 就当结束了），一次全屏显示只试着进一次（进不去照样是收起侧栏的样子，不反复试）
@@ -546,8 +550,8 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
 - 一台机器的会话能拖着排先后（下面「一台设备 100 个会话」）
 - 演示数据（`CCA_GUI_FIXTURES`）：`remote_list.json`、`flow_remote_pair.flow`、`flow_remote_join.flow`，终端里放 `remote_terminal.txt` 那一屏
   （`DemoTerminal`）。截图场景 `remote`、`remote-terminal`（接入一个）、`remote-terminal-view`（再接入一个只看的：两个都接着）、
-  `remote-tabs-list`（两个接着时回到会话列表）、`remote-tabs-many`（再开十来个、一排放不下：照演示数据编出来的会话，正显示的是最后接入的那个）、`remote-terminal-full`（全屏显示一个：截图时窗口不进系统的全屏，`FullScreenWindow.native`，
-  工具栏照常在）、`remote-terminal-full-ended`（全屏时断开了）。几个场景接着前一个的状态，要从 `remote` 一起截
+  `remote-tabs-list`（两个接着时回到会话列表）、`remote-tabs-many`（再开十来个、一排放不下：照演示数据编出来的会话，正显示的是最后接入的那个）、`remote-tabs-many-first`（换到第一个：玻璃在左头）、`remote-terminal-full`（全屏显示一个：截图时窗口不进系统的全屏，`FullScreenWindow.native`，
+  工具栏照常在）、`remote-terminal-full-ended`（全屏时断开了）。几个场景接着前一个的状态，要从 `remote` 一起截；`toast` 那一节的 `toast-terminal` 是接着时浮在终端上的提示
 
 没做的、知道的不足：
 - 真的 Claude Code / Codex / Antigravity 界面在 SwiftTerm 里画得对不对还没看过（演示数据是一屏普通的输出；鼠标、同步输出、kitty 键盘协议、宽字符、

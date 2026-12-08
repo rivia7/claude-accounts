@@ -121,6 +121,29 @@ private struct MotionScope: ViewModifier {
     }
 }
 
+/// 一次性的动画（展开细节、换一页、提示出现）也只在 motionAllowed 时走：不然照样改，只是不带动画
+/// （开了「减少动态效果」、窗口看不见、截图）。allowed 是视图从环境里读的 motionAllowed
+func withMotion<Result>(_ allowed: Bool, _ animation: Animation = .snappy, _ body: () throws -> Result) rethrows -> Result {
+    try withAnimation(allowed ? animation : nil, body)
+}
+
+extension View {
+    /// `.animation(_:value:)`，只在 motionAllowed 时带动画
+    func motionAnimation<V: Equatable>(_ animation: Animation = .snappy, value: V) -> some View {
+        modifier(MotionAnimation(animation: animation, value: value))
+    }
+}
+
+private struct MotionAnimation<V: Equatable>: ViewModifier {
+    @Environment(\.motionAllowed) private var allowed
+    let animation: Animation
+    let value: V
+
+    func body(content: Content) -> some View {
+        content.animation(allowed ? animation : nil, value: value)
+    }
+}
+
 /// 主窗口的开和关，连带 App 是普通 App（有 Dock 图标）还是在后台（只有菜单栏图标）。
 /// 打开主窗口的办法：SwiftUI 的 openWindow 只能从视图里拿到，主窗口和菜单栏面板出现时登记。
 @MainActor

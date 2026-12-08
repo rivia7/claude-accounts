@@ -8,6 +8,7 @@ import SwiftUI
 /// 免得当成「远程会话」。会话只记在那台电脑上，不经 Team 同步；数字都是电脑上的 cca 算好的，这里只排版
 struct CostSessionsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
     /// 展开了的会话（CostSessionItem.id）
     @State private var open: Set<String> = []
     /// 列出全部的组（CostSessionGroup.id）
@@ -96,14 +97,14 @@ struct CostSessionsView: View {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, x in
                     if i > 0 { Divider().padding(.leading, StatsColumns.inset + StatsColumns.lead) }
                     CostSessionRow(item: x, machines: machines, now: now, open: open.contains(x.id)) {
-                        withAnimation(.snappy(duration: 0.2)) {
+                        withAnimation(motion(.snappy(duration: 0.2))) {
                             if open.contains(x.id) { open.remove(x.id) } else { open.insert(x.id) }
                         }
                     }
                 }
             }
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             if g.items.count > Self.initial {
                 Button(all ? "收起" : "显示全部 \(g.items.count) 个会话") {
                     if all { showAll.remove(g.id) } else { showAll.insert(g.id) }
@@ -147,7 +148,7 @@ struct CostSessionsEntry: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

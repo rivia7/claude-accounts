@@ -57,7 +57,7 @@ struct SlotChart<Item: TimeSlot, Bar: View>: View {
                 ForEach(slots, id: \.key) { s in
                     let chosen = s.key == on
                     if chosen {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
                             .fill(Color.primary.opacity(0.06))
                             .frame(width: max(s.width - 4, 0), height: size.height)
                             .position(x: s.mid, y: size.height / 2)

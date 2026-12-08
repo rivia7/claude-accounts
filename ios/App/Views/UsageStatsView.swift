@@ -168,7 +168,7 @@ private struct StatsGroup: View {
                 }
             }
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 }

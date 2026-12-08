@@ -2,6 +2,18 @@ import SwiftUI
 
 // Liquid Glass 只用在控件层（按钮、浮着的提示）；侧栏、工具栏由系统画成玻璃。
 // 内容层（额度、线路、分流图、提示条）是实的，用 Surface 的色块，玻璃上不再叠玻璃。
+// 圆角只有 Radius 那几档（新手教程里照着界面画的示意小图照它画的东西，不算）；淡的底色（Surface、tintedPanel）照系统的「增强对比度」加深；玻璃在「减少透明度」下怎么画由系统管。
+
+/// 圆角的几档（都用连续曲率 .continuous）：小块（代码框、标签、示意图里的小格子）、里面一层的面板（图表的说明框、二维码的白底）、
+/// 终端和提示条、额度砖和提示卡片、头一次打开时总览上面欢迎的那一大块（WelcomeBanner）、卡片
+enum Radius {
+    static let small: CGFloat = 8
+    static let inner: CGFloat = 10
+    static let medium: CGFloat = 12
+    static let tile: CGFloat = 14
+    static let welcome: CGFloat = 16
+    static let card: CGFloat = 18
+}
 
 /// 分区标题：左边是标题，右边是这一节的状态和操作（操作放在它作用的内容旁边）。
 struct SectionHeader<Accessory: View>: View {
@@ -19,7 +31,8 @@ struct SectionHeader<Accessory: View>: View {
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            accessory
+            // 右边的几个操作是一排玻璃（GlassRow）：调用的地方不用再自己套
+            GlassRow(spacing: 10) { accessory }
         }
         .frame(minHeight: 28)
     }
@@ -168,7 +181,7 @@ struct MachineLine<Badge: View, Trailing: View>: View {
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             }
             Spacer(minLength: 8)
-            trailing
+            GlassRow(spacing: 10) { trailing }
         }
         .font(.callout)
         .frame(minHeight: 34)
@@ -192,11 +205,12 @@ struct FixedIconLabelStyle: LabelStyle {
 /// 「显示细节」开关（账号页的网络出口、分流页共用一个设置）：样子和标题上的别的按钮一样。
 struct DetailsToggle: View {
     @Environment(Guide.self) private var guide
+    @Environment(\.motionAllowed) private var motion
     let help: String
 
     var body: some View {
         SectionAction(guide.showDetails ? "收起细节" : "显示细节", systemImage: "list.bullet.below.rectangle") {
-            withAnimation(.snappy) { guide.toggleDetails() }
+            withMotion(motion) { guide.toggleDetails() }
         }
         .help(help)
     }
@@ -305,7 +319,7 @@ struct Card<Icon: View, Content: View>: View {
         }
         .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
     }
 }
 
@@ -332,6 +346,46 @@ struct GlassRow<Content: View>: View {
     }
 }
 
+/// 弹层底下的一排按钮（取消、上一步、主按钮……）：一排玻璃（GlassRow），没写样子的按钮是 .glass，主按钮自己写 .glassProminent
+struct SheetButtons<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        GlassRow(spacing: 10) { content }
+            .buttonStyle(.glass)
+    }
+}
+
+extension View {
+    /// 提示条、提示卡片的底（内容层，实的）：先铺一层页面的底色（放在页顶时，下面滚过去的内容不透上来），再染一层很淡的颜色、
+    /// 描一圈细边。系统设置开了「增强对比度」时颜色和边都深一截，不然几乎看不出是一块
+    func tintedPanel<S: InsettableShape>(_ tint: Color, in shape: S, fill: Double = 0.09, stroke: Double = 0.24) -> some View {
+        modifier(TintedPanel(tint: tint, shape: shape, fill: fill, stroke: stroke))
+    }
+}
+
+private struct TintedPanel<S: InsettableShape>: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let tint: Color
+    let shape: S
+    let fill: Double
+    let stroke: Double
+
+    func body(content: Content) -> some View {
+        let more = contrast == .increased
+        content
+            .background {
+                shape.fill(.background)
+                    .overlay(shape.fill(tint.opacity(more ? fill * 2 : fill)))
+            }
+            .overlay(shape.strokeBorder(tint.opacity(more ? 0.6 : stroke), lineWidth: more ? 1 : 0.5))
+    }
+}
+
 /// 提示条（内容层，实的）：按严重程度染一层很淡的颜色，左边图标和文字，右边按钮（.bordered / .borderedProminent）。
 /// 文字那一栏有个最小宽度、排版时优先：按钮多的时候也不会被挤成一个字一行（那样提示条会高得把整个窗口撑出去）。
 /// messageLines 给了就最多显示这么多行（多的省略），不给就全显示。
@@ -354,7 +408,7 @@ struct Banner<Actions: View>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 15, weight: .semibold))
@@ -382,8 +436,7 @@ struct Banner<Actions: View>: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(shape.fill(tint.opacity(0.09)))
-        .overlay(shape.strokeBorder(tint.opacity(0.24), lineWidth: 0.5))
+        .tintedPanel(tint, in: shape)
         .accessibilityElement(children: .contain)
     }
 }
@@ -407,7 +460,38 @@ struct BannerStack<Content: View>: View {
     }
 }
 
-/// 窗口底部浮着的提示（玻璃）：几秒后自己消失。
+/// 浮着的提示放在哪：详情那一栏底下居中（不压着侧栏；还没连上 cca 时的引导页没有这一栏，MainWindow 自己放）。
+/// 显示着远程会话里还接着的终端时浮在终端那一块的顶上（RemoteTerminalPane 放的那一份，照深色画）：终端最下面几行是程序的输入框，
+/// 上面是终端那一排标签和标题，都别压着（断开了的没有输入框，全屏时顶上又浮着断开的那一排：照常在详情那一栏底下）。
+/// 同一时候只显示一份（overTerminal）。5 秒后收起，鼠标指着的时候不收（AppModel.toastHeld：移开以后走完剩下的时间）
+struct ToastHost: View {
+    @Environment(AppModel.self) private var model
+    /// 从哪一边浮出来：详情那一栏的在底下，终端上的在顶上
+    var edge: Edge = .bottom
+
+    /// 这时提示浮在终端上（RemoteTerminalPane 那一份）：远程会话页显示着还接着的终端；详情那一栏的那一份这时让开
+    static func overTerminal(_ model: AppModel) -> Bool {
+        model.selection == .remoteSessions && model.remoteTerminal.map { !$0.hasEnded } == true
+    }
+
+    var body: some View {
+        let alignment: Alignment = edge == .top ? .top : .bottom
+        ZStack(alignment: alignment) {
+            if let t = model.toast {
+                ToastView(toast: t)
+                    .onHover { model.toastHeld = $0 }
+                    .padding(.horizontal, 20)
+                    .padding(edge == .top ? .top : .bottom, 20)
+                    .transition(.move(edge: edge).combined(with: .opacity))
+                    .id(t.id)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        .motionAnimation(value: model.toast)
+    }
+}
+
+/// 浮着的提示（玻璃）：几秒后自己消失。
 struct ToastView: View {
     let toast: Toast
 

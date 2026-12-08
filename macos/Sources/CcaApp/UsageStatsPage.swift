@@ -176,7 +176,7 @@ private struct StatsGroup: View {
                 }
             }
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 }
@@ -222,7 +222,7 @@ private struct StatsRow: View {
             .padding(.horizontal, StatsColumns.inset)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
                 .fill(hovering.wrappedValue ? Color.primary.opacity(0.05) : .clear)
                 .padding(.horizontal, 4))
         }

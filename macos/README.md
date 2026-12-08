@@ -76,9 +76,9 @@ bash macos/build.sh --debug --out "$PWD/macos/build/debug/cca.app"
 CCA_GUI_FIXTURES="$PWD/macos/Tests/Fixtures" CCA_GUI_SNAPSHOT=/tmp/shots macos/build/debug/cca.app/Contents/MacOS/cca
 ```
 
-只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、cost-sessions（会话用量页：按工具分组，展开第二个会话）、cost-sessions-usd（同一页按金额排；截完改回按时间）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-tabs-many / remote-terminal-full / remote-terminal-full-ended / remote-off（远程会话页：列表、接入一个、再接入一个只看的、两个接着时回到列表、开着十几个一排放不下、全屏显示一个（窗口不进系统的全屏）、全屏时断开了）、sharing（共享与同步页）、pinned（有置顶账号的总览和侧栏），
+只有调试版（`-D DEBUG`，`Snapshot.swift`）有：演示模式下依次切到几个场景（claude、claude-loggedout、claude-api、routing、codex、agy（要带 `CCA_GUI_FIXTURE_HELLO=hello_agy.json CCA_GUI_FIXTURE_STATE=state_agy.json`）、empty、office、office-compact（紧凑的总览；截完改回卡片）、client-updates、stats（用量统计页）、cost / cost-wide / cost-day / cost-me / cost-device / cost-orphan-device（折合金额页：所有设备按周、宽窗口 1680×1000、按日、本机、另一台设备按日、只有认不出账号的用量的那台设备）、cost-sessions（会话用量页：按工具分组，展开第二个会话）、cost-sessions-usd（同一页按金额排；截完改回按时间）、account-cost / account-cost-day / account-cost-me / account-cost-device / account-cost-empty / account-cost-codex（账号页的「折合金额」：按周、按日、本机、很久没同步上来的另一台设备、还没有记录、ChatGPT 账号）、remote / remote-terminal / remote-terminal-view / remote-tabs-list / remote-tabs-many / remote-tabs-many-first / remote-terminal-full / remote-terminal-full-ended / remote-off（远程会话页：列表、接入一个、再接入一个只看的、两个接着时回到列表、开着十几个一排放不下、换到第一个、全屏显示一个（窗口不进系统的全屏）、全屏时断开了）、sharing（共享与同步页）、pinned（有置顶账号的总览和侧栏），
 再加上提问会话每一页的 flow-*、菜单栏面板 menubar、设置窗口 settings（外观、终端、折合金额那一节的开关和「Codex 自动审查的等效模型」、模型检测的阈值……；比窗口高、要滚着看的那一截另截一张滚到底的 settings-more）、显示细节时的 details（账号页、分流页、折合金额）、直接改别名的 rename、在配对过的另一台机器上新建会话的弹层 remote-launch、改远程启动的模板的弹层 remote-template、卡片教程每一步的 tutorial、每个版本“更新了什么”的 whatsnew、
-检查更新找到新版本时顶上的提示条 update、插画画廊 gallery：每种状态 × 几种档位，不依赖演示数据，调插画用；office 是总览页），每个截浅色、深色两张 PNG 后退出。截图时窗口不在前台，插画是静止的那一帧。`CCA_GUI_SNAPSHOT_SCENES=claude,routing` 只截这几个，
+检查更新找到新版本时顶上的提示条 update、系统「增强对比度」外观下的 contrast（claude、routing、office、remote-tabs-many，`名字-contrast-light|dark`）、浮着的提示 toast（账号页上的两种 toast、toast-warning，远程终端接着时浮在终端上的 toast-terminal）、插画画廊 gallery：每种状态 × 几种档位，不依赖演示数据，调插画用；office 是总览页），每个截浅色、深色两张 PNG 后退出。截图时窗口不在前台，插画是静止的那一帧。`CCA_GUI_SNAPSHOT_SCENES=claude,routing` 只截这几个，
 `CCA_GUI_SNAPSHOT_SIZE=1080x1240` 换窗口大小（看整页、看最小的 860 宽、`1900x1080` 看全屏时的两栏）。只截自己的窗口（`SCShareableContent.currentProcess`），
 不要“屏幕录制”权限；窗口放在别的窗口后面、不抢焦点，所以截出来是窗口不在前台时的样子（主按钮是灰的）。菜单栏面板是近似的
 （真正的面板要点图标才弹出来）。换 `CCA_GUI_FIXTURE_*` 可以截别的情况（比如安装引导）。弹层（flow-*、remote-launch、remote-template、tutorial、whatsnew）截的是弹层
@@ -111,12 +111,19 @@ README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷
   App 里的开关都用它；一页里别的控件都是中性的，只有开关一块蓝太跳，维护者 2026-11-29 说的）。勾选框照系统的。
 - 持续的动画（侧栏的光晕流动、总览的插画）只在 `motionAllowed` 时走：主窗口、菜单栏面板的根上 `.motionScope(\.mainVisible / \.panelVisible)`
   按窗口看不看得见、开没开“减少动态效果”设一次（`Visibility.swift`），下面的视图只读它；没设的地方（截图、教程的示意图）不动。
+  一次性的动画（展开细节、换一页、提示出现、终端标签条里那块玻璃滑过去）也一样：`withMotion(motion) { … }`、`.motionAnimation(value:)`，不直接写 `withAnimation`。
 - 用量一律画成用量条（`Meter`）：灰色的底槽是额度，两头圆，数据旧了、不全时填灰色（不靠透明度）；按用量的档上色（绿 / 橙 / 红），
   过去的（每周用量）也一样：同一个百分比在哪儿都是同一个颜色。用量条不填账号色：账号色里也有红、绿、橙，51% 的一周填成红色就像快用完了
   （账号靠头像和名字认）。图表也照这一套，不另起一套图表的样子：每周用量是一排竖着的用量条，不画坐标轴、网格线和每根上的数字
   （数字在旁边的一行字和读屏里），悬停和卡片、列表行一样垫一层浅底（`primary` 6%）。
-- Liquid Glass 只给控件层：侧栏、工具栏（系统画）、按钮（`.glass` / `.glassProminent`，相邻的放进 `GlassRow`）、浮着的提示。
-  内容层（额度砖、线路、分流图、提示条 `Banner`）是实的，色块用 `Surface`，玻璃上不叠玻璃。
+- Liquid Glass 只给控件层：侧栏、工具栏（系统画）、按钮（`.glass` / `.glassProminent`）、浮着的东西。挨着的几个玻璃按钮放进一排（`GlassRow`，
+  同一个 `GlassEffectContainer`）：`SectionHeader`、`InfoRow`、`MachineLine` 右边的操作自己套好了，弹层底下的一排用 `SheetButtons`（没写样子的按钮是 `.glass`），
+  别处挨着的自己套。浮着的：提示（`ToastHost`，详情那一栏的底部居中；显示着远程会话里还接着的终端时浮在终端那一块的顶上、照深色画，不压着上面的标签条和最下面程序的输入框；鼠标指着时不收起）、全屏显示远程会话时断开了的那一排（浮在终端上，不挤占它）、
+  远程会话的标签条里正显示的那一格背后的玻璃（换一格时滑过去，没选中的格子只有字）。
+  内容层（额度砖、线路、分流图、提示条 `Banner`、提示卡片）是实的，玻璃上不叠玻璃：菜单栏面板本身是系统的玻璃，里面的按钮用 `.bordered` / `.borderedProminent`。
+  页顶的提示条放在 `safeAreaBar` 里（下面的内容从它底下滚过），所以它们的底是实的：`tintedPanel`（先铺页面的底色再染一层淡色、描一道边）。
+- 自己画的淡底、细线（`Surface` 的 `tile`、`track`、`hairline`）和提示条的边照系统的「增强对比度」加深（`colorSchemeContrast`），玻璃和系统控件由系统处理，
+  「降低透明度」也交给系统，不自己另画一套。圆角只用 `Radius` 的几档（8 小块、10 里层、12 提示条和终端、14 紧凑的卡片、16 欢迎那一块、18 卡片），别写数字；新手教程里照着界面画的示意小图照它画的东西（注明了）。
 - 玻璃上的文字：深色外观下系统给文字用的混色（vibrancy）让灰字的对比度只有约 3:1，小字发虚。菜单栏面板的根上用 `plainTextOnDarkGlass()` 清掉 `backgroundMaterial`
   （约 6:1，和内容区一样；浅色外观下这层混色反而让字更深，不动）。侧栏的列表不认它，侧栏和账号行里的灰字用 `.plainSecondary`（深色外观、窗口在前台时是不混色的 55% 白，约 5.6:1，别的情况照系统的），
   新加灰字时也用它；里面不要再套一层 `.secondary`（基色是具体颜色时会叠加变暗）。
@@ -125,8 +132,9 @@ README 的图（`docs/images/`）：带上 `CCA_GUI_SNAPSHOT_TIPS=0`；夹具拷
 - 按钮只有几种样子（`Glass.swift`）：一节标题上的操作是 `SectionAction`，一行信息（`InfoRow`）右边的操作是 `RowAction`——两种一个样子：玻璃、
   图标加文字、常规大小，右边和标题上的按钮对齐（信息行不缩进）；行里的按钮标签有最小宽度，同一节里上下一样宽、左边也对齐，按钮里的图标和文字靠左（图标占固定的宽度：上下几个按钮的图标排成一列，文字从同一处开始）。打开网页的
   （在账号自己的浏览器里）用 `RowAction.web`，图标是 ↗；「显示细节」是 `DetailsToggle`，和标题上别的按钮一样。提示条里的按钮小一号：
-  解决问题的那个 `.borderedProminent`，其余 `.bordered`。账号页头的主操作大一号（`.controlSize(.large)`）。菜单栏面板账号行里的「打开」是重复出现的
-  列表按钮，保持小的文字按钮。
+  解决问题的那个 `.borderedProminent`，其余 `.bordered`；一页里醒目的按钮只有一个：分流页标题上的「同步路由器」是普通的（待同步、节点选错时提示条里有醒目的那个）。
+  账号页头的主操作大一号（`.controlSize(.large)`）。菜单栏面板里的按钮小一号、不用玻璃：账号行里的「打开」是 `.bordered`（重复出现的列表按钮），
+  待同步时的「同步路由器」是 `.borderedProminent`。
 - 账号页的设备（`DevicesSection.swift`，只有 cca 说 `can.devices` 的账号有，PROTOCOL 3.4）：在两栏下面占一整行，这台 Mac 排第一；状态点只表达状态
   （在用实心绿点、闲置绿圈、离线灰圈、没在用浅灰点），文字照实说（在用、开着，闲置 N 分钟、离线、没在用 · 上次使用）；离线的原因（可能休眠、断网）
   放在悬停说明里，怎么判断在用、闲置放在「显示细节」里。账号页看得见时一分钟查一次，看不见、换到别的页就停。

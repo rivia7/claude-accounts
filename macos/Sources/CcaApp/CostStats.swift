@@ -289,7 +289,7 @@ private struct CostTotalTile: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Texts.costTotalLabel(scope, total: total))
     }
@@ -447,7 +447,7 @@ private struct CostStatsGroup: View {
                 }
             }
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 }
@@ -606,7 +606,7 @@ private struct CostAccountRow: View {
             .padding(.horizontal, CostStatsColumns.inset)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
                 .fill(hovering.wrappedValue ? Color.primary.opacity(0.05) : .clear)
                 .padding(.horizontal, 4))
         }
@@ -663,7 +663,7 @@ private struct CostDeviceRow: View {
                 Button { model.showCost(account.ref) } label: {
                     row
                         .contentShape(Rectangle())
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
                             .fill(hovering.wrappedValue ? Color.primary.opacity(0.05) : .clear)
                             .padding(.horizontal, 4))
                 }
@@ -709,7 +709,7 @@ private struct CostOrphanGroup: View {
                 }
             }
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 }

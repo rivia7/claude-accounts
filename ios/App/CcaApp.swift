@@ -239,6 +239,10 @@ struct CcaApp: App {
             }
         default: break
         }
+        // 这一屏上另外浮出一句提示（-toast）：看它浮在哪（终端下面一直显示着的按键条上面、设置那一页上面……，ToastOverlay）
+        if args.contains("-toast") {
+            model.showToast("别名已修改：登录、资料和端口都不变", .success)
+        }
     }
 
     /// 截图的那一页在底下哪一页里

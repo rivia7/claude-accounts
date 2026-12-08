@@ -81,6 +81,11 @@ Claude 提的、维护者没反对的：Kotlin + Jetpack Compose；minSdk 26（A
   拉下来刷新、开关、对话框是 Material 的样子；手机的名称默认「我的 Android 手机」（平板「我的 Android 平板」，不用系统里的设备名）；时间不准那一句说去「系统设置的『日期和时间』」打开自动设置
   （各家的设置不一样）；失败多两句：密钥库用不了、存不下；「共享与同步」的角标读屏说「N 台电脑的 Team 要处理」（iPhone 的角标是系统念的数）；开源许可那一页列的是这边用的
   （Bouncy Castle、xterm.js、ZXing、AndroidX、Kotlin；iPhone 是 SwiftTerm），换了依赖跟着改
+- iPhone 照 Liquid Glass 补的几样（2026-12-08，ios.md「App」的「样子的规矩」），这边照 Material 的不跟：
+  底下那一排往下滚时不缩小（iPhone 的 `tabBarMinimizeBehavior`；Material 的底栏、平板左边那一竖排一直在）；
+  配对、设置、新建会话不从点的那个按钮放大出来（iPhone 的 zoom 过渡），照这边自己的进出；
+  弹出那几页、盖在上面的一页里照旧是「取消」「完成」「关闭」几个字（iPhone 换成了系统的 ✕、✓，读屏念的字一样），所以「调整顺序」下面那句说明照旧写「点「完成」后」
+  （iPhone 是「点右上角的 ✓ 后」，`ManageViews` 两边只差这一处）
 
 ### 只有 Android 有的
 - App 有新版本的提示条、设置「关于」里的「下载新版本」（自己发安装包：「新版本的提示」）
@@ -286,6 +291,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - A12 补的（照 iPhone）：模板另设了模型、思考强度、快速模式的，新建会话那一页模板那一行下面写着（`Texts.templateKnobs`）；电脑的「⋯」里本次金额那一项改叫「在状态栏里显示本次金额、上下文和额度」
   （下面一行「之后启动的会话；自己设置过状态栏的工具不加」）；电脑上的 cca 有 Team 不再分配、还没定怎么处理的账号时，那个账号的账号页头下面多一块
   （`AccountDetail.kt` 的 `DroppedSection`：哪个 Team 不再分配，「保留」「删除…」（3.9.18 起，`dropped.del`；删除前照电脑上的 cca 问的那一句在手机上问，同意项 `dropped_delete`），以前的 cca 是「保留」「移出账号列表」；
+  醒目的（`prominent`）放在后面：能删除时是「保留」（「删除…」只是红字、在前面），还不能删除时是「移出账号列表」（2026-12-08 起，和 iPhone 一样）；
   那台电脑让这台手机远程管理时才有，请电脑做的是 `ManageOp.TeamDropped`（`DroppedChoice`）；从折合金额点进来时滚到第几项也数上它：`AccountDetail.costIndex`）
 - A12 ⑤ 补的（照 iPhone 3.9.17、3.9.19、3.9.20）：账号页「模型检测」的「检测模型」（`ManageOp.Fingerprint`，账号能检测时才有：`fp_can`）。电脑过 15 秒回 `pending` 以后记下请求的时间（`AppState.fingerprintAsks`），
   显示正在检测，直到账号的状态里来了更新的结论（最多 30 分钟，`FINGERPRINT_ASK_FOR`；请了 5 分钟电脑那边既没在检测、也没有新的结论，当这次没检测：`FINGERPRINT_START_IN`），隔 15、40、120、240、420 秒各查一次；

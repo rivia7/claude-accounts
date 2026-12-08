@@ -104,7 +104,7 @@ private struct RoomSection: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                    .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
                 }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 228, maximum: 340), spacing: 16)], alignment: .leading, spacing: 16) {
@@ -129,7 +129,7 @@ private struct RoomSection: View {
 private struct DeskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(Guide.self) private var guide
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionAllowed) private var motionAllowed
     let employee: Employee
     let now: Double
     let animate: Bool
@@ -143,7 +143,7 @@ private struct DeskCard: View {
         let resets = model.usage(for: a)?.resetCredits
         let label = Texts.deskLabel(e, appLabel: model.appLabel(a.tool), now: now, resets: resets)
         let on = hover.wrappedValue
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
         Button {
             model.show(a.ref)
         } label: {
@@ -158,12 +158,13 @@ private struct DeskCard: View {
             .padding(12)
             // 同一排的卡片一样高：有 Fable 的多一行小条，比没登录的高一截；矮的撑到这一排最高的，多出来的空在下面
             .frame(maxHeight: .infinity, alignment: .top)
-            .background(shape.fill(on ? Color.primary.opacity(0.08) : Surface.tile))
+            .background(shape.fill(on ? AnyShapeStyle(Color.primary.opacity(0.08)) : AnyShapeStyle(Surface.tile)))
             .overlay(shape.strokeBorder(targeted.wrappedValue ? Color.accentColor : Color.primary.opacity(on ? 0.16 : 0),
                                         lineWidth: targeted.wrappedValue ? 2 : 1))
             .contentShape(shape)
-            .scaleEffect(on && !reduceMotion ? 1.01 : 1)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: on)
+            // 指着时稍微放大一点（只在能动的时候：motionAllowed）
+            .scaleEffect(on && motionAllowed ? 1.01 : 1)
+            .motionAnimation(.snappy(duration: 0.18), value: on)
         }
         .buttonStyle(.plain)
         .onHover { hover.wrappedValue = $0 }
@@ -406,7 +407,7 @@ private struct DeskRow: View {
         let e = employee, a = employee.account
         let resets = model.usage(for: a)?.resetCredits
         let label = Texts.deskLabel(e, appLabel: model.appLabel(a.tool), now: now, resets: resets)
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
         Button {
             model.show(a.ref)
         } label: {
@@ -552,7 +553,7 @@ private struct EmptyDesk: View {
     let run: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? 14 : 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: compact ? Radius.tile : Radius.card, style: .continuous)
         Button(action: run) {
             Group {
                 if compact {

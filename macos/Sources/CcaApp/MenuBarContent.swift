@@ -80,7 +80,9 @@ struct MenuBarContent: View {
                     } label: {
                         Label(model.syncActivity == nil ? "同步路由器" : "同步中…", systemImage: "wifi.router")
                     }
-                        .buttonStyle(.glass)
+                        // 面板本身是系统画的玻璃，里面的按钮不再用玻璃（玻璃上不叠玻璃）：系统的 bordered 按钮。
+                        // 待同步时它是这一块唯一要做的事，和提示条里解决问题的那个一样用 .borderedProminent
+                        .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .disabled(model.syncActivity != nil)
                         .help("把这台 Mac 的账号表同步到路由器（可能要重载 OpenClash / ShellCrash，会先问你）")
@@ -197,8 +199,9 @@ struct MenuRow: View {
                 ProgressView().controlSize(.small).frame(width: 44)
             } else if !a.isAPI {
                 // 第三方 API 账号没有桌面 App：不放按钮
+                // 面板是玻璃：小的 bordered 按钮，不用玻璃按钮
                 Button("打开") { model.openApp(a.ref) }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(!a.can.app)
                     .accessibilityLabel("打开 \(a.displayName) 的 \(model.appLabel(a.tool))")

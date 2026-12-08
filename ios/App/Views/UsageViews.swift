@@ -44,7 +44,7 @@ struct QuotaTile: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title)用量")
         .accessibilityValue(pct == nil ? "暂无数据" : reset ? "已重置" : Texts.percent(pct ?? 0) + (resetText.map { "，" + $0 } ?? ""))
@@ -131,7 +131,7 @@ struct UsageSection: View {
                 .foregroundStyle(.secondary)
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 
@@ -392,7 +392,7 @@ struct WeeklySection: View {
                     }
                 }
                 .padding(14)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             } else {
                 Text(weeks != nil ? "最近 12 周没有记录。"
                     : leftOut ? "电脑上的账号较多，每周用量没有上传（请在电脑上的 cca App 中查看）。"
@@ -401,7 +401,7 @@ struct WeeklySection: View {
                     .foregroundStyle(.secondary)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                    .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             }
         }
     }

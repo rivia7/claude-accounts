@@ -72,30 +72,56 @@ private struct LayoutMenu: View {
     }
 }
 
-/// 各页左上角的图标（和 Mac App 侧栏里这一页的图标一样）、右上角的配对和设置
+/// 各页左上角的图标（和 Mac App 侧栏里这一页的图标一样，不点、不放在玻璃上）、右上角的配对和设置（各是一个按钮，弹出的那一页从它放大出来：
+/// SheetSource，几页各有一份，照 pageTab 区分）
 struct PageToolbar<Mark: View, Extra: View>: ToolbarContent {
     @Environment(AppModel.self) private var model
+    @Environment(\.sheetZoom) private var zoom
+    @Environment(\.pageTab) private var tab
     @ViewBuilder let mark: () -> Mark
-    /// 这一页自己的按钮，放在配对、设置前面（会话列表的「排序」）；别的页没有
+    /// 这一回放不放下面那个按钮（会话列表里每台电脑都不到两个会话时没有「排序」）。不放时那一块玻璃和后面的间隔都不放，
+    /// 配对前面不空出一截（和终端页右上角一样：组里的按钮在 if 里，条件不成立时还会剩一块空的玻璃）
+    var extraShown = true
+    /// 这一页自己的按钮，放在配对、设置前面（会话列表的「排序」），自己一块玻璃、和它们隔开一点；别的页没有
     @ViewBuilder let extra: () -> Extra
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             mark().accessibilityHidden(true)
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            extra()
-            Button { model.startPairing() } label: { Image(systemName: "qrcode.viewfinder") }
-                .accessibilityLabel("和另一台电脑配对")
-            Button { model.showSettings = true } label: { Image(systemName: "gearshape") }
-                .accessibilityLabel("设置")
+        .sharedBackgroundVisibility(.hidden)
+        if extraShown {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                extra()
+            }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
         }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                model.sheetSource = .pairing(tab)
+                model.startPairing()
+            } label: {
+                Image(systemName: "qrcode.viewfinder")
+            }
+            .accessibilityLabel("和另一台电脑配对")
+        }
+        .zoomSource(.pairing(tab), in: zoom)
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                model.sheetSource = .settings(tab)
+                model.showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .accessibilityLabel("设置")
+        }
+        .zoomSource(.settings(tab), in: zoom)
     }
 }
 
 extension PageToolbar where Extra == EmptyView {
     init(@ViewBuilder mark: @escaping () -> Mark) {
-        self.init(mark: mark, extra: { EmptyView() })
+        self.init(mark: mark, extraShown: false, extra: { EmptyView() })
     }
 }
 
@@ -180,7 +206,6 @@ private struct PlanFilter: View {
         let on = shelf.plan == p
         let n = shelf.count(p)
         let name = c?.plan ?? "全部"
-        let shape = Capsule()
         return Button { pick(p) } label: {
             HStack(spacing: 5) {
                 if let c, AccountShelf.knownTiers.contains(c.tier) { TierMark(tier: c.tier, size: 10) }
@@ -191,9 +216,7 @@ private struct PlanFilter: View {
             .lineLimit(1)
             .padding(.horizontal, 11)
             .frame(height: 30)
-            .background(shape.fill(on ? Color.primary.opacity(0.12) : Surface.tile))
-            .overlay(shape.strokeBorder(on ? Color.primary.opacity(0.28) : Surface.hairline, lineWidth: on ? 1 : 0.5))
-            .contentShape(shape)
+            .chipBackground(on: on)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(c.map { Texts.planName($0.plan) } ?? "全部套餐")
@@ -270,7 +293,7 @@ private struct MachineAccounts: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
     }
 
     /// 那台电脑上的 cca 有新版本（Mac App 页顶最上面那一条）、cca 报的问题（Mac App 页顶的提示条：账号表校验不过、文件读不了是红的，
@@ -318,7 +341,7 @@ private struct MachineAccounts: View {
                             DeskRow(peer: peer, account: a, now: now)
                         }
                     }
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                    .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 300), spacing: 12)], alignment: .leading, spacing: 12) {
                         ForEach(rows) { a in
@@ -367,7 +390,7 @@ private struct DeskCard: View {
     var body: some View {
         let a = account
         let m = AccountMood(a, now: now)
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
         NavigationLink(value: AccountRef(pid: peer.pid, id: a.id)) {
             VStack(alignment: .leading, spacing: 8) {
                 DeskScene(account: a, look: DeskLook(a, mood: m), animate: animate, now: now)

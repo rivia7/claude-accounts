@@ -44,6 +44,7 @@ struct GlanceGallery: View {
         }
     }
 
+    // 照系统给小组件画的样子（圆角照系统的，不是 Radius 那几档）
     private func tile(_ s: GlanceSnapshot?, _ tool: String, _ f: WidgetFamily, _ now: Date) -> some View {
         let size: CGSize = f == .systemSmall ? CGSize(width: 158, height: 158) : f == .systemMedium ? CGSize(width: 338, height: 158)
             : CGSize(width: 338, height: 354)

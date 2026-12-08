@@ -224,7 +224,7 @@ struct CardSheet<Footer: View>: View {
             TutorialArt(art: art)
                 .frame(maxWidth: .infinity)
                 .frame(height: 196)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Surface.tile))
+                .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
                 .padding([.horizontal, .top], 24)
                 .id(page)
                 .transition(.opacity)
@@ -260,14 +260,14 @@ struct CardSheet<Footer: View>: View {
                     PageDots(count: pages, current: page, unit: unit, select: select)
                 }
                 Spacer()
-                footer
+                SheetButtons { footer }
             }
             .controlSize(.large)
             .padding(.horizontal, 24)
             .padding(.bottom, 22)
         }
         .frame(width: 600, height: 512)
-        .animation(.snappy(duration: 0.25), value: page)
+        .motionAnimation(.snappy(duration: 0.25), value: page)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(name)，\(caption)：\(title)")
     }
@@ -431,7 +431,7 @@ struct TutorialArt: View {
         ]
         return HStack(spacing: 12) {
             ForEach(desks, id: \.caption) { d in
-                let a = d.employee.account, shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                let a = d.employee.account, shape = RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
                 VStack(spacing: 6) {
                     DeskScene(employee: d.employee, animate: false, now: now).frame(width: 158)
                     HStack(spacing: 5) {
@@ -449,8 +449,8 @@ struct TutorialArt: View {
     /// 一块白底的小卡片
     private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.background))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Surface.hairline, lineWidth: 0.5))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(.background))
+            .overlay(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).strokeBorder(Surface.hairline, lineWidth: 0.5))
     }
 
     private func curve(_ a: CGPoint, _ b: CGPoint) -> Path {
@@ -573,6 +573,7 @@ struct TutorialArt: View {
     }
 
     private func acctField(_ label: String, _ value: String, placeholder: Bool = false, trailing: String? = nil) -> some View {
+        // 示意图里照着输入框画的（缩小了的，不是 Radius 那几档）
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         return VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
@@ -633,7 +634,7 @@ struct TutorialArt: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Color.primary.opacity(0.07) : .clear))
+        .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(selected ? Color.primary.opacity(0.07) : .clear))
     }
 
     private func miniBar(_ label: String, _ pct: Double) -> some View {
@@ -765,9 +766,9 @@ struct TutorialArt: View {
                     .stroke(Color.orange, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [5, 5]))
                 curve(CGPoint(x: routerR, y: ys[2]), CGPoint(x: node - 34, y: nodeY[1]))
                     .stroke(color(2), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
                     .fill(Surface.tile)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Surface.hairline, lineWidth: 0.5))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(Surface.hairline, lineWidth: 0.5))
                     .frame(width: routerR - routerL, height: h * 0.78)
                     .overlay(alignment: .top) {
                         Label("路由器", systemImage: "wifi.router").font(.caption2.weight(.semibold)).padding(.top, 6)
@@ -786,8 +787,8 @@ struct TutorialArt: View {
                         .font(.callout.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.background))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Surface.hairline, lineWidth: 0.5))
+                        .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(.background))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).strokeBorder(Surface.hairline, lineWidth: 0.5))
                         .position(x: node, y: nodeY[j])
                 }
             }
@@ -806,8 +807,8 @@ struct TutorialArt: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .frame(width: 180, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.background))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.5))
+                .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(.background))
+                .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.5))
                 Image(systemName: "checkmark").foregroundStyle(.secondary)
                 Image(systemName: "xmark").foregroundStyle(.secondary)
             }
@@ -833,7 +834,7 @@ struct TutorialArt: View {
                 Image(systemName: "wifi").font(.caption)
                 BrandMark(size: 18)
                     .padding(3)
-                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.12)))
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.12)))  // 示意图里菜单栏上的图标：照系统的画
                 Image(systemName: "battery.75percent").font(.caption)
                 Text("10:24").font(.caption.monospacedDigit())
             }
@@ -855,7 +856,7 @@ struct TutorialArt: View {
             }
             Spacer(minLength: 0)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 
     private func menuRow(_ k: Int, five: Double) -> some View {
@@ -883,6 +884,7 @@ struct TipCard: View {
     }
 
     @Environment(Guide.self) private var guide
+    @Environment(\.motionAllowed) private var motion
     let id: ID
     var systemImage = "lightbulb"
     let title: String
@@ -890,7 +892,7 @@ struct TipCard: View {
 
     var body: some View {
         if !guide.isDismissed(id) {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: systemImage)
                     .font(.title3)
@@ -906,14 +908,13 @@ struct TipCard: View {
                 }
                 Spacer(minLength: 8)
                 Button("知道了") {
-                    withAnimation(.snappy) { guide.dismiss(id) }
+                    withMotion(motion) { guide.dismiss(id) }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
             .padding(14)
-            .background(shape.fill(Color.accentColor.opacity(0.07)))
-            .overlay(shape.strokeBorder(Color.accentColor.opacity(0.2), lineWidth: 0.5))
+            .tintedPanel(.accentColor, in: shape, fill: 0.07, stroke: 0.2)
             .accessibilityElement(children: .contain)
         }
     }
@@ -926,9 +927,10 @@ struct TipCard: View {
 struct WelcomeBanner: View {
     @Environment(AppModel.self) private var model
     @Environment(Guide.self) private var guide
+    @Environment(\.motionAllowed) private var motion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.welcome, style: .continuous)
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: "sparkles")
                 .font(.title)
@@ -940,12 +942,12 @@ struct WelcomeBanner: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
+                GlassRow(spacing: 10) {
                     Button("开始配置") { model.startOnboarding() }
                         .buttonStyle(.glassProminent)
                     Button("先了解如何配置") { guide.openTutorial(at: TutorialCard.setupStart) }
                         .buttonStyle(.glass)
-                    Button("以后再说") { withAnimation(.snappy) { model.onboardingDismissed = true } }
+                    Button("以后再说") { withMotion(motion) { model.onboardingDismissed = true } }
                         .buttonStyle(.glass)
                 }
                 .controlSize(.large)
@@ -954,8 +956,7 @@ struct WelcomeBanner: View {
             Spacer(minLength: 0)
         }
         .padding(18)
-        .background(shape.fill(Color.accentColor.opacity(0.08)))
-        .overlay(shape.strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.5))
+        .tintedPanel(.accentColor, in: shape, fill: 0.08, stroke: 0.22)
         .accessibilityElement(children: .contain)
     }
 }
@@ -1031,7 +1032,7 @@ struct AdviceLine: View {
             case .bad: return ("xmark.octagon.fill", .red)
             }
         }()
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: icon).foregroundStyle(color)
             Text(advice.text).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)

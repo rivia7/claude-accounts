@@ -271,7 +271,7 @@ fun Settings(model: AppModel, pusher: Pusher, back: () -> Unit, openLicenses: ()
                     unpairing = null
                 }) { Text("取消配对", color = palette.red) }
             },
-            dismissButton = { TextButton(onClick = { unpairing = null }) { Text("不取消") } },
+            dismissButton = { TextButton(onClick = { unpairing = null }) { Text("保留配对") } },
         )
     }
 }

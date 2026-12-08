@@ -45,7 +45,7 @@ struct SlotChart<Item: TimeSlot, Bar: View>: View {
                     let on = s.key == hovered
                     if on {
                         // 鼠标指着的那一列垫一层浅底，和卡片、列表行的悬停一样
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
                             .fill(Color.primary.opacity(0.06))
                             .frame(width: max(s.width - 4, 0), height: size.height)
                             .position(x: s.mid, y: size.height / 2)

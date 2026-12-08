@@ -91,13 +91,15 @@ private struct FlowPage: View {
                     ProgressView().controlSize(.small)
                 }
                 Spacer()
-                Button("取消") { flow.cancel() }
-                    .keyboardShortcut(.cancelAction)
-                if !ask.displayOnly {
-                    Button(nonEmpty(ask.submit) ?? "继续") { flow.submit() }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.glassProminent)
-                        .disabled(!flow.canSubmit)
+                SheetButtons {
+                    Button("取消") { flow.cancel() }
+                        .keyboardShortcut(.cancelAction)
+                    if !ask.displayOnly {
+                        Button(nonEmpty(ask.submit) ?? "继续") { flow.submit() }
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.glassProminent)
+                            .disabled(!flow.canSubmit)
+                    }
                 }
             }
         }
@@ -283,7 +285,7 @@ private struct FlowQR: View {
                     .resizable()
                     .frame(width: 200, height: 200)
                     .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(.white))   // 深色外观下也是白底黑点：相机认得出
+                    .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(.white))   // 深色外观下也是白底黑点：相机认得出
                     .accessibilityLabel("给手机上的 cca App 扫的二维码")
             }
             HStack(spacing: 8) {
@@ -317,7 +319,7 @@ private struct FlowCode: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 18)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6)))
+                    .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(.quaternary.opacity(0.6)))
             } else {
                 ScrollView {
                     Text(text)
@@ -327,7 +329,7 @@ private struct FlowCode: View {
                         .padding(8)
                 }
                 .frame(height: 130)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6)))
+                .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(.quaternary.opacity(0.6)))
             }
             Button("复制") { model.copy(text) }
                 .controlSize(.small)
@@ -397,17 +399,19 @@ private struct FlowConfirm: View {
             }
             HStack {
                 Spacer()
-                if yesDefault {
-                    Button("否") { flow.confirm(false) }
-                        .keyboardShortcut(.cancelAction)
-                    Button("是") { flow.confirm(true) }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.glassProminent)
-                } else {
-                    Button("是") { flow.confirm(true) }
-                    Button("否") { flow.confirm(false) }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.glassProminent)
+                SheetButtons {
+                    if yesDefault {
+                        Button("否") { flow.confirm(false) }
+                            .keyboardShortcut(.cancelAction)
+                        Button("是") { flow.confirm(true) }
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.glassProminent)
+                    } else {
+                        Button("是") { flow.confirm(true) }
+                        Button("否") { flow.confirm(false) }
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.glassProminent)
+                    }
                 }
             }
         }
@@ -435,6 +439,7 @@ private struct FlowWorking: View {
                         Text("这一步比平时久。").font(.callout).foregroundStyle(.secondary)
                         Spacer()
                         Button("停止") { flow.stop() }
+                            .buttonStyle(.glass)
                     }
                 }
             }

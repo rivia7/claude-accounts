@@ -23,15 +23,10 @@ struct MainWindow: View {
             }
         }
         .frame(minWidth: 860, minHeight: 560)
-        .overlay(alignment: .bottom) {
-            if let t = model.toast {
-                ToastView(toast: t)
-                    .padding(.bottom, 84)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .id(t.id)
-            }
+        // 浮着的提示：连上 cca 以后在详情那一栏底下（DetailColumn），还在引导页时在整个窗口底下
+        .overlay {
+            if model.phase != .ready { ToastHost() }
         }
-        .animation(.snappy, value: model.toast)
         .sheet(item: $model.sheet) { s in
             SheetView(sheet: s).environment(model)
         }
@@ -119,10 +114,13 @@ struct DetailColumn: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            // 全屏显示远程会话时只有终端：提示条退出全屏再看
-            if !model.remoteFullScreenShown { TopBanners() }
+        // 页顶的提示条：放在系统的边栏位置（safeAreaBar），下面的内容滚上来时系统给它画滚动边缘的效果，不从提示条底下透出来。
+        // 全屏显示远程会话时只有终端：提示条退出全屏再看
+        .safeAreaBar(edge: .top, spacing: 0) {
+            if !model.remoteFullScreenShown, TopBanners.any(model) { TopBanners() }
         }
+        // 浮着的提示在底下；显示着还接着的远程终端时浮在终端上（那一份在 RemoteTerminalPane，这一份让开）
+        .overlay { if !ToastHost.overTerminal(model) { ToastHost() } }
     }
 }
 
@@ -323,12 +321,13 @@ struct TopBanners: View {
                 }
             }
         }
-        .padding(.top, hasBanners ? 14 : 0)
-        .padding(.bottom, hasBanners ? 2 : 0)
+        .padding(.top, 14)
+        .padding(.bottom, 2)
         .pageColumn()
     }
 
-    private var hasBanners: Bool {
+    /// 有没有要显示的提示条（没有时页顶不放这一栏）
+    static func any(_ model: AppModel) -> Bool {
         model.availableUpdate != nil || model.versionMismatch || model.privateTokenTrouble != nil || !model.invalidTables.isEmpty
             || !model.droppedAccounts.isEmpty || !(model.state?.errors ?? []).isEmpty
             || !model.usageNeedsConsent.isEmpty || !model.usageFailure.isEmpty || model.stateError != nil || model.coreTrouble != nil
@@ -360,10 +359,11 @@ struct DroppedBanner: View {
                 .fixedSize()
                 .disabled(model.teamBusy)
             }
-            Button(many ? "全部保留" : "保留") { model.resolveDropped(accounts, delete: false) }
+            // 删除的不当主按钮（要删掉账号的登录和数据，cca 还会再问一次）：主按钮是保留，和 iPhone、Android 一样
+            Button(many ? "全部删除…" : "删除…", role: .destructive) { model.resolveDropped(accounts, delete: true) }
                 .buttonStyle(.bordered)
                 .disabled(model.teamBusy)
-            Button(many ? "全部删除…" : "删除…") { model.resolveDropped(accounts, delete: true) }
+            Button(many ? "全部保留" : "保留") { model.resolveDropped(accounts, delete: false) }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.teamBusy)
         }
@@ -503,7 +503,7 @@ struct OnboardingView: View {
                         .textSelection(.enabled)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6)))
+                        .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(.quaternary.opacity(0.6)))
                     GlassRow(spacing: 10) {
                         Button("复制命令") { model.copy(Self.installCommand) }
                             .buttonStyle(.glassProminent)

@@ -14,8 +14,10 @@ struct PairSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .demoSubtitle()
                 .toolbar {
+                    // 系统的按钮：配好了是确认（✓），没配好是取消；读屏照旧念「完成」「取消」
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(done ? "完成" : "取消") { model.cancelPairing() }
+                        Button(role: done ? .confirm : .cancel) { model.cancelPairing() }
+                            .accessibilityLabel(done ? "完成" : "取消")
                     }
                 }
         }
@@ -54,8 +56,8 @@ private struct ChooseView: View {
                 if Scanner.usable {
                     Scanner { model.scanned($0) }
                         .aspectRatio(1, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Surface.hairline))
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.viewfinder, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.viewfinder, style: .continuous).strokeBorder(Surface.hairline))
                         .accessibilityLabel("相机：对准电脑上的二维码")
                     Text("对准电脑上「和手机配对」显示的二维码，识别后会自动开始配对。")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)

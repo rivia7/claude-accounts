@@ -446,7 +446,7 @@ struct CostSection: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
     }
 
     /// 显示细节时：指着的那一项（没指着时是本周 / 今天）的 token（cca 只给整个账号的：看所有设备时才有）、没有公开价格的模型、
@@ -487,6 +487,6 @@ struct CostSection: View {
         .foregroundStyle(.secondary)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
     }
 }

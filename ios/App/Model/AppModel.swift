@@ -63,6 +63,25 @@ struct LaunchTarget: Identifiable, Equatable {
     var id: String { peer.pid + "|" + (account ?? "") }
 }
 
+/// 弹出来的设置、配对、新建会话是点哪个按钮弹出来的：那一页从这个按钮放大出来，关的时候缩回去（RootView）。工具栏上的配对、设置
+/// 几页各有一份（带着是哪一页，欢迎页的是 nil），新建会话是哪台电脑的那一行（配对的 pid）
+enum SheetSource: Hashable {
+    case settings(AppTab?)
+    case pairing(AppTab?)
+    case launch(String)
+
+    /// 哪一页
+    enum Sheet { case settings, pairing, launch }
+
+    var sheet: Sheet {
+        switch self {
+        case .settings: return .settings
+        case .pairing: return .pairing
+        case .launch: return .launch
+        }
+    }
+}
+
 /// 电脑上的 cca 要先问的（远程管理的重置额度：会用掉一次重置机会；一起恢复默认别名：要改的那张单子；删除 Team 不再分配的账号：和 cca rm
 /// 一样）：它问的几句原样在手机上问，同意了带上同意再请一次
 struct ManageAsk: Identifiable {
@@ -196,6 +215,9 @@ final class AppModel {
         didSet { UserDefaults.standard.set(keysPinned, forKey: "keysPinned") }
     }
     var showSettings = false
+    /// 弹出来的设置、配对、新建会话是点哪个按钮弹出来的（从它放大出来，SheetSource）：点了先记下，那一页关了清掉。别处打开的
+    /// （菜单命令、链接、账号页、设置里的「和另一台电脑配对」）没有，照默认的从底下滑上来
+    var sheetSource: SheetSource?
     /// 「新建会话」那一页开着的：在哪台电脑上起、先选上哪个账号（nil 是没开）
     var launchFor: LaunchTarget?
     /// 正在等哪几台电脑回话（远程启动，配对的 pid）：「新建会话」那一页关了也照样等，起来了打开它的终端（和 Mac App 一样）

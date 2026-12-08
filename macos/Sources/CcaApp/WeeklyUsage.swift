@@ -146,13 +146,13 @@ struct WeeklyUsageSection: View {
                 }
             }
             .padding(16)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         } else {
             Text(weeks == nil ? "还没有记录：每次查询用量时会记录本周的用量。" : "最近 12 周没有记录。")
                 .foregroundStyle(.secondary)
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 }

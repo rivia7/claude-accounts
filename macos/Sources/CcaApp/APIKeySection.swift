@@ -37,7 +37,7 @@ struct APIKeyRow: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Surface.tile))
+                    .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(Surface.tile))
                     .accessibilityLabel("API key 已显示，30 秒后自动隐藏")
             }
             // 会加密同步给登录了这个账号的其他设备时（cca 说的）：从哪台设备来的、别的设备也能看到、没同步成的原因。

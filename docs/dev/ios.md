@@ -175,7 +175,7 @@
 - `CcaApp.swift`：入口。启动参数 `-demo`（演示模式）、`-screen list|accounts|account|stats|cost|account-cost|sharing|terminal|terminal-full|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|widgets|widgets-more`（演示模式里直接开那一页，截图用：
   `list` 是远程会话，`sort` 是远程会话的「排序」，`accounts` 是总览，`account-cost` 是从折合金额页点进去的账号页；`account`、`account-cost` 另带 `-account N`：第几个账号，各台电脑的接着数；
   `accounts` 另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪个套餐（cca 给的原名，比如 `Pro`）、按 Team 筛、紧凑的样子，没写的是 Claude、全部套餐、全部账号、卡片；`cost` 带 `-days` 是按天看，`cost`、`account-cost` 带 `-scope d:编号` 是只看一台设备（演示数据的编号在 `Demo.swift`）；
-  `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉）。
+  `tutorial` 是新手教程（`-step N`：第几张，从 0 数），`whatsnew` 是「更新说明」，`toast` 是远程会话页底下浮着的一句提示；都可以带 `-tips off`：提示卡片都关掉；都可以带 `-toast`：在那一屏上另外浮出一句提示，看它浮在哪——终端下面一直显示着的按键条上面、设置那一页上面……）。
   `reorder`、`manage-ask`、`list-manage`、`alias-teams`、`alias-ask` 见下面「远程管理」，`deck` 接入两个会话（iPad 上是分栏右边的两格；iPhone 上只留后接入的那一个），`terminal-full`、`deck-full` 是 `terminal`、`deck` 再全屏显示，`widgets`、`widgets-more` 是照小组件的尺寸画的几个小组件（`Views/GlanceGallery.swift`，只在调试版里；下面「小组件」）。
   带 `-screen` 或 `-test-…`（TestDriver）时不自己弹新手教程、「更新了什么」。接着键盘时的快捷键（`.commands`，iPad 的菜单栏里、按住 ⌘ 时列出来）照 Mac App 的菜单，
   另有 ⌘1～⌘5 换页（上面「和 Mac App 的对照」的「设置和外壳」）
@@ -198,7 +198,7 @@
   不挡住的话又接上一条没人管的连接，服务器上一直算着这台手机）；会话的说明换了（重新列出来的、再点一次时的）照新的（`adopt`：刚远程启动的会话接上以后再取一次列表，
   拿到 `end`）；`launchFor`（`LaunchTarget`：哪台电脑，从账号页来的带着那个账号）、`startLaunch`、`launch`、`TerminalGrid`：新建会话（下面「新建会话（远程启动）」）；
   `end(_:on:)`：列表上结束远程启动的会话（开着它能操作的终端时用它；没开着时另开一个不显示的连接，接上就请宿主结束，20 秒没接上算没成）；
-  `showToast`、`toast`：底下浮出的一句提示，同时让读屏播报（开满了终端、关了「新建会话」那一页以后没起成、结束会话、取消配对：和 Mac App 窗口底下浮出的一样，下面「新手引导」）；`guide`（`Guide`）：新手教程、「更新了什么」、提示卡片；
+  `showToast`、`toast`：底下浮出的一句提示，同时让读屏播报（开满了终端、关了「新建会话」那一页以后没起成、结束会话、取消配对：和 Mac App 浮出的提示一样是一块玻璃、5 秒后自己收起，浮在哪各照各的，下面「新手引导」）；`guide`（`Guide`）：新手教程、「更新了什么」、提示卡片；
   `sessionOrder`（CcaRemoteKit 的 `SessionOrder`）、`sortingSessions`、`moveSessions`：远程会话的先后（拖过的照拖的，没拖过的——新起的——照电脑给的先后
   接在后面；拖完一台电脑的一组写回，记在 UserDefaults 的 `sessionOrder`，演示模式不记；和 Mac App 的 `RemoteOrder` 同一个排法，remote.md「一台设备 100 个会话」）
 - `Model/Backend.swift`：`Backend`（`LiveBackend` 是 CcaRemoteKit 的 `RemoteClient`）、`KeychainStore`：密钥存钥匙串
@@ -371,6 +371,18 @@
   通知密钥，最后像通知扩展那样解开测试放进临时目录的 `pushed.json`；`-test-glance`：每秒取一次，等写给小组件的那一份里有账号，像小组件那样读出来说（头一个账号的工具、名字、几条用量）
 - `Design.swift`、`Texts.swift`、`CostTexts.swift`：从 Mac App 搬过来的几样（`Brand`、`Surface`、`BrandMark`、各页的图标 `OverviewMark`、`StatsMark`、`CostMark`、`RemoteMark`、
   `SharingMark`、`Tag`、`Banner`、`Card`，玻璃只给按钮和浮出的提示）和文字（`CostTexts.swift`：金额、多久以前统计的、Team 那一句）；`Design.swift` 另有浮出的提示（`ToastView`、`toastOverlay`）、演示模式的副标题（`demoSubtitle`）、下拉筛选的按钮（`FilterChipLabel`：总览的按 Team 筛、折合金额的看哪台设备，和按套餐筛的胶囊一个样子、中性色，筛着时底色深一些、带边；菜单不用强调色，`.tint(.primary)`，维护者 2026-11-29 说一排灰的里只有它一块蓝太跳；一行里先照顾它：`layoutPriority(1)`，不然旁边有空也会被挤成省略号）；`Color(hex:)`、用量的颜色档（`UsageTint`，`Palette.usage` 用它）、工具的叫法和百分比（`GlanceText`，`Texts` 的同名两个用它）在 `ios/Glance/GlanceViews.swift`（小组件也用）
+- 样子的规矩（2026-12-08 照 iOS 26 的 Liquid Glass 补的；规矩写在 `Design.swift`，各页照它用）：系统设置里开了「增强对比度」时色块深一些（`Surface` 照系统的特征换：
+  `UIColor` 的 `accessibilityContrast`），染了颜色的提示条、提示卡片、选着的胶囊（`chipBackground`）、终端上面那一句读 `colorSchemeContrast`（`Surface.wash`、`edge`、`edgeWidth`：
+  底色深一倍、边 0.6、细线至少 1pt），玻璃系统自己换，「降低透明度」不另做；开了「减弱动态效果」时不带动画（`Motion`：`@Environment(\.motion)`，
+  `withAnimation(motion(.snappy))`、`.animation(motion(…), value:)`；浮出的提示只淡入淡出；总览的插画照旧自己看，还看低电量模式）。圆角只用 `Radius` 的几种：
+  small 8（图表里选着的那一格）、inner 10（拖着的那一格）、medium 12（iPad 分栏的一格终端、账号页那一句建议）、tile 14（色块、提示条）、card 18（卡片）这五种和 Mac App 的一样，
+  另有 popup 20（浮出的提示）、viewfinder 22（扫码的取景框）；新手教程里照着界面画的示意小图、小组件的样张照它们画的东西（注明了）。
+  工具栏上的按钮分块：各页左上角的图标不放在玻璃上（`sharedBackgroundVisibility(.hidden)`），这一页自己的按钮（显示方式、「排序」）一块，配对、设置一块（中间 `ToolbarSpacer(.fixed)`；没有「排序」时（每台电脑都不到两个会话）那一块和间隔都不放，`PageToolbar.extraShown`）；
+  终端页收起键盘、结束会话一块，菜单一块。配对、设置、新建会话从点的那个按钮放大出来（`SheetSource`：各页工具栏上的配对、设置，欢迎页的「扫码配对」和齿轮，会话列表的「新建会话」；
+  点之前记进 `AppModel.sheetSource`，关了清掉；`matchedTransitionSource` + `.navigationTransition(.zoom)`），别处打开的（菜单命令、链接、账号页的「新建会话」、设置里的
+  「和另一台电脑配对」）照默认的从底下滑上来。弹出那几页角上是系统的按钮（`Button(role:)`）：取消、关闭是 ✕，配好了的「完成」、调整顺序的「完成」是确认 ✓，设置的「完成」是关闭 ✕（放在右上角的普通位置，不放在确认的位置：那里系统画成醒目的蓝色）；
+  读屏照旧念原来的字。问一句的（取消配对、结束会话）从点的那个按钮弹出来；标签栏往下滚时缩小（`tabBarMinimizeBehavior(.onScrollDown)`）；
+  全屏终端那两个小按钮在一个玻璃容器里（`GlassEffectContainer`，「收起键盘」出来、收起时化开、化掉）
 - `Views/Guide.swift`、`Model/WhatsNew.swift`：新手教程（`TutorialCard`、`TutorialSheet`）、「更新了什么」（`ReleaseNote`、`WhatsNew`、`WhatsNewSheet`）、提示卡片（`TipCard`）和它们记着的状态（`Guide`），见下面「新手引导」
 - `PrivacyInfo.xcprivacy`：不追踪、不收集；用到的要说明原因的接口只有 UserDefaults（CA92.1）
 - `Info.plist`（和 Xcode 生成的那一份合在一起，只放生成不了的）：链接的协议 `cca-remote`；`NSAppTransportSecurity` 的 `NSAllowsArbitraryLoads`。
@@ -444,6 +456,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   退出演示照真的那一份
 - 设置里的「帮助」：新手教程、更新说明（全部的，新的在前）、重新显示提示卡片
 - 浮出的提示（`AppModel.showToast`；`Design.swift` 的 `ToastView`、`toastOverlay`）：底下浮出一句，5 秒后自己收起，点一下也收起，新的一句顶掉旧的；
+  放在底下每一页的导航外面（`RootView` 的 `tabPage`：推进去的账号页、终端上也是这一份；iPad 分栏的「远程会话」整页一份），在标签栏、键盘上面 8pt（照安全区），
+  这一页的终端下面一直显示着按键条时再让开那一条（`PinnedKeys.shown`）；设置开着时只显示设置那一页上的一份，一次只有一个；
   同时让读屏播报出来（`AccessibilityNotification.Announcement`，优先级高）。原来弹框的几样都换成了它：开满了终端、关了「新建会话」那一页以后没起成、
   结束会话（成了、没成），另加取消配对、重新显示提示卡片
 - 演示模式（`demoSubtitle`）：底下五页、账号页、设置、配对、新建会话的标题下面写着「演示模式」；终端页的标题是自己画的，写在第二行最前面
@@ -525,7 +539,8 @@ TestFlight 先用用户自己的付费个人团队（2026-11-25），版本号�
   删除和保留各是什么，「保留」「删除…」请电脑运行 `cca team dropped keep|delete`（`ManageOp.teamDropped` 的 `DroppedChoice`）；删除和电脑上的 `cca rm` 一样先问：
   电脑上的 cca 问的那几句（`dropped_delete`）照样在手机上问（`ManageAsk`，红色的「删除」），同意了带着同意再请一次。做完了底下浮出 cca 说的那句，下一轮账号的状态里
   没有这一块了（删掉的账号从列表里没了）。电脑上的 cca 还不能删除（3.9.17 及以前：`dropped` 没有 `del`，`AccountDropped.canDelete` 是 false）时是「保留」
-  「移出账号列表」（`cca team dropped park`）。电脑说 `no_account`（Team 又给回来了、在电脑上定过了）：App 刷新
+  「移出账号列表」（`cca team dropped park`）。醒目的按钮（`.borderedProminent`）放在后面：能删除时是「保留」（不丢东西的那一个，「删除…」是红字的 `.bordered`、在前面），
+  还不能删除时是「移出账号列表」（2026-12-08 起，和 Mac App 一样；Android 一样）。电脑说 `no_account`（Team 又给回来了、在电脑上定过了）：App 刷新
 - 调整顺序（`ReorderSheet`）：订阅的账号、第三方 API 分两节，各节里拖（Mac 侧栏也是这样分的）；没改的点不了「完成」；电脑那头只排这台手机看得到的这几个，看不到的在账号表里的位置不动。
   少放了账号（`more`）时不给排：排出来的不是全部，电脑会说 `changed`
 - 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名、检测模型（和真的 cca 一样一台电脑上一个一个来：前面有在检测的先排着队，每个 20 秒、中间隔 5 秒，做完换成两个系列都正常的结论）、模型检测的阈值（改了以后已有的结论照新的阈值说）照着改演示数据（`DemoTweaks`），

@@ -8,6 +8,7 @@ struct AccountDetailView: View {
     enum Focus { case cost, fingerprint }
 
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
     let ref: AccountRef
     var focus: Focus?
     /// 滚过了（只在头一次打开时滚：从终端返回时不再滚）
@@ -70,13 +71,13 @@ struct AccountDetailView: View {
                             model.accountScrollToFingerprint = false
                             focused = true
                             try? await Task.sleep(for: .milliseconds(250))
-                            withAnimation { proxy.scrollTo(Focus.fingerprint, anchor: .top) }
+                            withAnimation(motion(.default)) { proxy.scrollTo(Focus.fingerprint, anchor: .top) }
                             return
                         }
                         guard focus == .cost, !focused, CostSection.shows(found.account, host: host) else { return }
                         focused = true
                         try? await Task.sleep(for: .milliseconds(250))
-                        withAnimation { proxy.scrollTo(Focus.cost, anchor: .top) }
+                        withAnimation(motion(.default)) { proxy.scrollTo(Focus.cost, anchor: .top) }
                     }
                 }
                 .navigationTitle(Texts.nonEmpty(found.account.name) ?? "账号")
@@ -330,7 +331,7 @@ struct AdviceLine: View {
             case .bad: return ("xmark.octagon.fill", .red)
             }
         }()
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: icon).foregroundStyle(color)
             Text(advice.text).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
@@ -365,7 +366,7 @@ private struct AccountSessions: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                    .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(sessions.enumerated()), id: \.element.id) { i, s in
@@ -375,7 +376,7 @@ private struct AccountSessions: View {
                             .padding(.vertical, 11)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+                .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
             }
             if let launcher, !templates.isEmpty {
                 Button {
@@ -438,14 +439,18 @@ private struct DroppedSection: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                Button("保留") { model.manage(.teamDropped(account: account.id, choice: .keep), on: peer) }
-                    .buttonStyle(.bordered)
+                // 醒目的放在后面（和 Mac App 一样）：能删除时是「保留」（不丢东西的那一个；「删除…」是红字、不醒目，点了先问），
+                // 还不能删除时是「移出账号列表」
                 if dropped.canDelete {
                     Button("删除…", role: .destructive) {
                         model.manage(.teamDropped(account: account.id, choice: .delete(granted: false)), on: peer)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
+                    Button("保留") { model.manage(.teamDropped(account: account.id, choice: .keep), on: peer) }
+                        .buttonStyle(.borderedProminent)
                 } else {
+                    Button("保留") { model.manage(.teamDropped(account: account.id, choice: .keep), on: peer) }
+                        .buttonStyle(.bordered)
                     Button("移出账号列表") { model.manage(.teamDropped(account: account.id, choice: .park), on: peer) }
                         .buttonStyle(.borderedProminent)
                 }
@@ -455,7 +460,7 @@ private struct DroppedSection: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
     }
 }
 
@@ -494,7 +499,7 @@ private struct ExitTzSection: View {
         .font(.callout)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+        .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
     }
 }
 
@@ -567,7 +572,7 @@ private struct FingerprintSection: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 }
@@ -625,7 +630,7 @@ private struct NetSection: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Surface.tile))
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
         }
     }
 

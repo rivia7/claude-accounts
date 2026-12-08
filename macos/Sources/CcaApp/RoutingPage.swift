@@ -171,8 +171,9 @@ struct RoutingHeader: View {
                         .help("一次检测所有账号现在的出口 IP、地区、纯净度，以及 DNS / WebRTC 有没有泄露风险（会访问检测网站；和账号页的「检测出口」一样，只是一次测全部）")
                 }
                 DetailsToggle(help: "后端、钩子、定时任务的状态，和端口的分组名")
+                // 不是主按钮：待同步、节点选错时下面的提示条里有醒目的「同步路由器」，一页只有一个主按钮
                 if model.routerConfigured {
-                    SectionAction(model.syncActivity == nil ? "同步路由器" : "同步中…", systemImage: "wifi.router", prominent: true) { model.syncRouter() }
+                    SectionAction(model.syncActivity == nil ? "同步路由器" : "同步中…", systemImage: "wifi.router") { model.syncRouter() }
                         .disabled(model.syncActivity != nil)
                         .help("把这台 Mac 的账号表同步到路由器（可能要重载 OpenClash / ShellCrash，会先问你）")
                 }
@@ -385,7 +386,7 @@ struct RouteMap: View {
     // MARK: 部件
 
     private func panelBackground(_ geo: MapGeometry) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
         return ZStack(alignment: .top) {
             shape.fill(Surface.tile)
             shape.strokeBorder(Surface.hairline, lineWidth: 0.5)
@@ -526,7 +527,7 @@ struct RouteMap: View {
     }
 
     private func nodeCard(_ n: MapNode, linked: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
         let count = n.users == 0 ? "暂无账号在用" : "\(n.users) 个账号"
         return VStack(alignment: .leading, spacing: 2) {
             Text(n.name)

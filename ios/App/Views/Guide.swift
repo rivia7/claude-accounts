@@ -195,6 +195,7 @@ struct CardPage {
 /// 卡片弹层（新手教程、更新说明共用，Mac App 的 CardSheet）：一页一张，上面一幅小图，下面一行小字、标题和几条带图标的要点；左右滑动翻页，
 /// 最下面是第几页（PageDots）和按钮。页面太长（字放大了）时每一页自己滚
 struct CardSheet<Footer: View>: View {
+    @Environment(\.motion) private var motion
     /// 读屏念的名字（新手教程、更新说明）
     let name: String
     let pages: [CardPage]
@@ -218,7 +219,7 @@ struct CardSheet<Footer: View>: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             VStack(spacing: 12) {
                 if pages.count > 1 {
-                    PageDots(count: pages.count, current: i, unit: unit) { k in withAnimation(.snappy) { step.wrappedValue = k } }
+                    PageDots(count: pages.count, current: i, unit: unit) { k in withAnimation(motion(.snappy)) { step.wrappedValue = k } }
                 }
                 footer(i)
             }
@@ -235,7 +236,7 @@ struct CardSheet<Footer: View>: View {
             TutorialArt(art: p.art)
                 .frame(maxWidth: .infinity)
                 .frame(height: 188)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Surface.tile))
+                .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Surface.tile))
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(p.caption)
@@ -289,6 +290,7 @@ struct GuideSheet: View {
 /// 卡片教程：一步一张；第一张可以跳过，最后一张能「从头再看」或「开始使用」（往下滑掉也算看过）
 private struct TutorialSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
 
     var body: some View {
         let guide = model.guide
@@ -299,15 +301,15 @@ private struct TutorialSheet: View {
         CardSheet(name: "新手教程", pages: pages, step: Binding(get: { guide.step }, set: { guide.step = $0 }), unit: "步") { i in
             let last = i == cards.count - 1
             let next = Button(last ? "开始使用" : "下一步") {
-                if last { guide.finishTutorial() } else { withAnimation(.snappy) { guide.step = i + 1 } }
+                if last { guide.finishTutorial() } else { withAnimation(motion(.snappy)) { guide.step = i + 1 } }
             }
             .buttonStyle(.glassProminent)
-            let back = Button("上一步") { withAnimation(.snappy) { guide.step = i - 1 } }.buttonStyle(.glass)
+            let back = Button("上一步") { withAnimation(motion(.snappy)) { guide.step = i - 1 } }.buttonStyle(.glass)
             // 最后一张：从头再看、上一步、开始使用；放不下（字放大了）时不要「上一步」（点上面的点、往右滑也能回去）
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     if last {
-                        Button("从头再看") { withAnimation(.snappy) { guide.step = 0 } }.buttonStyle(.glass)
+                        Button("从头再看") { withAnimation(motion(.snappy)) { guide.step = 0 } }.buttonStyle(.glass)
                     } else if i == 0 {
                         Button("跳过") { guide.finishTutorial() }.buttonStyle(.glass)
                     }
@@ -317,7 +319,7 @@ private struct TutorialSheet: View {
                 }
                 HStack(spacing: 10) {
                     if last {
-                        Button("从头再看") { withAnimation(.snappy) { guide.step = 0 } }.buttonStyle(.glass)
+                        Button("从头再看") { withAnimation(motion(.snappy)) { guide.step = 0 } }.buttonStyle(.glass)
                     } else if i == 0 {
                         Button("跳过") { guide.finishTutorial() }.buttonStyle(.glass)
                     } else {
@@ -334,6 +336,7 @@ private struct TutorialSheet: View {
 /// 更新了什么：一次更新一张（最新的在前），样子和新手教程一样
 private struct WhatsNewSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
 
     var body: some View {
         let guide = model.guide
@@ -350,11 +353,11 @@ private struct WhatsNewSheet: View {
                         Button("关闭") { guide.dismissSheet() }.buttonStyle(.glass)
                     }
                     if i > 0 {
-                        Button("上一张") { withAnimation(.snappy) { guide.step = i - 1 } }.buttonStyle(.glass)
+                        Button("上一张") { withAnimation(motion(.snappy)) { guide.step = i - 1 } }.buttonStyle(.glass)
                     }
                     Spacer(minLength: 0)
                     Button(last ? "知道了" : "更早的版本") {
-                        if last { guide.dismissSheet() } else { withAnimation(.snappy) { guide.step = i + 1 } }
+                        if last { guide.dismissSheet() } else { withAnimation(motion(.snappy)) { guide.step = i + 1 } }
                     }
                     .buttonStyle(.glassProminent)
                 }
@@ -366,6 +369,7 @@ private struct WhatsNewSheet: View {
 /// 第几页（Mac App 的 PageDots）：一排点，现在这一页是一根短条，点哪个点就跳到哪一页；超过 maxDots 页只写「3 / 37」
 struct PageDots: View {
     static let maxDots = 12
+    @Environment(\.motion) private var motion
     let count: Int
     let current: Int
     /// 一页叫什么（「步」「张」）
@@ -396,7 +400,7 @@ struct PageDots: View {
                     .accessibilityAddTraits(k == current ? .isSelected : [])
                 }
             }
-            .animation(.snappy(duration: 0.2), value: current)
+            .animation(motion(.snappy(duration: 0.2)), value: current)
         }
     }
 }
@@ -488,6 +492,7 @@ struct TutorialArt: View {
         }
     }
 
+    // 下面几张示意小图照着界面、系统画的东西缩小了画，圆角照它们（不是 Radius 那几档）
     /// 会话列表的一行（已接入）和它的终端
     private var sessionsArt: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -550,6 +555,8 @@ struct TipCard: View {
     }
 
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
+    @Environment(\.colorSchemeContrast) private var contrast
     let id: ID
     var systemImage = "lightbulb"
     var title = "这一页怎么看"
@@ -557,7 +564,7 @@ struct TipCard: View {
 
     var body: some View {
         if !model.guide.isDismissed(id) {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: systemImage)
                     .font(.title3)
@@ -570,7 +577,7 @@ struct TipCard: View {
                         Text(title).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
                         Spacer(minLength: 8)
                         Button("知道了") {
-                            withAnimation(.snappy) { model.guide.dismiss(id) }
+                            withAnimation(motion(.snappy)) { model.guide.dismiss(id) }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -585,8 +592,9 @@ struct TipCard: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(Color.accentColor.opacity(0.07)))
-            .overlay(shape.strokeBorder(Color.accentColor.opacity(0.2), lineWidth: 0.5))
+            // 开了「增强对比度」时底色、边深一些（Surface）
+            .background(shape.fill(Surface.wash(.accentColor, 0.07, contrast)))
+            .overlay(shape.strokeBorder(Surface.edge(.accentColor, 0.2, contrast), lineWidth: Surface.edgeWidth(0.5, contrast)))
             .accessibilityElement(children: .contain)
         }
     }

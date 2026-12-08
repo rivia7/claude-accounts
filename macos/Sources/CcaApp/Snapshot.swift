@@ -233,7 +233,11 @@ enum Snapshot {
                     m.attachRemote(s, readOnly: false)
                 }
             },
-            // 全屏显示一个终端（只看排版：截图时窗口不进系统的全屏，工具栏照常在），再让它断开（终端上面那一条：重新接入、关闭、退出全屏）
+            // 还是那一排，换到第一个终端：正显示的那一格（背后那块玻璃）在左头，右头淡出去
+            Scene(name: "remote-tabs-many-first") { m in
+                if let t = m.remoteTerminals.first { m.showRemoteTerminal(t) }
+            },
+            // 全屏显示一个终端（只看排版：截图时窗口不进系统的全屏，工具栏照常在），再让它断开（终端上面浮着的一排：重新接入、关闭、退出全屏）
             Scene(name: "remote-terminal-full") { m in
                 if let t = m.remoteTerminals.first { m.showRemoteTerminal(t) }
                 m.setRemoteFullScreen(true)
@@ -268,6 +272,11 @@ enum Snapshot {
                 m.selection = .office
             },
         ]
+        /// 按名字找场景（别按下标：中间加了场景，下标就对不上了）
+        func scene(_ name: String) -> @MainActor (AppModel) -> Void {
+            guard let s = scenes.first(where: { $0.name == name }) else { fatalError("snapshot: 没有场景 \(name)") }
+            return s.apply
+        }
         let only = Set((ProcessInfo.processInfo.environment["CCA_GUI_SNAPSHOT_SCENES"] ?? "")
             .split(separator: ",").map(String.init))
         let appearances: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
@@ -293,7 +302,7 @@ enum Snapshot {
                 m.costGranularity = .week
                 if let r = first(.claude, { ($0.cost?.devices.count ?? 0) >= 2 }) { m.showCost(r) }
             }
-            for (scene, apply) in [("claude-details", scenes[0].apply), ("routing-details", scenes[3].apply),
+            for (scene, apply) in [("claude-details", scene("claude")), ("routing-details", scene("routing")),
                                    ("account-cost-details", costDetails)] {
                 apply(model)
                 NSApp.appearance = NSAppearance(named: .aqua)
@@ -480,6 +489,45 @@ enum Snapshot {
                 panel.close()
             }
         }
+        // 「增强对比度」（系统的辅助功能设置）：几页换成高对比度的外观再截（自己画的淡底、细线、提示条的边要更清楚；玻璃由系统处理）
+        if only.isEmpty || only.contains("contrast") {
+            let contrast: [(String, NSAppearance.Name)] = [("light", .accessibilityHighContrastAqua), ("dark", .accessibilityHighContrastDarkAqua)]
+            for name in ["claude", "routing", "office", "remote-tabs-many"] {
+                scene(name)(model)
+                for (label, appearance) in contrast {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    await capture(window, to: dir.appendingPathComponent("\(name)-contrast-\(label).png"))
+                }
+            }
+        }
+        // 浮着的提示（内容区底部的一块玻璃）：成功的、要注意的各一张。放在最后：它 5 秒后才自己收起，免得盖住别的场景
+        if only.isEmpty || only.contains("toast") {
+            model.closeAllRemoteTerminals()
+            scene("claude")(model)
+            let toasts: [(String, String, Toast.Style)] = [("toast", "别名已修改：登录、资料和端口都不变", .success),
+                                                           ("toast-warning", "无法打开 Ghostty，命令已复制，可以粘贴到其他终端中运行", .warning)]
+            for (name, text, style) in toasts {
+                for (label, appearance) in appearances {
+                    model.showToast(text, style)
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    await capture(window, to: dir.appendingPathComponent("\(name)-\(label).png"))
+                }
+            }
+            // 显示着还接着的远程终端（没全屏）时：浮在终端那一块的顶上，不压着上面的标签条、最下面的输入框（ToastHost.overTerminal）
+            scene("remote")(model)
+            for _ in 0..<30 where model.remote.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            scene("remote-terminal")(model)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            for (label, appearance) in appearances {
+                model.showToast(toasts[0].1, toasts[0].2)
+                NSApp.appearance = NSAppearance(named: appearance)
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                await capture(window, to: dir.appendingPathComponent("toast-terminal-\(label).png"))
+            }
+            model.closeAllRemoteTerminals()
+        }
         exit(0)
     }
 
@@ -627,7 +675,7 @@ private struct DeskGallery: View {
                             Text(l.caption).font(.caption2).foregroundStyle(.secondary)
                         }
                         .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Surface.tile))
+                        .background(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Surface.tile))
                     }
                 }
             }

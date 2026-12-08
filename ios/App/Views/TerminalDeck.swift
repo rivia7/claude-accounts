@@ -37,6 +37,7 @@ struct SessionsSplit: View {
 /// 二乘二。没有显示着的终端时说点左边的会话接入
 struct TerminalDeck: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.motion) private var motion
 
     var body: some View {
         @Bindable var model = model
@@ -63,7 +64,7 @@ struct TerminalDeck: View {
                                 }
                             }
                         }
-                        .animation(.snappy(duration: 0.25), value: model.terminals.map(\.id))
+                        .animation(motion(.snappy(duration: 0.25)), value: model.terminals.map(\.id))
                     }
                     .padding(8)
                     // 按键条：正在用的那一格的（「一直显示按键条」开着时；和整页的终端一样）
@@ -96,7 +97,7 @@ struct TerminalDeck: View {
         }
         // 全屏：导航栏也收起来（标签栏在 SessionsSplit）
         .toolbar(full ? .hidden : .automatic, for: .navigationBar)
-        .animation(.snappy(duration: 0.25), value: full)
+        .animation(motion(.snappy(duration: 0.25)), value: full)
     }
 }
 
@@ -115,7 +116,7 @@ private struct DeckDraggable: ViewModifier {
                 Label(Texts.sessionName(session.session), systemImage: "terminal")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
             }
         } else {
             content
@@ -220,15 +221,15 @@ struct TerminalPane: View {
                 .accessibilityLabel("终端：" + Texts.sessionName(session.session))
         }
         .background(Color(uiColor: TerminalSurface.background))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
                 .strokeBorder(focused && !single ? Color.accentColor : Color.white.opacity(0.12), lineWidth: focused && !single ? 2 : 1)
         }
         .overlay {
             if dropTarget {
-                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.accentColor.opacity(0.18))
-                    .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 3) }
+                RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).fill(Color.accentColor.opacity(0.18))
+                    .overlay { RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 3) }
                     .allowsHitTesting(false)
             }
         }
@@ -236,7 +237,6 @@ struct TerminalPane: View {
         .onChange(of: focused) { _, now in
             if now { session.showKeyboard() }
         }
-        .endSessionDialog(session, isPresented: $confirmingEnd)
         .ctrlCCloses(session, active: focused)
         // 别的一格拖到这里松手：两格对调（拖的是自己、别的 App 拖来的字、已经关掉了的不算）
         .onDrop(of: [.plainText], delegate: DeckDrop(model: model, target: session.id, targeted: $dropTarget))
@@ -266,6 +266,9 @@ struct TerminalPane: View {
                 Button { confirmingEnd = true } label: { Image(systemName: "stop.circle") }
                     .accessibilityLabel("结束会话")
                     .accessibilityHint("关掉电脑上的这个会话")
+                    // 问的那一句从这个按钮弹出来；按钮没了（断了、结束了）就不问了，下次出来时也不接着弹
+                    .endSessionDialog(session, isPresented: $confirmingEnd)
+                    .onDisappear { confirmingEnd = false }
             }
             TerminalMenu(session: session, inDeck: true)
             if exitFullScreen {

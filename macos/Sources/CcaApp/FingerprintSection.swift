@@ -17,14 +17,12 @@ struct FingerprintSection: View {
             SectionHeader("模型检测") {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     let wait = Texts.fingerprintWait(a.fingerprint, busy: busy, now: context.date.timeIntervalSince1970)
-                    GlassRow {
-                        SectionAction(running == nil && busy == nil ? "检测模型" : busy?.queued == true ? "排队中…" : "检测中…",
-                                      systemImage: "brain.head.profile") {
-                            model.checkModels(a.ref)
-                        }
-                        .disabled(!a.can.fingerprint || running != nil || wait != nil || model.phase != .ready)
-                        .help(wait ?? Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: model.fingerprintThreshold?.percent(a.tool)))
+                    SectionAction(running == nil && busy == nil ? "检测模型" : busy?.queued == true ? "排队中…" : "检测中…",
+                                  systemImage: "brain.head.profile") {
+                        model.checkModels(a.ref)
                     }
+                    .disabled(!a.can.fingerprint || running != nil || wait != nil || model.phase != .ready)
+                    .help(wait ?? Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: model.fingerprintThreshold?.percent(a.tool)))
                 }
             }
             // 这台电脑上的以 cca 说的为准（排着队、什么时候真的开始的）；cca 还没说的（刚点）照这里点的时间
