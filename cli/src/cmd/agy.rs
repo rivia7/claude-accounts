@@ -1,9 +1,10 @@
-//! Antigravity（agy）的额度（`cca agy usage`）：agy 1.1.11 起，打印模式里的 /usage 不经模型、直接回额度：
-//! `agy --gemini_dir=账号目录 -p /usage --output-format json`，回的 JSON 里 `command.data` 是 RetrieveUserQuotaSummary
-//! 的结果（1.5.16 的 printmode.quotaJSON：`{description, groups: [{name, description, buckets: [{id, name, description, window,
-//! disabled, remaining_fraction, remaining_amount, reset_time}]}]}`，reset_time 是 UTC 的 RFC 3339）。登录 token 由 agy 自己读取
-//! 和刷新，cca 不碰。这里有查询（agy 账号的 usage-query 走到这里）、`--json` 里的 quota_groups（macos/PROTOCOL.md 3.1）、表格和菜单里
-//! 那一格。查到的原样存进 usage.json（usage_save），显示的时候再算用了多少、过没过重置时间。
+//! Antigravity（agy）的额度（`cca agy usage`）：agy 1.5.22 起有 `agy usage` 子命令，不开会话、不经模型直接回额度（不用打印模式）：
+//! `agy --gemini_dir=账号目录 --log-file=临时文件 usage --output-format json`。回的 JSON 和打印模式里的 /usage 逐字一样（1.5.26 对着
+//! 假的后端核对过），`command.data` 是 RetrieveUserQuotaSummary 的结果（printmode.quotaJSON：`{description, groups: [{name, description,
+//! buckets: [{id, name, description, window, disabled, remaining_fraction, remaining_amount, reset_time}]}]}`，reset_time 是 UTC 的
+//! RFC 3339）；出了错只在 stderr 上说一行 `Error: 原因`。更早的版本没有这个子命令：先问版本，不够新的说这个版本查不了。登录 token 由
+//! agy 自己读取和刷新，cca 不碰。这里有查询（agy 账号的 usage-query 走到这里）、`--json` 里的 quota_groups（macos/PROTOCOL.md 3.1）、
+//! 表格和菜单里那一格。查到的原样存进 usage.json（usage_save），显示的时候再算用了多少、过没过重置时间。
 //!
 //! 套餐也在这里：agy 1.5 的登录 token 里没有档位了，只有交互会话的状态栏 JSON 里有（plan_tier）。cca 启动交互的会话时经
 //! `--settings` 带上自己的状态栏命令（`agy_launch_args`），它（agy-statusline）把套餐记进账号目录（`agy_plan_seen` 读），
@@ -39,8 +40,14 @@ use std::os::fd::{AsRawFd, RawFd};
 /// 这个模块的子命令
 pub const CMDS: &[Cmd] = &[Cmd::all("agy-statusline", cmd_agy_statusline), Cmd::all("agy-turn-wait", cmd_agy_turn_wait)];
 
-/// 没登录、登录失效（刷新不了）时 agy 在 stderr 上打出 Google 的登录网址（OAuth 授权的那一个），然后等 60 秒（没有终端也等，
-/// 1.5.16 实测）：看到它就停下，说登录失效。只认授权网址的开头：额度的说明里带个 Google 账号的链接不算
+/// `agy usage` 从这一版起才有（agy 的更新说明 1.5.22：输出和打印模式的 /usage 一样）。更早的版本不认这个词，怎么处理它说不准
+/// （1.5.26 说 unexpected argument 退出；它说以前的版本把这样的词丢掉不管，那就是照常起来）：先问版本，旧的不起
+const AGY_USAGE_SINCE: &str = "1.5.22";
+/// 问版本最多等这么久（1.5.26 实测 0.07 秒，只打一行版本号，不联网、不写文件）
+const AGY_VERSION_WAIT: f64 = 10.0;
+/// 打印模式的 /usage 在没登录、登录失效（刷新不了）时在 stderr 上打出 Google 的登录网址（OAuth 授权的那一个），然后等 60 秒（没有
+/// 终端也等，1.5.16 实测）。`agy usage` 不这样（1.5.26：马上说 Please sign in…），这一条留着防它哪一版又这样：看到就停下，说登录失效。
+/// 只认授权网址的开头：额度的说明里带个 Google 账号的链接不算
 const AGY_LOGIN_SAID: &str = "https://accounts.google.com/o/oauth2/";
 /// agy 退出以后 stdout、stderr 还有人开着（它起的进程拿着）时最多再读这么久
 const AGY_DRAIN: f64 = 1.0;
@@ -98,8 +105,10 @@ fn read_some(fd: RawFd, into: &mut Vec<u8>) -> bool {
     }
 }
 
-/// 起 agy 问额度：agy 在新的会话里（setsid）跑，没有控制终端——要授权码时不会去读用户在终端里敲的字；
-/// stdin 是空的；工作目录是一个空的临时目录（用完删掉）：agy 把工作目录当成项目，别让它去看账号目录（里面有浏览器的资料）。
+/// 起 agy 问额度：先问版本（`agy --version`，没有 `agy usage` 的旧版本不起它），再起 `agy usage`。agy 在新的会话里（setsid）跑，
+/// 没有控制终端——要授权码时不会去读用户在终端里敲的字；stdin 是空的；工作目录是一个空的临时目录（用完删掉）：agy 把工作目录当成
+/// 项目，别让它去看账号目录（里面有浏览器的资料）。它的日志写进同一个临时目录（--log-file）：账号目录里不会每查一次多一份日志（折合
+/// 金额按秒读那里的日志认会话，同一秒的会挤在一份里），也读得到这一次说了什么（`agy_answer` 分登录失效和网络出错）。
 /// 看到登录网址、到点、cca 被叫停（Ctrl-C、cca usage 停后台查询的 SIGTERM）时整组停掉
 fn agy_ask(bin_: &str, key: &str, secs: f64) -> R<Dict> {
     let mut env = proc::environ();
@@ -113,15 +122,33 @@ fn agy_ask(bin_: &str, key: &str, secs: f64) -> R<Dict> {
         Ok(work) => work,
         Err(e) => return Ok(fail("error", &e.to_string())),
     };
-    let cmd = Proc::new([bin_, gemini.as_str(), "-p", "/usage", "--output-format", "json"])
+    let log = path::join(&work.name, "agy.log");
+    let log_arg = format!("--log-file={log}");
+    trap(libc::SIGTERM, false);
+    trap(libc::SIGINT, true);
+    let end = monotonic() + secs;
+    let version = Proc::new([bin_, "--version"])
+        .stdin(In::Null)
+        .stdout(Out::Capture)
+        .stderr(Out::Null)
+        .env(env.clone())
+        .cwd(work.name.as_str())
+        .timeout(secs.min(AGY_VERSION_WAIT))
+        .new_session()
+        .run();
+    if interrupted() {
+        return exit(130);
+    }
+    if let Some(v) = version.ok().and_then(|d| usage_too_old(&d.out())) {
+        return Ok(fail("unsupported", &format!("装的 agy 是 {v}，{AGY_USAGE_SINCE} 起才有 agy usage")));
+    }
+    let cmd = Proc::new([bin_, gemini.as_str(), log_arg.as_str(), "usage", "--output-format", "json"])
         .stdin(In::Null)
         .stdout(Out::Capture)
         .stderr(Out::Capture)
         .env(env)
         .cwd(work.name.as_str())
         .new_session();
-    trap(libc::SIGTERM, false);
-    trap(libc::SIGINT, true);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(ProcError::Os(e)) => return Ok(fail("error", &e.to_string())),
@@ -132,7 +159,6 @@ fn agy_ask(bin_: &str, key: &str, secs: f64) -> R<Dict> {
     let (out_fd, err_fd) = (out_pipe.as_raw_fd(), err_pipe.as_raw_fd());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (mut out_open, mut err_open) = (true, true);
-    let end = monotonic() + secs;
     let mut exited_at: Option<f64> = None;
     loop {
         if interrupted() {
@@ -180,7 +206,24 @@ fn agy_ask(bin_: &str, key: &str, secs: f64) -> R<Dict> {
     }
     let rc = child.wait().ok().and_then(|s| s.code());
     let said_err = String::from_utf8_lossy(&err).into_owned();
-    Ok(agy_answer(&String::from_utf8_lossy(&out), &said_err, rc))
+    Ok(agy_answer(&String::from_utf8_lossy(&out), &said_err, rc, &log_text(&log)))
+}
+
+/// `agy --version` 说的版本比 AGY_USAGE_SINCE 旧（没有 `agy usage`）时是这个版本号。读不出版本（起不来、超时、换了写法）时是
+/// None：照样去问，usage 自己会说出了什么错
+fn usage_too_old(said: &str) -> Option<String> {
+    let key = crate::cmd::gui::ver_key;
+    let v = text::split_ws(text::strip(said)).into_iter().find(|w| key(w).is_some())?;
+    (key(v)? < key(AGY_USAGE_SINCE)?).then(|| v.to_string())
+}
+
+/// 这一次的日志（--log-file 指的文件；没有、读不了是空的）。一次查询的日志十来 KB，最多读 4 MiB
+fn log_text(p: &str) -> String {
+    let mut raw = Vec::new();
+    if let Ok(f) = std::fs::File::open(p) {
+        let _ = f.take(4 << 20).read_to_end(&mut raw);
+    }
+    String::from_utf8_lossy(&raw).into_owned()
 }
 
 /// agy 打出了登录网址、在等人去登录：stderr 上（1.5.16 实测在这里），stdout 上的也算
@@ -188,33 +231,74 @@ fn asks_login(out: &[u8], err: &[u8]) -> bool {
     [err, out].iter().any(|b| String::from_utf8_lossy(b).contains(AGY_LOGIN_SAID))
 }
 
-/// agy 的 stdout（--output-format json 的那一份）→ 查询的结果。rc 是退出码（被信号结束是 None），err 是它在 stderr 上说的
-pub(super) fn agy_answer(said: &str, err: &str, rc: Option<i32>) -> Dict {
+/// agy 的 stdout（--output-format json 的那一份）→ 查询的结果。rc 是退出码（被信号结束是 None），err 是它在 stderr 上说的，
+/// log 是这一次的日志
+pub(super) fn agy_answer(said: &str, err: &str, rc: Option<i32>, log: &str) -> Dict {
     let last_err = text::splitlines(text::strip(err)).last().map(|s| s.to_string()).unwrap_or_default();
     let Some(doc) = json_doc(said) else {
-        let msg = if last_err.is_empty() {
-            format!("没有回应就退出了（退出码 {}）", rc.map_or_else(|| "None".to_string(), |rc| rc.to_string()))
-        } else {
-            last_err
+        // 说原因的那一行：最后一行 Error: 开头的（不认的参数那种后面还跟着一行说明），没有就是最后一行
+        let lines = text::splitlines(text::strip(err));
+        let Some(line) = lines.iter().rev().find(|l| crate::re!(r"(?i)error:").match_(text::strip(l)).is_some()).or(lines.last())
+        else {
+            let rc = rc.map_or_else(|| "None".to_string(), |rc| rc.to_string());
+            return fail("error", &format!("没有回应就退出了（退出码 {rc}）"));
         };
-        return fail("error", &msg);
+        return said_error(line, log);
     };
     let status = doc.str("status").map(|s| s.to_ascii_uppercase()).unwrap_or_default();
     if status != "SUCCESS" {
+        // 1.5.26 出了错不回 JSON（只在 stderr 上说）；哪一版回了说出错的 JSON，照里面的原因一样分
         let e = doc.str("error").map(|e| e.to_string()).filter(|e| !text::strip(e).is_empty()).unwrap_or(last_err);
-        // 打印模式不认 /usage 的版本：说这个命令在这里用不了
-        let old = crate::re!(r"(?i)not (available|supported) in print mode|unknown (slash )?command").found(&e);
-        return fail(if old { "unsupported" } else { "error" }, if e.is_empty() { "agy 说查询失败，没给原因" } else { &e });
+        if e.is_empty() {
+            return fail("error", "agy 说查询失败，没给原因");
+        }
+        return said_error(&e, log);
     }
-    // 没有 command：这个版本把 /usage 当成了一句话交给模型（1.1.11 以前），不是额度
-    let Some(cmd) = doc.dict("command") else { return fail("unsupported", "") };
-    let Some(data) = cmd.dict("data").filter(|d| d.list("groups").is_some()) else {
+    let Some(data) = doc.dict("command").and_then(|c| c.dict("data")).filter(|d| d.list("groups").is_some()) else {
         return fail("error", "agy 回的额度认不出（格式变了）");
     };
     if !has_buckets(&data) {
         return fail("error", "agy 没给这个账号的额度");
     }
     dict! { "ok" => true, "usage" => dict! { "rate_limits_available" => true, "rate_limits" => data } }
+}
+
+/// `agy usage` 出了错（stdout 上没有 JSON：1.5.26 的 usageRun.run 出了错一律只在 stderr 上写一行 `Error: 原因`，要 JSON 时也一样）
+/// 时说原因的那一行 → 结果：
+/// - 说要登录的（1.5.26：Please sign in to view account usage. Launch the CLI without arguments to sign in.）是 auth：没登录、
+///   登录被拒（被拒的 token agy 自己清掉）。可是刷新 token 时网络不通它也这样说：这一次的日志里说了网络出错的（`net_error`）是
+///   error，登录不一定失效了；
+/// - authentication failed: 后面是 OAuth 说 token 作废了的（invalid_grant、revoked）也是 auth；
+/// - 不认 usage 这个词、这几个参数的（没有这个子命令的版本）是 unsupported；
+/// - 别的是 error，原因是 agy 的原话（去掉开头的 Error:）
+fn said_error(line: &str, log: &str) -> Dict {
+    let line = text::strip(line);
+    let e = crate::re!(r"(?i)error:\s*").match_(line).map_or(line, |m| &line[m.end(0)..]);
+    if crate::re!(r"(?i)please sign in").found(e) {
+        return match net_error(log) {
+            Some(why) if why.is_empty() => fail("error", "刷新登录时网络出错（登录不一定失效）"),
+            Some(why) => fail("error", &format!("刷新登录时网络出错（登录不一定失效）：{why}")),
+            None => fail("auth", ""),
+        };
+    }
+    if crate::re!(r"(?i)^authentication failed:.*(invalid_grant|revoked)").found(e) {
+        return fail("auth", "");
+    }
+    // Go 的 flag 说 flag provided but not defined: -x，pflag（cobra）说 unknown flag: --x、unknown shorthand flag
+    let old = crate::re!(
+        r"(?i)unexpected argument|unknown (sub)?command|unrecognized command|flags? provided but not defined|unknown (shorthand )?flag"
+    )
+    .found(e);
+    fail(if old { "unsupported" } else { "error" }, e)
+}
+
+/// 这一次的日志里刷新、核对 token 时说网络出错的那一句（1.5.26：token refresh failed due to network error: 原因、token validation
+/// failed due to network error (token may still be valid): 原因）里的原因；没有这一句是 None
+fn net_error(log: &str) -> Option<String> {
+    text::splitlines(log).into_iter().find_map(|l| {
+        let m = crate::re!(r"token (refresh|validation) failed due to network error( \([^)]*\))?:?(.*)").search(l)?;
+        Some(text::strip(m.g(3)).to_string())
+    })
 }
 
 /// stdout 里的 JSON 文档：整个是一份（现在是一行），或者最后一份从行首的 { 开始的
@@ -1442,25 +1526,30 @@ mod tests {
             r#"{{"conversation_id":"c-1","status":"SUCCESS","response":"","error":"","command":{{"name":"usage","data":{}}}}}"#,
             json::dumps(&V::Dict(quota()), json::LINE)
         );
-        let r = agy_answer(&ok, "", Some(0));
+        let r = agy_answer(&ok, "", Some(0), "");
         assert!(r.truthy("ok"));
         assert!(r.dict("usage").unwrap().truthy("rate_limits_available"));
         assert_eq!(dicts(&r.dict("usage").unwrap().dict("rate_limits").unwrap(), "groups").len(), 2);
         // 前面多几行别的、整份分成几行也认
         let pretty = format!("warning: x\n{}\n", json::dumps(&json::loads(&ok).unwrap(), json::Fmt::new().indent(2)));
-        assert!(agy_answer(&pretty, "", Some(0)).truthy("ok"));
+        assert!(agy_answer(&pretty, "", Some(0), "").truthy("ok"));
         let why = |said: &str, err: &str, rc: Option<i32>| {
-            let r = agy_answer(said, err, rc);
+            let r = agy_answer(said, err, rc, "");
             (r.str("why").unwrap_or_default().to_string(), r.str("msg").unwrap_or_default().to_string())
         };
-        // 1.5.16 实测：没登录、等到超时
+        // 说出错的 JSON（打印模式这样回，1.5.16 实测；agy usage 出错时不回 JSON）：照里面的原因分，和 stderr 上说的一样
         let auth = r#"{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"finished_reason":"error"}"#;
         assert_eq!(
             why(auth, "Error: authentication timed out.\n", Some(1)),
             ("error".into(), "authentication failed or timed out".into())
         );
-        assert_eq!(why(r#"{"status":"SUCCESS","response":"I can't check that."}"#, "", Some(0)).0, "unsupported");
-        assert_eq!(why(r#"{"status":"ERROR","error":"/usage is not available in print mode"}"#, "", Some(1)).0, "unsupported");
+        assert_eq!(why(r#"{"status":"ERROR","error":"Please sign in to view account usage."}"#, "", Some(1)).0, "auth");
+        assert_eq!(why(r#"{"status":"ERROR","error":""}"#, "Error: unexpected argument \"usage\".\n", Some(1)).0, "unsupported");
+        // 成功了却没有额度（没有 command）：认不出
+        assert_eq!(
+            why(r#"{"status":"SUCCESS","response":"I can't check that."}"#, "", Some(0)).1,
+            "agy 回的额度认不出（格式变了）"
+        );
         assert_eq!(
             why(r#"{"status":"SUCCESS","command":{"name":"usage","data":{"x":1}}}"#, "", Some(0)).1,
             "agy 回的额度认不出（格式变了）"
@@ -1469,10 +1558,85 @@ mod tests {
             why(r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"x","buckets":[]}]}}}"#, "", Some(0)).1,
             "agy 没给这个账号的额度"
         );
-        assert_eq!(why("", "boom\nError: no network\n", Some(1)), ("error".into(), "Error: no network".into()));
+        assert_eq!(why("", "boom\nError: no network\n", Some(1)), ("error".into(), "no network".into()));
         assert_eq!(why("", "", Some(2)), ("error".into(), "没有回应就退出了（退出码 2）".into()));
         assert_eq!(why("", "", None), ("error".into(), "没有回应就退出了（退出码 None）".into()));
         assert_eq!(why(r#"{"status":"ERROR","error":""}"#, "", Some(1)).1, "agy 说查询失败，没给原因");
+    }
+
+    #[test]
+    fn usage_errors() {
+        // agy usage 出了错只在 stderr 上说一行 Error: …（1.5.26 离线实测的原话），stdout 是空的
+        let why = |err: &str, log: &str| {
+            let r = agy_answer("", err, Some(1), log);
+            assert!(!r.truthy("ok"), "{err}");
+            (r.str("why").unwrap_or_default().to_string(), r.str("msg").unwrap_or_default().to_string())
+        };
+        let sign_in = "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n";
+        assert_eq!(why(sign_in, ""), ("auth".into(), "".into()), "没登录、登录被拒");
+        // 刷新 token 时网络不通它也说要登录：这一次的日志里说了网络出错，不算登录失效
+        let net = "I1208 14:57:37.647200     251 keyring.go:64] keyringAuth: loaded token, expiry=2020-01-01 00:00:00 +0000 UTC expired=true\n\
+                   W1208 14:57:37.647267     251 browser.go:256] token refresh failed due to network error: Post \"https://oauth2.googleapis.com/token\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n\
+                   W1208 14:57:37.647285     251 keyring.go:74] keyringAuth: token validation failed due to network error (token may still be valid): Post \"https://oauth2.googleapis.com/token\": EOF\n";
+        assert_eq!(
+            why(sign_in, net),
+            (
+                "error".into(),
+                "刷新登录时网络出错（登录不一定失效）：Post \"https://oauth2.googleapis.com/token\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused".into()
+            )
+        );
+        let validation =
+            "W1208 keyring.go:74] keyringAuth: token validation failed due to network error (token may still be valid): EOF\n";
+        assert_eq!(why(sign_in, validation).1, "刷新登录时网络出错（登录不一定失效）：EOF");
+        assert_eq!(why(sign_in, "token refresh failed due to network error\n").1, "刷新登录时网络出错（登录不一定失效）");
+        assert_eq!(why(sign_in, "loadCodeAssist: network error\n").0, "auth", "别的网络错误不算");
+        // 登录这一步出的错：OAuth 说 token 作废了的是登录失效，别的照原话
+        let revoked = "Error: authentication failed: oauth2: \"invalid_grant\" \"Token has been expired or revoked.\"\n";
+        assert_eq!(why(revoked, "").0, "auth");
+        assert_eq!(
+            why("Error: authentication failed: keyring locked\n", ""),
+            ("error".into(), "authentication failed: keyring locked".into())
+        );
+        // 不认 usage 这个词、这几个参数的：这个版本查不了
+        let unknown = "Error: unexpected argument \"usage\".\nPrompts are read only from -p/--print, -i/--prompt-interactive, or stdin, so this argument would have been ignored.\n";
+        assert_eq!(why(unknown, "").0, "unsupported", "说原因的是 Error: 那一行，不是后面的说明");
+        for old in [
+            "flag provided but not defined: -log-file\n",
+            "Error: unknown flag: --log-file\n",
+            "Error: unknown shorthand flag: 'x' in -x\n",
+            "Error: unknown subcommand: usage\n",
+            "Error: unknown command \"usage\" for \"agy\"\n",
+        ] {
+            assert_eq!(why(old, "").0, "unsupported", "{old}");
+        }
+        // 别的：agy 的原话
+        let quota = "Error: retrieving quota summary: failed to retrieve user quota summary: quota backend is unavailable\n";
+        assert_eq!(
+            why(quota, net),
+            (
+                "error".into(),
+                "retrieving quota summary: failed to retrieve user quota summary: quota backend is unavailable".into()
+            )
+        );
+        assert_eq!(
+            why("Error: no quota summary is available for this account\n", "").1,
+            "no quota summary is available for this account"
+        );
+    }
+
+    #[test]
+    fn usage_needs_new_enough_agy() {
+        // agy --version 说的版本比 1.5.22 旧：没有 agy usage
+        assert_eq!(usage_too_old("1.5.21\n").as_deref(), Some("1.5.21"));
+        assert_eq!(usage_too_old("1.5.9").as_deref(), Some("1.5.9"), "按数比，不按字");
+        assert_eq!(usage_too_old("agy 1.4.12 (abc)").as_deref(), Some("1.4.12"));
+        for new in ["1.5.22", "1.5.26\n", "1.10.0", "2.0.0", "agy version 1.6.1"] {
+            assert_eq!(usage_too_old(new), None, "{new}");
+        }
+        // 读不出版本：照样去问
+        for unknown in ["", "agy", "build 7f3a", "1.5", "v1.5.21"] {
+            assert_eq!(usage_too_old(unknown), None, "{unknown:?}");
+        }
     }
 
     #[test]

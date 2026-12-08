@@ -603,7 +603,7 @@ else no "cxa ls：$(printf '%s' "$out" | head -n 4)"; fi
 # Antigravity（agy）：添加账号（服务器上没有路由器、只配置了内置代理）、第一次用时探测这个版本的 agy 设了开关时把登录存进数据目录里的文件
 # （在临时的数据目录里跑一次 acp --login，不联网）、服务器上登录（agy 打出 Google 的登录网址：cca 给出在 Mac 上运行的 login-page 那一行，
 # 带别名、节点和节点摘要；授权码贴回这里交给 agy，换 token 经账号的端口）、启动（--gemini_dir 是账号自己的数据目录，经账号的端口，
-# 会话写进共享的 ~/.gemini）、查额度（打印模式的 /usage，经账号的端口；每组的本周额度各记一份每周用量）、aga 是 cca agy 的简写。
+# 会话写进共享的 ~/.gemini）、查额度（agy usage 子命令，经账号的端口；每组的本周额度各记一份每周用量）、aga 是 cca agy 的简写。
 # 假的 agy 就是回归里那一个（cca-test 的角色 fake-agy，tests/tool/fake/agy.rs：标记文件、记录都在它的 CCA_T，这里是 ${D}），外面包一层
 # 记下参数和环境
 { echo '#!/bin/sh'; echo "D='$D' KT='$KT'"; cat <<'S'; } > "$D/bin/agy"
@@ -642,7 +642,7 @@ out=$(CCA_SKIP_CHECK=1 COLUMNS=160 "$C" agy usage 2>&1); rc=$?
 if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qE 'Gemini Pro · 5 小时 +13% ' && printf '%s' "$out" | grep -qE 'Gemini Pro · 本周 +75% ' &&
 	grep -q "AGY-USAGE-AS dave@example.com https_proxy=http://127.0.0.1:$AP" "$D/agy.log" && [ "$(stat -c %a "$AGD/usage-weeks.json" 2>/dev/null)" = 600 ] &&
 	kt check -f j="$AGD/usage-weeks.json" '[(g["id"], g["name"], [w["peak"] for w in g["weeks"]]) for g in j["groups"]] == [("gemini-pro-week", "Gemini Pro", [75])]' 2>/dev/null; then
-	ok "cca agy usage：经账号的端口让 agy 自己查（打印模式的 /usage），表里是几组额度；有本周额度的那一组记进每周用量（usage-weeks.json，600）"
+	ok "cca agy usage：经账号的端口让 agy 自己查（agy usage 子命令），表里是几组额度；有本周额度的那一组记进每周用量（usage-weeks.json，600）"
 else no "cca agy usage（退出码 ${rc}）：$(printf '%s' "$out" | tail -n 3)；$(head -c 300 "$AGD/usage-weeks.json" 2>&1)"; fi
 out=$("$H/.local/bin/aga" ls 2>&1)
 if printf '%s' "$out" | grep -qE 'dave +dave@example\.com +已登录 +US-A' && ! printf '%s' "$out" | grep -qE 'carol|alice' && [ "$(get "$AP")" = cca-linux-ok ]; then ok "aga ls：列的是 Antigravity 账号（dave 登录着）；dave 的端口也通"

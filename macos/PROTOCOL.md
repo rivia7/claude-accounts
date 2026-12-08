@@ -841,14 +841,14 @@ App 自动刷新时另带 `CCA_USAGE_POLL=App 的进程号`（3.8.0 起）：带
 - 窗口：Claude 有 `five_hour`、`seven_day`、`seven_day_opus`、`seven_day_sonnet`、`seven_day_oauth_apps`；Codex 只有 `five_hour`、`seven_day`，
   另有 `credits`（`{"hasCredits": true, "unlimited": false, "balance": "12.5"}`）和 `reset_credits`（`{"availableCount": 2, "next_expires_epoch": …, …}`）。
 - Antigravity（`cca agy usage --json`，文档带 `"tool": "agy"`）没有固定的几个窗口：条目里没有 `five_hour`、`seven_day` 这些字段，额度在
-  `quota_groups`（没有数据时为 null）：agy 自己查到的几组额度（打印模式的 `/usage`），`[{"name", "description", "buckets": [...]}]`，每个额度
+  `quota_groups`（没有数据时为 null）：agy 自己查到的几组额度（`agy usage`，1.5.22 起有；以前是打印模式的 `/usage`，回的一样），`[{"name", "description", "buckets": [...]}]`，每个额度
   agy 给的几项原样：`id`、`name`、`description`、`window`（agy 的叫法，比如 `5h`、`weekly`）、`slot`（cca 认出的窗口：`five_hour` | `seven_day`，
   认不出为 null；App 照它摆、叫法和别的工具一样，不认 agy 的叫法；3.6.10 及以前的 cca 没有这一项）、`disabled`（停用了，不显示百分比）、
   `remaining_fraction`、`remaining_amount`（没有百分比时可能有：还剩几次）；cca 另加和用量窗口一样的四项：`utilization`（用了百分之几，
   `100 × (1 − remaining_fraction)`，两位小数；没有百分比为 null）、`resets_at`（agy 给的 UTC 时间，原样）、`resets_epoch`（认不出为 null）、
   `reset`。agy 没给的几项为 null。`quota_description` 是 agy 对这些额度的说明（没有为 null）。agy 账号的 `error_code` 另有这几种意思：
-  `auth`（agy 要重新登录：它打出了登录网址，cca 马上停掉它）、`unsupported`（打印模式还不认 `/usage` 的旧版 agy，`agy update` 升级后再试）、
-  `error`（`error_detail` 是 agy 的原话）。`_gui state` 里 agy 账号的 `usage` 是缓存里的这些（3.6.10 及以前的 cca 一直是 null）。
+  `auth`（agy 要重新登录：它说要登录，或者打出了登录网址、cca 马上停掉它；刷新登录时网络出错的不算，是 `error`）、`unsupported`（还没有 `agy usage` 的旧版 agy，`agy update` 升级后再试；`error_detail` 是装的版本或者 agy 的原话）、
+  `error`（`error_detail` 是 agy 的原话，或者 cca 说的「刷新登录时网络出错（登录不一定失效）：原因」）。`_gui state` 里 agy 账号的 `usage` 是缓存里的这些（3.6.10 及以前的 cca 一直是 null）。
   App 怎么显示：账号页一组一块，每组照 Claude 的样子画 5 小时、本周；侧栏、菜单栏面板、总览卡片的小条写各组里同一个窗口用得最多的那个；
   算不算额度用完（总览、账号页那句话、菜单栏图标的标记）看用得最少的那个：一组一般是一类模型，一组用完了别的组的模型照样能用。
   App 里不放 agy 给的英文：组名的 `… models` 写成“… 模型”、` and ` 写成顿号（`QuotaGroup.displayName`），组和额度的 `description`、

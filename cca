@@ -6224,7 +6224,7 @@ cmd_usage() {   # cca [codex] usage [账号…] [--json]（CCA_USAGE_JOBS：最�
 	# 自己的进程号 CCA_USAGE_POLL，PROTOCOL 3.1）
 	[ -z "${CCA_EVENTS:-}" ] || trap 'py remote-usage-poll "$?" "${CCA_USAGE_POLL:-}" "$CCA_EVENTS" >/dev/null 2>&1' EXIT
 	need_bin
-	[ "$TOOL" != agy ] || agy_guard   # agy 的额度由 agy 自己查（打印模式的 /usage）：它读的登录要是账号自己目录里的那一份
+	[ "$TOOL" != agy ] || agy_guard   # agy 的额度由 agy 自己查（agy usage 子命令）：它读的登录要是账号自己目录里的那一份
 	if [ ${#wanted[@]} -gt 0 ]; then
 		for q in "${wanted[@]}"; do
 			key=$(py resolve "$q") || exit 1

@@ -2006,7 +2006,7 @@ if sect 10f2; then
 # 10f2. Antigravity（agy）账号：单独的账号表 agy.json，和 Claude、Codex 共用端口池；每个账号一个数据目录（--gemini_dir），
 # 设了 AGY_CLI_FORCE_FILE_TOKEN_STORAGE（和以前的 SSH_CONNECTION）让 agy 把登录 token 存进数据目录里的文件（不进钥匙串；cca 先在
 # 临时目录里探测这个版本确实这样，按程序缓存）；~/.gemini 里白名单上的条目共享；登录页在账号专属的 Chrome 里打开，授权码照常从 fd 3 问、
-# 交给 agy；cca agy usage 让 agy 自己查额度（打印模式的 /usage）；没有第三方 API 账号和桌面 App。这一节最后删掉 agy 的账号和 agy.json
+# 交给 agy；cca agy usage 让 agy 自己查额度（agy usage 子命令，不用打印模式）；没有第三方 API 账号和桌面 App。这一节最后删掉 agy 的账号和 agy.json
 # （后面的用例照没用过 agy 写）
 G="$H/.gemini"; AGJ="$H/.cca/agy.json"
 alast() { lastline "$1" agy.log; }
@@ -2085,10 +2085,10 @@ run cca agy mail forget >/dev/null 2>&1
 kill "$MBP" 2>/dev/null; wait "$MBP" 2>/dev/null; MBP=""
 if [ -f "$T/scutil.keep" ]; then mv "$T/scutil.keep" "$T/scutil.txt"; else rm -f "$T/scutil.txt"; fi
 mv "$T/osascript.keep" osascript.log
-n_p=$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log)
+n_p=$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log); n_v=$(grep -cx "ARGS: --version" agy.log)
 out=$(run COLUMNS=120 cca agy usage 2>&1); rc=$?
-agy_ucwd=$(sed -n 's/^AGY-USAGE tty=.* cwd=\(.*\) @ .*$/\1/p' agy.log | tail -n 1)
-ok "cca agy usage：经账号的端口让 agy 自己查（打印模式的 /usage）：账号自己的数据目录，登录存成文件的开关，不顺带自动更新，没有控制终端（要授权码时读不到用户的键盘），工作目录是用完就删的空目录；探测结果照用缓存" '[ $rc -eq 0 ] && grep -qx "ARGS: --gemini_dir=$AG -p /usage --output-format json" agy.log && alast ENV | grep -q "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22 https_proxy=http://192.0.2.10:7902 " && alast ENV | grep -q "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_CLI_DISABLE_AUTO_UPDATE=true " && grep -q "AGY-USAGE tty=no auto_update=true cwd=.*/cca-agy-usage\.[a-z0-9_]* @ $AG$" agy.log && [ -n "$agy_ucwd" ] && [ ! -e "$agy_ucwd" ] && grep -q "AGY-USAGE-AS alice@example.com https_proxy=http://192.0.2.10:7902" agy.log && [ "$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log)" = "$n_p" ]'
+agy_ucwd=$(sed -n 's/^AGY-USAGE tty=.* cwd=\(.*\) log=.* @ .*$/\1/p' agy.log | tail -n 1)
+ok "cca agy usage：先问版本（1.5.22 起才有 agy usage），再经账号的端口让 agy 自己查（agy usage 子命令，不用打印模式）：账号自己的数据目录，登录存成文件的开关，不顺带自动更新，没有控制终端（要授权码时读不到用户的键盘），工作目录是用完就删的空目录，日志写在同一个临时目录里（不进账号的数据目录）；探测结果照用缓存" '[ $rc -eq 0 ] && [ "$(grep -cx "ARGS: --version" agy.log)" = $((n_v + 1)) ] && grep -qE "^ARGS: --gemini_dir=$AG --log-file=.*/cca-agy-usage\.[a-z0-9_]*/agy\.log usage --output-format json$" agy.log && alast ENV | grep -q "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22 https_proxy=http://192.0.2.10:7902 " && alast ENV | grep -q "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_CLI_DISABLE_AUTO_UPDATE=true " && grep -qE "AGY-USAGE tty=no auto_update=true cwd=.*/cca-agy-usage\.[a-z0-9_]* log=.*/cca-agy-usage\.[a-z0-9_]*/agy\.log @ $AG$" agy.log && [ -n "$agy_ucwd" ] && [ ! -e "$agy_ucwd" ] && [ ! -e "$AG/antigravity-cli/log/cli-usage.log" ] && grep -q "AGY-USAGE-AS alice@example.com https_proxy=http://192.0.2.10:7902" agy.log && [ "$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log)" = "$n_p" ]'
 ok "cca agy usage 的表格：一个额度一行（组名 · 窗口，和 Claude 的叫法一样：5 小时、本周；agy 的桶名 …Limit Remaining 写在「已用」旁边会被看反，不显示），用了多少、什么时候重置；账号和套餐只写在第一行，停用的写不可用；查到的存进 usage.json，每组的本周额度各记一份每周用量（usage-weeks.json，600：有本周额度的只有 Gemini Pro 这一组，按本周额度那个桶的 id 认）" 'printf "%s" "$out" | grep -qE "alice@example.com +Pro +Gemini Pro · 5 小时 +13% +2小时[0-9]+分后" && printf "%s" "$out" | grep -qE "^ +Gemini Pro · 本周 +75% +周" && printf "%s" "$out" | grep -qE "^ +Claude · 5 小时 +95% +1小时[0-9]+分后" && printf "%s" "$out" | grep -qE "^ +Gemini Flash +不可用" && ! printf "%s" "$out" | grep -q "Remaining" && [ "$(printf "%s" "$out" | grep -c "alice@example.com")" = 1 ] && [ -f "$AGD/usage.json" ] && [ "$(stat -f %Lp "$AGD/usage-weeks.json")" = 600 ] && "$TESTBIN" check -f "j=$AGD/usage-weeks.json" "j[\"version\"] == 1 and \"weeks\" not in j and [(g[\"id\"], g[\"name\"], [w[\"peak\"] for w in g[\"weeks\"]]) for g in j[\"groups\"]] == [(\"gemini-pro-week\", \"Gemini Pro\", [75])]"'
 # 受限地区照 Antigravity 的名单（Google 的，和 Claude、OpenAI 的不一样）：出口在摩尔多瓦不拿账号去查，委内瑞拉照样查
 mkdir -p "$T/loc"; n_au=$(grep -c "^AGY-USAGE " agy.log)
@@ -2103,21 +2103,30 @@ ok "cca agy ls：登录着的账号后面和 Claude、Codex 一样写 5h … · 
 echo "quota service unavailable" > "$T/agy_usage_error"
 out=$(run COLUMNS=160 cca agy usage 2>&1); rc=$?
 rm -f "$T/agy_usage_error"
-ok "agy 回 ERROR：用上次存下的额度，第一行后面注明原因（agy 的原话）和多久以前" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "Gemini Pro · 5 小时 +13% .*查询失败：quota service unavailable；缓存（1 分钟前）"'
-mv "$AG/antigravity-cli/antigravity-oauth-token" "$T/agy-token.bak"; n_u=$(grep -c "^ARGS: --gemini_dir=$AG -p /usage" agy.log)
+ok "agy usage 出错（stderr 上一行 Error: …）：用上次存下的额度，第一行后面注明原因（agy 的原话）和多久以前" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "Gemini Pro · 5 小时 +13% .*查询失败：quota service unavailable；缓存（1 分钟前）"'
+mv "$AG/antigravity-cli/antigravity-oauth-token" "$T/agy-token.bak"; n_u=$(grep -c " usage --output-format json$" agy.log)
 out=$(run cca agy usage --json 2>/dev/null); rc=$?
 mv "$T/agy-token.bak" "$AG/antigravity-cli/antigravity-oauth-token"
-ok "agy 账号没登录：不起 agy（它会等 60 秒的登录），说还没登录、退出码 1" '[ $rc -ne 0 ] && printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"login\" and d[\"accounts\"][0][\"source\"] == \"none\" and d[\"accounts\"][0][\"quota_groups\"] is None" && [ "$(grep -c "^ARGS: --gemini_dir=$AG -p /usage" agy.log)" = "$n_u" ]'
-touch "$T/agy_usage_auth"; t0=$(date +%s)
-out=$(run COLUMNS=160 cca agy usage 2>&1); rc=$?; t1=$(date +%s)   # 160 列：备注那一行放得下整句（窄的终端里照别的表格一样截短）
+ok "agy 账号没登录：不起 agy，说还没登录、退出码 1" '[ $rc -ne 0 ] && printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"login\" and d[\"accounts\"][0][\"source\"] == \"none\" and d[\"accounts\"][0][\"quota_groups\"] is None" && [ "$(grep -c " usage --output-format json$" agy.log)" = "$n_u" ]'
+touch "$T/agy_usage_auth"
+out=$(run COLUMNS=160 cca agy usage 2>&1); rc=$?   # 160 列：备注那一行放得下整句（窄的终端里照别的表格一样截短）
 rm -f "$T/agy_usage_auth"
-ok "agy 要重新登录（打出登录网址、等着授权）：马上停掉它，说登录已失效，网址不给出来；用上次的额度" '[ $((t1 - t0)) -lt 20 ] && [ $rc -eq 0 ] && printf "%s" "$out" | grep -q "登录已失效（比如改过密码）：cca agy login alice@example.com 重新登录" && ! printf "%s" "$out" | grep -q "accounts.google.com" && gone "fake_agy fake-agy --gemini_dir=.* -p /usage"'
-touch "$T/agy_usage_old"; out=$(run cca agy usage --json 2>/dev/null); rm -f "$T/agy_usage_old"
-ok "打印模式还不认 /usage 的旧版 agy（当成一句话回答）：说这个版本查不了、升级后再试" 'printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"unsupported\" and d[\"accounts\"][0][\"error\"] == \"这个版本的 Antigravity 查不了用量（agy update 升级后再试）\" and d[\"accounts\"][0][\"source\"] == \"cache\""'
+ok "agy 说要登录（Please sign in…：登录被拒、token 作废了）：说登录已失效；用上次的额度" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "登录已失效（比如改过密码）：cca agy login alice@example.com 重新登录" && printf "%s" "$out" | grep -qE "Gemini Pro · 5 小时 +13% "'
+touch "$T/agy_usage_net"
+out=$(run cca agy usage --json 2>/dev/null)
+rm -f "$T/agy_usage_net"
+ok "agy 说要登录、这一次的日志里却说刷新 token 时网络出错：不算登录失效，说网络出错和日志里的原因；用上次的额度" 'printf "%s" "$out" | jok "(lambda a: a[\"error_code\"] == \"error\" and a[\"error_detail\"].startswith(\"刷新登录时网络出错（登录不一定失效）：Post \") and \"proxyconnect\" in a[\"error_detail\"] and a[\"source\"] == \"cache\")(d[\"accounts\"][0])"'
+touch "$T/agy_usage_url"; t0=$(date +%s)
+out=$(run COLUMNS=160 cca agy usage 2>&1); rc=$?; t1=$(date +%s)
+rm -f "$T/agy_usage_url"
+ok "agy 打出登录网址、等着授权（打印模式那样）：马上停掉它，说登录已失效，网址不给出来" '[ $((t1 - t0)) -lt 20 ] && [ $rc -eq 0 ] && printf "%s" "$out" | grep -q "登录已失效（比如改过密码）：cca agy login alice@example.com 重新登录" && ! printf "%s" "$out" | grep -q "accounts.google.com" && gone "fake_agy fake-agy --gemini_dir=.* usage"'
+echo 1.5.21 > "$T/agy_version"; n_u=$(grep -c " usage --output-format json$" agy.log)
+out=$(run cca agy usage --json 2>/dev/null); rm -f "$T/agy_version"
+ok "没有 agy usage 的旧版 agy（1.5.22 以前）：问过版本就不起它，说这个版本查不了、升级后再试（不退回打印模式）" 'printf "%s" "$out" | jok "(lambda a: a[\"error_code\"] == \"unsupported\" and a[\"error\"] == \"这个版本的 Antigravity 查不了用量（agy update 升级后再试）\" and \"1.5.21\" in a[\"error_detail\"] and a[\"source\"] == \"cache\")(d[\"accounts\"][0])" && [ "$(grep -c " usage --output-format json$" agy.log)" = "$n_u" ] && ! grep -q "^ARGS: .* -p " agy.log'
 touch "$T/agy_usage_hang"; t0=$(date +%s)
 out=$(run CCA_USAGE_TIMEOUT=2 cca agy usage --json 2>/dev/null); t1=$(date +%s)
 rm -f "$T/agy_usage_hang"
-ok "agy 一直不回：到点（CCA_USAGE_TIMEOUT）连同它起的进程一起停掉，说查询超时" '[ $((t1 - t0)) -lt 15 ] && printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"timeout\"" && gone "fake_agy fake-agy --gemini_dir=.* -p /usage"'
+ok "agy 一直不回：到点（CCA_USAGE_TIMEOUT）连同它起的进程一起停掉，说查询超时" '[ $((t1 - t0)) -lt 15 ] && printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"timeout\"" && gone "fake_agy fake-agy --gemini_dir=.* usage"'
 edit_table 'j["kimi"] = {"base_url": "https://api.example.com/v1"}' "$AGJ"
 n_args=$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log)
 out=$(run cca agy @alice --version 2>&1 </dev/null); rc=$?
@@ -2153,10 +2162,10 @@ rm -f "$H/.cca/agy/probe2.json"; agy_old=$(cat "$H/.cca/agy/probe.json")
 touch "$T/agy_keychain"; n_p=$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log)
 out=$(run CCA_TTY="$(ans)" cca agy @alice --version 2>&1); rc=$?
 ok "像 1.5.16（钥匙串没锁时 SSH 会话不算数，认开关）、以前的 cca 记下的探测结果（probe.json）说不存文件：设着开关重新探测，照常启动；probe.json 原样留着（降级回去的 cca 启动 agy 时不设开关，照旧停下）" '[ $rc -eq 3 ] && [ "$(grep -c "^ARGS: --gemini_dir=.*cca-agy-probe" agy.log)" = $((n_p + 1)) ] && cfgok "(lambda p: p[\"files\"] is True)(json.load(open(\"$H/.cca/agy/probe2.json\")))" && [ "$(cat "$H/.cca/agy/probe.json")" = "$agy_old" ]'
-rm -f "$H/.cca/agy/probe.json" "$H/.cca/agy/probe2.json"; touch "$T/agy_noswitch"; n_args=$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log); n_u=$(grep -c "^ARGS: --gemini_dir=$AG -p /usage" agy.log)
+rm -f "$H/.cca/agy/probe.json" "$H/.cca/agy/probe2.json"; touch "$T/agy_noswitch"; n_args=$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log); n_u=$(grep -c " usage --output-format json$" agy.log)
 out=$(run CCA_TTY="$(ans)" cca agy @alice --version 2>&1); rc=$?; out2=$(run cca agy usage 2>&1); rc2=$?
 rm -f "$T/agy_keychain" "$T/agy_noswitch" "$H/.cca/agy/probe.json" "$H/.cca/agy/probe2.json"
-ok "换了新版的 agy、开关和 SSH_CONNECTION 都不让它把登录存进文件（各账号会共用钥匙串里的同一份）：停止，不启动，也不查用量" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "不再把登录存进账号自己的目录" && [ "$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log)" = "$n_args" ] && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "不再把登录存进账号自己的目录" && [ "$(grep -c "^ARGS: --gemini_dir=$AG -p /usage" agy.log)" = "$n_u" ]'
+ok "换了新版的 agy、开关和 SSH_CONNECTION 都不让它把登录存进文件（各账号会共用钥匙串里的同一份）：停止，不启动，也不查用量" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "不再把登录存进账号自己的目录" && [ "$(grep -c "^ARGS: --gemini_dir=$AG --version" agy.log)" = "$n_args" ] && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "不再把登录存进账号自己的目录" && [ "$(grep -c " usage --output-format json$" agy.log)" = "$n_u" ]'
 echo mallory@example.com > "$T/agy_login_as"
 out=$(run CCA_TTY="$(ans good-ag2 n)" cca agy login alice 2>&1); rc=$?
 ok "cca agy login：先退出原来的登录（删掉 token）；登成了别的邮箱就不用，问过之后不继续" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "登录的是 mallory@example.com，不是 alice@example.com"'

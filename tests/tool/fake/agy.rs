@@ -6,10 +6,13 @@
 //! 读一行：读到头说 login cancelled、退出码 1；授权码（或整个网址里的 code）以 good 开头算成功（不是就报错再问），token 写进
 //! antigravity-cli/antigravity-oauth-token（id_token_email 取 CCA_ACCOUNT 里的邮箱，一次性的 $CCA_T/agy_login_as 模拟登错号，
 //! $CCA_T/agy_noemail 时不写邮箱，档位取 $CCA_T/agy_tier），说 Logged in as 邮箱.；换 token 时的代理记进 agy.log。
-//! -p /usage --output-format json 照 1.5.16 回额度（一行 JSON，额度在 command.data；按 token 里的邮箱取 $CCA_T/agy_usage/<邮箱>.json，
-//! 没有就用一份默认的，重置时间按现在算），agy.log 里记 AGY-USAGE（有没有控制终端、自动更新关没关、工作目录）；没有 token 或者
-//! $CCA_T/agy_usage_auth 时像没登录一样在 stderr 上打出登录网址、等 60 秒；$CCA_T/agy_usage_error（内容是原因）回 ERROR；
-//! $CCA_T/agy_usage_old 像不认 /usage 的旧版本，当成一句话回答（没有 command）；$CCA_T/agy_usage_hang 一直不回。
+//! 不带 --gemini_dir 的 --version 打印版本：$CCA_T/agy_version 里写的，没有是 1.5.26。--log-file=文件（全局参数，写在子命令前面）换掉
+//! 日志的位置。usage --output-format json 照 1.5.26 回额度（一行 JSON，和打印模式的 /usage 一样，额度在 command.data；按 token 里的
+//! 邮箱取 $CCA_T/agy_usage/<邮箱>.json，没有就用一份默认的，重置时间按现在算），agy.log 里记 AGY-USAGE（有没有控制终端、自动更新关没关、
+//! 工作目录、日志在哪）；出错时只在 stderr 上说一行 Error: …、退出码 1：没有 token 或者 $CCA_T/agy_usage_auth 时说要登录（Please sign in…，
+//! 马上退出）；$CCA_T/agy_usage_net 也这样说，另在日志里写一句刷新 token 时网络出错；$CCA_T/agy_usage_error 的内容当原因。
+//! $CCA_T/agy_version 比 1.5.22 旧时像没有这个子命令的版本（unexpected argument）；$CCA_T/agy_usage_url 像要人登录的旧做法（stderr 上
+//! 打出登录网址、等 60 秒）；$CCA_T/agy_usage_hang 一直不回。
 //! --prompt-interactive=题目是模型检测（cca agy fingerprint）的一道题：交给 fp.rs 的 `agy`（照 $CCA_T/fp_map 写对话记录、等 Ctrl+C）。
 //! 其余（包括 cca 带着 --gemini_dir 传进来的 --version）当作一次会话：装机标识不是正好 36 个字符就重新生成（像真的），写共享的会话、历史、技能，
 //! 设置用临时文件 + 改名保存；交互的会话（不是 --version、打印模式、子命令）像 agy 画状态栏（`statusline`：--settings 或者 settings.json
@@ -37,26 +40,38 @@ pub fn run(a: &[String]) -> R<i32> {
     let log = |s: &str| append_text(&join(&[&t, "agy.log"]), &format!("{s}\n"));
     let mut args: Vec<String> = a.to_vec();
     let (mut g, mut gd) = (join(&[&home_dir(), ".gemini"]), false);
-    while args.first().is_some_and(|x| x.starts_with("--gemini_dir") || x.starts_with("--gemini-dir")) {
+    let mut log_file: Option<String> = None;
+    while args.first().is_some_and(|x| ["--gemini_dir", "--gemini-dir", "--log-file"].iter().any(|f| x.starts_with(f))) {
         let x = args.remove(0);
-        gd = true;
-        if let Some((_, v)) = x.split_once('=') {
-            g = v.to_string();
-        } else if !args.is_empty() {
-            g = args.remove(0);
+        let v = match x.split_once('=') {
+            Some((_, v)) => v.to_string(),
+            None if !args.is_empty() => args.remove(0),
+            None => continue,
+        };
+        if x.starts_with("--log-file") {
+            log_file = Some(v);
+        } else {
+            gd = true;
+            g = v;
         }
     }
     let cli = join(&[&g, "antigravity-cli"]);
     makedirs(&join(&[&cli, "log"]))?;
+    let version = mark(&t, "agy_version")?.filter(|v| !v.is_empty()).unwrap_or_else(|| "1.5.26".to_string());
     if args.first().map(String::as_str) == Some("--version") && !gd {
-        print("1.5.5");
+        print(&version);
         return Ok(0);
     }
     if args.len() >= 2 && args[0] == "acp" && args[1] == "--login" {
         return login(&t, &g, &cli, &log);
     }
-    if args.len() >= 2 && args[0] == "-p" && args[1] == "/usage" {
-        return usage(&t, &g, &cli, &log);
+    if args.first().map(String::as_str) == Some("usage") {
+        if older(&version, "1.5.22") {
+            // 没有这个子命令的版本：像 1.5.26 不认的词那样说（更早的版本到底怎么做说不准，cca 先问版本、不起它）
+            err_out("Error: unexpected argument \"usage\".\nPrompts are read only from -p/--print, -i/--prompt-interactive, or stdin, so this argument would have been ignored.\n");
+            return Ok(2);
+        }
+        return usage(&t, &g, &cli, log_file.as_deref(), &log);
     }
     // 模型检测（cca agy fingerprint）的一道题：交互的会话，题目经 --prompt-interactive= 给（fp.rs）
     if let Some(prompt) = args.iter().find_map(|x| x.strip_prefix("--prompt-interactive=")) {
@@ -460,31 +475,48 @@ fn err_out(text: &str) {
     let _ = err.flush();
 }
 
-/// `-p /usage --output-format json`：让 agy 自己查额度（打印模式）
-fn usage(t: &str, g: &str, cli: &str, log: &dyn Fn(&str) -> R<()>) -> R<i32> {
+/// 版本号 a 比 b 旧（按数一段一段比；认不出的段当 0）
+fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.trim().split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) < parts(b)
+}
+
+/// `usage --output-format json`（1.5.22 起的子命令，照 1.5.26）：让 agy 自己查额度，不开会话。日志写进 --log-file 指的文件
+/// （没有时是数据目录的 antigravity-cli/log/ 下）；出错时只在 stderr 上说一行 Error: …、退出码 1，stdout 什么都没有
+fn usage(t: &str, g: &str, cli: &str, log_file: Option<&str>, log: &dyn Fn(&str) -> R<()>) -> R<i32> {
     // 有没有控制终端：/dev/tty 打不打得开
     let tty = if std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").is_ok() { "yes" } else { "no" };
-    log(&format!("AGY-USAGE tty={tty} auto_update={} cwd={} @ {g}", env_or("AGY_CLI_DISABLE_AUTO_UPDATE", "unset"), getcwd()?))?;
+    let logp = log_file.map(str::to_string).unwrap_or_else(|| join(&[cli, "log", "cli-usage.log"]));
+    log(&format!(
+        "AGY-USAGE tty={tty} auto_update={} cwd={} log={logp} @ {g}",
+        env_or("AGY_CLI_DISABLE_AUTO_UPDATE", "unset"),
+        getcwd()?
+    ))?;
+    append_text(&logp, "I1208 00:00:00.000000       1 common.go:196] Launching CLI mode\n")?;
     let tokp = join(&[cli, "antigravity-oauth-token"]);
     while mark(t, "agy_usage_hang")?.is_some() {
         sleep(0.1);
     }
-    if !exists(&tokp) || mark(t, "agy_usage_auth")?.is_some() {
-        err_out(
-            "Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&state=st-usage\n\n\
-             Waiting for authentication (timeout 60s)...\nOr, paste the authorization code here and press Enter:\n",
-        );
+    if mark(t, "agy_usage_url")?.is_some() {
+        // 要人登录的旧做法（打印模式的 /usage 这样）：打出登录网址、等 60 秒
+        err_out("Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&state=st-usage\n");
         sleep(60.0);
-        err_out("Error: authentication timed out.\nerror: authentication failed or timed out\n");
-        answer("ERROR", "authentication failed or timed out", None, "", "");
+        err_out("Error: timed out waiting for authentication\n");
         return Ok(1);
     }
-    if mark(t, "agy_usage_old")?.is_some() {
-        answer("SUCCESS", "", None, "I cannot look up your quota from here.", &uuid4());
-        return Ok(0);
+    let net = mark(t, "agy_usage_net")?.is_some();
+    if !exists(&tokp) || net || mark(t, "agy_usage_auth")?.is_some() {
+        if net {
+            append_text(
+                &logp,
+                "W1208 00:00:00.000000     251 browser.go:256] token refresh failed due to network error: Post \"https://oauth2.googleapis.com/token\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n",
+            )?;
+        }
+        err_out("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n");
+        return Ok(1);
     }
     if let Some(bad) = mark(t, "agy_usage_error")? {
-        answer("ERROR", if bad.is_empty() { "quota service unavailable" } else { &bad }, None, "", "");
+        err_out(&format!("Error: {}\n", if bad.is_empty() { "quota backend is unavailable" } else { &bad }));
         return Ok(1);
     }
     let token = load_json(&tokp)?;

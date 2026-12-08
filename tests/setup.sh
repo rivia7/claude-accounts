@@ -1032,10 +1032,12 @@ S
 # 读到头说 login cancelled、退出码 1；授权码（或整个网址里的 code）以 good 开头算成功（不是就报错再问），token 写进
 # antigravity-cli/antigravity-oauth-token（id_token_email 取 CCA_ACCOUNT 里的邮箱，一次性的 $CCA_T/agy_login_as 模拟登错号，
 # $CCA_T/agy_noemail 时不写邮箱，档位取 $CCA_T/agy_tier），说 Logged in as 邮箱.；换 token 时的代理记进 agy.log。
-# -p /usage --output-format json 照 1.5.16 回额度（一行 JSON，额度在 command.data；按 token 里的邮箱取 $CCA_T/agy_usage/<邮箱>.json，
-# 没有就用一份默认的，重置时间按现在算），agy.log 里记 AGY-USAGE（有没有控制终端、自动更新关没关、工作目录）；没有 token 或者 $CCA_T/agy_usage_auth 时
-# 像没登录一样在 stderr 上打出登录网址、等 60 秒；$CCA_T/agy_usage_error（内容是原因）回 ERROR；$CCA_T/agy_usage_old 像不认 /usage
-# 的旧版本，当成一句话回答（没有 command）；$CCA_T/agy_usage_hang 一直不回
+# 不带 --gemini_dir 的 --version 打印 $CCA_T/agy_version（没有是 1.5.26）；--log-file=文件 换掉日志的位置。
+# usage --output-format json 照 1.5.26 回额度（一行 JSON，和打印模式的 /usage 一样，额度在 command.data；按 token 里的邮箱取 $CCA_T/agy_usage/<邮箱>.json，
+# 没有就用一份默认的，重置时间按现在算），agy.log 里记 AGY-USAGE（有没有控制终端、自动更新关没关、工作目录、日志在哪）；出错时只在 stderr 上说一行
+# Error: …：没有 token 或者 $CCA_T/agy_usage_auth 时马上说要登录（Please sign in…），$CCA_T/agy_usage_net 也这样说、另在日志里写刷新 token 时网络出错，
+# $CCA_T/agy_usage_error 的内容当原因；agy_version 比 1.5.22 旧时像没有这个子命令（unexpected argument）；$CCA_T/agy_usage_url 打出登录网址、
+# 等 60 秒；$CCA_T/agy_usage_hang 一直不回
 # 其余（包括 cca 带着 --gemini_dir 传进来的 --version）当作一次会话：装机标识不是正好 36 个字符就重新生成（像真的），写共享的会话、历史、技能，设置用临时文件 + 改名保存；
 # 交互的会话（不是 --version、打印模式、子命令）像 agy 画一次状态栏：--settings 或 settings.json 里的 statusLine.command 用 sh -c 跑（stdin 是状态栏的 JSON，
 # plan_tier 取 $CCA_T/agy_plan_tier；$CCA_T/agy_states 一行画一次，可以带 conv=会话 id、usd=花费、reply（先往会话库里加一次回复）、ctx=、quota=、model=：
