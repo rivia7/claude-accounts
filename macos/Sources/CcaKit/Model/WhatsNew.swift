@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.12", title: "Gemini 的额度改用 agy usage 查", points: [
+            .init(symbol: "gauge.with.dots.needle.33percent",
+                  text: "查 Gemini 账号的额度时，cca 改用 Antigravity 自带的 agy usage，不再开一次打印模式问 /usage。查到的 5 小时、每周的额度和以前一样，总览、终端里的 cca agy usage 和手机上看到的也一样。"),
+            .init(symbol: "network",
+                  text: "刷新登录时网络出了问题，现在照实说「刷新登录时网络出错（登录不一定失效）」，不再当成登录失效、让你重新登录。"),
+            .init(symbol: "desktopcomputer",
+                  text: "Antigravity 要 1.5.22 以上，旧版会提示先更新它。更新电脑上的 cca 就行，手机上的 App 和 Team 的服务器都不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.11", title: "一步一步做的任务，不再每做完一步就通知一次", points: [
             .init(symbol: "bell.slash",
                   text: "在一个会话里让脚本一步一步另起 cca 的会话时（比如 Antigravity 的任务每一步跑一次 cca agy），以前里面每做完一步，都当成外面那个会话「做完了」推到手机、在 Mac 上弹出来。现在里面另起的不算外面那个会话的，Claude Code、Codex 也一样。"),
