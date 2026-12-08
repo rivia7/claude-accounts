@@ -4,6 +4,7 @@
 //!
 //! 只能在进程内测的几处在辅助程序自己的单元测试里（cargo test），下面各留了一行说它在哪。
 
+use kit::check::assert_has;
 use kit::harness::{Ctx, Module};
 use kit::json::{self, Style, Value};
 use kit::sandbox::{email_of, ident, ran, Ran, Sandbox};
@@ -474,7 +475,11 @@ fn usage_weeks_view(t: &mut Ctx) {
     assert_eq!(field("partial"), [false, true, false, false].map(Value::from));
     assert_eq!(field("resets"), [0, 0, 1, 0].map(Value::from));
     assert_eq!(shown.last().expect("一周都没有")["last_epoch"], Value::from(now - 60.0));
-    assert_eq!(v["summary"], obj! { "weeks" => 3, "average_percent" => 87, "maxed" => 2, "under_half" => 1 });
+    assert_has(
+        &v["summary"],
+        obj! { "weeks" => 3, "average_percent" => 87, "maxed" => 2, "under_half" => 1 },
+        "统计不算还没过完的这一周",
+    );
     // 缓存的用量比记下的每周用量新（Claude 账号：Claude Code 自己的缓存比 cca 记的新）：只在内存里并进来，文件不动
     let claims = obj! {
         "email" => key,
@@ -497,11 +502,19 @@ fn usage_weeks_view(t: &mut Ctx) {
     let v = view();
     let got: Vec<Value> = v["weeks"].list().iter().map(|x| list![&x["end_epoch"], &x["current"], &x["partial"]]).collect();
     assert_eq!(got, [list![now - d, false, false], list![now + 6.0 * d, true, false]]);
-    assert_eq!(v["summary"], obj! { "weeks" => 1, "average_percent" => 80, "maxed" => 0, "under_half" => 0 });
+    assert_has(
+        &v["summary"],
+        obj! { "weeks" => 1, "average_percent" => 80, "maxed" => 0, "under_half" => 0 },
+        "重置后重新计时：上一周算过完了",
+    );
     // 最近 12 周都没有记录
     save(list![week(now - 20.0 * w, 50, 0, 0, None, None)]);
     assert_eq!(view()["weeks"], list![]);
-    assert_eq!(view()["summary"], obj! { "weeks" => 0, "average_percent" => Value::Null, "maxed" => 0, "under_half" => 0 });
+    assert_has(
+        &view()["summary"],
+        obj! { "weeks" => 0, "average_percent" => Value::Null, "maxed" => 0, "under_half" => 0 },
+        "最近 12 周都没有记录：没有平均",
+    );
 }
 
 /// Claude Code 的用量缓存（cachedUsageUtilization）比 usage.json 新时：它没有 model_scoped，照 usage.json 有哪几个模型从它的 limits 补上

@@ -5,6 +5,7 @@
 //!
 //! 只能在进程内测的几处在辅助程序自己的单元测试里（cargo test），下面各留了一行说它在哪。
 
+use kit::check::assert_has;
 use kit::harness::{self, Ctx, Module};
 use kit::json::{self, Obj, Style, Value};
 use kit::proc::{Cmd, Stdio};
@@ -251,12 +252,6 @@ fn merged(base: &Value, extra: &Value) -> Value {
 /// `{k: d[k] for k in keys}`（没有这个键就 panic）
 fn pick(d: &Value, keys: &[&str]) -> Value {
     Value::Obj(Obj::from_pairs(keys.iter().map(|k| (k.to_string(), d[*k].clone())).collect()))
-}
-
-/// d 里有 want 写的那几项、值一样（没有这个键就 panic），d 里别的键不管（给界面的对象只加字段）
-#[track_caller]
-fn assert_has(d: &Value, want: Value, why: &str) {
-    assert_eq!(pick(d, &keys(&want)), want, "{why}");
 }
 
 /// `list(x)` / `for p in x`：对象给的是键，数组给的是各项
@@ -2726,7 +2721,11 @@ fn account(t: &mut Ctx) {
     let weeks = a["weeks"].list();
     assert!(truthy(&last(&a["weeks"])["current"]) && !weeks[..weeks.len() - 1].iter().any(|w| truthy(&w["current"])));
     assert_eq!(last(&a["days"])["date"], v("2026-11-13"));
-    assert_eq!(last(&a["days"])["tokens"], obj! { "input" => 2000, "output" => 200, "cache_read" => 0, "cache_write" => 0 });
+    assert_has(
+        &last(&a["days"])["tokens"],
+        obj! { "input" => 2000, "output" => 200, "cache_read" => 0, "cache_write" => 0 },
+        "按天的那一项也带 token",
+    );
     assert_eq!(a["unpriced_models"], list!["claude-other", "claude-unknown-1"], "移除了的设备的不算");
     let devs = &a["devices"];
     assert_eq!(
@@ -2747,13 +2746,13 @@ fn account(t: &mut Ctx) {
     assert_eq!(devs[1]["summary"]["weeks_usd"], v(3.0), "bob-mini：现在的 2 + 以前那把 key 的 1（之后的 9 不重复计）");
     assert_eq!(fsum(&devs[0]["days_usd"]), 15.0);
     assert_eq!(devs[0]["weeks_usd"].list().len(), 13);
-    assert_eq!(
-        a["sync"],
+    assert_has(
+        &a["sync"],
         obj! {
             "state" => "ok", "message" => Value::Null, "checked_epoch" => NOW - 100.0, "hub" => "team",
             "missing" => list![obj! { "name" => "dan-air", "used_epoch" => NOW - 3600.0 }],
         },
-        "30 天以前用过的不提；经 Team 的服务器"
+        "30 天以前用过的不提；经 Team 的服务器",
     );
     let x = cv.account("codex", "alice@example.com", Value::Null, Given::Team);
     assert_eq!(list![&x["summary"]["weeks_usd"], col(&x["devices"], "name")], list![4.0, list!["alice-mbp"]], "工具分开");
@@ -2831,14 +2830,12 @@ fn account(t: &mut Ctx) {
         list![false, list![]],
         "认不出的不算进合计（3.9.8～3.9.12 算了）；这台设备记下的身份都是账号表里的账号的：没有不在账号表里的"
     );
-    assert_eq!(
-        list![&devs[0]["diag"], &devs[1]["diag"]],
-        list![
-            obj! { "cca" => Value::Null, "claude_code" => Value::Null, "claude_code_old" => false, "why" => list![] },
-            Value::Null
-        ],
-        "这台设备总有诊断（没有 local.json 的 diag 时是空的）；旧版 cca 的设备没有"
+    assert_has(
+        &devs[0]["diag"],
+        obj! { "cca" => Value::Null, "claude_code" => Value::Null, "claude_code_old" => false, "why" => list![] },
+        "这台设备总有诊断（没有 local.json 的 diag 时是空的）",
     );
+    assert_eq!(devs[1]["diag"], Value::Null, "旧版 cca 的设备没有诊断");
     assert_eq!(t["scan"]["state"], v("ready"));
     let quota = obj! { "weeks" => list![obj! { "start_epoch" => NOW - 2.0 * DAY, "end_epoch" => NOW + 5.0 * DAY }] };
     let q = fx.view().account("claude", "alice@example.com", quota, Given::Team);
@@ -3110,15 +3107,15 @@ fn diag(t: &mut Ctx) {
     let a = cv.account("claude", "alice(alice@example.com)", Value::Null, Given::Team);
     let devs = &a["devices"];
     assert_eq!(names(devs), list!["alice-mbp", "bob-mini", "carol-air"], "没有这个账号的数据的不列，最近有回复认不出账号的也不列");
-    assert_eq!(
-        named(devs, "alice-mbp")["diag"],
+    assert_has(
+        &named(devs, "alice-mbp")["diag"],
         obj! { "cca" => "3.6.0", "claude_code" => "2.1.330", "claude_code_old" => false, "why" => list![&recent] },
-        "30 天以前的不提"
+        "30 天以前的不提",
     );
-    assert_eq!(
-        named(devs, "bob-mini")["diag"],
+    assert_has(
+        &named(devs, "bob-mini")["diag"],
         obj! { "cca" => "3.6.0", "claude_code" => "2.1.316", "claude_code_old" => true, "why" => list![why(2.0 * DAY, old)] },
-        "命令行里还在用旧版的 Claude Code：cca 照旧标出来（App 不显示）"
+        "命令行里还在用旧版的 Claude Code：cca 照旧标出来（App 不显示）",
     );
     assert_eq!(named(devs, "carol-air")["diag"], Value::Null);
     assert_eq!(col(devs, "used"), list![true, true, true], "列出来的都用过这个账号");
@@ -3185,10 +3182,10 @@ fn models(t: &mut Ctx) {
     );
     assert_almost(model_usd(&a["models"], "weeks"), a["summary"]["weeks_usd"].f64(), 7, "各个模型的近 12 周加起来是合计");
     assert_almost(model_usd(&a["models"], "days"), a["summary"]["days_usd"].f64(), 7, "各个模型的近 30 天加起来是合计");
-    assert_eq!(
-        a["models"][0]["weeks"]["tokens"],
+    assert_has(
+        &a["models"][0]["weeks"]["tokens"],
         obj! { "input" => 5000, "output" => 500, "cache_read" => 0, "cache_write" => 0 },
-        "账号的带 token"
+        "账号的带 token",
     );
     let devs = &a["devices"];
     let mine = &named(devs, "alice-mbp")["models"];
@@ -3202,10 +3199,10 @@ fn models(t: &mut Ctx) {
         ]
     );
     assert_eq!(last(&by_model(mine, "days")), &list![Value::Null, 0.0, 0, 0], "近 30 天这台设备的都按模型记下了");
-    assert_eq!(
-        mine[0]["weeks"]["tokens"],
+    assert_has(
+        &mine[0]["weeks"]["tokens"],
         obj! { "input" => 4000, "output" => 400, "cache_read" => 0, "cache_write" => 0 },
-        "设备的也带 token：这台设备的那一份（bob-mini 的 1000 / 100 不在里面）"
+        "设备的也带 token：这台设备的那一份（bob-mini 的 1000 / 100 不在里面）",
     );
     assert_eq!(
         by_model(&named(devs, "bob-mini")["models"], "weeks"),
@@ -3235,15 +3232,15 @@ fn models(t: &mut Ctx) {
         by_model(&t["devices"][1]["models"], "weeks"),
         list![list!["claude-opus-5-5", 2.0, 1, 0], list![Value::Null, 1.0, 1, 0]]
     );
-    assert_eq!(
-        t["models"][0]["weeks"]["tokens"],
+    assert_has(
+        &t["models"][0]["weeks"]["tokens"],
         obj! { "input" => 5000, "output" => 500, "cache_read" => 0, "cache_write" => 0 },
-        "cost_total 的也带 token：各账号加起来（折合金额页按模型列输入、输出）"
+        "cost_total 的也带 token：各账号加起来（折合金额页按模型列输入、输出）",
     );
-    assert_eq!(
-        t["me"]["models"][0]["days"]["tokens"],
+    assert_has(
+        &t["me"]["models"][0]["days"]["tokens"],
         obj! { "input" => 4000, "output" => 400, "cache_read" => 0, "cache_write" => 0 },
-        "me 的是各账号里这台设备的那一份"
+        "me 的是各账号里这台设备的那一份",
     );
     assert_eq!(t["devices"][1]["models"][0]["weeks"]["tokens"]["input"].i64(), 1000, "设备菜单里别的设备的也带");
     // 价格表里还没有的新版本（claude-haiku-5-6）：那一行带 priced_as（按哪个模型的标价估算的）；有自己的标价的、没有公开价格的、
@@ -3296,10 +3293,10 @@ fn cache_hit_rate(t: &mut Ctx) {
         "按模型的也有（bob-mini 的没有按模型记下）"
     );
     assert_eq!(mhit(&a["models"], "days"), list![list![OPUS, 0.8], list![Value::Null, 1.0]]);
-    assert_eq!(
-        a["models"][0]["weeks"]["tokens"],
+    assert_has(
+        &a["models"][0]["weeks"]["tokens"],
         obj! { "input" => 2800, "output" => 20, "cache_read" => 1100, "cache_write" => 100 },
-        "和同一段的 tokens 对得上"
+        "和同一段的 tokens 对得上",
     );
     assert_eq!(mhit(&named(&a["devices"], "alice-mbp")["models"], "days"), list![list![OPUS, 0.8]], "设备的按模型的也有");
     cv.account("codex", "alice@example.com", Value::Null, Given::Team);

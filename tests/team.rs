@@ -7,6 +7,7 @@
 //! “不是 Team 的同步服务器的 HTTPS 服务”在这里是这个进程里的一条线（NotTeam）。服务器的状态文件（state.json、team-docs.json、
 //! keys.json、cost-slots.json）照原来那样直接读、直接改：两份服务器写的是同一个样子。
 
+use kit::check::first_cols;
 use kit::fleet::{self, ident, CliSession, Device, Server, ServerOpts, SESSION_PID, T0, WAIT};
 use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module};
@@ -397,11 +398,6 @@ fn split_lines(out: &str) -> Vec<String> {
     parts
 }
 
-/// 一行里的前 n 栏。辅助程序给 bash 的行是 tab 隔开的几栏，新的栏只往后面加：断言只比要看的前几栏，栏数不写死
-fn cols(line: &str, n: usize) -> Vec<&str> {
-    line.split('\t').take(n).collect()
-}
-
 /// team-config check 开头固定的几行（Team 的编号、名字、改了几项、去掉几个账号、文件的 SHA-256、新加和改了的节点定义有几个、
 /// 信任的转发中转变宽时的摘要和问同意时说的那句），再往下一行一种改动。辅助程序在开头加了行（bash 的 `team_config_apply` 也照着读），改这一个数
 const CHECK_HEAD: usize = 8;
@@ -549,10 +545,9 @@ fn admin_local(t: &mut Ctx) {
         list![&rows["kind"], teams],
         list!["team_list", list![list![tid, "测试组", "admin", "local", Value::Null, "studio"]]]
     );
-    let listed = lines(&admin, &["team-list"]);
     assert_eq!(
-        (listed.len(), cols(&listed[0], 9)),
-        (1, vec![tid, "测试组", "admin", "-", "local", "-", "-", "-", "-"]),
+        first_cols(&admin.ok(&["team-list"]), 9),
+        [tid, "测试组", "admin", "-", "local", "-", "-", "-", "-"],
         "没有的栏写 -"
     );
     // 建到一半被打断（目录有了、还没记进 index.json）的也认得出来
@@ -607,7 +602,7 @@ fn lifecycle(t: &mut Ctx) {
     let host = format!("127.0.0.1:{}", srv.port);
     assert_eq!(doc(&admin, tid).0, 1, "接上以后管理员自己这台也取到了配置");
     assert_eq!(load(&admin, tid), ["1"]);
-    assert_eq!(lines(&admin, &["team-sync"]), [format!("{tid}\t测试组\tok\t2\t")]);
+    assert_eq!(first_cols(&admin.ok(&["team-sync"]), 5), [tid, "测试组", "ok", "2", ""]);
     let listing = devices(&admin, tid);
     assert_eq!(
         list![
@@ -774,8 +769,7 @@ fn lifecycle(t: &mut Ctx) {
             "spec" => list!["joined", "spec", false, 1],
         }
     );
-    let listed = lines(&admin, &["team-list"]);
-    assert_eq!((listed.len(), cols(&listed[0], 9)), (1, vec![tid, "测试组", "admin", host.as_str(), "ok", "2", "3", "-", "-"]));
+    assert_eq!(first_cols(&admin.ok(&["team-list"]), 9), [tid, "测试组", "admin", host.as_str(), "ok", "2", "3", "-", "-"]);
     assert_eq!(
         list![&rows["bob-mini"]["have"], &rows["bob-mini"]["grants"], &rows["studio"]["grants"]],
         list![Value::Null, obj! { "claude" => list!["alice@example.com"] }, "all"]
@@ -803,14 +797,14 @@ fn lifecycle(t: &mut Ctx) {
     let out = admin.ok(&["team-devices", tid]);
     let listing: Vec<&str> = out.split('\n').collect();
     assert_eq!(
-        (listing[0], &cols(listing[4], 8)[2..]),
+        (listing[0], &first_cols(listing[4], 8)[2..]),
         ("0", &["joined", "0 个账号", "1", "-", row["problem"].str(), "member"][..]),
         "第一行是别名锁定着没有；第 8 栏是角色（3.6.15 起）"
     );
     assert_eq!(lines(&admin, &["team-revoke", "apply", tid, "no-proof"]), ["no-proof"]);
     // 改授权、改映射：发布以后设备同步到新的一版
     assert_eq!(lines(&admin, &["team-grant", tid, "bob-mini", "+claude:bob@example.com"]), ["2 个账号"]);
-    assert_eq!(lines(&bob, &["team-sync", &tid[..6]]), [format!("{tid}\t测试组\tok\t2\t")]);
+    assert_eq!(first_cols(&bob.ok(&["team-sync", &tid[..6]]), 5), [tid, "测试组", "ok", "2", ""]);
     let (_, d) = doc(&bob, tid);
     assert_eq!(
         list![&d["accounts"], proxy_names(&d)],
@@ -833,7 +827,7 @@ fn lifecycle(t: &mut Ctx) {
         "管理员自己的和 bob 的变了，spec 的没变"
     );
     assert_eq!(lines(&admin, &["team-map", tid, "codex", "carol@example.com", "-"]), ["2"], "从 Team 里去掉一个账号");
-    assert_eq!(lines(&bob, &["team-sync"]), [format!("{tid}\t测试组\tok\t5\t")]);
+    assert_eq!(first_cols(&bob.ok(&["team-sync"]), 5), [tid, "测试组", "ok", "5", ""]);
     assert_eq!(
         doc(&bob, tid).1["accounts"],
         obj! { "claude" => obj! { "alice@example.com" => "US-E", "bob@example.com" => "US-B" } }
@@ -997,7 +991,7 @@ fn rename(t: &mut Ctx) {
     let m1 = &aligned[0].1;
     assert_eq!(list![&m1["name"], &m1["joined"], m1.get("proof")], list!["bob-mini", &m0["joined"], &m0["proof"]], "{f}");
     assert_eq!(device(), "bob-host");
-    assert_eq!(lines(&bob, &["team-sync"]), [format!("{tid}\t测试组\tok\t1\t")]);
+    assert_eq!(first_cols(&bob.ok(&["team-sync"]), 5), [tid, "测试组", "ok", "1", ""]);
     assert_eq!(device(), "bob-mini");
     // 改：这边记着的、服务器上的都是新名字；服务器上还是那把公钥，加入的时间、认证码照旧
     assert_eq!(lines(&admin, &["team-rename", tid, "bob-mini", "小王的 MacBook"]), ["bob-mini", "小王的 MacBook", ""]);
@@ -1009,7 +1003,7 @@ fn rename(t: &mut Ctx) {
     assert_eq!(list![&m2["name"], &m2["joined"], m2.get("proof")], list!["小王的 MacBook", &m0["joined"], &m0["proof"]], "{f}");
     // 设备下次同步配置时跟着改（配置本身没变：序号照旧）
     assert_eq!(device(), "bob-mini");
-    assert_eq!(lines(&bob, &["team-sync"]), [format!("{tid}\t测试组\tok\t1\t")]);
+    assert_eq!(first_cols(&bob.ok(&["team-sync"]), 5), [tid, "测试组", "ok", "1", ""]);
     assert_eq!(device(), "小王的 MacBook");
     let listing = devices(&admin, tid);
     assert!(find(&listing["devices"], "dev", dev_b)["problem"].is_null(), "改过名字以后对一遍照样核对得了它的公钥");
@@ -1035,7 +1029,7 @@ fn rename(t: &mut Ctx) {
     // 管理员自己这台：team.json 里的名字一起改
     assert_eq!(lines(&admin, &["team-rename", tid, "studio", "studio-2026"]), ["studio", "studio-2026", ""]);
     assert_eq!(fsx::read_json(td.join("team.json"))["device"].str(), "studio-2026");
-    assert_eq!(lines(&admin, &["team-sync"]), [format!("{tid}\t测试组\tok\t1\t")]);
+    assert_eq!(first_cols(&admin.ok(&["team-sync"]), 5), [tid, "测试组", "ok", "1", ""]);
     assert_eq!(fsx::read_json(td.join("team.json"))["device"].str(), "studio-2026", "同步配置时服务器说的也是它");
     // 还没加入的：只改这边记着的；它照邀请里的（改名之前的）名字加入，对一遍时服务器上换成改好的
     let (link_c, dev_c) = invite(&admin, tid, "carol", &[]);
@@ -2986,7 +2980,7 @@ fn nodes(t: &mut Ctx) {
                B\tclaude.ai\t203.0.113.1\tUS\tSJC\nB\twww.cloudflare.com\t198.51.100.1\tUS\tSJC\n";
     let r = admin.run_with(&["team-node-verdict"], txt, &[]);
     assert_eq!(r.code, 3);
-    let marks: Vec<Vec<&str>> = splitlines(&r.out).into_iter().map(|x| x.split('\t').take(2).collect()).collect();
+    let marks: Vec<Vec<&str>> = splitlines(&r.out).into_iter().map(|x| first_cols(x, 2)).collect();
     assert_eq!(marks, [["flag", "A"], ["!", "A"], ["flag", "B"], ["!", "B"]]);
     let with_c = format!("{txt}C\tclaude.ai\t-\tcurl: (7) refused\nC\ttcp\tclosed\n");
     let r = admin.run_with(&["team-node-verdict"], &with_c, &[]);

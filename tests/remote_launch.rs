@@ -7,6 +7,7 @@
 //! 启动器起的会话里的“cca”是假客户端（启动器的 CCA_SELF 指着它）：它一启动报一行 `<ready 行 列 … args=[…]>`，看得到起它的参数；
 //! 环境、当前目录让它 `run` 一下 env、pwd 看。
 
+use kit::check::{assert_has, first_cols};
 use kit::fleet::{Device, Team};
 use kit::fsx::{self, wait_for};
 use kit::harness::{Ctx, Module};
@@ -159,9 +160,9 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     a.ok(&["remote-allow", &pid, "control"]);
     assert_eq!(a.ok(&["remote-allow", &pid, "launch", "on"]), "phone\n");
     assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 0);
-    // 最后一列：在哪个 Team 的服务器上配的（bash 打开远程启动前照它数这台手机能用几个模板）
+    // 几栏：配对编号、名字、是不是手机、能做什么、远程启动、在哪个 Team 的服务器上配的（bash 打开远程启动前照它数这台手机能用几个模板）、远程管理
     let show = a.ok(&["remote-allow", "--show", "phone"]);
-    assert_eq!(show, format!("{pid}\tphone\t1\tcontrol\t1\t{}\t0\n", fx.team.id));
+    assert_eq!(first_cols(&show, 7), [pid.as_str(), "phone", "1", "control", "1", fx.team.id.as_str(), "0"]);
 
     let mut l = launcher(&a);
     let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher());
@@ -187,7 +188,7 @@ fn a_phone_launches_a_session(t: &mut Ctx) {
     assert!(r.code == 0 && r.err.contains("已经在运行"), "{r:?}");
     assert_eq!(a.run(&["remote-launcher", "serve", "--if-down"]).err, "");
     let list_doc = parsed(&a.ok(&["remote-list", "--local", "--json"]));
-    assert_eq!(list_doc["launcher"], obj! { "running" => true, "templates" => 1, "peers" => 1 });
+    assert_has(&list_doc["launcher"], obj! { "running" => true, "templates" => 1, "peers" => 1 }, "启动器在跑");
     assert_eq!(list_doc["peers"].list()[0]["launch"], Value::Bool(true));
 
     // 起一个：挑 alice、带开场白。回的是新会话的编号；它在列表里，接得上
@@ -578,7 +579,10 @@ fn a_machine_launches_a_session(t: &mut Ctx) {
     let (id, digest) = template(&a, "修 bug", work.to_str().expect("UTF-8"), &["--model", "opus"]);
     // 不是手机也能打开（要能看和操作：显示配对码的这一头默认就是）
     assert_eq!(a.ok(&["remote-allow", &pid, "launch", "on"]), "mac\n");
-    assert_eq!(a.ok(&["remote-allow", "--show", "mac"]), format!("{pid}\tmac\t0\tcontrol\t1\t{}\t0\n", fx.team.id));
+    assert_eq!(
+        first_cols(&a.ok(&["remote-allow", "--show", "mac"]), 7),
+        [pid.as_str(), "mac", "0", "control", "1", fx.team.id.as_str(), "0"]
+    );
     // 远程管理只给手机
     let r = a.run(&["remote-allow", &pid, "manage", "on"]);
     assert!(r.code != 0 && r.err.contains("不是手机"), "{r:?}");
@@ -722,7 +726,10 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert!(r.code != 0 && r.err.contains("先让它能看和操作"), "{r:?}");
     a.ok(&["remote-allow", &pid, "control"]);
     assert_eq!(a.ok(&["remote-allow", &pid, "manage", "on"]), "phone\n");
-    assert_eq!(a.ok(&["remote-allow", "--show", "phone"]), format!("{pid}\tphone\t1\tcontrol\t0\t{}\t1\n", fx.team.id));
+    assert_eq!(
+        first_cols(&a.ok(&["remote-allow", "--show", "phone"]), 7),
+        [pid.as_str(), "phone", "1", "control", "0", fx.team.id.as_str(), "1"]
+    );
     // 启动器要接着它（远程启动没开也要）；bash 分开说两样
     assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 0);
     assert_eq!(a.run(&["remote-launcher", "wanted", "launch"]).code, 1);
