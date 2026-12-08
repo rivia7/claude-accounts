@@ -295,7 +295,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `devices` 是账号页有没有「设备」一节（3.4）：账号经某台服务器同步（`hub` 不是 null）：Team 给的账号、那个 Team 的服务器这台设备用得了
   （取到了配置、接上了服务器，4.14），config.json 里没写 `"presence": false`。同样没有对应的 `can_why`：没有就不显示这一节、不调 `devices`；旧版 cca 没有这一项，当作没有。
   `api_key` 是能不能记下 / 显示 / 复制 API key（4.10）：新版 cca 的所有账号都是 true；旧版 cca 没有这一项，当作不能，不显示入口。
-  `cost` 是账号页有没有「折合金额」一节、折合金额页里有没有这一行：Claude、Codex 的官方账号和 Antigravity 的账号（工具的 `features.cost`；Antigravity 3.7.2 起），
+  `cost` 是账号页有没有「折合金额」一节、折合金额页里有没有这一行：Claude、Codex、Antigravity 的账号（工具的 `features.cost`；Antigravity 3.7.2 起；第三方 API 账号 4.0.12 以后也有：只有这台设备的，不经 Team 同步，4.0.12 及以前是 false），
   config.json 里没写 `"cost": false`。没登录的也是 true（照样显示以前记下的）。同样没有对应的 `can_why`；旧版 cca 没有这一项，当作没有。
   `mail` 是账号页有没有「邮箱」一节（4.11，邮箱助手；交出去的是登录链接）：只有 Claude 的官方账号、账号表里写了邮箱时为 true（和 `hello.mail` 一起把关）。
   `mail_code`（3.8.1 起）是 ChatGPT、Gemini 的官方账号有没有这一节（交出去的是验证码：复制到这台 Mac 的剪贴板）：账号表里写了邮箱时为 true（和 `hello.mail`、`hello.mail_code` 一起把关）；
@@ -583,8 +583,8 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 这台设备自己的账号位置不动；账号表的先后变了，端口、路由器、启动器的颜色照旧不变，`base_order`。Team 的列表不变时不再排：用户自己调过的先后留着）。
 名字里的 `policy` 是以前维护者的映射（3.6.0 去掉了）留下的叫法，没有改。
 
-`cost_total`（顶层，折合金额页的页头）：所有账号的折合金额加起来；3.9.8 起也加上不在账号表里、cca 管过的账号（`removed`）。
-3.9.8～3.9.12 还加上了认不出是哪个账号的（`unattributed.cost`，`unattributed.counted`），3.9.13 起不加：合计只算 cca 管过的账号。config.json 里写了 `"cost": false`、没有 Claude、Codex、Antigravity 的官方账号时为 null
+`cost_total`（顶层，折合金额页的页头）：所有账号的折合金额加起来（4.0.12 以后含第三方 API 账号的）；3.9.8 起也加上不在账号表里、cca 管过的账号（`removed`）。
+3.9.8～3.9.12 还加上了认不出是哪个账号的（`unattributed.cost`，`unattributed.counted`），3.9.13 起不加：合计只算 cca 管过的账号。config.json 里写了 `"cost": false`、没有 Claude、Codex、Antigravity 的账号（4.0.12 及以前只看官方账号）时为 null
 （旧版 cca 没有这个字段，同样当作 null）。
 
 ```json
@@ -682,9 +682,9 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
     App 说明这几台的没有算进来；没有为 `[]`，旧版 cca 没有这一项，当作 `[]`。传过、没有这种用量的设备不在这里，也不在 `cost.devices[]` 里。
 - `removed[]`（3.9.8 起；以前的 cca 没有，当作 `[]`）：不在账号表里、cca 管过的账号（删掉的、Team 不再分配而移出的）的用量，
   一个启用了的工具一项（照 claude、codex、agy 的先后；最近 12 周里哪台设备都没有请求的工具没有这一项）。cca 管过的（3.9.13 起）：在这台设备的账号表里
-  待过（cca 记着，删掉以后也留着，docs/dev/cost.md「cca 管过的账号」）、Team 不再分配而移出账号列表的、Team 给过的；Antigravity 的都是（只从 cca 记下的运行认出）。
+  待过（cca 记着，删掉以后也留着，docs/dev/cost.md「cca 管过的账号」）、Team 不再分配而移出账号列表的、Team 给过的；Antigravity 的、第三方 API 账号的（4.0.12 以后）都是（只从 cca 记下的运行、会话认出）。
   不经 cca 直接登录的、记不出邮箱的不算（3.9.8～3.9.12 算了：那时也含它们）。`tool`；`emails`：邮箱（小写、排好序；账号表里这个工具列着的邮箱不算）；
-  `accounts`：一共几个账号（3.9.13 起就是 `emails` 的个数；3.9.8～3.9.12 另加记不出邮箱的身份，一个身份算一个；这台设备的身份和别的设备传来的
+  `accounts`：一共几个账号（3.9.13 起就是 `emails` 的个数，4.0.12 以后另加第三方 API 账号：它们没有邮箱，不在 `emails` 里；3.9.8～3.9.12 另加记不出邮箱的身份，一个身份算一个；这台设备的身份和别的设备传来的
   同一个邮箱算一个）；`cost`：和账号的 `cost` 一样的样子（`weeks[]` 按日历周切，`devices[]` 是用过它们的设备，
   这台设备用过时在最前）。有这台设备上的；3.9.11 起还有以前经 Team 同步过（cca 接入过：这台设备记着它的同步状态）、现在不在账号表里的账号
   在别的设备上的那几份：这台设备照样从服务器取别的设备传的、自己的不再传，最近 14 周哪台设备都没有传过的不再取；关掉了设备统计时没有
@@ -713,8 +713,8 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - `first_epoch`、`last_epoch`：算进来的第一条、最后一条回复的时间（整秒）。`usd`、`requests`、`unpriced_requests`、`tokens`、`cache_hit` 的意思和账号的
   `summary` 一样，只算这个会话的：补缺口补上的金额、token 也在里面（docs/dev/cost.md「补缺口」），`gap_usd` 是其中补的多少（补的不加请求数）；
   `cache_hit` 没有输入时为 null。
-- `accounts[]`：这个会话用过的账号（会话里可以换账号），金额多的在前，各项加起来是这个会话的：`account` 是账号表里的键（不是这个工具在 cca 里的官方账号
-  时为 null），`email` 是会话记录里写的账号（认不出是谁的为 null，`account` 也是 null）。
+- `accounts[]`：这个会话用过的账号（会话里可以换账号），金额多的在前，各项加起来是这个会话的：`account` 是账号表里的键（不是这个工具在 cca 里的账号
+  时为 null；第三方 API 账号 4.0.12 以后也有），`email` 是会话记录里写的账号（认不出是谁的为 null，`account` 也是 null；第三方 API 账号的为 null）。
 - `models[]`：金额多的前 3 个模型，一项的意思同账号的 `models[]`（`priced_as`：价格表里还没有、按同系列的标价估算的新模型）。
 - App 的「会话用量」照它按工具分组列这台 Mac 上的会话：请求都用的没有公开价格的模型（`usd` 是 0、`unpriced_requests` 等于 `requests`）时金额写「没有公开价格」，
   `models[]` 里有带 `priced_as` 的时金额前面加「≈」；`account` 是 null 的写「无法识别账号」（有 `email` 时写邮箱）。
@@ -982,7 +982,7 @@ cca 问这个账号走的那台服务器（账号的 `hub`：给它的那个 Tea
   顶层的 `state`、`message`、`checked_epoch` 是其中最要紧的那一台的（`error`、`waiting`、`ok`、`skipped` 依次）；
   旧版 cca 没有 `hubs`。每个账号的同步状态在 `_gui state` 的 `cost.sync`。
 - 退出码：0 统计好了（同步失败也是 0，看 `sync`）；1 没统计成（`fail` 事件的 `code` 是 `cost_unavailable`，`message` 是原因，比如读不了、
-  另一个统计一直没结束）；2 用不了（`cost_off`：config.json 里写了 `"cost": false`，或者没有 Claude、Codex、Antigravity 的官方账号）。
+  另一个统计一直没结束）；2 用不了（`cost_off`：config.json 里写了 `"cost": false`，或者没有 Claude、Codex、Antigravity 的账号；4.0.12 及以前只看官方账号）。
 - App 何时运行：`hello.cost` 有、`cost_total` 不是 null 时，看得见金额（折合金额页、账号页的「折合金额」）时每 5 分钟一次，
   看不见时每 30 分钟一次（低优先级；用户 15 分钟没碰电脑、过热时不跑）；`scan.state` 是 `never` 时马上跑一次。用户点「刷新」时带 `--now`，不降优先级。
   会话结束、`cca usage`、`cca devices` 时 cca 自己也会在后台统计（最多 5 分钟一次），App 看 `cost/` 里那几个文件变了就重读 `state`（见 1）。
@@ -1008,11 +1008,11 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 `cca [codex|agy] cost [账号…] [--days] [--json]`：在终端里看折合金额（按账号、按模型的请求数、token、金额，按周，`--days` 按天；docs/dev/cost.md「在终端里看」）。
 只读（和 `_gui state` 一样不现读会话记录），App 不用它。`--json` 给脚本：`{"version": 1, "kind": "cost", "tool": "claude", "generated_epoch": …,
 "accounts": [{"alias": "alice", "email": "alice@example.com", "cost": {…}}], "cost_total": {…}}`：`cost`、`cost_total` 和 2.2 里的一样，`accounts` 只有这个工具
-开着折合金额的官方账号（带账号时只有那几个，照给的先后）。不带账号的那张表里，不在账号表里的这个工具的账号（2.2 的 `cost_total.removed`：这台设备上的，3.9.11 起
+开着折合金额的账号（第三方 API 账号 4.0.12 以后也有，`email` 是空的；带账号时只有那几个，照给的先后）。不带账号的那张表里，不在账号表里的这个工具的账号（2.2 的 `cost_total.removed`：这台设备上的，3.9.11 起
 还有以前经 Team 同步过的在别的设备上的）
 在最后并成一行「不在列表里的账号」，算进合计，表下面说一句是哪些（3.9.8 起）；认不出是哪个账号的不分工具，表下面说一句它有多少、未计入
-（3.9.8～3.9.12 说连同它一共多少）。退出码：0；1 账号不对（不认识、第三方 API 账号）、参数不对；2 用不了（`fail` 事件的 `cost_off`：
-折合金额关着、没有这三种工具的官方账号、还没装好）。
+（3.9.8～3.9.12 说连同它一共多少）。退出码：0；1 账号不对（不认识的；4.0.12 及以前第三方 API 账号也是）、参数不对；2 用不了（`fail` 事件的 `cost_off`：
+折合金额关着、没有这三种工具的账号、还没装好）。
 
 `cca [codex|agy] cost sessions [账号…] [--limit N] [--sort time|usd] [--json]`（2026-12-01 起）：在终端里看这台设备上每个会话各花了多少（会话用量，docs/dev/cost.md「每个会话的用量」）。
 只读，App 不用它（App 用 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）。只列这个工具的会话，默认最后一条回复新的在前；`--sort usd`（2026-12-03 起）

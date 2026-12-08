@@ -545,11 +545,19 @@ object DemoAccounts {
         return today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)).atStartOfDay(zone).toEpochSecond().toDouble()
     }
 
-    /** 第三方 API 账号：没有套餐、订阅的用量（头像是钥匙），卡片上写它的模型；接口连得上 */
+    /**
+     * 第三方 API 账号：没有套餐、订阅的用量（头像是钥匙），卡片上写它的模型；接口连得上。折合金额（4.0.12 以后的 cca 才算）：经这个接口用的
+     * Claude 模型照官方 API 的价格折算，按日历的周算，只有这台电脑的（不经 Team 同步）
+     */
     private fun api(now: Double): Map<String, Any?> =
         mapOf(
             "id" to id(7), "tool" to "claude", "name" to "API", "kind" to "api", "login" to "api", "plan" to "", "tier" to "", "busy" to false,
-            "model" to "model-x", "net" to mapOf("result" to "api_ok", "at" to roundAway(now - 2 * 3600), "source" to "launch"),
+            "model" to "claude-sonnet-5-5", "net" to mapOf("result" to "api_ok", "at" to roundAway(now - 2 * 3600), "source" to "launch"),
+            "cost" to cost(
+                2.2, 2, calendarWeekEnd(now), now, 4.6, listOf(0.912, 0.918),
+                models = listOf(DemoModel("claude-sonnet-5-5", 1.0)),
+                devices = listOf(DemoDevice("studio-mac", STUDIO, true, 1.0, false, now - 240)),
+            ),
         )
 
     /** ChatGPT 的 Go 套餐（entry），这台电脑自己的；出口有问题（在不支持的地区，WebRTC 也可能泄露） */

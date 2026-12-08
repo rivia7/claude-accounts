@@ -333,7 +333,8 @@ struct CostNoteLine: View {
     }
 }
 
-/// 账号页的「折合金额」（在「每周用量」下面；cca 说这个账号有（`can.cost`）、cca 也有折合金额时才显示）：
+/// 账号页的「折合金额」（官方账号的在「每周用量」下面，第三方 API 账号的在 API key 下面；cca 说这个账号有（`can.cost`）、cca 也有
+/// 折合金额时才显示）：
 /// 这个账号（所有设备加起来，或者只算设备菜单里选的那一台）最近 12 周每周、最近 30 天每天按官方 API 的价格折成多少美元。不是实际花费：订阅不按这个收费。
 /// 标题右边是多久以前统计的、看哪台设备、按周 / 按日（这两个和折合金额页共用）和「刷新」。图下面一行是统计（鼠标指着一根柱子时换成那一项的细节），
 /// 再下面按模型分开列（CostModelList），然后是同步的提示，显示细节时多几行（token、没有公开价格的模型、从什么时候开始有记录、上次同步）；最下面一直有一行小字：
@@ -382,7 +383,7 @@ struct CostSection: View {
         }
         SectionAction(model.costRefreshing ? "刷新中…" : "刷新", systemImage: "arrow.clockwise") { model.refreshCost() }
             .disabled(model.costRefreshing)
-            .help("立即统计，并与这个账号的其他设备同步")
+            .help(account.isAPI ? "立即统计（第三方 API 账号只在这台设备上统计）" : "立即统计，并与这个账号的其他设备同步")
     }
 
     // MARK: 内容

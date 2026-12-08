@@ -272,6 +272,8 @@ fun AccountName(row: HostedAccount, machines: Boolean, modifier: Modifier = Modi
                 Text(group, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else if (a.plan.isNotEmpty()) {
                 PlanBadge(a.plan, a.tier)
+            } else if (a.isAPI) {
+                Tag("第三方 API", Glyph.Key, Brand.blue) // 同账号页的标签（折合金额页上的第三方 API 账号）
             }
             if (machines && !row.shared) Text(row.peer.name, style = Type.caption, color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

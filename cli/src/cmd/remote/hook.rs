@@ -409,14 +409,17 @@ fn codex_done(d: &Dict, source: Option<&str>) -> Option<Note> {
     Some(Note::new("Codex 做完了", subtitle(&d.str("cwd").unwrap_or_default()), body))
 }
 
-/// `remote-hook --codex [--run 账号目录名 进程号] [--then 用户的 notify] JSON`：Codex 的 notify（codex.rs 的 `codex_launch_args` 经 -c 加的），
-/// JSON 是 Codex 加在最后的那一个参数。--then 是用户自己在 config.toml 里写的 notify（JSON 的字符串数组）：照 Codex 的做法接着起它
-/// （同一份 JSON 加在最后），不等它。--run 是状态栏开着时加的（cca 的账号目录名、run_account 的进程号）：推完通知以后接着算这次运行
-/// 花了多少（meter/codex.rs 的 `on_turn`）。没有 --run 的旧写法也认（换版本以前启动、还开着的会话）
+/// `remote-hook --codex [--run|--mark 账号目录名 进程号] [--then 用户的 notify] JSON`：Codex 的 notify（codex.rs 的 `codex_launch_args`
+/// 经 -c 加的），JSON 是 Codex 加在最后的那一个参数。--then 是用户自己在 config.toml 里写的 notify（JSON 的字符串数组）：照 Codex 的做法
+/// 接着起它（同一份 JSON 加在最后），不等它。--run 是官方账号的状态栏开着时加的（cca 的账号目录名、run_account 的进程号）：推完通知以后
+/// 接着算这次运行花了多少（meter/codex.rs 的 `on_turn`）；--mark 是第三方 API 账号的（折合金额开着时）：记下这个对话在它下面运行过
+/// （cost.rs 的 `codex_mark`）。没有 --run、--mark 的旧写法也认（换版本以前启动、还开着的会话）
 fn codex_hook(args: &[String]) {
-    let (run, args) = match args {
-        [flag, id, pid, rest @ ..] if flag == "--run" => (pid.parse::<i64>().ok().map(|pid| (id.as_str(), pid)), rest),
-        _ => (None, args),
+    let pid_of = |id: &String, pid: &String| pid.parse::<i64>().ok().map(|pid| (id.clone(), pid));
+    let (run, mark, args) = match args {
+        [flag, id, pid, rest @ ..] if flag == "--run" => (pid_of(id, pid), None, rest),
+        [flag, id, pid, rest @ ..] if flag == "--mark" => (None, pid_of(id, pid), rest),
+        _ => (None, None, args),
     };
     let (user, payload) = match args {
         [flag, user, payload] if flag == "--then" => (Some(user), payload),
@@ -450,8 +453,11 @@ fn codex_hook(args: &[String]) {
             let _ = topic_host(sid, &topic);
         }
     }
-    if let (Some((id, pid)), Some(thread)) = (run, thread) {
-        crate::cmd::meter::codex::on_turn(id, pid, &thread);
+    if let (Some((id, pid)), Some(thread)) = (run, thread.as_ref()) {
+        crate::cmd::meter::codex::on_turn(&id, pid, thread);
+    }
+    if let (Some((id, pid)), Some(thread)) = (mark, thread.as_ref()) {
+        crate::cmd::cost::codex_mark(&id, pid, thread);
     }
 }
 

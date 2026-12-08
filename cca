@@ -7184,8 +7184,6 @@ cost_show() {   # cca [codex|agy] cost [账号…] [--days] [--json]：在终端
 			-*) die "不认识的参数: ${1}（${use}）" ;;
 			*)
 				key=$(py resolve "$1") || exit 1
-				eval "$(py env "$key")"
-				[ "$ACC_KIND" = api ] && die "${ACC_NAME} 是第三方 API 账号：按实际用量付费，没有折合金额（用量看服务商的控制台）"
 				keys+=("$key") ;;
 		esac
 		shift
@@ -7194,7 +7192,7 @@ cost_show() {   # cca [codex|agy] cost [账号…] [--days] [--json]：在终端
 	out=$(CCA_RO=1 py cost-show "${json:-table}" "$(term_cols)" "$span" "${keys[@]}"); rc=$?
 	case $rc in
 		0) printf '%s\n' "$out" ;;
-		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有官方账号（stdout 是原因，同 cost sync）
+		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有账号（stdout 是原因，同 cost sync）
 		*) return 1 ;;   # 辅助程序已经在 stderr 上说了为什么
 	esac
 }
@@ -7217,8 +7215,6 @@ cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--s
 			-*) die "不认识的参数: ${1}（${use}）" ;;
 			*)
 				key=$(py resolve "$1") || exit 1
-				eval "$(py env "$key")"
-				[ "$ACC_KIND" = api ] && die "${ACC_NAME} 是第三方 API 账号：按实际用量付费，没有折合金额（用量看服务商的控制台）"
 				keys+=("$key") ;;
 		esac
 		shift
@@ -7228,7 +7224,7 @@ cost_sessions() {   # cca [codex|agy] cost sessions [账号…] [--limit N] [--s
 	out=$(CCA_RO=1 py cost-sessions "${json:-table}" "$(term_cols)" "$limit" "$sort" "${keys[@]}"); rc=$?
 	case $rc in
 		0) printf '%s\n' "$out" ;;
-		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有官方账号（同 cost_show）
+		2) fail_warn cost_off "$out"; return 2 ;;   # 折合金额关掉了、没有账号（同 cost_show）
 		*) return 1 ;;   # 辅助程序已经在 stderr 上说了为什么
 	esac
 }
@@ -10020,7 +10016,7 @@ main() {
 			shift
 			py session-start "${1:-}" >/dev/null 2>&1 || : ;;
 		_remote-hook)   # cca 自己带的 Claude Code 钩子（远程会话开着、这台 Mac 上弹通知时经 --settings 带上的 Stop、PermissionRequest、Notification）：做完了、在等你时推一条通知给接着这个会话的各处、这台 Mac 上弹一个（辅助程序的 remote-hook，stdin 是钩子的输入）。Stop 的退出码 2 会拦着 Claude Code 不让停：什么都不说，总是成功。
-			                # --codex [--then 用户的 notify] JSON：cca 经 -c notify 交给 Codex 的（一轮做完了，JSON 是 Codex 给的；codex_launch_args）
+			                # --codex [--run|--mark 账号目录名 进程号] [--then 用户的 notify] JSON：cca 经 -c notify 交给 Codex 的（一轮做完了，JSON 是 Codex 给的；codex_launch_args）
 			shift
 			py remote-hook "$@" >/dev/null 2>&1 || : ;;
 		# _agy-statusline（agy 状态栏的命令）、_claude-status（Claude Code 状态栏的命令）、_codex-statusline（Codex 的自定义底栏）、

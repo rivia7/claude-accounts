@@ -273,15 +273,17 @@ pub(super) fn publish(j: &Dict, now: f64) -> R<()> {
     Ok(())
 }
 
-/// 各工具账号表里的官方账号：(工具名, 邮箱小写) → 账号表里的键
+/// 各工具账号表里的账号：(工具名, 邮箱小写) → 账号表里的键；第三方 API 账号的是 (工具名, api.<账号目录名>)（它的身份里写着的，API_WHO）
 fn account_keys() -> HashMap<(&'static str, String), String> {
     let mut out = HashMap::new();
     for tool in tools() {
         let table = if path::exists(&tool.table) { load_quiet(&tool.table).and_then(|t| t.as_dict()) } else { None };
+        if let Some(t) = &table {
+            tool.set_ids(t); // 第三方 API 账号的目录按它的 id 起名
+        }
         for (k, v) in table.map(|t| t.items()).unwrap_or_default() {
-            if !is_api(&v) {
-                out.insert((tool.name, parse_key(&k).1.to_lowercase()), k.to_string());
-            }
+            let who = if is_api(&v) { format!("{API_WHO}{}", acct_id(&k, tool)) } else { parse_key(&k).1.to_lowercase() };
+            out.insert((tool.name, who), k.to_string());
         }
     }
     out
@@ -309,8 +311,10 @@ fn row_view(r: &Dict, who: &Dict, keys: &HashMap<(&'static str, String), String>
     let accounts: Vec<V> = by_usd(&w)
         .into_iter()
         .map(|(ident, c)| {
-            let email = if ident.is_empty() { None } else { who.str(ident).map(|e| e.to_lowercase()) };
-            let account = email.as_ref().and_then(|e| keys.get(&(tool.name, e.clone())));
+            // 第三方 API 账号：身份里写着是哪个（api.<账号目录名>），没有邮箱
+            let api = api_ident(ident).map(str::to_string);
+            let email = if ident.is_empty() || api.is_some() { None } else { who.str(ident).map(|e| e.to_lowercase()) };
+            let account = api.or_else(|| email.clone()).and_then(|e| keys.get(&(tool.name, e)));
             V::Dict(dict! {
                 "account" => account.map_or(V::None, |k| V::from(k.as_str())), "email" => email.map_or(V::None, V::from),
                 "usd" => usd(i128::from(c[0])), "requests" => c[1],

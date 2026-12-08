@@ -812,13 +812,18 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
             usageWeeksInvariants("\(n) usage_weeks_groups[\(i)]", g.0, g.1.weeks)
         }
     }
-    // 折合金额（PROTOCOL 2.2）：只给 can.cost 为真的账号（Claude、Codex、Antigravity 的官方账号，工具的 features.cost），没有记录时为 null
+    // 折合金额（PROTOCOL 2.2）：只给 can.cost 为真的账号（工具的 features.cost：Claude、Codex、Antigravity；官方账号和第三方 API 账号
+    // 都有，cca 4.0.12 及以前第三方 API 账号没有），没有记录时为 null。第三方 API 账号的不经 Team 同步：只有这台设备的
     if let can = ra["can"] as? [String: Any], can["cost"] != nil {
         check("\(n) can.cost 是布尔", isBool(can["cost"]))
-        if a.can.cost { check("\(n) 有折合金额的是官方账号、工具有折合金额", !a.isAPI && t.features.cost) }
+        if a.can.cost { check("\(n) 有折合金额的账号所在的工具有折合金额", t.features.cost) }
     }
-    if a.kind == .api {
-        check("\(n) API 账号没有折合金额", a.cost == nil && isNull(ra["cost"]) && !a.can.cost)
+    if !a.can.cost {
+        check("\(n) 不能看折合金额的账号没有 cost", a.cost == nil && isNull(ra["cost"]))
+    }
+    if a.kind == .api, let c = a.cost {
+        check("\(n) 第三方 API 账号的折合金额只有这台设备的（不同步）", c.devices.allSatisfy(\.isMe)
+              && [CostSyncState.localOnly, .off].contains(c.sync?.state ?? .localOnly), "\(c.devices.map(\.id)) \(c.sync?.state.rawValue ?? "-")")
     }
     // 邮箱助手（PROTOCOL 2.2、4.11）：can.mail 只给 Claude 官方账号（有邮箱），can.mail_code（cca 3.8.1 起）只给 ChatGPT、Antigravity 的
     // 官方账号（有邮箱）；有 mail 的账号两者有一个为真，mail.gives 和它对得上；第三方 API 账号都没有

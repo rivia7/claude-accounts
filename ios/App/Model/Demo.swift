@@ -675,10 +675,13 @@ enum DemoAccounts {
         return (cal.dateInterval(of: .weekOfYear, for: d)?.end ?? d.addingTimeInterval(7 * 86400)).timeIntervalSince1970
     }
 
-    /// 第三方 API 账号：没有套餐、订阅的用量（头像是钥匙），卡片上写它的模型；接口连得上
+    /// 第三方 API 账号：没有套餐、订阅的用量（头像是钥匙），卡片上写它的模型；接口连得上。折合金额（4.0.12 以后的 cca 才算）：经这个接口用的
+    /// Claude 模型照官方 API 的价格折算，按日历的周算，只有这台电脑的（不经 Team 同步）
     private static func api(_ now: Double) -> [String: Any] {
-        ["id": id(7), "tool": "claude", "name": "API", "kind": "api", "login": "api", "plan": "", "tier": "", "busy": false, "model": "model-x",
-         "net": ["result": "api_ok", "at": (now - 2 * 3600).rounded(), "source": "launch"]]
+        ["id": id(7), "tool": "claude", "name": "API", "kind": "api", "login": "api", "plan": "", "tier": "", "busy": false,
+         "model": "claude-sonnet-5-5", "net": ["result": "api_ok", "at": (now - 2 * 3600).rounded(), "source": "launch"],
+         "cost": cost(2.2, weeks: 2, weekEnd: calendarWeekEnd(now), now: now, seed: 4.6, hit: [0.912, 0.918],
+                      models: [("claude-sonnet-5-5", 1, nil)], devices: [("studio-mac", studio, true, 1, false, now - 240)])]
     }
 
     /// ChatGPT 的 Go 套餐（entry），这台电脑自己的；出口有问题（在不支持的地区，WebRTC 也可能泄露）

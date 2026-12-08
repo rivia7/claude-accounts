@@ -271,6 +271,8 @@ struct AccountName: View {
                     Text(group).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else if !a.plan.isEmpty {
                     PlanBadge(plan: a.plan, tier: a.tier)
+                } else if a.isAPI {
+                    Tag(text: "第三方 API", color: .blue, systemImage: "key.horizontal")   // 同账号页的标签（折合金额页上的第三方 API 账号）
                 }
                 if machines, !row.shared {
                     Text(row.peer.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)

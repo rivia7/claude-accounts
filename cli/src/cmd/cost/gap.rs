@@ -30,8 +30,10 @@
 //! - partial：建这一行时文件已经读过一部分（主会话记录一度不在、这一行去掉了）；不是第一次全读、读到了 35 天以前的回复（不算了）；
 //!   从头重算、要留着以前的小时数据（cost_keep_old）时，会话开始得比现在还在的最早的会话记录还早（文件可能被删掉了一部分）
 //! - copied：这一行是这一遍新建的，主会话里却有别处已经算过的回复（拷来的会话记录）
-//! - api：有在第三方 API 账号下的运行（不是订阅的用量，那些回复不算）
 //! - 要补的金额比算进来的还多（不记在 f 里，每一遍都看）
+//!
+//! 在第三方 API 账号下的运行照样补（记在那时的身份 claude:api.<账号目录名> 名下）；以前的 cca 不算它们，有这样的运行的会话不补
+//! （f 是 api：COST_BUILD 2026-11-25/7 从头重算以后没有了）
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,7 +46,6 @@ const FORK: &str = "fork";
 const UNANCHORED: &str = "unanchored";
 const PARTIAL: &str = "partial";
 const COPIED: &str = "copied";
-const API: &str = "api";
 /// 账本里计数的上限（和 counts_ok 一样）
 const GAP_MAX: i64 = 1_000_000_000_000_000;
 
@@ -376,13 +377,6 @@ impl CostScan {
     pub(super) fn gap_who(&self, who: &V) {
         if let Some(row) = &self.gap_row {
             row.set("w", if who.truthy() { format!("claude:{}", who.py_str()) } else { String::new() });
-        }
-    }
-
-    /// 在第三方 API 账号下的回复（不算）：这个会话不补
-    pub(super) fn gap_api(&self) {
-        if let Some(row) = self.gap_live() {
-            row.set("f", API);
         }
     }
 

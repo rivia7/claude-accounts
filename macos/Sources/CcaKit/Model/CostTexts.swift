@@ -276,12 +276,12 @@ extension Texts {
         }
     }
 
-    /// 折合金额页一个账号都不列时：看另一台设备时说它最近没用过这里的账号（启用的工具里没有它用过的），别的时候是还没有官方账号
+    /// 折合金额页一个账号都不列时：看另一台设备时说它最近没用过这里的账号（启用的工具里没有它用过的），别的时候是还没有账号
     static func costNoAccounts(_ scope: CostScope, total: CostTotal?) -> String {
         if case .device(let id) = scope {
             return (total?.device(id).map { $0.name + " " } ?? "那台设备") + "最近没有用过这里的账号。"
         }
-        return "还没有 Claude、ChatGPT、Gemini 账号。第三方 API 账号按实际用量付费，不在这里折算。"
+        return "还没有 Claude、ChatGPT、Gemini 账号。"
     }
 
     /// 折合金额页合计那一块的读屏标签

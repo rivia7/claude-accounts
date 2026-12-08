@@ -840,7 +840,7 @@ struct CostTotalDevice: Decodable, Sendable, Equatable, Identifiable {
 /// `cost_total`（顶层，折合金额页的页头）：所有账号加起来；3.9.8 起也加上不在账号表里、cca 管过的账号（`removed`；3.9.8～3.9.12
 /// 还含不经 cca 登录的），3.9.8～3.9.12 还加上认不出是哪个账号的（`unattributed.cost`，`unattributed.counted`）。各账号的周期不一样，
 /// 没有按周加起来的柱子。
-/// config.json 里关掉了折合金额、没有 Claude、Codex、Antigravity 的官方账号时为 null（旧版 cca 没有这个字段，同样当作 null）。
+/// config.json 里关掉了折合金额、没有 Claude、Codex、Antigravity 的账号（4.0.12 及以前只看官方账号）时为 null（旧版 cca 没有这个字段，同样当作 null）。
 struct CostTotal: Decodable, Sendable, Equatable {
     var currency: String
     var pricesDate: String?

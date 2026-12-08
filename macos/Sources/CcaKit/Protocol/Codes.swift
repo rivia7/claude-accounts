@@ -407,7 +407,7 @@ struct FailCode: KnownValues {
     static let keychainUnavailable = FailCode(rawValue: "keychain_unavailable")
     /// 这种账号没有这个功能（Antigravity 账号：桌面 App、第三方 API 账号、控制台的账单页、重置次数；旧版 cca 的查用量）。
     static let unsupported = FailCode(rawValue: "unsupported")
-    /// 统计折合金额（`cca cost sync --json`，PROTOCOL 3.5）：没统计成（message 是原因）/ 用不了（关掉了、没有 Claude、Codex、Antigravity 的官方账号）。
+    /// 统计折合金额（`cca cost sync --json`，PROTOCOL 3.5）：没统计成（message 是原因）/ 用不了（关掉了、没有 Claude、Codex、Antigravity 的账号）。
     static let costUnavailable = FailCode(rawValue: "cost_unavailable")
     static let costOff = FailCode(rawValue: "cost_off")
     /// 邮箱助手：连不上 Gmail（网络 / 代理 / 证书 / 认证，`cca mail setup`，PROTOCOL 4.11）。

@@ -33,7 +33,7 @@ import com.cca.remote.model.CostScopeOption
 import com.cca.remote.model.costScopeShownFor
 
 /**
- * peer：账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步）
+ * peer：账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步；第三方 API 账号只在那台电脑上统计）
  */
 @Composable
 fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: HostStatus?, now: Double, peer: Peer) {
@@ -43,14 +43,14 @@ fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: 
     val options = c?.let { CostSection.options(it) } ?: emptyList()
     // 点了的那一根柱子：换了按周 / 按天、换了设备就不算了
     var picked by remember(days, scope) { mutableStateOf<Double?>(null) }
-    val manage = peer.takeIf { !account.isAPI && state.manageable(it) }
+    val manage = peer.takeIf { state.manageable(it) }
     val refresh: @Composable (Boolean) -> Unit = { compact ->
         if (manage != null) {
             ManageAction(
                 "刷新", "刷新中…", Glyph.Refresh,
                 busy = state.managingOp(manage) == ManageOp.Cost,
                 blocked = state.manageBlocked(manage),
-                hint = "请电脑立即统计，并与这个账号的其他设备同步",
+                hint = if (account.isAPI) "请电脑立即统计（第三方 API 账号只在那台电脑上统计）" else "请电脑立即统计，并与这个账号的其他设备同步",
                 compact = compact,
             ) { model.manage(ManageOp.Cost, manage) }
         }
@@ -106,7 +106,10 @@ fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: 
 }
 
 object CostSection {
-    /** 这个账号的那一页有没有这一节：有数据；或者那台电脑开着折合金额（官方账号），只是没放上来、还没有记录 */
+    /**
+     * 这个账号的那一页有没有这一节：有数据（第三方 API 账号只在有数据时有：cca 4.0.12 及以前不算它们的）；或者那台电脑开着折合金额
+     * （官方账号），只是没放上来、还没有记录
+     */
     fun shows(a: AccountStatus, host: HostStatus?): Boolean = a.cost != null || (!a.isAPI && (host?.cost != null || host?.costLeftOut == true))
 
     /** 设备菜单里的几台：用过这个账号的（cca 排好的：放上来的那台在前，别的按 30 天的金额从多到少）；以前的 cca 没给编号的不列 */

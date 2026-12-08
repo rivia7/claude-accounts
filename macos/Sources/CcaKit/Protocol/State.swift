@@ -37,7 +37,7 @@ struct StateDoc: CcaDocument, Equatable {
     var config: StateConfig?
     var routing: Routing?
     var tools: [ToolState]
-    /// 所有账号的折合金额加起来（折合金额页的页头，PROTOCOL 2.2）：关掉了、没有 Claude、Codex、Antigravity 的官方账号时为 nil，旧版 cca 没有
+    /// 所有账号的折合金额加起来（折合金额页的页头，PROTOCOL 2.2）：关掉了、没有 Claude、Codex、Antigravity 的账号时为 nil，旧版 cca 没有
     var costTotal: CostTotal?
     /// 这台设备上每个会话各花了多少（会话用量；PROTOCOL 2.2 的 `cost_sessions`，最后一条回复新的在前，每种工具最多 100 个）：`cost_total` 是 null 时、旧版 cca 没有时为 nil
     var costSessions: [CostSession]?
@@ -862,7 +862,7 @@ struct Can: Decodable, Sendable, Equatable {
     var devices: Bool = false
     /// 能不能记下 / 显示 / 复制 API key（`cca [codex] key`，PROTOCOL 4.10；旧版 cca 没有这一项，当作不能）
     var apiKey: Bool = false
-    /// 账号页有没有「折合金额」一节、折合金额页里有没有这一行（Claude、Codex、Antigravity 的官方账号，没登录的也有；
+    /// 账号页有没有「折合金额」一节、折合金额页里有没有这一行（Claude、Codex、Antigravity 的账号，没登录的也有；4.0.12 以后第三方 API 账号也有；
     /// PROTOCOL 2.2）。旧版 cca 没有这一项，当作没有
     var cost: Bool = false
     /// 账号页有没有「邮箱」一节（邮箱助手，PROTOCOL 4.11；只有 Claude 官方账号、账号表里写了邮箱：交出去的是登录链接）。

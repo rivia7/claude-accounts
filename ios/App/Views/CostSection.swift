@@ -11,11 +11,12 @@ struct CostSection: View {
     let account: AccountStatus
     let host: HostStatus?
     let now: Double
-    /// 账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步）
+    /// 账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步；第三方 API 账号只在那台电脑上统计）
     var peer: Peer?
     @State private var picked: Double?
 
-    /// 这个账号的那一页有没有这一节：有数据；或者那台电脑开着折合金额（官方账号），只是没放上来、还没有记录
+    /// 这个账号的那一页有没有这一节：有数据（第三方 API 账号只在有数据时有：cca 4.0.12 及以前不算它们的）；或者那台电脑开着折合金额
+    /// （官方账号），只是没放上来、还没有记录
     static func shows(_ a: AccountStatus, host: HostStatus?) -> Bool {
         a.cost != nil || (!a.isAPI && (host?.cost != nil || host?.costLeftOut == true))
     }
@@ -89,9 +90,11 @@ struct CostSection: View {
     /// 那台电脑让这台手机远程管理时的「刷新」
     @ViewBuilder
     private func refresh(compact: Bool) -> some View {
-        if let peer, !account.isAPI, model.manageable(peer) {
+        if let peer, model.manageable(peer) {
             ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise", busy: model.managingOp(on: peer) == .cost,
-                         blocked: model.manageBlocked(peer), hint: "请电脑立即统计，并与这个账号的其他设备同步", compact: compact) {
+                         blocked: model.manageBlocked(peer),
+                         hint: account.isAPI ? "请电脑立即统计（第三方 API 账号只在那台电脑上统计）" : "请电脑立即统计，并与这个账号的其他设备同步",
+                         compact: compact) {
                 model.manage(.cost, on: peer)
             }
         }

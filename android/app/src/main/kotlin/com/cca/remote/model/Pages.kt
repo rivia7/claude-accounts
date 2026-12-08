@@ -242,9 +242,16 @@ object Pages {
         return groups.map { StatsLine(r, it) }
     }
 
-    /** 折合金额页的账号：官方账号，那台电脑上的 cca 开着折合金额（放上来了折合金额那几样，或者账号太多没带） */
-    fun costRows(all: List<HostedAccount>): List<HostedAccount> =
-        distinct(all.filter { !it.account.isAPI && (it.host.cost != null || it.host.costLeftOut) }) { it.account.cost != null }
+    /**
+     * 折合金额页的账号：那台电脑上的 cca 开着折合金额（放上来了折合金额那几样，或者账号太多没带）的官方账号，和有记录的第三方 API 账号
+     * （4.0.12 以后的 cca 也算第三方 API 账号的；以前的不算，还没有记录的不列）。官方账号在前、第三方 API 账号在后（同 Mac App 的 costGroups）
+     */
+    fun costRows(all: List<HostedAccount>): List<HostedAccount> {
+        val rows = distinct(all.filter { (it.host.cost != null || it.host.costLeftOut) && (!it.account.isAPI || it.account.cost != null) }) {
+            it.account.cost != null
+        }
+        return rows.filter { !it.account.isAPI } + rows.filter { it.account.isAPI }
+    }
 
     /**
      * 折合金额页的设备菜单（Mac App 的 cost_total.devices）：列出来的账号用过的设备（cca 给的编号一样的算一台），加上放了「无法识别账号」、

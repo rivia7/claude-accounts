@@ -7,7 +7,7 @@ enum SidebarItem: Hashable, Sendable {
     case account(AccountRef)
     /// 用量统计：所有官方账号每周用了多少，放在一起比
     case usageStats
-    /// 折合金额：所有官方账号用掉的 token 按官方 API 的价格折成美元，放在一起比（cca 有折合金额时才有这一项）
+    /// 折合金额：所有账号（官方账号、第三方 API 账号）用掉的 token 按官方 API 的价格折成美元，放在一起比（cca 有折合金额时才有这一项）
     case costStats
     /// 会话用量：这台 Mac 上每个会话折合多少，按工具分组（折合金额下面那一页，同样是 cca 有折合金额时才有）。只是用量的记录，
     /// 接不进会话（不叫「最近的会话」：免得当成远程会话）
@@ -2733,7 +2733,7 @@ final class AppModel {
     /// cca 有折合金额（`hello.cost` 是 App 认识的版本；旧版 cca 没有）
     var costAvailable: Bool { hello?.cost == CostAPI.version }
 
-    /// 有能统计的账号：`cost_total` 不是 null（没关掉、有 Claude、Codex、Antigravity 的官方账号）。这时才显示金额、才跑 `cost sync`
+    /// 有能统计的账号：`cost_total` 不是 null（没关掉、有 Claude、Codex、Antigravity 的账号）。这时才显示金额、才跑 `cost sync`
     var costEnabled: Bool { costAvailable && state?.costTotal != nil }
 
     /// 看得见金额：折合金额页、会话用量页，或者有「折合金额」一节的账号页（主窗口开着时）
@@ -2807,13 +2807,19 @@ final class AppModel {
         show(ref)
     }
 
-    /// 折合金额页的分组：有折合金额的工具（`features.cost`）里 `can.cost` 的官方账号，和总览一样按用户排的顺序；
-    /// 看另一台设备时只列它用过的账号（cca 给的 `used`，CostChart.listed）。一个都没有、也没有「不在列表里的账号」那一行的组不列
+    /// 折合金额页的分组：有折合金额的工具（`features.cost`）里 `can.cost` 的账号，官方账号在前、第三方 API 账号在后（各自和总览一样
+    /// 按用户排的顺序）；看另一台设备时只列它用过的账号（cca 给的 `used`，CostChart.listed）。一个都没有、也没有「不在列表里的账号」
+    /// 那一行的组不列
     func costGroups() -> [AccountGroup] {
         let scope = costScopeShown
         let total = state?.costTotal
-        return visibleTools.filter { features($0).cost }.map { Employee.Department.official($0) }
-            .map { d in AccountGroup(department: d, accounts: arranged(d).filter { $0.can.cost && CostChart.listed($0.cost, scope: scope) }) }
+        let api = arranged(.contractors)
+        return visibleTools.filter { features($0).cost }
+            .map { t in
+                let d = Employee.Department.official(t)
+                let members = arranged(d) + api.filter { $0.tool == t }
+                return AccountGroup(department: d, accounts: members.filter { $0.can.cost && CostChart.listed($0.cost, scope: scope) })
+            }
             .filter { !$0.accounts.isEmpty || CostChart.removed(total, tool: $0.department.tool, scope: scope) != nil }
     }
 

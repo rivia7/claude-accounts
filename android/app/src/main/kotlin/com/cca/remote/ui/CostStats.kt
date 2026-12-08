@@ -127,7 +127,7 @@ fun CostStats(model: AppModel, state: AppState, openSettings: () -> Unit) {
             pageItem("empty", top = 22.dp) {
                 Text(
                     if (hosts.isEmpty()) "电脑上的 cca 还没有上传折合金额：更新到最新版、统计一次后就会显示（电脑上关闭了折合金额时不显示）。"
-                    else "还没有 Claude、ChatGPT、Gemini 账号。第三方 API 账号按实际用量付费，不在这里折算。",
+                    else "还没有 Claude、ChatGPT、Gemini 账号。",
                     style = Type.body,
                     color = palette.secondary,
                 )

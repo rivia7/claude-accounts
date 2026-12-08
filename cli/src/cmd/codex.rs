@@ -350,8 +350,9 @@ fn user_notify(key: &str) -> Result<Option<Vec<String>>, ()> {
 /// 只这一次加在用户参数前面的（`py launch-args`；用户自己的 -c 排在后面，同名的照用户的）：交互的会话一轮做完了、在等你时
 /// 推一条通知（remote/hook.rs），状态栏开着时算本次金额（meter/codex.rs）——
 /// - `-c notify=[cca, _remote-hook, --codex]`：一轮做完了 Codex 起它（JSON 加在最后）。在会话宿主里时推给接着它的各处，这台 Mac 上
-///   弹一个（popup.rs，开着时）；状态栏开着的官方账号再带上 `--run 账号目录名 进程号`（`CCA_PID`），接着算这次运行花了多少。三样都用不上时
-///   （不放进宿主、这台机器上不弹、状态栏关着）不加。账号的 config.toml 里有用户自己的 notify（字符串数组）时经 `--then` 接着起它；有但
+///   弹一个（popup.rs，开着时）；状态栏开着的官方账号再带上 `--run 账号目录名 进程号`（`CCA_PID`），接着算这次运行花了多少；第三方 API
+///   账号（折合金额开着时）带上 `--mark 账号目录名 进程号`，记下这个对话在它下面运行过（折合金额照它认账号）。都用不上时
+///   （不放进宿主、这台机器上不弹、状态栏关着、不用记）不加。账号的 config.toml 里有用户自己的 notify（字符串数组）时经 `--then` 接着起它；有但
 ///   不是字符串数组、config.toml 读不了时 notify 不加（不顶掉用户的）
 /// - 放进宿主时再加 CODEX_NOTIFY_TUI：Codex 照它往终端里写 OSC 9，宿主认出来推出去。不放进宿主时不加：用户自己的终端提醒照旧
 /// - 状态栏开着的官方账号、用户没配过底栏（`footer_of`：配了的不动，照用户的）时再加 `codex_status_line`：底栏带上 Codex 自带的上下文用了
@@ -365,8 +366,13 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool)
     if !codex_interactive(user) {
         return Vec::new();
     }
-    let run = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on() && codex_official(key));
-    let notify = hosted || super::remote::popup_on() || run.is_some();
+    let official = codex_official(key);
+    let run = crate::cmd::meter::run_pid().filter(|_| crate::cmd::meter::line_on() && official);
+    // 第三方 API 账号：折合金额开着时（本次金额不显示）带 `--mark 账号目录名 进程号`，每一轮做完了记下这个对话在它下面运行过
+    // （cost.rs 的 codex_mark）：会话记录里只写着接口名 cca，认不出是哪个第三方 API 账号的
+    let mark =
+        crate::cmd::meter::run_pid().filter(|_| !official && crate::cmd::meter::meter_mode() != crate::cmd::meter::Meter::Off);
+    let notify = hosted || super::remote::popup_on() || run.is_some() || mark.is_some();
     if !(notify || inline) {
         return Vec::new();
     }
@@ -383,6 +389,8 @@ pub fn codex_launch_args(key: &str, user: &[String], hosted: bool, inline: bool)
             let mut cmd: Vec<String> = vec![SELF_PATH.to_string(), "_remote-hook".into(), "--codex".into()];
             if let Some(pid) = run {
                 cmd.extend(["--run".to_string(), acct_id(key, codex()), pid.to_string()]);
+            } else if let Some(pid) = mark {
+                cmd.extend(["--mark".to_string(), acct_id(key, codex()), pid.to_string()]);
             }
             if let Some(mine) = mine {
                 cmd.push("--then".into());

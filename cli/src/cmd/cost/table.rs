@@ -37,7 +37,7 @@ const SESS_LIST: usize = 20;
 const SESS_ACCOUNT_MAX: usize = 24;
 
 /// cca [codex|agy] cost [账号…] [--days] [--json]：`cost-show 方式 终端宽度 按周还是按天 [账号的键…]`（方式：table | json；按周还是按天：
-/// week | day）。账号是 bash 认好的键（py resolve），不认识的、第三方 API 账号 bash 先挡住了
+/// week | day）。账号是 bash 认好的键（py resolve），不认识的 bash 先挡住了（第三方 API 账号也有折合金额：只有这台设备的）
 pub fn cmd_cost_show(args: &[String]) -> R<()> {
     arity("cmd_cost_show", args, 3, usize::MAX)?;
     let snap = gui_snapshot(false)?;
@@ -94,12 +94,12 @@ fn show(snap: &Dict, now: f64, mode: &str, cols: &str, span: &str, keys: &[Strin
     Ok(())
 }
 
-/// CostView::total 是 None：折合金额关掉了，或者三种工具都没有官方账号。同 cost-sync：stdout 是原因，退出码 2（用不了）
+/// CostView::total 是 None：折合金额关掉了，或者三种工具都没有账号。同 cost-sync：stdout 是原因，退出码 2（用不了）
 fn unavailable() -> R<()> {
     out!(
         "{}",
         if cost_on() {
-            "还没有 Claude、ChatGPT、Gemini 账号。第三方 API 账号按实际用量付费，不在这里折算。"
+            "还没有 Claude、ChatGPT、Gemini 账号。"
         } else {
             "折合金额关掉了（config.json 里写着 \"cost\": false）"
         }
@@ -244,7 +244,7 @@ impl Acct {
     }
 }
 
-/// 快照里这个工具的、有折合金额的账号（can.cost：官方账号、没关掉折合金额），照账号表的先后；keys 不空时只要这几个，照给的先后
+/// 快照里这个工具的、有折合金额的账号（can.cost：没关掉折合金额；第三方 API 账号也有），照账号表的先后；keys 不空时只要这几个，照给的先后
 fn accounts_of(snap: &Dict, tool: &str, keys: &[String]) -> Vec<Acct> {
     let entry = snap
         .list("tools")
@@ -514,7 +514,7 @@ impl View<'_> {
         let mut out = vec![self.title(&format!("{} 账号的折合金额", self.tool.label))?];
         let removed = self.removed();
         if accounts.is_empty() && removed.is_none() {
-            out.push(format!("还没有 {} 的官方账号（{} add）。", self.tool.label, self.tool.cmd));
+            out.push(format!("还没有 {} 的账号（{} add）。", self.tool.label, self.tool.cmd));
             return Ok(out);
         }
         let used: Vec<(&Acct, &Dict)> = accounts.iter().filter_map(|a| a.cost.as_ref().map(|c| (a, c))).collect();

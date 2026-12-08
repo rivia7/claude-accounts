@@ -547,7 +547,7 @@ fn gui_account(
     let weeks = if api || !tool.has_usage || tool.kind == Kind::Agy { None } else { usage_weeks_view(k, now, cached.as_ref())? };
     let group_weeks =
         if !api && tool.has_usage && tool.kind == Kind::Agy { usage_weeks_groups_view(k, now, cached.as_ref())? } else { None };
-    let can_cost = env.cost.on && tool.has_cost && !api; // 折合金额（PROTOCOL 2.2 的 cost）
+    let can_cost = env.cost.on && tool.has_cost; // 折合金额（PROTOCOL 2.2 的 cost；第三方 API 账号也有，只有这台设备的）
     let lower = e.to_lowercase();
     // Team 的配置里的官方账号：节点被它固定
     let pinned = mapped(pm, k, v);

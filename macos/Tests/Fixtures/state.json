@@ -9518,7 +9518,7 @@
             "cli": true,
             "policy_lock": false,
             "api_key": true,
-            "cost": false,
+            "cost": true,
             "custom_proxy": true,
             "exit_tz": false,
             "fingerprint": true
@@ -9603,7 +9603,7 @@
             "cli": true,
             "policy_lock": false,
             "api_key": true,
-            "cost": false,
+            "cost": true,
             "custom_proxy": true,
             "exit_tz": false,
             "fingerprint": true

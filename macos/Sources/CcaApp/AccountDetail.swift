@@ -15,7 +15,7 @@ struct AccountDetail: View {
                     VStack(alignment: .leading, spacing: 32) {
                         TipCard(id: .account, title: "这一页怎么看",
                                 message: "名字下方的提示说明这个账号现在能否使用，以及下一步该点什么。"
-                                    + (a.isAPI ? "下方是它的 API key 和网络出口。"
+                                    + (a.isAPI ? (model.costEnabled && a.can.cost ? "下方是它的 API key、折合金额和网络出口。" : "下方是它的 API key 和网络出口。")
                                        : "下方是用量和网络出口；Team 分配的账号，最下面还会列出它在哪些设备上使用。")
                                     + "端口、纯净度等细节，点「显示细节」查看。")
                         DetailHeader(account: a)
@@ -40,8 +40,14 @@ struct AccountDetail: View {
                                         CostSection(account: a).id(CostSection.anchor)
                                     }
                                 }
-                            } else if a.can.apiKey {
-                                APIKeySection(account: a)
+                            } else if a.can.apiKey || (model.costEnabled && a.can.cost) {
+                                // 第三方 API 账号：API key，下面是折合金额（会话记录里的模型按官方 API 的价格折算；没有公开价格的只计请求数）
+                                VStack(alignment: .leading, spacing: 32) {
+                                    if a.can.apiKey { APIKeySection(account: a) }
+                                    if model.costEnabled && a.can.cost {
+                                        CostSection(account: a).id(CostSection.anchor)
+                                    }
+                                }
                             }
                             RouteSection(account: a)
                         }

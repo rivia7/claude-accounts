@@ -30,8 +30,8 @@ use super::settings::home_tilde;
 use super::usage::{parse_ts, WEEK, WEEKS_KEEP, WEEKS_SHOW};
 use super::{arity, Cmd};
 use crate::core::base::{Lock, CCA_HOME, CFG, EMAIL_RE, MASTER_JSON, SELF_PATH};
-use crate::core::model::{adir, cdir, is_api, parse_key};
-use crate::core::tool::{agy, claude, codex, Kind, Tool, Using};
+use crate::core::model::{acct_id, adir, cdir, is_api, parse_key};
+use crate::core::tool::{agy, claude, codex, Kind, Tool, Using, CODEX_PROVIDER};
 use crate::py::fail::{errno_text, os_error_text};
 use crate::py::fs::{load_quiet, save_json, utime_now};
 use crate::py::hash::{sha1_hex, sha256_hex};
@@ -83,9 +83,10 @@ pub const COST_PRICES_DATE: &str = "2026-11-25";
 /// 也读 Codex 压缩过的会话记录（.jsonl.zst），以前没读到的补上；2026-11-25/3：也读 workflow 的代理的会话记录（subagents 下面
 /// 几层的），以前没读到的补上；2026-11-25/4：照会话记录里的合计（cost-state）补上会话记录里没有的用量（cost/gap.rs），只在
 /// iterations 里写了用量的回复照它算）；2026-11-25/5：每个会话的用量（scan.json 的 si，cost/sessions.rs），以前的会话也记上；
-/// 2026-11-25/6：Antigravity 的会话也照状态栏记下的、日志里更多的几句认账号（agy.rs 的 AGY_RUN_V），以前认不出账号的重新认。
+/// 2026-11-25/6：Antigravity 的会话也照状态栏记下的、日志里更多的几句认账号（agy.rs 的 AGY_RUN_V），以前认不出账号的重新认；
+/// 2026-11-25/7：第三方 API 账号的用量也算（身份 claude:api.<账号目录名>、codex:api.<账号目录名>，API_WHO），以前没算的补上。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则、认 Antigravity 账号的规则变了它就不过
-pub const COST_BUILD: &str = "2026-11-25/6";
+pub const COST_BUILD: &str = "2026-11-25/7";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -136,6 +137,9 @@ const SESSIONS_MAX: u64 = 1 << 20;
 const SESSIONS_KEEP: usize = 512 << 10;
 /// 会话开始的记录晚于回复这么多秒以内也算（回复的时间只到秒）
 const MARK_SLACK: f64 = 2.0;
+/// Codex 第三方 API 账号（cca 接口）的请求还对不上记下的会话时，最近这么久以内的先不算、下次再看（`CostScan::codex_api_who`）：
+/// notify 一轮做完了才来，长的一轮要做好一阵
+const CODEX_MARK_WAIT: f64 = 6.0 * 3600.0;
 /// 从这个版本起 Claude Code 在会话里写 session-owner
 const CLAUDE_OWNER_SINCE: &str = "2.1.317";
 pub static COST_HOUR_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[0-9]{9,11}$"));
@@ -521,7 +525,37 @@ fn cost_fresh() -> Dict {
     }
 }
 
-/// 身份的写法：claude:<accountUuid>、codex:<chatgpt_user_id>、agy:<邮箱>（会话库里没有账号的身份：按 cca 记下的运行认出账号，见 agy.rs）
+/// 第三方 API 账号的身份是 `claude:api.<账号目录名>`、`codex:api.<账号目录名>`（API_WHO 接着账号目录名：照账号表里的 id 起，改别名
+/// 不变）。会话记录里没有第三方 API 账号的信息，靠 cca 启动它时记下的会话认出是它（Marks）；身份里就写着是哪个账号，不经 who
+/// （身份 → 邮箱）。只在这台设备上统计：不经 Team 同步（它不是 Team 给的）
+pub const API_WHO: &str = "api.";
+
+/// 身份 ident 是第三方 API 账号的：身份里 `工具:` 后面那一截（api.<账号目录名>），不是是 None
+pub fn api_ident(ident: &str) -> Option<&str> {
+    Some(text::partition(ident, ":").2).filter(|rest| rest.starts_with(API_WHO))
+}
+
+/// 第三方 API 账号在折合金额里的“邮箱”（CostView、cost_content、会话用量照它认账号，身份是 `工具:` 接着它）：api.<账号目录名>。
+/// 不是第三方 API 账号、账号表里没有它、读不了账号表是 None
+pub fn api_who(tool: &Tool, k: &str) -> Option<String> {
+    let table = load_quiet(&tool.table).and_then(|t| t.as_dict())?;
+    if !is_api(&table.get(k)?) {
+        return None;
+    }
+    tool.set_ids(&table); // 第三方 API 账号的目录按它的 id 起名
+    Some(format!("{API_WHO}{}", acct_id(k, tool)))
+}
+
+/// 身份 ident 是哪个账号的：邮箱（小写，记在 who 里）；第三方 API 账号的是身份里写着的 api.<账号目录名>。认不出是 None
+fn ident_owner(who: &Dict, ident: &str) -> Option<String> {
+    match api_ident(ident) {
+        Some(w) => Some(w.to_string()),
+        None => who.get(ident).and_then(|e| e.as_str().map(str::to_string)),
+    }
+}
+
+/// 身份的写法：claude:<accountUuid>、codex:<chatgpt_user_id>、agy:<邮箱>（会话库里没有账号的身份：按 cca 记下的运行认出账号，见 agy.rs）；
+/// 第三方 API 账号的 claude:api.<账号目录名>、codex:api.<账号目录名>（API_WHO）
 pub fn cost_ident_ok(k: &str) -> bool {
     let (tool, _, ident) = text::partition(k, ":");
     match tool {
@@ -1166,8 +1200,8 @@ fn cost_load_scan() -> (Dict, Seen) {
 // （CLAUDE_CODE_ENTRYPOINT=claude-desktop）回调 cca _session-start --desktop，记进 COST_DIR 的 desktop-sessions.jsonl，多一项
 // uuid（App 在 CLAUDE_CODE_ACCOUNT_UUID 里给的、它登录的账号）。
 // 统计时按它认（Marks）：这个会话在回复以前最后一次是在哪个账号下开始的——没有 session-owner 的回复，和记录比 session-owner
-// 起作用的时候新的（换了账号续接）；第三方 API 账号下开始的不算（不是订阅的用量）。不经 cca 启动的（直接运行 claude、IDE，
-// 没开 cca cost hook 时的桌面 App）没有记录，照旧按 session-owner 认，没有就认不出。
+// 起作用的时候新的（换了账号续接）；第三方 API 账号下开始的算那个账号的（身份 claude:api.<账号目录名>，API_WHO：会话记录里
+// 没有它的身份）。不经 cca 启动的（直接运行 claude、IDE，没开 cca cost hook 时的桌面 App）没有记录，照旧按 session-owner 认，没有就认不出。
 
 /// cca _session-start 账号目录名 | --desktop（Claude Code 的 SessionStart hook）：stdin 是 hook 的输入（JSON：session_id、source……），
 /// 会话 id 记进 ~/.cca/accounts/<账号目录名>/sessions.jsonl；--desktop（cca cost hook 加的，Claude App 里的会话）记进 COST_DIR 的
@@ -1225,6 +1259,27 @@ fn sessions_append(p: &str, line: &[u8]) -> std::io::Result<()> {
         f.write_all(&all[start..])?;
     }
     f.write_all(line)
+}
+
+/// Codex 一轮做完了（notify 的 `--mark 账号目录名 进程号`：codex.rs 的 `codex_launch_args` 给第三方 API 账号的运行加的；remote/hook.rs 的
+/// `codex_hook` 调）：这一轮的对话 thread 记进这个账号目录的 sessions.jsonl（{"sid": 对话编号, "at": 这次运行开始的时候（会话的登记
+/// cli-<进程号>.json 的 since）, "source": "codex"}，同一次运行的同一个对话只记一次）。会话记录里只写着接口名 cca（几个第三方 API
+/// 账号都是它），折合金额照这个记录认 cca 接口的请求是哪个账号的（Marks::load_codex）。登记对不上、对话编号不像样的不记；出什么错都不说
+pub fn codex_mark(id: &str, pid: i64, thread: &str) {
+    if !re!(r"^[0-9A-Za-z][0-9A-Za-z_-]{7,63}$").matches(thread) || !cost_on() {
+        return;
+    }
+    let _u = Using::tool(codex());
+    let Some(dir) = codex().account_dir(id) else { return };
+    let Some(since) = crate::cmd::meter::live::run_since(&dir, id, pid) else { return };
+    let file = path::join(&dir, SESSIONS_FILE);
+    let same = |d: &Dict| d.str("sid").as_deref() == Some(thread) && d.get("at").and_then(|a| a.as_num()) == Some(since);
+    if jsonl_locked(&file).iter().any(same) {
+        return;
+    }
+    let rec = dict! { "sid" => thread, "at" => since, "source" => "codex" };
+    let line = json::dumps(&V::Dict(rec), json::Fmt::new().compact());
+    let _ = sessions_append(&file, format!("{line}\n").as_bytes());
 }
 
 /// 这条 hook 的命令：只在 Claude App 里的 Code 会话里（CLAUDE_CODE_ENTRYPOINT=claude-desktop）回调 cca；命令行里的会话、
@@ -1426,11 +1481,12 @@ fn app_hook_view() -> V {
 enum MarkWho {
     /// 官方账号：它现在登录的 accountUuid（读不出是 None：认不出）
     Official(Option<V>),
-    /// 第三方 API 账号：它的会话不算
-    Api,
+    /// 第三方 API 账号：api.<账号目录名>（身份是 `工具:` 接着它，API_WHO）
+    Api(V),
 }
 
-/// Claude 各账号目录的 sessions.jsonl 和 Claude App 的 desktop-sessions.jsonl：会话 id → [(时间, 是谁)]（按时间排好）
+/// 会话开始的记录：会话 id → [(时间, 是谁)]（按时间排好）。Claude 的（`load`）是各账号目录的 sessions.jsonl 和 Claude App 的
+/// desktop-sessions.jsonl；Codex 的（`load_codex`）只有第三方 API 账号的：Codex 的 notify 记下的（`codex_mark`），会话 id 是对话编号
 struct Marks {
     /// (路径, 是谁（None：Claude App 的记录，每一行带着 App 登录的账号）, 上次读时的大小和修改时间)
     files: Vec<(String, Option<std::rc::Rc<MarkWho>>, Option<(u64, i64, i64)>)>,
@@ -1452,7 +1508,7 @@ impl Marks {
         let (mut files, mut known) = (Vec::new(), std::collections::HashMap::new());
         for (k, v) in table.map(|t| t.items()).unwrap_or_default() {
             let who = std::rc::Rc::new(if is_api(&v) {
-                MarkWho::Api
+                MarkWho::Api(V::from(format!("{API_WHO}{}", acct_id(&k, tool))))
             } else {
                 MarkWho::Official(ident_str(oauth_ident(&path::join(&cdir(&k), ".claude.json")).0))
             });
@@ -1465,6 +1521,37 @@ impl Marks {
         let mut m = Marks { files, known, by_sid: Default::default() };
         m.refresh();
         m
+    }
+
+    /// 账号表里各 Codex 第三方 API 账号的（官方账号的会话记录里写着登录的身份，用不着；读不了账号表是空的）
+    fn load_codex() -> Marks {
+        let tool = codex();
+        let table = if path::exists(&tool.table) { load_quiet(&tool.table).and_then(|t| t.as_dict()) } else { None };
+        if let Some(t) = &table {
+            tool.set_ids(t);
+        }
+        let _using = Using::tool(tool);
+        let mut files = Vec::new();
+        for (k, v) in table.map(|t| t.items()).unwrap_or_default() {
+            if is_api(&v) {
+                let who = std::rc::Rc::new(MarkWho::Api(V::from(format!("{API_WHO}{}", acct_id(&k, tool)))));
+                files.push((path::join(&adir(&k), SESSIONS_FILE), Some(who), None));
+            }
+        }
+        let mut m = Marks { files, known: Default::default(), by_sid: Default::default() };
+        m.refresh();
+        m
+    }
+
+    /// 只有一个 Codex 第三方 API 账号时是它（api.<账号目录名>）：认不出的 cca 接口的老请求算它的（`CostScan::codex_api_who`）
+    fn codex_only(&self) -> Option<V> {
+        match self.files.as_slice() {
+            [(_, Some(w), _)] => match &**w {
+                MarkWho::Api(w) => Some(w.clone()),
+                MarkWho::Official(_) => None,
+            },
+            _ => None,
+        }
     }
 
     /// 有文件变了（大小、修改时间）就全部重读；返回有没有变
@@ -1640,6 +1727,11 @@ struct CostScan {
     marks: Option<Marks>,
     /// 读这个文件时已经重读过会话开始的记录（新开的会话可能是读完记录以后才开始的：每个文件最多重读一次）
     marks_fresh: bool,
+    /// Codex 第三方 API 账号的会话记录（Marks::load_codex）：碰到第一条 cca 接口的请求时才读；cmarks_fresh 同 marks_fresh
+    cmarks: Option<Marks>,
+    cmarks_fresh: bool,
+    /// 正在读的这一行先不算（codex_line：cca 接口的请求还认不出是哪个账号的）：这个文件读到它为止，下次从它接着读
+    held: bool,
     /// 补缺口（cost/gap.rs）：正在读的 Claude 会话记录所在会话的账本那一行（Codex 的、主会话那一行没有的子代理是 None）
     gap_row: Option<Dict>,
     /// 那一行是这一遍新建的
@@ -1702,6 +1794,9 @@ impl CostScan {
             oldest: Vec::new(),
             marks: None,
             marks_fresh: false,
+            cmarks: None,
+            cmarks_fresh: false,
+            held: false,
             gap_row: None,
             gap_new: false,
             gap_t0: false,
@@ -1872,6 +1967,7 @@ impl CostScan {
             return Ok(());
         }
         self.marks_fresh = false;
+        self.cmarks_fresh = false;
         self.gap_open(kind, sid, start);
         // 每个会话的用量：Claude 的是主会话记录的文件名（子代理的是它所在的会话）；Codex 的读到 session_meta 才知道（codex_line）
         self.sess_open("claude", (kind != FileKind::Rollout).then_some(sid));
@@ -1889,11 +1985,15 @@ impl CostScan {
             }
             pos += raw.len() as i64;
             let done =
-                if kind == FileKind::Rollout { self.codex_line(&cur, &raw) } else { self.claude_line(kind, &cur, sid, &raw) };
+                if kind == FileKind::Rollout { self.codex_line(&cur, &raw, true) } else { self.claude_line(kind, &cur, sid, &raw) };
             match done {
                 // 坏的一行：跳过
                 Err(e) if e.is_value() => {}
                 other => other?,
+            }
+            if std::mem::take(&mut self.held) {
+                pos -= raw.len() as i64; // 这一行先不算：下次从它接着读
+                break;
             }
         }
         drop(reader);
@@ -1920,7 +2020,7 @@ impl CostScan {
                     Err(e) if e.raw_os_error().is_some() => return Err(e.into()),
                     Err(_) => break, // 解不开了：读到这儿为止
                 }
-                match self.codex_line(cur, &raw) {
+                match self.codex_line(cur, &raw, false) {
                     // 坏的一行：跳过
                     Err(e) if e.is_value() => {}
                     other => other?,
@@ -2026,11 +2126,8 @@ impl CostScan {
         if let Some((at, m)) = self.mark_who(sid, ts) {
             if !who.truthy() || at > since {
                 match &*m {
-                    // 第三方 API 账号的会话：不是订阅的用量，不算（这个会话也不补缺口）
-                    MarkWho::Api => {
-                        self.gap_api();
-                        return Ok(());
-                    }
+                    // 第三方 API 账号的会话：算在它名下（身份 claude:api.<账号目录名>）
+                    MarkWho::Api(w) => who = w.clone(),
                     MarkWho::Official(Some(u)) => who = u.clone(),
                     MarkWho::Official(None) => {} // 读不出是谁：照 session-owner（没有就认不出）
                 }
@@ -2051,14 +2148,66 @@ impl CostScan {
         Ok(())
     }
 
-    fn codex_line(&mut self, cur: &Dict, raw: &[u8]) -> R<()> {
+    /// Codex 会话记录的一行。can_wait：这一行可以先不算、下次接着从它读（不是压缩过的会话记录）；先不算时记下 held
+    fn codex_line(&mut self, cur: &Dict, raw: &[u8], can_wait: bool) -> R<()> {
+        let tot = cur.get("tot");
         if let Some(q) = codex_step(cur, raw)? {
+            let who = if cur.truthy("api") {
+                match self.codex_api_who(cur, q.ts, can_wait) {
+                    Some(who) => who,
+                    None => {
+                        // 先不算：这一行下次重读（codex_step 记下的累计用量退回去）
+                        match tot {
+                            Some(t) => cur.set("tot", t),
+                            None => {
+                                cur.pop("tot");
+                            }
+                        }
+                        self.held = true;
+                        return Ok(());
+                    }
+                }
+            } else {
+                cur.get("who").unwrap_or(V::None)
+            };
             self.sess_open("codex", cur.str("sid").as_deref());
-            if self.add("codex", &cur.get("who").unwrap_or(V::None), Some(q.ts), q.key, q.micro, q.tok, &q.model) {
+            if self.add("codex", &who, Some(q.ts), q.key, q.micro, q.tok, &q.model) {
                 self.sess_cwd(cur.get("cwd"));
             }
         }
         Ok(())
+    }
+
+    /// cca 接口（Codex 的第三方 API 账号）的一次请求（时间 ts）是哪个账号的（api.<账号目录名>）：照 Codex 的 notify 记下的会话
+    /// （Marks::load_codex）——这个对话（子代理的照它所在的主对话，也照它自己）在 ts 以前最后一次是在哪个账号下运行的。还没记下
+    /// （这次运行的第一轮还没做完，notify 还没来）、最近 CODEX_MARK_WAIT 以内的先不算（None，can_wait 时）；更早的、压缩过的会话记录里的：
+    /// 只有一个 Codex 第三方 API 账号时算它的（以前的 cca 没记），不然认不出（V::None）
+    fn codex_api_who(&mut self, cur: &Dict, ts: f64, can_wait: bool) -> Option<V> {
+        let ids: Vec<String> = ["sid", "tid"].iter().filter_map(|k| cur.str(k).map(|s| s.to_string())).collect();
+        if self.cmarks.is_none() {
+            self.cmarks = Some(Marks::load_codex());
+            self.cmarks_fresh = true;
+        }
+        let find = |m: &Marks| {
+            ids.iter().filter_map(|i| m.at(i, ts)).max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        };
+        let marks = self.cmarks.as_mut().expect("刚读的");
+        let mut found = find(marks);
+        if found.is_none() && !self.cmarks_fresh {
+            self.cmarks_fresh = true;
+            if marks.refresh() {
+                found = find(marks);
+            }
+        }
+        if let Some((_, w)) = found {
+            if let MarkWho::Api(w) = &*w {
+                return Some(w.clone());
+            }
+        }
+        if can_wait && ts > self.now - CODEX_MARK_WAIT {
+            return None;
+        }
+        Some(marks.codex_only().unwrap_or(V::None))
     }
 }
 
@@ -2072,7 +2221,8 @@ pub struct CodexReq {
     pub model: String,
 }
 
-/// Codex 会话记录（rollout）里的一行，cur 是读这份记录时的状态（模型、档位、上一次的累计用量、是谁、是不是第三方的接口）：
+/// Codex 会话记录（rollout）里的一行，cur 是读这份记录时的状态（模型、档位、上一次的累计用量、是谁、是不是别家的接口、是不是 cca 的
+/// 第三方 API 账号）：
 /// session_meta、turn_context、thread_settings_applied 照它们改 cur；token_count 里累计的用量变了时是一次请求（`CodexReq`）。
 /// 折合金额（CostScan 的 codex_line）和 Codex 的本次金额（meter/codex.rs）都照它读
 pub fn codex_step(cur: &Dict, raw: &[u8]) -> R<Option<CodexReq>> {
@@ -2114,12 +2264,22 @@ pub fn codex_step(cur: &Dict, raw: &[u8]) -> R<Option<CodexReq>> {
         if let Some(x) = sid {
             cur.set("sid", x);
         }
+        // 这份记录自己的对话编号（子代理的和 sid 不一样）：认 cca 接口的请求是哪个账号的也照它找（codex_api_who）
+        if let Some(x) = p.get("id").filter(|x| x.as_str().is_some_and(|s| !s.is_empty())) {
+            cur.set("tid", x);
+        }
         if let Some(x) = p.get("cwd").filter(|x| x.is_str()) {
             cur.set("cwd", x);
         }
-        // 第三方的接口（cca 的 API 账号也是）：不是官方账号的用量；模型检测的会话（fingerprint/clean.rs）：问完就删，不算
+        // 别家的接口：不是官方账号的用量，不算；cca 的第三方 API 账号（接口名 CODEX_PROVIDER）的算在那个账号名下（api：照 cca 记下的
+        // 会话认，CostScan 的 codex_line）。模型检测的会话（fingerprint/clean.rs）：问完就删，不算
         let detect = p.get("cwd").and_then(|x| x.as_str().map(crate::cmd::fingerprint::clean::is_work)).unwrap_or(false);
-        cur.set("skip", detect || prov.as_ref().and_then(|x| x.as_str()).is_some_and(|x| !x.is_empty() && x != "openai"));
+        let prov = prov.as_ref().and_then(|x| x.as_str().map(|x| x.to_string())).unwrap_or_default();
+        cur.set("api", prov == CODEX_PROVIDER);
+        if detect {
+            cur.set("detect", true); // 后面换了接口（thread_settings_applied）也照旧不算
+        }
+        cur.set("skip", detect || !matches!(prov.as_str(), "" | "openai" | CODEX_PROVIDER));
     } else if has(head, b"\"turn_context\"") {
         let d = line_doc(raw)?;
         let p = d.dict("payload");
@@ -2139,8 +2299,10 @@ pub fn codex_step(cur: &Dict, raw: &[u8]) -> R<Option<CodexReq>> {
                 cur.set("model", cost_model(Some(&model)));
             }
             cur.set("tier", s.get("service_tier").filter(|t| t.is_str()));
+            // 续接时换了接口（换了账号）：同 session_meta（模型检测的会话照旧不算）
             if let Some(prov) = s.get("model_provider_id").filter(|p| p.as_str().is_some_and(|p| !p.is_empty())) {
-                cur.set("skip", prov.as_str() != Some("openai"));
+                cur.set("api", prov.as_str() == Some(CODEX_PROVIDER));
+                cur.set("skip", cur.truthy("detect") || !matches!(prov.as_str(), Some("openai") | Some(CODEX_PROVIDER)));
             }
         }
     }
@@ -2645,15 +2807,15 @@ fn add_counts(into: &Dict, k: &str, r: &V) {
     }
 }
 
-/// 这台设备上这个账号的小时数据：这个工具的、登录的邮箱是它的身份加起来（新的，可以改）；按模型分的同样加起来
-/// （local.json 的 hm；以前的版本写的 local.json 没有，是空的）；和没有标价的模型
+/// 这台设备上这个账号的小时数据：这个工具的、登录的邮箱是它的身份加起来（新的，可以改；第三方 API 账号的 email 是 api.<账号目录名>，
+/// 身份就是它那一个）；按模型分的同样加起来（local.json 的 hm；以前的版本写的 local.json 没有，是空的）；和没有标价的模型
 pub fn cost_content(local: &Dict, tool: &Tool, email: &str) -> (Dict, Dict, Vec<String>) {
     let who = cost_who_kept(&[local]);
     let (h, hm) = (Dict::new(), Dict::new());
     let mut um: Vec<String> = Vec::new();
     let prefix = format!("{}:", tool.name);
     for (ident, rows) in local_acc(local) {
-        if ident.starts_with(&prefix) && who.get(&ident).is_some_and(|e| e.as_str() == Some(email)) && cost_rows_ok(Some(&rows)) {
+        if ident.starts_with(&prefix) && ident_owner(&who, &ident).as_deref() == Some(email) && cost_rows_ok(Some(&rows)) {
             add_ident(local, &ident, &rows, &h, &hm, &mut um);
         }
     }
@@ -3274,7 +3436,7 @@ pub fn cmd_cost_worker(_args: &[String]) -> R<()> {
     }
 }
 
-/// 这台设备上 Claude、Codex、Antigravity 的官方账号有几个（读不了的表不算）
+/// 这台设备上 Claude、Codex、Antigravity 的账号有几个（第三方 API 账号也算；读不了的表不算）
 fn cost_accounts() -> usize {
     let mut n = 0;
     for tool in [claude(), codex(), agy()] {
@@ -3282,7 +3444,7 @@ fn cost_accounts() -> usize {
             continue;
         }
         if let Some(table) = load_quiet(&tool.table).and_then(|t| t.as_dict()) {
-            n += table.values().iter().filter(|v| !is_api(v)).count();
+            n += table.len();
         }
     }
     n
@@ -3300,7 +3462,7 @@ pub fn cmd_cost_sync(args: &[String]) -> R<()> {
         return exit(2);
     }
     if cost_accounts() == 0 {
-        out!("没有 Claude、ChatGPT、Gemini 的官方账号：没有可统计的");
+        out!("没有 Claude、ChatGPT、Gemini 的账号：没有可统计的");
         return exit(2);
     }
     let (scan, sync) = match cost_run(flag("--now"), COST_WAIT as f64) {
@@ -4091,12 +4253,15 @@ impl CostView {
         (out, ums)
     }
 
-    /// 账号的 cost（PROTOCOL 2.2）；没有任何记录是 None。kind：这个账号经哪台服务器同步（不经服务器是 None）。
-    /// 各项的百万分之一美元另记进 self.accounts（cost_total 用）
+    /// 账号的 cost（PROTOCOL 2.2）；没有任何记录是 None。kind：这个账号经哪台服务器同步（不经服务器是 None；第三方 API 账号总是 None：
+    /// 只有这台设备的）。各项的百万分之一美元另记进 self.accounts（cost_total 用）
     pub fn account(&mut self, tool: &'static Tool, k: &str, weeks_view: Option<&Dict>, kind: Option<HubKind>) -> V {
-        let email = parse_key(k).1.to_lowercase();
+        let mut email = parse_key(k).1.to_lowercase();
         if email.is_empty() {
-            return V::None;
+            match api_who(tool, k) {
+                Some(w) => email = w,
+                None => return V::None,
+            }
         }
         self.viewed.push((tool.name, email.clone()));
         let slot = format!("{}:{}", tool.name, email);
@@ -4291,17 +4456,18 @@ impl CostView {
         for tool in crate::core::tool::tools().iter().filter(|t_| t_.has_cost && tools.contains(&t_.name)) {
             let prefix = format!("{}:", tool.name);
             let listed = |e: &str| self.viewed.iter().any(|(t_, x)| *t_ == tool.name && x == e);
-            // Antigravity 的身份就是邮箱，只从 cca 记下的运行认出（cost/agy.rs）：都是 cca 启动的；别的工具的要是 cca 管过的账号
+            // Antigravity 的身份就是邮箱，只从 cca 记下的运行认出（cost/agy.rs）：都是 cca 启动的；第三方 API 账号的也只从 cca 记下的会话
+            // 认出（API_WHO）；别的要是 cca 管过的账号
             let agy = matches!(tool.kind, Kind::Agy);
-            let managed = |e: &str| agy || self.managed.contains(&format!("{prefix}{e}"));
-            // 照邮箱分组，照 local.json 里的先后
+            let managed = |e: &str| agy || e.starts_with(API_WHO) || self.managed.contains(&format!("{prefix}{e}"));
+            // 照邮箱（第三方 API 账号照 api.<账号目录名>）分组，照 local.json 里的先后
             let mut groups: Vec<(String, Vec<&Ident>)> = Vec::new();
             for entry in &acc {
                 let (ident, rows) = entry;
                 if !ident.starts_with(&prefix) || !cost_rows_ok(Some(rows)) || !used(rows) {
                     continue;
                 }
-                let email = who.get(ident).and_then(|e| e.as_str().map(|e| e.to_string()));
+                let email = ident_owner(&who, ident);
                 let email = email.or_else(|| agy.then(|| ident[prefix.len()..].to_string()));
                 // 列出来的、不经 cca 登录的、记不出邮箱的不算
                 let Some(email) = email.filter(|e| !listed(e) && managed(e)) else { continue };
@@ -4360,7 +4526,8 @@ impl CostView {
             else {
                 continue;
             };
-            let mut emails: Vec<String> = parts.iter().map(|(e, ..)| e.clone()).collect();
+            // 列出来的邮箱：第三方 API 账号没有邮箱，只算在个数里
+            let mut emails: Vec<String> = parts.iter().map(|(e, ..)| e.clone()).filter(|e| !e.starts_with(API_WHO)).collect();
             emails.sort();
             // 只有一台设备的那一份（给手机的）：这台设备的，或者别的某一台的。照整组的起点算（view_from）：各份的平均加起来是整组的
             let from = view.get("since_epoch").and_then(|s| s.as_num());
@@ -4383,7 +4550,7 @@ impl CostView {
                     each.push(RemovedPart { email: email.clone(), hub, mine, others });
                 }
             }
-            out.push(Removed { tool: tool.name, accounts: emails.len(), emails, view, money, shares, mine, each });
+            out.push(Removed { tool: tool.name, accounts: parts.len(), emails, view, money, shares, mine, each });
         }
         out
     }
@@ -4403,7 +4570,7 @@ impl CostView {
         self.sync_view(COST_ORPHAN_SLOT, best.map(|h| h.kind))
     }
 
-    /// 顶层的 cost_total（PROTOCOL 2.2）；tools 是启用了的工具名。折合金额关掉了、没有 Claude、Codex、Antigravity 的官方账号时是 None。
+    /// 顶层的 cost_total（PROTOCOL 2.2）；tools 是启用了的工具名。折合金额关掉了、没有 Claude、Codex、Antigravity 的账号时是 None。
     /// 顶层是各账号（所有设备）和不在账号表里、cca 管过的账号（removed）加起来的，me 是其中这台设备的那一份，devices 是按设备分开加起来的
     /// （App 的设备菜单）。认不出是哪个账号的（unattributed.cost）单列、不算进合计（3.9.13 起；3.9.8～3.9.12 算了：counted）
     pub fn total(&self, tools: &[&str]) -> V {
@@ -4537,8 +4704,8 @@ impl CostView {
                     let emails: Vec<V> = r.emails.iter().map(|e| V::from(e.as_str())).collect();
                     let e = dict! { "tool" => r.tool, "emails" => emails, "accounts" => r.accounts, "cost" => r.view.clone() };
                     // 只有这台设备的那一份、按账号分开的几份（removed_each：只在给手机的那一份里，不在 _gui state 里）：一份是
-                    // {"email", "accounts": 1, "hub": 经哪个 Team 同步过（Team 的编号；没有是 null）, "cost": 这台设备的（没用过是 null），
-                    // "others": [{"id", "name", "stale", "cost"}…]}
+                    // {"email"（第三方 API 账号没有邮箱，是 null）, "accounts": 1, "hub": 经哪个 Team 同步过（Team 的编号；没有是 null）,
+                    // "cost": 这台设备的（没用过是 null），"others": [{"id", "name", "stale", "cost"}…]}
                     if self.removed_each {
                         e.set("mine", r.mine.clone().map_or(V::None, V::Dict));
                         let each: Vec<V> = r
@@ -4554,8 +4721,9 @@ impl CostView {
                                     })
                                     .collect();
                                 let mine = p.mine.clone().map_or(V::None, V::Dict);
+                                let email = if p.email.starts_with(API_WHO) { V::None } else { V::from(p.email.as_str()) };
                                 V::Dict(dict! {
-                                    "email" => p.email.as_str(), "accounts" => 1, "hub" => hub, "cost" => mine, "others" => others,
+                                    "email" => email, "accounts" => 1, "hub" => hub, "cost" => mine, "others" => others,
                                 })
                             })
                             .collect();
@@ -4744,7 +4912,7 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-11-25/6", "847961133edc26a2"),
+            ("2026-11-25/7", "847961133edc26a2"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }

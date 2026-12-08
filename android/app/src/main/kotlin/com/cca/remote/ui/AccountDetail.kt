@@ -162,7 +162,10 @@ object AccountDetail {
             (if (manage) "；刷新用量、改别名" + (if (a.tool == "codex") "、重置额度" else "") + (if (a.exitTz != null) "、时区跟出口" else "") + (if (a.fingerprintCan) "、检测模型" else "") + "可以在这一页请电脑做" else "") +
             "）。" +
             if (a.isAPI) {
-                (if (net) "下方是接口的连接检测；" else "") + "最下面是这个账号在电脑上的会话，点击一个接入。"
+                (
+                    if (a.cost != null) "下方是折合金额（点图上的一根柱子，下面那一行说那一项的细节）" + (if (net) "和接口的连接检测" else "") + "；"
+                    else if (net) "下方是接口的连接检测；" else ""
+                    ) + "最下面是这个账号在电脑上的会话，点击一个接入。"
             } else {
                 "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）" + (if (net) "和网络出口" else "") + "；最下面是这个账号在电脑上的会话，点击一个接入。"
             }

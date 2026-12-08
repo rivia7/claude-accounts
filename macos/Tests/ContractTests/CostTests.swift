@@ -31,8 +31,8 @@ func costFixtureTests() {
     guard let s = loadFixture(StateDoc.self, "state.json") else { return }
     let claude = s.tool(.claude), codex = s.tool(.codex)
     check("Claude、Codex 都有折合金额（features.cost）", claude?.features.cost == true && codex?.features.cost == true)
-    check("官方账号都能看（没登录、登错号的也能），第三方 API 账号不能、没有 cost",
-          claude?.accounts.allSatisfy { $0.can.cost == !$0.isAPI } == true && claude?.accounts.filter(\.isAPI).allSatisfy { $0.cost == nil } == true)
+    check("官方账号、第三方 API 账号都能看（没登录、登错号的也能）；这两个第三方 API 账号还没有记录（cost 是 null）",
+          claude?.accounts.allSatisfy { $0.can.cost } == true && claude?.accounts.filter(\.isAPI).allSatisfy { $0.cost == nil } == true)
     let bob = s.account(bobRef)?.cost
     check("bob：13 项，最后一项是本周（11 月 3 日 16:00 起）", bob?.weeks.count == 13 && bob?.currentWeek?.startEpoch == 1793692800
           && bob?.weeks.last?.current == true && bob?.weeks.filter(\.current).count == 1)
@@ -1019,7 +1019,7 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
     m.selection = .account(bobRef)
     check("有「折合金额」一节的账号页：看得见", m.costVisible)
     m.selection = .account(AccountRef(tool: .claude, key: "直连接口"))
-    check("第三方 API 账号的账号页：看不见", !m.costVisible)
+    check("第三方 API 账号的账号页（也有「折合金额」一节）：看得见", m.costVisible)
     m.selection = .costSessions
     check("会话用量页：看得见（会话跟着统计更新）", m.costVisible)
     m.setMainVisible(false)
@@ -1062,9 +1062,10 @@ private func costState(_ edit: (inout [String: Any]) -> Void) -> String {
     check("ChatGPT 账号：换到 Codex", m.tool == .codex && m.selection == .account(frankRef))
     m.tool = .claude
     let groups = m.costGroups()
-    check("折合金额页的分组：Claude、ChatGPT 的官方账号（第三方 API 账号不列），和总览一样的顺序",
+    check("折合金额页的分组：Claude、ChatGPT 的账号，官方账号在前、第三方 API 账号在后，各自和总览一样的顺序",
           groups.map(\.department) == [.claude, .chatgpt]
-          && groups.first?.accounts.map(\.key) == ["工作(bob@example.com)", "carol@example.com", "测试(dave@example.com)", "erin@example.com", "grace@example.com"]
+          && groups.first?.accounts.map(\.key) == ["工作(bob@example.com)", "carol@example.com", "测试(dave@example.com)", "erin@example.com", "grace@example.com",
+                                                 "直连接口", "香港接口"]
           && groups.last?.accounts.map(\.key) == ["frank@example.com"], "\(groups.map { $0.accounts.map(\.key) })")
     m.costGranularity = .day
     check("按周 / 按天记在设置里", prefs.string(forKey: "cost.period") == "day")

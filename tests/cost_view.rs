@@ -42,6 +42,8 @@ pub const MODULE: Module = Module {
         case!(session_start),
         case!(marks),
         case!(resume_other_account),
+        case!(api_accounts),
+        case!(codex_api_marks),
         case!(desktop_marks),
         case!(sync_command),
         // Hook：cca cost hook
@@ -671,8 +673,8 @@ impl Scan {
         ];
         fsx::write(self.rollouts.join("rollout-a.jsonl"), jl(&rollout_a));
         let rollout_b = [
-            // 第三方的接口：不算
-            self.codex(t0, "session_meta", obj! { "id" => "th-2", "creator_user_id" => U3, "model_provider" => "cca" }),
+            // 用户自己配的第三方接口：不算（cca 的第三方 API 账号的接口叫 cca，算：codex_api_marks）
+            self.codex(t0, "session_meta", obj! { "id" => "th-2", "creator_user_id" => U3, "model_provider" => "gateway" }),
             self.codex(t0, "turn_context", obj! { "model" => "gpt-6-astra" }),
             self.tokens(t0 + 5, &tot1, &last1),
         ];
@@ -1060,8 +1062,8 @@ fn cost_state_pending(t: &mut Ctx) {
 }
 
 /// 不补的会话（合计里带着别的会话的用量、不知道以前算了多少）：从别的会话分出来的（derived-from）、合计开始得比会话记录早的、
-/// 没写合计从什么时候算起的、要补的比算进来的还多的、拷来的会话记录、读到不算了的老回复的新会话、在第三方 API 账号下用过的
-/// （补过的退回去）
+/// 没写合计从什么时候算起的、要补的比算进来的还多的、拷来的会话记录、读到不算了的老回复的新会话。续接到第三方 API 账号下的照样补：
+/// 缺口按两次运行合计增加了多少分给两边（以前的 cca 不补、补过的退回去）
 fn cost_state_skips(t: &mut Ctx) {
     let mut fx = Scan::new(t);
     let (t0, a, b) = (fx.t0, "alice(alice@example.com)", "bob(bob@example.com)");
@@ -1083,7 +1085,8 @@ fn cost_state_skips(t: &mut Ctx) {
     fx.scan();
     let counted = |n: i64| [6000 * n, n, 1000 * n, 100 * n, 0, 0, 0];
     assert_eq!(fx.total(Some(&claude(U1))), plus(counted(21), [2000, 0, 500, 0, 0, 0, 0]), "只补了 sess-api1 的");
-    // sess-api1 续接到第三方 API 账号下（那以后的回复不算）：以前补的退回去
+    // sess-api1 续接到第三方 API 账号下：那以后的回复算 kimi 的（claude:api.<账号目录名>）
+    let kimi = format!("claude:api.{}", ident("kimi1"));
     fx.marks(&fx.dev().cca.join("accounts").join(ident("kimi1")), &[("sess-api1", t0 + 3000)]);
     let api =
         [reply(t0 + 3600, "k5", "sess-api1", OPUS, &[]), cost_state("sess-api1", Some(t0 - 5), &[(OPUS, [9500, 900, 0, 0, 0, 0])])];
@@ -1095,7 +1098,18 @@ fn cost_state_skips(t: &mut Ctx) {
     let old = [reply(long_ago, "o0", "sess-old0", OPUS, &[])].into_iter().chain(five("sess-old0", "q")).collect();
     session("sess-old0", vec![], old, cost_state("sess-old0", Some(long_ago - 5), &[(OPUS, [6500, 600, 0, 0, 0, 0])]));
     fx.scan();
-    assert_eq!(fx.total(Some(&claude(U1))), counted(31).to_vec(), "都不补：只有会话记录里的");
+    // sess-api1 的缺口：输入 9500 − 6000 = 3500，按两次运行合计增加的 5500 : 4000 分（2026、1474），输出 900 − 600 = 300
+    // 按 500 : 400 分（166、134），各记在那一次的最后一条回复的小时、那时是谁的名下；别的会话都不补
+    assert_eq!(
+        fx.total(Some(&claude(U1))),
+        plus(counted(31), [2026 * 4 + 166 * 20, 0, 2026, 166, 0, 0, 0]),
+        "U1：会话记录里的 31 条，和 sess-api1 第一次运行的那一份"
+    );
+    assert_eq!(
+        fx.total(Some(&kimi)),
+        plus(counted(1), [1474 * 4 + 134 * 20, 0, 1474, 134, 0, 0, 0]),
+        "kimi：k5 和第二次运行的那一份"
+    );
     assert_eq!(fx.total(None), [0; 7]);
     let why: Vec<(&str, Value)> = ["sess-fork", "sess-early", "sess-nostart", "sess-big0", "sess-api1", "sess-copy", "sess-old0"]
         .into_iter()
@@ -1106,7 +1120,7 @@ fn cost_state_skips(t: &mut Ctx) {
         ("sess-early", "unanchored"),
         ("sess-nostart", "unanchored"),
         ("sess-big0", ""),
-        ("sess-api1", "api"),
+        ("sess-api1", ""),
         ("sess-copy", "copied"),
         ("sess-old0", "partial"),
     ]
@@ -1114,7 +1128,11 @@ fn cost_state_skips(t: &mut Ctx) {
     .map(|(s, f)| (s, if f.is_empty() { Value::Null } else { Value::from(f) }))
     .collect();
     assert_eq!(why, want, "不补的原因（要补的比算进来的还多的不记，每一遍都看）");
-    assert!(fx.j["ss"]["claude:sess-api1"]["g"].obj().is_empty(), "补过的退回去了");
+    let mut filled: Vec<&str> = fx.j["ss"]["claude:sess-api1"]["g"].obj().values().flat_map(|by_who| by_who.obj().keys()).collect();
+    filled.sort_unstable();
+    let mut want = vec![claude(U1), kimi.clone()];
+    want.sort_unstable();
+    assert_eq!(filled, want, "账本里两边各一份");
 }
 
 /// 只在 iterations 里写了用量的回复（实测有的回复顶层的输入、输出、缓存读都是 0，只有缓存写）：照 iterations 加起来的算；
@@ -1507,7 +1525,7 @@ fn session_start(t: &mut Ctx) {
 }
 
 /// 没有 session-owner 的回复（Claude Code 2.1.316 及以前）：按会话开始的记录认是哪个账号的。续接到别的账号下的以后算那个
-/// 账号的；有 session-owner 的照它；第三方 API 账号下开始的不算；还是认不出的记下为什么（诊断，不记条数）
+/// 账号的；有 session-owner 的照它；第三方 API 账号下开始的算它的（claude:api.<账号目录名>）；还是认不出的记下为什么（诊断，不记条数）
 fn marks(t: &mut Ctx) {
     let mut fx = Scan::new(t);
     let (t0, a, b) = (fx.t0, "alice(alice@example.com)", "bob(bob@example.com)");
@@ -1544,7 +1562,15 @@ fn marks(t: &mut Ctx) {
     );
     assert_eq!(fx.total(Some(&claude(U2))), one, "bob：sess-aaa0 续接到 bob 下以后的 a2");
     assert_eq!(fx.total(None), three, "认不出的：桌面 App 的、旧版和新版里没有记录的");
-    assert_eq!(s.records, 7, "第三方 API 账号下开始的 k1 不算（也不算认不出的）");
+    assert_eq!(s.records, 8);
+    let kimi = format!("claude:api.{}", ident("kimi1"));
+    assert_eq!(
+        fx.total(Some(&kimi)),
+        [0, 1, 1000, 100, 0, 0, 1],
+        "第三方 API 账号下开始的 k1 算 kimi 的（kimi-k2 没有公开价格：只计请求数和 token）"
+    );
+    assert_eq!(iter_of(&fx.j["um"][kimi.as_str()]), [Value::from("kimi-k2")]);
+    assert!(fx.j["who"].get(&kimi).is_none(), "身份里写着是哪个账号，不记邮箱");
     let d = &fx.j["diag"];
     let mut rest = d.obj().clone();
     rest.remove("cc");
@@ -1578,7 +1604,7 @@ fn marks(t: &mut Ctx) {
 }
 
 /// 换了账号续接（Claude Code 2.1.330 实测）：会话里照旧写原来那个账号的 session-owner。cca 记的续接比它起作用的时候新：从续接起
-/// 按 cca 记的认（子代理的也是）；以后 session-owner 真换了（比记录新）照它；又续接到第三方 API 账号下以后的不算
+/// 按 cca 记的认（子代理的也是）；以后 session-owner 真换了（比记录新）照它；又续接到第三方 API 账号下以后的算它的
 fn resume_other_account(t: &mut Ctx) {
     let mut fx = Scan::new(t);
     let (t0, a, b) = (fx.t0, "alice(alice@example.com)", "bob(bob@example.com)");
@@ -1604,9 +1630,142 @@ fn resume_other_account(t: &mut Ctx) {
     );
     fx.marks(&fx.dev().cca.join("accounts").join(ident("kimi1")), &[(sid, t0 + 6000)]); // t0+6000 又在第三方 API 账号下续接
     append(&session, &jl(&[own(U5), r(t0 + 5000, "r5"), own(U5), r(t0 + 6100, "r6")]));
-    assert_eq!(fx.scan().records, 1, "第三方 API 账号下续接以后的 r6 不算");
+    assert_eq!(fx.scan().records, 2);
+    let kimi = format!("claude:api.{}", ident("kimi1"));
+    assert_eq!(fx.total(Some(&kimi)), one, "第三方 API 账号下续接以后的 r6 算 kimi 的（比 session-owner 换的时候新）");
     assert_eq!(fx.total(Some(&claude(U5))), one, "session-owner 换了（比 bob 的记录新）：r5 照它");
     assert_eq!(fx.total(Some(&claude(U2))), three);
+}
+
+/// _gui state 的 tools[].accounts 里这个工具的这个账号
+fn state_account<'a>(state: &'a Value, tool: &str, key: &str) -> &'a Value {
+    let found = state["tools"]
+        .list()
+        .iter()
+        .filter(|t| t["id"] == Value::from(tool))
+        .flat_map(|t| t["accounts"].list())
+        .find(|a| a["key"] == Value::from(key));
+    found.unwrap_or_else(|| panic!("gui-state 里没有 {tool} 的 {key}"))
+}
+
+/// 第三方 API 账号的用量也算（以前不算）：Claude Code 的会话按 cca 记的会话开始认，记在 claude:api.<账号目录名> 名下。_gui state 里
+/// 它 can.cost、有 cost（只有这台设备的），合计算上它；会话用量里写它是哪个账号、没有邮箱；删掉以后是「不在列表里的账号」的一个
+/// （没有邮箱，只算在个数里），合计照旧算上
+fn api_accounts(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    let (a, b) = ("alice(alice@example.com)", "bob(bob@example.com)");
+    fx.two_accounts(a, b, true);
+    let cli = [("version", "2.1.330"), ("entrypoint", "cli")];
+    fx.marks(&fx.dev().cca.join("accounts").join(ident("kimi1")), &[("sess-kimi", t0 - 60)]);
+    let k = [reply(t0, "k1", "sess-kimi", OPUS, &cli), reply(t0 + 60, "k2", "sess-kimi", OPUS, &cli)];
+    fsx::write(fx.proj.join("sess-kimi.jsonl"), jl(&k));
+    fsx::write(fx.proj.join("sess-alice.jsonl"), jl(&[owner(U1, "sess-alice"), reply(t0, "a1", "sess-alice", OPUS, &cli)]));
+    fx.scan();
+    let kimi = format!("claude:api.{}", ident("kimi1"));
+    assert_eq!(fx.total(Some(&kimi)), [12000, 2, 2000, 200, 0, 0, 0]);
+    let local = fx.dev().cost("local.json");
+    assert!(local["acc"].get(&kimi).is_some() && local["who"].get(&kimi).is_none(), "local.json：有它的小时数据，不记邮箱");
+    let state = || -> Value {
+        let r = fx.dev().run(&["gui-state"], &[("CCA_RO", "1"), ("CCA_COST", "off")]);
+        assert_eq!((r.code, r.err.as_str()), (0, ""));
+        loads(&r.out)
+    };
+    let s = state();
+    let api = state_account(&s, "claude", "kimi");
+    assert_eq!(list![&api["kind"], &api["can"]["cost"], &api["cost"]["summary"]["requests"]], list!["api", true, 2]);
+    assert_eq!(api["cost"]["summary"]["weeks_usd"], Value::from(0.012));
+    let devices: Vec<&Value> = api["cost"]["devices"].list().iter().map(|d| &d["me"]).collect();
+    assert_eq!(devices, [&Value::from(true)], "只有这台设备的");
+    let sync = &api["cost"]["sync"]["state"];
+    assert!(*sync == Value::from("local_only") || *sync == Value::from("off"), "不经 Team 同步：{sync:?}");
+    assert_eq!(s["cost_total"]["by_tool"]["claude"]["weeks_usd"], Value::from(0.018), "合计算上它（alice 的 0.006）");
+    let row =
+        s["cost_sessions"].list().iter().find(|r| r["id"] == Value::from("sess-kimi")).expect("会话用量里有 sess-kimi").clone();
+    assert_eq!(cols(&row["accounts"], &["account", "email", "requests"]), list![list!["kimi", Value::Null, 2]]);
+    // 删掉 kimi：这台设备上它的用量成了「不在列表里的账号」的一个，合计照旧
+    write(fx.dev().cca.join("accounts.json"), &obj! { a => "US-A", b => "US-B" }, None);
+    let s = state();
+    assert_eq!(cols(&s["cost_total"]["removed"], &["tool", "emails", "accounts"]), list![list!["claude", list![], 1]]);
+    assert_eq!(s["cost_total"]["removed"][0]["cost"]["summary"]["weeks_usd"], Value::from(0.012));
+    assert_eq!(s["cost_total"]["by_tool"]["claude"]["weeks_usd"], Value::from(0.018));
+}
+
+/// Codex 的第三方 API 账号（会话记录里只写着接口名 cca，几个账号都是它）：照 cca 记的认（notify 的 --mark：账号目录的 sessions.jsonl
+/// 里 {"sid": 对话, "at": 这次运行开始的时候, "source": "codex"}）——这个对话（子代理的照所在的主对话）在请求以前最后一次是在哪个账号下
+/// 运行的。还没记下的、6 小时以内的先不算，下次接着读；更早的：只有一个 Codex 第三方 API 账号时算它的，不然认不出。
+/// remote-hook --codex --mark 记下（登记对得上才记，同一次运行的同一个对话只记一次，折合金额关着不记）
+fn codex_api_marks(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let t0 = fx.t0;
+    let now = now_secs() as i64;
+    let entry = |id: &str| obj! { "id" => id, "base_url" => format!("https://{id}.example.com/v1"), "model" => "gpt-6-astra", "node" => "" };
+    write(fx.dev().cca.join("accounts.json"), &obj! { "bob(bob@example.com)" => "US-A" }, None);
+    write(fx.dev().cca.join("codex.json"), &obj! { "gw1" => entry("gw1"), "gw2" => entry("gw2") }, None);
+    let accounts = fx.dev().cca.join("codex/accounts");
+    let dir = |id: &str| accounts.join(ident(id));
+    let who = |id: &str| format!("codex:api.{}", ident(id));
+    let usage = obj! {
+        "input_tokens" => 1000, "cached_input_tokens" => 0, "output_tokens" => 100, "reasoning_output_tokens" => 0, "total_tokens" => 1100,
+    };
+    let rollouts = fx.rollouts.clone();
+    let rollout = |name: &str, meta: Value, ts: i64| {
+        let line = |ts: i64, kind: &str, payload: Value| obj! { "timestamp" => iso(ts), "type" => kind, "payload" => payload };
+        let info = obj! { "total_token_usage" => &usage, "last_token_usage" => &usage };
+        let rows = [
+            line(ts, "session_meta", meta),
+            line(ts, "turn_context", obj! { "model" => "gpt-6-astra" }),
+            line(ts + 5, "event_msg", obj! { "type" => "token_count", "info" => info, "rate_limits" => obj! {} }),
+        ];
+        fsx::write(rollouts.join(format!("rollout-{name}.jsonl")), jl(&rows));
+    };
+    let cca = |id: &str| obj! { "id" => id, "model_provider" => "cca" };
+    fx.marks(&dir("gw1"), &[("thread-c1", t0 - 60)]);
+    rollout("c1", cca("thread-c1"), t0);
+    rollout("c2", obj! { "id" => "thread-c2", "session_id" => "thread-c1", "model_provider" => "cca" }, t0 + 60); // thread-c1 的子代理
+    rollout("c3", cca("thread-c3"), t0 + 120); // 没记下，两个账号：认不出
+    rollout("c4", cca("thread-c4"), now - 600); // 没记下，还不到 6 小时：先不算
+    let s = fx.scan();
+    assert_eq!(fx.total(Some(&who("gw1")))[1..3], [2, 1000 * 2], "gw1：thread-c1 和它的子代理 thread-c2");
+    assert_eq!(fx.total(None)[1], 1, "thread-c3 认不出");
+    assert_eq!(s.records, 3, "thread-c4 先不算");
+    assert!(fx.j["h"].get(&who("gw2")).is_none());
+    fx.marks(&dir("gw2"), &[("thread-c4", now - 900)]);
+    assert_eq!(fx.scan().records, 1, "记下了：接着读");
+    assert_eq!(fx.total(Some(&who("gw2")))[1], 1, "thread-c4 是 gw2 的");
+    // 只剩一个 Codex 第三方 API 账号：没记下的老请求算它的
+    write(fx.dev().cca.join("codex.json"), &obj! { "gw1" => entry("gw1") }, None);
+    rollout("c5", cca("thread-c5"), t0 + 180);
+    assert_eq!(fx.scan().records, 1);
+    assert_eq!(fx.total(Some(&who("gw1")))[1], 3, "thread-c5 算 gw1 的");
+    let r = fx.dev().run(&["gui-state"], &[("CCA_RO", "1"), ("CCA_COST", "off")]);
+    let state = loads(&r.out);
+    let gw1 = state_account(&state, "codex", "gw1");
+    assert_eq!(list![&gw1["can"]["cost"], &gw1["cost"]["summary"]["requests"]], list![true, 3]);
+
+    // notify 的 --mark：这次运行登记着（cli-<进程号>.json）才记，记的是运行开始的时候
+    fx.dev().fake("osascript", "exit 0"); // 一轮做完了的通知：不弹真的
+    let (pid, since) = (4242, now - 300);
+    let reg = obj! { "v" => 1, "tool" => "codex", "id" => ident("gw1"), "pid" => pid, "started" => 1, "since" => since };
+    write(dir("gw1").join(format!("cli-{pid}.json")), &reg, None);
+    let note =
+        |thread: &str| format!(r#"{{"type": "agent-turn-complete", "thread-id": "{thread}", "turn-id": "u-1", "cwd": "/x"}}"#);
+    let hook = |id: &str, pid: i64, thread: &str| {
+        let r = fx.dev().run(&["remote-hook", "--codex", "--mark", id, &pid.to_string(), &note(thread)], &[]);
+        assert_eq!((r.code, r.err.as_str()), (0, ""), "{}", r.out);
+    };
+    let marks = || -> Vec<Value> {
+        let text = fsx::read_text(dir("gw1").join("sessions.jsonl"));
+        text.lines().map(loads).filter(|m| m["source"] == Value::from("codex")).collect()
+    };
+    hook(&ident("gw1"), pid, "thread-c9");
+    hook(&ident("gw1"), pid, "thread-c9");
+    hook(&ident("gw1"), pid + 1, "thread-c8"); // 没登记的运行
+    hook(&ident("gw1"), pid, "../x"); // 对话编号不像样
+    assert_eq!(marks(), [obj! { "sid" => "thread-c9", "at" => since, "source" => "codex" }], "同一次运行的同一个对话只记一次");
+    write(fx.dev().cca.join("config.json"), &obj! { "cost" => false }, None);
+    hook(&ident("gw1"), pid, "thread-c7");
+    assert_eq!(marks().len(), 1, "折合金额关着：不记");
 }
 
 /// Claude App 里的 Code 会话（不写 session-owner）：开着 cca cost hook 时按记下的 App 登录的账号认，不是这台设备账号表里的
@@ -2054,11 +2213,15 @@ fn small_money(v: f64) -> String {
 
 /// cca [codex|agy] cost（辅助程序的 cost-show）：照 _gui state 的那一份画，--json 给的就是 _gui state 里这几个账号的 cost 和 cost_total。
 /// 不带账号时各账号一行（金额、请求数、token、命中率）、合计、按模型的；带账号时各周（各天）一行、按模型的、从什么时候开始有记录；
-/// 第三方 API 账号不列；窄终端里每行都放得下；Codex、Antigravity 一样；折合金额关掉了退出码是 2、stdout 是原因（同 cost-sync）
+/// 第三方 API 账号也列（只写别名，没有邮箱那一格）；窄终端里每行都放得下；Codex、Antigravity 一样；折合金额关掉了退出码是 2、
+/// stdout 是原因（同 cost-sync）
 fn terminal_view(t: &mut Ctx) {
     let fx = Scan::new(t);
     let (home, cca) = (fx.dev().home.clone(), fx.dev().cca.clone());
     fx.write_all();
+    // 第三方 API 账号 kimi 下开始的会话（cca 记下的会话开始）
+    fx.marks(&cca.join("accounts").join(ident("kimi1")), &[("sess-kimi", fx.t0 - 60)]);
+    fsx::write(fx.proj.join("sess-kimi.jsonl"), jl(&[reply(fx.t0 + 300, "km1", "sess-kimi", OPUS, &[])]));
     let login = |dir: &Path, uuid: &str, email: &str| {
         mkdirs(dir);
         let who = obj! { "oauthAccount" => obj! { "accountUuid" => uuid, "emailAddress" => email } };
@@ -2068,7 +2231,8 @@ fn terminal_view(t: &mut Ctx) {
     login(&home, U1, "alice@example.com");
     login(&fx.dev().cdir(alice), U1, "alice@example.com");
     login(&fx.dev().cdir(bob), U2, "bob@example.com");
-    let table = obj! { alice => "US-A", bob => "US-A", "kimi" => obj! { "base_url" => "https://api.example.com" } };
+    let kimi = obj! { "id" => "kimi1", "base_url" => "https://api.example.com" };
+    let table = obj! { alice => "US-A", bob => "US-A", "kimi" => &kimi };
     fsx::write(cca.join("accounts.json"), dumps(&table));
     let auth = obj! { "chatgpt_user_id" => U3, "chatgpt_plan_type" => "pro" };
     let claims =
@@ -2105,12 +2269,13 @@ fn terminal_view(t: &mut Ctx) {
     let doc = loads(&said("claude", &["json", "120", "week"]));
     assert_eq!(list![&doc["version"], &doc["kind"], &doc["tool"]], list![1, "cost", "claude"]);
     let listed = doc["accounts"].list();
-    assert_eq!(listed.len(), 2, "第三方 API 账号不列：{listed:?}");
-    for (got, key) in listed.iter().zip([alice, bob]) {
+    assert_eq!(listed.len(), 3, "第三方 API 账号也列：{listed:?}");
+    for (got, key) in listed.iter().zip([alice, bob, "kimi"]) {
         let a = account(key);
         assert_eq!(list![&got["alias"], &got["email"], &got["cost"]], list![&a["alias"], &a["email"], &a["cost"]], "{key}");
         assert!(got["cost"]["weeks"].list().len() > 1, "{key} 有记录");
     }
+    assert_eq!(account("kimi")["cost"]["summary"]["requests"].i64(), 1, "kimi：sess-kimi 的那一条");
     assert_eq!(doc["cost_total"], state["cost_total"]);
 
     // 不带账号：各账号一行、合计、按模型的
@@ -2141,8 +2306,12 @@ fn terminal_view(t: &mut Ctx) {
         assert_eq!(row.len(), 10, "四种 token 和命中率：{row:?}");
         assert!(row[9].ends_with('%'), "{row:?}");
     }
-    assert_eq!(cells(&line(&sum, "合计")).len(), 9, "两个账号：有合计（没有邮箱那一格）");
-    assert!(!sum.iter().any(|l| l.contains("kimi")), "第三方 API 账号不列");
+    let k = cells(&line(&sum, "kimi "));
+    let kc = account("kimi")["cost"]["summary"].clone();
+    let want = ["kimi".to_string(), small_money(kc["current_usd"].f64()), small_money(kc["weeks_usd"].f64()), "1".to_string()];
+    assert_eq!(k[..4], want, "第三方 API 账号：只写别名：{k:?}");
+    assert_eq!(k.len(), 9, "没有邮箱那一格：{k:?}");
+    assert_eq!(cells(&line(&sum, "合计")).len(), 9, "三个账号：有合计（没有邮箱那一格）");
     assert!(sum.contains(&"按模型 · 近 12 周".to_string()), "{sum:#?}");
     assert!(cells(&line(&sum, OPUS))[1].starts_with('$'));
     assert_eq!(cells(&line(&sum, "claude-unknown-1"))[1], "没有公开价格");
@@ -2208,7 +2377,7 @@ fn terminal_view(t: &mut Ctx) {
     // 删掉 bob：它在这台设备上的用量成了「不在列表里的账号」那一行（数字和删掉以前它那一行一样），和 alice 两行，有合计（算进了它：
     // 统计时 bob 在账号表里，local.json 的 managed 记着它是 cca 管过的）；表下面说是谁的。--json 的 cost_total 里有它
     let gone_cost = account(bob)["cost"].clone();
-    let table = obj! { alice => "US-A", "kimi" => obj! { "base_url" => "https://api.example.com" } };
+    let table = obj! { alice => "US-A", "kimi" => &kimi };
     fsx::write(cca.join("accounts.json"), dumps(&table));
     let gone = show("claude", &["table", "120", "week"]);
     let requests: i64 = gone_cost["weeks"].list().iter().map(|w| w["requests"].i64()).sum();
@@ -2254,7 +2423,8 @@ fn terminal_view(t: &mut Ctx) {
 }
 
 /// 模型检测的会话不算（fingerprint/clean.rs：问完就删；这里是删之前统计碰巧读到的、3.9.17 留下的）：共享的 projects 里检测的工作目录
-/// （~/.cca/fingerprint/work，照真实路径起的名字）那个目录不读；Codex 的 session_meta 的工作目录是它的不算；删掉了的（purged.json 里的
+/// （~/.cca/fingerprint/work，照真实路径起的名字）那个目录不读；Codex 的 session_meta 的工作目录是它的不算（后面的 thread_settings_applied
+/// 再说一遍接口、接口是 cca 的也不算）；删掉了的（purged.json 里的
 /// `工具:会话 id`）下次统计时从「会话用量」里去掉
 fn detection_sessions_skipped(t: &mut Ctx) {
     let mut fx = Scan::new(t);
@@ -2276,12 +2446,22 @@ fn detection_sessions_skipped(t: &mut Ctx) {
     let usage = obj! {
         "input_tokens" => 100, "cached_input_tokens" => 0, "output_tokens" => 10, "reasoning_output_tokens" => 0, "total_tokens" => 110,
     };
-    let rollout = |id: &str, cwd: &str| {
-        let meta = obj! { "id" => id, "creator_user_id" => U3, "model_provider" => "openai", "cwd" => cwd };
-        jl(&[fx.codex(t0 + 40, "session_meta", meta), fx.tokens(t0 + 50, &usage, &usage)])
+    // applied：后面还有一行 thread_settings_applied 说接口是它（续接、换设置时 Codex 写的）。请求的时间各不一样：不靠去重
+    let rollout = |id: &str, cwd: &str, provider: &str, applied: bool, at: i64| {
+        let meta = obj! { "id" => id, "creator_user_id" => U3, "model_provider" => provider, "cwd" => cwd };
+        let mut rows = vec![fx.codex(t0 + 40, "session_meta", meta)];
+        if applied {
+            let settings = obj! { "model" => "gpt-6-astra", "model_provider_id" => provider };
+            rows.push(fx.codex(t0 + 45, "event_msg", obj! { "type" => "thread_settings_applied", "thread_settings" => settings }));
+        }
+        rows.push(fx.tokens(at, &usage, &usage));
+        jl(&rows)
     };
-    fsx::write(fx.rollouts.join("rollout-fp.jsonl"), rollout("th-fp", &real));
-    fsx::write(fx.rollouts.join("rollout-n.jsonl"), rollout("th-n", "/work/codex"));
+    fsx::write(fx.rollouts.join("rollout-fp.jsonl"), rollout("th-fp", &real, "openai", false, t0 + 50));
+    // 有 thread_settings_applied 的检测会话（官方账号的；Codex 第三方 API 账号的，接口是 cca）：照旧不算
+    fsx::write(fx.rollouts.join("rollout-fp2.jsonl"), rollout("th-fp2", &real, "openai", true, t0 + 51));
+    fsx::write(fx.rollouts.join("rollout-fp3.jsonl"), rollout("th-fp3", &real, "cca", true, t0 + 52));
+    fsx::write(fx.rollouts.join("rollout-n.jsonl"), rollout("th-n", "/work/codex", "openai", true, t0 + 53));
     let s = fx.scan();
     assert_eq!(s.records, 2, "只算平常目录里的那两条（Claude、Codex 各一条）");
     let mut ids = keys(&fx.j["si"]);

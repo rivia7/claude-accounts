@@ -134,9 +134,14 @@ class AccountPagesTest {
         assertEquals(head + "；刷新用量、改别名、检测模型可以在这一页请电脑做）。" + usage + "；" + tail, AccountDetail.tip(claude.copy(fingerprintCan = true), manage = true))
         assertEquals("没让远程管理：不说", head + "）。" + usage + "；" + tail, AccountDetail.tip(claude.copy(fingerprintCan = true)))
         assertEquals("没让远程管理：不说能请电脑做的", head + "）。" + usage + "和网络出口；" + tail, AccountDetail.tip(codex))
+        // 第三方 API 账号：有折合金额（4.0.12 以后的 cca 才算）时说它，没有时只说接口的连接检测
         val api = named("API").account
-        assertEquals(head + "）。" + tail, AccountDetail.tip(api.copy(net = null)))
-        assertEquals(head + "）。下方是接口的连接检测；" + tail, AccountDetail.tip(api.copy(net = net)))
+        assertTrue(api.cost != null)
+        val cost = "下方是折合金额（点图上的一根柱子，下面那一行说那一项的细节）"
+        assertEquals(head + "）。" + cost + "；" + tail, AccountDetail.tip(api.copy(net = null)))
+        assertEquals(head + "）。" + cost + "和接口的连接检测；" + tail, AccountDetail.tip(api.copy(net = net)))
+        assertEquals(head + "）。" + tail, AccountDetail.tip(api.copy(net = null, cost = null)))
+        assertEquals(head + "）。下方是接口的连接检测；" + tail, AccountDetail.tip(api.copy(net = net, cost = null)))
     }
 
     @Test
@@ -152,10 +157,13 @@ class AccountPagesTest {
         // 「模型检测」在折合金额、网络出口后面（截图的 account-fp 滚到它）
         assertEquals(6, AccountDetail.fingerprintIndex(named("工作").account, dropped = false, cost = true))
         assertEquals(7, AccountDetail.fingerprintIndex(spare, dropped = true, cost = true))
+        assertEquals(5, AccountDetail.fingerprintIndex(named("API").account, dropped = false, cost = true))
         assertEquals(4, AccountDetail.fingerprintIndex(named("API").account, dropped = false, cost = false))
-        // 第三方 API 账号没有折合金额那一节；用过「工作」的两台设备在菜单里（这台电脑在前）
+        // 第三方 API 账号有记录时才有折合金额那一节（cca 4.0.12 及以前不算它们的：那台电脑开着折合金额也不放空的一节）；
+        // 用过「工作」的两台设备在菜单里（这台电脑在前）
         val api = named("API")
-        assertFalse(CostSection.shows(api.account, api.host))
+        assertTrue(CostSection.shows(api.account, api.host))
+        assertFalse(CostSection.shows(api.account.copy(cost = null), api.host))
         val work = named("工作")
         assertTrue(CostSection.shows(work.account, work.host))
         assertEquals(listOf("studio-mac（这台电脑）", "lab-studio"), CostSection.options(work.account.cost!!).map { it.label })
@@ -175,6 +183,21 @@ class AccountPagesTest {
         val what = "按官方 API 价格把每个账号用掉的 token 折算成美元，不是实际花费。"
         assertEquals(what, CostStats.subtitle(emptyList(), now))
         assertTrue(CostStats.subtitle(hostList.mapNotNull { it.second.cost }, now).let { it.startsWith(what + "电脑上") && it.endsWith("统计。") })
+    }
+
+    /**
+     * 折合金额页的第三方 API 账号（4.0.12 以后的 cca 才有它们的记录，只有那台电脑上的）：有记录的列在同一种工具的官方账号后面、算进合计；没有记录的
+     * 不列（以前的 cca 不算它们的，列出来是空的一行）
+     */
+    @Test
+    fun costRowsTakeApiAccountsWithRecords() {
+        val claude = Pages.costGroups(Pages.costRows(all), emptyList()).first { it.tool == "claude" }.rows
+        assertEquals(listOf("API"), claude.filter { it.account.isAPI }.map { it.account.name })
+        assertTrue(claude.last().account.isAPI)
+        val api = named("API").account.cost!!
+        assertTrue(CostTotal.parts(Pages.costRows(all), emptyList(), CostScope.All).costs.any { it === api })
+        val before = all.map { if (it.account.isAPI) it.copy(account = it.account.copy(cost = null)) else it }
+        assertTrue(Pages.costRows(before).none { it.account.isAPI })
     }
 
     /**
