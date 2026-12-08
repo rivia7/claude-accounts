@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 42, date: "12 月 9 日", title: "远程会话的终端重画得更少", points: [
+            .init(symbol: "keyboard", text: "终端的光标一动，不再让整页重新排版；Codex、Antigravity 的会话不再每一帧都把整个终端重画一遍。和 Mac 上的 App 一起改的。"),
+            .init(symbol: "desktopcomputer", text: "这是手机上 App 自己的改动，电脑上的 cca 不用更新，接着哪一版的会话都一样。"),
+        ], art: "sessions"),
         ReleaseNote(n: 41, date: "12 月 8 日", title: "终端上面写着会话在做什么", points: [
             .init(symbol: "text.alignleft", text: "接着的会话，终端上面那一行写着会话在做什么，就是会话的标题。以前只有 Claude Code 的会话有，现在 Codex、Antigravity 的也有，和会话列表里写的一样。"),
             .init(symbol: "desktopcomputer", text: "标题一变，上面那一行马上跟着换，这要电脑上的 cca 也是 4.0.15；还是旧版时照会话列表里的写。Claude Code 自己设的终端标题不再照搬，前面的星号也没了。"),
