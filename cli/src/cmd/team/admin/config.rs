@@ -1019,9 +1019,11 @@ mod tests {
             errs(r#"{"kind": "team_devices", "version": 1}"#),
             ["不是 cca team export 导出的 Team 配置（开头要有 \"kind\": \"cca-team-config\"）"]
         );
+        // 比这一版认的新一版：版本号照 VERSION 算，不写死（VERSION 加了一这条不用跟着改）
+        let newer = VERSION + 1;
         assert_eq!(
-            errs(r#"{"kind": "cca-team-config", "version": 4, "accounts": {}}"#),
-            ["这份配置是新版本的 cca 导出的（version 4）：先更新 cca（cca update）"]
+            errs(&format!(r#"{{"kind": "cca-team-config", "version": {newer}, "accounts": {{}}}}"#)),
+            [format!("这份配置是新版本的 cca 导出的（version {newer}）：先更新 cca（cca update）")]
         );
         assert_eq!(errs(r#"{"kind": "cca-team-config", "version": "2", "accounts": {}}"#), ["version 应该是 1、2 或者 3"]);
         assert!(

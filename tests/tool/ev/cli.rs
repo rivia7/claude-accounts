@@ -2,7 +2,8 @@
 //!
 //! PROGRAM 是一行里用分号隔开的几条简单语句，最后是一个表达式（它的值是结果）；edit、run 的只有语句。
 //!
-//! - `jok PROGRAM HOME`：stdin 的 JSON 是 d，H 是 HOME，tab(名字) 读 HOME/名字，cfg 是 tab("config.json")，另有 acct、uacct
+//! - `jok PROGRAM HOME`：stdin 的 JSON 是 d，H 是 HOME，tab(名字) 读 HOME/名字，cfg 是 tab("config.json")，另有 acct、uacct、
+//!   has(对象, {…})：对象里有这几个键、值一样（别的键不管）
 //! - `evq FILE PROGRAM`：FILE 一行一个 JSON；有一条（绑在 e 上）让 PROGRAM 为真就是 0
 //! - `check [绑定…] PROGRAM [ARG…]`：PROGRAM 的值为真是 0，为假是 1
 //! - `val [绑定…] [--json [--indent N] [--compact] [--unicode] [--sort-keys]] PROGRAM [ARG…]`：打印 PROGRAM 的值
@@ -283,6 +284,8 @@ impl Session {
         self.it.set_global("d", d);
         self.define(r#"acct = lambda t, k: next(a for a in d["tools"][t]["accounts"] if a["key"] == k)"#)?;
         self.define(r#"uacct = lambda k: next(a for a in d["accounts"] if a["key"] == k)"#)?;
+        // 给界面 App 的接口只加字段：对象里以后多出来的键不该让断言跟着改，所以只比写出来的那几项（写了的键要在、值要一样）
+        self.define(r#"has = lambda o, want: all(k in o and o[k] == v for k, v in want.items())"#)?;
         self.truth(&prog)
     }
 

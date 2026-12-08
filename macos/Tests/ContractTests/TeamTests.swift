@@ -77,8 +77,9 @@ func teamFixtureTests() {
           && loadFixture(StateDoc.self, "state.json")?.config?.teams.last?.isAdmin == false)
     let fxTeams = loadFixture(StateDoc.self, "state.json")?.config?.teams
     let odd = try? JSONDecoder().decode(TeamEntry.self, from: Data(#"{"id":"ab","name":"x","role":"member","state":"ok","server_update":"x"}"#.utf8))
+    // cca 要的级别是几不写死在这里（SERVER_NEED 加了一、夹具跟着改时这条不用改）：解出来比服务器的级别（夹具里是 0）高
     check("服务器要更新（3.7.1 起 server_update）：有时带着级别和原因；没有、旧版 cca、样子不对是 nil",
-          fxTeams?.first?.serverUpdate?.need == 3 && fxTeams?.first?.serverUpdate?.level == 0 && fxTeams?.first?.serverUpdate?.why.isEmpty == false
+          fxTeams?.first?.serverUpdate.map { $0.level == 0 && $0.need > $0.level && !$0.why.isEmpty } == true
           && fxTeams?.last?.serverUpdate == nil && odd != nil && odd?.serverUpdate == nil && co?.serverUpdate == nil
           && Texts.teamServerUpdate(fxTeams!.first!, fxTeams!.first!.serverUpdate!).hasPrefix("服务器需要更新：")
           && Texts.teamServerUpdate(odd!, fxTeams!.first!.serverUpdate!).hasSuffix("请联系创建这个 Team 的管理员更新服务器"))

@@ -634,6 +634,10 @@ push.md「直推」）：只给手机用、cca 自己不靠它，所以 `SERVER_
 （没问到照记着的；测试用的记录 curl（`tests/kit/fleet.rs` 的 `CURL`）把这两个 GET 也记下，请求体是空的，`sent` 不算它们），`team ls --json` / `config.teams[]` 给 `server_level`、`server_update`（PROTOCOL 4.14）。App 在 Team 下面多一行橙色的提示：
 建 Team 的设备带「更新服务器…」（同「更多」里的那一项），别的设备说请管理员更新；终端里 `cca team ls` 也说一句。部署完 cca 会同步一次，提示就没了。
 
+测试里写死的只有 cca 要的级别和原因的字（`tests/team.rs` 的 `server_level`、regress「服务器要更新」那一条，夹具 `macos/Tests/Fixtures/state.json`：和
+`SERVER_NEED`、`SERVER_WHY` 一起改）。服务器自己的级别哪儿都不写死，`LEVEL` 单独加一（像直推那一次）测试不用动：服务端的单元测试照 `LEVEL` 算，
+黑盒的只看记下的就是服务器说的（`server_level` 另让假的回答说 7）、比 3.7.0 的 1 高，Mac 的契约测试只看要的比服务器的高。
+
 ### 删除 Team（卸载它的同步服务器，3.6.3 起）
 
 管理员的 `cca team leave` 就是删除这个 Team：以前只删这台设备上的（根密钥没了），服务器上的服务一直留着、没人管。现在先经 SSH 卸掉它，卸好了

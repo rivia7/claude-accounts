@@ -917,6 +917,28 @@ fn what_is_not_supported_exits_2() {
     }
 }
 
+/// jok 另给的 has(对象, {…})：只比写出来的那几项。写了的键对象里要有（没有不当成 None）、值要一样，里面一层照整份比；
+/// 对象里别的键不管（接口只加字段，多出来的键不该让断言跟着改）
+#[test]
+fn jok_has_compares_only_the_listed_keys() {
+    let tmp = Tmp::new("has");
+    tmp.write("config.json", "{}");
+    let home = tmp.0.to_str().unwrap().to_string();
+    let doc = r#"{"a": 1, "b": null, "c": {"x": 1}, "later": "新加的"}"#;
+    for (program, code) in [
+        (r#"has(d, {"a": 1})"#, 0),
+        (r#"has(d, {"a": 1, "b": None, "c": {"x": 1}})"#, 0),
+        (r#"has(d, {})"#, 0),
+        (r#"has(d, {"a": 2})"#, 1),
+        (r#"has(d, {"a": 1, "b": 0})"#, 1),
+        (r#"has(d, {"z": None})"#, 1),
+        (r#"has(d, {"c": {}})"#, 1),
+        (r#"has(d["c"], {"x": 1}) and not has(d["c"], {"x": 1, "y": None})"#, 0),
+    ] {
+        assert_eq!(run_full(&["jok", program, &home], doc, None).code, code, "{program}");
+    }
+}
+
 // ---- ③ CCA_TEST_TRAP ----
 
 /// 记下的那几行：每行拆成 子命令、原因、程序

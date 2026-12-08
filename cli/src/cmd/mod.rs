@@ -286,42 +286,6 @@ mod tests {
         assert_eq!((NAMES[0], NAMES[152]), ("init", "gui-mail-list"));
     }
 
-    /// 切换以后新加的子命令（`sh-…`、`remote-…` 之外的）。policy-retire：升级到 3.6.0 时去掉 config.json 里映射的那几项；
-    /// pack：把辅助程序接到 cca 后面（原来是 cli/pack.py，不在 PY_SRC 里）
-    const ADDED: &[&str] = &[
-        "exit-tz",
-        "unpark",
-        "policy-retire",
-        "cost-hook",
-        "agy-session-end",
-        "pack",
-        "launch-args",
-        "agy-statusline",
-        "agy-turn-wait",
-        "mail-team",
-        "alias-reset",
-        "login-fill",
-        "claude-status",
-        "codex-statusline",
-        "session-end-line",
-        "cost-line-set",
-        "cost-show",
-        "cost-sessions",
-        "cost-review-set",
-        "private-token",
-        "private-release",
-        "testflight-key",
-        "testflight-status",
-        "testflight-finish",
-        "fp-parts",
-        "fp-pack",
-        "fp-sample",
-        "fp-render",
-        "fp-gate",
-        "fp-auto",
-        "fp-threshold",
-        "fp-queue",
-    ];
     /// 切换以后去掉的：共享默认关以后终端里启动时不再引导配置映射（policy-ask 是问不问）；3.6.0 去掉了维护者的映射和维护者的服务器，
     /// 只给它们用的几个也去掉了
     const REMOVED: &[&str] = &[
@@ -349,20 +313,11 @@ mod tests {
         assert!(standalone("env").is_none() && standalone("team-join").is_none() && standalone("").is_none());
     }
 
-    /// 原来的 149 个子命令（加上切换以后新加的）除了特意去掉的（REMOVED）一个不少；另外只有 `sh-…`（bash 里原来内嵌的那几小段 Python）、
-    /// `remote-…`（远程会话，辅助程序里新写的，见 remote.rs）、`hub-…`（一键部署的安装脚本，见 hub/deploy.rs）、`team-…`（Team，
-    /// 见 team.rs、team/admin.rs；team-server、team-acme 是 Team 的同步服务器和证书助手，见 server/）和 ADDED；没有登记两次的
+    /// 原来的那些子命令除了特意去掉的（REMOVED）一个不少，去掉的没有再登记，没有登记两次的。切换以后新加的子命令不用在这里登记
     #[test]
     fn every_original_command_is_there_and_listed_once() {
         let mut seen = Vec::new();
         for c in MODULES.iter().flat_map(|m| m.iter()) {
-            let added = c.name.starts_with("sh-")
-                || c.name.starts_with('_')
-                || c.name.starts_with("remote-")
-                || c.name.starts_with("hub-")
-                || c.name.starts_with("team-")
-                || ADDED.contains(&c.name);
-            assert!(NAMES.contains(&c.name) || added, "{} 不是原来的子命令", c.name);
             assert!(!REMOVED.contains(&c.name), "{} 已经去掉了", c.name);
             assert!(!seen.contains(&c.name), "{} 登记了两次", c.name);
             seen.push(c.name);

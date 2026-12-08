@@ -127,7 +127,9 @@ func clientUpdateProtocolTests() async {
 
     let fixtureModel = makeModel(fixtureTransport())
     await fixtureModel.start()
-    check("演示模式只读夹具、不启用自动检查", fixtureModel.clientUpdates?.clients.map(\.id) == ["claude", "codex", "gemini", "claude-cli", "codex-cli", "agy-cli"]
+    // 夹具里有哪几个客户端不写死在这里（夹具加了一种这条不用跟着改）：页面上的就是夹具那一份里的那几个、先后一样
+    let fixtureIDs = loadFixture(ClientUpdatesDoc.self, "client_updates.json")?.clients.map(\.id)
+    check("演示模式只读夹具、不启用自动检查", fixtureIDs?.isEmpty == false && fixtureModel.clientUpdates?.clients.map(\.id) == fixtureIDs
           && !fixtureModel.scheduler.clientChecksRunning)
     fixtureModel.installClientUpdate(fixtureModel.clientUpdates!.clients[0])
     check("演示模式不会安装", fixtureModel.clientUpdateActivity == nil && fixtureModel.toast?.text.contains("不会安装") == true)

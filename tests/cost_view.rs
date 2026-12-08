@@ -253,6 +253,14 @@ fn pick(d: &Value, keys: &[&str]) -> Value {
     Value::Obj(Obj::from_pairs(keys.iter().map(|k| (k.to_string(), d[*k].clone())).collect()))
 }
 
+/// d 里有 want 写的那几项、值一样（没有这个键就 panic），d 里别的键不管。给界面的对象只加字段：以后多出来的键不该让断言跟着改，
+/// 所以按工具分开的那几份（by_tool）不拿整份去比
+#[track_caller]
+fn assert_has(d: &Value, want: Value, why: &str) {
+    let keys: Vec<&str> = want.obj().keys().collect();
+    assert_eq!(pick(d, &keys), want, "{why}");
+}
+
 /// `list(x)` / `for p in x`：对象给的是键，数组给的是各项
 fn iter_of(v: &Value) -> Vec<Value> {
     match v {
@@ -2759,12 +2767,13 @@ fn account(t: &mut Ctx) {
         "两个账号的；认不出是哪个账号的（11 月 12 日的 0.5、9 月 1 日的 100）不算进合计（3.9.13 起）"
     );
     assert_eq!(t["average_day_usd"], v(0.4828), "按天的平均：有平均的账号加起来（Codex 只有一天、还没过完的整天）");
-    assert_eq!(
-        t["by_tool"]["codex"],
+    assert_has(
+        &t["by_tool"]["codex"],
         obj! {
             "current_usd" => 4.0, "weeks_usd" => 4.0, "average_usd" => Value::Null, "average_day_usd" => Value::Null,
             "days_usd" => 4.0, "today_usd" => 0.0, "weeks_cache_hit" => 0.0, "days_cache_hit" => 0.0,
-        }
+        },
+        "by_tool 里 Codex 的那一份",
     );
     assert_eq!(t["by_tool"]["claude"]["weeks_usd"], v(20.0), "认不出的不分工具，不在 by_tool 里");
     assert_eq!(
@@ -2781,12 +2790,13 @@ fn account(t: &mut Ctx) {
         },
         "me：各账号里这台设备的那一份加起来（Claude 的 alice-mbp，Codex 只有这台）；这台设备认不出账号的不算"
     );
-    assert_eq!(
-        me["by_tool"]["claude"],
+    assert_has(
+        &me["by_tool"]["claude"],
         obj! {
             "current_usd" => 8.0, "weeks_usd" => 16.0, "average_usd" => 1.4, "average_day_usd" => 0.3448, "days_usd" => 15.0,
             "today_usd" => 5.0, "weeks_cache_hit" => 0.0, "days_cache_hit" => 0.0,
-        }
+        },
+        "me.by_tool 里 Claude 的那一份",
     );
     assert_eq!(
         list![me["days"].list().len(), &back(&me["days"], 2)["usd"], &last(&me["days"])["usd"], &last(&me["days"])["date"]],
@@ -2876,13 +2886,13 @@ fn by_device(t: &mut Ctx) {
         list![3.0, 3.0, 2.0, 0.2, 3.0],
         "bob-mini：现在的 key 的 2 + 以前那把 key 的 1（之后的 9 不重复计）；平均按账号的那 5 周"
     );
-    assert_eq!(
-        b["by_tool"]["codex"],
+    assert_has(
+        &b["by_tool"]["codex"],
         obj! {
             "current_usd" => 0.0, "weeks_usd" => 0.0, "average_usd" => Value::Null, "average_day_usd" => Value::Null,
             "days_usd" => 0.0, "today_usd" => 0.0, "weeks_cache_hit" => Value::Null, "days_cache_hit" => Value::Null,
         },
-        "没用过 Codex：都是 0、没有平均，没有输入也就没有缓存命中率"
+        "没用过 Codex：都是 0、没有平均，没有输入也就没有缓存命中率",
     );
     assert_eq!(
         list![b["days"].list().len(), &back(&b["days"], 2)["usd"], col(&b["days"], "start_epoch")],

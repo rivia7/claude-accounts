@@ -397,6 +397,15 @@ fn split_lines(out: &str) -> Vec<String> {
     parts
 }
 
+/// 一行里的前 n 栏。辅助程序给 bash 的行是 tab 隔开的几栏，新的栏只往后面加：断言只比要看的前几栏，栏数不写死
+fn cols(line: &str, n: usize) -> Vec<&str> {
+    line.split('\t').take(n).collect()
+}
+
+/// team-config check 开头固定的几行（Team 的编号、名字、改了几项、去掉几个账号、文件的 SHA-256、新加和改了的节点定义有几个、
+/// 信任的转发中转变宽时的摘要和问同意时说的那句），再往下一行一种改动。辅助程序在开头加了行（bash 的 `team_config_apply` 也照着读），改这一个数
+const CHECK_HEAD: usize = 8;
+
 /// 一条该成的命令的 stdout，一行一项
 fn lines(dev: &Device, argv: &[&str]) -> Vec<String> {
     lines_in(dev, argv, "")
@@ -540,7 +549,10 @@ fn admin_local(t: &mut Ctx) {
         list![&rows["kind"], teams],
         list!["team_list", list![list![tid, "测试组", "admin", "local", Value::Null, "studio"]]]
     );
-    assert_eq!(lines(&admin, &["team-list"]), [format!("{tid}\t测试组\tadmin\t-\tlocal\t-\t-\t-\t-")], "没有的栏写 -");
+    let listed = lines(&admin, &["team-list"]);
+    assert_eq!((listed.len(), cols(&listed[0], 5)), (1, vec![tid, "测试组", "admin", "-", "local"]));
+    let rest: Vec<&str> = listed[0].split('\t').skip(5).collect();
+    assert!(rest.len() >= 4 && rest.iter().all(|c| *c == "-"), "没有的栏写 -：{listed:?}");
     // 建到一半被打断（目录有了、还没记进 index.json）的也认得出来
     fs::remove_file(&index).expect("删 index.json");
     let ids: Vec<Value> = jl(&admin, &["team-list", "--json"])["teams"].list().iter().map(|r| r["id"].clone()).collect();
@@ -760,7 +772,8 @@ fn lifecycle(t: &mut Ctx) {
             "spec" => list!["joined", "spec", false, 1],
         }
     );
-    assert_eq!(lines(&admin, &["team-list"]), [format!("{tid}\t测试组\tadmin\t{host}\tok\t2\t3\t-\t-")]);
+    let listed = lines(&admin, &["team-list"]);
+    assert_eq!((listed.len(), cols(&listed[0], 9)), (1, vec![tid, "测试组", "admin", host.as_str(), "ok", "2", "3", "-", "-"]));
     assert_eq!(
         list![&rows["bob-mini"]["have"], &rows["bob-mini"]["grants"], &rows["studio"]["grants"]],
         list![Value::Null, obj! { "claude" => list!["alice@example.com"] }, "all"]
@@ -788,9 +801,9 @@ fn lifecycle(t: &mut Ctx) {
     let out = admin.ok(&["team-devices", tid]);
     let listing: Vec<&str> = out.split('\n').collect();
     assert_eq!(
-        (listing[0], &listing[4].split('\t').collect::<Vec<_>>()[2..]),
+        (listing[0], &cols(listing[4], 8)[2..]),
         ("0", &["joined", "0 个账号", "1", "-", row["problem"].str(), "member"][..]),
-        "第一行是别名锁定着没有；最后一栏是角色（3.6.15 起）"
+        "第一行是别名锁定着没有；第 8 栏是角色（3.6.15 起）"
     );
     assert_eq!(lines(&admin, &["team-revoke", "apply", tid, "no-proof"]), ["no-proof"]);
     // 改授权、改映射：发布以后设备同步到新的一版
@@ -892,7 +905,7 @@ fn lifecycle(t: &mut Ctx) {
 
 /// 服务器要不要更新（3.7.1 起）：同步成了顺便问服务器的级别（GET /v1/version，不用签名），记进 sync.json，team-list 给出来。
 /// 没有这个地址的旧服务器（~/reply/version 扮演）照 GET /v1/health：中转那一项里有 guests 的是 3.7.0，算 1；没有的算 0；比这一版要的
-/// （3：3.7.10 起）低的要更新，原因在 team-list 的最后一栏；问不到时照记着的；同步没成时不问
+/// （3：3.7.10 起）低的要更新，原因在 team-list 的第 9 栏；问不到时照记着的；同步没成时不问
 fn server_level(t: &mut Ctx) {
     let fx = fx(t);
     let (admin, _tid, _root, _srv, _url, _pin) = fx.new_team();
@@ -901,21 +914,26 @@ fn server_level(t: &mut Ctx) {
         let r = &jl(&admin, &["team-list", "--json"])["teams"][0];
         list![&r["server_level"], &r["server_update"]]
     };
-    let last = || lines(&admin, &["team-list"])[0].rsplit('\t').next().unwrap_or_default().to_string();
+    let why_col = || lines(&admin, &["team-list"])[0].split('\t').nth(8).unwrap_or_default().to_string();
     let gets = || fsx::read_text(admin.home.join("curl.argv")).lines().filter(|l| l.ends_with("/v1/version")).count();
     let why = "3.7.10 以前的服务器一台设备最多只能开 8 个远程会话（更新以后能开 100 个）";
     let old = obj! { "level" => 0, "need" => 3, "why" => why };
-    // 这一版的服务器：4（直推；这一版 cca 要的还是 3），不用更新
+    // 这一版的服务器：不用更新。它的级别是几不写死（服务端的 LEVEL 加了一这条不用跟着改），只看比 3.7.0 的（1）高
     assert_eq!(sync_fields(&admin)[2], "ok");
-    assert_eq!(row(), list![4, Value::Null]);
-    assert_eq!(last(), "-");
+    let now = row();
+    assert!(now[0].i64() > 1 && now[1].is_null(), "{now:?}");
+    assert_eq!(why_col(), "-");
     assert_eq!(admin.sent(Some("version")).len(), 0, "不用签名的 GET 不算在签过名的请求里");
+    // 服务器说几就记几（让它说 7：比要的高，不用更新）
+    fsx::write(reply.join("version"), "200\n{\"v\":1,\"level\":7}");
+    assert_eq!(sync_fields(&admin)[2], "ok");
+    assert_eq!(row(), list![7, Value::Null]);
     // 3.7.0 以前的：没有 /v1/version，health 里的中转没有 guests
     fsx::write(reply.join("version"), "404\n{\"error\":\"not_found\"}");
     fsx::write(reply.join("health"), "200\n{\"v\":1,\"ok\":true,\"mode\":\"team\",\"relay\":{\"port\":18447}}");
     assert_eq!(sync_fields(&admin)[2], "ok");
     assert_eq!(row(), list![0, old.clone()]);
-    assert_eq!(last(), old["why"].str());
+    assert_eq!(why_col(), old["why"].str());
     // 问不到（服务器回 503）：照记着的
     fsx::write(reply.join("version"), "503\n{}");
     assert_eq!(sync_fields(&admin)[2], "ok");
@@ -937,7 +955,7 @@ fn server_level(t: &mut Ctx) {
     assert_eq!(row(), list![0, old]);
     fs::remove_dir_all(&reply).expect("删掉 reply");
     assert_eq!(sync_fields(&admin)[2], "ok");
-    assert_eq!(row(), list![4, Value::Null], "更新以后同步一次，提示就没了");
+    assert_eq!(row(), now, "更新以后同步一次，提示就没了");
 }
 
 /// 管理员给设备改名字：这边记着的、服务器上的一起改（同一把公钥再登记：加入的时间、认证码、配对认的指纹都不变），设备下次同步配置时
@@ -2267,7 +2285,7 @@ fn mail_forwarders(t: &mut Ctx) {
     assert_eq!((ck[2].as_str(), ck[6].len(), ck[7].as_str()), ("1", 16, "信任转发中转 b.example.net、relay.example.com"), "{ck:?}");
     assert_in(
         "Team 给的账号信任的转发中转：relay.example.com（不安全） → b.example.net、relay.example.com（不安全）",
-        &ck[8..].join("\n"),
+        &ck[CHECK_HEAD..].join("\n"),
     );
     assert_eq!(code(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]), "consent");
     assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4], "--fwd", &ck[6]]), ["3"]);
@@ -2445,7 +2463,7 @@ fn account_forwarders(t: &mut Ctx) {
         ("1", ok3.as_str(), " bob@example.com 信任转发中转 c.example.org"),
         "{ck:?}"
     );
-    assert_in("单独给账号 bob@example.com 信任的转发中转：没有 → c.example.org（不安全）", &ck[8..].join("\n"));
+    assert_in("单独给账号 bob@example.com 信任的转发中转：没有 → c.example.org（不安全）", &ck[CHECK_HEAD..].join("\n"));
     assert_eq!(code(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4]]), "consent");
     assert_eq!(lines(&admin, &["team-config", "apply", tid, fs_, "--sha", &ck[4], "--fwd", &ck[6]]), ["2"]);
     assert_eq!(
@@ -2597,7 +2615,7 @@ fn account_gmail(t: &mut Ctx) {
     sub(&mut j, &["accounts", "claude", "bob@example.com"]).insert("verify_inbox", Value::from("bob-inbox@example.com"));
     put(&f, &j);
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
-    let said = ck[8..].join("\n");
+    let said = ck[CHECK_HEAD..].join("\n");
     assert_in("账号 bob@example.com 收登录邮件的 Gmail：没有 → bob-inbox@example.com", &said);
     assert_in("! 文件里给的应用专用密码这里不登录 Gmail 核对", &said);
     assert_not_in("bobb", &ck.join("\n"));
@@ -2805,7 +2823,7 @@ fn login_passwords(t: &mut Ctx) {
     sub(&mut j, &["accounts", "agy", "dave@example.com"]).insert("password", Value::from("Google pw 2"));
     put(&f, &j);
     let ck = lines(&admin, &["team-config", "check", tid, fs_]);
-    let said = ck[8..].join("\n");
+    let said = ck[CHECK_HEAD..].join("\n");
     assert_in("Gemini dave@example.com 的登录密码：设上（登录时在专属的 Chrome 里自动填）", &said);
     assert_in("! 登录密码这里不核对", &said);
     assert_not_in("pw 2", &ck.join("\n"));
@@ -3798,8 +3816,8 @@ fn config_file(t: &mut Ctx) {
     assert_eq!(code(&admin, &["team-config", "nope"]), "usage");
     // 原样导入：没有要改的
     let same = lines(&admin, &["team-config", "check", tid, file]);
-    assert_eq!((same[2].as_str(), same[3].as_str(), same[5].as_str(), same.len()), ("0", "0", "0", 8));
-    assert_eq!(same[6..], ["-", "-"], "信任的转发中转没变宽（没设）：不用另外问");
+    assert_eq!((same[2].as_str(), same[3].as_str(), same[5].as_str(), same.len()), ("0", "0", "0", CHECK_HEAD));
+    assert_eq!(same[6..8], ["-", "-"], "信任的转发中转没变宽（没设）：不用另外问");
     // 改：去掉 alice（bob 挪成第 1 个：测试组-1）、bob 换到 US-E、Codex 的 carol 改名、加 dave（只写节点：编成 测试组-2）、锁定别名
     let mut e2 = e.clone();
     sub(&mut e2, &["accounts", "claude"]).remove("alice@example.com");
@@ -3814,7 +3832,7 @@ fn config_file(t: &mut Ctx) {
     assert_eq!((chk[4].len(), chk[5].as_str()), (64, "0"), "文件的 SHA-256、没有新的节点定义");
     assert_eq!(chk[6..8], ["-", "-"], "信任的转发中转没变宽：不用另外问");
     assert_eq!(
-        chk[8..],
+        chk[CHECK_HEAD..],
         [
             "加 1 个账号：Claude dave@example.com（US-A）",
             "去掉 1 个账号：Claude alice@example.com（各台设备上移出账号列表，登录信息保留）",
@@ -3859,7 +3877,8 @@ fn config_file(t: &mut Ctx) {
     let bad = fx.d.join("bad.json");
     for (v, why) in [
         (with(&e, "accounts", obj! { "claude" => obj! { "nope" => "US-A" } }), "Claude 的 nope：不是邮箱"),
-        (with(&e, "version", 4), "这份配置是新版本的 cca 导出的（version 4）：先更新 cca（cca update）"),
+        // 版本号比哪一版 cca 认的都新（不写成「现在的加一」：配置的版本加了一这条不用跟着改；刚好加一的在 config.rs 的单元测试里）
+        (with(&e, "version", 99), "这份配置是新版本的 cca 导出的（version 99）：先更新 cca（cca update）"),
         (with(&e, "verify_inboxes", obj! { "inbox@example.com" => "abcdefghijklmnop" }), "verify_inboxes 是 version 2 的写法"),
         (with(&e, "install_node", "US-Z"), "install_node「US-Z」不是 nodes 里定义的节点"),
         (with(&e, "extra", 1), "不认得「extra」"),
@@ -3878,7 +3897,7 @@ fn config_file(t: &mut Ctx) {
     lines(&admin, &["team-map", tid, "claude", "erin@example.com", "US-A"]);
     let chk = lines(&admin, &["team-config", "check", tid, &ed[0], "--base", &ed[5]]);
     assert_eq!(
-        chk[8..],
+        chk[CHECK_HEAD..],
         [
             "去掉 1 个账号：Claude erin@example.com（各台设备上移出账号列表，登录信息保留）",
             "! 打开以后「测试组」的配置在别处改过（App 里、别的命令）：照这份换掉的话，那些改动就没了",
