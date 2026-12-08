@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.13",
+            title = "第三方 API 账号也算折合金额",
+            points = listOf(
+                CardPoint(Glyph.Dollar, "折合金额页里，每种工具的官方账号后面列出有记录的第三方 API 账号，也算进合计；第三方 API 账号的账号页也多了「折合金额」一节。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 要更新到 4.0.13：从这一版起它才统计第三方 API 账号下的用量，只算那台电脑上的，点「刷新」也只请那台电脑统计。"),
+            ),
+            art = CardArt.Stats,
+        ),
+        ReleaseNote(
             version = "4.0.9",
             title = "不弹键盘也按得到方向键",
             points = listOf(

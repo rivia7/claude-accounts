@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.13", title: "第三方 API 账号也算折合金额", points: [
+            .init(symbol: "dollarsign.circle",
+                  text: "第三方 API 账号下用掉的 token 也照官方 API 的标价折成美元，算进折合金额的合计。第三方自己的模型没有公开价格，只记请求数和 token。"),
+            .init(symbol: "key.horizontal",
+                  text: "折合金额页里，每种工具的官方账号后面列出第三方 API 账号，账号页的 API key 下面也多了「折合金额」一节。只算这台电脑上的用量，不经 Team 同步。"),
+            .init(symbol: "desktopcomputer",
+                  text: "更新后会从头重算一遍，这台电脑上还留着的记录里第三方 API 账号的用量也补上。手机上要看到，App 也要更新；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.12", title: "Gemini 的额度改用 agy usage 查", points: [
             .init(symbol: "gauge.with.dots.needle.33percent",
                   text: "查 Gemini 账号的额度时，cca 改用 Antigravity 自带的 agy usage，不再开一次打印模式问 /usage。查到的 5 小时、每周的额度和以前一样，总览、终端里的 cca agy usage 和手机上看到的也一样。"),
