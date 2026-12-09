@@ -1,0 +1,465 @@
+//! 多账号协作（`cca [codex|agy] swarm`，docs/dev/swarm.md）：一个会话当领队，按用户圈定的账号开几个队员（各自完整的会话：那个账号
+//! 自己的配置目录、设备标识、出口、额度），在各自的 git worktree 里并行干活。领队经 cca 注入的 MCP 服务（`swarm-mcp`）派活、等结果、
+//! 看改动、替队员提交。
+//!
+//! - `state.rs`：一次协作的记录（`~/.cca/swarm/<编号>/swarm.json`）；`git.rs`：worktree、改动、提交；`reply.rs`：队员最后一轮的回复；
+//!   `quota.rs`：圈定的账号各剩多少额度；`mcp.rs`：领队的 MCP 服务
+//! - 队员的会话宿主是 `remote-host --headless --detach --swarm 编号:worker:名字`（remote/host.rs 的 `Worker`）：跟着领队走，记着这一轮
+//!   怎么样了
+
+mod git;
+mod mcp;
+mod quota;
+mod reply;
+mod state;
+
+pub use mcp::lead_args;
+pub use reply::limit_of;
+pub use state::lead_gone;
+
+use super::{arity, Cmd};
+use crate::cmd::remote::local::{self, Status};
+use crate::cmd::remote::spawn;
+use crate::cmd::session::proc_starts;
+use crate::cmd::table::account_named;
+use crate::core::base::{sh, sh_array};
+use crate::core::ctx::ctx;
+use crate::core::model::acct_id;
+use crate::core::tool::{t, Using};
+use crate::dict;
+use crate::py::json;
+use crate::py::obj::{List, V};
+use crate::py::proc;
+use crate::py::rand::token_hex;
+use crate::py::time::time;
+use crate::py::{die, R};
+use state::{Allowed, Lead, Swarm, WorkerRec, SWARM_KEEP};
+pub use state::{MAX_DEFAULT, MAX_LIMIT};
+
+pub const CMDS: &[Cmd] = &[
+    Cmd::all("swarm-new", cmd_swarm_new),
+    Cmd::all("swarm-end", cmd_swarm_end),
+    Cmd::all("swarm-list", cmd_swarm_list),
+    Cmd::all("swarm-stop", cmd_swarm_stop),
+    Cmd::all("swarm-clean", cmd_swarm_clean),
+    Cmd::all("swarm-mcp", mcp::cmd_swarm_mcp),
+    Cmd::all("swarm-pick", cmd_swarm_pick),
+];
+
+/// `--allow` 的一项拆成一个个「工具:账号」：只在后面跟着「工具名:」的逗号处拆（别名里可以有逗号：`claude:a,b,codex:c` 是 `claude:a,b`
+/// 和 `codex:c`）
+fn specs_of(s: &str) -> Vec<&str> {
+    let starts = |rest: &str| {
+        let rest = rest.trim_start();
+        crate::core::tool::tools().iter().any(|t| rest.strip_prefix(t.name).is_some_and(|r| r.starts_with(':')))
+    };
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (i, _) in s.match_indices(',') {
+        if starts(&s[i + 1..]) {
+            out.push(&s[from..i]);
+            from = i + 1;
+        }
+    }
+    out.push(&s[from..]);
+    out
+}
+
+/// 圈定的账号（`工具:账号` 一个个照账号表找：账号的编号（`acct_id`，终端里按编号圈的给的是它），再照 `account_named`：键、序号、别名、
+/// 邮箱或唯一前缀）。领队自己的账号、重复的、找不到的都报错退出
+fn allowed(specs: &[String], lead: &Lead) -> R<Vec<Allowed>> {
+    let mut out: Vec<Allowed> = Vec::new();
+    for spec in specs.iter().flat_map(|s| specs_of(s)).map(|s| s.trim().trim_matches(',').trim()).filter(|s| !s.is_empty()) {
+        let Some((tool_name, name)) = spec.split_once(':') else {
+            return die(format!("圈定的账号要写成「工具:账号」（claude、codex、agy）：{spec}"));
+        };
+        let Some(tool) = quota::tool_named(tool_name.trim()) else {
+            return die(format!("没有 {tool_name} 这种工具：claude、codex、agy"));
+        };
+        let _u = Using::tool(tool);
+        let (_, table, _) = ctx()?;
+        let name = name.trim();
+        let by_id = table.keys().into_iter().find(|k| acct_id(k, tool) == name);
+        let key = match by_id {
+            Some(k) => k.to_string(),
+            None => account_named(&table, name)?,
+        };
+        let id = acct_id(&key, tool);
+        if tool.name == lead.tool && acct_id(&lead.key, tool) == id {
+            return die(format!("领队自己的账号不能当队员：{}", quota::shown(&key)));
+        }
+        if !out.iter().any(|a| a.tool == tool.name && a.id == id) {
+            out.push(Allowed { tool: tool.name.to_string(), key, id });
+        }
+    }
+    if out.is_empty() {
+        return die("要圈定至少一个账号给队员用");
+    }
+    Ok(out)
+}
+
+/// 同意的范围（`consent swarm 范围`）：圈定的账号和上限的摘要
+fn scope(allow: &[Allowed], max: usize) -> String {
+    let mut ids: Vec<String> = allow.iter().map(|a| format!("{}\t{}", a.tool, a.id)).collect();
+    ids.sort();
+    crate::py::hash::sha256_hex(format!("{max}\n{}", ids.join("\n")))[..16].to_string()
+}
+
+/// 模板的「协作」圈的账号（remote/template.rs 的 `--swarm-allow`）：照 `--allow` 的规矩找（[`allowed`]；领队这时还没定：手机起的时候才挑），
+/// 存成 `工具:账号的编号`，照这个排好
+pub fn template_specs(specs: &[String]) -> R<Vec<String>> {
+    let nobody = Lead { tool: String::new(), key: String::new(), pid: 0, start: 0 };
+    let mut out: Vec<String> = allowed(specs, &nobody)?.into_iter().map(|a| format!("{}:{}", a.tool, a.id)).collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// 新的协作编号（16 个十六进制字符，和已有的不重）
+pub fn new_id() -> String {
+    loop {
+        let id = token_hex(8);
+        if state::load(&id).is_none() && !crate::py::path::exists(&state::dir_of(&id)) {
+            return id;
+        }
+    }
+}
+
+/// 远程启动的模板带着协作（remote/template.rs 的 `TplSwarm`）：领队是手机挑的账号（lead_tool 的 lead_key），圈定的账号（`工具:编号`）里
+/// 去掉它、去掉账号表里已经没有了的。给启动器的：`cca swarm` 的 `--allow`（`工具:编号`，逗号隔开）和同意（`CCA_GRANT` 的 `swarm:范围`，
+/// 和 `swarm-new --check` 算的一样：模板是主人在这台机器上存的，就是同意过的）；一个都不剩是 None
+pub fn template_lead(
+    lead_tool: &'static crate::core::tool::Tool,
+    lead_key: &str,
+    specs: &[String],
+    max: usize,
+) -> R<Option<(String, String)>> {
+    let lead_id = acct_id(lead_key, lead_tool);
+    let mut kept: Vec<String> = Vec::new();
+    for s in specs {
+        let Some((tool, id)) = s.split_once(':').and_then(|(t, id)| Some((quota::tool_named(t)?, id))) else { continue };
+        if (tool.name == lead_tool.name && id == lead_id) || kept.contains(s) {
+            continue;
+        }
+        let _u = Using::tool(tool);
+        let (_, table, _) = ctx()?;
+        if table.keys().into_iter().any(|k| acct_id(&k, tool) == id) {
+            kept.push(s.clone());
+        }
+    }
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let lead = Lead { tool: lead_tool.name.to_string(), key: lead_key.to_string(), pid: 0, start: 0 };
+    let allow = allowed(&kept, &lead)?;
+    Ok(Some((kept.join(","), format!("swarm:{}", scope(&allow, max)))))
+}
+
+/// `swarm-pick 领队的键`（当前工具是领队的）：给用户圈的账号，三种工具的账号表照顺序一个一行「工具:编号<TAB>工具的叫法<TAB>名字<TAB>
+/// 登录、套餐、额度」（`quota::brief`，只读缓存）；领队自己的账号不列
+pub fn cmd_swarm_pick(args: &[String]) -> R<()> {
+    arity("cmd_swarm_pick", args, 1, 1)?;
+    let lead_tool = t();
+    let lead_id = acct_id(&args[0], lead_tool);
+    for tool in crate::core::tool::tools() {
+        for key in quota::keys(tool) {
+            let id = acct_id(&key, tool);
+            if tool.name == lead_tool.name && id == lead_id {
+                continue;
+            }
+            let brief = quota::row(tool, &key).map(|r| quota::brief(&r)).unwrap_or_default();
+            crate::out!("{}:{}\t{}\t{}\t{}", tool.name, id, tool.label, quota::shown(&key), brief);
+        }
+    }
+    Ok(())
+}
+
+/// `swarm-new [--check] 领队的键 领队的进程号 文件夹 上限 工具:账号…`（bash 的 `cmd_swarm`，当前工具是领队的）：照圈定的账号开一次
+/// 协作，输出 bash 变量 SWARM_ROWS（给人看的：每个账号一行）、SWARM_SCOPE（同意的范围）、SWARM_REPO（git 仓库的顶层，不在仓库里是
+/// 空的）；不带 --check 的再写下记录、输出 SWARM_ID、SWARM_SEAL
+pub fn cmd_swarm_new(args: &[String]) -> R<()> {
+    let (check, args) = match args.split_first() {
+        Some((f, rest)) if f == "--check" => (true, rest),
+        _ => (false, args),
+    };
+    // --id：远程启动的模板带着协作时，启动器先定好编号（会话宿主照它标领队：remote/launch.rs 的 spawn_session）
+    let (given, args) = match args {
+        [f, id, rest @ ..] if f == "--id" => {
+            if !local::SwarmTag::id_ok(id) || state::load(id).is_some() {
+                return die("协作的编号不对，或者已经有这个编号的协作了");
+            }
+            (Some(id.clone()), rest)
+        }
+        _ => (None, args),
+    };
+    if args.len() < 5 {
+        return die("用法：swarm-new [--check] [--id 编号] 领队的键 领队的进程号 文件夹 上限 工具:账号…");
+    }
+    let pid = args[1].parse::<i64>().ok().filter(|p| *p > 1);
+    let Some(pid) = pid else { return die("领队的进程号不对") };
+    let max = match args[3].parse::<usize>() {
+        Ok(m) if (1..=MAX_LIMIT).contains(&m) => m,
+        _ if args[3].is_empty() => MAX_DEFAULT,
+        _ => return die(format!("队员最多几个要在 1 到 {MAX_LIMIT} 之间")),
+    };
+    let start = proc_starts(&[pid]).get(&pid).copied().unwrap_or(0);
+    let lead = Lead { tool: t().name.to_string(), key: args[0].clone(), pid, start };
+    let allow = allowed(&args[4..], &lead)?;
+    let dir = crate::py::path::realpath(&args[2]);
+    let (repo, base) = git::repo_of(&dir).unwrap_or_default();
+    let rows: Vec<String> =
+        allow.iter().map(|a| format!("{} {}", quota::tool_named(&a.tool).map_or("", |x| x.label), quota::shown(&a.key))).collect();
+    sh_array("SWARM_ROWS", &rows);
+    sh(&[("SWARM_SCOPE", &scope(&allow, max)), ("SWARM_REPO", &repo)]);
+    if check {
+        return Ok(());
+    }
+    let keep = |k: &str| spawn::kept(k) || SWARM_KEEP.contains(&k);
+    let env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| keep(k)).collect();
+    let sw = Swarm {
+        id: given.unwrap_or_else(new_id),
+        dir,
+        repo,
+        base,
+        allow,
+        max,
+        lead,
+        env,
+        since: time(),
+        ended: false,
+        workers: Vec::new(),
+    };
+    state::save(&sw)?;
+    sh(&[("SWARM_ID", &sw.id), ("SWARM_SEAL", &sw.seal())]);
+    Ok(())
+}
+
+/// 结束一个队员的会话（不等它收场）
+fn end_worker(w: &WorkerRec) {
+    let _ = local::tell(&local::dir(), &format!("{}.sock", local::short(&w.sid)), local::END, b"", None, 0.0);
+}
+
+/// `swarm-end 编号`：领队退出了（bash 的 `run_account` 收尾）。记下协作结束了，结束全部队员（worktree、分支、对话都留着）；
+/// 有过队员的话说一句（给 bash 原样打出来）
+pub fn cmd_swarm_end(args: &[String]) -> R<()> {
+    arity("cmd_swarm_end", args, 1, 1)?;
+    let Some(workers) = state::locked(&args[0], |s| {
+        s.ended = true;
+        s.workers.clone()
+    }) else {
+        return Ok(());
+    };
+    for w in workers.iter().filter(|w| !w.stopped) {
+        end_worker(w);
+    }
+    if workers.is_empty() {
+        return Ok(());
+    }
+    if workers.iter().any(|w| !w.branch.is_empty()) {
+        crate::out!(
+            "{} 个队员都结束了，worktree 和分支留着：cca swarm list 看，合并完了 cca swarm clean {} 清掉",
+            workers.len(),
+            &args[0][..8.min(args[0].len())]
+        );
+    } else {
+        crate::out!("{} 个队员都结束了", workers.len());
+    }
+    Ok(())
+}
+
+/// 这台机器上一个会话的样子（找不到是 None）
+fn session_of(w: &WorkerRec) -> Option<Status> {
+    match local::ask_status(&local::dir(), &format!("{}.sock", local::short(&w.sid))) {
+        local::Asked::Alive(st) if st.meta.sid == w.sid => Some(*st),
+        _ => None,
+    }
+}
+
+fn active(sw: &Swarm) -> bool {
+    !sw.ended && state::lead_alive(&sw.lead)
+}
+
+/// `swarm-list [--json]`：这台机器上记着的协作和它们的队员
+pub fn cmd_swarm_list(args: &[String]) -> R<()> {
+    arity("cmd_swarm_list", args, 0, 1)?;
+    let as_json = args.first().is_some_and(|a| a == "--json");
+    let all = state::all();
+    let docs = List::new();
+    for sw in &all {
+        let workers = List::new();
+        for w in &sw.workers {
+            let st = if w.stopped { None } else { session_of(w) };
+            let turn = st.as_ref().and_then(|s| s.turn.clone());
+            let state = match (&st, &turn) {
+                _ if w.stopped => "stopped",
+                (Some(_), Some(t)) => t.state,
+                (Some(_), None) => "working",
+                (None, _) => "gone",
+            };
+            workers.push(dict! {
+                "name" => w.name.as_str(), "tool" => w.tool.as_str(), "account" => quota::shown(&w.key), "state" => state,
+                "sid" => w.sid.as_str(), "branch" => w.branch.as_str(), "dir" => w.dir.as_str(), "since_epoch" => w.since,
+                "limit" => turn.as_ref().is_some_and(|t| t.limit && t.state == "failed"),
+            });
+        }
+        docs.push(dict! {
+            "id" => sw.id.as_str(), "dir" => sw.dir.as_str(), "repo" => sw.repo.as_str(), "active" => active(sw), "max" => sw.max as i64,
+            "since_epoch" => sw.since, "lead" => dict! { "tool" => sw.lead.tool.as_str(), "account" => quota::shown(&sw.lead.key) },
+            "workers" => workers,
+        });
+    }
+    if as_json {
+        let doc = dict! { "version" => 1, "kind" => "swarms", "generated_epoch" => time(), "swarms" => docs };
+        crate::out!("{}", json::dumps(&V::Dict(doc), json::LINE));
+        return Ok(());
+    }
+    if all.is_empty() {
+        crate::out!("这台机器上没有协作");
+        return Ok(());
+    }
+    for d in docs.items().iter().filter_map(|d| d.as_dict()) {
+        let lead = d.dict("lead").unwrap_or_default();
+        let on = if d.get("active").and_then(|v| v.as_bool()) == Some(true) { "进行中" } else { "已结束" };
+        crate::out!(
+            "{}  {}  领队 {} · {}  {}",
+            d.str("id").unwrap_or_default(),
+            on,
+            lead.str("account").unwrap_or_default(),
+            lead.str("tool").unwrap_or_default(),
+            d.str("dir").unwrap_or_default()
+        );
+        for w in d.list("workers").map(|l| l.items()).unwrap_or_default().iter().filter_map(|w| w.as_dict()) {
+            crate::out!(
+                "    {}  {} · {}  {}  {}",
+                w.str("name").unwrap_or_default(),
+                w.str("account").unwrap_or_default(),
+                w.str("tool").unwrap_or_default(),
+                w.str("state").unwrap_or_default(),
+                w.str("branch").unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 编号或者它的开头找一次协作；没有、不止一个都报错退出
+fn swarm_named(q: &str) -> R<Swarm> {
+    let hits: Vec<Swarm> = state::all().into_iter().filter(|s| !q.is_empty() && s.id.starts_with(q)).collect();
+    match hits.len() {
+        1 => Ok(hits.into_iter().next().unwrap_or_else(|| unreachable!())),
+        0 => die(format!("没有编号以 {q} 开头的协作（cca swarm list 看有哪些）")),
+        _ => die(format!("编号以 {q} 开头的协作不止一个：多写几位")),
+    }
+}
+
+/// 一次协作给人看的一句：编号、领队、文件夹，还算数的队员
+fn swarm_desc(sw: &Swarm) -> String {
+    let lead = quota::tool_named(&sw.lead.tool).map_or(sw.lead.tool.as_str(), |x| x.product);
+    let names: Vec<&str> = sw.live().map(|w| w.name.as_str()).collect();
+    let workers = if names.is_empty() { "没有队员".to_string() } else { format!("队员 {}", names.join("、")) };
+    let on = if active(sw) { "进行中" } else { "已结束" };
+    format!("协作 {}（{on}；领队 {} · {lead}，{}）：{workers}", &sw.id[..8], quota::shown(&sw.lead.key), sw.dir)
+}
+
+/// `swarm-stop [--show] 编号 [队员]`：结束一个队员（名额空出来）；不给队员是结束整个协作：全部队员，在会话宿主里的领队也结束。
+/// --show 只找（bash 先问用户）：输出「完整的编号<TAB>给人看的一句」
+pub fn cmd_swarm_stop(args: &[String]) -> R<()> {
+    let (show, args) = match args.split_first() {
+        Some((f, rest)) if f == "--show" => (true, rest),
+        _ => (false, args),
+    };
+    arity("cmd_swarm_stop", args, 1, 2)?;
+    let sw = swarm_named(&args[0])?;
+    if show {
+        let desc = match args.get(1) {
+            None => swarm_desc(&sw),
+            Some(name) => {
+                let Some(w) = sw.worker(name) else { return die(format!("这次协作里没有叫 {name} 的队员")) };
+                let tool = quota::tool_named(&w.tool).map_or(w.tool.as_str(), |x| x.product);
+                let branch = if w.branch.is_empty() { String::new() } else { format!("，分支 {}", w.branch) };
+                format!("协作 {} 的队员 {}（{} · {tool}{branch}）", &sw.id[..8], w.name, quota::shown(&w.key))
+            }
+        };
+        crate::out!("{}\t{}", sw.id, desc);
+        return Ok(());
+    }
+    if let Some(name) = args.get(1) {
+        let Some(w) = sw.worker(name) else { return die(format!("这次协作里没有叫 {name} 的队员")) };
+        end_worker(w);
+        let name = name.clone();
+        state::locked(&sw.id, |s| {
+            if let Some(x) = s.workers.iter_mut().rev().find(|x| x.name == name) {
+                x.stopped = true;
+            }
+        });
+        return Ok(());
+    }
+    state::locked(&sw.id, |s| s.ended = true);
+    for w in sw.workers.iter().filter(|w| !w.stopped) {
+        end_worker(w);
+    }
+    // 领队在会话宿主里（`--swarm 编号:lead`）：也结束它
+    for s in local::sessions(false) {
+        if s.meta.swarm.as_ref().is_some_and(|t| t.id == sw.id && !t.worker) {
+            let _ = local::tell(&local::dir(), &format!("{}.sock", local::short(&s.meta.sid)), local::END, b"", None, 0.0);
+        }
+    }
+    Ok(())
+}
+
+/// `swarm-clean 编号`：清掉结束了的协作留下的：没有没提交的改动的 worktree 删掉，分支上没有新提交的分支也删掉（有提交的分支留着：
+/// 那是队员的活）；都清干净了记录也删掉。还在进行的不清。说清楚了什么、留了什么
+pub fn cmd_swarm_clean(args: &[String]) -> R<()> {
+    arity("cmd_swarm_clean", args, 1, 1)?;
+    let sw = swarm_named(&args[0])?;
+    if active(&sw) {
+        return die("这次协作还在进行（领队还开着）：先结束它（cca swarm stop）");
+    }
+    let mut kept = 0;
+    for w in sw.workers.iter().filter(|w| !w.branch.is_empty()) {
+        if session_of(w).is_some() {
+            end_worker(w);
+        }
+        if crate::py::path::isdir(&w.dir) {
+            match git::pending(&w.dir) {
+                Some(p) if p.is_empty() => {}
+                _ => {
+                    crate::out!("留着 {}：worktree 里有没提交的改动（{}）", w.name, w.dir);
+                    kept += 1;
+                    continue;
+                }
+            }
+        }
+        let has_commits = !git::commits(&w.dir, &sw.base).is_empty()
+            || git::git(&sw.repo, &["log", "--oneline", "-1", &format!("{}..{}", sw.base, w.branch)], 30.0)
+                .is_some_and(|r| r.ok() && !r.out.trim().is_empty());
+        let branch = if has_commits { "" } else { w.branch.as_str() };
+        if !git::remove_worktree(&sw.repo, &w.dir, branch) {
+            crate::out!("没清掉 {} 的 worktree（{}）", w.name, w.dir);
+            kept += 1;
+            continue;
+        }
+        if has_commits {
+            crate::out!("删了 {} 的 worktree，分支 {} 上有提交，留着", w.name, w.branch);
+        }
+    }
+    if kept == 0 {
+        let _ = std::fs::remove_dir_all(state::dir_of(&sw.id));
+        crate::out!("清好了：协作 {} 的记录也删了", sw.id);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::specs_of;
+
+    #[test]
+    fn allow_lists_split_only_before_a_tool() {
+        assert_eq!(specs_of("claude:a,codex:b"), ["claude:a", "codex:b"]);
+        assert_eq!(specs_of("claude:a,b, agy:c"), ["claude:a,b", " agy:c"], "别名里的逗号不拆，逗号后面的空格由调用的去掉");
+        assert_eq!(specs_of("codex:x,Claude:y"), ["codex:x,Claude:y"], "工具名照 tool_named 认：大小写要对");
+        assert_eq!(specs_of("claude:0123456789abcdef"), ["claude:0123456789abcdef"]);
+        assert_eq!(specs_of(",claude:a,"), ["", "claude:a,"], "空的那一项、多写的逗号由调用的去掉");
+    }
+}

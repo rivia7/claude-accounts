@@ -770,7 +770,7 @@ class Attachment(
     }
 
     /**
-     * 结束会话：只给说明里说了结束得了的（SessionInfo.canEnd：远程启动的、能操作的；别的宿主不理）。回：送出去了没有
+     * 结束会话：只给说明里说了结束得了的（SessionInfo.canEnd：能操作的配对，远程启动的、终端里起的都算；别的宿主不理）。回：送出去了没有
      * （断着、还没接上、只看时不送）。宿主结束了它以后和会话自己退出一样：onExit，状态是 Closed("ended")
      */
     fun end(): Boolean =

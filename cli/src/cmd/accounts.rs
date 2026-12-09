@@ -61,19 +61,26 @@ pub const CMDS: &[Cmd] = &[
 /// `--inline`：这次用普通屏幕（`py env` 的 ACC_INLINE，remote/manage.rs 的 `inline_screen`）：Codex 加 --no-alt-screen，agy 的
 /// 渲染模式是整个全屏的这一次改回默认的（Claude Code 的在 `py env` 的 ACC_ARGS 里：`run_args`）
 pub fn cmd_launch_args(args: &[String]) -> R<()> {
-    let (mut hosted, mut inline) = (false, false);
+    let (mut hosted, mut inline, mut swarm) = (false, false, None);
     let mut at = 1;
     loop {
         match args.get(at).map(String::as_str) {
             Some("--hosted") => hosted = true,
             Some("--inline") => inline = true,
+            Some("--swarm") => {
+                at += 1;
+                swarm = args.get(at).and_then(|s| s.split_once(':')).map(|(id, seal)| (id.to_string(), seal.to_string()));
+                if swarm.is_none() {
+                    return Err(Fail::Die("TypeError: cmd_launch_args 的 --swarm 要写成 编号:封记".into()));
+                }
+            }
             Some("--") => break,
             _ => return Err(Fail::Die(format!("TypeError: cmd_launch_args 的参数不对（给了 {} 个）", args.len()))),
         }
         at += 1;
     }
     let user = &args[at + 1..];
-    let (out, note) = match t().kind {
+    let (mut out, note) = match t().kind {
         Kind::Agy => super::agy::agy_launch_args(&args[0], user, inline),
         Kind::Codex => {
             let (mut out, note) = super::guard::codex_guard_args(&args[0], user);
@@ -82,6 +89,10 @@ pub fn cmd_launch_args(args: &[String]) -> R<()> {
         }
         Kind::Claude => (Vec::new(), None),
     };
+    // `--swarm 编号:封记`：多账号协作的领队（bash 的 `cmd_swarm`），注入协作的 MCP 服务（swarm/mcp.rs 的 `lead_args`）
+    if let Some((id, seal)) = &swarm {
+        out.extend(super::swarm::lead_args(t().name, id, seal));
+    }
     sh_array("LAUNCH_ARGS", &out);
     sh(&[("LAUNCH_NOTE", note.as_deref().unwrap_or(""))]);
     Ok(())
@@ -234,7 +245,8 @@ pub fn claude_hooks(key: &str) -> Option<Dict> {
 /// 映射的 deploy key 的私钥、维护者的参考节点（policy/id_ed25519、policy/nodes.json：3.6.0 升级时删掉，没删成的设备上可能还有）、
 /// 内置代理里的节点密钥、去掉了的自己的同步服务器留下的加入信息、这台设备在它上面的私钥和部署到托管平台时
 /// 还没用上的口令（hub/hub.json、hub/id_ed25519、hub-hosted.json：3.5.3 以前加入过的设备上可能还有，升级时删掉）、Team 的整个目录（根密钥、管理员的主密钥、这台设备的密钥和拿到的配置：里面有节点凭证）、Codex 的登录 token、各账号的
-/// Chrome 和桌面 App 资料目录里的 cookie，包括这个账号自己的；没有钥匙串的系统上 Claude Code 的登录凭证、cca 存的 API key）。
+/// Chrome 和桌面 App 资料目录里的 cookie，包括这个账号自己的；没有钥匙串的系统上 Claude Code 的登录凭证、cca 存的 API key；多账号协作的记录：
+/// 起队员用的环境在里面，模型改了它就能让队员带着别的环境起来，封条 `seal` 只管圈定的账号和上限——领队的 MCP 服务不归这些规则管，照样读写）。
 /// ~/.cca 里新加了凭证类的文件要补进来
 pub const CCA_DIR_PRIVATE: &[&str] = &[
     "policy/id_ed25519",
@@ -253,6 +265,7 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "core/config.yaml",
     "accounts/*/claude/.credentials.json",
     "secrets/**",
+    "swarm/**",
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token",
     "agy/accounts/*/chrome/**",
 ];

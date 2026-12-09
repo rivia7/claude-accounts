@@ -266,8 +266,11 @@ data class AppState(
     /** 会话列表上面的提示条「App 有新版本」：有新版本、没点过「以后再说」 */
     val appUpdateBanner: String? get() = appUpdate?.takeIf { it != appUpdateSeen }
 
-    /** 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面） */
-    fun sessions(l: PeerListing): List<RemoteSession> = SessionOrder(order).sorted(l.sessions) { it.sid }
+    /**
+     * 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面）；同一次多账号协作的放在一起
+     * （SessionOrder.swarmed：领队在前、队员接在后面）
+     */
+    fun sessions(l: PeerListing): List<RemoteSession> = SessionOrder.swarmed(SessionOrder(order).sorted(l.sessions) { it.sid }) { it.info.swarm }
 
     /** 有一台电脑上不止一个会话时才排得了 */
     val sortable: Boolean get() = peers.any { (listings[it.pid]?.sessions?.size ?: 0) > 1 }
@@ -799,7 +802,7 @@ class AppModel(
     }
 
     /**
-     * 结束一个远程启动的会话（列表里的「结束会话」，先问过一句）：开着它能操作、接着的终端时用那个终端结束；不然在后台接上它（不显示，
+     * 结束一个会话（列表里的「结束会话」，先问过一句；能操作的配对，远程启动的、终端里起的都行）：开着它能操作、接着的终端时用那个终端结束；不然在后台接上它（不显示，
      * 照远程启动的大小），接上了就结束、断开。20 秒还没结束成（电脑没回应、接不上）说一声
      */
     fun end(s: RemoteSession, peer: Peer) {
@@ -1421,7 +1424,29 @@ class AppModel(
         const val GLANCE_SAME_S = 300.0
 
         /** 启动器说不起、说明列表过时了的（顺手刷新）：模板变了、没了，不让启动了，改走别的 Team 了，账号没了，要挑账号了 */
-        val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account")
+        val LAUNCH_STALE = setOf("changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm")
+
+        /** sessions 排好的会话里第 i 个所在的那一块（iPhone 的 AppModel.sessionBlock）：同一次协作的几行（挨着的）；不在协作里的就是它自己 */
+        fun sessionBlock(list: List<RemoteSession>, i: Int): IntRange {
+            val id = list[i].info.swarm?.id ?: return i..i
+            var lo = i
+            var hi = i
+            while (lo > 0 && list[lo - 1].info.swarm?.id == id) lo -= 1
+            while (hi + 1 < list.size && list[hi + 1].info.swarm?.id == id) hi += 1
+            return lo..hi
+        }
+
+        /** sessions 排好的会话分成一块一块（sessionBlock）：会话列表照块拖、「上移」「下移」 */
+        fun sessionBlocks(list: List<RemoteSession>): List<List<RemoteSession>> {
+            val out = ArrayList<List<RemoteSession>>()
+            var i = 0
+            while (i < list.size) {
+                val b = sessionBlock(list, i)
+                out.add(list.subList(b.first, b.last + 1))
+                i = b.last + 1
+            }
+            return out
+        }
 
         /**
          * 请了检测模型多久也没等到新的结论就不再说「正在检测」（秒；电脑那头一道题最多等几分钟，几道题加起来也到不了。前面有别的账号在检测、

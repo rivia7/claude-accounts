@@ -8,6 +8,7 @@ import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.UsageText
 import java.time.Instant
 import java.time.ZoneId
@@ -234,9 +235,62 @@ object Texts {
             ImagePaste.Offline -> "这个终端现在贴不了图片"
         }
 
-    /** 结束会话之前问的那一句的说明 */
+    /** 结束会话之前问的那一句的说明；多账号协作的：结束领队就是结束整个协作（cca 结束它的全部队员），队员的改动都留着 */
     fun endSessionWarning(s: RemoteSession): String =
-        (cliProduct(s.info.tool)?.let { "电脑上的 " + it + " 会被关掉" } ?: "电脑上的这个程序会被关掉") + "，和关掉它的终端一样；没有保存的内容会丢失。"
+        (cliProduct(s.info.tool)?.let { "电脑上的 " + it + " 会被关掉" } ?: "电脑上的这个程序会被关掉") + "，和关掉它的终端一样；没有保存的内容会丢失。" +
+            when (s.info.swarm?.worker) {
+                true -> "它是多账号协作的队员：它的 worktree、分支和对话都留着，领队会看到它结束了。"
+                false -> "它是多账号协作的领队：队员会一起结束，它们的 worktree、分支和对话都留着。"
+                null -> ""
+            }
+
+    // ---- 多账号协作（说法照 Mac App 的 swarmTurn、swarmTurnHelp、swarmSummary，和 iPhone 的同名几个一字不差）
+
+    /** 队员这一轮怎么样了（会话那一行里的标签）；宿主没说的（旧版的）、认不出的当在干活 */
+    fun swarmTurn(t: SwarmTurn?): String =
+        when (t?.state) {
+            SwarmTurn.State.Starting -> "刚起来"
+            SwarmTurn.State.Done -> "做完了"
+            SwarmTurn.State.Ask -> "在等你"
+            SwarmTurn.State.Failed -> if (t?.limit == true) "额度用完" else "出错了"
+            SwarmTurn.State.Ended -> t?.code?.let { "已退出（" + it + "）" } ?: "已退出"
+            SwarmTurn.State.Working, null -> "在干活"
+        }
+
+    /** 读屏念的：这个状态是什么意思、该谁做什么（Mac App 标签的悬停说明） */
+    fun swarmTurnHelp(t: SwarmTurn?): String =
+        when (t?.state) {
+            SwarmTurn.State.Starting -> "队员刚起来，正要开始领队派的活"
+            SwarmTurn.State.Done -> "这一轮做完了，等领队看回复、派下一步"
+            SwarmTurn.State.Ask -> "在等你确认（跑命令这类）：接入它的会话去点，领队不能替你点"
+            SwarmTurn.State.Failed ->
+                if (t?.limit == true) {
+                    "这个账号的额度用完了，队员停下了：由领队决定换个账号接着做，还是等额度恢复"
+                } else {
+                    "这一轮出错停下了：领队会看到，接入它的会话可以看出了什么错"
+                }
+            SwarmTurn.State.Ended -> "队员里的程序已经退出"
+            SwarmTurn.State.Working, null -> "队员在干活"
+        }
+
+    /**
+     * 一次协作的第一行（领队；领队不在列表里时是第一个队员）里的那一句（Mac App 的 swarmSummary）：「2 个队员 · 1 个在等你 · 1 个做完了」
+     * （0 的不写）；领队不在列表里（它只在电脑上启动它的终端里，或者经别的配对）时先说一句
+     */
+    fun swarmSummary(workers: List<SwarmTurn?>, lead: Boolean = true): String {
+        val parts = if (lead) mutableListOf<String>() else mutableListOf("领队不在列表里")
+        if (workers.isEmpty()) return (parts + "还没有队员").joinToString(" · ")
+        parts.add(workers.size.toString() + " 个队员")
+        val ask = workers.count { it?.state == SwarmTurn.State.Ask }
+        if (ask > 0) parts.add(ask.toString() + " 个在等你")
+        val limited = workers.count { it?.limit == true }
+        if (limited > 0) parts.add(limited.toString() + " 个额度用完")
+        val failed = workers.count { it?.state == SwarmTurn.State.Failed && it?.limit != true }
+        if (failed > 0) parts.add(failed.toString() + " 个出错了")
+        val done = workers.count { it?.state == SwarmTurn.State.Done }
+        if (done > 0) parts.add(done.toString() + " 个做完了")
+        return parts.joinToString(" · ")
+    }
 
     /** 终端那一页顶上的那句话：连接的状态（接着时没有） */
     fun linkState(s: Attachment.State): String? =

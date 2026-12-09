@@ -365,6 +365,24 @@ enum Snapshot {
                 try? await Task.sleep(nanoseconds: 600_000_000)
             }
         }
+        // 开协作（PROTOCOL 9.6）：「开协作…」的弹层，领队是第一个账号，圈了两个登录着的账号
+        if only.isEmpty || only.contains("swarm") {
+            model.selection = .remoteSessions
+            model.newSwarm()
+            if case .swarm(let d)? = model.sheet {
+                if d.dir.isEmpty { d.dir = "/Users/me/projects/site" }
+                for a in model.swarmAccounts.filter({ !d.isLead($0) && $0.login == .loggedIn }).prefix(2) { d.setAllowed(a, true) }
+                for (label, appearance) in appearances {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let sheet = window.attachedSheet {
+                        await capture(sheet, to: dir.appendingPathComponent("swarm-\(label).png"))
+                    }
+                }
+                model.dismissSheet()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+        }
         // 卡片教程：每一步截一张弹层（浅色、深色）
         if only.isEmpty || only.contains("tutorial") {
             for step in 0..<TutorialCard.all.count {

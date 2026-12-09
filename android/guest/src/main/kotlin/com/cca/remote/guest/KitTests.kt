@@ -13,6 +13,7 @@ import com.cca.remote.kit.Json
 import com.cca.remote.kit.Lan
 import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.Note
@@ -21,6 +22,8 @@ import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
+import com.cca.remote.kit.SwarmTag
+import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.clean
 import com.cca.remote.kit.codeBytes
 import com.cca.remote.kit.codeText
@@ -138,7 +141,7 @@ fun kitTests(input: File, output: File): Int {
         )
         check(
             dirOpen(keys, pid, sid, d["ends"])?.canEnd == true && info?.canEnd == false && control?.canEnd == false,
-            "说明里 end 是 true（远程启动的会话、能操作的配对）才结束得了",
+            "说明里 end 是 true（能操作的配对：远程启动的、终端里起的会话都算）才结束得了",
         )
         check(listOf("ends_view", "ends_odd", "ends_one").all { dirOpen(keys, pid, sid, d[it])?.canEnd == false }, "只让看的、end 不是 true 的：结束不了")
         check(
@@ -156,6 +159,21 @@ fun kitTests(input: File, output: File): Int {
         check(
             lanWant.size == 4 && dirOpen(keys, pid, sid, d["lan"])?.lan == lanWant && info?.lan == emptyList<String>(),
             "宿主在局域网里的地址：IPv4 的 IP:端口，样子不对的、端口是 0 的不要，最多 4 个（和辅助程序 far.rs 的 lan_of 一样）；没有是空的",
+        )
+        // 多账号协作（说明里的 swarm、turn；和辅助程序 local.rs 的 SwarmTag::from_dict、Turn::from_dict 一样）
+        val swarmCases = objects(d["swarm"])
+        val swarmWrong = swarmCases.filter { c ->
+            val got = dirOpen(keys, pid, sid, c["blob"])
+            val w = jsonObject(c["want"]) ?: emptyMap()
+            val ws = jsonObject(w["swarm"])?.let { SwarmTag.of(it["id"] as? String ?: "", jsonBool(it["worker"]) == true, it["name"] as? String ?: "") }
+            val wt = jsonObject(w["turn"])?.let { t ->
+                SwarmTurn.State.of(t["state"] as? String)?.let { SwarmTurn(it, jsonNumber(t["at"]) ?: 0.0, jsonBool(t["limit"]) == true, jsonInt(t["code"])) }
+            }
+            got == null || got.swarm != ws || got.turn != wt
+        }
+        check(
+            swarmCases.size > 10 && swarmWrong.isEmpty() && info?.swarm == null && info?.turn == null,
+            "多账号协作（说明里的 swarm、turn）：领队、队员和名字、这一轮怎么样了；编号、名字、role、状态样子不对的当没有，at、limit、code 不对的当没写：${swarmWrong.size} 个不对",
         )
     }
 
@@ -341,6 +359,15 @@ fun kitTests(input: File, output: File): Int {
                 "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil）：${t.model} ${t.effort} ${t.fast}",
             )
         }
+        val swarmWant = wt.map { x ->
+            jsonObject(x["sw"])?.let { s ->
+                LaunchSwarm((jsonInt(s["m"]) ?: 0L).toInt(), objects(s["a"]).map { LaunchSwarm.Account(it["k"] as? String ?: "", it["n"] as? String ?: "") })
+            }
+        }
+        check(
+            info?.templates?.map { it.swarm } == swarmWant && swarmWant.any { it != null },
+            "带着协作的模板（sw）：最多几个队员、队员能用的账号（不认识的工具、没名字的不要，名字清理过）；样子不对的当普通的模板",
+        )
         // 能挑的账号（3.7.10 起）：编号、工具不对的、重复的丢掉，名字清理过
         val wa = objects(w["accounts"])
         check(info?.accounts?.size == wa.size, "能挑的账号：${info?.accounts?.size ?: -1} 个")
@@ -605,6 +632,18 @@ fun kitTests(input: File, output: File): Int {
         check(
             big.ids.size == SessionOrder.limit && big.ids.first() == "x" && big.ids.last() == (SessionOrder.limit - 2).toString(),
             "会话的先后：多了的从最后去掉",
+        )
+        // 多账号协作：同一次的放在一起，排在领队的位置（领队不在：第一个队员的位置），队员照原来的先后接在领队后面
+        val sa = "a".repeat(16)
+        val sb = "b".repeat(16)
+        val tags = mapOf(
+            "L" to SwarmTag.of(sa, false)!!, "w1" to SwarmTag.of(sa, true, "w1")!!, "w2" to SwarmTag.of(sa, true, "w2")!!,
+            "v" to SwarmTag.of(sb, true, "v")!!,
+        )
+        check(
+            SessionOrder.swarmed(listOf("w1", "x", "L", "v", "w2", "y")) { tags[it] } == listOf("x", "L", "w1", "w2", "v", "y") &&
+                SessionOrder.swarmed(listOf("x", "y")) { tags[it] } == listOf("x", "y"),
+            "会话的先后：同一次协作的放在一起，领队在前、队员照原来的先后接在后面；领队不在时排在第一个队员的位置",
         )
     }
 

@@ -22,7 +22,7 @@
 //! 压着、看 Codex 报的状态再推（host/codex_wait.rs）；
 //! Antigravity 的从状态栏的命令里来（agy.rs 的 `agy_turn`）。这几种在会话宿主里时推给接着它的各处，这台 Mac 上再弹一个
 //! （popup.rs，`deliver`）
-use super::local::{self, Note};
+use super::local::{self, Note, Turned};
 use super::manage::{host_of_me, notify_host, topic_host};
 use super::popup;
 use crate::core::base::SELF_PATH;
@@ -60,10 +60,32 @@ pub fn hooks() -> Dict {
             dict! { "type" => "command", "command" => format!("{} _remote-hook", sh_quote(&SELF_PATH)), "timeout" => TIMEOUT }
         ]
     };
-    dict! {
+    let d = dict! {
         "Stop" => crate::list![dict! { "hooks" => hook() }],
         "PermissionRequest" => crate::list![dict! { "hooks" => hook() }],
         "Notification" => crate::list![dict! { "matcher" => MATCHER, "hooks" => hook() }],
+    };
+    if stop_failure_on() {
+        d.set("StopFailure", crate::list![dict! { "hooks" => hook() }]);
+    }
+    d
+}
+
+/// 协作的队员另加 StopFailure：API 出错（额度用完了也是）时 Claude Code 不发 Stop、不重试，发的是它。2.1.100 起才有，不认识的事件
+/// 会弹一个挡住启动的提示（2.1.339 实测），所以只给认得它的版本加：swarm/mcp.rs 起队员前看过版本，`CCA_SWARM_WORKER` 最后一段是 `sf`
+fn stop_failure_on() -> bool {
+    getenv("CCA_SWARM_WORKER").is_some_and(|w| w.rsplit(':').next() == Some("sf"))
+}
+
+/// StopFailure 的正文：额度用完了（`error` 是 rate_limit）直说，别的照最后那条（出错的说明）的第一行
+fn fail_text(d: &Dict) -> String {
+    let said = clip(&line(&d.get("last_assistant_message").unwrap_or(V::None)));
+    match d.str("error").as_deref() {
+        Some("rate_limit") if said.is_empty() => "额度用完了".into(),
+        Some("rate_limit") => clip(&format!("额度用完了：{said}")),
+        _ if !said.is_empty() => said,
+        Some(e) if !e.is_empty() => clip(&format!("API 出错了（{e}）")),
+        _ => "这一轮没做完".into(),
     }
 }
 
@@ -179,11 +201,17 @@ fn ask_take(file: &str, permission: bool) -> Option<(String, String)> {
     Some((title, lines.next().unwrap_or_default()))
 }
 
-/// 这一次要推的通知；不用推是 None。PermissionRequest 只记下要说的话
+/// 这一次要推的通知；不用推是 None。PermissionRequest 只记下要说的话。带着这一轮怎么样了（`Turned`：协作的队员的宿主照它记）
 fn note_for(d: &Dict) -> Option<Note> {
     let session = d.str("session_id").map(|s| s.to_string()).unwrap_or_default();
+    let kind = match d.str("hook_event_name").as_deref() {
+        Some("Stop") => "done",
+        Some("StopFailure") => "failed",
+        _ => "ask",
+    };
     let (title, body) = match d.str("hook_event_name").as_deref() {
         Some("Stop") => ("Claude Code 做完了".to_string(), done_text(d)?),
+        Some("StopFailure") => ("Claude Code 出错了".to_string(), fail_text(d)),
         Some("PermissionRequest") => {
             let (title, body) = ask_text(d);
             if let Some(f) = ask_file(&session) {
@@ -208,7 +236,9 @@ fn note_for(d: &Dict) -> Option<Note> {
         }
         _ => return None,
     };
-    Note::parse(&Note::new(title, subtitle(&project_of(d)), body).to_json())
+    let mut n = Note::parse(&Note::new(title, subtitle(&project_of(d)), body).to_json())?;
+    n.turn = Some(Turned::new(kind, session));
+    Some(n)
 }
 
 /// 项目的文件夹：Claude Code 给钩子的 CLAUDE_PROJECT_DIR，没有时是输入里的 cwd
@@ -349,7 +379,9 @@ pub fn deliver(n: &Note) {
 
 /// `deliver`，这个进程所在的会话宿主是调用方找好的（`host_of_me`；不在哪个宿主里是 None）
 fn deliver_in(n: &Note, host: Option<&str>) {
-    let Some(n) = Note::parse(&n.to_json()) else { return };
+    let Some(mut m) = Note::parse(&n.to_json()) else { return };
+    m.turn.clone_from(&n.turn);
+    let n = m;
     if host.is_some_and(|sid| notify_host(sid, &n) == Ok(true)) {
         return;
     }
@@ -361,7 +393,9 @@ fn deliver_in(n: &Note, host: Option<&str>) {
 /// 和 `deliver` 一样，只是会话宿主是给的（agy.rs 的 `agy-turn-wait`：等着推的那个进程不在宿主下面，起它的状态栏命令替它找好）：
 /// 给了宿主、宿主已经不在了（会话结束了）时都不推，这台 Mac 上也不弹；宿主咽下了的（`deliver`）也不弹
 pub fn deliver_to(n: &Note, host: Option<&str>) {
-    let Some(n) = Note::parse(&n.to_json()) else { return };
+    let Some(mut m) = Note::parse(&n.to_json()) else { return };
+    m.turn.clone_from(&n.turn);
+    let n = m;
     if let Some(sid) = host {
         if matches!(notify_host(sid, &n), Err(65) | Ok(true)) {
             return;
@@ -406,7 +440,8 @@ fn codex_done(d: &Dict, source: Option<&str>) -> Option<Note> {
     }
     let body = clip(&line(&d.get("last-assistant-message").unwrap_or(V::None)));
     let body = if body.is_empty() { "这一轮做完了".to_string() } else { body };
-    Some(Note::new("Codex 做完了", subtitle(&d.str("cwd").unwrap_or_default()), body))
+    let thread = d.str("thread-id").map(|t| t.to_string()).unwrap_or_default();
+    Some(Note::new("Codex 做完了", subtitle(&d.str("cwd").unwrap_or_default()), body).with_turn(Turned::new("done", thread)))
 }
 
 /// `remote-hook --codex [--run|--mark 账号目录名 进程号] [--then 用户的 notify] JSON`：Codex 的 notify（codex.rs 的 `codex_launch_args`
@@ -555,12 +590,12 @@ pub enum AgyEvent {
 pub fn agy_note(what: AgyEvent, topic: &str, cwd: &str) -> Note {
     let topic = clip(&line(&V::str(topic)));
     let or = |dflt: &str| if topic.is_empty() { dflt.to_string() } else { topic.clone() };
-    let (title, body) = match what {
-        AgyEvent::Done => ("Antigravity 做完了", or("这一轮做完了")),
-        AgyEvent::Failed => ("Antigravity 出错了", or("这一轮没做完")),
-        AgyEvent::Ask => ("Antigravity 在等你", "要你确认一个操作".to_string()),
+    let (title, body, kind) = match what {
+        AgyEvent::Done => ("Antigravity 做完了", or("这一轮做完了"), "done"),
+        AgyEvent::Failed => ("Antigravity 出错了", or("这一轮没做完"), "failed"),
+        AgyEvent::Ask => ("Antigravity 在等你", "要你确认一个操作".to_string(), "ask"),
     };
-    Note::new(title, subtitle(cwd), body)
+    Note::new(title, subtitle(cwd), body).with_turn(Turned::new(kind, ""))
 }
 
 /// `remote-hook`：stdin 是 Claude Code 给钩子的输入（JSON）；`remote-hook --codex …` 是 Codex 的 notify（`codex_hook`）
@@ -584,7 +619,9 @@ pub fn cmd_remote_hook(args: &[String]) -> R<()> {
         return Ok(());
     }
     let Some(d) = std::str::from_utf8(&raw).ok().and_then(|s| json::loads(s).ok()).and_then(|v| v.as_dict()) else { return Ok(()) };
-    let pop = pop && !user_pops(d.str("hook_event_name").as_deref() == Some("Stop"), &project_of(&d));
+    // 用户自己的钩子会弹的 cca 不弹；StopFailure 用户的 Stop 钩子收不到，cca 照弹
+    let event = d.str("hook_event_name");
+    let pop = pop && (event.as_deref() == Some("StopFailure") || !user_pops(event.as_deref() == Some("Stop"), &project_of(&d)));
     if host.is_none() && !pop {
         return Ok(());
     }

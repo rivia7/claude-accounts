@@ -533,6 +533,9 @@ helper_find || exit 1
 # cca 启动的 Codex 会话的自定义底栏（经 -c 注册的 MCP 服务，见辅助程序的 meter/codex_line.rs）：辅助程序在时命令直接起它，这里留给
 # 辅助程序被清掉的时候。stdin、stdout 是 MCP，一直开着到 Codex 退出
 [ "${1:-}" != _codex-statusline ] || { shift; CCA_TOOL=codex CCA_SELF="$SELF" exec "$HELPER" codex-statusline "$@"; }
+# 多账号协作的领队里注入的 MCP 服务（经 --mcp-config、-c mcp_servers.cca_swarm 带上的，见辅助程序的 swarm/mcp.rs）：辅助程序在时命令直接起它，
+# 这里留给辅助程序被清掉的时候。stdin、stdout 是 MCP，一直开着到领队的程序退出
+[ "${1:-}" != _swarm-mcp ] || { shift; CCA_SELF="$SELF" exec "$HELPER" swarm-mcp "$@"; }
 # 3.7.6 启动的 Claude Code 会话带着的状态栏命令（那一版用它记下用量，之后改回查用量、不加它了）：这些会话关掉以前还会起它。
 # 带着 --then（用户自己的状态栏命令）时用同一份 JSON 接着运行它（它的输出、退出码就是状态栏，和那一版一样用 bash），不然什么都不输出
 if [ "${1:-}" = _claude-statusline ]; then
@@ -5595,7 +5598,8 @@ remote_prepare() {
 	case "${CCA_REMOTE:-${CFG_REMOTE:-}}" in 1) ;; *) return 0 ;; esac
 	[ -z "${CCA_GUI:-}" ] && [ -t 0 ] && [ -t 1 ] || return 0
 	[ -x "$HELPER" ] || helper_find || return 0
-	HOSTCMD=("$HELPER" remote-host "$TOOL" "$ACC_KEY" "$ACC_NAME" --)
+	# 多账号协作的领队（cmd_swarm）：宿主记着它是哪次协作的领队（「远程会话」里队员挂在它下面）
+	HOSTCMD=("$HELPER" remote-host ${SWARM_ID:+--swarm "${SWARM_ID}:lead"} "$TOOL" "$ACC_KEY" "$ACC_NAME" --)
 	HOSTED=1
 }
 # 两台机器之间：一台 cca remote pair 显示配对码，另一台 cca remote join 输入；之后输入的那台能经服务器（配对时选的那个 Team 的，
@@ -5881,8 +5885,8 @@ cmd_remote() {
 }
 
 remote_template() {   # cca remote template …：远程启动用的模板（docs/dev/launch.md）。list [--json]、add、rm；存取、校验都在辅助程序（remote-template）
-	local name="" tool="" dir="" replace="" out line="" byline="" model="" effort="" fast=""
-	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--replace 编号] [--model 模型] [--effort low|medium|high|xhigh|max] [--fast on|off] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
+	local name="" tool="" dir="" replace="" out line="" byline="" model="" effort="" fast="" sw_allow="" sw_max=""
+	local usage="用法：cca remote template [list [--json] | add [--name 名字] [--tool claude|codex|agy] [--dir 文件夹] [--replace 编号] [--model 模型] [--effort low|medium|high|xhigh|max] [--fast on|off] [--swarm-allow 工具:账号,… [--swarm-max N]] [-- 参数… | --args-line 一行参数] | rm 名字或编号]"
 	case "${1:-list}" in
 		list|ls)
 			case "$#:${2:-}" in 0:|1:|2:--json) ;; *) die "$usage" ;; esac
@@ -5897,10 +5901,11 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			while [ $# -gt 0 ]; do
 				case "$1" in
 					--) shift; break ;;
-					--name|--tool|--account|--dir|--team|--replace|--model|--effort|--fast|--args-line)   # --args-line：照 shell 的写法写成的一行参数（App 给的），辅助程序拆
+					--name|--tool|--account|--dir|--team|--replace|--model|--effort|--fast|--swarm-allow|--swarm-max|--args-line)   # --args-line：照 shell 的写法写成的一行参数（App 给的），辅助程序拆
 						[ $# -ge 2 ] || die "$usage"
 						case "$1" in --name) name=$2 ;; --tool) tool=$2 ;; --account|--team) ;; --dir) dir=$2 ;; --replace) replace=$2 ;;
-							--model) model=$2 ;; --effort) effort=$2 ;; --fast) fast=$2 ;; *) line=$2 byline=1 ;; esac
+							--model) model=$2 ;; --effort) effort=$2 ;; --fast) fast=$2 ;; --swarm-allow) sw_allow=$2 ;; --swarm-max) sw_max=$2 ;;
+							*) line=$2 byline=1 ;; esac
 						shift 2 ;;
 					*) die "$usage" ;;
 				esac
@@ -5911,9 +5916,10 @@ remote_template() {   # cca remote template …：远程启动用的模板（doc
 			[ -n "$dir" ] || dir=$(ask "在哪个文件夹里启动: " "$PWD")
 			[ -n "$name" ] || { say "已取消"; gui_cancelled; return 1; }
 			if [ -n "$byline" ]; then set -- --args-line "$line"; else set -- -- "$@"; fi
-			# 模型、思考强度、快速模式：另外设的（docs/dev/launch.md「模型、思考强度、快速模式」），空的等于没写；对不对、和参数重不重复辅助程序查
+			# 模型、思考强度、快速模式：另外设的（docs/dev/launch.md「模型、思考强度、快速模式」），空的等于没写；对不对、和参数重不重复辅助程序查。
+			# 协作（docs/dev/swarm.md「从模板开」）：起的会话当领队，队员只能用圈的这几个账号（存模板就是同意：起的时候不再问），辅助程序照 --allow 的规矩找账号
 			out=$(py remote-template add "$name" "$tool" "$dir" ${replace:+--replace "$replace"} ${model:+--model "$model"} \
-				${effort:+--effort "$effort"} ${fast:+--fast "$fast"} "$@" 2>&1) || die "${out:-没有存成}"
+				${effort:+--effort "$effort"} ${fast:+--fast "$fast"} ${sw_allow:+--swarm-allow "$sw_allow"} ${sw_max:+--swarm-max "$sw_max"} "$@" 2>&1) || die "${out:-没有存成}"
 			IFS=$'\t' read -r replace name <<<"$out"
 			okay "已存好模板「${name}」（编号 ${replace}）"
 			if ! py remote-launcher wanted launch; then say "  配对的设备要能用它：cca remote allow 配对的名字 launch on（手机、电脑都行）"; fi
@@ -5933,7 +5939,7 @@ remote_allow_launch() {   # remote_allow_launch 名字 on|off：这台配对的�
 	if [ "$2" = on ]; then
 		[ "$inc" = control ] || die "「${name}」现在不能操作这台机器上的会话：先运行 cca remote allow $(shq "$name") control"
 		n=$(py remote-template list ${hub:+--team "$hub"} | grep -c .)
-		out="打开以后，「${name}」可以用这台机器上的模板新建会话（它能用的现在有 ${n} 个：cca remote template 看），不用你在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经这个 Team 的服务器的账号都能挑）、在模板的文件夹里运行、带着模板的参数（模板里有 --dangerously-skip-permissions 这类参数的话，它起的会话也不问就执行命令）。这台机器上会装一个登录以后自己起来的后台进程等它来（关掉：cca remote allow $(shq "$name") launch off）"
+		out="打开以后，「${name}」可以用这台机器上的模板新建会话（它能用的现在有 ${n} 个：cca remote template 看），不用你在这台机器前面。起的会话和在终端里启动的一样：用它挑的账号（这台机器上模板的那个工具、经这个 Team 的服务器的账号都能挑）、在模板的文件夹里运行、带着模板的参数（模板里有 --dangerously-skip-permissions 这类参数的话，它起的会话也不问就执行命令；带着「协作」的模板起的会话还能用模板圈的账号开队员）。这台机器上会装一个登录以后自己起来的后台进程等它来（关掉：cca remote allow $(shq "$name") launch off）"
 		[ -n "$PROMPT_GUI" ] || say "$out"
 		consent remote_launch "$pid" "远程启动" "让「${name}」能用模板新建会话吗？" "$out" n
 		case $? in
@@ -6084,11 +6090,15 @@ run_account() {
 	# codex_launch_args）
 	# 这次用普通屏幕（py env 的 ACC_INLINE：远程启动的会话一直用，在终端里开的照 cca remote inline）：Codex 加 --no-alt-screen，agy 的渲染模式
 	# 是整个全屏的这一次改回默认的；Claude Code 的已经在 ACC_ARGS 的 --settings 里（tui）
+	# 多账号协作的领队（cmd_swarm 设的 SWARM_ID、SWARM_SEAL）：Claude Code 也要经它加上协作的 MCP 服务（辅助程序的 swarm/mcp.rs 的 lead_args）
 	LAUNCH_ARGS=(); LAUNCH_NOTE=""
-	if [ "$TOOL" != claude ]; then
-		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} -- "$@")"
+	if [ "$TOOL" != claude ] || [ -n "${SWARM_ID:-}" ]; then
+		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} ${SWARM_ID:+--swarm "${SWARM_ID}:${SWARM_SEAL}"} -- "$@")"
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
+	# 多账号协作的队员（辅助程序起的，CCA_SWARM_WORKER）：到这里已经用过了（预先信任 worktree、钩子要不要 StopFailure），不往会话里传：
+	# 会话里再运行的 cca 不是队员
+	[ -z "${CCA_SWARM_WORKER:-}" ] || UNSETS+=(-u CCA_SWARM_WORKER)
 	trap ':' INT TERM HUP
 	session_open
 	if [ ${#HOSTCMD[@]} -gt 0 ]; then   # 远程会话的开关开着：客户端跑在会话宿主里（它的退出码就是客户端的），别的都一样
@@ -6097,6 +6107,9 @@ run_account() {
 		env "${UNSETS[@]}" "${SETS[@]}" "$TOOL_BIN" "${ACC_ARGS[@]}" "${LAUNCH_ARGS[@]}" "$@" 3<&-
 	fi
 	rc=$?
+	# 协作的领队退出了：队员一起结束（worktree、分支、对话都留着），说一句的话最后说
+	SWARM_SAID=""
+	[ -z "${SWARM_ID:-}" ] || SWARM_SAID=$(py swarm-end "$SWARM_ID" 2>/dev/null)
 	[ "$TOOL" != agy ] || py agy-session-end "$key" "$$" >/dev/null 2>&1   # 折合金额：记下这次运行用过哪些会话（辅助程序的 cost/agy.rs）
 	# 这次会话花了多少（状态栏记下的，账号目录下的 live/cli-<进程号>.json：打印模式这些不画状态栏的、Codex、agy 没有它，不起辅助程序；
 	# 什么都没花的不说）：删掉登记以前算好，在终端里说一句
@@ -6105,6 +6118,7 @@ run_account() {
 	session_close
 	trap - INT TERM HUP
 	[ -z "$e" ] || say "  ${C_D}本次${C_0}  ${e}"
+	[ -z "$SWARM_SAID" ] || say "  ${C_D}协作${C_0}  ${SWARM_SAID}"
 	py link "$key" cost >/dev/null || warn "退出后链接共享目录失败"
 	py sync "$key" >/dev/null || warn "退出后同步 .claude.json 失败"
 	e=$(py email "$key")
@@ -6157,6 +6171,151 @@ launch() {
 		fi
 	fi
 	run_account "$sel" "$@"
+}
+
+# ---------------------------------------------------------------------------
+# 多账号协作（docs/dev/swarm.md）：一个会话当领队，用你圈定的账号开几个队员并行干活。队员是那个账号完整的会话（它自己的配置目录、
+# 设备标识、出口、额度），由辅助程序起在无头的会话宿主里（swarm/mcp.rs 的 swarm_start），各在自己的 git worktree 里改；领队经 cca
+# 注入的 MCP 服务派活、等结果、看改动、替队员提交。领队退出时队员一起结束（run_account 收尾的 py swarm-end），worktree、分支、对话都留着
+# ---------------------------------------------------------------------------
+SWARM_USAGE="用法: cca [codex] swarm [@领队] [--allow 工具:账号,…] [--max 队员数] [-- 给领队的参数…]
+      cca swarm list [--json]       这台机器上的协作和队员
+      cca swarm stop 协作 [队员]     结束一个队员；不写队员是结束整个协作
+      cca swarm clean 协作           清掉结束了的协作留下的 worktree（有没提交的改动的留着）"
+swarm_pick() {   # swarm_pick 领队的键：在终端里问圈哪些账号给队员用（py swarm-pick 列的：三种工具的账号，附登录、套餐和剩余额度，
+	               # 领队自己的不列），结果放进调用者的 allow（工具:编号…）
+	local rows spec label name note n=0 i w sel bad tries=0 all=""
+	local -a specs texts notes
+	rows=$(py swarm-pick "$1" 2>/dev/null) || rows=""
+	while IFS=$'\t' read -r spec label name note; do
+		[ -n "$spec" ] || continue
+		specs[n]=$spec; texts[n]="${label}：${name}"; notes[n]=$note
+		n=$((n + 1))
+		all="${all:+${all} }${n}"
+	done <<< "$rows"
+	[ $n -gt 0 ] || die "除了领队自己的，没有别的账号能给队员用：先加几个（${CMD} add、cca codex add、cca agy add）"
+	say ""
+	say "  队员能用哪几个账号（领队开队员时只能从这里面点名；一个账号同时只开一个队员）："
+	for ((i = 0; i < n; i++)); do say "    $((i + 1)). ${texts[i]}  ${C_D}${notes[i]}${C_0}"; done
+	say ""
+	while :; do
+		tries=$((tries + 1))
+		[ $tries -le 5 ] || die "没有圈定账号"
+		sel=$(ask "  圈哪几个（编号用空格分隔；全部写 a）：" "" | sed 's/,/ /g; s/，/ /g; s/、/ /g')
+		case "$sel" in a|A|all) sel=$all ;; esac
+		if [ -z "${sel// /}" ]; then warn "至少圈一个"; continue; fi
+		bad=""
+		for w in $sel; do
+			case "$w" in *[!0-9]*) warn "「${w}」不是编号"; bad=1; break ;; esac
+			if [ "$((10#$w))" -lt 1 ] || [ "$((10#$w))" -gt $n ]; then warn "没有编号 ${w}"; bad=1; break; fi
+		done
+		[ -n "$bad" ] || break
+	done
+	allow=()
+	for w in $sel; do allow+=("${specs[$((10#$w - 1))]}"); done
+}
+swarm_named() {   # swarm_named 编号或开头 [队员]：找一次协作（py swarm-stop --show），完整的编号放进 SWARM_FULL、给人看的一句放进 SWARM_DESC；没找到报错退出
+	local out
+	out=$(py swarm-stop --show "$@") || exit 1
+	SWARM_FULL=${out%%$'\t'*}
+	SWARM_DESC=${out#*$'\t'}
+}
+cmd_swarm() {   # cca [codex] swarm …：见 SWARM_USAGE
+	local lead="" max="" preset="" sel out rc detail
+	local -a allow=()
+	case "${1:-}" in
+		list)
+			shift
+			[ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --json ]; } || die "$SWARM_USAGE"
+			py swarm-list "$@"
+			return ;;
+		stop)   # 结束队员等于关掉它的终端：它正在做的那一步会中断，所以先问（worktree、分支、对话都留着）
+			shift
+			[ $# -ge 1 ] && [ $# -le 2 ] || die "$SWARM_USAGE"
+			swarm_named "$@"
+			[ -n "$PROMPT_GUI" ] || say "  ${SWARM_DESC}"
+			consent swarm_stop "${SWARM_FULL}${2:+:$2}" "结束协作" "$([ -n "${2:-}" ] && echo "结束队员 ${2} 吗？" || echo "结束整个协作吗？")" \
+				"${SWARM_DESC}。结束的队员正在做的那一步会中断；它们的 worktree、分支和对话都留着。" n
+			case $? in
+				0) ;;
+				1) info "没有结束"; gui_cancelled; return 1 ;;
+				*) die "要先同意：在终端里运行 cca swarm stop ${SWARM_FULL:0:8}${2:+ $2}（会先问你）" ;;
+			esac
+			py swarm-stop "$SWARM_FULL" ${2:+"$2"} || exit 1
+			okay "$([ -n "${2:-}" ] && echo "队员 ${2} 结束了" || echo "协作 ${SWARM_FULL:0:8} 结束了")"
+			gui_done swarm_updated "已经结束"
+			return ;;
+		clean)   # 删 worktree、分支：有没提交的改动的、分支上有提交的不删（辅助程序的 swarm-clean），还是先问一句
+			shift
+			[ $# -eq 1 ] || die "$SWARM_USAGE"
+			swarm_named "$1"
+			[ -n "$PROMPT_GUI" ] || say "  ${SWARM_DESC}"
+			consent swarm_clean "$SWARM_FULL" "清理协作" "清掉这次协作留下的 worktree 吗？" \
+				"${SWARM_DESC}。没有没提交的改动的 worktree 删掉（被 .gitignore 忽略的文件一起删）；分支上没有新提交的分支删掉，有提交的留着。" y
+			case $? in
+				0) ;;
+				1) info "没有清理"; gui_cancelled; return 1 ;;
+				*) die "要先同意：在终端里运行 cca swarm clean ${SWARM_FULL:0:8}（会先问你）" ;;
+			esac
+			out=$(py swarm-clean "$SWARM_FULL") || exit 1   # 清了什么、留着什么，一行一句
+			say "$out"
+			gui_done swarm_updated "${out//$'\n'/；}"
+			return ;;
+	esac
+	# 开协作：agy 当不了领队（它不从启动参数加 MCP 服务：docs/dev/parity.md）
+	[ "$TOOL" != agy ] || die "Antigravity 当不了领队（它不从启动参数加载 MCP 服务）：领队用 Claude Code（cca swarm）或 Codex（cca codex swarm），Antigravity 的账号可以当队员（--allow agy:账号）"
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			@?*) [ -z "$lead" ] || die "$SWARM_USAGE"; lead=${1#@} ;;
+			--allow) [ $# -ge 2 ] || die "$SWARM_USAGE"; allow+=("$2"); shift ;;
+			--allow=*) allow+=("${1#--allow=}") ;;
+			--max) [ $# -ge 2 ] || die "$SWARM_USAGE"; max=$2; shift ;;
+			--max=*) max=${1#--max=} ;;
+			--id) [ $# -ge 2 ] || die "$SWARM_USAGE"; preset=$2; shift ;;   # 远程启动的模板带着协作：启动器先定好的编号（宿主照它标领队），不写进用法
+			--) shift; break ;;
+			*) die "$SWARM_USAGE" ;;
+		esac
+		shift
+	done
+	case "$max" in ""|[1-8]) ;; *) die "队员最多几个要在 1 到 8 之间" ;; esac
+	[ -n "$(py keys)" ] || die "还没有 ${TOOL_LABEL} 账号：先 ${CMD} add"
+	sync_if_changed
+	launchers_sync
+	if [ -n "$lead" ]; then
+		sel=$(py resolve "$lead") || exit 1
+	elif [ -z "$PROMPT_GUI" ] && interactive; then
+		sel=$(menu) || exit 0
+	else
+		die "要说领队用哪个账号：${CMD} swarm @账号 --allow 工具:账号,…"
+	fi
+	if [ ${#allow[@]} -eq 0 ]; then
+		[ -z "$PROMPT_GUI" ] && interactive || die "要圈定队员能用的账号：--allow 工具:账号,…（工具是 claude、codex、agy）"
+		swarm_pick "$sel"
+	fi
+	out=$(py swarm-new --check "$sel" "$$" "$PWD" "$max" "${allow[@]}") || exit 1
+	eval "$out"
+	if [ -n "$SWARM_REPO" ]; then
+		detail="每个队员是那个账号完整的会话（它自己的登录、出口、额度），在 ${SWARM_REPO}/.cca-swarm/ 下自己的 git worktree 和分支里改文件，跑命令等你接进它的会话里确认。"
+	else
+		detail="这里不是 git 仓库：队员和领队在同一个文件夹（${PWD}）里改，可能互相覆盖。每个队员是那个账号完整的会话（它自己的登录、出口、额度），跑命令等你接进它的会话里确认。"
+	fi
+	detail="${detail}领队最多同时开 ${max:-4} 个；领队退出时队员一起结束。能用的账号：$(IFS='、'; printf '%s' "${SWARM_ROWS[*]}")"
+	if [ -z "$PROMPT_GUI" ]; then
+		say ""
+		say "  ${C_B}协作${C_0}  领队 $(py name "$sel")（${TOOL_PRODUCT}），队员最多 ${max:-4} 个，能用："
+		for out in "${SWARM_ROWS[@]}"; do say "    ${out}"; done
+		[ -n "$SWARM_REPO" ] || warn "这里不是 git 仓库：队员和领队在同一个文件夹里改，可能互相覆盖"
+	fi
+	consent swarm "$SWARM_SCOPE" "开协作" "让领队用这几个账号开队员吗？" "$detail" y
+	case $? in
+		0) ;;
+		1) info "没有开协作"; gui_cancelled; return 1 ;;
+		*) die "要先同意：在终端里运行 ${CMD} swarm（会先问你）" ;;
+	esac
+	out=$(py swarm-new ${preset:+--id "$preset"} "$sel" "$$" "$PWD" "$max" "${allow[@]}") || exit 1
+	eval "$out"
+	run_account "$sel" "$@"; rc=$?
+	return $rc
 }
 
 # ---------------------------------------------------------------------------
@@ -6925,7 +7084,7 @@ gui_hello() {
 	[ -f "$CCA_HOME/agy.json" ] && ag=true
 	gui_ours "$GUI_APP" && av=$(gui_ver "$GUI_APP")
 	sv=$(gui_ver "$GUI_DIR/next/cca.app")
-	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
+	printf '{"version":1,"kind":"hello","api":%s,"prompt":%s,"reorder":1,"forms":1,"dock":1,"install_cli":1,"cost":1,"cost_line":1,"mail":1,"mail_code":1,"remote":1,"remote_end":1,"remote_web":1,"remote_launch":1,"remote_launch_machines":1,"remote_manage":1,"remote_fill":1,"remote_rename":1,"remote_image":1,"swarm":1,"team":1,"team_config":1,"edition_switch":1,"cca_version":%s,"edition":"%s","dev_mode":%s,"installed":%s,"self":%s,"home":%s,' \
 		"$GUI_API" "$GUI_PROMPT" "$(jstr "$VERSION")" "$ed" "$dev" "$inst" "$(jstr "$SELF")" "$(jstr "$CCA_HOME")"
 	printf '"tools":{"claude":{"enabled":true,"bin":%s},"codex":{"enabled":%s,"bin":%s},"agy":{"enabled":%s,"bin":%s}},' \
 		"$(jopt "$CLAUDE_BIN")" "$cx" "$(jopt "$CODEX_BIN")" "$ag" "$(jopt "$AGY_BIN")"
@@ -9720,6 +9879,17 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
   cca @<账号> [claude 参数]   跳过选择；账号可写别名、邮箱、编号或唯一前缀
                              启动前经该账号端口检测出口（claude.ai 看到的 IP + ip.net.coffee 纯净度）
 
+协作（几个账号一起做一件事）
+  cca swarm [@领队] [--allow 工具:账号,…] [--max N] [claude 参数]
+                             在仓库目录里开一次协作：这个会话当领队，用你圈定的账号（Claude、ChatGPT、Gemini 的都行）
+                             开队员。每个队员是那个账号完整的会话（它自己的登录、出口、额度），在 .cca-swarm/ 下自己的
+                             git worktree 和分支里改文件，跑命令等你接进它的会话里确认（cca remote attach，或者 App 的
+                             「远程会话」）；领队派活、看改动、替队员提交到它的分支，再自己合并。不写 --allow 时在终端里圈；
+                             最多 N 个队员同时干活（默认 4，最多 8）。cca codex swarm 用 Codex 当领队（Antigravity 只能当
+                             队员）。领队退出时队员一起结束，worktree 和分支留着
+  cca swarm list [--json] | stop <协作> [队员] | clean <协作>
+                             这台机器上的协作和队员 / 结束一个队员、不写队员是整个协作 / 清掉结束了的协作留下的 worktree
+
 用量
   cca usage [账号…] [--json]  查官方账号的订阅用量：5 小时、本周（含分模型）额度用了多少、什么时候重置；
                              经每个账号自己的出口、让 Claude Code 自己去查（不发消息、不耗额度），
@@ -10000,6 +10170,7 @@ main() {
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
 	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
+	unset SWARM_ID SWARM_SEAL   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务，环境里带进来的不算
 	case "${1:-}" in
 		install) shift; cmd_install "$@" ;;
 		help|-h|--help) usage ;;
@@ -10087,6 +10258,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		login-page) shift; cmd_login_page "$@" ;;
 		usage) shift; cmd_usage "$@" ;;
 		fingerprint) shift; cmd_fingerprint "$@" ;;
+		swarm) shift; cmd_swarm "$@" ;;
 		reset) shift; cmd_reset "$@" ;;
 		edit) cmd_edit ;;
 		rename) shift; cmd_rename "$@" ;;

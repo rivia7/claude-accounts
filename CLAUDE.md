@@ -91,6 +91,7 @@
   - `overview.md` — 账号总览里上次模型检测的结论（终端里跟在用量后面）：`cmd_list`、`menu` 的 `py rows`
   - `screen-lan.md` — 远程会话的普通屏幕（不进全屏、回放分段）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
   - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的，Mac App、手机上的「结束会话」）：`cmd_remote` 的 `end)`
+  - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：
@@ -116,6 +117,7 @@
 - `mail.md` — 邮箱助手（`cca mail`）
 - `remote.md` — 远程会话：宿主、配对、中转、加密、App 的「远程会话」页、网页端、手机上的账号、Codex / agy 的通知、证书助手
 - `launch.md` — 远程启动（`cca remote launch` / `template`）、后台的启动器、无头的宿主、远程管理
+- `swarm.md` — 多账号协作（`cca swarm`）：定下来的、领队和队员、MCP 工具、实测、四端
 - `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ios/CcaRemoteKit`、`ios/test.sh`、`ccaguest`、TestFlight
 - `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号、测试
 - `push.md` — 推送（APNs）：宿主封给手机、Team 的服务器转、推送网关 `cca-core team-push`、部署

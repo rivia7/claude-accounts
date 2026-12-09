@@ -88,6 +88,12 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 界面：Mac App 的模板弹层有 `choices` 时给三项（模型一行字 + 建议的菜单、思考强度、快速模式；PROTOCOL 9.4）；iPhone 上不改模板（模板只在电脑上改），
   只在挑模板时看到这一句
 
+## 带「协作」的模板
+
+Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账号,… [--swarm-max N]`、Mac App 弹层里的「协作」一节）：起的会话当多账号协作的领队，
+队员只能用圈的账号。存模板就算同意过；手机挑的领队的账号这一次不当队员，圈的只剩它（或者账号表里都没了）时不起，LAUNCHED 的 `code` 是 `swarm`。
+存法、摘要、说明里的 `sw`、起的命令见 docs/dev/swarm.md「从模板开」
+
 ## 模板不分 Team
 
 2026-11-27 维护者定过每个模板归属一个 Team（「新建模版需要选择归属的Team组」，3.7.12～3.9.0）；2026-12-02 改了主意（「新建会话的模版，对被调用设备而言不需要区分 Team」）：
@@ -150,7 +156,7 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
 - 查的先后（`launch`）：这个配对还让不让（`denied`）、一分钟里起成了 4 个没有（`rate`）、有没有这个模板（`no_template`）、摘要对不对（`changed`）、用哪个账号
   （`pick_account`：`no_account`、`other_hub`、`need_account`，上面「起的时候挑账号」）、文件夹（`no_dir`）、参数（`bad_args`）、带了开场白模板却不让带（`bad`）、
   这台机器走这台服务器的会话到上限没有（`busy`：`sessions_max`，同步配置时记下的服务器级别——sync.json 的 `level`——到 3 是 100 个，不到、没问到过是 7 个：
-  3.7.10 起的服务器给一台设备 101 个、以前的 8 个，启动器自己占一个）、起没起来（`spawn`：4 秒内等不到新会话的 socket）。给那一头看的话在 `fail_text`（`cca remote launch` 不用它：照 `code` 自己说，`start.rs` 的 `refused_text`）
+  3.7.10 起的服务器给一台设备 101 个、以前的 8 个，启动器自己占一个）、带协作的模板圈的账号还剩不剩（`swarm`，上面「带「协作」的模板」）、起没起来（`spawn`：4 秒内等不到新会话的 socket）。给那一头看的话在 `fail_text`（`cca remote launch` 不用它：照 `code` 自己说，`start.rs` 的 `refused_text`）
 - 会话的通道上（`link.rs` 的 `bridge`）不转 LAUNCH：接着一个会话的那一头起不了别的
 
 ## 起的会话

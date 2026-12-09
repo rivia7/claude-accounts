@@ -783,7 +783,13 @@ pub(super) fn end_far(prefix: &str, show: bool) -> R<()> {
         return exit(EXIT_CANT);
     }
     if show {
-        crate::out!("{}\t{}{}", f.sid, far::row(f), super::manage::topic_tail(&f.topic));
+        crate::out!(
+            "{}\t{}{}{}",
+            f.sid,
+            far::row(f),
+            super::manage::topic_tail(&f.topic),
+            super::manage::swarm_tail(f.swarm.as_ref())
+        );
         return Ok(());
     }
     let Some(srv) = server_for(f, &all)? else {

@@ -324,6 +324,13 @@ private fun TemplateRow(t: LaunchTemplate, account: AccountStatus?, withAccount:
             }
             // 另外设的模型、思考强度、快速模式
             Texts.nonEmpty(Texts.templateKnobs(t))?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            // 带着「协作」的：起的会话当领队，队员用那台电脑上圈的账号（这里挑不了，领队自己点名）
+            t.swarm?.let { sw ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    GlyphIcon(Glyph.People, tint = palette.secondary, size = 12.dp)
+                    Text(Texts.templateSwarm(sw), style = Type.caption, color = palette.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
         Check(picked, Modifier.align(Alignment.CenterVertically))
     }

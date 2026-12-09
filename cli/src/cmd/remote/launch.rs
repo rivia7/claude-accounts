@@ -18,10 +18,11 @@
 
 use super::far::clean;
 use super::link::{self, Allowed, Join, Link, Respawn};
-use super::local::{self, Asked, Decoder};
+use super::local::{self, Decoder};
 use super::peers::{self, Peer};
 use super::pty::{self, Size};
 use super::relay::{self, ctl_frame, Tunnel};
+use super::spawn::{keep_env, new_sid, spawn_headless, Spec};
 use super::template::{self, LaunchDoc, Pick, Template};
 use super::{crypto, ops, sig};
 use crate::cmd::arity;
@@ -36,7 +37,6 @@ use crate::py::json;
 use crate::py::obj::{Dict, V};
 use crate::py::path;
 use crate::py::plist::{self, P};
-use crate::py::proc::{self, In, Out};
 use crate::py::rand::token_hex;
 use crate::py::time::{monotonic, sleep, strftime_local, time};
 use crate::py::{die, exit, R};
@@ -57,8 +57,6 @@ const ASK_WAIT: f64 = 20.0;
 const ASK_MAX: usize = 4096;
 /// 开场白最多几个字
 const LINE_MAX: usize = 500;
-/// 起了以后最多等这么久新会话的 socket
-const SPAWN_WAIT: f64 = 4.0;
 /// 一分钟里最多起成几个会话
 const LAUNCHES_PER_MIN: usize = 4;
 /// 同一台手机两次接进来至少隔这么久（秒）
@@ -636,7 +634,7 @@ fn launch(hub: HubKind, a: &Allowed, ask: &Ask, limited: bool, what: &mut String
     if here >= sessions_max(hub) {
         return Err("busy");
     }
-    spawn_session(&t, &pick.key, &pick.name, ask).ok_or("spawn")
+    spawn_session(&t, &pick.key, &pick.name, ask)
 }
 
 /// 用哪个账号起（picks：模板的工具的账号）：手机说了的（a：说明里那个账号的编号，按这个配对算的）要还在、会话还走这台服务器；
@@ -658,7 +656,7 @@ fn pick_account(picks: &[Pick], hub: HubKind, p: &[u8], a: Option<&str>) -> Resu
 }
 
 /// 这台机器走 hub 的会话最多几个：服务器给一台设备的名额减去启动器自己的一个，看服务器的级别（同步 Team 的配置时记下的）
-fn sessions_max(hub: HubKind) -> usize {
+pub(super) fn sessions_max(hub: HubKind) -> usize {
     if crate::cmd::team::server_level(&hub.team()).is_some_and(|l| l >= SESSIONS_LEVEL) {
         SESSIONS_MAX
     } else {
@@ -741,45 +739,41 @@ impl Ask {
     }
 }
 
-/// 起一个无头的会话、等它的 socket 起来。返回会话编号；没起来是 None（起了却 SPAWN_WAIT 秒还没起来的结束掉）
-fn spawn_session(t: &Template, key: &str, name: &str, ask: &Ask) -> Option<String> {
-    let exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
-    let sid = token_hex(16);
-    let mut argv: Vec<String> = vec![exe, "remote-host".into(), "--headless".into(), "--sid".into(), sid.clone()];
-    argv.extend(["--size".into(), format!("{}x{}", ask.size.cols, ask.size.rows), t.tool.clone(), key.into(), name.into()]);
-    argv.extend(["--".into(), SELF_PATH.to_string()]);
-    if t.tool != "claude" {
-        argv.push(t.tool.clone());
-    }
-    argv.extend([format!("@{key}"), "--".into()]);
+/// 照模板起一个无头的会话、等它的 socket 起来（spawn.rs 的 `spawn_headless`）。返回会话编号；不行是 LAUNCHED 的 code：`swarm`（带着协作，
+/// 圈给队员的账号除了手机挑的领队都不在了）、`spawn`（没起来）。带着协作的（template.rs 的 `TplSwarm`）起的是 `cca [工具] swarm @账号
+/// --allow … --max N --id 编号 -- 参数…`：编号先定好（宿主带 `--swarm 编号:lead`，列表里认得出领队），同意照模板给（`CCA_GRANT`：模板是主人
+/// 在这台机器上存的；swarm.rs 的 `template_lead`）
+fn spawn_session(t: &Template, key: &str, name: &str, ask: &Ask) -> Result<String, &'static str> {
     // 另外设的模型、思考强度、快速模式在模板的参数前面（Codex 的子命令、agy 的选项都要在前面；template.rs 的 knob_args）
-    argv.extend(t.knob_args());
-    argv.extend(t.args.iter().cloned());
+    let mut args = t.knob_args();
+    args.extend(t.args.iter().cloned());
     if let Some(l) = &ask.line {
-        argv.extend(t.line_args(l));
+        args.extend(t.line_args(l));
     }
-    let mut env: Vec<(String, String)> = proc::environ().into_iter().filter(|(k, _)| KEEP_ENV.contains(&k.as_str())).collect();
-    env.push(("TERM".into(), "xterm-256color".into()));
-    env.push(("CCA_REMOTE".into(), "1".into()));
-    env.push(("CCA_REMOTE_HOSTED".into(), sid.clone()));
-    let cmd = proc::Cmd::new(&argv).env(env).cwd(t.dir.as_str()).stdin(In::Null).stdout(Out::Null).stderr(Out::Null);
-    let mut child = cmd.new_session().spawn().ok()?;
-    let (dir, sock) = (local::dir(), format!("{}.sock", local::short(&sid)));
-    let end = monotonic() + SPAWN_WAIT;
-    while monotonic() < end {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return None; // 退出了：没起来
-        }
-        if let Asked::Alive(st) = local::ask_status(&dir, &sock) {
-            if st.meta.sid == sid {
-                return Some(sid); // 起来了：不等它（这个子进程马上退出，它交给 init）
-            }
-        }
-        sleep(0.05);
+    let (mut swarm, mut lead, mut extra) = (None, Vec::new(), Vec::new());
+    if let Some(sw) = &t.swarm {
+        let Ok(Some((allow, grant))) = crate::cmd::swarm::template_lead(t.tool(), key, &sw.allow, sw.max) else {
+            return Err("swarm");
+        };
+        let id = crate::cmd::swarm::new_id();
+        lead = vec!["--allow".into(), allow, "--max".into(), sw.max.to_string(), "--id".into(), id.clone()];
+        swarm = Some(local::SwarmTag { id, worker: false, name: String::new() });
+        extra.push(("CCA_GRANT".to_string(), grant));
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
+    spawn_headless(Spec {
+        sid: new_sid(),
+        tool: &t.tool,
+        key,
+        name,
+        dir: &t.dir,
+        args,
+        size: ask.size,
+        env: keep_env(),
+        extra,
+        swarm,
+        lead,
+    })
+    .ok_or("spawn")
 }
 
 /// 给手机、电脑看的原因（LAUNCHED 的 text；新的 cca、App 照 code 自己说，这句给不认识这个 code 的）
@@ -796,6 +790,7 @@ fn fail_text(code: &str) -> &'static str {
         "busy" => "那台机器上开着的会话太多了：先结束几个",
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
+        "swarm" => "模板圈给队员的账号在那台机器上都没有了，或者只剩你选的这一个：换一个账号当领队，或者在那台机器上改模板",
         _ => "请求看不懂：更新一下 App",
     }
 }

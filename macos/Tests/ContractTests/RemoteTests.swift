@@ -107,7 +107,7 @@ func remoteProtocolTests() {
         check("夹具 remote_list.json", false)
         return
     }
-    check("列表：开关、中转、会话、配对过的机器", doc.enabled && doc.relayAvailable && doc.sessions.count == 4 && doc.peers.count == 4 && doc.errors.isEmpty)
+    check("列表：开关、中转、会话、配对过的机器", doc.enabled && doc.relayAvailable && doc.sessions.count == 6 && doc.peers.count == 4 && doc.errors.isEmpty)
     let local = doc.sessions.first { $0.isLocal }, far = doc.sessions.filter { !$0.isLocal }
     check("这台 Mac 上的会话：知道启动它的终端还开着", local?.localTerminal == true && local?.peer == nil && local?.access == .control && local?.attachable == true)
     check("别的机器上的：哪个配对的、机器名、只让看的、不在线的",
@@ -319,12 +319,12 @@ func remoteProtocolTests() {
     m.setMainVisible(true)
     m.selection = .remoteSessions
     check("打开这一页：马上查一次，之后定时查", m.scheduler.remotePollingRunning)
-    check("查到了", await waitUntil { m.remote.doc?.sessions.count == 4 }, "\(asked())")
+    check("查到了", await waitUntil { m.remote.doc?.sessions.count == 6 }, "\(asked())")
     check("问的是 cca remote list --json", asked().first == ["remote", "list", "--json"] && m.remote.error == nil && m.remote.fetchedEpoch == 1794042000)
 
     sw.failing = true
     m.refreshRemote(manual: true)
-    check("查不成：上次查到的照样显示，旁边说原因", await waitUntil { m.remote.error != nil && !m.remoteLoading } && m.remote.doc?.sessions.count == 4,
+    check("查不成：上次查到的照样显示，旁边说原因", await waitUntil { m.remote.error != nil && !m.remoteLoading } && m.remote.doc?.sessions.count == 6,
           m.remote.error ?? "nil")
     sw.failing = false
     m.refreshRemote(manual: true)

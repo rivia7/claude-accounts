@@ -57,6 +57,9 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 界面里的终端能贴图片（3.9.5 起：`cca remote attach` 认 App 写进终端的 `ESC _ cca;image=路径 ESC \`，PROTOCOL 9.3）。旧版 cca 没有这个字段：
     /// App 不写（旧的接入端会把这一句当成按键送给会话），⌘V 照旧只贴字
     var remoteImage: Int?
+    /// 有多账号协作（PROTOCOL 9.6：`cca swarm list --json`、`cca swarm stop|clean`，开协作交给终端；`remote list --json` 的会话有 `swarm`、`turn`）。
+    /// 旧版 cca 没有这个字段：App 不给「开协作…」、不按协作把会话分在一起、不调 `cca swarm`（旧版 cca 会把它当成启动账号的参数）
+    var swarm: Int?
     /// 有 Team（`cca team …`，PROTOCOL 4.14；state 的 `config.teams`、账号的 `team`）；旧版 cca 没有这个字段，App 不显示 Team 的那一块、
     /// 不按 Team 筛选、不调 `cca team`（版本不是 TeamAPI.version 时也一样）
     var team: Int?
@@ -91,6 +94,7 @@ struct HelloDoc: CcaDocument, Equatable {
         case remoteFill = "remote_fill"
         case remoteRename = "remote_rename"
         case remoteImage = "remote_image"
+        case swarm
         case teamConfig = "team_config"
         case edition
         case editionSwitch = "edition_switch"
@@ -124,6 +128,7 @@ struct HelloDoc: CcaDocument, Equatable {
         remoteFill = c.int(.remoteFill)
         remoteRename = c.int(.remoteRename)
         remoteImage = c.int(.remoteImage)
+        swarm = c.int(.swarm)
         team = c.int(.team)
         teamConfig = c.int(.teamConfig)
         edition = c.string(.edition)

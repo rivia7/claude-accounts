@@ -283,8 +283,12 @@ class SessionInfo(
     canRename: Boolean = false,
     canImage: Boolean = false,
     lan: List<String> = emptyList(),
+    /** 在哪一次多账号协作里（说明里的 swarm）：领队，还是哪个队员。列表照它把队员放到领队下面；不在协作里、旧版的宿主不给是 null */
+    val swarm: SwarmTag? = null,
+    /** 协作的队员这一轮怎么样了（说明里的 turn，只有队员有）：旧版的宿主不给、状态认不出是 null（当在干活） */
+    val turn: SwarmTurn? = null,
 ) {
-    /** 这台手机结束得了它（宿主说的 end：远程启动的会话、能操作的配对；只看的总是不能） */
+    /** 这台手机结束得了它（宿主说的 end：能操作的配对，远程启动的、终端里起的会话都算；4.0.17 及以前的宿主只给远程启动的；只看的总是不能） */
     val canEnd: Boolean = canEnd && !viewOnly
 
     /** 这台手机改得了它的别名（宿主说的 rename：能操作的配对、cca 3.9.5 起的宿主） */
@@ -302,13 +306,14 @@ class SessionInfo(
     override fun equals(other: Any?): Boolean =
         other is SessionInfo && machine == other.machine && tool == other.tool && name == other.name && cwd == other.cwd &&
             since == other.since && viewOnly == other.viewOnly && aid == other.aid && canEnd == other.canEnd && topic == other.topic &&
-            alias == other.alias && canRename == other.canRename && canImage == other.canImage && lan == other.lan
+            alias == other.alias && canRename == other.canRename && canImage == other.canImage && lan == other.lan && swarm == other.swarm &&
+            turn == other.turn
 
     override fun hashCode(): Int = listOf(machine, name, cwd, since).hashCode()
 
     override fun toString(): String =
         "SessionInfo(machine=$machine, tool=$tool, name=$name, cwd=$cwd, since=$since, viewOnly=$viewOnly, aid=$aid, canEnd=$canEnd, topic=$topic, " +
-            "alias=$alias, canRename=$canRename, canImage=$canImage, lan=$lan)"
+            "alias=$alias, canRename=$canRename, canImage=$canImage, lan=$lan, swarm=$swarm, turn=$turn)"
 
     companion object {
         /** 内容简介最多几个字（辅助程序的 TOPIC_MAX） */
@@ -351,7 +356,85 @@ fun dirOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): SessionInfo? 
         canRename = jsonBool(j["rename"]) == true,
         canImage = jsonBool(j["image"]) == true,
         lan = jsonArray(j["lan"])?.mapNotNull { it as? String } ?: emptyList(),
+        swarm = SwarmTag.fromJson(j["swarm"]),
+        turn = SwarmTurn.fromJson(j["turn"]),
     )
+}
+
+/**
+ * 会话在哪一次多账号协作里（说明里的 swarm：`{"id":协作的编号,"role":"lead"|"worker","name":队员的名字}`，名字只有队员有）。编号不是
+ * 16 个小写的十六进制字符、队员的名字样子不对、role 认不出的不认：这个会话当不在协作里（和辅助程序 local.rs 的 SwarmTag::from_dict 一样）。
+ * 照着认的做出来用 of（Swift 的 init?(id:worker:name:)）
+ */
+data class SwarmTag(
+    /** 协作的编号：同一次协作的领队、队员一样 */
+    val id: String,
+    /** 是队员（不是就是领队） */
+    val worker: Boolean,
+    /** 队员的名字（1～nameMax 个小写字母、数字、-，不以 - 开头；它的分支名、文件夹名里也用它）；领队的是空的 */
+    val name: String = "",
+) {
+    companion object {
+        /** 队员的名字最多几个字（辅助程序的 SwarmTag::name_ok） */
+        const val nameMax = 24
+
+        /** 样子不对的是 null */
+        fun of(id: String, worker: Boolean, name: String = ""): SwarmTag? {
+            if (!lowerHex(id, 16)) return null
+            if (worker && (name.length !in 1..nameMax || name[0] == '-' || !name.all { it in 'a'..'z' || it in '0'..'9' || it == '-' })) return null
+            return SwarmTag(id, worker, if (worker) name else "")
+        }
+
+        /** 说明里的那一项 */
+        internal fun fromJson(j: Any?): SwarmTag? {
+            val d = jsonObject(j) ?: return null
+            val id = d["id"] as? String ?: return null
+            return when (d["role"] as? String) {
+                "lead" -> of(id, false)
+                "worker" -> of(id, true, d["name"] as? String ?: "")
+                else -> null
+            }
+        }
+    }
+}
+
+/**
+ * 协作的队员这一轮怎么样了（说明里的 turn：`{"state":…,"at":Unix 时间,"limit":true,"code":退出码}`，limit、code 只在有的时候写）。
+ * 状态认不出的不认（和辅助程序 local.rs 的 Turn::from_dict 一样）
+ */
+data class SwarmTurn(
+    val state: State,
+    /** 什么时候变成这样的（Unix 时间，秒）；不是数、不在 0～1e11 里的是 0 */
+    val at: Double = 0.0,
+    /** failed：是额度用完了（只认 true） */
+    val limit: Boolean = false,
+    /** ended：程序的退出码 */
+    val code: Long? = null,
+) {
+    /** 刚起来（还没交过话）、在干活、做完了、在等用户（确认、回答）、出错停下了（额度用完、登录失效……）、程序已经退出了 */
+    enum class State(val raw: String) {
+        Starting("starting"),
+        Working("working"),
+        Done("done"),
+        Ask("ask"),
+        Failed("failed"),
+        Ended("ended"),
+        ;
+
+        companion object {
+            fun of(raw: String?): State? = entries.firstOrNull { it.raw == raw }
+        }
+    }
+
+    companion object {
+        /** 说明里的那一项 */
+        internal fun fromJson(j: Any?): SwarmTurn? {
+            val d = jsonObject(j) ?: return null
+            val state = State.of(d["state"] as? String) ?: return null
+            val at = jsonNumber(d["at"])?.takeIf { it.isFinite() && it > 0 && it < 1e11 } ?: 0.0
+            return SwarmTurn(state, at, jsonBool(d["limit"]) == true, jsonInt(d["code"]))
+        }
+    }
 }
 
 /** 按 Unicode 的空白切开（Swift 的 split(whereSeparator: \.isWhitespace)：空的段不要） */

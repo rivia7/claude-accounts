@@ -53,6 +53,7 @@ pub const MODULE: Module = Module {
         case!(the_other_implementation_and_what_the_host_enforces),
         case!(renames_and_images_from_the_other_machine),
         case!(ends_from_the_other_machine),
+        case!(swarm_turns_reach_the_other_machine),
         case!(a_phone_takes_the_size_when_it_attaches),
         case!(terminal_answers_are_not_typing),
         case!(lan_direct),
@@ -525,6 +526,16 @@ impl Asked {
         let r = dev.run(&["remote-list", "--far"]);
         assert_eq!(r.code, 0, "{}", r.err);
         splitlines(&r.out).into_iter().map(str::to_string).collect()
+    }
+
+    /// 同 `far`，要的是给界面 App 的那一份（`remote-list --far --json`）
+    fn far_doc(&self, dev: &Device) -> Value {
+        let last = self.0.borrow().get(&dev.name).copied();
+        if let Some(gap) = last.and_then(|at| Duration::from_secs(1).checked_sub(at.elapsed())) {
+            std::thread::sleep(gap);
+        }
+        self.0.borrow_mut().insert(dev.name.clone(), Instant::now());
+        parsed(&dev.ok(&["remote-list", "--far", "--json"]))
     }
 
     /// 一圈圈地问，到列出了会话为止（最多 30 秒）：那几行
@@ -1612,6 +1623,73 @@ fn renames_and_images_from_the_other_machine(t: &mut Ctx) {
     h.send("exit 0\n");
     assert_eq!(h.wait(), 0);
     assert_eq!(pastes(&paste_dir), Vec::<String>::new());
+}
+
+/// 多账号协作的队员（无头的宿主带着 `--swarm 编号:worker:名字`，swarm/mcp.rs 的 `swarm_start` 起的那种）：会话的说明里有 `swarm`
+/// （编号、领队还是队员、名字）和 `turn`（这一轮怎么样了：只有状态、时间、额度用完了没有、退出码，通知里的话不出这台机器）。宿主说
+/// `TURN` 以后转接那头马上重封说明（`ALIAS_GAP`），另一台机器上 `remote list --json` 的这个会话跟着变。`SAY`（领队往会话里打一句话）、
+/// `PEEK`（领队看屏幕）只在这台机器上说得了：别的机器上能操作的接入方发了，转接那头也不转
+fn swarm_turns_reach_the_other_machine(t: &mut Ctx) {
+    let (fx, mut a, b, asked) = client_fx(t);
+    // 没有这次协作的记录（领队是谁）：别让宿主去看领队还在不在（看了就当领队不在了、结束自己）；程序退出了不用留着
+    a.env.insert("CCA_SWARM_CHECK".into(), "600".into());
+    a.env.insert("CCA_SWARM_LINGER".into(), "1".into());
+    let other = fx.device("other");
+    fx.machines(&[&a, &b, &other]);
+    pair(&a, &b);
+    let mut peer = SpecPeer::new(&fx, &other);
+    let mut p = Popen::spawn(&mut relay::helper_cmd(&a, &["remote-pair-show"]));
+    peer.join(p.out_line().split_whitespace().nth(1).expect("配对码"));
+    assert_eq!(p.communicate(secs(60)).0, 0);
+    let (sid, id) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210");
+    let client = relay::client(&a);
+    let tag = format!("{id}:worker:zq-login");
+    let argv =
+        ["remote-host", "--headless", "--sid", sid, "--size", "80x24", "--swarm", &tag, "claude", Device::KEY, "alice", "--"];
+    let mut host = Popen::spawn(relay::helper_cmd(&a, &argv).arg(&client));
+    // 这台机器上接进去（会话里是假的客户端：照打进去的命令做）
+    let mut v = relay::term(&a, &["remote-attach", &sid[..8]]);
+    v.expect("<ready 24 80");
+    let far = || {
+        let doc = asked.far_doc(&b);
+        doc["sessions"].list().first().cloned()
+    };
+    let s = wait_for("laptop 看到队员", secs(30), far);
+    assert_eq!(cols(&s["swarm"], &["id", "role", "name"]), list![id, "worker", "zq-login"]);
+    assert_eq!(s["turn"]["state"].str(), "working", "起来时就带着领队派的活");
+    let mine = only(&parsed(&a.ok(&["remote-list", "--json", "--local"]))["sessions"]).clone();
+    assert_eq!((mine["swarm"].clone(), mine["turn"]["state"].str()), (s["swarm"].clone(), "working"));
+    // Claude Code 的 Stop 钩子：这一轮做完了。laptop 上马上看得到（不用等内容简介那样的 10 秒）；通知里的话没写进说明
+    let helper = relay::helper(&a);
+    let stop = a.home.join("stop.json");
+    fsx::write(&stop, r#"{"hook_event_name": "Stop", "session_id": "s-1", "last_assistant_message": "改好了 登录"}"#);
+    let m = v.mark();
+    v.send(format!("runin {} {} remote-hook\r", stop.display(), helper.display()));
+    v.expect_since("<ran 0>", m);
+    let s = wait_for("laptop 看到队员做完了", secs(30), || far().filter(|s| s["turn"]["state"].str() == "done"));
+    assert!(s["turn"]["at_epoch"].as_f64().is_some() && s["turn"]["limit"] == Value::from(false), "{}", s.compact());
+    // 另一台机器上能操作的接入方硬发 SAY、PEEK：转接那头不转（做完了的队员收了 SAY 会打进去，这里没有）
+    let found = wait_for("other 看到队员", secs(30), || peer.sessions().first().cloned());
+    assert_eq!(found["access"].str(), "control");
+    let (sock, ch) = peer.attach(sid);
+    let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24]));
+    r.until(|out| has(out, "<ran 0>"));
+    let m = v.mark();
+    r.send(&frame(0x0e, b"say from-afar"));
+    r.send(&frame(0x0f, b""));
+    r.send(&frame(INPUT, b"say after-say\r"));
+    v.expect_since("<after-say>", m);
+    assert!(!has(&v.out()[m..], "from-afar"), "别的机器上说的 SAY 不打进去");
+    assert_eq!(only(&parsed(&a.ok(&["remote-list", "--json", "--local"]))["sessions"])["turn"]["state"].str(), "done");
+    assert!(!r.kinds.contains(&0x20), "没有 SAID：{:?}", r.kinds);
+    drop(r);
+    // 程序退出：ended，带退出码
+    v.send("exit 3\r");
+    assert_eq!(v.wait(), 3);
+    assert_eq!(host.wait(secs(30)), 3);
+    let seen = fx.sniff.snapshot();
+    assert!(!has(&seen, "改好了") && !has(&seen, "zq-login"), "服务器看得到队员的名字、通知里的话");
 }
 
 /// 能缩放的接入方（HELLO 的标志 4：iOS 上的 App，会话比它的屏幕大时缩小了画）：一接上就照它排（和它打了字一样），会话多大宿主告诉它

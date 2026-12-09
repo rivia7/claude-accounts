@@ -43,6 +43,13 @@ pub const RENAME: u8 = 0x0c;
 /// 正好是收到的长度；总长最多 `IMAGE_MAX`。收齐了宿主照开头的几个字节认格式（`image_kind`），存成文件，把路径打进会话（程序开着括号粘贴
 /// 时带上两头的标记：Claude Code、Codex 把贴进来的图片路径当成贴了一张图），回 `PASTED`。说过 HELLO、能操作的才收；转接那头只替能操作的转
 pub const IMAGE: u8 = 0x0d;
+/// 往会话里打一句话（多账号协作的领队派活：swarm/mcp.rs 的 `swarm_send`；UTF-8 的字）：只在这台机器上的 socket 上说得了（转接那头不转
+/// 这一种），不用先说 HELLO（不算接入、不改窗口大小）。只有协作的队员的宿主收（`Meta.swarm`），会话里的程序闲着（`Turn` 不是 working、
+/// ask、ended）时才打进去：开着括号粘贴（2004）时整句包成一次粘贴，过一会儿再按回车（host.rs 的 `SAY_CR_GAP`）。回 `SAID`
+pub const SAY: u8 = 0x0e;
+/// 要会话最近的输出（多账号协作的领队看队员的屏幕：`swarm_peek`）：同 SAY，只在这台机器上、不用先说 HELLO、只有协作里的会话收。
+/// 宿主回一帧 `OUTPUT`（和接入时的回放一样：终端的模式、最近的输出）
+pub const PEEK: u8 = 0x0f;
 /// 宿主 → 接入方
 pub const WELCOME: u8 = 0x11;
 pub const OUTPUT: u8 = 0x12;
@@ -73,6 +80,11 @@ pub const ALIAS: u8 = 0x1e;
 /// 宿主 → 说过 `FLAG_SIZED` 的接入方：回放的一段，`列(2) 行(2) 输出`（大端，同 `size_bytes`）：这一段是会话照这个大小时写的。接入时
 /// 代替回放的那一个 `OUTPUT`，按先后一段接一段（模式在头一段的最前面），最后一段总是会话现在的大小（之后的输出照它）。转接那头照转
 pub const PAST: u8 = 0x1f;
+/// 宿主 → 说 SAY 的那一处：打进去了没有（1 个字节：`SAY_OK`…`SAY_BIG`）。只在这台机器上
+pub const SAID: u8 = 0x20;
+/// 宿主 → 转接进程（写进它的标准输入）：协作的队员这一轮变了（JSON：`Turn::to_json`）。和 `ALIAS` 一样，转接那头照它重新封一遍会话的说明
+/// （说明里的 `turn`：别的机器、手机上看得到队员做完了、在等你、额度用完）。不给接入方
+pub const TURN: u8 = 0x21;
 /// 内容简介最多这么多个字（会话的说明里、列表里都是）
 pub const TOPIC_MAX: usize = 80;
 /// 会话的别名最多这么多个字
@@ -88,6 +100,17 @@ pub const PASTE_BIG: u8 = 1;
 pub const PASTE_KIND: u8 = 2;
 pub const PASTE_TOOL: u8 = 3;
 pub const PASTE_SAVE: u8 = 4;
+/// `SAID` 的那一个字节：打进去了；在干活；在等用户确认；程序已经退出了；不是协作的队员；空的、太长（`SAY_MAX`）；以 `/`、`!` 开头
+/// （会话里的命令、直接跑的 shell 命令：领队不能经队员绕过用户的确认）
+pub const SAY_OK: u8 = 0;
+pub const SAY_BUSY: u8 = 1;
+pub const SAY_ASK: u8 = 2;
+pub const SAY_ENDED: u8 = 3;
+pub const SAY_NOT: u8 = 4;
+pub const SAY_BIG: u8 = 5;
+pub const SAY_CMD: u8 = 6;
+/// SAY 的一句话最长多少（字节）
+pub const SAY_MAX: usize = 64 << 10;
 
 /// 这一版的帧格式
 pub const PROTO: u8 = 1;
@@ -132,6 +155,23 @@ pub struct Note {
     /// 宿主推出去时给的编号（`ID_LEN` 个小写的十六进制字符）：手机经推送、经接着的会话各收到一份同一条时认得出来。
     /// 会话里推来的（`NOTIFY_REQ`）没有，有也换掉；旧版的宿主推来的没有（空的）
     pub id: String,
+    /// 会话里的钩子知道的这一轮怎么样了：只经 `NOTIFY_REQ` 告诉宿主（`req_json`），协作的队员的宿主照它记这一轮（host.rs 的 `note_kind`）。
+    /// `to_json`（通知帧、推送）不写它，`parse` 不读它
+    pub turn: Option<Turned>,
+}
+
+/// 一轮怎么样了（`Note.turn`）：kind 是 done、ask、failed；reference 是这个会话在它自己的记录里的编号（Claude Code 的 session_id、
+/// Codex 的 thread-id、agy 的 conversation_id；不知道是空的）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turned {
+    pub kind: &'static str,
+    pub reference: String,
+}
+
+impl Turned {
+    pub fn new(kind: &'static str, reference: impl Into<String>) -> Turned {
+        Turned { kind, reference: reference.into() }
+    }
 }
 
 impl Note {
@@ -140,13 +180,35 @@ impl Note {
     pub const ID_LEN: usize = 16;
 
     pub fn new(title: impl Into<String>, subtitle: impl Into<String>, body: impl Into<String>) -> Note {
-        Note { title: title.into(), subtitle: subtitle.into(), body: body.into(), id: String::new() }
+        Note { title: title.into(), subtitle: subtitle.into(), body: body.into(), id: String::new(), turn: None }
     }
 
-    pub fn to_json(&self) -> Vec<u8> {
+    /// 带上这一轮怎么样了（`turn`）
+    pub fn with_turn(mut self, t: Turned) -> Note {
+        self.turn = Some(t);
+        self
+    }
+
+    fn dict(&self) -> Dict {
         let d = dict! { "title" => self.title.as_str(), "subtitle" => self.subtitle.as_str(), "body" => self.body.as_str() };
         if !self.id.is_empty() {
             d.set("id", self.id.as_str());
+        }
+        d
+    }
+
+    pub fn to_json(&self) -> Vec<u8> {
+        json::dumps(&V::Dict(self.dict()), json::LINE).into_bytes()
+    }
+
+    /// 会话里推给宿主的那一帧（`NOTIFY_REQ`）：`to_json` 再加上 `kind`、`ref`（有 `turn` 才有；旧版的宿主不认得，不理它们）
+    pub fn req_json(&self) -> Vec<u8> {
+        let d = self.dict();
+        if let Some(t) = &self.turn {
+            d.set("kind", t.kind);
+            if !t.reference.is_empty() {
+                d.set("ref", t.reference.as_str());
+            }
         }
         json::dumps(&V::Dict(d), json::LINE).into_bytes()
     }
@@ -160,6 +222,7 @@ impl Note {
             subtitle: get("subtitle", Note::TITLE_MAX),
             body: get("body", Note::BODY_MAX),
             id: d.str("id").filter(|i| Note::id_ok(i)).map(|i| i.to_string()).unwrap_or_default(),
+            turn: None,
         };
         (!n.title.is_empty() || !n.body.is_empty()).then_some(n)
     }
@@ -602,6 +665,161 @@ pub struct Meta {
     /// 无头的（远程启动的：启动器起的，这台机器上没有它的终端）。旧版的转接进程照它放不放行别的机器说的 `END`（现在能操作的都放行）。
     /// 说明里只有是的才写这一项（3.7.11 及以前的宿主写的没有：当它不是）
     pub headless: bool,
+    /// 多账号协作里的（docs/dev/swarm.md）：哪一次协作、领队还是队员。说明里只有是的才写这一项
+    pub swarm: Option<SwarmTag>,
+}
+
+/// 会话在哪一次多账号协作里（宿主的 `--swarm 编号:lead`、`--swarm 编号:worker:名字`）
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwarmTag {
+    /// 协作的编号（`SwarmTag::id_ok`）
+    pub id: String,
+    /// 领队的会话是 false
+    pub worker: bool,
+    /// 队员的名字（`SwarmTag::name_ok`）；领队是空的
+    pub name: String,
+}
+
+impl SwarmTag {
+    /// 协作的编号：16 个小写的十六进制字符
+    pub fn id_ok(id: &str) -> bool {
+        id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    /// 队员的名字（分支名、文件夹名里也用它）：1～24 个小写字母、数字、`-`，字母或数字开头
+    pub fn name_ok(name: &str) -> bool {
+        (1..=24).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && name.bytes().next().is_some_and(|b| b != b'-')
+    }
+
+    /// `编号:lead`、`编号:worker:名字`（宿主的 `--swarm`）
+    pub fn parse(s: &str) -> Option<SwarmTag> {
+        let mut it = s.splitn(3, ':');
+        let (id, role, name) = (it.next()?, it.next()?, it.next());
+        if !SwarmTag::id_ok(id) {
+            return None;
+        }
+        match (role, name) {
+            ("lead", None) => Some(SwarmTag { id: id.to_string(), worker: false, name: String::new() }),
+            ("worker", Some(n)) if SwarmTag::name_ok(n) => Some(SwarmTag { id: id.to_string(), worker: true, name: n.to_string() }),
+            _ => None,
+        }
+    }
+
+    pub fn arg(&self) -> String {
+        if self.worker {
+            format!("{}:worker:{}", self.id, self.name)
+        } else {
+            format!("{}:lead", self.id)
+        }
+    }
+
+    pub fn to_dict(&self) -> Dict {
+        let d = dict! { "id" => self.id.as_str(), "role" => if self.worker { "worker" } else { "lead" } };
+        if self.worker {
+            d.set("name", self.name.as_str());
+        }
+        d
+    }
+
+    pub fn from_dict(d: &Dict) -> Option<SwarmTag> {
+        let id = d.str("id")?.to_string();
+        let name = d.str("name").map(|n| n.to_string()).unwrap_or_default();
+        match d.str("role").as_deref() {
+            Some("lead") if SwarmTag::id_ok(&id) => Some(SwarmTag { id, worker: false, name: String::new() }),
+            Some("worker") if SwarmTag::id_ok(&id) && SwarmTag::name_ok(&name) => Some(SwarmTag { id, worker: true, name }),
+            _ => None,
+        }
+    }
+}
+
+/// 协作的队员这一轮怎么样了（宿主照会话里的通知、Codex 报的状态、打进去的话记下的；只在内存里，状态里有）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    /// `TURN_STATES` 之一
+    pub state: &'static str,
+    /// 变一次加一（领队等的是它变了）
+    pub seq: i64,
+    /// 什么时候变成这样的（Unix 时间，秒）
+    pub at: f64,
+    /// 会话记录的编号（Claude Code 的 session_id、Codex 的 thread id、Antigravity 的 conversation id）：通知带来的，不知道是空的
+    pub reference: String,
+    /// ended：程序的退出码
+    pub code: Option<i64>,
+    /// ask、failed、done：通知里的那一句（`Note::BODY_MAX` 以内）
+    pub why: String,
+    /// failed：是额度用完了（宿主照会话记录认的，`swarm::limit_of`）
+    pub limit: bool,
+}
+
+/// 队员一轮的状态：刚起来（还没交过话）、在干活、做完了、在等用户（确认、回答）、出错了（额度用完、登录失效……）、程序已经退出了
+pub const TURN_STATES: [&str; 6] = ["starting", "working", "done", "ask", "failed", "ended"];
+
+impl Turn {
+    pub fn new(state: &'static str) -> Turn {
+        Turn { state, seq: 0, at: crate::py::time::time(), reference: String::new(), code: None, why: String::new(), limit: false }
+    }
+
+    fn to_dict(&self) -> Dict {
+        let d = dict! { "state" => self.state, "seq" => self.seq, "at" => self.at };
+        if !self.reference.is_empty() {
+            d.set("ref", self.reference.as_str());
+        }
+        if let Some(c) = self.code {
+            d.set("code", c);
+        }
+        if !self.why.is_empty() {
+            d.set("why", self.why.as_str());
+        }
+        if self.limit {
+            d.set("limit", true);
+        }
+        d
+    }
+
+    /// 宿主 → 转接进程的那一帧（`TURN`）里的
+    pub fn to_json(&self) -> String {
+        json::dumps(&V::Dict(self.to_dict()), json::LINE)
+    }
+
+    pub fn from_json(p: &[u8]) -> Option<Turn> {
+        Turn::from_dict(&json::loads(std::str::from_utf8(p).ok()?).ok()?.as_dict()?)
+    }
+
+    /// 会话的说明里的（far.rs 的 `dir_doc`，server/README.md「会话的说明」）：状态、什么时候、额度用完了没有、退出码。通知里的话、会话记录的编号
+    /// 不出这台机器
+    pub fn wire(&self) -> Dict {
+        let d = dict! { "state" => self.state, "at" => self.at };
+        if self.limit {
+            d.set("limit", true);
+        }
+        if let Some(c) = self.code {
+            d.set("code", c);
+        }
+        d
+    }
+
+    /// 给界面 App 的（`remote list --json` 的 `turn`，PROTOCOL 9.1）
+    pub fn doc(&self) -> Dict {
+        dict! { "state" => self.state, "at_epoch" => self.at, "limit" => self.limit, "code" => self.code.map_or(V::None, V::from) }
+    }
+
+    /// 会话的说明里的、状态里的都认（说明里没有的几项是空的）
+    pub fn from_dict(d: &Dict) -> Option<Turn> {
+        let state = d.str("state")?;
+        let state = *TURN_STATES.iter().find(|s| **s == &*state)?;
+        Some(Turn {
+            state,
+            seq: d.get("seq").and_then(|v| v.as_int()).unwrap_or(0),
+            at: d.get("at").and_then(|v| v.as_num()).unwrap_or(0.0),
+            reference: d.str("ref").map(|r| r.to_string()).unwrap_or_default(),
+            code: d.get("code").and_then(|v| v.as_int()),
+            why: d.str("why").map(|w| super::far::clean(&w, Note::BODY_MAX)).unwrap_or_default(),
+            // 只认 true（手机那两份也一样：别的机器写来的 1、"yes" 不算）
+            limit: d.get("limit").and_then(|v| v.as_bool()) == Some(true),
+        })
+    }
 }
 
 impl Meta {
@@ -612,6 +830,9 @@ impl Meta {
         };
         if self.headless {
             d.set("headless", true);
+        }
+        if let Some(s) = &self.swarm {
+            d.set("swarm", s.to_dict());
         }
         d
     }
@@ -631,6 +852,7 @@ impl Meta {
             cwd: s("cwd")?,
             since: d.at("since").as_num()?,
             headless: d.get("headless").and_then(|v| v.as_bool()).unwrap_or(false),
+            swarm: d.dict("swarm").and_then(|s| SwarmTag::from_dict(&s)),
         })
     }
 
@@ -668,6 +890,8 @@ pub struct Status {
     pub rename: bool,
     /// 宿主收 `IMAGE`、会话里的程序收图片（`takes_images`；旧版的宿主不收）
     pub image: bool,
+    /// 协作的队员这一轮怎么样了（`Meta.swarm` 是队员的才有）
+    pub turn: Option<Turn>,
 }
 
 impl Status {
@@ -689,6 +913,9 @@ impl Status {
         if self.image {
             d.set("image", true);
         }
+        if let Some(t) = &self.turn {
+            d.set("turn", t.to_dict());
+        }
         json::dumps(&V::Dict(d), json::LINE)
     }
 
@@ -705,6 +932,7 @@ impl Status {
             alias: d.str("alias").map(|t| alias_text(&t)).unwrap_or_default(),
             rename: yes("rename"),
             image: yes("image"),
+            turn: d.dict("turn").and_then(|t| Turn::from_dict(&t)),
         })
     }
 }
@@ -753,6 +981,35 @@ pub fn ask_status(dir: &str, sock: &str) -> Asked {
         }
     };
     talk().map_or(Asked::Busy, |st| Asked::Alive(Box::new(st)))
+}
+
+/// 往一个宿主说一帧（不用先说 HELLO 的那几种：`END`、`SAY`……）。want：等它回这一种帧（最多 wait 秒），交出回的内容；不等回话的
+/// 说出去了交出空的。连不上、没说出去、没等到是 None
+pub fn tell(dir: &str, sock: &str, kind: u8, payload: &[u8], want: Option<u8>, wait: f64) -> Option<Vec<u8>> {
+    let mut s = connect(dir, sock).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
+    s.write_all(&frame(kind, payload)).ok()?;
+    let Some(want) = want else { return Some(Vec::new()) };
+    s.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
+    let end = monotonic() + wait;
+    let mut dec = Decoder::default();
+    let mut buf = [0u8; 4096];
+    loop {
+        match dec.next().ok()? {
+            Some((k, p)) if k == want => return Some(p),
+            Some(_) => continue,
+            None => {}
+        }
+        if monotonic() >= end {
+            return None;
+        }
+        match s.read(&mut buf) {
+            Ok(0) => return None,
+            Ok(n) => dec.push(&buf[..n]),
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// 各个宿主最后一次有动静的时间（宿主的进程号 → 说明文件的修改时间：宿主收到输入、客户端有输出时碰它，最多 5 秒一次）。
@@ -806,6 +1063,7 @@ pub fn sessions_in(d: &str, clean: bool) -> Vec<Status> {
                         alias: String::new(),
                         rename: false,
                         image: false,
+                        turn: None,
                     });
                 }
             }
@@ -834,6 +1092,7 @@ mod tests {
             cwd: "/tmp/项目".into(),
             since: 1794000000.5,
             headless: false,
+            swarm: None,
         }
     }
 
@@ -962,6 +1221,7 @@ mod tests {
             alias: String::new(),
             rename: false,
             image: false,
+            turn: None,
         };
         assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
         assert!(!st.to_json().contains("topic"), "没有内容简介时不写这一项（和旧版的宿主答的一样）");
@@ -993,6 +1253,7 @@ mod tests {
             alias: String::new(),
             rename: true,
             image: false,
+            turn: None,
         };
         assert_eq!(Status::from_json(&st.to_json()).map(|s| s.meta.headless), Some(true));
         // 编号不是 32 个十六进制字符、版本不对：不认
@@ -1003,6 +1264,66 @@ mod tests {
         d.set("v", 2);
         assert_eq!(Meta::from_dict(&d), None);
         assert_eq!(short(&m.sid), "0123456789ab");
+    }
+
+    #[test]
+    fn swarm_tags_and_turns() {
+        // 宿主的 --swarm：领队、队员；编号、名字不对的不认
+        let lead = SwarmTag::parse("0123456789abcdef:lead").unwrap();
+        assert_eq!((lead.worker, lead.name.as_str(), lead.arg().as_str()), (false, "", "0123456789abcdef:lead"));
+        let w = SwarmTag::parse("0123456789abcdef:worker:api-2").unwrap();
+        assert_eq!((w.worker, w.name.as_str()), (true, "api-2"));
+        assert_eq!(SwarmTag::parse(&w.arg()), Some(w.clone()));
+        for bad in [
+            "0123456789ABCDEF:lead",
+            "0123456789abcde:lead",
+            "0123456789abcdef:lead:x",
+            "0123456789abcdef:worker",
+            "0123456789abcdef:worker:",
+            "0123456789abcdef:worker:-x",
+            "0123456789abcdef:worker:a/b",
+            "0123456789abcdef:worker:Ab",
+            "0123456789abcdef:boss:x",
+        ] {
+            assert_eq!(SwarmTag::parse(bad), None, "{bad}");
+        }
+        assert!(SwarmTag::name_ok(&"a".repeat(24)) && !SwarmTag::name_ok(&"a".repeat(25)));
+        // 说明里只有协作的会话才有 swarm，状态里只有队员才有 turn；读回来一样
+        let m = Meta { swarm: Some(w.clone()), headless: true, ..meta() };
+        assert_eq!(Meta::from_dict(&m.to_dict()), Some(m.clone()));
+        assert!(meta().to_dict().get("swarm").is_none());
+        let mut turn = Turn::new("done");
+        turn.seq = 3;
+        turn.reference = "a1b2".into();
+        turn.why = "改好了".into();
+        let st = Status {
+            meta: m,
+            size: Size { cols: 160, rows: 50 },
+            viewers: 0,
+            local: false,
+            busy: false,
+            topic: String::new(),
+            alias: String::new(),
+            rename: true,
+            image: true,
+            turn: Some(turn.clone()),
+        };
+        assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
+        let ended = Turn { state: "ended", code: Some(1), ..turn };
+        let st = Status { turn: Some(ended.clone()), ..st };
+        assert_eq!(Status::from_json(&st.to_json()), Some(st.clone()));
+        // 宿主 → 转接进程的 TURN 帧：整份读回来；给界面 App 的那一份时间叫 at_epoch，没有退出码是 null
+        assert_eq!(Turn::from_json(ended.to_json().as_bytes()), Some(ended.clone()));
+        assert_eq!(Turn::from_json(b"not json"), None);
+        let doc = Turn { limit: true, code: None, ..ended.clone() }.doc();
+        assert_eq!((doc.str("state").as_deref(), doc.at("limit").as_bool()), (Some("ended"), Some(true)));
+        assert_eq!(doc.get("at_epoch").and_then(|v| v.as_num()), Some(ended.at));
+        assert!(matches!(doc.get("code"), Some(V::None)), "没有退出码：null");
+        // 认不出的状态、坏了的 swarm：当没有（别的都照读）
+        let raw = st.to_json().replace("\"ended\"", "\"dancing\"");
+        assert_eq!(Status::from_json(&raw).map(|s| s.turn), Some(None));
+        let raw = st.to_json().replace("\"worker\"", "\"boss\"");
+        assert_eq!(Status::from_json(&raw).map(|s| s.meta.swarm), Some(None));
     }
 
     #[test]
@@ -1026,6 +1347,7 @@ mod tests {
             alias: String::new(),
             rename: true,
             image: true,
+            turn: None,
         };
         let reply = frame(STATUS, st.to_json().as_bytes());
         let server = std::thread::spawn(move || {

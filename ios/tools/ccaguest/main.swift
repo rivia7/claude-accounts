@@ -186,13 +186,29 @@ let client = RemoteClient(store: DirStore(URL(fileURLWithPath: store)), deviceNa
 func launcherJSON(_ l: HostLauncher) -> [String: Any] {
     let t: [[String: Any]] = l.info.templates.map { x in
         ["i": x.id, "h": x.digest, "n": x.name, "k": x.tool, "a": x.account, "aid": x.aid, "d": x.dir, "x": x.args, "l": x.line,
-         "mo": x.model, "ef": x.effort, "fa": x.fast.map { $0 as Any } ?? NSNull()]
+         "mo": x.model, "ef": x.effort, "fa": x.fast.map { $0 as Any } ?? NSNull(), "sw": x.swarm.map(swarmJSON) ?? NSNull()]
     }
     let accounts: Any = l.info.accounts.map { list in
         list.map { a -> [String: Any] in ["i": a.id, "k": a.tool, "n": a.name, "aid": a.aid] }
     } ?? NSNull()
     return ["sid": l.sid, "online": l.online, "busy": l.busy, "machine": l.info.machine, "more": l.info.more, "t": t, "accounts": accounts,
             "launch": l.info.canLaunch, "m": l.info.canManage]
+}
+
+/// 模板的「协作」：照说明里的样子（m、a 里的 k、n）
+func swarmJSON(_ s: LaunchSwarm) -> [String: Any] {
+    ["m": s.max, "a": s.accounts.map { ["k": $0.tool, "n": $0.name] }]
+}
+
+/// 会话在哪一次协作里、队员这一轮怎么样了：照说明里的样子（role 是 lead、worker，名字只有队员有；turn 的 code 没有是 null）
+func swarmTagJSON(_ t: SwarmTag?) -> Any {
+    guard let t else { return NSNull() }
+    return t.worker ? ["id": t.id, "role": "worker", "name": t.name] : ["id": t.id, "role": "lead"]
+}
+
+func turnJSON(_ t: SwarmTurn?) -> Any {
+    guard let t else { return NSNull() }
+    return ["state": t.state.rawValue, "at": t.at, "limit": t.limit, "code": t.code.map { $0 as Any } ?? NSNull()]
 }
 
 /// --size 列x行（没有、不对是 80x24）
@@ -235,7 +251,7 @@ case "list":
                 let j = base.merging(["sid": s.sid, "machine": s.info.machine, "tool": s.info.tool, "name": s.info.name, "cwd": s.info.cwd,
                                       "online": s.online, "busy": s.busy, "view": s.info.viewOnly, "viewers": s.viewers, "aid": s.info.aid,
                                       "end": s.info.canEnd, "topic": s.info.topic, "alias": s.info.alias, "rename": s.info.canRename,
-                                      "image": s.info.canImage, "lan": s.info.lan]) { $1 }
+                                      "image": s.info.canImage, "lan": s.info.lan, "swarm": swarmTagJSON(s.info.swarm), "turn": turnJSON(s.info.turn)]) { $1 }
                 print(String(decoding: try! JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]), as: UTF8.self))
             }
         }

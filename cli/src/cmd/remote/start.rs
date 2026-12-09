@@ -104,6 +104,11 @@ fn row(l: &FarLauncher, t: &FarTemplate) -> String {
         s.push_str("  ");
         s.push_str(&knobs);
     }
+    // 带着协作的：起的会话当领队（那台机器上的 cca 是旧版的看不出来）
+    if let Some(sw) = &t.swarm {
+        s.push_str("  ");
+        s.push_str(&sw.text());
+    }
     s
 }
 
@@ -162,6 +167,9 @@ fn refused_text(code: &str, text: &str) -> String {
         "busy" => "那台机器上开着的会话太多了：先结束几个",
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
+        "swarm" => {
+            "模板圈给队员的账号在那台机器上都没有了，或者只剩选的领队这一个：--account 换一个账号当领队，或者在那台机器上改模板"
+        }
         "bad" => "那台机器看不懂这个请求（两边的 cca 版本差得太多：更新一下）",
         _ if !text.is_empty() => return text.to_string(),
         _ => return format!("那台机器没起（{code}）"),
@@ -499,6 +507,7 @@ mod tests {
             model: String::new(),
             effort: String::new(),
             fast: None,
+            swarm: None,
         };
         let launcher = |accounts: Option<Vec<FarAccount>>| FarLauncher {
             sid: "0123456789abcdef0123456789abcdef".into(),

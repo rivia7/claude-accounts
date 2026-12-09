@@ -6,11 +6,15 @@ import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.ImagePaste
+import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.Peer
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.SwarmTag
+import com.cca.remote.kit.SwarmTurn
+import com.cca.remote.model.AppModel
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.droppedNote
 import com.cca.remote.ui.droppedTitle
@@ -26,7 +30,10 @@ import com.cca.remote.ui.fingerprintThresholdLabel
 import com.cca.remote.ui.fingerprintThresholdNow
 import com.cca.remote.ui.fingerprintVerdict
 import com.cca.remote.ui.fingerprintWait
+import com.cca.remote.ui.launchFailure
+import com.cca.remote.ui.swarmNote
 import com.cca.remote.ui.templateKnobs
+import com.cca.remote.ui.templateSwarm
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -59,6 +66,54 @@ class TextsTest {
         assertEquals("服务器繁忙，请稍后再试", Texts.closed("sessions"))
         assertEquals("接入失败（weird）", Texts.closed("weird"))
         assertEquals("会话已结束（退出码 2）", Texts.exited(2))
+    }
+
+    /**
+     * 多账号协作（和 iPhone 的 Texts.swarmTurn、swarmSummary、endSessionWarning、templateSwarm 一样的说法）：队员这一轮怎么样了、
+     * 一次协作的那一句、结束领队 / 队员之前说的、模板的「协作」、起不来的原因；会话列表里同一次协作的放在一起、分成一块一块
+     */
+    @Test
+    fun swarm() {
+        val id = "0123456789abcdef"
+        fun session(n: Int, tag: SwarmTag?, turn: SwarmTurn? = null) =
+            RemoteSession(n.toString().repeat(32), SessionInfo("m", "codex", "账号 $n", "~/srv/api", 0.0, false, swarm = tag, turn = turn), true, 0)
+        assertEquals("在干活", Texts.swarmTurn(null))
+        assertEquals("额度用完", Texts.swarmTurn(SwarmTurn(SwarmTurn.State.Failed, limit = true)))
+        assertEquals("出错了", Texts.swarmTurn(SwarmTurn(SwarmTurn.State.Failed)))
+        assertEquals("已退出（3）", Texts.swarmTurn(SwarmTurn(SwarmTurn.State.Ended, code = 3)))
+        assertEquals("已退出", Texts.swarmTurn(SwarmTurn(SwarmTurn.State.Ended)))
+        assertEquals("在等你确认（跑命令这类）：接入它的会话去点，领队不能替你点", Texts.swarmTurnHelp(SwarmTurn(SwarmTurn.State.Ask)))
+        val turns = listOf(
+            SwarmTurn(SwarmTurn.State.Ask), SwarmTurn(SwarmTurn.State.Failed, limit = true), SwarmTurn(SwarmTurn.State.Failed),
+            SwarmTurn(SwarmTurn.State.Done), null,
+        )
+        assertEquals("5 个队员 · 1 个在等你 · 1 个额度用完 · 1 个出错了 · 1 个做完了", Texts.swarmSummary(turns))
+        assertEquals("还没有队员", Texts.swarmSummary(emptyList()))
+        assertEquals("领队不在列表里 · 1 个队员", Texts.swarmSummary(listOf(null), lead = false))
+        val lead = session(1, SwarmTag.of(id, false))
+        val worker = session(2, SwarmTag.of(id, true, "api"), SwarmTurn(SwarmTurn.State.Done))
+        assertEquals(
+            "电脑上的 Codex 会被关掉，和关掉它的终端一样；没有保存的内容会丢失。它是多账号协作的领队：队员会一起结束，它们的 worktree、分支和对话都留着。",
+            Texts.endSessionWarning(lead),
+        )
+        assertEquals(
+            "电脑上的 Codex 会被关掉，和关掉它的终端一样；没有保存的内容会丢失。它是多账号协作的队员：它的 worktree、分支和对话都留着，领队会看到它结束了。",
+            Texts.endSessionWarning(worker),
+        )
+        assertEquals(
+            "协作：队员用 ChatGPT 个人、Gemini 工作（最多 4 个）",
+            Texts.templateSwarm(LaunchSwarm(4, listOf(LaunchSwarm.Account("codex", "个人"), LaunchSwarm.Account("agy", "工作")))),
+        )
+        assertEquals("协作：圈的账号都不在了（最多 2 个）", Texts.templateSwarm(LaunchSwarm(2, emptyList())))
+        assertTrue(Texts.launchFailure("swarm", "", picked = true).startsWith("模板圈给队员的账号在电脑上都已不存在"))
+        // 一块一块：不在协作里的自己一块，同一次协作的几行一块（AppModel.sessionBlocks）；块里第一行后面的那一句
+        val solo = session(3, null)
+        val blocks = AppModel.sessionBlocks(listOf(solo, lead, worker))
+        assertEquals(listOf(listOf(solo), listOf(lead, worker)), blocks)
+        assertEquals(1..2, AppModel.sessionBlock(listOf(solo, lead, worker), 2))
+        assertEquals("1 个队员 · 1 个做完了", swarmNote(listOf(lead, worker)))
+        assertEquals("领队不在列表里 · 1 个队员 · 1 个做完了", swarmNote(listOf(worker)))
+        assertNull(swarmNote(listOf(solo)))
     }
 
     /** 起了别名的会话：列表、终端的标题写别名，后面灰着写是哪个程序、哪个账号（和 Mac App 一样）；改名、贴图片没成的说法 */

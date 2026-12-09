@@ -350,11 +350,13 @@ struct ResultCode: KnownValues {
     /// `cca update private|public`（cca 3.8.13 起，PROTOCOL 5）：换成私有版、换回公开版、更新到最新的私有版、换好了 / 删掉了令牌；
     /// cca 换了版本的接着照 5 换上同版本的 App
     static let edition = ResultCode(rawValue: "edition")
+    /// `cca swarm stop|clean`：结束了协作（或者一个队员）、清好了它留下的 worktree（PROTOCOL 9.6；`message` 说清了什么、留着什么）
+    static let swarmUpdated = ResultCode(rawValue: "swarm_updated")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .teamDropped, .costHook, .costLine,
-                                         .costReview, .fpThreshold, .edition, .exitTz]
+                                         .costReview, .fpThreshold, .edition, .exitTz, .swarmUpdated]
 }
 
 struct FailCode: KnownValues {
@@ -504,10 +506,17 @@ struct ConsentItem: KnownValues {
     /// `cca cost hook on`：在共享的 ~/.claude/settings.json 里加一条 SessionStart hook，Claude App 里的 Code 会话开始时记下 App 登录的账号
     /// （范围为空，默认同意；PROTOCOL 4.2）。
     static let costHook = ConsentItem(rawValue: "cost_hook")
+    /// `cca [codex] swarm @领队 --allow …`：开一次多账号协作，领队用圈定的这些账号开队员（范围是圈定的账号和上限的摘要，默认同意；App 把开协作交给终端，
+    /// 在终端里问，认得而已；PROTOCOL 9.6）。
+    static let swarm = ConsentItem(rawValue: "swarm")
+    /// `cca swarm stop`：结束整个协作或者一个队员，等于关掉它们的终端（范围是协作的编号，一个队员时是「编号:名字」，默认不同意）。
+    static let swarmStop = ConsentItem(rawValue: "swarm_stop")
+    /// `cca swarm clean`：清掉结束了的协作留下的 worktree 和分支（有没提交的改动、有新提交的留着；范围是协作的编号，默认同意）。
+    static let swarmClean = ConsentItem(rawValue: "swarm_clean")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook,
-                                          .droppedDelete]
+                                          .droppedDelete, .swarm, .swarmStop, .swarmClean]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

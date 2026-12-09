@@ -460,7 +460,8 @@ enum Texts {
         if let d = nonEmpty(s.cwd) { parts.append(d) }
         if let t = s.sinceEpoch { parts.append("已运行 " + span(now - t)) }
         if let usd { parts.append("本次 " + money(usd)) }
-        if let open = s.localTerminal { parts.append(open ? "启动它的终端仍开着" : "启动它的终端已关闭") }
+        // 协作的队员是领队开的、本来就没有终端（这一轮怎么样了在标签上）：不说终端
+        if let open = s.localTerminal, s.swarm?.isLead != false { parts.append(open ? "启动它的终端仍开着" : "启动它的终端已关闭") }
         if s.viewers > 0 { parts.append("另有 \(s.viewers) 处接入") }
         return parts.joined(separator: " · ")
     }
@@ -518,6 +519,7 @@ enum Texts {
         case .noDir: return "文件夹不存在"
         case .badArgs: return "参数不可用"
         case .noRelay: return "不经中转"
+        case .noSwarm: return "队员的账号都不在了"
         default: return "暂不可用"
         }
     }
@@ -529,21 +531,33 @@ enum Texts {
         case .noDir: return "文件夹不存在：请修改模板，换一个文件夹"
         case .badArgs: return "参数不可用（例如打印模式这类运行完就退出的，或未通过启动前的检查）：请修改参数"
         case .noRelay: return "这个工具的账号的会话都不经中转（这台 Mac 未加入 Team）：已配对的设备看不到这个模板"
+        case .noSwarm: return "「协作」圈给队员的账号都不在账号表里了：请修改模板，重新圈几个账号"
         default: return "这个模板暂不可用"
         }
     }
 
-    /// 模板的第二行：「~/projects/site · --model opus」（dir 是给人看的那样；账号不在模板里：起会话时挑）
-    static func remoteTemplateDetail(_ t: RemoteTemplate, dir: String) -> String {
-        [nonEmpty(dir), nonEmpty(t.argsLine), nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast))]
+    /// 模板的第二行：「~/projects/site · --model opus」（dir 是给人看的那样；账号不在模板里：起会话时挑）；带着协作的最后是 swarm
+    /// （`AppModel.remoteTemplateSwarmText`：圈的账号要照这台 Mac 上的名字说）
+    static func remoteTemplateDetail(_ t: RemoteTemplate, dir: String, swarm: String? = nil) -> String {
+        [nonEmpty(dir), nonEmpty(t.argsLine), nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast)), swarm.flatMap(nonEmpty)]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// 另一台机器上的模板的第二行（PROTOCOL 9.5）：那台机器上的文件夹、参数、另外设的模型这些；withAccount（那台机器上的 cca 是旧版、
     /// 模板带着账号时）前面还有账号（这台 Mac 上的名字）
     static func remotePeerTemplateDetail(_ t: RemotePeerTemplate, withAccount: Bool = true) -> String {
-        [withAccount ? nonEmpty(t.account) ?? t.hostAccount : nil, nonEmpty(t.dir), nonEmpty(t.args),
-         nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast))].compactMap { $0 }.joined(separator: " · ")
+        let swarm = t.swarm.map { s in
+            templateSwarm(names: s.accounts.map { a in [a.tool.map(product), nonEmpty(a.name)].compactMap { $0 }.joined(separator: " ") }, max: s.max)
+        }
+        return [withAccount ? nonEmpty(t.account) ?? t.hostAccount : nil, nonEmpty(t.dir), nonEmpty(t.args),
+                nonEmpty(templateKnobs(model: t.model, effort: t.effort, fast: t.fast)), swarm].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 模板的「协作」（和 cca 的 `swarm_text`、iOS 的 `Texts.templateSwarm` 一样的说法）：「协作：队员用 Claude 工作、ChatGPT frank（最多 4 个）」；
+    /// 圈的账号都不在了是「协作：圈的账号都不在了（最多 4 个）」
+    static func templateSwarm(names: [String], max: Int) -> String {
+        let who = names.isEmpty ? "圈的账号都不在了" : "队员用 " + names.joined(separator: "、")
+        return "协作：\(who)（最多 \(max) 个）"
     }
 
     /// 模板另外设的模型、思考强度、快速模式（和 cca 的 `knobs_text`、iOS 的 `Texts.templateKnobs` 一样的说法）：
@@ -1208,4 +1222,66 @@ extension Texts {
     static let editionCaptionPublic = "私有版是私有仓库的发布：公开版的全部内容加上私有的改动，版本号多一段编号（像 3.8.13.1）。换过去要一个能读私有仓库的 GitHub 令牌（细粒度、只选私有仓库、Contents 只读），存进钥匙串、只发给 api.github.com；以后从私有仓库自动更新，随时可以换回公开版。"
     static let editionCaptionPrivate = "私有版用钥匙串里的 GitHub 令牌从私有仓库自动更新。换回公开版：cca 和 App 换成公开仓库最新的正式版（可能比现在的旧），私有的改动就没有了。"
     static let editionPublicConfirm = "cca 和 App 换成公开仓库最新的正式版（可能比现在的私有版旧），以后从公开仓库自动更新，私有的改动就没有了。删掉令牌：钥匙串里的那一份也删掉（GitHub 上的令牌要你自己去撤销）。"
+    // MARK: 多账号协作（PROTOCOL 9.1、9.6）
+
+    /// 队员这一轮怎么样了（会话那一行、「协作」一节里的标签）
+    static func swarmTurn(_ state: SwarmTurnState, limit: Bool, code: Int? = nil) -> String {
+        switch state.shown {
+        case .starting: return "刚起来"
+        case .done: return "做完了"
+        case .ask: return "在等你"
+        case .failed: return limit ? "额度用完" : "出错了"
+        case .ended: return code.map { "已退出（\($0)）" } ?? "已退出"
+        case .stopped: return "已结束"
+        case .gone: return "会话没了"
+        default: return "在干活"
+        }
+    }
+
+    /// 标签的悬停说明：这个状态是什么意思、该谁做什么
+    static func swarmTurnHelp(_ state: SwarmTurnState, limit: Bool) -> String {
+        switch state.shown {
+        case .starting: return "队员刚起来，正要开始领队派的活"
+        case .done: return "这一轮做完了，等领队看回复、派下一步"
+        case .ask: return "在等你确认（跑命令这类）：接入它的会话去点，领队不能替你点"
+        case .failed: return limit ? "这个账号的额度用完了，队员停下了：由领队决定换个账号接着做，还是等额度恢复" : "这一轮出错停下了：领队会看到，接入它的会话可以看出了什么错"
+        case .ended: return "队员里的程序已经退出"
+        case .stopped: return "队员被结束了：它的 worktree、分支和对话都留着"
+        case .gone: return "队员的会话已经没了"
+        default: return "队员在干活"
+        }
+    }
+
+    /// 一次协作在「可以接入的会话」里那一块的标题后面：「3 个队员 · 1 个在等你 · 1 个额度用完」（0 的不写）
+    static func swarmSummary(_ g: RemoteSwarmGroup) -> String {
+        guard !g.workers.isEmpty else { return "还没有队员" }
+        var parts = ["\(g.workers.count) 个队员"]
+        let ask = g.count(.ask)
+        if ask > 0 { parts.append("\(ask) 个在等你") }
+        let limited = g.workers.filter { $0.turn?.limit == true }.count
+        if limited > 0 { parts.append("\(limited) 个额度用完") }
+        let failed = g.count(.failed) - limited
+        if failed > 0 { parts.append("\(failed) 个出错了") }
+        let done = g.count(.done)
+        if done > 0 { parts.append("\(done) 个做完了") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 「协作」一节里一次协作那一行下面的一句：「领队 工作（Claude Code）· 2 小时前开始 · 最多 4 个队员」
+    static func swarmLine(_ s: SwarmEntry, now: Double) -> String {
+        let lead = s.leadTool.map { "\(s.leadAccount)（\(cliProduct($0))）" } ?? s.leadAccount
+        var parts = ["领队 " + lead]
+        if let since = s.sinceEpoch { parts.append(agoPhrase(now - since) + "开始") }
+        parts.append("最多 \(s.max) 个队员")
+        return parts.joined(separator: " · ")
+    }
+
+    /// 那一行下面的一句：队员和它们现在怎么样（「api：Codex 备用，做完了」），没有队员时说一句
+    static func swarmWorkers(_ s: SwarmEntry) -> String {
+        guard !s.workers.isEmpty else { return s.active ? "领队还没开队员" : "没有开过队员" }
+        return s.workers.map { w in
+            let who = [w.tool.map(cliProduct), nonEmpty(w.account)].compactMap { $0 }.joined(separator: " ")
+            return "\(w.name)：\(who.isEmpty ? "" : who + "，")\(swarmTurn(w.state, limit: w.limit))"
+        }.joined(separator: "；")
+    }
 }

@@ -495,17 +495,45 @@ final class AppModel {
         SessionOrder(ids: UserDefaults.standard.stringArray(forKey: orderKey) ?? [])
     }
 
-    /// 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面）
-    func sessions(_ l: PeerListing) -> [RemoteSession] { sessionOrder.sorted(l.sessions, id: \.sid) }
+    /// 一台电脑的会话，照拖动排过的先后（排过的在前，新起的照列表原来的先后接在后面）；同一次多账号协作的放在一起
+    /// （SessionOrder.swarmed：领队在前、队员接在后面）
+    func sessions(_ l: PeerListing) -> [RemoteSession] { SessionOrder.swarmed(sessionOrder.sorted(l.sessions, id: \.sid)) { $0.info.swarm } }
 
-    /// 拖动排一台电脑的会话（List 的 onMove 给的位置，照 sessions(_:) 的先后）：整组记下来；演示模式的不写进 UserDefaults
+    /// sessions(_:) 排好的会话里第 i 个所在的那一块：同一次协作的几行（挨着的）；不在协作里的就是它自己
+    static func sessionBlock(_ list: [RemoteSession], at i: Int) -> ClosedRange<Int> {
+        guard let id = list[i].info.swarm?.id else { return i...i }
+        var lo = i, hi = i
+        while lo > 0, list[lo - 1].info.swarm?.id == id { lo -= 1 }
+        while hi + 1 < list.count, list[hi + 1].info.swarm?.id == id { hi += 1 }
+        return lo...hi
+    }
+
+    /// 拖动排一台电脑的会话（List 的 onMove 给的位置，照 sessions(_:) 的先后）：整组记下来；演示模式的不写进 UserDefaults。
+    /// 挪的是一次协作的第一行：同一次协作的几行一起挪（别的几行在列表里挪不了）
     func moveSessions(of l: PeerListing, from: IndexSet, to: Int) {
-        var ids = sessions(l).map(\.sid)
+        let list = sessions(l)
+        var ids = list.map(\.sid)
         let before = ids
-        ids.move(fromOffsets: from, toOffset: to)
+        var rows = IndexSet()
+        for i in from where list.indices.contains(i) { rows.insert(integersIn: Self.sessionBlock(list, at: i)) }
+        ids.move(fromOffsets: rows, toOffset: to)
         guard ids != before else { return }
         sessionOrder.record(ids)
         if !isDemo { UserDefaults.standard.set(sessionOrder.ids, forKey: Self.orderKey) }
+    }
+
+    /// 读屏的「上移」「下移」：第 i 个所在的那一块（同一次协作的一起）和前面 / 后面的那一块换个位置
+    func stepSessions(of l: PeerListing, at i: Int, up: Bool) {
+        let list = sessions(l)
+        guard list.indices.contains(i) else { return }
+        let block = Self.sessionBlock(list, at: i)
+        if up {
+            guard block.lowerBound > 0 else { return }
+            moveSessions(of: l, from: IndexSet(integer: block.lowerBound), to: Self.sessionBlock(list, at: block.lowerBound - 1).lowerBound)
+        } else {
+            guard block.upperBound + 1 < list.count else { return }
+            moveSessions(of: l, from: IndexSet(integer: block.lowerBound), to: Self.sessionBlock(list, at: block.upperBound + 1).upperBound + 1)
+        }
     }
 
     // MARK: 账号
@@ -708,7 +736,7 @@ final class AppModel {
             }
             return nil
         case .refused(let code, let text):
-            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account"].contains(code) { refresh() }
+            if ["changed", "no_template", "denied", "other_hub", "no_account", "need_account", "swarm"].contains(code) { refresh() }
             return (code, Texts.launchFailure(code: code, text: text, picked: account != nil))
         case .failed(let f):
             if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -1044,7 +1072,7 @@ final class AppModel {
         terminalFullScreen = false
     }
 
-    /// 结束一个远程启动的会话（列表里的「结束会话」，先问过一句）：开着它能操作、接着的终端时用那个终端结束；不然在后台接上它（不显示，
+    /// 结束一个会话（列表里的「结束会话」，先问过一句；能操作的配对，远程启动的、终端里起的都行）：开着它能操作、接着的终端时用那个终端结束；不然在后台接上它（不显示，
     /// 照远程启动的大小），接上了就结束、断开。20 秒还没结束成（电脑没回应、接不上）说一声
     func end(_ s: RemoteSession, on peer: Peer) {
         guard s.info.canEnd, !endingSessions.contains(s.sid) else { return }
@@ -1275,7 +1303,7 @@ final class TerminalSession: Identifiable, Hashable {
     /// 宿主接着时说的为准，变了马上跟着换；旧版的宿主不说，用列表里查到的说明里的（看着终端时不再查列表，晚一点）。空的是没有
     var topic: String { hostTopic ?? session.info.topic }
 
-    /// 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说）
+    /// 这台手机结束得了这个会话（能操作的配对，远程启动的、终端里起的都算：宿主在会话的说明里说的；旧版的宿主不说）
     var canEnd: Bool { !readOnly && session.info.canEnd }
     /// 能贴图片：能操作、宿主说收图片（里面的程序认图片：SessionInfo.canImage）、接着
     var canPasteImage: Bool { !readOnly && session.info.canImage && isOpen }

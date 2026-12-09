@@ -713,6 +713,7 @@ mod tests {
             "core/custom-nodes.json",
             "core/config.yaml",
             "secrets/**",
+            "swarm/**",
             "agy/**",
         ]);
         assert_eq!(got, want);

@@ -56,6 +56,8 @@ enum Sheet: Identifiable, Equatable {
     case remoteTemplate(RemoteTemplateDraft)
     /// 用配对过的另一台机器上的模板在那台机器上新建会话（PROTOCOL 9.5）。
     case remoteLaunch(RemoteLaunchDraft)
+    /// 开一次多账号协作（PROTOCOL 9.6）：填好了交给终端。
+    case swarm(SwarmDraft)
 
     var id: String {
         switch self {
@@ -64,6 +66,7 @@ enum Sheet: Identifiable, Equatable {
         case .flow(let f): return "flow:" + f.id.uuidString
         case .remoteTemplate(let d): return "remote-template:" + d.id.uuidString
         case .remoteLaunch(let d): return "remote-launch:" + d.id.uuidString
+        case .swarm(let d): return "swarm:" + d.id.uuidString
         }
     }
 }
@@ -2249,6 +2252,7 @@ final class AppModel {
             self.remoteLoading = false
             if let doc {
                 self.remote = RemoteSnapshot(doc: doc, error: nil, fetchedEpoch: doc.generatedEpoch ?? Date().timeIntervalSince1970)
+                if self.swarmsWanted(after: doc, manual: manual) { self.refreshSwarms() }
                 // 列表里说的模板个数和手里的对不上（还没查过、在终端里加过删过）：再查一次模板（正在查、上次没查成的不跟着列表一遍遍查）
                 if let n = doc.launcher?.templates, n != self.remoteTemplates.doc?.templates.count, !self.remoteTemplatesLoading,
                    self.remoteTemplates.error == nil {
@@ -2341,6 +2345,96 @@ final class AppModel {
     func pairRemotePhone(hub: RemoteHub? = nil) {
         guard phase == .ready, remoteWebAvailable else { return }
         run(Handoff.remotePairWeb.on(hub))
+    }
+
+    // MARK: 多账号协作（PROTOCOL 9.6）
+
+    /// cca 有多账号协作（`hello.swarm`）：才给「协作」一节、「开协作…」、结束整个协作。旧版 cca 会把 `swarm` 当成启动账号的参数：不调
+    var swarmAvailable: Bool { remoteAvailable && hello?.swarm == 1 }
+    /// 最近一次查到的这台 Mac 上的协作（只在内存里）
+    private(set) var swarms = SwarmsSnapshot()
+    private(set) var swarmsLoading = false
+    @ObservationIgnored private var swarmsAgain = false
+
+    /// 查一次这台 Mac 上的协作（`cca swarm list --json`：只读、不联网）。跟着会话列表查：点「刷新」、改过东西、这一页打开时，
+    /// 定时刷新时只在有协作（列表里有协作的会话、上次查到过协作）时查。正在查时又要查：查完再查一次
+    func refreshSwarms() {
+        guard phase == .ready, swarmAvailable, let client else { return }
+        if swarmsLoading {
+            swarmsAgain = true
+            return
+        }
+        swarmsLoading = true
+        track { [weak self] in
+            let (doc, r) = await client.document(.swarmList, as: SwarmsDoc.self, prompter: nil)
+            guard let self else { return }
+            self.swarmsLoading = false
+            if let doc {
+                self.swarms = SwarmsSnapshot(doc: doc, error: nil)
+            } else if r.failure?.reason != .cancelled {
+                self.swarms.error = nonEmpty(r.failure?.message) ?? "无法获取协作"
+            }
+            if self.swarmsAgain {
+                self.swarmsAgain = false
+                self.refreshSwarms()
+            }
+        }
+    }
+
+    /// 查完会话列表以后要不要接着查协作：手动的、还没查过的都查；定时的只在有协作时查（大多数人不开协作，不多跑一条命令）
+    private func swarmsWanted(after doc: RemoteDoc, manual: Bool) -> Bool {
+        guard swarmAvailable else { return false }
+        return manual || swarms.doc == nil || swarms.doc?.swarms.isEmpty == false || doc.sessions.contains { $0.swarm != nil }
+    }
+
+    /// 结束整个协作（`cca swarm stop <编号>`）或者其中一个队员：等于关掉它们的终端，正在做的那一步会中断；worktree、分支和对话都留着。
+    /// cca 先要同意（`consent.swarm_stop`，对话框里的话是 cca 给的），同意了才结束
+    func stopSwarm(_ id: String, worker: String? = nil) {
+        guard swarmAvailable else { return }
+        runRemote(.swarmStop(id: id, worker: worker), failureTitle: worker == nil ? "结束协作失败" : "结束队员失败")
+    }
+
+    /// 清掉结束了的协作留下的 worktree 和分支（`cca swarm clean <编号>`）：有没提交的改动的、分支上有新提交的留着，cca 说清了什么、留着什么。
+    /// cca 先要同意（`consent.swarm_clean`）
+    func cleanSwarm(_ id: String) {
+        guard swarmAvailable else { return }
+        runRemote(.swarmClean(id: id), failureTitle: "清理协作失败")
+    }
+
+    /// 能当领队的工具：Claude Code、Codex 里有账号的（Antigravity 当不了领队：它不从启动参数加载 MCP 服务，PROTOCOL 9.6）
+    var swarmLeadTools: [ToolID] { visibleTools.filter { $0 != .agy && !accounts($0).isEmpty } }
+
+    /// 能圈给队员的账号：三种工具的，照总览的先后（领队自己的那个在弹层里停用）
+    var swarmAccounts: [Account] { visibleTools.flatMap { accounts($0) } }
+
+    /// 「开协作…」：弹层里挑领队、文件夹、圈队员能用的账号和上限，填好了交给终端
+    func newSwarm() {
+        guard phase == .ready, swarmAvailable, let tool = swarmLeadTools.first else { return }
+        let lead = accounts(tool).first
+        let d = SwarmDraft(leadTool: tool, leadKey: lead?.key, dir: sessionDirectories.first ?? "")
+        present(.swarm(d))
+    }
+
+    /// 给协作挑文件夹（选了就记住，和终端会话共用最近用过的文件夹）
+    func chooseSwarmDirectory(_ d: SwarmDraft) {
+        Task { [weak self] in
+            guard let self, let dir = await self.hooks.chooseDirectory(nonEmpty(d.dir) ?? self.sessionDirectories.first ?? self.homeDir) else { return }
+            d.dir = dir
+        }
+    }
+
+    /// 账号在弹层里那一行后面的那一句：现在怎么样（未登录、额度用完到几点、在用……，和总览里的一样）
+    func swarmAccountNote(_ a: Account, now: Double) -> String {
+        Texts.mood(Employee.make(a, usage: usage(for: a), live: liveSlot(for: a.ref), now: now), appLabel: appLabel(a.tool), now: now, brief: true)
+    }
+
+    /// 弹层填好了：交给终端运行 `cca [codex] swarm @领队 --allow 工具:账号的编号,… --max N`（在选的文件夹里）。cca 在终端里说明这次协作、问同意，
+    /// 同意了领队在那个终端里开始；领队、队员之后在「可以接入的会话」里按协作分在一起
+    func startSwarm(_ d: SwarmDraft) {
+        guard swarmAvailable, d.canStart, let key = d.leadKey, let lead = account(AccountRef(tool: d.leadTool, key: key)) else { return }
+        dismissSheet()
+        rememberDirectory(d.dir)
+        runInTerminal(.swarm(prefix: prefix(d.leadTool), lead: key, name: lead.displayName, allow: d.allowList, max: d.max, directory: d.dir))
     }
 
     // MARK: 远程启动（PROTOCOL 9.4）
@@ -2442,9 +2536,12 @@ final class AppModel {
         if let t {
             // 工具没启用了：换成能选的（另外设的模型这些是原来那个工具的，不带过去）
             let tool = t.tool.flatMap { tools.contains($0) ? $0 : nil }
-            d = tool == nil ? RemoteTemplateDraft(original: t, name: t.name, tool: tools.first ?? .claude, dir: t.dir, args: t.argsLine)
+            // 协作圈的账号：这台 Mac 上已经删掉了的不带过去（不然存的时候 cca 说没有这个账号）
+            let have = Set(swarmAccounts.compactMap(SwarmDraft.spec))
+            let swarm = t.swarm.map { RemoteTemplateSwarm(allow: $0.allow.filter(have.contains), max: $0.max) }
+            d = tool == nil ? RemoteTemplateDraft(original: t, name: t.name, tool: tools.first ?? .claude, dir: t.dir, args: t.argsLine, swarm: swarm)
                 : RemoteTemplateDraft(original: t, name: t.name, tool: tool ?? .claude, dir: t.dir, args: t.argsLine, model: t.model ?? "",
-                                      effort: t.effort, fast: t.fast)
+                                      effort: t.effort, fast: t.fast, swarm: swarm)
         } else {
             let tool = tools.contains(self.tool) ? self.tool : tools.first ?? .claude
             d = RemoteTemplateDraft(original: nil, name: "", tool: tool, dir: sessionDirectories.first ?? "", args: "")
@@ -2459,6 +2556,17 @@ final class AppModel {
 
     /// 这个工具在模板里能另外设的（模型、思考强度、快速模式）；cca 是旧版（模板的文档里没有 `choices`）时是 nil：弹层里不给这几项
     func remoteTemplateChoices(_ tool: ToolID) -> RemoteTemplateChoices? { remoteTemplates.doc?.choices(tool) }
+
+    /// 模板能不能带「协作」：cca 认（`hello.swarm`）、这个工具当得了领队
+    func remoteTemplateSwarmOffered(_ tool: ToolID) -> Bool { swarmAvailable && RemoteTemplateDraft.swarmTools.contains(tool) }
+
+    /// 模板的「协作」给人看的样子（和 cca 的 `swarm_text` 一样的说法）：圈的账号照这台 Mac 上的名字，删掉了的不算
+    func remoteTemplateSwarmText(_ s: RemoteTemplateSwarm) -> String {
+        let names = s.allow.compactMap { spec in
+            swarmAccounts.first { SwarmDraft.spec($0) == spec }.map { "\(Texts.product($0.tool)) \($0.displayName)" }
+        }
+        return Texts.templateSwarm(names: names, max: s.max)
+    }
 
     /// 选模板的文件夹（面板从现在填的、最近用的文件夹开始）
     func chooseRemoteTemplateDirectory(_ d: RemoteTemplateDraft) {
@@ -2477,10 +2585,12 @@ final class AppModel {
         d.error = nil
         d.saving = true
         let knobs = remoteTemplateChoices(d.tool)
+        let swarm = d.swarmSaved && remoteTemplateSwarmOffered(d.tool)
         let command = CcaCommand.remoteTemplateSave(name: d.name.trimmingCharacters(in: .whitespacesAndNewlines), tool: d.tool,
                                                     dir: d.dir, argsLine: d.args, replace: d.original?.id,
                                                     model: knobs == nil ? nil : d.modelToSave, effort: knobs == nil ? nil : d.effort,
-                                                    fast: knobs?.fast == true ? d.fast : nil)
+                                                    fast: knobs?.fast == true ? d.fast : nil,
+                                                    swarmAllow: swarm ? d.swarmAllowList : nil, swarmMax: swarm ? d.swarmMax : nil)
         let prompter = hooks.prompter
         Task { [weak self] in
             let r = await client.execute(command, prompter: prompter)

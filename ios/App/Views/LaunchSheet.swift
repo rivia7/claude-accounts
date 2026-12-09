@@ -274,6 +274,10 @@ private struct TemplateRow: View {
                     if let k = Texts.nonEmpty(Texts.templateKnobs(template)) {
                         Text(k).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    // 带着「协作」的：起的会话当领队，队员用那台电脑上圈的账号（这里挑不了，领队自己点名）
+                    if let s = template.swarm {
+                        Label(Texts.templateSwarm(s), systemImage: "person.3").font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    }
                 }
                 Spacer(minLength: 6)
                 Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)

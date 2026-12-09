@@ -912,6 +912,23 @@ pub fn agy_launch_args(key: &str, args: &[String], inline: bool) -> (Vec<String>
         }
         Err(why) => note(&why),
     };
+    // 多账号协作的队员（无头的，没人答「Do you trust the contents of this project?」）：信任它的 worktree（父目录信任过也不算，
+    // docs/dev/swarm.md「worktree」）。用户自己信任的照留着（共享的 settings.json 不动）
+    if crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty()) {
+        if let Ok(cwd) = std::env::current_dir() {
+            let cwd = cwd.to_string_lossy().into_owned();
+            let list = crate::py::obj::List::new();
+            if let Some(V::List(l)) = user.get("trustedWorkspaces") {
+                for x in l.items().into_iter().filter(|x| x.as_str().is_some()) {
+                    list.push(x);
+                }
+            }
+            if !list.items().iter().any(|x| x.as_str() == Some(cwd.as_str())) {
+                list.push(cwd.as_str());
+            }
+            out.set("trustedWorkspaces", list);
+        }
+    }
     if out.is_empty() {
         return (Vec::new(), said);
     }
@@ -1407,11 +1424,20 @@ fn pbtxt_str(b: &[u8], i: &mut usize) -> Option<Vec<u8>> {
     None
 }
 
+/// 推的那一条（remote 的 `agy_note`），带上这一轮是哪个对话的（`conversation_id`：协作的队员的宿主记下，领队照它找回复）
+fn note_of(due: AgyEvent, t: &Turn) -> crate::cmd::remote::local::Note {
+    let mut n = agy_note(due, &t.topic, &t.cwd);
+    if let Some(turn) = n.turn.as_mut() {
+        turn.reference.clone_from(&t.conv);
+    }
+    n
+}
+
 /// 排上了一条通知：等一会儿再推（起 `agy-turn-wait`）；不用等（`wait_for` 是 0）、起不来时当场推（remote 的 `notify_deliver`）
 fn agy_queue(dir: &str, run: &str, t: &Turn) {
     let Some(due) = t.due else { return };
     if wait_for(due) <= 0.0 || !spawn_waiter(dir, run, t.mark, due) {
-        notify_deliver(&agy_note(due, &t.topic, &t.cwd));
+        notify_deliver(&note_of(due, t));
     }
 }
 
@@ -1464,7 +1490,7 @@ fn cmd_agy_turn_wait(args: &[String]) -> R<()> {
     }
     crate::py::time::sleep(wait_for(due));
     if let Some(t) = to_deliver(&dir, &args[1], mark, due, cli) {
-        notify_deliver_to(&agy_note(due, &t.topic, &t.cwd), host);
+        notify_deliver_to(&note_of(due, &t), host);
     }
     Ok(())
 }

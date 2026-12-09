@@ -34,5 +34,30 @@ class SessionOrder(ids: List<String> = emptyList()) {
     companion object {
         /** 最多记几个会话编号（一台电脑最多 100 个会话，几台加起来也够） */
         const val limit = 400
+
+        /**
+         * 同一次多账号协作的放在一起（和 Mac App 的 RemoteRow.rows 一个规矩）：排在领队的位置（领队不在列表里时：第一个队员的位置），
+         * 领队在前，队员接在后面、照原来的先后；不在协作里的照旧。拖着排的时候只挪领队：队员跟着它
+         */
+        fun <T> swarmed(items: List<T>, swarm: (T) -> SwarmTag?): List<T> {
+            val lead = HashMap<String, Int>()
+            val rest = HashMap<String, MutableList<Int>>()
+            for ((i, x) in items.withIndex()) {
+                val t = swarm(x) ?: continue
+                if (!t.worker && t.id !in lead) lead[t.id] = i else rest.getOrPut(t.id) { ArrayList() }.add(i)
+            }
+            val out = ArrayList<T>()
+            for ((i, x) in items.withIndex()) {
+                val t = swarm(x)
+                if (t == null) {
+                    out.add(x)
+                    continue
+                }
+                if ((lead[t.id] ?: rest[t.id]?.first()) != i) continue
+                lead[t.id]?.let { out.add(items[it]) }
+                rest[t.id]?.forEach { out.add(items[it]) }
+            }
+            return out
+        }
     }
 }

@@ -1,0 +1,402 @@
+//! 队员最后一轮的回复：从三种工具自己的会话记录里读（通知只有一行，只当「这一轮结束了」的信号）。模型检测的 `*_look`
+//! （fingerprint/sample.rs）只读第一轮，这里另写最后一轮的读法；怎么找到记录照它们：
+//! - Claude Code：`<配置目录>/projects/<工作目录换成 - 的样子>/<会话编号>.jsonl`（队员起的时候带 `--session-id`）
+//! - Codex：`<CODEX_HOME>/sessions/年/月/日/rollout-…-<thread-id>.jsonl`（thread-id 是 notify 带来的，宿主记着；没有时照工作目录找）
+//! - agy：`<gemini_dir>/antigravity-cli/brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl`（同上；没有时照开场白里的记号找）
+
+use crate::cmd::fingerprint::sample::{classify, claude_slug};
+use crate::core::model::cdir;
+use crate::core::tool::{tools, Using};
+use crate::py::fs;
+use crate::py::json;
+use crate::py::obj::{Dict, V};
+use crate::py::path;
+use crate::py::time::{strftime_local, strftime_utc, time};
+
+/// 最后一轮的回复
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reply {
+    /// 回复的全文（这一轮最后一段话：最后一次用工具以后说的）
+    pub text: String,
+    /// 这一轮出错了：工具记下的说明
+    pub failed: Option<String>,
+    /// 出错的是额度用完了（`classify`）
+    pub limit: bool,
+    /// 这一轮还没完（记录里还在往下写）
+    pub open: bool,
+}
+
+impl Reply {
+    fn failed(message: String) -> Reply {
+        let limit = classify(&message) == "limit";
+        Reply { failed: Some(message), limit, ..Reply::default() }
+    }
+}
+
+fn lines_of(file: &str) -> Vec<Dict> {
+    let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
+    text.lines().filter_map(|l| json::loads(l).ok()?.as_dict()).collect()
+}
+
+fn texts(blocks: &[V]) -> String {
+    blocks
+        .iter()
+        .filter_map(|b| b.as_dict())
+        .filter(|b| b.str("type").as_deref() == Some("text"))
+        .filter_map(|b| b.str("text"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Claude Code 的会话记录：最后一次 user（交进来的话、工具的结果）以后 assistant 说的正文；API 出错（额度用完也是）记成
+/// `isApiErrorMessage` 的一条（2.1.339 实测：`model` 是 `<synthetic>`）。system 的 `turn_duration` 是这一轮完了
+pub fn claude_last(entries: &[Dict]) -> Option<Reply> {
+    let mut r: Option<Reply> = None;
+    for d in entries {
+        match d.str("type").as_deref() {
+            Some("user") if !d.truthy("isMeta") => r = Some(Reply { open: true, ..Reply::default() }),
+            Some("assistant") => {
+                let m = d.dict("message").unwrap_or_default();
+                let blocks = m.list("content").map(|l| l.items()).unwrap_or_default();
+                if d.truthy("isApiErrorMessage") {
+                    r = Some(Reply::failed(texts(&blocks)));
+                    continue;
+                }
+                let one = r.get_or_insert_with(|| Reply { open: true, ..Reply::default() });
+                let said = texts(&blocks);
+                if !said.trim().is_empty() {
+                    if !one.text.is_empty() {
+                        one.text.push_str("\n\n");
+                    }
+                    one.text.push_str(&said);
+                }
+            }
+            Some("system") if d.str("subtype").as_deref() == Some("turn_duration") => {
+                if let Some(one) = r.as_mut() {
+                    one.open = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// Codex 的会话记录（rollout）：最后一个 `task_started` 以后；`task_complete` 是这一轮完了（`last_agent_message`，额度用完时是 null、
+/// 带着 `error`：0.174.0 实测），`error`、`turn_aborted` 是出错了
+pub fn codex_last(entries: &[Dict]) -> Option<Reply> {
+    let mut r: Option<Reply> = None;
+    for d in entries {
+        let p = d.dict("payload").unwrap_or_default();
+        match (d.str("type").as_deref(), p.str("type").as_deref()) {
+            (Some("event_msg"), Some("task_started")) => r = Some(Reply { open: true, ..Reply::default() }),
+            (Some("response_item"), Some("message")) if p.str("role").as_deref() == Some("assistant") => {
+                let parts = p.list("content").map(|l| l.items()).unwrap_or_default();
+                let said: String =
+                    parts.iter().filter_map(|b| b.as_dict()?.str("text")).map(|s| s.to_string()).collect::<Vec<_>>().join("");
+                let one = r.get_or_insert_with(|| Reply { open: true, ..Reply::default() });
+                if !said.trim().is_empty() {
+                    one.text = said; // 最后一条为准：前面的是用工具之间说的
+                }
+            }
+            (Some("event_msg"), Some("task_complete")) => {
+                let error = p.dict("error").map(|e| e.str("message").map(|m| m.to_string()).unwrap_or_default());
+                let limit = p.dict("error").is_some_and(|e| e.str("codex_error_info").as_deref() == Some("usage_limit_exceeded"));
+                let last = p.str("last_agent_message").map(|s| s.to_string()).filter(|s| !s.trim().is_empty());
+                let one = r.get_or_insert_with(Reply::default);
+                one.open = false;
+                if let Some(t) = last {
+                    one.text = t;
+                }
+                if let Some(e) = error {
+                    one.limit = limit || classify(&e) == "limit";
+                    one.failed = Some(if e.is_empty() { "这一轮出错了".into() } else { e });
+                }
+            }
+            (Some("event_msg"), Some("error")) => {
+                let mut f = Reply::failed(p.str("message").map(|s| s.to_string()).unwrap_or_default());
+                f.text = r.map(|x| x.text).unwrap_or_default();
+                r = Some(f);
+            }
+            (Some("event_msg"), Some("turn_aborted")) => {
+                let one = r.get_or_insert_with(Reply::default);
+                one.open = false;
+                one.failed = Some("这一轮被打断了".into());
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// agy 的对话记录：最后一个 USER_INPUT 以后的 PLANNER_RESPONSE：`DONE` 的是回复（最后一条有字的为准），`RUNNING` 是还在干，
+/// 别的状态是出错了
+pub fn agy_last(entries: &[Dict]) -> Option<Reply> {
+    let mut r: Option<Reply> = None;
+    for d in entries {
+        match d.str("type").as_deref() {
+            Some("USER_INPUT") => r = Some(Reply { open: true, ..Reply::default() }),
+            Some("PLANNER_RESPONSE") => {
+                let one = r.get_or_insert_with(|| Reply { open: true, ..Reply::default() });
+                let content = d.str("content").map(|s| s.to_string()).unwrap_or_default();
+                match d.str("status").as_deref() {
+                    Some("DONE") => {
+                        if !content.trim().is_empty() {
+                            one.text = content;
+                        }
+                        one.open = d.list("tool_calls").is_some_and(|l| !l.is_empty());
+                        // 用了工具：后面还有
+                    }
+                    Some("RUNNING") | None => one.open = true,
+                    Some(other) => {
+                        let mut f = Reply::failed(format!("{other} {content}").trim().to_string());
+                        f.text.clone_from(&one.text);
+                        *one = f;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// 去哪找一个队员的会话记录
+pub struct Where<'a> {
+    pub tool: &'a str,
+    pub key: &'a str,
+    /// 它干活的文件夹
+    pub dir: &'a str,
+    /// Claude Code 的会话编号（`--session-id`）
+    pub session: &'a str,
+    /// 宿主记下的、通知带来的会话编号（Codex 的 thread-id、agy 的 conversation_id；还没有是空的）
+    pub reference: &'a str,
+    /// 开场白里的记号（找 Codex、agy 的记录时认它）
+    pub marker: &'a str,
+    /// 队员什么时候起的
+    pub since: f64,
+}
+
+/// 这个工具的配置目录（`cdir`）
+fn conf(tool: &str, key: &str) -> Option<String> {
+    let t = tools().iter().find(|t| t.name == tool)?;
+    let _u = Using::tool(t);
+    Some(cdir(key))
+}
+
+fn listdir(d: &str) -> Vec<String> {
+    fs::listdir_sorted(d).unwrap_or_default()
+}
+
+/// 开场白里的记号：找 Codex、agy 队员的会话记录时认它（开场白的第一行）
+pub fn marker(id: &str, name: &str) -> String {
+    format!("cca 协作 {} · 队员 {}", &id[..8.min(id.len())], name)
+}
+
+/// 协作的队员这一轮出错停下了：是不是额度用完（宿主照它给 `turn` 记 `limit`，界面 App、手机照它显示「额度用完」，不用解析通知的字）。
+/// 和领队读回复的是同一套（`read`）；还找不到记录、记录里这一轮还没写完是 None（宿主过一会儿再看）
+pub fn limit_of(id: &str, name: &str, reference: &str) -> Option<bool> {
+    let sw = super::state::load(id)?;
+    let w = sw.workers.iter().rev().find(|w| w.name == name)?;
+    let r = read(&Where {
+        tool: &w.tool,
+        key: &w.key,
+        dir: &w.dir,
+        session: &w.session,
+        reference,
+        marker: &marker(id, name),
+        since: w.since,
+    })?;
+    (!r.open).then_some(r.limit)
+}
+
+/// 队员最后一轮的回复；找不到记录（还没写、工具换了存法）是 None
+pub fn read(w: &Where) -> Option<Reply> {
+    let home = conf(w.tool, w.key)?;
+    match w.tool {
+        "claude" => {
+            let projects = path::join(&home, "projects");
+            let name = format!("{}.jsonl", w.session);
+            let mut guesses = vec![claude_slug(w.dir), claude_slug(&path::realpath(w.dir))];
+            guesses.dedup();
+            let file =
+                guesses.iter().map(|g| path::join_all(&[&projects, g, &name])).find(|p| path::isfile(p)).or_else(|| {
+                    listdir(&projects).iter().map(|d| path::join_all(&[&projects, d, &name])).find(|p| path::isfile(p))
+                })?;
+            claude_last(&lines_of(&file))
+        }
+        "codex" => codex_last(&lines_of(&codex_file(&home, w)?)),
+        "agy" => agy_last(&lines_of(&agy_file(&home, w)?)),
+        _ => None,
+    }
+}
+
+/// Codex 放这个队员会话记录的那一份：有 thread-id 时照文件名，没有时照开场白里的记号（工作目录也要对）找最新的
+fn codex_file(home: &str, w: &Where) -> Option<String> {
+    let sessions = path::join(home, "sessions");
+    let mut days: Vec<String> = Vec::new();
+    let mut t = w.since - 86400.0;
+    while t <= time() + 86400.0 {
+        for day in [strftime_local("%Y/%m/%d", t), strftime_utc("%Y/%m/%d", t)] {
+            let d = path::join(&sessions, &day);
+            if !days.contains(&d) {
+                days.push(d);
+            }
+        }
+        t += 86400.0;
+    }
+    let mut found: Vec<String> = Vec::new();
+    for d in &days {
+        for n in listdir(d) {
+            if !n.starts_with("rollout-") || !n.ends_with(".jsonl") {
+                continue;
+            }
+            let p = path::join(d, &n);
+            if !w.reference.is_empty() {
+                if n.ends_with(&format!("-{}.jsonl", w.reference)) {
+                    return Some(p);
+                }
+                continue;
+            }
+            found.push(p);
+        }
+    }
+    let here = path::realpath(w.dir);
+    found
+        .into_iter()
+        .filter(|p| {
+            let entries = lines_of(p);
+            let meta_cwd = entries.first().and_then(|m| m.dict("payload")).and_then(|m| m.str("cwd"));
+            meta_cwd.is_some_and(|c| path::realpath(&c) == here) && marked(&entries, w.marker, "codex")
+        })
+        .max_by(|a, b| mtime(a).total_cmp(&mtime(b)))
+}
+
+/// agy 放这个队员对话记录的那一份：有 conversation_id 时照它，没有时照开场白里的记号找（队员起了以后才有的那几个对话里）
+fn agy_file(home: &str, w: &Where) -> Option<String> {
+    let brain = path::join_all(&[home, "antigravity-cli", "brain"]);
+    let log = |c: &str| path::join_all(&[&brain, c, ".system_generated", "logs", "transcript_full.jsonl"]);
+    if !w.reference.is_empty() {
+        let f = log(w.reference);
+        return path::isfile(&f).then_some(f);
+    }
+    listdir(&brain)
+        .iter()
+        .map(|c| log(c))
+        .filter(|f| mtime(f) >= w.since - 5.0)
+        .filter(|f| marked(&lines_of(f), w.marker, "agy"))
+        .max_by(|a, b| mtime(a).total_cmp(&mtime(b)))
+}
+
+fn mtime(p: &str) -> f64 {
+    std::fs::metadata(p).map(|m| crate::py::shutil::st_mtime(&m)).unwrap_or(0.0)
+}
+
+/// 记录里头一句交进去的话带着开场白里的记号
+fn marked(entries: &[Dict], marker: &str, tool: &str) -> bool {
+    if marker.is_empty() {
+        return false;
+    }
+    for d in entries {
+        let said = match tool {
+            "codex" => {
+                let p = d.dict("payload").unwrap_or_default();
+                if d.str("type").as_deref() != Some("response_item") || p.str("role").as_deref() != Some("user") {
+                    continue;
+                }
+                let parts = p.list("content").map(|l| l.items()).unwrap_or_default();
+                parts.iter().filter_map(|b| b.as_dict()?.str("text")).map(|s| s.to_string()).collect::<Vec<_>>().join("")
+            }
+            _ => {
+                if d.str("type").as_deref() != Some("USER_INPUT") {
+                    continue;
+                }
+                d.str("content").map(|s| s.to_string()).unwrap_or_default()
+            }
+        };
+        if said.contains(marker) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn rows(lines: &[&str]) -> Vec<Dict> {
+        lines.iter().map(|l| json::loads(l).unwrap().as_dict().unwrap()).collect()
+    }
+
+    #[test]
+    fn claude_turns() {
+        // 两轮：第二轮用了工具，回复是最后一次工具结果以后说的；思考的那一条没有正文
+        let e = rows(&[
+            r#"{"type":"user","message":{"role":"user","content":"第一件"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"一做完了"}],"stop_reason":"end_turn"}}"#,
+            r#"{"type":"system","subtype":"turn_duration"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"第二件"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"想想"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"我看一下"},{"type":"tool_use","name":"Read"}],"stop_reason":"tool_use"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"…"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"改好了 a.rs"}],"stop_reason":"end_turn"}}"#,
+            r#"{"type":"system","subtype":"turn_duration"}"#,
+        ]);
+        let r = claude_last(&e).unwrap();
+        assert_eq!((r.text.as_str(), r.failed, r.open), ("改好了 a.rs", None, false));
+        // 额度用完：API 出错的那一条
+        let e = rows(&[
+            r#"{"type":"user","message":{"role":"user","content":"第三件"}}"#,
+            r#"{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your usage limit · resets 3pm"}]}}"#,
+        ]);
+        let r = claude_last(&e).unwrap();
+        assert!(r.limit && r.failed.as_deref().unwrap().contains("usage limit"), "{r:?}");
+        // 还在干：没有 turn_duration
+        let r = claude_last(&rows(&[r#"{"type":"user","message":{"role":"user","content":"x"}}"#])).unwrap();
+        assert!(r.open && r.text.is_empty());
+        assert_eq!(claude_last(&[]), None);
+    }
+
+    #[test]
+    fn codex_turns() {
+        let e = rows(&[
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"先看看"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"做完了"}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"做完了：改了 b.rs"}}"#,
+        ]);
+        let r = codex_last(&e).unwrap();
+        assert_eq!((r.text.as_str(), r.open, r.failed.is_none()), ("做完了：改了 b.rs", false, true));
+        // 0.174.0 额度用完的样子
+        let e = rows(&[
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"You've hit your usage limit.","codex_error_info":"usage_limit_exceeded"}}}"#,
+        ]);
+        let r = codex_last(&e).unwrap();
+        assert!(r.limit && !r.open, "{r:?}");
+        let r = codex_last(&rows(&[r#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"#])).unwrap();
+        assert_eq!(r.failed.as_deref(), Some("这一轮被打断了"));
+    }
+
+    #[test]
+    fn agy_turns() {
+        let e = rows(&[
+            r#"{"type":"USER_INPUT","content":"（cca 协作 01234567 · 队员 w2）做这个"}"#,
+            r#"{"type":"PLANNER_RESPONSE","status":"DONE","content":"我先看","tool_calls":[{"name":"view_file"}]}"#,
+            r#"{"type":"PLANNER_RESPONSE","status":"DONE","content":"改完了"}"#,
+        ]);
+        let r = agy_last(&e).unwrap();
+        assert_eq!((r.text.as_str(), r.open), ("改完了", false));
+        assert!(marked(&e, "cca 协作 01234567 · 队员 w2", "agy"));
+        assert!(!marked(&e, "cca 协作 01234567 · 队员 w3", "agy"));
+        let e = rows(&[
+            r#"{"type":"USER_INPUT","content":"x"}"#,
+            r#"{"type":"PLANNER_RESPONSE","status":"ERROR","content":"RESOURCE_EXHAUSTED"}"#,
+        ]);
+        let r = agy_last(&e).unwrap();
+        assert!(r.limit && r.failed.is_some(), "{r:?}");
+    }
+}

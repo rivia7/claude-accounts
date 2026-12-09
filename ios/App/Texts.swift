@@ -448,7 +448,57 @@ enum Texts {
     /// 结束会话之前问的那一句的说明
     static func endSessionWarning(_ s: RemoteSession) -> String {
         let what = cliProduct(s.info.tool).map { "电脑上的 \($0) 会被关掉" } ?? "电脑上的这个程序会被关掉"
-        return what + "，和关掉它的终端一样；没有保存的内容会丢失。"
+        // 多账号协作：结束领队就是结束整个协作（cca 结束它的全部队员），队员的改动都留着
+        let swarm = s.info.swarm.map {
+            $0.worker ? "它是多账号协作的队员：它的 worktree、分支和对话都留着，领队会看到它结束了。"
+                : "它是多账号协作的领队：队员会一起结束，它们的 worktree、分支和对话都留着。"
+        } ?? ""
+        return what + "，和关掉它的终端一样；没有保存的内容会丢失。" + swarm
+    }
+
+    // MARK: 多账号协作（说法照 Mac App 的 swarmTurn、swarmTurnHelp、swarmSummary）
+
+    /// 队员这一轮怎么样了（会话那一行里的标签）；宿主没说的（旧版的）、认不出的当在干活
+    static func swarmTurn(_ t: SwarmTurn?) -> String {
+        switch t?.state {
+        case .starting?: return "刚起来"
+        case .done?: return "做完了"
+        case .ask?: return "在等你"
+        case .failed?: return t?.limit == true ? "额度用完" : "出错了"
+        case .ended?: return t?.code.map { "已退出（\($0)）" } ?? "已退出"
+        case .working?, nil: return "在干活"
+        }
+    }
+
+    /// 读屏念的：这个状态是什么意思、该谁做什么（Mac App 标签的悬停说明）
+    static func swarmTurnHelp(_ t: SwarmTurn?) -> String {
+        switch t?.state {
+        case .starting?: return "队员刚起来，正要开始领队派的活"
+        case .done?: return "这一轮做完了，等领队看回复、派下一步"
+        case .ask?: return "在等你确认（跑命令这类）：接入它的会话去点，领队不能替你点"
+        case .failed?:
+            return t?.limit == true ? "这个账号的额度用完了，队员停下了：由领队决定换个账号接着做，还是等额度恢复"
+                : "这一轮出错停下了：领队会看到，接入它的会话可以看出了什么错"
+        case .ended?: return "队员里的程序已经退出"
+        case .working?, nil: return "队员在干活"
+        }
+    }
+
+    /// 一次协作的第一行（领队；领队不在列表里时是第一个队员）里的那一句（Mac App 的 swarmSummary）：「2 个队员 · 1 个在等你 · 1 个做完了」
+    /// （0 的不写）；领队不在列表里（它只在电脑上启动它的终端里，或者经别的配对）时先说一句
+    static func swarmSummary(_ workers: [SwarmTurn?], lead: Bool = true) -> String {
+        var parts = lead ? [] : ["领队不在列表里"]
+        guard !workers.isEmpty else { return (parts + ["还没有队员"]).joined(separator: " · ") }
+        parts.append("\(workers.count) 个队员")
+        let ask = workers.filter { $0?.state == .ask }.count
+        if ask > 0 { parts.append("\(ask) 个在等你") }
+        let limited = workers.filter { $0?.limit == true }.count
+        if limited > 0 { parts.append("\(limited) 个额度用完") }
+        let failed = workers.filter { $0?.state == .failed && $0?.limit != true }.count
+        if failed > 0 { parts.append("\(failed) 个出错了") }
+        let done = workers.filter { $0?.state == .done }.count
+        if done > 0 { parts.append("\(done) 个做完了") }
+        return parts.joined(separator: " · ")
     }
 
     /// 终端那一页顶上的那句话：连接的状态
@@ -493,6 +543,13 @@ enum Texts {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// 模板的「协作」（和 cca 的 `swarm_text`、Mac App 的 `Texts.templateSwarm` 一样的说法）：「协作：队员用 ChatGPT 个人、Gemini 工作（最多 4 个）」；
+    /// 圈的账号在那台电脑上都没了时说一句
+    static func templateSwarm(_ s: LaunchSwarm) -> String {
+        let who = s.accounts.isEmpty ? "圈的账号都不在了" : "队员用 " + s.accounts.map { "\(toolName($0.tool)) \($0.name)" }.joined(separator: "、")
+        return "协作：\(who)（最多 \(s.max) 个）"
+    }
+
     /// 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了）
     static func launchNoAccount(_ tool: String) -> String {
         "电脑上没有可用于这个模板的 \(toolName(tool)) 账号（账号需要经这个配对所在的服务器中转）。请在电脑上添加账号后再试"
@@ -516,6 +573,9 @@ enum Texts {
         case "busy": return "电脑上打开的会话太多，请先结束几个再试"
         case "rate": return "启动太频繁，请稍后再试"
         case "spawn": return "会话启动失败。可在电脑上运行 cca remote launcher log 查看原因"
+        case "swarm":
+            return picked ? "模板圈给队员的账号在电脑上都已不存在，或只剩选择的这个账号（领队的账号不能当队员）。请换一个账号，或在电脑上修改这个模板"
+                : "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
         default: return nonEmpty(text) ?? "启动失败（\(code)）"
         }

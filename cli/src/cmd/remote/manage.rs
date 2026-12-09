@@ -162,7 +162,7 @@ pub fn cmd_remote_end(args: &[String]) -> R<()> {
         }
     };
     if show {
-        crate::out!("{}\t{}", one.meta.sid, row(one));
+        crate::out!("{}\t{}{}", one.meta.sid, row(one), swarm_tail(one.meta.swarm.as_ref()));
         return Ok(());
     }
     let (dir, sock) = (local::dir(), format!("{}.sock", local::short(&one.meta.sid)));
@@ -284,7 +284,7 @@ fn host_in(up: &[i64], is_host: impl Fn(i64) -> bool, runs: impl Fn(&[i64]) -> b
 pub fn notify_host(sid: &str, note: &Note) -> Result<bool, i32> {
     let Ok(mut s) = local::connect(&local::dir(), &format!("{}.sock", local::short(sid))) else { return Err(65) };
     let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
-    if s.write_all(&local::frame(local::NOTIFY_REQ, &note.to_json())).is_err() {
+    if s.write_all(&local::frame(local::NOTIFY_REQ, &note.req_json())).is_err() {
         return Err(1);
     }
     // 等宿主读完再关（它读到这一帧、再读到头）：不然连接一关，没读的就丢了。它要回的话在关以前
@@ -310,6 +310,16 @@ pub fn topic_host(sid: &str, topic: &str) -> Result<(), i32> {
 }
 
 /// 列表里一行的最后：会话的内容简介（有才有）
+/// `remote-end --show` 那一行后面（bash 拿去问要不要结束）：多账号协作的领队、队员。结束领队就是结束整个协作——它的 `run_account`
+/// 收尾时 `py swarm-end` 结束全部队员（被强行结束的话，队员的宿主看到领队的 cca 不在了也自己结束，docs/dev/swarm.md）
+pub(super) fn swarm_tail(tag: Option<&local::SwarmTag>) -> String {
+    match tag {
+        Some(t) if t.worker => format!("  多账号协作的队员 {}：它的 worktree、分支和对话都留着", t.name),
+        Some(_) => "  多账号协作的领队：结束它，队员会一起结束（它们的 worktree、分支和对话都留着）".to_string(),
+        None => String::new(),
+    }
+}
+
 pub(super) fn topic_tail(topic: &str) -> String {
     if topic.is_empty() {
         String::new()
@@ -354,6 +364,9 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
             entry.set("can_image", s.image);
             // can_end：结束得了（`cca remote end`）：这台机器上的总是；别的机器上的看那边的宿主说没说（`far_entry`）
             entry.set("can_end", true);
+            // swarm：在哪一次多账号协作里、是领队还是哪个队员；turn：协作的队员这一轮怎么样了（不是队员、旧版的宿主是 null）
+            entry.set("swarm", swarm_v(s.meta.swarm.as_ref()));
+            entry.set("turn", s.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc())));
             sessions.push(entry);
         }
     }
@@ -433,7 +446,19 @@ pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
         "local_terminal" => V::None,
         "state" => far_state(f.online, f.busy), "access" => if f.view_only { "view" } else { "control" },
         "team" => team, "topic" => topic_v(&f.topic), "alias" => topic_v(&f.alias), "can_rename" => f.rename,
-        "can_image" => f.image, "can_end" => f.end
+        "can_image" => f.image, "can_end" => f.end, "swarm" => swarm_v(f.swarm.as_ref()),
+        "turn" => f.turn.as_ref().map_or(V::None, |t| V::Dict(t.doc()))
+    }
+}
+
+/// 会话在哪一次多账号协作里（PROTOCOL 9.1 的 `swarm`）：编号、领队还是队员、队员的名字（领队的是 null）；不在协作里是 null
+fn swarm_v(tag: Option<&local::SwarmTag>) -> V {
+    match tag {
+        Some(s) => V::Dict(dict! {
+            "id" => s.id.as_str(), "role" => if s.worker { "worker" } else { "lead" },
+            "name" => if s.worker { V::from(s.name.as_str()) } else { V::None }
+        }),
+        None => V::None,
     }
 }
 
@@ -458,7 +483,15 @@ fn launcher_entry(l: &far::FarLauncher, all: &[peers::Peer]) -> Dict {
             // 那台机器上另外设的模型、思考强度、快速模式（3.9.5 起）：没设的、旧版的 cca 写的是 null
             "model" => Some(&*t.model).filter(|m| !m.is_empty()).map_or(V::None, V::from),
             "effort" => Some(&*t.effort).filter(|e| !e.is_empty()).map_or(V::None, V::from),
-            "fast" => t.fast.map_or(V::None, V::from)
+            "fast" => t.fast.map_or(V::None, V::from),
+            // 带着协作的：`{"max":N,"accounts":[{"tool","name"}…]}`，起的会话当领队；没有是 null
+            "swarm" => t.swarm.as_ref().map_or(V::None, |sw| {
+                let who = List::new();
+                for (tool, name) in &sw.accounts {
+                    who.push(dict! { "tool" => tool.as_str(), "name" => name.as_str() });
+                }
+                V::Dict(dict! { "max" => sw.max, "accounts" => V::List(who) })
+            })
         });
     }
     // accounts：起会话时能挑的账号（3.7.10 起）；那台机器上的 cca 是旧版（模板用它自己的账号）时是 null

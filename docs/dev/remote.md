@@ -70,6 +70,12 @@
   要说明里的 `end`，接上以后先说一个不算进窗口大小的 `HELLO` 再说 `END`，等到 `EXIT` 才返回；`--show` 那一行写着在哪台机器上），`remote list --json` 的 `can_end`
   照它给（Mac App 在这几行给「结束…」）。4.0.17 及以前的宿主只给远程启动的会话写 `end`、只转它们的 `END`：那边是旧版时终端里起的会话照旧只能在那台机器上
   结束（`end_far` 说 67），或者接进去让里面的程序自己退出
+- 多账号协作（2026-12-09，docs/dev/swarm.md）：领队的宿主带 `--swarm 编号:lead`（只是标上）；队员是无头的宿主带 `--swarm 编号:worker:名字`
+  （`host.rs` 的 `Worker`）：不按没人接入结束，跟着领队走（每 `LEAD_CHECK` 秒看一眼领队的 cca 还在不在，`CCA_SWARM_CHECK`），程序退出就收场；
+  记着这一轮怎么样了（`turn`：`SAY` 或打进回车 → working，通知带的 `kind` → done / ask / failed，退出 → ended；会话记录认出额度用完时带 `limit`）。
+  只在这台机器上的帧：`SAY`（领队往队员里打一句：只在它闲着——不是 working、ask、ended——时打，不收 `/`、`!` 开头的，开着括号粘贴时整句包成一次粘贴、过一会儿再回车，回 `SAID`）、`PEEK`（屏幕最近的输出）、
+  宿主 → 转接进程的 `TURN`（马上重封说明：`ALIAS_GAP`）；`bridge` 不转 `SAY`、`PEEK`。会话的说明、`remote list --json` 多 `swarm`、`turn`
+  （server/README.md「会话的说明」、PROTOCOL 9.1）；结束领队就是结束整个协作，`cca remote end` 问的那一行说（`manage.rs` 的 `swarm_tail`）
 - 宿主被强行结束、崩了：pty 关掉，客户端收到 SIGHUP，会话也就没了（要让会话比宿主活得久得另有一个常驻进程，没做）。万一 panic，main 的钩子先把终端从原始模式还原（`pty::restore_on_panic`；辅助程序是 `panic = "abort"`，`Drop` 不跑）
 - 列表、接入时怎么算一个会话还在（`local::sessions_in`）：socket 连得上、回了状态就是在；连上了却没回（宿主被挂起了、机器正忙）照说明文件列出来、标成没有回应，**它的文件不动**；只有确实没人在听（连接被拒、文件没了）才算不在了、清掉它留下的文件。`cca restore` 在还有会话时先停下（删掉 `~/.cca` 以后它们照样在跑，却再也接不上）
 - `cca codex remote …`、`cxa remote …` 不是这个命令：照旧当成给 codex 的参数（只有第一个参数是 `remote` 才是）
@@ -77,7 +83,7 @@
 - 通知推到接着的别的机器（`cca remote notify [--title 标题] [--subtitle 副标题] 正文`，`manage.rs` 的 `remote-notify`）：给会话里的钩子用
   （cca 自己带的钩子走的也是这一条路，见下一条；用户自己的钩子也可以调它：维护者本机的 `~/.claude/hooks/cca-notify-*.sh` 在 `osascript` 之后调它）。宿主不给客户端加环境变量，
   所以它照进程往上找（`parent_of`：macOS 的 `proc_pidinfo`，Linux 的 `/proc/进程号/stat`），哪一个是某个会话说明里的宿主进程号，就在那个会话的
-  socket 上说一个 `NOTIFY_REQ`（0x08，JSON `{title, subtitle, body}`）；不在哪个宿主里（远程会话没开、不是 cca 启动的，或者在会话里另起的一次没放进宿主的 cca 下面：下面「推到哪」的 `host_in`）退出码 65、什么都不说，
+  socket 上说一个 `NOTIFY_REQ`（0x08，JSON `{title, subtitle, body}`；三条通知的路径——Claude Code 的钩子、Codex 的 notify、agy 的 `agy-turn-wait`——另带 `kind`（done、ask、failed）和 `ref`（会话在它自己的记录里的编号），只给多账号协作的队员的宿主记这一轮：`host.rs` 的 `note_kind`，不出这台机器）；不在哪个宿主里（远程会话没开、不是 cca 启动的，或者在会话里另起的一次没放进宿主的 cca 下面：下面「推到哪」的 `host_in`）退出码 65、什么都不说，
   什么字都没有 64。宿主（`local::Note::parse`：去掉控制字符和看不见的排版字符，标题 64 个字、正文 240 个字；`NoteBudget`：一下子 5 条、之后每 3 秒一条；一模一样的一条 10 秒以内只推一次，`NOTE_SAME`）
   把它变成 `NOTIFY`（0x16）发给说过 HELLO 的各个接入方，启动它的终端不给（这台机器上的钩子自己会弹）。报自己状态的 Codex 的「做完了」
   等一会儿再定、可能咽下：咽下时回说的那一处一个 `NOTIFIED`（0x1a，没有内容：钩子也别弹，见下面「一轮做完了还停在等你决定上」），别的

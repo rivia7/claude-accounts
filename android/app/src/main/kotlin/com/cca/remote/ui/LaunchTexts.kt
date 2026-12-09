@@ -6,6 +6,7 @@ import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.LaunchAsk
+import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.model.AliasResetTeam
@@ -26,6 +27,15 @@ fun Texts.templateKnobs(t: LaunchTemplate): String =
         nonEmpty(t.effort)?.let { "思考强度 " + it },
         t.fast?.let { "快速模式 " + if (it) "开" else "关" },
     ).joinToString(" · ")
+
+/**
+ * 模板的「协作」（和 cca 的 swarm_text、Mac App 的 Texts.templateSwarm 一样的说法）：「协作：队员用 ChatGPT 个人、Gemini 工作（最多 4 个）」；
+ * 圈的账号在那台电脑上都没了时说一句
+ */
+fun Texts.templateSwarm(s: LaunchSwarm): String {
+    val who = if (s.accounts.isEmpty()) "圈的账号都不在了" else "队员用 " + s.accounts.joinToString("、") { toolName(it.tool) + " " + it.name }
+    return "协作：" + who + "（最多 " + s.max + " 个）"
+}
 
 /** 选着的模板没有能挑的账号（那台电脑上这个工具的账号都不经这个配对所在的服务器中转，或者都删了） */
 fun Texts.launchNoAccount(tool: String): String =
@@ -53,6 +63,12 @@ fun Texts.launchFailure(code: String, text: String, picked: Boolean = false): St
         "busy" -> "电脑上打开的会话太多，请先结束几个再试"
         "rate" -> "启动太频繁，请稍后再试"
         "spawn" -> "会话启动失败。可在电脑上运行 cca remote launcher log 查看原因"
+        "swarm" ->
+            if (picked) {
+                "模板圈给队员的账号在电脑上都已不存在，或只剩选择的这个账号（领队的账号不能当队员）。请换一个账号，或在电脑上修改这个模板"
+            } else {
+                "模板圈给队员的账号在电脑上都已不存在，或只剩模板自己的账号（领队的账号不能当队员）。请在电脑上修改这个模板"
+            }
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
         else -> nonEmpty(text) ?: ("启动失败（" + code + "）")
     }

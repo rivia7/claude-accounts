@@ -112,10 +112,11 @@ enum CcaCommand: Sendable, Hashable {
     case remoteTemplates
     /// 存一个模板（`cca remote template add --name … --tool … --dir … [--replace <编号>] [--model …] [--effort …] [--fast on|off] --args-line …`）：
     /// dir 是绝对路径，replace 是改的那一个的编号（新建是 nil）。model、effort、fast 是另外设的模型、思考强度、快速模式（nil 是不设，照工具自己的；
-    /// 模板的文档里有 `choices` 时才给：旧版 cca 不认）。账号不在模板里（3.7.10 起：起会话时挑）、模板不分 Team（不给 --team）。
-    /// cca 校验（文件夹在不在，参数能不能起交互的会话，模型这几项对不对、和参数重不重复），不行时 `fail` 说原因
+    /// 模板的文档里有 `choices` 时才给：旧版 cca 不认）。swarmAllow、swarmMax：「协作」圈给队员的账号（`工具:账号的编号`）、最多几个队员
+    /// （`--swarm-allow`、`--swarm-max`，要 `hello.swarm`；nil、空的是不带协作）。账号不在模板里（3.7.10 起：起会话时挑）、模板不分 Team（不给 --team）。
+    /// cca 校验（文件夹在不在，参数能不能起交互的会话，模型这几项对不对、和参数重不重复，圈的账号在不在），不行时 `fail` 说原因
     case remoteTemplateSave(name: String, tool: ToolID, dir: String, argsLine: String, replace: String?, model: String? = nil, effort: String? = nil,
-                            fast: Bool? = nil)
+                            fast: Bool? = nil, swarmAllow: [String]? = nil, swarmMax: Int? = nil)
     /// 删掉一个模板（`cca remote template rm <编号>`）。
     case remoteTemplateRemove(id: String)
     /// 这台手机能不能用这台 Mac 上的模板新建会话（`cca remote allow <配对的 id> launch on|off`）：打开时 cca 先发 `consent.remote_launch`
@@ -129,6 +130,15 @@ enum CcaCommand: Sendable, Hashable {
     /// stdout 是 `RemoteLaunchStartDoc`；那台机器不起时 `fail` 说原因。account：挑的账号（`peer_launchers[].accounts[].id`；那台机器上的
     /// cca 是旧版时是 nil）。要 `hello.remote_launch_machines`。
     case remoteStart(peer: String, template: String, digest: String, cols: Int, rows: Int, line: String?, account: String? = nil)
+    /// 这台 Mac 上的多账号协作（`cca swarm list --json`，PROTOCOL 9.6）：只读、不联网（问一遍各队员的会话宿主）。要 `hello.swarm`。
+    /// 和工具无关，没有前缀。
+    case swarmList
+    /// 结束整个协作或者一个队员（`cca swarm stop <协作的编号> [<队员的名字>]`，9.6）：等于关掉它们的终端，worktree、分支留着。cca 先发
+    /// `consent.swarm_stop`（范围是协作的编号，一个队员时是「编号:名字」），同意了重跑才结束。要 `hello.swarm`。
+    case swarmStop(id: String, worker: String?)
+    /// 清掉结束了的协作留下的 worktree 和分支（`cca swarm clean <协作的编号>`，9.6；有没提交的改动、有新提交的留着）：cca 先发
+    /// `consent.swarm_clean`。还在进行的 cca 直接 `fail`。要 `hello.swarm`。
+    case swarmClean(id: String)
     /// 一个 Team 的设备和配置（`cca team devices <Team> --json`，PROTOCOL 4.14；只有管理员的设备问得到）：和服务器对一遍，可能发布。
     /// auto：这一页看得见时自己查的（低优先级）
     case teamDevices(team: String, auto: Bool)
@@ -183,7 +193,7 @@ enum CcaCommand: Sendable, Hashable {
              .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped: return nil
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .swarmList, .swarmStop, .swarmClean: return nil
         }
     }
 
@@ -196,7 +206,7 @@ enum CcaCommand: Sendable, Hashable {
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
-             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped: return nil
+             .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .swarmList, .swarmStop, .swarmClean: return nil
         }
     }
 
@@ -266,11 +276,13 @@ enum CcaCommand: Sendable, Hashable {
         case .remoteEnd(let session): return ["remote", "end", session]
         case .remoteRename(let session, let alias): return ["remote", "rename", session, alias]
         case .remoteTemplates: return ["remote", "template", "list", "--json"]
-        case .remoteTemplateSave(let name, let tool, let dir, let argsLine, let replace, let model, let effort, let fast):
+        case .remoteTemplateSave(let name, let tool, let dir, let argsLine, let replace, let model, let effort, let fast, let swarmAllow, let swarmMax):
             // 参数是弹层里的那一行字，原样交给 cca 拆（照 shell 的写法；拆不开的 cca 说原因）：放在最后，没有参数也写。模板不分 Team：不给 --team
+            let swarm = swarmAllow.flatMap { $0.isEmpty ? nil : $0 }
+                .map { ["--swarm-allow", $0.joined(separator: ",")] + (swarmMax.map { ["--swarm-max", String($0)] } ?? []) } ?? []
             return ["remote", "template", "add", "--name", name, "--tool", tool.rawValue, "--dir", dir]
                 + (replace.map { ["--replace", $0] } ?? []) + (model.map { ["--model", $0] } ?? []) + (effort.map { ["--effort", $0] } ?? [])
-                + (fast.map { ["--fast", $0 ? "on" : "off"] } ?? []) + ["--args-line", argsLine]
+                + (fast.map { ["--fast", $0 ? "on" : "off"] } ?? []) + swarm + ["--args-line", argsLine]
         case .remoteTemplateRemove(let id): return ["remote", "template", "rm", id]
         case .remoteLaunch(let peer, let on): return ["remote", "allow", peer, "launch", on ? "on" : "off"]
         case .remoteManage(let peer, let on): return ["remote", "allow", peer, "manage", on ? "on" : "off"]
@@ -295,6 +307,9 @@ enum CcaCommand: Sendable, Hashable {
         case .teamDropped(let delete, let accounts): return ["team", "dropped", delete ? "delete" : "keep"] + accounts
         case .teamExport(let team, let path): return ["team", "export", team, path, "--force"]
         case .teamImport(let team, let path): return ["team", "import", team, path]
+        case .swarmList: return ["swarm", "list", "--json"]
+        case .swarmStop(let id, let worker): return ["swarm", "stop", id] + (worker.map { [$0] } ?? [])
+        case .swarmClean(let id): return ["swarm", "clean", id]
         }
     }
 
@@ -333,6 +348,9 @@ enum CcaCommand: Sendable, Hashable {
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamDropped: return 180   // 改完账号表马上照它对一遍，可能同步路由器
         case .teamExport: return 30   // 只读管理员这边的配置、写一个文件
         case .teamImport: return 240   // 新的节点定义先拿内核校验（可能要先下载内核），再发布、对账号表
+        case .swarmList: return 30   // 问一遍这台 Mac 上各队员的会话宿主
+        case .swarmStop: return 40   // 结束队员（各等宿主收场），在会话宿主里的领队也结束
+        case .swarmClean: return 120   // 删 git worktree、分支
         }
     }
 
@@ -345,8 +363,8 @@ enum CcaCommand: Sendable, Hashable {
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold,
              .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage,
-             .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return false
-        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped: return true   // 改账号表、同步路由器：半路杀掉会留下一半
+             .remoteStart, .teamDevices, .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport, .swarmList, .swarmStop: return false
+        case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped, .swarmClean: return true   // 改账号表、同步路由器、删 worktree：半路杀掉会留下一半
         }
     }
 
@@ -371,10 +389,10 @@ enum CcaCommand: Sendable, Hashable {
         case .costLine: return "cost-line"
         case .costReview: return "cost-review"
         case .fpThreshold: return "fp-threshold"
-        case .remoteList, .remoteTemplates: return nil   // AppModel 保证一次一个
+        case .remoteList, .remoteTemplates, .swarmList: return nil   // AppModel 保证一次一个
         case .remoteStart: return "remote-start"   // 在别的机器上起会话：一个接一个（那台机器的启动器 3 秒内只认同一台的一次），不和改配对表的排队
-        case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove:
-            return "remote"   // 改配对表、开关、模板、结束会话、改名：一个接一个
+        case .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename, .remoteLaunch, .remoteManage, .remoteTemplateSave, .remoteTemplateRemove, .swarmStop, .swarmClean:
+            return "remote"   // 改配对表、开关、模板、结束会话、改名、结束和清理协作：一个接一个
         case .teamDevices: return nil   // AppModel 保证一次一个
         case .teamInvite, .teamRevoke, .teamAdmin, .teamRename, .teamExport: return "team"   // 改管理员这边记着的设备、读它的配置：一个接一个
         case .teamSync, .teamLeave, .teamGrant, .teamMap, .teamAlias, .teamAliasLock, .teamForwarders, .teamMailOff, .teamPasswordOff, .teamImport, .teamDropped: return "router-sync"   // 账号表跟着变，可能同步路由器：和同步路由器排队

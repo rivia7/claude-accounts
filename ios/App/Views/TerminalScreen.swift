@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 一个会话的终端：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，可以重新接入。
 /// 返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里全屏显示、换一种接法（只看 / 操作：重新接入）、断开。
-/// 远程启动的会话另有「结束会话」（先问一句）。全屏显示（AppModel.terminalFullScreen）时导航栏、状态栏都收起来，只留终端和右上角的
+/// 结束得了的会话（能操作的）另有「结束会话」（先问一句）。全屏显示（AppModel.terminalFullScreen）时导航栏、状态栏都收起来，只留终端和右上角的
 /// 两个小按钮（FullScreenControls）
 /// iPad 分栏时不用这一页：终端在「远程会话」右边的格子里（TerminalDeck 的 TerminalPane，用这里的 TerminalStatusBar、TerminalMenu）
 struct TerminalScreen: View {
@@ -344,7 +344,7 @@ extension View {
         }
     }
 
-    /// 「结束会话」前问的那一句（远程启动的会话：电脑上的程序会被关掉）
+    /// 「结束会话」前问的那一句（电脑上的程序会被关掉；协作的领队：队员一起结束）
     func endSessionDialog(_ session: TerminalSession, isPresented: Binding<Bool>) -> some View {
         confirmationDialog("结束这个会话？", isPresented: isPresented, titleVisibility: .visible) {
             Button("结束会话", role: .destructive) { session.end() }

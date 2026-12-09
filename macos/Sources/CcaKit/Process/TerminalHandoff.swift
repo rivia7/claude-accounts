@@ -129,6 +129,17 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
         return h
     }
 
+    /// 开一次多账号协作（PROTOCOL 9.6）：在 directory 里运行 `cca [codex] swarm @领队 --allow 工具:账号的编号,… --max N`。cca 在终端里说明这次协作
+    /// （能用的账号、队员在哪改）、问同意，同意了领队在这个终端里开始；领队退出后留在 shell 里（接着看队员的分支、合并）。和别的 App 发起的命令一样
+    /// 用系统自带的终端
+    static func swarm(prefix: [String], lead: String, name: String, allow: [String], max: Int, directory: String) -> Handoff {
+        var h = Handoff(arguments: prefix + ["swarm", "@" + lead, "--allow", allow.joined(separator: ","), "--max", String(max)],
+                        title: "开协作：\(name) 当领队", message: "在终端里确认队员能用的账号，同意后领队在这个终端里开始。")
+        h.directory = directory
+        h.staysOpen = true
+        return h
+    }
+
     static func edit(prefix: [String]) -> Handoff {
         Handoff(arguments: prefix + ["edit"], title: "编辑 \(Texts.product(prefix.first.map(ToolID.init(rawValue:)) ?? .claude)) 账号表",
                 message: "在终端里用编辑器修改账号表，保存后 cca 会检查格式。", inApp: true, needsForms: true)

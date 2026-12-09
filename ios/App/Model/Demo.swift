@@ -59,6 +59,23 @@ final class DemoBackend: Backend {
                                   info: SessionInfo(machine: p.name, tool: "claude", name: "账号 2", cwd: "~/Projects/site", since: t - 86400 - 3600, viewOnly: false,
                                                     aid: DemoAccounts.aid(4), topic: "修复登录超时"),
                                   online: false, viewers: 0),
+                    // 一次多账号协作（终端里 cca swarm 开的）：Claude 的领队，ChatGPT、Gemini 的两个队员（一个做完了，一个在等你确认），
+                    // 队员在仓库里各自的 worktree 里
+                    RemoteSession(sid: DemoSwarm.lead,
+                                  info: SessionInfo(machine: p.name, tool: "claude", name: "账号 2", cwd: "~/Projects/site", since: t - 40 * 60, viewOnly: false,
+                                                    aid: DemoAccounts.aid(4), canEnd: true, topic: "把登录页改成新的设计",
+                                                    swarm: SwarmTag(id: DemoSwarm.id, worker: false)),
+                                  online: true, viewers: 0),
+                    RemoteSession(sid: DemoSwarm.workers[0],
+                                  info: SessionInfo(machine: p.name, tool: "codex", name: "副号", cwd: "~/Projects/site/.cca-swarm/5a1c2e3f-api",
+                                                    since: t - 32 * 60, viewOnly: false, aid: DemoAccounts.aid(6), canEnd: true, topic: "登录接口加上「记住我」",
+                                                    swarm: SwarmTag(id: DemoSwarm.id, worker: true, name: "api"), turn: SwarmTurn(state: .done, at: t - 3 * 60)),
+                                  online: true, viewers: 0),
+                    RemoteSession(sid: DemoSwarm.workers[1],
+                                  info: SessionInfo(machine: p.name, tool: "agy", name: "Gemini", cwd: "~/Projects/site/.cca-swarm/5a1c2e3f-styles",
+                                                    since: t - 31 * 60, viewOnly: false, canEnd: true, topic: "照新设计改登录页的样式",
+                                                    swarm: SwarmTag(id: DemoSwarm.id, worker: true, name: "styles"), turn: SwarmTurn(state: .ask, at: t - 60)),
+                                  online: true, viewers: 0),
                 ]
             default:
                 sessions = []
@@ -75,8 +92,10 @@ final class DemoBackend: Backend {
         try? await Task.sleep(for: .milliseconds(900))
         guard launcher.usable else { return .failed(RemoteFailure("nohost")) }
         let sid = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        // 带着「协作」的模板：起的会话是领队（还没有队员）
         let info = SessionInfo(machine: peer.name, tool: template.tool, name: account?.name ?? template.account, cwd: template.dir,
-                               since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? template.aid, canEnd: true)
+                               since: Date().timeIntervalSince1970, viewOnly: false, aid: account?.aid ?? template.aid, canEnd: true,
+                               swarm: template.swarm == nil ? nil : SwarmTag(id: String(sid.prefix(16)), worker: false))
         launched.append((peer.pid, RemoteSession(sid: sid, info: info, online: true, viewers: 0), line))
         return .launched(sid: sid)
     }
@@ -219,7 +238,8 @@ final class DemoBackend: Backend {
     private func dressed(_ s: RemoteSession) -> RemoteSession {
         let i = s.info
         let info = SessionInfo(machine: i.machine, tool: i.tool, name: i.name, cwd: i.cwd, since: i.since, viewOnly: i.viewOnly, aid: i.aid,
-                               canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true)
+                               canEnd: i.canEnd, topic: i.topic, alias: aliases[s.sid] ?? i.alias, canRename: true, canImage: true,
+                               swarm: i.swarm, turn: i.turn)
         return RemoteSession(sid: s.sid, info: info, online: s.online, viewers: s.viewers, busy: s.busy)
     }
 
@@ -236,7 +256,12 @@ final class DemoBackend: Backend {
         let mine = launched.first { $0.session.sid == session.sid }
         let l = DemoLink(session: session, readOnly: readOnly || session.info.viewOnly, launched: mine != nil, line: mine?.line)
         let sid = session.sid
-        l.ended = { [weak self] in self?.ended.insert(sid) }
+        let lead = session.info.swarm?.worker == false
+        l.ended = { [weak self] in
+            self?.ended.insert(sid)
+            // 结束领队就是结束整个协作：队员一起结束（和电脑上的 cca 一样）
+            if lead { self?.ended.formUnion(DemoSwarm.workers) }
+        }
         return l
     }
 
@@ -250,7 +275,14 @@ final class DemoBackend: Backend {
     func syncNoteKeys() {}
 }
 
-/// 演示的「新建会话」：工作室的 Mac mini 上写好了三个模板（两个能带开场白），起的时候挑账号（Claude Code 的有工作、备用、API 三个，
+/// 演示的多账号协作（MacBook Air 上的）：协作的编号、领队和两个队员的会话编号
+enum DemoSwarm {
+    static let id = "5a1c2e3f4b6d7e80"
+    static let lead = String(repeating: "6", count: 32)
+    static let workers = [String(repeating: "7", count: 32), String(repeating: "8", count: 32)]
+}
+
+/// 演示的「新建会话」：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」），起的时候挑账号（Claude Code 的有工作、备用、API 三个，
 /// Codex 的只有个人：替人选好），MacBook Air 的启动器不在线
 enum DemoLaunch {
     static func launcher(_ p: Peer) -> HostLauncher? {
@@ -259,7 +291,9 @@ enum DemoLaunch {
             let t = [
                 LaunchTemplate(id: "0a1b2c3d", digest: "0123456789abcdef", name: "修 api 的 bug", tool: "claude", account: "启动时选账号",
                                aid: "", dir: "~/srv/api", args: "--append-system-prompt '说中文'", line: true,
-                               model: "opus", effort: "high"),
+                               model: "opus", effort: "high",
+                               swarm: LaunchSwarm(max: 3, accounts: [.init(tool: "codex", name: "个人"), .init(tool: "claude", name: "备用"),
+                                                                     .init(tool: "claude", name: "API")])),
                 LaunchTemplate(id: "1b2c3d4e", digest: "123456789abcdef0", name: "整理笔记", tool: "codex", account: "个人",
                                aid: DemoAccounts.aid(2), dir: "~/notes", args: "", line: true, fast: true),
                 LaunchTemplate(id: "2c3d4e5f", digest: "23456789abcdef01", name: "看看网站", tool: "claude", account: "启动时选账号",

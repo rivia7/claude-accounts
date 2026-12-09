@@ -57,6 +57,8 @@
 | 远程启动带开场白（`line`） | ✓（`-- 开场白`） | ✓（同左） | ✓（`--prompt-interactive=开场白`，launch.md） |
 | 模板另外设模型、思考强度（3.9.5 起，launch.md「模型、思考强度、快速模式」） | ✓（`--model`、`--effort`） | ✓（`-m`、`-c model_reasoning_effort=…`） | ✓（`--model`、`--effort`） |
 | 模板另外设快速模式 | ✓（`--fast-mode on\|off`） | ✓（`-c service_tier=…`） | ✗（agy 没有快速模式：`Tool.has_fast` 是 false，`choices.agy.fast` 是 false，App 不给这一项，`--fast` 说「Antigravity 没有快速模式」） |
+| 多账号协作：当领队（`cca swarm`，swarm.md：cca 注入派活的 MCP 工具；手机经带「协作」的模板开） | ✓（`--mcp-config=`，免确认的 `--allowedTools`） | ✓（`-c mcp_servers.cca_swarm.*`，工具不用批准） | ✗（见「做不了的」：MCP 只从共享的配置读） |
+| 多账号协作：当队员（那个账号自己的会话，在自己的 worktree 里；改文件不问、命令等你；额度用完就停下） | ✓（`--permission-mode default` 加 worktree 的 `Edit`；额度用完照 `StopFailure` 钩子、会话记录认） | ✓（沙箱里的命令直接跑，出沙箱才问：见「做不了的」；额度用完照 OSC 7501 的 `error`、会话记录认） | ✓（`--mode accept-edits`；worktree 经 `--settings` 的 `trustedWorkspaces` 信任；额度用完的样子离线看不到，照出错和 `classify` 认，真账号上还没核对） |
 | Team：账号表、别名、固定节点、给了马上加进来 | ✓ | ✓（马上加进来：3.7.13 起） | ✓（同左） |
 | Team：恢复默认别名（在几个 Team 里时选用哪个的，以后跟着它改） | ✓ | ✓ | ✓（没有启动器要跟着改名） |
 | 配置向导、`cca install` 先问加哪种 | ✓ | ✓ | ✓ |
@@ -85,6 +87,11 @@
 - **Antigravity 的快速模式**（远程启动的模板，3.9.5 起）：agy 1.5.22 没有快速模式（没有 `--fast-mode` 这类参数、设置），模板只能设模型、思考强度（`Tool.has_fast` 是 false，
   `cca remote template add --fast` 说「Antigravity 没有快速模式」，App 的弹层里写着这一句）。agy 加了再补
 - **Antigravity 的折合金额认账号、套餐**：会话库里没有账号的身份，只认得出经 cca 启动的那几次运行（不经 cca 的算认不出账号；同一个账号同一秒起的几个 agy 共用一份日志、互相盖掉，交互的会话靠状态栏记下的会话补上，打印模式、ACP 只能靠日志里剩下的）；套餐 1.5 起只有交互会话的状态栏给。都是上游给的信息不够，cca 已经尽量补了（cost.md、accounts.md「agy 的套餐」）
+- **Antigravity 当多账号协作的领队**（2026-12-09，swarm.md「实测」）：agy 1.5.26 的 `--settings` 不收 `mcpServers`，MCP 服务只从
+  `<gemini_dir>/config/mcp_config.json` 读，这个文件经 `AGY_SHARED` 共享（改它就是改所有会话的），工作目录、`--add-dir` 里的都不读。
+  `cca agy swarm` 说「Antigravity 当不了领队」，Antigravity 的模板带「协作」说「Antigravity 当不了协作的领队」；能当队员。agy 能从启动参数加 MCP 服务了再补
+- **Codex 队员「每个命令都先问」**（第 7 条，swarm.md「放行程度」）：0.174 的 `-a` 只剩 `on-request`、`never`，`untrusted` 起不来；沙箱里的命令
+  （worktree 可写、不联网）直接跑，要出沙箱才问。队员不加 `-s`（加了 cca 的凭证防护就让路）。Codex 再给出逐条确认的办法再改
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补
 - **Codex 0.172 以前的底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；cca 只加上下文和 5 小时、每周的额度，金额在 App、手机、`cca remote list` 和结束时那一句里说。0.172 起用它的实验功能「自定义状态栏」补上了（2026-12-02，cost.md「Codex 的自定义底栏」：cca 的 MCP 服务画整条底栏，只有本次金额、上下文和额度那一段，`omit_tools_from` 让模型看不到这个服务）

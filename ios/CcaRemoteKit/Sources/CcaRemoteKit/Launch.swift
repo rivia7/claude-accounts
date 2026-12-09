@@ -30,9 +30,11 @@ public struct LaunchTemplate: Sendable, Equatable, Hashable, Identifiable {
     public let model: String
     public let effort: String
     public let fast: Bool?
+    /// 带着「协作」的模板（说明里的 sw）：起的会话当多账号协作的领队；普通的模板、那台电脑上的 cca 是旧版的是 nil
+    public let swarm: LaunchSwarm?
 
     public init(id: String, digest: String, name: String, tool: String, account: String, aid: String = "", dir: String, args: String,
-                line: Bool, model: String = "", effort: String = "", fast: Bool? = nil) {
+                line: Bool, model: String = "", effort: String = "", fast: Bool? = nil, swarm: LaunchSwarm? = nil) {
         self.id = id
         self.digest = digest
         self.name = name
@@ -45,10 +47,51 @@ public struct LaunchTemplate: Sendable, Equatable, Hashable, Identifiable {
         self.model = model
         self.effort = effort
         self.fast = fast
+        self.swarm = swarm
     }
 
     /// 模板的工具只能是这几个
     static let tools: Set<String> = ["claude", "codex", "agy"]
+}
+
+/// 模板的「协作」（启动器的说明里的 sw：`{"m":最多几个队员,"a":[{"k":工具,"n":短名字}…]}`）。只是给人看的：队员用哪些账号是那台电脑上的模板定的，
+/// 起会话时手机挑不了（领队自己挑）。m 不在 1～maxLimit、没有 a 的当没有；a 里不认识的工具、没有名字的那一项不要，最多看 accountsMax 项
+/// （和辅助程序 far.rs 的 FarSwarm 一样）
+public struct LaunchSwarm: Sendable, Equatable, Hashable {
+    /// 队员能用的一个账号：工具、那台电脑上给人看的短名字
+    public struct Account: Sendable, Equatable, Hashable {
+        public let tool: String
+        public let name: String
+
+        public init(tool: String, name: String) {
+            self.tool = tool
+            self.name = name
+        }
+    }
+
+    /// 同时最多几个队员
+    public let max: Int
+    /// 队员能用的账号（照那台电脑上圈的先后）
+    public let accounts: [Account]
+    /// 最多几个队员（辅助程序 swarm.rs 的 MAX_LIMIT）
+    public static let maxLimit = 8
+    /// 说明里最多几个账号（辅助程序 template.rs 的 ALLOW_MAX）
+    public static let accountsMax = 32
+
+    public init(max: Int, accounts: [Account]) {
+        self.max = max
+        self.accounts = accounts
+    }
+
+    /// 说明里的那一项
+    init?(json j: Any?) {
+        guard let d = j as? [String: Any], let m = jsonInt(d["m"]), (1...Self.maxLimit).contains(m), let a = d["a"] as? [Any] else { return nil }
+        self.init(max: m, accounts: a.prefix(Self.accountsMax).compactMap { x in
+            guard let o = x as? [String: Any], let k = o["k"] as? String, LaunchTemplate.tools.contains(k) else { return nil }
+            let n = clean(o["n"], 64)
+            return n.isEmpty ? nil : Account(tool: k, name: n)
+        })
+    }
 }
 
 /// 那台电脑上起会话时能挑的一个账号（启动器的说明里的 accounts，3.7.10 起）：模板用到的工具的、会话经这台服务器中转的
@@ -141,7 +184,8 @@ func launchOpen(_ keys: SealKeys, pid: String, sid: String, _ blob: Any?) -> Lau
         let aid = (t["aid"] as? String).flatMap { lowerHex($0, 32) ? $0 : nil } ?? ""
         rows.append(LaunchTemplate(id: id, digest: h, name: clean(t["n"], 40), tool: k, account: clean(t["a"], 64), aid: aid,
                                    dir: clean(t["d"], 200), args: clean(t["x"], 300), line: jsonBool(t["l"]) == true,
-                                   model: clean(t["mo"], 64), effort: clean(t["ef"], 16), fast: jsonBool(t["fa"])))
+                                   model: clean(t["mo"], 64), effort: clean(t["ef"], 16), fast: jsonBool(t["fa"]),
+                                   swarm: LaunchSwarm(json: t["sw"])))
     }
     var accounts: [LaunchAccount]?
     if let raw = j["accounts"] {

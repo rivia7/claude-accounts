@@ -4,7 +4,8 @@
 //!
 //! - 存在 `~/.cca/remote/templates.json`（600，改之前拿 `Lock`）：`{"v":1,"templates":[{"id","name","tool","dir","args","at"}]}`，
 //!   另外设了模型、思考强度、快速模式的还有 `model`、`effort`、`fast`（3.9.5 起，没设的不写：照工具自己的；[`Template::knob_args`]）。
-//!   3.7.9 及以前的模板还带着账号（`account`）、3.7.12～3.9.0 的还带着归属的 Team（`team`）：读的时候不理，存的时候不再写
+//!   3.7.9 及以前的模板还带着账号（`account`）、3.7.12～3.9.0 的还带着归属的 Team（`team`）：读的时候不理，存的时候不再写。
+//!   带着协作的还有 `swarm`：`{"allow":["工具:账号的编号"…],"max":N}`（[`TplSwarm`]：起的会话当多账号协作的领队）
 //! - 模板不分 Team（2026-12-02 维护者定的）：不管在哪个 Team 的服务器上配对的设备都看得到、起得了它；能挑的账号照旧只有会话走那台服务器的
 //!   （给手机的说明按服务器各算各的：`LaunchDoc::build`），一个能挑的都没有的模板不放进那台服务器的说明
 //! - 摘要（`digest`）：工具、文件夹、参数（和另外设的模型、思考强度、快速模式）算出来的，放在给手机的说明里；手机起会话时带回来，
@@ -50,7 +51,7 @@ const ARGS_BYTES: usize = 4096;
 pub const DOC_MAX: usize = 3072;
 /// 模型的名字最长几个字（工具认的名字：Claude Code 的别名、完整的名字，Codex、agy 的模型名；agy 的还有带空格、括号的）
 const MODEL_MAX: usize = 64;
-const USAGE: &str = "用法：remote-template list [--json | --team 编号] | add 名字 工具 文件夹 [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] (-- 参数… | --args-line 一行参数) | rm 名字或编号";
+const USAGE: &str = "用法：remote-template list [--json | --team 编号] | add 名字 工具 文件夹 [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] [--swarm-allow 工具:账号,… [--swarm-max N]] (-- 参数… | --args-line 一行参数) | rm 名字或编号";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template {
@@ -68,6 +69,84 @@ pub struct Template {
     pub effort: Option<String>,
     /// 快速模式开、关（只有 `has_fast` 的工具有）；None：照工具自己的（Codex 有的模型默认就是快的）
     pub fast: Option<bool>,
+    /// 起的会话当多账号协作的领队（[`TplSwarm`]）；None：普通的会话
+    pub swarm: Option<TplSwarm>,
+}
+
+/// 带着协作的模板（docs/dev/swarm.md「从模板开」）：起的会话当领队（只有 Claude Code、Codex 当得了：Antigravity 不从启动参数加载 MCP 服务），
+/// 队员只能用 allow 里的账号（`工具:账号的编号`，`acct_id`：改别名不变；照这个排好、不重复），同时最多 max 个。账号是主人存模板时圈的：
+/// 起的时候就算同意过（`cca swarm` 不再问，launch.rs 的 `spawn_session`）；手机挑的领队的账号在 allow 里的，这一次不给队员用
+#[derive(Clone, Debug, PartialEq)]
+pub struct TplSwarm {
+    pub allow: Vec<String>,
+    pub max: usize,
+}
+
+impl TplSwarm {
+    /// 最多圈几个账号
+    pub const ALLOW_MAX: usize = 32;
+
+    /// 圈定的一个账号的写法：`工具:编号`（工具是 claude、codex、agy，编号是 `acct_id` 的样子：小写字母、数字、-）
+    pub fn spec_ok(s: &str) -> bool {
+        s.split_once(':').is_some_and(|(t, id)| {
+            tool_named(t).is_some()
+                && (1..=40).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    }
+
+    /// 存着的样子（`{"allow":[…],"max":N}`）；不对的是 None
+    fn of(v: &V) -> Option<TplSwarm> {
+        let d = v.as_dict()?;
+        let allow: Vec<String> = d
+            .get("allow")?
+            .as_list()?
+            .items()
+            .iter()
+            .map(|v| v.as_str().filter(|s| TplSwarm::spec_ok(s)).map(str::to_string))
+            .collect::<Option<_>>()?;
+        let max = usize::try_from(d.get("max")?.as_int()?).ok()?;
+        let mut sorted = allow.clone();
+        sorted.sort();
+        sorted.dedup();
+        let ok = !allow.is_empty()
+            && allow.len() <= TplSwarm::ALLOW_MAX
+            && sorted == allow
+            && (1..=crate::cmd::swarm::MAX_LIMIT).contains(&max);
+        ok.then_some(TplSwarm { allow, max })
+    }
+
+    fn to_v(&self) -> V {
+        let allow: Vec<V> = self.allow.iter().map(|a| V::from(a.as_str())).collect();
+        V::Dict(dict! { "allow" => allow, "max" => self.max as i64 })
+    }
+
+    /// 圈定的账号现在在账号表里的那几个：(工具, 账号表的键)，照 allow 的先后（删掉了的不算）
+    pub fn accounts(&self) -> Vec<(&'static Tool, String)> {
+        let mut keys: HashMap<&'static str, Vec<String>> = HashMap::new();
+        let mut out = Vec::new();
+        for spec in &self.allow {
+            let Some((tool, id)) = spec.split_once(':').and_then(|(t, id)| Some((tool_named(t)?, id))) else { continue };
+            let mine = keys.entry(tool.name).or_insert_with(|| table_keys(tool));
+            if let Some(k) = mine.iter().find(|k| acct_id(k, tool) == id) {
+                out.push((tool, k.clone()));
+            }
+        }
+        out
+    }
+
+    /// 给人看的样子（[`swarm_text`]）
+    pub fn text(&self) -> String {
+        let names: Vec<String> = self.accounts().iter().map(|(t, k)| format!("{} {}", t.label, short_name(&name_of(k)))).collect();
+        swarm_text(&names, self.max)
+    }
+}
+
+/// 模板的协作给人看的样子（who：`Claude 工作` 这样的，照圈的先后）：`协作：队员用 Claude 工作、ChatGPT frank（最多 4 个）`。
+/// 这台机器上的模板、别的机器上的模板（start.rs 列的）都用它
+pub fn swarm_text(who: &[String], max: usize) -> String {
+    let who = if who.is_empty() { "圈的账号都不在了".to_string() } else { format!("队员用 {}", who.join("、")) };
+    format!("协作：{who}（最多 {max} 个）")
 }
 
 /// 模型的名字能不能用：有、不长于 MODEL_MAX 个字，前后没有空白、不以 - 开头（不然会当成选项），没有控制字符、看不见的字符（`clean` 去掉的那些）
@@ -112,6 +191,11 @@ fn row_of(d: &Dict) -> Option<Template> {
         None => None,
         Some(v) => Some(v.as_bool().filter(|_| tool.has_fast)?),
     };
+    // 协作：只有 Claude Code、Codex 的模板能带（领队）；写坏了的整个不算
+    let swarm = match opt("swarm")? {
+        None => None,
+        Some(v) => Some(TplSwarm::of(&v).filter(|_| tool.name != "agy")?),
+    };
     let t = Template {
         id: d.str("id")?.to_string(),
         name: d.str("name")?.to_string(),
@@ -122,6 +206,7 @@ fn row_of(d: &Dict) -> Option<Template> {
         model,
         effort,
         fast,
+        swarm,
     };
     let ok = peers::lower_hex(&t.id, 8) && !t.name.is_empty() && t.dir.starts_with('/');
     ok.then_some(t)
@@ -176,8 +261,8 @@ impl Template {
     }
 
     /// 摘要：`SHA256(紧凑的 JSON [工具, 文件夹, [参数…]])` 的前 16 个十六进制字符（server/README.md「启动器」）；另外设了模型、
-    /// 思考强度、快速模式的再接一项 `{"model","effort","fast"}`（只有设了的那几个，照这个先后：没设的模板摘要和 3.9.4 以前一样）。
-    /// 账号不在里面：起会话时另外挑（LAUNCH 的 `a`）
+    /// 思考强度、快速模式、带着协作的再接一项 `{"model","effort","fast","swarm"}`（只有设了的那几个，照这个先后：没设的模板摘要和 3.9.4
+    /// 以前一样）。领队的账号不在里面：起会话时另外挑（LAUNCH 的 `a`）
     pub fn digest(&self) -> String {
         let doc = crate::list![self.tool.as_str(), self.dir.as_str(), self.args_v()];
         let knobs = self.knobs();
@@ -187,7 +272,7 @@ impl Template {
         sha256_hex(json::dumps(&V::List(doc), json::Fmt::new().utf8().compact()))[..16].to_string()
     }
 
-    /// 另外设了的模型、思考强度、快速模式（`{"model","effort","fast"}`，只有设了的，照这个先后）：存的、算摘要的都是它
+    /// 另外设了的模型、思考强度、快速模式和协作（`{"model","effort","fast","swarm"}`，只有设了的，照这个先后）：存的、算摘要的都是它
     fn knobs(&self) -> Dict {
         let d = Dict::new();
         if let Some(m) = &self.model {
@@ -198,6 +283,9 @@ impl Template {
         }
         if let Some(f) = self.fast {
             d.set("fast", f);
+        }
+        if let Some(s) = &self.swarm {
+            d.set("swarm", s.to_v());
         }
         d
     }
@@ -254,11 +342,14 @@ impl Template {
     }
 
     /// 现在用得了用不了（picks：这个工具的账号，[`picks`]）：`no_account`（这个工具一个账号都没有）、`no_dir`（文件夹没了）、`bad_args`（参数有问题，或者不是交互的会话）、
-    /// `no_relay`（这个工具没有会话经中转的账号：这台机器不在哪个 Team 里，或者账号都归一个这台机器用不了它的服务器的 Team）；
-    /// 用得了是 None。3.7.12～3.9.0 还有 `no_team`（模板归属的 Team 这台机器退出了）
+    /// `no_relay`（这个工具没有会话经中转的账号：这台机器不在哪个 Team 里，或者账号都归一个这台机器用不了它的服务器的 Team）、
+    /// `no_swarm`（带着协作，圈给队员的账号都不在账号表里了）；用得了是 None。3.7.12～3.9.0 还有 `no_team`（模板归属的 Team 这台机器退出了）
     pub fn problem(&self, picks: &[Pick]) -> R<Option<&'static str>> {
         if picks.is_empty() {
             return Ok(Some("no_account"));
+        }
+        if self.swarm.as_ref().is_some_and(|s| s.accounts().is_empty()) {
+            return Ok(Some("no_swarm"));
         }
         if !path::isdir(&self.dir) {
             return Ok(Some("no_dir"));
@@ -311,9 +402,16 @@ impl Pick {
 
 /// 这个工具的账号表里的账号，照账号表的先后，各自的会话走哪台服务器现查
 pub fn picks(tool: &'static Tool) -> Vec<Pick> {
+    table_keys(tool)
+        .into_iter()
+        .map(|key| Pick { tool, name: name_of(&key), hub: relay::session_hub(tool.name, &key), key })
+        .collect()
+}
+
+/// 这个工具的账号表的键，照账号表的先后（没有账号表是空的）
+fn table_keys(tool: &'static Tool) -> Vec<String> {
     let Some(table) = fs::load_quiet(&tool.table).and_then(|v| v.as_dict()) else { return Vec::new() };
-    let keys: Vec<String> = table.keys().into_iter().map(|k| k.to_string()).collect();
-    keys.into_iter().map(|key| Pick { tool, name: name_of(&key), hub: relay::session_hub(tool.name, &key), key }).collect()
+    table.keys().into_iter().map(|k| k.to_string()).collect()
 }
 
 /// Claude Code 的子命令（`claude mcp …` 这些不是会话）
@@ -399,6 +497,22 @@ impl LaunchDoc {
             if mine.is_empty() {
                 continue;
             }
+            // 带着协作的：起的会话当领队，`m` 是最多几个队员、`a` 是队员能用的账号（`k` 工具、`n` 名字，照圈的先后）。
+            // 旧版的 App、cca 不认这一项：照样起得了（起的就是协作的领队），只是看不出来。圈的账号都不在了的不放（起不了）
+            let swarm = match &t.swarm {
+                None => None,
+                Some(sw) => {
+                    let who: Vec<V> = sw
+                        .accounts()
+                        .iter()
+                        .map(|(tool, key)| V::Dict(dict! { "k" => tool.name, "n" => clean(short_name(&name_of(key)), 64) }))
+                        .collect();
+                    if who.is_empty() {
+                        continue;
+                    }
+                    Some(dict! { "m" => sw.max as i64, "a" => who })
+                }
+            };
             let before = doc.picks.len();
             if !doc.picks.iter().any(|(p, _)| p.tool.name == tool.name) {
                 doc.picks.extend(mine.iter().map(|p| (p.clone(), aid(p))));
@@ -416,6 +530,9 @@ impl LaunchDoc {
             }
             if let Some(f) = t.fast {
                 row.set("fa", f);
+            }
+            if let Some(sw) = swarm {
+                row.set("sw", sw);
             }
             // 给旧版的 App、cca 看的账号（它们不认 accounts，起会话时也不说用哪个：能挑的只有一个时启动器就用它）
             match mine.as_slice() {
@@ -498,6 +615,7 @@ fn problem_text(code: &str) -> &'static str {
         "no_dir" => "文件夹不在了",
         "bad_args" => "参数用不了",
         "no_relay" => "这个工具的账号的会话都不经中转（先加入一个 Team）",
+        "no_swarm" => "圈给队员的账号都不在账号表里了（改一下模板的「协作」）",
         _ => "用不了",
     }
 }
@@ -538,7 +656,7 @@ fn list(args: &[String]) -> R<()> {
             let problem = problem(t)?;
             // account、account_key、account_name：3.7.9 及以前模板带着账号，旧版的 App 读它们；现在总是空的。team、team_name：
             // 3.7.12～3.9.0 模板归属一个 Team；现在不分 Team，总是 null（App 当它哪个 Team 配对的设备都看得到）
-            // model、effort、fast：另外设的（3.9.5 起），没设是 null
+            // model、effort、fast：另外设的（3.9.5 起），没设是 null；swarm：带着协作的（`{"allow":[…],"max":N}`），没有是 null
             rows.push(dict! {
                 "id" => t.id.as_str(), "name" => t.name.as_str(), "tool" => t.tool.as_str(), "account" => "",
                 "account_key" => V::None, "account_name" => V::None, "dir" => t.dir.as_str(),
@@ -546,7 +664,7 @@ fn list(args: &[String]) -> R<()> {
                 "team" => V::None, "team_name" => V::None,
                 "problem" => problem.map_or(V::None, V::from),
                 "model" => t.model.as_deref().map_or(V::None, V::from), "effort" => t.effort.as_deref().map_or(V::None, V::from),
-                "fast" => t.fast.map_or(V::None, V::from)
+                "fast" => t.fast.map_or(V::None, V::from), "swarm" => t.swarm.as_ref().map_or(V::None, TplSwarm::to_v)
             });
         }
         // teams：3.7.12～3.9.0 是模板能归属的 Team；现在总是 null（App 当模板没有归属：弹层里不选 Team、存的时候不带 --team）。
@@ -562,7 +680,11 @@ fn list(args: &[String]) -> R<()> {
         let note = problem(t)?.map(|p| format!("  （{}）", problem_text(p))).unwrap_or_default();
         let args = if t.args.is_empty() { String::new() } else { format!("  {}", t.args_text(200)) };
         let knobs = t.knobs_text();
-        let knobs = if knobs.is_empty() { knobs } else { format!("  {knobs}") };
+        let mut knobs = if knobs.is_empty() { knobs } else { format!("  {knobs}") };
+        if let Some(sw) = &t.swarm {
+            knobs.push_str("  ");
+            knobs.push_str(&sw.text());
+        }
         crate::out!(
             "{}  {}  {}  {}{}{}{}",
             t.id,
@@ -588,15 +710,19 @@ fn choices() -> Dict {
     d
 }
 
-/// `add 名字 工具 文件夹 [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] (-- 参数… | --args-line 一行参数)`：
+/// `add 名字 工具 文件夹 [--replace 编号] [--model 模型] [--effort 思考强度] [--fast on|off] [--swarm-allow 工具:账号,… [--swarm-max N]]
+/// (-- 参数… | --args-line 一行参数)`：
 /// 文件夹相对当前目录、可以带 ~，要已经在。--replace：改那一个（编号、位置不变；整个换掉：没给的模型这些就是不设）。--model、--effort、
-/// --fast：另外设的模型、思考强度、快速模式（值是空的等于没给；[`Template::knob_args`]）。3.7.12～3.9.0 的 App 还会给 `--team Team`（模板归属的 Team）：认得、不理。参数是一项一项的（`--` 后面），或者照 shell 的写法写成的一行（`--args-line`：App 给的，这里拆，不展开 ~、$ 这些）。
-/// 账号不存在模板里：起会话时挑。stdout：`编号<TAB>名字`
+/// --fast：另外设的模型、思考强度、快速模式（值是空的等于没给；[`Template::knob_args`]）。--swarm-allow：起的会话当多账号协作的领队，队员能用
+/// 这几个账号（`工具:账号`，和 `cca swarm --allow` 的写法一样；存成账号的编号），--swarm-max：最多几个队员（1～8，默认 4；[`TplSwarm`]）；
+/// 值是空的等于没给。3.7.12～3.9.0 的 App 还会给 `--team Team`（模板归属的 Team）：认得、不理。参数是一项一项的（`--` 后面），或者照 shell 的写法写成的一行（`--args-line`：App 给的，这里拆，不展开 ~、$ 这些）。
+/// 领队的账号不存在模板里：起会话时挑。stdout：`编号<TAB>名字`
 fn add(args: &[String]) -> R<()> {
     // 照位置认（名字、文件夹、参数那一行本身是 `--` 也不会认错）；--replace、--team、--model 这些在参数前面，先后都行，每个只认一次
     let [name, tool, dir, rest @ ..] = args else { return die(USAGE) };
     let (mut replace, mut team, mut rest) = (None, false, rest);
     let (mut model, mut effort, mut fast): (Option<&str>, Option<&str>, Option<&str>) = (None, None, None);
+    let (mut swarm_allow, mut swarm_max): (Option<&str>, Option<&str>) = (None, None);
     loop {
         match rest {
             [flag, v, more @ ..] if flag == "--replace" && replace.is_none() => (replace, rest) = (Some(v.as_str()), more),
@@ -604,6 +730,10 @@ fn add(args: &[String]) -> R<()> {
             [flag, v, more @ ..] if flag == "--model" && model.is_none() => (model, rest) = (Some(v.as_str()), more),
             [flag, v, more @ ..] if flag == "--effort" && effort.is_none() => (effort, rest) = (Some(v.as_str()), more),
             [flag, v, more @ ..] if flag == "--fast" && fast.is_none() => (fast, rest) = (Some(v.as_str()), more),
+            [flag, v, more @ ..] if flag == "--swarm-allow" && swarm_allow.is_none() => {
+                (swarm_allow, rest) = (Some(v.as_str()), more)
+            }
+            [flag, v, more @ ..] if flag == "--swarm-max" && swarm_max.is_none() => (swarm_max, rest) = (Some(v.as_str()), more),
             _ => break,
         }
     }
@@ -635,6 +765,7 @@ fn add(args: &[String]) -> R<()> {
         return die(why);
     }
     let (model, effort, fast) = knobs_of(tool, argv, model, effort, fast)?;
+    let swarm = swarm_of(tool, swarm_allow, swarm_max)?;
     let _lock = Lock::acquire()?;
     let mut all = load();
     let at = match replace {
@@ -659,7 +790,7 @@ fn add(args: &[String]) -> R<()> {
             }
         },
     };
-    let t = Template { id, name, tool: tool.name.to_string(), dir, args: argv.to_vec(), at: time(), model, effort, fast };
+    let t = Template { id, name, tool: tool.name.to_string(), dir, args: argv.to_vec(), at: time(), model, effort, fast, swarm };
     let said = format!("{}\t{}", t.id, t.name);
     match at {
         Some(i) => all[i] = t,
@@ -668,6 +799,32 @@ fn add(args: &[String]) -> R<()> {
     save(&all)?;
     crate::out!("{said}");
     Ok(())
+}
+
+/// `add` 给的 --swarm-allow、--swarm-max 核对过的样子（值是空的等于没给）：领队要是 Claude Code、Codex；圈的账号照 `cca swarm --allow`
+/// 的规矩找（swarm.rs 的 `template_specs`：找不到的说清楚），存成账号的编号
+fn swarm_of(tool: &'static Tool, allow: Option<&str>, max: Option<&str>) -> R<Option<TplSwarm>> {
+    let given = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let (allow, max) = (given(allow), given(max));
+    let Some(allow) = allow else {
+        return match max {
+            Some(_) => die("--swarm-max 要和 --swarm-allow 一起给"),
+            None => Ok(None),
+        };
+    };
+    if tool.name == "agy" {
+        return die("Antigravity 当不了协作的领队（它不从启动参数加载 MCP 服务）：模板用 Claude Code 或 Codex");
+    }
+    let max = match max.map(|m| m.parse::<usize>()) {
+        None => crate::cmd::swarm::MAX_DEFAULT,
+        Some(Ok(m)) if (1..=crate::cmd::swarm::MAX_LIMIT).contains(&m) => m,
+        Some(_) => return die(format!("队员最多几个要在 1 到 {} 之间", crate::cmd::swarm::MAX_LIMIT)),
+    };
+    let allow = crate::cmd::swarm::template_specs(&[allow])?;
+    if allow.len() > TplSwarm::ALLOW_MAX {
+        return die(format!("最多圈 {} 个账号", TplSwarm::ALLOW_MAX));
+    }
+    Ok(Some(TplSwarm { allow, max }))
 }
 
 /// `--args-line` 的那一行拆成参数（`sh_split`：POSIX shell 的规则，不展开 ~、$、通配符）；拆不开说哪里不对
@@ -793,6 +950,7 @@ mod tests {
             model: None,
             effort: None,
             fast: None,
+            swarm: None,
         }
     }
 
@@ -943,6 +1101,104 @@ mod tests {
         assert_eq!(args_knobs("codex", &v(&["-cservice_tier=fast", "--config=model=x"])), [true, false, true]);
         assert_eq!(args_knobs("codex", &v(&["-c", "model_provider=x", "--search"])), [false; 3]);
         assert_eq!(args_knobs("codex", &v(&["-c"])), [false; 3]);
+    }
+
+    #[test]
+    fn swarm_templates() {
+        let plain = tpl("claude", &["--verbose"]);
+        let mut t = plain.clone();
+        t.swarm =
+            Some(TplSwarm { allow: vec!["agy:dana-example-com-4d5e6f".into(), "codex:bob-example-com-1a2b3c".into()], max: 3 });
+        // 摘要：接在另外设的那一项里（没有协作的摘要不变：上面 knobs_go_into_the_digest_and_the_args）
+        assert_eq!(
+            t.digest(),
+            sha256_hex(
+                r#"["claude","/srv/项目",["--verbose"],{"swarm":{"allow":["agy:dana-example-com-4d5e6f","codex:bob-example-com-1a2b3c"],"max":3}}]"#
+            )[..16]
+        );
+        let mut more = t.clone();
+        more.swarm.as_mut().unwrap().max = 4;
+        assert_ne!(more.digest(), t.digest(), "上限算进摘要");
+        let mut fewer = t.clone();
+        fewer.swarm.as_mut().unwrap().allow.pop();
+        assert_ne!(fewer.digest(), t.digest(), "圈的账号算进摘要");
+        assert!(t.knob_args().is_empty(), "协作不是工具的参数：起的时候另外拼（launch.rs 的 spawn_session）");
+        // 存了再读是原样；写坏了的整个模板不认
+        let saved = |t: &Template| {
+            let d = dict! { "id" => t.id.as_str(), "name" => t.name.as_str(), "tool" => t.tool.as_str(), "dir" => t.dir.as_str(),
+            "args" => t.args_v(), "at" => t.at };
+            for (k, v) in t.knobs().items() {
+                d.set(k, v);
+            }
+            d
+        };
+        assert_eq!(row_of(&saved(&t)).as_ref(), Some(&t));
+        let sw = |allow: crate::py::obj::List, max: V| V::Dict(dict! { "allow" => allow, "max" => max });
+        let long: Vec<V> = (0..=TplSwarm::ALLOW_MAX).map(|i| V::from(format!("claude:a{i:02}"))).collect();
+        for bad in [
+            sw(crate::list![], 3.into()),
+            sw(crate::list!["codex:bob"], 0.into()),
+            sw(crate::list!["codex:bob"], ((crate::cmd::swarm::MAX_LIMIT + 1) as i64).into()),
+            sw(crate::list!["codex:bob"], "3".into()),
+            sw(crate::list!["vim:bob"], 3.into()),
+            sw(crate::list!["codex:Bob"], 3.into()),
+            sw(crate::list!["codex:"], 3.into()),
+            sw(crate::list!["bob"], 3.into()),
+            sw(crate::list!["codex:bob", "agy:dana"], 3.into()),
+            sw(crate::list!["codex:bob", "codex:bob"], 3.into()),
+            sw(crate::list![1], 3.into()),
+            sw(crate::py::obj::List::from_vec(long), 3.into()),
+            V::from("codex:bob"),
+        ] {
+            let d = saved(&plain);
+            d.set("swarm", bad.clone());
+            assert!(row_of(&d).is_none(), "{bad:?}");
+        }
+        // 领队只能是 Claude Code、Codex（agy 不从启动参数加载 MCP 服务）
+        let mut a = tpl("agy", &[]);
+        a.swarm = t.swarm.clone();
+        assert!(row_of(&saved(&a)).is_none());
+        let mut c = tpl("codex", &[]);
+        c.swarm = t.swarm.clone();
+        assert_eq!(row_of(&saved(&c)).as_ref(), Some(&c));
+        let d = saved(&plain);
+        d.set("swarm", V::None);
+        assert_eq!(row_of(&d), Some(plain.clone()), "null 是没有");
+        // 写法
+        for ok in ["claude:a", "codex:bob-example-com-1a2b3c", "agy:x-1"] {
+            assert!(TplSwarm::spec_ok(ok), "{ok}");
+        }
+        for no in [
+            "claude",
+            "claude:",
+            ":a",
+            "Claude:a",
+            "claude:A",
+            "claude:a b",
+            "claude:a:b",
+            "claude:a_b",
+            &format!("claude:{}", "a".repeat(41)),
+        ] {
+            assert!(!TplSwarm::spec_ok(no), "{no}");
+        }
+        // 说法
+        assert_eq!(
+            swarm_text(&["Claude 工作".into(), "ChatGPT frank".into()], 4),
+            "协作：队员用 Claude 工作、ChatGPT frank（最多 4 个）"
+        );
+        assert_eq!(swarm_text(&[], 2), "协作：圈的账号都不在了（最多 2 个）");
+    }
+
+    #[test]
+    fn swarm_in_add() {
+        let (claude, agy) = (tool_named("claude").unwrap(), tool_named("agy").unwrap());
+        assert_eq!(swarm_of(claude, None, None).ok(), Some(None));
+        assert_eq!(swarm_of(claude, Some(" "), Some("")).ok(), Some(None), "空的是没给");
+        assert!(swarm_of(claude, None, Some("3")).is_err(), "只给上限");
+        assert!(swarm_of(agy, Some("codex:bob"), None).is_err(), "agy 当不了领队");
+        for bad in ["0", "9", "x", "-1"] {
+            assert!(swarm_of(claude, Some("codex:bob"), Some(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

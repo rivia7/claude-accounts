@@ -44,10 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -56,6 +58,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
@@ -72,6 +75,8 @@ import com.cca.remote.kit.Peer
 import com.cca.remote.kit.PeerListing
 import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.SwarmTag
+import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
@@ -238,13 +243,16 @@ private fun OpenRemoteRow(model: AppModel, state: AppState, p: Peer) {
 /**
  * 一台电脑的会话，照这台手机记着的先后。拖动调整先后，只在这一组里挪：排序时拖右边的把手，不点「排序」也能长按一行拖（和 iPhone 一样）；
  * 读屏用这一行的「上移」「下移」。拖的时候照开始拖时的那一份排（列表刷新了也不打断），放手时交给 AppModel.moveSessions（对上现在的列表、整组记下来）。
- * 长按了没挪就放手：弹出这一行的菜单（iPhone 长按弹出的那几项）
+ * 长按了没挪就放手：弹出这一行的菜单（iPhone 长按弹出的那几项）。
+ * 同一次多账号协作的几行是一块（AppModel.sessionBlocks：领队在前，队员缩进挂在下面）：拖、「上移」「下移」都整块挪，只有每一块的第一行
+ * （不在协作里的、领队；领队不在列表里时是第一个队员）拖得动，键是它的会话编号
  */
 @Composable
 private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListing, now: Double) {
     val sorted = state.sessions(l)
-    val ids = sorted.map { it.sid }
-    val byId = sorted.associateBy { it.sid }
+    val blocks = AppModel.sessionBlocks(sorted)
+    val ids = blocks.map { it.first().sid }
+    val byId = blocks.associateBy { it.first().sid }
     // 这几样只建一次：手势（pointerInput）不跟着重组换新，读的写的要一直是同一份
     var order by remember { mutableStateOf(ids) }
     val drag = remember { DragOrder<String>() }
@@ -272,6 +280,9 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
         order = drag.drag(order, amount.y) { it }
     }
 
+    // 一块一块的先后（块里第一行的会话编号）展开成全部会话的先后
+    fun all(heads: List<String>): List<String> = heads.flatMap { h -> latestById[h]?.map { it.sid } ?: listOf(h) }
+
     // released：放手了（不是被打断）；menu：长按拖的（不是排序时拖把手）
     fun end(released: Boolean, menu: Boolean) {
         val sid = drag.dragging ?: return
@@ -279,23 +290,24 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
         val still = travel < slop
         drag.stop()
         if (still) {
-            if (released && menu && latestById[sid]?.attachable == true) menuFor = sid
+            if (released && menu && latestById[sid]?.first()?.attachable == true) menuFor = sid
         } else {
-            model.moveSessions(latestListing, next)
+            model.moveSessions(latestListing, all(next))
         }
     }
 
-    // 读屏的「上移」「下移」：照现在的列表挪一格
+    // 读屏的「上移」「下移」：照现在的列表挪一块
     fun step(sid: String, by: Int): Boolean {
         val at = latestIds.indexOf(sid)
         if (at < 0 || at + by !in latestIds.indices) return false
-        model.moveSessions(latestListing, latestIds.moved(at, at + by))
+        model.moveSessions(latestListing, all(latestIds.moved(at, at + by)))
         return true
     }
 
     Column {
         shown.forEachIndexed { i, sid ->
-            val s = byId[sid] ?: return@forEachIndexed
+            val block = byId[sid] ?: return@forEachIndexed
+            val s = block.first()
             key(sid) {
                 Column(drag.row(sid, palette.card)) {
                     if (i > 0) RowDivider(start = 36.dp)
@@ -338,19 +350,77 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
                         handle = handle,
                         lift = lift,
                         actions = actions,
+                        nested = s.info.swarm?.worker == true,
+                        swarmNote = swarmNote(block),
                     )
+                    // 同一次协作的另外几行（队员）：跟着第一行挪，自己拖不动、长按直接弹出菜单；几行之间不画分隔线，看得出是一块
+                    for (w in block.drop(1)) {
+                        key(w.sid) {
+                            SessionRow(
+                                model, state, p, w, now,
+                                menu = menuFor == w.sid,
+                                onMenu = { open -> menuFor = if (open) w.sid else null },
+                                sorting = state.sorting,
+                                movable = false,
+                                nested = w.info.swarm?.worker == true,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/** 一次多账号协作的第一行里的那一句（Texts.swarmSummary：几个队员、几个在等你……；iPhone 的 MachineSection.swarmNote）；不在协作里的没有 */
+internal fun swarmNote(block: List<RemoteSession>): String? {
+    val first = block.firstOrNull()?.info?.swarm ?: return null
+    return Texts.swarmSummary(block.filter { it.info.swarm?.worker == true }.map { it.info.turn }, lead = !first.worker)
+}
+
+/**
+ * 多账号协作的标签（iPhone 的 SwarmLine，Mac App 的 SwarmTags）：领队是「领队」，队员是「队员 名字」和它这一轮怎么样了（做完了绿、在等你橙、
+ * 出错了红；读屏接着念这个状态是什么意思）；一次协作的第一行后面再写这次协作现在怎么样
+ */
+@Composable
+private fun SwarmLine(tag: SwarmTag, turn: SwarmTurn?, note: String?) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (tag.worker) {
+            Tag("队员 " + tag.name)
+            Box(Modifier.clearAndSetSemantics { contentDescription = Texts.swarmTurn(turn) + "。" + Texts.swarmTurnHelp(turn) }) {
+                Tag(Texts.swarmTurn(turn), color = swarmColor(turn))
+            }
+        } else {
+            Tag("领队", Glyph.People)
+        }
+        note?.let { Text(it, style = Type.caption, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    }
+}
+
+/** 协作的队员左边那道竖线：离行的左边 21 dp（缩进的那 18 dp 里），上下照内容（去掉行上下的 11 dp） */
+private fun DrawScope.drawRule(color: Color) {
+    val x = 21.dp.toPx()
+    val pad = 11.dp.toPx()
+    drawLine(color, Offset(x, pad), Offset(x, size.height - pad), strokeWidth = 1.dp.toPx())
+}
+
+@Composable
+private fun swarmColor(t: SwarmTurn?): Color? =
+    when (t?.state) {
+        SwarmTurn.State.Done -> palette.green
+        SwarmTurn.State.Ask -> palette.orange
+        SwarmTurn.State.Failed -> palette.red
+        else -> null
+    }
+
 /**
  * 一个会话：状态点、名字（起了别名的是别名，后面灰着写是哪个程序、哪个账号）、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。
  * 已经开着它的终端的（平板分栏里显示着的：「已接入」）换过去（和 Mac App 的「切换」一样）。长按弹出菜单（接入、只看，不操作；开着的是切换到
- * 它的终端、换一种接法、断开；起别名（重命名）；远程启动的会话还能结束：先问一句），会话列表里左滑露出「结束」（iPhone 的 swipeActions；
+ * 它的终端、换一种接法、断开；起别名（重命名）；能操作的还能结束会话：先问一句），会话列表里左滑露出「结束」（iPhone 的 swipeActions；
  * 账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
- * lift：会话列表里长按拖的手势（长按了没挪就放手时由它弹出菜单，见 SessionRows）；null 时长按直接弹出菜单（账号页）。actions：读屏的「上移」「下移」
+ * lift：会话列表里长按拖的手势（长按了没挪就放手时由它弹出菜单，见 SessionRows）；null 时长按直接弹出菜单（账号页）。actions：读屏的「上移」「下移」。
+ * movable：排序时有没有把手（同一次协作的队员跟着第一行挪，自己没有）；nested：协作的队员，缩进、左边一道竖线，挂在领队下面（Mac App 的 SwarmBlock）；
+ * swarmNote：一次协作的第一行里那一句（swarmNote）
  */
 @Composable
 internal fun SessionRow(
@@ -366,6 +436,9 @@ internal fun SessionRow(
     handle: Modifier = Modifier,
     lift: Modifier? = null,
     actions: List<CustomAccessibilityAction> = emptyList(),
+    movable: Boolean = true,
+    nested: Boolean = false,
+    swarmNote: String? = null,
 ) {
     val ending = s.sid in state.endingSessions
     val detail = Texts.sessionDetail(s, now, state.sessionCents(s, p))
@@ -435,6 +508,8 @@ internal fun SessionRow(
         }
     }
     val longPress = lift == null && s.attachable && !sorting
+    // 协作的队员左边那道竖线（iPhone 的 .quaternary）：内容那么高、离行的左边 21 dp
+    val rule = palette.hairline
     Box(Modifier.fillMaxWidth()) {
         if (shift < 0f) {
             Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
@@ -481,7 +556,8 @@ internal fun SessionRow(
                     if (shift != 0f) settle(0f) else model.attach(s, p, readOnly = open?.readOnly ?: false)
                 }
                 .then(lift ?: Modifier)
-                .padding(start = 16.dp, end = if (sorting) 4.dp else 14.dp, top = 11.dp, bottom = 11.dp),
+                .then(if (nested) Modifier.drawBehind { drawRule(rule) } else Modifier)
+                .padding(start = if (nested) 34.dp else 16.dp, end = if (sorting) 4.dp else 14.dp, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StatusDot(if (s.attachable) Dot.On else if (s.busy) Dot.Busy else Dot.Off)
@@ -503,6 +579,7 @@ internal fun SessionRow(
                     if (s.info.viewOnly) Tag("只看", Glyph.Eye)
                     if (open != null) Tag("已接入", color = palette.green)
                 }
+                s.info.swarm?.let { SwarmLine(it, s.info.turn, swarmNote) }
                 // 内容简介（会话的标题）：有才有
                 Texts.nonEmpty(s.info.topic)?.let {
                     Text(it, style = Type.subheadline, color = palette.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -519,6 +596,7 @@ internal fun SessionRow(
             }
             Spacer(Modifier.width(6.dp))
             when {
+                sorting && !movable -> {}
                 sorting ->
                     Box(handle.size(44.dp).semantics { contentDescription = "拖动调整先后" }, contentAlignment = Alignment.Center) {
                         GlyphIcon(Glyph.Handle, tint = palette.tertiary, size = 22.dp)

@@ -147,7 +147,7 @@ func remoteLaunchProtocolTests() {
     let far = pl[0].templates
     check("那台机器上另外设的模型、思考强度、快速模式（3.9.5 起）：没设是 nil；第二行里照样写出来",
           far[0].model == nil && far[0].effort == nil && far[0].fast == nil && far[1].model == "gpt-6.2-sol" && far[1].effort == "xhigh" && far[1].fast == true
-          && Texts.remotePeerTemplateDetail(far[1], withAccount: false) == "~/srv/jobs · '看看昨晚失败的任务' · 模型 gpt-6.2-sol · 思考强度 xhigh · 快速模式 开",
+          && Texts.remotePeerTemplateDetail(far[1], withAccount: false) == "~/srv/jobs · '看看昨晚失败的任务' · 模型 gpt-6.2-sol · 思考强度 xhigh · 快速模式 开 · 协作：队员用 Claude erin、Gemini grace（最多 3 个）",
           Texts.remotePeerTemplateDetail(far[1], withAccount: false))
     check("peer_launchers 的 accounts（3.7.10 起：起会话时挑）：编号、工具、这台 Mac 上的名字、那台机器上的名字；那台机器上的 cca 是旧版时是 null",
           pl[0].accounts?.map(\.id) == ["a1a1a1a1a1a1a1a1", "a2a2a2a2a2a2a2a2", "a3a3a3a3a3a3a3a3"] && pl[0].accounts?.map(\.tool) == [.claude, .claude, .codex]

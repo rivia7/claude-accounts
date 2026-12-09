@@ -24,7 +24,8 @@
       "problem": null,
       "model": null,
       "effort": null,
-      "fast": null
+      "fast": null,
+      "swarm": null
     },
     {
       "id": "5e6f7a8b",
@@ -43,7 +44,8 @@
       "problem": null,
       "model": "gpt-6.2-sol",
       "effort": "high",
-      "fast": false
+      "fast": false,
+      "swarm": {"allow": ["claude:erin-example-com-7a8b9c", "claude:grace-example-com-0d1e2f"], "max": 3}
     },
     {
       "id": "9c0d1e2f",
@@ -65,7 +67,8 @@
       "problem": "no_dir",
       "model": "sonnet",
       "effort": null,
-      "fast": true
+      "fast": true,
+      "swarm": null
     }
   ],
   "teams": null,

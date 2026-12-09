@@ -1,0 +1,354 @@
+//! fake-agent：多账号协作的测试（tests/swarm.rs）里，队员的会话宿主起的那个「cca [codex|agy] @账号 -- 参数…」。领队的 MCP 服务
+//! 照 `SELF_PATH [工具] @账号 -- 参数` 起队员（swarm/mcp.rs 的 `swarm_start`），测试让它的 CCA_SELF 指着这个假程序的脚本：它顶替
+//! cca 和工具两样，会「干活」——照这次的话里的指令改文件、写下工具自己的会话记录，再照那种工具的路子说这一轮怎么样了：
+//! - Claude Code：会话记录写在 `$CCA_HOME/accounts/<账号>/claude/projects/<工作目录>/<--session-id>.jsonl`，再像 Claude Code 的钩子
+//!   那样起 `$CCA_HELPER remote-hook`（stdin 是钩子的输入：Stop、StopFailure，确认框是 Notification 的 permission_prompt）
+//! - Codex：会话记录写在 `$CCA_HOME/codex/accounts/<账号>/codex/sessions/年/月/日/rollout-…-<thread>.jsonl`；在终端里报状态（OSC 7501：
+//!   working，做完了 done、出错了 error、等确认 blocked），像 0.174.0
+//! - Antigravity：对话记录写在 `$CCA_HOME/agy/accounts/<账号>/gemini/antigravity-cli/brain/<conversation>/…/transcript_full.jsonl`；
+//!   像 agy 画状态栏那样起 `$CCA_HELPER agy-statusline 账号 会话标记`（stdin 是状态栏的 JSON：working，做完了 idle、出错了 error、
+//!   等确认 tool_confirmation_pending），带着 `CCA_AGY_NOTE_WAIT=0`（排上的通知当场推）
+//!
+//! 用法：cca-test fake-agent 脚本的路径 [codex|agy] @账号 -- 参数…（脚本两行，exec 过来：像 kit::term::write_client 那样）
+//!
+//! 一启动在 `$HOME/agent.log` 里记一行 JSON（tool、key、args、cwd、env：整个环境），在终端里说 `<agent 工具 账号>`、开括号粘贴
+//! （`SAY` 照它把话包起来），然后把开场白（Claude Code、Codex 是 `--` 后面那一个，Antigravity 是 `--prompt-interactive=` 的值）当头
+//! 一轮。之后读终端：一行（括号粘贴里的几行算一句）是一轮。话里的指令一行一个，别的行不管：
+//!
+//!   @write 相对路径 内容   在工作目录里写这个文件（内容后面加一个换行）
+//!   @reply 文字           这一轮最后的回复（没写是「做完了」）
+//!   @limit               这一轮额度用完了（API 报 429 那样）
+//!   @ask                 这一轮停在确认框上
+//!   @hang                这一轮一直不完
+//!   @sleep 秒            做完以前等这么久
+//!   @exit N              马上退出，退出码 N
+//!
+//! 每一轮开头在终端里说 `<turn N>`，完了说 `<done N>`、`<limit N>`、`<ask N>` 或者 `<hang N>`（每句以 \r\n 结尾）。读到头退出码 9。
+
+use kit::json::{Obj, Value};
+use kit::{list, obj};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const CMDS: &[(&str, crate::Run)] = &[("fake-agent", run)];
+
+struct Agent {
+    tool: String,
+    key: String,
+    cwd: PathBuf,
+    /// Claude Code 的 --session-id；Codex 的 thread；agy 的 conversation_id
+    session: String,
+    /// agy 的会话标记（16 个十六进制字符：一次启动一个）
+    mark: String,
+    turns: u32,
+}
+
+fn say(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(format!("{text}\r\n").as_bytes());
+    let _ = out.flush();
+}
+
+fn raw(bytes: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(bytes.as_bytes());
+    let _ = out.flush();
+}
+
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// UTC 的年、月、日（从 1970-01-01 起的天数换算：Howard Hinnant 的 civil_from_days）
+fn ymd(secs: f64) -> (i64, u32, u32) {
+    let z = (secs / 86400.0).floor() as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+fn append(path: &Path, line: &Value) {
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let mut f =
+        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap_or_else(|e| panic!("写 {}：{e}", path.display()));
+    let _ = writeln!(f, "{}", line.compact());
+}
+
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
+/// 这个账号在 cca 里的目录（工具的那一份：`$CCA_HOME[/codex|/agy]/accounts/<账号>/<claude|codex|gemini>`）
+fn conf_dir(tool: &str, key: &str) -> PathBuf {
+    let home = PathBuf::from(env("CCA_HOME"));
+    let ident = kit::sandbox::ident(kit::sandbox::email_of(key));
+    match tool {
+        "codex" => home.join("codex").join("accounts").join(ident).join("codex"),
+        "agy" => home.join("agy").join("accounts").join(ident).join("gemini"),
+        _ => home.join("accounts").join(ident).join("claude"),
+    }
+}
+
+/// 起辅助程序的一条命令（钩子、状态栏的命令那样：输入从 stdin 给，输出不要），等它结束
+fn helper(args: &[&str], input: &Value, extra: &[(&str, &str)]) {
+    let h = env("CCA_HELPER");
+    if h.is_empty() {
+        say("<no helper>");
+        return;
+    }
+    let mut cmd = std::process::Command::new(h);
+    cmd.args(args).envs(extra.iter().copied()).stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        say("<helper failed>");
+        return;
+    };
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(input.compact().as_bytes());
+    }
+    let _ = child.wait();
+}
+
+impl Agent {
+    fn transcript(&self) -> PathBuf {
+        let conf = conf_dir(&self.tool, &self.key);
+        match self.tool.as_str() {
+            "codex" => {
+                let (y, m, d) = ymd(now());
+                let day = conf.join("sessions").join(format!("{y:04}")).join(format!("{m:02}")).join(format!("{d:02}"));
+                day.join(format!("rollout-{y:04}-{m:02}-{d:02}T00-00-00-{}.jsonl", self.session))
+            }
+            "agy" => conf
+                .join("antigravity-cli")
+                .join("brain")
+                .join(&self.session)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript_full.jsonl"),
+            _ => {
+                let slug: String =
+                    self.cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+                conf.join("projects").join(slug).join(format!("{}.jsonl", self.session))
+            }
+        }
+    }
+
+    fn agy_status(&self, state: &str, ask: bool) {
+        let ident = kit::sandbox::ident(kit::sandbox::email_of(&self.key));
+        let mut d = Obj::new();
+        d.insert("agent_state", state);
+        d.insert("conversation_id", self.session.as_str());
+        d.insert("cwd", self.cwd.to_string_lossy().into_owned());
+        if ask {
+            d.insert("tool_confirmation_pending", true);
+        }
+        helper(&["agy-statusline", &ident, &self.mark], &Value::Obj(d), &[("CCA_TOOL", "agy"), ("CCA_AGY_NOTE_WAIT", "0")]);
+    }
+
+    /// 一轮：照话里的指令做，写会话记录，照这种工具的路子说这一轮怎么样了
+    fn turn(&mut self, text: &str) {
+        self.turns += 1;
+        let n = self.turns;
+        let (mut reply, mut limit, mut ask, mut hang, mut sleep) = ("做完了".to_string(), false, false, false, 0.0);
+        for line in text.lines().map(str::trim) {
+            let (word, rest) = line.split_once(' ').map_or((line, ""), |(w, r)| (w, r.trim()));
+            match word {
+                "@write" => {
+                    let (rel, body) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let p = self.cwd.join(rel);
+                    if let Some(d) = p.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                    let _ = std::fs::write(&p, format!("{body}\n"));
+                }
+                "@reply" => reply = rest.to_string(),
+                "@limit" => limit = true,
+                "@ask" => ask = true,
+                "@hang" => hang = true,
+                "@sleep" => sleep = rest.parse::<f64>().unwrap_or(0.0),
+                "@exit" => {
+                    say(&format!("<exit {rest}>"));
+                    std::process::exit(rest.parse().unwrap_or(0));
+                }
+                _ => {}
+            }
+        }
+        say(&format!("<turn {n}>"));
+        let log = self.transcript();
+        match self.tool.as_str() {
+            "codex" => {
+                raw("\x1b]7501;state=working:app=codex\x1b\\");
+                if !log.exists() {
+                    let meta = obj! { "id" => self.session.as_str(), "cwd" => self.cwd.to_string_lossy().into_owned() };
+                    append(&log, &obj! { "type" => "session_meta", "payload" => meta });
+                }
+                append(&log, &obj! { "type" => "event_msg", "payload" => obj! { "type" => "task_started" } });
+                let said = list![obj! { "type" => "input_text", "text" => text }];
+                append(
+                    &log,
+                    &obj! { "type" => "response_item", "payload" => obj! { "type" => "message", "role" => "user", "content" => said } },
+                );
+            }
+            "agy" => {
+                append(&log, &obj! { "type" => "USER_INPUT", "content" => text });
+                self.agy_status("working", false);
+            }
+            _ => append(&log, &obj! { "type" => "user", "message" => obj! { "role" => "user", "content" => text } }),
+        }
+        if sleep > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(sleep));
+        }
+        if hang {
+            say(&format!("<hang {n}>"));
+            return;
+        }
+        let cwd = self.cwd.to_string_lossy().into_owned();
+        match self.tool.as_str() {
+            "codex" => {
+                if ask {
+                    raw("\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\");
+                } else if limit {
+                    let error = obj! { "message" => "You've hit your usage limit.", "codex_error_info" => "usage_limit_exceeded" };
+                    append(
+                        &log,
+                        &obj! { "type" => "event_msg", "payload" => obj! { "type" => "task_complete", "last_agent_message" => Value::Null, "error" => error } },
+                    );
+                    raw("\x1b]7501;state=error:app=codex\x1b\\\x1b]7501;state=idle:app=codex\x1b\\");
+                } else {
+                    let said = list![obj! { "type" => "output_text", "text" => reply.as_str() }];
+                    append(
+                        &log,
+                        &obj! { "type" => "response_item", "payload" => obj! { "type" => "message", "role" => "assistant", "content" => said } },
+                    );
+                    append(
+                        &log,
+                        &obj! { "type" => "event_msg", "payload" => obj! { "type" => "task_complete", "last_agent_message" => reply.as_str() } },
+                    );
+                    raw("\x1b]7501;state=done:app=codex\x1b\\\x1b]7501;state=idle:app=codex\x1b\\");
+                }
+            }
+            "agy" => {
+                if ask {
+                    self.agy_status("working", true);
+                } else if limit {
+                    append(
+                        &log,
+                        &obj! { "type" => "PLANNER_RESPONSE", "status" => "ERROR", "content" => "RESOURCE_EXHAUSTED: quota exceeded" },
+                    );
+                    self.agy_status("error", false);
+                } else {
+                    append(&log, &obj! { "type" => "PLANNER_RESPONSE", "status" => "DONE", "content" => reply.as_str() });
+                    self.agy_status("idle", false);
+                }
+            }
+            _ => {
+                let hook = if ask {
+                    obj! { "hook_event_name" => "Notification", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
+                    "notification_type" => "permission_prompt", "message" => "Claude needs your permission to use Bash" }
+                } else if limit {
+                    let msg = "You've hit your usage limit · resets 3pm";
+                    let said = list![obj! { "type" => "text", "text" => msg }];
+                    append(
+                        &log,
+                        &obj! { "type" => "assistant", "isApiErrorMessage" => true, "error" => "rate_limit",
+                        "message" => obj! { "model" => "<synthetic>", "content" => said } },
+                    );
+                    obj! { "hook_event_name" => "StopFailure", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
+                    "error" => "rate_limit", "last_assistant_message" => msg }
+                } else {
+                    let said = list![obj! { "type" => "text", "text" => reply.as_str() }];
+                    append(&log, &obj! { "type" => "assistant", "message" => obj! { "role" => "assistant", "content" => said } });
+                    append(&log, &obj! { "type" => "system", "subtype" => "turn_duration" });
+                    obj! { "hook_event_name" => "Stop", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
+                    "last_assistant_message" => reply.as_str() }
+                };
+                helper(&["remote-hook"], &hook, &[]);
+            }
+        }
+        let what = if ask {
+            "ask"
+        } else if limit {
+            "limit"
+        } else {
+            "done"
+        };
+        say(&format!("<{what} {n}>"));
+    }
+}
+
+/// 括号粘贴的开头、结尾
+const PASTE_ON: &str = "\x1b[200~";
+const PASTE_OFF: &str = "\x1b[201~";
+
+fn run(a: &[String]) -> i32 {
+    let mut args: Vec<String> = a.iter().skip(1).cloned().collect();
+    let tool = match args.first().map(String::as_str) {
+        Some("codex" | "agy") => args.remove(0),
+        _ => "claude".to_string(),
+    };
+    let Some(key) = args.first().and_then(|k| k.strip_prefix('@')).map(str::to_string) else {
+        eprintln!("fake-agent：要 @账号");
+        return 2;
+    };
+    args.remove(0);
+    if args.first().map(String::as_str) == Some("--") {
+        args.remove(0);
+    }
+    let opening = match tool.as_str() {
+        "agy" => args.iter().find_map(|x| x.strip_prefix("--prompt-interactive=")).unwrap_or_default().to_string(),
+        _ => args.iter().position(|x| x == "--").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default(),
+    };
+    let session = match tool.as_str() {
+        "claude" => args.iter().position(|x| x == "--session-id").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default(),
+        _ => kit::crypto::uuid4(),
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut e = Obj::new();
+    for (k, v) in std::env::vars() {
+        e.insert(k, v);
+    }
+    let line = obj! { "tool" => tool.as_str(), "key" => key.as_str(), "args" => Value::List(args.iter().map(|x| Value::from(x.as_str())).collect()),
+    "cwd" => cwd.to_string_lossy().into_owned(), "env" => Value::Obj(e) };
+    append(&PathBuf::from(env("HOME")).join("agent.log"), &line);
+    let mut agent = Agent { tool, key, cwd, session, mark: kit::crypto::token_hex(8), turns: 0 };
+    say(&format!("<agent {} {}>", agent.tool, agent.key));
+    raw("\x1b[?2004h");
+    agent.turn(&opening);
+    let stdin = std::io::stdin();
+    let mut pasted: Option<String> = None;
+    loop {
+        let mut buf = String::new();
+        match stdin.lock().read_line(&mut buf) {
+            Ok(0) | Err(_) => {
+                say("<eof>");
+                return 9;
+            }
+            Ok(_) => {}
+        }
+        let line = buf.trim_end_matches(['\r', '\n']);
+        let text = match pasted.take() {
+            Some(mut sofar) => {
+                sofar.push('\n');
+                sofar.push_str(line);
+                sofar
+            }
+            None => line.to_string(),
+        };
+        if text.contains(PASTE_ON) && !text.contains(PASTE_OFF) {
+            pasted = Some(text);
+            continue;
+        }
+        let text = text.replace(PASTE_ON, "").replace(PASTE_OFF, "");
+        if !text.trim().is_empty() {
+            agent.turn(&text);
+        }
+    }
+}

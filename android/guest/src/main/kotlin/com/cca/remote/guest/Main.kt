@@ -24,6 +24,7 @@ import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.Listener
 import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.ManageOp
 import com.cca.remote.kit.ManageResult
 import com.cca.remote.kit.NoteCard
@@ -36,6 +37,8 @@ import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteStore
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SerialQueue
+import com.cca.remote.kit.SwarmTag
+import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.UsageWindow
 import com.cca.remote.kit.hex
 import com.cca.remote.kit.jsonObject
@@ -219,7 +222,7 @@ fun launcherJSON(l: HostLauncher): Map<String, Any?> {
     val t = l.info.templates.map { x ->
         mapOf(
             "i" to x.id, "h" to x.digest, "n" to x.name, "k" to x.tool, "a" to x.account, "aid" to x.aid, "d" to x.dir, "x" to x.args, "l" to x.line,
-            "mo" to x.model, "ef" to x.effort, "fa" to x.fast,
+            "mo" to x.model, "ef" to x.effort, "fa" to x.fast, "sw" to x.swarm?.let { swarmJSON(it) },
         )
     }
     val accounts = l.info.accounts?.map { a -> mapOf("i" to a.id, "k" to a.tool, "n" to a.name, "aid" to a.aid) }
@@ -228,6 +231,15 @@ fun launcherJSON(l: HostLauncher): Map<String, Any?> {
         "launch" to l.info.canLaunch, "m" to l.info.canManage,
     )
 }
+
+/** 模板的「协作」：照说明里的样子（m、a 里的 k、n） */
+fun swarmJSON(s: LaunchSwarm): Map<String, Any?> = mapOf("m" to s.max, "a" to s.accounts.map { mapOf("k" to it.tool, "n" to it.name) })
+
+/** 会话在哪一次协作里、队员这一轮怎么样了：照说明里的样子（role 是 lead、worker，名字只有队员有；turn 的 code 没有是 null） */
+fun swarmTagJSON(t: SwarmTag?): Map<String, Any?>? =
+    t?.let { if (it.worker) mapOf("id" to it.id, "role" to "worker", "name" to it.name) else mapOf("id" to it.id, "role" to "lead") }
+
+fun turnJSON(t: SwarmTurn?): Map<String, Any?>? = t?.let { mapOf("state" to it.state.raw, "at" to it.at, "limit" to it.limit, "code" to it.code) }
 
 /** --size 列x行（没有、不对是 80x24） */
 fun sizeArg(args: List<String>): Pair<Int, Int> {
@@ -371,7 +383,7 @@ fun main(argv: Array<String>) {
                         "sid" to s.sid, "machine" to s.info.machine, "tool" to s.info.tool, "name" to s.info.name, "cwd" to s.info.cwd,
                         "online" to s.online, "busy" to s.busy, "view" to s.info.viewOnly, "viewers" to s.viewers, "aid" to s.info.aid,
                         "end" to s.info.canEnd, "topic" to s.info.topic, "alias" to s.info.alias, "rename" to s.info.canRename,
-                        "image" to s.info.canImage, "lan" to s.info.lan,
+                        "image" to s.info.canImage, "lan" to s.info.lan, "swarm" to swarmTagJSON(s.info.swarm), "turn" to turnJSON(s.info.turn),
                     )
                     put(jsonLine(j))
                 }

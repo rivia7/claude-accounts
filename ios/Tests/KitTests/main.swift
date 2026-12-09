@@ -81,7 +81,7 @@ if let d = v["dir"] as? [String: Any] {
     check(info?.topic == w["topic"] as? String && control?.topic == "",
           "会话的内容简介：换行、几个空白并成一个空格，看不见的字符去掉，最多 80 个字；没有是空的：\(String(describing: info?.topic))")
     check(dirOpen(keys, pid: pid, sid: sid, d["ends"])?.canEnd == true && info?.canEnd == false && control?.canEnd == false,
-          "说明里 end 是 true（远程启动的会话、能操作的配对）才结束得了")
+          "说明里 end 是 true（能操作的配对：远程启动的、终端里起的会话都算）才结束得了")
     check(["ends_view", "ends_odd", "ends_one"].allSatisfy { dirOpen(keys, pid: pid, sid: sid, d[$0])?.canEnd == false },
           "只让看的、end 不是 true 的：结束不了")
     check(info?.alias == w["alias"] as? String && control?.alias == "",
@@ -93,6 +93,23 @@ if let d = v["dir"] as? [String: Any] {
     let lanWant = w["lan"] as? [String] ?? []
     check(lanWant.count == 4 && dirOpen(keys, pid: pid, sid: sid, d["lan"])?.lan == lanWant && info?.lan == [],
           "宿主在局域网里的地址：IPv4 的 IP:端口，样子不对的、端口是 0 的不要，最多 4 个（和辅助程序 far.rs 的 lan_of 一样）；没有是空的")
+    // 多账号协作（说明里的 swarm、turn；和辅助程序 local.rs 的 SwarmTag::from_dict、Turn::from_dict 一样）
+    let swarmCases = d["swarm"] as? [[String: Any]] ?? []
+    let swarmWrong = swarmCases.filter { c in
+        let got = dirOpen(keys, pid: pid, sid: sid, c["blob"])
+        let w = c["want"] as? [String: Any] ?? [:]
+        let ws = (w["swarm"] as? [String: Any]).flatMap {
+            SwarmTag(id: $0["id"] as? String ?? "", worker: jsonBool($0["worker"]) == true, name: $0["name"] as? String ?? "")
+        }
+        let wt = (w["turn"] as? [String: Any]).flatMap { t in
+            (t["state"] as? String).flatMap(SwarmTurn.State.init(rawValue:)).map {
+                SwarmTurn(state: $0, at: jsonNumber(t["at"]) ?? 0, limit: jsonBool(t["limit"]) == true, code: jsonInt(t["code"]))
+            }
+        }
+        return got == nil || got?.swarm != ws || got?.turn != wt
+    }
+    check(swarmCases.count > 10 && swarmWrong.isEmpty && info?.swarm == nil && info?.turn == nil,
+          "多账号协作（说明里的 swarm、turn）：领队、队员和名字、这一轮怎么样了；编号、名字、role、状态样子不对的当没有，at、limit、code 不对的当没写：\(swarmWrong.count) 个不对")
 }
 
 // 局域网直连（Lan.swift，和辅助程序 lan.rs 的 near 一样）：说明里的地址的样子、和这台手机的网卡在不在同一个网段
@@ -528,6 +545,14 @@ if let ln = v["launch"] as? [String: Any] {
         check(t.model == (x["mo"] as? String ?? "") && t.effort == (x["ef"] as? String ?? "") && t.fast == jsonBool(x["fa"]),
               "模板另外设的模型、思考强度、快速模式（清理过；没设的是空的、nil）：\(t.model) \(t.effort) \(String(describing: t.fast))")
     }
+    let swarmWant = wt.map { x -> LaunchSwarm? in
+        guard let s = x["sw"] as? [String: Any] else { return nil }
+        return LaunchSwarm(max: jsonInt(s["m"]) ?? 0, accounts: (s["a"] as? [[String: Any]] ?? []).map {
+            LaunchSwarm.Account(tool: $0["k"] as? String ?? "", name: $0["n"] as? String ?? "")
+        })
+    }
+    check(info?.templates.map(\.swarm) == swarmWant && swarmWant.contains { $0 != nil },
+          "带着协作的模板（sw）：最多几个队员、队员能用的账号（不认识的工具、没名字的不要，名字清理过）；样子不对的当普通的模板")
     // 能挑的账号（3.7.10 起）：编号、工具不对的、重复的丢掉，名字清理过
     let wa = w["accounts"] as? [[String: Any]] ?? []
     check(info?.accounts?.count == wa.count, "能挑的账号：\(info?.accounts?.count ?? -1) 个")
@@ -804,6 +829,13 @@ do {
     big.record(["x"])
     check(big.ids.count == SessionOrder.limit && big.ids.first == "x" && big.ids.last == String(SessionOrder.limit - 2),
           "会话的先后：多了的从最后去掉")
+    // 多账号协作：同一次的放在一起，排在领队的位置（领队不在：第一个队员的位置），队员照原来的先后接在领队后面
+    let (sa, sb) = (String(repeating: "a", count: 16), String(repeating: "b", count: 16))
+    let tags: [String: SwarmTag] = ["L": SwarmTag(id: sa, worker: false)!, "w1": SwarmTag(id: sa, worker: true, name: "w1")!,
+                                    "w2": SwarmTag(id: sa, worker: true, name: "w2")!, "v": SwarmTag(id: sb, worker: true, name: "v")!]
+    check(SessionOrder.swarmed(["w1", "x", "L", "v", "w2", "y"], swarm: { tags[$0] }) == ["x", "L", "w1", "w2", "v", "y"]
+          && SessionOrder.swarmed(["x", "y"], swarm: { tags[$0] }) == ["x", "y"],
+          "会话的先后：同一次协作的放在一起，领队在前、队员照原来的先后接在后面；领队不在时排在第一个队员的位置")
 }
 
 // 按键（Keys.swift）：手机键盘上那一排、「快捷键」菜单发的字节照 SwiftTerm 的 KittyKeyboardEncoder 编（实体键盘的键走它）。

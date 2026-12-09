@@ -39,6 +39,7 @@ struct SheetView: View {
         case .flow(let f): FlowSheet(flow: f)
         case .remoteTemplate(let d): RemoteTemplateSheet(draft: d)
         case .remoteLaunch(let d): RemoteLaunchSheet(draft: d)
+        case .swarm(let d): SwarmSheet(draft: d)
         }
     }
 }

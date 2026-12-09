@@ -93,7 +93,7 @@ enum Frame {
     static let launch: UInt8 = 0x09, launched: UInt8 = 0x18
     /// 远程管理（Manage.swift）：接入方 → 启动器，要那台机器做哪一样（握手以后的头一帧，不发 HELLO）；启动器 → 接入方，做没做成（回完就断开）
     static let manage: UInt8 = 0x0a, managed: UInt8 = 0x19
-    /// 结束会话（接入方 → 宿主，没有内容）：只在说明里说了这台手机结束得了的会话上发（SessionInfo.canEnd：远程启动的、能操作的）；
+    /// 结束会话（接入方 → 宿主，没有内容）：只在说明里说了这台手机结束得了的会话上发（SessionInfo.canEnd：能操作的配对，远程启动的、终端里起的都算）；
     /// 宿主那头的转接进程只替这样的转。结束了和会话自己退出一样：宿主发 exit、关上
     static let end: UInt8 = 0x07
     /// 改别名（接入方 → 宿主，内容是别名的 UTF-8，空的是去掉；不用先 HELLO：`RemoteClient.rename` 握手以后头一帧就是它）、改好了（宿主 →

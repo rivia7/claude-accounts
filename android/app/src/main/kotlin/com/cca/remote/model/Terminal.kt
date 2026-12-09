@@ -243,7 +243,7 @@ class TerminalSession(
     /** 点了「结束会话」、送出去了 */
     val ending: Boolean get() = ui.value.ending
 
-    /** 这台手机结束得了这个会话（远程启动的、能操作的：宿主在会话的说明里说的；旧版的宿主不说） */
+    /** 这台手机结束得了这个会话（能操作的配对，远程启动的、终端里起的都算：宿主在会话的说明里说的；旧版的宿主不说） */
     val canEnd: Boolean get() = !readOnly && session.info.canEnd
 
     /**

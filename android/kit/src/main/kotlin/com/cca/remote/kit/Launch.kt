@@ -37,10 +37,50 @@ data class LaunchTemplate(
     val model: String = "",
     val effort: String = "",
     val fast: Boolean? = null,
+    /** 带着「协作」的模板（说明里的 sw）：起的会话当多账号协作的领队；普通的模板、那台电脑上的 cca 是旧版的是 null */
+    val swarm: LaunchSwarm? = null,
 ) {
     companion object {
         /** 模板的工具只能是这几个 */
         val tools: Set<String> = setOf("claude", "codex", "agy")
+    }
+}
+
+/**
+ * 模板的「协作」（启动器的说明里的 sw：`{"m":最多几个队员,"a":[{"k":工具,"n":短名字}…]}`）。只是给人看的：队员用哪些账号是那台电脑上的模板定的，
+ * 起会话时手机挑不了（领队自己挑）。m 不在 1～maxLimit、没有 a 的当没有；a 里不认识的工具、没有名字的那一项不要，最多看 accountsMax 项
+ * （和辅助程序 far.rs 的 FarSwarm 一样）
+ */
+data class LaunchSwarm(
+    /** 同时最多几个队员 */
+    val max: Int,
+    /** 队员能用的账号（照那台电脑上圈的先后） */
+    val accounts: List<Account>,
+) {
+    /** 队员能用的一个账号：工具、那台电脑上给人看的短名字 */
+    data class Account(val tool: String, val name: String)
+
+    companion object {
+        /** 最多几个队员（辅助程序 swarm.rs 的 MAX_LIMIT） */
+        const val maxLimit = 8
+
+        /** 说明里最多几个账号（辅助程序 template.rs 的 ALLOW_MAX） */
+        const val accountsMax = 32
+
+        /** 说明里的那一项 */
+        internal fun fromJson(j: Any?): LaunchSwarm? {
+            val d = jsonObject(j) ?: return null
+            val m = jsonInt(d["m"])?.takeIf { it >= 1 && it <= maxLimit } ?: return null
+            val a = jsonArray(d["a"]) ?: return null
+            return LaunchSwarm(
+                m.toInt(),
+                a.take(accountsMax).mapNotNull { x ->
+                    val o = jsonObject(x) ?: return@mapNotNull null
+                    val k = (o["k"] as? String)?.takeIf { it in LaunchTemplate.tools } ?: return@mapNotNull null
+                    clean(o["n"], 64).takeIf { it.isNotEmpty() }?.let { Account(k, it) }
+                },
+            )
+        }
     }
 }
 
@@ -126,6 +166,7 @@ fun launchOpen(keys: SealKeys, pid: String, sid: String, blob: Any?): LauncherIn
                 id = id, digest = h, name = clean(t["n"], 40), tool = k, account = clean(t["a"], 64), aid = aid,
                 dir = clean(t["d"], 200), args = clean(t["x"], 300), line = jsonBool(t["l"]) == true,
                 model = clean(t["mo"], 64), effort = clean(t["ef"], 16), fast = jsonBool(t["fa"]),
+                swarm = LaunchSwarm.fromJson(t["sw"]),
             ),
         )
     }

@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 486;
+pub const KIT_CHECKS: u32 = 489;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -122,13 +122,78 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         "v" => 1, "machine" => "box\u{202e}\u{1b}", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd, "since" => 1763800000.5,
         "access" => "view", "topic" => &topic, "alias" => &alias, "rename" => true, "image" => true
     };
+    // 多账号协作（说明里的 swarm、turn；和辅助程序 local.rs 的 SwarmTag::from_dict、Turn::from_dict，far.rs 的 sane_time 一样）：编号是 16 个
+    // 小写十六进制字符，队员的名字 1～24 个小写字母、数字、-（不以 - 开头），role、state 认得的才算，样子不对的当没有；at 不是数、不在 0～1e11 里
+    // 是 0，limit 只认 true，code 只认整数
+    let sa = "0123456789abcdef";
+    let worker = |n: &str| obj! { "id" => sa, "role" => "worker", "name" => n };
+    let tag = |worker: bool, name: &str| obj! { "id" => sa, "worker" => worker, "name" => name };
+    let turn =
+        |state: &str, at: Value, limit: bool, code: Value| obj! { "state" => state, "at" => at, "limit" => limit, "code" => code };
+    let sw_case = |swarm: Value, turn: Value, want_swarm: Value, want_turn: Value| {
+        let mut doc = obj! { "v" => 1, "machine" => "m" };
+        let o = doc.as_obj_mut().expect("对象");
+        for (k, x) in [("swarm", swarm), ("turn", turn)] {
+            if !x.is_null() {
+                o.insert(k, x);
+            }
+        }
+        obj! { "blob" => spec::dir_seal(&p, &pid, &sid, &doc), "want" => obj! { "swarm" => want_swarm, "turn" => want_turn } }
+    };
+    let (n24, null) = ("a".repeat(24), Value::Null);
+    let swarm_cases = list![
+        sw_case(obj! { "id" => sa, "role" => "lead" }, null.clone(), tag(false, ""), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "lead", "name" => "x" }, null.clone(), tag(false, ""), null.clone()),
+        sw_case(
+            worker("api-2"),
+            obj! { "state" => "failed", "at" => 1763800000.5, "limit" => true },
+            tag(true, "api-2"),
+            turn("failed", Value::from(1763800000.5), true, null.clone())
+        ),
+        sw_case(
+            worker(&n24),
+            obj! { "state" => "ended", "at" => 1763800001.25, "code" => 3 },
+            tag(true, &n24),
+            turn("ended", Value::from(1763800001.25), false, Value::from(3))
+        ),
+        sw_case(
+            worker("w1"),
+            obj! { "state" => "done", "at" => "x", "limit" => "yes", "code" => "3" },
+            tag(true, "w1"),
+            turn("done", Value::from(0), false, null.clone())
+        ),
+        sw_case(
+            worker("w1"),
+            obj! { "state" => "ask", "at" => 1e12, "limit" => 1 },
+            tag(true, "w1"),
+            turn("ask", Value::from(0), false, null.clone())
+        ),
+        sw_case(worker("w1"), obj! { "state" => "paused", "at" => 1763800000.5 }, tag(true, "w1"), null.clone()),
+        sw_case(worker("w1"), Value::from("done"), tag(true, "w1"), null.clone()),
+        sw_case(
+            null.clone(),
+            obj! { "state" => "working", "at" => -5 },
+            null.clone(),
+            turn("working", Value::from(0), false, null.clone())
+        ),
+        sw_case(obj! { "id" => "0123456789ABCDEF", "role" => "lead" }, null.clone(), null.clone(), null.clone()),
+        sw_case(obj! { "id" => "0123456789abcde", "role" => "lead" }, null.clone(), null.clone(), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "worker" }, null.clone(), null.clone(), null.clone()),
+        sw_case(worker("-x"), null.clone(), null.clone(), null.clone()),
+        sw_case(worker("Api"), null.clone(), null.clone(), null.clone()),
+        sw_case(worker("a b"), null.clone(), null.clone(), null.clone()),
+        sw_case(worker(&"a".repeat(25)), null.clone(), null.clone(), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "boss" }, null.clone(), null.clone(), null.clone()),
+        sw_case(obj! { "role" => "lead" }, null.clone(), null.clone(), null.clone()),
+        sw_case(Value::from("lead"), null.clone(), null.clone(), null.clone())
+    ];
     v.insert(
         "dir",
         obj! {
             "p" => hx(&p), "pid" => &pid, "sid" => &sid, "blob" => spec::dir_seal(&p, &pid, &sid, &doc),
             "forged" => spec::dir_seal(&crypto::random(32), &pid, &sid, &doc),
             "control" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "since" => true }),
-            // 那一头结束得了它（远程启动的会话、能操作的配对）；只让看的写了也不算，不是 true 的（字、数）不算
+            // 那一头结束得了它（能操作的配对：远程启动的、终端里起的会话都算）；只让看的写了也不算，不是 true 的（字、数）不算
             "ends" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "control", "end" => true }),
             "ends_view" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "access" => "view", "end" => true }),
             "ends_odd" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "end" => "yes" }),
@@ -140,6 +205,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "lan" => spec::dir_seal(&p, &pid, &sid, &obj! { "v" => 1, "machine" => "m", "lan" => list![
                 "192.168.1.20:52011", "x", "[::1]:3", "10.0.0.5:0", 5, "192.0.2.10:5", "198.51.100.7:9", "203.0.113.9:9", "192.0.2.11:8"
             ] }),
+            "swarm" => swarm_cases,
             "want" => obj! {
                 "machine" => "box", "tool" => "claude", "name" => "账号 1", "cwd" => &cwd[..200], "since" => 1763800000.5, "view" => true,
                 "topic" => format!("修 登录{}", "长".repeat(76)),
@@ -662,13 +728,20 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         "t" => list![
             obj! {
                 "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作\u{1b}[31m", "k" => "claude", "a" => "alice",
-                "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true
+                "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true,
+                // 带着「协作」的模板（sw）：不认识的工具、没名字的、不是对象的那一项不要，名字清理过、最多 64 个字
+                "sw" => obj! { "m" => 3, "a" => list![
+                    obj! { "k" => "codex", "n" => "bob\u{202e}" }, obj! { "k" => "vim", "n" => "x" }, obj! { "k" => "agy", "n" => "" }, 7,
+                    obj! { "k" => "agy", "n" => "名".repeat(70) }
+                ] }
             },
             obj! {
                 "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(60), "k" => "codex", "a" => "bob", "aid" => "XYZ",
                 "d" => format!("~/{}", "y".repeat(250)), "x" => "z".repeat(400), "l" => false,
                 // 另外设的模型、思考强度、快速模式（3.9.5 起）：照样清理、限长度
-                "mo" => format!("gpt\u{202e}-{}", "m".repeat(80)), "ef" => "xhigh\u{1b}", "fa" => true
+                "mo" => format!("gpt\u{202e}-{}", "m".repeat(80)), "ef" => "xhigh\u{1b}", "fa" => true,
+                // 上限不在 1～8 的 sw 当普通的模板
+                "sw" => obj! { "m" => 9, "a" => list![obj! { "k" => "codex", "n" => "bob" }] }
             },
             tpl("XYZ12345", "0123456789abcdef", "编号不对", "claude"),
             tpl("00000000", "0123", "摘要不对", "claude"),
@@ -704,7 +777,8 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "t" => list![
                     obj! {
                         "i" => "0123abcd", "h" => "0123456789abcdef", "n" => "工作[31m", "k" => "claude", "a" => "alice",
-                        "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true
+                        "aid" => "ab".repeat(16), "d" => "~/work", "x" => "--model opus", "l" => true,
+                        "sw" => obj! { "m" => 3, "a" => list![obj! { "k" => "codex", "n" => "bob" }, obj! { "k" => "agy", "n" => "名".repeat(64) }] }
                     },
                     obj! {
                         "i" => "89abcdef", "h" => "fedcba9876543210", "n" => "x".repeat(40), "k" => "codex", "a" => "bob", "aid" => "",

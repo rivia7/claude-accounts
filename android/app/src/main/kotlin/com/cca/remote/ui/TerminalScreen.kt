@@ -108,7 +108,7 @@ private val THIN_BAR = 36.dp
 /**
  * 一个会话的终端（iPhone 的 TerminalScreen）：整页黑底的终端，顶上是哪个会话、在哪台电脑（哪个 Team）；断了、结束了在终端上面说一句，
  * 可以重新接入。返回时断开（会话在电脑上照常运行，AppModel.leaveTerminal）；右上角的菜单里有快捷键、一直显示按键条、全屏显示、选择文字、
- * 换一种接法（只看 / 操作：重新接入）、断开。远程启动的会话另有「结束会话」（先问一句）。全屏显示（AppState.terminalFullScreen）时顶上那一栏、
+ * 换一种接法（只看 / 操作：重新接入）、断开。结束得了的会话（能操作的）另有「结束会话」（先问一句）。全屏显示（AppState.terminalFullScreen）时顶上那一栏、
  * 系统的状态栏和导航栏都收起来，只留终端和右上角的两个小按钮（进出全屏的动画见 Motion.kt）。整页总是深色（和 Mac App 里的终端一样）。
  * pinned 是「一直显示按键条」（AppState.keysPinned）
  */

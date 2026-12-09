@@ -433,6 +433,7 @@ private struct RemoteSessionList: View {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     VStack(alignment: .leading, spacing: 22) {
                         sessions(snap, now: context.date.timeIntervalSince1970)
+                        if model.swarmAvailable { SwarmSection(now: context.date.timeIntervalSince1970) }
                         peers(snap, now: context.date.timeIntervalSince1970)
                     }
                 }
@@ -595,6 +596,12 @@ private struct RemoteSessionList: View {
         return out.filter { $0.id.isEmpty } + out.filter { !$0.id.isEmpty }
     }
 
+    /// 右键的「重命名…」：弹出起别名的框
+    private func rename(_ s: RemoteSession) {
+        aliasDraft.wrappedValue = s.alias ?? ""
+        renaming.wrappedValue = s
+    }
+
     /// 「新建会话…」：照那台机器上的模板在那台机器上起一个，起好了在这里接入
     private func newSession(_ l: RemotePeerLauncher) -> some View {
         RowAction("新建会话…", systemImage: "plus.rectangle.on.rectangle") { model.newRemoteSession(on: l) }
@@ -625,10 +632,15 @@ private struct RemoteSessionList: View {
                             if g.sessions.isEmpty {
                                 Text("现在没有开着的会话：「新建会话…」照那台机器上的模板起一个").font(.callout).foregroundStyle(.secondary)
                             }
-                            ForEach(g.sessions) { s in
-                                MovableSessionLine(session: s, group: g.sessions, now: now) {
-                                    aliasDraft.wrappedValue = s.alias ?? ""
-                                    renaming.wrappedValue = s
+                            // 同一次协作的放在一起（领队在前，队员挂在下面）；拖着排的只有不在协作里的会话和领队（领队带着队员挪）
+                            let rows = RemoteRow.rows(g.sessions)
+                            let movable = RemoteRow.movable(rows)
+                            ForEach(rows) { row in
+                                switch row {
+                                case .session(let s):
+                                    MovableSessionLine(session: s, group: movable, now: now) { rename(s) }
+                                case .swarm(let sg):
+                                    SwarmBlock(group: sg, movable: movable, now: now) { rename($0) }
                                 }
                             }
                         }
@@ -718,6 +730,50 @@ private struct MovableSessionLine: View {
     }
 }
 
+/// 一次多账号协作在「可以接入的会话」里的那一块（PROTOCOL 9.1）：标题那一行（「协作」、几个队员怎么样了；这台 Mac 上的协作有「结束整个协作…」），
+/// 领队（能拖着排：队员跟着它挪），下面缩进的队员（各自能接入、结束，标着名字和这一轮怎么样了）。
+private struct SwarmBlock: View {
+    @Environment(AppModel.self) private var model
+    let group: RemoteSwarmGroup
+    /// 这台机器上能拖着排的会话（不在协作里的、各协作的领队）
+    let movable: [RemoteSession]
+    let now: Double
+    let rename: (RemoteSession) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Label("协作", systemImage: "person.3").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(Texts.swarmSummary(group)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 8)
+                if group.isLocal, model.swarmAvailable {
+                    RowAction("结束整个协作…", systemImage: "stop.circle") { model.stopSwarm(group.id) }
+                        .disabled(model.remoteBusy)
+                        .help("结束领队和全部队员：相当于关闭它们的终端（会先确认）；队员的 worktree、分支和对话都留着")
+                }
+            }
+            .help("协作 \(group.short)：领队用开协作时圈定的账号开队员，每个队员是那个账号自己的会话")
+            if let lead = group.lead {
+                MovableSessionLine(session: lead, group: movable, now: now) { rename(lead) }
+            } else {
+                Text("领队不在列表里：它只在启动它的那个终端里").font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(group.workers) { w in
+                    RemoteSessionLine(session: w, now: now)
+                        .contextMenu {
+                            if model.remoteRenameAvailable, w.canRename { Button("重命名…") { rename(w) } }
+                        }
+                }
+            }
+            .padding(.leading, 18)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(.quaternary).frame(width: 1).padding(.leading, 5).padding(.vertical, 4)
+            }
+        }
+    }
+}
+
 /// 拖着一个会话时跟着鼠标的那一块：它的名字
 private struct RemoteSessionDragPreview: View {
     let session: RemoteSession
@@ -760,6 +816,7 @@ private struct RemoteSessionLine: View {
                     if session.alias != nil, let title = nonEmpty(Texts.remoteTitle(session)) { Text(title).foregroundStyle(.secondary).lineLimit(1) }
                     if let team = session.team { Tag(text: model.teams.first { $0.id == team }?.name ?? "Team", color: .secondary) }
                     if session.access == .view { Tag(text: "只看", systemImage: "eye") }
+                    if let tag = session.swarm { SwarmTags(tag: tag, turn: session.turn) }
                     if open?.isRunning == true { Tag(text: "已接入", color: .green) }
                 }
                 if let topic = session.topic {
@@ -991,7 +1048,7 @@ private struct RemoteTemplateLine: View {
 
     var body: some View {
         let t = template
-        let detail = Texts.remoteTemplateDetail(t, dir: model.displayPath(t.dir))
+        let detail = Texts.remoteTemplateDetail(t, dir: model.displayPath(t.dir), swarm: t.swarm.map(model.remoteTemplateSwarmText))
         HStack(spacing: 10) {
             Image(systemName: "doc.text").foregroundStyle(.secondary).frame(width: 20)
                 .accessibilityHidden(true)
@@ -1073,6 +1130,7 @@ struct RemoteTemplateSheet: View {
                     .font(.system(.body, design: .monospaced))
                     .lineLimit(1...4)
             }
+            if model.remoteTemplateSwarmOffered(d.tool) { swarm(d) }
             if let e = d.error {
                 Label(e, systemImage: "exclamationmark.circle.fill")
                     .font(.callout)
@@ -1144,6 +1202,48 @@ struct RemoteTemplateSheet: View {
             }
         } else {
             Text("\(product) 没有快速模式").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 「协作」（要 `hello.swarm`、工具是 Claude Code 或 Codex，PROTOCOL 9.4）：起的会话当领队，队员只能用这里圈的账号（后面写着现在怎么样）、
+    /// 同时最多几个。圈账号、存模板就算同意了：起的时候不再问
+    @ViewBuilder
+    private func swarm(_ d: RemoteTemplateDraft) -> some View {
+        let now = Date().timeIntervalSince1970
+        field("协作", note: d.swarm
+              ? "起的会话当领队：它把任务拆开，只能用这里圈的账号开队员（每个队员是那个账号自己的会话，在各自的 git worktree 和分支里改文件，跑命令要等你接入它的会话确认）。对方挑的领队的账号这一次不当队员"
+              : nil) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Toggle("起的会话当领队，用几个账号一起做", isOn: Binding(get: { d.swarm }, set: { d.swarm = $0 }))
+                        .toggleStyle(.checkbox)
+                    Spacer(minLength: 8)
+                    if d.swarm {
+                        Stepper(value: Binding(get: { d.swarmMax }, set: { d.swarmMax = $0 }), in: 1...SwarmDraft.maxLimit) {
+                            Text("同时最多 \(d.swarmMax) 个队员").monospacedDigit()
+                        }
+                        .fixedSize()
+                    }
+                }
+                if d.swarm {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(model.swarmAccounts) { a in
+                                Toggle(isOn: Binding(get: { d.isAllowed(a) }, set: { d.setAllowed(a, $0) })) {
+                                    HStack(spacing: 8) {
+                                        Text("\(Texts.product(a.tool))：\(a.displayName)").lineLimit(1)
+                                        Text(model.swarmAccountNote(a, now: now)).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                                .toggleStyle(.checkbox)
+                                .disabled(SwarmDraft.spec(a) == nil)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(minHeight: 110, maxHeight: 160)   // 弹层挤的时候也留出四五行
+                }
+            }
         }
     }
 

@@ -40,7 +40,9 @@
       "alias": null,
       "can_rename": true,
       "can_image": true,
-      "can_end": true
+      "can_end": true,
+      "swarm": {"id": "0a1b2c3d4e5f6a7b", "role": "lead", "name": null},
+      "turn": null
     },
     {
       "id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
@@ -100,6 +102,52 @@
       "can_rename": true,
       "can_image": true,
       "can_end": true
+    },
+    {
+      "id": "4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+      "short": "4b4b4b4b",
+      "where": "local",
+      "peer": null,
+      "machine": null,
+      "tool": "codex",
+      "name": "frank@example.com",
+      "cwd": "~/projects/site/.cca-swarm/0a1b2c3d-api",
+      "since_epoch": 1794041100,
+      "viewers": 0,
+      "local_terminal": false,
+      "state": "ok",
+      "access": "control",
+      "team": "0123456789abcdef0123456789abcdef",
+      "topic": "给登录接口加超时重试",
+      "alias": null,
+      "can_rename": true,
+      "can_image": true,
+      "can_end": true,
+      "swarm": {"id": "0a1b2c3d4e5f6a7b", "role": "worker", "name": "api"},
+      "turn": {"state": "done", "at_epoch": 1794041820, "limit": false, "code": null}
+    },
+    {
+      "id": "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c",
+      "short": "4c4c4c4c",
+      "where": "local",
+      "peer": null,
+      "machine": null,
+      "tool": "claude",
+      "name": "erin@example.com",
+      "cwd": "~/projects/site/.cca-swarm/0a1b2c3d-ui",
+      "since_epoch": 1794041160,
+      "viewers": 0,
+      "local_terminal": false,
+      "state": "ok",
+      "access": "control",
+      "team": "0123456789abcdef0123456789abcdef",
+      "topic": "登录页的超时提示",
+      "alias": null,
+      "can_rename": true,
+      "can_image": true,
+      "can_end": true,
+      "swarm": {"id": "0a1b2c3d4e5f6a7b", "role": "worker", "name": "ui"},
+      "turn": {"state": "ask", "at_epoch": 1794041900, "limit": false, "code": null}
     }
   ],
   "peers": [
@@ -196,7 +244,8 @@
           "line": false,
           "model": "gpt-6.2-sol",
           "effort": "xhigh",
-          "fast": true
+          "fast": true,
+          "swarm": {"max": 3, "accounts": [{"tool": "claude", "name": "erin"}, {"tool": "agy", "name": "grace"}]}
         }
       ],
       "accounts": [

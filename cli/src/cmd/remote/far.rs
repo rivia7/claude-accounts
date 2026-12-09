@@ -5,7 +5,7 @@
 //! （`crypto::launch_open`，server/README.md「启动器」），打开了是一份模板的清单（`FarLauncher`）。
 
 use super::crypto;
-use super::local::{alias_text, topic_text, Meta};
+use super::local::{alias_text, topic_text, Meta, SwarmTag, Turn};
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::hub::HubKind;
@@ -15,7 +15,7 @@ use crate::core::model::parse_key;
 use crate::core::tool::tools;
 use crate::dict;
 use crate::py::fs::load_quiet;
-use crate::py::obj::{Dict, List};
+use crate::py::obj::{Dict, List, V};
 use crate::py::time::strftime_local;
 use crate::py::R;
 use std::collections::{HashMap, HashSet};
@@ -57,6 +57,10 @@ pub struct Far {
     pub end: bool,
     /// 那台机器在局域网里给这个会话开着的地址（说明里的 `lan`，lan.rs：在同一个局域网里时先直接连）；关着、旧版的 cca 是空的
     pub lan: Vec<SocketAddrV4>,
+    /// 在哪一次多账号协作里、是领队还是哪个队员（说明里的 `swarm`）；不在协作里、旧版的 cca 是 None
+    pub swarm: Option<SwarmTag>,
+    /// 协作的队员这一轮怎么样了（说明里的 `turn`：状态、什么时候、额度用完了没有、退出码）
+    pub turn: Option<Turn>,
 }
 
 /// 别的机器上的启动器（远程启动：那台机器允许这台机器用它的模板新建会话，start.rs）
@@ -121,6 +125,42 @@ pub struct FarTemplate {
     pub model: String,
     pub effort: String,
     pub fast: Option<bool>,
+    /// 带着协作的模板（说明的 `sw`）：起的会话当领队；None：普通的会话（旧版的 cca 写的也是）
+    pub swarm: Option<FarSwarm>,
+}
+
+/// 模板的协作（说明的 `sw`）：最多几个队员，队员能用的账号（工具、那台机器说的名字，照那台机器给的先后）
+#[derive(Clone, Debug, PartialEq)]
+pub struct FarSwarm {
+    pub max: i64,
+    pub accounts: Vec<(String, String)>,
+}
+
+impl FarSwarm {
+    /// 说明里的 `sw`：`{"m":N,"a":[{"k":工具,"n":名字}…]}`；样子不对是 None（工具不认得的那个账号不要；最多 32 个）
+    fn of(v: &V) -> Option<FarSwarm> {
+        let d = v.as_dict()?;
+        let max = d.get("m")?.as_int().filter(|m| (1..=8).contains(m))?;
+        let mut accounts = Vec::new();
+        for a in d.list("a")?.items().iter().take(32) {
+            let Some(a) = a.as_dict() else { continue };
+            let tool = a.str("k").filter(|k| matches!(&**k, "claude" | "codex" | "agy"));
+            if let (Some(tool), Some(name)) = (tool, a.str("n").map(|n| clean(&n, 64)).filter(|n| !n.is_empty())) {
+                accounts.push((tool.to_string(), name));
+            }
+        }
+        Some(FarSwarm { max, accounts })
+    }
+
+    /// 给人看的样子（template.rs 的 `swarm_text`：和这台机器上的模板一样的说法）
+    pub fn text(&self) -> String {
+        let who: Vec<String> = self
+            .accounts
+            .iter()
+            .map(|(k, n)| format!("{} {n}", tools().iter().find(|t| t.name == k).map_or(k.as_str(), |t| t.label)))
+            .collect();
+        super::template::swarm_text(&who, self.max as usize)
+    }
 }
 
 /// 去掉控制字符和看不见的排版字符（改变文字方向的、零宽的、换行换段的、软连字符、标签字符：能让一行字看起来是另一个意思）、
@@ -182,7 +222,7 @@ fn local_names(salt: &str) -> HashMap<(String, String), String> {
 }
 
 /// 会话的说明里宿主记着、会变的那几样：内容简介、用户起的别名，和宿主的本事（认不认 `RENAME`、收不收图片：宿主的状态里说的，
-/// 旧版的宿主不说）；转接进程在局域网里开着的地址（lan.rs 的 `Lan::addrs`，`IP:端口`）
+/// 旧版的宿主不说）；转接进程在局域网里开着的地址（lan.rs 的 `Lan::addrs`，`IP:端口`）；协作的队员这一轮怎么样了（宿主说的 `TURN`）
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
     pub topic: String,
@@ -190,11 +230,19 @@ pub struct Said {
     pub rename: bool,
     pub image: bool,
     pub lan: Vec<String>,
+    pub turn: Option<Turn>,
 }
 
 impl Said {
     pub fn of(st: &super::local::Status) -> Said {
-        Said { topic: st.topic.clone(), alias: st.alias.clone(), rename: st.rename, image: st.image, lan: Vec::new() }
+        Said {
+            topic: st.topic.clone(),
+            alias: st.alias.clone(),
+            rename: st.rename,
+            image: st.image,
+            lan: Vec::new(),
+            turn: st.turn.clone(),
+        }
     }
 }
 
@@ -237,6 +285,13 @@ pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -
         if said.image {
             d.set("image", true);
         }
+    }
+    // 多账号协作：领队、队员（App、手机把队员挂在领队下面），队员这一轮怎么样了（只看的也给：只是状态，通知里的话不给）
+    if let Some(s) = &meta.swarm {
+        d.set("swarm", s.to_dict());
+    }
+    if let Some(t) = &said.turn {
+        d.set("turn", t.wire());
     }
     d
 }
@@ -338,6 +393,7 @@ fn launcher_of(doc: &Dict) -> Option<Opened> {
             model: text("mo", 64),
             effort: text("ef", 16),
             fast: t.get("fa").and_then(|v| v.as_bool()),
+            swarm: t.get("sw").as_ref().and_then(FarSwarm::of),
         });
     }
     Some(Opened { templates: rows, more: doc.get("more").and_then(|v| v.as_int()).unwrap_or(0).clamp(0, 99), accounts })
@@ -425,6 +481,8 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                 image: can("image"),
                 end: can("end"),
                 lan: lan_of(&doc),
+                swarm: doc.dict("swarm").and_then(|s| SwarmTag::from_dict(&s)),
+                turn: doc.dict("turn").and_then(|t| Turn::from_dict(&t)).map(|t| Turn { at: sane_time(t.at), ..t }),
             });
         }
     }
@@ -544,6 +602,8 @@ mod tests {
             image: false,
             end: false,
             lan: Vec::new(),
+            swarm: None,
+            turn: None,
         };
         let r = row(&f);
         assert_eq!(
@@ -622,6 +682,22 @@ mod tests {
         );
         assert_eq!((accts[1].name.chars().count(), accts[1].aid.as_str()), (50, ""));
         assert_eq!(launcher_of(&doc(r#"{"v":1,"accounts":"不是列表"}"#)).and_then(|o| o.accounts), Some(Vec::new()));
+        // 带着协作的模板（`sw`）：样子不对的当普通的模板（照样起得了：那台机器照它自己存的起），账号里不认识的工具、没名字的不要
+        let swarm = |sw: &str| {
+            let s = format!(r#"{{"v":1,"t":[{{"i":"0a1b2c3d","h":"0011223344556677","n":"协作","k":"claude","sw":{sw}}}]}}"#);
+            launcher_of(&doc(&s)).expect("认得").templates.into_iter().next().expect("模板").swarm
+        };
+        let sw =
+            swarm(r#"{"m":3,"a":[{"k":"codex","n":"bob\u202e"},{"k":"vim","n":"x"},{"k":"agy","n":""},7,{"k":"agy","n":"dana"}]}"#)
+                .expect("有协作");
+        assert_eq!(sw.max, 3);
+        assert_eq!(sw.accounts, [("codex".to_string(), "bob".to_string()), ("agy".to_string(), "dana".to_string())]);
+        assert_eq!(sw.text(), "协作：队员用 ChatGPT bob、Gemini dana（最多 3 个）");
+        for bad in [r#"{"m":0,"a":[]}"#, r#"{"m":9,"a":[]}"#, r#"{"m":"3","a":[]}"#, r#"{"a":[]}"#, r#"{"m":3}"#, r#""x""#, "null"]
+        {
+            assert_eq!(swarm(bad), None, "{bad}");
+        }
+        assert_eq!(swarm(r#"{"m":2,"a":[]}"#).map(|s| s.text()).as_deref(), Some("协作：圈的账号都不在了（最多 2 个）"));
     }
 
     #[test]
@@ -643,6 +719,7 @@ mod tests {
             cwd: format!("{}/proj", crate::core::base::HOME.as_str()),
             since: 1794000000.0,
             headless: false,
+            swarm: None,
         };
         // 那一头结束不结束得了它：能操作的配对，终端里起的、远程启动的（无头的）会话都是；只让看的结束不了
         let launched = Meta { headless: true, ..meta.clone() };
@@ -709,6 +786,33 @@ mod tests {
         assert_eq!(d.str("aid").as_deref(), Some(aid.as_str()));
         assert!(!crate::py::json::dumps(&crate::py::obj::V::Dict(d), crate::py::json::LINE).contains("example.com"));
         assert_eq!((short_name("工作"), short_name("@x"), short_name("")), ("工作", "@x", ""));
+        // 多账号协作：领队、队员都写 swarm；队员这一轮怎么样了写 turn（只看的也给），通知里的话、会话记录的编号不出这台机器
+        let d = dir_doc(&meta, &Said::default(), Incoming::View, None);
+        assert!(d.get("swarm").is_none() && d.get("turn").is_none(), "不在协作里：都不写");
+        let id = "0123456789abcdef";
+        let lead = Meta { swarm: SwarmTag::parse(&format!("{id}:lead")), ..meta.clone() };
+        let d = dir_doc(&lead, &Said::default(), Incoming::View, None);
+        assert_eq!(SwarmTag::from_dict(&d.dict("swarm").unwrap()), lead.swarm);
+        assert!(d.dict("swarm").unwrap().get("name").is_none());
+        let worker = Meta { swarm: SwarmTag::parse(&format!("{id}:worker:w1")), ..meta.clone() };
+        let turn = Turn {
+            seq: 3,
+            reference: "sess-1".into(),
+            why: "额度用完了：Claude AI usage limit reached".into(),
+            limit: true,
+            code: Some(0),
+            ..Turn::new("failed")
+        };
+        let d = dir_doc(&worker, &Said { turn: Some(turn.clone()), ..Said::default() }, Incoming::View, None);
+        assert_eq!(d.dict("swarm").unwrap().str("name").as_deref(), Some("w1"));
+        let wire = d.dict("turn").unwrap();
+        assert_eq!(wire.keys().iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["state", "at", "limit", "code"]);
+        let back = Turn::from_dict(&wire).unwrap();
+        assert_eq!((back.state, back.at, back.limit, back.code), ("failed", turn.at, true, Some(0)));
+        assert!(back.why.is_empty() && back.reference.is_empty() && back.seq == 0);
+        // 读的这头：认不出的状态、名字不对的队员都不要
+        assert!(Turn::from_dict(&crate::dict! { "state" => "sleeping", "at" => 1.0 }).is_none());
+        assert!(SwarmTag::from_dict(&crate::dict! { "id" => id, "role" => "worker", "name" => "W 1" }).is_none());
     }
 
     #[test]
@@ -737,6 +841,8 @@ mod tests {
             image: false,
             end: false,
             lan: Vec::new(),
+            swarm: None,
+            turn: None,
         };
         let names = HashMap::from([(("claude".to_string(), aid.clone()), "这边的名字".to_string())]);
         let mut s = vec![far(&aid, "claude"), far(&aid, "codex"), far("", "claude"), far(&"0".repeat(32), "claude")];

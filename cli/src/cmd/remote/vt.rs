@@ -439,6 +439,16 @@ pub enum ProgramState {
 /// 一条完整的 OSC 7501 报的状态（seq 是 Scanner 交出来的一整段，同 `osc_note_text`）。问状态的（`7501;?`，查询）、
 /// 别的程序报的（`app=` 不是 codex）、认不出的值都是 None
 pub fn osc_state(seq: &[u8]) -> Option<ProgramState> {
+    match osc_state_word(seq)? {
+        "working" => Some(ProgramState::Working),
+        "blocked" => Some(ProgramState::Blocked),
+        _ => Some(ProgramState::Idle),
+    }
+}
+
+/// `osc_state` 报的那个词原样（`working`、`blocked`、`idle`、`done`、`error`、`clear`）：协作的队员分得出做完了和出错了
+/// （host.rs 的 `codex_turn`；2026-12-09 在 0.174.0 上看的：一轮做完了是 working → done → idle，额度用完是 working → error → idle）
+pub fn osc_state_word(seq: &[u8]) -> Option<&'static str> {
     let body = seq.strip_prefix(b"\x1b]")?;
     let body = body.strip_suffix(b"\x07").unwrap_or(body);
     let fields = std::str::from_utf8(body.strip_prefix(b"7501;")?).ok()?;
@@ -447,12 +457,7 @@ pub fn osc_state(seq: &[u8]) -> Option<ProgramState> {
     if parts.any(|p| p.strip_prefix("app=").is_some_and(|app| app != "codex")) {
         return None;
     }
-    match state {
-        "working" => Some(ProgramState::Working),
-        "blocked" => Some(ProgramState::Blocked),
-        "idle" | "done" | "error" | "clear" => Some(ProgramState::Idle),
-        _ => None,
-    }
+    ["working", "blocked", "idle", "done", "error", "clear"].into_iter().find(|w| *w == state)
 }
 
 /// 一条 DCS / APC / PM / SOS（从 ESC 起；可能还没到结尾）
@@ -1321,7 +1326,12 @@ mod tests {
             b"\x1b]7501;state=\xff",
         ] {
             assert_eq!(osc_state(no), None, "{no:?}");
+            assert_eq!(osc_state_word(no), None, "{no:?}");
         }
+        // 原样的词：协作的队员分得出做完了、出错了
+        assert_eq!(osc_state_word(b"\x1b]7501;state=error:app=codex"), Some("error"));
+        assert_eq!(osc_state_word(b"\x1b]7501;state=done:app=codex\x07"), Some("done"));
+        assert_eq!(osc_state_word(b"\x1b]7501;state=blocked:app=codex:kind=permission"), Some("blocked"));
     }
 
     #[test]

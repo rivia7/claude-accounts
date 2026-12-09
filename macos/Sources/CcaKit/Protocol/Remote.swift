@@ -129,9 +129,13 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     /// 结束得了（`cca remote end`）：这台 Mac 上的都是；别的机器上的要那边的宿主说这台 Mac 结束得了（能操作它；那边的 cca 是 4.0.17
     /// 及以前的只给远程启动的会话说）。旧版 cca 没有这一项：false（这台 Mac 上的照旧看 `hello.remote_end`，见 `AppModel.canEndRemote`）
     var canEnd: Bool
+    /// 在哪一次多账号协作里（9.1 的 `swarm`）：领队、队员才有；不在协作里、旧版 cca 给的是 nil
+    var swarm: RemoteSwarmTag?
+    /// 队员这一轮怎么样了（9.1 的 `turn`，只有队员有）；旧版 cca、领队、不在协作里的是 nil
+    var turn: RemoteTurn?
 
     enum CodingKeys: String, CodingKey {
-        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias
+        case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias, swarm, turn
         case place = "where"
         case sinceEpoch = "since_epoch"
         case localTerminal = "local_terminal"
@@ -169,6 +173,8 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         canRename = c.bool(.canRename) == true && access == .control
         canImage = c.bool(.canImage) == true && access == .control
         canEnd = c.bool(.canEnd) == true && access == .control
+        swarm = c.lossy(RemoteSwarmTag.self, .swarm)
+        turn = swarm?.isLead == false ? c.lossy(RemoteTurn.self, .turn) : nil
     }
 
     /// 别名最多几个字（cca 的 `ALIAS_MAX`）
@@ -432,9 +438,11 @@ struct RemoteTemplate: Decodable, Sendable, Equatable, Identifiable {
     var model: String?
     var effort: String?
     var fast: Bool?
+    /// 带着「协作」的（要 `hello.swarm`）：起的会话当领队；没有是 nil
+    var swarm: RemoteTemplateSwarm?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, tool, dir, args, line, problem, model, effort, fast
+        case id, name, tool, dir, args, line, problem, model, effort, fast, swarm
         case argsLine = "args_line"
     }
 
@@ -454,12 +462,33 @@ struct RemoteTemplate: Decodable, Sendable, Equatable, Identifiable {
         model = nonEmpty(c.string(.model))
         effort = nonEmpty(c.string(.effort))
         fast = c.bool(.fast)
+        swarm = c.lossy(RemoteTemplateSwarm.self, .swarm)
+    }
+}
+
+/// 模板的「协作」（`templates[].swarm`，PROTOCOL 9.4）：起的会话当多账号协作的领队，队员只能用 `allow` 里的账号（`工具:账号的编号`，
+/// 账号的编号是 state 里账号的 `id`；这台 Mac 上删掉了的也还在），同时最多 `max` 个。
+struct RemoteTemplateSwarm: Decodable, Sendable, Equatable {
+    var allow: [String]
+    var max: Int
+
+    init(allow: [String], max: Int) {
+        self.allow = allow
+        self.max = max
+    }
+
+    enum CodingKeys: String, CodingKey { case allow, max }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        allow = c.lossyArray(String.self, .allow) ?? []
+        max = c.int(.max) ?? SwarmDraft.maxDefault
     }
 }
 
 /// 模板现在用不了的原因（`templates[].problem`）：`no_account` 模板的工具还没有账号
 /// （3.7.9 及以前是模板存着的账号在账号表里没有了）；`no_dir` 文件夹不在了；`bad_args` 参数用不了（不是交互的会话，或者启动前的检查过不了）；
-/// `no_relay` 这个工具没有会话经中转的账号（这台 Mac 不在哪个 Team 里）。模板不分 Team（3.7.12～3.9.0 的 cca 还有 `no_team`：模板归属的 Team
+/// `no_relay` 这个工具没有会话经中转的账号（这台 Mac 不在哪个 Team 里）；`no_swarm` 带着协作，圈给队员的账号都不在账号表里了。模板不分 Team（3.7.12～3.9.0 的 cca 还有 `no_team`：模板归属的 Team
 /// 这台 Mac 已经退出了；新的 cca 不再给，旧的给了当不认识的原因）。
 struct RemoteTemplateProblem: KnownValues {
     let rawValue: String
@@ -468,7 +497,8 @@ struct RemoteTemplateProblem: KnownValues {
     static let noDir = RemoteTemplateProblem(rawValue: "no_dir")
     static let badArgs = RemoteTemplateProblem(rawValue: "bad_args")
     static let noRelay = RemoteTemplateProblem(rawValue: "no_relay")
-    static let allKnown: [RemoteTemplateProblem] = [.noAccount, .noDir, .badArgs, .noRelay]
+    static let noSwarm = RemoteTemplateProblem(rawValue: "no_swarm")
+    static let allKnown: [RemoteTemplateProblem] = [.noAccount, .noDir, .badArgs, .noRelay, .noSwarm]
 }
 
 /// App 里记着的模板（只在内存里）：最近一次查到的，和最近一次没查成的原因。
@@ -577,9 +607,11 @@ struct RemotePeerTemplate: Decodable, Sendable, Equatable, Identifiable {
     var model: String?
     var effort: String?
     var fast: Bool?
+    /// 带着「协作」的（起的会话当领队）；没有、那台机器上的 cca 是旧版的是 nil。只是给人看：领队、队员用的账号照那台机器存的模板
+    var swarm: RemotePeerSwarm?
 
     enum CodingKeys: String, CodingKey {
-        case id, digest, name, tool, account, dir, args, line, model, effort, fast
+        case id, digest, name, tool, account, dir, args, line, model, effort, fast, swarm
         case hostAccount = "host_account"
     }
 
@@ -600,6 +632,45 @@ struct RemotePeerTemplate: Decodable, Sendable, Equatable, Identifiable {
         model = nonEmpty(c.string(.model))
         effort = nonEmpty(c.string(.effort))
         fast = c.bool(.fast)
+        swarm = c.lossy(RemotePeerSwarm.self, .swarm)
+    }
+}
+
+/// 另一台机器上的模板的「协作」（`peer_launchers[].templates[].swarm`，PROTOCOL 9.1）：最多几个队员、队员能用的账号（那台机器说的名字）。
+struct RemotePeerSwarm: Decodable, Sendable, Equatable {
+    var max: Int
+    var accounts: [RemotePeerSwarmAccount]
+
+    init(max: Int, accounts: [RemotePeerSwarmAccount]) {
+        self.max = max
+        self.accounts = accounts
+    }
+
+    enum CodingKeys: String, CodingKey { case max, accounts }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        max = c.int(.max) ?? SwarmDraft.maxDefault
+        accounts = c.lossyArray(RemotePeerSwarmAccount.self, .accounts) ?? []
+    }
+}
+
+/// 协作的队员能用的一个账号（那台机器说的名字；不认识的工具照样列出来）
+struct RemotePeerSwarmAccount: Decodable, Sendable, Equatable {
+    var tool: ToolID?
+    var name: String
+
+    init(tool: ToolID?, name: String) {
+        self.tool = tool
+        self.name = name
+    }
+
+    enum CodingKeys: String, CodingKey { case tool, name }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tool = c.lossy(ToolID.self, .tool)
+        name = c.string(.name) ?? ""
     }
 }
 

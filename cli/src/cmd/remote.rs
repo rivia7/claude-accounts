@@ -25,7 +25,8 @@ mod keys;
 mod lan;
 mod launch;
 mod link;
-mod local;
+/// 会话目录、宿主的帧、会话的说明：多账号协作（cmd/swarm）也经它找队员、往队员里打字
+pub(crate) mod local;
 mod manage;
 mod ops;
 mod pair;
@@ -35,21 +36,23 @@ mod popup;
 pub(crate) mod pty;
 mod relay;
 mod sig;
+/// 起无头的会话：远程启动、多账号协作的队员
+pub(crate) mod spawn;
 mod start;
 mod status;
-mod template;
+pub(crate) mod template;
 /// 终端输出的识别：模型检测的采样也用它认出查询来替终端答
 pub(crate) mod vt;
 
 pub use hook::{agy_note, deliver as notify_deliver, deliver_to as notify_deliver_to, hooks as notify_hooks, AgyEvent};
-pub use local::activity as hosted_activity;
+pub use local::{activity as hosted_activity, SwarmTag};
 pub use manage::{ancestors, hooks_on as notify_hooks_on, host_of_me, inline_screen, remote_on, topic_host};
 pub use peers::machine_name;
 pub use popup::on as popup_on;
 
 /// 邮箱助手把验证码放进剪贴板时弹的那一条（popup.rs；字里没有验证码本身），等它弹完（最多 3 秒）
 pub fn popup_show(title: &str, subtitle: &str, body: &str) {
-    let n = local::Note { title: title.to_string(), subtitle: subtitle.to_string(), body: body.to_string(), id: String::new() };
+    let n = local::Note::new(title, subtitle, body);
     popup::show_wait(&n, 3.0);
 }
 pub use pty::restore_on_panic;

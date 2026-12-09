@@ -686,6 +686,21 @@ fn headless_sessions(t: &mut Ctx) {
         assert_eq!(h.wait(Duration::from_secs(15)), 129);
         assert!(t0.elapsed() >= Duration::from_secs(1), "{:?}", t0.elapsed());
         assert_eq!(fx.files(), NO_FILES);
+
+        // 多账号协作的队员（--swarm 编号:worker:名字）：一直没人接入也不结束（跟着领队走：这里没有协作的记录，别让它去看领队）；
+        // cca remote end 照常结束它，程序退出以后留 CCA_SWARM_LINGER 秒
+        let mut args = vec!["remote-host", "--headless", "--sid", sid, "--size", "80x24", "--swarm", "fedcba9876543210:worker:w1"];
+        args.extend(["claude", "工作(alice@example.com)", "工作", "--", fx.client.as_str()]);
+        let mut cmd = fx.cmd(&args);
+        cmd.envs([("CCA_HEADLESS_IDLE", "1"), ("CCA_SWARM_CHECK", "600"), ("CCA_SWARM_LINGER", "1")]);
+        let mut h = kit::relay::Popen::spawn(&mut cmd);
+        wait_for("会话说明", Duration::from_secs(10), || fx.metas(h.pid()).into_iter().next());
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(h.poll(), None, "队员一直没人接入也不结束");
+        let r = fx.run_helper(&["remote-end", &sid[..8]]);
+        assert_eq!(r.status.py(), 0, "{}", r.err());
+        assert_eq!(h.wait(Duration::from_secs(10)), 129);
+        assert_eq!(fx.files(), NO_FILES);
     });
 }
 

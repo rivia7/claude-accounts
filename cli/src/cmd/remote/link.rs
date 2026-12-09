@@ -103,7 +103,8 @@ struct Kid {
     direct: Option<f64>,
 }
 
-/// 这个会话在哪：宿主的 socket；它的内容简介、别名（宿主记着的：起来时从状态里拿，之后宿主变了就说 `TOPIC`、`ALIAS`）和宿主的本事
+/// 这个会话在哪：宿主的 socket；它的内容简介、别名、协作的队员这一轮怎么样了（宿主记着的：起来时从状态里拿，之后宿主变了就说 `TOPIC`、
+/// `ALIAS`、`TURN`）和宿主的本事
 struct Session {
     meta: Meta,
     dir: String,
@@ -412,6 +413,7 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                     }
                     Ok(Some((local::TOPIC, p))) => at.said.topic = local::topic_text(&String::from_utf8_lossy(&p)),
                     Ok(Some((local::ALIAS, p))) => at.said.alias = local::alias_text(&String::from_utf8_lossy(&p)),
+                    Ok(Some((local::TURN, p))) => at.said.turn = local::Turn::from_json(&p),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(()) => {
@@ -429,9 +431,10 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                 for (_, n) in notes.drain(..) {
                     push_note(c, &at.meta, &link.allowed, &n);
                 }
-                // 内容简介、别名、局域网的地址变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔 TOPIC_GAP 秒——别名
-                // 是人改的、地址变了旧的就连不上了，隔得够久了马上说（`ALIAS_GAP`）
-                let quick = at.said.alias != told.alias || at.said.lan != told.lan;
+                // 内容简介、别名、局域网的地址、协作的队员这一轮变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔
+                // TOPIC_GAP 秒——别名是人改的、地址变了旧的就连不上了、队员做完了在等你（手机上要马上看到），隔得够久了马上说（`ALIAS_GAP`）
+                let turned = |s: &far::Said| s.turn.as_ref().map(|t| (t.state, t.limit));
+                let quick = at.said.alias != told.alias || at.said.lan != told.lan || turned(&at.said) != turned(&told);
                 let gap = if quick { ALIAS_GAP } else { TOPIC_GAP };
                 if at.said != told && now - told_at >= gap {
                     c.out.extend(announce(&at.meta, &at.said, &link.allowed));

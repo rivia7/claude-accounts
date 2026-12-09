@@ -1,5 +1,4 @@
 import Foundation
-/// | `[codex|agy] tz KEY on|off` | 直接成功（没有真的改） | — |
 
 /// 演示 / 测试：不运行 cca，按命令从一个目录里取固定的输出（环境变量 CCA_GUI_FIXTURES=<目录> 时 App 用它）。
 ///
@@ -18,6 +17,7 @@ import Foundation
 /// | `devices KEY --json` | devices.json（键换成这次问的账号） | — |
 /// | `cost sync [--now] --json` | cost_sync.json | — |
 /// | `mail trust-forwarder KEY off` | 直接成功 | — |
+/// | `[codex|agy] tz KEY on|off` | 直接成功（没有真的改） | — |
 /// | `mail trust-forwarder KEY`（提问会话） | flow_mail_trust-forwarder.flow | — |
 /// | `_onboard`（配置向导，提问会话） | flow__onboard.flow | — |
 /// | `team devices <Team> --json` | team_devices.json | — |
@@ -28,6 +28,8 @@ import Foundation
 /// | `remote list --json` | remote_list.json | — |
 /// | `remote template list --json` | remote_templates.json | — |
 /// | `remote on` / `off` / `allow` / `unpair` / `end`、`remote template add` / `rm` | 直接成功（没有真的改） | — |
+/// | `swarm list --json` | swarm_list.json | — |
+/// | `swarm stop` / `clean` | 直接成功（没有真的改） | — |
 ///
 /// 事件文件的退出码：有没授权的 consent → 3；有 fail / terminal → 1；否则 0。consent 都授权了就当作成功
 /// （去掉 consent 和 fail）。`update 版本号` 什么都不做（`gui update` 演示模式下 App 不会调用）。
@@ -225,6 +227,11 @@ struct FixtureTransport: Transport {
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("remote", "on"), ("remote", "off"), ("remote", "allow"), ("remote", "unpair"), ("remote", "end"):
             let e = CcaEvent.result(ResultEvent(code: .remoteUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: .claude, key: nil))
+            return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
+        case ("swarm", "list"):
+            return json("swarm_list.json")
+        case ("swarm", "stop"), ("swarm", "clean"):
+            let e = CcaEvent.result(ResultEvent(code: .swarmUpdated, route: nil, node: nil, port: nil, message: "演示数据：没有真的改", tool: nil, key: nil))
             return CcaResponse(exitCode: 0, stdout: Data(), stderr: Data(), events: [e])
         case ("team", "devices"):
             await pause(1)

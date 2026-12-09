@@ -29,6 +29,7 @@ pub const MODULE: Module = Module {
         case!(what_the_launcher_refuses),
         case!(what_changed_on_the_host),
         case!(an_agy_template_takes_the_line_as_an_option),
+        case!(a_swarm_template_launches_a_lead),
         case!(a_machine_launches_a_session),
         case!(a_phone_manages_the_host),
     ],
@@ -544,6 +545,127 @@ fn an_agy_template_takes_the_line_as_an_option(t: &mut Ctx) {
     r.send(&frame(INPUT, b"exit 0\n"));
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
     wait_for("会话从列表里没了", secs(30), || !a.ok(&["remote-list", "--local"]).contains(&sid[..8]));
+}
+
+/// 带着「协作」的模板（docs/dev/swarm.md「从模板开」）：起的会话是 `cca [工具] swarm @账号 --allow … --max N --id 编号 -- 参数…`，
+/// 同意照模板给（`CCA_GRANT`，和 bash 的 `cca swarm` 问的同一个范围），宿主标着领队（列表里认得出来）；手机挑的领队的账号这一次
+/// 不给队员用，圈的账号只剩它的不起（`swarm`）；没有协作的模板起的照旧（a_phone_launches_a_session）
+fn a_swarm_template_launches_a_lead(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (a, b) = (fx.device("box"), fx.device("phone"));
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    // 这台机器自己的 ChatGPT 账号 bob（会话走加入的第一个 Team 的服务器）
+    fsx::write_json(a.cca.join("codex.json"), &obj! { "bob(bob@example.com)" => "US-A" });
+    let work = relay::work(&a);
+    let dir = work.to_str().expect("UTF-8");
+    let knobs = |allow: &'static str| ["--swarm-allow", allow, "--swarm-max", "3"];
+    let (id, digest) = template_knobs(&a, "claude", "拆活", dir, &knobs("codex:bob, claude:alice"), &["--model", "opus"]);
+    let (cid, cdigest) = template_knobs(&a, "codex", "让 bob 领", dir, &knobs("claude:alice"), &[]);
+    let (sid1, sdigest) = template_knobs(&a, "claude", "只圈了自己", dir, &knobs("claude:alice"), &[]);
+    // 存的是账号的编号（改别名不变），照工具、编号排好；摘要和不带协作的不一样
+    let listed = parsed(&a.ok(&["remote-template", "list", "--json"]));
+    let row_of = |id: &str| listed["templates"].list().iter().find(|t| t["id"].str() == id).expect("列出来了").clone();
+    let sw = row_of(&id)["swarm"].clone();
+    assert_eq!(sw["max"].i64(), 3, "{sw}");
+    let allow: Vec<String> = sw["allow"].list().iter().map(|v| v.str().to_string()).collect();
+    assert!(allow.len() == 2 && allow[0].starts_with("claude:alice-") && allow[1].starts_with("codex:bob-"), "{allow:?}");
+    let (alice_spec, bob_spec) = (allow[0].clone(), allow[1].clone());
+    assert_eq!(row_of(&id)["problem"], Value::Null, "{listed}");
+    let text = a.ok(&["remote-template", "list"]);
+    assert!(text.contains("协作：队员用 Claude alice、ChatGPT bob（最多 3 个）"), "{text}");
+    // 不行的：agy 当领队、没有的账号、上限不对、只给上限
+    for (tool, extra, said) in [
+        ("agy", &["--swarm-allow", "codex:bob"][..], "Antigravity 当不了协作的领队"),
+        ("claude", &["--swarm-allow", "codex:没有这个"], "没有"),
+        ("claude", &["--swarm-allow", "codex:bob", "--swarm-max", "9"], "1 到 8"),
+        ("claude", &["--swarm-max", "3"], "--swarm-allow"),
+    ] {
+        let mut argv = vec!["remote-template", "add", "不行", tool, dir];
+        argv.extend(extra);
+        argv.push("--");
+        let r = a.run(&argv);
+        assert!(r.code != 0 && r.err.contains(said), "{extra:?}：{r:?}");
+    }
+
+    let _l = launcher(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher().filter(|(_, d)| d["t"].list().len() == 3));
+    // 说明里：最多几个队员、队员能用的账号（工具、名字；不给邮箱、编号）
+    let row = doc["t"].list().iter().find(|r| r["i"].str() == id).expect("说明里有").clone();
+    assert_eq!(
+        row["sw"],
+        obj! { "m" => 3, "a" => list![obj! { "k" => "claude", "n" => "alice" }, obj! { "k" => "codex", "n" => "bob" }] }
+    );
+    assert!(!doc.compact().contains("example.com") && !doc.compact().contains(&bob_spec));
+    let alice = account_id(&doc, "alice");
+    let bob = account_id(&doc, "bob");
+
+    // 挑 alice 当领队：alice 这一次不给队员用，只剩 bob
+    let got = peer.launch(&lsid, &ask_as(&id, &digest, Some("拆一下"), &alice));
+    assert_eq!((got["v"].i64(), got["ok"].as_bool()), (1, Some(true)), "{got}");
+    let sid = got["sid"].str().to_string();
+    let lead = |sid: &str| {
+        let doc = parsed(&a.ok(&["remote-list", "--local", "--json"]));
+        doc["sessions"].list().iter().find(|s| s["id"].str() == sid).map(|s| s["swarm"].clone())
+    };
+    let tag = wait_for("列表里的领队", secs(30), || lead(&sid).filter(|s| !s.is_null()));
+    assert_eq!((tag["role"].str(), tag["name"].clone()), ("lead", Value::Null), "{tag}");
+    let swarm_id = tag["id"].str().to_string();
+    assert!(swarm_id.len() == 16 && swarm_id.bytes().all(|c| c.is_ascii_hexdigit()), "{swarm_id}");
+    let found = wait_for("手机上的领队", secs(30), || peer.sessions().into_iter().find(|s| s["sid"].str() == sid));
+    assert_eq!(found["swarm"]["role"].str(), "lead", "{found}");
+    let (s, ch) = peer.attach(&sid);
+    let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 0, 0, 250, 0, 30]));
+    let want = format!(
+        "args=['swarm', '@{}', '--allow', '{bob_spec}', '--max', '3', '--id', '{swarm_id}', '--', '--model', 'opus', '--', '拆一下']>",
+        Device::KEY
+    );
+    r.until(|out| has(out, &want));
+    // 同意照模板给：和 bash 的 cca swarm 问的同一个范围（swarm-new --check 算的）
+    r.send(&frame(INPUT, b"run /bin/sh -c env>env.txt\n"));
+    r.until(|out| has(out, "<ran 0>"));
+    let env = fsx::read_text(work.join("env.txt"));
+    let pid = std::process::id().to_string();
+    let check = a.ok(&["swarm-new", "--check", Device::KEY, &pid, dir, "3", &bob_spec]);
+    let scope = check.lines().find_map(|l| l.strip_prefix("SWARM_SCOPE=")).expect("范围").trim_matches('\'');
+    assert!(env.lines().any(|l| l == format!("CCA_GRANT=swarm:{scope}")), "{scope}：{env}");
+    r.send(&frame(INPUT, b"exit 0\n"));
+    assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
+    wait_for("会话从列表里没了", secs(30), || !a.ok(&["remote-list", "--local"]).contains(&sid[..8]));
+
+    // 圈的账号只剩手机挑的领队的：不起
+    std::thread::sleep(GAP);
+    let got = peer.launch(&lsid, &ask_as(&sid1, &sdigest, None, &alice));
+    assert_eq!(refused(&got), ("swarm".to_string(), true), "{got}");
+    // Codex 当领队：`cca codex swarm …`
+    std::thread::sleep(GAP);
+    let got = peer.launch(&lsid, &ask_as(&cid, &cdigest, None, &bob));
+    assert_eq!(got["ok"].as_bool(), Some(true), "{got}");
+    let sid = got["sid"].str().to_string();
+    let tag = wait_for("列表里的领队", secs(30), || lead(&sid).filter(|s| !s.is_null()));
+    wait_for("手机上的领队", secs(30), || peer.sessions().into_iter().find(|s| s["sid"].str() == sid));
+    let (s, ch) = peer.attach(&sid);
+    let mut r = Reader::new(s, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(HELLO, &[1, 0, 0, 250, 0, 30]));
+    let want = format!(
+        "args=['codex', 'swarm', '@bob(bob@example.com)', '--allow', '{alice_spec}', '--max', '3', '--id', '{}', '--']>",
+        tag["id"].str()
+    );
+    r.until(|out| has(out, &want));
+    r.send(&frame(INPUT, b"exit 0\n"));
+    assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 0>"));
+
+    // 圈的账号都不在账号表里了：模板用不了（no_swarm），说明里也不放
+    let only_bob = template_knobs(&a, "claude", "只圈 bob", dir, &knobs("codex:bob"), &[]).0;
+    fsx::write_json(a.cca.join("codex.json"), &obj! {});
+    let listed = parsed(&a.ok(&["remote-template", "list", "--json"]));
+    let problem = |id: &str| listed["templates"].list().iter().find(|t| t["id"].str() == id).map(|t| t["problem"].clone());
+    assert_eq!(problem(&only_bob), Some(Value::from("no_swarm")), "{listed}");
+    assert_eq!(problem(&cid), Some(Value::from("no_account")), "Codex 一个账号都没有了");
+    let text = a.ok(&["remote-template", "list"]);
+    assert!(text.contains("协作：圈的账号都不在了（最多 3 个）"), "{text}");
 }
 
 fn machine(a: &Device, b: &Device) -> String {

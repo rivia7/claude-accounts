@@ -22,13 +22,18 @@ final class RemoteTemplateDraft: Identifiable {
     var model: String
     var effort: String?
     var fast: Bool?
+    /// 「协作」（要 `hello.swarm`，PROTOCOL 9.4）：起的会话当领队；swarmAllow 是圈给队员的账号（`工具:账号的编号`，同 `SwarmDraft.allow`），
+    /// swarmMax 是同时最多几个队员。只有 Claude Code、Codex 的模板带得了（`swarmTools`）
+    var swarm: Bool
+    var swarmAllow: Set<String>
+    var swarmMax: Int
     /// 没存成的原因（写在弹层里）
     var error: String?
     /// 正在存（按钮先停用）
     var saving = false
 
     init(original: RemoteTemplate?, name: String, tool: ToolID, dir: String, args: String, model: String = "", effort: String? = nil,
-         fast: Bool? = nil) {
+         fast: Bool? = nil, swarm: RemoteTemplateSwarm? = nil) {
         self.original = original
         self.name = name
         self.tool = tool
@@ -37,7 +42,26 @@ final class RemoteTemplateDraft: Identifiable {
         self.model = model
         self.effort = effort
         self.fast = fast
+        self.swarm = swarm != nil
+        swarmAllow = Set(swarm?.allow ?? [])
+        swarmMax = swarm.map { min(max($0.max, 1), SwarmDraft.maxLimit) } ?? SwarmDraft.maxDefault
     }
+
+    /// 能当领队的工具（Antigravity 不从启动参数加载 MCP 服务：当不了）
+    static let swarmTools: [ToolID] = [.claude, .codex]
+
+    /// 这一份存的时候带不带协作：开着、工具当得了领队
+    var swarmSaved: Bool { swarm && RemoteTemplateDraft.swarmTools.contains(tool) }
+
+    func isAllowed(_ a: Account) -> Bool { SwarmDraft.spec(a).map { swarmAllow.contains($0) } ?? false }
+
+    func setAllowed(_ a: Account, _ on: Bool) {
+        guard let s = SwarmDraft.spec(a) else { return }
+        if on { swarmAllow.insert(s) } else { swarmAllow.remove(s) }
+    }
+
+    /// 给 cca 的 `--swarm-allow`：照工具、账号的编号排好（cca 也这样存）
+    var swarmAllowList: [String] { swarmAllow.sorted() }
 
     /// 换了工具：模型各个工具不一样（清掉），思考强度新的工具没有这一档的、快速模式新的工具没有的不设
     func switchTool(_ tool: ToolID, choices: RemoteTemplateChoices?) {
@@ -51,9 +75,9 @@ final class RemoteTemplateDraft: Identifiable {
     /// 存的时候给 cca 的模型（前后的空白去掉，空的是不设）
     var modelToSave: String? { nonEmpty(model.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
-    /// 名字、文件夹都有了才能存（别的交给 cca 校验）。模板不分 Team：哪个 Team 配对的设备都看得到
+    /// 名字、文件夹都有了才能存（别的交给 cca 校验）；带协作的至少圈了一个账号。模板不分 Team：哪个 Team 配对的设备都看得到
     var canSave: Bool {
-        !saving && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !dir.isEmpty
+        !saving && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !dir.isEmpty && (!swarmSaved || !swarmAllow.isEmpty)
     }
 }
 

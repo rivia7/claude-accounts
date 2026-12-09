@@ -15,11 +15,13 @@
 
 use super::attach::mid_char;
 use super::link::{self, Respawn};
-use super::local::{self, Decoder, Meta, Note, NoteBudget, Status};
+use super::local::{self, Decoder, Meta, Note, NoteBudget, Status, SwarmTag, Turn};
 use super::peers;
 use super::pty::{self, Raw, Size};
 use super::sig;
-use super::vt::{osc_note_text, osc_state, osc_title, replay_bytes, typing, Class, Modes, Part, Ring, Route, Scanner, Seg};
+use super::vt::{
+    osc_note_text, osc_state, osc_state_word, osc_title, replay_bytes, typing, Class, Modes, Part, Ring, Route, Scanner, Seg,
+};
 use super::{hook, popup};
 use crate::py::fs;
 use crate::py::rand::token_hex;
@@ -160,6 +162,34 @@ struct Headless {
     idle: f64,
 }
 
+/// 协作的队员：SAY 的那一次括号粘贴以后隔这么久（秒）再按回车（2026-12-09 在三种工具上试过：隔 0～50 毫秒都只交一次，留宽一点）
+const SAY_CR_GAP: f64 = 0.15;
+/// 协作的队员：隔这么久（秒）看一眼领队还在不在（CCA_SWARM_CHECK）
+const LEAD_CHECK: f64 = 30.0;
+/// 协作的队员：程序退出以后最多留这么久（秒），等领队来看它最后的屏幕（CCA_SWARM_LINGER）；领队走了、有人结束它就不再等
+const SWARM_LINGER: f64 = 3600.0;
+/// 协作的队员这一轮出错停下以后，最多这么久（秒）里每秒看一眼会话记录，认是不是额度用完（工具可能晚一点才写完那一条）
+const LIMIT_LOOK: f64 = 20.0;
+
+/// 多账号协作的队员（`--swarm 编号:worker:名字`，swarm/mcp.rs 的 `swarm_start` 起的；docs/dev/swarm.md）：不靠有人接入续命，
+/// 跟着领队走（领队的 cca 不在了就结束），记着这一轮怎么样了（`Turn`），收领队打进来的话（`SAY`）
+struct Worker {
+    tag: SwarmTag,
+    turn: Turn,
+    /// 下一次看领队还在不在
+    check_at: f64,
+    check_every: f64,
+    /// 程序退出以后最多留多久
+    linger: f64,
+    /// 不用再留了：领队不在了，或者程序退出以后有人要结束它（`END`）
+    gone: bool,
+    /// SAY 打进去的那一句：到这个时候再按回车
+    cr_at: Option<f64>,
+    /// 出错停下的那一轮（`turn.seq`）已经认过是不是额度用完了；下一次看会话记录的时候
+    looked: i64,
+    look_at: f64,
+}
+
 /// 环境变量里的秒数（测试里调短）；没有、不是正数用 default
 fn env_secs(name: &str, default: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default)
@@ -223,6 +253,8 @@ struct Host {
     alias: String,
     /// 贴进来过几张图片（文件名里的序号）
     pastes: u32,
+    /// 多账号协作的队员才有
+    worker: Option<Worker>,
 }
 
 fn push(q: &mut VecDeque<u8>, data: &[u8]) {
@@ -253,8 +285,15 @@ fn flush(fd: RawFd, q: &mut VecDeque<u8>) -> io::Result<()> {
 
 impl Host {
     /// 开 pty、开 socket、起客户端。Err：宿主起不来（客户端还没起），调用方照原样直接运行客户端。
-    /// headless：无头的（启动器起的）：没有终端，会话的编号、窗口大小是启动器给的
-    fn start(tool: &str, key: &str, name: &str, argv: &[String], headless: Option<(String, Size)>) -> io::Result<Host> {
+    /// headless：无头的（启动器起的）：没有终端，会话的编号、窗口大小是启动器给的。swarm：多账号协作里的（队员一定是无头的）
+    fn start(
+        tool: &str,
+        key: &str,
+        name: &str,
+        argv: &[String],
+        headless: Option<(String, Size)>,
+        swarm: Option<SwarmTag>,
+    ) -> io::Result<Host> {
         let (sid, size, termios, tty) = match &headless {
             Some((sid, size)) => (sid.clone(), *size, None, None),
             None => {
@@ -277,6 +316,7 @@ impl Host {
             cwd: std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             since: time(),
             headless: headless.is_some(),
+            swarm: swarm.clone(),
         };
         let listener = local::listen(&dir, &format!("{}.sock", local::short(&meta.sid)))?;
         // 先装好信号再起客户端：它一起来就退出的话，SIGCHLD 也不会漏
@@ -330,12 +370,145 @@ impl Host {
             topic: String::new(),
             alias: String::new(),
             pastes: 0,
+            // 队员起来时就带着领队派的活（开场白）：一开始就是在干活
+            worker: swarm.filter(|s| s.worker).map(|tag| {
+                let check_every = env_secs("CCA_SWARM_CHECK", LEAD_CHECK);
+                Worker {
+                    tag,
+                    turn: Turn::new("working"),
+                    check_at: now + check_every,
+                    check_every,
+                    linger: env_secs("CCA_SWARM_LINGER", SWARM_LINGER),
+                    gone: false,
+                    cr_at: None,
+                    looked: -1,
+                    look_at: 0.0,
+                }
+            }),
         })
     }
 
-    /// 无头的会话，客户端退出时还没人接入过：留着（最多 linger 秒）等人接上来看它最后说了什么
+    /// 无头的会话，客户端退出时还没人接入过：留着（最多 linger 秒）等人接上来看它最后说了什么。协作的队员：领队还在、没人要结束它就
+    /// 留着（最多 `SWARM_LINGER` 秒），领队看得到它最后的屏幕（`swarm_peek`）
     fn lingering(&self, now: f64, at: f64) -> bool {
+        if let Some(w) = &self.worker {
+            return !w.gone && now - at < w.linger;
+        }
         self.headless.as_ref().is_some_and(|h| !self.ever_attached && now - at < h.linger)
+    }
+
+    /// 协作的队员这一轮变成 state（别的情况什么都不做）：状态变了序号加一、告诉转接进程（`TURN`）；why、reference 有就换上
+    fn set_turn(&mut self, state: &'static str, why: &str, reference: &str) {
+        let Some(w) = self.worker.as_mut() else { return };
+        let t = &mut w.turn;
+        if t.state == "ended" {
+            return; // 程序退出了：不再变
+        }
+        let changed = t.state != state;
+        if changed {
+            t.state = state;
+            t.seq += 1;
+            t.at = time();
+            t.why.clear();
+            t.limit = false;
+        }
+        if !why.is_empty() {
+            t.why = super::far::clean(why, Note::BODY_MAX);
+        }
+        if !reference.is_empty() {
+            t.reference = super::far::clean(reference, 128);
+        }
+        if changed {
+            self.tell_turn();
+        }
+    }
+
+    /// 队员这一轮变了：告诉转接进程（它重新封一遍会话的说明）
+    fn tell_turn(&mut self) {
+        if let Some(json) = self.worker.as_ref().map(|w| w.turn.to_json()) {
+            self.tell_link(local::TURN, json.as_bytes());
+        }
+    }
+
+    /// Codex 的队员：照它往终端里报的状态（OSC 7501）定这一轮（做完了 done、出错了 error、停下来等你 blocked；idle、clear 不改）
+    fn codex_turn(&mut self, word: &str) {
+        let state = match word {
+            "working" => "working",
+            "blocked" => "ask",
+            "done" => "done",
+            "error" => "failed",
+            _ => return,
+        };
+        self.set_turn(state, "", "");
+    }
+
+    /// 领队打进来的一句话（`SAY`）：队员闲着才打进去（`local::SAY` 的规矩），回 `SAID` 的那个字节。控制字符（ESC 这些）都去掉：
+    /// 话里带着 `ESC [201~` 的话就从括号粘贴里出去了
+    fn say(&mut self, payload: &[u8]) -> u8 {
+        let paste = self.modes.dec_on(2004);
+        let ended = self.ended.is_some();
+        let Some(w) = self.worker.as_ref() else { return local::SAY_NOT };
+        if ended || w.turn.state == "ended" {
+            return local::SAY_ENDED;
+        }
+        match w.turn.state {
+            "working" => return local::SAY_BUSY,
+            "ask" => return local::SAY_ASK,
+            _ => {}
+        }
+        let Ok(text) = std::str::from_utf8(payload) else { return local::SAY_BIG };
+        if payload.len() > local::SAY_MAX {
+            return local::SAY_BIG;
+        }
+        let body = match say_body(text, paste) {
+            Ok(body) => body,
+            Err(code) => return code,
+        };
+        if self.input.len() + body.len() + 1 > INPUT_HIGH {
+            return local::SAY_BIG;
+        }
+        push(&mut self.input, body.as_bytes());
+        if let Some(w) = self.worker.as_mut() {
+            w.cr_at = Some(monotonic() + SAY_CR_GAP);
+        }
+        self.set_turn("working", "", "");
+        local::SAY_OK
+    }
+
+    /// 协作的队员：到点按回车（SAY 的那一句）；隔一阵看一眼领队，不在了就结束这个会话（程序退出以后还留着的话也不再留）
+    fn worker_tick(&mut self, now: f64) {
+        let Some(w) = self.worker.as_mut() else { return };
+        if w.cr_at.is_some_and(|t| now >= t) {
+            w.cr_at = None;
+            if self.input.len() < INPUT_HIGH {
+                push(&mut self.input, b"\r");
+            }
+        }
+        let Some(w) = self.worker.as_mut() else { return };
+        // 这一轮出错停下了：看会话记录是不是额度用完（和领队读回复的同一套）。记录还没写好的过一会儿再看，最多看 LIMIT_LOOK 秒
+        let mut limited = false;
+        if w.turn.state == "failed" && w.looked != w.turn.seq && now >= w.look_at {
+            w.look_at = now + 1.0;
+            match crate::cmd::swarm::limit_of(&w.tag.id, &w.tag.name, &w.turn.reference) {
+                Some(limit) => {
+                    (w.turn.limit, w.looked, limited) = (limit, w.turn.seq, limit);
+                }
+                None if time() - w.turn.at > LIMIT_LOOK => w.looked = w.turn.seq,
+                None => {}
+            }
+        }
+        if limited {
+            self.tell_turn();
+        }
+        let Some(w) = self.worker.as_mut() else { return };
+        if now < w.check_at {
+            return;
+        }
+        w.check_at = now + w.check_every;
+        if crate::cmd::swarm::lead_gone(&w.tag.id) {
+            w.gone = true;
+            self.end();
+        }
     }
 
     fn status(&self) -> Status {
@@ -349,6 +522,7 @@ impl Host {
             alias: self.alias.clone(),
             rename: true,
             image: local::takes_images(&self.meta.tool),
+            turn: self.worker.as_ref().map(|w| w.turn.clone()),
         }
     }
 
@@ -483,6 +657,9 @@ impl Host {
     fn osc_note(&mut self, seg: Seg, bytes: &[u8]) -> Hide {
         if self.meta.tool != "codex" || seg.class != Class::Effect || seg.part != Part::Whole {
             return Hide::default();
+        }
+        if let Some(word) = osc_state_word(bytes).filter(|_| self.worker.is_some()) {
+            self.codex_turn(word);
         }
         if let Some(state) = osc_state(bytes) {
             self.codex.state(state, monotonic());
@@ -783,6 +960,12 @@ impl Host {
         } else if r < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
             self.ended = Some((1, monotonic())); // 问不到了：当它已经退出
         }
+        if let Some((code, _)) = self.ended {
+            if let Some(w) = self.worker.as_mut().filter(|w| w.turn.state != "ended") {
+                w.turn.code = Some(i64::from(code));
+            }
+            self.set_turn("ended", "", "");
+        }
     }
 
     /// 客户端把自己停了（^Z）。启动它的终端还在：还原终端、连同 cca 一起停下，shell 把这个任务算作挂起；
@@ -933,8 +1116,23 @@ impl Host {
                     push(&mut self.viewers[i].out, &st);
                 }
                 // 这条 socket 上都是这台机器上的同一个用户；别的机器经转接进程来，它只替能操作的、说过 HELLO 的配对转（link.rs 的 `bridge`）。
-                // 只看的说了不算（转接那头给别的机器上只让看的加了只看的标志）
-                local::END if !self.viewers[i].read_only => self.end(),
+                // 只看的说了不算（转接那头给别的机器上只让看的加了只看的标志）。协作的队员程序已经退出、还留着的：不再留
+                local::END if !self.viewers[i].read_only => {
+                    if let Some(w) = self.worker.as_mut() {
+                        w.gone = true;
+                    }
+                    self.end();
+                }
+                // 领队往队员里打一句话（这台机器上的 socket 才收得到：转接那头不转）：回打进去了没有
+                local::SAY => {
+                    let code = self.say(&payload);
+                    push(&mut self.viewers[i].out, &local::frame(local::SAID, &[code]));
+                }
+                // 领队看队员的屏幕（不算接入，不改窗口大小）
+                local::PEEK if self.meta.swarm.is_some() => {
+                    let replay = local::frame(local::OUTPUT, &self.replay());
+                    push(&mut self.viewers[i].out, &replay);
+                }
                 // 会话里的钩子推一条通知（`cca remote notify`、cca 自己带的钩子、Codex 的 notify、agy 的状态栏命令）：推给接着
                 // 这个会话的各处（`emit_note`）。启动它的终端不给、宿主也不弹：这台机器上的钩子自己会弹（hook.rs 的 `deliver`）。
                 // 报自己状态的 Codex 的 notify 推来的「做完了」先不推，等这一轮的最后一帧再定（`done_tick`：停在等你决定上的咽下、
@@ -969,6 +1167,13 @@ impl Host {
                 }
                 local::NOTIFY_REQ => {
                     if let Some(n) = Note::parse(&payload) {
+                        // 协作的队员：通知说的是这一轮怎么样了（`note_kind`）、会话记录的编号。报自己状态的 Codex 照它报的（`codex_turn`），
+                        // 通知只拿编号
+                        if let Some(now) = self.worker.as_ref().map(|w| w.turn.state) {
+                            let (kind, reference) = note_kind(&payload);
+                            let kind = kind.filter(|_| !(self.meta.tool == "codex" && self.codex.reports()));
+                            self.set_turn(kind.unwrap_or(now), kind.map_or("", |_| n.body.as_str()), &reference);
+                        }
                         let wait = n.title.ends_with("做完了") && self.codex.reports();
                         match wait.then(|| self.viewers[i].stream.try_clone().ok()).flatten() {
                             Some(stream) => self.done_reqs.push((stream, n, monotonic() + DONE_SETTLE)),
@@ -1031,6 +1236,7 @@ impl Host {
             self.popup_tick(now);
             self.codex_tick(now);
             self.done_tick(now);
+            self.worker_tick(now);
             if self.ended.is_none() && self.kill_at.is_some_and(|t| now >= t) {
                 self.kill_at = Some(now + local::END_GRACE); // 万一这一下没结束掉（换了前台进程组），过一阵再来一次
                 self.signal_session(libc::SIGKILL);
@@ -1048,7 +1254,9 @@ impl Host {
                 if drained && !self.lingering(now, at) {
                     return code;
                 }
-            } else if self.headless.as_ref().is_some_and(|h| !self.ever_attached && now - self.born > h.idle) {
+            } else if self.worker.is_none()
+                && self.headless.as_ref().is_some_and(|h| !self.ever_attached && now - self.born > h.idle)
+            {
                 // 无头的会话一直没人接入：照 cca remote end 那样结束。是自己结束的：客户端退出以后不再留着等人来看
                 self.headless = None;
                 self.end();
@@ -1090,9 +1298,10 @@ impl Host {
             for v in &self.viewers {
                 fds.push(pfd(v.stream.as_raw_fd(), true, !v.out.is_empty()));
             }
-            // 到点了要醒：改回行数、推压着的 Codex 通知、定 notify 推来的「做完了」
+            // 到点了要醒：改回行数、推压着的 Codex 通知、定 notify 推来的「做完了」、协作的队员按回车
             let settle = self.done_reqs.iter().map(|r| r.2).reduce(f64::min);
-            let wake = [self.restore_at, self.codex.deadline(), settle].into_iter().flatten().reduce(f64::min);
+            let cr = self.worker.as_ref().and_then(|w| w.cr_at);
+            let wake = [self.restore_at, self.codex.deadline(), settle, cr].into_iter().flatten().reduce(f64::min);
             let timeout = match (self.ended, wake) {
                 (Some((_, at)), _) if self.lingering(now, at) => 1000,
                 (Some(_), _) => 50,
@@ -1226,6 +1435,16 @@ impl Host {
     }
 }
 
+/// 会话里推来的一条通知（`NOTIFY_REQ` 的 JSON）带着的这一轮怎么样了（`kind`：done、ask、failed，cca 自己的钩子、Codex 的 notify、
+/// agy 的状态栏命令加的，`manage.rs` 的 `notify_host_as`）和会话记录的编号（`ref`）。没带 kind 的（`cca remote notify`、用户自己的
+/// 脚本推的）不算：不改这一轮
+fn note_kind(payload: &[u8]) -> (Option<&'static str>, String) {
+    let d = std::str::from_utf8(payload).ok().and_then(|s| crate::py::json::loads(s).ok()).and_then(|v| v.as_dict());
+    let kind = d.as_ref().and_then(|d| d.str("kind")).and_then(|k| ["done", "ask", "failed"].into_iter().find(|x| *x == &*k));
+    let reference = d.as_ref().and_then(|d| d.str("ref")).map(|r| r.to_string()).unwrap_or_default();
+    (kind, reference)
+}
+
 /// `列x行`（启动器给的窗口大小）
 fn parse_size(s: &str) -> Option<Size> {
     let (c, r) = s.split_once('x')?;
@@ -1233,26 +1452,51 @@ fn parse_size(s: &str) -> Option<Size> {
     size.valid().then_some(size)
 }
 
-/// `remote-host [--headless --sid 会话编号 --size 列x行] 工具 账号 名字 -- 客户端 参数…`：在宿主里运行客户端，退出码是客户端的。
-/// 宿主起不来（不在终端里、开不了 pty、建不了会话目录）时照原样直接运行客户端：开关开着也不能让会话启动不了。
-/// `--headless`：启动器起的（launch.rs），没有终端；起不来就退出（启动器告诉手机没起来）
+/// `remote-host [--headless --sid 会话编号 --size 列x行 [--detach]] [--swarm 协作] 工具 账号 名字 -- 客户端 参数…`：在宿主里运行客户端，
+/// 退出码是客户端的。宿主起不来（不在终端里、开不了 pty、建不了会话目录）时照原样直接运行客户端：开关开着也不能让会话启动不了。
+/// `--headless`：启动器起的（launch.rs），没有终端；起不来就退出（启动器告诉手机没起来）。`--detach`：自己再分出去一次、这一个马上
+/// 退出（多账号协作起的队员：它不该挂在起它的那个进程下面，swarm/mcp.rs）。`--swarm`：多账号协作里的（`SwarmTag::parse`：
+/// `编号:lead` 是领队的会话，`编号:worker:名字` 是队员，队员要是无头的）
 pub fn cmd_remote_host(args: &[String]) -> R<()> {
-    const USAGE: &str = "用法：remote-host [--headless --sid 会话编号 --size 列x行] 工具 账号 名字 -- 客户端 参数…";
-    let (headless, args) = match args {
-        [h, s, sid, z, size, rest @ ..] if h == "--headless" && s == "--sid" && z == "--size" => {
-            let Some(size) = parse_size(size).filter(|_| peers::hex32(sid)) else { return die(USAGE) };
-            (Some((sid.clone(), size)), rest)
+    const USAGE: &str =
+        "用法：remote-host [--headless --sid 会话编号 --size 列x行 [--detach]] [--swarm 协作] 工具 账号 名字 -- 客户端 参数…";
+    let (mut headless, mut sid, mut size, mut detach, mut swarm) = (false, None, None, false, None);
+    let mut args = args;
+    loop {
+        match args {
+            [o, rest @ ..] if o == "--headless" => (headless, args) = (true, rest),
+            [o, rest @ ..] if o == "--detach" => (detach, args) = (true, rest),
+            [o, v, rest @ ..] if o == "--sid" => (sid, args) = (Some(v.clone()).filter(|s| peers::hex32(s)), rest),
+            [o, v, rest @ ..] if o == "--size" => (size, args) = (parse_size(v), rest),
+            [o, v, rest @ ..] if o == "--swarm" => match SwarmTag::parse(v) {
+                Some(t) => (swarm, args) = (Some(t), rest),
+                None => return die(USAGE),
+            },
+            _ => break,
         }
-        [h, ..] if h == "--headless" => return die(USAGE),
-        _ => (None, args),
+    }
+    let headless = match (headless, sid, size) {
+        (true, Some(sid), Some(size)) => Some((sid, size)),
+        (false, None, None) if !detach && !swarm.as_ref().is_some_and(|s: &SwarmTag| s.worker) => None,
+        _ => return die(USAGE),
     };
     let sep = args.iter().position(|a| a == "--");
     let (Some(3), true) = (sep, args.len() >= 5) else {
         return die(USAGE);
     };
+    if detach {
+        // SAFETY: 这时还只有这一个线程；分出去的那个自己一个会话接着往下走，这一个马上退出（起它的进程收得到退出码，会话不挂在它下面）
+        match unsafe { libc::fork() } {
+            -1 => return exit(1),
+            0 => unsafe {
+                libc::setsid();
+            },
+            _ => return exit(0),
+        }
+    }
     let argv = &args[4..];
     let no_tty = headless.is_some();
-    match Host::start(&args[0], &args[1], &args[2], argv, headless) {
+    match Host::start(&args[0], &args[1], &args[2], argv, headless, swarm) {
         Ok(mut host) => {
             let code = host.run();
             host.finish(code);
@@ -1264,5 +1508,37 @@ pub fn cmd_remote_host(args: &[String]) -> R<()> {
             crate::err!("cca: 运行 {} 失败：{}", argv[0], e);
             exit(if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 })
         }
+    }
+}
+
+/// SAY 的那一句打进会话的样子（`Host::say`）：控制字符去掉（制表符换成空格，换行留着），两头的空白去掉；空的是 `SAY_BIG`，
+/// 以 `/`、`!` 开头的是 `SAY_CMD`。开着括号粘贴（paste）时整句一次粘贴进去，换行留着；没开的话换行会被当成回车一句句交出去，换成空格
+fn say_body(text: &str, paste: bool) -> Result<String, u8> {
+    let text: String = text.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect();
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(local::SAY_BIG);
+    }
+    if text.starts_with(['/', '!']) {
+        return Err(local::SAY_CMD);
+    }
+    Ok(if paste { format!("\x1b[200~{text}\x1b[201~") } else { text.replace('\n', " ") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_say_types() {
+        // 开着括号粘贴：整句一次粘贴，换行留着；没开：换行换成空格（不然一行一句交出去）
+        assert_eq!(say_body("改一下\n登录页", true).unwrap(), "\x1b[200~改一下\n登录页\x1b[201~");
+        assert_eq!(say_body("改一下\n登录页", false).unwrap(), "改一下 登录页");
+        // 控制字符去掉（话里的 ESC [201~ 出不了粘贴），制表符换成空格，两头的空白去掉
+        assert_eq!(say_body(" a\tb\x1b[201~c \r", true).unwrap(), "\x1b[200~a b[201~c\x1b[201~");
+        // 空的、会话里的命令、直接跑的 shell 命令不打
+        assert_eq!(say_body(" \n\x07 ", false), Err(local::SAY_BIG));
+        assert_eq!(say_body("/clear", false), Err(local::SAY_CMD));
+        assert_eq!(say_body("  !rm -rf x", true), Err(local::SAY_CMD));
     }
 }

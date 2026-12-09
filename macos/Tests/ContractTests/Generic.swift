@@ -1293,6 +1293,18 @@ func genericRemote(_ name: String, _ d: Data) -> RemoteDoc? {
                   && !s.name.contains("@"))
         }
         check("\(name) \(s.short) 的 access 是 control 或 view", s.access == .control || s.access == .view)
+        if let sw = r["swarm"], !isNull(sw) {
+            // 多账号协作（9.1）：领队没有名字、没有 turn；队员有名字和这一轮（状态、时间、额度用完没有、退出码）
+            let turn = r["turn"] as? [String: Any]
+            check("\(name) \(s.short) 在协作里：编号是 16 个十六进制字符，领队没有名字和 turn，队员有名字和 turn（state、at_epoch、limit、code）",
+                  s.swarm.map { tag in
+                      tag.isLead ? tag.name == nil && isNull(r["turn"])
+                          : tag.name != nil && s.turn != nil && turn?["state"] is String && isNumber(turn?["at_epoch"]) && turn?["limit"] is Bool
+                          && (isNull(turn?["code"]) || isNumber(turn?["code"]))
+                  } == true)
+        } else {
+            check("\(name) \(s.short) 不在协作里：没有 turn", r["turn"] == nil || isNull(r["turn"]))
+        }
         if let t = r["team"], !isNull(t) {
             // 会话属于哪个 Team：别的机器上的就是经它看到的那个配对记在的那一台
             check("\(name) \(s.short) 的 team 是 Team 的编号\(s.isLocal ? "" : "，和它的配对记在同一台上")", s.team?.count == 32
@@ -1699,6 +1711,41 @@ private func sessionCounts(_ s: StateDoc) -> [Int] {
     return [s.costSessions?.count ?? -1, parts.reduce(0, +), s.costSessionsByUSD?.count ?? -1]
 }
 
+/// `cca swarm list --json`（PROTOCOL 9.6）：协作的编号是 16 个十六进制字符、不重复，照开的先后；文件夹是绝对路径，仓库是空字符串或绝对路径；
+/// 上限在 1 到 8 之间，领队是能当领队的工具（Claude Code、Codex）；队员的名字一次协作里不重复，会话的 id 是 32 个十六进制字符，在仓库里的有分支
+/// `swarm/<编号的前 8 位>/<名字>`、在仓库的 .cca-swarm 下改，不在仓库里的没有分支、在开协作的文件夹里改；额度用完只在 failed 时
+@discardableResult
+func genericSwarms(_ name: String, _ d: Data) -> SwarmsDoc? {
+    guard let doc = decodeOrFail(SwarmsDoc.self, name, d) else { return nil }
+    let raw = jsonObject(d) as? [String: Any] ?? [:]
+    check("\(name) version 1", doc.version == 1)
+    check("\(name) kind swarms", doc.kind == "swarms")
+    check("\(name) generated_epoch 是数字", isNumber(raw["generated_epoch"]))
+    let rows = raw["swarms"] as? [[String: Any]] ?? []
+    check("\(name) 协作都解码了", raw["swarms"] is [Any] && rows.count == doc.swarms.count)
+    check("\(name) 编号是 16 个十六进制字符、不重复", doc.swarms.allSatisfy { RemoteSwarmTag.idOK($0.id) } && Set(doc.swarms.map(\.id)).count == doc.swarms.count)
+    let since = doc.swarms.compactMap(\.sinceEpoch)
+    check("\(name) 照开的先后", since == since.sorted())
+    for (i, s) in doc.swarms.enumerated() {
+        let r = i < rows.count ? rows[i] : [:]
+        check("\(name) \(s.short) 文件夹是绝对路径，仓库是空字符串或绝对路径，active 是布尔，上限在 1 到 8 之间",
+              s.dir.hasPrefix("/") && r["repo"] is String && (s.repo?.hasPrefix("/") ?? true) && r["active"] is Bool && (1...8).contains(s.max))
+        check("\(name) \(s.short) 领队：Claude Code 或 Codex 的账号", (s.leadTool == .claude || s.leadTool == .codex) && !s.leadAccount.isEmpty)
+        let ws = r["workers"] as? [[String: Any]] ?? []
+        check("\(name) \(s.short) 队员都解码了、名字不重复", ws.count == s.workers.count && Set(s.workers.map(\.name)).count == s.workers.count)
+        for (j, w) in s.workers.enumerated() {
+            let wr = j < ws.count ? ws[j] : [:]
+            check("\(name) \(s.short)/\(w.name) 会话的 id 是 32 个十六进制字符，limit 是布尔、只在 failed 时为 true",
+                  w.sid.count == 32 && w.sid.allSatisfy(\.isHexDigit) && wr["limit"] is Bool && (wr["limit"] as? Bool != true || w.state == .failed))
+            check("\(name) \(s.short)/\(w.name) 在仓库里的有分支、在 .cca-swarm 下改；不在仓库里的没有分支、在开协作的文件夹里改",
+                  s.repo.map { w.branch == "swarm/\(s.short)/\(w.name)" && w.dir.hasPrefix($0 + "/.cca-swarm/") } ?? (w.branch == nil && w.dir == s.dir),
+                  "\(w.branch ?? "nil") \(w.dir)")
+        }
+    }
+    knownEnums(name, auditSwarms(doc))
+    return doc
+}
+
 /// 目录里每个文件按 kind（usage 旧版没有 kind 时看文件名）分派。
 func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
     var hellos: [String: HelloDoc] = [:]
@@ -1738,6 +1785,9 @@ func runGeneric() -> (hello: [String: HelloDoc], state: [String: StateDoc]) {
         case "remote":
             genericRemote(f, d)
             tolerance(RemoteDoc.self, f, d) { [$0.sessions.count, $0.peers.count, $0.errors.count, $0.launcher == nil ? 0 : 1] }
+        case "swarms":
+            genericSwarms(f, d)
+            tolerance(SwarmsDoc.self, f, d) { [$0.swarms.count, $0.swarms.reduce(0) { $0 + $1.workers.count }] }
         case "remote_templates":
             genericRemoteTemplates(f, d)
             tolerance(RemoteTemplatesDoc.self, f, d) { [$0.templates.count, $0.templates.reduce(0) { $0 + $1.args.count }, $0.launcher == nil ? 0 : 1] }
@@ -1936,6 +1986,8 @@ func auditRemote(_ doc: RemoteDoc) -> [String] {
         a.add("sessions[\(s.short)].tool", s.tool)
         a.add("sessions[\(s.short)].state", s.state)
         a.add("sessions[\(s.short)].access", s.access)
+        a.add("sessions[\(s.short)].swarm.role", s.swarm?.role)
+        a.add("sessions[\(s.short)].turn.state", s.turn?.state)
     }
     for p in doc.peers {
         a.add("peers[\(p.short)].incoming", p.incoming)
@@ -1946,6 +1998,18 @@ func auditRemote(_ doc: RemoteDoc) -> [String] {
         a.add("peer_launchers[\(l.machine)].state", l.state)
         for t in l.templates { a.add("peer_launchers[\(l.machine)].templates[\(t.id)].tool", t.tool) }
         for x in l.accounts ?? [] { a.add("peer_launchers[\(l.machine)].accounts[\(x.id)].tool", x.tool) }
+    }
+    return a.unknown
+}
+
+func auditSwarms(_ doc: SwarmsDoc) -> [String] {
+    let a = EnumAudit()
+    for s in doc.swarms {
+        a.add("swarms[\(s.short)].lead.tool", s.leadTool)
+        for w in s.workers {
+            a.add("swarms[\(s.short)].workers[\(w.name)].tool", w.tool)
+            a.add("swarms[\(s.short)].workers[\(w.name)].state", w.state)
+        }
     }
     return a.unknown
 }

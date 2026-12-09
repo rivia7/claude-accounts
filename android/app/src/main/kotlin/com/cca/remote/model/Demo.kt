@@ -7,6 +7,7 @@ import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.LaunchAccount
 import com.cca.remote.kit.LaunchResult
+import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.LauncherInfo
 import com.cca.remote.kit.ManageOp
@@ -21,6 +22,8 @@ import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.SwarmTag
+import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.UsageText
 import com.cca.remote.kit.clean
 import com.cca.remote.kit.hex
@@ -108,6 +111,37 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                             online = false,
                             viewers = 0,
                         ),
+                        // 一次多账号协作（终端里 cca swarm 开的）：Claude 的领队，ChatGPT、Gemini 的两个队员（一个做完了，一个在等你确认），
+                        // 队员在仓库里各自的 worktree 里
+                        RemoteSession(
+                            DemoSwarm.lead,
+                            SessionInfo(
+                                p.name, "claude", "账号 2", "~/Projects/site", t - 40 * 60, false, aid(4), canEnd = true, topic = "把登录页改成新的设计",
+                                swarm = SwarmTag.of(DemoSwarm.ID, false),
+                            ),
+                            online = true,
+                            viewers = 0,
+                        ),
+                        RemoteSession(
+                            DemoSwarm.workers[0],
+                            SessionInfo(
+                                p.name, "codex", "副号", "~/Projects/site/.cca-swarm/5a1c2e3f-api", t - 32 * 60, false, aid(6), canEnd = true,
+                                topic = "登录接口加上「记住我」", swarm = SwarmTag.of(DemoSwarm.ID, true, "api"),
+                                turn = SwarmTurn(SwarmTurn.State.Done, t - 3 * 60),
+                            ),
+                            online = true,
+                            viewers = 0,
+                        ),
+                        RemoteSession(
+                            DemoSwarm.workers[1],
+                            SessionInfo(
+                                p.name, "agy", "Gemini", "~/Projects/site/.cca-swarm/5a1c2e3f-styles", t - 31 * 60, false, canEnd = true,
+                                topic = "照新设计改登录页的样式", swarm = SwarmTag.of(DemoSwarm.ID, true, "styles"),
+                                turn = SwarmTurn(SwarmTurn.State.Ask, t - 60),
+                            ),
+                            online = true,
+                            viewers = 0,
+                        ),
                     )
                     else -> emptyList()
                 }
@@ -141,7 +175,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         val i = s.info
         val info = SessionInfo(
             i.machine, i.tool, i.name, i.cwd, i.since, i.viewOnly, i.aid, canEnd = i.canEnd, topic = i.topic, alias = aliases[s.sid] ?: i.alias,
-            canRename = true, canImage = true,
+            canRename = true, canImage = true, swarm = i.swarm, turn = i.turn,
         )
         return RemoteSession(s.sid, info, online = s.online, viewers = s.viewers, busy = s.busy)
     }
@@ -158,8 +192,15 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     override fun link(peer: Peer, session: RemoteSession, cols: Int, rows: Int, readOnly: Boolean, fresh: Boolean): TerminalLink {
         val sid = session.sid
         val mine = synchronized(this) { launched.firstOrNull { it.session.sid == sid } }
+        val lead = session.info.swarm?.worker == false
         return DemoLink(session, readOnly || session.info.viewOnly, scope, launched = mine != null, opening = mine?.line).also { l ->
-            l.ended = { synchronized(this) { ended += sid } }
+            l.ended = {
+                synchronized(this) {
+                    ended += sid
+                    // 结束领队就是结束整个协作：队员一起结束（和电脑上的 cca 一样）
+                    if (lead) ended += DemoSwarm.workers
+                }
+            }
         }
     }
 
@@ -167,7 +208,11 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         Thread.sleep(900)
         if (!launcher.usable) return LaunchResult.Failed(RemoteFailure("nohost"))
         val sid = random(16).hex
-        val info = SessionInfo(peer.name, template.tool, account?.name ?: template.account, template.dir, nowEpoch(), false, account?.aid ?: template.aid, canEnd = true)
+        // 带着「协作」的模板：起的会话是领队（还没有队员）
+        val info = SessionInfo(
+            peer.name, template.tool, account?.name ?: template.account, template.dir, nowEpoch(), false, account?.aid ?: template.aid, canEnd = true,
+            swarm = if (template.swarm == null) null else SwarmTag.of(sid.take(16), false),
+        )
         synchronized(this) { launched += Launched(peer.pid, RemoteSession(sid, info, online = true, viewers = 0), line) }
         return LaunchResult.Launched(sid)
     }
@@ -518,9 +563,16 @@ class DemoLink(
     }
 }
 
+/** 演示的多账号协作（MacBook Air 上的，iPhone 的 DemoSwarm）：协作的编号、领队和两个队员的会话编号 */
+object DemoSwarm {
+    const val ID = "5a1c2e3f4b6d7e80"
+    val lead = "6".repeat(32)
+    val workers = listOf("7".repeat(32), "8".repeat(32))
+}
+
 /**
- * 演示的「新建会话」（iPhone 的 DemoLaunch）：工作室的 Mac mini 上写好了三个模板（两个能带开场白），起的时候挑账号（Claude Code 的有工作、
- * 备用、API 三个，Codex 的只有个人：替人选好），MacBook Air 的启动器不在线
+ * 演示的「新建会话」（iPhone 的 DemoLaunch）：工作室的 Mac mini 上写好了三个模板（两个能带开场白，第一个带着「协作」），起的时候挑账号
+ * （Claude Code 的有工作、备用、API 三个，Codex 的只有个人：替人选好），MacBook Air 的启动器不在线
  */
 object DemoLaunch {
     fun launcher(p: Peer): HostLauncher? = when (p.pid.take(2)) {
@@ -532,6 +584,10 @@ object DemoLaunch {
                     LaunchTemplate(
                         "0a1b2c3d", "0123456789abcdef", "修 api 的 bug", "claude", "启动时选账号", "", "~/srv/api", "--append-system-prompt '说中文'",
                         line = true, model = "opus", effort = "high",
+                        swarm = LaunchSwarm(
+                            3,
+                            listOf(LaunchSwarm.Account("codex", "个人"), LaunchSwarm.Account("claude", "备用"), LaunchSwarm.Account("claude", "API")),
+                        ),
                     ),
                     LaunchTemplate("1b2c3d4e", "123456789abcdef0", "整理笔记", "codex", "个人", DemoAccounts.aid(2), "~/notes", "", line = true, fast = true),
                     LaunchTemplate("2c3d4e5f", "23456789abcdef01", "看看网站", "claude", "启动时选账号", "", "~/Projects/site", "--permission-mode plan", line = false),

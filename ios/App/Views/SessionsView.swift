@@ -93,17 +93,21 @@ private struct MachineSection: View {
                                         manage: model.manageable(peer)))
                             .font(.callout).foregroundStyle(.secondary)
                     } else {
-                        // 照这台手机记着的先后（拖动排过的，SessionOrder）；读屏的用「上移」「下移」
+                        // 照这台手机记着的先后（拖动排过的，SessionOrder），同一次多账号协作的放在一起（领队在前，队员缩进挂在下面）；
+                        // 读屏的用「上移」「下移」。只挪得了每一块的第一行（不在协作里的、领队；领队不在列表里时是第一个队员）：同一次协作的跟着一起挪
                         let ordered = model.sessions(l)
                         ForEach(Array(ordered.enumerated()), id: \.element.id) { i, s in
-                            SessionRow(peer: peer, session: s, now: now)
-                                .moveDisabled(ordered.count < 2)
+                            let block = AppModel.sessionBlock(ordered, at: i)
+                            let head = block.lowerBound == i
+                            SessionRow(peer: peer, session: s, now: now, nested: s.info.swarm?.worker == true,
+                                       swarmNote: head ? Self.swarmNote(ordered[block]) : nil)
+                                .moveDisabled(ordered.count < 2 || !head)
                                 .accessibilityActions {
-                                    if i > 0 {
-                                        Button("上移") { model.moveSessions(of: l, from: IndexSet(integer: i), to: i - 1) }
+                                    if head, i > 0 {
+                                        Button("上移") { model.stepSessions(of: l, at: i, up: true) }
                                     }
-                                    if i + 1 < ordered.count {
-                                        Button("下移") { model.moveSessions(of: l, from: IndexSet(integer: i), to: i + 2) }
+                                    if head, block.upperBound + 1 < ordered.count {
+                                        Button("下移") { model.stepSessions(of: l, at: i, up: false) }
                                     }
                                 }
                         }
@@ -140,6 +144,12 @@ private struct MachineSection: View {
                 if model.manageable(peer) { MachineMenu(peer: peer).textCase(nil) }
             }
         }
+    }
+
+    /// 一次多账号协作的第一行里的那一句（Texts.swarmSummary：几个队员、几个在等你……）；不在协作里的没有
+    static func swarmNote(_ rows: ArraySlice<RemoteSession>) -> String? {
+        guard let first = rows.first?.info.swarm else { return nil }
+        return Texts.swarmSummary(rows.filter { $0.info.swarm?.worker == true }.map(\.info.turn), lead: !first.worker)
     }
 
     /// 没有会话时那句话（Mac App「远程会话」页的说法）：电脑上「远程会话」的开关关着时，终端里启动的会话接不上（远程启动的照样接得上）
@@ -187,7 +197,7 @@ private struct LaunchRow: View {
 }
 
 /// 一个会话：状态点、名字、在哪个文件夹、开了多久；点一下接入（那台电脑只让看的只能看），已经开着它的终端的（iPad 分栏里显示着的：
-/// 「已接入」）换过去（和 Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开、起别名（重命名），远程启动的会话还能结束（先问一句，
+/// 「已接入」）换过去（和 Mac App 的「切换」一样）；长按可以选只看、换一种接法、断开、起别名（重命名），能操作的还能结束会话（先问一句，
 /// 列表里左滑也行）。
 /// 账号的那一页也用它
 struct SessionRow: View {
@@ -196,6 +206,10 @@ struct SessionRow: View {
     let peer: Peer
     let session: RemoteSession
     let now: Double
+    /// 多账号协作的队员：缩进、左边一道竖线，挂在领队下面（Mac App 的 SwarmBlock）
+    var nested = false
+    /// 一次协作的第一行（领队；领队不在列表里时是第一个队员）：这次协作现在怎么样（MachineSection.swarmNote）
+    var swarmNote: String?
     @State private var confirmingEnd = false
     /// 正在起别名（弹出的框）、框里的字
     @State private var renaming = false
@@ -224,6 +238,7 @@ struct SessionRow: View {
                         if session.info.viewOnly { Tag(text: "只看", systemImage: "eye") }
                         if open != nil { Tag(text: "已接入", color: .green) }
                     }
+                    if let tag = session.info.swarm { SwarmLine(tag: tag, turn: session.info.turn, note: swarmNote) }
                     // 内容简介（会话的标题，Mac App 的 RemoteSessionLine 一样放在名字下面）：有才有
                     if let topic = Texts.nonEmpty(session.info.topic) {
                         Text(topic).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
@@ -242,6 +257,10 @@ struct SessionRow: View {
                 } else if !editing {
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                 }
+            }
+            .padding(.leading, nested ? 18 : 0)
+            .overlay(alignment: .leading) {
+                if nested { Rectangle().fill(.quaternary).frame(width: 1).padding(.leading, 5).accessibilityHidden(true) }
             }
             .contentShape(Rectangle())
         }
@@ -299,12 +318,51 @@ struct SessionRow: View {
         } message: {
             Text(Texts.endSessionWarning(session))
         }
+        // 同一次协作的几行之间不画分隔线：看得出是一块
+        .listRowSeparator(nested ? .hidden : .automatic, edges: .top)
         .accessibilityHint(hint(open: open != nil))
     }
 
     private func hint(open: Bool) -> String {
-        guard session.attachable else { return session.busy ? "电脑没有回应（可能已休眠）" : "电脑离线" }
-        if open { return "已接入：切换到它的终端" }
-        return session.info.viewOnly ? "打开终端查看这个会话" : "打开终端，查看和操作这个会话"
+        let what: String
+        if !session.attachable {
+            what = session.busy ? "电脑没有回应（可能已休眠）" : "电脑离线"
+        } else if open {
+            what = "已接入：切换到它的终端"
+        } else {
+            what = session.info.viewOnly ? "打开终端查看这个会话" : "打开终端，查看和操作这个会话"
+        }
+        // 协作的队员：先念它这一轮怎么样了、该谁做什么（Mac App 标签的悬停说明）
+        guard session.info.swarm?.worker == true else { return what }
+        return Texts.swarmTurnHelp(session.info.turn) + "。" + what
+    }
+}
+
+/// 多账号协作的标签（Mac App 的 SwarmTags）：领队是「领队」，队员是「队员 名字」和它这一轮怎么样了（做完了绿、在等你橙、出错了红）；
+/// 一次协作的第一行后面再写这次协作现在怎么样
+private struct SwarmLine: View {
+    let tag: SwarmTag
+    let turn: SwarmTurn?
+    let note: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if tag.worker {
+                Tag(text: "队员 \(tag.name)")
+                Tag(text: Texts.swarmTurn(turn), color: Self.color(turn))
+            } else {
+                Tag(text: "领队", systemImage: "person.3")
+            }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+        }
+    }
+
+    static func color(_ t: SwarmTurn?) -> Color? {
+        switch t?.state {
+        case .done?: return .green
+        case .ask?: return .orange
+        case .failed?: return .red
+        default: return nil
+        }
     }
 }

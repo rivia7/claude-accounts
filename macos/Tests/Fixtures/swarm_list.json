@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "kind": "swarms",
+  "generated_epoch": 1794042000,
+  "swarms": [
+    {
+      "id": "5e5e5e5e5e5e5e5e",
+      "dir": "/Users/me/projects/notes",
+      "repo": "",
+      "active": false,
+      "max": 2,
+      "since_epoch": 1793955600,
+      "lead": {"tool": "codex", "account": "frank@example.com"},
+      "workers": [
+        {"name": "w1", "tool": "claude", "account": "测试", "state": "failed", "sid": "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f",
+         "branch": "", "dir": "/Users/me/projects/notes", "since_epoch": 1793955700, "limit": true}
+      ]
+    },
+    {
+      "id": "0a1b2c3d4e5f6a7b",
+      "dir": "/Users/me/projects/site",
+      "repo": "/Users/me/projects/site",
+      "active": true,
+      "max": 4,
+      "since_epoch": 1794041000,
+      "lead": {"tool": "claude", "account": "工作"},
+      "workers": [
+        {"name": "api", "tool": "codex", "account": "frank@example.com", "state": "done", "sid": "4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+         "branch": "swarm/0a1b2c3d/api", "dir": "/Users/me/projects/site/.cca-swarm/0a1b2c3d-api", "since_epoch": 1794041100, "limit": false},
+        {"name": "ui", "tool": "claude", "account": "erin@example.com", "state": "ask", "sid": "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c",
+         "branch": "swarm/0a1b2c3d/ui", "dir": "/Users/me/projects/site/.cca-swarm/0a1b2c3d-ui", "since_epoch": 1794041160, "limit": false},
+        {"name": "docs", "tool": "claude", "account": "grace@example.com", "state": "stopped", "sid": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+         "branch": "swarm/0a1b2c3d/docs", "dir": "/Users/me/projects/site/.cca-swarm/0a1b2c3d-docs", "since_epoch": 1794041200, "limit": false}
+      ]
+    }
+  ]
+}
