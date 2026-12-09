@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.18", title: "终端里起的会话，在手机和别的电脑上也能结束", points: [
+            .init(symbol: "iphone",
+                  text: "iPhone、Android 的 App 上，能操作的会话都有「结束会话」。以前只有远程启动的会话有，现在在终端里起的也有，结束前照旧先问一句。"),
+            .init(symbol: "terminal",
+                  text: "Mac App「远程会话」页里，别的机器上能操作的会话也有「结束…」；终端里用 cca remote end 编号 也能结束配对过的机器上的会话。"),
+            .init(symbol: "desktopcomputer",
+                  text: "会话所在的那台电脑要装这一版的 cca，手机上的 App 不用更新，Team 的服务器也不用更新。只让看的配对照旧结束不了。"),
+        ]),
         ReleaseNote(version: "4.0.17", title: "远程会话的终端更跟手", points: [
             .init(symbol: "keyboard",
                   text: "远程会话里打字，回显到了 App 以后大约 7 毫秒就画出来，以前要二十毫秒上下；会话正在输出时打字也差不多快。"),
