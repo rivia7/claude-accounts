@@ -152,3 +152,9 @@ Codex 0.175.0，临时的 HOME、CODEX_HOME，仓库的路径里带点，worktre
 信任提示上（「实测」的「Codex 的预先信任」）；`swarm list` 的文字版露出 `gone`、`claude` 这些内部的词（改成和 App 一样的说法、程序名）；
 队员启动时换掉了那种工具「上次用的」账号（`set-last` 对队员不记）。没走到的：队员跑命令时等用户确认。Gemini 的队员跑 `wc -l` 没问，是因为
 用户自己共享的 agy 设置放行了 `command(*)`（用户的放行规则照样算数）；Codex 沙箱里的命令本来就不问（「实测」的「放行程度」）。
+
+改完以后（同一天晚上）复查了一次：领队还是 Claude 的账号，队员只开 ChatGPT 的一个（Claude Code 2.1.340、Codex 0.175.0）。队员的参数带着
+`-c projects={"<worktree>"={trust_level="trusted"}}`，没问信任，大约 20 秒做完，中间没有「在等你」；共享的 `~/.codex/config.toml` 和各个
+Codex 账号的同步基准跟试用前逐字节一样（没写进信任）；`swarm list` 写「进行中」、领队「… · Claude Code」、队员「… · Codex 做完了」，领队
+退出后是「已结束」「会话没了」；Codex 上次用的账号没变；领队退出后 2 秒内队员结束，`swarm clean` 删了 worktree、留着有提交的分支、删了
+记录。领队是用户自己在终端里开的会话，在没信任过的文件夹里照样先问一次信任（Claude Code 自己问的，cca 不替用户答）。
