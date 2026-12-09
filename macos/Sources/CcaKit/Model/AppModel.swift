@@ -2288,10 +2288,15 @@ final class AppModel {
     /// cca 能结束会话（`hello.remote_end`；旧版 cca 没有：不给「结束」）
     var remoteEndAvailable: Bool { remoteAvailable && hello?.remoteEnd == 1 }
 
-    /// 结束这台 Mac 上的一个会话：等于关掉它的终端，里面的程序会退出。cca 先要同意（`consent.remote_end`，对话框里说的是哪个会话、
-    /// 意味着什么都是 cca 给的），同意了才结束。别的机器上的会话不归这里管（到那台机器上结束，或者接进去让里面的程序自己退出）
+    /// 这个会话在这里结束得了：这台 Mac 上的都是；别的机器上的要那边的宿主说这台 Mac 结束得了（`can_end`），现在也接得上
+    func canEndRemote(_ session: RemoteSession) -> Bool {
+        remoteEndAvailable && (session.isLocal || (session.canEnd && session.attachable))
+    }
+
+    /// 结束一个会话：等于关掉它的终端，里面的程序会退出。这台 Mac 上的经宿主的 socket，别的机器上的经服务器请那边的宿主结束
+    /// （`canEndRemote`）。cca 先要同意（`consent.remote_end`，对话框里说的是哪个会话、意味着什么都是 cca 给的），同意了才结束
     func endRemote(_ session: RemoteSession) {
-        guard remoteEndAvailable, session.isLocal else { return }
+        guard canEndRemote(session) else { return }
         runRemote(.remoteEnd(session: session.id), failureTitle: "结束会话失败")
     }
 

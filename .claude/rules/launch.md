@@ -39,8 +39,7 @@ paths:
 - 刚起的会话接入时的宽限：CcaRemoteKit `Attachment` 的 `freshFor`、`freshGap`（45 秒、1.5 秒）↔ `start.rs` 的 `FRESH_FOR`、`FRESH_GAP` ↔ docs/dev/launch.md；`launch.rs` 的 `SPAWN_WAIT` 比它短得多
 - 起的会话：`spawn_session` 的参数 ↔ `host.rs` 的 `--headless` 那几个参数、`CCA_HEADLESS_LINGER` / `CCA_HEADLESS_IDLE` ↔ `tests/remote_host.rs` 的 `headless_sessions`；
   环境 `KEEP_ENV` ↔ docs/dev/launch.md ↔ `tests/remote_launch.rs` 核对的那几个；`CCA_REMOTE_HOSTED`：`spawn_session` ↔ bash 的 `remote_prepare` ↔ 回归 3e；
-  那一头结束它：`Meta.headless` ↔ `far.rs` 的 `dir_doc` 给的 `end` ↔ `link.rs` 的 `bridge` 放行 `END` 的条件 ↔ server/README.md「会话的说明」「两头之间的通道」↔
-  CcaRemoteKit 的 `SessionInfo.canEnd`、`Attachment.end`、`Frame.end` ↔ iOS 的 `TerminalScreen` ↔ `ccaguest attach --end`（`kit/phone.rs`）、`tests/remote_launch.rs`
+  那一头结束它（终端里起的会话也一样）：成对修改在 `end-session.md`
 - 模板：bash `remote_template` 的参数（`--args-line`）↔ 辅助程序 `remote-template add` ↔ Mac App 的 `CcaCommand`（模板命令）；拆那一行的规矩（`sh_split`）↔ PROTOCOL 9.4；
   `args_line` 的拼法（`sh_quote`）↔ Swift 缺这一项时的 `shellQuoteIfNeeded`；`list --json` ↔ PROTOCOL 9.4 ↔ Swift 的 `RemoteTemplatesDoc` ↔
   `macos/Tests/Fixtures/remote_templates.json`、回归 11b3c 写的 `guifx3/remote_templates.json`；`problem` 的取值 ↔ Swift 的 `RemoteTemplateProblem`、`Texts`；

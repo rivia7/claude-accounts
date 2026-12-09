@@ -102,8 +102,8 @@ enum CcaCommand: Sendable, Hashable {
     case remoteAllow(peer: String, access: RemoteAccess)
     /// 取消配对（`cca remote unpair <配对的 id>`）。
     case remoteUnpair(peer: String)
-    /// 结束这台 Mac 上的一个会话（`cca remote end <会话的 id>`，PROTOCOL 9.2）：等于关掉它的终端。cca 先发 `consent.remote_end`
-    /// （范围是这个会话的 id），同意了重跑才结束；等会话真的结束了才返回。要 `hello.remote_end`。
+    /// 结束一个会话（`cca remote end <会话的 id>`，PROTOCOL 9.2：这台 Mac 上的，别的机器上的要 `can_end`）：等于关掉它的终端。cca 先发
+    /// `consent.remote_end`（范围是这个会话的 id），同意了重跑才结束；等会话真的结束了才返回。要 `hello.remote_end`。
     case remoteEnd(session: String)
     /// 给一个会话起别名（`cca remote rename <会话的 id> <别名>`，PROTOCOL 9.2）：这台 Mac 上的、别的机器上能操作的都行；别名记在会话的宿主那里，
     /// 各处都照它显示。空的是去掉。不用同意。要 `hello.remote_rename` 和会话的 `can_rename`。
@@ -324,7 +324,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costReview: return 30   // 只改 config.json（重新统计在后台，不等）
         case .remoteList, .remoteAllow, .remoteUnpair: return 40   // 问一次服务器（签名、直连），取消配对被限流时还要再试两次
         case .remoteSwitch, .remoteSetting: return 30   // 只改 config.json
-        case .remoteEnd: return 40   // 里面的程序不理会时 cca 等宿主强行结束它（5 秒），再等它收场
+        case .remoteEnd: return 60   // 里面的程序不理会时 cca 等宿主强行结束它（5 秒），再等它收场；别的机器上的会话还要问服务器、经服务器接上
         case .remoteRename: return 40   // 别的机器上的会话：问一次服务器、等宿主回话
         case .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove: return 30   // 只读写这台 Mac 上的文件
         case .remoteLaunch, .remoteManage: return 40   // 改配对表，再照它装上 / 卸掉启动器（launchctl）

@@ -731,7 +731,8 @@ private struct RemoteSessionDragPreview: View {
 }
 
 /// 一个会话：状态点、名字，内容简介（会话的标题，有才有），在哪个文件夹、开了多久、这次花了多少（这台 Mac 上的，记下了才有）；右边是「接入」
-/// （那台机器只让看时是「只看」），接不上时说原因。这台 Mac 上的会话还能「结束…」（等于关掉它的终端；cca 先问一句）。
+/// （那台机器只让看时是「只看」），接不上时说原因。结束得了的会话还有「结束…」（等于关掉它的终端；cca 先问一句）：这台 Mac 上的，
+/// 别的机器上能操作、那边说结束得了的（`AppModel.canEndRemote`）。
 private struct RemoteSessionLine: View {
     @Environment(AppModel.self) private var model
     let session: RemoteSession
@@ -739,7 +740,7 @@ private struct RemoteSessionLine: View {
 
     var body: some View {
         let detail = Texts.remoteDetail(session, now: now, usd: model.remoteUSD(session))
-        let canEnd = session.isLocal && model.remoteEndAvailable
+        let canEnd = model.canEndRemote(session)
         // 这个会话在这里已经接着（开着它的终端、还没断开）：右边是「切换」，不再接一次
         let open = model.remoteTerminal(for: session).flatMap { $0.hasEnded ? nil : $0 }
         HStack(spacing: 10) {

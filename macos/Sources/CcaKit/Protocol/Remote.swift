@@ -126,6 +126,9 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
     var canRename: Bool
     /// 贴得了图片（宿主收图片、里面的程序认图片、这台 Mac 能操作它）。旧版 cca 没有这一项：false
     var canImage: Bool
+    /// 结束得了（`cca remote end`）：这台 Mac 上的都是；别的机器上的要那边的宿主说这台 Mac 结束得了（能操作它；那边的 cca 是 4.0.17
+    /// 及以前的只给远程启动的会话说）。旧版 cca 没有这一项：false（这台 Mac 上的照旧看 `hello.remote_end`，见 `AppModel.canEndRemote`）
+    var canEnd: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, short, peer, machine, tool, name, cwd, viewers, state, access, team, usd, topic, alias
@@ -135,6 +138,7 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         case hostName = "host_name"
         case canRename = "can_rename"
         case canImage = "can_image"
+        case canEnd = "can_end"
     }
 
     init(from decoder: Decoder) throws {
@@ -161,9 +165,10 @@ struct RemoteSession: Decodable, Sendable, Equatable, Identifiable {
         usd = c.double(.usd).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         topic = nonEmpty(c.string(.topic).map { Texts.plainLine($0, max: 80) })
         alias = nonEmpty(c.string(.alias).map { Texts.plainLine($0, max: RemoteSession.aliasMax) })
-        // 只看的会话改不了名、贴不了图片（cca 本来就不给 true；再守一道）
+        // 只看的会话改不了名、贴不了图片、结束不了（cca 本来就不给 true；再守一道）
         canRename = c.bool(.canRename) == true && access == .control
         canImage = c.bool(.canImage) == true && access == .control
+        canEnd = c.bool(.canEnd) == true && access == .control
     }
 
     /// 别名最多几个字（cca 的 `ALIAS_MAX`）

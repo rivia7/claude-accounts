@@ -39,7 +39,8 @@
       "topic": "修复登录超时",
       "alias": null,
       "can_rename": true,
-      "can_image": true
+      "can_image": true,
+      "can_end": true
     },
     {
       "id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
@@ -60,7 +61,8 @@
       "topic": "看部署脚本为什么失败",
       "alias": null,
       "can_rename": true,
-      "can_image": true
+      "can_image": true,
+      "can_end": true
     },
     {
       "id": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
@@ -96,7 +98,8 @@
       "team": "0123456789abcdef0123456789abcdef",
       "alias": "读书笔记",
       "can_rename": true,
-      "can_image": true
+      "can_image": true,
+      "can_end": true
     }
   ],
   "peers": [

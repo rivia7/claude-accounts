@@ -730,7 +730,7 @@ ok "会话开着时 cca remote list 列出它：编号、工具、账号、文�
 out=$(run cca remote 2>&1)
 ok "cca remote：说开关没开（这一次是 CCA_REMOTE=1），列出可以接入的会话" 'printf "%s" "$out" | grep -q "远程会话：没开（打开：cca remote on" && printf "%s" "$out" | grep -q "这台机器上有 1 个可以接入的会话" && printf "%s" "$out" | grep -q "    ${rs_rows%% *}  claude  alice@example.com"'
 out=$(run cca remote list --json 2>/dev/null </dev/null); rc=$?; mkdir -p "$T/guifx"; printf '%s' "$out" > "$T/guifx/remote_local.json"
-ok "cca remote list --json（给界面 App，PROTOCOL 9.1）：开关、这台机器上的会话（完整的编号、工具、账号、启动它的终端开着、接得上、能操作），没有配对过的机器" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"version\"] == 1 and d[\"kind\"] == \"remote\" and d[\"enabled\"] is False and isinstance(d[\"relay\"][\"available\"], bool) and d[\"peers\"] == [] and d[\"errors\"] == [] and len(d[\"sessions\"]) == 1 and (lambda s: len(s[\"id\"]) == 32 and s[\"id\"].startswith(\"${rs_rows%% *}\") and s[\"short\"] == \"${rs_rows%% *}\" and s[\"where\"] == \"local\" and s[\"peer\"] is None and s[\"tool\"] == \"claude\" and s[\"name\"] == \"alice@example.com\" and s[\"local_terminal\"] is True and s[\"state\"] == \"ok\" and s[\"access\"] == \"control\" and s[\"viewers\"] == 0 and isinstance(s[\"since_epoch\"], (int, float)) and s[\"team\"] is None)(d[\"sessions\"][0])"'
+ok "cca remote list --json（给界面 App，PROTOCOL 9.1）：开关、这台机器上的会话（完整的编号、工具、账号、启动它的终端开着、接得上、能操作、结束得了），没有配对过的机器" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"version\"] == 1 and d[\"kind\"] == \"remote\" and d[\"enabled\"] is False and isinstance(d[\"relay\"][\"available\"], bool) and d[\"peers\"] == [] and d[\"errors\"] == [] and len(d[\"sessions\"]) == 1 and (lambda s: len(s[\"id\"]) == 32 and s[\"id\"].startswith(\"${rs_rows%% *}\") and s[\"short\"] == \"${rs_rows%% *}\" and s[\"where\"] == \"local\" and s[\"peer\"] is None and s[\"tool\"] == \"claude\" and s[\"name\"] == \"alice@example.com\" and s[\"local_terminal\"] is True and s[\"state\"] == \"ok\" and s[\"access\"] == \"control\" and s[\"can_end\"] is True and s[\"viewers\"] == 0 and isinstance(s[\"since_epoch\"], (int, float)) and s[\"team\"] is None)(d[\"sessions\"][0])"'
 ok "界面 App 的 hello 说有远程会话（没有这个字段的旧版 cca，App 不显示那一页）" 'gj hello | jok "d[\"remote\"] == 1"'
 # cca remote rename：给会话起别名（记在宿主那里，各处都照它显示；docs/dev/remote.md「会话的别名」）
 out=$(run cca remote rename "${rs_rows%% *}" "修 登录" 2>&1); rc=$?
@@ -749,7 +749,7 @@ rm -f "$T/hold"; wait "$rs_bg"
 ok "会话结束：退出码透传，列表里没有了" '[ "$(cat "$T/rs.rc")" = 3 ] && [ -z "$(run cca remote list 2>/dev/null)" ] && [ -z "$(ls "$H/.cca/remote")" ]'
 out=$(run cca remote attach 2>&1); rc=$?
 ok "cca remote attach 没有会话：说明先 cca remote on，退出码 65" '[ $rc -eq 65 ] && printf "%s" "$out" | grep -q "现在没有可以接入的会话（先 cca remote on"'
-# cca remote end：结束这台机器上的一个会话（等于关掉它的终端）。终端里先说是哪个再问；界面 App 那样运行时发一条同意事件，
+# cca remote end：结束这台机器上的一个会话（等于关掉它的终端；别的机器上的在 tests/remote_relay.rs）。终端里先说是哪个再问；界面 App 那样运行时发一条同意事件，
 # 同意是对着这一个会话的完整编号给的（PROTOCOL 4.2 的 remote_end）
 out=$(run cca remote end 2>&1); rc=$?
 ok "cca remote end 没有会话：退出码 65" '[ $rc -eq 65 ] && printf "%s" "$out" | grep -q "这台机器上现在没有在会话宿主里运行的会话"'

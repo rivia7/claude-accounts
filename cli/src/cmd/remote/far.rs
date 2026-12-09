@@ -53,6 +53,8 @@ pub struct Far {
     pub rename: bool,
     /// 这台机器贴得了图片进去（那边的宿主收 `IMAGE`、里面的程序收图片、这台机器能操作）
     pub image: bool,
+    /// 这台机器结束得了它（`cca remote end`）：说明里的 `end`，那边的转接进程替能操作的配对转 `END`（旧版的 cca 只给远程启动的会话说）
+    pub end: bool,
     /// 那台机器在局域网里给这个会话开着的地址（说明里的 `lan`，lan.rs：在同一个局域网里时先直接连）；关着、旧版的 cca 是空的
     pub lan: Vec<SocketAddrV4>,
 }
@@ -207,8 +209,9 @@ pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -
     if let Some(aid) = salt.and_then(|s| aid_of(s, &meta.tool, &meta.key)) {
         d.set("aid", aid);
     }
-    // 那一头结束得了它（END）：无头的会话（远程启动的）、能操作的配对；别的会话只在这台机器上结束得了（转接进程不替别的机器转）
-    if meta.headless && access == Incoming::Control {
+    // 那一头结束得了它（END，转接进程只替能操作的转）：能操作的配对，终端里起的、远程启动的会话都是（能操作的本来就能在里面
+    // 让程序退出）。旧版只给远程启动的（无头的）会话写，终端里起的只在这台机器上结束得了
+    if access == Incoming::Control {
         d.set("end", true);
     }
     let topic = topic_text(&said.topic);
@@ -420,6 +423,7 @@ pub fn fetch(srv: &Server, peers: &[Peer], timeout: i64) -> R<Result<Listing, Fa
                 alias: doc.str("alias").map(|t| alias_text(&t)).unwrap_or_default(),
                 rename: can("rename"),
                 image: can("image"),
+                end: can("end"),
                 lan: lan_of(&doc),
             });
         }
@@ -538,6 +542,7 @@ mod tests {
             alias: String::new(),
             rename: false,
             image: false,
+            end: false,
             lan: Vec::new(),
         };
         let r = row(&f);
@@ -639,14 +644,12 @@ mod tests {
             since: 1794000000.0,
             headless: false,
         };
-        // 那一头结束不结束得了它：只有无头的会话（远程启动的）、能操作的配对
-        assert!(
-            dir_doc(&meta, &Said::default(), Incoming::Control, None).get("end").is_none(),
-            "终端里起的会话只在这台机器上结束得了"
-        );
+        // 那一头结束不结束得了它：能操作的配对，终端里起的、远程启动的（无头的）会话都是；只让看的结束不了
         let launched = Meta { headless: true, ..meta.clone() };
-        assert_eq!(dir_doc(&launched, &Said::default(), Incoming::Control, None).at("end").as_bool(), Some(true));
-        assert!(dir_doc(&launched, &Said::default(), Incoming::View, None).get("end").is_none(), "只让看的结束不了");
+        for m in [&meta, &launched] {
+            assert_eq!(dir_doc(m, &Said::default(), Incoming::Control, None).at("end").as_bool(), Some(true), "{m:?}");
+            assert!(dir_doc(m, &Said::default(), Incoming::View, None).get("end").is_none(), "只让看的结束不了：{m:?}");
+        }
         let d = dir_doc(&meta, &Said::default(), Incoming::View, None);
         assert_eq!(d.str("cwd").as_deref(), Some("~/proj"));
         assert!(d.get("aid").is_none(), "没有 Team 的盐：不给摘要");
@@ -732,6 +735,7 @@ mod tests {
             alias: String::new(),
             rename: false,
             image: false,
+            end: false,
             lan: Vec::new(),
         };
         let names = HashMap::from([(("claude".to_string(), aid.clone()), "这边的名字".to_string())]);

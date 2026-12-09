@@ -749,6 +749,72 @@ fn wait_for(wire: &mut Wire, kind: u8, secs: f64) -> Option<Vec<u8>> {
     None
 }
 
+/// `remote-end` 的另一半（manage.rs 的 `cmd_remote_end`：这台机器上没有对得上的会话时）：配对过的机器上的会话。这台机器要能操作它、
+/// 那边的宿主说这个配对结束得了（说明里的 `end`：旧版的 cca 只给远程启动的会话说）。经服务器（同一个局域网里直接连）接上，先说 HELLO
+/// （转接那头只转说过 HELLO 的接入方的 END；不算进窗口大小），再请宿主结束（END），等它收场（EXIT：里面的程序的退出码）。
+/// show：只找出是哪一个，打印“编号<TAB>列表里的那一行”。退出码同 `remote-end`：64 前缀对上了好几个，65 没有这个会话，66 经服务器没接上，
+/// 67 结束不了（只让看、那边的 cca 旧），1 说了以后没等到它结束
+pub(super) fn end_far(prefix: &str, show: bool) -> R<()> {
+    let all = peers::load();
+    let found: Vec<Far> = far_sessions(&all)?.into_iter().filter(|f| f.sid.starts_with(prefix)).collect();
+    let f = match found.as_slice() {
+        [one] => one,
+        [] => {
+            crate::err!("没有编号以 {prefix} 开头的会话（cca remote list 看现在有哪些）");
+            return exit(EXIT_NOT_FOUND);
+        }
+        many => {
+            crate::err!("有 {} 个会话，说一下结束哪个：cca remote end 编号", many.len());
+            for f in many {
+                crate::err!("  {}{}", far::row(f), super::manage::topic_tail(&f.topic));
+            }
+            return exit(EXIT_USAGE);
+        }
+    };
+    if f.view_only {
+        crate::err!("「{}」只让这台机器看这个会话，结束不了", f.peer);
+        return exit(EXIT_CANT);
+    }
+    if !f.end {
+        crate::err!(
+            "「{}」上的 cca 是旧版：这个会话只能在那台机器上结束（cca remote end），或者接进去让里面的程序自己退出",
+            f.peer
+        );
+        return exit(EXIT_CANT);
+    }
+    if show {
+        crate::out!("{}\t{}{}", f.sid, far::row(f), super::manage::topic_tail(&f.topic));
+        return Ok(());
+    }
+    let Some(srv) = server_for(f, &all)? else {
+        crate::err!("和「{}」的配对记在的那台服务器现在用不了（cca remote list 看原因）", f.peer);
+        return exit(EXIT_RELAY);
+    };
+    let (Some(peer), Some(secret)) = (all.iter().find(|p| p.pid == f.pid), peers::secret(&f.pid)) else {
+        crate::err!("和「{}」配对的密钥读不到了：两边重新配对（cca remote pair / cca remote join）", f.peer);
+        return exit(EXIT_RELAY);
+    };
+    let mut wire = match dial_far(f, peer, &secret, &srv)? {
+        Ok(t) => Wire::Far(Box::new(t)),
+        Err(m) => {
+            crate::err!("{}{}", if m.dialed { "没接上：" } else { "" }, m.why);
+            return exit(m.code);
+        }
+    };
+    // 不算进窗口大小（FLAG_PASSIVE）：只是来结束它的，会话不为它改大小
+    let mut hello = vec![local::PROTO, local::FLAG_PASSIVE];
+    hello.extend_from_slice(&local::size_bytes(pty::Size { cols: 80, rows: 24 }));
+    wire.send(&local::frame(local::HELLO, &hello));
+    wire.send(&local::frame(local::END, b""));
+    // 里面的程序不理 SIGHUP 的话宿主过 END_GRACE 秒强行结束它，再留一阵给两头之间的路
+    let got = wait_for(&mut wire, local::EXIT, local::END_GRACE + 15.0);
+    wire.close();
+    match got {
+        Some(_) => Ok(()),
+        None => die("说了以后没等到会话结束：那台机器没有回应，或者连接断了（cca remote list 看它还在不在）"),
+    }
+}
+
 /// 远程启动起好的会话接进来（start.rs：它已经查过是在终端里、等到了服务器上有这个会话）
 pub(super) fn attach_launched(f: Far, srv: Server) -> R<()> {
     let all = peers::load();

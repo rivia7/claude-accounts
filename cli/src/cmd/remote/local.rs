@@ -24,8 +24,8 @@ pub const INPUT: u8 = 0x02;
 pub const RESIZE: u8 = 0x03;
 pub const DETACH: u8 = 0x04;
 pub const STATUS_REQ: u8 = 0x06;
-/// 结束这个会话（`cca remote end`）：这台机器上的 socket 上说得了；别的机器上的接入方只有能操作、会话又是无头的（远程启动的，
-/// `Meta::headless`）时转接那头才替它转（link.rs 的 `bridge`）。只看的说了不算
+/// 结束这个会话（`cca remote end`、手机上的「结束会话」）：这台机器上的 socket 上说得了；别的机器上的接入方要能操作、先说过 HELLO，
+/// 转接那头才替它转（link.rs 的 `bridge`；旧版只替无头的会话、也就是远程启动的转）。只看的说了不算
 pub const END: u8 = 0x07;
 /// 推一条通知给接着的各处（`cca remote notify`：会话里的钩子说的）。也只有这台机器上的 socket 上说得了，转接那头不转这一种
 pub const NOTIFY_REQ: u8 = 0x08;
@@ -599,7 +599,7 @@ pub struct Meta {
     pub name: String,
     pub cwd: String,
     pub since: f64,
-    /// 无头的（远程启动的：启动器起的，这台机器上没有它的终端）：配对的手机、电脑能操作的话也结束得了它（`END`）。
+    /// 无头的（远程启动的：启动器起的，这台机器上没有它的终端）。旧版的转接进程照它放不放行别的机器说的 `END`（现在能操作的都放行）。
     /// 说明里只有是的才写这一项（3.7.11 及以前的宿主写的没有：当它不是）
     pub headless: bool,
 }
@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(Status::from_json(&a.to_json()), Some(a.clone()));
         let raw = a.to_json().replace("前端 重构", "前端\\n\u{200b}重构");
         assert_eq!(Status::from_json(&raw).map(|s| s.alias), Some("前端 重构".into()));
-        // 无头的（远程启动的）记一笔，STATUS 里也有（转接进程照它放不放行 END）；不是的不写这一项（和以前的说明一样）
+        // 无头的（远程启动的）记一笔，STATUS 里也有；不是的不写这一项（和以前的说明一样）
         assert!(m.to_dict().get("headless").is_none());
         let h = Meta { headless: true, ..m.clone() };
         assert_eq!(h.to_dict().at("headless").as_bool(), Some(true));

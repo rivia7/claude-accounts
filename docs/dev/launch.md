@@ -171,7 +171,8 @@ iPhone 上的 App 在终端页给「结束会话」；随 3.7.12 发布（2026-1
   留着等人接上来看它最后说了什么（`CCA_HEADLESS_LINGER`，默认 600 秒），接上的那一处收到退出码；一直没人接入：`CCA_HEADLESS_IDLE`（默认 900 秒）后照 `cca remote end` 那样结束
 - 那一头结束得了它（2026-11-27 维护者说的「iOS端按照模版新建的远程会话，无法在iOS上结束」）：说明文件里记着 `headless`（`Meta.headless`），给能操作的配对的会话的说明里
   多一项 `"end": true`，转接进程只替这样的配对转 `END`（remote.md「结束一个会话」）：宿主照 `cca remote end` 那样结束它，那一头收到退出码（被 SIGHUP 结束的是 129）。
-  iPhone 上的 App 在终端页右上角给「结束会话」（先问一句，ios.md「App」）；终端里起的会话照旧只在这台机器上结束得了
+  iPhone 上的 App 在终端页右上角给「结束会话」（先问一句，ios.md「App」）。2026-12-09 起终端里起的会话也一样（能操作的配对都结束得了，`headless` 不再管这个，
+  remote.md「结束一个会话」）；4.0.17 及以前的宿主只给无头的会话写 `end`
 
 ## 在别的机器上起（`cca remote launch`）
 

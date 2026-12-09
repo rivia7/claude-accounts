@@ -150,6 +150,10 @@ func remoteProtocolTests() {
     check("别名：空白的当没有、去掉控制字符；只看的会话改不了名、贴不了图片（cca 本来就不给 true），类型不对的当 false",
           aliased?.sessions.map(\.alias) == ["ab", nil] && aliased?.sessions.map(\.canRename) == [false, true]
           && aliased?.sessions.map(\.canImage) == [false, false], String(describing: aliased?.sessions.map(\.alias)))
+    let endable = try? DocumentDecoder.decode(RemoteDoc.self, from: Data(#"{"version":1,"kind":"remote","sessions":[{"id":"aa","access":"view","can_end":true},{"id":"bb","access":"control"},{"id":"cc","access":"control","can_end":"yes"},{"id":"dd","access":"control","can_end":true}],"peers":[]}"#.utf8))
+    check("结束得了（can_end，新加的）：这台 Mac 上的、别的机器上能操作的照给；只看的结束不了（cca 本来就不给 true），旧版 cca 没有这一项、类型不对的当 false",
+          local?.canEnd == true && far.first { $0.access == .control && $0.attachable }?.canEnd == true && far.first { $0.access == .view }?.canEnd == false
+          && endable?.sessions.map(\.canEnd) == [false, false, false, true], String(describing: endable?.sessions.map(\.canEnd)))
     check("别的机器上的会话：名字以这台 Mac 为准，那台机器说的另给", far[0].name == "工作" && far[0].hostName == "主力"
           && doc.sessions.filter(\.isLocal).allSatisfy { $0.hostName == nil })
 
@@ -341,18 +345,26 @@ func remoteProtocolTests() {
     m.setRemoteEnabled(false)
     check("关掉开关", await waitUntil { asked().contains(["remote", "off"]) && !m.remoteBusy })
 
-    // 结束会话：只管这台 Mac 上的
-    if let near = m.remote.doc?.sessions.first(where: { $0.isLocal }), let away = m.remote.doc?.sessions.first(where: { !$0.isLocal }) {
-        check("cca 能结束会话（hello.remote_end）", m.remoteEndAvailable)
+    // 结束会话：这台 Mac 上的；别的机器上的要那边说结束得了（can_end）、现在接得上
+    let endable = m.remote.doc?.sessions ?? []
+    if let near = endable.first(where: { $0.isLocal }), let away = endable.first(where: { !$0.isLocal && $0.canEnd && $0.attachable }),
+       let viewOnly = endable.first(where: { $0.access == .view }), let offline = endable.first(where: { !$0.isLocal && $0.canEnd && !$0.attachable }) {
+        check("cca 能结束会话（hello.remote_end）", m.remoteEndAvailable && m.canEndRemote(near) && m.canEndRemote(away))
         let k = asked().count
-        m.endRemote(away)
-        check("别的机器上的会话不归这里结束", asked().count == k && !m.remoteBusy)
+        m.endRemote(viewOnly)
+        m.endRemote(offline)
+        check("别的机器上只让看的、现在接不上的会话不给结束", !m.canEndRemote(viewOnly) && !m.canEndRemote(offline) && asked().count == k && !m.remoteBusy)
         m.endRemote(near)
         check("结束这台 Mac 上的会话：cca remote end <会话的 id>，做完再查一次",
               await waitUntil { asked().count >= k + 2 && !m.remoteBusy } && asked()[k] == ["remote", "end", near.id]
               && asked().last == ["remote", "list", "--json"], "\(asked().suffix(3))")
+        let j = asked().count
+        m.endRemote(away)
+        check("结束别的机器上的会话：同一条命令（cca 经服务器请那边的宿主结束），做完再查一次",
+              await waitUntil { asked().count >= j + 2 && !m.remoteBusy } && asked()[j] == ["remote", "end", away.id]
+              && asked().last == ["remote", "list", "--json"], "\(asked().suffix(3))")
     } else {
-        check("夹具里有这台 Mac 上的和别的机器上的会话", false)
+        check("夹具里有这台 Mac 上的、别的机器上结束得了的、只看的、接不上的会话", false)
     }
 
     // 配对：提问会话

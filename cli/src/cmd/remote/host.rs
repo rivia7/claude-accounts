@@ -754,7 +754,7 @@ impl Host {
         }
     }
 
-    /// 有人要结束这个会话（`cca remote end`；无头的会话也可能是别的机器上能操作的那一头）：照终端被关掉那样给里面的程序发 SIGHUP（停着的让它接着跑，
+    /// 有人要结束这个会话（`cca remote end`，或者别的机器上、手机上能操作的那一头）：照终端被关掉那样给里面的程序发 SIGHUP（停着的让它接着跑，
     /// 不然收不到），`END_GRACE` 秒以后还没退出就强行结束（`run` 里看 `kill_at`）。之后和客户端自己退出一样收场
     fn end(&mut self) {
         if self.ended.is_some() || self.kill_at.is_some() {
@@ -932,7 +932,7 @@ impl Host {
                     let st = local::frame(local::STATUS, self.status().to_json().as_bytes());
                     push(&mut self.viewers[i].out, &st);
                 }
-                // 这条 socket 上都是这台机器上的同一个用户；别的机器经转接进程来，它只替能操作的配对转、只转无头的会话的（link.rs 的 `bridge`）。
+                // 这条 socket 上都是这台机器上的同一个用户；别的机器经转接进程来，它只替能操作的、说过 HELLO 的配对转（link.rs 的 `bridge`）。
                 // 只看的说了不算（转接那头给别的机器上只让看的加了只看的标志）
                 local::END if !self.viewers[i].read_only => self.end(),
                 // 会话里的钩子推一条通知（`cca remote notify`、cca 自己带的钩子、Codex 的 notify、agy 的状态栏命令）：推给接着

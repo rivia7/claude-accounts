@@ -123,11 +123,12 @@ fn hosted_usd(s: &Status) -> Option<f64> {
         .and_then(|m| m.get("usd")?.as_num())
 }
 
-/// `remote-end [--show] [会话编号的前几位]`：结束这台机器上的一个会话，等于关掉它的终端——里面的程序收到 SIGHUP，
-/// `END_GRACE` 秒还不退出就被强行结束（宿主做的；这里只是告诉它，等它收场）。只管这台机器上的：别的机器上的会话
-/// 要到那台机器上结束（接进去让里面的程序自己退出也行）。只有一个会话时不用写编号。
+/// `remote-end [--show] [会话编号的前几位]`：结束一个会话，等于关掉它的终端——里面的程序收到 SIGHUP，
+/// `END_GRACE` 秒还不退出就被强行结束（宿主做的；这里只是告诉它，等它收场）。这台机器上的经宿主的 socket（只有一个会话时不用写编号）；
+/// 这台机器上没有对得上的，再看配对过的机器上的（要写编号；这台机器能操作它、那边的宿主说结束得了：attach.rs 的 `end_far`）。
 /// `--show`：只找出是哪一个，打印“编号<TAB>列表里的那一行”（bash 拿去问用户要不要结束）。
-/// 退出码照 `remote-attach` 的：64 用法不对或者前缀对上了好几个，65 没有这个会话；1 说了以后它没结束
+/// 退出码照 `remote-attach` 的：64 用法不对或者前缀对上了好几个，65 没有这个会话，66 经服务器没接上，67 结束不了（只让看、
+/// 那边的 cca 旧）；1 说了以后它没结束
 pub fn cmd_remote_end(args: &[String]) -> R<()> {
     let (mut show, mut prefix) = (false, None);
     for a in args {
@@ -147,15 +148,11 @@ pub fn cmd_remote_end(args: &[String]) -> R<()> {
     let one = match (hit.as_slice(), &prefix) {
         ([one], _) => *one,
         ([], None) => {
-            crate::err!("这台机器上现在没有在会话宿主里运行的会话");
+            crate::err!("这台机器上现在没有在会话宿主里运行的会话（别的机器上的会话要写编号：cca remote end 编号）");
             return exit(65);
         }
-        ([], Some(p)) => {
-            crate::err!(
-                "这台机器上没有编号以 {p} 开头的会话（cca remote list --local 看有哪些；别的机器上的会话要到那台机器上结束）"
-            );
-            return exit(65);
-        }
+        // 这台机器上没有：看配对过的机器上的
+        ([], Some(p)) => return super::attach::end_far(p, show),
         (many, _) => {
             crate::err!("有 {} 个会话，说一下结束哪个：cca remote end 编号", many.len());
             for s in many {
@@ -355,6 +352,8 @@ fn list_doc(near: bool, distant: bool) -> R<Dict> {
             entry.set("alias", topic_v(&s.alias));
             entry.set("can_rename", s.rename);
             entry.set("can_image", s.image);
+            // can_end：结束得了（`cca remote end`）：这台机器上的总是；别的机器上的看那边的宿主说没说（`far_entry`）
+            entry.set("can_end", true);
             sessions.push(entry);
         }
     }
@@ -434,7 +433,7 @@ pub(super) fn far_entry(f: &far::Far, all: &[peers::Peer]) -> Dict {
         "local_terminal" => V::None,
         "state" => far_state(f.online, f.busy), "access" => if f.view_only { "view" } else { "control" },
         "team" => team, "topic" => topic_v(&f.topic), "alias" => topic_v(&f.alias), "can_rename" => f.rename,
-        "can_image" => f.image
+        "can_image" => f.image, "can_end" => f.end
     }
 }
 

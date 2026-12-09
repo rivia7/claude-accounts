@@ -90,6 +90,7 @@
   - `fingerprint.md` — 模型检测（查「降智」）：`cmd_fingerprint`、`fp_data`、`fp_one`
   - `overview.md` — 账号总览里上次模型检测的结论（终端里跟在用量后面）：`cmd_list`、`menu` 的 `py rows`
   - `screen-lan.md` — 远程会话的普通屏幕（不进全屏、回放分段）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
+  - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的，Mac App、手机上的「结束会话」）：`cmd_remote` 的 `end)`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：

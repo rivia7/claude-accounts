@@ -476,7 +476,7 @@ struct ConsentItem: KnownValues {
     /// `cca remote pair`：这台机器显示配对码，输入它的那台机器之后能看和操作这台机器上开着远程会话的会话
     /// （范围为空，默认同意；现在只在终端里问，App 里的入口和远程会话的终端一起做）。
     static let remotePair = ConsentItem(rawValue: "remote_pair")
-    /// `cca remote end`：结束这台机器上的一个会话，等于关掉它的终端（范围是会话的 id，默认不同意）。
+    /// `cca remote end`：结束一个会话（这台机器上的，或者别的机器上 `can_end` 的），等于关掉它的终端（范围是会话的 id，默认不同意）。
     static let remoteEnd = ConsentItem(rawValue: "remote_end")
     /// `cca remote allow <配对的 id> launch on`：让这台手机能用这台机器上的模板新建会话（远程启动，范围是配对的 id，默认不同意；PROTOCOL 9.4）。
     static let remoteLaunch = ConsentItem(rawValue: "remote_launch")

@@ -1058,28 +1058,37 @@ pub fn wrong_pin_and_used_code(t: &mut Ctx, phone: &Phone) {
     assert_eq!((r.code, r.out.trim()), (1, "fail no_pairing"), "{}", r.err);
 }
 
+/// 结束会话：能操作的配对，终端里起的会话手机上也结束得了（远程启动的在 [`a_phone_launches_a_session`]；4.0.17 及以前的 cca 只给远程启动的会话
+/// 说结束得了）。说明里说结束得了；接上就请宿主结束（END），里面的程序收到 SIGHUP（128 + 1），手机收到退出码，会话没了。会话自己退出的：手机收到它的退出码
 pub fn session_ends(t: &mut Ctx, phone: &Phone) {
     let (fx, a) = guest_fx(t);
     let g = Guest::new(&fx, phone, phone.name);
     let (out, _) = pair(&a, &g);
     let pid = out.split_whitespace().nth(1).expect("peer 后面是配对编号").to_string();
-    let _h = relay::session(&a, Device::KEY, "alice", &[]);
+    let mut h = relay::session(&a, Device::KEY, "alice", &[]);
     let r = one_session(&g);
-    assert_eq!(r["end"], Value::Bool(false), "终端里起的会话：手机结束不了（只在那台电脑上 cca remote end）");
+    assert_eq!(r["end"], Value::Bool(true), "终端里起的会话、能操作的配对：手机也结束得了");
     let sid = r["sid"].str().to_string();
-    // 硬要结束（END）：宿主那头的转接进程不替手机转，会话照常——同一条连接上接着敲的键还到得了
     let mut p = g.attach(&pid, &sid, &["--end"]);
-    p.wait_open();
-    wait_for("请宿主结束", secs(10), || has(&p.err(), "end sent"));
-    p.type_in(b"say still-here\r");
-    wait_for("会话还在", secs(20), || has(&p.out(), "<still-here>"));
-    p.type_in(b"exit 3\r"); // 会话程序退出（退出码 3）
-    let rc = p.wait();
-    assert!(has(&p.err(), "exit 3\nclosed ended"), "{}", String::from_utf8_lossy(&p.err()));
-    assert_eq!(rc, 0);
+    assert_eq!(p.wait(), 0, "{}", String::from_utf8_lossy(&p.err()));
+    let said = String::from_utf8_lossy(&p.err()).to_string();
+    assert!(said.contains("end sent\n") && said.contains("exit 129\nclosed ended"), "{said}");
+    assert_eq!(h.wait(), 129, "宿主照关掉它的终端那样结束里面的程序");
     // 会话没了：再接是 gone
     let r2 = g.run_with(&["attach", &pid, &sid], "");
     assert!(r2.err.contains("closed gone"), "{}", r2.err);
+    // 会话程序自己退出（退出码 3）：手机收到退出码，连接关上
+    let _h = relay::session(&a, Device::KEY, "alice", &[]);
+    let r = wait_for("手机看到新会话", secs(30), || {
+        let rows: Vec<Value> = g.rows().into_iter().filter(|r| r.get("sid").is_some_and(|s| s.str() != sid)).collect();
+        (rows.len() == 1).then(|| rows[0].clone())
+    });
+    let mut p = g.attach(&pid, r["sid"].str(), &[]);
+    p.wait_open();
+    p.type_in(b"exit 3\r");
+    let rc = p.wait();
+    assert!(has(&p.err(), "exit 3\nclosed ended"), "{}", String::from_utf8_lossy(&p.err()));
+    assert_eq!(rc, 0);
 }
 
 /// 改别名、贴图片（docs/dev/remote.md「会话的别名」「贴图片」）：手机（ccaguest，和 App 同一份协议核心）列出来的会话说它改得了名、贴得了

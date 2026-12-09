@@ -271,7 +271,7 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
             return far_gone(&mut conn);
         }
         // 接入方发来的：只让看的，按键、改窗口大小的不转（它的窗口多小都不该影响会话）；问宿主状态的谁都不转；结束会话的（END）只转
-        // 能操作的、无头的会话的（远程启动的：这台机器上没有它的终端，那一头起的也要结束得了；终端里起的只在这台机器上 cca remote end）；
+        // 能操作的、说过 HELLO 的（终端里起的、远程启动的会话都是：能操作的本来就能在里面让程序退出；旧版只转远程启动的）；
         // 起会话的（LAUNCH）、远程管理的（MANAGE）：只在启动器的通道上有用（launch.rs、ops.rs），也不转。改别名（RENAME）只转能操作的
         // （不用先 HELLO：手机改个名字不用接进会话），贴图片（IMAGE）只转能操作的、接进来了的
         if fds[0].revents & (libc::POLLIN | BAD) != 0 {
@@ -293,7 +293,7 @@ fn bridge(mut tun: Tunnel, a: &Allowed, parent: libc::pid_t, at: &Session) -> io
                     }
                     Ok(Some((local::RENAME, p))) if control => conn.send(&local::frame(local::RENAME, &p)),
                     Ok(Some((local::DETACH, p))) if greeted => conn.send(&local::frame(local::DETACH, &p)),
-                    Ok(Some((local::END, p))) if greeted && control && at.meta.headless => conn.send(&local::frame(local::END, &p)),
+                    Ok(Some((local::END, p))) if greeted && control => conn.send(&local::frame(local::END, &p)),
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(()) => return far_gone(&mut conn),

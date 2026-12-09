@@ -52,6 +52,7 @@ pub const MODULE: Module = Module {
         case!(what_the_other_side_may_do),
         case!(the_other_implementation_and_what_the_host_enforces),
         case!(renames_and_images_from_the_other_machine),
+        case!(ends_from_the_other_machine),
         case!(a_phone_takes_the_size_when_it_attaches),
         case!(terminal_answers_are_not_typing),
         case!(lan_direct),
@@ -1335,13 +1336,15 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
         (true, list!["claude", "alice", "~/work", "control"])
     );
     assert!(!json::dumps(s, &Style::default()).contains("example.com"), "账号只给短名字");
-    assert!(s.get("end").is_none(), "终端里起的会话：那一头结束不了（只在这台机器上 cca remote end）");
+    assert_eq!(s["end"], Value::from(true), "终端里起的会话：能操作的那一头也结束得了（ends_from_the_other_machine）");
     let sid = s["sid"].str();
     let hello = frame(HELLO, &[1, 0, 0, 80, 0, 24]);
 
-    // 握手过了才有输出；按键到会话里；能操作的也能改窗口大小（取都画得下的）
+    // 握手过了才有输出；按键到会话里；能操作的也能改窗口大小（取都画得下的）。还没说 HELLO 就要结束会话（0x07）的不转（能操作的
+    // 说过 HELLO 以后才转：ends_from_the_other_machine），会话照常
     let (sock, ch) = peer.attach(sid);
     let mut r = Reader::new(sock, ch.expect("握手：宿主的证明对得上"));
+    r.send(&frame(0x07, b""));
     r.send(&hello);
     r.until(|out| has(out, "<ready 24 80"));
     r.send(&frame(INPUT, b"say from-the-other-implementation\n"));
@@ -1352,9 +1355,8 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     r.send(&frame(RESIZE, &[0, 80, 0, 24]));
     h.expect("<size 24 80>");
     // 宿主的状态（里面有账号的邮箱、完整的路径、进程号）：问了不替它转，宿主自己发的欢迎帧也不转——到接入方的只有输出和接上时说的
-    // 内容简介（还没有：空的）。“结束这个会话”（0x07，cca remote end）只有那台机器上说得了：能操作的接入方发了也不转，会话照常
+    // 内容简介（还没有：空的）
     r.send(&frame(0x06, b""));
-    r.send(&frame(0x07, b""));
     // 再说一遍 HELLO 也不转
     r.send(&frame(HELLO, &[1, 0, 0, 80, 0, 24]));
     // 会话的内容简介（0x0b：会话里的程序告诉宿主的，Codex 的 notify、Antigravity 的状态栏命令）：别的机器上发了也不转
@@ -1394,8 +1396,8 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     assert_eq!(read_all(&mut sock), b"");
     drop(sock);
 
-    // 只让看：接入方不守规矩（HELLO 里不说只看、报一个很小的窗口、照发按键、改窗口大小）也没用：
-    // 按键到不了会话，会话的窗口大小不跟着它变（接入时让客户端重画的那一下是 23 行再回到 24 行）
+    // 只让看：接入方不守规矩（HELLO 里不说只看、报一个很小的窗口、照发按键、改窗口大小、要结束会话）也没用：按键到不了会话，
+    // 会话的窗口大小不跟着它变（接入时让客户端重画的那一下是 23 行再回到 24 行），会话照常（最后是它自己退出的 3，不是被 SIGHUP 结束的 129）
     a.ok(&["remote-allow", "other", "view"]);
     wait_for("说明里改成只看", secs(30), || peer.sessions().iter().any(|s| s["access"].str() == "view"));
     let mark = h.mark();
@@ -1405,6 +1407,7 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     r.until(|out| has(out, "<host-still-fine>"));
     r.send(&frame(INPUT, b"say forced-input\n"));
     r.send(&frame(RESIZE, &[0, 2, 0, 2]));
+    r.send(&frame(0x07, b""));
     h.send("say host-typed\n");
     r.until(|out| has(out, "<host-typed>"));
     h.expect_since("<host-typed>", mark);
@@ -1416,7 +1419,7 @@ fn the_other_implementation_and_what_the_host_enforces(t: &mut Ctx) {
     assert!(a.run(&["remote-list", "--local"]).out.contains("另有 1 处接入"));
     // 会话结束：接入方收到退出码，连接由宿主那头关上
     h.send("exit 3\n");
-    assert_eq!(h.wait(), 3);
+    assert_eq!(h.wait(), 3, "只让看的要结束会话不算：会话照常，最后是它自己退出的");
     assert!(has(r.until(|out| has(out, "<EXIT")), "<EXIT 3>"));
     assert_eq!(r.kinds, BTreeSet::from([OUTPUT, TOPIC, EXIT]));
     assert_eq!(r.frame_of(TOPIC), "修 登录".as_bytes(), "只看的也知道内容简介（会话的说明里本来就给了它）");
@@ -1435,6 +1438,54 @@ fn pastes(dir: &Path) -> Vec<String> {
 /// 改 box 上的会话的别名，box 的列表马上照它，laptop 的等转接进程再报一次说明，服务器看不到它；照文档另写的接入方改名、贴图片：宿主存进
 /// ~/.cca/remote/paste/（只有自己能读）、把路径当成粘贴敲给会话里的程序（开着括号粘贴时带上标记），回 PASTED；不是图片、太大的不贴、说原因。
 /// 只让看的配对：说明里没有 rename、image，硬发了也不转，改不了名、贴不了。会话结束时贴来的图片删掉
+/// 别的机器上结束一个会话（`cca remote end 编号`，docs/dev/remote.md「结束一个会话」）：终端里起的会话，能操作的配对也结束得了——列表里说结束得了
+/// （`can_end`），--show 只找出是哪一个（那一行写着在哪台机器上）；结束了才回来，里面的程序是被 SIGHUP 结束的（128 + 1），接着的别处收到会话结束了。
+/// 只让看的：说明里没有 end，结束不了（67）；没有这个编号的、已经结束的：65
+fn ends_from_the_other_machine(t: &mut Ctx) {
+    let (_fx, a, b, asked) = client_fx(t);
+    pair(&a, &b);
+    let mut h = session(&a);
+    let row = asked.listed(&b, "laptop 列出 box 上的会话").remove(0);
+    let sid = row[..8].to_string();
+    let local = parsed(&a.ok(&["remote-list", "--json", "--local"]));
+    assert_eq!(only(&local["sessions"])["can_end"], Value::from(true), "这台机器上的总结束得了");
+    let doc = parsed(&b.ok(&["remote-list", "--json"]));
+    assert_eq!(
+        cols(only(&doc["sessions"]), &["where", "access", "can_end"]),
+        list!["peer", "control", true],
+        "终端里起的会话：能操作的配对也结束得了"
+    );
+    // --show：只找出是哪一个（完整的编号、列表里那一行），不动它
+    let r = b.run(&["remote-end", "--show", &sid.to_uppercase()]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    let (full, shown) = r.out.trim_end().split_once('\t').expect("编号<TAB>那一行");
+    let full = full.to_string();
+    assert!(full.len() == 32 && full.starts_with(&sid), "{full}");
+    assert!(shown.starts_with(&format!("{sid}  claude  alice  ~/work  ")) && shown.contains("在「box」上"), "{shown:?}");
+    // 只让看：说明里没有 end，结束不了（退出码 67），会话照常
+    a.ok(&["remote-allow", "laptop", "view"]);
+    wait_for("laptop 那边改成只看", secs(30), || asked.far(&b).into_iter().find(|r| r.contains("只能看")));
+    let r = b.run(&["remote-end", &sid]);
+    assert_eq!(r.code, 67, "{}", r.err);
+    assert!(r.err.contains("「box」只让这台机器看这个会话，结束不了"), "{}", r.err);
+    assert_eq!(only(&parsed(&b.ok(&["remote-list", "--json"]))["sessions"])["can_end"], Value::from(false));
+    h.send("say still-here\n");
+    h.expect("<still-here>");
+    a.ok(&["remote-allow", "laptop", "control"]);
+    wait_for("laptop 那边又能操作", secs(30), || asked.far(&b).into_iter().find(|r| !r.contains("只能看")));
+    let r = b.run(&["remote-end", "ffff0000"]);
+    assert_eq!(r.code, 65, "{}", r.err);
+    assert!(r.err.contains("没有编号以 ffff0000 开头的会话"), "{}", r.err);
+    // 能操作：box 上接着的那一处收到会话结束了；laptop 的命令等它真的结束了才回来
+    let mut v = relay::term(&a, &["remote-attach", &sid]);
+    v.expect("<still-here>");
+    let r = b.run(&["remote-end", &full]);
+    assert_eq!((r.code, r.out.as_str(), r.err.as_str()), (0, "", ""));
+    assert_eq!((h.wait(), v.wait()), (129, 129));
+    wait_for("会话从 laptop 的列表里消失", secs(30), || asked.far(&b).is_empty().then_some(()));
+    assert_eq!(b.run(&["remote-end", &full]).code, 65, "已经结束的：没有这个会话");
+}
+
 fn renames_and_images_from_the_other_machine(t: &mut Ctx) {
     let (fx, a, b, asked) = client_fx(t);
     let other = fx.device("other");

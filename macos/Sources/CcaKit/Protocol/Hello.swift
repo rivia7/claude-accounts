@@ -33,7 +33,7 @@ struct HelloDoc: CcaDocument, Equatable {
     /// 有远程会话的 App 入口（「远程会话」一页，PROTOCOL 9：`remote list --json`、配对、`remote attach`）；旧版 cca 没有这个字段，
     /// App 不显示这一页、不调这些命令（旧版 cca 会把 `remote` 当成给 claude 的参数）
     var remote: Int?
-    /// 有 `cca remote end`（结束这台 Mac 上的一个会话，PROTOCOL 9.2）；旧版 cca 没有这个字段，App 不给「结束」
+    /// 有 `cca remote end`（结束一个会话，PROTOCOL 9.2；别的机器上的还要会话的 `can_end`）；旧版 cca 没有这个字段，App 不给「结束」
     var remoteEnd: Int?
     /// 有 `cca remote pair --web`（和手机配对：手机上的 cca App（iPhone、Android）扫二维码，3.5.3 是手机浏览器里的那一页，PROTOCOL 9.2）；旧版 cca 没有这个字段，App 不给「和手机配对…」
     var remoteWeb: Int?
