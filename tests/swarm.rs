@@ -626,7 +626,10 @@ fn codex_and_agy_workers(t: &mut Ctx) {
     assert_eq!((got["state"].str(), got["reply_head"].str()), ("done", "加了 x"), "{}", got.compact());
     let a = &fx.agents()[0];
     let args: Vec<&str> = a["args"].list().iter().map(Value::str).collect();
-    assert_eq!(&args[..5], ["-m", "gpt-5.5", "-c", "model_reasoning_effort=\"high\"", "--"]);
+    // worktree 经 -c 预先信任（没信任过的仓库里 Codex 先问「Trust this folder?」）：整张 [projects] 写在值里，路径里的点不碍事
+    let trust = format!("projects={{\"{}\"={{trust_level=\"trusted\"}}}}", w["dir"].str());
+    assert!(w["dir"].str().contains("/.cca-swarm/"), "{}", w.compact());
+    assert_eq!(&args[..7], ["-c", trust.as_str(), "-m", "gpt-5.5", "-c", "model_reasoning_effort=\"high\"", "--"]);
     assert!(lead
         .refused("swarm_start", obj! { "tool" => "codex", "account" => "丁", "task" => "x", "effort" => "ultra" })
         .contains("思考强度"));

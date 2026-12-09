@@ -90,9 +90,9 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - 参数：
     - `-m` 模型表里这个系列最新的那个，`model_reasoning_effort=low`。
     - `model_instructions_file`：用 `~/.cca/fingerprint/system.md` 换掉它自己的说明。
-    - 工作目录事先信任。
+    - 工作目录事先信任：`-c projects={"<工作目录>"={trust_level="trusted"}}`（`guard.rs` 的 `trust_arg`）。原来写成 `projects."<工作目录>".trust_level=…`，Codex 0.175.0 的 `-c` 按点拆键、不管引号，遇到路径里的点（`~/.cca`）报 unknown configuration field、退出，出不了题（2026-12-09 改）。
     - 关掉这一版认得的工具（`CODEX_OFF`，照 `codex features list`）和几段说明（`CODEX_CONFIG`）；题目不记进 `history.jsonl`。
-    - 照常带凭证防护。
+    - 照常带凭证防护。算的时候不带信任工作目录的那一项：照没信任过算，只读（和 Codex 0.175.0 以前一样）。Codex 见了信任会让工作目录可写，检测的会话用不着写文件（Claude Code 的检测会话一个工具都没有）。
   - 会话记录在 `<CODEX_HOME>/sessions/年/月/日/rollout-*.jsonl`，按工作目录和题目认出是哪一份。`task_complete` 就是答完了。
   - 关不掉的 `exec` 用过的回复不算数。
 - **agy**

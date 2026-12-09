@@ -10,7 +10,7 @@
 
 use super::accounts::{toml_str, CCA_DIR_PRIVATE};
 use super::codex::{codex_agent, codex_probe};
-use super::settings::{read_toml_config, CODEX_VALUES};
+use super::settings::{read_toml_config, toml_loads, CODEX_VALUES};
 use crate::core::base::CCA_HOME;
 use crate::core::model::cdir;
 use crate::py::fs;
@@ -57,6 +57,27 @@ struct Opts {
     cd: Option<String>,
     /// --add-dir：Codex 另外给写的目录（相对的从当前目录算）。是 ~/.cca 本身的话不把它写成只读（`locks_root`）
     add_dirs: Vec<String>,
+    /// -c projects={…}（整张表写在值里，`trust_arg` 那样）原样的那几个：Codex 把它合并进 config.toml 的 [projects]，算这个文件夹记没记过
+    /// 信任时一起看（`with_cli_projects`）。`-c projects."路径".trust_level=…` 不算：0.175.0 的 -c 按点拆键、不管引号（路径里有点就报错退出）
+    projects: Vec<String>,
+}
+
+/// Codex 这一次把这个文件夹当成信任过的 -c（不问「Trust this folder?」，也不写进 config.toml；0.175.0 实测）：整张 [projects] 写在值里。
+/// 写成 `projects."路径".trust_level=…` 不行：0.175.0 的 -c 按点拆键、不管引号，路径里有点（worktree 的 `.cca-swarm`、`~/.cca`）就报
+/// unknown configuration field、Codex 退出。值里的表 Codex 合并进 config.toml 的 [projects]（用户记过的照样算）；凭证防护照样认它
+/// （`Opts::projects`）
+pub fn trust_arg(dir: &str) -> String {
+    format!("projects={{{}={{trust_level={}}}}}", toml_str(dir), toml_str("trusted"))
+}
+
+/// 用户参数里 -c projects={…} 给的信任合并进这一次的配置（照 Codex：表和表合并）；解析不了的不管（Codex 自己报错退出）
+fn with_cli_projects(cfg: Dict, o: &Opts) -> Dict {
+    for raw in &o.projects {
+        if let Some(p) = toml_loads(raw).ok().and_then(|d| d.dict("projects")) {
+            merge(&cfg, &crate::dict! { "projects" => p });
+        }
+    }
+    cfg
 }
 
 /// 照 clap 认用户参数（0.172.0）：--x 值、--x=值、-x 值、-x值；带值的（settings.rs 的 CODEX_VALUES）跳过它的值，-- 后面的不看
@@ -99,6 +120,9 @@ fn codex_opts(args: &[String]) -> Opts {
                 if matches!(top, "sandbox_mode" | "sandbox_workspace_write" | "default_permissions" | "permissions") {
                     o.own = Some(format!("这次用 -c 改了 Codex 的沙箱（{key}）"));
                 }
+                if key == "projects" {
+                    o.projects.extend(val.map(str::to_string));
+                }
             }
             _ => {}
         }
@@ -140,8 +164,8 @@ fn codex_config(home: &str, profile: Option<&str>) -> Option<Dict> {
 /// 1. --approve-for-me：workspace-write（盖过 sandbox_mode、default_permissions）
 /// 2. default_permissions：选的那一份（`profile_base`）
 /// 3. sandbox_mode：read-only、workspace-write；danger-full-access 不加
-/// 4. 都没写：这个文件夹（-C 的或者当前目录；不然是它所在的 git 仓库的主目录）在 [projects] 里记过信任（trusted、untrusted 都算）
-///    是 workspace-write，没记过是 read-only。在 git 仓库里时有两个例外：交互的会话 Codex 先问信不信任这个文件夹（不信任就回到
+/// 4. 都没写：这个文件夹（-C 的或者当前目录；不然是它所在的 git 仓库的主目录）在 [projects] 里记过信任（trusted、untrusted 都算；
+///    -c projects={…} 给的也算，调用的地方先合并进 cfg：`with_cli_projects`）是 workspace-write，没记过是 read-only。在 git 仓库里时有两个例外：交互的会话 Codex 先问信不信任这个文件夹（不信任就回到
 ///    Agent command center，不开会话），信任了就是 workspace-write；exec --trust 先记下信任，也是 workspace-write
 fn codex_base(cfg: &Dict, o: &Opts, interactive: bool, cwd: &str) -> Result<Base, Option<String>> {
     // 用户自己也有一份叫 cca 的（选没选它都一样）：-c 只换掉 extends、filesystem，它别的键（network 这些）会混进 cca 的这一份
@@ -406,7 +430,7 @@ pub fn codex_guard_args(key: &str, user: &[String]) -> (Vec<String>, Option<Stri
         None if root.contains(GLOB_CHARS) => Err(Some(format!("~/.cca 的路径里有通配符（{root}）"))),
         None => {
             let cfg = if o.ignore_cfg { Some(Dict::new()) } else { codex_config(&cdir(key), o.profile.as_deref()) };
-            cfg.ok_or(None).and_then(|cfg| codex_base(&cfg, &o, interactive, &cwd))
+            cfg.ok_or(None).and_then(|cfg| codex_base(&with_cli_projects(cfg, &o), &o, interactive, &cwd))
         }
     };
     match base {
@@ -536,6 +560,42 @@ mod tests {
         assert!(o.trust && o.ignore_cfg && o.own.is_none());
         assert_eq!(codex_opts(&s(&["-C", "sub", "exec", "-C/x"])).cd.as_deref(), Some("/x"));
         assert_eq!(codex_opts(&s(&["--add-dir", "/a", "exec", "--add-dir=/b", "hi"])).add_dirs, s(&["/a", "/b"]));
+        // -c projects={…}（trust_arg 写的那样）原样记下，不算自己定了沙箱；写成 projects."路径".trust_level 的不算（0.175.0 不认）
+        let o = codex_opts(&s(&[
+            "-c",
+            &trust_arg("/w/.cca-swarm/x"),
+            "--config=projects={\"/v\"={trust_level=\"untrusted\"}}",
+            "-c",
+            "projects.\"/x\".trust_level=\"trusted\"",
+        ]));
+        assert_eq!(
+            o.projects,
+            s(&["projects={\"/w/.cca-swarm/x\"={trust_level=\"trusted\"}}", "projects={\"/v\"={trust_level=\"untrusted\"}}"])
+        );
+        assert!(o.own.is_none());
+    }
+
+    #[test]
+    fn cli_trust_counts() {
+        let t = Tmp::new("clitrust");
+        let repo = t.mk("repo");
+        t.mk("repo/.git");
+        let sub = t.mk("repo/sub");
+        let plain = t.mk("pl.ain");
+        let ro = Ok(Base::Extend(":read-only".into()));
+        let ws = Ok(Base::Workspace { writable: Vec::new(), network: false });
+        let o = Opts::default();
+        // 不在 git 仓库里、没记过信任：read-only；-c 给了这个文件夹的信任（路径里带点也行）就是 workspace-write，和 Codex 一样
+        assert_eq!(codex_base(&with_cli_projects(Dict::new(), &o), &o, false, &plain), ro);
+        let cli = codex_opts(&s(&["-c", &trust_arg(&plain)]));
+        assert_eq!(codex_base(&with_cli_projects(Dict::new(), &cli), &cli, false, &plain), ws);
+        // 合并进 config.toml 的 [projects]，用户记过的照样算；解析不了的不管
+        let marked = toml(&format!("[projects.{}]\ntrust_level = \"untrusted\"\n", toml_str(&repo)));
+        let both = with_cli_projects(marked, &cli);
+        assert_eq!(codex_base(&both, &o, false, &sub), ws);
+        assert_eq!(codex_base(&both, &o, false, &plain), ws);
+        let bad = codex_opts(&s(&["-c", "projects={oops"]));
+        assert_eq!(codex_base(&with_cli_projects(Dict::new(), &bad), &bad, false, &plain), ro);
     }
 
     #[test]

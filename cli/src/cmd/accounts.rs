@@ -807,13 +807,16 @@ fn menu_lines(rows: &[MenuRow], last: Option<&str>, width: usize) -> Vec<String>
 }
 
 /// 记下这次启动的账号（菜单里默认选它）。顺便打印启动横幅里套餐那一句：Claude Code 记的套餐过时了才有（login_plan_note），
-/// 启动时本来就要起这个辅助程序，不为它再起一个
+/// 启动时本来就要起这个辅助程序，不为它再起一个。多账号协作的队员（MCP 服务起的，带着 CCA_SWARM_WORKER）不记：账号是领队点的，
+/// 不是用户这次挑的（2026-12-09 真账号试用时队员换掉了 Codex 上次用的账号）
 pub fn cmd_set_last(args: &[String]) -> R<()> {
     arity("cmd_set_last", args, 1, 1)?;
     let key = &args[0];
-    let c = cfg_load()?;
-    t().state(&c, true).set("last", key.as_str());
-    cfg_save(&c)?;
+    if !crate::py::proc::getenv("CCA_SWARM_WORKER").is_some_and(|w| !w.is_empty()) {
+        let c = cfg_load()?;
+        t().state(&c, true).set("last", key.as_str());
+        cfg_save(&c)?;
+    }
     let old = t().outdated_login_plan(key)?;
     if !old.is_empty() {
         out!("{}", super::usage::login_plan_note(key, &old, &t().plan(key, &V::None)?));

@@ -333,7 +333,8 @@ fn marker(sw: &Swarm, w: &WorkerRec) -> String {
 }
 
 /// 队员的参数（`cca [工具] @账号 --` 后面的）：第 7 条（只放行改文件，命令等用户）照各工具的写法（docs/dev/swarm.md「放行程度」）；
-/// 模型、思考强度照远程启动的模板（template.rs 的 `knob_args`）
+/// 模型、思考强度照远程启动的模板（template.rs 的 `knob_args`）。工作目录都预先信任过（无头的队员没人点「信任这个文件夹」）：
+/// Claude Code 的记在账号的 .claude.json（link 的 `trusted_dirs`）、agy 的经 --settings 的 trustedWorkspaces，Codex 的在这里经 -c
 fn worker_args(tool: &str, w: &WorkerRec, opening: &str, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     match tool {
@@ -345,6 +346,9 @@ fn worker_args(tool: &str, w: &WorkerRec, opening: &str, model: Option<&str>, ef
             }
         }
         "agy" => out.extend(["--mode".into(), "accept-edits".into()]),
+        // 没信任过的仓库里 Codex 先问「Trust this folder?」（在 worktree 里问的是整个仓库），队员就停在那儿（2026-12-09 真账号试用）；
+        // 经 -c 只管这一次，不写进共享的 config.toml
+        "codex" => out.extend(["-c".into(), crate::cmd::guard::trust_arg(&path::realpath(&w.dir))]),
         _ => {}
     }
     if let Some(m) = model {
@@ -1009,7 +1013,16 @@ mod tests {
         );
         assert_eq!(
             worker_args("codex", &w, "干活", Some("gpt-5.5"), Some("high")),
-            ["-m", "gpt-5.5", "-c", "model_reasoning_effort=\"high\"", "--", "干活"]
+            [
+                "-c",
+                "projects={\"/repo/.cca-swarm/01234567-w1\"={trust_level=\"trusted\"}}",
+                "-m",
+                "gpt-5.5",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "--",
+                "干活"
+            ]
         );
         assert_eq!(worker_args("agy", &w, "干活", None, None), ["--mode", "accept-edits", "--prompt-interactive=干活"]);
         // 路径里有括号：不放行改文件（每次都问）

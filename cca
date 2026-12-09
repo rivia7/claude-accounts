@@ -6059,7 +6059,7 @@ run_account() {
 	prepare_account "$key" || die "初始化账号目录失败"
 	if ! bad=$(py launch-check "$@"); then settings_warn "$bad" -- "$@"; return 1; fi
 	[ "$ACC_KIND" = api ] || ensure_login || exit 1
-	pn=$(py set-last "$key")   # 顺带拿到横幅里套餐那一句（Claude Code 记的套餐过时了才有）
+	pn=$(py set-last "$key")   # 顺带拿到横幅里套餐那一句（Claude Code 记的套餐过时了才有）；协作的队员（CCA_SWARM_WORKER）不记上次用的
 	say ""
 	if [ "$ACC_KIND" = api ]; then
 		say "  ${C_B}${ACC_NAME}${C_0}   ${C_D}第三方 API · ${ACC_BASE_URL}${ACC_MODEL:+ · ${ACC_MODEL}}${C_0}"
@@ -6096,7 +6096,7 @@ run_account() {
 		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} ${SWARM_ID:+--swarm "${SWARM_ID}:${SWARM_SEAL}"} -- "$@")"
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
-	# 多账号协作的队员（辅助程序起的，CCA_SWARM_WORKER）：到这里已经用过了（预先信任 worktree、钩子要不要 StopFailure），不往会话里传：
+	# 多账号协作的队员（辅助程序起的，CCA_SWARM_WORKER）：到这里已经用过了（预先信任 worktree、钩子要不要 StopFailure、不记上次用的），不往会话里传：
 	# 会话里再运行的 cca 不是队员
 	[ -z "${CCA_SWARM_WORKER:-}" ] || UNSETS+=(-u CCA_SWARM_WORKER)
 	trap ':' INT TERM HUP

@@ -22,8 +22,8 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 ## 怎么用
 - 命令行：在仓库里 `cca [codex] swarm [@领队] [--allow 工具:账号,…] [--max N] [-- 参数…]`。没给 `--allow` 时在终端里按编号多选（附登录、
   套餐和剩下的额度，`py swarm-pick`），问一次同意（`consent swarm`，范围是圈定的账号和上限的摘要），照常起领队（`run_account`）。
-  `cca swarm list [--json]`、`cca swarm stop <协作> [队员]`（问 `swarm_stop`）、`cca swarm clean <协作>`（问 `swarm_clean`：删没有改动的
-  worktree、没有新提交的分支）。Linux 上一样用
+  `cca swarm list [--json]`（不带 `--json` 的给人看：队员这一轮怎么样了、程序名，说法和 App 的一样）、`cca swarm stop <协作> [队员]`
+  （问 `swarm_stop`）、`cca swarm clean <协作>`（问 `swarm_clean`：删没有改动的 worktree、没有新提交的分支）。Linux 上一样用
 - Mac App：「远程会话」页里同一次协作的会话分在一起（领队在前、队员缩进挂在下面，标签「领队」「队员 名字」和这一轮怎么样了），
   「协作」一节（`swarm list --json`）有「开协作…」（交给系统的终端，PROTOCOL 9.6）、「结束…」「清理…」；模板的弹层有「协作」一节
 - 手机（iPhone、Android）：会话列表里一样分在一起（`SessionOrder.swarmed`，只拖得动每一块的第一行，整块一起挪），领队的那一行写着几个
@@ -41,7 +41,9 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
   不算领队退出（`/mcp` 重连会重启它）
 - 队员：`spawn::spawn_headless` 双 fork 起 `remote-host --headless --detach --swarm 编号:worker:名字 … -- cca [codex|agy] @账号 -- <放行参数>`，
   完整的 `run_account`（那个账号自己的配置目录、设备标识、出口），环境只带 `KEEP_ENV`（加 `SWARM_KEEP`）和 `CCA_SWARM_WORKER`。
-  起之前查登录、建 worktree（`<仓库>/.cca-swarm/<id8>-<名字>`，分支 `swarm/<id8>/<名字>`）、预先信任
+  起之前查登录、建 worktree（`<仓库>/.cca-swarm/<id8>-<名字>`，分支 `swarm/<id8>/<名字>`）、预先信任工作目录（无头的队员没人点：
+  Claude Code 的记在账号的 `.claude.json`，agy 的经 `--settings` 的 `trustedWorkspaces`，Codex 的经 `-c projects={…}`，`guard.rs` 的
+  `trust_arg`）。队员启动不记那种工具「上次用的」账号（`set-last` 看 `CCA_SWARM_WORKER`：账号是领队点的，不是用户挑的）
 - 宿主的 `--swarm`（`host.rs` 的 `Worker`）：不按没人接入结束，每 `LEAD_CHECK` 秒（`CCA_SWARM_CHECK`）看领队的 cca 还在不在，不在就结束；
   回合状态 `turn`（SAY 或回车 → working，带 `kind` 的通知 → done / ask / failed，程序退出 → ended），会话记录认出额度用完时 `limit`。
   打字只走本机的 `SAY` 帧（括号粘贴再回车；`link.rs` 的 `bridge` 不转），变了的 `turn` 经 `TURN` 帧到转接进程，马上重封说明（`ALIAS_GAP`）
@@ -63,13 +65,15 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 
 ## 测试
 - `tests/swarm.rs`（suite，unit 一节的 `suite_ok swarm`；队员是真的无头宿主里跑着的假程序 `cca-test fake-agent`，`tests/tool/fake_agent.rs`）：假的领队经 MCP 开协作、派活、等结果、读回复、看改动、提交；额度用完、确认框；
-  Codex、agy 的队员；领队被杀了队员自己结束；stop、clean；`remote list --json` 的 `swarm`、`turn`，`remote-end --show` 的那一句。
+  Codex（带着预先信任的 `-c projects={…}`）、agy 的队员；领队被杀了队员自己结束；stop、clean；`remote list --json` 的 `swarm`、`turn`，
+  `remote-end --show` 的那一句。
   `tests/remote_relay.rs` 的 `swarm_turns_reach_the_other_machine`：说明里的 `swarm`、`turn` 到别的机器（`TURN` 以后马上重封），别的机器硬发的
   `SAY`、`PEEK` 不转；`tests/remote_host.rs` 的 `headless_sessions` 最后一段：队员一直没人接入也不结束（`CCA_HEADLESS_IDLE` 不管它），
   `cca remote end` 照常结束它；`host.rs` 的单元测试 `what_say_types`：SAY 的那一句开着、没开括号粘贴时各打成什么样，哪些不打；
   `tests/remote_launch.rs` 的 `a_swarm_template_launches_a_lead`：带协作的模板起领队、同意的范围、挑的领队不当队员、`swarm`
 - 回归 10f4：`cca swarm` 的参数、不开的几种、`CCA_TTY` 多选、同意（终端里、App 的 `consent` 事件和 `CCA_GRANT`）、Claude Code 和 Codex 领队的
-  注入参数、MCP 服务认不认领队、`swarm.json` 的权限、list / stop / clean、help、队员的信任和 `StopFailure` 钩子；存下的 `swarm list --json`
+  注入参数、MCP 服务认不认领队、`swarm.json` 的权限、list / stop / clean（文字版写程序名）、help、队员的信任、`StopFailure` 钩子、
+  不记上次用的；存下的 `swarm list --json`
   由 10g 最后的 App 契约测试解码。11b3c：带协作的模板（`list --json` 的 `swarm`、摘要、文字列表那一行、Antigravity 的模板带不了），
   存下的列表由那一节的契约测试解码
 - 手机：`tests/kit/phone.rs` 的 `dir` 里的 `swarm`（19 个样子，和 `local.rs` 的 `SwarmTag::from_dict`、`Turn::from_dict` 同一个规矩）、
@@ -112,8 +116,23 @@ Claude 定的默认（维护者没定，可以改）：领队自己的账号不�
 
 ### worktree
 `<仓库>/.cca-swarm/<id8>-<名字>`，`.cca-swarm/` 写进 `.git/info/exclude`：主仓库信任过时 Claude Code、Codex 在 worktree 里都不问信任；
-agy 照样问「Do you trust the contents of this project?」（父目录在 `trustedWorkspaces` 里也不算），队员的 `--settings` 带上
-`trustedWorkspaces: [worktree]` 就不问了（共享的 settings.json 不动）。
+没信任过时 Codex 问「Trust this folder?」（在 worktree 里问的是整个仓库：「Trusting will apply to the repository root」），队员带
+`-c projects={"<worktree>"={trust_level="trusted"}}` 就不问了（下面「Codex 的预先信任」）；agy 照样问「Do you trust the contents of
+this project?」（父目录在 `trustedWorkspaces` 里也不算），队员的 `--settings` 带上 `trustedWorkspaces: [worktree]` 就不问了（共享的
+settings.json 不动）。
+
+### Codex 的预先信任（0.175.0，2026-12-09）
+真账号试用时 Codex 的队员停在「Trust this folder?」上（仓库没被那个账号信任过；Claude Code、agy 的队员本来就预先信任）。离线核对：真的
+Codex 0.175.0，临时的 HOME、CODEX_HOME，仓库的路径里带点，worktree 照 cca 的放法，伪终端里的交互会话：
+- 0.175.0 的界面经 app-server 的 `config/read` 问这个文件夹信任了没有，命令行的 `-c` 也算进去
+- `-c projects."<路径>".trust_level="trusted"` 不行：`-c` 按点拆键、不管引号，路径里有点（worktree 的 `.cca-swarm`、`~/.cca`）就报
+  `unknown configuration field 'projects.*.…' for -c/--config`、Codex 退出。模型检测给 Codex 出题原来就这么写（工作目录
+  `~/.cca/fingerprint/work`），0.175.0 起出不了题，一起改了（fingerprint.md）
+- `-c projects={"<路径>"={trust_level="trusted"}}`（整张表写在值里，`guard.rs` 的 `trust_arg`）：不问了，写 worktree 本身、写仓库的主目录
+  都行；合并进 config.toml 的 `[projects]`（`-c` 里只写了别的文件夹时，config.toml 里记过的照样算），不写回 config.toml
+- cca 的凭证防护算 Codex 这一次用什么沙箱时也认它（`Opts::projects`、`with_cli_projects`）：不在 git 仓库里时记过信任是
+  workspace-write，不认的话协作开在普通文件夹里时 Codex 的队员改不了文件（isolation.md）。模型检测算凭证防护时故意不带它：检测的会话照旧
+  只读（fingerprint.md）
 
 ### 放行程度（第 7 条）
 - Claude Code：`--permission-mode default`（2.1.339 自己的默认改成了 auto 模式，要写明）加 `--allowedTools=Edit(//<worktree>/**)`：
@@ -121,6 +140,15 @@ agy 照样问「Do you trust the contents of this project?」（父目录在 `tr
   `permissions.allow` 照样算数
 - Codex：0.174 的 `-a` 只剩 `on-request`、`never`，`approval_policy="untrusted"` 起不来（「is no longer supported」），没有
   「每个命令都先问」：沙箱里的命令（worktree 可写、不联网）直接跑，要出沙箱才问。队员不加 `-s`（加了 cca 的凭证防护就让路，
-  `guard.rs` 的 `Opts.own`）。记在 parity.md「做不了的」
+  `guard.rs` 的 `Opts.own`），只加预先信任的 `-c projects={…}`（上面「Codex 的预先信任」）。记在 parity.md「做不了的」
 - agy：`--mode accept-edits`（`--help`：accept-edits、auto、plan）；离线跑不了工具，没实测；用户自己的 `permissions.allow`
   （像 `command(*)`）照样算数
+
+## 真账号试用（2026-12-09）
+领队是 Claude 的账号，队员是 ChatGPT、Gemini 的账号各一个（Claude Code 2.1.340、Codex 0.175.0、agy 1.5.27），在一个小仓库里各写一个文件。
+同意、注入的工具、`swarm_accounts`（登录、套餐、额度）、两个队员各在自己的 worktree 和分支里干活、做完了、在等你（领队说清楚卡在哪、等着，
+不替用户点）、`swarm_read` / `swarm_diff` / `swarm_commit`（提交在队员的分支上，main 没动）、领队退出后 4 秒内队员都结束（worktree、分支
+留着）、`swarm list`、`swarm clean` 都对；三个会话各用各的配置目录、各走各的出口（各自账号的端口）。找到三处，都改了：Codex 的队员停在
+信任提示上（「实测」的「Codex 的预先信任」）；`swarm list` 的文字版露出 `gone`、`claude` 这些内部的词（改成和 App 一样的说法、程序名）；
+队员启动时换掉了那种工具「上次用的」账号（`set-last` 对队员不记）。没走到的：队员跑命令时等用户确认。Gemini 的队员跑 `wc -l` 没问，是因为
+用户自己共享的 agy 设置放行了 `command(*)`（用户的放行规则照样算数）；Codex 沙箱里的命令本来就不问（「实测」的「放行程度」）。

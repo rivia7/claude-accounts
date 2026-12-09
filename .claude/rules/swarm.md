@@ -29,8 +29,9 @@ docs/dev/swarm.md；远程会话、远程启动、结束会话别的成对修改
   `py swarm-end` ↔ 10f4。agy 当不了领队（`mcp_config.json` 是共享的）：`cmd_swarm`、`template.rs` 的报错 ↔ parity.md
 - MCP 工具（名字、参数、说明、出错的话）：`mcp.rs` 的 `tools_doc` 和各个 `swarm_*` ↔ docs/dev/swarm.md「怎么用」↔ `tests/swarm.rs`
 - 队员：`spawn::spawn_headless`（`KEEP_ENV` 加 `SWARM_KEEP`、`CCA_SWARM_WORKER`）↔ bash 认 `CCA_SWARM_WORKER` 的几处（预先信任、Claude Code 的
-  `StopFailure` 钩子 `:sf`、agy 的 `trustedWorkspaces`）↔ 10f4 最后一段；放行参数（第 7 条：`--permission-mode default` + `Edit(//worktree/**)`、Codex 不加
-  `-s`、agy `--mode accept-edits`）↔ docs/dev/swarm.md「放行程度」↔ parity.md；worktree、分支的名字（`git.rs`）↔ PROTOCOL 9.6 ↔ Mac `genericSwarms`
+  `StopFailure` 钩子 `:sf`、agy 的 `trustedWorkspaces`、`set-last` 不记上次用的）↔ 10f4 最后一段；放行参数（第 7 条：`--permission-mode default` + `Edit(//worktree/**)`、Codex 不加
+  `-s`、agy `--mode accept-edits`）↔ docs/dev/swarm.md「放行程度」↔ parity.md；Codex 预先信任的 `-c projects={…}`（`guard.rs` 的 `trust_arg`：0.175.0 的 `-c`
+  不认带引号的键）↔ 凭证防护的 `Opts::projects` ↔ 模型检测的 `codex_args` ↔ `tests/swarm.rs`、回归 10f3；worktree、分支的名字（`git.rs`）↔ PROTOCOL 9.6 ↔ Mac `genericSwarms`
 - 宿主的 `--swarm`（`host.rs` 的 `Worker`、`LEAD_CHECK` / `CCA_SWARM_CHECK`、`CCA_SWARM_LINGER`、这一轮的 `turn`）、本机的帧 `SAY` / `SAID` / `PEEK` / `TURN`
   （`local.rs`）↔ `link.rs` 的 `bridge` 不转 SAY、PEEK ↔ `tests/remote_relay.rs` 的 `swarm_turns_reach_the_other_machine`、`tests/remote_host.rs` 的
   `headless_sessions`（队员不按没人接入结束）；SAY 打进去的样子（`say_body`：括号粘贴、换行、控制字符）↔ 它的单元测试；通知带的 `kind`、`ref`：`hook.rs`、
@@ -39,6 +40,7 @@ docs/dev/swarm.md；远程会话、远程启动、结束会话别的成对修改
   CcaRemoteKit `Crypto.swift` 的 `SwarmTag`、`SwarmTurn`、`dirOpen` ↔ `tests/kit/phone.rs` 的 `dir` ↔ KitTests；`remote list --json`（`manage.rs` 的
   `list_doc`、`far_entry`）↔ PROTOCOL 9.1 ↔ Swift 的 `RemoteSwarmTag`、`RemoteTurn` ↔ `macos/Tests/Fixtures/remote_list.json`
 - `swarm list|stop|clean`：`cmd_swarm_list`（`--json`）↔ PROTOCOL 9.6 ↔ `SwarmsDoc`、`SwarmSection` ↔ `Fixtures/swarm_list.json`、回归存的 `guifx/swarm_list.json`；
+  文字版的说法（`turn_word`、程序名 `product_of`）↔ Mac `Texts.swarmTurn` ↔ 10f4；
   同意项 `swarm`、`swarm_stop`、`swarm_clean` ↔ PROTOCOL 4.2 ↔ `ConsentItem`；hello 的 `swarm` ↔ PROTOCOL 2.1 ↔ `HelloDoc.swarm` ↔ `Fixtures/hello.json`
 - 模板的协作：`template.rs` 的 `TplSwarm`（`--swarm-allow`、`--swarm-max`、摘要、`launch_doc` 的 `sw`、`problem` 的 `no_swarm`、`swarm_text`）↔ bash
   `remote_template` ↔ PROTOCOL 9.4 ↔ Swift 的 `RemoteTemplateSwarm`、模板弹层的「协作」↔ server/README.md「启动器」↔ `far.rs` 的 `FarSwarm` ↔

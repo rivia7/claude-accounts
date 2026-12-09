@@ -279,13 +279,45 @@ fn active(sw: &Swarm) -> bool {
     !sw.ended && state::lead_alive(&sw.lead)
 }
 
-/// `swarm-list [--json]`：这台机器上记着的协作和它们的队员
+/// 队员这一轮怎么样了，给人看的说法（`cca swarm list`）：和 Mac App 的 `Texts.swarmTurn` 一字不差（两个手机的同名几个也一样）；
+/// 认不出的当在干活
+fn turn_word(state: &str, limit: bool, code: Option<i64>) -> String {
+    match state {
+        "starting" => "刚起来".into(),
+        "done" => "做完了".into(),
+        "ask" => "在等你".into(),
+        "failed" if limit => "额度用完".into(),
+        "failed" => "出错了".into(),
+        "ended" => code.map_or_else(|| "已退出".to_string(), |c| format!("已退出（{c}）")),
+        "stopped" => "已结束".into(),
+        "gone" => "会话没了".into(),
+        _ => "在干活".into(),
+    }
+}
+
+/// 领队、队员是终端里的会话：给人看的写程序名（Claude Code、Codex、Antigravity）；认不出的原样
+fn product_of(tool: &str) -> &str {
+    quota::tool_named(tool).map_or(tool, |x| x.product)
+}
+
+/// `swarm-list [--json]`：这台机器上记着的协作和它们的队员。--json 给 App（PROTOCOL 9.6：状态是 `TURN_STATES` 加 stopped、gone），
+/// 不带是给人看的（状态、程序的叫法照 App 的）
 pub fn cmd_swarm_list(args: &[String]) -> R<()> {
     arity("cmd_swarm_list", args, 0, 1)?;
     let as_json = args.first().is_some_and(|a| a == "--json");
     let all = state::all();
     let docs = List::new();
+    let mut lines: Vec<String> = Vec::new();
     for sw in &all {
+        let on = active(sw);
+        lines.push(format!(
+            "{}  {}  领队 {} · {}  {}",
+            sw.id,
+            if on { "进行中" } else { "已结束" },
+            quota::shown(&sw.lead.key),
+            product_of(&sw.lead.tool),
+            sw.dir
+        ));
         let workers = List::new();
         for w in &sw.workers {
             let st = if w.stopped { None } else { session_of(w) };
@@ -296,14 +328,18 @@ pub fn cmd_swarm_list(args: &[String]) -> R<()> {
                 (Some(_), None) => "working",
                 (None, _) => "gone",
             };
+            let limit = turn.as_ref().is_some_and(|t| t.limit && t.state == "failed");
+            let word = turn_word(state, limit, turn.as_ref().and_then(|t| t.code));
+            let line = format!("    {}  {} · {}  {word}  {}", w.name, quota::shown(&w.key), product_of(&w.tool), w.branch);
+            lines.push(line.trim_end().to_string());
             workers.push(dict! {
                 "name" => w.name.as_str(), "tool" => w.tool.as_str(), "account" => quota::shown(&w.key), "state" => state,
                 "sid" => w.sid.as_str(), "branch" => w.branch.as_str(), "dir" => w.dir.as_str(), "since_epoch" => w.since,
-                "limit" => turn.as_ref().is_some_and(|t| t.limit && t.state == "failed"),
+                "limit" => limit,
             });
         }
         docs.push(dict! {
-            "id" => sw.id.as_str(), "dir" => sw.dir.as_str(), "repo" => sw.repo.as_str(), "active" => active(sw), "max" => sw.max as i64,
+            "id" => sw.id.as_str(), "dir" => sw.dir.as_str(), "repo" => sw.repo.as_str(), "active" => on, "max" => sw.max as i64,
             "since_epoch" => sw.since, "lead" => dict! { "tool" => sw.lead.tool.as_str(), "account" => quota::shown(&sw.lead.key) },
             "workers" => workers,
         });
@@ -317,27 +353,8 @@ pub fn cmd_swarm_list(args: &[String]) -> R<()> {
         crate::out!("这台机器上没有协作");
         return Ok(());
     }
-    for d in docs.items().iter().filter_map(|d| d.as_dict()) {
-        let lead = d.dict("lead").unwrap_or_default();
-        let on = if d.get("active").and_then(|v| v.as_bool()) == Some(true) { "进行中" } else { "已结束" };
-        crate::out!(
-            "{}  {}  领队 {} · {}  {}",
-            d.str("id").unwrap_or_default(),
-            on,
-            lead.str("account").unwrap_or_default(),
-            lead.str("tool").unwrap_or_default(),
-            d.str("dir").unwrap_or_default()
-        );
-        for w in d.list("workers").map(|l| l.items()).unwrap_or_default().iter().filter_map(|w| w.as_dict()) {
-            crate::out!(
-                "    {}  {} · {}  {}  {}",
-                w.str("name").unwrap_or_default(),
-                w.str("account").unwrap_or_default(),
-                w.str("tool").unwrap_or_default(),
-                w.str("state").unwrap_or_default(),
-                w.str("branch").unwrap_or_default()
-            );
-        }
+    for line in lines {
+        crate::out!("{line}");
     }
     Ok(())
 }
@@ -452,7 +469,22 @@ pub fn cmd_swarm_clean(args: &[String]) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::specs_of;
+    use super::{product_of, specs_of, turn_word};
+
+    #[test]
+    fn list_words_follow_the_app() {
+        // 和 Mac App 的 Texts.swarmTurn 一样的说法；状态码不给人看
+        let words: Vec<String> =
+            ["starting", "working", "done", "ask", "stopped", "gone"].iter().map(|s| turn_word(s, false, None)).collect();
+        assert_eq!(words, ["刚起来", "在干活", "做完了", "在等你", "已结束", "会话没了"]);
+        assert_eq!(turn_word("failed", true, None), "额度用完");
+        assert_eq!(turn_word("failed", false, None), "出错了");
+        assert_eq!(turn_word("ended", false, Some(3)), "已退出（3）");
+        assert_eq!(turn_word("ended", false, None), "已退出");
+        assert_eq!(turn_word("later-state", false, None), "在干活", "认不出的当在干活（App 也是）");
+        // 会话写程序名
+        assert_eq!(["claude", "codex", "agy", "other"].map(product_of), ["Claude Code", "Codex", "Antigravity", "other"]);
+    }
 
     #[test]
     fn allow_lists_split_only_before_a_tool() {

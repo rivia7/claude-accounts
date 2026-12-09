@@ -2585,7 +2585,7 @@ out=$(run COLUMNS=160 cca codex fingerprint dave 2>&1); rc=$?
 DD=$(ls -d "$H"/.cca/codex/accounts/dave-example-com-*)
 fgc=$(grep "^ARGS: .*model_instructions_file=" codex.log | head -n 1); fgce=$(grep -A1 "^ARGS: .*model_instructions_file=" codex.log | grep "^ENV: " | head -n 1)
 ok "cca codex fingerprint：旗舰 Astra、次旗舰 Sol；回复像认不出系列的旧型号：疑似降智（像 GPT-5.4）；Codex 记下额度用完了：额度用完了" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qE "^dave@example.com +Astra +疑似降智 0% +阈值 60%，另有 100% 像 GPT-5.4$" && printf "%s" "$out" | grep -qE "^ +Sol +额度用完了 +You.ve hit your usage limit" && [ "$(fgn "FP codex dave@example.com gpt-6.2-astra ")" = 3 ] && [ "$(fgn "FP codex dave@example.com gpt-6.2-sol ")" = 1 ]'
-ok "Codex 的检测会话：-m 要的模型、低思考强度、换成检测用的说明文件、工作目录事先信任、题目不记进输入历史，题目是开场的第一句（不是 codex exec）；经账号的端口，CODEX_HOME 是账号的" 'printf "%s" "$fgc" | grep -qF -- "-m gpt-6.2-astra -c model_reasoning_effort=\"low\" -c model_instructions_file=\"$H/.cca/fingerprint/system.md\" -c projects.\"$FGW\".trust_level=\"trusted\"" && printf "%s" "$fgc" | grep -qF -- "-c history.persistence=\"none\"" && printf "%s" "$fgc" | grep -qE " -- .+" && ! printf "%s" "$fgc" | grep -qE "^ARGS: (.* )?exec " && printf "%s" "$fgce" | grep -qF "CODEX_HOME=$DD/codex " && printf "%s" "$fgce" | grep -qF "https_proxy=http://192.0.2.10:7903 " && grep -qF "You are operating inside a formal reporting workflow." "$H/.cca/fingerprint/system.md"'
+ok "Codex 的检测会话：-m 要的模型、低思考强度、换成检测用的说明文件、工作目录事先信任、题目不记进输入历史，题目是开场的第一句（不是 codex exec）；经账号的端口，CODEX_HOME 是账号的" 'printf "%s" "$fgc" | grep -qF -- "-m gpt-6.2-astra -c model_reasoning_effort=\"low\" -c model_instructions_file=\"$H/.cca/fingerprint/system.md\" -c projects={\"$FGW\"={trust_level=\"trusted\"}}" && printf "%s" "$fgc" | grep -qF -- "-c history.persistence=\"none\"" && printf "%s" "$fgc" | grep -qE " -- .+" && ! printf "%s" "$fgc" | grep -qE "^ARGS: (.* )?exec " && printf "%s" "$fgce" | grep -qF "CODEX_HOME=$DD/codex " && printf "%s" "$fgce" | grep -qF "https_proxy=http://192.0.2.10:7903 " && grep -qF "You are operating inside a formal reporting workflow." "$H/.cca/fingerprint/system.md"'
 ok "问完一道就删掉 Codex 的会话：会话记录、session_index.jsonl 里的那一行、会话库（threads）和日志库（logs）里的行；purged.json 记下 4 个" '[ -z "$(grep -rlF "$FGW" "$H/.codex/sessions" 2>/dev/null)" ] && ! grep -qF "\"fp\"" "$H/.codex/session_index.jsonl" && [ "$(sqlite3 "$H/.codex/state_5.sqlite" "select count(*) from threads where title = '"'"'fp'"'"'")" = 0 ] && [ "$(sqlite3 "$H/.codex/logs_1.sqlite" "select count(*) from logs")" = 0 ] && fgpk codex 4'
 ok "检测被打断时没问完的那一道留下的会话：下一次检测（哪种工具的都行）完了补删" '[ ! -e "$H/.claude/projects/$FGS" ] && ! grep -qF "/fingerprint/work" "$H/.claude/history.jsonl" && [ -f "$FGP/swept" ] && grep -qF "\"claude:$fgsid\"" "$FGP/purged.json"'
 out=$(run COLUMNS=200 cca codex ls 2>&1)
@@ -2744,7 +2744,7 @@ ok "Codex 当领队：一样问过同意后照常起，多带 cca 的 MCP 服务
 # 列出来、结束、清掉
 sl=$(run COLUMNS=200 cca swarm list 2>&1); slj=$(run cca swarm list --json 2>/dev/null)
 mkdir -p "$T/guifx"; printf '%s' "$slj" > "$T/guifx/swarm_list.json"   # 10g 最后的 App 契约测试解码它（PROTOCOL 9.6）
-ok "cca swarm list：记着的协作（编号、已结束、领队、文件夹）；--json 给 App（swarms 一项一次协作）" 'printf "%s" "$sl" | grep -qE "^$SID  已结束  领队 .+ · claude  $SWRP$" && printf "%s" "$sl" | grep -qE "^[0-9a-f]{16}  已结束  领队 .+ · codex  $SWRP$" && printf "%s" "$slj" | jok "len(d[\"swarms\"]) == 3 and [s[\"active\"] for s in d[\"swarms\"]] == [False, False, False] and \"$SID\" in [s[\"id\"] for s in d[\"swarms\"]]"'
+ok "cca swarm list：记着的协作（编号、已结束、领队和它的程序、文件夹）；--json 给 App（swarms 一项一次协作）" 'printf "%s" "$sl" | grep -qE "^$SID  已结束  领队 .+ · Claude Code  $SWRP$" && printf "%s" "$sl" | grep -qE "^[0-9a-f]{16}  已结束  领队 .+ · Codex  $SWRP$" && printf "%s" "$slj" | jok "len(d[\"swarms\"]) == 3 and [s[\"active\"] for s in d[\"swarms\"]] == [False, False, False] and \"$SID\" in [s[\"id\"] for s in d[\"swarms\"]]"'
 o1=$(runev cca swarm stop "$SID8" 2>&1); r1=$?; e1=$(evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"swarm_stop\" and e[\"scope\"] == \"$SID\" and e[\"default\"] == \"no\" and \"协作 ${SID8}（已结束；领队 \" in e[\"detail\"]" && echo y)
 o2=$(run CCA_TTY="$(ans '')" cca swarm stop "$SID8" 2>&1); r2=$?
 o3=$(runev CCA_GRANT="swarm_stop:$SID" cca swarm stop "$SID8" 2>&1); r3=$?; e3=$(evq 'e["ev"] == "result" and e["code"] == "swarm_updated"' && echo y)
@@ -2754,6 +2754,7 @@ o1=$(runev cca swarm clean "$SID8" 2>&1); r1=$?; e1=$(evq "e[\"ev\"] == \"consen
 o2=$(run CCA_TTY="$(ans y)" cca swarm clean "$SID8" 2>&1); r2=$?
 ok "cca swarm clean 协作：先问（App 里是 consent 事件 swarm_clean）；没有队员的协作清掉记录" '[ $r1 -eq 1 ] && [ "$e1" = y ] && [ $r2 -eq 0 ] && printf "%s" "$o2" | grep -q "清好了：协作 $SID 的记录也删了" && [ ! -e "$SD" ] && [ "$(swd | grep -c .)" = 2 ]'
 # 队员：MCP 服务起的 cca [codex|agy] @账号 -- …，带着 CCA_SWARM_WORKER=编号:名字[:sf]（在 worktree 里，无头的会话没人点「信任这个文件夹」）
+run CCA_TTY="$(ans)" cca @kimi --version >/dev/null 2>&1; swl0=$(cfgv 'c.get("last")')   # 用户自己上次起的是 kimi
 : > claude.log; : > agy.log
 sw0=$(trust_ok "$AJ" "$SWWP" && echo y)
 (cd "$SWW" && run CCA_REMOTE=1 CCA_SWARM_WORKER=0123456789abcdef:w1:sf CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1)
@@ -2763,9 +2764,12 @@ swa2=$(lastline ARGS)
 # Antigravity 的队员像 MCP 服务起的那样（-- --mode accept-edits …）：干活的会话才带 --settings，--version 不算
 (cd "$SWW" && run CCA_SWARM_WORKER=0123456789abcdef:w2 CCA_TTY="$(ans)" cca agy @alice -- --mode accept-edits >/dev/null 2>&1)
 swg=$(lastline ARGS agy.log)
+swl1=$(cfgv 'c.get("last")')
+ok "队员不记上次用的（账号是领队点的，不是用户挑的）：Claude 上次用的还是用户自己起的 kimi，队员的 alice 不算" 'printf "%s" "$swl0" | grep -q kimi && [ "$swl1" = "$swl0" ]'
 ok "Claude Code 的队员：工作目录先记上信任过（平常起会话不记）；认 StopFailure 的版本（CCA_SWARM_WORKER 最后是 :sf）多带这个钩子（额度用完时 Claude Code 发它、不发 Stop），不认的不带（不认识的事件会挡住启动）" '[ -z "$sw0" ] && trust_ok "$AJ" "$SWWP" && printf "%s" "$swa" | grep -qF "\"StopFailure\": [{\"hooks\": " && printf "%s" "$swa2" | grep -qF "\"Stop\": [{\"hooks\": " && ! printf "%s" "$swa2" | grep -q "StopFailure"'
 ok "Antigravity 的队员：--settings 的 trustedWorkspaces 里加上工作目录（不然 agy 在 worktree 里先问信任不信任）" 'printf "%s" "$swg" | grep -qF "\"trustedWorkspaces\": [\"$SWWP\"]"'
-# 收尾：删掉加的 Gemini 账号、agy.json 和协作的记录
+# 收尾：删掉加的 Gemini 账号、agy.json 和协作的记录；Claude 上次用的换回 alice（这一节以前是它）
+run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1
 run CCA_TTY="$(ans y)" cca agy rm alice >/dev/null 2>&1
 rm -rf "$AGJ" "$H/.cca/agy" "$H/.cca/swarm" "$SWR" "$SWW"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'
 run cca ls >/dev/null 2>&1

@@ -865,7 +865,9 @@ impl Plan {
                 plan.base = t().run_args(key, value);
                 let known = codex_features(bin, &plan.work);
                 plan.codex_off = CODEX_OFF.iter().filter(|f| known.iter().any(|k| k == *f)).map(|f| f.to_string()).collect();
-                let (guard, _) = crate::cmd::guard::codex_guard_args(key, &plan.codex_args("x", "x"));
+                // 凭证防护照没信任过算（只读，和 Codex 0.175 以前一样）：信任只为了不问「Trust this folder?」，Codex 自己见了它会让工作目录
+                // 可写，检测的会话用不着写文件（Claude Code 的检测会话一个工具都没有）
+                let (guard, _) = crate::cmd::guard::codex_guard_args(key, &plan.codex_args("x", "x", false));
                 plan.base.extend(guard);
             }
             Kind::Agy => {
@@ -878,15 +880,18 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Codex 每道题的参数（凭证防护以外的）
-    fn codex_args(&self, model: &str, prompt: &str) -> Vec<String> {
+    /// Codex 每道题的参数（凭证防护以外的）。`trust`：带上事先信任工作目录的那一项；算凭证防护时不带（`Plan::new`）
+    fn codex_args(&self, model: &str, prompt: &str, trust: bool) -> Vec<String> {
         use crate::cmd::accounts::toml_str;
         let mut a: Vec<String> = vec!["-m".into(), model.into()];
         let mut config = vec![
             format!("model_reasoning_effort={}", toml_str("low")),
             format!("model_instructions_file={}", toml_str(&self.system)),
-            format!("projects.{}.trust_level={}", toml_str(&self.work), toml_str("trusted")),
         ];
+        if trust {
+            // 整张 [projects] 写在值里：写成 projects."路径".trust_level 的话，0.175.0 遇到路径里的点（~/.cca）报错退出（guard.rs 的 trust_arg）
+            config.push(crate::cmd::guard::trust_arg(&self.work));
+        }
         config.extend(CODEX_CONFIG.iter().map(|c| c.to_string()));
         for c in config {
             a.extend(["-c".into(), c]);
@@ -935,7 +940,7 @@ impl Plan {
             }
             Kind::Codex => {
                 argv.extend(self.base.iter().cloned());
-                argv.extend(self.codex_args(model, &c.prompt));
+                argv.extend(self.codex_args(model, &c.prompt, true));
                 let home = std::env::var("CODEX_HOME").unwrap_or_else(|_| cdir(&self.key));
                 let dirs = codex_dirs(&path::join(&home, "sessions"), time());
                 let skip = dirs.iter().flat_map(|d| listdir(d).into_iter().map(move |n| path::join(d, &n))).collect();
