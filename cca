@@ -6189,7 +6189,7 @@ SWARM_USAGE="用法: cca [codex] swarm [@领队] [--allow 工具:账号,…] [--
       cca swarm stop 协作 [队员]     结束一个队员；不写队员是结束整个协作
       cca swarm clean 协作           清掉结束了的协作留下的 worktree（有没提交的改动的留着）
       cca swarm board 协作 [--since 编号] [--entry 编号] [--json]   协作的看板（只读）
-      cca swarm route \"活\" [--kind 类] [--swarm 协作] [--json]   判别器：这件活交给哪个工具、哪个模型合适（只是建议）
+      cca swarm route \"活\" [--kind 类] [--safeguard] [--swarm 协作] [--json]   判别器：这件活交给哪个工具、哪个模型合适（只是建议；--safeguard：可能被 Claude 的 safeguards 拦下）
       cca swarm route --show [--json] | --set 类 工具:模型,… | --reset   判别器的偏好表"
 swarm_pick() {   # swarm_pick 领队的键：在终端里问圈哪些账号给队员用（py swarm-pick 列的：三种工具的账号，附登录、套餐和剩余额度，
 	               # 领队自己的不列），结果放进调用者的 allow（工具:编号…）

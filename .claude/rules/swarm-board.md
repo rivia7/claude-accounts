@@ -40,6 +40,10 @@ paths:
 - 判别器（`route.rs`：`KINDS` 和说法、`guess`、`DEFAULT` / `DEFAULT_SINCE`、排掉和往后排的理由、`swarm_judge` 的输入输出和 `JUDGE_WAIT`、
   `route-history.jsonl`）↔ docs/dev/swarm.md「判别器」↔ PROTOCOL 9.6（`swarm route --show --json`、判一次的 `--json`）↔ Swift 的 `SwarmRouteDoc`、
   `SwarmKind` ↔ `Fixtures/swarm_route.json`、回归存的 `guifx/swarm_route.json` ↔ `tests/swarm.rs` 的 `the_judge_advises`
+- Claude 的 safeguards：`reply.rs` 的 `Flag`（认 `refusalRetry`、`model_refusal_fallback` 那几个名字，Claude Code 换了写法跟着换）↔ 假的队员程序的
+  `@flag` ↔ `result.rs` 的说法、`record_flag` ↔ `route.rs` 的 `Guard`、`flagged_in`、`is_claude`、`SAFEGUARD_RULE` ↔ `mcp.rs` 的 `safeguard_prop`、
+  `hint`、`worker_doc` 的 `safeguard` ↔ docs/dev/swarm.md「Claude 的 safeguards」↔ PROTOCOL 9.6 ↔ 三个 App 的 `swarmRouteAbout` ↔
+  `tests/swarm.rs` 的 `safeguards_keep_work_off_claude`
 - 手机：MANAGE `swarm_board`（`w`、`f`、`e`）、`swarm_route`（`c`、`ms`、`r`）：`ops.rs` 的 `Op::parse`、`swarm_reply`（启动器自己答：`swarm::phone_board`、
   `route_change`、`route_doc`，`route_spec_ok`、`ROUTE_MODELS_MAX`）↔ server/README.md「启动器」↔ CcaRemoteKit 的 `Board.swift`、`Manage.swift` ↔
   两份 ccaguest 的 `swarm` ↔ KitTests、`KitTests.kt` ↔ `tests/kit/phone.rs` 的 `a_phone_manages_the_host`（协作那一段）；领队说明里的 `swarm.board`

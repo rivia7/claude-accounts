@@ -19,6 +19,8 @@
 //!   @reply 文字           这一轮最后的回复（没写是「做完了」）
 //!   @limit               这一轮额度用完了（API 报 429 那样）
 //!   @ask                 这一轮停在确认框上
+//!   @flag [类别]          这一轮被 Claude 的 safeguards 拦下（只有 Claude Code；类别没写是 cyber）：会话记录照 2.1.341 写，重试一次
+//!                        还拦、换成 Opus 4.8 做完；和 @ask 一起是停在「换模型还是改了重试」上（Notification 的 permission_prompt）
 //!   @hang                这一轮一直不完
 //!   @sleep 秒            做完以前等这么久
 //!   @exit N              马上退出，退出码 N
@@ -231,6 +233,7 @@ impl Agent {
         self.turns += 1;
         let n = self.turns;
         let (mut reply, mut limit, mut ask, mut hang, mut sleep) = ("做完了".to_string(), false, false, false, 0.0);
+        let mut flag: Option<String> = None;
         for line in text.lines().map(str::trim) {
             let (word, rest) = line.split_once(' ').map_or((line, ""), |(w, r)| (w, r.trim()));
             match word {
@@ -245,6 +248,7 @@ impl Agent {
                 "@reply" => reply = rest.to_string(),
                 "@limit" => limit = true,
                 "@ask" => ask = true,
+                "@flag" => flag = Some(if rest.is_empty() { "cyber" } else { rest }.to_string()),
                 "@hang" => hang = true,
                 "@sleep" => sleep = rest.parse::<f64>().unwrap_or(0.0),
                 "@post" => {
@@ -344,7 +348,25 @@ impl Agent {
                 }
             }
             _ => {
-                let hook = if ask {
+                // 被 safeguards 拦下：照原来的模型重试一次（这两条），再拦下就换模型（下面 Stop 那一路），或者停下等人选（@ask）
+                let refused = format!("msg_fake_{n}");
+                if flag.is_some() {
+                    let note = "Fable 5.2's safeguards stopped the response above · continuing once with that noted";
+                    append(
+                        &log,
+                        &obj! { "type" => "system", "subtype" => "informational", "content" => note, "isMeta" => false, "level" => "notice" },
+                    );
+                    let said = "Your response above was stopped by a safety classifier — this is not a tool or API error.";
+                    append(
+                        &log,
+                        &obj! { "type" => "user", "message" => obj! { "role" => "user", "content" => said }, "isMeta" => true,
+                        "turnCompanion" => true, "isVirtual" => true, "ownNote" => true, "refusedMessageId" => refused.as_str(), "refusalRetry" => true },
+                    );
+                }
+                let hook = if ask && flag.is_some() {
+                    obj! { "hook_event_name" => "Notification", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
+                    "notification_type" => "permission_prompt", "message" => "Session paused" }
+                } else if ask {
                     obj! { "hook_event_name" => "Notification", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
                     "notification_type" => "permission_prompt", "message" => "Claude needs your permission to use Bash" }
                 } else if limit {
@@ -358,8 +380,22 @@ impl Agent {
                     obj! { "hook_event_name" => "StopFailure", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
                     "error" => "rate_limit", "last_assistant_message" => msg }
                 } else {
+                    let mut model = "claude-fable-5-2";
+                    if let Some(category) = &flag {
+                        model = "claude-opus-4-8";
+                        append(
+                            &log,
+                            &obj! { "type" => "system", "subtype" => "model_refusal_fallback", "level" => "warning", "trigger" => "refusal",
+                            "direction" => "retry", "scope" => "session", "originalModel" => "claude-fable-5-2", "fallbackModel" => model,
+                            "apiRefusalCategory" => category.as_str(), "retractedMessageUuids" => list![], "isMeta" => false,
+                            "content" => format!("Fable 5.2's safeguards flagged this message. Switched to Opus 4.8.\n\nDetails: `[{category}]`") },
+                        );
+                    }
                     let said = list![obj! { "type" => "text", "text" => reply.as_str() }];
-                    append(&log, &obj! { "type" => "assistant", "message" => obj! { "role" => "assistant", "content" => said } });
+                    append(
+                        &log,
+                        &obj! { "type" => "assistant", "message" => obj! { "role" => "assistant", "model" => model, "content" => said } },
+                    );
                     append(&log, &obj! { "type" => "system", "subtype" => "turn_duration" });
                     obj! { "hook_event_name" => "Stop", "session_id" => self.session.as_str(), "cwd" => cwd.as_str(),
                     "last_assistant_message" => reply.as_str() }

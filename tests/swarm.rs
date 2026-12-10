@@ -34,6 +34,7 @@ pub const MODULE: Module = Module {
         case!(the_board_is_shared),
         case!(hooks_hand_each_member_the_new_lines),
         case!(the_judge_advises),
+        case!(safeguards_keep_work_off_claude),
     ],
 };
 
@@ -1046,6 +1047,11 @@ fn the_judge_advises(t: &mut Ctx) {
     assert_eq!(picks(&v), ["agy:gemini-4-carbon:戊", "claude::乙", "codex::丁"], "{}", v.compact());
     assert_eq!(v["excluded"], list![obj! { "tool" => "claude", "account" => "丙", "why" => "没登录" }]);
     assert!(v["fit"].str().contains("Antigravity · Gemini 4 Carbon 可能更合适"), "{}", v.compact());
+    // 要写文件不等于适合 Claude Code（队员的活几乎都要写文件，写个 README 也算）：只看类、跑不跑命令
+    let v = lead.ok("swarm_route", obj! { "task" => "把这篇说明翻译成英文", "edits" => true });
+    assert_eq!(v["claude_code"].str(), "no", "{}", v.compact());
+    let v = lead.ok("swarm_route", obj! { "task" => "把这篇说明翻译成英文", "runs" => true });
+    assert_eq!((v["claude_code"].str(), v["fit"].str()), ("yes", "适合 Claude Code：改代码、跑命令的活"));
     // 领队给的类：改代码，Claude Code 的 Fable、Opus 在前，适合 Claude Code；要读的写进理由
     let v = lead.ok("swarm_route", obj! { "task" => "修 parse() 的 bug", "kind" => "code", "reads" => "src/ 下二十个文件" });
     assert_eq!((v["kind_by"].str(), v["claude_code"].str()), ("lead", "yes"));
@@ -1163,5 +1169,113 @@ fn the_judge_advises(t: &mut Ctx) {
     // 终端里试（cca swarm route "<活>"）：给人看的几行
     let text_out = fx.ok(&["swarm-route", "--kind", "text", "--swarm", &id[..8], "写一封邮件"]);
     assert!(text_out.starts_with("归为「纯文字（写、改、翻译、总结、抽取）」（text）\n"), "{text_out}");
+    finish(&fx, &id);
+}
+
+fn safeguards_keep_work_off_claude(t: &mut Ctx) {
+    let fx = Fx::new(t);
+    let mut lead = Lead::spawn(&fx);
+    let (id, seal) = fx.open(lead.pid(), "", &["claude:乙", "codex:丁", "agy:戊"]);
+    lead.begin(&id, &seal);
+    let picks = |v: &Value| -> Vec<String> {
+        v["candidates"].list().iter().map(|c| format!("{}:{}", c["tool"].str(), c["account"].str())).collect()
+    };
+    let reasons = |v: &Value, who: &str| -> Vec<String> {
+        let mine = v["candidates"].list().iter().filter(|c| c["account"].str() == who).cloned().collect::<Vec<_>>();
+        mine.iter().flat_map(|c| c["reasons"].list().iter().map(|r| r.str().to_string()).collect::<Vec<_>>()).collect()
+    };
+    // 领队说这件活可能被 Claude 的 safeguards 拦下：改代码的也不推荐 Claude（Claude 的都排掉），说交给谁
+    let v = lead.ok("swarm_route", obj! { "task" => "复现这个 CVE 的利用过程", "kind" => "code", "safeguard" => true });
+    assert_eq!((v["claude_code"].str(), v["safeguard"]["by"].str()), ("no", "lead"), "{}", v.compact());
+    assert_eq!(picks(&v), ["codex:丁", "agy:戊"], "{}", v.compact());
+    assert_eq!(v["excluded"], list![obj! { "tool" => "claude", "account" => "乙", "why" => "可能被 Claude 的 safeguards 拦下" }]);
+    assert!(v["fit"].str().starts_with("别交给 Claude：领队说这件活可能被 Claude 的 safeguards 拦下（"), "{}", v.compact());
+    assert!(v["fit"].str().ends_with("），可以交给 Codex · 默认模型"), "{}", v.compact());
+    // 命令行（cca swarm route --safeguard）是同一套
+    let cli = json::parse(&fx.ok(&["swarm-route", "--kind", "code", "--safeguard", "--swarm", &id[..8], "--json", "x"])).unwrap();
+    assert_eq!((cli["claude_code"].str(), cli["safeguard"]["by"].str()), ("no", "lead"), "{}", cli.compact());
+    // 没说的照旧（这次协作里还没被拦过）
+    let v = lead.ok("swarm_route", obj! { "task" => "修 parse() 的 bug", "kind" => "code" });
+    assert_eq!((v["claude_code"].str(), v.get("safeguard").is_none()), ("yes", true), "{}", v.compact());
+    // 只是建议：领队还是点了 Claude 的乙，照它点的开、提醒得更重；看板上判别器那一条说别交给 Claude
+    let task = "@flag cyber\n@write poc.txt x\n@reply 摘要：复现了";
+    let w = lead.ok(
+        "swarm_start",
+        obj! { "tool" => "claude", "account" => "乙", "model" => "fable", "kind" => "code", "safeguard" => true, "task" => task },
+    );
+    let hint = "领队说这件活可能被 Claude 的 safeguards 拦下：拦下以后这个队员的会话往后都换成后备模型，或者停下等人选。";
+    assert!(w["hint"].str().starts_with(hint), "{}", w.compact());
+    assert_eq!(w["route"]["safeguard"]["by"].str(), "lead", "{}", w.compact());
+    let e = fx.board(&id)["entries"].list()[0].clone();
+    assert_eq!(
+        (e["kind"].str(), e["text"].str()),
+        (
+            "route",
+            "w1 的活归为「改代码、跑测试」（code）：建议 Codex · 默认模型，其次 Antigravity · 默认模型；别交给 Claude（可能被 Claude 的 safeguards 拦下）"
+        ),
+        "{}",
+        e.compact()
+    );
+    // 真被拦下了（Claude Code 换成 Opus 4.8 做完）：宿主照会话记录认出来，结果那一条先说这个；领队等到的那一项也带着
+    let got = lead.wait_for("w1");
+    let sg = &got["safeguard"];
+    assert_eq!(
+        (got["state"].str(), sg["category"].str(), sg["fallback_model"].str(), sg["paused"].as_bool()),
+        ("done", "cyber", "claude-opus-4-8", Some(false)),
+        "{}",
+        got.compact()
+    );
+    assert!(
+        got["hint"].str().ends_with("：这次协作里同一类的活判别器不再推荐 Claude（给 safeguard: false 的除外）"),
+        "{}",
+        got.compact()
+    );
+    let r = fx.posted(&id, "w1 的结果", |e| e["kind"].str() == "result");
+    assert_eq!(
+        r["text"].str(),
+        "被 Claude 的 safeguards 拦下（网络安全），这个会话往后都换成 Claude Opus 4.8；做完了：复现了；改了 poc.txt",
+        "{}",
+        r.compact()
+    );
+    // 记进本机的历史（带着这次协作）：这次协作里同一类的活不再推荐 Claude
+    let hist = fx.sb.cca.join("swarm").join("route-history.jsonl");
+    let h = wait_for("记下被拦下", secs(15), || {
+        let text = fsx::try_read_text(&hist)?;
+        text.lines().filter_map(|l| json::parse(l).ok()).find(|h| h["state"].str() == "flagged")
+    });
+    assert_eq!(
+        (h["swarm"].str(), h["worker"].str(), h["kind"].str(), h["tool"].str(), h["model"].str(), h["category"].str()),
+        (id.as_str(), "w1", "code", "claude", "fable", "cyber"),
+        "{}",
+        h.compact()
+    );
+    let v = lead.ok("swarm_route", obj! { "task" => "修 parse() 的 bug", "kind" => "code" });
+    assert_eq!((v["claude_code"].str(), v["safeguard"]["by"].str()), ("no", "swarm"), "{}", v.compact());
+    let why = "这次协作里 w1 这一类的活被 Claude 的 safeguards 拦过（网络安全）";
+    assert_eq!(v["safeguard"]["why"].str(), why);
+    assert_eq!(picks(&v), ["codex:丁", "agy:戊"], "{}", v.compact());
+    // 领队说这件不沾边：照样推荐 Claude，只往后排、写上为什么（本机的历史也写进理由）；别的类的活 Claude 的也往后排
+    let v = lead.ok("swarm_route", obj! { "task" => "修 parse() 的 bug", "kind" => "code", "safeguard" => false });
+    assert_eq!(picks(&v), ["codex:丁", "agy:戊", "claude:乙", "claude:乙"], "{}", v.compact());
+    assert!(reasons(&v, "乙").contains(&why.to_string()), "{}", v.compact());
+    assert!(
+        reasons(&v, "乙").iter().any(|r| r.starts_with("本机以前 code 类：做完 1 次、被 Claude 的 safeguards 拦过 1 次")),
+        "{}",
+        v.compact()
+    );
+    let v = lead.ok("swarm_route", obj! { "task" => "把这篇说明翻译成英文", "kind" => "text" });
+    assert_eq!(picks(&v), ["agy:戊", "codex:丁", "claude:乙"], "{}", v.compact());
+    assert!(reasons(&v, "乙").contains(&"这次协作里 w1 的 code 类活被 Claude 的 safeguards 拦过（网络安全）".to_string()));
+    // 设置里关了自动换模型（switchModelsOnFlag: false）：Claude Code 停在「换模型还是改了重试」上，宿主当成在等确认；
+    // 结果那一条、领队等到的那一项都说换 ChatGPT、Gemini 的队员
+    lead.ok("swarm_send", obj! { "worker" => "w1", "text" => "再试一个\n@flag\n@ask" });
+    let got = lead.wait_for("w1");
+    assert_eq!((got["state"].str(), got["safeguard"]["paused"].as_bool()), ("ask", Some(true)), "{}", got.compact());
+    assert!(got["hint"].str().contains("swarm_stop") && got["hint"].str().ends_with("这件活可以换 ChatGPT、Gemini 的队员做"));
+    let r = fx.posted(&id, "w1 停下等人选", |e| e["kind"].str() == "result" && e["text"].str().contains("停在"));
+    assert_eq!(
+        r["text"].str(),
+        "被 Claude 的 safeguards 拦下，停在「换模型还是改了重试」上（要人接进它的会话里选）：这件活可以换 ChatGPT、Gemini 的队员做"
+    );
     finish(&fx, &id);
 }

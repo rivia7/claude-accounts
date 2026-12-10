@@ -61,6 +61,7 @@
 | 多账号协作：当队员（那个账号自己的会话，在自己的 worktree 里；改文件不问、命令等你；额度用完就停下） | ✓（`--permission-mode default` 加 worktree 的 `Edit`；worktree 记在账号的 `.claude.json` 里信任；额度用完照 `StopFailure` 钩子、会话记录认） | ✓（沙箱里的命令直接跑，出沙箱才问：见「做不了的」；worktree 经 `-c projects={…}` 信任；额度用完照 OSC 7501 的 `error`、会话记录认） | ✓（`--mode accept-edits`；worktree 经 `--settings` 的 `trustedWorkspaces` 信任；额度用完的样子离线看不到，照出错和 `classify` 认，真账号上还没核对） |
 | 多账号协作的看板：别人新贴的进上下文（swarm.md「共享看板和判别器」：新开、压缩以后给快照，平时只给新的） | ✓（`--settings` 的 `SessionStart`、`UserPromptSubmit`、`PostToolUse` 钩子） | ✓（`-c hooks={…}` 带着 cca 算好的信任记录：0.175.0 起，探测说认才加；还是弹「Hooks need review」时宿主替队员选不信任、告诉领队） | ✓（只当队员：worktree 里的工作区插件的 `SessionStart`、`PreInvocation`，压缩以后看会话记录的 `CHECKPOINT`；不在 git 仓库里时没有，见「做不了的」） |
 | 多账号协作的看板：自己看、贴（`swarm_post`、`swarm_board`） | ✓（领队、队员：`--mcp-config=`） | ✓（领队、队员：`-c mcp_servers.cca_swarm.*`） | ✓（只当队员：插件的 `mcp_config.json`，`permissions.allow` 放行；第一轮用不了，见「做不了的」） |
+| 多账号协作：队员被模型的 safeguards 拦下（宿主照会话记录认、贴结果、记下，这次协作里同一类的活判别器躲开；swarm.md「Claude 的 safeguards」） | ✓（2.1.341 的 `refusalRetry`、`model_refusal_fallback`：重试、换成后备模型、停下等人选） | ✗（Codex 没有拦下以后整个会话换模型、停下等人选的事：拒答只是一条回复，照常贴结果） | ✗（同左；Antigravity 里的 Claude 模型判别器照 Claude 算、一起躲开） |
 | Team：账号表、别名、固定节点、给了马上加进来 | ✓ | ✓（马上加进来：3.7.13 起） | ✓（同左） |
 | Team：恢复默认别名（在几个 Team 里时选用哪个的，以后跟着它改） | ✓ | ✓ | ✓（没有启动器要跟着改名） |
 | 配置向导、`cca install` 先问加哪种 | ✓ | ✓ | ✓ |

@@ -1,10 +1,14 @@
-//! 判别器（docs/dev/swarm.md「判别器」）：一件活交给哪个工具、哪个模型合适，单说一句适不适合 Claude Code（要改仓库、跑命令的活
-//! Claude Code 合适；纯文字的 LLM 任务 Gemini 4 Carbon 可能更合适）。cca 本地算，几毫秒，不另外调模型：
+//! 判别器（docs/dev/swarm.md「判别器」）：一件活交给哪个工具、哪个模型合适，单说一句适不适合 Claude Code（改代码、跑命令的活
+//! Claude Code 合适；纯文字的 LLM 任务 Gemini 4 Carbon 可能更合适；可能被 Claude 的 safeguards 拦下的活别交给 Claude）。cca 本地算，
+//! 几毫秒，不另外调模型：
 //! 1. 归类：领队给 `kind`（它本来就是模型，给自己的活归类最准），没给的按关键词粗分（`guess`）
 //! 2. 偏好表：每一类按先后列模型（`DEFAULT` 是 2026-12-10 维护者定的两条，用户的 `~/.cca/swarm-route.json` 盖过它）
 //! 3. 只在圈定的账号里挑：没登录的、套餐里没有那个模型的排掉；额度不多的、上次检测疑似降智的、已经有队员在用的、要另外付费的
 //!    往后排；本机以前同一类的活怎么样（`~/.cca/swarm/route-history.jsonl`）写进理由
-//! 4. 返回排好的候选：工具、模型、账号、理由。只给建议：账号还是领队点名（第 1 条）
+//! 4. Claude 的 safeguards（`Guard`）：领队说这件活可能被拦（`safeguard`），或者这次协作里 Claude 的队员同一类的活被拦过（宿主照会话
+//!    记录认出来记下的 `flagged`），Claude 的模型（Claude Code 的，Antigravity 里的 Claude）都排掉；别的类被拦过的往后排。拦下以后
+//!    Claude Code 那个会话往后都换成后备模型（2.1.341 实测：Fable 5.2 → Opus 4.8），或者停下等人选
+//! 5. 返回排好的候选：工具、模型、账号、理由。只给建议：账号还是领队点名（第 1 条）
 //!
 //! 换判别器：config.json 的 `swarm_judge` 指一个命令，stdin 给 JSON，stdout 回排好的候选；10 秒没回、出错就用内置的
 
@@ -36,6 +40,9 @@ pub const KINDS: [(&str, &str); 6] = [
 const DEFAULT: [(&str, &[&str]); 2] = [("code", &["claude:fable", "claude:opus"]), ("text", &["agy:gemini-4-carbon"])];
 /// 默认的那一份是哪天定的（给人看）
 pub const DEFAULT_SINCE: &str = "2026-12-10";
+/// 偏好表之外的那一条（`cca swarm route --show` 列在表后面；三个 App 的 `swarmRouteAbout` 说的是同一件事）
+const SAFEGUARD_RULE: &str =
+    "可能被 Claude 的 safeguards 拦下的活（领队说的，或者这次协作里同一类的活被拦过）：不推荐 Claude 的模型";
 /// 额度用到这么多（百分之几）算不多了
 const LOW_QUOTA: i64 = 90;
 /// 外部判别器最多等多久（秒）
@@ -292,11 +299,82 @@ pub fn guess(task: &str) -> &'static str {
 pub struct Ask {
     pub task: String,
     pub kind: Option<String>,
-    /// 改不改文件、跑不跑命令（领队说的；不知道是 None）
+    /// 改不改文件、跑不跑命令（领队说的；不知道是 None）。适不适合 Claude Code 只看跑不跑命令（和类是不是 code）：协作里队员的活
+    /// 几乎都要写文件，写个 README 也算改文件（2026-12-10 真账号试用）
     pub edits: Option<bool>,
     pub runs: Option<bool>,
     /// 大概要读多少（领队的话，原样写进理由）
     pub reads: String,
+    /// 领队说这件活可能被 Claude 的 safeguards 拦下（网络安全、和生物研究沾边的活常被拦）
+    pub safeguard: Option<bool>,
+}
+
+/// 这件活可能被 Claude 的 safeguards 拦下：Claude 的模型都排掉。by 是谁说的（lead：领队；swarm：这次协作里同一类的活被拦过），
+/// why 是给人看的一句（「领队说这件活可能被 Claude 的 safeguards 拦下」「这次协作里 w1 这一类的活被 Claude 的 safeguards 拦过（网络安全）」）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guard {
+    pub by: &'static str,
+    pub why: String,
+}
+
+/// safeguards 拦下的类别（API 的 `stop_details.category`，Claude Code 记在 `apiRefusalCategory`）给人看的说法；认不出的原样
+pub fn category_text(c: &str) -> String {
+    match c {
+        "cyber" => "网络安全".into(),
+        "bio" => "生物".into(),
+        other => other.to_string(),
+    }
+}
+
+/// 是不是 Claude 的模型：Claude Code 的（不管哪个模型），Antigravity 里的 Claude（模型名 claude- 开头）；Codex、Antigravity 的默认模型
+/// 不是
+pub fn is_claude(tool: &Tool, model: &str) -> bool {
+    tool.kind == Kind::Claude || model.to_ascii_lowercase().starts_with("claude")
+}
+
+/// 这件活要不要躲开 Claude：领队说了的照它说的（说不沾边的就不躲：同一类的活不一定都沾边）；没说的看这次协作里同一类的活有没有
+/// 被拦过（最近的那一次）。不照关键词猜：误判会把普通的安全修复也从 Claude 那里挪走
+fn guard_of(kind: &str, ask: &Ask, flagged: &[Flagged]) -> Option<Guard> {
+    match ask.safeguard {
+        Some(true) => Some(Guard { by: "lead", why: "领队说这件活可能被 Claude 的 safeguards 拦下".into() }),
+        Some(false) => None,
+        None => flagged.iter().rev().find(|f| f.kind == kind).map(|f| Guard { by: "swarm", why: f.said(true) }),
+    }
+}
+
+/// 这次协作里被 Claude 的 safeguards 拦下的一轮（宿主贴结果时照队员的会话记录认出来记下的，`record_flag`）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flagged {
+    pub kind: String,
+    pub worker: String,
+    /// API 给的类别（cyber、bio……；没给是空的）
+    pub category: String,
+}
+
+impl Flagged {
+    /// 「这次协作里 w1 这一类的活被 Claude 的 safeguards 拦过（网络安全）」；别的类的说「w1 的 code 类活」
+    fn said(&self, same_kind: bool) -> String {
+        let whose = if same_kind {
+            format!("{} 这一类的活", self.worker)
+        } else {
+            format!("{} 的 {} 类活", self.worker, self.kind)
+        };
+        let cat = if self.category.is_empty() { String::new() } else { format!("（{}）", category_text(&self.category)) };
+        format!("这次协作里 {whose}被 Claude 的 safeguards 拦过{cat}")
+    }
+}
+
+/// 这次协作里被拦过的，照记下的先后
+fn flagged_in(swarm: &str) -> Vec<Flagged> {
+    let Ok(text) = std::fs::read_to_string(history_file()) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| json::loads(l).ok()?.as_dict())
+        .filter(|d| d.str("state").as_deref() == Some("flagged") && d.str("swarm").as_deref() == Some(swarm))
+        .map(|d| {
+            let s = |k: &str| d.str(k).map(|x| x.to_string()).unwrap_or_default();
+            Flagged { kind: s("kind"), worker: s("worker"), category: s("category") }
+        })
+        .collect()
 }
 
 /// 一个候选：哪个账号用哪个模型
@@ -340,6 +418,8 @@ pub struct Verdict {
     pub excluded: Vec<(&'static Tool, String, String)>,
     /// 适不适合 Claude Code：yes、no、either，和一句话
     pub fit: (&'static str, String),
+    /// 可能被 Claude 的 safeguards 拦下（Claude 的都排掉了）
+    pub guard: Option<Guard>,
     /// builtin、external
     pub judge: &'static str,
     pub note: String,
@@ -389,30 +469,49 @@ fn series_of(tool: &Tool, model: &str) -> Option<(usize, &'static str)> {
     targets(tool.kind).iter().position(|t| m.contains(t.series)).map(|i| (i, targets(tool.kind)[i].label))
 }
 
-/// 本机以前同一类的活：(做完, 出错, 提交, 平均秒数)
-fn past(kind: &str, tool: &str, model: &str) -> Option<(i64, i64, i64, f64)> {
+/// 本机以前同一类的活（route-history.jsonl）
+#[derive(Default)]
+struct Past {
+    done: i64,
+    failed: i64,
+    commits: i64,
+    /// 被 Claude 的 safeguards 拦下（宿主照会话记录认出来记的 `flagged`）
+    flagged: i64,
+    /// 平均干了多久（秒；没记时间的不算）
+    secs: f64,
+}
+
+fn past(kind: &str, tool: &str, model: &str) -> Option<Past> {
     let text = std::fs::read_to_string(history_file()).ok()?;
-    let (mut done, mut failed, mut commits, mut secs, mut timed) = (0, 0, 0, 0.0, 0);
+    let mut p = Past::default();
+    let (mut total, mut timed) = (0.0, 0);
     for d in text.lines().filter_map(|l| json::loads(l).ok()?.as_dict()) {
         let s = |k: &str| d.str(k).map(|x| x.to_string()).unwrap_or_default();
         if s("kind") != kind || s("tool") != tool || s("model") != model {
             continue;
         }
         if d.truthy("commit") {
-            commits += 1;
+            p.commits += 1;
             continue;
         }
         match s("state").as_str() {
-            "done" => done += 1,
-            "failed" | "ended" => failed += 1,
+            "done" => p.done += 1,
+            "failed" | "ended" => p.failed += 1,
+            "flagged" => {
+                p.flagged += 1;
+                continue;
+            }
             _ => continue,
         }
         if let Some(x) = d.get("secs").and_then(|v| v.as_num()).filter(|x| x.is_finite() && *x > 0.0) {
-            secs += x;
+            total += x;
             timed += 1;
         }
     }
-    (done + failed + commits > 0).then(|| (done, failed, commits, if timed > 0 { secs / f64::from(timed) } else { 0.0 }))
+    if timed > 0 {
+        p.secs = total / f64::from(timed);
+    }
+    (p.done + p.failed + p.commits + p.flagged > 0).then_some(p)
 }
 
 fn minutes(secs: f64) -> String {
@@ -465,6 +564,11 @@ fn builtin(sw: Option<&Swarm>, ask: &Ask) -> Verdict {
     let t = table();
     let prefs = t.prefs(kind).to_vec();
     let busy = busy_of(sw);
+    // Claude 的 safeguards：领队说的，或者这次协作里同一类的活被拦过，Claude 的都排掉；没排掉时这次协作里被拦过的（别的类的，
+    // 或者领队说这件不沾边）让 Claude 的往后排
+    let flagged = sw.map(|s| flagged_in(&s.id)).unwrap_or_default();
+    let guard = guard_of(kind, ask, &flagged);
+    let warned = if guard.is_some() { None } else { flagged.last().map(|f| f.said(f.kind == kind)) };
     let mut cands: Vec<Cand> = Vec::new();
     let mut excluded: Vec<(&'static Tool, String, String)> = Vec::new();
     for (tool, key) in accounts_of(sw) {
@@ -483,7 +587,18 @@ fn builtin(sw: Option<&Swarm>, ask: &Ask) -> Verdict {
         // 这个账号要看的模型：偏好表里这种工具的；表里没有这种工具的，照它自己的默认
         let mine: Vec<(Option<usize>, String)> =
             prefs.iter().enumerate().filter(|(_, p)| p.tool.name == tool.name).map(|(i, p)| (Some(i), p.model.clone())).collect();
-        let models = if mine.is_empty() { vec![(None, String::new())] } else { mine };
+        let mut models = if mine.is_empty() { vec![(None, String::new())] } else { mine };
+        if guard.is_some() {
+            models.retain(|(_, m)| !is_claude(tool, m));
+            if models.is_empty() {
+                if tool.kind == Kind::Claude {
+                    excluded.push((tool, key, "可能被 Claude 的 safeguards 拦下".into()));
+                    continue;
+                }
+                // 偏好表里这种工具只列了 Claude 的模型（Antigravity 里的 Claude）：照它自己的默认
+                models.push((None, String::new()));
+            }
+        }
         let plan = {
             let _u = Using::tool(tool);
             if row.truthy("api") {
@@ -530,16 +645,22 @@ fn builtin(sw: Option<&Swarm>, ask: &Ask) -> Verdict {
             if let Some((_, _, w)) = busy.iter().find(|(bt, id, _)| bt == tool.name && *id == acct_id(&key, tool)) {
                 c.worse.push(format!("已经有队员 {w} 在用（一个账号同时只开一个队员）"));
             }
-            if let Some((done, failed, commits, secs)) = past(kind, tool.name, &model) {
-                let mut s = format!("本机以前 {kind} 类：做完 {done} 次");
-                if failed > 0 {
-                    s.push_str(&format!("、没做完 {failed} 次"));
+            if let Some(w) = warned.as_ref().filter(|_| is_claude(tool, &model)) {
+                c.worse.push(w.clone());
+            }
+            if let Some(p) = past(kind, tool.name, &model) {
+                let mut s = format!("本机以前 {kind} 类：做完 {} 次", p.done);
+                if p.failed > 0 {
+                    s.push_str(&format!("、没做完 {} 次", p.failed));
                 }
-                if commits > 0 {
-                    s.push_str(&format!("、提交过 {commits} 次"));
+                if p.commits > 0 {
+                    s.push_str(&format!("、提交过 {} 次", p.commits));
                 }
-                if secs > 0.0 {
-                    s.push_str(&format!("，平均 {}", minutes(secs)));
+                if p.flagged > 0 {
+                    s.push_str(&format!("、被 Claude 的 safeguards 拦过 {} 次", p.flagged));
+                }
+                if p.secs > 0.0 {
+                    s.push_str(&format!("，平均 {}", minutes(p.secs)));
                 }
                 c.reasons.push(s);
             }
@@ -551,13 +672,22 @@ fn builtin(sw: Option<&Swarm>, ask: &Ask) -> Verdict {
     }
     // 先后：不用往后排的在前；同一档里偏好表的先、照表里的先后；再照账号表
     cands.sort_by_key(|c| (!c.worse.is_empty(), c.pref.is_none(), c.pref.unwrap_or(usize::MAX)));
-    let fit = fit_of(kind, ask, &prefs, &cands);
-    Verdict { kind: kind.to_string(), kind_by, cands, excluded, fit, judge: "builtin", note: String::new() }
+    let fit = fit_of(kind, ask, &prefs, &cands, guard.as_ref());
+    Verdict { kind: kind.to_string(), kind_by, cands, excluded, fit, guard, judge: "builtin", note: String::new() }
 }
 
-/// 适不适合 Claude Code
-fn fit_of(kind: &str, ask: &Ask, prefs: &[Pref], cands: &[Cand]) -> (&'static str, String) {
-    let harness = kind == "code" || ask.edits == Some(true) || ask.runs == Some(true);
+/// 适不适合 Claude Code。可能被 Claude 的 safeguards 拦下的别交给 Claude（Claude 的都排掉了）；别的只看类是不是改代码、跑不跑命令：
+/// 改不改文件不算（协作里队员的活几乎都要写文件，写个 README 也算，2026-12-10 真账号试用）
+fn fit_of(kind: &str, ask: &Ask, prefs: &[Pref], cands: &[Cand], guard: Option<&Guard>) -> (&'static str, String) {
+    if let Some(g) = guard {
+        let to = match cands.first() {
+            Some(c) => format!("可以交给 {}", c.label()),
+            None => "圈定的账号里没有别的能用".into(),
+        };
+        let why = &g.why;
+        return ("no", format!("别交给 Claude：{why}（拦下以后 Claude Code 那个会话往后都换成后备模型，或者停下等人选），{to}"));
+    }
+    let harness = kind == "code" || ask.runs == Some(true);
     let top = prefs.first();
     let have = |p: &Pref| cands.iter().any(|c| c.tool.name == p.tool.name && c.model == p.model);
     match top {
@@ -567,7 +697,7 @@ fn fit_of(kind: &str, ask: &Ask, prefs: &[Pref], cands: &[Cand]) -> (&'static st
         Some(p) if p.tool.kind != Kind::Claude && !harness => {
             ("either", format!("{} 可能更合适，可圈定的账号里没有它：Claude Code 也做得了", p.label()))
         }
-        _ if harness => ("yes", "适合 Claude Code：要改仓库、跑命令的活".into()),
+        _ if harness => ("yes", "适合 Claude Code：改代码、跑命令的活".into()),
         Some(p) if p.tool.kind == Kind::Claude => ("yes", format!("适合 Claude Code：偏好表 {kind} 先 {}", p.label())),
         _ => ("either", format!("Claude Code 做得了，{kind} 这一类不排先后：看额度和本机的历史")),
     }
@@ -593,6 +723,7 @@ fn external(cmd: &str, ask: &Ask, v: &mut Verdict, rebuild: impl Fn(&str) -> Ver
     let input = dict! {
         "v" => 1, "task" => ask.task.as_str(), "kind" => v.kind.as_str(), "kind_by" => v.kind_by,
         "edits" => ask.edits.map_or(V::None, V::Bool), "runs" => ask.runs.map_or(V::None, V::Bool), "reads" => ask.reads.as_str(),
+        "safeguard" => ask.safeguard.map_or(V::None, V::Bool), "avoid_claude" => v.guard.is_some(),
         "candidates" => cands,
     };
     let env: Vec<(String, String)> =
@@ -674,6 +805,9 @@ impl Verdict {
         if !self.note.is_empty() {
             d.set("note", self.note.as_str());
         }
+        if let Some(g) = &self.guard {
+            d.set("safeguard", dict! { "by" => g.by, "why" => g.why.as_str() });
+        }
         d
     }
 
@@ -691,6 +825,7 @@ impl Verdict {
         let pick = if top.is_empty() { "圈定的账号里没有能用的".to_string() } else { format!("建议 {top}") };
         let whose = if worker.is_empty() { String::new() } else { format!("{worker} 的活") };
         let fit = match self.fit.0 {
+            _ if self.guard.is_some() => "别交给 Claude（可能被 Claude 的 safeguards 拦下）",
             "yes" => "适合 Claude Code",
             "no" => "不一定要 Claude Code",
             _ => "Claude Code 也做得了",
@@ -732,10 +867,9 @@ impl Verdict {
 
 /// 记一条：队员这一轮停下了（state：done、failed、ended），或者领队替它提交了（commit）。只在本机，多了只留后一半
 pub fn record(kind: &str, tool: &str, model: &str, state: &str, secs: f64, commit: bool) {
-    if !kind_ok(kind) || state::ensure_root().is_err() {
+    if !kind_ok(kind) {
         return;
     }
-    let file = history_file();
     let d = dict! { "at" => time(), "kind" => kind, "tool" => tool, "model" => model };
     if commit {
         d.set("commit", true);
@@ -745,6 +879,40 @@ pub fn record(kind: &str, tool: &str, model: &str, state: &str, secs: f64, commi
             d.set("secs", (secs * 10.0).round() / 10.0);
         }
     }
+    append_history(d);
+}
+
+/// 记一条：这次协作（swarm）的队员（worker）这一轮被 Claude 的 safeguards 拦下了（category：API 给的类别，没给是空的；refused：
+/// 被拦下的那条回复的编号，同一次拦下贴两回结果的只记一次）。这次协作里以后同一类的活判别器就不推荐 Claude 了（`flagged_in`），
+/// 以后的协作写进理由（`past`）
+pub fn record_flag(swarm: &str, worker: &str, kind: &str, tool: &str, model: &str, category: &str, refused: &str) {
+    if !kind_ok(kind) {
+        return;
+    }
+    if !refused.is_empty() && std::fs::read_to_string(history_file()).is_ok_and(|t| flag_seen(&t, swarm, refused)) {
+        return;
+    }
+    let d = dict! {
+        "at" => time(), "kind" => kind, "tool" => tool, "model" => model, "state" => "flagged", "swarm" => swarm,
+        "worker" => worker, "category" => category, "refused" => refused,
+    };
+    append_history(d);
+}
+
+/// 历史里记过这一次拦下了（同一次协作里同一条被拦下的回复）
+fn flag_seen(history: &str, swarm: &str, refused: &str) -> bool {
+    history.lines().filter_map(|l| json::loads(l).ok()?.as_dict()).any(|d| {
+        d.str("state").as_deref() == Some("flagged")
+            && d.str("swarm").as_deref() == Some(swarm)
+            && d.str("refused").as_deref() == Some(refused)
+    })
+}
+
+fn append_history(d: Dict) {
+    if state::ensure_root().is_err() {
+        return;
+    }
+    let file = history_file();
     if std::fs::metadata(&file).is_ok_and(|m| m.len() > HISTORY_MAX) {
         if let Ok(text) = std::fs::read_to_string(&file) {
             let lines: Vec<&str> = text.lines().collect();
@@ -761,11 +929,13 @@ pub fn record(kind: &str, tool: &str, model: &str, state: &str, secs: f64, commi
 
 // --- 命令 ----------------------------------------------------------------------------------------------------------------
 
-/// `swarm-route [--json] [--kind 类] [--swarm 编号] 活…`（bash 的 `cca swarm route`）：判一次（只读，不贴看板）；`--swarm` 只看那次
+/// `swarm-route [--json] [--kind 类] [--safeguard] [--swarm 编号] 活…`（bash 的 `cca swarm route`）：判一次（只读，不贴看板；
+/// `--safeguard`：这件活可能被 Claude 的 safeguards 拦下）；`--swarm` 只看那次
 /// 协作圈定的账号，不给是三种工具账号表里的全部。`swarm-route --show [--json]`、`--set 类 模型,…`、`--reset`：偏好表
 pub fn cmd_swarm_route(args: &[String]) -> crate::py::R<()> {
     let mut as_json = false;
     let mut kind: Option<String> = None;
+    let mut safeguard: Option<bool> = None;
     let mut sw: Option<Swarm> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut it = args.iter();
@@ -773,6 +943,7 @@ pub fn cmd_swarm_route(args: &[String]) -> crate::py::R<()> {
         match a.as_str() {
             "--json" => as_json = true,
             "--kind" => kind = it.next().cloned(),
+            "--safeguard" => safeguard = Some(true),
             "--swarm" => {
                 let q = it.next().cloned().unwrap_or_default();
                 sw = Some(super::swarm_named(&q)?);
@@ -818,7 +989,7 @@ pub fn cmd_swarm_route(args: &[String]) -> crate::py::R<()> {
     if task.trim().is_empty() && kind.is_none() {
         return crate::py::die("要说是什么活（或者用 --kind 给类）");
     }
-    let v = judge(sw.as_ref(), &Ask { task, kind, ..Ask::default() });
+    let v = judge(sw.as_ref(), &Ask { task, kind, safeguard, ..Ask::default() });
     if as_json {
         crate::out!("{}", json::dumps(&V::Dict(v.doc(usize::MAX)), json::LINE));
     } else {
@@ -841,6 +1012,7 @@ fn table_text(t: &Table) -> Vec<String> {
         };
         out.push(format!("  {k:<9}{}：{list}", kind_text(k)));
     }
+    out.push(SAFEGUARD_RULE.into());
     out.push(match judge_cmd() {
         Some(c) => format!("外部判别器：{c}"),
         None => "外部判别器：没设（config.json 的 swarm_judge）".into(),
@@ -903,12 +1075,24 @@ mod tests {
             reasons: Vec::new(),
         };
         let ask = Ask::default();
-        assert_eq!(fit_of("text", &ask, std::slice::from_ref(&carbon), &[cand(&carbon)]).0, "no");
-        assert_eq!(fit_of("text", &ask, std::slice::from_ref(&carbon), &[]).0, "either");
+        assert_eq!(fit_of("text", &ask, std::slice::from_ref(&carbon), &[cand(&carbon)], None).0, "no");
+        assert_eq!(fit_of("text", &ask, std::slice::from_ref(&carbon), &[], None).0, "either");
+        // 改不改文件不算（写个 README 也算改文件），跑命令的算
         let edits = Ask { edits: Some(true), ..Ask::default() };
-        assert_eq!(fit_of("text", &edits, std::slice::from_ref(&carbon), &[cand(&carbon)]).0, "yes", "要改文件的");
-        assert_eq!(fit_of("code", &ask, std::slice::from_ref(&fable), &[]).0, "yes");
-        assert_eq!(fit_of("review", &ask, &[], &[]).0, "either");
+        assert_eq!(fit_of("text", &edits, std::slice::from_ref(&carbon), &[cand(&carbon)], None).0, "no", "要改文件的");
+        let runs = Ask { runs: Some(true), ..Ask::default() };
+        let (fit, said) = fit_of("text", &runs, std::slice::from_ref(&carbon), &[cand(&carbon)], None);
+        assert_eq!((fit, said.as_str()), ("yes", "适合 Claude Code：改代码、跑命令的活"));
+        assert_eq!(fit_of("code", &ask, std::slice::from_ref(&fable), &[], None).0, "yes");
+        assert_eq!(fit_of("review", &ask, &[], &[], None).0, "either");
+        // 可能被 Claude 的 safeguards 拦下：改代码的也别交给 Claude，说交给谁
+        let guard = Guard { by: "lead", why: "领队说这件活可能被 Claude 的 safeguards 拦下".into() };
+        let codex = Pref::parse("codex:gpt-6.2-sol").unwrap();
+        let (fit, said) = fit_of("code", &ask, std::slice::from_ref(&fable), &[cand(&codex)], Some(&guard));
+        assert_eq!(fit, "no");
+        assert!(said.starts_with("别交给 Claude：领队说这件活可能被 Claude 的 safeguards 拦下（"), "{said}");
+        assert!(said.ends_with("），可以交给 Codex · GPT-6.2 Sol"), "{said}");
+        assert!(fit_of("code", &ask, &[], &[], Some(&guard)).1.ends_with("），圈定的账号里没有别的能用"));
         // 看板上那一行：短说法、类、前两个建议、一句结论（不重复说法、不写为什么、不写账号）
         let v = |kind: &str, fit: &'static str, cands: Vec<Cand>| Verdict {
             kind: kind.into(),
@@ -916,6 +1100,7 @@ mod tests {
             cands,
             excluded: Vec::new(),
             fit: (fit, "长的那句".into()),
+            guard: None,
             judge: "builtin",
             note: String::new(),
         };
@@ -932,5 +1117,43 @@ mod tests {
             v("reason", "either", vec![]).board_line("w1"),
             "w1 的活归为「推理、算法」（reason）：圈定的账号里没有能用的；Claude Code 也做得了"
         );
+        let guarded = Verdict { guard: Some(guard), ..v("code", "no", vec![cand(&codex)]) };
+        assert_eq!(
+            guarded.board_line("w2"),
+            "w2 的活归为「改代码、跑测试」（code）：建议 Codex · GPT-6.2 Sol；别交给 Claude（可能被 Claude 的 safeguards 拦下）"
+        );
+        assert_eq!(guarded.doc(5).dict("safeguard").and_then(|g| g.str("by")).as_deref(), Some("lead"));
+        assert!(v("code", "yes", vec![]).doc(5).get("safeguard").is_none(), "没有时不带");
+    }
+
+    #[test]
+    fn safeguard_guard() {
+        let f = |kind: &str, worker: &str, category: &str| Flagged {
+            kind: kind.into(),
+            worker: worker.into(),
+            category: category.into(),
+        };
+        let flagged = [f("code", "w1", "cyber"), f("text", "w2", ""), f("code", "w3", "bio")];
+        let ask = |s: Option<bool>| Ask { safeguard: s, ..Ask::default() };
+        // 领队说了的照它说的：说沾边的排掉 Claude，说不沾边的不排（同一类被拦过也不排）
+        assert_eq!(guard_of("review", &ask(Some(true)), &[]).map(|g| g.by), Some("lead"));
+        assert_eq!(guard_of("code", &ask(Some(false)), &flagged), None);
+        // 没说的看这次协作里同一类的活被拦过没有：最近的那一次
+        let g = guard_of("code", &ask(None), &flagged).unwrap();
+        assert_eq!((g.by, g.why.as_str()), ("swarm", "这次协作里 w3 这一类的活被 Claude 的 safeguards 拦过（生物）"));
+        assert_eq!(guard_of("text", &ask(None), &flagged).unwrap().why, "这次协作里 w2 这一类的活被 Claude 的 safeguards 拦过");
+        assert_eq!(guard_of("review", &ask(None), &flagged), None);
+        assert_eq!(f("code", "w1", "cyber").said(false), "这次协作里 w1 的 code 类活被 Claude 的 safeguards 拦过（网络安全）");
+        assert_eq!(category_text("frontier_llm"), "frontier_llm");
+        // 同一次拦下（停下等人选贴一回、选完做完又贴一回）只记一次：认协作和被拦下的那条回复
+        let history = r#"{"kind":"code","state":"done","swarm":"s1","refused":"m1"}
+{"kind":"code","state":"flagged","swarm":"s1","worker":"w1","refused":"m1"}"#;
+        assert!(flag_seen(history, "s1", "m1"));
+        assert!(!flag_seen(history, "s1", "m2") && !flag_seen(history, "s2", "m1"));
+        // Claude 的模型：Claude Code 的都算（不管哪个模型），Antigravity 里的 Claude 也算，Codex、Antigravity 的默认模型不算
+        let tool = |n: &str| quota::tool_named(n).unwrap();
+        assert!(is_claude(tool("claude"), "") && is_claude(tool("claude"), "opus"));
+        assert!(is_claude(tool("agy"), "claude-opus-5-5") && is_claude(tool("agy"), "Claude-Fable-5-2"));
+        assert!(!is_claude(tool("agy"), "") && !is_claude(tool("agy"), "gemini-4-carbon") && !is_claude(tool("codex"), ""));
     }
 }

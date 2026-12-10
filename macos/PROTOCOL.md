@@ -2253,7 +2253,8 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
   `choices`：能选的模型（三种工具的模型表）；`judge`：config.json 里设了外部判别器（`swarm_judge`，只能在终端里设）。`label` 原样显示。
 - `cca swarm route --set <类> [<工具>:<模型>,…]`：改一类的先后（不写模型是不排先后）；`cca swarm route --reset`：回到 cca 默认的。无交互命令，不用同意；做完是 `result` 的
   `swarm_updated`（`message` 是改完的那一句），再读一次 `--show --json`。类、模型认不出时 `fail`。
-- `cca swarm route "<活>" [--kind <类>] [--swarm <协作>] --json`：判一次（只读，不贴看板）：`kind`、`kind_text`、`kind_by`（`lead` 给的、`guess` 照关键词猜的、
+- `cca swarm route "<活>" [--kind <类>] [--safeguard] [--swarm <协作>] --json`：判一次（只读，不贴看板）：`kind`、`kind_text`、`kind_by`（`lead` 给的、`guess` 照关键词猜的、
   `judge` 外部判别器改的）、`claude_code`（`yes` | `no` | `either`）、`fit`（那一句）、`candidates[]`（排好的：`tool`、`model`、`label`、`account`、`preferred`、
-  `deprioritized`、`reasons[]`）、`excluded[]`（`tool`、`account`、`why`）、`judge`（`builtin` | `external`）、`advice_only`（总是 true），有时有 `note`。
-  `--swarm` 只看那次协作圈定的账号，不给是三种工具账号表里的全部。App 现在不用它。
+  `deprioritized`、`reasons[]`）、`excluded[]`（`tool`、`account`、`why`）、`judge`（`builtin` | `external`）、`advice_only`（总是 true），有时有 `note`；
+  躲开 Claude 时（`--safeguard`：这件活可能被 Claude 的 safeguards 拦下，或者这次协作里同一类的活被拦过）有 `safeguard`（`by`：`lead` | `swarm`，`why` 是那一句），
+  Claude 的模型都在 `excluded` 里、`claude_code` 是 `no`。`--swarm` 只看那次协作圈定的账号，不给是三种工具账号表里的全部。App 现在不用它。

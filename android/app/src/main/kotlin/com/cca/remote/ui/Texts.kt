@@ -330,7 +330,7 @@ object Texts {
     const val swarmUnreadable = "电脑回的内容无法识别，请把本 App 和电脑上的 cca 都更新到最新版"
 
     /** 「判别器」那一页开头的说明 */
-    const val swarmRouteAbout = "领队派活时，cca 照这张表、圈定账号的套餐和额度、上次的模型检测和电脑上做过的同类活，说这件活交给哪个工具、哪个模型合适。只是建议：用哪个账号还是领队点。"
+    const val swarmRouteAbout = "领队派活时，cca 照这张表、圈定账号的套餐和额度、上次的模型检测和电脑上做过的同类活，说这件活交给哪个工具、哪个模型合适；可能被 Claude 的 safeguards 拦下的活（领队说的，或者这次协作里同一类的活被拦过）不推荐 Claude 的模型。只是建议：用哪个账号还是领队点。"
     const val swarmRouteJudge = "还设了外部判别器（config.json 的 swarm_judge，只能在电脑的终端里改）：先问它，10 秒没回、出错时照这张表。"
 
     /** 偏好表是谁的 */

@@ -5,7 +5,7 @@
 
 use super::board::{self, Post, LEAD};
 use super::git;
-use super::reply::{self, Where};
+use super::reply::{self, Flag, Where};
 use super::route;
 use super::state;
 
@@ -35,24 +35,29 @@ pub struct Stopped<'a> {
 pub fn post_result(id: &str, name: &str, s: &Stopped, last: bool) -> bool {
     let Some(sw) = state::load(id) else { return true };
     let Some(w) = sw.workers.iter().rev().find(|w| w.name == name) else { return true };
+    let marker = reply::marker(id, name);
+    let at = Where {
+        tool: &w.tool,
+        key: &w.key,
+        dir: &w.dir,
+        session: &w.session,
+        reference: s.reference,
+        marker: &marker,
+        since: w.since,
+    };
     let mut full = String::new();
+    // 被 Claude 的 safeguards 拦下（只有 Claude Code 的记录有）：做完的照读到的回复，停下等人选的、出错的另读一次
+    let mut flag: Option<Flag> = None;
     let text = match s.state {
         "done" => {
-            let r = reply::read(&Where {
-                tool: &w.tool,
-                key: &w.key,
-                dir: &w.dir,
-                session: &w.session,
-                reference: s.reference,
-                marker: &reply::marker(id, name),
-                since: w.since,
-            });
-            let r = match r {
+            let r = match reply::read(&at) {
                 Some(r) if !r.open => Some(r),
                 _ if !last => return false,
                 _ => None,
             };
-            let summary = r.as_ref().map(|r| summary_of(&r.text)).unwrap_or_default();
+            flag = r.as_ref().and_then(|r| r.flag.clone());
+            let room = SUMMARY_MAX.saturating_sub(flag.as_ref().map_or(0, |f| f.said().chars().count()));
+            let summary = r.as_ref().map(|r| summary_of(&r.text, room)).unwrap_or_default();
             if let Some(r) = r {
                 full = r.text;
             }
@@ -71,6 +76,14 @@ pub fn post_result(id: &str, name: &str, s: &Stopped, last: bool) -> bool {
         "ended" => "结束了".to_string(),
         _ => return true,
     };
+    if w.tool == "claude" && matches!(s.state, "ask" | "failed") {
+        flag = reply::read(&at).and_then(|r| r.flag);
+    }
+    let text = match &flag {
+        Some(f) if s.state == "ask" && f.paused => format!("{}（要人接进它的会话里选）：{SWITCH_TOOLS}", f.said()),
+        Some(f) => format!("{}；{text}", f.said()),
+        None => text,
+    };
     let _ = board::post(
         id,
         &Post { by: name, tool: &w.tool, model: &w.model, kind: "result", text: &text, full: &full, ..Post::default() },
@@ -78,8 +91,14 @@ pub fn post_result(id: &str, name: &str, s: &Stopped, last: bool) -> bool {
     if matches!(s.state, "done" | "failed" | "ended") {
         route::record(&w.kind, &w.tool, &w.model, s.state, s.secs, false);
     }
+    if let Some(f) = &flag {
+        route::record_flag(id, name, &w.kind, &w.tool, &w.model, &f.category, &f.id);
+    }
     true
 }
+
+/// 被 Claude 的 safeguards 拦下、停下等人选时给的办法（看板上那一条、swarm_wait 的 hint）
+pub const SWITCH_TOOLS: &str = "这件活可以换 ChatGPT、Gemini 的队员做";
 
 /// Codex 的队员起来时停在「Hooks need review」上，宿主替它选了「Continue without trusting」（决定 1）：贴给领队一句（swarm_wait 马上返回）
 pub fn untrusted(id: &str, name: &str) {
@@ -90,7 +109,7 @@ pub fn untrusted(id: &str, name: &str) {
 }
 
 /// 回复里的摘要：写了「摘要：」的那一行（加粗、列表的记号去掉），没写的取第一个不空的行
-fn summary_of(text: &str) -> String {
+fn summary_of(text: &str, max: usize) -> String {
     let strip = |l: &str| -> String {
         let l = l.trim().trim_start_matches(['#', '>', '-', '*', '•', ' ']).trim();
         l.replace("**", "").replace("__", "").trim().to_string()
@@ -100,7 +119,7 @@ fn summary_of(text: &str) -> String {
         ["摘要：", "摘要:", "Summary:", "summary:"].iter().find_map(|p| l.strip_prefix(p)).map(|r| r.trim().to_string())
     });
     let pick = tagged.filter(|t| !t.is_empty()).or_else(|| lines.first().cloned()).unwrap_or_default();
-    board::one_line(&pick, SUMMARY_MAX).0
+    board::one_line(&pick, max).0
 }
 
 /// `git status --porcelain` 的几行 → 「；改了 a、b 等 N 个文件」（没改的是「；没改文件」）
@@ -124,11 +143,11 @@ mod tests {
 
     #[test]
     fn summaries() {
-        assert_eq!(summary_of("**摘要：** parse() 改成返回 Result\n\n细节……"), "parse() 改成返回 Result");
-        assert_eq!(summary_of("\n## 做完了\n- 改了 a"), "做完了");
-        assert_eq!(summary_of("好的。\n摘要: 都过了"), "都过了");
-        assert_eq!(summary_of(""), "");
-        assert_eq!(summary_of(&"长".repeat(300)).chars().count(), SUMMARY_MAX);
+        assert_eq!(summary_of("**摘要：** parse() 改成返回 Result\n\n细节……", SUMMARY_MAX), "parse() 改成返回 Result");
+        assert_eq!(summary_of("\n## 做完了\n- 改了 a", SUMMARY_MAX), "做完了");
+        assert_eq!(summary_of("好的。\n摘要: 都过了", SUMMARY_MAX), "都过了");
+        assert_eq!(summary_of("", SUMMARY_MAX), "");
+        assert_eq!(summary_of(&"长".repeat(300), SUMMARY_MAX).chars().count(), SUMMARY_MAX);
     }
 
     #[test]

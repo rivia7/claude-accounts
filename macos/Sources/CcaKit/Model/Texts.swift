@@ -1314,7 +1314,7 @@ extension Texts {
     static func swarmBoardMore(_ n: Int) -> String { "更早的 \(n) 条没显示" }
 
     /// 「判别器」弹层开头的说明
-    static let swarmRouteAbout = "领队派活时，cca 照这张表、圈定账号的套餐和额度、上次的模型检测和电脑上做过的同类活，说这件活交给哪个工具、哪个模型合适。只是建议：用哪个账号还是领队点。"
+    static let swarmRouteAbout = "领队派活时，cca 照这张表、圈定账号的套餐和额度、上次的模型检测和电脑上做过的同类活，说这件活交给哪个工具、哪个模型合适；可能被 Claude 的 safeguards 拦下的活（领队说的，或者这次协作里同一类的活被拦过）不推荐 Claude 的模型。只是建议：用哪个账号还是领队点。"
     static let swarmRouteJudge = "还设了外部判别器（config.json 的 swarm_judge，只能在电脑的终端里改）：先问它，10 秒没回、出错时照这张表。"
 
     /// 偏好表是谁的

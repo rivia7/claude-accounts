@@ -24,6 +24,43 @@ pub struct Reply {
     pub limit: bool,
     /// 这一轮还没完（记录里还在往下写）
     pub open: bool,
+    /// 这一轮被 Claude 的 safeguards 拦下了（只有 Claude Code 的记录有）
+    pub flag: Option<Flag>,
+}
+
+/// 这一轮被 Claude 的 safeguards 拦下了。2.1.341 实测（假的 API 回 `stop_reason: refusal`）：Claude Code 先照原来的模型重试一次
+/// （记一条 system 的 `informational`、一条 `refusalRetry` 的 meta），再拦下就换成后备模型、往后整个会话都用它（`model_refusal_fallback`：
+/// `fallbackModel`、`apiRefusalCategory`）；设置里 `switchModelsOnFlag: false` 时不换，停在「换模型还是改了重试」上（只有前两条，
+/// 接着是 Notification 的 permission_prompt：宿主当成在等确认）。被拦下的那一条回复不写进记录
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Flag {
+    /// API 给的类别（cyber、bio……）：只有换了模型的那一条带着，没有是空的
+    pub category: String,
+    /// 换成的后备模型（claude-opus-4-8 这样）：没换是空的（重试就过了，或者停下等人选）
+    pub to: String,
+    /// 停在「换模型还是改了重试」上：重试以后既没回复也没换模型
+    pub paused: bool,
+    /// 被拦下的那条回复的编号（`refusedMessageId`）：停下时贴一回、选完做完又贴一回的，判别器的历史只记一次
+    pub id: String,
+    /// 拦下以后接着回话的模型（`message.model`；重试就过了是原来的那个，停下以后人选了换模型是后备的那个）
+    pub after: String,
+}
+
+impl Flag {
+    /// 看板上、给领队的那半句：「被 Claude 的 safeguards 拦下（网络安全），这个会话往后都换成 Claude Opus 4.8」
+    pub fn said(&self) -> String {
+        let cat =
+            if self.category.is_empty() { String::new() } else { format!("（{}）", super::route::category_text(&self.category)) };
+        if !self.to.is_empty() {
+            format!("被 Claude 的 safeguards 拦下{cat}，这个会话往后都换成 {}", super::route::model_label(&self.to))
+        } else if self.paused {
+            format!("被 Claude 的 safeguards 拦下{cat}，停在「换模型还是改了重试」上")
+        } else if !self.after.is_empty() {
+            format!("被 Claude 的 safeguards 拦下过一次{cat}，之后是 {} 接着做的", super::route::model_label(&self.after))
+        } else {
+            format!("被 Claude 的 safeguards 拦下过一次{cat}")
+        }
+    }
 }
 
 impl Reply {
@@ -49,14 +86,41 @@ fn texts(blocks: &[V]) -> String {
 }
 
 /// Claude Code 的会话记录：最后一次 user（交进来的话、工具的结果）以后 assistant 说的正文；API 出错（额度用完也是）记成
-/// `isApiErrorMessage` 的一条（2.1.339 实测：`model` 是 `<synthetic>`）。system 的 `turn_duration` 是这一轮完了
+/// `isApiErrorMessage` 的一条（2.1.339 实测：`model` 是 `<synthetic>`）。system 的 `turn_duration` 是这一轮完了。被 safeguards
+/// 拦下（`Flag`）照整轮记：交进来的话以后才清掉，工具的结果不算
 pub fn claude_last(entries: &[Dict]) -> Option<Reply> {
     let mut r: Option<Reply> = None;
+    let mut flag: Option<Flag> = None;
     for d in entries {
         match d.str("type").as_deref() {
-            Some("user") if !d.truthy("isMeta") => r = Some(Reply { open: true, ..Reply::default() }),
+            Some("user") if !d.truthy("isMeta") => {
+                if claude_prompt(d) {
+                    flag = None;
+                }
+                r = Some(Reply { open: true, ..Reply::default() });
+            }
+            Some("user") if d.truthy("refusalRetry") => {
+                let f = flag.get_or_insert_with(Flag::default);
+                f.paused = true;
+                if let Some(id) = d.str("refusedMessageId").filter(|s| !s.trim().is_empty()) {
+                    f.id = id.trim().to_string();
+                }
+            }
+            Some("system") if d.str("subtype").as_deref() == Some("model_refusal_fallback") => {
+                let f = flag.get_or_insert_with(Flag::default);
+                f.category = d.str("apiRefusalCategory").map(|s| s.trim().to_string()).unwrap_or_default();
+                f.to = d.str("fallbackModel").map(|s| s.trim().to_string()).unwrap_or_default();
+                f.paused = false;
+            }
             Some("assistant") => {
                 let m = d.dict("message").unwrap_or_default();
+                if let Some(f) = flag.as_mut() {
+                    f.paused = false; // 接着回了
+                    let model = m.str("model").map(|s| s.trim().to_string()).unwrap_or_default();
+                    if f.after.is_empty() && model.starts_with("claude") {
+                        f.after = model;
+                    }
+                }
                 let blocks = m.list("content").map(|l| l.items()).unwrap_or_default();
                 if d.truthy("isApiErrorMessage") {
                     r = Some(Reply::failed(texts(&blocks)));
@@ -79,7 +143,16 @@ pub fn claude_last(entries: &[Dict]) -> Option<Reply> {
             _ => {}
         }
     }
+    if flag.is_some() {
+        r.get_or_insert_with(|| Reply { open: true, ..Reply::default() }).flag = flag;
+    }
     r
+}
+
+/// 交进来的话（不是工具的结果）：一轮从这里开始
+fn claude_prompt(d: &Dict) -> bool {
+    let blocks = d.dict("message").and_then(|m| m.list("content")).map(|l| l.items()).unwrap_or_default();
+    !blocks.iter().any(|b| b.as_dict().is_some_and(|b| b.str("type").as_deref() == Some("tool_result")))
 }
 
 /// Codex 的会话记录（rollout）：最后一个 `task_started` 以后；`task_complete` 是这一轮完了（`last_agent_message`，额度用完时是 null、
@@ -357,6 +430,51 @@ mod tests {
         let r = claude_last(&rows(&[r#"{"type":"user","message":{"role":"user","content":"x"}}"#])).unwrap();
         assert!(r.open && r.text.is_empty());
         assert_eq!(claude_last(&[]), None);
+    }
+
+    #[test]
+    fn claude_safeguards() {
+        // 2.1.341 实测的几条（假的 API 回 refusal，cyber）：重试一次还拦，换成 Opus 4.8 接着做完；中间用了工具也记着
+        let flagged = [
+            r#"{"type":"user","message":{"role":"user","content":"FLAGME 第一件"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"先看看"},{"type":"tool_use","name":"Read"}],"stop_reason":"tool_use"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"…"}]}}"#,
+            r#"{"type":"system","subtype":"informational","content":"Fable 5.2's safeguards stopped the response above · continuing once with that noted","isMeta":false,"level":"notice"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"Your response above was stopped by a safety classifier — this is not a tool or API error. The rest of it was withheld, and tool calls in it that had not finished did not run. Do not produce that content again, even reworded."},"isMeta":true,"turnCompanion":true,"isVirtual":true,"ownNote":true,"refusedMessageId":"msg_lab_2","refusalRetry":true}"#,
+            r#"{"type":"system","subtype":"model_refusal_fallback","content":"Fable 5.2's safeguards flagged this message. … Switched to Opus 4.8. …\n\nDetails: `[cyber]`","level":"warning","trigger":"refusal","direction":"retry","scope":"session","originalModel":"claude-fable-5-2","fallbackModel":"claude-opus-4-8","apiRefusalCategory":"cyber","apiRefusalExplanation":"lab refusal","retractedMessageUuids":[],"isMeta":false}"#,
+            r#"{"type":"assistant","message":{"type":"message","role":"assistant","model":"claude-opus-4-8","content":[{"type":"text","text":"fallback-ack-4"}],"stop_reason":"end_turn","stop_sequence":null,"stop_details":null},"requestedModel":"claude-opus-4-8","madeBy":"model"}"#,
+            r#"{"type":"system","subtype":"turn_duration"}"#,
+        ];
+        let r = claude_last(&rows(&flagged)).unwrap();
+        let to_opus = Flag {
+            category: "cyber".into(),
+            to: "claude-opus-4-8".into(),
+            paused: false,
+            id: "msg_lab_2".into(),
+            after: "claude-opus-4-8".into(),
+        };
+        assert_eq!((r.text.as_str(), r.open, r.flag.as_ref()), ("fallback-ack-4", false, Some(&to_opus)));
+        assert_eq!(to_opus.said(), "被 Claude 的 safeguards 拦下（网络安全），这个会话往后都换成 Claude Opus 4.8");
+        // 下一轮（会话已经换成 Opus 4.8，记录里不再说）：不算
+        let mut next = flagged.to_vec();
+        next.extend([
+            r#"{"type":"user","message":{"role":"user","content":"第二件"}}"#,
+            r#"{"type":"assistant","message":{"model":"claude-opus-4-8","content":[{"type":"text","text":"fallback-ack-6"}],"stop_reason":"end_turn"}}"#,
+            r#"{"type":"system","subtype":"turn_duration"}"#,
+        ]);
+        assert_eq!(claude_last(&rows(&next)).unwrap().flag, None);
+        // switchModelsOnFlag: false：停在「换模型还是改了重试」上，只有前两条（类别在屏幕上，记录里没有）
+        let r = claude_last(&rows(&[flagged[0], flagged[3], flagged[4]])).unwrap();
+        let paused = Flag { paused: true, id: "msg_lab_2".into(), ..Flag::default() };
+        assert_eq!((r.open, r.flag.as_ref()), (true, Some(&paused)));
+        assert_eq!(paused.said(), "被 Claude 的 safeguards 拦下，停在「换模型还是改了重试」上");
+        // 重试一次就过了（还是原来的模型）：也记着，没换模型，说是哪个模型接着做的
+        let fable = flagged[6].replace("claude-opus-4-8", "claude-fable-5-2");
+        let once = [flagged[0], flagged[3], flagged[4], fable.as_str(), flagged[7]];
+        let r = claude_last(&rows(&once)).unwrap();
+        let f = r.flag.unwrap();
+        assert_eq!((f.paused, f.to.as_str(), f.after.as_str(), r.open), (false, "", "claude-fable-5-2", false));
+        assert_eq!(f.said(), "被 Claude 的 safeguards 拦下过一次，之后是 Claude Fable 5.2 接着做的");
     }
 
     #[test]
