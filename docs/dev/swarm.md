@@ -363,5 +363,25 @@ Codex 账号的同步基准跟试用前逐字节一样（没写进信任）；`s
   拖动调整先后两台都过（演示的协作挪到第一台电脑以后 `drag_check` 跟着改，api37 另拖一次协作那一块）；`e2e` android_kit 21 个过、跳过 1 个
   （`term_page`，测试机上一直跳过），`a_phone_manages_the_host` 里协作那一段（看板、偏好表的 MANAGE）也过了
 
+### 真账号试用（2026-12-10）
+领队是 Claude 的账号，队员是 ChatGPT、Gemini 的账号各一个（Claude Code 2.1.341、Codex 0.175.0、agy 1.5.27），在一个小仓库里做两件互相
+依赖的活：code（Codex，默认模型）写 `greet(name, lang)` 和测试，定下签名先 `swarm_post` 给大家，测试过了再贴给 lead；docs（agy，Gemini 4
+Carbon）写英文 README，签名以看板上 code 贴的为准，还没看到就先照猜的写。code 41 秒、docs 93 秒做完，中间没有停下来等确认（Codex 没弹
+「Hooks need review」）。
+- 看板 8 条：route、task（code）、route、task（docs）、code 贴的签名、code 贴给 lead 的结果、宿主贴的两条 result。route、task 都在结果前面
+  （提交前在忙的机器上测出来过结果抢在前面，改成了起队员之前贴）；只有名字、程序名、模型名，没有账号
+- 实时：docs 先照猜的签名写了一版 README；code 贴了签名以后，agy 的 PreInvocation 在同一轮中途把这一条送进去，docs 照它又改了一遍，回复里
+  写明签名来自看板上 code 贴的那一条。Codex 起来时 SessionStart 的快照是两条 route 和派给 docs 的活（派给它自己的不重复给）。领队第一次
+  `swarm_wait` 就带着 `posted_to_you` 返回，`board` 里是 code 贴的两条；后面两次只带回两个队员的结果，不重复给看板
+- 判别器：code 的活建议 Codex、其次 Antigravity（圈定的账号里没有 Claude）。text 的活单独问 `swarm_route` 时 Codex 排在 Gemini 4 Carbon
+  前面：Carbon 是偏好表 text 的第 1 位，但这个 Gemini 账号上次检测 Carbon 疑似降智，往后排了；`swarm_start` 开 docs 时 Codex 的账号已经
+  有队员 code 在用（一个账号同时只开一个队员），Carbon 排到第一
+- 收尾：领队用 `swarm_read`、`swarm_diff` 看了两边一致，没让 docs 返工；`swarm_commit` 各自提交在队员的分支上（main 没动）；领队退出后
+  两个宿主随即结束；`swarm list` 是「已结束」「会话没了」，`swarm board` 列出那 8 条，`swarm clean <协作>` 删了 worktree、留着有提交的
+  分支、删了记录。Codex 上次用的账号没变（队员不记）；共享的 `~/.codex/config.toml`、各个 Codex 账号的同步基准、`~/.gemini/settings.json`
+  跟试用前逐字节一样
+- 找到一处，还没改：docs 那件活领队给了 `edits: true`（要写 README），判别器就判「适合 Claude Code：要改仓库、跑命令的活」，同一行又建议
+  Gemini 4 Carbon。协作里队员的活几乎都要写文件，照现在的规则（类是 `code`、`edits`、`runs` 有一个就是 `yes`），纯文字的活也几乎都判 `yes`
+
 ### 还没做的
-- 用真账号试一次（要维护者同意）
+- 纯文字的活带着 `edits` 也判成适合 Claude Code（上面「真账号试用（2026-12-10）」找到的，等维护者定怎么改）
