@@ -446,10 +446,11 @@ drag_up() { # drag_up：往上拖 1600 像素，停住一秒再松手（input sw
 	sleep 1
 }
 
-ui_find() { # ui_find 属性 开头：uiautomator 看到的、这个属性（text、content-desc）以它开头的头一个的「左 上 右 下」；还没出来时等一会儿（最多 5 秒），找不到回 1
+ui_find() { # ui_find 属性 开头：uiautomator 看到的、这个属性（text、content-desc）以它开头的头一个的「左 上 右 下」；还没出来时等一会儿（最多 5 秒），找不到回 1。
+	# UI_WINDOWS=1：所有的窗口都看（--windows：不抢焦点的弹窗，像终端的菜单，是另一个窗口，默认只看拿着焦点的那一个）
 	local i b
 	for i in 1 2 3 4 5 6 7 8 9 10; do
-		emu shell uiautomator dump /data/local/tmp/ui.xml >/dev/null
+		emu shell uiautomator dump ${UI_WINDOWS:+--windows} /data/local/tmp/ui.xml >/dev/null
 		b=$(emu shell cat /data/local/tmp/ui.xml | tr -d '\r' | tr '>' '\n' | grep -F "$1=\"$2" | head -n 1 |
 			sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
 		if [ -n "$b" ]; then
@@ -533,6 +534,33 @@ row_shots() { # row_shots 设备：演示的第一个会话（远程启动的，
 	emu shell input tap $((x2 - 44 * dpi / 160)) "$y"
 	sleep 1
 	shot "$d-session-end"
+}
+
+menu_check() { # menu_check 设备：终端右上角的菜单（TerminalMenu 只记着在哪一层）：点「⋯」开的是最上面那一层，点「快捷键」换到那一层，返回键先回到
+	# 最上面那一层，再按一次关掉、终端那一页还在；截两张。菜单不抢焦点，是另一个窗口：uiautomator 要所有的窗口都看（UI_WINDOWS）。
+	# 在收起键盘的那一页试：键盘出来着（接着实体键盘也算，导航栏左边是「▼」）时返回键先收起键盘，到不了菜单
+	local d=$1 ui
+	app --ez demo true --es screen terminal-keys
+	said 'terminal ready' 30 >/dev/null || die "${d}：收起键盘的终端没摆好"
+	tap_on content-desc "终端选项" || die "${d}：终端上找不到「⋯」"
+	sleep 1
+	UI_WINDOWS=1 ui_find text "一直显示按键条" >/dev/null || die "${d}：点「⋯」开的不是终端菜单最上面那一层"
+	shot "$d-terminal-menu"
+	UI_WINDOWS=1 tap_on text "快捷键" || die "${d}：终端的菜单里找不到「快捷键」"
+	sleep 1
+	UI_WINDOWS=1 ui_find text "切换模式" >/dev/null || die "${d}：点「快捷键」没换到那一层"
+	shot "$d-terminal-menu-keys"
+	emu shell input keyevent KEYCODE_BACK
+	sleep 1
+	UI_WINDOWS=1 ui_find text "一直显示按键条" >/dev/null || die "${d}：返回键没回到终端菜单最上面那一层"
+	emu shell input keyevent KEYCODE_BACK
+	sleep 1
+	# 菜单关掉了没有：所有的窗口看一次就够（ui_find 找不到时要等满 5 秒）
+	emu shell uiautomator dump --windows /data/local/tmp/ui.xml >/dev/null
+	ui=$(emu shell cat /data/local/tmp/ui.xml)
+	[[ $ui != *'text="一直显示按键条'* ]] || die "${d}：再按一次返回键终端的菜单没关掉"
+	ui_find content-desc "终端选项" >/dev/null || die "${d}：按返回键关终端的菜单时终端那一页也没了"
+	say "${d}：终端的菜单试过了"
 }
 
 drag_check() { # drag_check 设备：演示的会话拖动调整先后，App 说出拖完的先后（TestDriver 的 --ez order true），不对就停
@@ -624,6 +652,7 @@ shots_on() { # shots_on 设备：开这台模拟器、装上 APK、试密钥库�
 		said 'terminal ready' 30 >/dev/null || die "${d}：收起键盘的终端没摆好"
 		shot "$d-terminal-keys"
 		motion_check "$d" 1
+		menu_check "$d"
 		app --ez demo true --es screen sorting
 		shot "$d-sorting"
 		# 配对的电脑说 App 有新版本（TestDriver 的 --es update）：会话列表上面的提示条；设置滚到底，「关于」里下载的那一行
