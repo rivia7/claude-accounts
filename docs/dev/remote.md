@@ -477,11 +477,13 @@ SwiftTerm 本地的回滚；Claude Code、Codex 在全屏里，往回翻由程�
   位置本来就是 SwiftTerm 设的（改窗口大小前后核对过一样；iOS 的同一处也这样）。照 Claude Code 的输出量过（连同侧栏光晕改用 Core Animation）：12 秒里 App 用的 CPU
   从 13.7 秒降到 5 秒，主线程每帧提交的中位数从 7.3 毫秒降到 3.2 毫秒。查有没有又犯：Instruments 的 SwiftUI 模板里
   `InvalidatableLeafLayoutComputer<PlatformViewRepresentableAdaptor<TerminalHost>>`、`RootGeometry` 跟着终端的输出一秒几十次
-- 同步输出（DEC 2026：`CSI ?2026h` 开始、`CSI ?2026l` 结束；Codex、Antigravity 每画一帧都这样包着，Claude Code 不用）：SwiftTerm 每一帧结束时把整屏标成
+- 同步输出（DEC 2026：`CSI ?2026h` 开始、`CSI ?2026l` 结束；Codex、Antigravity 每画一帧都这样包着；Claude Code 只在它认得的终端里这样做，cca 起的交互会话
+  带着 `CLAUDE_CODE_FORCE_SYNC_OUTPUT=1`（`run_account`，2026-12-09 起；用户自己设了的、设成 0 的照用户的）也每一帧都包着）：SwiftTerm 每一帧结束时把整屏标成
   要重画（`Terminal.endSynchronizedOutput` 的 `refresh`），4K 屏上一次 7–16 毫秒、一秒几十次。两个 App 的 `TerminalSurface.received` 经 `SyncFrames`
   （`ios/App/Terminal/SyncFrames.swift`，Mac App 由 build.sh 编进去，`macos/test.sh` 测）把一帧攒齐了一次交给 SwiftTerm、两个标记拿掉：它照平常只重画
   变了的行，写到一半的一帧也画不出来；开始了一直没结束的过 1 秒照原样交（和 SwiftTerm 一样），iOS 回放换段时先交。问支不支持（`CSI ?2026$p`）照旧是
-  SwiftTerm 答。Android、网页端的 xterm.js 不认 2026，本来就只画变了的行
+  SwiftTerm 答。xterm.js（5.5）不认 2026，本来就只画变了的行，可一帧分几次到了也就分几次画：Android 的 App 经 `ui/SyncFrames.kt`（这一份的 Kotlin，
+  2026-12-09）攒齐一帧、一条消息交给页面（android.md「终端」）；网页端照旧收到多少画多少
 - 终端什么时候画：SwiftTerm 收到输出后攒 16.7 毫秒再画一次（`queuePendingDisplay`），150 毫秒内按过键时收到就画（`interactiveInputDisplayWindowNs`）。
   2026-12-09 量过（调试版的副本、窗口看得见，照 Claude Code、Codex 的样子输出，各 15 秒两轮；从输出到了 App 到画好交给系统）：按键的回显中位数 6–9 毫秒、
   p99 11–39 毫秒（4.0.16 是 14–23 毫秒、p99 26–33 毫秒），程序自己的输出 23–25 毫秒（4.0.16 是 15–17 毫秒：上面排版的毛病让每一帧当场整屏重画，
@@ -625,6 +627,9 @@ Claude Code 把连着来的几格加速、过一个来回才跳过去；本地�
   （之后才来的惯性照样接着滑）；惯性滑着时手指又放上去（mayBegin）画面停住，没拖就抬起是 cancelled；惯性隔 0.25 秒没报下一下也算停了
 - 到此为止：停稳了、程序不翻了或者换了一种、终端改了大小、点了终端、视图离开了窗口、鼠标的滚轮、这边打了字（`TerminalSurface.typed` → `sentOut`；
   这一次滑动自己发的滚轮、方向键和 SwiftTerm 替程序回答的查询、报的鼠标不算：`pushing`、`engineSending`）
+- 帧率（2026-12-09）：和 iPhone 同一套（ios.md「滚动」的「帧率跟着主线程」，`DragPace.swift` 由 `macos/build.sh` 编进来）：盖着的那一层照屏幕最高的走
+  （`CADisplayLink` 默认的），主线程跟不上时降到稳定的 60。菜单栏「显示」里的「显示拖动统计」（默认关）开着时，「远程会话」页顶终端的名字下面写着上一次滑动的统计，
+  菜单里多一项「拖动帧率」；本地的回滚没有来回，统计里不写
 
 没试过的：真的触控板、妙控鼠标没滑过（端到端是合成的事件、直接交给 `trackpadScroll`，本地的事件监听那一段没走到）；真的 Claude Code、Codex 里没滑过；高刷屏上没看过。
 

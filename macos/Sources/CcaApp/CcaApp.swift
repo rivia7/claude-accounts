@@ -93,6 +93,16 @@ struct CcaApp: App {
                 Button(delegate.model.remoteFullScreenShown ? "退出全屏显示" : "全屏显示远程会话") { delegate.model.toggleRemoteFullScreen() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!delegate.model.canRemoteFullScreen)
+                // 远程会话的终端里触控板上下滑的统计（DragPace，默认关）：开着时终端上面那一行写着上一次的几个数，还能固定帧率
+                Divider()
+                Toggle("显示拖动统计", isOn: Binding(get: { DragPace.shared.showStats }, set: { DragPace.shared.showStats = $0 }))
+                if DragPace.shared.showStats {
+                    Picker("拖动帧率", selection: Binding(get: { DragPace.shared.choice }, set: { DragPace.shared.choice = $0 })) {
+                        ForEach(FramePacer.Choice.allCases, id: \.self) { c in
+                            Text(c.title).tag(c)
+                        }
+                    }
+                }
             }
             CommandGroup(replacing: .help) {
                 Button("新手教程") {

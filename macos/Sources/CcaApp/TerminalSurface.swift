@@ -347,7 +347,8 @@ final class SizedTerminalView: TerminalView {
 
     // MARK: 触控板上下滑（docs/dev/remote.md「Mac 上用触控板滚动」）
     //
-    // 触控板、妙控鼠标上下滑：画面跟着手指走（照屏幕的刷新率，高刷屏上一秒一百多帧），松手后照系统给的惯性滑，到头了拉过头再弹回，
+    // 触控板、妙控鼠标上下滑：画面跟着手指走（照屏幕的刷新率，高刷屏上一秒一百多帧；主线程跟不上时降到 60，DragPace），松手后照系统给的
+    // 惯性滑，到头了拉过头再弹回，
     // 停在整行上。和 iPhone 上手指拖动是同一套（ScrollVeil、Scroll.swift 两边共用），分三种（scrollTarget，照 SwiftTerm 的 scrollWheel 分）：
     // 会话开着鼠标上报时（Claude Code 的全屏界面）发滚轮，备用屏幕、没开鼠标上报（less、man）发方向键——这两种是程序自己翻页：WheelPacer
     // 定什么时候发几格（Claude Code 隔得近的滚轮会加速），SwiftTerm 每画好一帧 TapLayer 交过来，ScreenWatch 认出整块挪了几行，图拼进
@@ -364,6 +365,11 @@ final class SizedTerminalView: TerminalView {
     /// 一直在翻就接着等；那头一直在动——停在最下面时一直有新的输出——也不一直盖着）
     static let settleMax = 1.5
     static let settleCap = 4.0
+
+    /// 盖着的那一层每秒走几帧（DragPace 定哪一档）：屏幕最高（系统照屏幕定）、稳定的 60
+    static func frameRange(_ rate: FramePacer.Rate) -> CAFrameRateRange {
+        rate == .fast ? .default : CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+    }
 
     /// 能往会话里发滚轮、方向键（在运行、不是只看的：RemoteTerminal.canPaste）；不能的照本地的回滚翻
     var canSend: () -> Bool = { false }
@@ -501,6 +507,7 @@ final class SizedTerminalView: TerminalView {
                                        reach: WheelPacer.reach(rows: t.rows)))
         if target == .native { r.anchor = t.buffer.totalLinesTrimmed + t.buffer.yDisp }
         roll = r
+        DragPace.shared.begin(now: CACurrentMediaTime())
         (layer as? TapLayer)?.onDraw = { [weak self] image in self?.drew(image) }
         // 现在屏幕上的这一帧：马上画一遍拿到图（本地的回滚、上一次认出过会挪的那一块的，这就盖上）
         needsDisplay = true
@@ -509,6 +516,7 @@ final class SizedTerminalView: TerminalView {
         r.movedAt = r.last
         absorb(r, now: r.last)
         let link = displayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = Self.frameRange(DragPace.shared.rate)
         link.add(to: .main, forMode: .common)
         r.link = link
         return r
@@ -536,10 +544,13 @@ final class SizedTerminalView: TerminalView {
             return
         }
         let now = link.timestamp
-        #if DEBUG
-        if r.last > 0, now - r.last > 1.5 * (link.targetTimestamp - link.timestamp) { r.hitches += 1 }
-        #endif
-        let dt = min(max(now - r.last, 0), 0.05)
+        let gap = now - r.last, interval = link.targetTimestamp - link.timestamp
+        if FramePacer.missed(gap: gap, interval: interval) { r.hitches += 1 }
+        // 主线程跟不上屏幕最高的那一档（漏帧漏得密）：当场降到稳定的 60
+        if DragPace.shared.frame(now: now, gap: gap, interval: interval) { link.preferredFrameRateRange = Self.frameRange(.steady) }
+        if r.ticks == 0 { r.firstTick = now }
+        r.ticks += 1
+        let dt = min(max(gap, 0), 0.05)
         r.last = now
         // 程序不翻了（关了鼠标上报、离开了备用屏幕）、换了一种、终端换了大小：到此为止，露出底下 SwiftTerm 画的
         let t = getTerminal()
@@ -584,9 +595,9 @@ final class SizedTerminalView: TerminalView {
             #endif
         }
         r.veil?.show(r.follow.position, origin: .zero, width: CGFloat(r.cols) * r.cell.width)
+        r.track(finger: r.swipe.finger)
         #if DEBUG
         if r.veil != nil { r.shown += 1 }
-        r.track(finger: r.swipe.finger)
         #endif
         guard r.swipe.released else { return }
         let done = r.target == .native ? r.follow.settled : r.pacer.arrived(now: now) && (r.veil == nil || r.follow.settled)
@@ -598,20 +609,22 @@ final class SizedTerminalView: TerminalView {
     private func drew(_ image: CGImage?) {
         guard let r = roll else { return }
         let native = r.target == .native
-        r.drawn = (image, image == nil || native ? [] : screenRows(), native ? localAt(r) : 0)
-        #if DEBUG
-        r.drawMs = max(r.drawMs, (layer as? TapLayer)?.drawMs ?? 0)
-        #endif
+        let ms = (layer as? TapLayer)?.drawMs ?? 0
+        r.drawn = (image, image == nil || native ? [] : screenRows(), native ? localAt(r) : 0, ms)
+        r.drawMs = max(r.drawMs, ms)
     }
 
     /// 处理刚画好的那一帧：本地的回滚照翻到的那一行拼进去；程序自己翻页的认出挪了几行再拼
     private func absorb(_ r: Roll, now: CFTimeInterval) {
         guard let d = r.drawn else { return }
         r.drawn = nil
-        #if DEBUG
+        // 画它、处理它一共多久（FramePacer 看够不够快、统计里的「拼一帧最长」）
         let began = CACurrentMediaTime()
-        defer { r.absorbMs = max(r.absorbMs, (CACurrentMediaTime() - began) * 1000) }
-        #endif
+        defer {
+            let ms = (CACurrentMediaTime() - began) * 1000
+            r.absorbMs = max(r.absorbMs, ms)
+            DragPace.shared.event(busy: d.ms + ms)
+        }
         var image = d.image, rows = d.rows
         if image == nil {
             // 拿不到 SwiftTerm 画好的那一张（图层给的不是位图）：自己照现在的样子再画一张
@@ -732,6 +745,8 @@ final class SizedTerminalView: TerminalView {
             rttSeen = r.pacer.rtt
             leadSeen = r.pacer.leading
         }
+        DragPace.shared.end(ticks: r.ticks, seconds: r.last - r.firstTick, hitches: r.hitches, behind: r.behind, drawMs: r.drawMs,
+                            absorbMs: r.absorbMs, rttMs: r.target == .native ? nil : r.pacer.rtt * 1000)
         #if DEBUG
         let moved = r.target == .native ? localAt(r) : r.pacer.confirmed
         rolled = "\(moved) frames \(r.frames) rendered \(r.rendered) veil \(r.shown) draws \(r.drawsAsked) " + r.metrics
@@ -946,24 +961,28 @@ private final class Roll {
     var last: CFTimeInterval = 0
     /// 本地的回滚：开始时屏幕最上面那一行在缓冲区里是第几行（算上挤掉的）
     var anchor = 0
-    /// SwiftTerm 刚画好的一帧（下一次 tick 里处理）：图（拿不到是 nil）、每一行的字、本地的回滚翻到了哪
-    var drawn: (image: CGImage?, rows: [String], at: Int)?
+    /// SwiftTerm 刚画好的一帧（下一次 tick 里处理）：图（拿不到是 nil）、每一行的字、本地的回滚翻到了哪、画它花了几毫秒
+    var drawn: (image: CGImage?, rows: [String], at: Int, ms: Double)?
     var link: CADisplayLink?
+    /// 统计（DragPace.end；调试版的 metrics 也用）：走了几帧、头一帧在什么时候，手指带着走的几帧、其中没跟上的，手指按着时画面往回退得
+    /// 最多的几行，两帧之间隔了一帧半以上的次数，SwiftTerm 画一帧、处理一帧最长各几毫秒
+    var ticks = 0
+    var firstTick: CFTimeInterval = 0
+    var follows = 0
+    var behind = 0
+    var back = 0.0
+    /// track 上一帧的手指、画面，手指往哪走，往那边最远到过哪
+    private var tracked: (finger: Double, shown: Double, heading: Double, peak: Double)?
+    var hitches = 0
+    var drawMs = 0.0
+    var absorbMs = 0.0
     #if DEBUG
     var frames = 0
     var rendered = 0
     var shown = 0
     var drawsAsked = 0
     var stretch = 0.0
-    var follows = 0
-    var behind = 0
-    var back = 0.0
-    /// track 上一帧的手指、画面，手指往哪走，往那边最远到过哪
-    private var tracked: (finger: Double, shown: Double, heading: Double, peak: Double)?
     var rested: Int?
-    var hitches = 0
-    var drawMs = 0.0
-    var absorbMs = 0.0
     #endif
 
     init(target: SizedTerminalView.ScrollTarget, shift: Bool, cols: Int, rows: Int, cell: CGSize, pacer: WheelPacer) {
@@ -975,7 +994,6 @@ private final class Roll {
         self.pacer = pacer
     }
 
-    #if DEBUG
     /// 这一帧盖着的那一层摆好了（手指或惯性在 finger）：手指带着走时离手指半行以上的算没跟上（拉过头的几行 tick 里另算）；
     /// 手指往一个方向走以来画面最远到过哪、又往回退了几行（back：手指按着、惯性带着时画面不该自己往回退）
     func track(finger: Double) {
@@ -997,6 +1015,7 @@ private final class Roll {
         tracked = t
     }
 
+    #if DEBUG
     /// rolled 后面那一截（两个 App 一样）：拉过头最多几行（还没拼上、空着的也算），手指带着走的几帧里没跟上的几帧，松手停在哪一行
     /// （rest），两帧之间隔了一帧半以上的次数（主线程卡住了），SwiftTerm 画一帧、处理一帧最长各几毫秒，估出来的来回（毫秒），
     /// 手指带着走时画面往回退得最多的几行
@@ -1011,19 +1030,13 @@ private final class Roll {
 /// （图层给的不是位图）交 nil
 private final class TapLayer: CALayer {
     var onDraw: ((CGImage?) -> Void)?
-    #if DEBUG
-    /// 刚才 SwiftTerm 画那一帧花了几毫秒
+    /// 刚才 SwiftTerm 画那一帧花了几毫秒（上下滑时的统计、FramePacer）
     private(set) var drawMs = 0.0
-    #endif
 
     override func draw(in ctx: CGContext) {
-        #if DEBUG
         let began = CACurrentMediaTime()
         super.draw(in: ctx)
         drawMs = (CACurrentMediaTime() - began) * 1000
-        #else
-        super.draw(in: ctx)
-        #endif
         if let onDraw { onDraw(ctx.makeImage()) }
     }
 }

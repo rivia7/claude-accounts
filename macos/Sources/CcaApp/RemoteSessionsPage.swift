@@ -1428,6 +1428,11 @@ private struct RemoteTerminalPane: View {
                     if terminal.readOnly { Tag(text: "只看", systemImage: "eye") }
                 }
                 Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                // 「显示」菜单里开着「显示拖动统计」时：上一次触控板上下滑的几个数（DragPace）
+                if DragPace.shared.showStats {
+                    let drag = DragPace.shared.last?.text ?? DragStats.noneYet
+                    Text(drag).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(drag)
+                }
             }
             Spacer(minLength: 12)
             Text(terminal.readOnly ? "选中即复制" : "选中即复制 · 右键粘贴")

@@ -151,14 +151,34 @@ class TermView(
 
     private var askedText: ((String) -> Unit)? = null
     private var askedLink: ((String) -> Unit)? = null
+
+    /** 同步输出的一帧攒齐了再交给页面（SyncFrames，和 iPhone 一样） */
+    private val frames = SyncFrames()
+
+    /** 已经在等着超时的是第几次开始攒的（watchHold） */
+    private var holdWatched = 0
     private val sinkFn: (ByteArray, Pair<Int, Int>?) -> Unit = { b, at ->
         if (at != null) {
-            // 回放的一段是会话照这么大时写的（宿主的 PAST）：攒着的先交给页面，终端的行列先改成这么大再画（页面的 P：只改行列，这一层的
-            // 大小、缩放不动）。最后一段是会话现在的大小，改回去时 xterm.js 照现在的宽度重新折行
+            // 回放的一段是会话照这么大时写的（宿主的 PAST）：攒着的先交给页面（同步输出攒着的半帧照原样），终端的行列先改成这么大再画
+            // （页面的 P：只改行列，这一层的大小、缩放不动）。最后一段是会话现在的大小，改回去时 xterm.js 照现在的宽度重新折行
+            show(frames.flush())
             flush()
             tell("P " + at.first + " " + at.second)
         }
-        out(b)
+        show(frames.take(b))
+        watchHold()
+    }
+
+    /** 同步输出开始了一直没结束的（程序死了）：过 SyncFrames.TIMEOUT_MS 照原样交 */
+    private fun watchHold() {
+        if (!frames.holding || frames.holds == holdWatched) return
+        holdWatched = frames.holds
+        val hold = frames.holds
+        main.postDelayed({ if (frames.holding && frames.holds == hold) show(frames.flush()) }, SyncFrames.TIMEOUT_MS)
+    }
+
+    private fun show(b: ByteArray) {
+        if (b.isNotEmpty()) out(b)
     }
     private val sizeFn: (Int, Int) -> Unit = { _, _ ->
         // 大小和输出按到的先后：攒着的输出先交给页面，再换大小
@@ -621,8 +641,8 @@ class TermView(
 
     private fun rollFrame(nanos: Long) {
         if (!frameOn) return
-        val rate = display?.refreshRate?.takeIf { it >= 1f } ?: 60f
-        roller.tick(nanos / 1e9, 1.0 / rate)
+        // 一帧多长、降到稳定的 60 时隔几次走一次归 roller（照实际叫的间隔；屏幕报的刷新率只在还没量过时用）
+        roller.vsync(nanos / 1e9, (display?.refreshRate?.takeIf { it >= 1f } ?: 60f).toDouble())
         if (frameOn) Choreographer.getInstance().postFrameCallback(frameCb)
     }
 

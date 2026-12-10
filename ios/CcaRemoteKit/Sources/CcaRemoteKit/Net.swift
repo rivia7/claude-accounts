@@ -172,7 +172,10 @@ final class TCPStream: @unchecked Sendable {
     /// local：直接连局域网里的电脑（局域网直连）：不走蜂窝网络
     init(host: String, port: UInt16, queue: DispatchQueue, local: Bool = false) {
         self.queue = queue
-        let params = NWParameters.tcp
+        // 关掉 Nagle（Android 的 Net.kt、宿主、服务器都关了）：按键、滚轮是一小段一小段的，等着前一段的确认再发会晚一个来回
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcp)
         params.preferNoProxies = true
         if local { params.prohibitedInterfaceTypes = [.cellular] }
         conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 1, using: params)

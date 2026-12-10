@@ -6089,6 +6089,9 @@ run_account() {
 		else warn "已为本次启动屏蔽环境里继承的 ${DROPPED}（官方账号用它自己的登录；要换模型写进 ${TOOL_SETTINGS} 或用 /model）"; fi
 	fi
 	remote_prepare
+	# Claude Code 每画一帧都用同步输出包起来（DEC 2026；Codex、agy 本来就这样）：远程会话的终端（Mac、iPhone、Android 的 App）照它攒齐
+	# 一帧再画，不画出半帧。它自己只在认得的终端里这样做；用户自己设了的（包括设成 0）照用户的（docs/dev/remote.md「同步输出」）
+	[ "$TOOL" != claude ] || [ -n "${CLAUDE_CODE_FORCE_SYNC_OUTPUT+x}" ] || SETS+=(CLAUDE_CODE_FORCE_SYNC_OUTPUT=1)
 	# 只这一次加在用户参数前面的（看用户参数、放不放进会话宿主）：Codex、agy 干活的会话挡住 ~/.cca 里的登录凭证（Codex 的权限配置、
 	# agy 的 --settings 里的 deny；挡不住时 LAUNCH_NOTE 是原因，说一句），agy 交互的会话带上 cca 的状态栏命令（记下套餐，做完了、在等你时
 	# 推通知），Codex 交互的会话带上推通知的 notify，放进宿主时再让它把在等你写成终端的通知序列（辅助程序的 guard.rs、agy_launch_args、

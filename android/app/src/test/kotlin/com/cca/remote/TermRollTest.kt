@@ -1,6 +1,9 @@
 package com.cca.remote
 
+import com.cca.remote.kit.DragStats
+import com.cca.remote.kit.FramePacer
 import com.cca.remote.kit.Span
+import com.cca.remote.model.DragPace
 import com.cca.remote.ui.ScrollTarget
 import com.cca.remote.ui.ScrollVeil
 import com.cca.remote.ui.TermRoll
@@ -21,7 +24,7 @@ class TermRollTest {
      * 假的会话（像 Claude Code 的全屏界面）：第 0 行是顶上那一问、最后一行是输入框（不挪），中间几行是 TOTAL 行里的一段，收到滚轮
      * lag 秒以后照着翻（往回看是正）、页面画好拷下来交给 TermRoll。也当页面：说给它的记下来，开始拖时马上重画一遍
      */
-    private class Fake(var lag: Double) : TermRoll.Host {
+    private class Fake(var lag: Double, pace: DragPace = DragPace()) : TermRoll.Host {
         override var target = ScrollTarget.Wheel
         override var grid: Pair<Int, Int>? = 80 to ROWS
         override val cell = 17.0
@@ -39,7 +42,7 @@ class TermRollTest {
         /** 程序头一下多翻几行（像 Claude Code 的头几格加速）：用掉就没了 */
         var boost = 0
         var now = 0.0
-        val roll = TermRoll(this)
+        val roll = TermRoll(this, pace)
 
         /** 每一次发的滚轮、方向键（几格）、什么时候；滚轮报在哪 */
         val wheels = ArrayList<Int>()
@@ -142,9 +145,12 @@ class TermRollTest {
             roll.drew(epoch, frame, rows(), 0.2)
         }
 
-        /** 过一帧：到了的滚轮程序照着翻，页面画好交过来，TermRoll 走一帧 */
-        fun step() {
-            now += DT
+        /**
+         * 过一帧：到了的滚轮程序照着翻，页面画好交过来，TermRoll 走一帧。refresh：照 TermView 经 vsync 走（Choreographer 隔 gap 秒叫一次，
+         * 屏幕报每秒 refresh 帧）；没有的每一次都 tick
+         */
+        fun step(gap: Double = DT, refresh: Double? = null) {
+            now += gap
             val moved = arrive()
             val first = now >= refreshAt
             if (moved || first || redraw) {
@@ -155,7 +161,7 @@ class TermRollTest {
                 redraw = false
                 draw()
             }
-            roll.tick(now, DT)
+            if (refresh == null) roll.tick(now, gap) else roll.vsync(now, refresh)
         }
 
         /** App 卡住了 n 帧（没有 tick）：页面照样一帧一帧地画、交过来（光标闪，字没变也重画），到了的滚轮程序照着翻 */
@@ -167,12 +173,12 @@ class TermRollTest {
             }
         }
 
-        /** 一直走到这一次拖动到此为止（最多 seconds 秒） */
-        fun run(seconds: Double = 10.0): String {
+        /** 一直走到这一次拖动到此为止（最多 seconds 秒；gap、refresh 照 step） */
+        fun run(seconds: Double = 10.0, gap: Double = DT, refresh: Double? = null): String {
             val before = roll.rolled
             val end = now + seconds
             while (now < end) {
-                step()
+                step(gap, refresh)
                 val got = roll.rolled
                 if (got !== before && got != null) return got
             }
@@ -437,6 +443,59 @@ class TermRollTest {
         assertTrue(f.messages.size.toString() + " " + ticks, f.messages.size - before <= ticks)
         assertTrue(f.messages.any { it.startsWith("z") && it.contains("\ng{") || it.startsWith("zg{") })
         assertTrue(f.messages.none { it.startsWith("z") && it.substring(1).split('\n').any { m -> m.isEmpty() } })
+    }
+
+    @Test
+    fun missedFramesStepDownToSixty() {
+        // 拖着时主线程跟不上（App 卡了几次、每次两帧）：漏得密（1 秒里 3 帧），当场降到稳定的 60（vsync 照 stride 两次走一次）；
+        // 拖完记下这一次的几个数（iPhone 的 DragPace.end）
+        val pace = DragPace()
+        val f = Fake(0.03, pace)
+        var done: String? = null
+        f.roll.testSwipe(24.0, 0.8, 0.0, 400f, 300f, f.now, {}, { done = it })
+        repeat(36) { f.step() }
+        assertEquals(FramePacer.Rate.Fast, pace.rate)
+        assertEquals(1, pace.stride(120.0))
+        repeat(3) {
+            f.stall(2)
+            f.step()
+        }
+        assertEquals(FramePacer.Rate.Steady, pace.rate)
+        assertEquals(2, pace.stride(120.0))
+        assertEquals(1, pace.stride(60.0))
+        val rolled = f.run()
+        assertEquals(rolled, done)
+        val s = checkNotNull(pace.last.value)
+        assertEquals(rolled, 3, s.hitches)
+        assertEquals(FramePacer.Choice.Auto, s.choice)
+        assertEquals(FramePacer.Rate.Steady, s.rate)
+        assertTrue(s.text, s.fps in 100..120 && s.rttMs != null && s.drawMs > 0)
+        assertTrue(s.text, s.detail.startsWith("自动，降到了 60 · 卡了 3 次"))
+    }
+
+    @Test
+    fun framesFollowTheCallbacksNotTheScreen() {
+        // 屏幕报 120、系统只给这个 App 每秒 60 次（省电、限了帧率）：一帧多长照实际叫的间隔算，不算卡、不降档（照屏幕报的算每一帧都算漏了，
+        // 降下来以后两次走一次只剩每秒 30 帧，还升不回去）。头一次还没量过、照屏幕报的，至多算错一帧；停了一会儿再拖的照上回量的
+        val pace = DragPace()
+        val f = Fake(0.03, pace)
+        val seen = ArrayList<DragStats>()
+        repeat(2) {
+            f.now += 1.0
+            f.roll.testSwipe(24.0, 0.8, 0.0, 400f, 300f, f.now, {}, {})
+            f.run(gap = 1.0 / 60, refresh = 120.0)
+            seen.add(checkNotNull(pace.last.value))
+        }
+        assertEquals(FramePacer.Rate.Fast, pace.rate)
+        assertTrue(seen[0].text, seen[0].hitches <= 1 && seen[0].fps in 55..61)
+        assertTrue(seen[1].text, seen[1].hitches == 0 && seen[1].fps in 55..61)
+        // 真的每秒叫 120 次、固定 60：两次走一次，一秒 60 帧，也不算卡
+        pace.choice = FramePacer.Choice.Steady
+        f.now += 1.0
+        f.roll.testSwipe(24.0, 0.8, 0.0, 400f, 300f, f.now, {}, {})
+        f.run(gap = 1.0 / 120, refresh = 120.0)
+        val s = checkNotNull(pace.last.value)
+        assertTrue(s.text, s.hitches == 0 && s.fps in 55..62 && s.rate == FramePacer.Rate.Steady)
     }
 
     @Test

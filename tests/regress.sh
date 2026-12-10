@@ -1124,6 +1124,9 @@ SD="--add-dir=$H/.claude/projects --add-dir=$H/.claude/skills --add-dir=$H/.clau
 out=$(run CCA_TTY="$(ans)" cca @alice "看看 ~/.cca 里的配置" 2>&1); rc=$?
 ok "Claude 默认只把这个账号自己的目录（CLAUDE_CONFIG_DIR 的上一层）和它链到的共享目录（ide 除外）加成工作目录，不是整个 ~/.cca；登录凭证和浏览器资料用 --disallowedTools 挡住（整个 ~/.cca 的）；都写成 --x=值，后面的提示词不会被当成目录；再带着记下会话的 hook（--settings，都在用户的参数前面）" '[ $rc -eq 3 ] && [ "$(hookless "$(lastline ARGS)" "$AAD")" = "ARGS: --add-dir=${AAD} $SD $P1 看看 ~/.cca 里的配置" ] && lastenv | grep -qF "CLAUDE_CONFIG_DIR=${AAD}/claude "'
 ok "记忆目录交给 Claude Code 的是 ~/.claude 的真实路径（CLAUDE_CODE_REMOTE_MEMORY_DIR：账号的 projects 链到它；不然解析链接以后它认不出自己的记忆，读写都要确认）" '[ "$(lastenv | sed -n "s/.* CLAUDE_CODE_REMOTE_MEMORY_DIR=//p")" = "$H/.claude" ] && [ "$(readlink "$AAD/claude/projects")" = "$H/.claude/projects" ]'
+fs1=$(lastenv)
+run CCA_TTY="$(ans)" CLAUDE_CODE_FORCE_SYNC_OUTPUT=0 cca @alice --version >/dev/null 2>&1; fs2=$(lastenv)
+ok "cca 起的 Claude Code 每画一帧都用同步输出包起来（CLAUDE_CODE_FORCE_SYNC_OUTPUT=1：远程会话的终端照它攒齐一帧再画）；用户自己设了的（设成 0 的）照用户的" 'printf "%s" "$fs1" | grep -qF " CLAUDE_CODE_FORCE_SYNC_OUTPUT=1 " && printf "%s" "$fs2" | grep -qF " CLAUDE_CODE_FORCE_SYNC_OUTPUT=0 "'
 run CCA_TTY="$(ans)" cca @kimi --version >/dev/null 2>&1; a1=$(lastline ARGS)
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c['claude_add_dir'] = False"
 run CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1; a2=$(lastline ARGS)

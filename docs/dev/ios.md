@@ -281,7 +281,7 @@
   报位置），备用屏幕没开鼠标上报时（less、man）发方向键，别的是 SwiftTerm 自己的回滚（Claude Code 不开全屏时、Antigravity）；只看的照旧（发不了键）。
   4.0.2 起远程启动的会话（和电脑上 `cca remote inline on` 以后在终端里启动的）三种工具都不进全屏，拖的都是这一种（remote.md「普通屏幕」）：回滚留 5000 行（`TerminalSurface.scrollback`），
   接入时的回放按写的时候会话多大一段一段来（CcaRemoteKit 的 `Frame.past`、`Attachment.onPast` → `TerminalSession` 的 `sink` 带着大小 → `SizedTerminalView.past`：先把终端排成那么大再画）。
-  SwiftTerm 的光标子视图不进自动布局（`SizedTerminalView.didAddSubview`，和 Mac App 一样：程序每画一帧都藏起、显示光标，不然每一次都让 SwiftUI 把终端这一页重新排版；remote.md「终端的视图不跟着 SwiftUI 的排版重画」）。Codex、Antigravity 的同步输出攒齐一帧再交给 SwiftTerm（`TerminalSurface.received` 经 `SyncFrames`，和 Mac App 共用一份；remote.md「同步输出」）。
+  SwiftTerm 的光标子视图不进自动布局（`SizedTerminalView.didAddSubview`，和 Mac App 一样：程序每画一帧都藏起、显示光标，不然每一次都让 SwiftUI 把终端这一页重新排版；remote.md「终端的视图不跟着 SwiftUI 的排版重画」）。Claude Code（cca 起的带着 `CLAUDE_CODE_FORCE_SYNC_OUTPUT=1`）、Codex、Antigravity 的同步输出攒齐一帧再交给 SwiftTerm（`TerminalSurface.received` 经 `SyncFrames`，和 Mac App 共用一份；remote.md「同步输出」）。
   Codex（0.174：备用屏幕、开鼠标上报、照 DEC 2026 一帧一帧画，一格滚一行）也是发滚轮。Claude Code 2.1.332 一启动就进备用屏幕、
   开鼠标上报（`?1049h`、`?1000h`、`?1002h`、`?1003h`、`?1006h`），往回翻由它自己做，SwiftTerm 在这时装的手势把拖动当成按住鼠标拖着选字，手机上就滚不动了：
   `mouseModeChanged` 不调 super，不要那个手势（2026-11-26 真机上发现）。滚轮在输入框、状态栏那几行上也滚对话记录。
@@ -294,7 +294,7 @@
     最近的那一行（往前发的都见到了再往回要：两头的混在一起，传回来的一帧分不清是哪一下的）；发了没动静（到顶、到底）过 0.5 秒或者 4 个来回就不等了，这一次拖动里
     往那一头发的不再指望（`stuck`；那头往那边又翻了就接着指望）。Claude Code 2.1.336 实测（假的 Messages API、
     伪终端里真的 Claude Code，55×40）：隔开 40 毫秒以上的一格滚一行，一次写过去的 3 格以内、隔开 50 毫秒的正好滚 3 行；一次 5 格滚 6 行，8 格滚 10–13 行，
-    33 毫秒一次的两格越滚越快；不用 DEC 2026（同步输出），一次翻页一两帧画完
+    33 毫秒一次的两格越滚越快；不用 DEC 2026（同步输出），一次翻页一两帧画完（2026-12-09 起 cca 给它 `CLAUDE_CODE_FORCE_SYNC_OUTPUT=1`，每一帧都包着：remote.md「同步输出」）
   - 跟着手指走的画面：SwiftTerm 每画好一帧，终端视图的图层（`TapLayer`）把画好的那张位图交过来（拿不到时自己照样再画一张），`ScreenWatch` 照每一行的字认出
     会挪的那一块挪了几行（画了一半的一帧不认；连着三帧认不出来是整屏换了，不盖了；没挪的一帧里只有最上面、最下面一两行原地变了的，那几行不跟着挪：
     Claude Code 停在最下面时第 0–34 行挪、35–39 行（努力程度、输入框、模式）不动，往回翻的头一下整块都挪，下一帧在第 0 行冒出钉住的那一问、第 34 行冒出
@@ -303,7 +303,7 @@
     终端的底色，到了补上），最早发的那一下过了 1.5 个来回加 0.1 秒还没传回来就不指望了（从发的时候算：提前多要的那几下比手指早到，到了头手指还没到就收住了）；
     不指望了（指望的少了）时画面已经走过去的那一截留着（`reached`：手指按着、惯性带着时画面只跟着手指走，不自己往回退；拼出来的赶上来了、手指退回拼出来的
     那一条里就不留了）；再往外像列表拉过头那样越拉越费劲（最多 2 行）；新的几行到了、松手停在整行上用临界阻尼的弹簧过去。
-    `CADisplayLink` 每秒 120 帧（ProMotion 的 iPhone 上要 Info.plist 的 `CADisableMinimumFrameDurationOnPhone`）；挪的距离对齐到像素，停在整行上时和底下
+    `CADisplayLink` 每秒 120 帧（ProMotion 的 iPhone 上要 Info.plist 的 `CADisableMinimumFrameDurationOnPhone`；主线程跟不上时降到 60，下面「帧率跟着主线程」）；挪的距离对齐到像素，停在整行上时和底下
     SwiftTerm 画的一个像素都不差，停稳了撤掉。认出过的那一块记着，同样大小的终端下一次一按下就盖上；没认出过的头一次认出来才盖上，画面先摆在那头
     翻到的地方（屏幕上正是这一帧），那头翻过了手指的（多要的、加速多翻的）手指从那儿算起（`WheelPacer.ahead`），不弹回手指那儿
   - 松手时每秒还走 150 点以上的照惯性滑（每毫秒剩 0.998，和 UIScrollView 的 `.normal` 一样），慢到每秒 30 点停；停在手指（惯性）停下的那一行：多要了的、
@@ -329,8 +329,16 @@
     换了大小以后）头一次盖上时摆在那头翻到的地方，那头多要、加速翻过了手指，又弹回手指那儿（慢慢拖起来时 1–2 行）。改成上面的走过去的留着、手指从那头翻到的
     地方算起。KitTests 的模拟里加了时不时晚到一阵的、头一次才盖上的几种，查手指按着、惯性带着时画面往回退的（原来的做法 0.8–9 行，现在不到 0.25 行）；
     调试版的统计加了 `back`（往回退得最多的几行），`ScrollCheck`、ios_kit 查它
-  - Mac App 的触控板上下滑用的是同一套：`Scroll.swift`、`ScrollVeil.swift` 由 `macos/build.sh` 编进 Mac App（惯性是系统给的，本地的回滚也盖），
-    见 remote.md「Mac 上用触控板滚动」；改这两份两边一起编、一起测（`.claude/rules/scroll.md`）
+  - 帧率跟着主线程（`FramePacer`，2026-12-09 维护者要的「降低卡顿次数」，最常觉得卡的是 iPhone 上手指拖着）：盖着的那一层照屏幕最高的帧率走，主线程跟不上
+    （这一帧离上一帧超过一帧半；开始拖的头 0.25 秒不算）1 秒里 3 次就降到稳定的 60（`CADisplayLink` 的 `preferredFrameRateRange`，这一次拖动接着用 60）：
+    每秒 120 帧里时不时掉一帧，比一直 60 帧看着更顿。降下来以后从 60 开始的拖动连着 3 次干净（没掉帧、画一帧加拼一帧都不到 5 毫秒；拼过的帧不到 3 帧的不算数）
+    再试回最高；试回又掉了的下一次要连着 6 次、12 次……最多 24 次，试成了（试的那一次没掉帧、拼过 3 帧以上）回到 3 次。每秒 95 帧以下的屏不降。CcaRemoteKit 的 `FramePacer` 记着这些（KitTests 测；
+    `drag` 另在每秒 60 帧下各拖一遍），App 的 `DragPace.swift`（Mac App 由 `macos/build.sh` 编进去）一个 App 一份，拖动开始、每一帧、拼了一帧、到此为止时告诉它
+  - 「显示拖动统计」（终端右上角的菜单，默认关；Mac 是菜单栏的「显示」）：上一次拖动平均每秒几帧、是自动的（降没降到 60）还是固定的、卡了几次（掉帧）、
+    没跟上手指几帧、画一帧 / 拼一帧最长几毫秒、来回几毫秒（`DragStats`；发版的也有，原来只有调试版的 `Roll.metrics`），iPhone 写在菜单里，Mac 写在「远程会话」页顶
+    终端的名字下面。开着时多一项「拖动帧率」：自动、固定 60、屏幕最高（关了统计就回到自动）。记在 `UserDefaults` 的 `dragStats`、`dragRate`；Android 一样（android.md「终端」）
+  - Mac App 的触控板上下滑用的是同一套：`Scroll.swift`、`ScrollVeil.swift`、`DragPace.swift` 由 `macos/build.sh` 编进 Mac App（惯性是系统给的，本地的回滚也盖），
+    见 remote.md「Mac 上用触控板滚动」；改这几份两边一起编、一起测（`.claude/rules/scroll.md`）
   终端放在 `TerminalBox`（UIScrollView）里，照会话的大小排：HELLO 说自己能缩放（标志 4），宿主说会话多大（`SIZE` → CcaRemoteKit 的 `onSize` →
   `TerminalSession.hostSize`），终端定成正好那么多列、行（一格多大照 `getOptimalFrameSize` 算，多给半个点免得 SwiftTerm 取整差一；排完马上
   `layoutIfNeeded`，之后到的输出照新的大小画）。比这块地方宽时缩小到正好放得下宽度（放不下时看最下面那一截），双指捏着放大（最大到平常的字号）、

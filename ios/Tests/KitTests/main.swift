@@ -1316,6 +1316,104 @@ do {
     ah.moved(3, now: 0.1)
     check(ah.ahead(of: 1) == 2 && ah.ahead(of: 4) == 0, "头一次盖上：那头翻过了手指 2 行；没翻到手指的是 0")
 
+    // 拖动时每秒走几帧（FramePacer）：屏幕最高；1 秒里漏了 3 帧（拖起来头 0.25 秒的不算）当场降到稳定的 60，这次 App 运行里记着；
+    // 降了以后连着 3 次干净的拖动试回去，试了又漏的下回要 6 次；60 的屏没得降；固定的两档照选的
+    let fastFrame = 1.0 / 120, lateGap = 0.02
+    func cleanDrag(_ p: inout FramePacer, at t: Double, busy: Double = 3) -> Bool {
+        p.begin(now: t)
+        for i in 1...4 {
+            p.event(busy: busy)
+            _ = p.frame(now: t + 0.3 + Double(i) * 0.1, gap: 1.0 / 60, interval: 1.0 / 60)
+        }
+        return p.end()
+    }
+    var fp = FramePacer()
+    check(fp.rate == .fast, "拖动的帧率：先照屏幕最高")
+    check(!FramePacer.missed(gap: 0.012, interval: fastFrame) && FramePacer.missed(gap: 0.013, interval: fastFrame) && !FramePacer.missed(gap: 1, interval: 0),
+          "拖动的帧率：两帧之间隔了一帧半以上才算漏了一帧")
+    fp.begin(now: 0)
+    let early = [0.1, 0.15, 0.2].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
+    let sparse = [0.5, 1.6, 2.7].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
+    check(!early.contains(true) && !sparse.contains(true) && fp.rate == .fast, "拖动的帧率：拖起来头 0.25 秒漏的不算，漏得稀（1 秒里不到 3 帧）不降")
+    let dense = [4.0, 4.3, 4.6].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
+    check(dense == [false, false, true] && fp.rate == .steady, "拖动的帧率：1 秒里漏了 3 帧当场降到稳定的 60")
+    check(!fp.end() && fp.rate == .steady, "拖动的帧率：降下来的那一次拖完了照旧是 60")
+    let ups = (0..<3).map { cleanDrag(&fp, at: 10 + Double($0) * 10) }
+    check(ups == [false, false, true] && fp.rate == .fast, "拖动的帧率：降了以后连着 3 次一帧没漏、每帧处理得够快，试回屏幕最高")
+    var slow = FramePacer()
+    slow.begin(now: 0)
+    for t in [1.0, 1.2, 1.4] { _ = slow.frame(now: t, gap: lateGap, interval: fastFrame) }
+    _ = slow.end()
+    let slowUps = [cleanDrag(&slow, at: 10), cleanDrag(&slow, at: 20, busy: 7), cleanDrag(&slow, at: 30), cleanDrag(&slow, at: 40)]
+    check(slowUps == [false, false, false, false] && slow.rate == .steady && cleanDrag(&slow, at: 50) && slow.rate == .fast,
+          "拖动的帧率：处理一帧太慢（7 毫秒）的那一次不算，重新数")
+    var idle = FramePacer()
+    idle.begin(now: 0)
+    for t in [1.0, 1.2, 1.4] { _ = idle.frame(now: t, gap: lateGap, interval: fastFrame) }
+    _ = idle.end()
+    let idleUps = [cleanDrag(&idle, at: 10), cleanDrag(&idle, at: 20)]
+    idle.begin(now: 30)
+    let neutral = idle.end()
+    check(idleUps == [false, false] && !neutral && cleanDrag(&idle, at: 40) && idle.rate == .fast,
+          "拖动的帧率：没处理过几帧的那一次（那头没翻）不算数，也不重新数")
+    fp.begin(now: 100)
+    let again = [100.5, 100.7, 100.9].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
+    _ = fp.end()
+    let six = (0..<6).map { cleanDrag(&fp, at: 200 + Double($0) * 10) }
+    check(again == [false, false, true] && six == [false, false, false, false, false, true] && fp.rate == .fast,
+          "拖动的帧率：试回去又漏了，降回 60，下回要连着 6 次")
+    fp.begin(now: 300)
+    for i in 1...4 { _ = fp.frame(now: 300.3 + Double(i) * 0.01, gap: fastFrame, interval: fastFrame) }
+    _ = fp.end()
+    fp.begin(now: 310)
+    for t in [310.5, 310.6, 310.7] { _ = fp.frame(now: t, gap: lateGap, interval: fastFrame) }
+    _ = fp.end()
+    let twelve = (0..<12).map { cleanDrag(&fp, at: 400 + Double($0) * 10) }
+    check(twelve == Array(repeating: false, count: 11) + [true] && fp.rate == .fast,
+          "拖动的帧率：试回去的那一次没处理过几帧（那头没翻）不算试成，又漏了照样翻倍（12 次）")
+    fp.begin(now: 600)
+    for i in 1...4 {
+        fp.event(busy: 3)
+        _ = fp.frame(now: 600.3 + Double(i) * 0.01, gap: fastFrame, interval: fastFrame)
+    }
+    _ = fp.end()
+    fp.begin(now: 610)
+    for t in [610.5, 610.6, 610.7] { _ = fp.frame(now: t, gap: lateGap, interval: fastFrame) }
+    _ = fp.end()
+    let three = (0..<3).map { cleanDrag(&fp, at: 700 + Double($0) * 10) }
+    check(three == [false, false, true], "拖动的帧率：试回去成了，以后再降下来照旧要 3 次")
+    var sixty = FramePacer()
+    sixty.begin(now: 0)
+    let s60 = [1.0, 1.1, 1.2, 1.3].map { sixty.frame(now: $0, gap: 0.04, interval: 1.0 / 60) }
+    check(!s60.contains(true) && sixty.rate == .fast, "拖动的帧率：屏幕本来就是 60 的没得降")
+    var fixed = FramePacer()
+    fixed.choice = .fast
+    fixed.begin(now: 0)
+    let f120 = [1.0, 1.1, 1.2, 1.3].map { fixed.frame(now: $0, gap: lateGap, interval: fastFrame) }
+    let fixedFast = !f120.contains(true) && fixed.rate == .fast && !fixed.end()
+    fixed.choice = .steady
+    check(fixedFast && fixed.rate == .steady && fixed.learned == .fast, "拖动的帧率：固定的两档照选的，不自己换")
+    var st = FramePacer()
+    let auto120 = st.stride(refresh: 120)
+    st.choice = .steady
+    let strides = [120.0, 144, 90, 60, 165].map { st.stride(refresh: $0) }
+    check(auto120 == 1 && strides == [2, 2, 1, 1, 3], "拖动的帧率：稳定的 60 在 120、144 的屏上两帧走一帧，90、60 的不降")
+    // 上一次拖动的几个数（「显示拖动统计」）：几个 App 一样的说法
+    let ds = DragStats(fps: 112, choice: .auto, rate: .fast, hitches: 3, behind: 2, drawMs: 9.43, absorbMs: 2.06, rttMs: 81.6)
+    check(ds.title == "上一次拖动：平均每秒 112 帧"
+          && ds.detail == "自动 · 卡了 3 次 · 没跟上手指 2 帧 · 画一帧最长 9.4 毫秒 · 拼一帧最长 2.1 毫秒 · 来回 82 毫秒"
+          && ds.text == ds.title + " · " + ds.detail
+          && ds.lines == ["自动 · 卡了 3 次 · 没跟上手指 2 帧", "画一帧最长 9.4 毫秒 · 拼一帧最长 2.1 毫秒", "来回 82 毫秒"], "拖动统计：说法：\(ds.text)")
+    var down = ds, fixed60 = ds, top = ds
+    down.rate = .steady
+    down.rttMs = nil
+    fixed60.choice = .steady
+    top.choice = .fast
+    check(down.detail.hasPrefix("自动，降到了 60 · ") && !down.detail.contains("来回") && fixed60.detail.hasPrefix("固定 60 · ")
+          && top.detail.hasPrefix("屏幕最高 · "), "拖动统计：降下来的、本地的回滚（没有来回）、固定的两档")
+    check(DragStats.fps(ticks: 121, seconds: 1.0) == 120 && DragStats.fps(ticks: 1, seconds: 0.5) == 0 && DragStats.fps(ticks: 30, seconds: 0.5) == 58
+          && DragStats.noneYet == "还没有拖动过", "拖动统计：平均每秒几帧")
+
     // 隔着网络拖：假的那一头 0.08 秒来回（忽长忽短；也试来回长的、中间卡一下的、时不时晚到一阵的），像 Codex（一格一行），或者像
     // Claude Code（一次多于 3 格、隔得近的加速，停了一会儿以后的头一格有时被吞，一次挪得多的分两帧画）；拼、跟、松手、到什么时候撤掉照
     // App 的做法（每一帧的先后，头一次认出会挪的那一块才盖上，holdSpeed、holdAfter、settleMax、settleCap 这几个数照 App 抄的）。手指带着
@@ -1329,10 +1427,11 @@ do {
         }
     }
     func drag(claude: Bool, plan: [(dur: Double, v: Double)], fling: Double = 0, top: Int = 400, rtt: Double = 0.08,
-              stall: (at: Double, dur: Double)? = nil, spikes: Double = 0, known: Bool = true, seed: UInt64)
+              stall: (at: Double, dur: Double)? = nil, spikes: Double = 0, known: Bool = true, hz: Double = 120, seed: UInt64)
         -> (bad: Int, moving: Int, blank: Double, rest: Int, final: Int, ended: Bool, back: Double) {
         var rng = Lcg(s: seed &* 7919 &+ 17)
-        let region = 1..<34, dt = 1.0 / 120
+        // 每一帧多长：App 照屏幕最高（120）走，主线程跟不上时降到 60（FramePacer）
+        let region = 1..<34, dt = 1.0 / hz
         var pacer = WheelPacer(rtt: 0.1, leading: true, reach: WheelPacer.reach(rows: 40))
         var follow = ScrollFollow(), tape = ScrollTape(keep: ScrollTape.keep(rows: 40))
         var writes: [(at: Double, n: Int)] = [], frames: [(at: Double, at2: Int)] = []
@@ -1556,6 +1655,20 @@ do {
             if b.spikes == 0, !b.known {
                 check(bad * 100 <= moving, "隔着网络拖（\(who)）：盖上以后跟着手指走：没跟上的 \(bad) / \(moving) 帧")
             }
+        }
+        // 主线程跟不上、降到每秒 60 帧时（FramePacer）：照样跟着手指走，松手以后那头停在手指停下的那一行
+        for plan in plans {
+            var bad = 0, moving = 0, off = 0, ended = true
+            for seed in UInt64(1)...6 {
+                let r = drag(claude: claude, plan: plan.plan, fling: plan.fling, hz: 60, seed: seed)
+                bad += r.bad
+                moving += r.moving
+                off = max(off, abs(r.final - r.rest))
+                ended = ended && r.ended
+            }
+            let tag = "\(claude ? "像 Claude Code" : "像 Codex")，\(plan.name)，每秒 60 帧"
+            check(moving > 0 && bad * 100 <= moving, "隔着网络拖（\(tag)）：跟着手指走：没跟上的 \(bad) / \(moving) 帧")
+            check(ended && off <= (claude ? 1 : 0), "隔着网络拖（\(tag)）：松手以后那头停在手指停下的那一行（差 \(off)）、停稳了")
         }
     }
 }

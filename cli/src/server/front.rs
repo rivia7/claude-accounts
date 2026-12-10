@@ -157,6 +157,8 @@ impl Front {
 
     /// 处理一条连接（在它自己的线程里）：握手、读一个请求、回、关（Py:2098-2129）。accepted 是接进来的时间：期限从它算起
     fn connection(&self, sock: TcpStream, peer: IpAddr, slot: Slot<'_>, accepted: Instant) {
+        // 关掉 Nagle：网页端的远程会话经这条连接（WebSocket）收发一小段一小段的按键、输出，不等前一段的确认（数据端口、中转都关了）
+        let _ = sock.set_nodelay(true);
         let _ = sock.set_nonblocking(false); // 有的系统上接进来的连接跟着监听的那个算不算阻塞的
         let stream = DeadlineStream::new(sock, Some(accepted + self.timing.deadline), self.timing.handshake);
         let config = match &self.tls {

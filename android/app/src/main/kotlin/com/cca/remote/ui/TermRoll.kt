@@ -1,11 +1,13 @@
 package com.cca.remote.ui
 
+import com.cca.remote.kit.FramePacer
 import com.cca.remote.kit.ScreenWatch
 import com.cca.remote.kit.ScrollFollow
 import com.cca.remote.kit.ScrollTape
 import com.cca.remote.kit.Span
 import com.cca.remote.kit.WheelPacer
 import com.cca.remote.kit.roundAway
+import com.cca.remote.model.DragPace
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -21,11 +23,11 @@ internal enum class ScrollTarget { Native, Wheel, Arrows }
  * 手指拖着、会话里的程序自己翻页（iPhone 的 SizedTerminalView「拖动」，docs/dev/ios.md「滚动」、android.md「终端」）：手指拖到哪
  * （finger，行）由 :kit 的 WheelPacer 定什么时候发几格；页面每画好一帧交来那一帧每一行的字（drew），ScreenWatch 认出整块挪了几行，
  * 那一帧里的那几行拼进 ScrollVeil（盖在会挪的那几行上），ScrollFollow 定那一层每一帧摆在哪（tick：每一帧一次，TermView 经 Choreographer
- * 叫）。松手后照惯性滑，停在手指（惯性）停下的那一行（那头翻过了的退回来），盖着的撤掉。xterm.js 自己的回滚（Native）也归这里：
+ * 叫 vsync）。松手后照惯性滑，停在手指（惯性）停下的那一行（那头翻过了的退回来），盖着的撤掉。xterm.js 自己的回滚（Native）也归这里：
  * Mac 的「本地的回滚」，页面在几个整行上画的几帧拼成一条跟着手指走（LocalFill 定让页面翻到哪一行画），停下时页面翻到停的那一行、
  * 画好了再撤掉盖着的。行数往下拖、往回看是正。不碰 android.*：手指、页面、每一帧经 Host，单元测试在 JVM 上直接调
  */
-internal class TermRoll(private val host: Host) {
+internal class TermRoll(private val host: Host, private val pace: DragPace = DragPace.shared) {
     interface Host {
         /** 现在上下拖是什么 */
         val target: ScrollTarget
@@ -50,7 +52,7 @@ internal class TermRoll(private val host: Host) {
     }
 
     /** 页面拷下的一帧：编号、每一行的字、本地的回滚那时翻到了第几行（Swift 的元组） */
-    private class Drawn(val frame: Int, val rows: List<String>, val at: Int = 0)
+    private class Drawn(val frame: Int, val rows: List<String>, val at: Int = 0, val ms: Double = 0.0)
 
     /** 认出来的会挪的那一块（屏幕上的行）、那时终端多大（Swift 的元组） */
     private class Known(val region: Span, val cols: Int, val rows: Int)
@@ -61,8 +63,8 @@ internal class TermRoll(private val host: Host) {
     }
 
     /**
-     * 一次拖动：按下到停稳（含松手后的惯性）。按下时屏幕上的那一帧算 0（iPhone 的 Roll；最后那几样是 rolled 后面的统计，iPhone 只在
-     * 调试版里有）
+     * 一次拖动：按下到停稳（含松手后的惯性）。按下时屏幕上的那一帧算 0（iPhone 的 Roll；最后那几样是统计：rolled 后面的那一串、
+     * 拖完交给 DragPace 的几个数）
      */
     private class Roll(val epoch: Int, val target: ScrollTarget, val cols: Int, val rows: Int, val cell: Double, val pacer: WheelPacer) {
         val follow = ScrollFollow()
@@ -103,6 +105,9 @@ internal class TermRoll(private val host: Host) {
         /** 页面刚拷下的一帧（下一次 tick 里处理） */
         var drawn: Drawn? = null
 
+        /** 走了几帧、头一帧在什么时候（DragPace 的平均每秒几帧） */
+        var ticks = 0
+        var firstTick = 0.0
         var frames = 0
         var shown = 0
         var stretch = 0.0
@@ -198,6 +203,45 @@ internal class TermRoll(private val host: Host) {
     var rolled: String? = null
         private set
 
+    /** Choreographer 上一次叫是什么时候；最近几次叫的间隔（秒，vsyncSeen 个，最多 VSYNC_KEEP，下一个写在 vsyncNext）、量出来的一帧多长；还要跳过几次 */
+    private var vsyncAt = Double.NaN
+    private val vsyncGaps = DoubleArray(VSYNC_KEEP)
+    private var vsyncSeen = 0
+    private var vsyncNext = 0
+    private var vsyncPeriod = Double.NaN
+    private var vsyncSkip = 0
+
+    /**
+     * Choreographer 每一帧叫一次（TermView 的 rollFrame；now：这一帧的时刻，秒；refresh：屏幕报的每秒几帧）。一帧多长照最近几次叫的
+     * 间隔里最短的那个：屏幕报的不一定是给这个 App 的（省电、系统限了帧率时 120 的屏只叫 60 次），主线程卡了的间隔只会更长。停了一会儿
+     * 再叫的这一次就走、间隔从头量（量出来以前照上回量的，没量过照屏幕报的）。降到稳定的 60 时（DragPace）隔几次走一次：120、144 的
+     * 两次走一次；走的那一次 tick
+     */
+    fun vsync(now: Double, refresh: Double) {
+        val gap = now - vsyncAt
+        vsyncAt = now
+        if (!(gap < VSYNC_STALE)) {
+            vsyncSeen = 0
+            vsyncNext = 0
+            vsyncSkip = 0
+        } else if (gap > VSYNC_MIN) {
+            vsyncGaps[vsyncNext] = gap
+            vsyncNext = (vsyncNext + 1) % VSYNC_KEEP
+            vsyncSeen = min(vsyncSeen + 1, VSYNC_KEEP)
+            var shortest = gap
+            for (i in 0 until vsyncSeen) shortest = min(shortest, vsyncGaps[i])
+            vsyncPeriod = shortest
+        }
+        if (vsyncSkip > 0) {
+            vsyncSkip -= 1
+            return
+        }
+        val period = if (vsyncPeriod.isNaN()) 1 / refresh else vsyncPeriod
+        val stride = pace.stride(1 / period)
+        vsyncSkip = stride - 1
+        tick(now, stride * period)
+    }
+
     /**
      * 手指按下：惯性停住（和列表一样）。没拖起来就松开的，停在最近的一行（letGo）。本地的回滚松了手、正往整行上靠时按下：到此为止
      * （Mac 点了终端也是），页面先翻到停的那一行，点的网址、选的字照它找
@@ -270,7 +314,7 @@ internal class TermRoll(private val host: Host) {
         if (epoch != r.epoch || r.target == ScrollTarget.Native) return
         // 按下时的那一帧还没处理：留着它，认的从它算起（之后的不顶掉）
         if (r.watch == null && r.drawn != null) return
-        r.drawn = Drawn(frame, rows)
+        r.drawn = Drawn(frame, rows, ms = ms)
         r.drawMs = max(r.drawMs, ms)
     }
 
@@ -281,7 +325,7 @@ internal class TermRoll(private val host: Host) {
     fun drewLocal(epoch: Int, frame: Int, ms: Double, at: Int, lo: Int, hi: Int, filled: Int) {
         val r = roll ?: return
         if (epoch != r.epoch || r.target != ScrollTarget.Native) return
-        r.drawn = Drawn(frame, emptyList(), at)
+        r.drawn = Drawn(frame, emptyList(), at, ms)
         r.local = lo to hi
         r.filled = max(r.filled, filled)
         r.drawMs = max(r.drawMs, ms)
@@ -317,6 +361,7 @@ internal class TermRoll(private val host: Host) {
         rolls += 1
         val r = Roll(rolls, target, g.first, g.second, host.cell, pacer)
         roll = r
+        pace.begin(now)
         r.last = now
         r.startedAt = now
         say(if (target == ScrollTarget.Native) "r$rolls 1" else "r$rolls")
@@ -348,8 +393,13 @@ internal class TermRoll(private val host: Host) {
             host.frames(false)
             return
         }
-        if (now - r.last > 1.5 * interval) r.hitches += 1
-        val dt = min(max(now - r.last, 0.0), 0.05)
+        val gap = now - r.last
+        if (FramePacer.missed(gap, interval)) r.hitches += 1
+        // 主线程跟不上屏幕最高的那一档（漏帧漏得密）：当场降到稳定的 60（vsync 照 stride 隔几次走一次）
+        pace.frame(now, gap, interval)
+        if (r.ticks == 0) r.firstTick = now
+        r.ticks += 1
+        val dt = min(max(gap, 0.0), 0.05)
         r.last = now
         // 程序不翻了（关了鼠标上报、离开了备用屏幕）、终端换了大小：到此为止，露出底下 xterm.js 画的
         val g = host.grid
@@ -516,7 +566,10 @@ internal class TermRoll(private val host: Host) {
                 }
             }
         } finally {
-            r.absorbMs = max(r.absorbMs, (System.nanoTime() - began) / 1e6)
+            // 拷它、处理它一共多久（FramePacer 看够不够快、统计里的「拼一帧最长」）
+            val ms = (System.nanoTime() - began) / 1e6
+            r.absorbMs = max(r.absorbMs, ms)
+            pace.event(d.ms + ms)
         }
     }
 
@@ -581,6 +634,10 @@ internal class TermRoll(private val host: Host) {
             leadSeen = r.pacer.leading
         }
         flush()
+        pace.end(
+            r.ticks, r.last - r.firstTick, r.hitches, r.behind, r.drawMs, r.absorbMs,
+            if (r.target == ScrollTarget.Native) null else r.pacer.rtt * 1000,
+        )
         val got = "$moved frames ${r.frames} rendered 0 veil ${r.shown} draws ${r.draws} blank ${r.blank} " + r.metrics
         rolled = got
         swipe?.let {
@@ -655,5 +712,13 @@ internal class TermRoll(private val host: Host) {
 
         /** 本地的回滚滑过了头时惯性每毫秒剩下多少：几十毫秒里停下，再弹回那一头 */
         const val EDGE_DECELERATION = 0.97
+
+        /**
+         * vsync：一帧多长照最近这么多次叫的间隔里最短的；隔这么久（秒）以上的是停了一会儿再叫的（从头量），这么短以下的不当真（屏幕最多
+         * 每秒 240 帧）
+         */
+        const val VSYNC_KEEP = 8
+        const val VSYNC_STALE = 0.05
+        const val VSYNC_MIN = 1.0 / 240
     }
 }

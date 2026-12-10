@@ -78,8 +78,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.DragStats
+import com.cca.remote.kit.FramePacer
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.Appearance
+import com.cca.remote.model.DragPace
 import com.cca.remote.model.TermUi
 import com.cca.remote.model.TerminalSession
 import kotlin.math.roundToInt
@@ -321,21 +324,33 @@ internal fun TerminalMenu(
 ) {
     var open by remember { mutableStateOf(false) }
     var keys by remember { mutableStateOf(false) }
+    var rates by remember { mutableStateOf(false) }
+    val st by model.state.collectAsState()
     // 剪贴板里有没有字（会话收图片时也看有没有图片）：打开菜单时看一次
     val pasteable = remember(open) { open && view?.canPaste == true }
     // 在分栏里第几格（不止一格时才有换位置那两项）
     val at = if (deck != null && deck.size > 1) deck.indexOfFirst { it === t } else -1
-    BackHandler(open) { if (keys) keys = false else open = false }
+    BackHandler(open) {
+        if (keys) {
+            keys = false
+        } else if (rates) {
+            rates = false
+        } else {
+            open = false
+        }
+    }
     Box {
         IconButton(
             onClick = {
                 keys = false
+                rates = false
                 open = true
             },
             modifier = Modifier.semantics {
                 contentDescription = "终端选项"
-                onClick(label = "快捷键、按键条、全屏显示、选择文字、粘贴、改成只看或可以操作、断开" + if (at >= 0) "、换位置" else "") {
+                onClick(label = "快捷键、按键条、全屏显示、选择文字、粘贴、改成只看或可以操作、断开、拖动统计" + if (at >= 0) "、换位置" else "") {
                     keys = false
+                    rates = false
                     open = true
                     true
                 }
@@ -346,6 +361,14 @@ internal fun TerminalMenu(
                 ShortcutItems(ui.session.info.tool, titled = false) {
                     open = false
                     view?.press(it)
+                }
+            } else if (rates) {
+                // 「拖动帧率」那一层（iPhone 的 Picker）：选着的打勾
+                for (c in FramePacer.Choice.entries) {
+                    MenuRow(c.title, Glyph.Clock, checked = c == st.dragRate) {
+                        open = false
+                        model.setDragRate(c)
+                    }
                 }
             } else {
                 if (!t.readOnly && ui.isOpen && view != null) {
@@ -385,6 +408,17 @@ internal fun TerminalMenu(
                 if (ui.isOpen) {
                     HorizontalDivider(thickness = 0.5.dp)
                     MenuRow(if (ui.direct) "局域网直连" else "经服务器中转", if (ui.direct) Glyph.Wifi else Glyph.Server, enabled = false) {}
+                }
+                // 拖动的统计（默认关，iPhone 的 DragStatsItems）：开着时写着上一次拖动的几个数（DragPace），还能固定「拖动帧率」
+                HorizontalDivider(thickness = 0.5.dp)
+                MenuRow("显示拖动统计", Glyph.Gauge, checked = st.dragStats) {
+                    open = false
+                    model.setDragStats(!st.dragStats)
+                }
+                if (st.dragStats) {
+                    MenuRow("拖动帧率", Glyph.Clock, sub = st.dragRate.title, more = true) { rates = true }
+                    val s by DragPace.shared.last.collectAsState()
+                    MenuRow(s?.title ?: DragStats.NONE_YET, Glyph.ChartBar, sub = s?.lines?.joinToString("\n"), enabled = false) {}
                 }
                 if (deck != null && at >= 0) {
                     HorizontalDivider(thickness = 0.5.dp)

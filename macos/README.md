@@ -218,8 +218,8 @@ Sources/CcaApp/        SwiftUI + AppKit：入口和生命周期（CcaApp）、�
                        UsageCard：用量；WeeklyUsage：每周用量的图（一排竖着的用量条）；CostSection：折合金额的一节和柱状图（CostBarChart）；SlotChart：按时间排的柱状图的骨架（每周用量、折合金额共用）和纵轴那一栏（AxisColumn）；APIKeySection：API key 那一行和第三方 API 账号的一节；RouteSection：线路与出口检测；DevicesSection：连着哪些设备）、用量统计（UsageStatsPage）、折合金额（CostStats）、分流页和分流图（RoutingPage）、菜单栏（MenuBarContent）、对话框和弹层（Prompter）、
                        可见性（Visibility）、颜色和小部件（Format）、玻璃和内容层的组件、版心和两栏（Glass）、新手引导（Guide）、外观和设置窗口（Appearance）、调试版的截图模式（Snapshot）和触控板上下滑的端到端（ScrollCheck）、
                        远程会话（RemoteSessionsPage：列表、已配对的机器、接入会话时的终端；TerminalSurface：SwiftTerm 的视图，App 里只有它 import SwiftTerm；
-                       触控板上下滑用和 iOS App 共用的 ios/CcaRemoteKit 的 Scroll.swift、ios/App/Terminal/ScrollVeil.swift，同步输出攒齐一帧再交的
-                       ios/App/Terminal/SyncFrames.swift 也是共用的，build.sh 编进来）
+                       触控板上下滑用和 iOS App 共用的 ios/CcaRemoteKit 的 Scroll.swift、ios/App/Terminal/ScrollVeil.swift、拖动的帧率和统计
+                       ios/App/Terminal/DragPace.swift，同步输出攒齐一帧再交的 ios/App/Terminal/SyncFrames.swift 也是共用的，build.sh 编进来）
 Vendor/SwiftTerm/      终端的显示（MIT，上游的源码原样放着，单独编成一个模块；来历和更新的办法见里面的 README.md）
 Tests/ContractTests/   契约测试
 Tests/Fixtures/        手写的样例（假数据：US-A…US-D、HK-A、192.0.2.10、203.0.113.x、example.com）

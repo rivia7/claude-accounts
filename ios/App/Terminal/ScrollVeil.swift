@@ -23,6 +23,8 @@ final class ScrollVeil {
     private let cell: CGFloat
     private var scale: CGFloat = 1
     private(set) var region: Range<Int> = 0..<0
+    /// 上一次摆在哪（show 每一帧都调：没变就不再摆）
+    private var placed: (position: Double, origin: CGPoint, width: CGFloat, region: Range<Int>, scale: CGFloat)?
 
     init(cell: CGFloat, keep: Int, background: CGColor) {
         self.cell = cell
@@ -65,6 +67,8 @@ final class ScrollVeil {
     /// 摆在 position（行）：屏幕上的第 r 行（region 里的）露出的是第 r - position 行。origin：终端视图的 bounds 原点（UIScrollView
     /// 滚过的距离；Mac 上是 0），width：终端多宽
     func show(_ position: Double, origin: CGPoint, width: CGFloat) {
+        if let p = placed, p.position == position, p.origin == origin, p.width == width, p.region == region, p.scale == scale { return }
+        placed = (position, origin, width, region, scale)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let top = CGFloat(region.lowerBound) * cell

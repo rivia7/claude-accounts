@@ -144,6 +144,7 @@ struct TerminalMenu: View {
                     Label(session.direct ? "局域网直连" : "经服务器中转", systemImage: session.direct ? "wifi" : "server.rack")
                 }
             }
+            DragStatsItems()
             // iPad 分栏里不止一格：和前一格、后一格对调（按住标题栏拖到另一格上也行）
             if inDeck, model.terminals.count > 1, let i = model.terminals.firstIndex(where: { $0 === session }) {
                 Section {
@@ -157,7 +158,7 @@ struct TerminalMenu: View {
             Image(systemName: "ellipsis.circle")
         }
         .accessibilityLabel("终端选项")
-        .accessibilityHint(inDeck && model.terminals.count > 1 ? "快捷键、按键条、全屏显示、改成只看或可以操作、断开、换位置" : "快捷键、按键条、全屏显示、改成只看或可以操作、断开")
+        .accessibilityHint(inDeck && model.terminals.count > 1 ? "快捷键、按键条、全屏显示、改成只看或可以操作、断开、拖动统计、换位置" : "快捷键、按键条、全屏显示、改成只看或可以操作、断开、拖动统计")
     }
 
     /// 一组快捷键：一项一行，下面一行小字是键（和工具自己的提示里的写法一样）
@@ -166,6 +167,39 @@ struct TerminalMenu: View {
             Button { session.sendKey(s.key) } label: {
                 Text(s.title)
                 Text(s.key.label)
+            }
+        }
+    }
+}
+
+/// 终端菜单里拖动的统计（DragPace，默认关）：「显示拖动统计」打勾；开着时写着上一次拖动的几个数（DragStats，一行一项），还能固定
+/// 「拖动帧率」（关着时照自动）。和 Mac App 的「显示」菜单、Android 终端的菜单一样的说法
+struct DragStatsItems: View {
+    private let pace = DragPace.shared
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { pace.showStats }, set: { pace.showStats = $0 })) {
+                Label("显示拖动统计", systemImage: "gauge.with.dots.needle.50percent")
+            }
+            if pace.showStats {
+                Picker(selection: Binding(get: { pace.choice }, set: { pace.choice = $0 })) {
+                    ForEach(FramePacer.Choice.allCases, id: \.self) { c in
+                        Text(c.title).tag(c)
+                    }
+                } label: {
+                    Label("拖动帧率", systemImage: "clock")
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        if pace.showStats {
+            if let s = pace.last {
+                Section(s.title) {
+                    ForEach(s.lines, id: \.self) { Text($0) }
+                }
+            } else {
+                Section { Text(DragStats.noneYet) }
             }
         }
     }

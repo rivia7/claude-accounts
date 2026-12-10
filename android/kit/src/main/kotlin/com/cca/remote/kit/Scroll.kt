@@ -9,9 +9,11 @@
 // - ScrollTape：传回来的几帧拼成的一条（按行号记着每一截是哪几行），App 照它摆图
 // - ScrollFollow：盖在会挪的那几行上的那一层每一帧摆在哪：一直跟着手指走，还有几行在路上时先走过去（没到的几行露出终端的底色，
 //   到了补上）；拼出来的那一条到头了、那头翻不动了就像列表拉过头那样只再走一小段，用弹簧收回来；松手以后停在整行上
+// - FramePacer：盖着的那一层每秒走几帧：屏幕最高，主线程跟不上时降到稳定的 60；DragStats：上一次拖动的几个数（「显示拖动统计」）
 // 为什么这样做、Claude Code 实测的数见 docs/dev/ios.md「滚动」
 package com.cca.remote.kit
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
@@ -702,5 +704,190 @@ class ScrollFollow {
          * （KitTests 和它编在一起）；guest 是另一个模块，这里公开
          */
         fun pull(x: Double): Double = (1 - 1 / (x * 0.55 / stretch + 1)) * stretch
+    }
+}
+
+/**
+ * 拖动时盖着的那一层每秒走几帧（Swift 的 FramePacer，docs/dev/ios.md「滚动」）。屏幕给得了 120 的先照屏幕最高的走，跟手；拖着时 span 秒里
+ * 漏了 missesDown 帧（两帧之间隔了一帧半以上：主线程忙不过来）当场降到稳定的每秒 60 帧，这次 App 运行里记着；降了以后连着 cleanUp 次拖动
+ * 一帧没漏、每画好一帧处理得够快（busyUp 毫秒以内）再试回去，试了又漏的下回要的次数翻倍（最多 cleanMax）。「显示拖动统计」开着时可以
+ * 固定（choice）。这里只定什么时候换档，换档本身（隔几帧走一帧：stride）在 App 里
+ */
+class FramePacer {
+    /** 「拖动帧率」：自动、固定 60、屏幕最高（raw 是存在设置里的，和 Swift 的 rawValue 一样） */
+    enum class Choice(val raw: String) {
+        Auto("auto"),
+        Steady("steady"),
+        Fast("fast"),
+        ;
+
+        val title: String
+            get() = when (this) {
+                Auto -> "自动"
+                Steady -> "固定 60"
+                Fast -> "屏幕最高"
+            }
+
+        companion object {
+            /** 存着的认不出（没存过）照自动 */
+            fun of(raw: String?): Choice = entries.firstOrNull { it.raw == raw } ?: Auto
+        }
+    }
+
+    /** 照哪一档走：屏幕最高、稳定的每秒 60 帧 */
+    enum class Rate { Fast, Steady }
+
+    var choice = Choice.Auto
+
+    /** 自动时照哪一档（这次 App 运行里记着） */
+    var learned = Rate.Fast
+        private set
+    private var clean = 0
+    private var need = CLEAN_UP
+    private var probing = false
+
+    // 这一次拖动的：什么时候拖起来的、那时是不是已经降了，漏了的几帧（什么时候）、一共几帧，处理了几帧、最慢的那一帧几毫秒
+    private var began = 0.0
+    private var steadyAtBegin = false
+    private val hits = ArrayList<Double>()
+    private var misses = 0
+    private var events = 0
+    private var busy = 0.0
+
+    /** 现在照哪一档 */
+    val rate: Rate
+        get() = when (choice) {
+            Choice.Auto -> learned
+            Choice.Steady -> Rate.Steady
+            Choice.Fast -> Rate.Fast
+        }
+
+    /** 拖起来了（now：秒） */
+    fun begin(now: Double) {
+        began = now
+        steadyAtBegin = rate == Rate.Steady
+        hits.clear()
+        misses = 0
+        events = 0
+        busy = 0.0
+    }
+
+    /** 每一帧一次：离上一帧 gap 秒，这一帧该是 interval 秒。true：刚降了档 */
+    fun frame(now: Double, gap: Double, interval: Double): Boolean {
+        if (!missed(gap, interval) || now - began <= WARMUP) return false
+        misses += 1
+        if (choice != Choice.Auto || learned != Rate.Fast || interval >= FAST_FRAME) return false
+        hits.add(now)
+        hits.removeAll { now - it > SPAN }
+        if (hits.size < MISSES_DOWN) return false
+        learned = Rate.Steady
+        clean = 0
+        if (probing) {
+            need = min(need * 2, CLEAN_MAX)
+            probing = false
+        }
+        return true
+    }
+
+    /** 画好的一帧处理完了：拷它、拼进盖着的那一层一共 ms 毫秒 */
+    fun event(ms: Double) {
+        events += 1
+        busy = max(busy, ms)
+    }
+
+    /** 这一次拖动到此为止。true：换回了屏幕最高（下一次拖动照它） */
+    fun end(): Boolean {
+        if (choice != Choice.Auto) return false
+        if (learned == Rate.Fast) {
+            // 试回来的这一次一帧没漏、处理过几帧（那头翻了）：试成了；没处理过几帧的不算数，下一次接着试
+            if (probing && misses == 0 && events >= EVENTS_UP) {
+                probing = false
+                need = CLEAN_UP
+            }
+            return false
+        }
+        // 拖着拖着降下来的那一次不算；漏了、有一帧处理得慢的重新数，没处理过几帧的（那头没翻）不算数
+        if (!steadyAtBegin) return false
+        if (misses > 0 || busy > BUSY_UP) {
+            clean = 0
+        } else if (events >= EVENTS_UP) {
+            clean += 1
+        }
+        if (clean < need) return false
+        learned = Rate.Fast
+        clean = 0
+        probing = true
+        return true
+    }
+
+    /** 屏幕每秒 refresh 帧时隔几帧走一帧（稳定的 60：120、144 的屏两帧走一帧；90 的不降） */
+    fun stride(refresh: Double): Int =
+        if (rate == Rate.Steady && refresh * FAST_FRAME > 1) max(1, roundAway(refresh / 60).toInt()) else 1
+
+    companion object {
+        /** 两帧之间隔了这么多帧以上算漏了一帧（统计里「卡了几次」也照它数） */
+        const val MISS_AT = 1.5
+
+        /** 拖起来以后这么久（秒）漏的不算：按下时的那一帧 */
+        const val WARMUP = 0.25
+
+        /** SPAN 秒里漏了 MISSES_DOWN 帧就降 */
+        const val SPAN = 1.0
+        const val MISSES_DOWN = 3
+
+        /** 一帧短于这么多秒（屏幕快过每秒 95 帧）才有得降 */
+        const val FAST_FRAME = 1.0 / 95
+
+        /** 降了以后：连着几次拖动一帧没漏、至少处理了 EVENTS_UP 帧、每帧最多 BUSY_UP 毫秒，试回屏幕最高；试了又漏的下回翻倍，最多 CLEAN_MAX 次 */
+        const val CLEAN_UP = 3
+        const val CLEAN_MAX = 24
+        const val EVENTS_UP = 3
+        const val BUSY_UP = 5.0
+
+        /** 离上一帧 gap 秒、这一帧该是 interval 秒：漏了一帧没有 */
+        fun missed(gap: Double, interval: Double): Boolean = interval > 0 && gap > MISS_AT * interval
+    }
+}
+
+/**
+ * 上一次拖动的几个数（Swift 的 DragStats）：「显示拖动统计」开着时终端的菜单里写着（几个 App 一样的说法）。drawMs 是页面拷一帧
+ * （iPhone 是 SwiftTerm 画一帧），rttMs 是估出来的来回（本地的回滚没有）
+ */
+data class DragStats(
+    val fps: Int,
+    val choice: FramePacer.Choice,
+    val rate: FramePacer.Rate,
+    val hitches: Int,
+    val behind: Int,
+    val drawMs: Double,
+    val absorbMs: Double,
+    val rttMs: Double?,
+) {
+    val title: String get() = "上一次拖动：平均每秒 ${fps} 帧"
+
+    /** 几行（终端的菜单里一行一项）：照哪一档、卡了几次、没跟上手指的几帧；画一帧、拼一帧最长几毫秒；估出来的来回 */
+    val lines: List<String>
+        get() {
+            val mode = if (choice == FramePacer.Choice.Auto) (if (rate == FramePacer.Rate.Steady) "自动，降到了 60" else "自动") else choice.title
+            val l = arrayListOf(
+                "$mode · 卡了 ${hitches} 次 · 没跟上手指 ${behind} 帧",
+                "画一帧最长 " + String.format(Locale.ROOT, "%.1f", drawMs) + " 毫秒 · 拼一帧最长 " +
+                    String.format(Locale.ROOT, "%.1f", absorbMs) + " 毫秒",
+            )
+            rttMs?.let { l.add("来回 " + String.format(Locale.ROOT, "%.0f", it) + " 毫秒") }
+            return l
+        }
+
+    val detail: String get() = lines.joinToString(" · ")
+
+    /** 写成一行 */
+    val text: String get() = "$title · $detail"
+
+    companion object {
+        /** 还没拖过时写这一句 */
+        const val NONE_YET = "还没有拖动过"
+
+        /** 一次拖动走了 ticks 帧、从头一帧到最后一帧 seconds 秒：平均每秒几帧（不到两帧的是 0） */
+        fun fps(ticks: Int, seconds: Double): Int = if (ticks >= 2 && seconds > 0) roundAway((ticks - 1) / seconds).toInt() else 0
     }
 }

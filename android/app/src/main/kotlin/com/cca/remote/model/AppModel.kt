@@ -5,6 +5,7 @@ import com.cca.remote.kit.AccountStatus
 import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
+import com.cca.remote.kit.FramePacer
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.ImagePaste
@@ -161,6 +162,12 @@ data class AppState(
      * 方向键、Esc、Tab、回车）；关掉以后和以前一样，要了键盘、软键盘出来了（或者接着实体键盘）才有（TermInput.keyBar）
      */
     val keysPinned: Boolean = true,
+    /**
+     * 「显示拖动统计」（终端的菜单里，默认关，记着；iPhone 的 DragPace.showStats）：开着时菜单里写着上一次拖动的几个数（DragPace.last），
+     * 还能固定「拖动帧率」（dragRate，记着；关着时照自动）
+     */
+    val dragStats: Boolean = false,
+    val dragRate: FramePacer.Choice = FramePacer.Choice.Auto,
     /** 这个 App 的版本（BuildConfig.VERSION_NAME）：和配对的电脑说的新版本比（appUpdate） */
     val appVersion: String = "",
     /** 点过「以后再说」的那个新版本（记在设置里）：会话列表上面不再提示它，有更新的再提示 */
@@ -408,9 +415,12 @@ class AppModel(
                 accountTeam = AccountShelf.TeamPick.of(prefs.get(ACCOUNT_TEAM)), accountLayout = AccountLayout.of(prefs.get(ACCOUNT_LAYOUT)),
                 deckCells = prefs.get(DECK_CELLS)?.toIntOrNull()?.takeIf { it in DECK_CHOICES } ?: 2,
                 keysPinned = prefs.get(KEYS_PINNED) != "0",
+                dragStats = prefs.get(DRAG_STATS) == "1",
+                dragRate = FramePacer.Choice.of(prefs.get(DRAG_RATE)),
             ),
         )
         state = mutable.asStateFlow()
+        paceDrags()
     }
 
     /** 新手引导（新手教程、更新了什么、提示卡片）：弹着时 AppState.guideOpen；演示模式里另一份，只记在内存里（switchBackend） */
@@ -444,7 +454,7 @@ class AppModel(
                 tab = it.tab, costDays = it.costDays, costScope = it.costScope, costSessionOrder = it.costSessionOrder, accountTool = it.accountTool,
                 accountPlan = it.accountPlan,
                 accountTeam = it.accountTeam, accountLayout = it.accountLayout, wide = it.wide, deckCells = it.deckCells,
-                keysPinned = it.keysPinned,
+                keysPinned = it.keysPinned, dragStats = it.dragStats, dragRate = it.dragRate,
             )
         }
         updatePolling()
@@ -1580,6 +1590,26 @@ class AppModel(
         mutable.update { it.copy(keysPinned = on) }
     }
 
+    /** 「显示拖动统计」开、关（终端的菜单里）：记着；关着时拖动的帧率照自动 */
+    fun setDragStats(on: Boolean) {
+        prefs.set(DRAG_STATS, if (on) "1" else "0")
+        mutable.update { it.copy(dragStats = on) }
+        paceDrags()
+    }
+
+    /** 「拖动帧率」（显示拖动统计时，终端的菜单里）：记着 */
+    fun setDragRate(c: FramePacer.Choice) {
+        prefs.set(DRAG_RATE, c.raw)
+        mutable.update { it.copy(dragRate = c) }
+        paceDrags()
+    }
+
+    /** 拖动的帧率照设置定（DragPace：显示统计时照选的，关着时照自动） */
+    private fun paceDrags() {
+        val s = state.value
+        DragPace.shared.choice = if (s.dragStats) s.dragRate else FramePacer.Choice.Auto
+    }
+
     // ---- 提示
 
     /** 底下浮出一句提示：5 秒后自己消失 */
@@ -1701,6 +1731,8 @@ class AppModel(
         const val TAB = "tab"
         const val DECK_CELLS = "deckCells"
         const val KEYS_PINNED = "keysPinned"
+        const val DRAG_STATS = "dragStats"
+        const val DRAG_RATE = "dragRate"
 
         /** 分栏里最多同时显示几个终端可以选的（iPhone 的 deckChoices） */
         val DECK_CHOICES = listOf(1, 2, 4)
