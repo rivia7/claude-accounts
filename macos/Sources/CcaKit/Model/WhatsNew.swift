@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.20", title: "远程会话的终端拖起来更顺", points: [
+            .init(symbol: "film",
+                  text: "cca 起的 Claude Code 每一帧都用同步输出包着，Mac、iPhone、Android 的 App 攒齐一帧再画，不再露出画了一半的屏幕；Codex、Antigravity 本来就这样。"),
+            .init(symbol: "hand.draw",
+                  text: "触控板上下滑、手机上手指拖动时先照屏幕最高的帧率走；一秒里漏了几帧，就自动降到稳定的每秒 60 帧，过一阵再试着升上去。"),
+            .init(symbol: "gauge.with.dots.needle.50percent",
+                  text: "「显示」菜单里新加「显示拖动统计」，默认关：页顶写着上一次滑动平均每秒几帧、卡了几次，还能把「拖动帧率」固定成 60 或屏幕最高。"),
+            .init(symbol: "iphone",
+                  text: "手机上这两项在终端的菜单里。iPhone 和网页端的连接不再把小段的数据攒一会儿才发，打字、回显更及时；网页端要等 Team 的服务器更新以后才有。"),
+        ]),
         ReleaseNote(version: "4.0.19", title: "多账号协作：一个会话带着几个账号一起干活", points: [
             .init(symbol: "person.3",
                   text: "cca swarm 让一个 Claude Code 或 Codex 的会话当领队，用你圈定的几个账号（Claude、ChatGPT、Gemini 都行）各开一个队员，在各自的 worktree 里并行干活。"),

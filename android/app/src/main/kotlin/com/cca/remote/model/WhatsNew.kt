@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.20",
+            title = "远程会话的终端拖起来更顺",
+            points = listOf(
+                CardPoint(Glyph.HandTap, "手指拖动终端时先照屏幕最高的帧率走；一秒里漏了几帧，就自动降到稳定的每秒 60 帧，过一阵再试着升上去。平板分栏里两格同时拖，各算各的。"),
+                CardPoint(Glyph.Gauge, "终端的菜单里新加「显示拖动统计」，默认关：写着上一次拖动平均每秒几帧、卡了几次，还能把「拖动帧率」固定成 60 或屏幕最高。"),
+                CardPoint(Glyph.Terminal, "终端攒齐一帧再画，不再露出画了一半的屏幕：Codex、Antigravity 的会话现在就这样，电脑上的 cca 更新到 4.0.20 以后 Claude Code 的会话也一样。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.19",
             title = "看得到电脑上的多账号协作",
             points = listOf(

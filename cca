@@ -57,8 +57,8 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-VERSION="4.0.19"
-ANDROID_APP="4.0.19"  # Android 上的 cca App 最近一次改动的那一版（正式版的号；改了 android/ 里进安装包的东西就改成要发的那一版，release.sh 查）：
+VERSION="4.0.20"
+ANDROID_APP="4.0.20"  # Android 上的 cca App 最近一次改动的那一版（正式版的号；改了 android/ 里进安装包的东西就改成要发的那一版，release.sh 查）：
                       # 配对的手机上的 App 比它旧时提示有新版本（docs/dev/android.md「新版本的提示」）
 UPDATE_REPO="https://github.com/rivia7/claude-accounts"
 PRIVATE_REPO="https://github.com/rivia7/cca"   # 私有版的发布：私有仓库，要能读它的 GitHub 令牌（cca update private；docs/dev/release.md「私有版」）

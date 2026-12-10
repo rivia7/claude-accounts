@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 44, date: "12 月 10 日", title: "远程会话的终端拖起来更顺", points: [
+            .init(symbol: "hand.draw", text: "手指拖动终端时先照屏幕最高的帧率走；一秒里漏了几帧，就自动降到稳定的每秒 60 帧，过一阵再试着升上去。iPad 分栏里两格同时拖，各算各的。"),
+            .init(symbol: "gauge.with.dots.needle.50percent", text: "终端的菜单里新加「显示拖动统计」，默认关：写着上一次拖动平均每秒几帧、卡了几次，还能把「拖动帧率」固定成 60 或屏幕最高。"),
+            .init(symbol: "desktopcomputer", text: "打的字不再在连接里攒一会儿才发。电脑上的 cca 更新到 4.0.20 以后，Claude Code 的会话每一帧都攒齐了再画，不再露出画了一半的屏幕。"),
+        ], art: "sessions"),
         ReleaseNote(n: 43, date: "12 月 10 日", title: "看得到电脑上的多账号协作", points: [
             .init(symbol: "person.3", text: "电脑上用 cca swarm 开的协作，在会话列表里排成一组：领队在前，队员跟在后面，写着各自这一轮在干活、做完了还是在等你。调整会话的先后时，一次协作整组一起挪。"),
             .init(symbol: "list.bullet.rectangle", text: "领队那一行长按或者右滑有「看板」：派的活、每个队员的结果、判别器的建议都在上面，只能看。电脑的菜单里有「判别器」，能改哪类活先交给哪个模型。"),
