@@ -1317,87 +1317,136 @@ do {
     check(ah.ahead(of: 1) == 2 && ah.ahead(of: 4) == 0, "头一次盖上：那头翻过了手指 2 行；没翻到手指的是 0")
 
     // 拖动时每秒走几帧（FramePacer）：屏幕最高；1 秒里漏了 3 帧（拖起来头 0.25 秒的不算）当场降到稳定的 60，这次 App 运行里记着；
-    // 降了以后连着 3 次干净的拖动试回去，试了又漏的下回要 6 次；60 的屏没得降；固定的两档照选的
+    // 降了以后连着 3 次干净的拖动试回去，试了又漏的下回要 6 次；处理得慢的连着 24 次一帧没漏也试一次；60、100 的屏没得降；固定的两档
+    // 照选的；每一次拖动的几个数各是各的（两格同时拖）
     let fastFrame = 1.0 / 120, lateGap = 0.02
-    func cleanDrag(_ p: inout FramePacer, at t: Double, busy: Double = 3) -> Bool {
-        p.begin(now: t)
+    func cleanDrag(_ p: inout FramePacer, at t: Double, busy: Double = 3) -> FramePacer.Rate {
+        var d = p.begin(now: t)
         for i in 1...4 {
-            p.event(busy: busy)
-            _ = p.frame(now: t + 0.3 + Double(i) * 0.1, gap: 1.0 / 60, interval: 1.0 / 60)
+            d.event(draw: busy, absorb: 0)
+            _ = p.frame(&d, now: t + 0.3 + Double(i) * 0.1, gap: 1.0 / 60, interval: 1.0 / 60)
         }
-        return p.end()
+        _ = p.end(d, behind: 0, rttMs: nil)
+        return p.rate
+    }
+    // 照屏幕最高拖（t 拖起来）、在 times 这几刻各卡了一下：每一帧 frame 交回来的
+    func lateDrag(_ p: inout FramePacer, at t: Double, _ times: [Double]) -> [Bool] {
+        var d = p.begin(now: t)
+        let r = times.map { p.frame(&d, now: $0, gap: lateGap, interval: fastFrame) }
+        _ = p.end(d, behind: 0, rttMs: nil)
+        return r
     }
     var fp = FramePacer()
     check(fp.rate == .fast, "拖动的帧率：先照屏幕最高")
     check(!FramePacer.missed(gap: 0.012, interval: fastFrame) && FramePacer.missed(gap: 0.013, interval: fastFrame) && !FramePacer.missed(gap: 1, interval: 0),
           "拖动的帧率：两帧之间隔了一帧半以上才算漏了一帧")
-    fp.begin(now: 0)
-    let early = [0.1, 0.15, 0.2].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
-    let sparse = [0.5, 1.6, 2.7].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
-    check(!early.contains(true) && !sparse.contains(true) && fp.rate == .fast, "拖动的帧率：拖起来头 0.25 秒漏的不算，漏得稀（1 秒里不到 3 帧）不降")
-    let dense = [4.0, 4.3, 4.6].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
-    check(dense == [false, false, true] && fp.rate == .steady, "拖动的帧率：1 秒里漏了 3 帧当场降到稳定的 60")
-    check(!fp.end() && fp.rate == .steady, "拖动的帧率：降下来的那一次拖完了照旧是 60")
+    var fd = fp.begin(now: 0)
+    let early = [0.1, 0.15, 0.2].map { fp.frame(&fd, now: $0, gap: lateGap, interval: fastFrame) }
+    let sparse = [0.5, 1.6, 2.7].map { fp.frame(&fd, now: $0, gap: lateGap, interval: fastFrame) }
+    check(!early.contains(true) && !sparse.contains(true) && fp.rate == .fast && fd.hitches == 3,
+          "拖动的帧率：拖起来头 0.25 秒漏的不算（统计里也不算），漏得稀（1 秒里不到 3 帧）不降")
+    let dense = [4.0, 4.3, 4.6].map { fp.frame(&fd, now: $0, gap: lateGap, interval: fastFrame) }
+    check(dense == [false, false, true] && fp.rate == .steady && fd.rate == .steady, "拖动的帧率：1 秒里漏了 3 帧当场降到稳定的 60")
+    check(fp.end(fd, behind: 0, rttMs: nil).rate == .steady && fp.rate == .steady, "拖动的帧率：降下来的那一次拖完了照旧是 60")
     let ups = (0..<3).map { cleanDrag(&fp, at: 10 + Double($0) * 10) }
-    check(ups == [false, false, true] && fp.rate == .fast, "拖动的帧率：降了以后连着 3 次一帧没漏、每帧处理得够快，试回屏幕最高")
+    check(ups == [.steady, .steady, .fast], "拖动的帧率：降了以后连着 3 次一帧没漏、每帧处理得够快，试回屏幕最高")
     var slow = FramePacer()
-    slow.begin(now: 0)
-    for t in [1.0, 1.2, 1.4] { _ = slow.frame(now: t, gap: lateGap, interval: fastFrame) }
-    _ = slow.end()
+    _ = lateDrag(&slow, at: 0, [1.0, 1.2, 1.4])
     let slowUps = [cleanDrag(&slow, at: 10), cleanDrag(&slow, at: 20, busy: 7), cleanDrag(&slow, at: 30), cleanDrag(&slow, at: 40)]
-    check(slowUps == [false, false, false, false] && slow.rate == .steady && cleanDrag(&slow, at: 50) && slow.rate == .fast,
-          "拖动的帧率：处理一帧太慢（7 毫秒）的那一次不算，重新数")
+    check(slowUps == [.steady, .steady, .steady, .steady] && cleanDrag(&slow, at: 50) == .fast, "拖动的帧率：处理一帧太慢（7 毫秒）的那一次不算，重新数")
     var idle = FramePacer()
-    idle.begin(now: 0)
-    for t in [1.0, 1.2, 1.4] { _ = idle.frame(now: t, gap: lateGap, interval: fastFrame) }
-    _ = idle.end()
+    _ = lateDrag(&idle, at: 0, [1.0, 1.2, 1.4])
     let idleUps = [cleanDrag(&idle, at: 10), cleanDrag(&idle, at: 20)]
-    idle.begin(now: 30)
-    let neutral = idle.end()
-    check(idleUps == [false, false] && !neutral && cleanDrag(&idle, at: 40) && idle.rate == .fast,
+    let untouched = idle.begin(now: 30)
+    _ = idle.end(untouched, behind: 0, rttMs: nil)
+    let neutral = idle.rate
+    check(idleUps == [.steady, .steady] && neutral == .steady && cleanDrag(&idle, at: 40) == .fast,
           "拖动的帧率：没处理过几帧的那一次（那头没翻）不算数，也不重新数")
-    fp.begin(now: 100)
-    let again = [100.5, 100.7, 100.9].map { fp.frame(now: $0, gap: lateGap, interval: fastFrame) }
-    _ = fp.end()
+    let again = lateDrag(&fp, at: 100, [100.5, 100.7, 100.9])
     let six = (0..<6).map { cleanDrag(&fp, at: 200 + Double($0) * 10) }
-    check(again == [false, false, true] && six == [false, false, false, false, false, true] && fp.rate == .fast,
-          "拖动的帧率：试回去又漏了，降回 60，下回要连着 6 次")
-    fp.begin(now: 300)
-    for i in 1...4 { _ = fp.frame(now: 300.3 + Double(i) * 0.01, gap: fastFrame, interval: fastFrame) }
-    _ = fp.end()
-    fp.begin(now: 310)
-    for t in [310.5, 310.6, 310.7] { _ = fp.frame(now: t, gap: lateGap, interval: fastFrame) }
-    _ = fp.end()
+    check(again == [false, false, true] && six == Array(repeating: .steady, count: 5) + [.fast], "拖动的帧率：试回去又漏了，降回 60，下回要连着 6 次")
+    var shy = fp.begin(now: 300)
+    for i in 1...4 { _ = fp.frame(&shy, now: 300.3 + Double(i) * 0.01, gap: fastFrame, interval: fastFrame) }
+    _ = fp.end(shy, behind: 0, rttMs: nil)
+    _ = lateDrag(&fp, at: 310, [310.5, 310.6, 310.7])
     let twelve = (0..<12).map { cleanDrag(&fp, at: 400 + Double($0) * 10) }
-    check(twelve == Array(repeating: false, count: 11) + [true] && fp.rate == .fast,
-          "拖动的帧率：试回去的那一次没处理过几帧（那头没翻）不算试成，又漏了照样翻倍（12 次）")
-    fp.begin(now: 600)
+    check(twelve == Array(repeating: .steady, count: 11) + [.fast], "拖动的帧率：试回去的那一次没处理过几帧（那头没翻）不算试成，又漏了照样翻倍（12 次）")
+    var good = fp.begin(now: 600)
     for i in 1...4 {
-        fp.event(busy: 3)
-        _ = fp.frame(now: 600.3 + Double(i) * 0.01, gap: fastFrame, interval: fastFrame)
+        good.event(draw: 3, absorb: 0)
+        _ = fp.frame(&good, now: 600.3 + Double(i) * 0.01, gap: fastFrame, interval: fastFrame)
     }
-    _ = fp.end()
-    fp.begin(now: 610)
-    for t in [610.5, 610.6, 610.7] { _ = fp.frame(now: t, gap: lateGap, interval: fastFrame) }
-    _ = fp.end()
+    _ = fp.end(good, behind: 0, rttMs: nil)
+    _ = lateDrag(&fp, at: 610, [610.5, 610.6, 610.7])
     let three = (0..<3).map { cleanDrag(&fp, at: 700 + Double($0) * 10) }
-    check(three == [false, false, true], "拖动的帧率：试回去成了，以后再降下来照旧要 3 次")
-    var sixty = FramePacer()
-    sixty.begin(now: 0)
-    let s60 = [1.0, 1.1, 1.2, 1.3].map { sixty.frame(now: $0, gap: 0.04, interval: 1.0 / 60) }
-    check(!s60.contains(true) && sixty.rate == .fast, "拖动的帧率：屏幕本来就是 60 的没得降")
+    check(three == [.steady, .steady, .fast], "拖动的帧率：试回去成了，以后再降下来照旧要 3 次")
+    // 处理一帧一直慢（大窗口的 Mac 上整屏画一帧五毫秒以上）：不算干净的，可一帧没漏的连着 24 次也试一次，不会一直是 60（漏了的重新数）
+    var big = FramePacer()
+    _ = lateDrag(&big, at: 0, [1.0, 1.2, 1.4])
+    let heavy12 = (0..<12).map { cleanDrag(&big, at: 10 + Double($0) * 10, busy: 9) }
+    var missed60 = big.begin(now: 200)
+    for i in 1...4 {
+        missed60.event(draw: 9, absorb: 0)
+        _ = big.frame(&missed60, now: 200.3 + Double(i) * 0.1, gap: i == 2 ? 0.04 : 1.0 / 60, interval: 1.0 / 60)
+    }
+    _ = big.end(missed60, behind: 0, rttMs: nil)
+    let heavy24 = (0..<24).map { cleanDrag(&big, at: 300 + Double($0) * 10, busy: 9) }
+    check(heavy12 == Array(repeating: .steady, count: 12) && missed60.hitches == 1 && heavy24 == Array(repeating: .steady, count: 23) + [.fast],
+          "拖动的帧率：处理一帧一直慢（大窗口的 Mac）的不算干净，可一帧没漏的连着 24 次也试一次（漏了的重新数）")
+    var sixty = FramePacer(), hundred = FramePacer()
+    var s6 = sixty.begin(now: 0), h1 = hundred.begin(now: 0)
+    let s60 = [1.0, 1.1, 1.2, 1.3].map { sixty.frame(&s6, now: $0, gap: 0.04, interval: 1.0 / 60) }
+    let h100 = [1.0, 1.1, 1.2, 1.3].map { hundred.frame(&h1, now: $0, gap: 0.02, interval: 0.01) }
+    check(!s60.contains(true) && sixty.rate == .fast && !h100.contains(true) && hundred.rate == .fast && h1.hitches == 4,
+          "拖动的帧率：屏幕本来就是 60、100 的没得降（100 的降下来是 50），卡了照样数")
     var fixed = FramePacer()
     fixed.choice = .fast
-    fixed.begin(now: 0)
-    let f120 = [1.0, 1.1, 1.2, 1.3].map { fixed.frame(now: $0, gap: lateGap, interval: fastFrame) }
-    let fixedFast = !f120.contains(true) && fixed.rate == .fast && !fixed.end()
+    var pinned = fixed.begin(now: 0)
+    let f120 = [1.0, 1.1, 1.2, 1.3].map { fixed.frame(&pinned, now: $0, gap: lateGap, interval: fastFrame) }
+    let fixedFast = !f120.contains(true) && fixed.end(pinned, behind: 0, rttMs: nil).rate == .fast && fixed.rate == .fast
     fixed.choice = .steady
     check(fixedFast && fixed.rate == .steady && fixed.learned == .fast, "拖动的帧率：固定的两档照选的，不自己换")
-    var st = FramePacer()
-    let auto120 = st.stride(refresh: 120)
-    st.choice = .steady
-    let strides = [120.0, 144, 90, 60, 165].map { st.stride(refresh: $0) }
-    check(auto120 == 1 && strides == [2, 2, 1, 1, 3], "拖动的帧率：稳定的 60 在 120、144 的屏上两帧走一帧，90、60 的不降")
+    // 一次拖动的几个数：头一帧离按下 0.05 秒（按下时当场画、拼了一张），往后每秒 120 帧，中间卡了一下
+    var sp = FramePacer()
+    var sd = sp.begin(now: 0)
+    sd.drew(4.2)
+    sd.drew(6.5)
+    sd.event(draw: 4.2, absorb: 1.1)
+    sd.event(draw: 6.5, absorb: 0.4)
+    for k in 1...121 { _ = sp.frame(&sd, now: Double(k) / 120, gap: k == 1 ? 0.05 : k == 61 ? lateGap : fastFrame, interval: fastFrame) }
+    let ss = sp.end(sd, behind: 2, rttMs: 80)
+    check(ss == DragStats(fps: 120, choice: .auto, rate: .fast, hitches: 1, behind: 2, drawMs: 6.5, absorbMs: 1.1, rttMs: 80) && sp.rate == .fast,
+          "拖动的帧率：一次拖动的几个数在这一次里数：头 0.25 秒卡的不算，画一帧、拼一帧各取最长，平均每秒几帧照头一帧到最后一帧：\(ss.text)")
+    // 两格同时拖（iPad、平板的分栏）：几时换档共用，几个数各是各的
+    var two = FramePacer()
+    var paneA = two.begin(now: 0)
+    let aFirst = [1.0, 1.2].map { two.frame(&paneA, now: $0, gap: lateGap, interval: fastFrame) }
+    var paneB = two.begin(now: 1.25)
+    let aThird = two.frame(&paneA, now: 1.4, gap: lateGap, interval: fastFrame)
+    let bFollows = two.frame(&paneB, now: 1.41, gap: fastFrame, interval: fastFrame)
+    check(aFirst == [false, false] && aThird && bFollows && paneB.rate == .steady && paneA.hitches == 3 && paneB.hitches == 0 && paneB.ticks == 1,
+          "拖动的帧率：两格同时拖各数各的，一格拖起来不清掉另一格数着的；一格降了另一格下一帧跟着降")
+    _ = two.end(paneA, behind: 0, rttMs: nil)
+    _ = two.end(paneB, behind: 0, rttMs: nil)
+    let twoUps = (0..<2).map { cleanDrag(&two, at: 10 + Double($0) * 10) }
+    var paneC = two.begin(now: 40), paneD = two.begin(now: 40.05)
+    for i in 1...4 {
+        paneC.event(draw: 3, absorb: 0)
+        paneD.event(draw: 3, absorb: 0)
+        _ = two.frame(&paneC, now: 40.3 + Double(i) * 0.1, gap: 1.0 / 60, interval: 1.0 / 60)
+        _ = two.frame(&paneD, now: 40.35 + Double(i) * 0.1, gap: 1.0 / 60, interval: 1.0 / 60)
+    }
+    _ = two.end(paneC, behind: 0, rttMs: nil)
+    let probed = two.rate
+    let stillSixty = two.end(paneD, behind: 0, rttMs: nil).rate
+    let failed = lateDrag(&two, at: 50, [50.5, 50.6, 50.7])
+    let sixAgain = (0..<6).map { cleanDrag(&two, at: 60 + Double($0) * 10) }
+    check(twoUps == [.steady, .steady] && probed == .fast && stillSixty == .steady && failed == [false, false, true]
+          && sixAgain == Array(repeating: .steady, count: 5) + [.fast], "拖动的帧率：试回去时另一格还在照 60 拖，它拖完不算试成（这一次又漏了照样翻倍）")
+    let auto120 = FramePacer.stride(.fast, refresh: 120)
+    let strides = [120.0, 119.6, 144, 165, 180, 240, 100, 90, 60].map { FramePacer.stride(.steady, refresh: $0) }
+    check(auto120 == 1 && strides == [2, 2, 2, 2, 3, 4, 1, 1, 1],
+          "拖动的帧率：稳定的 60 不低于每秒 58 帧：120、144、165 的屏两帧走一帧，180 的三帧，240 的四帧，100、90、60 的不降")
     // 上一次拖动的几个数（「显示拖动统计」）：几个 App 一样的说法
     let ds = DragStats(fps: 112, choice: .auto, rate: .fast, hitches: 3, behind: 2, drawMs: 9.43, absorbMs: 2.06, rttMs: 81.6)
     check(ds.title == "上一次拖动：平均每秒 112 帧"

@@ -377,106 +377,164 @@ internal fun scrollChecks() {
     check(ah.ahead(1.0) == 2.0 && ah.ahead(4.0) == 0.0, "头一次盖上：那头翻过了手指 2 行；没翻到手指的是 0")
 
     // 拖动时每秒走几帧（FramePacer）：屏幕最高；1 秒里漏了 3 帧（拖起来头 0.25 秒的不算）当场降到稳定的 60，这次 App 运行里记着；
-    // 降了以后连着 3 次干净的拖动试回去，试了又漏的下回要 6 次；60 的屏没得降；固定的两档照选的
+    // 降了以后连着 3 次干净的拖动试回去，试了又漏的下回要 6 次；处理得慢的连着 24 次一帧没漏也试一次；60、100 的屏没得降；固定的两档
+    // 照选的；每一次拖动的几个数各是各的（两格同时拖）
     val fastFrame = 1.0 / 120
     val lateGap = 0.02
+    val steadyRate = FramePacer.Rate.Steady
+    val fastRate = FramePacer.Rate.Fast
 
-    fun cleanDrag(p: FramePacer, t: Double, busy: Double = 3.0): Boolean {
-        p.begin(t)
+    fun cleanDrag(p: FramePacer, t: Double, busy: Double = 3.0): FramePacer.Rate {
+        val d = p.begin(t)
         for (i in 1..4) {
-            p.event(busy)
-            p.frame(t + 0.3 + i * 0.1, 1.0 / 60, 1.0 / 60)
+            d.event(busy, 0.0)
+            p.frame(d, t + 0.3 + i * 0.1, 1.0 / 60, 1.0 / 60)
         }
-        return p.end()
+        p.end(d, 0, null)
+        return p.rate
+    }
+
+    // 照屏幕最高拖（t 拖起来）、在 times 这几刻各卡了一下：每一帧 frame 交回来的
+    fun lateDrag(p: FramePacer, t: Double, times: List<Double>): List<Boolean> {
+        val d = p.begin(t)
+        val r = times.map { p.frame(d, it, lateGap, fastFrame) }
+        p.end(d, 0, null)
+        return r
     }
     val fp = FramePacer()
-    check(fp.rate == FramePacer.Rate.Fast, "拖动的帧率：先照屏幕最高")
+    check(fp.rate == fastRate, "拖动的帧率：先照屏幕最高")
     check(
         !FramePacer.missed(0.012, fastFrame) && FramePacer.missed(0.013, fastFrame) && !FramePacer.missed(1.0, 0.0),
         "拖动的帧率：两帧之间隔了一帧半以上才算漏了一帧",
     )
-    fp.begin(0.0)
-    val early = listOf(0.1, 0.15, 0.2).map { fp.frame(it, lateGap, fastFrame) }
-    val sparse = listOf(0.5, 1.6, 2.7).map { fp.frame(it, lateGap, fastFrame) }
+    val fd = fp.begin(0.0)
+    val early = listOf(0.1, 0.15, 0.2).map { fp.frame(fd, it, lateGap, fastFrame) }
+    val sparse = listOf(0.5, 1.6, 2.7).map { fp.frame(fd, it, lateGap, fastFrame) }
     check(
-        !early.contains(true) && !sparse.contains(true) && fp.rate == FramePacer.Rate.Fast,
-        "拖动的帧率：拖起来头 0.25 秒漏的不算，漏得稀（1 秒里不到 3 帧）不降",
+        !early.contains(true) && !sparse.contains(true) && fp.rate == fastRate && fd.hitches == 3,
+        "拖动的帧率：拖起来头 0.25 秒漏的不算（统计里也不算），漏得稀（1 秒里不到 3 帧）不降",
     )
-    val dense = listOf(4.0, 4.3, 4.6).map { fp.frame(it, lateGap, fastFrame) }
-    check(dense == listOf(false, false, true) && fp.rate == FramePacer.Rate.Steady, "拖动的帧率：1 秒里漏了 3 帧当场降到稳定的 60")
-    check(!fp.end() && fp.rate == FramePacer.Rate.Steady, "拖动的帧率：降下来的那一次拖完了照旧是 60")
+    val dense = listOf(4.0, 4.3, 4.6).map { fp.frame(fd, it, lateGap, fastFrame) }
+    check(dense == listOf(false, false, true) && fp.rate == steadyRate && fd.rate == steadyRate, "拖动的帧率：1 秒里漏了 3 帧当场降到稳定的 60")
+    check(fp.end(fd, 0, null).rate == steadyRate && fp.rate == steadyRate, "拖动的帧率：降下来的那一次拖完了照旧是 60")
     val ups = (0 until 3).map { cleanDrag(fp, 10.0 + it * 10) }
-    check(ups == listOf(false, false, true) && fp.rate == FramePacer.Rate.Fast, "拖动的帧率：降了以后连着 3 次一帧没漏、每帧处理得够快，试回屏幕最高")
+    check(ups == listOf(steadyRate, steadyRate, fastRate), "拖动的帧率：降了以后连着 3 次一帧没漏、每帧处理得够快，试回屏幕最高")
     val slow = FramePacer()
-    slow.begin(0.0)
-    for (t in listOf(1.0, 1.2, 1.4)) slow.frame(t, lateGap, fastFrame)
-    slow.end()
+    lateDrag(slow, 0.0, listOf(1.0, 1.2, 1.4))
     val slowUps = listOf(cleanDrag(slow, 10.0), cleanDrag(slow, 20.0, busy = 7.0), cleanDrag(slow, 30.0), cleanDrag(slow, 40.0))
-    check(
-        slowUps == listOf(false, false, false, false) && slow.rate == FramePacer.Rate.Steady && cleanDrag(slow, 50.0) &&
-            slow.rate == FramePacer.Rate.Fast,
-        "拖动的帧率：处理一帧太慢（7 毫秒）的那一次不算，重新数",
-    )
+    check(slowUps == List(4) { steadyRate } && cleanDrag(slow, 50.0) == fastRate, "拖动的帧率：处理一帧太慢（7 毫秒）的那一次不算，重新数")
     val idle = FramePacer()
-    idle.begin(0.0)
-    for (t in listOf(1.0, 1.2, 1.4)) idle.frame(t, lateGap, fastFrame)
-    idle.end()
+    lateDrag(idle, 0.0, listOf(1.0, 1.2, 1.4))
     val idleUps = listOf(cleanDrag(idle, 10.0), cleanDrag(idle, 20.0))
-    idle.begin(30.0)
-    val neutral = idle.end()
+    val untouched = idle.begin(30.0)
+    idle.end(untouched, 0, null)
+    val neutral = idle.rate
     check(
-        idleUps == listOf(false, false) && !neutral && cleanDrag(idle, 40.0) && idle.rate == FramePacer.Rate.Fast,
+        idleUps == listOf(steadyRate, steadyRate) && neutral == steadyRate && cleanDrag(idle, 40.0) == fastRate,
         "拖动的帧率：没处理过几帧的那一次（那头没翻）不算数，也不重新数",
     )
-    fp.begin(100.0)
-    val again = listOf(100.5, 100.7, 100.9).map { fp.frame(it, lateGap, fastFrame) }
-    fp.end()
+    val again = lateDrag(fp, 100.0, listOf(100.5, 100.7, 100.9))
     val six = (0 until 6).map { cleanDrag(fp, 200.0 + it * 10) }
-    check(
-        again == listOf(false, false, true) && six == listOf(false, false, false, false, false, true) && fp.rate == FramePacer.Rate.Fast,
-        "拖动的帧率：试回去又漏了，降回 60，下回要连着 6 次",
-    )
-    fp.begin(300.0)
-    for (i in 1..4) fp.frame(300.3 + i * 0.01, fastFrame, fastFrame)
-    fp.end()
-    fp.begin(310.0)
-    for (t in listOf(310.5, 310.6, 310.7)) fp.frame(t, lateGap, fastFrame)
-    fp.end()
+    check(again == listOf(false, false, true) && six == List(5) { steadyRate } + fastRate, "拖动的帧率：试回去又漏了，降回 60，下回要连着 6 次")
+    val shy = fp.begin(300.0)
+    for (i in 1..4) fp.frame(shy, 300.3 + i * 0.01, fastFrame, fastFrame)
+    fp.end(shy, 0, null)
+    lateDrag(fp, 310.0, listOf(310.5, 310.6, 310.7))
     val twelve = (0 until 12).map { cleanDrag(fp, 400.0 + it * 10) }
-    check(
-        twelve == List(11) { false } + true && fp.rate == FramePacer.Rate.Fast,
-        "拖动的帧率：试回去的那一次没处理过几帧（那头没翻）不算试成，又漏了照样翻倍（12 次）",
-    )
-    fp.begin(600.0)
+    check(twelve == List(11) { steadyRate } + fastRate, "拖动的帧率：试回去的那一次没处理过几帧（那头没翻）不算试成，又漏了照样翻倍（12 次）")
+    val good = fp.begin(600.0)
     for (i in 1..4) {
-        fp.event(3.0)
-        fp.frame(600.3 + i * 0.01, fastFrame, fastFrame)
+        good.event(3.0, 0.0)
+        fp.frame(good, 600.3 + i * 0.01, fastFrame, fastFrame)
     }
-    fp.end()
-    fp.begin(610.0)
-    for (t in listOf(610.5, 610.6, 610.7)) fp.frame(t, lateGap, fastFrame)
-    fp.end()
+    fp.end(good, 0, null)
+    lateDrag(fp, 610.0, listOf(610.5, 610.6, 610.7))
     val three = (0 until 3).map { cleanDrag(fp, 700.0 + it * 10) }
-    check(three == listOf(false, false, true), "拖动的帧率：试回去成了，以后再降下来照旧要 3 次")
+    check(three == listOf(steadyRate, steadyRate, fastRate), "拖动的帧率：试回去成了，以后再降下来照旧要 3 次")
+    // 处理一帧一直慢（大窗口的 Mac 上整屏画一帧五毫秒以上）：不算干净的，可一帧没漏的连着 24 次也试一次，不会一直是 60（漏了的重新数）
+    val big = FramePacer()
+    lateDrag(big, 0.0, listOf(1.0, 1.2, 1.4))
+    val heavy12 = (0 until 12).map { cleanDrag(big, 10.0 + it * 10, busy = 9.0) }
+    val missed60 = big.begin(200.0)
+    for (i in 1..4) {
+        missed60.event(9.0, 0.0)
+        big.frame(missed60, 200.3 + i * 0.1, if (i == 2) 0.04 else 1.0 / 60, 1.0 / 60)
+    }
+    big.end(missed60, 0, null)
+    val heavy24 = (0 until 24).map { cleanDrag(big, 300.0 + it * 10, busy = 9.0) }
+    check(
+        heavy12 == List(12) { steadyRate } && missed60.hitches == 1 && heavy24 == List(23) { steadyRate } + fastRate,
+        "拖动的帧率：处理一帧一直慢（大窗口的 Mac）的不算干净，可一帧没漏的连着 24 次也试一次（漏了的重新数）",
+    )
     val sixty = FramePacer()
-    sixty.begin(0.0)
-    val s60 = listOf(1.0, 1.1, 1.2, 1.3).map { sixty.frame(it, 0.04, 1.0 / 60) }
-    check(!s60.contains(true) && sixty.rate == FramePacer.Rate.Fast, "拖动的帧率：屏幕本来就是 60 的没得降")
+    val hundred = FramePacer()
+    val s6 = sixty.begin(0.0)
+    val h1 = hundred.begin(0.0)
+    val s60 = listOf(1.0, 1.1, 1.2, 1.3).map { sixty.frame(s6, it, 0.04, 1.0 / 60) }
+    val h100 = listOf(1.0, 1.1, 1.2, 1.3).map { hundred.frame(h1, it, 0.02, 0.01) }
+    check(
+        !s60.contains(true) && sixty.rate == fastRate && !h100.contains(true) && hundred.rate == fastRate && h1.hitches == 4,
+        "拖动的帧率：屏幕本来就是 60、100 的没得降（100 的降下来是 50），卡了照样数",
+    )
     val fixed = FramePacer()
     fixed.choice = FramePacer.Choice.Fast
-    fixed.begin(0.0)
-    val f120 = listOf(1.0, 1.1, 1.2, 1.3).map { fixed.frame(it, lateGap, fastFrame) }
-    val fixedFast = !f120.contains(true) && fixed.rate == FramePacer.Rate.Fast && !fixed.end()
+    val pinned = fixed.begin(0.0)
+    val f120 = listOf(1.0, 1.1, 1.2, 1.3).map { fixed.frame(pinned, it, lateGap, fastFrame) }
+    val fixedFast = !f120.contains(true) && fixed.end(pinned, 0, null).rate == fastRate && fixed.rate == fastRate
     fixed.choice = FramePacer.Choice.Steady
+    check(fixedFast && fixed.rate == steadyRate && fixed.learned == fastRate, "拖动的帧率：固定的两档照选的，不自己换")
+    // 一次拖动的几个数：头一帧离按下 0.05 秒（按下时当场画、拼了一张），往后每秒 120 帧，中间卡了一下
+    val sp = FramePacer()
+    val sd = sp.begin(0.0)
+    sd.drew(4.2)
+    sd.drew(6.5)
+    sd.event(4.2, 1.1)
+    sd.event(6.5, 0.4)
+    for (k in 1..121) sp.frame(sd, k / 120.0, if (k == 1) 0.05 else if (k == 61) lateGap else fastFrame, fastFrame)
+    val ss = sp.end(sd, 2, 80.0)
     check(
-        fixedFast && fixed.rate == FramePacer.Rate.Steady && fixed.learned == FramePacer.Rate.Fast,
-        "拖动的帧率：固定的两档照选的，不自己换",
+        ss == DragStats(120, FramePacer.Choice.Auto, fastRate, 1, 2, 6.5, 1.1, 80.0) && sp.rate == fastRate,
+        "拖动的帧率：一次拖动的几个数在这一次里数：头 0.25 秒卡的不算，画一帧、拼一帧各取最长，平均每秒几帧照头一帧到最后一帧：${ss.text}",
     )
-    val st = FramePacer()
-    val auto120 = st.stride(120.0)
-    st.choice = FramePacer.Choice.Steady
-    val strides = listOf(120.0, 144.0, 90.0, 60.0, 165.0).map { st.stride(it) }
-    check(auto120 == 1 && strides == listOf(2, 2, 1, 1, 3), "拖动的帧率：稳定的 60 在 120、144 的屏上两帧走一帧，90、60 的不降")
+    // 两格同时拖（iPad、平板的分栏）：几时换档共用，几个数各是各的
+    val two = FramePacer()
+    val paneA = two.begin(0.0)
+    val aFirst = listOf(1.0, 1.2).map { two.frame(paneA, it, lateGap, fastFrame) }
+    val paneB = two.begin(1.25)
+    val aThird = two.frame(paneA, 1.4, lateGap, fastFrame)
+    val bFollows = two.frame(paneB, 1.41, fastFrame, fastFrame)
+    check(
+        aFirst == listOf(false, false) && aThird && bFollows && paneB.rate == steadyRate && paneA.hitches == 3 && paneB.hitches == 0 &&
+            paneB.ticks == 1,
+        "拖动的帧率：两格同时拖各数各的，一格拖起来不清掉另一格数着的；一格降了另一格下一帧跟着降",
+    )
+    two.end(paneA, 0, null)
+    two.end(paneB, 0, null)
+    val twoUps = (0 until 2).map { cleanDrag(two, 10.0 + it * 10) }
+    val paneC = two.begin(40.0)
+    val paneD = two.begin(40.05)
+    for (i in 1..4) {
+        paneC.event(3.0, 0.0)
+        paneD.event(3.0, 0.0)
+        two.frame(paneC, 40.3 + i * 0.1, 1.0 / 60, 1.0 / 60)
+        two.frame(paneD, 40.35 + i * 0.1, 1.0 / 60, 1.0 / 60)
+    }
+    two.end(paneC, 0, null)
+    val probed = two.rate
+    val stillSixty = two.end(paneD, 0, null).rate
+    val failed = lateDrag(two, 50.0, listOf(50.5, 50.6, 50.7))
+    val sixAgain = (0 until 6).map { cleanDrag(two, 60.0 + it * 10) }
+    check(
+        twoUps == listOf(steadyRate, steadyRate) && probed == fastRate && stillSixty == steadyRate && failed == listOf(false, false, true) &&
+            sixAgain == List(5) { steadyRate } + fastRate,
+        "拖动的帧率：试回去时另一格还在照 60 拖，它拖完不算试成（这一次又漏了照样翻倍）",
+    )
+    val auto120 = FramePacer.stride(fastRate, 120.0)
+    val strides = listOf(120.0, 119.6, 144.0, 165.0, 180.0, 240.0, 100.0, 90.0, 60.0).map { FramePacer.stride(steadyRate, it) }
+    check(
+        auto120 == 1 && strides == listOf(2, 2, 2, 2, 3, 4, 1, 1, 1),
+        "拖动的帧率：稳定的 60 不低于每秒 58 帧：120、144、165 的屏两帧走一帧，180 的三帧，240 的四帧，100、90、60 的不降",
+    )
     // 上一次拖动的几个数（「显示拖动统计」）：几个 App 一样的说法
     val ds = DragStats(112, FramePacer.Choice.Auto, FramePacer.Rate.Fast, 3, 2, 9.43, 2.06, 81.6)
     check(

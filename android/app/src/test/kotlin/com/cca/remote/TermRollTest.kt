@@ -455,14 +455,11 @@ class TermRollTest {
         f.roll.testSwipe(24.0, 0.8, 0.0, 400f, 300f, f.now, {}, { done = it })
         repeat(36) { f.step() }
         assertEquals(FramePacer.Rate.Fast, pace.rate)
-        assertEquals(1, pace.stride(120.0))
         repeat(3) {
             f.stall(2)
             f.step()
         }
         assertEquals(FramePacer.Rate.Steady, pace.rate)
-        assertEquals(2, pace.stride(120.0))
-        assertEquals(1, pace.stride(60.0))
         val rolled = f.run()
         assertEquals(rolled, done)
         val s = checkNotNull(pace.last.value)
@@ -496,6 +493,39 @@ class TermRollTest {
         f.run(gap = 1.0 / 120, refresh = 120.0)
         val s = checkNotNull(pace.last.value)
         assertTrue(s.text, s.hitches == 0 && s.fps in 55..62 && s.rate == FramePacer.Rate.Steady)
+        // 每秒 100 帧的屏：隔一次走一次只剩 50，不降，每次都走
+        f.now += 1.0
+        f.roll.testSwipe(24.0, 0.8, 0.0, 400f, 300f, f.now, {}, {})
+        f.run(gap = 1.0 / 100, refresh = 100.0)
+        val h = checkNotNull(pace.last.value)
+        assertTrue(h.text, h.hitches == 0 && h.fps in 95..101)
+    }
+
+    @Test
+    fun twoTerminalsCountApart() {
+        // 平板的分栏里两格同时拖（iPad 也是）：几时换档几个终端共用，每一次拖动的几个数各是各的。一格卡了两次以后另一格拖起来，不把前一格
+        // 数着的清掉（这一格再卡一次就降）；另一格下一帧跟着降、往后隔一次走一次。拖完各记各的：卡了几次只算自己的
+        val pace = DragPace()
+        val a = Fake(0.03, pace)
+        val b = Fake(0.03, pace)
+        val got = HashMap<String, DragStats>()
+        a.roll.testSwipe(24.0, 0.8, 0.0, 400f, 300f, a.now, {}, { got["a"] = checkNotNull(pace.last.value) })
+        repeat(36) { a.step(refresh = 120.0) }
+        repeat(2) {
+            a.stall(2)
+            a.step(refresh = 120.0)
+        }
+        b.now = a.now
+        b.roll.testSwipe(24.0, 0.8, 0.0, 400f, 300f, b.now, {}, { got["b"] = checkNotNull(pace.last.value) })
+        a.stall(2)
+        a.step(refresh = 120.0)
+        assertEquals(FramePacer.Rate.Steady, pace.rate)
+        b.run(refresh = 120.0)
+        a.run(refresh = 120.0)
+        val sa = checkNotNull(got["a"])
+        val sb = checkNotNull(got["b"])
+        assertTrue(sa.text, sa.hitches == 3 && sa.rate == FramePacer.Rate.Steady)
+        assertTrue(sb.text, sb.hitches == 0 && sb.rate == FramePacer.Rate.Steady && sb.fps in 55..65)
     }
 
     @Test

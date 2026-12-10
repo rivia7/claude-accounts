@@ -710,8 +710,10 @@ class ScrollFollow {
 /**
  * 拖动时盖着的那一层每秒走几帧（Swift 的 FramePacer，docs/dev/ios.md「滚动」）。屏幕给得了 120 的先照屏幕最高的走，跟手；拖着时 span 秒里
  * 漏了 missesDown 帧（两帧之间隔了一帧半以上：主线程忙不过来）当场降到稳定的每秒 60 帧，这次 App 运行里记着；降了以后连着 cleanUp 次拖动
- * 一帧没漏、每画好一帧处理得够快（busyUp 毫秒以内）再试回去，试了又漏的下回要的次数翻倍（最多 cleanMax）。「显示拖动统计」开着时可以
- * 固定（choice）。这里只定什么时候换档，换档本身（隔几帧走一帧：stride）在 App 里
+ * 一帧没漏、每画好一帧处理得够快（busyUp 毫秒以内）再试回去，试了又漏的下回要的次数翻倍（最多 cleanMax）；处理得慢的连着 cleanMax 次
+ * 一帧没漏也试一次，不会降了一次就一直是 60。「显示拖动统计」开着时可以固定（choice）。学到的那一档几个终端共用（这里）；每一次拖动的
+ * 几个数各是各的（Drag：平板的分栏里两格可以同时拖），拖完交回来定下一次照哪一档、出统计。这里只定什么时候换档，换档本身（隔几帧走一帧：
+ * stride）在 App 里
  */
 class FramePacer {
     /** 「拖动帧率」：自动、固定 60、屏幕最高（raw 是存在设置里的，和 Swift 的 rawValue 一样） */
@@ -737,24 +739,62 @@ class FramePacer {
     /** 照哪一档走：屏幕最高、稳定的每秒 60 帧 */
     enum class Rate { Fast, Steady }
 
+    /** 一次拖动（按下到停稳，含松手后的惯性）的几个数：每一次拖动一份，拖动的那一头拿着（begin 给，每一帧 frame 数，拖完交给 end） */
+    class Drag internal constructor(internal val began: Double, rate: Rate) {
+        /** 拖起来时是不是已经降了 */
+        internal val steadyAtBegin = rate == Rate.Steady
+
+        /** 这一次照哪一档走：拖着时只会降（自己漏得密，或者别的终端降了） */
+        var rate = rate
+            internal set
+
+        /** 走了几帧，头一帧、最后一帧在什么时候（平均每秒几帧） */
+        var ticks = 0
+            internal set
+        internal var first = 0.0
+        internal var last = 0.0
+
+        /** 卡了几次：拖起来 WARMUP 秒以后两帧之间隔了一帧半以上的（换档、统计照同一个数）；照屏幕最高走时最近 SPAN 秒里卡的那几帧在什么时候 */
+        var hitches = 0
+            internal set
+        internal val hits = ArrayList<Double>()
+
+        /** 处理了几帧、最慢的那一帧画加拼一共几毫秒 */
+        internal var events = 0
+        internal var busy = 0.0
+
+        /** 画一帧、拼一帧最长几毫秒（统计；Android 的画是页面拷一帧） */
+        var drawMs = 0.0
+            private set
+        var absorbMs = 0.0
+            private set
+
+        /** 画好了一帧（iPhone、Mac：SwiftTerm 画；Android：页面拷），花了 ms 毫秒 */
+        fun drew(ms: Double) {
+            drawMs = max(drawMs, ms)
+        }
+
+        /** 画好的一帧处理完了：画它 draw 毫秒、拷图拼进盖着的那一层 absorb 毫秒 */
+        fun event(draw: Double, absorb: Double) {
+            events += 1
+            busy = max(busy, draw + absorb)
+            absorbMs = max(absorbMs, absorb)
+        }
+    }
+
     var choice = Choice.Auto
 
-    /** 自动时照哪一档（这次 App 运行里记着） */
+    /** 自动时照哪一档（这次 App 运行里记着，几个终端共用） */
     var learned = Rate.Fast
         private set
+
+    // 降了以后：连着几次干净的、几次一帧没漏的（处理得慢的也算），要连着几次干净的；正在试回去
     private var clean = 0
+    private var quiet = 0
     private var need = CLEAN_UP
     private var probing = false
 
-    // 这一次拖动的：什么时候拖起来的、那时是不是已经降了，漏了的几帧（什么时候）、一共几帧，处理了几帧、最慢的那一帧几毫秒
-    private var began = 0.0
-    private var steadyAtBegin = false
-    private val hits = ArrayList<Double>()
-    private var misses = 0
-    private var events = 0
-    private var busy = 0.0
-
-    /** 现在照哪一档 */
+    /** 现在照哪一档（新拖起来的照它） */
     val rate: Rate
         get() = when (choice) {
             Choice.Auto -> learned
@@ -762,83 +802,97 @@ class FramePacer {
             Choice.Fast -> Rate.Fast
         }
 
-    /** 拖起来了（now：秒） */
-    fun begin(now: Double) {
-        began = now
-        steadyAtBegin = rate == Rate.Steady
-        hits.clear()
-        misses = 0
-        events = 0
-        busy = 0.0
+    /** 拖起来了（now：秒）：这一次拖动的几个数从这里起 */
+    fun begin(now: Double): Drag = Drag(now, rate)
+
+    /** 这一次拖动走了一帧：离上一帧 gap 秒，这一帧该是 interval 秒。true：这一次拖动刚降到稳定的 60（自己漏得密，或者别的终端刚降了），App 跟着换档 */
+    fun frame(d: Drag, now: Double, gap: Double, interval: Double): Boolean {
+        if (d.ticks == 0) d.first = now
+        d.ticks += 1
+        d.last = now
+        if (missed(gap, interval) && now - d.began > WARMUP) {
+            d.hitches += 1
+            if (choice == Choice.Auto && learned == Rate.Fast && d.rate == Rate.Fast && interval < FAST_FRAME) {
+                d.hits.add(now)
+                d.hits.removeAll { now - it > SPAN }
+                if (d.hits.size >= MISSES_DOWN) stepDown()
+            }
+        }
+        if (d.rate != Rate.Fast || rate != Rate.Steady) return false
+        d.rate = Rate.Steady
+        return true
     }
 
-    /** 每一帧一次：离上一帧 gap 秒，这一帧该是 interval 秒。true：刚降了档 */
-    fun frame(now: Double, gap: Double, interval: Double): Boolean {
-        if (!missed(gap, interval) || now - began <= WARMUP) return false
-        misses += 1
-        if (choice != Choice.Auto || learned != Rate.Fast || interval >= FAST_FRAME) return false
-        hits.add(now)
-        hits.removeAll { now - it > SPAN }
-        if (hits.size < MISSES_DOWN) return false
+    private fun stepDown() {
         learned = Rate.Steady
         clean = 0
+        quiet = 0
         if (probing) {
             need = min(need * 2, CLEAN_MAX)
             probing = false
         }
-        return true
     }
 
-    /** 画好的一帧处理完了：拷它、拼进盖着的那一层一共 ms 毫秒 */
-    fun event(ms: Double) {
-        events += 1
-        busy = max(busy, ms)
+    /** 这一次拖动到此为止：交出统计（behind：手指带着走的几帧里没跟上的；rttMs：估出来的来回，本地的回滚没有），再看下一次要不要换回屏幕最高 */
+    fun end(d: Drag, behind: Int, rttMs: Double?): DragStats {
+        learn(d)
+        return DragStats(DragStats.fps(d.ticks, d.last - d.first), choice, d.rate, d.hitches, behind, d.drawMs, d.absorbMs, rttMs)
     }
 
-    /** 这一次拖动到此为止。true：换回了屏幕最高（下一次拖动照它） */
-    fun end(): Boolean {
-        if (choice != Choice.Auto) return false
-        if (learned == Rate.Fast) {
+    /** 拖完的这一次算不算数：照屏幕最高拖完的看试回去成没成；降了以后的看干净的、一帧没漏的又多了一次没有，够了就试回去 */
+    private fun learn(d: Drag) {
+        if (choice != Choice.Auto) return
+        if (d.rate == Rate.Fast) {
             // 试回来的这一次一帧没漏、处理过几帧（那头翻了）：试成了；没处理过几帧的不算数，下一次接着试
-            if (probing && misses == 0 && events >= EVENTS_UP) {
+            if (probing && d.hitches == 0 && d.events >= EVENTS_UP) {
                 probing = false
                 need = CLEAN_UP
             }
-            return false
+            return
         }
-        // 拖着拖着降下来的那一次不算；漏了、有一帧处理得慢的重新数，没处理过几帧的（那头没翻）不算数
-        if (!steadyAtBegin) return false
-        if (misses > 0 || busy > BUSY_UP) {
+        // 拖着拖着降下来的那一次不算，拖着时别的终端已经试回去了的也不算；漏了的两样都重新数，有一帧处理得慢的只是干净的重新数，
+        // 没处理过几帧的（那头没翻）不算数
+        if (!d.steadyAtBegin || learned != Rate.Steady) return
+        if (d.hitches > 0) {
             clean = 0
-        } else if (events >= EVENTS_UP) {
-            clean += 1
+            quiet = 0
+        } else {
+            if (d.busy > BUSY_UP) {
+                clean = 0
+            } else if (d.events >= EVENTS_UP) {
+                clean += 1
+            }
+            if (d.events >= EVENTS_UP) quiet += 1
         }
-        if (clean < need) return false
+        if (clean < need && quiet < CLEAN_MAX) return
         learned = Rate.Fast
         clean = 0
+        quiet = 0
         probing = true
-        return true
     }
-
-    /** 屏幕每秒 refresh 帧时隔几帧走一帧（稳定的 60：120、144 的屏两帧走一帧；90 的不降） */
-    fun stride(refresh: Double): Int =
-        if (rate == Rate.Steady && refresh * FAST_FRAME > 1) max(1, roundAway(refresh / 60).toInt()) else 1
 
     companion object {
         /** 两帧之间隔了这么多帧以上算漏了一帧（统计里「卡了几次」也照它数） */
         const val MISS_AT = 1.5
 
-        /** 拖起来以后这么久（秒）漏的不算：按下时的那一帧 */
+        /** 拖起来以后这么久（秒）漏的不算（统计里也不算）：按下时的那一帧 */
         const val WARMUP = 0.25
 
         /** SPAN 秒里漏了 MISSES_DOWN 帧就降 */
         const val SPAN = 1.0
         const val MISSES_DOWN = 3
 
-        /** 一帧短于这么多秒（屏幕快过每秒 95 帧）才有得降 */
-        const val FAST_FRAME = 1.0 / 95
+        /**
+         * 稳定的 60 最少每秒这么多帧（量出来的屏幕帧率有抖动）：屏幕每秒两倍这么多帧以上（一帧短于 FAST_FRAME 秒）才有得降，隔几帧走一帧
+         * 也照它（stride）；90、100 的屏不降（降下来是 45、50）
+         */
+        const val STEADY_MIN = 58.0
+        const val FAST_FRAME = 1.0 / (2 * STEADY_MIN)
 
-        /** 降了以后：连着几次拖动一帧没漏、至少处理了 EVENTS_UP 帧、每帧最多 BUSY_UP 毫秒，试回屏幕最高；试了又漏的下回翻倍，最多 CLEAN_MAX 次 */
+        /**
+         * 降了以后：连着几次拖动一帧没漏、至少处理了 EVENTS_UP 帧、每帧最多 BUSY_UP 毫秒，试回屏幕最高；试了又漏的下回翻倍，最多 CLEAN_MAX 次。
+         * 处理得慢的那几次不算干净，可一帧没漏的连着 CLEAN_MAX 次（慢的也算）也试一次
+         */
         const val CLEAN_UP = 3
         const val CLEAN_MAX = 24
         const val EVENTS_UP = 3
@@ -846,12 +900,20 @@ class FramePacer {
 
         /** 离上一帧 gap 秒、这一帧该是 interval 秒：漏了一帧没有 */
         fun missed(gap: Double, interval: Double): Boolean = interval > 0 && gap > MISS_AT * interval
+
+        /**
+         * 屏幕每秒 refresh 帧时照 rate 这一档隔几帧走一帧（TermRoll 的 vsync）。稳定的 60 不低于每秒 STEADY_MIN 帧：120、144、165 的屏两帧
+         * 走一帧，180 的三帧，240 的四帧，100、90 的不降
+         */
+        fun stride(rate: Rate, refresh: Double): Int =
+            if (rate != Rate.Steady || !refresh.isFinite() || refresh < 2 * STEADY_MIN) 1 else (refresh / STEADY_MIN).toInt()
     }
 }
 
 /**
- * 上一次拖动的几个数（Swift 的 DragStats）：「显示拖动统计」开着时终端的菜单里写着（几个 App 一样的说法）。drawMs 是页面拷一帧
- * （iPhone 是 SwiftTerm 画一帧），rttMs 是估出来的来回（本地的回滚没有）
+ * 上一次拖动的几个数（Swift 的 DragStats）：「显示拖动统计」开着时终端的菜单里写着（几个 App 一样的说法）。rate 是这一次拖完时照哪一档，
+ * hitches 是拖起来 0.25 秒以后卡的几次（FramePacer.Drag.hitches），drawMs 是页面拷一帧（iPhone 是 SwiftTerm 画一帧），rttMs 是估出来的
+ * 来回（本地的回滚没有）
  */
 data class DragStats(
     val fps: Int,

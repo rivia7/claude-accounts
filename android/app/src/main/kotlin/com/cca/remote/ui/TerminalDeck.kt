@@ -497,7 +497,7 @@ private fun PaneHeader(
         if (t.canEnd && ui.isOpen && !ui.ending) {
             IconButton(onClick = onEnd, modifier = Modifier.semantics { endHint(onEnd) }) { GlyphIcon(Glyph.Stop, tint = Color.White) }
         }
-        TerminalMenu(model, t, ui, view, fullShown = state.terminalFullScreenShown, pinned = state.keysPinned, onSelect = onSelect, deck = state.terminals)
+        TerminalMenu(model, t, ui, view, fullShown = state.terminalFullScreenShown, onSelect = onSelect, deck = state.terminals)
         if (exitFullScreen) {
             IconButton(onClick = { model.setTerminalFullScreen(false) }, modifier = Modifier.semantics { contentDescription = "退出全屏" }) {
                 GlyphIcon(Glyph.Contract, tint = Color.White)

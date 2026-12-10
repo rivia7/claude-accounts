@@ -455,11 +455,6 @@ final class SizedTerminalView: TerminalView {
     static let settleMax = 1.5
     static let settleCap = 4.0
 
-    /// 盖着的那一层每秒走几帧（DragPace 定哪一档）：屏幕最高（ProMotion 的 120）、稳定的 60
-    static func frameRange(_ rate: FramePacer.Rate) -> CAFrameRateRange {
-        rate == .fast ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) : CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
-    }
-
     private var wheelPan: UIPanGestureRecognizer?
     private let gate = WheelGate()
     /// 这一次拖动（按下到停稳，含松手后的惯性）
@@ -668,9 +663,9 @@ final class SizedTerminalView: TerminalView {
         let wheel = target == .wheel
         let r = Roll(target: target, cols: t.cols, rows: t.rows, cell: cell,
                      pacer: WheelPacer(burst: wheel ? 3 : 6, rush: wheel ? 8 : 12, rtt: rttSeen, leading: leadSeen,
-                                       reach: WheelPacer.reach(rows: t.rows)))
+                                       reach: WheelPacer.reach(rows: t.rows)),
+                     drag: DragPace.shared.begin(now: CACurrentMediaTime()))
         roll = r
-        DragPace.shared.begin(now: CACurrentMediaTime())
         (layer as? TapLayer)?.onDraw = { [weak self] image in self?.drew(image) }
         // 现在屏幕上的这一帧：马上画一遍拿到图（上一次认出过会挪的那一块的，这就盖上）
         layer.setNeedsDisplay()
@@ -678,7 +673,7 @@ final class SizedTerminalView: TerminalView {
         r.last = CACurrentMediaTime()
         absorb(r, now: r.last)
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = Self.frameRange(DragPace.shared.rate)
+        DragPace.apply(r.drag.rate, to: link)
         link.add(to: .main, forMode: .common)
         r.link = link
         return r
@@ -704,12 +699,9 @@ final class SizedTerminalView: TerminalView {
             return
         }
         let now = link.timestamp
-        let gap = now - r.last, interval = link.targetTimestamp - link.timestamp
-        if FramePacer.missed(gap: gap, interval: interval) { r.hitches += 1 }
-        // 主线程跟不上屏幕最高的那一档（漏帧漏得密）：当场降到稳定的 60
-        if DragPace.shared.frame(now: now, gap: gap, interval: interval) { link.preferredFrameRateRange = Self.frameRange(.steady) }
-        if r.ticks == 0 { r.firstTick = now }
-        r.ticks += 1
+        let gap = now - r.last
+        // 主线程跟不上屏幕最高的那一档（漏帧漏得密，或者分栏里别的一格刚降了）：当场降到稳定的 60
+        if DragPace.shared.frame(&r.drag, now: now, gap: gap, interval: link.targetTimestamp - link.timestamp) { DragPace.apply(.steady, to: link) }
         let dt = min(max(gap, 0), 0.05)
         r.last = now
         // 程序不翻了（关了鼠标上报、离开了备用屏幕）、终端换了大小：到此为止，露出底下 SwiftTerm 画的
@@ -767,7 +759,7 @@ final class SizedTerminalView: TerminalView {
         guard let r = roll else { return }
         let ms = (layer as? TapLayer)?.drawMs ?? 0
         r.drawn = (image, image == nil ? [] : screenRows(), ms)
-        r.drawMs = max(r.drawMs, ms)
+        r.drag.drew(ms)
     }
 
     /// 处理刚画好的那一帧：认出挪了几行，拼进盖着的那一层
@@ -776,11 +768,7 @@ final class SizedTerminalView: TerminalView {
         r.drawn = nil
         // 画它、处理它一共多久（FramePacer 看够不够快、统计里的「拼一帧最长」）
         let began = CACurrentMediaTime()
-        defer {
-            let ms = (CACurrentMediaTime() - began) * 1000
-            r.absorbMs = max(r.absorbMs, ms)
-            DragPace.shared.event(busy: d.ms + ms)
-        }
+        defer { r.drag.event(draw: d.ms, absorb: (CACurrentMediaTime() - began) * 1000) }
         var image = d.image, rows = d.rows
         if image == nil {
             // 拿不到 SwiftTerm 画好的那一张（图层给的不是位图）：自己照现在的样子再画一张
@@ -874,8 +862,7 @@ final class SizedTerminalView: TerminalView {
         if let region = r.watch?.region { known = (region, r.cols, r.rows) }
         rttSeen = r.pacer.rtt
         leadSeen = r.pacer.leading
-        DragPace.shared.end(ticks: r.ticks, seconds: r.last - r.firstTick, hitches: r.hitches, behind: r.behind, drawMs: r.drawMs,
-                            absorbMs: r.absorbMs, rttMs: r.pacer.rtt * 1000)
+        DragPace.shared.end(r.drag, behind: r.behind, rttMs: r.pacer.rtt * 1000)
         #if DEBUG
         rolled = "\(r.pacer.confirmed) frames \(r.frames) rendered \(r.rendered) veil \(r.shown) " + r.metrics
         if let s = swipe {
@@ -1058,18 +1045,14 @@ private final class Roll {
     /// SwiftTerm 刚画好的一帧（下一次 tick 里处理）：图（拿不到是 nil）、每一行的字、画它花了几毫秒
     var drawn: (image: CGImage?, rows: [String], ms: Double)?
     var link: CADisplayLink?
-    /// 统计（DragPace.end；调试版的 metrics 也用）：走了几帧、头一帧在什么时候，手指带着走的几帧、其中没跟上的，手指按着时画面往回退得
-    /// 最多的几行，两帧之间隔了一帧半以上的次数，SwiftTerm 画一帧、处理一帧最长各几毫秒
-    var ticks = 0
-    var firstTick: CFTimeInterval = 0
+    /// 这一次拖动走了几帧、卡了几次，SwiftTerm 画一帧、处理一帧最长各几毫秒（DragPace 照它换档，拖完交给 DragPace.end）
+    var drag: FramePacer.Drag
+    /// 统计（DragPace.end；调试版的 metrics 也用）：手指带着走的几帧、其中没跟上的，手指按着时画面往回退得最多的几行
     var follows = 0
     var behind = 0
     var back = 0.0
     /// track 上一帧的手指、画面，手指往哪走，往那边最远到过哪
     private var tracked: (finger: Double, shown: Double, heading: Double, peak: Double)?
-    var hitches = 0
-    var drawMs = 0.0
-    var absorbMs = 0.0
     #if DEBUG
     var frames = 0
     var rendered = 0
@@ -1078,12 +1061,13 @@ private final class Roll {
     var rested: Int?
     #endif
 
-    init(target: SizedTerminalView.ScrollTarget, cols: Int, rows: Int, cell: CGSize, pacer: WheelPacer) {
+    init(target: SizedTerminalView.ScrollTarget, cols: Int, rows: Int, cell: CGSize, pacer: WheelPacer, drag: FramePacer.Drag) {
         self.target = target
         self.cols = cols
         self.rows = rows
         self.cell = cell
         self.pacer = pacer
+        self.drag = drag
     }
 
     /// 这一帧盖着的那一层摆好了（手指或惯性在 finger）：手指带着走时离手指半行以上的算没跟上（拉过头的几行 tick 里另算）；
@@ -1109,11 +1093,11 @@ private final class Roll {
 
     #if DEBUG
     /// rolled 后面那一截（两个 App 一样）：拉过头最多几行（还没拼上、空着的也算），手指带着走的几帧里没跟上的几帧，松手停在哪一行
-    /// （rest），两帧之间隔了一帧半以上的次数（主线程卡住了），SwiftTerm 画一帧、处理一帧最长各几毫秒，估出来的来回（毫秒），
-    /// 手指带着走时画面往回退得最多的几行
+    /// （rest），拖起来 0.25 秒以后两帧之间隔了一帧半以上的次数（主线程卡住了），SwiftTerm 画一帧、处理一帧最长各几毫秒，
+    /// 估出来的来回（毫秒），手指带着走时画面往回退得最多的几行
     var metrics: String {
         String(format: "stretch %.2f follow %d behind %d rest %d hitch %d draw %.1f absorb %.1f rtt %.0f back %.2f",
-               stretch, follows, behind, rested ?? 0, hitches, drawMs, absorbMs, pacer.rtt * 1000, back)
+               stretch, follows, behind, rested ?? 0, drag.hitches, drag.drawMs, drag.absorbMs, pacer.rtt * 1000, back)
     }
     #endif
 }

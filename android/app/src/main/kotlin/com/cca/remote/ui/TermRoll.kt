@@ -63,10 +63,18 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     }
 
     /**
-     * 一次拖动：按下到停稳（含松手后的惯性）。按下时屏幕上的那一帧算 0（iPhone 的 Roll；最后那几样是统计：rolled 后面的那一串、
-     * 拖完交给 DragPace 的几个数）
+     * 一次拖动：按下到停稳（含松手后的惯性）。按下时屏幕上的那一帧算 0（iPhone 的 Roll；drag 是这一次走了几帧、卡了几次、拷一帧和拼一帧
+     * 最长几毫秒，DragPace 照它换档、拖完交回去；最后那几样是统计：rolled 后面的那一串、拖完交给 DragPace 的没跟上的几帧）
      */
-    private class Roll(val epoch: Int, val target: ScrollTarget, val cols: Int, val rows: Int, val cell: Double, val pacer: WheelPacer) {
+    private class Roll(
+        val epoch: Int,
+        val target: ScrollTarget,
+        val cols: Int,
+        val rows: Int,
+        val cell: Double,
+        val pacer: WheelPacer,
+        val drag: FramePacer.Drag,
+    ) {
         val follow = ScrollFollow()
 
         /** 认过的上一帧（按下时那一帧交来以后才有） */
@@ -105,18 +113,12 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         /** 页面刚拷下的一帧（下一次 tick 里处理） */
         var drawn: Drawn? = null
 
-        /** 走了几帧、头一帧在什么时候（DragPace 的平均每秒几帧） */
-        var ticks = 0
-        var firstTick = 0.0
         var frames = 0
         var shown = 0
         var stretch = 0.0
         var follows = 0
         var behind = 0
         var rested: Int? = null
-        var hitches = 0
-        var drawMs = 0.0
-        var absorbMs = 0.0
         var back = 0.0
 
         /** 本地的回滚：页面说的能翻到哪（最新那一屏、最早那一屏；头一帧交来以前不知道），让页面翻过去画的第几次、页面画到了第几次、什么时候说的 */
@@ -158,14 +160,14 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
 
         /**
          * rolled 后面那一截（和 iPhone 的 Roll.metrics 一样）：拉过头最多几行（还没拼上、空着的也算），手指带着走的几帧里没跟上的几帧，
-         * 松手停在哪一行（rest），两帧之间隔了一帧半以上的次数（主线程卡住了），页面拷一帧（iPhone 是 SwiftTerm 画一帧）、处理一帧最长
-         * 各几毫秒，估出来的来回（毫秒），手指带着走时画面往回退得最多的几行
+         * 松手停在哪一行（rest），拖起来 0.25 秒以后两帧之间隔了一帧半以上的次数（主线程卡住了），页面拷一帧（iPhone 是 SwiftTerm 画一帧）、
+         * 处理一帧最长各几毫秒，估出来的来回（毫秒），手指带着走时画面往回退得最多的几行
          */
         val metrics: String
             get() = String.format(
                 Locale.ROOT,
                 "stretch %.2f follow %d behind %d rest %d hitch %d draw %.1f absorb %.1f rtt %.0f back %.2f",
-                stretch, follows, behind, rested ?: 0, hitches, drawMs, absorbMs, pacer.rtt * 1000, back,
+                stretch, follows, behind, rested ?: 0, drag.hitches, drag.drawMs, drag.absorbMs, pacer.rtt * 1000, back,
             )
     }
 
@@ -214,8 +216,8 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
     /**
      * Choreographer 每一帧叫一次（TermView 的 rollFrame；now：这一帧的时刻，秒；refresh：屏幕报的每秒几帧）。一帧多长照最近几次叫的
      * 间隔里最短的那个：屏幕报的不一定是给这个 App 的（省电、系统限了帧率时 120 的屏只叫 60 次），主线程卡了的间隔只会更长。停了一会儿
-     * 再叫的这一次就走、间隔从头量（量出来以前照上回量的，没量过照屏幕报的）。降到稳定的 60 时（DragPace）隔几次走一次：120、144 的
-     * 两次走一次；走的那一次 tick
+     * 再叫的这一次就走、间隔从头量（量出来以前照上回量的，没量过照屏幕报的）。这一次拖动降到稳定的 60 时（DragPace）隔几次走一次
+     * （FramePacer.stride：120、144、165 的两次走一次，不低于每秒 58 帧，100、90 的不降）；走的那一次 tick
      */
     fun vsync(now: Double, refresh: Double) {
         val gap = now - vsyncAt
@@ -237,7 +239,7 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
             return
         }
         val period = if (vsyncPeriod.isNaN()) 1 / refresh else vsyncPeriod
-        val stride = pace.stride(1 / period)
+        val stride = roll?.let { FramePacer.stride(it.drag.rate, 1 / period) } ?: 1
         vsyncSkip = stride - 1
         tick(now, stride * period)
     }
@@ -315,7 +317,7 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         // 按下时的那一帧还没处理：留着它，认的从它算起（之后的不顶掉）
         if (r.watch == null && r.drawn != null) return
         r.drawn = Drawn(frame, rows, ms = ms)
-        r.drawMs = max(r.drawMs, ms)
+        r.drag.drew(ms)
     }
 
     /**
@@ -328,7 +330,7 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
         r.drawn = Drawn(frame, emptyList(), at, ms)
         r.local = lo to hi
         r.filled = max(r.filled, filled)
-        r.drawMs = max(r.drawMs, ms)
+        r.drag.drew(ms)
     }
 
     /** 本地的回滚：页面认不出开始时的那一行了（清了回滚、挤掉的行多过了它）：到此为止，不再翻 */
@@ -359,9 +361,8 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
             reach = WheelPacer.reach(g.second),
         )
         rolls += 1
-        val r = Roll(rolls, target, g.first, g.second, host.cell, pacer)
+        val r = Roll(rolls, target, g.first, g.second, host.cell, pacer, pace.begin(now))
         roll = r
-        pace.begin(now)
         r.last = now
         r.startedAt = now
         say(if (target == ScrollTarget.Native) "r$rolls 1" else "r$rolls")
@@ -394,11 +395,8 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
             return
         }
         val gap = now - r.last
-        if (FramePacer.missed(gap, interval)) r.hitches += 1
-        // 主线程跟不上屏幕最高的那一档（漏帧漏得密）：当场降到稳定的 60（vsync 照 stride 隔几次走一次）
-        pace.frame(now, gap, interval)
-        if (r.ticks == 0) r.firstTick = now
-        r.ticks += 1
+        // 主线程跟不上屏幕最高的那一档（漏帧漏得密，或者分栏里别的一格刚降了）：当场降到稳定的 60（vsync 照 stride 隔几次走一次）
+        pace.frame(r.drag, now, gap, interval)
         val dt = min(max(gap, 0.0), 0.05)
         r.last = now
         // 程序不翻了（关了鼠标上报、离开了备用屏幕）、终端换了大小：到此为止，露出底下 xterm.js 画的
@@ -567,9 +565,7 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
             }
         } finally {
             // 拷它、处理它一共多久（FramePacer 看够不够快、统计里的「拼一帧最长」）
-            val ms = (System.nanoTime() - began) / 1e6
-            r.absorbMs = max(r.absorbMs, ms)
-            pace.event(d.ms + ms)
+            r.drag.event(d.ms, (System.nanoTime() - began) / 1e6)
         }
     }
 
@@ -634,10 +630,7 @@ internal class TermRoll(private val host: Host, private val pace: DragPace = Dra
             leadSeen = r.pacer.leading
         }
         flush()
-        pace.end(
-            r.ticks, r.last - r.firstTick, r.hitches, r.behind, r.drawMs, r.absorbMs,
-            if (r.target == ScrollTarget.Native) null else r.pacer.rtt * 1000,
-        )
+        pace.end(r.drag, r.behind, if (r.target == ScrollTarget.Native) null else r.pacer.rtt * 1000)
         val got = "$moved frames ${r.frames} rendered 0 veil ${r.shown} draws ${r.draws} blank ${r.blank} " + r.metrics
         rolled = got
         swipe?.let {

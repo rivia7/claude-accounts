@@ -40,11 +40,11 @@ iPhone 上手指拖动（docs/dev/ios.md「滚动」）和 Mac 上触控板上�
   App 那一半 `ui/TermRoll.kt` ↔ iOS 的「拖动」（`touchesBegan` / `letGo`、`panned`、`startRoll`、`settle`、`tick`、`absorb`（头一次盖上时挪手指和 `seen`）、`cover`、`endRoll`、`push`：常量、每一帧的先后、
   `Roll.metrics` 一样，`TermRollTest` 照它走），`ui/ScrollVeil.kt` 和 `term.js` 盖着的那一层 ↔ `ScrollVeil.swift`（拷 xterm.js 画好的行，不是位图）；TestDriver 的 `swipe`、
   `fingerDown` ↔ iOS 的 `swipe`、`testDrag`，`tests/android_kit.rs` 的 `swipes` ↔ `tests/ios_kit.rs` 的那一段（同几次拖动、同几项断言）
-- 拖动的帧率（`FramePacer`）和统计（`DragStats`，ios.md「滚动」的「帧率跟着主线程」）：`Scroll.swift` ↔ `Scroll.kt`（常量、`frame` / `end` 的规矩、说法一字不差），
+- 拖动的帧率（`FramePacer`，每一次拖动一份的 `FramePacer.Drag`）和统计（`DragStats`，ios.md「滚动」的「帧率跟着主线程」）：`Scroll.swift` ↔ `Scroll.kt`（常量、`frame` / `end` / `stride` 的规矩、说法一字不差），
   KitTests ↔ `KitTests3.kt` 的那一段（`drag` 的 `hz`：每秒 60 帧那一遍）；App 那一头 `ios/App/Terminal/DragPace.swift`（Mac App 由 `macos/build.sh` 编进去）↔
-  `model/DragPace.kt`（选的在 `AppModel` 的 `dragStats`、`dragRate`，键和 iOS 的 `UserDefaults` 同名；统计关着时照自动）；告诉它的那几处：两份 `SizedTerminalView` 的
-  `startRoll`、`tick`、`absorb`、`endRoll` ↔ `TermRoll` 的 `start`、`tick`、`absorb`、`end`；降下来的做法各是各的（iOS、Mac 换 `preferredFrameRateRange`，Android 隔几帧
-  走一帧：`TermRoll.vsync`，一帧多长照 Choreographer 实际叫的间隔，`TermRollTest` 测）；「显示拖动统计」「拖动帧率」和统计的几行：iOS `TerminalScreen.swift` 的 `DragStatsItems` ↔ Android `TerminalScreen.kt` 的
+  `model/DragPace.kt`（选的在 `AppModel` 的 `dragStats`、`dragRate`，键和 iOS 的 `UserDefaults` 同名；统计关着时照自动）；`Drag` 在各自的 `Roll` 里，告诉它的那几处：两份 `SizedTerminalView` 的
+  `startRoll`、`tick`、`drew`、`absorb`、`endRoll` ↔ `TermRoll` 的 `start`、`tick`、`drew`、`absorb`、`end`；降下来的做法各是各的（iOS、Mac 换 `preferredFrameRateRange`：`DragPace.apply`，Android 隔几帧
+  走一帧：`TermRoll.vsync` 照 `FramePacer.stride`，一帧多长照 Choreographer 实际叫的间隔，`TermRollTest` 测，两格同时拖的是 `twoTerminalsCountApart`）；「显示拖动统计」「拖动帧率」和统计的几行：iOS `TerminalScreen.swift` 的 `DragStatsItems` ↔ Android `TerminalScreen.kt` 的
   `TerminalMenu` ↔ Mac `CcaApp.swift` 的「显示」菜单、`RemoteSessionsPage` 页顶那一行
 - 只有 Mac 有的：系统给的惯性（`TrackpadSwipe` 的 `liftWait`、`glideWait`）、本地的事件监听（`watchScroll`：SwiftTerm 的 `scrollWheel` 不是 open）；iOS、Android 是自己算的惯性
 - 本地的回滚也盖的是 Mac 和 Android（iOS 是 UIScrollView 自己的）：Android 的 `ui/LocalFill.kt` ↔ Mac 的 `LocalFill`（一样算，多一个 `ahead`：页面过几帧才交来），

@@ -586,8 +586,10 @@ public struct ScrollFollow: Sendable {
 /// 拖动时盖着的那一层每秒走几帧（docs/dev/ios.md「滚动」）。屏幕给得了 120 的（iPhone、iPad、Mac 的高刷屏）先照屏幕最高的走，跟手；
 /// 拖着时 span 秒里漏了 missesDown 帧（两帧之间隔了一帧半以上：主线程忙不过来，多半是那头传回来一帧时整屏重画、拷图、拼图那十来毫秒）
 /// 当场降到稳定的每秒 60 帧，这次 App 运行里记着；降了以后连着 cleanUp 次拖动一帧没漏、每画好一帧处理得够快（busyUp 毫秒以内）再试回去，
-/// 试了又漏的下回要的次数翻倍（最多 cleanMax）。「显示拖动统计」开着时可以固定（choice）。这里只定什么时候换档，换档本身
-/// （CADisplayLink 的 preferredFrameRateRange、Android 隔几帧走一帧）在 App 里
+/// 试了又漏的下回要的次数翻倍（最多 cleanMax）；处理得慢的（大窗口的 Mac 上整屏画一帧就要五毫秒以上）连着 cleanMax 次一帧没漏也试一次，
+/// 不会降了一次就一直是 60。「显示拖动统计」开着时可以固定（choice）。学到的那一档几个终端共用（这里）；每一次拖动的几个数各是各的
+/// （Drag：iPad、平板的分栏里两格可以同时拖），拖完交回来定下一次照哪一档、出统计。这里只定什么时候换档，换档本身（CADisplayLink 的
+/// preferredFrameRateRange、Android 隔几帧走一帧）在 App 里
 public struct FramePacer: Sendable {
     /// 「拖动帧率」：自动、固定 60、屏幕最高
     public enum Choice: String, CaseIterable, Sendable {
@@ -607,38 +609,76 @@ public struct FramePacer: Sendable {
         case fast, steady
     }
 
+    /// 一次拖动（按下到停稳，含松手后的惯性）的几个数：每一次拖动一份，拖动的那一头拿着（begin 给，每一帧 frame 数，拖完交给 end）
+    public struct Drag: Sendable {
+        /// 什么时候拖起来的、那时是不是已经降了
+        let began: Double
+        let steadyAtBegin: Bool
+        /// 这一次照哪一档走：拖着时只会降（自己漏得密，或者别的终端降了）
+        public internal(set) var rate: Rate
+        /// 走了几帧，头一帧、最后一帧在什么时候（平均每秒几帧）
+        public internal(set) var ticks = 0
+        var first = 0.0
+        var last = 0.0
+        /// 卡了几次：拖起来 warmup 秒以后两帧之间隔了一帧半以上的（换档、统计照同一个数）；照屏幕最高走时最近 span 秒里卡的那几帧在什么时候
+        public internal(set) var hitches = 0
+        var hits: [Double] = []
+        /// 处理了几帧、最慢的那一帧画加拼一共几毫秒
+        var events = 0
+        var busy = 0.0
+        /// 画一帧、拼一帧最长几毫秒（统计；Android 的画是页面拷一帧）
+        public internal(set) var drawMs = 0.0
+        public internal(set) var absorbMs = 0.0
+
+        init(began: Double, rate: Rate) {
+            self.began = began
+            self.rate = rate
+            steadyAtBegin = rate == .steady
+        }
+
+        /// 画好了一帧（iPhone、Mac：SwiftTerm 画；Android：页面拷），花了 ms 毫秒
+        public mutating func drew(_ ms: Double) {
+            drawMs = max(drawMs, ms)
+        }
+
+        /// 画好的一帧处理完了：画它 draw 毫秒、拷图拼进盖着的那一层 absorb 毫秒
+        public mutating func event(draw: Double, absorb: Double) {
+            events += 1
+            busy = max(busy, draw + absorb)
+            absorbMs = max(absorbMs, absorb)
+        }
+    }
+
     /// 两帧之间隔了这么多帧以上算漏了一帧（统计里「卡了几次」也照它数）
     public static let missAt = 1.5
-    /// 拖起来以后这么久（秒）漏的不算：按下时当场画了一张、头一帧
+    /// 拖起来以后这么久（秒）漏的不算（统计里也不算）：按下时当场画了一张、头一帧
     public static let warmup = 0.25
     /// span 秒里漏了 missesDown 帧就降
     public static let span = 1.0
     public static let missesDown = 3
-    /// 一帧短于这么多秒（屏幕快过每秒 95 帧）才有得降
-    public static let fastFrame = 1.0 / 95
-    /// 降了以后：连着几次拖动一帧没漏、至少处理了 eventsUp 帧、每帧最多 busyUp 毫秒，试回屏幕最高；试了又漏的下回翻倍，最多 cleanMax 次
+    /// 稳定的 60 最少每秒这么多帧（量出来的屏幕帧率有抖动）：屏幕每秒两倍这么多帧以上（一帧短于 fastFrame 秒）才有得降，Android 隔几帧
+    /// 走一帧也照它（stride）；90、100 的屏不降（降下来是 45、50）
+    public static let steadyMin = 58.0
+    public static let fastFrame = 1 / (2 * steadyMin)
+    /// 降了以后：连着几次拖动一帧没漏、至少处理了 eventsUp 帧、每帧最多 busyUp 毫秒，试回屏幕最高；试了又漏的下回翻倍，最多 cleanMax 次。
+    /// 处理得慢的那几次不算干净，可一帧没漏的连着 cleanMax 次（慢的也算）也试一次
     public static let cleanUp = 3
     public static let cleanMax = 24
     public static let eventsUp = 3
     public static let busyUp = 5.0
 
     public var choice = Choice.auto
-    /// 自动时照哪一档（这次 App 运行里记着）
+    /// 自动时照哪一档（这次 App 运行里记着，几个终端共用）
     public private(set) var learned = Rate.fast
+    /// 降了以后：连着几次干净的、几次一帧没漏的（处理得慢的也算），要连着几次干净的；正在试回去
     private var clean = 0
+    private var quiet = 0
     private var need = FramePacer.cleanUp
     private var probing = false
-    // 这一次拖动的：什么时候拖起来的、那时是不是已经降了，漏了的几帧（什么时候）、一共几帧，处理了几帧、最慢的那一帧几毫秒
-    private var began = 0.0
-    private var steadyAtBegin = false
-    private var hits: [Double] = []
-    private var misses = 0
-    private var events = 0
-    private var busy = 0.0
 
     public init() {}
 
-    /// 现在照哪一档
+    /// 现在照哪一档（新拖起来的照它）
     public var rate: Rate {
         switch choice {
         case .auto: return learned
@@ -652,67 +692,85 @@ public struct FramePacer: Sendable {
         interval > 0 && gap > missAt * interval
     }
 
-    /// 拖起来了（now：秒）
-    public mutating func begin(now: Double) {
-        began = now
-        steadyAtBegin = rate == .steady
-        hits = []
-        misses = 0
-        events = 0
-        busy = 0
+    /// 拖起来了（now：秒）：这一次拖动的几个数从这里起
+    public func begin(now: Double) -> Drag {
+        Drag(began: now, rate: rate)
     }
 
-    /// 每一帧一次：离上一帧 gap 秒，这一帧该是 interval 秒（CADisplayLink 的 targetTimestamp - timestamp）。true：刚降了档
-    public mutating func frame(now: Double, gap: Double, interval: Double) -> Bool {
-        guard Self.missed(gap: gap, interval: interval), now - began > Self.warmup else { return false }
-        misses += 1
-        guard choice == .auto, learned == .fast, interval < Self.fastFrame else { return false }
-        hits.append(now)
-        hits.removeAll { now - $0 > Self.span }
-        guard hits.count >= Self.missesDown else { return false }
+    /// 这一次拖动走了一帧：离上一帧 gap 秒，这一帧该是 interval 秒（CADisplayLink 的 targetTimestamp - timestamp）。true：这一次拖动
+    /// 刚降到稳定的 60（自己漏得密，或者别的终端刚降了），App 跟着换档
+    public mutating func frame(_ d: inout Drag, now: Double, gap: Double, interval: Double) -> Bool {
+        if d.ticks == 0 { d.first = now }
+        d.ticks += 1
+        d.last = now
+        if Self.missed(gap: gap, interval: interval), now - d.began > Self.warmup {
+            d.hitches += 1
+            if choice == .auto, learned == .fast, d.rate == .fast, interval < Self.fastFrame {
+                d.hits.append(now)
+                d.hits.removeAll { now - $0 > Self.span }
+                if d.hits.count >= Self.missesDown { stepDown() }
+            }
+        }
+        guard d.rate == .fast, rate == .steady else { return false }
+        d.rate = .steady
+        return true
+    }
+
+    private mutating func stepDown() {
         learned = .steady
         clean = 0
+        quiet = 0
         if probing {
             need = min(need * 2, Self.cleanMax)
             probing = false
         }
-        return true
     }
 
-    /// 画好的一帧处理完了：画它、拷图、拼进盖着的那一层一共 ms 毫秒
-    public mutating func event(busy ms: Double) {
-        events += 1
-        busy = max(busy, ms)
+    /// 这一次拖动到此为止：交出统计（behind：手指带着走的几帧里没跟上的；rttMs：估出来的来回，本地的回滚没有），再看下一次要不要换回
+    /// 屏幕最高
+    public mutating func end(_ d: Drag, behind: Int, rttMs: Double?) -> DragStats {
+        learn(d)
+        return DragStats(fps: DragStats.fps(ticks: d.ticks, seconds: d.last - d.first), choice: choice, rate: d.rate, hitches: d.hitches,
+                         behind: behind, drawMs: d.drawMs, absorbMs: d.absorbMs, rttMs: rttMs)
     }
 
-    /// 这一次拖动到此为止。true：换回了屏幕最高（下一次拖动照它）
-    public mutating func end() -> Bool {
-        guard choice == .auto else { return false }
-        if learned == .fast {
+    /// 拖完的这一次算不算数：照屏幕最高拖完的看试回去成没成；降了以后的看干净的、一帧没漏的又多了一次没有，够了就试回去
+    private mutating func learn(_ d: Drag) {
+        guard choice == .auto else { return }
+        if d.rate == .fast {
             // 试回来的这一次一帧没漏、处理过几帧（那头翻了）：试成了；没处理过几帧的不算数，下一次接着试
-            if probing, misses == 0, events >= Self.eventsUp {
+            if probing, d.hitches == 0, d.events >= Self.eventsUp {
                 probing = false
                 need = Self.cleanUp
             }
-            return false
+            return
         }
-        // 拖着拖着降下来的那一次不算；漏了、有一帧处理得慢的重新数，没处理过几帧的（那头没翻）不算数
-        guard steadyAtBegin else { return false }
-        if misses > 0 || busy > Self.busyUp {
+        // 拖着拖着降下来的那一次不算，拖着时别的终端已经试回去了的也不算；漏了的两样都重新数，有一帧处理得慢的只是干净的重新数，
+        // 没处理过几帧的（那头没翻）不算数
+        guard d.steadyAtBegin, learned == .steady else { return }
+        if d.hitches > 0 {
             clean = 0
-        } else if events >= Self.eventsUp {
-            clean += 1
+            quiet = 0
+        } else {
+            if d.busy > Self.busyUp {
+                clean = 0
+            } else if d.events >= Self.eventsUp {
+                clean += 1
+            }
+            if d.events >= Self.eventsUp { quiet += 1 }
         }
-        guard clean >= need else { return false }
+        guard clean >= need || quiet >= Self.cleanMax else { return }
         learned = .fast
         clean = 0
+        quiet = 0
         probing = true
-        return true
     }
 
-    /// Android：屏幕每秒 refresh 帧时隔几帧走一帧（稳定的 60：120、144 的屏两帧走一帧；90 的不降）
-    public func stride(refresh: Double) -> Int {
-        rate == .steady && refresh * Self.fastFrame > 1 ? max(1, Int((refresh / 60).rounded())) : 1
+    /// Android：屏幕每秒 refresh 帧时照 rate 这一档隔几帧走一帧。稳定的 60 不低于每秒 steadyMin 帧：120、144、165 的屏两帧走一帧，180 的
+    /// 三帧，240 的四帧，100、90 的不降。iPhone、Mac 换档照系统（preferredFrameRateRange），用不着它（和 Android 的对照测试用）
+    public static func stride(_ rate: Rate, refresh: Double) -> Int {
+        guard rate == .steady, refresh.isFinite, refresh >= 2 * steadyMin else { return 1 }
+        return Int(refresh / steadyMin)
     }
 }
 
@@ -721,9 +779,9 @@ public struct DragStats: Equatable, Sendable {
     /// 平均每秒几帧（fps(ticks:seconds:)）
     public var fps: Int
     public var choice: FramePacer.Choice
-    /// 拖完时照哪一档
+    /// 这一次拖完时照哪一档
     public var rate: FramePacer.Rate
-    /// 卡了几次（两帧之间隔了一帧半以上）、手指带着走的几帧里没跟上的
+    /// 卡了几次（拖起来 0.25 秒以后两帧之间隔了一帧半以上的：FramePacer.Drag.hitches）、手指带着走的几帧里没跟上的
     public var hitches: Int
     public var behind: Int
     /// 画一帧、拼一帧最长几毫秒（Android：页面拷一帧）

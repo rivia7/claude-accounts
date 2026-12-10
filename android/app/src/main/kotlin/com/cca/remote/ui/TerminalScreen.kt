@@ -81,6 +81,7 @@ import com.cca.remote.kit.Attachment
 import com.cca.remote.kit.DragStats
 import com.cca.remote.kit.FramePacer
 import com.cca.remote.model.AppModel
+import com.cca.remote.model.AppState
 import com.cca.remote.model.Appearance
 import com.cca.remote.model.DragPace
 import com.cca.remote.model.TermUi
@@ -153,7 +154,7 @@ private fun TerminalPage(model: AppModel, t: TerminalSession, full: Boolean, dem
             !full,
             BarSide.Top,
             Modifier.fillMaxSize().windowInsetsPadding(termInsets(full)),
-            bar = { TopBar(model, t, ui, demo, view, pinned, onEnd = { confirmingEnd = true }, onSelect = select) },
+            bar = { TopBar(model, t, ui, demo, view, onEnd = { confirmingEnd = true }, onSelect = select) },
         ) {
             Column(Modifier.fillMaxSize()) {
                 // 全屏、旁边没有空着的那一截（没有挖孔的屏幕）：顶上空出细的一条放那两个小按钮（按钮另外盖在上面）
@@ -255,7 +256,7 @@ internal fun TermSurface(
 /** 顶上那一栏（不全屏时）：返回、哪个会话（状态点、只看的眼睛）、在哪台电脑；收起键盘、结束会话、终端的菜单 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolean, view: TermView?, pinned: Boolean, onEnd: () -> Unit, onSelect: () -> Unit) {
+private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolean, view: TermView?, onEnd: () -> Unit, onSelect: () -> Unit) {
     TopAppBar(
         title = {
             Column(Modifier.semantics(mergeDescendants = true) {}) {
@@ -289,7 +290,7 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
             if (t.canEnd && ui.isOpen && !ui.ending) {
                 IconButton(onClick = onEnd, modifier = Modifier.semantics { endHint(onEnd) }) { GlyphIcon(Glyph.Stop) }
             }
-            TerminalMenu(model, t, ui, view, fullShown = false, pinned = pinned, onSelect = onSelect)
+            TerminalMenu(model, t, ui, view, fullShown = false, onSelect = onSelect)
         },
         windowInsets = WindowInsets(0, 0, 0, 0),
         colors = TopAppBarDefaults.topAppBarColors(
@@ -304,7 +305,7 @@ private fun TopBar(model: AppModel, t: TerminalSession, ui: TermUi, demo: Boolea
 
 /**
  * 终端的菜单（整页终端的右上角；平板分栏里每一格的右上角）：快捷键（这个会话的工具常用的，和按键条上的「快捷键」一样，不弹键盘也能按；
- * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、一直显示按键条（pinned：AppState.keysPinned，开着时右边一个勾；
+ * 只看的、没接着的没有；iPhone 的子菜单，没有按键条那份最上面的标题）、一直显示按键条（AppState.keysPinned，开着时右边一个勾；
  * 按键条留在终端下面，收起键盘以后也在；显示着的几个终端一起换，记着）、全屏显示 / 退出全屏（Mac App 的「全屏显示远程会话」）、
  * 选择文字、粘贴（Android 才有的，长按终端弹的那一小条里也有：屏幕上的字放进一个能选的框里；能打字、剪贴板里有字时才有粘贴）、
  * 换一种接法（那台电脑只让看的没有这一项）、断开（结束了、断了的是「关闭」；整页的终端断开以后回到列表，分栏里拿掉这一格）、
@@ -318,120 +319,137 @@ internal fun TerminalMenu(
     ui: TermUi,
     view: TermView?,
     fullShown: Boolean,
-    pinned: Boolean,
     onSelect: () -> Unit,
     deck: List<TerminalSession>? = null,
 ) {
     var open by remember { mutableStateOf(false) }
-    var keys by remember { mutableStateOf(false) }
-    var rates by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf(MenuPage.Main) }
     val st by model.state.collectAsState()
     // 剪贴板里有没有字（会话收图片时也看有没有图片）：打开菜单时看一次
     val pasteable = remember(open) { open && view?.canPaste == true }
     // 在分栏里第几格（不止一格时才有换位置那两项）
     val at = if (deck != null && deck.size > 1) deck.indexOfFirst { it === t } else -1
+    // 打开时总是最上面那一层；返回键先回到最上面那一层，再关掉
+    val show = {
+        page = MenuPage.Main
+        open = true
+    }
     BackHandler(open) {
-        if (keys) {
-            keys = false
-        } else if (rates) {
-            rates = false
+        if (page != MenuPage.Main) {
+            page = MenuPage.Main
         } else {
             open = false
         }
     }
     Box {
         IconButton(
-            onClick = {
-                keys = false
-                rates = false
-                open = true
-            },
+            onClick = show,
             modifier = Modifier.semantics {
                 contentDescription = "终端选项"
                 onClick(label = "快捷键、按键条、全屏显示、选择文字、粘贴、改成只看或可以操作、断开、拖动统计" + if (at >= 0) "、换位置" else "") {
-                    keys = false
-                    rates = false
-                    open = true
+                    show()
                     true
                 }
             },
         ) { GlyphIcon(Glyph.Ellipsis) }
         DropdownMenu(open, onDismissRequest = { open = false }, properties = PopupProperties(focusable = false)) {
-            if (keys) {
-                ShortcutItems(ui.session.info.tool, titled = false) {
+            when (page) {
+                MenuPage.Keys -> ShortcutItems(ui.session.info.tool, titled = false) {
                     open = false
                     view?.press(it)
                 }
-            } else if (rates) {
                 // 「拖动帧率」那一层（iPhone 的 Picker）：选着的打勾
-                for (c in FramePacer.Choice.entries) {
-                    MenuRow(c.title, Glyph.Clock, checked = c == st.dragRate) {
-                        open = false
-                        model.setDragRate(c)
-                    }
-                }
-            } else {
-                if (!t.readOnly && ui.isOpen && view != null) {
-                    MenuRow("快捷键", Glyph.Command, more = true) { keys = true }
-                    MenuRow("一直显示按键条", Glyph.BarBottom, checked = pinned) {
-                        open = false
-                        model.setKeysPinned(!pinned)
-                    }
-                }
-                MenuRow(if (fullShown) "退出全屏" else "全屏显示", if (fullShown) Glyph.Contract else Glyph.Expand) {
-                    open = false
-                    model.toggleTerminalFullScreen()
-                }
-                if (view != null) {
-                    MenuRow("选择文字", Glyph.Copy) {
-                        open = false
-                        onSelect()
-                    }
-                    if (pasteable) {
-                        MenuRow("粘贴", Glyph.Paste) {
+                MenuPage.Rates -> {
+                    for (c in FramePacer.Choice.entries) {
+                        MenuRow(c.title, Glyph.Clock, checked = c == st.dragRate) {
                             open = false
-                            view.paste()
+                            model.setDragRate(c)
                         }
                     }
                 }
-                if (!ui.session.info.viewOnly && !ui.isClosed) {
-                    MenuRow(if (t.readOnly) "改成可以操作（重新接入）" else "改成只看（重新接入）", if (t.readOnly) Glyph.Keyboard else Glyph.Eye) {
-                        open = false
-                        model.attach(ui.session, t.peer, readOnly = !t.readOnly)
-                    }
-                }
-                MenuRow(if (ui.isClosed) "关闭" else "断开", Glyph.XCircle, sub = if (ui.isClosed) null else "会话仍在电脑上运行") {
-                    open = false
-                    model.closeTerminal(t)
-                }
-                // 怎么连着的（和 cca remote attach 接上时说的那一句一样）：局域网直连的不经服务器
-                if (ui.isOpen) {
-                    HorizontalDivider(thickness = 0.5.dp)
-                    MenuRow(if (ui.direct) "局域网直连" else "经服务器中转", if (ui.direct) Glyph.Wifi else Glyph.Server, enabled = false) {}
-                }
-                // 拖动的统计（默认关，iPhone 的 DragStatsItems）：开着时写着上一次拖动的几个数（DragPace），还能固定「拖动帧率」
-                HorizontalDivider(thickness = 0.5.dp)
-                MenuRow("显示拖动统计", Glyph.Gauge, checked = st.dragStats) {
-                    open = false
-                    model.setDragStats(!st.dragStats)
-                }
-                if (st.dragStats) {
-                    MenuRow("拖动帧率", Glyph.Clock, sub = st.dragRate.title, more = true) { rates = true }
-                    val s by DragPace.shared.last.collectAsState()
-                    MenuRow(s?.title ?: DragStats.NONE_YET, Glyph.ChartBar, sub = s?.lines?.joinToString("\n"), enabled = false) {}
-                }
-                if (deck != null && at >= 0) {
-                    HorizontalDivider(thickness = 0.5.dp)
-                    MenuRow("往前挪一格", Glyph.ArrowLeft, enabled = at > 0) {
-                        open = false
-                        model.stepTerminal(t, -1)
-                    }
-                    MenuRow("往后挪一格", Glyph.ArrowRight, enabled = at < deck.size - 1) {
-                        open = false
-                        model.stepTerminal(t, 1)
-                    }
-                }
+                MenuPage.Main -> MainItems(model, t, ui, view, st, fullShown, pasteable, at, deck, onSelect, close = { open = false }) { page = it }
             }
+        }
+    }
+}
+
+/** 终端的菜单是哪一层：最上面那一层、快捷键、拖动帧率（iPhone 的子菜单、Picker） */
+private enum class MenuPage { Main, Keys, Rates }
+
+/** 终端的菜单最上面那一层（TerminalMenu）：close 关掉菜单，go 换到快捷键、拖动帧率那一层 */
+@Composable
+private fun MainItems(
+    model: AppModel,
+    t: TerminalSession,
+    ui: TermUi,
+    view: TermView?,
+    st: AppState,
+    fullShown: Boolean,
+    pasteable: Boolean,
+    at: Int,
+    deck: List<TerminalSession>?,
+    onSelect: () -> Unit,
+    close: () -> Unit,
+    go: (MenuPage) -> Unit,
+) {
+    if (!t.readOnly && ui.isOpen && view != null) {
+        MenuRow("快捷键", Glyph.Command, more = true) { go(MenuPage.Keys) }
+        MenuRow("一直显示按键条", Glyph.BarBottom, checked = st.keysPinned) {
+            close()
+            model.setKeysPinned(!st.keysPinned)
+        }
+    }
+    MenuRow(if (fullShown) "退出全屏" else "全屏显示", if (fullShown) Glyph.Contract else Glyph.Expand) {
+        close()
+        model.toggleTerminalFullScreen()
+    }
+    if (view != null) {
+        MenuRow("选择文字", Glyph.Copy) {
+            close()
+            onSelect()
+        }
+        if (pasteable) {
+            MenuRow("粘贴", Glyph.Paste) {
+                close()
+                view.paste()
+            }
+        }
+    }
+    if (!ui.session.info.viewOnly && !ui.isClosed) {
+        MenuRow(if (t.readOnly) "改成可以操作（重新接入）" else "改成只看（重新接入）", if (t.readOnly) Glyph.Keyboard else Glyph.Eye) {
+            close()
+            model.attach(ui.session, t.peer, readOnly = !t.readOnly)
+        }
+    }
+    MenuRow(if (ui.isClosed) "关闭" else "断开", Glyph.XCircle, sub = if (ui.isClosed) null else "会话仍在电脑上运行") {
+        close()
+        model.closeTerminal(t)
+    }
+    // 怎么连着的（和 cca remote attach 接上时说的那一句一样）：局域网直连的不经服务器
+    if (ui.isOpen) {
+        HorizontalDivider(thickness = 0.5.dp)
+        MenuRow(if (ui.direct) "局域网直连" else "经服务器中转", if (ui.direct) Glyph.Wifi else Glyph.Server, enabled = false) {}
+    }
+    // 拖动的统计（默认关，iPhone 的 DragStatsItems）：开着时写着上一次拖动的几个数（DragPace），还能固定「拖动帧率」
+    HorizontalDivider(thickness = 0.5.dp)
+    MenuRow("显示拖动统计", Glyph.Gauge, checked = st.dragStats) {
+        close()
+        model.setDragStats(!st.dragStats)
+    }
+    if (st.dragStats) {
+        MenuRow("拖动帧率", Glyph.Clock, sub = st.dragRate.title, more = true) { go(MenuPage.Rates) }
+        val s by DragPace.shared.last.collectAsState()
+        MenuRow(s?.title ?: DragStats.NONE_YET, Glyph.ChartBar, sub = s?.lines?.joinToString("\n"), enabled = false) {}
+    }
+    if (deck != null && at >= 0) {
+        HorizontalDivider(thickness = 0.5.dp)
+        MenuRow("往前挪一格", Glyph.ArrowLeft, enabled = at > 0) {
+            close()
+            model.stepTerminal(t, -1)
+        }
+        MenuRow("往后挪一格", Glyph.ArrowRight, enabled = at < deck.size - 1) {
+            close()
+            model.stepTerminal(t, 1)
         }
     }
 }
