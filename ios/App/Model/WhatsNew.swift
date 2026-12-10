@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 43, date: "12 月 10 日", title: "看得到电脑上的多账号协作", points: [
+            .init(symbol: "person.3", text: "电脑上用 cca swarm 开的协作，在会话列表里排成一组：领队在前，队员跟在后面，写着各自这一轮在干活、做完了还是在等你。调整会话的先后时，一次协作整组一起挪。"),
+            .init(symbol: "list.bullet.rectangle", text: "领队那一行长按或者右滑有「看板」：派的活、每个队员的结果、判别器的建议都在上面，只能看。电脑的菜单里有「判别器」，能改哪类活先交给哪个模型。"),
+            .init(symbol: "desktopcomputer", text: "远程启动的模板也能带上协作。这些要电脑上的 cca 是 4.0.19；看板和判别器还要那台电脑给这台手机打开「允许远程管理」。"),
+        ], art: "sessions"),
         ReleaseNote(n: 42, date: "12 月 9 日", title: "远程会话的终端重画得更少", points: [
             .init(symbol: "keyboard", text: "终端的光标一动，不再让整页重新排版；Codex、Antigravity 的会话不再每一帧都把整个终端重画一遍。和 Mac 上的 App 一起改的。"),
             .init(symbol: "desktopcomputer", text: "这是手机上 App 自己的改动，电脑上的 cca 不用更新，接着哪一版的会话都一样。"),

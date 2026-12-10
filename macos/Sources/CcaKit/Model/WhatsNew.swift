@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.19", title: "多账号协作：一个会话带着几个账号一起干活", points: [
+            .init(symbol: "person.3",
+                  text: "cca swarm 让一个 Claude Code 或 Codex 的会话当领队，用你圈定的几个账号（Claude、ChatGPT、Gemini 都行）各开一个队员，在各自的 worktree 里并行干活。"),
+            .init(symbol: "list.bullet.rectangle",
+                  text: "一次协作共用一块看板：派的活、每个队员每一轮的结果都贴在上面，各个会话里的程序都看得到别人新贴的，不用领队来回转述。"),
+            .init(symbol: "arrow.triangle.branch",
+                  text: "判别器建议一件活交给哪个工具、哪个模型；可能被 Claude 的 safeguards 拦下的活不推荐 Claude 的模型。只是建议，用哪个账号还是领队点。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "「远程会话」里一次协作排成一组，看板和判别器也在这里；iPhone、Android 上也一样，Team 的服务器不用更新。另外修好了 Codex 0.175 起出不了题的模型检测。"),
+        ]),
         ReleaseNote(version: "4.0.18", title: "终端里起的会话，在手机和别的电脑上也能结束", points: [
             .init(symbol: "iphone",
                   text: "iPhone、Android 的 App 上，能操作的会话都有「结束会话」。以前只有远程启动的会话有，现在在终端里起的也有，结束前照旧先问一句。"),

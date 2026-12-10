@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.19",
+            title = "看得到电脑上的多账号协作",
+            points = listOf(
+                CardPoint(Glyph.People, "电脑上用 cca swarm 开的协作，在会话列表里排成一组：领队在前，队员跟在后面，写着各自这一轮在干活、做完了还是在等你。调整会话的先后时，一次协作整组一起挪。"),
+                CardPoint(Glyph.Board, "领队那一行长按或者右滑有「看板」：派的活、每个队员的结果、判别器的建议都在上面，只能看。电脑的菜单里有「判别器」，能改哪类活先交给哪个模型。"),
+                CardPoint(Glyph.Computer, "远程启动的模板也能带上协作。这些要电脑上的 cca 是 4.0.19；看板和判别器还要那台电脑给这台手机打开「允许远程管理」。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.15",
             title = "终端上面写着会话在做什么",
             points = listOf(
