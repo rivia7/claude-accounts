@@ -536,6 +536,8 @@ helper_find || exit 1
 # 多账号协作的领队里注入的 MCP 服务（经 --mcp-config、-c mcp_servers.cca_swarm 带上的，见辅助程序的 swarm/mcp.rs）：辅助程序在时命令直接起它，
 # 这里留给辅助程序被清掉的时候。stdin、stdout 是 MCP，一直开着到领队的程序退出
 [ "${1:-}" != _swarm-mcp ] || { shift; CCA_SELF="$SELF" exec "$HELPER" swarm-mcp "$@"; }
+# 协作看板的钩子（三种工具的领队、队员在调用工具以后、交进一句话时起它，见辅助程序的 swarm/board.rs）：同上，辅助程序被清掉时才经这里
+[ "${1:-}" != _swarm-hook ] || { shift; CCA_TOOL="${3:-claude}" CCA_SELF="$SELF" exec "$HELPER" swarm-hook "$@"; }
 # 3.7.6 启动的 Claude Code 会话带着的状态栏命令（那一版用它记下用量，之后改回查用量、不加它了）：这些会话关掉以前还会起它。
 # 带着 --then（用户自己的状态栏命令）时用同一份 JSON 接着运行它（它的输出、退出码就是状态栏，和那一版一样用 bash），不然什么都不输出
 if [ "${1:-}" = _claude-statusline ]; then
@@ -6042,6 +6044,9 @@ run_account() {
 	shift
 	need_bin
 	[ "$TOOL" != agy ] || agy_guard   # 这个版本的 agy 确实把登录存进账号目录的文件，才能让各账号分开登录
+	# 多账号协作的领队（cmd_swarm 设的 SWARM_ID）：辅助程序照 CCA_SWARM_LEAD 给它加看板的钩子（py env 的 --settings、py launch-args 的
+	# Codex -c hooks），不往会话里传（下面的 UNSETS）
+	if [ -n "${SWARM_ID:-}" ]; then export CCA_SWARM_LEAD="$SWARM_ID"; else unset CCA_SWARM_LEAD; fi
 	eval "$(py env "$key")" || die "读取账号失败: $key"
 	key="$ACC_KEY"
 	if [ "$ACC_KIND" = api ]; then
@@ -6099,6 +6104,7 @@ run_account() {
 	# 多账号协作的队员（辅助程序起的，CCA_SWARM_WORKER）：到这里已经用过了（预先信任 worktree、钩子要不要 StopFailure、不记上次用的），不往会话里传：
 	# 会话里再运行的 cca 不是队员
 	[ -z "${CCA_SWARM_WORKER:-}" ] || UNSETS+=(-u CCA_SWARM_WORKER)
+	[ -z "${CCA_SWARM_LEAD:-}" ] || UNSETS+=(-u CCA_SWARM_LEAD)
 	trap ':' INT TERM HUP
 	session_open
 	if [ ${#HOSTCMD[@]} -gt 0 ]; then   # 远程会话的开关开着：客户端跑在会话宿主里（它的退出码就是客户端的），别的都一样
@@ -6181,7 +6187,10 @@ launch() {
 SWARM_USAGE="用法: cca [codex] swarm [@领队] [--allow 工具:账号,…] [--max 队员数] [-- 给领队的参数…]
       cca swarm list [--json]       这台机器上的协作和队员
       cca swarm stop 协作 [队员]     结束一个队员；不写队员是结束整个协作
-      cca swarm clean 协作           清掉结束了的协作留下的 worktree（有没提交的改动的留着）"
+      cca swarm clean 协作           清掉结束了的协作留下的 worktree（有没提交的改动的留着）
+      cca swarm board 协作 [--since 编号] [--entry 编号] [--json]   协作的看板（只读）
+      cca swarm route \"活\" [--kind 类] [--swarm 协作] [--json]   判别器：这件活交给哪个工具、哪个模型合适（只是建议）
+      cca swarm route --show [--json] | --set 类 工具:模型,… | --reset   判别器的偏好表"
 swarm_pick() {   # swarm_pick 领队的键：在终端里问圈哪些账号给队员用（py swarm-pick 列的：三种工具的账号，附登录、套餐和剩余额度，
 	               # 领队自己的不列），结果放进调用者的 allow（工具:编号…）
 	local rows spec label name note n=0 i w sel bad tries=0 all=""
@@ -6228,6 +6237,23 @@ cmd_swarm() {   # cca [codex] swarm …：见 SWARM_USAGE
 			shift
 			[ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --json ]; } || die "$SWARM_USAGE"
 			py swarm-list "$@"
+			return ;;
+		board)   # 看板（只读：辅助程序的 swarm/board.rs）。人在四端只看、不贴：要说的跟领队说
+			shift
+			[ $# -ge 1 ] || die "$SWARM_USAGE"
+			py swarm-board "$@"
+			return ;;
+		route)   # 判别器（辅助程序的 swarm/route.rs）：判一件活交给谁合适（只读，不贴看板），偏好表看、改、回到 cca 默认的
+			shift
+			[ $# -ge 1 ] || die "$SWARM_USAGE"
+			case "$1" in
+				--set|--reset)
+					out=$(py swarm-route "$@") || exit 1
+					okay "$out"
+					gui_done swarm_updated "$out"
+					;;
+				*) py swarm-route "$@" ;;
+			esac
 			return ;;
 		stop)   # 结束队员等于关掉它的终端：它正在做的那一步会中断，所以先问（worktree、分支、对话都留着）
 			shift
@@ -9887,7 +9913,7 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              「远程会话」）；领队派活、看改动、替队员提交到它的分支，再自己合并。不写 --allow 时在终端里圈；
                              最多 N 个队员同时干活（默认 4，最多 8）。cca codex swarm 用 Codex 当领队（Antigravity 只能当
                              队员）。领队退出时队员一起结束，worktree 和分支留着
-  cca swarm list [--json] | stop <协作> [队员] | clean <协作>
+  cca swarm list [--json] | stop <协作> [队员] | clean <协作> | board <协作> | route "<活>" | route --show|--set|--reset
                              这台机器上的协作和队员 / 结束一个队员、不写队员是整个协作 / 清掉结束了的协作留下的 worktree
 
 用量
@@ -10170,7 +10196,7 @@ main() {
 	# 后台任务不往图形界面的事件文件里写（它们是从带着 CCA_EVENTS 的命令里分出来的，跑完时那个命令早就结束了）
 	case "${1:-}" in _update-fetch|_policy-fetch|_team-sync|_gui-fetch|_core|_core-keep|_core-nodes|_presence-agent|_key-sync|_cost-sync|_fp-auto|_remote-status|_session-start|_remote-hook|_dock-tidy|_dock-wait|_mail-open) unset CCA_EVENTS CCA_GRANT CCA_RO CCA_PROMPT; PROMPT_GUI="" ;; esac
 	[ "${1:-}" = _browser ] || unset CCA_LOGIN_URL_FILE   # 只给服务器上登录时 claude / codex 回调的 cca _browser
-	unset SWARM_ID SWARM_SEAL   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务，环境里带进来的不算
+	unset SWARM_ID SWARM_SEAL CCA_SWARM_LEAD   # 只由 cmd_swarm 设（py swarm-new）：run_account 照它们给领队加协作的 MCP 服务、看板的钩子，环境里带进来的不算
 	case "${1:-}" in
 		install) shift; cmd_install "$@" ;;
 		help|-h|--help) usage ;;

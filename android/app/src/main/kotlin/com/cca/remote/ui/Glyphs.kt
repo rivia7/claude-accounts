@@ -71,6 +71,9 @@ enum class Glyph {
     // 终端的菜单里怎么连着的（wifi：局域网直连，server.rack：经服务器中转）；电脑的「⋯」里局域网直连的开关（wifi、wifi.slash）、
     // 普通屏幕的开关（rectangle.inset.filled、text.alignleft）
     Wifi, WifiSlash, Server, RectFill, TextLeft,
+
+    // 多账号协作：领队那一行的「看板」（list.bullet.rectangle）、电脑的「⋯」里的「判别器…」（arrow.triangle.branch）
+    Board, Branch,
 }
 
 /** 一个图标（读屏不念：要念的由外面的按钮、行说） */
@@ -750,6 +753,20 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         }
         Glyph.TextLeft -> {
             for ((y, x) in listOf(6f to 20f, 10f to 14.5f, 14f to 20f, 18f to 12f)) drawPath(poly(4f, y, x, y), c, style = line)
+        }
+        Glyph.Board -> {
+            box(2.5f, 4f, 21.5f, 20f, 3f)
+            for (y in listOf(8.6f, 12f, 15.4f)) {
+                dot(7f, y, 1.15f)
+                drawPath(poly(10f, y, 17.5f, y), c, style = line)
+            }
+        }
+        Glyph.Branch -> {
+            // 下面一根竖线，到中间分成两股：往左上、往右上，各带一个箭头
+            drawPath(poly(12f, 21f, 12f, 12.5f, 5.5f, 6f), c, style = line)
+            drawPath(poly(12f, 12.5f, 18.5f, 6f), c, style = line)
+            drawPath(poly(5.5f, 10.5f, 5.5f, 6f, 10f, 6f), c, style = line)
+            drawPath(poly(14f, 6f, 18.5f, 6f, 18.5f, 10.5f), c, style = line)
         }
         Glyph.Brain -> {
             // 侧面的头（脸朝右：后脑、头顶、额头、鼻子、下巴、脖子），里面一个脑子（细一点的线：小图标上不糊成一团）

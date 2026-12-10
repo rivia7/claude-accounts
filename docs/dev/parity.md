@@ -59,6 +59,8 @@
 | 模板另外设快速模式 | ✓（`--fast-mode on\|off`） | ✓（`-c service_tier=…`） | ✗（agy 没有快速模式：`Tool.has_fast` 是 false，`choices.agy.fast` 是 false，App 不给这一项，`--fast` 说「Antigravity 没有快速模式」） |
 | 多账号协作：当领队（`cca swarm`，swarm.md：cca 注入派活的 MCP 工具；手机经带「协作」的模板开） | ✓（`--mcp-config=`，免确认的 `--allowedTools`） | ✓（`-c mcp_servers.cca_swarm.*`，工具不用批准） | ✗（见「做不了的」：MCP 只从共享的配置读） |
 | 多账号协作：当队员（那个账号自己的会话，在自己的 worktree 里；改文件不问、命令等你；额度用完就停下） | ✓（`--permission-mode default` 加 worktree 的 `Edit`；worktree 记在账号的 `.claude.json` 里信任；额度用完照 `StopFailure` 钩子、会话记录认） | ✓（沙箱里的命令直接跑，出沙箱才问：见「做不了的」；worktree 经 `-c projects={…}` 信任；额度用完照 OSC 7501 的 `error`、会话记录认） | ✓（`--mode accept-edits`；worktree 经 `--settings` 的 `trustedWorkspaces` 信任；额度用完的样子离线看不到，照出错和 `classify` 认，真账号上还没核对） |
+| 多账号协作的看板：别人新贴的进上下文（swarm.md「共享看板和判别器」：新开、压缩以后给快照，平时只给新的） | ✓（`--settings` 的 `SessionStart`、`UserPromptSubmit`、`PostToolUse` 钩子） | ✓（`-c hooks={…}` 带着 cca 算好的信任记录：0.175.0 起，探测说认才加；还是弹「Hooks need review」时宿主替队员选不信任、告诉领队） | ✓（只当队员：worktree 里的工作区插件的 `SessionStart`、`PreInvocation`，压缩以后看会话记录的 `CHECKPOINT`；不在 git 仓库里时没有，见「做不了的」） |
+| 多账号协作的看板：自己看、贴（`swarm_post`、`swarm_board`） | ✓（领队、队员：`--mcp-config=`） | ✓（领队、队员：`-c mcp_servers.cca_swarm.*`） | ✓（只当队员：插件的 `mcp_config.json`，`permissions.allow` 放行；第一轮用不了，见「做不了的」） |
 | Team：账号表、别名、固定节点、给了马上加进来 | ✓ | ✓（马上加进来：3.7.13 起） | ✓（同左） |
 | Team：恢复默认别名（在几个 Team 里时选用哪个的，以后跟着它改） | ✓ | ✓ | ✓（没有启动器要跟着改名） |
 | 配置向导、`cca install` 先问加哪种 | ✓ | ✓ | ✓ |
@@ -90,6 +92,10 @@
 - **Antigravity 当多账号协作的领队**（2026-12-09，swarm.md「实测」）：agy 1.5.26 的 `--settings` 不收 `mcpServers`，MCP 服务只从
   `<gemini_dir>/config/mcp_config.json` 读，这个文件经 `AGY_SHARED` 共享（改它就是改所有会话的），工作目录、`--add-dir` 里的都不读。
   `cca agy swarm` 说「Antigravity 当不了领队」，Antigravity 的模板带「协作」说「Antigravity 当不了协作的领队」；能当队员。agy 能从启动参数加 MCP 服务了再补
+- **Antigravity 的队员第一轮用不了看板的工具、不在 git 仓库里时看不到看板**（2026-12-10，swarm.md「共享看板和判别器」）：agy 的 `--settings` 不收
+  `hooks`、`mcpServers`，只能经 worktree 里的工作区插件接；插件里的 MCP 服务第二句话起模型才看得到（派的活是第一句：开场白里说清楚，要问的
+  写进最后的回复），钩子从第一句起就给。协作开在普通文件夹里时队员和领队在同一个文件夹，不往用户的文件夹里写插件：agy 的队员看不到看板、
+  贴不了，它这一轮的结果照样由宿主贴上去。agy 能从启动参数加钩子、MCP 服务了再补
 - **Codex 队员「每个命令都先问」**（第 7 条，swarm.md「放行程度」）：0.174 的 `-a` 只剩 `on-request`、`never`，`untrusted` 起不来；沙箱里的命令
   （worktree 可写、不联网）直接跑，要出沙箱才问。队员不加 `-s`（加了 cca 的凭证防护就让路）。Codex 再给出逐条确认的办法再改
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）

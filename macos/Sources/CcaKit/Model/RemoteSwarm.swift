@@ -131,3 +131,99 @@ final class SwarmDraft: Identifiable {
 extension SwarmDraft: Equatable {
     nonisolated static func == (a: SwarmDraft, b: SwarmDraft) -> Bool { a === b }
 }
+
+/// 「看板」弹层看的那一次协作（PROTOCOL 9.6 的 `swarm board`；这套工具链里 @State 用不了：放在被观察的对象里）。只读：人在 App 里只看、不贴，
+/// 要说的跟领队说。开着的时候看板文件变了（CcaWatcher 的 swarm）再要一次。
+@MainActor @Observable
+final class SwarmBoardModel: Identifiable {
+    nonisolated let id = UUID()
+    /// 协作的编号
+    let swarm: String
+    /// 开协作的文件夹（标题里写；不知道是 nil）
+    var dir: String?
+    var doc: SwarmBoardDoc?
+    /// 最近一次没查成的原因（上次查到的照样显示）
+    var error: String?
+    var loading = false
+    /// 查着的时候看板又变了：查完再查一次
+    var again = false
+    /// 展开了全文的：编号 → 全文
+    var opened: [Int: String] = [:]
+    /// 正在要全文的
+    var fetching: Set<Int> = []
+    /// 全文没要到的原因
+    var fullErrors: [Int: String] = [:]
+
+    init(swarm: String, dir: String?) {
+        self.swarm = swarm
+        self.dir = dir
+    }
+
+    var short: String { String(swarm.prefix(8)) }
+}
+
+extension SwarmBoardModel: Equatable {
+    nonisolated static func == (a: SwarmBoardModel, b: SwarmBoardModel) -> Bool { a === b }
+}
+
+/// 「判别器…」弹层（PROTOCOL 9.6 的 `swarm route --show|--set|--reset`）：偏好表，一次改一类（改成的先后在 picked 里，保存了才交给 cca）。
+@MainActor @Observable
+final class SwarmRouteDraft: Identifiable {
+    nonisolated let id = UUID()
+    var doc: SwarmRouteDoc?
+    /// 最近一次没查成、没改成的原因
+    var error: String?
+    var loading = false
+    /// 正在交给 cca（保存、回到默认）
+    var saving = false
+    /// 正在改的那一类（nil 是没在改）
+    var editing: SwarmKind?
+    /// 改成的先后
+    var picked: [SwarmRouteChoice] = []
+
+    init() {}
+
+    /// 开始改一类：照现在的先后
+    func edit(_ k: SwarmRouteKind) {
+        editing = k.kind
+        picked = k.models
+        error = nil
+    }
+
+    func cancel() {
+        editing = nil
+        picked = []
+    }
+
+    /// 还能加的（这一类没排上的；照 cca 给的先后）
+    var addable: [SwarmRouteChoice] { (doc?.choices ?? []).filter { !picked.contains($0) } }
+    var canAdd: Bool { picked.count < SwarmRouteChoice.max && !addable.isEmpty }
+
+    func add(_ c: SwarmRouteChoice) {
+        guard canAdd, !picked.contains(c) else { return }
+        picked.append(c)
+    }
+
+    func remove(_ c: SwarmRouteChoice) { picked.removeAll { $0 == c } }
+
+    /// 往前（by < 0）、往后挪一格
+    func move(_ c: SwarmRouteChoice, by d: Int) {
+        guard let i = picked.firstIndex(of: c) else { return }
+        let j = i + d
+        guard picked.indices.contains(j) else { return }
+        picked.swapAt(i, j)
+    }
+
+    /// 和现在的不一样（才能保存）
+    var changed: Bool {
+        guard let k = editing, let now = doc?.kind(k) else { return false }
+        return now.models != picked
+    }
+
+    /// 给 cca 的 `--set` 后面那几个
+    var specs: [String] { picked.map(\.spec) }
+}
+
+extension SwarmRouteDraft: Equatable {
+    nonisolated static func == (a: SwarmRouteDraft, b: SwarmRouteDraft) -> Bool { a === b }
+}

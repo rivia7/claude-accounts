@@ -286,7 +286,8 @@ public struct SessionInfo: Sendable, Equatable {
     }
 }
 
-/// 会话在哪一次多账号协作里（说明里的 swarm：`{"id":协作的编号,"role":"lead"|"worker","name":队员的名字}`，名字只有队员有）。编号不是
+/// 会话在哪一次多账号协作里（说明里的 swarm：`{"id":协作的编号,"role":"lead"|"worker","name":队员的名字,"board":看板的编号}`，名字只有队员有，
+/// 看板的编号只有领队有）。编号不是
 /// 16 个小写的十六进制字符、队员的名字样子不对、role 认不出的不认：这个会话当不在协作里（和辅助程序 local.rs 的 SwarmTag::from_dict 一样）
 public struct SwarmTag: Sendable, Equatable {
     /// 协作的编号：同一次协作的领队、队员一样
@@ -295,10 +296,13 @@ public struct SwarmTag: Sendable, Equatable {
     public let worker: Bool
     /// 队员的名字（1～nameMax 个小写字母、数字、-，不以 - 开头；它的分支名、文件夹名里也用它）；领队的是空的
     public let name: String
+    /// 领队的：这次协作的看板最新一条的编号（说明里的 board，正整数；还没有、队员的、旧版的宿主不给是 0）。变了再经远程管理要看板
+    /// （ManageOp.swarmBoard）
+    public let board: Int
     /// 队员的名字最多几个字（辅助程序的 SwarmTag::name_ok）
     public static let nameMax = 24
 
-    public init?(id: String, worker: Bool, name: String = "") {
+    public init?(id: String, worker: Bool, name: String = "", board: Int = 0) {
         guard lowerHex(id, 16) else { return nil }
         if worker {
             let b = Array(name.utf8)
@@ -308,13 +312,14 @@ public struct SwarmTag: Sendable, Equatable {
         self.id = id
         self.worker = worker
         self.name = worker ? name : ""
+        self.board = worker ? 0 : max(board, 0)
     }
 
     /// 说明里的那一项
     init?(json j: Any?) {
         guard let d = j as? [String: Any], let id = d["id"] as? String else { return nil }
         switch d["role"] as? String {
-        case "lead": self.init(id: id, worker: false)
+        case "lead": self.init(id: id, worker: false, board: jsonInt(d["board"]) ?? 0)
         case "worker": self.init(id: id, worker: true, name: d["name"] as? String ?? "")
         default: return nil
         }

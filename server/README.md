@@ -312,9 +312,10 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
 
 宿主把每个会话的说明封给各个允许接入的配对：`{"v":1,"machine":机器名,"tool":工具,"name":账号的短名字,"cwd":文件夹,"since":开始的时间,
 "access":"control" | "view","aid":账号摘要,"end":true,"topic":内容简介,"alias":别名,"rename":true,"image":true,"lan":["IP:端口",…],
-"swarm":{"id":协作的编号,"role":"lead" | "worker","name":队员的名字},"turn":{"state":…,"at":Unix 时间,"limit":true,"code":退出码}}`（没有邮箱；
+"swarm":{"id":协作的编号,"role":"lead" | "worker","name":队员的名字,"board":看板的编号},"turn":{"state":…,"at":Unix 时间,"limit":true,"code":退出码}}`（没有邮箱；
 `swarm`、`turn` 是多账号协作加的（docs/dev/swarm.md），可以没有：`swarm` 说这个会话在哪一次协作里——`id` 是协作的编号（16 个小写的十六进制字符），
-`role` 是 `lead`（领队）或者 `worker`（队员），`name` 只有队员有（1～24 个小写字母、数字、`-`，不以 `-` 开头）；样子不对的接入方当这个会话不在协作里，
+`role` 是 `lead`（领队）或者 `worker`（队员），`name` 只有队员有（1～24 个小写字母、数字、`-`，不以 `-` 开头），`board` 只有领队有、可以没有：这次协作的看板最新一条的编号
+（正整数；变了宿主再 ANNOUNCE，隔 1 秒就行，接入方看到变了再经 MANAGE 的 `swarm_board` 要）；样子不对的接入方当这个会话不在协作里，
 同一个 `id` 的队员放在领队下面（领队不在列表里时照样分在一起）。`turn` 只有队员有，说它这一轮怎么样了：`state` 是 `starting`（刚起来）| `working` |
 `done`（做完了）| `ask`（在等用户确认）| `failed`（出错停下了；`limit` 是 `true` 时是额度用完，只在是的时候写）| `ended`（程序退出了，`code` 是退出码，有才写），
 `at` 是变成这样的时候；认不出的 `state` 当没有这一项（当在干活），`limit` 只认 `true`，`at` 不是数、不在 0～1e11 里的当 0；变了宿主再 ANNOUNCE（隔 1 秒就行：在等你要马上看到）。
@@ -375,15 +376,22 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     （删除要 `dropped.del` 是 true：那台机器上的 cca 能删除），不是还没定的那几个回 `no_account`：cca 说的 `team_no_account` 照它转）、`reorder`（`k`、`o`：这台手机看得到的这个工具的账号，排好的先后，1～64 个；看不到的在原来的位置上不动）、`reset`（`a`：ChatGPT 账号重置额度；
     `g`：`"reset_credit"`，手机上同意了）、`fingerprint`（新加的，`a`：模型检测，`cca [codex|agy] fingerprint 账号 --json`，docs/dev/fingerprint.md；一个账号要几分钟，那台机器上别的账号在检测时还要排着队等，
     一般先回 `pending`：3.9.20 起这期间别的管理照做（3.9.19 回 `running`）；结论在「账号的状态」里这个账号的 `fp`，一个都没检测成时回 cca 说的原因码和那句话（2 小时内检测过的 `fp_recent`、正在检测或排着队的 `fp_busy`）；「账号的状态」里这个账号有 `fp_can` 的才认）、
-    `fp_threshold`（3.9.20 起，`k`：工具，`p`：1～99 的整数：模型检测的阈值，`cca [codex|agy] fingerprint threshold 百分比`，docs/dev/fingerprint.md「阈值」；手机只在「账号的状态」里有 `fp_threshold` 时给，旧版 cca 不认、回 `bad`）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
+    `fp_threshold`（3.9.20 起，`k`：工具，`p`：1～99 的整数：模型检测的阈值，`cca [codex|agy] fingerprint threshold 百分比`，docs/dev/fingerprint.md「阈值」；手机只在「账号的状态」里有 `fp_threshold` 时给，旧版 cca 不认、回 `bad`）、
+    `swarm_board`（新加的，只读：多账号协作的看板，`cca swarm board`，docs/dev/swarm.md「共享看板和判别器」；`w`：协作的编号（会话说明里领队的 `swarm.id`），`f`：只要这个编号以后的（可以没有），
+    `e`：只要这一条的全文（可以没有）；领队的账号要是这个配对看得到的，不然 `no_swarm`；启动器自己答、不起 cca）、`swarm_route`（新加的：判别器的偏好表，`cca swarm route --show|--set|--reset`；
+    什么都不带是看，`c`：一类（`code`、`review`、`text`、`research`、`vision`、`reason`）加 `ms`：这一类先后列的 `工具:模型`（0～8 个，空的是不排先后）是改，`r`：`true` 是回到 cca 默认的；
+    启动器自己答，回改完的那一份）。账号是「能挑的账号」那样的编号（16 个小写十六进制字符，按配对算的，同「账号的状态」里这个账号的编号）；缺了哪一项、样子不对是 `bad`
   - MANAGED `0x19`（启动器 → 手机）：`{"v":1,"ok":true}`（做完了；查用量的话各个账号查没查成看账号的状态）、`{"v":1,"ok":true,"pending":true}`（15 秒还没做完：
     照样做完，结果在账号的状态里）或者 `{"v":1,"ok":false,"code":…,"text":给人看的原因}`。重置额度要同意时是 `{"v":1,"ok":false,"code":"consent","item":"reset_credit",
     "title":…,"question":…,"detail":…,"text":…}`（那台机器上的 cca 要问的几句），手机上同意了带 `"g":"reset_credit"` 再发一次（同意的范围是启动器自己算的：手机说不了别的账号、
     别的同意项）。删除 Team 不再分配的账号（`team_rm`）一样：`"item":"dropped_delete"`，同意了带 `"g":"dropped_delete"` 再发一次（范围是这个账号的目录名）。一起恢复默认别名有要改的账号时一样先问：`"item":"alias_reset"`，另有 `"s"`（那台机器上的 cca 列出的要改的那张单子的编号，16 个小写十六进制字符），
     手机上同意了带着 `"s"` 再发一次；单子变了（账号刚改过）还是对不上，回 `changed`。做完了的那一份可能另有 `"text"`（cca 做完说的那句：一起恢复默认别名（3.8.6 起）是改了几个、本来就是的几个、
-    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；别的不给）。`code`：`denied`（这台手机现在不能管理）、`rate`、`running`（那台机器上正在做另一样）、`no_account`（没有这个账号了；查用量时一个能查的都没有也是）、
+    这次没改成的；状态栏里的本次金额是打开、关掉了没有（折合金额关着时打开了也不显示）；`inline`、`lan` 是之后怎样；`team_rm` / `team_keep` / `team_park`（3.9.6 起）是删除了、保留了、移出账号列表了、还有会话在运行等结束再移出；别的不给）。
+    `swarm_board` 做完的那一份另有 `"board":{"latest":最新的编号,"more":没给的条数,"entries":[…]}`（最新的最多 60 条，每条的字段同 macos/PROTOCOL.md 9.6 的 `swarm board --json`），
+    带 `e` 的是 `"entry":{…,"full_text":全文}`；`swarm_route` 的另有 `"route":{…}`（同 9.6 的 `swarm route --show --json`）。`code`：`denied`（这台手机现在不能管理）、`rate`、`running`（那台机器上正在做另一样）、`no_account`（没有这个账号了；查用量时一个能查的都没有也是）、
     `changed`（排序时手机说的不是现在这几个：刷新再排；一起恢复默认别名时手机看到的过时了、同意的那张单子不是现在这张：刷新再选）、`unsupported`（这个账号查不了用量、
-    重置不了额度）、`alias_no_team`（恢复默认别名时说的那个 Team 现在没给这个账号别名、一起恢复时手机看得到的账号里没有 Team 给了别名的：刷新再选）、`host_consent`（要在那台机器上同意）、`spawn`、`bad`、`failed`，
+    重置不了额度）、`alias_no_team`（恢复默认别名时说的那个 Team 现在没给这个账号别名、一起恢复时手机看得到的账号里没有 Team 给了别名的：刷新再选）、`host_consent`（要在那台机器上同意）、`spawn`、`bad`、`failed`、
+    `no_swarm`（没有这次协作了，或者这台手机看不到它的领队）、`no_entry`（看板上没有这一条）、`bad_route`（偏好表里写的模型那台电脑上的 cca 认不出），
     还有 cca 自己的原因码（小写字母和下划线，最多 32 个：`alias_locked`、`alias_invalid` 这样的）。`text`、`title`、`question`、`detail` 里的邮箱只留 @ 前面那一截，网址、IP 地址、
     带端口的地址、端口号换成「…」
 - 会话那头的转接进程不转 LAUNCH、MANAGE：接着一个会话起不了别的、管不了那台机器

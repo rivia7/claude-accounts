@@ -1284,4 +1284,49 @@ extension Texts {
             return "\(w.name)：\(who.isEmpty ? "" : who + "，")\(swarmTurn(w.state, limit: w.limit))"
         }.joined(separator: "；")
     }
+
+    // 看板、判别器（PROTOCOL 9.6）：iPhone、Android 的 `Texts` 里同名的几个一字不差（手机上看的是配对的电脑上的，说法不分这台、那台）
+
+    /// 「看板」弹层开头的说明
+    static let swarmBoardAbout = "领队派的活、队员每一轮的结果（cca 自动贴）、判别器的建议和成员之间说的话。每个会话里的程序都看得到别人新贴的；这里只能看，要说的跟领队说。"
+    static let swarmBoardEmpty = "看板上还没有记录：领队派活、队员做完一轮时 cca 会贴上来"
+
+    /// 看板上一条是谁的：判别器的建议写「判别器」，领队写「领队」，队员是 cca 给的叫法（名字加程序名、模型）
+    static func swarmBoardWho(_ e: SwarmBoardEntry) -> String {
+        if e.kind.shown == .route { return "判别器" }
+        return e.byLead ? "领队" : e.who
+    }
+
+    /// 看板上一条是什么
+    static func swarmBoardKind(_ k: SwarmBoardKind) -> String {
+        switch k.shown {
+        case .task: return "派活"
+        case .result: return "结果"
+        case .route: return "建议"
+        default: return "留言"
+        }
+    }
+
+    /// 给谁的（看板上的名字：领队是 lead）
+    static func swarmBoardTo(_ name: String) -> String { name == SwarmBoardEntry.lead ? "领队" : name }
+
+    /// 更早的没给的
+    static func swarmBoardMore(_ n: Int) -> String { "更早的 \(n) 条没显示" }
+
+    /// 「判别器」弹层开头的说明
+    static let swarmRouteAbout = "领队派活时，cca 照这张表、圈定账号的套餐和额度、上次的模型检测和电脑上做过的同类活，说这件活交给哪个工具、哪个模型合适。只是建议：用哪个账号还是领队点。"
+    static let swarmRouteJudge = "还设了外部判别器（config.json 的 swarm_judge，只能在电脑的终端里改）：先问它，10 秒没回、出错时照这张表。"
+
+    /// 偏好表是谁的
+    static func swarmRouteWhose(_ d: SwarmRouteDoc) -> String {
+        d.custom ? "你改过的" : (d.defaultSince.map { "cca 默认的（\($0) 定的）" } ?? "cca 默认的")
+    }
+
+    /// 改一类时一个都没挑
+    static let swarmRouteUnranked = "不排先后：只看能不能用、额度和电脑上做过的同类活"
+
+    /// 一类先后列的模型：「Claude Code · Fable、Claude Code · Opus」，空的是「不排先后」
+    static func swarmRouteModels(_ models: [SwarmRouteChoice]) -> String {
+        models.isEmpty ? "不排先后" : models.map(\.label).joined(separator: "、")
+    }
 }

@@ -976,7 +976,7 @@ impl Switches {
 
 /// 这台电脑的几样（手机上那台电脑的一栏）：cca 的版本（`cca`）、有新版本时是哪个（`update`，update_of）、Android 上的 App 最近一次改动的
 /// 那一版（`android`，android_of：App 比它旧时提示有新版本）、「远程会话」的开关（`remote`：之后启动的会话放不放进会话宿主，manage.rs 的
-/// `remote_on`；`inline`、`lan`：`Switches`）、Mac App 页顶的那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉
+/// `remote_on`；`inline`、`lan`：`Switches`）、能开多账号协作（`swarm`：1）、Mac App 页顶的那几条提示（`problems`：账号表校验不过、共享设置里有会盖掉
 /// 账号代理 / 接口 / 凭证的项、文件读不了，加上 extra：后台查用量要同意、没查成，内置代理停了）。提示只给原因码、哪个工具和共享设置里的项
 /// （来源和配置键，不带值），不给说明：说明里有路径、账号表的键、端口
 fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option<&str>, android: Option<&str>) -> Dict {
@@ -990,6 +990,9 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
     // 在终端里启动的会话也用普通屏幕、局域网里直接连（manage.rs 的 inline_on、lan_on）：手机上远程管理能开关（4.0.2 起；旧版 cca 没有）
     d.set("inline", sw.inline);
     d.set("lan", sw.lan);
+    // 多账号协作（docs/dev/swarm.md）：这台电脑上的 cca 能开协作，手机经远程管理看看板、看和改判别器的偏好表（MANAGE 的 swarm_board、
+    // swarm_route；同 hello 的 swarm）。旧版的 cca 不给：手机上不放「判别器…」
+    d.set("swarm", 1);
     // 「状态栏里显示本次金额」的开关（meter.rs；PROTOCOL 2.2 的 config.cost_line）：手机上远程管理能开关它
     if let Some(on) = snap.dict("config").and_then(|c| c.get("cost_line")).and_then(|v| v.as_bool()) {
         d.set("cost_line", on);
@@ -3680,7 +3683,7 @@ mod tests {
         assert_eq!(
             json_of(&h),
             concat!(
-                r#"{"cca":"3.8.0-beta.2","remote":true,"inline":true,"lan":false,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
+                r#"{"cca":"3.8.0-beta.2","remote":true,"inline":true,"lan":false,"swarm":1,"update":"3.8.1","android":"3.7.9","problems":[{"code":"table_invalid","tool":"claude"},"#,
                 r#"{"code":"settings_problems","tool":"claude","items":["settings.json:ANTHROPIC_BASE_URL","settings.local.json:env.HTTPS_PROXY"]},"#,
                 r#"{"code":"account_unreadable","tool":"codex"},{"code":"config_unreadable"},{"code":"usage_consent","tool":"codex"},"#,
                 r#"{"code":"core_down"}]}"#
@@ -3688,7 +3691,7 @@ mod tests {
         );
         assert_eq!(
             json_of(&host_of(&Dict::new(), Switches::of(None), &[], None, None)),
-            r#"{"remote":false,"inline":false,"lan":true}"#,
+            r#"{"remote":false,"inline":false,"lan":true,"swarm":1}"#,
             "没有版本、提示时只有开关"
         );
         // 私有版的令牌 GitHub 不认了：私有版上才说（换回公开版以后留着的记录不算）
@@ -3698,23 +3701,23 @@ mod tests {
         };
         assert_eq!(
             json_of(&host_of(&tok("3.8.13.1"), Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"problems":[{"code":"update_token"}]}"#
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"problems":[{"code":"update_token"}]}"#
         );
         assert_eq!(
             json_of(&host_of(&tok("3.8.13"), Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13","remote":false,"inline":false,"lan":true}"#
+            r#"{"cca":"3.8.13","remote":false,"inline":false,"lan":true,"swarm":1}"#
         );
         let gone = dict! { "saved" => false, "bad" => false };
         let gone = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(dict! { "private_token" => V::Dict(gone) }) };
         assert_eq!(
             json_of(&host_of(&gone, Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"problems":[{"code":"update_token"}]}"#,
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1,"problems":[{"code":"update_token"}]}"#,
             "令牌没了"
         );
         let old = dict! { "cca_version" => "3.8.13.1", "config" => V::Dict(Dict::new()) };
         assert_eq!(
             json_of(&host_of(&old, Switches::of(None), &[], None, None)),
-            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true}"#,
+            r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1}"#,
             "旧版 cca 没有这一项"
         );
         // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值，原样给
@@ -3723,7 +3726,7 @@ mod tests {
         };
         assert_eq!(
             json_of(&host_of(&cfg, Switches::of(None), &[], None, None)),
-            r#"{"remote":false,"inline":false,"lan":true,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}}}"#
+            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}}}"#
         );
         let c = Ctx {
             salt: None,

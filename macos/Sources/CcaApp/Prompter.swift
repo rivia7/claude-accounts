@@ -40,6 +40,8 @@ struct SheetView: View {
         case .remoteTemplate(let d): RemoteTemplateSheet(draft: d)
         case .remoteLaunch(let d): RemoteLaunchSheet(draft: d)
         case .swarm(let d): SwarmSheet(draft: d)
+        case .swarmBoard(let b): SwarmBoardSheet(board: b)
+        case .swarmRoute(let d): SwarmRouteSheet(draft: d)
         }
     }
 }

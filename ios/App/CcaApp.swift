@@ -2,13 +2,14 @@ import SwiftUI
 
 /// iOS 上的 cca：接入电脑上开着的远程会话（docs/dev/ios.md）。
 /// 启动参数（截图、界面测试用，ios/test.sh）：`-demo` 进演示模式；
-/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp` 直接打开那一页
+/// `-screen list|accounts|account|stats|cost|cost-sessions|cost-sessions-usd|account-cost|sharing|terminal|terminal-full|terminal-keys|pair|settings|launch|sort|tutorial|whatsnew|toast|reorder|manage-ask|list-manage|deck|deck-full|deck-keys|widgets|widgets-more|account-fp|swarm-board|swarm-route` 直接打开那一页
 /// （演示模式里；list 是远程会话，accounts 是总览，account 是总览里第一个账号的那一页，account-cost 是从折合金额页点进去的那一页，
 /// account-fp 是同一页滚到「模型检测」，
 /// cost-sessions 是折合金额页上点进去的「会话用量」、展开一个，cost-sessions-usd 是同一页按金额排；
 /// 总览另带 `-tool 工具`、`-plan 套餐`、`-team outside|team:名字`、`-layout compact`：看哪个工具的、只看哪种套餐、按 Team 筛、紧凑的样子；`-account 第几个` 是哪个账号；折合金额带 `-days` 是按天看；
 /// tutorial 是新手教程（`-step 第几步`，从 0 数），whatsnew 是更新说明，toast 是会话列表底下浮着一句提示；`-tips off` 把提示卡片都关掉；
 /// 远程管理的 reorder（调整顺序，看 `-tool`）、manage-ask（重置额度前问的）、list-manage（关掉了「远程会话」以后的会话列表）；
+/// 多账号协作的 swarm-board（演示的那次协作的看板，展开另存了全文的那一条）、swarm-route（判别器的偏好表，在改「只读代码」那一类）；
 /// deck 是接入两个会话（iPad 上是「远程会话」右边的两格；正在用的是后接入的只看的那一格，不弹键盘；iPhone 上只留后接入的那一个）；
 /// terminal-full、deck-full 是 terminal、deck 再全屏显示；terminal-keys 是 terminal 再收起键盘（按键条留在终端下面、多一个回车），
 /// deck-keys 是 deck 换到能打字的那一格（按键条在几格下面）；带 `-keysPinned NO` 是「一直显示按键条」关着的样子（那一排贴在键盘上）；
@@ -230,6 +231,24 @@ struct CcaApp: App {
         case "widgets", "widgets-more":
             model.glanceGallery = screen == "widgets" ? 0 : 1
         #endif
+        case "swarm-board":
+            // 演示的那次协作（头一台能管理的电脑上的领队）的看板，展开另存了全文的那一条
+            if let p = model.peers.first(where: { model.manageable($0) }),
+               let s = model.listing(p)?.sessions.first(where: { model.canOpenBoard($0, on: p) }) {
+                model.openBoard(s, on: p)
+                for _ in 0..<30 where model.boardFor?.board == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                if let page = model.boardFor, let e = page.board?.entries.first(where: \.full) { model.toggleBoardEntry(page, e) }
+            }
+        case "swarm-route":
+            // 判别器的偏好表（头一台能管理的电脑上的），在改「只读代码」那一类
+            if let p = model.peers.first(where: { model.canOpenRoute($0) }) {
+                model.openRoute(on: p)
+                for _ in 0..<30 where model.routeFor?.route == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                if let page = model.routeFor, let k = page.route?.kind("review") {
+                    page.edit(k)
+                    if let c = page.route?.choices.first(where: { $0.spec == "codex:gpt-6.2-sol" }) { page.add(c) }
+                }
+            }
         case "list-manage":
             // 远程管理：请头一台能管理的电脑关掉「远程会话」：底下说做好了，那台电脑一组里多一行「打开远程会话」
             if let p = model.peers.first(where: { model.manageable($0) }) {

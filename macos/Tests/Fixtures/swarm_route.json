@@ -1,0 +1,24 @@
+{
+  "version": 1, "kind": "swarm_route", "custom": true, "default_since": "2026-12-10", "judge": false,
+  "kinds": [
+    {"kind": "code", "text": "改代码、跑测试", "models": [{"tool": "claude", "model": "fable", "label": "Claude Code · Fable"},
+                                                    {"tool": "claude", "model": "opus", "label": "Claude Code · Opus"}]},
+    {"kind": "review", "text": "只读代码（审查、找问题）", "models": [{"tool": "codex", "model": "gpt-6.2-sol", "label": "Codex · GPT-6.2 Sol"},
+                                                              {"tool": "claude", "model": "opus", "label": "Claude Code · Opus"}]},
+    {"kind": "text", "text": "纯文字（写、改、翻译、总结、抽取）", "models": [{"tool": "agy", "model": "gemini-4-carbon", "label": "Antigravity · Gemini 4 Carbon"}]},
+    {"kind": "research", "text": "要联网查", "models": []},
+    {"kind": "vision", "text": "看图、读 PDF", "models": []},
+    {"kind": "reason", "text": "推理、算法", "models": []}
+  ],
+  "choices": [
+    {"tool": "claude", "model": "fable", "label": "Claude Code · Fable"}, {"tool": "claude", "model": "opus", "label": "Claude Code · Opus"},
+    {"tool": "claude", "model": "sonnet", "label": "Claude Code · Sonnet"}, {"tool": "claude", "model": "haiku", "label": "Claude Code · Haiku"},
+    {"tool": "codex", "model": "gpt-6.2-sol", "label": "Codex · GPT-6.2 Sol"}, {"tool": "codex", "model": "gpt-6.2-astra", "label": "Codex · GPT-6.2 Astra"},
+    {"tool": "codex", "model": "gpt-6.1-terra", "label": "Codex · GPT-6.1 Terra"}, {"tool": "codex", "model": "gpt-6.1-sol", "label": "Codex · GPT-6.1 Sol"},
+    {"tool": "codex", "model": "gpt-6-astra", "label": "Codex · GPT-6 Astra"}, {"tool": "codex", "model": "gpt-6-sol", "label": "Codex · GPT-6 Sol"},
+    {"tool": "codex", "model": "gpt-6-luna", "label": "Codex · GPT-6 Luna"},
+    {"tool": "agy", "model": "gemini-4-neon", "label": "Antigravity · Gemini 4 Neon"}, {"tool": "agy", "model": "gemini-4-hydrogen", "label": "Antigravity · Gemini 4 Hydrogen"},
+    {"tool": "agy", "model": "gemini-4-carbon", "label": "Antigravity · Gemini 4 Carbon"}, {"tool": "agy", "model": "gemini-4-argon", "label": "Antigravity · Gemini 4 Argon"},
+    {"tool": "agy", "model": "claude-opus-5-5", "label": "Antigravity · Claude Opus 5.5"}, {"tool": "agy", "model": "claude-sonnet-5-5", "label": "Antigravity · Claude Sonnet 5.5"}
+  ]
+}

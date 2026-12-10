@@ -8,7 +8,8 @@ import Foundation
 /// （折合金额，cost/ 里别的文件不算）、
 /// presence/team.<编号>.status.json（设备统计报没报上去）（→ state），accounts/*/live/cli-<数字>.json（会话这次花了多少：→ live，
 /// 也是读 state，但限着频率，见 liveChanged），
-/// core/config.yaml（→ core：内置代理的配置，看不见时也要马上读 state，见 AppModel），bin/cca（→ hello）。
+/// core/config.yaml（→ core：内置代理的配置，看不见时也要马上读 state，见 AppModel），bin/cca（→ hello），
+/// swarm/<协作的编号>/board.jsonl（→ swarm：多账号协作的看板，不读 state，开着的「看板」再要一次，见 AppModel）。
 /// 不收：chrome/、desktop/ 下面的一切（浏览器和桌面 App 的资料目录一直在写）；3.6.0 以前维护者的映射、经维护者的服务器同步的那几份
 /// （policy/policy.json，不带 team.<编号>. 的 presence/status.json、cost/remote.json、cost/sync.json：3.6.0 的 cca 删掉了，不再写）。
 /// 500 毫秒内的多次变化合并成一次（hello > core > state）。看不见时只记下“脏了”（由 AppModel 处理）。
@@ -21,11 +22,13 @@ final class CcaWatcher: @unchecked Sendable {
         /// 会话这次花了多少变了（`accounts/*/live/cli-<数字>.json`，PROTOCOL 1；会话里金额每变一分改写一次）：也是重新读 state，但最少隔
         /// liveInterval，不和别的合并（交给 handler 的是 state）
         case live
+        /// 多账号协作的看板变了（`swarm/<编号>/board.jsonl`，PROTOCOL 1、9.6）：不读 state，开着的「看板」再要一次；不和别的合并
+        case swarm
 
         /// 合并时留哪个：hello 最大（它之后会接着读 state），core 次之
         var rank: Int {
             switch self {
-            case .live: return -1
+            case .live, .swarm: return -1
             case .state: return 0
             case .core: return 1
             case .hello: return 2
@@ -52,6 +55,11 @@ final class CcaWatcher: @unchecked Sendable {
         let clean = comps.joined(separator: "/")
         if clean == "bin/cca" { return .hello }
         if clean == "core/config.yaml" { return .core }
+        // 多账号协作的看板：swarm/<16 个十六进制字符的编号>/board.jsonl（看板目录里的全文、各成员看到哪了不算）
+        if comps.count == 3, comps[0] == "swarm", comps[2] == "board.jsonl", comps[1].count == 16,
+           comps[1].allSatisfy({ "0123456789abcdef".contains($0) }) {
+            return .swarm
+        }
         if statePaths.contains(clean) { return .state }
         // 设备统计报给各个 Team 的服务器的状态：presence/team.<编号>.status.json
         if comps.count == 2, comps[0] == "presence" { return teamFile(comps[1], ["status.json"]) ? .state : nil }
@@ -105,6 +113,8 @@ final class CcaWatcher: @unchecked Sendable {
     /// 会话花了多少变了以后读 state 最少隔多久（秒）、约好了的那一次、上一次是什么时候（开机以来的秒数）
     private let liveInterval: TimeInterval
     private var liveFire: DispatchWorkItem?
+    /// 看板变了以后约好的那一次
+    private var swarmFire: DispatchWorkItem?
     private var liveLast: TimeInterval = -.infinity
 
     init(home: String, debounce: TimeInterval = 0.5, latency: CFTimeInterval = 0.2, liveInterval: TimeInterval = 20,
@@ -157,6 +167,8 @@ final class CcaWatcher: @unchecked Sendable {
         pending = nil
         liveFire?.cancel()
         liveFire = nil
+        swarmFire?.cancel()
+        swarmFire = nil
         lock.unlock()
         guard let s else { return }
         FSEventStreamStop(s)
@@ -167,12 +179,13 @@ final class CcaWatcher: @unchecked Sendable {
     /// FSEvents 的回调（在 queue 上）。
     private func received(_ paths: [String]) {
         var t: Trigger? = nil
-        var live = false
+        var live = false, swarm = false
         for p in paths {
             guard let x = CcaWatcher.classify(path: p, homes: homes) else { continue }
-            if x == .live { live = true } else if x.rank > (t?.rank ?? -1) { t = x }
+            if x == .live { live = true } else if x == .swarm { swarm = true } else if x.rank > (t?.rank ?? -1) { t = x }
         }
         if live { liveChanged() }
+        if swarm { swarmChanged() }
         guard let t else { return }
         let handler = self.handler
         lock.lock()
@@ -189,6 +202,23 @@ final class CcaWatcher: @unchecked Sendable {
         }
         fire = item
         lock.unlock()
+        queue.asyncAfter(deadline: .now() + debounce, execute: item)
+    }
+
+    /// 看板变了：合并 debounce 里的几次，交一次 swarm（贴得快时一秒好几条）
+    private func swarmChanged() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard swarmFire == nil else { return }
+        let handler = self.handler
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.swarmFire = nil
+            self.lock.unlock()
+            handler(.swarm)
+        }
+        swarmFire = item
         queue.asyncAfter(deadline: .now() + debounce, execute: item)
     }
 

@@ -858,6 +858,11 @@ data class HostStatus(
      * 旧版的宿主不给是 null（不放这一项）
      */
     val fpThreshold: HostFpThreshold?,
+    /**
+     * 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.kt）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放
+     * 「判别器…」）
+     */
+    val swarm: Long = 0,
     /** 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题） */
     val problems: List<HostProblem>,
     /** 那台电脑封它的时间（那台电脑的钟） */
@@ -906,6 +911,7 @@ data class HostStatus(
                 costLine = jsonBool(j["cost_line"]),
                 costReview = HostCostReview.fromJson(j["cost_review"]),
                 fpThreshold = HostFpThreshold.fromJson(j["fp_threshold"]),
+                swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,
                 age = maxOf(age, 0.0),

@@ -11,6 +11,7 @@ import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.CostHitBase
 import com.cca.remote.kit.CostModelRange
 import com.cca.remote.kit.CostPeriod
@@ -37,6 +38,8 @@ import com.cca.remote.kit.RemoteFailure
 import com.cca.remote.kit.RemoteStore
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SerialQueue
+import com.cca.remote.kit.SwarmReply
+import com.cca.remote.kit.SwarmRouteChange
 import com.cca.remote.kit.SwarmTag
 import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.UsageWindow
@@ -177,6 +180,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "inline" to s.inlineOn, "lan" to s.lanOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
+        "swarm" to s.swarm,
     )
 }
 
@@ -237,7 +241,17 @@ fun swarmJSON(s: LaunchSwarm): Map<String, Any?> = mapOf("m" to s.max, "a" to s.
 
 /** 会话在哪一次协作里、队员这一轮怎么样了：照说明里的样子（role 是 lead、worker，名字只有队员有；turn 的 code 没有是 null） */
 fun swarmTagJSON(t: SwarmTag?): Map<String, Any?>? =
-    t?.let { if (it.worker) mapOf("id" to it.id, "role" to "worker", "name" to it.name) else mapOf("id" to it.id, "role" to "lead") }
+    t?.let { if (it.worker) mapOf("id" to it.id, "role" to "worker", "name" to it.name) else mapOf("id" to it.id, "role" to "lead", "board" to it.board) }
+
+/** 看板上的一条：读成模型以后的样子（要的是这一条时带着 full_text） */
+fun boardEntryJSON(e: BoardEntry): Map<String, Any?> {
+    val j = linkedMapOf<String, Any?>(
+        "n" to e.n, "at" to e.at, "by" to e.by, "tool" to e.tool, "model" to e.model, "kind" to e.kind.raw, "to" to e.to,
+        "text" to e.text, "full" to e.full, "who" to e.who,
+    )
+    e.fullText?.let { j["full_text"] = it }
+    return j
+}
 
 fun turnJSON(t: SwarmTurn?): Map<String, Any?>? = t?.let { mapOf("state" to it.state.raw, "at" to it.at, "limit" to it.limit, "code" to it.code) }
 
@@ -560,6 +574,7 @@ fun main(argv: Array<String>) {
             }
         }
         "manage" -> manage(client, args, ::peerOf)
+        "swarm" -> swarm(client, args, ::peerOf)
         else -> {
             say("不认识的命令 ${cmd}")
             exitProcess(64)
@@ -575,6 +590,77 @@ fun main(argv: Array<String>) {
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
  * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
  */
+/**
+ * swarm 配对编号 board 协作编号 [--since N] [--entry N] | route [--set 类 工具:模型,…] [--reset]
+ * 多账号协作的看板、判别器的偏好表（Board.kt，RemoteClient.swarm）：进那台机器的启动器要、改，它自己答。说（一行）：
+ * board {latest, more, entries: [条]}、entry {条, full_text}（条：n, at, by, tool, model, kind, to, text, full, who）、
+ * route {custom, default_since, judge, kinds: [{kind, text, models: [工具:模型]}], choices: [{tool, model, label}]}，
+ * refused 原因码 原因、fail 原因（退出码 1）。--set 后面不给模型是不排先后
+ */
+fun swarm(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): Nothing {
+    if (args.size < 3) {
+        put("fail no_peer")
+        finish(1)
+    }
+    val peer = peerOf(args[1])
+    val rest = args.drop(3)
+    val opt = { k: String -> optAfter(rest, k) }
+    val op: ManageOp? = when (args[2]) {
+        "board" -> rest.firstOrNull()?.let { ManageOp.SwarmBoard(it, opt("--since")?.toLongOrNull(), opt("--entry")?.toLongOrNull()) }
+        "route" -> {
+            val i = rest.indexOf("--set")
+            when {
+                "--reset" in rest -> ManageOp.SwarmRoute(SwarmRouteChange.Reset)
+                i >= 0 && i + 1 < rest.size -> {
+                    val models = if (i + 2 < rest.size) rest[i + 2].split(",").filter { it.isNotEmpty() } else emptyList()
+                    ManageOp.SwarmRoute(SwarmRouteChange.Set(rest[i + 1], models))
+                }
+                else -> ManageOp.SwarmRoute(SwarmRouteChange.Show)
+            }
+        }
+        else -> null
+    }
+    if (op == null) {
+        say("用法：ccaguest swarm 配对编号 board 协作编号 [--since N] [--entry N] | route [--set 类 工具:模型,…] [--reset]")
+        exitProcess(64)
+    }
+    val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {
+        put("fail no_launcher")
+        finish(1)
+    }
+    when (val r = client.swarm(peer, l.sid, op)) {
+        is SwarmReply.Board -> {
+            put("board " + jsonLine(mapOf("latest" to r.board.latest, "more" to r.board.more, "entries" to r.board.entries.map(::boardEntryJSON))))
+            finish(0)
+        }
+        is SwarmReply.Entry -> {
+            put("entry " + jsonLine(boardEntryJSON(r.entry)))
+            finish(0)
+        }
+        is SwarmReply.Route -> {
+            val t = r.route
+            put(
+                "route " + jsonLine(
+                    mapOf(
+                        "custom" to t.custom, "default_since" to t.defaultSince, "judge" to t.judge,
+                        "kinds" to t.kinds.map { mapOf("kind" to it.kind, "text" to it.text, "models" to it.models.map { m -> m.spec }) },
+                        "choices" to t.choices.map { mapOf("tool" to it.tool, "model" to it.model, "label" to it.label) },
+                    ),
+                ),
+            )
+            finish(0)
+        }
+        is SwarmReply.Refused -> {
+            put("refused ${r.code} ${r.text}")
+            finish(1)
+        }
+        is SwarmReply.Failed -> {
+            put("fail ${r.failure.code}")
+            finish(1)
+        }
+    }
+}
+
 fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): Nothing {
     if (args.size < 3) {
         put("fail no_peer")

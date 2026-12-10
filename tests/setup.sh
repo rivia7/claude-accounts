@@ -908,6 +908,15 @@ for a in "$@"; do [ "$prev" = --settings ] && settings="$a"; [ "$a" = -p ] && se
 if [ -n "$settings" ]; then
 	"$CCA_T/cca-test" claude-settings "$settings" "$CCA_T" "$session" >> "$LOG"
 fi
+# 多账号协作的领队：$CCA_T/claude_swarm 在时像领队那样经 --mcp-config 里协作的 MCP 服务调工具（文件里一行一个 JSON-RPC 请求，回的一行一个
+# 写进 claude_swarm.out）。是从领队下面起的（cca swarm 的进程在它上面），MCP 服务认它是领队
+if [ -f "$CCA_T/claude_swarm" ]; then
+	mc=""; for a in "$@"; do case "$a" in --mcp-config=*) mc="${a#--mcp-config=}" ;; esac; done
+	if [ -n "$mc" ]; then
+		mcmd=$(printf '%s' "$mc" | "$CCA_T/cca-test" val -f d=- -- 'd["mcpServers"]["cca_swarm"]["args"][1]')
+		/bin/sh -c "$mcmd" < "$CCA_T/claude_swarm" > "$CCA_T/claude_swarm.out" 2>&1
+	fi
+fi
 case " $* " in *" --input-format stream-json "*) exec -a "$CCA_T/fake_usage" "$CCA_T/cca-test" fake-usage ;; esac
 case " $* " in *" --safe-mode "*" --session-id "*) exec -a "$CCA_T/fake_fp" "$CCA_T/cca-test" fp-claude "$CLAUDE_CONFIG_DIR" "$@" ;; esac
 P="$CLAUDE_CONFIG_DIR/.claude.json"
@@ -956,7 +965,8 @@ S
 # codex_osc：会话里像 tui.notifications 设成 osc9 时在等你，往终端里写一条通知（OSC 9，字是这个文件的内容）；codex_perm：这个版本
 # 认权限配置（像 0.172.0）：-c default_permissions 选的不是内置的（: 开头）、又没有 -c permissions.<名字>.… 定义它时报错退出（codex.log 里记
 # PERM-REJECT 名字；没有这个文件时像旧版本，不认、照常运行）；带着 -c default_permissions 的 features list 在 codex.log 里记成 FEATURES-PERM（和问别的分开数）。
-# 模型检测（cca codex fingerprint）的一道题（-c model_instructions_file=…）：交给 cca-test fp-codex（fp.rs，exec -a "$CCA_T/fake_fp"）
+# 模型检测（cca codex fingerprint）的一道题（-c model_instructions_file=…）：交给 cca-test fp-codex（fp.rs，exec -a "$CCA_T/fake_fp"）；
+# codex_nosession：当作一次会话时记下参数就退出（退出码 3，不写会话：只查启动参数的用例用，不影响后面数会话的）
 cat > "$T/bin/codex" <<'S'
 #!/bin/bash
 LOG="$CCA_T/codex.log"
@@ -1013,6 +1023,7 @@ if [ -n "$prov" ]; then
 	"$CCA_T/cca-test" codex-provider "$prov" "$CCA_T" >> "$LOG"
 fi
 case " $* " in *" model_instructions_file="*) exec -a "$CCA_T/fake_fp" "$CCA_T/cca-test" fp-codex "$CODEX_HOME" "$@" ;; esac
+[ ! -f "$CCA_T/codex_nosession" ] || exit 3
 # 当作一次会话
 while [ -e "$CCA_T/hold" ]; do sleep 0.1; done   # 会话一直开着：回归里 touch $CCA_T/hold，删掉它会话才往下走、退出
 [ ! -f "$CCA_T/codex_osc" ] || printf '\033]9;%s\007' "$(cat "$CCA_T/codex_osc")"

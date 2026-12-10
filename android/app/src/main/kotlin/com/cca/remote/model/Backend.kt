@@ -18,6 +18,7 @@ import com.cca.remote.kit.RemoteStore
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SerialQueue
 import com.cca.remote.kit.ServerRef
+import com.cca.remote.kit.SwarmReply
 
 /**
  * 界面背后的那一头（ios/App/Model/Backend.swift）：真的（kit 的 RemoteClient，连服务器）或者演示（DemoBackend，不联网）。
@@ -52,6 +53,9 @@ interface Backend {
 
     /** 请那台电脑做一样（远程管理：刷新用量、改别名……）：在电脑上运行 cca 的同一条命令，回它做没做、为什么 */
     fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult
+
+    /** 多账号协作的看板、判别器的偏好表（远程管理的 swarm_board、swarm_route）：启动器自己答，回的是数据 */
+    fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply
 
     /**
      * 给会话起别名（列表里长按的「重命名…」）：经服务器接上它那台电脑上的宿主说一句（不接进会话），宿主改好了回清理过的别名。
@@ -91,6 +95,8 @@ class LiveBackend(store: RemoteStore, deviceName: String) : Backend {
         client.launch(peer, launcher.sid, template, cols, rows, line, account?.id)
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = client.manage(peer, launcher.sid, op)
+
+    override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = client.swarm(peer, launcher.sid, op)
 
     override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = client.rename(peer, session.sid, alias)
 

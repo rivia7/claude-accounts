@@ -66,6 +66,8 @@ const NOTE_KEEP: f64 = 60.0;
 const TOPIC_GAP: f64 = 10.0;
 /// 会话的别名变了（人改的，改完要马上看到）：说明再说一遍，两次之间至少隔这么久（秒）。服务器不限 ANNOUNCE 的次数
 const ALIAS_GAP: f64 = 1.0;
+/// 协作的领队：隔这么久（秒）看一眼看板最新的编号（far.rs 的 `Said.board`）
+const BOARD_LOOK: f64 = 2.0;
 /// 一帧 ANNOUNCE 最多这么大（服务器的 `CTL_FRAME` 是 32 KB）：带上内容简介放不下时（配对多、名字和路径都长）不带它，别让整条说明都发不出去
 const ANNOUNCE_MAX: usize = 30 * 1024;
 
@@ -378,8 +380,15 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
     let mut buf = [0u8; 4096];
     // 现在的控制连接上说过的内容简介、别名，什么时候说的（`TOPIC_GAP`）
     let (mut told, mut told_at) = (far::Said::default(), f64::NEG_INFINITY);
+    // 协作的领队：隔 `BOARD_LOOK` 秒看一眼看板最新的编号（说明里带着，手机看到变了再要）
+    let lead_of = at.meta.swarm.as_ref().filter(|s| !s.worker).map(|s| s.id.clone());
+    let mut board_at = f64::NEG_INFINITY;
     loop {
         let now = monotonic();
+        if let Some(id) = lead_of.as_deref().filter(|_| now - board_at >= BOARD_LOOK) {
+            board_at = now;
+            at.said.board = crate::cmd::swarm::board_latest(id);
+        }
         link.reap();
         link.refresh(now, || allowed_now(hub));
         // 局域网直连：开关开着、有允许接入的配对时开端口；开着的地址变了，说明跟着换（连着的话下面再说一遍，没连着的连上了先说）
@@ -434,7 +443,10 @@ pub fn cmd_remote_link(args: &[String]) -> R<()> {
                 // 内容简介、别名、局域网的地址、协作的队员这一轮变了：在这条控制连接上把说明再说一遍（服务器整份换掉），两次之间至少隔
                 // TOPIC_GAP 秒——别名是人改的、地址变了旧的就连不上了、队员做完了在等你（手机上要马上看到），隔得够久了马上说（`ALIAS_GAP`）
                 let turned = |s: &far::Said| s.turn.as_ref().map(|t| (t.state, t.limit));
-                let quick = at.said.alias != told.alias || at.said.lan != told.lan || turned(&at.said) != turned(&told);
+                let quick = at.said.alias != told.alias
+                    || at.said.lan != told.lan
+                    || turned(&at.said) != turned(&told)
+                    || at.said.board != told.board;
                 let gap = if quick { ALIAS_GAP } else { TOPIC_GAP };
                 if at.said != told && now - told_at >= gap {
                     c.out.extend(announce(&at.meta, &at.said, &link.allowed));

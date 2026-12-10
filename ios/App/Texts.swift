@@ -501,6 +501,69 @@ enum Texts {
         return parts.joined(separator: " · ")
     }
 
+    // MARK: 多账号协作的看板、判别器（说法照 Mac App 的 swarmBoard…、swarmRoute…，一字不差）
+
+    /// 「看板」那一页开头的说明
+    static let swarmBoardAbout = "领队派的活、队员每一轮的结果（cca 自动贴）、判别器的建议和成员之间说的话。每个会话里的程序都看得到别人新贴的；这里只能看，要说的跟领队说。"
+    static let swarmBoardEmpty = "看板上还没有记录：领队派活、队员做完一轮时 cca 会贴上来"
+
+    /// 看板上一条是谁的：判别器的建议写「判别器」，领队写「领队」，队员是 cca 给的叫法（名字加程序名、模型）
+    static func swarmBoardWho(_ e: BoardEntry) -> String {
+        if e.kind == .route { return "判别器" }
+        return e.byLead ? "领队" : e.who
+    }
+
+    /// 看板上一条是什么
+    static func swarmBoardKind(_ k: BoardEntry.Kind) -> String {
+        switch k {
+        case .task: return "派活"
+        case .result: return "结果"
+        case .route: return "建议"
+        case .post: return "留言"
+        }
+    }
+
+    /// 给谁的（看板上的名字：领队是 lead）
+    static func swarmBoardTo(_ name: String) -> String { name == BoardEntry.lead ? "领队" : name }
+
+    /// 长按菜单里「看板」下面那一句：有几条
+    static func swarmBoardHint(_ n: Int) -> String {
+        n > 0 ? "\(n) 条：派的活、每一轮的结果、判别器的建议" : "派的活、每一轮的结果、判别器的建议"
+    }
+
+    /// 更早的没给的（手机上一次最多给最新的 60 条）
+    static func swarmBoardMore(_ n: Int) -> String { "更早的 \(n) 条没显示" }
+
+    /// 电脑回的看板、偏好表看不懂（两边的版本对不上）
+    static let swarmUnreadable = "电脑回的内容无法识别，请把本 App 和电脑上的 cca 都更新到最新版"
+
+    /// 「判别器」那一页开头的说明
+    static let swarmRouteAbout = "领队派活时，cca 照这张表、圈定账号的套餐和额度、上次的模型检测和电脑上做过的同类活，说这件活交给哪个工具、哪个模型合适。只是建议：用哪个账号还是领队点。"
+    static let swarmRouteJudge = "还设了外部判别器（config.json 的 swarm_judge，只能在电脑的终端里改）：先问它，10 秒没回、出错时照这张表。"
+
+    /// 偏好表是谁的
+    static func swarmRouteWhose(_ r: SwarmRoute) -> String {
+        r.custom ? "你改过的" : (r.defaultSince.map { "cca 默认的（\($0) 定的）" } ?? "cca 默认的")
+    }
+
+    /// 改一类时一个都没挑
+    static let swarmRouteUnranked = "不排先后：只看能不能用、额度和电脑上做过的同类活"
+
+    /// 一类先后列的模型：「Claude Code · Fable、Claude Code · Opus」，空的是「不排先后」
+    static func swarmRouteModels(_ models: [SwarmRouteChoice]) -> String {
+        models.isEmpty ? "不排先后" : models.map(\.label).joined(separator: "、")
+    }
+
+    /// 改好了一类（和电脑上 cca swarm route --set 说的一样）：「判别器的偏好表：「只读代码（审查、找问题）」（review）先 Codex · GPT-6.2 Sol、Claude Code · Opus」
+    static func swarmRouteSaved(_ k: SwarmRouteKind) -> String {
+        "判别器的偏好表：「\(k.text)」（\(k.kind)）" + (k.models.isEmpty ? "不排先后" : "先 " + k.models.map(\.label).joined(separator: "、"))
+    }
+
+    /// 回到 cca 默认的了（和 cca swarm route --reset 说的一样）
+    static func swarmRouteReset(_ r: SwarmRoute) -> String {
+        "判别器的偏好表回到 cca 默认的了" + (r.defaultSince.map { "（\($0) 定的）" } ?? "")
+    }
+
     /// 终端那一页顶上的那句话：连接的状态
     static func linkState(_ s: Attachment.State) -> String? {
         switch s {
@@ -620,6 +683,8 @@ enum Texts {
         case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
         case .fingerprint: return "检测模型"
         case .fpThreshold: return "改模型检测的阈值"
+        case .swarmBoard: return "看看板"
+        case .swarmRoute(let c): return c == .show ? "看判别器的偏好表" : "改判别器的偏好表"
         }
     }
 
@@ -671,6 +736,9 @@ enum Texts {
         case .fpThreshold(let tool, let p):
             // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
             return "「\(machine)」" + (nonEmpty(text) ?? "已改好：\(toolName(tool)) 的回答像要的模型的比例不到 \(p)% 算疑似降智，已有的结果也照这个说")
+        case .swarmBoard, .swarmRoute:
+            // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
         }
     }
 
@@ -706,6 +774,10 @@ enum Texts {
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
+        // 多账号协作的看板、偏好表（启动器自己答的，ops.rs 的 swarm_reply）
+        case "no_swarm": return "电脑上没有这次协作了（结束后清理掉了），或者这台手机看不到它的领队"
+        case "no_entry": return "看板上没有这一条了"
+        case "bad_route": return nonEmpty(text) ?? "电脑上的 cca 认不出这个模型，请把本 App 和电脑上的 cca 都更新到最新版"
         default:
             // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
             if case .fingerprint = op, let t = nonEmpty(text) { return "这次没有检测：\(t)" }

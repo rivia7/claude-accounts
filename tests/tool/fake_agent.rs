@@ -22,6 +22,10 @@
 //!   @hang                这一轮一直不完
 //!   @sleep 秒            做完以前等这么久
 //!   @exit N              马上退出，退出码 N
+//!   @post 给谁 文字       经这个队员自己的 MCP 服务（cca 交给工具的那一份：Claude Code 的 --mcp-config=、Codex 的
+//!                        -c mcp_servers.cca_swarm.args=、agy 是 worktree 里插件的 mcp_config.json）在看板上贴一句；给谁是 lead、
+//!                        队员的名字，* 是大家。在终端里说 `<post #编号>` 或者 `<post refused 那句话>`
+//!   @board               经同一个 MCP 服务看看板（swarm_board）：说 `<board 最新的编号>`，再一行一条 `<| 那一行>`
 //!
 //! 每一轮开头在终端里说 `<turn N>`，完了说 `<done N>`、`<limit N>`、`<ask N>` 或者 `<hang N>`（每句以 \r\n 结尾）。读到头退出码 9。
 
@@ -42,6 +46,8 @@ struct Agent {
     /// agy 的会话标记（16 个十六进制字符：一次启动一个）
     mark: String,
     turns: u32,
+    /// 起它的参数（找协作的 MCP 服务）
+    args: Vec<String>,
 }
 
 fn say(text: &str) {
@@ -118,6 +124,73 @@ fn helper(args: &[&str], input: &Value, extra: &[(&str, &str)]) {
 }
 
 impl Agent {
+    /// 这个队员的 MCP 服务的命令（`/bin/sh -c` 的那一句）：Claude Code 在 --mcp-config= 的 JSON 里，Codex 在
+    /// `-c mcp_servers.cca_swarm.args=[…]`（值是 JSON 的写法），agy 在 worktree 里插件的 mcp_config.json
+    fn mcp_command(&self) -> Option<String> {
+        let from_doc =
+            |doc: &Value| doc.get("mcpServers")?.get("cca_swarm")?.get("args")?.list().get(1).map(|c| c.str().to_string());
+        match self.tool.as_str() {
+            "codex" => {
+                let v = self.args.iter().find_map(|a| a.strip_prefix("mcp_servers.cca_swarm.args="))?;
+                kit::json::parse(v).ok()?.list().get(1).map(|c| c.str().to_string())
+            }
+            "agy" => {
+                let p = self.cwd.join(".agents/plugins/cca-swarm/mcp_config.json");
+                from_doc(&kit::json::parse(&std::fs::read_to_string(p).ok()?).ok()?)
+            }
+            _ => {
+                let v = self.args.iter().find_map(|a| a.strip_prefix("--mcp-config="))?;
+                from_doc(&kit::json::parse(v).ok()?)
+            }
+        }
+    }
+
+    /// 起一次 MCP 服务、握手、调一个工具：成了是结果里的那段 JSON，出错（isError、起不来）是那句话
+    fn mcp(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let cmd = self.mcp_command().ok_or("找不到协作的 MCP 服务")?;
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&cmd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("起不来：{e}"))?;
+        let mut input = child.stdin.take().ok_or("没有 stdin")?;
+        let hello =
+            obj! { "protocolVersion" => "2025-06-18", "capabilities" => obj! {}, "clientInfo" => obj! { "name" => "fake-agent" } };
+        let lines = [
+            obj! { "jsonrpc" => "2.0", "id" => 1, "method" => "initialize", "params" => hello },
+            obj! { "jsonrpc" => "2.0", "method" => "notifications/initialized" },
+            obj! { "jsonrpc" => "2.0", "id" => 2, "method" => "tools/call", "params" => obj! { "name" => name, "arguments" => arguments } },
+        ];
+        for l in &lines {
+            let _ = writeln!(input, "{}", l.compact());
+        }
+        let _ = input.flush();
+        let out = child.stdout.take().ok_or("没有 stdout")?;
+        let mut got = Err("没回".to_string());
+        for line in std::io::BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            let Ok(v) = kit::json::parse(&line) else { continue };
+            if v.get("id").map(Value::i64) != Some(2) {
+                continue;
+            }
+            let r = &v["result"];
+            let text = r["content"].list().first().map(|c| c["text"].str().to_string()).unwrap_or_default();
+            got = if r.get("isError").and_then(Value::as_bool) == Some(true) {
+                Err(text)
+            } else {
+                kit::json::parse(&text).map_err(|e| format!("结果不是 JSON：{e}"))
+            };
+            break;
+        }
+        drop(input);
+        let _ = child.kill();
+        let _ = child.wait();
+        got
+    }
+
     fn transcript(&self) -> PathBuf {
         let conf = conf_dir(&self.tool, &self.key);
         match self.tool.as_str() {
@@ -174,6 +247,27 @@ impl Agent {
                 "@ask" => ask = true,
                 "@hang" => hang = true,
                 "@sleep" => sleep = rest.parse::<f64>().unwrap_or(0.0),
+                "@post" => {
+                    let (to, body) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let mut a = Obj::new();
+                    a.insert("text", body);
+                    if to != "*" {
+                        a.insert("to", to);
+                    }
+                    match self.mcp("swarm_post", Value::Obj(a)) {
+                        Ok(v) => say(&format!("<post #{}>", v["board"].i64())),
+                        Err(e) => say(&format!("<post refused {e}>")),
+                    }
+                }
+                "@board" => match self.mcp("swarm_board", obj! {}) {
+                    Ok(v) => {
+                        say(&format!("<board {}>", v["latest"].i64()));
+                        for l in v["lines"].list() {
+                            say(&format!("<| {}>", l.str()));
+                        }
+                    }
+                    Err(e) => say(&format!("<board refused {e}>")),
+                },
                 "@exit" => {
                     say(&format!("<exit {rest}>"));
                     std::process::exit(rest.parse().unwrap_or(0));
@@ -318,7 +412,7 @@ fn run(a: &[String]) -> i32 {
     let line = obj! { "tool" => tool.as_str(), "key" => key.as_str(), "args" => Value::List(args.iter().map(|x| Value::from(x.as_str())).collect()),
     "cwd" => cwd.to_string_lossy().into_owned(), "env" => Value::Obj(e) };
     append(&PathBuf::from(env("HOME")).join("agent.log"), &line);
-    let mut agent = Agent { tool, key, cwd, session, mark: kit::crypto::token_hex(8), turns: 0 };
+    let mut agent = Agent { tool, key, cwd, session, mark: kit::crypto::token_hex(8), turns: 0, args };
     say(&format!("<agent {} {}>", agent.tool, agent.key));
     raw("\x1b[?2004h");
     agent.turn(&opening);

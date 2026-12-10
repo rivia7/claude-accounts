@@ -264,6 +264,7 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
     val latestIds by rememberUpdatedState(ids)
     val latestListing by rememberUpdatedState(l)
     val latestById by rememberUpdatedState(byId)
+    val latestState by rememberUpdatedState(state)
     val haptic = LocalHapticFeedback.current
     val shown = if (drag.dragging != null) order else ids
 
@@ -290,7 +291,9 @@ private fun SessionRows(model: AppModel, state: AppState, p: Peer, l: PeerListin
         val still = travel < slop
         drag.stop()
         if (still) {
-            if (released && menu && latestById[sid]?.first()?.attachable == true) menuFor = sid
+            // 接得上的、能看看板的（多账号协作的领队：会话离线了也看得了）才有菜单
+            val first = latestById[sid]?.first()
+            if (released && menu && first != null && (first.attachable || latestState.canOpenBoard(first, latestListing.peer))) menuFor = sid
         } else {
             model.moveSessions(latestListing, all(next))
         }
@@ -416,8 +419,8 @@ private fun swarmColor(t: SwarmTurn?): Color? =
 /**
  * 一个会话：状态点、名字（起了别名的是别名，后面灰着写是哪个程序、哪个账号）、内容简介、在哪个文件夹、开了多久；点一下接入（终端那一页）。
  * 已经开着它的终端的（平板分栏里显示着的：「已接入」）换过去（和 Mac App 的「切换」一样）。长按弹出菜单（接入、只看，不操作；开着的是切换到
- * 它的终端、换一种接法、断开；起别名（重命名）；能操作的还能结束会话：先问一句），会话列表里左滑露出「结束」（iPhone 的 swipeActions；
- * 账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
+ * 它的终端、换一种接法、断开；起别名（重命名）；能操作的还能结束会话：先问一句；多账号协作的领队还有「看板」，会话离线了也有），会话列表里
+ * 左滑露出「结束」、领队右滑露出「看板」（iPhone 的 swipeActions；账号页里没有：swipable）。正在结束的右边转圈、写「正在结束…」。
  * lift：会话列表里长按拖的手势（长按了没挪就放手时由它弹出菜单，见 SessionRows）；null 时长按直接弹出菜单（账号页）。actions：读屏的「上移」「下移」。
  * movable：排序时有没有把手（同一次协作的队员跟着第一行挪，自己没有）；nested：协作的队员，缩进、左边一道竖线，挂在领队下面（Mac App 的 SwarmBlock）；
  * swarmNote：一次协作的第一行里那一句（swarmNote）
@@ -449,26 +452,30 @@ internal fun SessionRow(
     val canRename = s.attachable && s.info.canRename && s.sid !in state.renamingSessions
     // 这个会话在 App 里开着、还接着的终端（平板分栏里显示着的；手机上看得到列表时一个都没接着）：点一下换过去，不再接一次
     val open = liveTerminal(state, p, s)
+    // 多账号协作的领队：这次协作的看板（电脑让这台手机管理它时，经远程管理要；会话离线了也看得了）
+    val canBoard = !sorting && state.canOpenBoard(s, p)
     val hint = when {
         !s.attachable -> if (s.busy) "电脑没有回应（可能已休眠）" else "电脑离线"
         open != null -> "已接入：切换到它的终端"
         s.info.viewOnly -> "打开终端查看这个会话"
         else -> "打开终端，查看和操作这个会话"
-    }
+    } + (if (canBoard) "。长按或右滑可以看这次协作的看板" else "")
     val reattach = open?.let { if (it.readOnly) "改成可以操作（重新接入）" else "改成只看（重新接入）" }
-    // 左滑：露出右边红色的「结束」（滑过一半放手停在露出来，不然缩回去）；点这一行先缩回去
+    // 左滑：露出右边红色的「结束」；领队右滑：露出左边蓝色的「看板」（滑过一半放手停在露出来，不然缩回去）；点这一行先缩回去
     val reveal = with(LocalDensity.current) { SessionRow.swipeWidth.toPx() }
     var shift by remember(s.sid) { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
-    val swipes = swipable && canEnd && !sorting
+    val swipesEnd = swipable && canEnd && !sorting
+    val swipesBoard = swipable && canBoard
+    val swipes = swipesEnd || swipesBoard
     // 缩回去、停在露出来的动画：一次只有一个，手指又按上来、点了「结束」时停掉（不然和手指抢着改 shift）
     val settling = remember(s.sid) { mutableStateOf<Job?>(null) }
     fun settle(to: Float) {
         settling.value?.cancel()
         settling.value = scope.launch { animate(shift, to) { v, _ -> shift = v } }
     }
-    LaunchedEffect(swipes) {
-        if (!swipes) {
+    LaunchedEffect(swipesEnd, swipesBoard) {
+        if ((!swipesEnd && shift < 0f) || (!swipesBoard && shift > 0f)) {
             settling.value?.cancel()
             shift = 0f
         }
@@ -506,11 +513,34 @@ internal fun SessionRow(
                 })
             }
         }
+        if (canBoard) {
+            add(CustomAccessibilityAction("看板") {
+                model.openBoard(s, p)
+                true
+            })
+        }
     }
-    val longPress = lift == null && s.attachable && !sorting
+    val longPress = lift == null && (s.attachable || canBoard) && !sorting
     // 协作的队员左边那道竖线（iPhone 的 .quaternary）：内容那么高、离行的左边 21 dp
     val rule = palette.hairline
     Box(Modifier.fillMaxWidth()) {
+        if (shift > 0f) {
+            Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterStart) {
+                Column(
+                    Modifier.fillMaxHeight().width(SessionRow.swipeWidth).background(palette.accent)
+                        .clickable(role = Role.Button) {
+                            settling.value?.cancel()
+                            shift = 0f
+                            model.openBoard(s, p)
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    GlyphIcon(Glyph.Board, tint = Color.White, size = 20.dp)
+                    Text("看板", style = Type.caption.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
+                }
+            }
+        }
         if (shift < 0f) {
             Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
                 Column(
@@ -532,28 +562,36 @@ internal fun SessionRow(
             // testTag：box.sh 的 drag_check 经 uiautomator 找这几行。长按拖的手势在 clickable 里面：先收到抬手，拖完放手不算点开
             Modifier.fillMaxWidth()
                 .offset { IntOffset(shift.roundToInt(), 0) }
-                .then(if (shift < 0f) Modifier.background(palette.card) else Modifier)
+                .then(if (shift != 0f) Modifier.background(palette.card) else Modifier)
                 .testTag("session")
                 .semantics { if (menuActions.isNotEmpty()) customActions = menuActions }
-                .pointerInput(s.sid, swipes) {
+                .pointerInput(s.sid, swipesEnd, swipesBoard) {
                     if (!swipes) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = { settling.value?.cancel() },
-                        onDragEnd = { settle(if (shift < -reveal / 2) -reveal else 0f) },
+                        onDragEnd = {
+                            settle(
+                                when {
+                                    shift < -reveal / 2 -> -reveal
+                                    shift > reveal / 2 -> reveal
+                                    else -> 0f
+                                },
+                            )
+                        },
                         onDragCancel = { settle(0f) },
                     ) { change, dx ->
                         change.consume()
-                        shift = (shift + dx).coerceIn(-reveal, 0f)
+                        shift = (shift + dx).coerceIn(if (swipesEnd) -reveal else 0f, if (swipesBoard) reveal else 0f)
                     }
                 }
                 .combinedClickable(
-                    enabled = (s.attachable || shift != 0f) && !sorting,
+                    enabled = (s.attachable || canBoard || shift != 0f) && !sorting,
                     onClickLabel = hint,
                     role = Role.Button,
                     onLongClickLabel = if (longPress) "更多操作" else null,
                     onLongClick = if (longPress) ({ onMenu(true) }) else null,
                 ) {
-                    if (shift != 0f) settle(0f) else model.attach(s, p, readOnly = open?.readOnly ?: false)
+                    if (shift != 0f) settle(0f) else if (s.attachable) model.attach(s, p, readOnly = open?.readOnly ?: false)
                 }
                 .then(lift ?: Modifier)
                 .then(if (nested) Modifier.drawBehind { drawRule(rule) } else Modifier)
@@ -610,9 +648,10 @@ internal fun SessionRow(
                 else -> GlyphIcon(Glyph.Chevron, tint = palette.tertiary, size = 14.dp)
             }
         }
-        // 长按弹出的菜单（iPhone 的 contextMenu）：只在接得上时有
-        DropdownMenu(menu && s.attachable, onDismissRequest = { onMenu(false) }, offset = DpOffset(16.dp, 0.dp)) {
-            if (open != null) {
+        // 长按弹出的菜单（iPhone 的 contextMenu）：接得上时、能看看板时有
+        DropdownMenu(menu && (s.attachable || canBoard), onDismissRequest = { onMenu(false) }, offset = DpOffset(16.dp, 0.dp)) {
+            // 领队离线了：只有「看板」
+            if (s.attachable && open != null) {
                 MenuRow("切换到它的终端", Glyph.ArrowCircle) {
                     onMenu(false)
                     model.show(open)
@@ -627,7 +666,7 @@ internal fun SessionRow(
                     onMenu(false)
                     model.closeTerminal(open)
                 }
-            } else {
+            } else if (s.attachable) {
                 if (!s.info.viewOnly) {
                     MenuRow("接入", Glyph.Terminal) {
                         onMenu(false)
@@ -650,6 +689,13 @@ internal fun SessionRow(
                 MenuRow("结束会话…", Glyph.Stop, color = palette.red) {
                     onMenu(false)
                     confirming = true
+                }
+            }
+            // 多账号协作的领队：这次协作的看板
+            if (canBoard) {
+                MenuRow("看板", Glyph.Board, sub = Texts.swarmBoardHint(s.info.swarm?.board ?: 0)) {
+                    onMenu(false)
+                    model.openBoard(s, p)
                 }
             }
         }

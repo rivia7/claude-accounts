@@ -3,18 +3,25 @@
 //! 看改动、替队员提交。
 //!
 //! - `state.rs`：一次协作的记录（`~/.cca/swarm/<编号>/swarm.json`）；`git.rs`：worktree、改动、提交；`reply.rs`：队员最后一轮的回复；
-//!   `quota.rs`：圈定的账号各剩多少额度；`mcp.rs`：领队的 MCP 服务
+//!   `quota.rs`：圈定的账号各剩多少额度；`mcp.rs`：领队、队员的 MCP 服务；`board.rs`：共享的看板和钩子；`inject.rs`：看板接进三种
+//!   工具（钩子、Codex 的信任记录、agy 的插件）；`route.rs`：判别器（一件活交给哪个工具、哪个模型合适）
 //! - 队员的会话宿主是 `remote-host --headless --detach --swarm 编号:worker:名字`（remote/host.rs 的 `Worker`）：跟着领队走，记着这一轮
 //!   怎么样了
 
+mod board;
 mod git;
+pub mod inject;
 mod mcp;
 mod quota;
 mod reply;
+mod result;
+mod route;
 mod state;
 
+pub use board::latest as board_latest;
 pub use mcp::lead_args;
 pub use reply::limit_of;
+pub use result::{post_result, untrusted, Stopped};
 pub use state::lead_gone;
 
 use super::{arity, Cmd};
@@ -44,6 +51,9 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("swarm-clean", cmd_swarm_clean),
     Cmd::all("swarm-mcp", mcp::cmd_swarm_mcp),
     Cmd::all("swarm-pick", cmd_swarm_pick),
+    Cmd::all("swarm-hook", board::cmd_swarm_hook),
+    Cmd::all("swarm-route", route::cmd_swarm_route),
+    Cmd::all("swarm-board", board::cmd_swarm_board),
 ];
 
 /// `--allow` 的一项拆成一个个「工具:账号」：只在后面跟着「工具名:」的逗号处拆（别名里可以有逗号：`claude:a,b,codex:c` 是 `claude:a,b`
@@ -335,13 +345,14 @@ pub fn cmd_swarm_list(args: &[String]) -> R<()> {
             workers.push(dict! {
                 "name" => w.name.as_str(), "tool" => w.tool.as_str(), "account" => quota::shown(&w.key), "state" => state,
                 "sid" => w.sid.as_str(), "branch" => w.branch.as_str(), "dir" => w.dir.as_str(), "since_epoch" => w.since,
-                "limit" => limit,
+                "limit" => limit, "model" => w.model.as_str(), "kind" => w.kind.as_str(),
             });
         }
+        // 看板最新一条的编号、文件（界面 App 盯着它，变了再要 `swarm board --json`）
         docs.push(dict! {
             "id" => sw.id.as_str(), "dir" => sw.dir.as_str(), "repo" => sw.repo.as_str(), "active" => on, "max" => sw.max as i64,
             "since_epoch" => sw.since, "lead" => dict! { "tool" => sw.lead.tool.as_str(), "account" => quota::shown(&sw.lead.key) },
-            "workers" => workers,
+            "workers" => workers, "board" => board::latest(&sw.id), "board_file" => board::path_of(&sw.id),
         });
     }
     if as_json {
@@ -359,8 +370,47 @@ pub fn cmd_swarm_list(args: &[String]) -> R<()> {
     Ok(())
 }
 
+// --- 远程管理（remote/ops.rs 的 MANAGE `swarm_board`、`swarm_route`）给手机的 ----------------------------------------------------------
+
+/// 手机一次最多要几条看板
+const PHONE_BOARD: usize = 60;
+
+/// 一次协作的领队：(工具, 账号表的键)；没有这次协作是 None（手机看不看得到照领队的账号算）
+pub fn lead_of(id: &str) -> Option<(String, String)> {
+    if !crate::cmd::remote::SwarmTag::id_ok(id) {
+        return None;
+    }
+    state::load(id).map(|sw| (sw.lead.tool.clone(), sw.lead.key.clone()))
+}
+
+/// 手机要的看板：since 以后最新的那些（最多 `PHONE_BOARD` 条），或者一条的全文（entry）；没有这一条是 None
+pub fn phone_board(id: &str, since: i64, entry: Option<i64>) -> Option<crate::py::obj::Dict> {
+    match entry {
+        Some(n) => board::entry_doc(id, n).map(|d| dict! { "entry" => d }),
+        None => Some(dict! { "board" => board::board_doc(id, since, PHONE_BOARD) }),
+    }
+}
+
+/// 判别器的偏好表（给界面 App、手机的那一份）
+pub fn route_doc() -> crate::py::obj::Dict {
+    route::table().doc()
+}
+
+/// 这一类认不认得
+pub fn route_kind_ok(k: &str) -> bool {
+    route::kind_ok(k)
+}
+
+/// 改一类的先后（models 空的是不排先后）、回到 cca 默认的（kind 是 None）
+pub fn route_change(kind: Option<&str>, models: &[String]) -> Result<(), String> {
+    match kind {
+        Some(k) => route::set_kind(k, models),
+        None => route::reset(),
+    }
+}
+
 /// 编号或者它的开头找一次协作；没有、不止一个都报错退出
-fn swarm_named(q: &str) -> R<Swarm> {
+pub(super) fn swarm_named(q: &str) -> R<Swarm> {
     let hits: Vec<Swarm> = state::all().into_iter().filter(|s| !q.is_empty() && s.id.starts_with(q)).collect();
     match hits.len() {
         1 => Ok(hits.into_iter().next().unwrap_or_else(|| unreachable!())),

@@ -43,6 +43,9 @@ pub struct WorkerRec {
     pub branch: String,
     /// Claude Code 的会话编号（`--session-id`）：找它的会话记录用；别的工具是空的（宿主记着通知带来的）
     pub session: String,
+    /// 领队给的模型（没给是空的：照那个工具自己的默认）、判别器给这件活归的类（看板、判别器的历史用）
+    pub model: String,
+    pub kind: String,
     pub since: f64,
     /// 领队结束了它（`swarm_stop`）：名额空出来，记录留着
     pub stopped: bool,
@@ -77,6 +80,11 @@ pub const SWARM_KEEP: &[&str] = &["CCA_SWARM_CHECK", "CCA_SWARM_LINGER"];
 
 pub fn root() -> String {
     path::join(&CCA_HOME, "swarm")
+}
+
+/// `~/.cca/swarm`（700）：没有就建（判别器的历史放在这里）
+pub fn ensure_root() -> std::io::Result<()> {
+    fs::makedirs_mode(&root(), 0o700)
 }
 
 pub fn dir_of(id: &str) -> String {
@@ -117,7 +125,7 @@ impl Swarm {
             workers.push(dict! {
                 "name" => w.name.as_str(), "tool" => w.tool.as_str(), "key" => w.key.as_str(), "sid" => w.sid.as_str(),
                 "dir" => w.dir.as_str(), "branch" => w.branch.as_str(), "session" => w.session.as_str(), "since" => w.since,
-                "stopped" => w.stopped
+                "stopped" => w.stopped, "model" => w.model.as_str(), "kind" => w.kind.as_str()
             });
         }
         let env = Dict::new();
@@ -158,6 +166,8 @@ impl Swarm {
                 dir: s(&w, "dir"),
                 branch: s(&w, "branch"),
                 session: s(&w, "session"),
+                model: s(&w, "model"),
+                kind: s(&w, "kind"),
                 since: w.get("since").and_then(|v| v.as_num()).unwrap_or(0.0),
                 stopped: w.get("stopped").and_then(|v| v.as_bool()).unwrap_or(false),
             })
@@ -288,6 +298,8 @@ mod tests {
                 dir: "/repo/.cca-swarm/01234567-w1".into(),
                 branch: "swarm/01234567/w1".into(),
                 session: String::new(),
+                model: "gpt-6.2-sol".into(),
+                kind: "code".into(),
                 since: 1794000001.0,
                 stopped: false,
             }],

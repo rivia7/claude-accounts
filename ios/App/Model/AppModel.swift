@@ -236,6 +236,10 @@ final class AppModel {
     var aliasResetAsk: AliasResetAsk?
     /// 「调整顺序」那一页（nil 是没开）
     var reorderFor: ReorderTarget?
+    /// 「看板」那一页（多账号协作的看板，nil 是没开；Swarm.swift）
+    var boardFor: SwarmBoardPage?
+    /// 「判别器」那一页（偏好表，nil 是没开）
+    var routeFor: SwarmRoutePage?
     /// 上次进这台电脑的启动器的时候（远程启动、远程管理）：同一台手机两次进同一个启动器要隔 3 秒（launch.rs 的 JOIN_GAP），不然它回 rate
     @ObservationIgnored private var launcherJoined: [String: Date] = [:]
     nonisolated static let joinGap: TimeInterval = 3.2
@@ -376,6 +380,8 @@ final class AppModel {
         manageAsk = nil
         aliasResetAsk = nil
         reorderFor = nil
+        boardFor = nil
+        routeFor = nil
         launcherJoined = [:]
         dismissToast()
         guide.reset(demo: b.isDemo)
@@ -465,6 +471,8 @@ final class AppModel {
         for t in terminals {
             if let s = listings[t.peer.pid]?.sessions.first(where: { $0.sid == t.session.sid }) { t.adopt(s) }
         }
+        // 开着的「看板」：领队的说明里看板的编号比看到的新了，再要一次
+        if let page = boardFor, let n = boardMark(page), n > (page.board?.latest ?? 0) { loadBoard(page) }
     }
 
     func listing(_ p: Peer) -> PeerListing? { listings[p.pid] }
@@ -875,7 +883,7 @@ final class AppModel {
         switch op {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a): id = a
-        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold: id = nil
+        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .swarmBoard, .swarmRoute: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }
@@ -896,11 +904,177 @@ final class AppModel {
 
     /// 同一台手机两次进同一个启动器要隔 3 秒：不够就先等一会儿（远程启动、远程管理都经它）
     private func joinGap(_ p: Peer) async {
-        if let last = launcherJoined[p.pid] {
-            let wait = Self.joinGap - Date().timeIntervalSince(last)
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        // 先占下自己进的时候再等：几样一起请（看板、远程管理）时一个接一个隔开，不会等完了同时进
+        let now = Date()
+        let at = max(now, (launcherJoined[p.pid] ?? .distantPast).addingTimeInterval(Self.joinGap))
+        launcherJoined[p.pid] = at
+        let wait = at.timeIntervalSince(now)
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+    }
+
+    // MARK: 多账号协作的看板、判别器（Swarm.swift；Mac App「协作」一节的「看板」「判别器…」）
+
+    /// 能看这次协作的看板：领队的会话（说明里的 swarm）、电脑让这台手机管理它（看板经远程管理要，启动器自己答）
+    func canOpenBoard(_ s: RemoteSession, on p: Peer) -> Bool {
+        s.info.swarm.map { !$0.worker } == true && manageable(p)
+    }
+
+    /// 打开「看板」那一页（领队那一行的长按菜单、右滑的「看板」）
+    func openBoard(_ s: RemoteSession, on p: Peer) {
+        guard canOpenBoard(s, on: p), let tag = s.info.swarm else { return }
+        let page = SwarmBoardPage(peer: p, swarm: tag.id, lead: Texts.sessionName(s))
+        boardFor = page
+        loadBoard(page)
+    }
+
+    /// 领队的说明里这次协作的看板最新一条的编号（领队不在列表里了是 nil）
+    private func boardMark(_ page: SwarmBoardPage) -> Int? {
+        listings[page.peer.pid]?.sessions.first { $0.info.swarm?.id == page.swarm && $0.info.swarm?.worker == false }?.info.swarm?.board
+    }
+
+    /// 要看板（打开时、领队的说明里看板的编号变了、下拉刷新）：最新的最多 60 条；正在要的时候又要了，这一次回来再要一次
+    func loadBoard(_ page: SwarmBoardPage) {
+        Task { await fetchBoard(page) }
+    }
+
+    func fetchBoard(_ page: SwarmBoardPage) async {
+        if page.loading {
+            page.again = true
+            return
         }
-        launcherJoined[p.pid] = Date()
+        page.loading = true
+        defer { page.loading = false }
+        repeat {
+            page.again = false
+            guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else {
+                page.error = Texts.manageUnreached("no_session")
+                return
+            }
+            let b = backend
+            await joinGap(page.peer)
+            let r = await b.swarm(peer: page.peer, launcher: l, op: .swarmBoard(swarm: page.swarm, since: nil, entry: nil))
+            guard b === backend else { return }   // 中途切了演示
+            switch r {
+            case .board(let doc):
+                page.board = doc
+                page.error = nil
+            case .refused(let code, let text):
+                page.error = Texts.manageFailure(.swarmBoard(swarm: page.swarm, since: nil, entry: nil), code: code, text: text)
+            case .failed(let f):
+                page.error = Texts.manageUnreached(f.code)
+            case .entry, .route:
+                page.error = Texts.swarmUnreadable
+            }
+        } while page.again && boardFor === page
+    }
+
+    /// 看板上一条的全文：展开（向电脑要这一条）、收起
+    func toggleBoardEntry(_ page: SwarmBoardPage, _ e: BoardEntry) {
+        if page.opened[e.n] != nil {
+            page.opened[e.n] = nil
+            return
+        }
+        guard e.full, !page.fetching.contains(e.n) else { return }
+        guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else {
+            page.fullErrors[e.n] = Texts.manageUnreached("no_session")
+            return
+        }
+        page.fetching.insert(e.n)
+        page.fullErrors[e.n] = nil
+        let b = backend
+        let op = ManageOp.swarmBoard(swarm: page.swarm, since: nil, entry: e.n)
+        Task {
+            await joinGap(page.peer)
+            let r = await b.swarm(peer: page.peer, launcher: l, op: op)
+            guard b === backend else { return }
+            page.fetching.remove(e.n)
+            switch r {
+            case .entry(let x) where x.n == e.n:
+                page.opened[e.n] = Texts.nonEmpty(x.fullText) ?? x.text
+            case .refused(let code, let text):
+                page.fullErrors[e.n] = Texts.manageFailure(op, code: code, text: text)
+            case .failed(let f):
+                page.fullErrors[e.n] = Texts.manageUnreached(f.code)
+            default:
+                page.fullErrors[e.n] = Texts.swarmUnreadable
+            }
+        }
+    }
+
+    /// 能看、改判别器的偏好表：电脑让这台手机管理它，那台电脑上的 cca 能开协作（账号的状态里的 swarm）
+    func canOpenRoute(_ p: Peer) -> Bool {
+        manageable(p) && (status(p)?.swarm ?? 0) >= 1
+    }
+
+    /// 打开「判别器」那一页（那台电脑的「⋯」菜单里的「判别器…」）
+    func openRoute(on p: Peer) {
+        guard canOpenRoute(p) else { return }
+        let page = SwarmRoutePage(peer: p)
+        routeFor = page
+        loadRoute(page)
+    }
+
+    /// 要偏好表（打开时、下拉刷新）
+    func loadRoute(_ page: SwarmRoutePage) {
+        guard !page.loading, !page.saving else { return }
+        page.loading = true
+        Task {
+            _ = await routeOp(page, .show)
+            page.loading = false
+        }
+    }
+
+    /// 保存正在改的那一类（cca swarm route --set）：做完照电脑回的那一份显示，底下说改成了什么；没改成的原因写在这一页上，接着改
+    func saveRoute(_ page: SwarmRoutePage) {
+        guard let k = page.editing, page.changed, !page.saving else { return }
+        let models = page.picked.map(\.spec)
+        page.saving = true
+        Task {
+            if let r = await routeOp(page, .set(kind: k, models: models)) {
+                page.cancel()
+                if let now = r.kind(k) { showToast(Texts.swarmRouteSaved(now), .success) }
+            }
+            page.saving = false
+        }
+    }
+
+    /// 回到 cca 默认的（cca swarm route --reset）
+    func resetRoute(_ page: SwarmRoutePage) {
+        guard page.route?.custom == true, !page.saving else { return }
+        page.saving = true
+        Task {
+            if let r = await routeOp(page, .reset) {
+                page.cancel()
+                showToast(Texts.swarmRouteReset(r), .success)
+            }
+            page.saving = false
+        }
+    }
+
+    /// 请电脑看、改偏好表：要到了换上、清掉原因，交出那一份；没要到的原因写在这一页上
+    private func routeOp(_ page: SwarmRoutePage, _ change: SwarmRouteChange) async -> SwarmRoute? {
+        guard let l = listings[page.peer.pid]?.launcher, l.info.canManage else {
+            page.error = Texts.manageUnreached("no_session")
+            return nil
+        }
+        let b = backend
+        await joinGap(page.peer)
+        let op = ManageOp.swarmRoute(change)
+        let r = await b.swarm(peer: page.peer, launcher: l, op: op)
+        guard b === backend else { return nil }
+        switch r {
+        case .route(let x):
+            page.route = x
+            page.error = nil
+            return x
+        case .refused(let code, let text):
+            page.error = Texts.manageFailure(op, code: code, text: text)
+        case .failed(let f):
+            page.error = Texts.manageUnreached(f.code)
+        case .board, .entry:
+            page.error = Texts.swarmUnreadable
+        }
+        return nil
     }
 
     // MARK: 终端

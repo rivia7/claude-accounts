@@ -17,10 +17,12 @@ import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.SwarmReply
 import com.cca.remote.model.Backend
 import com.cca.remote.model.TermUi
 import com.cca.remote.model.TerminalLink
 import com.cca.remote.model.TerminalSession
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertArrayEquals
@@ -28,7 +30,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 
 /** 记下 TerminalSession 对它做了什么的接入（宿主那头的事由测试自己调 onState、onOutput……） */
 internal class FakeLink(val cols: Int, val rows: Int, val readOnly: Boolean, val fresh: Boolean) : TerminalLink {
@@ -108,6 +109,8 @@ internal class Links : Backend {
         throw AssertionError("没远程启动")
 
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult = throw AssertionError("没远程管理")
+
+    override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply = throw AssertionError("没要看板")
 
     override fun rename(peer: Peer, session: RemoteSession, alias: String): RenameResult = throw AssertionError("没起别名")
 }

@@ -1,7 +1,8 @@
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（`cca remote allow 手机 manage on`；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
-// （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
+// （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值；
+// 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
 /// 要那台电脑做的一样（MANAGE 的内容）。账号是账号的状态里的编号（AccountStatus.id：按配对算的，和启动器的说明里能挑的账号一样）
@@ -43,6 +44,12 @@ public enum ManageOp: Equatable, Sendable {
     /// 模型检测的阈值（cca [codex|agy] fingerprint threshold 百分比）：tool 这种工具的回答像要的模型的比例不到 percent% 算疑似降智，
     /// 已有的结果也照新的说；那台电脑的账号的状态里有 fp_threshold 时才有（旧版的宿主不给）
     case fpThreshold(tool: String, percent: Int)
+    /// 多账号协作的看板（cca swarm board，只读；Board.swift）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
+    /// （nil 是最新的那些），entry：只要这一条和它的全文。那台电脑的启动器自己答，回话经 RemoteClient.swarm 读
+    case swarmBoard(swarm: String, since: Int?, entry: Int?)
+    /// 判别器的偏好表（cca swarm route --show|--set|--reset）：看、改一类的先后、回到 cca 默认的；那台电脑的账号的状态里 swarm 是 1 起才有
+    /// （HostStatus.swarm），回话经 RemoteClient.swarm 读
+    case swarmRoute(SwarmRouteChange)
 
     /// 别名最多几个字（按 Unicode 码位数，和辅助程序的 chars().count() 一样）
     public static let aliasMax = 64
@@ -150,6 +157,29 @@ public enum ManageOp: Equatable, Sendable {
         case .fpThreshold(let tool, let percent):
             guard LaunchTemplate.tools.contains(tool), Self.thresholdRange.contains(percent) else { return nil }
             s += "\"fp_threshold\",\"k\":\"\(tool)\",\"p\":\(percent)"
+        case .swarmBoard(let swarm, let since, let entry):
+            guard lowerHex(swarm, 16) else { return nil }
+            s += "\"swarm_board\",\"w\":\"\(swarm)\""
+            if let since {
+                guard since >= 0 else { return nil }
+                s += ",\"f\":\(since)"
+            }
+            if let entry {
+                guard entry >= 1 else { return nil }
+                s += ",\"e\":\(entry)"
+            }
+        case .swarmRoute(let change):
+            s += "\"swarm_route\""
+            switch change {
+            case .show: break
+            case .set(let kind, let models):
+                guard SwarmRoute.kindIDs.contains(kind), models.count <= SwarmRoute.modelsMax, Set(models).count == models.count,
+                      models.allSatisfy({ SwarmRoute.specOK($0) })
+                else { return nil }
+                s += ",\"c\":\"\(kind)\",\"ms\":[" + models.map { LaunchAsk.quoted($0) }.joined(separator: ",") + "]"
+            case .reset:
+                s += ",\"r\":true"
+            }
         }
         let b = Bytes(utf8: s + "}")
         return b.count <= Self.payloadMax ? b : nil

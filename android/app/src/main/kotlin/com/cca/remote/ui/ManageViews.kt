@@ -262,6 +262,13 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 if (review != null) {
                     MenuRow(Texts.costReviewLabel, Glyph.Equal, sub = Texts.costReviewNow(review), more = true, enabled = ok) { reviewing = true }
                 }
+                // 多账号协作的判别器（Mac App「协作」一节的「判别器…」）：看、改每一类活的偏好表
+                if (state.canOpenRoute(peer)) {
+                    MenuRow("判别器…", Glyph.Branch, sub = "派活时建议用哪个工具、哪个模型", enabled = ok) {
+                        open = false
+                        model.openRoute(peer)
+                    }
+                }
                 // 模型检测的阈值（Mac App 设置里的「模型检测」）：这台手机看得到账号的那几种工具各一项，选了就请电脑改（cca fingerprint threshold）
                 if (fp != null && fpTools.isNotEmpty()) {
                     MenuRow("模型检测的阈值", Glyph.Gauge, sub = Texts.fingerprintThresholdNow(fp, fpTools), more = true, enabled = ok) { fpPage = "" }

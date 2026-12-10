@@ -3,8 +3,8 @@
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、
 // 开关状态栏里的本次金额、
 // 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
-// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值。
-// 格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
+// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值；
+// 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
 /** 要那台电脑做的一样（MANAGE 的内容）。账号是账号的状态里的编号（AccountStatus.id：按配对算的，和启动器的说明里能挑的账号一样） */
@@ -69,6 +69,18 @@ sealed class ManageOp {
      * 已有的结果也照新的说；那台电脑的账号的状态里有 fp_threshold 时才有（旧版的宿主不给）
      */
     data class FpThreshold(val tool: String, val percent: Int) : ManageOp()
+
+    /**
+     * 多账号协作的看板（cca swarm board，只读；Board.kt）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
+     * （null 是最新的那些），entry：只要这一条和它的全文。那台电脑的启动器自己答，回话经 RemoteClient.swarm 读
+     */
+    data class SwarmBoard(val swarm: String, val since: Long?, val entry: Long?) : ManageOp()
+
+    /**
+     * 判别器的偏好表（cca swarm route --show|--set|--reset）：看、改一类的先后、回到 cca 默认的；那台电脑的账号的状态里 swarm 是 1 起才有
+     * （HostStatus.swarm），回话经 RemoteClient.swarm 读
+     */
+    data class SwarmRoute(val change: SwarmRouteChange) : ManageOp()
 
     /**
      * MANAGE 的内容：{"v":1,"op":…}，紧凑的 JSON、非 ASCII 原样、键照这个先后，各样只带它要的（server/README.md「启动器」）。
@@ -153,6 +165,34 @@ sealed class ManageOp {
                 is FpThreshold -> {
                     if (tool !in LaunchTemplate.tools || percent !in thresholdRange) return null
                     s.append("\"fp_threshold\",\"k\":\"$tool\",\"p\":$percent")
+                }
+                is SwarmBoard -> {
+                    if (!lowerHex(swarm, 16)) return null
+                    s.append("\"swarm_board\",\"w\":\"$swarm\"")
+                    if (since != null) {
+                        if (since < 0) return null
+                        s.append(",\"f\":$since")
+                    }
+                    if (entry != null) {
+                        if (entry < 1) return null
+                        s.append(",\"e\":$entry")
+                    }
+                }
+                is SwarmRoute -> {
+                    s.append("\"swarm_route\"")
+                    when (val c = change) {
+                        SwarmRouteChange.Show -> {}
+                        is SwarmRouteChange.Set -> {
+                            val table = com.cca.remote.kit.SwarmRoute
+                            if (c.kind !in table.kindIDs || c.models.size > table.modelsMax || c.models.toSet().size != c.models.size ||
+                                !c.models.all { table.specOK(it) }
+                            ) {
+                                return null
+                            }
+                            s.append(",\"c\":\"${c.kind}\",\"ms\":[").append(c.models.joinToString(",") { LaunchAsk.quoted(it) }).append("]")
+                        }
+                        SwarmRouteChange.Reset -> s.append(",\"r\":true")
+                    }
                 }
             }
             val b = utf8(s.append("}").toString())

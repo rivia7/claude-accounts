@@ -71,16 +71,24 @@ pub fn repo_of(dir: &str) -> Option<(String, String)> {
 
 /// `.cca-swarm/` 写进仓库的 `info/exclude`（几个 worktree 共用的那一份），已经有了就不写
 pub fn exclude(top: &str) -> bool {
+    exclude_line(top, &format!("/{NEST}/"), "cca swarm 给队员开的 worktree")
+}
+
+/// agy 队员的看板插件（worktree 里的 `.agents/plugins/cca-swarm/`，inject.rs 的 `agy_plugin`）：不算队员的改动、提交不进去
+pub fn exclude_plugin(top: &str) -> bool {
+    exclude_line(top, &format!("/{}/", super::inject::AGY_PLUGIN_DIR), "cca swarm 给 agy 队员的看板插件")
+}
+
+fn exclude_line(top: &str, want: &str, why: &str) -> bool {
     let Some(common) = line(top, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return false };
     let file = path::join_all(&[&common, "info", "exclude"]);
-    let want = format!("/{NEST}/");
     let had = std::fs::read_to_string(&file).unwrap_or_default();
     if had.lines().any(|l| l.trim() == want) {
         return true;
     }
     let _ = std::fs::create_dir_all(path::dirname(&file));
     let sep = if had.is_empty() || had.ends_with('\n') { "" } else { "\n" };
-    std::fs::write(&file, format!("{had}{sep}# cca swarm 给队员开的 worktree\n{want}\n")).is_ok()
+    std::fs::write(&file, format!("{had}{sep}# {why}\n{want}\n")).is_ok()
 }
 
 /// 给队员开一个 worktree：新分支 branch，从 base 开

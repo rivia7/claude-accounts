@@ -58,6 +58,10 @@ enum Sheet: Identifiable, Equatable {
     case remoteLaunch(RemoteLaunchDraft)
     /// 开一次多账号协作（PROTOCOL 9.6）：填好了交给终端。
     case swarm(SwarmDraft)
+    /// 一次协作的看板（PROTOCOL 9.6）：只读。
+    case swarmBoard(SwarmBoardModel)
+    /// 判别器的偏好表（PROTOCOL 9.6）。
+    case swarmRoute(SwarmRouteDraft)
 
     var id: String {
         switch self {
@@ -67,6 +71,8 @@ enum Sheet: Identifiable, Equatable {
         case .remoteTemplate(let d): return "remote-template:" + d.id.uuidString
         case .remoteLaunch(let d): return "remote-launch:" + d.id.uuidString
         case .swarm(let d): return "swarm:" + d.id.uuidString
+        case .swarmBoard(let b): return "swarm-board:" + b.id.uuidString
+        case .swarmRoute(let d): return "swarm-route:" + d.id.uuidString
         }
     }
 }
@@ -2401,6 +2407,112 @@ final class AppModel {
         runRemote(.swarmClean(id: id), failureTitle: "清理协作失败")
     }
 
+    /// 「看板」：一次协作的看板（`cca swarm board <编号> --json`，只读、不联网）。开着的时候看板文件变了再要一次（watcherFired 的 swarm）
+    func openSwarmBoard(_ id: String) {
+        guard phase == .ready, swarmAvailable, RemoteSwarmTag.idOK(id) else { return }
+        let b = SwarmBoardModel(swarm: id, dir: swarms.doc?.swarm(id)?.dir)
+        present(.swarmBoard(b))
+        loadSwarmBoard(b)
+    }
+
+    /// 要一次看板：要着的时候又要的，这次要完再要一次（最后一次总是最新的）
+    func loadSwarmBoard(_ b: SwarmBoardModel) {
+        guard phase == .ready, let client else { return }
+        if b.loading {
+            b.again = true
+            return
+        }
+        b.loading = true
+        Task { [weak self] in
+            let (doc, r) = await client.document(.swarmBoard(id: b.swarm), as: SwarmBoardDoc.self, prompter: nil)
+            b.loading = false
+            if let doc {
+                b.doc = doc
+                b.error = nil
+            } else {
+                b.error = nonEmpty(r.failure?.message) ?? "无法获取看板"
+            }
+            if b.again {
+                b.again = false
+                self?.loadSwarmBoard(b)
+            }
+        }
+    }
+
+    /// 一条的全文（另存过的才有：`--entry`）：展开、收起
+    func toggleSwarmBoardEntry(_ b: SwarmBoardModel, _ e: SwarmBoardEntry) {
+        if b.opened[e.n] != nil {
+            b.opened[e.n] = nil
+            return
+        }
+        guard e.full, !b.fetching.contains(e.n), phase == .ready, let client else { return }
+        b.fetching.insert(e.n)
+        b.fullErrors[e.n] = nil
+        Task {
+            let (doc, r) = await client.document(.swarmBoardEntry(id: b.swarm, n: e.n), as: SwarmBoardEntryDoc.self, prompter: nil)
+            b.fetching.remove(e.n)
+            if let text = doc?.entry?.fullText {
+                b.opened[e.n] = text
+            } else {
+                b.fullErrors[e.n] = nonEmpty(r.failure?.message) ?? "无法获取全文"
+            }
+        }
+    }
+
+    /// 「判别器…」：偏好表（`cca swarm route --show --json`，只读）
+    func openSwarmRoute() {
+        guard phase == .ready, swarmAvailable else { return }
+        let d = SwarmRouteDraft()
+        present(.swarmRoute(d))
+        loadSwarmRoute(d)
+    }
+
+    func loadSwarmRoute(_ d: SwarmRouteDraft) {
+        guard phase == .ready, let client, !d.loading else { return }
+        d.loading = true
+        Task {
+            let (doc, r) = await client.document(.swarmRoute, as: SwarmRouteDoc.self, prompter: nil)
+            d.loading = false
+            if let doc {
+                d.doc = doc
+                d.error = nil
+            } else {
+                d.error = nonEmpty(r.failure?.message) ?? "无法获取判别器的偏好表"
+            }
+        }
+    }
+
+    /// 保存改的那一类（`cca swarm route --set <类> <工具:模型>,…`；空的是不排先后）：只改 ~/.cca/swarm-route.json，不用同意。
+    /// 做完显示 cca 说的那句话，再读一次；没改成的原因写在弹层里，接着改
+    func saveSwarmRoute(_ d: SwarmRouteDraft) {
+        guard let k = d.editing, d.changed else { return }
+        changeSwarmRoute(d, .swarmRouteSet(kind: k.rawValue, models: d.specs))
+    }
+
+    /// 偏好表回到 cca 默认的（`cca swarm route --reset`）
+    func resetSwarmRoute(_ d: SwarmRouteDraft) {
+        guard d.doc?.custom == true else { return }
+        changeSwarmRoute(d, .swarmRouteReset)
+    }
+
+    private func changeSwarmRoute(_ d: SwarmRouteDraft, _ command: CcaCommand) {
+        guard phase == .ready, swarmAvailable, let client, !d.saving else { return }
+        d.saving = true
+        d.error = nil
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(command, prompter: prompter)
+            d.saving = false
+            if r.isSuccess {
+                d.cancel()
+                self?.showToast(nonEmpty(r.resultEvent?.message) ?? "已修改", .success)
+                self?.loadSwarmRoute(d)
+            } else if let f = r.failure, f.reason != .cancelled {
+                d.error = nonEmpty(f.message) ?? "没改成"   // 接着改：不重新读（读完会清掉原因）
+            }
+        }
+    }
+
     /// 能当领队的工具：Claude Code、Codex 里有账号的（Antigravity 当不了领队：它不从启动参数加载 MCP 服务，PROTOCOL 9.6）
     var swarmLeadTools: [ToolID] { visibleTools.filter { $0 != .agy && !accounts($0).isEmpty } }
 
@@ -3376,6 +3488,11 @@ final class AppModel {
             }
             return
         }
+        // 多账号协作的看板变了：开着的「看板」再要一次（只读、几毫秒；不读 state）
+        if t == .swarm {
+            if case .swarmBoard(let b)? = sheet { loadSwarmBoard(b) }
+            return
+        }
         guard isVisible else {
             dirty = true
             if t == .hello { helloDirty = true }
@@ -3384,6 +3501,7 @@ final class AppModel {
         switch t {
         case .hello: Task { await connect() }
         case .state, .core, .live: refreshState()   // live：CcaWatcher 限过频率后交来的是 state，这里只为写全
+        case .swarm: break   // 上面处理了
         }
     }
 

@@ -373,16 +373,21 @@ data class SwarmTag(
     val worker: Boolean,
     /** 队员的名字（1～nameMax 个小写字母、数字、-，不以 - 开头；它的分支名、文件夹名里也用它）；领队的是空的 */
     val name: String = "",
+    /**
+     * 领队的：这次协作的看板最新一条的编号（说明里的 board，正整数；还没有、队员的、旧版的宿主不给是 0）。变了再经远程管理要看板
+     * （ManageOp.SwarmBoard）
+     */
+    val board: Long = 0,
 ) {
     companion object {
         /** 队员的名字最多几个字（辅助程序的 SwarmTag::name_ok） */
         const val nameMax = 24
 
         /** 样子不对的是 null */
-        fun of(id: String, worker: Boolean, name: String = ""): SwarmTag? {
+        fun of(id: String, worker: Boolean, name: String = "", board: Long = 0): SwarmTag? {
             if (!lowerHex(id, 16)) return null
             if (worker && (name.length !in 1..nameMax || name[0] == '-' || !name.all { it in 'a'..'z' || it in '0'..'9' || it == '-' })) return null
-            return SwarmTag(id, worker, if (worker) name else "")
+            return SwarmTag(id, worker, if (worker) name else "", if (worker) 0 else maxOf(board, 0))
         }
 
         /** 说明里的那一项 */
@@ -390,7 +395,7 @@ data class SwarmTag(
             val d = jsonObject(j) ?: return null
             val id = d["id"] as? String ?: return null
             return when (d["role"] as? String) {
-                "lead" -> of(id, false)
+                "lead" -> of(id, false, board = jsonInt(d["board"]) ?: 0)
                 "worker" -> of(id, true, d["name"] as? String ?: "")
                 else -> null
             }

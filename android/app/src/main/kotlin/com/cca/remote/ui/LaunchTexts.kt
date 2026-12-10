@@ -9,6 +9,7 @@ import com.cca.remote.kit.LaunchAsk
 import com.cca.remote.kit.LaunchSwarm
 import com.cca.remote.kit.LaunchTemplate
 import com.cca.remote.kit.ManageOp
+import com.cca.remote.kit.SwarmRouteChange
 import com.cca.remote.model.AliasResetTeam
 
 // ---- 新建会话（远程启动）
@@ -113,6 +114,8 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.ExitTz -> if (op.on) "打开时区跟出口" else "关掉时区跟出口"
         is ManageOp.Fingerprint -> "检测模型"
         is ManageOp.FpThreshold -> "改模型检测的阈值"
+        is ManageOp.SwarmBoard -> "看看板"
+        is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
     }
 
 /**
@@ -167,6 +170,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
         is ManageOp.FpThreshold ->
             host + (nonEmpty(text) ?: ("已改好：" + toolName(op.tool) + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说"))
+        // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
+        is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
     }
 }
 
@@ -196,6 +201,10 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
+        // 多账号协作的看板、偏好表（启动器自己答的，ops.rs 的 swarm_reply）
+        "no_swarm" -> "电脑上没有这次协作了（结束后清理掉了），或者这台手机看不到它的领队"
+        "no_entry" -> "看板上没有这一条了"
+        "bad_route" -> nonEmpty(text) ?: "电脑上的 cca 认不出这个模型，请把本 App 和电脑上的 cca 都更新到最新版"
         else -> {
             // 模型检测没检测（没登录、端口连不上……）：电脑上的 cca 说的那句（Mac App 的「模型检测没做成」）
             val t = nonEmpty(text)

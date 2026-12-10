@@ -383,6 +383,42 @@ enum Snapshot {
                 try? await Task.sleep(nanoseconds: 600_000_000)
             }
         }
+        // 协作的看板（PROTOCOL 9.6）：夹具里那次协作的「看板」，展开第一条另存了全文的
+        if only.isEmpty || only.contains("swarm-board") {
+            model.selection = .remoteSessions
+            model.openSwarmBoard("0a1b2c3d4e5f6a7b")
+            if case .swarmBoard(let b)? = model.sheet {
+                for _ in 0..<30 where b.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+                if let e = b.doc?.entries.first(where: \.full) { model.toggleSwarmBoardEntry(b, e) }
+                for (label, appearance) in appearances {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let sheet = window.attachedSheet {
+                        await capture(sheet, to: dir.appendingPathComponent("swarm-board-\(label).png"))
+                    }
+                }
+                model.dismissSheet()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+        }
+        // 判别器的偏好表（PROTOCOL 9.6）：「判别器…」，在改「只读代码」那一类
+        if only.isEmpty || only.contains("swarm-route") {
+            model.selection = .remoteSessions
+            model.openSwarmRoute()
+            if case .swarmRoute(let d)? = model.sheet {
+                for _ in 0..<30 where d.doc == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+                if let k = d.doc?.kind(.review) { d.edit(k) }
+                for (label, appearance) in appearances {
+                    NSApp.appearance = NSAppearance(named: appearance)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let sheet = window.attachedSheet {
+                        await capture(sheet, to: dir.appendingPathComponent("swarm-route-\(label).png"))
+                    }
+                }
+                model.dismissSheet()
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+        }
         // 卡片教程：每一步截一张弹层（浅色、深色）
         if only.isEmpty || only.contains("tutorial") {
             for step in 0..<TutorialCard.all.count {

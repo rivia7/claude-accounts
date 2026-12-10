@@ -217,7 +217,7 @@ object TestDriver {
                 accountPage(model, e, screen)
             "terminal", "terminal-full", "terminal-view", "terminal-keys" -> demoTerminal(model, e.getString("screen") ?: "")
             "deck", "deck-full", "deck-keys" -> demoDeck(model, screen)
-            "launch", "reorder", "list-manage", "toast" -> remotePage(model, screen)
+            "launch", "reorder", "list-manage", "toast", "swarm-board", "swarm-route" -> remotePage(model, screen)
             "widgets", "widgets-more" -> widgets(model, screen)
             "tutorial", "whatsnew" -> guidePage(model, e, screen)
         }
@@ -464,7 +464,10 @@ object TestDriver {
         return ok()
     }
 
-    /** 截图用（演示模式）：新建会话、调整顺序、关掉远程会话以后的会话列表、结束会话没成的那一句 → screen ready */
+    /**
+     * 截图用（演示模式）：新建会话、调整顺序、关掉远程会话以后的会话列表、结束会话没成的那一句、多账号协作的看板（展开另存了全文的那一条）、
+     * 判别器的偏好表（在改「只读代码」那一类）→ screen ready
+     */
     private suspend fun remotePage(model: AppModel, screen: String) {
         if (!waitFor { model.state.value.fetchedAt != null }) return say("screen fail no_list")
         val s = model.state.value
@@ -489,6 +492,28 @@ object TestDriver {
                 model.manage(ManageOp.Remote(false), p)
                 if (!waitFor { model.state.value.managingOp(p) == null }) return say("screen fail busy")
                 model.fetch()
+            }
+            "swarm-board" -> {
+                // 演示的那次协作（头一台能管理的电脑上的领队）的看板，展开另存了全文的那一条（再进一次启动器：隔 3.2 秒）
+                model.setTab(AppTab.Sessions)
+                model.setSorting(false)
+                val p = s.peers.firstOrNull { s.manageable(it) } ?: return say("screen fail no_manage")
+                val x = s.listing(p)?.sessions?.firstOrNull { s.canOpenBoard(it, p) } ?: return say("screen fail no_swarm")
+                model.openBoard(x, p)
+                if (!waitFor { model.state.value.boardFor?.board != null }) return say("screen fail no_board")
+                val page = model.state.value.boardFor ?: return say("screen fail no_board")
+                page.board?.entries?.firstOrNull { it.full }?.let { model.toggleBoardEntry(page.key, it) }
+                if (!waitFor(10_000) { model.state.value.boardFor?.opened?.isNotEmpty() == true }) return say("screen fail no_full")
+            }
+            "swarm-route" -> {
+                // 判别器的偏好表（头一台能管理的电脑上的），在改「只读代码」那一类、加了一个模型
+                model.setTab(AppTab.Sessions)
+                val p = s.peers.firstOrNull { s.canOpenRoute(it) } ?: return say("screen fail no_route")
+                model.openRoute(p)
+                if (!waitFor { model.state.value.routeFor?.route != null }) return say("screen fail no_route")
+                val page = model.state.value.routeFor ?: return say("screen fail no_route")
+                page.route?.kind("review")?.let { k -> model.updateRoute(page.key) { it.edit(k) } }
+                page.route?.choices?.firstOrNull { it.spec == "codex:gpt-6.2-sol" }?.let { c -> model.updateRoute(page.key) { it.add(c) } }
             }
             "toast" -> {
                 // 结束会话没成的那一句（Mac App 的提示条）

@@ -706,6 +706,8 @@ public struct HostStatus: Sendable, Equatable {
     /// 那台电脑上模型检测的阈值（PROTOCOL 2.2 的 config.fingerprint_threshold）：账号页「模型检测」一节照它说，远程管理的菜单里改它；
     /// 旧版的宿主不给是 nil（不放这一项）
     public let fpThreshold: HostFpThreshold?
+    /// 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.swift）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放「判别器…」）
+    public let swarm: Int
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
     public let problems: [HostProblem]
     /// 那台电脑封它的时间（那台电脑的钟）
@@ -734,6 +736,7 @@ public struct HostStatus: Sendable, Equatable {
         costLine = jsonBool(j["cost_line"])
         costReview = HostCostReview(json: j["cost_review"])
         fpThreshold = HostFpThreshold(json: j["fp_threshold"])
+        swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
         accounts = (j["accounts"] as? [Any] ?? []).prefix(Self.maxAccounts).compactMap { AccountStatus(json: $0) }.filter { seen.insert($0.id).inserted }

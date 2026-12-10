@@ -161,7 +161,8 @@ mkdir -p "$SHOTS"
 SIM="$UDID"
 shot() {   # 文件名 启动参数…（都在演示模式里，在 SIM 那台模拟器上；有终端的等它接上、画出来）
 	local wait=3
-	case "$1" in terminal | terminal-full | terminal-keys | ipad-deck | ipad-deck-full | ipad-deck-keys) wait=7 ;; esac
+	# 看板要展开一条的全文：再进一次启动器（同一台手机两次要隔 3.2 秒）
+	case "$1" in terminal | terminal-full | terminal-keys | ipad-deck | ipad-deck-full | ipad-deck-keys | swarm-board) wait=7 ;; esac
 	xcrun simctl terminate "$SIM" "$BUNDLE" >/dev/null 2>&1 || true
 	xcrun simctl launch "$SIM" "$BUNDLE" -demo "${@:2}" >/dev/null
 	sleep "$wait"
@@ -206,6 +207,9 @@ for mode in light dark; do
 	shot alias-ask -screen alias-ask -tips off
 	shot reorder -screen reorder
 	shot list-manage -screen list-manage
+	# 多账号协作：领队那一行的「看板」（展开另存了全文的那一条）、「⋯」里的「判别器…」（在改一类）
+	shot swarm-board -screen swarm-board
+	shot swarm-route -screen swarm-route
 	# 小组件（照小组件的尺寸画的，GlanceGallery）：Claude 的小、中、大和锁屏上的；ChatGPT、Antigravity 的，还没配对过时的
 	shot widgets -screen widgets
 	shot widgets-more -screen widgets-more

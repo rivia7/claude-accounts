@@ -295,6 +295,12 @@ struct SessionRow: View {
                     Button(role: .destructive) { confirmingEnd = true } label: { Label("结束会话…", systemImage: "stop.circle") }
                 }
             }
+            // 多账号协作的领队：这次协作的看板（电脑让这台手机管理它时，经远程管理要；会话离线了也看得了）
+            if model.canOpenBoard(session, on: peer) {
+                Button { model.openBoard(session, on: peer) } label: {
+                    Label { Text("看板"); Text(Texts.swarmBoardHint(session.info.swarm?.board ?? 0)) } icon: { Image(systemName: "list.bullet.rectangle") }
+                }
+            }
         }
         .alert("给会话起个别名", isPresented: $renaming) {
             TextField("别名", text: $aliasDraft, prompt: Text("比如「修登录超时」"))
@@ -305,6 +311,12 @@ struct SessionRow: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("「\(Texts.sessionTitle(session))」（在「\(peer.name)」上）。别名记在会话里：电脑、Mac App、手机上都显示这个名字，会话结束后就没了。最多 \(SessionInfo.aliasMax) 个字。")
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if !editing, model.canOpenBoard(session, on: peer) {
+                Button { model.openBoard(session, on: peer) } label: { Label("看板", systemImage: "list.bullet.rectangle") }
+                    .tint(.blue)
+            }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if session.attachable, session.info.canEnd, !ending {
@@ -324,6 +336,11 @@ struct SessionRow: View {
     }
 
     private func hint(open: Bool) -> String {
+        let board = model.canOpenBoard(session, on: peer) ? "。长按或右滑可以看这次协作的看板" : ""
+        return what(open: open) + board
+    }
+
+    private func what(open: Bool) -> String {
         let what: String
         if !session.attachable {
             what = session.busy ? "电脑没有回应（可能已休眠）" : "电脑离线"

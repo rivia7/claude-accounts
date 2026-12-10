@@ -19,6 +19,8 @@ protocol Backend: AnyObject {
     /// 远程管理（CcaRemoteKit 的 Manage.swift）：请那台电脑的启动器做一样（马上查用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、排序、
     /// 重置额度：在电脑上运行 cca 的同一条命令），等它回话
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult
+    /// 多账号协作的看板、判别器的偏好表（CcaRemoteKit 的 Board.swift，RemoteClient.swarm）：进那台电脑的启动器要、改，它自己答
+    func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply
     /// 给会话起别名（CcaRemoteKit 的 RemoteClient.rename：进这个会话，头一帧是 RENAME，等宿主回话）；空的是去掉。只给 SessionInfo.canRename 的会话用
     func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult
     /// 这台手机在这台服务器上的指纹（电脑那头 `cca remote peers` 看得到同一个）
@@ -94,6 +96,10 @@ final class LiveBackend: Backend {
 
     func manage(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> ManageResult {
         await client.manage(peer, launcher: launcher.sid, op: op)
+    }
+
+    func swarm(peer: Peer, launcher: HostLauncher, op: ManageOp) async -> SwarmReply {
+        await client.swarm(peer, launcher: launcher.sid, op: op)
     }
 
     func rename(peer: Peer, session: RemoteSession, alias: String) async -> RenameResult {

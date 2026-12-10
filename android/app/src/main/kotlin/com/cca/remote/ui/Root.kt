@@ -75,6 +75,8 @@ import com.cca.remote.model.PageRoute
 import com.cca.remote.model.PairPhase
 import com.cca.remote.model.Pusher
 import com.cca.remote.model.ReorderTarget
+import com.cca.remote.model.SwarmBoardPage
+import com.cca.remote.model.SwarmRoutePage
 import com.cca.remote.model.TerminalGrid
 import com.cca.remote.model.TerminalSession
 import kotlinx.coroutines.delay
@@ -89,7 +91,7 @@ object Routes {
 /**
  * 最外面一层（iPhone 的 RootView）：没配对过是欢迎页，配对过是底下五页（Tabs）；设置、开源许可推进导航里；接入的会话的终端从右边推进来
  * 盖在上面（AppState.terminal，iPhone 是推进当时那一页的导航里：底下那一排也收起来；平板分栏时终端在「远程会话」右边：SessionsSplit）；
- * 配对是盖在上面的一整页（iPhone 是弹出的一页）；新手教程、更新说明盖在最上面（ui/Guide.kt：底下那几页出来了、上面没有别的、
+ * 配对、新建会话、调整顺序、看板、判别器是盖在上面的一整页（iPhone 是弹出的一页）；新手教程、更新说明盖在最上面（ui/Guide.kt：底下那几页出来了、上面没有别的、
  * 没在看终端时自己弹，guideReady）；底下浮着的提示在最上面（有底下那一排时浮在它上面）。
  * routeAsk：要打开的那一页（接着键盘时的快捷键要设置、换页时回到底下那几页；调试版的 TestDriver 要设置、开源许可），打开了 routeTaken；
  * onRoute：现在在哪一页（快捷键照它看能不能用）
@@ -157,6 +159,17 @@ fun Root(model: AppModel, pusher: Pusher, state: AppState, routeAsk: String?, ro
         state.reorderFor?.let { lastReorder.value = it }
         AnimatedVisibility(state.reorderFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
             lastReorder.value?.let { ReorderScreen(model, state, it) }
+        }
+        // 多账号协作的看板、判别器（领队那一行的「看板」、电脑的「⋯」里的「判别器…」）
+        val lastBoard = remember { mutableStateOf<SwarmBoardPage?>(null) }
+        state.boardFor?.let { lastBoard.value = it }
+        AnimatedVisibility(state.boardFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
+            lastBoard.value?.let { SwarmBoardScreen(model, state, it) }
+        }
+        val lastRoute = remember { mutableStateOf<SwarmRoutePage?>(null) }
+        state.routeFor?.let { lastRoute.value = it }
+        AnimatedVisibility(state.routeFor != null, enter = slideInVertically(tween(300)) { it }, exit = slideOutVertically(tween(250)) { it }) {
+            lastRoute.value?.let { SwarmRouteScreen(model, state, it) }
         }
         // 收起来的那一段动画里 pairing 已经是 null：画的还是刚才那一步
         val last = remember { mutableStateOf<PairPhase?>(null) }

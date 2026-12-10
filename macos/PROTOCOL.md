@@ -30,7 +30,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
   随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename`、`remote template add|rm`、
-  `swarm stop|clean` 全局一次一个（都改配对表、开关、模板和会话）；`swarm list --json`（9.6）随时可以跑，App 自己保证一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
+  `swarm stop|clean` 全局一次一个（都改配对表、开关、模板和会话）；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote launch … --json`（9.5）一次一个，不和改配对表的那几条排队。
 - 建议的超时：`hello` 5 秒、`state` 15 秒、`live` 30 秒、`_gui mail-list` 45 秒（连 Gmail）、`usage` 150 秒、`check` 180 秒（App 定时检测几个账号时 300 秒）、`app` / `web` / `billing` / `limit-resets` / `mail open` 120 秒、`router sync` 180 秒、`gui update` 300 秒、
   `rename`、`reorder` 60 秒、`update --check --json` 150 秒、`update 版本号` 300 秒、`devices --json` 30 秒、
@@ -41,7 +41,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `remote template list --json`、`remote template add|rm` 30 秒（只读写这台 Mac 上的文件；`add` 要在模板的文件夹里做一遍启动前的检查），
   `remote allow … launch on|off` 和别的 `remote allow` 一样 40 秒（还要装上、卸掉启动器）。
   `remote launch … --json` 100 秒（问服务器、进那台机器的启动器、等它回话最多 25 秒，再等新会话在服务器上登记好最多 45 秒，9.5）。
-  `swarm list --json` 30 秒（问一遍每个队员的会话宿主），`swarm stop` 40 秒，`swarm clean` 120 秒（删 git worktree、分支，9.6）。
+  `swarm list --json` 30 秒（问一遍每个队员的会话宿主），`swarm stop` 40 秒，`swarm clean` 120 秒（删 git worktree、分支，9.6）；`swarm board --json`、
+  `swarm route --show --json`、`swarm route --set|--reset` 15 秒（只读写这台 Mac 上的文件），`swarm route "<活>" --json` 30 秒（设了外部判别器时最多等它 10 秒）。
   `cost hook on|off` 60 秒（改共享的设置前要等别的命令同步完账号），一次一个。`cost line on|off` 30 秒（只改 config.json），一次一个。`cost review <模型>` 30 秒（只改 config.json，统计在后台），一次一个。
   `fingerprint KEY --json` 6 小时（一个账号要几分钟，可这台设备上一次只检测一个账号：排在别的检测后面要等它们，3.6「排队」），同一个账号一次一个；
   `fingerprint threshold <百分比>` 30 秒（只改 config.json）。
@@ -59,7 +60,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   App 看不见时也要马上重新读 `state`），`cost/local.json`、`cost/session-usage.json`（这台设备上每个会话各花了多少，App 的「会话用量」，见 2.2 的 `cost_sessions`、`cost_sessions_by_usd`）和各个 Team 的
   `cost/team.<编号>.remote.json`、`cost/team.<编号>.sync.json`（折合金额：这台设备的统计、别的设备经 Team 的服务器同步来的、同步的状态，见 2.2 的 `cost`；
   编号是 32 个小写十六进制字符；`cost/` 里别的文件不算），`presence/team.<编号>.status.json`（设备统计报没报上去，
-  见 2.2 的 `config.hubs`），以及 `bin/cca`（换了就重新 `hello`）。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
+  见 2.2 的 `config.hubs`），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
+  编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
   桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`（它们启动、退出时刷新 `app.running`）。
   Gemini App `com.google.GeminiMacOS` 和它菜单栏里的启动器 `com.google.GeminiMacOS.launcher` 只和客户端更新有关（退出时见 8 的 `auto_install_pending`），不刷新 `state`。
@@ -125,7 +127,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `remote_image`（3.9.5 起）：界面里的终端能贴图片（9.3「贴图片」：App 往伪终端里写 `ESC _ cca;image=路径 ESC \`）。没有这个字段（3.9.4 及更早）时
   App 不写这一句（那时的接入端会把它当成按键送给会话），⌘V、右键粘贴照旧只贴字。
 - `swarm`（新加的）：有多账号协作（9.6）：`cca [codex] swarm @领队 --allow …`（开协作，App 交给终端）、`cca swarm list --json`、`cca swarm stop|clean`
-  （同意项 `swarm_stop`、`swarm_clean`，4.2），`remote list --json` 的会话有 `swarm`、`turn`（9.1）。现在是 1。没有这个字段（旧版 cca）时 App 不给「开协作…」、
+  （同意项 `swarm_stop`、`swarm_clean`，4.2）、看板和判别器（`cca swarm board`、`cca swarm route`），`remote list --json` 的会话有 `swarm`、`turn`（9.1）。现在是 1。
+  没有这个字段（旧版 cca）时 App 不给「开协作…」、
   不按协作把会话分在一起、不调 `cca swarm`（旧版 cca 会把 `swarm` 当成启动账号的参数）。
 - `hub`：3.5.2 的 cca 有（自己的同步服务器 `cca hub …`，那时的 4.13）；3.5.3 起去掉了，不再给（自己的几台设备之间同步改用 Team）。
   那时的 App 看不到它就不显示「自己的同步服务器」、不调 `cca hub`；现在的 App 不读它。
@@ -1115,7 +1118,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
 ```
 
 - `step.code`（打开 App 的进度）：`sync`（同步路由器）| `preflight`（检测出口）| `prepare`（准备账号目录）| `open`（打开 App）。
-- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
+- `result.code`：`opened`（打开了 App / 网页版 / 登录邮件里的链接；3.8.1 起 ChatGPT、Gemini 的 `mail open` 也是它：验证码复制到了剪贴板）| `activated`（已经开着，切到了前面）| `key_forgotten`（`key --forget`：删掉了官方账号记下的 API key，本来就没有时也是它，带 `tool`、`key`）| `mail_forgotten`（`mail forget`：移除了邮箱助手的设置，带 `tool`、`key`，移默认时 `key` 是 null）；提问会话（4.6）做完时是 `added` | `key_saved` | `removed` | `saved`（账号表保存了）| `router_ready` | `local_ready` | `local_udp`（本机 UDP 走节点：打开、换节点、关掉、删掉系统服务，7.1）| `mail_ready`（邮箱助手配好了，带 `tool`、`key`，配默认时 `key` 是 null）| `onboarded`（配置向导 `_onboard` 走完了，中途各步的结果被它盖掉），带 `tool`、`key`（删除时 `key` 是 null），`added` 时 App 选中这个账号；远程会话（9.2）是 `remote_paired`（和另一台机器配好了，`remote pair` / `remote join`）| `remote_updated`（开关、对方能做什么、取消配对、结束会话，远程启动的模板和「允许远程启动」改好了，9.4），`message` 是给人看的那句话，App 原样显示、再查一次 `remote list --json`；多账号协作（9.6）是 `swarm_updated`（`swarm stop`、`swarm clean`、`swarm route --set|--reset` 做完了），`message` 是给人看的那句话，App 原样显示、再查一次 `swarm list --json` 和 `remote list --json`；Team（4.14）是 `team_created` / `team_deployed` / `team_joined` / `team_left` / `team_revoked`（`cca team new` / `deploy` / `join` / `leave` / `revoke`）/ `team_exported` / `team_imported`（3.6.14 起，`cca team export` / `import`）/ `team_admin_added` / `team_admin_removed`（3.6.15 起，`cca team admin add` / `remove`）/ `team_mail`（3.8.0 起，`cca team mail`：给账号设好 / 不再给收登录邮件的 Gmail）/ `team_password`（3.8.9 起，`cca team password`：给 ChatGPT、Gemini 账号设好 / 不再给登录密码），`message` 是给人看的那句话；`alias_reset`（3.8.6 起，恢复默认别名：`rename KEY --team` 带着 `tool`、`key`（新的键），`team reset-aliases` 的 `key` 是 null，4.4、4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`team_dropped`（3.9.6 起，`team dropped delete|keep|park`：Team 不再给的账号删除了、保留了、移出账号列表了，4.14），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`cost_hook`（3.6.9 起，`cost hook on|off` 改好了，3.5）、`exit_tz`（3.9.3 起，`tz 账号 on|off` 改好了，带 `tool`、`key`，4.4a）、`cost_line`（`cost line on|off` 改好了，3.5）、`cost_review`（`cost review` 改好了，3.5）、`fp_threshold`（3.9.20 起，`[codex|agy] fingerprint threshold` 改好了，带 `tool`，3.6），`message` 是给人看的那句话，App 原样显示、再读一次 `state`；`edition`（3.8.13 起，`update private|public`：换成私有版、
   换回公开版、更新到最新的私有版、换好了令牌、删掉了令牌，`message` 是给人看的那句话：App 原样显示，重新 `hello`，`cca_version` 变了就照 5 换上同版本的 App）（3.5.2 的 cca 还有自己的同步服务器的 `hub_joined`、`hub_removed`、`hub_left`、`hub_deployed`、`hub_hosted`，3.5.3 去掉了；3.6.0 以前还有
   维护者的共享的 `policy_on`、`policy_off`，3.6.0 去掉了，4.12）。`result.route`：`router` | `local` | `direct` | null。
 - `fail.code`：`error`（其它）| `app_missing` | `api_account` | `tool_missing` | `table_invalid` | `sync_failed` | `no_router` | `port_closed` |
@@ -2185,8 +2188,10 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
    "since_epoch": 1794041000.0, "lead": {"tool": "claude", "account": "工作"},
    "workers": [
      {"name": "api", "tool": "codex", "account": "备用", "state": "done", "sid": "4b4b…（32 个十六进制字符）",
-      "branch": "swarm/0a1b2c3d/api", "dir": "/Users/me/projects/site/.cca-swarm/0a1b2c3d-api", "since_epoch": 1794041100.0, "limit": false}
-   ]}
+      "branch": "swarm/0a1b2c3d/api", "dir": "/Users/me/projects/site/.cca-swarm/0a1b2c3d-api", "since_epoch": 1794041100.0, "limit": false,
+      "model": "gpt-6.2-sol", "kind": "code"}
+   ],
+   "board": 15, "board_file": "/Users/me/.cca/swarm/0a1b2c3d4e5f6a7b/board.jsonl"}
  ]}
 ```
 
@@ -2197,6 +2202,8 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
   `tool`、`account`：哪种工具的哪个账号；`state`：9.1 `turn.state` 的那几种，再加 `stopped`（被结束了：`swarm stop`、领队结束了它、领队退出了）|
   `gone`（会话已经没了）；`limit`：额度用完了（只有 `state` 是 `failed` 时可能是 true）；`sid`：它的会话的 id（9.1 的 `sessions[].id`：会话还在时 App 照它接入、结束）；
   `branch`、`dir`：它的分支和 worktree（不在 git 仓库里时 `branch` 是空字符串、`dir` 是开协作的文件夹）。认不出的 `state` 当 `working`。
+  `model`：领队给它的模型（空字符串是照那个工具自己的默认）；`kind`：判别器给这件活归的类（下面「判别器」；空字符串是旧的记录）。
+- `board`：看板最新一条的编号（0 是还没有）；`board_file`：看板文件的路径，App 盯着它（变了再要 `swarm board --json`），不读它的内容。
 - 开协作（App 的「开协作…」）：交给终端（6），在选好的文件夹里运行 `cca [codex] swarm @<领队的账号> --allow <工具>:<账号>,… [--max <N>]`。
   `<工具>` 是 `claude`、`codex`、`agy`，`<账号>` 写账号的别名、邮箱或编号（同 `cca @账号`）。cca 在终端里说明这次协作（能用的账号、在哪改）、问同意（4.2 的 `swarm`），
   同意了就在这个终端里起领队；之后领队和队员在「远程会话」页（9.1）里按协作分在一起（「远程会话」的开关关着时领队不在列表里，队员总在）。App 不用提问会话开协作：
@@ -2205,3 +2212,48 @@ worktree、分支和对话都留着。一个账号同时只当一个队员，领
   做完是 `result` 的 `swarm_updated`。只结束一个队员时，领队之后还能再开一个（名额空出来了）。
 - `cca swarm clean <协作>`：清掉结束了的协作留下的 worktree 和分支（有没提交的改动的 worktree、有新提交的分支留着，`result` 的 `message` 说清了什么、留着什么）。
   无交互命令，先 `consent.swarm_clean`（4.2）；还在进行的协作 cca 直接 `fail`。App 在结束了的协作上给「清理…」。
+
+**看板**（docs/dev/swarm.md「共享看板和判别器」）：一次协作里所有会话共用的一份记录——领队派的活、每个队员每一轮的结果（cca 自动贴）、
+判别器的结论、成员自己贴的话（领队、队员的 `swarm_post`）。cca 经各工具的钩子把别人新贴的放进每个会话的上下文。人在四端只看、不贴：要说的跟领队说。
+
+```json
+{"version": 1, "kind": "swarm_board", "id": "0a1b2c3d4e5f6a7b", "latest": 15, "more": 0,
+ "entries": [
+  {"n": 14, "at_epoch": 1794041500.0, "by": "api", "tool": "codex", "model": "gpt-6.2-sol", "kind": "result", "to": "",
+   "text": "做完了：parse() 改成返回 Result；改了 src/parse.rs、tests/parse.rs", "full": true, "who": "api（Codex · gpt-6.2-sol）"},
+  {"n": 15, "at_epoch": 1794041510.0, "by": "lead", "tool": "claude", "model": "", "kind": "post", "to": "web",
+   "text": "先别动 src/parse.rs，等 #14 合进来", "full": false, "who": "lead"}
+ ]}
+```
+
+- `cca swarm board <协作> [--since <N>] --json`：只读、不联网，退出 0 就有文档；协作找不到时 `fail`。`since` 以后的，照编号的先后，最多 200 条（多了给最新的，`more` 是没给的条数）。
+  `latest`：最新一条的编号。`entries[]`：`n`（编号，从 1 起）、`at_epoch`、`by`（`lead` 或者队员的名字）、`tool`、`model`（贴的那个会话的工具和模型，模型不知道是空的）、
+  `kind`（`task` 领队派的活、`result` 队员这一轮停下时 cca 贴的结果、`route` 判别器的结论、`post` 成员自己贴的；认不出的当 `post`）、`to`（给谁：空字符串是大家，
+  `lead` 或者队员的名字）、`text`（一行，最多 200 个字）、`full`（另存了全文：长的话、队员回复的全文）、`who`（给人看的叫法：领队是 `lead`，队员是名字加程序名、模型）。
+  字里只有成员的名字、程序名和模型名，没有账号、邮箱。
+- `cca swarm board <协作> --entry <N> --json`：一条，`{"version": 1, "kind": "swarm_board_entry", "id": …, "entry": {…}}`，`entry` 是上面那样的一条、多一个 `full_text`
+  （另存的全文，最多 64 KB，可以有换行；没另存的是那一行）；没有这一条时 `fail`。
+- 不带 `--json` 是给人看的：一条一行（「12:03  #14 api（Codex · gpt-6.2-sol）做完了：…」）。
+
+**判别器**：一件活交给哪个工具、哪个模型合适，单说一句适不适合 Claude Code。cca 在本地照偏好表、圈定账号的套餐、额度、上次的模型检测和本机的历史算，
+只是建议：账号还是领队点。App 在「协作」一节的标题上给「判别器…」（偏好表，看、改、恢复默认的）：
+
+```json
+{"version": 1, "kind": "swarm_route", "custom": false, "default_since": "2026-12-10", "judge": false,
+ "kinds": [
+  {"kind": "code", "text": "改代码、跑测试", "models": [{"tool": "claude", "model": "fable", "label": "Claude Code · Fable"},
+                                                    {"tool": "claude", "model": "opus", "label": "Claude Code · Opus"}]},
+  {"kind": "review", "text": "只读代码（审查、找问题）", "models": []}
+ ],
+ "choices": [{"tool": "agy", "model": "gemini-4-carbon", "label": "Antigravity · Gemini 4 Carbon"}]}
+```
+
+- `cca swarm route --show --json`：只读。`kinds[]` 是六类（`code`、`review`、`text`、`research`、`vision`、`reason`，照这个先后；认不出的类不显示），`text` 是给人看的说法，
+  `models` 是这一类先后列的模型（空的是不排先后：只看能不能用、额度和本机的历史）；`custom`：用的是用户改过的那一份（false 是 cca 默认的，`default_since` 是它哪天定的）；
+  `choices`：能选的模型（三种工具的模型表）；`judge`：config.json 里设了外部判别器（`swarm_judge`，只能在终端里设）。`label` 原样显示。
+- `cca swarm route --set <类> [<工具>:<模型>,…]`：改一类的先后（不写模型是不排先后）；`cca swarm route --reset`：回到 cca 默认的。无交互命令，不用同意；做完是 `result` 的
+  `swarm_updated`（`message` 是改完的那一句），再读一次 `--show --json`。类、模型认不出时 `fail`。
+- `cca swarm route "<活>" [--kind <类>] [--swarm <协作>] --json`：判一次（只读，不贴看板）：`kind`、`kind_text`、`kind_by`（`lead` 给的、`guess` 照关键词猜的、
+  `judge` 外部判别器改的）、`claude_code`（`yes` | `no` | `either`）、`fit`（那一句）、`candidates[]`（排好的：`tool`、`model`、`label`、`account`、`preferred`、
+  `deprioritized`、`reasons[]`）、`excluded[]`（`tool`、`account`、`why`）、`judge`（`builtin` | `external`）、`advice_only`（总是 true），有时有 `note`。
+  `--swarm` 只看那次协作圈定的账号，不给是三种工具账号表里的全部。App 现在不用它。

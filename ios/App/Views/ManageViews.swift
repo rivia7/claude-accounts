@@ -41,7 +41,7 @@ struct ManageAction: View {
 /// 一台电脑的标题右边的「⋯」（那台电脑让这台手机远程管理时才有：总览、远程会话两页）：刷新用量（这台电脑上这台手机看得到的账号）、
 /// 统计折合金额、调整顺序（总览上正在看的这个工具的账号）、恢复默认别名（Team 给了别名的账号都改回 Team 给的：Mac App「共享与同步」的
 /// 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的
-/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）、模型检测的阈值（设置里「模型检测」那几项：每种工具一个子菜单）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+/// 那一项）、Codex 自动审查的等效模型（同上，子菜单里挑）、判别器（多账号协作的偏好表：那台电脑上的 cca 能开协作时）、模型检测的阈值（设置里「模型检测」那几项：每种工具一个子菜单）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
 struct MachineMenu: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
@@ -111,6 +111,12 @@ struct MachineMenu: View {
                         }
                     } label: {
                         Label { Text(Texts.costReviewLabel); Text(Texts.costReviewNow(review)) } icon: { Image(systemName: "equal.circle") }
+                    }
+                }
+                if model.canOpenRoute(peer) {
+                    // 多账号协作的判别器（Mac App「协作」一节的「判别器…」）：看、改每一类活的偏好表
+                    Button { model.openRoute(on: peer) } label: {
+                        Label { Text("判别器…"); Text("派活时建议用哪个工具、哪个模型") } icon: { Image(systemName: "arrow.triangle.branch") }
                     }
                 }
                 if let fp = st?.fpThreshold, !fpTools.isEmpty {

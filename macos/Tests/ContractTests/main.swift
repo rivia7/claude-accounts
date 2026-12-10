@@ -68,6 +68,8 @@ if fullMode {
     swarmProtocolTests()
     await swarmModelTests()
     await swarmTemplateTests()
+    swarmBoardProtocolTests()
+    await swarmBoardModelTests()
     await ptyProcessTests()
     trackpadTests()
     syncFramesTests()

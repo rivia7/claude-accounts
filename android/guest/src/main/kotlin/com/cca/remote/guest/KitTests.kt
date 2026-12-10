@@ -3,10 +3,12 @@
 // 再由 Rust 那头核对。用法：ccaguest kit-tests 输入.json 输出.json（stdout：不对的一项一行 FAIL，最后「通过 N，失败 M」）
 package com.cca.remote.guest
 
+import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.Channel
 import com.cca.remote.kit.ChannelException
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.Frame
+import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Identity
 import com.cca.remote.kit.ImagePaste
 import com.cca.remote.kit.Json
@@ -22,9 +24,16 @@ import com.cca.remote.kit.PairInvite
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.SessionInfo
 import com.cca.remote.kit.SessionOrder
+import com.cca.remote.kit.SwarmBoard
+import com.cca.remote.kit.SwarmReply
+import com.cca.remote.kit.SwarmRoute
+import com.cca.remote.kit.SwarmRouteChange
+import com.cca.remote.kit.SwarmRouteChoice
+import com.cca.remote.kit.SwarmRouteKind
 import com.cca.remote.kit.SwarmTag
 import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.clean
+import com.cca.remote.kit.cleanLines
 import com.cca.remote.kit.codeBytes
 import com.cca.remote.kit.codeText
 import com.cca.remote.kit.dirKeys
@@ -165,7 +174,9 @@ fun kitTests(input: File, output: File): Int {
         val swarmWrong = swarmCases.filter { c ->
             val got = dirOpen(keys, pid, sid, c["blob"])
             val w = jsonObject(c["want"]) ?: emptyMap()
-            val ws = jsonObject(w["swarm"])?.let { SwarmTag.of(it["id"] as? String ?: "", jsonBool(it["worker"]) == true, it["name"] as? String ?: "") }
+            val ws = jsonObject(w["swarm"])?.let {
+                SwarmTag.of(it["id"] as? String ?: "", jsonBool(it["worker"]) == true, it["name"] as? String ?: "", jsonInt(it["board"]) ?: 0)
+            }
             val wt = jsonObject(w["turn"])?.let { t ->
                 SwarmTurn.State.of(t["state"] as? String)?.let { SwarmTurn(it, jsonNumber(t["at"]) ?: 0.0, jsonBool(t["limit"]) == true, jsonInt(t["code"])) }
             }
@@ -570,6 +581,7 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.FpThreshold("gemini", 60)) == null,
         "MANAGE：改模型检测的阈值（工具不认得、不在 1～99 的不发）",
     )
+    swarmChecks()
     fingerprintChecks(macc)
     check(ManageOp.aliasOK("长".repeat(64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u007f"), "别名：64 个字以内、没有控制字符")
     check(ManageOp.trimmed("\u3000 x \n") == "x", "别名：去掉首尾的空白")
@@ -655,4 +667,116 @@ fun kitTests(input: File, output: File): Int {
 
     put("通过 ${passed}，失败 ${failed}")
     return if (failed == 0) 0 else 1
+}
+
+/** 多账号协作的看板、判别器的偏好表（Board.kt；辅助程序 ops.rs 的 Op::parse、swarm_reply）：和 Swift 的 KitTests 一项对一项 */
+private fun swarmChecks() {
+    fun mp(op: ManageOp): String? = op.payload?.let { String(it, Charsets.UTF_8) }
+    fun reply(j: String): SwarmReply? = SwarmReply.parse(utf8(j))
+    val swid = "0123456789abcdef"
+    check(
+        mp(ManageOp.SwarmBoard(swid, null, null)) == """{"v":1,"op":"swarm_board","w":"0123456789abcdef"}""" &&
+            mp(ManageOp.SwarmBoard(swid, 12, null)) == """{"v":1,"op":"swarm_board","w":"0123456789abcdef","f":12}""" &&
+            mp(ManageOp.SwarmBoard(swid, 0, 3)) == """{"v":1,"op":"swarm_board","w":"0123456789abcdef","f":0,"e":3}""" &&
+            mp(ManageOp.SwarmBoard(swid, -1, null)) == null && mp(ManageOp.SwarmBoard(swid, null, 0)) == null &&
+            mp(ManageOp.SwarmBoard("0123456789ABCDEF", null, null)) == null && mp(ManageOp.SwarmBoard("x", null, null)) == null,
+        "MANAGE：要看板（协作的编号不对、since 小于 0、entry 不是正数的不发）",
+    )
+    fun set(kind: String, models: List<String>) = ManageOp.SwarmRoute(SwarmRouteChange.Set(kind, models))
+    check(
+        mp(ManageOp.SwarmRoute(SwarmRouteChange.Show)) == """{"v":1,"op":"swarm_route"}""" &&
+            mp(set("code", listOf("claude:fable", "agy:gemini-4-carbon"))) ==
+            """{"v":1,"op":"swarm_route","c":"code","ms":["claude:fable","agy:gemini-4-carbon"]}""" &&
+            mp(set("review", emptyList())) == """{"v":1,"op":"swarm_route","c":"review","ms":[]}""" &&
+            mp(ManageOp.SwarmRoute(SwarmRouteChange.Reset)) == """{"v":1,"op":"swarm_route","r":true}""" &&
+            mp(set("poetry", emptyList())) == null &&
+            mp(set("code", listOf("claude:fable", "claude:fable"))) == null &&
+            mp(set("code", (1..9).map { "codex:m$it" })) == null &&
+            mp(set("code", listOf("gemini:x"))) == null && mp(set("code", listOf("claude:-x"))) == null &&
+            mp(set("code", listOf("claude:a,b"))) == null && mp(set("code", listOf("fable"))) == null,
+        "MANAGE：判别器的偏好表（看、改一类、回到默认的；类不认得、模型重复、多于 8 个、工具不认得、模型名用不了的不发）",
+    )
+    val boardReply = """{"v":1,"ok":true,"board":{"version":1,"kind":"swarm_board","id":"0123456789abcdef","latest":7,"more":2,"entries":[""" +
+        """{"n":3,"at_epoch":1794000300.5,"by":"w1","tool":"codex","model":"gpt-6.2-sol","kind":"result","to":"","text":" 做完了\u0007 ","full":true,""" +
+        """"who":"w1（Codex · gpt-6.2-sol）","full_text":"全文"},""" +
+        """{"n":2,"at_epoch":1e12,"by":"lead","tool":"claude","model":"","kind":"task","to":"w1","text":"派活","full":"yes","who":""},""" +
+        """{"n":2,"at_epoch":5,"by":"dup","kind":"post","text":"重复的编号"},{"n":0,"by":"lead","kind":"post","text":"编号不对"},""" +
+        """{"n":4,"at_epoch":"x","by":"lead","kind":"weird","text":"认不出的种类当留言"}]}}"""
+    check(
+        reply(boardReply) == SwarmReply.Board(
+            SwarmBoard.of(
+                7, 2,
+                listOf(
+                    BoardEntry.of(2, 0.0, "lead", tool = "claude", kind = BoardEntry.Kind.Task, to = "w1", text = "派活"),
+                    BoardEntry.of(
+                        3, 1794000300.5, "w1", tool = "codex", model = "gpt-6.2-sol", kind = BoardEntry.Kind.Result, text = "做完了", full = true,
+                        who = "w1（Codex · gpt-6.2-sol）",
+                    ),
+                    BoardEntry.of(4, 0.0, "lead", kind = BoardEntry.Kind.Post, text = "认不出的种类当留言"),
+                ),
+            ),
+        ),
+        "MANAGED：看板（照编号排；编号不是正整数、重复的不要，时间不在 0～1e11 里是 0，认不出的种类当留言，字清理过，看板里不带全文）",
+    )
+    val entryReply = """{"v":1,"ok":true,"entry":{"n":3,"at_epoch":1794000300.5,"by":"w1","tool":"codex","model":"gpt-6.2-sol","kind":"result",""" +
+        """"to":"","text":"做完了","full":true,"who":"w1（Codex · gpt-6.2-sol）","full_text":"  摘要\r\n\r\n- a\u0007.rs\r- b\u202e.rs\t(改)\n  "}}"""
+    check(
+        reply(entryReply) == SwarmReply.Entry(
+            BoardEntry.of(
+                3, 1794000300.5, "w1", tool = "codex", model = "gpt-6.2-sol", kind = BoardEntry.Kind.Result, text = "做完了", full = true,
+                who = "w1（Codex · gpt-6.2-sol）", fullText = "摘要\n\n- a.rs\n- b.rs\t(改)",
+            ),
+        ) &&
+            cleanLines("x", 0) == "" && cleanLines(5, 10) == "" && cleanLines("一二三四", 2) == "一二",
+        "MANAGED：一条的全文（换行、tab 留着，\\r\\n、\\r 当换行，控制字符、双向控制字符去掉，按字数截、两头的空白去掉）",
+    )
+    val routeReply = """{"v":1,"ok":true,"route":{"version":1,"kind":"swarm_route","custom":true,"default_since":"2026-12-10","judge":false,"kinds":[""" +
+        """{"kind":"text","text":"纯文字","models":[{"tool":"agy","model":"gemini-4-carbon","label":"Antigravity · Gemini 4 Carbon"}]},""" +
+        """{"kind":"code","text":"改代码","models":[{"tool":"claude","model":"fable","label":"Claude Code · Fable"},""" +
+        """{"tool":"claude","model":"fable","label":"重复"},{"tool":"gemini","model":"x"},{"tool":"codex","model":"-x"}]},""" +
+        """{"kind":"poetry","text":"x","models":[]}],""" +
+        """"choices":[{"tool":"claude","model":"fable","label":"Claude Code · Fable"},{"tool":"agy","model":"gemini-4-carbon","label":""}]}}"""
+    val fable = SwarmRouteChoice.of("claude", "fable", "Claude Code · Fable")!!
+    val odd = reply("""{"v":1,"ok":true,"route":{"default_since":"2026-1-10","judge":true,"kinds":[{"kind":"vision"}],"choices":5}}""")
+    check(
+        reply(routeReply) == SwarmReply.Route(
+            SwarmRoute.of(
+                true, "2026-12-10", false,
+                listOf(
+                    SwarmRouteKind.of("code", "改代码", listOf(fable)),
+                    SwarmRouteKind.of("text", "纯文字", listOf(SwarmRouteChoice.of("agy", "gemini-4-carbon", "Antigravity · Gemini 4 Carbon")!!)),
+                ),
+                listOf(fable, SwarmRouteChoice.of("agy", "gemini-4-carbon")!!),
+            ),
+        ) &&
+            odd == SwarmReply.Route(SwarmRoute.of(false, null, true, listOf(SwarmRouteKind.of("vision", "vision", emptyList())), emptyList())) &&
+            SwarmRouteChoice.of("agy", "gemini-4-carbon")?.label == "gemini-4-carbon",
+        "MANAGED：偏好表（类照认得的先后、不认得的不要；模型重复、工具不认得、名字用不了的不要；日期样子不对的不认；没给说法的照原名）",
+    )
+    check(
+        reply("""{"v":1,"ok":false,"code":"no_swarm","text":" 没有\u001b这次协作 "}""") == SwarmReply.Refused("no_swarm", "没有这次协作") &&
+            reply("""{"v":1,"ok":true}""") == null && reply("""{"v":2,"ok":true,"board":{"entries":[]}}""") == null &&
+            reply("""{"v":1,"ok":false,"code":"No Swarm"}""") == null &&
+            reply("""{"v":1,"ok":true,"board":{"latest":3}}""") == null &&
+            reply("""{"v":1,"ok":true,"board":{"entries":[],"latest":-4,"more":-1}}""") == SwarmReply.Board(SwarmBoard.of(0, 0, emptyList())),
+        "MANAGED：看板、偏好表没做（原因清理过）；样子不对的、什么都没给的不认",
+    )
+    val ok = { m: String -> SwarmRouteChoice.modelOK(m) }
+    check(
+        ok("gpt-6.2-sol") && ok("claude-opus-5-5") && ok("a".repeat(64)) && ok("模型") && !ok("") && !ok("a".repeat(65)) &&
+            !ok("-x") && !ok(" x") && !ok("x\u3000") && !ok("a,b") && !ok("a\u0007") && !ok("a\u202eb") && !ok("a\u00adb") &&
+            !ok("\ufeffa") && !ok("a\u200b") &&
+            SwarmRoute.specOK("codex:gpt-6.2-sol") && SwarmRoute.specOK("agy:a:b") && !SwarmRoute.specOK("fable") &&
+            !SwarmRoute.specOK("gemini:x") && !SwarmRoute.specOK("claude:"),
+        "偏好表里的模型名：1～64 个字，两头没有空白，不以 - 开头，没有逗号、控制字符、双向控制字符；「工具:模型」的工具要认得",
+    )
+    val host = { x: Any? ->
+        val j = linkedMapOf<String, Any?>("v" to 1L, "machine" to "m")
+        if (x != null) j["swarm"] = x
+        HostStatus.fromJson(j, 0.0, 0.0)?.swarm
+    }
+    check(
+        host(1L) == 1L && host(2L) == 2L && host(-2L) == 0L && host("1") == 0L && host(1.5) == 0L && host(null) == 0L,
+        "账号的状态里的 swarm（那台电脑上的 cca 能开多账号协作）：不小于 0 的整数，别的、旧版的宿主不给是 0",
+    )
 }

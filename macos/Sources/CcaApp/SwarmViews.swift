@@ -1,7 +1,7 @@
 import SwiftUI
 
-// 多账号协作在「远程会话」页（PROTOCOL 9.1、9.6）：会话那一行的协作标签、「协作」一节、「开协作…」的弹层。可以接入的会话里按协作分在一起的那一块
-// （SwarmBlock）在 RemoteSessionsPage.swift：它用那里的会话行。
+// 多账号协作在「远程会话」页（PROTOCOL 9.1、9.6）：会话那一行的协作标签、「协作」一节、「开协作…」「看板」「判别器…」的弹层。可以接入的会话里
+// 按协作分在一起的那一块（SwarmBlock）在 RemoteSessionsPage.swift：它用那里的会话行。
 
 /// 会话那一行里协作的标签：领队的是「领队」；队员的是它的名字和这一轮怎么样了（做完了绿、在等你橙、额度用完和出错了红，别的不上色：
 /// 颜色只表达状态）。
@@ -32,8 +32,8 @@ struct SwarmTags: View {
     }
 }
 
-/// 「协作」一节（PROTOCOL 9.6）：这台 Mac 上的多账号协作，新开的在前（进行中的、结束了还没清的），标题旁边是「开协作…」。进行中的给「结束…」
-/// （领队和全部队员），结束了的给「清理…」（删掉没有改动的 worktree、没有新提交的分支；cca 都先问一句）。
+/// 「协作」一节（PROTOCOL 9.6）：这台 Mac 上的多账号协作，新开的在前（进行中的、结束了还没清的），标题旁边是「开协作…」「判别器…」。每一次都给
+/// 「看板」；进行中的给「结束…」（领队和全部队员），结束了的给「清理…」（删掉没有改动的 worktree、没有新提交的分支；cca 都先问一句）。
 struct SwarmSection: View {
     @Environment(AppModel.self) private var model
     let now: Double
@@ -43,6 +43,8 @@ struct SwarmSection: View {
         let leads = model.swarmLeadTools
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader("协作") {
+                SectionAction("判别器…", systemImage: "arrow.triangle.branch") { model.openSwarmRoute() }
+                    .help("派活时 cca 说一件活交给哪个工具、哪个模型合适（只是建议）：看、改每一类活的偏好表")
                 SectionAction("开协作…", systemImage: "person.3") { model.newSwarm() }
                     .disabled(leads.isEmpty)
                     .help(leads.isEmpty ? "先添加一个 Claude 或 ChatGPT 账号：领队用 Claude Code 或 Codex"
@@ -86,6 +88,9 @@ private struct SwarmLine: View {
             .help("协作 \(s.short)：\(s.dir)")
             Spacer(minLength: 8)
             GlassRow(spacing: 10) {
+                RowAction("看板", systemImage: "list.bullet.rectangle") { model.openSwarmBoard(s.id) }
+                    .help(s.board > 0 ? "看这次协作的看板（\(s.board) 条）：派的活、每一轮的结果、判别器的建议和成员之间说的话"
+                          : "看这次协作的看板：派的活、每一轮的结果、判别器的建议和成员之间说的话")
                 if s.active {
                     RowAction("结束…", systemImage: "stop.circle") { model.stopSwarm(s.id) }
                         .help("结束领队和全部队员：相当于关闭它们的终端（会先确认）；队员的 worktree、分支和对话都留着")
@@ -190,5 +195,234 @@ struct SwarmSheet: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 「看板」（PROTOCOL 9.6 的 `swarm board`）：一次协作里所有会话共用的记录，照先后、最新的在下面，看板变了自己刷新。另存了全文的（长的、
+/// 队员的回复）点「全文」展开。只能看：人在这里不贴，要说的跟领队说。
+struct SwarmBoardSheet: View {
+    @Environment(AppModel.self) private var model
+    let board: SwarmBoardModel
+
+    var body: some View {
+        let b = board
+        let entries = b.doc?.entries ?? []
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("看板").font(.title3.weight(.semibold))
+                    Text(b.dir.map(model.displayPath) ?? "协作 \(b.short)")
+                        .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .help(b.dir ?? b.swarm)
+                    if b.loading { ProgressView().controlSize(.small) }
+                }
+                Text(Texts.swarmBoardAbout).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if let more = b.doc?.more, more > 0 {
+                        Text(Texts.swarmBoardMore(more) + "：终端里 cca swarm board \(b.short) 看全部")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(entries) { e in SwarmBoardLine(board: b, entry: e) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+                .padding(.trailing, 8)
+            }
+            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .frame(minHeight: 260, maxHeight: 460)
+            .overlay {
+                if b.doc != nil, entries.isEmpty {
+                    Text(Texts.swarmBoardEmpty).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+                } else if b.doc == nil, b.error == nil {
+                    ProgressView()
+                }
+            }
+            if let e = b.error {
+                Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("关闭") { model.dismissSheet() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 640)
+    }
+}
+
+/// 看板上的一条：几点、编号，谁（判别器、领队、队员的名字和程序、模型）、是什么（派活、结果、建议、留言）、给谁，那一行；另存了全文的
+/// 右边是「全文」，展开在那一行下面
+private struct SwarmBoardLine: View {
+    @Environment(AppModel.self) private var model
+    let board: SwarmBoardModel
+    let entry: SwarmBoardEntry
+
+    var body: some View {
+        let e = entry
+        let full = board.opened[e.n]
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(e.atEpoch.map { Texts.clock($0, calendar: .current) } ?? "")
+                Text("#\(e.n)")
+            }
+            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            .frame(width: 40, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(Texts.swarmBoardWho(e)).fontWeight(.medium).lineLimit(1)
+                    Tag(text: Texts.swarmBoardKind(e.kind))
+                    if let to = e.to { Text("→ " + Texts.swarmBoardTo(to)).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                Text(e.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let full {
+                    Text(full).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 10)
+                        .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
+                }
+                if let err = board.fullErrors[e.n] {
+                    Label(err, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            if e.full {
+                RowAction(full == nil ? "全文" : "收起", systemImage: full == nil ? "text.alignleft" : "chevron.up") {
+                    model.toggleSwarmBoardEntry(board, e)
+                }
+                .disabled(board.fetching.contains(e.n))
+                .help(full == nil ? "看这一条另存的全文（像队员这一轮的整段回复）" : "收起全文")
+            }
+        }
+        .font(.callout)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// 「判别器…」（PROTOCOL 9.6 的 `swarm route`）：偏好表，每一类活先后列的模型（空着的不排先后）。一次改一类：「改…」展开，挪先后、加减模型，
+/// 保存了交给 cca；改过的能「回到默认」。外部判别器只能在终端里设，这里只说一句。
+struct SwarmRouteSheet: View {
+    @Environment(AppModel.self) private var model
+    let draft: SwarmRouteDraft
+
+    var body: some View {
+        let d = draft
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("判别器").font(.title3.weight(.semibold))
+                    if d.loading || d.saving { ProgressView().controlSize(.small) }
+                }
+                Text(Texts.swarmRouteAbout).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let doc = d.doc {
+                HStack(spacing: 8) {
+                    Text("偏好表：" + Texts.swarmRouteWhose(doc)).font(.callout.weight(.medium))
+                    Spacer(minLength: 8)
+                    if doc.custom {
+                        RowAction("回到默认", systemImage: "arrow.uturn.backward") { model.resetSwarmRoute(d) }
+                            .disabled(d.saving || d.editing != nil)
+                            .help("换回 cca 默认的偏好表：你改过的都不要了")
+                    }
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(doc.shownKinds) { k in SwarmRouteRow(draft: d, kind: k) }
+                }
+                if doc.judge {
+                    Label(Texts.swarmRouteJudge, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if d.error == nil {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+            if let e = d.error {
+                Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("完成") { model.dismissSheet() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 600)
+    }
+}
+
+/// 偏好表的一类：说法、先后列的模型，右边「改…」；在改的这一类展开：排好的模型（挪前、挪后、去掉）、「加一个模型」、取消、保存
+private struct SwarmRouteRow: View {
+    @Environment(AppModel.self) private var model
+    let draft: SwarmRouteDraft
+    let kind: SwarmRouteKind
+
+    var body: some View {
+        let d = draft
+        let editing = d.editing == kind.kind
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(kind.text).fontWeight(.medium)
+                    if !editing {
+                        Text(Texts.swarmRouteModels(kind.models)).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 8)
+                if !editing {
+                    RowAction("改…", systemImage: "pencil") { d.edit(kind) }
+                        .disabled(d.saving || d.editing != nil || d.doc?.choices.isEmpty != false)
+                }
+            }
+            if editing { editor(d) }
+        }
+        .font(.callout)
+    }
+
+    private func editor(_ d: SwarmRouteDraft) -> some View {
+        let tools = d.addable.reduce(into: [ToolID]()) { if !$0.contains($1.tool) { $0.append($1.tool) } }
+        return VStack(alignment: .leading, spacing: 6) {
+            if d.picked.isEmpty {
+                Text(Texts.swarmRouteUnranked).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(Array(d.picked.enumerated()), id: \.element.id) { i, c in
+                HStack(spacing: 8) {
+                    Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
+                    Text(c.label).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button { d.move(c, by: -1) } label: { Image(systemName: "chevron.up") }
+                        .disabled(i == 0).help("往前挪").accessibilityLabel("把 \(c.label) 往前挪")
+                    Button { d.move(c, by: 1) } label: { Image(systemName: "chevron.down") }
+                        .disabled(i == d.picked.count - 1).help("往后挪").accessibilityLabel("把 \(c.label) 往后挪")
+                    Button { d.remove(c) } label: { Image(systemName: "xmark") }
+                        .help("不排这个模型").accessibilityLabel("去掉 \(c.label)")
+                }
+                .buttonStyle(.borderless)
+            }
+            HStack(spacing: 10) {
+                Menu("加一个模型") {
+                    ForEach(tools, id: \.self) { t in
+                        Section(Texts.cliProduct(t)) {
+                            ForEach(d.addable.filter { $0.tool == t }) { c in Button(c.label) { d.add(c) } }
+                        }
+                    }
+                }
+                .menuStyle(.button)
+                .fixedSize()
+                .disabled(!d.canAdd || d.saving)
+                .help(d.picked.count >= SwarmRouteChoice.max ? "一类最多排 \(SwarmRouteChoice.max) 个" : "往这一类的最后加一个")
+                Spacer()
+                Button("取消") { d.cancel() }
+                    .disabled(d.saving)
+                Button("保存") { model.saveSwarmRoute(d) }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!d.changed || d.saving)
+            }
+        }
+        .padding(.leading, 14)
     }
 }

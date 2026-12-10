@@ -907,6 +907,10 @@ pub fn agy_launch_args(key: &str, args: &[String], inline: bool) -> (Vec<String>
     }
     let said = match super::guard::agy_permissions(user.get("permissions")) {
         Ok(p) => {
+            // 多账号协作的队员：调 worktree 里看板插件的 MCP 服务不问（accept-edits 下 MCP 工具也要确认，swarm/inject.rs）
+            if super::swarm::inject::member().is_some() {
+                super::swarm::inject::agy_permissions(&p);
+            }
             out.set("permissions", p);
             None
         }

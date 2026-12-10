@@ -170,6 +170,12 @@ const LEAD_CHECK: f64 = 30.0;
 const SWARM_LINGER: f64 = 3600.0;
 /// 协作的队员这一轮出错停下以后，最多这么久（秒）里每秒看一眼会话记录，认是不是额度用完（工具可能晚一点才写完那一条）
 const LIMIT_LOOK: f64 = 20.0;
+/// 协作的队员这一轮做完了：最多这么久（秒）里每秒看一眼会话记录，读到它的回复就往看板上贴（读不到也贴，只说做完了）
+const RESULT_LOOK: f64 = 20.0;
+/// Codex 的队员：起来以后这么久（秒）里认「Hooks need review」（只在启动时弹；Codex 报过这一轮的状态以后就不认了）
+const REVIEW_LOOK: f64 = 120.0;
+/// 认「Hooks need review」时最多攒多少字节
+const REVIEW_KEEP: usize = 2048;
 
 /// 多账号协作的队员（`--swarm 编号:worker:名字`，swarm/mcp.rs 的 `swarm_start` 起的；docs/dev/swarm.md）：不靠有人接入续命，
 /// 跟着领队走（领队的 cca 不在了就结束），记着这一轮怎么样了（`Turn`），收领队打进来的话（`SAY`）
@@ -188,6 +194,13 @@ struct Worker {
     /// 出错停下的那一轮（`turn.seq`）已经认过是不是额度用完了；下一次看会话记录的时候
     looked: i64,
     look_at: f64,
+    /// 看板：贴过 `result` 的那一轮（`turn.seq`）；这一轮干活以后贴过「在等用户确认」了；这一轮从什么时候开始干（判别器的历史记用时）
+    posted: i64,
+    asked: bool,
+    work_at: f64,
+    /// Codex 的队员：到这个时候（monotonic）以前认「Hooks need review」（0 是不认了），认的时候攒着的字（去掉了序列和空白）
+    review_until: f64,
+    review_text: String,
 }
 
 /// 环境变量里的秒数（测试里调短）；没有、不是正数用 default
@@ -383,6 +396,11 @@ impl Host {
                     cr_at: None,
                     looked: -1,
                     look_at: 0.0,
+                    posted: 0,
+                    asked: false,
+                    work_at: time(),
+                    review_until: if tool == "codex" { now + REVIEW_LOOK } else { 0.0 },
+                    review_text: String::new(),
                 }
             }),
         })
@@ -411,6 +429,9 @@ impl Host {
             t.at = time();
             t.why.clear();
             t.limit = false;
+            if state == "working" {
+                (w.asked, w.work_at) = (false, t.at);
+            }
         }
         if !why.is_empty() {
             t.why = super::far::clean(why, Note::BODY_MAX);
@@ -432,6 +453,9 @@ impl Host {
 
     /// Codex 的队员：照它往终端里报的状态（OSC 7501）定这一轮（做完了 done、出错了 error、停下来等你 blocked；idle、clear 不改）
     fn codex_turn(&mut self, word: &str) {
+        if let Some(w) = self.worker.as_mut() {
+            w.review_until = 0.0; // 报过状态了：已经过了启动时问钩子的那一步
+        }
         let state = match word {
             "working" => "working",
             "blocked" => "ask",
@@ -500,6 +524,7 @@ impl Host {
         if limited {
             self.tell_turn();
         }
+        self.board_tick();
         let Some(w) = self.worker.as_mut() else { return };
         if now < w.check_at {
             return;
@@ -509,6 +534,69 @@ impl Host {
             w.gone = true;
             self.end();
         }
+    }
+
+    /// 协作的队员这一轮停下了（做完了、出错了、在等用户确认、程序退出了）：往看板上贴一条 `result`（swarm/result.rs）。出错的等认过
+    /// 是不是额度用完；在等用户确认的每一轮干活只贴一次；领队不在了、有人结束它的不贴。在另一个线程里读回复、看改了哪些文件，不卡住转发
+    fn board_tick(&mut self) {
+        let Some(w) = self.worker.as_mut() else { return };
+        let t = &w.turn;
+        if w.posted == t.seq || !matches!(t.state, "done" | "failed" | "ask" | "ended") {
+            return;
+        }
+        if t.state == "failed" && w.looked != t.seq {
+            return; // 还在认是不是额度用完
+        }
+        w.posted = t.seq;
+        if (t.state == "ask" && w.asked) || (t.state == "ended" && w.gone) {
+            return;
+        }
+        if t.state == "ask" {
+            w.asked = true;
+        }
+        let (id, name) = (w.tag.id.clone(), w.tag.name.clone());
+        let (state, why, reference, limit) = (t.state, t.why.clone(), t.reference.clone(), t.limit);
+        let secs = t.at - w.work_at;
+        let _ = std::thread::Builder::new().name("swarm-result".into()).spawn(move || {
+            let until = monotonic() + RESULT_LOOK;
+            let s = crate::cmd::swarm::Stopped { state, why: &why, reference: &reference, limit, secs };
+            while !crate::cmd::swarm::post_result(&id, &name, &s, monotonic() >= until) {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+    }
+
+    /// Codex 的队员起来时停在「Hooks need review」上（Codex 改了信任记录的算法，或者仓库自己带着没信任过的钩子）：替它选
+    /// 「Continue without trusting」（按 3：没信任过的钩子都不运行，安全的那一边），看板上告诉领队一声（docs/dev/swarm.md 决定 1）。
+    /// 只在起来以后 `REVIEW_LOOK` 秒里、Codex 报这一轮的状态以前认，认到一次就不再认
+    fn review_scan(&mut self, seg: Seg, bytes: &[u8]) {
+        let Some(w) = self.worker.as_mut() else { return };
+        if w.review_until <= 0.0 {
+            return;
+        }
+        if monotonic() > w.review_until {
+            (w.review_until, w.review_text) = (0.0, String::new());
+            return;
+        }
+        if seg.class != Class::Text {
+            return;
+        }
+        // 画面是一格一格改的：字中间夹着挪光标的序列、空格可能根本不写，去掉空白再认
+        w.review_text.extend(String::from_utf8_lossy(bytes).chars().filter(|c| !c.is_whitespace() && !c.is_control()));
+        let over = w.review_text.len().saturating_sub(REVIEW_KEEP);
+        if over > 0 {
+            let cut = (over..=w.review_text.len()).find(|i| w.review_text.is_char_boundary(*i)).unwrap_or(over);
+            w.review_text.drain(..cut);
+        }
+        if !(w.review_text.contains("Hooksneedreview") && w.review_text.contains("Continuewithouttrusting")) {
+            return;
+        }
+        (w.review_until, w.review_text) = (0.0, String::new());
+        let (id, name) = (w.tag.id.clone(), w.tag.name.clone());
+        if self.input.len() < INPUT_HIGH {
+            push(&mut self.input, b"3");
+        }
+        crate::cmd::swarm::untrusted(&id, &name);
     }
 
     fn status(&self) -> Status {
@@ -612,6 +700,12 @@ impl Host {
         let pieces = || pieces(&full, &segs);
         // 每一段（接入方不给，启动它的终端不给）：Codex 会话里的通知序列换成推出去的通知（`osc_note`）
         let hide: Vec<Hide> = pieces().map(|(seg, bytes)| self.osc_note(seg, bytes)).collect();
+        // 协作里 Codex 的队员：起来时有没有停在「Hooks need review」上
+        if self.worker.as_ref().is_some_and(|w| w.review_until > 0.0) {
+            for (seg, bytes) in pieces() {
+                self.review_scan(seg, bytes);
+            }
+        }
         // Claude Code 会话：终端标题里是会话的标题（hook.rs 的 `claude_topic`），记成内容简介
         if self.meta.tool == "claude" {
             for (seg, bytes) in pieces() {

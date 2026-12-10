@@ -747,6 +747,8 @@ private struct SwarmBlock: View {
                 Text(Texts.swarmSummary(group)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 8)
                 if group.isLocal, model.swarmAvailable {
+                    RowAction("看板", systemImage: "list.bullet.rectangle") { model.openSwarmBoard(group.id) }
+                        .help("看这次协作的看板：派的活、每一轮的结果、判别器的建议和成员之间说的话")
                     RowAction("结束整个协作…", systemImage: "stop.circle") { model.stopSwarm(group.id) }
                         .disabled(model.remoteBusy)
                         .help("结束领队和全部队员：相当于关闭它们的终端（会先确认）；队员的 worktree、分支和对话都留着")

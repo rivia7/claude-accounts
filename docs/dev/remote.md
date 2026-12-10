@@ -75,7 +75,10 @@
   记着这一轮怎么样了（`turn`：`SAY` 或打进回车 → working，通知带的 `kind` → done / ask / failed，退出 → ended；会话记录认出额度用完时带 `limit`）。
   只在这台机器上的帧：`SAY`（领队往队员里打一句：只在它闲着——不是 working、ask、ended——时打，不收 `/`、`!` 开头的，开着括号粘贴时整句包成一次粘贴、过一会儿再回车，回 `SAID`）、`PEEK`（屏幕最近的输出）、
   宿主 → 转接进程的 `TURN`（马上重封说明：`ALIAS_GAP`）；`bridge` 不转 `SAY`、`PEEK`。会话的说明、`remote list --json` 多 `swarm`、`turn`
-  （server/README.md「会话的说明」、PROTOCOL 9.1）；结束领队就是结束整个协作，`cca remote end` 问的那一行说（`manage.rs` 的 `swarm_tail`）
+  （server/README.md「会话的说明」、PROTOCOL 9.1）；结束领队就是结束整个协作，`cca remote end` 问的那一行说（`manage.rs` 的 `swarm_tail`）。
+  2026-12-10 起（swarm.md「共享看板和判别器」）：领队的说明另带看板最新的编号 `swarm.board`（转接进程每 `BOARD_LOOK` 秒看一眼，变了隔 `ALIAS_GAP` 再说一遍），
+  队员的宿主这一轮停下时在另一个线程里往看板上贴结果（`board_tick`、`RESULT_LOOK`），Codex 的队员起来时停在「Hooks need review」上就替它按 3（`review_scan`、
+  `REVIEW_LOOK`）；手机经远程管理的 MANAGE `swarm_board`、`swarm_route` 看看板、看和改判别器的偏好表（启动器自己答）
 - 宿主被强行结束、崩了：pty 关掉，客户端收到 SIGHUP，会话也就没了（要让会话比宿主活得久得另有一个常驻进程，没做）。万一 panic，main 的钩子先把终端从原始模式还原（`pty::restore_on_panic`；辅助程序是 `panic = "abort"`，`Drop` 不跑）
 - 列表、接入时怎么算一个会话还在（`local::sessions_in`）：socket 连得上、回了状态就是在；连上了却没回（宿主被挂起了、机器正忙）照说明文件列出来、标成没有回应，**它的文件不动**；只有确实没人在听（连接被拒、文件没了）才算不在了、清掉它留下的文件。`cca restore` 在还有会话时先停下（删掉 `~/.cca` 以后它们照样在跑，却再也接不上）
 - `cca codex remote …`、`cxa remote …` 不是这个命令：照旧当成给 codex 的参数（只有第一个参数是 `remote` 才是）

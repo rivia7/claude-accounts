@@ -1,6 +1,7 @@
 package com.cca.remote.model
 
 import com.cca.remote.kit.Attachment
+import com.cca.remote.kit.BoardEntry
 import com.cca.remote.kit.DroppedChoice
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostStatus
@@ -22,6 +23,12 @@ import com.cca.remote.kit.RemoteSession
 import com.cca.remote.kit.RenameResult
 import com.cca.remote.kit.ServerRef
 import com.cca.remote.kit.SessionInfo
+import com.cca.remote.kit.SwarmBoard
+import com.cca.remote.kit.SwarmReply
+import com.cca.remote.kit.SwarmRoute
+import com.cca.remote.kit.SwarmRouteChange
+import com.cca.remote.kit.SwarmRouteChoice
+import com.cca.remote.kit.SwarmRouteKind
 import com.cca.remote.kit.SwarmTag
 import com.cca.remote.kit.SwarmTurn
 import com.cca.remote.kit.UsageText
@@ -103,21 +110,13 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                             viewers = 0,
                             busy = true,
                         ),
-                    )
-                    "b2" -> listOf(
-                        RemoteSession(
-                            "3".repeat(32),
-                            SessionInfo(p.name, "claude", "账号 2", "~/Projects/site", t - 86400 - 3600, false, aid(4), topic = "修复登录超时"),
-                            online = false,
-                            viewers = 0,
-                        ),
                         // 一次多账号协作（终端里 cca swarm 开的）：Claude 的领队，ChatGPT、Gemini 的两个队员（一个做完了，一个在等你确认），
-                        // 队员在仓库里各自的 worktree 里
+                        // 队员在仓库里各自的 worktree 里；这台电脑让这台手机管理它，领队那一行看得了看板（DemoSwarm.entries）
                         RemoteSession(
                             DemoSwarm.lead,
                             SessionInfo(
-                                p.name, "claude", "账号 2", "~/Projects/site", t - 40 * 60, false, aid(4), canEnd = true, topic = "把登录页改成新的设计",
-                                swarm = SwarmTag.of(DemoSwarm.ID, false),
+                                p.name, "claude", "工作", "~/Projects/site", t - 40 * 60, false, aid(1), canEnd = true, topic = "把登录页改成新的设计",
+                                swarm = SwarmTag.of(DemoSwarm.ID, false, board = DemoSwarm.entries(t).size.toLong()),
                             ),
                             online = true,
                             viewers = 0,
@@ -125,7 +124,7 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         RemoteSession(
                             DemoSwarm.workers[0],
                             SessionInfo(
-                                p.name, "codex", "副号", "~/Projects/site/.cca-swarm/5a1c2e3f-api", t - 32 * 60, false, aid(6), canEnd = true,
+                                p.name, "codex", "个人", "~/Projects/site/.cca-swarm/5a1c2e3f-api", t - 32 * 60, false, aid(2), canEnd = true,
                                 topic = "登录接口加上「记住我」", swarm = SwarmTag.of(DemoSwarm.ID, true, "api"),
                                 turn = SwarmTurn(SwarmTurn.State.Done, t - 3 * 60),
                             ),
@@ -135,11 +134,19 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                         RemoteSession(
                             DemoSwarm.workers[1],
                             SessionInfo(
-                                p.name, "agy", "Gemini", "~/Projects/site/.cca-swarm/5a1c2e3f-styles", t - 31 * 60, false, canEnd = true,
-                                topic = "照新设计改登录页的样式", swarm = SwarmTag.of(DemoSwarm.ID, true, "styles"),
+                                p.name, "agy", "Gemini", "~/Projects/site/.cca-swarm/5a1c2e3f-copy", t - 31 * 60, false, canEnd = true,
+                                topic = "照新设计改登录页的文案", swarm = SwarmTag.of(DemoSwarm.ID, true, "copy"),
                                 turn = SwarmTurn(SwarmTurn.State.Ask, t - 60),
                             ),
                             online = true,
+                            viewers = 0,
+                        ),
+                    )
+                    "b2" -> listOf(
+                        RemoteSession(
+                            "3".repeat(32),
+                            SessionInfo(p.name, "claude", "账号 2", "~/Projects/site", t - 86400 - 3600, false, aid(4), topic = "修复登录超时"),
+                            online = false,
                             viewers = 0,
                         ),
                     )
@@ -316,9 +323,46 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     tweaks.fingerprint[op.account] = now
                     return ManageResult.Pending
                 }
+                // 看板、偏好表回的是数据，经 swarm
+                is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")
             }
         }
         return ManageResult.Done("")
+    }
+
+    /**
+     * 多账号协作的看板、判别器的偏好表（工作室的 Mac mini 让这台手机管理它）：看板是 DemoSwarm 写好的几条，一条的全文照 DemoSwarm.full；
+     * 偏好表照 cca 默认的那一份，改了照改（和真的 cca 一样回改完的那一份）
+     */
+    override fun swarm(peer: Peer, launcher: HostLauncher, op: ManageOp): SwarmReply {
+        Thread.sleep(600)
+        if (!launcher.usable) return SwarmReply.Failed(RemoteFailure("nohost"))
+        if (!launcher.info.canManage) return SwarmReply.Refused("denied", "")
+        if (op.payload == null) return SwarmReply.Failed(RemoteFailure("bad_ask"))
+        synchronized(this) {
+            return when (op) {
+                is ManageOp.SwarmBoard -> {
+                    if (op.swarm != DemoSwarm.ID || DemoSwarm.lead in ended) return SwarmReply.Refused("no_swarm", "那台电脑上没有这次协作了：刷新一下")
+                    val all = DemoSwarm.entries(started)
+                    val n = op.entry
+                    if (n != null) {
+                        val e = all.firstOrNull { it.n == n } ?: return SwarmReply.Refused("no_entry", "看板上没有这一条了：刷新一下")
+                        SwarmReply.Entry(e.copy(fullText = DemoSwarm.full[n] ?: e.text))
+                    } else {
+                        SwarmReply.Board(SwarmBoard.of(all.size.toLong(), 0, all.filter { it.n > (op.since ?: 0L) }))
+                    }
+                }
+                is ManageOp.SwarmRoute -> {
+                    when (val c = op.change) {
+                        SwarmRouteChange.Show -> {}
+                        is SwarmRouteChange.Set -> tweaks.route[peer.pid] = (tweaks.route[peer.pid] ?: DemoSwarm.defaultRoute) + (c.kind to c.models)
+                        SwarmRouteChange.Reset -> tweaks.route.remove(peer.pid)
+                    }
+                    SwarmReply.Route(DemoSwarm.route(tweaks.route[peer.pid]))
+                }
+                else -> SwarmReply.Failed(RemoteFailure("bad_ask"))
+            }
+        }
     }
 
     /**
@@ -563,11 +607,77 @@ class DemoLink(
     }
 }
 
-/** 演示的多账号协作（MacBook Air 上的，iPhone 的 DemoSwarm）：协作的编号、领队和两个队员的会话编号 */
+/**
+ * 演示的多账号协作（工作室的 Mac mini 上的，iPhone 的 DemoSwarm）：协作的编号、领队和两个队员（api、copy）的会话编号，看板上的几条，
+ * 判别器的偏好表
+ */
 object DemoSwarm {
     const val ID = "5a1c2e3f4b6d7e80"
     val lead = "6".repeat(32)
     val workers = listOf("7".repeat(32), "8".repeat(32))
+
+    /** 看板（时间照演示开始的时候 t 算，和几个会话的时间对得上）：判别器的建议、领队派的活、队员说的、api 这一轮的结果（另存了全文） */
+    fun entries(t: Double): List<BoardEntry> {
+        val api = "api（Codex · gpt-6.2-sol）"
+        val copy = "copy（Antigravity · gemini-4-carbon）"
+        return listOf(
+            BoardEntry.of(
+                1, t - 33 * 60, "lead", tool = "claude", kind = BoardEntry.Kind.Route,
+                text = "api 的活归为「改代码、跑测试」（code）：建议 Claude Code · Fable，其次 Claude Code · Opus；适合 Claude Code",
+            ),
+            BoardEntry.of(2, t - 32 * 60, "lead", tool = "claude", kind = BoardEntry.Kind.Task, to = "api", text = "登录接口加上「记住我」：remember 参数、30 天的令牌，测试一起补"),
+            BoardEntry.of(
+                3, t - 32 * 60 + 20, "lead", tool = "claude", kind = BoardEntry.Kind.Route,
+                text = "copy 的活归为「纯文字」（text）：建议 Antigravity · Gemini 4 Carbon；不一定要 Claude Code",
+            ),
+            BoardEntry.of(4, t - 31 * 60, "lead", tool = "claude", kind = BoardEntry.Kind.Task, to = "copy", text = "照新设计稿改登录页的文案：标题、按钮、出错时的提示"),
+            BoardEntry.of(
+                5, t - 20 * 60, "copy", tool = "agy", model = "gemini-4-carbon", kind = BoardEntry.Kind.Post, text = "文案放在 src/i18n/login.json 里了，按钮的字比以前短",
+                who = copy,
+            ),
+            BoardEntry.of(
+                6, t - 3 * 60, "api", tool = "codex", model = "gpt-6.2-sol", kind = BoardEntry.Kind.Result,
+                text = "做完了：登录接口加了 remember，令牌 30 天；改了 api/login.ts、api/token.ts，测试全过", full = true, who = api,
+            ),
+            BoardEntry.of(7, t - 2 * 60, "lead", tool = "claude", kind = BoardEntry.Kind.Post, to = "copy", text = "出错提示照 #6 的接口说，别写死「7 天」"),
+        )
+    }
+
+    /** 另存了全文的那几条（编号 → 全文） */
+    val full: Map<Long, String> = mapOf(
+        6L to "摘要：登录接口加上了「记住我」\n\n改动：\n- api/login.ts：remember 为 true 时发 30 天的令牌\n- api/token.ts：令牌带上过期时间\n- tests/login.test.ts：加了 4 个用例\n\nnpm test：58 passed",
+    )
+
+    /** 判别器能选的模型（和真的 cca 列的一样：三种工具各自的） */
+    private val choices = listOf(
+        Triple("claude", "fable", "Claude Code · Fable"), Triple("claude", "opus", "Claude Code · Opus"), Triple("claude", "sonnet", "Claude Code · Sonnet"),
+        Triple("claude", "haiku", "Claude Code · Haiku"), Triple("codex", "gpt-6.2-sol", "Codex · GPT-6.2 Sol"), Triple("codex", "gpt-6.2-astra", "Codex · GPT-6.2 Astra"),
+        Triple("codex", "gpt-6.1-terra", "Codex · GPT-6.1 Terra"), Triple("codex", "gpt-6.1-sol", "Codex · GPT-6.1 Sol"), Triple("codex", "gpt-6-astra", "Codex · GPT-6 Astra"),
+        Triple("codex", "gpt-6-sol", "Codex · GPT-6 Sol"), Triple("codex", "gpt-6-luna", "Codex · GPT-6 Luna"), Triple("agy", "gemini-4-neon", "Antigravity · Gemini 4 Neon"),
+        Triple("agy", "gemini-4-hydrogen", "Antigravity · Gemini 4 Hydrogen"), Triple("agy", "gemini-4-carbon", "Antigravity · Gemini 4 Carbon"),
+        Triple("agy", "gemini-4-argon", "Antigravity · Gemini 4 Argon"), Triple("agy", "claude-opus-5-5", "Antigravity · Claude Opus 5.5"),
+        Triple("agy", "claude-sonnet-5-5", "Antigravity · Claude Sonnet 5.5"),
+    )
+
+    /** 几类和 cca 给的说法（route.rs 的 KINDS） */
+    private val kinds = listOf(
+        "code" to "改代码、跑测试", "review" to "只读代码（审查、找问题）", "text" to "纯文字（写、改、翻译、总结、抽取）",
+        "research" to "要联网查", "vision" to "看图、读 PDF", "reason" to "推理、算法",
+    )
+
+    /** cca 默认的偏好表（2026-12-10 定的：改代码先 Fable、Opus，纯文字先 Gemini 4 Carbon） */
+    val defaultRoute: Map<String, List<String>> = mapOf("code" to listOf("claude:fable", "claude:opus"), "text" to listOf("agy:gemini-4-carbon"))
+
+    /** 偏好表（mine：演示里改过的，null 是 cca 默认的） */
+    fun route(mine: Map<String, List<String>>?): SwarmRoute {
+        val all = choices.mapNotNull { SwarmRouteChoice.of(it.first, it.second, it.third) }
+        val table = mine ?: defaultRoute
+        return SwarmRoute.of(
+            mine != null, "2026-12-10", false,
+            kinds.map { (k, text) -> SwarmRouteKind.of(k, text, (table[k] ?: emptyList()).mapNotNull { s -> all.firstOrNull { it.spec == s } }) },
+            all,
+        )
+    }
 }
 
 /**

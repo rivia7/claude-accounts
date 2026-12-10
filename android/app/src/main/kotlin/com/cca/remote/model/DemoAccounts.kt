@@ -69,6 +69,8 @@ object DemoAccounts {
             doc["cost_line"] = tweaks.costLine[pid] ?: true
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
+            // 能开多账号协作（「⋯」里有「判别器…」）
+            doc["swarm"] = 1
         } else {
             doc["cost"] = mapOf(
                 "prices_date" to "2026-11-01", "updated" to roundAway(now - 3600), "me" to AIR, "sessions" to sessions(pid, now),
@@ -636,6 +638,9 @@ class DemoTweaks {
     val dropped = HashMap<String, Boolean>()
     val fingerprint = HashMap<String, Double>()
     val fpThreshold = HashMap<String, Int>()
+
+    /** 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的） */
+    val route = HashMap<String, Map<String, List<String>>>()
 
     /** 那台电脑上模型检测的阈值（宿主的 fp_threshold，同 cca 的 config.fingerprint_threshold），演示里改过的照改过的 */
     fun thresholdDoc(pid: String): Map<String, Any?> =

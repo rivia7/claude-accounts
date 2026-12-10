@@ -46,6 +46,8 @@ const ASK_MAX: usize = 4096;
 const ALIAS_MAX: usize = 64;
 /// 排序时最多几个账号
 const ORDER_MAX: usize = 64;
+/// 判别器的偏好表里一类最多列几个模型
+const ROUTE_MODELS_MAX: usize = 8;
 /// 等 cca 的命令跑完最多等这么久（秒）：再久先回 `pending`（手机等 MANAGED 的时候比它长：CcaRemoteKit 的 `ManageWait`）。
 /// 测试里用 CCA_MANAGE_WAIT 改短（1～60）
 const WAIT: f64 = 15.0;
@@ -102,6 +104,12 @@ enum Op {
     Fingerprint { account: String },
     /// 模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`）：工具、百分之几（fingerprint/threshold.rs 的 MIN～MAX）
     FpThreshold { tool: String, pct: i64 },
+    /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
+    /// 领队的账号要是这个配对看得到的
+    SwarmBoard { swarm: String, since: i64, entry: Option<i64> },
+    /// 判别器的偏好表（`cca swarm route --show|--set|--reset`）：看（set、reset 都没有）、改一类的先后（类、`工具:模型` 们，空的是不排先后）、
+    /// 回到 cca 默认的
+    SwarmRoute { set: Option<(String, Vec<String>)>, reset: bool },
 }
 
 impl Op {
@@ -181,6 +189,39 @@ impl Op {
                 };
                 Op::Reset { account: account()??, granted }
             }
+            "swarm_board" => {
+                let swarm = val("w")?.as_str().filter(|w| super::SwarmTag::id_ok(w))?.to_string();
+                let num = |k: &str| match val(k) {
+                    None => Some(None),
+                    Some(v) => v.as_int().filter(|n| *n >= 0).map(Some),
+                };
+                Op::SwarmBoard { swarm, since: num("f")?.unwrap_or(0), entry: num("e")? }
+            }
+            "swarm_route" => {
+                let reset = match val("r") {
+                    None => false,
+                    Some(v) => v.as_bool()?,
+                };
+                let set = match val("c") {
+                    None => None,
+                    Some(c) => {
+                        let kind = c.as_str().filter(|k| crate::cmd::swarm::route_kind_ok(k))?.to_string();
+                        let ms = d.list("ms")?.items();
+                        if ms.len() > ROUTE_MODELS_MAX {
+                            return None;
+                        }
+                        let ms = ms
+                            .iter()
+                            .map(|m| m.as_str().filter(|s| route_spec_ok(s)).map(str::to_string))
+                            .collect::<Option<Vec<_>>>()?;
+                        Some((kind, ms))
+                    }
+                };
+                if reset && set.is_some() {
+                    return None;
+                }
+                Op::SwarmRoute { set, reset }
+            }
             _ => return None,
         })
     }
@@ -211,6 +252,9 @@ impl Op {
             Op::Reset { .. } => "重置额度",
             Op::Fingerprint { .. } => "模型检测",
             Op::FpThreshold { .. } => "改模型检测的阈值",
+            Op::SwarmBoard { .. } => "看协作的看板",
+            Op::SwarmRoute { set: None, reset: false } => "看判别器的偏好表",
+            Op::SwarmRoute { .. } => "改判别器的偏好表",
         }
     }
 }
@@ -370,6 +414,8 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             (vec![cca(x.tool.name, &["fingerprint", &x.key, "--json"])], None)
         }
         Op::FpThreshold { tool, pct } => (vec![cca(tool, &["fingerprint", "threshold", &pct.to_string()])], None),
+        // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
+        Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),
     })
 }
 
@@ -483,12 +529,57 @@ fn fail_text(code: &str) -> &'static str {
         "alias_no_team" => "那台电脑上这个 Team 没有给这个账号的别名了：刷新一下",
         "host_consent" => "这一步要在那台电脑上同意",
         "spawn" => "那台电脑上没能开始（在那台电脑上运行 cca remote launcher log 看看）",
+        "no_swarm" => "那台电脑上没有这次协作了：刷新一下",
+        "no_entry" => "看板上没有这一条了：刷新一下",
         _ => "请求看不懂：更新一下 App",
     }
 }
 
 fn refused(code: &str) -> Dict {
     dict! { "v" => 1, "ok" => false, "code" => code, "text" => fail_text(code) }
+}
+
+/// 偏好表里的一项「工具:模型」（手机的 SwarmRoute.specOK 一样）：工具认得，模型名用得了（template::model_ok），没有逗号（cca 拿逗号
+/// 分开几个）
+fn route_spec_ok(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(t, m)| tool_named(t).is_some() && template::model_ok(m) && !m.contains(','))
+}
+
+/// 协作的两样（看板、判别器的偏好表）：启动器自己答，不起 cca（看板只读；偏好表改的是一个文件，回改完的那一份）
+fn swarm_reply(op: &Op, hub: HubKind) -> Dict {
+    use crate::cmd::swarm;
+    match op {
+        Op::SwarmBoard { swarm: id, since, entry } => {
+            // 领队的账号要是这个配对看得到的（会话走这台服务器的）：别的协作的看板不给。按账号的身份比（协作开着时改了别名，账号表的键
+            // 变了，还是那个账号）
+            let seen = swarm::lead_of(id).is_some_and(|(tool, key)| {
+                visible(hub, Some(&tool)).iter().any(|p| acct_id(&p.key, p.tool) == acct_id(&key, p.tool))
+            });
+            if !seen {
+                return refused("no_swarm");
+            }
+            match swarm::phone_board(id, *since, *entry) {
+                Some(d) => {
+                    d.set("v", 1);
+                    d.set("ok", true);
+                    d
+                }
+                None => refused("no_entry"),
+            }
+        }
+        Op::SwarmRoute { set, reset } => {
+            let done = match (set, reset) {
+                (Some((kind, models)), _) => swarm::route_change(Some(kind), models),
+                (None, true) => swarm::route_change(None, &[]),
+                (None, false) => Ok(()),
+            };
+            match done {
+                Ok(()) => dict! { "v" => 1, "ok" => true, "route" => swarm::route_doc() },
+                Err(why) => dict! { "v" => 1, "ok" => false, "code" => "bad_route", "text" => tidy(&why, 200) },
+            }
+        }
+        _ => refused("bad"),
+    }
 }
 
 /// 删掉放了很久的事件文件（等不到命令跑完的子进程留下、命令那头又没删掉的）
@@ -525,6 +616,7 @@ pub fn serve(tun: &mut Tunnel, parent: libc::pid_t, hub: HubKind, a: &Allowed, s
     } else {
         match &op {
             None => refused("bad"),
+            Some(op @ (Op::SwarmBoard { .. } | Op::SwarmRoute { .. })) => swarm_reply(op, hub),
             Some(op) => match plan(op, hub, &a.secret) {
                 Err(code) => refused(code),
                 Ok((cmds, grant)) => run(tun, parent, op, &cmds, grant),
@@ -731,6 +823,51 @@ mod tests {
 
     fn op(j: &str) -> Option<Op> {
         Op::parse(j.as_bytes())
+    }
+
+    #[test]
+    fn swarm_asks() {
+        let w = "0123456789abcdef";
+        let board = |j: String| op(&format!(r#"{{"v":1,"op":"swarm_board","w":"{w}"{j}}}"#));
+        assert_eq!(board(String::new()), Some(Op::SwarmBoard { swarm: w.into(), since: 0, entry: None }));
+        assert_eq!(board(r#","f":12,"e":3"#.into()), Some(Op::SwarmBoard { swarm: w.into(), since: 12, entry: Some(3) }));
+        for bad in [r#","f":-1"#, r#","f":"1""#, r#","e":1.5"#] {
+            assert_eq!(board(bad.into()), None, "{bad}");
+        }
+        assert_eq!(op(r#"{"v":1,"op":"swarm_board","w":"0123456789ABCDEF"}"#), None);
+        assert_eq!(op(r#"{"v":1,"op":"swarm_board"}"#), None);
+        let route = |j: &str| op(&format!(r#"{{"v":1,"op":"swarm_route"{j}}}"#));
+        assert_eq!(route(""), Some(Op::SwarmRoute { set: None, reset: false }));
+        assert_eq!(route(r#","r":true"#), Some(Op::SwarmRoute { set: None, reset: true }));
+        let set = |k: &str, ms: &[&str]| {
+            Some(Op::SwarmRoute { set: Some((k.into(), ms.iter().map(|m| m.to_string()).collect())), reset: false })
+        };
+        assert_eq!(
+            route(r#","c":"code","ms":["claude:fable","agy:gemini-4-carbon"]"#),
+            set("code", &["claude:fable", "agy:gemini-4-carbon"])
+        );
+        assert_eq!(route(r#","c":"review","ms":[]"#), set("review", &[]));
+        // 手机上的 SwarmRoute.specOK 一样：工具认得、模型名用得了（64 个字以内，非 ASCII 也行）、没有逗号；类认得、最多 8 个、不能又改又回到默认的
+        let long = format!(r#","c":"code","ms":["codex:{}"]"#, "模".repeat(64));
+        assert_eq!(route(&long), set("code", &[&format!("codex:{}", "模".repeat(64))]));
+        for bad in [
+            r#","c":"poetry","ms":[]"#,
+            r#","c":"code""#,
+            r#","c":"code","ms":["gemini:x"]"#,
+            r#","c":"code","ms":["fable"]"#,
+            r#","c":"code","ms":["claude:-x"]"#,
+            r#","c":"code","ms":["claude:a,b"]"#,
+            r#","c":"code","ms":["claude: x"]"#,
+            ",\"c\":\"code\",\"ms\":[\"claude:a\u{ad}b\"]",
+            r#","c":"code","ms":[1]"#,
+            r#","c":"code","ms":["claude:fable"],"r":true"#,
+            r#","r":"yes""#,
+        ] {
+            assert_eq!(route(bad), None, "{bad}");
+        }
+        let nine: Vec<String> = (1..=9).map(|i| format!(r#""codex:m{i}""#)).collect();
+        assert_eq!(route(&format!(r#","c":"code","ms":[{}]"#, nine.join(","))), None, "多于 8 个");
+        assert_eq!(route(&format!(r#","c":"code","ms":["codex:{}"]"#, "a".repeat(65))), None, "模型名太长");
     }
 
     #[test]

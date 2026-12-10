@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 489;
+pub const KIT_CHECKS: u32 = 497;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -124,10 +124,11 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     };
     // 多账号协作（说明里的 swarm、turn；和辅助程序 local.rs 的 SwarmTag::from_dict、Turn::from_dict，far.rs 的 sane_time 一样）：编号是 16 个
     // 小写十六进制字符，队员的名字 1～24 个小写字母、数字、-（不以 - 开头），role、state 认得的才算，样子不对的当没有；at 不是数、不在 0～1e11 里
-    // 是 0，limit 只认 true，code 只认整数
+    // 是 0，limit 只认 true，code 只认整数；领队的 board（看板最新一条的编号，far.rs 的 dir_doc）只认不小于 0 的整数，别的是 0，队员的不认
     let sa = "0123456789abcdef";
     let worker = |n: &str| obj! { "id" => sa, "role" => "worker", "name" => n };
     let tag = |worker: bool, name: &str| obj! { "id" => sa, "worker" => worker, "name" => name };
+    let led = |board: i64| obj! { "id" => sa, "worker" => false, "name" => "", "board" => board };
     let turn =
         |state: &str, at: Value, limit: bool, code: Value| obj! { "state" => state, "at" => at, "limit" => limit, "code" => code };
     let sw_case = |swarm: Value, turn: Value, want_swarm: Value, want_turn: Value| {
@@ -144,6 +145,12 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
     let swarm_cases = list![
         sw_case(obj! { "id" => sa, "role" => "lead" }, null.clone(), tag(false, ""), null.clone()),
         sw_case(obj! { "id" => sa, "role" => "lead", "name" => "x" }, null.clone(), tag(false, ""), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "lead", "board" => 7 }, null.clone(), led(7), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "lead", "board" => -3 }, null.clone(), led(0), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "lead", "board" => "7" }, null.clone(), led(0), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "lead", "board" => 2.5 }, null.clone(), led(0), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "lead", "board" => true }, null.clone(), led(0), null.clone()),
+        sw_case(obj! { "id" => sa, "role" => "worker", "name" => "w1", "board" => 5 }, null.clone(), tag(true, "w1"), null.clone()),
         sw_case(
             worker("api-2"),
             obj! { "state" => "failed", "at" => 1763800000.5, "limit" => true },
@@ -1491,6 +1498,8 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let acct = st["accounts"].list().iter().find(|x| x["id"].str() == alice).unwrap_or_else(|| panic!("没有 alice：{st}"));
     // 模型检测：没检测过（fp 是 null）；能远程管理的手机知道能不能请电脑检测（fp_can）
     assert!(acct["fp"].is_null() && acct["fp_can"].as_bool().is_some(), "{acct}");
+    // 这台电脑上的 cca 能开多账号协作（swarm：手机的「⋯」里放「判别器…」）
+    assert_eq!(st["swarm"].f64(), 1.0, "{st}");
     let tas = acct["team_aliases"].list();
     let got: Vec<Value> = tas.iter().map(|x| relay::cols(x, &["name", "alias", "same", "locked"])).collect();
     assert_eq!(got, vec![list!["测试组", "测试-1", false, false], list!["设计组", "设计-1", false, false]], "{acct}");
@@ -1584,6 +1593,112 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     assert_eq!((r.code, r.out.trim()), (0, "done 已删除 ChatGPT 账号 bob"), "{}", r.err);
     let grant = format!("team dropped delete codex:bob@example.com |grant=dropped_delete:{bob_dir} |");
     assert!(said().contains(&grant), "{}", said());
+    gap();
+    // 多账号协作（docs/dev/swarm.md「共享看板和判别器」）：看板、判别器的偏好表启动器自己答，不起 cca。偏好表：回到默认的那一份（改代码先
+    // Claude Code 的 Fable、Opus，纯文字先 Antigravity 的 Gemini 4 Carbon，别的不排先后）；改一类，回话是改完的那一份，写进那台机器的
+    // ~/.cca/swarm-route.json
+    let reply = |r: &Done, head: &str| -> Value {
+        assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+        let line = r.out.trim().strip_prefix(head).unwrap_or_else(|| panic!("不是 {head}：{}", r.out));
+        json::parse(line).unwrap_or_else(|e| panic!("{head}不是 JSON（{e:?}）：{line}"))
+    };
+    let models = |t: &Value, k: &str| -> Vec<String> {
+        let kind = t["kinds"].list().iter().find(|x| x["kind"].str() == k).unwrap_or_else(|| panic!("没有 {k}：{t}"));
+        kind["models"].list().iter().map(|m| m.str().to_string()).collect()
+    };
+    let t0 = reply(&g.run(&["swarm", &pid, "route", "--reset"]), "route ");
+    let kinds: Vec<&str> = t0["kinds"].list().iter().map(|x| x["kind"].str()).collect();
+    assert_eq!(kinds, ["code", "review", "text", "research", "vision", "reason"], "{t0}");
+    assert_eq!(
+        (t0["custom"].as_bool(), models(&t0, "code"), models(&t0, "text"), models(&t0, "review").len()),
+        (Some(false), vec!["claude:fable".to_string(), "claude:opus".into()], vec!["agy:gemini-4-carbon".to_string()], 0),
+        "{t0}"
+    );
+    assert_eq!(t0["default_since"].str().len(), 10, "{t0}");
+    let first = |tool: &str| {
+        let c = t0["choices"].list().iter().find(|c| c["tool"].str() == tool).unwrap_or_else(|| panic!("没有 {tool} 的模型：{t0}"));
+        format!("{tool}:{}", c["model"].str())
+    };
+    // 「只读代码」那一类：先 Codex 的头一个模型，再 Claude Code 的头一个
+    let want = vec![first("codex"), first("claude")];
+    gap();
+    let t1 = reply(&g.run(&["swarm", &pid, "route", "--set", "review", &want.join(",")]), "route ");
+    assert_eq!(
+        (t1["custom"].as_bool(), models(&t1, "review"), models(&t1, "code")),
+        (Some(true), want.clone(), models(&t0, "code")),
+        "{t1}"
+    );
+    let saved = fsx::read_text(a.cca.join("swarm-route.json"));
+    assert!(saved.contains("\"review\"") && saved.contains(&want[0]), "{saved}");
+    // 写错的（没有这一类、不是「工具:模型」）手机上就拦下（bad_ask），不接进启动器；那台机器上的偏好表不动
+    for bad in [["poetry", want[0].as_str()], ["text", "gpt-6.2-sol"]] {
+        let r = g.run(&["swarm", &pid, "route", "--set", bad[0], bad[1]]);
+        assert_eq!((r.code, r.out.trim()), (1, "fail bad_ask"), "{bad:?}：{}", r.err);
+    }
+    assert_eq!(fsx::read_text(a.cca.join("swarm-route.json")), saved);
+    gap();
+    // 看板：只给这个配对看得到的领队的（领队的账号的会话走这台服务器；按账号的身份认：上面改过 alice 的别名，记录里的还是原来的键）。
+    // 在那台机器上放两次协作的记录：alice 当领队的那一次有三条（第 2 条另存了全文），zed（不在账号表里）当领队的那一次手机看不到
+    let at = fleet::now() - 600.0;
+    let put = |id: &str, lead: &str, lines: &[Value]| {
+        let d = a.cca.join("swarm").join(id);
+        let rec = obj! {
+            "v" => 1, "id" => id, "dir" => dir, "repo" => "", "base" => "", "allow" => list![], "max" => 3, "since" => at,
+            "lead" => obj! { "tool" => "claude", "key" => lead, "pid" => 0, "start" => 0 }
+        };
+        fsx::write_mode(d.join("swarm.json"), rec.compact(), 0o600);
+        let body: String = lines.iter().map(|l| l.compact() + "\n").collect();
+        fsx::write_mode(d.join("board.jsonl"), body, 0o600);
+    };
+    let (sw, other) = ("0123456789abcdef", "fedcba9876543210");
+    let full = "摘要：登录接口加上了「记住我」\n\n改动：\n- api/login.ts\n- api/token.ts\n\n测试全过";
+    put(
+        sw,
+        "alice(alice@example.com)",
+        &[
+            obj! { "n" => 1, "at" => at + 1.0, "by" => "lead", "tool" => "claude", "model" => "", "kind" => "task", "to" => "w1", "text" => "登录接口加上「记住我」" },
+            obj! { "n" => 2, "at" => at + 60.0, "by" => "w1", "tool" => "codex", "model" => "gpt-6.2-sol", "kind" => "result", "to" => "", "text" => "做完了：摘要：登录接口加上了「记住我」", "full" => true },
+            obj! { "n" => 3, "at" => at + 90.0, "by" => "lead", "tool" => "claude", "model" => "", "kind" => "post", "to" => "", "text" => "大家先别动 api/" },
+        ],
+    );
+    fsx::write_mode(a.cca.join("swarm").join(sw).join("board").join("2.txt"), full, 0o600);
+    put(
+        other,
+        "zed(zed@example.com)",
+        &[
+            obj! { "n" => 1, "at" => at, "by" => "lead", "tool" => "claude", "model" => "", "kind" => "post", "to" => "", "text" => "x" },
+        ],
+    );
+    let b = reply(&g.run(&["swarm", &pid, "board", sw]), "board ");
+    assert_eq!((b["latest"].f64(), b["more"].f64(), b["entries"].list().len()), (3.0, 0.0, 3), "{b}");
+    let got: Vec<Value> =
+        b["entries"].list().iter().map(|e| relay::cols(e, &["by", "kind", "to", "text", "full", "who"])).collect();
+    assert_eq!(
+        got,
+        vec![
+            list!["lead", "task", "w1", "登录接口加上「记住我」", false, "lead"],
+            list!["w1", "result", "", "做完了：摘要：登录接口加上了「记住我」", true, "w1（Codex · gpt-6.2-sol）"],
+            list!["lead", "post", "", "大家先别动 api/", false, "lead"],
+        ],
+        "{b}"
+    );
+    let ns: Vec<f64> = b["entries"].list().iter().map(|e| e["n"].f64()).collect();
+    assert_eq!(ns, [1.0, 2.0, 3.0], "{b}");
+    assert!((b["entries"].list()[1]["at"].f64() - (at + 60.0)).abs() < 0.01, "{b}");
+    gap();
+    let e = reply(&g.run(&["swarm", &pid, "board", sw, "--entry", "2"]), "entry ");
+    assert_eq!((e["n"].f64(), e["full_text"].str()), (2.0, full), "{e}");
+    gap();
+    // 只要 #2 以后的（MANAGE 的 f）；看板上没有的那一条
+    let b = reply(&g.run(&["swarm", &pid, "board", sw, "--since", "2"]), "board ");
+    let ns: Vec<f64> = b["entries"].list().iter().map(|e| e["n"].f64()).collect();
+    assert_eq!((b["latest"].f64(), ns), (3.0, vec![3.0]), "{b}");
+    gap();
+    let r = g.run(&["swarm", &pid, "board", sw, "--entry", "9"]);
+    assert!(r.code == 1 && r.out.starts_with("refused no_entry "), "{} {}", r.out, r.err);
+    gap();
+    let r = g.run(&["swarm", &pid, "board", other]);
+    assert!(r.code == 1 && r.out.starts_with("refused no_swarm "), "{} {}", r.out, r.err);
     gap();
     // 关掉远程管理（远程启动还开着，启动器照旧在）：说明里没有 m，不做
     a.ok(&["remote-allow", &pid, "manage", "off"]);

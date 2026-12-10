@@ -231,6 +231,8 @@ pub struct Said {
     pub image: bool,
     pub lan: Vec<String>,
     pub turn: Option<Turn>,
+    /// 协作的领队：看板最新一条的编号（0 是还没有；转接进程隔一会儿看一眼，手机看到变了再经 MANAGE `swarm_board` 要）
+    pub board: i64,
 }
 
 impl Said {
@@ -242,6 +244,7 @@ impl Said {
             image: st.image,
             lan: Vec::new(),
             turn: st.turn.clone(),
+            board: 0,
         }
     }
 }
@@ -288,7 +291,11 @@ pub fn dir_doc(meta: &Meta, said: &Said, access: Incoming, salt: Option<&str>) -
     }
     // 多账号协作：领队、队员（App、手机把队员挂在领队下面），队员这一轮怎么样了（只看的也给：只是状态，通知里的话不给）
     if let Some(s) = &meta.swarm {
-        d.set("swarm", s.to_dict());
+        let sd = s.to_dict();
+        if !s.worker && said.board > 0 {
+            sd.set("board", said.board);
+        }
+        d.set("swarm", sd);
     }
     if let Some(t) = &said.turn {
         d.set("turn", t.wire());
