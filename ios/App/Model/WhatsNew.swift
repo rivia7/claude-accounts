@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 45, date: "12 月 11 日", title: "远程启动遇到账号会话满额时直接说清", points: [
+            .init(symbol: "terminal", text: "在手机上新建会话时，选的 Claude、ChatGPT、Gemini 官方账号要是在电脑上已经开了 10 个会话，会直接提示已达上限，让你先结束几个或换一个账号再试。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.0.21 后对官方账号限制同时打开的会话数和连着新开的快慢（第三方 API 账号不限）；Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 44, date: "12 月 10 日", title: "远程会话的终端拖起来更顺", points: [
             .init(symbol: "hand.draw", text: "手指拖动终端时先照屏幕最高的帧率走；一秒里漏了几帧，就自动降到稳定的每秒 60 帧，过一阵再试着升上去。iPad 分栏里两格同时拖，各算各的。"),
             .init(symbol: "gauge.with.dots.needle.50percent", text: "终端的菜单里新加「显示拖动统计」，默认关：写着上一次拖动平均每秒几帧、卡了几次，还能把「拖动帧率」固定成 60 或屏幕最高。"),

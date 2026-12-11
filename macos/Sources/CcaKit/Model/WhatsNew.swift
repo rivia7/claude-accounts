@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.21", title: "单账号的并发会话加上限，换账号续接会话各算各的", points: [
+            .init(symbol: "gauge.with.dots.needle.33percent",
+                  text: "每个 Claude、ChatGPT、Gemini 官方账号同时打开的会话最多 10 个，连着新开会话太快时自动等几秒再进，超了就提示先结束几个；第三方 API 账号不限。"),
+            .init(symbol: "arrow.triangle.branch",
+                  text: "终端里用 -r、-c 换另一个 Claude 官方账号接着聊时，cca 自动从原对话派生一份新会话并带上任务列表，原记录不动，两边的折合金额各算各的。"),
+            .init(symbol: "ipad.and.iphone",
+                  text: "远程启动和多账号协作拉起队员也守同一套上限，手机上遇到账号会话满了会直接说清楚；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.20", title: "远程会话的终端拖起来更顺", points: [
             .init(symbol: "film",
                   text: "cca 起的 Claude Code 每一帧都用同步输出包着，Mac、iPhone、Android 的 App 攒齐一帧再画，不再露出画了一半的屏幕；Codex、Antigravity 本来就这样。"),

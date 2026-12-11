@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.21",
+            title = "远程启动遇到账号会话满额时直接说清",
+            points = listOf(
+                CardPoint(Glyph.Terminal, "在手机上新建会话时，选的 Claude、ChatGPT、Gemini 官方账号要是在电脑上已经开了 10 个会话，会直接提示已达上限，让你先结束几个或换一个账号再试。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 更新到 4.0.21 后对官方账号限制同时打开的会话数和连着新开的快慢（第三方 API 账号不限）；Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.20",
             title = "远程会话的终端拖起来更顺",
             points = listOf(
