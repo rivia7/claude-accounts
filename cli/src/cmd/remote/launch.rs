@@ -94,6 +94,9 @@ pub(super) const KEEP_ENV: &[&str] = &[
     "SHELL",
     "SSH_AUTH_SOCK",
     "__CF_USER_TEXT_ENCODING",
+    "COLORTERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
     "CCA_HOME",
     "CCA_HELPER",
     "CCA_KEYSTORE",
@@ -760,8 +763,15 @@ fn spawn_session(t: &Template, key: &str, name: &str, ask: &Ask) -> Result<Strin
         swarm = Some(local::SwarmTag { id, worker: false, name: String::new() });
         extra.push(("CCA_GRANT".to_string(), grant));
     }
-    spawn_headless(Spec {
-        sid: new_sid(),
+    let sid = new_sid();
+    if let Err((block, _)) = crate::cmd::session::limit::reserve_headless(t.tool(), key, &sid) {
+        return Err(match block {
+            crate::cmd::session::limit::SessionBlock::AccountFull { .. } => "account_busy",
+            crate::cmd::session::limit::SessionBlock::RateLimited { .. } => "rate",
+        });
+    }
+    let up = spawn_headless(Spec {
+        sid: sid.clone(),
         tool: &t.tool,
         key,
         name,
@@ -772,8 +782,13 @@ fn spawn_session(t: &Template, key: &str, name: &str, ask: &Ask) -> Result<Strin
         extra,
         swarm,
         lead,
-    })
-    .ok_or("spawn")
+    });
+    if up.is_some() {
+        crate::cmd::session::limit::confirm_headless(&sid);
+    } else {
+        crate::cmd::session::limit::cancel_headless(&sid);
+    }
+    up.ok_or("spawn")
 }
 
 /// 给手机、电脑看的原因（LAUNCHED 的 text；新的 cca、App 照 code 自己说，这句给不认识这个 code 的）
@@ -787,6 +802,7 @@ fn fail_text(code: &str) -> &'static str {
         "no_dir" => "模板的文件夹在那台机器上没有了",
         "bad_args" => "模板的参数在那台机器上用不了（启动前的检查过不了）",
         "other_hub" => "选的账号现在走别的 Team 的服务器：到那个 Team 里起",
+        "account_busy" => "选的账号在那台机器上开着的会话已经到上限（10 个）：先结束几个，或者换一个账号",
         "busy" => "那台机器上开着的会话太多了：先结束几个",
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",
@@ -897,6 +913,7 @@ mod tests {
             "no_dir",
             "bad_args",
             "other_hub",
+            "account_busy",
             "busy",
             "rate",
             "spawn",

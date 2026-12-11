@@ -32,6 +32,7 @@ pub const MODULE: Module = Module {
         case!(a_swarm_template_launches_a_lead),
         case!(a_machine_launches_a_session),
         case!(a_phone_manages_the_host),
+        case!(session_limits_refuse_account_busy_and_rate),
     ],
 };
 
@@ -1082,4 +1083,65 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     assert_eq!((row["manage"].as_bool(), row["launch"].as_bool()), (Some(false), Some(false)), "{row}");
     assert_eq!(l.wait(secs(20)), 0);
     assert_eq!(a.run(&["remote-launcher", "wanted"]).code, 1);
+}
+
+/// 官方账号单账号并发上限与新建频率窗口：单账号已满时回 `account_busy`（同一台机器上别的账号照起），超过单账号窗口时回 `rate`
+fn session_limits_refuse_account_busy_and_rate(t: &mut Ctx) {
+    let fx = Base::new(t);
+    let (mut a, b) = (fx.device("box"), fx.device("phone"));
+    // 再给 box 加一个走这台 Team 服务器的官方账号 bob（本机自己的账号走加入的第一个 Team）
+    let mut tab = fsx::read_json(a.cca.join("accounts.json"));
+    tab.as_obj_mut().unwrap().insert("副号(bob@example.com)", "US-A");
+    fsx::write_json(a.cca.join("accounts.json"), &tab);
+    fx.machines(&[&a, &b]);
+    let peer = phone(&fx, &a, &b);
+    a.ok(&["remote-allow", &peer.pid, "launch", "on"]);
+    let work = a.home.join("work-lim");
+    std::fs::create_dir(&work).unwrap();
+    let (wid, wdigest) = template(&a, "限流测试", work.to_str().unwrap(), &[]);
+
+    // 1. max=1、acct_win=60:1：alice 起第 1 个成功，未结束前再起 alice 回 account_busy；换副号 bob 照常起成
+    a.env.insert("CCA_HEADLESS_LINGER".into(), "0.1".into());
+    a.env.insert(
+        "CCA_SESSION_LIMIT".into(),
+        "max=1,gap=0,acct_win=60:1,burst=60:10,global_win=60:10,smooth=0,reserve_ttl=60".into(),
+    );
+    let mut l = launcher(&a);
+    let (lsid, doc) = wait_for("启动器的说明", secs(30), || peer.launcher());
+    let alice = account_id(&doc, "alice");
+    let bob = account_id(&doc, "副号");
+
+    let got1 = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &alice));
+    assert_eq!(got1["ok"].as_bool(), Some(true), "{got1}");
+    let sid_alice = got1["sid"].str().to_string();
+    std::thread::sleep(GAP);
+    let bad_busy = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &alice));
+    assert_eq!((bad_busy["ok"].as_bool(), bad_busy["code"].str()), (Some(false), "account_busy"), "{bad_busy}");
+    assert!(bad_busy["text"].str().contains("上限"), "{bad_busy}");
+    std::thread::sleep(GAP);
+    let got_bob = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &bob));
+    assert_eq!(got_bob["ok"].as_bool(), Some(true), "{got_bob}");
+    let sid_bob = got_bob["sid"].str().to_string();
+
+    // 2. 结束 bob 的会话后并发槽位马上释放，但 60s 内已起过 1 个：再起 bob 命中新建频率窗口回 rate（不再是 account_busy）
+    wait_for("两个会话都登记好了", secs(20), || {
+        (parsed(&a.ok(&["remote-list", "--local", "--json"]))["sessions"].list().len() == 2).then_some(())
+    });
+    a.ok(&["remote-end", &sid_bob[..8]]);
+    wait_for("bob 的会话收场", secs(20), || {
+        (parsed(&a.ok(&["remote-list", "--local", "--json"]))["sessions"].list().len() == 1).then_some(())
+    });
+    std::thread::sleep(GAP);
+    let bad_rate = peer.launch(&lsid, &ask_as(&wid, &wdigest, None, &bob));
+    assert_eq!((bad_rate["ok"].as_bool(), bad_rate["code"].str()), (Some(false), "rate"), "{bad_rate}");
+
+    a.ok(&["remote-end", &sid_alice[..8]]);
+    wait_for("全部会话收场", secs(20), || {
+        parsed(&a.ok(&["remote-list", "--local", "--json"]))["sessions"].list().is_empty().then_some(())
+    });
+    l.signal(libc::SIGTERM);
+    assert_eq!(l.wait(secs(15)), 0);
+
+    let log = log_of(&a);
+    assert!(log.contains("没起（account_busy）") && log.contains("没起（rate）"), "{log}");
 }

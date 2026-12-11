@@ -42,6 +42,7 @@ pub const MODULE: Module = Module {
         case!(session_start),
         case!(marks),
         case!(resume_other_account),
+        case!(cross_account_sanitized_resume_fork),
         case!(api_accounts),
         case!(codex_api_marks),
         case!(desktop_marks),
@@ -1635,6 +1636,76 @@ fn resume_other_account(t: &mut Ctx) {
     assert_eq!(fx.total(Some(&kimi)), one, "第三方 API 账号下续接以后的 r6 算 kimi 的（比 session-owner 换的时候新）");
     assert_eq!(fx.total(Some(&claude(U5))), one, "session-owner 换了（比 bob 的记录新）：r5 照它");
     assert_eq!(fx.total(Some(&claude(U2))), three);
+}
+
+/// 命令行跨官方账号续接（`cca-core claude-resume`）：
+/// 1) 同官方账号与第三方 API 账号原样透传参数；
+/// 2) 跨官方账号（bob 续接 alice 的会话）自动派生脱敏新会话 `<new_sid>.jsonl`（剥离 `session-owner`/`requestId`/`usage`/`cost-state`），
+///    原 `<alice_sid>.jsonl` 保持不变，两侧回复与 `cost-state` 缺口补偿各自精确计入对应账号且零重复计算。
+fn cross_account_sanitized_resume_fork(t: &mut Ctx) {
+    let mut fx = Scan::new(t);
+    let (t0, a, b) = (fx.t0, "alice(alice@example.com)", "bob(bob@example.com)");
+    fx.two_accounts(a, b, true);
+    let shared_projects = fx.dev().home.join(".claude/projects");
+    for key in [a, b] {
+        std::os::unix::fs::symlink(&shared_projects, fx.dev().cdir(key).join("projects")).unwrap();
+    }
+
+    let alice_sid = "7e48c8fb-84ff-4650-9c93-d0b9401e7f19";
+    let user_row = obj! {
+        "type" => "user", "timestamp" => iso(t0 - 5), "sessionId" => alice_sid,
+        "message" => obj! { "role" => "user", "content" => "hello from alice" },
+    };
+    let rows = [
+        owner(U1, alice_sid),
+        user_row,
+        reply(t0, "r1", alice_sid, OPUS, &[("version", "2.1.340"), ("entrypoint", "cli")]),
+        reply(t0 + 60, "r2", alice_sid, OPUS, &[("version", "2.1.340"), ("entrypoint", "cli")]),
+        cost_state(alice_sid, Some(t0 - 10), &[(OPUS, [3500, 300, 0, 0, 0, 0])]),
+    ];
+    fsx::write(fx.proj.join(format!("{alice_sid}.jsonl")), jl(&rows));
+    let sub = fx.proj.join(alice_sid).join("subagents");
+    mkdirs(&sub);
+    fsx::write(sub.join("agent-1.jsonl"), jl(&[reply(t0 + 30, "s1", alice_sid, OPUS, &[])]));
+
+    // 同官方账号与第三方 API 账号：不派生副本
+    let same_r = ran(fx.dev().helper(&["claude-resume", a, "--", "-r", alice_sid], &[]).timeout(Duration::from_secs(15)));
+    assert_eq!(same_r.code, 0, "{same_r:?}");
+    assert!(same_r.out.contains(alice_sid) && same_r.out.contains("RESUME_NOTE=''"), "{}", same_r.out);
+
+    let api_r = ran(fx.dev().helper(&["claude-resume", "kimi", "--", "-r", alice_sid], &[]).timeout(Duration::from_secs(15)));
+    assert_eq!(api_r.code, 0, "{api_r:?}");
+    assert!(api_r.out.contains(alice_sid) && api_r.out.contains("RESUME_NOTE=''"), "{}", api_r.out);
+
+    // 跨官方账号（bob）：派生全新会话并改写为 `--resume <new_sid>`
+    let cross_r = ran(fx.dev().helper(&["claude-resume", b, "--", "-r", alice_sid], &[]).timeout(Duration::from_secs(15)));
+    assert_eq!(cross_r.code, 0, "{cross_r:?}");
+    assert!(cross_r.out.contains("--resume") && !cross_r.out.contains("RESUME_NOTE=''"), "{}", cross_r.out);
+    let arr_line = cross_r.out.lines().find(|l| l.starts_with("USER_ARGS=")).unwrap();
+    let new_sid = arr_line
+        .trim_start_matches("USER_ARGS=(")
+        .trim_end_matches(')')
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .trim_matches('\'')
+        .to_string();
+    assert_ne!(new_sid, alice_sid);
+
+    // bob 在新会话上继续一轮并退出写下 bob 自己的 cost-state（含 500 input tokens 缺口）
+    append(
+        &fx.proj.join(format!("{new_sid}.jsonl")),
+        &jl(&[
+            owner(U2, &new_sid),
+            reply(t0 + 1800, "b1", &new_sid, OPUS, &[("version", "2.1.340"), ("entrypoint", "cli")]),
+            cost_state(&new_sid, Some(t0 + 1795), &[(OPUS, [1500, 100, 0, 0, 0, 0])]),
+        ]),
+    );
+
+    // 扫描统计：alice 只有原本 3 条回复（r1/r2/s1）+ 500 输入缺口；bob 只有新回复 b1 + 500 输入缺口，零重复计算
+    assert_eq!(fx.scan().records, 4);
+    assert_eq!(fx.total(Some(&claude(U1))), [20000, 3, 3500, 300, 0, 0, 0]);
+    assert_eq!(fx.total(Some(&claude(U2))), [8000, 1, 1500, 100, 0, 0, 0]);
 }
 
 /// _gui state 的 tools[].accounts 里这个工具的这个账号

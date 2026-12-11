@@ -35,6 +35,7 @@ pub const MODULE: Module = Module {
         case!(hooks_hand_each_member_the_new_lines),
         case!(the_judge_advises),
         case!(safeguards_keep_work_off_claude),
+        case!(session_limits_guard_worker_launches),
     ],
 };
 
@@ -99,7 +100,10 @@ impl Fx {
         sb.set_env("CCA_HOME", &cca).set_env("CCA_TOOL", "claude").set_env("PATH", path);
         sb.set_env("CCA_SELF", &agent).set_env("CCA_HELPER", harness::helper());
         sb.set_env("CCA_KEYSTORE", "file").set_env("CCA_REMOTE_LAN", "");
-        sb.set_env("CCA_SWARM_CHECK", "1").set_env("CCA_SWARM_LINGER", "2").set_env("LANG", "en_US.UTF-8");
+        sb.set_env("CCA_SWARM_CHECK", "1")
+            .set_env("CCA_SWARM_LINGER", "2")
+            .set_env("CCA_SESSION_LIMIT", "off")
+            .set_env("LANG", "en_US.UTF-8");
         sb.set_env("LEAD_ONLY", "领队的环境里才有");
         // 收尾（用例没过、超时了也做）：队员的宿主是分出去的、运行器不管：结束全部协作的队员，等它们收场
         let (home, cca) = (sb.home.clone(), sb.cca.clone());
@@ -229,7 +233,7 @@ impl Lead {
                 cmd.env(k, v);
             }
         }
-        for k in ["CCA_SWARM_CHECK", "CCA_SWARM_LINGER", "LANG", "LEAD_ONLY"] {
+        for k in ["CCA_SWARM_CHECK", "CCA_SWARM_LINGER", "CCA_SESSION_LIMIT", "LANG", "LEAD_ONLY"] {
             cmd.env(k, fx.sb.env(k).unwrap_or_default());
         }
         let mut child = cmd.stdin(Stdio::Piped).stdout(Stdio::Piped).stderr(Stdio::Null).spawn().unwrap();
@@ -1277,5 +1281,49 @@ fn safeguards_keep_work_off_claude(t: &mut Ctx) {
         r["text"].str(),
         "被 Claude 的 safeguards 拦下，停在「换模型还是改了重试」上（要人接进它的会话里选）：这件活可以换 ChatGPT、Gemini 的队员做"
     );
+    finish(&fx, &id);
+}
+
+fn session_limits_guard_worker_launches(t: &mut Ctx) {
+    let mut fx = Fx::new(t);
+    fx.sb.set_env("CCA_SESSION_LIMIT", "max=1,gap=0,acct_win=60:1,burst=10:2,global_win=60:4,smooth=0");
+    let mut lead = Lead::spawn(&fx);
+    let (id, seal) = fx.open(lead.pid(), "4", &["claude:乙", "codex:丁", "agy:戊"]);
+    lead.begin(&id, &seal);
+
+    // 1. 乙账号目录里已有一个存活会话（拿 lead 的进程号写一份真实启动时间的 cli 登记）：满 max=1，开队员前就拦下、不留 worktree 和宿主
+    let b_id = ident(sandbox::email_of(B));
+    let b_dir = fx.sb.cca.join("accounts").join(&b_id);
+    let lpid = i64::from(lead.pid());
+    let started: i64 = {
+        let mut c = Cmd::new(harness::tool());
+        c.arg("pstart").arg(lpid.to_string());
+        sandbox::ran(&mut c).out.trim().parse().expect("问得到启动时间戳")
+    };
+    let mark_file = b_dir.join(format!("cli-{lpid}.json"));
+    fsx::write_json(
+        &mark_file,
+        &obj! { "v" => 1, "tool" => "claude", "id" => b_id.as_str(), "pid" => lpid, "started" => started, "since" => 1.0 },
+    );
+    let why_full = lead.refused("swarm_start", obj! { "tool" => "claude", "account" => "乙", "task" => "做不成的活" });
+    assert!(why_full.contains("已有 1 个在运行的会话（单账号上限 1 个）"), "{why_full}");
+    assert_eq!(fx.hosts(), 0);
+    assert!(!fx.repo.join(".cca-swarm").exists(), "拦截时不提前建 worktree");
+
+    // 2. 删掉登记后乙能起第 1 个队员；结束它以后 60s 内再给乙起第 2 个，命中 acct_win=60:1 立即拦截
+    std::fs::remove_file(&mark_file).unwrap();
+    let w1 = lead.ok("swarm_start", obj! { "tool" => "claude", "account" => "乙", "task" => "第一轮\n@reply 好了" });
+    assert_eq!(w1["name"].str(), "w1");
+    lead.ok("swarm_stop", obj! { "worker" => "w1" });
+    fx.no_hosts();
+    let why_rate = lead.refused("swarm_start", obj! { "tool" => "claude", "account" => "乙", "task" => "紧接着第二轮" });
+    assert!(why_rate.contains("单账号 60 秒内最多 1 个"), "{why_rate}");
+
+    // 3. 换 Codex 的丁还能起（全局第 2 个），再换 Gemini 的戊命中全局 10s 突发上限 2 个
+    let w2 = lead.ok("swarm_start", obj! { "tool" => "codex", "account" => "丁", "task" => "丁的活\n@reply 好了" });
+    assert_eq!(w2["name"].str(), "w2");
+    let why_burst = lead.refused("swarm_start", obj! { "tool" => "agy", "account" => "戊", "task" => "戊的活" });
+    assert!(why_burst.contains("10 秒内最多 2 个"), "{why_burst}");
+
     finish(&fx, &id);
 }

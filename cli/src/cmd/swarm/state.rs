@@ -75,8 +75,8 @@ pub struct Swarm {
 /// 队员默认最多几个、最多能设几个（docs/dev/swarm.md「定下来的」后面那一段）
 pub const MAX_DEFAULT: usize = 4;
 pub const MAX_LIMIT: usize = 8;
-/// 起队员的环境除了 remote/launch.rs 的 `KEEP_ENV` 再留这几个（只给测试：队员的宿主多久看一眼领队、程序退出后留多久）
-pub const SWARM_KEEP: &[&str] = &["CCA_SWARM_CHECK", "CCA_SWARM_LINGER"];
+/// 起队员的环境除了 remote/launch.rs 的 `KEEP_ENV` 再留这几个（只给测试：队员的宿主多久看一眼领队、程序退出后留多久、会话限流覆盖）
+pub const SWARM_KEEP: &[&str] = &["CCA_SWARM_CHECK", "CCA_SWARM_LINGER", "CCA_SESSION_LIMIT"];
 
 pub fn root() -> String {
     path::join(&CCA_HOME, "swarm")

@@ -26,6 +26,7 @@ pub mod meter;
 pub mod pack;
 pub mod presence;
 pub mod remote;
+pub mod resume;
 pub mod router;
 pub mod secrets;
 pub mod session;

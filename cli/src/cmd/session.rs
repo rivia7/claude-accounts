@@ -1,13 +1,15 @@
-//! 命令行会话登记、进程扫描、资料目录、运行记录（`lstart_epoch` 到 `gui_procs`）：private-profile、browser-profile、
-//! runtime-record、session-open。
+//! 命令行会话登记、并发与频率限流、进程扫描、资料目录、运行记录（`lstart_epoch` 到 `gui_procs`）：private-profile、
+//! browser-profile、runtime-record、session-check、session-open。
 //!
 //! 这一块的子命令都移植了。
+
+pub mod limit;
 
 use super::link::private_file;
 use super::presence::presence_wake;
 use super::table::need;
 use super::{arg, arity, Cmd};
-use crate::core::base::Lock;
+use crate::core::base::{Lock, CCA_HOME};
 use crate::core::ctx::ctx;
 use crate::core::model::*;
 use crate::core::tool::{t, tools, Kind};
@@ -30,6 +32,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("browser-profile", cmd_browser_profile),
     Cmd::all("runtime-record", cmd_runtime_record),
     Cmd::all("exit-tz", cmd_exit_tz),
+    Cmd::all("session-check", cmd_session_check),
     Cmd::all("session-open", cmd_session_open),
 ];
 
@@ -494,7 +497,7 @@ pub fn cmd_runtime_record(args: &[String]) -> R<()> {
 // 工具一退出就删（bash 的 session_close）。记 cca 的进程号和它的启动时间：进程号会被重用，启动时间对得上才是同一个进程
 
 /// 账号目录里登记的文件名 `cli-<进程号>.json` 里的进程号
-fn cli_mark_pid(name: &str) -> Option<i64> {
+pub(super) fn cli_mark_pid(name: &str) -> Option<i64> {
     text::to_int(re!(r"^cli-([0-9]+)\.json$").match_(name)?.g(1))
 }
 
@@ -504,7 +507,7 @@ pub fn same_run(j: &Dict, id: &str, pid: i64) -> bool {
 }
 
 /// `same_run`，工具（名字）由调用方给
-fn run_mark(j: &Dict, tool: &str, id: &str, pid: i64) -> bool {
+pub(super) fn run_mark(j: &Dict, tool: &str, id: &str, pid: i64) -> bool {
     let eq = |k: &str, want: V| j.get(k).is_some_and(|v| v.py_eq(&want));
     eq("v", V::Int(1)) && eq("tool", V::from(tool)) && eq("id", V::from(id)) && eq("pid", V::Int(pid))
 }
@@ -638,19 +641,26 @@ pub fn cli_view(marks: &[Dict], starts: &HashMap<i64, i64>) -> Dict {
     view
 }
 
-/// run_account 启动工具之前登记这次命令行会话：图形界面看到账号目录里的 cli-<进程号>.json 就知道这个账号在工作。
-/// 顺手清掉这个账号对不上的旧登记（cca 被 kill -9、断电留下的；_gui state 只读，不删）。问不到 cca 自己的启动时间就
-/// 不登记：宁可不显示，也不留核对不了的登记
-pub fn cmd_session_open(args: &[String]) -> R<()> {
-    arity("cmd_session_open", args, 2, 2)?;
-    let (key, pid) = (args[0].as_str(), int_arg(&args[1])?);
-    let d = adir(key);
-    let Ok(names) = fs::listdir_sorted(&d) else { return Ok(()) };
+/// `session-check <账号>`：启动前的只读并发与频率快速预检（不等待、不写文件）。
+/// 单账号存活会话已满 10 个时退出码 2，新建频率窗口需等待超过平滑上限（3.5 秒）时退出码 3，stdout 为提示文本
+pub fn cmd_session_check(args: &[String]) -> R<()> {
+    arity("cmd_session_check", args, 1, 1)?;
+    if let Err((block, lim)) = limit::precheck_block(t(), &args[0]) {
+        out!("{}", block.message(&args[0], &lim));
+        return crate::py::exit(block.exit_code());
+    }
+    Ok(())
+}
+
+/// 清理账号目录 `d` 里已退出的旧 `cli-<进程号>.json`（与关联的 `live/cli-<进程号>.json`），并写下本次 `pid` 的登记。
+/// 账号目录不在或问不到 `pid` 的启动时间时返回 `Ok(false)`（不留核对不了的登记）
+fn write_session_mark(key: &str, pid: i64, d: &str) -> R<bool> {
+    let Ok(names) = fs::listdir_sorted(d) else { return Ok(false) };
     // 进程号 → 文件（cli-7.json 和 cli-007.json 是同一个进程号：后一个算数）
     let mut old: Vec<(i64, String)> = Vec::new();
     for n in names {
         if let Some(p) = cli_mark_pid(&n) {
-            let file = path::join(&d, &n);
+            let file = path::join(d, &n);
             match old.iter_mut().find(|(x, _)| *x == p) {
                 Some(slot) => slot.1 = file,
                 None => old.push((p, file)),
@@ -660,15 +670,17 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
     let mut pids: Vec<i64> = old.iter().map(|(p, _)| *p).collect();
     pids.push(pid);
     let starts = proc_starts(&pids);
-    let Some(started) = starts.get(&pid).copied() else { return Ok(()) };
+    let Some(started) = starts.get(&pid).copied() else { return Ok(false) };
+    let aid = acct_id(key, t());
     let mut kept: Vec<i64> = Vec::new();
     for (p, file) in &old {
         let j = load_quiet(file).and_then(|j| j.as_dict());
-        let mark = j.as_ref().and_then(|j| j.get("started")).filter(|s| s.is_int()).and_then(|s| s.as_int());
+        let valid = j.as_ref().is_some_and(|d| run_mark(d, t().name, &aid, *p));
+        let mark = j.as_ref().filter(|_| valid).and_then(|j| j.get("started")).filter(|s| s.is_int()).and_then(|s| s.as_int());
         let alive = mark.is_some_and(|s| cli_alive(*p, s, &starts));
         if *p == pid || !alive {
             // agy：cca 没来得及记下的那次运行（被 kill -9、远程会话里关了终端）先补记，折合金额靠它认出账号（cost/agy.rs）
-            if t().kind == Kind::Agy && !alive {
+            if t().kind == Kind::Agy && valid && !alive {
                 if let Some(since) = j.and_then(|j| j.get("since")).and_then(|s| s.as_num()) {
                     crate::cmd::cost::agy_record_run(key, *p, since, None);
                 }
@@ -680,16 +692,57 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
     }
     // 状态栏的命令记的花了多少（live/cli-<进程号>.json）跟着它的登记：登记删了、没有登记的（会话早结束了）、这个进程号的（重用了进程号）
     // 都删掉
-    let live_dir = path::join(&d, crate::cmd::meter::live::DIR);
+    let live_dir = path::join(d, crate::cmd::meter::live::DIR);
     for n in fs::listdir_sorted(&live_dir).unwrap_or_default() {
         if cli_mark_pid(&n).is_some_and(|p| p == pid || !kept.contains(&p)) {
             let _ = std::fs::remove_file(path::join(&live_dir, &n));
         }
     }
-    let mark =
-        dict! { "v" => 1, "tool" => t().name, "id" => acct_id(key, t()), "pid" => pid, "started" => started, "since" => time() };
-    save_json(&path::join(&d, &format!("cli-{pid}.json")), &V::Dict(mark), Some(0o600), true)?;
-    presence_wake(key); // Team 给的账号：报告给那个 Team 的同步服务器（上报进程在后台，不拖慢启动）
+    let mark = dict! { "v" => 1, "tool" => t().name, "id" => aid, "pid" => pid, "started" => started, "since" => time() };
+    save_json(&path::join(d, &format!("cli-{pid}.json")), &V::Dict(mark), Some(0o600), true)?;
+    Ok(true)
+}
+
+/// run_account 启动工具之前核对官方账号的并发与频率限制（<= 3.5 秒时自动平滑等待；带 `--sid` 时消费无头宿主的预占凭证）并登记
+/// `cli-<进程号>.json`：图形界面据此知道这个账号在工作，顺手清掉已退出的旧登记。并发超限退出码 2，频率超限退出码 3
+pub fn cmd_session_open(args: &[String]) -> R<()> {
+    let (key, pid_arg, sid) = match args {
+        [k, p] => (k.as_str(), p.as_str(), None),
+        [k, p, flag, s] if flag == "--sid" => (k.as_str(), p.as_str(), Some(s.as_str())),
+        _ => {
+            arity("cmd_session_open", args, 2, 2)?;
+            return die("用法：session-open <账号> <进程号> [--sid <会话编号>]");
+        }
+    };
+    let pid = int_arg(pid_arg)?;
+    let d = adir(key);
+    let wrote = if let Some(lim) = limit::SessionLimits::from_env().filter(|_| limit::is_limited_account(t(), key)) {
+        let aid = acct_id(key, t());
+        let mut res: Option<R<bool>> = None;
+        let check = limit::acquire_at(
+            &CCA_HOME,
+            &d,
+            t().name,
+            &aid,
+            &lim,
+            limit::AcquireMode::CommitNow { sid, exclude_pid: Some(pid) },
+            || {
+                res = Some(write_session_mark(key, pid, &d));
+            },
+        );
+        match check {
+            Ok(()) => res.unwrap_or(Ok(false))?,
+            Err(block) => {
+                out!("{}", block.message(key, &lim));
+                return crate::py::exit(block.exit_code());
+            }
+        }
+    } else {
+        write_session_mark(key, pid, &d)?
+    };
+    if wrote {
+        presence_wake(key); // Team 给的账号：报告给那个 Team 的同步服务器（上报进程在后台，不拖慢启动）
+    }
     Ok(())
 }
 

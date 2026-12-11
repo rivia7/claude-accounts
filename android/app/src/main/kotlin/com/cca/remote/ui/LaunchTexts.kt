@@ -61,6 +61,12 @@ fun Texts.launchFailure(code: String, text: String, picked: Boolean = false): St
             } else {
                 "模板的账号现在经另一个 Team 的服务器中转，无法从这里启动，请使用经那个 Team 的配对"
             }
+        "account_busy" ->
+            if (picked) {
+                "这个账号在电脑上打开的会话已达上限（10 个），请先结束几个或换一个账号再试"
+            } else {
+                "模板使用的账号在电脑上打开的会话已达上限（10 个），请先结束几个再试"
+            }
         "busy" -> "电脑上打开的会话太多，请先结束几个再试"
         "rate" -> "启动太频繁，请稍后再试"
         "spawn" -> "会话启动失败。可在电脑上运行 cca remote launcher log 查看原因"

@@ -730,6 +730,8 @@ impl Server {
         };
         // 判别器（只给建议：账号是领队点的，第 1 条）
         let verdict = route::judge(Some(&sw), &route_ask(a, &task));
+        let sid = spawn::new_sid();
+        crate::cmd::session::limit::reserve_headless(tool, &key, &sid).map_err(|(b, lim)| b.message(&key, &lim))?;
         let id8 = &sw.id[..8];
         let (dir, branch) = if sw.repo.is_empty() {
             (sw.dir.clone(), String::new())
@@ -737,14 +739,19 @@ impl Server {
             let wt = path::join_all(&[&sw.repo, git::NEST, &format!("{id8}-{name}")]);
             let branch = format!("swarm/{id8}/{name}");
             let base = text("base").unwrap_or_else(|| sw.base.clone());
-            git::add_worktree(&sw.repo, &wt, &branch, &base).map_err(|e| format!("开不了 worktree：{e}"))?;
-            (wt, branch)
+            match git::add_worktree(&sw.repo, &wt, &branch, &base) {
+                Ok(()) => (wt, branch),
+                Err(e) => {
+                    crate::cmd::session::limit::cancel_headless(&sid);
+                    return Err(format!("开不了 worktree：{e}"));
+                }
+            }
         };
         let rec = WorkerRec {
             name: name.clone(),
             tool: tool.name.to_string(),
             key: key.clone(),
-            sid: spawn::new_sid(),
+            sid: sid.clone(),
             dir: dir.clone(),
             branch: branch.clone(),
             session: if tool.name == "claude" { uuid4() } else { String::new() },
@@ -754,6 +761,7 @@ impl Server {
             stopped: false,
         };
         let undo = |why: String| -> Done {
+            crate::cmd::session::limit::cancel_headless(&sid);
             if !branch.is_empty() {
                 git::remove_worktree(&sw.repo, &dir, &branch);
             }
@@ -821,6 +829,7 @@ impl Server {
             let _ = board::post(&sw.id, &not_up);
             return undo("队员的会话没起来（cca remote list --local 看看；这个账号在终端里能不能正常启动）".into());
         }
+        crate::cmd::session::limit::confirm_headless(&sid);
         let out = dict! {
             "name" => name.as_str(), "tool" => tool.name, "account" => quota::shown(&key), "state" => "working",
             "branch" => branch.as_str(), "dir" => dir.as_str(), "route" => verdict.doc(ROUTE_SHOWN),

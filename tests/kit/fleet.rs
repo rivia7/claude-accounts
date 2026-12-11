@@ -745,6 +745,7 @@ impl Device {
             ("CCA_COST", "off".to_string()),
             ("CCA_FP_AUTO", "off".to_string()),
             ("CCA_FP_PAUSE", "0".to_string()), // 模型检测排着队时不随机隔一会儿（fingerprint/queue.rs）
+            ("CCA_SESSION_LIMIT", "off".to_string()), // 默认不等待新建会话窗口，测限流的用例自己打开
             ("CCA_COST_LINE", "off".to_string()),
             // 局域网直连一个端口都不开（lan.rs）：不然转接进程在这台机器真的局域网地址上开端口，同一台机器上的接入方都直接连过去，
             // 测不到经服务器的那条路。测它的用例换成 127.0.0.1

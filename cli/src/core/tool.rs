@@ -169,6 +169,7 @@ pub const SHARED_KEYS: &[&str] = &[
     "terminalProgressBarEnabled",
     "respectGitignore",
     "hasIdeOnboardingBeenShown",
+    "hasSeenAutoDefaultNudge",
     "hasCompletedClaudeInChromeOnboarding",
     "claudeInChromeDefaultEnabled",
     "shiftEnterKeyBindingInstalled",

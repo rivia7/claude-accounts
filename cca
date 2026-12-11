@@ -2849,7 +2849,7 @@ child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS �
 	local v
 	# 继承来的接口地址、凭证、模型一律不带进去：例如 shell 里 export 过 ANTHROPIC_BASE_URL，官方账号的登录 token
 	# 就会被发到那个地址。第三方 API 账号自己的地址和模型经 --settings（Codex 经 -c）传，key 经回调 cca 现取
-	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT)   # 图形界面给 cca 的变量不带给工具
+	UNSETS=(-u ALL_PROXY -u all_proxy -u CCA_EVENTS -u CCA_GRANT -u CCA_RO -u CCA_PROMPT -u CCA_SESSION_LIMIT)   # 图形界面和测试给 cca 的变量不带给工具
 	DROPPED=""
 	for v in $(compgen -e | grep -E "$INHERITED_RE" | grep -vE "$INHERITED_KEEP"); do UNSETS+=(-u "$v"); DROPPED="${DROPPED:+${DROPPED} }${v}"; done
 	tool env
@@ -5582,9 +5582,29 @@ cmd_check() {   # cca check [账号…] [--json]：各账号的出口、纯净�
 	return 0
 }
 
-# 命令行会话的登记（图形界面据此知道这个账号在工作，见 py session-open）：先 trap 再登记，工具一退出马上删（早于任何输出，
-# 关了终端写不了 stderr 也漏不掉）。登记不上也照常启动。cca 被 kill -9 留下的登记由下一次 session-open 清掉
-session_open() { py session-open "$ACC_KEY" "$$" >/dev/null 2>&1; return 0; }
+# 命令行会话的登记与并发/频率限流（图形界面据此知道这个账号在工作，见 py session-check / session-open）：
+# 官方账号单号最多 10 个存活会话，新建受双层滑动窗口限制（<= 3.5 秒自动平滑等待）；第三方 API 账号不限。
+# 工具一退出马上删（早于任何输出，关了终端写不了 stderr 也漏不掉）；cca 被 kill -9 留下的登记由下一次 session-open 清掉
+session_precheck() {
+	[ "$ACC_KIND" != api ] && [ -z "${CCA_REMOTE_HOSTED:-}" ] || return 0
+	local why rc
+	why=$(py session-check "$ACC_KEY" 2>/dev/null); rc=$?
+	case $rc in
+		2) fail_warn session_limit "$why"; return 1 ;;
+		3) fail_warn session_rate "$why"; return 1 ;;
+	esac
+	return 0
+}
+session_open() {
+	local why rc
+	why=$(py session-open "$ACC_KEY" "$$" ${1:+--sid "$1"} 2>/dev/null); rc=$?
+	case $rc in
+		2) fail_warn session_limit "$why"; return 1 ;;
+		3) fail_warn session_rate "$why"; return 1 ;;
+		129|1[3-9][0-9]) return $rc ;;
+	esac
+	return 0
+}
 session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）。要紧跟着工具退出：agy 排着的通知到点时照登记在不在看会话结束了没有（agy.rs 的 to_deliver）
 
 # 远程会话（docs/dev/remote.md）：开关开着（cca remote on，或者这一次 CCA_REMOTE=1；CCA_REMOTE=0 这一次不用）、又是在终端里
@@ -6040,7 +6060,7 @@ remote_launcher_cron() {   # remote_launcher_cron has|on|off：Linux 上开机�
 }
 
 run_account() {
-	local key="$1" rc e dropped bad pn arg
+	local key="$1" rc e dropped bad pn arg hosted_sid="${CCA_REMOTE_HOSTED:-}"
 	shift
 	need_bin
 	[ "$TOOL" != agy ] || agy_guard   # 这个版本的 agy 确实把登录存进账号目录的文件，才能让各账号分开登录
@@ -6060,6 +6080,7 @@ run_account() {
 		api_key_ready || exit 1
 	fi
 	if ! bad=$(py launch-check "$@"); then settings_warn "$bad" -- "$@"; return 1; fi
+	session_precheck || return 1
 	preflight || exit 1
 	prepare_account "$key" || die "初始化账号目录失败"
 	if ! bad=$(py launch-check "$@"); then settings_warn "$bad" -- "$@"; return 1; fi
@@ -6104,12 +6125,26 @@ run_account() {
 		eval "$(py launch-args "$key" ${HOSTED:+--hosted} ${ACC_INLINE:+--inline} ${SWARM_ID:+--swarm "${SWARM_ID}:${SWARM_SEAL}"} -- "$@")"
 		[ -z "$LAUNCH_NOTE" ] || warn "$LAUNCH_NOTE"
 	fi
+	if [ "$TOOL" = claude ] && [ "$ACC_KIND" != api ]; then
+		local has_resume=""
+		for arg in "$@"; do
+			[ "$arg" != -- ] || break
+			case "$arg" in -r|--resume|--resume=*|-c|--continue) has_resume=1; break ;; esac
+		done
+		if [ -n "$has_resume" ]; then
+			local USER_ARGS=() RESUME_NOTE=""
+			if eval "$(py claude-resume "$key" -- "$@")"; then
+				set -- "${USER_ARGS[@]}"
+				[ -z "$RESUME_NOTE" ] || info "$RESUME_NOTE"
+			fi
+		fi
+	fi
 	# 多账号协作的队员（辅助程序起的，CCA_SWARM_WORKER）：到这里已经用过了（预先信任 worktree、钩子要不要 StopFailure、不记上次用的），不往会话里传：
 	# 会话里再运行的 cca 不是队员
 	[ -z "${CCA_SWARM_WORKER:-}" ] || UNSETS+=(-u CCA_SWARM_WORKER)
 	[ -z "${CCA_SWARM_LEAD:-}" ] || UNSETS+=(-u CCA_SWARM_LEAD)
+	session_open "$hosted_sid" || return 1
 	trap ':' INT TERM HUP
-	session_open
 	if [ ${#HOSTCMD[@]} -gt 0 ]; then   # 远程会话的开关开着：客户端跑在会话宿主里（它的退出码就是客户端的），别的都一样
 		env "${UNSETS[@]}" "${SETS[@]}" "${HOSTCMD[@]}" "$TOOL_BIN" "${ACC_ARGS[@]}" "${LAUNCH_ARGS[@]}" "$@" 3<&-
 	else
@@ -9847,7 +9882,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
-		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' . 2>/dev/null )
+		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' . 2>/dev/null )
 	# 看包能不能完整读出来，不看 tar 的退出码：GNU tar 遇到打包时正好被改了的文件也返回 1，包照样是好的；磁盘满了写到一半的包读不完
 	if [ -z "$bk" ]; then
 		info "没有留配置备份（--no-backup）"

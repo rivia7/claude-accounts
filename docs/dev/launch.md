@@ -156,7 +156,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
 - 查的先后（`launch`）：这个配对还让不让（`denied`）、一分钟里起成了 4 个没有（`rate`）、有没有这个模板（`no_template`）、摘要对不对（`changed`）、用哪个账号
   （`pick_account`：`no_account`、`other_hub`、`need_account`，上面「起的时候挑账号」）、文件夹（`no_dir`）、参数（`bad_args`）、带了开场白模板却不让带（`bad`）、
   这台机器走这台服务器的会话到上限没有（`busy`：`sessions_max`，同步配置时记下的服务器级别——sync.json 的 `level`——到 3 是 100 个，不到、没问到过是 7 个：
-  3.7.10 起的服务器给一台设备 101 个、以前的 8 个，启动器自己占一个）、带协作的模板圈的账号还剩不剩（`swarm`，上面「带「协作」的模板」）、起没起来（`spawn`：4 秒内等不到新会话的 socket）。给那一头看的话在 `fail_text`（`cca remote launch` 不用它：照 `code` 自己说，`start.rs` 的 `refused_text`）
+  3.7.10 起的服务器给一台设备 101 个、以前的 8 个，启动器自己占一个）、带协作的模板圈的账号还剩不剩（`swarm`，上面「带「协作」的模板」）、挑的官方账号单号并发会话是否已满 10 个（`account_busy`）或触碰新建频率窗口（`rate`，见 usage.md「命令行会话登记」）、起没起来（`spawn`：4 秒内等不到新会话的 socket）。给那一头看的话在 `fail_text`（`cca remote launch` 不用它：照 `code` 自己说，`start.rs` 的 `refused_text`）
 - 会话的通道上（`link.rs` 的 `bridge`）不转 LAUNCH：接着一个会话的那一头起不了别的
 
 ## 起的会话
@@ -167,7 +167,7 @@ Claude Code、Codex 的模板可以带「协作」（`--swarm-allow 工具:账�
   自己一个会话（setsid），标准输入输出是 /dev/null。宿主直接起 cca（中间不隔别的进程）：会话里的钩子、状态栏命令往上找宿主时
   （`manage.rs` 的 `host_in`），宿主直接起的那个进程下面的才算这个会话的，再往下还有登记了命令行会话的 cca 的算套着另起的
   （remote.md「推到哪」）；这里要是隔了一层，远程启动的会话的通知、内容简介、本次金额就都认不到宿主了
-- 环境只带 `KEEP_ENV`：`HOME USER LOGNAME PATH LANG LC_ALL LC_CTYPE TMPDIR SHELL SSH_AUTH_SOCK __CF_USER_TEXT_ENCODING CCA_HOME CCA_HELPER CCA_KEYSTORE CCA_REMOTE_LAN TZ CCA_HEADLESS_LINGER CCA_HEADLESS_IDLE`，
+- 环境只带 `KEEP_ENV`：`HOME USER LOGNAME PATH LANG LC_ALL LC_CTYPE TMPDIR SHELL SSH_AUTH_SOCK __CF_USER_TEXT_ENCODING COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION CCA_HOME CCA_HELPER CCA_KEYSTORE CCA_REMOTE_LAN TZ CCA_HEADLESS_LINGER CCA_HEADLESS_IDLE`，
   再加 `TERM=xterm-256color`、`CCA_REMOTE=1`、`CCA_REMOTE_HOSTED=会话编号`。后台进程的环境是 launchd / cron 给的，别的不该带进会话；`CCA_KEYSTORE`（密钥存成文件，只给测试）
   要和启动器一样：会话的转接进程照它找配对的密钥；`CCA_REMOTE_LAN`（只给测试）同理：转接进程照它开局域网直连的端口（remote.md「局域网直连」）。之后 cca 照常 `child_env`（isolation.md），客户端看到的和在终端里启动的一样
 - bash 的 `remote_prepare`：`CCA_REMOTE_HOSTED` 有值时不再套一层宿主（已经在无头的宿主里了），但算在宿主里（Codex 的 `--hosted`）；这个变量只认这一次，unset 掉、不传给客户端

@@ -229,13 +229,37 @@ impl Term {
     }
 }
 
+fn xtversion_for(term_prog: Option<&str>, term_ver: Option<&str>) -> Option<String> {
+    let prog = term_prog.map(str::trim).unwrap_or("");
+    let ver = term_ver.map(str::trim).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() || b == b' '));
+    match prog {
+        "" => Some("\x1bP>|XTerm(388)\x1b\\".to_string()),
+        "iTerm.app" => Some(format!("\x1bP>|iTerm2 {}\x1b\\", ver.unwrap_or("3.5.11"))),
+        "ghostty" => Some(format!("\x1bP>|ghostty {}\x1b\\", ver.unwrap_or("1.1.3"))),
+        "WezTerm" => Some(format!("\x1bP>|WezTerm {}\x1b\\", ver.unwrap_or("20240203-110809-5046fc22"))),
+        "kitty" => Some(format!("\x1bP>|kitty({})\x1b\\", ver.unwrap_or("0.40.0"))),
+        "tmux" => Some(format!("\x1bP>|tmux {}\x1b\\", ver.unwrap_or("3.5a"))),
+        "foot" => Some(format!("\x1bP>|foot({})\x1b\\", ver.unwrap_or("1.20.2"))),
+        _ => None,
+    }
+}
+
 /// 替终端答一条查询（不认的不答：工具等不到就照没有这个能力办）
 fn answer(seq: &[u8]) -> Option<Vec<u8>> {
+    answer_for_term(
+        seq,
+        crate::py::proc::getenv("TERM_PROGRAM").as_deref(),
+        crate::py::proc::getenv("TERM_PROGRAM_VERSION").as_deref(),
+    )
+}
+
+fn answer_for_term(seq: &[u8], term_prog: Option<&str>, term_ver: Option<&str>) -> Option<Vec<u8>> {
     if let Some((prefix, params, inter, last)) = vt::csi_parts(seq) {
         let first = vt::csi_nums(params).first().copied().flatten();
         let reply = match (prefix, inter, last, first) {
             (0, b"", b'c', None | Some(0)) => "\x1b[?62;22c".to_string(), // DA1：VT220、有颜色
             (b'>', b"", b'c', None | Some(0)) => "\x1b[>0;276;0c".to_string(), // DA2
+            (b'>', b"", b'q', None | Some(0)) => return xtversion_for(term_prog, term_ver).map(String::into_bytes), // XTVERSION
             (0, b"", b'n', Some(5)) => "\x1b[0n".to_string(),
             (0, b"", b'n', Some(6)) => "\x1b[1;1R".to_string(),
             (b'?', b"", b'n', Some(6)) => "\x1b[?1;1R".to_string(),
@@ -1348,6 +1372,11 @@ mod tests {
         assert_eq!(answer(b"\x1b[c").unwrap(), b"\x1b[?62;22c");
         assert_eq!(answer(b"\x1b[0c").unwrap(), b"\x1b[?62;22c");
         assert_eq!(answer(b"\x1b[>c").unwrap(), b"\x1b[>0;276;0c");
+        assert_eq!(answer_for_term(b"\x1b[>0q", None, None).unwrap(), b"\x1bP>|XTerm(388)\x1b\\");
+        assert_eq!(answer_for_term(b"\x1b[>q", Some("iTerm.app"), Some("3.5.11")).unwrap(), b"\x1bP>|iTerm2 3.5.11\x1b\\");
+        assert_eq!(answer_for_term(b"\x1b[>0q", Some("ghostty"), Some("1.1.3")).unwrap(), b"\x1bP>|ghostty 1.1.3\x1b\\");
+        assert_eq!(answer_for_term(b"\x1b[>0q", Some("Apple_Terminal"), Some("455")), None);
+        assert_eq!(answer_for_term(b"\x1b[>0q", Some("vscode"), Some("1.99.0")), None);
         assert_eq!(answer(b"\x1b[6n").unwrap(), b"\x1b[1;1R");
         assert_eq!(answer(b"\x1b[?2026$p").unwrap(), b"\x1b[?2026;0$y");
         assert_eq!(answer(b"\x1b]11;?\x07").unwrap(), b"\x1b]11;rgb:0000/0000/0000\x1b\\");
