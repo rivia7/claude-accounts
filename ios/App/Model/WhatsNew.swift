@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 46, date: "12 月 11 日", title: "在手机上改电脑的会话限制", points: [
+            .init(symbol: "hourglass", text: "电脑名字右边的「⋯」里新加「会话限制」：单账号同时运行的会话、同一账号两次启动的间隔、单账号和所有官方账号一段时间里最多启动几个，都能在手机上改，0 是不限。"),
+            .init(symbol: "desktopcomputer", text: "这要电脑上的 cca 是 4.0.22，并且给这台手机打开了「允许远程管理」。电脑上的 cca 能按账号打开 Antigravity App 了，手机上 Gemini 账号写的「桌面 App」也改叫 Antigravity App；Team 的服务器不用更新。"),
+        ], art: "sessions"),
         ReleaseNote(n: 45, date: "12 月 11 日", title: "远程启动遇到账号会话满额时直接说清", points: [
             .init(symbol: "terminal", text: "在手机上新建会话时，选的 Claude、ChatGPT、Gemini 官方账号要是在电脑上已经开了 10 个会话，会直接提示已达上限，让你先结束几个或换一个账号再试。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.0.21 后对官方账号限制同时打开的会话数和连着新开的快慢（第三方 API 账号不限）；Team 的服务器不用更新。"),

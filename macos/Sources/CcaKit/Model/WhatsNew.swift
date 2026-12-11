@@ -20,6 +20,16 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.22", title: "会话限制能调，Gemini 账号能打开 Antigravity App", points: [
+            .init(symbol: "slider.horizontal.3",
+                  text: "设置里新加「会话限制」：单账号同时运行的会话、同一账号两次启动的间隔、单账号和所有官方账号一段时间里最多启动几个，都能改，0 是不限。"),
+            .init(symbol: "terminal",
+                  text: "终端里用 cca session-limits 看、改；iPhone、Android 上在电脑名字右边的「⋯」里改，要先在「远程会话」页给手机打开「允许远程管理」。"),
+            .init(symbol: "macwindow",
+                  text: "Gemini 账号能按账号打开 Antigravity App：账号页的「打开 Antigravity App」、启动器或 cca agy app，各账号的登录、出口分开。"),
+            .init(symbol: "checkmark.shield",
+                  text: "App 用 cca agy login 的登录，别在 App 里登录；cca 在后台核对 App 的后台服务、agent 另开的浏览器都走账号的出口，不对就关掉。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.21", title: "单账号的并发会话加上限，换账号续接会话各算各的", points: [
             .init(symbol: "gauge.with.dots.needle.33percent",
                   text: "每个 Claude、ChatGPT、Gemini 官方账号同时打开的会话最多 10 个，连着新开会话太快时自动等几秒再进，超了就提示先结束几个；第三方 API 账号不限。"),

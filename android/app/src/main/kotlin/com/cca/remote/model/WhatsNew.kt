@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.22",
+            title = "在手机上改电脑的会话限制",
+            points = listOf(
+                CardPoint(Glyph.Hourglass, "电脑名字右边的「⋯」里新加「会话限制」：单账号同时运行的会话、同一账号两次启动的间隔、单账号和所有官方账号一段时间里最多启动几个，都能在手机上改，0 是不限。"),
+                CardPoint(Glyph.Computer, "这要电脑上的 cca 是 4.0.22，并且给这台手机打开了「允许远程管理」。电脑上的 cca 能按账号打开 Antigravity App 了，手机上 Gemini 账号写的「桌面 App」也改叫 Antigravity App；Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.21",
             title = "远程启动遇到账号会话满额时直接说清",
             points = listOf(
