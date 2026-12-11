@@ -972,10 +972,14 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
         if t.id == .agy {
             check("\(name) agy 的 cli_prefix 是 [agy]", t.cliPrefix == ["agy"])
             // 3.6.10 及以前的 cca 给的 features.usage 是 false（查不了用量：unsupported、usage 是 null），以后的是 true
-            check("\(name) agy 没有按账号打开的桌面 App、第三方 API 账号", t.features.app == false && t.features.api == false)
-            check("\(name) agy 的账号都是官方账号，开不了 App，没有用量页；每周用量按组记（usage_weeks_groups），usage_weeks 是 null",
-                  t.accounts.allSatisfy { !$0.isAPI && !$0.can.app && $0.canWhy["app"] == .unsupported && !$0.can.limitResets
-                      && $0.usageWeeks == nil })
+            check("\(name) agy 没有第三方 API 账号", t.features.api == false)
+            check("\(name) agy 的账号都是官方账号，没有用量页；每周用量按组记（usage_weeks_groups），usage_weeks 是 null",
+                  t.accounts.allSatisfy { !$0.isAPI && !$0.can.limitResets && $0.usageWeeks == nil })
+            // 4.0.21 及以前的 cca 不按账号打开 Antigravity App（features.app 是 false），以后的能打开（没装时 app_missing）
+            check("\(name) agy 的桌面 App：features.app 是 false 时都开不了（unsupported）；是 true 时不说 unsupported",
+                  t.features.app
+                      ? t.accounts.allSatisfy { $0.canWhy["app"] != .unsupported }
+                      : t.accounts.allSatisfy { !$0.can.app && $0.canWhy["app"] == .unsupported })
             check("\(name) agy 的用量：features.usage 是 false 时都查不了（unsupported）；是 true 时不说 unsupported，有的话是几组额度（没有 5 小时、本周这些窗口）",
                   t.features.usage
                       ? t.accounts.allSatisfy { $0.canWhy["usage"] != .unsupported && ($0.usage.map { $0.fiveHour == nil && $0.sevenDay == nil } ?? true) }

@@ -519,7 +519,7 @@ fn gui_account(
         why.set("usage", "api_account");
     } else {
         if !tool.has_app {
-            why.set("app", "unsupported"); // cca 不按账号打开 Gemini 的桌面 App
+            why.set("app", "unsupported"); // 现在三种工具都有（旧版 cca 的 agy 是它：那时还不能按账号打开 Antigravity App）
         } else if env.app.is_none() {
             why.set("app", "app_missing");
         } else if tool.kind == Kind::Codex && !has_bin {

@@ -5,6 +5,7 @@
 
 pub mod accounts;
 pub mod agy;
+pub mod agyapp;
 pub mod aliases;
 pub mod clients;
 pub mod codex;
@@ -71,6 +72,7 @@ const MODULES: &[&[Cmd]] = &[
     usage::CMDS,
     fingerprint::CMDS,
     agy::CMDS,
+    agyapp::CMDS,
     codex::CMDS,
     gui::CMDS,
     edition::CMDS,

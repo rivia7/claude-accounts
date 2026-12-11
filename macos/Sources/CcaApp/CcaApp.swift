@@ -147,8 +147,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 外观：跟随系统 / 浅色 / 深色
     let appearance: AppearanceSetting
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-    /// 账号会开的桌面 App：启动、退出时重新读 state（也可能有客户端更新在等它退出）
-    nonisolated private static let desktopApps: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.codex"]
+    /// 账号会开的桌面 App（Claude App、ChatGPT App、Gemini 账号的 Antigravity App）：启动、退出时重新读 state（也可能有客户端更新在等它退出）
+    nonisolated private static let desktopApps: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.codex", "com.google.antigravity"]
     /// 只有客户端更新关心的桌面 App：Gemini 和它菜单栏里的启动器（关掉窗口以后它还开着），都退出了 cca 才装得上
     nonisolated private static let updateOnlyApps: Set<String> = ["com.google.GeminiMacOS", "com.google.GeminiMacOS.launcher"]
 

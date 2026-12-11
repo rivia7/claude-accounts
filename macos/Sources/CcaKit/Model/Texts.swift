@@ -27,6 +27,8 @@ enum Remedy: Sendable, Equatable {
     static let claudeDownload = "https://claude.ai/download"
     /// ChatGPT App（Codex 的桌面版）的官方安装包：`codex app` 没装 App 时自己下载的就是它（codex 0.172 里写着的地址）
     static let chatgptDownload = "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg"
+    /// Antigravity App（Google 的 agent 桌面版，Gemini 账号用 cca agy app 打开的那个）的下载页
+    static let antigravityDownload = "https://antigravity.google/download"
 
     /// 按 fail 的 code 给补救（prefix 默认用工具的前缀；AppModel.remedy(for:) 传 state 里的 cli_prefix）。
     static func forCode(_ code: FailCode, tool: ToolID, key: String?, prefix: [String]? = nil) -> Remedy {
@@ -44,9 +46,13 @@ enum Remedy: Sendable, Equatable {
             guard let key else { return .none }
             return .handoff(.login(prefix: p, key: key, name: key))
         case .appMissing:
-            // Claude App 给下载页，ChatGPT App 给官方安装包（codex app 用的那一个）；Gemini 账号 cca 不按账号打开桌面 App
-            if tool == .claude { return .openURL(claudeDownload) }
-            return tool == .codex ? .openURL(chatgptDownload) : .none
+            // Claude App、Antigravity App 给下载页，ChatGPT App 给官方安装包（codex app 用的那一个）
+            switch tool {
+            case .claude: return .openURL(claudeDownload)
+            case .codex: return .openURL(chatgptDownload)
+            case .agy: return .openURL(antigravityDownload)
+            default: return .none
+            }
         case .toolMissing:
             // 辅助安装（cca 够新时才有，AppModel.remedy(for:) 按 hello.install_cli 把关）
             return .handoff(.installCLI(prefix: p, tool: tool))
@@ -603,7 +609,8 @@ enum Texts {
         case .noChrome: return "未安装 Google Chrome：网页版需要经账号的出口打开"
         case .notLoggedIn: return "未登录，无法查询用量"
         case .toolMissing: return "未安装 \(cliCommand(tool)) 命令"
-        case .unsupported: return tool == .agy ? "cca 还不能按账号打开 Gemini 桌面 App" : "这种账号没有这个功能"
+        // 4.0.21 及以前的 cca 拿它说 Antigravity App 打不开（那时 cca 还不能按账号打开它）：现在的 cca 能，说更新 cca
+        case .unsupported: return tool == .agy ? "这台电脑上的 cca 版本太旧，还没有这个功能：更新 cca 后再试" : "这种账号没有这个功能"
         default: return "暂不可用"
         }
     }

@@ -218,6 +218,13 @@ pub const AGY_SHARED: &[&str] = &[
     "antigravity-cli/settings.json",
     "antigravity-cli/keybindings.json",
     "antigravity-cli/cache/last_conversations.json",
+    // Antigravity App（cca agy app）的：和命令行的同名的几样一样共享，会话的摘要（conversation_summaries.db、
+    // agyhub_summaries_proto.pb）、安装的标识（installation_id、antigravity_state.pbtxt）各账号自己的
+    "antigravity/conversations",
+    "antigravity/brain",
+    "antigravity/annotations",
+    "antigravity/implicit",
+    "antigravity/presence",
     "config/mcp_config.json",
     "config/config.json",
     "config/hooks.json",
@@ -232,13 +239,18 @@ pub const AGY_SHARED: &[&str] = &[
     "config/GEMINI.md",
     "config/AGENTS.md",
 ];
-pub const AGY_NESTS: &[&str] = &["antigravity-cli", "antigravity-cli/cache", "config"];
+pub const AGY_NESTS: &[&str] = &["antigravity-cli", "antigravity-cli/cache", "antigravity", "config"];
 pub const AGY_PRECREATE: &[&str] = &[
     "antigravity-cli/conversations",
     "antigravity-cli/brain",
     "antigravity-cli/annotations",
     "antigravity-cli/implicit",
     "antigravity-cli/presence",
+    "antigravity/conversations",
+    "antigravity/brain",
+    "antigravity/annotations",
+    "antigravity/implicit",
+    "antigravity/presence",
     "config/projects",
 ];
 pub const AGY_SHARED_CONFIG: &[&str] = &[
@@ -392,9 +404,9 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             pool_prefix: "agy-",
             launcher_prefix: "Antigravity ",
             launcher_id: "local.cca.launcher.agy.",
-            app_label: "",
-            app_proc: None,
-            app_cmd: "",
+            app_label: "Antigravity App",
+            app_proc: Some(r"Contents/MacOS/Antigravity "),
+            app_cmd: "agy app",
             api_fields: &[],
             url_example: "",
             region_name: "Google",
@@ -412,7 +424,7 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             update_cmd: "agy update",
             install_url: "https://antigravity.google/cli/install.sh",
             install_shell: "bash",
-            has_app: false,
+            has_app: true,
             has_api: false,
             has_usage: true,
             has_cost: true,

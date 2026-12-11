@@ -122,5 +122,5 @@
 - `ios.md` — iOS App：阶段表、和 Mac 的对照、二维码里的链接、`ios/CcaRemoteKit`、`ios/test.sh`、`ccaguest`、TestFlight
 - `android.md` — Android App：阶段表、和 iPhone 的对照、测试机上的环境和版本（`android/box.sh`）、结构、版本号、测试
 - `push.md` — 推送（APNs）：宿主封给手机、Team 的服务器转、推送网关 `cca-core team-push`、部署
-- `desktop.md` — 程序坞整理、Claude App 多开、启动器图标
+- `desktop.md` — 程序坞整理、三个桌面 App 多开、启动器图标
 - `uninstall.md` — 卸载（`cca uninstall` / `cca restore`）：先后、要清掉的、不删的、测试的坑

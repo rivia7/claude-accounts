@@ -8,7 +8,7 @@
 
 ## 它能做什么
 
-- **各自登录**：每个账号有自己的登录，互不影响。终端里的 Claude Code、Codex、Antigravity（`agy`），Claude 和 ChatGPT 的桌面 App，还有网页版（每个账号一个专属的 Chrome 窗口）都支持。
+- **各自登录**：每个账号有自己的登录，互不影响。终端里的 Claude Code、Codex、Antigravity（`agy`），Claude、ChatGPT 的桌面 App 和 Antigravity App，还有网页版（每个账号一个专属的 Chrome 窗口）都支持。
 - **各走各的出口**：每个账号固定从你指定的代理节点上网，出口 IP 不混用。在家走路由器，出门在外自动改走 cca 自带的代理。
 - **工作资料共用**：对话记录、记忆、设置、技能、插件、MCP，所有账号共用一份。聊到一半换个账号，接着聊。
 - **用量一眼看清**：每个账号 5 小时、本周的额度用了多少、什么时候重置。App 还会提醒你先用本周快重置、还剩不少的账号。
@@ -124,7 +124,7 @@ aga @工作         # 用这个账号启动 agy（aga 就是 cca agy）
 ## 更多功能
 
 - **第三方 API 账号**：运行 `cca add api`，填接口地址（服务商文档里的 `ANTHROPIC_BASE_URL`）、API key 和模型（可以不填），再选直连还是走节点。key 存在 macOS 钥匙串里，换 key 用 `cca key 别名`。Codex 用 `cca codex add api`（服务要兼容 OpenAI 的 Responses 接口）。
-- **桌面 App 多开**：`cca app 工作` 用这个账号自己的资料和出口打开 Claude App，`cca codex app 工作` 打开 ChatGPT App。cca 还会在 `~/Applications` 里给每个账号放一个启动器（比如「Claude 工作」），从启动台、聚焦搜索里也能打开。你原来的 App 不受影响。Gemini 账号还不行：cca 还没办法让 Gemini 桌面 App 每个账号用自己的登录和出口，可以先用网页版（`cca agy web 工作`）。
+- **桌面 App 多开**：`cca app 工作` 用这个账号自己的资料和出口打开 Claude App，`cca codex app 工作` 打开 ChatGPT App，Gemini 账号的 `cca agy app 工作` 打开 Antigravity App（Google 的 agent 桌面版）。cca 还会在 `~/Applications` 里给每个账号放一个启动器（比如「Claude 工作」「Antigravity 工作」），从启动台、聚焦搜索里也能打开。你原来的 App 不受影响。Antigravity App 用的是 `cca agy login` 登录的那一份，别在 App 里再登录；App 里的代理要上网页时用 App 自带的浏览器，它另开的、没走这个账号出口的浏览器 cca 会关掉。Google 的 Gemini 桌面 App 还不能按账号打开（cca 还没办法让它每个账号用自己的登录和出口），可以用网页版（`cca agy web 工作`）。
 - **出门在外**：连不上路由器时，cca 自动改走自带的代理（mihomo 内核），每个账号照样走自己的节点，不改系统代理和 DNS。可以出门前先运行 `cca local setup` 配好，第一次在外面启动时 cca 也会问。在家里打开的 Claude Code、网页版和 App 走的是路由器，出门后要关掉，用 cca 重新打开。
 - **用自己的代理**：买了静态 IP 这类代理，运行 `cca node use 工作` 粘贴链接，这个账号就改走它（Team 固定了节点的账号除外）。用着路由器的话，要重启一次 OpenClash / ShellCrash 才用得上（约 20 秒），cca 会先问你。
 - **用量统计和折合金额**：App 里能看 Claude、ChatGPT、Gemini 账号最近 12 周每周用了多少额度（Gemini 的额度分几组，每组各算各的）；还能把每个账号（第三方 API 账号也算）用掉的 token 按官方 API 的价格折成美元，看哪个账号用得多（只是折算，不是实际花费）。Codex 的自动审查（`codex-auto-review`）官方没有公开价格，默认按 GPT-6 Luna 的价格估算，可以在 App 的设置、iPhone 的远程管理里或者用 `cca cost review` 换成别的模型。用 cca 启动的 Claude Code、Antigravity 在状态栏里显示这次会话折合多少钱（Claude Code 的还有上下文用了多少（token 数和占模型上限的百分比）、5 小时和每周的额度用了多少，Antigravity 的还有上下文和 5 小时、每周的额度），Codex（0.172 起）在底栏里显示这次的金额、上下文和 5 小时、每周的额度（更早的 Codex 底栏只显示上下文和额度，金额在 App 和 iPhone 上看）；你自己设过状态栏（Codex 是底栏）的工具不加，照你自己的；不要就在 App 设置的「状态栏」里关掉，或者运行 `cca cost line off`。App 和 iPhone 上正在用的账号、远程会话里的每个会话也带着这个金额。在终端里运行 `cca cost`（ChatGPT、Gemini 账号的是 `cca codex cost`、`cca agy cost`）也能看：每个账号、每个模型用了多少次请求、多少 token（输入、输出、缓存读、缓存写），折合多少钱；`--days` 按天看，`--json` 给脚本用。App（显示细节时）和 iPhone 上也写着每一周、每个模型的 token。每个会话各花了多少也能看：App 侧栏「折合金额」下面的「会话用量」按 Claude Code、Codex、Antigravity 分组列着这台 Mac 上近 30 天的会话（哪个账号、在哪个目录、多少钱，点一个看 token 和模型；默认最后使用的在前，也能按金额排；这里只是用量的记录，接入正在运行的会话在「远程会话」），iPhone 上在折合金额页点「会话用量」，看各台电脑近 14 天的，终端里是 `cca cost sessions`（`cca codex cost sessions`、`cca agy cost sessions`；`--sort usd` 按金额排）；会话只记在那台电脑上，不和别的设备同步。
@@ -155,7 +155,7 @@ Team 是一组设备加一份配置：用哪些账号、每个账号走哪个节
 
 ## 安全吗
 
-- **不碰登录凭证**：登录由 Claude Code、Codex、Antigravity（`agy`）自己完成、自己保存。cca 不保存、不转发登录凭证，也不碰用来访问的 token，只读出登录的邮箱和套餐，核对登录的是不是这个账号。查用量也是让它们自己去查，不发消息、不耗额度。
+- **不碰登录凭证**：登录由 Claude Code、Codex、Antigravity（`agy`）自己完成、自己保存。cca 不保存、不转发登录凭证，也不碰用来访问的 token，只读出登录的邮箱和套餐，核对登录的是不是这个账号。只有一个例外：Antigravity App 只认它自己的那个登录文件，打开它时 cca 把 `agy` 存在这个账号目录里的登录文件原样拷一份给它，放在同一个账号目录里、只有你能读，不发到别处。查用量也是让它们自己去查，不发消息、不耗额度。
 - **密码和 key**：路由器密码只用一次，不保存。第三方 API 的 key 存在钥匙串里（Linux 上是只有你能读的文件），不出现在命令行参数和环境变量里。
 - **启动前检查**：
   - 出口在服务商不支持的地区（比如中国大陆、香港）时直接停下；

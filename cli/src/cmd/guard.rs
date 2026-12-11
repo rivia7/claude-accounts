@@ -831,6 +831,9 @@ mod tests {
             assert!(deny.contains(&rule(x)), "{x}");
         }
         assert!(deny.contains(&rule("agy/accounts/g1/gemini/antigravity-cli/antigravity-oauth-token")));
+        assert!(deny.contains(&rule("agy/accounts/g1/gemini/jetski-standalone-oauth-token")), "Antigravity App 的那一份");
+        // Antigravity App 的资料目录、它用的主目录（里面的 .gemini 链到账号的数据目录）
+        assert!(deny.contains(&rule("agy/accounts/g1/desktop")) && deny.contains(&rule("agy/accounts/g1/app-home")), "{deny:?}");
         assert!(!deny.iter().any(|x| x.contains("not-a-dir") || x.contains("codex/accounts") || x.contains('*')), "{deny:?}");
         assert_eq!(deny.iter().filter(|x| **x == rule("teams")).count(), 1);
         // 没有 permissions 时只有 deny；permissions、deny 不是对象、数组时不加；~/.cca 的路径里有括号时不加

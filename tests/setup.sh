@@ -597,6 +597,7 @@ case "$app" in
 	"$CCA_T/Claude.app") name=Claude ;;
 	"$CCA_T/ChatGPT.app") name=ChatGPT ;;
 	"$CCA_T/Codex.app") name=Codex ;;
+	"$CCA_T/Antigravity.app") name=Antigravity ;;
 	*/Google\ Chrome.app|Google\ Chrome) name='Google Chrome' ;;
 	*) exit 0 ;;
 esac
@@ -1059,7 +1060,7 @@ cat > "$T/bin/agy" <<'S'
 #!/bin/bash
 LOG="$CCA_T/agy.log"
 echo "ARGS: $*" >> "$LOG"
-echo "ENV: SSH_CONNECTION=${SSH_CONNECTION-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} no_proxy=${no_proxy-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} CCA_PROXY=${CCA_PROXY-unset} GEMINI_API_KEY=${GEMINI_API_KEY-unset} GOOGLE_API_KEY=${GOOGLE_API_KEY-unset} GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT-unset} ANTIGRAVITY_GEMINI_DIR=${ANTIGRAVITY_GEMINI_DIR-unset} AGY_ACCOUNT=${AGY_ACCOUNT-unset} AGY_CA_CERT=${AGY_CA_CERT-unset} AGY_CLI_THEME=${AGY_CLI_THEME-unset} ALL_PROXY=${ALL_PROXY-unset} BROWSER=${BROWSER-unset} CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-unset} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset} AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
+echo "ENV: SSH_CONNECTION=${SSH_CONNECTION-unset} https_proxy=${https_proxy-unset} HTTPS_PROXY=${HTTPS_PROXY-unset} NO_PROXY=${NO_PROXY-unset} no_proxy=${no_proxy-unset} CCA_ACCOUNT=${CCA_ACCOUNT-unset} CCA_PROXY=${CCA_PROXY-unset} GEMINI_API_KEY=${GEMINI_API_KEY-unset} GOOGLE_API_KEY=${GOOGLE_API_KEY-unset} GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT-unset} ANTIGRAVITY_GEMINI_DIR=${ANTIGRAVITY_GEMINI_DIR-unset} AGY_ACCOUNT=${AGY_ACCOUNT-unset} AGY_CA_CERT=${AGY_CA_CERT-unset} AGY_CLI_THEME=${AGY_CLI_THEME-unset} ALL_PROXY=${ALL_PROXY-unset} CLOUD_CODE_URL=${CLOUD_CODE_URL-unset} BROWSER=${BROWSER-unset} CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-unset} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset} AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE-unset} fd3=$( { true <&3; } 2>/dev/null && echo open || echo closed)" >> "$LOG"
 exec -a "$CCA_T/fake_agy" "$CCA_T/cca-test" fake-agy "$@"   # 回归按 $CCA_T/fake_agy 找进程
 S
 # 假 claude 的 auth login 在 $CCA_T/oauth_flow 存在时（内容是这次的 state）照真的 Claude Code 2.1.322 走（cca-test fake-oauth，用 exec -a 起：
@@ -1085,6 +1086,17 @@ printf '#!/bin/sh\nexit 0\n' > "$T/ChatGPT.app/Contents/MacOS/ChatGPT"
 chmod 755 "$T/ChatGPT.app/Contents/MacOS/ChatGPT"
 cp /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns "$T/ChatGPT.app/Contents/Resources/app.icns" 2>/dev/null ||
 	printf 'fake-icns' > "$T/ChatGPT.app/Contents/Resources/app.icns"
+# 假的 Antigravity App（cca agy app，docs/dev/desktop.md「Antigravity App」）：认 bundle id；后台服务的程序文件里有 cca 要找的那两段字
+# （这一版认 cca 给的登录文件），用例换掉它测「不认」的那一路
+mkdir -p "$T/Antigravity.app/Contents/Resources/bin" "$T/Antigravity.app/Contents/MacOS"
+plutil -create xml1 "$T/Antigravity.app/Contents/Info.plist" && plutil -insert CFBundleIconFile -string app "$T/Antigravity.app/Contents/Info.plist" &&
+	plutil -insert CFBundleIdentifier -string com.google.antigravity "$T/Antigravity.app/Contents/Info.plist" &&
+	plutil -insert CFBundleExecutable -string Antigravity "$T/Antigravity.app/Contents/Info.plist"
+printf '#!/bin/sh\nexit 0\n' > "$T/Antigravity.app/Contents/MacOS/Antigravity"
+chmod 755 "$T/Antigravity.app/Contents/MacOS/Antigravity"
+printf 'fake language server: AGY_CLI_FORCE_FILE_TOKEN_STORAGE .gemini/jetski-standalone-oauth-token\n' > "$T/Antigravity.app/Contents/Resources/bin/language_server"
+cp /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns "$T/Antigravity.app/Contents/Resources/app.icns" 2>/dev/null ||
+	printf 'fake-icns' > "$T/Antigravity.app/Contents/Resources/app.icns"
 # 假 ~/.codex：共享的配置、会话、技能；还有不该被链接进账号目录的（登录、installation_id、桌面 App 的运行状态）
 X="$H/.codex"; mkdir -p "$X"/{sessions,skills/s1,rules,automations,browser}
 printf 'model = "gpt-5"\nnotify = ["notify-send"]\n\n[mcp_servers.m1]\ncommand = "x"\n' > "$X/config.toml"

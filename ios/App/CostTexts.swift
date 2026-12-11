@@ -569,7 +569,7 @@ extension Texts {
 
     /// 工具的桌面 App 的叫法（Mac App 的 appLabel 没有 cca 给的名字时的那几个）
     static func appLabel(_ tool: String) -> String {
-        tool == "codex" ? "ChatGPT App" : tool == "agy" ? "桌面 App" : "Claude App"
+        tool == "codex" ? "ChatGPT App" : tool == "agy" ? "Antigravity App" : "Claude App"
     }
 
     // MARK: 共享与同步（Mac App 的 teamState、teamServerUpdate、teamSummary）

@@ -626,7 +626,7 @@ fn existing_instance_is_verified_without_ever_killing_it(t: &mut Ctx) {
     let fx = fixture(t);
     fx.process_fixtures();
     let setup = r#"
-tool() { case "$1" in app_path) echo /dummy.app ;; app_pid) echo 101 ;; *) echo unexpected >&2; exit 9 ;; esac; }
+tool() { case "$1" in app_path) echo /dummy.app ;; app_pid) echo 101 ;; app_started) return "${APP_STARTED_RC:-0}" ;; *) echo unexpected >&2; exit 9 ;; esac; }
 pick_account() { echo test@example.com; }
 activate_pid() { echo activated; }
 sync_if_changed() { :; }
@@ -667,8 +667,14 @@ kill() { touch "$AUDIT_ROOT/killed-existing"; }
     assert_eq!(accepted.status.py(), 0, "{}", accepted.err());
     assert!(accepted.out().contains("result:activated"), "{}", accepted.out());
     assert!(!fx.exists("killed-existing"));
-    let failures: [&[(&str, &str)]; 4] =
-        [&[("PREFLIGHT_RC", "1")], &[("PREPARE_RC", "1")], &[("PROFILE_RC", "1")], &[("TOOL", "codex"), ("FALLBACK_OFF_RC", "1")]];
+    // 最后一样：已经开着的交给后台核对出口（Antigravity App 的看守，tool app_started）没成
+    let failures: [&[(&str, &str)]; 5] = [
+        &[("PREFLIGHT_RC", "1")],
+        &[("PREPARE_RC", "1")],
+        &[("PROFILE_RC", "1")],
+        &[("TOOL", "codex"), ("FALLBACK_OFF_RC", "1")],
+        &[("APP_STARTED_RC", "1")],
+    ];
     for failure in failures {
         t.sub(format!("failure={failure:?}"), |_| {
             let mut more = vec![("RECORD_CHECK_RC", "0")];

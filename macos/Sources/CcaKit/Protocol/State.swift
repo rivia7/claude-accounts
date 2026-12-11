@@ -451,8 +451,8 @@ struct ToolState: Decodable, Sendable, Equatable, Identifiable {
     var errors: [StateIssue]
     var last: String?
     var accounts: [Account]
-    /// 这个工具有没有桌面 App、第三方 API 账号、App 里显示的用量（Antigravity 没有前两样：cca 不按账号打开 Gemini 的桌面 App；
-    /// 3.6.10 及以前的 cca 给它的用量也是 false）
+    /// 这个工具有没有桌面 App、第三方 API 账号、App 里显示的用量（Antigravity 没有第三方 API 账号；4.0.21 及以前的 cca 给它的桌面 App
+    /// 是 false（那时还不能按账号打开 Antigravity App），3.6.10 及以前的给它的用量也是 false）
     var features: ToolFeatures
 
     enum CodingKeys: String, CodingKey {

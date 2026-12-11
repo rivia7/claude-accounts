@@ -272,6 +272,10 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     "secrets/**",
     "swarm/**",
     "agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token",
+    "agy/accounts/*/gemini/jetski-standalone-oauth-token",
+    "agy/accounts/*/desktop/**",
+    // Antigravity App 用的主目录：里面的 .gemini 链到账号的数据目录（登录 token 在那里），挡住绕这条路去读的
+    "agy/accounts/*/app-home/**",
     "agy/accounts/*/chrome/**",
 ];
 

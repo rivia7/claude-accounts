@@ -32,6 +32,8 @@
 #   · Codex 账号（cca codex …）：每个账号一个 CODEX_HOME，~/.codex 里白名单上的条目链接进去，会话等数据库经
 #     CODEX_SQLITE_HOME 共用；登录、查用量都经 codex 自己的 app-server（登录页在账号专属的 Chrome 里开），启动时
 #     不让它改走 macOS 的系统代理、不挂到常驻的后台进程上。ChatGPT App（Codex 桌面版）每个账号一份资料目录。
+#   · Gemini 账号（cca agy …）：每个账号一个 agy 的数据目录，~/.gemini 里共享的链接进去；Antigravity App 每个账号一个
+#     自己的 HOME（.gemini 指向账号的数据目录），后台核对它的后台服务走的是账号的出口。
 #   · 自动更新：每天在后台查一次 GitHub Releases，只装用发布密钥签过名、版本号更新的脚本，下次启动生效。
 #
 # https://github.com/rivia7/claude-accounts
@@ -2840,10 +2842,11 @@ CLAUDE_INHERITED_RE="$INHERITED_RE"
 # Codex：CODEX_ACCESS_TOKEN / CODEX_API_KEY 会直接顶替账号的登录，*_URL_OVERRIDE 会把 token 发到别处，OPENAI_* 会带上
 # 别的组织、key；CODEX_HOME 等由 cca 设。只留 CODEX_CA_CERTIFICATE（公司网络的根证书，和账号无关）
 CODEX_INHERITED_RE='^(CODEX_.*|OPENAI_.*)$'
-# agy：AGY_ACCOUNT、AGY_ADC_AUTH、AGY_LLM_GATEWAY_* 会换掉账号的登录或把请求发到别处，ANTIGRAVITY_*、GEMINI_DIR 会换掉数据目录，
-# GEMINI_API_KEY、GOOGLE_API_KEY、GOOGLE_APPLICATION_CREDENTIALS 会顶替登录，GOOGLE_CLOUD_PROJECT 这些会把请求记到别的项目上。
-# 只留界面上的开关和公司网络的根证书（AGY_CA_CERT）
-AGY_INHERITED_RE='^(AGY_.*|ANTIGRAVITY_.*|GEMINI_.*|GOOGLE_(API_KEY|APPLICATION_CREDENTIALS|CREDENTIALS|CLOUD_(PROJECT|LOCATION|QUOTA_PROJECT|REGION|UNIVERSE_DOMAIN)|GENAI_.*|API_USE_.*))$'
+# agy：AGY_ACCOUNT、AGY_ADC_AUTH、AGY_LLM_GATEWAY_* 会换掉账号的登录或把请求发到别处，CLOUD_CODE_URL 会把请求连同登录发到
+# 别的地址，ANTIGRAVITY_*、GEMINI_DIR 会换掉数据目录，GEMINI_API_KEY、GOOGLE_API_KEY、GOOGLE_APPLICATION_CREDENTIALS 会顶替登录，
+# GOOGLE_CLOUD_PROJECT 这些会把请求记到别的项目上。只留界面上的开关和公司网络的根证书（AGY_CA_CERT）。
+# Antigravity App 的后台服务也照这两份（agy_app_prepare、agy_app_started 传给辅助程序：shell 的配置文件那一层去掉、看守核对）
+AGY_INHERITED_RE='^(AGY_.*|ANTIGRAVITY_.*|GEMINI_.*|CLOUD_CODE_URL|GOOGLE_(API_KEY|APPLICATION_CREDENTIALS|CREDENTIALS|CLOUD_(PROJECT|LOCATION|QUOTA_PROJECT|REGION|UNIVERSE_DOMAIN)|GENAI_.*|API_USE_.*))$'
 INHERITED_KEEP='^(CODEX_CA_CERTIFICATE|AGY_CA_CERT|AGY_CLI_(THEME|HIDE_LOGO|LOGO_STYLE|HIDE_ACCOUNT_INFO|MAC_OPTION_AS_ALT|FORCE_OSC|OSC|FAST_PROMPT_EDITOR|EXPERIMENTAL_RENDERING|DISABLE_[A-Z_]+))$'
 child_env() {   # 需要先 eval "$(py env 名称)"；结果在 UNSETS / SETS 两个数组里，屏蔽掉的继承变量名在 DROPPED 里
 	local v
@@ -2904,8 +2907,8 @@ codex_logout() {   # codex logout 会去服务器上注销（经账号的出口�
 	fi
 	rm -f "$ACC_HOME/auth.json"
 }
-agy_logout() {   # agy 没有退出登录的命令：删掉账号目录里的登录 token、cca 登录时记下的邮箱和状态栏记下的套餐
-	rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token" "$ACC_DIR/agy-login.json" "$ACC_DIR/agy-plan.json"
+agy_logout() {   # agy 没有退出登录的命令：删掉账号目录里的登录 token（还有拷给 Antigravity App 的那一份）、cca 登录时记下的邮箱和状态栏记下的套餐
+	rm -f "$ACC_HOME/antigravity-cli/antigravity-oauth-token" "$ACC_HOME/jetski-standalone-oauth-token" "$ACC_DIR/agy-login.json" "$ACC_DIR/agy-plan.json"
 }
 
 auth_email() { tool email; }   # 已登录的邮箱（没登录是空的）
@@ -3436,7 +3439,7 @@ cmd_rm() {
 		[ -z "$wt" ] || warn "$wt"
 		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料和 ChatGPT App 资料；共享的记忆/会话不受影响）"
 	elif [ "$TOOL" = agy ]; then
-		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}和浏览器资料；共享的会话、记忆和设置不受影响）"
+		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料和 Antigravity App 资料；共享的会话、记忆和设置不受影响）"
 	else
 		msg="删除账号 ${ACC_LABEL}？（退出登录、删除它的${KEYSTORE_CRED}${refk}、浏览器资料和 Claude App 资料；共享的记忆/会话不受影响）"
 	fi
@@ -4146,8 +4149,9 @@ browser_open() {   # cmd_browser 的正文：登录地址没带邮箱时补上�
 # ---------------------------------------------------------------------------
 # 桌面 App 多开：每个账号一份独立的资料目录（--user-data-dir），整个实例走账号的端口。Claude 账号开 Claude App；
 # Codex 账号开 ChatGPT App（就是 Codex 的桌面版，bundle id com.openai.codex），它另外认 CODEX_HOME 和
-# CODEX_ELECTRON_USER_DATA_PATH（它自己"再开一个实例"也是这么做的），和 cca codex @账号 用同一份登录。
-# 两个 App 都按资料目录区分实例，同一个资料目录开两份会抢同一份数据库，所以先按进程查。
+# CODEX_ELECTRON_USER_DATA_PATH（它自己"再开一个实例"也是这么做的），和 cca codex @账号 用同一份登录；
+# Gemini 账号开 Antigravity App（见 agy_app_path 上面）。
+# 三个 App 都按资料目录区分实例，同一个资料目录开两份会抢同一份数据库，所以先按进程查。
 # ---------------------------------------------------------------------------
 LAUNCHER_DIR="$HOME/Applications"
 claude_app_path() {   # Claude App 装在哪（CCA_CLAUDE_APP 可指定）
@@ -4168,14 +4172,40 @@ codex_app_path() {   # ChatGPT App 装在哪（CCA_CODEX_APP 可指定）：认 
 }
 claude_app_missing() { printf '%s' "没找到 Claude App：先从 https://claude.ai/download 下载安装"; }
 codex_app_missing() { printf '%s' "没找到 ChatGPT App（Codex 的桌面版）：先从 https://persistent.oaistatic.com/codex-app-prod/Codex.dmg 下载安装（codex app 没装 App 时下载的也是它）"; }
-# Gemini 账号没有 cca 能按账号多开的桌面 App：Antigravity 编辑器不认资料目录参数；Google 的 Gemini App 不在沙盒里、登录多半在钥匙串里，
-# 还没办法让它每个账号用自己的登录和出口（cca 只管它的更新：gemini_app_path）。cca agy app 说清楚，删账号、还原时当作没开着
-agy_app_path() { return 1; }
-agy_app_missing() { printf '%s' "cca 还不能按账号打开 Gemini 桌面 App（还没办法让它每个账号用自己的登录和出口）：网页版用 cca agy web，终端里用 cca agy @账号"; }
-agy_app_pid() { return 0; }
-agy_app_prepare() { return 0; }
-agy_app_open() { return 1; }
-agy_app_first() { return 0; }
+# Gemini 账号开 Antigravity App（Google 的 agent 桌面版，bundle id com.google.antigravity；Google 的 Gemini App 不在沙盒里、登录多半在
+# 钥匙串里，没办法让它每个账号用自己的登录和出口，cca 只管它的更新：gemini_app_path）。Antigravity App 的登录、会话、设置都在
+# $HOME/.gemini，没有别的参数能换：cca 给每个账号一个自己的 HOME（账号目录的 app-home：.gemini 指向账号的数据目录，主目录里别的
+# 都链过去），登录用 cca agy login 的那一份（拷成它认的文件）。打开以后后台的看守进程核对它的后台服务走的是账号的出口、用的是这个
+# HOME，不是就关掉 App；它另开的浏览器没走账号的出口就关掉浏览器（py agy-app-home、agy-app-watch；docs/dev/desktop.md「Antigravity App」）
+agy_app_path() {   # Antigravity App 装在哪（CCA_AGY_APP 可指定）：认 bundle id，同名的别的 App 不算
+	local d
+	if [ -n "${CCA_AGY_APP:-}" ]; then [ -d "$CCA_AGY_APP" ] && printf '%s' "$CCA_AGY_APP"; return; fi
+	for d in /Applications/Antigravity.app "$HOME/Applications/Antigravity.app"; do
+		[ "$(plutil -extract CFBundleIdentifier raw "$d/Contents/Info.plist" 2>/dev/null)" = com.google.antigravity ] && { printf '%s' "$d"; return 0; }
+	done
+	return 1
+}
+agy_app_missing() { printf '%s' "没找到 Antigravity App：先从 https://antigravity.google/download 下载安装"; }
+agy_app_pid() { app_pid Antigravity "$1"; }
+agy_app_prepare() {   # agy_app_prepare App：要登录过（App 用 cca agy login 的那一份）；准备好这个账号用的 HOME（AGY_APP_HOME）
+	local rc=0
+	ensure_login || exit 1
+	AGY_APP_HOME=$(py agy-app-home "$ACC_KEY" "$1" "$ACC_PROXY" "$CCA_NO_PROXY" "$AGY_INHERITED_RE" "$INHERITED_KEEP") || rc=$?
+	case $rc in
+		0) ;;
+		3) FAIL_CODE=app_profile_unsupported die "这一版的 Antigravity App 不认 cca 给它的登录文件（打开的话各账号会共用钥匙串里的同一份登录），已停止打开：更新 Antigravity App 或 cca 后再试" ;;
+		4) die "${ACC_NAME} 还没登录：先运行 ${CMD} login ${ACC_NAME}" ;;
+		*) die "没能准备好 ${ACC_NAME} 的 Antigravity App 用的主目录，已停止打开" ;;
+	esac
+}
+agy_app_open() {
+	[ -n "${AGY_APP_HOME:-}" ] || return 1
+	app_open "$1" "$2" --env HOME="$AGY_APP_HOME" --env AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 --env CCA_HOME="$CCA_HOME"
+}
+agy_app_first() {
+	info "它和 cca agy @${ACC_NAME} 用同一份登录（每次打开时拷给它）。如果 App 里还要你登录，别在 App 里登：关掉 App，运行 cca agy login ${ACC_NAME}，再打开 App"
+	info "App 里的代理要上网页时用 App 自带的浏览器（走这个账号的出口）；它另开的、没走账号出口的浏览器 cca 会关掉"
+}
 app_pid() {   # 资料目录按字面量匹配，路径里的点号等不能变成正则通配符
 	local pattern matches rc
 	# Linux 上没有桌面 App、账号专属的 Chrome：总是没开着。不跑 pgrep：没装 procps 的机器上没有它，127 会挡住 cca rm、restore
@@ -4193,14 +4223,13 @@ activate_pid() {   # 多开时 open -a 分不清是哪一个，按进程号切�
 	osascript -l JavaScript -e "ObjC.import('AppKit'); var a = \$.NSRunningApplication.runningApplicationWithProcessIdentifier($1); a.unhide; a.activateWithOptions(\$.NSApplicationActivateAllWindows)" </dev/null >/dev/null 2>&1
 }
 
-launchers_all() {   # Claude、Codex 的启动器都按各自的账号表改一遍（agy 没有）：打开、关掉共享时一下子加回来、收起好几个账号
+launchers_all() {   # 三种工具的启动器都按各自的账号表改一遍：打开、关掉共享时一下子加回来、收起好几个账号
 	local t0="$TOOL" t
-	for t in claude codex; do use_tool "$t"; launchers_sync; done
+	for t in claude codex agy; do use_tool "$t"; launchers_sync; done
 	use_tool "$t0"
 }
 launchers_sync() {   # 按账号表新建、改名、删除 ~/Applications 里当前工具的启动器；参数 remove-all 时全部删掉
 	local app out op n
-	[ "$TOOL" != agy ] || return 0   # cca 不按账号打开 Gemini 的桌面 App，也就没有启动器
 	app=$(tool app_path) || app=""
 	out=$(py launchers "$LAUNCHER_DIR" "$SELF" "$app" "${1:-}") || return 1
 	while IFS=$'\t' read -r op n; do
@@ -4260,6 +4289,11 @@ codex_app_first() {
 	info "关掉 App，运行 cca codex login ${ACC_NAME}，再打开 App"
 	info "这个账号实例已关闭 App 自动更新；请定期退出账号实例后手动更新 App"
 }
+# tool app_started 进程号：App 起来了（或者已经开着、切到前面时）要做的；返回非 0 时打开的那一次关掉本次的实例
+claude_app_started() { return 0; }
+codex_app_started() { return 0; }
+# 后台盯着 Antigravity App（同一个账号只有一个在盯）：认不出它的主进程时返回非 0
+agy_app_started() { py agy-app-watch start "$1" "$ACC_KEY" "$ACC_NAME" "$ACC_PROXY" "$CCA_NO_PROXY" "$CCA_PROXY_BYPASS" "$AGY_INHERITED_RE" "$INHERITED_KEEP" 3<&- 9>&-; }
 
 # flock 锁留在当前 shell 的 fd 9；辅助程序退出后仍持有，进程退出自动释放，不留过期目录锁。
 # 只在预检完成后持锁，打开 App 时关闭 fd 9，避免常驻 App 继承后一直占锁。
@@ -4300,6 +4334,7 @@ app_activate_existing() {   # 不接管或终止已有实例；不能验证时�
 	if [ "$TOOL" = codex ]; then
 		py codex-fallback-off || FAIL_CODE=settings_conflict die "已有的 ChatGPT App 无法确认已关闭系统代理回退；请保存工作并退出 App，再用 cca 打开"
 	fi
+	tool app_started "$1" || FAIL_CODE=app_profile_unsupported die "没能在后台核对已有的 ${APP_LABEL} 走的出口；请保存工作并自行退出这个实例，再用 cca 打开"
 	activate_pid "$1"
 	dock_watch "$1" "$3"   # 以前的版本打开的也等（已经有一个在等就不再起）
 	py presence-wake "$ACC_KEY" >/dev/null 2>&1   # Team 给的账号：确保在报告给 Team 的服务器（设备统计）
@@ -4336,9 +4371,8 @@ app_launch_abort() {
 	exit "$1"
 }
 
-cmd_app() {   # 用账号专属的资料目录和出口打开桌面 App（Claude 账号是 Claude App，Codex 账号是 ChatGPT App）；已经开着就切到它
-	local key app dir pid first="" i p rc ready="" app_wait
-	[ "$TOOL" != agy ] || FAIL_CODE=unsupported die "$(agy_app_missing)"
+cmd_app() {   # 用账号专属的资料目录和出口打开桌面 App（Claude 账号是 Claude App，Codex 账号是 ChatGPT App，Gemini 账号是 Antigravity App）；已经开着就切到它
+	local key app dir pid first="" i p rc ready="" app_wait watched=""
 	mac_only "${APP_LABEL}（桌面版）"
 	[ "${1:-}" = --launchers ] && { launchers_sync; return; }
 	app=$(tool app_path) || FAIL_CODE=app_missing die "$(tool app_missing)"
@@ -4360,7 +4394,7 @@ cmd_app() {   # 用账号专属的资料目录和出口打开桌面 App（Claude
 		app_activate_existing "$pid" "$dir" "$app"
 		return 0
 	fi
-	tool app_prepare
+	tool app_prepare "$app"
 	[ -e "$dir/Local State" ] || first=1
 	mkdir -p "$dir" && chmod 700 "$dir"
 	command -v lsof >/dev/null 2>&1 || FAIL_CODE=app_profile_unsupported die "找不到 lsof，无法核验 App 是否使用账号自己的资料目录，已停止打开"
@@ -4389,6 +4423,11 @@ cmd_app() {   # 用账号专属的资料目录和出口打开桌面 App（Claude
 		pid=$(tool app_pid "$dir"); rc=$?
 		[ "$rc" -le 1 ] || FAIL_CODE=open_failed die "无法查询本次 ${APP_LABEL} 进程，已停止启动；请确认已退出本次实例后再试"
 		[ -z "$pid" ] || APP_LAUNCH_NEW_PID="$pid"
+		# 一看到进程就交给后台盯着（Antigravity App：核对它的后台服务走的出口），不等资料目录核对完：后台服务可能先起来
+		if [ -n "$pid" ] && [ -z "$watched" ]; then
+			tool app_started "$pid" || FAIL_CODE=app_profile_unsupported die "没能在后台核对 ${APP_LABEL} 走的出口，已关闭本次实例；请稍后再试"
+			watched=1
+		fi
 		if app_profile_in_use "$pid" "$dir"; then ready=1; break; fi
 		sleep 0.25
 	done
@@ -6916,7 +6955,7 @@ update_check() {   # cca update --check [--json]：只检查不安装。按现�
 }
 
 gemini_app_path() {   # Gemini 桌面 App（Google 的 Gemini.app）装在哪（CCA_GEMINI_APP 可指定）：认 bundle id，同名的别的 App 不算。
-	# 只给客户端更新用：cca 不按账号打开它（cca agy app 那一套见 agy_app_path）
+	# 只给客户端更新用：cca 不按账号打开它（cca agy app 打开的是 Antigravity App，见 agy_app_path）
 	local d
 	if [ -n "${CCA_GEMINI_APP:-}" ]; then [ -d "$CCA_GEMINI_APP" ] && printf '%s' "$CCA_GEMINI_APP"; return; fi
 	for d in /Applications/Gemini.app "$HOME/Applications/Gemini.app"; do
@@ -7175,7 +7214,7 @@ gui_hello() {
 gui_env() {   # 导出 bash 才知道的（找到的命令、App、Chrome）：辅助程序的快照（gui_snapshot）照它们说装没装。py gui-state 和
 	# remote-status（放给配对的手机的账号状态）都要：少了它，手机上说那台电脑没装 Claude App、没装命令
 	export CCA_GUI_CLAUDE_BIN="$CLAUDE_BIN" CCA_GUI_CODEX_BIN="$CODEX_BIN" CCA_GUI_AGY_BIN="$AGY_BIN"
-	export CCA_GUI_CLAUDE_APP="$(claude_app_path)" CCA_GUI_CODEX_APP="$(codex_app_path)" CCA_GUI_CHROME="$(has_chrome && echo 1)"
+	export CCA_GUI_CLAUDE_APP="$(claude_app_path)" CCA_GUI_CODEX_APP="$(codex_app_path)" CCA_GUI_AGY_APP="$(agy_app_path)" CCA_GUI_CHROME="$(has_chrome && echo 1)"
 }
 gui_state() {   # stdin 是路由器端代码（算同步摘要）
 	[ -f "$CFG" ] || die "还没安装：请在终端里运行 $SELF install"
@@ -9790,7 +9829,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	[ "$word" != uninstall ] || title="卸载 cca"
 	[ -d "$CCA_HOME" ] || { info "没有 ${CCA_HOME}，无需还原"; return 0; }
 	need_tty
-	for t in claude codex agy; do   # 账号的桌面 App 开着时删它的资料目录会出问题（Gemini 账号没有 cca 按账号打开的桌面 App）
+	for t in claude codex agy; do   # 账号的桌面 App（Claude App、ChatGPT App、Antigravity App）开着时删它的资料目录会出问题
 		use_tool "$t"
 		while IFS= read -r key; do
 			[ -n "$key" ] || continue
@@ -9886,7 +9925,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# 只给自己读：账号表里可能写着第三方 API 的 key，config.json 里有本机 Clash 的密钥。节点密钥（内置代理拷来的节点；3.6.0 以前维护者的
 	# 参考节点和拉取映射时的临时文件：升级以后第一条命令就删掉，policy_leftovers，还原是第一条命令时还在）、内置代理的配置和内核文件不打包（bsdtar 的 --exclude 不锚定开头，写具体的文件名，免得误伤别处叫 core、
 	# policy 的目录）；备份目录（backup/）是用户自己的配置文件，照样打包。登录凭证（Codex 的 auth.json、Linux 上
-	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
+	# Claude Code 的 .credentials.json、agy 的 antigravity-oauth-token 和拷给 Antigravity App 的 jetski-standalone-oauth-token）、密钥文件（secrets：上面按记账删过，没记上账的也不带）、
 	# 去掉了的自己的同步服务器留下的加入信息（hub/hub.json：加入链接是凭证；hub-hosted.json：部署到托管平台时还没用上的口令和盐；升级以后
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
 	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
@@ -9897,7 +9936,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 		--exclude 'teams/*/*.tmp' --exclude 'teams/*/edit.json' --exclude 'teams/.new.*' \
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
 		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
-		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'secrets' \
+		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'jetski-standalone-oauth-token' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
 		--exclude 'fingerprint/queue' --exclude 'fingerprint/queue.json' --exclude 'session-limit.json' . 2>/dev/null )
@@ -10102,9 +10141,15 @@ Gemini 账号（Google 的 Antigravity，命令是 agy；账号表 ~/.cca/agy.js
                              福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额；mail 是邮箱助手：Google 发来的
                              验证码复制到剪贴板）}；
                              usage 经各账号的端口让 agy 自己查额度（一组组的额度，用了多少、什么时候重置）。
-                             没有第三方 API 账号；cca 还不能按账号打开 Gemini 桌面 App（只在 cca clients 里管它的更新）
+                             没有第三方 API 账号
   cca agy settings [fix]     查共享的 ~/.gemini/antigravity-cli/settings.json 里的 Google Cloud 项目（各账号会记到同一个项目上）；
                              fix：先把整份文件备份在旁边，再只去掉这几项
+EOF
+	[ -z "$mac" ] || cat >&2 <<EOF
+  cca agy app [账号]         用该账号自己的登录、数据目录和出口打开 Antigravity App（Google 的 agent 桌面版）；
+                             启动器叫「Antigravity 别名」（cca agy app --launchers 重新生成）。App 里要求登录时
+                             别在 App 里登：关掉它，cca agy login 账号 登录后再打开。Google 的 Gemini App 还不能
+                             按账号打开（只在 cca clients 里管它的更新）
 EOF
 	cat >&2 <<EOF
 

@@ -3573,7 +3573,7 @@ final class AppModel {
     func prefix(_ t: ToolID) -> [String] { toolState(t)?.cliPrefix ?? t.defaultPrefix }
 
     func appLabel(_ t: ToolID) -> String {
-        nonEmpty(toolState(t)?.appLabel) ?? (t == .codex ? "ChatGPT App" : t == .agy ? "桌面 App" : "Claude App")
+        nonEmpty(toolState(t)?.appLabel) ?? (t == .codex ? "ChatGPT App" : t == .agy ? "Antigravity App" : "Claude App")
     }
 
     var routerConfigured: Bool { state?.config?.routerConfigured ?? false }

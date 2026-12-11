@@ -44,7 +44,7 @@ fun Texts.percent(p: Double): String = roundAway(p).toLong().toString() + "%"
 fun Texts.planName(plan: String): String = "$plan 套餐"
 
 /** 工具的桌面 App 的叫法（Mac App 的 appLabel 没有 cca 给的名字时的那几个；iPhone 的在 CostTexts.swift） */
-fun Texts.appLabel(tool: String): String = if (tool == "codex") "ChatGPT App" else if (tool == "agy") "桌面 App" else "Claude App"
+fun Texts.appLabel(tool: String): String = if (tool == "codex") "ChatGPT App" else if (tool == "agy") "Antigravity App" else "Claude App"
 
 /** 那台电脑上为什么用不了（Mac App 的 Texts.canWhy 里手机上说的那两样：没装桌面 App、没装这个工具的命令） */
 fun Texts.canWhy(code: String, tool: String): String =

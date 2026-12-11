@@ -23,8 +23,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   它的 stdout 只能经内存里的管道读，不能按 `runsToCompletion` 接到文件。
 - `cca codex …` 只在 `hello.tools.codex.enabled` 为真时才能调用：没有 `~/.cca/codex.json` 时运行任何 `cca codex …` 都会把它建出来，
   Team 给这台设备的 Codex 账号随即被自动加进来、分走端口。`cca agy …`（Antigravity）同理，只在 `hello.tools.agy.enabled` 为真时调用。
-- 下文写成 `cca [codex] …` 的命令，Gemini 账号的前缀是 `agy`（`_gui state` 的 `cli_prefix`）。Gemini 账号没有 cca 按账号打开的桌面 App
-  （Google 的 Gemini App 只在客户端更新里，见 8）和第三方 API 账号（`tools[].features`，2.2）：`app`、`limit-resets`、`reset`、`add api` 这些它都没有，App 不调（调了 cca 也只回 `fail` 的 `unsupported`）；
+- 下文写成 `cca [codex] …` 的命令，Gemini 账号的前缀是 `agy`（`_gui state` 的 `cli_prefix`）。Gemini 账号的桌面 App 是 Antigravity App（`cca agy app`，4.0.22 起；
+  4.0.21 及以前的 cca 不按账号打开它：`features.app` 是 false、`can_why.app` 是 `unsupported`；Google 的 Gemini App 只在客户端更新里，见 8）。它没有第三方 API 账号
+  （`tools[].features`，2.2）：`limit-resets`、`reset`、`add api` 这些它都没有，App 不调（调了 cca 也只回 `fail` 的 `unsupported`）；
   它的 `billing` 打开 Google Builders Hub 的福利页（原来叫 Google 开发者计划的权益页；3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
@@ -63,7 +64,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   见 2.2 的 `config.hubs`），以及 `bin/cca`（换了就重新 `hello`）。另有多账号协作的看板 `swarm/<协作的编号>/board.jsonl`（9.6 的 `board_file`，
   编号是 16 个小写十六进制字符；只认这个文件名）：它变了不读 `state`，只是开着的「看板」再要一次 `swarm board --json`。3.6.0 以前还有维护者的映射 `policy/policy.json` 和经维护者的服务器同步的
   `cost/remote.json`、`cost/sync.json`、`presence/status.json`（不带 Team 编号的那几份）：3.6.0 的 cca 启动时删掉，不再写，App 也不看了；
-  桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`（它们启动、退出时刷新 `app.running`）。
+  桌面 App 的 bundle id：Claude App `com.anthropic.claudefordesktop`、ChatGPT App `com.openai.codex`、Antigravity App `com.google.antigravity`（它们启动、退出时刷新 `app.running`）。
   Gemini App `com.google.GeminiMacOS` 和它菜单栏里的启动器 `com.google.GeminiMacOS.launcher` 只和客户端更新有关（退出时见 8 的 `auto_install_pending`），不刷新 `state`。
 
 ## 2. 只读的查询：`cca _gui hello | state | live`
@@ -201,8 +202,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     },
     {"id": "codex", "label": "ChatGPT", "app_label": "ChatGPT App", "cli_prefix": ["codex"], "enabled": false, "bin": null,
      "app": {"installed": false, "path": null}, "chrome": true, "settings_problems": [], "errors": [], "last": null, "accounts": []},
-    {"id": "agy", "label": "Gemini", "app_label": "", "cli_prefix": ["agy"],
-     "features": {"app": false, "api": false, "usage": false, "cost": false}, "enabled": false, "bin": null,
+    {"id": "agy", "label": "Gemini", "app_label": "Antigravity App", "cli_prefix": ["agy"],
+     "features": {"app": true, "api": false, "usage": true, "cost": true}, "enabled": false, "bin": null,
      "app": {"installed": false, "path": null}, "chrome": true, "settings_problems": [], "errors": [], "last": null, "accounts": []}
   ]
 }
@@ -213,8 +214,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `label`：这种工具的模型名，说账号、额度时用：`Claude`、`ChatGPT`、`Gemini`（cca 的提示里「X 账号」的 X 也是它；3.8.14 及以前给 codex、agy 的是 `Codex`、`Antigravity`）。说终端里的程序（会话、通知、客户端更新）时 App 照 `id` 写程序名 Claude Code、Codex、Antigravity（docs/dev/accounts.md「叫法」）。
   App 用自己的同一套叫法（`Texts.product`），不显示这一项。
 - `features`：这个工具有没有桌面 App（`app`）、第三方 API 账号（`api`）、App 里显示的用量（`usage`：5 小时、本周这些窗口，3.1）、
-  折合金额（`cost`）。Claude、Codex 都是 true；Antigravity 有 `usage`（几组额度，3.1 的 `quota_groups`，账号的 `usage` 是缓存里的这些；
-  每周用量每组各记一份：账号的 `usage_weeks_groups`）和 `cost`（3.7.2 起；以前是 false）。3.6.10 及以前的 cca 给 Antigravity 的 `usage` 是 false：账号的 `usage` 一直是 null，`can_why.usage`
+  折合金额（`cost`）。Claude、Codex 都是 true；Antigravity 有 `app`（Antigravity App，4.0.22 起；以前是 false）、`usage`（几组额度，3.1 的 `quota_groups`，账号的 `usage` 是缓存里的这些；
+  每周用量每组各记一份：账号的 `usage_weeks_groups`）和 `cost`（3.7.2 起；以前是 false），没有 `api`。3.6.10 及以前的 cca 给 Antigravity 的 `usage` 是 false：账号的 `usage` 一直是 null，`can_why.usage`
   是 `unsupported`，App 不显示、不调 `cca agy usage`。旧版 cca 没有这一项：Antigravity 当作都没有，别的都有（`cost` 除外：没有这个键当作没有）。
 
 账号（`tools[].accounts[]`，顺序就是账号表的顺序）：
@@ -296,7 +297,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   “在用”（总览里画成在用、头像右下角的绿点）由 App 自己判断：`app.running || cli.running`；账号有问题（没登录、端口连不上……）时照样算在用，问题跟在后面。
 - `can` / `can_why`：按钮可不可用、为什么不可用。原因码：`api_account`（第三方 API 账号没有 App / 网页版 / 订阅用量）、
   `app_missing`（没装对应的桌面 App）、`no_chrome`（没装 Google Chrome：网页版不能经账号的出口打开）、
-  `not_logged_in`（没登录，查不了用量）、`tool_missing`（没装 claude / codex / agy）、`unsupported`（这个工具没有这个功能：Antigravity 的 `app`；3.6.10 及以前的 cca 给它的 `usage` 也是）。`cli` 是能不能在终端里打开（`cca [codex] @账号`，
+  `not_logged_in`（没登录，查不了用量）、`tool_missing`（没装 claude / codex / agy）、`unsupported`（这个工具没有这个功能：4.0.21 及以前的 cca 给 Antigravity 的 `app`；3.6.10 及以前的 cca 给它的 `usage` 也是）。`cli` 是能不能在终端里打开（`cca [codex] @账号`，
   第三方 API 账号也可以）；旧版 cca 没有这一项，当作不能。`policy_lock` 3.6.0 起总是 false（以前是能不能请求维护者把节点锁进映射，
   那时的 4.8；接口只加不删，cca 照旧给），App 不读。
   `billing` 是能不能打开控制台的账单页（`cca [codex] billing 账号`，用账号自己的浏览器实例和出口；订阅附带的每月 API 额度和余额只在那里显示，官方没有查询接口，
@@ -746,7 +747,7 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - App 的「会话用量」页头上「按时间」「按金额」两个切换（记在 App 的设置里，默认按时间）：按金额时照它分组，每组里的先后就是它的先后。
   手机上按金额看的是配对的电脑从这里挑了放上去的（docs/dev/remote.md「手机上的账号」的 `cost.sessions_by_usd`）。
 
-`can_why` 各项可能的值：`app`：`api_account` | `app_missing` | `tool_missing`（ChatGPT App 打开前要用 codex 命令检查设置）| `unsupported`（Antigravity）；
+`can_why` 各项可能的值：`app`：`api_account` | `app_missing` | `tool_missing`（ChatGPT App 打开前要用 codex 命令检查设置）| `unsupported`（4.0.21 及以前的 cca 给的 Antigravity）；
 `web`：`api_account` | `no_chrome`；`usage`：`api_account` | `tool_missing` | `not_logged_in` | `unsupported`（3.6.10 及以前的 cca 给的 Antigravity，登没登录都是它）；`cli`：`tool_missing`；`check` 总是可用。
 
 ### 2.3 `cca _gui live`（只读，要联网：连路由器或本机内置代理的内核）
@@ -1144,7 +1145,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   `reset_unsupported`（重置额度：这个版本的 codex 不支持，升级后再试）| `cancelled`（提问会话被取消，或用户在确认页答了“不做”）| `app_running`（删除账号：它的桌面 App 还开着）|
   `devices_unavailable`（`devices --json`：设备统计的服务器那边没成，见 3.4）| `devices_off`（`devices --json`：这台 Mac 用不了设备统计）|
   `key_missing`（`key --show`：这个账号还没存 API key）| `keychain_unavailable`（`key --show` 读不了钥匙串、`key` 存不进去，比如锁着、超时）|
-  `unsupported`（这种账号没有这个功能：Antigravity 的 `app`、`limit-resets`、`add api`；旧版 cca 的 `cca agy usage`、3.8.0-beta.3 以前的 `cca agy billing` 也是它）|
+  `unsupported`（这种账号没有这个功能：Antigravity 的 `limit-resets`、`add api`，4.0.21 及以前的 cca 的 `cca agy app`；旧版 cca 的 `cca agy usage`、3.8.0-beta.3 以前的 `cca agy billing` 也是它）|
   `cost_unavailable`（`cost sync`：没统计成，见 3.5）| `cost_off`（`cost sync`：折合金额关掉了、没有可统计的账号）|
   `mail_connect`（邮箱助手：连不上 Gmail，网络 / 代理 / 证书 / 认证，见 4.11）| `mail_team`（3.7.11 起，`mail trust-forwarder`：这个账号是 Team 给的，
   信任哪些转发中转照 Team 的配置，这台设备上登记不了；3.8.0 起 `mail setup --account`：这个账号收登录邮件的 Gmail 是 Team 给的，这台设备上配不了，4.11）| `node_pinned`（`node use`：Team 的配置锁定了这个账号的节点）|

@@ -2,12 +2,12 @@
 
 原则（根目录 CLAUDE.md「账号表和工具」那一条）：三种工具一样的地位。Claude 有的功能，Codex（ChatGPT 账号）、Antigravity（`agy`）能做的都要做；新功能三种一起做、一起测，列工具的文案三种都列（`cca help`、README 两份、App、手机、PROTOCOL、docs/dev）。上游做不到、cca 的规矩不许的，给 `Tool` 加开关、用 `FAIL_CODE=unsupported` 说清楚，并在下面「做不了的」写明卡在哪、等什么，不能默默只做 Claude 的。补上一项、发现新的差异，就改这一份。
 
-2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Gemini 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。2026-12-01：Codex、Antigravity 的本次金额（原来「还没补的」第 4 条，cost.md「状态栏里的本次金额」）。2026-12-02：客户端更新加上了 Gemini 桌面 App（clients.md）；`cca agy app`、App 的账号页不再说「Gemini 账号没有桌面 App」，改说 cca 还不能按账号打开它（下面「做不了的」）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
+2026-11-28 照代码和文档核对（HEAD 2e4c2b9，VERSION 3.7.13：4e9da05 的「三种工具一样的地位」在这一版发布了）；之后补上的（3.8.0-beta.3 发布）：Antigravity 的远程启动带开场白、`cca agy settings fix`、`cca agy key` 和还原时删它的测试、文案里漏了的 Antigravity、Antigravity 的每周用量（每组额度各记一份）、Linux 上测 Antigravity（`tests/linux.sh`，2026-11-28 在测试机上 53 条全过）、Codex 和 Antigravity 的凭证防护（isolation.md「Codex、agy 的凭证防护」；Linux 上的 Codex 也加）、出口地区的名单按工具分（network.md）、Antigravity 的权益页（`cca agy billing`）。再之后：Codex 的凭证防护在 ~/.cca 落在能写的地方时把它本身写成只读（原来「还没补的」第 1 条，isolation.md「Codex、agy 的凭证防护」）。2026-11-29：`cca agy install-cli` 用官方安装脚本实测装上了（clients.md）；Antigravity 的开场白、凭证防护、开关下重新登录、福利页（原来叫开发者计划的权益页）在登录着的账号上核实过（原来「还没补的」第 1 条的大半：launch.md、isolation.md、accounts.md、usage.md）；ChatGPT App 里本地的 Codex 任务起的会话带着 `creator_user_id`、对得上 cca 打开 App 的那个账号，折合金额照样认得出（原来的第 2 条，cost.md「ChatGPT App 起的 Codex 会话」）；Codex 压缩过的会话记录（`.jsonl.zst`）折合金额也读了（cost.md）；邮箱助手补上了 ChatGPT、Gemini 的账号（验证码复制到剪贴板，原来「做不了的」里的一条，mail.md「验证码」）。2026-12-01：Codex、Antigravity 的本次金额（原来「还没补的」第 4 条，cost.md「状态栏里的本次金额」）。2026-12-02：客户端更新加上了 Gemini 桌面 App（clients.md）；`cca agy app`、App 的账号页不再说「Gemini 账号没有桌面 App」，改说 cca 还不能按账号打开它（下面「做不了的」）。2026-12-11：Gemini 账号能按账号打开 Antigravity App 了（`cca agy app`、启动器「Antigravity 别名」、App 的账号页，4.0.22，desktop.md「Antigravity App」；原来「做不了的」第一条的一半，Google 的 Gemini App 还不能）。差异是怎么实现的（`Tool`、bash 的 `TOOL` 和 `tool xxx`）见 accounts.md「三种工具的差异」。
 
 ## 写新功能时
 - 先按三种工具想：要么三种都做，要么给 `Tool` 加能力开关（照 `has_app`、`has_api`、`has_usage`、`has_cost`，`_gui state` 的 `features`），做不了的那种 `FAIL_CODE=unsupported`，再在「做不了的」写一条。App、手机只看 `features`、`can` / `can_why`，不按工具名猜（gui-contract.md）
 - 测试三种都要有：Codex 的在回归 10f、Antigravity 的在 10f2（假 `agy` 是 `cca-test fake-agy`），Linux 上的在 `tests/linux.sh`
-- 文案：列工具的地方三种都列；只有一两种有的，写明另一种为什么没有（像「cca 还不能按账号打开 Gemini 桌面 App」）
+- 文案：列工具的地方三种都列；只有一两种有的，写明另一种为什么没有（像「Antigravity 没有快速模式」）
 - 再核对一遍的做法：`Tool`（`cli/src/core/tool.rs`）的开关；`cca` 里 `[ "$TOOL" = … ]`、`case "$TOOL"`、`FAIL_CODE=unsupported` 的分支；各份 docs/dev 和 PROTOCOL 的 `features` / `can_why`；漏写的文案 grep 只列了两种的写法（「Claude Code、Codex」「claude / codex」「Claude、ChatGPT」「Claude / Codex」「Claude、Codex」），去掉带 agy、Gemini、Antigravity 的行；PROTOCOL 里的 `cca [codex] …` 照它开头的约定也指 `cca agy …`
 
 ## 对照
@@ -26,7 +26,7 @@
 | `settings fix` | ✓ | ✗（TOML，见「做不了的」） | ✓（只去掉 `gcp` 一类） |
 | 挡住 `~/.cca` 里的凭证（`CCA_DIR_PRIVATE`，isolation.md） | ✓（`--add-dir`、`--disallowedTools`） | ✓（`-c` 定义、选中的权限配置，macOS、Linux 都加；扩展 `:workspace` 的再把 ~/.cca 本身写成只读；用户自己定了沙箱时不加、说一句） | ✓（`--settings` 的 `permissions`；终端里的命令也挡住，2026-11-29 在登录着的会话里核实） |
 | 出口检测、纯净度、DNS / WebRTC 泄露、不可用地区（各家自己的名单，network.md） | ✓（claude.ai 的 trace） | ✓（chatgpt.com） | ✓（www.cloudflare.com） |
-| 时区跟出口（账号的 Chrome、桌面 App 带出口的 `TZ`，`tz`，isolation.md） | ✓（Chrome、Claude App） | ✓（Chrome、ChatGPT App） | ✓（Chrome；没有桌面 App） |
+| 时区跟出口（账号的 Chrome、桌面 App 带出口的 `TZ`，`tz`，isolation.md） | ✓（Chrome、Claude App） | ✓（Chrome、ChatGPT App） | ✓（Chrome、Antigravity App） |
 | 模型检测（旗舰、次旗舰像不像要的那个系列，查「降智」：`fingerprint`，fingerprint.md；频率经 Team 共用、每天自动检测两次、检测完清理、阈值每种工具一个、这台设备上排队一个一个来，三种工具一样） | ✓（Fable、Opus；`--safe-mode`、不给工具、换成检测用的系统提示） | ✓（Astra、Sol；换成检测用的说明文件，关不掉的 `exec` 用过的回复不算） | ✓（Carbon、Neon；换不了系统提示、关不了工具：用过工具的回复不算；2026-12-05 真账号上跑通了） |
 | 查用量 | ✓（5 小时、本周、分模型） | ✓（5 小时、本周、重置次数） | ✓（几组额度） |
 | 每周用量统计（`usage_weeks`、用量统计页） | ✓ | ✓ | ✓（每组额度各记一份：`usage_weeks_groups`，usage.md） |
@@ -42,7 +42,7 @@
 | 没有公开价格的自动审查按哪个模型估算（`cca cost review`，cost.md「自动审查的等效模型」） | —（没有这种请求） | ✓（`codex-auto-review`，默认按 GPT-6 Luna） | —（没有这种请求） |
 | 设备统计（`devices`） | ✓ | ✓ | ✓（只有命令行会话） |
 | 网页版（`web`） | ✓ claude.ai | ✓ chatgpt.com | ✓ gemini.google.com |
-| 桌面 App 多开、启动器、程序坞整理 | ✓ | ✓ | ✗ |
+| 桌面 App 多开、启动器、程序坞整理 | ✓（Claude App） | ✓（ChatGPT App） | ✓（Antigravity App：它不认换登录的参数，cca 给每个账号一个自己的 HOME、把 `cca agy login` 的登录拷给它，后台的看守核对它的后台服务、它另开的浏览器走账号的出口；desktop.md「Antigravity App」。Google 的 Gemini App 还不能，见「做不了的」） |
 | Team 给的登录密码，登录时在账号的 Chrome 里自动填（`cca team password`，3.8.9 起，team.md「登录密码」） | —（登录不用密码：登录邮件里的链接） | ✓（`auth.openai.com`） | ✓（`accounts.google.com`；登录完的授权码也接住，不用贴） |
 | 邮箱助手（登录邮件转发到一个 Gmail，登录时 cca 认出来交出去） | ✓（登录链接：在账号的 Chrome 里打开） | ✓（验证码：复制到剪贴板，3.8.1 起；格式还没拿真实的邮件核对过） | ✓（同左，Google 发的） |
 | 远程会话（会话宿主、接入、手机） | ✓ | ✓ | ✓ |
@@ -81,9 +81,10 @@
 2. **拿真实的邮件核对邮箱助手的验证码规则**（3.8.1 起，mail.md「验证码」）：OpenAI、Google 的发件地址、标题、正文的说法是照公开的说明写的；头一回用时跑 `cca codex mail test` / `cca agy mail test`，不认的照真实的邮件改 `MAIL_RULES`。验证码只放进剪贴板，用户自己粘贴（cca 往网页里填的只有 Team 给的登录密码）
 3. **拿真的登录页核对自动填 Team 给的登录密码**（3.8.9 起，team.md「登录密码」）：Google 的邮箱页、密码页 2026-11-30 在真的页面上走过一遍（team.md「真的登录页上试过的」，照它改了三处）；还没试过的：OpenAI 的密码页、agy 登录完跳到的那一页上接授权码（要一次真的登录走到底）。头一回真用时看一遍，不对的照真的页面改 `fill.rs` 的 `decide`
 4. **拿真的 Codex、agy 核对本次金额**（2026-12-01 做好，cost.md「状态栏里的本次金额」）：Codex 的底栏加的几项（照 0.172 的程序写的；2026-12-02 用真的 0.172.0 起过：都认，上下文那两项画出来了，额度那两项要 ChatGPT 登录才画、还没看到）、notify 起的时候这一轮的会话记录写完了没有（结束时会再读一遍）只用假的 codex 测过；agy 的上下文、周额度、本次 2026-12-02 用真的 1.5.21 核对过（一句话的会话，cost.md「状态栏里的本次金额」Antigravity 那一条：`used_percentage` 就是 `/context` 的那个数，额度的桶名、`model` 的写法照实际的改了测试，本次和会话库对得上；agy 自己的 `cost` 订阅的账号不给），Claude、Orchestrator 模型时 `model` 的写法和状态栏刷新时会话库写好了没有也看过了（都写好了）；还没看过的：GPT 模型时 `model` 的写法（这个账号没有 GPT 的模型）
+5. **Antigravity App 剩下的**（4.0.22，desktop.md「Antigravity App」）：App 的设备标识（安装号、机器号）还没按账号固定；客户端更新里还没有它（它有自己的更新器）；代理另开的浏览器、App 里发消息还没在真账号上试过（2026-12-11 在真账号上走过打开、登录、出口，desktop.md）
 
 ## 做不了的（卡在上游或 cca 的规矩，条件变了再做）
-- **Gemini 账号的桌面 App 多开、启动器**：Antigravity 编辑器不认资料目录参数（`cca` 里 `agy_app_path` 那一段的注释），多开的实例会共用登录。Google 的 Gemini 桌面 App（`com.google.GeminiMacOS`，客户端更新里管它的更新，clients.md）不在沙盒里、带着 `keychain-access-groups`，登录多半存在钥匙串里，没看到按资料目录分开的办法（2026-12-02 只看了签名里的权限，没实测）。要等其中一个能按资料目录多开、登录也存在资料目录里（Claude App 多开只认 `--user-data-dir` 的规矩一样适用）；在那之前 `cca agy app` 和 App 的账号页说 cca 还不能按账号打开 Gemini 桌面 App，给网页版（`cca agy web`）和终端的用法
+- **Google 的 Gemini 桌面 App 按账号打开**：它（`com.google.GeminiMacOS`，客户端更新里管它的更新，clients.md）不在沙盒里、带着 `keychain-access-groups`，登录多半存在钥匙串里，没看到按资料目录分开的办法（2026-12-02 只看了签名里的权限，没实测）。要等它能按资料目录多开、登录也存在资料目录里（Claude App 多开只认 `--user-data-dir` 的规矩一样适用）。Gemini 账号的桌面 App 是 Antigravity App（4.0.22 起：它也不认换登录的参数，cca 给每个账号一个自己的 HOME，desktop.md「Antigravity App」）
 - **Antigravity 的第三方 API 账号**：`api_problems` 拒收对象，`AGY_INHERITED_RE` 挡着 `GEMINI_*`、`GOOGLE_API_KEY`。agy 要是只从环境变量读 key，就违反「密钥绝不进命令行和环境变量」：先核实它有没有像 Claude 的 `apiKeyHelper`、Codex 的 `auth.command` 那样从命令里拿 key 的办法，有才做
 - **Antigravity 记下的 key 经 Team 同步**：派生密钥要一个只有登录了这个账号的设备才知道的身份（`Tool.share_ident`：Claude 的 `accountUuid`、Codex 的 `chatgpt_user_id`）；agy 的登录文件里 cca 只读邮箱、不碰 token，没有这样的身份（presence.md）
 - **Antigravity 的重置额度**：Google 没有重置次数（`limit-resets` 回 `unsupported`）

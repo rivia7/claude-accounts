@@ -418,7 +418,6 @@ pub fn presence_scan_with(
             cli.push(list![num::round((now - since).max(0.0)), num::round((now - last).max(0.0))]);
         }
         let mut app = V::None;
-        // cca 不按账号打开 Gemini 的桌面 App
         let apid = app_proc_re(tool, &path::join(d, "desktop")).and_then(|pat| {
             let sorted = sorted_pids.get_or_insert_with(|| {
                 let mut all: Vec<i64> = procs.rows().iter().map(|(pid, _)| *pid).collect();
@@ -1498,6 +1497,8 @@ mod tests {
         assert!(!re.found(&cmd(&format!("{desk}2"))));
         assert!(!re.found(&cmd("/nonexistent/acct (1)/aXb+c#d~e&f/desktop")), "点不是通配符");
         assert!(!re.found(&format!("/usr/bin/other --user-data-dir={desk}")));
-        assert!(app_proc_re(crate::core::tool::agy(), desk).is_none());
+        let agy = app_proc_re(crate::core::tool::agy(), desk).unwrap();
+        assert!(agy.found(&format!("/Applications/Antigravity.app/Contents/MacOS/Antigravity --user-data-dir={desk}")));
+        assert!(!agy.found(&format!("/Applications/Antigravity.app/Contents/Resources/bin/language_server --user-data-dir={desk}")));
     }
 }
