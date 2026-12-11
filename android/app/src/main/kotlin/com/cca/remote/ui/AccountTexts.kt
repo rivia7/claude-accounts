@@ -9,6 +9,7 @@ import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.AccountUsage
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostProblem
+import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.ModelWindow
 import com.cca.remote.kit.ResetCredits
 import com.cca.remote.kit.UsageText
@@ -424,3 +425,48 @@ fun Texts.fingerprintThresholdChoice(p: Int, default: Int): String = if (p == de
 
 /** 菜单里「模型检测的阈值」下面那一行：这几种工具现在各是多少（「Claude 60%、ChatGPT 70%」） */
 fun Texts.fingerprintThresholdNow(t: HostFpThreshold, tools: List<String>): String = tools.joinToString("、") { toolName(it) + " " + t.percent(it) + "%" }
+
+// ---- 会话限制（宿主的 session_limits，远程管理的菜单里改；Mac App 设置里的「会话限制」）
+
+/** 一项的名字，后面接选项（Mac 的 Texts.sessionLimitLabel） */
+fun Texts.sessionLimitLabel(key: String, window: Int?): String {
+    val w = window?.let { " $it 秒" } ?: "一段时间"
+    return when (key) {
+        "max" -> "单账号同时运行的会话"
+        "gap" -> "同一账号两次启动至少隔"
+        "acct" -> "单账号" + w + "内启动的会话"
+        else -> "所有官方账号" + w + "内启动的会话"
+    }
+}
+
+/** 一个选项：0 是不限（gap 是不用隔），默认的那一项后面写「（默认）」（Mac 的 Texts.sessionLimitChoice） */
+fun Texts.sessionLimitChoice(key: String, n: Int, default: Int): String {
+    val s = when {
+        key == "gap" && n == 0 -> "不用隔"
+        n == 0 -> "不限"
+        key == "gap" -> "$n 秒"
+        else -> "最多 $n 个"
+    }
+    return if (n == default) s + "（默认）" else s
+}
+
+/** 一项设成 n 是什么样（和电脑上的 cca 改完说的一样：session/limit.rs 的 describe；window 没给时照 cca 默认的窗口） */
+fun Texts.sessionLimitSaid(key: String, n: Int, window: Int?): String {
+    val w = window ?: if (key == "burst") 10 else 60
+    return when {
+        key == "max" && n == 0 -> "单账号同时运行的会话不限个数"
+        key == "max" -> "单账号同时运行的会话最多 $n 个"
+        key == "gap" && n == 0 -> "同一账号两次启动会话不用隔"
+        key == "gap" -> "同一账号两次启动会话至少隔 $n 秒"
+        key == "acct" && n == 0 -> "单账号 $w 秒内启动的会话不限个数"
+        key == "acct" -> "单账号 $w 秒内最多启动 $n 个会话"
+        n == 0 -> "所有官方账号 $w 秒内启动的会话不限个数"
+        else -> "所有官方账号 $w 秒内最多启动 $n 个会话"
+    }
+}
+
+/** 菜单里「会话限制」下面那一行：单账号同时最多几个（「单账号同时最多 10 个会话」） */
+fun Texts.sessionLimitsNow(l: HostSessionLimits): String {
+    val m = l.items["max"] ?: return "官方账号启动会话的限制"
+    return if (m.value == 0) "单账号同时运行的会话不限个数" else "单账号同时最多 " + m.value + " 个会话"
+}

@@ -52,6 +52,14 @@
         "agy": 60
       }
     },
+    "session_limits": {
+      "max": {"value": 5, "default": 10, "max": 99, "choices": [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50]},
+      "gap": {"value": 3, "default": 3, "max": 60, "choices": [0, 1, 2, 3, 5, 10, 15, 30]},
+      "acct": {"value": 7, "default": 3, "max": 99, "choices": [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20], "window": 60},
+      "burst": {"value": 0, "default": 4, "max": 99, "choices": [0, 2, 3, 4, 5, 6, 8, 10, 15, 20], "window": 10},
+      "global": {"value": 12, "default": 12, "max": 999, "choices": [0, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100], "window": 60},
+      "later": {"value": 1, "default": 1}
+    },
     "cost_review": {
       "model": "codex-auto-review",
       "as": "gpt-6-luna",

@@ -1,6 +1,6 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
@@ -104,6 +104,8 @@ enum Op {
     Fingerprint { account: String },
     /// 模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`）：工具、百分之几（fingerprint/threshold.rs 的 MIN～MAX）
     FpThreshold { tool: String, pct: i64 },
+    /// 官方账号的会话限制（`cca session-limits 项 数`，4.0.22 起）：哪一项（session/limit.rs 的 KNOBS）、设成多少（0～它的 max，0 是不限）
+    SessionLimit { key: &'static str, value: i64 },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
     /// 领队的账号要是这个配对看得到的
     SwarmBoard { swarm: String, since: i64, entry: Option<i64> },
@@ -113,7 +115,7 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete","s":单子的编号}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -166,6 +168,10 @@ impl Op {
             "fp_threshold" => {
                 use crate::cmd::fingerprint::threshold::{MAX, MIN};
                 Op::FpThreshold { tool: tool()??, pct: d.get("p")?.as_int().filter(|p| (MIN..=MAX).contains(p))? }
+            }
+            "session_limit" => {
+                let k = crate::cmd::session::limit::knob(&d.str("i")?)?;
+                Op::SessionLimit { key: k.key, value: d.get("x")?.as_int().filter(|x| (0..=k.max).contains(x))? }
             }
             "team_alias_all" => {
                 let opt = |k: &str| match val(k) {
@@ -252,6 +258,7 @@ impl Op {
             Op::Reset { .. } => "重置额度",
             Op::Fingerprint { .. } => "模型检测",
             Op::FpThreshold { .. } => "改模型检测的阈值",
+            Op::SessionLimit { .. } => "改会话限制",
             Op::SwarmBoard { .. } => "看协作的看板",
             Op::SwarmRoute { set: None, reset: false } => "看判别器的偏好表",
             Op::SwarmRoute { .. } => "改判别器的偏好表",
@@ -414,6 +421,7 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
             (vec![cca(x.tool.name, &["fingerprint", &x.key, "--json"])], None)
         }
         Op::FpThreshold { tool, pct } => (vec![cca(tool, &["fingerprint", "threshold", &pct.to_string()])], None),
+        Op::SessionLimit { key, value } => (vec![cca("claude", &["session-limits", key, &value.to_string()])], None),
         // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
         Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),
     })
@@ -725,7 +733,13 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
         // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）
         if let (
-            Op::CostLine(_) | Op::Inline(_) | Op::Lan(_) | Op::CostReview(_) | Op::TeamDropped { .. } | Op::FpThreshold { .. },
+            Op::CostLine(_)
+            | Op::Inline(_)
+            | Op::Lan(_)
+            | Op::CostReview(_)
+            | Op::TeamDropped { .. }
+            | Op::FpThreshold { .. }
+            | Op::SessionLimit { .. },
             Some(msg),
         ) = (op, &said.done)
         {
@@ -949,6 +963,23 @@ mod tests {
             r#"{"v":1,"op":"fp_threshold","p":70}"#,
         ] {
             assert_eq!(op(bad), None, "阈值不在 1～99、不是整数，工具不认得、没说：{bad}");
+        }
+        assert_eq!(op(r#"{"v":1,"op":"session_limit","i":"max","x":5}"#), Some(Op::SessionLimit { key: "max", value: 5 }));
+        assert_eq!(op(r#"{"v":1,"op":"session_limit","i":"global","x":0}"#), Some(Op::SessionLimit { key: "global", value: 0 }));
+        assert_eq!(
+            op(r#"{"v":1,"op":"session_limit","i":"global","x":999}"#),
+            Some(Op::SessionLimit { key: "global", value: 999 })
+        );
+        for bad in [
+            r#"{"v":1,"op":"session_limit","i":"max","x":100}"#,
+            r#"{"v":1,"op":"session_limit","i":"gap","x":61}"#,
+            r#"{"v":1,"op":"session_limit","i":"max","x":-1}"#,
+            r#"{"v":1,"op":"session_limit","i":"max","x":"5"}"#,
+            r#"{"v":1,"op":"session_limit","i":"smooth","x":1}"#,
+            r#"{"v":1,"op":"session_limit","x":5}"#,
+            r#"{"v":1,"op":"session_limit","i":"max"}"#,
+        ] {
+            assert_eq!(op(bad), None, "超出这一项的范围、不是整数，项不认得（不能调的不认）、没说：{bad}");
         }
         assert_eq!(op(&format!(r#"{{"v":1,"op":"reset","a":"{a}"}}"#)), Some(Op::Reset { account: a.into(), granted: false }));
         assert_eq!(

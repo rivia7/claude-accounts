@@ -807,13 +807,14 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 记着的在 `~/.cca/remote/status.json`（600）：`{"v":1,"pids":{配对编号:{"sum","put","old","noted"}}}`，`noted` 是推过的“用完了”
   （`{账号编号/窗口: 这一轮的时间}`）；没有邮箱、名字。配对表里没有了的配对下一轮忘掉
 
-**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"off"?,"at"}`
+**明文**（v1，紧凑的 JSON；手机不认的项不管，样子不对的账号丢掉）：`{"v":1,"machine","cca"?,"update"?,"remote"?,"allow"?,"manage"?,"cost_line"?,"cost_review"?,"fp_threshold"?,"session_limits"?,"problems"?,"accounts":[…],"more"?,"weeks"?,"cost"?,"team"?,"off"?,"at"}`
 - `machine`：和会话的说明里的一样（短主机名，`peers::machine_name`）；`at`：放的时间；`off`：不让接入了（`accounts` 是空的）
 - 这台电脑的几样（`host_of`；少放账号时照样带着）：`cca`（cca 的版本）、`update`（有新版本：下面「电脑那头另查的」）、`android`（Android 上的 App 最近一次改动的那一版：cca 的 `ANDROID_APP`，只给不比这台的 cca 新的正式公开版，`android_of`；Android 的 App 比它旧时提示有新版本，docs/dev/android.md「新版本的提示」；iPhone 不看它）、`remote`（「远程会话」的开关：之后启动的会话放不放进
   会话宿主）、`allow`（这台手机在这台电脑上：`control` 能操作、`view` 只看）、`manage`（`true`：这台电脑让这台手机远程管理，launch.md「远程管理」；没让时不写）、`cost_line`（「状态栏里显示本次金额」的开关，PROTOCOL 2.2 的
   `config.cost_line`：远程管理的「⋯」里开关它，docs/dev/cost.md「状态栏里的本次金额」；旧版的 cca 不给）、`cost_review`（Codex 的自动审查按哪个模型的价格折算，PROTOCOL 2.2 的
   `config.cost_review` 原样：`{model, as, default, choices}`；远程管理的「⋯」里换它，docs/dev/cost.md「自动审查的等效模型」；旧版的 cca 不给）、`fp_threshold`（3.9.20 起，模型检测的阈值，PROTOCOL 2.2 的 `config.fingerprint_threshold`：
-  `{default, choices, tools}`；给所有手机：账号页「模型检测」照它说阈值，能远程管理的在「⋯」里改它，fingerprint.md「阈值」；旧版的 cca 不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
+  `{default, choices, tools}`；给所有手机：账号页「模型检测」照它说阈值，能远程管理的在「⋯」里改它，fingerprint.md「阈值」；旧版的 cca 不给）、`session_limits`（4.0.22 起，官方账号的会话限制，PROTOCOL 2.2 的
+  `config.session_limits` 原样：每一项 `{value, default, max, choices, window?}`；能远程管理的在「⋯」里改它，usage.md「命令行会话登记」；旧版的 cca 不给）、`problems`（Mac App 页顶的那几条提示，`[{code, tool?, items?}]`，先后照 Mac 的 `TopBanners`：
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号

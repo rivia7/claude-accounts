@@ -319,6 +319,16 @@ if let st = v["status"] as? [String: Any] {
     check(HostFpThreshold(json: ["default": 0, "choices": "x"])?.defaultValue == 60 && HostFpThreshold(json: ["default": 0])?.choices == []
           && HostFpThreshold(json: "x") == nil && HostFpThreshold(json: nil) == nil,
           "模型检测的阈值：默认的不像样时照 60；不是对象的不认（旧版的宿主不给：菜单里没有这一项）")
+    let sl = s?.sessionLimits
+    check(sl?.shown == ["max", "gap", "acct"] && sl?.items["max"] == HostSessionLimits.Item(value: 5, defaultValue: 10, max: 99, choices: [0, 5, 10])
+          && sl?.items["gap"] == HostSessionLimits.Item(value: 3, defaultValue: 3, max: 60, choices: [0, 3])
+          && sl?.items["acct"] == HostSessionLimits.Item(value: 99, defaultValue: 3, max: 99, choices: [3], window: 60)
+          && sl?.items["acct"]?.options(current: 7) == [3, 7] && sl?.items["max"]?.options(current: 5) == [0, 5, 10],
+          "会话限制（认得的几项照先后；现在的、默认的不是整数的整项不要，超出范围的照范围收，不在范围里的、重复的、不是整数的选项不要，不认得的项不要）：\(String(describing: sl))")
+    check(HostSessionLimits(json: "x") == nil && HostSessionLimits(json: [String: Any]()) == nil && HostSessionLimits(json: ["later": ["value": 1, "default": 1]]) == nil
+          && HostSessionLimits(json: ["max": ["value": 5, "default": 10, "max": 5000]])?.items["max"]?.max == 999
+          && HostSessionLimits(json: ["gap": ["value": -2, "default": 3, "max": 60, "window": 0]])?.items["gap"] == HostSessionLimits.Item(value: 0, defaultValue: 3, max: 60, choices: []),
+          "会话限制：不是对象的、一项都认不出的不认（旧版的宿主不给：菜单里没有这一项）；最大的不超过 999，负数照 0，窗口不是正数的不要")
     if let c = first?.cost {
         check(c.weeks.map(\.cents) == [0, 1250, 4800, 483] && c.weeks.map(\.partial) == [true, true, false, false]
               && c.weeks.map(\.current) == [false, false, false, true] && c.weeks.last?.endEpoch == we && c.weeks[2].startEpoch == we - 288 * 3600
@@ -498,7 +508,7 @@ if let st = v["status"] as? [String: Any] {
           "放不下时不带折合金额、每周用量：\(String(describing: lean?.costLeftOut))")
     check(lean?.ccaVersion == wm["cca"] as? String && lean?.update == wm["update"] as? String && lean?.remoteOn == true && lean?.allow == "view"
           && lean?.problems.count == 5 && lean?.costLine == true && lean?.costReview != nil && lean?.costReview == s?.costReview
-          && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold,
+          && lean?.fpThreshold != nil && lean?.fpThreshold == s?.fpThreshold && lean?.sessionLimits != nil && lean?.sessionLimits == s?.sessionLimits,
           "放不下时那台电脑那几样照样带着")
     check(statusOpen(statusKeys(p), pid: st["other_pid"] as? String ?? "", st["blob"], age: 0, received: now) == nil, "配对编号不对解不开")
     for bad in ["forged", "dir", "note", "v2"] {
@@ -729,6 +739,12 @@ check(mp(.fpThreshold(tool: "claude", percent: 70)) == #"{"v":1,"op":"fp_thresho
       && mp(.fpThreshold(tool: "codex", percent: 0)) == nil && mp(.fpThreshold(tool: "codex", percent: 100)) == nil
       && mp(.fpThreshold(tool: "gemini", percent: 60)) == nil,
       "MANAGE：改模型检测的阈值（工具不认得、不在 1～99 的不发）")
+check(mp(.sessionLimit(key: "max", value: 5)) == #"{"v":1,"op":"session_limit","i":"max","x":5}"#
+      && mp(.sessionLimit(key: "global", value: 0)) == #"{"v":1,"op":"session_limit","i":"global","x":0}"#
+      && mp(.sessionLimit(key: "global", value: 999)) == #"{"v":1,"op":"session_limit","i":"global","x":999}"#
+      && mp(.sessionLimit(key: "max", value: -1)) == nil && mp(.sessionLimit(key: "max", value: 1000)) == nil
+      && mp(.sessionLimit(key: "smooth", value: 1)) == nil && mp(.sessionLimit(key: "", value: 1)) == nil,
+      "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）")
 // 多账号协作的看板、判别器的偏好表（Board.swift；辅助程序 ops.rs 的 Op::parse、swarm_reply）
 let swid = "0123456789abcdef"
 check(mp(.swarmBoard(swarm: swid, since: nil, entry: nil)) == #"{"v":1,"op":"swarm_board","w":"0123456789abcdef"}"#

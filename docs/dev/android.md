@@ -307,6 +307,9 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 电脑「⋯」里的「模型检测的阈值」（照 iPhone 3.9.20；`ManageOp.FpThreshold`，宿主给了 `fp_threshold` 才有）：点开是这台手机看得到账号的那几种工具（`MachineMenu.thresholdTools`），
   再点开是能选的百分比（`HostFpThreshold.options`，默认的注明），选了请电脑改，cca 说的那一句照说（改好了、改回默认了、本来就是）；改了以后已有的结论照新的阈值说（电脑上的 cca 重判，
   演示的 `DemoTweaks.rejudge`）。iPhone 是子菜单里每种工具一个 Picker，这边和「Codex 自动审查的等效模型」一样在同一个菜单里换一层（`fpPage`）
+- 电脑「⋯」里的「会话限制」（照 iPhone 4.0.22；`ManageOp.SessionLimit`，宿主给了 `session_limits` 才有）：点开是那几项（`HostSessionLimits.shown`，下面一行是现在的），
+  再点开是能选的几档（`Item.options`，默认的注明，0 是不限），选了请电脑改（`cca session-limits 项 数`），cca 说的那一句照说（改好了、改回默认了、本来就是）；
+  iPhone 是子菜单里每一项一个 Picker，这边同样在同一个菜单里换一层（`limitPage`）；演示的照 `DemoTweaks.limitsDoc` 给、照改
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
   远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
 - 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；

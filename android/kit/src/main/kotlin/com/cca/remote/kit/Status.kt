@@ -859,6 +859,11 @@ data class HostStatus(
      */
     val fpThreshold: HostFpThreshold?,
     /**
+     * 那台电脑上官方账号的会话限制（PROTOCOL 2.2 的 config.session_limits，cca 4.0.22 起）：远程管理的菜单里改它；旧版的宿主不给是 null
+     * （不放这一项）
+     */
+    val sessionLimits: HostSessionLimits? = null,
+    /**
      * 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.kt）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放
      * 「判别器…」）
      */
@@ -911,6 +916,7 @@ data class HostStatus(
                 costLine = jsonBool(j["cost_line"]),
                 costReview = HostCostReview.fromJson(j["cost_review"]),
                 fpThreshold = HostFpThreshold.fromJson(j["fp_threshold"]),
+                sessionLimits = HostSessionLimits.fromJson(j["session_limits"]),
                 swarm = maxOf(jsonInt(j["swarm"]) ?: 0L, 0L),
                 problems = (jsonArray(j["problems"]) ?: emptyList()).take(8).mapNotNull { HostProblem.fromJson(it) },
                 at = finiteNumber(j["at"]) ?: 0.0,
@@ -954,6 +960,65 @@ data class HostFpThreshold(
                 ManageOp.threshold(now[t])?.let { tools[t] = it }
             }
             return HostFpThreshold(ManageOp.threshold(d["default"]) ?: 60, picks.distinct().sorted(), tools)
+        }
+    }
+}
+
+/**
+ * 那台电脑上官方账号的会话限制（宿主的 session_limits，同 PROTOCOL 2.2 的 config.session_limits）：三种工具的官方账号启动会话时照它限制
+ * （第三方 API 账号不限）。每一项现在的、默认的、能设的最大的、给选的几档，0 是不限（gap 是不用隔）。远程管理的菜单里改它（ManageOp.SessionLimit）
+ */
+data class HostSessionLimits(
+    /** 电脑给了的、认得的几项（坏掉的那一项不要） */
+    val items: Map<String, Item>,
+) {
+    data class Item(
+        val value: Int,
+        val defaultValue: Int,
+        /** 能设的最大的（最小是 0；不超过 ManageOp.sessionLimitRange） */
+        val max: Int,
+        /** 能选的（从小到大，都在 0..max 里） */
+        val choices: List<Int>,
+        /** 按时间窗口算的那几项：窗口多长（秒，1 秒到一天）；别的是 null */
+        val window: Int? = null,
+    ) {
+        /** 菜单里给选的：电脑给的，加上现在的（在电脑上改成了别的数时） */
+        fun options(current: Int): List<Int> = (choices + current).distinct().sorted()
+
+        companion object {
+            /** 最多认几个选项 */
+            const val choicesMax = 64
+
+            /** 现在的、默认的不是整数时整项不要；超出范围的照范围收，不在范围里的、重复的选项不要 */
+            fun fromJson(json: Any?): Item? {
+                val d = jsonObject(json) ?: return null
+                val v = jsonInt(d["value"]) ?: return null
+                val def = jsonInt(d["default"]) ?: return null
+                val hi = (jsonInt(d["max"]) ?: maxOf(v, def)).coerceIn(0L, ManageOp.sessionLimitRange.last.toLong())
+                val picks = (jsonArray(d["choices"]) ?: emptyList()).take(choicesMax).mapNotNull { jsonInt(it) }.filter { it in 0L..hi }
+                return Item(
+                    v.coerceIn(0L, hi).toInt(), def.coerceIn(0L, hi).toInt(), hi.toInt(), picks.distinct().sorted().map { it.toInt() },
+                    jsonInt(d["window"])?.takeIf { it in 1L..86_400L }?.toInt(),
+                )
+            }
+        }
+    }
+
+    /** 给了的几项，照 keys 的先后 */
+    val shown: List<String> get() = keys.filter { it in items }
+
+    companion object {
+        /** 认得的几项，先后是菜单里列的先后（和电脑上 cca 的 KNOBS、Mac App 的设置一样） */
+        val keys = listOf("max", "gap", "acct", "burst", "global")
+
+        /** 不是对象的、一项都认不出的是 null（旧版的宿主不给：菜单里没有这一项） */
+        fun fromJson(json: Any?): HostSessionLimits? {
+            val d = jsonObject(json) ?: return null
+            val items = LinkedHashMap<String, Item>()
+            for (k in keys) {
+                Item.fromJson(d[k])?.let { items[k] = it }
+            }
+            return if (items.isEmpty()) null else HostSessionLimits(items)
         }
     }
 }

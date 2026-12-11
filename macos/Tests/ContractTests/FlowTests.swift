@@ -116,6 +116,14 @@ func flowProtocolTests() async {
               && thr?.choices.first == 30 && thr?.choices.last == 95 && thr.map { $0.options(current: 62).contains(62) && $0.options(current: 60) == $0.choices } == true
               && Texts.fingerprintThresholdChoice(60, default: 60) == "60%（默认）" && Texts.fingerprintThresholdChoice(70, default: 60) == "70%"
               && Texts.fingerprintThresholdLabel(.codex) == "ChatGPT 的阈值")
+        let lim = s.config?.sessionLimits
+        check("config.session_limits：认得的五项照 cca 的先后、不认得的不要；选项照 choices、现在的不在里面也列上，0 说不限（gap 说不用隔），默认的注明",
+              lim?.keys == [.max, .gap, .acct, .burst, .global] && lim?.items[.max]?.value == 5 && lim?.items[.max]?.defaultValue == 10
+              && lim?.items[.burst]?.value == 0 && lim?.items[.acct]?.window == 60 && lim?.items[.burst]?.window == 10 && lim?.items[.max]?.window == nil
+              && lim?.items[.acct].map { $0.options(current: 7).contains(7) && $0.options(current: 3) == $0.choices } == true
+              && Texts.sessionLimitChoice(.max, 0, default: 10) == "不限" && Texts.sessionLimitChoice(.gap, 0, default: 3) == "不用隔"
+              && Texts.sessionLimitChoice(.max, 10, default: 10) == "最多 10 个（默认）" && Texts.sessionLimitChoice(.gap, 5, default: 3) == "5 秒"
+              && Texts.sessionLimitLabel(.burst, window: 10) == "所有官方账号 10 秒内启动的会话" && Texts.sessionLimitLabel(.max, window: nil) == "单账号同时运行的会话")
         check("最下面那一行：多久以前在哪台设备上（自动）检测的，2 小时内检测过的说几点以后可以再检测（cca 给的 next_epoch，App 不自己算）",
               bob.map { Texts.fingerprintFooter($0, now: 1794038400 + 180, calendar: utc) } == "3 分钟前在 mini 上检测，10:00 以后可以再检测"
               && erin?.fingerprint.map { Texts.fingerprintFooter($0, now: 1794042100, calendar: utc) } == "6 天前在 air 上自动检测"

@@ -29,7 +29,7 @@
 |---|---|---|
 | 数据 | 本机的 cca（PROTOCOL：`_gui state`、`usage`、`live`、`remote list`……），App 自己定时查 | 配对的电脑放上来的账号状态（变了才放，没变的隔半小时）和会话的说明；跑不了 cca，在前台、没在看终端时 15 秒取一次（Mac 只在「远程会话」页看得见时 15 秒查一次） |
 | 页 | 总览、每个账号一页、用量统计、折合金额、节点分流、远程会话、共享与同步、客户端更新；菜单栏、设置、教程和提示卡片 | 总览（点进去是账号页）、用量统计、折合金额、远程会话、共享与同步；设置、配对、教程和提示卡片 |
-| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值 |
+| 操作 | 加、删、改账号，登录，打开 App 和网页版，终端，重置额度，API key，线路，Team，模板…… | 接入（操作 / 只看）、远程启动（会话列表、账号页）、结束会话（能操作的）、扫码配对、取消配对；电脑允许远程管理时请它刷新用量、统计折合金额、开关远程会话和状态栏里的本次金额、改别名、恢复默认别名、调整顺序、重置额度、检测模型、改模型检测的阈值、改会话限制 |
 
 ### 两边都有的页，iOS 差的
 - 总览
@@ -559,7 +559,7 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   `same`、`locked`，最多 8 个）：能改回的那几个 Team 给的别名，只有能远程管理的手机拿得到（remote.md「手机上的账号」）
 - App（`AppModel` 的「远程管理」一节、`Views/ManageViews.swift`）：让这台手机远程管理的电脑（`manageable`：账号的状态里的 `manage` 或者启动器说明里的 `m`）上才有这些按钮：
   总览、远程会话两页那台电脑一组的标题右边「⋯」（`MachineMenu`：刷新用量（这台手机看得到的这台电脑上的账号）、统计折合金额、调整这个工具的账号的顺序（总览上；这个工具有两个以上的账号、
-  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、终端里启动的会话也用普通屏幕 / 照工具自己的设置、打开 / 关闭局域网直连（这两样：账号的状态里有 `inline`、`lan` 的电脑）、在状态栏里显示 / 关掉状态栏里的本次金额、上下文和额度（账号的状态里有 `cost_line` 的电脑；副标题说自己设置过状态栏的工具不加）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑）、模型检测的阈值（这台手机看得到账号的工具各一个子菜单，选项照那台电脑给的 `choices` 再加上现在的；账号的状态里有 `fp_threshold` 的电脑）、判别器…（多账号协作的偏好表；账号的状态里的 `swarm` 是 1 以上的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
+  账号都放上来了时）、恢复默认别名…（有账号带着 `teamAliases` 时：这台手机看得到的账号一起改回）、打开 / 关闭远程会话、终端里启动的会话也用普通屏幕 / 照工具自己的设置、打开 / 关闭局域网直连（这两样：账号的状态里有 `inline`、`lan` 的电脑）、在状态栏里显示 / 关掉状态栏里的本次金额、上下文和额度（账号的状态里有 `cost_line` 的电脑；副标题说自己设置过状态栏的工具不加）、Codex 自动审查的等效模型（子菜单，选项照那台电脑给的；账号的状态里有 `cost_review` 的电脑）、模型检测的阈值（这台手机看得到账号的工具各一个子菜单，选项照那台电脑给的 `choices` 再加上现在的；账号的状态里有 `fp_threshold` 的电脑）、会话限制（每一项一个子菜单，选项照那台电脑给的 `choices` 再加上现在的，0 是不限；账号的状态里有 `session_limits` 的电脑）、判别器…（多账号协作的偏好表；账号的状态里的 `swarm` 是 1 以上的电脑））；账号页名字右边改别名的笔（弹出输入框，留空则去掉别名）、「网络出口」下面「时区跟出口」的开关（账号的状态里有 `tz` 的账号：电脑上的官方账号；等回话时先显示要改成的样子）、「用量」右边「刷新用量」（只查这一个；第三方 API 的没有）、
 「模型检测」右边「检测模型」（账号的状态里有 `fp_can` 的账号；正在检测、排着队、2 小时内检测过时灰着；一个账号要几分钟，电脑上别的账号在检测时还要排队：电脑回「开始做了」以后这一节写着「正在检测」（电脑放上来的 `fpb` 说排着队时写「排队等待检测」），直到账号的状态里来了更新的结论，最多 30 分钟）、
   ChatGPT 的账号还能重置时那一行右边「重置额度…」、「折合金额」右边「刷新」（`ManageAction`）；账号带着 `teamAliases` 时名字右边的笔换成菜单（「改别名…」、「恢复默认别名」：一个 Team 时直接改回，
   几个时选用哪个 Team 给的，下面写着别名、现在就是的打勾：`AliasResetItems`）；折合金额页的「刷新」（请各台能管理的电脑一起）；远程会话页那台电脑「远程会话」的开关关着时
@@ -584,14 +584,14 @@ MANAGE 的样子和回话，`tests/kit/phone.rs` 的 `a_phone_manages_the_host` 
   还不能删除时是「移出账号列表」（2026-12-08 起，和 Mac App 一样；Android 一样）。电脑说 `no_account`（Team 又给回来了、在电脑上定过了）：App 刷新
 - 调整顺序（`ReorderSheet`）：订阅的账号、第三方 API 分两节，各节里拖（Mac 侧栏也是这样分的）；没改的点不了「完成」；电脑那头只排这台手机看得到的这几个，看不到的在账号表里的位置不动。
   少放了账号（`more`）时不给排：排出来的不是全部，电脑会说 `changed`
-- 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名、检测模型（和真的 cca 一样一台电脑上一个一个来：前面有在检测的先排着队，每个 20 秒、中间隔 5 秒，做完换成两个系列都正常的结论）、模型检测的阈值（改了以后已有的结论照新的阈值说）照着改演示数据（`DemoTweaks`），
+- 演示模式：工作室的 Mac mini 让这台手机远程管理（MacBook Air 没让：上面没有这些按钮），800 毫秒左右回话；改别名、调整顺序、开关远程会话和状态栏里的本次金额、换自动审查的等效模型、重置额度、恢复默认别名、检测模型（和真的 cca 一样一台电脑上一个一个来：前面有在检测的先排着队，每个 20 秒、中间隔 5 秒，做完换成两个系列都正常的结论）、模型检测的阈值（改了以后已有的结论照新的阈值说）、会话限制照着改演示数据（`DemoTweaks`），
   只有「个人」（ChatGPT）能重置，问过同意以后重置，再重置是没有机会了；两个账号带着 Team 给的别名（一个在两个 Team 里都有），一起恢复照真的 cca 先问再改；
   「备用」是书房组不再给了的（`dropped`，能删除）：删除照真的 cca 先问再从列表里拿掉，保留去掉那一块
-- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped`（`del`）和 `ManageOp.teamDropped`（删除、同意了带 `g`、保留、移出）、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要；在哪台设备上、自动的、几点以后能再检测；比例、阈值，不在范围里的不要）、`fpb`（`queued`）、`fp_can` 和 `ManageOp.fingerprint`、那台电脑的 `fp_threshold`（不在 1～99 的档、不认识的工具丢掉，没有的照默认）和 `ManageOp.fpThreshold`（不认识的工具、不在 1～99 的不发））；
-  `ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold …`；
+- 测试：`ios/Tests/KitTests`（`ManageOp` 出的 JSON、不合的不发、`ManageResult.parse` 的几种（做了带的那句、同意带的编号）、说明里的 `launch` / `m`、账号的 `team_aliases`、那台电脑的 `cost_review`、账号的 `tz` 和 `ManageOp.exitTz`、账号的 `dropped`（`del`）和 `ManageOp.teamDropped`（删除、同意了带 `g`、保留、移出）、账号的 `fp`（不认识的结论当没检测成、数截到 0～99、清理、重复和没有系列的丢掉、日期不对的不要；在哪台设备上、自动的、几点以后能再检测；比例、阈值，不在范围里的不要）、`fpb`（`queued`）、`fp_can` 和 `ManageOp.fingerprint`、那台电脑的 `fp_threshold`（不在 1～99 的档、不认识的工具丢掉，没有的照默认）和 `ManageOp.fpThreshold`（不认识的工具、不在 1～99 的不发）、那台电脑的 `session_limits`（不认识的项、坏掉的项丢掉，超出范围的照范围收）和 `ManageOp.sessionLimit`（不认识的项、不在 0～999 的不发））；
+  `ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|exit_tz|team_alias|team_alias_all|reorder|reset|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit …`；
   `tests/ios_kit.rs` 的 `a_phone_manages_the_host`（真的服务器、真的启动器，cca 是假的 `MANAGE_CCA`：只让远程管理的说明、再开远程启动的、查用量、改别名（两头的空白去掉）、
   重置额度先问再带同意、Team 不再给的账号（`dropped` 带着 `del`；移出、保留，删除先问再带同意、做完说的那句）、Team 锁定的别名照 cca 说的那句、恢复默认别名（两个 Team 给的别名、改回后加入的那个、不认识的编号）、一起恢复（没说优先哪个、先问再带编号、做完了的那句）、
-  检测模型（那台机器运行 `cca fingerprint 账号 --json`）、改模型检测的阈值（`cca codex fingerprint threshold 70`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
+  检测模型（那台机器运行 `cca fingerprint 账号 --json`）、改模型检测的阈值（`cca codex fingerprint threshold 70`）、改会话限制（`cca session-limits max 5`）、关掉远程管理以后 `denied`）；截图 `account-manage`、`manage-ask`、`reorder`、`list-manage`、`alias-teams`（一起恢复前问优先哪个 Team）、`alias-ask`（照电脑列出的单子问）。
   没测的：真机上点、真的 cca 经启动器跑这几条命令（LaunchAgent 的环境）、「⋯」菜单里点（模拟器里注入不了触摸）
 
 ## 推送

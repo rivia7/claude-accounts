@@ -130,6 +130,12 @@ final class DemoBackend: Backend {
             guard before != p else { return .done(text: "\(Texts.toolName(tool)) 的阈值本来就是 \(p)%") }
             tweaks.fpThreshold[key] = p == 60 ? nil : p
             return .done(text: (p == 60 ? "已改回默认" : "已改好") + "：\(Texts.toolName(tool)) 的回答像要的模型的比例不到 \(p)% 算疑似降智，已有的结果也照这个说")
+        case .sessionLimit(let k, let n):
+            // 和真的 cca 一样说一句（改回默认的说「已改回默认」，本来就是的只说「本来就是」）
+            let key = peer.pid + "|" + k, d = DemoTweaks.limitDefaults[k] ?? 0, before = tweaks.sessionLimits[key] ?? d
+            guard before != n else { return .done(text: "本来就是：" + Texts.sessionLimitSaid(k, n, window: nil)) }
+            tweaks.sessionLimits[key] = n == d ? nil : n
+            return .done(text: (n == d ? "已改回默认" : "已改好") + "：" + Texts.sessionLimitSaid(k, n, window: nil))
         case .rename(let a, let alias):
             let t = ManageOp.trimmed(alias)
             tweaks.names[a] = t.isEmpty ? nil : t
@@ -448,6 +454,7 @@ enum DemoAccounts {
             doc["cost_line"] = tweaks.costLine[pid] ?? true
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
+            doc["session_limits"] = tweaks.limitsDoc(pid)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
         default:
@@ -861,6 +868,8 @@ struct DemoTweaks {
     var fingerprint: [String: Double] = [:]
     /// 模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）
     var fpThreshold: [String: Int] = [:]
+    /// 会话限制（电脑|项 → 数；没改过的是 cca 默认的）
+    var sessionLimits: [String: Int] = [:]
     /// 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的）
     var route: [String: [String: [String]]] = [:]
 
@@ -871,6 +880,28 @@ struct DemoTweaks {
     func thresholdDoc(_ pid: String) -> [String: Any] {
         ["default": 60, "min": 1, "max": 99, "choices": Array(stride(from: 30, through: 95, by: 5)),
          "tools": Dictionary(uniqueKeysWithValues: AccountShelf.knownTools.map { ($0, fpThreshold[pid + "|" + $0] ?? 60) })]
+    }
+
+    /// 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样）
+    static let limitDefaults = ["max": 10, "gap": 3, "acct": 3, "burst": 4, "global": 12]
+
+    /// 那台电脑上官方账号的会话限制（宿主的 session_limits，同 cca 的 config.session_limits），演示里改过的照改过的
+    func limitsDoc(_ pid: String) -> [String: Any] {
+        let knobs: [(String, Int, [Int], Int?)] = [
+            ("max", 99, [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50], nil),
+            ("gap", 60, [0, 1, 2, 3, 5, 10, 15, 30], nil),
+            ("acct", 99, [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20], 60),
+            ("burst", 99, [0, 2, 3, 4, 5, 6, 8, 10, 15, 20], 10),
+            ("global", 999, [0, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100], 60),
+        ]
+        var doc: [String: Any] = [:]
+        for (k, hi, choices, window) in knobs {
+            let d = Self.limitDefaults[k] ?? 0
+            var one: [String: Any] = ["value": sessionLimits[pid + "|" + k] ?? d, "default": d, "max": hi, "choices": choices]
+            if let window { one["window"] = window }
+            doc[k] = one
+        }
+        return doc
     }
 
     /// 照阈值重新下结论（和真的 cca 一样：改了阈值已有的结果也照新的说）：比例到了阈值的正常，不到的疑似降智

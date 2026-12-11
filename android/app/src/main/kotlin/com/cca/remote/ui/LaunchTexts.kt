@@ -63,9 +63,9 @@ fun Texts.launchFailure(code: String, text: String, picked: Boolean = false): St
             }
         "account_busy" ->
             if (picked) {
-                "这个账号在电脑上打开的会话已达上限（10 个），请先结束几个或换一个账号再试"
+                "这个账号在电脑上打开的会话已达上限，请先结束几个或换一个账号再试"
             } else {
-                "模板使用的账号在电脑上打开的会话已达上限（10 个），请先结束几个再试"
+                "模板使用的账号在电脑上打开的会话已达上限，请先结束几个再试"
             }
         "busy" -> "电脑上打开的会话太多，请先结束几个再试"
         "rate" -> "启动太频繁，请稍后再试"
@@ -120,6 +120,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.ExitTz -> if (op.on) "打开时区跟出口" else "关掉时区跟出口"
         is ManageOp.Fingerprint -> "检测模型"
         is ManageOp.FpThreshold -> "改模型检测的阈值"
+        is ManageOp.SessionLimit -> "改会话限制"
         is ManageOp.SwarmBoard -> "看看板"
         is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
     }
@@ -176,6 +177,8 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
         is ManageOp.FpThreshold ->
             host + (nonEmpty(text) ?: ("已改好：" + toolName(op.tool) + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说"))
+        // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
+        is ManageOp.SessionLimit -> host + (nonEmpty(text) ?: ("已改好：" + sessionLimitSaid(op.key, op.value, null)))
         // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
         is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
     }
@@ -258,4 +261,4 @@ fun Texts.aliasTeamOption(t: AliasResetTeam): String = t.name + "（给了其中
 
 /** 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑 */
 val Texts.manageHint: String
-    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    get() = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"

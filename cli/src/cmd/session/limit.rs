@@ -5,16 +5,19 @@
 //!   - 全局（跨工具、跨官方账号）：10 秒突发最多 4 个，60 秒内最多 12 个
 //! - 平滑等待：触碰新建频率窗口但所需等待 <= 3.5 秒时自动等待后放行，超过才拒绝并提示剩余等待秒数
 //! - 适用范围：Claude Code、Codex、Antigravity 三种工具的官方账号（第三方 API 账号不限）
+//! - 能调（`KNOBS`：单账号同时运行几个、两次至少隔几秒、单账号和所有官方账号新建的频率，0 是不限）：`cca session-limits`、Mac App 的设置、
+//!   手机的远程管理改 config.json 的 `session_limits`（默认的不写），以后启动的会话照新的算（已经开着的不受影响）
 //! - 无头会话两阶段预占（远程启动、多账号协作队员）：宿主拉起前按 `sid` 预占名额，拉起失败立即回滚，内层 `cca` 的 `session-open --sid`
 //!   消费预占并写 `cli-<pid>.json`，不重复扣减窗口、不触发自身 3 秒间隔。
 
 use super::{cli_alive, cli_mark_pid, proc_starts, run_mark};
+use crate::cmd::arity;
 use crate::cmd::presence::flock;
 use crate::cmd::remote::local as remote_local;
-use crate::core::base::CCA_HOME;
-use crate::core::model::{acct_id, is_api, name_of};
+use crate::core::base::{Lock, CCA_HOME, CFG};
+use crate::core::ctx::cfg_save;
+use crate::core::model::{acct_id, cfg_load, is_api, name_of};
 use crate::core::tool::Tool;
-use crate::dict;
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::hash;
 use crate::py::obj::{Dict, List, V};
@@ -22,6 +25,8 @@ use crate::py::path;
 use crate::py::proc::getenv;
 use crate::py::text;
 use crate::py::time::{monotonic, sleep};
+use crate::py::{exit, R};
+use crate::{dict, out};
 use std::collections::BTreeMap;
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -32,6 +37,52 @@ pub const EXIT_RATE: i32 = 3;
 
 const STATE_FILE: &str = "session-limit.json";
 const LOCK_FILE: &str = "session-limit.lock";
+
+/// 用户能调的一项（`cca session-limits`、Mac App 的设置、手机的远程管理；config.json 的 `session_limits`：`{"max": 5, …}`，默认的不写）。
+/// 0 是不限（gap 是不用隔）；时间窗口多长（60 秒、10 秒）不能调
+pub struct Knob {
+    /// config.json、命令、`_gui state` 里的名字
+    pub key: &'static str,
+    /// 没设时的（和 `SessionLimits::default` 的同一个数：测试核对）
+    pub default: i64,
+    /// 能设的最大的（最小是 0）
+    pub max: i64,
+    /// App、手机的选择栏里给的几个（别的值在终端里设，App、手机照样显示）
+    pub choices: &'static [i64],
+}
+
+/// 能调的几项，先后是终端、App、手机上列的先后
+pub const KNOBS: [Knob; 5] = [
+    Knob { key: "max", default: 10, max: 99, choices: &[0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50] },
+    Knob { key: "gap", default: 3, max: 60, choices: &[0, 1, 2, 3, 5, 10, 15, 30] },
+    Knob { key: "acct", default: 3, max: 99, choices: &[0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20] },
+    Knob { key: "burst", default: 4, max: 99, choices: &[0, 2, 3, 4, 5, 6, 8, 10, 15, 20] },
+    Knob { key: "global", default: 12, max: 999, choices: &[0, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100] },
+];
+
+/// config.json 里的这一项
+const CFG_KEY: &str = "session_limits";
+
+/// 名字是 key 的那一项
+pub fn knob(key: &str) -> Option<&'static Knob> {
+    KNOBS.iter().find(|k| k.key == key)
+}
+
+/// 设置里这一项（config.json 的 session_limits）：没设、不像样的（不是整数、不在 0～max）是默认的
+pub fn knob_in(c: &Dict, k: &Knob) -> i64 {
+    let v = c.dict(CFG_KEY).and_then(|d| d.get(k.key));
+    v.and_then(|v| v.as_int()).filter(|n| (0..=k.max).contains(n)).unwrap_or(k.default)
+}
+
+/// 按时间窗口算的那几项的窗口多长（秒）
+fn window(k: &Knob, lim: &SessionLimits) -> Option<f64> {
+    match k.key {
+        "acct" => Some(lim.acct_window_secs),
+        "burst" => Some(lim.global_burst_secs),
+        "global" => Some(lim.global_window_secs),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SessionLimits {
@@ -65,19 +116,48 @@ impl Default for SessionLimits {
 }
 
 impl SessionLimits {
-    /// 读取会话限制配置；`CCA_SESSION_LIMIT` 只给测试用（`off` 关掉，或逗号分隔覆盖单项，如 `max=2,gap=1,acct_win=60:2,smooth=0`）
-    pub fn from_env() -> Option<Self> {
-        Self::parse_spec(getenv("CCA_SESSION_LIMIT").as_deref())
+    /// 生效的限制：config.json 的 `session_limits`（`KNOBS`，没设、不像样的照默认）；`CCA_SESSION_LIMIT` 只给测试用，在它上面再改
+    /// （`off` 关掉，或逗号分隔覆盖单项，如 `max=2,gap=1,acct_win=60:2,smooth=0`）。单元测试里不读这台机器上真的 config.json
+    pub fn current() -> Option<Self> {
+        let base = if cfg!(test) {
+            Self::default()
+        } else {
+            Self::from_cfg(&load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default())
+        };
+        Self::apply_spec(base, getenv("CCA_SESSION_LIMIT").as_deref())
     }
 
+    /// 设置里的（config.json 的 `session_limits`）：没设的项照默认；时间窗口多长不能调
+    pub fn from_cfg(c: &Dict) -> Self {
+        let mut lim = Self::default();
+        for k in &KNOBS {
+            let v = knob_in(c, k);
+            match k.key {
+                "max" => lim.max_per_account = v as usize,
+                "gap" => lim.acct_min_gap_secs = v as f64,
+                "acct" => lim.acct_window_max = v as usize,
+                "burst" => lim.global_burst_max = v as usize,
+                "global" => lim.global_window_max = v as usize,
+                _ => {}
+            }
+        }
+        lim
+    }
+
+    /// 测试的写法（`CCA_SESSION_LIMIT`），从默认的改起
+    #[cfg(test)]
     pub fn parse_spec(spec: Option<&str>) -> Option<Self> {
+        Self::apply_spec(Self::default(), spec)
+    }
+
+    fn apply_spec(base: Self, spec: Option<&str>) -> Option<Self> {
         let Some(raw) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Some(Self::default());
+            return Some(base);
         };
         if matches!(raw, "off" | "0") {
             return None;
         }
-        let mut lim = Self::default();
+        let mut lim = base;
         let parse_win = |val: &str| -> Option<(f64, usize)> {
             let (s, _, m) = text::partition(val, ":");
             let secs = text::to_float(s).filter(|&v| v >= 0.0)?;
@@ -88,8 +168,9 @@ impl SessionLimits {
             let (k, _, v) = text::partition(item.trim(), "=");
             let (k, v) = (k.trim(), v.trim());
             match k {
+                // 0 是不限（和设置里的一样）
                 "max" => {
-                    if let Ok(n) = v.parse::<usize>().map(|n| n.max(1)) {
+                    if let Ok(n) = v.parse::<usize>() {
                         lim.max_per_account = n;
                     }
                 }
@@ -173,23 +254,30 @@ impl SessionBlock {
             Self::AccountFull { count, max } => {
                 format!("{who} 已有 {count} 个在运行的会话（单账号上限 {max} 个），请先结束几个再试")
             }
+            // 只说碰到的那一条（别的几条可能设成了不限）
             Self::RateLimited { scope, wait_secs } => {
                 let secs = (wait_secs.ceil() as i64).max(1);
-                match scope {
-                    RateScope::AccountGap | RateScope::AccountWindow => format!(
-                        "{who} 短时间内启动会话太频繁（单账号 {} 秒内最多 {} 个、间隔至少 {} 秒），请等 {secs} 秒后再试",
+                let why = match scope {
+                    RateScope::AccountGap => {
+                        format!("{who} 启动会话太快（同一账号两次至少隔 {} 秒）", fmt_secs(lim.acct_min_gap_secs))
+                    }
+                    RateScope::AccountWindow => format!(
+                        "{who} 短时间内启动会话太频繁（单账号 {} 秒内最多 {} 个）",
                         fmt_secs(lim.acct_window_secs),
-                        lim.acct_window_max,
-                        fmt_secs(lim.acct_min_gap_secs),
+                        lim.acct_window_max
                     ),
-                    RateScope::GlobalBurst | RateScope::GlobalWindow => format!(
-                        "短时间内启动的会话太多（{} 秒内最多 {} 个、{} 秒内最多 {} 个），请等 {secs} 秒后再试",
+                    RateScope::GlobalBurst => format!(
+                        "短时间内启动的会话太多（所有官方账号 {} 秒内最多 {} 个）",
                         fmt_secs(lim.global_burst_secs),
-                        lim.global_burst_max,
-                        fmt_secs(lim.global_window_secs),
-                        lim.global_window_max,
+                        lim.global_burst_max
                     ),
-                }
+                    RateScope::GlobalWindow => format!(
+                        "短时间内启动的会话太多（所有官方账号 {} 秒内最多 {} 个）",
+                        fmt_secs(lim.global_window_secs),
+                        lim.global_window_max
+                    ),
+                };
+                format!("{why}，请等 {secs} 秒后再试")
             }
         }
     }
@@ -517,7 +605,7 @@ where
         let live = count_live_marks_at(acct_dir, tool_name, aid, None);
         let pending = state.reserved.iter().filter(|r| r.tag == tag).count();
         let active = live + pending;
-        if active >= lim.max_per_account {
+        if lim.max_per_account > 0 && active >= lim.max_per_account {
             return Err(SessionBlock::AccountFull { count: active, max: lim.max_per_account });
         }
         let (wait, scope) = state.wait_detail(&tag, now, lim);
@@ -544,7 +632,7 @@ where
         let live = count_live_marks_at(acct_dir, tool_name, aid, exclude_pid);
         let other_reserved = state.reserved.iter().enumerate().filter(|(idx, r)| r.tag == tag && Some(*idx) != matched_res).count();
         let active = live + other_reserved;
-        if active >= lim.max_per_account {
+        if lim.max_per_account > 0 && active >= lim.max_per_account {
             if pruned && guard.is_some() {
                 state.save(&state_file);
             }
@@ -639,7 +727,7 @@ pub fn cancel_at(limit_root: &str, sid: &str) {
 
 /// 只读预检，返回结构化拦截原因与生效的配置
 pub fn precheck_block(tool: &Tool, key: &str) -> Result<(), (SessionBlock, SessionLimits)> {
-    let Some(lim) = SessionLimits::from_env() else {
+    let Some(lim) = SessionLimits::current() else {
         return Ok(());
     };
     if !is_limited_account(tool, key) {
@@ -652,7 +740,7 @@ pub fn precheck_block(tool: &Tool, key: &str) -> Result<(), (SessionBlock, Sessi
 
 /// 无头会话（远程启动、多账号协作队员）拉起前预占名额
 pub fn reserve_headless(tool: &Tool, key: &str, sid: &str) -> Result<(), (SessionBlock, SessionLimits)> {
-    let Some(lim) = SessionLimits::from_env() else {
+    let Some(lim) = SessionLimits::current() else {
         return Ok(());
     };
     if !is_limited_account(tool, key) {
@@ -665,7 +753,7 @@ pub fn reserve_headless(tool: &Tool, key: &str, sid: &str) -> Result<(), (Sessio
 
 /// 无头会话宿主拉起就绪后标记（宿主提前退出时可立即释放并发槽位）
 pub fn confirm_headless(sid: &str) {
-    if SessionLimits::from_env().is_none() {
+    if SessionLimits::current().is_none() {
         return;
     }
     confirm_at(&CCA_HOME, sid);
@@ -673,15 +761,205 @@ pub fn confirm_headless(sid: &str) {
 
 /// 无头会话拉起失败时回滚预占
 pub fn cancel_headless(sid: &str) {
-    if SessionLimits::from_env().is_none() {
+    if SessionLimits::current().is_none() {
         return;
     }
     cancel_at(&CCA_HOME, sid);
 }
 
+/// _gui state 的 config.session_limits（PROTOCOL 2.2）、手机上那台电脑的一栏（remote/status.rs 的 host_of）：每一项现在的、默认的、
+/// 能设的最大的（最小是 0：不限）、选择栏里给的几个；按时间窗口算的那几项另有窗口多长（`window`，秒）
+pub fn doc(c: &Dict) -> Dict {
+    let d = Dict::new();
+    let lim = SessionLimits::default();
+    for k in &KNOBS {
+        let choices: Vec<V> = k.choices.iter().map(|n| V::Int(*n)).collect();
+        let one = dict! { "value" => knob_in(c, k), "default" => k.default, "max" => k.max, "choices" => V::List(List::from_vec(choices)) };
+        if let Some(w) = window(k, &lim) {
+            one.set("window", w.round() as i64);
+        }
+        d.set(k.key, one);
+    }
+    d
+}
+
+/// 一项设成 v 是什么样（终端里列的、改完说的那一句）
+fn describe(k: &Knob, v: i64) -> String {
+    let w = window(k, &SessionLimits::default()).map(fmt_secs).unwrap_or_default();
+    match (k.key, v) {
+        ("max", 0) => "单账号同时运行的会话不限个数".into(),
+        ("max", n) => format!("单账号同时运行的会话最多 {n} 个"),
+        ("gap", 0) => "同一账号两次启动会话不用隔".into(),
+        ("gap", n) => format!("同一账号两次启动会话至少隔 {n} 秒"),
+        ("acct", 0) => format!("单账号 {w} 秒内启动的会话不限个数"),
+        ("acct", n) => format!("单账号 {w} 秒内最多启动 {n} 个会话"),
+        (_, 0) => format!("所有官方账号 {w} 秒内启动的会话不限个数"),
+        (_, n) => format!("所有官方账号 {w} 秒内最多启动 {n} 个会话"),
+    }
+}
+
+/// 认得的写法：0～max 的整数（0 是不限），off、不限 也是 0，default 是默认的
+fn parse_value(k: &Knob, s: &str) -> Option<i64> {
+    match s {
+        "default" => return Some(k.default),
+        "off" | "不限" => return Some(0),
+        _ => {}
+    }
+    if s.is_empty() || s.len() > 3 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>().ok().filter(|n| (0..=k.max).contains(n))
+}
+
+/// `session-limits status|default|项 值`（bash 的 `cca session-limits`）。status：列出每一项现在是多少、怎么改。default：全部改回默认的；
+/// 项 值：改这一项（值是 default 时改回默认的）。改 config.json（拿着锁读了再写整份；默认的不写，全是默认的就去掉这一项），手机上那台
+/// 电脑的一栏跟着变，打印改完的那一句；本来就是的只说一句。不认得的：打印能设哪些，退出码 3
+pub fn cmd_session_limits(args: &[String]) -> R<()> {
+    arity("session-limits", args, 1, 2)?;
+    if args.len() == 1 && args[0] == "status" {
+        let c = load_quiet(&CFG).and_then(|c| c.as_dict()).unwrap_or_default();
+        out!("官方账号的会话限制（第三方 API 账号不限；以后启动的会话照它算，开着的不受影响）：");
+        for k in &KNOBS {
+            let v = knob_in(&c, k);
+            let tail = if v == k.default { "（默认）" } else { "" };
+            out!("  {:<7} {}{tail}", k.key, describe(k, v));
+        }
+        out!("改：cca session-limits 项 数（0 是不限），改回默认：cca session-limits 项 default，全部改回默认：cca session-limits default");
+        return Ok(());
+    }
+    let want: Option<Vec<(&Knob, i64)>> = match args {
+        [all] if all == "default" => Some(KNOBS.iter().map(|k| (k, k.default)).collect()),
+        [key, val] => knob(key).and_then(|k| Some(vec![(k, parse_value(k, val)?)])),
+        _ => None,
+    };
+    let Some(want) = want else {
+        let items: Vec<String> = KNOBS.iter().map(|k| format!("{}（0～{}）", k.key, k.max)).collect();
+        out!("项是 {}，数是整数，0 是不限；改回默认用 default", items.join("、"));
+        return exit(3);
+    };
+    let changed: Vec<(&Knob, i64)> = {
+        let _lock = Lock::acquire()?;
+        let c = cfg_load()?;
+        let all = c.dict(CFG_KEY).unwrap_or_default();
+        let mut changed = Vec::new();
+        for (k, v) in &want {
+            if knob_in(&c, k) != *v {
+                changed.push((*k, *v));
+            }
+            if *v == k.default {
+                all.pop(k.key);
+            } else {
+                all.set(k.key, *v);
+            }
+        }
+        if all.is_empty() {
+            c.pop(CFG_KEY);
+        } else {
+            c.set(CFG_KEY, V::Dict(all));
+        }
+        cfg_save(&c)?;
+        changed
+    };
+    if changed.is_empty() {
+        match want.as_slice() {
+            [(k, v)] => out!("本来就是：{}", describe(k, *v)),
+            _ => out!("本来就都是默认的"),
+        }
+        return Ok(());
+    }
+    crate::cmd::remote::status_kick(); // 手机上那台电脑的一栏跟着变（remote/status.rs）
+    let said: Vec<String> = changed.iter().map(|(k, v)| describe(k, *v)).collect();
+    let head = match want.as_slice() {
+        [(k, v)] if *v == k.default => "已改回默认",
+        [_] => "已改好",
+        _ => "已全部改回默认",
+    };
+    out!("{head}：{}", said.join("；"));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knobs_from_settings() {
+        assert_eq!(
+            SessionLimits::from_cfg(&Dict::new()),
+            SessionLimits::default(),
+            "KNOBS 的默认和 SessionLimits::default 是同几个数"
+        );
+        for k in &KNOBS {
+            assert!(k.choices.contains(&k.default) && k.choices.contains(&0), "{}：选项里有默认的和不限", k.key);
+            assert!(k.choices.iter().all(|n| (0..=k.max).contains(n)) && k.choices.windows(2).all(|w| w[0] < w[1]), "{}", k.key);
+        }
+        let c = |v: V| dict! { "session_limits" => v };
+        let set = c(V::Dict(dict! { "max" => 0, "gap" => 5, "acct" => 7, "burst" => V::from("9"), "global" => 1000 }));
+        let lim = SessionLimits::from_cfg(&set);
+        assert_eq!((lim.max_per_account, lim.acct_min_gap_secs, lim.acct_window_max), (0, 5.0, 7));
+        assert_eq!((lim.global_burst_max, lim.global_window_max), (4, 12), "不像样的（字符串、超出范围）照默认");
+        assert_eq!(SessionLimits::from_cfg(&c(V::from("x"))), SessionLimits::default());
+        assert_eq!(SessionLimits::current(), Some(SessionLimits::default()), "单元测试里不读真的 config.json");
+        let tuned = SessionLimits::apply_spec(lim, Some("gap=1")).unwrap();
+        assert_eq!((tuned.max_per_account, tuned.acct_min_gap_secs), (0, 1.0), "测试的写法在设置上面再改");
+        assert_eq!(SessionLimits::parse_spec(Some("max=0")).unwrap().max_per_account, 0, "0 是不限");
+
+        let d = doc(&set);
+        let one = |k: &str| d.dict(k).unwrap();
+        let keys: Vec<String> = d.keys().iter().map(|k| k.to_string()).collect();
+        assert_eq!(keys, ["max", "gap", "acct", "burst", "global"], "照 KNOBS 的先后");
+        assert_eq!(one("max").get("value").and_then(|v| v.as_int()), Some(0));
+        assert_eq!(one("burst").get("value").and_then(|v| v.as_int()), Some(4));
+        assert_eq!(one("global").get("default").and_then(|v| v.as_int()), Some(12));
+        assert_eq!(one("burst").get("window").and_then(|v| v.as_int()), Some(10));
+        assert_eq!(one("acct").get("window").and_then(|v| v.as_int()), Some(60));
+        assert!(one("max").get("window").is_none() && one("gap").get("window").is_none());
+
+        let mx = knob("max").unwrap();
+        assert_eq!(parse_value(mx, "5"), Some(5));
+        assert_eq!(parse_value(mx, "default"), Some(10));
+        assert_eq!(parse_value(mx, "off"), Some(0));
+        assert_eq!(parse_value(mx, "不限"), Some(0));
+        for bad in ["", "-1", "100", "1.5", "５", "1000", "x"] {
+            assert_eq!(parse_value(mx, bad), None, "{bad}");
+        }
+        assert!(knob("smooth").is_none(), "平滑等待、窗口长短不能调");
+        assert_eq!(describe(mx, 0), "单账号同时运行的会话不限个数");
+        assert_eq!(describe(knob("burst").unwrap(), 6), "所有官方账号 10 秒内最多启动 6 个会话");
+    }
+
+    #[test]
+    fn block_messages_name_the_limit_hit() {
+        let lim = SessionLimits::default();
+        let rate = |scope| SessionBlock::RateLimited { scope, wait_secs: 2.2 }.message("me@example.com", &lim);
+        assert!(
+            rate(RateScope::AccountGap).contains("同一账号两次至少隔 3 秒")
+                && rate(RateScope::AccountGap).ends_with("请等 3 秒后再试")
+        );
+        assert!(rate(RateScope::AccountWindow).contains("单账号 60 秒内最多 3 个"));
+        assert!(rate(RateScope::GlobalBurst).contains("所有官方账号 10 秒内最多 4 个"));
+        assert!(rate(RateScope::GlobalWindow).contains("所有官方账号 60 秒内最多 12 个"));
+        let full = SessionBlock::AccountFull { count: 10, max: 10 }.message("me@example.com", &lim);
+        assert!(full.contains("已有 10 个在运行的会话（单账号上限 10 个）"), "{full}");
+    }
+
+    #[test]
+    fn zero_max_means_no_cap() {
+        let root = std::env::temp_dir().join(format!("cca-sesslim-cap0-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let acct = root.join("acct");
+        std::fs::create_dir_all(&acct).unwrap();
+        let (root, acct) = (root.to_str().unwrap().to_string(), acct.to_str().unwrap().to_string());
+        let lim = SessionLimits {
+            max_per_account: 0,
+            ..SessionLimits::parse_spec(Some("gap=0,acct_win=0:0,burst=0:0,global_win=0:0,smooth=0")).unwrap()
+        };
+        for i in 0..3 {
+            let sid = format!("sid{i}");
+            assert!(acquire_at(&root, &acct, "claude", "a1", &lim, AcquireMode::ReserveSid(&sid), || {}).is_ok(), "第 {i} 个");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn default_limits_and_test_spec_parsing() {

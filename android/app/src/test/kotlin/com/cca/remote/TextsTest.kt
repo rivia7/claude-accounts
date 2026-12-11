@@ -107,11 +107,11 @@ class TextsTest {
         assertEquals("协作：圈的账号都不在了（最多 2 个）", Texts.templateSwarm(LaunchSwarm(2, emptyList())))
         assertTrue(Texts.launchFailure("swarm", "", picked = true).startsWith("模板圈给队员的账号在电脑上都已不存在"))
         assertEquals(
-            "这个账号在电脑上打开的会话已达上限（10 个），请先结束几个或换一个账号再试",
+            "这个账号在电脑上打开的会话已达上限，请先结束几个或换一个账号再试",
             Texts.launchFailure("account_busy", "", picked = true),
         )
         assertEquals(
-            "模板使用的账号在电脑上打开的会话已达上限（10 个），请先结束几个再试",
+            "模板使用的账号在电脑上打开的会话已达上限，请先结束几个再试",
             Texts.launchFailure("account_busy", "", picked = false),
         )
         // 一块一块：不在协作里的自己一块，同一次协作的几行一块（AppModel.sessionBlocks）；块里第一行后面的那一句

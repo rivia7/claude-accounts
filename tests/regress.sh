@@ -3243,6 +3243,27 @@ sl_perm=$(stat -f %Lp "$H/.cca/session-limit.json" 2>/dev/null)
 sl_clean=ok; grep -qE "alice|bob|dave|example\.com" "$H/.cca/session-limit.json" 2>/dev/null && sl_clean=leaked
 rm -f "$H/.cca/session-limit.json" "$H/.cca/session-limit.lock"
 ok "官方账号新建频率窗口：短间隔（<= smooth）自动平滑等待放行，单账号窗口与跨工具全局突发超限立即拦截（session_rate），窗口文件 600 且不落邮箱和别名" '[ $slw_rc1 -eq 3 ] && [ $slw_rc2 -eq 3 ] && awk "BEGIN { exit !($slt1 - $slt0 >= 0.3) }" && [ $slw_rc3 -eq 1 ] && printf "%s" "$ev_aw" | grep -qF "\"session_rate\"" && printf "%s" "$out_aw" | grep -qF "单账号 60 秒内最多 2 个" && [ $slw_rc4 -eq 3 ] && [ $slw_rc5 -eq 1 ] && printf "%s" "$ev_gb" | grep -qF "\"session_rate\"" && printf "%s" "$out_gb" | grep -qF "10 秒内最多 3 个" && [ "$sl_perm" = 600 ] && [ "$sl_clean" = ok ]'
+# 会话限制的设置（cca session-limits，config.json 的 session_limits：Mac App 设置里的「会话限制」、手机经远程管理改的也是它；docs/dev/usage.md）
+slt0=$(run cca session-limits 2>&1); sls0=$(gj state)
+out=$(runev cca session-limits max 1 2>&1); rc=$?
+out2=$(run cca session-limits max 1 2>&1)
+ok "cca session-limits：不写是说现在的几项（都是默认的）和怎么改；改单账号上限：存进 config.json 的 session_limits（只写和默认不一样的），result 事件 session_limits 带着那句话，同样的再改一次说本来就是" 'printf "%s" "$slt0" | grep -qF "官方账号的会话限制（第三方 API 账号不限" && printf "%s" "$slt0" | grep -qE "^  max +单账号同时运行的会话最多 10 个（默认）$" && printf "%s" "$slt0" | grep -qF "所有官方账号 10 秒内最多启动 4 个会话（默认）" && printf "%s" "$slt0" | grep -qF "cca session-limits 项 default" && [ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "已改好：单账号同时运行的会话最多 1 个" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\" and \"最多 1 个\" in e[\"message\"]" && cfgok "c[\"session_limits\"] == {\"max\": 1}" && printf "%s" "$out2" | grep -qF "本来就是：单账号同时运行的会话最多 1 个"'
+for slk in gap acct burst global; do run cca session-limits "$slk" 0 >/dev/null 2>&1; done
+rm -f "$H/.cca/session-limit.json" "$H/.cca/session-limit.lock"
+sls_n0=$(grep -c "^ARGS: " claude.log)
+touch "$T/hold"
+run CCA_SESSION_LIMIT= CCA_TTY="$(ans)" cca @alice --version >/dev/null 2>&1 & SLS1=$!
+waitmark "$AD" 1
+out=$(runev CCA_SESSION_LIMIT= CCA_TTY="$(ans)" cca @alice --version 2>&1); rc=$?
+rm -f "$T/hold"; wait "$SLS1" 2>/dev/null
+sls_n1=$(grep -c "^ARGS: " claude.log)
+rm -f "$H/.cca/session-limit.json" "$H/.cca/session-limit.lock"
+sls=$(gj state)
+ok "设置里的限制照样生效（没有 CCA_SESSION_LIMIT 时读 config.json）：单账号上限改成 1 个、别的几项改成不限，开着一个时再启动被拦下（session_limit）；_gui state 的 config.session_limits 是每一项现在的、默认的、最大的、能选的，按时间窗口算的带着窗口多长" '[ $rc -eq 1 ] && [ "$sls_n1" -eq $((sls_n0 + 1)) ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"session_limit\" and \"单账号上限 1 个\" in e[\"message\"]" && cfgok "c[\"session_limits\"] == {\"max\": 1, \"gap\": 0, \"acct\": 0, \"burst\": 0, \"global\": 0}" && printf "%s" "$sls0" | jok "(lambda s: s[\"max\"][\"value\"] == 10 and s[\"max\"][\"default\"] == 10 and s[\"max\"][\"max\"] == 99 and 0 in s[\"max\"][\"choices\"] and \"window\" not in s[\"max\"] and s[\"acct\"][\"window\"] == 60 and s[\"burst\"][\"window\"] == 10 and s[\"global\"][\"window\"] == 60 and s[\"global\"][\"max\"] == 999)(d[\"config\"][\"session_limits\"])" && printf "%s" "$sls" | jok "(lambda s: s[\"max\"][\"value\"] == 1 and s[\"gap\"][\"value\"] == 0 and s[\"gap\"][\"default\"] == 3)(d[\"config\"][\"session_limits\"])"'
+out=$(run cca session-limits gap 61 2>&1); rc=$?
+out2=$(run cca session-limits smooth 1 2>&1); rc2=$?
+out3=$(runev cca session-limits default 2>&1); rc3=$?
+ok "cca session-limits：超出范围的、不能调的项不改（说能填什么，退出码不是 0）；default 全部改回默认：config.json 里不再写 session_limits" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "gap（0～60）" && printf "%s" "$out" | grep -qF "0 是不限" && [ $rc2 -ne 0 ] && [ $rc3 -eq 0 ] && printf "%s" "$out3" | grep -qF "已全部改回默认：单账号同时运行的会话最多 10 个；同一账号两次启动会话至少隔 3 秒" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"session_limits\"" && cfgok "\"session_limits\" not in c"'
 # 套餐档位的表：Claude 改 alice 的 oauthAccount（种类;额度档位;官方套餐名;应为 套餐|档位），用量缓存先挪开（它的 subscription_type 会顶替空的种类）
 tier_of() { gj state | "$TESTBIN" val -f d=- -s "a1=$1" -s "a2=$2" 'a=next(a for a in d["tools"][int(a1)]["accounts"] if a["key"] == a2); a["plan"] + "|" + a["plan_tier"]'; }
 cp "$AJ" "$T/alice.oa.bak"; [ ! -f "$AD/usage.json" ] || mv "$AD/usage.json" "$T/alice.usage.bak"; bad=""

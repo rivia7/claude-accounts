@@ -164,7 +164,7 @@ fn refused_text(code: &str, text: &str) -> String {
         "no_dir" => "模板的文件夹在那台机器上没有了",
         "bad_args" => "模板的参数在那台机器上用不了（启动前的检查过不了）",
         "other_hub" => "选的账号现在走别的 Team 的服务器：在那个 Team 的配对上起",
-        "account_busy" => "选的账号在那台机器上开着的会话已经到上限（10 个）：先结束几个，或者 --account 换一个账号",
+        "account_busy" => "选的账号在那台机器上开着的会话已经到上限：先结束几个，或者 --account 换一个账号",
         "busy" => "那台机器上开着的会话太多了：先结束几个",
         "rate" => "起得太勤了：过一会儿再试",
         "spawn" => "会话没起来（在那台机器上运行 cca remote launcher log 看看）",

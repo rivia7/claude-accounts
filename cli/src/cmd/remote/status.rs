@@ -1005,6 +1005,10 @@ fn host_of(snap: &Dict, sw: Switches, extra: &[(String, String)], update: Option
     if let Some(r) = snap.dict("config").and_then(|c| c.dict("fingerprint_threshold")) {
         d.set("fp_threshold", V::Dict(r));
     }
+    // 官方账号的会话限制（session/limit.rs；PROTOCOL 2.2 的 config.session_limits）：手机上远程管理能改
+    if let Some(r) = snap.dict("config").and_then(|c| c.dict("session_limits")) {
+        d.set("session_limits", V::Dict(r));
+    }
     if let Some(u) = update {
         d.set("update", u);
     }
@@ -3720,13 +3724,17 @@ mod tests {
             r#"{"cca":"3.8.13.1","remote":false,"inline":false,"lan":true,"swarm":1}"#,
             "旧版 cca 没有这一项"
         );
-        // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值，原样给
+        // 设置里手机上远程管理能改的（PROTOCOL 2.2 的 config）：状态栏里的本次金额、模型检测的阈值、会话限制，原样给
         let cfg = dict! {
-            "config" => dict! { "cost_line" => false, "fingerprint_threshold" => dict! { "default" => 60, "tools" => dict! { "claude" => 70 } } }
+            "config" => dict! {
+                "cost_line" => false,
+                "fingerprint_threshold" => dict! { "default" => 60, "tools" => dict! { "claude" => 70 } },
+                "session_limits" => dict! { "max" => dict! { "value" => 5, "default" => 10 } },
+            }
         };
         assert_eq!(
             json_of(&host_of(&cfg, Switches::of(None), &[], None, None)),
-            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}}}"#
+            r#"{"remote":false,"inline":false,"lan":true,"swarm":1,"cost_line":false,"fp_threshold":{"default":60,"tools":{"claude":70}},"session_limits":{"max":{"value":5,"default":10}}}"#
         );
         let c = Ctx {
             salt: None,

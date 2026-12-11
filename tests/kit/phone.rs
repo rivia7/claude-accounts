@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 534;
+pub const KIT_CHECKS: u32 = 537;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -554,6 +554,16 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
         "fp_threshold" => obj! {
             "default" => 60, "min" => 1, "max" => 99, "choices" => list![95, 30, 60, 0, 100, 60, "x", 70.4],
             "tools" => obj! { "claude" => 70, "codex" => 0, "agy" => "x", "zz" => 50 }
+        },
+        // 会话限制（host_of 的 session_limits，同 config.session_limits）：现在的、默认的不是整数的整项不要，超出范围的照范围收，
+        // 不在范围里的、重复的、不是整数的选项不要，不认得的项不要
+        "session_limits" => obj! {
+            "max" => obj! { "value" => 5, "default" => 10, "max" => 99, "choices" => list![10, 0, 5, 100, "x", 5] },
+            "gap" => obj! { "value" => 3, "default" => 3, "max" => 60, "choices" => list![0, 3] },
+            "acct" => obj! { "value" => 200, "default" => 3, "max" => 99, "choices" => list![3], "window" => 60 },
+            "burst" => obj! { "default" => 4 },
+            "global" => "x",
+            "later" => obj! { "value" => 1, "default" => 1 }
         },
         "problems" => list![
             obj! { "code" => "table_invalid", "tool" => "claude" },
@@ -1484,6 +1494,11 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     );
     assert!(said().contains("codex fingerprint threshold 70 |grant= |"), "{}", said());
     gap();
+    // 会话限制：那台机器运行 cca session-limits 项 数，做完说 cca 说的那句
+    let r = g.run(&["manage", &pid, "session_limit", "max", "5"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 已改好：单账号同时运行的会话最多 5 个"), "{}", r.err);
+    assert!(said().contains("session-limits max 5 |grant= |"), "{}", said());
+    gap();
     // 恢复默认别名：账号的状态里带着能改回哪几个 Team 给的别名（能远程管理的手机才有，Team 是按配对算的编号），手机说改回哪一个，
     // 那台机器运行 cca rename --team 那个 Team 的编号；不是给了它别名的 Team 的编号：alias_no_team
     relay::publish(&a);
@@ -1862,6 +1877,10 @@ pub fn accounts_reach_the_phone(t: &mut Ctx, phone: &Phone) {
         "{st}"
     );
     assert!(ft["choices"].list().iter().any(|c| c.f64() == 60.0) && ft["choices"].list().len() > 5, "{st}");
+    // 会话限制（config.json 里没写：都是默认的；手机写回的每一项是 [现在的, 默认的, 最大的, 能选的, 窗口]）
+    let sl = &st["session_limits"];
+    assert_eq!((sl["max"][0].f64(), sl["max"][1].f64(), sl["max"][4].clone()), (10.0, 10.0, Value::Null), "{st}");
+    assert_eq!((sl["burst"][1].f64(), sl["burst"][4].f64(), sl["global"][2].f64()), (4.0, 10.0, 999.0), "{st}");
     assert_eq!(acct["ss"], obj! {}, "没在用：没有哪个远程会话的金额 {acct}");
     assert_eq!(st["problems"], list![obj! { "code" => "table_invalid", "items" => list![], "tool" => "claude" }], "{st}");
     assert!(!head.compact().contains("可选节点"), "不给账号表校验的说明：{head}");

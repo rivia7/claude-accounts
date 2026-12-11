@@ -345,6 +345,8 @@ struct ResultCode: KnownValues {
     static let costReview = ResultCode(rawValue: "cost_review")
     /// `cca [codex|agy] fingerprint threshold 百分比`（cca 3.9.20 起）：改好了这种工具的模型检测的阈值（本来就是它时也是它；PROTOCOL 3.6）。
     static let fpThreshold = ResultCode(rawValue: "fp_threshold")
+    /// `cca session-limits 项 数`（cca 4.0.22 起）：改好了官方账号的会话限制（本来就是它时也是它；PROTOCOL 2.2）。
+    static let sessionLimits = ResultCode(rawValue: "session_limits")
     /// `cca [codex|agy] tz KEY on|off`（cca 3.9.3 起）：这个账号的「时区跟出口」改好了（本来就是这样时也是它）；之后打开的浏览器和 App 才照它
     static let exitTz = ResultCode(rawValue: "exit_tz")
     /// `cca update private|public`（cca 3.8.13 起，PROTOCOL 5）：换成私有版、换回公开版、更新到最新的私有版、换好了 / 删掉了令牌；
@@ -356,7 +358,7 @@ struct ResultCode: KnownValues {
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .teamDropped, .costHook, .costLine,
-                                         .costReview, .fpThreshold, .edition, .exitTz, .swarmUpdated]
+                                         .costReview, .fpThreshold, .sessionLimits, .edition, .exitTz, .swarmUpdated]
 }
 
 struct FailCode: KnownValues {

@@ -92,6 +92,7 @@
   - `screen-lan.md` — 远程会话的普通屏幕（不进全屏、回放分段）、局域网直连：`cmd_remote` 的 `inline)`、`lan)`、`ACC_INLINE`
   - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的，Mac App、手机上的「结束会话」）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
+  - `session-limits.md` — 会话限制：`cmd_session_limits`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：

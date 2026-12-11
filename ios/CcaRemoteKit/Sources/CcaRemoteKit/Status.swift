@@ -706,6 +706,9 @@ public struct HostStatus: Sendable, Equatable {
     /// 那台电脑上模型检测的阈值（PROTOCOL 2.2 的 config.fingerprint_threshold）：账号页「模型检测」一节照它说，远程管理的菜单里改它；
     /// 旧版的宿主不给是 nil（不放这一项）
     public let fpThreshold: HostFpThreshold?
+    /// 那台电脑上官方账号的会话限制（PROTOCOL 2.2 的 config.session_limits，cca 4.0.22 起）：远程管理的菜单里改它；旧版的宿主不给是 nil
+    /// （不放这一项）
+    public let sessionLimits: HostSessionLimits?
     /// 那台电脑上的 cca 能开多账号协作（看板、判别器的偏好表经远程管理要，Board.swift）：1 起是能；旧版的宿主不给是 0（远程管理的菜单里不放「判别器…」）
     public let swarm: Int
     /// 那台电脑上 cca 报的问题（Mac App 页顶的提示条：文件读不了、账号表校验不过、共享设置有问题）
@@ -736,6 +739,7 @@ public struct HostStatus: Sendable, Equatable {
         costLine = jsonBool(j["cost_line"])
         costReview = HostCostReview(json: j["cost_review"])
         fpThreshold = HostFpThreshold(json: j["fp_threshold"])
+        sessionLimits = HostSessionLimits(json: j["session_limits"])
         swarm = max(jsonInt(j["swarm"]) ?? 0, 0)
         problems = (j["problems"] as? [Any] ?? []).prefix(8).compactMap { HostProblem(json: $0) }
         var seen = Set<String>()
@@ -789,6 +793,69 @@ public struct HostFpThreshold: Equatable, Sendable {
 
     /// 菜单里给选的：电脑给的，加上现在的（在电脑上改成了别的数时）
     public func options(current: Int) -> [Int] { Array(Set(choices + [current])).sorted() }
+}
+
+/// 那台电脑上官方账号的会话限制（宿主的 session_limits，同 PROTOCOL 2.2 的 config.session_limits）：三种工具的官方账号启动会话时照它限制
+/// （第三方 API 账号不限）。每一项现在的、默认的、能设的最大的、给选的几档，0 是不限（gap 是不用隔）。远程管理的菜单里改它（ManageOp.sessionLimit）
+public struct HostSessionLimits: Equatable, Sendable {
+    /// 认得的几项，先后是菜单里列的先后（和电脑上 cca 的 KNOBS、Mac App 的设置一样）：单账号同时运行几个、同一账号两次启动隔几秒、
+    /// 单账号 window 秒内启动几个、所有官方账号 window 秒（短的、长的）内启动几个
+    public static let keys = ["max", "gap", "acct", "burst", "global"]
+
+    public struct Item: Equatable, Sendable {
+        public let value: Int
+        public let defaultValue: Int
+        /// 能设的最大的（最小是 0；不超过 ManageOp.sessionLimitRange）
+        public let max: Int
+        /// 能选的（从小到大，都在 0...max 里）
+        public let choices: [Int]
+        /// 按时间窗口算的那几项：窗口多长（秒，1 秒到一天）；别的是 nil
+        public let window: Int?
+
+        /// 最多认几个选项
+        static let choicesMax = 64
+
+        public init(value: Int, defaultValue: Int, max: Int, choices: [Int], window: Int? = nil) {
+            self.value = value
+            self.defaultValue = defaultValue
+            self.max = max
+            self.choices = choices
+            self.window = window
+        }
+
+        /// 现在的、默认的不是整数时整项不要；超出范围的照范围收，不在范围里的、重复的选项不要
+        init?(json: Any?) {
+            guard let d = json as? [String: Any], let v = jsonInt(d["value"]), let def = jsonInt(d["default"]) else { return nil }
+            let hi = Swift.min(Swift.max(jsonInt(d["max"]) ?? Swift.max(v, def), 0), ManageOp.sessionLimitRange.upperBound)
+            let picks = (d["choices"] as? [Any] ?? []).prefix(Self.choicesMax).compactMap { jsonInt($0) }.filter { (0...hi).contains($0) }
+            self.init(value: Swift.min(Swift.max(v, 0), hi), defaultValue: Swift.min(Swift.max(def, 0), hi), max: hi,
+                      choices: Array(Set(picks)).sorted(), window: jsonInt(d["window"]).flatMap { (1...86_400).contains($0) ? $0 : nil })
+        }
+
+        /// 菜单里给选的：电脑给的，加上现在的（在电脑上改成了别的数时）
+        public func options(current: Int) -> [Int] { Array(Set(choices + [current])).sorted() }
+    }
+
+    /// 电脑给了的、认得的几项（坏掉的那一项不要）
+    public let items: [String: Item]
+
+    /// 给了的几项，照 keys 的先后
+    public var shown: [String] { Self.keys.filter { items[$0] != nil } }
+
+    public init(items: [String: Item]) {
+        self.items = items
+    }
+
+    /// 不是对象的、一项都认不出的是 nil（旧版的宿主不给：菜单里没有这一项）
+    init?(json: Any?) {
+        guard let d = json as? [String: Any] else { return nil }
+        var items: [String: Item] = [:]
+        for k in Self.keys {
+            if let i = Item(json: d[k]) { items[k] = i }
+        }
+        guard !items.isEmpty else { return nil }
+        self.init(items: items)
+    }
 }
 
 /// 那台电脑上 Codex 的自动审查按哪个模型的价格折算（宿主的 cost_review，同 PROTOCOL 2.2 的 config.cost_review）：自动审查用的模型官方没有

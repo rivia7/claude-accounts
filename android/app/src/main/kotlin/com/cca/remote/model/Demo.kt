@@ -37,6 +37,7 @@ import com.cca.remote.kit.hex
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.random
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.sessionLimitSaid
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -252,6 +253,15 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     return ManageResult.Done(
                         (if (op.percent == 60) "已改回默认" else "已改好") + "：" + tool + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说",
                     )
+                }
+                is ManageOp.SessionLimit -> {
+                    // 和真的 cca 一样说一句（改回默认的说「已改回默认」，本来就是的只说「本来就是」）
+                    val key = peer.pid + "|" + op.key
+                    val d = DemoTweaks.limitDefaults[op.key] ?: 0
+                    val said = Texts.sessionLimitSaid(op.key, op.value, null)
+                    if ((tweaks.sessionLimits[key] ?: d) == op.value) return ManageResult.Done("本来就是：" + said)
+                    if (op.value == d) tweaks.sessionLimits.remove(key) else tweaks.sessionLimits[key] = op.value
+                    return ManageResult.Done((if (op.value == d) "已改回默认" else "已改好") + "：" + said)
                 }
                 is ManageOp.Rename -> {
                     val t = ManageOp.trimmed(op.alias)

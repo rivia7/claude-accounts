@@ -1651,6 +1651,28 @@ final class AppModel {
         }
     }
 
+    /// 官方账号的会话限制（state 的 `config.session_limits`，cca 4.0.22 起；旧版 cca 没有：nil，设置里不给这一节）
+    var sessionLimits: SessionLimitsSetting? { state?.config?.sessionLimits }
+    /// 正在改的项和改成的（改完、读回 state 以后照 cca 的）
+    private(set) var sessionLimitPending: [SessionLimitsSetting.Key: Int] = [:]
+    /// 这一项现在的（正在改的是改成的那个）
+    func sessionLimitValue(_ k: SessionLimitsSetting.Key) -> Int? { sessionLimitPending[k] ?? sessionLimits?.items[k]?.value }
+
+    /// 改一项会话限制（`cca session-limits 项 数`，PROTOCOL 2.2）：只改 config.json，以后启动的会话照新的算
+    func setSessionLimit(_ k: SessionLimitsSetting.Key, to n: Int) {
+        guard phase == .ready, let client, let item = sessionLimits?.items[k], sessionLimitPending[k] == nil,
+              n != sessionLimitValue(k), (0...item.max).contains(n) else { return }
+        sessionLimitPending[k] = n
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let res = await client.execute(.sessionLimit(key: k.rawValue, value: n), prompter: prompter)
+            guard let self else { return }
+            self.finish(res, failureTitle: "修改会话限制失败", success: nonEmpty(res.resultEvent?.message) ?? "已修改")
+            await self.loadState()
+            self.sessionLimitPending[k] = nil
+        }
+    }
+
     /// 账号页“没装 X 命令”旁边的「安装」：终端打不开是因为没装命令、cca 也有辅助安装时才有。
     func installCLIHandoff(for a: Account) -> Handoff? {
         guard installCLISupported, !a.can.cli, a.canWhy["cli"] == .toolMissing else { return nil }

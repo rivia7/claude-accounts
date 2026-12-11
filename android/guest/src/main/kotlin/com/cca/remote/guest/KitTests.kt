@@ -581,6 +581,14 @@ fun kitTests(input: File, output: File): Int {
             mp(ManageOp.FpThreshold("gemini", 60)) == null,
         "MANAGE：改模型检测的阈值（工具不认得、不在 1～99 的不发）",
     )
+    check(
+        mp(ManageOp.SessionLimit("max", 5)) == """{"v":1,"op":"session_limit","i":"max","x":5}""" &&
+            mp(ManageOp.SessionLimit("global", 0)) == """{"v":1,"op":"session_limit","i":"global","x":0}""" &&
+            mp(ManageOp.SessionLimit("global", 999)) == """{"v":1,"op":"session_limit","i":"global","x":999}""" &&
+            mp(ManageOp.SessionLimit("max", -1)) == null && mp(ManageOp.SessionLimit("max", 1000)) == null &&
+            mp(ManageOp.SessionLimit("smooth", 1)) == null && mp(ManageOp.SessionLimit("", 1)) == null,
+        "MANAGE：改会话限制（不认得的项、不在 0～999 的不发）",
+    )
     swarmChecks()
     fingerprintChecks(macc)
     check(ManageOp.aliasOK("长".repeat(64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u007f"), "别名：64 个字以内、没有控制字符")

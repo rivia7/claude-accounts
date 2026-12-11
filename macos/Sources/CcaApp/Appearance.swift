@@ -80,7 +80,7 @@ struct AppearanceMenu: View {
     }
 }
 
-/// 设置窗口（⌘,）：外观、终端、状态栏、折合金额、模型检测、通知、cca 版本、新手引导。几节都有时比屏幕还高：窗口最高 `maxHeight`，多出来的在窗口里滚着看。
+/// 设置窗口（⌘,）：外观、终端、状态栏、折合金额、模型检测、会话限制、通知、cca 版本、新手引导。几节都有时比屏幕还高：窗口最高 `maxHeight`，多出来的在窗口里滚着看。
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppearanceSetting.self) private var appearance
@@ -162,6 +162,28 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } header: {
                     Text("模型检测")
+                }
+            }
+            if let lim = model.sessionLimits {
+                Section {
+                    ForEach(lim.keys, id: \.rawValue) { k in
+                        if let item = lim.items[k] {
+                            let now = model.sessionLimitValue(k) ?? item.value
+                            Picker(Texts.sessionLimitLabel(k, window: item.window), selection: Binding(get: { model.sessionLimitValue(k) ?? item.value },
+                                                                                                    set: { model.setSessionLimit(k, to: $0) })) {
+                                ForEach(item.options(current: now), id: \.self) { n in
+                                    Text(Texts.sessionLimitChoice(k, n, default: item.defaultValue)).tag(n)
+                                }
+                            }
+                            .disabled(model.sessionLimitPending[k] != nil)
+                        }
+                    }
+                    Text(Texts.sessionLimitsCaption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("会话限制")
                 }
             }
             Section {

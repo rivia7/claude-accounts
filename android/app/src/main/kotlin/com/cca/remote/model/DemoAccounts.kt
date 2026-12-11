@@ -69,6 +69,7 @@ object DemoAccounts {
             doc["cost_line"] = tweaks.costLine[pid] ?: true
             doc["cost_review"] = tweaks.reviewDoc(pid)
             doc["fp_threshold"] = tweaks.thresholdDoc(pid)
+            doc["session_limits"] = tweaks.limitsDoc(pid)
             // 能开多账号协作（「⋯」里有「判别器…」）
             doc["swarm"] = 1
         } else {
@@ -639,6 +640,9 @@ class DemoTweaks {
     val fingerprint = HashMap<String, Double>()
     val fpThreshold = HashMap<String, Int>()
 
+    /** 会话限制（电脑|项 → 数；没改过的是 cca 默认的） */
+    val sessionLimits = HashMap<String, Int>()
+
     /** 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的） */
     val route = HashMap<String, Map<String, List<String>>>()
 
@@ -648,6 +652,23 @@ class DemoTweaks {
             "default" to 60, "min" to 1, "max" to 99, "choices" to (30..95 step 5).toList(),
             "tools" to AccountShelf.knownTools.associateWith { fpThreshold[pid + "|" + it] ?: 60 },
         )
+
+    /** 那台电脑上官方账号的会话限制（宿主的 session_limits，同 cca 的 config.session_limits），演示里改过的照改过的 */
+    fun limitsDoc(pid: String): Map<String, Any?> {
+        val doc = LinkedHashMap<String, Any?>()
+        fun knob(k: String, max: Int, choices: List<Int>, window: Int?) {
+            val d = limitDefaults[k] ?: 0
+            val one = linkedMapOf<String, Any?>("value" to (sessionLimits[pid + "|" + k] ?: d), "default" to d, "max" to max, "choices" to choices)
+            if (window != null) one["window"] = window
+            doc[k] = one
+        }
+        knob("max", 99, listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50), null)
+        knob("gap", 60, listOf(0, 1, 2, 3, 5, 10, 15, 30), null)
+        knob("acct", 99, listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20), 60)
+        knob("burst", 99, listOf(0, 2, 3, 4, 5, 6, 8, 10, 15, 20), 10)
+        knob("global", 999, listOf(0, 4, 6, 8, 10, 12, 15, 20, 30, 50, 100), 60)
+        return doc
+    }
 
     /** 那台电脑上 Codex 的自动审查按哪个模型折算（宿主的 cost_review；能选的照 cca 的价格表），演示里换过的照换过的 */
     fun reviewDoc(pid: String): Map<String, Any?> {
@@ -739,6 +760,9 @@ class DemoTweaks {
         /** 一个账号检测要多久、检测完到下一个开始隔多久（秒：演示里缩短了） */
         const val fpTakes = 20.0
         const val fpPause = 5.0
+
+        /** 会话限制每一项默认的（和 cca 的 session/limit.rs 的 KNOBS 一样） */
+        val limitDefaults = mapOf("max" to 10, "gap" to 3, "acct" to 3, "burst" to 4, "global" to 12)
 
         /** 照阈值重新下结论（和真的 cca 一样：改了阈值已有的结果也照新的说）：比例到了阈值的正常，不到的疑似降智 */
         fun rejudge(fp: Map<String, Any?>, threshold: Int): Map<String, Any?> {

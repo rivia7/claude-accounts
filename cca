@@ -5607,6 +5607,24 @@ session_open() {
 }
 session_close() { rm -f "$ACC_DIR/cli-$$.json" "$ACC_DIR/live/cli-$$.json"; }   # 连同状态栏记下的这次会话花了多少（辅助程序的 meter/live.rs）。要紧跟着工具退出：agy 排着的通知到点时照登记在不在看会话结束了没有（agy.rs 的 to_deliver）
 
+cmd_session_limits() {   # cca session-limits [项 数 | 项 default | default]：官方账号的会话限制（单账号同时运行几个、两次至少隔几秒、新建的频率；
+	# config.json 的 session_limits，py session-limits：默认的不写，0 是不限）。以后启动的会话照新的算，开着的不受影响；Mac App 的设置、手机的远程管理也改它
+	local out rc use="用法: cca session-limits [项 数 | 项 default | default]（项：max gap acct burst global）"
+	[ $# -le 2 ] || die "$use"
+	case "${1:-}" in
+		"") out=$(py session-limits status) || die "没能读 config.json"; say "$out" ;;
+		-h|--help) say "$use" ;;
+		-*) die "不认识的参数: ${1}（${use}）" ;;
+		*)
+			out=$(py session-limits "$@"); rc=$?
+			case $rc in
+				0) okay "$out"; gui_done session_limits "$out" ;;
+				3) die "$out" ;;   # 不认得的项、数（说了能设哪些）
+				*) die "没能改 config.json" ;;
+			esac ;;
+	esac
+}
+
 # 远程会话（docs/dev/remote.md）：开关开着（cca remote on，或者这一次 CCA_REMOTE=1；CCA_REMOTE=0 这一次不用）、又是在终端里
 # 启动的，客户端就放进会话宿主里运行（辅助程序的 remote-host）：启动它的终端关了会话照样运行，别的终端能接进来。
 # 结果在 HOSTCMD 里（加在客户端前面的那几个参数）；空的就照原样直接运行，一个字都不变。先 eval "$(py env 名称)"（CFG_REMOTE）
@@ -9975,6 +9993,11 @@ cca $VERSION — Claude / ChatGPT / Gemini 多账号（账号独立登录，历�
                              （Astra、Sol）、Gemini（Carbon、Neon）。菜单和 cca ls 里用量的后面也会附上上次的结论
   cca fingerprint threshold [百分比 | default]
                              阈值：回答像要的模型的比例不到多少算疑似降智（每种工具一个，默认 60%）；不写是看现在的
+  cca session-limits [项 数 | 项 default | default]
+                             官方账号的会话限制（Claude、ChatGPT、Gemini 的官方账号，第三方 API 账号不限）：max 单账号同时运行的
+                             会话最多几个（默认 10）、gap 同一账号两次启动至少隔几秒（默认 3）、acct 单账号 60 秒内最多启动几个
+                             （默认 3）、burst / global 所有官方账号 10 秒 / 60 秒内最多启动几个（默认 4 / 12）；0 是不限，default
+                             改回默认，不写是看现在的。以后启动的会话照新的算，开着的不受影响
 
 账号表  $TABLE    {"别名(邮箱)": "节点"}，别名可省略（只写邮箱）；端口自动分配
   cca add                    新增账号：分两行填登录邮箱和别名（可选），再选出口节点；
@@ -10218,6 +10241,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              cost_review_as（Codex 的自动审查按哪个模型的价格折算，默认 gpt-6-luna，同 cca cost review）、
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
+                             session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
@@ -10279,6 +10303,7 @@ main() {
 		cost) shift; cmd_cost "$@" ;;   # 统计折合金额（App 定时运行，PROTOCOL 3.5；不经过自动更新、Team 的同步）
 		remote) shift; cmd_remote "$@" ;;   # 远程会话：开关、这台机器上可以接入的会话、接入（和工具无关；不经过自动更新、Team 的同步）
 		team) shift; cmd_team "$@" ;;   # Team（和工具无关；不经过自动更新、Team 的同步）
+		session-limits) shift; cmd_session_limits "$@" ;;   # 官方账号的会话限制（和工具无关；只改 config.json，不经过自动更新、Team 的同步）
 		update) shift; cmd_update "$@" ;;
 		restore|uninstall) cmd_restore "$@" ;;   # 同一条命令的两个名字
 		*)

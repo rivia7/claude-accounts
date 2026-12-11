@@ -378,6 +378,8 @@ Team 的安装脚本默认开着（见「Team 的同步服务器 → 部署」�
     `g`：`"reset_credit"`，手机上同意了）、`fingerprint`（新加的，`a`：模型检测，`cca [codex|agy] fingerprint 账号 --json`，docs/dev/fingerprint.md；一个账号要几分钟，那台机器上别的账号在检测时还要排着队等，
     一般先回 `pending`：3.9.20 起这期间别的管理照做（3.9.19 回 `running`）；结论在「账号的状态」里这个账号的 `fp`，一个都没检测成时回 cca 说的原因码和那句话（2 小时内检测过的 `fp_recent`、正在检测或排着队的 `fp_busy`）；「账号的状态」里这个账号有 `fp_can` 的才认）、
     `fp_threshold`（3.9.20 起，`k`：工具，`p`：1～99 的整数：模型检测的阈值，`cca [codex|agy] fingerprint threshold 百分比`，docs/dev/fingerprint.md「阈值」；手机只在「账号的状态」里有 `fp_threshold` 时给，旧版 cca 不认、回 `bad`）、
+    `session_limit`（4.0.22 起，`i`：项（`max`、`gap`、`acct`、`burst`、`global`），`x`：0 起的整数，0 是不限：官方账号的会话限制，`cca session-limits 项 数`，
+    docs/dev/usage.md「命令行会话登记」；超出那一项能设的范围、不认识的项是 `bad`；手机只在「账号的状态」里有 `session_limits` 时给，旧版 cca 不认、回 `bad`）、
     `swarm_board`（新加的，只读：多账号协作的看板，`cca swarm board`，docs/dev/swarm.md「共享看板和判别器」；`w`：协作的编号（会话说明里领队的 `swarm.id`），`f`：只要这个编号以后的（可以没有），
     `e`：只要这一条的全文（可以没有）；领队的账号要是这个配对看得到的，不然 `no_swarm`；启动器自己答、不起 cca）、`swarm_route`（新加的：判别器的偏好表，`cca swarm route --show|--set|--reset`；
     什么都不带是看，`c`：一类（`code`、`review`、`text`、`research`、`vision`、`reason`）加 `ms`：这一类先后列的 `工具:模型`（0～8 个，空的是不排先后）是改，`r`：`true` 是回到 cca 默认的；

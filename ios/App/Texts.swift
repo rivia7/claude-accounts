@@ -634,8 +634,8 @@ enum Texts {
             return picked ? "这个账号现在经另一个 Team 的服务器中转，无法从这里启动。请换一个账号，或使用经那个 Team 的配对"
                 : "模板的账号现在经另一个 Team 的服务器中转，无法从这里启动，请使用经那个 Team 的配对"
         case "account_busy":
-            return picked ? "这个账号在电脑上打开的会话已达上限（10 个），请先结束几个或换一个账号再试"
-                : "模板使用的账号在电脑上打开的会话已达上限（10 个），请先结束几个再试"
+            return picked ? "这个账号在电脑上打开的会话已达上限，请先结束几个或换一个账号再试"
+                : "模板使用的账号在电脑上打开的会话已达上限，请先结束几个再试"
         case "busy": return "电脑上打开的会话太多，请先结束几个再试"
         case "rate": return "启动太频繁，请稍后再试"
         case "spawn": return "会话启动失败。可在电脑上运行 cca remote launcher log 查看原因"
@@ -686,6 +686,7 @@ enum Texts {
         case .exitTz(_, let on): return on ? "打开时区跟出口" : "关掉时区跟出口"
         case .fingerprint: return "检测模型"
         case .fpThreshold: return "改模型检测的阈值"
+        case .sessionLimit: return "改会话限制"
         case .swarmBoard: return "看看板"
         case .swarmRoute(let c): return c == .show ? "看判别器的偏好表" : "改判别器的偏好表"
         }
@@ -739,6 +740,9 @@ enum Texts {
         case .fpThreshold(let tool, let p):
             // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
             return "「\(machine)」" + (nonEmpty(text) ?? "已改好：\(toolName(tool)) 的回答像要的模型的比例不到 \(p)% 算疑似降智，已有的结果也照这个说")
+        case .sessionLimit(let key, let n):
+            // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
+            return "「\(machine)」" + (nonEmpty(text) ?? "已改好：" + sessionLimitSaid(key, n, window: nil))
         case .swarmBoard, .swarmRoute:
             // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -947,6 +951,52 @@ enum Texts {
         tools.map { "\(toolName($0)) \(t.percent($0))%" }.joined(separator: "、")
     }
 
+    // MARK: 会话限制（宿主的 session_limits，远程管理的菜单里改；Mac App 设置里的「会话限制」）
+
+    /// 一项的名字，后面接选项（Mac 的 Texts.sessionLimitLabel）
+    static func sessionLimitLabel(_ key: String, window: Int?) -> String {
+        let w = window.map { " \($0) 秒" } ?? "一段时间"
+        switch key {
+        case "max": return "单账号同时运行的会话"
+        case "gap": return "同一账号两次启动至少隔"
+        case "acct": return "单账号\(w)内启动的会话"
+        default: return "所有官方账号\(w)内启动的会话"
+        }
+    }
+
+    /// 一个选项：0 是不限（gap 是不用隔），默认的那一项后面写「（默认）」（Mac 的 Texts.sessionLimitChoice）
+    static func sessionLimitChoice(_ key: String, _ n: Int, default d: Int) -> String {
+        let s: String
+        switch (key, n) {
+        case ("gap", 0): s = "不用隔"
+        case (_, 0): s = "不限"
+        case ("gap", _): s = "\(n) 秒"
+        default: s = "最多 \(n) 个"
+        }
+        return n == d ? s + "（默认）" : s
+    }
+
+    /// 一项设成 n 是什么样（和电脑上的 cca 改完说的一样：session/limit.rs 的 describe；window 没给时照 cca 默认的窗口）
+    static func sessionLimitSaid(_ key: String, _ n: Int, window: Int?) -> String {
+        let w = window ?? (key == "burst" ? 10 : 60)
+        switch (key, n) {
+        case ("max", 0): return "单账号同时运行的会话不限个数"
+        case ("max", _): return "单账号同时运行的会话最多 \(n) 个"
+        case ("gap", 0): return "同一账号两次启动会话不用隔"
+        case ("gap", _): return "同一账号两次启动会话至少隔 \(n) 秒"
+        case ("acct", 0): return "单账号 \(w) 秒内启动的会话不限个数"
+        case ("acct", _): return "单账号 \(w) 秒内最多启动 \(n) 个会话"
+        case (_, 0): return "所有官方账号 \(w) 秒内启动的会话不限个数"
+        default: return "所有官方账号 \(w) 秒内最多启动 \(n) 个会话"
+        }
+    }
+
+    /// 菜单里「会话限制」下面那一行：单账号同时最多几个（「单账号同时最多 10 个会话」）
+    static func sessionLimitsNow(_ l: HostSessionLimits) -> String {
+        guard let m = l.items["max"] else { return "官方账号启动会话的限制" }
+        return m.value == 0 ? "单账号同时运行的会话不限个数" : "单账号同时最多 \(m.value) 个会话"
+    }
+
     /// 一起恢复默认别名之前问优先用哪个 Team 的（和电脑上的 cca 问的一样：alias.team_all）
     static let aliasTeamsTitle = "优先用哪个 Team 给的别名？"
 
@@ -960,5 +1010,5 @@ enum Texts {
     }
 
     /// 设置里「已配对的电脑」下面那一句：怎么让手机管理电脑
-    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
+    static let manageHint = "电脑上的 cca App「远程会话」页为这台手机打开「允许远程管理」后，可以在手机上让电脑刷新用量、统计折合金额、改别名和顺序、恢复默认别名、删除或保留 Team 不再分配的账号、重置额度、开关远程会话和状态栏里的本次金额、改会话限制（或在电脑的终端运行 cca remote allow 手机名称 manage on）。"
 }

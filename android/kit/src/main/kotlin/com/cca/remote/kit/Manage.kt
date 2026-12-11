@@ -3,7 +3,7 @@
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、
 // 开关状态栏里的本次金额、
 // 换 Codex 自动审查的等效模型、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、
-// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值；
+// 重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.kt）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 package com.cca.remote.kit
 
@@ -69,6 +69,12 @@ sealed class ManageOp {
      * 已有的结果也照新的说；那台电脑的账号的状态里有 fp_threshold 时才有（旧版的宿主不给）
      */
     data class FpThreshold(val tool: String, val percent: Int) : ManageOp()
+
+    /**
+     * 官方账号的会话限制（cca session-limits 项 数）：key 是 HostSessionLimits.keys 的一个，value 是 0 起的整数（0 是不限；那台电脑还会照
+     * 那一项的 max 查一遍）；那台电脑的账号的状态里有 session_limits 时才有（cca 4.0.22 起，旧版的宿主不给）
+     */
+    data class SessionLimit(val key: String, val value: Int) : ManageOp()
 
     /**
      * 多账号协作的看板（cca swarm board，只读；Board.kt）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
@@ -166,6 +172,10 @@ sealed class ManageOp {
                     if (tool !in LaunchTemplate.tools || percent !in thresholdRange) return null
                     s.append("\"fp_threshold\",\"k\":\"$tool\",\"p\":$percent")
                 }
+                is SessionLimit -> {
+                    if (key !in HostSessionLimits.keys || value !in sessionLimitRange) return null
+                    s.append("\"session_limit\",\"i\":\"$key\",\"x\":$value")
+                }
                 is SwarmBoard -> {
                     if (!lowerHex(swarm, 16)) return null
                     s.append("\"swarm_board\",\"w\":\"$swarm\"")
@@ -214,6 +224,9 @@ sealed class ManageOp {
 
         /** 模型检测的阈值能设多少（百分之几：辅助程序 fingerprint/threshold.rs 的 MIN～MAX） */
         val thresholdRange = 1..99
+
+        /** 会话限制的一项能设多少（辅助程序 session/limit.rs 的 KNOBS 里最大的那个 max） */
+        val sessionLimitRange = 0..999
 
         /** JSON 里的阈值（百分之几，四舍五入同 Swift 的 roundedInt）：不在 thresholdRange 里的、不是数的是 null */
         fun threshold(x: Any?): Int? = roundedInt(x)?.takeIf { it in thresholdRange.first.toLong()..thresholdRange.last.toLong() }?.toInt()

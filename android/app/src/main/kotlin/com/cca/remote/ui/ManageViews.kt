@@ -133,7 +133,8 @@ fun ManageAction(
  * 那一项；有 Team 给了别名的账号才有）、打开 / 关闭远程会话、在终端里启动的会话用不用普通屏幕、打开 / 关闭局域网直连（这两项是 Mac App「远程会话」页的；
  * 那台电脑的 cca 不给这两个开关的没有）、打开 / 关掉状态栏里的本次金额、上下文和额度（Mac App 设置里「状态栏」的那一项）、
  * Codex 自动审查的等效模型（同上，点开换成能选的那几个）、模型检测的阈值（设置里「模型检测」那几项：点开是这台手机看得到账号的那几种工具，
- * 再点开是能选的百分比；iPhone 是子菜单里每种工具一个 Picker）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
+ * 再点开是能选的百分比；iPhone 是子菜单里每种工具一个 Picker）、会话限制（设置里「会话限制」那几项：点开是每一项，再点开是能选的几档；
+ * iPhone 是子菜单里每一项一个 Picker）。现在请不了时各项灰着，最上面一行说为什么；电脑正在做一样时「⋯」换成转圈
  */
 @Composable
 fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: String? = null) {
@@ -146,11 +147,14 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
     var reviewing by remember { mutableStateOf(false) }
     // 点了「模型检测的阈值」：null 没点，"" 是那几种工具，工具名是这种工具能选的百分比（iPhone 的子菜单、子菜单里的 Picker）
     var fpPage by remember { mutableStateOf<String?>(null) }
+    // 点了「会话限制」：null 没点，"" 是那几项，项的名字是这一项能选的几档（iPhone 的子菜单、子菜单里的 Picker）
+    var limitPage by remember { mutableStateOf<String?>(null) }
     Box {
         IconButton(
             onClick = {
                 reviewing = false
                 fpPage = null
+                limitPage = null
                 open = true
             },
             modifier = Modifier.size(40.dp).semantics {
@@ -169,7 +173,38 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
             val fp = st?.fpThreshold
             val fpTools = MachineMenu.thresholdTools(st)
             val fpAt = fpPage
-            if (fpAt != null && fp != null && fpAt.isEmpty()) {
+            val lim = st?.sessionLimits
+            val limAt = limitPage
+            val limItem = if (limAt != null && lim != null) lim.items[limAt] else null
+            if (limAt != null && lim != null && limAt.isEmpty()) {
+                MenuRow("会话限制", Glyph.Back) { limitPage = null }
+                for (k in lim.shown) {
+                    val item = lim.items[k]
+                    if (item != null) {
+                        MenuRow(
+                            Texts.sessionLimitLabel(k, item.window),
+                            Glyph.Hourglass,
+                            sub = Texts.sessionLimitChoice(k, item.value, item.defaultValue),
+                            more = true,
+                            enabled = ok,
+                        ) {
+                            limitPage = k
+                        }
+                    }
+                }
+            } else if (limAt != null && limItem != null) {
+                MenuRow(Texts.sessionLimitLabel(limAt, limItem.window), Glyph.Back) { limitPage = "" }
+                for (n in limItem.options(limItem.value)) {
+                    val on = n == limItem.value
+                    DropdownMenuItem(
+                        text = { Text(Texts.sessionLimitChoice(limAt, n, limItem.defaultValue), style = Type.callout) },
+                        onClick = { if (on) open = false else act(ManageOp.SessionLimit(limAt, n)) },
+                        enabled = ok,
+                        leadingIcon = { Box(Modifier.size(18.dp)) { if (on) GlyphIcon(Glyph.Check, tint = palette.accent, size = 18.dp) } },
+                        modifier = Modifier.semantics { selected = on },
+                    )
+                }
+            } else if (fpAt != null && fp != null && fpAt.isEmpty()) {
                 MenuRow("模型检测的阈值", Glyph.Back) { fpPage = null }
                 for (t in fpTools) {
                     MenuRow(Texts.fingerprintThresholdLabel(t), Glyph.Gauge, sub = Texts.fingerprintThresholdChoice(fp.percent(t), fp.defaultValue), more = true, enabled = ok) {
@@ -272,6 +307,10 @@ fun MachineMenu(model: AppModel, state: AppState, peer: Peer, reorderTool: Strin
                 // 模型检测的阈值（Mac App 设置里的「模型检测」）：这台手机看得到账号的那几种工具各一项，选了就请电脑改（cca fingerprint threshold）
                 if (fp != null && fpTools.isNotEmpty()) {
                     MenuRow("模型检测的阈值", Glyph.Gauge, sub = Texts.fingerprintThresholdNow(fp, fpTools), more = true, enabled = ok) { fpPage = "" }
+                }
+                // 官方账号的会话限制（Mac App 设置里的「会话限制」）：点开是每一项，再点开选一档就请电脑改（cca session-limits）
+                if (lim != null) {
+                    MenuRow("会话限制", Glyph.Hourglass, sub = Texts.sessionLimitsNow(lim), more = true, enabled = ok) { limitPage = "" }
                 }
             }
         }

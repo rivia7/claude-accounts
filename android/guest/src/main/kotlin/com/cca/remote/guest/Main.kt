@@ -21,6 +21,7 @@ import com.cca.remote.kit.HostCostReview
 import com.cca.remote.kit.HostFpThreshold
 import com.cca.remote.kit.HostLauncher
 import com.cca.remote.kit.HostSession
+import com.cca.remote.kit.HostSessionLimits
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.Listener
@@ -180,7 +181,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
         "inline" to s.inlineOn, "lan" to s.lanOn,
         "allow" to s.allow, "problems" to problems, "update" to s.update, "android" to s.androidApp, "manage" to s.manage,
         "cost_line" to s.costLine, "cost_review" to reviewJSON(s.costReview), "fp_threshold" to thresholdJSON(s.fpThreshold),
-        "swarm" to s.swarm,
+        "session_limits" to limitsJSON(s.sessionLimits), "swarm" to s.swarm,
     )
 }
 
@@ -206,6 +207,9 @@ fun busyJSON(b: AccountFingerprintBusy?): Any? = b?.let { mapOf("by" to it.by, "
 
 /** 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.defaultValue, "choices" to it.choices, "tools" to it.tools) }
+
+/** 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null） */
+fun limitsJSON(l: HostSessionLimits?): Any? = l?.items?.mapValues { (_, i) -> listOf(i.value, i.defaultValue, i.max, i.choices, i.window) }
 
 /** 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun reviewJSON(r: HostCostReview?): Any? =
@@ -586,7 +590,8 @@ fun main(argv: Array<String>) {
  * manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 |
  *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
- *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
+ *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 |
+ *   team_park 编号
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
  * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
  */
@@ -688,10 +693,11 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "team_park" -> rest.firstOrNull()?.let { ManageOp.TeamDropped(it, DroppedChoice.Park) }
         "fingerprint" -> rest.firstOrNull()?.let { ManageOp.Fingerprint(it) }
         "fp_threshold" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.FpThreshold(rest[0], it) } else null
+        "session_limit" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.SessionLimit(rest[0], it) } else null
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

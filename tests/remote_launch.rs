@@ -923,6 +923,13 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let got = ask(obj! { "v" => 1, "op" => "fp_threshold", "k" => "codex", "p" => 70 });
     assert!(ok(&got) && got["text"].str().starts_with("已改好：ChatGPT 的回答像要的模型的比例不到 70%"), "{got}");
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "fp_threshold", "k" => "codex", "p" => 0 })).0, "bad");
+    // 会话限制（cca session-limits 项 数）：做完把 cca 说的那句交给手机；超出这一项范围的、不能调的项不收
+    let got = ask(obj! { "v" => 1, "op" => "session_limit", "i" => "max", "x" => 5 });
+    assert!(ok(&got) && got["text"].str() == "已改好：单账号同时运行的会话最多 5 个", "{got}");
+    let got = ask(obj! { "v" => 1, "op" => "session_limit", "i" => "max", "x" => 5 });
+    assert!(ok(&got) && got["text"].str() == "本来就是：单账号同时运行的会话最多 5 个", "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "gap", "x" => 61 })).0, "bad");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "session_limit", "i" => "smooth", "x" => 1 })).0, "bad");
     let log = said();
     for want in [
         "tz alice(alice@example.com) off |",
@@ -930,6 +937,7 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         "fingerprint alice(alice@example.com) --json |",
         "codex fingerprint bob@example.com --json |",
         "codex fingerprint threshold 70 |",
+        "session-limits max 5 |",
     ] {
         assert!(log.contains(want), "{want}：{log}");
     }

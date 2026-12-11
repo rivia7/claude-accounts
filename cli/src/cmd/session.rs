@@ -34,6 +34,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("exit-tz", cmd_exit_tz),
     Cmd::all("session-check", cmd_session_check),
     Cmd::all("session-open", cmd_session_open),
+    Cmd::all("session-limits", limit::cmd_session_limits),
 ];
 
 /// 工具的 state（`Tool::state`）里关掉了「时区跟出口」的账号：账号目录名（`acct_id`，改别名不变）的列表。不在里面的都开着（默认开）
@@ -716,7 +717,7 @@ pub fn cmd_session_open(args: &[String]) -> R<()> {
     };
     let pid = int_arg(pid_arg)?;
     let d = adir(key);
-    let wrote = if let Some(lim) = limit::SessionLimits::from_env().filter(|_| limit::is_limited_account(t(), key)) {
+    let wrote = if let Some(lim) = limit::SessionLimits::current().filter(|_| limit::is_limited_account(t(), key)) {
         let aid = acct_id(key, t());
         let mut res: Option<R<bool>> = None;
         let check = limit::acquire_at(

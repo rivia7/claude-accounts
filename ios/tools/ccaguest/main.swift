@@ -131,7 +131,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
             "inline": s.inlineOn ?? NSNull(), "lan": s.lanOn ?? NSNull(),
             "allow": s.allow ?? NSNull(), "problems": problems, "update": s.update ?? NSNull(), "manage": s.manage,
             "cost_line": s.costLine ?? NSNull(), "cost_review": reviewJSON(s.costReview), "fp_threshold": thresholdJSON(s.fpThreshold),
-            "swarm": s.swarm]
+            "session_limits": limitsJSON(s.sessionLimits), "swarm": s.swarm]
 }
 
 /// 账号上次模型检测的结论：读成模型以后的样子（每个系列是 [系列, 叫法, 结论, 照着说的结论, 有效, 问了, 像什么, 把握, 最像的, 只供参考, 说明,
@@ -154,6 +154,16 @@ func busyJSON(_ b: AccountFingerprintBusy?) -> Any {
 /// 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null）
 func thresholdJSON(_ t: HostFpThreshold?) -> Any {
     t.map { ["default": $0.defaultValue, "choices": $0.choices, "tools": $0.tools] as [String: Any] } ?? NSNull()
+}
+
+/// 那台电脑上官方账号的会话限制：解开、清理以后的样子（每一项 [现在的, 默认的, 最大的, 能选的, 窗口]；旧版的宿主不给是 null）
+func limitsJSON(_ l: HostSessionLimits?) -> Any {
+    guard let l else { return NSNull() }
+    var out: [String: Any] = [:]
+    for (k, i) in l.items {
+        out[k] = [i.value, i.defaultValue, i.max, i.choices, i.window ?? NSNull()] as [Any]
+    }
+    return out
 }
 
 /// 那台电脑上 Codex 的自动审查按哪个模型折算：解开、清理以后的样子（旧版的宿主不给是 null）
@@ -428,7 +438,7 @@ case "launch":
 case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
-    //   fp_threshold 工具 百分比 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
+    //   fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
@@ -457,10 +467,11 @@ case "manage":
     case "team_park": op = rest.first.map { .teamDropped(account: $0, choice: .park) }
     case "fingerprint": op = rest.first.map { .fingerprint(account: $0) }
     case "fp_threshold": op = rest.count >= 2 ? Int(rest[1]).map { .fpThreshold(tool: rest[0], percent: $0) } : nil
+    case "session_limit": op = rest.count >= 2 ? Int(rest[1]).map { .sessionLimit(key: rest[0], value: $0) } : nil
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit …")
         exit(64)
     }
     Task {

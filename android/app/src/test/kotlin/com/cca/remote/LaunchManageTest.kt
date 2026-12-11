@@ -38,6 +38,10 @@ import com.cca.remote.ui.manageFailure
 import com.cca.remote.ui.manageUnreached
 import com.cca.remote.ui.manageWhat
 import com.cca.remote.ui.moodLineText
+import com.cca.remote.ui.sessionLimitChoice
+import com.cca.remote.ui.sessionLimitLabel
+import com.cca.remote.ui.sessionLimitSaid
+import com.cca.remote.ui.sessionLimitsNow
 import com.cca.remote.ui.templateTool
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
@@ -205,6 +209,17 @@ class LaunchManageTest {
         val fp = st.fpThreshold ?: throw AssertionError("没给模型检测的阈值")
         assertEquals(listOf(60, 60), MachineMenu.thresholdTools(st).map { fp.percent(it) })
         assertEquals((30..95 step 5).toList(), fp.choices)
+        // 会话限制：几项照 cca 的先后，没改过的都是 cca 默认的（单账号同时最多 10 个）
+        val lim = st.sessionLimits ?: throw AssertionError("没给会话限制")
+        assertEquals(listOf("max", "gap", "acct", "burst", "global"), lim.shown)
+        assertEquals("单账号同时最多 10 个会话", Texts.sessionLimitsNow(lim))
+        val max = lim.items.getValue("max")
+        assertEquals(listOf("不限", "最多 1 个", "最多 10 个（默认）"), listOf(0, 1, 10).map { Texts.sessionLimitChoice("max", it, max.defaultValue) })
+        assertEquals(listOf("不用隔", "3 秒（默认）"), listOf(0, 3).map { Texts.sessionLimitChoice("gap", it, lim.items.getValue("gap").defaultValue) })
+        assertEquals("所有官方账号 10 秒内启动的会话", Texts.sessionLimitLabel("burst", lim.items.getValue("burst").window))
+        assertEquals("单账号同时运行的会话", Texts.sessionLimitLabel("max", max.window))
+        assertEquals("所有官方账号一段时间内启动的会话", Texts.sessionLimitLabel("global", null))
+        assertEquals("单账号同时运行的会话不限个数", Texts.sessionLimitsNow(lim.copy(items = lim.items + ("max" to max.copy(value = 0)))))
     }
 
     @Test
@@ -282,6 +297,18 @@ class LaunchManageTest {
             Texts.manageDone(ManageOp.FpThreshold("codex", 70), m, null),
         )
         assertEquals("「" + m + "」ChatGPT 的阈值本来就是 70%", Texts.manageDone(ManageOp.FpThreshold("codex", 70), m, null, text = "ChatGPT 的阈值本来就是 70%"))
+        // 会话限制：cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里（和 session/limit.rs 的 describe 一样）
+        assertEquals("改会话限制", Texts.manageWhat(ManageOp.SessionLimit("max", 5)))
+        assertEquals("「" + m + "」已改好：单账号同时运行的会话最多 5 个", Texts.manageDone(ManageOp.SessionLimit("max", 5), m, null))
+        assertEquals("「" + m + "」已改好：所有官方账号 10 秒内启动的会话不限个数", Texts.manageDone(ManageOp.SessionLimit("burst", 0), m, null))
+        assertEquals(
+            "「" + m + "」本来就是：同一账号两次启动会话至少隔 3 秒",
+            Texts.manageDone(ManageOp.SessionLimit("gap", 3), m, null, text = "本来就是：同一账号两次启动会话至少隔 3 秒"),
+        )
+        assertEquals(
+            listOf("单账号同时运行的会话不限个数", "同一账号两次启动会话不用隔", "单账号 60 秒内最多启动 3 个会话", "所有官方账号 60 秒内最多启动 12 个会话"),
+            listOf(Texts.sessionLimitSaid("max", 0, null), Texts.sessionLimitSaid("gap", 0, null), Texts.sessionLimitSaid("acct", 3, null), Texts.sessionLimitSaid("global", 12, null)),
+        )
         // 普通屏幕、局域网直连的开关：cca 说的那句；没说的照这里
         assertEquals("打开普通屏幕", Texts.manageWhat(ManageOp.Inline(true)))
         assertEquals("关闭局域网直连", Texts.manageWhat(ManageOp.Lan(false)))
@@ -547,6 +574,32 @@ class LaunchManageTest {
             runBlocking(main) { model.fetch() }
             assertEquals(listOf("ok", "downgraded"), work().models.map { it.verdict })
             assertEquals("Sonnet", work().models[1].like)
+        }
+    }
+
+    /** 会话限制：演示里和真的 cca 一样改（改好了、本来就是、改回默认了各说一句），改了以后电脑放上来的账号的状态里就是新的 */
+    @Test
+    fun sessionLimitChanges() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            var seen = model.state.value.toast?.id
+            fun done(what: String): String {
+                val t = waitFor(what) { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.id != seen } }
+                seen = t.id
+                return t.text
+            }
+            fun max() = model.state.value.status(p)?.sessionLimits?.items?.get("max")?.value
+            assertEquals(10, max())
+            model.manage(ManageOp.SessionLimit("max", 5), p)
+            assertEquals("「" + p.name + "」已改好：单账号同时运行的会话最多 5 个", done("改好了"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(5, max())
+            model.manage(ManageOp.SessionLimit("max", 5), p)
+            assertEquals("「" + p.name + "」本来就是：单账号同时运行的会话最多 5 个", done("本来就是"))
+            model.manage(ManageOp.SessionLimit("max", 10), p)
+            assertEquals("「" + p.name + "」已改回默认：单账号同时运行的会话最多 10 个", done("改回默认"))
+            runBlocking(main) { model.fetch() }
+            assertEquals(10, max())
         }
     }
 
