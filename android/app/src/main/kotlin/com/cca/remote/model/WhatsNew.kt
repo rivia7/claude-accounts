@@ -21,6 +21,16 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.25",
+            title = "模型检测只在管理员设备上做",
+            points = listOf(
+                CardPoint(Glyph.Brain, "配对的电脑是 Team 的成员设备时，Team 给的账号不在那台电脑上检测，账号页的「模型检测」写着只在管理员设备上检测、结论经 Team 同步过来；排着队时写着在等哪一台设备。"),
+                CardPoint(Glyph.Dollar, "折合金额页里，几台电脑上名字一样的第三方 API 账号合成一行；经 Team 同步过来、配对的电脑上没有的，列在「不在列表里的账号」里。"),
+                CardPoint(Glyph.Computer, "这些要电脑上的 cca 更新到 4.0.25：从这一版起，同一个 Team 里一次只有一台设备检测，第三方 API 账号的折合金额经那台电脑加入的第一个 Team 同步。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Stats,
+        ),
+        ReleaseNote(
             version = "4.0.23",
             title = "几台电脑上传的同一个账号只显示一次",
             points = listOf(

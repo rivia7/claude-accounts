@@ -22,6 +22,11 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 48, date: "12 月 13 日", title: "模型检测只在管理员设备上做", points: [
+            .init(symbol: "brain.head.profile", text: "配对的电脑是 Team 的成员设备时，Team 给的账号不在那台电脑上检测，账号页的「模型检测」写着只在管理员设备上检测、结论经 Team 同步过来；排着队时写着在等哪一台设备。"),
+            .init(symbol: "dollarsign.circle", text: "折合金额页里，几台电脑上名字一样的第三方 API 账号合成一行；经 Team 同步过来、配对的电脑上没有的，列在「不在列表里的账号」里。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.0.25：从这一版起，同一个 Team 里一次只有一台设备检测，第三方 API 账号的折合金额经那台电脑加入的第一个 Team 同步。Team 的服务器不用更新。"),
+        ], art: "stats"),
         ReleaseNote(n: 47, date: "12 月 13 日", title: "几台电脑上传的同一个账号只显示一次", points: [
             .init(symbol: "square.grid.2x2", text: "总览里，几台配对的电脑都上传了同一个账号时只显示一份：优先留两小时内更新过、正在用、登录着的那台电脑的；其他电脑下面写着另有几个账号在其他电脑下显示。小组件也一样。"),
             .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.0.23 以后，Antigravity 向你提问时也会推「Antigravity 在问你」，写着问的是什么；Gemini 账号能在电脑上打开 Gemini 的 App 窗口。Team 的服务器不用更新。"),

@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.25", title: "模型检测只在管理员设备上做，第三方 API 账号的折合金额也同步了", points: [
+            .init(symbol: "brain.head.profile",
+                  text: "Team 给的账号只在这个 Team 的管理员设备上做模型检测，结论经 Team 同步给成员设备；同一个 Team 里一次只有一台设备在检测，别的设备排队等。"),
+            .init(symbol: "dollarsign.circle",
+                  text: "第三方 API 账号的折合金额经这台设备加入的第一个 Team 同步，几台设备上名字一样的算同一个账号；别的设备上有、这台设备没有的，算进「不在列表里的账号」。"),
+            .init(symbol: "iphone",
+                  text: "iPhone、Android 上，几台电脑上同名的第三方 API 账号合成一行，成员设备的账号页写着只在管理员设备上检测；Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.24", title: "Gemini 账号的「Gemini」入口去掉了，改用网页版", points: [
             .init(symbol: "globe",
                   text: "账号页的「Gemini」去掉了：它和「网页版」打开的是同一个网页，登录、出口也一样。Gemini 账号用「网页版」，或者在终端里运行 cca agy web。"),
