@@ -2339,6 +2339,19 @@ printf 'working\ntool_use ask\n' > "$T/agy_states"; : > osascript.log; touch "$T
 ( run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
 sl_bg=$!; sl_wait "[Antigravity 在等你]" osascript.log; rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; rc=$?; gone "agy-turn-wait $(basename "$AGD") "
 ok "agy 的通知（等一会儿再推）：等到时候还在等你确认就推「在等你」" '[ $rc -eq 3 ] && grep -qxF -- "$agy_ask" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ]'
+# 问你问题（ask_question，agy 1.5.30）：状态栏只说 tool_use、tool_confirmation_pending 不变，问题在会话库里（这一步 status 是 WAITING、工具调用是
+# ask_question；假 agy 的 question= 照这个样子写）。进入 tool_use 的那一次照库看出来排上「在问你」（正文是第一个问题），到点还在问就推；
+# 很快答了（answered：库里那一步不等了，又干活了）就撤掉，这一轮做完了照常推「做完了」
+agy_qc=0a9c0de0-0000-4000-8000-0000000000a5; agy_q="OSA [-] [Antigravity 在问你] [$agy_sub] [用哪种颜色？] [Ping]"
+printf 'working conv=%s\ntool_use conv=%s question=用哪种颜色？\n' "$agy_qc" "$agy_qc" > "$T/agy_states"; : > osascript.log; touch "$T/hold_after"
+( run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!; sl_wait "[Antigravity 在问你]" osascript.log; rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; rc=$?; gone "agy-turn-wait $(basename "$AGD") "
+ok "agy 的通知（等一会儿再推）：问你问题（会话库里等你答的 ask_question，状态栏只说 tool_use），到点还没答就推「在问你」，正文是问题" '[ $rc -eq 3 ] && grep -qxF -- "$agy_q" osascript.log && [ "$(grep -c "^OSA " osascript.log)" = 1 ]'
+printf 'working conv=%s\ntool_use conv=%s question=用哪种颜色？\nworking conv=%s answered\nidle conv=%s\n' "$agy_qc" "$agy_qc" "$agy_qc" "$agy_qc" > "$T/agy_states"; : > osascript.log; touch "$T/hold_after"
+( run CCA_AGY_NOTE_WAIT=1 CCA_TTY="$(ans)" cca agy @alice >/dev/null 2>&1 ) &
+sl_bg=$!; sl_wait "[Antigravity 做完了]" osascript.log; rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null; rc=$?; gone "agy-turn-wait $(basename "$AGD") "; sleep 0.5
+ok "agy 的通知（等一会儿再推）：问题很快答了不推「在问你」，这一轮做完了照常推「做完了」" '[ $rc -eq 3 ] && ! grep -qF "[Antigravity 在问你]" osascript.log && [ "$(grep -c "^OSA \[-\] \[Antigravity 做完了\]" osascript.log)" = 1 ]'
+rm -f "$G/antigravity-cli/conversations/$agy_qc.db"
 # 到点时会话已经结束了的不推：用脚本一个接一个起的会话（开场白里给任务，做完就让它退出）不该在每个退出以后各弹一次。状态栏的命令替等着推的进程
 # 找好这次会话是哪个 cca 登记的（往上各层父进程里头一个有 cli-<进程号>.json 的；本次金额关着、没有 --pid 时也找得到），它醒来时登记没了
 # （agy 一退出 cca 就删）就不推。排是排上了的（agy-turns 里记着），弹的那一步晚一点才到假的 osascript：等那个进程走了再等半秒才看

@@ -14,7 +14,7 @@
 //! 这台 Mac 上弹一个）。
 
 use super::login::sys::{interrupted, trap};
-use super::remote::{agy_note, ancestors, host_of_me, notify_deliver, notify_deliver_to, topic_host, AgyEvent};
+use super::remote::{agy_note, ancestors, host_of_me, notify_deliver, notify_deliver_to, question_body, topic_host, AgyEvent};
 use super::session::{cli_run_among, cli_run_over, CliRun};
 use super::settings::AGY_VALUES;
 use super::usage::{ago, cols_of, dicts, float_arg, parse_ts, py_round, reset_short, usage_why, Row, WhyTable, AGY_STALE};
@@ -1077,12 +1077,13 @@ const AGY_BUSY: &[&str] = &["working", "tool_use", "reviewing"];
 /// 等后台的命令和子代理），状态栏那时也说 idle。2026-11-27 一天推出去的 65 条「做完了」有 49 条推在一轮的中途，其中 38 条不到 30 秒
 /// 就接着干了（停得更久的多半在等后台的事：`agy_bg`）
 const AGY_DONE_WAIT: f64 = 30.0;
-/// tool_confirmation_pending 变成 true 以后等这么久（秒）再推「在等你」：这中间确认过了（人就在终端前面）就不推
+/// 要你确认（tool_confirmation_pending 变成 true）、问你问题（会话库里等你答的 ask_question：`asking`）以后等这么久（秒）再推
+/// 「在等你」「在问你」：这中间确认过了、答了（人就在终端前面）就不推
 const AGY_ASK_WAIT: f64 = 6.0;
 /// 会话的标题最多记这么多个字（推的时候还要截短）
 const AGY_TOPIC_MAX: usize = 400;
 
-/// 一个会话上一次的状态：agent_state、在不在等你确认（tool_confirmation_pending）、上次排上通知以后干过活没有；排着等推的那一条
+/// 一个会话上一次的状态：agent_state、在不在等你（tool_confirmation_pending，或者在问你：`q` 是问题的正文）、上次排上通知以后干过活没有；排着等推的那一条
 /// （`due`，没有是 None）和它的编号（`mark`：每排上、撤掉一次加一，等着推的进程醒来时编号没变才推）；会话的标题、agy 启动的文件夹
 /// （推的时候用最新记下的）；状态栏 JSON 没给 `conversation_title` 时按 `conv`（`conversation_id`）和 `stamp`（盘上摘要文件的大小、
 /// 修改时间）缓存查到的标题，没变就不重读
@@ -1097,6 +1098,7 @@ struct Turn {
     cwd: String,
     conv: String,
     stamp: String,
+    q: String,
 }
 
 impl Turn {
@@ -1116,6 +1118,7 @@ impl Turn {
                 cwd: text("cwd"),
                 conv: text("conv"),
                 stamp: text("stamp"),
+                q: text("q"),
             });
         }
         let mut w = s.split_whitespace();
@@ -1134,6 +1137,9 @@ impl Turn {
         }
         if !self.stamp.is_empty() {
             d.set("stamp", self.stamp.as_str());
+        }
+        if !self.q.is_empty() {
+            d.set("q", self.q.as_str());
         }
         json::dumps(&V::Dict(d), json::LINE) + "\n"
     }
@@ -1174,19 +1180,20 @@ fn agy_bg(d: &Dict) -> bool {
 }
 
 /// 和上一次比，该排上的通知排上、排着的该撤的撤掉（排上的等一会儿再推：`agy_queue`）。干过活以后停下（idle、error），后台没事
-/// （`agy_bg`）、也不在等你确认：排上做完了 / 出错了；tool_confirmation_pending 变成 true：排上在等你。排着的做完了 / 出错了，
-/// 又干活了、后台有事了、要你确认了就撤掉（干的活留着：再停下时再排）；排着的在等你，确认框没了就撤掉。这个会话头一次（还没有
-/// 上一次）只记下
-fn turn_step(prev: Option<&Turn>, d: &Dict) -> Turn {
+/// （`agy_bg`）、也不在等你：排上做完了 / 出错了；tool_confirmation_pending 变成 true、问你问题了（question 是问题的正文：`asking`
+/// 从会话库里认的，没在问是空的）：排上在等你。排着的做完了 / 出错了，又干活了、后台有事了、在等你了就撤掉（干的活留着：再停下时
+/// 再排）；排着的在等你，确认框没了、问题答了就撤掉。这个会话头一次（还没有上一次）只记下
+fn turn_step(prev: Option<&Turn>, d: &Dict, question: &str) -> Turn {
     let state: String =
         d.str("agent_state").map(|s| s.chars().filter(|c| c.is_ascii_graphic()).take(32).collect()).unwrap_or_default();
-    let ask = d.get("tool_confirmation_pending").is_some_and(|v| v.as_bool() == Some(true));
+    let q = question.to_string();
+    let ask = d.get("tool_confirmation_pending").is_some_and(|v| v.as_bool() == Some(true)) || !q.is_empty();
     let busy = AGY_BUSY.contains(&state.as_str());
     let bg = agy_bg(d);
     let topic = d.str("conversation_title").map(|t| t.chars().take(AGY_TOPIC_MAX).collect()).unwrap_or_default();
     let cwd = d.str("cwd").map(|c| c.to_string()).unwrap_or_default();
-    let Some(p) = prev else { return Turn { state, ask, worked: busy, topic, cwd, ..Turn::default() } };
-    let mut t = Turn { state, ask, worked: p.worked || busy, due: p.due, mark: p.mark, topic, cwd, ..Turn::default() };
+    let Some(p) = prev else { return Turn { state, ask, worked: busy, topic, cwd, q, ..Turn::default() } };
+    let mut t = Turn { state, ask, worked: p.worked || busy, due: p.due, mark: p.mark, topic, cwd, q, ..Turn::default() };
     match t.due {
         Some(AgyEvent::Done | AgyEvent::Failed) if busy || bg || ask => {
             t.queue(None);
@@ -1223,7 +1230,7 @@ fn agy_turn(dir: &str, run: &str, d: &Dict) -> Noted {
     let turns = path::join(dir, AGY_TURNS);
     let file = path::join(&turns, run);
     let prev = std::fs::read_to_string(&file).ok().and_then(|s| Turn::parse(&s));
-    let mut now = turn_step(prev.as_ref(), d);
+    let mut now = turn_step(prev.as_ref(), d, &asking(prev.as_ref(), d));
     if now.state.is_empty() {
         return Noted::default();
     }
@@ -1236,6 +1243,27 @@ fn agy_turn(dir: &str, run: &str, d: &Dict) -> Noted {
     let topic = changed.then(|| now.topic.clone());
     let queued = prev.is_some_and(|p| p.mark != now.mark) && now.due.is_some();
     Noted { queued: queued.then_some(now), topic }
+}
+
+/// 在问你的问题（通知的正文：`question_body`）；没在问是空的。agy（1.5.30）问你的时候（ask_question 工具，问题和选项弹在终端里）
+/// agent_state 是 tool_use，状态栏的 JSON 里没有别的说法（tool_confirmation_pending 不变）、等你答的时候也不再画：进入 tool_use 的
+/// 这一次照会话库看（`waiting_question`：agy 画状态栏以前这一步已经写进库了）。没装 sqlite3、读不了库时，还在 tool_use 就照上一次的
+fn asking(prev: Option<&Turn>, d: &Dict) -> String {
+    use crate::cmd::cost::agy::{conv_db, conv_dir, have_sqlite3, waiting_question};
+    if d.str("agent_state").as_deref() != Some("tool_use") {
+        return String::new();
+    }
+    let kept = || prev.filter(|p| p.state == "tool_use").map(|p| p.q.clone()).unwrap_or_default();
+    let raw = crate::cmd::meter::agy::conv_of(d);
+    let conv = if raw.is_empty() { prev.map(|p| p.conv.clone()).unwrap_or_default() } else { raw };
+    let Some(db) = (!conv.is_empty() && have_sqlite3()).then(|| conv_db(&conv_dir(), &conv)).flatten() else {
+        return kept();
+    };
+    match waiting_question(&db) {
+        None => kept(),
+        Some(None) => String::new(),
+        Some(Some(args)) => question_body(&json::loads(&args).ok().and_then(|v| v.as_dict()).unwrap_or_default()),
+    }
 }
 
 /// 会话的标题（内容简介）：先看状态栏 JSON 里的 `conversation_title`（`/rename`、`--resume`、以后修好的 agy 会给）；没有时按
@@ -1430,7 +1458,7 @@ fn pbtxt_str(b: &[u8], i: &mut usize) -> Option<Vec<u8>> {
 
 /// 推的那一条（remote 的 `agy_note`），带上这一轮是哪个对话的（`conversation_id`：协作的队员的宿主记下，领队照它找回复）
 fn note_of(due: AgyEvent, t: &Turn) -> crate::cmd::remote::local::Note {
-    let mut n = agy_note(due, &t.topic, &t.cwd);
+    let mut n = agy_note(due, &t.topic, &t.cwd, &t.q);
     if let Some(turn) = n.turn.as_mut() {
         turn.reference.clone_from(&t.conv);
     }
@@ -1832,8 +1860,43 @@ mod tests {
     }
 
     #[test]
+    fn questions_waiting_in_the_conversation_database() {
+        use crate::cmd::cost::agy::{fake, have_sqlite3, waiting_question};
+        // 不在 tool_use 的不看库（状态栏最多 300ms 画一次，不为它起 sqlite3）；没有会话 id 时照上一次的
+        let d = |j: &str| json::loads(j).unwrap().as_dict().unwrap();
+        assert_eq!(asking(None, &d(r#"{"agent_state": "working", "conversation_id": "x"}"#)), "");
+        let prev = Turn { state: "tool_use".into(), q: "上一次的".into(), ..Turn::default() };
+        assert_eq!(asking(Some(&prev), &d(r#"{"agent_state": "tool_use"}"#)), "上一次的");
+        assert_eq!(asking(Some(&prev), &d(r#"{"agent_state": "idle"}"#)), "");
+        if !have_sqlite3() {
+            eprintln!("没有 sqlite3：跳过读库的那一半");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("cca-agyask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let db = root.join("c.db").to_str().unwrap().to_string();
+        assert_eq!(waiting_question(&db), None, "没有库：读不了");
+        let args = r#"{"questions":[{"options":["(Recommended) Red","Blue"],"question":"Which color?"}]}"#;
+        fake::ask(&db, "run_command", r#"{"CommandLine":"ls"}"#, 9);
+        assert_eq!(waiting_question(&db), Some(None), "等着的是别的工具（确认框）：不算");
+        fake::ask(&db, "ask_question", args, 9);
+        assert_eq!(waiting_question(&db), Some(Some(args.to_string())));
+        fake::answer(&db);
+        assert_eq!(waiting_question(&db), Some(None), "答了");
+        fake::ask(&db, "ask_question", args, 2);
+        assert_eq!(waiting_question(&db), Some(None), "还没弹出来（RUNNING）");
+        fake::ask(&db, "ask_question", args, 9);
+        for _ in 0..4 {
+            fake::ask(&db, "run_command", "{}", 3);
+        }
+        assert_eq!(waiting_question(&db), Some(None), "最后几步以前撂下的不算");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn turns() {
-        let step = |prev: Option<&Turn>, j: &str| turn_step(prev, &json::loads(j).unwrap().as_dict().unwrap());
+        let step = |prev: Option<&Turn>, j: &str| turn_step(prev, &json::loads(j).unwrap().as_dict().unwrap(), "");
         let t = step(None, r#"{"agent_state": "working", "conversation_title": "修 bug", "cwd": "/a/w"}"#);
         let first = Turn { state: "working".into(), worked: true, topic: "修 bug".into(), cwd: "/a/w".into(), ..Turn::default() };
         assert_eq!(t, first, "头一次只记下");
@@ -1869,6 +1932,24 @@ mod tests {
         assert_eq!((asked.due, asked.mark, asked.worked), (Some(AgyEvent::Ask), 7, true), "撤掉做完了、排上在等你");
         let t = step(Some(&t), r#"{"agent_state": "error"}"#);
         assert_eq!((t.due, t.mark), (Some(AgyEvent::Failed), 5));
+        // 问你问题（ask_question：状态栏只说 tool_use，问题是 `asking` 从会话库里认的）：排上在等你，问题记下（推的时候是正文）；
+        // 答了（又干活了）撤掉，这一轮做完了照常排上做完了
+        let ask = |prev: Option<&Turn>, j: &str, q: &str| turn_step(prev, &json::loads(j).unwrap().as_dict().unwrap(), q);
+        let w = ask(None, r#"{"agent_state": "working"}"#, "");
+        let q = ask(Some(&w), r#"{"agent_state": "tool_use"}"#, "用哪种颜色？");
+        assert_eq!((q.due, q.mark, q.ask, q.q.as_str()), (Some(AgyEvent::Ask), 1, true, "用哪种颜色？"));
+        assert_eq!(note_of(AgyEvent::Ask, &q).title, "Antigravity 在问你");
+        assert_eq!(note_of(AgyEvent::Ask, &q).body, "用哪种颜色？");
+        let same = ask(Some(&q), r#"{"agent_state": "tool_use", "context_window": {}}"#, "用哪种颜色？");
+        assert_eq!((same.due, same.mark), (Some(AgyEvent::Ask), 1), "还在问：不再排");
+        let answered = ask(Some(&q), r#"{"agent_state": "working"}"#, "");
+        assert_eq!((answered.due, answered.mark, answered.q.as_str()), (None, 2, ""), "答了：撤掉");
+        assert_eq!(ask(Some(&answered), r#"{"agent_state": "idle"}"#, "").due, Some(AgyEvent::Done));
+        // 确认框和问题：确认着的时候又问了，排着的那一条推的时候照最新记下的说「在问你」
+        let c = ask(Some(&w), r#"{"agent_state": "tool_use", "tool_confirmation_pending": true}"#, "");
+        assert_eq!((c.due, note_of(AgyEvent::Ask, &c).title.as_str()), (Some(AgyEvent::Ask), "Antigravity 在等你"));
+        let cq = ask(Some(&c), r#"{"agent_state": "tool_use", "tool_confirmation_pending": true}"#, "二选一");
+        assert_eq!((cq.due, cq.mark, note_of(AgyEvent::Ask, &cq).body.as_str()), (Some(AgyEvent::Ask), c.mark, "二选一"));
         let t2 = step(Some(&t), r#"{"agent_state": "idle"}"#);
         assert_eq!((t2.due, t2.mark), (Some(AgyEvent::Failed), 5), "出错停下已经排过了");
         let t = step(None, r#"{"agent_state": "idle"}"#);
@@ -1891,6 +1972,9 @@ mod tests {
         };
         assert_eq!(Turn::parse(&t.line()), Some(t.clone()));
         assert!(!t.line().contains("\"conv\""), "空的 conv/stamp 不写进 JSON");
+        assert!(!t.line().contains("\"q\""), "没在问：不写 q");
+        let with_q = Turn { q: "用哪种\"颜色\"？".into(), ..t.clone() };
+        assert_eq!(Turn::parse(&with_q.line()), Some(with_q));
         let with_cs = Turn { conv: "c1".into(), stamp: "1:2:3|".into(), ..t.clone() };
         assert_eq!(Turn::parse(&with_cs.line()), Some(with_cs));
         assert!(t.line().ends_with("}\n") && t.line().matches('\n').count() == 1, "一行");

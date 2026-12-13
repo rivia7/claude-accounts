@@ -526,6 +526,30 @@ pub(crate) fn summary_row(db: &str, conv: &str) -> Option<(String, String)> {
     Some((String::from_utf8(unhex(t)?).ok()?, String::from_utf8(unhex(p)?).ok()?))
 }
 
+/// steps 里状态是「等着你」的那一步（CORTEX_STEP_STATUS_WAITING：agy 1.5.30 的枚举，问题、确认框弹在终端里等你的时候）
+const STEP_WAITING: i64 = 9;
+/// 等你答的问题只在最后这么几步里找：早就撂下的（agy 退出了还没答的）不算
+const ASK_STEPS: usize = 4;
+
+/// 会话库里等你答的问题：agy 问你的时候（ask_question 工具，问题和选项弹在终端里）这一步的 status 是 WAITING，metadata 的 4 是这次
+/// 工具调用（{1 调用编号, 2 工具名, 3 参数的 JSON}：对着 1.5.30 的数据认的）。最后几步里有的话是它的参数（JSON 的
+/// `{"questions": [{"question", "options"…}…]}`），没有是 Some(None)；读不了（库开不了、被占着）是 None
+pub(crate) fn waiting_question(db: &str) -> Option<Option<String>> {
+    let script =
+        format!(".timeout 1000\n.mode list\nselect status, hex(metadata) from steps order by idx desc limit {ASK_STEPS};\n");
+    let out = query_for(db, &script, 2.0)?;
+    Some(out.lines().find_map(|line| {
+        let (status, h) = line.split_once('|')?;
+        if text::to_int(status)? != STEP_WAITING {
+            return None;
+        }
+        let meta = unhex(h)?;
+        let top = pb_fields(&meta)?;
+        let call = pb_fields(pb_bytes(&top, 4)?)?;
+        (pb_str(&call, 2)? == "ask_question").then(|| pb_str(&call, 3).unwrap_or_default().to_string())
+    }))
+}
+
 /// 系统的 sqlite3 在不在（PATH 上有可执行的那一个）：没有时读不了会话库（Linux 上可能没装），状态栏里的本次金额不知道
 pub(crate) fn have_sqlite3() -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -694,7 +718,6 @@ pub(crate) mod fake {
     /// 往会话库 db（没有就建上）里加几次回复：每次先是用户输入的那一步（只有时间），再是 gen_metadata 一行（模型编号、名字）和
     /// 回复的那一步（时间、用量）。用系统的 sqlite3
     pub fn add(db: &str, replies: &[Reply]) {
-        use std::io::Write;
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
         let mut sql = String::from(
             "create table if not exists steps (idx integer primary key, step_type integer not null default 0, status integer not null default 0, metadata blob);\n\
@@ -725,6 +748,38 @@ pub(crate) mod fake {
                 hex(&step)
             );
         }
+        sql_run(db, &sql);
+    }
+
+    /// 往会话库 db 里加一步等你答的问题（agy 1.5.30 的 ask_question：status 9，metadata 的 4 是 {1 调用编号, 2 工具名, 3 参数的 JSON}）；
+    /// tool 换成别的工具名、status 换成别的状态可以造不算的那几种
+    pub fn ask(db: &str, tool: &str, args: &str, status: u64) {
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
+        let (mut at, mut call, mut step) = (Vec::new(), Vec::new(), Vec::new());
+        fint(1, 1_797_000_000, &mut at);
+        fbytes(1, b"8f0e58f1-9f8c-4efe-bc01-dc8e2c4e8e9e", &mut call);
+        fbytes(2, tool.as_bytes(), &mut call);
+        fbytes(3, args.as_bytes(), &mut call);
+        fbytes(1, &at, &mut step);
+        fint(3, 2, &mut step);
+        fbytes(4, &call, &mut step);
+        sql_run(
+            db,
+            &format!(
+                "create table if not exists steps (idx integer primary key, step_type integer not null default 0, status integer not null default 0, metadata blob);\n\
+                 insert into steps (step_type, status, metadata) values (132, {status}, X'{}');\n",
+                hex(&step)
+            ),
+        );
+    }
+
+    /// 等你答的都答了（status 换成 3：DONE）
+    pub fn answer(db: &str) {
+        sql_run(db, "update steps set status = 3 where status = 9;\n");
+    }
+
+    fn sql_run(db: &str, sql: &str) {
+        use std::io::Write;
         let mut child = std::process::Command::new("sqlite3")
             .arg(db)
             .stdin(std::process::Stdio::piped())

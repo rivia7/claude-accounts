@@ -133,7 +133,8 @@ pub fn run(a: &[String]) -> R<i32> {
 /// 没有这个文件就不给）。状态变了 agy 就画一次：$CCA_T/agy_states 一行画一次（「状态 [ask] [task] [sub] [queued]」：ask 是
 /// tool_confirmation_pending 为 true，task 是 task_count 1，sub 是 subagents 里有一个在跑的，queued 是 pending_input_count 1），
 /// 没有这个文件画一次 idle；一行里还可以写 conv=会话 id（conversation_id）、usd=这个会话的合计（cost.total_usd：agy 照标价估的，cca 不用）、
-/// reply（画以前往这个会话的库里加一次回复，同 `reply`；reply=old 是一小时以前的那一次：续接的会话以前的）、ctx=百分比/窗口
+/// reply（画以前往这个会话的库里加一次回复，同 `reply`；reply=old 是一小时以前的那一次：续接的会话以前的）、question=问题（画以前往这个
+/// 会话的库里加一步等你答的问题：同 `ask_step`；问题里不能有空格）、answered（画以前把等你答的都答了）、ctx=百分比/窗口
 /// （context_window 的 used_percentage、context_window_size，current_usage 不是 null；不写时是 1.5.21 刚开始的样子：窗口 1048576、
 /// 用了 0、current_usage 是 null）、quota=桶:剩余比例[,桶:剩余比例]（quota 的 remaining_fraction）、model=模型（model 的 id、display_name）。
 /// agy.log 里记 AGY-STATUSLINE-CMD 命令（一次），每画一次记 AGY-STATUSLINE rc=退出码 out=输出（换行写成 \n）
@@ -229,6 +230,10 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
             let ago = if *f == "reply=old" { 3600 } else { 0 };
             reply_at(t, cli, conv, false, ago)?;
         }
+        for f in flags.iter().filter(|f| f.starts_with("question=") || **f == "answered") {
+            let Some(conv) = &conv else { return fail("agy: question=、answered 要和 conv= 写在同一行") };
+            ask_step(cli, conv, f.strip_prefix("question="))?;
+        }
         if let Some(e) = token.as_obj().and_then(|o| o.get("id_token_email")) {
             set_item(&mut p, "email", e.clone())?;
         }
@@ -244,6 +249,65 @@ fn statusline(t: &str, cli: &str, args: &[String], log: &dyn Fn(&str) -> R<()>) 
     Ok(())
 }
 
+/// 像 agy 1.5.30 问你问题（ask_question）：往会话库里加一步（step_type 132 GENERIC、status 9 WAITING，metadata 的 4 是这次工具调用
+/// {1 调用编号, 2 工具名, 3 参数的 JSON}：字段号照 cli/src/cmd/cost/agy.rs 的 `waiting_question`）；question 是 None 时把等着的都答了
+/// （status 换成 3 DONE）。用系统的 sqlite3
+fn ask_step(cli: &str, conv: &str, question: Option<&str>) -> R<()> {
+    let db = join(&[cli, "conversations", &format!("{conv}.db")]);
+    let sql = match question {
+        None => "update steps set status = 3 where status = 9;\n".to_string(),
+        Some(q) => {
+            let args = format!(r#"{{"questions": [{{"question": {}, "options": ["好", "不好"]}}]}}"#, dumps(&Value::from(q)));
+            let (mut at, mut call, mut step) = (Vec::new(), Vec::new(), Vec::new());
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            pb_int(1, now, &mut at);
+            pb_bytes(1, format!("call-{}", std::process::id()).as_bytes(), &mut call);
+            pb_bytes(2, b"ask_question", &mut call);
+            pb_bytes(3, args.as_bytes(), &mut call);
+            pb_bytes(1, &at, &mut step);
+            pb_bytes(4, &call, &mut step);
+            let hex = step.iter().map(|x| format!("{x:02X}")).collect::<String>();
+            format!(
+                "create table if not exists steps (idx integer primary key, step_type integer not null default 0, status integer not null default 0, metadata blob);\n\
+                 insert into steps (step_type, status, metadata) values (132, 9, X'{hex}');\n"
+            )
+        }
+    };
+    let mut child = std::process::Command::new("sqlite3")
+        .arg(&db)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    child.stdin.take().expect("piped").write_all(sql.as_bytes())?;
+    if !child.wait()?.success() {
+        return fail(format!("sqlite3 写不了 {db}"));
+    }
+    Ok(())
+}
+
+fn pb_vint(mut x: u64, out: &mut Vec<u8>) {
+    loop {
+        let b = (x & 0x7f) as u8;
+        x >>= 7;
+        if x == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn pb_int(n: u64, x: u64, out: &mut Vec<u8>) {
+    pb_vint(n << 3, out);
+    pb_vint(x, out);
+}
+
+fn pb_bytes(n: u64, b: &[u8], out: &mut Vec<u8>) {
+    pb_vint((n << 3) | 2, out);
+    pb_vint(b.len() as u64, out);
+    out.extend_from_slice(b);
+}
+
 /// 折合金额（$CCA_T/agy_cost 的内容是会话 id）：像 agy 1.5.16，在这次运行的日志（cli-<本地时间>.log；acp 起的是
 /// acp-server-<本地时间>-<进程号>.log）里写下用的会话（Created conversation 那一句；$CCA_T/agy_log 是 none 时不写：同一秒起的几个 agy
 /// 共用一份日志、互相盖掉了，是 fwd 时只写发消息时说的 Forwarding user message to conversation），往共享的会话库
@@ -256,26 +320,7 @@ pub(super) fn reply(t: &str, cli: &str, conv: &str, acp: bool) -> R<()> {
 
 /// `reply`，回复的时间是 ago 秒以前（状态栏的 reply=old：续接的会话这次运行以前的回复）。回复 id 每次不一样（带着纳秒）
 fn reply_at(t: &str, cli: &str, conv: &str, acp: bool, ago: u64) -> R<()> {
-    fn vint(mut x: u64, out: &mut Vec<u8>) {
-        loop {
-            let b = (x & 0x7f) as u8;
-            x >>= 7;
-            if x == 0 {
-                out.push(b);
-                return;
-            }
-            out.push(b | 0x80);
-        }
-    }
-    fn fint(n: u64, x: u64, out: &mut Vec<u8>) {
-        vint(n << 3, out);
-        vint(x, out);
-    }
-    fn fbytes(n: u64, b: &[u8], out: &mut Vec<u8>) {
-        vint((n << 3) | 2, out);
-        vint(b.len() as u64, out);
-        out.extend_from_slice(b);
-    }
+    let (fint, fbytes) = (pb_int, pb_bytes);
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let now = clock.as_secs() - ago;

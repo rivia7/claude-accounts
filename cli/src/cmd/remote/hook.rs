@@ -132,15 +132,7 @@ fn ask_text(d: &Dict) -> (String, String) {
     let tool = d.get("tool_name").filter(|v| !matches!(v, V::None | V::Bool(false)));
     let name = tool.as_ref().map(|t| t.as_str().map_or_else(|| line(t), str::to_string));
     match name.as_deref() {
-        Some("AskUserQuestion") => {
-            let qs = input.list("questions").unwrap_or_default();
-            let first = qs
-                .get(0)
-                .and_then(|q| q.as_dict())
-                .map_or_else(|| V::str("有问题要你回答"), |q| pick(&q, &["question"], "有问题要你回答"));
-            let more = if qs.len() > 1 { format!("（一共 {} 个问题）", qs.len()) } else { String::new() };
-            ("Claude Code 在问你".into(), clip(&line(&first)) + &more)
-        }
+        Some("AskUserQuestion") => ("Claude Code 在问你".into(), question_body(&input)),
         Some("ExitPlanMode") => ("Claude Code 等你批准计划".into(), clip(&line(&pick(&input, &["plan"], "计划写好了")))),
         Some("Bash") => (confirm, format!("运行：{}", clip(&line(&pick(&input, &["description", "command"], "命令"))))),
         Some("Write") => (confirm, format!("写文件：{}", base(&pick(&input, &["file_path"], "").py_str()))),
@@ -157,6 +149,17 @@ fn ask_text(d: &Dict) -> (String, String) {
         Some(t) => (confirm, format!("用 {t}")),
         None => (confirm, "用 一个工具".into()),
     }
+}
+
+/// 问你的问题的正文：第一个问题（`question`）的第一行，截短；不止一个时后面说一共几个，什么都没有时「有问题要你回答」。
+/// Claude Code 的 AskUserQuestion、Antigravity 的 ask_question 的参数都是这个样子（`{"questions": [{"question", "options"…}…]}`）
+pub fn question_body(input: &Dict) -> String {
+    const ASKED: &str = "有问题要你回答";
+    let qs = input.list("questions").unwrap_or_default();
+    let first = qs.get(0).and_then(|q| q.as_dict()).map_or_else(|| V::str(ASKED), |q| pick(&q, &["question"], ASKED));
+    let more = if qs.len() > 1 { format!("（一共 {} 个问题）", qs.len()) } else { String::new() };
+    let first = clip(&line(&first));
+    (if first.is_empty() { ASKED.to_string() } else { first }) + &more
 }
 
 /// Stop：还有后台任务在跑、到点会醒来时是 None；不然是正文（最后一条回复的第一行）
@@ -581,18 +584,20 @@ pub enum AgyEvent {
     Done,
     /// 干着活到了 error
     Failed,
-    /// 要你确认一个操作（tool_confirmation_pending）
+    /// 要你确认一个操作（tool_confirmation_pending），或者在问你（会话库里等你答的 ask_question：`agy_note` 的 question）
     Ask,
 }
 
 /// Antigravity 的一条通知：标题照 Claude Code 的那几种；正文是会话的标题（状态栏 JSON 的 conversation_title：它不给最后一条
-/// 回复），没有时是一句默认的话。cwd 是 agy 启动的文件夹（副标题）
-pub fn agy_note(what: AgyEvent, topic: &str, cwd: &str) -> Note {
+/// 回复），没有时是一句默认的话。cwd 是 agy 启动的文件夹（副标题）。question 是在问你的问题（`question_body` 写好的正文，
+/// agy.rs 从会话库里认出来的）：不空时在等你的那一条是「在问你」+ 问题，空的是要你确认一个操作
+pub fn agy_note(what: AgyEvent, topic: &str, cwd: &str, question: &str) -> Note {
     let topic = clip(&line(&V::str(topic)));
     let or = |dflt: &str| if topic.is_empty() { dflt.to_string() } else { topic.clone() };
     let (title, body, kind) = match what {
         AgyEvent::Done => ("Antigravity 做完了", or("这一轮做完了"), "done"),
         AgyEvent::Failed => ("Antigravity 出错了", or("这一轮没做完"), "failed"),
+        AgyEvent::Ask if !question.trim().is_empty() => ("Antigravity 在问你", question.to_string(), "ask"),
         AgyEvent::Ask => ("Antigravity 在等你", "要你确认一个操作".to_string(), "ask"),
     };
     Note::new(title, subtitle(cwd), body).with_turn(Turned::new(kind, ""))
@@ -647,16 +652,32 @@ mod tests {
 
     #[test]
     fn agy_notes() {
-        let n = agy_note(AgyEvent::Done, "**Explain** the code\nmore", "/a/work");
+        let n = agy_note(AgyEvent::Done, "**Explain** the code\nmore", "/a/work", "");
         assert_eq!((n.title.as_str(), n.body.as_str()), ("Antigravity 做完了", "Explain the code"));
         assert!(n.subtitle.ends_with(" · work"), "{:?}", n.subtitle);
-        assert_eq!(agy_note(AgyEvent::Done, "", "").body, "这一轮做完了");
+        assert_eq!(agy_note(AgyEvent::Done, "", "", "").body, "这一轮做完了");
         assert_eq!(
-            (agy_note(AgyEvent::Failed, " ", "").title.as_str(), agy_note(AgyEvent::Failed, " ", "").body.as_str()),
+            (agy_note(AgyEvent::Failed, " ", "", "").title.as_str(), agy_note(AgyEvent::Failed, " ", "", "q").body.as_str()),
             ("Antigravity 出错了", "这一轮没做完")
         );
-        let ask = agy_note(AgyEvent::Ask, "标题不用", "");
+        let ask = agy_note(AgyEvent::Ask, "标题不用", "", "");
         assert_eq!((ask.title.as_str(), ask.body.as_str()), ("Antigravity 在等你", "要你确认一个操作"));
+        let asked = agy_note(AgyEvent::Ask, "标题不用", "", "用哪种颜色？（一共 2 个问题）");
+        assert_eq!((asked.title.as_str(), asked.body.as_str()), ("Antigravity 在问你", "用哪种颜色？（一共 2 个问题）"));
+        assert_eq!(asked.turn.as_ref().map(|t| t.kind), Some("ask"), "问你的也是在等你的那一种");
+    }
+
+    #[test]
+    fn question_bodies() {
+        let body = |j: &str| question_body(&doc(j));
+        assert_eq!(body(r#"{"questions": [{"question": "**用哪种**颜色？\n细节", "options": ["红", "蓝"]}]}"#), "用哪种颜色？");
+        assert_eq!(body(r#"{"questions": [{"question": "一"}, {"question": "二"}]}"#), "一（一共 2 个问题）");
+        for none in
+            [r#"{}"#, r#"{"questions": []}"#, r#"{"questions": [{"options": ["a"]}]}"#, r#"{"questions": [{"question": " "}]}"#]
+        {
+            assert_eq!(body(none), "有问题要你回答", "{none}");
+        }
+        assert_eq!(body(&format!(r#"{{"questions": [{{"question": "{}"}}]}}"#, "问".repeat(200))).chars().count(), CLIP + 1);
     }
 
     #[test]

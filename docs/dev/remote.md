@@ -233,7 +233,16 @@
     该推的先排上，等一会儿再推：
     - `agent_state` 是 working、tool_use、reviewing 时算干活。干过活以后停下（回到 idle、到了 error），后台没事、也不在等你确认时排上
       「Antigravity 做完了」/「Antigravity 出错了」（正文是会话的标题：`conversation_title` 或按 `conversation_id` 从 `annotations/<会话 id>.pbtxt`、`conversation_summaries.db` 读到的：状态栏的 JSON 里没有最后一条回复；没有标题时「这一轮做完了」
-      「这一轮没做完」）；`tool_confirmation_pending` 变成 true 排上「Antigravity 在等你」+「要你确认一个操作」。会话头一次（还没有上一次）只记下
+      「这一轮没做完」）；`tool_confirmation_pending` 变成 true 排上「Antigravity 在等你」+「要你确认一个操作」；问你问题（ask_question 工具，
+      问题和选项弹在终端里）时排上「Antigravity 在问你」+ 第一个问题（`question_body`，和 Claude Code 的 AskUserQuestion 同一种写法，不止一个时
+      「（一共 N 个问题）」）。会话头一次（还没有上一次）只记下
+    - 问你问题看会话库（`agy.rs` 的 `asking`）：agy 问你的时候 `agent_state` 是 tool_use，状态栏的 JSON 里没有别的说法（`tool_confirmation_pending`
+      不变、没有别的字段），等你答的时候也不再画状态栏（下面「实测过的真 agy」）。所以状态栏是 tool_use 的那一次读这个会话的库（`cost/agy.rs` 的
+      `waiting_question`，同折合金额的只读办法，最多等 2 秒）：最后 4 步（`ASK_STEPS`）里有 status 是 9（WAITING）、metadata 的 4（这次工具调用：
+      {1 调用编号, 2 工具名, 3 参数的 JSON}）的工具名是 ask_question 的，就是在问你，参数里的 `questions` 写成正文，记进 `agy-turns` 的 `q`。
+      等着的是别的工具（确认框）不算（那是 `tool_confirmation_pending` 的事），再往前撂下没答的（agy 退出了）不算。agy 画这一次状态栏以前那一步
+      已经写进库了（实测 3 次都是）。答了以后 agy 又干活，状态栏画 working，排着的「在问你」撤掉。没装 sqlite3（Linux 上可能）、读不了库时还在
+      tool_use 就照上一次记下的（不因为读不了撤掉排着的）。不在 tool_use 的不读库（状态栏最多 300 毫秒画一次）
     - 后台有事时停下不算做完（`agy_bg`：`task_count` 大于 0——在跑的后台任务；`subagents` 里有 status 是 running 的；`pending_input_count`
       大于 0——排着的消息）：不排，干的活记着，都完了再停下时才排。agy 等后台的命令、子代理的时候会停下，它们完了接着干
     - 排上以后等一会儿（`AGY_DONE_WAIT` 30 秒、`AGY_ASK_WAIT` 6 秒），还是排着的那一条才推：这中间又干活了、后台有事了、要你确认了，排着的
@@ -259,7 +268,7 @@
       也接着干了）：推了以后 1～176 秒又干活，其中 38 条不到 30 秒；同一次执行里状态栏也会说 idle（推了以后几秒 agy 又调了工具和模型）。停得更久的
       多半在等后台的事（上一条）。等一会儿再推随 3.7.12 发布
     - 上一次记在账号目录的 `agy-turns/<会话标记>`：一行 JSON（`state`、`ask`、`worked`（排上以后干过活没有）、`due`（排着的：done、failed、
-      ask 或 null）、`mark`、`topic`（会话的标题，最多 400 个字）、`cwd`；有 `conversation_id` 时还记 `conv`、`stamp`，盘上摘要没变就不重读），目录 700、文件 600、原子写；新的会话头一次记的时候删掉一天以前的。
+      ask 或 null）、`mark`、`topic`（会话的标题，最多 400 个字）、`cwd`；有 `conversation_id` 时还记 `conv`、`stamp`，盘上摘要没变就不重读；在问你时还记 `q`（问题的正文）），目录 700、文件 600、原子写；新的会话头一次记的时候删掉一天以前的。
       3.7.11 及以前写的一行「状态 在不在等确认 推了以后干过活没有」接着认（换版本以前启动、还开着的会话）。没有会话标记的旧写法（更早启动、
       还开着的会话）照样认，只记套餐
   - 推到哪：`hook.rs` 的 `deliver`——在会话宿主里时（`host_of_me`）推给接着它的各处（`NOTIFY_REQ`），这台 Mac 上弹一个（`popup.rs`：
@@ -298,7 +307,14 @@
     子代理自己的 `thread-id` 没实测）；agy 真的状态先后（一轮中途会说 idle 是拿日志和
     推出去的时间对出来的，没有录下真的状态栏 JSON；等后台的命令、定时器、子代理时停下不推是 2026-12-07 拿会话库和弹出来的时间对过的，见上面
     「为什么会话结束了不推」）、后台的事完了 agy 没接着干时
-    状态栏还起不起（不起的话那一轮的「做完了」就不推了）、`tool_confirmation_pending` 包不包括它问你问题
+    状态栏还起不起（不起的话那一轮的「做完了」就不推了）
+  - 实测过的真 agy（2026-12-13，1.5.30，离线：临时的数据目录里造一份登录（agy-offline-lab）、`AGY_LLM_GATEWAY_URL` 指到本机的假网关，模型回
+    一次 ask_question 的调用；状态栏的命令把每次的 JSON 和那一刻会话库里最后两步记下来）：状态栏依次是 idle → tool_use（问题弹出来，JSON 里没有
+    `tool_confirmation_pending`）→ 20 秒等你答的时候一次都没画 → 答了 working → idle。会话库里那一步是 step_type 132（GENERIC：CLI 的工具都是它，
+    ask_question 不是 138 那个 ASK_QUESTION）、status 9 WAITING（metadata 里还记着 1 PENDING → 2 RUNNING → 9 的先后），答了变成 3 DONE、后面接一步
+    回复（15）；枚举的名字和号是从 agy 带的 protobuf 描述里对出来的。设了 `AGY_CLI_OSC7501=on` 时 agy 往终端里报 OSC 7501（`state=working|blocked|
+    idle|done : app=antigravity [: kind=question] [: msg=base64]`：问你时 `blocked:kind=question`、msg 是问题，做完了 `done`、msg 是最后一条回复；
+    头一回起来的设置页也报 `blocked:kind=question`、msg 是 Finish setup）。cca 不用它：只有放进宿主的会话看得到，状态栏的命令放不放进宿主都在
 
 ### 和直接运行不一样的地方
 
