@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.23",
+            title = "几台电脑上传的同一个账号只显示一次",
+            points = listOf(
+                CardPoint(Glyph.Grid, "总览里，几台配对的电脑都上传了同一个账号时只显示一份：优先留两小时内更新过、正在用、登录着的那台电脑的；其他电脑下面写着另有几个账号在其他电脑下显示。小组件也一样。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 更新到 4.0.23 以后，Antigravity 向你提问时也会推「Antigravity 在问你」，写着问的是什么；Gemini 账号能在电脑上打开 Gemini 的 App 窗口。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.0.22",
             title = "在手机上改电脑的会话限制",
             points = listOf(

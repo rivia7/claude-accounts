@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 47, date: "12 月 13 日", title: "几台电脑上传的同一个账号只显示一次", points: [
+            .init(symbol: "square.grid.2x2", text: "总览里，几台配对的电脑都上传了同一个账号时只显示一份：优先留两小时内更新过、正在用、登录着的那台电脑的；其他电脑下面写着另有几个账号在其他电脑下显示。小组件也一样。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.0.23 以后，Antigravity 向你提问时也会推「Antigravity 在问你」，写着问的是什么；Gemini 账号能在电脑上打开 Gemini 的 App 窗口。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 46, date: "12 月 11 日", title: "在手机上改电脑的会话限制", points: [
             .init(symbol: "hourglass", text: "电脑名字右边的「⋯」里新加「会话限制」：单账号同时运行的会话、同一账号两次启动的间隔、单账号和所有官方账号一段时间里最多启动几个，都能在手机上改，0 是不限。"),
             .init(symbol: "desktopcomputer", text: "这要电脑上的 cca 是 4.0.22，并且给这台手机打开了「允许远程管理」。电脑上的 cca 能按账号打开 Antigravity App 了，手机上 Gemini 账号写的「桌面 App」也改叫 Antigravity App；Team 的服务器不用更新。"),

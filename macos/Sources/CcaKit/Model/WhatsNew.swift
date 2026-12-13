@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.23", title: "Gemini 账号能打开 Gemini，Antigravity 问你问题时会提醒", points: [
+            .init(symbol: "sparkle",
+                  text: "Gemini 账号能打开 Gemini 了：在这个账号专属的 Chrome 里开成一个 App 窗口（没有标签页和地址栏），登录和出口都是这个账号的。点账号页的「Gemini」、启动器「Gemini 别名」，或者在终端里运行 cca agy gemini。"),
+            .init(symbol: "questionmark.bubble",
+                  text: "Antigravity 向你提问、等你回答时，会弹出「Antigravity 在问你」，写着问的是什么；很快就答了的不弹。接着这个会话的手机也会收到。"),
+            .init(symbol: "iphone",
+                  text: "iPhone、Android 上，几台电脑都上传的同一个账号在总览里只显示一次，其他电脑下面写着另有几个。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.22", title: "会话限制能调，Gemini 账号能打开 Antigravity App", points: [
             .init(symbol: "slider.horizontal.3",
                   text: "设置里新加「会话限制」：单账号同时运行的会话、同一账号两次启动的间隔、单账号和所有官方账号一段时间里最多启动几个，都能改，0 是不限。"),
