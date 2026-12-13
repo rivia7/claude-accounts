@@ -563,6 +563,7 @@ fn gui_account(
     }
     can.set("billing", !why.has("web") && !tool.billing_url.is_empty()); // 控制台的账单页（agy 是 Google Builders Hub 的福利页）和网页版走同一条路（cmd_web）
     can.set("limit_resets", tool.kind == Kind::Claude && !why.has("web")); // claude.ai 的用量页，只有 Claude 账号有
+    can.set("gemini", tool.kind == Kind::Agy && !why.has("web")); // Gemini 的 App 窗口（cca agy gemini）：只有 Gemini 账号有，和网页版一样开在账号专属的 Chrome 里
     can.set("policy_lock", false); // 以前是请维护者把节点锁进映射（cca policy request）：3.6.0 起没有映射了，总是 false（接口只加不删）
     can.set("devices", hub.is_some()); // 账号页的「设备」（PROTOCOL 3.4）
     can.set("api_key", true); // 记下 / 显示 / 复制 API key（cca [codex] key，PROTOCOL 4.10）

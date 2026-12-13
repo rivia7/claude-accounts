@@ -23,7 +23,7 @@ enum SidebarItem: Hashable, Sendable {
 }
 
 enum ActivityKind: Sendable, Equatable {
-    case app, web, billing, limitResets, check, sync, rename, reset, mail
+    case app, web, billing, limitResets, gemini, check, sync, rename, reset, mail
 }
 
 /// 一个账号正在做的事（按钮旁边显示进度）。
@@ -938,6 +938,11 @@ final class AppModel {
         launch(ref, kind: .limitResets, command: .limitResets(ref.tool, key: ref.key), title: "无法打开用量页")
     }
 
+    /// Gemini 账号的 Gemini：gemini.google.com 开成账号专属的 Chrome 里的 App 窗口（`cca agy gemini KEY`；Google 的 Gemini 桌面 App 不能按账号打开）。
+    func openGemini(_ ref: AccountRef) {
+        launch(ref, kind: .gemini, command: .gemini(ref.tool, key: ref.key), title: "无法打开 Gemini")
+    }
+
     private func launch(_ ref: AccountRef, kind: ActivityKind, command: CcaCommand, title: String) {
         guard phase == .ready, let client, activities[ref] == nil else { return }
         activities[ref] = Activity(kind: kind)
@@ -949,7 +954,7 @@ final class AppModel {
             guard let self else { return }
             self.activities[ref] = nil
             let billing = ref.tool == .agy ? "已打开 Builders Hub 的福利页" : "已打开账单页"
-            let opened = kind == .web ? "已打开网页版" : kind == .billing ? billing : kind == .limitResets ? "已打开用量页"
+            let opened = kind == .web ? "已打开网页版" : kind == .billing ? billing : kind == .limitResets ? "已打开用量页" : kind == .gemini ? "已打开 Gemini"
                 : kind == .mail ? (ref.tool == .claude ? "已在浏览器里打开登录邮件里的链接" : "已把验证码复制到剪贴板") : "已打开 \(self.appLabel(ref.tool))"
             self.finish(r, failureTitle: title, success: r.resultEvent?.message ?? opened)
             if kind == .mail { self.refreshMail(ref) }   // 打开后刷新：这封标为已打开过

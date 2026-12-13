@@ -5,7 +5,7 @@
 use super::{arg, arity, Cmd};
 use crate::core::base::CFG;
 use crate::core::model::*;
-use crate::core::tool::{t, Kind};
+use crate::core::tool::{t, Kind, Tool};
 use crate::py::fs::{self, load_quiet, put, TempDir};
 use crate::py::hash::{sha1_hex, sha256_hex};
 use crate::py::json;
@@ -15,7 +15,7 @@ use crate::py::plist::{self, P};
 use crate::py::proc::{Cmd as Proc, In, Out};
 use crate::py::text::{self, sh_quote};
 use crate::py::uni;
-use crate::py::R;
+use crate::py::{Fail, R};
 use crate::{dict, out, re};
 use std::rc::Rc;
 use unicode_normalization::UnicodeNormalization;
@@ -69,8 +69,45 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
+/// 一套启动器：名字的前缀、bundle id 的前缀、打开的是什么、调 cca 的哪条命令、标记里记的是谁的（清理时只动同一套的）
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Flavor {
+    prefix: &'static str,
+    id: &'static str,
+    label: &'static str,
+    cmd: &'static str,
+    mark: &'static str,
+}
+
+/// Gemini 账号另有的一套「Gemini 别名」：Gemini（gemini.google.com）开成账号自己的 Chrome 里的 App 窗口（cca agy gemini）。
+/// 标记里记 agy-gemini：和「Antigravity 别名」那一套各管各的（以前的 cca 照 agy 清理时也不碰它）
+const GEMINI: Flavor =
+    Flavor { prefix: "Gemini ", id: "local.cca.launcher.gemini.", label: "Gemini", cmd: "agy gemini", mark: "agy-gemini" };
+
+impl Flavor {
+    /// 空的是这个工具自己的桌面 App 那一套；gemini 只有 Gemini 账号（agy）有
+    fn named(tool: &'static Tool, name: &str) -> R<Flavor> {
+        match name {
+            "" => Ok(Flavor {
+                prefix: tool.launcher_prefix,
+                id: tool.launcher_id,
+                label: tool.app_label,
+                cmd: tool.app_cmd,
+                mark: tool.name,
+            }),
+            "gemini" if tool.kind == Kind::Agy => Ok(GEMINI),
+            _ => Err(Fail::Die(format!("ValueError: {} 账号没有 {name} 这一套启动器", tool.name))),
+        }
+    }
+}
+
 /// 启动器的名字："Claude 别名"（Codex 账号是 "ChatGPT 别名"）；没有别名用邮箱 @ 前面的部分，和别的账号重名时改用完整邮箱
 pub fn launcher_names(table: &Dict) -> Vec<(Rc<str>, String)> {
+    launcher_names_with(table, t().launcher_prefix)
+}
+
+/// launcher_names，名字前面换成 prefix（Gemini 的 App 窗口那一套是 "Gemini 别名"）
+fn launcher_names_with(table: &Dict, prefix: &str) -> Vec<(Rc<str>, String)> {
     let short: Vec<(Rc<str>, String)> = table
         .keys()
         .into_iter()
@@ -100,7 +137,7 @@ pub fn launcher_names(table: &Dict) -> Vec<(Rc<str>, String)> {
             } else {
                 n.clone()
             };
-            (k.clone(), format!("{}{}", t().launcher_prefix, re!(r"[/:]").sub("-", &n)))
+            (k.clone(), format!("{}{}", prefix, re!(r"[/:]").sub("-", &n)))
         })
         .collect()
 }
@@ -225,7 +262,7 @@ fn write_icon(b: &str, app: &str, badge: &(String, &'static str), mark: &Dict, m
     Ok(())
 }
 
-fn write_launcher(b: &str, key: &str, cca: &str, app: &str, name: &str, badge: &(String, &'static str)) -> R<()> {
+fn write_launcher(b: &str, key: &str, cca: &str, app: &str, name: &str, badge: &(String, &'static str), flavor: &Flavor) -> R<()> {
     let tool = t();
     let res = path::join_all(&[b, "Contents", "Resources"]);
     fs::makedirs(&path::join_all(&[b, "Contents", "MacOS"]))?;
@@ -233,7 +270,7 @@ fn write_launcher(b: &str, key: &str, cca: &str, app: &str, name: &str, badge: &
     let info = P::dict([
         ("CFBundleName", P::from(name)),
         ("CFBundleDisplayName", P::from(name)),
-        ("CFBundleIdentifier", P::from(format!("{}{}", tool.launcher_id, acct_id(key, tool)))),
+        ("CFBundleIdentifier", P::from(format!("{}{}", flavor.id, acct_id(key, tool)))),
         ("CFBundleExecutable", P::from("cca-launcher")),
         ("CFBundleIconFile", P::from("AppIcon")),
         ("CFBundlePackageType", P::from("APPL")),
@@ -249,17 +286,17 @@ fn write_launcher(b: &str, key: &str, cca: &str, app: &str, name: &str, badge: &
             ("label", &label_of(key)),
             ("cca", &sh_quote(cca)),
             ("key", &sh_quote(key)),
-            ("app", tool.app_label),
-            ("cmd", tool.app_cmd),
+            ("app", flavor.label),
+            ("cmd", flavor.cmd),
             ("title", &sh_quote(&format!("{name} 没有打开"))),
         ],
     );
     put(&path::join_all(&[b, "Contents", "MacOS", "cca-launcher"]), script.as_bytes(), 0o755)?;
     let (mark_path, icns) = (path::join(&res, LAUNCHER_MARK), path::join(&res, "AppIcon.icns"));
     let mark = dict! { "id" => acct_id(key, tool), "key" => key, "badge" => crate::list![badge.0.as_str(), badge.1] };
-    if tool.kind != Kind::Claude {
-        // Claude 的启动器标记不带 tool（和以前一样），别的工具注明是谁的
-        mark.set("tool", tool.name);
+    if flavor.mark != "claude" {
+        // Claude 的启动器标记不带 tool（和以前一样），别的注明是谁的（Gemini 的 App 窗口那一套是 agy-gemini）
+        mark.set("tool", flavor.mark);
     }
     match write_icon(b, app, badge, &mark, &mark_path, &icns) {
         Err(e) if !e.is_os_or_value() => return Err(e),
@@ -280,17 +317,20 @@ pub fn launcher_tool(p: &str) -> Option<V> {
 }
 
 /// ~/Applications 里每个账号一个“Claude 别名”（Codex 账号是“ChatGPT 别名”）启动器：按账号表新建、改名、删除。
-/// 只动带 cca 标记、并且是当前工具的 .app；没装对应的 App（app 为空）或 mode=remove-all 时只删不建。
+/// 只动带 cca 标记、并且是当前工具的这一套的 .app；没装对应的 App（app 为空）或 mode=remove-all 时只删不建。
+/// 第 5 个参数是哪一套（Flavor）：空的是工具自己的桌面 App，gemini 是 Gemini 账号的「Gemini 别名」（app 是拿来画图标的 App）。
 /// 输出：+ 新建、- 删除、! 同名但不是 cca 生成的（跳过）。第三方 API 账号用不了 App，没有启动器
 pub fn cmd_launchers(args: &[String]) -> R<()> {
-    arity("cmd_launchers", args, 2, 4)?;
+    arity("cmd_launchers", args, 2, 5)?;
     let (ldir, cca, app, mode) = (args[0].as_str(), args[1].as_str(), arg(args, 2, ""), arg(args, 3, ""));
+    let flavor = Flavor::named(t(), arg(args, 4, ""))?;
     let table = Dict::from_pairs(table_load(t())?.items().into_iter().filter(|(_, v)| !is_api(v)));
-    let names = launcher_names(&table);
+    let names = launcher_names_with(&table, flavor.prefix);
     let cfg = load_quiet(&CFG)
         .filter(|c| c.truthy())
         .map_or_else(Dict::new, |c| c.as_dict().unwrap_or_else(|| panic!("AttributeError: config.json 不是对象")));
-    let badges = launcher_badges(&cfg, &table, &names);
+    // 图标上的标识照工具自己那一套的名字算：同一个账号的几套启动器标识一样
+    let badges = launcher_badges(&cfg, &table, &launcher_names(&table));
     // 路径 → 账号（两个账号的启动器同名时后一个算数，位置照前一个）
     let mut want: Vec<(String, Rc<str>)> = Vec::new();
     if mode != "remove-all" && !app.is_empty() {
@@ -307,7 +347,7 @@ pub fn cmd_launchers(args: &[String]) -> R<()> {
             let p = path::join(ldir, &n);
             if n.ends_with(".app")
                 && !want.iter().any(|(x, _)| *x == p)
-                && launcher_tool(&p).is_some_and(|tool| tool.as_str() == Some(t().name))
+                && launcher_tool(&p).is_some_and(|tool| tool.as_str() == Some(flavor.mark))
             {
                 fs::rmtree(&p)?;
                 out!("-\t{}", &n[..n.len() - 4]);
@@ -325,7 +365,7 @@ pub fn cmd_launchers(args: &[String]) -> R<()> {
         fs::makedirs(ldir)?;
         let name = &names.iter().find(|(x, _)| x == k).expect("want 里的都在 names 里").1;
         let badge = &badges.iter().find(|(x, _)| x == k).unwrap_or_else(|| panic!("KeyError: {k}")).1;
-        write_launcher(p, k, cca, app, name, badge)?;
+        write_launcher(p, k, cca, app, name, badge, &flavor)?;
         if new {
             out!("+\t{shown}");
         }
@@ -344,6 +384,24 @@ pub fn cmd_keychain(args: &[String]) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_window_launchers() {
+        use crate::core::tool::tools;
+        let [claude, _, agy] = tools();
+        // 只有 Gemini 账号（agy）有「Gemini 别名」这一套；bundle id、命令、标记都和「Antigravity 别名」分开
+        let own = Flavor::named(agy, "").unwrap();
+        assert_eq!((own.prefix, own.cmd, own.mark), ("Antigravity ", "agy app", "agy"));
+        let g = Flavor::named(agy, "gemini").unwrap();
+        assert_eq!(g, GEMINI);
+        assert!(g.id != own.id && g.mark != own.mark && g.cmd == "agy gemini");
+        assert!(Flavor::named(claude, "gemini").is_err() && Flavor::named(agy, "nope").is_err());
+        assert_eq!(Flavor::named(claude, "").unwrap().mark, "claude");
+        // 名字照别名，前面换成 Gemini；重名时照旧改用完整的邮箱
+        let table = dict! { "工作(a@example.com)" => "US-A", "(b@example.com)" => "US-A", "(b@example.net)" => "US-B" };
+        let names: Vec<String> = launcher_names_with(&table, g.prefix).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names, ["Gemini 工作", "Gemini b@example.com", "Gemini b@example.net"]);
+    }
 
     #[test]
     fn fill_substitutes_once() {

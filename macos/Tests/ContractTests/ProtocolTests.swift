@@ -130,6 +130,15 @@ func rerunProtocolTests() async {
           && CcaCommand.billing(.claude, key: "k").runsToCompletion && CcaCommand.billing(.claude, key: "k").timeout == CcaCommand.web(.claude, key: "k").timeout)
     check("用量页的参数", CcaCommand.limitResets(.claude, key: "k").arguments == ["limit-resets", "k"]
           && CcaCommand.limitResets(.claude, key: "k").runsToCompletion && CcaCommand.limitResets(.claude, key: "k").timeout == CcaCommand.web(.claude, key: "k").timeout)
+    let gem = CcaCommand.gemini(.agy, key: "k")
+    check("Gemini 的 App 窗口的参数：cca agy gemini 账号，和网页版一样跑完为止、同样的超时、同一个账号一次一个", gem.arguments == ["agy", "gemini", "k"]
+          && gem.runsToCompletion && gem.timeout == CcaCommand.web(.agy, key: "k").timeout && gem.gate == CcaCommand.web(.agy, key: "k").gate
+          && gem.tool == .agy && gem.key == "k")
+    check("打开那一步照是什么操作说（网页版、Gemini 的 App 窗口打开的不是 App）",
+          Texts.activity(Activity(kind: .gemini, step: .open), appLabel: "Antigravity App") == "打开 Gemini…"
+          && Texts.activity(Activity(kind: .web, step: .open), appLabel: "Claude App") == "打开网页版…"
+          && Texts.activity(Activity(kind: .app, step: .open), appLabel: "Claude App") == "打开 Claude App…"
+          && Texts.activity(Activity(kind: .gemini, step: .preflight), appLabel: "Antigravity App") == "检测出口…")
     check("router sync 的参数", CcaCommand.routerSync.arguments == ["router", "sync"] && CcaCommand.routerSync.timeout == 180
           && CcaCommand.routerSync.runsToCompletion)
     check("check 全部账号的参数", CcaCommand.check(.claude, key: nil).arguments == ["check", "--json"])

@@ -2075,6 +2075,7 @@ ok "Antigravity App 的登录：cca agy login 的那一份拷成它认的 jetski
 ok "Antigravity App：打开后交给后台的看守进程（记在账号目录的 app-watch.log，600）；后台服务的程序文件查过一次记在 ~/.cca/agy/app-probe.json" 'grep -qE "App（进程 9[0-9]+）已经不在了" "$AGD/app-watch.log" && [ "$(stat -f %Lp "$AGD/app-watch.log")" = 600 ] && [ -f "$H/.cca/agy/app-probe.json" ]'
 ok "Antigravity App 也共享会话和记忆（链到 ~/.gemini/antigravity 里同名的）；antigravity 本身是账号自己的目录" '[ "$(readlink "$AG/antigravity/conversations")" = "$G/antigravity/conversations" ] && [ "$(readlink "$AG/antigravity/brain")" = "$G/antigravity/brain" ] && [ -d "$G/antigravity/conversations" ] && [ -d "$AG/antigravity" ] && [ ! -L "$AG/antigravity" ]'
 ok "启动器：Gemini 账号是「Antigravity 别名」，调 cca agy app" '[ -x "$H/Applications/Antigravity alice.app/Contents/MacOS/cca-launcher" ] && grep -q "agy app" "$H/Applications/Antigravity alice.app/Contents/MacOS/cca-launcher" && plutil -extract CFBundleIdentifier raw "$H/Applications/Antigravity alice.app/Contents/Info.plist" | grep -q "^local.cca.launcher.agy.alice-example-com-"'
+ok "启动器：Gemini 账号另有「Gemini 别名」（装了 Chrome 时），调 cca agy gemini（Gemini 的 App 窗口）；bundle id、标记（agy-gemini）和「Antigravity 别名」分开，各管各的" '[ -x "$H/Applications/Gemini alice.app/Contents/MacOS/cca-launcher" ] && grep -q "agy gemini" "$H/Applications/Gemini alice.app/Contents/MacOS/cca-launcher" && plutil -extract CFBundleIdentifier raw "$H/Applications/Gemini alice.app/Contents/Info.plist" | grep -q "^local.cca.launcher.gemini.alice-example-com-" && grep -qF "agy-gemini" "$H/Applications/Gemini alice.app/Contents/Resources/cca-launcher.json" && [ -d "$H/Applications/Antigravity alice.app" ]'
 printf '%s\n' "$$" > "$T/app-owner"
 out=$(run CCA_TTY="$(ans)" cca agy app alice 2>&1); rc=$?
 n_open=$(grep -c "user-data-dir=$AGD/desktop" open.log); nw=$(grep -c "已经不在了" "$AGD/app-watch.log")
@@ -2249,6 +2250,18 @@ run CCA_TTY="$(ans)" cca agy web alice >/dev/null 2>&1
 out=$(run cca agy check alice 2>&1)
 ok "cca agy web 用账号专属的浏览器打开 gemini.google.com；cca agy check 经账号的端口检测出口" 'grep -F "https://gemini.google.com/" open.log | grep -qF -- "--user-data-dir=$AGD/chrome" && printf "%s" "$out" | grep -qE "alice@example.com +US-A +:7902"'
 ok "时区跟出口（Antigravity 账号一样）：账号的 Chrome 经 open --env 带上出口的时区；cca agy tz 看得到" 'grep -F "[about:blank]" open.log | grep -F -- "--user-data-dir=$AGD/chrome" | tail -n 1 | grep -qF -- "[--env] [TZ=America/Los_Angeles] [--args]" && [ "$(run cca agy tz alice 2>/dev/null)" = on ]'
+# Gemini 的 App 窗口（cca agy gemini，docs/dev/desktop.md「Gemini 的 App 窗口」）：和网页版同一个浏览器实例。第一次启动一个窗口都不开
+# （--no-startup-window，不开空白页），核验完资料目录再把 --app=网址 交给它；已经开着时直接交给它
+: > open.log
+runev cca agy gemini alice >/dev/null 2>&1; rc=$?
+ok "cca agy gemini：Gemini 开成账号专属的 Chrome 里的 App 窗口：第一次启动一个窗口都不开（--no-startup-window，带着出口的时区），核验完资料目录再把 --app=https://gemini.google.com/app 交给它，经账号的出口；步骤和结果事件和网页版一样" '[ $rc -eq 0 ] && grep -F -- "[--no-startup-window]" open.log | grep -F -- "--user-data-dir=$AGD/chrome" | grep -F -- "--proxy-server=http://192.0.2.10:7902" | grep -qF -- "[--env] [TZ=America/Los_Angeles] [--args]" && grep -F -- "[--app=https://gemini.google.com/app]" open.log | grep -qF -- "--user-data-dir=$AGD/chrome" && ! grep -qF "[about:blank]" open.log && evq "e[\"ev\"] == \"step\" and e[\"code\"] == \"prepare\"" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"opened\" and e[\"port\"] == 7902 and \"打开 Gemini 的 App 窗口\" in e[\"message\"]"'
+printf '%s\n' "$$" > "$T/app-owner"
+: > open.log; run CCA_TTY="$(ans)" cca agy gemini alice >/dev/null 2>&1; rc=$?
+: > open.log; out=$(run CCA_TTY="$(ans)" cca agy gemini alice 2>&1); rc2=$?
+rm -f "$T/app-owner" "$T/app-open/$((900000000 + $$))"
+ok "cca agy gemini：账号的 Chrome 已经开着：核对它的启动条件，直接把 --app=网址 交给它另开一个 App 窗口，不再起一个；终端里说经哪个出口" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && [ "$(grep -cF -- "--user-data-dir=$AGD/chrome" open.log)" = 1 ] && grep -F -- "--user-data-dir=$AGD/chrome" open.log | grep -qF -- "[--app=https://gemini.google.com/app]" && ! grep -qF -- "--no-startup-window" open.log && printf "%s" "$out" | grep -qF "已用 alice@example.com 的浏览器实例打开 Gemini 的 App 窗口（经 http://192.0.2.10:7902 → US-A）"'
+runev cca gemini alice >/dev/null 2>&1; rc=$?
+ok "cca gemini（Claude 账号）：Gemini 的 App 窗口只有 Gemini 账号有：fail 的 unsupported，说用 cca agy gemini" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"unsupported\" and \"cca agy gemini\" in e[\"message\"]"'
 # 折合金额：假 agy 在这次运行的日志里写下用的会话，往共享的会话库里写一次 Gemini 4 Neon 的回复（100 万输入、10 万输出、2 万缓存读）
 AGC=0a9c0de0-0000-4000-8000-00000000a6c1; printf '%s' "$AGC" > "$T/agy_cost"
 out=$(run CCA_TTY="$(ans)" cca agy @alice --version 2>&1); rc=$?
@@ -2262,6 +2275,7 @@ rm -rf "$H/.cca/cost" "$G/antigravity-cli/conversations/$AGC.db"   # 10g 从还�
 GF0="$T/guifx"; mkdir -p "$GF0"; out=$(gj state); printf '%s' "$out" > "$GF0/state_agy.json"; out2=$(gj hello); printf '%s' "$out2" > "$GF0/hello_agy.json"
 ok "_gui state：第三种工具 agy（Gemini，命令前缀 agy），features 说明能按账号打开桌面 App（Antigravity App，装着）、没有第三方 API，有 App 里显示的用量（usage 是缓存里的几组额度 quota_groups，没有 5 小时、本周这些窗口；每周用量按组记：usage_weeks 是 null，usage_weeks_groups 是有本周额度的那一组）；alice 登录着、档位按 token 里的 user_tier，槽位 2，能打开 App（can.app）" 'printf "%s" "$out" | jok "(lambda t: t[\"id\"] == \"agy\" and t[\"label\"] == \"Gemini\" and t[\"cli_prefix\"] == [\"agy\"] and has(t[\"features\"], {\"app\": True, \"api\": False, \"usage\": True, \"cost\": True}) and t[\"app_label\"] == \"Antigravity App\" and t[\"app\"][\"installed\"] is True and t[\"enabled\"] is True and t[\"bin\"] and (lambda a: a[\"login\"] == \"logged_in\" and a[\"plan\"] == \"Pro\" and a[\"plan_tier\"] == \"standard\" and a[\"slot\"] == 2 and a[\"can\"][\"app\"] is True and \"app\" not in a[\"can_why\"] and a[\"can\"][\"usage\"] is True and \"usage\" not in a[\"can_why\"] and a[\"usage\"][\"source\"] == \"cache\" and \"five_hour\" not in a[\"usage\"] and a[\"usage\"][\"quota_groups\"][0][\"buckets\"][0][\"slot\"] == \"five_hour\" and a[\"can\"][\"billing\"] is True and a[\"can\"][\"limit_resets\"] is False and a[\"can\"][\"cli\"] is True and a[\"can\"][\"web\"] is True and a[\"usage_weeks\"] is None and [(g[\"id\"], g[\"name\"], g[\"weeks\"][-1][\"current\"], g[\"weeks\"][-1][\"used_percent\"], g[\"summary\"][\"weeks\"]) for g in a[\"usage_weeks_groups\"]] == [(\"gemini-pro-week\", \"Gemini Pro\", True, 75, 0)] and set(a[\"usage_weeks_groups\"][0]) >= {\"id\", \"name\", \"since_epoch\", \"weeks\", \"summary\"})(t[\"accounts\"][0]))(d[\"tools\"][2]) and has(d[\"tools\"][0][\"features\"], {\"app\": True, \"api\": True, \"usage\": True, \"cost\": True}) and d[\"routing\"][\"slots\"][1][\"tool\"] == \"agy\""'
 ok "_gui hello：agy 已启用，找到了 agy 命令" 'printf "%s" "$out2" | jok "d[\"tools\"][\"agy\"][\"enabled\"] is True and d[\"tools\"][\"agy\"][\"bin\"]"'
+ok "_gui state：Gemini 账号能打开 Gemini 的 App 窗口（can.gemini），条件和网页版一样；Claude、ChatGPT 的账号没有" 'printf "%s" "$out" | jok "d[\"tools\"][2][\"accounts\"][0][\"can\"][\"gemini\"] is True and all(a[\"can\"][\"gemini\"] == (t[\"id\"] == \"agy\" and a[\"can\"][\"web\"]) for t in d[\"tools\"] for a in t[\"accounts\"])"'
 # 套餐：agy 1.5 的登录文件里没有档位（user_tier），cca 启动交互的会话时经 --settings 带上自己的状态栏命令，从状态栏的 JSON 里
 # 记下 plan_tier（账号目录的 agy-plan.json，邮箱对得上才算）；用户自己的状态栏命令经 --then 原样运行（cca 的那一段不加）。token、共享的设置先存一份，最后放回去
 cp "$AG/antigravity-cli/antigravity-oauth-token" "$T/agy_tok.bak"; cp "$G/antigravity-cli/settings.json" "$T/agy_set.bak"
@@ -2459,6 +2473,7 @@ run CCA_TTY="$(ans "$AGK")" cca agy key alice >/dev/null 2>&1   # 再记一把�
 out=$(run cca help 2>&1)
 ok "cca help 有 Gemini 一节（也有 agy 的 settings [fix]）" 'printf "%s" "$out" | grep -q "cca agy add" && printf "%s" "$out" | grep -q "Gemini 账号（Google 的 Antigravity，命令是 agy" && printf "%s" "$out" | grep -qF "cca agy settings [fix]"'
 out=$(run CCA_TTY="$(ans y)" cca agy rm alice 2>&1); rc=$?
+ok "cca agy rm：两套启动器（「Antigravity 别名」「Gemini 别名」）都删掉" '[ ! -e "$H/Applications/Antigravity alice.app" ] && [ ! -e "$H/Applications/Gemini alice.app" ]'
 ok "cca agy rm：退出登录、删掉账号目录和记下备查的 key；~/.gemini 里共享的会话、历史、设置和原来的登录都还在；7902 回到 REJECT；同一个邮箱的 Claude 账号不动" '[ $rc -eq 0 ] && [ ! -e "$AGD" ] && [ -f "$G/antigravity-cli/conversations/from-alice.pb" ] && grep -q "hi from alice" "$G/antigravity-cli/history.jsonl" && grep -q master "$G/antigravity-cli/antigravity-oauth-token" && [ "$(sel CCA-2)" = REJECT ] && [ -d "$(ls -d "$H"/.cca/accounts/alice-example-com-*)" ] && [ "$(cfgv "c[\"ports\"]")" = "{'"'"'alice@example.com'"'"': 7901}" ] && [ ! -e "$T/keychain/cca-agy-ref-$AGID" ]'
 rm -rf "$AGJ" "$H/.cca/agy"; "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" 'c.pop("agy", None)'
 run cca ls >/dev/null 2>&1
