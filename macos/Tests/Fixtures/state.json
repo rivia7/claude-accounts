@@ -6214,7 +6214,7 @@
             "mail": true,
             "custom_proxy": true,
             "exit_tz": true,
-            "fingerprint": true
+            "fingerprint": false
           },
           "api_key": {
             "saved": false,
@@ -7166,7 +7166,8 @@
             }
           },
           "can_why": {
-            "usage": "not_logged_in"
+            "usage": "not_logged_in",
+            "fingerprint": "team_admin"
           },
           "usage": null,
           "health": null,

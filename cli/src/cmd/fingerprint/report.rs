@@ -467,6 +467,9 @@ fn skip_code(why: &str) -> &'static str {
         // 多久检测一次（limit.rs）：2 小时内查过、这半天自动查过；正在别处查
         "recent" | "done" => "fp_recent",
         "busy" => "fp_busy",
+        // 谁来查（limit.rs）：Team 给的账号，这台设备是成员；同一个 Team 里一次一台（lease.rs）：联不上 Team 的服务器
+        "admin" => "fp_admin",
+        "offline" => "fp_offline",
         _ => "error",
     }
 }
@@ -492,9 +495,11 @@ fn skip_text(why: &str, msg: &str) -> String {
         "trace" => "出口检测没成：不检测".into(),
         "apikey" => "还没有存 API key".into(),
         "prepare" => "准备账号目录没成".into(),
-        "recent" | "done" | "busy" if !msg.is_empty() => msg.to_string(),
+        "recent" | "done" | "busy" | "admin" | "offline" if !msg.is_empty() => msg.to_string(),
         "recent" | "done" => "刚检测过".into(),
         "busy" => "这个账号正在检测".into(),
+        "admin" => "这个账号只在 Team 的管理员设备上检测".into(),
+        "offline" => "连不上 Team 的同步服务器：不检测".into(),
         _ => {
             if msg.is_empty() {
                 "没检测成".into()

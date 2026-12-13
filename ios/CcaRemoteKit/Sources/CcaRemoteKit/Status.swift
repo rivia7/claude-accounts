@@ -372,6 +372,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     public let fingerprint: AccountFingerprint?
     /// 能请那台电脑检测模型（ManageOp.fingerprint）：那台电脑让这台手机远程管理、这个账号能检测（装了工具）时才给；旧版的宿主不给
     public let fingerprintCan: Bool
+    /// 为什么不能在那台电脑上检测模型（宿主的 fp_why，哪台手机都给，cca 4.0.25 起）："admin"：Team 给的账号，那台电脑是那个 Team 的成员，
+    /// 只在管理员设备上检测；没有、旧版的宿主是 nil
+    public let fingerprintWhy: String?
     /// 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）：没在检测、旧版的宿主是 nil
     public let fingerprintBusy: AccountFingerprintBusy?
 
@@ -421,8 +424,12 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         dropped = AccountDropped(json: j["dropped"])
         fingerprint = AccountFingerprint(json: j["fp"])
         fingerprintCan = jsonBool(j["fp_can"]) ?? false
+        fingerprintWhy = Texts0.nonEmpty(clean(j["fp_why"], 16))
         fingerprintBusy = AccountFingerprintBusy(json: j["fpb"])
     }
+
+    /// Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin）
+    public var fingerprintAdminOnly: Bool { fingerprintWhy == "admin" }
 
     /// 第三方 API 账号（没有订阅的用量）
     public var isAPI: Bool { kind == "api" || login == "api" }
@@ -646,17 +653,22 @@ public struct AccountFingerprintBusy: Sendable, Equatable {
     public let here: Bool
     /// 还在排队：那台电脑上一次只检测一个账号，前面有在检测的（旧版的宿主不给是 false）
     public let queued: Bool
+    /// 排到了那台电脑、在等同一个 Team 里别的设备检测完（Team 里一次只有一台设备检测，cca 4.0.25 起）：等的是哪台；没在等、旧版的宿主是 nil
+    public let waitBy: String?
 
-    public init(by: String, since: Double? = nil, here: Bool = false, queued: Bool = false) {
+    public init(by: String, since: Double? = nil, here: Bool = false, queued: Bool = false, waitBy: String? = nil) {
         self.by = by
         self.since = since
         self.here = here
         self.queued = queued
+        self.waitBy = waitBy
     }
 
     init?(json x: Any?) {
         guard let j = x as? [String: Any] else { return nil }
-        self.init(by: clean(j["by"], 48), since: finiteNumber(j["since"]), here: jsonBool(j["here"]) ?? false, queued: jsonBool(j["queued"]) ?? false)
+        let queued = jsonBool(j["queued"]) ?? false
+        self.init(by: clean(j["by"], 48), since: finiteNumber(j["since"]), here: jsonBool(j["here"]) ?? false, queued: queued,
+                  waitBy: queued ? Texts0.nonEmpty(clean(j["wait_by"], 48)) : nil)
     }
 }
 

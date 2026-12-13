@@ -47,8 +47,8 @@ struct AccountDetailView: View {
                                 NetSection(account: found.account, net: net, now: now)
                             }
                             // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时
-                            // （fp_can）还能请电脑检测
-                            if found.account.fingerprint != nil || found.account.fingerprintBusy != nil
+                            // （fp_can）还能请电脑检测；Team 给的账号、那台电脑是成员的（fp_why 是 admin）说只在管理员设备上检测
+                            if found.account.fingerprint != nil || found.account.fingerprintBusy != nil || found.account.fingerprintAdminOnly
                                 || (model.manageable(found.peer) && found.account.fingerprintCan) {
                                 FingerprintSection(peer: found.peer, account: found.account, now: now).id(Focus.fingerprint)
                             }
@@ -506,7 +506,8 @@ private struct ExitTzSection: View {
 /// 模型检测（Mac App 账号页的「模型检测」一节，查「降智」）：旗舰、次旗舰各一项（结论和回答像要的模型的比例的小标签，下面是阈值、像什么），
 /// 再下面是百分比是什么、什么时候在哪台设备上检测的、几点以后可以再检测。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）标题旁边是
 /// 「检测模型」：请电脑做（ManageOp.fingerprint，几分钟；那台电脑上一次只检测一个账号，前面有在检测的要排队；电脑先回「开始做了」，这一节说
-/// 「正在检测」，结论在之后的账号状态里）；正在检测、排着队（fpb）、2 小时内检测过（fp 的 next）时灰着。
+/// 「正在检测」，结论在之后的账号状态里）；正在检测、排着队（fpb，在等同一个 Team 里别的设备时说是哪台）、2 小时内检测过（fp 的 next）时灰着。
+/// Team 给的账号、那台电脑是那个 Team 的成员时（fp_why 是 admin）只在管理员设备上检测：没有「检测模型」，说是哪个 Team 给的、结论经 Team 同步过来。
 /// 结论、阈值、间隔都是电脑上的 cca 定的，这里只照着说、上色
 private struct FingerprintSection: View {
     @Environment(AppModel.self) private var model
@@ -562,9 +563,13 @@ private struct FingerprintSection: View {
                         Text(scale).font(.caption).foregroundStyle(.secondary)
                     }
                     Text(Texts.fingerprintFooter(f, now: now)).font(.caption).foregroundStyle(.secondary)
+                    if a.fingerprintAdminOnly {
+                        Text(Texts.fingerprintAdmin(team: a.team)).font(.caption).foregroundStyle(.secondary)
+                    }
                 } else if asked == nil && busy == nil {
-                    Text("还没检测过。" + Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: threshold)
-                         + (canRun ? "" : "要马上检测，在电脑上点「检测模型」或运行 \(Texts.fingerprintCommand(a))。"))
+                    Text("还没检测过。" + (a.fingerprintAdminOnly ? Texts.fingerprintAdmin(team: a.team)
+                                          : Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: threshold)
+                                          + (canRun ? "" : "要马上检测，在电脑上点「检测模型」或运行 \(Texts.fingerprintCommand(a))。")))
                         .foregroundStyle(.secondary)
                 }
             }

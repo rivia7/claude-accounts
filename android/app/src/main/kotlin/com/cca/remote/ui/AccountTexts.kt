@@ -406,10 +406,16 @@ fun Texts.fingerprintRunning(since: Double, now: Double): String {
 
 /** 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）；那台电脑上排着队的（一次只检测一个账号）说在排队 */
 fun Texts.fingerprintBusy(b: AccountFingerprintBusy, now: Double): String {
+    val w = b.waitBy
+    if (b.queued && w != null) return "排队等待检测：$w 正在检测（同一个 Team 里一次只有一台设备检测）…"
     if (b.queued) return "排队等待检测（一次只检测一个账号）…"
     val run = fingerprintRunning(b.since ?: now, now)
     return if (b.here || b.by.isEmpty()) run else b.by + " " + run
 }
+
+/** 模型检测：Team 给的账号、那台电脑是那个 Team 的成员（fp_why 是 admin）时「模型检测」一节说的（team 是 Team 的名字；iPhone 的同名的一字不差） */
+fun Texts.fingerprintAdmin(team: String?): String =
+    "这个账号是" + (nonEmpty(team)?.let { "「$it」" } ?: " Team ") + "给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。"
 
 /** 「检测模型」按不了的原因：正在检测、排着队、2 小时内检测过（电脑上的 cca 给的 next）；能检测是 null */
 fun Texts.fingerprintWait(f: AccountFingerprint?, busy: AccountFingerprintBusy?, now: Double, zone: ZoneId = ZoneId.systemDefault()): String? {

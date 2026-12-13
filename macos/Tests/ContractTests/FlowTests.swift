@@ -78,7 +78,8 @@ func flowProtocolTests() async {
           ft.arguments == ["codex", "fingerprint", "threshold", "70"] && CcaCommand.fpThreshold(.claude, percent: 45).arguments == ["fingerprint", "threshold", "45"]
           && ft.gate == "fp-threshold" && ft.timeout <= 60 && !ft.runsToCompletion && !ft.isBackground && ft.tool == .codex && ft.key == nil
           && ResultCode.allKnown.contains(.fpThreshold))
-    check("fp_data、fp_recent、fp_busy 是认得的失败原因", FailCode.allKnown.contains(.fpData) && FailCode.allKnown.contains(.fpRecent) && FailCode.allKnown.contains(.fpBusy))
+    check("fp_data、fp_recent、fp_busy、fp_admin、fp_offline 是认得的失败原因",
+          [FailCode.fpData, .fpRecent, .fpBusy, .fpAdmin, .fpOffline].allSatisfy(FailCode.allKnown.contains))
     let oldFp = Account.sample(["key": "a@example.com", "kind": "oauth", "can": ["check": true]], tool: .claude)
     check("旧版 cca 没有 can.fingerprint、fingerprint：当作不能、没检测过", !oldFp.can.fingerprint && oldFp.fingerprint == nil)
     if let s = loadFixture(StateDoc.self, "state.json") {
@@ -139,7 +140,20 @@ func flowProtocolTests() async {
               dave?.fingerprintBusy?.queued == true && dave?.fingerprintBusy?.here == true
               && dave?.fingerprintBusy.map { Texts.fingerprintWait(nil, busy: $0, now: 1794042100) } == "这个账号在排队等着检测"
               && dave?.fingerprintBusy.map { Texts.fingerprintBusy($0, now: Date(timeIntervalSince1970: 1794042100)) } == "排队等待检测（一次只检测一个账号）…")
-        check("能检测模型的账号都有 can.fingerprint", all.allSatisfy(\.can.fingerprint))
+        let waiting = FingerprintBusy.sample(by: "this-mac", since: 1794041900, here: true, queued: true, waitBy: "MacBook-Pro")
+        check("排到了这台 Mac、在等同一个 Team 里别的设备检测完（fingerprint_busy.wait_by）：说在等哪台；不在这台 Mac 上排队的不认 wait_by",
+              waiting.waitBy == "MacBook-Pro"
+              && Texts.fingerprintBusy(waiting, now: Date(timeIntervalSince1970: 1794042100)) == "排队等待检测：MacBook-Pro 正在检测（同一个 Team 里一次只有一台设备检测）…"
+              && Texts.fingerprintWait(nil, busy: waiting, now: 1794042100) == "这个账号在排队等着检测"
+              && FingerprintBusy.sample(by: "mini", since: 1794041800, here: false, queued: true, waitBy: "air").waitBy == nil)
+        let carol = all.first { $0.key == "carol@example.com" }
+        check("Team 给的账号、这台 Mac 是那个 Team 的成员（can_why.fingerprint 是 team_admin）：不能检测，说只在管理员设备上检测",
+              carol?.can.fingerprint == false && carol?.canWhy["fingerprint"] == .teamAdmin
+              && Texts.canWhy(.teamAdmin, appLabel: "Claude", tool: .claude) == "只在 Team 的管理员设备上检测"
+              && Texts.fingerprintAdmin(team: "书房组") == "这个账号是「书房组」给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。"
+              && Texts.fingerprintAdmin(team: nil) == "这个账号是 Team 给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。")
+        check("能检测模型的账号都有 can.fingerprint（Team 给的、这台 Mac 是成员的除外）",
+              all.filter { $0.canWhy["fingerprint"] == nil }.allSatisfy(\.can.fingerprint))
     }
     if let d = loadFixture(FingerprintDoc.self, "fingerprint.json") {
         check("fingerprint --json：检测了的有结论，没检测的说为什么、带着上次的",
@@ -159,8 +173,9 @@ func flowProtocolTests() async {
 
 extension FingerprintBusy {
     /// 测试用：照 cca 的格式解码
-    static func sample(by: String, since: Double, here: Bool) -> FingerprintBusy {
-        let d = Data(#"{"by":"\#(by)","since":\#(since),"here":\#(here)}"#.utf8)
+    static func sample(by: String, since: Double, here: Bool, queued: Bool = false, waitBy: String? = nil) -> FingerprintBusy {
+        let wait = waitBy.map { #","wait_by":"\#($0)""# } ?? ""
+        let d = Data(#"{"by":"\#(by)","since":\#(since),"here":\#(here),"queued":\#(queued)\#(wait)}"#.utf8)
         return try! JSONDecoder().decode(FingerprintBusy.self, from: d)
     }
 }

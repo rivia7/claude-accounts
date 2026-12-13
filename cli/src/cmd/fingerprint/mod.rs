@@ -12,6 +12,7 @@ pub mod clean;
 pub mod codec;
 pub mod data;
 pub mod features;
+pub mod lease;
 pub mod limit;
 pub mod plans;
 pub mod queue;

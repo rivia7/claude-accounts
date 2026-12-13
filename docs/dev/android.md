@@ -303,7 +303,7 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
   那台电脑让这台手机远程管理时才有，请电脑做的是 `ManageOp.TeamDropped`（`DroppedChoice`）；从折合金额点进来时滚到第几项也数上它：`AccountDetail.costIndex`）
 - A12 ⑤ 补的（照 iPhone 3.9.17、3.9.19、3.9.20）：账号页「模型检测」的「检测模型」（`ManageOp.Fingerprint`，账号能检测时才有：`fp_can`）。电脑过 15 秒回 `pending` 以后记下请求的时间（`AppState.fingerprintAsks`），
   显示正在检测，直到账号的状态里来了更新的结论（最多 30 分钟，`FINGERPRINT_ASK_FOR`；请了 5 分钟电脑那边既没在检测、也没有新的结论，当这次没检测：`FINGERPRINT_START_IN`），隔 15、40、120、240、420 秒各查一次；
-  刚检测过、别处正在检测照电脑上的 cca 说的那一句说（`fp_recent`、`fp_busy`），别的没检测成前面加「这次没有检测：」；演示的照 `Demo.kt` 回话（和真的一样一台电脑一次只检测一个账号，后请的排队：一个 20 秒、隔 5 秒开始下一个，`DemoTweaks.apply`）
+  刚检测过、别处正在检测照电脑上的 cca 说的那一句说（`fp_recent`、`fp_busy`；4.0.25 起还有只在管理员设备上检测、连不上 Team 的服务器的 `fp_admin`、`fp_offline`），别的没检测成前面加「这次没有检测：」；演示的照 `Demo.kt` 回话（和真的一样一台电脑一次只检测一个账号，后请的排队：一个 20 秒、隔 5 秒开始下一个，`DemoTweaks.apply`）
 - 电脑「⋯」里的「模型检测的阈值」（照 iPhone 3.9.20；`ManageOp.FpThreshold`，宿主给了 `fp_threshold` 才有）：点开是这台手机看得到账号的那几种工具（`MachineMenu.thresholdTools`），
   再点开是能选的百分比（`HostFpThreshold.options`，默认的注明），选了请电脑改，cca 说的那一句照说（改好了、改回默认了、本来就是）；改了以后已有的结论照新的阈值说（电脑上的 cca 重判，
   演示的 `DemoTweaks.rejudge`）。iPhone 是子菜单里每种工具一个 Picker，这边和「Codex 自动审查的等效模型」一样在同一个菜单里换一层（`fpPage`）
@@ -582,7 +582,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   `tests/android_term.mjs` 照 `TermView` 的消息一下子交过去，回放的几段照各自的大小解析、之后说的大小排在它们后面；没有 Node 22 以上、没有 Chrome 时跳过，测试机上也是跳过的）
 - 测试机：`bash android/box.sh test`，编、单元测试（JUnit：`:kit` 的，其中 `PairCancelTest` 对着本机的假服务器（HTTPS，证书是 keytool 现做的）在等电脑回话时中断配对：不存配对、发 `pair_close`；
   App 的 `StoreTest` 换一把普通的 AES 钥匙测封、开、对调、改过、换了钥匙，`TextsTest` 界面上的字，`QrTest` 照相机交来的样子拼一帧认二维码，
-  `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、折合金额页只列有记录的第三方 API 账号（在官方账号后面、算进合计）、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、总览里上次模型检测的结论（`overviewShowsTheLastModelCheck`：一个系列一句、读屏的整句最后是它、没比出来的不放、登录有问题时不放、提示卡片多的那一句）、几台电脑上的同一个账号总览只列一次（`overviewListsEachAccountOnce`：留哪一份、没有 `aid` 的照列、别的电脑下面那一句）、
+  `AccountPagesTest` 账号的几页的口径和说法（拿演示的两台电脑：账号的先后、用量统计不列第三方 API、折合金额页只列有记录的第三方 API 账号（在官方账号后面、算进合计）、那一句建议、没有会话时那一句、合计是分开列的几行加起来（算上不在列表里的账号，无法识别账号列着、不算；所有设备、只看一台的都是）、不在列表里的账号去重（并成一项的电脑、两台电脑都放了同一个账号）和图的纵轴、合计下面的说明、一台电脑经几个 Team 配对时那几样只算一份、Team 不再分配时滚到折合金额是第几项、滚到模型检测是第几项、请了检测模型以后什么时候不再说正在检测、演示的模型检测、总览里上次模型检测的结论（`overviewShowsTheLastModelCheck`：一个系列一句、读屏的整句最后是它、没比出来的不放、登录有问题时不放、提示卡片多的那一句）、几台电脑上的同一个账号总览只列一次（`overviewListsEachAccountOnce`：留哪一份（别的都一样时留能请电脑检测模型的）、没有 `aid` 的照列、别的电脑下面那一句）、
   会话用量展开的几行、按时间 / 按金额排、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，

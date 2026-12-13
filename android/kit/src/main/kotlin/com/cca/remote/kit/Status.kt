@@ -448,9 +448,17 @@ data class AccountStatus(
     val fingerprint: AccountFingerprint? = null,
     /** 能请那台电脑检测模型（ManageOp.Fingerprint）：那台电脑让这台手机远程管理、这个账号能检测（装了工具）时才给；旧版的宿主不给 */
     val fingerprintCan: Boolean = false,
+    /**
+     * 为什么不能在那台电脑上检测模型（宿主的 fp_why，哪台手机都给，cca 4.0.25 起）："admin"：Team 给的账号，那台电脑是那个 Team 的成员，
+     * 只在管理员设备上检测；没有、旧版的宿主是 null
+     */
+    val fingerprintWhy: String? = null,
     /** 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）：没在检测、旧版的宿主是 null */
     val fingerprintBusy: AccountFingerprintBusy? = null,
 ) {
+    /** Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin） */
+    val fingerprintAdminOnly: Boolean get() = fingerprintWhy == "admin"
+
     /** exhausted、blocking 的一项（Swift 那边是元组 (slot:, resetsEpoch:)）：用完了的窗口、它的重置时间（不知道是 null） */
     data class SlotReset(val slot: QuotaSlot, val resetsEpoch: Double?)
 
@@ -565,6 +573,7 @@ data class AccountStatus(
                 dropped = AccountDropped.fromJson(j["dropped"]),
                 fingerprint = AccountFingerprint.fromJson(j["fp"]),
                 fingerprintCan = jsonBool(j["fp_can"]) ?: false,
+                fingerprintWhy = Texts0.nonEmpty(clean(j["fp_why"], 16)),
                 fingerprintBusy = AccountFingerprintBusy.fromJson(j["fpb"]),
             )
         }
@@ -790,11 +799,17 @@ data class AccountFingerprintBusy(
     val here: Boolean = false,
     /** 还在排队：那台电脑上一次只检测一个账号，前面有在检测的（旧版的宿主不给是 false） */
     val queued: Boolean = false,
+    /** 排到了那台电脑、在等同一个 Team 里别的设备检测完（Team 里一次只有一台设备检测，cca 4.0.25 起）：等的是哪台；没在等、旧版的宿主是 null */
+    val waitBy: String? = null,
 ) {
     companion object {
         fun fromJson(x: Any?): AccountFingerprintBusy? {
             val j = jsonObject(x) ?: return null
-            return AccountFingerprintBusy(clean(j["by"], 48), finiteNumber(j["since"]), jsonBool(j["here"]) ?: false, jsonBool(j["queued"]) ?: false)
+            val queued = jsonBool(j["queued"]) ?: false
+            return AccountFingerprintBusy(
+                clean(j["by"], 48), finiteNumber(j["since"]), jsonBool(j["here"]) ?: false, queued,
+                if (queued) Texts0.nonEmpty(clean(j["wait_by"], 48)) else null,
+            )
         }
     }
 }

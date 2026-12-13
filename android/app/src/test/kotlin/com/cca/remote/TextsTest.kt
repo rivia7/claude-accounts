@@ -19,6 +19,7 @@ import com.cca.remote.ui.Texts
 import com.cca.remote.ui.droppedNote
 import com.cca.remote.ui.droppedTitle
 import com.cca.remote.ui.fingerprintAbout
+import com.cca.remote.ui.fingerprintAdmin
 import com.cca.remote.ui.fingerprintBusy
 import com.cca.remote.ui.fingerprintDetail
 import com.cca.remote.ui.fingerprintFooter
@@ -221,6 +222,14 @@ class TextsTest {
         assertEquals("正在检测…", Texts.fingerprintBusy(AccountFingerprintBusy("mini", now - 10, here = true), now))
         assertEquals("MacBook Air 正在检测（已 4 分钟）…", Texts.fingerprintBusy(AccountFingerprintBusy("MacBook Air", now - 250), now))
         assertEquals("排队等待检测（一次只检测一个账号）…", Texts.fingerprintBusy(AccountFingerprintBusy("mini", now - 10, here = true, queued = true), now))
+        // 排到了那台电脑、在等同一个 Team 里别的设备检测完（wait_by）：说在等哪台
+        assertEquals(
+            "排队等待检测：MacBook Air 正在检测（同一个 Team 里一次只有一台设备检测）…",
+            Texts.fingerprintBusy(AccountFingerprintBusy("mini", now - 10, here = true, queued = true, waitBy = "MacBook Air"), now),
+        )
+        // Team 给的账号、那台电脑是那个 Team 的成员（fp_why 是 admin）：只在管理员设备上检测（Mac、iPhone 的同名的一字不差）
+        assertEquals("这个账号是「示例 Team」给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。", Texts.fingerprintAdmin("示例 Team"))
+        assertEquals("这个账号是 Team 给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。", Texts.fingerprintAdmin(null))
         assertEquals("这个账号在排队等着检测", Texts.fingerprintWait(f, AccountFingerprintBusy("mini", here = true, queued = true), now, utc))
         assertEquals("这个账号正在检测", Texts.fingerprintWait(f, AccountFingerprintBusy("mini", here = true), now, utc))
         assertEquals("MacBook Air 正在检测这个账号", Texts.fingerprintWait(null, AccountFingerprintBusy("MacBook Air"), now, utc))

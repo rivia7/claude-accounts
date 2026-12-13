@@ -99,8 +99,9 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
     val costShows = CostSection.shows(a, host)
     // Team 不再分配、还没定删除还是保留（Mac App 页顶的提示条）：那台电脑让这台手机远程管理时才有；滚到「折合金额」时也要数上它
     val dropped = a.dropped?.takeIf { state.manageable(peer) }
-    // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时（fp_can）还能请电脑检测
-    val fpShows = a.fingerprint != null || a.fingerprintBusy != null || (state.manageable(peer) && a.fingerprintCan)
+    // 模型检测（Mac App 账号页的「模型检测」一节）：检测过的哪台手机都看得到；那台电脑让这台手机远程管理、这个账号能检测时（fp_can）还能请电脑检测；
+    // Team 给的账号、那台电脑是成员的（fp_why 是 admin）说只在管理员设备上检测
+    val fpShows = a.fingerprint != null || a.fingerprintBusy != null || a.fingerprintAdminOnly || (state.manageable(peer) && a.fingerprintCan)
     val guide by model.guide.state.collectAsState()
     // 滚过了（只在头一次打开时滚：从终端返回时不再滚）
     var focused by rememberSaveable(ref) { mutableStateOf(false) }
@@ -349,8 +350,9 @@ private fun DroppedSection(model: AppModel, state: AppState, peer: Peer, a: Acco
  * 模型检测（Mac App 账号页的「模型检测」一节，查「降智」；iPhone 的 FingerprintSection）：旗舰、次旗舰各一项（结论和回答像要的模型的比例的小标签，
  * 下面是阈值、像什么），再下面是百分比是什么、什么时候在哪台设备上检测的、几点以后可以再检测。那台电脑让这台手机远程管理、这个账号能检测时（fp_can）
  * 标题旁边是「检测模型」：请电脑做（ManageOp.Fingerprint，几分钟；那台电脑上一次只检测一个账号，前面有在检测的要排队；电脑先回「开始做了」，
- * 这一节说「正在检测」，结论在之后的账号状态里）；正在检测、排着队（fpb）、2 小时内检测过（fp 的 next）时灰着。结论、阈值、间隔都是电脑上的
- * cca 定的，这里只照着说、上色
+ * 这一节说「正在检测」，结论在之后的账号状态里）；正在检测、排着队（fpb，在等同一个 Team 里别的设备时说是哪台）、2 小时内检测过（fp 的 next）时灰着。
+ * Team 给的账号、那台电脑是那个 Team 的成员时（fp_why 是 admin）只在管理员设备上检测：没有「检测模型」，说是哪个 Team 给的、结论经 Team 同步过来。
+ * 结论、阈值、间隔都是电脑上的 cca 定的，这里只照着说、上色
  */
 @Composable
 private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, now: Double) {
@@ -397,10 +399,17 @@ private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: 
                     Text(it, style = Type.caption, color = p.secondary)
                 }
                 Text(Texts.fingerprintFooter(f, now), style = Type.caption, color = p.secondary)
+                if (a.fingerprintAdminOnly) Text(Texts.fingerprintAdmin(a.team), style = Type.caption, color = p.secondary)
             } else if (asked == null && busy == null) {
                 Text(
-                    "还没检测过。" + Texts.fingerprintAbout(a.tool, auto = !a.isAPI, threshold = threshold) +
-                        (if (canRun) "" else "要马上检测，在电脑上点「检测模型」或运行 " + Texts.fingerprintCommand(a) + "。"),
+                    "还没检测过。" + (
+                        if (a.fingerprintAdminOnly) {
+                            Texts.fingerprintAdmin(a.team)
+                        } else {
+                            Texts.fingerprintAbout(a.tool, auto = !a.isAPI, threshold = threshold) +
+                                (if (canRun) "" else "要马上检测，在电脑上点「检测模型」或运行 " + Texts.fingerprintCommand(a) + "。")
+                        }
+                        ),
                     style = Type.callout,
                     color = p.secondary,
                 )

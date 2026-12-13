@@ -611,8 +611,15 @@ enum Texts {
         case .toolMissing: return "未安装 \(cliCommand(tool)) 命令"
         // 4.0.21 及以前的 cca 拿它说 Antigravity App 打不开（那时 cca 还不能按账号打开它）：现在的 cca 能，说更新 cca
         case .unsupported: return tool == .agy ? "这台电脑上的 cca 版本太旧，还没有这个功能：更新 cca 后再试" : "这种账号没有这个功能"
+        case .teamAdmin: return "只在 Team 的管理员设备上检测"
         default: return "暂不可用"
         }
+    }
+
+    /// 模型检测：Team 给的账号、这台电脑是那个 Team 的成员（`can_why.fingerprint` 是 team_admin）时「模型检测」一节说的（team 是 Team 的名字，
+    /// 不知道是 nil；iOS、Android 的 Texts.fingerprintAdmin 一字不差）
+    static func fingerprintAdmin(team: String?) -> String {
+        "这个账号是\(team.map { "「\($0)」" } ?? " Team ")给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。"
     }
 
     static func usageError(_ c: UsageErrorCode) -> String {
@@ -848,6 +855,7 @@ enum Texts {
     /// 正在检测这个账号（`fingerprint_busy`：这台 Mac 上终端里的、自动检测的、App 里点的，或者登录了这个账号的别的设备）；这台 Mac 上
     /// 排着队的（一次只检测一个账号）说在排队
     static func fingerprintBusy(_ b: FingerprintBusy, now: Date) -> String {
+        if b.queued, let w = b.waitBy { return "排队等待检测：\(w) 正在检测（同一个 Team 里一次只有一台设备检测）…" }
         if b.queued { return "排队等待检测（一次只检测一个账号）…" }
         let run = fingerprintRunning(since: b.since.map { Date(timeIntervalSince1970: $0) } ?? now, now: now)
         return b.here || b.by.isEmpty ? run : "\(b.by) " + run

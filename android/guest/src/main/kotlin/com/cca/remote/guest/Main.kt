@@ -143,7 +143,8 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "team_aliases" to a.teamAliases.map { mapOf("id" to it.id, "name" to it.name, "alias" to it.alias, "same" to it.same, "locked" to it.locked) },
             "tz" to a.exitTz,
             "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name, "del" to it.canDelete) },
-            "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fpb" to busyJSON(a.fingerprintBusy),
+            "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fp_why" to a.fingerprintWhy,
+            "fpb" to busyJSON(a.fingerprintBusy),
         )
     }
     fun sessions(l: List<HostSession>): List<List<Any?>> =
@@ -203,7 +204,8 @@ fun fingerprintJSON(f: AccountFingerprint?): Any? {
 }
 
 /** 正在检测这个账号：解开、清理以后的样子（没在检测是 null） */
-fun busyJSON(b: AccountFingerprintBusy?): Any? = b?.let { mapOf("by" to it.by, "since" to it.since, "here" to it.here, "queued" to it.queued) }
+fun busyJSON(b: AccountFingerprintBusy?): Any? =
+    b?.let { mapOf("by" to it.by, "since" to it.since, "here" to it.here, "queued" to it.queued, "wait_by" to it.waitBy) }
 
 /** 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.defaultValue, "choices" to it.choices, "tools" to it.tools) }

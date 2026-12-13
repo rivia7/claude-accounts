@@ -18,13 +18,15 @@ ChatGPT 查 Astra、Sol，Gemini 查 Carbon、Neon。同一天又定了「禁止
 
 2026-12-07 一条反馈：一次检测里 Opus 的三份回复有一份一行一行写、每行开头标着「RowN:」（先说了一句「Need 322 numbers. I'll produce in rows of ~20, count carefully.」，写了 15 行、290 个数）。lm-detector 读回复时遇到字母就断开，这一份每一段只有二十来个数（至少要 178 个），它不要（打分细节里记的是读出 0 个），三份只用上两份，结论成了「正常 84%，仅供参考」；结果里的 `valid` 却写着 3。去掉行首的标号重算是 97%、不是仅供参考。照它改了三处：没问出检测器用得上的回复的题补问（凑得齐三份才补）；照原样读得出来的不够三份时才用去掉行首标号读得出来的，这样的结论只供参考；`valid` 数的是检测器用上的回复。见「出题」的「补问」、「结论」的「哪几份回复拿去比」。
 
+2026-12-13 维护者要的：「限制模型检测只能在管理员设备上执行，且不能出现多设备同时检测的情况」（4.0.25 起）。Team 给的账号只在那个 Team 的管理员设备上检测，成员设备看管理员设备检测的结论；同一个 Team 里同一时间只有一台设备在检测（不管检测的是哪个账号）。见「谁来检测」「一次只有一台设备」。
+
 四端都有：
 - 命令行：`cca [codex|agy] fingerprint [账号…] [--json]`
 - Mac App：账号页的「模型检测」
 - 手机（iPhone、Android 的 App）：经远程管理请电脑做（`fingerprint`）
 - 状态栏：cca 启动的 Claude Code、Codex、Antigravity 会话，疑似降智时最前面提醒一句（终端里、Mac App 和手机接着的远程会话里都看得到）
 
-接口见 PROTOCOL 2.2（账号的 `fingerprint`、`fingerprint_busy`、`can.fingerprint`，`config.fingerprint_threshold`）、3.6；经 Team 共用的记录见 server/README.md 的「模型检测的记录」那一段。
+接口见 PROTOCOL 2.2（账号的 `fingerprint`、`fingerprint_busy`、`can.fingerprint`、`can_why.fingerprint`，`config.fingerprint_threshold`）、3.6；经 Team 共用的记录见 server/README.md 的「模型检测的记录」那一段。
 
 ## 做法
 
@@ -152,7 +154,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 算数的检测：有一个系列不是 `login`、`failed` 就算（`counts`；额度用完的也算，确实问过了）。不算数的不记，不挡下一次。
 - 登录了这个账号的设备经 Team 的服务器共用一份记录（op `keys`，server/README.md「模型检测的记录」）：上次算数的检测（时间、设备、自动还是主动、结论）和正在检测的设备。
   - 走哪台服务器照 `route`：Team 给的账号走那个 Team 的。这台设备自己的账号、第三方 API 账号、设备统计关着的（`"presence": false`）只看这台设备上的记录。
-  - 服务器联不上、解不开时也只看这台设备上的，不挡检测。
+  - 解不开时只看这台设备上的。联不上这台设备在的哪个 Team 的服务器时不检测（4.0.25 起，「一次只有一台设备」：不知道别的设备是不是正在检测；以前照这台设备上的查）。
   - 别的设备的结论比这台的新时，拿过来写进账号目录的 `fingerprint.json`（`import`，带着 `by`、`kind`）。`fp-gate`、自动检测问过以后，App、手机上看到的就是那台设备的结论。
 - 设备的名字：Team 里登记的（服务器回的 `me_name`）；没有 Team 的是主机名的第一段（`machine_name`）。
 - 一台设备上同一个账号同时只有一个检测：`fp-sample` 拿着账号目录里 `fingerprint.lock` 的锁。`_gui state` 拿共享锁看有没有在查（`fingerprint_busy` 的 `here`）。
@@ -165,12 +167,41 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - `recent`：2 小时内检测过，「11:00 在 mini 上检测过，13:00 以后可以再检测」
   - `done`：自动检测这半天检测过
   - `busy`：「mini 正在检测这个账号」，这台设备上的是「这个账号正在检测」
+  - `admin`：「这个账号是「书房组」给的，只在 Team 的管理员设备上检测」（「谁来检测」）
+  - `offline`：「连不上「书房组」的同步服务器，不知道别的设备是不是正在检测：不检测」（「一次只有一台设备」）
 - 自动检测怎么起（`auto_kick`）：上报进程（设备统计）每一轮、`cca usage` 查完、会话结束（`py link 账号 cost`）时看一眼，这半天还没查完、30 分钟（`AUTO_RETRY`）以内没来过的，在后台起 `cca _fp-auto`（辅助程序的 `fp-auto`）。
   - `fp-auto` 拿着 `auto.lock`（同时只有一个）：先补删（「检测完清理」），再把这台设备上登录着的官方账号问一遍，该查的一种工具起一次 `cca [codex|agy] fingerprint --auto 账号…`。
-  - 哪台设备先起、先占住就是哪台查，别的看到它占着、查过了就不查。这台设备上没登录的账号等别的设备查。
+  - 哪台设备先起、先占住就是哪台查，别的看到它占着、查过了就不查。这台设备上没登录的账号等别的设备查。Team 给的账号只有那个 Team 的管理员设备查（「谁来检测」）。
   - 第三方 API 账号按用量付费：不自动检测。
-  - 有别的设备占着的，30 分钟后再来；都查完了（或者都不该查）记进 `auto.json`（`slot`、`settled`），这半天不再起。
+  - 有别的设备占着的、联不上 Team 的服务器的、成员设备上管理员设备这半天的结论还没拿到的，30 分钟后再来；都查完了（或者都不该查）记进 `auto.json`（`slot`、`settled`），这半天不再起。
   - `CCA_FP_AUTO=off` 时不起：回归、suite、Linux 测试默认关着。没有给用户的开关。
+
+## 谁来检测
+
+2026-12-13 起（4.0.25），`limit.rs` 的 `member_of`。Team 给的账号只在那个 Team 的管理员设备上检测：建 Team 的那台和别的管理员（`cca team admin add` 加的：`team.json` 的 `coadmin`）。成员设备上不检测，管理员设备检测的结论照样经服务器拿过来（「频率」），App、手机上看到的就是那一份。
+- 认哪个 Team 照 `route`（和共用的记录走同一台服务器）。只读本机的 Team 文件，不联网；设备统计关着时照样认。
+- 不是 Team 给的照常检测：这台设备自己的官方账号、第三方 API 账号（也守「一次只有一台设备」）。
+- 成员设备上：
+  - `fp-gate`、`fp-sample`：`skipped` 的 `admin`，「这个账号是「书房组」给的，只在 Team 的管理员设备上检测」，`fail` 事件的 `fp_admin`；不排队、不占，套餐不含的结论也不记（等管理员设备的）。排着队的时候成了成员的：排到了以后 `claim` 再认一次，也是 `admin`。
+  - `_gui state`：`can.fingerprint` 是 false，`can_why.fingerprint` 是 `team_admin`。给手机的状态里没有 `fp_can`，有 `fp_why: "admin"`（给所有手机）。
+  - 自动检测（`fp-auto`）不查这些账号；管理员设备这半天的结论还没拿到时，30 分钟后再来拿（`Gate::Admin` 的 `fresh`）。
+- Mac App、手机：这种账号也有「模型检测」一节，「检测模型」灰着（手机上没有），写上「这个账号是「书房组」给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。」（`fingerprintAdmin`，三个 App 一字不差；不知道 Team 的名字时写「这个账号是 Team 给的，…」）。还没检测过时接在「还没检测过。」后面，检测过的放在最下面那一行下面。
+- 4.0.24 及以前的 cca 不守这一条：成员设备升级以前照样检测。
+
+## 一次只有一台设备
+
+2026-12-13 起（4.0.25），`lease.rs`。同一个 Team 里的设备同一时间最多一台在检测：检测的是哪个账号、哪种工具、是不是 Team 给的、自动还是主动的都一样（这台设备上的那一层是「排队」）。
+- 每个 Team 的服务器上一份「正在检测」的记录：op `keys`，格式、密钥、认证和账号的那一份一样（server/README.md「模型检测的记录」），只用 `claim`；编号是 `presence_aid(盐, "cca-fp-v1", "fleet")`，和账号的碰不上。
+- `fp-sample` 排到了这台设备、隔够了（「排队」）以后拿（`take`）：
+  1. 问这台设备在的每个 Team 的服务器（`hubs`）：有别的设备占着、没过时候（`CLAIM_FOR`）的，接着排队等它，账号的锁文件里记上等的是哪台（`wait_by`），隔 20 秒左右（`WAIT`，上下随机四分之一）再看。
+  2. 都没有：每台上写上自己占着，等 4 秒（`SETTLE`）再问，每台都说最后写的是自己才算拿到；有一台不是（别的设备同时来了）：放开自己写的，随机隔 5 秒左右（`RETRY`）从头来。
+  3. 拿到了再占住这个账号（「频率」的 `claim`）；题问完就放开（`Lease` 的 drop：最后写的还是自己时写上不占着）。被杀掉、没放开的，过了 `CLAIM_FOR` 不算数。
+- 一台设备在几个 Team 里：每个都要拿到（它检测的时候，这几个 Team 里别的设备都不检测）。
+- 联不上哪个 Team 的服务器：隔 5 秒再试，3 次（`TRIES`）都不行就不检测：`skipped` 的 `offline`，「连不上「书房组」的同步服务器，不知道别的设备是不是正在检测：不检测」，`fail` 事件的 `fp_offline`。`fp-gate`、自动检测问的时候顺带问这一份，问不到的也说 `offline`。
+- 没有 Team、设备统计关着（`"presence": false`：`hubs` 是空的）的设备没有要拿的，只守这台设备上的排队。
+- 等着的时候：`_gui state` 的 `fingerprint_busy` 还是 `queued`，多一个 `wait_by`（PROTOCOL 2.2；给手机的 `fpb.wait_by`）。App、手机说「排队等待检测：mini 正在检测（同一个 Team 里一次只有一台设备检测）…」（`fingerprintBusy`）。终端里开始前说「mini 正在检测模型（同一个 Team 里一次只有一台设备检测），等它检测完再开始」（`py fp-queue` 的第二行）。
+- `CCA_FP_WAIT` 只给测试用：改 `WAIT`、`RETRY`。
+- 4.0.24 及以前的 cca 不认这一份：别的设备升级以前，和它们同时检测挡不住。
 
 ## 检测完清理
 
@@ -267,8 +298,8 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - `cca [codex|agy] fingerprint 账号…` 一个一个检测（以前同时两个）。几条命令、App、手机、自动检测同时来的，在 `fp-sample` 里排：
   1. 先拿账号的 `fingerprint.lock`（同一个账号不会排两次），锁文件里记上在排队：`_gui state` 的 `fingerprint_busy` 带 `queued`，App、手机说「排队等待检测（一次只检测一个账号）…」，「检测模型」灰着，再检测这个账号说「这个账号在排队等着检测」（`fp_busy`）。
   2. 在 `~/.cca/fingerprint/queue/` 领一个号（开始排队的时间和进程号，进程拿着它的锁：进程没了号就作废，看到的顺手删掉），排到最前面、拿到 `queue.lock` 才往下走。
-  3. 再问一遍该不该查（「频率」：排队的时候别的设备可能查过了，这时不起会话）。
-  4. 上一个真的问了的检测结束以后随机隔 1～3 分钟（`PAUSE`；`queue.json` 的 `next`）才起第一个会话。
+  3. 上一个真的问了的检测结束以后随机隔 1～3 分钟（`PAUSE`；`queue.json` 的 `next`）。
+  4. 等同一个 Team 里别的设备检测完（「一次只有一台设备」），再问一遍该不该查（「频率」：排队的时候别的设备可能查过了，这时不起会话）。4.0.24 及以前先问该不该查、再隔那一会儿。
   5. 查完放开 `queue.lock`：这次起了会话的才让下一个隔一会儿，排到了却不该查的不耽误后面的。
 - 排着的时候按 Ctrl-C（App 里关掉、结束进程也一样）：不等了，号作废，退出码 130。
 - 终端里开始前说「正在检测模型：2 个账号一个一个来，每个要几分钟，中间随机隔一会儿」；前面有别的检测时再说「这台设备上还有 1 个模型检测在做或排着队，排在它们后面」（`py fp-queue`）。
@@ -283,9 +314,10 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 最后两行：「参考数据 2026-11-20（lm-detector，N 个模型）」「百分比是回答像要的模型的比例，不到 60% 算疑似降智（cca fingerprint threshold 改）」。
 - `--json` 见 PROTOCOL 3.6。一个都没检测成时退出码 1；设了 `CCA_EVENTS` 时，一个账号一条 `fail` 事件。
 
-**Mac App**：账号页「模型检测」一节（`FingerprintSection.swift`）。能检测（`can.fingerprint`）或者检测过才有。
+**Mac App**：账号页「模型检测」一节（`FingerprintSection.swift`）。能检测（`can.fingerprint`）、检测过，或者只在管理员设备上检测（`can_why.fingerprint` 是 `team_admin`）时才有。
 - 标题上是「检测模型」：正在检测、排着队（`fingerprint_busy`）、2 小时内检测过（`next_epoch` 还没到）时灰着，提示说为什么（`Texts.fingerprintWait`）；排着队时按钮写「排队中…」。
-- 正在检测时一行「正在检测（已 3 分钟）…」，别的设备在检测的前面写上是哪台；排着队的「排队等待检测（一次只检测一个账号）…」（`Texts.fingerprintBusy`）。
+- 正在检测时一行「正在检测（已 3 分钟）…」，别的设备在检测的前面写上是哪台；排着队的「排队等待检测（一次只检测一个账号）…」，在等同一个 Team 里别的设备的「排队等待检测：mini 正在检测（同一个 Team 里一次只有一台设备检测）…」（`wait_by`；`Texts.fingerprintBusy`）。
+- Team 给的账号、这台 Mac 是那个 Team 的成员（`team_admin`）：「检测模型」灰着，提示、最下面（没检测过时接在「还没检测过。」后面）说「这个账号是「书房组」给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。」（`Texts.fingerprintAdmin`，「谁来检测」）。
 - 每个系列一行：结论和比例的标签（`Texts.fingerprintLabel`，「疑似降智 22%」），后面是 `Texts.fingerprintDetail`（同终端里的那一句）。
 - 下面一行：「百分比是回答像要的模型的比例，不到 60% 算疑似降智（在设置里改）」（`Texts.fingerprintScale`：有比例时才有）。
 - 最下面：「3 分钟前在 mini 上检测，13:00 以后可以再检测」，自动检测的写「自动检测」（`Texts.fingerprintFooter`）。
@@ -306,17 +338,18 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 终端里、Mac App 和手机接着的远程会话里看到的是同一个（远程会话传的就是终端），App、手机不另做。
 
 **手机**：
-- 账号的状态里带三样（remote.md「手机上的账号」）：
+- 账号的状态里带这几样（remote.md「手机上的账号」）：
   - `fp`：上次的结论（带着在哪台设备上、是不是自动的、几点以后能再检测：`by`、`auto`、`next`；每个系列的比例 `share`、阈值 `threshold`），给所有手机
   - `fp_can`：能检测，只给能远程管理的手机
-  - `fpb`：正在检测、排着队（哪台设备、从什么时候、`queued`），给所有手机
+  - `fpb`：正在检测、排着队（哪台设备、从什么时候、`queued`、在等哪台设备 `wait_by`），给所有手机
+  - `fp_why`：不能检测的原因，现在只有 `admin`（Team 给的账号、那台电脑是成员：「谁来检测」），给所有手机
   - 那台电脑的 `fp_threshold`（三种工具的阈值、给选的），给所有手机
-- 账号页「模型检测」（iPhone `AccountDetailView` 的 `FingerprintSection`，Android `AccountDetail.kt` 的同名一块）和 Mac 的说法、颜色一样（标签带比例、百分比是什么那一行、排着队）；百分比那一行能远程管理时说「可在电脑名字右边的「⋯」里改」，不能时说「在电脑上的 cca 设置里改」。正在检测、排着队、`next` 还没到时「检测模型」灰着。
+- 账号页「模型检测」（iPhone `AccountDetailView` 的 `FingerprintSection`，Android `AccountDetail.kt` 的同名一块）和 Mac 的说法、颜色一样（标签带比例、百分比是什么那一行、排着队）；百分比那一行能远程管理时说「可在电脑名字右边的「⋯」里改」，不能时说「在电脑上的 cca 设置里改」。正在检测、排着队、`next` 还没到时「检测模型」灰着。`fp_why` 是 `admin` 的也有这一节，没有「检测模型」，说只在管理员设备上检测（`fingerprintAdmin`，和 Mac 一字不差）。
 - 能远程管理时，电脑名字右边的「⋯」里有「模型检测的阈值」（「阈值」）。
 - 能远程管理时，点「检测模型」发远程管理的 `fingerprint`（launch.md「远程管理」）：
   - 电脑过 15 秒回 `pending` 以后，手机记下请求的时间，显示「正在检测」，直到账号的状态里来了更新的结论（最多 30 分钟，`fingerprintAskFor`）。请了 5 分钟以后电脑封的状态里既没在检测、也没有新的结论，就当这次没检测（`fingerprintStartIn`：同一时刻别的设备先占住了这一类）。
   - 隔 15、40、120、240、420 秒各刷新一次。
-  - 没检测的照电脑上 cca 说的那一句说：`fp_recent`、`fp_busy` 直接说那一句（和 Mac 的提示一样），别的前面加「这次没有检测：」。
+  - 没检测的照电脑上 cca 说的那一句说：`fp_recent`、`fp_busy`、`fp_admin`、`fp_offline` 直接说那一句（和 Mac 的提示一样），别的前面加「这次没有检测：」。
 - 不能远程管理的手机，写上在电脑上点「检测模型」或运行的命令。
 
 **总览**：账号的总览里，上次检测的结论和用量放在一起，四端一个口径、一个说法（「Fable 正常 92%」）。成对修改在 `.claude/rules/overview.md`。
@@ -346,7 +379,8 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - `plans.rs`：三家的表（Pro、Team 的 Fable 要另外付费，Free、Go、Plus 两个都没有，Enterprise 这些照常检测），最高一档总是检测，Claude 照种类和额度档位认套餐，表里的名字 cca 都认得。
 - `report.rs`：套餐不含、没有问的系列（`not_in_plan`）说成账号用不了这个模型，说明里说是哪个套餐不含。
 - `limit.rs`：半天从几点起、该不该查（`decide`）、算不算数、记录封好解开（别的账号的编号解不开）。
-- `status.rs`：给手机的 `fp` 带 `by`、`auto`、`next`，比例到 0.01、阈值是整数（不在范围里的不给）；正在检测的 `fpb` 带 `queued`；那台电脑的 `fp_threshold`。
+- `lease.rs`：「正在检测」那一份的编号和账号的碰不上、没有盐时算不出来，谁占着算数（别的设备的、自己上次没放开的、过了时候的、放开了的），等的时间上下随机。
+- `status.rs`：给手机的 `fp` 带 `by`、`auto`、`next`，比例到 0.01、阈值是整数（不在范围里的不给）；正在检测的 `fpb` 带 `queued`，排着队时带 `wait_by`；`fp_why` 给所有手机，只有 `admin`（`admin_only_fingerprints_told_to_every_phone`）；那台电脑的 `fp_threshold`。
 - `threshold.rs`：认得的写法（`70`、`70%`、`default`），config.json 里不像样的照默认。
 - `queue.rs`：隔多久的范围（`CCA_FP_PAUSE`）。
 - `report.rs` 的 `verdicts_follow_the_threshold_when_read`：阈值改严、改松以后照新的说，存着的不动；3.9.19 以前存的照把握或打分细节算出比例；4.0.0 及以前存的有效回复不到三份的照同一次检测记下的温度补上，没有温度时照存着的说。
@@ -355,7 +389,8 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 总览里的那一格：`report.rs` 的 `the_overview_cell_holds_the_verdicts`（放哪些、照阈值说、没有比例的旧结论、不像样的文件）；`accounts.rs` 的 `menu_rows_carry_the_last_model_check`（没有结论时和以前一样；宽的终端里对齐；放不下全部时只说不正常的；都正常的不挤掉原有的内容；截断；一行都没有用量；很长的用量不截）。
 
 **suite**：
-- `presence::fingerprint_shared`：真的 Team 服务器、三台设备。一台用 `fp-sample` 占住（工具起不来，一道题也问不了），测试照 server/README.md 独立解开服务器上的那一份核对格式；别的设备说它正在检测、记进 `claims.json`。测试照文档封好检测完的那一份放上去：别的设备说「几点在哪台设备上检测过」、把结论存进 `fingerprint.json`。伪造的不认；最后写的是自己时占着的算自己的；占着的过了时候不算。
+- `presence::fingerprint_shared`：真的 Team 服务器、三台设备。一台用 `fp-sample` 占住（工具起不来，一道题也问不了），测试照 server/README.md 独立解开服务器上的那一份核对格式；别的设备说它正在检测、记进 `claims.json`。测试照文档封好检测完的那一份放上去：别的设备说「几点在哪台设备上检测过」、把结论存进 `fingerprint.json`。伪造的不认；最后写的是自己时占着的算自己的；占着的过了时候不算。开头三台都是成员：Team 给的账号 `fp-gate` 说 `admin`、`fp-sample` 不检测也不在服务器上占着，设备自己的账号照常；后面三台改成管理员（`coadmin`）再测上面这些。
+- `presence::fingerprint_one_device_at_a_time`：别的设备占着服务器上「正在检测」的那一份时，`fp-queue` 的第二行说它，`fp-gate` 照样是 `go`，`fp-sample` 排着队等它（`_gui state` 的 `fingerprint_busy` 带 `wait_by`、`queued`）；它放开了接着检测，检测完放开（照文档独立解开核对）；服务器连不上时 `fp-gate` 说 `offline`，`fp-sample` 不检测（设备自己的账号也一样）。
 - `cost_view::detection_sessions_skipped`：工作目录下的 Claude Code、Codex 会话不进折合金额、会话用量，`purged.json` 里的也去掉。
 
 **和 lm-detector 的打分逐项对**（`analyze.json`）要那一版的数据，仓库里不放：
@@ -389,9 +424,9 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 **手机那一头**：
 - `tests/remote_launch.rs`：远程管理的 `fingerprint`、`fp_threshold` 运行哪条命令；检测模型跑着的时候别的远程管理照样做（不回 `running`）。
 - `tests/kit/phone.rs`（`ios_kit`、`android_kit` 共用）：ccaguest 发 `fingerprint`、`fp_threshold`，账号的状态里的 `fp`、`fp_can`，那台电脑的 `fp_threshold`（真的 cca 给的默认值）。
-- `ios/Tests/KitTests`、`android/guest` 的 KitTests（一项对一项）：解析、清理，套餐不含的那一项；`fp` 的 `by`、`auto`、`next`、`share`、`threshold`，`fpb` 的 `queued`，`fp_threshold`，`ManageOp.fpThreshold` 出的 JSON。
-- Android 的单元测试：`TextsTest` 的几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、排着队、阈值的几样）；`LaunchManageTest` 请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测，「⋯」里列哪几种工具的阈值，改阈值（改好了、本来就是、改回默认，下一轮的状态里结论照新的阈值说）；`AccountPagesTest` 等结论的几种情况（结论来了、过了 30 分钟、5 分钟还没开始）、演示的几个账号、演示里排队和改了阈值重判。截图：能请电脑检测的账号页滚到「模型检测」（`account-fp`）、只能看的（`account-fp-view`），「⋯」里阈值的两层（`machine-fp`、`machine-fp-claude`）。
-- Mac 的契约测试（`FlowTests`、`UnitTests`）：几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、最下面那一行、灰着的原因、别处在检测、排着队），设置里的阈值（解码、选项、改了运行的命令），`fp_recent`、`fp_busy`、`fp_threshold` 几个码。
+- `ios/Tests/KitTests`、`android/guest` 的 KitTests（一项对一项）：解析、清理，套餐不含的那一项；`fp` 的 `by`、`auto`、`next`、`share`、`threshold`，`fpb` 的 `queued`、`wait_by`（只在排着队时认），`fp_why`，`fp_threshold`，`ManageOp.fpThreshold` 出的 JSON。
+- Android 的单元测试：`TextsTest` 的几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、排着队、在等别的设备、只在管理员设备上检测、阈值的几样）；`LaunchManageTest` 请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测，「⋯」里列哪几种工具的阈值，改阈值（改好了、本来就是、改回默认，下一轮的状态里结论照新的阈值说）；`AccountPagesTest` 等结论的几种情况（结论来了、过了 30 分钟、5 分钟还没开始）、演示的几个账号、演示里排队和改了阈值重判。截图：能请电脑检测的账号页滚到「模型检测」（`account-fp`）、只能看的（`account-fp-view`），「⋯」里阈值的两层（`machine-fp`、`machine-fp-claude`）。
+- Mac 的契约测试（`FlowTests`、`UnitTests`）：几句说法（标签带比例、详情、套餐不含的说明、百分比那一行、最下面那一行、灰着的原因、别处在检测、排着队、在等别的设备、只在管理员设备上检测），设置里的阈值（解码、选项、改了运行的命令），`fp_recent`、`fp_busy`、`fp_admin`、`fp_offline`、`fp_threshold` 几个码；夹具 `state.json` 里 carol 是成员设备上 Team 给的账号（`team_admin`）。
 - 总览里的那一行：Mac 的 `OfficeTests`（一个系列一句、读屏的整句、悬停的说明、没比出来的不放、登录有问题时不放而别的问题照放）和 `FlowTests`（夹具里三个账号的 `concluded`），截图模式的 `office`、`office-compact`；Android 的 `AccountPagesTest.overviewShowsTheLastModelCheck`（同样几条，拿演示的账号查）；iPhone 没有单元测试，看 `ios/test.sh` 的 `accounts`、`accounts-compact`、`accounts-codex` 几张截图。
 
 **离线实测**（2026-12-04）：临时 HOME，假接口（Messages API、Responses SSE），用 `fp-sample` 起真的 Claude Code 2.1.336 和 Codex 0.174.0 的交互会话。题目交出去了，回复和实际用的模型都从会话记录里读出来了。

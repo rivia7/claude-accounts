@@ -146,10 +146,12 @@ pub fn ahead() -> usize {
     tickets().len() + usize::from(busy())
 }
 
-/// `py fp-queue`：这台设备上正在查的、排着队的模型检测有几个（bash 的 cmd_fingerprint 开始前说一句要排在它们后面）
+/// `py fp-queue`：两行。这台设备上正在查的、排着队的模型检测有几个；同一个 Team 里正在检测的别的设备（lease.rs，没有是空行）。
+/// bash 的 cmd_fingerprint 开始前照它说一句要排在它们后面、要等那台设备
 pub fn cmd_fp_queue(args: &[String]) -> R<()> {
     arity("cmd_fp_queue", args, 0, 0)?;
     out!("{}", ahead());
+    out!("{}", super::lease::holder().unwrap_or_default());
     Ok(())
 }
 

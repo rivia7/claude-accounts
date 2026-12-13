@@ -784,6 +784,9 @@ enum Texts {
         case "fp_recent", "fp_busy":
             // 2 小时内检测过、正在检测：电脑上的 cca 说的那句（「11:00 在 mini 上检测过，13:00 以后可以再检测」，和 Mac App 的提示一样）
             return nonEmpty(text) ?? (code == "fp_busy" ? "这个账号正在检测" : "这个账号刚检测过")
+        case "fp_admin", "fp_offline":
+            // Team 给的账号、那台电脑是成员（只在管理员设备上检测）；连不上 Team 的同步服务器（不知道别的设备是不是正在检测）：cca 说的那句
+            return nonEmpty(text) ?? (code == "fp_admin" ? "这个账号只在 Team 的管理员设备上检测" : "连不上 Team 的同步服务器：不检测")
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -929,9 +932,15 @@ enum Texts {
 
     /// 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）；那台电脑上排着队的（一次只检测一个账号）说在排队
     static func fingerprintBusy(_ b: AccountFingerprintBusy, now: Double) -> String {
+        if b.queued, let w = b.waitBy { return "排队等待检测：\(w) 正在检测（同一个 Team 里一次只有一台设备检测）…" }
         if b.queued { return "排队等待检测（一次只检测一个账号）…" }
         let run = fingerprintRunning(since: b.since ?? now, now: now)
         return b.here || b.by.isEmpty ? run : "\(b.by) " + run
+    }
+
+    /// 模型检测：Team 给的账号、那台电脑是那个 Team 的成员（fp_why 是 admin）时「模型检测」一节说的（team 是 Team 的名字；Mac 的同名的一字不差）
+    static func fingerprintAdmin(team: String?) -> String {
+        "这个账号是\(nonEmpty(team).map { "「\($0)」" } ?? " Team ")给的，只在 Team 的管理员设备上检测，结论经 Team 同步过来。"
     }
 
     /// 「检测模型」按不了的原因：正在检测、排着队、2 小时内检测过（电脑上的 cca 给的 next）；能检测是 nil

@@ -4,7 +4,8 @@ import SwiftUI
 /// 什么时候在哪台设备上检测的、几点以后可以再检测；标题上的「检测模型」请 cca 检测这个账号（几分钟，不挡这个账号别的操作；这台电脑上
 /// 一次只检测一个账号，前面有在检测的就排队）。正在检测、排着队（这里点的，或者 cca 说的 `fingerprint_busy`：终端里的、自动检测的、
 /// 别的设备上的）、2 小时内检测过（`next_epoch`）时按钮是灰的。没检测过时说一句检测什么。
-/// 结论和间隔都由 cca 定，这里只照着说、上色（Texts.fingerprintVerdict、Palette.fingerprint）。
+/// 结论和间隔都由 cca 定，这里只照着说、上色（Texts.fingerprintVerdict、Palette.fingerprint）。Team 给的账号、这台电脑是那个 Team 的成员时
+/// （`can_why.fingerprint` 是 team_admin）只在管理员设备上检测：按钮灰着，说是哪个 Team 给的，结论是经 Team 同步过来的
 struct FingerprintSection: View {
     @Environment(AppModel.self) private var model
     let account: Account
@@ -13,6 +14,7 @@ struct FingerprintSection: View {
         let a = account
         let running = model.fingerprinting[a.ref]
         let busy = a.fingerprintBusy
+        let adminOnly = a.canWhy["fingerprint"] == .teamAdmin ? Texts.fingerprintAdmin(team: teamName(a)) : nil
         VStack(alignment: .leading, spacing: 14) {
             SectionHeader("模型检测") {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -22,7 +24,7 @@ struct FingerprintSection: View {
                         model.checkModels(a.ref)
                     }
                     .disabled(!a.can.fingerprint || running != nil || wait != nil || model.phase != .ready)
-                    .help(wait ?? Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: model.fingerprintThreshold?.percent(a.tool)))
+                    .help(wait ?? adminOnly ?? Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: model.fingerprintThreshold?.percent(a.tool)))
                 }
             }
             // 这台电脑上的以 cca 说的为准（排着队、什么时候真的开始的）；cca 还没说的（刚点）照这里点的时间
@@ -55,12 +57,23 @@ struct FingerprintSection: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let adminOnly {
+                    Text(adminOnly)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else if running == nil, busy == nil {
-                Text("还没检测过。" + Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: model.fingerprintThreshold?.percent(a.tool)))
+                Text("还没检测过。" + (adminOnly ?? Texts.fingerprintAbout(a.tool, auto: !a.isAPI, threshold: model.fingerprintThreshold?.percent(a.tool))))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    /// 账号是哪个 Team 给的（Team 的名字；state 里没有这个 Team、没有名字的是 nil）
+    private func teamName(_ a: Account) -> String? {
+        a.team.flatMap { t in model.teams.first { $0.id == t }?.name }.flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 

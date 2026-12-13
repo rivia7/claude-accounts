@@ -8,16 +8,20 @@
 //! 结论的摘要，正在查时还有哪台设备占着）；不经 Team 的账号只看这台设备的（账号目录的 fingerprint.json）。占（\`claim\`，fp-sample
 //! 开始时）：写上自己的名字，等一会儿（SETTLE）再看，最后写的那台查——几台同时来时只有一台查；占着的过了 CLAIM_FOR 不算数（那台设备
 //! 没查完就关了）。只有查出结论的才算（\`counts\`：至少一个系列有结论；没登录、没检测成的不算也不存，别的设备接着查）。
+//!
+//! 谁来查（`member_of`）：Team 给的账号只在那个 Team 的管理员设备上（建 Team 的那台、别的管理员）查，成员设备上不查（`Gate::Admin`），
+//! 结论照样经服务器拿过来；不是 Team 给的（这台设备自己的官方账号、第三方 API 账号）照常。同一个 Team 里一次只有一台设备在查：lease.rs。
 
 use super::clean;
 use super::report::{result_file, summary_of};
 use crate::cmd::arity;
-use crate::cmd::hub::{hub_of, hubs, Hub};
+use crate::cmd::hub::{hub_of, hubs, route, Hub};
 use crate::cmd::keyshare::{blob_ad, blob_open, blob_seal, team_keys, Keys, KEYSHARE_PAD};
 use crate::cmd::presence::{presence_aid, presence_post, spawn_background};
 use crate::core::base::{CCA_HOME, CFG, SELF_PATH};
 use crate::core::model::{is_api, parse_key};
 use crate::core::policy::policy_sources;
+use crate::core::team::{grant_name, load_team, Role};
 use crate::core::tool::{t, tools, Tool, Using};
 use crate::dict;
 use crate::out;
@@ -39,9 +43,9 @@ pub const AUTO_HOURS: [i32; 2] = [6, 18];
 /// 占着的最多算多久：一次检测最长的时间（两个系列 × 3 道 × SESSION_MAX）再留点余量
 pub const CLAIM_FOR: f64 = 30.0 * 60.0;
 /// 占的时候写完等这么久再看一眼（CCA_FP_SETTLE 只给测试用）
-const SETTLE: f64 = 4.0;
+pub(super) const SETTLE: f64 = 4.0;
 /// 服务器上那一份的编号、密钥、认证的标签
-const LABEL: &str = "cca-fp-v1";
+pub(super) const LABEL: &str = "cca-fp-v1";
 /// fp-auto：这半天还有没查成的（别的设备占着）时，隔多久再来
 const AUTO_RETRY: f64 = 30.0 * 60.0;
 /// ~/.cca/fingerprint 里：fp-auto 上次的情况 {"slot": 这半天从什么时候起, "settled": 查完了没有, "tried": 上次来的时间}
@@ -51,7 +55,7 @@ const CLAIMS_FILE: &str = "claims.json";
 /// 账号目录里：这台设备正在查这个账号时 fp-sample 拿着它的锁，里面是 {"at", "kind", "by"}
 pub const LOCK: &str = "fingerprint.lock";
 
-fn env_secs(name: &str, default: f64) -> f64 {
+pub(super) fn env_secs(name: &str, default: f64) -> f64 {
     std::env::var(name).ok().and_then(|s| s.parse::<f64>().ok()).filter(|s| *s >= 0.0).unwrap_or(default)
 }
 
@@ -121,7 +125,7 @@ impl Claim {
         })
     }
 
-    fn to_v(&self) -> V {
+    pub(super) fn to_v(&self) -> V {
         V::Dict(dict! { "by" => self.by.as_str(), "at" => self.at, "until" => self.until, "kind" => self.kind.as_str() })
     }
 }
@@ -150,6 +154,16 @@ pub enum Gate {
         since: f64,
         here: bool,
         queued: bool,
+    },
+    /// Team 给的账号，这台设备是那个 Team 的成员（team 是 Team 的名字）：只在管理员设备上查，这里不查。fresh：这半天的结论已经有了
+    /// （管理员设备查过、拿过来了；fp-auto 照它定这半天还要不要再来拿）
+    Admin {
+        team: String,
+        fresh: bool,
+    },
+    /// 连不上这台设备所在的 Team（team 是名字）的服务器：不知道那个 Team 里别的设备是不是正在查，不查（lease.rs）
+    Offline {
+        team: String,
     },
 }
 
@@ -182,6 +196,8 @@ impl Gate {
             Gate::Recent { .. } => "recent",
             Gate::Done { .. } => "done",
             Gate::Busy { .. } => "busy",
+            Gate::Admin { .. } => "admin",
+            Gate::Offline { .. } => "offline",
         }
     }
 
@@ -199,6 +215,8 @@ impl Gate {
             Gate::Busy { here: true, .. } => "这个账号正在检测".to_string(),
             Gate::Busy { by, .. } if by.is_empty() => "这个账号正在别的设备上检测".to_string(),
             Gate::Busy { by, .. } => format!("{by} 正在检测这个账号"),
+            Gate::Admin { team, .. } => format!("这个账号是「{team}」给的，只在 Team 的管理员设备上检测"),
+            Gate::Offline { team } => format!("连不上「{team}」的同步服务器，不知道别的设备是不是正在检测：不检测"),
         }
     }
 }
@@ -293,6 +311,10 @@ pub fn busy_view(tool: &Tool, key: &str, now: f64) -> Option<Dict> {
         // 还在排队（queue.rs：这台设备上一次只检测一个账号）
         if r.truthy("queued") {
             d.set("queued", true);
+            // 排到了这台设备、在等同一个 Team 里别的设备检测完（lease.rs）：等的是哪台
+            if let Some(w) = r.str("wait_by").filter(|w| !w.is_empty()) {
+                d.set("wait_by", &*w);
+            }
         }
         return Some(d);
     }
@@ -303,10 +325,10 @@ pub fn busy_view(tool: &Tool, key: &str, now: f64) -> Option<Dict> {
 
 /// 服务器上的那一份（明文）：{"v": 1, "at", "by", "kind", "result": 结论的摘要（summary_of）| null, "claim": Claim | null}
 #[derive(Clone, Debug, Default)]
-struct Rec {
-    last: Last,
-    result: Option<Dict>,
-    claim: Option<Claim>,
+pub(super) struct Rec {
+    pub(super) last: Last,
+    pub(super) result: Option<Dict>,
+    pub(super) claim: Option<Claim>,
 }
 
 impl Rec {
@@ -327,10 +349,10 @@ impl Rec {
 }
 
 /// 经 Team 共用的账号：走哪台服务器（route 给的那个 Team），这个账号在上面的编号和密钥（Team 共用的：只由盐派生，服务器解不开）
-struct Shared<'a> {
-    hub: &'a Hub,
-    aid: String,
-    keys: Keys,
+pub(super) struct Shared<'a> {
+    pub(super) hub: &'a Hub,
+    pub(super) aid: String,
+    pub(super) keys: Keys,
 }
 
 fn shared<'a>(hubs: &'a [Hub], tool: &'static Tool, key: &str, v: &V) -> Option<Shared<'a>> {
@@ -356,13 +378,13 @@ fn open(s: &Shared, blob: &V) -> Option<Rec> {
 
 /// 服务器上的一份：解开的记录（解不开、没有是 None）、最后写的是不是这台设备。记录里占着的（claim）总是最后写的那台的（写的时候
 /// 要么写上自己占着、要么不占），所以 me 就是「占着的是这台设备自己」
-struct Got {
-    rec: Option<Rec>,
-    me: bool,
+pub(super) struct Got {
+    pub(super) rec: Option<Rec>,
+    pub(super) me: bool,
 }
 
 /// 问一台服务器上这几个账号的（aid → Got），和这台设备在上面叫什么。联不上、不认是 None
-fn fetch(hub: &Hub, list: &[&Shared], timeout: i64) -> Option<(HashMap<String, Got>, String)> {
+pub(super) fn fetch(hub: &Hub, list: &[&Shared], timeout: i64) -> Option<(HashMap<String, Got>, String)> {
     let get: Vec<V> = list.iter().map(|s| V::from(s.aid.as_str())).collect();
     let (code, r) = presence_post(&hub.cfg, "keys", &dict! { "get" => get }, timeout).ok()?;
     let keys = r.dict("keys").filter(|_| code == 200)?;
@@ -376,7 +398,7 @@ fn fetch(hub: &Hub, list: &[&Shared], timeout: i64) -> Option<(HashMap<String, G
     Some((out, r.str("me_name").map(|n| n.to_string()).unwrap_or_default()))
 }
 
-fn put(s: &Shared, rec: &Rec, timeout: i64) -> bool {
+pub(super) fn put(s: &Shared, rec: &Rec, timeout: i64) -> bool {
     let Some(blob) = seal(s, rec) else { return false };
     let puts = Dict::new();
     puts.set(s.aid.as_str(), blob);
@@ -384,8 +406,26 @@ fn put(s: &Shared, rec: &Rec, timeout: i64) -> bool {
 }
 
 /// 这台设备的名字（不经 Team 的账号记这个）
-fn here() -> String {
+pub(super) fn here() -> String {
     crate::cmd::remote::machine_name()
+}
+
+/// 谁来查（这个文件开头）：Team 给的账号只在那个 Team 的管理员设备上（建 Team 的那台、team.json 里 coadmin 的别的管理员）查。
+/// 这台设备是那个 Team 的成员时是 Team 的名字；能在这台设备上查（是管理员；不是 Team 给的：这台设备自己的官方账号、第三方 API 账号）
+/// 是 None。src 是这个账号那个工具的 policy_sources（_gui state 手里有）。只读本机的文件，不联网；设备统计关着也照样（不看 hubs）
+pub fn member_of(src: &Dict, key: &str, v: &V) -> Option<String> {
+    let tid = route(src, key, v)?.team();
+    match load_team(&tid) {
+        Some(t) if t.role == Role::Admin || t.coadmin() => None,
+        Some(t) => Some(t.name),
+        None => Some(grant_name(&tid).unwrap_or_else(|| "Team".to_string())),
+    }
+}
+
+/// member_of，现读这个工具的 policy_sources
+pub fn member_here(tool: &'static Tool, key: &str, v: &V) -> Option<String> {
+    let _using = Using::tool(tool);
+    member_of(&policy_sources(tool), key, v)
 }
 
 /// 不用占住时记结论写的设备名（sample.rs：套餐不含、一道题都不问的）：经 Team 共用的账号是 Team 里登记的（同 claim），别的、
@@ -418,12 +458,21 @@ pub struct Held {
     pub run: Option<std::fs::File>,
     pub by: String,
     kind: String,
+    /// 开始排队的时间（排着队时 LOCK 里的 at）
+    since: f64,
 }
 
 impl Held {
     /// 排到了、隔够了，开始问：LOCK 里换成开始的时间（不再排着队）
     pub fn start(&mut self) {
         let rec = dict! { "at" => time(), "kind" => self.kind.as_str(), "by" => self.by.as_str() };
+        note_lock(self.lock.as_mut(), &rec);
+    }
+
+    /// 排到了这台设备，在等同一个 Team 里别的设备检测完（lease.rs）：LOCK 里记上等的是哪台（还算排着队）
+    pub fn waiting(&mut self, by: &str) {
+        let rec =
+            dict! { "at" => self.since, "kind" => self.kind.as_str(), "by" => self.by.as_str(), "queued" => true, "wait_by" => by };
         note_lock(self.lock.as_mut(), &rec);
     }
 }
@@ -467,13 +516,18 @@ fn lock_account(tool: &Tool, key: &str) -> Result<Option<std::fs::File>, Gate> {
 pub fn hold(tool: &Tool, key: &str, kind: &str) -> Result<Held, Gate> {
     let mut lock = lock_account(tool, key)?;
     let by = here();
-    note_lock(lock.as_mut(), &dict! { "at" => time(), "kind" => kind, "by" => by.as_str(), "queued" => true });
-    Ok(Held { lock, run: None, by, kind: kind.to_string() })
+    let since = time();
+    note_lock(lock.as_mut(), &dict! { "at" => since, "kind" => kind, "by" => by.as_str(), "queued" => true });
+    Ok(Held { lock, run: None, by, kind: kind.to_string(), since })
 }
 
-/// 排到了以后占住这个账号：Team 里一次只有一台设备查（见这个文件开头）。不该查（排队的时候别的设备查过了、正在查……）时 Err。
-/// 服务器联不上时照这台设备上的查（不挡检测）
+/// 排到了以后占住这个账号：Team 里一次只有一台设备查（见这个文件开头）。不该查（排队的时候别的设备查过了、正在查，这台设备成了
+/// 成员……）时 Err。这个账号的那一份问不到时照这台设备上的查（这时已经拿着 lease.rs 的那一份：同一个 Team 里别的设备不在查）
 pub fn claim(tool: &'static Tool, key: &str, v: &V, held: &mut Held) -> Result<(), Gate> {
+    // 排着队的时候这台设备在 Team 里的角色可能变了
+    if let Some(team) = member_here(tool, key, v) {
+        return Err(Gate::Admin { team, fresh: false });
+    }
     let now = time();
     let kind = held.kind.clone();
     let kind = kind.as_str();
@@ -558,24 +612,31 @@ pub fn finish(tool: &'static Tool, key: &str, v: &V, by: &str, kind: &str, doc: 
 
 // --- 这次该查哪些 --------------------------------------------------------------------------------------------------------
 
-/// 一组账号（当前工具或者各工具的）该不该查：问各自走的服务器（一台一次），别的设备查的新的顺手拿过来。(工具, 账号, 结果)
+/// 一组账号（当前工具或者各工具的）该不该查：问各自走的服务器（一台一次），别的设备查的新的顺手拿过来。(工具, 账号, 结果)。
+/// 这台设备在的每个 Team 的服务器都问一遍（顺带问 lease.rs 的那一份）：有一台联不上，该查的也不查（Offline）
 fn gates(items: &[(&'static Tool, String, V)], kind: &str) -> Vec<Gate> {
     let now = time();
     let hs = hubs().unwrap_or_default();
     let sh: Vec<Option<Shared>> = items.iter().map(|(tool, key, v)| shared(&hs, tool, key, v)).collect();
+    let fleet = super::lease::records(&hs);
     // 一台服务器问一次
     let mut answers: HashMap<String, Got> = HashMap::new();
-    for h in hs.iter() {
-        let list: Vec<&Shared> = sh.iter().flatten().filter(|s| std::ptr::eq(s.hub, h)).collect();
+    let mut offline: Option<String> = None;
+    for (h, f) in hs.iter().zip(&fleet) {
+        let mut list: Vec<&Shared> = sh.iter().flatten().filter(|s| std::ptr::eq(s.hub, h)).collect();
+        list.extend(f.iter());
         if list.is_empty() {
             continue;
         }
-        if let Some((got, _)) = fetch(h, &list, 8) {
-            answers.extend(got);
+        match fetch(h, &list, 8) {
+            Some((got, _)) => answers.extend(got),
+            None => {
+                offline.get_or_insert_with(|| super::lease::team_name(h));
+            }
         }
     }
     let mut out = Vec::new();
-    for ((tool, key, _), s) in items.iter().zip(&sh) {
+    for ((tool, key, v), s) in items.iter().zip(&sh) {
         if let Some(r) = running_here(tool, key) {
             let since = r.get("at").and_then(|x| x.as_num()).unwrap_or(now);
             out.push(Gate::Busy { by: here(), since, here: true, queued: r.truthy("queued") });
@@ -588,13 +649,20 @@ fn gates(items: &[(&'static Tool, String, V)], kind: &str) -> Vec<Gate> {
         let claim0 = rec.as_ref().and_then(|r| r.claim.clone());
         let g = decide(kind, &last, claim0.as_ref(), got.is_some_and(|g| g.me), now);
         note_claim(tool, key, if matches!(g, Gate::Busy { .. }) { claim0.as_ref() } else { None });
+        // 成员设备不查 Team 给的账号（管理员设备查的结论上面已经拿过来了）；该查的要问得到这台设备在的每个 Team 的服务器
+        let g = match (member_here(tool, key, v), &offline) {
+            (Some(team), _) => Gate::Admin { team, fresh: last.at >= slot_start(now) },
+            (None, Some(team)) if g == Gate::Go => Gate::Offline { team: team.clone() },
+            _ => g,
+        };
         out.push(g);
     }
     out
 }
 
 /// \`py fp-gate manual|auto 账号…\`（当前工具的）：这次该不该查，一个账号一行：go，或者 原因<TAB>说法（recent：2 小时内查过；
-/// done：这半天自动查过了；busy：别的设备、这台设备上的另一个检测正在查）。顺带把别的设备查的结论拿过来（比这台的新时写进 fingerprint.json）
+/// done：这半天自动查过了；busy：别的设备、这台设备上的另一个检测正在查；admin：Team 给的账号，这台设备是成员；offline：联不上
+/// 这台设备在的哪个 Team 的服务器）。顺带把别的设备查的结论拿过来（比这台的新时写进 fingerprint.json）
 pub fn cmd_fp_gate(args: &[String]) -> R<()> {
     arity("cmd_fp_gate", args, 1, usize::MAX)?;
     let kind = if args[0] == "auto" { "auto" } else { "manual" };
@@ -669,7 +737,8 @@ pub fn cmd_fp_auto(args: &[String]) -> R<()> {
         }
     }
     let gs = gates(&items, "auto");
-    let busy = gs.iter().any(|g| matches!(g, Gate::Busy { .. }));
+    // 这半天还要再来的：别的设备正在查、联不上 Team 的服务器（过一会儿再来查）；成员设备上管理员设备这半天的结论还没拿到（再来拿）
+    let pending = gs.iter().any(|g| matches!(g, Gate::Busy { .. } | Gate::Offline { .. } | Gate::Admin { fresh: false, .. }));
     for tool in tools() {
         let keys: Vec<String> = items
             .iter()
@@ -689,7 +758,7 @@ pub fn cmd_fp_auto(args: &[String]) -> R<()> {
         let _ = Proc::new(argv).stdin(In::Null).stdout(Out::Null).stderr(Out::Null).timeout(6.0 * 3600.0).run();
     }
     drop(lock);
-    save_auto(slot, !busy, time());
+    save_auto(slot, !pending, time());
     Ok(())
 }
 

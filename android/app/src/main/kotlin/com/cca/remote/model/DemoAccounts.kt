@@ -295,11 +295,13 @@ object DemoAccounts {
                 "result" to "ok", "trust" to 90, "trust_label" to "纯净", "dns" to "ok", "webrtc" to "ok", "stale" to true,
                 "at" to roundAway(now - 2 * 86400),
             ),
-            // 在那台电脑上检测过模型（这台手机只能看）：Fable 只有两道题答出来（仅供参考），Opus 额度用完了
+            // 工作室的 Mac mini（Team 的管理员）检测过模型，经 Team 同步过来：Fable 只有两道题答出来（仅供参考），Opus 额度用完了；
+            // MacBook Air 是 Team 的成员：Team 给的账号只在管理员设备上检测（fp_why）
             "fp" to fp(
                 listOf(DemoFp("fable", "Fable", "ok", "Fable", 0.72, "Claude Fable 5.1"), DemoFp("opus", "Opus", "limit")),
-                at = now - 5 * 86400, tentative = setOf("fable"),
+                at = now - 5 * 86400, tentative = setOf("fable"), by = "工作室的 Mac mini",
             ),
+            "fp_why" to "admin",
             "cost" to cost(
                 48.0, 4, weekly, now, 2.7, listOf(0.9712, 0.9718),
                 models = listOf(DemoModel("claude-opus-5-5", 0.58), DemoModel("claude-sonnet-5-5", 0.42)),
@@ -589,6 +591,8 @@ object DemoAccounts {
         return mapOf(
             "id" to id(5), "tool" to "agy", "name" to "Gemini", "kind" to "oauth", "login" to "logged_in", "plan" to "Pro",
             "tier" to "standard", "busy" to false, "color" to "#F76B15", "badge" to "G", "team" to "示例 Team", "port" to "drift",
+            // 还没检测过模型；MacBook Air 是 Team 的成员：Team 给的账号只在管理员设备上检测
+            "fp_why" to "admin",
             "net" to mapOf(
                 "result" to "low_purity", "trust" to 45, "trust_label" to "一般", "dns" to "ok", "webrtc" to "ok", "at" to roundAway(now - 5 * 3600),
                 "source" to "check",

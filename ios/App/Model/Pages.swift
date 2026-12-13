@@ -201,16 +201,18 @@ enum Pages {
     static let staleAfter: Double = 2 * 3600
 
     /// 总览列哪几份：几台电脑放上来的同一个账号只列一次（distinct 的同一个认法），留下的是那台电脑最近更新过的（staleAfter 以内：关了机、
-    /// 睡着的电脑放上来的旧状态让给别的）、正在那台电脑上用的、登录着的、有用量的，都一样时留配对在前的那台电脑的（不照放上来的先后：卡片
-    /// 不随各台电脑上传换来换去）。留下的照它那台电脑列（AccountsView），别的电脑下面只说另有几个；小组件照同样的挑
+    /// 睡着的电脑放上来的旧状态让给别的）、正在那台电脑上用的、登录着的、有用量的、能请那台电脑检测模型的（Team 给的账号只在管理员设备上
+    /// 检测：成员的电脑放上来的那份没有「检测模型」），都一样时留配对在前的那台电脑的（不照放上来的先后：卡片不随各台电脑上传换来换去）。
+    /// 留下的照它那台电脑列（AccountsView），别的电脑下面只说另有几个；小组件照同样的挑
     static func overview(_ all: [HostedAccount], now: Double) -> [HostedAccount] {
         distinctRanked(all, rank: { r in
             let a = r.account
             var rank = 0
-            if now - r.host.putAt <= staleAfter { rank += 8 }
-            if a.busy { rank += 4 }
-            if AccountMood.loginTrouble(a) == nil { rank += 2 }
-            if a.usage != nil { rank += 1 }
+            if now - r.host.putAt <= staleAfter { rank += 16 }
+            if a.busy { rank += 8 }
+            if AccountMood.loginTrouble(a) == nil { rank += 4 }
+            if a.usage != nil { rank += 2 }
+            if a.fingerprintCan { rank += 1 }
             return rank
         }, newer: false)
     }

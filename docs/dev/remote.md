@@ -834,7 +834,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   各工具的 `errors`（像 `table_invalid`）、`settings_problems`（`code` 是 `settings_problems`，`items` 是共享设置里的项：来源和配置键，不带值，最多 6 项）、`_gui state` 的
   `errors`，再是电脑那头另查的 `usage_consent`、`usage_failed`（带 `tool`）、`core_down`，私有版收不到更新的 `update_token`（3.8.13 起：私有版上 `config.private_token` 说 GitHub 不认存着的令牌、还没有令牌，release.md「私有版」）；同一个原因、同一个工具的只给一次，最多 8 条）。只给原因码，不给说明：说明里有
   路径、账号表的键、端口号
-- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?,"dropped"?,"fp"?,"fp_can"?,"fpb"?}`
+- 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?,"dropped"?,"fp"?,"fp_can"?,"fp_why"?,"fpb"?}`
   - `id`：这个配对里的账号编号，`usage_tag(P, "acct\0" 工具 "\0" 账号目录名)`（`usage_tag(P, x)` 是 `hex(HMAC(P, "cca-remote/v1/usage\0" x))` 的前 16 个字符）：
     换别名不变，别的配对、服务器认不出是哪个账号。`aid`：会话的说明里的同一个账号摘要（这个 Team 的盐、账号表的键，`far::aid_of`），手机照它把会话
     放到账号下面
@@ -866,9 +866,11 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     那样去掉邮箱、地址、端口号（`tidy`，最多 120 个字）。没有邮箱、账号表的键，不在少放的先后里（一个账号一两百字节）
   - `fp_can`（新加的；只给能远程管理的手机，只在这个账号能检测时带：PROTOCOL 2.2 的 `can.fingerprint`，装了这个工具）：手机照它给「检测模型」，发远程管理的 `fingerprint`
     （launch.md「远程管理」）
+  - `fp_why`（4.0.25 起；给所有手机，只在这个账号不能检测、原因要告诉手机时带）：现在只有 `admin`，Team 给的账号、那台电脑是那个 Team 的成员
+    （PROTOCOL 2.2 的 `can_why.fingerprint` 是 `team_admin`，fingerprint.md「谁来检测」）：手机照样显示「模型检测」一节，不给「检测模型」，说只在管理员设备上检测
   - `fpb`（新加的；正在检测这个账号时才有，给所有手机）：PROTOCOL 2.2 账号的 `fingerprint_busy`，`{by, since?, here?, queued?}`：`by` 是哪台设备（最多 48 个字），`since` 是开始的时间
     （取整），`here`（只在是 true 时有）是就在这台电脑上，`queued`（只在是 true 时有，3.9.20 起）是在这台电脑上排着队等着检测（一次只检测一个账号，fingerprint.md「排队」；
-    `since` 是开始排队的时间）。手机照它说「正在检测」「排队等待检测」、灰掉「检测模型」。请电脑检测、电脑先回了 `pending` 以后，手机自己记着请了（最多 30 分钟，
+    `since` 是开始排队的时间），`wait_by`（4.0.25 起，只在排着队时有，最多 48 个字）是排到了这台电脑、在等同一个 Team 里正在检测的哪台设备（fingerprint.md「一次只有一台设备」）。手机照它说「正在检测」「排队等待检测」、灰掉「检测模型」。请电脑检测、电脑先回了 `pending` 以后，手机自己记着请了（最多 30 分钟，
     `AppModel.fingerprintAskFor`；排着队的时候 `fpb` 一直在，等得再久也照它说）；请了 5 分钟以后电脑封的状态里既没有 `fpb` 也没有新的结论，就当这次没检测（`fingerprintStartIn`）
   - `cost`（还没有记录、折合金额关着时没有，`cost_of`）：账号的折合金额（PROTOCOL 2.2 的 `cost`），金额都是美分的整数：
     `{"since","weeks":[…],"week_end","week_hours":[…],"days":[…],"day_end","day_date"?,"sum":[按周, 按天],"average":[…],"average_n":[…],"cache_hit":[…],"hit_tokens",
@@ -980,7 +982,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 **手机那一头**（CcaRemoteKit）：`RemoteClient.list` 查会话时带着 `have`（手里每个配对那一份的 `n`），回 `same` 的照用手里那一份、换上新的 `age`；
 `PeerListing.status`（`Status.swift` 的 `HostStatus`，折合金额、Team 在 `Cost.swift`：解开、核对样子）、`statusServed`（回的里面有没有 `status`：没有是旧的服务器）。没问到服务器时
 照手里那一份（界面上写着是多久以前的）。几台电脑上的同一个账号照 `aid`（同一个 Team 的盐算的，几台电脑给的一样）只列一次，没有 `aid` 的照列：
-总览和小组件留 `Pages.overview` 挑的那一份（那台电脑两小时内放上来过的、在那台电脑上用着的、登录着的、有用量的，都一样时留配对在前的电脑的，不照谁放得晚：
+总览和小组件留 `Pages.overview` 挑的那一份（那台电脑两小时内放上来过的、在那台电脑上用着的、登录着的、有用量的、能请那台电脑检测模型的（`fp_can`：Team 给的账号只在管理员设备上检测），都一样时留配对在前的电脑的，不照谁放得晚：
 卡片不随各台电脑上传换来换去），列在它那台电脑下面，别的电脑下面说另有几个（2026-12-13 起，以前的手机各列各的）；用量统计、折合金额留有数据的、放得晚的那一份（`Pages.distinct`）。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
 照编号并起来的（`Pages.costDevices`：名字后面写是哪台配对的电脑，照 `me` 认；只在很久没同步上来的那几份里出现的写「很久没同步」），看一台设备时每个账号用
 它那台设备的那一份（只有一台用过它时用整个账号的），没用过的账号不列；几个账号合起来的缓存命中率照 `hit_tokens` 加起来算，cca 给设备的那一份没有 token，

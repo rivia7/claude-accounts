@@ -58,6 +58,7 @@ pub const MODULE: Module = Module {
         case!(keyshare_bad_files),
         case!(keyshare_force_waits),
         case!(fingerprint_shared),
+        case!(fingerprint_one_device_at_a_time),
         case!(cost_many_accounts),
         case!(cost_sync),
         case!(cost_sync_former),
@@ -1719,7 +1720,8 @@ fn keyshare(t: &mut Ctx) {
 
 /// 模型检测的频率经 Team 共用（docs/dev/fingerprint.md「频率」）：一台设备正在检测、检测过，登录了这个账号的别的设备照服务器上的那一份
 /// 不检测，说是哪台设备、什么时候检测的，结论拿过来存下；最后写的是自己时占着的就是自己的；伪造的不认，占着的过了时候不算。
-/// 服务器上的那一份照 server/README.md「模型检测的记录」独立解开、封好
+/// Team 给的账号只在 Team 的管理员设备上检测（「谁来检测」）：成员设备不查、不占。服务器上的那一份照 server/README.md「模型检测的记录」
+/// 独立解开、封好
 fn fingerprint_shared(t: &mut Ctx) {
     let cl = client(t);
     let a = &cl.dev;
@@ -1740,6 +1742,22 @@ fn fingerprint_shared(t: &mut Ctx) {
     };
     let claims = |d: &Device| fsx::read_json(d.cca.join("fingerprint").join("claims.json"));
     let slot = format!("claude:{}", Device::acct_ident());
+    // 三台都是 Team 的成员：Team 给的 alice 不查（说是哪个 Team 给的），也不在服务器上占着；alice-mbp 自己的 bob 照常
+    let said = gate(&b);
+    assert_eq!(said, "admin\t这个账号是「测试组」给的，只在 Team 的管理员设备上检测");
+    assert_eq!(a.ok(&["fp-gate", "manual", "bob@example.com"]).trim_end(), "go", "设备自己的账号");
+    let out = b.home.join("fp-member.json");
+    let r = b.run(&["fp-sample", "/nonexistent/claude", Device::KEY, &out.to_string_lossy(), "manual"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let skipped = &fsx::read_json(&out)["skipped"];
+    assert_eq!((skipped["why"].str(), skipped["text"].str()), ("admin", &said["admin\t".len()..]));
+    assert!(fsx::try_read_text(cl.d().join("keys.json")).is_none_or(|k| !k.contains(&aid)), "成员设备不占这个账号");
+    // 下面三台都是管理员（协管）
+    for d in [a, &b, &c] {
+        d.team_json(cl.team(), |t| {
+            t.insert("coadmin", true);
+        });
+    }
     assert_eq!((gate(&b), gate(&c)), ("go".to_string(), "go".to_string()), "服务器上还没有：照常检测");
     // alice-mbp 开始检测（fp-sample 先占住这个账号；工具起不来，一道题也问不了）：服务器上写着它占着
     let out = a.home.join("fp-0.json");
@@ -1803,6 +1821,79 @@ fn fingerprint_shared(t: &mut Ctx) {
     assert_eq!((gate(&c), gate(a)), ("go".to_string(), "busy\tcarol-air 正在检测这个账号".to_string()));
     put(&c, &held(now - 1.0));
     assert_eq!(gate(a), "go", "占着的过了时候；上次检测是 3 小时前");
+}
+
+/// 同一个 Team 里一次只有一台设备在检测（docs/dev/fingerprint.md「一次只有一台设备」）：别的设备占着服务器上「正在检测」的那一份时
+/// 排着队等它（_gui state 的 fingerprint_busy、fp-queue 说等的是哪台；fp-gate 不挡），它放开了再检测，检测完放开；连不上服务器时
+/// 不检测（设备自己的账号也一样）。那一份照 server/README.md「模型检测的记录」独立封、解
+fn fingerprint_one_device_at_a_time(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    let c = cl.device("carol-air", None);
+    cl.machines(&[a, &c]);
+    a.login(Some("u-alice-0011"));
+    a.team_json(cl.team(), |t| {
+        t.insert("coadmin", true);
+    });
+    let aid = spec::aid_of(cl.salt(), "cca-fp-v1", "fleet");
+    let keys = spec::team_keys(cl.salt(), "cca-fp-v1");
+    let put = |by: &str, claim: Value| {
+        let rec = obj! { "v" => 1, "at" => 0, "by" => by, "kind" => "", "result" => Value::Null, "claim" => claim };
+        let blob = spec::seal("cca-fp-v1", &keys, &[aid.as_str()], &spec::keyshare_plain(&rec));
+        assert_eq!(c.post(cl.port(), "keys", &obj! { "put" => obj! { aid.as_str() => blob } }).0, 200);
+    };
+    let now = fleet::now();
+    put("", obj! { "by" => "carol-air", "at" => now - 60.0, "until" => now + 600.0, "kind" => "auto" });
+    assert_eq!(a.ok(&["fp-queue"]), "0\ncarol-air\n", "终端里开始前说要等它");
+    assert_eq!(a.ok(&["fp-gate", "manual", Device::KEY]).trim_end(), "go", "开始前不挡：排到了再等");
+    // alice-mbp 检测 alice（工具起不来，一道题也问不了）：排着队等 carol-air
+    let out = a.home.join("fp-wait.json");
+    let mut cmd = a.cmd(&["fp-sample", "/nonexistent/claude", Device::KEY, &out.to_string_lossy(), "manual"]);
+    cmd.env("CCA_FP_WAIT", "0.3").env("CCA_FP_SETTLE", "0");
+    let mut child = cmd.spawn().expect("起 fp-sample");
+    let busy = wait_for("alice-mbp 排队等 carol-air", Duration::from_secs(30), || {
+        let b = gui_account(a, Device::KEY)["fingerprint_busy"].clone();
+        (b.get("wait_by") == Some(&Value::from("carol-air"))).then_some(b)
+    });
+    assert_eq!((&busy["here"], &busy["queued"]), (&Value::from(true), &Value::from(true)), "{busy}");
+    // carol-air 检测完、放开了：alice-mbp 接着检测，检测完放开（最后写的是它：by 是空的）
+    put("carol-air", Value::Null);
+    let exit = wait_for("fp-sample 做完", Duration::from_secs(60), || child.try_wait().expect("看 fp-sample 退出没有"));
+    assert!(exit.success());
+    let doc = fsx::read_json(&out);
+    assert!(doc.get("skipped").is_none() && doc["by"].str() == "alice-mbp", "拿到了才检测：{doc}");
+    let pt = spec::unseal("cca-fp-v1", &keys, &[aid.as_str()], &cl.server_blob(&aid)).expect("照文档解得开");
+    let rec = json::parse(String::from_utf8(pt).expect("明文是 UTF-8").trim_end()).expect("明文是 JSON");
+    assert!(rec["claim"].is_null() && rec["by"].str().is_empty(), "检测完放开了：{rec}");
+    assert_eq!(a.ok(&["fp-queue"]), "0\n\n", "没有别的设备在检测");
+    // 连不上服务器：不知道别的设备是不是正在检测，不检测（设备自己的 bob 也一样）
+    a.team_json(cl.team(), |t| {
+        t.insert("url", "https://127.0.0.1:9");
+    });
+    let said = a.ok(&["fp-gate", "manual", "bob@example.com"]);
+    assert_eq!(said.trim_end(), "offline\t连不上「测试组」的同步服务器，不知道别的设备是不是正在检测：不检测");
+    let out = a.home.join("fp-offline.json");
+    let r = a.run_with(
+        &["fp-sample", "/nonexistent/claude", "bob@example.com", &out.to_string_lossy(), "manual"],
+        "",
+        &[("CCA_FP_WAIT", "0.2")],
+    );
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(fsx::read_json(&out)["skipped"]["why"].str(), "offline");
+}
+
+/// _gui state 里这台设备上 Claude 的这个账号（gui-state，只读）
+fn gui_account(d: &Device, key: &str) -> Value {
+    let r = d.run_with(&["gui-state"], "", &[("CCA_RO", "1")]);
+    let st = json::parse(&r.out).unwrap_or_else(|e| panic!("gui-state 给的不是 JSON（{e:?}）：{}{}", r.out, r.err));
+    let found = st["tools"]
+        .list()
+        .iter()
+        .filter(|t| t["id"] == Value::from("claude"))
+        .flat_map(|t| t["accounts"].list())
+        .find(|a| a["key"] == Value::from(key))
+        .cloned();
+    found.unwrap_or_else(|| panic!("gui-state 里没有 {key}"))
 }
 
 /// 没开设备统计时记下的（不记 keys.json）、旧版本记下的（key_hints 里没有时间）：开了以后按记下的时间算

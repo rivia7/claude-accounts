@@ -727,6 +727,7 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
     check("\(n) check 总是可用", a.can.check)
     for k in a.canWhy.keys {
         let off = (k == "app" && !a.can.app) || (k == "web" && !a.can.web) || (k == "usage" && !a.can.usage)
+            || (k == "fingerprint" && !a.can.fingerprint)
         check("\(n) can_why.\(k) 对应一个不可用的按钮", off)
     }
     if let can = ra["can"] as? [String: Any], can["billing"] != nil {

@@ -158,8 +158,13 @@ struct FingerprintBusy: Decodable, Sendable, Equatable {
     var here: Bool
     /// 还在排队（这台电脑上一次只检测一个账号，cca 3.9.20 起）：since 是开始排队的时间
     var queued: Bool
+    /// 排到了这台电脑、在等同一个 Team 里别的设备检测完（Team 里一次只有一台设备检测，cca 4.0.25 起）：等的是哪台；没在等是 nil
+    var waitBy: String?
 
-    enum CodingKeys: String, CodingKey { case by, since, here, queued }
+    enum CodingKeys: String, CodingKey {
+        case by, since, here, queued
+        case waitBy = "wait_by"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -167,6 +172,7 @@ struct FingerprintBusy: Decodable, Sendable, Equatable {
         since = c.double(.since)
         here = c.bool(.here) ?? false
         queued = here && (c.bool(.queued) ?? false)
+        waitBy = queued ? c.string(.waitBy).flatMap { $0.isEmpty ? nil : $0 } : nil
     }
 }
 

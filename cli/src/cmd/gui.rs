@@ -567,7 +567,14 @@ fn gui_account(
     can.set("policy_lock", false); // 以前是请维护者把节点锁进映射（cca policy request）：3.6.0 起没有映射了，总是 false（接口只加不删）
     can.set("devices", hub.is_some()); // 账号页的「设备」（PROTOCOL 3.4）
     can.set("api_key", true); // 记下 / 显示 / 复制 API key（cca [codex] key，PROTOCOL 4.10）
-    can.set("fingerprint", !why.has("cli")); // 模型检测（cca [codex|agy] fingerprint，PROTOCOL 3.6）：官方、第三方 API 账号都能查，要装了工具
+
+    // 模型检测（cca [codex|agy] fingerprint，PROTOCOL 3.6）：官方、第三方 API 账号都能查，要装了工具；Team 给的账号只在那个 Team 的
+    // 管理员设备上查（这台设备是成员时 can_why 的 fingerprint 是 team_admin，4.0.25 起）
+    let fp_member = super::fingerprint::limit::member_of(src, k, v).is_some();
+    if fp_member {
+        why.set("fingerprint", "team_admin");
+    }
+    can.set("fingerprint", !why.has("cli") && !fp_member);
 
     // 时区跟出口（cca [codex|agy] tz，PROTOCOL 4.4a）：官方账号在 macOS 上才有账号专属的浏览器和桌面 App
     can.set("exit_tz", !api && cfg!(target_os = "macos"));

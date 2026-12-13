@@ -75,7 +75,9 @@ struct CanWhy: KnownValues {
     static let toolMissing = CanWhy(rawValue: "tool_missing")
     /// 这种账号没有这个功能（4.0.21 及以前的 cca 拿它说 Gemini 账号打不开 Antigravity App；3.6.10 及以前的也拿它说 Antigravity 的用量 App 里拿不到）
     static let unsupported = CanWhy(rawValue: "unsupported")
-    static let allKnown: [CanWhy] = [.apiAccount, .appMissing, .noChrome, .notLoggedIn, .toolMissing, .unsupported]
+    /// 模型检测（`can_why.fingerprint`，cca 4.0.25 起）：Team 给的账号，这台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测
+    static let teamAdmin = CanWhy(rawValue: "team_admin")
+    static let allKnown: [CanWhy] = [.apiAccount, .appMissing, .noChrome, .notLoggedIn, .toolMissing, .unsupported, .teamAdmin]
 }
 
 /// 顶层 `errors[]`：config_unreadable / table_unreadable / account_unreadable（某个账号的登录状态文件读不了，
@@ -433,13 +435,18 @@ struct FailCode: KnownValues {
     static let fpRecent = FailCode(rawValue: "fp_recent")
     /// 模型检测：这个账号正在检测（这台电脑上的另一个检测，或者登录了这个账号的别的设备）
     static let fpBusy = FailCode(rawValue: "fp_busy")
+    /// 模型检测（cca 4.0.25 起）：Team 给的账号，这台电脑是那个 Team 的成员（只在管理员设备上检测）；message 说是哪个 Team
+    static let fpAdmin = FailCode(rawValue: "fp_admin")
+    /// 模型检测（cca 4.0.25 起）：连不上这台电脑所在的 Team 的同步服务器，不知道别的设备是不是正在检测（同一个 Team 里一次只有一台设备检测）
+    static let fpOffline = FailCode(rawValue: "fp_offline")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
                                        .appProfileUnsupported, .noChrome, .invalidURL, .loginUnsupported,
                                        .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
-                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy]
+                                       .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy,
+                                       .fpAdmin, .fpOffline]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。

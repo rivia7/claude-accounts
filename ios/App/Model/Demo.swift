@@ -598,8 +598,11 @@ enum DemoAccounts {
         return ["id": id(4), "aid": aid(4), "tool": "claude", "name": "账号 2", "kind": "oauth", "login": "logged_in", "plan": "Max",
                 "tier": "advanced", "busy": false, "color": "#E5484D", "badge": "2", "team": "示例 Team",
                 "net": ["result": "ok", "trust": 90, "trust_label": "纯净", "dns": "ok", "webrtc": "ok", "stale": true, "at": (now - 2 * 86400).rounded()],
-                // 在那台电脑上检测过模型（这台手机只能看）：Fable 只有两道题答出来（仅供参考），Opus 额度用完了
-                "fp": fp([("fable", "Fable", "ok", "Fable", 0.72, "Claude Fable 5.1"), ("opus", "Opus", "limit", nil, nil, nil)], at: now - 5 * 86400, tentative: ["fable"]),
+                // 工作室的 Mac mini（Team 的管理员）检测过模型，经 Team 同步过来：Fable 只有两道题答出来（仅供参考），Opus 额度用完了；
+                // MacBook Air 是 Team 的成员：Team 给的账号只在管理员设备上检测（fp_why）
+                "fp": fp([("fable", "Fable", "ok", "Fable", 0.72, "Claude Fable 5.1"), ("opus", "Opus", "limit", nil, nil, nil)], at: now - 5 * 86400, tentative: ["fable"],
+                         by: "工作室的 Mac mini"),
+                "fp_why": "admin",
                 "cost": cost(48, weeks: 4, weekEnd: weekly, now: now, seed: 2.7, hit: [0.9712, 0.9718],
                              models: [("claude-opus-5-5", 0.58, nil), ("claude-sonnet-5-5", 0.42, nil)],
                              devices: [("macbook-air", air, true, 0.64, false, now - 600),
@@ -831,6 +834,8 @@ enum DemoAccounts {
         }
         return ["id": id(5), "tool": "agy", "name": "Gemini", "kind": "oauth", "login": "logged_in", "plan": "Pro",
                 "tier": "standard", "busy": false, "color": "#F76B15", "badge": "G", "team": "示例 Team", "port": "drift",
+                // 还没检测过模型；MacBook Air 是 Team 的成员：Team 给的账号只在管理员设备上检测
+                "fp_why": "admin",
                 "net": ["result": "low_purity", "trust": 45, "trust_label": "一般", "dns": "ok", "webrtc": "ok", "at": (now - 5 * 3600).rounded(), "source": "check"],
                 "cost": cost(9, weeks: 6, weekEnd: calendarWeekEnd(now), now: now, seed: 4.2, hit: [0.95, 0.9521],
                              models: [("gemini-3-pro", 0.78, nil), ("gemini-3-flash", 0.22, nil)], devices: [("macbook-air", air, true, 1, false, now - 600)]),

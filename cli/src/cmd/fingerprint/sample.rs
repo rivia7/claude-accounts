@@ -1049,9 +1049,10 @@ fn not_in_plan(tool: &Tool, target: &Target, plan: &AccountPlan, a: Access) -> D
 /// `py fp-sample 工具的命令 账号 输出文件 [auto|manual]`：在账号的环境里（bash 的 fp_one 设好的出口和环境）给旗舰、次旗舰各出
 /// 三道题（没问出检测器用得上的回复的补问，凑得齐三份才补，一个系列最多补 EXTRA 道：more），每道题一个交互会话，问完就删掉（clean.rs）；每答完
 /// 一道就把到这里为止的写进输出文件（JSON，fp-render 读）。登录失效的
-/// 不再问下一个模型。开始前先拿住这个账号、排队（queue.rs：这台设备上一次只检测一个账号，上一个查完随机隔一会儿），排到了再占住
-/// （limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查）时输出文件里只有 skipped。套餐不含的系列不问（plans.rs），
-/// 两个都不含时不排队、不起会话，直接记下结论
+/// 不再问下一个模型。Team 给的账号、这台设备是那个 Team 的成员时不查（limit.rs 的 member_of：只在管理员设备上查）。开始前先拿住这个账号、
+/// 排队（queue.rs：这台设备上一次只检测一个账号，上一个查完随机隔一会儿），排到了再等同一个 Team 里别的设备检测完（lease.rs），然后占住
+/// （limit.rs）：不该查（2 小时内查过、这半天自动查过、正在别处查、联不上 Team 的服务器）时输出文件里只有 skipped。套餐不含的系列不问
+/// （plans.rs），两个都不含时不排队、不起会话，直接记下结论
 pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
     crate::cmd::arity("cmd_fp_sample", args, 3, 4)?;
     let (bin, key, out) = (&args[0], &args[1], &args[2]);
@@ -1076,6 +1077,12 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
             Ok(())
         }
     };
+    // 谁来查（limit.rs）：Team 给的账号只在那个 Team 的管理员设备上查，这台设备是成员时不查（套餐不含的结论也不记：等管理员设备的）
+    if let Some(team) = super::limit::member_here(tool, key, &value) {
+        let g = super::limit::Gate::Admin { team, fresh: false };
+        doc.set("skipped", dict! { "why" => g.why(), "text" => g.text(time()) });
+        return save(&doc);
+    }
     // 套餐不含的模型不检测（plans.rs：照官方文档；最高一档的、认不出的、第三方 API 账号照常检测）。两个都不含时不排队、不起会话，
     // 照样记下结论（账号页上说是哪个套餐不含），算一次检测
     let targets = super::verdict::targets(tool.kind);
@@ -1105,18 +1112,35 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
         doc.set("error", if interrupted() { "检测被打断了" } else { "排不了队：~/.cca/fingerprint 写不了" });
         return save(&doc);
     };
-    // 排到了才占住（排着队的时候别的设备可能查过了、正在查）
+    // 上一个检测完以后随机隔一会儿再开始
+    if !super::queue::pause_after_last(&interrupted) {
+        doc.set("error", "检测被打断了");
+        return save(&doc);
+    }
+    // 同一个 Team 里一次只有一台设备检测（lease.rs）：别的设备在检测时排着队等它（LOCK 里记上等的是哪台，手机上照它说）
+    let hs = crate::cmd::hub::hubs().unwrap_or_default();
+    let lease = super::lease::take(&hs, kind, &interrupted, &mut |by: &str| {
+        held.waiting(by);
+        crate::cmd::remote::status_kick();
+    });
+    let lease = match lease {
+        Ok(l) => l,
+        Err(Some(g)) => {
+            doc.set("skipped", dict! { "why" => g.why(), "text" => g.text(time()) });
+            return save(&doc);
+        }
+        Err(None) => {
+            doc.set("error", "检测被打断了");
+            return save(&doc);
+        }
+    };
+    // 拿到了才占住这个账号（排着队的时候别的设备可能查过了、正在查）
     if let Err(g) = super::limit::claim(tool, key, &value, &mut held) {
         doc.set("skipped", dict! { "why" => g.why(), "text" => g.text(time()) });
         return save(&doc);
     }
     doc.set("by", held.by.as_str());
     doc.set("kind", kind);
-    // 上一个检测完以后随机隔一会儿再开始
-    if !super::queue::pause_after_last(&interrupted) {
-        doc.set("error", "检测被打断了");
-        return save(&doc);
-    }
     held.start();
     crate::cmd::remote::status_kick(); // 手机上照它说正在检测
     let plan = match Plan::new(bin, key, &value) {
@@ -1173,7 +1197,9 @@ pub fn cmd_fp_sample(args: &[String]) -> crate::py::R<()> {
     }
     doc.set("finished_epoch", time());
     save(&doc)?;
-    // 轮到下一个（它先隔一会儿），再补删没找到会话记录的那几道题（照工作目录；这台设备上还有别的检测在跑时不扫，它们最后自己扫）
+    // 问完了：同一个 Team 里别的设备可以开始了；轮到这台设备上的下一个（它先隔一会儿），再补删没找到会话记录的那几道题（照工作目录；
+    // 这台设备上还有别的检测在跑时不扫，它们最后自己扫）
+    drop(lease);
     drop(turn);
     drop(held.run.take());
     super::clean::sweep();

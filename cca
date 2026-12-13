@@ -6693,7 +6693,7 @@ fp_threshold() {   # cca [codex|agy] fingerprint threshold [百分比 | default]
 
 cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几个账号一个一个检测（这台设备上的检测排一个队、账号之间随机隔一会儿：
 	# 辅助程序的 fingerprint/queue.rs）；cca [codex|agy] fingerprint threshold [百分比 | default]：阈值（fp_threshold）
-	local json="" q key i tmp rc bad gate go=0 ahead color=""
+	local json="" q key i tmp rc bad gate go=0 ahead fleet="" color=""
 	local use="用法: ${CMD} fingerprint [账号…] [--json] | ${CMD} fingerprint threshold [百分比 | default]"
 	local -a keys=() pids=() wanted=() gates=()
 	if [ "${1:-}" = threshold ]; then shift; fp_threshold "$@"; return; fi
@@ -6735,9 +6735,11 @@ cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几�
 	if [ -z "$json" ] && [ "$go" -gt 0 ]; then
 		if [ "$go" -gt 1 ]; then info "正在检测模型：${go} 个账号一个一个来，每个要几分钟，中间随机隔一会儿…"
 		else info "正在检测模型（要几分钟）…"; fi
-		ahead=$(py fp-queue 2>/dev/null)
+		# 两行：这台设备上在做、排着的有几个；同一个 Team 里正在检测的别的设备（辅助程序的 fingerprint/lease.rs：Team 里一次只有一台设备检测）
+		{ IFS= read -r ahead; IFS= read -r fleet; } < <(py fp-queue 2>/dev/null)
 		case $ahead in ''|*[!0-9]*) ahead=0 ;; esac
 		[ "$ahead" -eq 0 ] || info "这台设备上还有 ${ahead} 个模型检测在做或排着队，排在它们后面"
+		[ -z "$fleet" ] || info "${fleet} 正在检测模型（同一个 Team 里一次只有一台设备检测），等它检测完再开始"
 	fi
 	for ((i = 0; i < ${#keys[@]}; i++)); do   # 一个一个来（排队、隔一会儿在辅助程序的 fp-sample 里：别的 cca 起的检测也排同一个队）
 		if [ "${gates[i]:-go}" != go ]; then printf '%s\n' "${gates[i]}" > "$tmp/$i.skip"; continue; fi

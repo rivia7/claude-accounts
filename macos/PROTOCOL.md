@@ -320,7 +320,9 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `exit_tz`（3.9.3 起）是能不能开关时区跟出口（`cca [codex|agy] tz 账号 on|off`，4.4a）：macOS 上的官方账号是 true，第三方 API 账号、Linux 上是 false。
   没有对应的 `can_why`：不能就不显示开关；旧版 cca 没有这一项，当作不能。
   `fingerprint`（新加的）是能不能检测模型（`cca [codex|agy] fingerprint 账号 --json`，3.6）：官方账号、第三方 API 账号都能查，和 `cli` 一样要装了 claude / codex / agy
-  （不能时看 `can_why.cli`）。旧版 cca 没有这一项，当作不能，也不显示「模型检测」一节。
+  （不能时看 `can_why.cli`）。旧版 cca 没有这一项，当作不能，也不显示「模型检测」一节。4.0.25 起 Team 给的账号、这台设备是那个 Team 的成员时也不能
+  （只在 Team 的管理员设备上检测，docs/dev/fingerprint.md「谁来检测」）：`can_why.fingerprint` 是 `team_admin`，App 照样显示「模型检测」一节（结论是管理员设备检测、
+  经 Team 同步过来的），「检测模型」灰着，说只在管理员设备上检测。
 - `api_key`：存没存 API key（4.10）。官方账号的是**记下备查**的（比如控制台里建的 key：只存进这台 Mac 的钥匙串，cca 绝不拿它登录或启动账号，
   那样会变成按量计费）；第三方 API 账号的是启动要用的那把。`saved`：存了没有（第三方 API 账号换了服务商、和存的时候域名不一样的算没存）；
   `hint`：掩码，存的时候 cca 算好的（开头 8 个字符里最后一个 `-` 以前的前缀 + `…` + 最后 4 个字符，例如 `sk-ant-…x7Qa`；短于 24 个字符的 key
@@ -525,6 +527,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   别的设备的：经 Team 看到它正在检测这个账号），没在检测为 null（旧版 cca 没有这一项）。App 照它说「正在检测」、灰掉「检测模型」。
   3.9.20 起这台设备上一次只检测一个账号（3.6「排队」）：排着队等着检测的多一个 `queued: true`（`here` 是 true，`since` 是开始排队的时间；轮到它开始检测时
   去掉 `queued`、`since` 换成开始检测的时间），App 说「排队等待检测」、照样灰掉「检测模型」。旧版 cca 没有 `queued`：当作 false。
+  4.0.25 起排到了这台设备、在等同一个 Team 里别的设备检测完时（3.6「一次只有一台设备」）还带 `wait_by: 那台设备的名字`（照样 `queued`），
+  App 说「排队等待检测：mini 正在检测（同一个 Team 里一次只有一台设备检测）…」；没在排队时不带，旧版 cca 没有。
 
 `config`：
 
@@ -749,7 +753,7 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   手机上按金额看的是配对的电脑从这里挑了放上去的（docs/dev/remote.md「手机上的账号」的 `cost.sessions_by_usd`）。
 
 `can_why` 各项可能的值：`app`：`api_account` | `app_missing` | `tool_missing`（ChatGPT App 打开前要用 codex 命令检查设置）| `unsupported`（4.0.21 及以前的 cca 给的 Antigravity）；
-`web`：`api_account` | `no_chrome`；`usage`：`api_account` | `tool_missing` | `not_logged_in` | `unsupported`（3.6.10 及以前的 cca 给的 Antigravity，登没登录都是它）；`cli`：`tool_missing`；`check` 总是可用。
+`web`：`api_account` | `no_chrome`；`usage`：`api_account` | `tool_missing` | `not_logged_in` | `unsupported`（3.6.10 及以前的 cca 给的 Antigravity，登没登录都是它）；`cli`：`tool_missing`；`fingerprint`：`team_admin`（4.0.25 起：Team 给的账号，这台设备是那个 Team 的成员；装没装工具看 `cli`）；`check` 总是可用。
 
 ### 2.3 `cca _gui live`（只读，要联网：连路由器或本机内置代理的内核）
 
@@ -1051,6 +1055,10 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 用登录着的设备里先轮到的那一台；第三方 API 账号不自动检测），App 不用定时跑。登录了这个账号的设备经 Team 共用一份记录（哪台设备检测的、自动的还是主动的都算），
 没有 Team 的只看这台设备。没到时候的、正在检测的不检测（`skipped.why` 是 `recent`、`done`、`busy`）。
 
+谁来检测、一次只有一台设备（4.0.25 起，docs/dev/fingerprint.md 那两节）：Team 给的账号只在那个 Team 的管理员设备上检测，成员设备上 `skipped.why` 是 `admin`
+（2.2 的 `can_why.fingerprint` 是 `team_admin`）；同一个 Team 里同一时间只有一台设备在检测（哪个账号、哪种工具都算），排到了这台设备的接着排队等别的设备检测完
+（2.2 的 `fingerprint_busy.wait_by`），连不上这台设备在的哪个 Team 的服务器时不检测（`offline`）。
+
 排队（3.9.20 起，docs/dev/fingerprint.md「排队」）：这台设备上一次只检测一个账号：三种工具的、自动和主动的、终端里和 App、手机上点的排一个队，先来的先查，
 上一个查完随机隔 1～3 分钟再开始下一个（3.9.19 及更早几个账号同时查）。排着队的账号 2.2 的 `fingerprint_busy` 带 `queued`，再检测它是 `busy`；
 命令排到、查完才退出（前面有几个账号时要等好一阵），排着的时候被结束（App 关掉、SIGTERM、Ctrl-C）就不等了、退出码 130，这个账号不再算在排队。
@@ -1080,7 +1088,8 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
   `result` 是 null，`skipped` 说为什么：`why` 是 `login`（没登录）| `mismatch`（登录的不是这个账号，`msg` 是登录的邮箱）| `route`（账号的出口没核实成）|
   `port`（账号的端口连不上，`msg` 是端口）| `region`（出口在受限的地区，`msg` 是出口检测的那句话）| `trace`（出口检测没成）| `apikey`（第三方 API 账号还没存 key）|
   `prepare`（准备账号目录没成）| `recent`（新加的：2 小时内检测过）| `done`（新加的，`--auto`：这半天检测过）| `busy`（新加的：这台或别的设备正在检测这个账号）|
-  `error`（别的，`msg` 是原因），`text` 是给人看的那句话（`recent`、`done`、`busy` 的 `msg` 也是它：「11:00 在 mini 上检测过，13:00 以后可以再检测」
+  `admin`（4.0.25 起：Team 给的账号，这台设备是那个 Team 的成员）| `offline`（4.0.25 起：连不上这台设备在的哪个 Team 的服务器）|
+  `error`（别的，`msg` 是原因），`text` 是给人看的那句话（`recent`、`done`、`busy`、`admin`、`offline` 的 `msg` 也是它：「11:00 在 mini 上检测过，13:00 以后可以再检测」
   「mini 正在检测这个账号」）；`last` 是上次的结论（没检测过是 null），不被这次覆盖。
 - `result.models[]`：一个系列一项，旗舰在前。`request` 是让工具用的模型（Claude Code 的别名 `fable`、`opus`；Codex、agy 的模型表里这个系列最新的那个），
   工具的模型表里没有这个系列时是 null（`verdict` 是 `failed`，`note` 说清楚）；`served` 是工具记下的实际用的模型（没记是 null）；`asked`、`valid` 是出了几道题、
@@ -1099,7 +1108,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
   把握是在参考库收录的模型里比出来的：没收录的模型认不出来。
 - 退出码：0 至少检测了一个账号（各系列的结论看 `verdict`）；1 一个都没检测成（JSON 照样输出；设了 `CCA_EVENTS` 时每个账号另有一条 `fail` 事件，`code` 照
   `skipped.why`：`login` → `not_logged_in`、`mismatch` → `login_mismatch`、`port` → `port_closed`、`region` → `region_restricted`、`trace` → `no_exit_ip`、
-  `apikey` → `key_missing`、`recent` 和 `done` → `fp_recent`、`busy` → `fp_busy`，别的是 `error`；`message` 是那句话，几个账号时前面加「账号：」）。下载不了参考数据时不输出 JSON，退出码 1，`fail` 的 `fp_data`；共享设置里有会盖掉账号设置的配置时
+  `apikey` → `key_missing`、`recent` 和 `done` → `fp_recent`、`busy` → `fp_busy`、`admin` → `fp_admin`、`offline` → `fp_offline`，别的是 `error`；`message` 是那句话，几个账号时前面加「账号：」）。下载不了参考数据时不输出 JSON，退出码 1，`fail` 的 `fp_data`；共享设置里有会盖掉账号设置的配置时
   `settings_conflict`（同 4.1）。
 - 每问完一道题就删掉那次会话在本机留下的记录（会话记录、历史、Codex 的线程库、agy 的对话和摘要……，docs/dev/fingerprint.md「检测完清理」），不算进折合金额和会话用量
   （用掉的额度在 5 小时、每周的用量里照样看得到）。工作目录是 `~/.cca/fingerprint/work`。没检测过的账号 2.2 的 `fingerprint` 是 null。
@@ -1154,6 +1163,8 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   删除 Team 时登录不上的不是它：问要不要照样删，`team.keep_server`）|
   `fp_data`（新加的，`fingerprint`：下载不了模型检测的参考数据，3.6）| `fp_recent`（新加的，`fingerprint`：2 小时内检测过，`--auto` 是这半天检测过，3.6）|
   `fp_busy`（新加的，`fingerprint`：这台或别的设备正在检测这个账号，3.9.20 起也是这台设备上它在排队等着检测，3.6）|
+  `fp_admin`（4.0.25 起，`fingerprint`：Team 给的账号，这台设备是那个 Team 的成员，只在管理员设备上检测，3.6）|
+  `fp_offline`（4.0.25 起，`fingerprint`：连不上这台设备在的哪个 Team 的同步服务器，不知道别的设备是不是正在检测，不检测，3.6）|
   `update_token`（3.8.13 起，私有版：还没有私有仓库的 GitHub 令牌、GitHub 不认它、看不到私有仓库、读不了钥匙串里的令牌；App 的补救是「重新输入令牌…」）|
   `team_…`（Team 的命令没成、做完了带着的提醒，4.14）。3.5.2 的 cca 还有自己的同步服务器的 `hub_…`（`hub_link`、`hub_denied`……），3.5.3 去掉了；
   3.6.0 以前还有维护者的映射的 `policy_unavailable`（`policy pull --json` 拉不到）、`policy_off_busy`（`policy off`：共享的账号正在用），3.6.0 去掉了（4.9、4.12）；

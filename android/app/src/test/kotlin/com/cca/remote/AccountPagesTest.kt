@@ -549,8 +549,8 @@ class AccountPagesTest {
     }
 
     /**
-     * 几台电脑上的同一个账号（账号摘要一样）总览只列一次（Pages.overview）：留那台电脑最近更新过的、在那台电脑上用着的、登录着的、有用量的，
-     * 都一样时留配对在前的电脑的
+     * 几台电脑上的同一个账号（账号摘要一样）总览只列一次（Pages.overview）：留那台电脑最近更新过的、在那台电脑上用着的、登录着的、有用量的、
+     * 能请那台电脑检测模型的，都一样时留配对在前的电脑的
      */
     @Test
     fun overviewListsEachAccountOnce() {
@@ -580,6 +580,9 @@ class AccountPagesTest {
         assertEquals(air.pid, kept(withWork(work.copy(host = studioHost.copy(age = studioHost.age + 3 * 3600))) + copy).peer.pid)
         // MacBook Air 上没登录：留登录着的那份
         assertEquals(studio.pid, kept(withWork(idle) + copy.copy(account = copy.account.copy(login = "logged_out"))).peer.pid)
+        // 别的都一样，工作室的 Mac mini 那份不能请它检测模型（Team 给的账号只在管理员设备上检测，它是成员）：留能检测的那份
+        val member = idle.copy(account = idle.account.copy(fingerprintCan = false, fingerprintWhy = "admin"))
+        assertEquals(air.pid, kept(withWork(member) + copy).peer.pid)
         // 没有账号摘要的认不出是同一个：照列（「Gemini」没给摘要）
         val gemini = named("Gemini")
         assertEquals(2, Pages.overview(all + HostedAccount(studio, studioHost, gemini.account), now).count { it.account.name == "Gemini" })

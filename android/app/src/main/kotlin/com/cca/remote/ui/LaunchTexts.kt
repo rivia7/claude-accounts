@@ -207,6 +207,8 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
             if (op is ManageOp.TeamAliasAll) "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" else "电脑上这个 Team 已没有给这个账号别名，列表已刷新"
         // 2 小时内检测过、正在检测：电脑上的 cca 说的那句（「11:00 在 mini 上检测过，13:00 以后可以再检测」，和 Mac App 的提示一样）
         "fp_recent", "fp_busy" -> nonEmpty(text) ?: if (code == "fp_busy") "这个账号正在检测" else "这个账号刚检测过"
+        // Team 给的账号、那台电脑是成员（只在管理员设备上检测）；连不上 Team 的同步服务器（不知道别的设备是不是正在检测）：cca 说的那句
+        "fp_admin", "fp_offline" -> nonEmpty(text) ?: if (code == "fp_admin") "这个账号只在 Team 的管理员设备上检测" else "连不上 Team 的同步服务器：不检测"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"

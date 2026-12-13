@@ -102,7 +102,8 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "team_aliases": a.teamAliases.map { ["id": $0.id, "name": $0.name, "alias": $0.alias, "same": $0.same, "locked": $0.locked] as [String: Any] },
                 "tz": a.exitTz ?? NSNull(),
                 "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
-                "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fpb": busyJSON(a.fingerprintBusy)]
+                "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fp_why": a.fingerprintWhy ?? NSNull(),
+                "fpb": busyJSON(a.fingerprintBusy)]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
         l.map { x -> [Any] in
@@ -148,7 +149,7 @@ func fingerprintJSON(_ f: AccountFingerprint?) -> Any {
 
 /// 正在检测这个账号：解开、清理以后的样子（没在检测是 null）
 func busyJSON(_ b: AccountFingerprintBusy?) -> Any {
-    b.map { ["by": $0.by, "since": $0.since ?? NSNull(), "here": $0.here, "queued": $0.queued] as [String: Any] } ?? NSNull()
+    b.map { ["by": $0.by, "since": $0.since ?? NSNull(), "here": $0.here, "queued": $0.queued, "wait_by": $0.waitBy ?? NSNull()] as [String: Any] } ?? NSNull()
 }
 
 /// 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null）

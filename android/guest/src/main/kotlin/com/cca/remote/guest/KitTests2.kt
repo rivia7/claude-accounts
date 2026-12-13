@@ -646,6 +646,21 @@ internal fun fingerprintChecks(macc: String) {
         queued != null && queued.queued && queued.here && AccountStatus.fromJson(busy)?.fingerprintBusy?.queued == false,
         "账号的 fpb：还在排队（那台电脑上一次只检测一个账号）；不是 true 的照没在排队",
     )
+    busy["fpb"] = mapOf("by" to "mini", "since" to 1794000000L, "here" to true, "queued" to true, "wait_by" to " air\u0007 ")
+    val waitingFor = AccountStatus.fromJson(busy)?.fingerprintBusy
+    busy["fpb"] = mapOf("by" to "mini", "here" to true, "wait_by" to "air")
+    check(
+        waitingFor?.waitBy == "air" && AccountStatus.fromJson(busy)?.fingerprintBusy?.waitBy == null,
+        "账号的 fpb：排到了那台电脑、在等同一个 Team 里别的设备检测完（wait_by，清理过）；没在排队的不认",
+    )
+    val why = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a", "fp_why" to "admin")
+    val adminOnly = AccountStatus.fromJson(why)
+    why["fp_why"] = 1L
+    check(
+        adminOnly?.fingerprintWhy == "admin" && adminOnly?.fingerprintAdminOnly == true &&
+            AccountStatus.fromJson(why)?.fingerprintWhy == null && row(null, null)?.fingerprintAdminOnly == false,
+        "账号的 fp_why：admin 是 Team 给的账号、那台电脑是那个 Team 的成员（只在管理员设备上检测）；没有、不是字的照没有",
+    )
 }
 
 /**

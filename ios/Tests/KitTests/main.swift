@@ -877,6 +877,17 @@ do {
     busy["fpb"] = ["by": "mini", "queued": "yes"]
     check(queued?.queued == true && queued?.here == true && AccountStatus(json: busy)?.fingerprintBusy?.queued == false,
           "账号的 fpb：还在排队（那台电脑上一次只检测一个账号）；不是 true 的照没在排队")
+    busy["fpb"] = ["by": "mini", "since": 1794000000, "here": true, "queued": true, "wait_by": " air\u{7} "]
+    let waitingFor = AccountStatus(json: busy)?.fingerprintBusy
+    busy["fpb"] = ["by": "mini", "here": true, "wait_by": "air"]
+    check(waitingFor?.waitBy == "air" && AccountStatus(json: busy)?.fingerprintBusy?.waitBy == nil,
+          "账号的 fpb：排到了那台电脑、在等同一个 Team 里别的设备检测完（wait_by，清理过）；没在排队的不认")
+    var why: [String: Any] = ["id": macc, "tool": "claude", "name": "a", "fp_why": "admin"]
+    let adminOnly = AccountStatus(json: why)
+    why["fp_why"] = 1
+    check(adminOnly?.fingerprintWhy == "admin" && adminOnly?.fingerprintAdminOnly == true
+          && AccountStatus(json: why)?.fingerprintWhy == nil && row(nil, nil)?.fingerprintAdminOnly == false,
+          "账号的 fp_why：admin 是 Team 给的账号、那台电脑是那个 Team 的成员（只在管理员设备上检测）；没有、不是字的照没有")
 }
 check(ManageOp.aliasOK(String(repeating: "长", count: 64)) && ManageOp.aliasOK("") && !ManageOp.aliasOK("a\u{7f}"), "别名：64 个字以内、没有控制字符")
 check(ManageOp.trimmed("\u{3000} x \n") == "x", "别名：去掉首尾的空白")

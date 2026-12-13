@@ -81,6 +81,9 @@ struct Acct {
     /// 能检测模型（快照里账号的 can.fingerprint：装了工具）：只给能远程管理的手机（doc_for 写成 fp_can；手机照它给「检测模型」，
     /// 远程管理的 fingerprint）
     fp_can: bool,
+    /// Team 给的账号，这台电脑是那个 Team 的成员（快照里账号的 can_why.fingerprint 是 team_admin）：只在管理员设备上检测。给所有手机
+    /// （doc_for 写成 "fp_why": "admin"：手机照它说要在哪里检测，4.0.25 起）
+    fp_admin: bool,
 }
 
 /// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
@@ -1489,9 +1492,13 @@ fn row_of(a: &Dict, tool: &str, name: &str) -> Dict {
         if flag(&b, "here") {
             e.set("here", true);
         }
-        // 还在排队（这台电脑上一次只检测一个账号）
+        // 还在排队（这台电脑上一次只检测一个账号）；排到了这台电脑、在等同一个 Team 里别的设备检测完时等的是哪台（wait_by，4.0.25 起）
         if flag(&b, "queued") {
             e.set("queued", true);
+            let w = text(&b, "wait_by", 48);
+            if !w.is_empty() {
+                e.set("wait_by", w);
+            }
         }
         d.set("fpb", e);
     }
@@ -1632,6 +1639,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                     Some((tid, text(&d, "name", 64)))
                 }),
                 fp_can: a.dict("can").is_some_and(|c| flag(&c, "fingerprint")),
+                fp_admin: a.dict("can_why").is_some_and(|w| w.str("fingerprint").as_deref() == Some("team_admin")),
             });
         }
     }
@@ -1730,6 +1738,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 能请这台电脑检测模型（远程管理的 fingerprint）：同样只给能管理的手机；结论（fp）哪台手机都给
         if a.fp_can && cx.manage {
             row.set("fp_can", true);
+        }
+        // 为什么不能在这台电脑上检测：Team 给的账号只在管理员设备上检测（哪台手机都给：不能远程管理的手机也照它说该在哪里检测）
+        if a.fp_admin {
+            row.set("fp_why", "admin");
         }
         // Team 不再分配、还没定删除还是保留（远程管理的 team_rm / team_keep 照它问；del：这台电脑能删）：同样只给能管理的手机；
         // Team 用按配对算的编号
@@ -2421,6 +2433,24 @@ mod tests {
         };
         assert_eq!(fpb(0), r#"{"by":"air","since":1794000000}"#);
         assert_eq!(fpb(1), r#"{"by":"mini","since":1794000060,"here":true,"queued":true}"#, "还在排队的带 queued");
+        // 排到了这台电脑、在等同一个 Team 里别的设备检测完：带上等的是哪台；没在排队的不带
+        let waiting = acct(V::None, V::None);
+        waiting.set(
+            "fingerprint_busy",
+            dict! { "by" => "mini", "since" => 1_794_000_060.0, "here" => true, "queued" => true, "wait_by" => "air" },
+        );
+        let odd = acct(V::None, V::None);
+        odd.set("key", "b@example.com");
+        odd.set("id", "b@example.com");
+        odd.set("fingerprint_busy", dict! { "by" => "air", "since" => 1_794_000_000.0, "wait_by" => "mini" });
+        let accts = accts_of(&[waiting, odd]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = doc_for(&P, &refs, &cx(None), full(2)).list("accounts").unwrap();
+        let fpb = |i: usize| {
+            json::dumps(&V::Dict(rows.get(i).unwrap().as_dict().unwrap().dict("fpb").unwrap()), json::Fmt::new().compact())
+        };
+        assert_eq!(fpb(0), r#"{"by":"mini","since":1794000060,"here":true,"queued":true,"wait_by":"air"}"#);
+        assert_eq!(fpb(1), r#"{"by":"air","since":1794000000}"#, "没在排队的不带 wait_by");
     }
 
     #[test]
@@ -2441,6 +2471,32 @@ mod tests {
         let managed = rows(&m);
         assert!(matches!(managed.get(0).unwrap().as_dict().unwrap().get("fp_can"), Some(V::Bool(true))));
         assert!(managed.get(1).unwrap().as_dict().unwrap().get("fp_can").is_none(), "检测不了的账号：不写");
+    }
+
+    #[test]
+    fn admin_only_fingerprints_told_to_every_phone() {
+        // Team 给的账号、这台电脑是那个 Team 的成员（can_why.fingerprint 是 team_admin）：哪台手机都给 fp_why: admin（手机照它说只在
+        // 管理员设备上检测），能远程管理的手机也不给 fp_can；别的原因、能检测的不写
+        let member = acct(V::None, V::None);
+        member.set("can", dict! { "fingerprint" => false });
+        member.set("can_why", dict! { "fingerprint" => "team_admin" });
+        let other = acct(V::None, V::None);
+        other.set("key", "b@example.com");
+        other.set("id", "b@example.com");
+        other.set("can", dict! { "fingerprint" => false });
+        other.set("can_why", dict! { "usage" => "not_logged_in" });
+        let accts = accts_of(&[member, other]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(2)).list("accounts").unwrap();
+        let mut m = cx(None);
+        m.manage = true;
+        for c in [cx(None), m] {
+            let r = rows(&c);
+            let row = |i: usize| r.get(i).unwrap().as_dict().unwrap();
+            assert_eq!(row(0).str("fp_why").as_deref(), Some("admin"));
+            assert!(row(0).get("fp_can").is_none(), "成员设备上不能请它检测");
+            assert!(row(1).get("fp_why").is_none(), "别的原因：不写");
+        }
     }
 
     #[test]
