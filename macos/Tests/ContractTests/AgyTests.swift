@@ -174,15 +174,6 @@ func agyGateTests() async {
     check("查 agy 的用量：cca agy usage 账号 --json", agyUsage.contains { $0.arguments == ["agy", "usage", "工作(gina@example.com)", "--json"] },
           "\(agyUsage.map(\.arguments))")
     check("Claude 的照常查", t.requests.contains { $0.arguments == ["usage", "--json"] })
-    let gina = AccountRef(tool: .agy, key: "工作(gina@example.com)")
-    _ = await waitUntil(1) { m.activity(gina) == nil }
-    m.openGemini(gina)
-    check("打开 Gemini 的 App 窗口中，按钮旁边说的是 Gemini", m.activity(gina)?.kind == .gemini
-          && Texts.activity(Activity(kind: .gemini), appLabel: m.appLabel(.agy)) == "打开 Gemini…")
-    _ = await waitUntil(1) { m.activity(gina) == nil }
-    check("Gemini 的 App 窗口：cca agy gemini 账号", t.requests.contains { $0.arguments == ["agy", "gemini", "工作(gina@example.com)"] },
-          "\(t.requests.map(\.arguments))")
-    check("打开以后：cca 没说话时说已打开 Gemini", m.toast?.text == "已打开 Gemini", m.toast?.text ?? "nil")
     m.shutdown()
 
     // 3.6.10 及以前的 cca（state_agy_old.json：agy 的 features.usage 是 false，can_why.usage 是 unsupported）：

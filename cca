@@ -4010,16 +4010,13 @@ chrome_open_url() {   # 时区经 open 的 --env 交给新起的实例（EXIT_TZ
 		--proxy-server="$ACC_PROXY" --webrtc-ip-handling-policy=disable_non_proxied_udp "$2" 9>&-
 }
 
-open_chrome() {   # open_chrome 网址 [window]：子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。
-	# window：开成 App 窗口（没有标签页和地址栏；Gemini 的，cmd_gemini）：第一次启动时一个窗口都不开（--no-startup-window，不开空白页），
-	# 核验完资料目录再把 --app=网址 交给它；已经开着时直接交给它，另开一个 App 窗口
+open_chrome() {   # 子 shell 持有启动锁，所有返回路径自动释放；不终止已有浏览器窗口。
 (
-	local url="$1" app pid i rc ready="" first=about:blank target="$1" redo="请退出空白窗口后重试"
+	local url="$1" app pid i rc ready=""
 	case "$url" in
 		http://*|https://*) ;;
 		*) fail_warn invalid_url "浏览器地址必须以 http:// 或 https:// 开头"; return 1 ;;
 	esac
-	[ "${2:-}" != window ] || first=--no-startup-window target="--app=$url" redo="请退出这个账号的 Chrome 后重试"
 	if ! has_chrome; then
 		fail_warn no_chrome "没装 Google Chrome，已停止打开：系统默认浏览器不能保证使用这个账号的资料目录和出口"
 		return 1
@@ -4042,19 +4039,19 @@ open_chrome() {   # open_chrome 网址 [window]：子 shell 持有启动锁，�
 		dock_watch "$pid" "$app"   # 以前的版本打开的也等（已经有一个在等就不再起）
 	else
 		py browser-profile prepare "$ACC_KEY" || return 1
-		# 先启动空白页（App 窗口时一个窗口都不开），核验后才主动交付目标网址；Chrome 自身仍可能恢复旧标签或发起后台请求。
-		chrome_open_url "$app" "$first" || return $?
+		# 先启动空白页，核验后才主动交付目标网址；Chrome 自身仍可能恢复旧标签或发起后台请求。
+		chrome_open_url "$app" about:blank || return $?
 		for i in $(seq 1 40); do
 			pid=$(chrome_pid); rc=$?
-			[ "$rc" -le 1 ] || { fail_warn open_failed "无法查询本次 Chrome 进程，未打开目标网址；${redo}"; return 1; }
+			[ "$rc" -le 1 ] || { fail_warn open_failed "无法查询本次 Chrome 进程，未打开目标网址；请退出空白窗口后重试"; return 1; }
 			if [ -n "$pid" ] && app_profile_in_use "$pid" "$ACC_CHROME_DIR"; then ready=1; break; fi
 			sleep 0.25
 		done
-		[ -n "$ready" ] || { fail_warn open_failed "无法核验 Chrome 使用账号自己的资料目录，未打开目标网址；${redo}"; return 1; }
+		[ -n "$ready" ] || { fail_warn open_failed "无法核验 Chrome 使用账号自己的资料目录，未打开目标网址；请退出空白窗口后重试"; return 1; }
 		py runtime-record write "$ACC_KEY" browser "$pid" "$ACC_CHROME_DIR" "$app" "$ACC_PROXY" "" "" "" "${EXIT_TZ:-}" || return 1
 		dock_watch "$pid" "$app"   # 退出以后程序坞不留它的图标
 	fi
-	chrome_open_url "$app" "$target"
+	chrome_open_url "$app" "$url"
 )
 }
 
@@ -4087,32 +4084,14 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	gui_result opened "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）${note}"
 }
 
-cmd_gemini() {   # cca agy gemini [账号]：Gemini（gemini.google.com）开成账号专属的 Chrome 里的 App 窗口（没有标签页和地址栏，像个桌面 App）。
-	# Google 的 Gemini 桌面 App 不能按账号打开（登录存在钥匙串里、几个账号共用，走系统代理：parity.md「做不了的」）；这个窗口和网页版是同一个
-	# 浏览器实例，登录、出口都是这个账号自己的。--launchers：重新生成启动器（「Gemini 别名」和「Antigravity 别名」一起）
-	local key what="Gemini 的 App 窗口"
-	[ "$TOOL" = agy ] || FAIL_CODE=unsupported die "${what}只有 Gemini 账号有：cca agy gemini 账号"
-	mac_only "${what}要在账号专属的 Chrome 里打开，"
-	[ "${1:-}" = --launchers ] && { launchers_sync; return; }
-	key=$(pick_account "${1:-}") || return 0
-	eval "$(py env "$key")"
-	[ "$ACC_KIND" = api ] && FAIL_CODE=api_account die "${ACC_NAME} 是第三方 API 账号：${what}只能用官方账号"
-	has_chrome || { fail_warn no_chrome "没装 Google Chrome，已停止打开：${what}要用这个账号专属的 Chrome，请先安装 Chrome"; return 1; }
-	gui_step sync
-	sync_if_changed   # 账号表可能刚按 Team 的配置改过：先让路由器跟上，免得经旧的节点出去
-	launchers_sync
-	gui_step preflight
-	preflight app || exit 1
-	gui_step prepare
-	prepare_account "$ACC_KEY" || die "初始化账号目录失败"
-	# 还没登录就先登录：cca agy login 在同一个浏览器实例里登录 Google，Gemini 也就登录好了
-	if [ -n "$ACC_EMAIL" ] && [ -n "$TOOL_BIN" ] && interactive; then
-		ensure_login || exit 1
-	fi
-	gui_step open
-	open_chrome https://gemini.google.com/app window || { fail_warn open_failed "打开 ${what}失败"; return 1; }
-	info "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）"
-	gui_result opened "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）"
+cmd_gemini() {   # cca agy gemini [账号]：4.0.23 的 Gemini 的 App 窗口，4.0.24 去掉了（和网页版是同一个网页，维护者 2026-12-13 定的）。名字留着：
+	# 4.0.23 建的「Gemini 别名」启动器调的就是它（换了版本以后的第一条命令时删掉，update_after），也有敲惯了的；去掉了会当成给工具的参数、
+	# 起一个会话。Gemini 账号的改开网页版，别的工具说清楚
+	[ "$TOOL" = agy ] || FAIL_CODE=unsupported die "Gemini 的网页版要用 Gemini 账号打开：cca agy web 账号"
+	mac_only "网页版要在账号专属的 Chrome 里打开，"
+	info "Gemini 的 App 窗口已经去掉了，改用网页版打开（以后用 cca agy web）"
+	launchers_sync   # 还留着的「Gemini 别名」这就删掉
+	cmd_web "$@"
 }
 
 cmd_billing() {   # cca [codex|agy] billing [账号]：控制台的账单页（agy 是 Google Builders Hub 的福利页）。订阅附带的每月 API 额度和余额只在这里
@@ -4259,16 +4238,10 @@ launchers_all() {   # 三种工具的启动器都按各自的账号表改一遍�
 	for t in claude codex agy; do use_tool "$t"; launchers_sync; done
 	use_tool "$t0"
 }
-launchers_sync() {   # 按账号表新建、改名、删除 ~/Applications 里当前工具的启动器；参数 remove-all 时全部删掉。Gemini 账号另有一套
-	# 「Gemini 别名」（Gemini 的 App 窗口，cca agy gemini）：装了 Chrome 才有，和「Antigravity 别名」各管各的
-	local app out more op n
+launchers_sync() {   # 按账号表新建、改名、删除 ~/Applications 里当前工具的启动器；参数 remove-all 时全部删掉
+	local app out op n
 	app=$(tool app_path) || app=""
 	out=$(py launchers "$LAUNCHER_DIR" "$SELF" "$app" "${1:-}") || return 1
-	if [ "$TOOL" = agy ]; then
-		app=$(gemini_window_icon) || app=""
-		more=$(py launchers "$LAUNCHER_DIR" "$SELF" "$app" "${1:-}" gemini) || return 1
-		[ -z "$more" ] || out="${out}"$'\n'"${more}"
-	fi
 	while IFS=$'\t' read -r op n; do
 		case "$op" in
 			+) info "已生成启动器「${n}」：在聚焦搜索、启动台或 ${LAUNCHER_DIR} 里找" ;;
@@ -6927,13 +6900,20 @@ update_after() {   # 启动时（update_hook 之后、team_hook 之前）：换�
 	# 一个小时）——在 Team 里的马上在后台同步一次。
 	# 自动更新、cca update、一键安装再装一次都留着上一个版本（update/cca.prev.version），全新安装的没有：不算换了版本。
 	# update/ran 记着上一次运行的版本；开发模式不自动更新，也就没有「更新后」
-	local ran=""
+	local ran="" g
 	dev_mode && return 0
 	[ ! -f "$UPD/ran" ] || read -r ran < "$UPD/ran"
 	[ "$ran" != "$VERSION" ] || return 0
 	mkdir -p "$UPD" && printf '%s\n' "$VERSION" > "$UPD/ran" || return 0
 	[ -n "$ran" ] || [ -f "$UPD/cca.prev.version" ] || return 0
 	rm -f "$CCA_HOME/teams/checked"
+	# 4.0.23 建的「Gemini 别名」启动器（Gemini 的 App 窗口，4.0.24 去掉了）：还有的话，Gemini 账号的启动器同步一次，连它们一起删
+	# （照标记认，launchers.rs 的 GEMINI_GONE；名字像、不是 cca 建的不动）
+	for g in "$LAUNCHER_DIR"/Gemini\ *.app; do
+		[ -e "$g" ] || continue
+		( use_tool agy && launchers_sync ) || :
+		break
+	done
 }
 
 cmd_update_fetch() {   # 后台任务：有新版本就下载校验好，下次启动时换上（私有版从私有仓库）
@@ -6992,19 +6972,13 @@ update_check() {   # cca update --check [--json]：只检查不安装。按现�
 }
 
 gemini_app_path() {   # Gemini 桌面 App（Google 的 Gemini.app）装在哪（CCA_GEMINI_APP 可指定）：认 bundle id，同名的别的 App 不算。
-	# 只给客户端更新、「Gemini 别名」启动器的图标用：cca 不按账号打开它（Gemini 账号的是账号专属的 Chrome 里的 App 窗口，cmd_gemini）
+	# 只给客户端更新用：cca 不按账号打开它（cca agy app 打开的是 Antigravity App，见 agy_app_path）
 	local d
 	if [ -n "${CCA_GEMINI_APP:-}" ]; then [ -d "$CCA_GEMINI_APP" ] && printf '%s' "$CCA_GEMINI_APP"; return; fi
 	for d in /Applications/Gemini.app "$HOME/Applications/Gemini.app"; do
 		[ "$(plutil -extract CFBundleIdentifier raw "$d/Contents/Info.plist" 2>/dev/null)" = com.google.GeminiMacOS ] && { printf '%s' "$d"; return 0; }
 	done
 	return 1
-}
-
-gemini_window_icon() {   # 「Gemini 别名」启动器的图标照哪个 App 画：没装 Chrome 时没有（这一套只删不建），装了 Google 的 Gemini App 用它的，没装用 Chrome 的
-	local chrome
-	chrome=$(chrome_app_path) || return 1
-	gemini_app_path || printf '%s' "$chrome"
 }
 
 client_update_py() {   # 客户端更新独立于账号准备和 cca 自身更新；验签器只使用本机 cca GUI
@@ -10139,7 +10113,7 @@ EOF
 	else cat >&2 <<EOF
   cca login <账号>           退出这个账号现在的登录，重新登录：这台机器上没有账号专属的浏览器，给出一行在 Mac 上运行的
                              cca login-page 命令（用账号专属的 Chrome、经同一个节点打开登录页），再把拿到的验证码贴回这里
-  网页版、桌面 App、图形界面、邮箱助手（web、billing、limit-resets、app、gemini、gui、mail）要用账号专属的 Chrome 或 App，只在 macOS 上
+  网页版、桌面 App、图形界面、邮箱助手（web、billing、limit-resets、app、gui、mail）要用账号专属的 Chrome 或 App，只在 macOS 上
 EOF
 	fi
 	cat >&2 <<EOF
@@ -10191,10 +10165,8 @@ EOF
 	[ -z "$mac" ] || cat >&2 <<EOF
   cca agy app [账号]         用该账号自己的登录、数据目录和出口打开 Antigravity App（Google 的 agent 桌面版）；
                              启动器叫「Antigravity 别名」（cca agy app --launchers 重新生成）。App 里要求登录时
-                             别在 App 里登：关掉它，cca agy login 账号 登录后再打开
-  cca agy gemini [账号]      用该账号专属的 Chrome（自己的登录和出口）把 Gemini（gemini.google.com）开成一个 App 窗口；
-                             启动器叫「Gemini 别名」（装了 Chrome 才有）。Google 的 Gemini 桌面 App 不能按账号打开
-                             （登录存在钥匙串里、几个账号共用），只在 cca clients 里管它的更新
+                             别在 App 里登：关掉它，cca agy login 账号 登录后再打开。Google 的 Gemini App 还不能
+                             按账号打开（只在 cca clients 里管它的更新）
 EOF
 	cat >&2 <<EOF
 
@@ -10450,7 +10422,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		limit-resets) shift; cmd_limit_resets "$@" ;;
 		mail) shift; cmd_mail "$@" ;;
 		app) shift; cmd_app "$@" ;;
-		gemini) shift; cmd_gemini "$@" ;;
+		gemini) shift; cmd_gemini "$@" ;;   # 4.0.23 的 Gemini 的 App 窗口，4.0.24 去掉了：改开网页版
 		check) shift; cmd_check "$@" ;;
 		settings) shift; cmd_settings "$@" ;;
 		router) shift; cmd_router "$@" ;;

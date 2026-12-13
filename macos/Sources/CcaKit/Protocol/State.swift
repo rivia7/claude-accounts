@@ -858,15 +858,12 @@ struct Can: Decodable, Sendable, Equatable {
     var billing: Bool = false
     /// 能不能打开 claude.ai 的用量页（Claude 账号的重置次数和到期日在那里看；旧版 cca 没有这一项，当作不能）
     var limitResets: Bool = false
-    /// 能不能打开 Gemini 的 App 窗口（`cca agy gemini KEY`：gemini.google.com 开在账号专属的 Chrome 里，cca 4.0.23 起）：只有 Gemini 账号有，
-    /// 其余条件和网页版一样，不能的原因看 `can_why.web`。旧版 cca 没有这一项，当作不能
-    var gemini: Bool = false
     var usage: Bool = false
     var check: Bool = true
     /// 能不能在终端里打开（要有 claude、codex 或 agy 命令）
     var cli: Bool = false
     /// 账号页有没有「设备」一节（Team 给的官方账号、这台设备用得了那个 Team 的服务器、没关掉设备统计；PROTOCOL 3.4）。
-    /// 旧版 cca 没有这一项，当作没有。`policy_lock`（3.6.0 起总是 false）不读
+    /// 旧版 cca 没有这一项，当作没有。`policy_lock`（3.6.0 起总是 false）、`gemini`（4.0.24 起总是 false）不读
     var devices: Bool = false
     /// 能不能记下 / 显示 / 复制 API key（`cca [codex] key`，PROTOCOL 4.10；旧版 cca 没有这一项，当作不能）
     var apiKey: Bool = false
@@ -890,7 +887,7 @@ struct Can: Decodable, Sendable, Equatable {
     var fingerprint: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case app, web, billing, gemini, usage, check, cli, devices, cost, mail
+        case app, web, billing, usage, check, cli, devices, cost, mail
         case limitResets = "limit_resets"
         case mailCode = "mail_code"
         case apiKey = "api_key"
@@ -907,7 +904,6 @@ struct Can: Decodable, Sendable, Equatable {
         web = c.bool(.web) ?? false
         billing = c.bool(.billing) ?? false
         limitResets = c.bool(.limitResets) ?? false
-        gemini = c.bool(.gemini) ?? false
         usage = c.bool(.usage) ?? false
         check = c.bool(.check) ?? true
         cli = c.bool(.cli) ?? false

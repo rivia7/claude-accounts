@@ -1,14 +1,12 @@
 ---
 paths:
   - "cli/src/cmd/agyapp.rs"
-  - "cli/src/cmd/launchers.rs"
   - "docs/dev/desktop.md"
 ---
 
-# Antigravity App、Gemini 的 App 窗口的成对修改
+# Antigravity App 的成对修改
 
 Gemini 账号按账号打开 Antigravity App（`cca agy app`，4.0.22 起）：账号自己的 HOME（app-home）、拷给它的登录文件、shell 配置文件的套层、后台的看守。
-Gemini 开成账号专属的 Chrome 里的 App 窗口（`cca agy gemini`，4.0.23 起）在最后一条。
 怎么实现、怎么测见 docs/dev/desktop.md「Antigravity App」；打开桌面 App 共用的那一套（`cmd_app`、启动锁、lsof 核实、启动记录、程序坞）也在那一份。
 
 - 认不认这一版：`agyapp.rs` 的 `LS_REL`、`LS_NEEDS`（后台服务的程序文件里要有的两段字）↔ `tests/setup.sh` 假的 `Antigravity.app` 的 `language_server` ↔ 回归 10f2「不认」那一条（换掉它）；
@@ -22,6 +20,6 @@ Gemini 开成账号专属的 Chrome 里的 App 窗口（`cca agy gemini`，4.0.2
 - 认进程：`is_app`（`Contents/MacOS/Antigravity`）↔ `tool.rs` agy 的 `app_proc`（设备统计、`_gui state` 的 `app.running`）↔ bash 的 `agy_app_pid`（`app_pid Antigravity`）；`ours` 认的 `--user-data-dir=` ↔ `app_open` 的 `--args`
 - 叫法、下载页、bundle id：`tool.rs` 的 `app_label`「Antigravity App」↔ Mac `AppModel.appLabel`、iPhone `CostTexts.appLabel`、Android `AccountTexts.appLabel` 没有 cca 给的名字时的那一份；
   `agy_app_missing` ↔ Mac 的 `Remedy.antigravityDownload`；`agy_app_path` 认的 `com.google.antigravity` ↔ Mac `CcaApp.desktopApps` ↔ PROTOCOL 1
+- 4.0.23 的 Gemini 的 App 窗口去掉以后留下的兼容（desktop.md「Gemini 的 App 窗口（4.0.23 加、4.0.24 去掉）」）：`launchers.rs` 的 `GEMINI_GONE`（4.0.23 的启动器标记）↔ bash `update_after` 认的 `Gemini *.app`（4.0.23 的启动器名字的前缀）↔ 回归 10f2、11b 那几条；
+  `cmd_gemini`（改开网页版）↔ dispatch 的 `gemini)`；`can.gemini` 总是 false（`gui.rs`）↔ PROTOCOL 2.2 ↔ `Generic.swift` ↔ 10f2 那一条
 - 共享：`AGY_SHARED`、`AGY_PRECREATE` 里 `antigravity/` 下的几项 ↔ docs/dev/isolation.md；App 新加了在 `~/.gemini/antigravity` 下的会话、记忆目录时看要不要加（未知的默认各账号自己的）
-- Gemini 的 App 窗口（desktop.md「Gemini 的 App 窗口」）：bash `open_chrome` 的 `window`（`--no-startup-window`、`--app=`）、`cmd_gemini` 的网址 ↔ 回归 10f2 那几条；启动器那一套 `launchers.rs` 的 `GEMINI`（前缀、bundle id、命令、标记 `agy-gemini`）↔ bash `launchers_sync` 的第 5 个参数、`gemini_window_icon` ↔ 回归查 bundle id、标记的那一条；
-  `can.gemini`（`gui.rs`）↔ PROTOCOL 2.2 ↔ Swift 的 `Can.gemini`、`CcaCommand.gemini`、`openGemini` ↔ 10g 那一条、`Generic.swift` 的契约

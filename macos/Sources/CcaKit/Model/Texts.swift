@@ -724,14 +724,13 @@ enum Texts {
 
     /// 一个账号正在做的事（按钮旁边、工位上的进度）：有 step 事件时按它说，否则按是什么操作。
     static func activity(_ act: Activity, appLabel: String) -> String {
-        // 「打开」那一步照是什么操作说：网页版、账单页、Gemini 的 App 窗口打开的不是 App
+        // 「打开」那一步照是什么操作说：网页版、账单页、用量页打开的不是 App
         if let s = act.step, s != .open || act.kind == .app { return step(s, appLabel: appLabel) }
         switch act.kind {
         case .app: return "打开 \(appLabel)…"
         case .web: return "打开网页版…"
         case .billing: return "打开账单页…"
         case .limitResets: return "打开用量页…"
-        case .gemini: return "打开 Gemini…"
         case .check: return "检测出口…"
         case .sync: return "同步路由器…"
         case .rename: return "改别名…"

@@ -214,17 +214,6 @@ struct DetailHeader: View {
                 .buttonStyle(.glass)
                 .disabled(!a.can.web || busy)
                 .help(reason("web", a) ?? "在这个账号专属的 Chrome 资料中打开网页版，经账号的出口访问")
-                // Gemini 账号：Gemini 开成账号专属的 Chrome 里的 App 窗口（Google 的 Gemini 桌面 App 不能按账号打开）。不能时原因和网页版一样
-                if a.can.gemini || (a.tool == .agy && a.canWhy["web"] != nil) {
-                    Button {
-                        model.openGemini(a.ref)
-                    } label: {
-                        Label("Gemini", systemImage: "sparkle")
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(!a.can.gemini || busy)
-                    .help(reason("web", a) ?? "在这个账号专属的 Chrome 里把 Gemini 开成一个 App 窗口（没有标签页和地址栏），登录和出口都是这个账号的")
-                }
             }
             SessionButton(account: a, prominent: (a.isAPI || !hasApp) && !needsLogin, unavailable: reason("cli", a))
             Menu {

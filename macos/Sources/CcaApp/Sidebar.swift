@@ -173,10 +173,6 @@ struct AccountMenu: View {
             }
             Button("打开网页版") { model.openWeb(a.ref) }
                 .disabled(!a.can.web || busy)
-            if a.can.gemini {
-                Button("打开 Gemini（App 窗口）") { model.openGemini(a.ref) }
-                    .disabled(busy)
-            }
             if a.can.limitResets {
                 Button("在 claude.ai 查看重置次数") { model.openLimitResets(a.ref) }
                     .disabled(busy)

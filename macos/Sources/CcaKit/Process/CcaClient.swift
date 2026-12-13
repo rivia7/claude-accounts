@@ -25,8 +25,6 @@ enum CcaCommand: Sendable, Hashable {
     case billing(ToolID, key: String)
     /// claude.ai 的用量页（`cca limit-resets KEY`）：Claude 账号的重置次数和到期日在那里看，检查和网页版一样。
     case limitResets(ToolID, key: String)
-    /// Gemini 的 App 窗口（`cca agy gemini KEY`，cca 4.0.23 起）：gemini.google.com 开在账号专属的 Chrome 里，检查和网页版一样。
-    case gemini(ToolID, key: String)
     case routerSync
     /// 「更新并重新打开」的第一步：下载校验好和 cca 同版本的 App，先放着（PROTOCOL 5）。
     case guiUpdate
@@ -203,7 +201,7 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .gemini(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _): return t
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
              .costSync, .costHook, .costLine, .costReview, .sessionLimit, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
@@ -216,7 +214,7 @@ enum CcaCommand: Sendable, Hashable {
     var key: String? {
         switch self {
         case .usage(_, let k), .check(_, let k): return k
-        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .gemini(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k): return k
+        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k): return k
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
@@ -254,7 +252,6 @@ enum CcaCommand: Sendable, Hashable {
         case .web(_, let k): return prefix + ["web", k]
         case .billing(_, let k): return prefix + ["billing", k]
         case .limitResets(_, let k): return prefix + ["limit-resets", k]
-        case .gemini(_, let k): return prefix + ["gemini", k]
         case .routerSync: return ["router", "sync"]
         case .guiUpdate: return ["gui", "update"]
         case .rename(_, let k, let a): return prefix + ["rename", k, a]
@@ -343,7 +340,7 @@ enum CcaCommand: Sendable, Hashable {
         case .usage, .usagePoll: return 150
         case .check: return 180
         case .checkPoll: return 300
-        case .app, .web, .billing, .limitResets, .gemini, .mailOpen: return 120
+        case .app, .web, .billing, .limitResets, .mailOpen: return 120
         case .mailForget, .mailTrustForwarderOff, .exitTz: return 60
         // 两个系列各 3 道题，一道最多等 4 分钟（加上起会话、下载参考数据）；这台电脑上一次只检测一个账号，前面有在检测、排着队的要等它们
         // （每个之间还随机隔 1～3 分钟）
@@ -384,7 +381,7 @@ enum CcaCommand: Sendable, Hashable {
     /// 半路杀掉可能用掉了却没记下重置后的用量。
     var runsToCompletion: Bool {
         switch self {
-        case .app, .web, .billing, .limitResets, .gemini, .mailOpen, .routerSync, .reset, .clientInstall: return true
+        case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall: return true
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold,
@@ -399,7 +396,7 @@ enum CcaCommand: Sendable, Hashable {
     /// router sync 全局一个；更新 cca、gui update 全局一个（一个接着一个）。
     var gate: String? {
         switch self {
-        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .gemini(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _): return "launch:\(t.rawValue):\(k)"
+        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _): return "launch:\(t.rawValue):\(k)"
         case .mailForget, .mailTrustForwarderOff, .exitTz: return nil   // 快速改 config.json：不占闸门
         case .usage(let t, _), .usagePoll(let t, _): return "usage:\(t.rawValue)"
         case .reorder(let t, _): return "reorder:\(t.rawValue)"   // 连着拖几次：一个接一个，最后拖的那次写在最后

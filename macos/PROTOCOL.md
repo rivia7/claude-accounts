@@ -24,16 +24,16 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
 - `cca codex …` 只在 `hello.tools.codex.enabled` 为真时才能调用：没有 `~/.cca/codex.json` 时运行任何 `cca codex …` 都会把它建出来，
   Team 给这台设备的 Codex 账号随即被自动加进来、分走端口。`cca agy …`（Antigravity）同理，只在 `hello.tools.agy.enabled` 为真时调用。
 - 下文写成 `cca [codex] …` 的命令，Gemini 账号的前缀是 `agy`（`_gui state` 的 `cli_prefix`）。Gemini 账号的桌面 App 是 Antigravity App（`cca agy app`，4.0.22 起；
-  4.0.21 及以前的 cca 不按账号打开它：`features.app` 是 false、`can_why.app` 是 `unsupported`；Google 的 Gemini App 只在客户端更新里，见 8；Gemini 账号另有 Gemini 的 App 窗口：`cca agy gemini`，4.0.23 起，2.2 的 `can.gemini`）。它没有第三方 API 账号
+  4.0.21 及以前的 cca 不按账号打开它：`features.app` 是 false、`can_why.app` 是 `unsupported`；Google 的 Gemini App 只在客户端更新里，见 8）。它没有第三方 API 账号
   （`tools[].features`，2.2）：`limit-resets`、`reset`、`add api` 这些它都没有，App 不调（调了 cca 也只回 `fail` 的 `unsupported`）；
   它的 `billing` 打开 Google Builders Hub 的福利页（原来叫 Google 开发者计划的权益页；3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
-- 同一个账号（工具 + 键）的 `app` / `web` / `gemini` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
+- 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
   一次一个；`router sync` 全局一次一个；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
   随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename`、`remote template add|rm`、
   `swarm stop|clean` 全局一次一个（都改配对表、开关、模板和会话）；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote launch … --json`（9.5）一次一个，不和改配对表的那几条排队。
-- 建议的超时：`hello` 5 秒、`state` 15 秒、`live` 30 秒、`_gui mail-list` 45 秒（连 Gmail）、`usage` 150 秒、`check` 180 秒（App 定时检测几个账号时 300 秒）、`app` / `web` / `gemini` / `billing` / `limit-resets` / `mail open` 120 秒、`router sync` 180 秒、`gui update` 300 秒、
+- 建议的超时：`hello` 5 秒、`state` 15 秒、`live` 30 秒、`_gui mail-list` 45 秒（连 Gmail）、`usage` 150 秒、`check` 180 秒（App 定时检测几个账号时 300 秒）、`app` / `web` / `billing` / `limit-resets` / `mail open` 120 秒、`router sync` 180 秒、`gui update` 300 秒、
   `rename`、`reorder` 60 秒、`update --check --json` 150 秒、`update 版本号` 300 秒、`devices --json` 30 秒、
   `key --show` / `key --forget` 40 秒（cca 读钥匙串最多等 30 秒）、`cost sync --json` 300 秒（第一次要把会话记录全读一遍）。
   `cost sync` 全局一次一个。`remote list --json`、`remote allow`、`remote unpair` 40 秒（要问一次中转的服务器；取消配对被限流时 cca 自己再试两次），
@@ -47,7 +47,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `cost hook on|off` 60 秒（改共享的设置前要等别的命令同步完账号），一次一个。`cost line on|off` 30 秒（只改 config.json），一次一个。`cost review <模型>` 30 秒（只改 config.json，统计在后台），一次一个。
   `fingerprint KEY --json` 6 小时（一个账号要几分钟，可这台设备上一次只检测一个账号：排在别的检测后面要等它们，3.6「排队」），同一个账号一次一个；
   `fingerprint threshold <百分比>` 30 秒（只改 config.json）。`session-limits <项> <数>` 30 秒（只改 config.json），一次一个。
-- `app`、`web`、`gemini`、`billing`、`limit-resets`、`mail open`、`router sync`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
+- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
   可能 App 没打开、路由器同步了却没记下；重置额度用掉了一次却没记下重置后的用量）。所以这几条命令的 stdout / stderr 接到文件，跑完再读，不限时；
   进度和结果看事件文件。
 - `clients install TOKEN` 同样运行至完成，退出 App 不终止安装事务；`clients mode`、`clients auto-install` 可取消，`clients check` 平时也可取消，
@@ -233,7 +233,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   "badge": {"label": "工", "color": "#30A46C"},
   "app": {"running": false, "pid": null},
   "cli": {"running": true, "sessions": 1, "since_epoch": 1794041000.5, "usd": 1.25, "usd_sessions": 1, "hosted": {"3a3a…（32 个十六进制字符）": 1.25}},
-  "can": {"app": true, "web": true, "billing": true, "limit_resets": true, "gemini": false, "usage": true, "check": true, "cli": true, "api_key": true, "mail": true, "mail_code": false, "custom_proxy": true, "exit_tz": true, "fingerprint": true},
+  "can": {"app": true, "web": true, "billing": true, "limit_resets": true, "usage": true, "check": true, "cli": true, "api_key": true, "mail": true, "mail_code": false, "custom_proxy": true, "exit_tz": true, "fingerprint": true},
   "can_why": {},
   "api_key": {"saved": true, "hint": "sk-ant-…x7Qa", "source": "keychain", "shared": true, "saved_epoch": 1794020000.0,
               "from_device": "dan-air", "sync_error": null},
@@ -299,15 +299,13 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `app_missing`（没装对应的桌面 App）、`no_chrome`（没装 Google Chrome：网页版不能经账号的出口打开）、
   `not_logged_in`（没登录，查不了用量）、`tool_missing`（没装 claude / codex / agy）、`unsupported`（这个工具没有这个功能：4.0.21 及以前的 cca 给 Antigravity 的 `app`；3.6.10 及以前的 cca 给它的 `usage` 也是）。`cli` 是能不能在终端里打开（`cca [codex] @账号`，
   第三方 API 账号也可以）；旧版 cca 没有这一项，当作不能。`policy_lock` 3.6.0 起总是 false（以前是能不能请求维护者把节点锁进映射，
-  那时的 4.8；接口只加不删，cca 照旧给），App 不读。
+  那时的 4.8；接口只加不删，cca 照旧给），App 不读。`gemini` 4.0.24 起也总是 false（4.0.23 是能不能把 gemini.google.com 开成账号专属的 Chrome 里的
+  App 窗口：`cca agy gemini`；和网页版是同一个网页，去掉了，那条命令改开网页版；接口只加不删，cca 照旧给），App 不读。
   `billing` 是能不能打开控制台的账单页（`cca [codex] billing 账号`，用账号自己的浏览器实例和出口；订阅附带的每月 API 额度和余额只在那里显示，官方没有查询接口，
   所以 App 只给入口、不显示数字；Gemini 账号打开的是 Google Builders Hub 的福利页：Google AI Pro / Ultra 附带的每月 Google Cloud 额度在那里领、看余额）：
   条件和 `web` 一样（3.8.0-beta.3 以前的 cca 给 Gemini 账号的总是 false），也走同样的步骤、事件和同意。打开后 cca 把账号的邮箱放进剪贴板（这些登录页不认网址里的邮箱参数），
   `result` 的说明里会讲；`limit-resets` 也一样，网页版（`web`）不动剪贴板。同样没有对应的 `can_why`：不能就不显示这个入口；旧版 cca 没有这一项，当作不能。
   `limit_resets` 是能不能打开 claude.ai 的用量页（`cca limit-resets 账号`，Claude 账号的重置次数和到期日只在那里显示）：只有 Claude 的账号有，其余条件和 `web` 一样，也没有对应的 `can_why`；旧版 cca 没有这一项，当作不能。
-  `gemini` 是能不能打开 Gemini 的 App 窗口（`cca agy gemini 账号`，4.0.23 起：gemini.google.com 开成账号专属的 Chrome 里的 App 窗口，和网页版是同一个浏览器实例，登录、出口都是这个账号的；
-  Google 的 Gemini 桌面 App 不能按账号打开）：只有 Gemini 的账号有，其余条件和 `web` 一样，不能时原因看 `can_why.web`；旧版 cca 没有这一项，当作不能。步骤、事件、同意和 `web` 一样
-  （`step` 多一个 `prepare`），不动剪贴板；`result` 的 `code` 是 `opened`。`cca gemini`、`cca codex gemini` 只回 `fail` 的 `unsupported`。
   `devices` 是账号页有没有「设备」一节（3.4）：账号经某台服务器同步（`hub` 不是 null）：Team 给的账号、那个 Team 的服务器这台设备用得了
   （取到了配置、接上了服务器，4.14），config.json 里没写 `"presence": false`。同样没有对应的 `can_why`：没有就不显示这一节、不调 `devices`；旧版 cca 没有这一项，当作没有。
   `api_key` 是能不能记下 / 显示 / 复制 API key（4.10）：新版 cca 的所有账号都是 true；旧版 cca 没有这一项，当作不能，不显示入口。
@@ -1119,7 +1117,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 
 ### 4.1 事件文件
 
-运行会改东西的命令（`app`、`web`、`gemini`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
+运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
 `key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`remote inline|lan on|off`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`、`fingerprint threshold`、`session-limits`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）、模型检测（`fingerprint --json`，3.6）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
 cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；写不了也不影响命令本身。cca 的退出码、stderr 和不设时完全一样。
 提问会话另有 `ask` 事件（见 4.6）。
@@ -1148,7 +1146,7 @@ cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；�
   `reset_unsupported`（重置额度：这个版本的 codex 不支持，升级后再试）| `cancelled`（提问会话被取消，或用户在确认页答了“不做”）| `app_running`（删除账号：它的桌面 App 还开着）|
   `devices_unavailable`（`devices --json`：设备统计的服务器那边没成，见 3.4）| `devices_off`（`devices --json`：这台 Mac 用不了设备统计）|
   `key_missing`（`key --show`：这个账号还没存 API key）| `keychain_unavailable`（`key --show` 读不了钥匙串、`key` 存不进去，比如锁着、超时）|
-  `unsupported`（这种账号没有这个功能：Antigravity 的 `limit-resets`、`add api`，Claude、Codex 的 `gemini`，4.0.21 及以前的 cca 的 `cca agy app`；旧版 cca 的 `cca agy usage`、3.8.0-beta.3 以前的 `cca agy billing` 也是它）|
+  `unsupported`（这种账号没有这个功能：Antigravity 的 `limit-resets`、`add api`，4.0.21 及以前的 cca 的 `cca agy app`；旧版 cca 的 `cca agy usage`、3.8.0-beta.3 以前的 `cca agy billing` 也是它）|
   `cost_unavailable`（`cost sync`：没统计成，见 3.5）| `cost_off`（`cost sync`：折合金额关掉了、没有可统计的账号）|
   `mail_connect`（邮箱助手：连不上 Gmail，网络 / 代理 / 证书 / 认证，见 4.11）| `mail_team`（3.7.11 起，`mail trust-forwarder`：这个账号是 Team 给的，
   信任哪些转发中转照 Team 的配置，这台设备上登记不了；3.8.0 起 `mail setup --account`：这个账号收登录邮件的 Gmail 是 Team 给的，这台设备上配不了，4.11）| `node_pinned`（`node use`：Team 的配置锁定了这个账号的节点）|
@@ -1303,7 +1301,7 @@ ChatGPT 账号（Codex 的官方账号）有重置机会时（`usage` 里 `reset
 
 - 版本：`hello.prompt`（现在是 1）。没有这个字段、或者版本不认识：不开提问会话，走终端交接（6）。配置路由器、配置本机 Clash、账号表的表单另外要 `hello.forms`（现在是 1）：旧版 cca 这几条问的是终端里的那一套（比如 SSH 密码要在终端里输），没有这个字段时走终端。
 - 怎么运行：和平时一样（stdin 接 `/dev/null`、自己一个会话、`CCA_EVENTS`），多两样：设 `CCA_PROMPT=1`；**fd 3 接答案管道的读端**。stdout / stderr 接文件
-  （App 退出时 cca 不会被 SIGPIPE 杀掉），不限时。只给下面表里的流程用，不要给 `app`、`web`、`gemini`、`billing`、`limit-resets`、`usage`、`check`。
+  （App 退出时 cca 不会被 SIGPIPE 杀掉），不限时。只给下面表里的流程用，不要给 `app`、`web`、`billing`、`limit-resets`、`usage`、`check`。
 - `CCA_PROMPT=1`、`CCA_EVENTS`、fd 3 三样都有，cca 才进提问会话；缺一样就和平时的非交互一样（比如要终端的命令直接报错）。
 - 同意（4.2）在提问会话里当场问，不用带 `CCA_GRANT` 重跑。
 
@@ -1432,7 +1430,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `team password <Team> <工具:邮箱>`、`team password <Team> <工具:邮箱> off` | 管理员的「登录密码」一块：「给一个账号设…」、设了的账号各一行「修改…」「不再给」（`team devices --json` 有 `login_passwords` 时才有，3.8.9 起；只列 `login_passwords` 里列着的工具的账号） | 提问会话（`team.password`），做完 `result` 的 `team_password`；`off` 是无交互命令（`result` 的 `team_password`）；都跑完为止（4.14） |
 | `[codex] edit` | 工具栏「＋」、账号表校验不过的提示 | 提问会话（表单）；表单改不了时走终端 |
 | `router setup`、`local setup` | 工具栏「＋」、分流页（含端口池旧了时的「现在更新」）、失败页的补救按钮、`terminal` 事件 | 提问会话（要 `hello.forms`；旧版 cca 走终端） |
-| `[codex] usage`、`check`、`app`、`web`、`agy gemini`、`billing`、`limit-resets`、`codex reset`、`router sync`、`update`、`clients`、`gui update` | 各自的按钮 | 无交互命令 + 同意重跑 |
+| `[codex] usage`、`check`、`app`、`web`、`billing`、`limit-resets`、`codex reset`、`router sync`、`update`、`clients`、`gui update` | 各自的按钮 | 无交互命令 + 同意重跑 |
 | `update private [--token]`、`update public [--forget]` | 设置里「更新」一节的「换成私有版…」「换回公开版…」「重新输入令牌…」、私有版收不到更新时窗口顶上的「重新输入令牌…」（要 `hello.edition_switch`；开发模式不给） | `update private` 是提问会话（`update.token`）；`update public` 是无交互命令，先确认（App 自己问）；做完 `result` 的 `edition`，换了版本的接着照 5 换上同版本的 App、重新打开 |
 | `[codex\|agy] mail setup [--account]` | 账号页「邮箱」一节的「配置 / 更换」（`mail.team_gmail` 是 null 的账号才有） | 提问会话（`mail.setup`；要 `hello.mail`，ChatGPT、Gemini 的账号另要 `hello.mail_code`，4.11） |
 | `[codex\|agy] mail trust-forwarder <账号>` | 「邮箱」一节的「信任转发中转（不安全）」开关（`mail.team_forwarders` 是 null 的账号才有） | 提问会话（`mail.forwarder` + `consent.mail_trust_forwarder`，4.11）；关闭是 `cca mail trust-forwarder <账号> off` |

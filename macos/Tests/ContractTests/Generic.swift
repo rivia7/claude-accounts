@@ -737,7 +737,8 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
         check("\(n) 用量页只有 Claude 账号有，其余条件和网页版一样", a.can.limitResets == (t.id == .claude && a.can.web))
     }
     if let can = ra["can"] as? [String: Any], can["gemini"] != nil {
-        check("\(n) Gemini 的 App 窗口只有 Gemini 账号有，其余条件和网页版一样", a.can.gemini == (t.id == .agy && a.can.web))
+        // Gemini 的 App 窗口（4.0.23 的 cca agy gemini，4.0.24 去掉了）：接口只加不删，cca 照旧给 false（PROTOCOL 2.2）
+        check("\(n) can.gemini 总是 false", isBool(can["gemini"]) && can["gemini"] as? Bool == false)
     }
     if let can = ra["can"] as? [String: Any], can["policy_lock"] != nil {
         // 请求维护者锁定节点（3.6.0 去掉了）：接口只加不删，cca 照旧给 false（PROTOCOL 2.2）
