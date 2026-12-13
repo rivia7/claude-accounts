@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.24", title: "Gemini 账号的「Gemini」入口去掉了，改用网页版", points: [
+            .init(symbol: "globe",
+                  text: "账号页的「Gemini」去掉了：它和「网页版」打开的是同一个网页，登录、出口也一样。Gemini 账号用「网页版」，或者在终端里运行 cca agy web。"),
+            .init(symbol: "trash",
+                  text: "4.0.23 建的「Gemini 别名」启动器会自动删掉；cca agy gemini 还能用，改成打开网页版。打开 Antigravity App 照旧。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.23", title: "Gemini 账号能打开 Gemini，Antigravity 问你问题时会提醒", points: [
             .init(symbol: "sparkle",
                   text: "Gemini 账号能打开 Gemini 了：在这个账号专属的 Chrome 里开成一个 App 窗口（没有标签页和地址栏），登录和出口都是这个账号的。点账号页的「Gemini」、启动器「Gemini 别名」，或者在终端里运行 cca agy gemini。"),
