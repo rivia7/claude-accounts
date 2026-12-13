@@ -322,6 +322,12 @@ enum Texts {
         return (["\(c.total) 个 \(toolName(tool)) 账号"] + rest.filter { $0.0 > 0 }.map { "\($0.0) 个\($0.1)" }).joined(separator: " · ")
     }
 
+    /// 「总览」一台电脑下面那一句：它放上来的这个工具（这个套餐）的账号里，有几个在别的电脑下面列着（几台电脑上的同一个账号只列一次，
+    /// Pages.overview）；only：这台电脑下面一个也没列
+    static func accountsElsewhere(_ n: Int, only: Bool) -> String {
+        (only ? "这台电脑上的 \(n) 个账号" : "另有 \(n) 个账号") + "已在其他电脑下显示（几台电脑上的同一个账号只显示一次）"
+    }
+
     /// 在那台电脑上用这个账号开一个会话的命令
     static func launchCommand(_ a: AccountStatus) -> String {
         commandPrefix(a.tool) + " " + shellWord("@" + (nonEmpty(a.name) ?? "账号"))

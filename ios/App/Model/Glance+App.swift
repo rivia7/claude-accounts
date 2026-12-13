@@ -5,10 +5,10 @@ import Foundation
 // 那句话是 Texts.mood，几条用量是 MiniUsage.rows（和总览卡片右边的小条一一对应）。AppModel.updateGlance 写、小组件只画
 
 extension GlanceSnapshot {
-    /// 官方账号（第三方 API 没有额度），几台电脑上的同一个账号只留一份（Pages.distinct，和用量统计页一样：留有用量的那一份）
+    /// 官方账号（第三方 API 没有额度），几台电脑上的同一个账号只留一份（Pages.overview，和总览留的是同一份）
     init(_ rows: [HostedAccount], taken: Date) {
         let now = taken.timeIntervalSince1970
-        let one = Pages.distinct(rows.filter { !$0.account.isAPI }) { $0.account.usage != nil }
+        let one = Pages.overview(rows.filter { !$0.account.isAPI }, now: now)
         self.init(taken: taken, accounts: one.map { GlanceAccount($0, now: now) })
     }
 }

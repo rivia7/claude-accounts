@@ -1,5 +1,6 @@
 // 「总览」（iPhone 的 AccountsView，照 Mac App 的总览）：上面切看哪个工具的账号（Claude、ChatGPT、Gemini；只有一个工具有账号时不放），可以只看
-// 一种套餐、一个 Team（AccountShelf，选的记着），下面一句点名；配对过的每台电脑一组，一个账号一张卡片（插画是它此刻的状态：在打字是在用，趴在桌上
+// 一种套餐、一个 Team（AccountShelf，选的记着），下面一句点名；配对过的每台电脑一组，一个账号一张卡片（几台电脑上的同一个账号只列一次：Pages.overview
+// 挑的那台电脑下面列，别的电脑下面说另有几个；插画是它此刻的状态：在打字是在用，趴在桌上
 // 是额度用完、显示器上写几点恢复，椅子空着是未登录，灰色的人是登录的不是这个账号），点一张看它的那一页。右上角能换成紧凑的样子（一个账号一行，
 // 不画插画：AccountLayout，选的记着）。每台电脑名字右边的「⋯」请那台电脑做事（MachineMenu：刷新用量、调整顺序……）。账号的状态和会话列表是同一次查到的（15 秒查一次，下拉也查）
 package com.cca.remote.ui
@@ -74,12 +75,16 @@ import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.AppTab
 import com.cca.remote.model.PageRoute
+import com.cca.remote.model.Pages
 import com.cca.remote.model.Tip
+import com.cca.remote.model.hostedAccounts
 
 @Composable
 fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
     val now by rememberNow(state.fetchedAt)
-    val all = state.peers.flatMap { state.listing(it)?.status?.accounts ?: emptyList() }
+    val listed = Pages.overview(state.hostedAccounts(), now)
+    val kept = listed.map { it.ref }.toSet()
+    val all = listed.map { it.account }
     val shelf = AccountShelf(all, state.accountTool, state.accountPlan, state.accountTeam)
     val animate = rememberMotion()
     val guide by model.guide.state.collectAsState()
@@ -93,7 +98,7 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
             if (all.isNotEmpty()) pageItem("shelf", top = 8.dp) { ShelfHeader(model, shelf, now) }
             val above = state.demo || state.appUpdateBanner != null || all.isNotEmpty()
             tipItem(model, guide, Tip.Office, if (state.accountLayout == AccountLayout.Compact) Overview.compactTip else Overview.cardsTip, top = if (above) 24.dp else 8.dp)
-            for (p in state.peers) machineAccounts(model, state, p, shelf, now, animate, columns)
+            for (p in state.peers) machineAccounts(model, state, p, shelf, kept, now, animate, columns)
             pageItem("footnote", top = 24.dp) {
                 Text(
                     "电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。额度用完或恢复时会通知你（可在设置中关闭）。",
@@ -108,7 +113,7 @@ fun Overview(model: AppModel, state: AppState, openSettings: () -> Unit) {
 /** 总览的几条规矩（单元测试照它们查） */
 object Overview {
     /** 放上来超过这么久没更新：那台电脑多半关机了、睡着了（没变的话它半小时放一次） */
-    const val oldAfter: Double = 2 * 3600.0
+    const val oldAfter: Double = Pages.staleAfter
 
     /** 提示卡片（照 iPhone 的同一句）：卡片的样子、紧凑的样子各一句 */
     const val cardsTip = "每台电脑一组，每个账号一张卡片，图中是它当前的状态：屏幕在动表示在用；趴在桌上表示额度已用完，屏幕上显示几点恢复；" +
@@ -278,13 +283,24 @@ private fun PlanChipButton(c: AccountShelf.PlanChip?, shelf: AccountShelf, count
 /**
  * 一台电脑：标题行（电脑图标、名字、Team）、那台电脑本身有要说的（还在查、取消了配对、没问到、还没放、不让看、新版本、cca 报的问题），
  * 它放上来的这个工具（这个套餐、这个 Team）的账号（卡片一行一项，紧凑的几行在一块底色上），最下面一行说是多久以前放上来的。
+ * 别的电脑下面已经列了的（kept 里没有的：几台电脑上的同一个账号只列一次）不列，说另有几个。
  * 一个也不是这个工具（这个套餐、这个 Team）的、也没什么要说的电脑不列（Overview.skipped）
  */
-private fun LazyListScope.machineAccounts(model: AppModel, state: AppState, p: Peer, shelf: AccountShelf, now: Double, animate: Boolean, columns: Int) {
+private fun LazyListScope.machineAccounts(
+    model: AppModel,
+    state: AppState,
+    p: Peer,
+    shelf: AccountShelf,
+    kept: Set<AccountRef>,
+    now: Double,
+    animate: Boolean,
+    columns: Int,
+) {
     val l = state.listing(p)
     val st = l?.status
-    val rows = st?.let { shelf.rows(it.accounts) } ?: emptyList()
-    if (Overview.skipped(l, rows, shelf.tool)) return
+    val mine = st?.let { shelf.rows(it.accounts) } ?: emptyList()
+    val rows = mine.filter { AccountRef(p.pid, it.id) in kept }
+    if (Overview.skipped(l, mine, shelf.tool)) return
     val listed = l != null && !l.gone && st != null && !st.off && st.accounts.isNotEmpty()
     val compact = state.accountLayout == AccountLayout.Compact
     pageItem("m " + p.pid, top = 24.dp) {
@@ -332,6 +348,9 @@ private fun LazyListScope.machineAccounts(model: AppModel, state: AppState, p: P
     if (st != null && !st.off) {
         pageItem("f " + p.pid, top = 10.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (listed && mine.size > rows.size) {
+                    Text(Texts.accountsElsewhere(mine.size - rows.size, rows.isEmpty()), style = Type.footnote, color = palette.secondary)
+                }
                 if (listed && st.more > 0) {
                     Text("另有 " + st.more + " 个账号未显示（每台电脑最多显示 " + HostStatus.maxAccounts + " 个）", style = Type.footnote, color = palette.secondary)
                 }

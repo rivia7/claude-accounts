@@ -10,7 +10,7 @@ import Security
 struct GlanceSnapshot: Codable, Equatable, Sendable {
     /// App 取到这些的时候（小组件写「几分钟前」）
     var taken: Date
-    /// 官方账号（第三方 API 没有额度），几台电脑上的同一个账号只有一份（和用量统计页一样），照总览的先后
+    /// 官方账号（第三方 API 没有额度），几台电脑上的同一个账号只有一份（和总览留的是同一份），照总览的先后
     var accounts: [GlanceAccount]
 }
 

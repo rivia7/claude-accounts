@@ -194,6 +194,29 @@ enum Pages {
     /// 几台电脑上的同一个账号只留一份（会话说明里的账号摘要 aid 一样：同一个 Team 里的电脑算的；没有摘要的认不出，照留）：
     /// 留 better 认为更好的那份（一样好时留放上来得晚的），位置照头一次出现的
     static func distinct(_ all: [HostedAccount], better: (HostedAccount) -> Bool = { _ in true }) -> [HostedAccount] {
+        distinctRanked(all, rank: { better($0) ? 1 : 0 }, newer: true)
+    }
+
+    /// 放上来超过这么久没更新：那台电脑多半关机了、睡着了（没变的话它半小时放一次）。总览那台电脑下面说一句，挑留哪份时让给别的电脑
+    static let staleAfter: Double = 2 * 3600
+
+    /// 总览列哪几份：几台电脑放上来的同一个账号只列一次（distinct 的同一个认法），留下的是那台电脑最近更新过的（staleAfter 以内：关了机、
+    /// 睡着的电脑放上来的旧状态让给别的）、正在那台电脑上用的、登录着的、有用量的，都一样时留配对在前的那台电脑的（不照放上来的先后：卡片
+    /// 不随各台电脑上传换来换去）。留下的照它那台电脑列（AccountsView），别的电脑下面只说另有几个；小组件照同样的挑
+    static func overview(_ all: [HostedAccount], now: Double) -> [HostedAccount] {
+        distinctRanked(all, rank: { r in
+            let a = r.account
+            var rank = 0
+            if now - r.host.putAt <= staleAfter { rank += 8 }
+            if a.busy { rank += 4 }
+            if AccountMood.loginTrouble(a) == nil { rank += 2 }
+            if a.usage != nil { rank += 1 }
+            return rank
+        }, newer: false)
+    }
+
+    /// distinct 的一般写法：留 rank 大的那份；一样大时 newer 是 true 留放上来得晚的，false 留先出现的那份（配对在前的电脑的）
+    static func distinctRanked(_ all: [HostedAccount], rank: (HostedAccount) -> Int, newer: Bool) -> [HostedAccount] {
         var out: [HostedAccount] = []
         var at: [String: Int] = [:]
         for r in all {
@@ -208,8 +231,8 @@ enum Pages {
                 continue
             }
             let old = out[i]
-            let (a, b) = (better(r), better(old))
-            var keep = a != b ? (a ? r : old) : (r.host.putAt > old.host.putAt ? r : old)
+            let (a, b) = (rank(r), rank(old))
+            var keep = a != b ? (a > b ? r : old) : (newer && r.host.putAt > old.host.putAt ? r : old)
             keep.shared = true
             out[i] = keep
         }

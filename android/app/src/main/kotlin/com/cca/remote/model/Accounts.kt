@@ -78,13 +78,17 @@ data class AccountMood(
     val nearLimit: Boolean get() = AccountFlag.NearLimit in flags
 
     companion object {
-        operator fun invoke(a: AccountStatus, now: Double): AccountMood {
-            val login: AccountTrouble? = when {
+        /** 登录的问题（没登录、登错号、登录失效）：有的话挡住别的一切。总览挑几台电脑上的同一个账号留哪份时也看它（Pages.overview） */
+        fun loginTrouble(a: AccountStatus): AccountTrouble? =
+            when {
                 a.login == "logged_out" -> AccountTrouble.LoggedOut
                 a.login == "email_mismatch" -> AccountTrouble.WrongAccount
                 a.usage?.errorCode == "auth" -> AccountTrouble.Expired
                 else -> null
             }
+
+        operator fun invoke(a: AccountStatus, now: Double): AccountMood {
+            val login = loginTrouble(a)
             if (login != null) return AccountMood(a.busy, login, emptyList(), null, null)
             var trouble: AccountTrouble? = null
             val flags = ArrayList<AccountFlag>()

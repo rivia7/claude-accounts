@@ -22,7 +22,7 @@ import kotlin.math.max
 /**
  * 小组件显示的「各个账号现在怎样」：只有要显示的字和数——账号的别名、现在怎样、几条用量、头像的字和颜色、哪台电脑——没有密钥，也没有放上来时
  * 本来就不给的邮箱、账号表的键。taken：App 取到这些的时候（秒；小组件写「几分钟前更新」）；accounts：官方账号（第三方 API 没有额度），
- * 几台电脑上的同一个账号只有一份（和用量统计页一样），照总览的先后
+ * 几台电脑上的同一个账号只有一份（和总览留的是同一份），照总览的先后
  */
 data class GlanceSnapshot(val taken: Double, val accounts: List<GlanceAccount>) {
     fun toJson(): Map<String, Any?> = mapOf("v" to VERSION, "taken" to taken, "accounts" to accounts.map { it.toJson() })
@@ -31,9 +31,9 @@ data class GlanceSnapshot(val taken: Double, val accounts: List<GlanceAccount>) 
         /** 存的格式的版本：认不出的当没有（加字段给默认值，不用换它） */
         const val VERSION = 1L
 
-        /** 照总览的口径算（iPhone 的 GlanceSnapshot.init(_:taken:)）：几台电脑上的同一个账号只留一份（Pages.distinct：留有用量的那一份） */
+        /** 照总览的口径算（iPhone 的 GlanceSnapshot.init(_:taken:)）：几台电脑上的同一个账号只留一份（Pages.overview：和总览留的是同一份） */
         fun of(rows: List<HostedAccount>, taken: Double): GlanceSnapshot =
-            GlanceSnapshot(taken, Pages.distinct(rows.filter { !it.account.isAPI }) { it.account.usage != null }.map { GlanceAccount.of(it, taken) })
+            GlanceSnapshot(taken, Pages.overview(rows.filter { !it.account.isAPI }, taken).map { GlanceAccount.of(it, taken) })
 
         /** 解不开（坏了、版本认不出）是 null：小组件照没配对过的画 */
         fun fromJson(v: Any?): GlanceSnapshot? {

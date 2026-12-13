@@ -19,6 +19,7 @@ import com.cca.remote.model.CostSessionOrder
 import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.DemoTweaks
+import com.cca.remote.model.HostedAccount
 import com.cca.remote.model.Pages
 import com.cca.remote.model.hostStatuses
 import com.cca.remote.model.hostedAccounts
@@ -38,6 +39,7 @@ import com.cca.remote.ui.SharingGroups
 import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UploadedLine
 import com.cca.remote.ui.UsageStats
+import com.cca.remote.ui.accountsElsewhere
 import com.cca.remote.ui.canWhy
 import com.cca.remote.ui.costOrphanNote
 import com.cca.remote.ui.costRemovedNote
@@ -544,6 +546,46 @@ class AccountPagesTest {
         val (studio, air) = state.peers
         assertTrue(Overview.skipped(state.listing(studio), emptyList(), "agy"))
         assertFalse(Overview.skipped(state.listing(air), emptyList(), "claude"))
+    }
+
+    /**
+     * 几台电脑上的同一个账号（账号摘要一样）总览只列一次（Pages.overview）：留那台电脑最近更新过的、在那台电脑上用着的、登录着的、有用量的，
+     * 都一样时留配对在前的电脑的
+     */
+    @Test
+    fun overviewListsEachAccountOnce() {
+        val (studio, air) = state.peers
+        val studioHost = state.listing(studio)?.status ?: throw AssertionError("工作室的 Mac mini 没放上来")
+        val airHost = state.listing(air)?.status ?: throw AssertionError("MacBook Air 没放上来")
+        val work = named("工作")
+        // MacBook Air 也放上来了「工作」（同一个 Team 里的电脑：账号摘要一样），没在那台电脑上用
+        val copy = HostedAccount(air, airHost, work.account.copy(busy = false))
+        fun kept(rows: List<HostedAccount>): HostedAccount {
+            val one = Pages.overview(rows, now)
+            assertEquals(all.size, one.size)
+            return one.single { it.account.name == "工作" }
+        }
+        fun withWork(w: HostedAccount) = all.map { if (it === work) w else it }
+        // 在工作室的 Mac mini 上用着：留它的，在原来的位置，记着几台电脑上都有
+        val first = kept(all + copy)
+        assertEquals(studio.pid, first.peer.pid)
+        assertTrue(first.shared)
+        assertEquals(all.map { it.account.name }, Pages.overview(all + copy, now).map { it.account.name })
+        // 两份一样（都没在用）：留配对在前的那台电脑的，不照谁放上来得晚（卡片不随各台电脑上传换来换去）
+        val idle = work.copy(account = work.account.copy(busy = false))
+        assertEquals(studio.pid, kept(withWork(idle) + copy.copy(host = airHost.copy(age = airHost.age - 60))).peer.pid)
+        // 在 MacBook Air 上用着：留它的
+        assertEquals(air.pid, kept(withWork(idle) + copy.copy(account = copy.account.copy(busy = true))).peer.pid)
+        // 工作室的 Mac mini 三个小时没放上来了（多半关机了）：那一份写着在用也留 MacBook Air 的
+        assertEquals(air.pid, kept(withWork(work.copy(host = studioHost.copy(age = studioHost.age + 3 * 3600))) + copy).peer.pid)
+        // MacBook Air 上没登录：留登录着的那份
+        assertEquals(studio.pid, kept(withWork(idle) + copy.copy(account = copy.account.copy(login = "logged_out"))).peer.pid)
+        // 没有账号摘要的认不出是同一个：照列（「Gemini」没给摘要）
+        val gemini = named("Gemini")
+        assertEquals(2, Pages.overview(all + HostedAccount(studio, studioHost, gemini.account), now).count { it.account.name == "Gemini" })
+        // 别的电脑下面那一句
+        assertEquals("另有 1 个账号已在其他电脑下显示（几台电脑上的同一个账号只显示一次）", Texts.accountsElsewhere(1, false))
+        assertEquals("这台电脑上的 2 个账号已在其他电脑下显示（几台电脑上的同一个账号只显示一次）", Texts.accountsElsewhere(2, true))
     }
 
     /** 工位显示器里滚动的代码每一帧都往上走（每秒 12 点）：2001 年以来的秒数乘 12 有一百亿上下，按 Float 算要隔 85 秒才动一下 */

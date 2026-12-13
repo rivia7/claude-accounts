@@ -68,6 +68,13 @@ fun Texts.census(c: AccountCensus, tool: String): String {
         .joinToString(" · ")
 }
 
+/**
+ * 「总览」一台电脑下面那一句（iPhone 的 Texts.accountsElsewhere）：它放上来的这个工具（这个套餐）的账号里，有几个在别的电脑下面列着
+ * （几台电脑上的同一个账号只列一次，Pages.overview）；only：这台电脑下面一个也没列
+ */
+fun Texts.accountsElsewhere(n: Int, only: Boolean): String =
+    (if (only) "这台电脑上的 $n 个账号" else "另有 $n 个账号") + "已在其他电脑下显示（几台电脑上的同一个账号只显示一次）"
+
 private fun commandPrefix(tool: String): String = if (tool == "codex") "cca codex" else if (tool == "agy") "cca agy" else "cca"
 
 private val shellSpecial: Set<Char> = ("'" + '"' + '\\' + '$' + '`' + "!&|;<>()*?[]{}#~").toSet()

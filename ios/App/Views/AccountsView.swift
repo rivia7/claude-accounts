@@ -2,7 +2,8 @@ import CcaRemoteKit
 import SwiftUI
 
 /// 「总览」（Mac App 的总览，首页）：上面切看哪个工具的账号（Claude、ChatGPT、Antigravity；只有一个工具有账号时不放），可以只看一种
-/// 套餐（AccountShelf，选的记着），下面一句点名；配对过的每台电脑一组，一个账号一张卡片（插画是它此刻的状态：在打字是在用，趴在桌上是
+/// 套餐（AccountShelf，选的记着），下面一句点名；配对过的每台电脑一组，一个账号一张卡片（几台电脑上的同一个账号只列一次：Pages.overview
+/// 挑的那台电脑下面列，别的电脑下面说另有几个；插画是它此刻的状态：在打字是在用，趴在桌上是
 /// 额度用完、显示器上写几点恢复，椅子空着是未登录，灰色的人是登录的不是这个账号），点一张看它的详情。右上角能换成紧凑的样子（一个账号一行，
 /// 不画插画：AccountLayout，选的记着）。只能看，不在这里操作。
 /// 账号的状态和会话列表是同一次查到的（AppModel 15 秒查一次，下拉也查）
@@ -13,7 +14,9 @@ struct AccountsView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date.timeIntervalSince1970
-            let all = model.peers.compactMap { model.status($0) }.flatMap(\.accounts)
+            let listed = Pages.overview(model.hostedAccounts(), now: now)
+            let kept = Set(listed.map(\.ref))
+            let all = listed.map(\.account)
             let shelf = AccountShelf(all, tool: model.accountTool, plan: model.accountPlan, team: model.accountTeam)
             let animate = !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
             ScrollView {
@@ -26,7 +29,7 @@ struct AccountsView: View {
                     if !all.isEmpty { ShelfHeader(shelf: shelf, now: now) }
                     TipCard(id: .office, message: model.accountLayout == .compact ? Self.compactTip : Self.cardsTip)
                     ForEach(model.peers) { p in
-                        MachineAccounts(peer: p, listing: model.listing(p), shelf: shelf, now: now, animate: animate)
+                        MachineAccounts(peer: p, listing: model.listing(p), shelf: shelf, kept: kept, now: now, animate: animate)
                     }
                     Text("电脑上的 cca 每次查询用量后，会把账号状态加密上传，只有这台手机能解密（不含邮箱）。额度用完或恢复时会通知你（可在设置中关闭）。")
                         .font(.footnote)
@@ -226,22 +229,25 @@ private struct PlanFilter: View {
 }
 
 /// 一台电脑：标题行和会话那一页的一样（电脑图标、名字、Team），下面是它放上来的这个工具（这个套餐）的账号，一个一张卡片；
-/// 下面一行说是多久以前放上来的。放上来的账号里一个也不是这个工具（这个套餐）的电脑不列；那台电脑本身有要说的（还在查、取消了配对、
-/// 没问到、还没放、不让看）照样列
+/// 下面一行说是多久以前放上来的。别的电脑下面已经列了的（kept 里没有的：几台电脑上的同一个账号只列一次）不列，说另有几个。
+/// 放上来的账号里一个也不是这个工具（这个套餐）的电脑不列；那台电脑本身有要说的（还在查、取消了配对、没问到、还没放、不让看）照样列
 private struct MachineAccounts: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     let listing: PeerListing?
     let shelf: AccountShelf
+    /// 总览列的那几份（Pages.overview 挑的）
+    let kept: Set<AccountRef>
     let now: Double
     let animate: Bool
 
     /// 放上来超过这么久没更新：那台电脑多半关机了、睡着了（没变的话它半小时放一次）
-    static let oldAfter: Double = 2 * 3600
+    static let oldAfter: Double = Pages.staleAfter
 
     var body: some View {
-        let rows = listing?.status.map { shelf.rows($0.accounts) } ?? []
-        if !Self.skipped(listing, rows: rows, tool: shelf.tool) {
+        let mine = listing?.status.map { shelf.rows($0.accounts) } ?? []
+        let rows = mine.filter { kept.contains(AccountRef(pid: peer.pid, id: $0.id)) }
+        if !Self.skipped(listing, rows: mine, tool: shelf.tool) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     MachineHeader(peer: peer)
@@ -257,7 +263,7 @@ private struct MachineAccounts: View {
                         if let f = l.failure {
                             note(Texts.listFailure(f.code), systemImage: "exclamationmark.triangle", tint: .orange)
                         }
-                        content(l, rows: rows)
+                        content(l, rows: rows, elsewhere: mine.count - rows.count)
                     }
                 } else {
                     HStack(spacing: 8) { ProgressView(); Text("正在查询…").foregroundStyle(.secondary) }.font(.callout)
@@ -323,8 +329,9 @@ private struct MachineAccounts: View {
         }
     }
 
+    /// elsewhere：这台电脑上这个工具（这个套餐）的账号里在别的电脑下面列了的有几个
     @ViewBuilder
-    private func content(_ l: PeerListing, rows: [AccountStatus]) -> some View {
+    private func content(_ l: PeerListing, rows: [AccountStatus], elsewhere: Int) -> some View {
         if let st = l.status {
             if st.off {
                 note("电脑已不允许这台手机接入，账号也不再显示。", systemImage: "hand.raised")
@@ -333,7 +340,9 @@ private struct MachineAccounts: View {
                 note("电脑上没有可以显示的账号（只显示经同一台服务器中转的账号）。", systemImage: "person.crop.circle.badge.questionmark")
             } else {
                 problems(st, tool: shelf.tool)
-                if model.accountLayout == .compact {
+                if rows.isEmpty {
+                    EmptyView()
+                } else if model.accountLayout == .compact {
                     // 紧凑：一块底色上的几行（Mac App 紧凑的总览）
                     VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { i, a in
@@ -348,6 +357,9 @@ private struct MachineAccounts: View {
                             DeskCard(peer: peer, account: a, now: now, animate: animate)
                         }
                     }
+                }
+                if elsewhere > 0 {
+                    Text(Texts.accountsElsewhere(elsewhere, only: rows.isEmpty)).font(.footnote).foregroundStyle(.secondary)
                 }
                 if st.more > 0 {
                     Text("另有 \(st.more) 个账号未显示（每台电脑最多显示 \(HostStatus.maxAccounts) 个）")

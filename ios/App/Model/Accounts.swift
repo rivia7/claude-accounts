@@ -63,12 +63,16 @@ struct AccountMood: Equatable {
 
     var nearLimit: Bool { flags.contains(.nearLimit) }
 
-    init(_ a: AccountStatus, now: Double) {
-        busy = a.busy
-        let login: AccountTrouble? = a.login == "logged_out" ? .loggedOut
+    /// 登录的问题（没登录、登错号、登录失效）：有的话挡住别的一切。总览挑几台电脑上的同一个账号留哪份时也看它（Pages.overview）
+    static func loginTrouble(_ a: AccountStatus) -> AccountTrouble? {
+        a.login == "logged_out" ? .loggedOut
             : a.login == "email_mismatch" ? .wrongAccount
             : a.usage?.errorCode == "auth" ? .expired : nil
-        if let login {
+    }
+
+    init(_ a: AccountStatus, now: Double) {
+        busy = a.busy
+        if let login = Self.loginTrouble(a) {
             trouble = login
             flags = []
             outdatedPlan = nil
