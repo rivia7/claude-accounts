@@ -547,7 +547,7 @@ fn gui_account(
     let weeks = if api || !tool.has_usage || tool.kind == Kind::Agy { None } else { usage_weeks_view(k, now, cached.as_ref())? };
     let group_weeks =
         if !api && tool.has_usage && tool.kind == Kind::Agy { usage_weeks_groups_view(k, now, cached.as_ref())? } else { None };
-    let can_cost = env.cost.on && tool.has_cost; // 折合金额（PROTOCOL 2.2 的 cost；第三方 API 账号也有，只有这台设备的）
+    let can_cost = env.cost.on && tool.has_cost; // 折合金额（PROTOCOL 2.2 的 cost；第三方 API 账号也有）
     let lower = e.to_lowercase();
     // Team 的配置里的官方账号：节点被它固定
     let pinned = mapped(pm, k, v);
@@ -556,6 +556,8 @@ fn gui_account(
     if let Some(kind) = hub {
         env.counts.push(kind);
     }
+    // 折合金额另外：第三方 API 账号经这台设备的第一个 Team 同步（4.0.25 起，cost.rs 的 COST_INDEX；设备统计、记下的 API key 照旧不同步）
+    let cost_hub = if api { env.hubs.first().map(|h| h.kind) } else { hub };
     let plan_shown = plan.as_deref().filter(|p| !p.is_empty() && *p != "—");
     let can = Dict::new();
     for x in ["app", "web", "usage", "check", "cli"] {
@@ -591,7 +593,7 @@ fn gui_account(
     let share = hub.is_some() && matches!(tool.kind, Kind::Claude | Kind::Codex);
     let share_err =
         env.key_errors.iter().find(|(kind, _)| Some(*kind) == hub).and_then(|(_, e)| e.as_deref()).map_or(V::None, V::from);
-    let cost = if can_cost { env.cost.account(tool, k, weeks.as_ref(), hub) } else { V::None };
+    let cost = if can_cost { env.cost.account(tool, k, weeks.as_ref(), cost_hub) } else { V::None };
     let node = node_of(v);
     let d = dict! {
         "key" => k, "id" => acct_id(k, tool), "alias" => a, "email" => e.as_str(), "name" => name_of(k), "label" => label_of(k),

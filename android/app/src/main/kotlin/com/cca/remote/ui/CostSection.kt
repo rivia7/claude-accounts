@@ -33,7 +33,7 @@ import com.cca.remote.model.CostScopeOption
 import com.cca.remote.model.costScopeShownFor
 
 /**
- * peer：账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步；第三方 API 账号只在那台电脑上统计）
+ * peer：账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步；第三方 API 账号 cca 4.0.25 起也同步）
  */
 @Composable
 fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: HostStatus?, now: Double, peer: Peer) {
@@ -50,7 +50,7 @@ fun CostSection(model: AppModel, state: AppState, account: AccountStatus, host: 
                 "刷新", "刷新中…", Glyph.Refresh,
                 busy = state.managingOp(manage) == ManageOp.Cost,
                 blocked = state.manageBlocked(manage),
-                hint = if (account.isAPI) "请电脑立即统计（第三方 API 账号只在那台电脑上统计）" else "请电脑立即统计，并与这个账号的其他设备同步",
+                hint = "请电脑立即统计，并与这个账号的其他设备同步",
                 compact = compact,
             ) { model.manage(ManageOp.Cost, manage) }
         }

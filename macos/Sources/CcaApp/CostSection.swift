@@ -383,7 +383,7 @@ struct CostSection: View {
         }
         SectionAction(model.costRefreshing ? "刷新中…" : "刷新", systemImage: "arrow.clockwise") { model.refreshCost() }
             .disabled(model.costRefreshing)
-            .help(account.isAPI ? "立即统计（第三方 API 账号只在这台设备上统计）" : "立即统计，并与这个账号的其他设备同步")
+            .help("立即统计，并与这个账号的其他设备同步")
     }
 
     // MARK: 内容

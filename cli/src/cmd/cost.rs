@@ -17,6 +17,9 @@
 //! 都看得到各台设备的；服务器没有盐，解不开）；3.6.5 及以前的还带着登录身份（和共享 API key 一样），这台设备登录着时照样解得开。
 //! 从 Team 里移除了的设备传的，服务器删掉（以前的服务器还回来、标着 revoked 的不要）。agy 账号的那一份还带着这台设备的状态栏
 //! 记下的套餐（pl；agy 1.5 的登录信息里没有套餐），别的设备拿去显示（plan_take）。
+//! 第三方 API 账号（4.0.25 起）经这台设备的第一个 Team（它的会话也走那一个：relay::home_hub）交换：账号摘要照 api.<账号目录名> 算，
+//! 别的设备上名字一样（账号目录名一样）的算同一个账号；每台设备在那个 Team 上另传一份清单（COST_INDEX：它的哪几个第三方 API 账号
+//! 最近有用量），别的设备照清单去取它们没有的那几个（cost_listed），算进不在列表里的账号。
 //! 统计在后台进程里做（cca _cost-sync：会话结束、cca usage、cca devices、上报进程里，最多 COST_EVERY 一次；App 定时跑
 //! cca cost sync --json），_gui state 只读统计好的（cost/local.json、remote.json、sync.json）。config.json 的 "cost": false 关掉
 
@@ -113,6 +116,14 @@ pub const COST_LABEL_V1: &str = "cca-cost-v1";
 /// 里的键是 COST_ORPHAN_SLOT
 pub const COST_ORPHAN: &str = "cca-cost-orphan";
 const COST_ORPHAN_SLOT: &str = "orphan";
+/// 第三方 API 账号的清单（4.0.25 起）：每台设备在它的第一个 Team 上传一份（cost_hub 的 home），明文和账号的一样、h 是空的，多一项
+/// api：它的哪几个第三方 API 账号最近 COST_PUBLISH 里有用量（`工具:api.<账号目录名>`，最多 COST_INDEX_MAX 个）。账号摘要是
+/// presence_aid(盐, COST_INDEX, "")（和账号的、COST_ORPHAN 的碰不上）。服务器只按账号摘要给，别的设备要先知道有哪几个才问得到：
+/// 取到的各台设备的清单记在 remote.json 的 COST_INDEX_SLOT 里，下一轮照它问（cost_listed）
+pub const COST_INDEX: &str = "cca-cost-api";
+const COST_INDEX_SLOT: &str = "api";
+/// 清单里最多列几个第三方 API 账号（这台设备照它问的也最多这么多个）
+const COST_INDEX_MAX: usize = 64;
 /// 别的设备传来的按模型分的小时数据：一个小时最多这么多个模型（多了这一项整个不要）
 const COST_MODELS_HOUR: usize = 64;
 /// 明文补齐到这么长的整数倍
@@ -527,7 +538,7 @@ fn cost_fresh() -> Dict {
 
 /// 第三方 API 账号的身份是 `claude:api.<账号目录名>`、`codex:api.<账号目录名>`（API_WHO 接着账号目录名：照账号表里的 id 起，改别名
 /// 不变）。会话记录里没有第三方 API 账号的信息，靠 cca 启动它时记下的会话认出是它（Marks）；身份里就写着是哪个账号，不经 who
-/// （身份 → 邮箱）。只在这台设备上统计：不经 Team 同步（它不是 Team 给的）
+/// （身份 → 邮箱）。4.0.25 起经这台设备的第一个 Team 同步（COST_INDEX）：别的设备上名字一样的（账号目录名一样）算同一个账号
 pub const API_WHO: &str = "api.";
 
 /// 身份 ident 是第三方 API 账号的：身份里 `工具:` 后面那一截（api.<账号目录名>），不是是 None
@@ -2767,6 +2778,12 @@ fn cost_doc(d: &V, now: f64) -> Option<Dict> {
     if let Some((n, at)) = cost_plan_ok(d.get("pl"), now) {
         out.set("pl", dict! { "n" => n, "at" => at });
     }
+    if let Some(api) = d.list("api") {
+        // 第三方 API 账号的清单（COST_INDEX）：认得出的那几个
+        let slots: Vec<V> =
+            api.items().into_iter().filter(|s| s.as_str().is_some_and(index_slot_ok)).take(COST_INDEX_MAX).collect();
+        out.set("api", slots);
+    }
     Some(out)
 }
 
@@ -2883,10 +2900,10 @@ fn orphan_content(local: &Dict) -> (Dict, Dict, Vec<String>) {
     (h, hm, um)
 }
 
-/// 要同步的账号：(工具, 邮箱小写, slot（工具名:邮箱，sync.json、remote.json 里的键）, 账号摘要, 密钥（Team 共用的），
-/// 3.6.5 及以前的密钥（这台设备登录着这个账号时才有：还没升级的设备传的靠它解；有它也说明登录着）, 账号目录（agy 的套餐记在里面）)。
-/// 认不出是哪个账号的那一份（cost_orphan_item）也是一项：工具是 None，邮箱、账号目录是空的，slot 是 COST_ORPHAN_SLOT。
-/// former：以前同步过、现在不在账号表里的账号（cost_former）：只取别的设备传的，不传自己的
+/// 要同步的账号：(工具, 邮箱小写（第三方 API 账号是 api.<账号目录名>）, slot（工具名:邮箱，sync.json、remote.json 里的键）, 账号摘要,
+/// 密钥（Team 共用的），3.6.5 及以前的密钥（这台设备登录着这个账号时才有：还没升级的设备传的靠它解；有它也说明登录着）,
+/// 账号目录（agy 的套餐记在里面）, 是哪一种)。认不出是哪个账号的那一份（cost_orphan_item）、第三方 API 账号的清单（cost_index_item）
+/// 也是一项：工具是 None，邮箱、账号目录是空的，slot 是 COST_ORPHAN_SLOT、COST_INDEX_SLOT
 struct Item {
     tool: Option<&'static Tool>,
     email: String,
@@ -2895,7 +2912,21 @@ struct Item {
     keys: Keys,
     keys_v1: Option<Keys>,
     dir: String,
-    former: bool,
+    role: Role,
+}
+
+/// Item 是哪一种
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    /// 这台设备的账号（Team 给的官方账号，第一个 Team 上的第三方 API 账号）：取别的设备传的，传自己的那一份
+    Own,
+    /// 认不出是哪个账号的那一份（COST_ORPHAN）
+    Orphan,
+    /// 第三方 API 账号的清单（COST_INDEX）：取别的设备的，传这台设备的
+    Index,
+    /// 只取别的设备传的、不传自己的：以前同步过、现在不在账号表里的（cost_former：别的设备都没有最近 COST_PUBLISH 里的了就不再问），
+    /// 别的设备的清单里列着、这台设备没有的第三方 API 账号（cost_listed：listed 是 true，清单里列着就一直问）
+    Take { listed: bool },
 }
 
 impl Item {
@@ -2934,7 +2965,7 @@ fn cost_items(hub: &Hub) -> R<Option<Vec<Item>>> {
             keys_v1: ident.map(|i| keyshare_keys(&salt, tool.name, &email, &i, COST_LABEL_V1)).transpose()?,
             email,
             dir,
-            former: false,
+            role: Role::Own,
         });
     }
     Ok(Some(out))
@@ -2943,15 +2974,16 @@ fn cost_items(hub: &Hub) -> R<Option<Vec<Item>>> {
 /// 以前经这台服务器同步过、现在不在账号表里的账号（删掉的、Team 不再给收起来的：cca 接入过的）：sync.json 的 acc 里还记着它（只有
 /// 账号表里的账号进过那里），这个工具的账号表里没有这个邮箱（还在账号表里、改经别的服务器同步或者只在这台设备上的不算：照账号表的看）。
 /// 这台设备只取别的设备传的（CostView::removed 算进不在账号表里的账号、算进合计），不传自己的；别的设备都没有最近 COST_PUBLISH 里的了，
-/// cost_round 把它从 sync.json、remote.json 里去掉，不再问。items 是这一轮在账号表里的那几个（cost_items）
-fn cost_former(hub: &Hub, st: &Dict, items: &[Item]) -> R<Vec<Item>> {
+/// cost_round 把它从 sync.json、remote.json 里去掉，不再问。skip 是这一轮另有一项的（cost_items、cost_api_items 的，别的设备的清单里
+/// 列着的：cost_listed）
+fn cost_former(hub: &Hub, st: &Dict, skip: &[String]) -> R<Vec<Item>> {
     let mut out = Vec::new();
     let Some(acc) = st.dict("acc") else { return Ok(out) };
     let salt = hub.salt();
     let mut tables: Vec<(&'static str, Vec<String>)> = Vec::new();
     for slot in acc.keys() {
         let (name, _, email) = text::partition(&slot, ":");
-        if *slot == *COST_ORPHAN_SLOT || items.iter().any(|x| *x.slot == *slot) || acc.dict(&slot).is_none() {
+        if *slot == *COST_ORPHAN_SLOT || skip.iter().any(|s| s.as_str() == &*slot) || acc.dict(&slot).is_none() {
             continue;
         }
         let Some(tool) = crate::core::tool::tools().iter().find(|t_| t_.name == name && t_.has_cost) else { continue };
@@ -2977,10 +3009,95 @@ fn cost_former(hub: &Hub, st: &Dict, items: &[Item]) -> R<Vec<Item>> {
             keys: team_keys(&salt, COST_LABEL)?,
             keys_v1: None,
             dir: String::new(),
-            former: true,
+            role: Role::Take { listed: false },
         });
     }
     Ok(out)
+}
+
+/// 这台设备的第三方 API 账号（4.0.25 起经这台设备的第一个 Team 同步，见 COST_INDEX）：has_cost 的工具的账号表里第三方 API 的那几个，
+/// 邮箱的位置是 api.<账号目录名>（API_WHO：和统计时记的身份一样），账号摘要照它算。别的设备上名字一样（账号目录名一样：第三方 API
+/// 账号的目录照新增时的别名起，改别名不变）的算同一个账号。读不了的账号表当作没有
+fn cost_api_items(hub: &Hub) -> R<Vec<Item>> {
+    let salt = hub.salt();
+    let mut out = Vec::new();
+    for tool in crate::core::tool::tools().iter().filter(|t_| t_.has_cost) {
+        let Some(table) = load_quiet(&tool.table).and_then(|t_| t_.as_dict()) else { continue };
+        tool.set_ids(&table); // 第三方 API 账号的目录按它的 id 起名
+        for (k, v) in table.items() {
+            if !is_api(&v) {
+                continue;
+            }
+            let who = format!("{API_WHO}{}", acct_id(&k, tool));
+            out.push(Item {
+                tool: Some(tool),
+                slot: format!("{}:{who}", tool.name),
+                aid: presence_aid(&salt, tool.name, &who)?,
+                keys: team_keys(&salt, COST_LABEL)?,
+                keys_v1: None,
+                email: who,
+                dir: String::new(),
+                role: Role::Own,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 清单里的一项（`工具:api.<账号目录名>`）认不认：有折合金额的工具，账号目录名是 ident 起的那种（小写字母、数字、-）
+fn index_slot_ok(s: &str) -> bool {
+    let (name, _, who) = text::partition(s, ":");
+    crate::core::tool::tools().iter().any(|t_| t_.has_cost && t_.name == name)
+        && who.strip_prefix(API_WHO).is_some_and(|d| re!(r"^[a-z0-9][a-z0-9-]{0,63}$").fullmatch(d).is_some())
+}
+
+/// 别的设备的清单（上一轮取到的：remote.json 里 COST_INDEX_SLOT 那一项，各台设备的 api）里列着、items 里没有（不是这台设备自己的）的
+/// 第三方 API 账号的 slot：照出现的先后、不重复，最多 COST_INDEX_MAX 个。新列进清单的下一轮才问（晚一轮：COST_SYNC_EVERY）
+fn cost_listed(rem: &Dict, items: &[Item]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(idx) = rem.dict("acc").and_then(|a| a.dict(COST_INDEX_SLOT)) else { return out };
+    for (_, e) in idx.items() {
+        let Some(api) = e.as_dict().and_then(|e| e.list("api")) else { continue };
+        for s in api.items() {
+            let Some(s) = s.as_str().filter(|s| index_slot_ok(s)) else { continue };
+            if out.len() < COST_INDEX_MAX && !out.iter().any(|x| x == s) && !items.iter().any(|x| x.slot == s) {
+                out.push(s.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// 别的设备的清单里列着的这个第三方 API 账号（cost_listed 给的 slot）：只取别的设备传的。工具认不出是 None
+fn cost_listed_item(hub: &Hub, slot: &str) -> R<Option<Item>> {
+    let (name, _, who) = text::partition(slot, ":");
+    let Some(tool) = crate::core::tool::tools().iter().find(|t_| t_.name == name && t_.has_cost) else { return Ok(None) };
+    let salt = hub.salt();
+    Ok(Some(Item {
+        tool: Some(tool),
+        email: who.to_string(),
+        slot: slot.to_string(),
+        aid: presence_aid(&salt, tool.name, who)?,
+        keys: team_keys(&salt, COST_LABEL)?,
+        keys_v1: None,
+        dir: String::new(),
+        role: Role::Take { listed: true },
+    }))
+}
+
+/// 第三方 API 账号的清单（COST_INDEX）：密钥是 Team 共用的那一把
+fn cost_index_item(hub: &Hub) -> R<Item> {
+    let salt = hub.salt();
+    Ok(Item {
+        tool: None,
+        email: String::new(),
+        slot: COST_INDEX_SLOT.to_string(),
+        aid: presence_aid(&salt, COST_INDEX, "")?,
+        keys: team_keys(&salt, COST_LABEL)?,
+        keys_v1: None,
+        dir: String::new(),
+        role: Role::Index,
+    })
 }
 
 /// 认不出是哪个账号的那一份（COST_ORPHAN）：跟着这台服务器的账号一起同步，密钥是 Team 共用的那一把
@@ -2994,7 +3111,7 @@ fn cost_orphan_item(hub: &Hub) -> R<Item> {
         keys: team_keys(&salt, COST_LABEL)?,
         keys_v1: None,
         dir: String::new(),
-        former: false,
+        role: Role::Orphan,
     })
 }
 
@@ -3003,8 +3120,9 @@ fn cost_orphan_item(hub: &Hub) -> R<Item> {
 /// 那一台给过，3.6.0 起不会有），"hubs" 是各台的（多一项 "kind"、"team"）
 fn cost_sync(force: bool) -> R<Dict> {
     let mut per: Vec<(HubKind, Dict)> = Vec::new();
-    for hub in hubs()? {
-        per.push((hub.kind, cost_hub(&hub, force)?));
+    // 第一台（加入的第一个 Team）另同步第三方 API 账号
+    for (i, hub) in hubs()?.iter().enumerate() {
+        per.push((hub.kind, cost_hub(hub, i == 0, force)?));
     }
     let rank = |r: &Dict| ["error", "waiting", "ok"].iter().position(|x| r.str("state").as_deref() == Some(*x)).unwrap_or(3);
     let out = match per.iter().min_by_key(|(_, r)| rank(r)) {
@@ -3023,9 +3141,9 @@ fn cost_sync(force: bool) -> R<Dict> {
     Ok(out)
 }
 
-/// 和一台服务器交换走它的那些账号的（见上面这一节的说明；状态在这台的 sync.json、remote.json 里）。force 以外最多 COST_SYNC_EVERY
-/// 一次。返回 {"state", "message", "checked_epoch"}
-fn cost_hub(hub: &Hub, force: bool) -> R<Dict> {
+/// 和一台服务器交换走它的那些账号的（见上面这一节的说明；状态在这台的 sync.json、remote.json 里）。home：它是这台设备的第一个 Team
+/// 的（第三方 API 账号、它们的清单经它同步）。force 以外最多 COST_SYNC_EVERY 一次。返回 {"state", "message", "checked_epoch"}
+fn cost_hub(hub: &Hub, home: bool, force: bool) -> R<Dict> {
     let (sync_file, remote_file) = (hub.file("sync.json"), hub.file("remote.json"));
     let st = Some(cost_json(&sync_file)).filter(|s| !s.is_empty()).unwrap_or_else(|| dict! { "v" => 1 });
     let res = |state: &str, msg: Option<V>| -> Dict {
@@ -3046,7 +3164,18 @@ fn cost_hub(hub: &Hub, force: bool) -> R<Dict> {
         return Ok(res(state, if bad { st.get("error") } else { None }));
     }
     let Some(mut items) = cost_items(hub)? else { return Ok(res("error", Some(V::from("读不了账号表")))) };
-    let former = cost_former(hub, &st, &items)?;
+    let given = !items.is_empty();
+    if home {
+        items.extend(cost_api_items(hub)?);
+    }
+    let rem = Some(cost_json(&remote_file)).filter(|r| !r.is_empty()).unwrap_or_else(|| dict! { "v" => 1, "acc" => Dict::new() });
+    if rem.dict("acc").is_none() {
+        rem.set("acc", Dict::new());
+    }
+    // 别的设备的清单里列着、这台设备没有的第三方 API 账号：跟着这一轮一起问（这一轮另有要同步的才有这一轮）
+    let listed = if home { cost_listed(&rem, &items) } else { Vec::new() };
+    let skip: Vec<String> = items.iter().map(|x| x.slot.clone()).chain(listed.iter().cloned()).collect();
+    let former = cost_former(hub, &st, &skip)?;
     if items.is_empty() && former.is_empty() {
         // 没有要同步的账号了（Team 不再给、移走了）：上次没同步成的原因不再算数（不然 config.hubs 一直说没同步成）
         if st.str("state").as_deref() == Some("error") {
@@ -3057,13 +3186,15 @@ fn cost_hub(hub: &Hub, force: bool) -> R<Dict> {
         return Ok(res("skipped", None));
     }
     // 认不出是哪个账号的那一份：Team 给了这台设备账号时才传（各个这样的 Team 各传一份，别的设备按机器的标识认成一台）
-    if !items.is_empty() {
+    if given {
         items.push(cost_orphan_item(hub)?);
     }
     items.extend(former);
-    let rem = Some(cost_json(&remote_file)).filter(|r| !r.is_empty()).unwrap_or_else(|| dict! { "v" => 1, "acc" => Dict::new() });
-    if rem.dict("acc").is_none() {
-        rem.set("acc", Dict::new());
+    if home {
+        for slot in &listed {
+            items.extend(cost_listed_item(hub, slot)?);
+        }
+        items.push(cost_index_item(hub)?); // 最后一项：cost_round 先看过这台设备的第三方 API 账号哪几个有用量
     }
     let old_rem = V::Dict(rem.clone()).deepcopy();
     st.set("at", now);
@@ -3116,6 +3247,8 @@ fn cost_round(cfg: &Dict, items: &[Item], local: &Dict, st: &Dict, rem: &Dict, n
     let mut sent: Vec<(String, V, String)> = Vec::new();
     // 不再问的（以前同步过、别的设备都没有最近的了）
     let mut gone: Vec<&str> = Vec::new();
+    // 这台设备最近有用量的第三方 API 账号（清单那一项传的：它在最后）
+    let mut api_used: Vec<V> = Vec::new();
     for x in items {
         let a = sub_dict(&accs, &x.slot);
         let last = match racc.get(&x.slot).filter(|o| o.truthy()) {
@@ -3124,13 +3257,16 @@ fn cost_round(cfg: &Dict, items: &[Item], local: &Dict, st: &Dict, rem: &Dict, n
             Some(other) => panic!("AttributeError: remote.json 里 {} 那一项是 {}", x.slot, other.py_repr()),
         };
         let (new, mine) = cost_take(cfg, cost.get(&x.aid), x, &last, now)?;
-        if x.former {
-            // 以前同步过、现在不在账号表里的（cost_former）：只留别的设备传的，不传自己的；别的设备都没有最近 COST_PUBLISH 里的了就不再问
-            if cost_recent(&new, now) {
+        if let Role::Take { listed } = x.role {
+            // 只留别的设备传的，不传自己的：以前同步过、现在不在账号表里的（cost_former）别的设备都没有最近 COST_PUBLISH 里的了就不再问；
+            // 别的设备的清单里列着的（cost_listed）列着就一直问
+            if !new.is_empty() && (listed || cost_recent(&new, now)) {
                 racc.set(x.slot.as_str(), new);
             } else {
                 racc.pop(&x.slot);
-                gone.push(&x.slot);
+                if !listed {
+                    gone.push(&x.slot);
+                }
             }
             continue;
         }
@@ -3143,38 +3279,51 @@ fn cost_round(cfg: &Dict, items: &[Item], local: &Dict, st: &Dict, rem: &Dict, n
         } else {
             racc.set(x.slot.as_str(), new);
         }
-        a.set("missing", cost_missing_view(missing.get(&x.aid), now));
-        let (h, hm, um) = match x.tool {
-            Some(tool) => cost_content(local, tool, &x.email),
-            None => orphan_content(local),
-        };
-        // agy 账号：这台设备自己的状态栏记下的套餐跟着这一份传（明文的 pl），Team 里别的设备拿去显示
-        let pl = if agy_item { agy_plan_own(&x.dir, &x.email) } else { None };
-        if x.tool.is_some() && h.is_empty() && x.keys_v1.is_none() && pl.is_none() {
-            // 自己的那一份只传用过（有记录）、登录着的账号，和记下了套餐的 agy 账号：没用过的传上去是空的，3.7.4 及以前的设备的
-            // 账号页里会多出一台金额是 0 的（带着这台设备的诊断）；服务器给每台设备存的账号也有上限（COST_SLOTS）。认不出是谁的
-            // 那一份空的也传：别的设备据此分得清这台设备没有认不出的用量，还是 cca 太旧、不传
-            continue;
-        }
-        let recent = |rows: &Dict| -> Dict {
-            let out = Dict::new();
-            for (k, v) in rows.items() {
-                if hour_of(&k) >= now - COST_PUBLISH {
-                    out.set(k, v);
-                }
+        let doc = if x.role == Role::Index {
+            // 这台设备的清单：没有要列的、也没传过（别的设备那里没有这台以前的清单）就不传；列空了的传一份空的
+            if api_used.is_empty() && !a.has("up_at") {
+                continue;
             }
-            out
+            dict! { "h" => Dict::new(), "um" => V::List(List::new()), "api" => V::List(List::from_vec(api_used.clone())) }
+        } else {
+            a.set("missing", cost_missing_view(missing.get(&x.aid), now));
+            let (h, hm, um) = match x.tool {
+                Some(tool) => cost_content(local, tool, &x.email),
+                None => orphan_content(local),
+            };
+            // agy 账号：这台设备自己的状态栏记下的套餐跟着这一份传（明文的 pl），Team 里别的设备拿去显示
+            let pl = if agy_item { agy_plan_own(&x.dir, &x.email) } else { None };
+            if x.tool.is_some() && h.is_empty() && x.keys_v1.is_none() && pl.is_none() {
+                // 自己的那一份只传用过（有记录）、登录着的账号，和记下了套餐的 agy 账号：没用过的传上去是空的，3.7.4 及以前的设备的
+                // 账号页里会多出一台金额是 0 的（带着这台设备的诊断）；服务器给每台设备存的账号也有上限（COST_SLOTS）。认不出是谁的
+                // 那一份空的也传：别的设备据此分得清这台设备没有认不出的用量，还是 cca 太旧、不传
+                continue;
+            }
+            let recent = |rows: &Dict| -> Dict {
+                let out = Dict::new();
+                for (k, v) in rows.items() {
+                    if hour_of(&k) >= now - COST_PUBLISH {
+                        out.set(k, v);
+                    }
+                }
+                out
+            };
+            let h = recent(&h);
+            if x.email.starts_with(API_WHO) && !h.is_empty() && api_used.len() < COST_INDEX_MAX {
+                api_used.push(V::from(x.slot.as_str()));
+            }
+            let doc = dict! {
+                "h" => h, "hm" => recent(&hm), "um" => V::List(List::from_vec(um.iter().map(|m| V::from(m.as_str())).collect())),
+                "dg" => cost_dg(local, now),
+            };
+            if let Some(dv) = &dv {
+                doc.set("dv", dv.as_str()); // 这台机器（别的设备据此把它在两台服务器上的认成一台）
+            }
+            if let Some((n, at)) = &pl {
+                doc.set("pl", dict! { "n" => n.as_str(), "at" => *at });
+            }
+            doc
         };
-        let doc = dict! {
-            "h" => recent(&h), "hm" => recent(&hm), "um" => V::List(List::from_vec(um.iter().map(|m| V::from(m.as_str())).collect())),
-            "dg" => cost_dg(local, now),
-        };
-        if let Some(dv) = &dv {
-            doc.set("dv", dv.as_str()); // 这台机器（别的设备据此把它在两台服务器上的认成一台）
-        }
-        if let Some((n, at)) = &pl {
-            doc.set("pl", dict! { "n" => n.as_str(), "at" => *at });
-        }
         // 内容的摘要（没变就不重传）带着标签：换了密钥以后（3.6.6 起是 Team 共用的）重传一次，没登录的设备也解得开了
         let body = json::dumps(&V::Dict(doc.clone()), json::Fmt::new().compact().sort_keys());
         let s = sha256_hex(format!("{COST_LABEL}\0{body}"))[..16].to_string();
@@ -4253,8 +4402,8 @@ impl CostView {
         (out, ums)
     }
 
-    /// 账号的 cost（PROTOCOL 2.2）；没有任何记录是 None。kind：这个账号经哪台服务器同步（不经服务器是 None；第三方 API 账号总是 None：
-    /// 只有这台设备的）。各项的百万分之一美元另记进 self.accounts（cost_total 用）
+    /// 账号的 cost（PROTOCOL 2.2）；没有任何记录是 None。kind：这个账号经哪台服务器同步（不经服务器是 None；第三方 API 账号是这台设备的
+    /// 第一个 Team 的：gui.rs 给的）。各项的百万分之一美元另记进 self.accounts（cost_total 用）
     pub fn account(&mut self, tool: &'static Tool, k: &str, weeks_view: Option<&Dict>, kind: Option<HubKind>) -> V {
         let mut email = parse_key(k).1.to_lowercase();
         if email.is_empty() {
@@ -4704,8 +4853,9 @@ impl CostView {
                     let emails: Vec<V> = r.emails.iter().map(|e| V::from(e.as_str())).collect();
                     let e = dict! { "tool" => r.tool, "emails" => emails, "accounts" => r.accounts, "cost" => r.view.clone() };
                     // 只有这台设备的那一份、按账号分开的几份（removed_each：只在给手机的那一份里，不在 _gui state 里）：一份是
-                    // {"email"（第三方 API 账号没有邮箱，是 null）, "accounts": 1, "hub": 经哪个 Team 同步过（Team 的编号；没有是 null）,
-                    // "cost": 这台设备的（没用过是 null），"others": [{"id", "name", "stale", "cost"}…]}
+                    // {"email"（第三方 API 账号没有邮箱，是 null）, "who"（只有第三方 API 账号有：api.<账号目录名>，手机那一份照它算账号摘要）,
+                    // "accounts": 1, "hub": 经哪个 Team 同步过（Team 的编号；没有是 null）, "cost": 这台设备的（没用过是 null），
+                    // "others": [{"id", "name", "stale", "cost"}…]}
                     if self.removed_each {
                         e.set("mine", r.mine.clone().map_or(V::None, V::Dict));
                         let each: Vec<V> = r
@@ -4721,10 +4871,15 @@ impl CostView {
                                     })
                                     .collect();
                                 let mine = p.mine.clone().map_or(V::None, V::Dict);
-                                let email = if p.email.starts_with(API_WHO) { V::None } else { V::from(p.email.as_str()) };
-                                V::Dict(dict! {
+                                let api = p.email.starts_with(API_WHO);
+                                let email = if api { V::None } else { V::from(p.email.as_str()) };
+                                let d = dict! {
                                     "email" => email, "accounts" => 1, "hub" => hub, "cost" => mine, "others" => others,
-                                })
+                                };
+                                if api {
+                                    d.set("who", p.email.as_str());
+                                }
+                                V::Dict(d)
                             })
                             .collect();
                         e.set("each", each);

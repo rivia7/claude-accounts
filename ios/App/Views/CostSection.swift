@@ -11,7 +11,7 @@ struct CostSection: View {
     let account: AccountStatus
     let host: HostStatus?
     let now: Double
-    /// 账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步；第三方 API 账号只在那台电脑上统计）
+    /// 账号在哪台电脑上：那台电脑让这台手机远程管理时标题右边是「刷新」（Mac App 的同一个：立即统计，并与这个账号的其他设备同步；第三方 API 账号 cca 4.0.25 起也同步）
     var peer: Peer?
     @State private var picked: Double?
 
@@ -93,7 +93,7 @@ struct CostSection: View {
         if let peer, model.manageable(peer) {
             ManageAction(title: "刷新", busyTitle: "刷新中…", systemImage: "arrow.clockwise", busy: model.managingOp(on: peer) == .cost,
                          blocked: model.manageBlocked(peer),
-                         hint: account.isAPI ? "请电脑立即统计（第三方 API 账号只在那台电脑上统计）" : "请电脑立即统计，并与这个账号的其他设备同步",
+                         hint: "请电脑立即统计，并与这个账号的其他设备同步",
                          compact: compact) {
                 model.manage(.cost, on: peer)
             }

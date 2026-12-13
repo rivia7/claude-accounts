@@ -837,7 +837,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - 一个账号：`{"id","aid"?,"tool","name","kind","login","plan","tier","busy","app"?,"cli"?,"since"?,"usd"?,"usd_n"?,"ss"?,"color"?,"badge"?,"net","why"?,"model"?,"team"?,"port"?,"usage","weeks","cost"?,"team_aliases"?,"tz"?,"dropped"?,"fp"?,"fp_can"?,"fp_why"?,"fpb"?}`
   - `id`：这个配对里的账号编号，`usage_tag(P, "acct\0" 工具 "\0" 账号目录名)`（`usage_tag(P, x)` 是 `hex(HMAC(P, "cca-remote/v1/usage\0" x))` 的前 16 个字符）：
     换别名不变，别的配对、服务器认不出是哪个账号。`aid`：会话的说明里的同一个账号摘要（这个 Team 的盐、账号表的键，`far::aid_of`），手机照它把会话
-    放到账号下面
+    放到账号下面；第三方 API 账号（4.0.25 起）的是 `presence_aid(第一个 Team 的盐, 工具, "api." 账号目录名)`（`api_aids`：和它的折合金额经 Team 同步时的一样，
+    会话的说明里没有；关了设备统计时不带），它们也只经第一个 Team 配对（`relay::session_hub`）
   - `name`：别名（没起别名的是邮箱 @ 前面那一截，`far::short_name`）；不给邮箱、账号表的键
   - `kind`、`login`、`plan`、`tier`（`plan_tier`）照 `_gui state`；`busy`：这台电脑上在用（App 或者命令行）；`color`、`badge`：启动器图标的颜色和字
   - `usage`（没有是 null）：用量条目（PROTOCOL 3.1）里手机要的：`source`、`fetched_epoch`、`stale`、`error_code`（只给原因码：说明里有端口号这些）、
@@ -912,7 +913,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   （3.9.7 及以前这时不带 `orphan`）；
   `removed`（3.9.8 起，`removed_doc`）：这台电脑上不在账号表里的账号（PROTOCOL 2.2 的 `cost_total.removed`）的用量，`[{"tool", "n", "aid"?, "cost"?, "others"?}]`。
   这个配对有 Team 的盐、一个工具认得出邮箱的不超过 6 个（`COST_REMOVED`）时一个账号一项：`aid` 是账号摘要（`presence_aid`，和账号那一行的
-  `aid` 同一种；不放邮箱）：经 Team 同步过的账号用那个 Team 的盐（3.9.13 起，`removed_cost` 照 `each[].hub` 认，`cost_meta_with` 的 `salt_of`：经哪个配对
+  `aid` 同一种；不放邮箱；第三方 API 账号照 `removed_each` 的 `who` 算，4.0.25 起）：经 Team 同步过的账号用那个 Team 的盐（3.9.13 起，`removed_cost` 照 `each[].hub` 认，`cost_meta_with` 的 `salt_of`：经哪个配对
   放上来都一样，和列着它的电脑经那个 Team 给的那一行对得上），别的用这个配对的 Team 的盐，`n` 是 1（3.9.8～3.9.12 还有记不出邮箱的那几个身份并成的一项：
   没有 `aid`，`n` 是几个）；不然一个工具一项（没有 `aid`，`n` 是这台电脑用过的几个账号，
   只有这台电脑的）。`cost` 是 `orphan` 那几样（只有这台电脑自己的那一份，没有 `name`），一样照少放的那一级；这台电脑没用过、只有别的设备用过的账号没有 `cost`
@@ -981,7 +982,8 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 
 **手机那一头**（CcaRemoteKit）：`RemoteClient.list` 查会话时带着 `have`（手里每个配对那一份的 `n`），回 `same` 的照用手里那一份、换上新的 `age`；
 `PeerListing.status`（`Status.swift` 的 `HostStatus`，折合金额、Team 在 `Cost.swift`：解开、核对样子）、`statusServed`（回的里面有没有 `status`：没有是旧的服务器）。没问到服务器时
-照手里那一份（界面上写着是多久以前的）。几台电脑上的同一个账号照 `aid`（同一个 Team 的盐算的，几台电脑给的一样）只列一次，没有 `aid` 的照列：
+照手里那一份（界面上写着是多久以前的）。几台电脑上的同一个账号照 `aid`（同一个 Team 的盐算的，几台电脑给的一样）只列一次，没有 `aid` 的照列（第三方 API 账号 4.0.25 起也带：
+第一个 Team 一样、名字一样的算同一个，它的折合金额两台电脑上的都有两台的；以前的 cca、关了设备统计的不带，照列）：
 总览和小组件留 `Pages.overview` 挑的那一份（那台电脑两小时内放上来过的、在那台电脑上用着的、登录着的、有用量的、能请那台电脑检测模型的（`fp_can`：Team 给的账号只在管理员设备上检测），都一样时留配对在前的电脑的，不照谁放得晚：
 卡片不随各台电脑上传换来换去），列在它那台电脑下面，别的电脑下面说另有几个（2026-12-13 起，以前的手机各列各的）；用量统计、折合金额留有数据的、放得晚的那一份（`Pages.distinct`）。折合金额页、账号页的设备菜单是各台电脑放上来的各个账号的 `devices`
 照编号并起来的（`Pages.costDevices`：名字后面写是哪台配对的电脑，照 `me` 认；只在很久没同步上来的那几份里出现的写「很久没同步」），看一台设备时每个账号用
@@ -1071,7 +1073,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
   Antigravity 看用得最少的那组、给手机的内容（`health_why_and_team_for_the_phone`：出口检测只给结论、`can_why` 只给 app 和 cli、报的问题只给原因码，少放账号时照样带着；
   `team_and_host`：`orphan` 带 `hit_tokens`、按模型的，`brief` 时照样带着、没有按模型的；`removed_for_the_phone`：一个账号一项的 `aid` 和手机算的一样、没有邮箱，没有盐、
   认得出的太多、没有 `each` 时一个工具一项；`removed_others_for_the_phone`：`cost` 只放这台电脑的、只有别的设备用过的没有 `cost`、`others` 的编号照 `dev_tag`、
-  Brief 时不放、并成一项时只有这台的；`removed_aid_by_team`：经 Team 同步过的账号的 `aid` 用那个 Team 的盐，几个配对给的一样，没经 Team 的、认不出的 Team 用这个配对的盐）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
+  Brief 时不放、并成一项时只有这台的；`removed_aid_by_team`：经 Team 同步过的账号的 `aid` 用那个 Team 的盐，几个配对给的一样，没经 Team 的、认不出的 Team 用这个配对的盐；`api_rows_carry_the_aid`：第三方 API 账号那一行照第一个 Team 的盐算 `aid`、不看配对的盐，`removed` 照 `who` 算，关了设备统计不带）、一轮一轮和到点再推的、通知的字）和服务端的 `account_status`、`usage_notes`（`cli/src/server/remote/tests.rs`）；
   手机那一头读 `removed`、几份加在一起（`AccountCost.combined`）在 `ios/Tests/KitTests` 和 `tests/ios_kit.rs` 的 `against_the_spec`（`sdoc` 里那几项：不像的 `aid` 当没有、
   没有工具的不要；`others` 坏的、编号重复的不要，没有 `aid` 的不认 `others`，`cost`、`others` 都没有的不要；一台电脑只认一份的 `HostCost.perMachine`：
   同一个 `me` 只取头一份有它的、没给 `me` 的一份算一台、没有折合金额的不要）。手机上的去重（`Pages.removedShares`）没有单元测试，

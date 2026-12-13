@@ -28,6 +28,8 @@ pub const COST: &str = "cca-cost-v2";
 pub const COST_V1: &str = "cca-cost-v1";
 /// 折合金额里认不出是哪个账号的那一份：账号摘要里“工具”的位置写它
 pub const ORPHAN: &str = "cca-cost-orphan";
+/// 折合金额里第三方 API 账号的清单（4.0.25 起）：账号摘要里“工具”的位置写它
+pub const API_INDEX: &str = "cca-cost-api";
 /// Crockford base32 的字母表（配对码）
 pub const B32: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// 邀请链接的开头
@@ -214,6 +216,11 @@ pub fn aid_of(salt: &str, tool: &str, email: &str) -> String {
 /// （和 [`aid_of`] 的工具写它、邮箱是空的一样）
 pub fn orphan_aid(salt: &str) -> String {
     aid_of(salt, ORPHAN, "")
+}
+
+/// 折合金额里第三方 API 账号的清单的账号摘要：HMAC(盐, "cca-cost-api" \0) 的前 32 个十六进制字符
+pub fn index_aid(salt: &str) -> String {
+    aid_of(salt, API_INDEX, "")
 }
 
 /// 公钥那一行的指纹 `SHA256:…`（base64 那一段解出来的字节的 SHA-256，base64 不带 =）

@@ -20,6 +20,7 @@ use super::local;
 use super::peers::{self, Incoming, Peer};
 use super::relay::{self, Fault, Server};
 use crate::cmd::arity;
+use crate::cmd::cost::API_WHO;
 use crate::cmd::gui::{gui_snapshot_for_phone, is_private_ver, update_check_file, ver_key};
 use crate::cmd::hub::{HubKind, TeamTag};
 use crate::cmd::presence::{flock, presence_aid, spawn_background};
@@ -55,8 +56,10 @@ struct Acct {
     tool: String,
     /// 工具的叫法（Claude Code、Codex、Antigravity）
     label: String,
-    /// 认账号（`acct_id`：按邮箱，换别名不变）：只用来算按配对的编号，不发出去
+    /// 认账号（`acct_id`：按邮箱，换别名不变）：只用来算按配对的编号、第三方 API 账号的账号摘要（aid），不发出去
     ident: String,
+    /// 第三方 API 账号（快照里账号的 kind 是 api）
+    api: bool,
     /// 账号表的键：算会话说明里的账号摘要，不发出去
     key: String,
     name: String,
@@ -84,6 +87,9 @@ struct Acct {
     /// Team 给的账号，这台电脑是那个 Team 的成员（快照里账号的 can_why.fingerprint 是 team_admin）：只在管理员设备上检测。给所有手机
     /// （doc_for 写成 "fp_why": "admin"：手机照它说要在哪里检测，4.0.25 起）
     fp_admin: bool,
+    /// 第三方 API 账号的账号摘要（api_aids 算的）：照这台电脑的第一个 Team 的盐（它的折合金额经那个 Team 同步）；关了设备统计、
+    /// 不在 Team 里时没有（折合金额只有这台电脑的：手机照留，不和别的电脑上名字一样的并成一个）
+    api_aid: Option<String>,
 }
 
 /// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
@@ -113,6 +119,16 @@ impl Acct {
     /// 按配对算的编号：同一个账号在这个配对里一直是它（换别名不变），别的配对、服务器看不出是哪个账号
     fn tag(&self, p: &[u8]) -> String {
         account_tag(p, &self.tool, &self.ident)
+    }
+
+    /// 账号摘要（手机照它把几台电脑上的同一个账号认成一个）：官方账号照邮箱（far::aid_of，盐是这个配对的 Team 的，和会话说明里的
+    /// 一样）；第三方 API 账号是 api_aid（4.0.25 起，和它的折合金额经 Team 同步时的一样：第一个 Team 一样的几台电脑上名字一样的
+    /// 算同一个，手机的折合金额页只列一次。会话说明里没有）
+    fn aid(&self, salt: Option<&str>) -> Option<String> {
+        if self.api {
+            return self.api_aid.clone();
+        }
+        far::aid_of(salt?, &self.tool, &self.key)
     }
 }
 
@@ -594,7 +610,7 @@ struct RemovedCost {
 
 /// 不在账号表里的一个账号（3.9.12 以前的 cca 还给记不出邮箱的那几个身份并成的一个）：这台设备的那一份、别的设备的各一份
 struct RemovedEach {
-    /// 邮箱；记不出邮箱的是 None
+    /// 邮箱（第三方 API 账号是 cca 给的 `who`：api.<账号目录名>，4.0.25 起）：算账号摘要用；记不出邮箱的是 None
     email: Option<String>,
     /// 算账号摘要用的盐：这个账号经哪个 Team 同步过（cca 给的 `hub`）就用那个 Team 的（和列着它的电脑算的一样，不管经哪个配对给手机）；
     /// 没经 Team 同步过、这台电脑已经不在那个 Team 里时是 None（用这个配对的 Team 的）
@@ -695,7 +711,11 @@ fn removed_cost(r: &Dict, salt_of: &dyn Fn(&str) -> Option<String>) -> Option<Re
         .iter()
         .filter_map(|p| {
             let p = p.as_dict()?;
-            let email = p.str("email").map(|e| e.to_string()).filter(|e| !e.is_empty());
+            let email = p
+                .str("email")
+                .or_else(|| p.str("who").filter(|w| w.starts_with(API_WHO)))
+                .map(|e| e.to_string())
+                .filter(|e| !e.is_empty());
             let others: Vec<(String, String, bool, [Dict; 4])> = p
                 .list("others")
                 .map(|l| l.items())
@@ -1619,6 +1639,7 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 tool: id.to_string(),
                 label: label.clone(),
                 ident: ident.to_string(),
+                api: a.str("kind").is_some_and(|k| &*k == "api"),
                 key: key.to_string(),
                 hub: relay::session_hub(&id, &key),
                 row,
@@ -1640,10 +1661,19 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 }),
                 fp_can: a.dict("can").is_some_and(|c| flag(&c, "fingerprint")),
                 fp_admin: a.dict("can_why").is_some_and(|w| w.str("fingerprint").as_deref() == Some("team_admin")),
+                api_aid: None,
             });
         }
     }
     out
+}
+
+/// 第三方 API 账号的账号摘要（Acct::api_aid）：照 api.<账号目录名> 和 home 算。home 是这台电脑的第一个 Team 的盐（hub::hubs() 的第一个：
+/// 折合金额经它同步，cost.rs 的 cost_api_items；它们的会话也只经它和手机配对，relay::session_hub）；关了设备统计时没有
+fn api_aids(accts: &mut [Acct], home: Option<&str>) {
+    for a in accts.iter_mut().filter(|a| a.api) {
+        a.api_aid = home.and_then(|s| presence_aid(s, &a.tool, &format!("{API_WHO}{}", a.ident)).ok());
+    }
 }
 
 /// 放多少（太长时一级一级少放，seal_doc）
@@ -1694,14 +1724,14 @@ struct Ctx<'a> {
 }
 
 /// 给一个配对的那一份（PROTOCOL 见 docs/dev/remote.md「手机上的账号」）：走这台服务器的账号（`accts`）。`id`：按配对算的账号编号；
-/// `aid`：会话说明里的同一个账号摘要（有这个 Team 的盐、账号有邮箱时才有）；`cost`：账号的折合金额（cost_of）。外面的 `cost` 是这台电脑的
+/// `aid`：账号摘要（Acct::aid：有这个 Team 的盐时才有）；`cost`：账号的折合金额（cost_of）。外面的 `cost` 是这台电脑的
 /// 折合金额那几样（没带账号的折合金额时是 false），`team` 是这个配对所在的 Team。fit：带多少（太长时）
 fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
     let list = List::new();
     for a in accts.iter().take(fit.n) {
         let row = a.row.copy();
         row.set("id", a.tag(p));
-        if let Some(aid) = cx.salt.and_then(|s| far::aid_of(s, &a.tool, &a.key)) {
+        if let Some(aid) = a.aid(cx.salt) {
             row.set("aid", aid);
         }
         if !fit.weeks {
@@ -2073,7 +2103,10 @@ fn publish(now: f64) -> R<()> {
     if !phones.is_empty() {
         let machine = peers::machine_name();
         let snap = if phones.iter().any(|p| p.incoming != Incoming::None) { Some(gui_snapshot_for_phone()?) } else { None };
-        let accts = snap.as_ref().map_or_else(Vec::new, |s| accounts(s, now));
+        let mut accts = snap.as_ref().map_or_else(Vec::new, |s| accounts(s, now));
+        if accts.iter().any(|a| a.api) {
+            api_aids(&mut accts, crate::cmd::hub::hubs()?.first().map(|h| h.salt()).as_deref());
+        }
         let cost = snap.as_ref().and_then(cost_meta);
         let sessions = snap.as_ref().filter(|_| cost.is_some()).map_or_else(Vec::new, |s| sessions_of(s, now));
         let by_usd = snap.as_ref().filter(|_| cost.is_some()).map_or_else(Vec::new, |s| sessions_by_usd_of(s, now));
@@ -3213,6 +3246,55 @@ mod tests {
         assert_ne!(via_home[1], via_other[1]);
         let lost = cost_meta_with(&snap, &|_| None).unwrap();
         assert_eq!(Some(aids(&lost, &other)[0].clone()), far::aid_of(&other, "claude", "a(a@example.com)"), "认不出那个 Team");
+    }
+
+    /// 第三方 API 账号那一行也带账号摘要（4.0.25 起）：照 api.<账号目录名> 和第一个 Team 的盐算，和它的折合金额经 Team 同步时的一样
+    /// （第一个 Team 一样的几台电脑上名字一样的，手机认成一个）；官方账号的照旧（配对的盐）。不在账号表里的第三方 API 账号（each 的 who）
+    /// 也照它算，带着别的设备的那几份。关了设备统计（没有第一个 Team）时不带：只有这台电脑的，手机不和别的电脑的并
+    #[test]
+    fn api_rows_carry_the_aid() {
+        let (salt, home, tid) = ("ab".repeat(16), "cd".repeat(16), "0123456789abcdef0123456789abcdef");
+        let api = acct(V::None, V::None);
+        for (k, v) in [("key", "gw"), ("id", "gw-0a1b2c"), ("name", "gw"), ("kind", "api"), ("login", "api")] {
+            api.set(k, v);
+        }
+        api.set("usage", V::None);
+        let mut accts = accts_of(&[acct(w(10.0, None), V::None), api]);
+        api_aids(&mut accts, Some(&home));
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let other = V::Dict(dict! { "id" => "1234567890abcdef", "name" => "bob-mini", "stale" => false, "cost" => cost_fx(13, 1) });
+        let part = V::Dict(dict! {
+            "email" => V::None, "who" => "api.kimi-9f8e7d", "accounts" => 1, "hub" => tid, "cost" => V::None,
+            "others" => vec![other],
+        });
+        let entry = V::Dict(dict! {
+            "tool" => "claude", "emails" => V::List(List::new()), "accounts" => 1, "cost" => cost_fx(13, 1), "mine" => V::None,
+            "each" => vec![part],
+        });
+        let snap = dict! { "cost_total" => dict! { "prices_date" => "2026-11-01", "removed" => vec![entry] } };
+        let meta = cost_meta_with(&snap, &|t| (t == tid).then(|| home.clone())).unwrap();
+        let aids = |refs: &[&Acct], salt: Option<&str>| -> Vec<Option<String>> {
+            let d = doc_for(&P, refs, &Ctx { cost: Some(&meta), ..cx(salt) }, full(2));
+            d.list("accounts").unwrap().items().iter().map(|r| r.as_dict().unwrap().str("aid").map(|s| s.to_string())).collect()
+        };
+        assert_eq!(
+            aids(&refs, Some(&salt)),
+            [far::aid_of(&salt, "claude", "工作(alice@example.com)"), presence_aid(&home, "claude", "api.gw-0a1b2c").ok()],
+            "官方账号照旧，第三方 API 账号照 api.<账号目录名>、第一个 Team 的盐"
+        );
+        assert_eq!(aids(&refs, None)[1], presence_aid(&home, "claude", "api.gw-0a1b2c").ok(), "不看配对的盐");
+        let d = doc_for(&P, &refs, &Ctx { cost: Some(&meta), ..cx(Some(&salt)) }, full(2));
+        let removed = d.dict("cost").unwrap().list("removed").unwrap().items();
+        let r = removed[0].as_dict().unwrap();
+        assert_eq!(
+            (r.str("aid").map(|s| s.to_string()), r.list("others").map(|o| o.len())),
+            (presence_aid(&home, "claude", "api.kimi-9f8e7d").ok(), Some(1)),
+            "不在账号表里的第三方 API 账号：照 who、经哪个 Team 同步的算，带着别的设备的"
+        );
+        drop(refs);
+        api_aids(&mut accts, None);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        assert_eq!(aids(&refs, Some(&salt))[1], None, "关了设备统计：第三方 API 账号那一行不带");
     }
 
     /// 手机的「会话用量」每种工具各算各的（照给的先后，最后一条回复新的在前）：用得多的工具不把别的挤掉

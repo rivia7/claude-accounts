@@ -3494,7 +3494,14 @@ fn pipelines(t: &mut Ctx) {
     let oaid = spec::orphan_aid(&salt);
     let mut both = vec![aid.clone(), oaid.clone()];
     both.sort_unstable();
-    assert_eq!(asked("ledger"), BTreeSet::from([(fp.clone(), both)]), "这个账号的，和认不出是哪个账号的那一份");
+    // 问的那一次另有第三方 API 账号的清单（4.0.25 起：没有第三方 API 账号的设备也问，才知道别的设备有哪几个）；传的只有这两份
+    let mut with_index = vec![aid.clone(), oaid.clone(), spec::index_aid(&salt)];
+    with_index.sort_unstable();
+    assert_eq!(
+        asked("ledger"),
+        BTreeSet::from([(fp.clone(), both), (fp.clone(), with_index)]),
+        "这个账号的，和认不出是哪个账号的那一份；问的另有第三方 API 账号的清单"
+    );
     let slots = fsx::read_json(fx.d.join("srv").join("cost-slots.json"))["acc"].clone();
     let cost_keys = spec::team_keys(&salt, spec::COST);
     let slot =

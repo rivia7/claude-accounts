@@ -17,6 +17,7 @@ use kit::http::Request;
 use kit::json::{self, Obj, Style, Value};
 use kit::proc::Cmd;
 use kit::py::truthy;
+use kit::sandbox::ident;
 use kit::{case, crypto, list, obj, pki, spec};
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
@@ -62,6 +63,7 @@ pub const MODULE: Module = Module {
         case!(cost_many_accounts),
         case!(cost_sync),
         case!(cost_sync_former),
+        case!(cost_sync_api),
         case!(agy_plan_sync),
     ],
 };
@@ -2263,6 +2265,111 @@ fn cost_sync_former(t: &mut Ctx) {
     let total = a.cost_view(&Value::from(cl.tid()), &asked, &list![])["total"].clone();
     let devs: Vec<&str> = only(&total["removed"])["cost"]["devices"].list().iter().map(|d| d["name"].str()).collect();
     assert_eq!(devs, ["alice-mbp"], "只剩这台自己的");
+}
+
+/// 第三方 API 账号（4.0.25 起）经设备的第一个 Team 同步：账号摘要照 api.<账号目录名> 算，两台设备上名字一样的算同一个账号（App 里
+/// 一行、按设备分开）；每台设备另传一份清单（明文的 api），没有这个账号的设备照清单去取（晚一轮）、不传自己的，算进不在列表里的账号
+/// （没有邮箱，按账号分开的那一份带着 who：手机那一份照它算账号摘要）。服务器上只有密文；删掉了的设备传一份空的清单
+fn cost_sync_api(t: &mut Ctx) {
+    let cl = client(t);
+    let a = &cl.dev;
+    let b = cl.device("bob-mini", None);
+    let c = cl.device("carol-air", None);
+    cl.machines(&[a, &b, &c]);
+    let gw = obj! { "base_url" => "https://api.example.com/anthropic", "node" => "", "id" => "gw" };
+    fsx::write_json(a.cca.join("accounts.json"), &obj! { Device::KEY => "US-A", "bob@example.com" => "US-B", "gw" => gw.clone() });
+    fsx::write_json(b.cca.join("accounts.json"), &obj! { Device::KEY => "US-A", "gw" => gw });
+    let who = format!("api.{}", ident("gw"));
+    let slot = format!("claude:{who}");
+    let (aid, index) = (spec::aid_of(cl.salt(), "claude", &who), spec::index_aid(cl.salt()));
+    let remote = format!("{}remote.json", cl.lane());
+    let hour = last_hour();
+    let (this_hour, day_before) = (hour.to_string(), (hour - 86400).to_string());
+    // 统计好的：这台设备上 gw 的用量（第三方 API 账号的身份是 claude:api.<账号目录名>，不记邮箱）
+    let local = |d: &Device, rows: &Value| {
+        let doc = obj! {
+            "v" => 1, "build" => "x", "who" => obj! {}, "acc" => obj! { slot.as_str() => rows }, "um" => obj! {}, "orphan" => obj! {},
+        };
+        std::fs::create_dir_all(d.cca.join("cost")).expect("建 cost 目录");
+        fsx::write(d.cca.join("cost").join("local.json"), dumps(&doc));
+    };
+    local(a, &obj! { this_hour.as_str() => list![5000000, 2, 100, 10, 0, 0, 0] });
+    local(&b, &obj! { day_before.as_str() => list![3000000, 1, 50, 5, 0, 0, 0] });
+    assert_eq!(a.cost_sync(true)["state"].str(), "ok");
+    assert_eq!(
+        (key_list(&cl.slots(&aid)), key_list(&cl.slots(&index))),
+        (vec![a.fp()], vec![a.fp()]),
+        "alice-mbp 传了 gw 的那一份和清单"
+    );
+    let raw = fsx::read_text(cl.d().join("cost-slots.json"));
+    for secret in [who.as_str(), "api.", "example.com", "5000000"] {
+        assert!(!raw.contains(secret), "服务器上看不出是哪个账号、用了多少：{secret}");
+    }
+    let keys = spec::team_keys(cl.salt(), spec::COST);
+    let listed =
+        |d: &Device| spec::cost_open(&keys, &index, d.fp(), &cl.slots(&index)[d.fp()]["blob"], spec::COST).expect("照文档解得开");
+    let sent = listed(a);
+    assert_eq!(
+        (&sent["api"], sent["h"].obj().len()),
+        (&list![slot.as_str()], 0),
+        "清单：有最近用量的第三方 API 账号，没有用量：{sent}"
+    );
+    // bob-mini 也有 gw（名字一样）：同一个账号，取到 alice-mbp 的；App 里这个账号一行、两台设备
+    assert_eq!(b.cost_sync(true)["state"].str(), "ok");
+    let mut both = vec![a.fp(), b.fp()];
+    both.sort_unstable();
+    assert_eq!(sorted_keys(&cl.slots(&aid)), both);
+    let v = gui_account(&b, "gw");
+    assert_eq!(
+        (names(v["cost"]["devices"].list()), v["cost"]["sync"]["state"].str(), &v["cost"]["summary"]["days_usd"]),
+        (vec!["bob-mini", "alice-mbp"], "ok", &Value::from(8.0)),
+        "bob-mini 的 App 里：两台设备的加起来"
+    );
+    // carol-air 没有 gw：这一轮取到两台的清单，下一轮照清单取；不传自己的那一份，也不传清单（没有第三方 API 账号）
+    assert_eq!(c.cost_sync(true)["state"].str(), "ok");
+    let got = c.cost(&remote);
+    let mut from = names(got["acc"]["api"].obj().values());
+    from.sort_unstable();
+    assert_eq!((from, got["acc"].get(&slot).is_none()), (vec!["alice-mbp", "bob-mini"], true), "先只有清单：{got}");
+    assert_eq!(c.cost_sync(true)["state"].str(), "ok");
+    let rc = c.cost(&remote);
+    let mut seen = names(rc["acc"][slot.as_str()].obj().values());
+    seen.sort_unstable();
+    assert_eq!(seen, ["alice-mbp", "bob-mini"], "照清单取到了 gw");
+    assert_eq!((sorted_keys(&cl.slots(&aid)), sorted_keys(&cl.slots(&index))), (both.clone(), both.clone()));
+    // carol-air 的 App 里：gw 在不在列表里的账号里（没有邮箱，只算个数），两台设备的；给手机的那一份带着 who 和经哪个 Team 同步的
+    let ask = obj! {
+        "config" => obj! {}, "team" => cl.tid(), "accounts" => list![list!["claude", Device::KEY, Value::Null, cl.tid()]],
+        "sync" => list![], "tools" => list!["claude"], "each" => true,
+    };
+    let out = c.ok(&["_cost-view", &json::float_repr(fleet::now()), &dumps(&ask)]);
+    let total = json::parse(&out).unwrap_or_else(|e| panic!("_cost-view 给的不是 JSON：{e}：{out}"))["total"].clone();
+    let r = only(&total["removed"]);
+    let mut devs: Vec<(&str, f64)> = r["cost"]["devices"]
+        .list()
+        .iter()
+        .map(|d| (d["name"].str(), d["summary"]["days_usd"].f64()))
+        .filter(|(_, usd)| *usd > 0.0)
+        .collect();
+    devs.sort_by(|x, y| x.0.cmp(y.0));
+    assert_eq!(
+        (&r["emails"], &r["accounts"], devs, total["days_usd"].f64()),
+        (&list![], &Value::from(1), vec![("alice-mbp", 5.0), ("bob-mini", 3.0)], 8.0),
+        "{total}"
+    );
+    let each = only(&r["each"]);
+    assert_eq!(
+        (&each["email"], each["who"].str(), each["hub"].str(), each["others"].list().len()),
+        (&Value::Null, who.as_str(), cl.tid(), 2),
+        "{each}"
+    );
+    // bob-mini 删掉 gw：传一份空的清单；照 alice-mbp 的清单接着取 gw（只取不传）
+    fsx::write_json(b.cca.join("accounts.json"), &obj! { Device::KEY => "US-A" });
+    let before = cl.slots(&aid)[b.fp()]["blob"].clone();
+    assert_eq!(b.cost_sync(true)["state"].str(), "ok");
+    assert_eq!(listed(&b)["api"], list![], "空的清单");
+    assert_eq!(cl.slots(&aid)[b.fp()]["blob"], before, "不再传 gw 的那一份");
+    assert!(b.cost(&remote)["acc"].get(&slot).is_some(), "照 alice-mbp 的清单接着取");
 }
 
 /// agy 的套餐（agy 1.5 的登录信息里没有，只有开过交互会话的设备的状态栏记得下：账号目录的 agy-plan.json）跟着折合金额的同步走：

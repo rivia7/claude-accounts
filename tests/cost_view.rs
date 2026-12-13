@@ -1720,8 +1720,8 @@ fn state_account<'a>(state: &'a Value, tool: &str, key: &str) -> &'a Value {
 }
 
 /// 第三方 API 账号的用量也算（以前不算）：Claude Code 的会话按 cca 记的会话开始认，记在 claude:api.<账号目录名> 名下。_gui state 里
-/// 它 can.cost、有 cost（只有这台设备的），合计算上它；会话用量里写它是哪个账号、没有邮箱；删掉以后是「不在列表里的账号」的一个
-/// （没有邮箱，只算在个数里），合计照旧算上
+/// 它 can.cost、有 cost（不在 Team 里：只有这台设备的；经第一个 Team 同步的见 tests/presence.rs 的 cost_sync_api），合计算上它；
+/// 会话用量里写它是哪个账号、没有邮箱；删掉以后是「不在列表里的账号」的一个（没有邮箱，只算在个数里），合计照旧算上
 fn api_accounts(t: &mut Ctx) {
     let mut fx = Scan::new(t);
     let t0 = fx.t0;
@@ -1749,7 +1749,7 @@ fn api_accounts(t: &mut Ctx) {
     let devices: Vec<&Value> = api["cost"]["devices"].list().iter().map(|d| &d["me"]).collect();
     assert_eq!(devices, [&Value::from(true)], "只有这台设备的");
     let sync = &api["cost"]["sync"]["state"];
-    assert!(*sync == Value::from("local_only") || *sync == Value::from("off"), "不经 Team 同步：{sync:?}");
+    assert!(*sync == Value::from("local_only") || *sync == Value::from("off"), "不在 Team 里，不经服务器同步：{sync:?}");
     assert_eq!(s["cost_total"]["by_tool"]["claude"]["weeks_usd"], Value::from(0.018), "合计算上它（alice 的 0.006）");
     let row =
         s["cost_sessions"].list().iter().find(|r| r["id"] == Value::from("sess-kimi")).expect("会话用量里有 sess-kimi").clone();
@@ -2463,7 +2463,7 @@ fn terminal_view(t: &mut Ctx) {
         "{gone:#?}"
     );
     // 表下面那一句比可用的宽度（120 列留 2 格）长，折成了几行：从它开头那一行拼到最后那一行再比
-    let note = "不在列表里的账号：删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：bob@example.com。不经 cca 登录的账号不计入。";
+    let note = "不在列表里的账号：删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）：bob@example.com。别的设备上有、这台设备没有的第三方 API 账号也算在这里。不经 cca 登录的账号不计入。";
     let at = gone.iter().position(|l| l.starts_with("不在列表里的账号：")).unwrap_or_else(|| panic!("{gone:#?}"));
     let end = at + gone[at..].iter().position(|l| l.ends_with("不计入。")).unwrap_or_else(|| panic!("{gone:#?}"));
     // 折在空格处时那个空格不留：去掉空格再比
@@ -4221,10 +4221,13 @@ impl Crypto {
         let [ask, put] = new.as_slice() else { panic!("这一次该是两个请求（先问、再传）：{new:?}") };
         let orphan = spec::orphan_aid(&SALT);
         let both = list![self.aid.as_str(), orphan.as_str()];
+        // 问的最后还有第三方 API 账号的清单（4.0.25 起：没有第三方 API 账号的设备也问，才知道别的设备有哪几个；自己从来没有过就不传）
+        let index = spec::index_aid(&SALT);
+        let asked = list![self.aid.as_str(), orphan.as_str(), index.as_str()];
         assert_eq!(
             list![&ask["op"], &ask["key"], &ask["get"], &put["key"], iter_of(&put["put"])],
-            list!["ledger", d.fp.as_str(), &both, d.fp.as_str(), &both],
-            "先问、再传；设备指纹、账号摘要和文档写的一样；认不出是哪个账号的那一份跟在后面"
+            list!["ledger", d.fp.as_str(), &asked, d.fp.as_str(), &both],
+            "先问、再传；设备指纹、账号摘要和文档写的一样；认不出是哪个账号的那一份跟在后面，问的最后是第三方 API 账号的清单"
         );
         self.orphan_blob = put["put"][orphan.as_str()].clone();
         put["put"][self.aid.as_str()].clone()

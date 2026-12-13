@@ -37,7 +37,7 @@ const SESS_LIST: usize = 20;
 const SESS_ACCOUNT_MAX: usize = 24;
 
 /// cca [codex|agy] cost [账号…] [--days] [--json]：`cost-show 方式 终端宽度 按周还是按天 [账号的键…]`（方式：table | json；按周还是按天：
-/// week | day）。账号是 bash 认好的键（py resolve），不认识的 bash 先挡住了（第三方 API 账号也有折合金额：只有这台设备的）
+/// week | day）。账号是 bash 认好的键（py resolve），不认识的 bash 先挡住了（第三方 API 账号也有折合金额：4.0.25 起经第一个 Team 同步）
 pub fn cmd_cost_show(args: &[String]) -> R<()> {
     arity("cmd_cost_show", args, 3, usize::MAX)?;
     let snap = gui_snapshot(false)?;
@@ -921,7 +921,7 @@ fn removed_note(emails: &[String], accounts: usize) -> String {
         format!("：{}{more}", emails.join("、"))
     };
     format!(
-        "{REMOVED_NAME}：删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。不经 cca 登录的账号不计入。"
+        "{REMOVED_NAME}：删掉的、Team 不再分配而移出的账号的用量也计入合计（经 Team 同步过的账号含别的设备上的）{who}。别的设备上有、这台设备没有的第三方 API 账号也算在这里。不经 cca 登录的账号不计入。"
     )
 }
 

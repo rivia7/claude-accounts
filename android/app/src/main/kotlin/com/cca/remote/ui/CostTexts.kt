@@ -276,9 +276,9 @@ fun Texts.costRemovedCaption(accounts: Long, machine: String?): String = account
  */
 fun Texts.costRemovedNote(device: String?): String =
     if (device == null) {
-        "不在列表里的账号（删掉的、Team 不再分配而移出的）的用量也计入合计（经 Team 同步过的账号含别的设备上的），列在各组最后；不经 cca 登录的账号不计入。"
+        "不在列表里的账号（删掉的、Team 不再分配而移出的，别的设备上的第三方 API 账号）的用量也计入合计（经 Team 同步过的账号含别的设备上的），列在各组最后；不经 cca 登录的账号不计入。"
     } else {
-        device + " 上不在列表里的账号（删掉的、Team 不再分配而移出的）的用量也计入合计，列在各组最后；不经 cca 登录的账号不计入。"
+        device + " 上不在列表里的账号（删掉的、Team 不再分配而移出的，第三方 API 账号）的用量也计入合计，列在各组最后；不经 cca 登录的账号不计入。"
     }
 
 /** 没有公开价格的模型（Mac App 显示细节时的那一句；手机上写在按模型的那一块下面）：「这些模型没有公开价格，只统计了请求数：x、y（近 12 周 4 次请求）」 */

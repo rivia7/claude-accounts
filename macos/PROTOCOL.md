@@ -309,7 +309,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `devices` 是账号页有没有「设备」一节（3.4）：账号经某台服务器同步（`hub` 不是 null）：Team 给的账号、那个 Team 的服务器这台设备用得了
   （取到了配置、接上了服务器，4.14），config.json 里没写 `"presence": false`。同样没有对应的 `can_why`：没有就不显示这一节、不调 `devices`；旧版 cca 没有这一项，当作没有。
   `api_key` 是能不能记下 / 显示 / 复制 API key（4.10）：新版 cca 的所有账号都是 true；旧版 cca 没有这一项，当作不能，不显示入口。
-  `cost` 是账号页有没有「折合金额」一节、折合金额页里有没有这一行：Claude、Codex、Antigravity 的账号（工具的 `features.cost`；Antigravity 3.7.2 起；第三方 API 账号 4.0.12 以后也有：只有这台设备的，不经 Team 同步，4.0.12 及以前是 false），
+  `cost` 是账号页有没有「折合金额」一节、折合金额页里有没有这一行：Claude、Codex、Antigravity 的账号（工具的 `features.cost`；Antigravity 3.7.2 起；第三方 API 账号 4.0.12 以后也有（4.0.12 及以前是 false；4.0.24 及以前只有这台设备的，4.0.25 起经这台设备加入的第一个 Team 同步，名字一样的算同一个账号：`cost.sync` 见下面）），
   config.json 里没写 `"cost": false`。没登录的也是 true（照样显示以前记下的）。同样没有对应的 `can_why`；旧版 cca 没有这一项，当作没有。
   `mail` 是账号页有没有「邮箱」一节（4.11，邮箱助手；交出去的是登录链接）：只有 Claude 的官方账号、账号表里写了邮箱时为 true（和 `hello.mail` 一起把关）。
   `mail_code`（3.8.1 起）是 ChatGPT、Gemini 的官方账号有没有这一节（交出去的是验证码：复制到这台 Mac 的剪贴板）：账号表里写了邮箱时为 true（和 `hello.mail`、`hello.mail_code` 一起把关）；
@@ -503,10 +503,10 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
     太旧时它那一份照旧算作没有标价（`unpriced_requests`）。cca 收录了它的价格以后（新版本）从头重算，这一项就没了。
     Codex 的自动审查（`config.cost_review.model`，现在是 `codex-auto-review`）官方没有公开价格：按设置里的模型估算（`config.cost_review.as`，默认 `gpt-6-luna`，
     `cca cost review`，3.5），`priced_as` 是那个模型。App 照 `config.cost_review.model` 认出这一行（不写死模型名），列表下面的说法和新模型的分开（说在设置里换）。
-  - `sync`：设备间同步的状态。`hub`：经哪台服务器同步（和账号的 `hub` 一样：`team`；`local_only`、`off` 时是 null。
+  - `sync`：设备间同步的状态。`hub`：经哪台服务器同步（和账号的 `hub` 一样：`team`；第三方 API 账号 4.0.25 起经这台设备加入的第一个 Team，也是 `team`、账号的 `hub` 还是 null；`local_only`、`off` 时是 null。
     App 不认识的值当 null：3.6.0 以前的 cca 还会给 `maintainer`；旧版 cca 没有这个字段，也当 null）。`state`：`ok`（同步过，
     `checked_epoch` 是最后一次成功的时间）| `pending`（会同步，还没同步过）|
-    `local_only`（只有这台设备：账号不经哪台服务器同步——不是 Team 给的，或者该走的那一台这台设备用不了）| `off`（config.json 里写了 `"presence": false`）|
+    `local_only`（只有这台设备：账号不经哪台服务器同步——不是 Team 给的（第三方 API 账号 4.0.24 及以前总是它或 `off`），或者该走的那一台这台设备用不了）| `off`（config.json 里写了 `"presence": false`）|
     `not_logged_in`（3.6.5 及以前：这台设备上没登录这个账号，解不开别的设备的数据，显示上次同步来的；3.6.6 起 Team 给的账号
     不用登录也同步，不再有它）|
     `error`（最近一次没同步成，`message` 是给人看的原因，显示上次同步来的）。不认识的值当 `error` 显示（3.6.0 以前的 cca 还会给 `old_server`：
@@ -712,7 +712,8 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
   同一个邮箱算一个）；`cost`：和账号的 `cost` 一样的样子（`weeks[]` 按日历周切，`devices[]` 是用过它们的设备，
   这台设备用过时在最前）。有这台设备上的；3.9.11 起还有以前经 Team 同步过（cca 接入过：这台设备记着它的同步状态）、现在不在账号表里的账号
   在别的设备上的那几份：这台设备照样从服务器取别的设备传的、自己的不再传，最近 14 周哪台设备都没有传过的不再取；关掉了设备统计时没有
-  （3.9.8～3.9.10 的 cca 只有这台设备的，`devices[]` 只有它）。算进了顶层、`me`（其中这台设备的那一份）、`devices[]` 里用过它们的那几台和
+  （3.9.8～3.9.10 的 cca 只有这台设备的，`devices[]` 只有它）。4.0.25 起还有 Team 里别的设备上有、这台设备的账号表里没有的第三方 API 账号（经这台设备加入的
+  第一个 Team 照各台设备传的清单取来的，名字一样的算同一个；不在 `emails` 里，算在 `accounts` 里）。算进了顶层、`me`（其中这台设备的那一份）、`devices[]` 里用过它们的那几台和
   `by_tool` 里这个工具的。App 在这个工具那一组最后列一行「不在列表里的账号」（名字下面是邮箱），看一台设备时那台用过它们才列（金额是那台的）；
   不认识的工具、没有 `cost` 的那一项不要。
 
