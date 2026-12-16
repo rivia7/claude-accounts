@@ -1382,7 +1382,8 @@ struct RemoteLaunchSheet: View {
 
 /// 显示一个终端时的这一页：上面一行是哪个会话、在哪台机器，右边「全屏」「断开」（断开并关掉这一个，别的照样接着）；下面整块是终端。
 /// 会话自己结束、连接断了时终端留着（看得到最后的输出），上面说一句怎么了，可以重新接入或者关掉它。
-/// 全屏显示时上面那一行收起来，终端铺满（不留圆角和外面那一圈）；结束了、断了的那一句换成浮在终端上面的一排玻璃（`fullScreenNotice`）。
+/// 终端那一块铺到详情这一栏的左、右、下三边（不画圆角、不留外面那一圈：一块黑底的卡片四周再留一圈窗口的底色，看着像白边），只有上面那一行留着页边；
+/// 全屏显示只是把上面那一行收起来，终端那一块的样子不变；结束了、断了的那一句换成浮在终端上面的一排玻璃（`fullScreenNotice`）。
 /// 终端的视图一直在同一个位置上（前面那一块是可有可无的一项），全屏进出时不重建、不断开、键盘焦点还在它上面
 private struct RemoteTerminalPane: View {
     @Environment(AppModel.self) private var model
@@ -1390,16 +1391,18 @@ private struct RemoteTerminalPane: View {
 
     var body: some View {
         let full = model.remoteFullScreenShown
-        VStack(alignment: .leading, spacing: full ? 0 : 12) {
+        VStack(alignment: .leading, spacing: 0) {
             if !full {
-                header
-                ended
+                VStack(alignment: .leading, spacing: 12) {
+                    header
+                    ended
+                }
+                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
             }
             TerminalHost(terminal: terminal)
                 .padding(8)
-                .background(Color(nsColor: TerminalSurface.background))
-                .clipShape(RoundedRectangle(cornerRadius: full ? 0 : Radius.medium, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous).strokeBorder(.quaternary).opacity(full ? 0 : 1))
+                // 黑底只铺到这一栏的边上：`background(Color)` 默认铺进安全区，贴着侧栏时会铺到侧栏底下，侧栏的玻璃跟着发灰
+                .background { Color(nsColor: TerminalSurface.background) }
                 .accessibilityLabel("终端：" + Texts.remoteName(model.remoteSessionNow(terminal)))
                 // 浮在终端上面，不挤占它：出现、消失时终端的行数不变
                 .overlay(alignment: .top) { if full { fullScreenNotice } }
@@ -1407,7 +1410,6 @@ private struct RemoteTerminalPane: View {
                 // 断开了的照常在详情那一栏底下（ToastHost.overTerminal）
                 .overlay { if ToastHost.overTerminal(model) { ToastHost(edge: .top).environment(\.colorScheme, .dark) } }
         }
-        .padding(.horizontal, full ? 0 : 20).padding(.top, full ? 0 : 16).padding(.bottom, full ? 0 : 20)
         // 点了「全屏」「退出全屏」的按钮以后键盘焦点放回终端，接着打字
         .onChange(of: full) { _, _ in
             DispatchQueue.main.async { (terminal.surface as? TerminalSurface)?.focus() }

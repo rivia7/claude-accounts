@@ -72,8 +72,13 @@ struct TerminalDeck: View {
                 }
             }
         }
-        // 全屏：几格之间、四周是终端的黑底（和 Mac App 全屏时一样）
-        .background { if full { Color(uiColor: TerminalSurface.background).ignoresSafeArea() } }
+        // 几格之间、四周是终端的黑底，全屏和平时一样（和 Mac App 一样：终端那一块不留浅色的边，全屏只是把周围的收起来）。
+        // 平时不铺到导航栏底下（导航栏照常是这一页的底色），往下铺到屏幕边；全屏时连状态栏那一截也是黑的
+        .background {
+            if full || !model.terminals.isEmpty {
+                Color(uiColor: TerminalSurface.background).ignoresSafeArea(edges: full ? .all : .bottom)
+            }
+        }
         .navigationTitle(model.terminals.isEmpty ? "" : "终端")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

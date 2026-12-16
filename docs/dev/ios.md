@@ -233,7 +233,7 @@
 只有这时别的格子才亮（盖一层强调色）、才收（`DeckDrop`；拖回它自己身上、别的 App 拖来的字都不亮。不用 `.dropDestination(for: String.self)`：
 它认所有的字，拖起来的那一格自己马上就亮了）；拖到半路取消的不会告诉谁，记下的可能是上一回的，所以落下时照拖着的字（`cca-deck:` 加终端编号，`DeckDrag`）
 再核对一遍才换（`dropDeck`）。拖到别的 App 里放下的话它收到的就是这一段字；终端本身不收文字的拖放（SwiftTerm 的 iOS 视图没接，贴图片的 `ImageDrop` 只认图片）。
-菜单里「往前挪一格」「往后挪一格」（`stepTerminal`，只有一格的时候没有）；`terminals` 的 `didSet` 只在开着的那几个变了时才同步推送，换先后不算；菜单 `TerminalMenu`、断了时那一句 `TerminalStatusBar`、「结束会话」前问的 `endSessionDialog` 和整页的终端共用；导航栏最右边「全屏显示」（每一格的菜单里也有）：会话列表（分栏的左边一栏，退出后照原来开着、收着）、那一排页（标签栏）、导航栏收起来（状态栏不收：收起来以后顶上让出的反而更高，模拟器里 iPadOS 27.2 量的 31pt → 62pt；分屏分窄了的整页终端也一样，只有 iPhone 收），几格照样摆、铺满屏幕、四周是终端的黑底，右上角那一格（`DeckLayout.topTrailing`）的标题栏最右边是「退出全屏」；那几页在 iPad 上能放进侧栏：RootView 的 `.sidebarAdaptable`）、配对（相机扫码用 VisionKit，扫不了时粘贴；
+菜单里「往前挪一格」「往后挪一格」（`stepTerminal`，只有一格的时候没有）；`terminals` 的 `didSet` 只在开着的那几个变了时才同步推送，换先后不算；菜单 `TerminalMenu`、断了时那一句 `TerminalStatusBar`、「结束会话」前问的 `endSessionDialog` 和整页的终端共用；导航栏最右边「全屏显示」（每一格的菜单里也有）：会话列表（分栏的左边一栏，退出后照原来开着、收着）、那一排页（标签栏）、导航栏收起来（状态栏不收：收起来以后顶上让出的反而更高，模拟器里 iPadOS 27.2 量的 31pt → 62pt；分屏分窄了的整页终端也一样，只有 iPhone 收），几格照样摆、铺满屏幕、四周是终端的黑底（平时也是：导航栏下面几格之间、四周都是黑底，往下铺到屏幕边，不留浅色的边，和 Mac App 的终端一样，2026-12-16），右上角那一格（`DeckLayout.topTrailing`）的标题栏最右边是「退出全屏」；那几页在 iPad 上能放进侧栏：RootView 的 `.sidebarAdaptable`）、配对（相机扫码用 VisionKit，扫不了时粘贴；
   经链接打开 App 时先问一句再配）、新建会话（`LaunchSheet`）、远程管理（`ManageViews.swift`：那台电脑一组的「⋯」`MachineMenu`、一节标题右边的 `ManageAction`、调整顺序 `ReorderSheet`；下面「远程管理」）、设置（外观、这台手机的名称、已配对的电脑（那台电脑上 cca 的版本、这台手机能不能操作、能不能远程管理；下面说怎么让电脑允许）和取消配对、通知、演示模式、帮助、开源许可）。
   每一页左上角是 Mac App 侧栏里这一页的图标，内容放在和 Mac 一样的实心圆角块里（`Surface.tile`）；总览、账号页、用量统计、折合金额顶上是提示卡片，演示模式时标题下面写着「演示模式」（下面「新手引导」）。
   总览（`AccountsView`，原来的「账号」页，照 Mac App 的总览）：上面是工具切换（Claude / ChatGPT / Gemini 的分段，只有一个工具有账号时不放）和

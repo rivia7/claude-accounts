@@ -152,15 +152,19 @@ private fun TerminalDeck(model: AppModel, state: AppState, listShown: Boolean, o
     // 换布局（几格、先后、全屏、会话列表）时几格的框跟着动画挪（Motion.kt 的 glide）；键盘弹出、转屏一下子换过去
     val layout = Triple(terms, full, listShown)
     BackHandler(full) { model.setTerminalFullScreen(false) }
-    // 全屏：几格之间、四周是终端的黑底（和 Mac App 全屏时一样），跟着动画变过去；上面一栏滑上去、淡掉
+    // 几格之间、四周是终端的黑底，全屏和平时一样（照 iPad、Mac App：终端那一块不留浅色的边，全屏只是把周围的收起来）。平时上面一栏和它上面的
+    // 状态栏照常是这一页的底色，黑底从上面一栏的下沿铺到屏幕边：左右、下面的窗口边距（导航栏、挖孔、键盘）在黑底里面让，上面一栏另外让左右的；
+    // 全屏时整块变黑，跟着动画变过去，上面一栏滑上去、淡掉
     val bg by animateColorAsState(if (full) Color.Black else palette.page, snappy(), label = "deck")
+    val insets = termInsets(full)
     SlideAway(
         !full,
         BarSide.Top,
-        modifier.drawBehind { drawRect(bg) }.windowInsetsPadding(termInsets(full)),
-        bar = { DeckBar(model, state, listShown, onList) },
+        modifier.drawBehind { drawRect(bg) }.windowInsetsPadding(insets.only(WindowInsetsSides.Top)),
+        bar = { Box(Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))) { DeckBar(model, state, listShown, onList) } },
     ) {
-        Column(Modifier.fillMaxSize()) {
+        val black = if (terms.isEmpty()) Modifier else Modifier.background(Color.Black)
+        Column(Modifier.fillMaxSize().then(black).windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
             if (terms.isEmpty()) {
                 DeckEmpty(state.deckCells, Modifier.weight(1f).fillMaxWidth())
             } else {
