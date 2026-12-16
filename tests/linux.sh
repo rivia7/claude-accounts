@@ -574,7 +574,7 @@ if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qE 'carol.* 13% .* 41% ' && grep 
 	ok "cca codex usage：经账号的端口让 app-server 查，表里有 5 小时、本周"
 else no "cca codex usage（退出码 $rc）：$(printf '%s' "$out" | tail -n 3)"; fi
 # 查用量途中按 Ctrl-C、关掉终端（TERM）：后台的查询忽略 SIGINT，cca 自己停掉它们和它们起的进程，不等查询超时。
-# Debian 的容器没有 procps（没有 pkill）：走读 /proc 的那条路
+# Debian 的容器没有 procps（没有 pgrep）：找子进程走读 /proc 的那条路（kids_of）
 queries() {   # 这次测试里还在跑的用量查询：辅助程序的 usage-query 和它起的 app-server（按 HOME 认）
 	local p
 	for p in /proc/[0-9]*; do
@@ -594,7 +594,7 @@ kill -TERM "$up"; wait "$up"; rc=$?; t1=$(date +%s)
 for i in $(seq 1 30); do [ -z "$(alive $q)" ] && break; sleep 0.1; done; left=$(alive $q)
 rm -f "$D/usage_hang"
 if [ "$rc" = 130 ] && [ -n "$q" ] && [ -z "$left" ] && [ $((t1 - t0)) -lt 5 ]; then
-	ok "查用量途中按 Ctrl-C、关掉终端：后台的查询连同它起的 app-server 马上停掉（不等 60 秒的超时；$(command -v pkill >/dev/null 2>&1 && echo 'pkill' || echo '没有 pkill，读 /proc')）"
+	ok "查用量途中按 Ctrl-C、关掉终端：后台的查询连同它起的 app-server 马上停掉（不等 60 秒的超时；$(command -v pgrep >/dev/null 2>&1 && echo 'pgrep' || echo '没有 pgrep，读 /proc')）"
 else no "查用量途中 Ctrl-C（退出码 $rc，$((t1 - t0)) 秒）：查询的进程 ${q:-没找到}，还在的 ${left:-没有}"; kill $left 2>/dev/null; fi
 out=$("$H/.local/bin/cxa" ls 2>&1)
 if printf '%s' "$out" | grep -q 'carol' && ! printf '%s' "$out" | grep -q 'alice' && [ "$(get "$CP")" = cca-linux-ok ]; then ok "cxa ls：列的是 Codex 账号；carol 的端口也通"
