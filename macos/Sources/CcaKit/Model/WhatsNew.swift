@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.28", title: "Codex 能选 GPT-5.6 Luna，查用量、模型检测中途退出不留临时目录", points: [
+            .init(symbol: "list.bullet.rectangle",
+                  text: "Codex 0.178 的模型列表里有 GPT-5.6 Luna：远程启动模板的模型选单、多账号协作能选的模型都加上了它，排在 GPT-6 各个型号后面。模型检测照旧只查 Astra、Sol。"),
+            .init(symbol: "stop.circle",
+                  text: "查用量、模型检测途中按 Ctrl-C 或关掉终端，cca 等后台的查询、检测都停下来再删临时目录，不再在 ~/.cca 里留下删了一半的目录。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.27", title: "账号的浏览器资料能备份、恢复，也能搬到另一台 Mac", points: [
             .init(symbol: "externaldrive",
                   text: "每个账号的 Chrome 一直用同一份资料，改别名、换节点都不变。账号页新加「浏览器资料」：「备份」存一份（每个账号留 5 份），「恢复…」换成其中一份，换之前先自动备份现在的；允许了远程管理的手机上也能做。"),
