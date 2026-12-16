@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.26",
+            title = "平板上分栏的终端四周也是黑底",
+            points = listOf(
+                CardPoint(Glyph.Split, "Android 平板、展开的折叠屏上分栏显示几个终端时，平时也是终端的黑底：几格之间、四周不再露出浅色的边，和全屏时一样；顶上一栏照旧。"),
+                CardPoint(Glyph.Computer, "这是 App 自己的改动，电脑上的 cca、Team 的服务器都不用更新。电脑上的 cca 更新到 4.0.26 以后，Mac 上「远程会话」页的终端也贴着窗口边，不再留白边。"),
+            ),
+            art = CardArt.Sessions,
+        ),
+        ReleaseNote(
             version = "4.0.25",
             title = "模型检测只在管理员设备上做",
             points = listOf(

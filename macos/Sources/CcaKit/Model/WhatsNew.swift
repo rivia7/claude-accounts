@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.26", title: "远程会话的终端贴着窗口边，不再留白边", points: [
+            .init(symbol: "rectangle.inset.filled",
+                  text: "「远程会话」页里，终端贴齐窗口的左、右、下三边，不再画圆角，四周也不再留一圈浅色的边，只有上面那一行（会话名、「全屏」「断开」）留着页边。全屏显示只是把这一行收起来，终端的样子不变。"),
+            .init(symbol: "ipad.landscape",
+                  text: "iPad、Android 平板上分栏显示几个终端时，平时也是终端的黑底，几格之间、四周不再露出浅色的边，和全屏时一样。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.25", title: "模型检测只在管理员设备上做，第三方 API 账号的折合金额也同步了", points: [
             .init(symbol: "brain.head.profile",
                   text: "Team 给的账号只在这个 Team 的管理员设备上做模型检测，结论经 Team 同步给成员设备；同一个 Team 里一次只有一台设备在检测，别的设备排队等。"),

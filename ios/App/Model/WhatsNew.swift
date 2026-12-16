@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 49, date: "12 月 16 日", title: "iPad 上分栏的终端四周也是黑底", points: [
+            .init(symbol: "rectangle.split.2x1", text: "iPad 上分栏显示几个终端时，平时也是终端的黑底：几格之间、四周不再露出浅色的边，往下铺到屏幕边，和全屏时一样；导航栏照旧。"),
+            .init(symbol: "desktopcomputer", text: "这是 App 自己的改动，电脑上的 cca、Team 的服务器都不用更新。电脑上的 cca 更新到 4.0.26 以后，Mac 上「远程会话」页的终端也贴着窗口边，不再留白边。"),
+        ], art: "sessions"),
         ReleaseNote(n: 48, date: "12 月 13 日", title: "模型检测只在管理员设备上做", points: [
             .init(symbol: "brain.head.profile", text: "配对的电脑是 Team 的成员设备时，Team 给的账号不在那台电脑上检测，账号页的「模型检测」写着只在管理员设备上检测、结论经 Team 同步过来；排着队时写着在等哪一台设备。"),
             .init(symbol: "dollarsign.circle", text: "折合金额页里，几台电脑上名字一样的第三方 API 账号合成一行；经 Team 同步过来、配对的电脑上没有的，列在「不在列表里的账号」里。"),
