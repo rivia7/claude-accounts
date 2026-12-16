@@ -610,6 +610,8 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
     var fingerprint: FingerprintResult?
     /// 正在检测这个账号（PROTOCOL 2.2）：没在检测、旧版 cca 是 nil
     var fingerprintBusy: FingerprintBusy?
+    /// 账号浏览器的资料：编号、从哪导入的、这台 Mac 上的备份（PROTOCOL 2.2、4.4b；只给 `can.browser` 为真的账号，别的、旧版 cca 是 nil）
+    var browser: BrowserProfile?
 
     var id: AccountRef { ref }
     var ref: AccountRef { AccountRef(tool: tool, key: key) }
@@ -639,6 +641,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         case health
         case fingerprint
         case fingerprintBusy = "fingerprint_busy"
+        case browser
     }
 
     init(from decoder: Decoder) throws {
@@ -685,6 +688,7 @@ struct Account: Decodable, Sendable, Equatable, Identifiable {
         health = c.lossy(Health.self, .health)
         fingerprint = c.lossy(FingerprintResult.self, .fingerprint)
         fingerprintBusy = c.lossy(FingerprintBusy.self, .fingerprintBusy)
+        browser = c.lossy(BrowserProfile.self, .browser)
     }
 
     var isAPI: Bool { kind == .api }
@@ -885,6 +889,9 @@ struct Can: Decodable, Sendable, Equatable {
     /// 账号页有没有「模型检测」一节、能不能点「检测模型」（`cca [codex|agy] fingerprint KEY --json`，PROTOCOL 3.6）：官方账号、第三方 API 账号
     /// 都有，要装了 claude / codex / agy。旧版 cca 没有这一项，当作没有
     var fingerprint: Bool = false
+    /// 账号页有没有「浏览器资料」一节（账号浏览器的备份、恢复、导出、导入，`cca [codex|agy] browser …`，PROTOCOL 4.4b；macOS 上的官方账号，cca 4.0.27 起）。
+    /// 旧版 cca 没有这一项，当作没有
+    var browser: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case app, web, billing, usage, check, cli, devices, cost, mail
@@ -893,7 +900,7 @@ struct Can: Decodable, Sendable, Equatable {
         case apiKey = "api_key"
         case customProxy = "custom_proxy"
         case exitTz = "exit_tz"
-        case fingerprint
+        case fingerprint, browser
     }
 
     init() {}
@@ -915,6 +922,7 @@ struct Can: Decodable, Sendable, Equatable {
         customProxy = c.bool(.customProxy) ?? false
         exitTz = c.bool(.exitTz) ?? false
         fingerprint = c.bool(.fingerprint) ?? false
+        browser = c.bool(.browser) ?? false
     }
 
     /// 账号页有没有「邮箱」一节（交出去的是链接、验证码的都算）

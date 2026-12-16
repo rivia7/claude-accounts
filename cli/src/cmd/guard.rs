@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(a[..2], s(&["-c", "permissions.cca.extends=\":read-only\""])[..]);
         assert!(a[3].starts_with("permissions.cca.filesystem={\"/h/.cca/policy/id_ed25519\" = \"deny\", "), "{}", a[3]);
         assert!(a[3].contains(", \"/h/.cca/accounts/*/chrome/**\" = \"deny\", "));
-        assert!(a[3].ends_with("\"/h/.cca/agy/accounts/*/chrome/**\" = \"deny\"}"), "{}", a[3]);
+        assert!(a[3].ends_with("\"/h/.cca/agy/accounts/*/browser-backups/**\" = \"deny\"}"), "{}", a[3]);
         assert_eq!(a[4..], s(&["-c", "default_permissions=\"cca\""])[..]);
         let w = codex_profile_args("/h/.cca", &Base::Workspace { writable: s(&["/opt/x"]), network: true }, false, true);
         assert_eq!(w[1], "permissions.cca.extends=\":workspace\"");
@@ -775,6 +775,7 @@ mod tests {
             "secrets/**",
             "swarm/**",
             "agy/**",
+            "codex/accounts/*/browser-backups/**",
         ]);
         assert_eq!(got, want);
         // 都在的时候和不合一样

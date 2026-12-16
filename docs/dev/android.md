@@ -310,6 +310,10 @@ A7：照 iPhone 的 `Views/LaunchSheet.swift`、`Views/ManageViews.swift` 和账
 - 电脑「⋯」里的「会话限制」（照 iPhone 4.0.22；`ManageOp.SessionLimit`，宿主给了 `session_limits` 才有）：点开是那几项（`HostSessionLimits.shown`，下面一行是现在的），
   再点开是能选的几档（`Item.options`，默认的注明，0 是不限），选了请电脑改（`cca session-limits 项 数`），cca 说的那一句照说（改好了、改回默认了、本来就是）；
   iPhone 是子菜单里每一项一个 Picker，这边同样在同一个菜单里换一层（`limitPage`）；演示的照 `DemoTweaks.limitsDoc` 给、照改
+- 账号页「浏览器资料」一节（照 iPhone 4.0.27，browser.md；`AccountDetail.kt` 的 `BrowserSection`，账号的状态里有 `browser` 的账号：那台电脑让这台手机远程管理、
+  账号能备份时才给）：这份资料的编号、建的时候、从哪台 Mac 导入的，几份备份（最新的在前，每份右边「恢复…」），标题右边「备份」（没用过的灰着）；请电脑做的是
+  `ManageOp.BrowserBackup`、`BrowserRestore`，恢复照电脑上的 cca 问的那几句问（`ManageAskDialog`，「恢复」，不是红的），同意了带着同意再请一次；导出、导入手机上没有
+  （ios.md「做不了、不做的」）。演示的照 `Demo.kt` 回话（工作室的 Mac mini 上的几个官方账号：备份多一份、恢复先问一句，和真的 cca 说的一样）
 - 文件和 iPhone 的对照：`ui/LaunchSheet.kt` ↔ `Views/LaunchSheet.swift`，`ui/ManageViews.kt` ↔ `Views/ManageViews.swift`，`ui/LaunchTexts.kt` 是 `Texts.swift` 里远程启动、
   远程管理的那一半，`model/Launch.kt` ↔ `Model/AppModel.swift` 里同名的几样（`LaunchTarget`、`ManageAsk`、`AliasResetAsk`、`ReorderTarget`、`TerminalGrid`）和 `LaunchSheet` 的 `same` / `opening`
 - 和 iPhone 不一样的：iPhone 长按是系统的菜单、左滑是列表自带的；这边长按松手时才弹菜单（按住拖是调整先后），左滑是 `SessionRow` 自己画的（露出的那一格 88dp 宽，点这一行收回去）；
@@ -588,7 +592,7 @@ A11：照 iPhone 的 `Views/Guide.swift`、`Model/WhatsNew.swift`（iPhone 照 M
   会话用量展开的几行、按时间 / 按金额排、各台电脑上传的那一行、共享与同步按 Team 分、总览一行几张卡片、工位显示器里滚动的代码每一帧都走），`CostChartTest` 图的纵轴、横轴、表头的日期（和 Mac App 的 `CostTests` 同几项），
   `LaunchManageTest` 远程启动、远程管理（开场白：换行、制表符换成空格，按码位数；新会话照多大起：上次打字时的、照屏幕估的、超出范围的收回来；新建会话那一页的几句话、列哪几个模板和账号、挑账号时每个账号下面那一句；
   电脑的「⋯」里放哪几项、用量那一节的按钮跟着正在做的那一样转圈；提示的说法；AppModel 里照新会话的大小带着开场白请电脑起、起来了打开它的终端，没起成时那一页开着写在那一页上、关了弹出来，
-  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），在后台结束会话），
+  重置额度先问，一起恢复默认别名问两次，调整顺序记下，Team 不再分配的账号保留、删除（先问，不同意不删）、移出账号列表、定过了再请，检测模型（请了以后说正在检测、别处正在检测、刚检测过、第三方 API 账号不能检测），备份、恢复浏览器资料（备份好了说多大、新的一份排在最前，恢复照电脑问的那几句先问、不是红的，还没打开过的、没有那一份的），在后台结束会话），
   `AppModelTest` 取消配对时那条线程被中断、拖完的先后（对上刷新过的列表、记进设置、演示的不记）、接入（同一种接法用原来的、换一种接法换掉、返回就断开，取消配对时断开那台电脑的终端）、给会话起别名（清理过的、做完了那一句、再查的列表里是新的别名、去掉别名、只看的不请）、终端交给 AppModel 的两样（贴图片的结果：贴上了不说、没贴上说为什么；键送不到时的 Ctrl+C 关掉它）、会话用量的排法记进设置、「一直显示按键条」默认开着、关了记进设置、
   新版本的提示（配对的电脑说了更新的就提示，「以后再说」记进设置、重开还记得，更新的再提示，和自己一样的不提示，演示的不提示也不记）、
   底下几页的路径（推进去、返回、回到最上面，各页各记各的，同一页不推两份）、

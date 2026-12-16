@@ -1,12 +1,13 @@
 //! 远程管理（docs/dev/launch.md「远程管理」）：允许远程管理的手机（配对表里的 `manage`：看和操作都让的手机，
 //! `cca remote allow 名字 manage on`）在手机上让这台机器做 Mac App 上的那几样：马上查一次用量、马上统计折合金额、开关远程会话、
-//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
+//! 开关状态栏里的本次金额、换 Codex 的自动审查按哪个模型折算、改别名、恢复默认别名（一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度（Codex）、模型检测和它的阈值、会话限制、备份和恢复账号浏览器的资料（4.0.27 起）。走远程启动的那条路：启动器（launch.rs）也给它封一份说明（`manage`），手机进启动器、头一帧发
 //! MANAGE（不发 LAUNCH），启动器分出的子进程照 Mac App 那样在这台机器上运行同一条 cca 命令（`remote-manage-run`：同一时间只做一样；
 //! 模型检测除外，它在 cca 里排队，几个账号一个一个来），回 MANAGED。
 //!
 //! - 账号只认这个配对看得到的（会话走这台服务器的，和账号的状态里的一样），用按配对算的编号（`Pick::tag`）：手机拿不到账号表的键、邮箱
-//! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
-//!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号）由启动器自己算，手机说不了别的账号、别的同意项。
+//! - 要同意的（重置额度会用掉一次机会：`reset_credit`；删除 Team 不再分配的账号：`dropped_delete`；用一份备份换掉账号浏览器现在的资料：
+//!   `browser_restore`）照 cca 的同意：cca 不交互时记一条 consent 事件、不做，启动器把问的那句话交给
+//!   手机；手机上同意了再发一次（`g`），启动器替它带上 CCA_GRANT——范围（账号；恢复浏览器的资料是账号和那一份备份）由启动器自己算，手机说不了别的账号、别的同意项。
 //!   别的同意（以后的 cca 在这几样里加了的）手机替不了：回 `host_consent`，要在电脑上做。一起恢复默认别名（`alias_reset`）也是这样问，
 //!   范围是 cca 列出来的那张单子的编号：启动器把它连同问的那几句交给手机（`s`），手机同意了带回来；单子变了（账号刚变过）cca 重问，回 `changed`
 //! - 回给手机的字（cca 说的原因、问的那句话）里的邮箱只留 @ 前面那一截（和手机上的账号名字一样）
@@ -106,6 +107,12 @@ enum Op {
     FpThreshold { tool: String, pct: i64 },
     /// 官方账号的会话限制（`cca session-limits 项 数`，4.0.22 起）：哪一项（session/limit.rs 的 KNOBS）、设成多少（0～它的 max，0 是不限）
     SessionLimit { key: &'static str, value: i64 },
+    /// 备份账号浏览器的资料（`cca [codex|agy] browser backup 账号`，4.0.27 起）：账号的编号。不交互、不用同意；这个账号的 Chrome 开着、
+    /// 资料目录是空的这些由 cca 说（browser_open、browser_empty）
+    BrowserBackup { account: String },
+    /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore 账号 编号`，4.0.27 起）：账号的编号、备份的编号（账号的状态里
+    /// browser.backups 的 id）；granted：手机上同意了 cca 问的 browser_restore（范围是这个账号和这一份备份：启动器自己算）
+    BrowserRestore { account: String, backup: String, granted: bool },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
     /// 领队的账号要是这个配对看得到的
     SwarmBoard { swarm: String, since: i64, entry: Option<i64> },
@@ -115,7 +122,7 @@ enum Op {
 }
 
 impl Op {
-    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数}`：各样只带它要的；
+    /// `{"v":1,"op":…,"k":工具,"a":账号的编号,"n":别名,"t":Team 的编号,"o":[编号…],"on":true|false,"m":模型,"g":"reset_credit"|"dropped_delete"|"browser_restore","s":单子的编号,"p":百分比,"i":会话限制的项,"x":数,"b":备份的编号}`：各样只带它要的；
     /// 缺了、样子不对是 None（回 `bad`）
     fn parse(p: &[u8]) -> Option<Op> {
         if p.len() > ASK_MAX {
@@ -195,6 +202,16 @@ impl Op {
                 };
                 Op::Reset { account: account()??, granted }
             }
+            "browser_backup" => Op::BrowserBackup { account: account()?? },
+            "browser_restore" => {
+                let granted = match val("g") {
+                    None => false,
+                    Some(v) if v.as_str() == Some("browser_restore") => true,
+                    Some(_) => return None,
+                };
+                let backup = val("b")?.as_str().filter(|b| crate::cmd::browser::stamp_ok(b))?.to_string();
+                Op::BrowserRestore { account: account()??, backup, granted }
+            }
             "swarm_board" => {
                 let swarm = val("w")?.as_str().filter(|w| super::SwarmTag::id_ok(w))?.to_string();
                 let num = |k: &str| match val(k) {
@@ -259,6 +276,8 @@ impl Op {
             Op::Fingerprint { .. } => "模型检测",
             Op::FpThreshold { .. } => "改模型检测的阈值",
             Op::SessionLimit { .. } => "改会话限制",
+            Op::BrowserBackup { .. } => "备份浏览器资料",
+            Op::BrowserRestore { .. } => "恢复浏览器资料",
             Op::SwarmBoard { .. } => "看协作的看板",
             Op::SwarmRoute { set: None, reset: false } => "看判别器的偏好表",
             Op::SwarmRoute { .. } => "改判别器的偏好表",
@@ -422,6 +441,23 @@ fn plan(op: &Op, hub: HubKind, p: &[u8]) -> Result<(Vec<Vec<String>>, Option<Str
         }
         Op::FpThreshold { tool, pct } => (vec![cca(tool, &["fingerprint", "threshold", &pct.to_string()])], None),
         Op::SessionLimit { key, value } => (vec![cca("claude", &["session-limits", key, &value.to_string()])], None),
+        // 账号浏览器的资料：第三方 API 账号没有账号专属的浏览器（和 can.browser 一样）；不是 macOS、Chrome 开着这些由 cca 说（fail 事件，回给手机）
+        Op::BrowserBackup { account } => {
+            let x = one(account)?;
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            (vec![cca(x.tool.name, &["browser", "backup", &x.key])], None)
+        }
+        Op::BrowserRestore { account, backup, granted } => {
+            let x = one(account)?;
+            if api_keys(x.tool).contains(&x.key) {
+                return Err("unsupported");
+            }
+            // 和 bash 的 consent 一样：项:范围（范围里的逗号换成下划线），范围是账号目录名（acct_id）:备份的编号（stamp_ok：没有逗号、冒号）
+            let grant = granted.then(|| format!("browser_restore:{}:{backup}", acct_id(&x.key, x.tool).replace(',', "_")));
+            (vec![cca(x.tool.name, &["browser", "restore", &x.key, backup])], grant)
+        }
         // 只读的、改一个文件的，启动器自己答（`swarm_reply`），到不了这里
         Op::SwarmBoard { .. } | Op::SwarmRoute { .. } => return Err("bad"),
     })
@@ -708,6 +744,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
         return match op {
             Op::Reset { granted: false, .. } if c.item == "reset_credit" => ask(),
             Op::TeamDropped { how: Dropped::Delete { granted: false }, .. } if c.item == "dropped_delete" => ask(),
+            Op::BrowserRestore { granted: false, .. } if c.item == "browser_restore" => ask(),
             // 范围是 cca 列出的那张单子的编号：交给手机，同意了它带回来（只认这个样子的；别的同意项手机替不了）
             Op::TeamAliasAll { scope: None, .. } if c.item == "alias_reset" && peers::lower_hex(&c.scope, 16) => {
                 let d = ask();
@@ -731,7 +768,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             d.set("text", tidy(&text, 300));
         }
         // 状态栏里的本次金额、自动审查的等效模型：cca 说的那句（折合金额关着时打开了照样不显示、换了正在重新统计：手机照它说）；
-        // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）
+        // Team 不再分配的账号：删了、保留了（3.9.17 以前的手机请的移出：移出了、还开着命令行会话先不移）；浏览器的资料：备份好了多大、换成了哪一份
         if let (
             Op::CostLine(_)
             | Op::Inline(_)
@@ -739,7 +776,9 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
             | Op::CostReview(_)
             | Op::TeamDropped { .. }
             | Op::FpThreshold { .. }
-            | Op::SessionLimit { .. },
+            | Op::SessionLimit { .. }
+            | Op::BrowserBackup { .. }
+            | Op::BrowserRestore { .. },
             Some(msg),
         ) = (op, &said.done)
         {
@@ -986,6 +1025,16 @@ mod tests {
             op(&format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"reset_credit"}}"#)),
             Some(Op::Reset { account: a.into(), granted: true })
         );
+        // 账号浏览器的资料：备份只要账号；恢复还要备份的编号（browser.backups 的 id 那个样子），同意的只认 browser_restore
+        assert_eq!(op(&format!(r#"{{"v":1,"op":"browser_backup","a":"{a}"}}"#)), Some(Op::BrowserBackup { account: a.into() }));
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":"20261216-101500"}}"#)),
+            Some(Op::BrowserRestore { account: a.into(), backup: "20261216-101500".into(), granted: false })
+        );
+        assert_eq!(
+            op(&format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":"20261216-101500-2","g":"browser_restore"}}"#)),
+            Some(Op::BrowserRestore { account: a.into(), backup: "20261216-101500-2".into(), granted: true })
+        );
         // 看不懂的：回 bad
         for bad in [
             r#"{"v":2,"op":"cost"}"#.to_string(),
@@ -1023,6 +1072,14 @@ mod tests {
             r#"{"v":1,"op":"reorder","k":"claude","o":["ABCDEF0123456789"]}"#.into(),
             format!(r#"{{"v":1,"op":"reset","a":"{a}","g":"router_reload"}}"#),
             r#"{"v":1,"op":"reset"}"#.into(),
+            r#"{"v":1,"op":"browser_backup"}"#.into(),
+            r#"{"v":1,"op":"browser_restore","b":"20261216-101500"}"#.into(),
+            format!(r#"{{"v":1,"op":"browser_restore","a":"{a}"}}"#),
+            format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":"latest"}}"#),
+            format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":"../20261216-101500"}}"#),
+            format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":"20261216-101500:x"}}"#),
+            format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":20261216}}"#),
+            format!(r#"{{"v":1,"op":"browser_restore","a":"{a}","b":"20261216-101500","g":"reset_credit"}}"#),
             "不是 JSON".into(),
             format!(r#"{{"v":1,"op":"cost","x":"{}"}}"#, "x".repeat(ASK_MAX)),
         ] {
@@ -1056,6 +1113,43 @@ mod tests {
         assert_eq!((d.str("code").as_deref(), d.str("item").as_deref()), (Some("consent"), Some("dropped_delete")));
         assert_eq!(answer(&rm(true), Some(1), &said(None, Some("dropped_delete"))).str("code").as_deref(), Some("host_consent"));
         assert_eq!(answer(&rm(false), Some(1), &said(None, Some("reset_credit"))).str("code").as_deref(), Some("host_consent"));
+        // 恢复账号浏览器的资料：cca 问的 browser_restore 交给手机（邮箱只留 @ 前面那一截）；同意过了还问、问的是别的同意项：要在电脑上做
+        let restore = |granted| Op::BrowserRestore { account: "0".repeat(16), backup: "20261216-101500".into(), granted };
+        let mut asked = said(None, Some("browser_restore"));
+        if let Some(c) = asked.consent.as_mut() {
+            c.title = "恢复 alice@example.com 的浏览器资料".into();
+            c.question = "用 2026-12-16 10:15 的这份手动备份（554 B）换掉 alice@example.com 现在的浏览器资料吗？".into();
+        }
+        let d = answer(&restore(false), Some(1), &asked);
+        assert_eq!((d.str("code").as_deref(), d.str("item").as_deref()), (Some("consent"), Some("browser_restore")));
+        assert_eq!(
+            (d.str("title").as_deref(), d.str("question").as_deref()),
+            (Some("恢复 alice 的浏览器资料"), Some("用 2026-12-16 10:15 的这份手动备份（554 B）换掉 alice 现在的浏览器资料吗？"))
+        );
+        assert!(d.get("s").is_none(), "范围由启动器自己算，不交给手机");
+        assert_eq!(answer(&restore(true), Some(1), &asked).str("code").as_deref(), Some("host_consent"));
+        assert_eq!(
+            answer(&restore(false), Some(1), &said(None, Some("reset_credit"))).str("code").as_deref(),
+            Some("host_consent")
+        );
+        let backup = Op::BrowserBackup { account: "0".repeat(16) };
+        assert_eq!(answer(&backup, Some(1), &asked).str("code").as_deref(), Some("host_consent"), "备份不用同意");
+        // 做完：cca 说的那句（备份好了多大、换成了哪一份）；Chrome 开着：cca 的原因码和那句话
+        let mut backed = said(None, None);
+        backed.done = Some("备份好了 alice@example.com 的浏览器资料（554 B）".into());
+        assert_eq!(answer(&backup, Some(0), &backed).str("text").as_deref(), Some("备份好了 alice 的浏览器资料（554 B）"));
+        let mut restored = said(None, None);
+        restored.done = Some("alice@example.com 的浏览器资料换成了 2026-12-16 10:15 的备份".into());
+        assert_eq!(
+            answer(&restore(true), Some(0), &restored).str("text").as_deref(),
+            Some("alice 的浏览器资料换成了 2026-12-16 10:15 的备份")
+        );
+        let open = said(Some(("browser_open", "alice@example.com 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份")), None);
+        let d = answer(&backup, Some(1), &open);
+        assert_eq!(
+            (d.str("code").as_deref(), d.str("text").as_deref()),
+            (Some("browser_open"), Some("alice 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份"))
+        );
         let keep = Op::TeamDropped { account: "0".repeat(16), how: Dropped::Keep };
         assert_eq!(answer(&keep, Some(1), &said(None, Some("dropped_delete"))).str("code").as_deref(), Some("host_consent"));
         assert_eq!(answer(&Op::Cost, Some(1), &said(None, Some("router_reload"))).str("code").as_deref(), Some("host_consent"));

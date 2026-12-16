@@ -377,6 +377,9 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
     public let fingerprintWhy: String?
     /// 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）：没在检测、旧版的宿主是 nil
     public let fingerprintBusy: AccountFingerprintBusy?
+    /// 账号浏览器的资料（宿主的 browser，status.rs 的 browser_of，cca 4.0.27 起；ManageOp.browserBackup / browserRestore 照它请）：
+    /// 那台电脑让这台手机远程管理、这个账号能备份（Mac 上的官方账号）时才给；不给是 nil（不显示这一节）
+    public let browser: AccountBrowser?
 
     /// 最多认几个会话的金额（status.rs 的 SS_MAX）
     static let sessionsMax = 20
@@ -426,6 +429,7 @@ public struct AccountStatus: Sendable, Equatable, Identifiable {
         fingerprintCan = jsonBool(j["fp_can"]) ?? false
         fingerprintWhy = Texts0.nonEmpty(clean(j["fp_why"], 16))
         fingerprintBusy = AccountFingerprintBusy(json: j["fpb"])
+        browser = AccountBrowser(json: j["browser"])
     }
 
     /// Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin）
@@ -526,6 +530,94 @@ public struct AccountDropped: Sendable, Equatable {
     init?(json x: Any?) {
         guard let j = x as? [String: Any], let id = j["id"] as? String, lowerHex(id, 16) else { return nil }
         self.init(id: id, name: Texts0.nonEmpty(clean(j["name"], 64)), canDelete: jsonBool(j["del"]) == true)
+    }
+}
+
+/// 账号的 `browser`（辅助程序 status.rs 的 browser_of，取自 PROTOCOL 2.2 账号的 browser；cca 4.0.27 起）：这个账号专属的 Chrome 一直用的
+/// 那一份资料（编号、建的时候、从哪台 Mac 导入的）和那台电脑上的几份备份。Mac App 账号页「浏览器资料」一节的那几样
+public struct AccountBrowser: Sendable, Equatable {
+    /// 从别的 Mac 导入的那一份（`from`）：导出它的设备、什么时候导出的、什么时候导入的
+    public struct Origin: Sendable, Equatable {
+        public let device: String?
+        public let madeEpoch: Double?
+        public let atEpoch: Double?
+
+        public init(device: String? = nil, madeEpoch: Double? = nil, atEpoch: Double? = nil) {
+            self.device = device
+            self.madeEpoch = madeEpoch
+            self.atEpoch = atEpoch
+        }
+    }
+
+    /// 那台电脑上的一份备份（`backups[]`）
+    public struct Backup: Sendable, Equatable, Identifiable {
+        /// 备份的编号（`20261216-121459`，同一秒的第二份加 `-2`）：恢复时交给那台电脑（ManageOp.browserRestore）
+        public let id: String
+        public let atEpoch: Double
+        /// 大小（字节，缓存不算）
+        public let size: Int64
+        /// 为什么备份的：nil 是手动备份；restore、import 是恢复、导入以前自动备份的（别的词当作自动备份）
+        public let auto: String?
+
+        public init(id: String, atEpoch: Double, size: Int64, auto: String? = nil) {
+            self.id = id
+            self.atEpoch = atEpoch
+            self.size = size
+            self.auto = auto
+        }
+    }
+
+    /// 这份资料的编号（16 个十六进制字符）：还没经 cca 打开过这个账号的浏览器是 nil
+    public let id: String?
+    /// 建的时候（Unix 秒）、在哪台设备上建的
+    public let createdEpoch: Double?
+    public let device: String?
+    public let from: Origin?
+    /// 资料目录里有东西（打开过、导入过）：没有时「备份」灰着（电脑也会说 browser_empty）
+    public let used: Bool
+    /// 每个账号留几份备份
+    public let keep: Int
+    /// 最新的在前
+    public let backups: [Backup]
+
+    /// 最多认几份备份（status.rs 的 BROWSER_BACKUPS）
+    static let backupsMax = 8
+
+    public init(id: String? = nil, createdEpoch: Double? = nil, device: String? = nil, from: Origin? = nil, used: Bool = false, keep: Int = 5,
+                backups: [Backup] = []) {
+        self.id = id
+        self.createdEpoch = createdEpoch
+        self.device = device
+        self.from = from
+        self.used = used
+        self.keep = keep
+        self.backups = backups
+    }
+
+    /// 备份的编号是不是 cca 的样子（辅助程序 browser.rs 的 stamp_ok）：`YYYYmmdd-HHMMSS`，后面可以有 `-` 和 1～3 位数字
+    public static func stampOK(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        guard u.count == 15 || (u.count >= 17 && u.count <= 19 && u[15] == UInt8(ascii: "-")) else { return false }
+        let digit = { (c: UInt8) in c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9") }
+        return u[8] == UInt8(ascii: "-") && u[..<15].enumerated().allSatisfy { $0.offset == 8 || digit($0.element) }
+            && u.dropFirst(16).allSatisfy(digit)
+    }
+
+    /// 编号不对的不要（不是对象是 nil）；备份的编号不是 cca 的样子的不要，照时间最新的在前、最多 backupsMax 份
+    init?(json x: Any?) {
+        guard let j = x as? [String: Any] else { return nil }
+        let id = (j["id"] as? String).flatMap { lowerHex($0, 16) ? $0 : nil }
+        let from = (j["from"] as? [String: Any]).map {
+            Origin(device: Texts0.nonEmpty(clean($0["dev"], 64)), madeEpoch: finiteNumber($0["made"]), atEpoch: finiteNumber($0["at"]))
+        }
+        let backups = (j["backups"] as? [Any] ?? []).compactMap { b -> Backup? in
+            guard let b = b as? [String: Any], let id = b["id"] as? String, Self.stampOK(id), let at = finiteNumber(b["at"]) else { return nil }
+            let auto = Texts0.nonEmpty(clean(b["auto"], 16))
+            return Backup(id: id, atEpoch: at, size: Int64(max(roundedInt(b["size"]) ?? 0, 0)), auto: auto)
+        }
+        self.init(id: id, createdEpoch: finiteNumber(j["made"]), device: Texts0.nonEmpty(clean(j["dev"], 64)), from: from,
+                  used: jsonBool(j["used"]) ?? false, keep: min(max(roundedInt(j["keep"]) ?? 5, 1), 99),
+                  backups: Array(backups.sorted { $0.atEpoch > $1.atEpoch }.prefix(Self.backupsMax)))
     }
 }
 

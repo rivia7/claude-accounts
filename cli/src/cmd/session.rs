@@ -322,6 +322,8 @@ pub fn browser_profile(key: &str, prepare: bool) -> R<()> {
         if path::islink(&folder) || !private_file(&p) {
             return die(format!("浏览器偏好不能通过链接共享：{p}"));
         }
+        // 还没有偏好文件：新建的资料（第一次打开、导入时建的），先写进去关掉 Chrome 自己的登录这几项（browser.rs 的 fresh_prefs）
+        let fresh = !path::lexists(&p);
         let data = load_json(&p)?.unwrap_or_else(|| V::Dict(Dict::new()));
         let Some(data) = data.as_dict().filter(|d| d.get("webrtc").is_none_or(|w| w.is_dict())) else {
             return die(format!("无法读取浏览器 WebRTC 偏好：{p}"));
@@ -337,10 +339,17 @@ pub fn browser_profile(key: &str, prepare: bool) -> R<()> {
             for (k, v) in wanted {
                 webrtc.set(k, v);
             }
+            if fresh {
+                super::browser::fresh_prefs(&data);
+            }
             save_json(&p, &V::Dict(data), Some(0o600), false)?;
         } else if wanted.iter().any(|(k, v)| !webrtc.get(k).unwrap_or(V::None).py_eq(v)) {
             return die("浏览器 WebRTC 偏好已变化或有 URL 例外，请退出该账号的 Chrome 后重开");
         }
+    }
+    if prepare {
+        // 这份资料的记录（编号、在哪台设备上建的）：第一次打开时定下（browser.rs）
+        super::browser::ensure_record(key)?;
     }
     Ok(())
 }
@@ -360,7 +369,7 @@ fn int_arg(s: &str) -> R<i64> {
 }
 
 /// 客户端程序的 (Info.plist, 主程序)：读不出来、主程序的名字不像话都是 None（原来的 OSError / ValueError / TypeError / AttributeError）
-fn app_binary(app: &str) -> R<Option<(String, String)>> {
+pub(crate) fn app_binary(app: &str) -> R<Option<(String, String)>> {
     let info_path = path::join_all(&[app, "Contents", "Info.plist"]);
     let Ok(raw) = std::fs::read(&info_path) else { return Ok(None) };
     let info = match plist::loads(&raw) {

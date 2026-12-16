@@ -90,7 +90,13 @@ struct Acct {
     /// 第三方 API 账号的账号摘要（api_aids 算的）：照这台电脑的第一个 Team 的盐（它的折合金额经那个 Team 同步）；关了设备统计、
     /// 不在 Team 里时没有（折合金额只有这台电脑的：手机照留，不和别的电脑上名字一样的并成一个）
     api_aid: Option<String>,
+    /// 账号浏览器的资料（快照里账号的 browser，browser_of 改写的）：能备份的（can.browser：macOS 上的官方账号）才有；只给能远程管理的手机
+    /// （doc_for 写成 browser：手机照它画「浏览器资料」一节，远程管理的 browser_backup / browser_restore 照它请，4.0.27 起）
+    browser: Option<Dict>,
 }
+
+/// 账号的状态里一个账号最多带几份浏览器资料的备份（cca 每个账号留 5 份，恢复用的那一份不清：多留一点余地）
+const BROWSER_BACKUPS: usize = 8;
 
 /// 账号能改回的一个 Team 给的别名（PROTOCOL 2.2 账号的 team_aliases 里的一项）
 struct TeamAlias {
@@ -1662,10 +1668,72 @@ fn accounts(snap: &Dict, now: f64) -> Vec<Acct> {
                 fp_can: a.dict("can").is_some_and(|c| flag(&c, "fingerprint")),
                 fp_admin: a.dict("can_why").is_some_and(|w| w.str("fingerprint").as_deref() == Some("team_admin")),
                 api_aid: None,
+                browser: browser_of(&a),
             });
         }
     }
     out
+}
+
+/// 快照里账号的 browser（PROTOCOL 2.2：账号浏览器的资料）给手机的那一份（docs/dev/remote.md「手机上的账号」）：
+/// `{id?, made?, dev?, from?: {dev?, made?, at?}, used?, keep, backups: [{id, at, size, auto?}]}`，键短、没有路径和邮箱；
+/// 账号不能备份（can.browser 不是 true：第三方 API 账号、Linux 上）、旧版 cca 的快照里没有这一项是 None。编号、备份的编号照 cca 的样子认
+/// （不是那个样子的不带：手机拿备份的编号请电脑恢复），备份最新的在前、最多 BROWSER_BACKUPS 份
+fn browser_of(a: &Dict) -> Option<Dict> {
+    if !a.dict("can").is_some_and(|c| flag(&c, "browser")) {
+        return None;
+    }
+    let b = a.dict("browser")?;
+    let out = Dict::new();
+    if let Some(id) = b.str("id").filter(|i| peers::lower_hex(i, 16)) {
+        out.set("id", &*id);
+    }
+    if let Some(t) = number(&b, "created_epoch") {
+        out.set("made", t.floor() as i64);
+    }
+    let dev = text(&b, "device", 64);
+    if !dev.is_empty() {
+        out.set("dev", dev);
+    }
+    if let Some(f) = b.dict("from") {
+        let o = Dict::new();
+        let dev = text(&f, "device", 64);
+        if !dev.is_empty() {
+            o.set("dev", dev);
+        }
+        for (k, to) in [("made_epoch", "made"), ("at_epoch", "at")] {
+            if let Some(t) = number(&f, k) {
+                o.set(to, t.floor() as i64);
+            }
+        }
+        out.set("from", o);
+    }
+    if flag(&b, "used") {
+        out.set("used", true);
+    }
+    out.set("keep", number(&b, "keep").map_or(5, |k| k.clamp(1.0, 99.0) as i64));
+    let mut list: Vec<(f64, Dict)> = Vec::new();
+    for x in b.list("backups").map(|l| l.items()).unwrap_or_default() {
+        let Some(x) = x.as_dict() else { continue };
+        let (Some(id), Some(at)) = (x.str("id").filter(|i| crate::cmd::browser::stamp_ok(i)), number(&x, "at_epoch")) else {
+            continue;
+        };
+        let e = dict! { "id" => &*id, "at" => at.floor() as i64, "size" => number(&x, "size").map_or(0, |s| s.max(0.0).round() as i64) };
+        // 为什么备份的：cca 的几个词（restore、import……；别的值手机当作自动备份），手动备份的没有
+        if let Some(why) =
+            x.str("auto").filter(|w| (1..=16).contains(&w.len()) && w.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
+        {
+            e.set("auto", &*why);
+        }
+        list.push((at, e));
+    }
+    list.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let l = List::new();
+    for (_, e) in list.into_iter().take(BROWSER_BACKUPS) {
+        l.push(e);
+    }
+    out.set("backups", l);
+    Some(out)
 }
 
 /// 第三方 API 账号的账号摘要（Acct::api_aid）：照 api.<账号目录名> 和 home 算。home 是这台电脑的第一个 Team 的盐（hub::hubs() 的第一个：
@@ -1764,6 +1832,10 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         // 时区跟出口开没开（远程管理的 exit_tz 照它切换）：同样只给能管理的手机
         if let Some(on) = a.tz.filter(|_| cx.manage) {
             row.set("tz", on);
+        }
+        // 账号浏览器的资料（远程管理的 browser_backup / browser_restore 照它请）：同样只给能管理的手机；一个账号几百字节，不在少放的先后里
+        if let Some(b) = a.browser.as_ref().filter(|_| cx.manage) {
+            row.set("browser", b);
         }
         // 能请这台电脑检测模型（远程管理的 fingerprint）：同样只给能管理的手机；结论（fp）哪台手机都给
         if a.fp_can && cx.manage {
@@ -2550,6 +2622,81 @@ mod tests {
         let managed = rows(&m);
         assert!(matches!(managed.get(0).unwrap().as_dict().unwrap().get("tz"), Some(V::Bool(false))));
         assert!(managed.get(1).unwrap().as_dict().unwrap().get("tz").is_none(), "切换不了的账号：不写");
+    }
+
+    #[test]
+    fn browser_only_for_managing_phones_and_able_accounts() {
+        // 账号浏览器的资料（快照里账号的 browser）：只给能远程管理的手机，只有能备份的账号（can.browser）才写；键短、没有路径，
+        // 编号、备份的编号不是 cca 的样子的不带，备份最新的在前、最多 BROWSER_BACKUPS 份，手动备份的没有 auto
+        let backup = |id: &str, at: f64, auto: V| {
+            V::Dict(dict! { "id" => id, "at_epoch" => at, "size" => 1014784, "files" => 122, "auto" => auto })
+        };
+        let mut backups = vec![
+            backup("20261216-121459", 1794100499.6, V::None),
+            backup("20261217-090000", 1794171600.0, V::from("restore")),
+            backup("../20261216-121459", 1794100500.0, V::None),
+            backup("20261216-121459-2", 1794100499.9, V::from("Import!")),
+        ];
+        for i in 0..10 {
+            backups.push(backup(&format!("20261201-0000{i:02}"), 1792800000.0 + f64::from(i), V::None));
+        }
+        let browser = dict! {
+            "id" => "9f2c41d07ab35e68", "created_epoch" => 1794041000.7, "device" => "mini", "used" => true, "keep" => 5,
+            "from" => dict! { "device" => "mac-air", "made_epoch" => 1793900000.0, "at_epoch" => 1794000000.0 },
+            "backups" => V::List(List::from_vec(backups)),
+        };
+        let able = acct(V::None, V::None);
+        able.set("can", dict! { "browser" => true });
+        able.set("browser", browser.copy());
+        let linux = acct(V::None, V::None);
+        linux.set("can", dict! { "browser" => false });
+        linux.set("browser", V::None);
+        let fresh = acct(V::None, V::None);
+        fresh.set("can", dict! { "browser" => true });
+        fresh.set("browser", dict! { "id" => V::None, "created_epoch" => V::None, "device" => V::None, "from" => V::None, "used" => false, "keep" => 5, "backups" => V::List(List::new()) });
+        let accts = accts_of(&[able, linux, fresh]);
+        let refs: Vec<&Acct> = accts.iter().collect();
+        let rows = |c: &Ctx| doc_for(&P, &refs, c, full(3)).list("accounts").unwrap();
+        assert!(rows(&cx(None)).items().iter().all(|r| r.as_dict().unwrap().get("browser").is_none()), "不能远程管理的手机：不给");
+        let mut m = cx(None);
+        m.manage = true;
+        let managed = rows(&m);
+        let b = managed.get(0).unwrap().as_dict().unwrap().dict("browser").expect("能备份的账号");
+        assert_eq!(
+            (
+                b.str("id").as_deref(),
+                b.get("made").and_then(|v| v.as_int()),
+                b.str("dev").as_deref(),
+                b.get("used").and_then(|v| v.as_bool())
+            ),
+            (Some("9f2c41d07ab35e68"), Some(1794041000), Some("mini"), Some(true))
+        );
+        let from = b.dict("from").unwrap();
+        assert_eq!(
+            (from.str("dev").as_deref(), from.get("made").and_then(|v| v.as_int()), from.get("at").and_then(|v| v.as_int())),
+            (Some("mac-air"), Some(1793900000), Some(1794000000))
+        );
+        let list = b.list("backups").unwrap();
+        let ids: Vec<String> = list.items().iter().map(|x| x.as_dict().unwrap().str("id").unwrap().to_string()).collect();
+        assert_eq!(ids.len(), BROWSER_BACKUPS, "最多这么多份：{ids:?}");
+        assert_eq!(&ids[..3], ["20261217-090000", "20261216-121459-2", "20261216-121459"], "最新的在前，编号不对的不带");
+        let first = list.get(0).unwrap().as_dict().unwrap();
+        assert_eq!(
+            (first.get("at").and_then(|v| v.as_int()), first.get("size").and_then(|v| v.as_int()), first.str("auto").as_deref()),
+            (Some(1794171600), Some(1014784), Some("restore"))
+        );
+        assert!(list.get(1).unwrap().as_dict().unwrap().get("auto").is_none(), "不是 cca 那样的词：不带");
+        assert!(list.get(2).unwrap().as_dict().unwrap().get("auto").is_none(), "手动备份：没有 auto");
+        let text = managed.get(0).unwrap().as_dict().unwrap().dict("browser").unwrap();
+        assert!(
+            text.get("files").is_none() && text.get("created_epoch").is_none(),
+            "键短：{}",
+            json::dumps(&V::Dict(text.copy()), json::Fmt::new())
+        );
+        assert!(managed.get(1).unwrap().as_dict().unwrap().get("browser").is_none(), "备份不了的账号：不写");
+        let empty = managed.get(2).unwrap().as_dict().unwrap().dict("browser").expect("还没打开过的也写（手机上说还没有）");
+        assert!(empty.get("id").is_none() && empty.get("used").is_none() && empty.get("from").is_none(), "没有的不写");
+        assert_eq!((empty.get("keep").and_then(|v| v.as_int()), empty.list("backups").map(|l| l.len())), (Some(5), Some(0)));
     }
 
     fn cx(salt: Option<&str>) -> Ctx<'_> {

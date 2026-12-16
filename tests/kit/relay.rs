@@ -1014,6 +1014,24 @@ case "$*" in
 		ev '{"v":1,"ev":"consent","item":"alias_reset","scope":"0123456789abcdef","grant":"alias_reset:0123456789abcdef","title":"恢复默认别名","question":"把这 1 个账号的别名改回 Team 给的？","detail":"要改的：Claude 账号 alice（alice@example.com） → 设计-1。以后跟着 Team 改别名；登录、资料和端口都不变。","severity":"warn","default":"yes"}'
 		ev '{"v":1,"ev":"fail","code":"consent","message":"要先同意"}'
 		exit 1 ;;
+	"browser backup alice(alice@example.com)")
+		ev '{"v":1,"ev":"result","code":"browser_backup","tool":"claude","key":"alice(alice@example.com)","message":"备份好了 alice(alice@example.com) 的浏览器资料（554 B）"}'
+		exit 0 ;;
+	"codex browser backup bob@example.com")
+		ev '{"v":1,"ev":"fail","code":"browser_open","message":"bob@example.com 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份"}'
+		exit 1 ;;
+	"browser restore alice(alice@example.com) 20261201-000000")
+		ev '{"v":1,"ev":"fail","code":"browser_none","message":"alice(alice@example.com) 没有 20261201-000000 这份备份"}'
+		exit 1 ;;
+	"browser restore alice(alice@example.com) "*)
+		# 用一份备份换掉现在的资料：cca 不交互时要同意 browser_restore（范围是账号目录名:备份的编号）；带着同意来了才换
+		if [ -n "${CCA_GRANT:-}" ]; then
+			ev '{"v":1,"ev":"result","code":"browser_restore","tool":"claude","key":"alice(alice@example.com)","message":"alice(alice@example.com) 的浏览器资料换成了 2026-12-16 12:14 的备份"}'
+			exit 0
+		fi
+		ev '{"v":1,"ev":"consent","item":"browser_restore","scope":"s","grant":"g","title":"恢复 alice(alice@example.com) 的浏览器资料","question":"用 2026-12-16 12:14 的这份手动备份（554 B）换掉 alice(alice@example.com) 现在的浏览器资料吗？","detail":"登录状态、Local Storage、书签、历史都换成那时候的；现在的先自动备份一份，换错了还能换回来。这个账号的 Chrome 要关着","severity":"warn","default":"yes"}'
+		ev '{"v":1,"ev":"fail","code":"error","message":"要先同意：在终端里运行 cca browser restore alice 20261216-121459（会先问你）"}'
+		exit 1 ;;
 	"remote off")
 		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"x","grant":"x","title":"t","question":"q","detail":"d","severity":"warn","default":"yes"}'
 		exit 1 ;;

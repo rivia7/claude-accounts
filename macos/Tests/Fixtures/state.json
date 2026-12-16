@@ -4458,6 +4458,18 @@
             }
           },
           "fingerprint_busy": null,
+          "browser": {
+            "id": "9f2c41d07ab35e68",
+            "created_epoch": 1793500000,
+            "device": "mini",
+            "from": null,
+            "used": true,
+            "keep": 5,
+            "backups": [
+              {"id": "20261107-083459", "at_epoch": 1794040499, "size": 1014784, "files": 122, "auto": null},
+              {"id": "20261106-074102", "at_epoch": 1793950862, "size": 987654, "files": 118, "auto": "restore"}
+            ]
+          },
           "fingerprint": {
             "checked_epoch": 1794038400.0,
             "data_built_at": "2026-11-20T00:00:00Z",
@@ -4522,7 +4534,8 @@
             "mail": true,
             "custom_proxy": false,
             "exit_tz": true,
-            "fingerprint": true
+            "fingerprint": true,
+            "browser": true
           },
           "api_key": {
             "saved": true,
@@ -6166,6 +6179,7 @@
         },
         {
           "key": "carol@example.com",
+          "browser": {"id": null, "created_epoch": null, "device": null, "from": null, "used": false, "keep": 5, "backups": []},
           "id": "carol-example-com-4d5e6f",
           "alias": "",
           "email": "carol@example.com",
@@ -6214,7 +6228,8 @@
             "mail": true,
             "custom_proxy": true,
             "exit_tz": true,
-            "fingerprint": false
+            "fingerprint": false,
+            "browser": true
           },
           "api_key": {
             "saved": false,
@@ -7189,6 +7204,8 @@
         },
         {
           "key": "测试(dave@example.com)",
+          "browser": {"id": "3c7e90aa51d2f604", "created_epoch": 1790000000, "device": "mac-air", "from": {"device": "mac-air", "made_epoch": 1793900000, "at_epoch": 1793990000}, "used": true, "keep": 5,
+            "backups": [{"id": "20261106-183320", "at_epoch": 1793990000, "size": 52000, "files": 9, "auto": "import"}]},
           "id": "dave-example-com-7a8b9c",
           "alias": "测试",
           "email": "dave@example.com",
@@ -7241,7 +7258,8 @@
             "mail": true,
             "custom_proxy": true,
             "exit_tz": true,
-            "fingerprint": true
+            "fingerprint": true,
+            "browser": true
           },
           "api_key": {
             "saved": false,
@@ -7263,6 +7281,7 @@
         },
         {
           "key": "erin@example.com",
+          "browser": {"id": "5b1d7e2c9a04f3e8", "created_epoch": 1793000000, "device": "mini", "from": null, "used": true, "keep": 5, "backups": []},
           "id": "erin-example-com-7a8b9c",
           "alias": "",
           "email": "erin@example.com",
@@ -7355,7 +7374,8 @@
             "mail": true,
             "custom_proxy": true,
             "exit_tz": true,
-            "fingerprint": true
+            "fingerprint": true,
+            "browser": true
           },
           "api_key": {
             "saved": false,
@@ -8426,6 +8446,7 @@
         },
         {
           "key": "grace@example.com",
+          "browser": {"id": "5b1d7e2c9a04f3e8", "created_epoch": 1793000000, "device": "mini", "from": null, "used": true, "keep": 5, "backups": []},
           "id": "grace-example-com-0d1e2f",
           "alias": "",
           "email": "grace@example.com",
@@ -8486,7 +8507,8 @@
             "mail": true,
             "custom_proxy": true,
             "exit_tz": true,
-            "fingerprint": true
+            "fingerprint": true,
+            "browser": true
           },
           "api_key": {
             "saved": false,
@@ -9659,6 +9681,7 @@
       "accounts": [
         {
           "key": "frank@example.com",
+          "browser": {"id": "5b1d7e2c9a04f3e8", "created_epoch": 1793000000, "device": "mini", "from": null, "used": true, "keep": 5, "backups": []},
           "id": "frank-example-com-2b3c4d",
           "alias": "",
           "email": "frank@example.com",
@@ -9747,7 +9770,8 @@
             "exit_tz": true,
             "mail": false,
             "mail_code": true,
-            "fingerprint": true
+            "fingerprint": true,
+            "browser": true
           },
           "api_key": {
             "saved": false,

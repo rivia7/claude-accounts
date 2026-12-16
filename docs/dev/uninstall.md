@@ -14,6 +14,8 @@
    crontab 里开机起内核的那一行、上报和统计折合金额的后台进程、远程启动的后台进程（`remote_launcher_remove`：LaunchAgent / crontab 的那两行，launch.md；装着时确认清单里说一句，`remote_launcher_installed`）；`cca cost hook on` 加在共享的 `~/.claude/settings.json` 里的 hook（`py cost-hook off`：
    要拿 `~/.cca` 里的锁，所以在删 `~/.cca` 以前；去不掉（不是合法的 JSON 之类）时说一声、接着做，cca 删掉以后它什么也不做）。
 4. 打包备份 `~/cca-backup-日期.tar.gz`（600；哪些不进包见 `cmd_restore` 里 `tar` 那一句的注释）。没打成就留着 `~/.cca`、停下。
+   账号专属的 Chrome 的资料和它的本机备份（`browser-backups`）不进包：登录状态在里面，Cookie 只有这台 Mac 解得开；要留着的先
+   `cca [codex|agy] browser export`（browser.md），装回来以后再导入。
    `--no-backup` 跳过这一步（也就不要 `tar`）。
 5. 删 `~/.local/bin` 里 cca 建的链接、cca App、`~/.cca`，然后是放在 `~/.cca` 以外的（下一节）。**删了 `~/.cca` 以后不能再调 `py`**：
    解出来的辅助程序这就删掉，`~/.cca/bin/cca` 也没有了，再解不出来。

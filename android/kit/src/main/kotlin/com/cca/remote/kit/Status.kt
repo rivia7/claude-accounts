@@ -455,6 +455,11 @@ data class AccountStatus(
     val fingerprintWhy: String? = null,
     /** 正在检测这个账号（宿主的 fpb：那台电脑上的，或者登录了这个账号的别的设备）：没在检测、旧版的宿主是 null */
     val fingerprintBusy: AccountFingerprintBusy? = null,
+    /**
+     * 账号浏览器的资料（宿主的 browser，status.rs 的 browser_of，cca 4.0.27 起；ManageOp.BrowserBackup / BrowserRestore 照它请）：
+     * 那台电脑让这台手机远程管理、这个账号能备份（Mac 上的官方账号）时才给；不给是 null（不显示这一节）
+     */
+    val browser: AccountBrowser? = null,
 ) {
     /** Team 给的账号、那台电脑是那个 Team 的成员：只在 Team 的管理员设备上检测（fp_why 是 admin） */
     val fingerprintAdminOnly: Boolean get() = fingerprintWhy == "admin"
@@ -575,6 +580,7 @@ data class AccountStatus(
                 fingerprintCan = jsonBool(j["fp_can"]) ?: false,
                 fingerprintWhy = Texts0.nonEmpty(clean(j["fp_why"], 16)),
                 fingerprintBusy = AccountFingerprintBusy.fromJson(j["fpb"]),
+                browser = AccountBrowser.fromJson(j["browser"]),
             )
         }
 
@@ -633,6 +639,69 @@ data class AccountDropped(
             val j = jsonObject(x) ?: return null
             val id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) } ?: return null
             return AccountDropped(id, Texts0.nonEmpty(clean(j["name"], 64)), jsonBool(j["del"]) == true)
+        }
+    }
+}
+
+/**
+ * 账号的 browser（辅助程序 status.rs 的 browser_of，取自 PROTOCOL 2.2 账号的 browser；cca 4.0.27 起）：这个账号专属的 Chrome 一直用的
+ * 那一份资料（编号、建的时候、从哪台 Mac 导入的）和那台电脑上的几份备份。Mac App 账号页「浏览器资料」一节的那几样
+ */
+data class AccountBrowser(
+    /** 这份资料的编号（16 个十六进制字符）：还没经 cca 打开过这个账号的浏览器是 null */
+    val id: String? = null,
+    /** 建的时候（Unix 秒）、在哪台设备上建的 */
+    val createdEpoch: Double? = null,
+    val device: String? = null,
+    val from: Origin? = null,
+    /** 资料目录里有东西（打开过、导入过）：没有时「备份」灰着（电脑也会说 browser_empty） */
+    val used: Boolean = false,
+    /** 每个账号留几份备份 */
+    val keep: Int = 5,
+    /** 最新的在前 */
+    val backups: List<Backup> = emptyList(),
+) {
+    /** 从别的 Mac 导入的那一份（from）：导出它的设备、什么时候导出的、什么时候导入的 */
+    data class Origin(val device: String? = null, val madeEpoch: Double? = null, val atEpoch: Double? = null)
+
+    /**
+     * 那台电脑上的一份备份（backups[]）：编号（20261216-121459，同一秒的第二份加 -2：恢复时交给那台电脑，ManageOp.BrowserRestore）、时间、
+     * 大小（字节，缓存不算）、为什么备份的（null 是手动备份；restore、import 是恢复、导入以前自动备份的，别的词当作自动备份）
+     */
+    data class Backup(val id: String, val atEpoch: Double, val size: Long, val auto: String? = null)
+
+    companion object {
+        /** 最多认几份备份（status.rs 的 BROWSER_BACKUPS） */
+        const val backupsMax = 8
+
+        /** 备份的编号是不是 cca 的样子（辅助程序 browser.rs 的 stamp_ok）：YYYYmmdd-HHMMSS，后面可以有 - 和 1～3 位数字 */
+        fun stampOK(s: String): Boolean {
+            if (!(s.length == 15 || (s.length in 17..19 && s[15] == '-'))) return false
+            val digit = { c: Char -> c in '0'..'9' }
+            return s[8] == '-' && (0 until 15).all { it == 8 || digit(s[it]) } && s.drop(16).all(digit)
+        }
+
+        /** 编号不对的不要（不是对象是 null）；备份的编号不是 cca 的样子的不要，照时间最新的在前、最多 backupsMax 份 */
+        fun fromJson(x: Any?): AccountBrowser? {
+            val j = jsonObject(x) ?: return null
+            val from = jsonObject(j["from"])?.let {
+                Origin(Texts0.nonEmpty(clean(it["dev"], 64)), finiteNumber(it["made"]), finiteNumber(it["at"]))
+            }
+            val backups = (jsonArray(j["backups"]) ?: emptyList()).mapNotNull { e ->
+                val b = jsonObject(e) ?: return@mapNotNull null
+                val id = (b["id"] as? String)?.takeIf { stampOK(it) } ?: return@mapNotNull null
+                val at = finiteNumber(b["at"]) ?: return@mapNotNull null
+                Backup(id, at, maxOf(roundedInt(b["size"]) ?: 0L, 0L), Texts0.nonEmpty(clean(b["auto"], 16)))
+            }
+            return AccountBrowser(
+                id = (j["id"] as? String)?.takeIf { lowerHex(it, 16) },
+                createdEpoch = finiteNumber(j["made"]),
+                device = Texts0.nonEmpty(clean(j["dev"], 64)),
+                from = from,
+                used = jsonBool(j["used"]) ?: false,
+                keep = (roundedInt(j["keep"]) ?: 5L).coerceIn(1L, 99L).toInt(),
+                backups = backups.sortedByDescending { it.atEpoch }.take(backupsMax),
+            )
         }
     }
 }

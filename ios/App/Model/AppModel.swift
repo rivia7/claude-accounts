@@ -87,7 +87,7 @@ enum SheetSource: Hashable {
 struct ManageAsk: Identifiable {
     let id = UUID()
     let peer: Peer
-    /// 同意了要发的那一样（重置额度、删除账号：granted 是 true 的；恢复默认别名：带着那张单子的编号）
+    /// 同意了要发的那一样（重置额度、删除账号、恢复浏览器的资料：granted 是 true 的；恢复默认别名：带着那张单子的编号）
     let op: ManageOp
     let title: String
     let question: String
@@ -833,12 +833,17 @@ final class AppModel {
                     // 电脑上的 cca 列出的要改的那张单子：同意了带着它的编号再请一次（单子变了的话电脑回 changed）
                     manageAsk = ManageAsk(peer: peer, op: .teamAliasAll(team: t, scope: scope), title: title, question: question, detail: detail,
                                           confirm: "改回", destructive: false)
+                } else if item == "browser_restore", case .browserRestore(let a, let bk, false) = op {
+                    // 用一份备份换掉账号浏览器现在的资料：和电脑上的 cca 一样先问（默认恢复：现在的先自动备份一份，换错了还能换回来），同意了带着
+                    // 同意再请一次（启动器自己算这个账号和这一份备份的范围）
+                    manageAsk = ManageAsk(peer: peer, op: .browserRestore(account: a, backup: bk, granted: true), title: title, question: question,
+                                          detail: detail, confirm: "恢复", destructive: false)
                 } else {
                     showToast(Texts.manageFailure(op, code: "host_consent", text: ""), .warning)
                 }
             case .refused(let code, let text):
                 // 列表过时了的（账号没了、变了，不让管理了）顺手刷新
-                if ["changed", "no_account", "denied", "unsupported", "alias_no_team"].contains(code) { refresh() }
+                if ["changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none"].contains(code) { refresh() }
                 showToast(Texts.manageFailure(op, code: code, text: text), .warning)
             case .failed(let f):
                 if f.code == "no_session" || f.code == "nohost" { refresh() }
@@ -882,7 +887,8 @@ final class AppModel {
         let id: String?
         switch op {
         case .usage(_, let a): id = a
-        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a): id = a
+        case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
+             .browserRestore(let a, _, _): id = a
         case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .swarmBoard, .swarmRoute: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }

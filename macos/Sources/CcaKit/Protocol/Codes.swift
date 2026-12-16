@@ -356,11 +356,17 @@ struct ResultCode: KnownValues {
     static let edition = ResultCode(rawValue: "edition")
     /// `cca swarm stop|clean`：结束了协作（或者一个队员）、清好了它留下的 worktree（PROTOCOL 9.6；`message` 说清了什么、留着什么）
     static let swarmUpdated = ResultCode(rawValue: "swarm_updated")
+    /// `cca [codex|agy] browser backup|restore|export|import`（cca 4.0.27 起，PROTOCOL 4.4b）：备份好了、换成了一份备份、导出好了、导入好了这个账号浏览器的资料
+    static let browserBackup = ResultCode(rawValue: "browser_backup")
+    static let browserRestore = ResultCode(rawValue: "browser_restore")
+    static let browserExport = ResultCode(rawValue: "browser_export")
+    static let browserImport = ResultCode(rawValue: "browser_import")
     static let allKnown: [ResultCode] = [.opened, .activated, .added, .keySaved, .removed, .saved, .routerReady, .localReady, .keyForgotten,
                                          .mailReady, .mailForgotten, .localUDP, .onboarded, .remotePaired, .remoteUpdated,
                                          .teamJoined, .teamLeft, .teamRevoked, .teamAdminAdded, .teamAdminRemoved, .teamCreated, .teamDeployed,
                                          .teamExported, .teamImported, .teamMail, .teamPassword, .aliasReset, .teamDropped, .costHook, .costLine,
-                                         .costReview, .fpThreshold, .sessionLimits, .edition, .exitTz, .swarmUpdated]
+                                         .costReview, .fpThreshold, .sessionLimits, .edition, .exitTz, .swarmUpdated,
+                                         .browserBackup, .browserRestore, .browserExport, .browserImport]
 }
 
 struct FailCode: KnownValues {
@@ -439,6 +445,20 @@ struct FailCode: KnownValues {
     static let fpAdmin = FailCode(rawValue: "fp_admin")
     /// 模型检测（cca 4.0.25 起）：连不上这台电脑所在的 Team 的同步服务器，不知道别的设备是不是正在检测（同一个 Team 里一次只有一台设备检测）
     static let fpOffline = FailCode(rawValue: "fp_offline")
+    /// 账号浏览器的资料（cca 4.0.27 起，PROTOCOL 4.4b）：它的 Chrome 还开着 / 正在启动、查不了 Chrome 进程 / 资料目录是空的 / 没有这份备份 / 文件已经有了 /
+    /// 口令太短 / 口令不对 / 不是 cca 导出的文件 / 更新的 cca 导出的 / 不是这个账号的 / 这台没有这个账号 / 后台的 Chrome 没起来、没读写成；message 是原因
+    static let browserOpen = FailCode(rawValue: "browser_open")
+    static let browserBusy = FailCode(rawValue: "browser_busy")
+    static let browserEmpty = FailCode(rawValue: "browser_empty")
+    static let browserNone = FailCode(rawValue: "browser_none")
+    static let browserExists = FailCode(rawValue: "browser_exists")
+    static let browserShort = FailCode(rawValue: "browser_short")
+    static let browserPass = FailCode(rawValue: "browser_pass")
+    static let browserForeign = FailCode(rawValue: "browser_foreign")
+    static let browserNewer = FailCode(rawValue: "browser_newer")
+    static let browserMismatch = FailCode(rawValue: "browser_mismatch")
+    static let browserNoAccount = FailCode(rawValue: "browser_no_account")
+    static let browserChrome = FailCode(rawValue: "browser_chrome")
     static let allKnown: [FailCode] = [.cancelled, .appRunning, .error, .appMissing, .apiAccount, .toolMissing, .tableInvalid, .syncFailed, .noRouter,
                                        .portClosed, .localUnavailable, .nodeMissing, .settingsConflict, .regionRestricted,
                                        .noExitIP, .lowPurity, .notLoggedIn, .loginMismatch, .apiUnreachable, .openFailed,
@@ -446,7 +466,8 @@ struct FailCode: KnownValues {
                                        .aliasInvalid, .accountMissing, .aliasLocked, .aliasNoTeam, .noResetCredit, .resetUnsupported,
                                        .devicesUnavailable, .devicesOff, .keyMissing, .keychainUnavailable, .unsupported,
                                        .costUnavailable, .costOff, .mailConnect, .mailTeam, .nodePinned, .hubSSH, .teamLan, .updateToken, .fpData, .fpRecent, .fpBusy,
-                                       .fpAdmin, .fpOffline]
+                                       .fpAdmin, .fpOffline, .browserOpen, .browserBusy, .browserEmpty, .browserNone, .browserExists, .browserShort,
+                                       .browserPass, .browserForeign, .browserNewer, .browserMismatch, .browserNoAccount, .browserChrome]
 }
 
 /// `terminal.code`（`install` 不在其中：`hello.installed == false` 由 App 自己处理）。
@@ -522,10 +543,12 @@ struct ConsentItem: KnownValues {
     static let swarmStop = ConsentItem(rawValue: "swarm_stop")
     /// `cca swarm clean`：清掉结束了的协作留下的 worktree 和分支（有没提交的改动、有新提交的留着；范围是协作的编号，默认同意）。
     static let swarmClean = ConsentItem(rawValue: "swarm_clean")
+    /// `cca [codex|agy] browser restore`（cca 4.0.27 起）：用一份备份换掉账号浏览器现在的资料，现在的先自动备份一份（范围是账号目录名和备份的编号，默认同意）。
+    static let browserRestore = ConsentItem(rawValue: "browser_restore")
     static let allKnown: [ConsentItem] = [.routerReload, .routerRestart, .lowPurity, .codexFallbackOff, .builtinCore,
                                           .resetCredit, .aliasReset, .keyForget, .installProxy, .settingsFix, .remotePair, .remoteEnd, .remoteLaunch,
                                           .remoteManage, .teamLeave, .teamDelete, .teamRevoke, .teamAdminAdd, .teamAdminRemove, .teamConfig, .teamForwarders, .costHook,
-                                          .droppedDelete, .swarm, .swarmStop, .swarmClean]
+                                          .droppedDelete, .swarm, .swarmStop, .swarmClean, .browserRestore]
 }
 
 /// `api_key.source`：key 在哪——钥匙串里（`keychain`）、账号表的 key 字段里（`table`，明文），没存是空的。

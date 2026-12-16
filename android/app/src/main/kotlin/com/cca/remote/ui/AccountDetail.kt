@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountNet
 import com.cca.remote.kit.AccountStatus
@@ -141,6 +142,8 @@ fun AccountDetail(model: AppModel, state: AppState, ref: AccountRef, focusCost: 
             if (fpShows) pageItem("fingerprint", top = 26.dp) { FingerprintSection(model, state, peer, a, now) }
             // 时区跟出口（Mac App 账号页的同一个开关）：那台电脑让这台手机远程管理、这个账号能切换时才有
             if (state.manageable(peer) && a.exitTz != null) pageItem("tz", top = 26.dp) { ExitTzSection(model, state, peer, a) }
+            // 浏览器资料（Mac App 账号页的「浏览器资料」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
+            a.browser?.takeIf { state.manageable(peer) }?.let { b -> pageItem("browser", top = 26.dp) { BrowserSection(model, state, peer, a, b, now) } }
             pageItem("sessions", top = 26.dp) { AccountSessions(model, state, peer, a, now) }
         }
     }
@@ -160,7 +163,8 @@ object AccountDetail {
     fun tip(a: AccountStatus, manage: Boolean = false): String {
         val net = a.net != null
         return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做" +
-            (if (manage) "；刷新用量、改别名" + (if (a.tool == "codex") "、重置额度" else "") + (if (a.exitTz != null) "、时区跟出口" else "") + (if (a.fingerprintCan) "、检测模型" else "") + "可以在这一页请电脑做" else "") +
+            (if (manage) "；刷新用量、改别名" + (if (a.tool == "codex") "、重置额度" else "") + (if (a.exitTz != null) "、时区跟出口" else "") + (if (a.fingerprintCan) "、检测模型" else "") +
+                (if (a.browser != null) "、备份和恢复浏览器资料" else "") + "可以在这一页请电脑做" else "") +
             "）。" +
             if (a.isAPI) {
                 (
@@ -414,6 +418,58 @@ private fun FingerprintSection(model: AppModel, state: AppState, peer: Peer, a: 
                     color = p.secondary,
                 )
             }
+        }
+    }
+}
+
+/**
+ * 浏览器资料（Mac App 账号页的「浏览器资料」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）：这个账号
+ * 专属的 Chrome 一直用的那一份资料（编号、在哪台设备上建的、从哪台 Mac 导入的）、那台电脑上的几份备份（最新的在前，每份右边「恢复…」：
+ * 电脑上的 cca 先问，这里照它问的那几句问，同意了才换），标题右边「备份」。换一台 Mac 的导出、导入要在电脑上选文件、输口令：手机上没有
+ */
+@Composable
+private fun BrowserSection(model: AppModel, state: AppState, peer: Peer, a: AccountStatus, b: AccountBrowser, now: Double) {
+    val p = palette
+    val blocked = state.manageBlocked(peer)
+    val running = state.managingOp(peer)
+    val backingUp = (running as? ManageOp.BrowserBackup)?.account == a.id
+    val restoring = (running as? ManageOp.BrowserRestore)?.takeIf { it.account == a.id }?.backup
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionTitle(Texts.browserTitle, Modifier.weight(1f))
+            ManageAction(
+                "备份", "正在备份…", Glyph.Server,
+                busy = backingUp,
+                blocked = if (b.used) blocked else Texts.browserNotUsed,
+                hint = "请电脑把这个账号的浏览器资料（登录状态、Local Storage、书签、历史……，缓存不算）复制一份留在它那里；要先退出这个账号的 Chrome",
+            ) { model.manage(ManageOp.BrowserBackup(a.id), peer) }
+        }
+        Column(Modifier.fillMaxWidth().tile(p.tile).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            InfoLabel(Texts.browserProfile(b, now), Glyph.Person, tint = if (b.id == null) p.secondary else p.primary, style = Type.callout)
+            b.from?.let { InfoLabel(Texts.browserOrigin(it, now), Glyph.Download, tint = p.primary, style = Type.callout) }
+            if (b.backups.isEmpty()) {
+                InfoLabel("还没有备份，每个账号最多留 " + b.keep + " 份", Glyph.Server, tint = p.secondary, style = Type.callout)
+            } else {
+                for (bk in b.backups) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // 一份备份读屏念成一句（什么时候、为什么备份的、多大），「恢复…」另外一项
+                        Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlyphIcon(if (bk.auto == null) Glyph.Server else Glyph.Clock, tint = p.primary, size = 14.dp, modifier = Modifier.padding(top = 2.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(Texts.pastTime(bk.atEpoch, now), style = Type.callout, color = p.primary)
+                                Text(Texts.browserBackupNote(bk), style = Type.caption, color = p.secondary)
+                            }
+                        }
+                        ManageAction(
+                            "恢复…", "正在恢复…", Glyph.Undo,
+                            busy = restoring == bk.id,
+                            blocked = blocked,
+                            hint = "请电脑用这一份换掉现在的资料（现在的先自动备份一份）；要先退出这个账号的 Chrome",
+                        ) { model.manage(ManageOp.BrowserRestore(a.id, bk.id, false), peer) }
+                    }
+                }
+            }
+            Text(Texts.browserNote, style = Type.caption, color = p.secondary)
         }
     }
 }

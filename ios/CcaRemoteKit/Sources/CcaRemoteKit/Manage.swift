@@ -1,7 +1,8 @@
 // 远程管理（docs/dev/launch.md「远程管理」）：那台电脑让这台手机管理它时（`cca remote allow 手机 manage on`；启动器的说明里的 m、
 // 账号的状态里的 manage），手机进它的启动器（和远程启动一样的票据、开场白、握手），头一帧说要做哪一样（MANAGE，不发 HELLO），等它回话
 // （MANAGED）。启动器在那台电脑上运行 Mac 上的 App 用的同一条 cca 命令：马上查一次用量、统计折合金额、开关远程会话、开关普通屏幕和局域网直连、开关状态栏里的本次金额、换 Codex 自动审查的等效模型、改别名、恢复默认别名
-// （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制；
+// （一个账号的、这台手机看得到的账号一起的）、Team 不再分配的账号删除还是保留、排序、重置额度、开关时区跟出口、检测模型（查「降智」）、改模型检测的阈值、改会话限制、
+// 备份和恢复账号浏览器的资料；
 // 多账号协作的看板、判别器的偏好表启动器自己答（Board.swift）。格式见 server/README.md「启动器」，和辅助程序的 ops.rs（Op::parse、answer）是一对
 import Foundation
 
@@ -47,6 +48,12 @@ public enum ManageOp: Equatable, Sendable {
     /// 官方账号的会话限制（cca session-limits 项 数）：key 是 HostSessionLimits.keys 的一个，value 是 0 起的整数（0 是不限；那台电脑还会照
     /// 那一项的 max 查一遍）；那台电脑的账号的状态里有 session_limits 时才有（cca 4.0.22 起，旧版的宿主不给）
     case sessionLimit(key: String, value: Int)
+    /// 备份账号浏览器的资料（cca browser backup 账号）：那台电脑把这个账号专属的 Chrome 的资料复制一份留在它那里；账号的状态里有 browser 时才有
+    /// （cca 4.0.27 起）。不用同意；这个账号的 Chrome 开着时电脑说 browser_open
+    case browserBackup(account: String)
+    /// 用一份备份换掉账号浏览器现在的资料（cca browser restore 账号 编号）：backup 是账号的状态里 browser 的一份备份的 id；那台电脑先要同意
+    /// （browser_restore，现在的会先自动备份一份）：granted 是手机上已经同意了它问的那几句（启动器自己算这个账号和这一份备份的范围）
+    case browserRestore(account: String, backup: String, granted: Bool)
     /// 多账号协作的看板（cca swarm board，只读；Board.swift）：swarm 是领队的会话说明里的协作编号（SwarmTag.id），since：只要这个编号以后的
     /// （nil 是最新的那些），entry：只要这一条和它的全文。那台电脑的启动器自己答，回话经 RemoteClient.swarm 读
     case swarmBoard(swarm: String, since: Int?, entry: Int?)
@@ -165,6 +172,13 @@ public enum ManageOp: Equatable, Sendable {
         case .sessionLimit(let key, let value):
             guard HostSessionLimits.keys.contains(key), Self.sessionLimitRange.contains(value) else { return nil }
             s += "\"session_limit\",\"i\":\"\(key)\",\"x\":\(value)"
+        case .browserBackup(let account):
+            guard lowerHex(account, 16) else { return nil }
+            s += "\"browser_backup\",\"a\":\"\(account)\""
+        case .browserRestore(let account, let backup, let granted):
+            guard lowerHex(account, 16), AccountBrowser.stampOK(backup) else { return nil }
+            s += "\"browser_restore\",\"a\":\"\(account)\",\"b\":\"\(backup)\""
+            if granted { s += ",\"g\":\"browser_restore\"" }
         case .swarmBoard(let swarm, let since, let entry):
             guard lowerHex(swarm, 16) else { return nil }
             s += "\"swarm_board\",\"w\":\"\(swarm)\""
@@ -215,8 +229,9 @@ public enum ManageResult: Equatable, Sendable {
     case done(text: String)
     /// 那台电脑开始做了，一时没做完：它照样做完，结果在账号的状态里
     case pending
-    /// 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset；删除 Team 不再分配的账号：dropped_delete）：那台电脑上的
-    /// cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上同意再做一次（重置额度、删除是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
+    /// 要先同意（重置额度会用掉一次机会：reset_credit；一起恢复默认别名：alias_reset；删除 Team 不再分配的账号：dropped_delete；用一份备份换掉
+    /// 账号浏览器现在的资料：browser_restore）：那台电脑上的 cca 问的几句（邮箱只留 @ 前面那一截）；同意了带上同意再做一次（重置额度、删除、
+    /// 恢复浏览器的资料是 granted；恢复默认别名是 scope：那张单子的编号，没有是空的）
     case consent(item: String, title: String, question: String, detail: String, scope: String)
     /// 那台电脑说不做：原因码（denied、rate、running、no_account、changed、unsupported、alias_no_team、host_consent、spawn、bad、failed，
     /// 还有 cca 自己的，像 alias_locked；App 的 Texts.manageFailure 照它说）、那台电脑写的原因（清理过，可能是空的）

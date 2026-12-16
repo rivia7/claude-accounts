@@ -567,6 +567,30 @@ fun kitTests(input: File, output: File): Int {
         "MANAGED：删除要先同意（dropped_delete）：照电脑上的 cca 问的那几句",
     )
     droppedChecks(macc)
+    // 账号浏览器的资料：MANAGE（cca browser backup|restore），账号的状态里的 browser（KitTests2.kt；status.rs 的 browser_of：只给能远程管理的手机、能备份的账号）
+    check(
+        mp(ManageOp.BrowserBackup(macc)) == """{"v":1,"op":"browser_backup","a":"0011223344556677"}""" &&
+            mp(ManageOp.BrowserRestore(macc, "20261216-121459", false)) ==
+            """{"v":1,"op":"browser_restore","a":"0011223344556677","b":"20261216-121459"}""" &&
+            mp(ManageOp.BrowserRestore(macc, "20261216-121459-2", true)) ==
+            """{"v":1,"op":"browser_restore","a":"0011223344556677","b":"20261216-121459-2","g":"browser_restore"}""" &&
+            mp(ManageOp.BrowserBackup("8899AABBCCDDEEFF")) == null && mp(ManageOp.BrowserRestore("x", "20261216-121459", false)) == null &&
+            mp(ManageOp.BrowserRestore(macc, "latest", false)) == null &&
+            mp(ManageOp.BrowserRestore(macc, "20261216-121459-1234", false)) == null &&
+            mp(ManageOp.BrowserRestore(macc, "2026121a-121459", false)) == null &&
+            mp(ManageOp.BrowserRestore(macc, "20261216-121459-", false)) == null &&
+            mp(ManageOp.BrowserRestore(macc, "20261216:121459", false)) == null,
+        "MANAGE：备份、恢复浏览器的资料（同意了带 g；编号、备份的编号不对的不发）",
+    )
+    val browserAsk = """{"v":1,"ok":false,"code":"consent","item":"browser_restore","title":"恢复 a 的浏览器资料",""" +
+        """"question":"用 2026-12-16 12:14 的这份手动备份（554 B）换掉 a 现在的浏览器资料吗？","detail":"现在的先自动备份一份"}"""
+    check(
+        ManageResult.parse(utf8(browserAsk)) == ManageResult.Consent(
+            "browser_restore", "恢复 a 的浏览器资料", "用 2026-12-16 12:14 的这份手动备份（554 B）换掉 a 现在的浏览器资料吗？", "现在的先自动备份一份", "",
+        ),
+        "MANAGED：恢复浏览器的资料要先同意（browser_restore）：照电脑上的 cca 问的那几句",
+    )
+    browserChecks(macc)
     // 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）
     check(
         mp(ManageOp.Fingerprint(macc)) == """{"v":1,"op":"fingerprint","a":"0011223344556677"}""" &&

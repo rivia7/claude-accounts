@@ -859,6 +859,12 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
     （`usage_tag(P, "team\0" Team 的编号)`：手机只拿来发回去，launch.md「远程管理」），`name` 是 Team 的名字、`alias` 是它给的别名，`same`：账号表里就是它，`locked`：它锁定了别名
   - `tz`（3.9.3 起；只给能远程管理的手机，只在这个账号能开关时区跟出口时带：PROTOCOL 2.2 的 `can.exit_tz`）：时区跟出口开没开（账号的 `exit_tz`），
     手机上开关它发远程管理的 `exit_tz`（launch.md「远程管理」）
+  - `browser`（4.0.27 起，`browser_of`；只给能远程管理的手机，只在这个账号能备份浏览器的资料时带：PROTOCOL 2.2 的 `can.browser`，macOS 上的官方账号）：
+    账号浏览器的资料（PROTOCOL 2.2 账号的 `browser`，browser.md），`{id?, made?, dev?, from?, used?, keep, backups: […]}`：`id` 是资料的编号（16 个小写十六进制字符），`made`、`dev`
+    是建的时间和在哪台设备上建的（最多 64 个字），`from`（`{dev?, made?, at?}`）是从哪台 Mac 导入的、那边导出的时间、导入的时间，`used`（只在是 true 时有）是资料目录里有东西
+    （手机照它灰掉「备份」），`keep` 是每个账号留几份；`backups` 最新的在前（最多 `BROWSER_BACKUPS`，8 个），每份 `{id, at, size, auto?}`：`id` 是备份的编号（`20261216-101500`，
+    同一秒里再来是 `-2`……），`at` 是时间、`size` 是字节数，`auto` 是自动备份的原因（`restore`、`import`）。手机的账号页照它画「浏览器资料」一节，发远程管理的
+    `browser_backup`、`browser_restore`（launch.md「远程管理」）。没有邮箱、路径，不在少放的先后里（一个账号几百字节）
   - `dropped`（3.9.6 起；只给能远程管理的手机）：Team 不再给、这台电脑本来就有、还没定删除还是保留（PROTOCOL 2.2 账号的 `team_dropped`），`{id, del, name?}`：`id` 是
     按配对算的 Team 的编号（`team_tag`），`name` 是 Team 的名字（读不出来时没有），`del`（3.9.18 起，总是 true）说这台电脑上的 cca 能删除。手机的账号页照它问
     「删除…」「保留」，发远程管理的 `team_rm` / `team_keep`；没有 `del` 的（3.9.17 及以前的电脑）问「移出账号列表」「保留」，发 `team_park` / `team_keep`

@@ -53,7 +53,7 @@ pub fn text(path: &Path) -> String {
 
 /// 对照的程序跑完通过的项数：Swift（ios/Tests/KitTests）、Kotlin（android/guest 的 KitTests）一项对一项，跑出来一样多。两边都加了对照项再把它
 /// 改成新的数（只加了一边的话另一边跑不过）；少了是有一段输入没认出来、整段跳过了
-pub const KIT_CHECKS: u32 = 539;
+pub const KIT_CHECKS: u32 = 542;
 
 /// 0、7、14……（每个字节是下标乘 7 的低 8 位）
 fn pattern(n: usize) -> Vec<u8> {
@@ -1438,6 +1438,28 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let grant = format!("codex reset bob@example.com --json |grant=reset_credit:{} |", crate::sandbox::ident("bob@example.com"));
     assert!(said().contains(&grant), "{}", said());
     gap();
+    // 账号浏览器的资料：备份不用同意，做完说 cca 说的那句；恢复先问（那台机器上的 cca 问的几句，邮箱去掉），手机上同意了再来：启动器自己带上
+    // 这个账号和这一份备份的同意
+    let r = g.run(&["manage", &pid, "browser_backup", &alice]);
+    assert_eq!((r.code, r.out.trim()), (0, "done 备份好了 alice(alice) 的浏览器资料（554 B）"), "{}", r.err);
+    assert!(said().contains("browser backup alice(alice@example.com) |grant= |"), "{}", said());
+    gap();
+    let r = g.run(&["manage", &pid, "browser_restore", &alice, "20261216-121459"]);
+    assert_eq!(r.code, 2, "{} {}", r.out, r.err);
+    assert_eq!(
+        r.out.trim(),
+        "consent browser_restore\t恢复 alice(alice) 的浏览器资料\t用 2026-12-16 12:14 的这份手动备份（554 B）换掉 alice(alice) 现在的浏览器资料吗？\t\
+         登录状态、Local Storage、书签、历史都换成那时候的；现在的先自动备份一份，换错了还能换回来。这个账号的 Chrome 要关着"
+    );
+    gap();
+    let r = g.run(&["manage", &pid, "browser_restore", &alice, "20261216-121459", "--granted"]);
+    assert_eq!((r.code, r.out.trim()), (0, "done alice(alice) 的浏览器资料换成了 2026-12-16 12:14 的备份"), "{}", r.err);
+    let grant = format!(
+        "browser restore alice(alice@example.com) 20261216-121459 |grant=browser_restore:{}:20261216-121459 |",
+        crate::sandbox::ident("alice@example.com")
+    );
+    assert!(said().contains(&grant), "{}", said());
+    gap();
     let r = g.run(&["manage", &pid, "rename", &alice, "locked"]);
     assert_eq!((r.code, r.out.trim()), (1, "refused alias_locked alice(alice) 的别名是 Team 定的"), "{}", r.err);
     gap();
@@ -1513,6 +1535,16 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     let acct = st["accounts"].list().iter().find(|x| x["id"].str() == alice).unwrap_or_else(|| panic!("没有 alice：{st}"));
     // 模型检测：没检测过（fp 是 null）；能远程管理的手机知道能不能请电脑检测（fp_can）
     assert!(acct["fp"].is_null() && acct["fp_can"].as_bool().is_some(), "{acct}");
+    // 账号浏览器的资料（能远程管理的手机才有）：macOS 上的官方账号才能备份，还没打开过、没有备份；Linux 上的电脑没有这一项
+    let b = &acct["browser"];
+    if cfg!(target_os = "macos") {
+        assert!(
+            b["id"].is_null() && b["used"].as_bool() == Some(false) && b["keep"].i64() == 5 && b["backups"].list().is_empty(),
+            "{acct}"
+        );
+    } else {
+        assert!(b.is_null(), "{acct}");
+    }
     // 这台电脑上的 cca 能开多账号协作（swarm：手机的「⋯」里放「判别器…」）
     assert_eq!(st["swarm"].f64(), 1.0, "{st}");
     let tas = acct["team_aliases"].list();

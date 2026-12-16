@@ -39,6 +39,7 @@ fi
 [ -x "$TESTBIN" ] || { echo "测试用的小工具不在：$TESTBIN" >&2; exit 1; }
 [ -x "$SUITEBIN" ] || { echo "各份测试合成的那个程序（suite）不在：${SUITEBIN:-cargo 没说编在哪}" >&2; exit 1; }
 ln -sf "$TESTBIN" "$T/cca-test"
+"$TESTBIN" chrome-app "$T/fakechrome" "$T/cca-test" >/dev/null || exit 1   # 假的 Google Chrome（kit::chromefake）：run 带着 CCA_CHROME_APP 指向它，辅助程序导出、导入浏览器资料时起它，绝不起真的
 # unit 一节的那些（suite 的各个模块、辅助程序和 tests/ 自己的单元测试）和主流程互不相干，一样样等要好几分钟：这里就放到后台跑起来
 # （suite 的几个模块同时跑，跑完了接着 cargo test——一路里先后跑，免得编译的时候把掐着时间的用例拖慢），主流程照常往下走，
 # unit 一节（在最后）只等它跑完、一样一行结果。结果和输出放在沙箱旁边的 $T.unit（分节续跑恢复快照时不会被换掉，快照里也不带它；
@@ -100,7 +101,7 @@ if [ -n "${TIMING:-}" ]; then
 	printf '#!/bin/dash\necho "$1" >> "%s/sleep.log"\nexec /bin/sleep "$@"\n' "$T" > "$T/bin/sleep"; chmod 755 "$T/bin/sleep"; : > "$T/sleep.log"
 	TIMING_T=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 fi
-run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
+run() { env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_TEST_TRAP="$T.trap" CCA_COST=off CCA_FP_AUTO=off CCA_FP_PAUSE=0 CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN="${STUN:-127.0.0.1:9}" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_HELPER="$HELPERWRAP" CCA_RETRY_WAIT=0 CCA_DOCK_PREFS="$T/dock/dock.plist" CCA_DOCK_SETTLE=0 CCA_CHROME_APP="$T/fakechrome/Google Chrome.app" PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb "$@"; }
 rr() { env CCA_ROOT="$R" CCA_T="$T" CCA_WAIT=2 HOME="$R/root" PATH="$T/rbin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/dash "$R/etc/cca/cca-router.sh" "$@"; }
 ans() { f="$T/ans.$RANDOM$RANDOM"; printf '%s\n' "$@" > "$f"; echo "$f"; }
 hold_tty() { rm -f "$T/tty.fifo"; mkfifo "$T/tty.fifo"; sleep 60 > "$T/tty.fifo" & HOLD=$!; }   # 一直开着、没有内容的 fd 3（CCA_TTY="$T/tty.fifo"）：读它的等着，读不到头（测等着答案时别的事先来）
@@ -1116,7 +1117,7 @@ ok "API 账号启动：直连检测接口，不做 claude.ai 出口检测，不�
 out=$(run CCA_TTY="$(ans)" ANTHROPIC_BASE_URL=http://evil.invalid cca @alice --version 2>&1); rc=$?
 ok "官方账号：shell 里继承的 ANTHROPIC_BASE_URL 不带进去（否则登录 token 会发到别的地址）；--settings 里只有记下会话的 hook（没有 env、apiKeyHelper）" '[ $rc -eq 3 ] && lastenv | grep -q "ANTHROPIC_BASE_URL=unset" && lastenv | grep -q "BROWSER=$H/.cca/bin/open-url" && [ "$(lastline SETTINGS)" = "SETTINGS: env=null" ] && [ "$(hookless "$(lastline ARGS)" "$(ls -d "$H"/.cca/accounts/alice-example-com-*)")" != BAD ] && printf "%s" "$out" | grep -q "屏蔽环境里继承的 ANTHROPIC_BASE_URL"'
 # Claude 默认只把这个账号自己的目录（~/.cca/accounts 下）加成工作目录，不是整个 ~/.cca；登录凭证和浏览器资料不管在不在工作目录里都挡住
-P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**)"
+P1="--disallowedTools=Read(/$H/.cca/policy/id_ed25519),Edit(/$H/.cca/policy/id_ed25519),Read(/$H/.cca/policy/nodes.json),Edit(/$H/.cca/policy/nodes.json),Read(/$H/.cca/hub/hub.json),Edit(/$H/.cca/hub/hub.json),Read(/$H/.cca/hub/id_ed25519),Edit(/$H/.cca/hub/id_ed25519),Read(/$H/.cca/hub-hosted.json),Edit(/$H/.cca/hub-hosted.json),Read(/$H/.cca/teams/**),Edit(/$H/.cca/teams/**),Read(/$H/.cca/codex/accounts/*/codex/auth.json),Edit(/$H/.cca/codex/accounts/*/codex/auth.json),Read(/$H/.cca/accounts/*/chrome/**),Edit(/$H/.cca/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/desktop/**),Edit(/$H/.cca/accounts/*/desktop/**),Read(/$H/.cca/codex/accounts/*/chrome/**),Edit(/$H/.cca/codex/accounts/*/chrome/**),Read(/$H/.cca/codex/accounts/*/desktop/**),Edit(/$H/.cca/codex/accounts/*/desktop/**),Read(/$H/.cca/core/nodes.json),Edit(/$H/.cca/core/nodes.json),Read(/$H/.cca/core/custom-nodes.json),Edit(/$H/.cca/core/custom-nodes.json),Read(/$H/.cca/core/config.yaml),Edit(/$H/.cca/core/config.yaml),Read(/$H/.cca/accounts/*/claude/.credentials.json),Edit(/$H/.cca/accounts/*/claude/.credentials.json),Read(/$H/.cca/secrets/**),Edit(/$H/.cca/secrets/**),Read(/$H/.cca/swarm/**),Edit(/$H/.cca/swarm/**),Read(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/antigravity-cli/antigravity-oauth-token),Read(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Edit(/$H/.cca/agy/accounts/*/gemini/jetski-standalone-oauth-token),Read(/$H/.cca/agy/accounts/*/desktop/**),Edit(/$H/.cca/agy/accounts/*/desktop/**),Read(/$H/.cca/agy/accounts/*/app-home/**),Edit(/$H/.cca/agy/accounts/*/app-home/**),Read(/$H/.cca/agy/accounts/*/chrome/**),Edit(/$H/.cca/agy/accounts/*/chrome/**),Read(/$H/.cca/accounts/*/browser-backups/**),Edit(/$H/.cca/accounts/*/browser-backups/**),Read(/$H/.cca/codex/accounts/*/browser-backups/**),Edit(/$H/.cca/codex/accounts/*/browser-backups/**),Read(/$H/.cca/agy/accounts/*/browser-backups/**),Edit(/$H/.cca/agy/accounts/*/browser-backups/**)"
 AAD=$(ls -d "$H"/.cca/accounts/alice-example-com-*); KAD=$(ls -d "$H"/.cca/accounts/kimi-*)
 # 账号目录里链到 ~/.claude 的共享目录（这时主目录里有的：预建的九个，和假 claude 上次会话里写的 output-styles）也加上，写真实路径
 # （Claude Code 判断权限时先解析链接）；照 CLAUDE_SHARED 的顺序，ide 不加
@@ -2459,6 +2460,13 @@ rm -f "$H/.cca/cost/scan.json"; run CCA_COST= cca cost sync >/dev/null 2>&1 </de
 ok "agy 的折合金额：以前的 cca 记的运行（没有 v、没认出会话）统计时照现在的规矩再认一遍：认出是 alice 的（合计 9.006 美元），追加一行带 v 的、旧的那一行不动；从头再统计一遍不再追加，照样认得出" '[ $rc -eq 0 ] && tail -n 2 "$AGD/agy-sessions.jsonl" | head -n 1 | grep -q "\"convs\":\[\]}$" && [ "$agn2" -eq $((agn + 1)) ] && [ $rc3 -eq 0 ] && [ "$agn3" -eq "$agn2" ] && printf "%s" "$out3" | jok "abs(d[\"tools\"][2][\"accounts\"][0][\"cost\"][\"summary\"][\"days_usd\"] - 9.006) < 0.001" && "$TESTBIN" check -s "a1=$AGD/agy-sessions.jsonl" -s "a2=$AGS" "r=[json.loads(l) for l in open(a1)]; r[-1][\"convs\"] == [a2] and r[-1][\"v\"] == 2" && printf "%s" "$out2" | jok "abs(d[\"tools\"][2][\"accounts\"][0][\"cost\"][\"summary\"][\"days_usd\"] - 9.006) < 0.001 and sorted(s[\"id\"] for s in d[\"cost_sessions\"] if s[\"tool\"] == \"agy\" and [a[\"account\"] for a in s[\"accounts\"]] == [d[\"tools\"][2][\"accounts\"][0][\"key\"]]) == sorted([\"$AGR\", \"$AGS\"])"'
 rm -rf "$H/.cca/cost" "$G/antigravity-cli/conversations/$AGR.db" "$G/antigravity-cli/conversations/$AGS.db"; rm -f "$T/agy_states" "$T/agy_cost" "$T/agy_log"
 cat "$T/agy.log" >> "$T/agr-agy.keep"; mv "$T/agr-agy.keep" "$T/agy.log"
+# 账号浏览器的资料（cca agy browser，docs/dev/browser.md）：Gemini 账号的 Chrome 资料一样能备份、恢复，备份在 agy 的账号目录里（cca agy rm 连它一起删）
+mkdir -p "$AGD/chrome/Default"; printf 'agy-one' > "$AGD/chrome/Default/Cookies"; : > "$AGD/chrome/Local State"
+out=$(run cca agy browser backup alice 2>&1); rc=$?
+AGB=$(ls "$AGD/browser-backups" 2>/dev/null | grep -E '^[0-9]{8}-[0-9]{6}' | head -n 1)
+printf 'agy-two' > "$AGD/chrome/Default/Cookies"
+out2=$(run CCA_TTY="$(ans y)" cca agy browser restore alice 2>&1); rc2=$?
+ok "cca agy browser backup / restore：Gemini 账号的浏览器资料备份在 agy 的账号目录里，恢复前先问、换回那时候的；同一个邮箱的 Claude 账号的不动" '[ $rc -eq 0 ] && [ -n "$AGB" ] && [ -f "$AGD/browser-backups/$AGB/backup.json" ] && printf "%s" "$out" | grep -q "cca agy browser restore alice@example.com $AGB" && [ $rc2 -eq 0 ] && [ "$(cat "$AGD/chrome/Default/Cookies")" = agy-one ] && printf "%s" "$out2" | grep -q "换掉 alice@example.com 现在的浏览器资料吗" && [ ! -e "$AD/browser-backups" ]'
 # 官方账号记一把 API key 备查（cca agy key 账号，和 Claude、Codex 的一样）：钥匙串里单独的条目（cca-agy-ref-账号目录名，账户名
 # reference），cca 绝不拿它启动 agy；--show 原样打出来，--forget 先问再删，cca agy rm 连它一起删
 AGK=AIzaSyAGYREFtest0123456789abcdWXYZ; AGID=$(basename "$AGD")
@@ -3774,6 +3782,63 @@ out=$(sess '{"node.replace":[{"v":"'$pick'"}]}' -- cca router sync 2>&1); rc=$?
 ok "提问会话：节点不见了：选了哪个就换成哪个" 'tblok "t.get(\"图四(gui4@example.com)\") == \"US-B\""'
 cp "$T/tbl.bak" "$H/.cca/accounts.json"; cp "$T/cfg.bak" "$H/.cca/config.json"
 node_rn US-Z9 192.0.2.44 US-D 192.0.2.4; oc_restart; run CCA_YES=1 cca router sync -y >/dev/null 2>&1 </dev/null
+# 账号浏览器的资料（cca browser，docs/dev/browser.md）：看、备份、恢复（要同意：终端里问，App 带着 CCA_GRANT 重跑）、导出和导入（口令：终端里
+# 问两遍，App 里是提问会话、一页问完）。辅助程序那一半（拷什么、清几份、Cookie 怎么带过去）在 tests/browser_data.rs（unit 一节）；导出、导入
+# 起的是假的 Chrome（run 带着 CCA_CHROME_APP，kit::chromefake），Cookie 用这个沙箱的「钥匙串」加密
+run CCA_TTY="$(ans)" cca web alice >/dev/null 2>&1   # 打开过一次：资料目录、偏好、记录都有了
+bid_a=${AD##*/}; ACD=$(cd "$AD/chrome" && pwd -P); PW='correct horse battery'
+DD=$(ls -d "$H"/.cca/codex/accounts/dave-example-com-* | head -n 1)
+ok "经 cca 打开过账号的浏览器：定下资料的编号（browser.json：编号、哪台设备），新建的资料关掉 Chrome 自己的登录（不然几个账号会经同一个 Google 账号同步到一起）" '"$TESTBIN" check -f "r=$AD/browser.json" "len(r[\"id\"]) == 16 and r[\"from\"] is None and r[\"device\"]" && "$TESTBIN" check -f "p=$AD/chrome/Default/Preferences" "p[\"signin\"][\"allowed\"] is False and p[\"signin\"][\"allowed_on_next_startup\"] is False"'
+run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"sessionKey","value":"sk-BROWSER-REGRESS-1","domain":".claude.example.com","path":"/","expires":-1,"httpOnly":true,"secure":true,"sameSite":"Lax"}]'
+printf one > "$AD/chrome/Default/marker"
+out=$(run cca browser alice 2>&1); rc=$?
+ok "cca browser 账号：资料的编号、在哪台设备上建的；还没有备份时说怎么备份" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "Claude 账号「alice@example.com」的浏览器资料" && printf "%s" "$out" | grep -q "资料编号  [0-9a-f]\{16\}（" && printf "%s" "$out" | grep -qF "还没有（cca browser backup alice@example.com）"'
+out=$(runev cca browser backup alice 2>&1); rc=$?
+B1=$(ls "$AD/browser-backups" 2>/dev/null | grep -E '^[0-9]{8}-[0-9]{6}(-[0-9]+)?$' | tail -n 1)
+ok "cca browser backup：不用同意、不交互，备份在账号目录的 browser-backups 里，说编号、大小、怎么换回来；App 收到 result 事件 browser_backup（带着账号）" '[ $rc -eq 0 ] && [ -n "$B1" ] && [ "$(cat "$AD/browser-backups/$B1/profile/Default/marker")" = one ] && printf "%s" "$out" | grep -q "备份好了 alice@example.com 的浏览器资料：${B1}（" && printf "%s" "$out" | grep -qF "要换回这一份：cca browser restore alice@example.com $B1" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_backup\" and e[\"key\"] == \"alice@example.com\""'
+mkdir -p "$T/app-open"; printf '%s\n' "$$" "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=$ACD --no-first-run" "$ACD" 0 > "$T/app-open/900000778"
+out=$(runev cca browser backup alice 2>&1); rc=$?
+ok "账号的 Chrome 还开着（假的 pgrep 认 app-open 里的记录）：不备份，fail 事件 browser_open 说先退出它" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_open\" and \"先退出它\" in e[\"message\"]" && [ "$(ls "$AD/browser-backups" | grep -c "^[0-9]")" = 1 ]'
+printf two > "$AD/chrome/Default/marker"
+out=$(runev CCA_GRANT="browser_restore:$bid_a:$B1" cca browser restore alice "$B1" 2>&1); rc=$?
+rm -f "$T/app-open/900000778"
+ok "Chrome 开着时也不恢复（同意了也一样），资料不动" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"browser_open\"" && [ "$(cat "$AD/chrome/Default/marker")" = two ]'
+out=$(run CCA_TTY="$(ans n)" cca browser restore alice 2>&1); rc=$?
+ok "cca browser restore（终端里）：先说用哪一份（什么时候的、手动备份、多大）换掉现在的，答否不动" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "用 .* 的这份手动备份（.*）换掉 alice@example.com 现在的浏览器资料吗" && printf "%s" "$out" | grep -q "没有恢复" && [ "$(cat "$AD/chrome/Default/marker")" = two ]'
+out=$(runev cca browser restore alice 2>&1); rc=$?
+ok "App 里恢复：先不换，发一条同意事件（browser_restore，范围是账号目录名:备份的编号，默认同意，说明里说现在的会先备份）" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"item\"] == \"browser_restore\" and e[\"scope\"] == \"$bid_a:$B1\" and e[\"grant\"] == \"browser_restore:$bid_a:$B1\" and e[\"default\"] == \"yes\" and \"先自动备份\" in e[\"detail\"]" && [ "$(cat "$AD/chrome/Default/marker")" = two ]'
+out=$(runev CCA_GRANT="browser_restore:$bid_a:20200101-000000" cca browser restore alice "$B1" 2>&1); rc=$?
+ok "别的备份的同意不算数" '[ $rc -ne 0 ] && evq "e[\"ev\"] == \"consent\" and e[\"grant\"] == \"browser_restore:$bid_a:$B1\"" && [ "$(cat "$AD/chrome/Default/marker")" = two ]'
+out=$(runev CCA_GRANT="browser_restore:$bid_a:$B1" cca browser restore alice "$B1" 2>&1); rc=$?
+B2=$(ls "$AD/browser-backups" | grep -E '^[0-9]{8}-[0-9]{6}(-[0-9]+)?$' | grep -vx "$B1" | tail -n 1)
+ok "同意以后（CCA_GRANT）：换回那一份，现在的先自动备份（恢复前自动备份，换错了还能换回来）；result 事件 browser_restore" '[ $rc -eq 0 ] && [ "$(cat "$AD/chrome/Default/marker")" = one ] && [ -n "$B2" ] && [ "$(cat "$AD/browser-backups/$B2/profile/Default/marker")" = two ] && "$TESTBIN" check -f "b=$AD/browser-backups/$B2/backup.json" "b[\"auto\"] == \"restore\"" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_restore\"" && printf "%s" "$out" | grep -qF "要换回去用 cca browser restore alice@example.com $B2"'
+out=$(run CCA_TTY="$(ans short short "$PW" "$PW-x" "$PW" "$PW")" cca browser export alice "$T/alice.ccab" 2>&1); rc=$?
+ok "cca browser export（终端里）：口令问两遍（太短、两次不一样都重问），Cookie 和书签、Local Storage 一起用口令加密成文件（只给自己读写、里面没有明文），说要像密码一样保管" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "口令至少 8 个字符：再来一次" && printf "%s" "$out" | grep -q "两次输入的不一样：再来一次" && printf "%s" "$out" | grep -qF "导出好了 alice@example.com 的浏览器资料：$T/alice.ccab（1 条 Cookie" && [ "$(head -c 4 "$T/alice.ccab")" = CCAB ] && [ "$(stat -f %Lp "$T/alice.ccab")" = 600 ] && ! grep -q sk-BROWSER-REGRESS-1 "$T/alice.ccab" && printf "%s" "$out" | grep -q "和密码一样保管"'
+ok "导出时起的 Chrome：无界面、经管道说 CDP（不开调试端口）、代理指向没人听的地址、用的是临时的资料目录（不是账号的），拿着的启动锁（fd 9）没交给它" 'tail -n 1 "$H/fake-chrome.log" | jok "\"--remote-debugging-pipe\" in d[\"argv\"] and \"--headless=new\" in d[\"argv\"] and \"--proxy-server=http://127.0.0.1:9\" in d[\"argv\"] and not any(a.startswith(\"--remote-debugging-port\") or \"mock-keychain\" in a for a in d[\"argv\"]) and d[\"fds\"] == [] and any(a.startswith(\"--user-data-dir=$AD/browser-backups/.work-\") for a in d[\"argv\"])"'
+out=$(run CCA_TTY="$(ans)" cca browser export alice "$T/alice.ccab" 2>&1); rc=$?
+ok "导出到已经有了的文件：不加 --force 不覆盖（输口令之前就说）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "已经有了：换个名字，或者加 --force 覆盖"'
+a='{"browser.export":[{"pw":"short","pw2":"short"},{"pw":"'"$PW"'","pw2":"'"$PW"'"}]}'
+out=$(sess "$a" -- cca browser export alice "$T/alice2.ccab" --force 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_export.jsonl"
+ok "App 里导出（提问会话）：口令一页问完（两个密文框），太短的带着原因重问；口令不进事件文件和输出；result 事件 browser_export" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.export browser.export" ] && evq "e.get(\"seq\") == 2 and e[\"fields\"][0][\"kind\"] == \"secret\" and e[\"fields\"][0][\"error\"] == \"口令至少 8 个字符\"" && [ "$(lastres)" = browser_export ] && ! grep -qF "$PW" "$T/ev.jsonl" && ! printf "%s" "$out" | grep -qF "$PW" && [ -f "$T/alice2.ccab" ]'
+run "$T/cca-test" chrome-jar put "$AD/chrome" '[{"name":"other","value":"v","domain":".example.com","path":"/","expires":-1,"secure":true}]'
+a='{"browser.pass":[{"pw":"wrong horse battery"},{"pw":"'"$PW"'"}],"browser.import":[{"v":"y"}]}'
+out=$(sess "$a" -- cca browser import alice "$T/alice2.ccab" 2>&1); rc=$?; cp "$T/ev.jsonl" "$GF/prompts_browser_import.jsonl"
+ok "App 里导入（提问会话）：先问口令（不对的带着原因重问），再问要不要换掉（说是哪台设备上导出的、几条 Cookie）；口令不进事件文件；result 事件 browser_import" '[ $rc -eq 0 ] && [ "$(asks)" = "browser.pass browser.pass browser.import" ] && evq "e.get(\"q\") == \"browser.pass\" and e.get(\"seq\") == 2 and \"口令不对\" in e[\"fields\"][0][\"error\"]" && grep -q "1 条 Cookie" "$T/ev.jsonl" && [ "$(lastres)" = browser_import ] && ! grep -qF "$PW" "$T/ev.jsonl"'
+jar=$(run "$T/cca-test" chrome-jar get "$AD/chrome" | "$TESTBIN" val -f d=- '",".join(c["name"] + "=" + c["value"] for c in d)')
+gj state > "$GF/state_browser.json"
+ok "导入以后：Cookie 换成导出的那一份（这台的 Chrome 读得出），没导出的（历史这些）不带过来；原来的先自动备份（导入前自动备份）；_gui state 里记着从哪台设备导入的" '[ "$jar" = sessionKey=sk-BROWSER-REGRESS-1 ] && [ ! -e "$AD/chrome/Default/marker" ] && jok "(lambda b: b[\"backups\"][0][\"auto\"] == \"import\" and b[\"from\"][\"device\"] and b[\"from\"][\"at_epoch\"] > 0 and len(b[\"id\"]) == 16 and b[\"used\"] and b[\"keep\"] == 5)(acct(0, \"alice@example.com\")[\"browser\"]) and acct(0, \"alice@example.com\")[\"can\"][\"browser\"]" < "$GF/state_browser.json"'
+edit_table 'j["bob@example.com"] = "US-C"'   # 另一个 Claude 账号（这时候的账号表里只有 alice 和第三方 API 的 kimi）：用完就去掉，不同步路由器
+out=$(run CCA_TTY="$(ans "$PW")" cca browser import bob@example.com "$T/alice2.ccab" 2>&1); rc=$?
+edit_table 'j.pop("bob@example.com")'
+out2=$(run CCA_TTY="$(ans "$PW")" cca codex browser import dave "$T/alice2.ccab" 2>&1); rc2=$?
+ok "导入到别的账号、别的工具的账号：不收，说这是谁的、该用哪个命令" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "这份是 alice@example.com 的浏览器资料，不是 " && [ $rc2 -ne 0 ] && printf "%s" "$out2" | grep -q "用 cca browser import 导入"'
+out=$(run CCA_TTY="$(ans "$PW" y)" cca browser import "$T/alice.ccab" 2>&1); rc=$?
+ok "cca browser import 文件（终端里，不写账号）：照文件里的邮箱找到这台的账号，问口令、问要不要换" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "导入好了：alice@example.com 的浏览器换成了 .* 上导出的那一份（1 条 Cookie）"'
+mkdir -p "$DD/chrome/Default"; printf dave-one > "$DD/chrome/Default/Cookies"; : > "$DD/chrome/Local State"
+out=$(runev cca codex browser backup dave 2>&1); rc=$?
+ok "cca codex browser backup：ChatGPT 账号的一样（备份在 Codex 的账号目录里），result 事件带着 Codex 的账号" '[ $rc -eq 0 ] && ls "$DD/browser-backups" | grep -qE "^[0-9]{8}-[0-9]{6}" && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"browser_backup\" and e[\"tool\"] == \"codex\""'
+out=$(run cca help 2>&1)
+ok "cca help 有浏览器资料这几条" 'printf "%s" "$out" | grep -qF "cca browser backup [账号] | restore [账号] [编号]" && printf "%s" "$out" | grep -qF "cca browser export <账号> <文件> | import [账号] <文件>"'
 lint_prompts() {   # 提问只能经基元：别的地方直接读 fd 3，图形界面就收不到这个问题；每个题号都要写进 PROTOCOL 的映射表
 	"$TESTBIN" lint prompts "$CCA" "$D/../macos/PROTOCOL.md"   # 能读 fd 3 的函数、题号的两种写法见 tests/tool/lint.rs
 }
@@ -6145,6 +6210,7 @@ ok "测试的底座自测（kit_selftest）：起的子进程只带写明的环�
 ok "设备标识：旧配置迁移、共享链接、客户端重置、改别名和并发初始化" 'suite_ok device_identity'
 ok "共享资料：历史记忆配置跨账号可见，未知状态隔离，配置合并和冲突副本保留" 'suite_ok shared_state'
 ok "浏览器隔离：不降级默认浏览器，预检和启动失败传递" 'suite_ok isolation_browser'
+ok "账号浏览器的资料：本机的备份（不带缓存、不跟着链接走、留最近的 5 份，刚要恢复的那一份不清）、恢复（先自动备份现在的，换回来、标成正常退出）、中途被打断的换回去、Chrome 开着时什么都不做；换一台 Mac 的导出、导入（经假的无界面 Chrome 读写 Cookie：口令加密、文件里没有明文、只带登录状态 书签 Local Storage，另一台用自己的密钥写回去、读回来核对过才换上，编号跟着走），口令、文件、账号、工具不对时停下，_gui state 只读" 'suite_ok browser_data'
 ok "泄露检测：失败结果不误报通过，区分宿主探针与浏览器" 'suite_ok isolation_leaks'
 ok "本机 UDP 走节点：TUN 配置只把 UDP 交给节点，状态、选节点、要装到 root 那边的文件和摘要" 'suite_ok local_udp'
 ok "多设备共用路由器：只有这台设备时账号表逐字节不变，合并时保留别的设备的槽位、共用账号不重复、本机端口写回并集槽位" 'suite_ok router_merge'

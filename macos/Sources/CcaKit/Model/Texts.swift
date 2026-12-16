@@ -943,6 +943,60 @@ enum Texts {
     static let exitTzTitle = "时区跟出口"
     static let exitTzHelp = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
 
+    // MARK: 浏览器资料（账号的 `browser`、`can.browser`，PROTOCOL 2.2、4.4b）
+
+    static let browserTitle = "浏览器资料"
+    static let browserBackingUp = "正在备份…"
+    static let browserRestoring = "正在恢复…"
+    static let browserBackupHelp = "把这个账号的浏览器资料（登录状态、Local Storage、书签、历史……，缓存不算）复制一份留在这台 Mac 上；要先退出这个账号的 Chrome"
+    static let browserNotUsedHelp = "这个账号的浏览器还没打开过，没有要备份的"
+    static let browserRestoreHelp = "用这一份换掉现在的资料（现在的先自动备份一份）；要先退出这个账号的 Chrome"
+    static let browserExportHelp = "把登录状态（Cookie）、Local Storage 和书签导出成用口令加密的文件，在另一台 Mac 上导入同一个账号"
+    static let browserImportHelp = "导入另一台 Mac 导出的这个账号的浏览器资料（现在的先自动备份一份）"
+    static let browserNote = "这个账号专属的 Chrome 一直用这一份资料，改别名、换节点都不变。备份只在这台 Mac 上恢复得了；换一台 Mac 用「导出…」「导入…」，"
+        + "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复、导出、导入前要先退出这个账号的 Chrome。"
+
+    /// 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」；还没打开过时说什么时候建
+    static func browserProfile(_ b: BrowserProfile?, now: Double, calendar: Calendar = .current) -> String {
+        guard let b, let id = b.id else { return "还没有：第一次经 cca 打开这个账号的浏览器时建" }
+        var s = "编号 " + String(id.prefix(8))
+        if let at = b.createdEpoch {
+            s += " · " + dayText(at, now: now, calendar: calendar) + (b.device.map { "在 \($0) 上" } ?? "") + "建的"
+        }
+        return s
+    }
+
+    /// 从别的 Mac 导入的那一份：「从 mac-air 导入（12 月 10 日导出）」
+    static func browserOrigin(_ o: BrowserOrigin, now: Double, calendar: Calendar = .current) -> String {
+        "从 " + (o.device ?? "另一台 Mac") + " 导入" + (o.madeEpoch.map { "（" + dayText($0, now: now, calendar: calendar) + "导出）" } ?? "")
+    }
+
+    /// 一份备份是什么时候的：今天的写几点，昨天的「昨天 18:40」，再早写星期几、日期（同 `pastTime`）
+    static func browserBackupWhen(_ b: BrowserBackup, now: Double, calendar: Calendar = .current) -> String {
+        pastTime(b.atEpoch, now: now, calendar: calendar)
+    }
+
+    /// 一份备份右边那句：为什么备份的 · 多大（「手动备份 · 991 KB」「恢复前自动备份 · 1.2 MB」；和 cca 的说法一样）
+    static func browserBackupNote(_ b: BrowserBackup) -> String {
+        let why: String
+        switch b.auto {
+        case nil: why = "手动备份"
+        case "restore": why = "恢复前自动备份"
+        case "import": why = "导入前自动备份"
+        default: why = "自动备份"
+        }
+        return why + " · " + browserSize(b.size)
+    }
+
+    /// 大小（和 cca 的 `size_text` 一样：1000 进位，KB 取整、MB / GB 一位小数）
+    static func browserSize(_ bytes: Int64) -> String {
+        let n = Double(max(bytes, 0))
+        if n >= 1e9 { return String(format: "%.1f GB", n / 1e9) }
+        if n >= 1e6 { return String(format: "%.1f MB", n / 1e6) }
+        if n >= 1e3 { return String(format: "%.0f KB", n / 1e3) }
+        return String(format: "%.0f B", n)
+    }
+
     /// 「查看 API 额度」的入口（`cca [codex|agy] billing`，`can.billing`）：Antigravity 账号打开的是 Google Builders Hub 的福利页
     /// （Google AI Pro / Ultra 附带的每月 Google Cloud 额度；原来叫 Google 开发者计划的权益页），Claude、Codex 是控制台的账单页。
     static func billingMenu(_ tool: ToolID) -> String {

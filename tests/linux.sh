@@ -659,13 +659,13 @@ else no "cca check（退出码 $rc）：${hv:-没有 health.json}；$(printf '%s
 
 # 只在 macOS 上的命令：说清楚（不说"没装 Chrome""要 macOS 26"这些），cca help 不列它们
 bad=""
-for c in web billing limit-resets app gui mail; do
+for c in web billing limit-resets app gui mail browser; do
 	out=$("$C" "$c" 2>&1) && bad="$bad $c（退出码 0）"
 	printf '%s' "$out" | grep -q '只在 macOS 上；这台 Linux 上用命令行' || bad="$bad $c：$(printf '%s' "$out" | tail -n 1)"
 done
-if [ -z "$bad" ]; then ok "cca web、billing、limit-resets、app、gui、mail：说只在 macOS 上"; else no "只在 macOS 上的命令：$bad"; fi
+if [ -z "$bad" ]; then ok "cca web、billing、limit-resets、app、gui、mail、browser：说只在 macOS 上"; else no "只在 macOS 上的命令：$bad"; fi
 out=$("$C" help 2>&1)
-if ! printf '%s' "$out" | grep -qE '^  cca (web|billing|limit-resets|app|gui|login-page|mail) |^  cca codex app ' &&
+if ! printf '%s' "$out" | grep -qE '^  cca (web|billing|limit-resets|app|gui|login-page|mail|browser) |^  cca codex app ' &&
 	printf '%s' "$out" | grep -q '只在 macOS 上' && printf '%s' "$out" | grep -q '由 cca 在后台运行' && printf '%s' "$out" | grep -q '^  cca usage ' &&
 	! printf '%s' "$out" | grep -q 'WebRTC'; then
 	ok "cca help：不列只在 macOS 上的命令，内置代理说的是由 cca 在后台运行，泄露检测不提 WebRTC"

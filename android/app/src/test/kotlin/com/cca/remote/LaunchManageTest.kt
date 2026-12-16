@@ -17,6 +17,7 @@ import com.cca.remote.model.AliasResetTeam
 import com.cca.remote.model.AppModel
 import com.cca.remote.model.AppState
 import com.cca.remote.model.Backend
+import com.cca.remote.model.DemoAccounts
 import com.cca.remote.model.DemoBackend
 import com.cca.remote.model.LaunchTarget
 import com.cca.remote.model.TerminalGrid
@@ -31,6 +32,7 @@ import com.cca.remote.ui.Texts
 import com.cca.remote.ui.UsageSection
 import com.cca.remote.ui.aliasTeamOption
 import com.cca.remote.ui.aliasTeamsMessage
+import com.cca.remote.ui.browserSize
 import com.cca.remote.ui.launchFailure
 import com.cca.remote.ui.launchUnreached
 import com.cca.remote.ui.manageDone
@@ -600,6 +602,50 @@ class LaunchManageTest {
             assertEquals("「" + p.name + "」已改回默认：单账号同时运行的会话最多 10 个", done("改回默认"))
             runBlocking(main) { model.fetch() }
             assertEquals(10, max())
+        }
+    }
+
+    /**
+     * 浏览器资料：备份照做（做完说电脑上的 cca 说的那句，新的一份排在最前）；恢复先照电脑上的 cca 问（默认恢复，不是红的），同意了带着同意
+     * 再请一次，现在的先自动备份一份；还没打开过的（「备用」）电脑说没有要备份的；没有的那一份电脑回 browser_none
+     */
+    @Test
+    fun browserBackupAndRestore() {
+        withModel(Hosted()) { model, main ->
+            val p = model.state.value.peers.first()
+            fun acct(name: String) = model.state.value.status(p)?.accounts?.firstOrNull { it.name == name } ?: throw AssertionError("没有「$name」")
+            fun browser() = acct("工作").browser ?: throw AssertionError("「工作」没有浏览器资料")
+            val work = acct("工作")
+            val before = browser()
+            assertEquals(2, before.backups.size)
+            model.manage(ManageOp.BrowserBackup(work.id), p)
+            val done = waitFor("备份好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success } }
+            assertEquals("「" + p.name + "」：备份好了 工作 的浏览器资料（" + Texts.browserSize(before.backups.first().size + 12_288) + "）", done.text)
+            runBlocking(main) { model.fetch() }
+            assertEquals("新的一份排在最前", 3, browser().backups.size)
+            assertNull("手动备份的", browser().backups.first().auto)
+            // 恢复原来最新的那一份：电脑上的 cca 先问
+            val old = before.backups.first()
+            val at = DemoAccounts.minute(old.atEpoch)
+            model.manage(ManageOp.BrowserRestore(work.id, old.id, false), p)
+            val ask = waitFor("电脑问的那一句") { model.state.value.manageAsk }
+            assertEquals(ManageOp.BrowserRestore(work.id, old.id, true), ask.op)
+            assertEquals("恢复 工作 的浏览器资料", ask.title)
+            assertEquals("用 " + at + " 的这份手动备份（" + Texts.browserSize(old.size) + "）换掉 工作 现在的浏览器资料吗？", ask.question)
+            assertEquals("恢复", ask.confirm)
+            assertFalse("现在的先自动备份、换错了能换回来：不是红的", ask.destructive)
+            model.answer(ask, yes = true)
+            val restored = waitFor("换好了") { model.state.value.toast?.takeIf { it.style == Toast.Style.Success && it.text != done.text } }
+            assertEquals("「" + p.name + "」：工作 的浏览器资料换成了 " + at + " 的备份", restored.text)
+            runBlocking(main) { model.fetch() }
+            assertEquals("恢复前自动备份了一份", "restore", browser().backups.first().auto)
+            // 还没打开过的：电脑上的 cca 说的那句；没有的那一份：列表刷新
+            model.manage(ManageOp.BrowserBackup(acct("备用").id), p)
+            val empty = waitFor("没有要备份的") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning } }
+            assertEquals("备用 的浏览器还没打开过，没有要备份的", empty.text)
+            model.manage(ManageOp.BrowserRestore(work.id, "20200101-000000", false), p)
+            val none = waitFor("没有这份") { model.state.value.toast?.takeIf { it.style == Toast.Style.Warning && it.text != empty.text } }
+            assertEquals(Texts.manageFailure(ManageOp.BrowserRestore(work.id, "20200101-000000", false), "browser_none", ""), none.text)
         }
     }
 

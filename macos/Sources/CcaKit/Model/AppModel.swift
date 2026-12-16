@@ -115,6 +115,9 @@ struct AppHooks {
     var chooseSaveFile: @MainActor (String) async -> String? = { _ in nil }
     /// 选一个要打开的文件；取消时是 nil
     var chooseOpenFile: @MainActor () async -> String? = { nil }
+    /// 账号浏览器的资料：选导出到哪个文件（先填着这个文件名；已经有了面板自己问过要不要换掉）、选一份要导入的文件；取消时是 nil
+    var chooseBrowserSaveFile: @MainActor (String) async -> String? = { _ in nil }
+    var chooseBrowserOpenFile: @MainActor () async -> String? = { nil }
     var openURL: @MainActor (URL) -> Void = { _ in }
     var copy: @MainActor (String) -> Void = { _ in }
     /// 复制密文（API key）：剪贴板标成机密，过一会儿还是它就清掉（App 里是 SecretClipboard）。不进提示、不进读屏。
@@ -1592,6 +1595,66 @@ final class AppModel {
             await self.loadState()
             self.exitTzPending[ref] = nil
         }
+    }
+
+    // MARK: 浏览器资料（PROTOCOL 4.4b）
+
+    /// 正在备份、恢复浏览器资料的账号和那一句进度（「浏览器资料」一节照它写、灰掉按钮）
+    private(set) var browserWorking: [AccountRef: String] = [:]
+
+    /// 备份账号浏览器的资料（`cca [codex|agy] browser backup KEY`）：不用同意；它的 Chrome 开着时 cca 说先退出（`browser_open`），App 照它的话提示
+    func browserBackup(_ ref: AccountRef) {
+        guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil else { return }
+        browserWorking[ref] = Texts.browserBackingUp
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserBackup(ref.tool, key: ref.key), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "备份浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已备份浏览器资料")
+            await self.loadState()
+            self.browserWorking[ref] = nil
+        }
+    }
+
+    /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore KEY 编号`）：cca 先要同意（`browser_restore`，范围是账号和这一份备份，
+    /// 弹窗里的话都是 cca 给的），同意了带着授权重跑；现在的先自动备份一份
+    func browserRestore(_ ref: AccountRef, backup: String) {
+        guard phase == .ready, let client, let a = account(ref), a.can.browser, browserWorking[ref] == nil,
+              a.browser?.backups.contains(where: { $0.id == backup }) == true else { return }
+        browserWorking[ref] = Texts.browserRestoring
+        let prompter = hooks.prompter
+        Task { [weak self] in
+            let r = await client.execute(.browserRestore(ref.tool, key: ref.key, backup: backup), prompter: prompter)
+            guard let self else { return }
+            self.finish(r, failureTitle: "恢复浏览器资料失败", success: nonEmpty(r.resultEvent?.message) ?? "已恢复浏览器资料")
+            await self.loadState()
+            self.browserWorking[ref] = nil
+        }
+    }
+
+    /// 「导出…」：保存面板选好文件（面板问过要不要换掉已有的），再在 App 里的提问会话问两遍口令（`cca [codex|agy] browser export KEY 文件 --force`）
+    func browserExport(_ a: Account) {
+        guard phase == .ready, a.can.browser, browserWorking[a.ref] == nil else { return }
+        let name = Self.browserFileName(a)
+        Task { [weak self] in
+            guard let self, let path = await self.hooks.chooseBrowserSaveFile(name) else { return }
+            self.run(.browserExport(prefix: self.prefix(a.tool), key: a.key, name: a.displayName, path: path))
+        }
+    }
+
+    /// 「导入…」：打开面板选一份别的 Mac 导出的文件，再在 App 里的提问会话问口令、说是哪台设备什么时候导出的、确认
+    /// （`cca [codex|agy] browser import KEY 文件`：不是这个账号的 cca 说 `browser_mismatch`）
+    func browserImport(_ a: Account) {
+        guard phase == .ready, a.can.browser, browserWorking[a.ref] == nil else { return }
+        Task { [weak self] in
+            guard let self, let path = await self.hooks.chooseBrowserOpenFile() else { return }
+            self.run(.browserImport(prefix: self.prefix(a.tool), key: a.key, name: a.displayName, path: path))
+        }
+    }
+
+    /// 导出时保存面板先填的文件名：账号的名字（`/`、`:` 换成 `-`）后面接「 浏览器资料.ccab」
+    nonisolated static func browserFileName(_ a: Account) -> String {
+        a.displayName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + " 浏览器资料.ccab"
     }
 
     // MARK: 模型检测

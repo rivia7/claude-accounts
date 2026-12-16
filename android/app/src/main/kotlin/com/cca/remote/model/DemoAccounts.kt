@@ -3,12 +3,15 @@ package com.cca.remote.model
 import com.cca.remote.kit.HostStatus
 import com.cca.remote.kit.Json
 import com.cca.remote.kit.jsonObject
+import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.roundAway
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
+import java.util.Locale
 import kotlin.math.sin
 
 /**
@@ -147,6 +150,44 @@ object DemoAccounts {
     /** 模型检测里的一个系列（fp）：系列、叫法、结论、像什么、把握、最像的模型 */
     data class DemoFp(val series: String, val label: String, val verdict: String, val like: String? = null, val confidence: Double? = null, val top: String? = null)
 
+    /**
+     * 演示的浏览器资料（建的、导入的、几份备份的时候）照这个时候往前数：头一次用到演示数据的时候，之后不动（iPhone 的 browserSince）。备份的编号
+     * 是照时间起的，跟着现在走的话每次重新算账号的状态都变一次，手机拿着刚列出来的那一份请电脑恢复时就对不上（电脑说没有这一份）
+     */
+    val browserSince: Double = nowEpoch()
+
+    /** 备份的编号（cca 的样子：那台电脑的本地时间 YYYYmmdd-HHMMSS） */
+    fun stamp(epoch: Double): String = local(epoch, "yyyyMMdd-HHmmss")
+
+    /** cca 说时间的样子（恢复以前问的那一句里的：2026-12-16 12:14） */
+    fun minute(epoch: Double): String = local(epoch, "yyyy-MM-dd HH:mm")
+
+    private fun local(epoch: Double, pattern: String): String =
+        DateTimeFormatter.ofPattern(pattern, Locale.ROOT).format(Instant.ofEpochMilli((epoch * 1000).toLong()).atZone(ZoneId.systemDefault()))
+
+    /**
+     * 账号浏览器的资料（status.rs 的 browser_of 放上来的样子）：这份资料的编号（还没打开过的没有）、建的时候和设备、从哪台 Mac 导入的
+     * （导出它的设备、导出的时候、导入的时候），几份备份
+     */
+    fun browser(id: String?, made: Double?, dev: String?, from: Triple<String, Double, Double>? = null, backups: List<DemoBrowserBackup>): Map<String, Any?> {
+        val b = linkedMapOf<String, Any?>("keep" to 5, "backups" to backups.map { browserBackup(it) })
+        if (id != null) {
+            b["id"] = id
+            b["used"] = true
+        }
+        made?.let { b["made"] = roundAway(it) }
+        dev?.let { b["dev"] = it }
+        from?.let { (d, m, at) -> b["from"] = mapOf("dev" to d, "made" to roundAway(m), "at" to roundAway(at)) }
+        return b
+    }
+
+    /** 一份备份（browser 的 backups 里的一项） */
+    fun browserBackup(b: DemoBrowserBackup): Map<String, Any?> {
+        val d = linkedMapOf<String, Any?>("id" to stamp(b.at), "at" to roundAway(b.at), "size" to b.size)
+        b.auto?.let { d["auto"] = it }
+        return d
+    }
+
     private fun usage(now: Double, extra: Map<String, Any?>): Map<String, Any?> =
         mapOf<String, Any?>("source" to "live", "fetched_epoch" to now - 200, "stale" to false) + extra
 
@@ -191,6 +232,11 @@ object DemoAccounts {
             ),
             // 时区跟出口开着（能远程管理的电脑上的官方账号才有）
             "tz" to true,
+            // 浏览器资料：41 天前在这台电脑上建的，两份备份（昨天手动备份的、9 天前恢复以前自动备份的）
+            "browser" to browser(
+                "9f2c41d07ab35e68", browserSince - 41 * 86400, "studio-mac",
+                backups = listOf(DemoBrowserBackup(browserSince - 26 * 3600, 1_014_784), DemoBrowserBackup(browserSince - 9 * 86400 - 5400, 986_112, "restore")),
+            ),
             // 昨天在这台电脑上自动检测过模型：Fable 正常，Opus 疑似降智（回复像 Sonnet）；能请电脑再检测
             "fp_can" to true,
             "fp" to fp(
@@ -227,6 +273,11 @@ object DemoAccounts {
             "id" to id(2), "aid" to aid(2), "tool" to "codex", "name" to "个人", "kind" to "oauth", "login" to "logged_in", "plan" to "Plus",
             "tier" to "standard", "busy" to false, "color" to "#30A46C", "badge" to "个", "team" to "示例 Team",
             "tz" to true,
+            // 浏览器资料：在 MacBook Air 上建的，5 天前导出、导入到这台电脑上（导入以前自动备份了一份），前天又手动备份了一份
+            "browser" to browser(
+                "3b7e90c2d14f6a85", browserSince - 30 * 86400, "macbook-air", Triple("macbook-air", browserSince - 5 * 86400 - 1800, browserSince - 5 * 86400),
+                listOf(DemoBrowserBackup(browserSince - 2 * 86400, 1_286_144), DemoBrowserBackup(browserSince - 5 * 86400 - 60, 402_653, "import")),
+            ),
             // 40 分钟前在别的设备上（同一个 Team 里登录了这个账号的 MacBook Air）检测过模型：都正常；2 小时内不能再检测
             "fp_can" to true,
             "fp" to fp(
@@ -268,6 +319,8 @@ object DemoAccounts {
             "dropped" to mapOf("id" to team(2), "name" to "书房组", "del" to true),
             // 时区跟出口关着；还没检测过模型（能请电脑检测）
             "tz" to false,
+            // 浏览器还没打开过（没有资料、没有备份：「备份」灰着）
+            "browser" to browser(null, null, null, backups = emptyList()),
             "fp_can" to true,
             "cost" to cost(
                 7.5, 3, weekly, now, 2.0, listOf(0.968, 0.9702),
@@ -623,12 +676,15 @@ object DemoAccounts {
     }
 }
 
+/** 演示里请电脑新备份的一份浏览器资料（DemoTweaks.browserBackups；iPhone 的 DemoBrowserBackup）：什么时候、多大（字节）、为什么备份的（null 是手动的） */
+data class DemoBrowserBackup(val at: Double, val size: Long, val auto: String? = null)
+
 /**
  * 演示里远程管理改过的（iPhone 的 DemoTweaks）：别名（账号的编号 → 新名字；去掉别名的回到原来的名字）、排序（电脑|工具 →
  * 编号的先后）、重置过额度的（编号 → 什么时候：用量清零、次数减一）、「远程会话」的开关、普通屏幕、局域网直连、状态栏里的本次金额的开关（电脑 → 开没开）、
  * 自动审查的等效模型（电脑 → 模型名）、时区跟出口（账号的编号 → 开没开）、Team 不再分配的账号定了的（账号的编号 → 从列表里拿掉了没有：
  * 删了、移出了的拿掉，保留的不再问）、请电脑检测模型的时候（账号的编号 → 什么时候请的：和真的 cca 一样一台电脑上一次只检测一个账号，
- * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）
+ * 前面有在检测的先排队，apply）、模型检测的阈值（电脑|工具 → 百分之几；没改过的是默认的 60%）、请电脑备份的浏览器资料
  */
 class DemoTweaks {
     val names = HashMap<String, String>()
@@ -649,6 +705,9 @@ class DemoTweaks {
 
     /** 判别器的偏好表（电脑 → 类 → 「工具:模型」；没改过的是 cca 默认的） */
     val route = HashMap<String, Map<String, List<String>>>()
+
+    /** 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份 */
+    val browserBackups = HashMap<String, MutableList<DemoBrowserBackup>>()
 
     /** 那台电脑上模型检测的阈值（宿主的 fp_threshold，同 cca 的 config.fingerprint_threshold），演示里改过的照改过的 */
     fun thresholdDoc(pid: String): Map<String, Any?> =
@@ -707,6 +766,17 @@ class DemoTweaks {
             names[id]?.let { a["name"] = it }
             if (a["tz"] != null) exitTz[id]?.let { a["tz"] = it }
             if (dropped[id] != null) a.remove("dropped")
+            val more = browserBackups[id]
+            val b0 = a["browser"] as? Map<*, *>
+            if (more != null && b0 != null) {
+                // 新备份的几份和原来的合起来，最新的在前，留最新的 keep 份（和 cca 一样手动的、自动的一起算）
+                val b = LinkedHashMap<String, Any?>(b0.entries.associate { it.key as String to it.value })
+                val all = more.map { DemoAccounts.browserBackup(it) } + (b["backups"] as? List<*>).orEmpty().mapNotNull { x ->
+                    (x as? Map<*, *>)?.entries?.associate { it.key as String to it.value }
+                }
+                b["backups"] = all.sortedByDescending { (it["at"] as? Number)?.toDouble() ?: 0.0 }.take((b["keep"] as? Number)?.toInt() ?: 5)
+                a["browser"] = b
+            }
             val slot = slots[id]
             val asked = fingerprint[id]
             if (slot != null && now >= slot.second) {

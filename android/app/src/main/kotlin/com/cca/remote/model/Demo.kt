@@ -37,6 +37,8 @@ import com.cca.remote.kit.hex
 import com.cca.remote.kit.nowEpoch
 import com.cca.remote.kit.random
 import com.cca.remote.ui.Texts
+import com.cca.remote.ui.browserBackupWhy
+import com.cca.remote.ui.browserSize
 import com.cca.remote.ui.sessionLimitSaid
 import com.cca.remote.ui.toolName
 import kotlinx.coroutines.CoroutineDispatcher
@@ -228,7 +230,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
     /**
      * 远程管理：工作室的 Mac mini 让这台手机管理它（MacBook Air 没让：看不到这几样操作）。查用量、统计一下就“做完了”；改别名、恢复默认别名
      * （改成那个 Team 给的）、排序、远程会话和状态栏里的本次金额的开关、模型检测的阈值照着改；重置额度、一起恢复默认别名、删除 Team 不再分配的
-     * 账号先问一句（和真的 cca 问的一样），同意了才做；检测模型先回「开始做了」，排一会儿队（前面有在检测的话）、过一会儿换上新的结论
+     * 账号、恢复浏览器资料先问一句（和真的 cca 问的一样），同意了才做；备份浏览器资料照做（新的一份排在最前）；检测模型先回「开始做了」，
+     * 排一会儿队（前面有在检测的话）、过一会儿换上新的结论
      */
     override fun manage(peer: Peer, launcher: HostLauncher, op: ManageOp): ManageResult {
         Thread.sleep(800)
@@ -332,6 +335,32 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                     }
                     tweaks.fingerprint[op.account] = now
                     return ManageResult.Pending
+                }
+                is ManageOp.BrowserBackup -> {
+                    // 和真的 cca 一样：能备份的账号才有 browser（第三方 API 账号回 unsupported），浏览器还没打开过的没有要备份的（browser_empty）
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
+                    val b = x.browser ?: return ManageResult.Refused("unsupported", "")
+                    if (!b.used) return ManageResult.Refused("browser_empty", x.name + " 的浏览器还没打开过，没有要备份的")
+                    val size = (b.backups.firstOrNull()?.size ?: 1_000_000L) + 12_288
+                    tweaks.browserBackups.getOrPut(op.account) { mutableListOf() } += DemoBrowserBackup(nowEpoch(), size)
+                    return ManageResult.Done("备份好了 " + x.name + " 的浏览器资料（" + Texts.browserSize(size) + "）")
+                }
+                is ManageOp.BrowserRestore -> {
+                    // 和真的 cca 一样先问（用哪一天的哪一份换掉现在的，默认恢复），同意了才换：现在的先自动备份一份（恢复前自动备份）
+                    val x = statusOf(peer)?.accounts?.firstOrNull { it.id == op.account } ?: return ManageResult.Refused("no_account", "")
+                    val b = x.browser ?: return ManageResult.Refused("unsupported", "")
+                    val one = b.backups.firstOrNull { it.id == op.backup }
+                        ?: return ManageResult.Refused("browser_none", x.name + " 没有 " + op.backup + " 这份备份")
+                    val at = DemoAccounts.minute(one.atEpoch)
+                    if (!op.granted) {
+                        return ManageResult.Consent(
+                            "browser_restore", "恢复 " + x.name + " 的浏览器资料",
+                            "用 " + at + " 的这份" + Texts.browserBackupWhy(one.auto) + "（" + Texts.browserSize(one.size) + "）换掉 " + x.name + " 现在的浏览器资料吗？",
+                            "登录状态、Local Storage、书签、历史都换成那时候的；现在的先自动备份一份，换错了还能换回来。这个账号的 Chrome 要关着", "",
+                        )
+                    }
+                    tweaks.browserBackups.getOrPut(op.account) { mutableListOf() } += DemoBrowserBackup(nowEpoch(), b.backups.firstOrNull()?.size ?: one.size, "restore")
+                    return ManageResult.Done(x.name + " 的浏览器资料换成了 " + at + " 的备份")
                 }
                 // 看板、偏好表回的是数据，经 swarm
                 is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> return ManageResult.Refused("bad", "")

@@ -1192,6 +1192,10 @@ class AppModel(
                         // 电脑上的 cca 列出的要改的那张单子：同意了带着它的编号再请一次（单子变了的话电脑回 changed）
                         r.item == "alias_reset" && op is ManageOp.TeamAliasAll && op.scope == null && r.scope.isNotEmpty() ->
                             ManageAsk(peer, ManageOp.TeamAliasAll(op.team, r.scope), r.title, r.question, r.detail, confirm = "改回", destructive = false)
+                        // 用一份备份换掉账号浏览器现在的资料：和电脑上的 cca 一样先问（默认恢复：现在的先自动备份一份，换错了还能换回来），同意了带着
+                        // 同意再请一次（启动器自己算这个账号和这一份备份的范围）
+                        r.item == "browser_restore" && op is ManageOp.BrowserRestore && !op.granted ->
+                            ManageAsk(peer, ManageOp.BrowserRestore(op.account, op.backup, true), r.title, r.question, r.detail, confirm = "恢复", destructive = false)
                         else -> null
                     }
                     if (ask != null) mutable.update { it.copy(manageAsk = ask) } else showToast(Texts.manageFailure(op, "host_consent", ""), Toast.Style.Warning)
@@ -1248,7 +1252,7 @@ class AppModel(
     /** 打开「调整顺序」那一页；null 是关掉 */
     fun openReorder(t: ReorderTarget?) = mutable.update { it.copy(reorderFor = t) }
 
-    /** 提示里说的账号名字（改别名、恢复默认别名、重置额度、时区跟出口、Team 不再分配的、检测模型、查一个账号的用量）：手机上看到的那个 */
+    /** 提示里说的账号名字（改别名、恢复默认别名、重置额度、时区跟出口、Team 不再分配的、检测模型、浏览器资料、查一个账号的用量）：手机上看到的那个 */
     private fun manageAccountName(op: ManageOp, p: Peer): String? {
         val id = when (op) {
             is ManageOp.Usage -> op.account
@@ -1258,6 +1262,8 @@ class AppModel(
             is ManageOp.ExitTz -> op.account
             is ManageOp.TeamDropped -> op.account
             is ManageOp.Fingerprint -> op.account
+            is ManageOp.BrowserBackup -> op.account
+            is ManageOp.BrowserRestore -> op.account
             else -> null
         } ?: return null
         return state.value.status(p)?.accounts?.firstOrNull { it.id == id }?.let { Texts.nonEmpty(it.name) }
@@ -1720,8 +1726,8 @@ class AppModel(
         /** 请了检测模型这么久以后电脑封的状态里还没在检测（秒；电脑上可能先要下参考数据才开始） */
         const val FINGERPRINT_START_IN = 300.0
 
-        /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了 */
-        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team")
+        /** 电脑说不做、列表过时了的（顺手刷新）：账号没了、变了，不让管理了、要恢复的那份备份没了 */
+        val MANAGE_STALE = setOf("changed", "no_account", "denied", "unsupported", "alias_no_team", "browser_none")
         const val APPEARANCE = "appearance"
         const val NAME = "deviceName"
         const val ORDER = "sessionOrder"

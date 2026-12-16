@@ -91,6 +91,12 @@ enum CcaCommand: Sendable, Hashable {
     /// 模型检测的阈值（`cca [codex|agy] fingerprint threshold 百分比`，cca 3.9.20 起）：回答像要的模型的比例不到多少算疑似降智，每种工具一个；
     /// 只改 config.json，emit `fp_threshold`。要 state 的 `config.fingerprint_threshold`
     case fpThreshold(ToolID, percent: Int)
+    /// 备份账号浏览器的资料（`cca [codex|agy] browser backup KEY`，cca 4.0.27 起，PROTOCOL 4.4b）：要账号的 `can.browser`、它的 Chrome 关着；不用同意，
+    /// emit `browser_backup`。跑完为止（复制到一半停下会留下半份，cca 下次清掉）
+    case browserBackup(ToolID, key: String)
+    /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore KEY 编号`）：要同意（`browser_restore`，范围是账号和这份备份），
+    /// 现在的先自动备份一份；emit `browser_restore`。跑完为止
+    case browserRestore(ToolID, key: String, backup: String)
     /// 官方账号的会话限制（`cca session-limits 项 数`，cca 4.0.22 起）：单账号同时运行几个、新建的频率，0 是不限；只改 config.json，
     /// emit `session_limits`。要 state 的 `config.session_limits`。和工具无关，没有前缀
     case sessionLimit(key: String, value: Int)
@@ -201,7 +207,7 @@ enum CcaCommand: Sendable, Hashable {
 
     var tool: ToolID? {
         switch self {
-        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _): return t
+        case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
              .costSync, .costHook, .costLine, .costReview, .sessionLimit, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
@@ -214,7 +220,7 @@ enum CcaCommand: Sendable, Hashable {
     var key: String? {
         switch self {
         case .usage(_, let k), .check(_, let k): return k
-        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k): return k
+        case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _): return k
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
              .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
@@ -284,6 +290,8 @@ enum CcaCommand: Sendable, Hashable {
         case .exitTz(_, let k, let on): return prefix + ["tz", k, on ? "on" : "off"]
         case .fingerprint(_, let k): return prefix + ["fingerprint", k, "--json"]
         case .fpThreshold(_, let p): return prefix + ["fingerprint", "threshold", String(p)]
+        case .browserBackup(_, let k): return prefix + ["browser", "backup", k]
+        case .browserRestore(_, let k, let b): return prefix + ["browser", "restore", k, b]
         case .remoteList(let local, _): return ["remote", "list"] + (local ? ["--local"] : []) + ["--json"]
         case .remoteSwitch(let on): return ["remote", on ? "on" : "off"]
         case .remoteSetting(let s, let on): return ["remote", s.rawValue, on ? "on" : "off"]
@@ -346,6 +354,7 @@ enum CcaCommand: Sendable, Hashable {
         // （每个之间还随机隔 1～3 分钟）
         case .fingerprint: return 21600
         case .fpThreshold: return 30   // 只改 config.json
+        case .browserBackup, .browserRestore: return 600   // 复制整个资料目录（APFS 上是克隆，一般几秒；资料大、不是 APFS 的盘要久一些）
         case .routerSync: return 180
         case .guiUpdate, .update, .updatePublic: return 300
         case .rename, .renameTeam, .reorder: return 60
@@ -381,7 +390,7 @@ enum CcaCommand: Sendable, Hashable {
     /// 半路杀掉可能用掉了却没记下重置后的用量。
     var runsToCompletion: Bool {
         switch self {
-        case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall: return true
+        case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall, .browserBackup, .browserRestore: return true
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold,
@@ -396,7 +405,7 @@ enum CcaCommand: Sendable, Hashable {
     /// router sync 全局一个；更新 cca、gui update 全局一个（一个接着一个）。
     var gate: String? {
         switch self {
-        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _): return "launch:\(t.rawValue):\(k)"
+        case .app(let t, let k), .web(let t, let k), .billing(let t, let k), .limitResets(let t, let k), .rename(let t, let k, _), .renameTeam(let t, let k, _), .mailOpen(let t, let k, _), .browserBackup(let t, let k), .browserRestore(let t, let k, _): return "launch:\(t.rawValue):\(k)"
         case .mailForget, .mailTrustForwarderOff, .exitTz: return nil   // 快速改 config.json：不占闸门
         case .usage(let t, _), .usagePoll(let t, _): return "usage:\(t.rawValue)"
         case .reorder(let t, _): return "reorder:\(t.rawValue)"   // 连着拖几次：一个接一个，最后拖的那次写在最后

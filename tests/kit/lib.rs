@@ -7,6 +7,7 @@ pub mod ascfake;
 pub mod bash;
 pub mod cca_src;
 pub mod check;
+pub mod chromefake;
 pub mod crypto;
 pub mod fleet;
 pub mod fsx;

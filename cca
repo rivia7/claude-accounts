@@ -3437,11 +3437,11 @@ cmd_rm() {
 		msg="删除第三方 API 账号 ${ACC_LABEL}？（删除${KEYSTORE}里它的 key 和账号目录；共享的记忆/会话不受影响）"
 	elif [ "$TOOL" = codex ]; then
 		[ -z "$wt" ] || warn "$wt"
-		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料和 ChatGPT App 资料；共享的记忆/会话不受影响）"
+		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料（连同它的备份）和 ChatGPT App 资料；共享的记忆/会话不受影响）"
 	elif [ "$TOOL" = agy ]; then
-		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料和 Antigravity App 资料；共享的会话、记忆和设置不受影响）"
+		msg="删除账号 ${ACC_LABEL}？（退出登录，删除它的登录凭证${refk}、浏览器资料（连同它的备份）和 Antigravity App 资料；共享的会话、记忆和设置不受影响）"
 	else
-		msg="删除账号 ${ACC_LABEL}？（退出登录、删除它的${KEYSTORE_CRED}${refk}、浏览器资料和 Claude App 资料；共享的记忆/会话不受影响）"
+		msg="删除账号 ${ACC_LABEL}？（退出登录、删除它的${KEYSTORE_CRED}${refk}、浏览器资料（连同它的备份）和 Claude App 资料；共享的记忆/会话不受影响）"
 	fi
 	confirm "$msg" n q=rm.confirm "title=删除账号" "detail=$wt" severity=warn || return 0
 	acct_remove "$key"
@@ -4082,6 +4082,196 @@ cmd_web() {   # cmd_web [账号] [网址] [给人看的叫法] [mail]：网页�
 	what="${what:-${2:-$site}}"
 	info "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）${note}"
 	gui_result opened "已用 ${ACC_NAME} 的浏览器实例打开 ${what}（经 ${ACC_PROXY} → ${ACC_NODE}）${note}"
+}
+
+browser_fail() {   # browser_fail 辅助程序的输出 默认的说法：py browser-data 没做成时 stdout 是一行 "原因码\t原因"（原因码就是给图形界面的 FAIL_CODE）
+	case "$1" in
+		*$'\t'*) FAIL_CODE="${1%%$'\t'*}" die "${1#*$'\t'}" ;;
+		*) die "${1:-$2}" ;;
+	esac
+}
+
+browser_account() {   # browser_account [账号]：解析账号（不写时让人选），读它的环境（ACC_*）；Linux 上、第三方 API 账号停下。选的时候取消了返回 1
+	local key
+	mac_only "账号浏览器的资料（备份、恢复、导出、导入）"
+	if [ -n "${1:-}" ]; then
+		key=$(py resolve "$1") || FAIL_CODE=account_missing die "没找到账号：$1"
+	else
+		key=$(pick_account "") || return 1
+	fi
+	eval "$(py env "$key")"
+	[ "$ACC_KIND" != api ] || FAIL_CODE=unsupported die "${ACC_NAME} 是第三方 API 账号：没有账号专属的浏览器"
+}
+
+browser_closed() {   # browser_closed 要做的事：拿着这个账号浏览器的启动锁（fd 9，到这条命令结束：这中间 cca 不会打开它），确认它的 Chrome 没开着
+	# （开着时磁盘上的不完整，换资料目录会被它写坏）
+	local pid rc
+	ACC_CHROME_DIR=$(py private-profile "$ACC_KEY" browser) || die "${ACC_NAME} 的浏览器资料目录不对，没有${1}"
+	chrome_launch_lock || FAIL_CODE=browser_busy die "${ACC_NAME} 的浏览器正在启动，请稍后再${1}"
+	pid=$(chrome_pid); rc=$?
+	[ "$rc" -le 1 ] || FAIL_CODE=browser_busy die "查不了 Chrome 进程，没有${1}"
+	[ -z "$pid" ] || FAIL_CODE=browser_open die "${ACC_NAME} 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再${1}"
+}
+
+cmd_browser_data() {   # cca [codex|agy] browser [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] | import [账号] <文件>：
+	# 账号专属浏览器（Chrome）的资料（docs/dev/browser.md）：编号、本机的备份和恢复，换一台 Mac 的导出和导入。py browser-data 做，这里选账号、
+	# 拿着启动锁确认它的 Chrome 关着、问口令和同意。backup 不交互；restore 要同意（browser_restore：图形界面、远程管理带着 CCA_GRANT 重跑）；
+	# export、import 要口令（图形界面里是提问会话）。名字不叫 cmd_browser：那是给工具当 BROWSER 的 _browser
+	local sub="${1:-}" out id at size why n pruned auto file force="" ftool email alias made dev cookies expired refused want="" usage msg
+	usage="用法: ${CMD} browser [账号] | backup [账号] | restore [账号] [编号] | export <账号> <文件> [--force] | import [账号] <文件>"
+	case "$sub" in
+		status|backup|restore|export|import) shift ;;
+		help|-h|--help) say "$usage"; return 0 ;;
+		-*) die "$usage" ;;
+		*) sub=status ;;
+	esac
+	case "$sub" in
+		status)
+			[ $# -le 1 ] || die "$usage"
+			browser_account "${1:-}" || return 0
+			py browser-data status "$ACC_KEY" ;;
+		backup)
+			[ $# -le 1 ] || die "$usage"
+			browser_account "${1:-}" || return 0
+			browser_closed "备份"
+			out=$(py browser-data backup "$ACC_KEY") || browser_fail "$out" "没备份成"
+			{ IFS= read -r id; IFS= read -r size; IFS= read -r n; IFS= read -r pruned; } <<< "$out"
+			okay "备份好了 ${ACC_NAME} 的浏览器资料：${id}（${size}，${n} 个文件，缓存不算）"
+			[ "${pruned:-0}" = 0 ] || info "每个账号最多留 5 份备份：删掉了最旧的 ${pruned} 份"
+			say "  要换回这一份：${CMD} browser restore $(shq "$ACC_NAME") ${id}"
+			gui_done browser_backup "备份好了 ${ACC_NAME} 的浏览器资料（${size}）" "$ACC_KEY" ;;
+		restore)
+			[ $# -le 2 ] || die "$usage"
+			browser_account "${1:-}" || return 0
+			out=$(py browser-data pick "$ACC_KEY" "${2:-latest}") || browser_fail "$out" "没找到这份备份"
+			{ IFS= read -r id; IFS= read -r at; IFS= read -r size; IFS= read -r why; } <<< "$out"
+			browser_closed "恢复"
+			# 同意的范围是账号和这一份备份：手机上、App 里同意的是哪一份就只换哪一份
+			consent browser_restore "${ACC_ID}:${id}" "恢复 ${ACC_NAME} 的浏览器资料" "用 ${at} 的这份${why}（${size}）换掉 ${ACC_NAME} 现在的浏览器资料吗？" \
+				"登录状态、Local Storage、书签、历史都换成那时候的；现在的先自动备份一份，换错了还能换回来。这个账号的 Chrome 要关着" y
+			case $? in
+				0) ;;
+				1) info "没有恢复"; return 0 ;;
+				*) die "要先同意：在终端里运行 ${CMD} browser restore $(shq "$ACC_NAME") ${id}（会先问你）" ;;
+			esac
+			out=$(py browser-data restore "$ACC_KEY" "$id") || browser_fail "$out" "没恢复成"
+			{ IFS= read -r id; IFS= read -r at; IFS= read -r auto; } <<< "$out"
+			okay "${ACC_NAME} 的浏览器资料换成了 ${at} 的备份"
+			[ -z "$auto" ] || say "  原来的存成了备份 ${auto}：要换回去用 ${CMD} browser restore $(shq "$ACC_NAME") ${auto}"
+			gui_done browser_restore "${ACC_NAME} 的浏览器资料换成了 ${at} 的备份" "$ACC_KEY" ;;
+		export)
+			case "$#:${3:-}" in 2:|3:--force) ;; *) die "$usage" ;; esac
+			case "$1" in -*) die "$usage" ;; esac
+			case "$2" in -*) die "$usage" ;; esac
+			file=$2; [ $# -lt 3 ] || force=--force
+			browser_account "$1" || return 0
+			need_tty
+			[ -n "$force" ] || [ ! -e "$file" ] || FAIL_CODE=browser_exists die "${file} 已经有了：换个名字，或者加 --force 覆盖"
+			browser_closed "导出"   # 先查这个：别让人输完口令才知道要退出 Chrome
+			browser_export_pass "$file" ${force:+"$force"} || return 1
+			{ IFS= read -r file; IFS= read -r cookies; IFS= read -r n; IFS= read -r size; } <<< "$B_OUT"
+			okay "导出好了 ${ACC_NAME} 的浏览器资料：${file}（${cookies} 条 Cookie、${n} 个文件，${size}）"
+			warn "文件里有这个账号的登录状态：和密码一样保管，口令别和文件放在一起"
+			say "  在另一台 Mac 上（先在那台的 cca 里加上同一个账号）：${CMD} browser import 文件"
+			gui_done browser_export "导出好了 ${ACC_NAME} 的浏览器资料（${cookies} 条 Cookie）：${file}" "$ACC_KEY" ;;
+		import)
+			case $# in 1) file=$1 ;; 2) want=$1; file=$2 ;; *) die "$usage" ;; esac
+			case "$file" in -*) die "$usage" ;; esac
+			mac_only "账号浏览器的资料（备份、恢复、导出、导入）"
+			need_tty
+			[ -f "$file" ] || FAIL_CODE=browser_foreign die "没有这个文件：${file}"
+			browser_import_pass "$file" || return 1
+			{ IFS= read -r ftool; IFS= read -r email; IFS= read -r alias; IFS= read -r made; IFS= read -r dev; IFS= read -r cookies; } <<< "$B_OUT"
+			if [ "$ftool" != "$TOOL" ]; then
+				case "$ftool" in claude) n=cca ;; codex) n="cca codex" ;; agy) n="cca agy" ;; *) n="" ;; esac
+				[ -n "$n" ] || FAIL_CODE=browser_newer die "这份文件这一版 cca 认不出：先更新这台的 cca（cca update）"
+				FAIL_CODE=browser_mismatch die "这份是 ${email} 在另一种工具里的账号的浏览器资料：用 ${n} browser import 导入"
+			fi
+			if [ -n "$want" ]; then
+				browser_account "$want" || return 0
+				[ "$(printf '%s' "$ACC_EMAIL" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$email" | tr '[:upper:]' '[:lower:]')" ] ||
+					FAIL_CODE=browser_mismatch die "这份是 ${email} 的浏览器资料，不是 ${ACC_NAME} 的"
+			else
+				out=$(py resolve "$email" 2>/dev/null) || FAIL_CODE=browser_no_account die "这台的 ${TOOL_LABEL} 账号里没有 ${email}：先 ${CMD} add 加上它，再导入"
+				browser_account "$out" || return 0
+			fi
+			browser_closed "导入"
+			msg="用这份（${dev} 上 ${made} 导出的，${cookies} 条 Cookie）换掉 ${ACC_NAME} 现在的浏览器资料吗？"
+			confirm "$msg" y q=browser.import "title=导入 ${ACC_NAME} 的浏览器资料" \
+				"detail=登录状态（Cookie）、Local Storage 和书签换成导出的那一份，历史、密码这些不带过来；现在的先自动备份一份。有的网站（比如 Google）的登录绑着设备，可能要在这个账号的浏览器里重新登录一次" ||
+				{ say "已取消"; gui_cancelled; return 1; }
+			out=$(printf '%s' "$B_PASS" | py browser-data import "$ACC_KEY" "$file") || { B_PASS=""; browser_fail "$out" "没导入成"; }
+			B_PASS=""
+			{ IFS= read -r n; IFS= read -r expired; IFS= read -r refused; IFS= read -r auto; } <<< "$out"
+			okay "导入好了：${ACC_NAME} 的浏览器换成了 ${dev} 上导出的那一份（${n} 条 Cookie）"
+			[ "${expired:-0}" = 0 ] || info "${expired} 条 Cookie 已经过期，没导入"
+			[ "${refused:-0}" = 0 ] || warn "其中 ${refused} 条 Cookie Chrome 不收，没导入"
+			[ -z "$auto" ] || say "  原来的存成了备份 ${auto}：要换回去用 ${CMD} browser restore $(shq "$ACC_NAME") ${auto}"
+			info "有的网站（比如 Google）的登录绑着设备，换了 Mac 可能要在这个账号的浏览器里重新登录一次"
+			gui_done browser_import "导入好了：${ACC_NAME} 的浏览器换成了 ${dev} 上导出的那一份（${n} 条 Cookie）" "$ACC_KEY" ;;
+	esac
+}
+
+browser_export_pass() {   # browser_export_pass 文件 [--force]（先 browser_account、browser_closed）：问两遍口令（图形界面里一页问完，不合格的带着原因重问），
+	# 经 stdin 交给 py browser-data export；输出放进 B_OUT。取消返回 1
+	local file="$1" force="${2:-}" pw pw2 out rc errp="" errp2="" title="导出 ${ACC_NAME} 的浏览器资料"
+	local msg="把 ${ACC_NAME} 的登录状态（Cookie）、Local Storage 和书签导出成用口令加密的文件，在另一台 Mac 上导入同一个账号。口令至少 8 个字符；导入时要输入它，cca 不记下它，忘了这份文件就打不开"
+	while :; do
+		if [ -n "$PROMPT_GUI" ]; then
+			ask_fields browser.export "$title" "$msg" \
+				"pw|secret|any||口令|至少 8 个字符||${errp}" \
+				"pw2|secret|any||再输一遍|核对一下没输错||${errp2}" || return 1
+			pw=$F_pw pw2=$F_pw2
+			F_pw="" F_pw2="" errp="" errp2=""
+		else
+			pw=$(ask_secret "给这份导出设一个口令（至少 8 个字符，输入时不显示；回车取消）: " q=browser.pass_new "title=${title}" label=口令)
+			[ -n "$pw" ] || { say "已取消"; return 1; }
+			pw2=$(ask_secret "再输一遍: " q=browser.pass_again "title=${title}" label=再输一遍)
+		fi
+		if [ ${#pw} -lt 8 ]; then
+			pw="" pw2="" errp="口令至少 8 个字符"
+			[ -n "$PROMPT_GUI" ] || say "${C_Y}!${C_0} ${errp}：再来一次"
+			continue
+		fi
+		if [ "$pw" != "$pw2" ]; then
+			pw="" pw2="" errp2="两次输入的不一样"
+			[ -n "$PROMPT_GUI" ] || say "${C_Y}!${C_0} ${errp2}：再来一次"
+			continue
+		fi
+		out=$(printf '%s' "$pw" | py browser-data export "$ACC_KEY" "$file" ${force:+"$force"}); rc=$?
+		pw="" pw2=""
+		[ $rc -eq 0 ] || browser_fail "$out" "没导出成"
+		B_OUT=$out
+		return 0
+	done
+}
+
+browser_import_pass() {   # browser_import_pass 文件：问这份导出的口令，用 py browser-data peek 打开看看（口令不对的带着原因重问）；输出放进 B_OUT，
+	# 口令留在 B_PASS 给后面的 import（用完清空）。取消返回 1
+	local file="$1" pw out rc errp="" tries=0
+	while :; do
+		if [ -n "$PROMPT_GUI" ]; then
+			ask_fields browser.pass "导入浏览器资料" "导入另一台 Mac 上导出的账号浏览器资料：$(basename -- "$file")" \
+				"pw|secret|any||口令|导出时设的口令||${errp}" || return 1
+			pw=$F_pw F_pw=""
+		else
+			pw=$(ask_secret "这份导出的口令（输入时不显示；回车取消）: " q=browser.pass "title=导入浏览器资料" label=口令)
+			[ -n "$pw" ] || { say "已取消"; return 1; }
+		fi
+		out=$(printf '%s' "$pw" | py browser-data peek "$file"); rc=$?
+		if [ $rc -eq 0 ]; then
+			B_OUT=$out B_PASS=$pw
+			return 0
+		fi
+		pw=""
+		tries=$((tries + 1))
+		case "$out" in
+			browser_pass$'\t'*) [ "$tries" -lt 5 ] || browser_fail "$out" "口令不对" ;;
+			*) browser_fail "$out" "读不出这份文件" ;;
+		esac
+		errp=${out#*$'\t'}
+		[ -n "$PROMPT_GUI" ] || say "${C_Y}!${C_0} ${errp}：再来一次"
+	done
 }
 
 cmd_gemini() {   # cca agy gemini [账号]：4.0.23 的 Gemini 的 App 窗口，4.0.24 去掉了（和网页版是同一个网页，维护者 2026-12-13 定的）。名字留着：
@@ -9949,12 +10139,14 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	# 第一条命令就删掉，hub_leftovers）和经它同步来的、Team 的凭证和经它同步来的不打包；远程会话里贴来的图片（remote/paste：会话结束时删掉，
 	# 宿主没收场的留到 7 天）也不打包；模型检测的参考数据（fingerprint/data.bin：几 MB 的缓存，下次检测重新下载）、它的工作目录和临时目录也不打包
 	# （各账号的结论 fingerprint.json 照样打包）
+	# 账号专属的 Chrome、桌面 App 的资料目录（chrome、desktop）和浏览器资料的本机备份（browser-backups，docs/dev/browser.md）也不打包：登录状态在里面，
+	# Cookie 只有这台 Mac 钥匙串里的密钥解得开；浏览器的要带到另一台 Mac 用 cca browser export
 	[ -z "$bk" ] || ( umask 077; tar -czf "$bk" -C "$CCA_HOME" --exclude 'core/nodes.json' --exclude 'core/custom-nodes.json' --exclude 'core/config.yaml' --exclude 'core/mihomo-v*' --exclude 'core/dl.*' \
 		--exclude 'policy/nodes.json*' --exclude 'policy/tmp.*' --exclude 'hub/hub.json' --exclude 'hub-hosted.json' \
 		--exclude 'teams/*/secret' --exclude 'teams/*/root_ed25519' --exclude 'teams/*/admin.json' --exclude 'teams/*/doc.json' \
 		--exclude 'teams/*/*.tmp' --exclude 'teams/*/edit.json' --exclude 'teams/.new.*' \
 		--exclude 'cost/scan.json' --exclude 'cost/session-usage.json' --exclude 'cost/remote.json' --exclude 'cost/own.remote.json' --exclude 'cost/team.*.remote.json' --exclude 'cost/worker.json' --exclude 'cost/last' --exclude 'cost/scanned' \
-		--exclude '*/chrome' --exclude '*/desktop' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
+		--exclude '*/chrome' --exclude '*/desktop' --exclude '*/browser-backups' --exclude 'cm-*' --exclude 'router_ed25519' --exclude 'id_ed25519' --exclude '*.lock' \
 		--exclude 'auth.json' --exclude '.credentials.json' --exclude 'antigravity-oauth-token' --exclude 'jetski-standalone-oauth-token' --exclude 'secrets' \
 		--exclude '*/worktrees' --exclude '*/.tmp' --exclude '*/log' --exclude '*/cache' --exclude 'remote/paste' \
 		--exclude 'fingerprint/data.bin' --exclude 'fingerprint/work' --exclude 'fingerprint/run.*' --exclude 'fingerprint/dl.*' \
@@ -10086,7 +10278,14 @@ EOF
                              只用于官方账号
   cca tz <账号> [on|off]     账号的浏览器和桌面 App 用出口所在地的时区（新加的账号默认开，网页里的时间和出口 IP 对得上；
                              终端里的会话不变）。off：改用这台 Mac 的时区；不写 on / off 是看现在开没开
-  cca billing [账号]       用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
+  cca browser [账号]         账号浏览器的资料：编号（第一次打开时定下，改别名、恢复、换 Mac 都跟着这份资料走）和本机的备份
+  cca browser backup [账号] | restore [账号] [编号]
+                             备份 / 恢复这个账号浏览器的资料（登录状态、Local Storage、书签、历史……，缓存不算；每个账号
+                             留最近 5 份，恢复前先自动备份现在的）。只在这台 Mac 上恢复得了；要先退出这个账号的 Chrome
+  cca browser export <账号> <文件> | import [账号] <文件>
+                             换一台 Mac：把登录状态（Cookie）、Local Storage 和书签导出成用口令加密的文件，在另一台 Mac 上
+                             导入同一个账号（先自动备份那边现在的）。有的网站（比如 Google）的登录绑着设备，可能要重新登录
+  cca billing [账号]     用该账号的浏览器实例打开控制台的账单页，看订阅附带的每月 API 额度和余额；只用于官方账号
   cca cost hook [on|off]     Claude App 里的 Code 会话开始时记下它登录的账号（不开时折合金额认不出这些会话是谁的）：
                              在共享的 ~/.claude/settings.json 里加一条 SessionStart hook（会先问你）；off 去掉
   cca limit-resets [账号]    用该账号的浏览器实例打开 claude.ai 的用量页，看重置次数和到期日；只用于 Claude 的官方账号
@@ -10115,7 +10314,7 @@ EOF
 	else cat >&2 <<EOF
   cca login <账号>           退出这个账号现在的登录，重新登录：这台机器上没有账号专属的浏览器，给出一行在 Mac 上运行的
                              cca login-page 命令（用账号专属的 Chrome、经同一个节点打开登录页），再把拿到的验证码贴回这里
-  网页版、桌面 App、图形界面、邮箱助手（web、billing、limit-resets、app、gui、mail）要用账号专属的 Chrome 或 App，只在 macOS 上
+  网页版、桌面 App、图形界面、邮箱助手、浏览器资料的备份（web、billing、limit-resets、app、gui、mail、browser）要用账号专属的 Chrome 或 App，只在 macOS 上
 EOF
 	fi
 	cat >&2 <<EOF
@@ -10416,6 +10615,7 @@ dispatch() {   # 各工具共用的子命令（当前工具由 use_tool 选定�
 		edit) cmd_edit ;;
 		rename) shift; cmd_rename "$@" ;;
 		tz) shift; cmd_tz "$@" ;;
+		browser) shift; cmd_browser_data "$@" ;;
 		reorder) shift; cmd_reorder "$@" ;;
 		ls|list) cmd_list ;;
 		rm|remove) shift; cmd_rm "$@" ;;

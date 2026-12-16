@@ -763,6 +763,20 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
             }
         }
     }
+    if let can = ra["can"] as? [String: Any], can["browser"] != nil {
+        // 账号浏览器的资料（4.0.27 起，PROTOCOL 2.2、4.4b）：只有 macOS 上的官方账号有；有 can.browser 才有 browser 对象
+        check("\(n) 第三方 API 账号没有账号专属的浏览器", a.kind != .api || !a.can.browser)
+        check("\(n) can.browser 和 browser 对象一起有", a.can.browser == !isNull(ra["browser"]))
+        if let b = a.browser {
+            let rb = ra["browser"] as? [String: Any] ?? [:]
+            check("\(n) browser 的备份都解码了，最新的在前、编号不重复", (rb["backups"] as? [Any])?.count == b.backups.count
+                  && b.backups.map(\.atEpoch) == b.backups.map(\.atEpoch).sorted(by: >) && Set(b.backups.map(\.id)).count == b.backups.count)
+            check("\(n) browser 的编号是 16 个十六进制字符，没用过的没有编号", b.id.map { $0.range(of: "^[0-9a-f]{16}$", options: .regularExpression) != nil }
+                  ?? true)
+            check("\(n) browser 的备份不超过 keep + 1 份（刚恢复的那一份不清）", b.backups.count <= b.keep + 1, "\(b.backups.count)")
+            check("\(n) browser 的备份为什么做的认得（null、restore、import）", b.backups.allSatisfy { $0.auto == nil || ["restore", "import"].contains($0.auto!) })
+        }
+    }
     if a.kind == .api {
         check("\(n) API 账号 login 为 api", a.login == .api, a.login.rawValue)
         check("\(n) API 账号 badge 为 null", a.badge == nil && isNull(ra["badge"]))

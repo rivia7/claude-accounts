@@ -175,6 +175,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.hooks.chooseSaveFile = { await Platform.chooseSaveFile(suggestedName: $0) }
         model.hooks.chooseOpenFile = { await Platform.chooseOpenFile() }
+        model.hooks.chooseBrowserSaveFile = { await Platform.chooseBrowserSaveFile(suggestedName: $0) }
+        model.hooks.chooseBrowserOpenFile = { await Platform.chooseBrowserOpenFile() }
         model.hooks.openURL = { NSWorkspace.shared.open($0) }
         model.hooks.copy = { Platform.copy($0) }
         model.hooks.copySecret = { Platform.secrets.copy($0) }

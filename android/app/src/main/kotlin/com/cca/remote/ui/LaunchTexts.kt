@@ -2,6 +2,7 @@
 // iPhone 的同名函数看（.claude/rules/android-app.md）。写成 Texts 的扩展：用的时候和 iPhone 一样是 Texts.xxx
 package com.cca.remote.ui
 
+import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountTeamAlias
 import com.cca.remote.kit.DroppedChoice
@@ -121,6 +122,8 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.Fingerprint -> "检测模型"
         is ManageOp.FpThreshold -> "改模型检测的阈值"
         is ManageOp.SessionLimit -> "改会话限制"
+        is ManageOp.BrowserBackup -> "备份浏览器资料"
+        is ManageOp.BrowserRestore -> "恢复浏览器资料"
         is ManageOp.SwarmBoard -> "看看板"
         is ManageOp.SwarmRoute -> if (op.change == SwarmRouteChange.Show) "看判别器的偏好表" else "改判别器的偏好表"
     }
@@ -179,6 +182,10 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
             host + (nonEmpty(text) ?: ("已改好：" + toolName(op.tool) + " 的回答像要的模型的比例不到 " + op.percent + "% 算疑似降智，已有的结果也照这个说"))
         // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
         is ManageOp.SessionLimit -> host + (nonEmpty(text) ?: ("已改好：" + sessionLimitSaid(op.key, op.value, null)))
+        // cca 说的那句（备份好了谁的、多大）；没说的照这里
+        is ManageOp.BrowserBackup -> host + "：" + (nonEmpty(text) ?: ("备份好了" + who + "的浏览器资料"))
+        // cca 说的那句（换成了哪一天的备份）；没说的照这里
+        is ManageOp.BrowserRestore -> host + "：" + (nonEmpty(text) ?: (who + "的浏览器资料换成了那一份备份，原来的先自动备份了一份"))
         // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
         is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
     }
@@ -201,6 +208,7 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
             when (op) {
                 is ManageOp.Reset -> "这个账号不能重置额度（只有 ChatGPT 账号可以）"
                 is ManageOp.ExitTz -> "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）"
+                is ManageOp.BrowserBackup, is ManageOp.BrowserRestore -> "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）"
                 else -> "这个账号不能" + what
             }
         "alias_no_team" ->
@@ -209,6 +217,14 @@ fun Texts.manageFailure(op: ManageOp, code: String, text: String): String {
         "fp_recent", "fp_busy" -> nonEmpty(text) ?: if (code == "fp_busy") "这个账号正在检测" else "这个账号刚检测过"
         // Team 给的账号、那台电脑是成员（只在管理员设备上检测）；连不上 Team 的同步服务器（不知道别的设备是不是正在检测）：cca 说的那句
         "fp_admin", "fp_offline" -> nonEmpty(text) ?: if (code == "fp_admin") "这个账号只在 Team 的管理员设备上检测" else "连不上 Team 的同步服务器：不检测"
+        // 账号的 Chrome 开着、正在启动，资料目录是空的：电脑上的 cca 说的那句（和 Mac App 的提示一样）
+        "browser_open", "browser_busy", "browser_empty" ->
+            nonEmpty(text) ?: when (code) {
+                "browser_open" -> "这个账号的 Chrome 还开着：先在电脑上退出它，再" + what
+                "browser_busy" -> "这个账号的浏览器正在启动，请稍后再试"
+                else -> browserNotUsed
+            }
+        "browser_none" -> "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
         "host_consent" -> what + "需要在电脑上确认，请在电脑上操作"
         "spawn" -> "电脑上没能开始" + what + "。可在电脑上运行 cca remote launcher log 查看原因"
         "bad" -> "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -239,6 +255,50 @@ fun Texts.manageUnreached(code: String): String =
 /** 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关） */
 val Texts.exitTzNote: String
     get() = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
+
+// ---- 浏览器资料（Mac App 账号页的「浏览器资料」一节：说法和 Mac 的 Texts.browser… 一样；换一台 Mac 的导出、导入只在电脑上做）
+
+val Texts.browserTitle: String get() = "浏览器资料"
+val Texts.browserNotUsed: String get() = "这个账号的浏览器还没打开过，没有要备份的"
+
+/** 这一节最下面那一句（Mac 的 browserNote：「导出…」「导入…」换成在电脑上做） */
+val Texts.browserNote: String
+    get() = "这个账号专属的 Chrome 一直用这一份资料，改别名、换节点都不变。备份留在那台电脑上，只在它上面恢复得了；换一台 Mac 要在电脑上导出、导入，" +
+        "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复前要先退出这个账号的 Chrome。"
+
+/** 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」；还没打开过时说什么时候建（Mac 的 browserProfile） */
+fun Texts.browserProfile(b: AccountBrowser, now: Double): String {
+    val id = b.id ?: return "还没有：第一次经 cca 打开这个账号的浏览器时建"
+    val at = b.createdEpoch ?: return "编号 " + id.take(8)
+    return "编号 " + id.take(8) + " · " + dayText(at, now) + (b.device?.let { "在 " + it + " 上" } ?: "") + "建的"
+}
+
+/** 从别的 Mac 导入的那一份：「从 mac-air 导入（12 月 10 日导出）」（Mac 的 browserOrigin） */
+fun Texts.browserOrigin(o: AccountBrowser.Origin, now: Double): String =
+    "从 " + (o.device ?: "另一台 Mac") + " 导入" + (o.madeEpoch?.let { "（" + dayText(it, now) + "导出）" } ?: "")
+
+/** 为什么备份的（和 cca 的说法一样：电脑上的 cca 恢复前问的那一句里也是它） */
+fun Texts.browserBackupWhy(auto: String?): String =
+    when (auto) {
+        null -> "手动备份"
+        "restore" -> "恢复前自动备份"
+        "import" -> "导入前自动备份"
+        else -> "自动备份"
+    }
+
+/** 一份备份下面那句：为什么备份的 · 多大（「手动备份 · 991 KB」「恢复前自动备份 · 1.2 MB」；Mac 的 browserBackupNote） */
+fun Texts.browserBackupNote(b: AccountBrowser.Backup): String = browserBackupWhy(b.auto) + " · " + browserSize(b.size)
+
+/** 大小（和 cca 的 size_text、Mac 的 browserSize 一样：1000 进位，KB 取整、MB / GB 一位小数；照 C 的 printf 取舍：fixed） */
+fun Texts.browserSize(bytes: Long): String {
+    val n = maxOf(bytes, 0L).toDouble()
+    return when {
+        n >= 1e9 -> fixed(n / 1e9, 1) + " GB"
+        n >= 1e6 -> fixed(n / 1e6, 1) + " MB"
+        n >= 1e3 -> fixed(n / 1e3, 0) + " KB"
+        else -> fixed(n, 0) + " B"
+    }
+}
 
 /** 账号页「Team 不再分配」那一块（账号的 dropped，cca 3.9.6 起；Mac App 页顶的提示条）的标题 */
 fun Texts.droppedTitle(d: AccountDropped): String = (d.name?.let { "「" + it + "」" } ?: "Team ") + "不再分配这个账号"

@@ -77,6 +77,8 @@ if fullMode {
     arrangementTests()
     await accountListModelTests()
     await exitPollingTests()
+    browserProtocolTests()
+    await browserModelTests()
     await reloginTests()
     await flowProtocolTests()
     await flowModelTests()

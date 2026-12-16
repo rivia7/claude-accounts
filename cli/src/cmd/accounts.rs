@@ -277,6 +277,10 @@ pub const CCA_DIR_PRIVATE: &[&str] = &[
     // Antigravity App 用的主目录：里面的 .gemini 链到账号的数据目录（登录 token 在那里），挡住绕这条路去读的
     "agy/accounts/*/app-home/**",
     "agy/accounts/*/chrome/**",
+    // 账号浏览器资料的本机备份（browser.rs）：资料目录的拷贝，Cookie 在里面；恢复、导入时中转用的临时目录也在这里面
+    "accounts/*/browser-backups/**",
+    "codex/accounts/*/browser-backups/**",
+    "agy/accounts/*/browser-backups/**",
 ];
 
 /// Claude Code 默认只对这个账号自己的目录（adir：~/.cca/accounts/<账号目录名>）放开权限：加成工作目录（--add-dir），

@@ -103,7 +103,7 @@ func statusJSON(_ s: HostStatus, now: Double) -> [String: Any] {
                 "tz": a.exitTz ?? NSNull(),
                 "dropped": a.dropped.map { ["id": $0.id, "name": $0.name ?? NSNull(), "del": $0.canDelete] as [String: Any] } ?? NSNull(),
                 "fp": fingerprintJSON(a.fingerprint), "fp_can": a.fingerprintCan, "fp_why": a.fingerprintWhy ?? NSNull(),
-                "fpb": busyJSON(a.fingerprintBusy)]
+                "fpb": busyJSON(a.fingerprintBusy), "browser": browserJSON(a.browser)]
     }
     func sessions(_ l: [HostSession]) -> [[Any]] {
         l.map { x -> [Any] in
@@ -150,6 +150,15 @@ func fingerprintJSON(_ f: AccountFingerprint?) -> Any {
 /// 正在检测这个账号：解开、清理以后的样子（没在检测是 null）
 func busyJSON(_ b: AccountFingerprintBusy?) -> Any {
     b.map { ["by": $0.by, "since": $0.since ?? NSNull(), "here": $0.here, "queued": $0.queued, "wait_by": $0.waitBy ?? NSNull()] as [String: Any] } ?? NSNull()
+}
+
+/// 账号浏览器的资料：解开、清理以后的样子（不给是 null；备份是 [编号, 时间, 大小, 为什么]，最新的在前）
+func browserJSON(_ b: AccountBrowser?) -> Any {
+    b.map { b -> [String: Any] in
+        ["id": b.id ?? NSNull(), "made": b.createdEpoch ?? NSNull(), "dev": b.device ?? NSNull(),
+         "from": b.from.map { ["dev": $0.device ?? NSNull(), "made": $0.madeEpoch ?? NSNull(), "at": $0.atEpoch ?? NSNull()] as [String: Any] } ?? NSNull(),
+         "used": b.used, "keep": b.keep, "backups": b.backups.map { [$0.id, $0.atEpoch, $0.size, $0.auto ?? NSNull()] as [Any] }]
+    } ?? NSNull()
 }
 
 /// 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null）
@@ -439,7 +448,8 @@ case "launch":
 case "manage":
     // manage 配对编号 usage [--tool 工具] [--account 编号] | cost | remote on|off | inline on|off | lan on|off | cost_line on|off | cost_review 模型 | rename 编号 别名 | team_alias 编号 Team 的编号 |
     //   team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] | exit_tz 编号 on|off | fingerprint 编号 |
-    //   fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号
+    //   fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 | team_park 编号 | browser_backup 编号 |
+    //   browser_restore 编号 备份的编号 [--granted]
     // 远程管理（Manage.swift）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
     // consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
     guard args.count >= 3, let peer = client.peers().first(where: { $0.pid == args[1] }) else {
@@ -469,10 +479,12 @@ case "manage":
     case "fingerprint": op = rest.first.map { .fingerprint(account: $0) }
     case "fp_threshold": op = rest.count >= 2 ? Int(rest[1]).map { .fpThreshold(tool: rest[0], percent: $0) } : nil
     case "session_limit": op = rest.count >= 2 ? Int(rest[1]).map { .sessionLimit(key: rest[0], value: $0) } : nil
+    case "browser_backup": op = rest.first.map { .browserBackup(account: $0) }
+    case "browser_restore": op = rest.count >= 2 ? .browserRestore(account: rest[0], backup: rest[1], granted: rest.contains("--granted")) : nil
     default: op = nil
     }
     guard let op else {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore …")
         exit(64)
     }
     Task {

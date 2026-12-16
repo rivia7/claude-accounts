@@ -57,6 +57,8 @@ struct AccountDetail: View {
                         if a.can.devices { DevicesSection(account: a) }
                         // 邮箱助手：收登录邮件的 Gmail、最近的登录邮件、在浏览器里打开 / 复制验证码（整行）
                         if model.mailSupported, a.can.mailSection { MailSection(account: a) }
+                        // 浏览器资料：这个账号专属的 Chrome 用的那一份、这台 Mac 上的备份，换一台 Mac 的导出、导入（整行；macOS 上的官方账号）
+                        if a.can.browser { BrowserSection(account: a) }
                     }
                     .padding(.top, 24)
                     .padding(.bottom, 36)

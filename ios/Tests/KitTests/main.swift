@@ -729,6 +729,43 @@ do {
           && row(nil)?.dropped == nil,
           "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil；del 是 true 才算能删除）；没有、样子不对的是 nil")
 }
+// 账号浏览器的资料：MANAGE（cca browser backup|restore），账号的状态里的 browser（status.rs 的 browser_of：只给能远程管理的手机、能备份的账号）
+check(mp(.browserBackup(account: macc)) == #"{"v":1,"op":"browser_backup","a":"0011223344556677"}"#
+      && mp(.browserRestore(account: macc, backup: "20261216-121459", granted: false))
+        == #"{"v":1,"op":"browser_restore","a":"0011223344556677","b":"20261216-121459"}"#
+      && mp(.browserRestore(account: macc, backup: "20261216-121459-2", granted: true))
+        == #"{"v":1,"op":"browser_restore","a":"0011223344556677","b":"20261216-121459-2","g":"browser_restore"}"#
+      && mp(.browserBackup(account: "8899AABBCCDDEEFF")) == nil && mp(.browserRestore(account: "x", backup: "20261216-121459", granted: false)) == nil
+      && mp(.browserRestore(account: macc, backup: "latest", granted: false)) == nil
+      && mp(.browserRestore(account: macc, backup: "20261216-121459-1234", granted: false)) == nil
+      && mp(.browserRestore(account: macc, backup: "2026121a-121459", granted: false)) == nil
+      && mp(.browserRestore(account: macc, backup: "20261216-121459-", granted: false)) == nil
+      && mp(.browserRestore(account: macc, backup: "20261216:121459", granted: false)) == nil,
+      "MANAGE：备份、恢复浏览器的资料（同意了带 g；编号、备份的编号不对的不发）")
+check(ManageResult.parse(Bytes(utf8: #"{"v":1,"ok":false,"code":"consent","item":"browser_restore","title":"恢复 a 的浏览器资料","question":"用 2026-12-16 12:14 的这份手动备份（554 B）换掉 a 现在的浏览器资料吗？","detail":"现在的先自动备份一份"}"#))
+      == .consent(item: "browser_restore", title: "恢复 a 的浏览器资料", question: "用 2026-12-16 12:14 的这份手动备份（554 B）换掉 a 现在的浏览器资料吗？",
+                  detail: "现在的先自动备份一份", scope: ""),
+      "MANAGED：恢复浏览器的资料要先同意（browser_restore）：照电脑上的 cca 问的那几句")
+do {
+    let row = { (b: Any?) -> AccountStatus? in
+        var j: [String: Any] = ["id": macc, "tool": "claude", "name": "a"]
+        if let b { j["browser"] = b }
+        return AccountStatus(json: j)
+    }
+    let full: [String: Any] = [
+        "id": "9f2c41d07ab35e68", "made": 1794041000, "dev": " mini\u{7} ", "used": true, "keep": 5,
+        "from": ["dev": "mac-air", "made": 1793900000, "at": 1794000000],
+        "backups": [["id": "20261216-121459", "at": 1794100499, "size": 1014784], ["id": "20261217-090000", "at": 1794171600, "size": 2048, "auto": "restore"],
+                    ["id": "../x", "at": 1794200000, "size": 1], ["id": "20261216-121459-2", "size": 1]],
+    ]
+    let want = AccountBrowser(id: "9f2c41d07ab35e68", createdEpoch: 1794041000, device: "mini",
+                              from: .init(device: "mac-air", madeEpoch: 1793900000, atEpoch: 1794000000), used: true, keep: 5,
+                              backups: [.init(id: "20261217-090000", atEpoch: 1794171600, size: 2048, auto: "restore"),
+                                        .init(id: "20261216-121459", atEpoch: 1794100499, size: 1014784)])
+    check(row(full)?.browser == want && row(["keep": 5, "backups": [Any]()])?.browser == AccountBrowser()
+          && row(["id": "9F2C41D07AB35E68"])?.browser?.id == nil && row(nil)?.browser == nil && row(true)?.browser == nil,
+          "账号的 browser：编号对的才认（设备名清理过），备份的编号不是 cca 的样子、没有时间的不要，最新的在前；没有、不是对象的是 nil")
+}
 // 模型检测：MANAGE（cca fingerprint 账号），账号的状态里的 fp（结论，哪台手机都给）、fp_can（status.rs 的 doc_for：只给能远程管理的手机）
 check(mp(.fingerprint(account: macc)) == #"{"v":1,"op":"fingerprint","a":"0011223344556677"}"#
       && mp(.fingerprint(account: "8899AABBCCDDEEFF")) == nil && mp(.fingerprint(account: "x")) == nil,

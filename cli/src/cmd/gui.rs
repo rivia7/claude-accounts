@@ -580,6 +580,9 @@ fn gui_account(
 
     // 时区跟出口（cca [codex|agy] tz，PROTOCOL 4.4a）：官方账号在 macOS 上才有账号专属的浏览器和桌面 App
     can.set("exit_tz", !api && cfg!(target_os = "macos"));
+    // 账号浏览器的资料：备份、恢复、导出、导入（cca [codex|agy] browser，PROTOCOL 4.4b）：同上，macOS 上的官方账号
+    let with_browser = !api && cfg!(target_os = "macos");
+    can.set("browser", with_browser);
 
     // 邮箱助手：账号页的「邮箱」一节（PROTOCOL 4.11），三种工具的官方账号写了邮箱就有（3.8.0 只有 Claude 的）。mail 还是只给 Claude 的
     // （交出去的是登录链接）：3.8.0 的 App 只看它，配邮箱、登记转发中转时不带工具前缀；ChatGPT、Antigravity 的（验证码）是 mail_code（3.8.1 起）
@@ -608,6 +611,8 @@ fn gui_account(
         "team_aliases" => team_aliases_view(api, &lower, &aliases.cands),
         // 账号的浏览器和桌面 App 用出口所在地的时区（3.9.3 起；默认 true）
         "exit_tz" => super::session::exit_tz_of(tool, c, k),
+        // 账号浏览器的资料：记录和本机的备份（4.0.27 起，PROTOCOL 2.2；can.browser 为假时是 null）
+        "browser" => if with_browser { super::browser::state_view(tool, k) } else { V::None },
         "is_last" => tool.state(c, false).get("last").is_some_and(|l| l.as_str() == Some(k)),
         "api" => if api {
             let d = v.as_dict().expect("is_api 说它是字典");

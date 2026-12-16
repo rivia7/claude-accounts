@@ -1002,6 +1002,31 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
         format!("codex reset bob@example.com --json |grant=reset_credit:{} |events=0", kit::sandbox::ident("bob@example.com"));
     assert!(said().contains(&grant), "{}", said());
     assert!(!said().contains("usage alice(alice@example.com) --json |grant=reset"), "同意只给那一条");
+    // 账号浏览器的资料（cca [codex|agy] browser backup|restore）：备份不用同意，做完回 cca 说的那句；恢复先问（cca 问的几句交给手机，邮箱去掉），
+    // 手机上同意了再来：启动器自己算出同意的范围（这个账号的目录名:这一份备份），手机说不了别的；Chrome 开着、那一份没了照 cca 说的回；
+    // 备份的编号不是 cca 的样子的不收
+    let got = ask(obj! { "v" => 1, "op" => "browser_backup", "a" => alice.as_str() });
+    assert!(ok(&got) && got["text"].str() == "备份好了 alice(alice) 的浏览器资料（554 B）", "{got}");
+    let got = ask(obj! { "v" => 1, "op" => "browser_restore", "a" => alice.as_str(), "b" => "20261216-121459" });
+    assert_eq!(refused(&got).0, "consent", "{got}");
+    assert_eq!((got["item"].str(), got["title"].str()), ("browser_restore", "恢复 alice(alice) 的浏览器资料"));
+    assert!(got.get("s").is_none(), "范围不交给手机：{got}");
+    let got = ask(
+        obj! { "v" => 1, "op" => "browser_restore", "a" => alice.as_str(), "b" => "20261216-121459", "g" => "browser_restore" },
+    );
+    assert!(ok(&got) && got["text"].str() == "alice(alice) 的浏览器资料换成了 2026-12-16 12:14 的备份", "{got}");
+    let grant = format!(
+        "\nbrowser restore alice(alice@example.com) 20261216-121459 |grant=browser_restore:{}:20261216-121459 |",
+        kit::sandbox::ident("alice@example.com")
+    );
+    assert!(said().contains(&grant), "{}", said());
+    assert!(said().contains("\nbrowser backup alice(alice@example.com) |grant= |"), "备份不带同意：{}", said());
+    let got = ask(obj! { "v" => 1, "op" => "browser_backup", "a" => bob.as_str() });
+    assert_eq!(refused(&got), ("browser_open".to_string(), true));
+    assert_eq!(got["text"].str(), "bob 的 Chrome 还开着：先退出它（在那个窗口里按 ⌘Q），再备份");
+    let got = ask(obj! { "v" => 1, "op" => "browser_restore", "a" => alice.as_str(), "b" => "20261201-000000" });
+    assert_eq!(refused(&got).0, "browser_none", "{got}");
+    assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "browser_restore", "a" => alice.as_str(), "b" => "latest" })).0, "bad");
     // 不做的：Claude 账号重置不了；不是这几个账号（排序的不是现在看得到的那几个）；看不懂的；同一台手机太勤
     let before = said();
     assert_eq!(refused(&ask(obj! { "v" => 1, "op" => "reset", "a" => alice.as_str() })), ("unsupported".to_string(), true));

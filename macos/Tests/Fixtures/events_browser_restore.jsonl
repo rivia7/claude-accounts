@@ -1,0 +1,3 @@
+{"v":1,"ev":"consent","item":"browser_restore","scope":"bob-example-com-1a2b3c:20261107-083459","grant":"browser_restore:bob-example-com-1a2b3c:20261107-083459","title":"恢复 工作 的浏览器资料","question":"用 2026-11-07 08:34 的这份手动备份（1.0 MB）换掉 工作 现在的浏览器资料吗？","detail":"登录状态、Local Storage、书签、历史都换成那时候的；现在的先自动备份一份，换错了还能换回来。这个账号的 Chrome 要关着","severity":"warn","default":"yes"}
+{"v":1,"ev":"fail","code":"error","message":"要先同意：在终端里运行 cca browser restore 工作 20261107-083459（会先问你）"}
+{"v":1,"ev":"result","code":"browser_restore","tool":"claude","key":"工作(bob@example.com)","message":"工作 的浏览器资料换成了 2026-11-07 08:34 的备份"}

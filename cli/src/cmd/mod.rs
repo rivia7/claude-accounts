@@ -7,6 +7,7 @@ pub mod accounts;
 pub mod agy;
 pub mod agyapp;
 pub mod aliases;
+pub mod browser;
 pub mod clients;
 pub mod codex;
 pub mod corenet;
@@ -77,6 +78,7 @@ const MODULES: &[&[Cmd]] = &[
     gui::CMDS,
     edition::CMDS,
     session::CMDS,
+    browser::CMDS,
     presence::CMDS,
     keyshare::CMDS,
     cost::CMDS,

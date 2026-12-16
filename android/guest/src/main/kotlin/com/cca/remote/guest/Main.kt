@@ -6,6 +6,7 @@
 // 密钥存在目录里的文件里（只给测试用；App 里存 Android 的密钥库）。stdout、stderr 一律按 UTF-8 写，不看 locale
 package com.cca.remote.guest
 
+import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountFingerprint
 import com.cca.remote.kit.AccountFingerprintBusy
@@ -144,7 +145,7 @@ fun statusJSON(s: HostStatus, now: Double): Map<String, Any?> {
             "tz" to a.exitTz,
             "dropped" to a.dropped?.let { mapOf("id" to it.id, "name" to it.name, "del" to it.canDelete) },
             "fp" to fingerprintJSON(a.fingerprint), "fp_can" to a.fingerprintCan, "fp_why" to a.fingerprintWhy,
-            "fpb" to busyJSON(a.fingerprintBusy),
+            "fpb" to busyJSON(a.fingerprintBusy), "browser" to browserJSON(a.browser),
         )
     }
     fun sessions(l: List<HostSession>): List<List<Any?>> =
@@ -206,6 +207,16 @@ fun fingerprintJSON(f: AccountFingerprint?): Any? {
 /** 正在检测这个账号：解开、清理以后的样子（没在检测是 null） */
 fun busyJSON(b: AccountFingerprintBusy?): Any? =
     b?.let { mapOf("by" to it.by, "since" to it.since, "here" to it.here, "queued" to it.queued, "wait_by" to it.waitBy) }
+
+/** 账号浏览器的资料：解开、清理以后的样子（不给是 null；备份是 [编号, 时间, 大小, 为什么]，最新的在前） */
+fun browserJSON(b: AccountBrowser?): Any? =
+    b?.let {
+        mapOf(
+            "id" to it.id, "made" to it.createdEpoch, "dev" to it.device,
+            "from" to it.from?.let { o -> mapOf("dev" to o.device, "made" to o.madeEpoch, "at" to o.atEpoch) },
+            "used" to it.used, "keep" to it.keep, "backups" to it.backups.map { k -> listOf(k.id, k.atEpoch, k.size, k.auto) },
+        )
+    }
 
 /** 那台电脑上模型检测的阈值：解开、清理以后的样子（旧版的宿主不给是 null） */
 fun thresholdJSON(t: HostFpThreshold?): Any? = t?.let { mapOf("default" to it.defaultValue, "choices" to it.choices, "tools" to it.tools) }
@@ -593,7 +604,7 @@ fun main(argv: Array<String>) {
  *   rename 编号 别名 |
  *   team_alias 编号 Team 的编号 | team_alias_all [--team Team 的编号] [--scope 单子的编号] | reorder 工具 编号… | reset 编号 [--granted] |
  *   exit_tz 编号 on|off | fingerprint 编号 | fp_threshold 工具 百分比 | session_limit 项 数 | team_rm 编号 [--granted] | team_keep 编号 |
- *   team_park 编号
+ *   team_park 编号 | browser_backup 编号 | browser_restore 编号 备份的编号 [--granted]
  * 远程管理（Manage.kt）：进那台机器的启动器、说做哪一样、等它回话。说：done [cca 说的那句]、pending、
  * consent 项<TAB>标题<TAB>问题<TAB>说明[<TAB>范围]（退出码 2）、refused 原因码 原因、fail 原因
  */
@@ -696,10 +707,12 @@ fun manage(client: RemoteClient, args: List<String>, peerOf: (String) -> Peer): 
         "fingerprint" -> rest.firstOrNull()?.let { ManageOp.Fingerprint(it) }
         "fp_threshold" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.FpThreshold(rest[0], it) } else null
         "session_limit" -> if (rest.size >= 2) rest[1].toIntOrNull()?.let { ManageOp.SessionLimit(rest[0], it) } else null
+        "browser_backup" -> rest.firstOrNull()?.let { ManageOp.BrowserBackup(it) }
+        "browser_restore" -> if (rest.size >= 2) ManageOp.BrowserRestore(rest[0], rest[1], "--granted" in rest) else null
         else -> null
     }
     if (op == null) {
-        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit …")
+        say("用法：ccaguest manage 配对编号 usage|cost|remote|inline|lan|cost_line|cost_review|rename|team_alias|team_alias_all|reorder|reset|exit_tz|team_rm|team_keep|team_park|fingerprint|fp_threshold|session_limit|browser_backup|browser_restore …")
         exitProcess(64)
     }
     val l = client.list().firstOrNull { it.peer.pid == peer.pid }?.launcher ?: run {

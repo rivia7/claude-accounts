@@ -74,7 +74,6 @@
 - `RELEASE_KEY`：`cca` ↔ `install.sh` ↔ `~/.ssh/cca_release_ed25519.pub`
 - 辅助程序的四个目标：`helper_find` ↔ `cca-core pack` 的 `TARGETS`（`cli/src/cmd/pack.rs`）↔ `release.sh` 的 `TARGETS` ↔ `install.sh` 查的机器种类；`HELPER_SUMS=""` 那一行由 `cca-core pack` 填；接在后面的那几段的格式 ↔ `helper_unpack` ↔ `cli/src/cmd/hub/payload.rs`（它的 `LINUX` 要在 `TARGETS` 里）
 - bash 里 `py 子命令` 的参数和输出 ↔ `cli/src/cmd/` 里那个子命令（`CMDS` 表）
-- 辅助程序的常量 ↔ tests/ 里写死的同一个值：`UDP_HELPER`（`cli/src/cmd/corenet/udp.rs`）↔ `tests/local_udp.rs`，`LEAK_FAIL_TTL`（`cli/src/cmd/leak.rs`）↔ `tests/isolation_leaks.rs`
 - App 的接口：PROTOCOL.md ↔ Swift 模型 ↔ regress 的 10g；`router_sh` 的 `status` 输出 ↔ `cmd_gui_live` 的 `GUI_SLOT_RE`
 - `VERSION` ↔ `WhatsNew.swift` 最前面的 `ReleaseNote`（`macos/test.sh` 查用词和先后）
 - `README.md` ↔ `README.en.md`：同样的小节、同样的内容；`docs/images/` 的截图用 App 调试版的截图模式截，界面改了要重截
@@ -93,6 +92,7 @@
   - `end-session.md` — 结束会话（这台机器上的、配对过的机器上的，Mac App、手机上的「结束会话」）：`cmd_remote` 的 `end)`
   - `swarm.md` — 多账号协作（领队的 MCP 服务、队员、`swarm` / `turn`、模板的协作）：`cmd_swarm`、`run_account` 的 `SWARM_ID`
   - `session-limits.md` — 会话限制：`cmd_session_limits`
+  - `browser.md` — 账号浏览器的资料：`cmd_browser_data`、`browser_*`
 
 ## 细节在哪
 `docs/dev/` 下（各块怎么测也在里面）：
@@ -102,6 +102,7 @@
 - `accounts.md` — 账号表的值、`base_order`、三种工具的差异（`Tool`、`cxa` / `aga`、CODEX_HOME、Codex 的 app-server）
 - `parity.md` — 三种工具的功能对照：差在哪、还没补的、做不了的
 - `isolation.md` — 设备标识、共享的历史 / 记忆 / 配置、`child_env`、共享设置（`cca settings`）、隔离检查
+- `browser.md` — 账号浏览器的资料：固定的一份、备份和恢复、换一台 Mac 的导出导入
 - `secrets.md` — 钥匙串和密钥文件、第三方 API 的 key、备查的 key
 - `usage.md` — 查用量、5 小时 / 按模型 / 每周的额度、周结算提醒、重置额度、登录失效、套餐档位、命令行会话登记
 - `cost.md` — 折合金额：统计和同步、状态栏里的本次金额、每个会话的用量

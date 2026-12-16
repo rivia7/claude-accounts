@@ -56,6 +56,10 @@ struct AccountDetailView: View {
                             if model.manageable(found.peer), found.account.exitTz != nil {
                                 ExitTzSection(peer: found.peer, account: found.account)
                             }
+                            // 浏览器资料（Mac App 账号页的「浏览器资料」一节）：那台电脑让这台手机远程管理、这个账号能备份时才有
+                            if model.manageable(found.peer), let b = found.account.browser {
+                                BrowserSection(peer: found.peer, account: found.account, browser: b, now: now)
+                            }
                             AccountSessions(peer: found.peer, account: found.account, now: now)
                         }
                         .padding(.horizontal, 20)
@@ -93,12 +97,12 @@ struct AccountDetailView: View {
     }
 
     /// 顶上的提示卡片（Mac App 账号页的「这一页怎么看」）：登录这类要在电脑上做；电脑让这台手机远程管理时（manage），刷新用量、改别名、
-    /// 重置额度能在这一页请电脑做
+    /// 重置额度、备份和恢复浏览器资料能在这一页请电脑做
     static func tip(_ a: AccountStatus, manage: Bool = false) -> String {
         let net = a.net != nil
         return "名字下方的提示说明这个账号现在能否使用，以及下一步该做什么（登录、检测出口这类操作要在电脑上做"
             + (manage ? "；刷新用量、改别名" + (a.tool == "codex" ? "、重置额度" : "") + (a.exitTz != nil ? "、时区跟出口" : "") + (a.fingerprintCan ? "、检测模型" : "")
-                + "可以在这一页请电脑做" : "") + "）。"
+                + (a.browser != nil ? "、备份和恢复浏览器资料" : "") + "可以在这一页请电脑做" : "") + "）。"
             + (a.isAPI ? (a.cost != nil ? "下方是折合金额（点图上的一根柱子，下面那一行说那一项的细节）" + (net ? "和接口的连接检测" : "") + "；"
                           : net ? "下方是接口的连接检测；" : "")
                 + "最下面是这个账号在电脑上的会话，点击一个接入。"
@@ -461,6 +465,76 @@ private struct DroppedSection: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
+    }
+}
+
+/// 浏览器资料（Mac App 账号页的「浏览器资料」一节；账号的状态里的 browser：那台电脑让这台手机远程管理、这个账号能备份时才有）：这个账号
+/// 专属的 Chrome 一直用的那一份资料（编号、在哪台设备上建的、从哪台 Mac 导入的）、那台电脑上的几份备份（最新的在前，每份右边「恢复…」：
+/// 电脑上的 cca 先问，这里照它问的那几句问，同意了才换），标题右边「备份」。换一台 Mac 的导出、导入要在电脑上选文件、输口令：手机上没有
+private struct BrowserSection: View {
+    @Environment(AppModel.self) private var model
+    let peer: Peer
+    let account: AccountStatus
+    let browser: AccountBrowser
+    let now: Double
+
+    var body: some View {
+        let a = account, b = browser
+        let blocked = model.manageBlocked(peer)
+        let running = model.managingOp(on: peer)
+        let backingUp: Bool = {
+            if case .browserBackup(let id)? = running { return id == a.id }
+            return false
+        }()
+        let restoring: String? = {
+            if case .browserRestore(let id, let bk, _)? = running, id == a.id { return bk }
+            return nil
+        }()
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(Texts.browserTitle).font(.headline)
+                Spacer(minLength: 8)
+                ManageAction(title: "备份", busyTitle: "正在备份…", systemImage: "externaldrive.badge.plus", busy: backingUp,
+                             blocked: b.used ? blocked : Texts.browserNotUsed,
+                             hint: "请电脑把这个账号的浏览器资料（登录状态、Local Storage、书签、历史……，缓存不算）复制一份留在它那里；要先退出这个账号的 Chrome") {
+                    model.manage(.browserBackup(account: a.id), on: peer)
+                }
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                Label(Texts.browserProfile(b, now: now), systemImage: "person.crop.square")
+                    .foregroundStyle(b.id == nil ? .secondary : .primary)
+                if let from = b.from {
+                    Label(Texts.browserOrigin(from, now: now), systemImage: "arrow.down.doc")
+                }
+                if b.backups.isEmpty {
+                    Label("还没有备份，每个账号最多留 \(b.keep) 份", systemImage: "externaldrive").foregroundStyle(.secondary)
+                } else {
+                    ForEach(b.backups) { bk in
+                        HStack(spacing: 10) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(Texts.pastTime(bk.atEpoch, now: now))
+                                    Text(Texts.browserBackupNote(bk)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: bk.auto == nil ? "externaldrive" : "clock.arrow.circlepath")
+                            }
+                            Spacer(minLength: 8)
+                            ManageAction(title: "恢复…", busyTitle: "正在恢复…", systemImage: "arrow.uturn.backward", busy: restoring == bk.id,
+                                         blocked: blocked, hint: "请电脑用这一份换掉现在的资料（现在的先自动备份一份）；要先退出这个账号的 Chrome") {
+                                model.manage(.browserRestore(account: a.id, backup: bk.id, granted: false), on: peer)
+                            }
+                        }
+                    }
+                }
+                Text(Texts.browserNote).font(.caption).foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous).fill(Surface.tile))
+        }
     }
 }
 

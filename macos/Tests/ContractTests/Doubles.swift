@@ -172,7 +172,7 @@ final class TriggerSink: @unchecked Sendable {
 }
 
 @MainActor func makeHooks(_ log: HookLog, _ prompter: Prompter) -> AppHooks {
-    AppHooks(prompter: prompter,
+    var h = AppHooks(prompter: prompter,
              openInTerminal: { url, app, done in log.opened.append(url); log.terminals.append(app.id); done(log.openSucceeds) },
              openTerminalApp: { app, done in log.activated.append(app.id); done(log.openSucceeds) },
              systemConditions: { log.conditions },
@@ -182,6 +182,9 @@ final class TriggerSink: @unchecked Sendable {
              copy: { log.copied.append($0) }, copySecret: { log.copiedSecrets.append($0) },
              showMainWindow: { log.shown += 1 }, terminate: { log.terminated += 1 },
              announce: { log.announced.append($0) })
+    h.chooseBrowserSaveFile = { log.saveNames.append($0); return log.savePath }
+    h.chooseBrowserOpenFile = { log.openAsked += 1; return log.openPath }
+    return h
 }
 
 /// 演示数据的 transport（不等待，事件立刻交出）；env 可以换文件（CCA_GUI_FIXTURE_APP 之类）。

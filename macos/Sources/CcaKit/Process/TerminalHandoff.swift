@@ -167,6 +167,22 @@ struct Handoff: Sendable, Equatable, Hashable, Identifiable {
                 inApp: true, needsForms: true)
     }
 
+    /// 导出账号浏览器的资料（`cca [codex|agy] browser export KEY 文件 --force`，cca 4.0.27 起，PROTOCOL 4.4b；要 `can.browser`）：保存面板先问过存在哪
+    /// （要不要换掉已有的也问过了，所以带 `--force`），cca 在 App 里问两遍口令（`browser.export`），读出登录状态、加密写进文件；做完是 `result` 的 `browser_export`
+    static func browserExport(prefix: [String], key: String, name: String, path: String) -> Handoff {
+        Handoff(arguments: prefix + ["browser", "export", key, path, "--force"], title: "导出 \(name) 的浏览器资料",
+                message: "在终端中输入两遍口令（输入不显示），把这个账号的登录状态、Local Storage 和书签加密导出；在另一台 Mac 上导入时要输入这个口令。",
+                inApp: true)
+    }
+
+    /// 导入另一台 Mac 导出的账号浏览器资料（`cca [codex|agy] browser import KEY 文件`）：打开面板先选好文件，cca 在 App 里问口令（`browser.pass`，不对的重问）、
+    /// 说是哪台设备什么时候导出的再确认（`browser.import`），现在的先自动备份一份；做完是 `result` 的 `browser_import`
+    static func browserImport(prefix: [String], key: String, name: String, path: String) -> Handoff {
+        Handoff(arguments: prefix + ["browser", "import", key, path], title: "导入 \(name) 的浏览器资料",
+                message: "在终端中输入导出时设的口令（输入不显示），确认后换上导入的那一份；现在的会先自动备份。",
+                inApp: true)
+    }
+
     static func remove(prefix: [String], key: String, name: String) -> Handoff {
         Handoff(arguments: prefix + ["rm", key], title: "删除 \(name)", message: "在终端里确认后删除这个账号。", inApp: true)
     }

@@ -126,8 +126,8 @@ class AccountPagesTest {
         val usage = "下方是用量、折合金额（点图上的一根柱子，下面那一行说那一项的细节）"
         val tail = "最下面是这个账号在电脑上的会话，点击一个接入。"
         val net = all.firstNotNullOf { it.account.net }
-        // 演示的「工作」能检测模型（fp_can）：先当它不能
-        val claude = named("工作").account.copy(net = null, exitTz = null, fingerprintCan = false)
+        // 演示的「工作」能检测模型（fp_can）、有浏览器资料：先当它都没有
+        val claude = named("工作").account.copy(net = null, exitTz = null, fingerprintCan = false, browser = null)
         assertEquals(head + "）。" + usage + "；" + tail, AccountDetail.tip(claude))
         assertEquals(head + "；刷新用量、改别名可以在这一页请电脑做）。" + usage + "；" + tail, AccountDetail.tip(claude, manage = true))
         val codex = claude.copy(tool = "codex", net = net, exitTz = false)
@@ -135,6 +135,10 @@ class AccountPagesTest {
         // 能请电脑检测模型的（fp_can）
         assertEquals(head + "；刷新用量、改别名、检测模型可以在这一页请电脑做）。" + usage + "；" + tail, AccountDetail.tip(claude.copy(fingerprintCan = true), manage = true))
         assertEquals("没让远程管理：不说", head + "）。" + usage + "；" + tail, AccountDetail.tip(claude.copy(fingerprintCan = true)))
+        // 能请电脑备份、恢复浏览器资料的（browser：那台电脑让这台手机远程管理时才放上来）
+        val browser = named("工作").account.browser
+        assertTrue(browser != null)
+        assertEquals(head + "；刷新用量、改别名、备份和恢复浏览器资料可以在这一页请电脑做）。" + usage + "；" + tail, AccountDetail.tip(claude.copy(browser = browser), manage = true))
         assertEquals("没让远程管理：不说能请电脑做的", head + "）。" + usage + "和网络出口；" + tail, AccountDetail.tip(codex))
         // 第三方 API 账号：有折合金额（4.0.12 以后的 cca 才算）时说它，没有时只说接口的连接检测
         val api = named("API").account

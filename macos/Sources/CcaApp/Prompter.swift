@@ -256,6 +256,31 @@ enum Platform {
         return await panel.begin() == .OK ? panel.url?.path : nil
     }
 
+    /// 选把账号浏览器的资料导出到哪个文件；取消时是 nil。已经有这个文件时面板自己问要不要换掉
+    @MainActor
+    static func chooseBrowserSaveFile(suggestedName: String) async -> String? {
+        NSApp.activate()
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggestedName
+        panel.canCreateDirectories = true
+        panel.prompt = "导出"
+        panel.message = "文件里有这个账号的登录状态（用口令加密）：和密码一样保管，口令别和文件放在一起"
+        return await panel.begin() == .OK ? panel.url?.path : nil
+    }
+
+    /// 选一份要导入的账号浏览器资料（另一台 Mac 导出的）；取消时是 nil
+    @MainActor
+    static func chooseBrowserOpenFile() async -> String? {
+        NSApp.activate()
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "导入"
+        panel.message = "选另一台 Mac 导出的这个账号的浏览器资料：输入口令以后先说是哪台设备什么时候导出的，问过你再换"
+        return await panel.begin() == .OK ? panel.url?.path : nil
+    }
+
     @MainActor
     static func copy(_ text: String) {
         NSPasteboard.general.clearContents()

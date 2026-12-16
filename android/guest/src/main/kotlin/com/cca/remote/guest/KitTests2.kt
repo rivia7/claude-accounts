@@ -2,6 +2,7 @@
 // KitTests.kt 的 kitTests 照 Swift 里的先后调这几个（v 是 kit::spec 出的输入）
 package com.cca.remote.guest
 
+import com.cca.remote.kit.AccountBrowser
 import com.cca.remote.kit.AccountCost
 import com.cca.remote.kit.AccountDropped
 import com.cca.remote.kit.AccountFingerprint
@@ -552,6 +553,38 @@ internal fun droppedChecks(macc: String) {
             row(mapOf("id" to "1234567890ABCDEF"))?.dropped == null && row(mapOf("name" to "x"))?.dropped == null && row(true)?.dropped == null &&
             row(null)?.dropped == null,
         "账号的 dropped：编号对的才认（名字清理过，没有名字是 nil；del 是 true 才算能删除）；没有、样子不对的是 nil",
+    )
+}
+
+/** 账号的状态里的 browser（账号浏览器的资料；status.rs 的 browser_of：只给能远程管理的手机、能备份的账号） */
+internal fun browserChecks(macc: String) {
+    fun row(b: Any?): AccountStatus? {
+        val j = hashMapOf<String, Any?>("id" to macc, "tool" to "claude", "name" to "a")
+        if (b != null) j["browser"] = b
+        return AccountStatus.fromJson(j)
+    }
+    val full = mapOf(
+        "id" to "9f2c41d07ab35e68", "made" to 1794041000L, "dev" to " mini\u0007 ", "used" to true, "keep" to 5L,
+        "from" to mapOf("dev" to "mac-air", "made" to 1793900000L, "at" to 1794000000L),
+        "backups" to listOf(
+            mapOf("id" to "20261216-121459", "at" to 1794100499L, "size" to 1014784L),
+            mapOf("id" to "20261217-090000", "at" to 1794171600L, "size" to 2048L, "auto" to "restore"),
+            mapOf("id" to "../x", "at" to 1794200000L, "size" to 1L),
+            mapOf("id" to "20261216-121459-2", "size" to 1L),
+        ),
+    )
+    val want = AccountBrowser(
+        id = "9f2c41d07ab35e68", createdEpoch = 1794041000.0, device = "mini",
+        from = AccountBrowser.Origin("mac-air", 1793900000.0, 1794000000.0), used = true, keep = 5,
+        backups = listOf(
+            AccountBrowser.Backup("20261217-090000", 1794171600.0, 2048L, "restore"),
+            AccountBrowser.Backup("20261216-121459", 1794100499.0, 1014784L),
+        ),
+    )
+    check(
+        row(full)?.browser == want && row(mapOf("keep" to 5L, "backups" to emptyList<Any?>()))?.browser == AccountBrowser() &&
+            row(mapOf("id" to "9F2C41D07AB35E68"))?.browser?.id == null && row(null)?.browser == null && row(true)?.browser == null,
+        "账号的 browser：编号对的才认（设备名清理过），备份的编号不是 cca 的样子、没有时间的不要，最新的在前；没有、不是对象的是 nil",
     )
 }
 

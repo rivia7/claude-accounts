@@ -3,6 +3,7 @@
 
 mod acme;
 mod android_kit;
+mod browser_data;
 mod client_updates;
 mod cost_view;
 mod device_identity;
@@ -41,6 +42,7 @@ fn main() {
             device_identity::MODULE,
             shared_state::MODULE,
             isolation_browser::MODULE,
+            browser_data::MODULE,
             isolation_leaks::MODULE,
             local_udp::MODULE,
             router_merge::MODULE,

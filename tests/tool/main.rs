@@ -7,6 +7,7 @@ mod ev;
 mod exec;
 mod fake;
 mod fake_agent;
+mod fake_chrome;
 mod fake_client;
 mod fx;
 mod gui_session;
@@ -30,6 +31,7 @@ const TABLES: &[&[(&str, Run)]] = &[
     exec::CMDS,
     fake::CMDS,
     fake_agent::CMDS,
+    fake_chrome::CMDS,
     fake_client::CMDS,
     fx::CMDS,
     gui_session::CMDS,

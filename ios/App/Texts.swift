@@ -693,6 +693,8 @@ enum Texts {
         case .fingerprint: return "检测模型"
         case .fpThreshold: return "改模型检测的阈值"
         case .sessionLimit: return "改会话限制"
+        case .browserBackup: return "备份浏览器资料"
+        case .browserRestore: return "恢复浏览器资料"
         case .swarmBoard: return "看看板"
         case .swarmRoute(let c): return c == .show ? "看判别器的偏好表" : "改判别器的偏好表"
         }
@@ -749,6 +751,12 @@ enum Texts {
         case .sessionLimit(let key, let n):
             // cca 说的那句（改好了、改回默认了、本来就是）；没说的照这里
             return "「\(machine)」" + (nonEmpty(text) ?? "已改好：" + sessionLimitSaid(key, n, window: nil))
+        case .browserBackup:
+            // cca 说的那句（备份好了谁的、多大）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "备份好了\(who)的浏览器资料")
+        case .browserRestore:
+            // cca 说的那句（换成了哪一天的备份）；没说的照这里
+            return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器资料换成了那一份备份，原来的先自动备份了一份")
         case .swarmBoard, .swarmRoute:
             // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
@@ -777,6 +785,8 @@ enum Texts {
         case "unsupported":
             if case .reset = op { return "这个账号不能重置额度（只有 ChatGPT 账号可以）" }
             if case .exitTz = op { return "这个账号不能切换时区（第三方 API 账号没有自己的浏览器和 App）" }
+            if case .browserBackup = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
+            if case .browserRestore = op { return "这个账号没有自己的浏览器资料（第三方 API 账号没有自己的浏览器）" }
             return "这个账号不能\(what)"
         case "alias_no_team":
             if case .teamAliasAll = op { return "电脑上已没有 Team 给了别名的账号（这台手机看得到的），列表已刷新" }
@@ -787,6 +797,15 @@ enum Texts {
         case "fp_admin", "fp_offline":
             // Team 给的账号、那台电脑是成员（只在管理员设备上检测）；连不上 Team 的同步服务器（不知道别的设备是不是正在检测）：cca 说的那句
             return nonEmpty(text) ?? (code == "fp_admin" ? "这个账号只在 Team 的管理员设备上检测" : "连不上 Team 的同步服务器：不检测")
+        case "browser_open", "browser_busy", "browser_empty":
+            // 账号的 Chrome 开着、正在启动，资料目录是空的：电脑上的 cca 说的那句（和 Mac App 的提示一样）
+            if let t = nonEmpty(text) { return t }
+            switch code {
+            case "browser_open": return "这个账号的 Chrome 还开着：先在电脑上退出它，再\(what)"
+            case "browser_busy": return "这个账号的浏览器正在启动，请稍后再试"
+            default: return browserNotUsed
+            }
+        case "browser_none": return "电脑上已没有这份备份（每个账号只留最新的几份），列表已刷新"
         case "host_consent": return "\(what)需要在电脑上确认，请在电脑上操作"
         case "spawn": return "电脑上没能开始\(what)。可在电脑上运行 cca remote launcher log 查看原因"
         case "bad": return "电脑无法识别这个请求，请把本 App 和电脑上的 cca 都更新到最新版"
@@ -842,6 +861,53 @@ enum Texts {
 
     /// 账号页「时区跟出口」开关下面那一句（Mac App 账号页的同一个开关）
     static let exitTzNote = "开着时这个账号的浏览器和 App 用出口所在地的时区，网页里的时间和出口 IP 对得上；终端里的会话不变。改了以后，开着的要退出后再打开才换。"
+
+    // MARK: 浏览器资料（Mac App 账号页的「浏览器资料」一节：说法和 Mac 的 Texts.browser… 一样；换一台 Mac 的导出、导入只在电脑上做）
+
+    static let browserTitle = "浏览器资料"
+    static let browserNotUsed = "这个账号的浏览器还没打开过，没有要备份的"
+    /// 这一节最下面那一句（Mac 的 browserNote：「导出…」「导入…」换成在电脑上做）
+    static let browserNote = "这个账号专属的 Chrome 一直用这一份资料，改别名、换节点都不变。备份留在那台电脑上，只在它上面恢复得了；换一台 Mac 要在电脑上导出、导入，"
+        + "有的网站（比如 Google）的登录绑着设备，导入后可能要重新登录一次。备份、恢复前要先退出这个账号的 Chrome。"
+
+    /// 这份资料是哪一份：「编号 9f2c41d0 · 12 月 16 日在 mini 上建的」；还没打开过时说什么时候建（Mac 的 browserProfile）
+    static func browserProfile(_ b: AccountBrowser, now: Double) -> String {
+        guard let id = b.id else { return "还没有：第一次经 cca 打开这个账号的浏览器时建" }
+        var s = "编号 " + String(id.prefix(8))
+        if let at = b.createdEpoch {
+            s += " · " + dayText(at, now: now) + (b.device.map { "在 \($0) 上" } ?? "") + "建的"
+        }
+        return s
+    }
+
+    /// 从别的 Mac 导入的那一份：「从 mac-air 导入（12 月 10 日导出）」（Mac 的 browserOrigin）
+    static func browserOrigin(_ o: AccountBrowser.Origin, now: Double) -> String {
+        "从 " + (o.device ?? "另一台 Mac") + " 导入" + (o.madeEpoch.map { "（" + dayText($0, now: now) + "导出）" } ?? "")
+    }
+
+    /// 为什么备份的（和 cca 的说法一样：电脑上的 cca 恢复前问的那一句里也是它）
+    static func browserBackupWhy(_ auto: String?) -> String {
+        switch auto {
+        case nil: return "手动备份"
+        case "restore": return "恢复前自动备份"
+        case "import": return "导入前自动备份"
+        default: return "自动备份"
+        }
+    }
+
+    /// 一份备份下面那句：为什么备份的 · 多大（「手动备份 · 991 KB」「恢复前自动备份 · 1.2 MB」；Mac 的 browserBackupNote）
+    static func browserBackupNote(_ b: AccountBrowser.Backup) -> String {
+        browserBackupWhy(b.auto) + " · " + browserSize(b.size)
+    }
+
+    /// 大小（和 cca 的 size_text、Mac 的 browserSize 一样：1000 进位，KB 取整、MB / GB 一位小数）
+    static func browserSize(_ bytes: Int64) -> String {
+        let n = Double(max(bytes, 0))
+        if n >= 1e9 { return String(format: "%.1f GB", n / 1e9) }
+        if n >= 1e6 { return String(format: "%.1f MB", n / 1e6) }
+        if n >= 1e3 { return String(format: "%.0f KB", n / 1e3) }
+        return String(format: "%.0f B", n)
+    }
 
     // MARK: 模型检测（Mac App 账号页的「模型检测」一节：说法和 Mac 的 Texts.fingerprint… 一样）
 
