@@ -3563,7 +3563,7 @@ out=$(run cca cost line sideways 2>&1); rc=$?
 ok "cca cost line 别的：说用法" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cost line [on | off]"'
 # Codex 的自动审查按哪个模型折算：cca cost review [模型 | default]（App 的设置、手机的远程管理也是它；docs/dev/cost.md「自动审查的等效模型」）
 out=$(run cca cost review 2>&1); rc=$?
-ok "cca cost review：说现在按哪个（默认 gpt-6-luna）、能换成哪些" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "现在按 gpt-6-luna 的价格折算（默认）" && printf "%s" "$out" | grep -qF "可以换成：gpt-6.2-astra、"'
+ok "cca cost review：说现在按哪个（默认 gpt-6-luna）、能换成哪些" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "现在按 gpt-6-luna 的价格折算（默认）" && printf "%s" "$out" | grep -qF "可以换成：gpt-6.3-astra、gpt-6.2-astra、"'
 ok "_gui state 的 config.cost_review：自动审查的模型名、现在按哪个、默认的、能选的（照价格表，名字是好读的）" 'gj state | jok "d[\"config\"][\"cost_review\"][\"model\"] == \"codex-auto-review\" and d[\"config\"][\"cost_review\"][\"as\"] == \"gpt-6-luna\" and d[\"config\"][\"cost_review\"][\"default\"] == \"gpt-6-luna\" and [x[\"name\"] for x in d[\"config\"][\"cost_review\"][\"choices\"] if x[\"id\"] == \"gpt-6-luna\"] == [\"GPT-6 Luna\"]"'
 out=$(runev cca cost review gpt-6-astra 2>/dev/null); rc=$?
 ok "cca cost review gpt-6-astra（App 这样调）：config.json 写上 cost_review_as（result 事件 cost_review），_gui state 跟着变" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"cost_review\" and \"已改成按 gpt-6-astra 的价格折算\" in e[\"message\"]" && cfgok "c[\"cost_review_as\"] == \"gpt-6-astra\"" && gj state | jok "d[\"config\"][\"cost_review\"][\"as\"] == \"gpt-6-astra\""'

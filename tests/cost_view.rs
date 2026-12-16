@@ -91,7 +91,7 @@ const U5: &str = "aaaaaaaa-0000-4000-8000-000000000005";
 const M: i64 = 1_000_000;
 const WEEK: i64 = 7 * 86400;
 // cli/src/cmd/cost.rs 的同名常量
-const COST_PRICES_DATE: &str = "2026-11-25";
+const COST_PRICES_DATE: &str = "2026-12-16";
 /// 传给别的设备的留这么久
 const COST_PUBLISH: i64 = 14 * WEEK;
 // 服务器（cli/src/server/mod.rs）的同名常量（服务器的上限；辅助程序里的 COST_BLOB_MAX、COST_BATCH 要和它们一样：seal_open 里核对）
@@ -818,7 +818,9 @@ fn review_model_setting(t: &mut Ctx) {
     assert_eq!((r.code, r.out.trim()), (0, "本来就是按 gpt-6-astra 的价格折算"), "{r:?}");
     let r = set(&fx, "gpt-9-nova");
     assert!(
-        r.code == 3 && r.out.starts_with("不认识的模型：gpt-9-nova。可以选：gpt-6.2-astra、") && r.out.contains("、gpt-6-luna、"),
+        r.code == 3
+            && r.out.starts_with("不认识的模型：gpt-9-nova。可以选：gpt-6.3-astra、gpt-6.2-astra、")
+            && r.out.contains("、gpt-6-luna、"),
         "{r:?}"
     );
     assert_eq!(cfg(&fx)["cost_review_as"].str(), "gpt-6-astra", "不认识的不改");
@@ -831,7 +833,7 @@ fn review_model_setting(t: &mut Ctx) {
     assert!(cfg(&fx).get("cost_review_as").is_none(), "默认的不写");
     let r = set(&fx, "status");
     let head =
-        "Codex 的自动审查（codex-auto-review）官方没有公开价格，现在按 gpt-6-luna 的价格折算（默认）\n可以换成：gpt-6.2-astra、";
+        "Codex 的自动审查（codex-auto-review）官方没有公开价格，现在按 gpt-6-luna 的价格折算（默认）\n可以换成：gpt-6.3-astra、gpt-6.2-astra、";
     assert!(r.code == 0 && r.out.starts_with(head), "{r:?}");
     assert_eq!((fx.scan().records, model(&fx, "codex-auto-review")), (3, luna), "改回去：再从头重算");
 }
@@ -2350,8 +2352,8 @@ fn terminal_view(t: &mut Ctx) {
     assert_eq!(doc["cost_total"], state["cost_total"]);
 
     // 不带账号：各账号一行、合计、按模型的
-    let foot = "按 Anthropic 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。".to_string();
-    assert_eq!(COST_PRICES_DATE, "2026-11-25");
+    let foot = "按 Anthropic 官方 API 的价格折算（价格表 2026 年 12 月 16 日），不是实际花费：订阅并不按此收费。".to_string();
+    assert_eq!(COST_PRICES_DATE, "2026-12-16");
     let sum = show("claude", &["table", "120", "week"]);
     assert!(sum[0].starts_with("Claude 账号的折合金额（按周）· ") && sum[0].ends_with("统计"), "{sum:#?}");
     let line = |lines: &[String], head: &str| -> String {
@@ -2441,7 +2443,7 @@ fn terminal_view(t: &mut Ctx) {
         ag[1..],
         [
             "还没有记录：用 Antigravity 工作后会显示在这里。",
-            "按 Google 官方 API 的价格折算（价格表 2026 年 11 月 25 日），不是实际花费：订阅并不按此收费。"
+            "按 Google 官方 API 的价格折算（价格表 2026 年 12 月 16 日），不是实际花费：订阅并不按此收费。"
         ]
     );
 

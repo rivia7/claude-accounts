@@ -78,7 +78,7 @@ pub const CMDS: &[Cmd] = &[
 pub static COST_DIR: LazyLock<String> = LazyLock::new(|| path::join(&CCA_HOME, "cost"));
 /// 价格表核实的日期（platform.claude.com/docs/en/about-claude/pricing、developers.openai.com/api/docs/pricing、
 /// ai.google.dev/gemini-api/docs/pricing）
-pub const COST_PRICES_DATE: &str = "2026-11-25";
+pub const COST_PRICES_DATE: &str = "2026-12-16";
 /// 价格表、读会话记录的规则变了要改：scan.json 的 build 对不上就从头重算（COST_PRICES_DATE + "/第几版"；2026-11-13/2：按会话开始的
 /// 记录认账号、记下诊断；2026-11-24/1：补上 GPT-6.2 的标价，以前记成没有标价的请求按新价重算；2026-11-24/2：会话开始的记录比
 /// session-owner 新时按记录认（换了账号续接），认 Claude App 的记录；2026-11-24/3：价格表里还没有的新版本按同系列的标价估算
@@ -87,9 +87,11 @@ pub const COST_PRICES_DATE: &str = "2026-11-25";
 /// 几层的），以前没读到的补上；2026-11-25/4：照会话记录里的合计（cost-state）补上会话记录里没有的用量（cost/gap.rs），只在
 /// iterations 里写了用量的回复照它算）；2026-11-25/5：每个会话的用量（scan.json 的 si，cost/sessions.rs），以前的会话也记上；
 /// 2026-11-25/6：Antigravity 的会话也照状态栏记下的、日志里更多的几句认账号（agy.rs 的 AGY_RUN_V），以前认不出账号的重新认；
-/// 2026-11-25/7：第三方 API 账号的用量也算（身份 claude:api.<账号目录名>、codex:api.<账号目录名>，API_WHO），以前没算的补上。
+/// 2026-11-25/7：第三方 API 账号的用量也算（身份 claude:api.<账号目录名>、codex:api.<账号目录名>，API_WHO），以前没算的补上；
+/// 2026-12-16/1：补上 GPT-6.3 Astra 的标价（以前按 GPT-6.2 Astra 估算），GPT-5.6 Sol 的促销价 2026-11-30 结束、以后的请求按新价
+/// （OPENAI_FROM）。
 /// price_tables_pinned_to_build 守着：价格表、估算的规则、认 Antigravity 账号的规则变了它就不过
-pub const COST_BUILD: &str = "2026-11-25/7";
+pub const COST_BUILD: &str = "2026-12-16/1";
 /// 后台统计最多隔这么久起一次
 pub const COST_EVERY: f64 = 300.0;
 /// 和别的设备同步最多隔这么久一次（cca cost sync --now 不等）
@@ -182,7 +184,8 @@ const CLAUDE_PRICES: &[(&str, [f64; 5])] = &[
 ];
 /// 一次请求的输入（含缓存）超过这么多 token 时的标价
 const CLAUDE_LONG: &[(&str, i64, [f64; 5])] = &[("claude-haiku-5-5", 100000, [0.50, 0.625, 1.0, 0.05, 2.50])];
-/// 快速模式（usage.speed 是 fast）的输入、输出；缓存跟着输入翻倍
+/// 快速模式（usage.speed 是 fast）的输入、输出；缓存跟着输入翻倍。官方的表 2026-12-16 已经不列 Opus 4.8 的快速模式：
+/// 以前的请求照旧按它算
 const CLAUDE_FAST: &[(&str, f64, f64)] = &[
     ("claude-fable-5-2", 16.0, 80.0),
     ("claude-mythos-5-2", 16.0, 80.0),
@@ -199,9 +202,9 @@ const CLAUDE_WEB_SEARCH: f64 = 10000.0;
 /// OpenAI 的一组标价（美元 / 百万 token）：输入、缓存读、缓存写（30 分钟；没有单独标价的按输入算）、输出
 type OpenAiPrice = (f64, f64, Option<f64>, f64);
 /// 后一组是一次请求的输入超过 OPENAI_LONG 时的。
-/// gpt-5.6-sol 是促销价（官方写着到 2026-11-30，没写之后的价）：官方改价以后要按请求的时间分段、以前的照这个价，
-/// 不能直接换掉（换了价要改 COST_BUILD，从头重算时以前的用量也会按新价算）
+/// 官方改价时不能直接换掉这里的（换了价要改 COST_BUILD，从头重算时以前的用量也会按新价算）：新价写进 OPENAI_FROM，按请求的时间分段
 const OPENAI_PRICES: &[(&str, OpenAiPrice, Option<OpenAiPrice>)] = &[
+    ("gpt-6.3-astra", (8.0, 0.40, Some(10.0), 40.0), Some((16.0, 0.80, Some(20.0), 60.0))),
     ("gpt-6.2-astra", (8.0, 0.40, Some(10.0), 40.0), Some((16.0, 0.80, Some(20.0), 60.0))),
     ("gpt-6.2-sol", (2.0, 0.10, Some(2.50), 10.0), Some((4.0, 0.20, Some(5.0), 15.0))),
     ("gpt-6.1-sol", (2.0, 0.10, Some(2.50), 10.0), Some((4.0, 0.20, Some(5.0), 15.0))),
@@ -214,11 +217,16 @@ const OPENAI_PRICES: &[(&str, OpenAiPrice, Option<OpenAiPrice>)] = &[
     ("gpt-5.6-luna", (0.20, 0.02, Some(0.25), 1.20), Some((0.40, 0.04, Some(0.50), 1.80))),
     ("gpt-5.3-codex", (1.75, 0.175, None, 14.0), None),
 ];
+/// 按请求的时间分段的标价：(模型, 从这时起, 那以后的一组, 长上下文的一组)，以前的照 OPENAI_PRICES。gpt-5.6-sol 的 4 / 20 是促销价
+/// （官方写着到 2026-11-30），2026-12-16 核对时官方的表是 5 / 30、不再写促销：按 2026-12-01 起算（官方没写时区：按太平洋时间零点，
+/// 同 agy.rs 的 GEMINI_FROM）
+const OPENAI_FROM: &[(&str, f64, OpenAiPrice, Option<OpenAiPrice>)] =
+    &[("gpt-5.6-sol", 1796112000.0, (5.0, 0.50, Some(6.25), 30.0), Some((10.0, 1.0, Some(12.50), 45.0)))];
 const OPENAI_LONG: i64 = 272000;
 /// Codex 的 service_tier → 标价的倍数（Priority 改名叫 Fast；Flex 半价）
 const OPENAI_TIERS: &[(&str, f64)] = &[("priority", 2.0), ("fast", 2.0), ("flex", 0.5)];
-/// Ultrafast 有标价的模型：(模型, ULTRA_PROMO_END 以前的倍数, 以后的倍数)，别的按 Fast 算。GPT-6.2 的两个是促销价：官方写着
-/// 到 2027-02-28（太平洋时间）是 3 倍，2027-03-01 起 6 倍——按请求的时间分段，以前的照以前的倍数
+/// Ultrafast 有标价的模型：(模型, ULTRA_PROMO_END 以前的倍数, 以后的倍数)，别的按 Fast 算（GPT-6.3 Astra 官方写着没有 Ultrafast）。
+/// GPT-6.2 的两个是促销价：官方写着到 2027-02-28（太平洋时间）是 3 倍，2027-03-01 起 6 倍——按请求的时间分段，以前的照以前的倍数
 const OPENAI_ULTRA: &[(&str, f64, f64)] =
     &[("gpt-6.1-sol", 6.0, 6.0), ("gpt-6-astra", 6.0, 6.0), ("gpt-6.2-astra", 3.0, 6.0), ("gpt-6.2-sol", 3.0, 6.0)];
 /// 2027-03-01 00:00 太平洋时间（PST）：GPT-6.2 的 Ultrafast 从这时起是 6 倍
@@ -368,7 +376,7 @@ pub fn cost_claude(model: &str, u: &Dict) -> (Option<f64>, [i64; 4]) {
 }
 
 /// 一次 Codex 请求（token_count 的 last_token_usage：input_tokens 含缓存读、缓存写，output_tokens 含推理）：同 cost_claude。
-/// ts 是请求的时间（有的标价按时间分段：OPENAI_ULTRA）。价格表里还没有的新版本同 cost_claude
+/// ts 是请求的时间（有的标价按时间分段：OPENAI_FROM、OPENAI_ULTRA）。价格表里还没有的新版本同 cost_claude
 pub fn cost_codex(model: &str, tier: Option<&str>, ts: f64, u: &Dict) -> (Option<f64>, [i64; 4]) {
     let (inp, cached, write, out) = (
         tokens(u, "input_tokens"),
@@ -382,6 +390,13 @@ pub fn cost_codex(model: &str, tier: Option<&str>, ts: f64, u: &Dict) -> (Option
     let tok = [plain, out, cached, write];
     let Some((key, _)) = openai_priced_by(model) else { return (None, tok) };
     let (_, base, long) = OPENAI_PRICES.iter().find(|(name, _, _)| *name == key).expect("priced_by 给的是价格表里的名字");
+    // 按请求的时间分段的：这时已经起算的最后一段（估算的新版本照它按的那个模型的）
+    let (base, long) = OPENAI_FROM
+        .iter()
+        .filter(|(name, from, _, _)| *name == key && ts >= *from)
+        .map(|(_, _, b, l)| (b, l))
+        .next_back()
+        .unwrap_or((base, long));
     let (pin, pc, pw, pout) = match long {
         Some(long) if inp > OPENAI_LONG => *long,
         _ => *base,
@@ -5021,7 +5036,10 @@ mod tests {
         for (m, want) in [
             ("gpt-6.2-sol", Some(("gpt-6.2-sol", false))),
             ("gpt-6.3-sol", Some(("gpt-6.2-sol", true))),
-            ("gpt-7-astra", Some(("gpt-6.2-astra", true))),
+            ("gpt-6.3-astra", Some(("gpt-6.3-astra", false))),
+            ("gpt-6.4-astra", Some(("gpt-6.3-astra", true))),
+            ("gpt-7-astra", Some(("gpt-6.3-astra", true))),
+            ("gpt-5.7-sol", Some(("gpt-5.6-sol", true))),
             ("gpt-6.2-luna", Some(("gpt-6-luna", true))),
             ("gpt-6.2-terra", Some(("gpt-6.1-terra", true))),
             ("gpt-5.4-codex", Some(("gpt-5.3-codex", true))),
@@ -5055,9 +5073,9 @@ mod tests {
         // 价格表、估算的规则、认 Antigravity 账号的规则变了要同时改 COST_BUILD（和这里记的摘要）：不然各台设备不从头重算，以前的用量
         // 还按旧价、旧规则
         let tables = format!(
-            "{CLAUDE_PRICES:?}{CLAUDE_LONG:?}{CLAUDE_FAST:?}{CLAUDE_NO_GEO:?}{CLAUDE_WEB_SEARCH:?}{OPENAI_PRICES:?}{OPENAI_LONG:?}\
-             {OPENAI_TIERS:?}{OPENAI_ULTRA:?}{ULTRA_PROMO_END:?}{CLAUDE_FAMILIES:?}{OPENAI_FAMILIES:?}{CLAUDE_NAME:?}{OPENAI_NAME:?}\
-             {:?}{:?}{:?}{:?}{:?}{:?}",
+            "{CLAUDE_PRICES:?}{CLAUDE_LONG:?}{CLAUDE_FAST:?}{CLAUDE_NO_GEO:?}{CLAUDE_WEB_SEARCH:?}{OPENAI_PRICES:?}{OPENAI_FROM:?}\
+             {OPENAI_LONG:?}{OPENAI_TIERS:?}{OPENAI_ULTRA:?}{ULTRA_PROMO_END:?}{CLAUDE_FAMILIES:?}{OPENAI_FAMILIES:?}{CLAUDE_NAME:?}\
+             {OPENAI_NAME:?}{:?}{:?}{:?}{:?}{:?}{:?}",
             agy::GEMINI_PRICES,
             agy::GEMINI_FROM,
             agy::AGY_EFFORT,
@@ -5067,7 +5085,7 @@ mod tests {
         );
         assert_eq!(
             (COST_BUILD, &sha256_hex(tables.as_bytes())[..16]),
-            ("2026-11-25/7", "847961133edc26a2"),
+            ("2026-12-16/1", "5f2e68050cd4330a"),
             "价格表变了：改 COST_BUILD，再把这里的两项换成新的"
         );
     }
@@ -5278,6 +5296,58 @@ mod tests {
         );
         near(cost_codex("gpt-6.2-astra", Some("ultrafast"), ULTRA_PROMO_END, &d(u)).0, astra * 6.0, "2027-03-01 起 6 倍");
         near(cost_codex("gpt-6-astra", Some("ultrafast"), ULTRA_PROMO_END, &d(u)).0, base * 6.0, "gpt-6-astra 一直 6 倍");
+    }
+
+    #[test]
+    fn openai_prices_2026_12() {
+        // 2026-12-16 照官方的表核对：GPT-6.3 Astra 收录了（和 GPT-6.2 Astra 同价，没有 Ultrafast：按 Fast 算）；GPT-5.6 Sol 的促销价
+        // 到 2026-11-30，2026-12-01 零点（太平洋时间）起的请求按新价，以前的照旧
+        let u = d(r#"{"input_tokens": 10000, "cached_input_tokens": 8000, "output_tokens": 500}"#);
+        let long = d(
+            r#"{"input_tokens": 300000, "cached_input_tokens": 100000, "cache_write_input_tokens": 50000, "output_tokens": 1000}"#,
+        );
+        let dec = 1797000000.0; // 2026-12-11
+        assert_eq!(priced_as("gpt-6.3-astra"), None, "有自己的标价，不是估算的");
+        let astra = 2000.0 * 8.0 + 8000.0 * 0.40 + 500.0 * 40.0;
+        near(cost_codex("gpt-6.3-astra", None, dec, &u).0, astra, "gpt-6.3-astra");
+        near(cost_codex("gpt-6.3-astra", Some("fast"), dec, &u).0, astra * 2.0, "Fast 2 倍");
+        near(
+            cost_codex("gpt-6.3-astra", Some("ultrafast"), dec, &u).0,
+            astra * 2.0,
+            "没有 Ultrafast 标价：按 Fast（6.2 促销期是 3 倍）",
+        );
+        let astra_long = 150000.0 * 16.0 + 100000.0 * 0.80 + 50000.0 * 20.0 + 1000.0 * 60.0;
+        near(cost_codex("gpt-6.3-astra", None, dec, &long).0, astra_long, "超过 272K：长上下文的标价");
+        for tier in [None, Some("fast"), Some("flex")] {
+            for u in [&u, &long] {
+                assert_eq!(cost_codex("gpt-6.3-astra", tier, dec, u), cost_codex("gpt-6.2-astra", tier, dec, u), "{tier:?}");
+            }
+        }
+
+        let from = timegm(2026, 12, 1, 8, 0, 0) as f64; // 2026-12-01 00:00 太平洋时间（PST）
+        assert_eq!(OPENAI_FROM.iter().map(|(n, t, _, _)| (*n, *t)).collect::<Vec<_>>(), [("gpt-5.6-sol", from)]);
+        let promo = 2000.0 * 4.0 + 8000.0 * 0.40 + 500.0 * 20.0;
+        let list = 2000.0 * 5.0 + 8000.0 * 0.50 + 500.0 * 30.0;
+        near(cost_codex("gpt-5.6-sol", None, 1795500000.0, &u).0, promo, "2026-11-24：促销价");
+        near(cost_codex("gpt-5.6-sol", None, from - 1.0, &u).0, promo, "2026-11-30 最后一秒还是促销价");
+        near(cost_codex("gpt-5.6-sol", None, from, &u).0, list, "2026-12-01 起");
+        near(cost_codex("gpt-5.6-sol", Some("fast"), dec, &u).0, list * 2.0, "新价的 Fast");
+        near(cost_codex("gpt-5.6-sol", Some("flex"), dec, &u).0, list * 0.5, "新价的 Flex");
+        let sol_long = |p: [f64; 4]| 150000.0 * p[0] + 100000.0 * p[1] + 50000.0 * p[2] + 1000.0 * p[3];
+        near(cost_codex("gpt-5.6-sol", None, from - 1.0, &long).0, sol_long([8.0, 0.80, 10.0, 30.0]), "促销期的长上下文");
+        near(cost_codex("gpt-5.6-sol", None, from, &long).0, sol_long([10.0, 1.0, 12.5, 45.0]), "新价的长上下文");
+        for ts in [from - 1.0, from, dec] {
+            assert_eq!(
+                cost_codex("gpt-5.7-sol", None, ts, &u),
+                cost_codex("gpt-5.6-sol", None, ts, &u),
+                "估算的新版本照它按的那个分段"
+            );
+        }
+        assert_eq!(
+            cost_codex("gpt-5.6-terra", None, from, &u),
+            cost_codex("gpt-5.6-terra", None, from - 1.0, &u),
+            "别的模型不分段"
+        );
     }
 
     #[test]

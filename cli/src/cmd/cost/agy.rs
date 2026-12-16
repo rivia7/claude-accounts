@@ -67,7 +67,8 @@ const AGY_CONVS_MAX: usize = 256;
 static CONV_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
 
 /// Google 的 Gemini API 标价（美元 / 百万 token；Standard 档）：输入、输出（含思考）、缓存读。Gemini 4 只有隐式缓存（不收缓存写、
-/// 存储），没有长上下文的分档。ai.google.dev/gemini-api/docs/pricing（现在跳到 aistudio.google.com/docs/pricing），2026-11-25 核对
+/// 存储），没有长上下文的分档。ai.google.dev/gemini-api/docs/pricing（现在跳到 aistudio.google.com/docs/pricing），2026-12-16 核对。
+/// 官方写着 2027-01-12 起 Gemini 4 的缓存写按输入价的 1.25 倍收：agy 不说缓存写了多少（cost_agy），到时这一部分照输入算、会算少
 pub(super) const GEMINI_PRICES: &[(&str, [f64; 3])] = &[
     ("gemini-4-neon", [3.0, 15.0, 0.15]),
     ("gemini-4-hydrogen", [1.50, 7.50, 0.075]),

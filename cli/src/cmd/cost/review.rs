@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(ids.len(), OPENAI_PRICES.len());
         assert_eq!(
             (ids[0].as_str(), list[0].as_dict().and_then(|x| x.str("name")).as_deref()),
-            ("gpt-6.2-astra", Some("GPT-6.2 Astra"))
+            ("gpt-6.3-astra", Some("GPT-6.3 Astra"))
         );
     }
 }
