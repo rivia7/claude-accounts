@@ -10,6 +10,7 @@ use crate::core::ctx::{cfg_save, ctx, POOL_STEP};
 use crate::core::model::*;
 use crate::core::policy::{fill_fp, fill_plan, node_fp, node_ids, policy_fill};
 use crate::core::sync::router_accounts;
+use crate::core::team::unreadable_grants;
 use crate::core::tool::{tools, Tool};
 use crate::py::fs::{load_quiet, save_json};
 use crate::py::io;
@@ -21,6 +22,7 @@ use crate::py::rand::token_hex;
 use crate::py::text;
 use crate::py::{die, exit, Fail, R};
 use crate::{dict, err, out};
+use std::collections::HashSet;
 
 /// 这个模块移植好的子命令
 pub const CMDS: &[Cmd] = &[
@@ -559,6 +561,52 @@ pub fn nodes_record(c: &Dict, have: &[(String, String)]) {
     }
 }
 
+/// 可选节点里路由器上已经没有、也没有谁要的：去掉。留着在哪儿都选不了，每次同步路由器还要逐个说一遍「路由器上没有节点」
+/// （`router_rb`）。listed 是路由器上的节点列表，接着 Team 的配置带的、可选节点里的自定义节点里路由器上还没有的（`nodes-fill`：同步时
+/// 会写进去）。没有路由器的机器上是对账时去掉的（corenet 的 `nodes_prune`）
+///
+/// - 路由器认得的名字不算没有：节点、策略组、内置出站，和 `router_rb` 的 known 一样（C 行是 ShellCrash 的自定义节点，当不了出口）
+/// - 有谁要的不动（`nodes_wanted`），自定义节点也不动（`cca node rm` 才删）。收起来的账号不算：再给回来时用的是 Team 那时候要的节点，
+///   Team 的配置带着它的定义就先加回来（`policy_nodes_fill`）；`cca restore` 卸载前放回账号表，只是为了退出登录，不看可选节点
+/// - 拿不准时一个都不动：有账号在用的节点也找不到（多半是路由器临时换了一份配置，换回来它们就都在；给它换好了节点再看，见
+///   `cmd_nodes_rename`），去掉就一个不剩，有 Team 的配置一时读不出来，有账号表读不了
+///
+/// 返回去掉的节点，存好了再说（`say_gone`）
+fn nodes_gone(c: &Dict, listed: &str) -> Vec<String> {
+    let known: HashSet<&str> = listed
+        .split('\n')
+        .filter_map(|l| l.strip_prefix("P\t").or_else(|| l.strip_prefix("G\t")))
+        .filter_map(|l| l.split('\t').next())
+        .chain(["DIRECT", "REJECT"])
+        .collect();
+    let own = super::corenet::custom_names();
+    let lost = |n: &str| !known.contains(n) && !own.iter().any(|o| o == n);
+    let nodes: Vec<String> = c.at("nodes").as_list().map(|l| l.strs().iter().map(|n| n.to_string()).collect()).unwrap_or_default();
+    if !nodes.iter().any(|n| lost(n)) || node_users_all().iter().any(|(n, _)| lost(n)) {
+        return Vec::new();
+    }
+    let table_of = |tool: &Tool| load_quiet(&tool.table).and_then(|t| t.as_dict());
+    let Some(want) = super::corenet::nodes_wanted(c, table_of) else {
+        return Vec::new();
+    };
+    let (gone, rest): (Vec<String>, Vec<String>) = nodes.into_iter().partition(|n| lost(n) && !want.contains(n));
+    if gone.is_empty() || rest.is_empty() || !unreadable_grants().is_empty() {
+        return Vec::new();
+    }
+    super::corenet::nodes_remove(c, &gone);
+    gone
+}
+
+/// `nodes_gone` 去掉了的，合成一句说
+fn say_gone(gone: &[String]) {
+    if !gone.is_empty() {
+        err!(
+            "• 路由器上已经没有节点 {}，也没有账号在用：已从可选节点里去掉（要再用，在路由器上加回来后运行 cca router setup 选上）",
+            gone.join("、")
+        );
+    }
+}
+
 /// 各工具的账号表里，每个节点被哪些账号用着（跨工具的显示名）
 pub fn node_users_all() -> Vec<(String, Vec<String>)> {
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
@@ -577,12 +625,14 @@ pub fn node_users_all() -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// stdin 是路由器上的节点列表。可选节点改了名的（按服务器地址认），可选节点和各工具的账号表跟着改；记下各可选节点的摘要。
-/// stdout：每个改名一行 R<TAB>旧名<TAB>新名；找不到、又有账号在用的一行 L<TAB>旧名<TAB>用它的账号（顿号连起来）。
+/// stdin 是路由器上的节点列表。可选节点改了名的（按服务器地址认），可选节点和各工具的账号表跟着改；路由器上没有了、也没有谁要的从
+/// 可选节点里去掉（`nodes_gone`）；记下各可选节点的摘要。
+/// stdout：每个改名一行 R<TAB>旧名<TAB>新名；找不到、又有账号在用的一行 L<TAB>旧名<TAB>用它的账号（顿号连起来）；去掉的一行 D<TAB>名字。
 /// 没读到节点（路由器上的配置读不了）时什么都不改，返回 1。不经过 ctx：账号表这时可能正因为节点名对不上而校验不过
 pub fn cmd_nodes_follow(args: &[String]) -> R<()> {
     arity("cmd_nodes_follow", args, 0, 0)?;
-    let have = parse_node_list(&io::read_stdin_text());
+    let listed = io::read_stdin_text();
+    let have = parse_node_list(&listed);
     if have.is_empty() {
         return exit(1);
     }
@@ -619,6 +669,7 @@ pub fn cmd_nodes_follow(args: &[String]) -> R<()> {
         lost.push(o);
     }
     let hit = if ren.is_empty() { Vec::new() } else { nodes_rename(&c, &ren, true)? };
+    let gone = nodes_gone(&c, &listed);
     nodes_record(&c, &have);
     let r = c.dict("node_renames").unwrap_or_default();
     for o in r.keys() {
@@ -645,20 +696,29 @@ pub fn cmd_nodes_follow(args: &[String]) -> R<()> {
             out!("L\t{}\t{}", o, names.join("、"));
         }
     }
+    say_gone(&gone);
+    for n in &gone {
+        out!("D\t{n}");
+    }
     Ok(())
 }
 
-/// 可选节点 old 在路由器上找不到了，用户选了 new 代替（stdin 是路由器上的节点列表）：可选节点和账号表跟着改
+/// 可选节点 old 在路由器上找不到了，用户选了 new 代替（stdin 是路由器上的节点列表）：可选节点和账号表跟着改。有账号在用的都找得到了，
+/// 没有谁要的这时去掉（`nodes_gone`）
 pub fn cmd_nodes_rename(args: &[String]) -> R<()> {
     arity("cmd_nodes_rename", args, 2, 2)?;
-    let have = parse_node_list(&io::read_stdin_text());
+    let listed = io::read_stdin_text();
+    let have = parse_node_list(&listed);
     if !have.iter().any(|(n, _)| *n == args[1]) {
         return die(format!("路由器上没有节点「{}」", args[1]));
     }
     let c = cfg_load()?;
     nodes_rename(&c, &[(args[0].clone(), args[1].clone())], false)?;
+    let gone = nodes_gone(&c, &listed);
     nodes_record(&c, &have);
-    cfg_save(&c)
+    cfg_save(&c)?;
+    say_gone(&gone);
+    Ok(())
 }
 
 #[cfg(test)]

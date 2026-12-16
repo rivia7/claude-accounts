@@ -41,7 +41,7 @@ use crate::core::policy::{
     fill_fp, fill_plan, node_alias, node_ids, parked, policy_fill, policy_install_node, policy_map, FILL_BUILTIN,
 };
 use crate::core::team::unreadable_grants;
-use crate::core::tool::{t, tools, Kind};
+use crate::core::tool::{t, tools, Kind, Tool};
 use crate::py::fs::{self, load_quiet, save_json};
 use crate::py::hash::sha1_hex;
 use crate::py::io;
@@ -856,11 +856,10 @@ pub fn core_missing(c: &Dict) -> Vec<V> {
 /// 各工具对完账以后调它（和 `policy_nodes_fill` 补节点相对），返回去掉的节点。
 ///
 /// - 只在没配置路由器、在外面会走内置代理的机器上（`core_eligible`）。有路由器时可选节点是从路由器的节点里选的：内置代理里没有定义
-///   只是还没拷（在家启动账号时拷），路由器上没了的 `nodes_follow` 也留着（回来了、改了名还认得出）。本机客户端是旧版的
+///   只是还没拷（在家启动账号时拷），路由器上没了的同步路由器时去掉（`nodes-follow`，router.rs 的 `nodes_gone`）。本机客户端是旧版的
 ///   clash-verge、manual，或者关掉了内置代理的，节点定义不在 cca 手里，看不出来
-/// - 有谁要的不动：各工具账号表里的账号（第三方 API 账号也算）、收起来的账号（Team 再给回来时、`cca restore` 卸载前放回账号表，
-///   节点不在可选节点里账号表就校验不过）、Team 的配置给这台设备的账号（这台机器上删掉过的也算）、Team 的配置指定的安装节点、
-///   本机 UDP 走的节点；自定义节点也不动（`cca node rm` 才删）
+/// - 有谁要的不动：`nodes_wanted` 说的那些，收起来的账号（Team 再给回来时、`cca restore` 卸载前放回账号表，节点不在可选节点里
+///   账号表就校验不过）；自定义节点也不动（`cca node rm` 才删）
 /// - 拿不准时不动：有 Team 的配置一时读不出来、别的工具的账号表读不了、`core/nodes.json` 或 `core/custom-nodes.json` 在却读不出来
 pub fn nodes_prune(c: &Dict) -> Vec<String> {
     if !builtin_only(c) {
@@ -869,23 +868,13 @@ pub fn nodes_prune(c: &Dict) -> Vec<String> {
     let Some(list) = c.list("nodes") else {
         return Vec::new();
     };
-    let mut want: HashSet<String> = HashSet::new();
-    for tool in tools() {
-        match tool.tab() {
-            Some(table) => want.extend(table.values().iter().map(|v| node_of(v).to_string())),
-            None if path::exists(&tool.table) => return Vec::new(),
-            None => {}
+    let Some(mut want) = nodes_wanted(c, |tool| tool.tab()) else {
+        return Vec::new();
+    };
+    for p in tools().iter().flat_map(|tool| parked(c, tool).values()) {
+        if let Some(n) = p.as_dict().and_then(|d| d.str("node")) {
+            want.insert(n.to_string());
         }
-        for p in parked(c, tool).values() {
-            if let Some(n) = p.as_dict().and_then(|d| d.str("node")) {
-                want.insert(n.to_string());
-            }
-        }
-        want.extend(policy_map(tool, Some(c)).values().iter().map(|n| n.py_str()));
-    }
-    want.insert(policy_install_node());
-    if let Some(n) = sect(c, "local").str("udp") {
-        want.insert(n.to_string());
     }
     let mut idle: Vec<String> = list.strs().iter().map(|n| n.to_string()).filter(|n| !want.contains(n)).collect();
     if !idle.is_empty() {
@@ -901,17 +890,7 @@ pub fn nodes_prune(c: &Dict) -> Vec<String> {
     if gone.is_empty() || !unreadable_grants().is_empty() || unreadable(&CORE_NODES) || unreadable(&CORE_CUSTOM) {
         return Vec::new();
     }
-    let rest: Vec<V> = list.items().into_iter().filter(|n| !n.as_str().is_some_and(|s| gone.iter().any(|g| g == s))).collect();
-    c.set("nodes", List::from_vec(rest));
-    let ids = node_ids(c).copy();
-    for n in &gone {
-        ids.pop(n);
-    }
-    if ids.is_empty() {
-        c.pop("node_ids");
-    } else {
-        c.set("node_ids", ids);
-    }
+    nodes_remove(c, &gone);
     for n in &gone {
         notice(
             "nodes_pruned",
@@ -920,6 +899,40 @@ pub fn nodes_prune(c: &Dict) -> Vec<String> {
         );
     }
     gone
+}
+
+/// 有谁要的节点：各工具账号表里的账号（第三方 API 账号也算）走的、Team 的配置给这台设备的账号（这台机器上删掉过的也算）要的、
+/// Team 的配置指定的安装节点、本机 UDP 走的。table_of 给出一个工具的账号表：有账号表文件却给不出来的，说不准谁在用，是 None
+pub fn nodes_wanted(c: &Dict, table_of: impl Fn(&Tool) -> Option<Dict>) -> Option<HashSet<String>> {
+    let mut want: HashSet<String> = HashSet::new();
+    for tool in tools() {
+        match table_of(tool) {
+            Some(table) => want.extend(table.values().iter().map(|v| node_of(v).to_string())),
+            None if path::exists(&tool.table) => return None,
+            None => {}
+        }
+        want.extend(policy_map(tool, Some(c)).values().iter().map(|n| n.py_str()));
+    }
+    want.insert(policy_install_node());
+    if let Some(n) = sect(c, "local").str("udp") {
+        want.insert(n.to_string());
+    }
+    Some(want)
+}
+
+/// 从可选节点里去掉这几个，记下的摘要一起删
+pub fn nodes_remove(c: &Dict, gone: &[String]) {
+    let rest: Vec<V> = nodes_or_empty(c).into_iter().filter(|n| !n.as_str().is_some_and(|s| gone.iter().any(|g| g == s))).collect();
+    c.set("nodes", rest);
+    let ids = node_ids(c).copy();
+    for n in gone {
+        ids.pop(n);
+    }
+    if ids.is_empty() {
+        c.pop("node_ids");
+    } else {
+        c.set("node_ids", ids);
+    }
 }
 
 /// 没配置路由器、在外面会走内置代理的机器：节点的定义都在 cca 手里（自定义节点、以前从路由器拷来的、Team 的配置带的），

@@ -96,6 +96,15 @@ func teamFixtureTests() {
         check("team devices：Team 的编号和名字、配置里的账号（照工具、别名排）和别名、带着定义的节点", doc.team == teamA && doc.name == "书房组"
               && doc.accountList.map(\.spec) == ["claude:grace@example.com", "claude:carol@example.com", "codex:frank@example.com"]
               && doc.accountList.map(\.alias) == ["team-1", "卡罗尔", "team-1"] && doc.accountList.first?.node == "US-C" && doc.nodes == ["US-A", "US-C"])
+        let grace = doc.accountList[0], mac = ["HK-A", "US-A", "", "US-B"]
+        var own = grace, bare = doc
+        own.node = "HK-B"
+        bare.nodes = []
+        check("换节点能选哪些：现在的节点 Team 带着定义，只列 Team 的（这台 Mac 上多出来的不列）；没带定义的（靠各台设备自己的节点），接上这台 Mac 有的和现在的那个",
+              doc.nodeChoices(for: grace, local: mac) == ["US-A", "US-C"]
+              && doc.nodeChoices(for: own, local: mac) == ["US-A", "US-C", "HK-A", "US-B", "HK-B"]
+              && bare.nodeChoices(for: grace, local: mac) == ["HK-A", "US-A", "US-B", "US-C"]
+              && bare.nodeChoices(for: grace, local: []) == ["US-C"])
         let d = doc.devices
         check("team devices：这台在前；设备编号、管理员起的名字、它在服务器上的名字；别名锁定着", d.count == 6 && d[0].me && d[0].id == "0a1b2c3d4e5f6071"
               && d[1].label == "小王的 MacBook" && d[1].name == "wang-mbp" && d[2].name == nil && doc.aliasLock == true)

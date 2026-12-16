@@ -962,6 +962,18 @@ node_rn() { sed -i '' "s/{name: $1, type: ss, server: $2,/{name: $3, type: ss, s
 ok "选可选节点时记下了各节点的地址摘要（config.json 里只有摘要，没有服务器地址）" 'cfgok "sorted(c[\"node_ids\"]) == [\"US-A\", \"US-B\", \"US-C\", \"US-D\"] and len(set(c[\"node_ids\"].values())) == 4" && ! grep -q "192.0.2.2" "$H/.cca/config.json"'
 out=$(run cca router nodes 2>&1)
 ok "cca router nodes：只列名字" 'printf "%s" "$out" | grep -qx US-A && printf "%s" "$out" | grep -qx HK-A && ! printf "%s" "$out" | grep -q "192.0.2"'
+# 路由器上删掉了的节点、没有账号在用（收起来的账号记着的也算没有）：同步时从可选节点里去掉，说一次。有账号在用的也找不到时先不去掉
+# （多半是路由器临时换了一份配置），给它选了代替的节点再去掉。几个提问都经 CCA_TTY；测完还原路由器和账号表
+sed -i '' -e '/{name: US-C,/d' -e '/{name: US-D,/d' "$SRC"; oc_restart
+edit_table 'j["parked"] = {"old-1": {"key": "old@example.com", "node": "US-D", "team": "x"}}' "$H/.cca/config.json"; n0=$(reloads)
+out=$(run cca router sync 2>&1); rc=$?; out2=$(run cca router sync 2>&1)
+ok "路由器上删掉的节点、没有账号在用：同步时从可选节点里去掉（记下的摘要一起删），合成一句说；路由器那头不再逐个说没有它们，不用重载；再同步不再提" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "• 路由器上已经没有节点 US-C、US-D，也没有账号在用：已从可选节点里去掉" && ! printf "%s" "$out" | grep -q "路由器上没有节点" && cfgok "c[\"nodes\"] == [\"US-A\", \"US-B\"] and sorted(c[\"node_ids\"]) == [\"US-A\", \"US-B\"]" && [ "$(reloads)" = "$n0" ] && [ "$(sel CCA-1)" = US-A ] && ! printf "%s" "$out2" | grep -q "US-C\|US-D"'
+sed -i '' -e '/{name: US-A,/d' -e '/{name: US-B,/d' "$SRC"; oc_restart
+out=$(run cca router sync 2>&1 </dev/null)
+ok "账号在用的节点路由器上也找不到了、非交互：可选节点一个都不去掉" 'printf "%s" "$out" | grep -q "路由器上找不到节点「US-A」了" && ! printf "%s" "$out" | grep -q "已从可选节点里去掉" && cfgok "c[\"nodes\"] == [\"US-A\", \"US-B\"]"'
+out=$(run CCA_TTY="$(ans 1 y)" cca router sync 2>&1); rc=$?
+ok "给它选了代替的节点（HK-A）：没人用的 US-B 这时去掉，这次同步就不再说没有它" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "• 路由器上已经没有节点 US-B，也没有账号在用" && ! printf "%s" "$out" | grep -q "路由器上没有节点" && cfgok "c[\"nodes\"] == [\"HK-A\"]" && tblok "t[\"alice@example.com\"] == \"HK-A\"" && [ "$(sel CCA-1)" = HK-A ]'
+rm -rf "$R"; cp -R "$T/router.snap" "$R"; cp "$T/config.snap" "$H/.cca/config.json"; cp "$T/accounts.snap" "$H/.cca/accounts.json"
 node_rn US-A 192.0.2.1 US-A2 192.0.2.1; oc_restart
 ok "（前提）OpenClash 重启后找不到 US-A：CCA-1 只能 REJECT" '[ "$(sel CCA-1)" = REJECT ] && grep -q "路由器上没有节点「US-A」" "$R/tmp/cca-router.log"'
 n0=$(reloads)
@@ -5628,6 +5640,12 @@ edit_table 'j["alice@example.com"] = "'"$cf1"'"'
 n0=$(creloads); run cca @alice --version >/dev/null 2>&1; rc=$?
 ok "在家、内置代理在跑，账号换了节点：同步路由器时内置代理的槽位也经控制接口切过去，不重新加载" '[ $rc -eq 3 ] && [ "$(csel CCA-1)" = "$cf1" ] && [ "$(creloads)" = "$n0" ] && [ "$(sel CCA-1)" = "$cf1" ]'
 edit_table 'j["alice@example.com"] = "'"$cf0"'"'; run cca @alice --version >/dev/null 2>&1
+# 同步路由器时从可选节点里去掉了路由器上没有的（nodes_gone）：端口池的结构变了，在跑的内核这时就跟上。US-Z 先让端口池带上（cca local setup
+# 照现在的可选节点重新加载一次），路由器上没有它
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c['nodes'].append('US-Z')"; run CCA_TTY="$(ans)" cca local setup >/dev/null 2>&1
+ok "（前提）可选节点里有路由器上没有的 US-Z，内置代理的端口池带着它、是同步好的" 'gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\" and \"US-Z\" in d[\"config\"][\"nodes\"]"'
+n0=$(creloads); out=$(run cca router sync 2>&1 </dev/null); rc=$?
+ok "在家、内置代理在跑，同步路由器时去掉了路由器上没有的可选节点：内置代理跟着重新加载一次，_gui state 的本机端口池还是同步好的（不说本机的端口还没更新）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "• 路由器上已经没有节点 US-Z，也没有账号在用" && [ "$(creloads)" = $((n0 + 1)) ] && gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\" and \"US-Z\" not in d[\"config\"][\"nodes\"]"'
 # 内核由界面 App 起（cca _core run）：照刚写好的配置起，记下端口池已同步（不然 App 刚起好内核时分流页也说本机的端口还没更新）
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c['local']['applied'] = 'stale'"
 core_stop; n0=$(creloads)
@@ -6165,7 +6183,12 @@ mkdir -p "$H/Library/Caches/local.cca.app/runs" "$H/Library/Saved Application St
 : > "$H/.local/bin/keepme"; printf 'export FOO=1\n\n# cca（Claude Code 多账号）\nexport PATH="$HOME/.local/bin:$PATH"\n' > "$H/.zshrc"; cp "$H/.zshrc" "$T/zshrc.before"
 # Claude App 里的会话记下账号（cca cost hook on）：共享的 ~/.claude/settings.json 里 cca 加的 hook 卸载时去掉（cca 不在了它什么也不做）
 run CCA_GRANT=cost_hook cca cost hook on >/dev/null 2>&1; cp "$H/.claude/settings.json" "$T/settings.un.before"
+# 收起来的账号（Team 不再给的，登录留着）：它走的节点路由器上删掉以后可选节点里也没有了（nodes_gone），卸载时照样放回账号表、退出登录
+un_old="old-example-com-$(printf %s old@example.com | shasum | cut -c1-6)"; mkdir -p "$H/.cca/accounts/$un_old/claude"
+un_svc=$(run "$HELPER_BIN" keychain old@example.com); mkdir -p "$T/keychain/$un_svc"; echo cred-old > "$T/keychain/$un_svc/u"
+"$TESTBIN" edit "c=$H/.cca/config.json" "c['parked']={'$un_old': {'key': 'old@example.com', 'node': 'US-Z', 'team': 'x'}}"
 out=$(run TMPDIR="$un_cache" CCA_GUI_OS=15 CCA_TTY="$(ans uninstall)" cca uninstall 2>&1); rc=$?
+ok "restore：收起来的账号也退出登录、从钥匙串删掉登录凭证（它走的节点已经不在可选节点里也一样）" '[ -n "$un_svc" ] && [ ! -e "$T/keychain/$un_svc" ] && printf "%s" "$out" | grep -q "已退出账号 old@example.com"'
 ok "restore：端口池、钩子、cron、文件、公钥全部清掉，覆写脚本逐字节一致" '[ $rc -eq 0 ] && [ "$(nl_)" = 0 ] && ! ls "$R"/sel/CCA-* >/dev/null 2>&1 && cmp -s pristine_overwrite.sh "$R/etc/openclash/custom/openclash_custom_overwrite.sh" && [ ! -e "$R/etc/cca" ] && ! grep -q cca "$R/etc/crontabs/root" && [ "$(cat "$R/etc/sysupgrade.conf")" = "/root/.ssh/" ] && ! grep -qF "$K" "$R/root/.ssh/authorized_keys"'
 ok "restore：启动器和图形界面 App 全部删掉（确认清单里说了会删 App）" '[ -z "$(ls "$H/Applications" 2>/dev/null)" ] && printf "%s" "$out" | grep -q "还有图形界面 $GA"'
 ok "restore：确认清单里说了、去掉了 cca cost hook 加在 ~/.claude/settings.json 里的 hook，说了一句" 'grep -qF "_session-start --desktop" "$T/settings.un.before" && ! grep -qF "_session-start --desktop" "$H/.claude/settings.json" && printf "%s" "$out" | grep -qF "去掉 cca cost hook 加的那条 hook" && printf "%s" "$out" | grep -qF "已去掉 ~/.claude/settings.json 里 cca 加的 hook"'

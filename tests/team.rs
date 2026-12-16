@@ -55,6 +55,7 @@ pub const MODULE: Module = Module {
         case!(login_passwords),
         case!(nodes),
         case!(nodes_prune),
+        case!(nodes_gone),
         case!(nodes_track),
         case!(spec_admin),
         case!(records_lost_and_move),
@@ -3121,6 +3122,127 @@ fn nodes_prune(t: &mut Ctx) {
     fsx::write(&doc_path, &good);
     assert_eq!(team_apply(&m), gone("HK-Z"));
     assert_eq!(nodes(&m), list!["US-A", "US-E"]);
+}
+
+/// 配置了路由器的设备上，可选节点里路由器上已经没有、也没有谁要的，同步路由器时（nodes-follow）自动去掉，合成一句说，记下的摘要一起删：
+/// 留着在哪儿都选不了，每次同步路由器还要逐个说一遍「路由器上没有节点」。收起来的账号记着的也去掉：再给回来时 Team 的配置带着那个节点的
+/// 定义，照样加得回来。有账号用的、Team 的配置要的、本机 UDP 走的、自定义节点、路由器上有这个名字的策略组都留着；拿不准、去掉就一个
+/// 不剩时不动
+fn nodes_gone(t: &mut Ctx) {
+    let fx = fx(t);
+    let (admin, tid, _root, _srv, _url, _pin) = fx.new_team();
+    let tid = tid.as_str();
+    load(&admin, tid);
+    let m = fx.device("m");
+    // 路由器上有 names 这几个节点（地址照 node：最后一个字母不同的不是同一个）、一个策略组 OpenAi 时的节点列表（bash 的 router_node_list：cca-router.sh nodes 的输出过一遍 nodes-fill）
+    let router = |names: &[&str]| {
+        let row = |n: &&str| format!("P\t{n}\tsocks5\t192.0.2.10\t{}\t\n", node(n)["port"]);
+        m.ok_with(&["nodes-fill"], &format!("{}G\tOpenAi\tselect\n", names.iter().map(row).collect::<String>()), &[])
+    };
+    // 同步路由器时先跑的那一步：(stdout, stderr)
+    let follow = |names: &[&str]| {
+        let r = m.run_with(&["nodes-follow"], &router(names), &[]);
+        assert_eq!(r.code, 0, "{}", r.err);
+        (r.out, r.err)
+    };
+    let quiet = (String::new(), String::new());
+    // 去掉了这几个：一个一行 D（bash 照它让内置代理的端口池跟上），合成一句说
+    let gone = |names: &[&str]| {
+        (
+            names.iter().map(|n| format!("D\t{n}\n")).collect::<String>(),
+            format!(
+                "• 路由器上已经没有节点 {}，也没有账号在用：已从可选节点里去掉（要再用，在路由器上加回来后运行 cca router setup 选上）\n",
+                names.join("、")
+            ),
+        )
+    };
+    let nodes = || m.config()["nodes"].clone();
+    let set_nodes = |v: Value| {
+        m.config_edit(|c| {
+            c.insert("nodes", v);
+        })
+    };
+    let alice = |node: &str| put(m.cca.join("accounts.json"), &obj! { "alice@example.com" => node });
+    // 还没加入 Team：US-B 只有收起来的 bob 记着，US-C 没人用过；OpenAi 是路由器上的策略组，路由器认得，不说它没有
+    alice("US-A");
+    m.config_edit(|c| {
+        c.insert("router", obj! { "host" => "192.0.2.10" });
+        c.insert("nodes", list!["US-A", "US-B", "OpenAi", "US-C"]);
+        c.insert("node_ids", obj! { "US-A" => "fp-a", "US-B" => "fp-b", "US-C" => "fp-c" });
+        c.insert("parked", obj! { "bob-1" => obj! { "key" => "bob@example.com", "node" => "US-B", "team" => tid } });
+    });
+    assert_eq!(follow(&["US-A", "HK-Z"]), gone(&["US-B", "US-C"]));
+    assert_eq!(
+        list![nodes(), key_list(&m.config()["node_ids"])],
+        list![list!["US-A", "OpenAi"], list!["US-A"]],
+        "记下的摘要一起删"
+    );
+    assert_eq!(follow(&["US-A", "HK-Z"]), quiet, "去掉了就不再说");
+    // 有账号在用的节点也找不到：多半是路由器临时换了一份配置，一个都不去掉（换回来就都在），只问 alice 用的那个（L）
+    set_nodes(list!["US-A", "US-B", "US-C"]);
+    let (out, err) = follow(&["HK-Z"]);
+    assert!(out.starts_with("L\tUS-A\t") && out.lines().count() == 1 && err.is_empty(), "{out}{err}");
+    assert_eq!(nodes(), list!["US-A", "US-B", "US-C"]);
+    assert_eq!(follow(&["US-A", "US-B", "US-C"]), quiet);
+    assert_eq!(nodes(), list!["US-A", "US-B", "US-C"]);
+    // 给它选了代替的节点：用着的都找得到了，没人用的这时去掉（这次同步就不再说它们）
+    let r = m.run_with(&["nodes-rename", "US-A", "HK-Z"], &router(&["HK-Z"]), &[]);
+    assert_eq!((r.code, r.out, r.err), (0, String::new(), gone(&["US-B", "US-C"]).1));
+    assert_eq!(list![nodes(), &table(&m)["alice@example.com"]], list![list!["HK-Z"], "HK-Z"]);
+    // 去掉就一个不剩：不动（一个可选节点都没有时，Team 的账号加不进来）
+    put(m.cca.join("accounts.json"), &obj! {});
+    set_nodes(list!["US-B", "US-C"]);
+    assert_eq!((follow(&["HK-Z"]), nodes()), (quiet.clone(), list!["US-B", "US-C"]));
+    // 本机 UDP 走的、自定义节点不动；别的工具的账号表、这台的账号表读不出来时（说不准谁在用）一个都不动
+    alice("US-A");
+    fs::create_dir_all(m.cca.join("core")).expect("建 core/");
+    put(m.cca.join("core/custom-nodes.json"), &obj! { "proxies" => list![node("MY-1")] });
+    m.config_edit(|c| {
+        c.insert("nodes", list!["US-A", "US-B", "MY-1", "US-C"]);
+        c.insert("local", obj! { "udp" => "US-B" });
+    });
+    for f in ["codex.json", "accounts.json"] {
+        let p = m.cca.join(f);
+        let before = p.exists().then(|| fsx::read_text(&p));
+        fsx::write(&p, "{");
+        assert_eq!((follow(&["US-A"]), nodes()), (quiet.clone(), list!["US-A", "US-B", "MY-1", "US-C"]), "{f} 读不出来");
+        match before {
+            Some(text) => fsx::write(&p, &text),
+            None => fs::remove_file(&p).unwrap_or_else(|e| panic!("删 {f}：{e}")),
+        }
+    }
+    assert_eq!((follow(&["US-A"]), nodes()), (gone(&["US-C"]), list!["US-A", "US-B", "MY-1"]));
+    // 加入 Team：给了 alice（US-A）和 bob（US-B，经 US-C 连出去）。Team 的配置带着定义的，路由器上还没有也不算没有（同步时写进去）
+    m.config_edit(|c| {
+        c.insert("nodes", list!["US-A"]);
+        c.remove("local");
+        c.remove("parked");
+    });
+    let (link, _) = invite(&admin, tid, "m", &["--accounts", "claude:alice@example.com,claude:bob@example.com"]);
+    lines_in(&m, &["team-join"], &link);
+    team_apply(&m);
+    assert_eq!((follow(&["US-A"]), nodes()), (quiet.clone(), list!["US-A", "US-B"]));
+    let bob = |m: &Device| table(m).obj().keys().find(|k| k.contains("bob@example.com")).map(|k| k.to_string());
+    let key = bob(&m).expect("Team 给的 bob 加进来了");
+    // Team 不再给 bob：移出了账号列表（记着走 US-B），这台设备的配置也不再带 US-B。路由器上没有它，去掉
+    lines(&admin, &["team-grant", tid, "m", "-claude:bob@example.com"]);
+    assert_eq!(sync_fields(&m)[2], "ok");
+    assert_in("已从账号列表中移除", &team_apply(&m));
+    assert_eq!(nodes(), list!["US-A", "US-B"], "（前提）对账时不去掉：要看路由器上有没有");
+    // Team 的配置一时读不出来：说不准它要什么，不动
+    let doc_path = tdir(&m, tid).join("doc.json");
+    let good = fsx::read_text(&doc_path);
+    fsx::write(&doc_path, "{");
+    assert_eq!((follow(&["US-A"]), nodes()), (quiet.clone(), list!["US-A", "US-B"]));
+    fsx::write(&doc_path, &good);
+    assert_eq!((follow(&["US-A"]), nodes()), (gone(&["US-B"]), list!["US-A"]));
+    // 再给回来：节点和账号都加回来，还是原来的键（同一个账号目录，不用重新登录）
+    lines(&admin, &["team-grant", tid, "m", "+claude:bob@example.com"]);
+    assert_eq!(sync_fields(&m)[2], "ok");
+    team_apply(&m);
+    assert_eq!((nodes(), bob(&m)), (list!["US-A", "US-B"], Some(key.clone())));
+    assert_eq!(table(&m)[key.as_str()], Value::from("US-B"));
+    assert_eq!((follow(&["US-A"]), nodes()), (quiet, list!["US-A", "US-B"]));
 }
 
 /// 没有路由器、走内置代理的设备上，可选节点记下的摘要跟着这台机器现在的节点定义（nodes_track，和同步路由器时的 nodes_record

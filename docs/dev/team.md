@@ -219,7 +219,8 @@ Claude 账号的那一项设备上不算；3.8.0 以前的版本不认它（单�
   （账号表里写的是 …，已改回）」）；`cca add` 加一个配置里有的邮箱时不问节点（`py policy-node`）。这台设备自己的账号（配置里没有的）不动。
   配置要的节点还不在可选节点里、定义在 Team 的配置里的，先加进可选节点（`policy_nodes_fill`，事件 `nodes_filled`，见 fill.md）。反过来，没有路由器、
   走内置代理的设备上，Team 不再带着定义、也没有谁要的节点（用它的账号删了、换了节点）对完账从可选节点里去掉（3.8.8 起，`nodes_prune`，事件
-  `nodes_pruned`，见 local-proxy.md「没有定义的节点」）：收起来的账号、Team 给这台设备的账号要的照样留着。
+  `nodes_pruned`，见 local-proxy.md「没有定义的节点」）：收起来的账号、Team 给这台设备的账号要的照样留着。有路由器的设备上看路由器：路由器上也没有了的，
+  同步路由器时去掉（`nodes_gone`，见 router.md「路由器上删掉了的节点」）。
 - **别名**（3.5.3-beta.5 起）：`alias_candidates(工具)` 是合起来的这个工具的 [(邮箱, [(别名, 哪个 Team 给的、这台设备是不是它的管理员、锁定了没有)…])]
   （照加入的先后；Team 的配置里有 `tool_aliases` 时照它里面这个工具的，没有时照 `aliases`；不合规的别名不算）。一个邮箱在几个 Team 里都有别名时用哪个照
   `alias_pick`：先加入的那个，这台设备上「恢复默认别名」选过的（下面）优先，先加入的那个锁定了别名时总是它。管理员那边每个账号都有别名（见下面
@@ -736,7 +737,7 @@ App 里（`macos/Sources/CcaKit/Protocol/Team.swift`、`AppModel` 的「Team」�
   每台设备的「账号」菜单（全部 / 逐个勾：`cca team grant`；全部都给
   的设备去掉一个 = `none` 加上剩下的）、「改名…」（这一行下面开一个输入框，`AppModel.teamRename`；名字没变不发命令，没改成时输入框留着：
   `cca team rename`）、移除 / 撤回邀请（`cca team revoke`，先问同意）、发邀请（起名字、勾账号，链接进剪贴板）、各个账号走
-  哪个节点（`cca team map`；能选的是这个 Team 带着定义的节点加上这台设备上有的）、各个账号的「改别名…」（账号那一行下面开输入框，`AppModel.teamAlias`，
+  哪个节点（`cca team map`；能选哪些是 `TeamDevicesDoc.nodeChoices`：现在的节点这个 Team 带着定义时只列它带的，免得选到别的设备上没有、或者 Team 已经去掉的；没带定义、靠各台设备自己的节点的，再加上这台设备上有的）、各个账号的「改别名…」（账号那一行下面开输入框，`AppModel.teamAlias`，
   按 `工具:邮箱` 改：`cca team alias`，只改这个工具里的；别名没变不发命令）、账号那一块标题右边的「锁定别名」开关（`cca team alias Team --lock`
   / `--unlock`）、账号下面的「信任的转发中转」（`TeamForwardersBlock`：有 `mail_forwarders`，这个 Team 有邮箱助手管得着的账号（`teamMailAccounts`：有 `hello.mail_code` 时是三种工具的，按邮箱去重；没有时只有 Claude 的）或者已经设了名单时才放；
   「修改…」在下面开输入框（`AppModel.teamForwarders`，先填着现在的名单），空格、逗号、顿号隔开的几个域名各是一个参数：`cca team forwarder`，

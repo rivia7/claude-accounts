@@ -158,6 +158,16 @@ struct TeamDevicesDoc: CcaDocument, Equatable {
         }
             .sorted(by: TeamAccount.listOrder)
     }
+
+    /// 给一个账号换节点时能选哪些；local 是这台 Mac 的可选节点。账号现在走的节点 Team 带着定义（`nodes`）：只列 Team 的。这台 Mac 自己的
+    /// 不列：别的设备不一定有，选了它，没有它的设备上这个工具的账号表就校验不过、一个账号都启动不了；Team 已经去掉的节点也会混进来。
+    /// 没带定义的（Team 不带节点，`cca team import --mine` 放进来的账号也是：靠各台设备自己的节点）：Team 的、这台 Mac 有的，加上现在写着的
+    /// 那个（免得选单里没有它）。去重，保持先后
+    func nodeChoices(for account: TeamAccount, local: [String]) -> [String] {
+        var seen = Set<String>()
+        let all = nodes.contains(account.node) ? nodes : nodes + local + [account.node]
+        return all.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
 }
 
 /// Team 的配置里的一个账号

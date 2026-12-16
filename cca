@@ -2130,8 +2130,8 @@ router_node_list() {   # 路由器上的节点（P<TAB>名字<TAB>类型<TAB>服
 	printf '%s\n' "$out" | py nodes-fill
 }
 nodes_follow() {   # 路由器上的节点改了名：按服务器地址认出来，可选节点和各工具的账号表跟着改；认不出、又有账号在用的，
-	                # 交互时让用户从路由器上的节点里选一个代替。有改动返回 0
-	local list out kind old who changed=1 i
+	                # 交互时让用户从路由器上的节点里选一个代替；没有谁要的从可选节点里去掉（辅助程序说一句）。改了名、换了节点返回 0
+	local list out kind old who changed=1 gone="" i
 	local -a lost=() users=()
 	router_ready || return 1
 	list=$(router_node_list 2>/dev/null) || return 1
@@ -2140,12 +2140,15 @@ nodes_follow() {   # 路由器上的节点改了名：按服务器地址认出�
 		case "$kind" in
 			R) changed=0 ;;
 			L) lost[${#lost[@]}]="$old"; users[${#users[@]}]="$who" ;;
+			D) gone=1 ;;
 		esac
 	done <<< "$out"
 	# 认不出的到循环外面再问：循环里 fd 0 是 here-string，interactive 会把真实的终端也当成非交互
 	for ((i = 0; i < ${#lost[@]}; i++)); do
 		node_replace "$list" "${lost[i]}" "${users[i]}" && changed=0
 	done
+	# 可选节点变了，内置代理的端口池也旧了：内核在跑就马上跟上（router_sync_soon 是先跟上、再到这里的，不补这一次要等到下次启动账号）
+	if [ $changed -eq 0 ] || [ -n "$gone" ]; then core_follow; fi
 	return $changed
 }
 node_replace() {   # node_replace 节点列表 旧节点 用它的账号：旧节点在路由器上找不到了（也认不出改成了哪个），交互时选一个代替
