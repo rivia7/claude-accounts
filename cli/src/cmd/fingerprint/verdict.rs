@@ -273,7 +273,7 @@ mod tests {
         use crate::core::tool::{agy, claude, codex};
         let req = |tool: &Tool, k| targets(k).map(|t| request_model(tool, t.series));
         assert_eq!(req(claude(), Kind::Claude), [Some("fable".into()), Some("opus".into())]);
-        assert_eq!(req(codex(), Kind::Codex), [Some("gpt-6.2-astra".into()), Some("gpt-6.2-sol".into())]);
+        assert_eq!(req(codex(), Kind::Codex), [Some("gpt-6.3-astra".into()), Some("gpt-6.2-sol".into())]);
         assert_eq!(req(agy(), Kind::Agy), [Some("gemini-4-carbon".into()), Some("gemini-4-neon".into())]);
     }
 

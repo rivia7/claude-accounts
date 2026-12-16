@@ -380,8 +380,18 @@ pub static TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
             has_api: true,
             has_usage: true,
             has_cost: true,
-            // Codex 0.173 的模型表里列出来的（照它的先后）；/model 里看得到的都能写
-            models: &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"],
+            // Codex 0.178 的模型表里列出来的 GPT-6 以来的（照它的先后，2026-12-16）；/model 里看得到的都能写。模型检测要每个系列
+            // 排在最前面的那个（verdict.rs 的 request_model）：加了一个系列的新版本，检测就改成查它
+            models: &[
+                "gpt-6.3-astra",
+                "gpt-6.2-astra",
+                "gpt-6.2-sol",
+                "gpt-6.1-terra",
+                "gpt-6.1-sol",
+                "gpt-6-astra",
+                "gpt-6-sol",
+                "gpt-6-luna",
+            ],
             efforts: EFFORTS,
             has_fast: true,
         },

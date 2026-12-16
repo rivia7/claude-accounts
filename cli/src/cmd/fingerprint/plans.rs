@@ -32,8 +32,8 @@ const PLANS: &[(Kind, &str, Access, Access)] = &[
     (Kind::Claude, "max", Included, Included),
     (Kind::Claude, "team premium", Included, Included),
     (Kind::Claude, "ultra", Included, Included),
-    // GPT-6.2 Astra、Sol（learn.chatgpt.com 的 pricing、models）：Plus、Pro、Business、Enterprise、Edu 有（Enterprise、Edu 要管理员开：照常检测），
-    // Free、Go 只有 GPT-6 Luna
+    // GPT-6.3 Astra、GPT-6.2 Sol（learn.chatgpt.com 的 pricing、models，2026-12-16）：Plus、Pro、Business、Enterprise、Edu 有
+    // （Enterprise、Edu 要管理员开：照常检测），Free、Go 只有 GPT-6 Luna
     (Kind::Codex, "free", No, No),
     (Kind::Codex, "go", No, No),
     (Kind::Codex, "plus", Included, Included),

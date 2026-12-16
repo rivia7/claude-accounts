@@ -8,7 +8,7 @@
 //! - 假 claude / codex / agy 的检测会话（一道题一个交互会话）：`fp-claude 配置目录 参数…`、`fp-codex CODEX_HOME 参数…`，agy 的在
 //!   fake-agy 里认出 `--prompt-interactive=` 再交给 [`agy`]。像真的工具一样把题目和回复写进各自的会话记录，然后像交互的会话一样
 //!   开着，等 cca 按 Ctrl+C（60 秒没人按也退出）。回什么看 `$CCA_T/fp_map`，一行一条：`账号 要的模型 怎么回`（账号是 CCA_ACCOUNT，
-//!   `*` 是任何账号；先找这个账号的，再找 `*` 的；要的模型是 cca 给工具的那个：fable、gpt-6.2-astra、gemini-4-carbon……）。
+//!   `*` 是任何账号；先找这个账号的，再找 `*` 的；要的模型是 cca 给工具的那个：fable、gpt-6.3-astra、gemini-4-carbon……）。
 //!   怎么回是空格隔开的几项：`like=参考库里的模型`（回复像它；默认是名字里带着要的模型的那一个）、`served=模型`（会话记录里记的
 //!   模型；默认是要的那个的全名）、`tools`（回复前用了工具）、`sorted`（数排过序：不像模型直接写的）、`short`（只写 50 个数）、
 //!   `rows`（一行 20 个数、每行开头标着「RowN:」：lm-detector 的解析遇到字母就断开，这样的回复它不要；`rows=N` 是这个账号、

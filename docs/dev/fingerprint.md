@@ -90,7 +90,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
   - 起之前同步账号的 `.claude.json`，顺带记上信任工作目录。
 - **Codex**
   - 参数：
-    - `-m` 模型表里这个系列最新的那个，`model_reasoning_effort=low`。
+    - `-m` 模型表（`Tool.models`）里这个系列排在最前面的那个，`model_reasoning_effort=low`。2026-12-16 起 Astra 要 `gpt-6.3-astra`（以前是 `gpt-6.2-astra`），Sol 要 `gpt-6.2-sol`。
     - `model_instructions_file`：用 `~/.cca/fingerprint/system.md` 换掉它自己的说明。
     - 工作目录事先信任：`-c projects={"<工作目录>"={trust_level="trusted"}}`（`guard.rs` 的 `trust_arg`）。原来写成 `projects."<工作目录>".trust_level=…`，Codex 0.175.0 的 `-c` 按点拆键、不管引号，遇到路径里的点（`~/.cca`）报 unknown configuration field、退出，出不了题（2026-12-09 改）。
     - 关掉这一版认得的工具（`CODEX_OFF`，照 `codex features list`）和几段说明（`CODEX_CONFIG`）；题目不记进 `history.jsonl`。
@@ -110,7 +110,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 `plans.rs`。最高一档的套餐（`plan_tier` 是 `premium`：Claude 的 Ultra、ChatGPT 的 Pro 500、Gemini 的 Ultra）照常检测。别的套餐，官方文档说不含、或者要另外付费的那个模型不检测：问了只会是「要另外付费」「用不了这个模型」，白占排队的时间，要另外付费的还可能真的扣钱（Claude Code 在 Pro 上要 Fable 会弹「Fable now runs on usage credits」的框）。
 
-2026-12-06 照官方文档查的（✓ 含在套餐的额度里，付费：要另外付费，✗ 没有）：
+2026-12-06 照官方文档查的（✓ 含在套餐的额度里，付费：要另外付费，✗ 没有；ChatGPT 那一张 2026-12-16 又对过一遍：GPT-6.3 Astra 和以前的 GPT-6.2 Astra 是同几种套餐）：
 
 | Claude | Fable 5.2 | Opus 5.5 |
 |---|---|---|
@@ -120,7 +120,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 | Ultra | ✓ | ✓ |
 | Enterprise、Edu | 看席位、看管理员开没开：照常检测 | 照常检测 |
 
-| ChatGPT | GPT-6.2 Astra | GPT-6.2 Sol |
+| ChatGPT | GPT-6.3 Astra | GPT-6.2 Sol |
 |---|---|---|
 | Free、Go | ✗（只有 GPT-6 Luna） | ✗ |
 | Plus、Pro 100 / 200 / 500、Business、Business Premium | ✓ | ✓ |
@@ -135,7 +135,7 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 
 来源（2026-12-06 读的）：
 - Claude：[Claude Fable models on your plan](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan)、[Plans & pricing](https://claude.com/pricing)、[What is the Ultra plan?](https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan)
-- ChatGPT：[Codex pricing](https://learn.chatgpt.com/docs/pricing)（「GPT-6.2 Astra and GPT-6.2 Sol are available on Plus, Pro, Business, Enterprise, and Edu」）、[Models](https://learn.chatgpt.com/docs/models)（「On Free and Go plans, choose GPT-6 Luna」）、[ChatGPT Work and Codex](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex)
+- ChatGPT：[Codex pricing](https://learn.chatgpt.com/docs/pricing)（2026-12-16：「GPT-6.3 Astra and GPT-6.2 Sol are available on Plus, Pro, Business, Enterprise, and Edu in ChatGPT on the web, mobile, and desktop, and in the Codex app and CLI」，12-06 写的是 GPT-6.2 Astra；「As GPT-6.3 Astra rolls out, check the model picker or use `/model` in the Codex CLI to see which models you can use」）、[Models](https://learn.chatgpt.com/docs/models)（「On Free and Go plans, choose GPT-6 Luna」）、[ChatGPT Work and Codex](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex)
 - Gemini：[Choose a model](https://antigravity.google/docs/models/)（「Gemini 4 Neon isn’t available on Free and Plus plans」「Gemini 4 Carbon is included on paid Google AI Pro plans」）、[Plans](https://antigravity.google/docs/plans/)
 
 - 套餐和 `_gui state` 的 `plan`、`plan_tier` 一样取：用量缓存里的套餐，没有就用登录身份里的。Claude 照种类和额度档位认（`claude_plan_parts`、`claude_plan_tier`：显示的叫法是官方给的，改了名也认得）；ChatGPT、Gemini 照 cca 显示的叫法（`CODEX_PLANS`、`AGY_TIERS`），叫法改了表跟着改（单元测试查表里的名字 cca 都认得）。
@@ -442,4 +442,5 @@ cca 照它的 Rust SDK 把打分搬进辅助程序（`cli/src/cmd/fingerprint/` 
 - 真账号上结论准不准。参考库是直接调接口收的，工具的会话多带了它们自己的东西：Claude Code 加了 `--safe-mode` 以后还剩下的、Codex 关不掉的那几段、agy 的整段系统提示。会不会让回复偏开，还没量过。真账号上 Codex、agy 的四个系列都判成了正常（agy 的把握 47%–71%，比 Codex 低）。
 - 套餐表照的是官方文档（「套餐和模型」），跳过的那一步还没在真账号上跑过。12-05 的结果和表对得上：三个 Pro 的 Claude 账号要 Fable 都是「要另外付费」，Max 账号的 Fable 正常（98%，不欠费的 Max 含 Fable；那个欠费的 Max 账号弹的是「要另外付费」）；Free 的 ChatGPT 账号要 Astra、Sol 拿到的是空回复（那时空的也算有效回复，结果是「有效的回答不够」；现在 Free 照套餐表不检测，别的账号遇到空回复说「回复是空的」）。
 - 参考库里有没有工具现在给的那几个版本：没有的话，只能比到同系列的旧版本（版本不细分，照样算正常），也可能认错。
+- Codex 的 Astra 改查 `gpt-6.3-astra`（2026-12-16）以后还没在真账号上跑过。参考库（12-15 下的那一份）里有它；这台 Mac 上三个 ChatGPT 账号的 Codex 模型表里都有它。官方说它还在逐步放开：还没轮到的账号要它，照 `classify` 会记成「账号用不了这个模型」，这样的账号还没见过。
 - 补问、去掉行首标号（2026-12-07）还没在真账号上跑过。反馈里的那一份回复不在这台设备上，测试里是照它说的样子造的（单元测试、假工具的 `rows`）。补问来的回复多半读得出来是照反馈推的（它说是模型一时的写法，不是账号的事）；模型每一道都带标号时不补问，走的是去掉标号的那一路。

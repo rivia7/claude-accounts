@@ -2148,7 +2148,7 @@ server/README.md）。模板只在这台 Mac 上改：App 的「远程会话」�
   "launcher": {"running": true, "templates": 2, "peers": 1},
   "choices": {
     "claude": {"models": ["fable", "opus", "sonnet", "haiku"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
-    "codex": {"models": ["gpt-6.2-sol", "gpt-6.2-astra", "…"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
+    "codex": {"models": ["gpt-6.3-astra", "gpt-6.2-astra", "…"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true},
     "agy": {"models": ["gemini-4-neon", "…"], "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": false}
   }
 }
