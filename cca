@@ -389,10 +389,10 @@ on_linux() {   # 在 Linux 上（服务器）：没有界面 App、钥匙串、�
 proc_args() {   # 进程的命令行（看它是不是自己起的那个）：Linux 读 /proc（busybox 的 ps 不认 -p），macOS 问 ps
 	if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline"; else ps -p "$1" -o command= 2>/dev/null; fi
 }
-kill_kids() {   # kill_kids 进程号…：停掉这些进程的子进程（pkill -P）。没装 procps 的 Linux（Debian、Fedora、Rocky、Amazon Linux 的容器镜像这类最小安装）没有 pkill：读 /proc
+kids_of() {   # kids_of 进程号…：这些进程的子进程号，一行一个（pgrep -P）。没装 procps 的 Linux（Debian、Fedora、Rocky、Amazon Linux 的容器镜像这类最小安装）没有 pgrep：读 /proc
 	local p f s
-	if command -v pkill >/dev/null 2>&1; then
-		for p in "$@"; do pkill -P "$p"; done
+	if command -v pgrep >/dev/null 2>&1; then
+		for p in "$@"; do pgrep -P "$p"; done
 		return 0
 	fi
 	for f in /proc/[0-9]*/stat; do
@@ -400,8 +400,29 @@ kill_kids() {   # kill_kids 进程号…：停掉这些进程的子进程（pkil
 		s=${s##*") "}; s=${s#* }; s=${s%% *}   # 「进程号 (程序名) 状态 父进程号 …」：程序名里可能有空格和括号，从最后一个 ") " 往后数
 		for p in "$@"; do
 			[ "$s" = "$p" ] || continue
-			f=${f%/stat}; kill "${f#/proc/}"; break
+			f=${f%/stat}; printf '%s\n' "${f#/proc/}"; break
 		done
+	done
+	return 0
+}
+pid_alive() {   # pid_alive 进程号：还没退出。只剩僵尸的不算：容器里的 1 号进程不一定收走归到它名下的僵尸，kill -0 照样成功（macOS 上 launchd 马上收）
+	local s
+	kill -0 "$1" 2>/dev/null || return 1
+	[ -r "/proc/$1/stat" ] || return 0
+	{ read -r s < "/proc/$1/stat"; } 2>/dev/null || return 1   # 读的时候刚好退出了
+	s=${s##*") "}
+	[ "${s%% *}" != Z ]
+}
+stop_jobs() {   # stop_jobs 进程号…：停掉这些后台任务连同它们的子进程，等都退出了再回来（一共最多等 5 秒左右）。Ctrl-C、关掉终端以后删任务的
+	# 临时目录前用：只发信号不等的话，还在收尾的子进程（收到 SIGTERM 的 fp-sample 先结束它起的会话、再写结果）会边删边往里写，目录就删不干净。
+	# 先记下子进程、先停它们：任务先停的话，它们的子进程就归到 1 号进程名下，按父进程找不到了
+	local kids p n=0
+	[ $# -gt 0 ] || return 0
+	kids=$(kids_of "$@")
+	[ -z "$kids" ] || kill $kids 2>/dev/null
+	kill "$@" 2>/dev/null
+	for p in $kids "$@"; do
+		while [ "$n" -lt 50 ] && pid_alive "$p"; do sleep 0.1; n=$((n + 1)); done
 	done
 	return 0
 }
@@ -3039,7 +3060,8 @@ remote_login() {   # remote_login 登录命令…（先 child_env；要直接是
 (
 	local dir pid="" rc line i code extra nid
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/cca-login.XXXXXX") || { warn "建不了临时目录，没法登录"; exit 1; }
-	trap '[ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null; rm -rf "$dir"' EXIT
+	# 登录命令和它的子进程（像 claude 经 BROWSER 回调的 cca _browser：往 $dir 里写网址）都退出了再删（stop_jobs）
+	trap '[ -z "$pid" ] || stop_jobs "$pid"; rm -rf "$dir"' EXIT
 	trap 'exit 130' INT TERM HUP
 	CCA_LOGIN_URL_FILE="$dir/url" "$@" </dev/null >"$dir/log" 2>&1 3<&- &
 	pid=$!
@@ -6721,9 +6743,9 @@ cmd_usage() {   # cca [codex] usage [账号…] [--json]（CCA_USAGE_JOBS：最�
 	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
 	usage_route || warn "账号出口未能核实：不发起查询，只显示上次的用量（检查路由器或本机 Clash 的账号端口池）"
 	tmp=$(mktemp -d "$CCA_HOME/usage.XXXXXX") || die "建临时目录失败"
-	# Ctrl-C、关掉终端：后台的查询忽略 SIGINT，要自己停掉它们（连同它们起的辅助程序、curl；claude、codex 的 stdin 一断也就退出了）。
-	# 先停子进程：查询先停的话，它们的子进程就归到 1 号进程名下，按父进程找不到了
-	trap 'kill_kids "${pids[@]}" 2>/dev/null; kill "${pids[@]}" 2>/dev/null; rm -rf "$tmp"; exit 130' INT TERM HUP
+	# Ctrl-C、关掉终端：后台的查询忽略 SIGINT，要自己停掉它们（连同它们起的辅助程序、curl；claude、codex 的 stdin 一断也就退出了），
+	# 等都退出了再删临时目录（stop_jobs）
+	trap 'stop_jobs "${pids[@]}"; rm -rf "$tmp"; exit 130' INT TERM HUP
 	[ -n "$json" ] || info "正在经各账号自己的出口查询用量（${#keys[@]} 个账号）…"
 	for ((i = 0; i < ${#keys[@]}; i++)); do   # 同时查的不超过 CCA_USAGE_JOBS 个
 		eval "$(py env "${keys[i]}")"
@@ -6920,8 +6942,9 @@ cmd_fingerprint() {   # cca [codex|agy] fingerprint [账号…] [--json]：几�
 	fi
 	[ "$go" -eq 0 ] || usage_route || warn "账号出口未能核实：经节点的账号这次不检测（检查路由器或本机 Clash 的账号端口池）"
 	tmp=$(mktemp -d "$CCA_HOME/fingerprint/run.XXXXXX") || die "建临时目录失败"
-	# Ctrl-C、关掉终端：后台的检测忽略 SIGINT，要自己停掉它们（fp-sample 收到 SIGTERM 会结束它起的会话）。先停子进程，同 cmd_usage
-	trap 'kill_kids "${pids[@]}" 2>/dev/null; kill "${pids[@]}" 2>/dev/null; rm -rf "$tmp"; exit 130' INT TERM HUP
+	# Ctrl-C、关掉终端：后台的检测忽略 SIGINT，要自己停掉它们（fp-sample 收到 SIGTERM 会结束它起的会话、再写下结果），等都退出了
+	# 再删临时目录（stop_jobs，同 cmd_usage）
+	trap 'stop_jobs "${pids[@]}"; rm -rf "$tmp"; exit 130' INT TERM HUP
 	if [ -z "$json" ] && [ "$go" -gt 0 ]; then
 		if [ "$go" -gt 1 ]; then info "正在检测模型：${go} 个账号一个一个来，每个要几分钟，中间随机隔一会儿…"
 		else info "正在检测模型（要几分钟）…"; fi

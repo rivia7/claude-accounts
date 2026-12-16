@@ -13,8 +13,9 @@
 //!   模型；默认是要的那个的全名）、`tools`（回复前用了工具）、`sorted`（数排过序：不像模型直接写的）、`short`（只写 50 个数）、
 //!   `rows`（一行 20 个数、每行开头标着「RowN:」：lm-detector 的解析遇到字母就断开，这样的回复它不要；`rows=N` 是这个账号、
 //!   这个模型只有前 N 道这样回，后面的照常：补问来的就用得上了）、
-//!   `hang`（题目收下了，一直不答）、`credits` / `credits=week`（只有假 claude：像 Claude Code 2.1.336 那样题目记下以后问要不要
-//!   换个模型——模型要另外付费（真账号上看到的那个框）/ 这周的额度用完了（程序里的「Credits」框）；终端设成原始模式，收到的键在
+//!   `hang`（题目收下了，一直不答）、`linger`（收到 Ctrl+C 以后还要 1 秒才退：像要收尾一会儿的工具，cca 停检测时得等它退了）、
+//!   `credits` / `credits=week`（只有假 claude：像 Claude Code 2.1.336 那样题目记下以后问要不要换个模型——模型要另外付费
+//!   （真账号上看到的那个框）/ 这周的额度用完了（程序里的「Credits」框）；终端设成原始模式，收到的键在
 //!   fp.log 记 `FP-KEY 键`，cca 一个都不该按）、
 //!   `empty`（只有假 claude、假 codex：说答完了，可是一个字都没有；假 codex 像真账号上 ChatGPT 的 Free 账号那样连模型都不记）、
 //!   `error=说法`（工具记下一个错误；这一项写在最后，后面整行都是说法）。
@@ -207,6 +208,8 @@ struct Plan {
     /// 一行 20 个数、每行开头标着「RowN:」，前面还有一句打算怎么写（lm-detector 的解析遇到字母就断开：哪一段都不够长）
     rows: bool,
     hang: bool,
+    /// 收到 Ctrl+C（SIGINT）以后还要 1 秒才退
+    linger: bool,
     /// 说答完了，可是一个字都没有
     empty: bool,
     /// 弹「Credits」框：空的是模型要另外付费，week 是这周的额度用完了
@@ -250,6 +253,7 @@ fn plan_for(model: &str) -> R<Plan> {
         short: false,
         rows: false,
         hang: false,
+        linger: false,
         empty: false,
         credits: None,
         error: None,
@@ -277,6 +281,7 @@ fn plan_for(model: &str) -> R<Plan> {
                 p.rows = asked_before(&t, model) < first
             }
             None if item == "hang" => p.hang = true,
+            None if item == "linger" => p.linger = true,
             None if item == "empty" => p.empty = true,
             _ => return fail(format!("fp_map：不认识 {item}")),
         }
@@ -384,9 +389,26 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// 像交互的会话一样开着：等 cca 按 Ctrl+C（终端把它变成 SIGINT，默认就结束进程）；60 秒没人按也退出
-fn stay() -> R<i32> {
+static GOT_INT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_int(_sig: libc::c_int) {
+    GOT_INT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 像交互的会话一样开着：等 cca 按 Ctrl+C（终端把它变成 SIGINT，默认就结束进程）；60 秒没人按也退出。linger：收到 SIGINT 以后
+/// 再过 1 秒才退
+fn stay(linger: bool) -> R<i32> {
+    if linger {
+        // SAFETY: 处理函数只往一个原子变量里记一笔
+        unsafe {
+            libc::signal(libc::SIGINT, on_int as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+    }
     for _ in 0..600 {
+        if GOT_INT.load(std::sync::atomic::Ordering::SeqCst) {
+            sleep(1.0);
+            break;
+        }
         sleep(0.1);
     }
     Ok(0)
@@ -443,7 +465,7 @@ pub fn claude(a: &[String]) -> R<i32> {
         lines.push(obj! { "type" => "system", "subtype" => "turn_duration", "durationMs" => 1000, "sessionId" => sid.as_str() });
     }
     put_lines(&file, &lines)?;
-    stay()
+    stay(p.linger)
 }
 
 /// 一行字，像 Claude Code 2.1.336 那样画：词和词之间不写空格，用光标定位（CSI n G）隔开
@@ -596,7 +618,7 @@ pub fn codex(a: &[String]) -> R<i32> {
             q(&id)
         ),
     )?;
-    stay()
+    stay(p.linger)
 }
 
 /// agy 的检测会话（fake-agy 认出 --prompt-interactive= 交过来的）：对话记录
@@ -643,7 +665,7 @@ pub fn agy(g: &str, args: &[String], prompt: &str) -> R<i32> {
         lines.push(reply("DONE", &answer(&p), kit::list![]));
     }
     put_lines(&file, &lines)?;
-    stay()
+    stay(p.linger)
 }
 
 #[cfg(test)]
@@ -670,6 +692,7 @@ mod tests {
             short: false,
             rows: false,
             hang: false,
+            linger: false,
             empty: false,
             credits: None,
             error: None,

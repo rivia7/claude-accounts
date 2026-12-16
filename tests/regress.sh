@@ -1472,9 +1472,10 @@ for i in $(seq 1 100); do [ "$(grep -c "^USAGE: " claude.log)" -gt "$n_usage" ] 
 CP=$UP; ps -o command= -p "$UP" | grep -q 'cca usage' || CP=$(pgrep -P "$UP" | head -n 1)
 kids=$(for j in $(pgrep -P "$CP"); do pgrep -P "$j"; done); t0=$(date +%s)
 kill -TERM "${CP:-$UP}"; wait "$UP"; rc=$?
+unow=""; for k in $kids; do kill -0 "$k" 2>/dev/null && unow="$unow $k"; done; urun=$(find "$H/.cca" -maxdepth 1 -type d -name 'usage.??????' 2>/dev/null)
 for i in $(seq 1 30); do left=""; for k in $kids; do kill -0 "$k" 2>/dev/null && left="$left $k"; done; [ -z "$left" ] && break; sleep 0.1; done; t1=$(date +%s)
 pkill -f "$T/fake_usage"
-ok "查询途中按 Ctrl-C、关掉终端：后台的查询连同它起的进程马上停掉（不等 60 秒的超时），退出码 130" '[ "$rc" = 130 ] && [ -n "$kids" ] && [ -z "$left" ] && [ $((t1 - t0)) -lt 5 ]'
+ok "查询途中按 Ctrl-C、关掉终端：后台的查询连同它起的进程马上停掉（不等 60 秒的超时），cca 等它们都退出了、删了临时目录才退（退出码 130）" '[ "$rc" = 130 ] && [ -n "$kids" ] && [ -z "$unow" ] && [ -z "$urun" ] && [ -z "$left" ] && [ $((t1 - t0)) -lt 5 ]'
 rm -f "$T/usage/hang"; mkdir -p "$T/loc"; printf CN > "$T/loc/7901"; n_usage=$(grep -c "^USAGE: " claude.log)
 out=$(run cca usage alice 2>&1)
 ok "出口在受限地区：不拿账号去查，说明原因" 'printf "%s" "$out" | grep -q "出口在中国大陆" && [ "$(grep -c "^USAGE: " claude.log)" = "$n_usage" ]'
@@ -2620,8 +2621,9 @@ out=$(runev CCA_FP_GAP=0 cca fingerprint alice --json 2>&1); rc=$?
 ok "一份参考数据都没有又下载不了：退出码非 0，说下载不了（fail 事件的 code 是 fp_data），不起检测会话" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "下载不了模型检测的参考数据" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_data\"" && [ "$(fgn "FP claude")" = 0 ]'
 rm -f "$T/fp_down" "$T/fp_mirror_down"
 # 检测途中：_gui state 的 fingerprint_busy 说正在检测（here：在这台设备上）；再检测一次（App、手机上又点了一次）不起第二个，说正在检测。
-# 按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉，退出码 130；没问完的那一道的会话留下了，下一次检测完补删（下面 Codex 那次）
-printf '%s\n' '* fable hang' > "$T/fp_map"; : > "$T/fp.log"
+# 按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉，退出码 130；没问完的那一道的会话留下了，下一次检测完补删（下面 Codex 那次）。
+# 假会话收到 Ctrl+C 以后还要 1 秒才退（linger）：cca 等它和 fp-sample 都退了、删了临时目录才退，不然 cca 退出时它们还在
+printf '%s\n' '* fable hang linger' > "$T/fp_map"; : > "$T/fp.log"
 run CCA_FP_GAP=0 CCA_FP_WAIT=60 cca fingerprint alice >/dev/null 2>&1 & fgp=$!
 for i in $(seq 1 100); do [ "$(fgn "FP claude alice")" -gt 0 ] && ls "$H/.claude/projects/$FGS"/*.jsonl >/dev/null 2>&1 && break; sleep 0.1; done
 fgst=$(gj state); fghs=$(grep -c "/fingerprint/work" "$H/.claude/history.jsonl"); fgsid=$(ls "$H/.claude/projects/$FGS" 2>/dev/null | sed -n 's/\.jsonl$//p' | head -n 1); fgn0=$(fgn "FP claude")
@@ -2629,8 +2631,9 @@ out=$(runev COLUMNS=160 CCA_FP_GAP=0 cca fingerprint alice 2>&1); rc=$?
 ok "检测途中：_gui state 的 fingerprint_busy 说这台设备上正在检测这个账号（here、by、开始的时间）；再检测一次不起第二个，说这个账号正在检测（fail 事件是 fp_busy）；没问完的这一道的会话这时还在" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -qE "^alice@example.com +这个账号正在检测$" && evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"fp_busy\"" && [ "$(fgn "FP claude")" = "$fgn0" ] && printf "%s" "$fgst" | jok "(lambda b: b[\"here\"] is True and b[\"by\"] == \"$FGH\" and b[\"since\"] > 0 and \"queued\" not in b)(acct(0, \"alice@example.com\")[\"fingerprint_busy\"]) and acct(0, \"kimi\")[\"fingerprint_busy\"] is None" && [ "$fghs" -ge 1 ] && [ -n "$fgsid" ]'
 fgcp=$fgp; ps -o command= -p "$fgp" | grep -q 'cca fingerprint' || fgcp=$(pgrep -P "$fgp" | head -n 1)
 t0=$(date +%s); kill -TERM "${fgcp:-$fgp}"; wait "$fgp"; rc=$?
+fgnow=$(pgrep -f "$T/fake_fp"; pgrep -f "$H/.cca/fingerprint/run[.]"); fgrun=$(ls -d "$H"/.cca/fingerprint/run.* 2>/dev/null)
 gone "$T/fake_fp"; fgleft=$(pgrep -f "$T/fake_fp"); t1=$(date +%s); sleep 0.5
-ok "检测途中按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉（不等 60 秒），退出码 130，不留临时目录" '[ "$rc" = 130 ] && [ "$(fgn "FP claude alice")" -gt 0 ] && [ -z "$fgleft" ] && [ $((t1 - t0)) -lt 6 ] && [ -z "$(ls -d "$H"/.cca/fingerprint/run.* 2>/dev/null)" ]'
+ok "检测途中按 Ctrl-C、关掉终端：后台的检测连同它起的会话马上停掉（不等 60 秒），cca 等它们都退出了、删了临时目录才退（退出码 130）" '[ "$rc" = 130 ] && [ "$(fgn "FP claude alice")" -gt 0 ] && [ -z "$fgnow" ] && [ -z "$fgrun" ] && [ -z "$fgleft" ] && [ $((t1 - t0)) -lt 6 ] && [ -z "$(ls -d "$H"/.cca/fingerprint/run.* 2>/dev/null)" ]'
 pkill -f "$T/fake_fp"; rm -f "$T/fp_map"
 # 套餐不含的模型不检测（docs/dev/fingerprint.md「套餐和模型」，照三家的官方文档）：Claude 的 Pro 用 Fable 要另外付费，只问 Opus；
 # 说明里说是哪个套餐不含，结果里记着 not_in_plan。用量缓存先挪开（它的套餐会顶替账号资料里的）
