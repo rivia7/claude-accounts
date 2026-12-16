@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 50, date: "12 月 16 日", title: "在手机上备份、恢复电脑上的浏览器资料", points: [
+            .init(symbol: "externaldrive", text: "账号页新加「浏览器资料」一节：电脑上这个账号的 Chrome 用的那一份资料和它的几份备份。电脑允许远程管理时，可以在这里请电脑备份一份，或者换成其中一份，换之前电脑上先自动备份现在的。"),
+            .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.0.27：每个账号的 Chrome 从这一版起一直用同一份资料，换一台 Mac 时能加密导出、导入；折合金额也补上了 GPT-6.3 Astra 的标价。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 49, date: "12 月 16 日", title: "iPad 上分栏的终端四周也是黑底", points: [
             .init(symbol: "rectangle.split.2x1", text: "iPad 上分栏显示几个终端时，平时也是终端的黑底：几格之间、四周不再露出浅色的边，往下铺到屏幕边，和全屏时一样；导航栏照旧。"),
             .init(symbol: "desktopcomputer", text: "这是 App 自己的改动，电脑上的 cca、Team 的服务器都不用更新。电脑上的 cca 更新到 4.0.26 以后，Mac 上「远程会话」页的终端也贴着窗口边，不再留白边。"),

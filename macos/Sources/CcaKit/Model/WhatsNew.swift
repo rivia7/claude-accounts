@@ -20,6 +20,14 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.27", title: "账号的浏览器资料能备份、恢复，也能搬到另一台 Mac", points: [
+            .init(symbol: "externaldrive",
+                  text: "每个账号的 Chrome 一直用同一份资料，改别名、换节点都不变。账号页新加「浏览器资料」：「备份」存一份（每个账号留 5 份），「恢复…」换成其中一份，换之前先自动备份现在的；允许了远程管理的手机上也能做。"),
+            .init(symbol: "square.and.arrow.up",
+                  text: "换一台 Mac 时，「导出…」用口令把登录状态、Local Storage 和书签加密成一个文件，在那台 Mac 上「导入…」。终端里用 cca browser，ChatGPT、Gemini 账号用 cca codex browser、cca agy browser。Team 的服务器不用更新。"),
+            .init(symbol: "dollarsign.circle",
+                  text: "折合金额补上 GPT-6.3 Astra 的标价，GPT-5.6 Sol 从 12 月 1 日起按新价算，各台设备会从头重算一遍；Codex 的模型选单、模型检测加上 GPT-6.3 Astra。"),
+        ]),
         ReleaseNote(version: "4.0.26", title: "远程会话的终端贴着窗口边，不再留白边", points: [
             .init(symbol: "rectangle.inset.filled",
                   text: "「远程会话」页里，终端贴齐窗口的左、右、下三边，不再画圆角，四周也不再留一圈浅色的边，只有上面那一行（会话名、「全屏」「断开」）留着页边。全屏显示只是把这一行收起来，终端的样子不变。"),
