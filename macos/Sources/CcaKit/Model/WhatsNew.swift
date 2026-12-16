@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.29", title: "路由器上删掉的节点，同步时不再反复提示", points: [
+            .init(symbol: "wifi.router",
+                  text: "在路由器上删掉的节点，以前会一直留在可选节点里，每次同步路由器都逐个提示没有它们。现在没有账号在用的自动去掉，只说一次；有账号在用的照旧让你选一个代替。"),
+            .init(symbol: "person.2",
+                  text: "「共享与同步」里给 Team 的账号换节点时，账号现在的节点在 Team 配置里的，只列 Team 配置里的节点，不再混进这台 Mac 自己的。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.28", title: "Codex 能选 GPT-5.6 Luna，查用量、模型检测中途退出不留临时目录", points: [
             .init(symbol: "list.bullet.rectangle",
                   text: "Codex 0.178 的模型列表里有 GPT-5.6 Luna：远程启动模板的模型选单、多账号协作能选的模型都加上了它，排在 GPT-6 各个型号后面。模型检测照旧只查 Astra、Sol。"),
