@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.31", title: "Gemini 账号能从香港、澳门出口使用", points: [
+            .init(symbol: "globe.asia.australia",
+                  text: "Google 的支持地区里有了香港、澳门：Gemini 账号的出口在这两个地方时，照常启动、检测出口、查用量，不再提示是不可用地区、停下不启动。Claude、ChatGPT 还不支持这两个地区，照旧停下。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "「客户端更新」里的 Gemini App：有新版本、但 Google 还没自动推送给这台 Mac 时，不再说可能是地区不提供，点「立即检查」就能下载；之后后台检查又没拿到，下载好的也会留着。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.30", title: "重新选节点以后，内置代理马上更新", points: [
             .init(symbol: "arrow.triangle.2.circlepath",
                   text: "在「配置路由器…」里重新选了可选节点，正在运行的内置代理马上更新，新选的节点也从路由器拷来，出门就能用。以前要等下次启动账号，或者点「现在更新」，「节点分流」页上「本机 Clash 的端口未更新」的提示才消失。"),
