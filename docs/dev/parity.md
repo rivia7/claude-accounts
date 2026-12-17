@@ -21,7 +21,8 @@
 | 第三方 API 账号 | ✓（带 `env`） | ✓（Responses 接口，没有 `env`） | ✗ |
 | 官方账号记下备查的 API key | ✓ | ✓ | ✓ |
 | 记下的 key 经 Team 同步给别的设备（keyshare） | ✓ | ✓ | ✗ |
-| 设备标识、共享白名单、配置三方合并、跨账号续接 | ✓ | ✓ | ✓ |
+| 设备标识、共享白名单、配置三方合并 | ✓ | ✓ | ✓ |
+| 跨账号续接（换个账号接着做以前的会话） | ✓（`--resume`、`--continue`：别的账号的换成脱敏的副本，isolation.md） | ✓（`cca codex resume` / `fork`：0.168 起 Codex 自己的列表里只有当前账号的，cca 列出所有账号的，别的账号的分叉一份，accounts.md「Codex 的跨账号续接」；会话里的 `/resume` 不行，见「做不了的」） | ✓（`--continue`、`--conversation`：会话库共用，agy 不分账号） |
 | 继承的环境变量过滤、启动前查设置、`settings` 的说明 | ✓ | ✓ | ✓（只有 `gcp` 一类） |
 | `settings fix` | ✓ | ✗（TOML，见「做不了的」） | ✓（只去掉 `gcp` 一类） |
 | 挡住 `~/.cca` 里的凭证（`CCA_DIR_PRIVATE`，isolation.md） | ✓（`--add-dir`、`--disallowedTools`） | ✓（`-c` 定义、选中的权限配置，macOS、Linux 都加；扩展 `:workspace` 的再把 ~/.cca 本身写成只读；用户自己定了沙箱时不加、说一句） | ✓（`--settings` 的 `permissions`；终端里的命令也挡住，2026-11-29 在登录着的会话里核实） |
@@ -101,6 +102,8 @@
   贴不了，它这一轮的结果照样由宿主贴上去。agy 能从启动参数加钩子、MCP 服务了再补
 - **Codex 队员「每个命令都先问」**（第 7 条，swarm.md「放行程度」）：0.174 的 `-a` 只剩 `on-request`、`never`，`untrusted` 起不来；沙箱里的命令
   （worktree 可写、不联网）直接跑，要出沙箱才问。队员不加 `-s`（加了 cca 的凭证防护就让路）。Codex 再给出逐条确认的办法再改
+- **Codex 会话里的 `/resume` 看不到别的账号的会话**（2026-12-18，accounts.md「Codex 的跨账号续接」）：0.168 起 Codex 写死了只列当前账号的，
+  没有设置能关，它在 Codex 自己的界面里，cca 插不进去。退出来用 `cca codex resume`。Codex 给了开关再补
 - **Codex 的 `settings fix`**：TOML 改写会丢注释，只说是哪几项、让用户手动删（isolation.md）
 - **Codex 在等你（不在会话宿主里时）**：Codex 的 `notify` 只给一轮做完了；在等你只能靠宿主读终端里的 OSC 9（remote.md「Codex、Antigravity 的通知」），不放进宿主的会话 cca 看不到，只有终端自己的提醒。等 Codex 的 notify 给出在等你的事件再补
 - **Codex 0.172 以前的底栏里的本次金额**：`tui.status_line` 只能挑 Codex 自带的几项，接不了外部命令，带金额的那两项只有企业版的工作区有；cca 只加上下文和 5 小时、每周的额度，金额在 App、手机、`cca remote list` 和结束时那一句里说。0.172 起用它的实验功能「自定义状态栏」补上了（2026-12-02，cost.md「Codex 的自定义底栏」：cca 的 MCP 服务画整条底栏，只有本次金额、上下文和额度那一段，`omit_tools_from` 让模型看不到这个服务）

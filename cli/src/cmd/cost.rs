@@ -2337,7 +2337,7 @@ pub fn codex_step(cur: &Dict, raw: &[u8]) -> R<Option<CodexReq>> {
 
 /// Codex 压缩过的会话记录（.jsonl.zst）解开以后的内容（ruzstd，只解压）。zstd 允许几帧接在一起（Codex 写的是一帧）：一帧解完
 /// 接着解下一帧，能跳过的帧（skippable frame）跳过；帧里带的校验和读掉、不核对（Codex 压的不带）
-struct Unzst<S: BufRead> {
+pub(super) struct Unzst<S: BufRead> {
     src: S,
     frame: ruzstd::decoding::FrameDecoder,
     /// 正在解一帧
@@ -2345,7 +2345,7 @@ struct Unzst<S: BufRead> {
 }
 
 impl<S: BufRead> Unzst<S> {
-    fn new(src: S) -> Unzst<S> {
+    pub(super) fn new(src: S) -> Unzst<S> {
         Unzst { src, frame: ruzstd::decoding::FrameDecoder::new(), live: false }
     }
 }

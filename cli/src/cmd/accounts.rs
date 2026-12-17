@@ -32,6 +32,7 @@ pub const CMDS: &[Cmd] = &[
     Cmd::all("env", cmd_env),
     Cmd::all("launch-args", cmd_launch_args),
     Cmd::all("claude-resume", super::resume::cmd_claude_resume),
+    Cmd::all("codex-resume", super::codex_resume::cmd_codex_resume),
     Cmd::all("prompt-emit", cmd_prompt_emit),
     Cmd::all("check", cmd_check),
     Cmd::all("add", cmd_add),

@@ -334,24 +334,36 @@ gui_cancelled() { gui_fail cancelled "已取消"; return 1; }   # 提问会话�
 # 能画方向键菜单的条件：有真终端（不是 CCA_TTY 预置答案）且终端支持光标控制
 fancy_ok() { [ "$TTY_OK" = 1 ] && [ -z "${CCA_TTY:-}" ] && [ -t 2 ] && [ "${TERM:-dumb}" != dumb ]; }
 term_cols() { tput cols 2>/dev/null || echo 80; }
+term_size() {   # 终端的「行数 列数」，问不出来时是 24 80（tput 在 $(…) 里又丢掉 stderr 时不看终端，总说 24、80）
+	local s
+	s=$(stty size 2>/dev/null <&3)
+	case "$s" in [1-9]*" "[1-9]*) echo "$s" ;; *) echo "24 80" ;; esac
+}
 
 # 方向键菜单：arrow_menu 默认项(从 0 起) 选项...
 #   ↑↓（或 k/j）移动，回车确认，数字键直接选，q / Esc 退出；结果放在 MENU_PICK（-1 = 退出）
+#   一屏放不下的只画当前项附近的 h 行、跟着移动滚动，下面多一行说在第几个（more），翻页键一次走 h 行
 arrow_menu() {
-	local cur="$1" n i key rest drawn=0
+	local cur="$1" n i key rest drawn=0 top=0 h more=0
 	shift
 	local -a items=("$@")
-	n=${#items[@]}
+	n=${#items[@]}; h=$n
+	if [ "$n" -gt 10 ]; then
+		i=$(term_size); i=${i%% *}
+		if [ "$n" -ge "$i" ]; then more=1; h=$((i - 7)); [ $h -ge 3 ] || h=3; fi   # 上面还有标题那几行
+	fi
 	MENU_PICK=-1
 	printf '\033[?25l' >&2
 	trap 'printf "\033[?25h" >&2; exit 130' INT TERM
 	while :; do
-		[ $drawn = 1 ] && printf '\033[%dA' "$n" >&2
+		[ $drawn = 1 ] && printf '\033[%dA' "$((h + more))" >&2
 		drawn=1
-		for ((i = 0; i < n; i++)); do
+		if [ "$cur" -lt "$top" ]; then top=$cur; elif [ "$cur" -ge $((top + h)) ]; then top=$((cur - h + 1)); fi
+		for ((i = top; i < top + h; i++)); do
 			if [ $i -eq "$cur" ]; then printf '\r\033[2K  %s❯ %s%s\n' "$C_G$C_B" "${items[i]}" "$C_0" >&2
 			else printf '\r\033[2K    %s\n' "${items[i]}" >&2; fi
 		done
+		[ $more = 0 ] || printf '\r\033[2K    %s第 %d 个，共 %d 个%s\n' "$C_D" "$((cur + 1))" "$n" "$C_0" >&2
 		key=""
 		IFS= read -rsn1 key <&3 || break
 		case "$key" in
@@ -361,6 +373,8 @@ arrow_menu() {
 				case "$rest" in
 					'[A'|'OA') cur=$(( (cur + n - 1) % n )) ;;
 					'[B'|'OB') cur=$(( (cur + 1) % n )) ;;
+					'[5') [ $more = 0 ] || { cur=$((cur - h)); [ $cur -ge 0 ] || cur=0; } ;;   # 翻页键后面还有一个 ~：下一轮读到，不认
+					'[6') [ $more = 0 ] || { cur=$((cur + h)); [ $cur -lt "$n" ] || cur=$((n - 1)); } ;;
 					'') break ;;
 				esac ;;
 			'') MENU_PICK=$cur; break ;;
@@ -370,11 +384,13 @@ arrow_menu() {
 			[1-9]) if [ "$key" -le "$n" ]; then cur=$((key - 1)); MENU_PICK=$cur; break; fi ;;
 		esac
 	done
-	printf '\033[%dA' "$n" >&2   # 收尾重画：选中项打勾，其余变暗
-	for ((i = 0; i < n; i++)); do
+	printf '\033[%dA' "$((h + more))" >&2   # 收尾重画：选中项打勾，其余变暗
+	if [ "$cur" -lt "$top" ]; then top=$cur; elif [ "$cur" -ge $((top + h)) ]; then top=$((cur - h + 1)); fi   # 数字键选的可能不在这几行里
+	for ((i = top; i < top + h; i++)); do
 		if [ $i -eq "$MENU_PICK" ]; then printf '\r\033[2K  %s✓ %s%s\n' "$C_G" "${items[i]}" "$C_0" >&2
 		else printf '\r\033[2K    %s%s%s\n' "$C_D" "${items[i]}" "$C_0" >&2; fi
 	done
+	[ $more = 0 ] || printf '\r\033[2K' >&2
 	printf '\033[?25h' >&2
 	trap - INT TERM
 }
@@ -6356,6 +6372,65 @@ remote_launcher_cron() {   # remote_launcher_cron has|on|off：Linux 上开机�
 	cron_tagged "$REMOTE_LAUNCHER_TAG" "$1" "@reboot $c" "*/10 * * * * $c"
 }
 
+# Codex 0.168 起按账号筛会话：resume / fork 的列表和 --last 里没有别的账号的（--all 也没有）。没写是哪个会话时，有别的账号的就由 cca 列出来
+# 选（有哪些由辅助程序的 codex_resume.rs 问 Codex）：自己的照旧 resume，别的账号的 fork 一份、原来的不动；没有别的账号的就不改，用 Codex
+# 自己的列表。要交给 Codex 的参数放进调用者的 USER_ARGS；取消了返回 1
+codex_resume() {   # codex_resume 账号键 用户参数…（先 child_env）
+	local key="$1" arg i n choice own="用 Codex 自带的列表（能搜索；别的账号的不全）"
+	local RESUME_DO="" RESUME_WARN="" RESUME_NOTE="" RESUME_ASK="" RESUME_ABOUT=""
+	local -a RESUME_HEAD=() RESUME_TAIL=() RESUME_VERBS=() RESUME_IDS=() RESUME_ROWS=() RESUME_NOTES=()
+	shift
+	USER_ARGS=("$@")
+	for arg in "$@"; do
+		case "$arg" in --) return 0 ;; resume|fork) RESUME_DO=ask; break ;; esac
+	done
+	[ -n "$RESUME_DO" ] || return 0
+	i=$(term_size)
+	arg=""; ! interactive || arg=--pick   # 没有终端能问时只管 --last
+	eval "$(pyenv codex-resume "$key" --cols "$((${i#* } - 7))" $arg -- "$@")"
+	case "$RESUME_DO" in
+		keep) [ -z "$RESUME_WARN" ] || warn "$RESUME_WARN"; return 0 ;;
+		args) [ -z "$RESUME_NOTE" ] || info "$RESUME_NOTE"; return 0 ;;
+		pick) n=${#RESUME_IDS[@]} ;;
+		*) return 0 ;;   # 辅助程序没跑成（它自己说了为什么）：照原来的启动
+	esac
+	if fancy_ok; then
+		say "${C_B}${RESUME_ASK}${C_0}    ${C_D}↑↓ 移动 · 回车确认 · 数字键直接选 · q 取消${C_0}"
+		say "  ${C_D}${RESUME_ABOUT}${C_0}"
+		say ""
+		arrow_menu 0 "${RESUME_ROWS[@]}" "$own"
+		say ""
+		i=$MENU_PICK
+	else
+		while :; do   # 没有完整终端时：输入编号
+			say "${C_B}${RESUME_ASK}${C_0}"
+			say "  ${C_D}${RESUME_ABOUT}${C_0}"
+			say ""
+			for ((i = 0; i < n; i++)); do say "  $((i + 1)). ${RESUME_ROWS[i]}"; done
+			say ""
+			say "  回车   第 1 个"
+			say "  编号   选那一个"
+			say "  c      ${own}"
+			say "  q      取消"
+			say ""
+			choice=$(ask "请选择：" 1)
+			case "$choice" in
+				q|Q) i=-1; break ;;
+				c|C) i=$n; break ;;
+				*[!0-9]*) warn "没看懂「${choice}」：请输入编号、c 或 q" ;;
+				*) if [ "$choice" -ge 1 ] && [ "$choice" -le "$n" ]; then i=$((10#$choice - 1)); break; fi
+				   warn "没有编号 ${choice}" ;;
+			esac
+			say ""
+		done
+	fi
+	[ "$i" -ge 0 ] || return 1
+	[ "$i" -lt "$n" ] || return 0
+	USER_ARGS=("${RESUME_HEAD[@]}" "${RESUME_VERBS[i]}" "${RESUME_IDS[i]}" "${RESUME_TAIL[@]}")
+	[ -z "${RESUME_NOTES[i]}" ] || info "${RESUME_NOTES[i]}"
+	return 0
+}
+
 run_account() {
 	local key="$1" rc e dropped bad pn arg hosted_sid="${CCA_REMOTE_HOSTED:-}"
 	shift
@@ -6435,6 +6510,15 @@ run_account() {
 				[ -z "$RESUME_NOTE" ] || info "$RESUME_NOTE"
 			fi
 		fi
+	fi
+	if [ "$TOOL" = codex ]; then
+		local USER_ARGS=()
+		if ! codex_resume "$key" "$@"; then
+			[ -z "${SWARM_ID:-}" ] || py swarm-end "$SWARM_ID" >/dev/null 2>&1   # 领队没起来：刚开的协作也收掉
+			say "已取消"
+			return 0
+		fi
+		set -- "${USER_ARGS[@]}"
 	fi
 	# 多账号协作的队员（辅助程序起的，CCA_SWARM_WORKER）：到这里已经用过了（预先信任 worktree、钩子要不要 StopFailure、不记上次用的），不往会话里传：
 	# 会话里再运行的 cca 不是队员
@@ -10364,6 +10448,8 @@ ChatGPT 账号（OpenAI 的 Codex，命令是 codex；账号表 ~/.cca/codex.jso
   cca codex [codex 参数]     弹出 ChatGPT 账号菜单，选中后启动 codex；cca codex @<账号> [codex 参数] 跳过选择。
                              每个账号一个 CODEX_HOME，登录各自独立；~/.codex 里的 config.toml、AGENTS.md、会话、
                              技能、记忆等所有账号共用。启动前经该账号端口检测出口（chatgpt.com 看到的 IP）
+  cca codex [@<账号>] resume 接着以前的会话做：列出这个目录下所有账号的，选中别的账号的会分叉一份到这个账号，
+                             原来的不动（Codex 自己的列表里只有这个账号的）；fork、resume --last 也这样
   cxa [codex 参数]           等于 cca codex：cxa @<账号>、cxa usage、cxa add 等都一样（cca install 时和 cca
                              一起建在 ~/.local/bin；添加 ChatGPT 账号时没有的话也会补上）
   cca codex add [api]        新增 ChatGPT 账号（用 ChatGPT 登录，${cxlogin}）；

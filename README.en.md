@@ -179,7 +179,10 @@ A Team is a group of devices plus one shared setup: which accounts to use, and w
 ## FAQ
 
 **I switched accounts. How do I continue the conversation?**
-When you quit Claude Code it prints the session ID. In the same project folder, run `cca @other-account --resume <session ID>`.
+In the same project folder, run:
+- Claude Code: `cca @other-account --resume <session ID>`; it prints the session ID when you quit;
+- Codex: `cca codex @other-account resume`, then pick the session from the list. One that belongs to another account is forked, and the original is left as it was;
+- Antigravity: `cca agy @other-account --continue`, which picks up the latest conversation.
 
 **I closed the app's window. Is it still running?**
 Yes. The cca App normally lives in the menu bar at the top of the screen, so usage keeps updating and the built-in proxy keeps running. To quit for good, click 「退出」 (Quit) in the menu bar icon's panel.

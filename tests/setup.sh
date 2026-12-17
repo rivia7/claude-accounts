@@ -1075,7 +1075,8 @@ S
 # 假的 codex app-server（cca-test fake-codex-server，用 exec -a 起：回归按 $CCA_T/fake_codex_server 找进程；JSON-RPC，一行一个 JSON）：
 # initialize；account/login/start 回登录网址，等 cca 在账号的浏览器里打开它（出现在 open.log 里）就当用户登录完了，写 auth.json
 # （假的 id_token，邮箱默认取 CCA_ACCOUNT 里的，一次性的 codex_login_as 模拟登错号；oauth_flow 在时照真的 codex 开本机回调）；
-# account/rateLimits/read 按登录的邮箱回 codex_usage/<邮箱>.json，account/rateLimitResetCredit/consume 用掉一次重置机会。
+# account/rateLimits/read 按登录的邮箱回 codex_usage/<邮箱>.json，account/rateLimitResetCredit/consume 用掉一次重置机会；thread/list 回
+# codex_threads.json 里的会话（每项的 by 是谁建的，像 0.168 以后那样能只要当前账号的），codex_threads_error 里的话当出错说明回。
 # codex_rpc_off：不支持 app-server；codex_usage/unsupported、hang：不支持查用量、卡住；rpc_error：里面的话当出错说明回
 # 假的 ChatGPT App（Codex 桌面版），同样提供可核验的程序身份和文件。
 mkdir -p "$T/ChatGPT.app/Contents/Resources" "$T/ChatGPT.app/Contents/MacOS"

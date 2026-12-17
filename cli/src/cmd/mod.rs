@@ -10,6 +10,7 @@ pub mod aliases;
 pub mod browser;
 pub mod clients;
 pub mod codex;
+pub mod codex_resume;
 pub mod corenet;
 pub mod cost;
 pub mod dock;

@@ -54,9 +54,19 @@ fn py_list(items: &[&str]) -> String {
 
 // ---- prompts ----
 
-/// 能直接读 fd 3 的函数：提问的基元
-const ASKERS: [&str; 9] =
-    ["ask", "ask_secret", "arrow_menu", "gui_ask", "gui_answer", "gui_answer_wait", "cmd_edit", "team_edit", "node_read_block"];
+/// 能直接用 fd 3 的函数：提问的基元；term_size 不读它，只问这个终端多大
+const ASKERS: [&str; 10] = [
+    "ask",
+    "ask_secret",
+    "arrow_menu",
+    "gui_ask",
+    "gui_answer",
+    "gui_answer_wait",
+    "cmd_edit",
+    "team_edit",
+    "node_read_block",
+    "term_size",
+];
 
 /// Python 的 \b 眼里 c 算不算词的一部分（字母、数字、下划线：str.isalnum() 或者 _）
 fn py_word(c: char) -> R<bool> {

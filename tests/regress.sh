@@ -2006,6 +2006,60 @@ rm -f "$T/hold_after"; wait "$sl_bg" 2>/dev/null
 ok "放进会话宿主的会话（远程会话开着、在终端里）：_gui state 账号的 cli.hosted 是 {这个会话的编号: 0.7}，cca remote list --json 里这个会话的 usd 是 0.7，cca remote list 那一行带「本次 \$0.70」" '"$TESTBIN" check -f "s=$T/slh_st.json" -f "l=$T/slh_ls.json" "loc=[x for x in l[\"sessions\"] if x[\"where\"] == \"local\"]; h=[a[\"cli\"].get(\"hosted\") for a in s[\"tools\"][1][\"accounts\"] if (a.get(\"cli\") or {}).get(\"running\")]; len(loc) == 1 and loc[0].get(\"usd\") == 0.7 and h == [{loc[0][\"id\"]: 0.7}]" && printf "%s" "$slh_txt" | grep -qF "本次 \$0.70"'
 rm -f "$T/codex_notify" "$T/slh_st.json" "$T/slh_ls.json" "$T/sl.log" "$T/sl.done" "$H"/.codex/sessions/*/*/*/rollout-*-0199c0de-0000-7000-8000-00000000c00?.jsonl   # 写的会话记录不留给后面统计折合金额的几节
 cat "$T/codex.log" >> "$T/slc-codex.keep"; mv "$T/slc-codex.keep" "$T/codex.log"
+# 跨账号续接（docs/dev/accounts.md「Codex 的跨账号续接」）：Codex 0.168 起 resume / fork 的列表、--last 里没有别的账号的会话。没写是哪个会话时
+# cca 问 app-server 有哪些（thread/list，带和不带 currentAccountOnly 各一次），有别的账号的就自己列出来：自己的 resume，别的账号的 fork
+mv "$T/codex.log" "$T/slc-codex.keep"; : > "$T/codex.log"
+echo 0.178.0 > "$T/codex_version"; touch "$T/codex_nosession"; rm -f "$H/.cca/codex/probe.json"
+xr() { printf '0199c0de-0000-7000-8000-0000000000%s' "$1"; }
+xr_one() {   # xr_one 编号 多少秒以前 接口 谁建的（空的：没记） 名字：会话文件，和 codex_threads.json 里的一项（打印出来）
+	printf '{"type":"session_meta","payload":{"id":"%s"%s}}\n' "$(xr "$1")" "${4:+,\"creator_account_id\":\"ws-$4\"}" > "$T/xr-$1.jsonl"
+	printf '{"id":"%s","name":"%s","preview":"x","updatedAt":%s,"cwd":"%s","modelProvider":"%s","path":"%s"%s}' "$(xr "$1")" "$5" $(($(date +%s) - $2)) "$(pwd -P)" "$3" "$T/xr-$1.jsonl" "${4:+,\"by\":\"$4\"}"
+}
+xr_set() { local IFS=,; printf '[%s]' "$*" > "$T/codex_threads.json"; }
+xr_go() { local a="$1" k="$2"; shift 2; : > "$T/codex.log"; out=$(run CCA_TTY="$(ans "$k")" cca codex "@$a" "$@" 2>&1); rc=$?; xra=$(clast ARGS); }   # xr_go 账号 答案 参数…
+xr_b1=$(xr_one b1 200 openai bob@example.com 修登录页); xr_a1=$(xr_one a1 7300 openai alice@example.com 深色模式)
+xr_c1=$(xr_one c1 300000 cca "" 网关上的); xr_01=$(xr_one 01 900000 openai "" 以前的)
+xr_set "$xr_a1" "$xr_b1" "$xr_c1" "$xr_01"
+xr_go alice 1 --search resume -m gpt-x
+ok "codex resume：有别的账号的会话时 cca 自己列（新的在前；多久以前、哪个账号的、名字），选中别的账号的换成 fork 编号，别的参数和先后不变，说一句分叉了；问的是账号自己的 app-server（这个目录、cli 和 vscode 的，所有账号的、自己的各一次）" '[ $rc -eq 3 ] && [[ "$xra" == *" --search fork $(xr b1) -m gpt-x" ]] && printf "%s" "$out" | grep -q "1\. 3 分钟前  *不在账号表里的账号  *修登录页$" && printf "%s" "$out" | grep -q "2\. 2 小时前  *alice@example.com  *深色模式$" && printf "%s" "$out" | grep -q "跨账号续接：不在账号表里的账号的「修登录页」分叉一份到 alice@example.com，原来的不动" && [ "$(grep "^RPC threads" codex.log)" = "$(printf "RPC threads email=alice@example.com mine=%s cwd=$(pwd -P) kinds=cli,vscode\n" 0 1)" ] && grep -q "APPSERVER: CODEX_HOME=$CH https_proxy=http://192.0.2.10:7902" codex.log'
+xr_go alice 2 resume --all --include-non-interactive; xr1=$xra; xr1r=$(grep -c "^RPC threads .* cwd= kinds=cli,vscode,exec,appServer$" codex.log)
+xr_go alice 3 resume; xr2=$xra
+xr_go alice 4 resume; xr3=$xra
+xr_go alice 2 fork; xr4=$xra; xr4o=$out
+ok "codex resume：自己的、以前没记是谁建的照旧 resume（--all、--include-non-interactive 只管列表，列的时候照它们、交给 Codex 时去掉）；第三方 API 账号的接口不一样，也 fork；codex fork 选中的都 fork，自己的不说跨账号" '[[ "$xr1" == *" resume $(xr a1)" ]] && [ "$xr1r" = 2 ] && [[ "$xr2" == *" fork $(xr c1)" ]] && [[ "$xr3" == *" resume $(xr 01)" ]] && [[ "$xr4" == *" fork $(xr a1)" ]] && printf "%s" "$xr4o" | grep -q "选择要分叉的会话" && ! printf "%s" "$xr4o" | grep -q "跨账号续接"'
+xr_go kimi 2 resume; xr1=$xra; xr1o=$out
+xr_go kimi 3 resume; xr2=$xra
+ok "第三方 API 账号的 codex resume：ChatGPT 账号的会话（resume 时 Codex 不让换接口）换成 fork，这一种账号自己的照旧 resume" '[[ "$xr1" == *"model_provider=\"cca\""*" fork $(xr a1)" ]] && printf "%s" "$xr1o" | grep -q "跨账号续接：alice@example.com 的「深色模式」分叉一份到 kimi，原来的不动" && printf "%s" "$xr1o" | grep -q "3\. 3 天前  *kimi  *网关上的$" && [[ "$xr2" == *" resume $(xr c1)" ]]'
+xr_go alice q resume; xr1=$rc; xr1o=$out; xr1n=$(grep -c "^ARGS: .* resume" codex.log); xr1c=$(ls "$CD"/cli-*.json 2>/dev/null | wc -l | tr -d ' ')
+xr_go alice c resume; xr2=$xra
+ok "codex resume 的列表：q 取消，不启动 Codex、不留会话登记；c 用 Codex 自带的列表（参数原样）" '[ "$xr1" = 0 ] && printf "%s" "$xr1o" | grep -q "已取消" && [ "$xr1n" = 0 ] && [ "$xr1c" = 0 ] && [[ "$xr2" == *" resume" ]]'
+xr_go alice "" resume --last 接着做; xr1=$xra; xr1o=$out
+xr_set "$xr_c1" "$xr_01" "$xr_a1"; xr_go alice "" resume --last 接着做; xr2=$xra; xr2o=$out
+xr_set "$xr_a1" "$xr_01"; xr_go alice 1 resume; xr3=$xra; xr3o=$out; xr3r=$(grep -c "^RPC threads" codex.log)
+ok "codex resume --last：最近的一个是别的账号的就分叉它（开场白留着），是自己的参数不变；没有别的账号的会话时用 Codex 自己的列表，不多说" '[[ "$xr1" == *" fork $(xr b1) 接着做" ]] && printf "%s" "$xr1o" | grep -q "跨账号续接：最近的一个是不在账号表里的账号的「修登录页」，分叉一份到 alice@example.com" && [[ "$xr2" == *" resume --last 接着做" ]] && ! printf "%s" "$xr2o" | grep -q "跨账号续接" && [[ "$xr3" == *" resume" ]] && [ "$xr3r" = 2 ] && ! printf "%s" "$xr3o" | grep -q "选择要续接的会话"'
+xr_set "$xr_a1" "$xr_b1"; printf 'state db is locked' > "$T/codex_threads_error"
+xr_go alice 1 resume; xr1=$xra; xr1o=$out
+xr_go alice "" resume --last; xr2=$xra; xr2o=$out; rm -f "$T/codex_threads_error"
+ok "没查成：说清楚为什么、下面的列表里少了什么，照原来的参数启动（不能让会话起不来）" '[[ "$xr1" == *" resume" ]] && printf "%s" "$xr1o" | grep -q "没能查别的账号的会话（state db is locked）：下面是 Codex 自带的列表，只有 alice@example.com 的" && [[ "$xr2" == *" resume --last" ]] && printf "%s" "$xr2o" | grep -q "没能查别的账号的会话（state db is locked）：--last 只在 alice@example.com 的会话里找"'
+xr_go alice 1 resume "$(xr b1)"; xr1=$xra; xr1r=$(grep -c "^RPC threads" codex.log)
+xr_go alice 1 exec resume --last; xr2=$xra; xr2r=$(grep -c "^RPC threads" codex.log)
+: > "$T/codex.log"; run cca codex @alice resume < /dev/null > /dev/null 2>&1; xr3=$(clast ARGS); xr3r=$(grep -c "^RPC threads" codex.log)
+echo 0.167.0 > "$T/codex_version"; rm -f "$H/.cca/codex/probe.json"; xr_go alice 1 resume; xr4=$xra; xr4r=$(grep -c "^RPC threads" codex.log)
+echo 0.178.0 > "$T/codex_version"; rm -f "$H/.cca/codex/probe.json"
+ok "不用问的不问、参数原样：写了是哪个会话、codex exec resume --last、没有终端能选、0.168 以前的 Codex（列表不按账号筛）" '[[ "$xr1" == *" resume $(xr b1)" ]] && [[ "$xr2" == *" exec resume --last" ]] && [[ "$xr3" == *" resume" ]] && [[ "$xr4" == *" resume" ]] && [ "$xr1r$xr2r$xr3r$xr4r" = 0000 ]'
+# 真的终端里是方向键菜单：一屏放不下时跟着移动滚动，说在第几个，翻页键一次走一屏；Esc 取消
+xr_pty() {   # xr_pty 按键…（printf 的写法）：在 24 行、100 列的终端里运行 cca codex @alice resume，列表出来了逐个按；屏幕上的都在 $T/xr.log
+	local k i; : > "$T/codex.log"; : > "$T/xr.log"; rm -f "$T/xr.done"
+	{ sl_wait "q 取消" "$T/xr.log"; for k in "$@"; do sleep 0.3; printf "$k"; done; for i in $(seq 1 200); do [ -f "$T/xr.done" ] && break; sleep 0.1; done; } |
+		script -q -t 0 "$T/xr.log" env -i LANG=en_US.UTF-8 HOME="$H" CCA_T="$T" CCA_COST=off CCA_FP_AUTO=off CCA_SESSION_LIMIT=off CCA_COST_LINE=off CCA_GATEWAY= CCA_RESOLV_CONF="$T/resolv.conf" CCA_STUN=127.0.0.1:9 CCA_HELPER="$HELPERWRAP" CCA_CLAUDE_APP="$T/Claude.app" CCA_CODEX_APP="$T/ChatGPT.app" CCA_GEMINI_APP="$T/Gemini.app" CCA_AGY_APP="$T/Antigravity.app" CCA_RETRY_WAIT=0 \
+		PATH="$T/bin:$H/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=xterm-256color /bin/bash -c 'stty rows 24 cols 100; cca codex @alice resume; touch "$CCA_T/xr.done"' >/dev/null 2>&1
+}
+xr_many=(); for i in $(seq 10 49); do xr_many+=("$(xr_one "$i" $((i * 100)) openai "$([ $((i % 2)) = 1 ] && echo bob@example.com || echo alice@example.com)" "会话 $i")"); done
+xr_set "${xr_many[@]}"; xr_pty '\033[B' '\033[6~' '\r'; xr1=$(clast ARGS); cp "$T/xr.log" "$T/xr1.log"
+xr_pty '\033'; xr2=$(grep -c "^ARGS: .* resume" codex.log)
+ok "codex resume 的列表在真的终端里：↓ 一个、翻一页（24 行的终端一页 17 个）、回车，选中第 19 个；画面里只有当前这一屏（最后一个没画出来过），说在第几个、一共几个；Esc 取消，不启动 Codex" '[[ "$xr1" == *" resume $(xr 28)" ]] && grep -q "第 19 个，共 41 个" "$T/xr1.log" && ! grep -q "会话 49" "$T/xr1.log" && grep -q "✓ .*会话 28" "$T/xr1.log" && [ "$xr2" = 0 ] && grep -q "已取消" "$T/xr.log"'
+rm -f "$T"/xr-*.jsonl "$T/xr.log" "$T/xr1.log" "$T/xr.done" "$T/codex_threads.json" "$T/codex_version" "$T/codex_nosession" "$H/.cca/codex/probe.json"
+cat "$T/codex.log" >> "$T/slc-codex.keep"; mv "$T/slc-codex.keep" "$T/codex.log"
 # 删除：退出登录、删账号目录（同一个邮箱的 Claude 账号不受影响），端口回收；会话还在
 rm -f "$H/.local/bin/cxa"; printf '#!/bin/sh\necho mine\n' > "$H/.local/bin/cxa"; chmod 755 "$H/.local/bin/cxa"   # 别人的 cxa
 out=$(run CCA_TTY="$(ans dave@example.com '' 3)" cca codex add 2>&1)

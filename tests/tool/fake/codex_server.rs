@@ -5,6 +5,7 @@
 //! $CCA_T/fill_wait 在时等 cca 在假的登录页上填好 Team 给的密码、提交：fill_wait，记 FILL-SUBMIT seen | timeout）
 //! （假的 id_token，邮箱默认取 CCA_ACCOUNT 里的，一次性的 codex_login_as 模拟登错号）；$CCA_T/oauth_flow 在时照真的 codex 0.167 开本机回调；
 //! account/rateLimits/read 按登录的邮箱回 codex_usage/<邮箱>.json；account/rateLimitResetCredit/consume 用掉一次重置机会。
+//! thread/list 回 codex_threads.json 里的会话（thread_list）。
 //! codex_rpc_off：不支持 app-server；codex_usage/unsupported、hang：不支持查用量、卡住；rpc_error：里面的话当出错说明回。
 //! --write-auth：只写 auth.json（假 codex 的 login，cca 退回 codex login 时）。
 //!
@@ -187,6 +188,8 @@ pub fn run(a: &[String]) -> R<i32> {
         } else if meth == "account/rateLimitResetCredit/consume" {
             let prm = get(&m, "params")?.filter(|v| truthy(v)).unwrap_or(&empty).clone();
             reset_consume(&t, &home, &u, &prm, rid)?;
+        } else if meth == "thread/list" {
+            thread_list(&t, &home, get(&m, "params")?.unwrap_or(&empty), rid)?;
         } else if !rid.is_null() {
             send(&error(&rid, -32601, "Method not found"));
         }
@@ -196,6 +199,49 @@ pub fn run(a: &[String]) -> R<i32> {
 
 fn completed(ok: bool, err: Option<&str>) -> Value {
     obj! { "method" => "account/login/completed", "params" => obj! { "loginId" => "L1", "success" => ok, "error" => err } }
+}
+
+/// 会话列表（像 0.168 以后的）：$CCA_T/codex_threads.json 是一个数组，每项是真的 Thread 的几个字段，另加 by（哪个邮箱的账号建的；没有就是
+/// 没记，谁都看得到）、source（没写是 cli）。照目录、来源筛，currentAccountOnly 时去掉别人建的，新的在前，最多 limit 个；
+/// $CCA_T/codex_threads_error 里的话当出错说明回
+fn thread_list(t: &str, home: &str, p: &Value, rid: Value) -> R<()> {
+    let strs = |k: &str| match p.get(k) {
+        Some(Value::List(l)) => l.iter().filter_map(|x| x.as_str()).map(String::from).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let (dirs, kinds, mine) = (strs("cwd"), strs("sourceKinds"), p.get("currentAccountOnly").is_some_and(truthy));
+    let me = shown(&email_now(home));
+    log(t, &format!("RPC threads email={me} mine={} cwd={} kinds={}", u8::from(mine), dirs.join(","), kinds.join(",")))?;
+    let bad = join(&[t, "codex_threads_error"]);
+    if exists(&bad) {
+        send(&error(&rid, -32603, &read_text(&bad)?));
+        return Ok(());
+    }
+    let file = join(&[t, "codex_threads.json"]);
+    let mut all = match if exists(&file) { load_json(&file)? } else { Value::Null } {
+        Value::List(l) => l,
+        _ => Vec::new(),
+    };
+    let text = |x: &Value, k: &str| x.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    all.retain(|x| {
+        let (by, from) = (text(x, "by"), text(x, "source"));
+        (dirs.is_empty() || dirs.contains(&text(x, "cwd")))
+            && kinds.contains(&if from.is_empty() { "cli".to_string() } else { from })
+            && !(mine && !by.is_empty() && by != me)
+    });
+    let at = |x: &Value| match x.get("updatedAt") {
+        Some(Value::Int(n)) => *n,
+        _ => 0,
+    };
+    all.sort_by_key(|x| std::cmp::Reverse(at(x)));
+    let limit = match p.get("limit") {
+        Some(Value::Int(n)) => usize::try_from(*n).unwrap_or(0),
+        _ => 25,
+    };
+    let more = if all.len() > limit { Value::from("more") } else { Value::Null };
+    all.truncate(limit);
+    send(&obj! { "id" => rid, "result" => obj! { "data" => Value::List(all), "nextCursor" => more } });
+    Ok(())
 }
 
 /// 用掉一次重置机会：按 codex_usage/<邮箱>.json 里的用量和重置机会办——没有（或指定的那一次不在了）是 noCredit，
