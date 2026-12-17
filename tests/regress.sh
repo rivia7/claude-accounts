@@ -4577,8 +4577,13 @@ OFC='{"name": "Office", "type": "http", "server": "198.51.100.10", "port": 3128,
 s2=$(mdslot Office '' -)
 out=$(run cca router sync -y 2>&1)
 ok "多设备：另一台的槽位没带 ck（旧版 cca 同步过，账号表里也没有 custom）：当它用着路由器上的「Office」，路由器端不换成这台改过的、说为什么；这台用它的槽位断开，另一台的照常" 'cmp -s "$SRC" "$T/src.md" && printf "%s" "$out" | grep -q "自定义节点「Office」和这里的同名节点不是同一个、那个还有账号在用（可能是别的设备的），没有写" && [ "$(sel "CCA-$cs")" = REJECT ] && [ "$(sel "CCA-$s2")" = Office ]'
+# 这台上内置代理也在跑：自定义节点改了名，它的端口池跟着换
+"$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c['local'] = {'client': 'builtin'}"
+( run cca _core run >/dev/null 2>&1 </dev/null & ); for i in $(seq 1 50); do [ -f "$T/core/up" ] && break; sleep 0.1; done
 s2=$(mdslot Office "$(ckof "$OFC")" "$OFC"); r0=$(restarts)
 out=$(run cca router sync -y 2>&1)
+ok "多设备：这台的自定义节点改了名时内置代理在跑：端口池马上换成「Office-2」，_gui state 的本机端口池还是同步好的" '[ -f "$T/core/up" ] && "$TESTBIN" check -f "c=$H/.cca/core/config.yaml" "any(p[\"name\"] == \"Office-2\" for p in c[\"proxies\"]) and all(p[\"name\"] != \"Office\" for p in c[\"proxies\"])" && gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\""'
+kill "$(cat "$T/core/pid")" 2>/dev/null; for i in $(seq 1 50); do [ -f "$T/core/up" ] || break; sleep 0.1; done
 ok "多设备：路由器上的「Office」另一台正用着（账号表的 custom 里有、它的槽位的 ck 是原来的那个）：这台改过的那个改名为「Office-2」（出口不变）再同步，两台都照常" 'printf "%s" "$out" | grep -q "自定义节点「Office」和别的设备在路由器上正用着的同名节点不是同一个：这台的改名为「Office-2」" && tblok "t[\"cu@example.com\"] == \"Office-2\"" && cfgok "\"Office-2\" in c[\"nodes\"] and \"Office\" not in c[\"nodes\"] and c[\"node_ids\"].get(\"Office-2\")" && [ "$(sel "CCA-$cs")" = Office-2 ] && [ "$(sel "CCA-$s2")" = Office ] && [ "$(restarts)" = $((r0 + 1)) ] && rget "$SRC" "c[\"proxies\"].any? { |p| p[\"name\"] == \"Office-2\" && p[\"password\"] == \"b2\" } && c[\"proxies\"].any? { |p| p[\"name\"] == \"Office\" && p[\"password\"] == \"b\" }"'
 # 只有这台：路由器、config.json、账号表回到上面那几个用例之前，这台的「Office」照样是改过的
 rm -rf "$R"; cp -R "$T/router.md" "$R"; cp "$T/config.md" "$H/.cca/config.json"; cp "$T/acct.md" "$H/.cca/accounts.json"; cp -p "$T/cnf.md" "$CNF"; ofc_b2; r0=$(restarts)
@@ -5611,8 +5616,9 @@ ok "cca node add 内核 -t 校验没过：报错、不存" '[ $rc -ne 0 ] && pri
 out=$(run cca node rm "My Node" 2>&1); rc=$?
 ok "cca node rm：还有账号在用时不删（说哪个账号在用）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "还有账号在用" && cfgok "\"My Node\" in c[\"nodes\"]"'
 "$TESTBIN" edit --unicode "t=$H/.cca/accounts.json" "t.pop(\"甲(z@example.com)\",None)"
-out=$(run cca node rm "My Node" 2>&1); rc=$?
+n0=$(creloads); out=$(run cca node rm "My Node" 2>&1); rc=$?
 ok "cca node rm：从 custom-nodes.json 和可选节点里去掉" '[ $rc -eq 0 ] && ! cfgok "\"My Node\" in c[\"nodes\"]" && "$TESTBIN" check -f "j=$CN/custom-nodes.json" "not j[\"proxies\"]"'
+ok "cca node rm 时内置代理在跑：端口池马上跟上（重新加载一次），_gui state 的本机端口池还是同步好的" '[ "$(creloads)" = $((n0 + 1)) ] && ccfg "not any(p[\"name\"] == \"My Node\" for p in c[\"proxies\"])" && gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\""'
 cp "$T/cfg.cn.bak" "$H/.cca/config.json"; touch "$T/away"; : > ssh.log
 out=$(run cca node add "$VMLINK" 2>&1); rc=$?
 ok "配置了路由器的机器也能加自定义节点（同步时写进路由器的配置文件，见 11b2c）；在外面时不碰路由器，说回家后下次启动时同步" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "加好了自定义节点「My Node」" && printf "%s" "$out" | grep -q "回到家里的网络后，下次启动 cca 时会自动同步" && ! grep -q "^SSH " ssh.log'
@@ -5646,6 +5652,15 @@ edit_table 'j["alice@example.com"] = "'"$cf0"'"'; run cca @alice --version >/dev
 ok "（前提）可选节点里有路由器上没有的 US-Z，内置代理的端口池带着它、是同步好的" 'gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\" and \"US-Z\" in d[\"config\"][\"nodes\"]"'
 n0=$(creloads); out=$(run cca router sync 2>&1 </dev/null); rc=$?
 ok "在家、内置代理在跑，同步路由器时去掉了路由器上没有的可选节点：内置代理跟着重新加载一次，_gui state 的本机端口池还是同步好的（不说本机的端口还没更新）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "• 路由器上已经没有节点 US-Z，也没有账号在用" && [ "$(creloads)" = $((n0 + 1)) ] && gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\" and \"US-Z\" not in d[\"config\"][\"nodes\"]"'
+# 「配置路由器…」（cca router setup）里重新选了可选节点：在跑的内核也马上跟上，新选上的节点从路由器拷来定义。App 里先去掉没有账号在用的
+# HK-A2，再在终端里选回来
+rnames=$(run cca router nodes 2>/dev/null </dev/null); rpick() { printf '%s\n' "$rnames" | grep -nxE "$1" | cut -d: -f1 | tr '\n' ' '; }   # 路由器上的节点在列表里的编号
+n0=$(creloads)
+out=$(sess '{"router.basic":[{"host":"192.0.2.10","user":"root","port":"22"}],"router.nodes":[{"v":"'"$(rpick 'US-[A-D]')"'"}],"consent.router_reload":[{"v":"y"}]}' -- cca router setup 2>&1); rc=$?
+ok "在家、内置代理在跑，App 的「配置路由器…」里去掉一个可选节点：内置代理跟着重新加载一次，_gui state 的本机端口池还是同步好的" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"router_ready\"" && cfgok "c[\"nodes\"] == [\"US-A\", \"US-B\", \"US-C\", \"US-D\"]" && [ "$(creloads)" = $((n0 + 1)) ] && ccfg "[p[\"name\"] for p in c[\"proxies\"]] == [\"US-A\", \"US-B\", \"US-C\", \"US-D\"]" && gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\""'
+"$TESTBIN" edit "j=$CN/nodes.json" "j['proxies']=[x for x in j['proxies'] if x['name']!='HK-A2']"; n0=$(creloads)
+out=$(run CCA_TTY="$(ans '' '' '' y "$(rpick 'US-[A-D]|HK-A2')" y)" cca router setup 2>&1); rc=$?
+ok "终端里 cca router setup 选回来：内置代理也马上跟上，新选上的 HK-A2 从路由器拷来了定义（在外面就用得了，不等下次在家启动账号）" '[ $rc -eq 0 ] && cfgok "c[\"nodes\"] == [\"US-A\", \"US-B\", \"US-C\", \"US-D\", \"HK-A2\"]" && [ "$(creloads)" = $((n0 + 1)) ] && ccfg "any(p[\"name\"] == \"HK-A2\" for p in c[\"proxies\"])" && gj state | jok "d[\"routing\"][\"local_sync\"] == \"ok\""'
 # 内核由界面 App 起（cca _core run）：照刚写好的配置起，记下端口池已同步（不然 App 刚起好内核时分流页也说本机的端口还没更新）
 "$TESTBIN" edit --indent 2 --unicode "c=$H/.cca/config.json" "c['local']['applied'] = 'stale'"
 core_stop; n0=$(creloads)

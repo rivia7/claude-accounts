@@ -2075,6 +2075,7 @@ pick_allowed_nodes() {   # 从路由器的节点里选出账号可以用的出�
 		pick_nodes_form "${1:-}" || return 1
 		for nd in "${picked[@]}"; do list="${list:+${list}、}${nd}"; done
 		okay "账号可选的出口节点：${list}"
+		core_nodes_picked
 		return 0
 	fi
 	say ""
@@ -2096,6 +2097,7 @@ pick_allowed_nodes() {   # 从路由器的节点里选出账号可以用的出�
 		printf '%s\n' "$raw" | py nodes-follow >/dev/null   # 记下各可选节点的摘要：以后在路由器上改了名也认得出
 		for nd in "${picked[@]}"; do list="${list:+${list}、}${nd}"; done
 		okay "账号可选的出口节点：${list}"
+		core_nodes_picked
 		return 0
 	done
 	return 1
@@ -2219,7 +2221,7 @@ router_unlock() { rsh "rm -rf $RDIR/push.lock" </dev/null >/dev/null 2>&1 || :; 
 
 custom_clash_rename() {   # custom_clash_rename 回读的账号表：这台的自定义节点和别的设备在路由器上正用着的同名节点不是同一个时，
 	                        # 这台的换个名字（出口不变）再合并。不然只能不写这台的：这台用它的账号断开，切不过去的槽位还让经路由器的启动都停下
-	local clashes old new n
+	local clashes old new n did=""
 	local -a taken=()
 	clashes=$(printf '%s' "$1" | py custom-clashes 2>/dev/null) || return 0
 	[ -n "$clashes" ] || return 0
@@ -2228,7 +2230,10 @@ custom_clash_rename() {   # custom_clash_rename 回读的账号表：这台的�
 		[ -n "$old" ] || continue
 		new=$(py node-rename "$old" "${taken[@]}") || continue
 		warn "自定义节点「${old}」和别的设备在路由器上正用着的同名节点不是同一个：这台的改名为「${new}」（出口不变）"
+		did=1
 	done <<< "$clashes"
+	[ -z "$did" ] || core_follow   # 可选节点换了叫法：内置代理的内核在跑就马上跟上
+	return 0
 }
 router_push() {   # 把账号表和路由器端脚本部署到路由器（返回值同 router_sync）
 	local out rc bundle remote
@@ -4905,10 +4910,13 @@ node_rm() {
 	[ -n "$name" ] || die "用法: ${CMD} node rm 节点"
 	out=$(py node-rm "$name"); rc=$?
 	case $rc in
-		0) okay "删掉了自定义节点「${name}」" ;;
+		0) ;;
 		2) die "还有账号在用「${name}」（${out}）：先给它们换别的节点、或删掉这些账号" ;;
 		*) return 1 ;;
 	esac
+	okay "删掉了自定义节点「${name}」"
+	core_follow   # 可选节点少了一个：内置代理的内核在跑就马上跟上
+	return 0
 }
 
 node_use() {   # node_use 账号 [链接]：给这个账号配自定义代理：粘贴（图形界面里是 node.custom 表单）→ 校验 → 存成自定义节点 →
@@ -5249,6 +5257,13 @@ core_nodes_hook() {   # 在家启动账号之后：会走内置代理的机器�
 	st=$(py core-stale "$([ -x "$(core_bin)" ] && echo 1)")
 	[ -n "${st// /}" ] || return 0
 	( unset CCA_EVENTS CCA_GRANT CCA_RO; "$SELF" _core-nodes $st </dev/null >/dev/null 2>&1 & )
+}
+core_nodes_picked() {   # 重新选了可选节点（cca router setup）：用着内置代理的，马上从路由器拷来新选的节点的定义，在跑的内核也跟上，不等下次启动账号
+	load_local
+	[ "$LOCAL_CLIENT" = builtin ] || return 0
+	core_nodes_fetch || warn "没能从路由器拷到节点定义：在家启动账号时会再试"
+	core_follow
+	return 0
 }
 cmd_core_nodes() {   # cca _core-nodes [nodes] [bin] [reload]（后台）：从路由器拷节点定义、下载内核文件，最后让在跑的内核跟上端口池；同一时间只跑一个
 	local lk="$CCA_HOME/core-nodes.lock" a
