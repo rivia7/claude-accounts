@@ -7,6 +7,8 @@
 # 和回归一起在后台跑；测试机连不上、钥匙不对就不发
 # 要装 Rust（rustup）和四个目标：rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 # 用法：./release.sh ["更新说明"]；签名私钥默认 ~/.ssh/cca_release_ed25519（可用 CCA_RELEASE_KEY 指定）
+#       ./release.sh --resume 目录：接着做没做完的最后一段（推送、打 tag、建 Release）。这一段要连 GitHub，没成的自己隔一会儿再试；试完了
+#       还没成，附件留在临时目录里、退出时说这条命令，不用从头编、跑回归（docs/dev/release.md「最后一段」）
 # VERSION 是 X.Y.Z-beta.N 时发成测试版（GitHub 的 pre-release，不设为 Latest）：自动更新和一键安装都不会装它，
 # 只能 cca update X.Y.Z-beta.N 或 install.sh 指定版本手动装
 # 私有版（docs/dev/release.md「私有版」）：在私有仓库的检出里 CCA_RELEASE_PRIVATE=编号 ./release.sh ["更新说明"]，发 VERSION 加上这一段
@@ -15,9 +17,110 @@
 # 的 main，发布建在私有仓库（cca 的 PRIVATE_REPO）里，只发 cca、cca.sig、cca-app.zip、cca-app.zip.sig（一键安装、Team 的服务器的
 # 安装脚本只从公开仓库发：私有版是装好以后 cca update private 换过去的）
 set -euo pipefail
+fail() { echo "✗ $*" >&2; exit 1; }
+resume=""
+case "${1:-}" in
+	--resume)
+		[ -d "${2:-}" ] || fail "用法：./release.sh --resume 目录（上次没做完时说的那个）"
+		resume=$(cd "$2" && pwd) ;;
+	--*) fail "不认识的参数：${1}（用法在 release.sh 开头）" ;;
+esac
 cd "$(dirname "$0")"
 KEY="${CCA_RELEASE_KEY:-$HOME/.ssh/cca_release_ed25519}"
-fail() { echo "✗ $*" >&2; exit 1; }
+
+out="" chk="" apk_pid="" keep=""   # 放附件的目录、自检用的目录、在后台签 Android 安装包的进程；keep：附件留着，这时说的话
+leave() {   # 退出时：临时的都删掉；附件做好了、没发完的留着
+	[ -z "$apk_pid" ] || kill "$apk_pid" 2>/dev/null || true
+	[ -z "$chk" ] || rm -rf "$chk"
+	if [ -n "$keep" ]; then echo "  附件留在 ${out}。${keep}" >&2
+	elif [ -n "$out" ]; then rm -rf "$out"; fi
+}
+trap leave EXIT
+
+# ---- 最后一段：推 main、推 tag、建 Release（publish）----
+# 都要连 GitHub，网络断一下就会没成。所以每一步都能重来：先看 GitHub 上做到哪了，只做没做的；没成隔一会儿再试（again）
+again() {   # again 说明 命令…：没成隔 20 秒再试，最多 6 次，还没成就停下。命令的退出码 2 是再试也没用：照原样返回，由调用的说为什么
+	local what="$1" i rc; shift
+	for i in 1 2 3 4 5 6; do
+		[ "$i" = 1 ] || { echo "  没成：${what}。${CCA_RETRY_WAIT:-20} 秒后再试（第 ${i} 次，最多 6 次）" >&2; sleep "${CCA_RETRY_WAIT:-20}"; }
+		rc=0; "$@" || rc=$?
+		case $rc in 0|2) return $rc ;; esac
+	done
+	fail "没成：${what}"
+}
+push_main() {   # 要发的提交推到 main。2：main 上有这里没有的提交
+	git push "$remote" "$rev:refs/heads/main" && return 0
+	git fetch -q --no-tags "$remote" refs/heads/main || return 1
+	git merge-base --is-ancestor "$rev" FETCH_HEAD && return 0   # 已经在上面了：上次推的，后来又有人推了新的
+	git merge-base --is-ancestor FETCH_HEAD "$rev" || return 2
+	return 1
+}
+tag_there() { git ls-remote "$remote" "refs/tags/v$v" "refs/tags/v$v^{}" | tail -n 1 | cut -f1; }   # GitHub 上的 v$v 是哪个提交（没有就是空的）
+push_tag() {   # 推 tag（$tag 是做好附件时写好的对象，不经本地的 tag）。2：GitHub 上已经有这个 tag，是别的提交
+	local at
+	if git push "$remote" "$tag:refs/tags/v$v"; then
+		# 私有版的本地不留：公开仓库的检出和这一份常常共用一个 .git，留着的话一句 git push --tags origin 就把它和私有的提交推到公开仓库
+		[ -n "$priv" ] || git update-ref "refs/tags/v$v" "$tag"
+		return 0
+	fi
+	at=$(tag_there) || return 1
+	[ "$at" = "$rev" ] || { [ -z "$at" ] || return 2; return 1; }
+	[ -n "$priv" ] || git fetch -q --no-tags "$remote" "+refs/tags/v$v:refs/tags/v$v" || true   # 推上去了、没等到回话，或者是上次从头跑的那一遍推的
+}
+rel() { local op="$1"; shift; gh release "$op" "v$v" "${gh_repo[@]}" "$@" </dev/null; }   # rel view|create|upload|edit [参数…]：GitHub 上的 v$v
+rel_state() {   # none（没有）、draft（草稿）、public（公开了）。连不上时返回 1：不能当成没有，会建出第二个
+	local r
+	r=$(rel view --json isDraft --jq 'if .isDraft then "draft" else "public" end' 2>&1) || true
+	case "$r" in
+		draft|public) echo "$r" ;;
+		"release not found") echo none ;;
+		*) echo "$r" >&2; return 1 ;;
+	esac
+}
+put_draft() {   # 没有 v$v 才建，先建成草稿：附件齐了才公开，中途断了也没有人会装到缺附件的版本。st 是它现在的样子（rel_state）
+	st=$(rel_state) || return 1
+	[ "$st" = none ] || return 0
+	rel create --draft --title "v$v" "${notes[@]}" ${pre[@]+"${pre[@]}"} >/dev/null
+}
+uploaded() {   # 传好了的附件，一行一个：摘要（GitHub 没给的是大小） 名字
+	rel view --json assets --jq '.assets[] | select(.state == "uploaded") | "\(.digest // .size) \(.name)"'
+}
+same() { grep -qxF -e "sha256:$2 $1" -e "$(($(wc -c < "$out/$1"))) $1" <<<"$3"; }   # same 名字 SHA-256 清单：清单（uploaded）里有它，和这里的一样
+put_asset() {   # put_asset 名字 SHA-256：传一个附件；传好了的不再传，没传完的、不一样的换掉
+	local list
+	list=$(uploaded) && same "$1" "$2" "$list" && return 0
+	rel upload "$out/$1" --clobber
+}
+assets_ok() {   # GitHub 上的附件一个不缺，都和这里的一样。对不上时：草稿的再看看（刚传的可能还没列出来），已经公开了的返回 2
+	local list sum name
+	list=$(uploaded) || return 1
+	while read -r sum name; do
+		same "$name" "$sum" "$list" || { [ "$st" != public ] || return 2; return 1; }
+	done < "$out/sums"
+}
+publish() {   # 把 $out 里做好的附件发出去。里面另有：tag（v$v 的 tag 对象）、notes（更新说明，空的让 GitHub 自己生成）、sums（各个附件的 SHA-256）
+	local tag rev st="" sum name
+	tag=$(cat "$out/tag") rev=$(git rev-parse "$(cat "$out/tag")^{commit}")   # rev：编它们的提交
+	local -a notes=(--generate-notes) show=(--latest)
+	[ ${#pre[@]} -eq 0 ] || show=("${pre[@]}")
+	if [ -s "$out/notes" ]; then   # 公开时再写一遍：草稿是上次从头跑时建的，里面的可能是改之前的
+		notes=(--notes-file "$out/notes"); show+=("${notes[@]}")
+	fi
+	keep="接着发（不用从头编、跑回归）：${priv:+CCA_RELEASE_PRIVATE=$priv }${CCA_RELEASE_REMOTE:+CCA_RELEASE_REMOTE=$CCA_RELEASE_REMOTE }./release.sh --resume $out"
+	echo "• 推送、打 tag、建 Release…"
+	again "推送 main" push_main ||
+		fail "${remote} 的 main 上有这里没有的提交：先合并进来推上去（合并，别变基：附件是照 ${rev:0:8} 编的），再接着发"
+	again "推送 tag v$v" push_tag || { keep=""; fail "${remote} 上已经有 v${v}，是别的提交：换个版本号，从头再跑"; }
+	again "建 Release 的草稿" put_draft
+	if [ "$st" != public ]; then
+		while read -r sum name <&4; do again "传 ${name}" put_asset "$name" "$sum"; done 4< "$out/sums"
+	fi
+	again "核对附件" assets_ok || { keep="用不着了就删掉它"; fail "GitHub 上的 v$v 早就公开了，附件和这里的不一样：没有动它"; }
+	[ "$st" = public ] || again "公开 Release" rel edit --draft=false "${show[@]}"
+	keep=""
+	if [ -n "$priv" ]; then echo "✓ 已发布私有版 v${v}（私有仓库 ${slug}；换过去：cca update private）"
+	elif [ ${#pre[@]} -gt 0 ]; then echo "✓ 已发布测试版 v${v}（手动装：cca update ${v}）"; else echo "✓ 已发布 v${v}"; fi
+}
 
 base=$(sed -n 's/^VERSION="\([0-9][0-9a-z.-]*\)"$/\1/p' cca | head -n 1)
 [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || fail "cca 里的 VERSION 不对：${base}"
@@ -40,16 +143,32 @@ else
 	gh_repo=(-R "$slug")
 	url=$(git remote get-url "$remote" 2>/dev/null) || fail "没有叫 ${remote} 的远程：git remote add ${remote} https://github.com/${slug}.git，或者用 CCA_RELEASE_REMOTE 指定"
 	case "$url" in *"github.com/$slug"|*"github.com/$slug.git"|*"github.com:$slug"|*"github.com:$slug.git") ;; *) fail "远程 ${remote}（${url}）不是私有仓库 ${slug}" ;; esac
-	! git ls-remote --exit-code --tags "$remote" "refs/tags/v$v" >/dev/null 2>&1 || fail "私有仓库里已经有 v${v}：换一个编号"
 fi
 pre=()
 case "$v" in *-beta.*) pre=(--prerelease --latest=false) ;; esac
+if [ -n "$resume" ]; then   # 接着做最后一段：附件得是这一版的、和做好时一字节不差。都对才当成自己的目录（做完就删）
+	[ -s "$resume/tag" ] && [ -s "$resume/sums" ] || fail "${resume} 里没有上次没发完的附件"
+	LC_ALL=C grep -qxF "VERSION=\"$v\"" "$resume/cca" || fail "${resume} 里的附件不是 v${v}：先换到编它们的那个提交"
+	git rev-parse -q --verify "$(cat "$resume/tag")^{commit}" >/dev/null || fail "${resume} 不是在这份检出里做的：到那一份里接着发"
+	( cd "$resume" && shasum -a 256 -c --status sums ) || fail "${resume} 里的附件和做好时不一样：从头再跑 ./release.sh"
+	out=$resume
+	publish
+	exit 0
+fi
 # 每个版本都要写“更新了什么”：界面 App 升级后第一次打开时一张张给你看（「帮助」菜单的「更新说明」能再看）。私有版给看的是它基于的公开版的
 notes_src=macos/Sources/CcaKit/Model/WhatsNew.swift
 grep -qF "ReleaseNote(version: \"$base\"" "$notes_src" ||
 	fail "还没写 ${base} 的“更新了什么”：在 ${notes_src} 的 WhatsNew.all 最前面加一条 ReleaseNote(version: \"${base}\", …)；顺便看看新手教程（macos/Sources/CcaApp/Guide.swift 的 TutorialCard）要不要跟着改"
 [ -z "$(git status --porcelain)" ] || fail "有未提交的改动，先提交"
-! git rev-parse -q --verify "refs/tags/v$v" >/dev/null || fail "v$v 已经发布过，先改 VERSION"
+# tag 打过没有（私有版的只在 GitHub 上）。打过、就在这个提交上、Release 还没公开的：上次最后一段没做完，附件又没留下来，从头编一遍接着发
+at=$(git rev-parse -q --verify "refs/tags/v$v^{commit}" || tag_there 2>/dev/null) || at=""
+if [ -n "$at" ]; then
+	used="v$v 已经发布过，先改 VERSION"; [ -z "$priv" ] || used="私有仓库里已经有 v${v}：换一个编号"
+	[ "$at" = "$(git rev-parse HEAD)" ] || fail "$used"
+	st=$(rel_state) || fail "v$v 的 tag 已经打过，这会儿连不上 GitHub，不知道发完了没有"
+	[ "$st" != public ] || fail "$used"
+	echo "• v$v 上次没发完（tag 打过了，Release 还没公开）：从头编一遍接着发。附件还留着的话，--resume 更快"
+fi
 # 嵌在 cca 里的公钥必须和签名私钥是一对，否则发出去的版本谁也装不上
 pub=$(sed -n 's/^RELEASE_KEY="\(.*\)"$/\1/p' cca)
 [ "$(cut -d' ' -f1,2 "$KEY.pub")" = "$(printf '%s' "$pub" | cut -d' ' -f1,2)" ] ||
@@ -69,7 +188,6 @@ ver_le() {   # ver_le X.Y.Z X.Y.Z：前一个不比后一个新
 	done
 	return 0
 }
-apk_pid=""
 if [ -z "$priv" ]; then
 	android_app=$(sed -n 's/^ANDROID_APP="\([^"]*\)".*$/\1/p' cca | head -n 1)
 	[[ "$android_app" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "cca 里的 ANDROID_APP 不对：${android_app}（是正式版的号）"
@@ -115,7 +233,6 @@ if [ -z "$priv" ]; then
 	mkdir -p android/build
 	bash android/box.sh release >android/build/release.log 2>&1 </dev/null &
 	apk_pid=$!
-	trap '[ -z "$apk_pid" ] || kill "$apk_pid" 2>/dev/null || true' EXIT
 fi
 
 # App 的单元测试（macos/test.sh 不带参数：手写的夹具、各部件的单元测试，更新说明的用词和版本先后也在这里查）。
@@ -133,11 +250,10 @@ echo "• 跑回归测试…"
 res=$(CCA_HELPER="$PWD/cli/target/$host/release/cca-core" bash tests/regress.sh 2>&1 | tail -n 1)
 case "$res" in *", 0 failed") echo "  $res" ;; *) fail "回归测试没通过：${res}" ;; esac
 
-out=$(mktemp -d)
+tmp="${TMPDIR:-/tmp}"; out=$(mktemp -d "${tmp%/}/cca-release.XXXXXX")
 # 自检用的缓存目录：放在这个用户的临时目录里（cca 只认 /var/folders/ 下的 TMPDIR），每次都是空的——不然走的是这台机器上早就
 # 解好的那一份，接在文件里的那一份根本没解
 chk=$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)cca-release-check.XXXXXX")
-trap 'rm -rf "$out" "$chk"; [ -z "$apk_pid" ] || kill "$apk_pid" 2>/dev/null || true' EXIT
 # 发布的 cca：仓库里的 cca 后面接上四种机器的辅助程序。接好以后在一个空的 HOME、空的缓存目录里真的运行一次（解出这台机器的那一份、
 # 校验，经它报出版本号：cca _gui hello 只读，不联网），解出来的要和编出来的一字节不差。这台 Mac 能经 Rosetta 跑 Intel 的程序时，
 # 另一种芯片的那一份也这样跑一次
@@ -214,17 +330,9 @@ ssh-keygen -Y verify -f "$out/allowed-app" -I cca-app -n cca-app -s "$out/cca-ap
 ! ssh-keygen -Y verify -f "$out/allowed" -I cca-release -n cca-release -s "$out/cca-app.zip.sig" < "$out/cca-app.zip" >/dev/null 2>&1 ||
 	fail "界面 App 的签名不该在 cca-release 命名空间里通过"
 
-if [ -n "$priv" ]; then
-	git push "$remote" HEAD:refs/heads/main || fail "推送失败（私有仓库的 main 比这里新时先 git pull ${remote} main）"
-else
-	git push origin HEAD || fail "推送失败"
-fi
-git tag -a "v$v" -m "v$v"
-git push "$remote" "refs/tags/v$v" || { git tag -d "v$v" >/dev/null; fail "推送 tag 失败，本地 tag 已删除，修好后重新运行"; }
-# 私有版的 tag 推上去以后本地不留：公开仓库的检出和这一份常常共用一个 .git，留着的话一句 git push --tags origin 就把它和私有的提交推到公开仓库
-[ -z "$priv" ] || git tag -d "v$v" >/dev/null
-notes=(--generate-notes)
-[ -n "${1:-}" ] && notes=(--notes "$1")
-gh release create "v$v" "${assets[@]}" ${gh_repo[@]+"${gh_repo[@]}"} --title "v$v" "${notes[@]}" ${pre[@]+"${pre[@]}"}
-if [ -n "$priv" ]; then echo "✓ 已发布私有版 v${v}（私有仓库 ${slug}；换过去：cca update private）"
-elif [ ${#pre[@]} -gt 0 ]; then echo "✓ 已发布测试版 v${v}（手动装：cca update ${v}）"; else echo "✓ 已发布 v${v}"; fi
+# 记下发的是什么，最后一段没做完时 --resume 照它接着：tag 先写成对象（提交、打 tag 的人都定下来了，推上去以前本地没有这个 tag）、
+# 更新说明、各个附件的 SHA-256
+printf 'object %s\ntype commit\ntag v%s\ntagger %s\n\nv%s\n' "$(git rev-parse HEAD)" "$v" "$(git var GIT_COMMITTER_IDENT)" "$v" | git mktag > "$out/tag"
+printf '%s' "${1:-}" > "$out/notes"
+( cd "$out" && shasum -a 256 "${assets[@]##*/}" ) > "$out/sums"
+publish

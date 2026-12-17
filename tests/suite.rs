@@ -22,6 +22,7 @@ mod local_udp;
 mod mail_view;
 mod presence;
 mod push_gateway;
+mod release;
 mod remote_host;
 mod remote_launch;
 mod remote_relay;
@@ -66,6 +67,7 @@ fn main() {
             acme::MODULE,
             web_relay::MODULE,
             push_gateway::MODULE,
+            release::MODULE,
             testflight::MODULE,
             ios_kit::MODULE,
             android_kit::MODULE,
