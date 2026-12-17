@@ -101,12 +101,10 @@ pub const CODEX_RESTRICTED: &[(&str, &str)] = &[
     ("XK", "科索沃"),
 ];
 
-/// Antigravity：antigravity.google/docs/faq 的「geographical availability」（2026-11-28 抄的）。叙利亚不算：FAQ 亚洲一栏的标题写
-/// 43 个、列出来 42 个，少的那个看不出是谁，Google AI Studio 的名单（aistudio.google.com/docs/available-regions）里有它
+/// Antigravity：antigravity.google/docs/faq 的「geographical availability」（2026-12-17 抄的：比 2026-11-28 那次多了香港、澳门）。
+/// 叙利亚不算：这份名单里没有它，Google AI Studio 的名单（aistudio.google.com/docs/available-regions）里有
 pub const AGY_RESTRICTED: &[(&str, &str)] = &[
     ("CN", "中国大陆"),
-    ("HK", "香港"),
-    ("MO", "澳门"),
     ("RU", "俄罗斯"),
     ("KP", "朝鲜"),
     ("IR", "伊朗"),

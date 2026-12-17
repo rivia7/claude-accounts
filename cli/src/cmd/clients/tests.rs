@@ -804,7 +804,7 @@ fn gemini_feed_and_urls() {
     }
 
     // 真的回应：取 https 的 dl.google.com 那个地址（前面 http 的、别的域名的不用），大小、校验值照它
-    let got = feed::cu_parse_omaha(OMAHA_OK.as_bytes(), "arm64").unwrap();
+    let got = feed::cu_parse_omaha(OMAHA_OK.as_bytes(), "arm64", false).unwrap();
     let want = dict! {
         "version" => "1.150.3.1601", "build" => "1.150.3.1601", "minimum_system" => "", "arch" => "arm64", "url" => real,
         "length" => 679847038, "sha256" => "cc46f04e9d21b4daf8572978d74c9c4da8f18e1aaa80d106364e6372dc6627fd",
@@ -815,16 +815,17 @@ fn gemini_feed_and_urls() {
     }
     // 没有前面那一行也认
     assert!(
-        matches!(feed::cu_parse_omaha(&OMAHA_OK.as_bytes()[5..], "x64").unwrap(), feed::Answer::Release(d) if d.at("arch").py_str() == "x64")
+        matches!(feed::cu_parse_omaha(&OMAHA_OK.as_bytes()[5..], "x64", false).unwrap(), feed::Answer::Release(d) if d.at("arch").py_str() == "x64")
     );
-    // 没有新版本；有新版本、这次不给（分批推送，或者出去的地区不提供）
-    let answer = |data: &[u8]| feed::cu_parse_omaha(data, "arm64");
-    assert!(matches!(answer(&omaha_check("ok", r#"{"status":"noupdate"}"#)).unwrap(), feed::Answer::Current));
-    assert!(matches!(
-        answer(&omaha_check("ok", r#"{"status":"noupdate","info":"bandwidth limit"}"#)).unwrap(),
-        feed::Answer::Unsupported(m) if m == CU_WITHHELD
-    ));
-    assert!(matches!(answer(&omaha_check("restricted", "{}")).unwrap(), feed::Answer::Unsupported(m) if m == CU_WITHHELD));
+    // 没有新版本；有新版本、这次不给（限流：后台来问的说怎么现在就下，用户在等的说过几个小时）；这个地区不提供
+    let answer = |data: &[u8]| feed::cu_parse_omaha(data, "arm64", false);
+    let held = omaha_check("ok", r#"{"status":"noupdate","info":"bandwidth limit"}"#);
+    for (asked, status, message) in [(false, "available", CU_THROTTLED), (true, "unsupported", CU_WITHHELD)] {
+        let said = |data: &[u8]| feed::cu_parse_omaha(data, "arm64", asked).unwrap();
+        assert!(matches!(said(&omaha_check("ok", r#"{"status":"noupdate"}"#)), feed::Answer::Current));
+        assert!(matches!(said(&held), feed::Answer::Later(s, m) if (s, m) == (status, message)), "{asked}");
+        assert!(matches!(said(&omaha_check("restricted", "{}")), feed::Answer::Later("unsupported", m) if m == CU_RESTRICTED));
+    }
     let failed = |data: &[u8]| cu_parts(&answer(data).unwrap_err()).map(|(s, m)| (s.to_string(), m.to_string())).unwrap();
     let said = |status: &str, message: &str| (status.to_string(), message.to_string());
     assert_eq!(
@@ -869,25 +870,28 @@ fn gemini_request_has_no_ids() {
     let _reset = Reset;
     let temp = Temp::new("omaha");
     let app = path::join(&temp.0, "Gemini.app");
-    let request = |channel: Option<&str>, arch: &str| {
+    let request = |channel: Option<&str>, arch: &str, asked: bool| {
         write_file(&path::join(&app, "Contents/Info.plist"), &gemini_info("1.150.3.1601", channel), Some(0o644), Some(0o755));
-        feed::cu_omaha_request(&dict! { "path" => app.as_str(), "version" => "1.150.3.1601" }, arch, "27.2.1").unwrap()
+        feed::cu_omaha_request(&dict! { "path" => app.as_str(), "version" => "1.150.3.1601" }, arch, "27.2.1", asked).unwrap()
     };
-    let got = request(Some("m1-prod"), "arm64").unwrap();
+    let got = request(Some("m1-prod"), "arm64", false).unwrap();
     assert_eq!(
         got,
         r#"{"request":{"protocol":"3.1","ismachine":false,"acceptformat":"crx3","os":{"platform":"Mac","version":"27.2.1","arch":"arm64"},"arch":"arm64","app":[{"appid":"com.google.GeminiMacOS","version":"1.150.3.1601","ap":"m1-prod","updatecheck":{}}]}}"#
     );
+    // 用户点了「立即检查」：只多说一句是用户在等
+    let asked = request(Some("m1-prod"), "arm64", true).unwrap();
+    assert_eq!(asked, got.replace(r#""ap":"m1-prod","#, r#""ap":"m1-prod","installsource":"ondemand","#));
     for word in ["userid", "cohort", "ping", "requestid", "sessionid", "installdate", "brand"] {
-        assert!(!got.contains(word), "{word}");
+        assert!(!asked.contains(word), "{word}");
     }
-    assert!(request(Some("m1-prod"), "x64")
+    assert!(request(Some("m1-prod"), "x64", false)
         .unwrap()
         .contains(r#""os":{"platform":"Mac","version":"27.2.1","arch":"x86_64"},"arch":"x64""#));
     // 更新渠道没有、认不出来：不问（不带渠道 Omaha 一律说没有更新，会说成已是最新）
     let long = "x".repeat(65);
     for channel in [None, Some(""), Some("m1 prod"), Some(r#"m1-prod"}"#), Some(long.as_str())] {
-        assert_eq!(request(channel, "arm64"), None, "{channel:?}");
+        assert_eq!(request(channel, "arm64", true), None, "{channel:?}");
     }
 }
 
@@ -947,8 +951,8 @@ fn gemini_crx3_extract() {
 
 #[test]
 fn gemini_check_stage_install() {
-    // 整条路：Omaha 说这次不给、没有新版本、有新版本 → 下载、比对校验值、解出来验签名、暂存 → 菜单栏里的启动器开着时不装
-    // （说要退出它）→ 允许自动更新后等它退出 → 退出了自动装上
+    // 整条路：Omaha 说没有新版本、后台来问的这次不给 → 用户点「立即检查」就给：下载、比对校验值、解出来验签名、暂存 → 后台再问
+    // 又不给时下载好的还留着 → 菜单栏里的启动器开着时不装（说要退出它）→ 允许自动更新后等它退出 → 退出了自动装上
     let _reset = Reset;
     let temp = Temp::new("gemini");
     let app = path::join(&temp.0, "Applications/Gemini.app");
@@ -1013,6 +1017,14 @@ fn gemini_check_stage_install() {
     };
     let shown = |row: &Dict, k: &str| row.at(k).py_str();
     let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // 过了 6 小时：后台的检查又会去问
+    let hours_later = || {
+        set_cu(&CU_GEMINI);
+        let state = cu_read_state().unwrap();
+        state.set("checked_epoch", 0);
+        cu_save_state(&state).unwrap();
+    };
+    let held = omaha_check("ok", r#"{"status":"noupdate","info":"bandwidth limit"}"#);
 
     // 读不到更新渠道：不去问，也不说已是最新、不算检查失败
     let plist = path::join(&app, "Contents/Info.plist");
@@ -1024,31 +1036,46 @@ fn gemini_check_stage_install() {
     assert!(requests.borrow().is_empty());
     std::fs::write(&plist, with_channel).unwrap();
 
-    // 有新版本、这次不给：不说已是最新，也不算检查失败
-    *response.borrow_mut() = omaha_check("ok", r#"{"status":"noupdate","info":"bandwidth limit"}"#);
-    let (result, row) = act("check", "force");
-    assert_eq!(result, Ok(()));
-    assert_eq!((shown(&row, "status"), shown(&row, "message")), pair("unsupported", CU_WITHHELD));
-    assert_eq!((shown(&row, "kind"), shown(&row, "label")), pair("desktop", "Gemini"));
-    assert_eq!(shown(&row, "installed_version"), "1.150.3.1601");
     *response.borrow_mut() = omaha_check("ok", r#"{"status":"noupdate"}"#);
     let (result, row) = act("check", "force");
     assert_eq!((result, shown(&row, "status")), (Ok(()), "current".to_string()));
+    // 有新版本、后台来问的这次不给：不说已是最新，也不算检查失败，说怎么现在就下
+    hours_later();
+    *response.borrow_mut() = held.clone();
+    let (result, row) = act("check", "");
+    assert_eq!(result, Ok(()));
+    assert_eq!((shown(&row, "status"), shown(&row, "message")), pair("available", CU_THROTTLED));
+    assert!(!row.truthy("can_install"));
+    assert_eq!((shown(&row, "kind"), shown(&row, "label")), pair("desktop", "Gemini"));
+    assert_eq!(shown(&row, "installed_version"), "1.150.3.1601");
     assert!(downloads.borrow().is_empty());
     assert_eq!(
-        requests.borrow()[0],
+        requests.borrow()[1],
         r#"{"request":{"protocol":"3.1","ismachine":false,"acceptformat":"crx3","os":{"platform":"Mac","version":"27.2.1","arch":"arm64"},"arch":"arm64","app":[{"appid":"com.google.GeminiMacOS","version":"1.150.3.1601","ap":"m1-prod","updatecheck":{}}]}}"#
     );
 
-    // 有新版本：下载、暂存
+    // 用户点「立即检查」：说了是用户在等，给了 → 下载、暂存
     *response.borrow_mut() = omaha_ok("1.151.0.1", &digest, package.len());
     let (result, row) = act("check", "force");
+    assert!(requests.borrow()[2].contains(r#""installsource":"ondemand""#), "{}", requests.borrow()[2]);
     assert_eq!((result, shown(&row, "status")), (Ok(()), "staged".to_string()), "{}", show(&row));
     assert_eq!((shown(&row, "available_version"), shown(&row, "staged_version")), pair("1.151.0.1", "1.151.0.1"));
     assert!(row.truthy("can_install") && hex64(&shown(&row, "install_token")), "{}", show(&row));
     assert_eq!(downloads.borrow().len(), 1);
     assert!(downloads.borrow()[0].starts_with("https://dl.google.com/release2/gemini/d5pcabchru4hxonayuqvucmxli_1.151.0.1/"));
     let token = shown(&row, "install_token");
+
+    // 还没装，过了 6 小时后台再问又不给：下载好的留着，照样能装，不重新下载
+    hours_later();
+    *response.borrow_mut() = held;
+    let (result, row) = act("check", "");
+    assert_eq!((result, shown(&row, "status")), (Ok(()), "staged".to_string()), "{}", show(&row));
+    assert_eq!((shown(&row, "staged_version"), shown(&row, "install_token")), ("1.151.0.1".to_string(), token.clone()));
+    assert_eq!((requests.borrow().len(), downloads.borrow().len()), (4, 1));
+    // 它已经自己更新到一样新的了：那一份用不着，不留
+    let staged = cu_read_state().unwrap();
+    assert!(cu_staged_newer(&staged, &dict! { "build" => "1.150.3.1601" }).unwrap().is_some());
+    assert!(cu_staged_newer(&staged, &dict! { "build" => "1.151.0.1" }).unwrap().is_none());
 
     // 征求同意的那句话也说要退出菜单栏里的启动器（桌面 App 默认的说法在 bash 里，Gemini 的由 plan 给全）
     let mut plan = String::new();
@@ -1085,7 +1112,7 @@ fn gemini_check_stage_install() {
     assert_eq!(crate::py::shutil::listdir(&path::dirname(&app)).unwrap(), ["Gemini.app"]);
     assert!(!path::lexists(&path::join(&app, "manifest.json")) && !path::lexists(&path::join(&app, "_metadata")));
     assert!(!path::lexists(&path::join_all(&[&temp.0, ".cca", "client-updates", "gemini", "package.zip"])));
-    assert_eq!(requests.borrow().len(), 3); // 自动安装那两次没到 6 小时，不再去问
+    assert_eq!(requests.borrow().len(), 4); // 自动安装那两次没到 6 小时，不再去问
 }
 
 // --- 场景重放 ------------------------------------------------------------------------------------------------------------

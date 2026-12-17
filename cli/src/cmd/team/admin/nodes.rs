@@ -678,11 +678,11 @@ mod tests {
             vec![tr("A", "claude.ai", exit_at("203.0.113.1", "US")), tr("A", "www.cloudflare.com", Trace::Error("超时".into()))];
         let (v, _) = judge(&s(&["claude.ai", "www.cloudflare.com"]), &one, &traces, &[], &[("A".into(), s(&["agy"]))]);
         assert!(v[0].notes[0].contains("服务器自己的出口（www.cloudflare.com）却不通：走它的 Gemini 账号"));
-        // 只测服务器自己的出口（只有 agy 的账号）：照 Antigravity 的名单，委内瑞拉能用
+        // 只测服务器自己的出口（只有 agy 的账号）：照 Antigravity 的名单，香港能用（Claude、OpenAI 不能）
         let direct = s(&["www.cloudflare.com"]);
         let (v, code) = judge(&direct, &one, &[tr("A", "www.cloudflare.com", exit_at("198.51.100.1", "MD"))], &[], &[]);
         assert_eq!(code, 3);
         assert_eq!(v[0].notes, s(&["www.cloudflare.com 看到的出口在摩尔多瓦（MD）：Gemini 在那边用不了"]));
-        assert_eq!(judge(&direct, &one, &[tr("A", "www.cloudflare.com", exit_at("198.51.100.1", "VE"))], &[], &[]).1, 0);
+        assert_eq!(judge(&direct, &one, &[tr("A", "www.cloudflare.com", exit_at("198.51.100.1", "HK"))], &[], &[]).1, 0);
     }
 }

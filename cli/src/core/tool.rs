@@ -667,10 +667,12 @@ mod tests {
             }
         }
         let has = |l: &[(&str, &str)], cc: &str| l.iter().any(|(x, _)| *x == cc);
-        for cc in ["CN", "HK", "MO", "RU", "KP", "IR", "CU", "BY"] {
+        for cc in ["CN", "RU", "KP", "IR", "CU", "BY"] {
             assert!(lists.iter().all(|l| has(l, cc)), "{cc}");
         }
         let [c, x, g] = lists;
+        assert!(has(c, "HK") && has(x, "HK") && !has(g, "HK"));
+        assert!(has(c, "MO") && has(x, "MO") && !has(g, "MO"));
         assert!(has(c, "MM") && !has(x, "MM") && has(g, "MM"));
         assert!(has(c, "VE") && has(x, "VE") && !has(g, "VE"));
         assert!(has(c, "SY") && has(x, "SY") && !has(g, "SY"));

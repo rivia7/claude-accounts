@@ -55,10 +55,14 @@ pub const CMDS: &[Cmd] = &[Cmd::all("client-updates", cmd_client_updates)];
 const CU_FEED: &str = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml";
 /// Gemini 的更新源：Google 的 Omaha（POST 一份 JSON 请求，App 自己查更新也是问它）
 const CU_OMAHA: &str = "https://update.googleapis.com/service/update2/json";
-/// Omaha 说有新版本、这次不给时那一行的说明（feed::Answer::Unsupported）
-const CU_WITHHELD: &str =
-    "有新版本，但 Google 暂时没有推送给这台 Mac（分批推送还没轮到，或者这台 Mac 直连出去的地区不提供），过几个小时再检查";
-/// 读不到 Gemini 的更新渠道、不去问时那一行的说明（feed::Answer::Unsupported）
+/// Omaha 说有新版本、后台来问的这次不给时那一行的说明（feed::Answer::Later）：它只给后台的检查限流，用户在等的给
+const CU_THROTTLED: &str =
+    "Google 还没有把新版本自动推送给这台 Mac：点「立即检查」可以现在下载（终端里运行 cca clients check --force）";
+/// 用户在等、它也不给时的
+const CU_WITHHELD: &str = "有新版本，但 Google 暂时没有推送给这台 Mac，过几个小时再检查";
+/// Omaha 说这个地区不提供这个 App（`restricted`）时的
+const CU_RESTRICTED: &str = "这台 Mac 直连出去的地区，Google 不提供 Gemini App 的更新";
+/// 读不到 Gemini 的更新渠道、不去问时的
 const CU_NO_CHANNEL: &str = "读不到这个 Gemini 的更新渠道（Info.plist 里的 KSChannelID），没法照它的渠道检查更新";
 const CU_MAX_PACKAGE: u64 = 2 * 1024 * 1024 * 1024;
 const CU_NS: &str = "{http://www.andymatuschak.org/xml-namespaces/sparkle}";
@@ -1460,7 +1464,14 @@ fn with_tempdir<T>(prefix: &str, dir: &str, body: impl FnOnce(&str) -> R<T>) -> 
     result
 }
 
-/// 检查一种客户端：到时间了（或者 force）就问官方有没有新版，有就下载、验证、暂存。返回的还是那个 state
+/// 下载好、还没装的那一份的元数据；没有，或者不比装着的新，是 None
+fn cu_staged_newer(state: &Dict, target: &Dict) -> R<Option<Dict>> {
+    let Some(V::Dict(stage)) = state.get("stage") else { return Ok(None) };
+    let Some(V::Dict(metadata)) = stage.get("metadata") else { return Ok(None) };
+    Ok((cu_build(&metadata.at("build"))? > cu_build(&target.at("build"))?).then_some(metadata))
+}
+
+/// 检查一种客户端：到时间了（或者 force：用户点了「立即检查」、正在等）就问官方有没有新版，有就下载、验证、暂存。返回的还是那个 state
 fn cu_check(state: &Dict, force: bool) -> R<()> {
     let root = cu_root(true)?;
     if !force {
@@ -1483,7 +1494,7 @@ fn cu_check(state: &Dict, force: bool) -> R<()> {
             if !V::Dict(cu_bundle(&target.at("path").py_str(), folder, None)?).eq_py(&target_v) {
                 return cu_error("needs_recheck", "客户端正在被其他更新器修改，请重新检查");
             }
-            let metadata = match feed::cu_metadata(&target, folder)? {
+            let metadata = match feed::cu_metadata(&target, folder, force)? {
                 feed::Answer::Release(metadata) => metadata,
                 feed::Answer::Current => {
                     state.pop("stage");
@@ -1492,14 +1503,18 @@ fn cu_check(state: &Dict, force: bool) -> R<()> {
                     state.set("message", "当前客户端已是最新版本");
                     return Ok(());
                 }
-                // 有新版本、这次不给，或者读不到更新渠道没去问：不说「已是最新」，也不算检查失败（下一轮照常再查）
-                feed::Answer::Unsupported(message) => {
-                    state.pop("stage");
-                    state.pop("metadata");
-                    state.set("status", "unsupported");
-                    state.set("message", message);
-                    return Ok(());
-                }
+                // 有新版本、这次不给，或者读不到更新渠道没去问：不说「已是最新」，也不算检查失败（下一轮照常再查）。
+                // 用户点「立即检查」时给过、已经下载好的不丢：照那一份往下核对
+                feed::Answer::Later(status, message) => match cu_staged_newer(state, &target)? {
+                    Some(metadata) => metadata,
+                    None => {
+                        state.pop("stage");
+                        state.pop("metadata");
+                        state.set("status", status);
+                        state.set("message", message);
+                        return Ok(());
+                    }
+                },
             };
             let metadata_v = V::Dict(metadata.clone());
             state.set("metadata", metadata.clone());

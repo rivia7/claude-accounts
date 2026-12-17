@@ -4,7 +4,7 @@
 use super::pyv::*;
 use super::{
     cu, cu_download, cu_host, cu_post, cu_url, cu_url_v, cu_version_str, info_get, is, load_info, CU_CODEX, CU_FEED, CU_GEMINI,
-    CU_MAX_PACKAGE, CU_NO_CHANNEL, CU_NS, CU_OMAHA, CU_WITHHELD,
+    CU_MAX_PACKAGE, CU_NO_CHANNEL, CU_NS, CU_OMAHA, CU_RESTRICTED, CU_THROTTLED, CU_WITHHELD,
 };
 use crate::cmd::codex::json_loads_bytes;
 use crate::dict;
@@ -21,10 +21,11 @@ pub enum Answer {
     Release(Dict),
     /// 没有新版本
     Current,
-    /// 这次查不了、不给，不算出错：那一行 `unsupported`，`message` 是这一句，下一轮照常再查。`CU_WITHHELD`：有新版本、这次不给
-    /// （Omaha 分批推送：`noupdate` 带着 `info`，比如 `bandwidth limit`；或者出去的地区不提供：同一个请求从别的地区出去就给）；
-    /// `CU_NO_CHANNEL`：读不到 App 的更新渠道（不带渠道问，Omaha 把请求分进「No Update」那一组，旧版本也说没有更新）
-    Unsupported(&'static str),
+    /// 这次没拿到，不算出错：那一行的 `status` 和 `message`，下一轮照常再查。有新版本、Omaha 给后台的检查限流（`noupdate` 带着
+    /// `info`，比如 `bandwidth limit`）是 `available`、`CU_THROTTLED`；别的是 `unsupported`：用户在等时它也不给（`CU_WITHHELD`）、
+    /// 这个地区不提供（`CU_RESTRICTED`）、读不到 App 的更新渠道（`CU_NO_CHANNEL`：不带渠道问，Omaha 把请求分进「No Update」
+    /// 那一组，旧版本也说没有更新）
+    Later(&'static str, &'static str),
 }
 
 /// 字节串里有没有这个词（不分 ASCII 的大小写）：`needle in data.upper()`
@@ -149,14 +150,18 @@ pub fn cu_parse_squirrel(data: &[u8], arch: &str) -> R<Dict> {
 /// Gemini 查更新的请求（Omaha 3.1）：只说是哪个 App、现在的版本和更新渠道（Info.plist 的 KSChannelID）、这台 Mac 的系统和架构。
 /// 不带 Omaha 里标识这台设备、这个用户的字段（userid、cohort、安装日期、ping 这些）；只要完整的 CRX3（acceptformat），增量包不要。
 /// 读不到像样的更新渠道时是 None：不带渠道问，Omaha 把请求分进「No Update」那一组，旧版本也说没有更新（2026-12-02 实测），
-/// 照它说就成了「已是最新」，所以不问
-pub fn cu_omaha_request(target: &Dict, arch: &str, system: &str) -> R<Option<String>> {
+/// 照它说就成了「已是最新」，所以不问。asked：用户点了「立即检查」、正在等，照实说（`installsource`）；后台的检查不说，Omaha 会限流
+/// （2026-12-17 实测，香港直连：后台的 21 次里 20 次是 `bandwidth limit`，用户在等的 20 次都给新版本）
+pub fn cu_omaha_request(target: &Dict, arch: &str, system: &str, asked: bool) -> R<Option<String>> {
     let info = load_info(&path::join_all(&[&target.at("path").py_str(), "Contents", "Info.plist"]))?;
     let channel = match info_get(&info, "KSChannelID").and_then(P::as_str) {
         Some(c) if (1..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) => c,
         _ => return Ok(None),
     };
     let app = dict! { "appid" => CU_GEMINI.bundle, "version" => target.at("version"), "ap" => channel };
+    if asked {
+        app.set("installsource", "ondemand");
+    }
     app.set("updatecheck", Dict::new());
     let native = if arch == "x64" { "x86_64" } else { arch };
     let request = dict! {
@@ -168,9 +173,8 @@ pub fn cu_omaha_request(target: &Dict, arch: &str, system: &str) -> R<Option<Str
 }
 
 /// Gemini 的更新源（Omaha 3.1 的 JSON 回应，前面有一行防 JSON 劫持的 `)]}'`）：updatecheck 是 ok 时取 manifest 里唯一的那个
-/// 完整安装包（CRX3）；noupdate 是没有新版本，带着 info 的是有新版本、这次不给（分批推送或者地区限制）。App 是 restricted 的
-/// （这个地区不提供）也算这次不给
-pub fn cu_parse_omaha(data: &[u8], arch: &str) -> R<Answer> {
+/// 完整安装包（CRX3）；noupdate 是没有新版本，带着 info 的是有新版本、这次不给（限流）。App 是 restricted 的是这个地区不提供
+pub fn cu_parse_omaha(data: &[u8], arch: &str, asked: bool) -> R<Answer> {
     if data.len() > 2 * 1024 * 1024 {
         return cu_error("blocked", "官方版本列表格式不安全");
     }
@@ -200,7 +204,7 @@ pub fn cu_parse_omaha(data: &[u8], arch: &str) -> R<Answer> {
     let [app] = mine.as_slice() else { return unknown() };
     match text_at(app, "status").as_deref() {
         Some("ok") => {}
-        Some("restricted") => return Ok(Answer::Unsupported(CU_WITHHELD)),
+        Some("restricted") => return Ok(Answer::Later("unsupported", CU_RESTRICTED)),
         Some(_) => return cu_error("error", "官方更新服务没有给出 Gemini 的更新信息，稍后会重新检查"),
         None => return unknown(),
     }
@@ -209,7 +213,11 @@ pub fn cu_parse_omaha(data: &[u8], arch: &str) -> R<Answer> {
         Some("ok") => {}
         Some("noupdate") => {
             let held = matches!(check.get("info"), Some(V::Str(info)) if !info.is_empty());
-            return Ok(if held { Answer::Unsupported(CU_WITHHELD) } else { Answer::Current });
+            return Ok(match (held, asked) {
+                (false, _) => Answer::Current,
+                (true, false) => Answer::Later("available", CU_THROTTLED),
+                (true, true) => Answer::Later("unsupported", CU_WITHHELD),
+            });
         }
         Some("error-osnotsupported") => return cu_error("unsupported", "官方列表没有适合此 Mac 的完整安装包"),
         Some(_) => return cu_error("error", "官方更新服务返回了错误，稍后会重新检查"),
@@ -252,8 +260,8 @@ pub fn cu_parse_omaha(data: &[u8], arch: &str) -> R<Answer> {
     }))
 }
 
-/// 官方最新版本的元数据
-pub fn cu_metadata(target: &Dict, folder: &str) -> R<Answer> {
+/// 官方最新版本的元数据。asked：用户点了「立即检查」、正在等（只有 Gemini 的更新源分这个）
+pub fn cu_metadata(target: &Dict, folder: &str, asked: bool) -> R<Answer> {
     let (arch, system) = cu_host()?;
     let feed = path::join(folder, "feed");
     if is(cu(), &CU_CODEX) {
@@ -261,13 +269,13 @@ pub fn cu_metadata(target: &Dict, folder: &str) -> R<Answer> {
         return Ok(Answer::Release(cu_parse_feed(&std::fs::read(&feed)?, &arch, &system)?));
     }
     if is(cu(), &CU_GEMINI) {
-        let Some(body) = cu_omaha_request(target, &arch, &system)? else {
-            return Ok(Answer::Unsupported(CU_NO_CHANNEL));
+        let Some(body) = cu_omaha_request(target, &arch, &system, asked)? else {
+            return Ok(Answer::Later("unsupported", CU_NO_CHANNEL));
         };
         let request = path::join(folder, "request.json");
         std::fs::write(&request, body)?;
         cu_post(CU_OMAHA, &request, &feed, folder)?;
-        return cu_parse_omaha(&std::fs::read(&feed)?, &arch);
+        return cu_parse_omaha(&std::fs::read(&feed)?, &arch, asked);
     }
     // device_id 是必填的：每次现生成一个，不用也不存任何账号实例的标识（Claude 的 ant-did 在各账号的资料目录里）
     for a in [arch.as_str(), "universal"] {

@@ -1842,7 +1842,7 @@ ZeroTier / Tailscale、代理内核自己的流量照旧直连。
 - 终端工具（`kind=cli`）只查版本、不下载软件包：`status` 里的现在版本是现跑 `命令 --version`（空环境），最新版本从官方的公开地址查（官方安装器：Claude Code 是 `downloads.claude.ai` 的发布通道，跟用户设的 `autoUpdatesChannel`；Codex 是 GitHub 的 latest release；agy 是它的安装脚本查的那份清单 `manifests/<平台>.json`；npm、Homebrew 装的查 npm、Homebrew）。有新版本时 `status=available`，`available_version` 是新版本。官方安装器装的 `can_install=true`，`install` 运行它们自己的 `update` 命令（空环境、真 HOME；claude 用一次性的配置目录，不碰账号）；npm、Homebrew 装的 `can_install=false`，`message` 写着在终端里运行什么。
   一个客户端出问题写在它自己那一行，不影响另一个；`check`、`install` 有问题时退出码 1。`install` 的 TOKEN 只对它那一个客户端有效。
 - `status`：`missing/current/checking/busy/unsupported/staged/available/running/blocked/error/updated/unverified/needs_recheck`，以后可增加；原因直接显示 `message`。
-  `busy` 显示「正在更新」，`unsupported` 显示「这个系统暂时没有可用的安装包」（Gemini 的更新源说有新版本、但这次不给这台 Mac 时也是它，`message` 说清楚，见 8.1）。
+  `busy` 显示「正在更新」，`unsupported` 显示「这个系统暂时没有可用的安装包」（Gemini 的更新源没给、没法去问时也是它，`message` 说清楚，见 8.1）。
 - `can_install` 与非空 `install_token` 决定安装按钮是否可用。`needs_recheck` 清空旧 token，UI 显示「要安装的版本变了，请重新检查后再安装」。
 - `next_check_epoch`：下次该后台检查的时间（模式为 off、一个客户端都没装时为 null）。GUI 运行期间睡到这个时间再运行 `clients check`，窗口隐藏时也继续，不隔一会儿起一个进程；已经到了、这次没查成时 15 分钟后再来；
   没有这个字段时每小时看一次。有 `auto_install_pending` 的行时，cca 给的时间最多是 15 分钟以后。模式为 off、开发模式或演示数据时不自动检查，低电量模式、系统过热时往后推。定时器不发安装命令，重入时跳过；后台检查以低优先级（utility）运行。
@@ -1871,12 +1871,13 @@ SHA-256 和大小：cca 下载后比对，解压后同样检查代码签名、Te
 不用也不存账号实例里的标识。下载地址只认 `downloads.claude.ai`，增量包不用。
 
 Gemini 的更新源是 Google 的 Omaha（`https://update.googleapis.com/service/update2/json`，POST 3.1 版的 json，回答开头是 `)]}'`）：请求只带产品标识、装着的版本、
-Info.plist 的 `KSChannelID`（渠道）、系统版本和架构，不带 `userid`、`requestid`、`sessionid`、`installdate`、`brand`、`cohort`、`ping`。回答给 SHA-256 和大小，
+Info.plist 的 `KSChannelID`（渠道）、系统版本和架构，`--force` 的还说明是用户在等（`installsource` 是 `ondemand`），不带 `userid`、`requestid`、`sessionid`、`installdate`、`brand`、`cohort`、`ping`。回答给 SHA-256 和大小，
 cca 下载后比对；下载地址只认 `dl.google.com` 上 `/release2/gemini/` 下这个版本的 `.crx3`。包是 CRX3（`Cr24`、版本 3、头，后面是 zip）：cca 只查头的格式、
 不验 CRX 的签名，解压后同样检查代码签名、Team ID、产品标识、版本和 Gatekeeper，不需要 cca.app 验签；zip 根上的 `manifest.json`、`_metadata/` 不解出来。
-回答是 `noupdate` 又带着说明（比如 `bandwidth limit`）时是有新版本、这次不给这台 Mac（分批推送还没轮到，或者直连出去的地区不提供）：那一行 `status=unsupported`，
-不算出错，到时间照常再查；不带说明的 `noupdate` 是已是最新。读不到 App 的更新渠道（Info.plist 的 `KSChannelID`）时不问（不带渠道 Omaha 一律说没有更新）：
-那一行同样 `status=unsupported`，`message` 说为什么。
+回答是 `noupdate` 又带着说明（比如 `bandwidth limit`）时是有新版本、这次不给这台 Mac（Google 给后台的检查限流，说明了用户在等就给）：那一行 `status=available`、没有
+`available_version`，`message` 让用户点「立即检查」，不算出错，到时间照常再查；用户点过、已经下载好的那一份留着，那一行照样是 `staged`。不带说明的 `noupdate` 是已是最新。
+用户在等时它也不给、这个地区不提供（`app` 的 `status` 是 `restricted`）、读不到 App 的更新渠道（Info.plist 的 `KSChannelID`；这时不问，不带渠道 Omaha 一律说没有更新）的，
+那一行 `status=unsupported`，`message` 说为什么，同样不算出错。
 
 ## 9. 远程会话
 
