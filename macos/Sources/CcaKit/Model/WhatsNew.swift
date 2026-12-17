@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.30", title: "重新选节点以后，内置代理马上更新", points: [
+            .init(symbol: "arrow.triangle.2.circlepath",
+                  text: "在「配置路由器…」里重新选了可选节点，正在运行的内置代理马上更新，新选的节点也从路由器拷来，出门就能用。以前要等下次启动账号，或者点「现在更新」，「节点分流」页上「本机 Clash 的端口未更新」的提示才消失。"),
+            .init(symbol: "trash",
+                  text: "用 cca node rm 删掉自定义节点，或者同步路由器时自定义节点因为和别的设备重名而改了名，内置代理也马上更新。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.29", title: "路由器上删掉的节点，同步时不再反复提示", points: [
             .init(symbol: "wifi.router",
                   text: "在路由器上删掉的节点，以前会一直留在可选节点里，每次同步路由器都逐个提示没有它们。现在没有账号在用的自动去掉，只说一次；有账号在用的照旧让你选一个代替。"),
