@@ -88,8 +88,7 @@ final class CopyWatch {
         seen.formUnion(paths)
         pending?.cancel()
         if quit {
-            model.otherCopyQuit()
-            refresh()
+            gone()
             return
         }
         // 刚打开的那一份可能自己会让（handOver）：过一会儿还开着才提示
@@ -97,6 +96,12 @@ final class CopyWatch {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if !Task.isCancelled { self?.refresh() }
         }
+    }
+
+    /// 另一份退出了：内置代理的内核是它托管的话，这一份马上接着运行（再来一次没关系：已经在运行就不动），提示跟着变
+    private func gone() {
+        model.otherCopyQuit()
+        refresh()
     }
 
     /// 重新看一遍（开着的变了、App 到前面来了：用户可能在访达里删掉了那一份）
@@ -109,11 +114,14 @@ final class CopyWatch {
     }
 
     /// 请它退出，不强行结束。开着主窗口时头一次它只回到后台（AppExit），所以隔 1.5 秒再请；请了两次窗口还开着，就是有没处理完的对话框。
-    /// 退出前它要停内置代理的内核，最多等 9 秒
+    /// 退出前它要停内置代理的内核，最多等 9 秒。看到它的进程没了就接着运行内核、更新提示，不等系统的通知（上面的 KVO 要晚 1.5 秒上下才到）
     private func quit(_ path: String) async -> Bool {
         for i in 0..<90 {
             let apps = Self.running().filter { $0.path == path }.compactMap { NSRunningApplication(processIdentifier: $0.pid) }
-            guard !apps.isEmpty else { return true }
+            guard !apps.isEmpty else {
+                gone()
+                return true
+            }
             if i % 15 == 0 {
                 if i >= 30, apps.contains(where: { $0.activationPolicy == .regular }) { return false }
                 apps.forEach { $0.terminate() }

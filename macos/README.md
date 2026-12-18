@@ -257,7 +257,7 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
 - **只开一份**（PROTOCOL 5）：cca 装的是 `~/Applications/cca.app`，自己放在别处的也打得开，两份会一起开着。规矩在 `AppCopies`（只判断，有单元测试），动手的是 `CopyWatch`。
   启动时在 `Main.main` 里、NSApplication 起来以前就让（`handOver`：不闪菜单栏图标；看到那一份真的开着了才退出，打不开时自己照常用）；cca 装的那一份开着时看着别处的：
   `NSWorkspace.runningApplications` 的 KVO（App 是 `LSUIElement`，启动、退出系统不发 `didLaunchApplication` 那两个通知），新开的过 1.5 秒还在才提示（新版的自己会让）。窗口顶上的提示条
-  「退出那一份」请它退出：开着主窗口的头一次只回到后台，所以隔 1.5 秒再请，请了两次窗口还开着就是有没处理完的对话框，不强行结束；「移到废纸篓」不成时在访达里选中它；「保留」记在 App 的设置里（`copies.kept`）。
+  「退出那一份」请它退出：开着主窗口的头一次只回到后台，所以隔 1.5 秒再请，请了两次窗口还开着就是有没处理完的对话框，不强行结束；看到它的进程没了就接着运行内核（系统报它退出要晚 1.5 秒上下，不等）；「移到废纸篓」不成时在访达里选中它；「保留」记在 App 的设置里（`copies.kept`）。
   开发、演示、截图用的（`CCA_GUI_CCA`、`CCA_GUI_FIXTURES`、`macos/build`、换了 bundle id 的）不管。
 - **安装命令**（PROTOCOL 2.1 的 `hello.install_cli`）：账号的终端打不开是因为没装 claude / codex / agy 命令（`can_why.cli` 是 `tool_missing`）时，账号页头“未安装 X 命令”那句旁边有「安装 X 命令…」
   （`AppModel.installCLIHandoff`；提示那一行的按钮，小一号的 `.bordered`），`fail` 的 `tool_missing` 也补救成它：在系统终端里运行 `cca [codex|agy] install-cli`
