@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.3", title: "商业授权网关正式上线，兼容 R2 最新内核发布清单", points: [
+            .init(symbol: "checkmark.shield",
+                  text: "官方商业授权与零知识云备份网关（https://cca.ccax.ai）正式上线，钉入生产环境签发公钥并在反向代理模式下按真实客户端 IP 限流，直接运行 cca team activate 即可激活免费或商业配额。"),
+            .init(symbol: "arrow.down.circle",
+                  text: "网关的内核分发解析直接兼容 Cloudflare R2 上的 latest/release-manifest.json 与 releases/<tag>/ 目录结构，客户端请求固定带显式长度以兼容 Cloudflare 边缘转发。原有的 Team 同步服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.1.0-beta.2", title: "内核下载与浏览器云端备份统一改走 Cloudflare R2", points: [
             .init(symbol: "arrow.down.circle",
                   text: "CCA-Chromium 内核的 5 分钟预签名下载与浏览器资料的零知识加密云端存储统一改走 Cloudflare R2，去掉了旧的 GitHub 仓库与 GitHub 身份激活参数（cca browser kernel repo、cca team activate --github），下载与多设备同步不再受 GitHub 限流影响。"),
