@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.32", title: "Codex 能接着别的账号的会话，Gemini 账号不再误报未登录", points: [
+            .init(symbol: "arrow.triangle.branch",
+                  text: "cca codex resume、cca codex fork 没写会话编号时，列出这个目录里所有账号的会话（Codex 0.168 起只列当前账号自己的）：选自己的照旧接着做，选别的账号的先分叉一份到当前账号再接着做，原来的会话不动。"),
+            .init(symbol: "person.crop.circle.badge.checkmark",
+                  text: "在 Antigravity 里退出再登录过的 Gemini 账号，以前显示未登录，cca agy login 也登不上；现在认得出这份登录，能直接启动、查用量、重新登录，打开 Antigravity App 用的也是它。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.31", title: "Gemini 账号能从香港、澳门出口使用", points: [
             .init(symbol: "globe.asia.australia",
                   text: "Google 的支持地区里有了香港、澳门：Gemini 账号的出口在这两个地方时，照常启动、检测出口、查用量，不再提示是不可用地区、停下不启动。Claude、ChatGPT 还不支持这两个地区，照旧停下。"),
