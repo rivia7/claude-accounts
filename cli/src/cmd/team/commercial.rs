@@ -30,10 +30,10 @@ use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 
-/// 官方商业授权网关默认 HTTPS 地址（可由 `--endpoint` 或 `CCA_COMMERCIAL_ENDPOINT` 覆盖）
-pub const DEFAULT_COMMERCIAL_ENDPOINT: &str = "https://commercial.cca.rivia7.com";
-/// 官方商业配额签发根公钥（和 `RELEASE_KEY` 一样钉死在二进制里；沙箱测试 `home_swapped()` 下可经 `CCA_COMMERCIAL_PUBKEY` 替换）
-pub const DEFAULT_COMMERCIAL_PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDp7R6m4cW9X2vL8nK5qY1tJ3sF0hB6dG4zM8pV2wQ9r";
+/// 官方商业授权网关默认 HTTPS 地址（Cloudflare 代理隐藏源站 IP，可由 `--endpoint` 或 `CCA_COMMERCIAL_ENDPOINT` 覆盖）
+pub const DEFAULT_COMMERCIAL_ENDPOINT: &str = "https://cca.ccax.ai";
+/// 官方商业配额签发根公钥（和 `RELEASE_KEY` 一样钉死在二进制里；私钥仅驻留商业网关服务器 `0600`；沙箱测试 `home_swapped()` 下可经 `CCA_COMMERCIAL_PUBKEY` 替换）
+pub const DEFAULT_COMMERCIAL_PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII0VIH+e9MH5yAZ3fm+thMoZ3a0paJjgVAkoDw1OjmfW";
 /// 维护者自用直签 `Pro` 授权验签公钥（与发版公钥同源；私钥仅存于维护者本机 `~/.ssh/cca_release_ed25519`，绝不落服务端或仓库）
 pub const DEFAULT_OWNER_PUBKEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICxClUySZa2aVx7s6HRzufgJ49ad44smTnmkzDI/Osex cca-release";
@@ -1178,11 +1178,10 @@ pub fn commercial_post(
         let Some(sig) = sign_with_keyfile(&key_file, NS_REQ, req_msg.as_bytes())? else {
             return Ok((0, dict! { "error" => "sign" }));
         };
-        headers.extend(["-H".into(), format!("X-Cca-Sig: {sig}"), "--data-binary".into(), "@-".into()]);
+        headers.extend(["-H".into(), format!("X-Cca-Sig: {sig}")]);
         return commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout);
     }
     let body = json::dumps(&V::Dict(doc), json::Fmt::new().utf8().compact());
-    headers.extend(["--data-binary".into(), "@-".into()]);
     commercial_curl(endpoint, pins, path_rel, &headers, Some(body.as_bytes()), timeout)
 }
 
@@ -1236,18 +1235,18 @@ pub fn commercial_raw(
         "-H".into(),
         "Expect:".into(),
     ]);
-    if body.is_some() {
-        args.extend(["--data-binary".into(), "@-".into()]);
-    }
     let tmp = crate::py::fs::TempDir::new()?;
+    if let Some(b) = body {
+        let req_file = path::join(&tmp.path, "req.bin");
+        std::fs::write(&req_file, b)?;
+        args.extend(["--data-binary".into(), format!("@{req_file}")]);
+    } else if method == "POST" {
+        args.extend(["-H".into(), "Content-Length: 0".into()]);
+    }
     let out_file = path::join(&tmp.path, "body.bin");
     args.extend(["-o".into(), out_file.clone(), "-w".into(), "%{http_code}".into()]);
     args.push(format!("{}/{clean_rel}", endpoint.trim_end_matches('/')));
-    let mut p = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64);
-    if let Some(b) = body {
-        p = p.input(b);
-    }
-    let sent = p.run();
+    let sent = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64).run();
     signal::check()?;
     let Ok(r) = sent else { return Ok((0, Vec::new())) };
     if r.rc != 0 {
@@ -1280,13 +1279,15 @@ fn commercial_curl(
         args.extend(["--pinnedpubkey".into(), pins.join(";")]);
     }
     args.extend(extra.iter().cloned());
+    let tmp = crate::py::fs::TempDir::new()?;
+    if let Some(b) = body {
+        let req_file = path::join(&tmp.path, "req.bin");
+        std::fs::write(&req_file, b)?;
+        args.extend(["--data-binary".into(), format!("@{req_file}")]);
+    }
     args.extend(["-w".into(), "\n%{http_code}".into()]);
     args.push(format!("{}/{}", endpoint.trim_end_matches('/'), path_rel.trim_start_matches('/')));
-    let mut p = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64);
-    if let Some(b) = body {
-        p = p.input(b);
-    }
-    let sent = p.run();
+    let sent = Proc::new(args).stdout(Out::Capture).stderr(Out::Null).timeout((timeout + 5) as f64).run();
     signal::check()?;
     let Ok(r) = sent else { return Ok((0, dict! { "error" => "unreachable" })) };
     if r.rc != 0 {

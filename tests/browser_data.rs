@@ -1132,20 +1132,24 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
 
     let fake_dmg_bytes = b"FAKE-CCA-CHROMIUM-DMG-PAYLOAD-160.0.8200.99".repeat(32);
     let fake_dmg_sha = kit::crypto::sha256_hex(&fake_dmg_bytes);
-    let dmg_r2_key = "kernels/CCA-Chromium-160.0.8200.99-arm64.dmg";
-    let cat_r2_key = "kernels/fingerprint_catalog.json";
-    fake_r2.put_seed("cca-prod", dmg_r2_key, &fake_dmg_bytes);
-    fake_r2.put_seed("cca-prod", cat_r2_key, br#"{"catalog_version":"2026.12-r2","os_versions":{"26":["26.4","26.5"]}}"#);
+    let rel_tag = "v160.0.8200.99-cca.1";
+    let dmg_fname = "cca-chromium_160.0.8200.99-cca.1_macos_arm64.dmg";
+    let dmg_r2_key = format!("releases/{rel_tag}/{dmg_fname}");
+    let cat_r2_key = format!("releases/{rel_tag}/fingerprint_catalog.json");
+    fake_r2.put_seed("cca-prod", &dmg_r2_key, &fake_dmg_bytes);
+    fake_r2.put_seed("cca-prod", &cat_r2_key, br#"{"catalog_version":"2026.12-r2","os_versions":{"26":["26.4","26.5"]}}"#);
     fake_r2.put_seed(
         "cca-prod",
-        "kernels/release.json",
+        "latest/release-manifest.json",
         json::dumps(
             &obj! {
+                "tag" => rel_tag,
                 "version" => "160.0.8200.99-cca.1",
                 "chromium_version" => "160.0.8200.99",
-                "dmg" => dmg_r2_key,
-                "catalog" => cat_r2_key,
-                "size" => fake_dmg_bytes.len() as i64,
+                "arch" => "arm64",
+                "dmg_name" => dmg_fname,
+                "catalog_name" => "fingerprint_catalog.json",
+                "size_bytes" => fake_dmg_bytes.len() as i64,
                 "sha256" => fake_dmg_sha.as_str(),
             },
             &Style::pretty(),
@@ -1773,7 +1777,7 @@ fn team_commercial_quotas_zero_knowledge_vault_and_presigned_kernel(t: &mut Ctx)
 
     let r2_ops = fake_r2.ops_log();
     assert!(!r2_ops.iter().any(|op| op.starts_with("BAD-SIG")), "全部 R2 请求均通过 AWS4-HMAC-SHA256 严格验签：{r2_ops:?}");
-    assert!(r2_ops.contains(&"GET /cca-prod/kernels/release.json".to_string()), "{r2_ops:?}");
+    assert!(r2_ops.contains(&"GET /cca-prod/latest/release-manifest.json".to_string()), "{r2_ops:?}");
     assert!(r2_ops.contains(&format!("PRESIGN-GET /cca-prod/{dmg_r2_key}")), "{r2_ops:?}");
     assert!(r2_ops.contains(&format!("PRESIGN-GET /cca-prod/{cat_r2_key}")), "{r2_ops:?}");
     assert!(r2_ops.iter().any(|op| op.starts_with("DELETE /cca-prod/vault/")), "{r2_ops:?}");

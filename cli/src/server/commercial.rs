@@ -3,8 +3,8 @@
 //!   **至多 3 个独立浏览器 Profile**（带可配置 72 小时解绑/换槽冷却），商业订阅版（`pro` / `business`）按套餐放宽配额且零冷却。
 //! - 100% 零知识：只存 `owner_id`（邮箱 SHA-256 摘要）、`tid`、32 位匿名 `pid` 与 `CCAB` 端到端加密密文包（直存 Cloudflare R2 对象存储），
 //!   不存真实邮箱、不存账号备份密钥、不接触半条明文 Cookie。
-//! - 统一采用 Cloudflare R2（纯 Rust `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 直接从 R2 读取 `kernels/release.json`（带 60s 内存缓存）
-//!   并签发 5 分钟有效 R2 预签名下载直链；`/v1/vault/*` 直接读写与裁剪 R2 桶中的 `vault/<tid>/<pid>/*` 密文对象（未配 R2 时回退本地目录供单机测试）。
+//! - 统一采用 Cloudflare R2（纯 Rust `rustls` + AWS SigV4）：`POST /v1/kernel/resolve` 直接从 R2 读取 `latest/release-manifest.json`
+//!   （兼容 `kernels/release.json`，带 60s 内存缓存）并签发 5 分钟有效 R2 预签名下载直链；`/v1/vault/*` 直接读写与裁剪 R2 桶中的 `vault/<tid>/<pid>/*` 密文对象。
 //! - 维护者防破解直签 `Pro` 授权（`/v1/billing/owner-challenge` + `/v1/billing/owner-grant`）：网关只存维护者 Ed25519 公钥（`--owner-pubkey`），
 //!   签发 60 秒有效、首次查询即原子销毁的 256-bit 随机挑战，核验双层签名（外层 Team 根/管理员签名 + 内层维护者离线私钥 `NS_OWNER` 签名）后签发 `Pro`。
 //! - 遵守 `cli/src/server/` 铁律：无 `unwrap` / `expect` / `panic!` / 下标切片，共享状态绝不存带 `Rc` 的 `py::obj::V`。
@@ -812,6 +812,23 @@ impl Server {
         conn.finish();
     }
 
+    fn client_ip_key(&self, req: &Request, peer: IpAddr) -> String {
+        if self.tls.is_none() {
+            if let Some(ip) = req.header("CF-Connecting-IP").and_then(|v| v.trim().parse::<IpAddr>().ok()) {
+                return ip.to_string();
+            }
+            if let Some(xff) = req.header("X-Forwarded-For") {
+                if let Some(ip) = xff.split(',').next().and_then(|v| v.trim().parse::<IpAddr>().ok()) {
+                    return ip.to_string();
+                }
+            }
+            if let Some(ip) = req.header("X-Real-IP").and_then(|v| v.trim().parse::<IpAddr>().ok()) {
+                return ip.to_string();
+            }
+        }
+        peer.to_string()
+    }
+
     fn route(&self, r: &mut Reader<Conn>, req: &Request, v09: bool, peer: IpAddr) -> Vec<u8> {
         let now_f = time::time();
         let now_s = now_f.trunc() as i64;
@@ -824,7 +841,8 @@ impl Server {
         }
 
         let mono = monotonic();
-        if !take(&mut self.ip_buckets.lock().unwrap_or_else(PoisonError::into_inner), &peer.to_string(), mono, IP_BURST, IP_GAP) {
+        let ip_key = self.client_ip_key(req, peer);
+        if !take(&mut self.ip_buckets.lock().unwrap_or_else(PoisonError::into_inner), &ip_key, mono, IP_BURST, IP_GAP) {
             return err_out(429, "busy", "请求过于频繁，请稍后再试");
         }
 
@@ -1444,18 +1462,20 @@ impl Server {
                     }
                 }
             }
-            match s3_get_object(r2, "kernels/release.json", 256 * 1024, now_s) {
-                Ok(Some(bytes)) => {
-                    let raw = String::from_utf8_lossy(&bytes).into_owned();
-                    let Some(d) = json::loads(&raw).ok().and_then(|v| v.as_dict()) else {
-                        return Err("R2 kernels/release.json 不是合法 JSON 对象".into());
-                    };
-                    let mut cached = self.r2_manifest_cache.lock().unwrap_or_else(PoisonError::into_inner);
-                    *cached = Some((now_s, raw));
-                    return Ok(Some(d));
+            for manifest_key in ["latest/release-manifest.json", "kernels/release.json"] {
+                match s3_get_object(r2, manifest_key, 256 * 1024, now_s) {
+                    Ok(Some(bytes)) => {
+                        let raw = String::from_utf8_lossy(&bytes).into_owned();
+                        let Some(d) = json::loads(&raw).ok().and_then(|v| v.as_dict()) else {
+                            return Err(format!("R2 {manifest_key} 不是合法 JSON 对象"));
+                        };
+                        let mut cached = self.r2_manifest_cache.lock().unwrap_or_else(PoisonError::into_inner);
+                        *cached = Some((now_s, raw));
+                        return Ok(Some(d));
+                    }
+                    Ok(None) => {}
+                    Err(why) => return Err(why),
                 }
-                Ok(None) => {}
-                Err(why) => return Err(why),
             }
         }
         if let Some(kdir) = &self.kernel_dir {
@@ -1504,24 +1524,56 @@ impl Server {
         let arch = body.str("arch").map(|s| s.to_string()).unwrap_or_else(|| "arm64".into());
         let manifest = match self.load_release_manifest(now_s) {
             Ok(Some(m)) => m,
-            Ok(None) => return err_out(404, "no_release", "Cloudflare R2 尚未上架 kernels/release.json 清单"),
+            Ok(None) => return err_out(404, "no_release", "Cloudflare R2 尚未上架内核发布清单"),
             Err(_) => return err_out(502, "r2_error", "无法从 Cloudflare R2 读取内核发布清单"),
         };
-        let entry = manifest.dict(&arch).unwrap_or_else(|| manifest.copy());
-        let version = entry.str("version").map(|s| s.trim().to_string()).unwrap_or_default();
-        let cr_ver = entry.str("chromium_version").map(|s| s.trim().to_string()).unwrap_or_else(|| version.clone());
-        let dmg_name = entry.str("dmg").map(|s| s.trim().to_string()).unwrap_or_default();
+        let entry = match manifest.dict(&arch) {
+            Some(sub) => sub,
+            None => {
+                if manifest.str("arch").is_some_and(|a| !a.trim().is_empty() && a.trim() != arch) {
+                    return err_out(404, "no_release", "当前芯片架构暂无对应的 CCA-Chromium 内核包");
+                }
+                manifest.copy()
+            }
+        };
+        let tag = entry.str("tag").map(|s| s.trim().to_string()).unwrap_or_default();
+        let mut version = entry.str("version").map(|s| s.trim().to_string()).unwrap_or_default();
+        if version.is_empty() && !tag.is_empty() {
+            version = tag.trim_start_matches(['v', 'V']).to_string();
+        }
+        let cr_ver = entry
+            .str("chromium_version")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| version.clone());
+        let dmg_name = match entry.str("dmg").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(d) => d,
+            None => match entry.str("dmg_name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                Some(dn) if dn.contains('/') || tag.is_empty() => dn,
+                Some(dn) => format!("releases/{tag}/{dn}"),
+                None => String::new(),
+            },
+        };
         let sha256_str = entry.str("sha256").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
         if version.is_empty() || dmg_name.is_empty() || sha256_str.len() != 64 {
-            return err_out(500, "bad_manifest", "网关 release.json 配置不完整");
+            return err_out(500, "bad_manifest", "网关内核发布清单配置不完整");
         }
-        let size = entry.get("size").and_then(|x| x.as_int()).or_else(|| {
-            self.kernel_dir
-                .as_ref()
-                .and_then(|kdir| std::fs::metadata(path::join(kdir, &dmg_name)).ok())
-                .and_then(|m| i64::try_from(m.len()).ok())
-        });
-        let catalog_name = entry.str("catalog").map(|s| s.trim().to_string()).unwrap_or_default();
+        let size =
+            entry.get("size").and_then(|x| x.as_int()).or_else(|| entry.get("size_bytes").and_then(|x| x.as_int())).or_else(|| {
+                self.kernel_dir
+                    .as_ref()
+                    .and_then(|kdir| std::fs::metadata(path::join(kdir, &dmg_name)).ok())
+                    .and_then(|m| i64::try_from(m.len()).ok())
+            });
+        let catalog_name = match entry.str("catalog").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(c) => c,
+            None => match entry.str("catalog_name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                Some(cn) if cn.contains('/') => cn,
+                Some(cn) if !tag.is_empty() => format!("releases/{tag}/{cn}"),
+                Some(cn) => format!("latest/{cn}"),
+                None => String::new(),
+            },
+        };
 
         let (dmg_url, catalog_url, url_pins) = if let Some(r2) = &self.r2 {
             let d_url = s3_presign_get(r2, &dmg_name, now_s, PRESIGN_TTL);
