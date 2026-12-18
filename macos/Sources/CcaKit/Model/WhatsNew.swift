@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.0.33", title: "两份 cca App 不再互相停掉内置代理，出口检测没成会说原因", points: [
+            .init(symbol: "macwindow.on.rectangle",
+                  text: "同时开着两份 cca App 时（比如还有一份自己拷进「应用程序」的旧版），以前它们会轮流停掉对方的内置代理，连接时通时断。现在内置代理只由一份运行，那一份退出后这一份马上接上；窗口顶上提示另一份在哪，可以退出它、移到废纸篓或者保留。"),
+            .init(symbol: "network",
+                  text: "出口检测没成时先再试一次，还不成就说出原因，比如节点的服务器没有回应、路由器的端口连不上；终端里、账号页的「网络出口」和手机上都看得到，手机的 App 要更新。Team 的服务器不用更新。"),
+        ]),
         ReleaseNote(version: "4.0.32", title: "Codex 能接着别的账号的会话，Gemini 账号不再误报未登录", points: [
             .init(symbol: "arrow.triangle.branch",
                   text: "cca codex resume、cca codex fork 没写会话编号时，列出这个目录里所有账号的会话（Codex 0.168 起只列当前账号自己的）：选自己的照旧接着做，选别的账号的先分叉一份到当前账号再接着做，原来的会话不动。"),

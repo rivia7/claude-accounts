@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.0.33",
+            title = "出口检测没成时写出原因",
+            points = listOf(
+                CardPoint(Glyph.Wifi, "账号页的出口检测没成时，写出电脑上查到的原因，比如节点的服务器没有回应、路由器的端口连不上；提示里也带着这一句。"),
+                CardPoint(Glyph.Computer, "这要电脑上的 cca 更新到 4.0.33：从这一版起出口检测没成先再试一次；Mac 上同时开着两份 cca App 时，内置代理只由一份运行，不再互相停掉。Team 的服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.0.27",
             title = "在手机上备份、恢复电脑上的浏览器资料",
             points = listOf(

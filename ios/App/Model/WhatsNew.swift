@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 51, date: "12 月 18 日", title: "出口检测没成时写出原因", points: [
+            .init(symbol: "network", text: "账号页的出口检测没成时，写出电脑上查到的原因，比如节点的服务器没有回应、路由器的端口连不上；提示里也带着这一句。"),
+            .init(symbol: "desktopcomputer", text: "这要电脑上的 cca 更新到 4.0.33：从这一版起出口检测没成先再试一次；Mac 上同时开着两份 cca App 时，内置代理只由一份运行，不再互相停掉。Team 的服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 50, date: "12 月 16 日", title: "在手机上备份、恢复电脑上的浏览器资料", points: [
             .init(symbol: "externaldrive", text: "账号页新加「浏览器资料」一节：电脑上这个账号的 Chrome 用的那一份资料和它的几份备份。电脑允许远程管理时，可以在这里请电脑备份一份，或者换成其中一份，换之前电脑上先自动备份现在的。"),
             .init(symbol: "desktopcomputer", text: "这些要电脑上的 cca 更新到 4.0.27：每个账号的 Chrome 从这一版起一直用同一份资料，换一台 Mac 时能加密导出、导入；折合金额也补上了 GPT-6.3 Astra 的标价。Team 的服务器不用更新。"),
