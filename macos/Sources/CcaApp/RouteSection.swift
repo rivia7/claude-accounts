@@ -381,8 +381,9 @@ struct HealthDetails: View {
                         ForEach(h.tags, id: \.self) { Tag(text: $0) }
                     }
                 }
-                if let note = nonEmpty(h.note) {
+                if let note = Texts.healthWhy(h) ?? nonEmpty(h.note) {
                     Text(note).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     footer(h, now: context.date.timeIntervalSince1970)
@@ -502,6 +503,10 @@ struct HealthSummary: View {
                             Tag(text: Texts.leak(leak.webrtc, what: "WebRTC"), color: dim ? Color.gray : Palette.leak(leak.webrtc))
                         }
                     }
+                }
+                if let why = Texts.healthWhy(h) {
+                    Text(why).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     HStack(spacing: 6) {

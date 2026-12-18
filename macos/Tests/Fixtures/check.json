@@ -29,6 +29,7 @@
         ],
         "restricted_region": null,
         "message": "203.0.113.7 · US · Example Networks · 纯净度 97（极度纯净） · 住宅IP",
+        "why": null,
         "note": "",
         "leak": {
           "dns": "leak",
@@ -61,6 +62,7 @@
         "tags": [],
         "restricted_region": "中国大陆",
         "message": "203.0.113.7 · CN · Example Networks · 纯净度 0（可疑）",
+        "why": null,
         "note": "出口在中国大陆：Claude 不可用地区，会被严格风控",
         "leak": null
       }
@@ -87,6 +89,7 @@
         "tags": [],
         "restricted_region": null,
         "message": "api.example.com 连不上（401）",
+        "why": null,
         "note": "",
         "leak": null
       }

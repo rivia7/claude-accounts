@@ -564,7 +564,10 @@ data class Advice(val level: Level, val text: String) {
             when (val t = m.trouble) {
                 AccountTrouble.PortClosed -> return Advice(Level.Bad, "这个账号的端口无法连接：请在电脑上点「同步路由器」（或运行 cca router sync），仍不行请检查路由器。")
                 AccountTrouble.WrongNode -> return Advice(Level.Warn, "路由器给这个账号选错了节点：在电脑上点「同步路由器」（或运行 cca router sync）就能修好。")
-                is AccountTrouble.Exit -> return Advice(Level.Bad, "出口有问题：" + Texts.healthResult(t.result, t.region) + "。" + check + "重新检测。")
+                is AccountTrouble.Exit -> {
+                    val why = a.net?.why?.let { "（" + it + "）" } ?: ""
+                    return Advice(Level.Bad, "出口有问题：" + Texts.healthResult(t.result, t.region) + why + "。" + check + "重新检测。")
+                }
                 is AccountTrouble.UsedUp -> {
                     val b = a.blocking(now)
                     val name = b?.let { UsageText.window(it.slot) + "的" } ?: ""
@@ -740,6 +743,7 @@ private fun NetSection(a: AccountStatus, net: AccountNet, now: Double) {
                         { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { TrustTag(net, dim); LeakTags(net, dim) } },
                     )
                 }
+                net.why?.let { Text("原因：" + it + "。", style = Type.callout, color = p.secondary) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     net.checkedEpoch?.let { Text(Texts.agoPhrase(now - it) + (if (net.atLaunch) "启动时检测" else "检测"), style = Type.caption, color = p.secondary) }
                     if (net.stale) InfoLabel("结果已经过时", Glyph.ClockAlert, tint = p.orange)

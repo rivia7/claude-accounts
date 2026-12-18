@@ -1,6 +1,7 @@
-//! 出口检测的解析和 DNS / WebRTC 泄露检测（`coffee_parse` 到 `cmd_leak_verdict`）：coffee、leak-probe、leak-verdict。
+//! 出口检测的解析和 DNS / WebRTC 泄露检测（`coffee_parse` 到 `cmd_leak_verdict`）：coffee、exit-why、leak-probe、leak-verdict。
 //!
 //! - `leak/coffee.rs`：`coffee_parse`、`cmd_coffee`（出口检测的一行结论和退出码）
+//! - `leak/why.rs`：`cmd_exit_why`（拿不到出口 IP、第三方 API 的接口连不上的原因）
 //! - `leak/stun.rs`：`stun_parse`、`stun_probe`、`stun_ips`、`stun_ips_on`（本机 UDP 直连问 STUN，可以绑定网卡）
 //! - 这一份：`LEAK_*`、`leak_curl`、缓存和归属地（`leak_cache`、`ip_prefix`、`leak_geo`、`geo_fresh`、`leak_where`）、
 //!   `leak_dns`、`cmd_leak_probe`、`cmd_leak_verdict`
@@ -16,6 +17,7 @@
 
 mod coffee;
 mod stun;
+mod why;
 
 #[allow(unused_imports)] // coffee_parse：health-save 也用它，那个模块移植时从这里拿
 pub use coffee::{cmd_coffee, coffee_parse};
@@ -638,8 +640,12 @@ pub fn cmd_leak_verdict(args: &[String]) -> R<()> {
 }
 
 /// 这个模块移植好的子命令
-pub const CMDS: &[Cmd] =
-    &[Cmd::all("coffee", cmd_coffee), Cmd::all("leak-probe", cmd_leak_probe), Cmd::all("leak-verdict", cmd_leak_verdict)];
+pub const CMDS: &[Cmd] = &[
+    Cmd::all("coffee", cmd_coffee),
+    Cmd::all("exit-why", why::cmd_exit_why),
+    Cmd::all("leak-probe", cmd_leak_probe),
+    Cmd::all("leak-verdict", cmd_leak_verdict),
+];
 
 #[cfg(test)]
 mod tests {

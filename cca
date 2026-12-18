@@ -405,6 +405,9 @@ on_linux() {   # 在 Linux 上（服务器）：没有界面 App、钥匙串、�
 proc_args() {   # 进程的命令行（看它是不是自己起的那个）：Linux 读 /proc（busybox 的 ps 不认 -p），macOS 问 ps
 	if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline"; else ps -p "$1" -o command= 2>/dev/null; fi
 }
+proc_ppid() {   # 进程的父进程号：和 proc_args 一样，Linux 读 /proc，macOS 问 ps；进程不在了是空的
+	if [ -r "/proc/$1/status" ]; then sed -n 's/^PPid:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null; else ps -p "$1" -o ppid= 2>/dev/null | tr -d ' '; fi
+}
 kids_of() {   # kids_of 进程号…：这些进程的子进程号，一行一个（pgrep -P）。没装 procps 的 Linux（Debian、Fedora、Rocky、Amazon Linux 的容器镜像这类最小安装）没有 pgrep：读 /proc
 	local p f s
 	if command -v pgrep >/dev/null 2>&1; then
@@ -3769,24 +3772,55 @@ route_note() {   # 给提示用：走的是哪个端口
 	esac
 }
 
-# 第三方 API 账号：接口地址经账号的出口连得上（不带 key；收到任何 HTTP 响应都算连得上）。结果在 COFFEE_LINE
+# 出口检测（coffee_check）、第三方 API 账号的接口检测（api_check）都最多试两次：节点偶尔慢一下、断一下，一次没成不算。两次都没成就说为什么：
+# 经内置代理的，第二次的同时收着内核的日志，它连节点时报的错在里面；别的只有 curl 的退出码。见 docs/dev/network.md「出口检测」
+exit_log_on() {   # 经内置代理时开始收内核的日志（控制接口的 /logs）：文件是 EXIT_LOG，收日志的 curl 是 EXIT_LOG_PID（自己最多收 20 秒）
+	EXIT_LOG="" EXIT_LOG_PID=""
+	case "${ACC_PROXY:-}|${LOCAL_CTL:-}" in "http://127.0.0.1:"*"|unix:"*) ;; *) return 0 ;; esac
+	EXIT_LOG=$(mktemp "${TMPDIR:-/tmp}/cca-exit.XXXXXX" 2>/dev/null) || { EXIT_LOG=""; return 0; }
+	curl -q --noproxy '*' -s -N -m 20 --unix-socket "${LOCAL_CTL#unix:}" 'http://localhost/logs?level=warning' > "$EXIT_LOG" 2>/dev/null &
+	EXIT_LOG_PID=$!
+}
+exit_log_off() {   # 不收了，删掉收到的
+	[ -z "${EXIT_LOG_PID:-}" ] || { kill "$EXIT_LOG_PID"; wait "$EXIT_LOG_PID"; } 2>/dev/null
+	[ -z "${EXIT_LOG:-}" ] || rm -f "$EXIT_LOG"
+	EXIT_LOG="" EXIT_LOG_PID=""
+}
+exit_why() {   # exit_why [curl 的退出码 网站]：没成的原因在 EXIT_WHY，要多说的一句（可能是什么造成的）在 EXIT_HINT。不给参数是成了：都清空
+	local side=router out
+	EXIT_WHY="" EXIT_HINT=""
+	if [ $# -gt 0 ]; then
+		case "${ACC_PROXY:-}" in '') side=direct ;; "http://127.0.0.1:"*) side=local ;; esac
+		out=$(py exit-why "$1" "$side" "CCA-${ACC_SLOT:-}" "$2" "${EXIT_LOG:-}" 2>/dev/null)
+		EXIT_WHY=$(printf '%s\n' "$out" | head -n 1)
+		EXIT_HINT=$(printf '%s\n' "$out" | sed -n '2,$p')
+	fi
+	exit_log_off
+}
+
+# 第三方 API 账号：接口地址经账号的出口连得上（不带 key；收到任何 HTTP 响应都算连得上）。结果在 COFFEE_LINE（连不上时多说的一句在 COFFEE_NOTE）
 api_check() {
-	local code i
+	local code rc i host
 	local -a via=(--noproxy '*')
 	[ -n "$ACC_PROXY" ] && via=(--noproxy '' -x "$ACC_PROXY")
+	COFFEE_NOTE=""
 	for i in 1 2; do
-		code=$(curl -q -s -o /dev/null -m 8 -w '%{http_code}' "${via[@]}" "$ACC_BASE_URL" 2>/dev/null)
-		case "$code" in ''|000) ;; *) COFFEE_LINE="接口连得上"; health_note api_ok; return 0 ;; esac
+		[ "$i" = 1 ] || exit_log_on
+		code=$(curl -q -s -o /dev/null -m 8 -w '%{http_code}' "${via[@]}" "$ACC_BASE_URL" 2>/dev/null); rc=$?
+		case "$code" in ''|000) ;; *) exit_why; COFFEE_LINE="接口连得上"; health_note api_ok; return 0 ;; esac
 	done
-	COFFEE_LINE="连不上 ${ACC_BASE_URL}（$(route_note)）"
+	host="${ACC_BASE_URL#*://}" host="${host%%[/?#]*}" host="${host##*@}" host="${host%:*}"
+	exit_why "$rc" "$host"
+	COFFEE_LINE="连不上 ${ACC_BASE_URL}（$(route_note)）${EXIT_WHY:+：${EXIT_WHY}}" COFFEE_NOTE="$EXIT_HINT"
 	health_note api_unreachable
 	return 1
 }
 health_note() {   # health_note 结果：没有出口检测数据的结果（第三方 API 账号、端口不通）也记进 health.json，见 cmd_health_note
-	local kind=exit
+	local kind=exit why=""
 	[ "$ACC_KIND" = api ] && kind=api
+	[ "$1" = api_unreachable ] && why="${EXIT_WHY:-}"
 	HEALTH_JSON=$(py health-note "$ACC_KEY" "${HEALTH_SOURCE:-launch}" "$kind" "$1" "${ROUTE:-}" "${ACC_PORT:+$ACC_NODE}" "$ACC_PORT" \
-		"${COFFEE_LINE:-}" 2>/dev/null)
+		"${COFFEE_LINE:-}" "$why" 2>/dev/null)
 }
 settings_warn() {   # settings_warn 问题 [-- 启动参数…]：py settings-check（带 -- 时是 launch-check，同样的启动参数）查出的问题。
 	                 # 由 py settings-explain 说清楚是哪份文件、哪几项、带着它启动会怎样、怎么办（只说路径和名字，不说值；三种工具都有，
@@ -3857,15 +3891,20 @@ cmd_settings() {   # cca [codex|agy] settings [check | fix]：查共享设置和
 # 经账号端口检测出口：claude.ai（Codex 账号是 chatgpt.com）看到的 IP + ip.net.coffee 的风险数据（不上报会话）
 coffee_check() {   # coffee_check [region | 开始时间]：region 时只看出口地区（不查 ip.net.coffee 的纯净度、不测泄露，查用量前用）；
 	               # 别的时候同时在后台测 DNS / WebRTC 泄露（给了开始时间时 DNS 不用那之前的缓存：cca check），结果在 LEAK_*
-	local trace ip loc risk="" out rc min="$CCA_MIN_TRUST"
+	local trace ip loc risk="" out rc i min="$CCA_MIN_TRUST"
 	LEAK_LINE="" LEAK_DNS="" LEAK_WEBRTC="" LEAK_WEBRTC_NOTE="" LEAK_DNS_STATE="" LEAK_WEBRTC_STATE="" HEALTH_JSON=""
 	[ "${1:-}" = region ] || { leak_start "${1:-}"; udp_home_start; }
-	trace=$(curl -q --noproxy '' -s -m 8 -x "$ACC_PROXY" "https://${TRACE_HOST}/cdn-cgi/trace" 2>/dev/null)
-	ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p')
+	for i in 1 2; do   # 没拿到出口 IP 的再试一次
+		[ "$i" = 1 ] || exit_log_on
+		trace=$(curl -q --noproxy '' -s -m 8 -x "$ACC_PROXY" "https://${TRACE_HOST}/cdn-cgi/trace" 2>/dev/null); rc=$?
+		ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p')
+		[ -z "$ip" ] || break
+	done
+	if [ -n "$ip" ]; then exit_why; else exit_why "$rc" "$TRACE_HOST"; fi
 	loc=$(printf '%s\n' "$trace" | sed -n 's/^loc=//p')
 	if [ "${1:-}" = region ]; then min=0
 	elif [ -n "$ip" ]; then risk=$(curl -q --noproxy '' -s -m 12 -x "$ACC_PROXY" "https://ip.net.coffee/api/iprisk/$ip" 2>/dev/null); fi
-	out=$(py coffee "$min" "$trace" "$risk")
+	out=$(py coffee "$min" "$trace" "$risk" "$EXIT_WHY" "$EXIT_HINT")
 	rc=$?
 	COFFEE_IP="$ip" COFFEE_RISK="$risk"   # COFFEE_RISK：出口的时区从这里取（exit_tz_pick）
 	COFFEE_LINE=$(printf '%s\n' "$out" | head -n 1)
@@ -3874,7 +3913,8 @@ coffee_check() {   # coffee_check [region | 开始时间]：region 时只看出�
 	[ "${1:-}" = region ] || udp_home_finish
 	# 记进账号目录的 health.json（图形界面不联网也能显示上次的出口）；cca check --json 用 HEALTH_JSON
 	[ "${1:-}" = region ] || HEALTH_JSON=$(py health-save "$ACC_KEY" "${HEALTH_SOURCE:-launch}" "${ROUTE:-}" "$ACC_NODE" "$ACC_PORT" "$min" \
-		"$trace" "$risk" "$LEAK_LINE" "$LEAK_DNS" "${LEAK_WEBRTC:-$LEAK_WEBRTC_NOTE}" "$LEAK_DNS_STATE" "$LEAK_WEBRTC_STATE" 2>/dev/null)
+		"$trace" "$risk" "$LEAK_LINE" "$LEAK_DNS" "${LEAK_WEBRTC:-$LEAK_WEBRTC_NOTE}" "$LEAK_DNS_STATE" "$LEAK_WEBRTC_STATE" \
+		"$EXIT_WHY" "$EXIT_HINT" 2>/dev/null)
 	return $rc
 }
 leak_start() {   # leak_start [cca check 开始的时间]：后台开始 DNS / WebRTC 泄露检测（py leak-probe，最多 5 秒左右）。服务器上（login_remote）
@@ -3911,6 +3951,10 @@ leak_show() {   # leak_show 缩进：横幅（cca check 的每一行）下面那
 	if [ -n "$LEAK_DNS$LEAK_WEBRTC" ]; then say "${1}${C_Y}${LEAK_LINE}${C_0}"; else say "${1}${LEAK_LINE}"; fi
 }
 
+exit_log_where() {   # 没成的那几句后面接的一句：经内置代理的，报错的原话在内核的日志里
+	case "${ACC_PROXY:-}" in "http://127.0.0.1:"*) printf '；内置代理的日志：%s' "$(core_log)" ;; esac
+}
+
 prepare_account() {   # 合并账号内原子保存的共享配置后，再校验实际将使用的配置。
 	local bad
 	py link "$1" && py sync "$1" || return 1
@@ -3919,15 +3963,16 @@ prepare_account() {   # 合并账号内原子保存的共享配置后，再校�
 
 preflight() {   # preflight [app]：账号的出口必须可用且干净，否则不启动（避免走错出口）。顺带测 DNS / WebRTC 泄露（只提示，不拦）：
 	             # DNS 泄露影响这个账号的一切；WebRTC 泄露在网页和 App 里，打开 App 时（app）、要在浏览器里登录时才另外说明
-	local bad rc
-	COFFEE_LINE="" COFFEE_RISK="" EXIT_TZ=""
+	local bad rc out=""
+	COFFEE_LINE="" COFFEE_NOTE="" COFFEE_RISK="" EXIT_TZ=""
 	if [ -n "$ACC_PORT" ]; then pick_route || return 1; else ROUTE=direct; fi   # 直连的第三方 API 账号不经端口
 	if ! bad=$(py settings-check); then settings_warn "$bad"; return 1; fi
 	[ -n "${CCA_SKIP_CHECK:-}" ] && { exit_tz_pick "${1:-}"; return 0; }
 	if [ "$ACC_KIND" = api ]; then   # claude.ai / chatgpt.com 的出口检测和第三方服务无关：只看接口连不连得上
 		api_check && return 0
 		fail_warn api_unreachable "${COFFEE_LINE}"
-		warn "已停止启动：确认地址没写错、服务商没出问题（确定没问题可以加 CCA_SKIP_CHECK=1 跳过检测）"
+		[ -z "$COFFEE_NOTE" ] || warn "$COFFEE_NOTE"
+		warn "已停止启动：确认地址没写错、服务商没出问题（确定没问题可以加 CCA_SKIP_CHECK=1 跳过检测）$(exit_log_where)"
 		return 1
 	fi
 	coffee_check
@@ -3945,7 +3990,8 @@ preflight() {   # preflight [app]：账号的出口必须可用且干净，否�
 			if [ $rc -eq 2 ]; then gui_fail region_restricted "${COFFEE_LINE}${COFFEE_NOTE:+：${COFFEE_NOTE}}"; else gui_fail no_exit_ip "${COFFEE_LINE}"; fi
 			warn "${COFFEE_LINE}"
 			[ -n "$COFFEE_NOTE" ] && warn "$COFFEE_NOTE"
-			warn "已停止启动。可以用 ${CMD} edit 给这个账号换个节点"
+			[ $rc -eq 2 ] || out=$(exit_log_where)
+			warn "已停止启动。可以用 ${CMD} edit 给这个账号换个节点${out}"
 			return 1 ;;
 	esac
 	exit_tz_pick "${1:-}"
@@ -5043,6 +5089,9 @@ core_asset() {   # 用哪个内核文件（官方 Release 里的名字）和它�
 core_runs_where() {   # 提示里说内核在哪儿跑
 	if core_headless; then printf '由 cca 在后台运行'; else printf '在界面 App 里运行'; fi
 }
+core_log() {   # 提示里说内核的日志在哪：托管它的写的（PROTOCOL 7）
+	if core_headless; then printf '%s' "${CORE_DIR/#$HOME/~}/core.log"; else printf '%s' '~/Library/Caches/local.cca.app/core.log'; fi
+}
 sha256_of() { if on_linux; then sha256sum "$1"; else shasum -a 256 "$1"; fi 2>/dev/null | cut -d' ' -f1; }   # Linux 不一定有 shasum（perl 的）
 core_fetch() {   # 内核文件不在就下载：mihomo 官方 Release 里固定的版本，.gz 的 SHA256 对上、能运行才换上（旧版本的删掉）；失败原因在 FETCH_ERR
 	local arch sha url tmp got f
@@ -5124,7 +5173,7 @@ bind_note() {   # 内置代理的出站绑定了物理网卡（别的程序开�
 		"${LOCAL_BIND_DNS:+；节点的域名经 ${LOCAL_BIND_DNS} 解析（系统的 DNS 经物理网卡到不了）}"
 }
 core_up() {   # 内核在跑（控制接口能用）；没在跑就让界面 App（Linux 上是 cca _core-keep）起它，最多等 20 秒
-	local i
+	local i copy
 	lctl GET /version
 	[ "$LCODE" = 200 ] && return 0
 	core_launch || return 1
@@ -5134,11 +5183,13 @@ core_up() {   # 内核在跑（控制接口能用）；没在跑就让界面 App
 		[ "$LCODE" = 200 ] && return 0
 	done
 	if core_headless; then
-		warn "等了 20 秒，内置代理的内核还没就绪（日志：${CORE_DIR/#$HOME/~}/core.log）"
+		warn "等了 20 秒，内置代理的内核还没就绪（日志：$(core_log)）"
+	elif ! dev_mode && ! gui_running && copy=$(gui_copies | head -n 1) && [ -n "$copy" ]; then
+		warn "等了 20 秒，内置代理的内核还没就绪：开着的界面 App 是 ${copy/#$HOME/~}（$(gui_ver "$copy")），不是 cca 安装、更新的那一份。退出它（菜单栏图标里点「退出」），再运行 cca gui"
 	elif ! dev_mode && gui_ours "$GUI_APP" && [ "$(gui_ver "$GUI_APP")" != "$VERSION" ]; then
 		warn "等了 20 秒，内置代理的内核还没就绪：开着的界面 App（$(gui_ver "$GUI_APP")）和 cca（${VERSION}）版本不同，旧版不会运行内置代理。在 App 里点「更新并重新打开」，或者退出它再运行 cca gui"
 	else
-		warn "等了 20 秒，内置代理的内核还没就绪（界面 App 的日志：~/Library/Caches/local.cca.app/core.log）"
+		warn "等了 20 秒，内置代理的内核还没就绪（界面 App 的日志：$(core_log)）"
 	fi
 	return 1
 }
@@ -5156,6 +5207,11 @@ core_launch() {   # 内核由界面 App 托管：App 没开就在后台打开它
 		open -g --env CCA_GUI_CCA="$SELF" "$app" --args --core || { warn "打开 ${app} 失败"; return 1; }
 		return 0
 	fi
+	if gui_running || [ -n "$(gui_copies)" ]; then   # 开着：碰一下配置文件提醒它（重新读 state；内核正在退避重启的话马上重启）。
+		# 开着的是放在别处的另一份也一样：内核由它托管，不再打开一份
+		touch "$CORE_DIR/config.yaml"
+		return 0
+	fi
 	if ! gui_ours "$GUI_APP"; then
 		if ! interactive; then
 			fail_warn local_unavailable "内置代理在 cca 的界面 App 里运行，这台 Mac 还没装：在终端里运行 cca local setup"
@@ -5164,10 +5220,6 @@ core_launch() {   # 内核由界面 App 托管：App 没开就在后台打开它
 		fi
 		confirm "内置代理在 cca 的界面 App 里运行，现在安装界面 App 吗？" y || return 1
 		( cmd_gui ) || return 1   # 装好后照常打开它（这次有窗口）
-		return 0
-	fi
-	if gui_running; then   # 开着：碰一下配置文件提醒它（重新读 state；内核正在退避重启的话马上重启）
-		touch "$CORE_DIR/config.yaml"
 		return 0
 	fi
 	open -g "$GUI_APP" --args --core || { warn "打开 ${GUI_APP} 失败"; return 1; }
@@ -5239,15 +5291,45 @@ core_retire() {   # 不再用内置代理（cca local off；先改好 config.jso
 	fi
 	core_stop_stale
 }
-core_stop_stale() {   # 别的内核还占着端口（界面 App、cca _core-keep 崩溃后留下的：它在自己的会话里，没跟着退出）：按 pid 文件认出来停掉
-	local pid i
+core_pid() {   # 记下的内核（core/mihomo.pid）还在跑：打印它的进程号；马上要换成内核的 cca _core run 也算。进程号早给了别的程序的不算
+	local pid
 	pid=$(cat "$CORE_DIR/mihomo.pid" 2>/dev/null)
-	[[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != "$$" ] || return 0
-	proc_args "$pid" | grep -qF "$CORE_DIR/mihomo-v" || return 0
-	kill "$pid" 2>/dev/null
-	for i in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.25; done
-	kill -9 "$pid" 2>/dev/null
+	[[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" != "$$" ] || return 1
+	case "$(proc_args "$pid") " in *"$CORE_DIR/mihomo-v"*|*" _core run "*) printf '%s' "$pid" ;; *) return 1 ;; esac
+}
+core_kill() {   # core_kill 进程号：停掉这个内核，5 秒还没退出就强行结束
+	local i
+	kill "$1" 2>/dev/null
+	for i in $(seq 1 20); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.25; done
+	kill -9 "$1" 2>/dev/null
 	return 0
+}
+core_stop_stale() {   # 内核还在跑、占着端口（界面 App、cca _core-keep 崩溃后留下的：它在自己的会话里，没跟着退出）：按 pid 文件认出来停掉
+	local pid
+	pid=$(core_pid) && core_kill "$pid"
+	return 0
+}
+core_host() {   # core_host 内核的进程号：别的程序正托管着它时，打印那个程序的进程号。内核的父进程是界面 App（放在哪里的一份都算）或者
+	            # cca _core-keep 才算；托管它的崩溃了，内核的父进程就成了 launchd、systemd。起这次 _core run 的就是它时不算（它要重启自己的内核）
+	local pp
+	pp=$(proc_ppid "$1")
+	[[ "$pp" =~ ^[0-9]+$ ]] && [ "$pp" != "$PPID" ] || return 1
+	case "$(proc_args "$pp") " in *"/Contents/MacOS/cca "*|*" core-keep "*) printf '%s' "$pp" ;; *) return 1 ;; esac
+}
+CORE_BUSY=75   # cca _core run 的退出码：别的程序正托管着内核，没动它、也没再起一个。界面 App 的 CoreHost 认它（macos/PROTOCOL.md 7）
+core_claim() {   # 内核只由一个程序托管：记下的内核有别的程序托管着就返回 1；没人托管的停掉。以前一律停掉，两份界面 App 一起开着时
+	             # 各自的 _core run 就一直互相停对方的内核，账号的连接跟着断。run.lock（9 号描述符，换成内核之前放开）让同时起的几个一个一个来
+	             # （两份 App 都在登录时打开）：不然一个占着端口、另一个占着控制接口，核对过的节点和实际走的出口就不是同一个内核的
+	local i pid host what
+	if exec 9>"$CORE_DIR/run.lock"; then
+		for i in $(seq 1 60); do "$HELPER" sh-flock 9 && break; sleep 0.25; done   # 最多等 15 秒
+	fi
+	pid=$(core_pid) || return 0
+	if ! host=$(core_host "$pid"); then core_kill "$pid"; return 0; fi
+	what=$(proc_args "$host")
+	case "$what" in */Contents/MacOS/cca*) what="${what%%/Contents/MacOS/cca*}"; what="${what/#$HOME/~}" ;; *) what="cca _core-keep" ;; esac
+	warn "内置代理的内核已经由 ${what}（进程 ${host}）运行着：没有动它，这里也不再起一个"
+	return 1
 }
 cmd_core() {   # cca _core run：界面 App（Linux 上是 cca _core-keep）托管的内置代理（前台运行）。照账号表生成配置后 exec 内核：托管它的进程的子进程就是内核本身
 	[ "${1:-}" = run ] || die "用法: cca _core run"
@@ -5255,11 +5337,12 @@ cmd_core() {   # cca _core run：界面 App（Linux 上是 cca _core-keep）托�
 	load_local
 	[ "$LOCAL_CLIENT" = builtin ] || die "本机客户端不是内置代理（cca local setup 可以改用它）"
 	core_fetch || die "内置代理的内核没装上：${FETCH_ERR}"
-	core_stop_stale
+	core_claim || exit "$CORE_BUSY"
 	py core-config "$(core_sock)" || die "生成内置代理的配置失败"
 	py local-set applied "$LOCAL_WANT"   # 内核照刚写好的配置起：端口池就是最新的（不然 App 刚起好内核时「节点分流」页也说本机的端口还没更新）
 	rm -f "$(core_sock)"   # 上次没删掉的 socket 文件会让内核绑定失败
 	printf '%s\n' "$$" > "$CORE_DIR/mihomo.pid"
+	exec 9>&-   # 放开 run.lock：这个进程号已经记下，别的 _core run 认得出它（core_pid）
 	exec "$(core_bin)" -d "$CORE_DIR" -f "$CORE_DIR/config.yaml"
 }
 core_nodes_fetch() {   # 在家：路由器上节点的完整定义拷一份进 core/nodes.json（只留可选节点和它们经 dialer-proxy 用到的），在外面给内置代理用。
@@ -5866,7 +5949,7 @@ cmd_check() {   # cca check [账号…] [--json]：各账号的出口、纯净�
 		coffee_check "$since"
 		rc=$?
 		rows="$rows$ACC_KEY"$'\t'"$HEALTH_JSON"$'\n'
-		case $rc in 0) ;; *) COFFEE_LINE="$COFFEE_LINE ${C_Y}(${COFFEE_NOTE//$'\n'/; })${C_0}" ;; esac
+		case $rc in 0) ;; *) [ -z "$COFFEE_NOTE" ] || COFFEE_LINE="$COFFEE_LINE ${C_Y}(${COFFEE_NOTE//$'\n'/; })${C_0}" ;; esac
 		say "  ${ACC_NAME}  ${ACC_NODE}  :${ACC_PORT}  ${COFFEE_LINE}"
 		leak_show "      "
 		[ -z "$LEAK_DNS" ] || warn "$LEAK_DNS"
@@ -6795,7 +6878,7 @@ usage_one() {   # 后台：查一个官方账号，结果写到 $1.json，跳过
 		coffee_check region
 		case $? in
 			2) printf 'region\t%s\n' "$COFFEE_NOTE" > "$o.skip"; return 0 ;;
-			3) printf 'trace\t\n' > "$o.skip"; return 0 ;;
+			3) printf 'trace\t%s\n' "$EXIT_WHY" > "$o.skip"; return 0 ;;
 		esac
 	fi
 	py device "$ACC_KEY" || return 1
@@ -6976,7 +7059,7 @@ fp_one() {   # 后台：检测一个账号，结果写到 $1.json，跳过的原
 			coffee_check region
 			case $? in
 				2) printf 'region\t%s\n' "$COFFEE_NOTE" > "$o.skip"; return 0 ;;
-				3) printf 'trace\t\n' > "$o.skip"; return 0 ;;
+				3) printf 'trace\t%s\n' "$EXIT_WHY" > "$o.skip"; return 0 ;;
 			esac
 		fi
 	fi
@@ -7497,6 +7580,14 @@ gui_ours() { [ "$(gui_plist "$1" CFBundleIdentifier)" = "$GUI_ID" ]; }
 gui_ver() { gui_plist "$1" CFBundleShortVersionString; }
 gui_staged() { [ "$(gui_ver "$GUI_DIR/next/cca.app")" = "$VERSION" ]; }   # 和 cca 同版本的已经下载好、放着了
 gui_running() { pgrep -f "$GUI_APP/Contents/MacOS/cca( |\$)" >/dev/null 2>&1; }
+gui_copies() {   # 开着的另一份界面 App（不是 ${GUI_APP} 的那些：自己放进 /Applications 的、留在下载目录里的），一行一个路径。cca 只装、只更新
+	              # ${GUI_APP} 那一份；开发模式编出来的（macos/build）不算。用 ps 不用 pgrep：App 自己起的 cca 里，pgrep 不列它的上级进程
+	local app
+	ps -xo command= 2>/dev/null | sed -n 's|^\(/.*\.app\)/Contents/MacOS/cca$|\1|p; s|^\(/.*\.app\)/Contents/MacOS/cca .*|\1|p' | sort -u | while IFS= read -r app; do
+		[ "$app" != "$GUI_APP" ] && [ "${app%/macos/build/cca.app}" = "$app" ] && gui_ours "$app" && printf '%s\n' "$app"
+	done
+	return 0
+}
 gui_open() { open "$@" --args --window; }   # 打开 App 并显示主窗口（它平时在后台，只有菜单栏图标）；已经开着时 open 不传参数，App 收到“重新打开”，同样显示主窗口
 gui_lock() {   # gui_lock [最多等几秒，默认 120]：前台的 cca gui 和后台的 _gui-fetch 不同时下载、换 App
 	local i n=$(( ${1:-120} * 4 ))
@@ -7688,6 +7779,8 @@ cmd_gui() {   # cca gui [update [--relaunch PID] | remove]
 				gui_swap || die "换上界面 App 失败"
 				okay "已装好界面 App：${GUI_APP}"
 			fi
+			app=$(gui_copies | sed "s|^$HOME/|~/|" | tr '\n' ' ')
+			[ -z "$app" ] || info "另外还开着一份界面 App：${app% }。只用一份就行，cca 安装、更新的是 ${GUI_APP/#$HOME/~}：打开以后在它的窗口顶上可以退出另外那一份"
 			gui_open "$GUI_APP" || die "打开 ${GUI_APP} 失败" ;;
 		update)
 			[ "${2:-}" != --relaunch ] || pid="${3:-}"
@@ -10186,6 +10279,7 @@ cmd_restore() {   # cca restore | cca uninstall [--no-backup]：同一件事的�
 	done
 	use_tool claude
 	gui_ours "$GUI_APP" && gui_running && running="${running:+${running}、}cca 的界面 App"
+	while IFS= read -r key; do [ -z "$key" ] || running="${running:+${running}、}cca 的另一份界面 App（${key}）"; done < <(gui_copies)
 	[ -z "$running" ] || die "这些账号的桌面 App、浏览器窗口还开着：${running}。先退出它们再还原"
 	# 会话宿主里还开着的会话（docs/dev/remote.md）：删掉 ~/.cca 以后它们照样在跑，却再也接不上、列不出来
 	out=$(py remote-list --local 2>/dev/null)

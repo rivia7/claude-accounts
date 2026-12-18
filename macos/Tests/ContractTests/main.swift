@@ -37,6 +37,7 @@ if fullMode {
     await processTransportTests()
     await watcherTests()
     await coreHostTests()
+    appCopiesTests()
     await coreProcessTests()
     await modelTests()
     await agyModelTests()

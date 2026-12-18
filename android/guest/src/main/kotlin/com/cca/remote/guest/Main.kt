@@ -234,7 +234,7 @@ fun netJSON(n: AccountNet?): Any? {
     return mapOf(
         "checked" to n.checked, "result" to n.result, "region" to n.region, "trust" to n.trust, "trust_label" to n.trustLabel,
         "dns" to n.dns, "webrtc" to n.webrtc, "stale" to n.stale, "applies" to n.applies, "at" to n.checkedEpoch,
-        "launch" to n.atLaunch, "current" to (n.current != null), "exit_bad" to n.exitBad, "leak" to n.hasLeak,
+        "launch" to n.atLaunch, "why" to n.why, "current" to (n.current != null), "exit_bad" to n.exitBad, "leak" to n.hasLeak,
     )
 }
 

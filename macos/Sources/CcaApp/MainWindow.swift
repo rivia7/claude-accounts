@@ -242,7 +242,7 @@ final class FullScreenView: NSView {
     }
 }
 
-/// 详情上方的提示条：有新版本（检查更新找到的）、版本不同、账号表校验不过、共享设置有问题、文件读不了、
+/// 详情上方的提示条：有新版本（检查更新找到的）、版本不同、别处还有一份 cca App、账号表校验不过、共享设置有问题、文件读不了、
 /// 后台刷新用量要同意或失败了、读 state 出错。
 /// 提示条是内容层（实的，见 Glass.swift 的 Banner），里面的按钮用 .bordered / .borderedProminent。
 struct TopBanners: View {
@@ -260,6 +260,24 @@ struct TopBanners: View {
                     Button("更新并重新打开") { model.updateAndRelaunch() }
                         .buttonStyle(.borderedProminent)
                         .disabled(model.updating)
+                }
+            }
+            ForEach(model.otherCopies) { c in
+                Banner(systemImage: "macwindow.on.rectangle", tint: .orange, title: Texts.otherCopyTitle(c),
+                       message: Texts.otherCopyMessage(c, coreThere: model.coreStatus == .elsewhere)) {
+                    if model.copyBusy { ProgressView().controlSize(.small) }
+                    if c.running {
+                        Button("退出那一份") { model.quitOtherCopy(c) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.copyBusy)
+                    } else {
+                        Button("保留") { model.keepOtherCopy(c) }
+                            .buttonStyle(.bordered)
+                            .disabled(model.copyBusy)
+                        Button("移到废纸篓") { model.trashOtherCopy(c) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.copyBusy)
+                    }
                 }
             }
             if let t = model.privateTokenTrouble {
@@ -328,7 +346,7 @@ struct TopBanners: View {
 
     /// 有没有要显示的提示条（没有时页顶不放这一栏）
     static func any(_ model: AppModel) -> Bool {
-        model.availableUpdate != nil || model.versionMismatch || model.privateTokenTrouble != nil || !model.invalidTables.isEmpty
+        model.availableUpdate != nil || model.versionMismatch || !model.otherCopies.isEmpty || model.privateTokenTrouble != nil || !model.invalidTables.isEmpty
             || !model.droppedAccounts.isEmpty || !(model.state?.errors ?? []).isEmpty
             || !model.usageNeedsConsent.isEmpty || !model.usageFailure.isEmpty || model.stateError != nil || model.coreTrouble != nil
             || model.visibleTools.contains { !(model.toolState($0)?.settingsProblems ?? []).isEmpty }

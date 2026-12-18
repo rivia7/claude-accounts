@@ -906,7 +906,18 @@ func accountInvariants(_ name: String, _ t: ToolState, _ a: Account, _ ra: [Stri
         }
         check("\(n) health.checked_at 是数字", isNumber(h["checked_at"]))
         check("\(n) health 解码", a.health != nil)
+        healthWhy(n, h, a.health)
     }
+}
+
+/// 为什么没测成（health.why）：只有拿不到出口 IP、接口连不上时有；一句话，不带句号（App 自己接），不带地址
+func healthWhy(_ n: String, _ raw: [String: Any]?, _ h: Health?) {
+    guard let why = raw?["why"] as? String else {
+        check("\(n) health.why 没有时是 null", isNull(raw?["why"]) && h?.why == nil)
+        return
+    }
+    check("\(n) health.why 只在没测成时有，解码了", h?.why == why && (h?.result == .noExit || h?.result == .apiUnreachable))
+    check("\(n) health.why 是一句话：没有句号、换行、地址", !why.isEmpty && !why.contains("。") && !why.contains("\n") && !why.contains("://"), why)
 }
 
 func routingInvariants(_ name: String, _ r: Routing, _ doc: StateDoc, _ raw: [String: Any]) {
@@ -1172,6 +1183,7 @@ func genericCheck(_ name: String, _ d: Data) -> CheckDoc? {
         check("\(name) \(a.key) 有 health", a.health != nil)
         let h = ra["health"] as? [String: Any]
         check("\(name) \(a.key) health 带 version、checked_at", !isNull(h?["version"]) && isNumber(h?["checked_at"]))
+        healthWhy("\(name) \(a.key)", h, a.health)
     }
     check("\(name) shared_exit_ips 是字符串数组", (raw["shared_exit_ips"] as? [Any])?.allSatisfy { $0 is String } ?? false)
     knownEnums(name, auditCheck(doc))

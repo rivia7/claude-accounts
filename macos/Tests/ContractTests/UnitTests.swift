@@ -590,12 +590,78 @@ final class FakeCoreHandle: CoreHandle, @unchecked Sendable {
     check("App 退出：停掉并等它退出", s.handles[5].terminated == [true] && host.status == .off && !host.isWanted)
     check("状态变化都通知了", changes.first.map { if case .running = $0 { return true }; return false } == true && changes.last == .off)
 
+    // 退出码 75：内核由别的程序（开着的另一份 cca App）托管着，不算停了
+    let o = CoreStarts()
+    let other = CoreHost(logPath: log, firstBackoff: 5, maxBackoff: 5, busyRetry: 0.2) { _, onExit in
+        let h = FakeCoreHandle()
+        o.handles.append(h)
+        o.exits.append(onExit)
+        return h
+    }
+    other.setWanted(true)
+    o.exits[0](CoreHost.busyCode)
+    check("内核由别的程序托管着（退出码 75）：状态是 elsewhere，不是停了等重启", await waitUntil(2) { other.status == .elsewhere })
+    check("隔一会儿（busyRetry）自己再看一次", await waitUntil(2) { o.handles.count == 2 })
+    o.exits[1](CoreHost.busyCode)
+    _ = await waitUntil(2) { other.status == .elsewhere }
+    other.retryNow()
+    check("那个程序退出了（retryNow）：马上再起，不等", o.handles.count == 3)
+    other.setWanted(false)
+    check("不要内核了：状态 off", other.status == .off)
+
     // 日志超过 1 MB：启动前清空
     try? Data(count: 1_100_000).write(to: URL(fileURLWithPath: log))
     let host2 = CoreHost(logPath: log) { _, _ in FakeCoreHandle() }
     host2.setWanted(true)
     check("日志超过 1 MB：启动前清空", !FileManager.default.fileExists(atPath: log))
     host2.shutdown()
+}
+
+/// 同一时间只开一份 cca App（AppCopies）
+func appCopiesTests() {
+    section("同一时间只开一份 cca App")
+    typealias R = AppCopies.Running
+    let mine = "/Users/me/Applications/cca.app", other = "/Applications/cca.app", third = "/Users/me/Documents/cca.app"
+    func launch(_ me: R, installed: Bool = true, _ running: [R] = []) -> AppCopies.Launch {
+        AppCopies.launch(me: me, installed: mine, installedExists: installed, running: running)
+    }
+    let a = R(path: mine, pid: 50, started: 100), b = R(path: other, pid: 60, started: 200)
+    check("cca 装的那一份：照常启动，别处的先开着也一样", launch(a) == .stay && launch(R(path: mine, pid: 70, started: 300), [b]) == .stay)
+    check("别处的一份：cca 装的那一份在，就打开它（开没开着、谁先开着都一样）",
+          launch(b) == .open(mine) && launch(b, [a]) == .open(mine) && launch(b, [R(path: mine, pid: 80, started: 900)]) == .open(mine))
+    check("没有 cca 装的那一份：照常启动；别处还有先开着的，打开那一份",
+          launch(b, installed: false) == .stay && launch(b, installed: false, [R(path: third, pid: 9, started: 150)]) == .open(third)
+              && launch(b, installed: false, [R(path: third, pid: 9, started: 250)]) == .stay)
+    check("同一份又起了一个：后起的切到先开着的那个进程",
+          launch(R(path: mine, pid: 51, started: 101), [a, b]) == .leave(50) && launch(a, [R(path: mine, pid: 51, started: 101)]) == .stay)
+    let x = R(path: other, pid: 7, started: 5), y = R(path: other, pid: 8, started: 5)
+    check("同时起的看进程号：只有一个让", launch(x, installed: false, [y]) == .stay && launch(y, installed: false, [x]) == .leave(7))
+
+    func others(_ me: String = mine, running: [String] = [], left: [String] = [], kept: Set<String> = []) -> [OtherCopy] {
+        AppCopies.others(me: me, installed: mine, running: running, left: left, kept: kept)
+    }
+    check("要提示的：开着的在前，再是没开着、还留在那里的；一份只说一次",
+          others(running: [third, third], left: [other, third]) == [OtherCopy(path: third, running: true), OtherCopy(path: other, running: false)])
+    check("自己、开发时编出来的、在废纸篓里的不算", others(running: [mine, "/Users/me/src/macos/build/cca.app"],
+                                                left: [mine, "/Users/me/.Trash/cca.app", "/Users/me/src/macos/build/cca.app"]).isEmpty)
+    check("用户说保留的：没开着时不提示，开着时照样提示",
+          others(left: [other], kept: [other]).isEmpty && others(running: [other], left: [other], kept: [other]) == [OtherCopy(path: other, running: true)])
+    check("自己不是 cca 装的那一份：不提示", others(other, running: [third], left: [mine]).isEmpty)
+
+    let dir = tmpRoot.appendingPathComponent("copies")
+    let app = dir.appendingPathComponent("Real/cca.app")
+    try? FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+    let plist = try? PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "local.cca.app"], format: .xml, options: 0)
+    try? plist?.write(to: app.appendingPathComponent("Contents/Info.plist"))
+    try? FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("link.app"), withDestinationURL: app)
+    check("读得出 bundle id；不在时是 nil", AppCopies.bundleID(app.path) == "local.cca.app" && AppCopies.bundleID(dir.path + "/none.app") == nil)
+    check("链接、大小写不同的写法是同一份", AppCopies.canonical(dir.path + "/link.app") == AppCopies.canonical(app.path)
+          && AppCopies.canonical(dir.path + "/real/CCA.app") == AppCopies.canonical(app.path) && AppCopies.canonical("/none/cca.app") == "/none/cca.app")
+    let open = OtherCopy(path: other, running: true)
+    check("提示的字：在哪、cca 更新哪一份；内核由它托管着时说会断一两秒",
+          Texts.otherCopyMessage(open, coreThere: false).contains("在 /Applications/cca.app。") && !Texts.otherCopyMessage(open, coreThere: false).contains("内置代理")
+              && Texts.otherCopyMessage(open, coreThere: true).contains("连接会断一两秒")
+              && !Texts.otherCopyMessage(OtherCopy(path: "/private/var/folders/x/AppTranslocation/1/d/cca.app", running: true), coreThere: false).contains("/private"))
 }
 
 func coreProcessTests() async {

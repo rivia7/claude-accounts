@@ -492,6 +492,7 @@ fn skip_text(why: &str, msg: &str) -> String {
         "route" => "账号的出口没核实成：不检测".into(),
         "port" => format!("账号的端口 {msg} 连不上"),
         "region" => format!("{}，不检测", if msg.is_empty() { "出口在受限地区" } else { msg }),
+        "trace" if !msg.is_empty() => format!("出口检测没成（{msg}）：不检测"),
         "trace" => "出口检测没成：不检测".into(),
         "apikey" => "还没有存 API key".into(),
         "prepare" => "准备账号目录没成".into(),

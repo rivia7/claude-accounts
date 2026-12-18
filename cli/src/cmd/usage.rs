@@ -50,7 +50,7 @@ const USAGE_WHY: &[(&str, &str)] = &[
     ("mismatch", "登录的是 {msg}，不是这个账号（{cmd} @{name} 改回）"),
     ("route", "账号出口未能核实，未发起查询"),
     ("port", "出口端口 {msg} 不通"),
-    ("trace", "出口连不上 {host}"),
+    ("trace", "出口连不上 {host}{why}"),
     ("region", "{msg}，没有查询"),
     ("unsupported", "这个版本的 {product} 查不了用量（{update} 升级后再试）"),
     ("timeout", "查询超时"),
@@ -1156,9 +1156,11 @@ pub fn usage_why(r: &Row, table: WhyTable) -> R<String> {
     hashable(&r.why)?;
     let template = r.why.as_str().and_then(|why| table.text(why)).or_else(|| table.text("error")).unwrap_or("");
     let msg = if r.msg.truthy() { r.msg.py_str() } else { "原因不明".to_string() };
+    let because = if r.msg.truthy() { format!("：{msg}") } else { String::new() };
     let fill = [
         ("name", r.name.as_str()),
         ("msg", msg.as_str()),
+        ("why", because.as_str()),
         ("cmd", t().cmd),
         ("host", t().trace_host),
         ("product", t().product),
@@ -2833,6 +2835,7 @@ mod tests {
         assert_eq!(said("login", "", WhyTable::Usage), "还没登录（cca @工作 登录）");
         assert_eq!(said("mismatch", "x@example.com", WhyTable::Usage), "登录的是 x@example.com，不是这个账号（cca @工作 改回）");
         assert_eq!(said("trace", "", WhyTable::Usage), "出口连不上 claude.ai");
+        assert_eq!(said("trace", "节点的服务器拒绝连接", WhyTable::Usage), "出口连不上 claude.ai：节点的服务器拒绝连接");
         assert_eq!(said("unsupported", "", WhyTable::Usage), "这个版本的 Claude Code 查不了用量（claude update 升级后再试）");
         assert_eq!(said("unsupported", "", WhyTable::Reset), "这个版本的 Claude Code 不能重置额度（claude update 升级后再试）");
         assert_eq!(said("timeout", "", WhyTable::Reset), "查询超时");

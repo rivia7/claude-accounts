@@ -907,7 +907,7 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
       （和账号的那几项一个样子；平均按整个账号的那几周、那几天算）和它的 `models`（同上；2026-12-02 起 cca 给了设备的 token，后两样也有，放不下时最先去掉的就是它们：
       `CostFit::NoDeviceTokens`，去掉以后和以前一样）；只有一台时那一台就是整个账号，只给编号。
       每一项的请求数、没有公开价格的、每一项的 token 只有整个账号的（cca 给设备的那一份不带）
-  - `net`（`net_of`）：出口检测（PROTOCOL 2.2 的 `health`）里手机要的，从没测过是 `{}`：`{result, region?, trust?, trust_label?, dns?, webrtc?, stale?, applies?, at?, source?}`
+  - `net`（`net_of`）：出口检测（PROTOCOL 2.2 的 `health`）里手机要的，从没测过是 `{}`：`{result, why?, region?, trust?, trust_label?, dns?, webrtc?, stale?, applies?, at?, source?}`（`why` 是没成的原因，一句话、不带地址，旧版的宿主不给）
     （`region` 是受限的地区，`dns`、`webrtc` 是泄露检测的结论；`stale` 只在过期时写 true、`applies` 只在不适用时写 false、`source` 只在启动时测的写 `launch`）；
     不给出口 IP、运营商、说明。手机照它和 Mac App 的 `Diagnosis` 一个口径说「有问题」、不建议先用（ios.md「App」的 `AccountMood`）
   - `why`（`why_of`，都用得了时没有）：为什么用不了（PROTOCOL 2.2 的 `can_why`）里的 `app`（`app_missing` 是没装桌面 App）、`cli`（`tool_missing` 是没装终端里的命令）

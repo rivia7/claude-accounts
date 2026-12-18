@@ -22,6 +22,8 @@ struct Health: Decodable, Sendable, Equatable {
     var tags: [String]
     var restrictedRegion: String?
     var message: String?
+    /// 拿不到出口 IP、接口连不上时的原因（一句话，没有句号）；别的结果是 nil。多说的一句在 note 里
+    var why: String?
     var note: String?
     var leak: Leak?
 
@@ -33,7 +35,7 @@ struct Health: Decodable, Sendable, Equatable {
         case trustLabel = "trust_label"
         case tags
         case restrictedRegion = "restricted_region"
-        case message, note, leak
+        case message, why, note, leak
     }
 
     init(from decoder: Decoder) throws {
@@ -57,6 +59,7 @@ struct Health: Decodable, Sendable, Equatable {
         tags = c.lossyArray(String.self, .tags) ?? []
         restrictedRegion = c.string(.restrictedRegion)
         message = c.string(.message)
+        why = c.string(.why)
         note = c.string(.note)
         leak = c.lossy(Leak.self, .leak)
     }

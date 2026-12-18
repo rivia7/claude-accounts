@@ -359,6 +359,7 @@ if [ -n "$sock" ]; then
 		path="${url#http://localhost}"
 		case "$method $path" in
 			"GET /version") reply 200 '{"meta":true,"version":"v1.19.33"}' ;;
+			"GET /logs?level=warning") cat "$CD/logs" 2>/dev/null; exec -a "$CCA_T/fake_logs" sleep 20 ;;   # 内核的日志（一行一个 JSON）：像真的一样一直开着，等 cca 停掉它（回归按 $CCA_T/fake_logs 找，别的程序的 sleep 不算）
 			"PUT /configs?force=true")
 				p=$(printf '%s' "$data" | sed -n 's/^{"path":"\(.*\)"}$/\1/p')
 				case "$p" in "$(cat "$CD/home")"/*) ;; *) reply 400 '{"message":"path is not subpath of home directory"}'; exit 0 ;; esac
@@ -487,6 +488,8 @@ if [ -n "$proxy" ]; then
 		grep -qx "$port" "$CCA_T/router/listening" || exit 7
 		echo "CURL via :$port $url" >> "$CCA_T/curl.log"; net=203.0.113
 	fi
+	f="$CCA_T/trace_fail/$port"; n=$(cat "$f" 2>/dev/null)   # 这个端口的出口检测还要断开几次（每次减一）：1 是断了一下，9 是一直不通
+	case "$url" in */cdn-cgi/trace) [ "${n:-0}" -le 0 ] || { echo $((n - 1)) > "$f"; exit 35; } ;; esac
 	case "$url" in
 		https://claude.ai/cdn-cgi/trace|https://chatgpt.com/cdn-cgi/trace|https://www.cloudflare.com/cdn-cgi/trace)   # 出口地区默认 US，$CCA_T/loc/<端口> 可以改（模拟节点跑到受限地区）
 			last=$((port - 7900)); [ "$port" = 7903 ] && last=1
@@ -694,6 +697,8 @@ exec /usr/sbin/lsof "$@"
 S
 cat > "$T/bin/ps" <<'S'
 #!/bin/bash
+# 开着的界面 App（cca 的 gui_copies 这样问）：只给沙箱里 gui_copies 写着的命令行，不看这台 Mac 上真的开着的
+[ "$*" != '-xo command=' ] || { cat "$CCA_T/gui_copies" 2>/dev/null; exit 0; }
 pids="" previous="" matched=""
 for a in "$@"; do
 	[ "$previous" != -p ] || pids="$a"

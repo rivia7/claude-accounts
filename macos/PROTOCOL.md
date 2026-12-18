@@ -945,7 +945,7 @@ App 自动刷新时另带 `CCA_USAGE_POLL=App 的进程号`（3.8.0 起）：带
   "result": "ok",
   "ip": "203.0.113.1", "country": "US", "org": "Example Networks", "trust": 97, "trust_label": "极度纯净",
   "tags": ["住宅IP"], "restricted_region": null,
-  "message": "203.0.113.1 · US · Example Networks · 纯净度 97（极度纯净） · 住宅IP", "note": "",
+  "message": "203.0.113.1 · US · Example Networks · 纯净度 97（极度纯净） · 住宅IP", "why": null, "note": "",
   "leak": {"dns": "ok", "webrtc": "ok", "line": "DNS 未发现地区异常 · WebRTC：STUN 出口一致（浏览器状态未验证）", "dns_message": "", "webrtc_message": ""}
 }
 ```
@@ -954,6 +954,8 @@ App 自动刷新时另带 `CCA_USAGE_POLL=App 的进程号`（3.8.0 起）：带
 - `route`：`router` | `local` | `direct`（直连的第三方 API 账号，不经端口）| null。`port`、`node` 直连时为 null。
 - `result`：`ok` | `low_purity`（纯净度低于设定）| `restricted`（出口在这个工具不能用的地区，`restricted_region` 是地区名；3.8.0-beta.3 起照各家自己的名单，以前三种工具都照 Claude 的）| `no_exit`（拿不到出口 IP）|
   `no_score`（检测服务没给评分）| `port_closed` | `api_ok` | `api_unreachable`。
+- `why`：`no_exit`、`api_unreachable` 时的原因，一句话、没有句号（`节点的服务器没有回应`），里面没有节点和接口的地址；别的结果、没看出原因是 null，
+  旧版 cca 没有这个字段。`message` 里已经带着它；有话要多说时（可能是什么造成的）在 `note` 里。cca 试了两次都没成才算这两种。
 - `trust`：0–100，没有评分为 null。`stale`：超过 6 小时。`applies`：测的时候用的节点和账号现在的节点相同（换了节点就是旧结果）。
 - `leak`：没测（关掉了泄露检测、出口本身就不对）为 null。`dns`：`ok` | `leak` | `failed` | null；`webrtc`：`ok` | `leak`（STUN 看到中国大陆的地址）| `note`（看到的地址和出口不同，但不是中国大陆的：只作提醒，不算问题）| `failed`（包括看到了别的地址、归属地查不到）| null；
   `*_message` 是发现风险或备注时给人看的说明。`ok` 仅表示宿主探针未发现该项异常，不是浏览器实测结论；空结果、超时及信息不足使用 `failed`。
@@ -1103,7 +1105,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
   都没检测、这台设备还没有参考数据时是 null。
 - `accounts[]`：照给的先后。检测了的有 `result`（存进账号目录的 `fingerprint.json`，2.2 的 `fingerprint` 就是它），`skipped` 是 null；没检测的
   `result` 是 null，`skipped` 说为什么：`why` 是 `login`（没登录）| `mismatch`（登录的不是这个账号，`msg` 是登录的邮箱）| `route`（账号的出口没核实成）|
-  `port`（账号的端口连不上，`msg` 是端口）| `region`（出口在受限的地区，`msg` 是出口检测的那句话）| `trace`（出口检测没成）| `apikey`（第三方 API 账号还没存 key）|
+  `port`（账号的端口连不上，`msg` 是端口）| `region`（出口在受限的地区，`msg` 是出口检测的那句话）| `trace`（出口检测没成，`msg` 是原因，没有时是空的）| `apikey`（第三方 API 账号还没存 key）|
   `prepare`（准备账号目录没成）| `recent`（新加的：2 小时内检测过）| `done`（新加的，`--auto`：这半天检测过）| `busy`（新加的：这台或别的设备正在检测这个账号）|
   `admin`（4.0.25 起：Team 给的账号，这台设备是那个 Team 的成员）| `offline`（4.0.25 起：连不上这台设备在的哪个 Team 的服务器）|
   `error`（别的，`msg` 是原因），`text` 是给人看的那句话（`recent`、`done`、`busy`、`admin`、`offline` 的 `msg` 也是它：「11:00 在 mini 上检测过，13:00 以后可以再检测」
@@ -1716,6 +1718,9 @@ cca 升级后第一次运行时删掉本机的映射、deploy key 和经维护�
 - `cca gui` 和重新打开时带 `--args --window`：App 平时在后台启动，只有这样启动才开主窗口。App 已经开着时 `open` 不传参数，App 收到“重新打开”，同样显示主窗口。
 - App 的「更新并重新打开」分两步：先照常运行 `cca gui update`（不带 `--relaunch`，等它结束，失败就显示原因、App 照常开着）；成功后
   （新版本已经下载好放着）再脱离 App 运行 `cca gui update --relaunch <自己的 pid>`（不设 CCA_EVENTS、不限时，输出接到文件），然后退出。
+- 同一时间只开一份：cca 只安装、只更新 `~/Applications/cca.app`，自己放在别处的也打得开（macOS 按路径认，两份能一起开着）。App 启动时看自己是不是
+  这一份（`CCA_GUI_APP` 换路径，和 cca 一样）：不是、这一份又在，就打开它、自己退出；没有这一份时让给先开着的。是这一份时，别处还有开着的、`/Applications`
+  里还留着一份的，窗口顶上提示，用户点了才请它退出、移到废纸篓。开发模式（`CCA_GUI_CCA`）、演示数据、`macos/build/cca.app` 不管。
 - `cca gui remove`：删掉 App，连同它留在 `~/Library` 里的缓存、窗口状态和设置（`defaults delete` 之后把空的设置文件也删掉）。
 - 发布：每个版本的 GitHub Release 附带 `cca-app.zip` 和 `cca-app.zip.sig`（`ssh-keygen -Y sign`，命名空间 `cca-app`，和 cca 本身的签名
   `cca-release` 分开）；装在 `~/Applications/cca.app`（bundle id `local.cca.app`）。用 curl 下载、校验后解开，不经浏览器，所以没有隔离标记，
@@ -1777,6 +1782,9 @@ Clash 的一样（`127.0.0.1:7901…`），配置、节点、切换都由 cca �
   所以这个进程就是内核本身。
 - 进程退出了就隔一会儿重启：1、2、4…秒，最多 60 秒；跑够 60 秒才退出的从 1 秒重新算。重启前显示一条提示（退出码、日志最后几行），
   可以“现在重启”。
+- **退出码 75**：内核已经由别的程序托管着（另一份 cca App，Linux 上的 `cca _core-keep`），cca 没动它、也没再起一个，stderr 说是谁。App 不当它停了
+  （不提示），隔 60 秒再运行一次；那份 App 退出了就马上再运行。没有程序托管的内核（托管它的崩溃了）、这个 App 自己起的，`_core run` 照常停掉、换成新的。
+  旧版 cca 一律停掉在跑的内核：两份 App 一起开着就一直互相停。
 - 不再是 `builtin`（`cca local off`、换了客户端）时停掉：cca 改好 `config.json` 后删掉 `core/config.yaml`，App 看到后重新读 `state`、停掉内核
   （cca 会等它停下，免得旧内核还占着端口）。App 退出前停掉并等它退出（SIGTERM 进程组，3 秒后 SIGKILL）。App 崩溃时留下的内核，
   下一次 `cca _core run` 会按它的 pid 文件认出来停掉。

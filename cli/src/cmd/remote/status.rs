@@ -1386,13 +1386,18 @@ fn color_ok(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// 出口检测的结果（PROTOCOL 3.3 的 `health`）里手机要的：`result`、不可用的地区（`region`）、纯净度（`trust`、`trust_label`）、
+/// 出口检测的结果（PROTOCOL 3.3 的 `health`）里手机要的：`result`、为什么没成（`why`：拿不到出口 IP、接口连不上时 leak/why.rs 的那几句，
+/// 里面没有地址）、不可用的地区（`region`）、纯净度（`trust`、`trust_label`）、
 /// DNS / WebRTC 的泄露检测（`dns`、`webrtc`）、过时了（`stale`：超过 6 小时）、不是现在的节点测的（`applies` 是 false）、什么时候测的（`at`）、
 /// 是启动时测的（`source` 是 launch）。从没测过是空的 `{}`（手机照它说「尚未检测出口」）。不给出口 IP、运营商、节点、说明（`message` 里有 IP）
 fn net_of(h: Option<Dict>) -> Dict {
     let d = Dict::new();
     let Some(h) = h else { return d };
     d.set("result", text(&h, "result", 24));
+    let why = text(&h, "why", 64);
+    if !why.is_empty() {
+        d.set("why", why);
+    }
     let region = text(&h, "restricted_region", 32);
     if !region.is_empty() {
         d.set("region", region);
@@ -3887,7 +3892,7 @@ mod tests {
 
     #[test]
     fn health_why_and_team_for_the_phone() {
-        // 出口检测（health → net：不给出口 IP、运营商、说明；从没测过是 {}）、can_why（只给 app、cli）、第三方 API 的模型（不给接口的地址）、
+        // 出口检测（health → net：不给出口 IP、运营商、说明，没成时给原因；从没测过是 {}）、can_why（只给 app、cli）、第三方 API 的模型（不给接口的地址）、
         // 套餐过时、是哪个 Team 给的（不在 config.teams 里的 Team 不写）
         let l = |xs: Vec<V>| V::List(List::from_vec(xs));
         let json_of = |d: &Dict| json::dumps(&V::Dict(d.clone()), json::Fmt::new().utf8().compact());
@@ -3913,8 +3918,9 @@ mod tests {
         api.set(
             "health",
             dict! {
-                "result" => "api_ok", "stale" => true, "applies" => false, "leak" => V::None, "checked_at" => V::None, "source" => "launch",
-                "trust" => V::None, "trust_label" => "",
+                "result" => "api_unreachable", "why" => "节点的服务器拒绝连接", "message" => "连不上 https://api.example.com：节点的服务器拒绝连接",
+                "stale" => true, "applies" => false, "leak" => V::None, "checked_at" => V::None, "source" => "launch", "trust" => V::None,
+                "trust_label" => "",
             },
         );
         api.set("team", "ef".repeat(16));
@@ -3944,7 +3950,10 @@ mod tests {
         assert_eq!(row(0).str("team").as_deref(), Some("示例 Team"));
         assert_eq!(row(0).dict("usage").unwrap().str("outdated_login_plan").as_deref(), Some("Pro"));
         assert!(row(0).get("model").is_none());
-        assert_eq!(json_of(&row(1).dict("net").unwrap()), r#"{"result":"api_ok","stale":true,"applies":false,"source":"launch"}"#);
+        assert_eq!(
+            json_of(&row(1).dict("net").unwrap()),
+            r#"{"result":"api_unreachable","why":"节点的服务器拒绝连接","stale":true,"applies":false,"source":"launch"}"#
+        );
         assert_eq!(row(1).str("model").as_deref(), Some("model-x"));
         assert!(row(1).get("team").is_none(), "这台设备已经不在那个 Team 里了");
         assert_eq!(json_of(&row(2).dict("net").unwrap()), "{}", "从没测过");

@@ -314,8 +314,29 @@ import Foundation
     current.set(builtin)
     m.watcherFired(.core)
     check("core/config.yaml 变了（看不见时也算）：重新读 state，又起内核", await waitUntil(3) { t.coreStarts == 2 } && running())
+    t.coreExits.last?(CoreHost.busyCode)
+    check("内核由另一份 App 托管着：不说「内置代理停了」", await waitUntil(3) { m.coreStatus == .elsewhere } && m.coreTrouble == nil)
+    m.otherCopyQuit()
+    check("另一份 App 退出了：这一份马上接着运行", t.coreStarts == 3 && running())
     m.shutdown()
     check("退出前停掉内核并等它退出", t.coreHandles.last?.terminated == [true] && m.coreStatus == .off)
+
+    // 窗口顶上「另一份 cca App」的几个按钮
+    let copy = OtherCopy(path: "/Applications/cca.app", running: true), left = OtherCopy(path: copy.path, running: false)
+    var asked: [String] = []
+    var works = false
+    m.hooks.quitCopy = { asked.append("quit " + $0); return works }
+    m.hooks.trashCopy = { asked.append("trash " + $0); return works }
+    m.quitOtherCopy(copy)
+    m.quitOtherCopy(copy)
+    check("退出那一份：没退出时说怎么办；还在等的时候再点不算", await waitUntil(3) { !m.copyBusy } && asked == ["quit " + copy.path] && m.toast?.text == Texts.otherCopyStays)
+    works = true
+    let before = m.toast?.id
+    m.trashOtherCopy(left)
+    check("移到废纸篓：成了不另外说", await waitUntil(3) { !m.copyBusy } && asked.last == "trash " + copy.path && m.toast?.id == before)
+    m.otherCopies = [left]
+    m.keepOtherCopy(left)
+    check("保留：收起提示，记下来", m.otherCopies.isEmpty && m.keptCopies == [copy.path])
 
     // 演示数据：本机客户端是内置代理也不跑内核
     let fx = tmpRoot.appendingPathComponent("fixtures-builtin")

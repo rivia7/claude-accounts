@@ -4,6 +4,7 @@ import Foundation
 /// （cca 照账号表生成配置后 exec mihomo），让它一直跑着：
 /// - 退出了就隔一会儿重启：1、2、4…秒，最多 60 秒；跑够 60 秒才退出的，从 1 秒重新算。
 /// - 不再需要（换了客户端、关掉了）时停掉；App 退出前停掉并等它退出（SIGTERM 进程组，3 秒后 SIGKILL）。
+/// - 内核已经由别的程序托管着（开着的另一份 cca App）时 `_core run` 不动它、退出码是 75：这里不起，隔一分钟再看一次（不算停了）。
 /// - 输出追加进日志（`~/Library/Caches/local.cca.app/core.log`，每次启动前超过 1 MB 就清空）；退出了的话，最后几行给界面显示。
 /// 配置、端口、节点都是 cca 的事：这里只管进程活着。
 @MainActor
@@ -13,7 +14,12 @@ final class CoreHost {
         case running(since: Date)
         /// 退出了（或者没启动起来），retryAt 时再试；detail 是日志的最后几行
         case waiting(retryAt: Date, exitCode: Int32, detail: String)
+        /// 由别的程序托管着：没有要处理的
+        case elsewhere
     }
+
+    /// `cca _core run` 的退出码：内核由别的程序托管着，没动它、也没再起一个（cca 的 CORE_BUSY，PROTOCOL 7）
+    static let busyCode: Int32 = 75
 
     typealias Starter = @MainActor (_ logPath: String, _ onExit: @escaping @Sendable (Int32) -> Void) throws -> CoreHandle
 
@@ -26,6 +32,7 @@ final class CoreHost {
     private let firstBackoff: TimeInterval
     private let maxBackoff: TimeInterval
     private let resetAfter: TimeInterval
+    private let busyRetry: TimeInterval
     private var wanted = false
     private var handle: CoreHandle?
     private var startedAt = Date()
@@ -35,11 +42,12 @@ final class CoreHost {
     private var generation = 0
 
     init(logPath: String, firstBackoff: TimeInterval = 1, maxBackoff: TimeInterval = 60, resetAfter: TimeInterval = 60,
-         start: @escaping Starter) {
+         busyRetry: TimeInterval = 60, start: @escaping Starter) {
         self.logPath = logPath
         self.firstBackoff = firstBackoff
         self.maxBackoff = maxBackoff
         self.resetAfter = resetAfter
+        self.busyRetry = busyRetry
         self.backoff = firstBackoff
         self.start = start
     }
@@ -58,7 +66,7 @@ final class CoreHost {
         }
     }
 
-    /// 界面上点了“现在重启”：不等退避，马上再起一次。
+    /// 界面上点了“现在重启”、托管着内核的另一份 App 退出了：不等，马上再起一次。
     func retryNow() {
         guard wanted, handle == nil else { return }
         backoff = firstBackoff
@@ -106,6 +114,12 @@ final class CoreHost {
             status = .off
             return
         }
+        if code == Self.busyCode {
+            backoff = firstBackoff
+            status = .elsewhere
+            launch(after: busyRetry)
+            return
+        }
         if Date().timeIntervalSince(startedAt) >= resetAfter { backoff = firstBackoff }
         schedule(code: code, detail: tail())
     }
@@ -114,6 +128,10 @@ final class CoreHost {
         let wait = backoff
         backoff = min(backoff * 2, maxBackoff)
         status = .waiting(retryAt: Date().addingTimeInterval(wait), exitCode: code, detail: detail)
+        launch(after: wait)
+    }
+
+    private func launch(after wait: TimeInterval) {
         let gen = generation
         retry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))

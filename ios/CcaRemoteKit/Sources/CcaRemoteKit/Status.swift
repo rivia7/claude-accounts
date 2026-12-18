@@ -1002,7 +1002,7 @@ public struct HostCostReview: Equatable, Sendable {
     }
 }
 
-/// 一个账号最近一次的出口检测（宿主的 `net`，取自 PROTOCOL 3.3 的 health：不带出口 IP、运营商、节点、说明）：结果、不可用的地区、纯净度、
+/// 一个账号最近一次的出口检测（宿主的 `net`，取自 PROTOCOL 3.3 的 health：不带出口 IP、运营商、节点、说明）：结果、为什么没成、不可用的地区、纯净度、
 /// DNS / WebRTC 的泄露检测、过时了没有、是不是现在的节点测的、是不是启动时测的。从没测过时宿主放的是 `{}`（checked 是 false）
 public struct AccountNet: Sendable, Equatable {
     /// 测过没有
@@ -1024,9 +1024,11 @@ public struct AccountNet: Sendable, Equatable {
     public let checkedEpoch: Double?
     /// 启动账号时测的（不然是在电脑上点了检测）
     public let atLaunch: Bool
+    /// 拿不到出口 IP、接口连不上时的原因（cca 的一句话，没有句号，不带地址）；别的结果、旧版的宿主是 nil
+    public let why: String?
 
     public init(result: String, region: String? = nil, trust: Int? = nil, trustLabel: String? = nil, dns: String? = nil, webrtc: String? = nil,
-                stale: Bool = false, applies: Bool = true, checkedEpoch: Double? = nil, atLaunch: Bool = false) {
+                stale: Bool = false, applies: Bool = true, checkedEpoch: Double? = nil, atLaunch: Bool = false, why: String? = nil) {
         self.result = result
         checked = !result.isEmpty
         self.region = region
@@ -1038,6 +1040,7 @@ public struct AccountNet: Sendable, Equatable {
         self.applies = applies
         self.checkedEpoch = checkedEpoch
         self.atLaunch = atLaunch
+        self.why = why
     }
 
     init?(json x: Any?) {
@@ -1045,7 +1048,8 @@ public struct AccountNet: Sendable, Equatable {
         self.init(result: clean(j["result"], 24), region: Texts0.nonEmpty(clean(j["region"], 32)),
                   trust: roundedInt(j["trust"]).map { min(max($0, 0), 100) }, trustLabel: Texts0.nonEmpty(clean(j["trust_label"], 16)),
                   dns: Texts0.nonEmpty(clean(j["dns"], 16)), webrtc: Texts0.nonEmpty(clean(j["webrtc"], 16)), stale: jsonBool(j["stale"]) ?? false,
-                  applies: jsonBool(j["applies"]) ?? true, checkedEpoch: finiteNumber(j["at"]), atLaunch: clean(j["source"], 8) == "launch")
+                  applies: jsonBool(j["applies"]) ?? true, checkedEpoch: finiteNumber(j["at"]), atLaunch: clean(j["source"], 8) == "launch",
+                  why: Texts0.nonEmpty(clean(j["why"], 64)))
     }
 
     /// 算数的那一份：测过、是现在的节点测的、没过时（Mac App 的 Diagnosis 只看这样的），不然是 nil

@@ -652,6 +652,11 @@ enum Texts {
         }
     }
 
+    /// 账号页「网络出口」里：出口检测为什么没成（cca 的 `why`，有多说的一句时接在后面）；别的结果是 nil
+    static func healthWhy(_ h: Health) -> String? {
+        nonEmpty(h.why).map { "原因：\($0)。" + (nonEmpty(h.note).map { "\($0)。" } ?? "") }
+    }
+
     static func leak(_ s: LeakState?, what: String) -> String {
         switch s {
         case .some(.ok): return "\(what) 正常"
@@ -918,6 +923,18 @@ enum Texts {
         return "改回 Team 给的别名：这个账号在" + ts.map { "「\($0.name)」" }.joined(separator: "、")
             + "里都有别名，先选用哪个，以后跟着那个 Team 改（登录、资料和端口都不变）"
     }
+
+    /// 页顶「另一份 cca App」提示条（AppCopies）。coreThere：内置代理的内核这时由那一份运行着（CoreHost 的 elsewhere）
+    static func otherCopyTitle(_ c: OtherCopy) -> String { c.running ? "另外还开着一份 cca App" : "这台 Mac 上还有一份 cca App" }
+    static func otherCopyMessage(_ c: OtherCopy, coreThere: Bool) -> String {
+        // 从下载的 zip 里解开直接打开的，macOS 放在一个临时的地方运行：那个路径说了也没用
+        let place = c.path.contains("/AppTranslocation/") ? "是直接从下载的地方打开的" : "在 " + (c.path as NSString).abbreviatingWithTildeInPath
+        guard c.running else { return "它\(place)。cca 只更新现在这一份，那一份可以删掉。" }
+        return "它\(place)。cca 只更新现在这一份，开着这一份就够了。"
+            + (coreThere ? "内置代理现在由那一份运行：它退出后这一份马上接着运行，连接会断一两秒。" : "")
+    }
+    static let otherCopyStays = "那一份没有退出：看看它的窗口里有没有要处理的对话框，再从它的菜单栏图标里退出"
+    static let otherCopyNotTrashed = "没能移到废纸篓：已经在访达里选中它，请自己删除"
 
     /// 页顶「Team 不再分配的账号」提示条（账号的 `team_dropped`，cca 3.9.6 起）的标题：都是一个 Team 的写它的名字
     static func droppedTitle(_ list: [Account]) -> String {

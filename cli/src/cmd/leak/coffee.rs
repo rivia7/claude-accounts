@@ -1,7 +1,7 @@
 //! 出口检测的解析（`coffee_parse`、`cmd_coffee`）：claude.ai（Codex 账号是 chatgpt.com）的 trace 加上 ip.net.coffee 的
 //! /api/iprisk，变成给人看的一行和退出码。只看参数，不读写文件、不联网；每次启动都靠它决定放不放行。
 
-use super::type_name;
+use super::{arg, type_name};
 use crate::cmd::arity;
 use crate::core::tool::t;
 use crate::py::json;
@@ -92,8 +92,9 @@ fn score_ge(score: &V, n: i64) -> bool {
 
 /// 解析 claude.ai（Codex 账号是 chatgpt.com）的 trace 与 ip.net.coffee /api/iprisk 结果 → dict：
 /// rc（0 正常，1 纯净度偏低，2 受限地区，3 拿不到出口 IP，4 没有评分数据）、line（给人看的一行）、note（补充说明），
-/// 以及 ip、country、org、trust、trust_label、tags、restricted_region
-pub fn coffee_parse(min_trust: &str, trace: &str, risk: &str) -> R<Dict> {
+/// 以及 ip、country、org、trust、trust_label、tags、restricted_region。why、hint：拿不到出口 IP 时的原因和要多说的一句
+/// （cmd_exit_why 给的；没有就是空的）
+pub fn coffee_parse(min_trust: &str, trace: &str, risk: &str, why: &str, hint: &str) -> R<Dict> {
     // kv = dict(l.split('=', 1) for l in trace.splitlines() if '=' in l)：键原样比（不去空白），同名的以后面的为准
     let (mut ip, mut loc) = ("", "");
     for l in text::splitlines(trace) {
@@ -110,7 +111,9 @@ pub fn coffee_parse(min_trust: &str, trace: &str, risk: &str) -> R<Dict> {
         "trust_label" => V::None, "tags" => List::new(), "restricted_region" => V::None, "line" => "", "note" => "",
     };
     if ip.is_empty() {
-        r.set("line", format!("拿不到 {} 看到的出口 IP（端口或节点不通）", t().trace_host));
+        let why = if why.is_empty() { "（端口或节点不通）".to_string() } else { format!("：{why}") };
+        r.set("line", format!("拿不到 {} 看到的出口 IP{why}", t().trace_host));
+        r.set("note", hint);
         return Ok(r);
     }
     // 不是 JSON、不是对象都当作没有数据
@@ -193,10 +196,10 @@ pub fn coffee_parse(min_trust: &str, trace: &str, risk: &str) -> R<Dict> {
     Ok(r)
 }
 
-/// 出口检测给 bash 用：第一行是 line，有补充说明再一行；退出码是 rc
+/// 出口检测给 bash 用（`coffee 最低纯净度 trace iprisk [原因 [说明]]`）：第一行是 line，有补充说明再一行；退出码是 rc
 pub fn cmd_coffee(args: &[String]) -> R<()> {
-    arity("cmd_coffee", args, 3, 3)?;
-    let r = coffee_parse(&args[0], &args[1], &args[2])?;
+    arity("cmd_coffee", args, 3, 5)?;
+    let r = coffee_parse(&args[0], &args[1], &args[2], arg(args, 3, ""), arg(args, 4, ""))?;
     out!("{}", r.at("line").py_str());
     if r.truthy("note") {
         out!("{}", r.at("note").py_str());
@@ -215,7 +218,19 @@ mod tests {
     const TRACE: &str = "fl=1\nip=203.0.113.1\nloc=US\n";
 
     fn parse(min: &str, trace: &str, risk: &str) -> String {
-        dumps(&V::Dict(coffee_parse(min, trace, risk).unwrap()), Fmt::new().utf8())
+        dumps(&V::Dict(coffee_parse(min, trace, risk, "", "").unwrap()), Fmt::new().utf8())
+    }
+
+    /// 拿不到出口 IP：带上原因和要多说的一句；拿到了就不管它们
+    #[test]
+    fn why_there_is_no_exit_ip() {
+        let of = |trace: &str| {
+            let r = coffee_parse("50", trace, "", "节点的服务器拒绝连接", "说明").unwrap();
+            (r.at("line").py_str(), r.at("note").py_str())
+        };
+        assert_eq!(of(""), ("拿不到 claude.ai 看到的出口 IP：节点的服务器拒绝连接".to_string(), "说明".to_string()));
+        let (line, note) = of(TRACE);
+        assert!(!line.contains("拒绝连接") && note != "说明", "{line} / {note}");
     }
 
     #[test]

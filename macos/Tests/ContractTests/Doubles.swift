@@ -42,14 +42,19 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// 内置代理的内核：记下每次启动，给一个假的进程句柄
+    /// 内置代理的内核：记下每次启动，给一个假的进程句柄（测试自己报退出）
     private var _coreHandles: [FakeCoreHandle] = []
+    private var _coreExits: [@Sendable (Int32) -> Void] = []
     var coreHandles: [FakeCoreHandle] { lock.withLock { _coreHandles } }
+    var coreExits: [@Sendable (Int32) -> Void] { lock.withLock { _coreExits } }
     var coreStarts: Int { coreHandles.count }
 
     func startCore(logPath: String, onExit: @escaping @Sendable (Int32) -> Void) throws -> CoreHandle {
         let h = FakeCoreHandle()
-        lock.withLock { _coreHandles.append(h) }
+        lock.withLock {
+            _coreHandles.append(h)
+            _coreExits.append(onExit)
+        }
         return h
     }
 

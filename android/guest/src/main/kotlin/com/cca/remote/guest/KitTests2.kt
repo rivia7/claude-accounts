@@ -299,9 +299,9 @@ internal fun statusChecks(v: Map<String, Any?>) {
     val an = first?.net
     val wantNet = AccountNet(
         result = "restricted", region = wm["region"] as? String, trust = 40L, trustLabel = "可疑", dns = "leak", webrtc = "note",
-        checkedEpoch = now - 101, atLaunch = true,
+        checkedEpoch = now - 101, atLaunch = true, why = wm["why"] as? String,
     )
-    check(an == wantNet && an?.current != null && an?.exitBad == true && an?.hasLeak == true, "出口检测：${an}")
+    check(an == wantNet && an?.why != null && an?.current != null && an?.exitBad == true && an?.hasLeak == true, "出口检测：${an}")
     // 「恢复默认别名」能改回哪几个 Team 给的别名（status.rs 的 doc_for）：编号不对、没有别名的、重复的不要，名字清理过，没写名字的是「Team」
     val wantTA = listOf(
         AccountTeamAlias(id = "1234567890abcdef", name = "示例 Team", alias = "alice", same = true),

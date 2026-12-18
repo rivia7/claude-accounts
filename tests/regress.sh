@@ -1280,7 +1280,7 @@ run CCA_TTY="$(ans)" cca @relay --version >/dev/null 2>&1; rc=$?
 ok "走节点的 API 账号：Claude Code 和接口检测都经 7902；没填模型就不设模型变量" '[ $rc -eq 3 ] && lastenv | grep -q "https_proxy=http://192.0.2.10:7902" && grep -q "CURL via :7902 https://api.example.com/v1" curl.log && ! lastline SETTINGS | grep -q ANTHROPIC_MODEL && [ "$(cat "$T/claude.key")" = "$S2" ]'
 touch "$T/api_down"
 out=$(run CCA_TTY="$(ans)" cca @relay --version 2>&1); rc=$?
-ok "接口连不上：不启动，说明可以用 CCA_SKIP_CHECK=1 跳过" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "连不上 https://api.example.com/v1" && printf "%s" "$out" | grep -q CCA_SKIP_CHECK'
+ok "接口连不上：试两次，不启动，说出原因（照 curl 的退出码），说明可以用 CCA_SKIP_CHECK=1 跳过" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "连不上 https://api.example.com/v1（端口 7902）：路由器的端口连不上" && printf "%s" "$out" | grep -q CCA_SKIP_CHECK'
 run CCA_TTY="$(ans)" CCA_SKIP_CHECK=1 cca @relay --version >/dev/null 2>&1; rc=$?
 ok "CCA_SKIP_CHECK=1：跳过接口检测照常启动" '[ $rc -eq 3 ]'
 rm -f "$T/api_down"
@@ -3105,6 +3105,17 @@ out=$(gj state)
 ok "_gui state 里的 health：就是这次的结果，加上多久前、是不是旧了、换没换节点" 'printf "%s" "$out" | jok "(lambda h: h[\"result\"] == \"ok\" and h[\"age_seconds\"] < 120 and h[\"stale\"] is False and h[\"applies\"] is True)(acct(0, \"alice@example.com\")[\"health\"])"'
 out=$(run cca check alice --json 2>/dev/null); rc=$?; printf '%s' "$out" > "$GF/check.json"
 ok "cca check --json：stdout 只有 JSON（每个账号的检测结果），结果也记进 health.json（来源 check）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "d[\"kind\"] == \"check\" and d[\"tool\"] == \"claude\" and d[\"route\"] == \"router\" and d[\"accounts\"][0][\"key\"] == \"alice@example.com\" and d[\"accounts\"][0][\"health\"][\"result\"] == \"ok\" and d[\"shared_exit_ips\"] == []" && grep -q "\"source\": \"check\"" "$AD/health.json"'
+# 没拿到出口 IP：再试一次；两次都没成的说原因。经路由器的只有 curl 的退出码（35：连接被断开了），也记进 health.json 的 why，用量那一行也说
+mkdir -p "$T/trace_fail"; echo 1 > "$T/trace_fail/7901"; : > curl.log
+out=$(run cca check alice --json 2>/dev/null)
+ok "出口检测头一次没成、第二次成了：照成了的算（result 是 ok，why 是 null）" '[ "$(grep -c "CURL via :7901 https://claude.ai/cdn-cgi/trace" curl.log)" = 2 ] && printf "%s" "$out" | jok "d[\"accounts\"][0][\"health\"][\"result\"] == \"ok\" and d[\"accounts\"][0][\"health\"][\"why\"] is None"'
+echo 9 > "$T/trace_fail/7901"; : > curl.log
+out=$(run cca check alice --json 2>"$T/check.err"); printf '%s' "$out" > "$GF/check_no_exit.json"
+ok "出口检测两次都没成：只试两次，说出原因，后面不留一对空括号；health.json 里 result 是 no_exit，why 是原因" '[ "$(grep -c "CURL via :7901 https://claude.ai/cdn-cgi/trace" curl.log)" = 2 ] && grep -q "拿不到 claude.ai 看到的出口 IP：连接被断开了，多半是路由器连不上节点$" "$T/check.err" && printf "%s" "$out" | jok "has(d[\"accounts\"][0][\"health\"], {\"result\": \"no_exit\", \"why\": \"连接被断开了，多半是路由器连不上节点\", \"message\": \"拿不到 claude.ai 看到的出口 IP：连接被断开了，多半是路由器连不上节点\", \"note\": \"\"})"'
+echo 9 > "$T/trace_fail/7901"
+out=$(run cca usage alice --json 2>/dev/null)
+ok "查用量以前看出口没成：不查，原因里带着为什么" 'printf "%s" "$out" | jok "d[\"accounts\"][0][\"error_code\"] == \"trace\" and d[\"accounts\"][0][\"error\"] == \"出口连不上 claude.ai：连接被断开了，多半是路由器连不上节点\""'
+rm -rf "$T/trace_fail"; run cca check alice --json >/dev/null 2>&1
 cp "$T/usage_auth.json" "$GF/usage_auth.json"
 out=$(run cca check kimi alice --json 2>/dev/null); rc=$?; out1=$(run cca check kimi --json 2>/dev/null)
 ok "cca check 可以写几个账号：只测写了的这几个（App 定时检测只测到期的）" '[ $rc -eq 0 ] && printf "%s" "$out" | jok "[a[\"key\"] for a in d[\"accounts\"]] == [\"kimi\", \"alice@example.com\"]" && printf "%s" "$out1" | jok "[a[\"key\"] for a in d[\"accounts\"]] == [\"kimi\"]"'
@@ -5601,6 +5612,17 @@ ok "再启动：内核在跑，不再下载、不打开界面 App、不重新加
 printf US-B > "$CD/sel/CCA-1"
 run cca @alice --version >/dev/null 2>&1
 ok "选中被改：启动前经控制接口纠正回 US-A，不重新加载" '[ "$(csel CCA-1)" = US-A ] && [ "$(creloads)" = "$n0" ]'
+# 经内置代理的出口检测没成：第二次的同时收着内核的日志（控制接口的 /logs），照它连节点时最后报的错说原因；报错的原话（带着节点的地址）不说，只说日志在哪
+klog() { printf '{"type":"warning","payload":"[TCP] dial %s 127.0.0.1:50000 --\\u003e claude.ai:443 error: %s"}\n' "$1" "$2"; }
+{ klog CCA-1 "192.0.2.1:8388 connect error: dial tcp 192.0.2.1:8388: i/o timeout"; klog CCA-1 "192.0.2.1:8388 connect error: context deadline exceeded"; klog CCA-2 EOF; } > "$CD/logs"
+mkdir -p "$T/trace_fail" "$T/exittmp"; echo 1 > "$T/trace_fail/7901"; : > curl.log
+out=$(run TMPDIR="$T/exittmp" cca @alice --version 2>&1); rc=$?
+ok "经内置代理的出口检测头一次没成、第二次成了：照常启动，不说原因，收日志的文件删掉" '[ $rc -eq 3 ] && [ "$(grep -c "CURL via local:7901 https://claude.ai/cdn-cgi/trace" curl.log)" = 2 ] && ! printf "%s" "$out" | grep -q "拿不到" && [ -z "$(ls "$T/exittmp" | grep "^cca-exit")" ]'
+echo 9 > "$T/trace_fail/7901"
+out=$(runev TMPDIR="$T/exittmp" cca @alice --version 2>&1); rc=$?
+ok "两次都没成：不启动，原因照内核给这个账号最后报的那个错说，多说一句可能是什么造成的，日志在哪；不说节点的地址，收日志的文件和 curl 都不留" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "拿不到 claude.ai 看到的出口 IP：节点的服务器没有回应" && printf "%s" "$out" | grep -qF "也可能是它截住了连接" && printf "%s" "$out" | grep -qF "内置代理的日志：~/Library/Caches/local.cca.app/core.log" && ! printf "%s" "$out" | grep -qF "192.0.2.1" && [ -z "$(ls "$T/exittmp" | grep "^cca-exit")" ] && ! pgrep -f "$T/fake_logs" >/dev/null'
+ok "给界面 App 的失败原因（no_exit_ip）、health.json 的 why 和 note 也是这几句" 'evq "e[\"ev\"] == \"fail\" and e[\"code\"] == \"no_exit_ip\" and e[\"message\"] == \"拿不到 claude.ai 看到的出口 IP：节点的服务器没有回应\"" && gj state | jok "has(acct(0, \"alice@example.com\")[\"health\"], {\"result\": \"no_exit\", \"route\": \"local\", \"why\": \"节点的服务器没有回应\"}) and \"OpenClash\" in acct(0, \"alice@example.com\")[\"health\"][\"note\"]"'
+rm -rf "$T/trace_fail" "$T/exittmp" "$CD/logs"; run cca @alice --version >/dev/null 2>&1
 edit_table 'j["alice@example.com"] = "US-C"'
 run cca @alice --version >/dev/null 2>&1
 ok "换节点：经控制接口切到 US-C，不重新加载；配置里 CCA-1 的第一个成员也换成 US-C（内核重启后照样选它）" '[ "$(csel CCA-1)" = US-C ] && [ "$(creloads)" = "$n0" ] && ccfg "c[\"proxy-groups\"][0][\"proxies\"][0] == \"US-C\""'
@@ -5746,6 +5768,48 @@ core_stop; n0=$(creloads)
 for i in $(seq 1 50); do [ -f "$CD/up" ] && break; sleep 0.1; done
 out=$(gj state)
 ok "界面 App 起内核（cca _core run）：照最新的配置起，记下端口池已同步，不用再重新加载" '[ -f "$CD/up" ] && [ "$(creloads)" = "$n0" ] && printf "%s" "$out" | jok "d[\"routing\"][\"local_sync\"] == \"ok\""'
+# 内核只由一个程序托管：另一份界面 App（自己放进 /Applications 的那种）再运行 cca _core run 时，在跑的内核不动，第二个退出（退出码 75）；以前
+# 两份 App 一起开着就一直互相停对方的内核。假的 App 像 CoreHost 那样运行 cca _core run：结果记在 core/名字.rc、.log，自己的进程号在 .pid；
+# 参数 again：有了 core/again 以后再起一次（App 重启自己的内核）；参数 touched：等 cca 碰过 core/config.yaml 才起（App 盯着它）
+mkdir -p "$T/other/cca.app/Contents/MacOS"; cp "$GA/Contents/Info.plist" "$T/other/cca.app/Contents/Info.plist"
+cat > "$T/other/cca.app/Contents/MacOS/cca" <<'S'
+#!/bin/bash
+f="$CCA_T/core/$1"; echo $$ > "$f.pid"; rm -f "$f.rc"
+[ "${2:-}" != touched ] || while [ "$(stat -f %m "$CCA_T/home/.cca/core/config.yaml")" -lt 1600000000 ]; do sleep 0.1; done
+cca _core run > "$f.log" 2>&1 < /dev/null & k=$!
+[ "${2:-}" != again ] || { while [ ! -f "$CCA_T/core/again" ]; do sleep 0.1; done; cca _core run > "$f.log" 2>&1 < /dev/null & k=$!; }
+wait $k; echo $? > "$f.rc"
+S
+chmod 755 "$T/other/cca.app/Contents/MacOS/cca"
+other() { run "$T/other/cca.app/Contents/MacOS/cca" "$@" > /dev/null 2>&1; }
+other_done() {   # other_done 名字 后台的进程号：等那份假 App 运行完（最多 10 秒）。保护坏了的话 _core run 起了自己的内核、不退出：停掉它和它起的，用例判失败而不是一直等
+	local i
+	for i in $(seq 1 100); do [ -f "$CD/$1.rc" ] && break; sleep 0.1; done
+	[ -f "$CD/$1.rc" ] || { pkill -P "$(cat "$CD/$1.pid")" 2>/dev/null; kill "$(cat "$CD/$1.pid")" 2>/dev/null; }
+	wait "$2" 2>/dev/null
+	[ -f "$CD/$1.rc" ]
+}
+newpid() { local i; for i in $(seq 1 80); do [ -f "$CD/up" ] && [ "$(cat "$CD/pid")" != "$1" ] && return 0; sleep 0.1; done; return 1; }   # newpid 进程号：等内核换成别的进程、起来
+p0=$(cat "$CD/pid"); rm -f "$CD/again"; other h1 again & hpid=$!
+newpid "$p0"; rc=$?; p1=$(cat "$CD/pid")
+ok "在跑的内核没有程序托管着（上面起的，起它的已经退出了）：另一份界面 App 起内核时停掉它，换成自己的" '[ $rc -eq 0 ] && ! kill -0 "$p0" 2>/dev/null && kill -0 "$p1"'
+other h2 & h2p=$!; other_done h2 "$h2p"
+ok "别的界面 App 正托管着内核时 cca _core run：不动它、也不再起一个，退出码 75，说是谁在运行着" '[ "$(cat "$CD/h2.rc" 2>/dev/null)" = 75 ] && [ "$(cat "$CD/pid")" = "$p1" ] && kill -0 "$p1" && [ -f "$CD/up" ] && grep -qE "内置代理的内核已经由 .*/other/cca.app（进程 $(cat "$CD/h1.pid")）运行着" "$CD/h2.log"'
+touch "$CD/again"; newpid "$p1"; rc=$?; p2=$(cat "$CD/pid")
+ok "托管着它的那个程序自己再起一次（重启内核）：照常换掉" '[ $rc -eq 0 ] && ! kill -0 "$p1" 2>/dev/null && kill -0 "$p2"'
+kill -9 "$(cat "$CD/h1.pid")"; wait $hpid 2>/dev/null; other h3 & hpid=$!
+newpid "$p2"; rc=$?
+ok "托管它的程序崩溃了、内核还留着：下一个起内核的停掉它，换成自己的" '[ $rc -eq 0 ] && ! kill -0 "$p2" 2>/dev/null && [ "$(ps -p "$(cat "$CD/pid")" -o ppid= | tr -d " ")" = "$(cat "$CD/h3.pid")" ]'
+core_stop; other_done h3 "$hpid"
+# 开着的是放在别处的另一份：内核由它起，不再打开 ~/Applications 里的那一份；打开界面 App 时说还开着另一份
+printf '%s\n' "/usr/bin/other --x" "$T/other/cca.app/Contents/MacOS/cca --core" "$T/repo/macos/build/cca.app/Contents/MacOS/cca" > "$T/gui_copies"
+touch "$T/away"; : > open.log; touch -t 202001010000 "$CN/config.yaml"; other h4 touched & hpid=$!
+out=$(run cca @alice --version 2>&1); rc=$?
+ok "在外面启动账号、开着的是放在别处的另一份界面 App：碰一下配置提醒它起内核，不再打开一份" '[ $rc -eq 3 ] && ! grep -q -- "--core" open.log && [ "$(ps -p "$(cat "$CD/pid")" -o ppid= | tr -d " ")" = "$(cat "$CD/h4.pid")" ]'
+rm -f "$T/away"; : > open.log
+out=$(run cca gui 2>&1); rc=$?
+ok "cca gui：说还开着另一份、cca 装的和更新的是哪一份，照常打开（开发时编出来的那一份不算）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -qF "另外还开着一份界面 App：$T/other/cca.app。只用一份就行，cca 安装、更新的是 ~/Applications/cca.app" && grep -qF "$GA" open.log'
+rm -f "$T/gui_copies" "$CD/again"; core_stop; other_done h4 "$hpid"; run cca @alice --version >/dev/null 2>&1
 # 配置本机出口的表单（local.builtin）：GUI 里问一句用不用内置代理
 "$TESTBIN" edit --unicode "c=$H/.cca/config.json" "(c.get('local') or {}).pop('client', None)"   # 前面已把 local.client 设成 builtin；清掉它，cmd_local_setup 才会问 local.builtin
 : > env.log
@@ -6189,6 +6253,9 @@ cp -R "$T/appsrc/9.9.16/cca.app" "$GA"; "$GA/Contents/MacOS/cca" & GUIPID=$!; sl
 out=$(run CCA_TTY="$(ans restore)" cca restore 2>&1); rc=$?
 kill $GUIPID 2>/dev/null; wait $GUIPID 2>/dev/null
 ok "restore：图形界面 App 开着时不还原（先退出它）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "cca 的界面 App" && [ -d "$GA" ] && [ -d "$H/.cca" ]'
+mkdir -p "$T/other"; rm -rf "$T/other/cca.app"; cp -R "$T/appsrc/9.9.16/cca.app" "$T/other/cca.app"; echo "$T/other/cca.app/Contents/MacOS/cca" > "$T/gui_copies"
+out=$(run CCA_TTY="$(ans restore)" cca restore 2>&1); rc=$?; rm -f "$T/gui_copies"
+ok "restore：放在别处的另一份界面 App 开着时也不还原，说是哪一份" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -qF "cca 的另一份界面 App（$T/other/cca.app）" && [ -d "$H/.cca" ]'
 # 会话宿主里还开着一个会话（直接起辅助程序的 remote-host，客户端是 sleep）：删掉 ~/.cca 以后它就再也接不上了，先不还原
 run script -q /dev/null "$HELPER_BIN" remote-host claude k 测试 -- /bin/sleep 60 </dev/null >/dev/null 2>&1 &
 rs_host=$!

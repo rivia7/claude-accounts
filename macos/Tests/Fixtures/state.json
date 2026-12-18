@@ -6152,6 +6152,7 @@
             ],
             "restricted_region": null,
             "message": "203.0.113.7 · US · Example Networks · 纯净度 97（极度纯净） · 住宅IP",
+            "why": null,
             "note": "",
             "leak": {
               "dns": "leak",
@@ -8427,6 +8428,7 @@
             ],
             "restricted_region": null,
             "message": "203.0.113.30 · US · Example Hosting",
+            "why": null,
             "note": "",
             "leak": {
               "dns": "ok",
@@ -9474,6 +9476,7 @@
             "tags": [],
             "restricted_region": "中国大陆",
             "message": "198.51.100.40 · CN · Example Hosting",
+            "why": null,
             "note": "",
             "leak": {
               "dns": "ok",
@@ -9586,6 +9589,7 @@
             "tags": [],
             "restricted_region": null,
             "message": "api.example.com 连得上",
+            "why": null,
             "note": "",
             "leak": null
           }
@@ -10902,6 +10906,7 @@
             ],
             "restricted_region": null,
             "message": "203.0.113.20 · US · Example Hosting · 纯净度 42（一般） · 机房IP",
+            "why": null,
             "note": "纯净度低于设定的 50",
             "leak": null
           }

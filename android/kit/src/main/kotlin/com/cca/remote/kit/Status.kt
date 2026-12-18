@@ -1148,7 +1148,7 @@ data class HostCostReview(
 }
 
 /**
- * 一个账号最近一次的出口检测（宿主的 net，取自 PROTOCOL 3.3 的 health：不带出口 IP、运营商、节点、说明）：结果、不可用的地区、纯净度、
+ * 一个账号最近一次的出口检测（宿主的 net，取自 PROTOCOL 3.3 的 health：不带出口 IP、运营商、节点、说明）：结果、为什么没成、不可用的地区、纯净度、
  * DNS / WebRTC 的泄露检测、过时了没有、是不是现在的节点测的、是不是启动时测的。从没测过时宿主放的是 {}（checked 是 false）
  */
 data class AccountNet(
@@ -1169,6 +1169,8 @@ data class AccountNet(
     val checkedEpoch: Double? = null,
     /** 启动账号时测的（不然是在电脑上点了检测） */
     val atLaunch: Boolean = false,
+    /** 拿不到出口 IP、接口连不上时的原因（cca 的一句话，没有句号，不带地址）；别的结果、旧版的宿主是 null */
+    val why: String? = null,
 ) {
     /** 测过没有（照 result 算的：和 Swift 的 init 一样） */
     val checked: Boolean = result.isNotEmpty()
@@ -1196,6 +1198,7 @@ data class AccountNet(
                 applies = jsonBool(j["applies"]) ?: true,
                 checkedEpoch = finiteNumber(j["at"]),
                 atLaunch = clean(j["source"], 8) == "launch",
+                why = Texts0.nonEmpty(clean(j["why"], 64)),
             )
         }
     }

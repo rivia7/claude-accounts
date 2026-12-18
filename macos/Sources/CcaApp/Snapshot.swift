@@ -265,6 +265,12 @@ enum Snapshot {
                 if let t = m.teams.first { m.teamFilter = .team(t.id) }
                 m.selection = .office
             },
+            // 页顶「另一份 cca App」的提示条：开着的（内置代理的内核在那边）、没开着还留在那里的；截完去掉，见下面
+            Scene(name: "other-copy") { m in
+                m.selection = .office
+                m.otherCopies = [OtherCopy(path: "/Applications/cca.app", running: true),
+                                 OtherCopy(path: NSHomeDirectory() + "/Downloads/cca.app", running: false)]
+            },
             // 置顶（演示模式不存进设置）：放在最后，别的场景不受影响
             Scene(name: "pinned") { m in
                 m.tool = .claude
@@ -290,6 +296,7 @@ enum Snapshot {
                 await capture(window, to: dir.appendingPathComponent("\(scene.name)-\(label).png"))
             }
             if scene.name == "team-filter" { model.teamFilter = .all }
+            if scene.name == "other-copy" { model.otherCopies = [] }
             if scene.name == "cost-sessions" { CostSessionsPage.openAtStart = [] }
             if scene.name == "cost-sessions-usd" { model.costSessionOrder = .time }
             if scene.name == "office-compact" { model.officeLayout = .cards }

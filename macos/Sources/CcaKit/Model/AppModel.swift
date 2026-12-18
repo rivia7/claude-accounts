@@ -128,6 +128,9 @@ struct AppHooks {
     var announce: @MainActor (String) -> Void = { _ in }
     /// 账号、用量可能变了（读完 state、查完用量、每分钟的定时器）：App 照它弹额度用完、恢复的通知（UsageNotifier）
     var accountsChanged: @MainActor () -> Void = {}
+    /// 别处的另一份 cca App（CopyWatch）：请这个路径的那一份退出、把它移到废纸篓；没成是 false
+    var quitCopy: @MainActor (String) async -> Bool = { _ in true }
+    var trashCopy: @MainActor (String) async -> Bool = { _ in true }
 }
 
 /// 整个 App 的状态（主窗口和菜单栏面板共用一份）。所有界面状态都在这里（这套工具链里 @State 用不了）。
@@ -416,6 +419,8 @@ final class AppModel {
         static let teamFilter = "team.filter"
         /// 总览怎么排（OfficeLayout：cards、compact）
         static let officeLayout = "office.layout"
+        /// 别处的另一份 cca App 里，用户说保留、不再提示的路径（一行一个）
+        static let keptCopies = "copies.kept"
         /// 各工具上次看的账号（侧栏换工具时选中它）
         static func selected(_ t: ToolID) -> String { "selection.\(t.rawValue)" }
     }
@@ -609,6 +614,43 @@ final class AppModel {
     var coreTrouble: (code: Int32, detail: String)? {
         if case .waiting(_, let code, let detail) = coreStatus { return (code, detail) }
         return nil
+    }
+
+    // MARK: 别处的另一份 cca App（AppCopies）
+
+    /// 要提示的另外几份（窗口顶上）；CopyWatch 在开着的几份变了、App 到前面来时更新它
+    var otherCopies: [OtherCopy] = []
+    /// 正在请它退出、移到废纸篓
+    private(set) var copyBusy = false
+    /// 用户说保留的路径：没开着时不再提示
+    var keptCopies: Set<String> { Set((defaults.string(forKey: Prefs.keptCopies) ?? "").split(separator: "\n").map(String.init)) }
+
+    /// 另一份退出了：内置代理的内核是它托管的话，这一份马上接着运行，不等下一次重试
+    func otherCopyQuit() {
+        coreHost?.retryNow()
+    }
+
+    func quitOtherCopy(_ c: OtherCopy) {
+        onCopy(failed: Texts.otherCopyStays) { [hooks] in await hooks.quitCopy(c.path) }
+    }
+
+    func trashOtherCopy(_ c: OtherCopy) {
+        onCopy(failed: Texts.otherCopyNotTrashed) { [hooks] in await hooks.trashCopy(c.path) }
+    }
+
+    func keepOtherCopy(_ c: OtherCopy) {
+        defaults.set(keptCopies.union([c.path]).sorted().joined(separator: "\n"), forKey: Prefs.keptCopies)
+        otherCopies.removeAll { $0 == c }
+    }
+
+    private func onCopy(failed: String, _ act: @escaping @MainActor () async -> Bool) {
+        guard !copyBusy else { return }
+        copyBusy = true
+        Task { [weak self] in
+            let ok = await act()
+            self?.copyBusy = false
+            if !ok { self?.showToast(failed, .warning) }
+        }
     }
 
     private func restartWatcher() {

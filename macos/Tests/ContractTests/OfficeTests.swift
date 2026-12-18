@@ -53,10 +53,12 @@ private func slot(_ state: String) -> LiveSlot {
     return try! JSONDecoder().decode(LiveSlot.self, from: JSONSerialization.data(withJSONObject: d))
 }
 
-private func health(_ result: String, stale: Bool = false, applies: Bool = true, region: String? = nil, dns: String = "ok") -> [String: Any] {
+private func health(_ result: String, stale: Bool = false, applies: Bool = true, region: String? = nil, dns: String = "ok", why: String? = nil, note: String? = nil) -> [String: Any] {
     var h: [String: Any] = ["version": 1, "checked_at": now0 - 600, "age_seconds": 600, "stale": stale, "applies": applies,
                             "result": result, "leak": ["dns": dns, "webrtc": "ok"]]
     if let region { h["restricted_region"] = region }
+    if let why { h["why"] = why }
+    if let note { h["note"] = note }
     return h
 }
 
@@ -147,6 +149,10 @@ func officeTests() async {
     check("端口连不上", mood(acct(), nil, slot("closed")) == .unwell(.portClosed) && Employee.Ailment.portClosed.severe)
     check("选错节点（橙）", mood(acct(), nil, slot("drift")) == .unwell(.wrongNode) && !Employee.Ailment.wrongNode.severe)
     check("出口有问题", mood(acct(["health": health("restricted", region: "中国大陆")])) == .unwell(.exit(.restricted, region: "中国大陆")))
+    let noExit = acct(["health": health("no_exit", why: "节点的服务器没有回应", note: "可能是服务器的问题")]).health
+    let silent = acct(["health": health("no_exit")]).health, fine = acct(["health": health("ok", note: "看到的地址和出口不同")]).health
+    check("出口检测没成：原因和多说的一句写成一行；没有原因的（旧版 cca）、测成了的不写", noExit.flatMap(Texts.healthWhy) == "原因：节点的服务器没有回应。可能是服务器的问题。"
+          && silent != nil && silent.flatMap(Texts.healthWhy) == nil && fine != nil && fine.flatMap(Texts.healthWhy) == nil)
     check("额度用完：休息到最晚那个窗口重置", mood(acct(), usage(five: 100, week: 100)) == .resting(until: now0 + 86400 * 3))
     check("线路有问题比休息要紧", mood(acct(), usage(five: 100), slot("closed")) == .unwell(.portClosed))
     check("时间到了就回来", mood(acct(["app": ["running": true]]), usage(five: 100), now: now0 + 7200) == .working)

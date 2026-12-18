@@ -83,12 +83,12 @@ fn num_or_none(s: &str) -> R<V> {
 }
 
 /// 记下这个账号最近一次的出口检测（原子替换，600），并打印出来（cca check --json 收集）。字段见 macos/PROTOCOL.md 3.3。
-/// fields 里已有的键（message、leak、ip……）留在原来的位置，新的（result）接在后面
+/// fields 里已有的键（message、why、leak、ip……）留在原来的位置，新的（result）接在后面
 pub fn health_write(key: &str, source: &str, kind: &str, route: &str, node: &str, port: &str, fields: &[(&str, V)]) -> R<()> {
     let or_none = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
     let h = dict! {
         "ip" => V::None, "country" => V::None, "org" => V::None, "trust" => V::None, "trust_label" => V::None, "tags" => List::new(),
-        "restricted_region" => V::None, "message" => "", "note" => "", "leak" => V::None,
+        "restricted_region" => V::None, "message" => "", "why" => V::None, "note" => "", "leak" => V::None,
         "version" => 1, "checked_at" => time(), "source" => source, "kind" => kind, "route" => or_none(route), "node" => or_none(node),
         "port" => num_or_none(port)?,
     };
@@ -193,10 +193,12 @@ pub fn onboarded(c: &Dict) -> bool {
     crate::core::tool::tools().iter().any(|tool| tool.tab().is_some_and(|tab| !tab.is_empty()))
 }
 
-/// coffee_check 之后（启动、cca check）：这次的出口检测记进 health.json。泄露的状态用 leak-verdict 的 S 行，不解析中文
+/// coffee_check 之后（启动、cca check）：这次的出口检测记进 health.json。泄露的状态用 leak-verdict 的 S 行，不解析中文；最后两个参数是
+/// 拿不到出口 IP 的原因和要多说的一句（和给 coffee 的一样）
 pub fn cmd_health_save(args: &[String]) -> R<()> {
-    arity("cmd_health_save", args, 8, 13)?;
-    let r = coffee_parse(&args[5], &args[6], &args[7])?;
+    arity("cmd_health_save", args, 8, 15)?;
+    let (why, hint) = (arg(args, 13, ""), arg(args, 14, ""));
+    let r = coffee_parse(&args[5], &args[6], &args[7], why, hint)?;
     let (line, dns_msg, webrtc_msg, dns, webrtc) =
         (arg(args, 8, ""), arg(args, 9, ""), arg(args, 10, ""), arg(args, 11, ""), arg(args, 12, ""));
     let or_none = |s: &str| if s.is_empty() { V::None } else { V::from(s) };
@@ -209,17 +211,19 @@ pub fn cmd_health_save(args: &[String]) -> R<()> {
         )
     };
     let rc = r.at("rc").as_int().unwrap_or_else(|| panic!("KeyError: {}", r.at("rc").py_repr()));
-    let mut fields = vec![("result", V::from(health_result(rc))), ("message", r.at("line")), ("leak", leak)];
+    let mut fields = vec![("result", V::from(health_result(rc))), ("message", r.at("line")), ("leak", leak), ("why", or_none(why))];
     for k in ["ip", "country", "org", "trust", "trust_label", "tags", "restricted_region", "note"] {
         fields.push((k, r.at(k)));
     }
     health_write(&args[0], &args[1], "exit", &args[2], &args[3], &args[4], &fields)
 }
 
-/// 没有出口检测数据的结果也记进 health.json：第三方 API 账号的接口连不连得上（api_ok / api_unreachable）、端口不通
+/// 没有出口检测数据的结果也记进 health.json：第三方 API 账号的接口连不连得上（api_ok / api_unreachable，连不上时最后一个参数是原因）、端口不通
 pub fn cmd_health_note(args: &[String]) -> R<()> {
-    arity("cmd_health_note", args, 7, 8)?;
-    let fields = [("result", V::from(&args[3])), ("message", V::from(arg(args, 7, "")))];
+    arity("cmd_health_note", args, 7, 9)?;
+    let why = arg(args, 8, "");
+    let why = if why.is_empty() { V::None } else { V::from(why) };
+    let fields = [("result", V::from(&args[3])), ("message", V::from(arg(args, 7, ""))), ("why", why)];
     health_write(&args[0], &args[1], &args[2], &args[4], &args[5], &args[6], &fields)
 }
 

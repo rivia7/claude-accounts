@@ -277,7 +277,8 @@ struct Advice: Equatable {
         case .wrongNode?:
             return Advice(level: .warn, text: "路由器给这个账号选错了节点：在电脑上点「同步路由器」（或运行 cca router sync）就能修好。")
         case .exit(let r, let region)?:
-            return Advice(level: .bad, text: "出口有问题：\(Texts.healthResult(r, region: region))。\(check)重新检测。")
+            let why = a.net?.why.map { "（\($0)）" } ?? ""
+            return Advice(level: .bad, text: "出口有问题：\(Texts.healthResult(r, region: region))\(why)。\(check)重新检测。")
         case .usedUp?:
             let b = a.blocking(now: now)
             let name = b.map { UsageText.window($0.slot) + "的" } ?? ""
@@ -692,6 +693,9 @@ private struct NetSection: View {
                             VStack(alignment: .leading, spacing: 6) { trustTag(dim); HStack(spacing: 6) { leakTags(dim) } }
                             VStack(alignment: .leading, spacing: 6) { trustTag(dim); leakTags(dim) }
                         }
+                    }
+                    if let why = net.why {
+                        Text("原因：\(why)。").foregroundStyle(.secondary)
                     }
                     HStack(spacing: 8) {
                         if let at = net.checkedEpoch {

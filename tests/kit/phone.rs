@@ -389,7 +389,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                 "net",
                 obj! {
                     "result" => "restricted", "region" => "某地\u{202e}", "trust" => 40, "trust_label" => "可疑", "dns" => "leak", "webrtc" => "note",
-                    "at" => now - 101.0, "source" => "launch"
+                    "at" => now - 101.0, "source" => "launch", "why" => "节点的服务器没有回应\u{202e}"
                 },
             ),
             ("why", obj! { "app" => "app_missing", "cli" => "tool_missing" }),
@@ -611,7 +611,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "bomb" => spec::seal(spec::STATUS, &spec::status_keys(&p), &[&pid], &miniz_oxide::deflate::compress_to_vec_zlib(&vec![b' '; 5 << 20], 9)),
             // 新加的那几样清理过的样子（KitTests 里核对；放不下时那台电脑那几样照样带着）
             "want_more" => obj! {
-                "region" => "某地", "team" => "示例 Team", "outdated" => "Max", "model" => "model-x", "cca" => "3.8.0", "update" => "3.8.1",
+                "region" => "某地", "why" => "节点的服务器没有回应", "team" => "示例 Team", "outdated" => "Max", "model" => "model-x", "cca" => "3.8.0", "update" => "3.8.1",
                 // Android 才认的（iPhone 的 App 不经这里更新：KitTests 不看它）
                 "android" => "3.7.9",
                 "items" => list!["settings.json:OPENAI_BASE_URL", "x".repeat(64)]

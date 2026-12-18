@@ -188,7 +188,7 @@ func netJSON(_ n: AccountNet?) -> Any {
     guard let n else { return NSNull() }
     return ["checked": n.checked, "result": n.result, "region": n.region ?? NSNull(), "trust": n.trust ?? NSNull(), "trust_label": n.trustLabel ?? NSNull(),
             "dns": n.dns ?? NSNull(), "webrtc": n.webrtc ?? NSNull(), "stale": n.stale, "applies": n.applies, "at": n.checkedEpoch ?? NSNull(),
-            "launch": n.atLaunch, "current": n.current != nil, "exit_bad": n.exitBad, "leak": n.hasLeak] as [String: Any]
+            "launch": n.atLaunch, "why": n.why ?? NSNull(), "current": n.current != nil, "exit_bad": n.exitBad, "leak": n.hasLeak] as [String: Any]
 }
 
 var args = Array(CommandLine.arguments.dropFirst())

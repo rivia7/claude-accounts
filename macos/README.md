@@ -251,9 +251,14 @@ tools/make-icon/       画图标（字形取 Sources/CcaApp/LogoGlyph.swift）
   `cca gui update --relaunch <pid>`（输出接到 runs 目录里的文件），然后退出。
 - **内置代理**（PROTOCOL 7）：state 里本机客户端是 `builtin` 时，`CoreHost` 运行 `cca _core run`（cca 生成配置后 exec mihomo，这个进程就是内核），
   输出追加进 `~/Library/Caches/local.cca.app/core.log`；退出了按 1、2、4…最多 60 秒退避重启（顶上一条提示，可以“现在重启”），不再需要、App 退出时停掉
-  （退出前等它退出）。cca 要内核又没开 App 时用 `open -g … --args --core` 在后台打开它（`CcaApp.launchedForCore`：什么情况下都不自己弹主窗口）。`core/config.yaml` 变了是
+  （退出前等它退出）。退出码 75 是内核由别的程序（开着的另一份 cca App）托管着：状态是 `elsewhere`，不提示，隔 60 秒再看，那份 App 退出了马上接着运行。cca 要内核又没开 App 时用 `open -g … --args --core` 在后台打开它（`CcaApp.launchedForCore`：什么情况下都不自己弹主窗口）。`core/config.yaml` 变了是
   CcaWatcher 的 `.core` 信号：看不见时也马上读 state。演示模式不跑内核。内核用 `Transport.startCore` 起（不限时，输出不放 runs 目录：那里一天前的会被清掉），停的时候 SIGTERM 进程组；测试替身和演示数据走协议扩展里的默认实现（不支持）。
 - **后台运行**：平时只有菜单栏图标（`LSUIElement`、`.accessory`，`.defaultLaunchBehavior(.suppressed)`，不恢复上次的窗口）。`cca gui`、更新后重新打开带 `--window`（`CcaApp.opensWindowAtLaunch`，演示模式也是）启动时开主窗口；第一次打开、cca 没准备好时连上之后也开。`WindowOpener.showMain` 换成 `.regular`（有 Dock 图标），刚换时激活不一定马上生效，稍等再激活一次、把窗口放到最前面；最后一个窗口（主窗口、设置）关掉时换回 `.accessory`，焦点还给之前的 App。Dock 里的“退出”、⌘Q 只回到后台（`applicationShouldTerminate` 返回 `.terminateCancel`、`WindowOpener.toBackground`），真的退出走 `AppExit.quit`（菜单栏面板和应用菜单的「退出」、更新后重新打开）；注销、重启、关机（`NSWorkspace.willPowerOffNotification`、退出事件里的 `kAEQuitReason`）和没有 Dock 图标时收到的退出请求也真的退出。窗口挂着弹层时 AppKit 自己不让退出（不调 `applicationShouldTerminate`）。“打开主窗口”的回调在菜单栏图标里就登记（启动时就有，主窗口、面板这时都还没建）。`showMain`（点“打开主窗口”、面板上的操作要到主窗口里做）先收起菜单栏面板：先走 SwiftUI 的 `dismiss`，还开着时像再点一下菜单栏图标（`performClick`：只关窗口的话 SwiftUI 还以为面板开着，下次点图标要点两下），最后才 `close()`；面板开没开脚本验证不了（注入的点击到不了 SwiftUI 的状态栏按钮，看得到按钮的 state 变、面板不出来），要真人点。
+- **只开一份**（PROTOCOL 5）：cca 装的是 `~/Applications/cca.app`，自己放在别处的也打得开，两份会一起开着。规矩在 `AppCopies`（只判断，有单元测试），动手的是 `CopyWatch`。
+  启动时在 `Main.main` 里、NSApplication 起来以前就让（`handOver`：不闪菜单栏图标；看到那一份真的开着了才退出，打不开时自己照常用）；cca 装的那一份开着时看着别处的：
+  `NSWorkspace.runningApplications` 的 KVO（App 是 `LSUIElement`，启动、退出系统不发 `didLaunchApplication` 那两个通知），新开的过 1.5 秒还在才提示（新版的自己会让）。窗口顶上的提示条
+  「退出那一份」请它退出：开着主窗口的头一次只回到后台，所以隔 1.5 秒再请，请了两次窗口还开着就是有没处理完的对话框，不强行结束；「移到废纸篓」不成时在访达里选中它；「保留」记在 App 的设置里（`copies.kept`）。
+  开发、演示、截图用的（`CCA_GUI_CCA`、`CCA_GUI_FIXTURES`、`macos/build`、换了 bundle id 的）不管。
 - **安装命令**（PROTOCOL 2.1 的 `hello.install_cli`）：账号的终端打不开是因为没装 claude / codex / agy 命令（`can_why.cli` 是 `tool_missing`）时，账号页头“未安装 X 命令”那句旁边有「安装 X 命令…」
   （`AppModel.installCLIHandoff`；提示那一行的按钮，小一号的 `.bordered`），`fail` 的 `tool_missing` 也补救成它：在系统终端里运行 `cca [codex|agy] install-cli`
   （官方安装脚本，直连不通时 cca 在终端里问要不要经内置代理装）。回到 App 时照常重新读 hello 和 state。旧版 cca 没有这个字段时不给。

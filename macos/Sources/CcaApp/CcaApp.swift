@@ -12,6 +12,7 @@ enum Main {
         if CommandLine.arguments.contains("--self-check") {
             SelfCheck.run()
         }
+        if CopyWatch.handOver() { exit(0) }   // 同一时间只开一份
         CcaApp.main()
     }
 }
@@ -147,6 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 外观：跟随系统 / 浅色 / 深色
     let appearance: AppearanceSetting
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    /// 看着别处有没有另一份 cca App（开发、演示用的不看）
+    private var copies: CopyWatch?
     /// 账号会开的桌面 App（Claude App、ChatGPT App、Gemini 账号的 Antigravity App）：启动、退出时重新读 state（也可能有客户端更新在等它退出）
     nonisolated private static let desktopApps: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.codex", "com.google.antigravity"]
     /// 只有客户端更新关心的桌面 App：Gemini 和它菜单栏里的启动器（关掉窗口以后它还开着），都退出了 cca 才装得上
@@ -212,7 +215,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }))
         let nc = NotificationCenter.default
         let token = nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.model.becameActive() }
+            MainActor.assumeIsolated {
+                self?.model.becameActive()
+                self?.copies?.refresh()
+            }
         }
         observers.append((nc, token))
         observers.append((nc, nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -222,6 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let window = note.object as? NSWindow else { return }
             MainActor.assumeIsolated { WindowOpener.shared.windowWillClose(window) }
         }))
+        if CopyWatch.applies { copies = CopyWatch(model: model) }
         Task { [self] in
             await model.start()
             // 第一次打开、cca 没准备好：只有菜单栏图标的话用户不知道该做什么（教程和引导都在主窗口里）
