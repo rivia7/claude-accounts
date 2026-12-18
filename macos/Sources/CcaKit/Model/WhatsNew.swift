@@ -20,6 +20,12 @@ struct ReleaseNote: Sendable, Equatable {
 enum WhatsNew {
     /// 最新的在前。
     static let all: [ReleaseNote] = [
+        ReleaseNote(version: "4.1.0-beta.1", title: "账号浏览器默认改用 CCA-Chromium，资料能经 Team 云同步", points: [
+            .init(symbol: "globe",
+                  text: "账号专属浏览器默认改用 CCA-Chromium 内核，按账号固定一套 Apple Silicon 硬件指纹身份；首次打开自动迁移旧 Chrome 的登录状态，换机导出与导入离线完成、不再拉起后台浏览器。内核安装、热升级与回滚都在「客户端更新」页或 cca browser kernel 完成。"),
+            .init(symbol: "person.3",
+                  text: "加入并激活浏览器服务的 Team 后（cca team activate），导出导入免输口令，也能经零知识加密上传云端、在别的 Mac 上拉取恢复（账号页「浏览器资料」或 cca browser push / pull）。免费版限 2 个免费 Team、每个 Team 至多 3 个独立 Profile。"),
+        ]),
         ReleaseNote(version: "4.0.35", title: "节点在几个 Team 里都要经中转连时，先问用哪个 Team 的", points: [
             .init(symbol: "person.3",
                   text: "一个节点只能经一个 Team 的中转连。账号的节点在几个 Team 里都要经中转连时，在终端里启动账号、同步路由器前会先问一次优先用哪个 Team 的，选了就记下。要换的话，在「节点分流」页「代理中转」的第一行选，或者运行 cca relay prefer；iPhone、Android 经远程管理也能换，手机的 App 要更新。"),

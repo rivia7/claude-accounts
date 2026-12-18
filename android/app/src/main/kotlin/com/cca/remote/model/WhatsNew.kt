@@ -21,6 +21,15 @@ object WhatsNew {
     /** 最新的在前 */
     val all: List<ReleaseNote> = listOf(
         ReleaseNote(
+            version = "4.1.0",
+            title = "浏览器配额满了在手机上也会说明原因",
+            points = listOf(
+                CardPoint(Glyph.LockShield, "请电脑启动依赖账号专属浏览器的操作时，若这个账号未加入当前 Team 的独立浏览器 Profile 槽位或已超出免费配额，手机上会直接写出原因和调整办法。"),
+                CardPoint(Glyph.Computer, "电脑上的 cca 更新到 4.1.0 以后，账号专属浏览器默认改用 CCA-Chromium 内核、按账号固定硬件指纹，加入并激活 Team 后支持免口令导出导入与零知识云端同步。Team 的同步服务器不用更新。"),
+            ),
+            art = CardArt.Office,
+        ),
+        ReleaseNote(
             version = "4.0.35",
             title = "选优先用哪个 Team 的中转",
             points = listOf(

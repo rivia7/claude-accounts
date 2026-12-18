@@ -22,6 +22,10 @@ struct ReleaseNote: Equatable, Identifiable {
 
 enum WhatsNew {
     static let all: [ReleaseNote] = [
+        ReleaseNote(n: 54, date: "12 月 18 日", title: "浏览器配额满了在手机上也会说明原因", points: [
+            .init(symbol: "lock.shield", text: "请电脑启动依赖账号专属浏览器的操作时，若这个账号未加入当前 Team 的独立浏览器 Profile 槽位或已超出免费配额，手机上会直接写出原因和调整办法。"),
+            .init(symbol: "desktopcomputer", text: "电脑上的 cca 更新到 4.1.0 测试版后，账号专属浏览器默认改用 CCA-Chromium 内核、按账号固定硬件指纹，加入并激活 Team 后支持免口令导出导入与零知识云端同步。Team 的同步服务器不用更新。"),
+        ], art: "office"),
         ReleaseNote(n: 53, date: "12 月 18 日", title: "选优先用哪个 Team 的中转", points: [
             .init(symbol: "arrow.triangle.swap", text: "一个节点只能经一个 Team 的中转连。电脑上账号的节点在几个 Team 里都要经中转连时，「共享与同步」页的「代理中转」里写明哪几个节点现在经别的 Team 的中转连；电脑允许远程管理时，点「优先用这个 Team 的中转」就能换过来。"),
             .init(symbol: "desktopcomputer", text: "这要电脑上的 cca 更新到 4.0.35：从这一版起，在电脑的终端里启动账号前会先问一次优先用哪个 Team 的；几台设备共用一个路由器时，也不再互相改掉对方的中转。Team 的服务器不用更新。"),
