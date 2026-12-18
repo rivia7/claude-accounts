@@ -15,6 +15,14 @@ data class HostRelay(
     val count: Int = 0,
     /** 改过的还没同步到路由器上：要在那台电脑上同步（会重载路由器上的 Clash）以后才生效 */
     val waiting: Boolean = false,
+    /**
+     * 在几个 Team 里都要经中转连、现在经别的 Team 的中转连的节点（一个节点只能经一个 Team 的）：前几个的名字、一共几个。远程管理能改成优先用
+     * 这个配对的 Team 的（ManageOp.RelayPrefer）
+     */
+    val away: List<String> = emptyList(),
+    val awayCount: Int = 0,
+    /** 经哪个 Team 的；经几个的、那台电脑没让这台手机远程管理的不说（null） */
+    val awayBy: String? = null,
 ) {
     /** 哪一边：路由器上的账号、走内置代理的账号，各用各的 */
     enum class Place(val raw: String) {
@@ -60,6 +68,9 @@ data class HostRelay(
     /** 用着的那个中转；网络直连是 null */
     val current: Hop? get() = hops.firstOrNull { it.id == use }
 
+    /** 要经中转的节点现在都经别的 Team 的：换这个 Team 的中转不起作用，先要改成优先用它的 */
+    val allAway: Boolean get() = count == 0 && awayCount > 0
+
     companion object {
         /** 网络直连（不经中转）：use、ManageOp.RelayUse 里的 */
         const val direct = "direct"
@@ -75,12 +86,20 @@ data class HostRelay(
             val seen = HashSet<String>()
             val hops = (jsonArray(j["relays"]) ?: emptyList()).take(hopsMax).mapNotNull { Hop.fromJson(it) }.filter { seen.add(it.id) }
             if (hops.isEmpty()) return null
-            val nodes = (jsonArray(j["nodes"]) ?: emptyList()).take(8).map { clean(it, 64) }.filter { it.isNotEmpty() }
+            val (nodes, count) = names(j["nodes"], j["count"])
+            val (away, awayCount) = names(j["away"], j["away_count"])
+            val by = clean(j["away_by"], 64)
             val use = j["use"] as? String ?: ""
             return HostRelay(
-                w, hops, if (use in seen) use else direct, nodes, maxOf((jsonInt(j["count"]) ?: 0L).coerceIn(0L, 1_000_000L).toInt(), nodes.size),
-                jsonBool(j["wait"]) ?: false,
+                w, hops, if (use in seen) use else direct, nodes, count, jsonBool(j["wait"]) ?: false,
+                away, awayCount, if (awayCount > 0 && by.isNotEmpty()) by else null,
             )
+        }
+
+        /** 前几个节点的名字、一共几个（不比名字少） */
+        private fun names(x: Any?, n: Any?): Pair<List<String>, Int> {
+            val names = (jsonArray(x) ?: emptyList()).take(8).map { clean(it, 64) }.filter { it.isNotEmpty() }
+            return names to maxOf((jsonInt(n) ?: 0L).coerceIn(0L, 1_000_000L).toInt(), names.size)
         }
 
         /** 账号的状态里的 relay：一边一项，重复的不要；没有（Team 没定中转、旧版的宿主不给）是空的 */

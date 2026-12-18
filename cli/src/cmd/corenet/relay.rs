@@ -3,7 +3,7 @@
 
 use super::bind::core_bind;
 use super::{core_defs, def_name, defs_list, node_here};
-use crate::core::relay::{at_ip, choice, ips, say_name, sets, Place, Set, DIRECT};
+use crate::core::relay::{at_ip, choice, ips, ranked, say_name, sets, Place, Set, DIRECT};
 use crate::dict;
 use crate::py::hash::sha1_hex;
 use crate::py::json;
@@ -18,10 +18,10 @@ pub const PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 /// 用哪个中转
 #[derive(Clone, Copy, PartialEq)]
 pub enum How {
-    /// 照这台机器内置代理选的（cca relay use）：策略组是 select，换的时候走控制接口
+    /// 照这台机器内置代理选的（cca relay use）：策略组是 select，换的时候走控制接口。几个 Team 都要经中转连的节点照优先的（cca relay prefer）
     Pick,
     /// 照 Team 的先后、第一个通的（fallback），最后是直连；不用优选 IP。给改一次配置就要输一次管理员密码的内核（本机 UDP 走节点）：
-    /// 换中转、重新测速都不动它
+    /// 换中转、重新测速、换优先用谁的都不动它
     Auto,
 }
 
@@ -42,12 +42,12 @@ pub struct Relayed {
 
 /// 这台机器的节点定义 defs（已经挑好的）加上中转
 pub fn relayed(c: &Dict, defs: Vec<Dict>, how: How) -> Relayed {
-    let sets = sets();
+    let sets = if how == How::Pick { ranked(c, Place::Local, sets()) } else { sets() };
     let all = if sets.is_empty() { Vec::new() } else { core_defs() };
     relay_with(c, defs, &all, &sets, &|n| node_here(c, &all, n), how)
 }
 
-/// all：能找到中转的节点定义的地方；here：Team 的节点在 all 里叫什么（没有是空的）
+/// all：能找到中转的节点定义的地方；sets：几个都要经中转连的节点照排在前面的；here：Team 的节点在 all 里叫什么（没有是空的）
 pub fn relay_with(c: &Dict, defs: Vec<Dict>, all: &[Dict], sets: &[Set], here: &dyn Fn(&str) -> String, how: How) -> Relayed {
     let find = |n: &str| all.iter().find(|p| !n.is_empty() && *def_name(p) == *n).cloned();
     let chained = |p: &Dict| p.get("dialer-proxy").is_some_and(|d| !d.is_none());
@@ -151,7 +151,7 @@ fn fallback(name: &str, order: &[String]) -> Dict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::relay::{set_choice, set_ips, tests::cf_node, Ips, Relay};
+    use crate::core::relay::{group_of, lands, set_choice, set_ips, set_prefer, tests::cf_node, Ips, Relay};
 
     fn ss(name: &str) -> Dict {
         dict! { "name" => name, "type" => "ss", "server" => format!("{}.example.com", name.to_lowercase()), "port" => 1, "cipher" => "x", "password" => "x" }
@@ -259,7 +259,7 @@ mod tests {
         assert!(r.groups.is_empty());
     }
 
-    /// 两个 Team：同一个节点两边都要经中转时照先加入的；一个 Team 的中转不会再经另一个 Team 的中转（不绕成圈）
+    /// 两个 Team：同一个节点两边都要经中转时照排在前面的；一个 Team 的中转不会再经另一个 Team 的中转（不绕成圈）
     #[test]
     fn two_teams() {
         let all = [ss("US-A"), ss("US-B"), ss("HK-A"), ss("HK-B")];
@@ -270,5 +270,16 @@ mod tests {
         assert_eq!((dialer("US-A"), dialer("US-B")), (Some(a.group()), Some(b.group())));
         assert_eq!((dialer("HK-A"), dialer("HK-B")), (None, None));
         assert_eq!(names(&r.proxies), ["US-A", "US-B", "HK-B", "HK-A", NET]);
+        // 优先用后一个的：和 core/relay.rs 的 lands 一样分，前一个一个节点都不剩，没有它的组
+        let c = cfg();
+        set_prefer(&c, &b.tid, Place::Local, 1);
+        let sets = ranked(&c, Place::Local, vec![a.clone(), b.clone()]);
+        let x = run(&c, &["US-A", "US-B", "HK-B"], &all, &sets, How::Pick);
+        let to = |p: &Dict| p.str("dialer-proxy").map(|g| (def_name(p).to_string(), g.to_string()));
+        let by: Vec<_> = lands(&c, Place::Local, &sets).iter().map(|l| (l.node.clone(), group_of(l.by()))).collect();
+        assert_eq!(x.proxies.iter().filter_map(to).collect::<Vec<_>>(), by);
+        assert_eq!(by, [("US-A".to_string(), b.group()), ("US-B".to_string(), b.group())]);
+        assert!(x.lines.iter().all(|[g, ..]| *g == b.group()));
+        assert_ne!(x.sum, r.sum, "换了要重新加载");
     }
 }

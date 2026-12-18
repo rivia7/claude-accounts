@@ -126,6 +126,7 @@ fun Texts.manageWhat(op: ManageOp): String =
         is ManageOp.BrowserBackup -> "备份浏览器资料"
         is ManageOp.BrowserRestore -> "恢复浏览器资料"
         is ManageOp.RelayUse -> "换中转"
+        is ManageOp.RelayPrefer -> "换成优先用这个 Team 的中转"
         is ManageOp.RelaySpeed -> "测速"
         is ManageOp.RelayIPs -> "修改优选 IP"
         is ManageOp.RelayTest -> "测延迟"
@@ -192,7 +193,7 @@ fun Texts.manageDone(op: ManageOp, machine: String, account: String?, teamAlias:
         // cca 说的那句（换成了哪一天的备份）；没说的照这里
         is ManageOp.BrowserRestore -> host + "：" + (nonEmpty(text) ?: (who + "的浏览器资料换成了那一份备份，原来的先自动备份了一份"))
         // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
-        is ManageOp.RelayUse, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
+        is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
         is ManageOp.RelayTest -> host + "的中转测好了延迟"
         // 看板、偏好表回的是数据（RemoteClient.swarm），不经这里
         is ManageOp.SwarmBoard, is ManageOp.SwarmRoute -> host + "：" + (nonEmpty(text) ?: ("已" + manageWhat(op)))
@@ -351,13 +352,23 @@ fun Texts.relayPlace(p: HostRelay.Place): String = if (p == HostRelay.Place.Rout
 /** 选单里的一项：走 Cloudflare 的注一句 */
 fun Texts.relayChoice(h: HostRelay.Hop): String = "经 " + h.name + (if (h.cf) "（Cloudflare）" else "")
 
-/** 哪些节点要经中转：名字给全了的都写，多的写前两个和一共几个 */
-fun Texts.relayLabel(r: HostRelay): String =
+/** 哪些节点要经中转 */
+fun Texts.relayLabel(r: HostRelay): String = relayNodes(r.nodes, r.count, "怎么连")
+
+/** 说几个节点，后面接着 rest：名字给全了的都写，多的写前两个和一共几个 */
+private fun relayNodes(names: List<String>, count: Int, rest: String): String =
     when {
-        r.nodes.isEmpty() -> "节点怎么连"
-        r.count <= r.nodes.size -> r.nodes.joinToString("、") + " 怎么连"
-        else -> r.nodes.take(2).joinToString("、") + " 等 " + r.count + " 个节点怎么连"
+        names.isEmpty() -> (if (count > 0) "$count 个节点" else "节点") + rest
+        count <= names.size -> names.joinToString("、") + " " + rest
+        else -> names.take(2).joinToString("、") + " 等 " + count + " 个节点" + rest
     }
+
+/** 在几个 Team 里都要经中转连、现在经别的 Team 的中转连的节点（一个节点只能经一个 Team 的） */
+fun Texts.relayAway(r: HostRelay): String =
+    relayNodes(r.away, r.awayCount, "在几个 Team 里都要经中转连，现在经" + (r.awayBy?.let { "「$it」" } ?: "别的 Team ") + "的中转连")
+
+val Texts.relayPreferThis: String get() = "优先用这个 Team 的中转"
+val Texts.relayPreferHelp: String get() = "这几个节点改成经这个 Team 的中转连"
 
 /** 一个走 Cloudflare 的中转连哪些优选 IP、什么时候定的 */
 fun Texts.relayIPs(h: HostRelay.Hop, now: Double): String {

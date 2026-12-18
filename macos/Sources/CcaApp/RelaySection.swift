@@ -1,12 +1,13 @@
 import SwiftUI
 
 /// 分流页的「代理中转」（PROTOCOL 2.5）：账号的节点从这里直接连不上时先连到哪个中转，走 Cloudflare 的中转连哪些优选 IP。有哪些中转、哪些节点要经它
-/// 由 Team 的管理员定（`cca team relay`），这里只选用哪一个；路由器上的、内置代理的各选各的，列的是正在看的那一边。没有 Team 定中转时不放这一节
+/// 由 Team 的管理员定（`cca team relay`），这里只选用哪一个；路由器上的、内置代理的各选各的，列的是正在看的那一边。没有 Team 定中转时不放这一节。
+/// 账号的节点在几个 Team 里都要经中转连时，一个节点只能经一个 Team 的：最上面一行选优先用哪个 Team 的
 struct RelaySection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let teams = model.relayTeams(place)
+        let teams = model.relayTeams(place), rivals = model.relayRivals(place)
         if !teams.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeader(Texts.relayTitle) {
@@ -17,8 +18,9 @@ struct RelaySection: View {
                 Text(Texts.relayCaption)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !rivals.isEmpty { RelayPreferRow(teams: rivals, place: place) }
                 ForEach(teams) { t in
-                    RelayTeamRows(team: t, place: place, delays: model.relayDelays[place]?.first { $0.team == t.team })
+                    RelayTeamRows(team: t, place: place, teams: teams, delays: model.relayDelays[place]?.first { $0.team == t.team })
                 }
             }
             .disabled(away)
@@ -39,44 +41,85 @@ struct RelaySection: View {
     private var away: Bool { place == .router && model.live?.router?.reachable == false }
 }
 
-/// 一个 Team 的几行：用哪个中转（选单），测出来的延迟，走 Cloudflare 的中转各一行优选 IP
-private struct RelayTeamRows: View {
+/// 几个 Team 都要经中转连的节点优先用哪个 Team 的中转（选单）。还没选过的说清楚现在用的是谁的
+private struct RelayPreferRow: View {
     @Environment(AppModel.self) private var model
-    let team: RelayTeam
+    /// 共用着节点的那几个 Team
+    let teams: [RelayTeam]
     let place: RelayPlace
-    /// 「测延迟」的结果（同一个 Team 的）；没测过是 nil
-    let delays: RelayTeam?
 
     var body: some View {
-        InfoRow(Text(Texts.relayLabel(team)), systemImage: "arrow.triangle.branch", value: {
+        let now = model.relayPreferred(place), open = now == nil && teams.contains(where: \.preferOpen)
+        InfoRow(Text(Texts.relayPreferLabel(teams)), systemImage: "person.3", tint: open ? .orange : nil, value: {
             HStack(spacing: 8) {
-                if case .use = job?.kind { ProgressView().controlSize(.small) }
-                Picker(Texts.relayTitle, selection: Binding(get: { model.relayUse(team, place) }, set: { model.useRelay(team, place, name: $0) })) {
-                    ForEach(team.relays) { r in Text(Texts.relayChoice(r)).tag(r.name) }
-                    Divider()
-                    Text(Texts.relayDirectChoice).tag(RelayTeam.direct)
+                if let j = model.relayJob, j.kind == .prefer, j.place == place { ProgressView().controlSize(.small) }
+                Picker(Texts.relayPreferTitle, selection: Binding(get: { now }, set: { pick in
+                    if let t = teams.first(where: { $0.team == pick }) { model.preferRelay(t, place) }
+                })) {
+                    if now == nil {
+                        Text(Texts.relayPreferNone(teams)).tag(String?.none)
+                        Divider()
+                    }
+                    ForEach(teams) { t in Text(Texts.relayPreferChoice(t)).tag(Optional(t.team)) }
                 }
                 .labelsHidden()
                 .fixedSize()
                 .disabled(model.relayJob != nil)
             }
         }, actions: {})
-        if place == .router && team.pending {
+    }
+}
+
+/// 一个 Team 的几行：用哪个中转（选单），测出来的延迟，走 Cloudflare 的中转各一行优选 IP。节点现在都经别的 Team 的中转连时换它的不起作用：
+/// 只说经谁的
+private struct RelayTeamRows: View {
+    @Environment(AppModel.self) private var model
+    let team: RelayTeam
+    let place: RelayPlace
+    /// 这一边的各个 Team
+    let teams: [RelayTeam]
+    /// 「测延迟」的结果（同一个 Team 的）；没测过是 nil
+    let delays: RelayTeam?
+
+    var body: some View {
+        if team.allAway {
+            InfoRow(Text(Texts.relayAway(team, teams)), systemImage: "arrow.triangle.branch", actions: {})
+        } else {
+            InfoRow(Text(Texts.relayLabel(team)), systemImage: "arrow.triangle.branch", value: {
+                HStack(spacing: 8) {
+                    if case .use = job?.kind { ProgressView().controlSize(.small) }
+                    Picker(Texts.relayTitle, selection: Binding(get: { model.relayUse(team, place) }, set: { model.useRelay(team, place, name: $0) })) {
+                        ForEach(team.relays) { r in Text(Texts.relayChoice(r)).tag(r.name) }
+                        Divider()
+                        Text(Texts.relayDirectChoice).tag(RelayTeam.direct)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .disabled(model.relayJob != nil)
+                }
+            }, actions: {})
+            if !team.shared.isEmpty { note(Texts.relayAway(team, teams)) }
+        }
+        // 几个 Team 的都没写进去时只说一次（同步一次就都写了）
+        if place == .router && team.pending && teams.first(where: \.pending)?.team == team.team {
             InfoRow(Text(Texts.relayPending), systemImage: "clock", value: {}, actions: {
                 RowAction("同步路由器", systemImage: "arrow.triangle.2.circlepath") { model.syncRouter() }
                     .help(Texts.relayPendingHelp)
             })
             .disabled(model.syncActivity != nil)
         }
-        if let d = delays {
-            ForEach(Texts.relayDelays(d), id: \.self) { line in
-                Text(line)
-                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 28)   // 和上面一行的字对齐（图标 20 加间距 8）
-            }
+        if !team.allAway {
+            if let d = delays { ForEach(Texts.relayDelays(d), id: \.self) { note($0) } }
+            ForEach(team.relays.filter(\.cf)) { r in ipRow(r) }
         }
-        ForEach(team.relays.filter(\.cf)) { r in ipRow(r) }
+    }
+
+    /// 上面一行下面接着的一句，和它的字对齐（图标 20 加间距 8）
+    private func note(_ line: String) -> some View {
+        Text(line)
+            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 28)
     }
 
     private var job: AppModel.RelayJob? {

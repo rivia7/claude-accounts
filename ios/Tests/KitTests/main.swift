@@ -334,10 +334,14 @@ if let st = v["status"] as? [String: Any] {
           && rl.first?.hops == [HostRelay.Hop(id: "2890d7", name: "HK-A"),
                                 HostRelay.Hop(id: "9e6c92", name: "SG-CF", cf: true, ips: 5, at: now - 3600, tested: true)]
           && rl.first?.nodes == ["US-A", "US-B"] && rl.first?.count == 5 && rl.last?.use == HostRelay.direct && rl.last?.current == nil
-          && rl.last?.hops == [HostRelay.Hop(id: "2890d7", name: "2890d7")] && rl.last?.nodes == [] && rl.last?.count == 0 && rl.last?.waiting == false,
-          "代理中转（认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，不走 Cloudflare 的没有优选 IP；用的不在里面时当网络直连）：\(rl)")
+          && rl.last?.hops == [HostRelay.Hop(id: "2890d7", name: "2890d7")] && rl.last?.nodes == [] && rl.last?.count == 0 && rl.last?.waiting == false
+          && rl.first?.away == ["US-C", "US-D"] && rl.first?.awayCount == 4 && rl.first?.awayBy == "备用组" && rl.first?.allAway == false
+          && rl.last?.away == ["US-E"] && rl.last?.awayCount == 1 && rl.last?.awayBy == nil && rl.last?.allAway == true,
+          "代理中转（认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，不走 Cloudflare 的没有优选 IP；用的不在里面时当网络直连；经别的 Team 的中转连的节点另列）：\(rl)")
+    let lone = HostRelay(json: ["w": "router", "relays": [["id": "2890d7"]], "away_by": "备用组"])
     check(HostRelay(json: "x") == nil && HostRelay(json: ["w": "router", "relays": [Any]()]) == nil && HostRelay.list(json: nil).isEmpty
-          && HostRelay.list(json: "x").isEmpty, "代理中转：不是对象的、一个中转都没有的不认（Team 没定中转、旧版的宿主不给：没有这一块）")
+          && HostRelay.list(json: "x").isEmpty && lone?.away == [] && lone?.awayCount == 0 && lone?.awayBy == nil && lone?.allAway == false,
+          "代理中转：不是对象的、一个中转都没有的不认（Team 没定中转、旧版的宿主不给：没有这一块）；没有经别的 Team 的节点时不说经谁的")
     if let c = first?.cost {
         check(c.weeks.map(\.cents) == [0, 1250, 4800, 483] && c.weeks.map(\.partial) == [true, true, false, false]
               && c.weeks.map(\.current) == [false, false, false, true] && c.weeks.last?.endEpoch == we && c.weeks[2].startEpoch == we - 288 * 3600
@@ -795,6 +799,7 @@ check(mp(.sessionLimit(key: "max", value: 5)) == #"{"v":1,"op":"session_limit","
 // 代理中转（Relay.swift；辅助程序 ops.rs 的 Op::Relay）
 check(mp(.relayUse(place: .router, relay: "9e6c92")) == #"{"v":1,"op":"relay","w":"router","n":"9e6c92"}"#
       && mp(.relayUse(place: .local, relay: HostRelay.direct)) == #"{"v":1,"op":"relay","w":"local","n":"direct"}"#
+      && mp(.relayPrefer(place: .local)) == #"{"v":1,"op":"relay_prefer","w":"local"}"#
       && mp(.relaySpeed(place: .local, relay: "9e6c92")) == #"{"v":1,"op":"relay_speed","w":"local","n":"9e6c92"}"#
       && mp(.relayIPs(place: .router, relay: "9e6c92", ips: ["192.0.2.1", "2001:db8::1"]))
         == #"{"v":1,"op":"relay_ip","w":"router","n":"9e6c92","ips":["192.0.2.1","2001:db8::1"]}"#
@@ -804,7 +809,7 @@ check(mp(.relayUse(place: .router, relay: "9e6c92")) == #"{"v":1,"op":"relay","w
       && mp(.relaySpeed(place: .router, relay: HostRelay.direct)) == nil && mp(.relayIPs(place: .router, relay: "x", ips: [])) == nil
       && mp(.relayIPs(place: .router, relay: "9e6c92", ips: ["relay.example.com"])) == nil
       && mp(.relayIPs(place: .router, relay: "9e6c92", ips: (1...11).map { "192.0.2.\($0)" })) == nil,
-      "MANAGE：代理中转（换、测速、填优选 IP、测延迟；代号不对的、不是 IP 地址的、多于 10 个的不发）")
+      "MANAGE：代理中转（换、优先用这个 Team 的、测速、填优选 IP、测延迟；代号不对的、不是 IP 地址的、多于 10 个的不发）")
 check(ManageWait.timeout(.relaySpeed(place: .local, relay: "9e6c92")) == 90 && ManageWait.timeout(.relayTest(place: .local)) == 90
       && ManageWait.timeout(.relayUse(place: .local, relay: "9e6c92")) == 30 && ManageWait.timeout(.cost) == 30,
       "测速、测延迟多等一会儿：没测成的原因、测出来的延迟只在回话里")

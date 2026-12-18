@@ -944,6 +944,11 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     let ips = list!["192.0.2.1", "192.0.2.2"];
     let got = ask(obj! { "v" => 1, "op" => "relay_ip", "w" => "router", "n" => cf.as_str(), "ips" => ips });
     assert!(ok(&got) && got["text"].str().starts_with("已记下，路由器下次同步以后生效"), "不在手机上重载路由器：{got}");
+    // 几个 Team 都要经中转连的节点优先用这个配对的 Team 的：路由器上的一样只记下
+    let got = ask(obj! { "v" => 1, "op" => "relay_prefer", "w" => "router" });
+    assert!(ok(&got) && got["text"].str().starts_with("已记下，路由器下次同步以后生效"), "不在手机上重载路由器：{got}");
+    let got = ask(obj! { "v" => 1, "op" => "relay_prefer", "w" => "local" });
+    assert!(ok(&got) && got["text"].str() == "几个 Team 都有的节点优先用「测试组」的中转（内置代理）", "{got}");
     let got = ask(obj! { "v" => 1, "op" => "relay_speed", "w" => "local", "n" => cf.as_str() });
     assert_eq!(refused(&got), ("relay_speed".to_string(), true));
     assert_eq!(got["text"].str(), "Cloudflare 的地址一个都连不上（试了 …）");
@@ -953,6 +958,8 @@ fn a_phone_manages_the_host(t: &mut Ctx) {
     for want in [
         format!("\nrelay use SG-CF --team {} --local |grant= |", fx.team.id),
         format!("\nrelay ip SG-CF 192.0.2.1 192.0.2.2 --team {} --router |grant= |", fx.team.id),
+        format!("\nrelay prefer --team {} --router |grant= |", fx.team.id),
+        format!("\nrelay prefer --team {} --local |grant= |", fx.team.id),
         format!("\nrelay speedtest SG-CF --team {} --local |grant= |", fx.team.id),
         format!("\nrelay test --team {} --local |grant= |", fx.team.id),
     ] {

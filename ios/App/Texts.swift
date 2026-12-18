@@ -696,6 +696,7 @@ enum Texts {
         case .browserBackup: return "备份浏览器资料"
         case .browserRestore: return "恢复浏览器资料"
         case .relayUse: return "换中转"
+        case .relayPrefer: return "换成优先用这个 Team 的中转"
         case .relaySpeed: return "测速"
         case .relayIPs: return "修改优选 IP"
         case .relayTest: return "测延迟"
@@ -761,7 +762,7 @@ enum Texts {
         case .browserRestore:
             // cca 说的那句（换成了哪一天的备份）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "\(who)的浏览器资料换成了那一份备份，原来的先自动备份了一份")
-        case .relayUse, .relaySpeed, .relayIPs:
+        case .relayUse, .relayPrefer, .relaySpeed, .relayIPs:
             // cca 说的那句（换成了哪个、要等路由器下次同步才生效）；没说的照这里
             return "「\(machine)」：" + (nonEmpty(text) ?? "已\(manageWhat(op))")
         case .relayTest: return "「\(machine)」的中转测好了延迟"
@@ -1116,12 +1117,23 @@ enum Texts {
     /// 选单里的一项：走 Cloudflare 的注一句
     static func relayChoice(_ h: HostRelay.Hop) -> String { "经 \(h.name)" + (h.cf ? "（Cloudflare）" : "") }
 
-    /// 哪些节点要经中转：名字给全了的都写，多的写前两个和一共几个
-    static func relayLabel(_ r: HostRelay) -> String {
-        if r.nodes.isEmpty { return "节点怎么连" }
-        if r.count <= r.nodes.count { return r.nodes.joined(separator: "、") + " 怎么连" }
-        return r.nodes.prefix(2).joined(separator: "、") + " 等 \(r.count) 个节点怎么连"
+    /// 哪些节点要经中转
+    static func relayLabel(_ r: HostRelay) -> String { relayNodes(r.nodes, r.count, "怎么连") }
+
+    /// 说几个节点，后面接着 rest：名字给全了的都写，多的写前两个和一共几个
+    private static func relayNodes(_ names: [String], _ count: Int, _ rest: String) -> String {
+        if names.isEmpty { return (count > 0 ? "\(count) 个节点" : "节点") + rest }
+        if count <= names.count { return names.joined(separator: "、") + " " + rest }
+        return names.prefix(2).joined(separator: "、") + " 等 \(count) 个节点" + rest
     }
+
+    /// 在几个 Team 里都要经中转连、现在经别的 Team 的中转连的节点（一个节点只能经一个 Team 的）
+    static func relayAway(_ r: HostRelay) -> String {
+        relayNodes(r.away, r.awayCount, "在几个 Team 里都要经中转连，现在经" + (r.awayBy.map { "「\($0)」" } ?? "别的 Team ") + "的中转连")
+    }
+
+    static let relayPreferThis = "优先用这个 Team 的中转"
+    static let relayPreferHelp = "这几个节点改成经这个 Team 的中转连"
 
     /// 一个走 Cloudflare 的中转连哪些优选 IP、什么时候定的
     static func relayIPs(_ h: HostRelay.Hop, now: Double) -> String {

@@ -926,12 +926,35 @@ enum Texts {
 
     /// 一个 Team 那一行：它的哪些节点（这台设备的账号在用的）要经中转
     static func relayLabel(_ t: RelayTeam) -> String {
-        let names = t.nodes.map(\.name)
-        switch names.count {
-        case 0: return "「\(t.name)」的节点怎么连"
-        case 1...3: return "「\(t.name)」的 \(names.joined(separator: "、")) 怎么连"
-        default: return "「\(t.name)」的 \(names.prefix(2).joined(separator: "、")) 等 \(names.count) 个节点怎么连"
-        }
+        t.nodes.isEmpty ? "「\(t.name)」的节点怎么连" : "「\(t.name)」的 " + relayNodes(t.nodes.map(\.name), "怎么连")
+    }
+
+    /// 说几个节点，后面接着 rest：三个以内都写名字，多的写前两个和一共几个
+    private static func relayNodes(_ names: [String], _ rest: String) -> String {
+        names.count <= 3 ? names.joined(separator: "、") + " " + rest : "\(names.prefix(2).joined(separator: "、")) 等 \(names.count) 个节点\(rest)"
+    }
+
+    /// 几个 Team 都要经中转连的节点（一个节点只能经一个 Team 的：总有 Team 没轮到，`shared` 里都有），后面接着选优先用哪个 Team 的
+    static func relayPreferLabel(_ teams: [RelayTeam]) -> String {
+        var names: [String] = []
+        for s in teams.flatMap(\.shared) where !names.contains(s.name) { names.append(s.name) }
+        return (names.isEmpty ? "有的节点" : "") + relayNodes(names, "在几个 Team 里都要经中转连，优先用")
+    }
+
+    static let relayPreferTitle = "优先用哪个 Team 的中转"
+    static func relayPreferChoice(_ t: RelayTeam) -> String { "「\(t.name)」的中转" }
+    /// 选单上哪个都没选中时：还没选过（现在照默认的先后用的是哪个 Team 的），或者现在用的是共用路由器的别的设备的 Team 的
+    static func relayPreferNone(_ teams: [RelayTeam]) -> String {
+        guard teams.contains(where: \.preferOpen) else { return "别的设备的 Team 的中转" }
+        return "还没选" + (teams.first { $0.prefer == true }.map { "（现在用「\($0.name)」的）" } ?? "")
+    }
+
+    /// 它的哪几个节点现在经别的 Team 的中转连（teams：同一边的各个 Team，找名字用）
+    static func relayAway(_ t: RelayTeam, _ teams: [RelayTeam]) -> String {
+        let own = teams.filter { o in t.shared.contains { $0.team == o.team } }.map { "「\($0.name)」" }.joined()
+        let far = t.shared.contains { $0.team == nil } ? "别的设备的 Team " : ""
+        let by = own.isEmpty || far.isEmpty ? own + far : own + "和" + far
+        return "「\(t.name)」的 " + relayNodes(t.shared.map(\.name), "现在经\(by.isEmpty ? "别的 Team " : by)的中转连")
     }
 
     static func relayDelay(_ d: RelayDelay) -> String {

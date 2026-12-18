@@ -210,7 +210,7 @@ final class DemoBackend: Backend {
             let size = (b.backups.first?.size ?? 1_000_000) + 12_288
             tweaks.browserBackups[a, default: []].append(DemoBrowserBackup(at: now, size: size, auto: nil))
             return .done(text: "备份好了 \(x.name) 的浏览器资料（\(Texts.browserSize(size))）")
-        case .relayUse, .relaySpeed, .relayIPs, .relayTest:
+        case .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest:
             return await relay(peer: peer, op: op)
         case .browserRestore(let a, let bk, let granted):
             // 和真的 cca 一样先问（用哪一天的哪一份换掉现在的，默认恢复），同意了才换：现在的先自动备份一份（恢复前自动备份）
@@ -231,8 +231,8 @@ final class DemoBackend: Backend {
         return .done(text: "")
     }
 
-    /// 代理中转（和真的 cca relay 一样说）：换中转马上换；测速等几秒、换上 5 个；自己填的换上；路由器上的优选 IP 变了要重载路由器上的 Clash，
-    /// 手机上不重载：和真的一样只记下（「有修改还没写到路由器上」）；测延迟回几个中转、节点的延迟
+    /// 代理中转（和真的 cca relay 一样说）：换中转马上换；测速等几秒、换上 5 个；自己填的换上；路由器上的优选 IP 变了、优先用哪个 Team 的变了要重载
+    /// 路由器上的 Clash，手机上不重载：和真的一样只记下（「有修改还没写到路由器上」）；测延迟回几个中转、节点的延迟
     private func relay(peer: Peer, op: ManageOp) async -> ManageResult {
         let now = Date().timeIntervalSince1970
         guard let doc = tweaks.relayDoc(peer.pid, now: now).first, let w = (doc["w"] as? String).flatMap(HostRelay.Place.init(rawValue:)) else {
@@ -247,6 +247,14 @@ final class DemoBackend: Backend {
             guard p == w, r == HostRelay.direct || hop(r) != nil else { return .refused(code: "relay_gone", text: "") }
             tweaks.relayUse[key] = r
             return .done(text: "「示例 Team」的账号" + (hop(r).map { "经 \($0.name) 连" } ?? "不经中转，直接连") + side)
+        case .relayPrefer(let p):
+            guard p == w, doc["away_count"] != nil else { return .refused(code: "error", text: "这个 Team 没有和别的 Team 共用的节点") }
+            tweaks.relayPrefer.insert(key)
+            if w == .router {
+                tweaks.relayWait.insert(peer.pid)
+                return .done(text: later)
+            }
+            return .done(text: "几个 Team 都有的节点优先用「示例 Team」的中转" + side)
         case .relaySpeed(let p, let r):
             guard p == w, let h = hop(r), h.cf else { return .refused(code: "relay_gone", text: "") }
             try? await Task.sleep(for: .seconds(3))
@@ -1015,17 +1023,18 @@ struct DemoTweaks {
     var route: [String: [String: [String]]] = [:]
     /// 请电脑备份、恢复过的浏览器资料（账号的编号 → 新备份的几份：手动备份的、恢复前自动备份的）：和原来的几份合起来照时间排，留最新的 keep 份
     var browserBackups: [String: [DemoBrowserBackup]] = [:]
-    /// 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、改过的优选 IP（电脑|哪一边|中转的代号 → 几个、什么时候、是不是测速挑的）、
-    /// 路由器上有没写进去的（电脑）
+    /// 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、优先用示例 Team 的中转的（电脑|哪一边）、改过的优选 IP（电脑|哪一边|中转的代号 →
+    /// 几个、什么时候、是不是测速挑的）、路由器上有没写进去的（电脑）
     var relayUse: [String: String] = [:]
+    var relayPrefer: Set<String> = []
     var relayIPs: [String: DemoRelayIPs] = [:]
     var relayWait: Set<String> = []
 
     /// 示例 Team 定的两个中转（代号是演示的）
     static let relayHops: [(id: String, name: String, cf: Bool)] = [("2890d7", "HK-A", false), ("9e6c92", "SG-CF", true)]
 
-    /// 那台电脑上示例 Team 的代理中转（宿主的 relay，status.rs 的 relay_of）：工作室的 Mac mini 在家走路由器（经 SG-CF，5 个测出来的优选 IP），
-    /// MacBook Air 走内置代理（网络直连）；演示里换过、测过速、自己填过的照改过的
+    /// 那台电脑上示例 Team 的代理中转（宿主的 relay，status.rs 的 relay_of）：工作室的 Mac mini 在家走路由器（经 SG-CF，5 个测出来的优选 IP；US-D 书房组
+    /// 也要经中转连，现在经书房组的），MacBook Air 走内置代理（网络直连）；演示里换过、测过速、自己填过的照改过的
     func relayDoc(_ pid: String, now: Double) -> [[String: Any]] {
         let router = pid.hasPrefix("a1")
         let w = router ? "router" : "local"
@@ -1042,8 +1051,10 @@ struct DemoTweaks {
             }
             return one
         }
+        let mine = relayPrefer.contains(key)
         var doc: [String: Any] = ["w": w, "use": relayUse[key] ?? (router ? "9e6c92" : HostRelay.direct), "relays": hops,
-                                  "nodes": router ? ["US-A", "US-B", "US-C"] : ["US-A", "US-B"], "count": router ? 4 : 2]
+                                  "nodes": router ? ["US-A", "US-B", "US-C"] : ["US-A", "US-B"], "count": router ? (mine ? 5 : 4) : 2]
+        if router, !mine { doc.merge(["away": ["US-D"], "away_count": 1, "away_by": "书房组"]) { $1 } }
         if relayWait.contains(pid) { doc["wait"] = true }
         return [doc]
     }

@@ -2,8 +2,8 @@
 //! 节点）。中转有三种：Team 的另一个节点、Team 里走 Cloudflare 的节点（连它的优选 IP）、网络直连（现在的网络本来就连得到账号的节点）。
 //!
 //! - Team 定的（配置里的 `relay`，管理员 `cca team relay`）：哪些节点当中转、账号走的节点里哪些要经中转连
-//! - 这台设备选的（config.json 的 `relay`，`cca relay`）：用哪个中转、Cloudflare 的中转连哪些优选 IP。内置代理和路由器各记各的：两边从不同的
-//!   网络连出去
+//! - 这台设备选的（config.json 的 `relay`，`cca relay`）：用哪个中转、Cloudflare 的中转连哪些优选 IP，几个 Team 都要经中转连的节点优先用谁的。
+//!   内置代理和路由器各记各的：两边从不同的网络连出去
 //! - 在 mihomo 里：每个 Team 一个策略组 `CCA-RELAY-<t>`（select：选的排第一），成员是各个中转的组 `CCA-RELAY-<t>-<n>`（有优选 IP 时是
 //!   fallback：连这几个 IP 的副本，最后是原来的节点）和直连；要经中转的节点只在内核的配置里加上 `dialer-proxy: CCA-RELAY-<t>`。
 //!   换中转就是切这个组：走控制接口，不重载、不断开账号的会话
@@ -18,6 +18,7 @@ use crate::py::ipaddr::{ip_address, Ip};
 use crate::py::json;
 use crate::py::obj::{str_list, Dict, List, V};
 use crate::py::rand::urandom;
+use std::collections::BTreeMap;
 
 /// 选「网络直连」时记的名字（也是 mihomo 内置的那个出站的名字：节点不能叫它）
 pub const DIRECT: &str = "DIRECT";
@@ -138,8 +139,8 @@ pub fn sets() -> Vec<Set> {
         .collect()
 }
 
-// --- 这台设备选的：config.json 的 relay = {Team: {"local" | "router": {"use", "at", "ips": {节点: {"list", "at", "by"}}}}}，
-// router 另有 synced（上次同步到路由器上的是什么样：mark_synced）---
+// --- 这台设备选的：config.json 的 relay = {Team: {"local" | "router": {"use", "at", "ips": {节点: {"list", "at", "by"}}, "prefer": 秒}}}，
+// router 另有 synced（上次同步到路由器上的是什么样：mark_synced）；和 Team 并排的 others 是共用路由器的别的设备要的（OTHERS）---
 
 /// 选的是哪个中转（节点名，或者 DIRECT）、什么时候选的（秒；0 是没选过：用 Team 的第一个）
 #[derive(Clone, Debug, PartialEq)]
@@ -229,14 +230,118 @@ pub fn set_ips(c: &Dict, tid: &str, place: Place, name: &str, ips: &Ips) {
     k.set("ips", m);
 }
 
+// --- 同一个节点在几个 Team 里都要经中转连：一个节点只能经一个 Team 的中转，用优先的那个 Team 的 ---
+
+/// 什么时候选了优先用这个 Team 的中转（秒；0 是没选过）
+pub fn prefer(c: &Dict, tid: &str, place: Place) -> i64 {
+    at_of(&kept(c, tid, place), "prefer")
+}
+
+pub fn set_prefer(c: &Dict, tid: &str, place: Place, at: i64) {
+    slot(c, tid, place).set("prefer", at);
+}
+
+/// 共用一个路由器的别的设备要哪些节点经中转连，上次同步时看到的（config.json 的 relay.others）：[{"group", "via", "nodes": 它的中转, "prefer"}]，
+/// 只记这台也用着的节点。光看这台的配置算不出路由器上是怎么分的：那台设备的 Team 这台不一定在里面，在的也不一定提到这个节点
+const OTHERS: &str = "others";
+
+fn others(c: &Dict) -> Vec<Dict> {
+    let l = c.dict("relay").and_then(|r| r.list(OTHERS)).map(|l| l.items()).unwrap_or_default();
+    l.iter().filter_map(|x| x.as_dict()).collect()
+}
+
+/// 除了 but，最近一次选优先用别的 Team 的是什么时候（秒；没有是 0）
+pub fn top_prefer(c: &Dict, place: Place, sets: &[Set], but: &str) -> i64 {
+    let far = if place == Place::Router { others(c) } else { Vec::new() };
+    let own = sets.iter().filter(|s| s.tid != but).map(|s| prefer(c, &s.tid, place));
+    own.chain(far.iter().map(|x| at_of(x, "prefer"))).max().unwrap_or(0)
+}
+
+/// 先后：后选的在前；没选过的照组名排——几台设备共用一个路由器，加入 Team 的先后不一样，各台算出来的也得一样（不然谁同步谁就换一遍，
+/// 每次都要重载）
+fn rank(prefer: i64, group: &str) -> (std::cmp::Reverse<i64>, String) {
+    (std::cmp::Reverse(prefer), group.to_string())
+}
+
+/// sets 照优先的先后排
+pub fn ranked(c: &Dict, place: Place, mut sets: Vec<Set>) -> Vec<Set> {
+    sets.sort_by_cached_key(|s| rank(prefer(c, &s.tid, place), &s.group()));
+    sets
+}
+
+/// 一个要经中转连的节点
+#[derive(Clone, Debug, PartialEq)]
+pub struct Land {
+    /// 这台设备上的叫法
+    pub node: String,
+    /// 哪几个 Team 要它经自己的中转（Team 的编号）：真的经它连的排第一。别的设备的、这台不在里面的 Team 写的是它的策略组（outside）
+    pub teams: Vec<String>,
+    /// 里面有选过优先用它的
+    chosen: bool,
+}
+
+impl Land {
+    /// 经哪个 Team 的中转连
+    pub fn by(&self) -> &str {
+        &self.teams[0]
+    }
+
+    pub fn shared(&self) -> bool {
+        self.teams.len() > 1
+    }
+
+    /// 这台所在的几个 Team 都要、还没选过优先用谁的
+    pub fn open(&self) -> bool {
+        !self.chosen && self.teams.iter().filter(|t| !outside(t)).count() > 1
+    }
+}
+
+/// Land 里的这一个是共用路由器的别的设备的 Team，这台不在里面（不知道它叫什么）
+pub fn outside(team: &str) -> bool {
+    team.starts_with(PREFIX)
+}
+
+/// 各个 Team 要经中转连的节点在 place 上各经谁的中转。本身就是中转的（哪个 Team 的都算）不经中转。路由器上的连别的设备要的一起算
+/// （和 merge_router 写上去的一样）
+pub fn lands(c: &Dict, place: Place, sets: &[Set]) -> Vec<Land> {
+    let here = |n: &String| node_alias(Some(c), n);
+    let mut hops: Vec<String> = sets.iter().flat_map(|s| s.relays.iter().map(|r| here(&r.name))).collect();
+    // (什么时候选的优先, 组, Team, 要经它连的节点)
+    let mut want: Vec<(i64, String, String, Vec<String>)> =
+        sets.iter().map(|s| (prefer(c, &s.tid, place), s.group(), s.tid.clone(), s.via.iter().map(here).collect())).collect();
+    for x in if place == Place::Router { others(c) } else { Vec::new() } {
+        let (group, via) = (text(&x, "group").unwrap_or_default(), strs(&x, "via"));
+        match want.iter_mut().find(|w| w.1 == group) {
+            Some(w) => w.3.extend(via),
+            None => want.push((at_of(&x, "prefer"), group.clone(), group, via)),
+        }
+        hops.extend(strs(&x, "nodes"));
+    }
+    want.sort_by_cached_key(|w| rank(w.0, &w.1));
+    let mut out: Vec<Land> = Vec::new();
+    for (at, _, team, via) in want {
+        for node in via.into_iter().filter(|n| !hops.contains(n)) {
+            match out.iter_mut().find(|l| l.node == node) {
+                Some(l) if !l.teams.contains(&team) => {
+                    l.teams.push(team.clone());
+                    l.chosen |= at > 0;
+                }
+                Some(_) => {}
+                None => out.push(Land { node, teams: vec![team.clone()], chosen: at > 0 }),
+            }
+        }
+    }
+    out
+}
+
 /// 退出了的 Team 记着的去掉（还在的、一时读不出配置的留着）。返回改了没有
 pub fn forget_gone(c: &Dict, here: &[String]) -> bool {
     let Some(r) = c.dict("relay") else { return false };
-    let gone: Vec<_> = r.keys().into_iter().filter(|t| !here.iter().any(|h| **h == **t)).collect();
+    let gone: Vec<_> = r.keys().into_iter().filter(|t| **t != *OTHERS && !here.iter().any(|h| **h == **t)).collect();
     for t in &gone {
         r.pop(t);
     }
-    if r.is_empty() {
+    if r.keys().iter().all(|k| **k == *OTHERS) {
         c.pop("relay");
     }
     !gone.is_empty()
@@ -244,12 +349,33 @@ pub fn forget_gone(c: &Dict, here: &[String]) -> bool {
 
 // --- 路由器：账号表（accounts.yaml）里的 relay，几台设备共用一个路由器时的合并 ---
 
-/// 账号表的 relay：一个 Team 一项 {"group", "use": 中转的代号 | DIRECT, "at", "nodes": [{"name", "id", "ips", "ips_at"}], "via": [节点…]}。
-/// 节点的定义在账号表的 fill 里；via 用路由器上的叫法（和账号的节点一样，cca 跟着改过名的照现在的）。没有 Team 定中转时是 None：
-/// 账号表和以前逐字节一样
+/// 账号表的 relay：一个 Team 一项 {"group", "use": 中转的代号 | DIRECT, "at", "nodes": [{"name", "id", "ips", "ips_at"}], "via": [节点…]}，
+/// 选过优先用它的另有 "prefer"。节点的定义在账号表的 fill 里；via 用路由器上的叫法（和账号的节点一样，cca 跟着改过名的照现在的）。没有 Team
+/// 定中转时是 None：账号表和以前逐字节一样。这是这台设备自己的（同步的摘要照它算）：写上去的是 merge_router 给的
 pub fn router_relay(c: &Dict) -> Option<Vec<Dict>> {
     let all = sets();
-    (!all.is_empty()).then(|| all.iter().map(|s| router_set(c, s)).collect())
+    (!all.is_empty()).then(|| settle(c, all.iter().map(|s| router_set(c, s)).collect()))
+}
+
+/// 一个节点只写在一个 Team 的 via 里（优先的那个，rank），本身就是中转的不写：和 lands 一样分
+fn settle(c: &Dict, mut l: Vec<Dict>) -> Vec<Dict> {
+    l.sort_by_cached_key(|x| rank(at_of(x, "prefer"), &text(x, "group").unwrap_or_default()));
+    let mut out: Vec<String> = l.iter().flat_map(hop_names).map(|n| node_alias(Some(c), &n)).collect();
+    for x in &l {
+        let via = strs(x, "via");
+        let mine: Vec<String> = via.iter().filter(|n| !out.contains(n)).cloned().collect();
+        if mine.len() < via.len() {
+            x.set("via", str_list(&mine));
+        }
+        out.extend(mine);
+    }
+    l
+}
+
+/// 账号表里的这一项有哪些中转（名字）
+fn hop_names(x: &Dict) -> Vec<String> {
+    let nodes = x.list("nodes").map(|n| n.items()).unwrap_or_default();
+    nodes.iter().filter_map(|n| text(&n.as_dict()?, "name")).collect()
 }
 
 fn router_set(c: &Dict, s: &Set) -> Dict {
@@ -270,33 +396,47 @@ fn router_set(c: &Dict, s: &Set) -> Dict {
         })
         .collect();
     let via: Vec<String> = s.via.iter().map(|n| node_alias(Some(c), n)).collect();
-    dict! { "group" => s.group(), "use" => used, "at" => pick.at, "nodes" => List::from_vec(nodes), "via" => str_list(&via) }
+    let d =
+        dict! { "group" => s.group(), "use" => used, "at" => pick.at, "nodes" => List::from_vec(nodes), "via" => str_list(&via) };
+    let first = prefer(c, &s.tid, Place::Router);
+    if first > 0 {
+        d.set("prefer", first);
+    }
+    d
 }
 
-fn set_digest(c: &Dict, s: &Set) -> String {
-    sha256_hex(json::dumps(&V::Dict(router_set(c, s)), json::LINE))[..16].to_string()
+/// all：全部的 Team（节点换成经别的 Team 的中转时，它在路由器上也不一样了）
+fn set_digest(c: &Dict, all: &[Set], s: &Set) -> String {
+    let (d, l) = (router_set(c, s), lands(c, Place::Router, all));
+    let via = d.list("via").map(|v| v.strs()).unwrap_or_default();
+    d.set("via", str_list(via.iter().filter(|n| l.iter().any(|l| l.node == ***n && l.by() == s.tid))));
+    sha256_hex(json::dumps(&V::Dict(d), json::LINE))[..16].to_string()
 }
 
 /// 同步好了（`py set synced`）：记下各个 Team 的中转在路由器上是什么样，以后改了还没同步的看得出（pending）。返回有没有哪个是才同步上的
 pub fn mark_synced(c: &Dict) -> bool {
-    let mut news = false;
-    for s in sets() {
-        news |= pending(c, &s);
-        slot(c, &s.tid, Place::Router).set("synced", set_digest(c, &s));
+    let (mut news, all) = (false, sets());
+    for s in &all {
+        news |= pending(c, &all, s);
+        slot(c, &s.tid, Place::Router).set("synced", set_digest(c, &all, s));
     }
     news
 }
 
 /// 这个 Team 的中转改过、还没同步到路由器上（要重载、没同意，或者那时连不上它）
-pub fn pending(c: &Dict, s: &Set) -> bool {
-    kept(c, &s.tid, Place::Router).str("synced").as_deref() != Some(&set_digest(c, s))
+pub fn pending(c: &Dict, all: &[Set], s: &Set) -> bool {
+    kept(c, &s.tid, Place::Router).str("synced").as_deref() != Some(&set_digest(c, all, s))
 }
 
 fn at_of(d: &Dict, k: &str) -> i64 {
     d.get(k).and_then(|a| a.as_int()).unwrap_or(0)
 }
 
-/// 路由器回读来的 relay 里像样的几项
+fn strs(d: &Dict, k: &str) -> Vec<String> {
+    d.list(k).map(|l| l.strs()).unwrap_or_default().iter().map(|s| s.to_string()).collect()
+}
+
+/// 路由器回读来的 relay 里像样的几项（各是一份副本：改了不动传进来的）
 fn readable(theirs: Option<&V>) -> Vec<Dict> {
     let l = theirs.and_then(|t| t.as_list()).map(|l| l.items()).unwrap_or_default();
     l.iter()
@@ -309,75 +449,139 @@ fn readable(theirs: Option<&V>) -> Vec<Dict> {
                     n.items().iter().all(|n| n.as_dict().is_some_and(|n| n.str("name").is_some() && n.str("id").is_some()))
                 })
         })
+        .map(|x| x.copy())
         .collect()
 }
 
-/// 别的设备的槽位用着这一项里的节点：留着它
-fn needed(x: &Dict, others: &[String]) -> bool {
-    x.list("via").is_some_and(|v| v.strs().iter().any(|n| others.iter().any(|o| **o == **n)))
-}
-
-/// 几台设备共用一个路由器：这台的（mine）和路由器上的（theirs）合起来。同一个 Team 的：选的、各个中转的优选 IP 都照后改的那一份，
-/// 别的设备改的也记进这台的 config.json（c）；要经中转的节点加上别的设备的槽位正用着的（others）。这台没有的 Team：别的设备用着它的节点
-/// 就原样留着
-pub fn merge_router(c: &Dict, mine: Option<Vec<Dict>>, theirs: Option<&V>, others: &[String]) -> Option<Vec<Dict>> {
-    let theirs = readable(theirs);
-    let mut out = mine.unwrap_or_default();
-    for s in sets() {
-        let group = s.group();
-        let (Some(m), Some(t)) = (
-            out.iter().find(|x| x.str("group").as_deref() == Some(&group)),
-            theirs.iter().find(|x| x.str("group").as_deref() == Some(&group)),
-        ) else {
-            continue;
-        };
-        let used = t.str("use").unwrap_or_else(|| "".into());
-        let name = if *used == *DIRECT {
-            Some(DIRECT)
-        } else {
-            s.relays.iter().find(|r| s.id_of(&r.name) == *used).map(|r| r.name.as_str())
-        };
-        if let Some(name) = name.filter(|_| at_of(t, "at") > at_of(m, "at")) {
-            m.set("use", used);
-            m.set("at", at_of(t, "at"));
+/// 路由器上的比这台记着的新的（共用它的别的设备改的）：用哪个中转、优先用谁的、优选 IP，记进这台的 config.json。之后写上去的就是后改的那一份
+fn adopt(c: &Dict, sets: &[Set], theirs: &[Dict]) {
+    for s in sets {
+        let Some(t) = theirs.iter().find(|x| x.str("group").as_deref() == Some(&s.group())) else { continue };
+        let used = text(t, "use").unwrap_or_default();
+        let name =
+            if used == DIRECT { Some(DIRECT) } else { s.relays.iter().find(|r| s.id_of(&r.name) == used).map(|r| r.name.as_str()) };
+        if let Some(name) = name.filter(|_| at_of(t, "at") > choice(c, s, Place::Router).at) {
             set_choice(c, &s.tid, Place::Router, name, at_of(t, "at"));
         }
-        let tn: Vec<Dict> = t.list("nodes").map(|l| l.items()).unwrap_or_default().iter().filter_map(|n| n.as_dict()).collect();
-        for n in m.list("nodes").map(|l| l.items()).unwrap_or_default().iter().filter_map(|n| n.as_dict()) {
-            let Some(x) = tn.iter().find(|x| x.str("id") == n.str("id")) else { continue };
-            let cf = s.relays.iter().any(|r| r.cf && n.str("name").as_deref() == Some(&r.name));
-            if cf && at_of(x, "ips_at") > at_of(&n, "ips_at") {
-                let got = Ips {
-                    list: ip_list(x.list("ips").map(|l| l.strs()).unwrap_or_default()),
-                    at: at_of(x, "ips_at"),
-                    by: if x.str("ips_by").as_deref() == Some("test") { "test" } else { "hand" }.to_string(),
-                };
-                n.set("ips", str_list(&got.list));
-                n.set("ips_at", got.at);
-                n.set("ips_by", got.by.as_str());
-                set_ips(c, &s.tid, Place::Router, &n.at("name").py_str(), &got);
+        if at_of(t, "prefer") > prefer(c, &s.tid, Place::Router) {
+            set_prefer(c, &s.tid, Place::Router, at_of(t, "prefer"));
+        }
+        for n in t.list("nodes").map(|l| l.items()).unwrap_or_default().iter().filter_map(|n| n.as_dict()) {
+            let Some(r) = s.relays.iter().find(|r| r.cf && n.str("id").as_deref() == Some(&s.id_of(&r.name))) else { continue };
+            if at_of(&n, "ips_at") > ips(c, s, Place::Router, &r.name).at {
+                let by = if n.str("ips_by").as_deref() == Some("test") { "test" } else { "hand" };
+                let got = Ips { list: ip_list(strs(&n, "ips")), at: at_of(&n, "ips_at"), by: by.to_string() };
+                set_ips(c, &s.tid, Place::Router, &r.name, &got);
             }
         }
-        let via = m.list("via").unwrap_or_default();
-        for n in t.list("via").map(|l| l.strs()).unwrap_or_default() {
-            if !via.has_str(&n) && others.iter().any(|o| **o == *n) {
-                via.push(&*n);
-            }
-        }
-        m.set("via", via);
     }
-    for t in theirs {
-        if !out.iter().any(|x| x.str("group") == t.str("group")) && needed(&t, others) {
-            out.push(t);
-        }
-    }
-    (!out.is_empty()).then_some(out)
 }
 
-/// 卸载这台时路由器上留下的：别的设备的槽位用着它的节点的那几项
-pub fn evict_router(theirs: Option<&V>, others: &[String]) -> Option<Vec<Dict>> {
-    let keep: Vec<Dict> = readable(theirs).into_iter().filter(|x| needed(x, others)).collect();
-    (!keep.is_empty()).then_some(keep)
+/// 共用一个路由器的别的设备：(它的标识, 它的槽位用着的节点)
+pub type Device = (String, Vec<String>);
+
+/// 哪些设备各要哪些节点经一个 Team 的中转连
+type Wants = BTreeMap<String, Vec<String>>;
+
+/// 路由器上的这一项里别的设备（不是 me）要的。4.0.34 写的没有 "for"：照它们的槽位用着的算
+fn wants(t: &Dict, me: &str, devices: &[Device]) -> Wants {
+    if let Some(f) = t.dict("for") {
+        return f.keys().iter().filter(|id| ***id != *me).map(|id| (id.to_string(), strs(&f, id))).collect();
+    }
+    let via = strs(t, "via");
+    let of = |used: &[String]| via.iter().filter(|n| used.contains(n)).cloned().collect::<Vec<_>>();
+    devices.iter().map(|(id, used)| (id.clone(), of(used))).filter(|(_, l)| !l.is_empty()).collect()
+}
+
+/// 这一项写上各台设备要的，via 是它们合起来的
+fn set_wants(x: &Dict, want: &Wants) {
+    let (f, mut via) = (Dict::new(), Vec::<&String>::new());
+    for (id, l) in want {
+        f.set(id.as_str(), str_list(l));
+        l.iter().for_each(|n| {
+            if !via.contains(&n) {
+                via.push(n)
+            }
+        });
+    }
+    x.set("via", str_list(via));
+    x.set("for", f);
+}
+
+/// 写进账号表的：这台的（me：它的标识；mine：它的账号用着的节点）和路由器上的（theirs）合起来。每一项比 router_relay 多一个 "for"：{设备:
+/// [它要经这个 Team 的中转连的节点]}。各台只改自己的，退出了 Team、卸载了的跟着没有；节点归谁每次都照全部的重新算（settle），和谁先同步、以前
+/// 怎么分的没关系。没分到节点的 Team 照样写着（via 是空的，路由器上没有它的策略组）：分到的那个走了就轮到它。别的设备要的里和这台有关的记进
+/// config.json（lands 照它算）
+pub fn merge_router(c: &Dict, theirs: Option<&V>, me: &str, mine: &[String], devices: &[Device]) -> Option<Vec<Dict>> {
+    Some(merge_with(c, &sets(), &readable(theirs), me, mine, devices)).filter(|l| !l.is_empty())
+}
+
+fn merge_with(c: &Dict, sets: &[Set], theirs: &[Dict], me: &str, mine: &[String], devices: &[Device]) -> Vec<Dict> {
+    adopt(c, sets, theirs);
+    let group = |x: &Dict| text(x, "group").unwrap_or_default();
+    let theirs: Vec<(&Dict, Wants)> =
+        theirs.iter().map(|t| (t, wants(t, me, devices))).filter(|(_, want)| !want.is_empty()).collect();
+    // 记下来的：别的设备要的里，这台的账号用着的、这台的 Team 也要经中转连的
+    let near = |n: &String| mine.contains(n) || sets.iter().any(|s| s.via.iter().any(|v| node_alias(Some(c), v) == *n));
+    let (mut out, mut seen): (Vec<Dict>, Vec<V>) = (Vec::new(), Vec::new());
+    for s in sets {
+        let x = router_set(c, s);
+        let own = strs(&x, "via");
+        let mut want = theirs.iter().find(|(t, _)| group(t) == s.group()).map(|(_, w)| w.clone()).unwrap_or_default();
+        let more: Vec<&String> = want.values().flatten().filter(|n| near(n) && !own.contains(n)).collect();
+        if !more.is_empty() {
+            seen.push(V::Dict(dict! { "group" => s.group(), "via" => str_list(more) }));
+        }
+        want.insert(me.to_string(), own);
+        set_wants(&x, &want);
+        out.push(x);
+    }
+    for (t, want) in &theirs {
+        if out.iter().any(|x| group(x) == group(t)) {
+            continue;
+        }
+        let x = (*t).clone();
+        set_wants(&x, want);
+        let via: Vec<String> = strs(&x, "via").into_iter().filter(near).collect();
+        let hops: Vec<String> = hop_names(&x).iter().map(|n| node_alias(Some(c), n)).filter(near).collect();
+        if !via.is_empty() || !hops.is_empty() {
+            let d = dict! { "group" => group(&x), "via" => str_list(&via), "nodes" => str_list(&hops) };
+            if at_of(&x, "prefer") > 0 {
+                d.set("prefer", at_of(&x, "prefer"));
+            }
+            seen.push(V::Dict(d));
+        }
+        out.push(x);
+    }
+    remember(c, if sets.is_empty() { Vec::new() } else { seen });
+    settle(c, out)
+}
+
+fn remember(c: &Dict, seen: Vec<V>) {
+    let r = c.dict("relay").unwrap_or_default();
+    if seen.is_empty() {
+        r.pop(OTHERS);
+    } else {
+        r.set(OTHERS, List::from_vec(seen));
+    }
+    if r.is_empty() {
+        c.pop("relay");
+    } else {
+        c.set("relay", r);
+    }
+}
+
+/// 卸载这台（me）时路由器上留下的：别的设备要的那几项，节点归谁照它们的重新算
+pub fn evict_router(c: &Dict, theirs: Option<&V>, me: &str, devices: &[Device]) -> Option<Vec<Dict>> {
+    let mut keep: Vec<Dict> = Vec::new();
+    for x in readable(theirs) {
+        let want = wants(&x, me, devices);
+        if !want.is_empty() {
+            set_wants(&x, &want);
+            keep.push(x);
+        }
+    }
+    (!keep.is_empty()).then(|| settle(c, keep))
 }
 
 /// 放进账号表的样子
@@ -394,12 +598,13 @@ pub fn say_name(n: &str) -> &str {
     }
 }
 
-/// 路由器的 select 文件里中转的那几行（payload：账号表）：(组, 该选中的成员, 给人看的名字)
+/// 路由器的 select 文件里中转的那几行（payload：账号表）：(组, 该选中的成员, 给人看的名字)。没分到节点的 Team 没有组
 pub fn router_lines(payload: &Dict) -> Vec<[String; 3]> {
     let relay = payload.list("relay").map(|l| l.items()).unwrap_or_default();
     relay
         .iter()
         .filter_map(|x| x.as_dict())
+        .filter(|x| !strs(x, "via").is_empty())
         .filter_map(|x| {
             let (g, u) = (x.str("group")?, x.str("use")?);
             if *u == *DIRECT {
@@ -617,16 +822,17 @@ pub mod tests {
         assert_eq!(ips(&c, &s, Place::Router, "HK-A"), Ips::default(), "不是 Cloudflare 的中转没有优选 IP");
 
         // 同步到路由器上的是什么样：改了选的、优选 IP 就是还没同步；内置代理的不算
-        assert!(pending(&c, &s), "没同步过");
-        slot(&c, &s.tid, Place::Router).set("synced", set_digest(&c, &s));
-        assert!(!pending(&c, &s));
+        let one = std::slice::from_ref(&s);
+        assert!(pending(&c, one, &s), "没同步过");
+        slot(&c, &s.tid, Place::Router).set("synced", set_digest(&c, one, &s));
+        assert!(!pending(&c, one, &s));
         set_choice(&c, &s.tid, Place::Local, "HK-A", 101);
-        assert!(!pending(&c, &s), "内置代理的各记各的");
+        assert!(!pending(&c, one, &s), "内置代理的各记各的");
         set_choice(&c, &s.tid, Place::Router, "SG-CF", 51);
-        assert!(pending(&c, &s));
-        slot(&c, &s.tid, Place::Router).set("synced", set_digest(&c, &s));
+        assert!(pending(&c, one, &s));
+        slot(&c, &s.tid, Place::Router).set("synced", set_digest(&c, one, &s));
         set_ips(&c, &s.tid, Place::Router, "SG-CF", &Ips { list: vec!["192.0.2.8".into()], at: 10, by: "hand".into() });
-        assert!(pending(&c, &s));
+        assert!(pending(&c, one, &s));
 
         assert!(!forget_gone(&c, std::slice::from_ref(&s.tid)), "还在的 Team 留着");
         assert!(forget_gone(&c, &[]) && !c.has("relay"), "退出了的去掉");
@@ -709,43 +915,207 @@ pub mod tests {
         assert!(front(&bad).is_none());
     }
 
-    fn theirs(s: &Set, used: &str, at: i64, ips: &[&str], ips_at: i64, via: &[&str]) -> V {
-        let nodes: Vec<V> = s
-            .relays
-            .iter()
-            .map(|r| {
-                let n = dict! { "name" => r.name.as_str(), "id" => s.id_of(&r.name) };
-                if r.cf && ips_at > 0 {
-                    n.set("ips", str_list(ips));
-                    n.set("ips_at", ips_at);
-                    n.set("ips_by", "test");
-                }
-                V::Dict(n)
-            })
-            .collect();
-        let one =
-            dict! { "group" => s.group(), "use" => used, "at" => at, "nodes" => List::from_vec(nodes), "via" => str_list(via) };
-        V::from(vec![V::Dict(one)])
+    /// 4.0.34 写在路由器上的（没有 "for"）
+    fn theirs(s: &Set, via: &[&str]) -> V {
+        let x = router_set(&Dict::new(), s);
+        x.set("via", str_list(via));
+        V::from(vec![V::Dict(x)])
     }
 
-    /// 别的 Team 的（这台没加入）：别的设备用着才留；样子不对的不管
+    /// 4.0.34 写的：别的设备的槽位用着里面的节点才留；样子不对的不管
     #[test]
-    fn other_teams_are_kept_while_used() {
+    fn written_by_an_older_cca() {
         let s = set(&[("HK-A", false)], &["US-A"]);
-        let t = theirs(&s, &s.id_of("HK-A"), 5, &[], 0, &["US-A"]);
-        let c = Dict::new();
-        let one = |x: Option<Vec<Dict>>| x.map(|l| l.len()).unwrap_or(0);
-        assert_eq!(one(merge_router(&c, None, Some(&t), &["US-A".into()])), 1);
-        assert_eq!(one(merge_router(&c, None, Some(&t), &["US-B".into()])), 0);
-        assert_eq!(one(evict_router(Some(&t), &["US-A".into()])), 1);
-        assert_eq!(one(evict_router(Some(&t), &[])), 0);
+        let (t, c) = (theirs(&s, &["US-A", "US-B"]), Dict::new());
+        let dev = |n: &str| [("dev2".to_string(), vec![n.to_string()])];
+        let via = |x: Option<Vec<Dict>>| x.map(|l| l.iter().map(|x| strs(x, "via")).collect::<Vec<_>>());
+        assert_eq!(via(merge_router(&c, Some(&t), "dev1", &["US-A".into()], &dev("US-A"))), Some(vec![vec!["US-A".to_string()]]));
+        assert_eq!(via(merge_router(&c, Some(&t), "dev1", &["US-A".into()], &dev("US-C"))), None);
+        assert_eq!(via(merge_router(&c, Some(&t), "dev1", &["US-A".into()], &[])), None, "只有这台了");
+        assert_eq!(via(evict_router(&c, Some(&t), "dev1", &dev("US-B"))), Some(vec![vec!["US-B".to_string()]]));
+        assert_eq!(via(evict_router(&c, Some(&t), "dev1", &[])), None);
         let junk = V::from(vec![
             V::from("x"),
             V::Dict(dict! { "group" => "CCA-1", "use" => "x", "via" => list!["US-A"], "nodes" => List::new() }),
         ]);
-        assert_eq!(one(merge_router(&c, None, Some(&junk), &["US-A".into()])), 0);
-        assert!(!c.has("relay"));
-        let lines = router_lines(&dict! { "relay" => listed(evict_router(Some(&t), &["US-A".into()]).unwrap()) });
-        assert_eq!(lines, [[s.group(), s.member("HK-A"), "HK-A".into()]]);
+        assert_eq!(via(merge_router(&c, Some(&junk), "dev1", &["US-A".into()], &dev("US-A"))), None);
+        assert!(!c.has("relay"), "这台没在定了中转的 Team 里：什么都不记");
+        let lines = |x: Option<Vec<Dict>>| router_lines(&dict! { "relay" => listed(x.unwrap()) });
+        assert_eq!(lines(evict_router(&c, Some(&t), "dev1", &dev("US-A"))), [[s.group(), s.member("HK-A"), "HK-A".into()]]);
+    }
+
+    /// 可重复的随机数（xorshift）：哪一轮错了，照那个种子再来一次是一样的
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn some(&mut self, l: &[String]) -> Vec<String> {
+            l.iter().filter(|_| self.below(2) == 0).cloned().collect()
+        }
+    }
+
+    struct Dev {
+        id: String,
+        c: Dict,
+        sets: Vec<Set>,
+        /// 账号（几台设备的可以是同一个）和它的节点
+        accounts: Vec<(usize, String)>,
+    }
+
+    impl Dev {
+        fn nodes(&self) -> Vec<String> {
+            self.accounts.iter().map(|a| a.1.clone()).collect()
+        }
+    }
+
+    /// 路由器上的：中转那几项、槽位（账号, 哪台设备的, 节点）
+    #[derive(Default)]
+    struct Shared {
+        relay: Vec<Dict>,
+        slots: Vec<(usize, String, String)>,
+    }
+
+    impl Shared {
+        /// me 以外的设备：和 router_merge 一样，只看得到有自己的槽位的
+        fn devices(&self, me: &str) -> Vec<Device> {
+            let mut out: Vec<Device> = Vec::new();
+            for (_, id, node) in self.slots.iter().filter(|s| s.1 != me) {
+                match out.iter_mut().find(|d| d.0 == *id) {
+                    Some(d) => d.1.push(node.clone()),
+                    None => out.push((id.clone(), vec![node.clone()])),
+                }
+            }
+            out
+        }
+
+        /// 一台设备同步一次：共用的账号留在先同步的那台名下
+        fn sync(&mut self, d: &Dev) {
+            let theirs = readable(Some(&listed(self.relay.clone())));
+            self.relay = merge_with(&d.c, &d.sets, &theirs, &d.id, &d.nodes(), &self.devices(&d.id));
+            self.slots.retain(|s| s.1 != d.id);
+            for (a, n) in &d.accounts {
+                if !self.slots.iter().any(|s| s.0 == *a) {
+                    self.slots.push((*a, d.id.clone(), n.clone()));
+                }
+            }
+        }
+
+        fn text(&self) -> String {
+            json::dumps(&listed(self.relay.clone()), json::LINE)
+        }
+
+        /// 节点在路由器上经哪个组连
+        fn by(&self, node: &str) -> Option<String> {
+            let hit: Vec<&Dict> = self.relay.iter().filter(|x| strs(x, "via").iter().any(|n| n == node)).collect();
+            assert!(hit.len() < 2, "一个节点只能经一个 Team 的中转：{node} {}", self.text());
+            hit.first().and_then(|x| text(x, "group"))
+        }
+    }
+
+    /// 哪些 Team 要这个节点经自己的中转连、各是什么时候选的优先，该经的那个在最前：照规矩另算一遍（哪台设备的 Team 要的都算；后选的优先，没选过
+    /// 的照组名；本身是中转的不经中转）
+    fn want_by(devs: &[Dev], node: &str) -> Vec<(i64, String)> {
+        let all = || devs.iter().flat_map(|d| d.sets.iter().map(move |s| (d, s)));
+        if all().any(|(_, s)| s.has(node)) {
+            return Vec::new();
+        }
+        let first =
+            |g: &str| all().filter(|(_, s)| s.group() == g).map(|(d, s)| prefer(&d.c, &s.tid, Place::Router)).max().unwrap_or(0);
+        let mut l: Vec<(i64, String)> =
+            all().filter(|(_, s)| s.via.iter().any(|n| n == node)).map(|(_, s)| (-first(&s.group()), s.group())).collect();
+        l.sort();
+        l.dedup();
+        l
+    }
+
+    /// 几台设备共用一个路由器，账号、Team、选的都随便：都同步过一遍以后，谁再同步都不变（变一次就要重载一次），每个节点经该经的那个 Team 的
+    /// 中转连，各台自己看到的和路由器上的一样；一台卸载了，留下的和它没来过一样
+    #[test]
+    fn devices_sharing_a_router_agree() {
+        let nodes: Vec<String> = ["US-A", "US-B", "US-C", "US-D"].map(String::from).to_vec();
+        let team = |t: usize, via: Vec<String>| Set {
+            tid: format!("{t}").repeat(32),
+            team: format!("Lab{t}"),
+            relays: ["HK-A", ["US-D", "HK-B", "HK-C"][t]].map(|n| Relay { name: n.into(), cf: t == 1 }).to_vec(),
+            via,
+        };
+        let (mut moved, mut asked) = (0, 0);
+        for seed in 1..=600u64 {
+            let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mut devs: Vec<Dev> = (0..2 + r.below(2))
+                .map(|i| Dev { id: format!("dev{i}"), c: Dict::new(), sets: Vec::new(), accounts: Vec::new() })
+                .collect();
+            let mut on = Shared::default();
+            for step in 0..24 {
+                let i = r.below(devs.len());
+                let d = &mut devs[i];
+                match r.below(6) {
+                    0 => d.accounts = (0..r.below(3)).map(|_| (r.below(4), nodes[r.below(4)].clone())).collect(),
+                    1 => {
+                        d.sets = (0..3).filter_map(|t| Some(team(t, r.some(&nodes))).filter(|s| !s.via.is_empty())).collect();
+                        d.sets.retain(|_| r.below(3) > 0);
+                    }
+                    2 if !d.sets.is_empty() => {
+                        let s = d.sets[r.below(d.sets.len())].clone();
+                        set_prefer(&d.c, &s.tid, Place::Router, top_prefer(&d.c, Place::Router, &d.sets, &s.tid).max(step / 4) + 1);
+                        set_choice(&d.c, &s.tid, Place::Router, &s.relays[r.below(2)].name, step);
+                    }
+                    3 if r.below(4) == 0 => on.relay.iter().for_each(|x| drop(x.pop("for"))), // 4.0.34 同步过
+                    _ => on.sync(d),
+                }
+            }
+            let round = |r: &mut Rng| {
+                let mut l: Vec<usize> = (0..devs.len()).collect();
+                (1..l.len()).rev().for_each(|i| l.swap(i, r.below(i + 1)));
+                l
+            };
+            round(&mut r).into_iter().for_each(|i| on.sync(&devs[i]));
+            let settled = on.text();
+            for i in round(&mut r) {
+                on.sync(&devs[i]);
+                assert_eq!(on.text(), settled, "种子 {seed}：{} 再同步一次就变了", devs[i].id);
+            }
+            for n in &nodes {
+                assert_eq!(on.by(n).as_ref(), want_by(&devs, n).first().map(|x| &x.1), "种子 {seed}：{n} {settled}");
+            }
+            for d in &devs {
+                let l = lands(&d.c, Place::Router, &d.sets);
+                for n in nodes.iter().filter(|_| !d.sets.is_empty()) {
+                    let own = d.sets.iter().filter(|s| s.via.contains(n)).count();
+                    if own == 0 && !d.nodes().contains(n) {
+                        continue; // 和这台没关系的：不记
+                    }
+                    let see = l.iter().find(|l| l.node == *n);
+                    let by = see.map(|l| if outside(l.by()) { l.by().to_string() } else { group_of(l.by()) });
+                    assert_eq!(by, on.by(n), "种子 {seed}：{} 看 {n} {settled}", d.id);
+                    moved += (by.is_some() && own == 0) as usize;
+                    // 先问：这台所在的几个 Team 都要它（哪怕其中一个只是别的设备要），都没选过
+                    let l = want_by(&devs, n);
+                    let ask =
+                        l.iter().filter(|x| d.sets.iter().any(|s| s.group() == x.1)).count() > 1 && l.iter().all(|x| x.0 == 0);
+                    asked += ask as usize;
+                    assert_eq!(see.is_some_and(|l| l.open()), ask, "种子 {seed}：{} 要不要问 {n} {settled}", d.id);
+                }
+            }
+            let gone = devs.remove(r.below(devs.len()));
+            on.relay = evict_router(&gone.c, Some(&listed(on.relay.clone())), &gone.id, &on.devices(&gone.id)).unwrap_or_default();
+            on.slots.retain(|s| s.1 != gone.id);
+            for n in &nodes {
+                assert_eq!(
+                    on.by(n).as_ref(),
+                    want_by(&devs, n).first().map(|x| &x.1),
+                    "种子 {seed}：{} 卸载以后 {n} {}",
+                    gone.id,
+                    on.text()
+                );
+            }
+        }
+        assert!(moved > 50 && asked > 50, "该碰上的没怎么碰上：别的设备的 Team 要这台的节点经中转 {moved}，要先问的 {asked}");
     }
 }

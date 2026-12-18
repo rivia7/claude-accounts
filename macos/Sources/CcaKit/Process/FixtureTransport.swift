@@ -19,7 +19,7 @@ import Foundation
 /// | `mail trust-forwarder KEY off` | 直接成功 | — |
 /// | `[codex|agy] tz KEY on|off` | 直接成功（没有真的改） | — |
 /// | `relay test --json` | relay_router.json（`--local` 时 relay_local.json） | — |
-/// | `relay use` / `speedtest` / `ip` | 直接成功（没有真的改） | — |
+/// | `relay use` / `prefer` / `speedtest` / `ip` | 直接成功（没有真的改） | — |
 /// | `mail trust-forwarder KEY`（提问会话） | flow_mail_trust-forwarder.flow | — |
 /// | `_onboard`（配置向导，提问会话） | flow__onboard.flow | — |
 /// | `team devices <Team> --json` | team_devices.json | — |

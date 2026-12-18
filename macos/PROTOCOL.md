@@ -29,7 +29,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   它的 `billing` 打开 Google Builders Hub 的福利页（原来叫 Google 开发者计划的权益页；3.8.0-beta.3 起；以前的 cca 给它的 `can.billing` 总是 false，调了也只回 `unsupported`）。它的用量（`cca agy usage`）格式和别的工具不一样：几组额度（3.1 的 `quota_groups`），没有 5 小时、本周这些窗口；
   每周用量每组各记一份（2.2 的 `usage_weeks_groups`，`usage_weeks` 恒为 null）。3.6.10 及以前的 cca 给它的 `features.usage` 是 false（App 不显示、不调），更早的 `cca agy usage` 只回 `unsupported`。
 - 同一个账号（工具 + 键）的 `app` / `web` / `billing` / `limit-resets` / `mail open` / `rename` 一次只跑一个（同一个资料目录绝不能开两份），`devices`、`key --show` / `key --forget` 也是同一个账号一次一个；`usage` 每个工具一次一个；同一个账号的 `reset`
-  一次一个；`router sync` 全局一次一个，`relay use|ip|speedtest`（2.5）和它排同一个队；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
+  一次一个；`router sync` 全局一次一个，`relay use|prefer|ip|speedtest`（2.5）和它排同一个队；`update 版本号`、`gui update` 全局一次一个（一个接着一个）。`_gui hello|state|live|mail-list`、`update --check --json`
   随时可以跑。`clients check|mode|auto-install|install` 共用一个客户端更新闸门，不能重叠执行（见 8）。`remote on|off|inline|lan|allow|unpair|end|rename`、`remote template add|rm`、
   `swarm stop|clean` 全局一次一个（都改配对表、开关、模板和会话）；`swarm list --json`、`swarm board --json`、`swarm route --show --json`（9.6）随时可以跑，App 自己保证一次一个；`swarm route --set|--reset` 一次一个；`remote list --json` 随时可以跑，App 自己保证一次一个（服务器给每台设备限了流，见 9.1）；
   `remote template list --json` 也是 App 自己保证一次一个；`remote launch … --json`（9.5）一次一个，不和改配对表的那几条排队。
@@ -47,8 +47,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   `cost hook on|off` 60 秒（改共享的设置前要等别的命令同步完账号），一次一个。`cost line on|off` 30 秒（只改 config.json），一次一个。`cost review <模型>` 30 秒（只改 config.json，统计在后台），一次一个。
   `fingerprint KEY --json` 6 小时（一个账号要几分钟，可这台设备上一次只检测一个账号：排在别的检测后面要等它们，3.6「排队」），同一个账号一次一个；
   `fingerprint threshold <百分比>` 30 秒（只改 config.json）。`session-limits <项> <数>` 30 秒（只改 config.json），一次一个。
-  `relay use|ip|speedtest` 300 秒（可能同步路由器；测速约半分钟），`relay test --json` 120 秒（一项最多等 6 秒，一次测 10 个），App 自己保证一次一个。
-- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`relay use|ip|speedtest`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
+  `relay use|prefer|ip|speedtest` 300 秒（可能同步路由器；测速约半分钟），`relay test --json` 120 秒（一项最多等 6 秒，一次测 10 个），App 自己保证一次一个。
+- `app`、`web`、`billing`、`limit-resets`、`mail open`、`router sync`、`relay use|prefer|ip|speedtest`、`reset` 一旦开始就要让它们跑完：App 退出（或崩溃）时它们不能跟着被杀（cca 往 stderr 写字时管道没人读会被 SIGPIPE 杀掉，
   可能 App 没打开、路由器同步了却没记下；重置额度用掉了一次却没记下重置后的用量）。所以这几条命令的 stdout / stderr 接到文件，跑完再读，不限时；
   进度和结果看事件文件。
 - `clients install TOKEN` 同样运行至完成，退出 App 不终止安装事务；`clients mode`、`clients auto-install` 可取消，`clients check` 平时也可取消，
@@ -119,7 +119,7 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   不再只认 `peers[].web`），这台 Mac 也能用配对过的另一台机器上的模板在那台机器上新建会话（`remote list --json` 的 `peer_launchers`、
   `cca remote launch … --json`）。没有这个字段（3.7.6 及更早）时 App 只给手机那一行「允许远程启动」，不给「新建会话…」。
 - `remote_manage`：有远程管理（9.2）：手机上的 cca App 能让这台 Mac 马上查一次用量、统计折合金额、开关远程会话和状态栏里的本次金额、改账号的别名和顺序、重置额度
-  （有 `cost_line` 的 cca 还能开关状态栏里的本次金额，state 里有 `config.cost_review` 的还能换 Codex 自动审查的等效模型，有 `config.fingerprint_threshold` 的还能改模型检测的阈值，有 `config.session_limits` 的还能改会话限制，有 `config.relay` 的还能换代理中转、测速、改优选 IP、测延迟）
+  （有 `cost_line` 的 cca 还能开关状态栏里的本次金额，state 里有 `config.cost_review` 的还能换 Codex 自动审查的等效模型，有 `config.fingerprint_threshold` 的还能改模型检测的阈值，有 `config.session_limits` 的还能改会话限制，有 `config.relay` 的还能换代理中转、换优先用哪个 Team 的中转、测速、改优选 IP、测延迟）
   （`cca remote allow <配对的 id> manage on|off`，`remote list --json` 的 `peers[].manage`；同一个启动器替它运行同样的 cca 命令）。没有这个字段
   （3.8.0-beta.6 及更早）时 App 不给「允许远程管理」。
 - `remote_fill`（3.9.3 起）：全屏显示的终端能叫会话照它排（9.3「全屏」：App 往伪终端里写 `ESC _ cca;fill=1 ESC \`）。没有这个字段（3.9.2 及更早）时
@@ -589,6 +589,8 @@ cca App（`macos/`）只经这里写的接口和 cca 打交道：**不读 `~/.cc
   是内置代理的：两边各选各的。各是一个数组，一个 Team 一项，同 2.5 的 `teams[]`，没有 `now` 和测出来的那几项（不问内核，只读这台设备记着的）。路由器那一份的每一项另有
   `pending`：这台设备改过、还没写到路由器上（没同意重载路由器上的 Clash），同步路由器（`cca router sync`，要先同意 `router_reload`）以后才生效；App 在那一项下面说一句、给「同步路由器」。
   有哪些中转、哪些节点要经它由 Team 的管理员定（`cca team relay`，只在命令行里）；没有 Team 定过、旧版 cca 没有这个字段：App 不显示「代理中转」一节。
+  账号的节点在几个 Team 里都要经中转连时，只能经其中一个 Team 的：这几个 Team 的那一项另有 `prefer`、`prefer_open`、`shared`（2.5），App 给一个选单选优先用哪个 Team 的
+  （`cca relay prefer`）；没有共用的节点、旧版 cca 没有这几个字段，不放这一行。
 - `private_token`（3.8.13 起）：私有版（hello 的 `edition`）从私有仓库更新用的 GitHub 令牌：`saved`（存着没有）、`hint`（掩码，像 `github_pat_…wxyz`；
   没存是 null）、`saved_epoch`（什么时候存的）、`bad`（GitHub 不认它了：过期了、被撤销了、看不到私有仓库了，自动更新、检查更新时发现的；重新输入、
   GitHub 又认了就是 false）。只读 `~/.cca/update` 里记下的，不读钥匙串、不联网。令牌本身不进 state。私有版上 `bad` 是 true、或者 `saved` 是 false 时
@@ -863,15 +865,18 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 `--router` 或 `--local`；不写时 cca 照账号现在走的那条路）：
 
 - `cca relay use 节点|direct`：换中转（`direct` 是网络直连）。只切内核里的策略组，不重载、不断开会话；路由器上还没有配进去时要先同步，可能要重载（先问）。
+- `cca relay prefer Team`（新加的，有 `prefer` 字段的 cca 才有）：账号的节点在几个 Team 里都要经中转连时，优先用哪个 Team 的中转（写它的编号；一个节点只能经一个 Team 的，
+  后选的在前，只在别的 Team 里的节点照各自的）。另一边还没选过的也照它。路由器上要重载一次（先问），内置代理直接重新加载配置。不写 Team 时要能提问（4.6 的 `relay.prefer`）。
 - `cca relay speedtest 节点`：给走 Cloudflare 的中转测速，换成最快的 5 个优选 IP。在账号走的那条路上测：路由器的就在路由器上跑；约半分钟，最多用 90 MB 流量。
 - `cca relay ip 节点 IP…|off`：自己填优选 IP（最多 10 个，先用前面的，不通换下一个），`off` 是不用优选 IP，连中转自己的域名。
 - `cca relay test --json`：经每个中转、每个优选 IP 连一次海外，再经现在的中转连一次账号的节点。不改东西，stdout 是下面的文档。
 
-前三条改好、核实内核在用以后是 `result` 的 `relay`，`message` 是给人看的那句话：App 原样显示，再读一次 `state`。内置代理的内核没在运行时也是它（「记下了：…起来就照它」）。
-优选 IP 变了，路由器要重载一次配置：先要同意 `router_reload` / `router_restart`（4.2），这时已经记下了，`fail` 是 `sync_failed`；带着同意重跑同一条就写进去（`speedtest`
+除了测延迟，改好、核实内核在用以后都是 `result` 的 `relay`，`message` 是给人看的那句话：App 原样显示，再读一次 `state`。内置代理的内核没在运行时也是它（「记下了：…起来就照它」）。
+换的是节点都经别的 Team 的中转连的那个 Team 时也是它（`message` 说它的节点现在经哪个 Team 的）。
+优选 IP 变了、换了优先用哪个 Team 的，路由器要重载一次配置：先要同意 `router_reload` / `router_restart`（4.2），这时已经记下了，`fail` 是 `sync_failed`；带着同意重跑同一条就写进去（`speedtest`
 10 分钟内测过的不再测一遍），不同意的下次同步时再问：App 这时不说「没有做任何改动」，说已经记下、路由器下次同步以后生效。内置代理重新加载配置不用问，开着的会话不断。
 没成的：连不上路由器 `no_router`；测速没测出来 `relay_speed`（连接被透明代理、TUN 转到了别处，Cloudflare 的地址一个都连不上，它不认中转的域名……），优选 IP 不变；记下了、
-内核没跟上 `sync_failed`；没有这个中转、填的不是 IP `error`。
+内核没跟上 `sync_failed`；没有这个中转、填的不是 IP、没有共用的节点（`prefer`）`error`。
 
 ```json
 {
@@ -890,10 +895,14 @@ Team 把它给了别的账号时让出来：`key` 是只写邮箱的新键）、
 - `place`：说的是哪一边（`router` | `local`）；`running`：问得到那一边的内核（没在运行、连不上路由器是 false，这时没有测出来的那几项）。
 - `teams[]`：定了中转、这台设备的账号用得着它的 Team 各一项。`use`：这台设备选的，`relays[]` 里的名字或者 `direct`（没选过是第一个中转）；`now`：内核里现在用的，
   问不到是 null。`relays[]`：`kind` 是 `proxy`（普通节点）| `cf`（走 Cloudflare 的，才有 `ips`、能测速）。`ips` 是优选 IP（先用前面的），空的是没有；定过的另有 `ips_epoch`（什么时候）
-  和 `ips_by`（`test` 测出来的 | `hand` 自己填的）。`nodes[]`：要经中转的节点里，这台设备的账号用着的那几个（分流页里的名字）。
+  和 `ips_by`（`test` 测出来的 | `hand` 自己填的）。`nodes[]`：经这个 Team 的中转连的节点里，这台设备的账号用着的那几个（分流页里的名字）。
+- 账号的节点在几个 Team 里都要经中转连时（新加的；一个节点只能经一个 Team 的），共用着节点的那几个 Team 另有：`prefer`（布尔，没有这个键的 Team 没有共用的）：现在优先用的是不是
+  它的，`true` 的最多一个；`prefer_open`（`true`，选过了没有这个键）：它的共用节点里有还没选过优先用谁的，现在照默认的先后；`shared[]`：共用的节点里经别的 Team 的中转连的，
+  `{name, team}`，`team` 是哪个 Team 的（编号），这些不在 `nodes[]` 里。一个 Team 的 `nodes[]` 是空的、有 `shared[]` 时，换它的中转要等改成优先用它才起作用。
+  共用路由器的别的设备的 Team 也算进来（上次同步时看到的）：经它的中转连、这台设备又不在里面时 `team` 是 null，这时可以没有哪个 Team 的 `prefer` 是 `true`。
 - 测出来的是毫秒数，连不上是 null，没测没有这个键：`relays[].ms`、`direct_ms`（网络直连）是经它到海外，`ips_ms` 是各个优选 IP（里面没有的是还没配进内核，路由器要重载一次），
   `nodes[].ms` 是账号的节点经现在的中转。
-- 路由器上的那一份几台设备共用一份（谁最后改的算谁的，同步路由器时合并），内置代理的是这台设备自己的。别的设备换了路由器上的，这台设备的 `config.relay` 到下次同步才是新的。
+- 路由器上的那一份几台设备共用一份（谁最后改的算谁的，各台的 Team 要的节点合在一起分，同步路由器时合并），内置代理的是这台设备自己的。别的设备换了路由器上的，这台设备的 `config.relay` 到下次同步才是新的。
 
 ## 3. 用量、出口检测
 
@@ -1194,7 +1203,7 @@ Antigravity 的是本次金额、上下文和 5 小时 / 每周的额度；Codex
 
 ### 4.1 事件文件
 
-运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`relay use|ip|speedtest`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
+运行会改东西的命令（`app`、`web`、`billing`、`limit-resets`、`check`、`usage`、`router sync`、`relay use|prefer|ip|speedtest`、`gui update`、`rename`、`reorder`、`reset`、`update 版本号`、
 `key --forget`、`mail open`、`mail forget`、`remote on|off|allow|unpair`、`remote inline|lan on|off`、`team sync|leave|invite|revoke|grant|map|export|import|reset-aliases|dropped`、`cost hook on|off`、`cost line on|off`、`cost review`、`fingerprint threshold`、`session-limits`）、检查更新（`update --check --json`）、查设备（`devices --json`、`team devices --json`）、统计折合金额（`cost sync --json`）、模型检测（`fingerprint --json`，3.6）和读 API key（`key --show`）时（查不了的原因看 `fail` 事件），App 给一个新的空文件路径 `CCA_EVENTS=<文件>`，
 cca 往里追加 JSON 行（一行一个事件）。不设就什么都不写；写不了也不影响命令本身。cca 的退出码、stderr 和不设时完全一样。
 提问会话另有 `ask` 事件（见 4.6）。
@@ -1483,6 +1492,7 @@ App 只拦空着的必填项，别的校验都是 cca 做的：不合格时同�
 | `alias.team_all` | `team reset-aliases` | `choice` | 恢复所有账号的默认别名：有账号在几个 Team 里都有别名、命令里没写 Team 时，优先用哪个 Team 给的（选项是这些账号在的 Team，`note` 是给了其中几个；`message` 说是哪几个账号；它没给别名的账号照原来的）（4.14） |
 | `alias.reset_all` | `team reset-aliases` | `confirm`（默认是） | 把这几个账号的别名改回 Team 给的？`detail` 列出要改的（工具 账号 → 新别名）、让出别名的（3.8.7 起：别名是 Team 起的、现在没有 Team 给它别名了，要改成的就是它：改回只写邮箱）和这次不改的（新的别名被别的账号占着），都已经是 Team 给的时不问（4.14） |
 | `node.replace` | 同步路由器的流程里 | `choice`（可以不选） | 节点在路由器上不见了，换成哪个 |
+| `relay.prefer` | `relay prefer`（不写 Team）、`local setup`、同步路由器的流程里 | `choice` | 账号的节点在几个 Team 里都要经中转连，优先用哪个 Team 的中转（选项是这几个 Team 的编号，`note` 是它有哪些中转，默认是现在用的那个；`message` 说是哪几个节点）（2.5）。除了 `relay prefer`，只在还没选过时问，一个流程只问一次 |
 | `router.basic` | `router setup` | `text` ×3 | 路由器地址（校验 host）、SSH 用户（校验 sshuser）、SSH 端口（校验 port），预填现在的；连不上时带着原因重问 |
 | `router.password` | `router setup` | `secret` | SSH 密码（只在密钥还不能登录时问；错了带着原因重问）。只经答案管道：cca 用 `SSH_ASKPASS` 交给 ssh，经私有目录里的 FIFO，读一次 |
 | `router.nodes` | `router setup` | `multi`（至少一个） | 账号可用的出口节点（现在的预先选好；还有账号在用的不能去掉） |
@@ -1526,7 +1536,7 @@ App 不碰账号表文件，也看不到 key；表单改不了的问题（不是
 | `[codex\|agy] fingerprint 账号 --json` | 账号页「模型检测」一节的「检测模型」（要 `can.fingerprint`） | 无交互命令（3.6），几分钟（这台设备上别的账号在检测时排着队等，3.6「排队」）；做完再读一次 `state` |
 | `[codex\|agy] fingerprint threshold <百分比>\|default` | 设置里「模型检测」那一节各工具的阈值（要 state 的 `config.fingerprint_threshold`） | 无交互命令（3.6「阈值」）；`result` 的 `fp_threshold`；不带参数的在终端里自己运行 |
 | `session-limits <项> <数>\|default` | 设置里「会话限制」那一节的各项（要 state 的 `config.session_limits`） | 无交互命令（2.2）；不认得的项、数 `fail`（`error`），退出码 1；`result` 的 `session_limits`；不带参数的在终端里自己运行 |
-| `relay use\|speedtest\|ip …`、`relay test --json` | 分流页的「代理中转」一节（要 state 的 `config.relay`）：选单、「测速」「自己填…」「不用优选 IP」、标题上的「测延迟」 | 无交互命令 + 同意重跑（2.5）；`result` 的 `relay`；不带参数的在终端里自己运行 |
+| `relay use\|prefer\|speedtest\|ip …`、`relay test --json` | 分流页的「代理中转」一节（要 state 的 `config.relay`）：选单、「优先用哪个 Team 的中转」、「测速」「自己填…」「不用优选 IP」、标题上的「测延迟」 | 无交互命令 + 同意重跑（2.5）；`result` 的 `relay`；不带参数的在终端里自己运行 |
 | `[codex\|agy] rename KEY --team [Team]` | 账号页「…」、右键菜单的「恢复默认别名」，改别名弹层里的「恢复默认别名」（账号的 `team_aliases` 不是空的才有） | 只有一个 Team 给了它别名时带着它的编号，无交互命令；几个时提问会话（`alias.team`）；做完 `result` 的 `alias_reset`，带 `key`（4.4） |
 | `team reset-aliases` | 「共享与同步」页 Team 那一块的「恢复默认别名…」（有账号的 `team_aliases` 不是空的时才有） | 提问会话（`alias.team_all`、`alias.reset_all`）；做完 `result` 的 `alias_reset`（4.14） |
 | `team dropped delete\|keep 工具:邮箱…` | 页顶的提示条「「Team 的名字」不再分配 …」的「删除…」「保留」（几个账号时「全部删除…」「全部保留」），几个账号时「逐个选择」的菜单（有账号带着 `team_dropped` 时才有） | 无交互命令，跑完为止；删除先 `consent.dropped_delete`（4.2），同意后带 `CCA_GRANT` 重跑（4.3）；做完 `result` 的 `team_dropped`（4.14） |

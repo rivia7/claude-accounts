@@ -712,6 +712,7 @@ private fun relayChecks() {
     check(
         mp(ManageOp.RelayUse(r, "9e6c92")) == """{"v":1,"op":"relay","w":"router","n":"9e6c92"}""" &&
             mp(ManageOp.RelayUse(l, HostRelay.direct)) == """{"v":1,"op":"relay","w":"local","n":"direct"}""" &&
+            mp(ManageOp.RelayPrefer(l)) == """{"v":1,"op":"relay_prefer","w":"local"}""" &&
             mp(ManageOp.RelaySpeed(l, "9e6c92")) == """{"v":1,"op":"relay_speed","w":"local","n":"9e6c92"}""" &&
             mp(ManageOp.RelayIPs(r, "9e6c92", listOf("192.0.2.1", "2001:db8::1"))) ==
             """{"v":1,"op":"relay_ip","w":"router","n":"9e6c92","ips":["192.0.2.1","2001:db8::1"]}""" &&
@@ -721,7 +722,7 @@ private fun relayChecks() {
             mp(ManageOp.RelaySpeed(r, HostRelay.direct)) == null && mp(ManageOp.RelayIPs(r, "x", emptyList())) == null &&
             mp(ManageOp.RelayIPs(r, "9e6c92", listOf("relay.example.com"))) == null &&
             mp(ManageOp.RelayIPs(r, "9e6c92", (1..11).map { "192.0.2.$it" })) == null,
-        "MANAGE：代理中转（换、测速、填优选 IP、测延迟；代号不对的、不是 IP 地址的、多于 10 个的不发）",
+        "MANAGE：代理中转（换、优先用这个 Team 的、测速、填优选 IP、测延迟；代号不对的、不是 IP 地址的、多于 10 个的不发）",
     )
     check(
         ManageWait.timeout(ManageOp.RelaySpeed(l, "9e6c92")) == 90.0 && ManageWait.timeout(ManageOp.RelayTest(l)) == 90.0 &&

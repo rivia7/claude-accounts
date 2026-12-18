@@ -719,16 +719,17 @@ class DemoTweaks {
     val browserBackups = HashMap<String, MutableList<DemoBrowserBackup>>()
 
     /**
-     * 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、改过的优选 IP（电脑|哪一边|中转的代号 → 几个、什么时候、是不是测速挑的）、
-     * 路由器上有没写进去的（电脑）
+     * 代理中转换成了哪个（电脑|哪一边 → 中转的代号或者 direct）、优先用示例 Team 的中转的（电脑|哪一边）、改过的优选 IP（电脑|哪一边|中转的代号 →
+     * 几个、什么时候、是不是测速挑的）、路由器上有没写进去的（电脑）
      */
     val relayUse = HashMap<String, String>()
+    val relayPrefer = HashSet<String>()
     val relayIPs = HashMap<String, DemoRelayIPs>()
     val relayWait = HashSet<String>()
 
     /**
-     * 那台电脑上示例 Team 的代理中转（宿主的 relay，status.rs 的 relay_of）：工作室的 Mac mini 在家走路由器（经 SG-CF，5 个测出来的优选 IP），
-     * MacBook Air 走内置代理（网络直连）；演示里换过、测过速、自己填过的照改过的
+     * 那台电脑上示例 Team 的代理中转（宿主的 relay，status.rs 的 relay_of）：工作室的 Mac mini 在家走路由器（经 SG-CF，5 个测出来的优选 IP；US-D 书房组
+     * 也要经中转连，现在经书房组的），MacBook Air 走内置代理（网络直连）；演示里换过、测过速、自己填过的照改过的
      */
     fun relayDoc(pid: String, now: Double): List<Map<String, Any?>> {
         val router = pid.startsWith("a1")
@@ -747,10 +748,12 @@ class DemoTweaks {
             }
             one
         }
+        val mine = key in relayPrefer
         val doc = linkedMapOf<String, Any?>(
             "w" to w, "use" to (relayUse[key] ?: if (router) "9e6c92" else "direct"), "relays" to hops,
-            "nodes" to (if (router) listOf("US-A", "US-B", "US-C") else listOf("US-A", "US-B")), "count" to (if (router) 4 else 2),
+            "nodes" to (if (router) listOf("US-A", "US-B", "US-C") else listOf("US-A", "US-B")), "count" to (if (!router) 2 else if (mine) 5 else 4),
         )
+        if (router && !mine) doc += mapOf("away" to listOf("US-D"), "away_count" to 1, "away_by" to "书房组")
         if (pid in relayWait) doc["wait"] = true
         return listOf(doc)
     }

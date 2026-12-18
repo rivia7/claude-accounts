@@ -5824,7 +5824,8 @@ if sect 11b4r; then
 # 11b4r. 代理中转（cca relay，docs/dev/relay.md）：一个只写进来的 Team（tm_fake，不联网）带着两个中转（HK-B 普通节点、SG-CF 走 Cloudflare）
 #        和要经中转连的节点 US-A。路由器上：同步时写进运行配置（中转的策略组、US-A 的 dialer-proxy），换中转只切策略组、不重载，测延迟问
 #        控制接口（假的：router/delay 里写着几毫秒），测速在路由器上跑（假 curl：cfcurl，cf.log），优选 IP 变了要重载（先问）；内置代理
-#        （假内核：core/delay）各选各的，优选 IP 变了直接重新加载。结束时退出这个 Team，配置、账号表、路由器、内核目录都还原
+#        （假内核：core/delay）各选各的，优选 IP 变了直接重新加载。再加入一个 Team（备用组），它也要 US-A 经自己的中转连：先问优先用谁的。
+#        结束时退出这两个 Team，配置、账号表、路由器、内核目录都还原
 mkver "$(ver)" "$H/.cca/bin/cca"   # 分节续跑时快照里装着的 cca 可能比仓库里的旧
 CD="$T/core"; CN="$H/.cca/core"
 csel() { cat "$CD/sel/$1" 2>/dev/null || echo -; }
@@ -5915,8 +5916,57 @@ ok "cca relay test --json --local：每个优选 IP 的副本也有 ms（ips_ms�
 run cca relay --json --local > "$GF5/relay_local.json" 2>/dev/null </dev/null
 out=$(gj state); printf '%s' "$out" > "$GF5/state_relay.json"
 ok "_gui state：两边各一份（选的、优选 IP 几个；内置代理那一份没有 pending）" 'printf "%s" "$out" | jok "has(d[\"config\"][\"relay\"][\"router\"][0], {\"use\": \"direct\", \"pending\": False}) and has(d[\"config\"][\"relay\"][\"local\"][0], {\"team\": \"'"$RTM"'\", \"use\": \"SG-CF\"}) and \"pending\" not in d[\"config\"][\"relay\"][\"local\"][0] and len(d[\"config\"][\"relay\"][\"local\"][0][\"relays\"][1][\"ips\"]) == 5"'
+# 两个 Team：后加入的备用组也要 US-A 经自己的中转连（US-B 只在它里面），一个节点只能经一个 Team 的。没选过时照组名排（几台设备共用路由器时
+# 各台算出来的一样）：备用组的编号挑得让它排在前面，看得出不是照加入的先后
+rpref() { cfgv "c[\"relay\"].get(\"$1\", {}).get(\"$2\", {}).get(\"prefer\", 0) > 0"; }   # 选过优先用这个 Team 的吗：Team 的编号 哪一份
+rvia() { "$TESTBIN" val -f "a=$R/etc/cca/accounts.yaml" -- "([','.join(r['via']) for r in a['relay'] if r['group'] == '$1'] + ['-'])[0]"; }   # 路由器的账号表里这个组有哪些节点（没有这个组是 -）
+edit_table 'j["bea@example.com"] = "US-B"'; run CCA_TTY="$(ans y y)" cca router sync >/dev/null 2>&1
+out=$(run CCA_TTY="$(ans)" cca relay prefer 2>&1); rc=$?
+ok "只有一个 Team 时 cca relay prefer：没有共用的节点，不用选" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "没有和别的 Team 共用、都要经中转连的" && ! printf "%s" "$out" | grep -q "优先用哪个 Team"'
+RTM2=$(tm_fake 备用组 '{"nodes": {"group": "OpenAi", "proxies": [{"name": "HK-B", "type": "ss", "server": "192.0.2.55", "port": 8388, "cipher": "aes-128-gcm", "password": "x"}]}, "relay": {"nodes": [{"name": "HK-B", "kind": "proxy"}], "via": ["US-A", "US-B"]}}' "$(printf '0a%.0s' $(seq 1 16))")
+RG2="CCA-RELAY-$(printf '%s' "$RTM2" | shasum -a 256 | cut -c1-6)"; rhk2="$RG2-$(printf '%s\nHK-B' "$RTM2" | shasum -a 256 | cut -c1-6)"
+out=$(run cca relay 2>&1 </dev/null); rc=$?
+ok "两个 Team 都要 US-A 经中转连、还没选过：说哪个节点、现在用谁的、怎么选" '[ $rc -eq 0 ] && [[ "$RG2" < "$RG" ]] && printf "%s" "$out" | grep -q "    经「备用组」的中转连的节点：US-A" && printf "%s" "$out" | grep -q "经它连的节点：US-A、US-B" && printf "%s" "$out" | grep -q "US-A 在几个 Team 里都要经中转连，还没选优先用谁的（现在用「备用组」的）：cca relay prefer"'
+out=$(gj state); printf '%s' "$out" > "$GF5/state_relay_open.json"
+want='[[False, True, [{"name": "US-A", "team": "'"$RTM2"'"}], []], [True, True, None, ["US-A", "US-B"]]]'
+ok "_gui state：两个 Team 各自的 prefer（现在用的是不是它的）、prefer_open（还没选过），经别的 Team 的中转连的节点在 shared 里，nodes 只有经它连的" 'printf "%s" "$out" | jok "[[t.get(\"prefer\"), t.get(\"prefer_open\"), t.get(\"shared\"), [n[\"name\"] for n in t[\"nodes\"]]] for t in d[\"config\"][\"relay\"][\"router\"]] == $want"'
+out=$(runev cca router sync 2>&1); rc=$?
+ok "不能交互的（App、后台）不问：照现在的先后，不当成选过" '! printf "%s" "$out" | grep -q "优先用哪个 Team" && [ "$(rpref "$RTM" router)" = False ] && [ "$(rpref "$RTM2" router)" = False ]'
+mkdir -p "$T/relayw"
+out=$(cd "$T/relayw" && run CCA_SWARM_WORKER=0123456789abcdef:w1 CCA_TTY="$(ans 1 y y)" cca @alice --version 2>&1); rc=$?
+ok "多账号协作的队员（没人看着它的终端）也不问：照现在的先后启动" '[ $rc -eq 3 ] && ! printf "%s" "$out" | grep -q "优先用哪个 Team" && [ "$(rpref "$RTM" router)" = False ] && [ "$(rpref "$RTM2" router)" = False ]'
+out=$(run CCA_TTY="$(ans 1 y y)" cca @alice --version 2>&1); rc=$?
+ok "启动账号：先问优先用哪个 Team 的中转（说有几个节点、各有哪些中转，默认是现在用的），选了中转组再同步：US-A 经它的，US-B 还经备用组的；内置代理那一份也照它，不问第二遍" '[ $rc -eq 3 ] && printf "%s" "$out" | grep -q "有 1 个节点（US-A）在几个 Team 里都要经中转连" && printf "%s" "$out" | grep -q "1. 中转组：中转：HK-B、SG-CF" && printf "%s" "$out" | grep -qF "选择编号 [2]" && [ "$(printf "%s" "$out" | grep -c "优先用哪个 Team 的中转？")" = 1 ] && printf "%s" "$out" | grep -q "优先用「中转组」的中转" && [ "$(rdial US-A)" = "$RG" ] && [ "$(rdial US-B)" = "$RG2" ] && [ "$(sel "$RG2")" = "$rhk2" ] && [ "$(rpref "$RTM" router)" = True ] && [ "$(rpref "$RTM" local)" = True ]'
+ok "内置代理的内核在跑：也跟着换了" '[ "$(rdial US-A "$CN/config.yaml")" = "$RG" ] && [ "$(rdial US-B "$CN/config.yaml")" = "$RG2" ]'
+n0=$(reloads); r0=$(restarts)
+out=$(run CCA_TTY="$(ans)" cca @alice --version 2>&1); rc=$?
+ok "选过了：再启动不问，也不再同步" '[ $rc -eq 3 ] && ! printf "%s" "$out" | grep -q "优先用\|正在同步账号到路由器"'
+out=$(run CCA_TTY="$(ans)" cca relay use HK-B 2>&1); rc=$?
+ok "cca relay use 两个 Team 都有的中转（没写 --team）：两个都换，不重载" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「中转组」「备用组」的账号经 HK-B 连（路由器）" && [ "$(sel "$RG")" = "$rhk" ] && [ "$(sel "$RG2")" = "$rhk2" ] && [ "$(reloads)" = "$n0" ] && [ "$(restarts)" = "$r0" ]'
+run cca relay --json > "$GF5/relay_router_two.json" 2>/dev/null </dev/null
+gj state > "$GF5/state_relay_two.json"
+out=$(run CCA_TTY="$(ans n n)" cca relay prefer 备用组 2>&1); rc=$?
+ok "cca relay prefer 备用组，不同意重载：记下了，路由器上还是中转组的（pending）" '[ $rc -ne 0 ] && printf "%s" "$out" | grep -q "没有重" && [ "$(rdial US-A)" = "$RG" ] && [ "$(reloads)" = "$n0" ] && [ "$(restarts)" = "$r0" ] && gj state | jok "[t[\"pending\"] for t in d[\"config\"][\"relay\"][\"router\"]] == [True, True] and [t[\"prefer\"] for t in d[\"config\"][\"relay\"][\"router\"]] == [False, True]"'
+out=$(run CCA_TTY="$(ans y y)" cca relay prefer 备用组 2>&1); rc=$?
+ok "同意以后：US-A 换成经备用组的中转连；中转组的节点都经别的 Team 的了，路由器上没有它的策略组，也不说没配进去" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "几个 Team 都有的节点优先用「备用组」的中转（路由器）" && [ "$(rdial US-A)" = "$RG2" ] && [ "$(rdial US-B)" = "$RG2" ] && [ "$(rgrp "$RG")" = - ] && [ -z "$(rvia "$RG")" ] && ! printf "%s" "$out" | grep -q "没有配进\|没跟上" && [ "$(rdial US-A "$CN/config.yaml")" = "$RG" ]'
+out=$(run CCA_TTY="$(ans)" cca relay use direct --team 中转组 2>&1); rc=$?
+ok "换中转组的中转（它的节点现在都经备用组的）：记下，照实说不起作用、怎么改用它的；不重载" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "「中转组」记下了网络直连，但它的节点现在都经「备用组」的中转连（路由器）" && printf "%s" "$out" | grep -q "cca relay prefer Team" && [ "$(ruse router)" = DIRECT ] && [ "$(sel "$RG2")" = "$rhk2" ]'
+# 另一台设备也用这个路由器，账号和这台全都一样（没有自己的槽位），它的 Team 这台不在里面：也要 US-B 经它的中转连，而且后选的优先
+far=CCA-RELAY-000000
+"$TESTBIN" edit -s "a2=$far" -s "a3=$(($(date +%s) + 1000))" "a=$R/etc/cca/accounts.yaml" 'a["relay"].append({"group": a2, "use": "aaaaaa", "at": 1, "nodes": [{"name": "HK-B", "id": "aaaaaa"}], "via": ["US-B"], "prefer": int(a3), "for": {"bbbb1111bbbb1111": ["US-B"]}})'
+out=$(run CCA_TTY="$(ans y y)" cca router sync 2>&1); rc=$?
+ok "同步路由器时留着别的设备的 Team 要的中转：US-B 照后选的经它的中转连，别的照旧" '[ $rc -eq 0 ] && [ "$(rdial US-B)" = "$far" ] && [ "$(sel "$far")" = "$far-aaaaaa" ] && [ "$(rdial US-A)" = "$RG2" ] && [ "$(rvia "$RG2")" = US-A ]'
+out=$(run cca relay 2>&1 </dev/null); rc=$?; gj state > "$GF5/state_relay_far.json"
+ok "cca relay、_gui state：US-B 经的是别的设备的 Team 的（team 是 null，哪个 Team 的 prefer 都不是 true）" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "    经别的设备的 Team 的中转连的节点：US-B" && jok "[[t[\"prefer\"], t.get(\"shared\")] for t in d[\"config\"][\"relay\"][\"router\"]] == [[False, [{\"name\": \"US-A\", \"team\": \"$RTM2\"}]], [False, [{\"name\": \"US-B\", \"team\": None}]]]" < "$GF5/state_relay_far.json"'
+out=$(run CCA_TTY="$(ans y y)" cca relay prefer 备用组 2>&1); rc=$?
+ok "再选一次备用组：US-B 换回来经它的；别的设备要的还留在账号表里（它的 Team 没有策略组了），再同步一次不重载" '[ $rc -eq 0 ] && [ "$(rdial US-B)" = "$RG2" ] && [ "$(rgrp "$far")" = - ] && [ -z "$(rvia "$far")" ] && n0=$(reloads) && r0=$(restarts) && run CCA_TTY="$(ans)" cca router sync >/dev/null 2>&1 && [ "$(reloads)" = "$n0" ] && [ "$(restarts)" = "$r0" ] && [ "$(rdial US-B)" = "$RG2" ]'
+n0=$(creloads)
+out=$(sess '{"relay.prefer":[{"v":"'"$RTM2"'"}]}' -- cca relay prefer --local 2>&1); rc=$?
+ok "提问会话：cca relay prefer 不写 Team 就问（relay.prefer，选项是两个 Team，默认是现在用的）；内置代理的不用同意，直接重新加载" '[ $rc -eq 0 ] && [ "$(asks)" = relay.prefer ] && evq "e.get(\"q\") == \"relay.prefer\" and e[\"fields\"][0][\"kind\"] == \"choice\" and e[\"fields\"][0][\"default\"] == \"$RTM\" and len(e[\"fields\"][0][\"options\"]) == 2" && [ "$(lastres)" = relay ] && [ "$(creloads)" = $((n0 + 1)) ] && [ "$(rdial US-A "$CN/config.yaml")" = "$RG2" ] && [ "$(rgrp "$RG" "$CN/config.yaml")" = - ]'
+out=$(runev cca relay prefer "$RTM" --local 2>&1); rc=$?
+ok "App 里（没有终端）写了 Team 就照它：结果事件 relay，说的是哪个 Team" '[ $rc -eq 0 ] && evq "e[\"ev\"] == \"result\" and e[\"code\"] == \"relay\" and \"优先用「中转组」的中转\" in e[\"message\"]" && [ "$(rdial US-A "$CN/config.yaml")" = "$RG" ]'
 if command -v swiftc >/dev/null 2>&1 && [ -f "$D/../macos/test.sh" ]; then
-	ok "App 的契约测试：Swift 模型解码真实的 cca relay --json、cca relay test --json（路由器、内置代理两边）和带着 config.relay 的 _gui state（macos/test.sh）" 'bash "$D/../macos/test.sh" "$GF5" > "$T/contract5.log" 2>&1'
+	ok "App 的契约测试：Swift 模型解码真实的 cca relay --json、cca relay test --json（路由器、内置代理两边，两个 Team 共用节点的）和带着 config.relay 的 _gui state（macos/test.sh）" 'bash "$D/../macos/test.sh" "$GF5" > "$T/contract5.log" 2>&1'
 fi
 # 还原：内核停掉、退出这个 Team，配置、账号表、路由器还原
 core_stop; rm -rf "$GA" "$CN" "$T/cf" "$CD/delay" "$H/.cca/teams"

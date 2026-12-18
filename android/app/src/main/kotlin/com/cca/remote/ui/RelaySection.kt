@@ -1,7 +1,8 @@
 // 一台电脑的「代理中转」（iPhone 的 RelaySection，Mac App 分流页的同一节，docs/dev/relay.md）：这个 Team 的节点从那台电脑上先连到哪个中转，
 // 走 Cloudflare 的中转连哪些优选 IP。有哪些中转、哪些节点要经它由 Team 的管理员定，这里选用哪一个；路由器上的、内置代理的各选各的，一边一块。
 // 那台电脑让这台手机远程管理时能换、能测速、能自己填、能测延迟（都在电脑上运行 cca relay，说法照它回的），没让的只看得到用的是哪个。
-// 优选 IP 的地址不放到手机上，只有几个、什么时候定的
+// 优选 IP 的地址不放到手机上，只有几个、什么时候定的。那台电脑在几个 Team 里、节点在几个 Team 里都要经中转连时，一个节点只能经一个 Team 的：
+// 现在经别的 Team 的另写一行，能管理的可以改成优先用这个 Team 的
 package com.cca.remote.ui
 
 import androidx.compose.foundation.clickable
@@ -70,7 +71,10 @@ private fun RelayNote(text: String) {
     Text(text, style = Type.caption, color = palette.secondary)
 }
 
-/** 一边（路由器、内置代理）的几行：哪些节点、用哪个中转，走 Cloudflare 的中转各一行优选 IP，测出来的延迟 */
+/**
+ * 一边（路由器、内置代理）的几行：哪些节点、用哪个中转，经别的 Team 的中转连的节点，走 Cloudflare 的中转各一行优选 IP，测出来的延迟。要经中转的
+ * 节点都经别的 Team 的时（allAway）换中转、测速不起作用：只剩那一行和「优先用这个 Team 的中转」
+ */
 @Composable
 private fun RelayRows(model: AppModel, state: AppState, peer: Peer, relay: HostRelay) {
     val p = palette
@@ -85,20 +89,39 @@ private fun RelayRows(model: AppModel, state: AppState, peer: Peer, relay: HostR
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Texts.relayPlace(relay.place), style = Type.footnote.copy(fontWeight = FontWeight.SemiBold), color = p.secondary, modifier = Modifier.weight(1f))
-            if (manage) {
+            if (manage && !relay.allAway) {
                 ManageAction("测延迟", "测试中…", Glyph.Refresh, busy = running == ManageOp.RelayTest(relay.place), blocked = blocked, hint = Texts.relayTestHelp) {
                     model.manage(ManageOp.RelayTest(relay.place), peer)
                 }
             }
         }
-        // 一行放不下（节点的名字长、字号大）时选单在下面
-        SideOrBelow(
-            label = { Text(Texts.relayLabel(relay), style = Type.callout, color = p.primary) },
-            choice = { RelayChoice(model, peer, relay, manage, blocked, running) },
-        )
+        if (!relay.allAway) {
+            // 一行放不下（节点的名字长、字号大）时选单在下面
+            SideOrBelow(
+                label = { Text(Texts.relayLabel(relay), style = Type.callout, color = p.primary) },
+                choice = { RelayChoice(model, peer, relay, manage, blocked, running) },
+            )
+        }
+        if (relay.awayCount > 0) {
+            RelayLine(Texts.relayAway(relay), Glyph.People)
+            if (manage) {
+                ManageAction(
+                    Texts.relayPreferThis,
+                    "正在更换…",
+                    Glyph.Swap,
+                    busy = running == ManageOp.RelayPrefer(relay.place),
+                    blocked = blocked,
+                    hint = Texts.relayPreferHelp,
+                ) {
+                    model.manage(ManageOp.RelayPrefer(relay.place), peer)
+                }
+            }
+        }
         if (relay.waiting) RelayLine(Texts.relayWaiting, Glyph.Clock)
-        for (h in relay.hops.filter { it.cf }) {
-            key(h.id) { RelayIPRow(model, peer, relay, h, now, manage, blocked, running) { filling = h.id } }
+        if (!relay.allAway) {
+            for (h in relay.hops.filter { it.cf }) {
+                key(h.id) { RelayIPRow(model, peer, relay, h, now, manage, blocked, running) { filling = h.id } }
+            }
         }
         for (line in state.relayDelays(peer, relay.place)) {
             Text(line, style = Type.callout.copy(fontFeatureSettings = Type.digits), color = p.secondary)

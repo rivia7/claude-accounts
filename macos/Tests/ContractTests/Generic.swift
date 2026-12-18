@@ -1061,6 +1061,7 @@ func genericState(_ name: String, _ d: Data) -> StateDoc? {
             let got = doc.config?.relay?.teams(p) ?? []
             check("\(name) config.relay.\(p.rawValue) 的各个 Team 都解码了", teams.count == got.count)
             for (t, r) in zip(got, teams) { relayTeamInvariants("\(name) config.relay.\(p.rawValue) \(t.name)", t, r) }
+            relayRivalInvariants("\(name) config.relay.\(p.rawValue)", got, teams)
         }
     }
     // config.hubs（PROTOCOL 2.2）：旧版 cca 没有；有的话是各个 Team 的（每个 Team 最多一台，照编号分），账号走的那一台在里面
@@ -1263,6 +1264,28 @@ func relayTeamInvariants(_ label: String, _ t: RelayTeam, _ raw: [String: Any]) 
     check("\(label) 测过的延迟是毫秒数或 null", ms.compactMap { $0 }.allSatisfy { isNumber($0) || isNull($0) })
 }
 
+/// 同一边的几个 Team 都要经中转连同一个节点时（PROTOCOL 2.5）：共用着节点的 Team 才有 prefer，优先的只有一个；经别的 Team 连的在 shared 里，
+/// 它就在那个 Team 的 nodes 里（一个节点只经一个 Team 的）
+func relayRivalInvariants(_ label: String, _ teams: [RelayTeam], _ raw: [[String: Any]]) {
+    for (t, r) in zip(teams, raw) {
+        let shared = r["shared"] as? [[String: Any]]
+        check("\(label) \(t.name)：prefer 是布尔；prefer_open 只写 true；shared 不空，每一项是 name、team；没有 prefer 时这两个也没有",
+              (r["prefer"] == nil ? r["prefer_open"] == nil && r["shared"] == nil : isBool(r["prefer"]))
+              && (r["prefer_open"] == nil || t.preferOpen) && (r["shared"] == nil || shared?.isEmpty == false && shared?.count == t.shared.count), "\(r)")
+        check("\(label) \(t.name)：shared 里的经的是列出来的别的 Team（别的设备的 Team 是 null），在它的 nodes 里，不在自己的 nodes 里",
+              t.shared.allSatisfy { s in
+                  s.team != t.team && !t.nodes.contains { $0.name == s.name }
+                      && (s.team == nil || teams.count == 1 || teams.contains { $0.team == s.team && $0.prefer != nil && $0.nodes.contains { $0.name == s.name } })
+              }, "\(t.shared)")
+    }
+    let rivals = teams.filter { $0.prefer != nil }
+    if rivals.count > 1 {
+        let far = rivals.contains { $0.shared.contains { $0.team == nil } }, first = rivals.filter { $0.prefer == true }.count
+        check("\(label)：优先的只有一个 Team（别的设备的 Team 排在前面时可以没有）；共用着节点的总有一个没轮到",
+              (first == 1 || far && first == 0) && rivals.contains { !$0.shared.isEmpty })
+    }
+}
+
 /// `cca relay [test] --json`（PROTOCOL 2.5）
 @discardableResult
 func genericRelay(_ name: String, _ d: Data) -> RelayDoc? {
@@ -1278,6 +1301,7 @@ func genericRelay(_ name: String, _ d: Data) -> RelayDoc? {
               (isNull(r["now"]) || t.relays.contains { $0.name == t.now } || t.now == RelayTeam.direct)
               && (doc.running || (t.now == nil && t.directDelay == nil && t.relays.allSatisfy { $0.delay == nil })))
     }
+    relayRivalInvariants(name, doc.teams, teams)
     return doc
 }
 

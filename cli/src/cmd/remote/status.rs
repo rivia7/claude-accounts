@@ -982,7 +982,8 @@ const RELAY_NODES: usize = 3;
 /// 这个配对所在的 Team 的代理中转（快照的 `config.relay`，PROTOCOL 2.2；docs/dev/relay.md）：用得着的每一边一项——`w`：router（路由器上的）| local
 /// （内置代理的）；`relays`：有哪些中转，各自的代号 `id`（id_of：远程管理用它说是哪个）、名字 `name`，走 Cloudflare 的另有 `cf`、`ips`
 /// （几个优选 IP），定过的有 `at`（什么时候）、测速挑的有 `test`；`use`：用的是哪个（代号，`direct` 是网络直连）；`nodes`：要经它连的节点
-/// （前几个的名字，一共几个是 `count`）；`wait`：改过、还没同步到路由器上。优选 IP 是服务器的地址，不给。没有 Team 定中转时没有这一项
+/// （前几个的名字，一共几个是 `count`）；`wait`：改过、还没同步到路由器上。和别的 Team 共用、现在经别的 Team 的中转连的节点另给：`away`（前几个的名字）、
+/// `away_count`、`away_by`（经哪个 Team 的：只给能远程管理的手机，relay_plain）。优选 IP 是服务器的地址，不给。没有 Team 定中转时没有这一项
 fn relay_of(snap: &Dict, hub: HubKind) -> Option<List> {
     let (tid, all) = (hub.team(), snap.dict("config")?.dict("relay")?);
     let out = List::new();
@@ -1015,19 +1016,47 @@ fn relay_of(snap: &Dict, hub: HubKind) -> Option<List> {
         if relays.is_empty() {
             continue;
         }
-        let nodes = t.list("nodes").map(|l| l.items()).unwrap_or_default();
-        let names: Vec<V> =
-            nodes.iter().filter_map(|n| n.as_dict()).take(RELAY_NODES).map(|n| V::from(text(&n, "name", 64))).collect();
+        let nodes_of = |k: &str| -> Vec<Dict> {
+            t.list(k).map(|l| l.items()).unwrap_or_default().iter().filter_map(|n| n.as_dict()).collect()
+        };
+        let names = |l: &[Dict]| List::from_vec(l.iter().take(RELAY_NODES).map(|n| V::from(text(n, "name", 64))).collect());
+        let (nodes, away) = (nodes_of("nodes"), nodes_of("shared"));
         let d = dict! {
             "w" => w.key(), "use" => used.unwrap_or_else(|| super::ops::RELAY_DIRECT.to_string()), "relays" => relays,
-            "nodes" => List::from_vec(names), "count" => nodes.len(),
+            "nodes" => names(&nodes), "count" => nodes.len(),
         };
         if flag(&t, "pending") {
             d.set("wait", true);
         }
+        if let Some(by) = away.first().map(|n| n.str("team")) {
+            d.set("away", names(&away));
+            d.set("away_count", away.len());
+            // 经几个 Team 的：不说是哪个
+            let one = by.filter(|by| away.iter().all(|n| n.str("team").as_ref() == Some(by)));
+            let team = one.and_then(|by| teams.iter().filter_map(|t| t.as_dict()).find(|t| t.str("team").as_ref() == Some(&by)));
+            if let Some(name) = team.map(|t| text(&t, "name", 64)).filter(|n| !n.is_empty()) {
+                d.set(RELAY_BY, name);
+            }
+        }
         out.push(d);
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// relay_of 里说共用的节点现在经哪个 Team 的中转连的那一项
+const RELAY_BY: &str = "away_by";
+
+/// 代理中转给不能远程管理的手机的：不说是哪个别的 Team（和 team_aliases 一样：它看不到这台电脑还在哪些 Team 里）
+fn relay_plain(relays: &List) -> List {
+    let items = relays.items().into_iter().map(|x| match x.as_dict().filter(|d| d.get(RELAY_BY).is_some()) {
+        Some(d) => {
+            let d = d.copy();
+            d.pop(RELAY_BY);
+            V::Dict(d)
+        }
+        None => x,
+    });
+    List::from_vec(items.collect())
 }
 
 /// 账号是哪个 Team 给的（PROTOCOL 2.2 账号的 `team`，Team 的编号）：那个 Team 的名字（没记名字时是编号的前 8 位，和配对的链接里一样）；
@@ -1964,7 +1993,7 @@ fn doc_for(p: &[u8], accts: &[&Acct], cx: &Ctx, fit: Fit) -> Dict {
         d.set("team", t);
     }
     if let Some(r) = cx.relay {
-        d.set("relay", r);
+        d.set("relay", if cx.manage { r.clone() } else { relay_plain(r) });
     }
     if let Some(h) = cx.host {
         d.update(h);
@@ -3345,8 +3374,35 @@ mod tests {
         assert!(relay_of(&dict! { "config" => Dict::new() }, hub(&tid)).is_none());
         // 哪台手机都给（能不能换看 manage），太长时照样带着
         let c = Ctx { relay: Some(&got), ..cx(None) };
-        let doc = doc_for(&P, &[], &c, Fit { weeks: false, cost: CostFit::Off, n: 0, sessions: SessFit::Off });
-        assert_eq!(doc.list("relay").unwrap().len(), 2);
+        let least = || Fit { weeks: false, cost: CostFit::Off, n: 0, sessions: SessFit::Off };
+        assert_eq!(doc_for(&P, &[], &c, least()).list("relay").unwrap().len(), 2);
+
+        // 几个 Team 都要经中转连的节点，现在经别的 Team 的：前几个的名字、一共几个，是哪个 Team 的只给能管理的手机
+        let third = "0b".repeat(16);
+        let away = |of: &[(&str, &str)]| {
+            let t = team(&tid, "HK-A");
+            t.set("nodes", List::new());
+            t.set("shared", of.iter().map(|(n, by)| V::Dict(dict! { "name" => *n, "team" => *by })).collect::<Vec<V>>());
+            let theirs = team(&other, "HK-A");
+            theirs.set("name", "备用组");
+            let snap = dict! { "config" => dict! { "relay" => dict! { "router" => vec![V::Dict(theirs), V::Dict(t)] } } };
+            relay_of(&snap, hub(&tid)).unwrap()
+        };
+        let o = other.as_str();
+        let list = away(&[("US-A", o), ("US-B", o), ("US-C", o), ("US-D", o)]);
+        let said = |manage: bool| {
+            let doc = doc_for(&P, &[], &Ctx { relay: Some(&list), manage, ..cx(None) }, least());
+            let r = doc.list("relay").unwrap().items()[0].as_dict().unwrap();
+            let n = |k: &str| r.get(k).and_then(|v| v.as_int());
+            assert_eq!((r.list("nodes").unwrap().len(), n("count")), (0, Some(0)));
+            assert_eq!((r.list("away").unwrap().len(), n("away_count")), (3, Some(4)));
+            r.str("away_by")
+        };
+        assert_eq!((said(true).as_deref(), said(false)), (Some("备用组"), None));
+        assert_eq!(said(true).as_deref(), Some("备用组"), "不改先算好的那一份");
+        let two = away(&[("US-A", o), ("US-B", &third)]);
+        assert!(two.items()[0].as_dict().unwrap().get("away_by").is_none(), "经几个 Team 的：不说是哪个");
+        assert!(got.items().iter().all(|r| r.as_dict().unwrap().get("away").is_none()), "没有共用的没有这几项");
     }
 
     fn meta_of(base: Dict) -> CostMeta {

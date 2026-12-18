@@ -91,7 +91,7 @@ fn slots_for(top: i64) -> i64 {
 /// 'custom': 账号表里的自定义节点, 'relay': 账号表里的代理中转}。
 /// owners 认出哪些槽位是别的设备的（原样保留）、哪些是我自己的（不在账号表里的就是我删掉的，去掉）。owners 读不到（旧版 cca、
 /// 全新路由器、升级前的备份还原）时当作全是我的 → 直接覆盖（和以前一样）。会写回 c：本机账号的端口改成并集里的槽位。
-/// 返回 (accounts 载荷, owners)；单设备时 accounts 载荷和 router_accounts(c) 逐字节一样
+/// 返回 (accounts 载荷, owners)；单设备时 accounts 载荷和 router_accounts(c) 逐字节一样（有代理中转时 relay 那一项另外合并：merge_router）
 pub fn router_merge(c: &Dict, remote: &Dict) -> (Dict, Dict) {
     let did = device_id(c);
     let racc = remote.list("accounts").map(|l| l.items()).unwrap_or_default();
@@ -103,9 +103,15 @@ pub fn router_merge(c: &Dict, remote: &Dict) -> (Dict, Dict) {
         .collect();
     // 别的设备的槽位：owners 里标着、且不是我这台（owners 读不到时谁都不是"别的设备"，走单设备的覆盖）
     let others = others_of(&racc, &rown, &did);
+    let nodes: Vec<String> = mine.iter().map(|(_, node, ..)| node.to_string()).collect();
+    let relays = relay::merge_router(c, remote.get("relay").as_ref(), &did.py_str(), &nodes, &devices_of(&others, &rown));
     if others.is_empty() {
-        // 单设备 / 只有我这台：accounts.yaml 和以前逐字节一样（我删掉的账号不在 router_accounts 里，自动去掉）
+        // 单设备 / 只有我这台：accounts.yaml 和以前逐字节一样（我删掉的账号不在 router_accounts 里，自动去掉）。账号和这台全都一样的设备
+        // 没有自己的槽位，看不出有它；它的 Team 要的中转照样带着
         let payload = router_accounts(c);
+        if let Some(r) = relays {
+            payload.set("relay", relay::listed(r));
+        }
         let owners = Dict::new();
         for a in payload.list("accounts").unwrap_or_default().items() {
             owners.set(a.as_dict().expect("router_accounts 给的是字典").at("slot").py_str(), &did);
@@ -184,7 +190,7 @@ pub fn router_merge(c: &Dict, remote: &Dict) -> (Dict, Dict) {
     if let Some(f) = merged_custom(custom, others_custom(remote.get("custom"), &others)) {
         payload.set("custom", f);
     }
-    if let Some(r) = relay::merge_router(c, relay::router_relay(c), remote.get("relay").as_ref(), &used_nodes(&others)) {
+    if let Some(r) = relays {
         payload.set("relay", relay::listed(r));
     }
     for tool in tools() {
@@ -200,9 +206,18 @@ pub fn router_merge(c: &Dict, remote: &Dict) -> (Dict, Dict) {
     (payload, owners)
 }
 
-/// 别的设备的槽位正用着的节点
-fn used_nodes(others: &[Dict]) -> Vec<String> {
-    others.iter().filter_map(|a| a.str("node")).filter(|n| !n.is_empty() && **n != *"REJECT").map(|n| n.to_string()).collect()
+/// 别的设备各有哪几个、它们的槽位正用着哪些节点
+fn devices_of(others: &[Dict], rown: &Dict) -> Vec<relay::Device> {
+    let mut out: Vec<relay::Device> = Vec::new();
+    for a in others {
+        let id = rown.get(&a.at("slot").py_str()).map(|o| o.py_str()).unwrap_or_default();
+        let node = a.str("node").filter(|n| !n.is_empty() && **n != *"REJECT").map(|n| n.to_string());
+        match out.iter_mut().find(|d| d.0 == id) {
+            Some(d) => d.1.extend(node),
+            None => out.push((id, node.into_iter().collect())),
+        }
+    }
+    out
 }
 
 /// stdin 里「accounts.yaml 的内容\n---CCA-OWN---\nowners 的内容」的两半（各自去掉前后的空白；没有分隔符时第二半是空的）
@@ -250,7 +265,7 @@ pub fn cmd_router_merge(args: &[String]) -> R<()> {
     if let Some(V::Dict(a)) = (!acc_txt.is_empty()).then(|| json::loads(&acc_txt).ok()).flatten() {
         remote.set("accounts", a.get("accounts").unwrap_or(V::None));
         remote.set("custom", a.get("custom").unwrap_or(V::None)); // 别的设备在用的自定义节点照样带着（others_custom）
-        remote.set("relay", a.get("relay").unwrap_or(V::None)); // 中转照后改的那一份（relay::merge_router）
+        remote.set("relay", a.get("relay").unwrap_or(V::None)); // 别的设备要的中转、后改的那一份（relay::merge_router）
     }
     if let Some(V::Dict(o)) = (!own_txt.is_empty()).then(|| json::loads(&own_txt).ok()).flatten() {
         remote.set("owners", o);
@@ -418,7 +433,7 @@ pub fn cmd_router_evict(args: &[String]) -> R<()> {
         payload.set("custom", f); // 留下的设备在用的自定义节点照样带着（钩子照它写回配置文件）
     }
     let rrelay = parse(&acc_txt).and_then(|a| a.as_dict()).and_then(|a| a.get("relay"));
-    if let Some(r) = relay::evict_router(rrelay.as_ref(), &used_nodes(&others)) {
+    if let Some(r) = relay::evict_router(&c, rrelay.as_ref(), &did.py_str(), &devices_of(&others, &rown)) {
         payload.set("relay", relay::listed(r)); // 留下的设备的节点要经的中转也带着
     }
     print_sections(&payload, FIRST_PORT - 1, slots, &owners);

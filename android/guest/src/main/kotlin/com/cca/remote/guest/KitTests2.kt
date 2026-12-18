@@ -210,13 +210,18 @@ internal fun statusChecks(v: Map<String, Any?>) {
             rl.firstOrNull()?.hops == listOf(HostRelay.Hop("2890d7", "HK-A"), HostRelay.Hop("9e6c92", "SG-CF", true, 5, now - 3600, true)) &&
             rl.firstOrNull()?.nodes == listOf("US-A", "US-B") && rl.firstOrNull()?.count == 5 && rl.lastOrNull()?.use == HostRelay.direct &&
             rl.lastOrNull()?.current == null && rl.lastOrNull()?.hops == listOf(HostRelay.Hop("2890d7", "2890d7")) && rl.lastOrNull()?.nodes == emptyList<String>() &&
-            rl.lastOrNull()?.count == 0 && rl.lastOrNull()?.waiting == false,
-        "代理中转（认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，不走 Cloudflare 的没有优选 IP；用的不在里面时当网络直连）：${rl}",
+            rl.lastOrNull()?.count == 0 && rl.lastOrNull()?.waiting == false &&
+            rl.firstOrNull()?.away == listOf("US-C", "US-D") && rl.firstOrNull()?.awayCount == 4 && rl.firstOrNull()?.awayBy == "备用组" &&
+            rl.firstOrNull()?.allAway == false && rl.lastOrNull()?.away == listOf("US-E") && rl.lastOrNull()?.awayCount == 1 &&
+            rl.lastOrNull()?.awayBy == null && rl.lastOrNull()?.allAway == true,
+        "代理中转（认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，不走 Cloudflare 的没有优选 IP；用的不在里面时当网络直连；经别的 Team 的中转连的节点另列）：${rl}",
     )
+    val lone = HostRelay.fromJson(mapOf("w" to "router", "relays" to listOf(mapOf("id" to "2890d7")), "away_by" to "备用组"))
     check(
         HostRelay.fromJson("x") == null && HostRelay.fromJson(mapOf("w" to "router", "relays" to emptyList<Any?>())) == null &&
-            HostRelay.list(null).isEmpty() && HostRelay.list("x").isEmpty(),
-        "代理中转：不是对象的、一个中转都没有的不认（Team 没定中转、旧版的宿主不给：没有这一块）",
+            HostRelay.list(null).isEmpty() && HostRelay.list("x").isEmpty() && lone?.away == emptyList<String>() && lone?.awayCount == 0 &&
+            lone?.awayBy == null && lone?.allAway == false,
+        "代理中转：不是对象的、一个中转都没有的不认（Team 没定中转、旧版的宿主不给：没有这一块）；没有经别的 Team 的节点时不说经谁的",
     )
     val c = first?.cost
     if (c != null) {

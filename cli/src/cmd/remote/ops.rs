@@ -74,11 +74,13 @@ enum Dropped {
     Park,
 }
 
-/// 代理中转要做的（MANAGE 的 `relay`、`relay_speed`、`relay_ip`、`relay_test`）：哪个中转用它的代号说（Set::id_of，账号的状态里 relays 的 `id`）
+/// 代理中转要做的（MANAGE 的 `relay`、`relay_prefer`、`relay_speed`、`relay_ip`、`relay_test`）：哪个中转用它的代号说（Set::id_of，账号的状态里 relays 的 `id`）
 #[derive(Debug, PartialEq)]
 enum Relay {
     /// 换成哪个（RELAY_DIRECT 是网络直连）
     Use(String),
+    /// 几个 Team 都要经中转连的节点，优先用这个配对的 Team 的
+    Prefer,
     /// 给走 Cloudflare 的测速、换上最快的几个优选 IP
     Speed(String),
     /// 自己填的优选 IP（先用前面的）；空的是不用
@@ -137,7 +139,7 @@ enum Op {
     /// 用一份备份换掉账号浏览器现在的资料（`cca [codex|agy] browser restore 账号 编号`，4.0.27 起）：账号的编号、备份的编号（账号的状态里
     /// browser.backups 的 id）；granted：手机上同意了 cca 问的 browser_restore（范围是这个账号和这一份备份：启动器自己算）
     BrowserRestore { account: String, backup: String, granted: bool },
-    /// 代理中转（`cca relay use|speedtest|ip|test … --team 这个配对的 Team`）：路由器上的还是内置代理的、做什么
+    /// 代理中转（`cca relay use|prefer|speedtest|ip|test … --team 这个配对的 Team`）：路由器上的还是内置代理的、做什么
     Relay { place: Place, how: Relay },
     /// 看一次多账号协作的看板（只读，`cca swarm board`）：协作的编号（领队会话说明里的 swarm.id）、从第几条以后、看一条的全文。
     /// 领队的账号要是这个配对看得到的
@@ -238,12 +240,13 @@ impl Op {
                 let backup = val("b")?.as_str().filter(|b| crate::cmd::browser::stamp_ok(b))?.to_string();
                 Op::BrowserRestore { account: account()??, backup, granted }
             }
-            how @ ("relay" | "relay_speed" | "relay_ip" | "relay_test") => {
+            how @ ("relay" | "relay_prefer" | "relay_speed" | "relay_ip" | "relay_test") => {
                 let place = Place::of(val("w")?.as_str()?)?;
                 // 是不是这个 Team 的中转照现在的配置看（plan）
                 let id = || val("n")?.as_str().filter(|n| peers::lower_hex(n, 6) || *n == RELAY_DIRECT).map(str::to_string);
                 let how = match how {
                     "relay" => Relay::Use(id()?),
+                    "relay_prefer" => Relay::Prefer,
                     "relay_speed" => Relay::Speed(id()?),
                     "relay_ip" => {
                         let ips: Vec<V> = d.list("ips")?.items();
@@ -326,6 +329,7 @@ impl Op {
             Op::BrowserBackup { .. } => "备份浏览器资料",
             Op::BrowserRestore { .. } => "恢复浏览器资料",
             Op::Relay { how: Relay::Use(_), .. } => "换代理中转",
+            Op::Relay { how: Relay::Prefer, .. } => "换优先用哪个 Team 的中转",
             Op::Relay { how: Relay::Speed(_), .. } => "给代理中转测速",
             Op::Relay { how: Relay::Ips(..), .. } => "改代理中转的优选 IP",
             Op::Relay { how: Relay::Test, .. } => "测代理中转的延迟",
@@ -535,6 +539,7 @@ fn relay_cmd(set: &relay::Set, place: Place, how: &Relay) -> Result<Vec<String>,
     let mut args: Vec<&str> = match how {
         Relay::Use(id) if id == RELAY_DIRECT => vec!["relay", "use", RELAY_DIRECT],
         Relay::Use(id) => vec!["relay", "use", name(id, false)?],
+        Relay::Prefer => vec!["relay", "prefer"],
         Relay::Speed(id) => vec!["relay", "speedtest", name(id, true)?],
         Relay::Ips(id, ips) if ips.is_empty() => vec!["relay", "ip", name(id, true)?, "off"],
         Relay::Ips(id, ips) => ["relay", "ip", name(id, true)?].into_iter().chain(ips.iter().map(String::as_str)).collect(),
@@ -819,7 +824,7 @@ fn answer(op: &Op, rc: Option<i32>, said: &Said) -> Dict {
     }
     if let Some(c) = &said.consent {
         // 代理中转：选的、测出来的 cca 记下了，只差路由器重载一次（不在手机上同意）
-        if matches!(op, Op::Relay { how: Relay::Use(_) | Relay::Speed(_) | Relay::Ips(..), .. })
+        if matches!(op, Op::Relay { how: Relay::Use(_) | Relay::Prefer | Relay::Speed(_) | Relay::Ips(..), .. })
             && ["router_reload", "router_restart"].contains(&c.item.as_str())
         {
             return dict! { "v" => 1, "ok" => true, "text" => RELAY_LATER };
@@ -1020,6 +1025,7 @@ mod tests {
         let relay = |place, how| Some(Op::Relay { place, how });
         assert_eq!(ask(r#""relay","w":"router","n":"2890d7""#), relay(Place::Router, Relay::Use("2890d7".into())));
         assert_eq!(ask(r#""relay","w":"local","n":"direct""#), relay(Place::Local, Relay::Use("direct".into())));
+        assert_eq!(ask(r#""relay_prefer","w":"router""#), relay(Place::Router, Relay::Prefer));
         assert_eq!(ask(r#""relay_speed","w":"local","n":"9e6c92""#), relay(Place::Local, Relay::Speed("9e6c92".into())));
         assert_eq!(ask(r#""relay_test","w":"router""#), relay(Place::Router, Relay::Test));
         let ips = |l: &[&str]| relay(Place::Router, Relay::Ips("9e6c92".into(), l.iter().map(|s| s.to_string()).collect()));
@@ -1040,6 +1046,7 @@ mod tests {
             r#""relay_speed","w":"router""#,
             r#""relay_ip","w":"router","n":"9e6c92""#,
             r#""relay_test""#,
+            r#""relay_prefer""#,
         ] {
             assert_eq!(ask(bad), None, "{bad}");
         }
@@ -1055,6 +1062,7 @@ mod tests {
         let (hk, cf, tid) = (s.id_of("HK-A"), s.id_of("SG-CF"), s.tid.clone());
         assert_eq!(run(Place::Router, Relay::Use(hk.clone())), Ok(format!("relay use HK-A --team {tid} --router")));
         assert_eq!(run(Place::Local, Relay::Use("direct".into())), Ok(format!("relay use direct --team {tid} --local")));
+        assert_eq!(run(Place::Router, Relay::Prefer), Ok(format!("relay prefer --team {tid} --router")));
         assert_eq!(run(Place::Local, Relay::Speed(cf.clone())), Ok(format!("relay speedtest SG-CF --team {tid} --local")));
         assert_eq!(run(Place::Router, Relay::Ips(cf.clone(), vec![])), Ok(format!("relay ip SG-CF off --team {tid} --router")));
         assert_eq!(
@@ -1301,6 +1309,7 @@ mod tests {
         let relay = |how| Op::Relay { place: Place::Router, how };
         for (how, item) in [
             (Relay::Use("2890d7".into()), "router_reload"),
+            (Relay::Prefer, "router_reload"),
             (Relay::Speed("9e6c92".into()), "router_restart"),
             (Relay::Ips("9e6c92".into(), vec![]), "router_reload"),
         ] {

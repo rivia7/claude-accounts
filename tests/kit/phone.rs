@@ -566,7 +566,7 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
             "later" => obj! { "value" => 1, "default" => 1 }
         },
         // 代理中转（status.rs 的 relay_of）：认不出是哪一边的、重复的一边不要；代号不像样的、重复的中转不要，没写名字的用代号，名字清理过，
-        // 不走 Cloudflare 的没有优选 IP；用的那个不在里面时当网络直连
+        // 不走 Cloudflare 的没有优选 IP；用的那个不在里面时当网络直连；经别的 Team 的中转连的节点另列（一共几个不比名字少，经谁的不是字的当没说）
         "relay" => list![
             obj! {
                 "w" => "router", "use" => "9e6c92",
@@ -575,11 +575,15 @@ pub fn against_the_spec(t: &mut Ctx, phone: &Phone) {
                     obj! { "id" => "9e6c92", "name" => "SG-CF", "cf" => true, "ips" => 5, "at" => now - 3600.0, "test" => true },
                     obj! { "id" => "9e6c92", "name" => "dup" }, obj! { "id" => "9E6C92", "name" => "x" }, "bad"
                 ],
-                "nodes" => list!["US-A", "", "US-B"], "count" => 5, "wait" => true
+                "nodes" => list!["US-A", "", "US-B"], "count" => 5, "wait" => true,
+                "away" => list!["US-C", "", "US-D\u{202e}"], "away_count" => 4, "away_by" => "备用组\u{202e}"
             },
             obj! { "w" => "away", "relays" => list![obj! { "id" => "2890d7", "name" => "HK-A" }] },
             obj! { "w" => "router", "use" => "direct", "relays" => list![obj! { "id" => "2890d7", "name" => "HK-A" }] },
-            obj! { "w" => "local", "use" => "000000", "relays" => list![obj! { "id" => "2890d7" }], "nodes" => "x", "count" => -1 }
+            obj! {
+                "w" => "local", "use" => "000000", "relays" => list![obj! { "id" => "2890d7" }], "nodes" => "x", "count" => -1,
+                "away" => list!["US-E"], "away_count" => "x", "away_by" => 7
+            }
         ],
         "problems" => list![
             obj! { "code" => "table_invalid", "tool" => "claude" },
@@ -1685,6 +1689,11 @@ pub fn a_phone_manages_the_host(t: &mut Ctx, phone: &Phone) {
     for (args, want, ran) in [
         (vec!["relay", "local", &cf], "done 「测试组」的账号经 SG-CF 连（内置代理）", format!("relay use SG-CF{}", tail("local"))),
         (vec!["relay", "router", "direct"], "done", format!("relay use direct{}", tail("router"))),
+        (
+            vec!["relay_prefer", "local"],
+            "done 几个 Team 都有的节点优先用「测试组」的中转（内置代理）",
+            format!("relay prefer{}", tail("local")),
+        ),
         (
             vec!["relay_ip", "router", &cf, "192.0.2.1", "192.0.2.2"],
             "done 已记下，路由器下次同步以后生效：同步要重载路由器上的 Clash，请在电脑上操作",

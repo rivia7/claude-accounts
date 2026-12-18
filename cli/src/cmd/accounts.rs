@@ -982,7 +982,8 @@ impl Drop for QuietStderr {
 
 /// sync_if_changed 开头要的一次给（几乎每条命令都走这里，原来要起四次 python：validate、secrets-forget、digest、
 /// get synced）。账号表有错就返回 1，错误写 stderr；quiet 时校验这一步的 stderr 全不要（和 py validate 2>/dev/null 一样）。
-/// 没错就清掉已经不在账号表里的 key（secrets-forget），再打印「账号表 + 路由器端代码（stdin）的摘要<TAB>上次同步的摘要」
+/// 没错就清掉已经不在账号表里的 key（secrets-forget），再打印「账号表 + 路由器端代码（stdin）的摘要<TAB>上次同步的摘要<TAB>1 | 0」，最后
+/// 一栏是路由器上的代理中转要不要先问一句（几个 Team 都要经中转连的节点，还没选过优先用谁的：bash 的 relay_ask）
 pub fn cmd_sync_state(args: &[String]) -> R<()> {
     arity("cmd_sync_state", args, 0, 1)?;
     let quiet = !arg(args, 0, "").is_empty();
@@ -1007,7 +1008,8 @@ pub fn cmd_sync_state(args: &[String]) -> R<()> {
     super::secrets::cmd_secrets_forget(&[])?;
     let c = ctx()?.0;
     let synced = c.get("synced").filter(|s| s.truthy()).map_or(String::new(), |s| s.py_str());
-    out!("{}\t{}", crate::core::sync::sync_digest(&c, &io::read_stdin_text()), synced);
+    let ask = super::relay::relay_open(&c, crate::core::relay::Place::Router);
+    out!("{}\t{}\t{}", crate::core::sync::sync_digest(&c, &io::read_stdin_text()), synced, ask as u8);
     Ok(())
 }
 

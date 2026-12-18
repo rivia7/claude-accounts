@@ -95,6 +95,9 @@ sealed class ManageOp {
      */
     data class RelayUse(val place: HostRelay.Place, val relay: String) : ManageOp()
 
+    /** 几个 Team 都要经中转连的节点，优先用这个配对的 Team 的中转（cca relay prefer）：账号的状态里 relay 有 away 时才有 */
+    data class RelayPrefer(val place: HostRelay.Place) : ManageOp()
+
     /** 测速（cca relay speedtest）：在那台电脑上（路由器那一边的在路由器上）从 Cloudflare 的地址里挑最快的几个给这个中转用，约半分钟 */
     data class RelaySpeed(val place: HostRelay.Place, val relay: String) : ManageOp()
 
@@ -217,6 +220,7 @@ sealed class ManageOp {
                     if (relay != HostRelay.direct && !HostRelay.idOK(relay)) return null
                     s.append("\"relay\",\"w\":\"${place.raw}\",\"n\":\"$relay\"")
                 }
+                is RelayPrefer -> s.append("\"relay_prefer\",\"w\":\"${place.raw}\"")
                 is RelaySpeed -> {
                     if (!HostRelay.idOK(relay)) return null
                     s.append("\"relay_speed\",\"w\":\"${place.raw}\",\"n\":\"$relay\"")

@@ -2395,6 +2395,7 @@ node_replace() {   # node_replace 节点列表 旧节点 用它的账号：旧�
 router_sync() {   # 先跟上路由器上节点的改名，再同步。0 成功；3 需要重载但没获同意（账号表已上传，端口池等下次）；1 失败
 	router_ready || { warn "还没配置路由器（cca router setup）"; return 1; }
 	nodes_follow
+	relay_ask router || :
 	router_push
 }
 edit_hint() {   # 各工具改账号表的命令（用着 agy 时才提它）
@@ -5018,6 +5019,7 @@ route_local() {   # 出门在外：经本机 Clash 的端口池（需要先 eval
 	local ready=0
 	load_local
 	local_ready || local_offer || return 1
+	[ -z "${LOCAL_RELAY_ASK:-}" ] || relay_ask local || :
 	local_ensure && ready=1
 	lctl GET "/proxies/CCA-${ACC_SLOT}"
 	[ "$LCODE" = 200 ] || { fail_warn local_unavailable "本机 ${LOCAL_NAME:-Clash} 的账号节点未能核实，已停止"; return 1; }
@@ -5239,7 +5241,7 @@ cmd_local() {
 # 路由器各记各的（两边从不同的网络连出去）：config.json 的 relay，由辅助程序的 cmd/relay.rs 读写；要问内核的在这里（内置代理）和路由器的
 # 脚本里做，一行一项交给它。换中转只切内核里的策略组，不重载、不断开会话；优选 IP 变了要重新加载配置（路由器上先问）
 # ---------------------------------------------------------------------------
-RELAY_USAGE="用法: cca relay [ls] [--json] | use 节点|direct | test [--json] | speedtest [节点] | ip 节点 [IP…|off]（--local、--router：内置代理的还是路由器的那一份；--team：哪个 Team 的）"
+RELAY_USAGE="用法: cca relay [ls] [--json] | use 节点|direct | prefer [Team] | test [--json] | speedtest [节点] | ip 节点 [IP…|off]（--local、--router：内置代理的还是路由器的那一份；--team：哪个 Team 的）"
 cmd_relay() {
 	local op=ls json="" at="" ok=""
 	local -a rest=()
@@ -5257,7 +5259,7 @@ cmd_relay() {
 		esac
 		shift
 	done
-	case "$op:${#rest[@]}:$json" in ls:0:*|list:0:*|test:0:*|use:1:|speedtest:[01]:|ip:[1-9]*:) ok=1 ;; esac
+	case "$op:${#rest[@]}:$json" in ls:0:*|list:0:*|test:0:*|use:1:|prefer:[01]:|speedtest:[01]:|ip:[1-9]*:) ok=1 ;; esac
 	[ -n "$ok" ] || die "$RELAY_USAGE"
 	[ -f "$CFG" ] || die "还没安装：请在终端里运行 $SELF install"
 	relay_at "$at"
@@ -5265,6 +5267,7 @@ cmd_relay() {
 		ls|list) relay_show "" "$json" ;;
 		test) relay_show test "$json" ;;
 		use) relay_use "${rest[0]}" ;;
+		prefer) relay_prefer "${rest[0]:-${RELAY_TEAM#-}}" ;;
 		speedtest) relay_speed "${rest[0]:--}" ;;
 		ip) relay_ip "${rest[@]}" ;;
 	esac
@@ -5288,6 +5291,38 @@ relay_py() {   # relay_py 子命令 参数…：结果在 RELAY_OUT；不行的�
 	RELAY_OUT=$(py "$@"); rc=$?
 	[ $rc -ne 3 ] || die "$RELAY_OUT"
 	[ $rc -eq 0 ] || die "没能读写这台设备的设置"
+}
+
+relay_ask() {   # relay_ask local|router [again]：账号的节点在几个 Team 里都要经中转连，优先用哪个 Team 的中转（一个节点只能经一个 Team 的）。选了就记下
+	         # （另一边还没选过的也照它），编号和名字放进 RELAY_OUT，返回 0。不写 again 是要用到中转之前顺带问的：选过了、不能交互时不问，多账号
+	         # 协作的队员（没人看着它的终端，会一直等着）也不问，一条命令只问一次，没选就照现在的；again（cca relay prefer）总是问，没有这样的节点时说一声、停下
+	local out n who now id t note msg what=new
+	local -a opts=()
+	if [ -n "${2:-}" ]; then what=all
+	else
+		interactive && [ -z "${RELAY_ASKED:-}${CCA_SWARM_WORKER:-}" ] || return 1
+		RELAY_ASKED=1
+	fi
+	out=$(py relay-prefer ask "$1" "$what")
+	case $? in 0) ;; 3) die "$out" ;; *) return 1 ;; esac
+	[ -n "$out" ] || return 1
+	IFS=$'\t' read -r n who now <<< "${out%%$'\n'*}"
+	while IFS=$'\t' read -r id t note; do opts+=("opt=${id}"$'\t'"${t}"$'\t'"$note"); done <<< "${out#*$'\n'}"
+	msg="有 ${n} 个节点（${who}）在几个 Team 里都要经中转连，一个节点只能经一个 Team 的中转。选的那个 Team 的优先；只在别的 Team 里的节点照各自的。"
+	[ -n "$PROMPT_GUI" ] || { say ""; say "  ${msg}"; }
+	id=$(ask_choice "优先用哪个 Team 的中转？" "$now" q=relay.prefer "title=代理中转" "message=$msg" "${opts[@]}") || return 1
+	RELAY_OUT=$(py relay-prefer set "$1" "$id") || { warn "${RELAY_OUT:-没能记下来}"; return 1; }
+	[ -n "${2:-}" ] || okay "优先用「${RELAY_OUT#*$'\t'}」的中转（换一个：cca relay prefer）"
+}
+relay_prefer() {   # relay_prefer [Team]：几个 Team 都要经中转连的节点，优先用哪个 Team 的中转；没写是哪个就问。路由器上的要重载一次（先问）
+	relay_here
+	if [ -n "$1" ]; then relay_py relay-prefer set "$RELAY_AT" "$1"
+	else
+		need_tty
+		relay_ask "$RELAY_AT" again || { gui_cancelled; return 1; }
+	fi
+	RELAY_TEAM=-
+	relay_follow "几个 Team 都有的节点优先用「${RELAY_OUT#*$'\t'}」的中转"
 }
 
 relay_members() {   # relay_members 策略组：刚读到的（LBODY）这个组的成员里 cca 的那几个
@@ -5367,18 +5402,15 @@ relay_show() {   # relay_show test|"" [json]：各个 Team 的中转、现在用
 	else ! router_ready || say "  路由器另外选：cca relay --router"; fi
 }
 
-relay_use() {   # relay_use 节点|direct：换中转。直连没写是哪个 Team 时，每个 Team 的都换
-	local id t n ch count=0 msg=""
+relay_use() {   # relay_use 节点|direct：换中转。没写是哪个 Team 时，有它的 Team 都换（直连是每个 Team 的）
+	local id lost msg
 	relay_here
+	relay_ask "$RELAY_AT" || :
 	relay_py relay-use "$RELAY_AT" "$RELAY_TEAM" "$1"
-	while IFS=$'\t' read -r id t n ch; do
-		[ -n "$id" ] || continue
-		count=$((count + 1))
-		if [ "$n" = 网络直连 ]; then n="不经中转，直接连"; else n="经 ${n} 连"; fi
-		msg="${msg:+${msg}；}「${t}」的账号${n}"
-	done <<< "$RELAY_OUT"
-	[ $count -ne 1 ] || RELAY_TEAM="${RELAY_OUT%%$'\t'*}"
-	relay_follow "$msg"
+	IFS=$'\t' read -r id lost msg <<< "$RELAY_OUT"
+	RELAY_TEAM=$id
+	relay_follow "$msg" || return 1
+	[ "$lost" = 0 ] || [ -n "${CCA_EVENTS:-}" ] || say "  几个 Team 都有的节点改用它的中转：cca relay prefer Team"
 }
 relay_follow() {   # relay_follow 做好以后说的话：让内核跟上这台设备记着的，核实它真的在用，说一句。路由器上只换选哪个时不重载，优选 IP 变了要重载（先问）。
 	               # 这一句远程管理也照着说，不带路由器的地址
@@ -5649,6 +5681,7 @@ core_setup() {   # cca local setup 选了内置代理：在家时先从路由器
 		gui_done local_ready "已改用内置代理"
 		return 0
 	fi
+	[ -z "${LOCAL_RELAY_ASK:-}" ] || relay_ask local || :
 	local_ensure || { gui_fail local_unavailable "内置代理没有就绪（详情里有原因）"; return 1; }
 	okay "本机端口池已就绪：内置代理 127.0.0.1:${LOCAL_FIRST}–${LOCAL_LAST}（$(core_runs_where)），连不上路由器时账号自动走这里"
 	core_boot_offer
@@ -7145,12 +7178,17 @@ run_account() {
 }
 
 sync_if_changed() {   # 账号表或路由器端脚本变了：先同步到路由器（需要重载但没获同意时照常继续）；在外面就等回家
-	# 校验账号表、清掉钥匙串里直接改账号表删掉的第三方 API 账号的 key、算摘要，一个 py sync-state 做完（"这次的摘要<TAB>上次同步的"）
+	# 校验账号表、清掉钥匙串里直接改账号表删掉的第三方 API 账号的 key、算摘要，一个 py sync-state 做完（"这次的摘要<TAB>上次同步的<TAB>要不要先问
+	# 优先用哪个 Team 的中转"）
 	local st
 	if ! st=$({ router_sh; router_rb; } | py sync-state quiet); then   # 可能是路由器上的节点改了名（比如 Team 的配置已经换成新名字）：先跟上再校验
 		if router_ready && at_home; then nodes_follow; fi
 		st=$({ router_sh; router_rb; } | py sync-state) || FAIL_CODE=table_invalid die "账号表有错误：运行 ${CMD} edit 修正"
 	fi
+	case "$st" in
+		*"	1") st=${st%	*}; if interactive && router_ready && at_home && relay_ask router; then st="选了	"; fi ;;   # 记下来了：账号表变了，要同步
+		*) st=${st%	*} ;;
+	esac
 	if [ "${st%%	*}" != "${st#*	}" ]; then
 		core_follow   # 本机的端口池：内置代理的内核在跑就马上跟上（和 router_sync_soon 一样；直接改了账号表文件、后台同步没做完时）
 		router_needed || return 0   # 只有直连的第三方 API 账号、也没配置路由器：没有要同步的
@@ -11204,6 +11242,8 @@ EOF
   cca relay [ls] [--json]    每个 Team 有哪些中转、现在用的是哪个。内置代理和路由器各选各的：不写时是账号现在走的那一份，
                              --local / --router 指定（下面几条都一样）
   cca relay use 节点|direct  换一个中转；direct 是网络直连，不经中转（这里的网络本来就能连到海外时用）。开着的会话不断
+  cca relay prefer [Team]    账号的节点在几个 Team 里都要经中转连时，优先用哪个 Team 的中转（一个节点只能经一个 Team 的）；不写就问。
+                             没选过的，要用到之前会先问一次
   cca relay test [--json]    经每个中转、每个优选 IP 连一次海外，看通不通、多少毫秒；再测每个要经它的节点
   cca relay speedtest [节点] 给走 Cloudflare 的中转测速：试几百个 Cloudflare 的地址，挑最快的 5 个当优选 IP 存上、马上用（约半分钟，
                              最多用 90 MB 流量；账号走路由器时在路由器上测）
@@ -11304,7 +11344,7 @@ Team（一组设备加一份配置：哪些账号、各走哪个节点，由管�
                              remote_inline（设成 true：在终端里启动的会话也用普通屏幕，同 cca remote inline on）、
                              remote_lan（设成 false：不开局域网直连，同 cca remote lan off）、
                              session_limits（官方账号的会话限制，像 {"max": 5}，同 cca session-limits）、
-                             relay（这台设备用哪个代理中转、连哪些优选 IP，同 cca relay use、cca relay ip）、
+                             relay（这台设备用哪个代理中转、优先用哪个 Team 的、连哪些优选 IP，同 cca relay use、prefer、ip）、
                              presence（设成 false：${host}不向 Team 的同步服务器报告、也不查设备统计、不同步）${mac:+、}
 EOF
 	[ -z "$mac" ] || cat >&2 <<EOF

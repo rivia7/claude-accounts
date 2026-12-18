@@ -1788,6 +1788,8 @@ final class AppModel {
         enum Kind: Equatable, Sendable {
             /// 换成哪个中转（`RelayTeam.direct`：网络直连）
             case use(String)
+            /// 几个 Team 共用的节点改成优先用这个 Team 的中转
+            case prefer
             /// 给哪个中转测速
             case speed(String)
             /// 改哪个中转的优选 IP
@@ -1825,6 +1827,22 @@ final class AppModel {
     func useRelay(_ t: RelayTeam, _ p: RelayPlace, name: String) {
         guard name != relayUse(t, p), name == RelayTeam.direct || t.relays.contains(where: { $0.name == name }) else { return }
         runRelay(RelayJob(team: t.team, place: p, kind: .use(name)), .relayUse(team: t.team, place: p, name: name), failureTitle: "换中转没有完成")
+    }
+
+    /// 共用着节点的那几个 Team（账号的节点在几个 Team 里都要经中转连，一个节点只能经一个 Team 的）：要选优先用谁的。没有共用的、旧版 cca 时是空的
+    func relayRivals(_ p: RelayPlace) -> [RelayTeam] { relayTeams(p).filter { $0.prefer != nil } }
+
+    /// 选单上显示的优先用谁的（正在换的是换成的那个）；还没选过、现在用的是别的设备的 Team 的是 nil
+    func relayPreferred(_ p: RelayPlace) -> String? {
+        if let j = relayJob, j.place == p, j.kind == .prefer { return j.team }
+        let all = relayRivals(p)
+        return all.contains(where: \.preferOpen) ? nil : all.first { $0.prefer == true }?.team
+    }
+
+    /// 几个 Team 共用的节点优先用这个 Team 的中转（`cca relay prefer`）：路由器上要重载一次（先问）
+    func preferRelay(_ t: RelayTeam, _ p: RelayPlace) {
+        guard t.prefer != nil, t.team != relayPreferred(p) else { return }
+        runRelay(RelayJob(team: t.team, place: p, kind: .prefer), .relayPrefer(team: t.team, place: p), failureTitle: "没能换成优先用「\(t.name)」的中转")
     }
 
     /// 给走 Cloudflare 的中转测速、换上最快的几个优选 IP（`cca relay speedtest`，约半分钟）

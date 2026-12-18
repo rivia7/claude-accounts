@@ -946,9 +946,11 @@ Team 的服务器不用更新）。同一天（3.8.0-beta.2）又加了端口池
 - `team`：这个配对所在的 Team（PROTOCOL 4.14 的 `config.teams` 里编号是这台服务器的那一项，`team_of`）：
   `{"name","role","state","seq","accounts","device","host","coadmin"?,"error"?,"joined"?,"update"?}`（`error` 最多 160 个字，`update` 是服务器要更新的原因）
 - `relay`（新加的，`relay_of`；这个配对所在的 Team 定了代理中转才有，给所有手机，少放账号时照样带着）：PROTOCOL 2.2 的 `config.relay` 里这个 Team 的，relay.md，用得着的每一边一项：
-  `[{"w","use","relays":[{"id","name","cf"?,"ips"?,"at"?,"test"?}],"nodes":[名字],"count","wait"?}]`。`w` 是哪一边：`router` 路由器上的、`local` 内置代理的；`relays` 照 Team 定的先后，`id`
+  `[{"w","use","relays":[{"id","name","cf"?,"ips"?,"at"?,"test"?}],"nodes":[名字],"count","away"?,"away_count"?,"away_by"?,"wait"?}]`。`w` 是哪一边：`router` 路由器上的、`local` 内置代理的；`relays` 照 Team 定的先后，`id`
   是中转的代号（`relay::id_of`：Team 的编号和名字的摘要的前 6 位，远程管理的 `relay`、`relay_speed`、`relay_ip` 用它说是哪个：名字里什么字都可能有），走 Cloudflare 的有 `cf` 和 `ips`（几个优选 IP；地址不给），
-  定过的另有 `at`（什么时候），测速挑的另有 `test`；`use` 是用着的那个的代号或者 `direct`（网络直连）；`nodes` 是要经它连的节点的前 3 个（`RELAY_NODES`），一共 `count` 个；
+  定过的另有 `at`（什么时候），测速挑的另有 `test`；`use` 是用着的那个的代号或者 `direct`（网络直连）；`nodes` 是经它连的节点的前 3 个（`RELAY_NODES`），一共 `count` 个；
+  节点在几个 Team 里都要经中转连、现在经别的 Team 的中转连的（不在 `nodes` 里）另有 `away`（前 3 个的名字）、`away_count`，`away_by` 是那个 Team 的名字：经几个 Team 的、经共用路由器的别的设备的 Team 的不写，
+  没让这台手机远程管理的也不写（`relay_plain`：和 `team_aliases` 一样，它看不到这台电脑还在哪些 Team 里）；
   `wait`（只在是 true 时有）：改过的还没同步到路由器上（`core/relay.rs` 的 `pending`），手机说要在电脑上同步
 - 压缩（3.8.0-beta.5 起，`crypto.rs` 的 `status_plain`）：明文是紧凑的 JSON 用 zlib 压过（级别 9），再用空格补齐到 256 的整数倍；手机解开以后看第一个字节，
   `{` 是以前的 cca 放的、没压过的 JSON，别的照 zlib 解（CcaRemoteKit 的 `statusPlain`：核对 zlib 的头，解出来最多 4 MiB，再长的不要）。加上按设备、按模型的

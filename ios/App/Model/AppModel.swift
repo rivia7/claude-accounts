@@ -894,8 +894,8 @@ final class AppModel {
         case .usage(_, let a): id = a
         case .rename(let a, _), .reset(let a, _), .teamAlias(let a, _), .exitTz(let a, _), .teamDropped(let a, _), .fingerprint(let a), .browserBackup(let a),
              .browserRestore(let a, _, _): id = a
-        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .relayUse, .relaySpeed, .relayIPs,
-             .relayTest, .swarmBoard, .swarmRoute: id = nil
+        case .cost, .remote, .inline, .lan, .reorder, .teamAliasAll, .costLine, .costReview, .fpThreshold, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed,
+             .relayIPs, .relayTest, .swarmBoard, .swarmRoute: id = nil
         }
         return id.flatMap { i in status(p)?.accounts.first { $0.id == i } }.flatMap { Texts.nonEmpty($0.name) }
     }
@@ -904,7 +904,7 @@ final class AppModel {
     private func noteRelay(_ op: ManageOp, on p: Peer, text: String) {
         switch op {
         case .relayTest(let w): relayTested[p.pid + "|" + w.rawValue] = Texts.nonEmpty(text)
-        case .relayUse(let w, _), .relaySpeed(let w, _), .relayIPs(let w, _, _): relayTested[p.pid + "|" + w.rawValue] = nil
+        case .relayUse(let w, _), .relayPrefer(let w), .relaySpeed(let w, _), .relayIPs(let w, _, _): relayTested[p.pid + "|" + w.rawValue] = nil
         default: break
         }
     }

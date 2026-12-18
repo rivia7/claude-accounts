@@ -57,18 +57,31 @@ public struct HostRelay: Equatable, Sendable, Identifiable {
     public let count: Int
     /// 改过的还没同步到路由器上：要在那台电脑上同步（会重载路由器上的 Clash）以后才生效
     public let waiting: Bool
+    /// 在几个 Team 里都要经中转连、现在经别的 Team 的中转连的节点（一个节点只能经一个 Team 的）：前几个的名字、一共几个。远程管理能改成优先用
+    /// 这个配对的 Team 的（ManageOp.relayPrefer）
+    public let away: [String]
+    public let awayCount: Int
+    /// 经哪个 Team 的；经几个的、那台电脑没让这台手机远程管理的不说（nil）
+    public let awayBy: String?
 
     public var id: String { place.rawValue }
     /// 用着的那个中转；网络直连是 nil
     public var current: Hop? { hops.first { $0.id == use } }
 
-    public init(place: Place, hops: [Hop], use: String, nodes: [String] = [], count: Int = 0, waiting: Bool = false) {
+    /// 要经中转的节点现在都经别的 Team 的：换这个 Team 的中转不起作用，先要改成优先用它的
+    public var allAway: Bool { count == 0 && awayCount > 0 }
+
+    public init(place: Place, hops: [Hop], use: String, nodes: [String] = [], count: Int = 0, waiting: Bool = false, away: [String] = [],
+                awayCount: Int = 0, awayBy: String? = nil) {
         self.place = place
         self.hops = hops
         self.use = use
         self.nodes = nodes
         self.count = count
         self.waiting = waiting
+        self.away = away
+        self.awayCount = awayCount
+        self.awayBy = awayBy
     }
 
     /// 认不出是哪一边的、一个中转都没有的不要；用的那个不在里面时当网络直连
@@ -77,10 +90,18 @@ public struct HostRelay: Equatable, Sendable, Identifiable {
         var seen = Set<String>()
         let hops = (j["relays"] as? [Any] ?? []).prefix(Self.hopsMax).compactMap { Hop(json: $0) }.filter { seen.insert($0.id).inserted }
         guard !hops.isEmpty else { return nil }
-        let nodes = (j["nodes"] as? [Any] ?? []).prefix(8).map { clean($0, 64) }.filter { !$0.isEmpty }
+        let (nodes, count) = Self.names(j["nodes"], j["count"])
+        let (away, awayCount) = Self.names(j["away"], j["away_count"])
+        let by = clean(j["away_by"], 64)
         let use = j["use"] as? String ?? ""
-        self.init(place: w, hops: hops, use: seen.contains(use) ? use : Self.direct, nodes: nodes, count: max(min(max(jsonInt(j["count"]) ?? 0, 0), 1_000_000), nodes.count),
-                  waiting: jsonBool(j["wait"]) ?? false)
+        self.init(place: w, hops: hops, use: seen.contains(use) ? use : Self.direct, nodes: nodes, count: count, waiting: jsonBool(j["wait"]) ?? false,
+                  away: away, awayCount: awayCount, awayBy: awayCount > 0 && !by.isEmpty ? by : nil)
+    }
+
+    /// 前几个节点的名字、一共几个（不比名字少）
+    private static func names(_ x: Any?, _ n: Any?) -> ([String], Int) {
+        let names = (x as? [Any] ?? []).prefix(8).map { clean($0, 64) }.filter { !$0.isEmpty }
+        return (names, max(min(max(jsonInt(n) ?? 0, 0), 1_000_000), names.count))
     }
 
     /// 账号的状态里的 `relay`：一边一项，重复的不要；没有（Team 没定中转、旧版的宿主不给）是空的

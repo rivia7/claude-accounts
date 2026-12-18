@@ -1267,6 +1267,7 @@ class AppModel(
         val place = when (op) {
             is ManageOp.RelayTest -> op.place
             is ManageOp.RelayUse -> op.place
+            is ManageOp.RelayPrefer -> op.place
             is ManageOp.RelaySpeed -> op.place
             is ManageOp.RelayIPs -> op.place
             else -> return

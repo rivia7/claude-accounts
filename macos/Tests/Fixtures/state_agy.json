@@ -25,6 +25,16 @@
     "min_trust": 50,
     "leak_check": false,
     "update": "auto",
+    "relay": {
+      "router": [
+        {"team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b", "name": "书房组", "use": "SG-CF", "pending": false,
+         "relays": [{"name": "HK-A", "kind": "proxy"}, {"name": "SG-CF", "kind": "cf", "ips": ["192.0.2.31"], "ips_epoch": 1793782800, "ips_by": "hand"}],
+         "nodes": [{"name": "US-A"}, {"name": "US-B"}], "prefer": true, "prefer_open": true},
+        {"team": "9b41d7e60c2f4a8e9d3b5f6172a8c0e4", "name": "备用组", "use": "HK-B", "pending": false,
+         "relays": [{"name": "HK-B", "kind": "proxy"}], "nodes": [], "prefer": false, "prefer_open": true,
+         "shared": [{"name": "US-A", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"}, {"name": "US-B", "team": "5d0c2a9be17f4c3e8a6b1d2f3e4c5a6b"}]}
+      ]
+    },
     "policy": {
       "configured": false,
       "repo": null,

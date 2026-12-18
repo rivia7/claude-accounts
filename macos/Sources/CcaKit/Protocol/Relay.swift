@@ -73,6 +73,24 @@ struct RelayTeam: Decodable, Sendable, Equatable, Identifiable {
         }
     }
 
+    /// 和别的 Team 共用着的一个节点（都要它经自己的中转连），现在经那个 Team 的中转连
+    struct Shared: Decodable, Sendable, Equatable {
+        var name: String
+        /// 经的是哪个 Team 的（它的编号）；共用路由器的别的设备的 Team、这台不在里面的是 nil
+        var team: String?
+
+        enum CodingKeys: String, CodingKey { case name, team }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            guard let n = nonEmpty(c.string(.name)) else {
+                throw DecodingError.dataCorruptedError(forKey: .name, in: c, debugDescription: "缺 name")
+            }
+            name = n
+            team = nonEmpty(c.string(.team))
+        }
+    }
+
     /// Team 的编号（命令里的 `--team`）
     var team: String
     var name: String
@@ -86,14 +104,24 @@ struct RelayTeam: Decodable, Sendable, Equatable, Identifiable {
     var nodes: [Via]
     /// 路由器上的那一份：这台设备改过、还没写到路由器上（没同意重载路由器上的 Clash），同步路由器以后才生效
     var pending: Bool
+    /// 账号的节点在几个 Team 里都要经中转连时（一个节点只能经一个 Team 的）：现在优先用的是不是它的（共用路由器的别的设备的 Team 排在前面时哪个
+    /// 都不是）。没有共用的节点、旧版 cca 是 nil
+    var prefer: Bool?
+    /// 它的共用节点里有还没选过优先用谁的：现在照默认的先后
+    var preferOpen: Bool
+    /// 共用的节点里经别的 Team 的中转连的（不在 `nodes` 里）
+    var shared: [Shared]
 
     var id: String { team }
+    /// 它的节点现在都经别的 Team 的中转连：换它的中转要等改成优先用它才起作用
+    var allAway: Bool { nodes.isEmpty && !shared.isEmpty }
     /// 选的是网络直连：账号的节点这时不经中转
     var isDirect: Bool { use == Self.direct }
 
     enum CodingKeys: String, CodingKey {
-        case team, name, use, now, relays, nodes, pending
+        case team, name, use, now, relays, nodes, pending, prefer, shared
         case directMs = "direct_ms"
+        case preferOpen = "prefer_open"
     }
 
     /// 没有编号、没有中转的不要（照没有这一项）
@@ -113,6 +141,9 @@ struct RelayTeam: Decodable, Sendable, Equatable, Identifiable {
         directDelay = c.relayDelay(.directMs)
         nodes = c.lossyArray(Via.self, .nodes) ?? []
         pending = c.bool(.pending) ?? false
+        prefer = c.bool(.prefer)
+        preferOpen = c.bool(.preferOpen) ?? false
+        shared = c.lossyArray(Shared.self, .shared) ?? []
     }
 }
 

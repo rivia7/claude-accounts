@@ -1062,8 +1062,11 @@ case "$*" in
 	"relay use SG-CF --team "*" --local")
 		ev '{"v":1,"ev":"result","code":"relay","tool":null,"key":null,"message":"「测试组」的账号经 SG-CF 连（内置代理）"}'
 		exit 0 ;;
-	"relay ip SG-CF 192.0.2.1 192.0.2.2 --team "*" --router")
-		# 路由器上的优选 IP 要重载一次才生效：cca 先记下，不交互时要同意 router_reload
+	"relay prefer --team "*" --local")
+		ev '{"v":1,"ev":"result","code":"relay","tool":null,"key":null,"message":"几个 Team 都有的节点优先用「测试组」的中转（内置代理）"}'
+		exit 0 ;;
+	"relay ip SG-CF 192.0.2.1 192.0.2.2 --team "*" --router"|"relay prefer --team "*" --router")
+		# 路由器上的优选 IP、优先用哪个 Team 的变了要重载一次才生效：cca 先记下，不交互时要同意 router_reload
 		ev '{"v":1,"ev":"consent","item":"router_reload","scope":"OpenClash","grant":"router_reload:OpenClash","title":"同步路由器","question":"现在重载吗？","detail":"d","severity":"warn","default":"yes"}'
 		ev '{"v":1,"ev":"fail","code":"sync_failed","message":"记下了，没有重载路由器 192.0.2.10"}'
 		exit 1 ;;

@@ -103,6 +103,9 @@ enum CcaCommand: Sendable, Hashable {
     /// 账号的节点先连到哪个中转（`cca relay use 节点|direct --team 编号 --router|--local`，PROTOCOL 2.5）：name 是 state 的 `config.relay` 里中转的名字，
     /// 或者 `RelayTeam.direct`（网络直连）。只切内核里的策略组，不断开会话；路由器上还没有配进去时要先同步，可能要重载（先问）。要 `config.relay`
     case relayUse(team: String, place: RelayPlace, name: String)
+    /// 账号的节点在几个 Team 里都要经中转连时，优先用哪个 Team 的中转（`cca relay prefer 编号 --router|--local`）：另一边还没选过的也照它。路由器上要重载
+    /// 一次才生效（先问）。要那个 Team 的 `prefer`（`config.relay`）
+    case relayPrefer(team: String, place: RelayPlace)
     /// 给走 Cloudflare 的中转测速、换成最快的几个优选 IP（`cca relay speedtest 节点 …`）：在账号走的那条路上测（路由器上的就在路由器上跑），
     /// 最多用 90 MB 流量。路由器上要重载一次才生效（先问）：同意以后重跑这一条，cca 不再测一遍
     case relaySpeed(team: String, place: RelayPlace, node: String)
@@ -219,7 +222,7 @@ enum CcaCommand: Sendable, Hashable {
         switch self {
         case .usage(let t, _), .usagePoll(let t, _), .check(let t, _), .checkPoll(let t, _), .app(let t, _), .web(let t, _), .billing(let t, _), .limitResets(let t, _), .rename(let t, _, _), .renameTeam(let t, _, _), .reorder(let t, _), .reset(let t, _), .devices(let t, _, _), .devicesAll(let t), .keyShow(let t, _), .keyForget(let t, _), .mailOpen(let t, _, _), .mailForget(let t, _, _), .mailTrustForwarderOff(let t, _), .exitTz(let t, _, _), .fingerprint(let t, _), .fpThreshold(let t, _), .browserBackup(let t, _), .browserRestore(let t, _, _): return t
         case .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode, .clientAutoInstall, .clientInstall,
-             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
+             .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .swarmList, .swarmStop, .swarmClean,
@@ -233,7 +236,7 @@ enum CcaCommand: Sendable, Hashable {
         case .app(_, let k), .web(_, let k), .billing(_, let k), .limitResets(_, let k), .rename(_, let k, _), .renameTeam(_, let k, _), .reset(_, let k), .devices(_, let k, _), .keyShow(_, let k), .keyForget(_, let k), .mailOpen(_, let k, _), .mailTrustForwarderOff(_, let k), .exitTz(_, let k, _), .fingerprint(_, let k), .browserBackup(_, let k), .browserRestore(_, let k, _): return k
         case .mailForget(_, let k, _): return k
         case .usagePoll, .checkPoll, .reorder, .devicesAll, .fpThreshold, .routerSync, .guiUpdate, .update, .updatePublic, .updateCheck, .clientCheck, .clientMode,
-             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
+             .clientAutoInstall, .clientInstall, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayUse, .relayPrefer, .relaySpeed, .relayIPs, .relayTest, .remoteList, .remoteSwitch, .remoteSetting, .remoteAllow, .remoteUnpair, .remoteEnd, .remoteRename,
              .remoteTemplates, .remoteTemplateSave, .remoteTemplateRemove, .remoteLaunch, .remoteManage, .remoteStart,
              .teamDevices, .teamSync, .teamLeave, .teamInvite, .teamRevoke, .teamAdmin, .teamGrant, .teamRename, .teamMap, .teamAlias, .teamAliasLock,
              .teamForwarders, .teamMailOff, .teamPasswordOff, .teamExport, .teamImport, .teamDropped, .swarmList, .swarmStop, .swarmClean,
@@ -291,6 +294,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costReview(let m): return ["cost", "review", m]
         case .sessionLimit(let k, let v): return ["session-limits", k, String(v)]
         case .relayUse(let t, let p, let n): return ["relay", "use", n, "--team", t, "--" + p.rawValue]
+        case .relayPrefer(let t, let p): return ["relay", "prefer", t, "--" + p.rawValue]
         case .relaySpeed(let t, let p, let n): return ["relay", "speedtest", n, "--team", t, "--" + p.rawValue]
         case .relayIPs(let t, let p, let n, let ips): return ["relay", "ip", n] + (ips.isEmpty ? ["off"] : ips) + ["--team", t, "--" + p.rawValue]
         case .relayTest(let p): return ["relay", "test", "--json", "--" + p.rawValue]
@@ -382,7 +386,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costLine: return 30   // 只改 config.json
         case .costReview: return 30   // 只改 config.json（重新统计在后台，不等）
         case .sessionLimit: return 30   // 只改 config.json
-        case .relayUse, .relaySpeed, .relayIPs: return 300   // 记下来、同步路由器（测速约半分钟）；跑完为止
+        case .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return 300   // 记下来、同步路由器（测速约半分钟）；跑完为止
         case .relayTest: return 120   // 一项最多等 6 秒，一次测 10 个
         case .remoteList, .remoteAllow, .remoteUnpair: return 40   // 问一次服务器（签名、直连），取消配对被限流时还要再试两次
         case .remoteSwitch, .remoteSetting: return 30   // 只改 config.json
@@ -407,7 +411,7 @@ enum CcaCommand: Sendable, Hashable {
     var runsToCompletion: Bool {
         switch self {
         case .app, .web, .billing, .limitResets, .mailOpen, .routerSync, .reset, .clientInstall, .browserBackup, .browserRestore,
-             .relayUse, .relaySpeed, .relayIPs: return true   // 代理中转的三条可能重载路由器上的 Clash
+             .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return true   // 代理中转的这几条可能重载路由器上的 Clash
         case .clientCheck(_, let install): return install   // 允许自动更新时检查完可能马上替换客户端：半路杀掉要等下次检查才回滚
         case .usage, .usagePoll, .check, .checkPoll, .guiUpdate, .rename, .renameTeam, .reorder, .update, .updatePublic, .updateCheck, .clientMode,
              .clientAutoInstall, .devices, .devicesAll, .keyShow, .keyForget, .costSync, .costHook, .costLine, .costReview, .sessionLimit, .relayTest, .mailForget, .mailTrustForwarderOff, .exitTz, .fingerprint, .fpThreshold,
@@ -440,7 +444,7 @@ enum CcaCommand: Sendable, Hashable {
         case .costReview: return "cost-review"
         case .sessionLimit: return "session-limits"
         case .relayTest: return nil   // 只读；AppModel 保证一次一个
-        case .relayUse, .relaySpeed, .relayIPs: return "router-sync"   // 可能同步路由器：和同步路由器排队
+        case .relayUse, .relayPrefer, .relaySpeed, .relayIPs: return "router-sync"   // 可能同步路由器：和同步路由器排队
         case .fpThreshold: return "fp-threshold"
         case .remoteList, .remoteTemplates, .swarmList: return nil   // AppModel 保证一次一个
         case .swarmBoard, .swarmBoardEntry, .swarmRoute: return nil   // 只读：AppModel 保证同一份一次一个

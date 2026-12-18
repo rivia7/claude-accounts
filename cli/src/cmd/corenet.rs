@@ -371,6 +371,11 @@ pub fn cmd_local_env(args: &[String]) -> R<()> {
         ("LOCAL_BIND_DNS", dns.into()),
         ("LOCAL_UDP", unode.into()),
         ("LOCAL_UDP_STATE", ustate.into()),
+        // 几个 Team 都要经中转连的节点，还没选过优先用谁的（起内置代理之前先问：bash 的 relay_ask）
+        (
+            "LOCAL_RELAY_ASK",
+            if builtin && super::relay::relay_open(&c, crate::core::relay::Place::Local) { "1" } else { "" }.into(),
+        ),
     ]);
     Ok(())
 }

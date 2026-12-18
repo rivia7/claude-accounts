@@ -57,6 +57,8 @@ public enum ManageOp: Equatable, Sendable {
     /// 换代理中转（cca relay use）：place 那一边的账号经 relay 连，一个中转的 id（HostRelay.Hop）或者 HostRelay.direct（网络直连）。开着的会话不断。
     /// 这几样只管这个配对所在的 Team 的；那台电脑的账号的状态里有 relay 时才有（旧版的宿主不给）。要重载路由器才生效的，那台电脑只记下，回话里说
     case relayUse(place: HostRelay.Place, relay: String)
+    /// 几个 Team 都要经中转连的节点，优先用这个配对的 Team 的中转（cca relay prefer）：账号的状态里 relay 有 away 时才有
+    case relayPrefer(place: HostRelay.Place)
     /// 测速（cca relay speedtest）：在那台电脑上（路由器那一边的在路由器上）从 Cloudflare 的地址里挑最快的几个给这个中转用，约半分钟
     case relaySpeed(place: HostRelay.Place, relay: String)
     /// 这个走 Cloudflare 的中转连哪些优选 IP（cca relay ip，换掉原来的）：先用前面的；空的是不用优选 IP，连它自己的域名
@@ -191,6 +193,8 @@ public enum ManageOp: Equatable, Sendable {
         case .relayUse(let place, let relay):
             guard relay == HostRelay.direct || HostRelay.idOK(relay) else { return nil }
             s += "\"relay\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\""
+        case .relayPrefer(let place):
+            s += "\"relay_prefer\",\"w\":\"\(place.rawValue)\""
         case .relaySpeed(let place, let relay):
             guard HostRelay.idOK(relay) else { return nil }
             s += "\"relay_speed\",\"w\":\"\(place.rawValue)\",\"n\":\"\(relay)\""

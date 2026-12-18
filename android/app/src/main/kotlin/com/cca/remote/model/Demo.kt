@@ -249,7 +249,8 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
         synchronized(this) {
             when (op) {
                 is ManageOp.Usage, ManageOp.Cost -> {}
-                is ManageOp.RelayUse, is ManageOp.RelaySpeed, is ManageOp.RelayIPs, is ManageOp.RelayTest -> return relay(peer, op)
+                is ManageOp.RelayUse, is ManageOp.RelayPrefer, is ManageOp.RelaySpeed, is ManageOp.RelayIPs, is ManageOp.RelayTest ->
+                    return relay(peer, op)
                 is ManageOp.Remote -> tweaks.remote[peer.pid] = op.on
                 is ManageOp.Inline -> tweaks.inline[peer.pid] = op.on
                 is ManageOp.Lan -> tweaks.lan[peer.pid] = op.on
@@ -395,6 +396,16 @@ class DemoBackend(main: CoroutineDispatcher) : Backend {
                 if (op.place != w || (op.relay != HostRelay.direct && hop(op.relay) == null)) return ManageResult.Refused("relay_gone", "")
                 tweaks.relayUse[key] = op.relay
                 ManageResult.Done("「示例 Team」的账号" + (hop(op.relay)?.let { "经 " + it.name + " 连" } ?: "不经中转，直接连") + side)
+            }
+            is ManageOp.RelayPrefer -> {
+                if (op.place != w || doc["away_count"] == null) return ManageResult.Refused("error", "这个 Team 没有和别的 Team 共用的节点")
+                tweaks.relayPrefer += key
+                if (w == HostRelay.Place.Router) {
+                    tweaks.relayWait += peer.pid
+                    ManageResult.Done(later)
+                } else {
+                    ManageResult.Done("几个 Team 都有的节点优先用「示例 Team」的中转" + side)
+                }
             }
             is ManageOp.RelaySpeed -> {
                 val h = hop(op.relay)?.takeIf { op.place == w && it.cf } ?: return ManageResult.Refused("relay_gone", "")
